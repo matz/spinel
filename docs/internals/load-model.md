@@ -247,7 +247,12 @@ The record holds, for each:
   `per_word`, `prog_load_per_word`), that block is sure and it has no early
   exit (`break`, `next`, `throw`, ...). A set a path pattern names
   (`"lib_#{name}"`, every file of the program its literal head and tail
-  match) loads one of them, so it is never sure. A require runs its file once whatever
+  match) loads one of them, so it is not sure for each. A require that may
+  name one file only (a pattern one file of the program fits, words only
+  one of which names a file) is sure as a literal require is: a run that
+  gets past it loaded that file, since one whose path names no file raises
+  LoadError, and a rescue or ensure around the require, or an exit hook,
+  is never sure. A require runs its file once whatever
   other requires of it run, so a `load` of the file, which may run it
   again, leaves it unsure and `many`. A method of main's is sure, as one of
   a constant receiver, at a receiverless call of a top-level statement of

@@ -9917,12 +9917,12 @@ int elab_main_history_marked(Compiler *c, const char *name, const char *mark) {
 }
 ElabStamp elab_stamp(Compiler *c) {
   const LoadRecord *r = c->lrec;
-  ElabStamp s = { c->nt->version, 0, 0, 0, 0 };
-  if (r) { s.rec = r->ver; s.nhist = r->nhist; s.ncls = r->ncls; s.recorded = r->recorded; }
+  ElabStamp s = { c->nt->version, 0, 0, 0, 0, 0 };
+  if (r) { s.rec = r->ver; s.nhist = r->nhist; s.ncls = r->ncls; s.recorded = r->recorded; s.building = r->ext_building; }
   return s;
 }
 int elab_stamp_same(ElabStamp a, ElabStamp b) {
-  return a.nt == b.nt && a.rec == b.rec && a.nhist == b.nhist && a.ncls == b.ncls && a.recorded == b.recorded;
+  return a.nt == b.nt && a.rec == b.rec && a.nhist == b.nhist && a.ncls == b.ncls && a.recorded == b.recorded && a.building == b.building;
 }
 int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap) {
   LoadRecord *r = c->lrec;

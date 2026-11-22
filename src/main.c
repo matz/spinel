@@ -967,7 +967,7 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
   const char *arch = NULL, *os = NULL;
   if (!sp_streq(cc_cmd, "cc") || sizeof(void *) == 4) {
     int x64 = 0, arm64 = 0, is_i386 = 0, arm = 0, wasm32 = 0;
-    int wasi = 0, lin = 0, apple = 0, fbsd = 0, obsd = 0, win32 = 0;
+    int wasi = 0, lin = 0, apple = 0, fbsd = 0, obsd = 0, nbsd = 0, win32 = 0;
     char ccq[1024];
 #ifdef _WIN32
     snprintf(ccq, sizeof ccq, "%s -E -dM -x c NUL 2>NUL", cc_cmd);
@@ -990,6 +990,7 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
         else if (!strncmp(line, "#define __APPLE__ ", 18)) apple = 1;
         else if (!strncmp(line, "#define __FreeBSD__ ", 20)) fbsd = 1;
         else if (!strncmp(line, "#define __OpenBSD__ ", 20)) obsd = 1;
+        else if (!strncmp(line, "#define __NetBSD__ ", 19)) nbsd = 1;
         else if (!strncmp(line, "#define _WIN32 ", 15)) win32 = 1;
       }
       pclose(fp);
@@ -1003,7 +1004,7 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
       if (x64) { x64 = 0; is_i386 = 1; }
     }
     arch = (x64 && win32) ? "x64" : x64 ? "x86_64" : arm64 ? "aarch64" : is_i386 ? "i686" : arm ? "arm" : wasm32 ? "wasm32" : "unknown";
-    os = wasi ? "wasi" : lin ? "linux" : apple ? "darwin" : fbsd ? "freebsd" : obsd ? "openbsd" : win32 ? "mingw-ucrt" : "unknown";
+    os = wasi ? "wasi" : lin ? "linux" : apple ? "darwin" : fbsd ? "freebsd" : obsd ? "openbsd" : nbsd ? "netbsd" : win32 ? "mingw-ucrt" : "unknown";
   }
   else {
 #if defined(__i386__)
@@ -1034,6 +1035,8 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
     os = "freebsd";
 #elif defined(__OpenBSD__)
     os = "openbsd";
+#elif defined(__NetBSD__)
+    os = "netbsd";
 #elif defined(_WIN32)
     os = "mingw-ucrt";
 #else

@@ -1,0 +1,2 @@
+[["x", EOFError], "a", "b", ""]
+:writer_done

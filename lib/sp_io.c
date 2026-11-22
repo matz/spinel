@@ -616,6 +616,103 @@ static void sp_io_park_fd_readable(int fd, const unsigned char *closed) {
 #endif
 }
 
+/* O_NONBLOCK belongs to the open file, which the handles on a dup of a
+   descriptor share: each F_GETFL, F_SETFL, read(2), F_SETFL sequence (the
+   macOS FIFO probe, sp_io_nb_begin to sp_io_nb_end) holds sp_io_nb_mu, so a
+   read(2) that set the flag sees it until it returns; so does sp_sock_accept's
+   set of the flag and its first accept(2), and give_blocking's clear of
+   the flag on a spawn's descriptors (sp_process.c). */
+#ifdef SP_THREADS
+static pthread_mutex_t sp_io_nb_mu = PTHREAD_MUTEX_INITIALIZER;
+#endif
+void sp_io_nb_lock(void) {
+#ifdef SP_THREADS
+  pthread_mutex_lock(&sp_io_nb_mu);
+#endif
+}
+void sp_io_nb_unlock(void) {
+#ifdef SP_THREADS
+  pthread_mutex_unlock(&sp_io_nb_mu);
+#endif
+}
+
+#ifdef __APPLE__
+/* On macOS, once the reader of a named FIFO (a pipe's st_dev is 0) has
+   taken the bytes, poll(2) and kqueue return no event at the writer's
+   close, and select(2) returns the descriptor readable only until a read(2)
+   on a handle of the FIFO has returned 0. The read park of a named FIFO
+   calls sp_io_fifo_state between waits of 1 ms, doubling up to 100 ms.
+   The FIFO open's park (sp_io_wait_fd_readable) waits for a writer's byte
+   and stays as it is. */
+static int sp_io_named_fifo(int fd) {
+  struct stat st;
+  return fd >= 0 && fstat(fd, &st) == 0 && S_ISFIFO(st.st_mode) && st.st_dev != 0;
+}
+
+/* ioctl(FIONREAD) on a named FIFO with no byte buffered, then a read(2) of
+   a byte with O_NONBLOCK set when FIONREAD counts 0: 1 when FIONREAD counts
+   bytes, or for an error the caller's read raises; 0 when the read(2)
+   returns 0, after the writers have closed (a blocking read(2) returns 0
+   at once too); -1 for EAGAIN, a writer such as one between two writes. A
+   byte that came in between FIONREAD and the read(2) is put back with
+   ungetc. The probe, from the pending check to the clearerr, holds the
+   stream's lock (flockfile), so two workers probing one handle put their
+   bytes back in the order they took them. Under threads, the F_SETFL,
+   read(2), F_SETFL sequence also holds sp_io_nb_mu, taken after the
+   stream's lock: O_NONBLOCK belongs to the open file, which two handles on
+   a dup of the descriptor share, and the second worker would read F_GETFL's
+   O_NONBLOCK from the first, skip its own F_SETFL, and then sit in a
+   blocking read(2) once the first had cleared the flag. */
+static int sp_io_fifo_state(sp_File *f) {
+  FILE *fp = sp_io_use(f);
+  int fd = fileno(fp), n = 0, ans = 1;
+  /* the stream's lock first, then the mutex: the mutex is never held while
+     waiting for a stream that another thread holds in a read(2) */
+  flockfile(fp);
+  if (sp_io_pending(f) == 0 && (ioctl(fd, FIONREAD, &n) != 0 || n <= 0)) {
+    char ch;
+    ssize_t r;
+#ifdef SP_THREADS
+    pthread_mutex_lock(&sp_io_nb_mu);
+#endif
+    int fl = fcntl(fd, F_GETFL);
+    if (fl >= 0 && !(fl & O_NONBLOCK)) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    do { r = read(fd, &ch, 1); } while (r < 0 && errno == EINTR);
+    int e = errno;
+    if (fl >= 0 && !(fl & O_NONBLOCK)) fcntl(fd, F_SETFL, fl);
+#ifdef SP_THREADS
+    pthread_mutex_unlock(&sp_io_nb_mu);
+#endif
+    if (r == 1) ungetc((unsigned char)ch, fp);
+    else if (r == 0) ans = 0;
+    else if (e == EAGAIN || e == EWOULDBLOCK) ans = -1;
+  }
+  if (ans == 1) clearerr(fp);   /* a stream at its end reads a later writer's bytes */
+  funlockfile(fp);
+  sp_io_unuse(f);
+  return ans;
+}
+
+/* The read park of a named FIFO: 1 for bytes (or the handle closed), 0 at
+   the end */
+static int sp_io_park_named_fifo(sp_File *f, int fd) {
+  for (int ms = 1;; ms = ms < 64 ? ms * 2 : 100) {
+    if (SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) return 1;
+    int a = sp_io_fifo_state(f);
+    if (a >= 0) return a;
+#ifdef SP_THREADS
+    extern int sp_sched_wait_io_timeout_unless(int, short, double, const unsigned char *);
+    sp_sched_wait_io_timeout_unless(fd, POLLIN, ms / 1000.0, &f->closed);
+#else
+    extern void sp_Thread_pass(void);
+    extern int sp_sched_other_threads_live(void);
+    struct pollfd p = { .fd = fd, .events = POLLIN, .revents = 0 };
+    if (SP_SIG_BLOCKING(poll(&p, 1, sp_sched_other_threads_live() ? 1 : ms)) <= 0) sp_Thread_pass();
+#endif
+  }
+}
+#endif
+
 /* The read buffer of a handle with own_buf set: rbuf[rpos, rlen) are the
    bytes read from the descriptor and not yet taken. It starts at
    SP_IO_RBUF_MIN bytes, grows only for an ungetc in front of a full one, and
@@ -985,6 +1082,15 @@ static int sp_io_wait_readable_probe(sp_File *f, int probe) {SP_GC_ROOT(f);
   int fd = fileno(fp);
   sp_io_unuse(f);
   if (buffered > 0) return 1;
+#ifdef __APPLE__
+  /* (sp_io_fifo_state returns 0 for a read(2) of 0; a blocking read(2)
+     here would wait on a writer that opens in between and sends nothing) */
+  if (!f->is_sock && sp_io_named_fifo(fd)) {
+    int a = sp_io_park_named_fifo(f, fd);
+    if (SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) sp_raise_cls("IOError", "stream closed in another thread");
+    return a;
+  }
+#endif
   if (probe && f->is_sock && sp_sock_read_answers_now(fd)) return 1;
   { int vt = sp_io_tty_poll_vtime(fd);
     /* a background process reads at once: the kernel answers the read with
@@ -2751,14 +2857,22 @@ sp_int sp_sock_listen(sp_File *f, sp_int backlog) {SP_GC_ROOT(f);
    both its Errno parent and the IO::Wait* module (see lib/sp_exc.c). */
 /* O_NONBLOCK is set for the duration of one call and put back: leaving it on
    would make a later blocking #gets treat EAGAIN as EOF. `fd` is the
-   descriptor of a handle the caller holds a use of, for the call between. */
+   descriptor of a handle the caller holds a use of, for the call between.
+   The two hold sp_io_nb_mu, so the call between must not raise: its read(2)
+   is a plain one, which O_NONBLOCK keeps from waiting. */
 static int sp_io_nb_begin(int fd) {
+#ifdef SP_THREADS
+  pthread_mutex_lock(&sp_io_nb_mu);
+#endif
   int fl = fcntl(fd, F_GETFL);
   if (fl >= 0 && !(fl & O_NONBLOCK)) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
   return fl;
 }
 static void sp_io_nb_end(int fd, int saved) {
   if (saved >= 0 && !(saved & O_NONBLOCK)) fcntl(fd, F_SETFL, saved);
+#ifdef SP_THREADS
+  pthread_mutex_unlock(&sp_io_nb_mu);
+#endif
 }
 
 static ssize_t sp_io_read_chunk_timed(sp_File *f, char *buf, size_t count) {
@@ -2788,7 +2902,7 @@ static ssize_t sp_io_read_chunk_timed(sp_File *f, char *buf, size_t count) {
     sp_io_wait_deadline(f, POLLIN, deadline);
     int fd = fileno(sp_io_use(f));
     int saved = sp_io_nb_begin(fd);
-    ssize_t got = SP_SIG_BLOCKING(read(fd, buf, count));
+    ssize_t got = read(fd, buf, count);
     int error = errno;
     sp_io_nb_end(fd, saved);
     sp_io_unuse(f);
@@ -2855,8 +2969,13 @@ sp_File *sp_sock_accept_nb(sp_File *f, sp_bool exc) {SP_GC_ROOT(f);
   int e = errno;
   sp_io_nb_end(lfd, saved);
   sp_io_fd_unuse(f);
+  /* the signals recorded meanwhile run now, with the lock given back: the
+     accepted socket is a handle first, so a raise from them leaves no
+     descriptor behind */
+  extern void sp_sig_after_wait(void);
+  if (fd >= 0) { sp_File *a = sp_io_fdopen_sock(fd, sp_sock_accepted_kind(f)); SP_GC_ROOT(a); sp_sig_after_wait(); return a; }
+  sp_sig_after_wait();
   errno = e;
-  if (fd >= 0) return sp_io_fdopen_sock(fd, sp_sock_accepted_kind(f));
   if (sp_sock_would_block()) {
     if (!exc) return NULL;
     sp_sock_raise_wait(0, "accept(2)");
@@ -3017,7 +3136,7 @@ const char *sp_sock_read_nb(sp_File *f, sp_int len, sp_bool exc, sp_bool is_recv
   }
   if (n == 0) {   /* nothing held, or another reader took it first */
     int saved = sp_io_nb_begin(fileno(fp));
-    do { n = SP_SIG_BLOCKING(read(fileno(fp), buf, (size_t)len)); } while (n < 0 && errno == EINTR);
+    do { n = read(fileno(fp), buf, (size_t)len); } while (n < 0 && errno == EINTR);
     int e = errno;
     sp_io_nb_end(fileno(fp), saved);
     errno = e;
@@ -3175,11 +3294,20 @@ sp_File *sp_sock_accept(sp_File *f) {SP_GC_ROOT(f);
   {
     /* the listen fd stays non-blocking, as the threaded sp_net_accept_unless
        leaves it: an O_NONBLOCK set and cleared around one try would race
-       another thread waiting in that accept */
+       another thread waiting in that accept. The set and the try hold
+       sp_io_nb_mu, so an accept_nonblock's sp_io_nb_end, which puts back
+       the flags it read before the set, cannot leave the try's accept(2)
+       waiting on a blocking descriptor. */
     int lfd = fileno(sp_io_use(f));
+#ifdef SP_THREADS
+    pthread_mutex_lock(&sp_io_nb_mu);
+#endif
     sp_net_set_nonblock(lfd);
     int fd = sp_net_accept_nb(lfd);
     int e = errno;
+#ifdef SP_THREADS
+    pthread_mutex_unlock(&sp_io_nb_mu);
+#endif
     sp_io_unuse(f);
     if (fd >= 0) return sp_io_fdopen_sock(fd, sp_sock_accepted_kind(f));
     errno = e;

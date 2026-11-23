@@ -35152,38 +35152,6 @@ static void fwd_memo_fresh(Compiler *c) {
   g_fwd_rest = sp_xcalloc((size_t)g_fwd_n + 1, sizeof(unsigned));
   g_fwd_codegen = 1;
 }
-/* Each answers 1 when it appends, 0 when it does not, and -1 when it cannot
-   tell -- a POLY hand-on past the depth bound -- which the refusal takes as
-   appending, so an answer cut short is refused rather than copied. */
-int fwd_rest_elem_appends(Compiler *c, int mi, int i) {
-  if (mi < 0 || mi >= c->nscopes || i < 0 || c->scopes[mi].rest_idx < 0) return 0;
-  fwd_memo_fresh(c);
-  unsigned rb = fwd_rest_bits(c, mi);
-  if (i < 16 ? (rb >> i) & 1u : (rb & FWD_REST_PAST) != 0) return 1;
-  return rb & FWD_REST_OPEN ? -1 : 0;
-}
-int fwd_param_appends_at(Compiler *c, int mi, int j) {
-  if (mi < 0 || mi >= c->nscopes || j < 0) return 0;
-  fwd_memo_fresh(c);
-  int outer = g_fwd_taint;
-  g_fwd_taint = 0;
-  int r = fwd_param_appends(c, mi, j, 0);
-  if (!r && (g_fwd_taint & 2)) r = -1;
-  g_fwd_taint = outer;
-  return r;
-}
-int fwd_poly_param_appends(Compiler *c, int mi, int j) {
-  if (mi < 0 || mi >= c->nscopes || j < 0 || j >= c->scopes[mi].nparams) return 0;
-  LocalVar *q = c->scopes[mi].pnames[j] ? scope_local(&c->scopes[mi], c->scopes[mi].pnames[j]) : NULL;
-  if (!q || q->type != TY_POLY || an_param_mutated_in_place(c, mi, j)) return 0;
-  fwd_memo_fresh(c);
-  int outer = g_fwd_taint;
-  g_fwd_taint = 0;
-  int r = fwd_poly_param_handed_on(c, mi, j, 0);
-  if (!r && (g_fwd_taint & 2)) r = -1;
-  g_fwd_taint = outer;
-  return r;
-}
 
 /* A String parameter a `super` hands on to a parameter that appends: one
    an included module's copy takes boxed, which no override family widens

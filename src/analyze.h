@@ -1450,7 +1450,6 @@ int dyn_block_appends(Compiler *c, int blk, int k);
    one binds to a parameter, and whether the initialize appends to it. */
 int ctor_call_targets(Compiler *c, int u, int *first, int *boxed, int *out, int cap);
 int ctor_param_arg(Compiler *c, Scope *m, int u, int first, int j);
-int ctor_param_appends(Compiler *c, int mi, int j);
 int ctor_param_reads_only(Compiler *c, int mi, int j);
 int ctor_arg_in_splat(Compiler *c, int u, int a);
 int an_indexed_each_source(const NodeTable *nt, int recv);

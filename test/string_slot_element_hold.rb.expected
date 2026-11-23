@@ -1,0 +1,10 @@
+["i1", true]
+["g2", true]
+["k3", true]
+["c4", true]
+["i15", true]
+["g26", true]
+["k37", true]
+["i158", true]
+FrozenError
+NoMethodError

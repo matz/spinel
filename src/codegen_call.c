@@ -30688,8 +30688,8 @@ static void refuse_thread_copies(Compiler *c, int id) {
     unsupported_feature(c, nt_int(nt, args[k], "node_line", 0) > 0 ? args[k] : id, msg);
   }
 }
-/* The refusals a call still carries: a `scrub!` block, a `tap` on a fresh
-   String, and a Thread or Fiber argument. */
+/* The refusals a call still carries: a `scrub!` block and a Thread or Fiber
+   argument. */
 static void refuse_call_limits(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
@@ -30699,20 +30699,6 @@ static void refuse_call_limits(Compiler *c, int id) {
       (comp_recv_type(c, recv) == TY_STRING || comp_recv_type(c, recv) == TY_STRBUF) &&
       nt_ref(nt, id, "block") >= 0)
     unsupported_feature(c, id, "String#scrub! with a block is not yet supported: the block would be ignored");
-  int blk = nt_ref(nt, id, "block");
-  if (recv >= 0 && blk >= 0 && sp_streq(name, "tap") && dyn_block_appends(c, blk, 0)) {
-    TyKind rt = comp_ntype(c, recv);
-    NodeKind rk = nt_kind(nt, recv);
-    if ((rt == TY_STRING || rt == TY_STRBUF) &&
-        rk != NK_LocalVariableReadNode && rk != NK_StringNode && rk != NK_InterpolatedStringNode) {
-      /* a block parameter the rule made the handle takes the receiver as
-         one (emit_tap_then_expr) */
-      const char *tpn = block_param_name(c, blk, 0);
-      LocalVar *tpv = tpn ? scope_local(comp_scope_of(c, blk), tpn) : NULL;
-      if (!(repr_of_slot(c, tpv).handle))
-        unsupported_feature(c, id, "a String is not yet shared by reference through tap on a fresh String");
-    }
-  }
   refuse_thread_copies(c, id);
 }
 

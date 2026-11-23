@@ -1405,7 +1405,6 @@ typedef struct {
   const char *unlifted;  /* a target reached through a path not shared yet ("bind", "curry") */
   int argc1;             /* the call's count of plain positional arguments, plus one; 0 if not known */
 } DynReach;
-/* The keyword arm (`f.call(k1: s)`): what the targets do with keyword `key`. */
 /* A keyword-hash element's Symbol key, and its value node in *val. */
 const char *dyn_kw_elem_key(Compiler *c, int el, int *val);
 int dyn_call_site(Compiler *c, int n);
@@ -1421,11 +1420,9 @@ int dyn_open_site(Compiler *c, int n, int *shift);
    parameter that appends to it: 1 also for a subtree too deep to be walked
    to the bottom */
 int an_subtree_may_lend_local(Compiler *c, int node, const char *vn);
-/* 1 appends, 0 does not, -1 cannot tell (refused as appending) */
 int refl_im_params_call(Compiler *c, int id);
-/* A literal block a splat into a yield or instance_exec reaches, whose every
-   parameter it appends to takes the handle the gathered Array holds
-   (block_splat_pull_args). */
+/* Does literal block blk append to its parameter k, in place or by handing
+   it on to one that does? */
 int dyn_block_appends(Compiler *c, int blk, int k);
 /* `new` and `raise C, s` into an initialize that appends to a String
    parameter (#6179): the initialize methods a call reaches, the argument

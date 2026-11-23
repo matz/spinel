@@ -33144,7 +33144,7 @@ static int ctor_convert_params(Compiler *c) {
 /* The initialize methods `new` or `raise` call `u` can reach, into out[]
    (at most cap; a cap of c->nscopes holds any set, each target being a
    scope of its own, and the callers pass that: a set cut short would leave
-   an arm the pull and the refusal never see), with *first the index of the call's first argument the
+   an arm the pull never sees), with *first the index of the call's first argument the
    initialize binds (1 for `raise C, s`) and *boxed set when the call
    dispatches on a class value and so hands its arguments over boxed. `C.new`
    reaches C's; `new` or `self.new` in a class method, the class's and its
@@ -33345,7 +33345,7 @@ static int ctor_pull_args(Compiler *c) {
              read is marked, as a dynamic call's splat does (#5957's container
              rule). A String-only Array holds bytes until
              promote_spread_string_args marks the element a parameter that
-             appends is placed on; the emitter refuses what is left. */
+             appends is placed on; what is left is left as it is. */
           int sx = ak == NK_LocalVariableReadNode ? ctor_arg_in_splat(c, u, a) : -1;
           if (sx >= 0) {
             if (comp_ntype(c, sx) == TY_POLY_ARRAY) changed |= dyn_pull_arg(c, a, 1);
@@ -33456,7 +33456,7 @@ static void dyn_site_kw_reach(Compiler *c, int n, const char *key, DynReach *r) 
   }
   else if (dyn_open_site(c, n, &shift)) {
     /* a curried proc does not pass keywords on as keywords (CRuby counts
-       them as a position and raises), so it is no keyword site: refused */
+       them as a position and raises), so it is no keyword site */
     if (!shift && comp_ntype(c, nt_ref(nt, n, "receiver")) == TY_CURRY) { r->unlifted = "curry"; return; }
     if (shift) dyn_reach_kw(c, nt_ref(nt, n, "receiver"), key, 0, r);
     else r->unknown = 1;
@@ -33561,7 +33561,7 @@ static int dyn_pull_site_args(Compiler *c, int n) {
     if (!already) {
       DynReach r;
       dyn_site_reach(c, n, k, &r);
-      if (r.unlifted) continue;   /* refused by the emitter */
+      if (r.unlifted) continue;   /* left as it is */
       if (!r.app && !(r.unknown && dyn_any_appender(c))) continue;
     }
     changed |= dyn_pull_arg(c, av[k], 1);
@@ -34704,7 +34704,7 @@ static unsigned fwd_rest_bits(Compiler *c, int mi);
    method still being asked (a cycle of forwarders), 2 the depth bound. */
 static int g_fwd_taint;
 /* How deep the POLY hand-ons one query follows, in steps (two a hand-on):
-   a chain longer than that is refused rather than followed on down the C
+   a chain longer than that is cut off rather than followed on down the C
    stack. Inside a rest forwarder being asked, where nothing is remembered,
    the walk stops after two hand-ons, as before. */
 #define FWD_POLY_DEPTH 512
@@ -34712,7 +34712,7 @@ static int g_fwd_taint;
 /* fwd_rest_bits beside the elements' bits 0-15: an element at offset 16 or
    more, past what the bits and the dynamic masks hold, reaches a parameter
    that appends; and an answer below was cut at the bound. Either way the
-   caller's String cannot be pulled in, and the refusal takes it. */
+   caller's String is not pulled in. */
 #define FWD_REST_PAST 0x10000u
 #define FWD_REST_OPEN 0x20000u
 static int g_fwd_rest_depth;   /* forwarders being asked, nested */

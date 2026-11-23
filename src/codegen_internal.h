@@ -3506,7 +3506,6 @@ int emit_index_opw_value_taken(void);
 extern const char *g_iow_recv_ref;
 extern const char *g_iow_key_ref;
 
-
 /* ---- nil out of band: sp_oint / sp_ofloat (codegen_util.c) ----
    No bit pattern of an sp_int or an sp_float means nil. A nullable Integer
    or Float is carried as an sp_oint / sp_ofloat (value + nil flag) in a

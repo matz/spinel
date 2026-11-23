@@ -32487,29 +32487,6 @@ static void dyn_reach_kw(Compiler *c, int v, const char *key, int depth, DynReac
   }
   r->unknown = 1;
 }
-/* The keyword arm of dyn_call_reach: what the targets of dynamic call `n` do
-   with its keyword `key`. */
-void dyn_call_kw_reach(Compiler *c, int n, const char *key, DynReach *r) {
-  memset(r, 0, sizeof *r);
-  if (!g_dyn.fresh) dyn_memo_reset(c);
-  dyn_reach_kw(c, nt_ref(c->nt, n, "receiver"), key, 0, r);
-  if (r->unknown && !r->app && dyn_any_kw_appender(c)) r->app = 1;
-}
-/* Does method `mi` append to its keyword `key`? *j_out: its index, or -1. */
-int dyn_method_kw_appends(Compiler *c, int mi, const char *key, int *j_out) {
-  if (!g_dyn.fresh) dyn_memo_reset(c);
-  *j_out = -1;
-  if (mi < 0 || mi >= c->nscopes || !key) return 0;
-  return (int)(dyn_meth_kw_bits(c, mi, key, j_out) & 1u);
-}
-/* The keyword arm of dyn_value_reach: a value `v` (-1: unknown). */
-void dyn_value_kw_reach(Compiler *c, int v, const char *key, DynReach *r) {
-  memset(r, 0, sizeof *r);
-  if (!g_dyn.fresh) dyn_memo_reset(c);
-  if (v < 0) r->unknown = 1;
-  else dyn_reach_kw(c, v, key, 0, r);
-  if (r->unknown && !r->app && dyn_any_kw_appender(c)) r->app = 1;
-}
 /* The keyword a KeywordHashNode element binds by name: its Symbol key, when
    its value is a plain local read; NULL for anything else. */
 const char *dyn_kw_elem_key(Compiler *c, int el, int *val) {
@@ -32867,19 +32844,6 @@ int dyn_open_site(Compiler *c, int n, int *shift) {
   if (rt == TY_CURRY) return 1;
   return rt == TY_POLY && dyn_may_callable(c, r, 0);
 }
-void dyn_open_reach(Compiler *c, int n, int k, DynReach *r) {
-  int shift;
-  memset(r, 0, sizeof *r);
-  if (!g_dyn.fresh) dyn_memo_reset(c);
-  if (dyn_open_site(c, n, &shift)) {
-    /* the values the boxed receiver can hold, followed as at a call on a
-       proc value: what is not followed is unknown */
-    if (!shift) r->argc1 = call_plain_argc(c, n) + 1;
-    dyn_reach_value(c, nt_ref(c->nt, n, "receiver"), k - shift, 0, r);
-  }
-  else r->unknown = 1;
-  if (r->unknown && !r->app && dyn_any_appender(c)) r->app = 1;
-}
 
 /* What the targets of dynamic call `n` do with its argument at position k
    (see DynReach). Asked by the pass below and by the emitters, which run
@@ -32900,16 +32864,6 @@ int dyn_yield_site(Compiler *c, int y) {
   if (y < 0 || nt_kind(c->nt, y) != NK_YieldNode) return -1;
   Scope *s = comp_scope_of(c, y);
   return s && s->name && s->is_lowered_yield ? (int)(s - c->scopes) : -1;
-}
-/* What the blocks method mi's call sites pass do with position k: the yield
-   of a method emitted in proc form, whose block is a parameter. */
-void dyn_blk_reach(Compiler *c, int mi, int k, DynReach *r) {
-  memset(r, 0, sizeof *r);
-  if (!g_dyn.fresh) dyn_memo_reset(c);
-  unsigned bits = dyn_blk_bits(c, mi);
-  if (bits & DYN_OPEN) r->unknown = 1;
-  dyn_fold(r, bits, k, 1, 0, TY_UNKNOWN);
-  if (r->unknown && !r->app && dyn_any_appender(c)) r->app = 1;
 }
 /* The types position k's parameter has in the blocks method mi's call sites
    pass (mi a proc form: the method it copies), into out: the distinct ones,
@@ -32978,43 +32932,10 @@ int dyn_yield_live(Compiler *c, int mi, int k) {
   unsigned bits = dyn_blk_bits(c, mi);
   return !(bits & DYN_OPEN) && !(bits & (1u << (16 + k)));
 }
-/* Does lowered method `mi` yield its parameter j to a block that appends
-   to it? The parameter is then the handle (dyn_pull_site_args), and a
-   caller's String that cannot be pulled into it is refused. */
-int dyn_yield_param_appends(Compiler *c, int mi, int j) {
-  const NodeTable *nt = c->nt;
-  if (mi < 0 || mi >= c->nscopes || !c->scopes[mi].is_lowered_yield) return 0;
-  Scope *m = &c->scopes[mi];
-  if (j < 0 || j >= m->nparams || !m->pnames[j]) return 0;
-  for (int y = comp_kind_first(c, NK_YieldNode); y >= 0; y = comp_kind_next(c, y)) {
-    if (nt_kind(nt, y) != NK_YieldNode || comp_scope_of(c, y) != m) continue;
-    int ac; const int *av = nt_call_args(nt, y, &ac);
-    for (int k = 0; k < ac && k < DYN_ARGS; k++) {
-      if (nt_kind(nt, av[k]) == NK_SplatNode) break;
-      if (nt_kind(nt, av[k]) != NK_LocalVariableReadNode || !nt_str(nt, av[k], "name") ||
-          !sp_streq(nt_str(nt, av[k], "name"), m->pnames[j])) continue;
-      DynReach r;
-      dyn_yield_reach(c, y, k, &r);
-      if (r.app) return 1;
-    }
-  }
-  return 0;
-}
 /* The emitters' memo is filled from the settled types; the analysis marks it
    stale whenever a pass may change them. */
 static void dyn_memo_stale(void) { g_dyn.fresh = 0; }
 
-/* The same questions for the paths not shared yet, which the emitters refuse
-   rather than compile with the append lost (refuse_string_copy): does method
-   `mi` append to its positional parameter j, does literal block `blk` append
-   to its parameter k, what can a block argument's value `v` do at position k,
-   and does the program append through any dynamic target at all. */
-int dyn_method_appends(Compiler *c, int mi, int j) {
-  if (!g_dyn.fresh) dyn_memo_reset(c);
-  if (mi < 0 || mi >= c->nscopes || j < 0 || j >= DYN_ARGS) return 0;
-  if (j >= dyn_method_nreq(c, &c->scopes[mi])) return 0;
-  return (dyn_meth_bits(c, mi) >> j) & 1u;
-}
 int dyn_block_appends(Compiler *c, int blk, int k) {
   if (!g_dyn.fresh) dyn_memo_reset(c);
   if (blk < 0 || k < 0 || k >= DYN_ARGS) return 0;

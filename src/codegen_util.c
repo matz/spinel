@@ -1723,11 +1723,8 @@ const char *g_yield_proc_ref = NULL;
    set it could name one (`run(s, &method(:m))`, `run(s, &pr)`), and the ref
    it was named for: a yield checks the pair still matches before it trusts
    the node, since the ref is swapped in more places than this is. -1 when
-   unknown. Read by refuse_yield_string_copies (#6179). */
+   unknown. */
 int g_yield_proc_expr = -1;
-/* The method whose call sites pass the block, when the yield is in a proc
-   form and the proc is its block parameter; else -1. */
-int g_yield_proc_method = -1;
 const char *g_yield_proc_expr_ref = NULL;
 /* The inlined call's return-slot type while g_yield_proc_ref is set: sp_proc_call
    yields poly, but the slot may be concrete (the analyzer typed this forwarding

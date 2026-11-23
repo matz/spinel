@@ -1106,7 +1106,6 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
     int pargc = argc;
     if (nt_argv_kwh(nt, argv, argc) >= 0) pargc = argc - 1;
     arg_layout(c, m, argv, pargc, pargc < argc ? argv[pargc] : -1, 1, &L);
-    refuse_yield_handle_args(c, id);
   }
 
   /* declare method locals under renamed names */
@@ -1346,19 +1345,10 @@ const char *blockless_block_param_call_name(Compiler *c, int id) {
    the args are collected into an array and spread at run time. */
 void emit_proc_yield(Compiler *c, const char *ref, int yargc, const int *yargv, Buf *b) {
   int pf_src = 0;   /* the proc form whose own block this yields to, + 1 */
-  /* the proc behind the yield, when the inline that drives it named one */
-  { int sv = g_yield_proc_expr;
-    if (!ref || g_yield_proc_expr_ref != g_yield_proc_ref || ref != g_yield_proc_ref) g_yield_proc_expr = -1;
-    /* a proc form's own block: the blocks its source method's calls pass */
-    Scope *ys = yargc > 0 ? comp_scope_of(c, yargv[0]) : NULL;
-    g_yield_proc_method = -1;
-    if (ref && ys && ys->is_proc_form && ys->blk_param && !strncmp(ref, "lv_", 3) && sp_streq(ref + 3, ys->blk_param)) {
-      g_yield_proc_method = proc_form_source(c, (int)(ys - c->scopes));
-      pf_src = (int)(ys - c->scopes) + 1;
-    }
-    refuse_yield_string_copies(c, yargc, yargv);
-    g_yield_proc_method = -1;
-    g_yield_proc_expr = sv; }
+  /* a proc form's own block: the blocks its source method's calls pass */
+  { Scope *ys = yargc > 0 ? comp_scope_of(c, yargv[0]) : NULL;
+    if (ref && ys && ys->is_proc_form && ys->blk_param && !strncmp(ref, "lv_", 3) && sp_streq(ref + 3, ys->blk_param))
+      pf_src = (int)(ys - c->scopes) + 1; }
   if (call_args_need_spread(c->nt, yargv, yargc)) {
     char kwp[24];
     int ta = emit_spread_args_kw(c, yargv, yargc, kwp, sizeof kwp);
@@ -2735,8 +2725,6 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
   bi.cnt = bi.cs_nren - bi.bi_nren;
   #define BI_BLOCK_SIDE() bi_block_side(&bi)
   #define BI_METHOD_SIDE() bi_method_side(&bi)
-  refuse_yield_splat(c, blk, yc, yargs);
-  refuse_yield_capwrap(c, blk, yc, yargs);
   if (as_expr) buf_puts(b, "({ ");
   /* Bind the call's literal block as a value; lexical yield stays unchanged. */
   const char *bpn = used_block_param(c, blk);

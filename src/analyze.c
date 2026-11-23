@@ -33328,12 +33328,6 @@ static unsigned ctor_append_bits(Compiler *c, int mi) {
   }
   return g_dyn.ctor[mi];
 }
-/* For the emitters' refusal: does initialize `mi` append to parameter j? */
-int ctor_param_appends(Compiler *c, int mi, int j) {
-  if (!g_dyn.fresh) dyn_memo_reset(c);
-  if (mi < 0 || mi >= c->nscopes || j < 0 || j >= DYN_ARGS) return 0;
-  return (ctor_append_bits(c, mi) >> j) & 1u;
-}
 /* For the binders: does initialize `mi` only read its parameter j's bytes
    (the receiver of a String method that answers a new value, printed,
    interpolated), in a program where some initialize appends to one? A

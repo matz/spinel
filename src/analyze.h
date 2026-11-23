@@ -1389,9 +1389,6 @@ typedef struct {
   int argc1;             /* the call's count of plain positional arguments, plus one; 0 if not known */
 } DynReach;
 /* The keyword arm (`f.call(k1: s)`): what the targets do with keyword `key`. */
-void dyn_call_kw_reach(Compiler *c, int n, const char *key, DynReach *r);
-void dyn_value_kw_reach(Compiler *c, int v, const char *key, DynReach *r);
-int dyn_method_kw_appends(Compiler *c, int mi, const char *key, int *j_out);
 /* A keyword-hash element's Symbol key, and its value node in *val. */
 const char *dyn_kw_elem_key(Compiler *c, int el, int *val);
 int dyn_call_site(Compiler *c, int n);
@@ -1399,14 +1396,10 @@ void dyn_call_reach(Compiler *c, int n, int k, DynReach *r);
 void dyn_value_reach(Compiler *c, int v, int k, DynReach *r);
 int dyn_yield_site(Compiler *c, int y);
 void dyn_yield_reach(Compiler *c, int y, int k, DynReach *r);
-void dyn_blk_reach(Compiler *c, int mi, int k, DynReach *r);
-int dyn_yield_param_appends(Compiler *c, int mi, int j);
 int dyn_yield_live(Compiler *c, int mi, int k);
 typedef struct { int unknown, app, keeps, n; TyKind ty[4]; } DynParams;
 void dyn_blk_params(Compiler *c, int mi, int k, DynParams *out);
 int dyn_open_site(Compiler *c, int n, int *shift);
-void dyn_open_reach(Compiler *c, int n, int k, DynReach *r);
-int dyn_method_appends(Compiler *c, int mi, int j);
 /* The code under node may append to local vn in place, or hand it to a
    parameter that appends to it: 1 also for a subtree too deep to be walked
    to the bottom */

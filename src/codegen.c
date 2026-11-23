@@ -2942,8 +2942,6 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
     }
   }
   Repr tr = repr_of(c, node);
-  if (nt_kind(c->nt, node) == NK_LocalVariableReadNode && tr.as_ty == TY_STRING && tr.poly_lift)
-    unsupported_feature(c, node, "a String is not yet shared by reference through a narrowed boxed iterator element into an appending parameter");
   {
     NodeKind bty0_k = nt_kind(c->nt, node);
     /* `*x` in a boxed value position (break *x / next *x): Ruby's

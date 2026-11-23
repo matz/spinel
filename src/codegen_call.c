@@ -16356,7 +16356,7 @@ static int emit_hash_new_block_arg(Compiler *c, int id, int argc, Buf *b) {
    reference, and a variable's or a constant's is held where it is. */
 static int array_fill_held_only_here(Compiler *c, int fill, int fh, const char *k) {
   NodeKind fk = nt_kind(c->nt, fill);
-  if (fk == NK_LocalVariableReadNode || fk == NK_InstanceVariableReadNode || repr_static_read_kind(fk)) return 0;
+  if (repr_var_read_kind(fk)) return 0;
   if (fh) return 1;
   return !is_numeric_literal_tag(k) && operand_allocates_beside(c, fill);
 }
@@ -28165,7 +28165,7 @@ int operand_allocates_beside(Compiler *c, int v) {
    the renderer's capability check), whether or not it ran already? */
 static int string_slot_read(Compiler *c, int v) {
   NodeKind k = nt_kind(c->nt, v);
-  if (k != NK_LocalVariableReadNode && k != NK_InstanceVariableReadNode && !repr_static_read_kind(k))
+  if (!repr_var_read_kind(k))
     return 0;
   return strbuf_slot_has(c, v);
 }

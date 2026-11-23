@@ -27709,9 +27709,7 @@ static int share_lift_arms(Compiler *c, int n) {
 static int share_lift_value(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, v);
-  if (k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_GlobalVariableReadNode ||
-      k == NK_ClassVariableReadNode || k == NK_ConstantReadNode || k == NK_ConstantPathNode)
-    return 0;
+  if (repr_var_read_kind(k)) return 0;
   /* (nor is a frozen literal: nothing changes it in place, and its box is
      the one object each evaluation answers, which a new handle would not
      be) */

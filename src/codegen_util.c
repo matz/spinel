@@ -2250,7 +2250,7 @@ int emit_typed_elem_coerce(Compiler *c, int node, TyKind rt, const char *what, B
        element does not reach. */
     int vn = nt_paren_single(c->nt, node);
     NodeKind vk = nt_kind(c->nt, vn);
-    if ((vk == NK_InstanceVariableReadNode || repr_static_read_kind(vk)) && strbuf_var_handle(c, vn, b)) return 1;
+    if (repr_slot_read_kind(vk) && strbuf_var_handle(c, vn, b)) return 1;
     emit_expr(c, node, b);
     return 0;
   }
@@ -2285,7 +2285,7 @@ int typed_elem_hold_may_make(Compiler *c, int node, TyKind rt) {
   if (k == NK_NilNode) return 0;
   /* a frozen literal is held as its own static object (strbuf_new_of_text) */
   if (k == NK_StringNode && nt_int(c->nt, node, "fzl", 0)) return 0;
-  int var = k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || repr_static_read_kind(k);
+  int var = repr_var_read_kind(k);
   return !(var && repr_of(c, node).handle);
 }
 /* A POLY variable's slot `ref` lifted into the shared handle as it is read
@@ -3870,8 +3870,7 @@ int strbuf_held_chain(const Compiler *c, int r) {
            strbuf_held_chain(c, nt_ref(nt, r, "receiver"));
   int rr = nt_paren_single(c->nt, nt_ref(nt, r, "receiver"));
   NodeKind rk = rr >= 0 ? nt_kind(nt, rr) : NK_NONE;
-  if (rr < 0 || rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode || rk == NK_SelfNode ||
-      repr_static_read_kind(rk)) return 0;
+  if (rr < 0 || repr_var_read_kind(rk) || rk == NK_SelfNode) return 0;
   /* a bang on a boxed receiver that is no variable (a call's answer)
      answers the receiver's box, or nil (emit_face_str_bang): the handle a
      shared String's box holds */
@@ -3983,7 +3982,7 @@ static int strbuf_bang_self_local_at(const Compiler *c, int v) {
      strbuf_held_chain): it answers that String or nil, on which this call
      raises, or under safe navigation answers nil */
   if (rk == NK_CallNode && strbuf_held_chain(c, r)) return 1;
-  if (rk == NK_InstanceVariableReadNode || repr_static_read_kind(rk))
+  if (repr_slot_read_kind(rk))
     return strbuf_var_handle((Compiler *)c, r, NULL);
   /* a reader call read as the handle on a variable or self (`o.s.strip!`),
      which emit_bang_self_handle reads once */

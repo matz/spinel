@@ -2620,7 +2620,7 @@ static void emit_boxed_strbuf(Compiler *c, int node, TyKind t, const Repr *rp, B
   }
   /* an ivar's, or a global's (--share-strings), shared handle slot */
   if (rp->strbuf_src == RS_HANDLE &&
-      (k == NK_InstanceVariableReadNode || repr_static_read_kind(k))) {
+      repr_slot_read_kind(k)) {
     Buf srefX; memset(&srefX, 0, sizeof srefX);
     if (strbuf_slot_text(c, node, &srefX)) {
       str_box_handle(b, srefX.p);

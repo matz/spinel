@@ -27671,30 +27671,6 @@ static int an_str_read_only_accessor(const char *n) {
 }
 
 const char *proc_param_name(Compiler *c, int create, int idx);
-/* A block whose body a proc inside captures its parameter from is wrapped
-   in a lambda called at once (desugar_block_capture_wrap): `{ |a| ->(__cap_a)
-   { body }.call(a) }`. The body's mutation of `a` is then one of the
-   wrapper's parameter, and it is the block's element all the same: CRuby's
-   `arr.each { |a| -> { a.upcase! }.call }` changes the Array. Answers 1 when
-   the block `blk`'s body is such a wrapper call handing it `bp` and the
-   wrapper's parameter there is mutated in place. */
-int cap_wrap_mutates_param(Compiler *c, int blk, const char *bp) {
-  const NodeTable *nt = c->nt;
-  if (!nt_int(nt, blk, "cap_wrapped", 0)) return 0;
-  int body = nt_ref(nt, blk, "body"), bn = 0;
-  const int *bv = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-  if (bn != 1 || nt_kind(nt, bv[0]) != NK_CallNode) return 0;
-  int lam = nt_ref(nt, bv[0], "receiver");
-  if (lam < 0 || nt_kind(nt, lam) != NK_LambdaNode || !nt_int(nt, lam, "cap_iife", 0)) return 0;
-  int ac; const int *av = nt_call_args(nt, bv[0], &ac);
-  for (int k = 0; k < ac; k++) {
-    if (nt_kind(nt, av[k]) != NK_LocalVariableReadNode || !nt_str(nt, av[k], "name") ||
-        !sp_streq(nt_str(nt, av[k], "name"), bp)) continue;
-    const char *wn = proc_param_name(c, lam, k);
-    if (wn && strbuf_mut_kind(c, wn, comp_scope_of(c, lam)) == 1) return 1;
-  }
-  return 0;
-}
 
 /* --share-strings (#6765): apply the one rule. Every slot that can hold a
    String is the shared handle (slot_holders); this sets the flags repr_of
@@ -34028,10 +34004,6 @@ static void block_splat_mark(Compiler *c, int blk, int on) {
   }
   g_bsplat[blk] = (unsigned char)on;
 }
-int block_splat_shares(Compiler *c, int blk) {
-  (void)c;
-  return blk >= 0 && blk < g_bsplat_cap && g_bsplat[blk];
-}
 /* Does a call under `node` hand local `vn` as a plain argument to a method
    parameter the method appends to? */
 static int subtree_hands_to_appender(Compiler *c, int node, const char *vn, int depth) {
@@ -34522,38 +34494,6 @@ static int an_local_array_changed_scan(Compiler *c, const char *xn, Scope *xs) {
     for (int k = 0; k < ac; k++)
       if (nt_kind(nt, av[k]) == NK_LocalVariableReadNode && nt_str(nt, av[k], "name") &&
           sp_streq(nt_str(nt, av[k], "name"), xn)) return 1;
-  }
-  return 0;
-}
-int an_local_array_changed_x(Compiler *c, const char *xn, Scope *xs) { return an_local_array_changed(c, xn, xs); }
-/* ...and does it store a String the container rule cannot make the handle:
-   another Array's contents (`replace`, `concat`), or a global, a class
-   variable, an instance variable, a block's parameter pushed into it? */
-int an_local_array_stores_unshared(Compiler *c, const char *xn, Scope *xs) {
-  const NodeTable *nt = c->nt;
-  if (!xn || !xs) return 1;
-  for (int u = comp_scall_first(c, (int)(xs - c->scopes)); u >= 0; u = comp_scall_next(c, u)) {
-    if (nt_kind(nt, u) != NK_CallNode) continue;
-    const char *un = nt_str(nt, u, "name");
-    int r = nt_ref(nt, u, "receiver");
-    if (!un || r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode || !nt_str(nt, r, "name") ||
-        !sp_streq(nt_str(nt, r, "name"), xn) || comp_scope_of(c, r) != xs) continue;
-    if (sp_streq(un, "replace") || sp_streq(un, "concat")) return 1;
-    if (!(sp_streq(un, "<<") || sp_streq(un, "push") || sp_streq(un, "append") || sp_streq(un, "unshift") ||
-          sp_streq(un, "prepend") || sp_streq(un, "insert") || sp_streq(un, "[]="))) continue;
-    int ac; const int *av = nt_call_args(nt, u, &ac);
-    for (int k = 0; k < ac; k++) {
-      NodeKind ak = nt_kind(nt, av[k]);
-      TyKind at = comp_ntype(c, av[k]);
-      if (at != TY_STRING && at != TY_STRBUF && at != TY_POLY) continue;
-      if (ak == NK_GlobalVariableReadNode || ak == NK_ClassVariableReadNode || ak == NK_InstanceVariableReadNode)
-        return 1;
-      if (ak == NK_LocalVariableReadNode) {
-        const char *vn = nt_str(nt, av[k], "name");
-        LocalVar *lv = vn ? scope_local(xs, vn) : NULL;
-        if (lv && lv->is_block_param) return 1;
-      }
-    }
   }
   return 0;
 }

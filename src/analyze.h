@@ -1430,8 +1430,6 @@ int dyn_method_appends(Compiler *c, int mi, int j);
    parameter that appends to it: 1 also for a subtree too deep to be walked
    to the bottom */
 int an_subtree_may_lend_local(Compiler *c, int node, const char *vn);
-int an_local_array_changed_x(Compiler *c, const char *xn, Scope *xs);
-int an_local_array_stores_unshared(Compiler *c, const char *xn, Scope *xs);
 /* 1 appends, 0 does not, -1 cannot tell (refused as appending) */
 int refl_im_params_call(Compiler *c, int id);
 /* A boxed parameter's argument a literal block appends to through a yield
@@ -1440,7 +1438,6 @@ int yield_poly_arg_wants_handle(Compiler *c, int a);
 /* A literal block a splat into a yield or instance_exec reaches, whose every
    parameter it appends to takes the handle the gathered Array holds
    (block_splat_pull_args). */
-int block_splat_shares(Compiler *c, int blk);
 int dyn_block_appends(Compiler *c, int blk, int k);
 /* `new` and `raise C, s` into an initialize that appends to a String
    parameter (#6179): the initialize methods a call reaches, the argument
@@ -1874,7 +1871,6 @@ int gather_reaches(Compiler *c, Scope *m, const int *argv, int pos_argc, int gat
    passes them as keywords, which such a method takes positionally. */
 int zsuper_kw_positional(Compiler *c, Scope *s, Scope *pm);
 int an_thread_arg_block(Compiler *c, int n);
-int cap_wrap_mutates_param(Compiler *c, int blk, const char *bp);
 int std_stream_boxed(Compiler *c, const char *nm);   /* $stdout/$stderr may hold a non-IO */
 int gvar_has_write(Compiler *c, const char *name);   /* is global name (no `$`) assigned anywhere */
 int std_stream_assigned(Compiler *c, const char *nm);   /* ... or is assigned at all */

@@ -32952,9 +32952,7 @@ void dyn_value_reach(Compiler *c, int v, int k, DynReach *r) {
 /* Pull a String variable at a dynamic call into the shared handle: its read
    is marked strbuf_box, so the argument is the handle and the call boxes it
    as one. Answers 1 when it changed anything. A variable this cannot pull --
-   a block parameter, a captured local, an ivar -- stays a plain String, and
-   the emitter refuses the call (refuse_string_copy), never compiling the
-   append away. An element of a local Array literal splatted into the call
+   a block parameter, a captured local, an ivar -- is left as it is. An element of a local Array literal splatted into the call
    (`s = [v]; f.call(*s)`) leaves its read unmarked (`mark_read` 0): the
    container rule (promote_shared_stored_strings) widens the Array to hold
    the handle and marks the read itself, and a read marked here first kept
@@ -33086,9 +33084,8 @@ static unsigned ctor_append_scan(Compiler *c, int mi, unsigned *kept_out) {
   return app;
 }
 
-/* ...memoized for the emitters' refusal, which asks after the last pass.
-   The pass itself scans: converting a parent moves a child's answer within
-   it. */
+/* ...memoized for the readers that ask after the last pass. The pass itself
+   scans: converting a parent moves a child's answer within it. */
 static unsigned ctor_append_bits(Compiler *c, int mi) {
   if (mi < 0 || mi >= g_dyn.nscope) return 0;
   if (!(g_dyn.ctor[mi] & DYN_DONE)) {
@@ -33272,10 +33269,9 @@ static int ctor_param_can_share(Compiler *c, int mi, LocalVar *q) {
    at that argument, not only the ones that append: a class it reaches that
    keeps the String (`@s = s`) then keeps the caller's own, as in CRuby,
    where an arm reading a plain String would have taken the handle's live
-   bytes. When one of them cannot take it, the read stays a copy, and the
-   emitter refuses the call. What cannot be pulled -- a block's parameter,
-   a captured local, a global -- is refused the same way
-   (refuse_string_copies). */
+   bytes. When one of them cannot take it, the read is left as it is, and so
+   is what cannot be pulled -- a block's parameter, a captured local, a
+   global. */
 static int ctor_pull_args(Compiler *c) {
   const NodeTable *nt = c->nt;
   int any = 0;
@@ -33590,26 +33586,6 @@ static int dyn_pull_site_args(Compiler *c, int n) {
    parameter is pulled in (dyn_pull_arg a yield's variables,
    pull_args_into_handle_params a method's callers). A program that yields
    no handle into an appending block keeps its C. */
-/* The arguments yield_splice_handles found going into a boxed parameter
-   that the call's block appends to through a yield: a local is pulled into
-   the handle there, and the emitter refuses any other String variable
-   (refuse_yield_handle_args), which would go into the box as a copy. */
-static unsigned char *g_ypoly_need;
-static int g_ypoly_cap;
-static void yield_poly_need_mark(Compiler *c, int a) {
-  if (a < 0) return;
-  if (a >= g_ypoly_cap) {
-    int n = c->nt->count > a ? c->nt->count : a + 1;
-    unsigned char *p = sp_xrealloc(g_ypoly_need, (size_t)n);
-    memset(p + g_ypoly_cap, 0, (size_t)(n - g_ypoly_cap));
-    g_ypoly_need = p; g_ypoly_cap = n;
-  }
-  g_ypoly_need[a] = 1;
-}
-int yield_poly_arg_wants_handle(Compiler *c, int a) {
-  (void)c;
-  return a >= 0 && a < g_ypoly_cap && g_ypoly_need[a];
-}
 /* The keywords of a spliced yield (`yield(k: x)`): a block keyword a
    handle is yielded to, and that the block lends, takes the handle, and
    then every variable yielded to it is pulled in; a proc a call site passes
@@ -33717,8 +33693,6 @@ static int yield_splice_site(Compiler *c, int y, int pass, ALocalAliases *aliase
         }
         int ua = arg_layout_param_node(c, ms, u, pj, NULL);
         if (ua < 0) continue;
-        /* the emitter refuses what this cannot pull (yield_poly_arg_wants_handle) */
-        yield_poly_need_mark(c, ua);
         /* a POLY variable there is lifted into the handle, as at a call
            appending to it (lift_poly_alias_reads), and a POLY ivar too */
         if (nt_kind(nt, ua) == NK_LocalVariableReadNode) changed |= dyn_pull_arg(c, ua, 1) | lift_poly_read(c, NULL, NULL, ua);
@@ -33851,9 +33825,7 @@ static int yield_block_handles(Compiler *c, int splat);
    A spliced yield, and instance_exec, with a splat gather every positional
    value into one Array and bind the block's parameters from it by a
    distribution only the run time knows (emit_block_binds). A parameter
-   the block appends to was bound to a copy of the String it got, so the
-   splice refused the yield (refuse_yield_splat), or appended to the copy
-   when the String landed past the parameters that refusal asks. Such a
+   the block appends to was bound to a copy of the String it got. Such a
    parameter takes the handle, and every String variable the Array holds
    is pulled in: the Array then holds the handle, which the parameter
    unboxes as itself. */
@@ -34348,8 +34320,7 @@ static int spread_param_appended(Compiler *c, int mi, int pj) {
    after it beside pull_args_into_handle_params. The targets are every
    method of the call's name (a splat's positions are the run time's, and a
    group member that only reads pulls nothing), and a class's initialize
-   for its `new`: bound by value, that one is refused still
-   (refuse_string_copies), since `new` does not share a String yet. A
+   for its `new`: bound by value. A
    `super` with a splat binds the one method it calls from an Array of
    boxes, an argument written after the splat among them: each String
    variable there is pulled, and the parent's parameter, POLY, appends
@@ -35002,16 +34973,12 @@ static int fwd_poly_param_handed_on(Compiler *c, int mi, int pj, int depth) {
   return 0;
 }
 
-/* For the emitters' refusal, after the last pass: does method mi forward
-   element i of its rest to a parameter that appends, and does it hand its
-   POLY parameter j on to one? */
-static int g_fwd_codegen;
+/* The per-scope rest memo of promote_forwarded_rest_args, emptied for each
+   run of it. */
 static void fwd_memo_fresh(Compiler *c) {
-  if (g_fwd_codegen && g_fwd_n == c->nscopes) return;
   free(g_fwd_rest);
   g_fwd_n = c->nscopes;
   g_fwd_rest = sp_xcalloc((size_t)g_fwd_n + 1, sizeof(unsigned));
-  g_fwd_codegen = 1;
 }
 
 /* A String parameter a `super` hands on to a parameter that appends: one
@@ -35154,9 +35121,7 @@ static int promote_ivar_handle_stores(Compiler *c) {
 static int promote_forwarded_rest_args(Compiler *c) {
   const NodeTable *nt = c->nt;
   int changed = 0;
-  g_fwd_codegen = 0;
   fwd_memo_fresh(c);
-  g_fwd_codegen = 0;
   changed |= fwd_super_string_params(c);
   ANameHash rest_names; memset(&rest_names, 0, sizeof rest_names);
   for (int s = 0; s < c->nscopes; s++) {

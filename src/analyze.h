@@ -1425,9 +1425,6 @@ int dyn_open_site(Compiler *c, int n, int *shift);
 int an_subtree_may_lend_local(Compiler *c, int node, const char *vn);
 /* 1 appends, 0 does not, -1 cannot tell (refused as appending) */
 int refl_im_params_call(Compiler *c, int id);
-/* A boxed parameter's argument a literal block appends to through a yield
-   (yield_splice_handles): a String variable there must be the handle. */
-int yield_poly_arg_wants_handle(Compiler *c, int a);
 /* A literal block a splat into a yield or instance_exec reaches, whose every
    parameter it appends to takes the handle the gathered Array holds
    (block_splat_pull_args). */

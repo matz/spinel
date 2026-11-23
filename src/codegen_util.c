@@ -2244,6 +2244,13 @@ int emit_typed_elem_coerce(Compiler *c, int node, TyKind rt, const char *what, B
       strh_elem_handle_text(c, node, b);
       return 1;
     }
+    /* A read of a String slot (an ivar, a global, a class variable, a
+       constant) is stored as that slot's own handle, the String itself: a
+       copy of its bytes would be a second String that a change through the
+       element does not reach. */
+    int vn = nt_paren_single(c->nt, node);
+    NodeKind vk = nt_kind(c->nt, vn);
+    if ((vk == NK_InstanceVariableReadNode || repr_static_read_kind(vk)) && strbuf_var_handle(c, vn, b)) return 1;
     emit_expr(c, node, b);
     return 0;
   }

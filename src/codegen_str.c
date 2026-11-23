@@ -5,13 +5,6 @@
 #include "codegen_call_arms.h"
 #include "repr.h"
 
-/* Is node v a read of a variable (a local, an ivar, a global, a class
-   variable or a constant), which hands over the handle its slot holds? */
-int str_var_read(Compiler *c, int v) {
-  NodeKind k = nt_kind(c->nt, v);
-  return k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || repr_static_read_kind(k);
-}
-
 /* Is node v `+"lit"`, a String literal's mutable copy? */
 static int str_uplus_literal(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
@@ -26,23 +19,23 @@ static int str_uplus_literal(Compiler *c, int v) {
    binding (the handle it took there); a route over a handle; a variable's
    slot. */
 static int str_handle_ran_first(Compiler *c, int v, Buf *b) {
-  int ran = arg_ran_first(v, 0), late = ran && str_var_read(c, v);
+  int ran = arg_ran_first(v, 0), late = ran && repr_var_read_kind(nt_kind(c->nt, v));
   if (ran_first_handle(v) < 0 || (!late && !(ran))) return 0;
   buf_printf(b, "_t%d", ran_first_handle(v));
   return 1;
 }
 static int str_handle_route(Compiler *c, int v, Buf *b) {
-  if (arg_ran_first(v, 0) || str_var_read(c, v) || repr_of(c, v).as_ty != TY_STRING || !strbuf_arg_carries(c, v)) return 0;
+  if (arg_ran_first(v, 0) || repr_var_read_kind(nt_kind(c->nt, v)) || repr_of(c, v).as_ty != TY_STRING || !strbuf_arg_carries(c, v)) return 0;
   emit_strbuf_handle_of(c, v, b);
   return 1;
 }
 static int str_handle_slot(Compiler *c, int v, Buf *b) {
   /* (one-String mode: a variable read that ran first holds the handle, or
      a view of it, in its temp: the String the variable had) */
-  if (arg_ran_first(v, 0) && str_var_read(c, v))
+  if (arg_ran_first(v, 0) && repr_var_read_kind(nt_kind(c->nt, v)))
     for (int i = g_n_argov - 1; i >= 0; i--)
       if (g_argov_node[i] == v) { buf_printf(b, "SP_STR_HDL(%s)", g_argov_text[i]); return 1; }
-  if ((arg_ran_first(v, 0) && str_var_read(c, v)) || !strbuf_slot_text(c, v, b)) return 0;
+  if ((arg_ran_first(v, 0) && repr_var_read_kind(nt_kind(c->nt, v))) || !strbuf_slot_text(c, v, b)) return 0;
   return 1;
 }
 

@@ -9828,8 +9828,7 @@ static void emit_arg_temp(Compiler *c, int v) {
   else if (conversion) emit_strbuf_handle_of(c, v, &hw);
   else if (wshare) emit_strbuf_write_handle(c, v, &hw);
   wshare |= conversion;
-  if (wshare || ((vk == NK_LocalVariableReadNode || vk == NK_InstanceVariableReadNode ||
-                  repr_static_read_kind(vk)) &&
+  if (wshare || (repr_var_read_kind(vk) &&
                  strbuf_slot_text(c, v, &sref))) {
     th = ++g_tmp;
     emit_indent(g_pre, g_indent);
@@ -10330,8 +10329,7 @@ static int emit_arg_handle_first(Compiler *c, int v, int rebound) {
   NodeKind k = nt_kind(c->nt, v);
   Repr r = repr_of(c, v);
   TyKind at = repr_handle_apart(r) ? TY_STRING : r.as_ty;
-  if (at != TY_STRING || k == NK_SplatNode || k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode ||
-      repr_static_read_kind(k) || arg_ran_first(v, 0) || (!rebound && !subtree_has_side_effect(c, v)) ||
+  if (at != TY_STRING || k == NK_SplatNode || repr_var_read_kind(k) || arg_ran_first(v, 0) || (!rebound && !subtree_has_side_effect(c, v)) ||
       repr_write_share(c, nt_paren_single(c->nt, v)) || arg_temp_conversion(c, v, at) || !strbuf_arg_carries(c, v))
     return 0;
   Buf hb; memset(&hb, 0, sizeof hb);

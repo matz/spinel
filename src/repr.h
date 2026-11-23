@@ -347,6 +347,10 @@ int repr_write_share(const Compiler *c, int node);
 /* a read such a slot can be: a global's, a constant's (bare or `A::B`), a
    class variable's */
 int repr_static_read_kind(NodeKind k);
+/* a read of a variable's slot: an instance variable's, or a static one above */
+int repr_slot_read_kind(NodeKind k);
+/* a read of any variable: a local's, or a slot's */
+int repr_var_read_kind(NodeKind k);
 
 /* Is node n the frozen String literal itself (a literal of a file whose
    literals are frozen, or a freeze, -@ or dedup of one)? Its handle is the

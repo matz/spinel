@@ -1654,7 +1654,7 @@ int strbuf_self_chain_base(Compiler *c, int v) {
     links++;
   }
   NodeKind k = v >= 0 ? nt_kind(nt, v) : NK_NONE;
-  if (links < 2 || (k != NK_LocalVariableReadNode && k != NK_InstanceVariableReadNode && !repr_static_read_kind(k)) ||
+  if (links < 2 || !repr_var_read_kind(k) ||
       !strbuf_slot_has(c, v))
     return -1;
   /* (a block that names the base variable as its own local, `|;s|`, shadows
@@ -1810,7 +1810,7 @@ int strbuf_self_route_slot(Compiler *c, int v, int *uplus, Buf *out) {
       (is_receiver_conversion(nm) ||
        (is_freeze_family(nm) && (bop_answers_self(TY_STRING, nm, 0, 0) & BOPF_SELF)))) {
     NodeKind rk = nt_kind(nt, nt_paren_single(c->nt, recv));
-    if (rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode && !repr_static_read_kind(rk)) return 0;
+    if (!repr_var_read_kind(rk)) return 0;
     Buf ref; memset(&ref, 0, sizeof ref);
     if (!strbuf_slot_text(c, nt_paren_single(c->nt, recv), &ref)) { free(ref.p); return 0; }
     if (is_freeze_family(nm)) buf_printf(out, "(sp_String_freeze(%s), %s)", ref.p, ref.p);
@@ -1821,7 +1821,7 @@ int strbuf_self_route_slot(Compiler *c, int v, int *uplus, Buf *out) {
     return recv + 1;
   }
   NodeKind xk = x >= 0 ? nt_kind(nt, nt_paren_single(c->nt, x)) : NK_NONE;
-  return (xk == NK_LocalVariableReadNode || xk == NK_InstanceVariableReadNode || repr_static_read_kind(xk)) &&
+  return repr_var_read_kind(xk) &&
          strbuf_slot_text(c, nt_paren_single(c->nt, x), out) ? x + 1 : 0;
 }
 /* --share-strings: is base of append chain v (str_alias_chain_base) a bang
@@ -1926,8 +1926,7 @@ int strbuf_tail_plain(Compiler *c, int v) {
   if (strbuf_tail_self_mutator(c, v)) return 1;
   /* an exception's #message hands on the handle it holds too
      (strbuf_route_exc_message): `begin; raise s; rescue => e; e.message; end` */
-  return k == NK_NilNode || k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode ||
-         repr_static_read_kind(k) || strbuf_cond_has_handle_leaf(c, v) ||
+  return k == NK_NilNode || repr_var_read_kind(k) || strbuf_cond_has_handle_leaf(c, v) ||
          repr_call_returns_handle(c, v) || strbuf_route_exc_message(c, v) ||
          strbuf_assign_leaf(c, v) ||
          /* a write whose slot holds the rule's handle (an ivar's, a global's,
@@ -2179,8 +2178,7 @@ static int strbuf_inline_tail_ok(Compiler *c, int mi, int t, int depth) {
   t = nt_paren_single(nt, t);
   if (t < 0 || depth > 8) return 0;
   NodeKind k = nt_kind(nt, t);
-  if (strbuf_tail_answers_block(c, mi, t, 0) || k == NK_LocalVariableReadNode ||
-      k == NK_InstanceVariableReadNode || repr_static_read_kind(k))
+  if (strbuf_tail_answers_block(c, mi, t, 0) || repr_var_read_kind(k))
     return 1;
   /* The selected call already returns its handle. */
   if (k == NK_CallNode && repr_call_returns_handle(c, t)) return 1;
@@ -3012,7 +3010,7 @@ int emit_strbuf_route(Compiler *c, int v, Buf *b) {
        nil, one a builtin answers too, would make sp_String_uplus answer
        NULL where CRuby raises) */
     NodeKind xk = nt_kind(nt, nt_paren_single(c->nt, x));
-    if ((xk == NK_LocalVariableReadNode || xk == NK_InstanceVariableReadNode || repr_static_read_kind(xk)) &&
+    if (repr_var_read_kind(xk) &&
         !repr_of(c, x).may_nil) {
       buf_puts(b, "sp_String_uplus(");
       emit_strbuf_handle_of(c, x, b);
@@ -3083,7 +3081,7 @@ int strbuf_var_handle(Compiler *c, int n, Buf *b) {
   NodeKind k = n >= 0 ? nt_kind(c->nt, n) : NK_NONE;
   if (repr_self_shared(c, n)) return strbuf_slot_text(c, n, b);
   /* (an element a String Array of handles reads is a slot of the Array) */
-  return (k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || repr_static_read_kind(k) ||
+  return (repr_var_read_kind(k) ||
           strh_elem_slot(c, n)) &&
          strbuf_slot_text(c, n, b);
 }
@@ -3109,7 +3107,7 @@ int strbuf_value_carries(Compiler *c, int v) {
   /* an element a String Array of handles reads or removes is its handle
      (strh_elem_handle_text) */
   if (one_str_elem_call(c, v, TY_UNKNOWN)) return 1;
-  if ((k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || repr_static_read_kind(k)) &&
+  if (repr_var_read_kind(k) &&
       strbuf_slot_has(c, v))
     return 1;
   /* a call without a bang that answers its receiver over a handle
@@ -3256,7 +3254,7 @@ int strbuf_recv_handle(Compiler *c, int id, int recv, Buf *out) {
   if (recv >= 0 && nt_safe_nav(c->nt, id) && strbuf_assign_leaf(c, recv) && ran_first_handle(recv) < 0) return 0;
   int held = ran_first_handle(recv);
   NodeKind k = recv >= 0 ? nt_kind(c->nt, recv) : NK_NONE;
-  if (held >= 0 && (k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || repr_static_read_kind(k))) {
+  if (held >= 0 && repr_var_read_kind(k)) {
     buf_printf(out, "_t%d", held);
     return 1;
   }
@@ -4438,7 +4436,7 @@ void strbuf_hold_slot(Compiler *c, int v, int r, Buf *sb) {
   NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
   int blk = nt_ref(nt, v, "block");
   if (!g_pre || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_paren_single(c->nt, nt_ref(nt, v, "receiver")) != r ||
-      (rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode && !repr_static_read_kind(rk)))
+      !repr_var_read_kind(rk))
     return;
   /* (a read already held ahead, a chain's base, is that temp) */
   if (ran_first_handle(r) >= 0) return;
@@ -9237,7 +9235,7 @@ static int pm_subject_handle(Compiler *c, int pred, TyKind pt, int indent, Buf *
   if (pred < 0 || pt != TY_STRING || repr_of(c, pred).kind != RK_STRBUF) return -1;
   NodeKind k = nt_kind(c->nt, pred);
   Buf sref; memset(&sref, 0, sizeof sref);
-  if (!(k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || repr_static_read_kind(k)) ||
+  if (!repr_var_read_kind(k) ||
       !strbuf_slot_text(c, pred, &sref))
     return -1;
   int th = ++g_tmp;
@@ -21426,7 +21424,7 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
               buf_printf(b, "sp_String *_t%d = ", tval); emit_strbuf_ivar_store(c, hold, argv[0], b);
               buf_puts(b, ";");
               NodeKind vk = nt_kind(nt, argv[0]);
-              if (vk != NK_LocalVariableReadNode && vk != NK_InstanceVariableReadNode && !repr_static_read_kind(vk))
+              if (!repr_var_read_kind(vk))
                 buf_printf(b, " SP_GC_ROOT(_t%d);", tval);
               }
             else if (hs) {
@@ -24929,8 +24927,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
        answers, its base run once) */
     int _scb = nt_paren_single(c->nt, str_append_chain_base(c, id));
     NodeKind _scbk = _scb >= 0 ? nt_kind(nt, _scb) : NK_NONE;
-    int _scall = _scb >= 0 && _scb != nt_paren_single(c->nt, id) && _scbk != NK_LocalVariableReadNode &&
-                 _scbk != NK_InstanceVariableReadNode && !repr_static_read_kind(_scbk);
+    int _scall = _scb >= 0 && _scb != nt_paren_single(c->nt, id) && !repr_var_read_kind(_scbk);
     if (_srecv >= 0 && _snm && (sp_streq(_snm, "<<") || _sself) &&
         !_scall && comp_ntype(c, _srecv) == TY_STRING &&
         !((strbuf_chain_user_target(c, id, _srecv, 0) ||
@@ -26534,7 +26531,7 @@ static int str_mutate_sn_var_guard(Compiler *c, int id, int recv, Buf *b, int in
      arms below would run the builtin */
   { int tg[CPT_MAX]; if (cplan_targets(c, id, tg, CPT_MAX) != 0) return -1; }
   NodeKind k = nt_kind(c->nt, nt_paren_single(c->nt, recv));
-  if (k != NK_LocalVariableReadNode && k != NK_InstanceVariableReadNode && !repr_static_read_kind(k)) return -1;
+  if (!repr_var_read_kind(k)) return -1;
   Buf ab; memset(&ab, 0, sizeof ab);
   Buf apre; memset(&apre, 0, sizeof apre);
   /* what the arms put ahead of their statement runs inside the guard */

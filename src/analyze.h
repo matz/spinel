@@ -1403,8 +1403,6 @@ typedef struct {
   int unknown;           /* a target is not known */
   int keeps;             /* a known target reads the plain value and may keep it */
   const char *unlifted;  /* a target reached through a path not shared yet ("bind", "curry") */
-  const char *pname;     /* a parameter it binds, for a diagnostic */
-  const char *mname;     /* the method it binds, when the target is one */
   int argc1;             /* the call's count of plain positional arguments, plus one; 0 if not known */
 } DynReach;
 /* The keyword arm (`f.call(k1: s)`): what the targets do with keyword `key`. */

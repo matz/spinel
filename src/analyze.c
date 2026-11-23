@@ -32167,7 +32167,6 @@ static void dyn_reach_method_node(Compiler *c, int mn, int k, DynReach *r) {
   int nreq = dyn_method_nreq(c, m);
   LocalVar *q = k < nreq && m->pnames[k] ? scope_local(m, m->pnames[k]) : NULL;
   dyn_fold(r, dyn_meth_bits(c, mi), k, k < nreq, m->nparams > nreq, q ? q->type : TY_UNKNOWN);
-  if (k < nreq && !r->mname) { r->mname = m->name; r->pname = m->pnames[k]; }
 }
 
 const char *proc_rest_name(Compiler *c, int create);
@@ -32317,7 +32316,6 @@ static void dyn_reach_value(Compiler *c, int v, int k, int depth, DynReach *r) {
     const char *qn = !pn && r->argc1 > 0 ? dyn_lit_post_name(c, lit, k, r->argc1 - 1) : NULL;
     if (qn) {
       if (dyn_lit_name_appended(c, lit, qn)) r->app = 1;
-      if (!r->pname) r->pname = qn;
       return;
     }
     int open = proc_opt_count(c, v) > 0 || proc_has_rest(c, v) || proc_post_count(c, v) > 0;
@@ -32325,7 +32323,6 @@ static void dyn_reach_value(Compiler *c, int v, int k, int depth, DynReach *r) {
     LocalVar *q = pn && bs ? scope_local(bs, pn) : NULL;
     dyn_fold(r, dyn_lit_bits(c, vk == NK_CallNode ? nt_ref(nt, v, "block") : v), k, pn != NULL, open,
              q ? q->type : TY_UNKNOWN);
-    if (pn && !r->pname) r->pname = pn;
     return;
   }
   /* a value chosen at run time: each arm's */
@@ -32421,17 +32418,13 @@ static void dyn_reach_kw_method(Compiler *c, int mn, const char *key, DynReach *
   unsigned bits = dyn_meth_kw_bits(c, mi, key, &j);
   if (j < 0) return;
   if (bits & 1u) r->app = 1;
-  if (!r->mname) { r->mname = c->scopes[mi].name; r->pname = c->scopes[mi].pnames[j]; }
 }
 static void dyn_reach_kw(Compiler *c, int v, const char *key, int depth, DynReach *r) {
   const NodeTable *nt = c->nt;
   if (v < 0 || depth > 4) { r->unknown = 1; return; }
   NodeKind vk = nt_kind(nt, v);
   if (dyn_is_proc_literal(c, v) || vk == NK_BlockNode) {
-    if (dyn_lit_kw_bits(c, vk == NK_CallNode ? nt_ref(nt, v, "block") : v, key) & 1u) {
-      r->app = 1;
-      if (!r->pname) r->pname = key;
-    }
+    if (dyn_lit_kw_bits(c, vk == NK_CallNode ? nt_ref(nt, v, "block") : v, key) & 1u) r->app = 1;
     return;
   }
   if (comp_ntype(c, v) == TY_METHOD) {

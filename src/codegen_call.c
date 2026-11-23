@@ -1992,10 +1992,6 @@ static int poly_cmethod_collision(Compiler *c, int id, const char *name) {
           bop_find(TY_IO, name, argc, nt_ref(c->nt, id, "block") >= 0));
 }
 
-static void emit_poly_splat_arity(Compiler *c, int id, Scope *ms, int sa, int st,
-                                  const PolyKw *kw, Buf *b);
-static void emit_poly_splat_param(Compiler *c, Scope *ms, int a, int sa, int st, const int *atmp,
-                                  const TyKind *atmp_ty, const char *selfp, Buf *pa);
 /* With a splatted argument (`splat_a` >= 0, the call's last positional, and
    no keyword hash beside it): the arm spreads the array over its parameters
    the way the instance arms do, judging the count at run time; a candidate

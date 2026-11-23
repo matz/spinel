@@ -5100,9 +5100,8 @@ static void emit_strbuf_seq_nil(Compiler *c, int v, Buf *b) {
    stores into a String ivar slot (TY_STRBUF), which no `@iv = v` of the
    program writes: what a write into a slot of that kind hands it
    (emit_strbuf_value). Into the shared handle (`shared`), a variable that
-   is no handle would be stored as a copy of its String, which a mutation
-   through the member or the variable does not reach: refused
-   (promote_ivar_handle_stores pulls the variables it can). */
+   is no handle is stored as it is (promote_ivar_handle_stores pulls the
+   variables it can). */
 void emit_strbuf_ivar_store(Compiler *c, int shared, int v, Buf *b) {
   const NodeTable *nt = c->nt;
   /* --share-strings: a value that ran ahead with its handle taken
@@ -5121,13 +5120,6 @@ void emit_strbuf_ivar_store(Compiler *c, int shared, int v, Buf *b) {
   }
   NodeKind k = u >= 0 ? nt_kind(nt, u) : NK_NilNode;
   if (k == NK_NilNode) { buf_puts(b, "NULL"); return; }
-  if (shared && repr_of(c, u).kind != RK_BOXED && !comp_strbuf_box_stored(c, u) &&
-      (k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || repr_static_read_kind(k)) &&
-      !strbuf_slot_has(c, u))
-    unsupported_feature(c, u, "a String variable is stored into a Struct member or through an attribute "
-                        "writer into an instance variable that is mutated in place through another name "
-                        "(a String is not yet shared by reference through this variable). Store a String "
-                        "no variable keeps, or mutate it through the variable.");
   /* --share-strings: a call without a bang that answers its receiver
      (`@r = @s.concat(x, y)`) is that receiver's handle. A demand-marked
      read of it would be taken as the handle, and the new String the demand

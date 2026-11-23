@@ -49857,9 +49857,7 @@ static void mark_struct_aset_targets(Compiler *c) {
    strbuf_handle_demand), and the member, which infer_struct_aset_call boxed
    for it, holds it, so a change through the variable or the member reaches
    the other, as CRuby's one object does. The poly dispatch passes the
-   handle to the Struct's arm. A member that is neither boxed nor a shared
-   String (one an RBS signature pins, a String member nothing shares) would
-   hold a copy and lose the change: refused (#6765). */
+   handle to the Struct's arm. */
 static void share_struct_aset_handles(Compiler *c) {
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_CallNode, u) {
@@ -49889,23 +49887,6 @@ static void share_struct_aset_handles(Compiler *c) {
     if (!how) continue;
     int v = nt_paren_single(nt, nt_arr(nt, nt_ref(nt, u, "arguments"), "arguments", NULL)[1]);
     if (!an_arg_is_shared_handle(c, v)) continue;
-    int nk = 1;
-    const int *ks = how == 1 ? &one : poly_recv_classes(c, u, &nk);
-    for (int i = 0; i < (ks ? nk : c->nclasses); i++) {
-      int k = ks ? ks[i] : i, lo, hi;
-      if (how == 2 && cls_fact_excludes(c, nt_ref(nt, u, "receiver"), k)) continue;
-      if (!struct_aset_members(c, u, k, &lo, &hi)) continue;
-      for (int m = lo; m < hi; m++) {
-        ClassInfo *ci = &c->classes[k];
-        /* a boxed member holds the handle, and so does a shared String one */
-        if (ci->ivar_types[m] == TY_POLY || (ci->ivar_types[m] == TY_STRBUF && ci->ivar_str_shared[m])) continue;
-        unsupported_feature(c, u, "a String stored into a Struct member by `[]=` through a boxed receiver, "
-                            "or by a key that is no literal, is mutated in place, and the member holds a copy "
-                            "(a String is not yet shared by reference through a Struct's `[]=` into a member "
-                            "of another fixed type, or a String member nothing shares). Store it with the "
-                            "member's writer on a receiver typed as the Struct.");
-      }
-    }
     comp_set_strbuf_box(c, v, 1);
     comp_set_strbuf_handle_demand(c, v, 1);
   }

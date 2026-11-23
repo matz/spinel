@@ -34061,22 +34061,6 @@ static int splat_pull_items(Compiler *c, const int *iv, int n, int inl, int dept
   }
   return changed;
 }
-/* The literal blocks a splat reaches whose appended parameters all take
-   the handle from the gathered Array (block_splat_pull_args): the
-   refusals ask it. */
-static unsigned char *g_bsplat;
-static int g_bsplat_cap;
-static void block_splat_mark(Compiler *c, int blk, int on) {
-  if (blk >= g_bsplat_cap) {
-    if (!on) return;
-    int n = c->nt->count > blk ? c->nt->count : blk + 1;
-    unsigned char *p = (unsigned char *)realloc(g_bsplat, (size_t)n);
-    if (!p) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    memset(p + g_bsplat_cap, 0, (size_t)(n - g_bsplat_cap));
-    g_bsplat = p; g_bsplat_cap = n;
-  }
-  g_bsplat[blk] = (unsigned char)on;
-}
 /* Does a call under `node` hand local `vn` as a plain argument to a method
    parameter the method appends to? */
 static int subtree_hands_to_appender(Compiler *c, int node, const char *vn, int depth) {
@@ -34138,7 +34122,6 @@ static int block_splat_pull_args(Compiler *c, int blk, const int *av, int n) {
   /* the rest gathers boxes, which hold the handle (block_rest_position) */
   const char *rn = block_rest_name(c, blk);
   if (rn && rn[0] && rest_elems_mutated_walk(c, nt_ref(nt, blk, "body"), rn, 0)) lent = 1;
-  block_splat_mark(c, blk, lent);
   if (!lent) return changed;
   return changed | splat_pull_items(c, av, n, 1, 0);
 }

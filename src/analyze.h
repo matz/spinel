@@ -754,8 +754,9 @@ int elab_mixin_certain_kernel(Compiler *c, int ref);
 int elab_mixin_may(Compiler *c, const LrMixin *m);
 int elab_mixin_may_not_run(const LrMixin *m);   /* under a condition, after one that decides, or in a reopening that may run after an object of the class exists */
 /* Does the lookup of instance method nm on cls, from node, meet an include or prepend that may not run where its
-   statement does (LrMixin.may: behind a part of its statement that may raise first), on cls, a superclass or a module
-   of theirs, whose module brings nm, ahead of a def of the class that surely ran (lr_class_def_sure)? */
+   statement does (LrMixin.may: behind a part of its statement that may raise first) in a module that cls or a
+   superclass mixes in, whose module brings nm, ahead of a def of the class that surely ran (lr_class_def_sure)? (One
+   on the class or a superclass itself makes guarded copies there, whose cells the capture reads.) */
 int elab_chain_cut_mixin_has(Compiler *c, int node, int cls, const char *nm);
 /* What a call of name on an object of class d finds on d's chain below class upto (its prepends, own table, includes
    and their modules' mixins, then its superclass's, up to upto's, which is left out), the same from the first point an

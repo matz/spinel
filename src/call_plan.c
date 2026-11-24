@@ -8840,10 +8840,25 @@ static int cm_capture_class(Compiler *c, int id, const char **name) {
   int ci = cr ? cplan_const_recv_class(c, id, recv, NULL) : cplan_self_class(c, id);
   return ci >= 0 && ci < c->nclasses ? ci : -1;
 }
+/* The program class an instance_method capture id (or public_instance_method) asks of: its receiver's, a
+   constant's or self's (bare, as a class body's or a class method's); -1 for any other */
+static int cplan_instance_capture_class(Compiler *c, int id) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  NodeKind rk = recv >= 0 ? nt_kind(c->nt, recv) : NK_SelfNode;
+  if (!is_instance_method_name(nt_str(c->nt, id, "name"))) return -1;
+  int ci = nt_is_const_ref_kind(rk) ? cplan_const_recv_class(c, id, recv, NULL)
+         : rk == NK_SelfNode ? cplan_self_class(c, id) : -1;
+  return ci >= 0 && ci < c->nclasses ? ci : -1;
+}
 /* See call_plan.h. */
 int cplan_capture_recv_class(Compiler *c, int id, int *read) {
   int recv = nt_ref(c->nt, id, "receiver"), nd = 0, k;
   *read = 0;
+  /* (an instance_method's: the class its receiver names, which the NameError names) */
+  if (is_instance_method_name(nt_str(c->nt, id, "name"))) {
+    k = cplan_instance_capture_class(c, id);
+    return k >= 0 && !comp_class_is_module(c, &c->classes[k]) && !c->classes[k].is_singleton_of ? k : -1;
+  }
   if (recv < 0) k = ie_receiverless_self_class_of(c, id);
   else {
     Repr r = repr_of(c, recv);
@@ -9025,19 +9040,14 @@ static int capture_live_at(Compiler *c, int at, int ci, const char *name) {
   if (framed) elab_plan_leave(c);
   return live;
 }
-/* Does instance_method capture id ask its class (a constant's, self's) for a name a mixin of the class's chain may
-   bring, where the record holds that mixin as one that may not run where its statement does
-   (elab_chain_cut_mixin_has)? The capture would bind the version the mixin makes on the class it mixes into, which
-   a subclass's capture or one through a module's include takes where CRuby raises NameError: refused, as such a
-   capture was before the record held the mixin. */
+/* Does instance_method capture id ask its class (a constant's, self's) for a name that a module the class's chain
+   mixes in brings by a mixin of its own the record holds as one that may not run where its statement does
+   (elab_chain_cut_mixin_has)? The capture would bind the module's copy, which no cell guards there, where CRuby
+   raises NameError: refused, as such a capture was before the record held the mixin. */
 static int cplan_capture_cut_mixin(Compiler *c, int id) {
-  int recv = nt_ref(c->nt, id, "receiver");
-  NodeKind rk = recv >= 0 ? nt_kind(c->nt, recv) : NK_SelfNode;
   const char *sym = method_sym_arg(c, id);
-  if (!sym || !is_instance_method_name(nt_str(c->nt, id, "name"))) return 0;
-  int ci = rk == NK_ConstantReadNode || rk == NK_ConstantPathNode ? cplan_const_recv_class(c, id, recv, NULL)
-         : rk == NK_SelfNode ? cplan_self_class(c, id) : -1;
-  return ci >= 0 && ci < c->nclasses && elab_chain_cut_mixin_has(c, id, ci, sym);
+  int ci = sym ? cplan_instance_capture_class(c, id) : -1;
+  return ci >= 0 && elab_chain_cut_mixin_has(c, id, ci, sym);
 }
 /* A capture of a record class's (Struct.new's, Data.define's) class method
    the program defines, which the record neither proves defined where it
@@ -11633,8 +11643,9 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
   }
   if (!what && cplan_capture_cut_mixin(c, id)) {
     cplan_refuse_set(p, CRF_CAPTURE, CR_FEATURE,
-                     "an UnboundMethod of a name a module brings to the class, where the include or prepend may not have "
-                     "run (a part of its statement may raise first): CRuby's answer turns on whether it ran", buf, cap);
+                     "an UnboundMethod of a name a module the class mixes in brings by an include or prepend of its own "
+                     "that may not have run (a part of its statement may raise first): CRuby's answer turns on whether it ran",
+                     buf, cap);
     return;
   }
   int gap = what ? 0 : cplan_bycount_gap(c, id);

@@ -3145,7 +3145,7 @@ static int lr_class_def_sure(Compiler *c, int cls, int sg, const char *nm, LoadP
    that the record holds as one that may not run where its statement does (LrMixin.may)? */
 static int lr_cut_mix_has(Compiler *c, LrMixin *m, int j, const char *nm, int depth) {
   if (m->kind != LR_INCLUDE && m->kind != LR_PREPEND) return 0;
-  if (m->may && lr_mixin_has(c, m, j, nm, 1)) return 1;
+  if (m->may && depth > 0 && lr_mixin_has(c, m, j, nm, 1)) return 1;
   int mod = lr_mixin_class(c, m);
   LrClass *km = mod >= 0 && mod != j && depth < lr_chain_bound(c) ? lr_class(c->lrec, mod) : NULL;
   for (int i = 0; km && i < km->nmix; i++)

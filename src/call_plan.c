@@ -4724,9 +4724,9 @@ static int ver_lone_closed_late(Compiler *c, int rcls, int sg, const char *name,
   int vis = elab_version_vis(c, &vs[0]);
   return vs[0].v->kind == LR_DEF && vs[0].v->body && (ver_closed_to(vis, face) || vis == SP_VIS_PROTECTED) && elab_method_late(c, name);
 }
-/* ...or are its versions some closed to a call of face, some open, each
-   with the visibility its arm takes (`private def m` and a body's public
-   `def m`)? */
+/* ...or are its versions some closed to a call of face, a protected one
+   to any, some open, each with the visibility its arm takes (`private def
+   m` and a body's public `def m`)? */
 static int ver_faces_split(Compiler *c, int rcls, int sg, const char *name, int face) {
   ElabVersion vs[VER_MAX_ARMS];
   int closed = 0, open = 0;
@@ -4734,7 +4734,9 @@ static int ver_faces_split(Compiler *c, int rcls, int sg, const char *name, int 
   for (int i = 0, nv = elab_chain_versions(c, rcls, sg, name, vs, VER_MAX_ARMS); i < nv; i++) {
     if (vs[i].v->kind == LR_UNDEF || vs[i].v->kind == LR_REMOVE) continue;
     int v = elab_version_vis(c, &vs[i]);
-    if (ver_closed_to(v < 0 ? vs[i].v->vis : v, face)) closed = 1;
+    v = v < 0 ? vs[i].v->vis : v;
+    /* (a protected one for any face: ct_call_face closes it to the callers it is closed to, ver_protected_closed) */
+    if (ver_closed_to(v, face) || v == SP_VIS_PROTECTED) closed = 1;
     else open = 1;
   }
   return closed && open;
@@ -5067,7 +5069,7 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
        build makes for such a call, of the face the call binds
        (ct_vis_flags: also where this ask only reads the tables) */
     else if (many && own < 0 && !(flags & CT_IMPLIED) && settled && in && comp_scope_may_run(c, (int)(in - c->scopes)) && c->ver_built && !ml->survey)
-      ver_absent_note(c, rcls, sg, name, mi, ar, 0, 1, ct_face_for(c, rcls, sg, name, ct_vis_flags(c, id, name, 0)));
+      ver_absent_note(c, rcls, sg, name, mi, ar, 0, 1, ct_call_face(c, id, rcls, sg, name, ct_vis_flags(c, id, name, 0), 0));
     vi = ix >= 0 && (many || c->ver_entries[ix].absent == 2) ? c->ver_entries[ix].scope : -1;
     n = ((ml->survey && many) || vi >= 0) && settled ? 2 : 0;
     if (!n) vi = -1;

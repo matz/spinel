@@ -9061,6 +9061,56 @@ static int cplan_capture_cut_mixin(Compiler *c, int id) {
   int ci = sym ? cplan_instance_capture_class(c, id) : -1;
   return ci >= 0 && elab_chain_cut_mixin_has(c, id, ci, sym);
 }
+/* Does the program ask the ancestry an include or prepend a body may not run changes: an ancestry list
+   (is_ancestry_list_name), or a read of such a mixin's module constant other than as a mixin's argument or its
+   body's name (`K.include?(M)`, `is_a?(M)`, `M === o`, `rescue M`, `when M`: elab_body_may_mixes)? Such a mixin
+   is mixed in where it runs, for its calls and readers, but the ancestry answers as if it had not run */
+static int cplan_ancestry_asked(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int k = 0; k < 2; k++)
+    for (int id = comp_kind_first(c, k ? NK_ConstantPathNode : NK_ConstantReadNode); id >= 0; id = comp_kind_next(c, id)) {
+      int ci = const_node_class_index(c, id), a = par[id], call = a >= 0 && nt_kind(nt, a) == NK_ArgumentsNode ? par[a] : -1;
+      if (ci < 0 || !comp_class_is_module(c, &c->classes[ci])) continue;
+      if (a >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, a))) continue;   /* its body's name */
+      if (call >= 0 && nt_kind(nt, call) == NK_CallNode && is_mixin_call(nt_str(nt, call, "name"))) continue;
+      if (elab_body_may_mixes(c, ci)) return 1;
+    }
+  for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id))
+    if (is_ancestry_list_name(nt_str(nt, id, "name"))) return 1;
+  return 0;
+}
+/* Does the program bind an UnboundMethod held in a value of other kinds too: a bind or bind_call
+   (is_method_bind_name) whose receiver is not typed as a Method (a rescue's value, a nullable local, an Array's
+   element, a method's answer)? Such a bind has no arm for the UnboundMethod and raises NoMethodError */
+static int cplan_boxed_bind_asked(Compiler *c) {
+  for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) {
+    int r = is_method_bind_name(nt_str(c->nt, id, "name")) ? nt_ref(c->nt, id, "receiver") : -1;
+    if (r >= 0 && comp_ntype(c, r) != TY_METHOD) return 1;
+  }
+  return 0;
+}
+/* Is instance_method capture id of a name that an include or prepend its class's chain holds brings, one a body
+   may not run (elab_chain_may_mixin), with no method of the program's behind the mixin's copies? Its Method's arms read
+   the mixin's cells, but where a builtin's method answers behind them, the capture's arm for it is no Method of the
+   builtin's (CAPTURE_MAY_BUILTIN); where nothing does, the ancestry the program reads (cplan_ancestry_asked) does not
+   read the cells, and a boxed bind (cplan_boxed_bind_asked) raises (CAPTURE_MAY_ASKED). Either is refused, as such a
+   capture was before the record held the mixin's copies; 0 for neither */
+enum { CAPTURE_MAY_BUILTIN = 1, CAPTURE_MAY_ASKED };
+static int guard_behind_finds_none(Compiler *c, int behind, int cls, int sg, const char *name);
+static int cplan_capture_boxed_may(Compiler *c, int id) {
+  const char *sym = method_sym_arg(c, id);
+  int ci = sym ? cplan_instance_capture_class(c, id) : -1;
+  if (ci < 0 || !elab_chain_may_mixin(c, ci, sym, 1)) return 0;
+  int mi = conditional_guard_method(c, ci, sym), to[VER_MAX_ARMS + 1], n = mi >= 0 ? guard_chain(c, mi, to, NULL, NULL) : 0;
+  if (n <= 0) return 0;
+  /* (a method of the program's behind the copies: the capture finds that one wherever the mixin has not run, which no
+     ancestry or bind reads differently) */
+  const Scope *behind = &c->scopes[to[n - 1]];
+  if (!behind->super_behind || cplan_super_target(c, -1, behind, NULL) >= 0) return 0;
+  if (!guard_behind_finds_none(c, to[n - 1], ci, 0, sym)) return CAPTURE_MAY_BUILTIN;
+  return cplan_ancestry_asked(c) || cplan_boxed_bind_asked(c) ? CAPTURE_MAY_ASKED : 0;
+}
 /* A capture of a record class's (Struct.new's, Data.define's) class method
    the program defines, which the record neither proves defined where it
    runs nor absent (cplan_capture_absent): it may run before the def (a
@@ -11659,6 +11709,17 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
                      "the list is not told for that class", buf, cap);
     return;
   }
+  int may = what ? 0 : cplan_capture_boxed_may(c, id);
+  if (may) {
+    cplan_refuse_set(p, CRF_CAPTURE, CR_FEATURE,
+                     may == CAPTURE_MAY_BUILTIN
+                     ? "an UnboundMethod of a name an include or prepend the class body may not run brings, where a "
+                       "builtin's method answers it until the mixin runs: the builtin's method is not told there"
+                     : "an UnboundMethod of a name an include or prepend the class body may not run brings, in a program "
+                       "that binds an UnboundMethod held in a value of other kinds too (a rescue's, a nullable one) or "
+                       "asks the class's ancestry: the bind, or the ancestry, is not told there", buf, cap);
+    return;
+  }
   if (!what && cplan_capture_cut_mixin(c, id)) {
     cplan_refuse_set(p, CRF_CAPTURE, CR_FEATURE,
                      "an UnboundMethod of a name a module the class mixes in brings by an include or prepend of its own "
@@ -13050,7 +13111,7 @@ static int cplan_cls_value_unsettled(Compiler *c, int id) {
   NodeKind ak = argc == 1 ? nt_kind(c->nt, argv[0]) : NK_TrueNode;
   unsigned reads = ak == NK_FalseNode || ak == NK_NilNode ? ELAB_GAIN_METHODS : ELAB_GAIN_METHODS | ELAB_GAIN_INHERITED, un = 0;
   for (int k = 0; cvals && k < c->nclasses && u >= 0; k++)
-    if (cvals[k]) u = elab_chain_may_mixin(c, k) && cpoly_cls_value_trial_class(c, id, cvals, k, name, argc, reads, &un) && un ? 1 : -1;
+    if (cvals[k]) u = elab_chain_may_mixin(c, k, NULL, 0) && cpoly_cls_value_trial_class(c, id, cvals, k, name, argc, reads, &un) && un ? 1 : -1;
   return u > 0;
 }
 /* The class-value trial arms of call id's class-tag switch into p: a Class

@@ -903,6 +903,10 @@ int is_block_self_call(const char *recv, const char *n) {
   return n && (is_self_rebinding_call(n) || is_define_method_name(n) || is_class_builder(recv, n));
 }
 
+int is_ancestry_list_name(const char *n) {
+  return n && (sp_streq(n, "ancestors") || sp_streq(n, "included_modules"));
+}
+
 int is_class_relatives_query(const char *n) {
   return sp_streq(n, "ancestors") || sp_streq(n, "superclass") || sp_streq(n, "subclasses") ||
          sp_streq(n, "descendants") || sp_streq(n, "included_modules");

@@ -759,8 +759,12 @@ int elab_mixin_may_not_run(const LrMixin *m);   /* under a condition, after one 
    on the class or a superclass itself makes guarded copies there, whose cells the capture reads.) */
 int elab_chain_cut_mixin_has(Compiler *c, int node, int cls, const char *nm);
 /* Does cls's chain (cls, its superclasses, the modules they mix in) hold an include or prepend that may not run where
-   its body does (elab_mixin_may_not_run, elab_mixin_may)? */
-int elab_chain_may_mixin(Compiler *c, int cls);
+   its body does (elab_mixin_may_not_run, elab_mixin_may), one that brings nm (NULL: any)? in_body: only one its body
+   may not run, behind a condition or a part of its statement that may raise first (LrMixin.cond, LrMixin.may) */
+int elab_chain_may_mixin(Compiler *c, int cls, const char *nm, int in_body);
+/* Does some class or module body hold an include or prepend of module mod that the body may not run (behind a
+   condition or a part of its statement that may raise first: LrMixin.cond, LrMixin.may)? */
+int elab_body_may_mixes(Compiler *c, int mod);
 /* What a call of name on an object of class d finds on d's chain below class upto (its prepends, own table, includes
    and their modules' mixins, then its superclass's, up to upto's, which is left out), the same from the first point an
    object of d may exist to the load's end: ELAB_YES where it runs the def or define_method at one of nodes (an alias

@@ -3152,23 +3152,37 @@ static int lr_cut_mix_has(Compiler *c, LrMixin *m, int j, const char *nm, int de
     if (lr_cut_mix_has(c, &km->mix[i], mod, nm, depth + 1)) return 1;
   return 0;
 }
-/* ...an include or prepend m (of class j's), or one its module's mixins bring, that may not run where its body does */
-static int lr_may_mix(Compiler *c, LrMixin *m, int j, int depth) {
+/* ...an include or prepend m (of class j's), or one its module's mixins bring, that may not run where its body does
+   (in_body: one the body itself may not run, behind a condition or a part of its statement that may raise first:
+   LrMixin.cond, LrMixin.may), and brings nm (NULL: any name) */
+static int lr_may_mix(Compiler *c, LrMixin *m, int j, const char *nm, int in_body, int depth) {
   if (m->kind != LR_INCLUDE && m->kind != LR_PREPEND) return 0;
-  if (elab_mixin_may_not_run(m) || elab_mixin_may(c, m)) return 1;
+  int may = in_body ? m->cond || m->may : elab_mixin_may_not_run(m) || elab_mixin_may(c, m);
+  if (may && (!nm || lr_mixin_has(c, m, j, nm, 1))) return 1;
   int mod = lr_mixin_class(c, m);
   LrClass *km = mod >= 0 && mod != j && depth < lr_chain_bound(c) ? lr_class(c->lrec, mod) : NULL;
   for (int i = 0; km && i < km->nmix; i++)
-    if (lr_may_mix(c, &km->mix[i], mod, depth + 1)) return 1;
+    if (lr_may_mix(c, &km->mix[i], mod, nm, in_body, depth + 1)) return 1;
   return 0;
 }
 /* See analyze.h. */
-int elab_chain_may_mixin(Compiler *c, int cls) {
+int elab_body_may_mixes(Compiler *c, int mod) {
+  if (!c->lrec || !c->lrec->recorded || mod < 0) return 0;
+  for (int a = 0; a < c->nclasses; a++) {
+    LrClass *kc = lr_class(c->lrec, a);
+    for (int i = 0; kc && i < kc->nmix; i++)
+      if ((kc->mix[i].kind == LR_INCLUDE || kc->mix[i].kind == LR_PREPEND) && (kc->mix[i].cond || kc->mix[i].may) &&
+          lr_mixin_class(c, &kc->mix[i]) == mod) return 1;
+  }
+  return 0;
+}
+/* See analyze.h. */
+int elab_chain_may_mixin(Compiler *c, int cls, const char *nm, int in_body) {
   if (!c->lrec || !c->lrec->recorded) return 0;
   for (int a = cls, d = 0; a >= 0 && a < c->nclasses && d < lr_chain_bound(c); a = lr_super(c, a), d++) {
     LrClass *kc = lr_class(c->lrec, a);
     for (int i = 0; kc && i < kc->nmix; i++)
-      if (lr_may_mix(c, &kc->mix[i], a, 0)) return 1;
+      if (lr_may_mix(c, &kc->mix[i], a, nm, in_body, 0)) return 1;
   }
   return 0;
 }

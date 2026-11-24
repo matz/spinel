@@ -13882,6 +13882,16 @@ static void ver_list_put(NodeTable *nt, int list, int at, int after, int g) {
   nt_node_set_arr(nt, list, "body", ns, n + 1);
   free(ns);
 }
+/* See call_plan.h. */
+void ver_list_put_ahead(NodeTable *nt, int list, const int *g, int ng) {
+  int n = 0;
+  const int *st = nt_arr(nt, list, "body", &n);
+  int *ns = sp_xmalloc(sizeof(int) * (size_t)(n + ng));
+  memcpy(ns, g, sizeof(int) * (size_t)ng);
+  memcpy(ns + ng, st, sizeof(int) * (size_t)n);
+  nt_node_set_arr(nt, list, "body", ns, n + ng);
+  free(ns);
+}
 /* How a face entry's arm meets its version's visibility (ver_entry_make):
    raise, the visibility it raises for (VerPin.vis; 0 runs the version);
    or, where only the run tells the version's visibility, cell_face, the
@@ -16631,7 +16641,7 @@ void ver_entries_build(Compiler *c) {
   c->ver_built = 1;
 }
 /* `cell = v`, in at's scope and on its line (ver_cell_put places it) */
-static int ver_cell_node(Compiler *c, const char *cell, int at, int v) {
+int ver_cell_node(Compiler *c, const char *cell, int at, int v) {
   NodeTable *nt = (NodeTable *)c->nt;
   int line = (int)nt_int(nt, at, "node_line", 0), tv = nt_new_int(nt, v), g = nt_new_node(nt, "GlobalVariableWriteNode");
   nt_node_set_str(nt, g, "name", cell);

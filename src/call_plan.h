@@ -711,6 +711,10 @@ int cplan_class_kernel(Compiler *c, int cls);
 /* `cell = v` put in statement list `list` at its statement `at` (after it
    when after): the write, for the caller to record (elab_record_write) */
 int ver_cell_put(Compiler *c, const char *cell, int list, int at, int after, int v);
+/* ...the write `cell = v` alone, in at's scope and line, for the caller to place */
+int ver_cell_node(Compiler *c, const char *cell, int at, int v);
+/* statements g[0..ng) put ahead of statement list `list`'s first, in that order, one rebuild of the list */
+void ver_list_put_ahead(NodeTable *nt, int list, const int *g, int ng);
 int ver_cell_put_first(Compiler *c, const char *cell, int list, int at, int v);
 void ver_cells_write(Compiler *c);
 /* forgets the versions the calls were answered (Compiler.ver_memo), for a

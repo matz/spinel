@@ -11408,27 +11408,45 @@ static int prepend_cell(Compiler *c, int *cell) {
 /* The cell writes a mixin pass made, recorded together at its end
    (cell_writes_flush): recording one rebuilds the record's map of the
    nodes the pass has added since, which per write made a program of N
-   late mixins N^2 */
-static int *g_cell_writes, g_ncell_writes, g_ccell_writes, g_defer_cell_writes;
+   late mixins N^2 (Compiler.cell_writes) */
 static void cell_write_note(Compiler *c, int stmt) {
-  if (!g_defer_cell_writes) { elab_record_write(c, stmt); return; }
-  if (g_ncell_writes == g_ccell_writes) {
-    g_ccell_writes = g_ccell_writes ? g_ccell_writes * 2 : 16;
-    g_cell_writes = sp_xrealloc(g_cell_writes,
-                                sizeof(int) * (size_t)g_ccell_writes);
+  struct CellWrites *cw = &c->cell_writes;
+  if (!cw->defer) { elab_record_write(c, stmt); return; }
+  if (cw->n == cw->cap) {
+    cw->cap = cw->cap ? cw->cap * 2 : 16;
+    cw->w = sp_xrealloc(cw->w, sizeof(int) * (size_t)cw->cap);
   }
-  g_cell_writes[g_ncell_writes++] = stmt;
+  cw->w[cw->n++] = stmt;
 }
 /* (and the passes ask the record of the program's own statements only --
    a late mixin's, a class's first body's -- which their copies and cell
    writes do not move: the record's map is held through the pass, made at
    its first question, rather than rebuilt at each after an edit) */
-static void cell_writes_defer(Compiler *c) { g_defer_cell_writes = 1; elab_hold(c, 1); }
+static void cell_writes_defer(Compiler *c) { c->cell_writes.defer = 1; elab_hold(c, 1); }
+/* ...the seeds a pass made, placed ahead of each list's first statement in
+   one rebuild of the list: the newest first, as one insertion ahead of the
+   first statement at a time placed them (a rebuild per seed made a program
+   of N late mixins N^2) */
+static void cell_seeds_place(Compiler *c) {
+  struct CellWrites *cw = &c->cell_writes;
+  int *g = cw->nseed ? sp_xmalloc(sizeof(int) * (size_t)cw->nseed) : NULL;
+  for (int i = cw->nseed - 1; i >= 0; i--) {
+    int list = cw->seed[i].list, ng = 0;
+    if (list < 0) continue;
+    for (int j = i; j >= 0; j--)
+      if (cw->seed[j].list == list) { g[ng++] = cw->seed[j].g; cw->seed[j].list = -1; }
+    ver_list_put_ahead((NodeTable *)c->nt, list, g, ng);
+  }
+  free(g);
+  cw->nseed = 0;
+}
 static void cell_writes_flush(Compiler *c) {
+  struct CellWrites *cw = &c->cell_writes;
+  cell_seeds_place(c);
   elab_hold(c, 0);
-  for (int i = 0; i < g_ncell_writes; i++) elab_record_write(c, g_cell_writes[i]);
-  g_ncell_writes = 0;
-  g_defer_cell_writes = 0;
+  for (int i = 0; i < cw->n; i++) elab_record_write(c, cw->w[i]);
+  cw->n = 0;
+  cw->defer = 0;
 }
 /* ...the first of a later prepend's cell writes alone, 1 after
    statement `after` of list `list` (a later mixin setting an earlier
@@ -11444,7 +11462,15 @@ static void prepend_cell_seed(Compiler *c, int late, int cell) {
   ver_prepend_cell_name(cell, name);
   elab_top_place(c, late, &f, &rank);
   const int *st = f >= 0 ? nt_arr(c->nt, prog_root_stmts(c, f), "body", &n) : NULL;
-  if (n) cell_write_note(c, ver_cell_put(c, name, prog_root_stmts(c, f), st[0], 0, 0));
+  if (!n) return;
+  int list = prog_root_stmts(c, f);
+  struct CellWrites *cw = &c->cell_writes;
+  if (!cw->defer) { cell_write_note(c, ver_cell_put(c, name, list, st[0], 0, 0)); return; }
+  /* (in a pass, placed at its end with the pass's other seeds: cell_seeds_place) */
+  if (cw->nseed == cw->cseed) cw->seed = sp_xrealloc(cw->seed, sizeof *cw->seed * (size_t)(cw->cseed = cw->cseed ? 2 * cw->cseed : 16));
+  int g = ver_cell_node(c, name, st[0], 0);
+  cw->seed[cw->nseed++] = (struct CellSeed){ list, g };
+  cell_write_note(c, g);
 }
 static void prepend_cell_write(Compiler *c, int late, int list, int after, int cell) {
   prepend_cell_set(c, list, after, cell);

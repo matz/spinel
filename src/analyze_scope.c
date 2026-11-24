@@ -9027,6 +9027,15 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
          to underscores, so the C symbol is unchanged (#3738) */
       snprintf(inc_shadow, sizeof inc_shadow, "__inc %d %s",
                c->classes[ci].prep_shadow_count++, src->name);
+      /* (a guarded include's copy behind the override is guarded too: the
+         override's super reaches it through its guard entry, and until the
+         include has run what the super reached before it, the earlier
+         include's copy or the hidden `= super`: super_guard_entry) */
+      if (guarded && behind_own && existing) behind = comp_method_in_class(c, ci, existing);
+      else if (guarded && behind_own) {
+        behind = mixin_method_behind(c, ci, src->name, src->def_node, -1);
+        src = &c->scopes[ms];
+      }
       if (existing) {
         /* Another included module already supplies the super target for this
            method. A later include takes precedence (Ruby MRO: C -> Mlast ->
@@ -9131,6 +9140,10 @@ else {
       dst->mixin_guarded = prepend_cell(c, &cells[dm >= 0 ? dm : mod_id]); dst->guard_behind = behind;
       prepend_copy_name(c, dst_idx);
       src = &c->scopes[ms]; dst = &c->scopes[dst_idx];
+    }
+    else if (dst_name == inc_shadow && behind >= 0) {
+      int dm = mixin_def_module(c, src);
+      dst->mixin_guarded = prepend_cell(c, &cells[dm >= 0 ? dm : mod_id]); dst->guard_behind = behind;
     }
     else if (vguard >= 0) { dst->mixin_guarded = c->scopes[vguard].mixin_guarded; dst->guard_behind = c->scopes[vguard].guard_behind; }
     else if (src->mixin_guarded) { dst->mixin_guarded = src->mixin_guarded; dst->guard_behind = -1 - src->guard_behind; }

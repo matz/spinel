@@ -845,7 +845,22 @@ runs in (`elab_conditional_mixin_list`), so a call, a presence reader and a
 capture answer as the run decides. A second one of the same module sets
 the first's cell where it runs (`mixin_cond_brought`), a plain one in the
 class's first body too, so the module is there from that statement on; a
-module's own conditional include and a builtin class's are not mixed in. A mixin in a
+module's own conditional include and a builtin class's are not mixed in.
+Where the class has its own def of the name, the include's copy stands
+behind that def (`__inc N m`), and it is guarded too (`guard_behind`): a
+`super` from the class's own method, or from a subclass's or a later
+module's, reaches it through its guard entry (`super_guard_entry`), and
+until the include has run reaches what stood behind it, the earlier
+include's copy or the hidden `= super` (`mixin_method_behind`). Such a copy
+does not stand under the program's name before the entries are made
+(`comp_guard_named`): only that super reaches it. The super's other readers
+take the same entry: `Method#super_method` and `defined?(super)` answer by
+its arms, each under its cell's test (`super_entry_arms`), where the hidden
+`= super` finds no method nil, and where only a builtin's method answers
+behind it `super_method` answers as for any super that reaches a builtin
+(`super_entry_reaches_builtin`). A Method of an entry holds one of its arms, which the run picks, so its `super_method` names the entry and holds the methods after that arm, ending in the last arm's own `super_method` (`cplan_super_method_arms`, `cplan_method_held`); its readers (`call`, `owner`, `arity`, `bind`) switch over those, and the call's value is boxed. An arm that is the method behind the copies where a builtin's method answers (`cplan_arm_builtin`) is the builtin's Method: its `owner` is the builtin's (the super's `bowner`), its `source_location` is not told where the mixin is a class body's (no fact says whether CRuby writes the builtin in C), and a `super_method` whose arms hold one is `nil`, as one that reaches a builtin is; the arms of a super's guard
+entry are the guarded copies and what stands behind them, never the class's
+own defs, which stand in front (`guard_chain`). A mixin in a
 branch the scope walk proves unreachable leaves the existing method
 history in place.
 

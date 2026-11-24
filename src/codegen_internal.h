@@ -2970,6 +2970,9 @@ int emit_op_fiber_raise(Compiler *c, const BopCtx *x, Buf *b);
 /* Complex and Rational row emitters (codegen_call_numeric.c) */
 int emit_op_rational_round(Compiler *c, const BopCtx *x, Buf *b);
 /* Method and Proc row emitters (codegen_call_method.c) */
+/* The test of the cells an arm of a version entry runs under (the two tests
+   cplan_method_arms gives it, `&&`-joined), a C truth value */
+void emit_arm_cells_test(Compiler *c, const int *t, Buf *b);
 int emit_op_method_unbind(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_super_method(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_bind(Compiler *c, const BopCtx *x, Buf *b);

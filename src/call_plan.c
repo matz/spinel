@@ -1054,6 +1054,13 @@ int cplan_forwarded_yield_target(Compiler *c, int mi) {
 
 static int super_layer_entry(Compiler *c, int id, int t);
 static int super_guard_entry(Compiler *c, int id, int t);
+/* Does a super whose next method is t run it through t's guard entry: t is
+   a conditional prepend's copy, or an include's guarded copy hidden behind
+   another method of its name (the class's own def, a later include's copy),
+   which only a super reaches (comp_guard_named)? */
+static int super_through_guard(const Scope *t) {
+  return t->mixin_conditional || (t->mixin_guarded && !comp_guard_named(t));
+}
 int cplan_super_target(Compiler *c, int id, const Scope *s0, MethodLookup *ml) {
   const Scope *s = comp_super_site(c, s0);
   const char *shadow = comp_super_shadow(c, s);
@@ -2538,9 +2545,11 @@ static int ver_call_n(Compiler *c, int id) {
   int ac; const int *av = nt_call_args(nt, id, &ac);
   int n = kind == NK_CallNode || kind == NK_SuperNode ? call_plain_argc(c, id) : -1;
   if (kind == NK_CallNode && is_send_family(nt_str(nt, id, "name")) && n > 0) n--;
+  /* (a zsuper passes its method's parameters: their count, unless one is a rest or a keyword, which pass as the
+     explicit super's would, the count the run time's) */
   if (kind == NK_ForwardingSuperNode) {
     Scope *s = comp_scope_of(c, id);
-    if (s && s->rest_idx < 0 && s->kwrest_idx < 0) n = s->nparams;
+    if (s && s->rest_idx < 0 && s->kwrest_idx < 0 && !callee_declares_kwargs(c, s)) n = s->nparams;
   }
   if (kind == NK_CallNode && is_method_object_maker(nt_str(nt, id, "name"))) n = -1;
   for (int i = 0; i < ac; i++) if (nt_kind(nt, av[i]) == NK_ForwardingArgumentsNode) n = -1;
@@ -3001,10 +3010,12 @@ static int guard_chain(Compiler *c, int mi, int *to, DispArm *arm, char sel[][32
   }
   /* A capture before the prepend can also precede a redefinition of the
      method behind it. Its replaced definitions use the same version
-     cells as an ordinary version entry, after the prepend arms. */
+     cells as an ordinary version entry, after the prepend arms. (Behind an
+     include's copy, the hidden method its super runs, Scope.super_behind,
+     the class's own definitions are in front of the copy, none behind.) */
   const Scope *m = &c->scopes[mi];
   const char *name = m->def_node >= 0 ? nt_str(c->nt, m->def_node, "name") : NULL;
-  if (name && m->entry != ENTRY_NAMED && ct_version_named(c, name)) {
+  if (name && m->entry != ENTRY_NAMED && !m->super_behind && ct_version_named(c, name)) {
     ElabVersion vs[VER_MAX_ARMS];
     int nv = elab_chain_versions(c, m->class_id, m->is_cmethod, name, vs, VER_MAX_ARMS), dc;
     for (int i = 0; i < nv && n < VER_MAX_ARMS; i++) {
@@ -14550,7 +14561,7 @@ static int pos_entry(Compiler *c, const Scope *s, int t, int ar, int face) {
    0 for none. */
 int cplan_super_runs(Compiler *c, Scope *s, int *to) {
   int layer = 0, t = cplan_super_target(c, -1, s, NULL), n = t >= 0 ? pos_runs(c, s, t, to, &layer) : 0;
-  if (n && !layer && c->scopes[t].mixin_conditional) {
+  if (n && !layer && super_through_guard(&c->scopes[t])) {
     int tail[VER_MAX_ARMS + 1];
     n = guard_chain(c, t, tail, NULL, NULL);
     if (n > VER_MAX_ARMS) n = VER_MAX_ARMS;
@@ -14558,16 +14569,66 @@ int cplan_super_runs(Compiler *c, Scope *s, int *to) {
   }
   return n;
 }
+/* The arms of entry e that a super or a super_method reaches, in the order a lookup takes them, each under the test
+   of its cells (cplan_method_arms): one that is the entry itself, or that finds no method (the method behind a guard's
+   copies whose super reaches none, guard_behind_finds_none), is CPLAN_ARM_NONE. How many, into out (and tests, two
+   for each). */
+static int super_entry_arms(Compiler *c, int e, int *out, int *tests) {
+  int n = cplan_method_arms(c, e, -1, out, tests);
+  for (int k = 0; k < n; k++) {
+    const Scope *m = out[k] >= 0 ? &c->scopes[out[k]] : NULL;
+    if (!m || out[k] == e || guard_behind_finds_none(c, out[k], m->class_id, m->is_cmethod, comp_scope_user_name(m))) out[k] = CPLAN_ARM_NONE;
+  }
+  return n;
+}
+/* See call_plan.h. */
+int cplan_arm_builtin(Compiler *c, int arm, const char **owner, int *pos_untold) {
+  const Scope *m = arm >= 0 ? &c->scopes[arm] : NULL;
+  const char *name = m ? comp_scope_user_name(m) : NULL;
+  int is = m && m->super_behind && cplan_super_target(c, -1, m, NULL) < 0 &&
+           !guard_behind_finds_none(c, arm, m->class_id, m->is_cmethod, name);
+  if (owner) *owner = is ? comp_super_bowner(c, m, name) : NULL;
+  /* (behind a reopening's mixin the arm answers its own def's position, as before the class body's were mixed in) */
+  if (pos_untold) *pos_untold = is && elab_chain_may_mixin(c, m->class_id, name, 1);
+  return is;
+}
+/* ...and is one of them such a method a builtin's answers behind (cplan_arm_builtin) */
+static int super_entry_reaches_builtin(Compiler *c, int e) {
+  int out[2 * (VER_MAX_ARMS + 1)], tests[4 * (VER_MAX_ARMS + 1)], n = super_entry_arms(c, e, out, tests);
+  for (int k = 0; k < n; k++)
+    if (cplan_arm_builtin(c, out[k], NULL, NULL)) return 1;
+  return 0;
+}
+/* Is mi an entry (a guard's or a late layer's) with arms, whose Method's super_method is the next live arm after the one
+   the Method is of (cplan_super_method_arms)? */
+static int super_method_of_entry(Compiler *c, int mi) {
+  if (c->scopes[mi].entry != ENTRY_DISPATCH && c->scopes[mi].entry != ENTRY_TABLE) return 0;
+  int out[2 * (VER_MAX_ARMS + 1)], tests[4 * (VER_MAX_ARMS + 1)];
+  return super_entry_arms(c, mi, out, tests) > 0;
+}
 /* What a Method's super_method names for the method of scope mi: its super's target, the entry over it where that is a
    layer (the one a super of its program made, any arity: a Method's arms tell the versions apart, not the call's
-   arguments), else the target itself; -1 for none */
+   arguments) or a copy the super runs through its guard (super_through_guard), else the target itself; -1 for none,
+   or where an arm of the guard's reaches a builtin's method (super_entry_reaches_builtin), as a super_method that
+   reaches a builtin answers */
 int cplan_super_method_target(Compiler *c, int mi) {
   ElabVersion vs[VER_MAX_ARMS];
   int to[VER_MAX_ARMS], late, from = mi, t;
+  /* (a Method of an entry holds one of its arms, which the run picks: its super_method is one of the methods after
+     that arm, no one target. It names the entry, whose held methods for the super_method are those,
+     cplan_method_held, as its arms are, cplan_super_method_arms; none where one of them is a builtin's, as a
+     super_method that reaches a builtin answers, super_entry_reaches_builtin) */
+  if (super_method_of_entry(c, mi)) return super_entry_reaches_builtin(c, mi) ? -1 : mi;
   /* (a layer's entry stands for the position it is made of: the method behind that is its super's) */
   for (int i = 0; i < c->nver_entries; i++)
     if (c->ver_entries[i].guard == VER_ENTRY_LAYER && c->ver_entries[i].scope == mi) from = c->ver_entries[i].from - 1;
   t = from != mi ? pos_next(c, from) : cplan_super_target(c, -1, &c->scopes[mi], NULL);
+  /* (a copy the super runs through its guard: the guard's entry, whose arms test the mixin's cells, as the super's
+     call takes it: super_guard_entry) */
+  if (t >= 0 && c->ver_built && super_through_guard(&c->scopes[t]))
+    for (int i = 0; i < c->nver_entries; i++)
+      if (c->ver_entries[i].guard == VER_ENTRY_GUARD && c->ver_entries[i].from == t + 1 && c->ver_entries[i].face == VF_NONE)
+        return super_entry_reaches_builtin(c, c->ver_entries[i].scope) ? -1 : c->ver_entries[i].scope;
   if (t < 0 || !c->ver_built || !pos_versions(c, comp_super_site(c, &c->scopes[from]), t, to, vs, &late)) return t;
   for (int i = 0; i < c->nver_entries; i++)
     if (c->ver_entries[i].guard == VER_ENTRY_LAYER && c->ver_entries[i].from == t + 1 && c->ver_entries[i].face == VF_NONE) return c->ver_entries[i].scope;
@@ -14584,25 +14645,39 @@ int cplan_super_method_arms(Compiler *c, int mi, int *out, int *tests, int *afte
   int n = 0, t;
   *after_own = 0;
   if (c->scopes[mi].entry == ENTRY_DISPATCH || c->scopes[mi].entry == ENTRY_TABLE) {
-    n = cplan_method_arms(c, mi, -1, out, tests);
+    n = super_entry_arms(c, mi, out, tests);
+    /* (an arm a builtin's method answers behind, cplan_arm_builtin: no Method of the builtin's is held, so a
+       super_method that reaches it is nil, as one that reaches a builtin answers) */
     for (int k = 0; k < n; k++)
-      if (out[k] < 0 || out[k] == mi) out[k] = CPLAN_ARM_NONE;
+      if (cplan_arm_builtin(c, out[k], NULL, NULL)) out[k] = CPLAN_ARM_NONE;
     if (n > 0) {
+      /* (past the last arm, the method behind the copies: its own super_method's arms, where the Method is of that
+         arm) */
+      int last = out[n - 1], sub[2 * (VER_MAX_ARMS + 1)], st[4 * (VER_MAX_ARMS + 1)], sa = 0;
+      int ns = last >= 0 && !super_method_of_entry(c, last) ? cplan_super_method_arms(c, last, sub, st, &sa) : 0;
+      for (int k = 0; k < ns && n < 2 * (VER_MAX_ARMS + 1); k++, n++)
+        out[n] = sub[k], tests[2 * n] = st[2 * k], tests[2 * n + 1] = st[2 * k + 1];
       *after_own = 1;
       return n;
     }
   }
   t = cplan_super_method_target(c, mi);
   if (t < 0) return 0;
-  if (c->scopes[t].entry != ENTRY_DISPATCH) {
+  if (c->scopes[t].entry != ENTRY_DISPATCH && c->scopes[t].entry != ENTRY_TABLE) {
     out[0] = t;
     tests[0] = tests[1] = -1;
     return 1;
   }
-  n = cplan_method_arms(c, t, -1, out, tests);
-  for (int k = 0; k < n; k++)
-    if (out[k] < 0 || out[k] == t) out[k] = CPLAN_ARM_NONE;
-  return n;
+  return super_entry_arms(c, t, out, tests);
+}
+/* See call_plan.h. */
+int cplan_super_defined_arms(Compiler *c, int sup, int *out, int *tests) {
+  Scope *s = comp_scope_of(c, sup);
+  int t = s && s->class_id >= 0 && s->name && c->ver_built ? cplan_super_target(c, sup, s, NULL) : -1;
+  if (t >= 0 && super_through_guard(&c->scopes[t])) t = super_guard_entry(c, sup, t);
+  for (int i = 0; t >= 0 && i < c->nver_entries; i++)
+    if (c->ver_entries[i].scope == t && c->ver_entries[i].guard == VER_ENTRY_GUARD) return super_entry_arms(c, t, out, tests);
+  return 0;
 }
 /* ...the entry over a layer a super of node id reaches, made for its
    arguments at the entries' build (ver_entries_build, by the position and
@@ -14637,7 +14712,7 @@ static int layer_ran_before(Compiler *c, const Scope *s, const Scope *t) {
    can have multiple tails, keyed by the first copy in each one. */
 static int super_guard_entry(Compiler *c, int id, int t) {
   const Scope *m = &c->scopes[t];
-  if (!m->mixin_conditional) return -1;
+  if (!super_through_guard(m)) return -1;
   int i = ver_entry_ix(c, VER_ENTRY_GUARD, t + 1, m->class_id, m->is_cmethod,
                        comp_scope_user_name(m), ver_call_n(c, id), VF_NONE);
   return i >= 0 ? c->ver_entries[i].scope : -1;
@@ -15924,6 +15999,16 @@ int cplan_method_arms(Compiler *c, int e, int cap, int *out, int *tests) {
 }
 /* See call_plan.h. */
 int cplan_method_held(Compiler *c, int e, int cap, int *out) {
+  /* (a super_method of a Method of entry e: the methods its arms after the Method's own may hold,
+     cplan_super_method_arms, each by its own function, cplan_arm_fn) */
+  int src = cap >= 0 && nt_kind(c->nt, cap) == NK_CallNode && is_super_method_name(nt_str(c->nt, cap, "name"))
+            ? method_recv_node(c, nt_ref(c->nt, cap, "receiver")) : -1;
+  if (src >= 0 && method_obj_target_mi(c, src) == e && super_method_of_entry(c, e)) {
+    int tests[4 * (VER_MAX_ARMS + 1)], after = 0, n = cplan_super_method_arms(c, e, out, tests, &after), m = 0;
+    for (int k = 0; k < n; k++)
+      if (out[k] != CPLAN_ARM_NONE) out[m++] = cplan_arm_fn(c, out[k]) >= 0 ? cplan_arm_fn(c, out[k]) : out[k];
+    if (m) return m;
+  }
   int guard = cplan_bam_string_guard(c, cap, e);
   int n = cplan_method_arms(c, guard >= 0 ? guard : e, cap, out, NULL), m = 0;
   for (int k = 0; k < n; k++)
@@ -16605,7 +16690,7 @@ void ver_entries_build(Compiler *c) {
       VerNeed w = { VER_ENTRY_LAYER, m ? m->class_id : -1, m ? m->is_cmethod : 0, t, n ? ver_arity(c, id, to, n) : 0, m ? comp_scope_user_name(m) : NULL,
                     t + 1 };
       if (n && !ver_need_has(c, &o, w)) ver_need_add(&o, w);
-      if (!n && t >= 0 && c->scopes[t].mixin_conditional) {
+      if (!n && t >= 0 && super_through_guard(&c->scopes[t])) {
         m = &c->scopes[t];
         w = (VerNeed){ VER_ENTRY_GUARD, m->class_id, m->is_cmethod, t, ver_call_n(c, id), comp_scope_user_name(m), t + 1 };
         if (!ver_need_has(c, &o, w)) ver_need_add(&o, w);

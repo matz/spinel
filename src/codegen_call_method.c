@@ -396,7 +396,7 @@ static const char *const BAM_RECV_TST[] = {
    statement writes (a prepend in a method an application never runs) is
    boxed, and its `== 1` emitted as a value is a boxed answer, which the
    `?:` the arms are chained by cannot test. */
-static void emit_arm_cells_test(Compiler *c, const int *t, Buf *b) {
+void emit_arm_cells_test(Compiler *c, const int *t, Buf *b) {
   for (int k = 0, first = 1; k < 2; k++)
     if (t[k] >= 0) { if (!first) buf_puts(b, " && "); emit_cond(c, t[k], b); first = 0; }
 }
@@ -507,6 +507,8 @@ static int method_owner_ci(Compiler *c, int mn, int mi, int unbound, int *sg, co
   const Scope *m = &c->scopes[mi];
   *sg = 0;
   if ((h = bam_owner(c, mi, bname)) >= 0 || *bname) return h;
+  /* (the method behind a guard's copies where a builtin's answers: the builtin's, cplan_arm_builtin) */
+  if (cplan_arm_builtin(c, mi, bname, NULL)) return -1;
   *sg = method_owner_singleton(c, mi, unbound);
   return m->origin_module_ci ? m->origin_module_ci - 1 : m->class_id;
 }
@@ -1122,6 +1124,10 @@ int emit_op_method_source_location(Compiler *c, const BopCtx *x, Buf *b) {
   if (plan.dispatch != CP_SWITCH) return emit_method_source_target(c, x, b, mi, plan.method_node);
   size_t start = b->len;
   int to[2 * (VER_MAX_ARMS + 1)], n = cplan_method_held(c, mi, plan.method_node, to), tr = ++g_tmp;
+  /* (an arm that is a builtin's Method whose position the plan does not tell, cplan_arm_builtin: as for such a
+     builtin's Method) */
+  for (int i = 0, untold = 0; i < n; i++)
+    if (cplan_arm_builtin(c, to[i], NULL, &untold) && untold) return 0;
   buf_printf(b, "({ sp_BoundMethod *_t%d = ", tr); emit_expr(c, x->recv, b);
   buf_printf(b, "; SP_GC_ROOT(_t%d); ", tr);
   int vr = view_bind_temp(x->recv, tr);
@@ -1210,6 +1216,10 @@ int emit_op_method_owner(Compiler *c, const BopCtx *x, Buf *b) {
   if (plan.dispatch == CP_SWITCH) {
     if (cplan_bam_string_guard(c, mn, target) >= 0 && method_recv_owner_unknown(c, recv)) return 0;
     int to[2 * (VER_MAX_ARMS + 1)], n = cplan_method_held(c, target, mn, to), tr = ++g_tmp;
+    /* (an arm that is a builtin's Method, cplan_arm_builtin, whose owner no fact names: as for such a builtin's Method) */
+    const char *bo;
+    for (int i = 0; i < n; i++)
+      if (cplan_arm_builtin(c, to[i], &bo, NULL) && !bo) return 0;
     buf_printf(b, "({ sp_BoundMethod *_t%d = ", tr); emit_expr(c, recv, b);
     buf_printf(b, "; SP_GC_ROOT(_t%d); ", tr);
     for (int i = 0; i < n; i++) {

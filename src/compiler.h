@@ -3021,6 +3021,10 @@ void comp_shadow_name(Compiler *c, int ci, const char *name, char *out, size_t s
 void comp_scope_set_shadow(Compiler *c, int si, int kind, const char *user);
 void comp_scope_copy_shadow(Compiler *c, int dst, int src, const char *suffix);
 const char *comp_scope_user_name(const Scope *s);
+/* Does guarded copy s stand under the name the program wrote until the
+   entries are made (Scope.mixin_guarded)? Not a hidden include copy behind
+   the class's own def, which only that def's super reaches */
+static inline int comp_guard_named(const Scope *s) { return s->mixin_guarded && s->shadow != SHADOW_INC; }
 /* Scope s now carries a name it may not have carried (a rename, a shadow
    user name): the unfrozen lookups' index of scopes by name enters it
    under it (smx, compiler.c). Every write of a scope's name calls it. */

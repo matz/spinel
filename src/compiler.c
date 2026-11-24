@@ -1944,7 +1944,7 @@ void comp_scope_batch_end(void) {
 }
 static int sm_name_matches(const Compiler *c, int s, const char *name) {
   return c->scopes[s].name && (sp_streq(c->scopes[s].name, name) ||
-         (!c->ver_built && c->scopes[s].mixin_guarded && sp_streq(comp_scope_user_name(&c->scopes[s]), name)));
+         (!c->ver_built && comp_guard_named(&c->scopes[s]) && sp_streq(comp_scope_user_name(&c->scopes[s]), name)));
 }
 /* The reverse scan: the highest scope that answers (class_id, name, side),
    so a later (reopened / transplanted) definition wins, matching the frozen
@@ -2045,7 +2045,7 @@ static void smb_names_build(Compiler *c) {
     const char *nm = c->scopes[s].name;
     if (!nm) continue;
     smb.nx_key[2 * n] = sp_strhash(nm); smb.nx_key[2 * n + 1] = (unsigned)s; n++;
-    if (!c->ver_built && c->scopes[s].mixin_guarded) {
+    if (!c->ver_built && comp_guard_named(&c->scopes[s])) {
       const char *un = comp_scope_user_name(&c->scopes[s]);
       if (un && !sp_streq(un, nm)) { smb.nx_key[2 * n] = sp_strhash(un); smb.nx_key[2 * n + 1] = (unsigned)s; n++; }
     }
@@ -2448,7 +2448,7 @@ static int sm_version(Compiler *c, int class_id, const char *name, int is_cm, in
     for (int s = sm_def_first(c, def_node, class_id, &ix); s >= 0; s = ix ? c->def_owners.next[s] : comp_def_older(c, s))
       if ((top ? sm_toplevel(c, s) : sm_owns(c, s, class_id, is_cm)) &&
           c->scopes[s].name && (sp_streq(c->scopes[s].name, name) ||
-            (!c->ver_built && c->scopes[s].mixin_guarded && sp_streq(comp_scope_user_name(&c->scopes[s]), name)))) return s;
+            (!c->ver_built && comp_guard_named(&c->scopes[s]) && sp_streq(comp_scope_user_name(&c->scopes[s]), name)))) return s;
     return -1;
   }
   if (sm_nscopes != c->nscopes) sm_build(c);
@@ -4507,7 +4507,7 @@ static struct NameOwners *name_owners(Compiler *c) {
     m->sc_next[sc] = m->sc_head[k]; m->sc_head[k] = sc;
     if (k < c->nclasses && s->name) {
       name_owner_add(m, s->name, k);
-      if (s->mixin_guarded) name_owner_add(m, comp_scope_user_name(s), k);
+      if (comp_guard_named(s)) name_owner_add(m, comp_scope_user_name(s), k);
     }
   }
   for (int k = 0; k < c->nclasses; k++) {

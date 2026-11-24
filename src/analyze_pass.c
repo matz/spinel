@@ -23978,6 +23978,8 @@ void cr_collect_calls(Compiler *c, const NodeTable *nt, int id,
       char mark[24];
       snprintf(mark, sizeof mark, "\x01%d", smi);
       cr_add_name(out, n, cap, mark);
+      /* (where that is an entry, the methods the super_method may hold, cplan_method_held) */
+      cr_add_capture_arms(c, id, out, n, cap);
     }
   }
   /* a multiple assignment's attribute or index target calls its writer */

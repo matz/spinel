@@ -228,6 +228,13 @@ int cplan_accessor_classes(Compiler *c, int id, int *out, int cap);
 int cplan_super_runs(Compiler *c, Scope *s, int *to);
 int cplan_super_method_target(Compiler *c, int mi);
 int cplan_super_method_arms(Compiler *c, int mi, int *out, int *tests, int *after_own);
+/* The arms a defined?(super) at node sup answers by where its super runs
+   through a guard entry (a conditional mixin's copy, or an include's guarded
+   copy behind the class's own def): the entry's, in the order a lookup
+   takes them, each under the test of its cells, a CPLAN_ARM_NONE one where
+   that arm finds no method. How many, into out (and tests, two for each); 0
+   where no guard decides the answer. */
+int cplan_super_defined_arms(Compiler *c, int sup, int *out, int *tests);
 /* A conversion performed by a helper, separately from the enclosing call. */
 CallPlan cplan_conversion(Compiler *c, int id, int op, int ci, const char *name);
 CallPlan cplan_method_call(Compiler *c, int id);
@@ -764,6 +771,13 @@ int cplan_method_arms(Compiler *c, int e, int cap, int *out, int *tests);
    (entry e itself where no other is left), each by the function the
    Method calls (cplan_arm_fn) */
 int cplan_method_held(Compiler *c, int e, int cap, int *out);
+/* Is arm, a method such a Method may hold, the method behind a guard's copies (Scope.super_behind) whose super reaches
+   no method of the program's, where a builtin's method answers? A Method of it is the builtin's: its owner is the
+   builtin's (*owner, the super's bowner, comp_super_bowner; NULL where no fact names it); its source_location is not
+   told (*pos_untold) where the arm comes of an include or prepend a class body may not run (elab_chain_may_mixin), as
+   nothing tells whether CRuby writes the builtin in C (nil) or in Ruby; and a super_method whose arms hold it is nil,
+   as one that reaches a builtin answers. owner and pos_untold may be NULL */
+int cplan_arm_builtin(Compiler *c, int arm, const char **owner, int *pos_untold);
 int cplan_bool_sides(Compiler *c, int id, int *tmi, int *fmi);
 void cplan_check_missing(Compiler *c, int id, int mi, int ci, const char *name, int cmeth, const char *site);
 /* The same plan resolved afresh and never kept, for a reader that runs in

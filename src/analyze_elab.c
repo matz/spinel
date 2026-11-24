@@ -7009,6 +7009,31 @@ int elab_version_held_row(const LrDef *v, const char *name, int cside) {
 }
 static int lr_body_word_of(const LrHist *h);
 static int lr_version_extent(Compiler *c, const LrHist *h, const LrDef *v);
+static void lr_open_make(Compiler *c);
+/* Is h a lone def's history on a chain that holds another history of
+   the name the load phase leaves open (elab_history_open)? Its late bit
+   is asked of a name of several histories all the same: the open
+   history's entry reaches h's def past its own versions (its else arm's
+   super, a layer entry, pos_entry), which takes the def by h's cell
+   where a call may meet it unmade */
+static int lr_late_lone_def(Compiler *c, const LrVers *x, const LrHist *h) {
+  LoadRecord *r = c->lrec;
+  int n = 0, open = 0;
+  for (int j = 0; j < h->n; j++) n += lr_is_version(&h->v[j]);
+  if (n != 1 || lr_first_version(h)->kind != LR_DEF) return 0;
+  lr_open_make(c);
+  for (int g = x->first; g >= 0 && !h->open; g = r->hist[g].nlink) open |= &r->hist[g] != h && r->hist[g].open;
+  ElabVersion vs[16];
+  for (int k = LR_MAIN; open && k + 1 < r->ncls; k++) {
+    int nv = lr_chain_versions(c, k, 0, x->name, vs, 16), mine = 0, other = 0;
+    for (int i = 0; i < nv; i++) {
+      mine |= &r->hist[vs[i].hist] == h;
+      other |= &r->hist[vs[i].hist] != h && r->hist[vs[i].hist].open;
+    }
+    if (mine && other) return 1;
+  }
+  return 0;
+}
 /* Is the late bit asked of history h of x's name, one of nh histories
    that hold a version (lr_late_make)? */
 static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh) {
@@ -7030,7 +7055,7 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh) 
        (cside && (lr_refl_cell_table(c, x->name, 1) || lr_refl_has(r->refl_fixed[1], r->nrefl_fixed[1], x->name))))) return 0;
   if (!extent &&
       (lr_refl_wide(r) || (!cside && r->refl_cell_list) || lr_refl_has(r->refl, r->nrefl, x->name) || lr_refl_cell_table(c, x->name, cside) ||
-       (!cside && lr_refl_has(r->refl_capt, r->nrefl_capt, x->name)) || (nh > 1 && !cside && !str_reader))) return 0;
+       (!cside && lr_refl_has(r->refl_capt, r->nrefl_capt, x->name)) || (nh > 1 && !cside && !str_reader && !lr_late_lone_def(c, x, h)))) return 0;
   if (str_reader || lr_body_word_of(h)) return 1;
   if (cside)
     return bop_class_answers(x->name, 0, 0) || elab_record_cmethod(c, h->a, x->name) || is_definition_hook_name(x->name) ||
@@ -7072,7 +7097,8 @@ static int lr_list_may_list(Compiler *c, int id, int a) {
    the name's shape, not one call's; each entry asks again at its own
    arity and keeps the table's answer where the builtin does not take it.
    Of a name of two or more histories, only the class-side ones are
-   asked: an instance's chain keeps the table's. Nor one a reflection
+   asked, and a lone def's beside an open one (lr_late_lone_def): an
+   instance's chain keeps the table's. Nor one a reflection
    reader names (lr_refl_take): a call it guards would take the entry
    where the reader answers the method is there, and raise where the
    table's answer runs the def. A class's own class-side history is

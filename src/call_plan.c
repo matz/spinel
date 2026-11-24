@@ -2154,6 +2154,7 @@ static int cplan_capture_closed(Compiler *c, int id, int mi, short *cls);
 static int cplan_main_capture_absent(Compiler *c, int id);
 static int cm_capture_class(Compiler *c, int id, const char **name);
 static int cplan_capture_gap(Compiler *c, int id);
+static int cplan_arms_have_fns(Compiler *c, int e, int cap);
 /* A bound Method already carries its target. Its arguments are bound by
    the Method adapter, not by the generic call-target argument walk.
    Metadata readers also need the captured target and dispatch kind. */
@@ -2167,6 +2168,11 @@ CallPlan cplan_method_call(Compiler *c, int id) {
   int mn = capture ? id : method_recv_node(c, recv);
   int mi = mn >= 0 ? method_obj_target_mi(c, mn) : -1;
   an_pure_read_end();
+  /* (an entry that takes a block is named by its proc form, method_obj_target_mi: its arms are the entry's, each by
+     its own proc form, cplan_arm_fn, where each has a function of its own) */
+  if (mi >= 0 && c->scopes[mi].is_proc_form && c->scopes[mi].pf_source > 0 && c->scopes[c->scopes[mi].pf_source - 1].entry &&
+      cplan_arms_have_fns(c, c->scopes[mi].pf_source - 1, mn))
+    mi = c->scopes[mi].pf_source - 1;
   if (mi >= 0) cplan_set(&p, mi, c->scopes[mi].class_id, c->scopes[mi].is_cmethod ? UC_CMETH : UC_INST, CP_DIRECT);
   if (mi >= 0 && (c->scopes[mi].entry || cplan_bam_string_guard(c, mn, mi) >= 0)) p.dispatch = CP_SWITCH;
   /* (a reader on the capture itself: the capture's own, where it has no target) */
@@ -2192,7 +2198,21 @@ int cplan_missing_guard(Compiler *c, int t) {
 int cplan_capture_arm(Compiler *c, int id, int t) {
   int sup = t >= 0 && c->scopes[t].def_node >= 0 ? (int)nt_int(c->nt, c->scopes[t].def_node, "behind_super", 0) - 1 : -1;
   int mw = sup >= 0 && cplan_user(c, sup).mi < 0 && !cplan_core_hook(c, sup) ? cplan_capture_missing(c, id) : -1;
-  return mw >= 0 ? mw : t;
+  int f = mw < 0 ? cplan_arm_fn(c, t) : -1;
+  return mw >= 0 ? mw : f >= 0 ? f : t;
+}
+/* See call_plan.h. */
+int cplan_arm_fn(Compiler *c, int t) {
+  if (t < 0 || t >= c->nscopes || !c->scopes[t].yields) return t;
+  return c->scopes[t].pf_clone ? c->scopes[t].pf_clone - 1 : -1;
+}
+/* Has each arm of entry e that capture cap makes a Method of (cplan_method_arms) a function of its own
+   (cplan_arm_fn)? A version a yielding entry splices in has none: its Method is the entry's. */
+static int cplan_arms_have_fns(Compiler *c, int e, int cap) {
+  int to[2 * (VER_MAX_ARMS + 1)], n = cplan_method_arms(c, e, cap, to, NULL);
+  for (int k = 0; k < n; k++)
+    if (to[k] != CPLAN_ARM_NONE && cplan_arm_fn(c, cplan_capture_arm(c, cap, to[k])) < 0) return 0;
+  return n > 0;
 }
 
 /* A literal-name arm emitted on boxed self uses the existing boxed
@@ -4856,9 +4876,10 @@ static int ct_call_face(Compiler *c, int id, int rcls, int sg, const char *name,
 }
 /* The face of the entry of a late layer in front of cls's chain (pos_entry) call id binds: ct_call_face's, for a call
    that enforces visibility (ct_vis_flags) where a version on the chain takes a visibility only the run tells, or
-   where its versions differ for the face; VF_NONE otherwise, and for a variable-like call's, which a layer's else arm
-   does not raise for */
+   where its versions differ for the face; VF_VCALL for the super of a variable-like call's twin (ver_vcall_twins);
+   VF_NONE otherwise, also for a variable-like call itself (an open history's twin's super carries its face) */
 static int ct_layer_face(Compiler *c, int id, int cls, int sg, const char *name, unsigned flags) {
+  if (id >= 0 && nt_int(c->nt, id, "vcall_face", 0)) return VF_VCALL;   /* (a variable-like call's twin's super, ver_vcall_twins) */
   int face = id >= 0 ? ct_call_face(c, id, cls, sg, name, ct_vis_flags(c, id, name, flags), 0) : VF_NONE;
   return ver_face_closes(face) ? face : VF_NONE;
 }
@@ -7040,12 +7061,11 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
       r = mi;
     }
   }
-  /* (a variable-like call of a conditional def's dispatcher: its twin, ver_vcall_twins) */
+  /* (a variable-like call of a conditional def's dispatcher or an open history's entry: its twin, ver_vcall_twins) */
   const Scope *rs = r >= 0 ? &c->scopes[r] : NULL;
-  int tw = rs && c->nvcall_twins && id >= 0 && rs->def_node >= 0 && nt_kind(c->nt, id) == NK_CallNode && nt_vcall(c->nt, id) &&
-           nt_int(c->nt, rs->def_node, "cond_raise_els", 0)
-           ? ver_entry_ix(c, VER_ENTRY_CHAIN, 0, rs->class_id, rs->is_cmethod, name, 0, VF_VCALL) : -1;
-  if (tw >= 0) r = c->ver_entries[tw].scope;
+  int tw = rs && c->nvcall_twins && id >= 0 && rs->def_node >= 0 && nt_kind(c->nt, id) == NK_CallNode && nt_vcall(c->nt, id)
+           ? (int)nt_int(c->nt, rs->def_node, "vcall_twin", 0) - 1 : -1;
+  if (tw >= 0) r = tw;
   if (r >= 0 && c->scopes[r].entry && ml->kind != ML_ENTRY) {   /* (an entry answered by name too) */
     ml->kind = ML_ENTRY;
     ml->why = 0;
@@ -14307,7 +14327,9 @@ static int pos_guard(Compiler *c, int g, int ar, int face) {
    version closed to it raises, and that of a version whose visibility the
    run tells asks its visibility cell first (ver_vis_arm), as the chain's
    face entry does (ver_entry_make); its else arm is the face's entry of
-   what lies behind. */
+   what lies behind. A variable-like call's face (VF_VCALL, the entry the
+   super of an open history's twin reaches: ver_vcall_twins) raises
+   NameError where the lookup ends past t, as that call's entry does. */
 static int pos_entry(Compiler *c, const Scope *s, int t, int ar, int face) {
   ElabVersion vs[VER_MAX_ARMS];
   DispArm arm[VER_MAX_ARMS];
@@ -14341,7 +14363,7 @@ static int pos_entry(Compiler *c, const Scope *s, int t, int ar, int face) {
   int end_arm = end_here || (past >= 0 && pos_end_arm(c, els_to));   /* (the lookup past t ends so) */
   if (end_here) {
     kind = cplan_mm_method(c, -1, cls, sg) >= 0 ? VK_MM : VK_NOMETHOD;
-    els = ver_absent_else(c, kind, cls, sg, name, past >= 0 ? &past : to, past >= 0 ? 1 : nv, ar, 0, &blk, &spliced);
+    els = ver_absent_else(c, kind, cls, sg, name, past >= 0 ? &past : to, past >= 0 ? 1 : nv, ar, face == VF_VCALL, &blk, &spliced);
   }
   if (end_arm) {
     /* (where the class has none and a subclass defines its own, a receiver of that class, or of one below it, calls it,
@@ -14447,7 +14469,10 @@ static int super_layer_entry(Compiler *c, int id, int t) {
   int to[VER_MAX_ARMS], layer, n = pos_runs(c, comp_scope_of(c, id), t, to, &layer);
   if (!layer) return -1;
   const Scope *m = &c->scopes[t];
-  int i = ver_entry_ix(c, VER_ENTRY_LAYER, t + 1, m->class_id, m->is_cmethod, comp_scope_user_name(m), ver_arity(c, id, to, n), VF_NONE);
+  /* (a variable-like call's twin's super: the layer's entry of that face, ver_vcall_twins) */
+  int ar = ver_arity(c, id, to, n), face = nt_int(c->nt, id, "vcall_face", 0) ? VF_VCALL : VF_NONE;
+  int i = ver_entry_ix(c, VER_ENTRY_LAYER, t + 1, m->class_id, m->is_cmethod, comp_scope_user_name(m), ar, face);
+  if (i < 0 && face) i = ver_entry_ix(c, VER_ENTRY_LAYER, t + 1, m->class_id, m->is_cmethod, comp_scope_user_name(m), ar, VF_NONE);
   return i >= 0 ? c->ver_entries[i].scope : -1;
 }
 /* Has t, a later mixin's guarded copy below s, the copy of a later mixin
@@ -15759,6 +15784,9 @@ int cplan_method_held(Compiler *c, int e, int cap, int *out) {
   for (int k = 0; k < n; k++)
     if (out[k] != CPLAN_ARM_NONE) out[m++] = out[k];
   if ((!m || guard >= 0) && m < 2 * (VER_MAX_ARMS + 1)) out[m++] = e;
+  /* (a method that yields or takes a block by its proc form, the function its Method holds, cplan_arm_fn) */
+  for (int k = 0; k < m; k++)
+    if (cplan_arm_fn(c, out[k]) >= 0) out[k] = cplan_arm_fn(c, out[k]);
   return m;
 }
 typedef struct { int guard, cls, sg, mi, ar; const char *name; int from, face; } VerNeed;   /* (from: VerEntry.from; face: VerEntry.face) */
@@ -16061,37 +16089,77 @@ static void list_ver_target(Compiler *c, int id, const char *name, int cls, void
   (void)arg;
   call_target(c, id, cls, name, CT_CMETHOD | CT_CAPTURE, NULL);
 }
-/* The twin of a conditional def's dispatcher (desugar_conditional_defs)
-   whose else arm raises: the same arms, its else arm the NameError a
-   variable-like call raises (ver_no_method_raise), the method such a call
-   binds (call_target): the dispatcher's class's VF_VCALL entry, as a
-   version entry's. Made where a variable-like call names the dispatcher. */
+/* Does the else arm of d, an open history's entry (ver_named_make), run a super into a late layer whose lookup ends
+   past it in a raise (pos_end_arm)? Then that raise is NameError for a variable-like call, as its version entry's is:
+   *t the layer's position and *ar its arguments, for the entry of that face (pos_entry). */
+static int ver_named_else_raises(Compiler *c, int d, int *t, int *ar) {
+  const NodeTable *nt = c->nt;
+  int st = c->scopes[d].entry == ENTRY_NAMED ? ver_first_stmt(nt, nt_ref(nt, c->scopes[d].def_node, "body")) : -1;
+  while (st >= 0 && nt_kind(nt, st) == NK_IfNode) st = nt_ref(nt, st, "subsequent");
+  st = st >= 0 && nt_kind(nt, st) == NK_ElseNode ? ver_first_stmt(nt, nt_ref(nt, st, "statements")) : -1;
+  /* (asked as the entries are built: the super's position, its layer's entry made, super_layer_entry) */
+  int p = st >= 0 && nt_kind(nt, st) == NK_SuperNode ? cplan_super_target(c, st, &c->scopes[d], NULL) : -1, to[VER_MAX_ARMS], layer = 0;
+  int n = p >= 0 ? pos_runs(c, &c->scopes[d], p, to, &layer) : 0;
+  if (!layer) return 0;
+  *t = p;
+  *ar = ver_arity(c, st, to, n);
+  int e = pos_made(c, p, *ar, VF_NONE);
+  return e >= 0 && pos_end_arm(c, e);
+}
+/* The twin of an entry whose else arm raises what a call meeting no
+   version does: a conditional def's dispatcher's (desugar_conditional_defs),
+   or an open history's whose super reaches a late layer that does
+   (ver_named_else_raises). The same arms, its else arm the NameError a
+   variable-like call raises (ver_no_method_raise), or the super, which
+   reaches the layer's entry of that call's face (vcall_face, pos_entry);
+   the method such a call binds (call_target: the original's "vcall_twin"),
+   as a version entry's. Made where a variable-like call names the method,
+   for a history's in the history's class, a class below it or a module. Its arms test the original's cells, and no lookup by name
+   answers it (ENTRY_DISPATCH), so reflection sees the original alone. */
+typedef struct { const char *name; int cls; } VerVcallName;
+static int ver_vcall_name_cmp(const void *a, const void *b) { return strcmp(((const VerVcallName *)a)->name, ((const VerVcallName *)b)->name); }
 static void ver_vcall_twins(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  const char **vn = NULL;
+  VerVcallName *vn = NULL;
   int nvn = 0, any = 0;
-  for (int d = 0; d < c->nscopes && !any; d++) any = c->scopes[d].def_node >= 0 && nt_int(nt, c->scopes[d].def_node, "cond_raise_els", 0);
+  for (int d = 0; d < c->nscopes && !any; d++)
+    any = c->scopes[d].entry == ENTRY_NAMED || (c->scopes[d].def_node >= 0 && nt_int(nt, c->scopes[d].def_node, "cond_raise_els", 0));
   if (!any) return;
-  /* (the names variable-like calls call, sorted: one walk of the calls) */
+  /* (the names variable-like calls call, with the class of the method each is in: one walk of the calls) */
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     if (!nt_vcall(nt, id) || !nt_str(nt, id, "name")) continue;
     if (!(nvn & (nvn - 1)) && !(vn = realloc(vn, sizeof *vn * (size_t)(nvn ? 2 * nvn : 1)))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    vn[nvn++] = nt_str(nt, id, "name");
+    const Scope *in = comp_scope_of(c, id);
+    vn[nvn++] = (VerVcallName){ nt_str(nt, id, "name"), in ? in->class_id : -1 };
   }
-  if (nvn) qsort(vn, (size_t)nvn, sizeof *vn, ver_name_cmp);
+  if (nvn) qsort(vn, (size_t)nvn, sizeof *vn, ver_vcall_name_cmp);
   for (int d = 0, n0 = c->nscopes; d < n0; d++) {
-    int dn = c->scopes[d].def_node;
+    int dn = c->scopes[d].def_node, t = -1, ar = 0, disp = dn >= 0 && nt_int(nt, dn, "cond_raise_els", 0), named = 0;
     const char *name = c->scopes[d].name;
-    if (dn < 0 || !name || !nt_int(nt, dn, "cond_raise_els", 0) || !nvn || !bsearch(&name, vn, (size_t)nvn, sizeof *vn, ver_name_cmp)) continue;
+    if (dn < 0 || !name || !nvn || (!disp && c->scopes[d].entry != ENTRY_NAMED)) continue;
+    VerVcallName key = { comp_scope_user_name(&c->scopes[d]), -1 };
+    const VerVcallName *f = bsearch(&key, vn, (size_t)nvn, sizeof *vn, ver_vcall_name_cmp);
+    while (f && f > vn && !ver_vcall_name_cmp(f - 1, &key)) f--;
+    for (; f && f < vn + nvn && !named && !ver_vcall_name_cmp(f, &key); f++)
+      named = disp || (f->cls >= 0 && (is_descendant(c, f->cls, c->scopes[d].class_id) || comp_class_is_module(c, &c->classes[f->cls])));
+    if (!named || (!disp && !ver_named_else_raises(c, d, &t, &ar))) continue;
     int def = nt_clone_subtree(nt, dn), st = ver_first_stmt(nt, nt_ref(nt, def, "body"));
     while (st >= 0 && nt_kind(nt, st) == NK_IfNode) st = nt_ref(nt, st, "subsequent");
     if (st < 0 || nt_kind(nt, st) != NK_ElseNode) continue;
-    int raise = ver_no_method_raise(c, c->scopes[d].class_id, c->scopes[d].is_cmethod, name, 0, 1);
-    nt_node_set_arr(nt, nt_ref(nt, st, "statements"), "body", &raise, 1);
-    nt_node_set_int(nt, def, "cond_lone_disp", 0);   /* (the dispatcher's own facts stay its own) */
+    if (disp) {
+      int raise = ver_no_method_raise(c, c->scopes[d].class_id, c->scopes[d].is_cmethod, name, 0, 1);
+      nt_node_set_arr(nt, nt_ref(nt, st, "statements"), "body", &raise, 1);
+    }
+    else {
+      nt_node_set_int(nt, ver_first_stmt(nt, nt_ref(nt, st, "statements")), "vcall_face", 1);
+      pos_entry(c, NULL, t, ar, VF_VCALL);
+    }
+    nt_node_set_int(nt, def, "cond_lone_disp", 0);   /* (the original's own facts stay its own) */
     nt_node_set_int(nt, def, "cond_first_arm", 0);
     nt_node_set_int(nt, def, "cond_raise_els", 0);
-    nt_node_set_int(nt, def, "cond_twin", 1);   /* (its arms test the dispatcher's selector: no cell of its own, ver_cells_put) */
+    nt_node_set_int(nt, def, "cond_def_refl", 0);
+    nt_node_set_int(nt, def, "vcall_twin", 0);
+    nt_node_set_int(nt, def, "twin_arms", 1);   /* (its arms test the original's cells: no cell of its own, ver_cells_put) */
     /* (a class method's: one of a `class << self` body, a module_function's
        copy, which the clone's own def does not say) */
     if (c->scopes[d].is_cmethod && nt_ref(nt, def, "receiver") < 0) nt_node_set_ref(nt, def, "receiver", nt_new_node(nt, "SelfNode"));
@@ -16101,6 +16169,7 @@ static void ver_vcall_twins(Compiler *c) {
     c->scopes[e].entry = ENTRY_DISPATCH;
     comp_touch_scope(c->scopes[e].idx);
     ver_entry_add(c, name, (struct VerEntry){ NULL, VER_ENTRY_CHAIN, c->scopes[d].class_id, c->scopes[d].is_cmethod, 0, e, .face = VF_VCALL });
+    nt_node_set_int(nt, dn, "vcall_twin", e + 1);
     c->nvcall_twins++;
   }
   free(vn);
@@ -17002,7 +17071,7 @@ static int ver_cells_put(Compiler *c) {
     /* (not only the entries reached now: a send's arms, made in the fixpoint, reach methods whose calls bind entries this first pass leaves unreached) */
     if (e->scope < 0 || e->cells == pass) continue;
     e->cells = 1;
-    if (nt_int(nt, c->scopes[e->scope].def_node, "cond_twin", 0)) continue;
+    if (nt_int(nt, c->scopes[e->scope].def_node, "twin_arms", 0)) continue;
     int arms[VER_MAX_ARMS + 1], tests[2 * (VER_MAX_ARMS + 1)];
     int na = e->guard == VER_ENTRY_GUARD || e->guard == VER_ENTRY_LAYER ? ver_entry_targets(c, e->scope, arms, tests) : 0;
     /* (and an arm's own, of the entry over a mixin's versions:

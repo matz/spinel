@@ -255,8 +255,14 @@ int cplan_capture_misses(Compiler *c, int id, int k, const char *sym);
 int cplan_missing_guard(Compiler *c, int t);
 /* What capture id binds for t, an arm of its target's guard: the
    method_missing Method (cplan_capture_missing) where t is the stand-in a
-   later include put in front of no method (inc_super_behind), else t. */
+   later include put in front of no method (inc_super_behind), else t's
+   function (cplan_arm_fn), or t where it has none. */
 int cplan_capture_arm(Compiler *c, int id, int t);
+/* The scope whose function a Method of method t calls: t's own proc-form
+   clone where t yields or takes a block (make_yield_proc_forms), t where it
+   does not; -1 for a yielding t with no clone of its own (a version an
+   entry splices in). */
+int cplan_arm_fn(Compiler *c, int t);
 CallPlan cplan_send_arm(Compiler *c, int id);
 CallPlan cplan_exception_render(Compiler *c, int id, int ci);
 CallPlan cplan_user(Compiler *c, int id);
@@ -748,7 +754,8 @@ int cplan_target_runs(const Compiler *c, int t, int mi);
 enum { CPLAN_ARM_NONE = -1 };
 int cplan_method_arms(Compiler *c, int e, int cap, int *out, int *tests);
 /* ...those of them a Method made there holds: all but CPLAN_ARM_NONE's
-   (entry e itself where no other is left) */
+   (entry e itself where no other is left), each by the function the
+   Method calls (cplan_arm_fn) */
 int cplan_method_held(Compiler *c, int e, int cap, int *out);
 int cplan_bool_sides(Compiler *c, int id, int *tmi, int *fmi);
 void cplan_check_missing(Compiler *c, int id, int mi, int ci, const char *name, int cmeth, const char *site);

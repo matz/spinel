@@ -56,6 +56,7 @@ int class_has_exc_name(Compiler *c, int ci);   /* codegen.c */
 #define CF_UNIFIED_MAX 16   /* the unified walk's bound on a set (cf_pool) */
 #define CF_YARGS 8      /* yield positions a method's blocks are bound by */
 #define CF_ROUNDS 64
+#define CF_SUPER_CHAIN 64   /* the classes a super's chain holds where it is narrowed to them (cf_super_chain) */
 #define CF_WHY_CAP (-1)
 
 typedef struct { int cls; const char *name; int el; } CFEntry;
@@ -1179,6 +1180,28 @@ static CFByName *cf_byname(CF *f, const char *name) {
   return e;
 }
 
+/* A super in an instance method of class k reaches the methods of its name on k's chain: its classes into ch (cap
+   long), their count; 0 where the super keeps every method of the name: a class the tables do not chain (a module, an
+   object's singleton class, an anonymous class on the way), or a chain longer than cap */
+static int cf_super_chain(CF *f, int k, int *ch, int cap) {
+  Compiler *c = f->c;
+  if (k < 0 || k >= c->nclasses || comp_class_is_module(c, &c->classes[k]) || c->classes[k].is_singleton_of) return 0;
+  int n = 0;
+  for (int a = k; a >= 0 && a < c->nclasses; a = c->classes[a].parent) {
+    if (n == cap || comp_class_anonymous(c, a)) return 0;
+    ch[n++] = a;
+  }
+  return n;
+}
+/* ...may that super reach method t: one of a class on the chain (ch, n long), or of what the tables may hold off it
+   (a module's own, a builtin class's reopening, a top-level def) */
+static int cf_super_reaches(CF *f, int t, const int *ch, int n) {
+  Compiler *c = f->c;
+  int k = c->scopes[t].class_id;
+  if (k < 0 || k >= c->nclasses || c->classes[k].is_builtin_const || comp_class_is_module(c, &c->classes[k])) return 1;
+  for (int i = 0; i < n; i++) if (ch[i] == k) return 1;
+  return 0;
+}
 static int cf_is_dyn(CF *f, const char *name) {
   if (f->dyn_all || f->ndsend) return 1;
   for (int i = 0; i < f->ndyn; i++) if (sp_streq(f->dyn[i], name)) return 1;
@@ -4739,8 +4762,10 @@ static void cf_node(CF *f, int v) {
     if (!s->name) { cf_all(f, v); return; }
     int blk = nt_ref(nt, v, "block");
     if (s->is_cmethod && sp_streq(s->name, "new") && s->class_id >= 0) cf_add_set(f, v, f->desc[s->class_id]);
-    /* the ancestors' methods of the name: by name, which is a superset */
+    /* the ancestors' methods of the name: by name, which is a superset, narrowed to the chain of a class's own
+       method (cf_super_chain): n classes' supers of a name, a guarded mixin's arms, bound n * n methods */
     CFByName *b = cf_byname(f, s->name);
+    int ch[CF_SUPER_CHAIN], nch = s->is_cmethod ? 0 : cf_super_chain(f, s->class_id, ch, CF_SUPER_CHAIN);
     int argv2[256], argc2 = 0;
     if (k == NK_SuperNode) {
       int a = nt_ref(nt, v, "arguments"), an = 0;
@@ -4749,11 +4774,9 @@ static void cf_node(CF *f, int v) {
     }
     const int *mis = s->is_cmethod ? b->cmi : b->mi;
     int nmis = s->is_cmethod ? b->ncm : b->n;
-    int others = 0;
     for (int i = 0; i < nmis; i++) {
       int t = mis[i];
-      if (t == mi) continue;
-      others++;
+      if (t == mi || (nch && !cf_super_reaches(f, t, ch, nch))) continue;
       cf_flow(f, f->ret_el[t], v);
       if (k == NK_SuperNode) cf_bind_args(f, t, argv2, argc2);
       else {

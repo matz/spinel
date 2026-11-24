@@ -7090,6 +7090,16 @@ int call_answers(Compiler *c, int id, int cls, const char *name, unsigned flags,
 }
 
 
+static int pr_guarded_own(Compiler *c, int cls, const char *name);
+/* Is mi, class cls's method of name in its own table, the class's own: any but an open history's entry
+   (ENTRY_NAMED), which is the class's where an arm of it runs a def of the class's own, not where its arms run a
+   module's copies alone, which are the module's (ver_entry_targets: the last is the else arm's), or where the class's
+   own body of the name stands behind a prepend's copies (pr_guarded_own)? */
+static int pr_named_own(Compiler *c, int cls, const char *name, int mi) {
+  int to[VER_MAX_ARMS + 1], n = c->scopes[mi].entry == ENTRY_NAMED ? ver_entry_targets(c, mi, to, NULL) : 0;
+  for (int k = 0; k < n - 1; k++) if (to[k] >= 0 && c->scopes[to[k]].origin_module_ci == 0) return 1;
+  return n == 0 || pr_guarded_own(c, cls, name);
+}
 /* Whether the final tables hold name on cls's side as a method of it: the
    method mi the table lookup found, an accessor or an alias; mi is the
    generated iterator of a Struct or a Data class (unless CT_REACH: what a
@@ -7114,7 +7124,7 @@ static int pr_in_table(Compiler *c, int cls, unsigned side, const char *name, in
      compiler's: the class's own is the body it hides, pr_guarded_own) */
   if (mi >= 0 && c->scopes[mi].entry == ENTRY_TABLE && c->scopes[mi].mixin_guarded)
     return pr_guarded_own(c, cls, name) || pr_alias(c, cls, side, name);
-  return (mi >= 0 && !scope_is_struct_synth(c, mi) && c->scopes[mi].origin_module_ci == 0) ||
+  return (mi >= 0 && !scope_is_struct_synth(c, mi) && c->scopes[mi].origin_module_ci == 0 && pr_named_own(c, cls, name, mi)) ||
          pr_prep_body(c, cls, name) >= 0 ||
          (comp_is_reader(k, name) && pr_accessor_own(c, cls, name, 0, 0)) ||
          (wr && comp_is_writer(k, base) && pr_accessor_own(c, cls, base, 1, 0)) || pr_alias(c, cls, side, name);

@@ -985,7 +985,7 @@ int cplan_super_chain_mi(Compiler *c, int id, const Scope *s, int par, const cha
       ElabVersion tv[VER_MAX_ARMS];
       int tc = ct_top_chain(c, name, 0);
       if (root && !builtin_answers_ahead_of(root, name, "Object") && !comp_chain_core_answers(c, s->class_id, name) &&
-          !cplan_top_name_reads_self(c, name) && elab_chain_versions(c, tc, 0, name, tv, VER_MAX_ARMS) == 1 && s->def_node >= 0 &&
+          elab_chain_versions(c, tc, 0, name, tv, VER_MAX_ARMS) == 1 && !cplan_top_name_reads_self(c, name) && s->def_node >= 0 &&
           elab_method_made_at(c, tc, name, elab_point_of(c, s->def_node)) == ELAB_YES)
         mi = call_target(c, id, -1, name, CT_TOP | CT_REACH, ml);
     }
@@ -15898,7 +15898,12 @@ typedef struct { int cls; unsigned flags; const char *name; int n; int ok, mi, s
    calls need, an open addressing table over them to tell the asks that
    repeat one (ix holds an index into v, -1 free), and the asks' memo
    (VerPre, pre: nbpre slots, npre used) */
-typedef struct { VerNeed *v; int n; int *ix; unsigned nb; VerPre *pre; int npre; unsigned nbpre; } VerNeeds;
+/* A call's ask of the guarded copies of a name it names (ver_need_guard), by what the entries it needs read of the call:
+   the name, the call's own name (its face, guard_call_face), its count (ver_call_n), a splat (ver_arity), a public
+   face (vis_enforce, public_send), and the caller's class and side. A second call with the same key needs the same
+   entries, which the first has made (ver_guard_ask_seen) */
+typedef struct { const char *name, *cn; int n, splat, pub, cls, sg; } VerGuardAsk;
+typedef struct { VerNeed *v; int n; int *ix; unsigned nb; VerPre *pre; int npre; unsigned nbpre; VerGuardAsk *ga; int nga; unsigned nbga; } VerNeeds;
 static int ver_need_has(const Compiler *c, const VerNeeds *o, VerNeed w) {
   if (ver_entry_ix(c, w.guard, w.from, w.cls, w.sg, w.name, w.ar, w.face) >= 0) return 1;
   unsigned at = o->nb ? ver_key_hash(w.cls, w.sg, w.name, w.ar) & (o->nb - 1) : 0;
@@ -15937,6 +15942,43 @@ static void ver_need_front(Compiler *c, VerNeeds *o, int id, int mi) {
   if (!ver_need_has(c, o, w)) ver_need_add(o, w);
   /* (and its face entry, for a call that enforces visibility where a version's visibility the run tells: ct_front_layer) */
   if ((w.face = ct_layer_face(c, id, m->class_id, m->is_cmethod, w.name, 0)) && !ver_need_has(c, o, w)) ver_need_add(o, w);
+}
+static unsigned ver_guard_ask_hash(const VerGuardAsk *k) {
+  return ver_mix(sp_strhash(k->name) * 31u + sp_strhash(k->cn ? k->cn : "") * 7u + (unsigned)(k->n + 2) * 131u +
+                 (unsigned)k->splat * 3u + (unsigned)k->pub * 5u + (unsigned)(k->cls + 2) * 257u + (unsigned)k->sg);
+}
+static int ver_guard_ask_eq(const VerGuardAsk *a, const VerGuardAsk *b) {
+  return a->n == b->n && a->splat == b->splat && a->pub == b->pub && a->cls == b->cls && a->sg == b->sg &&
+         sp_streq(a->name, b->name) && sp_streq(a->cn ? a->cn : "", b->cn ? b->cn : "");
+}
+/* Has a call with call id's key (VerGuardAsk) asked the guarded copies of `name` already? Records it where not */
+static int ver_guard_ask_seen(Compiler *c, VerNeeds *o, int id, const char *name) {
+  const NodeTable *nt = c->nt;
+  int a = nt_ref(nt, id, "arguments"), ac = 0;
+  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
+  const char *cn = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  const Scope *caller = comp_scope_of(c, id);
+  VerGuardAsk k = { name, cn, ver_call_n(c, id), nt_argv_has(nt, av, ac, NT_ARG_SPLAT) != 0,
+                    nt_str(nt, id, "vis_enforce") || (cn && is_public_send(cn)),
+                    caller ? caller->class_id : -2, caller ? caller->is_cmethod != 0 : 0 };
+  if ((unsigned)o->nga * 2 >= o->nbga) {
+    unsigned onb = o->nbga, nb = onb ? onb * 2 : 64;
+    VerGuardAsk *og = o->ga;
+    o->ga = sp_xcalloc(nb, sizeof *o->ga);
+    o->nbga = nb;
+    for (unsigned b = 0; b < onb; b++) {
+      if (!og[b].name) continue;
+      unsigned at = ver_guard_ask_hash(&og[b]) & (nb - 1);
+      while (o->ga[at].name) at = (at + 1) & (nb - 1);
+      o->ga[at] = og[b];
+    }
+    free(og);
+  }
+  unsigned at = ver_guard_ask_hash(&k) & (o->nbga - 1);
+  for (; o->ga[at].name; at = (at + 1) & (o->nbga - 1))
+    if (ver_guard_ask_eq(&o->ga[at], &k)) return 1;
+  o->ga[at] = k; o->nga++;
+  return 0;
 }
 static void ver_need_guard(Compiler *c, VerNeeds *o, int id, int mi) {
   const Scope *m = &c->scopes[mi];
@@ -16412,7 +16454,7 @@ static int ver_cells_reader(Compiler *c, int id, int written, const char **qm, i
 void ver_entries_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   const char *names[2];
-  VerNeeds o = { NULL, 0, NULL, 0, NULL, 0, 0 };
+  VerNeeds o = { NULL, 0, NULL, 0, NULL, 0, 0, NULL, 0, 0 };
   int *gc = NULL, ngc = 0;
   for (int s = 0; s < c->nscopes; s++) {   /* the later prepends' copies */
     if (!c->scopes[s].mixin_guarded) continue;
@@ -16475,7 +16517,8 @@ void ver_entries_build(Compiler *c) {
     for (int i = 0, nn = call_node_names(c, id, names); i < nn; i++) {
       if (!names[i]) continue;
       if (ct_version_named(c, names[i])) ct_version_classes(c, id, names[i], ver_need, &o);
-      for (int j = 0; j < ngc; j++) {
+      int asked = ngc && ver_guard_ask_seen(c, &o, id, names[i]);   /* (a call with the same key made its entries) */
+      for (int j = 0; j < ngc && !asked; j++) {
         const Scope *m = &c->scopes[gc[j]];
         if (!sp_streq(comp_scope_user_name(m), names[i]) && !is_send_family(names[i])) continue;
         ver_need_guard(c, &o, id, gc[j]);
@@ -16521,7 +16564,7 @@ void ver_entries_build(Compiler *c) {
     int super = o.v[i].guard == VER_ENTRY_GUARD && o.v[i].from;
     ver_entry_add(c, e >= 0 && !super ? c->scopes[e].name : o.v[i].name, (struct VerEntry){ NULL, o.v[i].guard, o.v[i].cls, o.v[i].sg, o.v[i].ar, e, .finds = finds, .from = o.v[i].from, .behind = behind + 1, .face = o.v[i].face });
   }
-  free(o.v); free(o.ix); free(o.pre);
+  free(o.v); free(o.ix); free(o.pre); free(o.ga);
   ver_vcall_twins(c);
   ver_entries_index(c);
   /* The table answers the general entry. Copies keep their own super

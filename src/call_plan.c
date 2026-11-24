@@ -2157,6 +2157,7 @@ static int cplan_capture_closed(Compiler *c, int id, int mi, short *cls);
 static int cplan_main_capture_absent(Compiler *c, int id);
 static int cm_capture_class(Compiler *c, int id, const char **name);
 static int cplan_capture_gap(Compiler *c, int id);
+static int cplan_cls_value_unsettled(Compiler *c, int id);
 static int cplan_arms_have_fns(Compiler *c, int e, int cap);
 /* A bound Method already carries its target. Its arguments are bound by
    the Method adapter, not by the generic call-target argument walk.
@@ -11641,6 +11642,12 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
                      "program does not tell it at the run: CRuby raises NameError where the method is not public", buf, cap);
     return;
   }
+  if (!what && cplan_cls_value_unsettled(c, id)) {
+    cplan_refuse_set(p, CRF_CLS_VALUE, CR_FEATURE,
+                     "a method list of a class held in a value, whose methods a mixin that may not have run changes: "
+                     "the list is not told for that class", buf, cap);
+    return;
+  }
   if (!what && cplan_capture_cut_mixin(c, id)) {
     cplan_refuse_set(p, CRF_CAPTURE, CR_FEATURE,
                      "an UnboundMethod of a name a module the class mixes in brings by an include or prepend of its own "
@@ -13007,6 +13014,34 @@ int cplan_cmethod_arm(Compiler *c, int call, int k, const char *nm, MethodLookup
   return mi;
 }
 
+/* Is class k, one of the Class values call id's receiver may hold (cvals, poly_recv_class_values), a class whose
+   class-value trial arm the call takes (it has no class method of the name): what of `kinds` the record leaves
+   unsettled for it before the call into *un (elab_class_unsettled) */
+static int cpoly_cls_value_trial_class(Compiler *c, int id, const char *cvals, int k, const char *name, int argc,
+                                       unsigned kinds, unsigned *un) {
+  if (!cvals[k] || cls_sg_accessor_first(c, id, k, name, argc) || cplan_cmethod_arm(c, id, k, name, NULL, NULL, NULL) >= 0)
+    return 0;
+  int framed = elab_plan_enter(c, id);
+  *un = elab_class_unsettled(c, k, kinds, id, cplan_plain_ctx());
+  if (framed) elab_plan_leave(c);
+  return 1;
+}
+/* Does every class value call id's receiver may hold gain methods its method list reads (its own class's for
+   `(false)`, the chain's otherwise) before the call, on a chain with a mixin that may not have run
+   (elab_chain_may_mixin)? Each one's trial arm reads them and is dropped, so the switch has no arm left and raises
+   NoMethodError for a list CRuby answers, whichever class the run holds: refused. Where a class keeps its arm, the
+   run may hold that one, and the switch keeps its answer */
+static int cplan_cls_value_unsettled(Compiler *c, int id) {
+  const char *name = nt_str(c->nt, id, "name");
+  const char *cvals = nt_ref(c->nt, id, "receiver") >= 0 && is_instance_method_list(name) ? poly_recv_class_values(c, id) : NULL;
+  int argc = 0, u = 0;
+  const int *argv = call_args(c->nt, id, &argc);
+  NodeKind ak = argc == 1 ? nt_kind(c->nt, argv[0]) : NK_TrueNode;
+  unsigned reads = ak == NK_FalseNode || ak == NK_NilNode ? ELAB_GAIN_METHODS : ELAB_GAIN_METHODS | ELAB_GAIN_INHERITED, un = 0;
+  for (int k = 0; cvals && k < c->nclasses && u >= 0; k++)
+    if (cvals[k]) u = elab_chain_may_mixin(c, k) && cpoly_cls_value_trial_class(c, id, cvals, k, name, argc, reads, &un) && un ? 1 : -1;
+  return u > 0;
+}
 /* The class-value trial arms of call id's class-tag switch into p: a Class
    value the receiver can hold (as far as the walk bounds them) whose class
    has no method of the name, for a builtin Module / Class method that
@@ -13018,12 +13053,8 @@ static void cpoly_cls_value_trials(Compiler *c, int id, const char *name, int ar
   const char *cvals = nt_ref(c->nt, id, "receiver") >= 0 && is_class_value_reflection(name) ? poly_recv_class_values(c, id) : NULL;
   const unsigned all = ELAB_GAIN_METHODS | ELAB_GAIN_INHERITED | ELAB_GAIN_CONSTS | ELAB_GAIN_CVARS;
   for (int k = 0; cvals && k < c->nclasses; k++) {
-    if (!cvals[k] || cls_sg_accessor_first(c, id, k, name, argc) || cplan_cmethod_arm(c, id, k, name, NULL, NULL, NULL) >= 0)
-      continue;
-    int framed = elab_plan_enter(c, id);
-    unsigned unsettled = elab_class_unsettled(c, k, all, id, cplan_plain_ctx());
-    if (framed) elab_plan_leave(c);
-    if (unsettled == all) continue;
+    unsigned unsettled = 0;
+    if (!cpoly_cls_value_trial_class(c, id, cvals, k, name, argc, all, &unsettled) || unsettled == all) continue;
     cpoly_add(p, cap, PA_TRIAL, PA_KEY_CLASS_VALUE + k, -1, TY_UNKNOWN, 0);
     p->arm[p->n - 1].unsettled = (unsigned char)unsettled;
   }

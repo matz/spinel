@@ -2332,6 +2332,8 @@ static int emit_cls_value_switch(Compiler *c, int id, Buf *b) {
   int recv = nt_ref(c->nt, id, "receiver");
   const char *nm = nt_str(c->nt, id, "name");
   if (recv < 0 || !is_class_value_reflection(nm) || g_cls_value_recv == recv) return 0;
+  /* (a class whose list a mixin that may not have run changes: the plan's refusal, CRF_CLS_VALUE) */
+  refuse_from_plan(c, id, CRF_CLS_VALUE, "refuse-cls-value");
   Repr rr = repr_of(c, id);
   int boxed = rr.kind == RK_BOXED || rr.as_ty == TY_UNKNOWN;
   TyKind ret = boxed ? TY_POLY : rr.as_ty;
@@ -26515,6 +26517,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
           /* a Class value whose class has no method of the name: the
              builtin answer for its class (the plan's class-value arms) */
           if (is_class_value_reflection(nm)) {
+            refuse_from_plan(c, id, CRF_CLS_VALUE, "refuse-cls-value");
             const PolyPlan cvp = cplan_poly_cls_values(c, id);
             cls_value_known_arms(c, id, &cvp, tv, TY_POLY, 0, pa_frame, b);
           }

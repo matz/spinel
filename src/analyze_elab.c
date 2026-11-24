@@ -3152,6 +3152,26 @@ static int lr_cut_mix_has(Compiler *c, LrMixin *m, int j, const char *nm, int de
     if (lr_cut_mix_has(c, &km->mix[i], mod, nm, depth + 1)) return 1;
   return 0;
 }
+/* ...an include or prepend m (of class j's), or one its module's mixins bring, that may not run where its body does */
+static int lr_may_mix(Compiler *c, LrMixin *m, int j, int depth) {
+  if (m->kind != LR_INCLUDE && m->kind != LR_PREPEND) return 0;
+  if (elab_mixin_may_not_run(m) || elab_mixin_may(c, m)) return 1;
+  int mod = lr_mixin_class(c, m);
+  LrClass *km = mod >= 0 && mod != j && depth < lr_chain_bound(c) ? lr_class(c->lrec, mod) : NULL;
+  for (int i = 0; km && i < km->nmix; i++)
+    if (lr_may_mix(c, &km->mix[i], mod, depth + 1)) return 1;
+  return 0;
+}
+/* See analyze.h. */
+int elab_chain_may_mixin(Compiler *c, int cls) {
+  if (!c->lrec || !c->lrec->recorded) return 0;
+  for (int a = cls, d = 0; a >= 0 && a < c->nclasses && d < lr_chain_bound(c); a = lr_super(c, a), d++) {
+    LrClass *kc = lr_class(c->lrec, a);
+    for (int i = 0; kc && i < kc->nmix; i++)
+      if (lr_may_mix(c, &kc->mix[i], a, 0)) return 1;
+  }
+  return 0;
+}
 /* See analyze.h. */
 int elab_chain_cut_mixin_has(Compiler *c, int node, int cls, const char *nm) {
   if (!c->lrec || !c->lrec->recorded || !nm) return 0;

@@ -1,0 +1,6 @@
+false
+true
+[[:own], [:other], [:third]]
+[[:own], [:other], [:third]]
+[[false, true], [true, false]]
+nil

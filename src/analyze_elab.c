@@ -11439,11 +11439,22 @@ static int lr_setter_name(const char *n) {
   return is_const_set_name(n) || is_remove_const_name(n) || is_cvar_write_name(n) || is_autoload_name(n);
 }
 
+/* Is sc a scope a mixin made in its class: a copy of an include's or a
+   prepend's method, the guard entry in front of a later one's copy
+   (ENTRY_TABLE), or the hidden `= super` it stands in front of
+   (Scope.super_behind)? It is the module's method, or none, and never
+   one the class itself defines: Module#instance_methods(false) leaves
+   it out */
+static int lr_scope_mixed_in(const Scope *sc) {
+  return sc->origin_module_ci || sc->is_include_copy || sc->is_prepend_copy || sc->super_behind || sc->entry == ENTRY_TABLE;
+}
+
 /* What of `kinds` the record's histories and the class and scope tables
    leave unsettled for a reflection on cls at p (owners: its ancestry,
    lr_ancestry_owners): every entry the record holds of them, and every
    contributor the tables hold -- an instance method's def, an alias, an
-   attr the record has an entry of, a mixin. The inherited kind is
+   attr the record has an entry of, a mixin (a scope a mixin made in cls
+   is of the inherited kind: lr_scope_mixed_in). The inherited kind is
    unsettled too while main (a public top-level def), Object, Kernel or
    BasicObject holds any: the emitters do not list theirs. */
 static unsigned lr_unsettled_tables(Compiler *c, int cls, const int *owners, int n, unsigned kinds, LoadPoint p) {
@@ -11468,7 +11479,7 @@ static unsigned lr_unsettled_tables(Compiler *c, int cls, const int *owners, int
   for (int si = 0; (kinds & (ELAB_GAIN_METHODS | ELAB_GAIN_INHERITED) & ~un) && si < c->nscopes; si++) {
     const Scope *sc = &c->scopes[si];
     if (sc->class_id < 0 || sc->is_cmethod || !sc->name) continue;
-    int core = lr_core_owner(c, sc->class_id), own = sc->class_id == cls;
+    int core = lr_core_owner(c, sc->class_id), own = sc->class_id == cls ? (lr_scope_mixed_in(sc) ? 2 : 1) : 0;
     for (int o = 0; o < n && !own; o++) own = owners[o] == sc->class_id ? 2 : 0;
     if (core) un |= ELAB_GAIN_INHERITED;
     if (own && !lr_settled(c, sc->def_node, p)) un |= own == 1 ? ELAB_GAIN_METHODS : ELAB_GAIN_INHERITED;

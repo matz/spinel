@@ -1185,7 +1185,7 @@ static CFByName *cf_byname(CF *f, const char *name) {
    object's singleton class, an anonymous class on the way), or a chain longer than cap */
 static int cf_super_chain(CF *f, int k, int *ch, int cap) {
   Compiler *c = f->c;
-  if (k < 0 || k >= c->nclasses || comp_class_is_module(c, &c->classes[k]) || c->classes[k].is_singleton_of) return 0;
+  if (k < 0 || k >= c->nclasses || f->mod[k] || c->classes[k].is_singleton_of) return 0;
   int n = 0;
   for (int a = k; a >= 0 && a < c->nclasses; a = c->classes[a].parent) {
     if (n == cap || comp_class_anonymous(c, a)) return 0;
@@ -1198,7 +1198,7 @@ static int cf_super_chain(CF *f, int k, int *ch, int cap) {
 static int cf_super_reaches(CF *f, int t, const int *ch, int n) {
   Compiler *c = f->c;
   int k = c->scopes[t].class_id;
-  if (k < 0 || k >= c->nclasses || c->classes[k].is_builtin_const || comp_class_is_module(c, &c->classes[k])) return 1;
+  if (k < 0 || k >= c->nclasses || c->classes[k].is_builtin_const || f->mod[k]) return 1;
   for (int i = 0; i < n; i++) if (ch[i] == k) return 1;
   return 0;
 }

@@ -7181,9 +7181,13 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh) 
       (r->refl_any || lr_refl_has(r->refl, r->nrefl, x->name) || lr_refl_has(r->refl_cell, r->nrefl_cell, x->name) ||
        lr_refl_has(r->refl_capt, r->nrefl_capt, x->name) ||
        (cside && (lr_refl_cell_table(c, x->name, 1) || lr_refl_has(r->refl_fixed[1], r->nrefl_fixed[1], x->name))))) return 0;
-  if (!extent &&
+  /* (a lone def's beside an open history: its calls take the open history's entry, whose super reaches the layer
+     over the def's cell, and a reader of the name reads those entries' cells, presence_cells, or takes their arms,
+     cplan_method_arms, as the call does: no reader exempts it) */
+  int lone = !extent && nh > 1 && !cside && !str_reader && lr_late_lone_def(c, x, h);
+  if (!extent && !lone &&
       (lr_refl_wide(r) || (!cside && r->refl_cell_list) || lr_refl_has(r->refl, r->nrefl, x->name) || lr_refl_cell_table(c, x->name, cside) ||
-       (!cside && lr_refl_has(r->refl_capt, r->nrefl_capt, x->name)) || (nh > 1 && !cside && !str_reader && !lr_late_lone_def(c, x, h)))) return 0;
+       (!cside && lr_refl_has(r->refl_capt, r->nrefl_capt, x->name)) || (nh > 1 && !cside && !str_reader))) return 0;
   if (str_reader || lr_body_word_of(h)) return 1;
   if (cside)
     return bop_class_answers(x->name, 0, 0) || elab_record_cmethod(c, h->a, x->name) || is_definition_hook_name(x->name) ||
@@ -7226,7 +7230,9 @@ static int lr_list_may_list(Compiler *c, int id, int a) {
    arity and keeps the table's answer where the builtin does not take it.
    Of a name of two or more histories, only the class-side ones are
    asked, and a lone def's beside an open one (lr_late_lone_def): an
-   instance's chain keeps the table's. Nor one a reflection
+   instance's chain keeps the table's. Nor, but for that lone def's,
+   whose calls' entries every reader of the name reads the cells or takes
+   the arms of (presence_cells, cplan_method_arms), one a reflection
    reader names (lr_refl_take): a call it guards would take the entry
    where the reader answers the method is there, and raise where the
    table's answer runs the def. A class's own class-side history is

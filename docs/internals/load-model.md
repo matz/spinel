@@ -985,6 +985,18 @@ layer is made once, whatever reaches it:
 - `Method#super_method` writes one Method for each of the entry's arms, as a
   capture of an entry does (`cplan_super_method_target`).
 
+An open history's entry (`ver_named_make`) whose else arm's `super` reaches
+such a layer, where a lone def a later statement makes in a module behind it
+is late, ends where that layer's lookup ends. Its readers read both: a
+presence reader of the name (`respond_to?`, `method_defined?` and its kin, a
+method list) the cells of the history's versions and of the layer's, with
+nothing found where none is live (`presence_cells`, `entry_end_finds`); a
+Method's maker the layer's arms in place of the history's else arm
+(`cplan_method_arms`), and CRuby's NameError where none is live
+(`cplan_capture_absent`). So a reader of the name does not keep the lone
+def's late bit off (`lr_late_asked`): the reader and the call it guards answer
+alike.
+
 A call that enforces visibility, where a version on the chain takes a
 visibility only the run tells (a word in a method body), takes the layer's
 face entry (`ct_layer_face`, kept beside the plain one by its face): the arm

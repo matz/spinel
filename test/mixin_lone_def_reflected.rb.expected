@@ -1,0 +1,29 @@
+NameError
+NoMethodError
+[false, false, false, false, false, 0, [:ask, :self_ask], false, false, false, nil, [false, nil, 0]]
+NameError
+NameError
+:none
+2
+2
+[true, true, true, true, false, 1, [:ask, :self_ask], true, true, true, "method", [true, "method", 1]]
+Right
+Right
+2
+NameError
+false
+false
+false
+false
+2
+true
+true
+true
+true
+1
+true
+true
+1
+1
+true
+1

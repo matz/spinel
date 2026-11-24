@@ -2150,6 +2150,9 @@ int cplan_plain_ctx(void) {
 }
 
 static int cplan_capture_absent(Compiler *c, int id, int mi);
+static int entry_end_finds(Compiler *c, int e);
+static int entry_ends_in_layer(Compiler *c, int e);
+static int ver_named_raising_layer(Compiler *c, int d, int *t, int *ar);
 static int cplan_capture_closed(Compiler *c, int id, int mi, short *cls);
 static int cplan_main_capture_absent(Compiler *c, int id);
 static int cm_capture_class(Compiler *c, int id, const char **name);
@@ -5693,8 +5696,9 @@ static int presence_cells(Compiler *c, int e, int cls, int sg, const char *name,
       out->els = (out->els & mask) != 0, out->mask = mask;
       return 1;
     }
-  if (e < 0 || c->scopes[e].entry != ENTRY_DISPATCH) return 0;
-  return presence_cells_of(c, cls, sg, name, mask, own, cplan_entry_finds(c, e), ver_entry_vis(c, e), out);
+  int finds = entry_end_finds(c, e);
+  if (finds < 0) return 0;
+  return presence_cells_of(c, cls, sg, name, mask, own, finds, ver_entry_vis(c, e), out);
 }
 static int ver_first_stmt(const NodeTable *nt, int stmts);
 
@@ -6147,6 +6151,24 @@ int cplan_entry_finds(const Compiler *c, int e) {
   for (int i = 0; e >= 0 && i < c->nver_entries; i++)
     if (c->ver_entries[i].scope == e) return c->ver_entries[i].finds;
   return -1;
+}
+/* Does entry e end in a late layer's raise: an open history's whose super reaches a late layer that raises
+   (ver_named_raising_layer), or a chain's entry whose else arm is that history's? The layer's arms hold the chain's
+   other versions, so where none of e's versions is live the lookup finds nothing */
+static int entry_ends_in_layer(Compiler *c, int e) {
+  int t, ar, to[VER_MAX_ARMS + 1], ts[VER_MAX_ARMS + 1], n = 0;
+  if (e >= 0 && c->scopes[e].entry == ENTRY_DISPATCH) {
+    n = ver_entry_targets(c, e, to, ts);
+    e = n > 0 && ts[n - 1] < 0 && to[n - 1] != e ? to[n - 1] : -1;
+  }
+  return e >= 0 && c->scopes[e].entry == ENTRY_NAMED && ver_named_raising_layer(c, e, &t, &ar) >= 0;
+}
+/* What a reader of the cells sees entry e find while none of the versions on its chain is live (VER_FINDS_*): an
+   entry that ends in a late layer's raise, nothing (entry_ends_in_layer); a chain's entry, its else arm's
+   (cplan_entry_finds); -1 for any other, whose else the cells do not tell */
+static int entry_end_finds(Compiler *c, int e) {
+  if (entry_ends_in_layer(c, e)) return VER_FINDS_NONE;
+  return e >= 0 && c->scopes[e].entry == ENTRY_DISPATCH ? cplan_entry_finds(c, e) : -1;
 }
 /* The class method t of the program's that a call id of the builtin's own name (`new`, `allocate`) on class ci
    finds, where the record proves the call runs before t is made: the builtin runs, -1. That holds for one a
@@ -8921,18 +8943,31 @@ static int cplan_capture_closed(Compiler *c, int id, int mi, short *cls) {
    is live, where the else arm the call runs then finds no method
    (cplan_entry_finds), so neither does method(); CP_ABSENT_UNTOLD where
    the record cannot tell which a module's is (cplan_capture_names). 0
-   otherwise, and where the message cannot be stated. */
+   otherwise, where the message cannot be stated, and where a
+   respond_to_missing? may answer the name on the receiver (an instance's
+   of cls or a class under it, capture_hook_reach; a class side's own or
+   Object's): the maker then makes a Method that calls method_missing, as
+   CRuby's does. */
+static int capture_hook_reach(Compiler *c, int cls);
+static int capture_absent_hooked(Compiler *c, int cls, int sg) {
+  int ob = comp_core_class(c, CORE_OBJECT);
+  if (cls < 0) return respond_to_missing_defined(c);
+  if (!sg) return capture_hook_reach(c, cls);
+  return comp_name_responder(c, cls, RESPOND_TO_MISSING_NAME, CT_CMETHOD) >= 0 ||
+         (ob >= 0 && comp_name_responder(c, ob, RESPOND_TO_MISSING_NAME, 0) >= 0);
+}
 static int cplan_capture_absent(Compiler *c, int id, int mi) {
   const char *name = NULL;
   const Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
   int cls = m ? m->class_id : cm_capture_class(c, id, &name), sg = m ? m->is_cmethod : 1;
+  if (capture_absent_hooked(c, cls, sg)) return 0;
   if (m) {
     name = method_sym_arg(c, id);
-    if (m->entry != ENTRY_DISPATCH && m->entry != ENTRY_TABLE) return 0;
-    if (is_instance_method_name(nt_str(c->nt, id, "name"))) {
+    if (m->entry != ENTRY_DISPATCH && m->entry != ENTRY_TABLE && m->entry != ENTRY_NAMED) return 0;
+    if (is_instance_method_name(nt_str(c->nt, id, "name")) && !entry_ends_in_layer(c, mi)) {
       CplanCells cs;
       if (!cplan_guarded_presence(c, cls, name, 0, &cs) || cs.els) return 0;
-    } else if (cplan_entry_finds(c, mi) != VER_FINDS_NONE) return 0;
+    } else if ((m->entry == ENTRY_TABLE ? cplan_entry_finds(c, mi) : entry_end_finds(c, mi)) != VER_FINDS_NONE) return 0;
   }
   else if (cls < 0 || !(ct_undefined_at(c, id, cls, name, CT_CMETHOD, -1) || cm_capture_never_made(c, id, cls, name)) ||
            cm_builtin_answers(c, cls, name)) return 0;
@@ -15788,7 +15823,10 @@ static int ver_layer_arms(const Compiler *c, int e, int *out, int *tests, int li
    known (cap -1), or on the class side, the arm is the entry. At most
    2 * (VER_MAX_ARMS + 1) of them. */
 int cplan_method_arms(Compiler *c, int e, int cap, int *out, int *tests) {
-  int to[VER_MAX_ARMS + 1], t[VER_MAX_ARMS + 1], n = ver_entry_targets(c, e, to, t), m = 0;
+  int to[VER_MAX_ARMS + 1], t[VER_MAX_ARMS + 1], n = ver_entry_targets(c, e, to, t), m = 0, lt, la;
+  /* (an open history's else arm whose super reaches a late layer that raises: that layer's arms, ver_layer_arms) */
+  int layer = n > 0 && t[n - 1] < 0 && c->scopes[e].entry == ENTRY_NAMED ? ver_named_raising_layer(c, e, &lt, &la) : -1;
+  if (layer >= 0) to[n - 1] = layer;
   for (int k = 0; k < n; k++) {
     int sub[VER_MAX_ARMS + 1], st[VER_MAX_ARMS + 1], ns = 0;
     const struct VerEntry *history = to[k] >= 0 ? guard_history_of(c, to[k]) : NULL;
@@ -16121,27 +16159,30 @@ static void list_ver_target(Compiler *c, int id, const char *name, int cls, void
   (void)arg;
   call_target(c, id, cls, name, CT_CMETHOD | CT_CAPTURE, NULL);
 }
-/* Does the else arm of d, an open history's entry (ver_named_make), run a super into a late layer whose lookup ends
-   past it in a raise (pos_end_arm)? Then that raise is NameError for a variable-like call, as its version entry's is:
-   *t the layer's position and *ar its arguments, for the entry of that face (pos_entry). */
-static int ver_named_else_raises(Compiler *c, int d, int *t, int *ar) {
+/* The entry of the late layer the else arm of d, an open history's entry (ver_named_make), runs a super into, where
+   the layer's lookup ends past it in a raise (pos_end_arm); -1 for none. That raise is NameError for a variable-like
+   call, as its version entry's is: as the entries are built, *t the layer's position and *ar its arguments, for the
+   entry of that face (pos_entry); once built, the cells' readers ask it (entry_end_finds, cplan_method_arms). */
+static int ver_named_raising_layer(Compiler *c, int d, int *t, int *ar) {
   const NodeTable *nt = c->nt;
   int st = c->scopes[d].entry == ENTRY_NAMED ? ver_first_stmt(nt, nt_ref(nt, c->scopes[d].def_node, "body")) : -1;
   while (st >= 0 && nt_kind(nt, st) == NK_IfNode) st = nt_ref(nt, st, "subsequent");
   st = st >= 0 && nt_kind(nt, st) == NK_ElseNode ? ver_first_stmt(nt, nt_ref(nt, st, "statements")) : -1;
-  /* (asked as the entries are built: the super's position, its layer's entry made, super_layer_entry) */
+  /* (asked as the entries are built: the super's position, its layer's entry made, super_layer_entry; once built,
+     the super's target is that entry) */
   int p = st >= 0 && nt_kind(nt, st) == NK_SuperNode ? cplan_super_target(c, st, &c->scopes[d], NULL) : -1, to[VER_MAX_ARMS], layer = 0;
+  if (c->ver_built) { *t = *ar = -1; return p >= 0 && pos_end_arm(c, p) ? p : -1; }
   int n = p >= 0 ? pos_runs(c, &c->scopes[d], p, to, &layer) : 0;
-  if (!layer) return 0;
+  if (!layer) return -1;
   *t = p;
   *ar = ver_arity(c, st, to, n);
   int e = pos_made(c, p, *ar, VF_NONE);
-  return e >= 0 && pos_end_arm(c, e);
+  return e >= 0 && pos_end_arm(c, e) ? e : -1;
 }
 /* The twin of an entry whose else arm raises what a call meeting no
    version does: a conditional def's dispatcher's (desugar_conditional_defs),
    or an open history's whose super reaches a late layer that does
-   (ver_named_else_raises). The same arms, its else arm the NameError a
+   (ver_named_raising_layer). The same arms, its else arm the NameError a
    variable-like call raises (ver_no_method_raise), or the super, which
    reaches the layer's entry of that call's face (vcall_face, pos_entry);
    the method such a call binds (call_target: the original's "vcall_twin"),
@@ -16174,7 +16215,7 @@ static void ver_vcall_twins(Compiler *c) {
     while (f && f > vn && !ver_vcall_name_cmp(f - 1, &key)) f--;
     for (; f && f < vn + nvn && !named && !ver_vcall_name_cmp(f, &key); f++)
       named = disp || (f->cls >= 0 && (is_descendant(c, f->cls, c->scopes[d].class_id) || comp_class_is_module(c, &c->classes[f->cls])));
-    if (!named || (!disp && !ver_named_else_raises(c, d, &t, &ar))) continue;
+    if (!named || (!disp && ver_named_raising_layer(c, d, &t, &ar) < 0)) continue;
     int def = nt_clone_subtree(nt, dn), st = ver_first_stmt(nt, nt_ref(nt, def, "body"));
     while (st >= 0 && nt_kind(nt, st) == NK_IfNode) st = nt_ref(nt, st, "subsequent");
     if (st < 0 || nt_kind(nt, st) != NK_ElseNode) continue;

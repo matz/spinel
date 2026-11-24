@@ -9206,9 +9206,11 @@ static BodyMix *body_mixins(Compiler *c, int ci, int body, unsigned kinds, int *
     int mod = elab_mixin_module(c, &mx[i]), pre[64], np = 0;
     int list = body;
     if (!mx[i].applied) {
-      if (!string_prepend) continue;
-      list = elab_conditional_prepend_list(c, &mx[i]);
-      if (list < 0 || !string_reader_prepend(c, ci, mod)) continue;
+      /* (a conditional include or prepend, in the list it runs in: its
+         copies are guarded by a cell set there, where it runs) */
+      if (mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND) continue;
+      list = elab_conditional_mixin_list(c, &mx[i]);
+      if (list < 0 || (ci == comp_core_class(c, CORE_STRING) && !(string_prepend && string_reader_prepend(c, ci, mod)))) continue;
     }
     else if (string_prepend) {
       int actual = elab_stmt_list(c, mx[i].node, NULL);
@@ -9318,6 +9320,35 @@ static int include_late_stmt(Compiler *c, int ci, int body, int *unplaced) {
     return r0 < 0 || r1 < 0 || top_code_runs_between(c, r0, r1) ? s : -1;
   }
   return -1;
+}
+/* The statement a conditional include or prepend in class ci's body
+   `body` is late from, where no reopening makes it late: the body's own
+   statement, a top-level one of its file. Its copies are guarded from
+   there by the cell the mixin sets where it runs (-1: none) */
+static int mixin_cond_late_stmt(Compiler *c, int ci, int body) {
+  int nb = 0, f, rank;
+  const LrOpen *ob = elab_class_bodies(c, ci, &nb);
+  for (int k = 0; k < nb; k++) {
+    if (ob[k].body != body) continue;
+    elab_top_place(c, ob[k].node, &f, &rank);
+    return f >= 0 && comp_parent_map(c)[ob[k].node] == prog_root_stmts(c, f) ? ob[k].node : -1;
+  }
+  return -1;
+}
+/* Has another conditional include of mod in class ci, which the class's
+   list of modules leaves out (class_note_included_mod), made guarded
+   copies of mod's methods there? An include at stmt then brings nothing
+   new and sets their cells where it runs, as one the list holds does. The
+   copies are looked for only where the record holds such an include */
+static int mixin_cond_brought(Compiler *c, int ci, int mod, int stmt) {
+  int nmx = 0, any = 0;
+  const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
+  for (int i = 0; i < nmx && !any; i++)
+    any = mx[i].kind == LR_INCLUDE && !mx[i].applied && mx[i].node != stmt && elab_mixin_module(c, &mx[i]) == mod;
+  for (int s = 0; any && s < c->nscopes; s++)
+    if (c->scopes[s].class_id == ci && c->scopes[s].is_include_copy && c->scopes[s].mixin_guarded &&
+        c->scopes[s].origin_module_ci == mod + 1) return 1;
+  return 0;
 }
 static Compiler *g_list_has_c;   /* (register_includes / register_prepends: list_has_stmt asks the record) */
 /* Is `stmt` one of statement list `list`'s own statements? (where the
@@ -9490,10 +9521,18 @@ void process_include_body(Compiler *c, int ci, int body_node) {
   if ((nt_is_const_ref_kind(sk)) &&
       is_comparable_builtin_name(key_name(c, sc)))
     c->classes[ci].cmp_inc_at = 1;
-  int n = 0;
+  int n = 0, cond_late = -2;
   BodyMix *mx = body_mixins(c, ci, body_node, 1u << LR_INCLUDE | 1u << LR_PREPEND, &n);
   for (int j = 0; j < n; j++) {
     int arg = mx[j].ref, mod_id = mx[j].mod;
+    /* (a conditional prepend is the prepend pass's alone; a conditional
+       include is late from its body where no reopening makes it so. Not a
+       module's: its includers' clones of the copies carry no reader of
+       their cells) */
+    if (mx[j].conditional && (mx[j].kind == LR_PREPEND || core || mod_id < 0 || comp_class_is_module(c, &c->classes[ci])))
+      continue;
+    if (mx[j].conditional && late < 0 && cond_late == -2) cond_late = mixin_cond_late_stmt(c, ci, body_node);
+    int jlate = mx[j].conditional && late < 0 ? cond_late : late, list = mx[j].list;
     NodeKind ak = arg >= 0 ? nt_kind(nt, arg) : NK_NONE;
     const char *mname = arg < 0 ? c->classes[mod_id].name
                       : nt_is_const_ref_kind(ak) ? key_name(c, arg) : NULL;
@@ -9536,18 +9575,26 @@ void process_include_body(Compiler *c, int ci, int body_node) {
        front; `include M` twice runs M#g once) */
     int brought = mixin_already_brought(c, ci, mod_id, LR_INCLUDE, c->classes[ci].included_mods,
                                         c->classes[ci].nincluded_mods, NULL, -1);
-    /* record membership for `rescue M` matching (dedup across reopenings) */
-    class_note_included_mod(c, ci, mod_id);
+    /* (one only an earlier conditional include brought, whose copies the
+       list leaves out: brought where this include can set their cells, in
+       its list, a first body's too; else it makes copies of its own) */
+    int cbrought = !brought && list_has_stmt(nt, list, mx[j].stmt) && mixin_cond_brought(c, ci, mod_id, mx[j].stmt);
+    brought |= cbrought;
     /* (one an earlier late include that may not have run brought: this
        include sets that include's cells too, where it runs) */
-    if (brought && late >= 0 && list_has_stmt(nt, body_node, mx[j].stmt)) mixin_cells_set(c, ci, mod_id, 0, body_node, mx[j].stmt);
-    if (brought) continue;
+    if (brought && (jlate >= 0 || cbrought) && list_has_stmt(nt, list, mx[j].stmt)) mixin_cells_set(c, ci, mod_id, 0, list, mx[j].stmt);
     /* an include a reopening runs after the first body, also one that may
        not run (under a condition, in a block): the cell its copies' guard
        entries read is set where the include runs, if it does */
-    int here = late >= 0 && list_has_stmt(nt, body_node, mx[j].stmt);
-    int layered = here && mixin_layers_call_super(c, ci, mod_id, late, mx[j].stmt);
-    int guard = here && !mixin_rebrought_behind(c, ci, mod_id, late) && !mixin_meets_plain_late(c, ci, mod_id) && !layered;
+    int here = !brought && jlate >= 0 && list_has_stmt(nt, list, mx[j].stmt);
+    int layered = here && mixin_layers_call_super(c, ci, mod_id, jlate, mx[j].stmt);
+    int guard = here && !mixin_rebrought_behind(c, ci, mod_id, jlate) && !mixin_meets_plain_late(c, ci, mod_id) && !layered;
+    /* (a conditional include with no guard is left out, as one that may not run) */
+    if (mx[j].conditional && !guard && !brought) continue;
+    /* record membership for `rescue M` matching (dedup across reopenings;
+       not a conditional one's, which may not have run) */
+    if (!mx[j].conditional) class_note_included_mod(c, ci, mod_id);
+    if (brought) continue;
     int *cells = guard ? calloc((size_t)c->nclasses, sizeof(int)) : NULL;
     if (guard && !cells) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
     int s0 = c->nscopes;
@@ -9561,7 +9608,7 @@ void process_include_body(Compiler *c, int ci, int body_node) {
        per module whose methods they are, so that a later include of one
        of them sets that one's alone */
     for (int k = 0; cells && k < c->nclasses; k++)
-      if (cells[k]) prepend_cell_write(c, late, body_node, mx[j].stmt, cells[k]);
+      if (cells[k]) prepend_cell_write(c, jlate, list, mx[j].stmt, cells[k]);
     free(cells);
   }
   free(mx);
@@ -11446,6 +11493,7 @@ static void process_prepend_body(Compiler *c, int ci, int body) {
          copies' guard entries read is set right after it, where it runs */
       int string_chain = core_string && string_reader_prepend(c, ci, mod_id);
       int late = string_chain ? reader_late : ordinary_late;
+      if (late < 0 && mx[j].conditional && !core_string) late = mixin_cond_late_stmt(c, ci, body);
       int list = mx[j].list, at = list == body ? late : mx[j].stmt;
       int stmt_here = late >= 0 && list_has_stmt(nt, list, mx[j].stmt);
       int layered = stmt_here && !string_chain && mixin_layers_call_super(c, ci, mod_id, at, mx[j].stmt);

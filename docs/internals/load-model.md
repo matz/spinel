@@ -837,8 +837,17 @@ unless its body is one the walk does not place. A visibility word in a
 `begin` body with rescue clauses or an iterator's block that surely runs is
 taken to have run for the names it reaches (`lr_word_runs`, below).
 A mixin takes the test
-as the record is made (`LrMixin.applied`). A mixin in a branch the scope
-walk proves unreachable leaves the existing method history in place.
+as the record is made (`LrMixin.applied`). An include or prepend under a
+run-time condition in a class body (`include M if cond`, or one in an `if`
+there) does not apply, but is mixed in where it runs: its copies are
+guarded, and the cell they test is set after it in the statement list it
+runs in (`elab_conditional_mixin_list`), so a call, a presence reader and a
+capture answer as the run decides. A second one of the same module sets
+the first's cell where it runs (`mixin_cond_brought`), a plain one in the
+class's first body too, so the module is there from that statement on; a
+module's own conditional include and a builtin class's are not mixed in. A mixin in a
+branch the scope walk proves unreachable leaves the existing method
+history in place.
 
 ### Readers of a body's versions
 

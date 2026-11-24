@@ -15550,10 +15550,10 @@ const LrMixin *elab_class_mixins(Compiler *c, int cls, int *n) {
   return k ? k->mix : NULL;
 }
 
-/* The list that executes a conditional prepend inside its class body.
-   A repeat or rescue can skip the statement, so the guard is written
-   in that list each time the prepend itself runs. */
-int elab_conditional_prepend_list(Compiler *c, const LrMixin *m) {
+/* The list that executes a conditional include or prepend inside its
+   class body. A repeat or rescue can skip the statement, so the guard is
+   written in that list each time the mixin itself runs. */
+int elab_conditional_mixin_list(Compiler *c, const LrMixin *m) {
   const LrStmt *s = lr_stmt_of(elab_fresh(c), m->node);
   int frame;
   if (!s || s->region < 0 || s->kept || !(s->fmay || s->bmay || s->fpartial)) return -1;

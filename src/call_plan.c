@@ -14488,9 +14488,9 @@ static int guard_behind_finds_none(Compiler *c, int behind, int cls, int sg, con
   if (!c->scopes[behind].super_behind || cplan_super_target(c, -1, &c->scopes[behind], NULL) >= 0 ||
       cplan_other_answers(c, cls, sg, name, 1))
     return 0;
-  for (int s = 0; !sg && s < c->nscopes; s++) {
+  for (int s = sg ? -1 : an_scopes_named_first(c, name); s >= 0; s = an_scopes_named_next(c, name, s)) {
     const Scope *m = &c->scopes[s];
-    if (!m->is_module_function || m->class_id < 0 || !m->name || !sp_streq(m->name, name)) continue;
+    if (!m->is_module_function || m->class_id < 0) continue;
     for (int k = cls; k >= 0; k = c->classes[k].parent)
       if (k != m->class_id && comp_mixes_in(c, k, m->class_id, 0)) return 0;
   }
@@ -14502,7 +14502,8 @@ int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, Cpla
   int mi = conditional_guard_method(c, cls, name);
   if (mi < 0) return 0;
   int to[VER_MAX_ARMS + 1], n = guard_chain(c, mi, to, NULL, NULL);
-  if (!guard_is_conditional(c, to, n) && !guard_vis_runs(c, to, n)) return 0;
+  if (!guard_is_conditional(c, to, n) && !guard_vis_runs(c, to, n) &&
+      !guard_behind_finds_none(c, to[n - 1], cls, 0, name)) return 0;
   if (!out) return 1;
   DispArm arms[VER_MAX_ARMS];
   memset(out, 0, sizeof *out);
@@ -16605,6 +16606,57 @@ static void ver_obj_presence_keep(Compiler *c, int id, const char *name, int cls
     }
   }
 }
+/* (...and a guard's, cplan_guarded_presence: a presence reader or a public capture in a scope the C writes reads the
+   cells of the guard of each class it may ask its name of, as its emitter asks every class, so each class's guard of
+   a name the reader may ask, its literal or, where the run names it or it lists, any, keeps them: each guarded name
+   once, of the classes whose chain holds a copy of it, the copy's class and those below it) */
+static int guard_cells_reader_name(const char *n) { return presence_reader_name(n) || is_method_object_maker(n); }
+typedef struct { const char *name; int cls; } GuardCopy;
+static int guard_copy_cmp(const void *a, const void *b) {
+  const GuardCopy *x = a, *y = b;
+  int d = strcmp(x->name, y->name);
+  return d ? d : x->cls - y->cls;
+}
+static void guard_presence_cells_keep(Compiler *c) {
+  int *ids = NULL, n = an_calls_named_if(c, guard_cells_reader_name, c->nt->count, &ids), nq = 0, ng = 0, any = 0, stamp = 0;
+  const char **qs = sp_xmalloc(sizeof *qs * (size_t)(n + 1));
+  GuardCopy *g = sp_xmalloc(sizeof *g * (size_t)(c->nscopes + 1));
+  int *seen = sp_xcalloc((size_t)c->nclasses + 1, sizeof(int));
+  /* (the names the written readers ask, each once; one that names no literal asks every name) */
+  for (int i = 0; i < n; i++) {
+    if (!ver_scope_written(comp_scope_of(c, ids[i]))) continue;
+    const char *qm = method_sym_arg(c, ids[i]);
+    if (qm) qs[nq++] = qm;
+    else any = 1;
+  }
+  qsort(qs, (size_t)nq, sizeof *qs, ver_name_cmp);
+  /* (each guarded copy's name and class, by name: a class whose chain holds the copy is its class or one below it) */
+  for (int s = 0; s < c->nscopes; s++) {
+    const char *nm = c->scopes[s].mixin_guarded && c->scopes[s].class_id >= 0 ? comp_scope_user_name(&c->scopes[s]) : NULL;
+    if (nm) g[ng++] = (GuardCopy){ nm, c->scopes[s].class_id };
+  }
+  qsort(g, (size_t)ng, sizeof *g, guard_copy_cmp);
+  for (int i = 0, j; i < ng; i = j) {
+    int asked = any || bsearch(&g[i].name, qs, (size_t)nq, sizeof *qs, ver_name_cmp);
+    stamp++;
+    for (j = i; j < ng && sp_streq(g[j].name, g[i].name); j++) {
+      int nd = 0;
+      const int *ds = asked ? comp_descendants(c, g[j].cls, &nd) : NULL;
+      for (int d = -1; asked && d < nd; d++) {
+        int k = d < 0 ? g[j].cls : ds[d];
+        CplanCells cs;
+        if (k < 0 || seen[k] == stamp) continue;
+        seen[k] = stamp;
+        if (!cplan_guarded_presence(c, k, g[i].name, 0, &cs)) continue;
+        for (int x = 0; x < cs.n; x++) {
+          ver_cell_keep(c, cs.cell[x]);
+          if (cs.vis[x][0]) ver_cell_keep(c, cs.vis[x]);
+        }
+      }
+    }
+  }
+  free(ids); free(qs); free(g); free(seen);
+}
 /* See call_plan.h. A cell is kept where the C reads it: a read in a
    scope the C writes (an entry's arms, a prepend guard's, a conditional
    def's dispatcher), the cells a written respond_to? or class-side list
@@ -16669,6 +16721,7 @@ void ver_cells_settle(Compiler *c) {
   for (int id = any ? an_calls_named_first(c, SINGLETON_METHODS_NAME) : -1; id >= 0; id = an_calls_named_next(id))
     if (ver_scope_written(comp_scope_of(c, id))) list_asks(c, id, ver_presence_keep, NULL);
   if (any) presence_readers(c, 1, ver_obj_presence_keep, NULL);
+  if (any && c->n_prepend_cells) guard_presence_cells_keep(c);
   /* (the method_defined? table's guarded rows, emit_refl_method_defined) */
   if (any) refl_md_table_cells(c, ver_cell_keep);
 }

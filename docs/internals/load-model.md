@@ -980,6 +980,10 @@ version each guarded copy runs (`guard_version_vis`), and the layer a
 guarded arm calls takes the arm's face (`guard_arm_face`), so it tests its
 own versions; the presence readers read the guard's cells
 (`cplan_guarded_presence`), each copy's visibility from its version's cell.
+They read them too where nothing lies behind the guarded copies
+(`guard_behind_finds_none`): the method is there only where the mixin has
+run, so an include or prepend that may not run (under a condition, in a
+block, behind `&&`) keeps its guard whatever reader names its methods.
 
 The pin of an entry's arm, and of its else arm, is static: it binds the
 method of a class the receiver's class is at or below, whatever the

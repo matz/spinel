@@ -9362,24 +9362,6 @@ static int reopening_may_not_run(Compiler *c, int late) {
   return elab_point_from(c, late).region < 0 || elab_point_may(c, late) || elab_point_partial(c, late);
 }
 /* Does an include or prepend of module mod into class ci from reopening
-   `late`, one that may not run (the reopening under a condition or in a
-   block), copy a method of mod's (its own, or a copy of one a module it
-   includes) that nothing on ci's chain answers before it and whose
-   presence a reader asks (respond_to?, method_defined?:
-   elab_method_reflected)? Its guard tells the method's calls apart but not
-   the readers, which answer from the method table: such a mixin makes
-   plain copies, as an unguarded one does, and a call made before it
-   answers as there (an include's is refused). */
-static int mixin_presence_unguarded(Compiler *c, int ci, int mod, int late) {
-  if (!reopening_may_not_run(c, late)) return 0;
-  for (int s = 0; s < c->nscopes; s++) {
-    const Scope *m = &c->scopes[s];
-    if (m->class_id != mod || m->is_cmethod || !m->name || m->shadow || m->entry) continue;
-    if (comp_method_in_chain(c, ci, m->name, NULL) < 0 && elab_method_reflected(c, m->name, 0)) return 1;
-  }
-  return 0;
-}
-/* Does an include or prepend of module mod into class ci from reopening
    `late`, one that may not run, bring a module another include or prepend
    of ci mixes in again, one with a method mod's chain answers ahead of it
    (`module V; include B; def a`, B#a)? That copy of B's method stands
@@ -9565,8 +9547,7 @@ void process_include_body(Compiler *c, int ci, int body_node) {
        entries read is set where the include runs, if it does */
     int here = late >= 0 && list_has_stmt(nt, body_node, mx[j].stmt);
     int layered = here && mixin_layers_call_super(c, ci, mod_id, late, mx[j].stmt);
-    int guard = here && !mixin_presence_unguarded(c, ci, mod_id, late) && !mixin_rebrought_behind(c, ci, mod_id, late) &&
-                !mixin_meets_plain_late(c, ci, mod_id) && !layered;
+    int guard = here && !mixin_rebrought_behind(c, ci, mod_id, late) && !mixin_meets_plain_late(c, ci, mod_id) && !layered;
     int *cells = guard ? calloc((size_t)c->nclasses, sizeof(int)) : NULL;
     if (guard && !cells) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
     int s0 = c->nscopes;
@@ -11468,9 +11449,7 @@ static void process_prepend_body(Compiler *c, int ci, int body) {
       int list = mx[j].list, at = list == body ? late : mx[j].stmt;
       int stmt_here = late >= 0 && list_has_stmt(nt, list, mx[j].stmt);
       int layered = stmt_here && !string_chain && mixin_layers_call_super(c, ci, mod_id, at, mx[j].stmt);
-      int here = stmt_here && (mx[j].conditional || !mixin_presence_unguarded(c, ci, mod_id, at)) &&
-                 !mixin_rebrought_behind(c, ci, mod_id, at) &&
-                 !mixin_meets_plain_late(c, ci, mod_id) && !layered;
+      int here = stmt_here && !mixin_rebrought_behind(c, ci, mod_id, at) && !mixin_meets_plain_late(c, ci, mod_id) && !layered;
       if (mx[j].conditional && !here) continue;
       int placement = mx[j].stmt + 2;
       int earlier = string_chain && here ? conditional_prepend_cell(c, ci, mod_id, placement) : 0;

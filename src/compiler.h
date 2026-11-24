@@ -638,11 +638,9 @@ typedef struct {
                                    still, where no super node is left */
   unsigned char mixin_plain_late;   /* a plain copy an include or prepend
                                        that may not run made where its
-                                       guard could not tell the copy's
-                                       readers or a brought module's
-                                       hidden copies apart
-                                       (mixin_presence_unguarded,
-                                       mixin_rebrought_behind): a later
+                                       guard could not tell a brought
+                                       module's hidden copies apart
+                                       (mixin_rebrought_behind): a later
                                        mixin's guard entry never runs it as
                                        the method behind, so that mixin
                                        makes plain copies too

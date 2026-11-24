@@ -70,7 +70,8 @@ whether it is that class's singleton side, main's at a file's top level.
 rather than from the file. A class body opened in an iterator's block, or
 in a `begin` with a rescue clause, is partial as a whole, but whenever it
 runs its own statements run whole, so their definitions apply to the
-class (test/class_body_in_block_runs_whole.rb).
+class (test/class_body_in_block_runs_whole.rb); a body in a value takes the
+same facts for its forms (test/nested_body_in_value_frame.rb, below).
 
 `--dump-load-record` prints the record and stops the compile. It reports
 `unread files: possible` when the program may load a file the compiler
@@ -126,8 +127,23 @@ whenever its statement does (`lr_runs_up_to`: no condition, rescue modifier,
 block, lambda, safe navigation or `defined?` between) is placed at that
 statement: its forms are recorded as a top-level body's are, ordered against
 the calls the statement holds by `lr_run_order`, up to the first statement
-that is a `raise` or may jump out of the body (`lr_nested_body`). A placed body
-is held when one of the versions it recorded (`LrNbody.h`: every form that
+that is a `raise` or may jump out of the body (`lr_nested_body`). Each
+placed statement of the body has the frame facts a top-level body's statement
+has (`LrNbody.f`, `lr_form_stmt`): in a `begin` with a rescue clause or an
+iterator's block the body runs whole once it opens, so its forms apply as the
+load phase ends where the blocks around the statement surely run it; a
+statement of the body after one that may raise in a rescued `begin`
+(`prog_rescue_sure`) may not have run, nor may any where a part of the
+statement ahead of the body may raise (`lr_quiet_ahead`), as a statement after
+one that may raise: its defs are may versions of `LR_MAY_IN`, as a bare def
+behind `&&` is, whose cells the run sets in the body, and its mixins carry the
+may (`LrMixin.may`, `elab_mixin_may`). An alias, and an accessor whose history
+holds no def, has no cell that says whether it ran: one there is taken as run
+with the body, as one in a top-level body under `if` is (`lr_alias_form`,
+`lr_attr_placed_may`). A form in a placed body is inside the same loop as its
+statement, so the statement's loop facts (`fmay`, `rep`) are the form's own
+facts, not a special rule: a form in a `while` runs again with its statement.
+A placed body is held when one of the versions it recorded (`LrNbody.h`: every form that
 makes a method, a def, an alias, an attr, a definer call, an undef or a copy,
 with each name it defines) is of `initialize` or a kin of it, which the plan
 answers no body version of, or of a name that has an unplaced def on its side

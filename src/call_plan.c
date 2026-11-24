@@ -3031,7 +3031,7 @@ static int class_prepends_first(Compiler *c, int k, int module) {
   const LrOpen *bodies = nm ? elab_class_bodies(c, k, &nb) : NULL;
   for (int i = 0; nb && i < nm; i++)
     if (mix[i].kind == LR_PREPEND && mix[i].open == bodies[0].node && mix[i].applied && !mix[i].cond &&
-        !elab_point_may(c, mix[i].node) && comp_mixes_in(c, elab_mixin_module(c, &mix[i]), module, 0)) return 1;
+        !elab_mixin_may(c, &mix[i]) && comp_mixes_in(c, elab_mixin_module(c, &mix[i]), module, 0)) return 1;
   return 0;
 }
 /* Does class k or a superclass mix in module (also through another module's include): an include, and a prepend
@@ -8967,6 +8967,20 @@ static int capture_live_at(Compiler *c, int at, int ci, const char *name) {
   if (framed) elab_plan_leave(c);
   return live;
 }
+/* Does instance_method capture id ask its class (a constant's, self's) for a name a mixin of the class's chain may
+   bring, where the record holds that mixin as one that may not run where its statement does
+   (elab_chain_cut_mixin_has)? The capture would bind the version the mixin makes on the class it mixes into, which
+   a subclass's capture or one through a module's include takes where CRuby raises NameError: refused, as such a
+   capture was before the record held the mixin. */
+static int cplan_capture_cut_mixin(Compiler *c, int id) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  NodeKind rk = recv >= 0 ? nt_kind(c->nt, recv) : NK_SelfNode;
+  const char *sym = method_sym_arg(c, id);
+  if (!sym || !is_instance_method_name(nt_str(c->nt, id, "name"))) return 0;
+  int ci = rk == NK_ConstantReadNode || rk == NK_ConstantPathNode ? cplan_const_recv_class(c, id, recv, NULL)
+         : rk == NK_SelfNode ? cplan_self_class(c, id) : -1;
+  return ci >= 0 && ci < c->nclasses && elab_chain_cut_mixin_has(c, id, ci, sym);
+}
 /* A capture of a record class's (Struct.new's, Data.define's) class method
    the program defines, which the record neither proves defined where it
    runs nor absent (cplan_capture_absent): it may run before the def (a
@@ -11557,6 +11571,12 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
     cplan_refuse_set(p, CRF_CAPTURE, CR_FEATURE,
                      "a public_method of a class method whose visibility a method body's word sets, made where the "
                      "program does not tell it at the run: CRuby raises NameError where the method is not public", buf, cap);
+    return;
+  }
+  if (!what && cplan_capture_cut_mixin(c, id)) {
+    cplan_refuse_set(p, CRF_CAPTURE, CR_FEATURE,
+                     "an UnboundMethod of a name a module brings to the class, where the include or prepend may not have "
+                     "run (a part of its statement may raise first): CRuby's answer turns on whether it ran", buf, cap);
     return;
   }
   int gap = what ? 0 : cplan_bycount_gap(c, id);

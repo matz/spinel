@@ -355,8 +355,11 @@ typedef enum { LR_INCLUDE, LR_EXTEND, LR_PREPEND, LR_SG_PREPEND } LrMixKind;   /
    before any object of the class, or of one below it, may exist
    (lr_early_settle). unplaced: recorded by a body the walk does not
    place (lr_nested_body), as an unplaced LrDef is: its statement's point
-   is no point the call runs at. */
-typedef struct { int node, kind, mod, ref; unsigned char dup, cond, applied; int open; unsigned char early, unplaced; } LrMixin;
+   is no point the call runs at. may: it may not run where its
+   statement does (a body in a value in a rescued begin, behind a part
+   that may raise, lr_nested_body), as a may LrDef of LR_MAY_IN;
+   elab_mixin_may reads it with the statement's. */
+typedef struct { int node, kind, mod, ref; unsigned char dup, cond, applied; int open; unsigned char early, unplaced, may; } LrMixin;
 typedef enum { ELAB_GVAR, ELAB_MAIN_IVAR, ELAB_CONST } ElabVar;
 struct HostStep;
 /* ELAB_UNKNOWN for an unresolved receiver, ELAB_YES for possible shadowing on a resolved chain. */
@@ -747,7 +750,13 @@ int elab_class_kernel(Compiler *c, int cls);
    name (a parameter, an expression) */
 /* ...and surely, through mixins that surely run (an include under a condition does not count) */
 int elab_mixin_certain_kernel(Compiler *c, int ref);
+/* Does mixin m run only under a condition: its statement's (elab_point_may), or its own inside the statement (LrMixin.may)? */
+int elab_mixin_may(Compiler *c, const LrMixin *m);
 int elab_mixin_may_not_run(const LrMixin *m);   /* under a condition, after one that decides, or in a reopening that may run after an object of the class exists */
+/* Does the lookup of instance method nm on cls, from node, meet an include or prepend that may not run where its
+   statement does (LrMixin.may: behind a part of its statement that may raise first), on cls, a superclass or a module
+   of theirs, whose module brings nm, ahead of a def of the class that surely ran (lr_class_def_sure)? */
+int elab_chain_cut_mixin_has(Compiler *c, int node, int cls, const char *nm);
 /* What a call of name on an object of class d finds on d's chain below class upto (its prepends, own table, includes
    and their modules' mixins, then its superclass's, up to upto's, which is left out), the same from the first point an
    object of d may exist to the load's end: ELAB_YES where it runs the def or define_method at one of nodes (an alias
@@ -1237,9 +1246,10 @@ void elab_absent_aliases(Compiler *c);
    a version of its own, a method register_attr_versions makes and
    elab_attr_scope links to it (LrDef.scope); so is the version of an
    accessor a body declares (LrDef.body), which is no slot of its class's
-   from the start; *n of them, the caller frees the array. Any other
-   accessor of a history no def is in stays its class's slot or field
-   alone. */
+   from the start, and of one a placed body in a value declares where it
+   may not run (LR_MAY_IN), taken as run with the body; *n of them, the
+   caller frees the array. Any other accessor of a history no def is in
+   stays its class's slot or field alone. */
 ElabEntry *elab_replaced_attrs(Compiler *c, int *n);
 /* ...is entry e of them one of a history that mixes accessors and defs (a
    def replaces it: Scope.attr_version), not a body's accessor alone, whose

@@ -1918,18 +1918,23 @@ int re_lit_node(Compiler *c, int nid) {
   if (cg_memo_get(c, &memo, nm, tag, &got)) return got;
   int found = -1;
   if (want_local) found = an_regex_local_lit(c, nid);
-  for (int k = 0; want_const && k < nt->count && found < 0; k++) {
-    const char *kt = nt_type(nt, k);
-    NodeKind kk = nt_kind(nt, k);
-    if (!kt) continue;
-    if (kk != NK_ConstantWriteNode && kk != NK_ConstantPathWriteNode) continue;
-    const char *kn = const_key_at(c, k);
-    if (!kn || !sp_streq(kn, nm)) continue;
-    int v = nt_ref(nt, k, "value");
-    if (v >= 0 && nt_kind(nt, v) == NK_CallNode &&
-        nt_str(nt, v, "name") && sp_streq(nt_str(nt, v, "name"), "freeze"))
-      v = nt_ref(nt, v, "receiver");
-    if (v >= 0 && nt_kind(nt, v) == NK_RegularExpressionNode) found = v;
+  /* (the first write of the name in node order whose value is a literal:
+     the table's kind index, not a walk of every node per name, which made
+     a program of N constants N^2) */
+  for (int w = 0, at = -1, nk = 0; want_const && w < 2; w++) {
+    /* (the ids ascend, so a write past the one found ends the kind's search; the body reads the table alone, so
+       its id array stands while the loop reads it, and a break leaves the loop) */
+    const int *ks = nt_nodes_of_kind(nt, w ? NK_ConstantPathWriteNode : NK_ConstantWriteNode, &nk);
+    for (int i = 0; i < nk; i++) {
+      int k = ks[i];
+      if (at >= 0 && k > at) break;
+      const char *kn = const_key_at(c, k);
+      if (!kn || !sp_streq(kn, nm)) continue;
+      int v = nt_ref(nt, k, "value");
+      const char *vn = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
+      if (vn && is_freeze_name(vn)) v = nt_ref(nt, v, "receiver");
+      if (v >= 0 && nt_kind(nt, v) == NK_RegularExpressionNode) { found = v; at = k; break; }
+    }
   }
   cg_memo_put(&memo, nm, tag, found);
   return found;

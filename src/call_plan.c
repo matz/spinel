@@ -8840,12 +8840,33 @@ static int cm_capture_class(Compiler *c, int id, const char **name) {
   int ci = cr ? cplan_const_recv_class(c, id, recv, NULL) : cplan_self_class(c, id);
   return ci >= 0 && ci < c->nclasses ? ci : -1;
 }
+/* See call_plan.h. */
+int cplan_capture_recv_class(Compiler *c, int id, int *read) {
+  int recv = nt_ref(c->nt, id, "receiver"), nd = 0, k;
+  *read = 0;
+  if (recv < 0) k = ie_receiverless_self_class_of(c, id);
+  else {
+    Repr r = repr_of(c, recv);
+    if (r.kind != RK_PTR || !ty_is_object(r.as_ty)) return -1;
+    k = ty_object_class(r.as_ty);
+  }
+  if (k < 0 || k >= c->nclasses || comp_class_is_module(c, &c->classes[k]) || c->classes[k].is_singleton_of) return -1;
+  /* (an object's singleton class, which CRuby names by the object, masquerades as its parent: ClassInfo.is_singleton_of) */
+  const int *ds = comp_descendants(c, k, &nd);
+  for (int i = 0; i < nd; i++)
+    if (c->classes[ds[i]].is_singleton_of) return -1;
+  if (!nd) return k;
+  const char *root = repr_dyn_cls(c, ty_object(k)) ? cu_class_root(c, k) : NULL;
+  *read = root && is_object_base_name(root);
+  return *read ? k : -1;
+}
 /* Can capture id (`K.method(:k)`, `public_method`) of cls's `name`, on
    its class side for sg, state CRuby's NameError when it finds no method,
    and how (CP_ABSENT_*)? The message names the receiver's class, which
    must be the one asked: a constant's (a Class.new class's by the constant
    that names it), self's in a class body, or for a version entry's
-   (entry) instance side a class nothing inherits from. Not main's, nor a
+   (entry) instance side a class nothing inherits from, or the receiver's
+   class read from the object (CP_ABSENT_RECV). Not main's, nor a
    module's instance side, which is an includer's. A module's class side
    is named 'Module' until CRuby makes its singleton class, `#<Class:M>`
    from then on (elab_singleton_made, asked where the NameError is raised,
@@ -8858,15 +8879,17 @@ static int cm_capture_class(Compiler *c, int id, const char **name) {
    (elab_module_on_singleton_chain: Kernel, an extend's) has as an
    instance method. CP_ABSENT_NONE where it cannot state it. */
 static int cplan_capture_names(Compiler *c, int id, int cls, int sg, const char *name, int entry) {
-  int nd = 0;
+  int nd = 0, rd;
   if (cls < 0 || cls >= c->nclasses || !name) return 0;
   int mod = comp_class_is_module(c, &c->classes[cls]);
-  if (mod && !sg) return 0;
+  /* (an object's singleton class, which CRuby names by the object, `#<Class:#<K:0x...>>`: ClassInfo.is_singleton_of) */
+  if ((mod || c->classes[cls].is_singleton_of) && !sg) return 0;
   if (entry) {
     int recv = nt_ref(c->nt, id, "receiver");
     NodeKind rk = recv >= 0 ? nt_kind(c->nt, recv) : NK_SelfNode;
     comp_descendants(c, cls, &nd);
-    if (nd && !(sg && (nt_is_const_ref_kind(rk)))) return 0;
+    /* (an instance's of a class others inherit from: its receiver's class, cplan_capture_recv_class) */
+    if (nd && !(sg && nt_is_const_ref_kind(rk)) && (sg || cplan_capture_recv_class(c, id, &rd) < 0)) return 0;
   }
   for (int s = an_scopes_named_first(c, name); s >= 0; s = an_scopes_named_next(c, name, s)) {
     int sc = c->scopes[s].class_id;
@@ -8875,7 +8898,7 @@ static int cplan_capture_names(Compiler *c, int id, int cls, int sg, const char 
     if (sg && !c->scopes[s].is_cmethod && (smod ? elab_module_on_singleton_chain(c, sc) : c->classes[sc].is_builtin_const))
       return 0;
   }
-  if (!mod) return sg ? CP_ABSENT_SG : CP_ABSENT_INST;
+  if (!mod) return sg ? CP_ABSENT_SG : nd && entry ? CP_ABSENT_RECV : CP_ABSENT_INST;
   int made = elab_singleton_made(c, cls, id, name);
   return made == ELAB_YES ? CP_ABSENT_SG : made == ELAB_NO ? CP_ABSENT_MODULE : CP_ABSENT_UNTOLD;
 }

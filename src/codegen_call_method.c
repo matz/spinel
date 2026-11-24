@@ -2890,15 +2890,20 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
         if (builtin_object_method_known(sym)) nknown = 1;
         if (ncls && !nknown) {
           const char *shown = nrt == TY_NIL ? "NilClass" : ncls;
+          int sing = 0;
           if (ty_is_object(nrt)) {
-            const char *rn = class_ruby_name(c, ty_object_class(nrt));
-            shown = rn ? rn : c->classes[ty_object_class(nrt)].name;
+            int k = ty_object_class(nrt), vk = singleton_visible_ci(c, k);
+            const char *rn = class_ruby_name(c, vk);
+            shown = rn ? rn : c->classes[vk].name;
+            sing = vk != k;
           }
           buf_puts(b, "(sp_int)(sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '");
           buf_puts(b, sym);
-          buf_puts(b, "' for class '%s'\", ");
+          /* (an object's singleton class is named by the object, as CRuby names it: ClassInfo.is_singleton_of) */
+          buf_puts(b, sing ? "' for class '#<Class:#<%s:0x%016llx>>'\", " : "' for class '%s'\", ");
           if (nrt == TY_BOOL) { buf_puts(b, "("); emit_expr(c, recv, b); buf_puts(b, ") ? \"TrueClass\" : \"FalseClass\""); }
           else buf_printf(b, "\"%s\"", shown);
+          if (sing) { buf_puts(b, ", (unsigned long long)(uintptr_t)("); emit_expr(c, recv, b); buf_puts(b, ")"); }
           buf_puts(b, ")), 0)");
         }
         else buf_puts(b, "(sp_int)0");  /* builtin/Kernel method: no callable address */
@@ -3037,9 +3042,16 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
    Class.new class is named as it prints at run time: by the constant written with it, once written
    (obj_default_name's display), the object obj's (C, NULL for none). A module whose singleton class
    is not made yet is named 'Module'. The method name is an argument of that format, not part of it:
-   an operator's name may hold a `%`. */
+   an operator's name may hold a `%`. A class that others inherit from is named by the class of the receiver
+   (CP_ABSENT_RECV), read from obj, the C expression of an object whose head holds its class id. */
 static void emit_capture_absent_raise(Compiler *c, const char *mn, const CallPlan *plan, const char *obj, Buf *b) {
   int module = plan->absent == CP_ABSENT_MODULE;
+  if (plan->absent == CP_ABSENT_RECV && obj) {
+    buf_puts(b, "sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '%s' for class '%s'\", \"");
+    emit_c_escaped(b, mn ? mn : "");
+    buf_printf(b, "\", ({ sp_Class _k = {sp_obj_cls_id_of((void *)%s), NULL}; sp_class_display_fn ? sp_class_display_fn(_k) : sp_class_to_s(_k); })));", obj);
+    return;
+  }
   const char *cn = module ? "Module" : class_ruby_name(c, plan->owner_ci), *open = plan->absent == CP_ABSENT_SG ? "#<Class:" : "", *close = plan->absent == CP_ABSENT_SG ? ">" : "";
   /* (the name is escaped for the C literal: :"a\"b") */
   if (!module && comp_class_anonymous(c, plan->owner_ci)) {
@@ -3133,12 +3145,13 @@ int emit_call_method_obj_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   size_t start = b->len;
   int mark = view_mark();
   int to[2 * (VER_MAX_ARMS + 1)], tests[4 * (VER_MAX_ARMS + 1)], n = cplan_method_arms(c, mi, id, to, tests);
-  int tr = ++g_tmp, boxed_receiver = -1;
+  int tr = ++g_tmp, boxed_receiver = -1, held = -1;
   buf_puts(b, "({ ");
   /* Evaluate and root the receiver before testing the cells. */
   if (recv >= 0) {
     int rr = hold_operand(c, recv, repr_of(c, recv).as_ty, 0, ++g_tmp, 1, " ", b);
     view_bind_temp(recv, rr);
+    held = rr;
     if (repr_of(c, recv).kind == RK_BOXED) boxed_receiver = rr;
   }
   buf_printf(b, "sp_BoundMethod *_t%d; ", tr);
@@ -3174,7 +3187,21 @@ int emit_call_method_obj_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
        NameError (CallPlan.absent) */
     if (t[0] < 0 && t[1] < 0 && plan.absent) {
       buf_puts(b, "{ ");
-      emit_capture_absent_raise(c, method_sym_arg(c, id), &plan, NULL, b);
+      /* (a nil receiver's class is NilClass, tested first, as the live arms test it) */
+      if (held >= 0 && nil_fact_node(c, recv)) {
+        buf_printf(b, "if (!_t%d) sp_raise_cls(\"NameError\", \"undefined method '", held);
+        emit_c_escaped(b, method_sym_arg(c, id));
+        buf_puts(b, "' for class 'NilClass'\"); ");
+      }
+      /* (the receiver's class, CP_ABSENT_RECV: the class its type names, or read from the head of its object, held
+         or self: cplan_capture_recv_class) */
+      CallPlan named = plan;
+      char obj[64] = "";
+      int read = 0, k = plan.absent == CP_ABSENT_RECV ? cplan_capture_recv_class(c, id, &read) : -1;
+      if (read && held >= 0) snprintf(obj, sizeof obj, "_t%d", held);
+      else if (read) snprintf(obj, sizeof obj, "%s", g_self);
+      else if (k >= 0) { named.absent = CP_ABSENT_INST; named.owner_ci = (short)k; }
+      emit_capture_absent_raise(c, method_sym_arg(c, id), &named, obj[0] ? obj : NULL, b);
       buf_printf(b, " _t%d = NULL; }\n", tr);
       continue;
     }

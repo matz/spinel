@@ -69,8 +69,10 @@ typedef enum {
    or a module's class side before its singleton class is made ('Module'), or main's
    singleton class (CP_ABSENT_MAIN: a name the program defines only later, or main's chain meets nothing of);
    untold: a module's, where the record cannot tell which of the last two,
-   whose capture the plan refuses (cplan_refuse_resolve) */
-enum { CP_ABSENT_NONE, CP_ABSENT_INST, CP_ABSENT_SG, CP_ABSENT_MODULE, CP_ABSENT_UNTOLD, CP_ABSENT_MAIN };
+   whose capture the plan refuses (cplan_refuse_resolve); or, for a version
+   entry's instance side of a class others inherit from, the receiver's
+   class, read at the run (CP_ABSENT_RECV) */
+enum { CP_ABSENT_NONE, CP_ABSENT_INST, CP_ABSENT_SG, CP_ABSENT_MODULE, CP_ABSENT_UNTOLD, CP_ABSENT_MAIN, CP_ABSENT_RECV };
 /* CallPlan.closed past the visibilities (SP_VIS_PRIVATE, SP_VIS_PROTECTED): a class method's visibility a body's word
    sets, which the capture reads from the cells (CP_CLOSED_RUN), or which nothing there tells (CP_CLOSED_UNTOLD) */
 enum { CP_CLOSED_RUN = 3, CP_CLOSED_UNTOLD };
@@ -1866,6 +1868,13 @@ int cplan_const_recv_class(Compiler *c, int id, int recv, int *core);
    (elab_self_at), asked in the plan's frame: a program class or module,
    -1 for main, below -1 for one it does not know */
 int cplan_self_class(Compiler *c, int id);
+/* The class capture id's receiver is, which CP_ABSENT_RECV's NameError names, or -1 where it cannot tell: self in an
+   instance method (ie_receiverless_self_class), or a receiver held as an object pointer (repr_of: RK_PTR); the
+   class its type names where nothing inherits from it, else, with *read, the class read from the head of the object
+   at the run (Repr.dyn_cls: no value type, no exception, no Array subclass), on a chain that stands on Object, not a
+   builtin's (a String subclass's object starts with its String). Not where the object may have a singleton class,
+   which CRuby names by the object. A nil receiver's class the emitter tests first. */
+int cplan_capture_recv_class(Compiler *c, int id, int *read);
 /* Does the plan route call id, a class body's call on self the desugar
    spelled with the class (`rand(2)` -> `U.rand(2)`), to Kernel's module
    function of the name: the class's own method of it is not defined where

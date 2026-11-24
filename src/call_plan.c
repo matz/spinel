@@ -16032,6 +16032,18 @@ static int ver_guard_ask_seen(Compiler *c, VerNeeds *o, int id, const char *name
   o->ga[at] = k; o->nga++;
   return 0;
 }
+/* May call id reach m, a guarded copy of a name it names? Any call may, but a super: it looks past its method's
+   owner on that class's own chain, so only a copy on the same side of the class or a superclass (one of a top-level
+   method's or a module's method's super, whose class its caller or includer sets, any) */
+static int ver_super_may_reach(Compiler *c, int id, const Scope *m) {
+  NodeKind k = nt_kind(c->nt, id);
+  const Scope *s = nt_is_super_kind(k) ? comp_scope_of(c, id) : NULL;
+  if (!s || s->class_id < 0 || comp_class_is_module(c, &c->classes[s->class_id])) return 1;
+  if ((m->is_cmethod != 0) != (s->is_cmethod != 0)) return 0;
+  for (int x = s->class_id, g = 0; x >= 0 && g <= c->nclasses; x = c->classes[x].parent, g++)
+    if (x == m->class_id) return 1;
+  return 0;
+}
 static void ver_need_guard(Compiler *c, VerNeeds *o, int id, int mi) {
   const Scope *m = &c->scopes[mi];
   int to[VER_MAX_ARMS + 1], n = guard_chain(c, mi, to, NULL, NULL);
@@ -16573,6 +16585,7 @@ void ver_entries_build(Compiler *c) {
       for (int j = 0; j < ngc && !asked; j++) {
         const Scope *m = &c->scopes[gc[j]];
         if (!sp_streq(comp_scope_user_name(m), names[i]) && !is_send_family(names[i])) continue;
+        if (!ver_super_may_reach(c, id, m)) continue;
         ver_need_guard(c, &o, id, gc[j]);
       }
       for (int j = 0; j < nfl; j++)

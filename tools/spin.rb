@@ -398,8 +398,9 @@ end
 # had no way to keep it out (#4105).
 #
 # The globs are expanded here rather than matched at each candidate, so
-# path_excluded? stays an exact compare, and naming a directory prunes its
-# whole subtree (collect_c consults it before it recurses).
+# path_excluded? compares a path with each entry and the paths under it, and
+# naming a directory prunes its whole subtree (collect_c consults it before it
+# recurses, native_sources for each declared file).
 def native_excludes(dir)
   mf = File.join(dir, "spin.toml")
   return "" unless File.exist?(mf)
@@ -418,14 +419,15 @@ def native_excludes(dir)
     next if g == ""
     Dir.glob(File.join(dir, g)).each do |hit|
       out += "\n" unless out == ""
-      out += hit
+      out += File.expand_path(hit)
     end
   end
   out
 end
 
 def path_excluded?(p2, excl)
-  excl.split("\n").each { |x| return true if x != "" && p2 == x }
+  full = File.expand_path(p2)
+  excl.split("\n").each { |x| return true if x != "" && (full == x || full.start_with?(x + "/")) }
   false
 end
 
@@ -484,8 +486,9 @@ end
 # halves of a package are declared: `.rb` by being required, `.c` by being
 # listed. No `sources` key means the package carries no C.
 #
-# Globs are allowed and expanded here, so `path_excluded?` and the undeclared
-# census below stay exact compares. `*.c` is deliberately expressible: it is the
+# Globs are allowed and expanded here, so `path_excluded?` compares a path with
+# each entry and the paths under it, and the undeclared census below is an exact
+# compare. `*.c` is deliberately expressible: it is the
 # old behaviour, minus spinel's own output, which the banner check still removes
 # whether or not a glob matched it -- an allow-list cannot recognise a generated
 # file that landed under a name the author declared.
@@ -500,8 +503,8 @@ def native_sources(dir, excl)
     Dir.glob(File.join(dir, g)).each do |p2|
       next if File.directory?(p2)
       next unless p2.end_with?(".c")
-      next if path_excluded?(p2, excl)
       hits += 1
+      next if path_excluded?(p2, excl)
       if spinel_emitted_c?(p2)
         $spin_emitted_c += p2 + "\n"
       else

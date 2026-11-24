@@ -845,6 +845,32 @@ echo "$OUT" | grep -q "standalone.c is not named by \[package\] sources" ||
 echo "$OUT" | grep -q "cbits/helper.c is not named by \[package\] sources" ||
   fail "sources: the undeclared .c in a subdirectory was not reported"
 
+# An excluded directory is neither compiled nor reported, written with or
+# without a trailing slash.
+for ex in cbits cbits/; do
+  printf '[package]\nname = "excl"\nexclude = ["%s"]\n' "$ex" > spin.toml
+  OUT=$("$SPIN" run 2>&1) || fail "exclude $ex: did not build"
+  echo "$OUT" | grep -q "cbits/helper.c" && fail "exclude $ex: the excluded directory's .c was reported"
+done
+printf '[package]\nname = "excl"\nsources = ["./cbits/*.c"]\nexclude = ["./cbits/helper.c"]\n' > spin.toml
+OUT=$("$SPIN" run 2>&1) || fail "exclude ./cbits/helper.c: did not build"
+echo "$OUT" | grep -q "^cc .*helper.c$" && fail "exclude ./cbits/helper.c: the excluded source was compiled"
+echo "$OUT" | grep -q "matched no .c file" && fail "exclude ./cbits/helper.c: a glob whose matches are all excluded was reported as empty"
+# An excluded directory also removes the sources declared under it, and
+# leaves a sibling whose name starts with the same letters.
+mkdir -p cbits2
+printf 'int cbits2_unused(void) { return 8; }\n' > cbits2/other.c
+n=0
+for ex in cbits cbits/; do
+  n=$((n + 1))
+  rm -rf build
+  printf '[package]\nname = "excl"\nsources = ["cbits/*.c", "cbits2/*.c"]\nexclude = ["%s"]\n' "$ex" > spin.toml
+  OUT=$(XDG_CACHE_HOME="$WORK/cache-sibling$n" "$SPIN" run 2>&1) || fail "exclude $ex with sources: did not build"
+  echo "$OUT" | grep -q "^cc .*helper.c$" && fail "exclude $ex: a source declared under the excluded directory was compiled"
+  echo "$OUT" | grep -q "^cc .*other.c$" || fail "exclude $ex: the sibling directory cbits2 was excluded"
+done
+rm -rf cbits2
+
 # A glob is allowed -- it is the old behaviour, and the author owns it. What it
 # picks up beyond the sources is `exclude`'s job: that field now subtracts from
 # what `sources` named rather than from everything present.

@@ -3348,6 +3348,7 @@ int self_class_static_ci(Compiler *c, int recv);  /* self.class naming one class
    object and its class the builtin Class, which the constant `Class` names
    too? */
 int self_class_is_class(Compiler *c, int recv);
+int self_recv_class_ci(Compiler *c, int recv);   /* self.class naming one class, or a class body's self */
 int self_class_base_ci(Compiler *c, int recv);    /* self.class: the instance method's own class */
 int allocate_on_own_class(Compiler *c, int id);    /* allocate on the method's own class */
 

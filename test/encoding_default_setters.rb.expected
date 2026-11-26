@@ -146,3 +146,4 @@ ArgumentError: unknown encoding name - nope
 #<Encoding:UTF-8>
 #<Encoding:UTF-8>
 #<Encoding:UTF-8>
+#<Encoding:BINARY (ASCII-8BIT)>

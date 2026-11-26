@@ -689,10 +689,7 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
            (sp_File_with_enc_val); reading one runs no code, so the order of
            the open and the read does not show */
         NodeKind evk = ev >= 0 ? nt_kind(nt, ev) : NK_ProgramNode;
-        if (!kw_enc && (evk == NK_LocalVariableReadNode || evk == NK_InstanceVariableReadNode ||
-                        evk == NK_GlobalVariableReadNode || evk == NK_ConstantReadNode ||
-                        evk == NK_ConstantPathNode || evk == NK_StringNode))
-          kw_enc_rt = ev;
+        if (!kw_enc && (repr_var_read_kind(evk) || evk == NK_StringNode)) kw_enc_rt = ev;
       }
       if (argc >= 2 && nt_argv_kwh(nt, argv, argc) >= 0)
         kw_mode = struct_kwarg_value(c, argv[argc - 1], "mode");

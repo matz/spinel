@@ -142,5 +142,12 @@ Encoding.default_internal = nil
 Encoding.default_external = Encoding::UTF_8
 reads(path, dir)
 
+# an encoding: held in a class variable is read at run time as well
+class EncHolder
+  @@enc = "binary"
+  def self.read(path) = File.open(path, encoding: @@enc) { |f| p f.read.encoding }
+end
+EncHolder.read(path)
+
 File.delete(path)
 Dir.rmdir(dir)

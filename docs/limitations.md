@@ -1382,10 +1382,11 @@ refuse a String change they cannot pass along, naming the line:
   `take_while` and the other stages up to the first `map`, past a
   `with_index` too), which is handed a boxed copy of the element: drop the
   `.lazy` (the eager form changes the String itself), or return a new
-  String (`x + "!"`).
-- a String held in a global, a parameter or a variable the program reads
-  again, handed to `Thread.new` or to a fiber's `resume`, whose block takes
-  it through an optional parameter and changes it in place
+  String (`x + "!"`);
+- a String held in a global or an instance variable, handed to `Thread.new`
+  (`Thread.start`, `Thread.fork`, `::Thread` as well) or to a fiber's
+  `resume`, whose block takes it through an optional parameter and changes
+  it in place
   (`fiber.resume($g)` with `Fiber.new { |x = nil| x << "!" }`): name the
   parameter as a plain one (`|x|`), or return the new String from the block.
   A rest parameter (`|*t|`) answers as CRuby does.

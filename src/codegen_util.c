@@ -3545,12 +3545,34 @@ int civ_defined_probed(Compiler *c, const char *nm) {
   for (int i = 0; i < nnames; i++) if (sp_streq(names[i], nm)) return 1;
   return 0;
 }
+/* Is a call `name` made on a boxed receiver, which main can be (the
+   dispatch of emit_poly_ivar_call)? */
+static int main_presence_read_by(Compiler *c, const char *name) {
+  for (int u = an_calls_named_first(c, name); u >= 0; u = an_calls_named_next(u)) {
+    int r = nt_ref(c->nt, u, "receiver");
+    TyKind rt = r >= 0 ? comp_ntype(c, r) : TY_UNKNOWN;
+    if (rt == TY_POLY || rt == TY_EXCEPTION) return 1;
+  }
+  return 0;
+}
+/* Does class cid's class-level slot for ivar nm (civ_<C>_<x>) carry its
+   civ_<C>_<x>__set flag? When the program asks defined? of the name
+   (civ_defined_probed), and for main's slots when a reflective reader of
+   presence (instance_variable_defined?, instance_variables) may ask main:
+   a boxed receiver's dispatch answers main from these flags
+   (emit_main_ivar_defined), so a call of one on a boxed receiver adds
+   them. */
+int civ_presence_tracked(Compiler *c, int cid, const char *nm) {
+  if (civ_defined_probed(c, nm)) return 1;
+  return cid >= 0 && cid == c->toplevel_class &&
+         (main_presence_read_by(c, "instance_variable_defined?") || main_presence_read_by(c, "instance_variables"));
+}
 /* The C statement that marks class `cid`'s class-level ivar `nm` assigned
    (`civ_C_x__set = 1;`), for after a store into its civ_ slot; NULL when
-   nothing asks (civ_defined_probed). */
+   nothing asks (civ_presence_tracked). */
 const char *civ_set_mark(Compiler *c, int cid, const char *nm, char *buf, size_t cap) {
   if (cid < 0 || cid >= c->nclasses || !nm || nm[0] != '@' || nm[1] == '@') return NULL;
-  if (comp_class_ivar_index(&c->classes[cid], nm) < 0 || !civ_defined_probed(c, nm)) return NULL;
+  if (comp_class_ivar_index(&c->classes[cid], nm) < 0 || !civ_presence_tracked(c, cid, nm)) return NULL;
   /* a long class name outgrows the caller's buffer: as ivar_set_mark, a
      mark that does not fit is made on the heap, whole */
   const char *cn = c->classes[cid].name, *iv = iv_c(nm + 1);
@@ -3572,7 +3594,7 @@ void emit_civ_slot_decl(Compiler *c, int cid, const char *nm, const char *ctype,
   buf_puts(b, "static ");
   if (ctype) buf_puts(b, ctype); else emit_ctype(c, t, b);
   buf_printf(b, " civ_%s_%s = %s;\n", c->classes[cid].name, iv_c(nm + 1), init);
-  if (civ_defined_probed(c, nm))
+  if (civ_presence_tracked(c, cid, nm))
     buf_printf(b, "static int civ_%s_%s__set = 0;\n", c->classes[cid].name, iv_c(nm + 1));
 }
 /* The statement that marks ivar write node `w`'s slot assigned after its

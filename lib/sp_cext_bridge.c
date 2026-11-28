@@ -634,6 +634,9 @@ VALUE rb_enc_interned_str_cstr(const char *bytes,rb_encoding *encoding) {
     return rb_str_freeze(value);
 }
 extern sp_bool sp_str_valid_encoding(const char *);
+int sp_cext_enc_coderange(VALUE value) {
+    return sp_str_is_ascii7(RSTRING_PTR(value)) ? ENC_CODERANGE_7BIT : ENC_CODERANGE_UNKNOWN;
+}
 int rb_enc_str_coderange(VALUE value) {
     const char *bytes=RSTRING_PTR(value);
     if(sp_str_ascii_only(bytes))return ENC_CODERANGE_7BIT;

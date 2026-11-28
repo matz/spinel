@@ -46,3 +46,6 @@ p TextScan.frozen("lit".b)[1..]
   end
 end
 p TextScan.api_version
+p TextScan.known_7bit(+"caf\u00e9")[1]
+ascii = +"plain"
+p TextScan.known_7bit(ascii)[0]

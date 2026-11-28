@@ -18,3 +18,5 @@
 "wrong number of arguments (given 3, expected 1+)"
 "wrong number of arguments (given 5, expected 0..2)"
 1
+false
+true

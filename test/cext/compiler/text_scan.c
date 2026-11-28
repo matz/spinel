@@ -68,6 +68,14 @@ static VALUE arity(VALUE self, VALUE given, VALUE min, VALUE max) {
     rb_error_arity(NUM2INT(given), NUM2INT(min), NUM2INT(max));
 }
 
+/* jaro_winkler's shape: ENC_CODERANGE is a cache read, 7BIT or a range not yet known */
+static VALUE known_7bit(VALUE self, VALUE str) {
+    (void)self;
+    int cr = ENC_CODERANGE(str);
+    return rb_ary_new_from_args(2, cr == ENC_CODERANGE_7BIT || cr == ENC_CODERANGE_UNKNOWN ? Qtrue : Qfalse,
+                                cr == ENC_CODERANGE_7BIT ? Qtrue : Qfalse);
+}
+
 static VALUE api_version(VALUE self) {
     (void)self;
     return INT2NUM(RUBY_API_VERSION_CODE >= 30000);
@@ -84,4 +92,5 @@ void Init_text_scan(void) {
     rb_define_module_function(mod, "frozen", frozen, 1);
     rb_define_module_function(mod, "arity", arity, 3);
     rb_define_module_function(mod, "api_version", api_version, 0);
+    rb_define_module_function(mod, "known_7bit", known_7bit, 1);
 }

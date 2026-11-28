@@ -1,0 +1,9 @@
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+"a"
+"\xAF"
+"b\xFF"
+"\x01\x00"
+#<Encoding:BINARY (ASCII-8BIT)>
+true

@@ -7957,7 +7957,13 @@ static const char *builtin_value_superclass_at(Compiler *c, int sc, int depth) {
     "Integer", "Float", "Symbol", "Rational", "Complex",
     "NilClass", "TrueClass", "FalseClass", "Regexp", "MatchData", "Time",
     "Random", "Enumerator", "IO", "File", "Dir", "Thread", "Fiber", "Mutex",
-    "Queue", "SizedQueue", "ConditionVariable", "OpenStruct", "Monitor", NULL };
+    "Queue", "SizedQueue", "ConditionVariable", "OpenStruct", "Monitor",
+    "BasicSocket", "IPSocket", "TCPSocket", "TCPServer", "UDPSocket",
+    "UNIXSocket", "UNIXServer", "Socket", NULL };
+  /* a socket class is the builtin only in a program that requires socket */
+  static const char *const sockets[] = {
+    "BasicSocket", "IPSocket", "TCPSocket", "TCPServer", "UDPSocket",
+    "UNIXSocket", "UNIXServer", "Socket", NULL };
   const NodeTable *nt = c->nt;
   if (sc < 0) return NULL;
   NodeKind k = nt_kind(nt, sc);
@@ -7971,6 +7977,7 @@ static const char *builtin_value_superclass_at(Compiler *c, int sc, int depth) {
     int w = top && depth < 8 && comp_class_index(c, nm) < 0 ? const_single_write(c, nm) : -1;
     return w >= 0 ? builtin_value_superclass_at(c, nt_ref(nt, w, "value"), depth + 1) : NULL;
   }
+  if (str_in(nm, sockets) && !io_family_name(nm)) return NULL;
   if (k == NK_ConstantPathNode) {
     int par = nt_ref(nt, sc, "parent");
     if (par >= 0) {
@@ -8027,6 +8034,12 @@ static void check_builtin_subclasses(Compiler *c) {
     int hc = cp >= 0 && nt_str(nt, cp, "qc_name") ? elab_header_class(c, id, NULL, NULL) : -1;
     const char *cn = hc >= 0 ? class_ruby_name(c, hc) : class_def_key(c, id);
     const char *par = refused_builtin_superclass(c, sc);
+    /* a reopen of an IO-family builtin with its own superclass
+       (`class Socket < BasicSocket`); `Socket = Class.new(BasicSocket) {}`
+       makes a new class */
+    if (par && cn && io_family_name(cn) && io_super_name(cn) && sp_streq(io_super_name(cn), par) &&
+        class_def_builder(nt, id) < 0)
+      continue;
     /* an Array or Hash subclass is supported (mark_array_subclasses), beside
        a reopen of its builtin too: the reopen's methods are the builtin's
        (comp_arysub_reopen) */
@@ -9559,6 +9572,34 @@ static void class_note_mod_name(ClassInfo *ci, const char *name) {
   }
   ci->included_mod_names[ci->nincluded_mod_names++] = strdup(name);
 }
+/* class_note_mod_name for the module path `arg` (leaf mname), by its
+   qualified name. */
+static void class_note_path_mod_name(Compiler *c, int ci, int arg, const char *mname) {
+  const NodeTable *nt = c->nt;
+  char segs[8][64]; int nseg = 0;
+  int qpar = nt_ref(nt, arg, "parent");
+  while (qpar >= 0 && nseg < 8) {
+    NodeKind pk = nt_kind(nt, qpar);
+    const char *pn = nt_str(nt, qpar, "name");
+    if (pk == NK_ConstantReadNode && pn) {
+      snprintf(segs[nseg++], sizeof segs[0], "%s", pn);
+      break;
+    }
+    if (pk == NK_ConstantPathNode) {
+      if (pn) snprintf(segs[nseg++], sizeof segs[0], "%s", pn);
+      qpar = nt_ref(nt, qpar, "parent");
+      continue;
+    }
+    break;
+  }
+  char qual[256]; qual[0] = 0;
+  for (int q = nseg - 1; q >= 0; q--) {
+    strncat(qual, segs[q], sizeof qual - strlen(qual) - 1);
+    strncat(qual, "::", sizeof qual - strlen(qual) - 1);
+  }
+  strncat(qual, mname, sizeof qual - strlen(qual) - 1);
+  class_note_mod_name(&c->classes[ci], qual);
+}
 /* Does the builtin root of class ci's chain have builtin module `mod` among its ancestors already (Kernel, under
    Object)? CRuby's include of it is then a no-op, and the class's own ancestry does not gain it. */
 static int mod_in_root_ancestors(Compiler *c, int ci, const char *mod) {
@@ -9594,6 +9635,7 @@ void process_include_body(Compiler *c, int ci, int body_node) {
         c->classes[ci].cmp_prepended = 2;
       if (is_enumerable_module_name(mname)) c->classes[ci].enum_prepended = 1;
       if (mod_id >= 0) class_note_prepended_mod(c, ci, mod_id);
+      else if (ak == NK_ConstantPathNode && mname) class_note_path_mod_name(c, ci, arg, mname);
       continue;
     }
     if (is_comparable_module_name(mname) && !c->classes[ci].cmp_inc_at)
@@ -9609,31 +9651,7 @@ void process_include_body(Compiler *c, int ci, int body_node) {
          what `rescue IO::WaitReadable` compares against, since the module
          match is by name. Silently dropping these left the include with no
          effect at all (#1054, read_nonblock). */
-      if (ak == NK_ConstantPathNode && mname) {
-        char segs[8][64]; int nseg = 0;
-        int qpar = nt_ref(nt, arg, "parent");
-        while (qpar >= 0 && nseg < 8) {
-          NodeKind pk = nt_kind(nt, qpar);
-          const char *pn = nt_str(nt, qpar, "name");
-          if (pk == NK_ConstantReadNode && pn) {
-            snprintf(segs[nseg++], sizeof segs[0], "%s", pn);
-            break;
-          }
-          if (pk == NK_ConstantPathNode) {
-            if (pn) snprintf(segs[nseg++], sizeof segs[0], "%s", pn);
-            qpar = nt_ref(nt, qpar, "parent");
-            continue;
-          }
-          break;
-        }
-        char qual[256]; qual[0] = 0;
-        for (int q = nseg - 1; q >= 0; q--) {
-          strncat(qual, segs[q], sizeof qual - strlen(qual) - 1);
-          strncat(qual, "::", sizeof qual - strlen(qual) - 1);
-        }
-        strncat(qual, mname, sizeof qual - strlen(qual) - 1);
-        class_note_mod_name(&c->classes[ci], qual);
-      }
+      if (ak == NK_ConstantPathNode && mname) class_note_path_mod_name(c, ci, arg, mname);
       /* (a builtin module named bare, `include Math`: the class's fact as the path form is, unless its builtin root has it
          among its ancestors already, where CRuby's include is a no-op (`include Kernel`); Comparable and Enumerable
          have their own flags above) */
@@ -12765,6 +12783,36 @@ static void pivs_each_arg(Compiler *c, const int *av, int ac, char *set, int dep
     else if (ak != NK_BlockArgumentNode) pivs_value(c, av[k], set, depth + 1);
   }
 }
+/* The value a call's arguments pass under keyword `pn`: its node, -1 when
+   the call passes none, -2 when a splat, a `**h`, a `...` or a key that is
+   no Symbol leaves the keywords unknown. */
+static int pivs_keyword_arg(const NodeTable *nt, const int *av, int ac, const char *pn) {
+  int x = -1;
+  for (int k = 0; k < ac; k++) {
+    NodeKind ak = nt_kind(nt, av[k]);
+    if (ak == NK_SplatNode || ak == NK_ForwardingArgumentsNode) return -2;
+    if (ak != NK_KeywordHashNode) continue;
+    int en = 0;
+    const int *ev = nt_arr(nt, av[k], "elements", &en);
+    for (int e = 0; e < en; e++) {
+      int key = nt_kind(nt, ev[e]) == NK_AssocNode ? nt_ref(nt, ev[e], "key") : -1;
+      if (key < 0 || nt_kind(nt, key) != NK_SymbolNode) return -2;
+      if (sp_streq(nt_str(nt, key, "value"), pn)) x = nt_ref(nt, ev[e], "value");
+    }
+  }
+  return x;
+}
+/* A Hash origins query's walk of a call whose keywords are unknown: the
+   value of each pair the call writes out. */
+static void pivs_each_pair(Compiler *c, const int *av, int ac, char *set, int depth) {
+  for (int k = 0; k < ac; k++) {
+    if (nt_kind(c->nt, av[k]) != NK_KeywordHashNode) continue;
+    int en = 0;
+    const int *ev = nt_arr(c->nt, av[k], "elements", &en);
+    for (int e = 0; e < en; e++)
+      if (nt_kind(c->nt, ev[e]) == NK_AssocNode) pivs_value(c, nt_ref(c->nt, ev[e], "value"), set, depth + 1);
+  }
+}
 /* Positional parameter `pn` of method scope `s` (a required one or an
    optional one ahead of any rest), rebound nowhere: the argument each call
    of the method's name passes there, or its default. A Symbol of the name
@@ -12811,11 +12859,11 @@ static int pivs_param(Compiler *c, Scope *s, const char *pn, char *set, int dept
     for (int x = us == s ? -1 : us->class_id; x >= 0; x = c->classes[x].parent)
       if (x == s->class_id) return 0;
   }
-  int i = -1, dflt = -1, kwpos = 0;
+  int i = -1, dflt = -1, kwpos = 0, kw = 0;
   if (pn) {
     int ps = nt_ref(nt, s->def_node, "parameters");
     int rn = 0, on = 0, kn = 0;
-    if (ps >= 0) nt_arr(nt, ps, "keywords", &kn);
+    const int *kws = ps >= 0 ? nt_arr(nt, ps, "keywords", &kn) : NULL;
     /* brace-free pairs are the last positional argument of a method
        with no keyword parameter (Hash origins queries) */
     kwpos = c->pivs->hash_mode == 1 && kn == 0 && (ps < 0 || nt_ref(nt, ps, "keyword_rest") < 0);
@@ -12825,11 +12873,18 @@ static int pivs_param(Compiler *c, Scope *s, const char *pn, char *set, int dept
       if (nt_kind(nt, rq[k]) == NK_RequiredParameterNode && sp_streq(nt_str(nt, rq[k], "name"), pn)) i = k;
     for (int k = 0; k < on && i < 0; k++)
       if (sp_streq(nt_str(nt, op[k], "name"), pn)) { i = rn + k; dflt = nt_ref(nt, op[k], "value"); }
-    if (i < 0) return 0;
+    /* a keyword parameter: the value each call passes under its name, or
+       its default */
+    for (int k = 0; k < kn && i < 0 && !kw; k++) {
+      if (!sp_streq(nt_str(nt, kws[k], "name"), pn)) continue;
+      kw = 1;
+      if (nt_kind(nt, kws[k]) == NK_OptionalKeywordParameterNode) dflt = nt_ref(nt, kws[k], "value");
+    }
+    if (i < 0 && !kw) return 0;
     /* Optional arguments precede the post-required arguments only when supplied. */
     int posts = 0;
     if (ps >= 0) nt_arr(nt, ps, "posts", &posts);
-    if (i >= rn && posts > 0) return 0;
+    if (!kw && i >= rn && posts > 0) return 0;
     int si = (int)(s - c->scopes);
     for (int w = comp_lvw_first_sc(c, si, pn); w >= 0; w = comp_lvw_next_sc(c, w))
       if (c->nscope[w] == si && sp_streq(nt_str(nt, w, "name"), pn)) return 0;
@@ -12860,17 +12915,35 @@ static int pivs_param(Compiler *c, Scope *s, const char *pn, char *set, int dept
       if (nt_kind(nt, u) == NK_SuperNode) {
         int a = nt_ref(nt, u, "arguments"), ac = 0;
         const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
+        if (kw) {
+          int x = pivs_keyword_arg(nt, av, ac, pn);
+          if (x == -2) pivs_each_pair(c, av, ac, set, depth);
+          else if (x >= 0 || dflt >= 0) {
+            int v = x >= 0 ? x : dflt;
+            if (elems) pivs_elems(c, v, set, depth + 1); else pivs_value(c, v, set, depth + 1);
+          }
+          continue;
+        }
         int splat = 0;
         for (int k = 0; k < ac && k <= i; k++) splat |= nt_kind(nt, av[k]) == NK_SplatNode;
         if (splat) pivs_each_arg(c, av, ac, set, depth);
         else if (i < ac || dflt >= 0) pivs_value(c, i < ac ? av[i] : dflt, set, depth + 1);
         continue;
       }
-      int ps = nt_ref(nt, us->def_node, "parameters"), rn = 0, on = 0;
+      int ps = nt_ref(nt, us->def_node, "parameters"), rn = 0, on = 0, kn = 0;
       const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
       const int *op = ps >= 0 ? nt_arr(nt, ps, "optionals", &on) : NULL;
-      int at = i < rn ? rq[i] : i - rn < on ? op[i - rn] : -1;
+      const int *kws = ps >= 0 ? nt_arr(nt, ps, "keywords", &kn) : NULL;
+      int at = -1;
+      /* (a bare `super` passes a keyword on under the keyword's own name) */
+      if (kw) { for (int k = 0; k < kn && at < 0; k++) if (sp_streq(nt_str(nt, kws[k], "name"), pn)) at = kws[k]; }
+      else at = i < rn ? rq[i] : i - rn < on ? op[i - rn] : -1;
       const char *an = at >= 0 ? nt_str(nt, at, "name") : NULL;
+      /* (a bare `super` that leaves the keyword out passes the parent its default) */
+      if (kw && at < 0) {
+        if (dflt >= 0) { if (elems) pivs_elems(c, dflt, set, depth + 1); else pivs_value(c, dflt, set, depth + 1); }
+        continue;
+      }
       /* (each initialize once per query: modules passing on to each other) */
       int ui = (int)(us - c->scopes);
       if (!an || (f->init_done_q[ui] == f->query && f->init_done_pn[ui] == an)) continue;
@@ -12920,6 +12993,24 @@ static int pivs_param(Compiler *c, Scope *s, const char *pn, char *set, int dept
     }
     int a = nt_ref(nt, u, "arguments"), ac = 0;
     const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
+    if (kw) {
+      int x = pivs_keyword_arg(nt, av, ac, pn);
+      if (x == -2) {
+        if (!pivs_unfollowed(c)) return 0;
+        pivs_each_pair(c, av, ac, set, depth);
+        continue;
+      }
+      if (x < 0 && loose) {
+        pivs_each_arg(c, av, ac, set, depth);
+        ncalls++;
+        continue;
+      }
+      if (x < 0) x = dflt;
+      if (x < 0) continue;   /* a missing keyword: ArgumentError, no value */
+      if (!(elems ? pivs_elems(c, x, set, depth + 1) : pivs_value(c, x, set, depth + 1))) return 0;
+      ncalls++;
+      continue;
+    }
     int shape = !loose;
     for (int k = 0; k < ac && k <= i && shape; k++) {
       NodeKind ak = nt_kind(nt, av[k]);

@@ -634,6 +634,9 @@ int elab_word_singleton(Compiler *c, int id, int *levels);
    load: does one of its histories hold a protected def, alias or visibility
    word of it? 1 where the load is not recorded. */
 int elab_method_may_be_protected(Compiler *c, const char *name);
+/* does the load record hold a private or protected instance version recorded under a run-time condition (may) on class
+   cls's line (cls, a superclass or a subclass)? 0 where nothing is recorded */
+int elab_hidden_may_not_run(Compiler *c, int cls);
 /* Does the subtree at id write the variable nm of kind (a local, or a constant)? (codegen_stmt.c) */
 enum { VW_LOCAL, VW_CONST };
 int subtree_writes_var(Compiler *c, int id, const char *nm, int kind);
@@ -1524,6 +1527,7 @@ TyKind hash_merge_block_value_ty(Compiler *c, int id);
    type a yield, and the emitter joins it with the same tail to type the
    splice the yield reads -- one answer for one question. */
 TyKind block_next_value_ty(Compiler *c, int node);
+int block_leaving_jump(Compiler *c, int blk);
 int block_next_value_nullable(Compiler *c, int blk);
 TyKind block_store_value_ty(Compiler *c, int body, int tail, TyKind joined, TyKind elem, unsigned *num);
 

@@ -48,6 +48,9 @@ sp_int sp_str_to_i_cruby(const char *s) {SP_GC_ROOT_STR(s);
   int neg = 0;
   if (*p == '+') p++;
   else if (*p == '-') { neg = 1; p++; }
+  /* the explicit decimal prefix, as to_i(10) and Integer() read it:
+     "0d24" is 24 */
+  if (p[0] == '0' && (p[1] == 'd' || p[1] == 'D') && p[2] >= '0' && p[2] <= '9') p += 2;
   sp_int v = 0;
   int any = 0;
   while (*p) {

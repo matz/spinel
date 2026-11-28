@@ -1,0 +1,36 @@
+:mm
+:pub
+"private method 'q' called for an instance of K"
+:q
+"protected method 'r' called for an instance of K"
+:r
+"undefined method 'nope' for an instance of K"
+:nope
+"private method 'q' called for an instance of K"
+"protected method 'r' called for an instance of K"
+"undefined method 'nope' for an instance of K"
+[1]
+:mm
+:pub
+"private method 'q' called for an instance of L"
+:q
+"protected method 'r' called for an instance of L"
+:r
+"undefined method 'nope' for an instance of L"
+:nope
+"private method 'q' called for an instance of L"
+"protected method 'r' called for an instance of L"
+"undefined method 'nope' for an instance of L"
+[1]
+"private method 'q' called for an instance of Kq"
+"undefined method 'hidden' for an instance of Kn"
+"private method 'hidden' called for an instance of Kn"
+"private method 'hidden' called for an instance of Kb"
+"private method 'hidden' called for an instance of Kb"
+"undefined method 'hidden' for an instance of Kr"
+"undefined method 'hidden' for an instance of Kb2"
+"private method 'other' called for an instance of Kd"
+"protected method 'other' called for an instance of Kd"
+"undefined method 'other' for an instance of Kd"
+"private method 'hidden' called for an instance of Kr"
+"undefined method 'hidden' for an instance of Kc"

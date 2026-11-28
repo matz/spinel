@@ -550,7 +550,7 @@ static int elab_builtin_reopen(Compiler *c, int p) {
 static int lr_stmt_leaves(Compiler *c, int st) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, st);
-  if (k == NK_BreakNode || k == NK_NextNode || k == NK_RedoNode || k == NK_RetryNode || k == NK_ReturnNode) return 1;
+  if (nt_is_jump(nt, st)) return 1;
   const char *nm = k == NK_CallNode && nt_ref(nt, st, "receiver") < 0 ? nt_str(nt, st, "name") : NULL;
   return nm && is_diverging_call(nm) && !lr_named(c, nm);
 }
@@ -7043,6 +7043,21 @@ int elab_method_may_be_protected(Compiler *c, const char *name) {
       const LrDef *v = &r->hist[i].v[j];
       if (v->kind != LR_UNDEF && v->kind != LR_REMOVE && v->vis == SP_VIS_PROTECTED) return 1;
     }
+  return 0;
+}
+
+/* See analyze.h. */
+int elab_hidden_may_not_run(Compiler *c, int cls) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded) return 0;
+  for (int i = 0; i < r->nhist; i++) {
+    int a = r->hist[i].a;
+    if (r->hist[i].b || a < 0 || a >= c->nclasses || (a != cls && !is_descendant(c, a, cls) && !is_descendant(c, cls, a))) continue;
+    for (int j = 0; j < r->hist[i].n; j++) {
+      const LrDef *v = &r->hist[i].v[j];
+      if (v->kind != LR_UNDEF && v->kind != LR_REMOVE && v->vis != SP_VIS_PUBLIC && v->may) return 1;
+    }
+  }
   return 0;
 }
 

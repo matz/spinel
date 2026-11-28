@@ -4395,7 +4395,7 @@ static void cdefer_finish(Buf *b, size_t from) {
         }
         if (s0 == (size_t)-1) { bad = 1; continue; }
         u.s0 = s0; u.s1 = at + tn + 1; u.ar = q - 2; u.is_fill = 1;
-        stmt++;   /* (its `;`, skipped with it) */
+        if (!pd) stmt++;   /* (its `;`, skipped with it; one inside parentheses counts none) */
         i = at + tn;
       }
       if (nuse == capuse) { capuse = capuse ? capuse * 2 : 8; use = (Use *)realloc(use, sizeof *use * (size_t)capuse); }
@@ -15157,6 +15157,32 @@ static void emit_obj_each_a_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "    default: return sp_box_nil();\n  }\n}\n");
 }
 
+/* Does the walk of class i's objects (sp_obj_each_a) pack several yielded
+   values into one element: its #each yields several at every site? */
+static int obj_each_yields_pair(Compiler *c, int i) {
+  ClassInfo *ci = &c->classes[i];
+  char elems[320];
+  if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) return 0;
+  if (!comp_enum_reaches(c, i) || !obj_each_elems_text(c, i, "v", elems, sizeof elems)) return 0;
+  return ci->enum_yield_arity > 1 && !ci->enum_yield_packed;
+}
+static int obj_yields_pair_any(Compiler *c) {
+  for (int i = 0; i < c->nclasses; i++) if (obj_each_yields_pair(c, i)) return 1;
+  return 0;
+}
+/* sp_obj_yields_pair, installed as sp_obj_yields_pair_fn: whether a boxed
+   program Enumerable's walked element is a packed step of several values,
+   which a block of one parameter takes the first of (sp_yielded_first), as
+   a typed receiver's lone parameter does (desugar_multi_yield_map_param).
+   Without it the boxed `q.map { |x| x }` answered the packed pairs. */
+static void emit_obj_yields_pair_dispatch(Compiler *c, Buf *b) {
+  if (!obj_yields_pair_any(c)) return;
+  buf_puts(b, "static int sp_obj_yields_pair(sp_RbVal v) {\n  switch (v.cls_id) {\n");
+  for (int i = 0; i < c->nclasses; i++)
+    if (obj_each_yields_pair(c, i)) buf_printf(b, "    case %d: return 1;\n", i);
+  buf_puts(b, "    default: return 0;\n  }\n}\n");
+}
+
 /* User-object #to_ary, installed as sp_obj_to_ary_fn: the CONVERSION protocol
    Kernel#Array asks first, distinct from to_a (enumeration). Only classes that
    define a no-arg to_ary get a case; sp_kernel_array falls to the to_a hook
@@ -17306,12 +17332,7 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   int pushed_ytgt = yield_target_push(block, saved_block, saved_bpn, saved_nren, saved_ser, saved_ebase);
   g_block_id = block;
   g_block_nren = (block == saved_block) ? saved_bnren : saved_nren;
-  /* same break-context rules as emit_inline_call_x */
-  g_block_brk_var = (block == saved_block) ? saved_bbv : saved_ser;
-  g_block_brk_ebase = (block == saved_block) ? saved_bbe : saved_ebase;
-  g_block_brk_exc_base = (block == saved_block) ? saved_bbexc : saved_bexc;
-  g_block_brk_rescue_base = (block == saved_block) ? saved_bbres : saved_bres;
-  g_brk_ser_var = NULL;
+  inline_block_brk_bind(block == saved_block);
   g_block_param_name = m->blk_param;
   const char *saved_ypr = g_yield_proc_ref;
   TyKind saved_yslot = g_yield_slot_ty;
@@ -19950,6 +19971,8 @@ void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "static sp_RbVal sp_obj_to_a(sp_RbVal v);\n");
   if (obj_each_a_any(c))
     buf_puts(b, "static sp_RbVal sp_obj_each_a(sp_RbVal v);\n");
+  if (obj_yields_pair_any(c))
+    buf_puts(b, "static int sp_obj_yields_pair(sp_RbVal v);\n");
   if (obj_to_ary_any(c))
     buf_puts(b, "static sp_RbVal sp_obj_to_ary(sp_RbVal v);\n");
   if (obj_deconstruct_any(c)) {
@@ -20169,6 +20192,8 @@ void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  sp_obj_to_a_fn = sp_obj_to_a;\n");
   if (obj_each_a_any(c))
     buf_puts(b, "  sp_obj_each_a_fn = sp_obj_each_a;\n");
+  if (obj_yields_pair_any(c))
+    buf_puts(b, "  sp_obj_yields_pair_fn = sp_obj_yields_pair;\n");
   if (obj_to_ary_any(c))
     buf_puts(b, "  sp_obj_to_ary_fn = sp_obj_to_ary;\n");
   if (obj_deconstruct_any(c)) {
@@ -23146,6 +23171,33 @@ static int program_reopens_builtin_class(Compiler *c) {
   return 0;
 }
 
+/* A module the ancestors walk steps through by name: a builtin with no
+   class id that a class includes by path (`include IO::WaitReadable`),
+   held in the include lists as anc_name_code(i). */
+static const char **g_anc_names;
+static int g_anc_nnames;
+static int anc_name_code(ClassInfo *ci, const char *leaf) {
+  for (int m = 0; leaf && m < ci->nincluded_mod_names; m++) {
+    const char *n = ci->included_mod_names[m], *t = strrchr(n, ':');
+    if (!sp_streq(t ? t + 1 : n, leaf)) continue;
+    int i = 0;
+    while (i < g_anc_nnames && !sp_streq(g_anc_names[i], n)) i++;
+    if (i == g_anc_nnames) {
+      g_anc_names = realloc(g_anc_names, sizeof(char *) * (size_t)(g_anc_nnames + 1));
+      if (!g_anc_names) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      g_anc_names[g_anc_nnames++] = n;
+    }
+    return -1000000 - i;
+  }
+  return -1;
+}
+static void emit_anc_mod_step(Buf *b, int m) {
+  if (m <= -1000000 && -1000000 - m < g_anc_nnames)
+    buf_printf(b, "if(sp_class_anc_step(a,want,sp_box_class_name(\"%s\")))return 1;", g_anc_names[-1000000 - m]);
+  else
+    buf_printf(b, "if(sp_class_anc_step(a,want,sp_box_class(((sp_Class){%d}))))return 1;", m);
+}
+
 /* Whether builtin module `mod` is already on builtin class `bid`'s own
    chain, as the ancestors walk's builtin arm emits it (Numeric, String,
    Symbol and Time include Comparable; Array, Hash, Range, Enumerator,
@@ -23181,10 +23233,9 @@ static void emit_builtin_reopen_mod_arms(Compiler *c, int **mods, const int *nmo
       int m = mods[ci][q];
       int mb = m < 0 ? m : reopened_builtin_class_id(c, m);
       if (!incs && mb && builtin_chain_has_module(bid, mb)) continue;
-      buf_printf(b, "if(sp_class_anc_step(a,want,sp_box_class(((sp_Class){%d}))))return 1;", m);
+      emit_anc_mod_step(b, m);
       if (incs && m >= 0)
-        for (int r = nincs[m] - 1; r >= 0; r--)
-          buf_printf(b, "if(sp_class_anc_step(a,want,sp_box_class(((sp_Class){%d}))))return 1;", incs[m][r]);
+        for (int r = nincs[m] - 1; r >= 0; r--) emit_anc_mod_step(b, incs[m][r]);
     }
     buf_puts(b, "}\n");
   }
@@ -23432,6 +23483,33 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
        compare, a Struct.new class one. (A name-to-id table scan would cost
        eighty per call, on every poly is_a? a user object fails.) */
     buf_puts(b, "static int sp_class_kind_of_name(int cls, const char *cn){\n");
+    /* a builtin module the class has by name (`include IO::WaitReadable`),
+       its own include, a superclass's or a program module's */
+    { int nnm = 0, any_nm = 0;
+      const char **nms = NULL;
+      for (int j = 0; j < c->nclasses; j++)
+        for (int m = 0; m < c->classes[j].nincluded_mod_names; m++) {
+          const char *mn = c->classes[j].included_mod_names[m];
+          int q = 0;
+          while (q < nnm && !sp_streq(nms[q], mn)) q++;
+          if (q < nnm) continue;
+          nms = realloc(nms, sizeof(char *) * (size_t)(nnm + 1));
+          if (!nms) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+          nms[nnm++] = mn;
+        }
+      for (int k = 0; k < c->nclasses; k++) {
+        int first = 1;
+        for (int q = 0; q < nnm; q++) {
+          if (!comp_chain_includes_core(c, k, nms[q])) continue;
+          if (!any_nm) { buf_puts(b, "  switch(cls){\n"); any_nm = 1; }
+          buf_printf(b, first ? "  case %d: if(" : "||", k);
+          buf_printf(b, "!strcmp(cn,\"%s\")", nms[q]);
+          first = 0;
+        }
+        if (!first) buf_puts(b, ")return 1; break;\n");
+      }
+      if (any_nm) buf_puts(b, "  default: break;\n  }\n");
+      free(nms); }
     buf_puts(b, "  sp_Class cur = {cls, NULL};\n");
     buf_printf(b, "  for(int _i=0;_i<%d;_i++){\n", depth);
     buf_puts(b, "    sp_Class next=cur.cls_id>=0?sp_class_superclass(cur):sp_builtin_superclass(cur);\n");
@@ -23594,6 +23672,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
         for (int x = g; x < ge; x++) {
           const LrMixin *m = &mx[x];
           int mid2 = elab_mixin_module(c, m);
+          if (mid2 == -1 && m->ref >= 0) mid2 = anc_name_code(&c->classes[ci], nt_str(c->nt, m->ref, "name"));
           if (mid2 == -1) continue;
           int found2 = 0;
           for (int q = 0; q < tgt_n[ci] && !found2; q++) found2 = tgt_mods[ci][q] == mid2;
@@ -23755,8 +23834,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
           int *zone = malloc(sizeof(int) * (size_t)cap);
           if (!zone) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
           nz = prep_zone_build(c, ci, cls_preps, cls_npreps, cls_incs, cls_nincs, zone, cap, zone_busy, zone_memo, zone_memo_n);
-          for (int z = 0; z < nz; z++)
-            buf_printf(b, " if(sp_class_anc_step(a,want,sp_box_class(((sp_Class){%d}))))return 1;", zone[z]);
+          for (int z = 0; z < nz; z++) { buf_puts(b, " "); emit_anc_mod_step(b, zone[z]); }
           free(zone);
           buf_puts(b, " break;\n");
         }
@@ -23773,8 +23851,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       buf_printf(b, "    case %d:", ci);
       /* Ruby includes are prepended: last include is highest priority, so
          insert in reverse include order after the class itself. */
-      for (int q = cls_nincs[ci] - 1; q >= 0; q--)
-        buf_printf(b, " if(sp_class_anc_step(a,want,sp_box_class(((sp_Class){%d}))))return 1;", cls_incs[ci][q]);
+      for (int q = cls_nincs[ci] - 1; q >= 0; q--) { buf_puts(b, " "); emit_anc_mod_step(b, cls_incs[ci][q]); }
       buf_puts(b, " break;\n");
     }
     buf_puts(b, "    }\n");
@@ -23801,8 +23878,8 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
     buf_puts(b, "  sp_PolyArray *r=sp_PolyArray_new(); SP_GC_ROOT(r);\n");
     /* the receiver itself is not one of the modules it includes: a module's
        ancestors now start with the module, and it showed up in its own list */
-    buf_puts(b, "  for(sp_int i=0;a&&i<a->len;i++){ sp_Class m={a->data[i].v.i,NULL};\n");
-    buf_puts(b, "    if(m.cls_id==c.cls_id) continue;\n");
+    buf_puts(b, "  for(sp_int i=0;a&&i<a->len;i++){ sp_Class m=sp_unbox_class(a->data[i]);\n");
+    buf_puts(b, "    if(sp_class_eq(m,c)) continue;\n");
     buf_puts(b, "    if(sp_class_is_module_val(m)) sp_PolyArray_push(r,a->data[i]); }\n");
     buf_puts(b, "  return r;\n}\n\n");
     /* Module-aware <= by the ancestors walk (replaces simpler versions). */
@@ -25385,6 +25462,7 @@ static void emit_obj_dispatchers(Compiler *c, Buf *body) {
   emit_obj_is_data(c, body);
   emit_obj_to_a_dispatch(c, body);
   emit_obj_each_a_dispatch(c, body);
+  emit_obj_yields_pair_dispatch(c, body);
   emit_obj_to_ary_dispatch(c, body);
   emit_obj_with_dispatch(c, body);
 }

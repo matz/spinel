@@ -7713,6 +7713,21 @@ static sp_RbVal sp_obj_clamp(sp_RbVal v, sp_RbVal lo, sp_RbVal hi) {
   if (hi.tag != SP_TAG_NIL && sp_poly_cmp_ck(v, hi) > 0) return hi;
   return v;
 }
+/* clamp(range) with the Range known at run time only (a local a write that
+   never runs widened): a Range of any kind clamps by its ends, nil for a
+   beginless or endless side, as Comparable#clamp(range) does; an exclusive
+   range with an end cannot clamp, and a value that is no Range is CRuby's
+   TypeError. v is the receiver boxed, and the answer is v or an end. */
+static sp_RbVal sp_poly_clamp_range_box(sp_RbVal v, sp_RbVal r) SP_UNUSED;
+static sp_RbVal sp_poly_clamp_range_box(sp_RbVal v, sp_RbVal r) {
+  SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(r);
+  if (r.tag != SP_TAG_OBJ || !r.v.p || !sp_poly_is_range_kind(r.cls_id))
+    sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Range)", sp_cmperr_desc(r)));
+  sp_RbVal lo = sp_poly_range_begin_v(r), hi = sp_poly_range_end_v(r);
+  if (hi.tag != SP_TAG_NIL && sp_poly_range_exclude_end_p(r))
+    sp_raise_cls("ArgumentError", "cannot clamp with an exclusive range");
+  return sp_obj_clamp(v, lo, hi);
+}
 /* Comparable#clamp(lo, hi) on a receiver whose `<=>` is undefined: CRuby's
    order before it calls it -- both bounds nil answers the receiver, both
    present and lo above hi is the ArgumentError -- else the NoMethodError
@@ -14790,7 +14805,8 @@ static sp_RbVal sp_poly_values_at_n(sp_RbVal recv, sp_int n, const sp_RbVal *key
    still says so. `has_dflt` separates `fetch(k)` from `fetch(k, nil)`, which
    are different calls. */
 static sp_RbVal sp_poly_fetch(sp_RbVal recv, sp_RbVal key, int has_dflt, sp_RbVal dflt) {
-  if (recv.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(recv.cls_id)) {
+  /* (a Thread's fetch reads its fiber-local by the key, as Thread#[] does) */
+  if (recv.tag == SP_TAG_OBJ && (sp_poly_is_hash_kind(recv.cls_id) || recv.cls_id == SP_BUILTIN_THREAD)) {
     if (sp_poly_has_key(recv, key)) return sp_poly_index_poly(recv, key);
     if (has_dflt) return dflt;
     sp_raise_key_not_found(key);
@@ -14813,6 +14829,27 @@ static sp_RbVal sp_poly_fetch(sp_RbVal recv, sp_RbVal key, int has_dflt, sp_RbVa
   return sp_box_nil();
 }
 
+/* thread_variable_get / thread_variable_set / thread_variable? on a value
+   known at run time only: a Thread's, else CRuby's NoMethodError */
+static SP_UNUSED sp_RbVal sp_poly_thread_tls(sp_RbVal v, const char *name, sp_RbVal key, int has_val, sp_RbVal val) {
+  if (!(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD && v.v.p)) sp_raise_nomethod(sp_nomethod_msg(name, v));
+  SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(key); SP_GC_ROOT_RBVAL(val);
+  sp_thread *t = (sp_thread *)v.v.p;
+  sp_sym k = sp_thread_local_key(key);
+  if (has_val) { sp_Thread_tls_set(t, k, val); return val; }
+  if (name[strlen(name) - 1] == '?') return sp_box_bool(sp_Thread_tls_key(t, k));
+  return sp_Thread_tls_get(t, k);
+}
+/* Thread#fetch(key[, default]): the fiber-local, the default where the key
+   is not set, else CRuby's KeyError */
+static SP_UNUSED sp_RbVal sp_Thread_tls_fetch(sp_thread *t, sp_RbVal key, int has_dflt, sp_RbVal dflt) {
+  SP_GC_ROOT(t); SP_GC_ROOT_RBVAL(key); SP_GC_ROOT_RBVAL(dflt);
+  sp_sym k = sp_thread_local_key(key);
+  if (sp_Thread_tls_key(t, k)) return sp_Thread_tls_get(t, k);
+  if (has_dflt) return dflt;
+  sp_raise_key_not_found(key);
+  return sp_box_nil();
+}
 /* Integer-returning counterpart of sp_poly_index_poly for `poly[int]` where
    the poly element holds an int-returning callable/container -- a bound
    method (called with the int arg, int ABI) or an int array. Used when
@@ -14871,12 +14908,16 @@ static inline sp_RbVal sp_poly_clone_freeze(sp_RbVal v, int fz) {
 /* Object#freeze on a boxed value: heap objects flip the GC-header bit
    (sp_gc_is_frozen reports it back), heap strings flip the string marker,
    every immutable tag (int/float/sym/nil/bool/...) is already frozen. */
+const char *sp_Queue_class_name(sp_queue *q);   /* lib/sp_sched.c: "Thread::Queue" or "Thread::SizedQueue" */
 static inline sp_RbVal sp_poly_freeze(sp_RbVal v) {
   if (sp_poly_is_strbuf(v)) {
     sp_String_freeze((sp_String *)v.v.p);
     return v;
   }
   if (v.tag == SP_TAG_OBJ) {
+    /* (a Queue refuses to freeze, as the typed call raises: CRuby's
+       TypeError, and the queue stays as it was) */
+    if (v.v.p && v.cls_id == SP_BUILTIN_QUEUE) sp_raise_cannot_freeze(sp_Queue_class_name((sp_queue *)v.v.p), v.v.p);
     sp_gc_freeze(v.v.p);
     /* the array mutators test the array's own field, not the header bit, so
        a boxed array frozen here went on taking pushes (found under #4486) */
@@ -17766,6 +17807,7 @@ static sp_PolyArray *sp_poly_keys(sp_RbVal v) {
     case SP_BUILTIN_STR_POLY_HASH: { sp_StrPolyHash *h = (sp_StrPolyHash*)v.v.p; return sp_poly_str_keys(h, h->order, h->len); }
     case SP_BUILTIN_SYM_POLY_HASH: { sp_IntArray *k = sp_SymPolyHash_keys((sp_SymPolyHash*)v.v.p); SP_GC_ROOT(k); sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a); for (sp_int i = 0; i < k->len; i++) sp_PolyArray_push(a, sp_box_sym((sp_sym)k->data[k->start + i])); return a; }
     case SP_BUILTIN_POLY_POLY_HASH: return sp_PolyPolyHash_keys((sp_PolyPolyHash*)v.v.p);
+    case SP_BUILTIN_THREAD: return sp_Thread_tls_keys((sp_thread *)v.v.p);   /* Thread#keys: its fiber-local keys */
   }
   sp_raise_nomethod(sp_nomethod_msg("keys", v));   /* nil and the rest named as CRuby does */
   return NULL;  /* unreachable: sp_raise_cls is noreturn */
@@ -21951,6 +21993,9 @@ static sp_PolyArray *sp_yielded_args(int pair, sp_RbVal v) {
 }
 static int sp_poly_yields_pair(sp_RbVal v) SP_UNUSED;
 static int sp_poly_yields_pair(sp_RbVal v) {
+  /* a program Enumerable whose each yields several values a step: its walk
+     (sp_obj_each_a) packs them, as an Enumerator's does */
+  if (sp_poly_is_user_obj(v) && v.v.p && sp_obj_yields_pair_fn) return sp_obj_yields_pair_fn(v);
   return (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)
          ? ((sp_Enumerator *)v.v.p)->yields_pair : 0;
 }

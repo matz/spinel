@@ -281,6 +281,12 @@ static inline NodeKind nt_kind(const NodeTable *nt, int id) {
   int k = nt->nodes[id].kind;
   return k ? (NodeKind)(k - 1) : nt_kind_resolve(nt, id);
 }
+/* Is `id` a jump: `break`, `next`, `redo`, `retry` or `return`? (One that
+   ends a block's body leaves the block with no value of the body's own.) */
+static inline int nt_is_jump(const NodeTable *nt, int id) {
+  NodeKind k = nt_kind(nt, id);
+  return k == NK_BreakNode || k == NK_NextNode || k == NK_RedoNode || k == NK_RetryNode || k == NK_ReturnNode;
+}
 
 /* Node ids of a given kind, in ascending id order (the table's kind index).
    Lets a pass iterate only the nodes it cares about instead of scanning the
@@ -657,6 +663,13 @@ static inline const int *nt_arr(const NodeTable *nt, int id, const char *key, in
       return nd->a[j].ids;
     }
   return NULL;
+}
+/* The jump (nt_is_jump) that ends the body of the literal block `blk`, or -1:
+   a block ending so never hands its call a value of the body's own. */
+static inline int nt_block_tail_jump(const NodeTable *nt, int blk) {
+  int bn = 0;
+  const int *bd = nt_arr(nt, nt_ref(nt, blk, "body"), "body", &bn);
+  return bn > 0 && nt_is_jump(nt, bd[bn - 1]) ? bd[bn - 1] : -1;
 }
 /* ---- an argument list's shape ----
    Prism sets ArgumentsNodeFlags on an ArgumentsNode (CONTAINS_SPLAT,

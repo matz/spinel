@@ -1312,4 +1312,33 @@ printf '[dependencies]\nrefgem = { git = "file://%s/refgem", ref = "v2" }\n' "$W
 "$SPIN" lock >/dev/null 2>&1 || fail "refapp: relock at a moved v2"
 grep -q "^ref = \"$REF_V2\"$" spin.lock || fail "refapp: an unchanged ref lost its pin"
 
+# --- a test edit is no input of an executable: touching test/*.rb leaves
+# `spin build` up to date, where a bin/*.rb edit rebuilds. A private copy of
+# the toolchain, its files dated 2000 (as the runtime freshness case has):
+# the live one's archives move under a gate that builds beside this script,
+# and a build is stale by them.
+cd "$WORK"
+TE_BIN="$WORK/te-toolchain"
+[ "$layout" = installed ] || TE_BIN="$TE_BIN/bin"
+mkdir -p "$TE_BIN"
+cp "$SPIN" "$TE_BIN/spin"
+cp "$COMPILER" "$TE_BIN/spinel"
+cp -R "$TOOLCHAIN/lib" "$WORK/te-toolchain/lib"
+cp -R "$TOOLCHAIN/builtins" "$WORK/te-toolchain/builtins"
+find "$WORK/te-toolchain" -type f -exec touch -t 200001010000 {} +
+"$TE_BIN/spin" new testedit >/dev/null || fail "testedit: new testedit"
+cd testedit
+mkdir -p test
+printf 'puts "ok"\n' > test/testedit_test.rb
+# (the freshness compares whole seconds: the first build in the second the
+# sources were written is stale by its own inputs)
+sleep 1.1
+"$TE_BIN/spin" build >/dev/null 2>&1 || fail "testedit: first build"
+sleep 1.1; touch test/testedit_test.rb
+OUT=$("$TE_BIN/spin" build 2>&1 | tail -1)
+case "$OUT" in *"(up to date)"*) ;; *) fail "testedit: a test edit rebuilt the executable: $OUT" ;; esac
+sleep 1.1; touch bin/testedit.rb
+OUT=$("$TE_BIN/spin" build 2>&1 | tail -1)
+case "$OUT" in *"(up to date)"*) fail "testedit: a bin edit did not rebuild" ;; esac
+
 echo "spin-e2e: ALL GREEN"

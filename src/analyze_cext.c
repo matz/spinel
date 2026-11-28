@@ -318,8 +318,11 @@ void desugar_cext_decls(Compiler *c) {
       nt_node_set_int(nt, site, "cext_stub", c->n_cext_stubs);
       CextStub *stub = &c->cext_stubs[c->n_cext_stubs - 1];
       for (int j = imported; j < nt->count; j++) if (nt_kind(nt, j) == NK_CallNode &&
-          nt_str(nt, j, "name") && sp_streq(nt_str(nt, j, "name"), "__cext_target"))
+          nt_str(nt, j, "name") && sp_streq(nt_str(nt, j, "name"), "__cext_target")) {
         nt_node_set_str(nt, j, "name", stub->key);
+        /* CRuby's rb_funcall is a function call (CALL_FCALL): it reaches a private method */
+        nt_set_ignore_visibility(nt, j, 1);
+      }
       for (int j = imported; j < nt->count; j++) if (nt_kind(nt, j) == NK_DefNode) {
         nt_node_set_int(nt, j, "cext_extension", ext + 1);
         nt_node_set_int(nt, j, "cext_stub", c->n_cext_stubs);

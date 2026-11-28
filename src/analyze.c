@@ -2004,6 +2004,24 @@ static int marshal_read_as_value(Compiler *c) {
   return ans;
 }
 
+/* Can the block of call `call` run with another self: instance_eval and
+   class_eval and their kin, a method definition, a Class.new, Struct.new
+   or Data.define body, a proc or lambda a later instance_exec may run, or
+   a block a method of the program takes (which may pass it on to one)? */
+static int self_rebinding_block(Compiler *c, int call) {
+  const NodeTable *nt = c->nt;
+  const char *n = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
+  if (!n) return 1;
+  if (is_instance_eval_family(n) || sp_streq(n, "class_eval") || sp_streq(n, "class_exec") ||
+      sp_streq(n, "module_eval") || sp_streq(n, "module_exec") || sp_streq(n, "define_method") ||
+      sp_streq(n, "define_singleton_method") || sp_streq(n, "new") || sp_streq(n, "define") ||
+      sp_streq(n, "proc") || sp_streq(n, "lambda") || sp_streq(n, "public_send") ||
+      sp_streq(n, "send") || sp_streq(n, "__send__")) return 1;
+  for (int s = 1; s < c->nscopes; s++)
+    if (c->scopes[s].name && !c->scopes[s].is_proc_form && sp_streq(c->scopes[s].name, n)) return 1;
+  return 0;
+}
+
 /* Twice: `early`, before the type fixpoint, so that the return type a poly
    receiver's call unifies over its candidates (analyze_infer.c) leaves out a
    class no reachable code constructs -- a dead FFI wrapper's `Vector2.new`
@@ -2102,6 +2120,28 @@ void compute_instantiated(Compiler *c, int early) {
         else
           for (int k = 0; k < c->nclasses; k++)
             if (cplan_cv_ctor_builds(c, id, k)) c->classes[k].instantiated = 1;
+      }
+    }
+    /* `self.new(...)` in a class method builds what a bare `new(...)` there
+       builds (below), and only from a method something reaches. In a block
+       that may run on another self (`Other.instance_eval { self.new }`, a
+       `Class.new` body, a lambda, a block a program method takes): the
+       dynamic case below. */
+    if (recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && sp_streq(name, "new")) {
+      Scope *encl = comp_scope_of(c, id);
+      const int *par = encl && encl->is_cmethod ? comp_parent_map(c) : NULL;
+      int in_block = 0, p = par ? par[id] : -1;
+      for (int d = 0; p >= 0 && p != encl->def_node && d < 256; p = par[p], d++)
+        if (nt_kind(nt, p) == NK_LambdaNode || (nt_kind(nt, p) == NK_BlockNode && self_rebinding_block(c, par[p]))) {
+          in_block = 1; break;
+        }
+      /* (a walk that stops short of the def: the dynamic case too) */
+      if (par && p >= 0 && p != encl->def_node) in_block = 1;
+      if (encl && encl->class_id >= 0 && encl->is_cmethod && !in_block) {
+        if (encl->reachable)
+          for (int k = 0; k < c->nclasses; k++)
+            if (k == encl->class_id || is_descendant(c, k, encl->class_id)) c->classes[k].instantiated = 1;
+        continue;
       }
     }
     /* C.new / C.allocate */
@@ -41799,11 +41839,13 @@ static void ps_index_build(Compiler *c) {
    or untyped receiver, or an object one with no method of it), PS_CALL_BUILTIN
    for a builtin's own method. It is the same for every method of the name,
    which each asks of every such call: at 800 classes each with its own `m`,
-   640,000 resolutions of 800 answers. As dyn_call_target_mi, an answer stays
-   while no type moved (comp_ty_edits), the table is the one it was asked of
-   and no scope was added. */
+   640,000 resolutions of 800 answers. An answer is kept exactly as long as
+   infer_type's memo keeps the types it was derived from (infer_memo_edits),
+   for the table it was asked of while no scope was added, and none is kept
+   or read while the memo is off (infer_memo_usable: a face, a pinned block
+   local) */
 enum { PS_CALL_ANY = -2, PS_CALL_BUILTIN = -3 };
-static struct { int *t; unsigned long *at; int count, nscopes; unsigned ver; } g_ps_tgt;
+static struct { int *t; unsigned long *at; int count, nscopes; } g_ps_tgt;
 static int ps_call_target_uncached(Compiler *c, int id, const char *cn) {
   const NodeTable *nt = c->nt;
   int r = nt_ref(nt, id, "receiver");
@@ -41824,17 +41866,20 @@ static int ps_call_target_uncached(Compiler *c, int id, const char *cn) {
 }
 static int ps_call_target(Compiler *c, int id, const char *cn) {
   const NodeTable *nt = c->nt;
-  if (id < 0 || id >= nt->count) return ps_call_target_uncached(c, id, cn);
-  if (!g_ps_tgt.t || g_ps_tgt.count != nt->count || g_ps_tgt.ver != nt->version || g_ps_tgt.nscopes != c->nscopes) {
+  if (id < 0 || id >= nt->count || !infer_memo_usable()) return ps_call_target_uncached(c, id, cn);
+  if (!g_ps_tgt.t || g_ps_tgt.count != nt->count || g_ps_tgt.nscopes != c->nscopes) {
     free(g_ps_tgt.t); free(g_ps_tgt.at);
     g_ps_tgt.t = malloc(sizeof(int) * (size_t)nt->count);
     g_ps_tgt.at = calloc((size_t)nt->count, sizeof(unsigned long));
     if (!g_ps_tgt.t || !g_ps_tgt.at) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    g_ps_tgt.count = nt->count; g_ps_tgt.ver = nt->version; g_ps_tgt.nscopes = c->nscopes;
+    g_ps_tgt.count = nt->count; g_ps_tgt.nscopes = c->nscopes;
   }
-  if (g_ps_tgt.at[id] == comp_ty_edits + 1) return g_ps_tgt.t[id];
+  unsigned long at = infer_memo_edits(c) + 1;
+  if (g_ps_tgt.at[id] == at) return g_ps_tgt.t[id];
   int t = ps_call_target_uncached(c, id, cn);
-  g_ps_tgt.t[id] = t; g_ps_tgt.at[id] = comp_ty_edits + 1;
+  /* (the resolution's own infer_type calls can move the stamp: a node edit
+     they see first; the answer is then kept for the stamp it ended on) */
+  g_ps_tgt.t[id] = t; g_ps_tgt.at[id] = infer_memo_edits(c) + 1;
   return t;
 }
 /* Can method mi be reached only by plain positional calls resolved to it? */
@@ -46239,6 +46284,18 @@ static int kwsplat_gated(NodeTable *nt, KwAliases *al, int id, const int *args, 
 static void kwsplat_drop_rows(NodeTable *nt, int id) {
   if (nt_int(nt, id, "lr_rows", -1) >= 0) nt_node_set_int(nt, id, "lr_rows", nt_int(nt, id, "lr_rows_drop", 0));
 }
+/* Is `x` a read of the rest, `**` or block parameter (`field`, a node of
+   kind `k`) of the method it is directly in? */
+static int kwsplit_own_param(const NodeTable *nt, const int *par, int npar, int x, const char *field, NodeKind k) {
+  if (x < 0 || x >= npar || nt_kind(nt, x) != NK_LocalVariableReadNode || nt_int(nt, x, "depth", 0) != 0) return 0;
+  const char *nm = nt_str(nt, x, "name");
+  int d = par[x];
+  while (d >= 0 && d < npar && nt_kind(nt, d) != NK_DefNode) d = par[d];
+  if (d < 0 || d >= npar) return 0;
+  int ps = nt_ref(nt, d, "parameters"), r = ps >= 0 ? nt_ref(nt, ps, field) : -1;
+  const char *rn = r >= 0 && nt_kind(nt, r) == k ? nt_str(nt, r, "name") : NULL;
+  return nm && rn && sp_streq(nm, rn);
+}
 /* A `**`-only call to a builtin that takes no keywords: CRuby passes nothing
    for an empty `**` operand and one new Hash for a non-empty one, whatever
    the callee is, so the call becomes the two calls and a test:
@@ -46288,6 +46345,15 @@ static void split_kwsplat_calls(Compiler *c, int from) {
      edges say so, a last statement under a modifier, a begin, a case, a
      loop body included) becomes statements of that list: spar names it.
      Asked before the first edit, of the parent map as the table stands. */
+  /* the names of the program's methods with a `**` parameter: the splat
+     dispatch keeps `r.m(*a, **k)` whole for such a name, so the split takes
+     a splat of a local too */
+  ANameHash kwrest = {0};
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    int ps = nt_ref(nt, d, "parameters"), kr = ps >= 0 ? nt_ref(nt, ps, "keyword_rest") : -1;
+    if (dn && kr >= 0 && nt_kind(nt, kr) == NK_KeywordRestParameterNode && !anh_has(&kwrest, dn)) anh_add(&kwrest, dn);
+  }
   int n0 = nt->count, *spar = calloc((size_t)n0 + 1, sizeof(int));
   if (!spar) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   const int *par = comp_parent_map(c);
@@ -46305,10 +46371,30 @@ static void split_kwsplat_calls(Compiler *c, int from) {
     int args[24], kh = nt_argv_kwh(nt, av, n);
     for (int i = 0; i < n; i++) args[i] = av[i];
     if (kh < 0) continue;
-    /* (a spread list is the splat dispatch's) */
-    int ok = 1;
-    for (int i = 0; i < n - 1; i++)
-      if (nt_kind(nt, args[i]) == NK_SplatNode || nt_kind(nt, args[i]) == NK_ForwardingArgumentsNode) ok = 0;
+    /* (a spread list is the splat dispatch's, except the method's own rest
+       parameter beside a name in kwrest, with the method's own `**` and
+       block parameters as the other operands: none runs code, so the splat
+       read in the branch has the elements CRuby read ahead of them) */
+    int ok = 1, own_splat = 0;
+    const char *cnm = nt_str(nt, id, "name");
+    for (int i = 0; i < n - 1; i++) {
+      if (nt_kind(nt, args[i]) == NK_SplatNode) {
+        ok &= cnm && anh_has(&kwrest, cnm) &&
+              kwsplit_own_param(nt, par, n0, nt_ref(nt, args[i], "expression"), "rest", NK_RestParameterNode);
+        own_splat = 1;
+      }
+      else if (nt_kind(nt, args[i]) == NK_ForwardingArgumentsNode) ok = 0;
+    }
+    if (ok && own_splat) {
+      int ken = 0; const int *kev = nt_arr(nt, kh, "elements", &ken);
+      for (int i = 0; i < ken; i++)
+        ok &= nt_kind(nt, kev[i]) == NK_AssocSplatNode &&
+              kwsplit_own_param(nt, par, n0, nt_ref(nt, kev[i], "value"), "keyword_rest", NK_KeywordRestParameterNode);
+      int bk = nt_ref(nt, id, "block");
+      if (bk >= 0)
+        ok &= nt_kind(nt, bk) == NK_BlockArgumentNode &&
+              kwsplit_own_param(nt, par, n0, nt_ref(nt, bk, "expression"), "block", NK_BlockParameterNode);
+    }
     int ne = 0, el[16], dyn[16], ndyn = 0, full = 0, pairs = 0, splats = 0;
     const int *ev = nt_arr(nt, kh, "elements", &ne);
     if (!ev || ne < 1 || ne > 16) continue;
@@ -46380,6 +46466,8 @@ static void split_kwsplat_calls(Compiler *c, int from) {
     int hargs[24];
     for (int i = 0; i < n - 1; i++) {
       NodeKind ak = nt_kind(nt, args[i]);
+      /* (the rest parameter, which no code reassigns: LW_REST_PARAM_WRITES) */
+      if (ak == NK_SplatNode) { hargs[i] = args[i]; continue; }
       int held = !splat_leaf_node(nt, args[i]) || ak == NK_LocalVariableReadNode || ak == NK_InstanceVariableReadNode;
       hargs[i] = held ? sd_hold(c, nt, NULL, id, "kwa", i, args[i], pre, &npre) : args[i];
     }
@@ -46389,8 +46477,10 @@ static void split_kwsplat_calls(Compiler *c, int from) {
        its to_proc adds is passed: the conversion runs, then the copy is built
        and tested. With any other `&` operand, or with two `**`, the Hash is
        built first. */
-    int simple = ne == 1 && ndyn == 1 && nt_kind(nt, dyn[0]) == NK_AssocSplatNode && nt_ref(nt, dyn[0], "value") >= 0 &&
-                 blockarg_plain_read(nt, bexp);
+    /* (the method's own block parameter beside a splat is a Proc or nil,
+       passed as it is) */
+    int simple = !own_splat && ne == 1 && ndyn == 1 && nt_kind(nt, dyn[0]) == NK_AssocSplatNode &&
+                 nt_ref(nt, dyn[0], "value") >= 0 && blockarg_plain_read(nt, bexp);
     if (simple) {
       int hc = sd_hold(c, nt, NULL, id, "kwh", -1, sd_bcall(nt, "__kw_hash", -1, (int[]){ nt_ref(nt, dyn[0], "value") }, 1), pre, &npre);
       nt_node_set_ref(nt, dyn[0], "value", hc);
@@ -46473,7 +46563,7 @@ static void split_kwsplat_calls(Compiler *c, int from) {
     if (col >= 0) nt_node_set_int(nt, id, "node_col", col);
   }
   for (int i = 0; i < al.n; i++) { free(al.new_[i]); free(al.old_[i]); }
-  free(al.new_); free(al.old_); anh_free(&al.gated);
+  free(al.new_); free(al.old_); anh_free(&al.gated); anh_free(&kwrest);
   free(spar);
   comp_grow_node_arrays(c);
 }
@@ -53149,6 +53239,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_int_enum_with_index", desugar_int_enum_with_index(c));      /* n.times.with_index -> n.times.each.with_index */
     ch |= AN_PASS("desugar_hash_iter_with_index", desugar_hash_iter_with_index(c));     /* h.select.with_index { } -> h.select { } with a counter */
     ch |= AN_PASS("widen_shared_cmp_params", widen_shared_cmp_params(c));          /* multi-class <=> takes its operand boxed */
+    ch |= AN_PASS("widen_default_cmp_eq_params", widen_default_cmp_eq_params(c));  /* a default <=> calls == with its operand */
     ch |= AN_PASS("desugar_reduce_splat_args", desugar_reduce_splat_args(c));      /* inject(*a) -> by a.length */
     ch |= AN_PASS("desugar_splat_view_scalars", desugar_splat_view_scalars(c));   /* h.fetch(*k), k an Integer -> the arms read [k] */
     ch |= AN_PASS("desugar_reduce_proc_arg", desugar_reduce_proc_arg(c));          /* reduce(&pr) -> reduce { |a,b| pr.call(a,b) } */
@@ -53515,6 +53606,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
            freshly re-derived type, not the cleared UNKNOWN (#3227 P4) */
         { int _w = AN_PASS_T("promote_forwarded_rest_args", promote_forwarded_rest_args(c)); ch |= _w; ch_other |= _w; }
         { int _w = AN_PASS_T("widen_shared_cmp_params", widen_shared_cmp_params(c)); ch |= _w; ch_other |= _w; }
+        { int _w = AN_PASS_T("widen_default_cmp_eq_params", widen_default_cmp_eq_params(c)); ch |= _w; ch_other |= _w; }
         { int _w = AN_PASS_T("widen_block_key_cmp_params", widen_block_key_cmp_params(c)); ch |= _w; ch_other |= _w; }
         { int _w = AN_PASS_T("infer_cvar_types", infer_cvar_types(c, 0)); ch |= _w; ch_other |= _w; }
         int ivsame = c->nclasses == ivncls;

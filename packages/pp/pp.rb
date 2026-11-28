@@ -118,6 +118,9 @@ class PP < PrettyPrint
     return nil unless ins.start_with?(head)
     i = head.length
     i += 1 while i < ins.length && ins[i] != " " && ins[i] != ">"
+    # the default form goes on with ">" alone or " @ivar=": a program's
+    # inspect built from to_s ("#<Conn:0x... redacted>") is its own
+    return nil unless (ins[i] == ">" && i + 1 == ins.length) || ins[i, 2] == " @"
     ins[0, i]
   end
 

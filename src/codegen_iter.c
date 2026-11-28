@@ -200,6 +200,21 @@ void inline_block_ctx_restore(const InlineBlockCtx *s) {
   g_block_brk_var = s->brk_var; g_brk_ser_var = s->ser_var; g_block_brk_ebase = s->brk_ebase;
   g_block_brk_exc_base = s->brk_exc_base; g_block_brk_rescue_base = s->brk_rescue_base;
 }
+/* The break context a splice gives the block it makes current, the one
+   rule of every inliner (emit_inline_call_x, the super splice,
+   emit_ctor_yield_inline): a literal block's top-level `break` leaves the
+   spliced call, so it addresses the call site's wrapper (g_brk_ser_var as
+   the splice starts) under the call site's ensure, exception and rescue
+   bases; a forwarded block (`&b` of the method spliced around it) keeps
+   the context it was written under. The spliced body's own breaks (a
+   while inside the method) never target the caller. */
+void inline_block_brk_bind(int forwarded) {
+  if (!forwarded) {
+    g_block_brk_var = g_brk_ser_var; g_block_brk_ebase = g_brk_ensure_base;
+    g_block_brk_exc_base = g_brk_exc_base; g_block_brk_rescue_base = g_brk_rescue_base;
+  }
+  g_brk_ser_var = NULL;
+}
 /* Entry `fe` is the block a splice makes current: its own yields bind its
    lowered context (the spliced block's was what the fallback held), and
    its target, when recorded, becomes the fallback with that target's own
@@ -722,6 +737,10 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
   if (!name) return 0;
+  /* a `&.` call reaches its safe-navigation guard first, which re-enters
+     here on the non-nil receiver (g_sn_skip): spliced ahead of the guard,
+     the body ran on a nil receiver, where the call answers nil */
+  if (sn_guard_pending(c, id)) return 0;
   /* the target is the call's plan where its form says the binding;
      otherwise, and under --plan-check as the assertion, the lookup */
   InlineTarget it;
@@ -1022,12 +1041,7 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   g_yield_slot_ty = TY_UNKNOWN;        /* set to the inline's return type below */
   /* the literal block binds to THIS call site's break scope; a forwarded
      BlockArgumentNode block keeps its original definition-site scope */
-  g_block_brk_var = (block == saved_block) ? saved_bbv : saved_ser;
-  g_block_brk_ebase = (block == saved_block) ? saved_bbe : saved_ebase;
-  g_block_brk_exc_base = (block == saved_block) ? saved_bbexc : saved_bexc;
-  g_block_brk_rescue_base = (block == saved_block) ? saved_bbres : saved_bres;
-  /* the METHOD BODY's own breaks (a while inside m) never target the caller */
-  g_brk_ser_var = NULL;
+  inline_block_brk_bind(block == saved_block);
   g_block_param_name = m->blk_param;
   BlockRetHome saved_brh = block_ret_home_enter(block, saved_block);
   /* The receiver, the `&callable` and the arguments below are call-site
@@ -1284,6 +1298,19 @@ int emit_inline_call(Compiler *c, int id, Buf *b, int indent) {
   return emit_inline_call_x(c, id, b, indent, 0);
 }
 
+/* Does `node`, a `yield` or a call of the method's own block (`b.call`) as
+   this splice emits it, run a literal block that leaves only by a jump
+   (block_leaving_jump: no `next` hands it a value), so that it never
+   produces a value here? A consumer runs such a node for its
+   effect and keeps its own nil, whatever type the node itself was given:
+   the node is typed for every site of its method, this answer for one. */
+int yield_hands_no_value(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  int n = nt_paren_single(nt, node);
+  if (g_yield_proc_ref || (nt_kind(nt, n) != NK_YieldNode && !is_block_call(c, n))) return 0;
+  if (nt_kind(nt, g_block_id) != NK_BlockNode) return 0;
+  return block_leaving_jump(c, g_block_id) >= 0;
+}
 /* Is `id` a `<&block-param>.call(...)` invocation of the active block? */
 int is_block_call(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
@@ -3211,9 +3238,9 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
       free(tb.p); }
     buf_puts(b, "; ");
   }
-  else if (as_expr && !nx_own && bn3 > 0 && ywo && !nx_tail_stmt &&
-           nt_kind(nt, bd3[bn3 - 1]) != NK_ReturnNode && nt_kind(nt, bd3[bn3 - 1]) != NK_NextNode) {
-    /* a bare tail wanted as the yield's oint: its oint form is the value */
+  else if (as_expr && !nx_own && bn3 > 0 && ywo && !nx_tail_stmt && !nt_is_jump(nt, bd3[bn3 - 1])) {
+    /* a bare tail wanted as the yield's oint: its oint form is the value (a
+       jump has none: the splice below runs it and gives the slot its nil) */
     if (block_of_body(c, bbody) >= 0) emit_block_locals_reset(c, block_of_body(c, bbody), b, 0);
     for (int k3 = 0; k3 < bn3 - 1; k3++) {
       if (rd_lbl && k3 == rd_head) buf_printf(b, "_redo_%d: ; ", rd_lbl);
@@ -3289,10 +3316,9 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
       /* a tail that jumps (`helper { break :x }`) leaves the statement
          expression without a value: give it the slot's nil, never reached,
          or the expression was void where the yield's value was read (#8215) */
-      int tk4 = (bd4 && bn4 > 0) ? (int)nt_kind(c->nt, bd4[bn4 - 1]) : -1;
-      if (rr4 < 0 && (tk4 == NK_BreakNode || tk4 == NK_NextNode || tk4 == NK_ReturnNode ||
-                      tk4 == NK_RedoNode || tk4 == NK_RetryNode)) {
+      if (rr4 < 0 && bd4 && bn4 > 0 && nt_is_jump(c->nt, bd4[bn4 - 1])) {
         if (want_poly || want_ty == TY_POLY || want_ty == TY_UNKNOWN) buf_puts(b, "sp_box_nil(); ");
+        else if (ywo) buf_printf(b, "%s; ", oint_nil(want_ty));
         else if (want_ty != TY_VOID) buf_printf(b, "%s; ", default_value_from_compiler(c, want_ty));
       }
       else if (bd4 && bn4 > 0 && (want_poly || (want_ty != TY_UNKNOWN && want_ty != TY_VOID && want_ty != TY_NIL)) &&
@@ -3892,6 +3918,8 @@ int emit_inline_expr(Compiler *c, int id, Buf *b) {
   return ok;
 }
 static int emit_inline_expr_held(Compiler *c, int id, Buf *b) {
+  /* a `&.` call is spliced from its guard (emit_inline_call_x) */
+  if (sn_guard_pending(c, id)) return 0;
   /* only when a value is actually produced (scalar return) */
   TyKind rt = repr_of(c, id).as_ty;
   if (!is_scalar_ret(rt)) {
@@ -3978,6 +4006,16 @@ void emit_iter_param_assign(Compiler *c, int block, const char *p0_orig,
     emit_unbox_text(c, pt, src_expr, &ub);
     buf_printf(b, "lv_%s = %s;\n", p0_ren, ub.p ? ub.p : src_expr);
     free(ub.p);
+  }
+  /* an Integer element into a parameter the body widened to Bignum (a
+     write of `x.gcd(boxed)` in an inner block): the element lifted, as a
+     local's write converts (emit_coerce); assigned as it was, the C did not
+     build */
+  else if (src_type == TY_INT && pt == TY_BIGINT) {
+    buf_printf(b, "lv_%s = sp_bigint_new_int(%s);\n", p0_ren, src_expr);
+  }
+  else if (src_type == TY_POLY && pt == TY_BIGINT) {
+    buf_printf(b, "lv_%s = sp_poly_as_bigint(%s);\n", p0_ren, src_expr);
   }
   else {
     buf_printf(b, "lv_%s = %s;\n", p0_ren, src_expr);
@@ -4267,8 +4305,9 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
   /* `x&.then { }` on a pointer whose NULL is nil (a Regexp, a Proc, an
      Exception a nil-defaulted parameter holds): the safe-navigation guard
      comes first and re-enters here for the non-nil arm (#11851) */
-  if (nt_safe_nav(nt, id) && g_sn_skip != id && ty_null_is_nil(et) && et != TY_POLY &&
-      et != TY_STRING && !ty_is_object(et) && node_may_be_null_nil(c, recv)) return 0;
+  if (nt_safe_nav(nt, id) && g_sn_skip != id &&
+      ((ty_null_is_nil(et) && et != TY_POLY && et != TY_STRING && !ty_is_object(et) && node_may_be_null_nil(c, recv)) ||
+       et == TY_CLASS)) return 0;   /* (a Class slot holds its nil as the nil class value: the guard's sn_cls arm) */
   /* an object whose class writes its own tap / then is called */
   if (ty_is_object(et) && call_target(c, id, ty_object_class(et), name, 0, NULL) >= 0) return 0;
   /* a boxed receiver that may be one goes through the dispatch, whose
@@ -4383,7 +4422,10 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
 
   /* pin the block param to the receiver type if inference widened it */
   Scope *tsc = p0 ? comp_scope_of(c, block) : NULL;
-  LocalVar *tlv0 = (tsc && p0) ? scope_local(tsc, p0) : NULL;
+  /* (by the parameter's own name: inside an inlined method p0 is the
+     renamed one, and the lookup by it found no slot, so a parameter whose
+     slot holds its nil was bound plain and the C did not build) */
+  LocalVar *tlv0 = (tsc && p0) ? scope_local(tsc, block_param_name(c, block, 0)) : NULL;
   TyKind tsaved0 = tlv0 ? tlv0->type : TY_UNKNOWN;
   int use_shadow = tlv0 && tlv0->type != et && et != TY_UNKNOWN;
   /* A boxed receiver over a SCALAR block parameter keeps the parameter typed
@@ -6820,13 +6862,18 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
           buf_puts(b, ";\n");
         }
         else {
-        buf_printf(b, "lv_%s = ", p0);
+        /* an Integer element into a parameter a nested block's write widened
+           to Bignum (`x = x.gcd(boxed)` in a `times` block): lifted, as a
+           local's write converts it (CF_INT2BIG); assigned as it was, the C
+           did not build */
+        int lift_big = !o0 && bp0_type == TY_BIGINT && et == TY_INT;
+        buf_printf(b, "lv_%s = %s", p0, lift_big ? "sp_bigint_new_int(" : "");
         /* (an oint slot's element in place, its nil a nil-free length rules out) */
         int cob = ehcv && hd[0] ? iter_cob_open(c, recv, o0, et, t, b) : 0;
         buf_printf(b, "sp_%sArray_%s(", k, o0 ? "oget" : "get");
         buf_puts(b, rb.p); buf_printf(b, ", _t%d)", t);
         if (cob) hc_cob_mark(b, 2);
-        buf_puts(b, ";\n");
+        buf_puts(b, lift_big ? ");\n" : ";\n");
         }
       }
     }

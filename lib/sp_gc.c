@@ -82,6 +82,7 @@ const char *const *sp_poly_root_lacks_names = NULL;
 const char *const *sp_poly_enum_lacks_names = NULL;
 sp_RbVal (*sp_obj_to_a_fn)(sp_RbVal) = NULL;
 sp_RbVal (*sp_obj_each_a_fn)(sp_RbVal) = NULL;
+int (*sp_obj_yields_pair_fn)(sp_RbVal) = NULL;
 sp_RbVal (*sp_obj_to_ary_fn)(sp_RbVal) = NULL;
 sp_RbVal (*sp_obj_deconstruct_fn)(sp_RbVal) = NULL;
 int (*sp_obj_is_data_fn)(int) = NULL;

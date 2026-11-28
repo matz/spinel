@@ -826,8 +826,7 @@ static int res_body_ok(Compiler *c, int n, int parent, int top, const char *p0, 
   const NodeTable *nt = c->nt;
   if (n < 0 || n >= cap) return 1;
   NodeKind k = nt_kind(nt, n);
-  if (k == NK_NextNode || k == NK_BreakNode || k == NK_RedoNode || k == NK_RetryNode || k == NK_ReturnNode)
-    return 0;
+  if (nt_is_jump(nt, n)) return 0;
   if ((k == NK_LocalVariableWriteNode || k == NK_LocalVariableOperatorWriteNode ||
        k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
        k == NK_LocalVariableTargetNode) && sp_streq(nt_str(nt, n, "name"), p0))
@@ -1166,6 +1165,20 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       const BuiltinOp *op = array_call_row(c, id, name, argc, argv, block >= 0);
       if (op && (*out = an_bop_result(c, op, rt, id, argc, argv)) != TY_UNKNOWN) return 1;
     }
+    /* + - & | with an operand that is no Array and converts to none (a
+       builtin scalar or container with no to_ary): CRuby's TypeError when it
+       runs (emit_array_operand_type_error). The rows (looked up above, so the
+       plan check sees the row the codegen takes) take an Array alone and
+       left the call untyped, so a value it flowed into (`(a - 2).then { |z|
+       }`) had no C type and the C did not build; the raise answers boxed. */
+    if (argc == 1 && block < 0 &&
+        (sp_streq(name, "+") || sp_streq(name, "-") || sp_streq(name, "&") || sp_streq(name, "|"))) {
+      TyKind at = infer_type(c, argv[0]);
+      if (at != TY_UNKNOWN && at != TY_POLY && at != TY_VOID && !ty_is_array(at) && !ty_is_obj_array(at) &&
+          !ty_is_ptr_array(at) && !ty_is_object(at)) {
+        *out = TY_POLY; return 1;
+      }
+    }
     if (block >= 0) {
       if (ty_iter_shape(name) == TY_ITER_MAP)
         { *out = infer_map_block_ty(c, id, block); return 1; }
@@ -1186,8 +1199,13 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
             if (kt == TY_STRING) { *out = TY_STR_POLY_HASH; return 1; }
             /* the key's type hasn't settled yet (mid-fixpoint) -- stay
                unknown rather than locking in poly_poly_hash prematurely,
-               which would then never narrow once kt resolves. */
-            if (kt == TY_UNKNOWN) { *out = TY_UNKNOWN; return 1; }
+               which would then never narrow once kt resolves. An empty
+               Array literal's element has no type to settle to: its key
+               stays unknown, and the Hash is the boxed-key one. */
+            int en0 = 0;
+            if (recv >= 0 && nt_kind(nt, recv) == NK_ArrayNode) nt_arr(nt, recv, "elements", &en0);
+            int empty_lit = recv >= 0 && nt_kind(nt, recv) == NK_ArrayNode && en0 == 0;
+            if (kt == TY_UNKNOWN && !empty_lit) { *out = TY_UNKNOWN; return 1; }
           }
         }
         { *out = TY_POLY_POLY_HASH; return 1; }

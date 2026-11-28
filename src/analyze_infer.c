@@ -4004,6 +4004,11 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
          type the call is UNKNOWN, and emit_boxed's untyped arm renders
          `(expr, sp_box_nil())` -- it evaluates the answer and throws it away. */
       if (sp_streq(name, "encoding") && argc == 0) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+      /* a boxed Thread's thread variables: the value, boxed (sp_poly_thread_tls) */
+      if (nt_ref(nt, id, "block") < 0 &&
+          ((argc == 1 && (sp_streq(name, "thread_variable_get") || sp_streq(name, "thread_variable?"))) ||
+           (argc == 2 && sp_streq(name, "thread_variable_set"))) &&
+          !an_user_poly_arm(c, name, argc)) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
       /* nil-aware conversions (a nil local widens to poly): boxed results */
       if (nt_ref(nt, id, "block") < 0 &&
           ((argc == 0 && (sp_streq(name, "to_a") || sp_streq(name, "to_h") ||
@@ -6602,6 +6607,9 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
   if (cplan_cv_ctor(c, id) == CVC_AREF) { *out = TY_POLY; return 1; }
 
   if (recv >= 0 && rt == TY_CLASS && !sp_streq(name, "new")) {
+    /* (a desugar's own Module query, nt_mark_builtin_call: the builtin's Boolean, past a class's own method) */
+    if (cplan_builtin_call(c, id) && (sp_streq(name, "private_method_defined?") || sp_streq(name, "protected_method_defined?")))
+      { *out = TY_BOOL; return 1; }
     /* Module#name / to_s / inspect, unless the class answers with a class
        method of its own (`def self.name = Thread.current[:name]`), whose
        dispatch below types the call. A class known only at run time may be

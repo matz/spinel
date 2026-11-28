@@ -302,7 +302,24 @@ sp_int sp_StringIO_tell(sp_StringIO *s) { return s->pos; }
    negative one is CRuby's Errno::EINVAL */
 sp_int sp_StringIO_set_pos(sp_StringIO *s, sp_int p) { if (p < 0) sp_raise_cls("Errno::EINVAL", "Invalid argument"); s->pos = p; return p; }
 sp_bool sp_StringIO_eof_p(sp_StringIO *s) { sio_check_read(s); sio_sync(s); return s->pos >= s->len; }
-sp_int sp_StringIO_truncate(sp_StringIO *s, sp_int l) { sio_sync(s); if (l < 0) l = 0; sio_check_write(s); if (l < s->len) { sio_own(s); s->len = l; s->buf[l] = '\0'; sio_publish(s); } return 0; }
+/* truncate(n): cut to n, or extend with NUL bytes to n, as CRuby's does
+   (File#truncate's shape); a negative n is CRuby's Errno::EINVAL */
+sp_int sp_StringIO_truncate(sp_StringIO *s, sp_int l) {
+  sio_sync(s);
+  if (l < 0) sp_raise_cls("Errno::EINVAL", "Invalid argument");
+  sio_check_write(s);
+  if (l < s->len) { sio_own(s); s->len = l; s->buf[l] = '\0'; sio_publish(s); }
+  else if (l > s->len) {
+    int64_t pos = s->pos;
+    s->pos = s->len;
+    sio_grow(s, l - s->len);
+    memset(s->buf + s->len, 0, (size_t)(l - s->len));
+    s->len = l; s->buf[l] = '\0';
+    s->pos = pos;
+    sio_publish(s);
+  }
+  return 0;
+}
 void sp_StringIO_close(sp_StringIO *s) { s->closed |= SIO_SIDES; }
 sp_bool sp_StringIO_closed_p(sp_StringIO *s) { return (s->closed & SIO_SIDES) == SIO_SIDES; }
 /* #close_read / #close_write: CRuby's strio_close_read / _write -- an

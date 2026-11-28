@@ -4577,7 +4577,7 @@ static int mrv_jumps(const NodeTable *nt, int v) {
     const int *bb = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
     return bn > 0 && mrv_jumps(nt, bb[bn - 1]);
   }
-  return k == NK_ReturnNode || k == NK_BreakNode || k == NK_NextNode || k == NK_RedoNode || k == NK_RetryNode;
+  return nt_is_jump(nt, v);
 }
 /* Does the subtree under `root` write a variable -- any, or the one named
    `vn` when it is given? Past the depth it follows, it answers that it may. */
@@ -30713,6 +30713,26 @@ static int mms_symbol_guard(Compiler *c, NodeTable *nt, int like, int raise, int
    super`). The def is marked (mm_super_raise): the message is a method
    call's, so a variable-like call, whose error is NameError's, is not
    split to it. */
+/* "#{head}#{name}#{mid}#{self.class}" */
+static int mms_message(NodeTable *nt, int sp, int nmsg, const char *head, const char *mid, int kernel_class) {
+  int em = fwd_new_node_like(nt, sp, "InterpolatedStringNode");
+  int h1 = fwd_new_node_like(nt, sp, "StringNode"), h2 = fwd_new_node_like(nt, sp, "StringNode");
+  nt_node_set_str(nt, h1, "unescaped", head);
+  nt_node_set_str(nt, h1, "content", head);
+  nt_node_set_str(nt, h2, "unescaped", mid);
+  nt_node_set_str(nt, h2, "content", mid);
+  int e1 = fwd_new_node_like(nt, sp, "EmbeddedStatementsNode"), e2 = fwd_new_node_like(nt, sp, "EmbeddedStatementsNode");
+  nt_node_set_ref(nt, e1, "statements", cdef_stmts(nt, nmsg));
+  int who = fwd_new_call(nt, fwd_new_node_like(nt, sp, "SelfNode"), "class", -1);
+  /* (Kernel#class, the class the object is: for a blank slate, which has
+     none, or past a program's own `class`; not for a subclass of a builtin
+     such as Hash, whose builtin `class` would name Hash) */
+  if (kernel_class) nt_mark_builtin_call(nt, who);
+  nt_node_set_ref(nt, e2, "statements", cdef_stmts(nt, who));
+  int parts[4] = { h1, e1, h2, e2 };
+  nt_node_set_arr(nt, em, "parts", parts, 4);
+  return em;
+}
 static int mms_rewrite(Compiler *c, int def) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, *parent = NULL;
@@ -30762,6 +30782,25 @@ static int mms_rewrite(Compiler *c, int def) {
     /* (a super among the arguments: `super(:a, super(:b))`, whose inner raise comes first) */
     if (mm_has_super(nt, a)) return 0;
   }
+  /* (the wording is the called name's, as received: CRuby's reason for the miss. A body that writes the first
+     parameter has it read at entry into a local of its own) */
+  const char *recv_nm = rn > 0 && nt_kind(nt, req[0]) == NK_RequiredParameterNode ? nt_str(nt, req[0], "name") : NULL;
+  /* (a private or protected def under a run-time condition: reflection answers as if it ran, so the plain message) */
+  if (recv_nm && elab_hidden_may_not_run(c, s->class_id)) recv_nm = NULL;
+  int body = nt_ref(nt, def, "body"), entry = -1;
+  char entry_nm[32] = "";
+  if (recv_nm && subtree_writes_var(c, body, recv_nm, VW_LOCAL)) {
+    int bn = 0; const int *bs = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    if (bn > 0 && bn < 4096) {
+      snprintf(entry_nm, sizeof entry_nm, "__mms_n%d", def);
+      scope_local_intern(s, entry_nm);
+      entry = fwd_new_node_like(nt, bs[0], "LocalVariableWriteNode");
+      nt_node_set_str(nt, entry, "name", entry_nm);
+      nt_node_set_int(nt, entry, "depth", 0);
+      nt_node_set_ref(nt, entry, "value", mms_local(nt, bs[0], recv_nm, 0));
+    } else recv_nm = NULL;
+  }
+  int entry_end = nt->count;
   int mark = nt->count;
   parent = an_parent_map(nt);
   if (!parent) return 0;
@@ -30801,23 +30840,24 @@ static int mms_rewrite(Compiler *c, int def) {
       nt_node_set_ref(nt, hold, "value", list);
       list = mms_local(nt, sp, held, 0);
     }
-    /* "undefined method '#{name}' for an instance of #{self.class}" */
-    int em = fwd_new_node_like(nt, sp, "InterpolatedStringNode");
-    int h1 = fwd_new_node_like(nt, sp, "StringNode"), h2 = fwd_new_node_like(nt, sp, "StringNode");
-    nt_node_set_str(nt, h1, "unescaped", "undefined method '");
-    nt_node_set_str(nt, h1, "content", "undefined method '");
-    nt_node_set_str(nt, h2, "unescaped", "' for an instance of ");
-    nt_node_set_str(nt, h2, "content", "' for an instance of ");
-    int e1 = fwd_new_node_like(nt, sp, "EmbeddedStatementsNode"), e2 = fwd_new_node_like(nt, sp, "EmbeddedStatementsNode");
-    nt_node_set_ref(nt, e1, "statements", cdef_stmts(nt, nmsg));
-    int who = fwd_new_call(nt, fwd_new_node_like(nt, sp, "SelfNode"), "class", -1);
-    /* (Kernel#class, the class the object is: for a blank slate, which has
-       none, or past a program's own `class`; not for a subclass of a builtin
-       such as Hash, whose builtin `class` would name Hash) */
-    if (blank || own_class) nt_mark_builtin_call(nt, who);
-    nt_node_set_ref(nt, e2, "statements", cdef_stmts(nt, who));
-    int parts[4] = { h1, e1, h2, e2 };
-    nt_node_set_arr(nt, em, "parts", parts, 4);
+    /* "undefined method '#{name}' for an instance of #{self.class}", or
+       "private method '#{name}' called for ..." when the name method_missing received is private or protected */
+    int em = mms_message(nt, sp, nt_clone_subtree(nt, nmsg), "undefined method '", "' for an instance of ", blank || own_class);
+    const char *vis[2][2] = { { "protected_method_defined?", "protected method '" }, { "private_method_defined?", "private method '" } };
+    for (int v = 0; v < 2 && recv_nm; v++) {
+      int k = fwd_new_call(nt, fwd_new_node_like(nt, sp, "SelfNode"), "class", -1);
+      if (blank || own_class) nt_mark_builtin_call(nt, k);
+      int ifn = fwd_new_node_like(nt, sp, "IfNode"), el = fwd_new_node_like(nt, sp, "ElseNode");
+      int q = fwd_new_call(nt, k, vis[v][0], entry >= 0 ? mms_local(nt, sp, entry_nm, dep[i]) : mms_local(nt, sp, recv_nm, dep[i]));
+      /* (Module's own query: a class's override of it does not run for the message) */
+      nt_mark_builtin_call(nt, q);
+      nt_node_set_int(nt, q, "mm_vis_query", 1);
+      nt_node_set_ref(nt, ifn, "predicate", q);
+      nt_node_set_ref(nt, ifn, "statements", cdef_stmts(nt, mms_message(nt, sp, nt_clone_subtree(nt, nmsg), vis[v][1], "' called for an instance of ", blank || own_class)));
+      nt_node_set_ref(nt, el, "statements", cdef_stmts(nt, em));
+      nt_node_set_ref(nt, ifn, "subsequent", el);
+      em = ifn;
+    }
     int raise = disp_raise_parts_named(c, NULL, name, em, -1, list, 0, 0);
     if (guarded) raise = mms_symbol_guard(c, nt, sp, raise, nt_clone_subtree(nt, name), dep[i]);
     if (hold >= 0) raise = disp_ahead(nt, &hold, 1, raise);
@@ -30834,6 +30874,19 @@ static int mms_rewrite(Compiler *c, int def) {
   for (int j = mark; j < nt->count; j++) {
     c->nscope[j] = c->nscope[sup[0]];
     if (c->node_cbody && j < c->node_cap && sup[0] < c->node_cap) c->node_cbody[j] = c->node_cbody[sup[0]];
+  }
+  if (entry >= 0) {
+    int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
+    for (int j = entry_end - 2; j < entry_end; j++) {
+      c->nscope[j] = c->nscope[bs[0]];
+      if (c->node_cbody && j < c->node_cap && bs[0] < c->node_cap) c->node_cbody[j] = c->node_cbody[bs[0]];
+    }
+    int *nb = malloc(sizeof(int) * (size_t)(bn + 1));
+    if (!nb) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    nb[0] = entry;
+    memcpy(nb + 1, bs, sizeof(int) * (size_t)bn);
+    nt_node_set_arr(nt, body, "body", nb, bn + 1);
+    free(nb);
   }
   return 1;
 }

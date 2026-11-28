@@ -309,8 +309,64 @@ long long rb_num2ll(VALUE value) {
         rb_raise(rb_eTypeError,"no implicit conversion from string");
     return (long long)rb_num2long(value);
 }
-/* NUM2ULONG: a negative number wraps, as CRuby's rb_num2ulong */
-unsigned long rb_num2ulong(VALUE value) { return (unsigned long)rb_num2long(value); }
+unsigned int rb_num2uint(VALUE value) {
+    long number=rb_num2long(value);
+    if(number>(long)UINT_MAX)rb_raise(rb_eRangeError,"integer %ld too big to convert to 'unsigned int'",number);
+    if(number<INT_MIN)rb_raise(rb_eRangeError,"integer %ld too small to convert to 'unsigned int'",number);
+    return (unsigned int)number;
+}
+short rb_num2short(VALUE value) {
+    long number=rb_num2long(value);
+    if(number>SHRT_MAX)rb_raise(rb_eRangeError,"integer %ld too big to convert to 'short'",number);
+    if(number<SHRT_MIN)rb_raise(rb_eRangeError,"integer %ld too small to convert to 'short'",number);
+    return (short)number;
+}
+unsigned short rb_num2ushort(VALUE value) {
+    long number=rb_num2long(value);
+    if(number>USHRT_MAX)rb_raise(rb_eRangeError,"integer %ld too big to convert to 'unsigned short'",number);
+    if(number<SHRT_MIN)rb_raise(rb_eRangeError,"integer %ld too small to convert to 'unsigned short'",number);
+    return (unsigned short)number;
+}
+/* NUM2CHR: a String's first byte, else the number's low byte, as CRuby's rb_num2char_inline */
+char rb_num2chr(VALUE value) {
+    if(RB_TYPE_P(value,T_STRING) && RSTRING_LEN(value)>=1)return RSTRING_PTR(value)[0];
+    return (char)(rb_num2int(value)&0xff);
+}
+/* NUM2ULONG / NUM2ULL as CRuby's rb_num2ulong / rb_num2ull: a negative number
+ * down to the signed minimum wraps, a Bignum or a Float up to the unsigned
+ * maximum converts, past either end raises CRuby's RangeError */
+size_t sp_bigint_to_le_bytes(sp_Bigint *, unsigned char *, size_t);
+static unsigned long long num2unsigned(VALUE value,const char *type) {
+    sp_RbVal number=sp_cext_rbval(value);
+    if(number.tag==SP_TAG_BIGINT) {
+        sp_Bigint *b=(sp_Bigint *)number.v.p;
+        int negative=sp_bigint_sign(b)<0;
+        /* (a negative Bignum is a magnitude here: -(2**63), which a Bignum may hold, still wraps) */
+        if(sp_bigint_bit_length(b)>64)
+            rb_raise(rb_eRangeError,negative ? "bignum out of range of %s" : "bignum too big to convert into '%s'",type);
+        unsigned char bytes[8]={0};
+        sp_bigint_to_le_bytes(b,bytes,sizeof bytes);
+        unsigned long long n=0;
+        for(int i=7;i>=0;i--)n=(n<<8)|bytes[i];
+        if(!negative)return n;
+        if(n>9223372036854775808ULL)rb_raise(rb_eRangeError,"bignum out of range of %s",type);
+        return 0ULL-n;
+    }
+    if(number.tag==SP_TAG_FLT) {
+        double d=number.v.f;
+        if(d<9223372036854775808.0 && d>-9223372036854775809.0)return (unsigned long long)(long long)d;
+        if(d>=0 && d<18446744073709551616.0)return (unsigned long long)d;
+        char text[32];
+        if(isnan(d))snprintf(text,sizeof text,"NaN");
+        else if(isinf(d))snprintf(text,sizeof text,d<0?"-Inf":"Inf");
+        else snprintf(text,sizeof text,"%-.10g",d);
+        /* (CRuby names Integer for unsigned long here, the type for unsigned long long) */
+        rb_raise(rb_eRangeError,"float %s out of range of %s",text,strcmp(type,"unsigned long") ? type : "integer");
+    }
+    return (unsigned long long)rb_num2long(value);
+}
+unsigned long rb_num2ulong(VALUE value) { return (unsigned long)num2unsigned(value,"unsigned long"); }
+unsigned long long rb_num2ull(VALUE value) { return num2unsigned(value,"unsigned long long"); }
 VALUE rb_ull2inum(unsigned long long number) {
     if(number<=(unsigned long long)INT64_MAX)return sp_cext_value(sp_box_int((int64_t)number));
     /* past the word: twice its upper 63 bits, plus its low bit */
@@ -395,6 +451,11 @@ int rb_proc_arity(VALUE proc) {
 void rb_ext_ractor_safe(bool safe) { (void)safe; }
 /* StringValue's conversion: what to_str answered (Qundef when the object has
  * no to_str), checked as CRuby's rb_string_value checks it */
+VALUE sp_cext_check_convert(VALUE value,int type,const char *tname,const char *method,VALUE converted) {
+    if(converted==Qnil || rb_type(converted)==type)return converted;
+    const char *name=rb_class2name(rb_obj_class(value));
+    rb_raise(rb_eTypeError,"can't convert %s to %s (%s#%s gives %s)",name,tname,name,method,rb_class2name(rb_obj_class(converted)));
+}
 VALUE sp_cext_to_str(VALUE value,VALUE converted) {
     const char *name=value==Qnil ? "nil" : value==Qtrue ? "true" : value==Qfalse ? "false" : rb_class2name(rb_obj_class(value));
     if(converted==Qundef)rb_raise(rb_eTypeError,"no implicit conversion of %s into String",name);
@@ -581,12 +642,57 @@ VALUE rb_enc_associate_index(VALUE value,int index) {
     return rb_enc_associate(value,encoding);
 }
 VALUE rb_utf8_str_new_cstr(const char *bytes) { return rb_utf8_str_new(bytes,(long)strlen(bytes)); }
+VALUE rb_enc_str_new(const char *bytes,long length,rb_encoding *encoding) {
+    /* not answered as UTF-8: a String carries no US-ASCII mark, and these bytes would then decode */
+    if(encoding==&usascii && bytes)
+        for(long i=0;i<length;i++)
+            if((unsigned char)bytes[i]>=0x80)rb_raise(rb_eArgError,"a US-ASCII String of non-ASCII bytes is not supported");
+    VALUE value=rb_str_new(bytes,length);
+    return encoding ? rb_enc_associate(value,encoding) : value;
+}
+const char *rb_enc_name(rb_encoding *encoding) { return encoding->name; }
+int rb_enc_mbmaxlen(rb_encoding *encoding) { return encoding==&utf8 || encoding==&utf16le || encoding==&utf16be ? 4 : 1; }
+static unsigned int utf8_codepoint(const unsigned char *p,const unsigned char *e,int *length) {
+    unsigned int c=p[0];
+    int n=c<0x80 ? 1 : (c&0xe0)==0xc0 ? 2 : (c&0xf0)==0xe0 ? 3 : (c&0xf8)==0xf0 ? 4 : 0;
+    if(!n || e-p<n)return 0xffffffffu;
+    if(n==1) { *length=1;return c; }
+    unsigned int cp=c&(0x7fu>>n);
+    for(int i=1;i<n;i++) { if((p[i]&0xc0)!=0x80)return 0xffffffffu; cp=(cp<<6)|(p[i]&0x3fu); }
+    static const unsigned int least[]={0,0,0x80,0x800,0x10000};
+    if(cp<least[n] || cp>0x10ffff || (cp>=0xd800 && cp<=0xdfff))return 0xffffffffu;
+    *length=n;return cp;
+}
+unsigned int rb_enc_codepoint_len(const char *p,const char *e,int *length,rb_encoding *encoding) {
+    if(e<=p)rb_raise(rb_eArgError,"empty string");
+    const unsigned char *u=(const unsigned char *)p;
+    unsigned int cp;
+    int n=1;
+    if(encoding==&utf8)cp=utf8_codepoint(u,(const unsigned char *)e,&n);
+    else if(encoding==&ascii8bit)cp=u[0];
+    else if(encoding==&usascii)cp=u[0]<0x80 ? u[0] : 0xffffffffu;
+    else rb_raise(rb_eArgError,"%s codepoints are not supported",encoding->name);
+    if(cp==0xffffffffu)rb_raise(rb_eArgError,"invalid byte sequence in %s",encoding->name);
+    if(length)*length=n;
+    return cp;
+}
+VALUE rb_str_new_frozen(VALUE value) {
+    if(rb_type(value)!=T_STRING)rb_raise(rb_eTypeError,"expected a String");
+    sp_RbVal r=sp_cext_rbval(value);
+    if(!(r.tag==SP_TAG_OBJ && r.cls_id==SP_BUILTIN_STRBUF) || sp_String_is_frozen(r.v.p))return value;
+    VALUE copy=rb_str_new(RSTRING_PTR(value),RSTRING_LEN(value));
+    rb_enc_associate_index(copy,rb_enc_get_index(value));
+    return rb_str_freeze(copy);
+}
 VALUE rb_enc_interned_str_cstr(const char *bytes,rb_encoding *encoding) {
     VALUE value=rb_utf8_str_new_cstr(bytes);
     if(encoding==&ascii8bit)sp_String_force_encoding(string(value),1);
     return rb_str_freeze(value);
 }
 extern sp_bool sp_str_valid_encoding(const char *);
+int sp_cext_enc_coderange(VALUE value) {
+    return sp_str_is_ascii7(RSTRING_PTR(value)) ? ENC_CODERANGE_7BIT : ENC_CODERANGE_UNKNOWN;
+}
 int rb_enc_str_coderange(VALUE value) {
     const char *bytes=RSTRING_PTR(value);
     if(sp_str_ascii_only(bytes))return ENC_CODERANGE_7BIT;
@@ -609,6 +715,44 @@ long sp_cext_string_len(VALUE v) {
 }
 VALUE rb_str_cat(VALUE v,const char *s,long len) { if(len<0)rb_raise(rb_eArgError,"negative string size");sp_String_append_n(string(v),s,(size_t)len);return v; }
 VALUE rb_str_cat_cstr(VALUE v,const char *s) { return rb_str_cat(v,s,(long)strlen(s)); }
+static sp_String *writable_string(VALUE v) {
+    sp_String *s=string(v);
+    if(sp_String_is_immutable(s))sp_raise_frozen_str(s->data);
+    return s;
+}
+static void string_room(sp_String *s,long len) {
+    if(len>INT64_MAX/2-64)rb_raise(rb_eArgError,"string size too big");
+    if(!sp_fd_grow(s,len))rb_raise(rb_eNoMemError,"string allocation failed");
+}
+/* the bytes past the old length are zero, where CRuby leaves them unset */
+VALUE rb_str_resize(VALUE v,long len) {
+    if(len<0)rb_raise(rb_eArgError,"negative string size (or size too big)");
+    sp_String *s=writable_string(v);
+    if(len>s->len) { string_room(s,len);memset(s->data+s->len,0,(size_t)(len-s->len)); }
+    s->len=len;s->data[len]=0;sp_fd_publish(s);
+    return v;
+}
+/* the extension is about to write the bytes: what was cached of them is dropped now */
+void rb_str_modify(VALUE v) { sp_fd_publish(writable_string(v)); }
+void rb_str_modify_expand(VALUE v,long expand) {
+    if(expand<0)rb_raise(rb_eArgError,"negative expanding string size");
+    sp_String *s=writable_string(v);
+    if(expand>INT64_MAX/2-64-s->len)rb_raise(rb_eArgError,"string size too big");
+    string_room(s,s->len+expand);sp_fd_publish(s);
+}
+void rb_str_set_len(VALUE v,long len) {
+    sp_String *s=writable_string(v);
+    if(len<0||len>s->cap)rb_raise(rb_eArgError,"probable buffer overflow: %ld for %ld",len,(long)s->cap);
+    s->len=len;s->data[len]=0;sp_fd_publish(s);
+}
+VALUE rb_str_buf_new(long capacity) {
+    if(capacity<0)rb_raise(rb_eArgError,"negative string size (or size too big)");
+    VALUE v=rb_str_new("",0);
+    sp_String *s=string(v);
+    /* a growth lays out a fresh payload header, which loses the ASCII-8BIT mark until it is published */
+    string_room(s,capacity);sp_fd_publish(s);
+    return v;
+}
 static sp_PolyArray *array(VALUE value) {
     sp_RbVal r=sp_cext_rbval(value);
     if(r.tag==SP_TAG_OBJ && r.cls_id==SP_BUILTIN_POLY_ARRAY)return r.v.p;

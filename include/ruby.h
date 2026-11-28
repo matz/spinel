@@ -6,7 +6,9 @@
    header as its config.h does: the GNU / Darwin feature macros, so a
    -std=c11 build still declares clock_gettime and getpid, and <time.h>,
    <unistd.h>, bool and rb_pid_t (sqlite3 keeps a struct timespec deadline
-   and the pid that opened the database) */
+   and the pid that opened the database), and the C library headers it
+   includes on every platform, so memcpy, calloc, snprintf, isspace, errno
+   and va_list need no include of the extension's own (ed25519, lz4-ruby) */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE 1
 #endif
@@ -20,8 +22,15 @@
 #include <stdbool.h>
 #include <time.h>
 #include <sys/types.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+#include <errno.h>
 #ifndef _WIN32
 #include <unistd.h>
+#include <strings.h>
 #endif
 
 #ifdef __cplusplus
@@ -90,6 +99,8 @@ static inline SIGNED_VALUE sp_cext_fix2long(VALUE v) {
 #define LONG2FIX INT2FIX
 #define FIX2LONG(v) sp_cext_fix2long((VALUE)(v))
 #define FIX2INT(v) ((int)FIX2LONG(v))
+#define RB_INT2FIX INT2FIX
+#define FIX2ULONG(v) ((unsigned long)FIX2LONG(v))
 int rb_num2int(VALUE);
 VALUE rb_ll2inum(long long);
 VALUE rb_float_new(double);
@@ -104,10 +115,24 @@ long long rb_num2ll(VALUE);
 #define NUM2LL(v) rb_num2ll((VALUE)(v))
 unsigned long rb_num2ulong(VALUE);
 #define NUM2ULONG(v) rb_num2ulong((VALUE)(v))
+unsigned long long rb_num2ull(VALUE);
+#define NUM2ULL(v) rb_num2ull((VALUE)(v))
 #define NUM2SIZET(v) ((size_t)rb_num2ulong((VALUE)(v)))
+/* the narrower conversions take CRuby's ranges: a negative number down to the
+   signed type's minimum wraps, past either end raises its RangeError */
+unsigned int rb_num2uint(VALUE);
+short rb_num2short(VALUE);
+unsigned short rb_num2ushort(VALUE);
+char rb_num2chr(VALUE);
+#define NUM2UINT(v) rb_num2uint((VALUE)(v))
+#define FIX2UINT(v) rb_num2uint((VALUE)(v))
+#define NUM2SHORT(v) rb_num2short((VALUE)(v))
+#define NUM2USHORT(v) rb_num2ushort((VALUE)(v))
+#define NUM2CHR(v) rb_num2chr((VALUE)(v))
 VALUE rb_ull2inum(unsigned long long);
 #define ULL2NUM(v) rb_ull2inum((unsigned long long)(v))
 #define ULONG2NUM(v) ULL2NUM((unsigned long)(v))
+#define UINT2NUM(v) ULL2NUM((unsigned int)(v))
 #define SIZET2NUM(v) ULL2NUM((size_t)(v))
 double rb_num2dbl(VALUE);
 #define NUM2DBL(v) rb_num2dbl((VALUE)(v))
@@ -210,6 +235,11 @@ char *sp_cext_string_ptr(VALUE);
 long sp_cext_string_len(VALUE);
 #define RSTRING_PTR(v) sp_cext_string_ptr(v)
 #define RSTRING_LEN(v) sp_cext_string_len(v)
+#define RSTRING_END(v) (RSTRING_PTR(v) + RSTRING_LEN(v))
+/* a frozen String of the same bytes and encoding: the String itself when it is frozen already */
+VALUE rb_str_new_frozen(VALUE);
+/* CRuby's locale-independent ctype (ruby/internal/ctype.h) */
+static inline int rb_isspace(int c) { return c == ' ' || ('\t' <= c && c <= '\r'); }
 char *sp_cext_string_cstr(VALUE);
 #define StringValuePtr(v) sp_cext_string_ptr((v))
 #define StringValueCStr(v) sp_cext_string_cstr((v))
@@ -217,6 +247,16 @@ VALUE rb_str_cat(VALUE, const char *, long);
 VALUE rb_str_cat_cstr(VALUE, const char *);
 #define rb_str_buf_cat rb_str_cat
 #define rb_str_buf_cat2 rb_str_cat_cstr
+/* a String filled in place through RSTRING_PTR: grown or cut to a length,
+   checked writable, or set to the length the extension wrote */
+VALUE rb_str_resize(VALUE, long);
+void rb_str_modify(VALUE);
+void rb_str_modify_expand(VALUE, long);
+void rb_str_set_len(VALUE, long);
+VALUE rb_str_buf_new(long);
+/* $VERBOSE is CRuby's default false: rb_warn prints, rb_warning does not */
+void rb_warn(const char *, ...);
+void rb_warning(const char *, ...);
 VALUE rb_str_plus(VALUE, VALUE);
 VALUE rb_sym2str(VALUE);
 int rb_proc_arity(VALUE);
@@ -267,6 +307,8 @@ void rb_set_errinfo(VALUE);
 #endif
 void rb_raise(VALUE, const char *, ...) SP_CEXT_NORETURN;
 void rb_exc_raise(VALUE) SP_CEXT_NORETURN;
+#define UNLIMITED_ARGUMENTS (-1)
+void rb_error_arity(int, int, int) SP_CEXT_NORETURN;
 void rb_jump_tag(int);
 void rb_sys_fail(const char *) SP_CEXT_NORETURN;
 void rb_bug(const char *, ...) SP_CEXT_NORETURN;
@@ -288,6 +330,8 @@ void *sp_cext_no_layout(VALUE) SP_CEXT_REFUSED("CRuby object layout is not provi
 #else
 VALUE rb_eval_string(const char *) SP_CEXT_REFUSED("Ruby eval requires the C extension literal scanner");
 #endif
+/* as CRuby's ruby.h reaches it through intern.h: jaro_winkler calls st_hash with ruby.h alone */
+#include "ruby/st.h"
 
 #ifdef __cplusplus
 }

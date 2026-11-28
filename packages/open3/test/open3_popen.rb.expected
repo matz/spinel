@@ -1,0 +1,12 @@
+"got hello\n"
+"warn\n"
+[true, 3]
+["abc", "", true, false]
+"MIXED CASE\n"
+true
+["err\n", "out\n"]
+0
+["42", "/"]
+""
+true
+Errno::ENOENT

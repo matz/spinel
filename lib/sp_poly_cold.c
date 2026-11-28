@@ -1991,6 +1991,7 @@ const char *sp_str_format_polyarr(const char *fmt, sp_PolyArray *a) {
   char *buf = (char *)malloc(cap);
   if (!buf) { perror("malloc"); exit(1); }
   size_t out = 0; sp_int idx = 0; const char *p = fmt;
+  int anybin = 0;   /* a BINARY %s argument makes the result BINARY, as CRuby's format does */
   /* CRuby refuses to mix numbered (%1$s), sequential (%s) and named (%<a>d)
      references in one format string (#3723) */
   sp_bool used_numbered = FALSE, used_sequential = FALSE, used_named = FALSE;
@@ -2233,6 +2234,7 @@ else if (conv == 's' || conv == 'p') {
          conversion over the inspect text (C's %p is a pointer). */
       const char *sv = (conv == 's') ? sp_poly_to_s(v) : sp_poly_inspect(v);
       if (!sv) sv = "";
+      if (conv == 's' && sp_str_is_binary(sv)) anybin = 1;
       /* The field is composed by hand: snprintf's %s counts BYTES, so a width
          or a precision fell in the middle of a multibyte character (`%.1s` of
          "日本" cut it in half, `%-6s` padded it by its byte count), it stops at
@@ -2307,7 +2309,7 @@ else {
     free(wide);
   }
   buf[out] = 0;
-  char *r = sp_str_alloc(out); memcpy(r, buf, out); free(buf); return r;
+  char *r = sp_str_alloc(out); memcpy(r, buf, out); free(buf); if (anybin) sp_str_mark_binary(r); return r;
 }
 
 /* A grouped redirection shares one open file description across its slots. */

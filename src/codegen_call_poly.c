@@ -171,8 +171,11 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     emit_boxed_array_read(c, id, recv, name, argv[0], "sp_poly_arr_sample_n", BOPE_BOXED_ARRAY_ONLY, 0, b);
     return 1;
   }
-  /* values_at takes any number of indices; collect them into a poly array. */
-  if (recv >= 0 && rt == TY_POLY && argc >= 1 && nt_ref(nt, id, "block") < 0 &&
+  /* values_at takes any number of indices, none too (`s.values_at` answers
+     []; the arm serves a Struct as an Array or a Hash, where the Array and
+     Hash faces alone left a Struct to NoMethodError); collect them into a
+     poly array. */
+  if (recv >= 0 && rt == TY_POLY && argc >= 0 && nt_ref(nt, id, "block") < 0 &&
       sp_streq(name, "values_at")) {
     if (!poly_name_user_claimed(c, name, argc)) {
       int ti9 = ++g_tmp;
@@ -215,6 +218,23 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       free(cv9.p);
       return 1;
     }
+  }
+  /* the thread variables of a boxed Thread (a local the program also writes
+     another value): read at run time, a value that is no Thread raising */
+  if (recv >= 0 && rt == TY_POLY && nt_ref(nt, id, "block") < 0 &&
+      ((argc == 1 && (sp_streq(name, "thread_variable_get") || sp_streq(name, "thread_variable?"))) ||
+       (argc == 2 && sp_streq(name, "thread_variable_set"))) &&
+      !poly_name_user_claimed(c, name, argc)) {
+    Buf fv; memset(&fv, 0, sizeof fv);
+    int tv = ++g_tmp, tk = ++g_tmp, tz = ++g_tmp;
+    buf_printf(&fv, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, &fv);
+    buf_printf(&fv, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tv, tk); emit_boxed(c, argv[0], &fv);
+    buf_printf(&fv, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tk, tz);
+    if (argc == 2) emit_boxed(c, argv[1], &fv); else buf_puts(&fv, "sp_box_nil()");
+    buf_printf(&fv, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_thread_tls(_t%d, \"%s\", _t%d, %d, _t%d); })", tz, tv, name, tk, argc == 2, tz);
+    emit_unbox_text(c, repr_of(c, id).as_ty, fv.p, b);
+    free(fv.p);
+    return 1;
   }
   /* resume / transfer / raise on a boxed Fiber (one read out of an Array, or
      a local that was nil first). Anything else in the slot raises

@@ -556,7 +556,11 @@ void emit_p_one(Compiler *c, int arg, Buf *b, int indent) {
     buf_puts(b, "));\n");
   }
   else if (tr.kind == RK_BOXED) {
-    buf_puts(b, "sp_puts_line(sp_poly_inspect("); emit_expr(c, arg, b);
+    /* where the program has an inspect of its own, the byte count
+       (sp_p_line): that inspect may answer a String with a NUL byte in it,
+       where a C string ends (a builtin inspect escapes the byte) */
+    buf_puts(b, any_class_defines(c, "inspect") ? "sp_p_line(sp_poly_inspect(" : "sp_puts_line(sp_poly_inspect(");
+    emit_expr(c, arg, b);
     buf_puts(b, "));\n");
   }
   else if (t == TY_UNKNOWN) {
@@ -7792,6 +7796,22 @@ static int emit_obj_class_when(Compiler *c, TyKind pt, const char *cn, int pat, 
       if (builtin_class_mixes_module(p, cn)) { emit_obj_live(c, pt, t, b); return 1; }
     }
   }
+  /* a builtin module the class has by name (`include IO::WaitReadable`):
+     the class, or a subclass whose instance the subject may hold */
+  char qb[192];
+  const char *qn = tcid < 0 ? isa_const_qualname(c->nt, pat, qb, sizeof qb) : NULL;
+  if (qn && comp_chain_includes_core(c, cid, qn)) { emit_obj_live(c, pt, t, b); return 1; }
+  if (qn && !comp_ty_value_obj(c, pt)) {
+    int first = 1;
+    for (int k = 0; k < c->nclasses; k++) {
+      if (k == cid || !is_descendant(c, k, cid) || !comp_chain_includes_core(c, k, qn)) continue;
+      if (first) buf_printf(b, obj_subject_nilable(c, pt) ? "(_t%d != NULL && (" : "((", t);
+      else buf_puts(b, " || ");
+      buf_printf(b, "_t%d->cls_id == %d", t, k);
+      first = 0;
+    }
+    if (!first) { buf_puts(b, "))"); return 1; }
+  }
   /* a builtin exception above the class table: the runtime chain answers,
      asked of a live object only (sp_exc_is_a reads the NULL otherwise) */
   Buf eb; memset(&eb, 0, sizeof eb);
@@ -10588,6 +10608,11 @@ static void emit_case_obj_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
         buf_puts(b, "; ");
         emit_int_flt_rel(b, pt == TY_INT ? sv : cv, pt == TY_INT ? cv : sv, 1, "==");
         buf_puts(b, "; })");
+      }
+      /* a Class subject against `when nil`: the Class's own nil test (a
+         struct takes no `== 0`, and the C did not build) */
+      else if (pt == TY_CLASS && nt_kind(c->nt, cond) == NK_NilNode) {
+        buf_printf(b, "sp_class_nil_p(_t%d)", t);
       }
       else {
         buf_printf(b, "(_t%d == ", t); emit_expr(c, cond, b); buf_puts(b, ")");
@@ -15191,6 +15216,15 @@ void emit_tail_value(Compiler *c, int node, Buf *b) {
       (call_names_only_void_methods(c, node) || call_misses_self_method(c, node))) {
     buf_puts(b, "((void)("); emit_expr_for_effect(c, node, b); buf_puts(b, "), ");
     emit_ret_nil(c, g_ret_type, b); buf_puts(b, ")");
+    return;
+  }
+  /* So is a yield whose block leaves by a jump at this site (`pick { return
+     :r }`): its slot is this splice's, typed for this site, where the yield
+     is typed for every site of its method (yield_hands_no_value) */
+  if (yield_hands_no_value(c, node)) {
+    buf_puts(b, "((void)("); emit_expr_for_effect(c, node, b); buf_puts(b, "), ");
+    emit_ret_nil(c, (g_result_var && g_result_ty != TY_UNKNOWN) ? g_result_ty : g_ret_type, b);
+    buf_puts(b, ")");
     return;
   }
   /* An inlined body whose tail answers a different POINTER kind than the slot
@@ -21250,7 +21284,9 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
       if (ty_is_object(yrt)) {
         int ycid = ty_object_class(yrt);
         int ymi = ycid >= 0 ? call_target(c, id, ycid, ycn, 0, NULL) : -1;
-        if (ymi >= 0 && c->scopes[ymi].yields && !block_call_takes_class_dispatch(c, id))
+        /* (a `&.` call goes on to its guard, which splices it) */
+        if (ymi >= 0 && c->scopes[ymi].yields && !block_call_takes_class_dispatch(c, id) &&
+            !sn_guard_pending(c, id))
           unsupported_feature(c, id,
             "a block-driving call to a method that yields could not be inlined "
             "(a yielding method has no standalone function to call)");
@@ -23304,8 +23340,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
   if (ty_k == NK_ParenthesesNode) {
     int pb = nt_ref(nt, id, "body"), pn = 0;
     const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
-    NodeKind lk = pn > 0 ? nt_kind(nt, ps[pn - 1]) : NK_NilNode;
-    if (lk == NK_ReturnNode || lk == NK_BreakNode || lk == NK_NextNode || lk == NK_RedoNode || lk == NK_RetryNode) {
+    if (pn > 0 && nt_is_jump(nt, ps[pn - 1])) {
       for (int i = 0; i < pn; i++) emit_stmt(c, ps[i], b, indent);
       return;
     }
@@ -25065,11 +25100,15 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
      QUALIFIED spelling raises identically and was not in this list, so
      `begin; NoSuchMod::Missing; rescue NameError; "s"; end` assigned an
      sp_Class to a `const char *` and did not build -- a program CRuby runs. */
+  /* (a poly Array tail into a slot of a scalar Array kind is converted by
+     emit_tail_value, not dropped: an inlined chain of yielding methods
+     answers the poly one where the site's slot is the Integer array) */
   else if (g_result_var && !g_result_poly &&
            (k == NK_CallNode || k == NK_ConstantReadNode ||
             k == NK_ConstantPathNode) &&
            (vty == TY_VOID || vty == TY_NIL ||
             (g_result_ty != TY_UNKNOWN && vty != g_result_ty &&
+             !(vty == TY_POLY_ARRAY && (g_result_ty == TY_STR_ARRAY || g_result_ty == TY_INT_ARRAY || g_result_ty == TY_FLOAT_ARRAY)) &&
              /* a numeric slot takes an int-ish raise result, but not a struct
                 one (an sp_Class from an unknown constant) */
              (!ty_is_numeric(g_result_ty) || !ty_is_numeric(vty))))) {

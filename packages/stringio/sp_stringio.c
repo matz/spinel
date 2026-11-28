@@ -47,6 +47,12 @@ static void sio_own(sp_StringIO *sio) {SP_GC_ROOT(sio);
    was frozen since, in CRuby's other words */
 #define SIO_NO_READ  1
 #define SIO_NO_WRITE 2
+/* the sides the open mode itself left out ("r", "w", "a"), kept apart from
+   the two above so that #close_read / #close_write can tell a side the mode
+   never had (IOError, "closing non-duplex IO") from one closed before */
+#define SIO_MODE_NO_READ  4
+#define SIO_MODE_NO_WRITE 8
+#define SIO_SIDES (SIO_NO_READ | SIO_NO_WRITE)
 static void sio_check_write(sp_StringIO *sio) {
   if ((sio->closed & SIO_NO_WRITE) || sio->ro) sp_raise_cls("IOError", "not opened for writing");
   if (sio->str ? sp_String_is_frozen(sio->str) : sio->borrowed && sp_str_is_frozen_val(sio->buf))
@@ -292,8 +298,21 @@ sp_int sp_StringIO_tell(sp_StringIO *s) { return s->pos; }
 sp_int sp_StringIO_set_pos(sp_StringIO *s, sp_int p) { if (p < 0) sp_raise_cls("Errno::EINVAL", "Invalid argument"); s->pos = p; return p; }
 sp_bool sp_StringIO_eof_p(sp_StringIO *s) { sio_check_read(s); sio_sync(s); return s->pos >= s->len; }
 sp_int sp_StringIO_truncate(sp_StringIO *s, sp_int l) { sio_sync(s); if (l < 0) l = 0; sio_check_write(s); if (l < s->len) { sio_own(s); s->len = l; s->buf[l] = '\0'; sio_publish(s); } return 0; }
-void sp_StringIO_close(sp_StringIO *s) { s->closed = SIO_NO_READ | SIO_NO_WRITE; }
-sp_bool sp_StringIO_closed_p(sp_StringIO *s) { return s->closed == (SIO_NO_READ | SIO_NO_WRITE); }
+void sp_StringIO_close(sp_StringIO *s) { s->closed |= SIO_SIDES; }
+sp_bool sp_StringIO_closed_p(sp_StringIO *s) { return (s->closed & SIO_SIDES) == SIO_SIDES; }
+/* #close_read / #close_write: CRuby's strio_close_read / _write -- an
+   IOError for a side the open mode never had, nil otherwise (again too) */
+void sp_StringIO_close_read(sp_StringIO *s) {
+  if (s->closed & SIO_MODE_NO_READ) sp_raise_cls("IOError", "closing non-duplex IO for reading");
+  s->closed |= SIO_NO_READ;
+}
+void sp_StringIO_close_write(sp_StringIO *s) {
+  if (s->closed & SIO_MODE_NO_WRITE) sp_raise_cls("IOError", "closing non-duplex IO for writing");
+  s->closed |= SIO_NO_WRITE;
+}
+sp_bool sp_StringIO_closed_read_p(sp_StringIO *s) { return (s->closed & SIO_NO_READ) != 0; }
+sp_bool sp_StringIO_closed_write_p(sp_StringIO *s) { return (s->closed & SIO_NO_WRITE) != 0; }
+sp_int sp_StringIO_set_lineno(sp_StringIO *s, sp_int n) { s->lineno = n; return n; }
 sp_StringIO *sp_StringIO_flush(sp_StringIO *s) { return s; }
 sp_bool sp_StringIO_sync(sp_StringIO *s) { (void)s; return 1; }
 sp_bool sp_StringIO_isatty(sp_StringIO *s) { (void)s; return 0; }
@@ -669,6 +688,7 @@ sp_StringIO *sp_StringIO_new_hm(sp_int cls_id, sp_String *str, const char *mode)
   if (m0 == 'w') sp_StringIO_truncate(s, 0);
   if (m0 == 'a') s->pos = s->len;
   s->closed = sio_mode_sides(mode);
+  s->closed |= s->closed << 2;
   return s;
 }
 /* StringIO.new: over a String of its own, which #string answers */
@@ -691,6 +711,7 @@ void sp_StringIO_init_hm(sp_StringIO *s, sp_int cls_id, sp_String *str, const ch
   if (m0 == 'w') sp_StringIO_truncate(s, 0);
   if (m0 == 'a') s->pos = s->len;
   s->closed = sio_mode_sides(mode);
+  s->closed |= s->closed << 2;
 }
 void sp_StringIO_init_hn(sp_StringIO *s, sp_int cls_id) {SP_GC_ROOT(s);
   sp_StringIO_init_h(s, cls_id, sp_String_new_fresh(sp_str_empty));
@@ -729,4 +750,47 @@ sp_String *sp_StringIO_string_h(sp_StringIO *s) {SP_GC_ROOT(s);
     sio_sync(s);
   }
   return s->str;
+}
+
+/* #ungetc / #ungetbyte, the bytes (stringio.rb turns an Integer into them):
+   CRuby's strio_unget_bytes. They go back in front of pos, over the bytes
+   read last; more of them than pos push the rest of the buffer right, and
+   a pos past the end pads it with NULs first. A closed-for-reading stream
+   raises, a frozen String does too (it cannot change). */
+void sp_StringIO_ungetbytes(sp_StringIO *s, const char *d) {SP_GC_ROOT(s);SP_GC_ROOT_STR(d);
+  sio_check_read(s);
+  int64_t dl = (int64_t)sp_str_byte_len(d);
+  if (dl == 0) return;
+  if (s->str ? sp_String_is_frozen(s->str) : s->borrowed && sp_str_is_frozen_val(s->buf))
+    sp_raise_cls("IOError", "not modifiable string");
+  /* the bytes may be the stream's own (s.ungetc(s.string)): copy them
+     before the buffer moves */
+  char *copy = (char *)malloc((size_t)dl);
+  if (!copy) sp_oom_die();
+  memcpy(copy, d, (size_t)dl);
+  if (!sio_trylock(s)) sio_lock_wait(s);
+  sio_sync(s);
+  int64_t pos = s->pos, len = s->len, rest = pos - len;
+  int64_t newlen = len;
+  if (dl > pos) newlen = len + (dl - (rest < 0 ? pos : len));
+  else if (rest > 0) newlen = len + rest;
+  /* grow to newlen: sio_grow reserves pos + need */
+  s->pos = 0;
+  sio_grow(s, newlen);
+  s->pos = pos;
+  char *b = s->buf;
+  if (dl > pos) {
+    if (rest < 0) memmove(b + dl, b + pos, (size_t)(-rest));
+    pos = 0;
+  } else {
+    if (rest > 0) memset(b + len, 0, (size_t)rest);
+    pos -= dl;
+  }
+  memcpy(b + pos, copy, (size_t)dl);
+  s->pos = pos;
+  s->len = newlen;
+  b[s->len] = '\0';
+  sio_publish(s);
+  sio_unlock(s);
+  free(copy);
 }

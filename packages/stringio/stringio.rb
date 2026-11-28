@@ -86,6 +86,13 @@ module StringIOPackage
   native_method :eof,      [], :bool,    "sp_StringIO_eof_p"
   native_method :close,    [], :void,    "sp_StringIO_close"
   native_method :closed?,  [], :bool,    "sp_StringIO_closed_p"
+  native_method :close_read,    [], :nil,  "sp_StringIO_close_read"
+  native_method :close_write,   [], :nil,  "sp_StringIO_close_write"
+  native_method :closed_read?,  [], :bool, "sp_StringIO_closed_read_p"
+  native_method :closed_write?, [], :bool, "sp_StringIO_closed_write_p"
+  native_method :lineno=,  [:int], :int, "sp_StringIO_set_lineno"
+  # the bytes #ungetc / #ungetbyte push back (below, in Ruby)
+  native_method :__ungetbytes, [:string], :nil, "sp_StringIO_ungetbytes"
   native_method :sync,     [], :bool,    "sp_StringIO_sync"
   native_method :isatty,   [], :bool,    "sp_StringIO_isatty"
   native_method :tty?,     [], :bool,    "sp_StringIO_isatty"
@@ -190,5 +197,81 @@ class StringIO
       yield getbyte
     end
     self
+  end
+
+  def each_codepoint
+    while (ch = getc)
+      yield ch.ord
+    end
+    self
+  end
+
+  # #ungetc / #ungetbyte: push a String's bytes (an Integer: the character
+  # of that codepoint, or that byte) back in front of the position, as
+  # CRuby's StringIO does; nil pushes nothing. Both answer nil.
+  def ungetc(c)
+    return nil if c.nil?
+    if c.is_a?(Integer)
+      __ungetbytes(c.chr(Encoding::UTF_8))
+    else
+      __ungetbytes(c.to_str)
+    end
+    nil
+  end
+
+  def ungetbyte(c)
+    return nil if c.nil?
+    if c.is_a?(Integer)
+      __ungetbytes((c & 0xff).chr)
+    else
+      __ungetbytes(c.to_str)
+    end
+    nil
+  end
+
+  # printf: the formatted String, written; nil, as IO#printf answers
+  def printf(fmt, *args)
+    write(format(fmt, *args))
+    nil
+  end
+
+  # write_nonblock never blocks on a String: it is #write
+  def write_nonblock(s, exception: true)
+    write(s)
+  end
+
+  # A StringIO is always in sync, and binary mode changes nothing about its
+  # bytes here (the String keeps its encoding)
+  def sync=(v)
+    v
+  end
+
+  def binmode
+    self
+  end
+
+  # The encoding is the String's: spinel's Strings carry UTF-8, ASCII-8BIT or
+  # US-ASCII, and a StringIO does not re-tag them. #set_encoding answers self
+  # and changes nothing.
+  def external_encoding
+    string.encoding
+  end
+
+  def internal_encoding
+    nil
+  end
+
+  def set_encoding(ext, int = nil, **opts)
+    self
+  end
+
+  # A UTF-8 byte order mark at the start is skipped and named; spinel has no
+  # UTF-16/32, so their marks are left in place and the answer is nil.
+  def set_encoding_by_bom
+    s = string
+    if s.bytesize >= 3 && s.getbyte(0) == 0xEF && s.getbyte(1) == 0xBB && s.getbyte(2) == 0xBF
+      self.pos = 3
+      Encoding::UTF_8
+    end
   end
 end

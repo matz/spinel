@@ -556,7 +556,11 @@ void emit_p_one(Compiler *c, int arg, Buf *b, int indent) {
     buf_puts(b, "));\n");
   }
   else if (tr.kind == RK_BOXED) {
-    buf_puts(b, "sp_puts_line(sp_poly_inspect("); emit_expr(c, arg, b);
+    /* where the program has an inspect of its own, the byte count
+       (sp_p_line): that inspect may answer a String with a NUL byte in it,
+       where a C string ends (a builtin inspect escapes the byte) */
+    buf_puts(b, any_class_defines(c, "inspect") ? "sp_p_line(sp_poly_inspect(" : "sp_puts_line(sp_poly_inspect(");
+    emit_expr(c, arg, b);
     buf_puts(b, "));\n");
   }
   else if (t == TY_UNKNOWN) {

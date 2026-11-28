@@ -1,0 +1,12 @@
+[nil, "wrong number of arguments (given 1, expected 0)"]
+nil
+"wrong number of arguments (given 1, expected 0)"
+["wrong number of arguments (given 0, expected 1)", 2]
+"wrong number of arguments (given 0, expected 1)"
+1
+["wrong number of arguments (given 0, expected 1)", 14]
+"wrong number of arguments (given 0, expected 1)"
+7
+["x", "y", "E"]
+["1x", "1y", "1a"]
+["2x", "2y", "2z"]

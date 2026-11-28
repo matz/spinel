@@ -4434,11 +4434,25 @@ static int masgn_late_operand(Compiler *c, int mwid, int r) {
   default: return 1;
   }
 }
+/* Does constant read r answer the same after the values as before them: a
+   name the program writes at most once (const_name_rewritten), under no
+   qualifier (`::K`) or one that answers the same too? Any other qualifier
+   (`namespace()::K`) runs where the read stands. */
+static int masgn_const_stable(Compiler *c, int r) {
+  const NodeTable *nt = c->nt;
+  for (; r >= 0; r = nt_ref(nt, r, "parent")) {
+    NodeKind k = nt_kind(nt, r);
+    if ((k != NK_ConstantReadNode && k != NK_ConstantPathNode) || const_name_rewritten(c, nt_str(nt, r, "name"))) return 0;
+    if (k == NK_ConstantReadNode) return 1;
+  }
+  return 1;
+}
 /* The operand r of a late target as the target will read it: anything but
-   self, a literal or a constant the program writes at most once goes to a
-   temp written ahead of the values (`__mwr_ = o`, put on pre), and its read
-   of the temp stands in its place; those read the same later, while a
-   constant written again may be written by the values themselves. A splat
+   self, a literal or a constant that answers the same later
+   (masgn_const_stable) goes to a temp written ahead of the values
+   (`__mwr_ = o`, put on pre), and its read of the temp stands in its
+   place; a constant written again may be written by the values
+   themselves, and a qualifier may run code of its own. A splat
    (`a[*keys]`) keeps its splat and holds its operand. -1 when the table is
    full. */
 static int masgn_pre_read(Compiler *c, int id, int r, int **pre, int *npre) {
@@ -4452,7 +4466,7 @@ static int masgn_pre_read(Compiler *c, int id, int r, int **pre, int *npre) {
   }
   switch (nt_kind(nt, r)) {
   case NK_ConstantReadNode: case NK_ConstantPathNode:
-    if (!const_name_rewritten(c, nt_str(nt, r, "name"))) return r;
+    if (masgn_const_stable(c, r)) return r;
     break;
   case NK_SelfNode: case NK_IntegerNode:
   case NK_SymbolNode: case NK_StringNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode:

@@ -1,0 +1,9 @@
+[1, 0, [:ns, :payload]]
+[1, 0, [:ns, :payload]]
+1
+[[[1, 2], 0], [:ns, :payload]]
+[[:ns, :payload, :ns, :payload], 1, 1, 0, 1]
+[:ns, :payload]
+1
+9
+[2, 2, 2, 2, 2]

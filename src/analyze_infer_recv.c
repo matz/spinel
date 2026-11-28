@@ -1166,6 +1166,20 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       const BuiltinOp *op = array_call_row(c, id, name, argc, argv, block >= 0);
       if (op && (*out = an_bop_result(c, op, rt, id, argc, argv)) != TY_UNKNOWN) return 1;
     }
+    /* + - & | with an operand that is no Array and converts to none (a
+       builtin scalar or container with no to_ary): CRuby's TypeError when it
+       runs (emit_array_operand_type_error). The rows (looked up above, so the
+       plan check sees the row the codegen takes) take an Array alone and
+       left the call untyped, so a value it flowed into (`(a - 2).then { |z|
+       }`) had no C type and the C did not build; the raise answers boxed. */
+    if (argc == 1 && block < 0 &&
+        (sp_streq(name, "+") || sp_streq(name, "-") || sp_streq(name, "&") || sp_streq(name, "|"))) {
+      TyKind at = infer_type(c, argv[0]);
+      if (at != TY_UNKNOWN && at != TY_POLY && at != TY_VOID && !ty_is_array(at) && !ty_is_obj_array(at) &&
+          !ty_is_ptr_array(at) && !ty_is_object(at)) {
+        *out = TY_POLY; return 1;
+      }
+    }
     if (block >= 0) {
       if (ty_iter_shape(name) == TY_ITER_MAP)
         { *out = infer_map_block_ty(c, id, block); return 1; }

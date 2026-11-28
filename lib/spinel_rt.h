@@ -14893,12 +14893,16 @@ static inline sp_RbVal sp_poly_clone_freeze(sp_RbVal v, int fz) {
 /* Object#freeze on a boxed value: heap objects flip the GC-header bit
    (sp_gc_is_frozen reports it back), heap strings flip the string marker,
    every immutable tag (int/float/sym/nil/bool/...) is already frozen. */
+const char *sp_Queue_class_name(sp_queue *q);   /* lib/sp_sched.c: "Thread::Queue" or "Thread::SizedQueue" */
 static inline sp_RbVal sp_poly_freeze(sp_RbVal v) {
   if (sp_poly_is_strbuf(v)) {
     sp_String_freeze((sp_String *)v.v.p);
     return v;
   }
   if (v.tag == SP_TAG_OBJ) {
+    /* (a Queue refuses to freeze, as the typed call raises: CRuby's
+       TypeError, and the queue stays as it was) */
+    if (v.v.p && v.cls_id == SP_BUILTIN_QUEUE) sp_raise_cannot_freeze(sp_Queue_class_name((sp_queue *)v.v.p), v.v.p);
     sp_gc_freeze(v.v.p);
     /* the array mutators test the array's own field, not the header bit, so
        a boxed array frozen here went on taking pushes (found under #4486) */

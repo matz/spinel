@@ -4367,8 +4367,8 @@ int desugar_masgn_to_ary(Compiler *c) {
    global, an ivar or another setter's effect (`K.a, $g = 1, :new`: the
    setter reads the old $g). So where every target can be written from a
    temp (masgn_late_target), they all are, in their order, and each
-   receiver or key that is not self, a constant or a literal is read into a
-   temp ahead of the values. When a target cannot move (a nested group, a
+   receiver or key that is not self, a literal or a constant written once is
+   read into a temp ahead of the values. When a target cannot move (a nested group, a
    splat or block argument operand), only the class setters move, as
    before, and only where the assignment's value is dropped. Where it is
    read, the right side is held in a temp the assignment destructures and
@@ -4413,9 +4413,8 @@ static int masgn_class_setter_target(const NodeTable *nt, int t) {
   return (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) && name_is_plain_setter(nt_str(nt, t, "name"));
 }
 /* A receiver or index argument a late target can keep: any expression but
-   a splat, keyword hash or block argument. self, a constant and a literal
-   read the same at any time; anything else masgn_pre_read reads ahead of
-   the values */
+   a splat, keyword hash or block argument; masgn_pre_read reads what may
+   answer differently later ahead of the values */
 static int masgn_late_operand(Compiler *c, int mwid, int r) {
   (void)mwid;
   const NodeTable *nt = c->nt;
@@ -4426,10 +4425,12 @@ static int masgn_late_operand(Compiler *c, int mwid, int r) {
   }
 }
 /* The operand r of a late target as the target will read it: anything but
-   self, a constant or a literal goes to a temp written ahead of the values
-   (`__mwr_ = o`, put on pre), and its read of the temp stands in its place;
-   those three read the same later. A splat (`a[*keys]`) keeps its splat and
-   holds its operand. -1 when the table is full. */
+   self, a literal or a constant the program writes at most once goes to a
+   temp written ahead of the values (`__mwr_ = o`, put on pre), and its read
+   of the temp stands in its place; those read the same later, while a
+   constant written again may be written by the values themselves. A splat
+   (`a[*keys]`) keeps its splat and holds its operand. -1 when the table is
+   full. */
 static int masgn_pre_read(Compiler *c, int id, int r, int **pre, int *npre) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (nt_kind(nt, r) == NK_SplatNode) {
@@ -4440,7 +4441,10 @@ static int masgn_pre_read(Compiler *c, int id, int r, int **pre, int *npre) {
     return r;
   }
   switch (nt_kind(nt, r)) {
-  case NK_SelfNode: case NK_ConstantReadNode: case NK_ConstantPathNode: case NK_IntegerNode:
+  case NK_ConstantReadNode: case NK_ConstantPathNode:
+    if (!const_name_rewritten(c, nt_str(nt, r, "name"))) return r;
+    break;
+  case NK_SelfNode: case NK_IntegerNode:
   case NK_SymbolNode: case NK_StringNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
     return r;
   default: break;

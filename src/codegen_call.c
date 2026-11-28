@@ -15928,13 +15928,29 @@ void emit_struct_kw_member(Compiler *c, ClassInfo *cls, int a, int ht, Buf *b) {
   else if (oint_kind(cls->ivar_types[a])) emit_unbox_text(c, cls->ivar_types[a], gv, b);
   else { TyKind ivt = cls->ivar_types[a]; emit_unbox_nilable_text_h(c, ivt, repr_ivar_is_handle(ivt), gv, b); }
 }
+/* Argument arg run for its effect into b as a statement (then `inc`,
+   when not NULL). The setup lines its emission hoists (g_pre) go into b
+   too, just ahead of it: the arguments run in their order, as CRuby runs
+   them. */
+static void emit_arg_effect_stmt(Compiler *c, int arg, const char *inc, Buf *b) {
+  Buf vb, *sv = g_pre;
+  memset(&vb, 0, sizeof vb);
+  g_pre = b;
+  emit_boxed(c, arg, &vb);
+  g_pre = sv;
+  buf_printf(b, "(void)(%s); %s", vb.p ? vb.p : "0", inc ? inc : "");
+  free(vb.p);
+}
 /* The arguments argv of a call into a callee that takes none of them
    (BasicObject's initialize, a keyword_init Struct's positionals), run in
    order into b as statements, then CRuby's ArgumentError for the count
    they pass: each splat's elements, and keywords one Hash where they hold
    a key, a `**` spread's counted as it runs. With always, raised whatever
    the count; else for a count past none. 0, emitting nothing, where a
-   splat's operand gives no count (splat_operand_ok) and !always. */
+   splat's operand gives no count (splat_operand_ok) and !always. b is a
+   statement context: what an argument's emission hoists goes into it
+   just before that argument, so a keyword Hash built ahead of the call
+   no longer runs before the positionals. */
 static int emit_no_param_arity(Compiler *c, const int *argv, int argc, int always, Buf *b) {
   const NodeTable *nt = c->nt;
   int dyn = 0;
@@ -15952,9 +15968,7 @@ static int emit_no_param_arity(Compiler *c, const int *argv, int argc, int alway
   }
   if (dyn < 0 && !always) return 0;
   if (dyn <= 0) {
-    for (int e2 = 0; e2 < argc; e2++) {
-      buf_puts(b, "(void)("); emit_boxed(c, argv[e2], b); buf_puts(b, "); ");
-    }
+    for (int e2 = 0; e2 < argc; e2++) emit_arg_effect_stmt(c, argv[e2], NULL, b);
     if (!argc && !always) return 1;
     char am[128];
     arity_message(am, sizeof am, argc, 0, 0, NULL);
@@ -15964,32 +15978,29 @@ static int emit_no_param_arity(Compiler *c, const int *argv, int argc, int alway
     return 1;
   }
   int tg = ++g_tmp;
+  char inc[32]; snprintf(inc, sizeof inc, "_t%d++; ", tg);
   buf_printf(b, "sp_int _t%d = 0; ", tg);
   for (int e2 = 0; e2 < argc; e2++) {
     int ak = nt_kind(nt, argv[e2]);
-    if (ak == NK_SplatNode) {
-      int op = nt_ref(nt, argv[e2], "expression");
-      const int *lel = NULL;
-      int nl = splat_literal_elements(nt, op, &lel);
-      for (int e = 0; e < nl; e++) {
-        buf_puts(b, "(void)("); emit_boxed(c, lel[e], b);
-        buf_printf(b, "); _t%d++; ", tg);
-      }
-      if (nl >= 0) continue;
-      buf_printf(b, "_t%d += sp_PolyArray_length(", tg);
-      emit_splat_operand_array(c, op >= 0 ? op : argv[e2], b);
-      buf_puts(b, "); ");
+    if (ak != NK_SplatNode && !(ak == NK_KeywordHashNode && kwh_only_spreads(nt, argv[e2]))) {
+      emit_arg_effect_stmt(c, argv[e2], inc, b);
+      continue;
     }
-    else if (ak == NK_KeywordHashNode && kwh_only_spreads(nt, argv[e2])) {
-      Buf kb; memset(&kb, 0, sizeof kb);
-      if (emit_kwh_spread_arg(c, argv[e2], &kb))
-        buf_printf(b, "_t%d += sp_poly_length(%s) > 0; ", tg, kb.p);
-      free(kb.p);
-    }
-    else {
-      buf_puts(b, "(void)("); emit_boxed(c, argv[e2], b);
-      buf_printf(b, "); _t%d++; ", tg);
-    }
+    int op = ak == NK_SplatNode ? nt_ref(nt, argv[e2], "expression") : -1;
+    const int *lel = NULL;
+    int nl = ak == NK_SplatNode ? splat_literal_elements(nt, op, &lel) : -1;
+    for (int e = 0; e < nl; e++) emit_arg_effect_stmt(c, lel[e], inc, b);
+    if (nl >= 0) continue;
+    /* (a spread counted as it runs: its hoisted setup goes ahead of it in b too) */
+    Buf kb, *sv = g_pre;
+    memset(&kb, 0, sizeof kb);
+    g_pre = b;
+    if (ak == NK_SplatNode) emit_splat_operand_array(c, op >= 0 ? op : argv[e2], &kb);
+    int kw = ak != NK_SplatNode && emit_kwh_spread_arg(c, argv[e2], &kb);
+    g_pre = sv;
+    if (ak == NK_SplatNode) buf_printf(b, "_t%d += sp_PolyArray_length(%s); ", tg, kb.p ? kb.p : "");
+    else if (kw) buf_printf(b, "_t%d += sp_poly_length(%s) > 0; ", tg, kb.p);
+    free(kb.p);
   }
   char gv[32]; snprintf(gv, sizeof gv, "_t%d", tg);
   if (always) emit_arity_raise(b, gv, 0, 0, NULL);

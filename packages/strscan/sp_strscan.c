@@ -564,6 +564,21 @@ sp_int sp_StringScanner_pos(sp_StringScanner *sc) {
   return (sp_int)sc->pos;
 }
 
+/* StringScanner#bol? / #beginning_of_line?: the scan pointer is at the start
+   of the string or just after a "\n" */
+sp_bool sp_StringScanner_bol_p(sp_StringScanner *sc) {
+  if (!sc || sc->pos <= 0) return 1;
+  int64_t slen = (int64_t)sp_str_byte_len(sc->source);
+  return sc->pos <= slen && sc->source[sc->pos - 1] == '\n';
+}
+
+/* StringScanner#size: the groups of the last match, the whole match
+   counted; nil when the last match failed */
+sp_RbVal sp_StringScanner_size(sp_StringScanner *sc) {
+  if (!sc || !sc->matched_p) return sp_box_nil();
+  return sp_box_int((sp_int)(sc->ncaps > 0 ? sc->ncaps / 2 : 1));
+}
+
 /* StringScanner#charpos: character offset of the scan pointer.
    O(1) for binary and ASCII-7 strings; lazy O(1)-amortized checkpoint
    cursor over UTF-8 strings (counting RFC 3629 sequences and malformed

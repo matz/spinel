@@ -1,0 +1,31 @@
+0
+true
+"#<StringScanner 0/19 @ \"ab\\ncd...\">"
+2
+false
+true
+"#<StringScanner 3/19 \"ab\\n\" @ \"cd 42...\">"
+"cd"
+3
+2
+3
+2
+5
+" 42"
+5
+3
+8
+-7
+11
+0
+"0"
+nil
+nil
+13
+ArgumentError: Unsupported integer base: 8, expected 10 or 16
+false
+3
+nil
+"#<StringScanner fin>"
+"#<StringScanner 0/13 @ \"h\\xC3\\xA9ll...\">"
+"#<StringScanner 3/13 \"h\\xC3\\xA9\" @ \"llo w...\">"

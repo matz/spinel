@@ -64,4 +64,63 @@ module StringScannerPackage
   native_method :pre_match,  [], :nstring,        "sp_StringScanner_pre_match"
   native_method :post_match, [], :nstring,        "sp_StringScanner_post_match"
   native_method :reset,      [], :self,           "sp_StringScanner_reset"
+  native_method :pointer,    [], :int,            "sp_StringScanner_pos"
+  native_method :pointer=,   [:int], :int,        "sp_StringScanner_pos_set"
+  native_method :bol?,       [], :bool,           "sp_StringScanner_bol_p"
+  native_method :beginning_of_line?, [], :bool,   "sp_StringScanner_bol_p"
+  native_method :size,       [], :any,            "sp_StringScanner_size"
+end
+
+class StringScanner
+  # scan_full / search_full: the general forms CRuby's scan, skip, check and
+  # match? (and their _until kin) are made of -- whether the scan pointer
+  # advances, and whether the answer is the matched String or its length
+  def scan_full(pattern, advance_pointer_p, return_string_p)
+    if advance_pointer_p
+      return_string_p ? scan(pattern) : skip(pattern)
+    else
+      return_string_p ? check(pattern) : match?(pattern)
+    end
+  end
+
+  def search_full(pattern, advance_pointer_p, return_string_p)
+    if advance_pointer_p
+      return_string_p ? scan_until(pattern) : skip_until(pattern)
+    else
+      return_string_p ? check_until(pattern) : exist?(pattern)
+    end
+  end
+
+  # StringScanner.new(str, fixed_anchor: true) is not modelled: a scanner's
+  # anchors are its position's, as by default
+  def fixed_anchor?
+    false
+  end
+
+  # scan_integer(base: 10 | 16): the Integer literal at the scan pointer
+  # (an optional sign, digits; base 16 an optional 0x), or nil
+  def scan_integer(base: 10)
+    if base == 10
+      s = scan(/[+-]?\d+/)
+    elsif base == 16
+      s = scan(/[+-]?(?:0x)?[0-9a-fA-F]+/)
+    else
+      raise ArgumentError, "Unsupported integer base: #{base.inspect}, expected 10 or 16"
+    end
+    s && s.to_i(base)
+  end
+
+  # CRuby's form: position/size, up to five bytes either side, "fin" at the end
+  def inspect
+    return "#<StringScanner fin>" if eos?
+    str = string.b   # the previews dump bytes ("\xC3\xA9"), as CRuby's do
+    len = str.bytesize
+    after = len - pos > 5 ? str.byteslice(pos, 5) + "..." : str.byteslice(pos, len - pos)
+    if pos == 0
+      "#<StringScanner #{pos}/#{len} @ #{after.dump}>"
+    else
+      before = pos > 5 ? "..." + str.byteslice(pos - 5, 5) : str.byteslice(0, pos)
+      "#<StringScanner #{pos}/#{len} #{before.dump} @ #{after.dump}>"
+    end
+  end
 end

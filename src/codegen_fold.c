@@ -11733,9 +11733,10 @@ static int call_arity_may_raise(Compiler *c, Scope *m, int argc, const int *argv
 }
 
 /* See codegen_internal.h. Matches emit_call_arity_check's rules and order for
-   errors known before run time; splats, `**` spreads that may fail conversion
-   or count conditionally (KWC_NONEMPTY), and `...` forwarding leave the check
-   to the selected arm's runtime path. */
+   errors known before run time; splats, `**` spreads that may fail conversion,
+   refuse keywords at run time (KWH_REFUSED without a literal key), or count
+   conditionally (KWC_NONEMPTY), and `...` forwarding leave the check to the
+   selected arm's runtime path. */
 int call_static_arity_error(Compiler *c, Scope *m, int argc, const int *argv, char *msg, size_t n) {
   const NodeTable *nt = c->nt;
   if (!m || nt_argv_only_forwarding(nt, argv, argc)) return 0;
@@ -11744,7 +11745,8 @@ int call_static_arity_error(Compiler *c, Scope *m, int argc, const int *argv, ch
   int has_splat = nt_argv_has_splat(nt, argv, pos_argc);
   KwPlan P;
   kw_plan(c, m, kwh, &P);
-  if (P.role == KWH_REFUSED && P.literal && !P.args_first) {
+  if (P.role == KWH_REFUSED) {
+    if (!P.literal || P.args_first) return 0;
     snprintf(msg, n, "no keywords accepted");
     return 1;
   }

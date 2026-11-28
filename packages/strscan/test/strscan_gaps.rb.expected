@@ -27,3 +27,5 @@ false
 3
 nil
 "#<StringScanner fin>"
+"#<StringScanner 0/13 @ \"h\\xC3\\xA9ll...\">"
+"#<StringScanner 3/13 \"h\\xC3\\xA9\" @ \"llo w...\">"

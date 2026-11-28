@@ -33,3 +33,7 @@ t.scan(/x/)
 p t.size
 t.terminate
 p t.inspect
+u = StringScanner.new("héllo wörld")
+p u.inspect
+u.scan(/h./)
+p u.inspect

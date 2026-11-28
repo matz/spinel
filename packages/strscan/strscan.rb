@@ -113,7 +113,7 @@ class StringScanner
   # CRuby's form: position/size, up to five bytes either side, "fin" at the end
   def inspect
     return "#<StringScanner fin>" if eos?
-    str = string
+    str = string.b   # the previews dump bytes ("\xC3\xA9"), as CRuby's do
     len = str.bytesize
     after = len - pos > 5 ? str.byteslice(pos, 5) + "..." : str.byteslice(pos, len - pos)
     if pos == 0

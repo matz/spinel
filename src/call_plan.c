@@ -394,7 +394,8 @@ int cplan_bool_sides(Compiler *c, int id, int *tmi, int *fmi) {
 /* The builtin class an instance of program class cid is, by its chain's
    builtin root ("Object" for a plain one); NULL for a BasicObject's, which
    no Object method reaches. */
-static const char *cplan_builtin_name_of(Compiler *c, int cid) {
+/* See call_plan.h. */
+const char *cplan_builtin_name_of(Compiler *c, int cid) {
   const BuiltinClass *r = NULL;
   if (cid == comp_core_class(c, CORE_BASIC_OBJECT) || class_is_blank_slate(c, cid)) return NULL;
   int bp = class_builtin_parent(c, cid);

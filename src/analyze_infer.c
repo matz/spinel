@@ -8172,9 +8172,15 @@ static int infer_enum_chain_call(Compiler *c, int id, const NodeTable *nt, const
       } }
     /* An op outside that set, on an array the values route typed (#4846: a
        one-class hash's `values` is an object array whatever is done with
-       it): typed as the same call on a poly array of the boxed elements,
-       which is the route the emitter takes (emit_array_call_arms). */
-    { TyKind r; if (infer_array_call(c, id, TY_POLY_ARRAY, &r)) { *out = r; return 1; } }
+       it): typed as the same call on the array boxed by reference where
+       the call takes a block, and on a poly array of its elements
+       otherwise, which is the route the emitter takes (emit_array_call_arms).
+       A mutator keeps the refusal, as the emitter does. */
+    if (!bop_name_mutates(name, BOP_MUT_CONTAINER)) {
+      TyKind r;
+      if (nt_ref(nt, id, "block") >= 0) { if (infer_poly_call(c, id, TY_POLY, &r)) { *out = r; return 1; } }
+      else if (infer_array_call(c, id, TY_POLY_ARRAY, &r)) { *out = r; return 1; }
+    }
   }
   return 0;
 }

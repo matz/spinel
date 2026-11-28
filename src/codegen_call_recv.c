@@ -5884,22 +5884,32 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
     /* An op outside the set the pass admits, on an array the values route
        typed (#4846: a one-class hash's `values` is an object array whatever
        is done with it, so `h.values.find { }`, `.count { }`, `.last(n)` and
-       `.any?` reached here): the elements boxed as a poly array take the
-       poly-array arms, as an Enumerator's do below. The inference typed the
-       call the same way (infer_enum_chain_call). */
-    if (g_n_argov < MAX_ARG_OVERRIDE) {
-      int ta = ++g_tmp, tb = ++g_tmp;
+       `.any?` reached here). A call with a block runs on the array boxed by
+       reference, through the poly receiver's arms, as any boxed pointer
+       array does (docs/limitations.md, a nested table or an object array is
+       boxed by reference): a block that changes the array sees its own
+       change, as on any Array. A call with no block runs on a poly array of
+       the boxed elements, through the poly-array arms, since a value the
+       poly route answers for a pointer array (a slice of it) is one the
+       dispatch does not take further. A mutator keeps the refusal: the pass
+       has no typed arm for it, and a copy would take the change. The
+       inference typed the call the same way (infer_enum_chain_call). */
+    if (!bop_name_mutates(name, BOP_MUT_CONTAINER) && g_n_argov < MAX_ARG_OVERRIDE) {
+      int tb = ++g_tmp, ta = ++g_tmp, blk = nt_ref(nt, id, "block") >= 0;
       Buf rb = expr_buf(c, recv);
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "sp_RbVal _t%d = sp_box_ptr_array_k((void *)(%s), %s); SP_GC_ROOT_RBVAL(_t%d);\n",
                  tb, rb.p ? rb.p : "NULL", ptr_array_stamp(c, rt), tb);
       free(rb.p);
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "if (_t%d.tag == SP_TAG_NIL) sp_nil_recv(\"%s\");\n", tb, name);
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PtrArray_to_poly((sp_PtrArray *)_t%d.v.p); SP_GC_ROOT(_t%d);\n", ta, tb, ta);
-      view_bind_temp(recv, ta);
-      int v = view_push(c, recv, TY_POLY_ARRAY);
+      if (blk) view_bind_temp(recv, tb);
+      else {
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "if (_t%d.tag == SP_TAG_NIL) sp_nil_recv(\"%s\");\n", tb, name);
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PtrArray_to_poly((sp_PtrArray *)_t%d.v.p); SP_GC_ROOT(_t%d);\n", ta, tb, ta);
+        view_bind_temp(recv, ta);
+      }
+      int v = view_push(c, recv, blk ? TY_POLY : TY_POLY_ARRAY);
       emit_expr(c, id, b);
       view_pop(c, v);
       view_unbind(g_n_argov - 1);

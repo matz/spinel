@@ -1437,8 +1437,9 @@ one class takes that class and its subclasses.
 
 A one-class hash's `values` is an object array of that class whatever is done
 with it. A call on it outside the set the pointer array compiles (`find { }`,
-`count { }`, `last(n)`, `any?`) runs on its elements boxed, as on a general
-Array.
+`count { }`, `last(n)`, `any?`) runs on the array boxed by reference, as
+above, when it takes a block, and on its elements boxed otherwise; a mutator
+outside that set is refused.
 
 #### A `Float::INFINITY` bound reports the other bound as a `Float`
 

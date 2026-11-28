@@ -13113,10 +13113,12 @@ static int cpoly_cls_value_trial_class(Compiler *c, int id, const char *cvals, i
    `(false)`, the chain's otherwise) before the call, on a chain with a mixin that may not have run
    (elab_chain_may_mixin)? Each one's trial arm reads them and is dropped, so the switch has no arm left and raises
    NoMethodError for a list CRuby answers, whichever class the run holds: refused. Where a class keeps its arm, the
-   run may hold that one, and the switch keeps its answer */
+   run may hold that one, and the switch keeps its answer. A receiver that names its class (cplan_class_receiver: a
+   constant, a class body's self) is no value: the list reads that class, with no switch */
 static int cplan_cls_value_unsettled(Compiler *c, int id) {
   const char *name = nt_str(c->nt, id, "name");
-  const char *cvals = nt_ref(c->nt, id, "receiver") >= 0 && is_instance_method_list(name) ? poly_recv_class_values(c, id) : NULL;
+  int recv = nt_ref(c->nt, id, "receiver");
+  const char *cvals = recv >= 0 && is_instance_method_list(name) && cplan_class_receiver(c, recv, 0) < 0 ? poly_recv_class_values(c, id) : NULL;
   int argc = 0, u = 0;
   const int *argv = call_args(c->nt, id, &argc);
   NodeKind ak = argc == 1 ? nt_kind(c->nt, argv[0]) : NK_TrueNode;

@@ -1,5 +1,5 @@
 # The spinel tests that Fluxpinel answers right, for make regress.
-# make oracle writes this file. spinel: 1900697207ce
+# make oracle writes this file. spinel: 862f66d191c0
 absolute_class_reopen_inside_module
 abstract_raise_override_return
 accessor_def_history_both_sides
@@ -48,6 +48,7 @@ alias_of_initialize_value
 alias_of_maybe_writer
 alias_of_maybe_writer_fallback
 alias_of_maybe_writer_native
+alias_of_new_before_its_redefinition
 alias_of_send_program_send
 alias_over_inherited_accessor_subclass
 alias_param_narrowed_from_callers
@@ -916,6 +917,7 @@ boxed_index_elements_passed_strict
 boxed_index_nil_key
 boxed_index_or_write_no_aref
 boxed_index_write_rooted
+boxed_inject_with_initial_and_op
 boxed_io_to_i
 boxed_io_write_poly_nul
 boxed_kernel_string_to_str
@@ -1463,6 +1465,7 @@ chr_boxed_nil_recv
 chunk_family_nil_elem
 chunk_first_class
 chunk_while
+chunk_while_of_empty_literal
 clamp_bignum_bounds
 clamp_bounds
 clamp_nil_open_bounds
@@ -3194,6 +3197,7 @@ float_string_strict
 float_to_i_inline
 float_to_r
 float_to_s_fixed_1e15
+float_to_s_special_values_append
 flock_nonblock_held
 flock_wait_leaves_world
 fold_captured_boxed_accumulator
@@ -3599,6 +3603,7 @@ hash_new_default_widens_value
 hash_new_direct_receiver
 hash_new_forwarded_block_locals
 hash_new_param_default
+hash_new_tap_keeps_variant
 hash_nil_block_body
 hash_nil_key_caller_local
 hash_nil_key_local_copy
@@ -5648,6 +5653,7 @@ module_function_shadows_kernel
 module_function_singleton_replaced
 module_function_str_method_param
 module_function_through_nested_include
+module_held_by_local_with_literal_write
 module_include_p
 module_include_transitive_ancestry
 module_included_class_and_toplevel
@@ -6007,6 +6013,7 @@ nullable_string_identity
 numbered_param_arity
 numbered_param_per_block
 numeric_coerce
+numeric_compare_container_raises
 numeric_compare_object_without_coerce
 numeric_conformance_batch2
 numeric_convert_exception_false
@@ -6211,6 +6218,7 @@ ostruct_string_key_inspect
 ostruct_temp_rooted
 ostruct_writer_value_rooted
 output_args_eval_before_write
+override_in_unmade_subclass_call
 override_rest_slot_keeps_array
 own_def_overrides_module_reader
 own_mixin_alias_runs_target
@@ -6787,6 +6795,7 @@ poly_recv_user_operator_arg
 poly_recv_while_family
 poly_reduce_operator_symbol
 poly_regexp_match_at
+poly_regexp_native_named_captures
 poly_relop_boxed_in_builtin_arm
 poly_return_value_class
 poly_rewind_kwsplat
@@ -7082,6 +7091,7 @@ proc_next_runs_ensure
 proc_next_value_nil_tail
 proc_nonlocal_return
 proc_numbered_params
+proc_of_block_param_without_block
 proc_optional_params
 proc_param_container_input
 proc_param_default_and_kwarg_escape
@@ -8605,6 +8615,7 @@ string_class_check_builder
 string_clone_frozen
 string_codepoints_nul
 string_codepoints_receiver_forms
+string_compare_fresh_receiver_allocating_operand
 string_concat_chain_long
 string_concat_copies_rooted
 string_concat_multi_handle
@@ -8618,6 +8629,7 @@ string_conformance_batch3
 string_conformance_batch4
 string_container_store_unaffected
 string_crypt
+string_crypt_nul_and_binary
 string_cvar_boxed_param
 string_dedup_fresh_gc_root
 string_dedup_frozen_self
@@ -9507,6 +9519,7 @@ to_h_with_block
 to_int_gives_non_integer
 to_path_boxed_shared_string
 to_s_answers_string_subclass
+to_s_of_yielding_call_stored
 to_set_in_block_poly_receiver
 to_set_named_by_symbol_only
 to_str_default_proc_result

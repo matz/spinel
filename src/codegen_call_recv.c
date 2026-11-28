@@ -18419,9 +18419,15 @@ void emit_ivar_set_by_name(Compiler *c, int k, const char *obj, const char *syv,
   buf_printf(b, "%ssp_bivar_set(%s, %s, %s); }", any ? " else " : "", boxv, syv, val);
 }
 
+/* A store into main's slot for ivar `sym`, through a write that reaches main
+   as an object (instance_variable_set on a box), as an expression. Such a
+   write checks main as any object's does (sp_Object_ivar_set): a frozen
+   main raises FrozenError before the slot changes. */
 static void emit_toplevel_slot_store(Compiler *c, int iv, const char *sym, const char *val, Buf *b) {
   int home = c->toplevel_class;
   TyKind type = c->classes[home].ivar_types[iv];
+  buf_puts(b, "(sp_gc_is_frozen(sp_main_obj) ? sp_raise_frozen_obj(sp_box_obj(sp_main_obj, SP_BUILTIN_OBJECT), "
+              "(&(\"\\xff\" \"can't modify frozen Object\")[1])) : (void)0), ");
   /* (and its assigned flag, where a presence reader asks: civ_presence_tracked) */
   if (civ_presence_tracked(c, home, sym)) buf_printf(b, "civ_%s_%s__set = 1, ", c->classes[home].name, iv_c(sym + 1));
   buf_printf(b, "civ_Toplevel_%s = ", iv_c(sym + 1));

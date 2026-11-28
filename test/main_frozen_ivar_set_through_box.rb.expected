@@ -1,0 +1,13 @@
+2
+2
+[FrozenError, "can't modify frozen Float: 1.5"]
+"b"
+[FrozenError, "can't modify frozen Object: main"]
+[FrozenError, :o]
+[FrozenError, "can't modify frozen Integer: 7"]
+[FrozenError, "can't modify frozen Object: main"]
+[FrozenError, :o]
+2
+"b"
+[:frozen, :frozen]
+2

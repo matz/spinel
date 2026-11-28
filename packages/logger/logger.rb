@@ -72,6 +72,24 @@ class Logger
   def level=(sev)
     @level = Logger.coerce_level(sev)
   end
+  alias sev_threshold level
+  alias sev_threshold= level=
+
+  # The block runs with the level set to severity, and the level is put back
+  # after it. CRuby's override is per Fiber; this one is the logger's for
+  # the block's extent. The block's value is carried in a local, not left as
+  # the value of begin/ensure (see zlib.rb's GzipReader.open).
+  def with_level(severity)
+    prev = @level
+    @level = Logger.coerce_level(severity)
+    result = nil
+    begin
+      result = yield
+    ensure
+      @level = prev
+    end
+    result
+  end
 
   def self.coerce_level(sev)
     return sev if sev.is_a?(Integer)

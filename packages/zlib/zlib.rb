@@ -542,7 +542,9 @@ module Zlib
     # is what is left to read (with what #ungetc pushed back in front of
     # @at), @at the read index into it, @pos the position CRuby reports
     # (bytes read less bytes pushed back: -1 after an ungetbyte at the start).
-    def initialize(io)
+    # CRuby's options (external_encoding:, internal_encoding:, encoding:) are
+    # taken and not modelled: the stream reads as the package's Strings do
+    def initialize(io, **options)
       @io = io
       @raw = nil
       @inflated = nil
@@ -572,11 +574,17 @@ module Zlib
       out
     end
 
-    def read(len = nil)
+    def read(len = nil, outbuf = nil)
+      raise ArgumentError, "negative length #{len} given" if len && len < 0
       d = data
-      return nil if @at >= d.bytesize && !len.nil?
-      return __take(d.bytesize - @at) if len.nil?
-      __take(len)
+      if @at >= d.bytesize && !len.nil?
+        outbuf.replace("") if outbuf
+        return nil
+      end
+      s = len.nil? ? __take(d.bytesize - @at) : __take(len)
+      return s unless outbuf
+      outbuf.replace(s)
+      outbuf
     end
 
     def readpartial(maxlen, outbuf = nil)
@@ -838,7 +846,7 @@ module Zlib
     # stream, so the header can carry what CRuby's does: the mtime (the time
     # the first write went out unless #mtime= set one; 0 means none), the
     # name and comment, XFL for the best/fastest levels, and the OS.
-    def initialize(io, level = Zlib::DEFAULT_COMPRESSION)
+    def initialize(io, level = Zlib::DEFAULT_COMPRESSION, strategy = nil, **options)
       @io = io
       @level = level.nil? ? Zlib::DEFAULT_COMPRESSION : level
       @deflate = Deflate.new(@level, -Zlib::MAX_WBITS)

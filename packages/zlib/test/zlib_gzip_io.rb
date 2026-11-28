@@ -66,3 +66,10 @@ rescue Zlib::GzipFile::Error => e
   puts "GzipFile::Error: #{e.message}"
 end
 p w2.closed?
+
+# CRuby's constructor options are taken; read with a buffer fills it
+r3 = Zlib::GzipReader.new(StringIO.new(bytes), external_encoding: Encoding::UTF_8)
+buf = +"old"
+p r3.read(5, buf), buf
+w3 = Zlib::GzipWriter.new(StringIO.new(+""), Zlib::BEST_SPEED, nil, external_encoding: Encoding::UTF_8)
+p w3.level

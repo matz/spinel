@@ -42,3 +42,6 @@ StringIO
 [" line\n"]
 GzipFile::Error: closed gzip stream
 true
+"first"
+"first"
+1

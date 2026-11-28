@@ -288,9 +288,11 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
      current here, whose `break` leaves the call that received it, and an
      entry for the block, as an inlined call's literal block has, so a yield
      that block reaches two splices further in finds it (a forwarded block
-     keeps the target and scope it was given where it was written) */
+     keeps the target and scope it was given where it was written: it is
+     the block current here, so the push leaves the cursor on its entry,
+     where a yield two splices further in finds the block beyond it) */
   if (!fwd_block) g_yield_blk_brk_fb = g_block_brk;
-  int pushed_ytgt = yield_target_push(fwd_block ? -1 : block, saved_block, g_block_param_name,
+  int pushed_ytgt = yield_target_push(block, saved_block, g_block_param_name,
                                       saved_nren, brk_ctx_live());
   /* the block being captured is caller code: record the caller's self so
      emit_block_invoke can restore it around the spliced block body. Aliasing

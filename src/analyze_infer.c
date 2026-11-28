@@ -4699,8 +4699,12 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
       }
       if (sp_feature_required("socket") && sp_streq(name, "accept_nonblock"))
         { *out = an_poly_concrete(c, id, name, an_nonblock_no_exception(c, id) ? TY_POLY : TY_IO); return 1; }
+      /* (a program class with a to_io of its own among the receiver's
+         kinds -- a package's StringIO reopened with one -- answers itself:
+         the join is boxed, where the IO's type alone made the arm assign a
+         StringIO to an IO slot) */
       if (sp_streq(name, "to_io") && argc == 0)
-        { *out = an_poly_concrete(c, id, name, TY_IO); return 1; }
+        { *out = an_poly_concrete(c, id, name, an_user_defines_or_reads(c, name) ? TY_POLY : TY_IO); return 1; }
       /* reopen on a stream that may be another object ($stdout once a
          StringIO was put there), answering the stream, as the TY_IO arm does */
       if (sp_streq(name, "reopen") && argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode)

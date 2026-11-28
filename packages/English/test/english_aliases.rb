@@ -24,3 +24,9 @@ p $CHILD_STATUS.exitstatus
 p $FS.inspect, $FIELD_SEPARATOR.inspect, $OFS.inspect, $OUTPUT_FIELD_SEPARATOR.inspect
 p $RS, $INPUT_RECORD_SEPARATOR
 puts "#{$ERROR_INFO.inspect} #$PID".start_with?("nil ")
+
+# a class_eval String sees the program's aliases
+class Probe
+  class_eval "def self.pid_ok = $PID == Process.pid"
+end
+p Probe.pid_ok

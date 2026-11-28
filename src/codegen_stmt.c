@@ -15540,8 +15540,16 @@ static void emit_return_deferred(Compiler *c, const int *a, int n, Buf *b, int i
     }
     else if (n > 0) {
       buf_printf(b, "_retv%d = ", ctx->lid);
+      /* `return yield(c)` at a site that gives no block: the yield raises
+         (LocalJumpError), so the value never reaches the slot, which may be
+         typed for the other return (`return c if !block_given?`) and
+         refused the String the block would answer */
+      if (nt_kind(c->nt, a[0]) == NK_YieldNode && g_block_id < 0 && !g_yield_proc_ref) {
+        buf_puts(b, "({ (void)("); emit_expr_for_effect(c, a[0], b);
+        buf_printf(b, "); %s; })", default_value_from_compiler(c, ctx->retv_ty));
+      }
       /* the FRAME's slot type, not g_ret_type: see EnsureCtx.retv_ty */
-      if (ctx->retv_ty == TY_POLY && repr_of(c, a[0]).kind != RK_BOXED) emit_boxed(c, a[0], b);
+      else if (ctx->retv_ty == TY_POLY && repr_of(c, a[0]).kind != RK_BOXED) emit_boxed(c, a[0], b);
       else if (oint_kind(ctx->retv_ty) && ctx->retv_o) emit_oint_expr(c, a[0], ctx->retv_ty, b);
       else if (ctx->retv_ty == TY_STRBUF) emit_string_return_value(c, a[0], b);
       else {
@@ -24503,6 +24511,16 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
   if (k == NK_BeginNode) {
     /* begin/rescue value -> a temp, assigned in both branches, then tail */
     TyKind rt = repr_of(c, id).as_ty;
+    /* a begin/ensure whose body always returns or raises, with no rescue or
+       else to answer a value: its value is unreachable (read as poly), and
+       unboxing it into a class-typed slot asked for a class check the
+       program has no other use of (sp_poly_unbox_cls, left undefined). The
+       statement form, as a tail case whose arms all diverge takes. */
+    if (rt == TY_POLY && nt_ref(nt, id, "rescue_clause") < 0 && nt_ref(nt, id, "else_clause") < 0 &&
+        stmts_diverge(c, nt_ref(nt, id, "statements"))) {
+      emit_begin(c, id, b, indent, NULL);
+      return;
+    }
     /* a String value tailing into a box (a boxed return, a proc's value):
        a String temp would box a copy of a handle arm. The temp is the box,
        each arm boxed into it as its handle where it has one, and a plain
@@ -25103,9 +25121,16 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
   /* (a poly Array tail into a slot of a scalar Array kind is converted by
      emit_tail_value, not dropped: an inlined chain of yielding methods
      answers the poly one where the site's slot is the Integer array) */
+  /* (a local read too, where its class and the slot's differ and neither
+     converts: the tail of an inlined `connect` that returns the connection
+     without a block and the block's value with one, at the site that has
+     no block -- the tail is past the return there) */
   else if (g_result_var && !g_result_poly &&
            (k == NK_CallNode || k == NK_ConstantReadNode ||
-            k == NK_ConstantPathNode) &&
+            k == NK_ConstantPathNode ||
+            (k == NK_LocalVariableReadNode && g_result_ty != TY_UNKNOWN && vty != g_result_ty &&
+             (ty_is_object(g_result_ty) || ty_is_object(vty)) && vty != TY_POLY && vty != TY_UNKNOWN && vty != TY_NIL &&
+             !(ty_is_object(g_result_ty) && ty_is_object(vty) && is_descendant(c, ty_object_class(vty), ty_object_class(g_result_ty))))) &&
            (vty == TY_VOID || vty == TY_NIL ||
             (g_result_ty != TY_UNKNOWN && vty != g_result_ty &&
              !(vty == TY_POLY_ARRAY && (g_result_ty == TY_STR_ARRAY || g_result_ty == TY_INT_ARRAY || g_result_ty == TY_FLOAT_ARRAY)) &&

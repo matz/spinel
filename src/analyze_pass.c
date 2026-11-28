@@ -17040,6 +17040,13 @@ static int ie_subtree_uses_local(const NodeTable *nt, int root, const char *name
   }
   return 0;
 }
+/* The literal block of a call, which a call that rebinds self runs on a self
+   of its own; -1 for none or a block argument, whose `&expr` is code of the
+   body around it. */
+static int ie_literal_block(const NodeTable *nt, int call) {
+  int b = nt_ref(nt, call, "block");
+  return b >= 0 && nt_kind(nt, b) == NK_BlockNode ? b : -1;
+}
 static void ie_subtree_retarget(Compiler *c, int root, const char *tmp, int depth) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (root < 0 || root >= nt->count || depth > 200) return;
@@ -17048,7 +17055,7 @@ static void ie_subtree_retarget(Compiler *c, int root, const char *tmp, int dept
   int skip = -1;   /* (the literal block of a call that runs it on a self of its own: that self's, not this receiver's) */
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, root, "name");
-    if (is_block_self_call(NULL, nm)) skip = nt_ref(nt, root, "block");
+    if (is_block_self_call(NULL, nm)) skip = ie_literal_block(nt, root);
     if (nm && nt_ref(nt, root, "receiver") < 0 && !ie_kernel_global(nm)) {
       int rd = nt_new_node(nt, "LocalVariableReadNode");
       if (rd < 0) return;
@@ -17123,7 +17130,7 @@ static int ie_subtree_self_calls(Compiler *c, int root, const char *cls, int dep
       nt_set_self_receiver(nt, root, sn);
       changed = 1;
     }
-    if (nm && (is_instance_eval_family(nm))) skip = nt_ref(nt, root, "block");
+    if (nm && is_instance_eval_family(nm)) skip = ie_literal_block(nt, root);
   }
   int nr = nt_num_refs(nt, root);
   for (int i = 0; i < nr; i++) {

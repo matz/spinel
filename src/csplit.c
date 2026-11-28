@@ -235,6 +235,40 @@ static size_t skip_lit(const char *t, size_t n, size_t i) {
   return i < n ? i + 1 : n;
 }
 
+/* Is the file-scope asm statement [st, en) one each part may repeat: an
+   empty one, or a .symver directive (FreeBSD's <stdlib.h>)? An asm that
+   defines a symbol would define it in each part, so the split declines it.
+   The statement's string literals read as one string, as the compiler
+   joins adjacent literals (<stdlib.h> builds the directive from several). */
+static int asm_repeatable(const char *t, size_t st, size_t en) {
+  size_t i = st;
+  while (i < en && t[i] != '(') i++;
+  i++;
+  char pre[8];
+  size_t len = 0;
+  int ats = 0, nlit = 0;
+  for (;;) {
+    while (i < en && (t[i] == ' ' || t[i] == '\n' || t[i] == '\t')) i++;
+    if (i >= en) return 0;
+    if (t[i] == ')') break;
+    if (t[i] != '"') return 0;
+    nlit++;
+    for (i++; i < en && t[i] != '"'; i++) {
+      /* a directive binding an external symbol (`name@V`), alone: a default
+         version (`@@`) needs its definition in the same part */
+      if (t[i] == '\\' || t[i] == ';' || t[i] == ':') return 0;
+      if (t[i] == '@') ats++;
+      if (len < sizeof pre) pre[len] = t[i];
+      len++;
+    }
+    if (i >= en) return 0;
+    i++;
+  }
+  if (!nlit) return 0;
+  if (len == 0) return 1;
+  return len > sizeof pre && memcmp(pre, ".symver ", sizeof pre) == 0 && ats == 1;
+}
+
 /* Does [st, en) contain the word `w` outside literals? */
 static int has_word(const char *t, size_t st, size_t en, const char *w) {
   size_t wl = strlen(w);
@@ -630,6 +664,11 @@ static int cs_lex(const char *t, size_t n, Item **items, int *nitems, UnitPragma
                  has_word(t, x->st, fp, "__inline"));
       /* a static local needs the single definition; 2 marks it */
       x->keep_inline = has_word(t, body, en, "static") ? 2 : inl;
+    }
+    else if (starts_with_word(t, x->st, en, "__asm__") || starts_with_word(t, x->st, en, "__asm") ||
+             starts_with_word(t, x->st, en, "asm")) {
+      if (!asm_repeatable(t, x->st, en)) { ok = 0; break; }
+      x->kind = IT_HDR;
     }
     else if (starts_with_word(t, x->st, en, "typedef") || starts_with_word(t, x->st, en, "extern") ||
              starts_with_word(t, x->st, en, "_Static_assert")) {

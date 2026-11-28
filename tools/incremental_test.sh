@@ -425,7 +425,7 @@ smoke() {  # smoke NAME FILE EXPECTED [FLAG...]
 }
 for t in proc_return_scopes post_execution fiber_kill fiber_transfer_root poly_thread_join_timeout \
          raise_reraise_in_def regexp_gsub_zero_width struct_block_declarations marshal_unset_ivar \
-         dispatch_override_param_list catch_throw_through_loop ffi_const; do
+         dispatch_override_param_list catch_throw_through_loop ffi_const ffi_source_file_scope_asm; do
   smoke $t "test/$t.rb" "test/$t.rb.expected"
 done
 printf '18446744073709551623\n36893488147419103232\n' > "$T/promote.exp"

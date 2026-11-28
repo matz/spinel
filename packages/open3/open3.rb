@@ -1,11 +1,14 @@
-# Spinel bundled `open3` -- Open3.capture3 / capture2 / capture2e.
+# Spinel bundled `open3` -- Open3.capture3 / capture2 / capture2e, and
+# Open3.popen3 / popen2 / popen2e.
 #
 # The child's stdin (stdin_data:), stdout and stderr are files in a private
 # temporary directory (Dir.mktmpdir, mode 0700) the spawn redirects to; once
 # the child exits they are read back and removed.
 # That is the whole difference from CRuby's pipes: output arrives all at once,
 # after the process ends, which is what the capture forms return anyway.
-# popen2/popen3/pipeline (a stream held open while the child runs) are not here.
+# popen3, popen2 and popen2e hold pipes open while the child runs, as CRuby's
+# do, with the Thread of Process.detach as wait_thr. pipeline and its kin
+# are not here.
 require "tmpdir"
 
 module Open3
@@ -80,5 +83,86 @@ module Open3
   def self.capture2e(*cmd, stdin_data: nil, binmode: false, chdir: nil)
     out, _err, status = __capture(cmd, stdin_data, true, true, chdir, binmode)
     [out, status]
+  end
+  # popen3(*cmd, **opts) -> [stdin, stdout, stderr, wait_thr]; with a block,
+  # yields the four, then closes the three pipes and joins wait_thr, and
+  # answers the block's value. cmd may start with an env Hash, and opts are
+  # the options of Process.spawn (chdir:, pgroup:, ...). wait_thr is the
+  # Thread of Process.detach: its pid is the child's and its value the
+  # Process::Status.
+  def self.popen3(*cmd, **opts)
+    in_r, in_w = IO.pipe
+    in_w.sync = true
+    out_r, out_w = IO.pipe
+    err_r, err_w = IO.pipe
+    wait_thr = __popen_spawn(cmd, opts, { in: in_r, out: out_w, err: err_w }, [in_r, out_w, err_w], [in_w, out_r, err_r])
+    if block_given?
+      begin
+        return yield(in_w, out_r, err_r, wait_thr)
+      ensure
+        __popen_close([in_w, out_r, err_r])
+        wait_thr.join
+      end
+    end
+    [in_w, out_r, err_r, wait_thr]
+  end
+
+  # popen2(*cmd, **opts) -> [stdin, stdout, wait_thr]; stderr is the parent's
+  def self.popen2(*cmd, **opts)
+    in_r, in_w = IO.pipe
+    in_w.sync = true
+    out_r, out_w = IO.pipe
+    wait_thr = __popen_spawn(cmd, opts, { in: in_r, out: out_w }, [in_r, out_w], [in_w, out_r])
+    if block_given?
+      begin
+        return yield(in_w, out_r, wait_thr)
+      ensure
+        __popen_close([in_w, out_r])
+        wait_thr.join
+      end
+    end
+    [in_w, out_r, wait_thr]
+  end
+
+  # popen2e(*cmd, **opts) -> [stdin, stdout and stderr merged, wait_thr]: the
+  # child's two output streams are one pipe, in the order it writes them
+  def self.popen2e(*cmd, **opts)
+    in_r, in_w = IO.pipe
+    in_w.sync = true
+    out_r, out_w = IO.pipe
+    wait_thr = __popen_spawn(cmd, opts, { in: in_r, out: out_w, err: out_w }, [in_r, out_w], [in_w, out_r])
+    if block_given?
+      begin
+        return yield(in_w, out_r, wait_thr)
+      ensure
+        __popen_close([in_w, out_r])
+        wait_thr.join
+      end
+    end
+    [in_w, out_r, wait_thr]
+  end
+
+  # Spawns cmd with the redirections and opts, closes the child's ends of the
+  # pipes in this process and answers the Thread of Process.detach. A spawn
+  # that raises (Errno::ENOENT for a command that is not there) closes every
+  # pipe first, where CRuby leaves them to the GC.
+  def self.__popen_spawn(cmd, opts, redirects, child_io, parent_io)
+    env = cmd[0].is_a?(Hash) ? cmd[0] : nil
+    args = env ? cmd.drop(1) : cmd
+    all = redirects.merge(opts)
+    begin
+      pid = env ? Process.spawn(env, *args, **all) : Process.spawn(*args, **all)
+    rescue Exception
+      __popen_close(child_io)
+      __popen_close(parent_io)
+      raise
+    end
+    wait_thr = Process.detach(pid)
+    __popen_close(child_io)
+    wait_thr
+  end
+
+  def self.__popen_close(ios)
+    ios.each { |io| io.close unless io.closed? }
   end
 end

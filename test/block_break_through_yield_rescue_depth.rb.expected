@@ -1,0 +1,11 @@
+:done
+nil
+:in_rescue_end
+nil
+:done2
+[1, 2]
+:deep_done
+nil
+nil
+[:top, "y", "y"]
+nil

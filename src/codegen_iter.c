@@ -92,7 +92,7 @@ typedef struct {
   int blk, up;
   const char *owner;
   int nren;
-  const char *brk; int brk_ebase;
+  BrkCtx brk;
   const char *self, *self_deref; int emcls;
   const char *ypr; TyKind yslot;
   int lowered; const char *lowered_blk;
@@ -113,14 +113,15 @@ int yield_block_out(int k) {
 }
 /* The fallback-level globals a splice refills from an entry. */
 typedef struct {
-  int cur, nren, brk_ebase, emcls, lowered;
-  const char *owner, *brk, *self, *self_deref, *ypr, *lowered_blk;
+  int cur, nren, emcls, lowered;
+  const char *owner, *self, *self_deref, *ypr, *lowered_blk;
+  BrkCtx brk;
   TyKind yslot;
 } YieldTargetSave;
 static void yield_target_save(YieldTargetSave *s) {
   s->cur = g_ytgt_cur;
   s->nren = g_yield_block_fallback_nren; s->owner = g_yield_block_fallback_param_name;
-  s->brk = g_yield_blk_brk_fallback; s->brk_ebase = g_yield_blk_brk_efallback;
+  s->brk = g_yield_blk_brk_fb;
   s->self = g_yield_self_fallback2; s->self_deref = g_yield_self_deref_fallback2;
   s->emcls = g_yield_emitting_class_fallback2;
   s->ypr = g_yield_proc_ref_fallback2; s->yslot = g_yield_slot_ty_fallback2;
@@ -129,7 +130,7 @@ static void yield_target_save(YieldTargetSave *s) {
 static void yield_target_restore(const YieldTargetSave *s) {
   g_ytgt_cur = s->cur;
   g_yield_block_fallback_nren = s->nren; g_yield_block_fallback_param_name = s->owner;
-  g_yield_blk_brk_fallback = s->brk; g_yield_blk_brk_efallback = s->brk_ebase;
+  g_yield_blk_brk_fb = s->brk;
   g_yield_self_fallback2 = s->self; g_yield_self_deref_fallback2 = s->self_deref;
   g_yield_emitting_class_fallback2 = s->emcls;
   g_yield_proc_ref_fallback2 = s->ypr; g_yield_slot_ty_fallback2 = s->yslot;
@@ -141,7 +142,7 @@ void inline_block_ctx_save(InlineBlockCtx *s) {
   s->block_param_name = g_block_param_name; s->block_owner_param_name = g_block_owner_param_name;
   s->yfb = g_yield_block_fallback; s->yfb_nren = g_yield_block_fallback_nren;
   s->yfb_owner = g_yield_block_fallback_param_name;
-  s->blk_brk_fb = g_yield_blk_brk_fallback; s->blk_brk_efb = g_yield_blk_brk_efallback;
+  s->blk_brk_fb = g_yield_blk_brk_fb;
   s->self_fb = g_yield_self_fallback; s->self_deref_fb = g_yield_self_deref_fallback;
   s->emcls_fb = g_yield_emitting_class_fallback;
   s->self_fb2 = g_yield_self_fallback2; s->self_deref_fb2 = g_yield_self_deref_fallback2;
@@ -152,15 +153,14 @@ void inline_block_ctx_save(InlineBlockCtx *s) {
   s->yslot = g_yield_slot_ty;
   s->ypr_fb = g_yield_proc_ref_fallback; s->ypr_fb2 = g_yield_proc_ref_fallback2;
   s->yslot_fb = g_yield_slot_ty_fallback; s->yslot_fb2 = g_yield_slot_ty_fallback2;
-  s->brk_var = g_block_brk_var; s->ser_var = g_brk_ser_var; s->brk_ebase = g_block_brk_ebase;
-  s->brk_exc_base = g_block_brk_exc_base; s->brk_rescue_base = g_block_brk_rescue_base;
+  s->block_brk = g_block_brk; s->ser_var = g_brk_ser_var;
 }
 void inline_block_ctx_restore(const InlineBlockCtx *s) {
   g_block_id = s->block_id; g_block_nren = s->block_nren; g_ytgt_cur = s->ytgt_cur;
   g_block_param_name = s->block_param_name; g_block_owner_param_name = s->block_owner_param_name;
   g_yield_block_fallback = s->yfb; g_yield_block_fallback_nren = s->yfb_nren;
   g_yield_block_fallback_param_name = s->yfb_owner;
-  g_yield_blk_brk_fallback = s->blk_brk_fb; g_yield_blk_brk_efallback = s->blk_brk_efb;
+  g_yield_blk_brk_fb = s->blk_brk_fb;
   g_yield_self_fallback = s->self_fb; g_yield_self_deref_fallback = s->self_deref_fb;
   g_yield_emitting_class_fallback = s->emcls_fb;
   g_yield_self_fallback2 = s->self_fb2; g_yield_self_deref_fallback2 = s->self_deref_fb2;
@@ -171,8 +171,7 @@ void inline_block_ctx_restore(const InlineBlockCtx *s) {
   g_yield_slot_ty = s->yslot;
   g_yield_proc_ref_fallback = s->ypr_fb; g_yield_proc_ref_fallback2 = s->ypr_fb2;
   g_yield_slot_ty_fallback = s->yslot_fb; g_yield_slot_ty_fallback2 = s->yslot_fb2;
-  g_block_brk_var = s->brk_var; g_brk_ser_var = s->ser_var; g_block_brk_ebase = s->brk_ebase;
-  g_block_brk_exc_base = s->brk_exc_base; g_block_brk_rescue_base = s->brk_rescue_base;
+  g_block_brk = s->block_brk; g_brk_ser_var = s->ser_var;
 }
 /* The break context a splice gives the block it makes current, the one
    rule of every inliner (emit_inline_call_x, the super splice,
@@ -183,10 +182,7 @@ void inline_block_ctx_restore(const InlineBlockCtx *s) {
    the context it was written under. The spliced body's own breaks (a
    while inside the method) never target the caller. */
 void inline_block_brk_bind(int forwarded) {
-  if (!forwarded) {
-    g_block_brk_var = g_brk_ser_var; g_block_brk_ebase = g_brk_ensure_base;
-    g_block_brk_exc_base = g_brk_exc_base; g_block_brk_rescue_base = g_brk_rescue_base;
-  }
+  if (!forwarded) g_block_brk = brk_ctx_live();
   g_brk_ser_var = NULL;
 }
 /* Entry `fe` is the block a splice makes current: its own yields bind its
@@ -200,7 +196,7 @@ static void yield_target_enter(int fe) {
   const YieldTarget *t = &g_ytgt[f->up];
   g_yield_block_fallback = t->blk;
   g_yield_block_fallback_nren = t->nren; g_yield_block_fallback_param_name = t->owner;
-  g_yield_blk_brk_fallback = t->brk; g_yield_blk_brk_efallback = t->brk_ebase;
+  g_yield_blk_brk_fb = t->brk;
   g_yield_self_fallback2 = t->self; g_yield_self_deref_fallback2 = t->self_deref;
   g_yield_emitting_class_fallback2 = t->emcls;
   g_yield_proc_ref_fallback2 = t->ypr; g_yield_slot_ty_fallback2 = t->yslot;
@@ -253,14 +249,14 @@ static const BlockRetHome *block_ret_home(int block) {
 }
 
 int yield_target_push(int block, int saved_block, const char *owner, int nren,
-                      const char *brk, int brk_ebase) {
+                      BrkCtx brk) {
   if (block >= 0 && block != saved_block && g_nytgt <= SP_INLINE_DEPTH_MAX) {
     YieldTarget *yt = &g_ytgt[g_nytgt];
     yt->blk = block;
     yt->up = (g_ytgt_cur >= 0 && g_ytgt[g_ytgt_cur].blk == saved_block) ? g_ytgt_cur : -1;
     yt->owner = owner;
     yt->nren = nren;
-    yt->brk = brk; yt->brk_ebase = brk_ebase;
+    yt->brk = brk;
     yt->self = g_self; yt->self_deref = g_self_deref; yt->emcls = g_emitting_class_id;
     yt->ypr = g_yield_proc_ref; yt->yslot = g_yield_slot_ty;
     yt->lowered = g_current_scope_is_lowered; yt->lowered_blk = g_lowered_blk_name;
@@ -684,12 +680,8 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   const char *saved_self = g_self;
   const char *saved_bpn = g_block_param_name;
   int saved_yfb = g_yield_block_fallback;
-  const char *saved_bbv = g_block_brk_var, *saved_yfbv = g_yield_blk_brk_fallback;
-  const char *saved_ser = g_brk_ser_var;
-  int saved_bbe = g_block_brk_ebase, saved_yfbe = g_yield_blk_brk_efallback;
-  int saved_bbexc = g_block_brk_exc_base, saved_bexc = g_brk_exc_base;
-  int saved_bbres = g_block_brk_rescue_base, saved_bres = g_brk_rescue_base;
-  int saved_ebase = g_brk_ensure_base;
+  BrkCtx saved_bb = g_block_brk, saved_yfbb = g_yield_blk_brk_fb;
+  BrkCtx saved_live = brk_ctx_live();
   /* Stack-local, not static: emit_inline_call_x recurses (a yielded block can
      call the same yielding method), and g_self points into this buffer. A
      shared static would be clobbered by the nested inline, so the outer frame's
@@ -716,11 +708,8 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   /* a literal block yields to the block current here (a forwarded one keeps
      the target it was given where it was written) */
   int saved_ytgt_cur = g_ytgt_cur;
-  int pushed_ytgt = yield_target_push(block, saved_block, saved_bpn, saved_nren, saved_ser, saved_ebase);
-  if (!fwd_kept) {
-    g_yield_blk_brk_fallback = saved_bbv;
-    g_yield_blk_brk_efallback = saved_bbe;
-  }
+  int pushed_ytgt = yield_target_push(block, saved_block, saved_bpn, saved_nren, saved_live);
+  if (!fwd_kept) g_yield_blk_brk_fb = saved_bb;
   /* the block being captured is caller code: record the caller's self so
      emit_block_invoke can restore it around the spliced block body. Aliasing
      g_self by pointer is safe now that selfbuf is stack-local: it names an
@@ -1030,12 +1019,9 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   g_yield_proc_ref = saved_ypr;
   g_yield_proc_expr = saved_ype; g_yield_proc_expr_ref = saved_yper;
   g_yield_slot_ty = saved_yslot;
-  g_block_brk_var = saved_bbv; g_yield_blk_brk_fallback = saved_yfbv;
-  g_block_brk_ebase = saved_bbe; g_yield_blk_brk_efallback = saved_yfbe;
+  g_block_brk = saved_bb; g_yield_blk_brk_fb = saved_yfbb;
   block_ret_home_leave(block, saved_brh);
-  g_block_brk_exc_base = saved_bbexc; g_brk_exc_base = saved_bexc;
-  g_block_brk_rescue_base = saved_bbres; g_brk_rescue_base = saved_bres;
-  g_brk_ser_var = saved_ser; g_brk_ensure_base = saved_ebase;
+  brk_ctx_install(saved_live);
   g_self = saved_self;
   g_self_deref = saved_deref;
   g_inline_recv_expr = saved_recv_expr; g_inline_recv_class = saved_recv_cls;
@@ -2608,12 +2594,10 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
   /* the block body executes in its DEFINITION site's break scope: a
      top-level break targets the call that received the block, not whatever
      loop/iterator surrounds this yield inside the method body */
-  const char *svser = g_brk_ser_var; g_brk_ser_var = g_block_brk_var;
-  int svebase = g_brk_ensure_base; g_brk_ensure_base = g_block_brk_ebase;
-  int svbexc = g_brk_exc_base; g_brk_exc_base = g_block_brk_exc_base;
-  int svbres = g_brk_rescue_base; g_brk_rescue_base = g_block_brk_rescue_base;
-  const char *svbbv = g_block_brk_var; g_block_brk_var = g_yield_blk_brk_fallback;
-  int svbbe = g_block_brk_ebase; g_block_brk_ebase = g_yield_blk_brk_efallback;
+  BrkCtx svlive = brk_ctx_live(); brk_ctx_install(g_block_brk);
+  /* ... and a yield in it splices the block one level out, under that
+     block's own break scope, all of it: the frame and rescue depths too */
+  BrkCtx svbb = g_block_brk; g_block_brk = g_yield_blk_brk_fb;
   /* The block body lexically belongs to the REAL enclosing function: a
      `return` inside it exits that method, not the inlined region -- so the
      inline funnel (if one is active) is suspended in favor of the real
@@ -3117,8 +3101,8 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
   g_method_pr_label = sv_bl; g_method_pr_var = sv_bv; g_ret_type = sv_bt; g_ret_oint = sv_bro;
   g_method_pr_exc_depth = sv_bexc; g_method_pr_rescue_depth = sv_brsc;
   g_method_pr_ensure_depth = sv_bens;
-  g_brk_ser_var = svser; g_brk_ensure_base = svebase; g_brk_exc_base = svbexc; g_brk_rescue_base = svbres;
-  g_block_brk_var = svbbv; g_block_brk_ebase = svbbe;
+  brk_ctx_install(svlive);
+  g_block_brk = svbb;
   g_block_nren = sv_bnren;
   BI_METHOD_SIDE();
   yield_target_restore(&yts);

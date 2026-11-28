@@ -4004,6 +4004,11 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
          type the call is UNKNOWN, and emit_boxed's untyped arm renders
          `(expr, sp_box_nil())` -- it evaluates the answer and throws it away. */
       if (sp_streq(name, "encoding") && argc == 0) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+      /* a boxed Thread's thread variables: the value, boxed (sp_poly_thread_tls) */
+      if (nt_ref(nt, id, "block") < 0 &&
+          ((argc == 1 && (sp_streq(name, "thread_variable_get") || sp_streq(name, "thread_variable?"))) ||
+           (argc == 2 && sp_streq(name, "thread_variable_set"))) &&
+          !an_user_poly_arm(c, name, argc)) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
       /* nil-aware conversions (a nil local widens to poly): boxed results */
       if (nt_ref(nt, id, "block") < 0 &&
           ((argc == 0 && (sp_streq(name, "to_a") || sp_streq(name, "to_h") ||

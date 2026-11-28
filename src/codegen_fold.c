@@ -14542,7 +14542,18 @@ else {
        through the conversion a switch arm's takes (emit_disp_arm_assign) */
     Buf pf_call; memset(&pf_call, 0, sizeof pf_call);
     Buf *direct_b = b;
-    if (pf_d >= 0 && !ret_is_void) b = &pf_call;
+    /* a plain Integer or Float answer into a slot that holds the oint (the
+       dispatch's result joined a raising override's nil: `prime = succ`
+       with Base#succ raising and Gen#succ an Integer) takes the switch
+       arm's conversion too; assigned as it was, the C did not build */
+    int wrap_o = pf_d < 0 && g_disp_ro && m && oint_kind(disp_ret) && !method_ret_is_oint(m);
+    if ((pf_d >= 0 || wrap_o) && !ret_is_void) b = &pf_call;
+    /* (the same where the call node, not the dispatch, holds the oint: the
+       receiver's class is known and the callee answers plain) */
+    int lift_o = pf_d < 0 && !wrap_o && !ret_is_void && oint_kind(ret) && m && !method_ret_is_oint(m) &&
+                 (TyKind)m->ret == ret &&   /* (a plain answer of the slot's own kind: a boxed one, under promote, has its own conversion) */
+                 g_nd_call_id >= 0 && node_is_oint(c, g_nd_call_id);
+    if (lift_o) buf_printf(b, "%s(", oint_of(ret));
     /* a value-type receiver is passed by value (no pointer cast); so is
        the self of an Object / Array / Hash / Numeric reopening, which its
        methods take boxed (emit_method_signature) and which has no struct */
@@ -14580,6 +14591,7 @@ else {
       else buf_puts(b, ", NULL");
     }
     buf_puts(b, ")");
+    if (lift_o) buf_puts(b, ")");
     if (b == &pf_call) {
       b = direct_b;
       int rt = ++g_tmp;

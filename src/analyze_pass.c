@@ -4435,6 +4435,14 @@ static int param_push_note(Compiler *c, LocalVar *p, const int *argv, int from, 
   return 1;
 }
 
+/* Is `id` a `Hash.new` call (with a default, a block or neither)? */
+static int value_is_hash_new(const NodeTable *nt, int id) {
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode) return 0;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  return name && sp_streq(name, "new") && recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
+         nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Hash");
+}
 static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb, int *fb, LWIndex lw_ix, LWIndex ivw_ix) {
   int changed = 0, any = 0;
   /* the walks the stores start share what they found unchanged, until a
@@ -5129,13 +5137,20 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
          Set outright, as a plain local is reset each round and the stash
          compare sees the change. */
       if (is_push || is_idx_write) {
-        int assigned = 0;
-        for (int _r = lw_index_first(&lw_ix, rnm, (int)(lsc - c->scopes)); _r >= 0 && !assigned; _r = lw_ix.next[_r]) {
+        int assigned = 0, hash_write = 0;
+        for (int _r = lw_index_first(&lw_ix, rnm, (int)(lsc - c->scopes)); _r >= 0; _r = lw_ix.next[_r]) {
           int w = lw_ix.node[_r];
           const char *wn = nt_str(nt, w, "name");
-          assigned = nt_kind(nt, w) == NK_LocalVariableWriteNode && wn && sp_streq(wn, rnm) &&
-                     comp_scope_of(c, w) == lsc;
+          if (!(nt_kind(nt, w) == NK_LocalVariableWriteNode && wn && sp_streq(wn, rnm) &&
+                comp_scope_of(c, w) == lsc)) continue;
+          assigned = 1;
+          /* a Hash the local is written (a literal, a Hash.new) answers no
+             `<<`: the push is CRuby's NoMethodError, not Array evidence */
+          int wv = nt_ref(nt, w, "value");
+          if (wv >= 0 && (nt_kind(nt, wv) == NK_HashNode || ty_is_hash(infer_type(c, wv)) || value_is_hash_new(nt, wv)))
+            hash_write = 1;
         }
+        if (is_push && hash_write) continue;
         int lit = assigned ? -1 : local_proc_literal_param_of(c, lsc, rnm);
         if (lit >= 0 && !proc_literal_calls_in_sight(c, lit)) { lv_set_type(lv, TY_POLY); continue; }
       }

@@ -30852,15 +30852,56 @@ int desugar_method_missing_super(Compiler *c) {
    the call, which a spliced super does not raise) or anything but another
    method_missing that can; 2 when it, or one its supers reach, raises that
    error itself (desugar_method_missing_super's mm_super_raise); 1 else */
+/* The supers of method_missing scope mi (mms_collect's, in its order),
+   kept while the node table stands as mm_scope_has_super's answer is: an
+   edit may add, move or drop one. mm_chain asked for them for every call
+   site and every class the receiver can be, each round and each hop of
+   the chain, and the walk over a framework's method_missing bodies was a
+   third of a large application program's fixpoint with mm_has_super's
+   kept. ok is mms_collect's answer: 0 where the body holds more supers
+   than mm_chain follows. */
+typedef struct { signed char asked, ok; int ns, *sup; } MmSupers;
+static MmSupers *mm_supers_memo;
+static int mm_supers_n;
+static unsigned long mm_supers_edits;
+static unsigned mm_supers_version;
+static const MmSupers *mm_scope_supers(Compiler *c, int mi) {
+  const NodeTable *nt = c->nt;
+  if (!mm_supers_memo || mm_supers_n < c->nscopes || mm_supers_edits != nt->edits || mm_supers_version != nt->version) {
+    if (mm_supers_n < c->nscopes) {
+      MmSupers *m = realloc(mm_supers_memo, sizeof *m * (size_t)c->nscopes);
+      if (!m) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      for (int i = mm_supers_n; i < c->nscopes; i++) m[i] = (MmSupers){ 0 };
+      mm_supers_memo = m; mm_supers_n = c->nscopes;
+    }
+    for (int i = 0; i < mm_supers_n; i++) mm_supers_memo[i].asked = 0;   /* (the buffers stay for the next ask) */
+    mm_supers_edits = nt->edits; mm_supers_version = nt->version;
+  }
+  MmSupers *e = &mm_supers_memo[mi];
+  if (!e->asked) {
+    int sup[64], dep[64], ns = 0;
+    e->ok = (signed char)mms_collect(nt, c->scopes[mi].body, 0, sup, dep, 64, &ns);
+    e->ns = ns;
+    if (ns > 0) {
+      int *v = realloc(e->sup, sizeof(int) * (size_t)ns);
+      if (!v) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      memcpy(v, sup, sizeof(int) * (size_t)ns);
+      e->sup = v;
+    }
+    e->asked = 1;
+  }
+  return e;
+}
 static int mm_chain(Compiler *c, int mi, int hops) {
   int d = c->scopes[mi].def_node;
   if (d < 0 || nt_int(c->nt, d, "node_bi", 0)) return 0;
   int own = nt_int(c->nt, d, "mm_super_raise", 0) ? 2 : 1;
   if (!mm_scope_has_super(c, mi)) return own;
-  int sup[64], dep[64], ns = 0;
-  if (hops >= 8 || !mms_collect(c->nt, c->scopes[mi].body, 0, sup, dep, 64, &ns)) return 0;
-  for (int i = 0; i < ns; i++) {
-    int t = cplan_user(c, sup[i]).mi;
+  if (hops >= 8) return 0;
+  const MmSupers *s = mm_scope_supers(c, mi);
+  if (!s->ok) return 0;
+  for (int i = 0; i < s->ns; i++) {
+    int t = cplan_user(c, s->sup[i]).mi;
     if (t < 0 || t >= c->nscopes || t == mi || !c->scopes[t].name || !sp_streq(c->scopes[t].name, "method_missing")) return 0;
     int r = mm_chain(c, t, hops + 1);
     if (!r) return 0;

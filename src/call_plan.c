@@ -15412,7 +15412,122 @@ static int cmethod_scope_reaches(Compiler *c, int mi, int target, int depth) {
   return 0;
 }
 
+/* True when receiver node `recv` of a Method/UnboundMethod maker call is a
+   concrete class constant that cannot produce a Method or UnboundMethod for
+   class method `owner.nm` (nor reach `owner` through `super_method`). */
+static int cmethod_capture_recv_disjoint(Compiler *c, int recv, int owner) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0 || owner < 0 || owner >= c->nclasses) return 0;
+  const ClassInfo *oc = &c->classes[owner];
+  if (comp_class_is_module(c, oc) || !oc->name ||
+      is_object_class_name(oc->name) || sp_streq(oc->name, "BasicObject") ||
+      sp_streq(oc->name, "Class") || sp_streq(oc->name, "Module"))
+    return 0;
+  NodeKind rk = nt_kind(nt, recv);
+  if (rk != NK_ConstantReadNode && rk != NK_ConstantPathNode) return 0;
+  int rc = const_node_class_index(c, recv);
+  if (rc < 0 || rc >= c->nclasses) return 0;
+  const ClassInfo *rcc = &c->classes[rc];
+  if (comp_class_is_module(c, rcc) || !rcc->name ||
+      is_object_class_name(rcc->name) || sp_streq(rcc->name, "BasicObject") ||
+      sp_streq(rcc->name, "Class") || sp_streq(rcc->name, "Module"))
+    return 0;
+  return rc != owner && !is_descendant(c, rc, owner);
+}
+
+/* True if the program aliases any Method/UnboundMethod maker or passes one as
+   a symbol-to-proc block (`&:method` etc.), in which case captures cannot be
+   attributed by direct call name alone. */
+static int maker_aliased_or_symproc(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  static const Compiler *mc;
+  static int mn, mv, me, mcls, mans;
+  if (mc == c && mn == nt->count && mv == nt->version && me == nt->edits && mcls == c->nclasses)
+    return mans;
+  int ans = 0;
+  for (int ci = 0; ci < c->nclasses && !ans; ci++) {
+    const ClassInfo *cl = &c->classes[ci];
+    for (int i = 0; i < cl->naliases && !ans; i++)
+      if (cl->alias_old && cl->alias_old[i] && is_method_object_maker(cl->alias_old[i])) ans = 1;
+  }
+  if (!ans) NT_FOREACH_KIND(nt, NK_BlockArgumentNode, b) {
+    int x = nt_ref(nt, b, "expression");
+    const char *sn = x >= 0 && nt_kind(nt, x) == NK_SymbolNode ? vis_arg_name(nt, x) : NULL;
+    if (sn && is_method_object_maker(sn)) { ans = 1; break; }
+  }
+  mc = c; mn = nt->count; mv = nt->version; me = nt->edits; mcls = c->nclasses;
+  return mans = ans;
+}
+
+/* Can any Method/UnboundMethod capture in the program obtain `owner`'s class
+   method `nm` (directly, via `super_method` from a descendant, via
+   `instance_method`/`unbind`/`bind`, via `owner` dispatch, or through an
+   escaping/dynamic Method)? Conservatively returns 1 unless every capture is
+   proved out of reach of `(owner, nm)`. */
+static int cmethod_name_may_be_captured(Compiler *c, int owner, const char *nm) {
+  if (!nm || !nm[0]) return 1;
+  if (maker_aliased_or_symproc(c)) return 1;
+  const NodeTable *nt = c->nt;
+  static const char *const MAKERS[] = {
+    "method", "public_method", "singleton_method",
+    "instance_method", "public_instance_method", NULL
+  };
+  for (int m = 0; MAKERS[m]; m++) {
+    for (int id = an_calls_named_first(c, MAKERS[m]); id >= 0; id = an_calls_named_next(id)) {
+      int ac = 0;
+      const int *av = call_args(nt, id, &ac);
+      if (ac < 1) continue;
+      const char *sym = vis_arg_name(nt, av[0]);
+      if (sym && !sp_streq(sym, nm)) continue;
+      if (!cmethod_capture_recv_disjoint(c, nt_ref(nt, id, "receiver"), owner)) return 1;
+    }
+  }
+  static const char *const SENDS[] = { "send", "__send__", "public_send", NULL };
+  for (int s = 0; SENDS[s]; s++) {
+    for (int id = an_calls_named_first(c, SENDS[s]); id >= 0; id = an_calls_named_next(id)) {
+      int used = 0, ac = 0;
+      const int *av = call_args(nt, id, &ac);
+      const char *fn = call_sent_name(nt, id, &used);
+      if (fn && is_method_object_maker(fn)) {
+        if (used >= ac) continue;
+        const char *sym = vis_arg_name(nt, av[used]);
+        if (sym && !sp_streq(sym, nm)) continue;
+        if (!cmethod_capture_recv_disjoint(c, nt_ref(nt, id, "receiver"), owner)) return 1;
+      }
+      else if (!fn && ac >= 2) {
+        const char *arg1 = vis_arg_name(nt, av[1]);
+        if (arg1 && sp_streq(arg1, nm) &&
+            !cmethod_capture_recv_disjoint(c, nt_ref(nt, id, "receiver"), owner))
+          return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+/* Can class method name `nm` on `owner` ever resolve to `target`? Used so a
+   capture of an unrelated alias (`alias alt other`) does not force `target`
+   to keep overridden subclasses reachable. */
+static int cmethod_owner_name_may_be_target(Compiler *c, int owner, const char *nm, int target) {
+  const char *tun = comp_scope_user_name(&c->scopes[target]);
+  if (tun && sp_streq(nm, tun)) return 1;
+  int omi = call_target(c, -1, owner, nm, CT_CMETHOD, NULL);
+  if (omi >= 0 && cmethod_scope_reaches(c, omi, target, 0)) return 1;
+  ElabVersion ovs[VER_MAX_ARMS];
+  int onv = elab_history_versions(c, owner, 1, nm, ovs, VER_MAX_ARMS);
+  if (onv < 0) return 1;
+  for (int i = 0; i < onv; i++) {
+    const LrDef *d = ovs[i].v;
+    if (d->kind == LR_ALIAS && d->scope <= 0) return 1;
+    if (d->scope > 0 && cmethod_scope_reaches(c, d->scope, target, 0)) return 1;
+  }
+  return 0;
+}
+
 static int cmethod_name_may_reach(Compiler *c, int k, int owner, const char *nm, int target) {
+  if (cmethod_owner_name_may_be_target(c, owner, nm, target) &&
+      cmethod_name_may_be_captured(c, owner, nm))
+    return 1;
   int mi = call_target(c, -1, k, nm, CT_CMETHOD, NULL);
   if (mi < 0) return 0;
   if (cmethod_scope_reaches(c, mi, target, 0)) return 1;

@@ -11732,6 +11732,30 @@ static int call_arity_may_raise(Compiler *c, Scope *m, int argc, const int *argv
   return !arity_unjudged(c, m) && kw_plan_error(&P, msg, sizeof msg);
 }
 
+/* See codegen_internal.h. Matches emit_call_arity_check's rules and order for
+   errors known before run time; splats, `**` spreads that may fail conversion
+   or count conditionally (KWC_NONEMPTY), and `...` forwarding leave the check
+   to the selected arm's runtime path. */
+int call_static_arity_error(Compiler *c, Scope *m, int argc, const int *argv, char *msg, size_t n) {
+  const NodeTable *nt = c->nt;
+  if (!m || nt_argv_only_forwarding(nt, argv, argc)) return 0;
+  int kwh = nt_argv_kwh(nt, argv, argc) >= 0 ? argv[argc - 1] : -1;
+  int pos_argc = kwh >= 0 ? argc - 1 : argc;
+  int has_splat = nt_argv_has_splat(nt, argv, pos_argc);
+  KwPlan P;
+  kw_plan(c, m, kwh, &P);
+  if (P.role == KWH_REFUSED && P.literal && !P.args_first) {
+    snprintf(msg, n, "no keywords accepted");
+    return 1;
+  }
+  if (!has_splat && !P.args_first && P.count != KWC_NONEMPTY &&
+      arity_count_error(c, m, pos_argc + P.count, msg, n))
+    return 1;
+  if (!has_splat && !P.args_first && !arity_unjudged(c, m) && kw_plan_error(&P, msg, n))
+    return 1;
+  return 0;
+}
+
 /* The positional layout of one call into one callee: which argument, splat
    element or gathered element each positional parameter takes, decided once
    and read by every binder that walks the parameters (emit_args_filled,

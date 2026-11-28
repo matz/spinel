@@ -6230,8 +6230,8 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
                 for (int k = 0; k < c->nclasses; k++) {
                   if (k == new_cls || !is_descendant(c, k, new_cls) || !cplan_cmethod_may_run_on(c, encl, k)) continue;
                   int ik = cplan_hook_target(c, -1, k, "initialize", NULL);
-                  char amsg[256];
-                  if (ik >= 0 && arity_count_error(c, &c->scopes[ik], dargc, amsg, sizeof amsg)) {
+                  char amsg[512];
+                  if (ik >= 0 && call_static_arity_error(c, &c->scopes[ik], dargc, dargv, amsg, sizeof amsg)) {
                     buf_printf(b, "%s == %d ? (sp_raise_cls(\"ArgumentError\", ", skey, k);
                     buf_puts(b, "\"");
                     emit_c_escaped_n(b, amsg, strlen(amsg));
@@ -6244,7 +6244,13 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
                   buf_puts(b, " : ");
                 }
               }
-              emit_ctor_alloc_init(c, new_cls, initm, nt_ref(nt, id, "arguments"), id, scls, b);
+              char bmsg[512];
+              if (arms && call_static_arity_error(c, &c->scopes[initm], dargc, dargv, bmsg, sizeof bmsg)) {
+                buf_puts(b, "(sp_raise_cls(\"ArgumentError\", \"");
+                emit_c_escaped_n(b, bmsg, strlen(bmsg));
+                buf_printf(b, "\"), (sp_%s *)NULL)", ncls->c_name);
+              }
+              else emit_ctor_alloc_init(c, new_cls, initm, nt_ref(nt, id, "arguments"), id, scls, b);
               if (arms) buf_puts(b, ")");
               return 1;
             }
@@ -6280,13 +6286,11 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
                   !cplan_cmethod_may_run_on(c, encl, k)) continue;
               int ik = cplan_hook_target(c, -1, k, "initialize", NULL);
               /* (a subclass whose initialize cannot take the call's
-                 arguments raises CRuby's ArgumentError in its own arm: the
-                 filler's raise is a statement ahead of the dispatch, which
-                 would run for every class) */
-              char amsg[256];
-              int na = 0;
-              call_args(nt, id, &na);
-              if (ik >= 0 && arity_count_error(c, &c->scopes[ik], na, amsg, sizeof amsg)) {
+                 arguments raises CRuby's ArgumentError in its own arm, and any
+                 runtime splat/kw check or temp hoisted by emit_args_filled
+                 stays inside that arm rather than running ahead of dispatch) */
+              char amsg[512];
+              if (ik >= 0 && call_static_arity_error(c, &c->scopes[ik], nargs0, av0, amsg, sizeof amsg)) {
                 buf_printf(b, "%s == %d ? (sp_raise_cls(\"ArgumentError\", ", skey, k);
                 buf_puts(b, "\"");
                 emit_c_escaped_n(b, amsg, strlen(amsg));
@@ -6294,19 +6298,52 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
                 buf_printf(b, "), (sp_%s *)NULL) : ", ncls->c_name);
                 continue;
               }
-              buf_printf(b, "%s == %d ? (sp_%s *)sp_%s_new(", skey, k, ncls->c_name, c->classes[k].c_name);
-              const char *klead = emit_ctor_rt_arg(c, k, scls, b);
-              if (ik >= 0) emit_args_filled(c, ik, nt_ref(nt, id, "arguments"), klead, b);
-              /* (an initialize that takes its block as a proc takes it in
-                 each arm, as the static constructor below does) */
-              if (ik >= 0) emit_ctor_block_slot(c, id, ik, c->scopes[ik].nparams > 0 ? ", " : klead, b);
-              buf_puts(b, ") : ");
+              buf_printf(b, "%s == %d ? (sp_%s *)", skey, k, ncls->c_name);
+              if (ik >= 0 && ctor_needs_self_defaults_argv(c, ik, av0, nargs0)) {
+                emit_ctor_alloc_init(c, k, ik, nt_ref(nt, id, "arguments"), id, scls, b);
+              }
+              else {
+                Buf apre, acall;
+                memset(&apre, 0, sizeof apre);
+                memset(&acall, 0, sizeof acall);
+                Buf *sv_pre = g_pre; int sv_ind = g_indent;
+                g_pre = &apre; g_indent = 0;
+                buf_printf(&acall, "sp_%s_new(", c->classes[k].c_name);
+                const char *klead = emit_ctor_rt_arg(c, k, scls, &acall);
+                if (ik >= 0) emit_args_filled(c, ik, nt_ref(nt, id, "arguments"), klead, &acall);
+                /* (an initialize that takes its block as a proc takes it in
+                   each arm, as the static constructor below does) */
+                if (ik >= 0) emit_ctor_block_slot(c, id, ik, c->scopes[ik].nparams > 0 ? ", " : klead, &acall);
+                buf_puts(&acall, ")");
+                g_pre = sv_pre; g_indent = sv_ind;
+                if (apre.p && apre.len) buf_printf(b, "({ %s%s; })", apre.p, acall.p);
+                else buf_puts(b, acall.p);
+                free(apre.p); free(acall.p);
+              }
+              buf_puts(b, " : ");
             }
-            buf_printf(b, "sp_%s_new(", ncls->c_name);
-            const char *nlead = emit_ctor_rt_arg(c, new_cls, scls, b);
-            if (initm >= 0) emit_args_filled(c, initm, nt_ref(nt, id, "arguments"), nlead, b);
-            if (initm >= 0) emit_ctor_block_slot(c, id, initm, c->scopes[initm].nparams > 0 ? ", " : nlead, b);
-            buf_puts(b, "))");
+            char bmsg[512];
+            if (initm >= 0 && call_static_arity_error(c, &c->scopes[initm], nargs0, av0, bmsg, sizeof bmsg)) {
+              buf_puts(b, "(sp_raise_cls(\"ArgumentError\", \"");
+              emit_c_escaped_n(b, bmsg, strlen(bmsg));
+              buf_printf(b, "\"), (sp_%s *)NULL))", ncls->c_name);
+            }
+            else {
+              Buf apre, acall;
+              memset(&apre, 0, sizeof apre);
+              memset(&acall, 0, sizeof acall);
+              Buf *sv_pre = g_pre; int sv_ind = g_indent;
+              g_pre = &apre; g_indent = 0;
+              buf_printf(&acall, "sp_%s_new(", ncls->c_name);
+              const char *nlead = emit_ctor_rt_arg(c, new_cls, scls, &acall);
+              if (initm >= 0) emit_args_filled(c, initm, nt_ref(nt, id, "arguments"), nlead, &acall);
+              if (initm >= 0) emit_ctor_block_slot(c, id, initm, c->scopes[initm].nparams > 0 ? ", " : nlead, &acall);
+              buf_puts(&acall, ")");
+              g_pre = sv_pre; g_indent = sv_ind;
+              if (apre.p && apre.len) buf_printf(b, "({ %s%s; }))", apre.p, acall.p);
+              else buf_printf(b, "%s)", acall.p);
+              free(apre.p); free(acall.p);
+            }
             return 1;
           }
         }

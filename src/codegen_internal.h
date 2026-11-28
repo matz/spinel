@@ -2662,6 +2662,11 @@ int dispatch_count_misfits(Compiler *c, int call, int cid, const char *name);
    arity is not judged (arity_unjudged). The one count rule of the direct
    call and the dispatch arm. (codegen_fold.c) */
 int arity_count_error(Compiler *c, Scope *m, int given, char *msg, size_t n);
+/* Does emit_call_arity_check unconditionally raise statically (with no runtime
+   splat/spread count or conversion needed) for call arguments `argv[0..argc)`
+   into `m`? Writes the CRuby ArgumentError message into `msg` and returns 1,
+   or 0 when the call fits or must be checked at run time. (codegen_fold.c) */
+int call_static_arity_error(Compiler *c, Scope *m, int argc, const int *argv, char *msg, size_t n);
 /* The parameter of user method `m` that its one positional argument binds
    to (not always the first: an optional may come before a required one),
    or -1 when none does. (codegen_fold.c) */

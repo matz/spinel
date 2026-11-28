@@ -14276,16 +14276,45 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
    with it. A typed argument is no such evidence: the parameter keeps its
    lane and the gate. A parameter nothing typed is left to the backstop, as
    before. A method the call's count or keywords cannot enter is no target:
-   its ArgumentError comes before a parameter is read. *caps is the program's
-   `method(:sym)` nodes, listed on first use (*ncaps -1 until then); *ctmi
-   the method each names, resolved once a round (CAP_UNASKED until a site
-   asks): every boxed site asked every capture again, and resolving a
-   capture (method_obj_target_mi) was most of the backstops phase on a large
-   program. A target a site changes within the round is read fresh by the
-   next round, which the change brings. -1 names no method to bind. */
+   its ArgumentError comes before a parameter is read. Each capture binds
+   every method it may hold (method_held_targets): a capture that switches
+   on self's class runs a subclass's own method, whose parameter a direct
+   call typed as well. cl lists the program's `method(:sym)` nodes on first
+   use (cl->n -1 until then), and the methods each may hold, resolved once a
+   round (CAP_UNASKED until a site asks): every boxed site asked every
+   capture again, and resolving a capture (method_obj_target_mi) was most of
+   the backstops phase on a large program. A target a site changes within
+   the round is read fresh by the next round, which the change brings. */
 #define CAP_UNASKED (-2)
+typedef struct { int mn, nheld, *held; } BoxedCap;
+typedef struct { BoxedCap *v; int n; } BoxedCaps;
+static int method_held_targets(Compiler *c, int mn, int tmi, int **out);
 static int boxed_recv_may_be_callable(Compiler *c, int recv, const char *name);
-static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ctmi, int *ncaps) {
+/* Forget the methods each capture holds, for a new round. */
+static void boxed_caps_unask(BoxedCaps *cl) {
+  for (int j = 0; j < cl->n; j++) {
+    free(cl->v[j].held);
+    cl->v[j].held = NULL;
+    cl->v[j].nheld = CAP_UNASKED;
+  }
+}
+/* The methods capture e may hold whose parameters take the call's own
+   arguments, resolved on first ask: none for a capture that names no
+   method, and one that takes its receiver as a parameter
+   (method_call_param_shift) is no such target. */
+static int boxed_cap_held(Compiler *c, BoxedCap *e, int **held) {
+  if (e->nheld == CAP_UNASKED) {
+    int tmi = method_obj_target_mi(c, e->mn), *to = NULL, n = 0;
+    int nto = tmi >= 0 ? method_held_targets(c, e->mn, tmi, &to) : 0;
+    for (int k = 0; k < nto; k++)
+      if (!method_call_param_shift(c, e->mn, to[k])) to[n++] = to[k];
+    e->held = to;
+    e->nheld = n;
+  }
+  *held = e->held;
+  return e->nheld;
+}
+static int bind_boxed_args_to_captures(Compiler *c, int id, BoxedCaps *cl) {
   const NodeTable *nt = c->nt;
   int args = nt_ref(nt, id, "arguments"), argc = 0, boxed = 0, changed = 0;
   const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
@@ -14295,50 +14324,44 @@ static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ct
             (nt_kind(nt, argv[k]) != NK_SplatNode && nt_kind(nt, argv[k]) != NK_BlockArgumentNode &&
              infer_type(c, argv[k]) == TY_POLY);
   if (!boxed) return 0;
-  if (*ncaps < 0) {
+  if (cl->n < 0) {
     int cap = 0;
-    *ncaps = 0;
+    cl->n = 0;
     NT_FOREACH_KIND(nt, NK_CallNode, mn) {
       if (!is_method_obj_call(c, mn)) continue;
-      if (*ncaps == cap) {
+      if (cl->n == cap) {
         cap = cap ? cap * 2 : 8;
-        *caps = realloc(*caps, sizeof **caps * (size_t)cap);
-        *ctmi = realloc(*ctmi, sizeof **ctmi * (size_t)cap);
-        if (!*caps || !*ctmi) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+        cl->v = realloc(cl->v, sizeof *cl->v * (size_t)cap);
+        if (!cl->v) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
       }
-      (*ctmi)[*ncaps] = CAP_UNASKED;
-      (*caps)[(*ncaps)++] = mn;
+      cl->v[cl->n++] = (BoxedCap){mn, CAP_UNASKED, NULL};
     }
   }
-  for (int j = 0; j < *ncaps; j++) {
-    int tmi = (*ctmi)[j];
-    if (tmi == CAP_UNASKED) {
-      tmi = method_obj_target_mi(c, (*caps)[j]);
-      if (tmi >= 0 && method_call_param_shift(c, (*caps)[j], tmi)) tmi = -1;
-      (*ctmi)[j] = tmi;
+  for (int j = 0; j < cl->n; j++) {
+    int *held, nheld = boxed_cap_held(c, &cl->v[j], &held);
+    for (int h = 0; h < nheld; h++) {
+      Scope *m = &c->scopes[held[h]];
+      if (!method_takes_call_args(c, m, id)) continue;
+      ArgLayout L;
+      call_layout(c, m, argv, argc, &L);
+      for (int i = 0; i < m->nparams; i++) {
+        LocalVar *p = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
+        if (!p || p->rbs_seeded || p->type == TY_UNKNOWN || p->type == TY_POLY) continue;
+        /* A parameter a direct call typed Method keeps its Method: a boxed one
+           answers call and the reflection the boxed dispatch knows, and lost
+           super_method, original_name and source_location, and the refusal of
+           receiver-less bind at compile time. The gate still checks the value. */
+        if (p->type == TY_METHOD) continue;
+        int a = layout_source_arg(c, m, argv, &L, i);
+        if (a < 0 || infer_type(c, a) != TY_POLY) continue;
+        /* (it stays boxed through the re-narrow, as a boxed receiver's argument
+           does (#4294): reset and typed again by the direct call, the Integer
+           went down the methods it calls a round ahead of the boxed value) */
+        changed |= slot_take(c, p, TY_POLY, a);
+        p->poly_dispatch_widened = 1;
+      }
+      arg_layout_free(&L);
     }
-    if (tmi < 0) continue;
-    Scope *m = &c->scopes[tmi];
-    if (!method_takes_call_args(c, m, id)) continue;
-    ArgLayout L;
-    call_layout(c, m, argv, argc, &L);
-    for (int i = 0; i < m->nparams; i++) {
-      LocalVar *p = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
-      if (!p || p->rbs_seeded || p->type == TY_UNKNOWN || p->type == TY_POLY) continue;
-      /* A parameter a direct call typed Method keeps its Method: a boxed one
-         answers call and the reflection the boxed dispatch knows, and lost
-         super_method, original_name and source_location, and the refusal of
-         receiver-less bind at compile time. The gate still checks the value. */
-      if (p->type == TY_METHOD) continue;
-      int a = layout_source_arg(c, m, argv, &L, i);
-      if (a < 0 || infer_type(c, a) != TY_POLY) continue;
-      /* (it stays boxed through the re-narrow, as a boxed receiver's argument
-         does (#4294): reset and typed again by the direct call, the Integer
-         went down the methods it calls a round ahead of the boxed value) */
-      changed |= slot_take(c, p, TY_POLY, a);
-      p->poly_dispatch_widened = 1;
-    }
-    arg_layout_free(&L);
   }
   return changed;
 }
@@ -14418,7 +14441,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
   sb_targets_share_begin(&changed, &any);
   IptWork w;
   ipt_work_begin(c, &w);
-  int *caps = NULL, *ctmi = NULL, ncaps = -1;   /* (bind_boxed_args_to_captures) */
+  BoxedCaps caps = {NULL, -1};   /* (bind_boxed_args_to_captures) */
   /* A class method `===` of the program's own is called by `when` and `in`
      arms, grep and a class held as a value, with any kind of value: its
      parameter takes a boxed value. */
@@ -14434,7 +14457,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
   int nids = nt->count;
   MtabMark mt_pass = mtab_mark(c);
   for (;;) {
-  for (int j = 0; j < ncaps; j++) ctmi[j] = CAP_UNASKED;   /* (the captures' targets, as this round stands) */
+  boxed_caps_unask(&caps);   /* (the captures' targets, as this round stands) */
   for (int k = 0; k < nids; k++, wbas_share_step(&changed, &any)) {
     mtab_pop(c, mt_pass);
     int id = ids ? ids[k] : k;
@@ -14659,14 +14682,14 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
         if (tmi >= 0) changed |= bind_method_held_args(c, id, mns[j], tmi, NULL, 0);
       }
       free(mns);
-      if (!method_recv_all_named(c, recv, nmn)) changed |= bind_boxed_args_to_captures(c, id, &caps, &ctmi, &ncaps);
+      if (!method_recv_all_named(c, recv, nmn)) changed |= bind_boxed_args_to_captures(c, id, &caps);
       continue;
     }
     /* ... and `call` or `[]` on a boxed receiver whose class facts do not
        rule a Method out */
     if (recv >= 0 && name && (sp_streq(name, "call") || sp_streq(name, "()") || sp_streq(name, "[]")) &&
         infer_type(c, recv) == TY_POLY && boxed_recv_may_be_callable(c, recv, name))
-      changed |= bind_boxed_args_to_captures(c, id, &caps, &ctmi, &ncaps);
+      changed |= bind_boxed_args_to_captures(c, id, &caps);
 
     /* <unbound>.bind_call(obj, args...): the args after the receiver bind to
        the params of each method it may hold, same as <method>.call
@@ -15339,7 +15362,8 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
   if (!settle || !ipt_work_next(c, &w, &ids, &nids)) break;
   }
   ipt_work_end(&w);
-  free(caps); free(ctmi);
+  boxed_caps_unask(&caps);
+  free(caps.v);
   sb_targets_share_end();
   wbas_share_end();
   return changed | any;

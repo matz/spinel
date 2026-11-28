@@ -23,15 +23,14 @@ true
 0
 "from file\n"
 0
-false
-""
+[true]
+[false]
 "one\ntwo\n"
 Errno::ENOENT
 ""
 Errno::ECHILD
 "thread\n"
-""
-""
+[false, false]
 Errno::EBADF
 RangeError: integer 4294967297 too big to convert to 'int'
 RangeError: integer 4294967297 too big to convert to 'int'

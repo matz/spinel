@@ -8391,10 +8391,37 @@ static void gc_wb_insert_seg(Compiler *c, Buf *b, size_t fn_off) {
    allocation; and a String reopening's `const char *self`, which an
    interpolation hands a new String (`"a#{i}".two`). A typed class's
    receiver comes from a call or a variable. */
+/* A top-level def whose whole code is one call handing its self on to
+   another top-level def that takes its receiver: nothing in it allocates
+   before the hand-off (no default of its own, no block, and nothing the
+   call's binding builds for the callee: call_binding_may_allocate), and
+   past it self is dead, so the only root self needs is the one the callee
+   takes by this same rule. A chain of such defs (`def f1 = f2`) roots self
+   once, where it is read across an allocation, instead of in every link.
+   A yielding target is spliced here, its allocations ours, so it does not
+   count; neither does a refused or retargeted call. */
+static int top_self_handed_on(Compiler *c, Scope *s, int body) {
+  const NodeTable *nt = c->nt;
+  int pn = nt_ref(nt, s->def_node, "parameters");
+  if (s->env_host || (pn >= 0 && subtree_may_allocate(c, pn))) return 0;
+  int cnt = 0;
+  const int *st = nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &cnt) : NULL;
+  int e = cnt == 1 ? nt_paren_single(nt, st[0]) : -1;
+  if (nt_kind(nt, e) != NK_CallNode || nt_ref(nt, e, "block") >= 0 || nt_str(nt, e, "vis_enforce")) return 0;
+  int recv = nt_ref(nt, e, "receiver");
+  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 0;
+  const CallPlan pl = cplan_user(c, e);
+  if (pl.send_fallback >= 0 || pl.via != UC_TOP || pl.mi < 0 || c->scopes[pl.mi].yields ||
+      !cplan_top_receiver(c, pl.mi))
+    return 0;
+  int args = nt_ref(nt, e, "arguments"), argc = 0;
+  const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+  return !call_binding_may_allocate(c, &c->scopes[pl.mi], argv, argc);
+}
 static const char *method_self_root(Compiler *c, Scope *s) {
   if (cplan_top_receiver(c, s->idx)) {   /* (rooted as a reopening of Object's self is: where the body may allocate) */
     int tb = s->def_node >= 0 ? nt_ref(c->nt, s->def_node, "body") : -1;
-    return tb >= 0 && subtree_may_allocate(c, tb) ? "SP_GC_ROOT_RBVAL" : NULL;
+    return tb >= 0 && subtree_may_allocate(c, tb) && !top_self_handed_on(c, s, tb) ? "SP_GC_ROOT_RBVAL" : NULL;
   }
   if (s->class_id < 0 || s->is_cmethod || s->def_node < 0) return NULL;
   const char *cn = c->classes[s->class_id].c_name;

@@ -12801,18 +12801,38 @@ static int fwd_slot_base(Compiler *c, Scope *encl) {
    defaults a call fills are the layout's ARG_DEFAULT ones and the keywords
    with a default that its keyword hash does not name (a dispatch arm passes
    none, so every keyword with a default is filled); the `**kwrest` is not
-   one. The direct call (emit_args_filled_argv) and the dispatch arm
-   (emit_arm_args_text) both ask it. */
+   one (layout_fills_default). The direct call (emit_args_filled_argv) and
+   the dispatch arm (emit_arm_args_text) both ask it. */
+static int layout_fills_default(Compiler *c, Scope *m, const ArgLayout *L, int i) {
+  if (L->from[i] == ARG_DEFAULT) return 1;
+  return L->from[i] == ARG_BY_NAME && i != m->kwrest_idx && m->pdefault && m->pdefault[i] >= 0 &&
+         !(L->kwh >= 0 && m->pnames[i] && kwh_lookup(c->nt, L->kwh, m->pnames[i]) >= 0);
+}
 static int call_defaults_ordered(Compiler *c, Scope *m, const ArgLayout *L) {
   int filled = 0, effect = 0;
   for (int i = 0; i < m->nparams; i++) {
-    int kwd = L->from[i] == ARG_BY_NAME && i != m->kwrest_idx && m->pdefault && m->pdefault[i] >= 0 &&
-              !(L->kwh >= 0 && m->pnames[i] && kwh_lookup(c->nt, L->kwh, m->pnames[i]) >= 0);
-    if (L->from[i] != ARG_DEFAULT && !kwd) continue;
+    if (!layout_fills_default(c, m, L, i)) continue;
     filled++;
     if (m->pdefault && m->pdefault[i] >= 0 && subtree_has_side_effect(c, m->pdefault[i])) effect = 1;
   }
   return filled >= 2 && effect;
+}
+
+/* See codegen_internal.h. */
+int call_binding_may_allocate(Compiler *c, Scope *m, const int *argv, int argc) {
+  for (int i = 0; i < argc; i++)
+    if (subtree_may_allocate(c, argv[i])) return 1;
+  if (m->rest_idx >= 0 || m->kwrest_idx >= 0) return 1;
+  int kwh = nt_argv_kwh(c->nt, argv, argc);
+  ArgLayout L;
+  arg_layout(c, m, argv, kwh >= 0 ? argc - 1 : argc, kwh, 0, &L);
+  int r = L.gather || L.splat >= 0;
+  for (int i = 0; i < m->nparams && !r; i++)
+    if (layout_fills_default(c, m, &L, i) && m->pdefault && m->pdefault[i] >= 0 &&
+        subtree_may_allocate(c, m->pdefault[i]))
+      r = 1;
+  arg_layout_free(&L);
+  return r;
 }
 
 /* See codegen_internal.h. */

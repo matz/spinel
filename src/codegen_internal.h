@@ -1451,6 +1451,11 @@ void emit_args_filled(Compiler *c, int callee_idx, int argsNode, const char *lea
    is the node a refusal names, -1 for none. */
 void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int argc, int argsNode,
                            const char *lead, Buf *out);
+/* May binding the arguments `argv[0..argc)` to `m`'s parameters allocate at
+   the call site, ahead of the call: an argument that may, a default the
+   layout fills that may, the rest Array or the `**kwrest` Hash the call
+   builds (empty ones too), or a splat's elements? (codegen_fold.c) */
+int call_binding_may_allocate(Compiler *c, Scope *m, const int *argv, int argc);
 void kw_plan(Compiler *c, Scope *m, int kwh, KwPlan *P);
 /* The keyword error a plan finds statically, in CRuby's order, into `msg`;
    0 when it finds none. */

@@ -483,8 +483,11 @@ typedef enum { ML_METHOD, ML_ENTRY, ML_NONE, ML_OBJECT, ML_TABLE, ML_SINGLETON, 
    hold no method scope of (an accessor's), asked only under CT_REACH, the
    record proves the call runs before every version of it
    (ct_before_versions). Any other why on an ML_NONE (0, or UNASKED from
-   cplan_hook_target) is a none the tables give */
-typedef enum { MLW_UNPLACED = 1, MLW_MOVES, MLW_MANY, MLW_UNMAPPED, MLW_DISAGREE, MLW_NEVER, MLW_UNASKED, MLW_ACCESSOR, MLW_RECORD, MLW_VIS, MLW_UNDEF } MlWhy;
+   cplan_hook_target) is a none the tables give. HELD, on cplan_hook_target's
+   ML_TABLE with no method: the tables hold none for the class, but its
+   constant is also written with a value (const_writes_hold_value), the
+   class at run time, whose method they need not hold */
+typedef enum { MLW_UNPLACED = 1, MLW_MOVES, MLW_MANY, MLW_UNMAPPED, MLW_DISAGREE, MLW_NEVER, MLW_UNASKED, MLW_ACCESSOR, MLW_RECORD, MLW_VIS, MLW_UNDEF, MLW_HELD } MlWhy;
 /* unsure: the answer is one for a body the fixpoint has not reached yet,
    which asked no entry; the plan keeps no memo of it (ct_version) */
 typedef struct { MlKind kind; unsigned char why, copies, survey, unsure; short n; int def_class, from; const char *bowner; } MethodLookup;
@@ -960,7 +963,10 @@ int cplan_to_ary_method(Compiler *c, int id, int op, int cid);
    static construction site asks it, so the site's arity, arguments, block
    and call name one method; the arms of a `new` on a Class value, and its
    block decisions, ask cplan_new_arm_initialize, which may answer the
-   table's for a class no run of the site can build. A reader whose
+   table's for a class no run of the site can build. A none is ML_NONE
+   only where the class's constant holds nothing else; else it is
+   ML_TABLE (MLW_HELD), -1 still, as no answer of the tables proves
+   BasicObject's runs. A reader whose
    receiver is a self in a class method asks with id -1, the table's
    answer: self may be a class under ci. ml may be NULL; its def_class is
    the class that holds the method, as comp_method_in_chain gives it. */
@@ -971,12 +977,6 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
    which version has run, as a call's do; -1 where no call asked one, and
    the hook keeps the table's method */
 int cplan_hook_entry(const Compiler *c, int ci, const char *name, int ar);
-/* Does the program also write class ci's constant with a value that is
-   not the class's own definition (`K = make` beside `class K`, where make
-   returns a Data or Struct class)? The class `class K` opens is then the
-   value's at run time, whose initialize the program's table of K need not
-   hold: no answer of that table proves BasicObject's runs. */
-int cplan_class_value_held(Compiler *c, int ci);
 /* The initialize the arm for class ci of a `new` on a Class value (call
    id) runs: the site's (cplan_hook_target), else the table's where ci
    is opened at no statement the call may run at (its window): no run

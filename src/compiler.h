@@ -2685,6 +2685,9 @@ int        class_body_self_ci(Compiler *c, int node);   /* the class a class bod
    the class (a version entry's else arm); -1 for none */
 int        record_recv_class(Compiler *c, int node);
 int        const_writes_may_hold_class(Compiler *c, int node); /* ...by its writes alone, no type read (the census ahead of the fixpoint) */
+/* Does the program write constant `key` anywhere with a value it computes
+   (`K = mk` beside `class K`), not a definition of a class of its own? */
+int        const_writes_hold_value(Compiler *c, const char *key);
 int        const_class_value_only(Compiler *c, int node); /* constant slot that may hold a class known only at run time */
 int        class_recv_user_cmethod(Compiler *c, int call, int node, const char *name); /* call's user class method of the name on it */
 /* the builtin reader's arity raise applies */

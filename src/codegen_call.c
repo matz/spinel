@@ -13117,15 +13117,21 @@ else buf_printf(b, "sp_time_new%s(", is_utc ? "_utc" : "");
 }
 
 static int emit_no_param_arity(Compiler *c, const int *argv, int argc, int always, Buf *b);
-static int emit_new_arity_check(Compiler *c, int ci, int initm, int argc,
-                                const int *argv, Buf *pre) {
+/* The ArgumentError a construction `new` (call id of class ci) raises
+   for the count its initialize, as the plan binds it (cplan_hook_target),
+   does not take: written into pre after the arguments run; 0 where none
+   is raised. */
+static int emit_new_arity_check(Compiler *c, int id, int ci, int argc, const int *argv, Buf *pre) {
   const NodeTable *nt = c->nt;
-  /* (BasicObject's initialize, initm -1, takes no argument in any form: a
-     splat's elements or keywords, counted as they run, emit_no_param_arity;
-     the construction then passes it none. Not where the class's constant
-     holds a value the class may be at run time, cplan_class_value_held) */
-  if (initm < 0 && nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) {
-    if (cplan_class_value_held(c, ci)) return 0;
+  MethodLookup iml = { .def_class = -1 };
+  int initm = cplan_hook_target(c, id, ci, "initialize", &iml);
+  /* (BasicObject's initialize, the plan's ML_NONE, takes no argument in any
+     form: a splat's elements or keywords, counted as they run,
+     emit_no_param_arity; the construction then passes it none. An answer
+     the tables give unproved, as for a class whose constant also holds a
+     value (MLW_HELD), checks nothing here) */
+  if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) {
+    if (iml.kind != ML_NONE) return 0;
     Buf ab; memset(&ab, 0, sizeof ab);
     int r = emit_no_param_arity(c, argv, argc, 0, &ab);
     if (ab.p) {
@@ -13135,7 +13141,6 @@ static int emit_new_arity_check(Compiler *c, int ci, int initm, int argc,
     free(ab.p);
     return r;
   }
-  if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) return 0;
   int lo, hi;
   if (!class_new_pos_arity(c, initm, &lo, &hi)) return 0;
   if (argc >= lo && argc <= hi) return 0;
@@ -17604,7 +17609,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       /* Extra/missing positional args to a fixed-arity initialize raise
          ArgumentError at the .new site, as in MRI; the check emits the raise
          into the prelude and the (dead) construction below keeps the type. */
-      emit_new_arity_check(c, ci, initm, argc, argv, g_pre);
+      emit_new_arity_check(c, id, ci, argc, argv, g_pre);
       /* a default reading the instance runs on the allocated object, and a
          version the constructor does not run on it too */
       if (!ctor_new_runs(c, ci, initm) || ctor_needs_self_defaults_argv(c, initm, argv, argc)) {

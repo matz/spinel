@@ -209,6 +209,7 @@ static const char *why_name(int why) {
   case MLW_RECORD: return "record";
   case MLW_VIS: return "visibility";
   case MLW_UNDEF: return "undefined";
+  case MLW_HELD: return "held";
   }
   return "?";
 }

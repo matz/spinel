@@ -13791,8 +13791,9 @@ static void ctor_init_call(Compiler *c, int cid, int initm, int t, const char *a
 }
 /* Does class cid's constructor sp_<cid>_new (emit_class_new) run
    initialize initm? It runs the one the call plan answers with no site,
-   the method table's; a `new` the plan answers another version for
-   allocates the object and runs that one (emit_ctor_alloc_init) */
+   the method table's or the version entry of the constructor's count; a
+   construction the plan answers another version or entry for allocates
+   the object and runs that one (emit_ctor_alloc_init) */
 int ctor_new_runs(Compiler *c, int cid, int initm) {
   return initm == cplan_hook_target(c, -1, cid, "initialize", NULL);
 }

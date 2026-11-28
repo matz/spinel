@@ -4240,6 +4240,12 @@ static void cm_self_cls_visit(Compiler *c, CmSelfClsWalk *w, int si) {
   for (int j = k; j < top; j++) g_cm_selfcls[w->stk[j]] = (int8_t)ans;
   w->nstk = k;
 }
+/* Does instance method s of a by-value class take self by value: every one but an initialize, which keeps a
+   pointer to populate the fields during construction (its version entry, which forwards to the versions, too) */
+int scope_takes_self_by_value(const Compiler *c, const Scope *s) {
+  return s->class_id >= 0 && !s->is_cmethod && c->classes[s->class_id].is_value_type && s->name &&
+         !is_initialize_name(s->name);
+}
 int cmethod_takes_self_cls(Compiler *c, const Scope *s) {
   if (g_cm_selfcls_n != c->nscopes) {
     free(g_cm_selfcls);
@@ -6053,10 +6059,9 @@ void emit_method_self_ctype(Compiler *c, const Scope *s, Buf *b) {
   else if (sp_streq(cn, "Class"))   { buf_puts(b, "sp_Class "); }
   else {
     /* value-type reader methods take self by value; initialize keeps a
-       pointer so it can populate the fields during construction. */
-    int vt = c->classes[s->class_id].is_value_type;
-    int is_init = s->name && sp_streq(s->name, "initialize");
-    buf_printf(b, "sp_%s %s", cn, (vt && !is_init) ? "" : "*");
+       pointer so it can populate the fields during construction
+       (scope_takes_self_by_value) */
+    buf_printf(b, "sp_%s %s", cn, scope_takes_self_by_value(c, s) ? "" : "*");
   }
 }
 
@@ -8361,8 +8366,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
   g_brk_ser_var = NULL;
   g_brk_skip_id = -1;
   /* value-type reader methods receive self by value, so ivar access uses `.` */
-  g_self_deref = (s->class_id >= 0 && !s->is_cmethod && c->classes[s->class_id].is_value_type &&
-                  s->name && !sp_streq(s->name, "initialize")) ? "." : "->";
+  g_self_deref = scope_takes_self_by_value(c, s) ? "." : "->";
   /* inside a class method, bare `self` is the Class object -- there is no
      `self` C parameter to name (#2443) */
   char cm_self9[32];
@@ -9609,7 +9613,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
     { const char *rcn = c->classes[encl->class_id].name;
       self_boxed = rcn && is_builtin_reopen(rcn) && is_boxed_self_class_name(rcn); }
     self_is_value = c->classes[encl->class_id].is_value_type;
-    self_is_ptr = !self_is_value || (encl->name && sp_streq(encl->name, "initialize"));
+    self_is_ptr = !scope_takes_self_by_value(c, encl);
   }
   /* a reopened builtin whose self is its raw value, no pointer (a Range's
      sp_Range, an Integer's sp_int: emit_method_self_ctype): captured by
@@ -13509,6 +13513,15 @@ static void emit_struct_members_ctors(Compiler *c, const char *const *texts, int
   }
   free(used);
 }
+/* The constructor's call of class cid's initialize, init (of class initcls), up to its open parenthesis: the
+   version entry of the constructor's count where the record leaves the initialize the class ends with to the run
+   (cplan_hook_target with no construction), else the method itself; a construction of another count runs its own
+   entry on the object it allocates (ctor_new_runs). Both the by-value and the heap constructor call it, the
+   receiver (`&self`, `self`) after it. */
+static void emit_ctor_init_callee(Compiler *c, int cid, int init, int initcls, Buf *b) {
+  if (c->scopes[init].entry || c->scopes[init].version_n) buf_printf(b, "  %s(", mc_method(c, &c->scopes[init]));
+  else buf_printf(b, "  sp_%s_initialize(", c->classes[initcls].c_name);
+}
 void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b) {
   /* Native (C-backed) class: constructor + methods live in the package; nothing
      is generated here (see the native_method externs + .new emission). */
@@ -13650,8 +13663,8 @@ void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b) {
                  class_ruby_name(c, cid));
     }
     else if (init >= 0 && c->scopes[init].reachable && !c->scopes[init].yields) {
-      if (c->scopes[init].version_n) buf_printf(b, "  %s(&self", mc_method(c, &c->scopes[init]));
-      else buf_printf(b, "  sp_%s_initialize(&self", c->classes[initcls].c_name);
+      emit_ctor_init_callee(c, cid, init, initcls, b);
+      buf_puts(b, "&self");
       Scope *s = &c->scopes[init];
       for (int i = 0; i < s->nparams; i++) buf_printf(b, ", lv_%s", s->pnames[i]);
       if (init_has_blk) buf_printf(b, ", lv_%s", s->blk_param);
@@ -13767,20 +13780,7 @@ void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b) {
                class_ruby_name(c, cid));
   }
   else if (init >= 0 && c->scopes[init].reachable && !c->scopes[init].yields) {
-    /* (the versions' defaults no constructor of fixed parameters can tell
-       apart: refused, where the table's would run the wrong one) */
-    if (cplan_init_entry_unfit(c, cid))
-      unsupported_feature(c, c->scopes[init].def_node,
-                          "an initialize with optional parameters defined more than once, where the load order the program "
-                          "runs leaves which definition the class ends with to run time: `new` would run the first one; "
-                          "give the definitions the same parameters with no defaults, or load the files in one order");
-    /* (a version entry, where the record leaves the initialize the class
-       ends with to the run: cplan_hook_target) */
-    /* (a version spelling, where the class's own initialize stands beside
-       the copies its mixins gave it in a program whose load record marks
-       the name replaced: the def keeps its number, mc_version_name) */
-    if (c->scopes[init].entry || c->scopes[init].version_n) buf_printf(b, "  %s(", mc_method(c, &c->scopes[init]));
-    else buf_printf(b, "  sp_%s_initialize(", c->classes[initcls].c_name);
+    emit_ctor_init_callee(c, cid, init, initcls, b);
     if (initcls != cid) buf_printf(b, "(sp_%s *)", c->classes[initcls].c_name);
     buf_puts(b, "self");
     Scope *s = &c->scopes[init];

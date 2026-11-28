@@ -14782,9 +14782,10 @@ else {
        methods take boxed (emit_method_signature) and which has no struct */
     if (comp_ty_value_obj(c, ty_object(cid)) || reopen_takes_boxed_self(c, defcls)) {
       /* only a value type's initialize holds self through a pointer
-         (g_self_deref "->"): its methods take the object */
+         (g_self_deref "->"): its methods take the object, but an initialize
+         (a version entry's arm of one) the pointer (scope_takes_self_by_value) */
       int vptr = comp_ty_value_obj(c, ty_object(cid)) && g_self && sp_streq(selfptr, g_self) &&
-                 g_self_deref && sp_streq(g_self_deref, "->");
+                 g_self_deref && sp_streq(g_self_deref, "->") && scope_takes_self_by_value(c, callee);
       /* An Array or Hash subclass instance is a typed pointer to its own
          struct, and the reopening's method takes the builtin it starts
          with, boxed: the version entry of a method the subclass and the

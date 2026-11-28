@@ -36,3 +36,13 @@ $plain = 5
 alias $pid_or_plain $$
 alias $pid_or_plain $plain
 p $pid_or_plain
+
+# an alias in a branch that never runs does not alias
+if false
+  alias $never_aliased $!
+end
+begin
+  raise "x"
+rescue
+  p $never_aliased
+end

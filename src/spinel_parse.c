@@ -8014,7 +8014,8 @@ NodeTable *sp_parse_snippet_in(const char *src, const SnipFrame *f) {
       g_parser = &parser;
       out_nt = nt_new_table(); node_counter = 0;
       for (int i = 0; f && i < f->nscopes; i++) decl_push(-1);   /* the host's scopes: no decl */
-      sp_gvar_alias_reset();
+      /* a snippet (a class_eval / eval String) sees the program's aliases,
+         collected when it was parsed, and adds its own */
       sp_gvar_alias_collect(&parser, root);
       out_nt->root_id = flatten(root);
       if (path) nt_put_source_file(out_nt, path);

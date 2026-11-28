@@ -5982,7 +5982,9 @@ void register_globals_consts(Compiler *c) {
         k == NK_GlobalVariableOrWriteNode || k == NK_GlobalVariableAndWriteNode) {
       const char *nm = nt_str(nt, id, "name");
       /* skip alias names - they resolve to the original and need no separate slot */
-      if (nm && nm[0] == '$' && is_c_ident(nm + 1) &&
+      /* (not $0 / $PROGRAM_NAME: the program name is sp_program_name, no slot) */
+      if (nm && is_program_name_global(nm)) { }
+      else if (nm && nm[0] == '$' && is_c_ident(nm + 1) &&
           sp_streq(nm + 1, comp_resolve_gvar(c, nm + 1)))
         comp_gvar_intern(c, nm + 1);
       else if (nm && nm[0] == '$' && nm[1] == '-' && !sp_streq(nm + 1, comp_resolve_gvar(c, nm + 1)))

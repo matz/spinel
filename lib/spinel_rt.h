@@ -4127,6 +4127,20 @@ static SP_INLINE const char *sp_poly_arg_str_chk(sp_RbVal v) {
   if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
   return sp_poly_arg_str_chk_slow(v);
 }
+/* The value `$0 = v` stores: a frozen String of its own, as CRuby's $0 is,
+   copied from an unfrozen one (a later change to that String shows in the
+   copy no more). nil or another class raises TypeError before the store,
+   so $0 keeps its value. */
+static inline const char *sp_program_name_of(const char *s) {
+  if (!s) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
+  return sp_str_is_frozen_val(s) ? s : sp_str_frozen_copy(s);
+}
+static inline const char *sp_program_name_of_poly(sp_RbVal v) {
+  /* (a Class, Module or Encoding, which the String conversion takes by its
+     name) */
+  if (v.tag == SP_TAG_CLASS || v.tag == SP_TAG_ENCODING) sp_raise_no_str_conversion(v);
+  return sp_program_name_of(sp_poly_arg_str_chk(v));
+}
 /* A native binding retaining a String accepts the same implicit conversion
    as a strict text argument and keeps the object the conversion returns. */
 static SP_INLINE sp_String *sp_poly_arg_str_handle(sp_RbVal v) {

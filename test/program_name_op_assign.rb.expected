@@ -1,0 +1,35 @@
+String
+true
+"renamed!"
+"renamed!"
+"renamed!?"
+"renamed!?"
+"anded"
+"anded+"
+"multi"
+1
+FrozenError
+true
+"aa!"
+"no implicit conversion of nil into String"
+"aa!"
+"no implicit conversion of Integer into String"
+"aa!"
+"no implicit conversion of nil into String"
+"aa!"
+"abc"
+"def"
+FrozenError
+"no implicit conversion of Class into String"
+"kept"
+"no implicit conversion of Module into String"
+"kept"
+"no implicit conversion of Encoding into String"
+true
+"tail"
+"tail2!"
+"value?"
+"value"
+"no implicit conversion of Array into String"
+"value"
+"first49"

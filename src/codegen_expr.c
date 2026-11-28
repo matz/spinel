@@ -3203,6 +3203,21 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     /* `$g = v` as a value: ({ <the write>; gv_g; }) -- the statement form
        builds the slot's value, and the slot is the expression's value */
     const char *nm = nt_str(nt, id, "name");
+    /* `$0 = v` as a value: the program name after the write */
+    if (nm && is_program_name_global(nm)) {
+      /* a String value is the expression's value; $0 holds a frozen copy */
+      int pv = nt_ref(nt, id, "value");
+      if (pv >= 0 && comp_ntype(c, pv) == TY_STRING) {
+        int pt = ++g_tmp;
+        buf_printf(b, "({ const char *_t%d = ", pt); emit_expr(c, pv, b);
+        buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_program_name = sp_program_name_of(_t%d); _t%d; })", pt, pt, pt);
+        return 1;
+      }
+      buf_puts(b, "({ ");
+      emit_stmt_inner(c, id, b, 0);
+      buf_puts(b, "sp_program_name; })");
+      return 1;
+    }
     const char *rn = nm ? comp_resolve_gvar(c, nm + 1) : NULL;
     LocalVar *lv = rn ? comp_gvar(c, rn) : NULL;
     if (!lv) { unsupported(c, id, "global variable write (unregistered global)"); return 1; }

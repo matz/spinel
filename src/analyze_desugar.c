@@ -11393,6 +11393,57 @@ static int cow_statement_dropped(Compiler *c, const int *parent, int id) {
   return bc >= 0 && cplan_block_value_ignored(c, bc);
 }
 
+/* `$0 += s`, `$0 ||= s`, `$0 &&= s` (and `$PROGRAM_NAME`'s): `$0 = $0 + s`,
+   `$0 = $0 || s`, `$0 = $0 && s`. The program name is not a global's slot:
+   its read and its plain write are sp_program_name (emit_expr,
+   emit_stmt_inner), and the op-write forms read and wrote a slot gv_0 that
+   nothing sets, nil or a NULL handle. */
+int desugar_program_name_op_write(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n0 = nt->count, *parent = NULL;
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k != NK_GlobalVariableOperatorWriteNode && k != NK_GlobalVariableOrWriteNode &&
+        k != NK_GlobalVariableAndWriteNode) continue;
+    const char *nm0 = nt_str(nt, id, "name");
+    int val = nt_ref(nt, id, "value");
+    if (!nm0 || !is_program_name_global(nm0) || val < 0) continue;
+    const char *op0 = k == NK_GlobalVariableOperatorWriteNode ? nt_str(nt, id, "binary_operator") : NULL;
+    if (k == NK_GlobalVariableOperatorWriteNode && !op0) continue;
+    /* (copies: a new node can move the table's strings) */
+    char nm[32], opb[8];
+    snprintf(nm, sizeof nm, "%s", nm0);
+    snprintf(opb, sizeof opb, "%s", op0 ? op0 : "");
+    const char *op = op0 ? opb : NULL;
+    if (!parent) parent = an_parent_map(nt);
+    if (!parent || parent[id] < 0) continue;
+    int mark = nt->count;
+    int rd = fwd_new_node_like(nt, id, "GlobalVariableReadNode");
+    nt_node_set_str(nt, rd, "name", nm);
+    int rhs;
+    if (op) rhs = fwd_new_call(nt, rd, op, val);
+    else {
+      rhs = fwd_new_node_like(nt, id, k == NK_GlobalVariableOrWriteNode ? "OrNode" : "AndNode");
+      nt_node_set_ref(nt, rhs, "left", rd);
+      nt_node_set_ref(nt, rhs, "right", val);
+    }
+    fwd_copy_loc(nt, rhs, id);
+    int w = fwd_new_node_like(nt, id, "GlobalVariableWriteNode");
+    nt_node_set_str(nt, w, "name", nm);
+    nt_node_set_ref(nt, w, "value", rhs);
+    nt_replace_child(nt, parent[id], id, w);
+    /* (the new nodes are in the op-write's scope) */
+    comp_grow_node_arrays(c);
+    for (int j = mark; j < nt->count; j++) c->nscope[j] = c->nscope[id];
+    /* (the value moved under the new call or Or / And node: an op-write in it,
+       `$0 += $0 += "!"`, is replaced there later in this loop) */
+    parent[val] = op ? nt_ref(nt, rhs, "arguments") : rhs;
+    changed = 1;
+  }
+  free(parent);
+  return changed;
+}
+
 /* `recv.attr op= value` where the writer is a hand-written `def attr=`.
    Ruby desugars this into a reader call and a writer call; the emitter's own
    lowering goes straight to the backing ivar, which is right for an

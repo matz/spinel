@@ -18350,6 +18350,8 @@ static int masgn_target_at(const NodeTable *nt, int mw, int i) {
    cplan_boxed_to_ary_classes), or a store into any of its own targets. */
 static int masgn_store_may_change_source(Compiler *c, int t) {
   NodeKind k = nt_kind(c->nt, t);
+  /* a program-name store converts its value with to_str, which may run code */
+  if (k == NK_GlobalVariableTargetNode && is_program_name_global(nt_str(c->nt, t, "name"))) return 1;
   if (k == NK_SplatNode) {
     int e = nt_ref(c->nt, t, "expression");
     return e >= 0 && masgn_store_may_change_source(c, e);
@@ -18522,6 +18524,8 @@ static int masgn_store_allocates(Compiler *c, int id, int tgt, int boxed) {
   const NodeTable *nt = c->nt;
   NodeKind kind = nt_kind(nt, tgt);
   if (kind == NK_SplatNode) return nt_ref(nt, tgt, "expression") >= 0;
+  /* (the program name holds a frozen copy of its String: sp_program_name_of) */
+  if (kind == NK_GlobalVariableTargetNode && is_program_name_global(nt_str(nt, tgt, "name"))) return 1;
   if (kind == NK_MultiWriteNode || kind == NK_MultiTargetNode) {
     if (kind == NK_MultiTargetNode) {
       int one;
@@ -18738,6 +18742,14 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
       masgn_conv(c, id, ix >= 0 ? c->classes[cid].ivar_types[ix] : TY_UNKNOWN, vt, val, b);
     }
     buf_puts(b, ";\n");
+    return 1;
+  }
+  if (ty_k == NK_GlobalVariableTargetNode && nm && is_program_name_global(nm)) {
+    /* `$0, x = ...`: the program name, as the plain write stores it */
+    emit_indent(b, indent);
+    buf_puts(b, "sp_program_name = sp_program_name_of_poly(");
+    masgn_conv(c, id, TY_POLY, vt, val, b);
+    buf_puts(b, ");\n");
     return 1;
   }
   if (ty_k == NK_GlobalVariableTargetNode && nm) {
@@ -20349,9 +20361,14 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
         rest_var = nt_str(nt, rest_inner, "name");
       else if (nt_kind(nt, rest_inner) == NK_GlobalVariableTargetNode) {
         const char *gnm_r = nt_str(nt, rest_inner, "name");
-        if (gnm_r) rest_gvar = comp_resolve_gvar(c, gnm_r + 1);
-        if (!rest_gvar || !comp_gvar(c, rest_gvar))
-          unsupported(c, id, "multiple assignment: a splat into an untyped global");
+        /* `*$0 = ...`: the program name has no slot; the collected array
+           goes through masgn_store, which raises TypeError for it */
+        if (gnm_r && is_program_name_global(gnm_r)) rest_tgt = rest_inner;
+        else {
+          if (gnm_r) rest_gvar = comp_resolve_gvar(c, gnm_r + 1);
+          if (!rest_gvar || !comp_gvar(c, rest_gvar))
+            unsupported(c, id, "multiple assignment: a splat into an untyped global");
+        }
       }
       /* any other target -- an instance or class variable, a constant, an
          attribute or an index -- takes the collected array through
@@ -20728,6 +20745,13 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
       emit_boxed_text(c, tmpts[i], ex, &ge);
       emit_massign_poly_target(c, id, mt, lefts[i], ge.p ? ge.p : "sp_box_nil()", tmpts[i], els[i], indent, b);
       free(ge.p);
+    }
+    else if (lk == NK_GlobalVariableTargetNode && is_program_name_global(nt_str(nt, lefts[i], "name"))) {
+      /* `$0, x = ...`: the program name, as the plain write stores it */
+      TyKind gvalt = tmpts ? tmpts[i] : repr_of(c, els[i]).as_ty;
+      emit_indent(b, indent);
+      if (gvalt == TY_STRING) buf_printf(b, "sp_program_name = sp_program_name_of(_t%d);\n", tmps[i]);
+      else { buf_puts(b, "sp_program_name = sp_program_name_of_poly("); emit_boxed_tmp(c, gvalt, tmps[i], b); buf_puts(b, ");\n"); }
     }
     else if (lk == NK_GlobalVariableTargetNode) {
       const char *gnm = nt_str(nt, lefts[i], "name");
@@ -22977,10 +23001,9 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
       is_program_name_global(nt_str(nt, id, "name"))) {
     int v = nt_ref(nt, id, "value");
     emit_indent(b, indent);
-    buf_puts(b, "sp_program_name = ");
-    if (v >= 0 && comp_ntype(c, v) == TY_STRING) emit_expr(c, v, b);
-    else { buf_puts(b, "sp_poly_to_s("); if (v >= 0) emit_boxed(c, v, b); else buf_puts(b, "sp_box_nil()"); buf_puts(b, ")"); }
-    buf_puts(b, ";\n");
+    if (v >= 0 && comp_ntype(c, v) == TY_STRING) { buf_puts(b, "sp_program_name = sp_program_name_of("); emit_expr(c, v, b); }
+    else { buf_puts(b, "sp_program_name = sp_program_name_of_poly("); if (v >= 0) emit_boxed(c, v, b); else buf_puts(b, "sp_box_nil()"); }
+    buf_puts(b, ");\n");
     return 1;
   }
   if (sp_streq(ty, "GlobalVariableWriteNode") || sp_streq(ty, "ConstantWriteNode")) {
@@ -24767,6 +24790,27 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
   /* A tail GLOBAL write answers the stored value too (`def m; $g = v; end`),
      and the statement form returned nil. Same shape as the local write:
      emit the write, then hand back the slot. */
+  if (k == NK_GlobalVariableWriteNode && is_program_name_global(nt_str(c->nt, id, "name"))) {
+    /* `$0 = v`: the assigned String, as the value form; $0 holds a frozen
+       copy of it */
+    int v9 = nt_ref(c->nt, id, "value");
+    if (v9 < 0 || comp_ntype(c, v9) != TY_STRING || !tail_slot_reaches_ret(c, TY_STRING)) {
+      emit_stmt(c, id, b, indent);
+      if (!tail_slot_reaches_ret(c, TY_STRING)) return;
+      emit_indent(b, indent); emit_tail_lead(b);
+      emit_tail_slot(c, TY_STRING, "sp_program_name", b, id);
+      return;
+    }
+    int t9 = ++g_tmp;
+    char tn9[32]; snprintf(tn9, sizeof tn9, "_t%d", t9);
+    emit_indent(b, indent);
+    buf_printf(b, "{ const char *%s = ", tn9); emit_expr(c, v9, b);
+    buf_printf(b, "; SP_GC_ROOT_STR(%s); sp_program_name = sp_program_name_of(%s);\n", tn9, tn9);
+    emit_indent(b, indent); emit_tail_lead(b);
+    emit_tail_slot(c, TY_STRING, tn9, b, id);
+    emit_indent(b, indent); buf_puts(b, "}\n");
+    return;
+  }
   if (k == NK_GlobalVariableWriteNode) {
     HolderRef h9;
     LocalVar *gv9 = holder_of_node(c, id, &h9) ? h9.lv : NULL;

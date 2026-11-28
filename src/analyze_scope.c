@@ -13369,7 +13369,39 @@ static int pivs_branches(Compiler *c, int v, char *set, int depth, int elems) {
       if (!c->pivs->hash_mode) return -1;
       int ms[CPT_MAX], vals[64], nm = cplan_targets(c, v, ms, CPT_MAX);
       c->pivs->memo[c->pivs->active].typed = 1;
-      if (nm <= 0) return nm < 0 ? 0 : -1;
+      if (nm < 0) return 0;
+      /* a reader no method answers: the attr readers of the name, each the
+         stores of its ivar in the class declaring it (so a Hash an attr of
+         one class holds bounds the receiver of a store through it, where a
+         Struct of the program would otherwise be taken as reachable) */
+      if (nm == 0) {
+        const char *rn = nt_str(nt, v, "name");
+        int ra = nt_ref(nt, v, "arguments"), rac = 0;
+        if (ra >= 0) nt_arr(nt, ra, "arguments", &rac);
+        if (!rn || rac != 0 || nt_ref(nt, v, "block") >= 0 || nt_ref(nt, v, "receiver") < 0 || elems) return -1;
+        char ivn[260]; snprintf(ivn, sizeof ivn, "@%s", rn);
+        if (pivs_ix_first(c, PX_SYMBOL, ivn) >= 0) return -1;
+        int found = 0;
+        for (int k = 0; k < c->nclasses; k++) {
+          ClassInfo *ck = &c->classes[k];
+          if (ck->is_native_class || !comp_is_reader(ck, rn)) continue;
+          if (comp_ivar_index(ck, ivn) < 0) return -1;
+          if (!pivs_var_stores(c, NK_InstanceVariableReadNode, ivn, k, set, depth + 1)) return 0;
+          /* the writer of the attr stores too: each call of it, its value */
+          if (comp_is_writer(ck, rn) || comp_is_sg_writer(ck, rn)) {
+            char wn[262]; snprintf(wn, sizeof wn, "%s=", rn);
+            NT_FOREACH_KIND(nt, NK_CallNode, w) {
+              const char *cn = nt_str(nt, w, "name");
+              if (!cn || !sp_streq(cn, wn) || nt_ref(nt, w, "receiver") < 0) continue;
+              int wa = nt_ref(nt, w, "arguments"), wac = 0;
+              const int *wav = wa >= 0 ? nt_arr(nt, wa, "arguments", &wac) : NULL;
+              if (wac != 1 || !pivs_value(c, nt_paren_single(nt, wav[0]), set, depth + 1)) return 0;
+            }
+          }
+          found = 1;
+        }
+        return found ? 1 : -1;
+      }
       for (int i = 0; i < nm; i++) {
         /* a method whose return an --rbs signature pins to a concrete Hash
            keeps the Hash it declares: its literal is not widened (the C
@@ -13820,6 +13852,11 @@ const char *poly_recv_class_values(Compiler *c, int call) {
 const int *poly_recv_classes(Compiler *c, int call, int *n) {
   const int *cls;
   return pivs_call_set(c, call, &cls, n, 0) ? cls : NULL;
+}
+/* See analyze_internal.h: the walk that follows the methods and attrs a call reaches. */
+const int *poly_recv_classes_followed(Compiler *c, int call, int *n) {
+  const int *cls;
+  return pivs_call_set(c, call, &cls, n, 1) ? cls : NULL;
 }
 /* See analyze.h. */
 int poly_recv_may_be(Compiler *c, int call, int k) {

@@ -7046,6 +7046,21 @@ int elab_method_may_be_protected(Compiler *c, const char *name) {
   return 0;
 }
 
+/* See analyze.h. */
+int elab_hidden_may_not_run(Compiler *c, int cls) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded) return 0;
+  for (int i = 0; i < r->nhist; i++) {
+    int a = r->hist[i].a;
+    if (r->hist[i].b || a < 0 || a >= c->nclasses || (a != cls && !is_descendant(c, a, cls) && !is_descendant(c, cls, a))) continue;
+    for (int j = 0; j < r->hist[i].n; j++) {
+      const LrDef *v = &r->hist[i].v[j];
+      if (v->kind != LR_UNDEF && v->kind != LR_REMOVE && v->vis != SP_VIS_PUBLIC && v->may) return 1;
+    }
+  }
+  return 0;
+}
+
 const char *elab_version_name(Compiler *c, int i) {
   LoadRecord *r = c->lrec;
   if (!r || !r->recorded) return NULL;

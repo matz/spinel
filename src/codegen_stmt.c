@@ -10593,6 +10593,11 @@ static void emit_case_obj_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
         emit_int_flt_rel(b, pt == TY_INT ? sv : cv, pt == TY_INT ? cv : sv, 1, "==");
         buf_puts(b, "; })");
       }
+      /* a Class subject against `when nil`: the Class's own nil test (a
+         struct takes no `== 0`, and the C did not build) */
+      else if (pt == TY_CLASS && nt_kind(c->nt, cond) == NK_NilNode) {
+        buf_printf(b, "sp_class_nil_p(_t%d)", t);
+      }
       else {
         buf_printf(b, "(_t%d == ", t); emit_expr(c, cond, b); buf_puts(b, ")");
       }

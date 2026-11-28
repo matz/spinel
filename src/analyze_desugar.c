@@ -351,23 +351,35 @@ int desugar_bare_class_self_calls(Compiler *c) {
     int on_self = encl && cplan_top_receiver(c, encl->idx) && ie_class_of(c, id) == -1 &&
                   self_class_body(c, id) < 0 && !cplan_builtin_call(c, id);
     /* An explicit `self.m` there is the same lookup, a private top-level def included: it falls back to the def as the
-       bare call's rewrite does (a public_send's call, `vis_enforce`, keeps its visibility). */
-    if (on_self && erv >= 0 && nt_kind(nt, erv) == NK_SelfNode && !nt_str(nt, id, "send_blind") &&
-        !nt_str(nt, id, "vis_enforce") && call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) {
+       bare call's rewrite does. A public_send's call (`vis_enforce`) keeps the visibility it enforces, here and where
+       the rewrites below give a receiverless one self, as the first does there for one of a top-level def that
+       takes its receiver: it is then `self.public_send(:m)`, which reaches only a def open to self's class and raises
+       naming the receiver otherwise. (A desugar's arm that calls a copy with the receiver as its argument,
+       `__enum_chain`, is no such call.) */
+    int pub = nt_str(nt, id, "vis_enforce") != NULL;
+    if (on_self && erv >= 0 && nt_kind(nt, erv) == NK_SelfNode && !nt_str(nt, id, "send_blind") && !pub &&
+        call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) {
       nt_set_ignore_visibility(nt, id, 1);
       nt_node_set_str(nt, id, "send_blind", "1");
       changed = 1;
       continue;
     }
-    if (erv < 0 && on_self && cplan_bare_call_takes_self(c, nm)) {
+    int pub_self = 0;
+    if (erv < 0 && on_self && pub) {
+      int pt = call_target(c, id, -1, nm, CT_TOP, NULL);
+      pub_self = pt >= 0 && cplan_top_receiver(c, pt);
+    }
+    if (erv < 0 && on_self && (pub_self || (!pub && cplan_bare_call_takes_self(c, nm)))) {
       int sn = nt_new_node(nt, "SelfNode");
       if (sn < 0) continue;
       comp_grow_node_arrays(c);
       c->nscope[sn] = c->nscope[id];
       c->node_cbody[sn] = c->node_cbody[id];
       nt_set_self_receiver(nt, id, sn);
-      nt_set_ignore_visibility(nt, id, 1);
-      if (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) nt_node_set_str(nt, id, "send_blind", "1");
+      if (!pub) {
+        nt_set_ignore_visibility(nt, id, 1);
+        if (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) nt_node_set_str(nt, id, "send_blind", "1");
+      }
       if (nt_vcall(nt, id) && !comp_name_answered_any_side(c, nm, 1)) nt_node_set_int(nt, id, "guard_vcall", 1);
       changed = 1;
       continue;
@@ -397,8 +409,10 @@ int desugar_bare_class_self_calls(Compiler *c) {
           c->node_cbody[sn] = c->node_cbody[id];
           nt_set_self_receiver(nt, id, sn);
         }
-        nt_set_ignore_visibility(nt, id, 1);
-        nt_node_set_str(nt, id, "send_blind", "1");
+        if (!pub) {
+          nt_set_ignore_visibility(nt, id, 1);
+          nt_node_set_str(nt, id, "send_blind", "1");
+        }
         changed = 1;
         continue;
       }

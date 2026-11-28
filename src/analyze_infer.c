@@ -8174,6 +8174,11 @@ static int infer_enum_chain_call(Compiler *c, int id, const NodeTable *nt, const
            array itself (a comparator's sort and sort! are answered above) */
         if ((sp_streq(name, "sort_by") || sp_streq(name, "sort_by!")) && argc == 0) { *out = rt; return 1; }
       } }
+    /* An op outside that set, on an array the values route typed (#4846: a
+       one-class hash's `values` is an object array whatever is done with
+       it): typed as the same call on a poly array of the boxed elements,
+       which is the route the emitter takes (emit_array_call_arms). */
+    { TyKind r; if (infer_array_call(c, id, TY_POLY_ARRAY, &r)) { *out = r; return 1; } }
   }
   return 0;
 }

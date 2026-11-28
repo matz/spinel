@@ -309,8 +309,6 @@ long long rb_num2ll(VALUE value) {
         rb_raise(rb_eTypeError,"no implicit conversion from string");
     return (long long)rb_num2long(value);
 }
-/* NUM2ULONG: a negative number wraps, as CRuby's rb_num2ulong */
-unsigned long rb_num2ulong(VALUE value) { return (unsigned long)rb_num2long(value); }
 unsigned int rb_num2uint(VALUE value) {
     long number=rb_num2long(value);
     if(number>(long)UINT_MAX)rb_raise(rb_eRangeError,"integer %ld too big to convert to 'unsigned int'",number);

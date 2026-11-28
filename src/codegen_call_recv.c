@@ -5900,15 +5900,20 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
       int trecv = ++g_tmp, ti = ++g_tmp, tres = ++g_tmp;
       Buf rb = expr_buf(c, recv);
       emit_poly_iter_recv_reject(c, id, name, &rb, g_pre, g_indent);   /* before the conversion through to_a */
+      /* the receiver walked as the spliced each loops walk it
+         (sp_poly_iter_walk): a Range of the program's objects and a
+         generator run one member ahead of the scan, so the scan stops
+         calling succ at the member it answers, as the typed scan does
+         (#11208); the conversion through to_a walked the whole Range */
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_arr_recv(%s, \"%s\"); SP_GC_ROOT(_t%d);\n",
-                 trecv, rb.p ? rb.p : "sp_box_nil()", name, trecv);
+      buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); sp_poly_iter_check(_t%d, \"%s\"); _t%d = sp_poly_iter_walk(_t%d);\n",
+                 trecv, rb.p ? rb.p : "sp_box_nil()", trecv, trecv, name, trecv, trecv);
       free(rb.p);
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", tres, tres);
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {\n", ti, ti, trecv, ti);
-      char es[64]; snprintf(es, sizeof es, "sp_PolyArray_get(_t%d, _t%d)", trecv, ti);
+      buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_poly_arr_len_ex(_t%d); _t%d++) {\n", ti, ti, trecv, ti);
+      char es[64]; snprintf(es, sizeof es, "sp_poly_each_elem(_t%d, _t%d)", trecv, ti);
       int splat = emit_iter_autosplat(c, fblock, TY_POLY_ARRAY, es, g_indent + 1);
       if (!splat && bp) { emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_RbVal lv_%s = %s;\n", bp, es); }
       Buf cb = block_cond_buf(c, fblock, fbb, fbn);

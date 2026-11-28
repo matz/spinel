@@ -61,8 +61,7 @@ typedef enum {
   CRF_CAPTURE,     /* a record class's class method captured where its def may not have run, or a module's absent one where its NameError's class is not told, or a public_method's whose visibility is not told, or an instance_method's of a name a module the class mixes in brings by a mixin that may not have run (emit_call_method_obj_arms) */
   CRF_RECORD_NEW,  /* a record class's own `new` or `[]` called where its def may not have run (emit_new_call_arms, the bare new) */
   CRF_MAIN_CHAIN,  /* a bare call of a name a conditional or may-not-have-run mixin of main or Object defines (reject_main_chain) */
-  CRF_DEFINER,     /* a define_method in a method body the plan answers as no version (reject_body_definers) */
-  CRF_CLS_VALUE    /* a class value's method list of a class whose methods a mixin that may not have run changes (cplan_cls_value_unsettled) */
+  CRF_DEFINER      /* a define_method in a method body the plan answers as no version (reject_body_definers) */
 } CplanRefuseFrom;
 
 /* CallPlan.absent: the side a `method(:sym)` that finds no method names in
@@ -1370,6 +1369,11 @@ typedef struct {
                                the record cannot prove settled before the
                                call (ELAB_GAIN_*, elab_class_unsettled),
                                which an emitter reading it cannot answer from */
+  unsigned char untold;     /* a class-value trial arm's: its class's method
+                               list reads what a mixin that may not have run
+                               changes (cpoly_cls_value_untold); where the
+                               emission drops the arm, it raises
+                               NotImplementedError for that class */
   int mi;               /* the user method scope, or -1 */
 } PolyArm;
 

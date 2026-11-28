@@ -8,3 +8,9 @@ k = [A, B][0]
 p k.instance_methods(false).sort, k.instance_methods.include?(:a)
 k = [A, B][ARGV.size]
 p k.name, k.public_instance_methods(false).sort
+# Every class the value may hold has such a mixin, and it may hold nil too:
+# where the run holds nil, the list is nil's NoMethodError, as in CRuby
+class C; def c = 1; include M if ARGV.size > 3; end
+v = [B, C, nil][ARGV.size + 2]
+p((v.instance_methods.include?(:m2) rescue $!.message))
+p((v.public_instance_methods.size rescue $!.message))

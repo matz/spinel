@@ -2297,10 +2297,24 @@ static int cls_value_known_arm(Compiler *c, int id, int k, unsigned unsettled, i
   free(nb.p); free(pre);
   return t != NULL;
 }
+/* The NotImplementedError of a class-value arm whose list the plan does not
+   tell for class k (PolyArm.untold), in a slot of type ret, into out */
+static void cls_value_untold_arm(Compiler *c, int id, int k, TyKind ret, Buf *out) {
+  const char *cn = class_ruby_name(c, k);
+  char msg[400];
+  snprintf(msg, sizeof msg, "spinel: %s of %s held in a value, whose methods a mixin that may not have run changes, "
+           "is not supported", nt_str(c->nt, id, "name"), cn ? cn : c->classes[k].name);
+  if (ret != TY_POLY) buf_puts(out, "(");
+  buf_puts(out, "sp_raise_unrouted(\"NotImplementedError\", \"");
+  emit_c_escaped(out, msg);
+  buf_puts(out, "\")");
+  if (ret != TY_POLY) buf_printf(out, ", %s)", default_value_from_compiler(c, ret));
+}
 /* The kept class-value arms of plan p, each `test ? answer : ` into b, the
    receiver held in _t<tv> (with tagged, the test asks its tag first), the
    answers in a slot of type ret; each observed into --plan-check frame
-   `frame` (-1: none). Their count. */
+   `frame` (-1: none). An arm the emission drops whose list the plan does not
+   tell raises NotImplementedError for its class. Their count. */
 static int cls_value_known_arms(Compiler *c, int id, const PolyPlan *p, int tv, TyKind ret, int tagged, int frame, Buf *b) {
   int kept = 0;
   for (int i = 0; i < p->n; i++) {
@@ -2309,6 +2323,7 @@ static int cls_value_known_arms(Compiler *c, int id, const PolyPlan *p, int tv, 
     if (k < 0) continue;
     Buf ab; memset(&ab, 0, sizeof ab);
     int ok = cls_value_known_arm(c, id, k, a->unsettled, tv, ret, &ab);
+    if (!ok && a->untold) { free(ab.p); memset(&ab, 0, sizeof ab); cls_value_untold_arm(c, id, k, ret, &ab); ok = 1; }
     if (ok) {
       if (tagged) buf_printf(b, "_t%d.tag == SP_TAG_CLASS && ", tv);
       emit_cls_value_test(c, k, tv, b);
@@ -2332,8 +2347,6 @@ static int emit_cls_value_switch(Compiler *c, int id, Buf *b) {
   int recv = nt_ref(c->nt, id, "receiver");
   const char *nm = nt_str(c->nt, id, "name");
   if (recv < 0 || !is_class_value_reflection(nm) || g_cls_value_recv == recv) return 0;
-  /* (a class whose list a mixin that may not have run changes: the plan's refusal, CRF_CLS_VALUE) */
-  refuse_from_plan(c, id, CRF_CLS_VALUE, "refuse-cls-value");
   Repr rr = repr_of(c, id);
   int boxed = rr.kind == RK_BOXED || rr.as_ty == TY_UNKNOWN;
   TyKind ret = boxed ? TY_POLY : rr.as_ty;
@@ -26545,7 +26558,6 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
           /* a Class value whose class has no method of the name: the
              builtin answer for its class (the plan's class-value arms) */
           if (is_class_value_reflection(nm)) {
-            refuse_from_plan(c, id, CRF_CLS_VALUE, "refuse-cls-value");
             const PolyPlan cvp = cplan_poly_cls_values(c, id);
             cls_value_known_arms(c, id, &cvp, tv, TY_POLY, 0, pa_frame, b);
           }

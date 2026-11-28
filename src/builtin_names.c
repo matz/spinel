@@ -1067,6 +1067,9 @@ int is_object_loader(const char *recv, const char *meth, int argc) {
 int is_method_bind_name(const char *n) {
   return n && (sp_streq(n, "bind") || is_bind_call(n));
 }
+int is_source_location_name(const char *n) {
+  return n && sp_streq(n, "source_location");
+}
 
 /* Timeout.timeout(sec, klass): raises klass.new when the time runs out */
 int is_timeout_call(const char *recv, const char *meth) {

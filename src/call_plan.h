@@ -773,11 +773,12 @@ int cplan_method_arms(Compiler *c, int e, int cap, int *out, int *tests);
 int cplan_method_held(Compiler *c, int e, int cap, int *out);
 /* Is arm, a method such a Method may hold, the method behind a guard's copies (Scope.super_behind) whose super reaches
    no method of the program's, where a builtin's method answers? A Method of it is the builtin's: its owner is the
-   builtin's (*owner, the super's bowner, comp_super_bowner; NULL where no fact names it); its source_location is not
-   told (*pos_untold) where the arm comes of an include or prepend a class body may not run (elab_chain_may_mixin), as
-   nothing tells whether CRuby writes the builtin in C (nil) or in Ruby; and a super_method whose arms hold it is nil,
-   as one that reaches a builtin answers. owner and pos_untold may be NULL */
-int cplan_arm_builtin(Compiler *c, int arm, const char **owner, int *pos_untold);
+   builtin's (*owner, the super's bowner, comp_super_bowner; NULL where no fact names it); its source_location is nil
+   where CRuby writes the builtin in C (*pos_nil, the BAP facts' C column; 0 where they do not list it), and otherwise
+   an `<internal:...>` pair no fact tells, no position in the program (*pos_nil 0 too where a class body may not run the
+   mixin, which master refused, call_plan.c); and a super_method whose arms hold it is nil, as one that reaches a
+   builtin answers. owner and pos_nil may be NULL */
+int cplan_arm_builtin(Compiler *c, int arm, const char **owner, int *pos_nil);
 int cplan_bool_sides(Compiler *c, int id, int *tmi, int *fmi);
 void cplan_check_missing(Compiler *c, int id, int mi, int ci, const char *name, int cmeth, const char *site);
 /* The same plan resolved afresh and never kept, for a reader that runs in

@@ -1124,16 +1124,18 @@ int emit_op_method_source_location(Compiler *c, const BopCtx *x, Buf *b) {
   if (plan.dispatch != CP_SWITCH) return emit_method_source_target(c, x, b, mi, plan.method_node);
   size_t start = b->len;
   int to[2 * (VER_MAX_ARMS + 1)], n = cplan_method_held(c, mi, plan.method_node, to), tr = ++g_tmp;
-  /* (an arm that is a builtin's Method whose position the plan does not tell, cplan_arm_builtin: as for such a
-     builtin's Method) */
-  for (int i = 0, untold = 0; i < n; i++)
-    if (cplan_arm_builtin(c, to[i], NULL, &untold) && untold) return 0;
+  /* (an arm that is a builtin's Method, cplan_arm_builtin, has no position where CRuby writes the builtin in C, nil;
+     one it writes in Ruby, or one no fact names, has a position no fact tells: as for such a builtin's Method) */
+  int nil[2 * (VER_MAX_ARMS + 1)];
+  for (int i = 0; i < n; i++)
+    if (cplan_arm_builtin(c, to[i], NULL, &nil[i]) && !nil[i]) return 0;
   buf_printf(b, "({ sp_BoundMethod *_t%d = ", tr); emit_expr(c, x->recv, b);
   buf_printf(b, "; SP_GC_ROOT(_t%d); ", tr);
   int vr = view_bind_temp(x->recv, tr);
   for (int i = 0; i < n; i++) {
     if (i < n - 1) buf_printf(b, "_t%d->fn == (sp_int)(uintptr_t)&%s ? ", tr, mc_method(c, &c->scopes[to[i]]));
-    if (!emit_method_source_target(c, x, b, to[i], plan.method_node)) {
+    if (nil[i]) buf_puts(b, "(sp_PolyArray *)NULL");
+    else if (!emit_method_source_target(c, x, b, to[i], plan.method_node)) {
       if (vr >= 0) view_unbind(vr);
       buf_erase(b, start, b->len - start);
       return 0;

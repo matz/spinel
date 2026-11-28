@@ -14654,14 +14654,19 @@ static int super_entry_arms(Compiler *c, int e, int *out, int *tests) {
   return n;
 }
 /* See call_plan.h. */
-int cplan_arm_builtin(Compiler *c, int arm, const char **owner, int *pos_untold) {
+int cplan_arm_builtin(Compiler *c, int arm, const char **owner, int *pos_nil) {
   const Scope *m = arm >= 0 ? &c->scopes[arm] : NULL;
   const char *name = m ? comp_scope_user_name(m) : NULL;
   int is = m && m->super_behind && cplan_super_target(c, -1, m, NULL) < 0 &&
            !guard_behind_finds_none(c, arm, m->class_id, m->is_cmethod, name);
-  if (owner) *owner = is ? comp_super_bowner(c, m, name) : NULL;
-  /* (behind a reopening's mixin the arm answers its own def's position, as before the class body's were mixed in) */
-  if (pos_untold) *pos_untold = is && elab_chain_may_mixin(c, m->class_id, name, 1);
+  const char *bo = is ? comp_super_bowner(c, m, name) : NULL;
+  if (owner) *owner = bo;
+  if (pos_nil) *pos_nil = 0;
+  if (pos_nil && bo) (void)builtin_method_params(bo, name, pos_nil);
+  /* (but not where a class body may not run the mixin: master refused that source_location, and the Method's other
+     readers it lets a program run on into answer as master answers a builtin's Method, which is not CRuby's: its
+     super_method nil, its inspect without its owner) */
+  if (pos_nil && *pos_nil && elab_chain_may_mixin(c, m->class_id, name, 1)) *pos_nil = 0;
   return is;
 }
 /* ...and is one of them such a method a builtin's answers behind (cplan_arm_builtin) */

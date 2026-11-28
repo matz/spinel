@@ -1019,7 +1019,9 @@ layer is made once, whatever reaches it:
   (`layer_ran_before`), only its versions' cells are tested, else the guard
   entry's;
 - `Method#super_method` writes one Method for each of the entry's arms, as a
-  capture of an entry does (`cplan_super_method_target`).
+  capture of an entry does (`cplan_super_method_target`); past the chain's
+  last method it is nil, and the entry's Method readers raise CRuby's
+  NoMethodError for nil there (`emit_held_method_open`).
 
 An open history's entry (`ver_named_make`) whose else arm's `super` reaches
 such a layer, where a lone def a later statement makes in a module behind it

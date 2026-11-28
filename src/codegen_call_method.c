@@ -890,6 +890,23 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2)
   return 0;
 }
 
+/* A version entry's Method reader (CP_SWITCH) on the Method held in
+   _t<tr>, after its operands have run: CRuby's NoMethodError for nil where
+   the Method is none (a super_method past the chain's last method, whose
+   next one a mixin that did not run would have been) */
+static void emit_held_method_nil_test(int tr, const char *reader, Buf *b) {
+  char hd[96];
+  snprintf(hd, sizeof hd, nomethod_head(reader), reader);
+  buf_printf(b, "if (!_t%d) sp_raise_cls(\"NoMethodError\", \"%s nil\"); ", tr, hd);
+}
+/* The opening `({ sp_BoundMethod *_t<tr> = recv; ` of a version entry's
+   Method reader that takes no operands, rooted, with its nil test */
+static void emit_held_method_open(Compiler *c, int recv, int tr, const char *reader, Buf *b) {
+  buf_printf(b, "({ sp_BoundMethod *_t%d = ", tr); emit_expr(c, recv, b);
+  buf_printf(b, "; SP_GC_ROOT(_t%d); ", tr);
+  emit_held_method_nil_test(tr, reader, b);
+}
+
 /* Binding preserves the captured fn. The entry's target list supplies
    each definition's descriptor and ABI; its live cells are not read again. */
 int emit_op_method_bind(Compiler *c, const BopCtx *x, Buf *b) {
@@ -903,6 +920,7 @@ int emit_op_method_bind(Compiler *c, const BopCtx *x, Buf *b) {
   buf_printf(b, "({ sp_BoundMethod *_t%d = ", tr); emit_expr(c, x->recv, b);
   buf_printf(b, "; SP_GC_ROOT(_t%d); ", tr);
   int rr = hold_operand(c, argv[0], repr_of(c, argv[0]).as_ty, 0, ++g_tmp, 1, " ", b);
+  emit_held_method_nil_test(tr, nt_str(c->nt, x->id, "name"), b);
   vr = view_bind_temp(argv[0], rr);
   for (int i = 0; i < n; i++) {
     if (i < n - 1) buf_printf(b, "_t%d->fn == (sp_int)(uintptr_t)&%s ? ", tr, mc_method(c, &c->scopes[to[i]]));
@@ -1129,8 +1147,7 @@ int emit_op_method_source_location(Compiler *c, const BopCtx *x, Buf *b) {
   int nil[2 * (VER_MAX_ARMS + 1)];
   for (int i = 0; i < n; i++)
     if (cplan_arm_builtin(c, to[i], NULL, &nil[i]) && !nil[i]) return 0;
-  buf_printf(b, "({ sp_BoundMethod *_t%d = ", tr); emit_expr(c, x->recv, b);
-  buf_printf(b, "; SP_GC_ROOT(_t%d); ", tr);
+  emit_held_method_open(c, x->recv, tr, "source_location", b);
   int vr = view_bind_temp(x->recv, tr);
   for (int i = 0; i < n; i++) {
     if (i < n - 1) buf_printf(b, "_t%d->fn == (sp_int)(uintptr_t)&%s ? ", tr, mc_method(c, &c->scopes[to[i]]));
@@ -1155,8 +1172,8 @@ int emit_op_method_parameters(Compiler *c, const BopCtx *x, Buf *b) {
   int mn4 = plan.method_node, tg4 = plan.mi;
   if (plan.dispatch == CP_SWITCH) {
     int tr = ++g_tmp;
-    buf_printf(b, "({ sp_BoundMethod *_t%d = ", tr); emit_expr(c, recv, b);
-    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_bm_parameters(_t%d); })", tr, tr);
+    emit_held_method_open(c, recv, tr, "parameters", b);
+    buf_printf(b, "sp_bm_parameters(_t%d); })", tr);
     return 1;
   }
   /* A Method no one node names: the list it carries, as a poly one reads
@@ -1222,8 +1239,7 @@ int emit_op_method_owner(Compiler *c, const BopCtx *x, Buf *b) {
     const char *bo;
     for (int i = 0; i < n; i++)
       if (cplan_arm_builtin(c, to[i], &bo, NULL) && !bo) return 0;
-    buf_printf(b, "({ sp_BoundMethod *_t%d = ", tr); emit_expr(c, recv, b);
-    buf_printf(b, "; SP_GC_ROOT(_t%d); ", tr);
+    emit_held_method_open(c, recv, tr, "owner", b);
     for (int i = 0; i < n; i++) {
       if (i < n - 1) buf_printf(b, "_t%d->fn == (sp_int)(uintptr_t)&%s ? ", tr, mc_method(c, &c->scopes[to[i]]));
       emit_method_owner_class(c, mn, to[i], unbound, b);
@@ -1393,7 +1409,9 @@ int emit_op_method_arity(Compiler *c, const BopCtx *x, Buf *b) {
   CallPlan plan = cplan_method_call(c, x->id);
   int mn = plan.method_node, target = plan.mi;
   if (plan.dispatch == CP_SWITCH) {
-    buf_puts(b, "("); emit_expr(c, recv, b); buf_puts(b, ")->arity");
+    int tr = ++g_tmp;
+    emit_held_method_open(c, recv, tr, "arity", b);
+    buf_printf(b, "_t%d->arity; })", tr);
     return 1;
   }
   /* (a capture on self in a class method a subclass runs too: the Method

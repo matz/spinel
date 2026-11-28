@@ -1,0 +1,4 @@
+["StandardError", true, ["CustomErr", "ok"]]
+"CustomErr"
+["Deep", "deep", true]
+true

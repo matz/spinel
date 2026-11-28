@@ -1328,7 +1328,19 @@ const char *superclass_builtin_exc_name(const Compiler *c, const NodeTable *nt, 
       }
     }
   }
-  return is_builtin_exception_name(leaf) ? leaf : NULL;
+  if (is_builtin_exception_name(leaf)) return leaf;
+  /* a constant the program assigned from one (`MyErr = StandardError;
+     class E < MyErr`): the alias chain is followed to the builtin it
+     names, at most once per constant (a cycle ends); without it the class
+     was taken for a plain object and `raise E` was the TypeError */
+  if (is_read) {
+    const char *src = leaf;
+    for (int d = 0; src && d <= c->nconsts; d++) {
+      src = const_alias_source((Compiler *)c, src);
+      if (src && is_builtin_exception_name(src)) return src;
+    }
+  }
+  return NULL;
 }
 int class_inherits_builtin_exception(Compiler *c, int ci) {
   for (int k = ci; k >= 0; k = c->classes[k].parent)

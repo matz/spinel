@@ -14657,6 +14657,8 @@ static int super_entry_arms(Compiler *c, int e, int *out, int *tests) {
 }
 /* See call_plan.h. */
 int cplan_arm_builtin(Compiler *c, int arm, const char **owner, int *pos_nil) {
+  /* (a proc-form clone, the function a Method of a yielding method holds, answers as its method: Scope.pf_source) */
+  if (arm >= 0 && c->scopes[arm].is_proc_form && c->scopes[arm].pf_source) arm = c->scopes[arm].pf_source - 1;
   const Scope *m = arm >= 0 ? &c->scopes[arm] : NULL;
   const char *name = m ? comp_scope_user_name(m) : NULL;
   int is = m && m->super_behind && cplan_super_target(c, -1, m, NULL) < 0 &&

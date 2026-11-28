@@ -637,6 +637,9 @@ int elab_word_singleton(Compiler *c, int id, int *levels);
    load: does one of its histories hold a protected def, alias or visibility
    word of it? 1 where the load is not recorded. */
 int elab_method_may_be_protected(Compiler *c, const char *name);
+/* ... or private or protected: a version of name in the load record
+   that is not public (1 where nothing is recorded) */
+int elab_method_may_be_hidden(Compiler *c, const char *name);
 /* does the load record hold a private or protected instance version recorded under a run-time condition (may) on class
    cls's line (cls, a superclass or a subclass)? 0 where nothing is recorded */
 int elab_hidden_may_not_run(Compiler *c, int cls);

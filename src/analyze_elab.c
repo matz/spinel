@@ -4539,6 +4539,27 @@ static int lr_name_runs_stored_block(const char *name) {
   return core_method_vis("Enumerator", name, 0, NULL) > 0 || core_method_vis("Enumerable", name, 0, NULL) > 0;
 }
 
+static int lr_body_defines_as(Compiler *c, int def, int direct, int depth, const char *key);
+
+/* Is def node `def`, at point p, one the walk has not reached (no point
+   yet, or one past the frontier) at the top of the load: a statement of a
+   file's top level or of a class or module body, those bodies nested only
+   in statements of the same kind up to the file (no method body, block,
+   conditional, begin, `class << x` or call around it)? */
+static int lr_def_ahead(Compiler *c, int def, LoadPoint p) {
+  LoadRecord *r = c->lrec;
+  const int *par = lr_par(c, 1);
+  if (!par || def >= r->n || nt_kind(c->nt, def) != NK_DefNode || !(p.region < 0 || p.seq >= r->frontier)) return 0;
+  int up = par[def];
+  if (up < 0 || nt_kind(c->nt, up) != NK_StatementsNode) return 0;
+  for (; up >= 0; up = up < r->n ? par[up] : -1) {
+    NodeKind k = nt_kind(c->nt, up);
+    if (k == NK_ProgramNode) return 1;
+    if (k != NK_StatementsNode && k != NK_ClassNode && k != NK_ModuleNode) return 0;
+  }
+  return 0;
+}
+
 static int lr_callee_defines(Compiler *c, const char *name, int direct, int depth) {
   LoadRecord *r = c->lrec;
   int o = 0;
@@ -4595,9 +4616,16 @@ static int lr_callee_defines(Compiler *c, const char *name, int direct, int dept
          has not reached yet would be kept) */
       int tree = direct == LR_DEFINES_TREE,
           held = !tree && !r->recorded && p.region < 0 && nt_kind(c->nt, d[i].node) == NK_DefNode && lr_body_holds(c, d[i].node) && lr_body_held(c, d[i].node);
-      if (!tree && !r->recorded && (p.region < 0 ? !held : p.seq >= r->frontier))
+      /* (one the walk has not reached, at the top of the load, is
+         answered by its body, as a reached def is: a call before it runs
+         another method of the name, which the names hold too, so its body
+         only adds to the answer. That answer is kept apart from the one
+         asked once the walk has reached it) */
+      if (!tree && !r->recorded && !held && !r->watch && lr_def_ahead(c, d[i].node, p))
+        o = lr_most(o, lr_body_defines_as(c, d[i].node, direct, depth + 1, direct ? "ahead-direct" : "ahead"));
+      else if (!tree && !r->recorded && (p.region < 0 ? !held : p.seq >= r->frontier))
         return LR_OPAQUE_DEFINES;
-      o = lr_most(o, lr_body_defines(c, d[i].node, direct, depth + 1));
+      else o = lr_most(o, lr_body_defines(c, d[i].node, direct, depth + 1));
       if (o == LR_OPAQUE_DEFINES) return o;
     }
   }
@@ -4755,7 +4783,11 @@ static int lr_node_defines(Compiler *c, int n, int direct, int depth) {
    the check to the root. */
 static int lr_body_defines(Compiler *c, int def, int direct, int depth) {
   LoadRecord *r = c->lrec;
-  const char *key = r->watch ? r->watch_key[direct != 0] : direct == LR_DEFINES_TREE ? "tree" : direct ? "direct" : "";
+  return lr_body_defines_as(c, def, direct, depth, r->watch ? r->watch_key[direct != 0] : direct == LR_DEFINES_TREE ? "tree" : direct ? "direct" : "");
+}
+/* ...memoized under key */
+static int lr_body_defines_as(Compiler *c, int def, int direct, int depth, const char *key) {
+  LoadRecord *r = c->lrec;
   const LrHist *h = lr_hist(r, LR_KEY_DEFINES, def, key, 0);
   if (h && h->n) {
     /* (a def asked while it is asked: the cycle's guess, which the asker's

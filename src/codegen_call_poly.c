@@ -171,8 +171,11 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     emit_boxed_array_read(c, id, recv, name, argv[0], "sp_poly_arr_sample_n", BOPE_BOXED_ARRAY_ONLY, 0, b);
     return 1;
   }
-  /* values_at takes any number of indices; collect them into a poly array. */
-  if (recv >= 0 && rt == TY_POLY && argc >= 1 && nt_ref(nt, id, "block") < 0 &&
+  /* values_at takes any number of indices, none too (`s.values_at` answers
+     []; the arm serves a Struct as an Array or a Hash, where the Array and
+     Hash faces alone left a Struct to NoMethodError); collect them into a
+     poly array. */
+  if (recv >= 0 && rt == TY_POLY && argc >= 0 && nt_ref(nt, id, "block") < 0 &&
       sp_streq(name, "values_at")) {
     if (!poly_name_user_claimed(c, name, argc)) {
       int ti9 = ++g_tmp;

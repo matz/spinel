@@ -1094,8 +1094,13 @@ int cplan_super_target(Compiler *c, int id, const Scope *s0, MethodLookup *ml) {
    s, which finds no method above it, reach Object's, which nothing can call
    (a body that is only a pass-through to it lowers past the method:
    send_def_just_supers; an instance side's does only while no other of the
-   name exists, as every send then lowers past it)? */
+   name exists, as every send then lowers past it)? Not the stand-in a guard
+   entry's else arm calls for the call made before a later include or prepend
+   (Scope.super_behind): its super is that call, which the run-time-name send
+   on self answers as the call answers (cplan_super_path's BSP_OBJECT), a send
+   of a send re-sent by its body first (disp_send_behind_body) */
 static int cplan_send_super_refused(Compiler *c, const Scope *s, const char *uname) {
+  if (comp_super_site(c, s)->super_behind) return 0;
   return !send_def_just_supers(c, (int)(s - c->scopes)) || (!s->is_cmethod && send_family_defined_anywhere(c, uname));
 }
 
@@ -1337,7 +1342,7 @@ static int cplan_object_args_spelled(Compiler *c, int id, const Scope *s, const 
   /* (nor a block argument with an effect into a method that reads no block, which is handed none: the plan's arm
      runs it for its effect) */
   if (!object_method_reads_block(uname) && comp_super_blockarg_effect(c->nt, id) >= 0) return 0;
-  return !(sh & SAS_KW) || !(sh & SAS_BARE) || builtin_method_takes_keywords(bowner, uname);
+  return !(sh & SAS_KW) || !(sh & SAS_BARE) || builtin_method_hands_keywords(bowner, uname);
 }
 /* CallPlan.bpath: the call path lower_builtin_supers lowers a super in site
    scope st named uname whose plan names builtin bowner to, BSP_NONE where the
@@ -1376,12 +1381,13 @@ static BsuperPath cplan_super_path(Compiler *c, int id, const Scope *s, const Sc
      module the chain includes answers first (Comparable#==, comp_chain_core_answers); nor a send,
      __send__ or public_send, whose call on self the run-time-name send answers only for the names it lists
      (where it is not the plan's refusal, the super is the whole body of a send, which the sends read as no method
-     of the program's own, send_def_just_supers, and run as Object's); nor an argument list the call on self does
-     not spell, cplan_object_args_spelled) */
+     of the program's own, send_def_just_supers, and run as Object's), but the stand-in's (Scope.super_behind),
+     whose super is the call the sends made before the mixin ran, the same run-time-name send; nor an argument
+     list the call on self does not spell, cplan_object_args_spelled) */
   if (!self && (slot == CORE_OBJECT || slot == CORE_BASIC_OBJECT) && !comp_class_is_module(c, &c->classes[st->class_id]) &&
       (!class_is_blank_slate(c, st->class_id) || builtin_core_class_slot(bowner) == CORE_BASIC_OBJECT) &&
       object_public_method_name(uname) && (!object_self_call_unanswered(uname) || (st->super_behind && is_method_ref_name(uname))) && !comp_chain_core_answers(c, st->class_id, uname) &&
-      !is_send_family(uname) && cplan_object_args_spelled(c, id, s, uname, bowner))
+      (!is_send_family(uname) || st->super_behind) && cplan_object_args_spelled(c, id, s, uname, bowner))
     return BSP_OBJECT;
   /* (Array's initialize and initialize_copy are rewrite_array_subclass_super's) */
   return comp_ary_root(c, st->class_id) >= 0 && !is_initialize_family(uname) && comp_arysub_builtin_name(c, id, st->class_id, uname) ? BSP_ARRAY : BSP_NONE;
@@ -2538,15 +2544,17 @@ static int ct_versioned(Compiler *c, int mi, const char *name) {
    one takes that many: each arm's call leaves out what the call leaves
    out, so each method fills its own defaults; else -1, `*r, **k`, which
    hands every method what the call gave */
-/* The plain positional arguments call id hands the method, -1 for one that
+/* The plain positional arguments call id hands the method `name`, -1 for one that
    hands on what it got (`...`) or makes a Method: all ver_arity reads of
-   the call */
-static int ver_call_n(Compiler *c, int id) {
+   the call. A send hands the method it names one fewer, its name taken; a send the
+   program's own send answers (the method is the send) hands it every one. */
+static int ver_call_n(Compiler *c, int id, const char *name) {
   const NodeTable *nt = c->nt;
   NodeKind kind = nt_kind(nt, id);
   int ac; const int *av = nt_call_args(nt, id, &ac);
   int n = kind == NK_CallNode || kind == NK_SuperNode ? call_plain_argc(c, id) : -1;
-  if (kind == NK_CallNode && is_send_family(nt_str(nt, id, "name")) && n > 0) n--;
+  const char *cn = kind == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  if (cn && is_send_family(cn) && n > 0 && !(name && sp_streq(cn, name))) n--;
   /* (a zsuper passes its method's parameters: their count, unless one is a rest or a keyword, which pass as the
      explicit super's would, the count the run time's) */
   if (kind == NK_ForwardingSuperNode) {
@@ -2937,7 +2945,7 @@ static int ver_held_row(Compiler *c, const Scope *s) {
   return s->def_node >= 0 && !s->is_cmethod && nt_int(c->nt, s->def_node, "cond_lone", 0) && ver_kernel_row_behind(c, s->class_id, s->name);
 }
 static int ver_arity(Compiler *c, int id, const int *to, int nto) {
-  int n = ver_call_n(c, id);
+  int n = ver_call_n(c, id, nto > 0 && to[0] >= 0 ? comp_scope_user_name(&c->scopes[to[0]]) : NULL);
   int a = nt_ref(c->nt, id, "arguments"), ac = 0;
   const int *av = a >= 0 ? nt_arr(c->nt, a, "arguments", &ac) : NULL;
   /* not the versions' required ones: a boxed receiver's arm cannot gather a splat into __cond0.. (arg_layout_gathers) */
@@ -2957,7 +2965,7 @@ static int ver_call_arity(Compiler *c, int id, int rcls, int sg, const char *nam
      callbacks receive zero arguments, even if their versions take others. */
   if (!sg && kernel_string_implies(c, id, rcls, name, CT_IMPLIED)) return 0;
   if (ct_versioned_string_reader(c, rcls, sg, name)) {
-    int ar = ver_call_n(c, id);
+    int ar = ver_call_n(c, id, name);
     if (ar >= 0) return ar;
   }
   ElabVersion vs[VER_MAX_ARMS];
@@ -3111,7 +3119,8 @@ static int guard_vis_runs(Compiler *c, const int *to, int n) {
   return 0;
 }
 static int guard_arity(Compiler *c, int id, const int *to, int n) {
-  return guard_is_conditional(c, to, n) ? ver_call_n(c, id) : ver_arity(c, id, to, n);
+  return guard_is_conditional(c, to, n) ? ver_call_n(c, id, n > 0 && to[0] >= 0 ? comp_scope_user_name(&c->scopes[to[0]]) : NULL)
+                                        : ver_arity(c, id, to, n);
 }
 enum { VER_VIS_PRESENT = 1, VER_VIS_STRING_HISTORY = 2 };
 /* A hidden String history whose empty arm is the public builtin. */
@@ -10967,7 +10976,7 @@ static void cplan_bycount_ask(Compiler *c, int id, const char *nm, int k, unsign
             ad && ad->kind == LR_ALIAS;
   int kw = via && nt_kind(c->nt, ad->node) == NK_AliasMethodNode;
   int by = nt_int(c->nt, t->def_node, "cond_def_bycount", 0) && !kw && (ml.kind == ML_TABLE || !t->replaced || via),
-      n = ver_call_n(c, id), refl = t->entry == ENTRY_NAMED && bop_kernel_answers(nm, -1, 0) && nt_int(c->nt, t->def_node, "cond_def_refl", 0),
+      n = ver_call_n(c, id, nm), refl = t->entry == ENTRY_NAMED && bop_kernel_answers(nm, -1, 0) && nt_int(c->nt, t->def_node, "cond_def_refl", 0),
       row = refl && ver_kernel_row_behind(c, t->class_id, nm), held = row && n >= 0 && n != ver_plain_arity(c, r, 0);
   /* (a held def's entry in a class without Kernel, on a class k whose chain mixes Kernel in below it: CRuby's lookup meets
      Kernel's method in front of the history, which the entry does not stand for) */
@@ -14777,7 +14786,7 @@ static int super_guard_entry(Compiler *c, int id, int t) {
   const Scope *m = &c->scopes[t];
   if (!super_through_guard(m)) return -1;
   int i = ver_entry_ix(c, VER_ENTRY_GUARD, t + 1, m->class_id, m->is_cmethod,
-                       comp_scope_user_name(m), ver_call_n(c, id), VF_NONE);
+                       comp_scope_user_name(m), ver_call_n(c, id, comp_scope_user_name(m)), VF_NONE);
   return i >= 0 ? c->ver_entries[i].scope : -1;
 }
 /* Does the method a guard entry's else arm runs, behind (the hidden method
@@ -15445,7 +15454,7 @@ static void ver_named_add(VerNamedAsks *q, int cls, int sg, const char *name, co
     for (int id = an_calls_named_first(c, name); id >= 0; id = an_calls_named_next(id)) {
       /* (a call in a method body, which the record gives no point: the entries a call of the load phase makes late,
          ver_late_make, are not made for it) */
-      int n = nt_kind(c->nt, id) == NK_CallNode && elab_point_of(c, id).region < 0 ? ver_call_n(c, id) : -1;
+      int n = nt_kind(c->nt, id) == NK_CallNode && elab_point_of(c, id).region < 0 ? ver_call_n(c, id, name) : -1;
       int ok = n >= 0 && bop_kernel_answers(name, n, 0);   /* (the row takes that count) */
       for (int i = 0; ok && i < nv; i++) ok = ver_takes(c, to[i], n);
       if (ok) ver_ids_add(&seen, n);
@@ -16158,7 +16167,7 @@ static int ver_guard_ask_seen(Compiler *c, VerNeeds *o, int id, const char *name
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
   const char *cn = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
   const Scope *caller = comp_scope_of(c, id);
-  VerGuardAsk k = { name, cn, ver_call_n(c, id), nt_argv_has(nt, av, ac, NT_ARG_SPLAT) != 0,
+  VerGuardAsk k = { name, cn, ver_call_n(c, id, name), nt_argv_has(nt, av, ac, NT_ARG_SPLAT) != 0,
                     nt_str(nt, id, "vis_enforce") || (cn && is_public_send(cn)),
                     caller ? caller->class_id : -2, caller ? caller->is_cmethod != 0 : 0 };
   if ((unsigned)o->nga * 2 >= o->nbga) {
@@ -16209,7 +16218,7 @@ static unsigned ver_pre_hash(int k, unsigned flags, const char *nm, int n) {
 }
 static VerPre *ver_pre(Compiler *c, VerNeeds *o, int id, const char *nm, int k, unsigned flags) {
   ElabVersion vs[VER_MAX_ARMS];
-  int n = ver_call_n(c, id);
+  int n = ver_call_n(c, id, nm);
   if (o->npre * 2 >= (int)o->nbpre) {
     unsigned onb = o->nbpre; VerPre *op = o->pre;
     o->nbpre = onb ? onb * 2 : 256;
@@ -16755,7 +16764,7 @@ void ver_entries_build(Compiler *c) {
       if (n && !ver_need_has(c, &o, w)) ver_need_add(&o, w);
       if (!n && t >= 0 && super_through_guard(&c->scopes[t])) {
         m = &c->scopes[t];
-        w = (VerNeed){ VER_ENTRY_GUARD, m->class_id, m->is_cmethod, t, ver_call_n(c, id), comp_scope_user_name(m), t + 1 };
+        w = (VerNeed){ VER_ENTRY_GUARD, m->class_id, m->is_cmethod, t, ver_call_n(c, id, comp_scope_user_name(m)), comp_scope_user_name(m), t + 1 };
         if (!ver_need_has(c, &o, w)) ver_need_add(&o, w);
       }
     }

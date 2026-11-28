@@ -5287,6 +5287,15 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     emit_dynamic_send_arm(c, arms[k], t, mo, seen, &nseen, b);
     mtab_pop(c, mt_was);
   }
+  /* (a name of the send family itself, which CRuby re-sends by and no arm does (dsend_candidates), in a program
+     where a send is the method behind a guard's copies: refused where it runs, not master's NoMethodError) */
+  for (int i = 0; send_family_names[i] && comp_has_send_behind(c); i++) {
+    int sid = comp_sym_intern(c, send_family_names[i]), dup = 0;
+    for (int q = 0; q < nseen && !dup; q++) dup = seen[q] == sid;
+    if (!dup)
+      buf_printf(b, "case %d: { sp_raise_cls(\"NotImplementedError\", \"spinel: a send of %s by a name the run gives is not supported\"); "
+                    "_r%d = sp_box_nil(); break; }\n", sid, send_family_names[i], t);
+  }
   free(seen);
   buf_puts(b, "default: ");
   /* a name no arm takes, on a receiver whose class has a method_missing:
@@ -22116,6 +22125,10 @@ int builtin_method_takes_keywords(const char *owner, const char *m) {
   for (const char *e = ps; e && *e; e = strchr(e, ' ') ? strchr(e, ' ') + 1 : NULL)
     if (!strncmp(e, "key", 3)) return 1;   /* (key:name, keyrest:name) */
   return 0;
+}
+/* See builtin_names.h. */
+int builtin_method_hands_keywords(const char *owner, const char *m) {
+  return builtin_method_takes_keywords(owner, m) || is_send_family(m);
 }
 /* See builtin_names.h. */
 int builtin_method_plain_params(const char *owner, const char *m, int *req, int *rest) {

@@ -1188,6 +1188,11 @@ int disp_string_reader_def(NodeTable *nt, int like, const char *name, int arity,
 /* The parameters of builtin owner's instance method `name` as CRuby lists them (builtin_method_plain_params): a
    ParametersNode, -1 for none, -2 where the facts do not spell them (analyze_desugar.c) */
 int disp_builtin_params(NodeTable *nt, const char *owner, const char *name);
+/* The body of the method behind a guard's copies of a send, __send__ or public_send, whose parameters are the send's
+   (disp_builtin_params): a first argument that names one of the three re-sends the others by it, as CRuby's send
+   does, through whichever method of that name the receiver has; any other runs sup, the super into the run-time-name
+   send, which lists none of the three (dsend_candidates) (analyze_desugar.c) */
+int disp_send_behind_body(NodeTable *nt, int sup);
 int disp_when_fixed_arity(Compiler *c, int call, int arity, int builtin_keywords);
 int an_builtin_keyword_hash(NodeTable *nt, const char *name, int hash);
 const char *an_builtin_one_keyword(const char *name, const char **default_kind);

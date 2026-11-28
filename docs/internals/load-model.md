@@ -857,7 +857,10 @@ the builtin's as CRuby lists them (`disp_builtin_params`, where they are
 required ones and a rest), else the module method's; a call passes them as
 it would the builtin's, counted (`params_synthesized`), and a rest into a
 builtin of bounded counts reaches it through a switch on its length
-(`super_spread_by_length`). The hidden method's super stands for the program's call
+(`super_spread_by_length`). The one of a send, `__send__` or `public_send`
+re-sends the other arguments where the first names one of those three, as
+CRuby's send does (`disp_send_behind_body`), for its super's run-time-name
+send lists none of them. The hidden method's super stands for the program's call
 (`an_written_call`), so a builtin the compiler has no route for raises its
 `NotImplementedError` there; Kernel#method's is the call on self by the name
 it was handed. Such a copy

@@ -18392,9 +18392,50 @@ int disp_builtin_params(NodeTable *nt, const char *owner, const char *name) {
   for (int a = 0; a < req; a++) { snprintf(pn, sizeof pn, "__bip%d", a); pv[a] = cdef_local(nt, "RequiredParameterNode", pn); }
   if (req) nt_node_set_arr(nt, params, "requireds", pv, req);
   if (rest) nt_node_set_ref(nt, params, "rest", cdef_local(nt, "RestParameterNode", "__bipr"));
-  /* (a send hands the method it names the keywords it was given) */
-  if (rest && is_send_family(name)) nt_node_set_ref(nt, params, "keyword_rest", cdef_local(nt, "KeywordRestParameterNode", "__bipk"));
+  /* (a send hands the method it names the keywords and the block it was given) */
+  if (rest && is_send_family(name)) {
+    nt_node_set_ref(nt, params, "keyword_rest", cdef_local(nt, "KeywordRestParameterNode", "__bipk"));
+    nt_node_set_ref(nt, params, "block", cdef_local(nt, "BlockParameterNode", "__bipb"));
+  }
   return params;
+}
+/* See analyze_internal.h. */
+int disp_send_behind_body(NodeTable *nt, int sup) {
+  int body = sup, n = 0;
+  while (send_family_names[n]) n++;
+  for (int i = n - 1; i >= 0; i--) {
+    const char *nm = send_family_names[i];
+    int sym = nt_new_node(nt, "SymbolNode"), str = nt_new_node(nt, "StringNode"), test = nt_new_node(nt, "OrNode");
+    nt_node_set_str(nt, sym, "value", nm);
+    nt_node_set_str(nt, str, "content", nm);
+    int lr[2] = { sym, str };
+    for (int k = 0; k < 2; k++) {
+      int first = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__bipr"), "[]", nt_new_int(nt, 0));
+      nt_mark_builtin_call(nt, first);
+      lr[k] = fwd_new_call(nt, lr[k], "==", first);
+      nt_mark_builtin_call(nt, lr[k]);
+    }
+    nt_node_set_ref(nt, test, "left", lr[0]);
+    nt_node_set_ref(nt, test, "right", lr[1]);
+    /* (`nm(__bipr[1], *__bipr.drop(2), **__bipk, &__bipb)`: the call by that name, whichever method the receiver
+       has for it; the sent name stands apart, as the run-time-name send lowers only a splat of a variable as one) */
+    int name = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__bipr"), "[]", nt_new_int(nt, 1));
+    nt_mark_builtin_call(nt, name);
+    int rest = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__bipr"), "drop", nt_new_int(nt, 2));
+    nt_mark_builtin_call(nt, rest);
+    int av[3] = { name, nt_new_node(nt, "SplatNode"), nt_new_node(nt, "KeywordHashNode") }, as = nt_new_node(nt, "AssocSplatNode");
+    nt_node_set_ref(nt, av[1], "expression", rest);
+    nt_node_set_ref(nt, as, "value", cdef_local(nt, "LocalVariableReadNode", "__bipk"));
+    nt_node_set_arr(nt, av[2], "elements", &as, 1);
+    int args = nt_new_node(nt, "ArgumentsNode"), call = fwd_new_call(nt, -1, nm, -1);
+    nt_node_set_arr(nt, args, "arguments", av, 3);
+    nt_node_set_ref(nt, call, "arguments", args);
+    int ba = nt_new_node(nt, "BlockArgumentNode");
+    nt_node_set_ref(nt, ba, "expression", cdef_local(nt, "LocalVariableReadNode", "__bipb"));
+    nt_node_set_ref(nt, call, "block", ba);
+    body = disp_choose(nt, test, call, body);
+  }
+  return body;
 }
 
 /* A dispatcher: a def named `name` (on self when sg) at `like`'s place,

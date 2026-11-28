@@ -37,6 +37,7 @@ int is_inspect_name(const char *n);       /* inspect */
 int is_object_class_name(const char *n);   /* Object alone: the top level's constants */
 int is_object_root(const char *n);    /* Object Kernel BasicObject: the classes every object has */
 int is_send_family(const char *n);    /* send __send__ public_send */
+extern const char *const send_family_names[];   /* the names is_send_family answers, NULL-terminated */
 int is_public_send(const char *n);    /* public_send, which enforces visibility */
 extern const char *const dyn_ivar_set_names[]; /* send __send__ public_send instance_variable_set: may set an ivar by a name they are handed, NULL-terminated */
 int is_dyn_ivar_set_name(const char *n); /* a name in dyn_ivar_set_names */
@@ -565,6 +566,7 @@ int is_dir_blockless_iter(const char *n);  /* foreach each_child: an Enumerator 
 int is_kernel_module_name(const char *n);
 int is_frame_reading_function(const char *n);   /* __method__ __callee__ __dir__ binding block_given? caller caller_locations local_variables: Kernel functions that read the calling frame */
 int builtin_method_takes_keywords(const char *owner, const char *m);   /* CRuby's parameters of owner's instance method m (BAP) list a keyword or a keyword rest */
+int builtin_method_hands_keywords(const char *owner, const char *m);   /* ...or m is a send, which hands the method it names the keywords it was given */
 /* CRuby's parameters of owner's instance method m (BAP) are required ones and a rest alone: their counts (*rest 0 or 1);
    0 where the facts have no row for it, or list an optional, a keyword or a block parameter, or a rest of a method whose
    counts are bounded (the arity facts: it stands for optionals, `methods(regular = true)`) */

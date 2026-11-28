@@ -8637,7 +8637,8 @@ static int mixin_method_behind(Compiler *c, int ci, const char *name, int like, 
     const char *root = sm < 0 ? comp_super_builtin_root(c, ci, &self) : NULL, *bo = root ? builtin_super_owner(root, name, self) : NULL;
     int bp = bo ? disp_builtin_params(nt, bo, name) : -2;
     int lp = nt_ref(nt, sm >= 0 ? c->scopes[sm].def_node : like, "parameters");
-    def = disp_def_build(nt, like, name, 0, 0, 0, NULL, 0, call);
+    /* (a send's re-sends a name of the send family itself: the run-time-name send its super is lists none) */
+    def = disp_def_build(nt, like, name, 0, 0, 0, NULL, 0, bp >= 0 && is_send_family(name) ? disp_send_behind_body(nt, call) : call);
     nt_node_set_int(nt, def, "behind_super", call + 1);
     nt_node_set_ref(nt, def, "parameters", bp != -2 ? bp : lp >= 0 ? nt_clone_subtree(nt, lp) : -1);
   }

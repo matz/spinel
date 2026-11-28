@@ -6496,6 +6496,12 @@ void comp_shadow_name(Compiler *c, int ci, const char *name, char *out, size_t s
 
 /* Mark scope si a hidden copy of kind (SHADOW_PREP or SHADOW_INC) of the
    method the program wrote as `user`. */
+/* See compiler.h. */
+int comp_has_send_behind(const Compiler *c) {
+  for (int i = 0; i < c->nscopes; i++)
+    if (c->scopes[i].super_behind && c->scopes[i].shadow_user && is_send_family(c->scopes[i].shadow_user)) return 1;
+  return 0;
+}
 void comp_scope_set_shadow(Compiler *c, int si, int kind, const char *user) {
   Scope *s = &c->scopes[si];
   free(s->shadow_user);

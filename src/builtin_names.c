@@ -136,6 +136,7 @@ int is_object_root(const char *n) {
 int is_send_family(const char *n) {
   return sp_streq(n, "send") || sp_streq(n, "__send__") || is_public_send(n);
 }
+const char *const send_family_names[] = { "send", "__send__", "public_send", NULL };
 int is_public_send(const char *n) {
   return sp_streq(n, "public_send");
 }

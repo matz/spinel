@@ -566,7 +566,7 @@ int infer_param_hash_value(Compiler *c) {
          `Hash.new(0)` (a poly-keyed hash) to the string-keyed struct and the
          counting loop ran off its table (tally(hash) in builtins/). So is
          one a call of a Method value hands a boxed argument, which no call
-         named for the method shows (bind_boxed_args_to_captures marks it):
+         named for the method shows (bind_unnamed_method_args marks it):
          narrowed here and boxed again there, it changed every round to the
          cap. */
       if (seedable && (lv->poly_dispatch_widened || param_gets_boxed_arg(c, sc, p))) continue;
@@ -14273,9 +14273,14 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
    typed parameter the call's layout funds with a boxed argument (a keyword
    by its name) takes the boxed value, here in the fixpoint, so what the
    method does with it (its return, an ivar, a helper's parameter) settles
-   with it. A typed argument is no such evidence: the parameter keeps its
-   lane and the gate. A parameter nothing typed is left to the backstop, as
-   before. A method the call's count or keywords cannot enter is no target:
+   with it. A typed argument of another type is a call that passes it, as a
+   direct call's would be: `mm.call(3.5)` on a Method a factory made, whose
+   arm a direct `ok?(5)` typed Integer, raised TypeError at the gate where
+   CRuby runs the method. One of the parameter's own type keeps its lane. No
+   fact ties such a site to the captures it reaches, so each takes it, as the
+   backstop's union over every site does. A parameter nothing typed is left
+   to the backstop, as before. A method the call's count or keywords
+   cannot enter is no target:
    its ArgumentError comes before a parameter is read. Each capture binds
    every method it may hold (method_held_targets): a capture that switches
    on self's class runs a subclass's own method, whose parameter a direct
@@ -14314,16 +14319,11 @@ static int boxed_cap_held(Compiler *c, BoxedCap *e, int **held) {
   *held = e->held;
   return e->nheld;
 }
-static int bind_boxed_args_to_captures(Compiler *c, int id, BoxedCaps *cl) {
+static int bind_unnamed_method_args(Compiler *c, int id, BoxedCaps *cl) {
   const NodeTable *nt = c->nt;
-  int args = nt_ref(nt, id, "arguments"), argc = 0, boxed = 0, changed = 0;
+  int args = nt_ref(nt, id, "arguments"), argc = 0, changed = 0;
   const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
-  /* (a keyword hash may hold a boxed value: each target's layout says) */
-  for (int k = 0; k < argc && !boxed; k++)
-    boxed = nt_kind(nt, argv[k]) == NK_KeywordHashNode ||
-            (nt_kind(nt, argv[k]) != NK_SplatNode && nt_kind(nt, argv[k]) != NK_BlockArgumentNode &&
-             infer_type(c, argv[k]) == TY_POLY);
-  if (!boxed) return 0;
+  if (argc == 0) return 0;
   if (cl->n < 0) {
     int cap = 0;
     cl->n = 0;
@@ -14353,7 +14353,17 @@ static int bind_boxed_args_to_captures(Compiler *c, int id, BoxedCaps *cl) {
            receiver-less bind at compile time. The gate still checks the value. */
         if (p->type == TY_METHOD) continue;
         int a = layout_source_arg(c, m, argv, &L, i);
-        if (a < 0 || infer_type(c, a) != TY_POLY) continue;
+        TyKind at = a >= 0 ? infer_type(c, a) : TY_UNKNOWN;
+        if (at == TY_UNKNOWN || at == TY_VOID || at == p->type) continue;
+        /* (a builtin's wrapper takes the one kind the backstop reads off every
+           site's typed arguments, its signature fixed by the adapter
+           emission: another site's String boxed `[method(:String)][0]`'s
+           Integer, which the pre-arm of a program defining `call` cannot
+           invoke) */
+        if (at != TY_POLY) {
+          if (!bam_wrapper(m)) changed |= slot_take(c, p, at, a);
+          continue;
+        }
         /* (it stays boxed through the re-narrow, as a boxed receiver's argument
            does (#4294): reset and typed again by the direct call, the Integer
            went down the methods it calls a round ahead of the boxed value) */
@@ -14441,7 +14451,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
   sb_targets_share_begin(&changed, &any);
   IptWork w;
   ipt_work_begin(c, &w);
-  BoxedCaps caps = {NULL, -1};   /* (bind_boxed_args_to_captures) */
+  BoxedCaps caps = {NULL, -1};   /* (bind_unnamed_method_args) */
   /* A class method `===` of the program's own is called by `when` and `in`
      arms, grep and a class held as a value, with any kind of value: its
      parameter takes a boxed value. */
@@ -14682,14 +14692,14 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
         if (tmi >= 0) changed |= bind_method_held_args(c, id, mns[j], tmi, NULL, 0);
       }
       free(mns);
-      if (!method_recv_all_named(c, recv, nmn)) changed |= bind_boxed_args_to_captures(c, id, &caps);
+      if (!method_recv_all_named(c, recv, nmn)) changed |= bind_unnamed_method_args(c, id, &caps);
       continue;
     }
     /* ... and `call` or `[]` on a boxed receiver whose class facts do not
        rule a Method out */
     if (recv >= 0 && name && (sp_streq(name, "call") || sp_streq(name, "()") || sp_streq(name, "[]")) &&
         infer_type(c, recv) == TY_POLY && boxed_recv_may_be_callable(c, recv, name))
-      changed |= bind_boxed_args_to_captures(c, id, &caps);
+      changed |= bind_unnamed_method_args(c, id, &caps);
 
     /* <unbound>.bind_call(obj, args...): the args after the receiver bind to
        the params of each method it may hold, same as <method>.call

@@ -1,5 +1,5 @@
-# spinel: not-cruby -- typed-slot refusals (a String into an Integer array, a
-# false into an Integer parameter) raise here where CRuby takes the value.
+# spinel: not-cruby -- typed-slot refusals (a String into an Integer array)
+# raise here where CRuby takes the value.
 # Regression: the NO-user-`call` poly `.call` fast path and the poly `[]`
 # runtime arms must apply the same per-position legacy sp_int ABI gate as the
 # shadowed pre-arm.
@@ -31,10 +31,12 @@
 #
 # The snapshot is hand-written. Since #4542 a target the stamped ABI cannot
 # take rides the per-target thunk its bind site stamped, so most of the
-# former declines answer as CRuby does; what still diverges is the thunk's
-# boundary check (an argument of another kind than the compiled parameter is
-# a TypeError here, where CRuby runs the body with it), a class method that
-# takes its class, a bound builtin's wrapper, and the 16-slot cap.
+# former declines answer as CRuby does; what still diverges is a class method
+# that takes its class, a bound builtin's wrapper, and the 16-slot cap. An
+# argument of another kind than a captured method's parameter no longer meets
+# the thunk's boundary check: a call of a Method read out of a container passes
+# its arguments to each method the program captures, so the parameter takes the
+# argument, boxed, and the body runs with it as in CRuby.
 
 def expect_nome(label)
   yield
@@ -148,7 +150,8 @@ puts [sg.method(:[])][0].call(9).inspect
 expect_nome("slice_arity") { [Base.new.method(:three_args)][0][3, 4] }
 expect_nome("index_arity") { [Base.new.method(:two_args)][0][5] }
 
-# The pointer positions must agree by type, not merely by pointer-ness.
+# A pointer of another kind than the parameter's is taken, boxed, and the body
+# answers as in CRuby.
 expect_nome("ptr_mismatch")  { [Base.new.method(:str_method)][0].call([1, 2, 3]) }
 expect_nome("ptr_mismatch2") { [Base.new.method(:iarr_method)][0].call("hello") }
 
@@ -198,9 +201,9 @@ expect_nome("splat_over") { [Wide.new.method(:m16)][0].call(*wide_args) }
 # must see the overlong count, not a clamped 16, or it silently truncates.
 expect_nome("toproc_splat_over") { [Wide.new.method(:m16)][0].to_proc.call(*wide_args) }
 
-# A pointer argument to a scalar (int-inferred) parameter declines on both the
-# static and the spread path: the generic Method trampoline has only the raw
-# sp_int slots and would otherwise read the String pointer as an Integer.
+# A pointer argument to a scalar (int-inferred) parameter must not be read as
+# an Integer on the static or the spread path: the parameter takes it, boxed,
+# and the body raises CRuby's TypeError.
 class ScalarArg
   def add1(x) = x + 1
 end
@@ -396,10 +399,11 @@ expect_raise("kwrest_gap_call")     { KwRest.new.method(:w).call(z: 2) }
 expect_nome("kwrest_gap_opt_call") { KwRest.new.method(:w2).call(1, z: 2) }
 expect_raise("kwrest_gap2_call")   { KwRest.new.method(:w2).call(z: 2) }
 
-# A `false` argument to an int-inferred parameter must decline on both the
-# static and the generic-trampoline routes: the raw sp_int slot would be 0,
-# which is a truthy Ruby Integer, so `x ? a : b` would answer the true branch
-# where CRuby answers the false one.
+# A `false` argument to an int-inferred parameter must not ride the raw sp_int
+# slot on the static or the generic-trampoline route: it would be 0, a truthy
+# Ruby Integer, so `x ? a : b` would answer the true branch where CRuby
+# answers the false one. The parameter takes it, boxed, and the body answers
+# as in CRuby.
 class BoolArg
   def pick(x) = x ? "t" : "f"
 end

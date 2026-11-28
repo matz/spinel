@@ -23440,14 +23440,6 @@ const char *bam_builtin_sym(Compiler *c, int mi, const char *dflt) {
   return s ? s : dflt;
 }
 
-/* The synthesized wrapper a bound builtin's Method resolves to
-   (`"a b".method(:split)`): its parameter list holds the receiver alone, and
-   the builtin's own arguments pass through it unlisted, so no count can be
-   read off it. */
-static int bam_wrapper(const Scope *tm) {
-  return tm->name && strncmp(tm->name, "__bam_", 6) == 0;
-}
-
 /* A binop wrapper (`__bam_r <op> __bam_a`): its one operand is a real
    parameter, unlike the arguments a method wrapper forwards. The wrapper
    whose call sites disagree names its rest `*__bam_a` too, but a rest takes

@@ -54919,7 +54919,7 @@ static void an_phase_method_backstops(Compiler *c) {
          match. Widening it left the stamp describing a poly parameter that
          no call site asks for, and the Method stopped being callable at
          all. */
-      int is_bam_wrap = sc->name && strncmp(sc->name, "__bam_", 6) == 0;
+      int is_bam_wrap = bam_wrapper(sc);
       for (int i = 0; i < sc->nparams; i++) {
         LocalVar *p = sc->pnames[i] ? scope_local(sc, sc->pnames[i]) : NULL;
         if (p && p->type == TY_UNKNOWN) {

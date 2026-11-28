@@ -4,9 +4,9 @@
 # (evaluated with the Method's receiver as self), a rest packed from the
 # surplus, a top-level and a class-method target, a count the signature
 # cannot bind answering CRuby's ArgumentError. The thunk converts at the
-# boundary: an argument of another kind than the compiled parameter is a
-# TypeError there (the one line that differs from CRuby, which would fail
-# inside the body). (#4542, makenowjust)
+# boundary; an argument of another kind than the compiled parameter is one
+# more argument the parameter takes, boxed, so `slots[0].call("x", 2)` fails
+# inside the body with CRuby's TypeError. (#4542, makenowjust)
 class K
   def initialize(s) = @s = s
   def addf(a, b) = a + b * 1.5

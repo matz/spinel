@@ -1768,6 +1768,7 @@ int method_recv_node(Compiler *c, int recv);          /* the method(:sym) node b
 int method_recv_nodes(Compiler *c, int recv, int **out); /* every one a re-written local may hold */
 int method_recv_stamped(Compiler *c, int recv);           /* ...each from a bind site that stamps its position */
 int method_recv_owner_unknown(Compiler *c, int recv);     /* may a Method expr hold a builtin's whose owner no fact names */
+int bam_wrapper(const Scope *tm);                           /* is it the synthesized wrapper of a bound builtin's or accessor's Method */
 int bam_owner(Compiler *c, int mi, const char **name);     /* the owner a builtin's or accessor's wrapper stands for */
 int bam_main_singleton(Compiler *c, int mi);   /* does the wrapper stand for a method of main's singleton? */
 int bam_struct_member(Compiler *c, int mi);                 /* is it a Struct member's accessor wrapper */

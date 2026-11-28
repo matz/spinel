@@ -1,0 +1,24 @@
+true
+true
+true
+"3"
+[:top, 1, 2]
+[:b, 1, 2]
+"3.5"
+"ab"
+:none
+true
+true
+false
+true
+true
+"3.5"
+[false, false, true, "abc"]
+[false, false, false, :none]
+true
+:none
+true
+"1.5"
+[[:top, 1.5, "s"], [:b, 1.5, "s"]]
+true
+true

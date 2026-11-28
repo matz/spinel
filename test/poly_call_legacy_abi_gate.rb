@@ -1,6 +1,5 @@
 # spinel: not-cruby -- a target the legacy cast cannot reach declines with
-# NoMethodError, and an argument of the wrong pointer kind raises TypeError,
-# where CRuby makes the call.
+# NoMethodError where CRuby makes the call.
 # Regression: a boxed bound Method read out of a poly slot may only be invoked
 # through the legacy `sp_int (*)(void *, sp_int...)` cast when the call-site
 # argument class matches the target's stamped per-position C ABI type. The bind
@@ -38,10 +37,12 @@
 #
 # The snapshot is hand-written. Since #4542 a target the stamped ABI cannot
 # take rides the per-target thunk its bind site stamped, so most of the
-# former declines answer as CRuby does; what still diverges is the thunk's
-# boundary check (an argument of another kind than the compiled parameter is
-# a TypeError here, where CRuby runs the body with it), a class method that
-# takes its class, a bound builtin's wrapper, and the 16-slot cap.
+# former declines answer as CRuby does; what still diverges is a class method
+# that takes its class, a bound builtin's wrapper, and the 16-slot cap. An
+# argument of another kind than a captured method's parameter no longer meets
+# the thunk's boundary check: a call of a Method read out of a container passes
+# its arguments to each method the program captures, so the parameter takes the
+# argument, boxed, and the body runs with it as in CRuby.
 
 class Handler
   def call(x) = x
@@ -112,7 +113,8 @@ expect_nome("cmethod")       { [Base.method(:cmethod)][0].call(5) }
 p [Base.method(:cmethod)][0].call(5)   # (the thunk passes Base: 4 + 5)
 expect_nome("slice")         { [Base.new.method(:rest_used)][0][1, 2] }
 expect_nome("ptr_to_untyped"){ [Base.new.method(:untyped_method)][0].call("hello") }
-# The pointer positions must agree by type, not merely by pointer-ness.
+# A pointer of another kind than the parameter's is taken, boxed, and the body
+# answers as in CRuby.
 expect_nome("ptr_mismatch")  { [Base.new.method(:str_method)][0].call([1, 2, 3]) }
 expect_nome("ptr_mismatch2") { [Base.new.method(:iarr_method)][0].call("hello") }
 # An UnboundMethod is not callable, even read out of a container.
@@ -151,10 +153,10 @@ expect_nome("toproc_rest")      { [Base.new.method(:rest_unused)][0].to_proc.cal
 expect_nome("toproc_rest_anon") { [Base.new.method(:rest_anon)][0].to_proc.call(1, 2, 3) }
 p [Base.new.method(:bool_method)][0].to_proc.call(0)
 expect_nome("toproc_arity")     { [Base.new.method(:two_args)][0].to_proc.call(1) }
-# A pointer-typed parameter is declined on this generic route too: it has no
-# call-site types, so an Integer argument would be read as a raw address
-# (sp_str_length(1) segfaulted). The .call route checks the classes position
-# by position and can still accept a matching pointer; the trampoline cannot.
+# A pointer-typed parameter must not read an Integer argument as a raw address
+# on this generic route (sp_str_length(1) segfaulted): the Integer is one more
+# argument the parameter takes, boxed, so the body raises CRuby's
+# NoMethodError.
 expect_nome("toproc_ptr")       { [Base.new.method(:str_method)][0].to_proc.call(1) }
 # A callable target still rides the trampoline.
 puts [Base.new.method(:int_method)][0].to_proc.call(4)

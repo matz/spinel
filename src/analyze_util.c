@@ -6301,6 +6301,14 @@ int method_recv_nodes(Compiler *c, int recv, int **out) {
   return n;
 }
 
+/* The synthesized wrapper a bound builtin's Method resolves to
+   (`"a b".method(:split)`): its parameter list holds the receiver alone, and
+   the builtin's own arguments pass through it unlisted, so no count can be
+   read off it. */
+int bam_wrapper(const Scope *tm) {
+  return tm->name && strncmp(tm->name, "__bam_", 6) == 0;
+}
+
 /* The #owner a bound builtin's or accessor's wrapper, method mi, stands
    for (desugar_builtin_method_obj records it on the def): the class
    declaring the accessor, or -1 and the builtin's class or module by name

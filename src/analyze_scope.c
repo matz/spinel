@@ -8141,6 +8141,28 @@ static void mark_array_subclasses(Compiler *c) {
 }
 
 /* See compiler.h. */
+int const_name_rewritten(Compiler *c, const char *leaf) {
+  const NodeTable *nt = c->nt;
+  static const NodeKind named[] = { NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode,
+                                    NK_ConstantOperatorWriteNode, NK_ConstantTargetNode, NK_ConstantPathTargetNode };
+  static const NodeKind paths[] = { NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode, NK_ConstantPathAndWriteNode,
+                                    NK_ConstantPathOperatorWriteNode };
+  int nw = 0;
+  if (!leaf) return 0;
+  for (size_t k = 0; k < sizeof named / sizeof named[0] && nw < 2; k++)
+    NT_FOREACH_KIND(nt, named[k], id) {
+      const char *n = nt_str(nt, id, "name");
+      if (n && sp_streq(n, leaf)) nw++;
+    }
+  for (size_t k = 0; k < sizeof paths / sizeof paths[0] && nw < 2; k++)
+    NT_FOREACH_KIND(nt, paths[k], id) {
+      int t = nt_ref(nt, id, "target");
+      const char *n = t >= 0 ? nt_str(nt, t, "name") : NULL;
+      if (n && sp_streq(n, leaf)) nw++;
+    }
+  return nw > 1;
+}
+/* See compiler.h. */
 int const_single_write(Compiler *c, const char *name) {
   const NodeTable *nt = c->nt;
   int w = -1, nw = 0;

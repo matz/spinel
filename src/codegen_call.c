@@ -22117,6 +22117,21 @@ int builtin_method_takes_keywords(const char *owner, const char *m) {
     if (!strncmp(e, "key", 3)) return 1;   /* (key:name, keyrest:name) */
   return 0;
 }
+/* See builtin_names.h. */
+int builtin_method_plain_params(const char *owner, const char *m, int *req, int *rest) {
+  const char *ps = builtin_method_params(owner, m, NULL);
+  if (!ps) return 0;
+  *req = *rest = 0;
+  for (const char *e = ps; *e; e = strchr(e, ' ') ? strchr(e, ' ') + 1 : "") {
+    if (!strncmp(e, "req", 3) && (e[3] == ' ' || e[3] == ':' || !e[3])) ++*req;
+    else if (!strncmp(e, "rest", 4) && (e[4] == ' ' || e[4] == ':' || !e[4]) && !*rest) *rest = 1;
+    else return 0;
+  }
+  int slot = builtin_core_class_slot(owner), lo, hi;
+  const char *lo_exp, *hi_exp;
+  const char *cls = builtin_owner_kind(owner) == BOWN_KERNEL || slot == CORE_BASIC_OBJECT || slot == CORE_OBJECT ? "Object" : owner;
+  return !*rest || !builtin_class_arity_spec(cls, m, &lo, &hi, &lo_exp, &hi_exp);
+}
 /* Does any builtin class or module have a class method `m` (Integer.sqrt)? */
 int builtin_cmethod_name_known(const char *m) {
   for (int i = 0; m && sp_builtin_cmeth_arity_spec_tbl[i].cls; i++)

@@ -8611,10 +8611,11 @@ static void prepend_copy_name(Compiler *c, int mi);
    at like's place (the module method's def), so that until the include has
    run a call reaches what the class's superclass answers, or raises
    NoMethodError, as in CRuby. It takes the parameters of the method it
-   stands in front of (the superclass's, else the module method's), so the
-   guard entry keeps that arity, as a later prepend's does: a call that
-   passes them by position reaches it as it reached the method. The
-   entry's else arm calls it by its hidden name. */
+   stands in front of (the superclass's; with none of the program's there,
+   the builtin's that answers, as CRuby lists them, disp_builtin_params;
+   else the module method's), so the guard entry keeps that arity, as a
+   later prepend's does: a call that passes them by position reaches it as
+   it reached the method. The entry's else arm calls it by its hidden name. */
 static int mixin_method_behind(Compiler *c, int ci, const char *name, int like, int builtin_arity) {
   NodeTable *nt = (NodeTable *)c->nt;
   char shadow[320];
@@ -8626,14 +8627,19 @@ static int mixin_method_behind(Compiler *c, int ci, const char *name, int like, 
   }
   else {
     call = nt_new_node(nt, "ForwardingSuperNode");
+    /* (the super stands for the program's own call of the name, which the guard entry's else arm hands on: a
+       builtin no route takes raises its gap there, as the call would, an_written_call) */
+    nt_node_set_int(nt, call, "stands_written", 1);
     /* Forward the parent's parameters, even when the prepended method
        accepts a different number of arguments. */
     int pc = c->classes[ci].parent;
-    int sm = pc >= 0 ? call_target(c, -1, pc, name, 0, NULL) : -1;
+    int sm = pc >= 0 ? call_target(c, -1, pc, name, 0, NULL) : -1, self = 0;
+    const char *root = sm < 0 ? comp_super_builtin_root(c, ci, &self) : NULL, *bo = root ? builtin_super_owner(root, name, self) : NULL;
+    int bp = bo ? disp_builtin_params(nt, bo, name) : -2;
     int lp = nt_ref(nt, sm >= 0 ? c->scopes[sm].def_node : like, "parameters");
     def = disp_def_build(nt, like, name, 0, 0, 0, NULL, 0, call);
     nt_node_set_int(nt, def, "behind_super", call + 1);
-    nt_node_set_ref(nt, def, "parameters", lp >= 0 ? nt_clone_subtree(nt, lp) : -1);
+    nt_node_set_ref(nt, def, "parameters", bp != -2 ? bp : lp >= 0 ? nt_clone_subtree(nt, lp) : -1);
   }
   nt_node_set_int(nt, call, "node_line", line);
   nt_node_set_int(nt, nt_ref(nt, def, "body"), "node_line", line);

@@ -1370,7 +1370,9 @@ static BsuperPath cplan_super_path(Compiler *c, int id, const Scope *s, const Sc
      from an include the run may or may not make: the plan's cells), not the reopening itself, nor a module, whose
      self is any includer's (its copy in a class is the class's): one of Object's public methods, which a call on self
      reaches as on any object of the class, BSP_OBJECT, the call layer answering the builtin's own (builtin_only).
-     Not one whose call on self the call layer does not answer yet, object_self_call_unanswered, nor one a core
+     Not one whose call on self the call layer does not answer yet, object_self_call_unanswered, but `method` in
+     the stand-in, whose super takes the name as the call made before the mixin did, which a call on self answers
+     by a name the run gives too (`method(__bip0)`; not public_method or singleton_method, refused so); nor one a core
      module the chain includes answers first (Comparable#==, comp_chain_core_answers); nor a send,
      __send__ or public_send, whose call on self the run-time-name send answers only for the names it lists
      (where it is not the plan's refusal, the super is the whole body of a send, which the sends read as no method
@@ -1378,7 +1380,7 @@ static BsuperPath cplan_super_path(Compiler *c, int id, const Scope *s, const Sc
      not spell, cplan_object_args_spelled) */
   if (!self && (slot == CORE_OBJECT || slot == CORE_BASIC_OBJECT) && !comp_class_is_module(c, &c->classes[st->class_id]) &&
       (!class_is_blank_slate(c, st->class_id) || builtin_core_class_slot(bowner) == CORE_BASIC_OBJECT) &&
-      object_public_method_name(uname) && !object_self_call_unanswered(uname) && !comp_chain_core_answers(c, st->class_id, uname) &&
+      object_public_method_name(uname) && (!object_self_call_unanswered(uname) || (st->super_behind && is_method_ref_name(uname))) && !comp_chain_core_answers(c, st->class_id, uname) &&
       !is_send_family(uname) && cplan_object_args_spelled(c, id, s, uname, bowner))
     return BSP_OBJECT;
   /* (Array's initialize and initialize_copy are rewrite_array_subclass_super's) */

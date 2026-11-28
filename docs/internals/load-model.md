@@ -851,7 +851,16 @@ behind that def (`__inc N m`), and it is guarded too (`guard_behind`): a
 `super` from the class's own method, or from a subclass's or a later
 module's, reaches it through its guard entry (`super_guard_entry`), and
 until the include has run reaches what stood behind it, the earlier
-include's copy or the hidden `= super` (`mixin_method_behind`). Such a copy
+include's copy or the hidden `= super` (`mixin_method_behind`), which takes
+the parameters of what it stands in front of: the superclass's method, else
+the builtin's as CRuby lists them (`disp_builtin_params`, where they are
+required ones and a rest), else the module method's; a call passes them as
+it would the builtin's, counted (`params_synthesized`), and a rest into a
+builtin of bounded counts reaches it through a switch on its length
+(`super_spread_by_length`). The hidden method's super stands for the program's call
+(`an_written_call`), so a builtin the compiler has no route for raises its
+`NotImplementedError` there; Kernel#method's is the call on self by the name
+it was handed. Such a copy
 does not stand under the program's name before the entries are made
 (`comp_guard_named`): only that super reaches it. The super's other readers
 take the same entry: `Method#super_method` and `defined?(super)` answer by

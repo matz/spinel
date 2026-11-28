@@ -23457,11 +23457,14 @@ static void cr_add_capture_arms(Compiler *c, int m, char ***out, int *n, int *ca
 }
 
 /* The operands of a `method` call whose Method is only queried: the
-   `method` call itself (a program may define its own), its receiver and its
-   name argument, but not the method the name names. */
+   `method` call itself (a program may define its own, and a guard's copies of
+   it, cr_collect_name_versions), its receiver and its name argument, but not the
+   method the name names. */
+static void cr_collect_name_versions(Compiler *c, int id, const char *nm, char ***out, int *n, int *cap);
 static void cr_collect_method_operands(Compiler *c, const NodeTable *nt, int m,
                                        char ***out, int *n, int *cap, int instance_self) {
   cr_add_name(out, n, cap, nt_str(nt, m, "name"));   /* a program's own `method` */
+  cr_collect_name_versions(c, m, nt_str(nt, m, "name"), out, n, cap);   /* (and its entry, which only its calls reach) */
   cr_add_missing(c, m, out, n, cap, 0);
   cr_collect_calls(c, nt, nt_ref(nt, m, "receiver"), out, n, cap, instance_self);
   int ma = nt_ref(nt, m, "arguments");
@@ -23633,6 +23636,12 @@ static void cr_mark_version(Compiler *c, int id, const char *nm, int k, unsigned
   if (mi < 0 || cplan_sg_slot_call(c, id, k, nm, mi)) return;
   snprintf(mark, sizeof mark, "\x01%d", mi);
   cr_add_name(m->out, m->n, m->cap, mark);
+}
+/* The marks of the methods call id binds to under its own name nm alone (cr_mark_version), not the names it reaches
+   (a Method maker's target) */
+static void cr_collect_name_versions(Compiler *c, int id, const char *nm, char ***out, int *n, int *cap) {
+  CrMarks m = { out, n, cap };
+  if (nm && ct_version_marked(c, nm)) ct_version_classes(c, id, nm, cr_mark_version, &m);
 }
 static void cr_collect_versions(Compiler *c, const NodeTable *nt, int id, char ***out, int *n, int *cap) {
   const char *names[2];

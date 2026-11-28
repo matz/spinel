@@ -18382,6 +18382,21 @@ int disp_ahead(NodeTable *nt, const int *st, int n, int expr) {
   return p;
 }
 
+/* See analyze_internal.h. */
+int disp_builtin_params(NodeTable *nt, const char *owner, const char *name) {
+  int req, rest;
+  if (!builtin_method_plain_params(owner, name, &req, &rest)) return -2;
+  if (!req && !rest) return -1;
+  char pn[32];
+  int params = nt_new_node(nt, "ParametersNode"), pv[req > 0 ? req : 1];
+  for (int a = 0; a < req; a++) { snprintf(pn, sizeof pn, "__bip%d", a); pv[a] = cdef_local(nt, "RequiredParameterNode", pn); }
+  if (req) nt_node_set_arr(nt, params, "requireds", pv, req);
+  if (rest) nt_node_set_ref(nt, params, "rest", cdef_local(nt, "RestParameterNode", "__bipr"));
+  /* (a send hands the method it names the keywords it was given) */
+  if (rest && is_send_family(name)) nt_node_set_ref(nt, params, "keyword_rest", cdef_local(nt, "KeywordRestParameterNode", "__bipk"));
+  return params;
+}
+
 /* A dispatcher: a def named `name` (on self when sg) at `like`'s place,
    whose body is
 

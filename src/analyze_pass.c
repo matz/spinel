@@ -14402,6 +14402,28 @@ static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ct
   return changed;
 }
 
+/* The methods a Method of capture mn may hold, into *out (freed by the
+   caller): its target tmi, and where the capture switches on self's class
+   (CallPlan.self_arms) the methods the plan lists for that switch
+   (cplan_method_held), the arms a subclass's self binds. Every site that
+   calls a Method (`.call`, bind_call, to_proc's Proc, a `when` arm) binds
+   its arguments to each. */
+static int method_held_targets(Compiler *c, int mn, int tmi, int **out) {
+  int *to = NULL, n = 0, m = 0;
+  if (is_method_object_maker(nt_str(c->nt, mn, "name"))) {
+    const CallPlan p = cplan_method_call(c, mn);
+    if (p.self_arms > 0 && p.dispatch == CP_SWITCH) n = cplan_method_held(c, &p, &to);
+  }
+  int *r = malloc(sizeof(int) * (size_t)(n + 1));
+  if (!r) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  if (tmi >= 0) r[m++] = tmi;
+  for (int k = 0; k < n; k++)
+    if (to[k] >= 0 && to[k] != tmi) r[m++] = to[k];
+  free(to);
+  *out = r;
+  return m;
+}
+
 /* A call on a Method of capture mn (`.call`, `bind_call`) calls whichever
    method it holds, so each takes the arguments: its target tmi, and where
    the capture switches on self's class (CallPlan.self_arms) the methods the
@@ -14412,20 +14434,15 @@ static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ct
    Bound to tmi alone, an arm's parameters stayed untyped, emitted as
    Integers, and a String the call passed raised TypeError. */
 static int bind_method_held_args(Compiler *c, int id, int mn, int tmi, const int *argv, int argc) {
-  int *to = NULL, n = 0, changed = 0;
-  if (is_method_object_maker(nt_str(c->nt, mn, "name"))) {
-    const CallPlan p = cplan_method_call(c, mn);
-    if (p.self_arms > 0 && p.dispatch == CP_SWITCH) n = cplan_method_held(c, &p, &to);
-  }
-  for (int k = -1; k < n; k++) {
-    int h = k < 0 ? tmi : to[k];
-    if (h < 0 || (k >= 0 && h == tmi)) continue;
+  int *held = NULL, n = method_held_targets(c, mn, tmi, &held), changed = 0;
+  for (int k = 0; k < n; k++) {
+    int h = held[k];
     int shift = argv ? 0 : method_call_param_shift(c, mn, h);
     if (argv) changed |= bind_args_params(c, id, h, argv, argc);
     else if (shift) changed |= bind_call_args_shifted(c, id, h, shift);
     else changed |= bind_call_params(c, id, h);
   }
-  free(to);
+  free(held);
   return changed;
 }
 
@@ -14750,9 +14767,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
         int mn = mns[j];
         int tmi = method_obj_target_mi(c, mn);
         if (tmi < 0) continue;
-        int shift = method_call_param_shift(c, mn, tmi);
-        if (shift) changed |= bind_call_args_shifted(c, id, tmi, shift);
-        else changed |= bind_call_params(c, id, tmi);
+        changed |= bind_method_held_args(c, id, mn, tmi, NULL, 0);
         bound = 1;
       }
       free(mns);
@@ -15334,16 +15349,21 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
         for (int j = 0; j < nmn; j++) {
           int tmi = method_obj_target_mi(c, mns[j]);
           if (tmi < 0) continue;
-          int shift = method_call_param_shift(c, mns[j], tmi);
-          if (!shift) { changed |= bind_args_params(c, cs, tmi, &pred, 1); continue; }
-          /* a bound builtin's wrapper: the subject is its first operand */
-          Scope *tm = &c->scopes[tmi];
-          LocalVar *p0 = shift < tm->nparams && shift != tm->rest_idx ? scope_local(tm, tm->pnames[shift]) : NULL;
-          if (p0 && !p0->rbs_seeded) {
-            TyKind at = infer_type(c, pred);
-            if (at == TY_VOID || at == TY_NIL) at = TY_POLY;
-            if (lv_widen(p0, at)) changed = 1;
+          /* each method the Method may hold takes the subject (method_held_targets) */
+          int *held = NULL, nh = method_held_targets(c, mns[j], tmi, &held);
+          for (int h = 0; h < nh; h++) {
+            int shift = method_call_param_shift(c, mns[j], held[h]);
+            if (!shift) { changed |= bind_args_params(c, cs, held[h], &pred, 1); continue; }
+            /* a bound builtin's wrapper: the subject is its first operand */
+            Scope *tm = &c->scopes[held[h]];
+            LocalVar *p0 = shift < tm->nparams && shift != tm->rest_idx ? scope_local(tm, tm->pnames[shift]) : NULL;
+            if (p0 && !p0->rbs_seeded) {
+              TyKind at = infer_type(c, pred);
+              if (at == TY_VOID || at == TY_NIL) at = TY_POLY;
+              if (lv_widen(p0, at)) changed = 1;
+            }
           }
+          free(held);
         }
         free(mns);
       }

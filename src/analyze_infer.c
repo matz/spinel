@@ -3452,7 +3452,19 @@ int object_reopen_answers(Compiler *c, int call_id, TyKind *out) {
   if (omi < 0) {
     /* (no method of Object's table: the top level's def the plan binds, which every value answers) */
     const CallPlan tp = cplan_user_fresh(c, call_id);
-    if (tp.mi < 0 || !cplan_root_reopen_call(c, call_id, &tp) || c->scopes[tp.mi].class_id >= 0) return 0;
+    /* (or the private one it binds none for, which the default arm meets and
+       raises at (cplan_root_closed): the closed call is typed by that def's
+       answer, where no builtin kind answers the name ahead of it) */
+    if (tp.mi < 0) {
+      int argc; const int *argv = call_args(c->nt, call_id, &argc);
+      int blk = nt_ref(c->nt, call_id, "block") >= 0;
+      int cm = ty_poly_face_owners(name, argc, blk, !nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS), 1) & PF_OWNERS
+               ? -1 : cplan_root_closed(c, call_id, NULL);
+      if (cm < 0 || c->scopes[cm].class_id >= 0) return 0;
+      *out = c->scopes[cm].ret;
+      return 1;
+    }
+    if (!cplan_root_reopen_call(c, call_id, &tp) || c->scopes[tp.mi].class_id >= 0) return 0;
     *out = an_root_reopen_call(c, call_id, &tp);
     return 1;
   }

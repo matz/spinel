@@ -1,0 +1,11 @@
+"private method 'priv' called for an instance of String"
+"private method 'priv' called for an instance of Integer"
+"private method 'priv' called for nil"
+"private method 'priv1' called for an instance of Symbol"
+"private method 'priv' called for an instance of Float"
+"private method 'priv' called for main"
+"private method 'priv' called for an instance of String"
+["private method 'priv' called for an instance of String", "private method 'priv' called for an instance of Integer"]
+"private method 'priv1' called for main"
+"private method 'priv' called for an instance of Integer"
+"private method 'priv' called for an instance of St"

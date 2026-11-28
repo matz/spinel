@@ -48715,6 +48715,7 @@ static void an_phase_reconcile_check(Compiler *c) {
      analysis settles (#6998). */
   refuse_mixin_after_calls(c);
   refuse_reinit_mismatch(c);
+  refuse_initialize_call_value(c);
 
   /* Last: the capture pass again, on the settled types. a_block_is_lifted asks
      whether the receiver is poly, and a receiver that widened after the

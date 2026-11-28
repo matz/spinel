@@ -4863,6 +4863,20 @@ int cplan_raise_class_value(Compiler *c, int id) {
   ct_raise_class(c, id, &val);
   return val;
 }
+/* See call_plan.h. A self receiver, or none, is an instance of the
+   class whose instance method holds the call. */
+int cplan_init_call_void(Compiler *c, int id) {
+  const char *nm = nt_str(c->nt, id, "name");
+  if (!is_initialize_name(nm)) return 0;
+  int r = nt_ref(c->nt, id, "receiver"), cls = -1;
+  if (r < 0 || nt_kind(c->nt, r) == NK_SelfNode) {
+    const Scope *s = comp_scope_of(c, id);
+    if (s && !s->is_cmethod) cls = s->class_id;
+  }
+  else if (ty_is_object(comp_ntype(c, r))) cls = ty_object_class(comp_ntype(c, r));
+  int si = cls >= 0 ? call_target(c, id, cls, nm, 0, NULL) : -1;
+  return si > 0 && repr_method_ret_storage(&c->scopes[si]) == TY_VOID;
+}
 /* See call_plan.h. */
 int cplan_class_value_held(Compiler *c, int ci) {
   if (ci < 0 || ci >= c->nclasses) return 0;

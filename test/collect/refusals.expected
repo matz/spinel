@@ -1580,6 +1580,14 @@ spinel: test/reject/inherited_alias_computed_define_method_redefined.rb:7: B#n: 
 spinel: test/reject/inherited_singleton_alias_super_into_extend.rb:13: B.n: alias of an inherited class method whose `super` reaches a module the class extends, behind a later definition of the name, is not supported; see docs/limitations.md
 == test/reject/inherited_singleton_alias_super_into_extend.rb [promote] rc=1
 spinel: test/reject/inherited_singleton_alias_super_into_extend.rb:13: B.n: alias of an inherited class method whose `super` reaches a module the class extends, behind a later definition of the name, is not supported; see docs/limitations.md
+== test/reject/initialize_call_value.rb [default] rc=1
+spinel: test/reject/initialize_call_value.rb:15: unsupported value of a call of initialize: initialize is compiled to return nothing, so its last value is not there to answer (see docs/limitations.md)
+== test/reject/initialize_call_value.rb [promote] rc=1
+spinel: test/reject/initialize_call_value.rb:15: unsupported value of a call of initialize: initialize is compiled to return nothing, so its last value is not there to answer (see docs/limitations.md)
+== test/reject/initialize_call_value_method.rb [default] rc=1
+spinel: test/reject/initialize_call_value_method.rb:10: unsupported value of a call of initialize: initialize is compiled to return nothing, so its last value is not there to answer (see docs/limitations.md)
+== test/reject/initialize_call_value_method.rb [promote] rc=1
+spinel: test/reject/initialize_call_value_method.rb:10: unsupported value of a call of initialize: initialize is compiled to return nothing, so its last value is not there to answer (see docs/limitations.md)
 == test/reject/instance_eval_def_shadowed_path.rb [default] rc=1
 spinel: test/reject/instance_eval_def_shadowed_path.rb:10: a method defined in an instance_eval block on a receiver other than a class or module the program names is not supported: name the receiver (`def Klass.m`) instead
 == test/reject/instance_eval_def_shadowed_path.rb [promote] rc=1

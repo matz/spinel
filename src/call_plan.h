@@ -1012,6 +1012,12 @@ int cplan_raise_initialize(Compiler *c, int id);
    an exception class at run time (not a constant naming one)? Its arm for
    each exception class runs cplan_new_arm_initialize's initialize. */
 int cplan_raise_class_value(Compiler *c, int id);
+/* Is call id an explicit call of initialize (`o.initialize`, the
+   `o.send(:initialize)` desugared to it, a bare `initialize` in an
+   instance method) that binds an initialize of the program's compiled as
+   a constructor body, with no value to answer (repr_method_ret_storage
+   TY_VOID)? */
+int cplan_init_call_void(Compiler *c, int id);
 /* The to_ary of the program's through which a value of type t converts
    where node `at` takes it apart (the implied to_ary call a row makes on
    operand op: a multiple assignment's value, the element a nested target

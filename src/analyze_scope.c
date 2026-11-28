@@ -369,13 +369,20 @@ static int super_modifier_in_expression(const NodeTable *nt, const int *par, int
   return modifier && (parens || ended == VPU_JUMP);
 }
 
+/* Is def node d an instance method's initialize, whose last value `new`
+   drops? */
+static int def_drops_value(const NodeTable *nt, int d) {
+  return nt_ref(nt, d, "receiver") < 0 && is_initialize_name(nt_str(nt, d, "name"));
+}
+
 /* Is node v's value used? A statement list, a branch, a begin and a rescue
    pass it on to whatever holds them (vp_climb). A statement before a list's
    last, a loop body, an ensure clause, a method body and the block of an
    iterator that ignores its block's value throw it away, and so does a
-   defined? or a respond_to? probe that asks about it without running it: a method's own last
-   value is not followed to its callers. */
-static int node_value_used_in_body(const NodeTable *nt, const int *par, int v) {
+   defined? or a respond_to? probe that asks about it without running it. A
+   method's own last value is used, as its callers' (not followed to them),
+   except an initialize's, which `new` drops. */
+int node_value_used_in_body(const NodeTable *nt, const int *par, int v) {
   VpUp up;
   VpUpKind ended = vp_climb(nt, par, v, SUPER_CLIMB, &up);
   if (super_modifier_in_expression(nt, par, v, up.node, ended)) return 1;
@@ -386,11 +393,11 @@ static int node_value_used_in_body(const NodeTable *nt, const int *par, int v) {
   case VPU_GAVE_UP:
     return 1;
   case VPU_JUMP:
-    /* `return super` leaves initialize, whose value `new` drops; only a
-       lambda's return hands the value on. */
+    /* `return super` leaves initialize, whose value `new` drops; a
+       lambda's return and another method's hand the value on. */
     for (int q = par[up.parent]; q >= 0; q = par[q]) {
       if (nt_kind(nt, q) == NK_LambdaNode) return 1;
-      if (nt_kind(nt, q) == NK_DefNode) return 0;
+      if (nt_kind(nt, q) == NK_DefNode) return !def_drops_value(nt, q);
     }
     return 0;
   case VPU_ENDED:
@@ -402,6 +409,7 @@ static int node_value_used_in_body(const NodeTable *nt, const int *par, int v) {
   int p = up.parent;
   switch (nt_kind(nt, p)) {
   case NK_DefNode:
+    return !def_drops_value(nt, p);
   case NK_DefinedNode:   /* defined?(x) asks about x and never runs it */
     return 0;
   case NK_CallNode: {   /* ...nor does respond_to? run the probes it keeps (desugar_respond_to_probe) */
@@ -463,6 +471,24 @@ void refuse_readonly_global_write(Compiler *c) {
   }
 }
 
+/* Each node's parent in the tree as it stands (-1 for a root), for
+   node_value_used_in_body. The caller frees it. */
+static int *node_parent_map(const NodeTable *nt) {
+  int *par = malloc(sizeof(int) * (size_t)(nt->count > 0 ? nt->count : 1));
+  if (!par) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  for (int n = 0; n < nt->count; n++) par[n] = -1;
+  for (int p = 0; p < nt->count; p++) {
+    int nr = nt_num_refs(nt, p), na = nt_num_arrs(nt, p);
+    for (int r = 0; r < nr + na; r++) {
+      int n = 1, one = r < nr ? nt_ref_at(nt, p, r) : -1;
+      const int *kids = r < nr ? &one : nt_arr_at(nt, p, r - nr, &n);
+      for (int j = 0; kids && j < n; j++)
+        if (kids[j] >= 0 && kids[j] < nt->count) par[kids[j]] = p;
+    }
+  }
+  return par;
+}
+
 /* initialize is emitted as a void C function (method_is_void), so `super`
    in a subclass's initialize has no value to give when the parent's
    initialize is one the program wrote: `c = super` assigned the void call.
@@ -496,6 +522,24 @@ void refuse_super_init_value(Compiler *c) {
     }
   }
   comp_scope_batch_end();
+}
+
+/* An explicit call of initialize that binds one of the program's
+   (cplan_init_call_void) is the void call of a constructor body, as a
+   `super` in initialize is above: where its value is used and is not nil
+   (a call typed nil answers its nil beside the void call), it is refused
+   rather than compiled into C that does not build. CRuby answers the
+   method's last value. Asked on the settled types. */
+void refuse_initialize_call_value(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  const int *par = NULL;
+  for (int id = an_calls_named_first(c, INITIALIZE_NAME); id >= 0; id = an_calls_named_next(id)) {
+    if (comp_ntype(c, id) == TY_NIL || !cplan_init_call_void(c, id)) continue;
+    if (!par) par = comp_parent_map(c);
+    if (!node_value_used_in_body(nt, par, id)) continue;
+    unsupported_feature(c, id, "unsupported value of a call of initialize: initialize is compiled to return "
+                               "nothing, so its last value is not there to answer (see docs/limitations.md)");
+  }
 }
 
 /* `super(...)` in a Struct or Data initialize reaches the built-in one that

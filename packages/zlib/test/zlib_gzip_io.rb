@@ -1,0 +1,55 @@
+# GzipReader's IO surface over a StringIO (gets/getc/getbyte/each_*,
+# readline, readpartial, ungetc/ungetbyte, pos, lineno, rewind, eof) and its
+# header fields; GzipWriter's mtime/orig_name/comment, level, crc, pos,
+# puts/printf/putc and finish.
+require "zlib"
+require "stringio"
+
+io = StringIO.new(+"")
+gz = Zlib::GzipWriter.new(io, Zlib::BEST_COMPRESSION)
+gz.mtime = Time.at(1_000_000)
+gz.orig_name = "notes.txt"
+gz.comment = "two lines"
+gz.puts "first line"
+gz.printf("%s %03d\n", "second", 7)
+gz.putc "!"
+gz << "\npara one\n\n\npara two\n"
+p gz.pos, gz.crc, gz.level, gz.os_code, gz.mtime.to_i
+begin
+  gz.comment = "late"
+rescue Zlib::GzipFile::Error => e
+  puts "GzipFile::Error: #{e.message}"
+end
+p gz.finish.equal?(io), gz.closed?
+bytes = io.string
+p bytes.bytes[0, 10]
+
+r = Zlib::GzipReader.new(StringIO.new(bytes))
+p r.mtime.to_i, r.orig_name, r.comment, r.os_code, r.level
+p r.gets, r.lineno, r.pos
+p r.getc, r.getbyte, r.readchar, r.pos
+r.ungetc("se")
+p r.pos, r.gets
+r.ungetbyte(0x21)
+p r.readline
+p r.gets(""), r.gets(""), r.gets, r.eof?
+r.rewind
+p r.pos, r.lineno, r.readpartial(5), r.read(3)
+r.rewind
+p r.readlines.length
+r.rewind
+n = 0
+r.each_byte { n += 1 }
+p n
+r.rewind
+chars = []
+r.each_char { |c| chars << c }
+p chars.length, chars.first(3)
+r.rewind
+r.each_line { |l| print l.upcase if l.start_with?("f") }
+begin
+  r.readline
+rescue EOFError
+  puts "EOFError"
+end
+p r.finish.class

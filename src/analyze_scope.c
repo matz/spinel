@@ -4557,7 +4557,7 @@ void register_singleton_defs(Compiler *c) {
          class body, one instance inside a method (`def self.m` there). */
       /* a constant that holds a class, or a builtin reopening's receiver
          (`__self`), keeps the class-method filing the walk gave it */
-      int class_side = bk == SG_CONST ? sg_const_holds_class(c, rn) : is_reopen_self_name(rn);
+      int class_side = bk == SG_CONST ? sg_const_holds_class(c, rn) : reopen_recv_read(nt, recv);
       int refused = 0;
       if (idk == NK_DefNode && !is_extend && !is_dsm && !is_scls) {
         if (sg_def_needs_self(c, id)) {

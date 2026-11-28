@@ -24929,12 +24929,10 @@ static int scalar_copy_self_class(Compiler *c, const Scope *s) {
     if (!strncmp(s->name, pre[i].pre, 6)) return comp_core_class(c, pre[i].core);
   return -1;
 }
-/* Is receiver r self: `self`, or the `__self` parameter that stands for it
-   in such a copy? */
+/* Is receiver r self: `self`, or the receiver parameter that stands for it
+   in such a copy (reopen_recv_read)? */
 static int recv_reads_self(const NodeTable *nt, int r) {
-  if (nt_kind(nt, r) == NK_SelfNode) return 1;
-  const char *rn = nt_kind(nt, r) == NK_LocalVariableReadNode ? nt_str(nt, r, "name") : NULL;
-  return rn && sp_streq(rn, "__self");
+  return nt_kind(nt, r) == NK_SelfNode || reopen_recv_read(nt, r);
 }
 /* Does call id reach a method whatever its visibility: a call on self, a
    send, a dispatch arm, or one the desugars let through? (A public_send,

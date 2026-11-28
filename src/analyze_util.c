@@ -1692,6 +1692,10 @@ int str_in(const char *s, const char *const *set) {
    no block: in a class or module body, the body's own singleton class, on
    which `singleton_class.attr_reader :x` defines what `class << self;
    attr_reader :x; end` does */
+/* See analyze_internal.h. */
+int reopen_recv_read(const NodeTable *nt, int rd) {
+  return rd >= 0 && nt_kind(nt, rd) == NK_LocalVariableReadNode && nt_int(nt, rd, "recv_slot", 0) == 1;
+}
 int nt_self_singleton_class(const NodeTable *nt, int recv) {
   if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || !is_singleton_class_name(nt_str(nt, recv, "name")) ||
       nt_ref(nt, recv, "arguments") >= 0 || nt_ref(nt, recv, "block") >= 0) return 0;

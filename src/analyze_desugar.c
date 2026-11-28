@@ -378,7 +378,7 @@ int desugar_bare_class_self_calls(Compiler *c) {
     {
       int rv = nt_ref(nt, id, "receiver");
       /* (in a builtin's reopened method the receiverless call already reads that method's `__self`) */
-      int reopen_self = rv >= 0 && nt_kind(nt, rv) == NK_LocalVariableReadNode && is_reopen_self_name(nt_str(nt, rv, "name"));
+      int reopen_self = reopen_recv_read(nt, rv);
       int t = (rv < 0 || reopen_self) && !nt_str(nt, id, "send_blind") && !cplan_builtin_call(c, id) &&
               !kernel_function_ignores_self(nm) && !is_method_ref_name(nm) && !is_send_family(nm) &&
               !is_instance_eval_family(nm) && (reopen_self || cplan_site_self(c, id, NULL) != SITE_SELF_TOP) &&
@@ -19603,9 +19603,27 @@ static int program_defines_name_off_class(const NodeTable *nt, int n0, const cha
   return 0;
 }
 
+/* The receiver parameter of a method a builtin's reopening defines: a
+   `__self` put first among def's required parameters (bi_self_to_local
+   marks its reads). Answers the parameter, or -1 when the table is full. */
+static int bi_recv_param_prepend(NodeTable *nt, int def) {
+  int pn = nt_ref(nt, def, "parameters");
+  if (pn < 0) { pn = nt_new_node(nt, "ParametersNode"); if (pn < 0) return -1; nt_node_set_ref(nt, def, "parameters", pn); }
+  int sp = nt_new_node(nt, "RequiredParameterNode"); if (sp < 0) return -1;
+  nt_node_set_str(nt, sp, "name", "__self");
+  int rn = 0; const int *reqs = nt_arr(nt, pn, "requireds", &rn);
+  int *nr = (int *)malloc(sizeof(int) * (size_t)(rn + 1));
+  if (!nr) return -1;
+  nr[0] = sp; for (int j = 0; j < rn; j++) nr[j + 1] = reqs[j];
+  nt_node_set_arr(nt, pn, "requireds", nr, rn + 1); free(nr);
+  return sp;
+}
+
 /* `self` in nodes [lo, hi] reads the `__self` parameter, and the
    receiverless calls there (Kernel's aside) take it as their receiver; cls
-   and own as bi_keeps_receiverless takes them */
+   and own as bi_keeps_receiverless takes them. Each such read is marked
+   `recv_slot`, so a program's own local or parameter of that name is not
+   taken for it (reopen_recv_read). */
 static void bi_self_to_local(NodeTable *nt, BiRoots *br, int lo, int hi, const char *cls, int own) {
   /* the block of a call that runs it with another self (`7.instance_exec
      { inspect }`): a public Object method there stays as it was. The nodes
@@ -19628,6 +19646,7 @@ static void bi_self_to_local(NodeTable *nt, BiRoots *br, int lo, int hi, const c
       nt_node_set_type(nt, id, "LocalVariableReadNode");
       nt_node_set_str(nt, id, "name", "__self");
       nt_node_set_int(nt, id, "depth", 0);
+      nt_node_set_int(nt, id, "recv_slot", 1);
     }
     else if (kind == NK_CallNode && nt_ref(nt, id, "receiver") < 0) {
       const char *nm = nt_str(nt, id, "name");
@@ -19636,6 +19655,7 @@ static void bi_self_to_local(NodeTable *nt, BiRoots *br, int lo, int hi, const c
       int rd = nt_new_node(nt, "LocalVariableReadNode"); if (rd < 0) break;
       nt_node_set_str(nt, rd, "name", "__self");
       nt_node_set_int(nt, rd, "depth", 0);
+      nt_node_set_int(nt, rd, "recv_slot", 1);
       nt_set_self_receiver(nt, id, rd);
     }
   }
@@ -19731,15 +19751,7 @@ static int own_enum_generic(NodeTable *nt, BiRoots *br, int def, const char *cls
   int copy = nt_clone_subtree(nt, def);
   if (copy < 0) return -1;
   bi_self_to_local(nt, br, copy, nt->count - 1, cls, 1);
-  int pn = nt_ref(nt, copy, "parameters");
-  if (pn < 0) { pn = nt_new_node(nt, "ParametersNode"); if (pn < 0) return -1; nt_node_set_ref(nt, copy, "parameters", pn); }
-  int sp = nt_new_node(nt, "RequiredParameterNode"); if (sp < 0) return -1;
-  nt_node_set_str(nt, sp, "name", "__self");
-  int rn = 0; const int *reqs = nt_arr(nt, pn, "requireds", &rn);
-  int *nr = (int *)malloc(sizeof(int) * (size_t)(rn + 1));
-  if (!nr) return -1;
-  nr[0] = sp; for (int j = 0; j < rn; j++) nr[j + 1] = reqs[j];
-  nt_node_set_arr(nt, pn, "requireds", nr, rn + 1); free(nr);
+  if (bi_recv_param_prepend(nt, copy) < 0) return -1;
   char gn[256]; snprintf(gn, sizeof gn, "__enum_%s", nt_str(nt, def, "name"));
   nt_node_set_str(nt, copy, "name", gn);
   return copy;
@@ -20095,15 +20107,7 @@ int desugar_builtins(Compiler *c) {
       int bi = builtin_enum_name_index(name);
       /* the receiver becomes the first required parameter */
       int hi = fwd_subtree_max(nt, def);
-      int pn = nt_ref(nt, def, "parameters");
-      if (pn < 0) { pn = nt_new_node(nt, "ParametersNode"); if (pn < 0) break; nt_node_set_ref(nt, def, "parameters", pn); }
-      int sp = nt_new_node(nt, "RequiredParameterNode"); if (sp < 0) break;
-      nt_node_set_str(nt, sp, "name", "__self");
-      { int rn = 0; const int *reqs = nt_arr(nt, pn, "requireds", &rn);
-        int *nr = (int *)malloc(sizeof(int) * (size_t)(rn + 1));
-        if (!nr) break;
-        nr[0] = sp; for (int j = 0; j < rn; j++) nr[j + 1] = reqs[j];
-        nt_node_set_arr(nt, pn, "requireds", nr, rn + 1); free(nr); }
+      if (bi_recv_param_prepend(nt, def) < 0) break;
       /* `self` and the receiverless calls in the body */
       int dbody = nt_ref(nt, def, "body");
       int lo = dbody >= 0 ? dbody : def;
@@ -22238,15 +22242,7 @@ int desugar_builtin_scalar_defs(Compiler *c) {
         const char *name = nt_str(nt, def, "name");
         int bi = sp_builtin_extra_name_index(bx, name);
         int hi = fwd_subtree_max(nt, def);
-        int pn = nt_ref(nt, def, "parameters");
-        if (pn < 0) { pn = nt_new_node(nt, "ParametersNode"); if (pn < 0) break; nt_node_set_ref(nt, def, "parameters", pn); }
-        int spself = nt_new_node(nt, "RequiredParameterNode"); if (spself < 0) break;
-        nt_node_set_str(nt, spself, "name", "__self");
-        { int rn = 0; const int *reqs = nt_arr(nt, pn, "requireds", &rn);
-          int *nr = (int *)malloc(sizeof(int) * (size_t)(rn + 1));
-          if (!nr) break;
-          nr[0] = spself; for (int j = 0; j < rn; j++) nr[j + 1] = reqs[j];
-          nt_node_set_arr(nt, pn, "requireds", nr, rn + 1); free(nr); }
+        if (bi_recv_param_prepend(nt, def) < 0) break;
         int dbody = nt_ref(nt, def, "body");
         int lo = dbody >= 0 ? dbody : def;
         bi_self_to_local(nt, &br, lo, hi, mn, 0);
@@ -22319,15 +22315,7 @@ int desugar_builtin_scalar_defs(Compiler *c) {
          desugar_builtin_scalar_calls keeps a call ahead of it builtin) */
       nt_node_set_int(nt, clone, "bx_orig_def", def + 1);
       int hi = fwd_subtree_max(nt, clone);
-      int pn = nt_ref(nt, clone, "parameters");
-      if (pn < 0) { pn = nt_new_node(nt, "ParametersNode"); if (pn < 0) continue; nt_node_set_ref(nt, clone, "parameters", pn); }
-      int spself = nt_new_node(nt, "RequiredParameterNode"); if (spself < 0) continue;
-      nt_node_set_str(nt, spself, "name", "__self");
-      { int rn = 0; const int *reqs = nt_arr(nt, pn, "requireds", &rn);
-        int *nr = (int *)malloc(sizeof(int) * (size_t)(rn + 1));
-        if (!nr) continue;
-        nr[0] = spself; for (int j = 0; j < rn; j++) nr[j + 1] = reqs[j];
-        nt_node_set_arr(nt, pn, "requireds", nr, rn + 1); free(nr); }
+      if (bi_recv_param_prepend(nt, clone) < 0) continue;
       int lo = clone;
       bi_self_to_local(nt, &br, lo, hi, mn, 1);
       { char gn[256]; snprintf(gn, sizeof gn, "%s%s", sp_bx_prefix[bx], name); nt_node_set_str(nt, clone, "name", gn); }
@@ -22414,8 +22402,7 @@ int desugar_builtin_scalar_defs(Compiler *c) {
        receiver other than self (`__self` in a copy) */
     if (nt_int(nt, gd, "bx_closed", 0)) {
       int r = nt_ref(nt, id, "receiver");
-      const char *rn = r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode ? nt_str(nt, r, "name") : NULL;
-      if (r >= 0 && nt_kind(nt, r) != NK_SelfNode && !(rn && sp_streq(rn, "__self"))) continue;
+      if (r >= 0 && nt_kind(nt, r) != NK_SelfNode && !reopen_recv_read(nt, r)) continue;
     }
     int in_copy = (int)nt_int(nt, id, "bx_in_copy", -1), rec = -1;
     for (int a = in_copy; a >= 0 && rec < 0; a = (int)nt_int(nt, a, "bx_in_copy", -1))

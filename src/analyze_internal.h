@@ -248,6 +248,10 @@ int is_arith_op(const char *op);
 int node_is_empty_container(Compiler *c, int node);
 int empty_container_copy_recv(Compiler *c, int node, int *frozen_out);
 int nt_self_singleton_class(const NodeTable *nt, int recv);
+/* 1 when node rd reads the receiver parameter a builtin's reopening's
+   method was given (`__self`, its reads marked recv_slot by the desugar),
+   not a program's own local or parameter of that name. */
+int reopen_recv_read(const NodeTable *nt, int rd);
 int bind_coerce_operator_params(Compiler *c);
 int is_cmp_op(const char *op);
 int is_numeric_coerce_op(const char *op);

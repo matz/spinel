@@ -14179,10 +14179,7 @@ int cplan_nil(Compiler *c, int id) {
   if (why == NFW_UNSET && nt_int(nt, r, "node_line", 0) <= 0) return CN_NONE;
   /* in a Ruby-defined builtin (builtins/enumerable.rb), only its receiver
      is the program's value: its own locals are never nil */
-  if (enum_builtin_node(c, id)) {
-    const char *rn = nt_kind(nt, r) == NK_LocalVariableReadNode ? nt_str(nt, r, "name") : NULL;
-    if (!rn || !sp_streq(rn, "__self")) return CN_NONE;
-  }
+  if (enum_builtin_node(c, id) && !reopen_recv_read(nt, r)) return CN_NONE;
   /* (a builtin method NilClass has of its own answers for nil ahead of a
      top-level def or a Kernel or BasicObject method of the name: nil's
      answer, where neither NilClass nor Object has one of the program's) */

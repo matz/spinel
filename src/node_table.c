@@ -1434,6 +1434,8 @@ void nt_local_facts_from(NodeTable *nt, int id, int model) {
   const char *w = nt_wname(nt, model);
   if (w) nt_node_set_str(nt, id, "wname", w);
   nt_node_set_int(nt, id, "decl", nt_int(nt, model, "decl", -1));
+  /* (a read of a builtin reopening's receiver parameter stays one, reopen_recv_read) */
+  if (nt_int(nt, model, "recv_slot", 0)) nt_node_set_int(nt, id, "recv_slot", 1);
 }
 int nt_new_local_of(NodeTable *nt, const char *type, int model) {
   int id = nt_new_node(nt, type);

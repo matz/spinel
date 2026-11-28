@@ -6020,11 +6020,7 @@ void emit_walk_arity_raise(Compiler *c, int id, int recv, const char *name, int 
 const char *enum_walk_name(Compiler *c, int id, int recv, const char *name) {
   Scope *s = id >= 0 ? comp_scope_of(c, id) : NULL;
   if (!s || !s->name || strncmp(s->name, "__enum_", 7) != 0) return name;
-  if (recv >= 0) {
-    NodeKind rk = nt_kind(c->nt, recv);
-    const char *rn = rk == NK_LocalVariableReadNode ? nt_str(c->nt, recv, "name") : NULL;
-    if (rk != NK_SelfNode && !(rn && sp_streq(rn, "__self"))) return name;
-  }
+  if (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode && !reopen_recv_read(c->nt, recv)) return name;
   static char buf[4][96];
   static int k;
   char *o = buf[k++ & 3];

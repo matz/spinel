@@ -2373,6 +2373,7 @@ int    comp_cbody_call_mi(Compiler *c, int call_node, const char *name);
    `call`, answer name itself -- an instance's method or reader, a class
    constant's class method -- rather than through a top-level def? srt is
    recv's type. */
+int    recv_chain_decides(Compiler *c, int call, int k, const char *name);
 int    send_blind_recv_owns(Compiler *c, int call, int recv, TyKind srt, const char *name);
 /* What a dispatch of `name` over cid's subtree answers: r (the base method
    base_mi's answer) unified with the return of every other implementation a

@@ -64,7 +64,7 @@ class CSV
     def each
       i = 0
       while i < @headers.size
-        yield @headers[i], @fields[i]
+        yield [@headers[i], @fields[i]]   # one pair, as CRuby's Row#each yields
         i += 1
       end
       self

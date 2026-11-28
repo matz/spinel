@@ -11,7 +11,7 @@
 
 #include <errno.h>
 #include <stdio.h>
-#if !defined(__APPLE__) && !defined(__GLIBC__)
+#if !defined(__APPLE__) && !defined(__GLIBC__) && !defined(__FreeBSD__) && !defined(__NetBSD__)
 #include <stdio_ext.h>  /* musl __freadahead: pending stdio read-buffer bytes */
 #endif
 #include "sp_types.h"   /* sp_int, sp_bool */
@@ -273,8 +273,18 @@ static inline size_t sp_io_pending(sp_File *f) {
   if (!fp) return 0;
 #if defined(__GLIBC__)
   return fp->_IO_read_end > fp->_IO_read_ptr ? (size_t)(fp->_IO_read_end - fp->_IO_read_ptr) : 0;
-#elif defined(__APPLE__)
-  return fp->_r > 0 ? (size_t)fp->_r : 0;
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__)
+  /* while the ungetc buffer _ub is in use, _r counts its bytes and _ur the
+     buffered bytes after them; NetBSD keeps _ub first in the extension _ext
+     points to */
+  size_t n = fp->_r > 0 ? (size_t)fp->_r : 0;
+#if defined(__NetBSD__)
+  const struct __sbuf *ub = (const struct __sbuf *)fp->_ext._base;
+  if (ub && ub->_base && fp->_ur > 0) n += (size_t)fp->_ur;
+#else
+  if (fp->_ub._base && fp->_ur > 0) n += (size_t)fp->_ur;
+#endif
+  return n;
 #else
   return __freadahead(fp);   /* musl */
 #endif

@@ -10,6 +10,9 @@
 #define _GNU_SOURCE
 #endif
 #include "sp_fiber.h"
+#if defined(__FreeBSD__)
+#include <pthread_np.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
@@ -144,13 +147,16 @@ __asm__(
      return address of 0 and an unwinder (backtrace() under --debug) stops
      at it. Returning into the entry with lr holding the entry itself made
      the frame's caller the entry's address less one, the function before
-     it, whose unwind rules walked off the stack (#10839). */
+     it, whose unwind rules walked off the stack (#10839). The branch goes
+     through x16: under BTI (OpenBSD arm64 enforces it) the entry's landing
+     pad takes an indirect br only from x16 or x17. */
   ".p2align 2\n"
   ".globl " SP_CTX_START_SYM "\n"
   SP_CTX_START_SYM ":\n"
   "  mov x29, xzr\n"
   "  mov x30, xzr\n"
-  "  br x19\n"
+  "  mov x16, x19\n"
+  "  br x16\n"
 );
 #endif
 #ifdef SP_ASAN
@@ -485,10 +491,18 @@ static void sp_thread_stack_bounds(char *here) {
 #else
   pthread_attr_t at;
   void *base = 0; size_t sz = 0;
+#if defined(__FreeBSD__)
+  if (pthread_attr_init(&at) == 0) {
+    if (pthread_attr_get_np(self, &at) == 0 &&
+        pthread_attr_getstack(&at, &base, &sz) != 0) { base = 0; sz = 0; }
+    pthread_attr_destroy(&at);
+  }
+#else
   if (pthread_getattr_np(self, &at) == 0) {
     if (pthread_attr_getstack(&at, &base, &sz) != 0) { base = 0; sz = 0; }
     pthread_attr_destroy(&at);
   }
+#endif
   sp_thread_stack_lo = (char *)base;
   sp_thread_stack_hi = (char *)base + sz;
 #endif

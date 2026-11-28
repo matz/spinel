@@ -146,16 +146,17 @@ static void bi_put_toks(Str *bi, const char *kind, const char *toks) {
 }
 
 /* The host libraries a native program needs beyond libc and libm.
-   OpenBSD's backtrace(3), which the runtime archive calls, is
+   BSD's backtrace(3), which the runtime archive calls, is
    libexecinfo's rather than libc's. String#crypt is libc crypt(3), linked
    only when the program calls it: Darwin's and OpenBSD's libc have it,
    with no libcrypt, and elsewhere a linker without a default --as-needed
    (Fedora's) otherwise made libcrypt a dependency of every binary (#6674). */
 static void add_host_libs(Str *cmd, Str *bi, int uses_crypt) {
-#if defined(__OpenBSD__)
+#if defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
   s_add(cmd, "-lexecinfo ");
   bi_put(bi, "lib", "-lexecinfo");
-#elif !defined(__APPLE__)
+#endif
+#if !defined(__APPLE__) && !defined(__OpenBSD__)
   if (uses_crypt) {
     s_add(cmd, "-lcrypt ");
     bi_put(bi, "lib", "-lcrypt");

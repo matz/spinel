@@ -5,6 +5,8 @@ require 'rbconfig'
 require 'shellwords'
 require_relative '../../tools/cext-record'
 ROOT = File.expand_path('../..', __dir__)
+# backtrace(3) is libexecinfo's on the BSDs
+PLATFORM_LIBS = RbConfig::CONFIG['host_os'].match?(/freebsd|netbsd|openbsd/) ? ['-lexecinfo'] : []
 def command(*args, env: {}, chdir: ROOT)
   out, err, status = Open3.capture3(env, *args, chdir: chdir)
   raise "#{args.join(' ')}\n#{out}#{err}" unless status.success?
@@ -62,7 +64,7 @@ Dir.mktmpdir('spinel-cext-compiler-') do |tmp|
   bridge_source = File.join(tmp, 'bridge-check.c')
   FileUtils.cp(File.join(ROOT, 'test/cext/compiler/bridge-check.c'), bridge_source)
   bridge_exe = File.join(tmp, 'bridge-check')
-  command(*cc, '-O2', "-I#{ROOT}/lib", "-I#{ROOT}/include", bridge_source, checked_bridge, File.join(tmp, 'sample.a'), File.join(ROOT, 'lib/libspinel_cext_rt.a'), '-lm', '-o', bridge_exe)
+  command(*cc, '-O2', "-I#{ROOT}/lib", "-I#{ROOT}/include", bridge_source, checked_bridge, File.join(tmp, 'sample.a'), File.join(ROOT, 'lib/libspinel_cext_rt.a'), *PLATFORM_LIBS, '-lm', '-o', bridge_exe)
   command(bridge_exe)
   command(bridge_exe, env: {'SPINEL_GC_STRESS' => '1'})
   native = File.join(tmp, 'cruby')

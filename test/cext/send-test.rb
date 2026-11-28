@@ -5,6 +5,8 @@ require 'shellwords'
 require_relative '../../tools/cext-record'
 ENV["SPINEL_CEXT_STAGE6_ENV"] = "from literal eval"
 ROOT = File.expand_path('../..', __dir__)
+# backtrace(3) is libexecinfo's on the BSDs
+PLATFORM_LIBS = RbConfig::CONFIG['host_os'].match?(/freebsd|netbsd|openbsd/) ? ['-lexecinfo'] : []
 def command(*args, env: {}, chdir: ROOT)
   out, err, status = Open3.capture3(env, *args, chdir: chdir)
   raise "#{args.join(' ')} (#{status})\n#{out}#{err}" unless status.success?
@@ -35,7 +37,7 @@ Dir.mktmpdir('spinel-cext-send-') do |tmp|
   cc = Shellwords.split(ENV.fetch('CC', RbConfig::CONFIG['CC']))
   bridge_exe = File.join(tmp, 'bridge-check')
   command(*cc, '-O2', '-Wno-all', "-I#{ROOT}/lib", "-I#{ROOT}/include", File.join(tmp, 'bridge-check.c'),
-    File.join(tmp, 'send_sample.a'), File.join(ROOT, 'lib/libspinel_cext_rt.a'), '-lm', '-o', bridge_exe)
+    File.join(tmp, 'send_sample.a'), File.join(ROOT, 'lib/libspinel_cext_rt.a'), *PLATFORM_LIBS, '-lm', '-o', bridge_exe)
   command(bridge_exe)
   command(bridge_exe, env: {'SPINEL_GC_STRESS' => '1'})
   _out, err, status = Open3.capture3(bridge_exe, 'known', rlimit_core: 0)

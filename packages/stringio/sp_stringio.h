@@ -70,7 +70,7 @@ void sp_StringIO_ungetbytes(sp_StringIO *s, const char *d);
 sp_StringIO *sp_StringIO_set_enc(sp_StringIO *s, sp_int e);
 sp_int sp_StringIO_enc(sp_StringIO *s);
 sp_StringIO *sp_StringIO_binmode(sp_StringIO *s);
-void sp_StringIO_reopen(sp_StringIO *s, const char *str, sp_int sides, sp_int trunc, sp_int append);
+void sp_StringIO_restart(sp_StringIO *s, const char *str, sp_int sides, sp_int trunc, sp_int append);
 sp_bool sp_StringIO_eof_p(sp_StringIO *s);
 sp_int sp_StringIO_truncate(sp_StringIO *s, sp_int l);
 void sp_StringIO_close(sp_StringIO *s);

@@ -102,7 +102,7 @@ module StringIOPackage
   native_method :binmode,   [], :self,     "sp_StringIO_binmode"
   # #reopen's in-place restart (below, in Ruby): the String, the sides its
   # mode leaves closed (1 read, 2 write), truncate, append
-  native_method :__reopen,  [:string, :int, :int, :int], :nil, "sp_StringIO_reopen"
+  native_method :__reopen,  [:string, :int, :int, :int], :nil, "sp_StringIO_restart"
   native_method :sync,     [], :bool,    "sp_StringIO_sync"
   native_method :isatty,   [], :bool,    "sp_StringIO_isatty"
   native_method :tty?,     [], :bool,    "sp_StringIO_isatty"

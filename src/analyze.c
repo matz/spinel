@@ -38289,21 +38289,8 @@ static int block_param_alias(Compiler *c, int call, int k) {
    frees it), its length into *np. */
 static int *yield_value_tails(Compiler *c, int y, int *np) {
   Scope *ys = comp_scope_of(c, y);
-  int ymi = ys ? (int)(ys - c->scopes) : -1;
-  int *out = NULL, n = 0;
-  if (ymi >= 0) {
-    int sv_ybn = yield_block_tails_next; yield_block_tails_next = 1;
-    for (int max = 64;; max *= 2) {
-      int *grown = realloc(out, (size_t)max * sizeof *out);
-      if (!grown) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-      out = grown;
-      n = yield_block_tails(c, ymi, out, max);
-      if (n < max) break;
-    }
-    yield_block_tails_next = sv_ybn;
-  }
-  *np = n;
-  return out;
+  if (!ys) { *np = 0; return NULL; }
+  return yield_block_tails_all(c, (int)(ys - c->scopes), 1, np);
 }
 
 /* The nil mark is the array's, not a name's: an int/float array expression
@@ -41027,15 +41014,13 @@ int nullable_int_value(Compiler *c, int v) {
     Scope *ys = comp_scope_of(c, v);
     int ymi = ys ? (int)(ys - c->scopes) : -1;
     if (ymi < 0) return 0;
-    int tails[64];
     /* a block's `next v` is one of its values too */
-    int sv_ybn = yield_block_tails_next; yield_block_tails_next = 1;
-    int n = yield_block_tails(c, ymi, tails, (int)(sizeof tails / sizeof tails[0]));
-    yield_block_tails_next = sv_ybn;
+    int n, *tails = yield_block_tails_all(c, ymi, 1, &n), nil = 0;
     /* no literal block in sight (an escaping &blk called through the proc ABI):
        its value arrives boxed, so nothing unboxed carries a nil */
-    for (int i = 0; i < n; i++) if (nullable_int_value(c, tails[i])) return 1;
-    return 0;
+    for (int i = 0; i < n && !nil; i++) nil = nullable_int_value(c, tails[i]);
+    free(tails);
+    return nil;
   }
   /* `super` answers the ancestor's method, and a yielding one answers its
      block's value: a block written at the super (`super { nil }`,
@@ -41187,16 +41172,13 @@ int nullable_int_value(Compiler *c, int v) {
       /* the method's own block passed on (`&b`): the blocks its callers wrote */
       Scope *fs = ft < 0 && call_forwards_own_block(c, v) ? comp_scope_of(c, v) : NULL;
       if (fs) {
-        int tails[64];
         /* (their `break`s too: the splice is left with the value) */
-        int sv_ybn = yield_block_tails_next; yield_block_tails_next = is_instance_eval_family(cn) ? 2 : 1;
-        int n = yield_block_tails(c, (int)(fs - c->scopes), tails, (int)(sizeof tails / sizeof tails[0]));
-        yield_block_tails_next = sv_ybn;
-        /* (a full buffer may have left a caller's block out: its nil is kept) */
-        if (n >= (int)(sizeof tails / sizeof tails[0])) return 1;
-        for (int i = 0; i < n; i++)
-          if (nt_kind(nt, tails[i]) == NK_BreakNode ? jump_value_nil(c, tails[i])
-                : nt_kind(nt, tails[i]) == NK_NilNode || nullable_int_value(c, tails[i])) return 1;
+        int n, *tails = yield_block_tails_all(c, (int)(fs - c->scopes), is_instance_eval_family(cn) ? 2 : 1, &n), nil = 0;
+        for (int i = 0; i < n && !nil; i++)
+          nil = nt_kind(nt, tails[i]) == NK_BreakNode ? jump_value_nil(c, tails[i])
+                : nt_kind(nt, tails[i]) == NK_NilNode || nullable_int_value(c, tails[i]);
+        free(tails);
+        if (nil) return 1;
       }
     }
     if (rcv0 >= 0 && cn && (is_find_alias(cn)) &&
@@ -56531,8 +56513,9 @@ static void an_presence_node(Compiler *c, int site, int v, int how) {
      boxed value does not follow a yield to its blocks) */
   if (k == NK_YieldNode && t == TY_POLY) {
     Scope *ys = comp_scope_of(c, v);
-    int tl[64], n = ys ? yield_block_tails(c, (int)(ys - c->scopes), tl, 64) : 0;
+    int n = 0, *tl = ys ? yield_block_tails_all(c, (int)(ys - c->scopes), 0, &n) : NULL;
     for (int i = 0; i < n; i++) an_presence_node(c, site, tl[i], how);
+    free(tl);
     if (n > 0) return;
   }
   int elems = t == TY_POLY_ARRAY || (ty_is_hash(t) && ty_hash_val(t) == TY_POLY);

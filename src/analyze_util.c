@@ -4272,50 +4272,62 @@ TyKind yield_value_type(Compiler *c, int mi) {
    Unlike yield_value_type this collects EVERY site rather than stopping at the
    first concrete one: the caller ORs the results, and a single nilable block
    anywhere is enough to make the slot nilable. Writes at most `max` ids and
-   returns how many. */
-/* With yield_block_tails_next set, a literal block's `next v` (and a bare
+   returns how many, or -1 when there are more than max (the list is then
+   not complete). */
+/* With yield_block_tails_next set (yield_block_tails_all's `next`), a literal block's `next v` (and a bare
    `next`) is one of its values too: the NextNode ids follow its tail (the
    nested blocks', lambdas', defs' and loops' own `next` excluded). Only the
    nil question asks for them (nullable_int_value). Set to 2, its `break`s
    too, for a block spliced where the break leaves with the value (instance_exec). */
-int yield_block_tails_next = 0;
-static int ybt_cut;   /* the walk below stopped at its depth cap */
+static int yield_block_tails_next = 0;
+static int ybt_cut;    /* the walk below stopped at its depth cap */
+static int ybt_full;   /* ...or found a `next` past the room it was given */
 static int ybt_collect_next(const NodeTable *nt, int id, int *out, int max, int depth) {
   if (depth > 200) ybt_cut = 1;
-  if (id < 0 || max <= 0 || depth > 200) return 0;
+  if (id < 0 || depth > 200) return 0;
   NodeKind k = nt_kind(nt, id);
-  if (k == NK_NextNode || (k == NK_BreakNode && yield_block_tails_next > 1)) { out[0] = id; return 1; }
+  if (k == NK_NextNode || (k == NK_BreakNode && yield_block_tails_next > 1)) {
+    if (max <= 0) { ybt_full = 1; return 0; }
+    out[0] = id;
+    return 1;
+  }
   if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_WhileNode ||
       k == NK_UntilNode || k == NK_LambdaNode || k == NK_ForNode || k == NK_BlockNode) return 0;
   int n = 0;
   int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr && n < max; i++) n += ybt_collect_next(nt, nt_ref_at(nt, id, i), out + n, max - n, depth + 1);
+  for (int i = 0; i < nr && !ybt_full; i++) n += ybt_collect_next(nt, nt_ref_at(nt, id, i), out + n, max - n, depth + 1);
   int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na && n < max; i++) {
+  for (int i = 0; i < na && !ybt_full; i++) {
     int an = 0; const int *ids = nt_arr_at(nt, id, i, &an);
-    for (int j = 0; j < an && n < max; j++) n += ybt_collect_next(nt, ids[j], out + n, max - n, depth + 1);
+    for (int j = 0; j < an && !ybt_full; j++) n += ybt_collect_next(nt, ids[j], out + n, max - n, depth + 1);
   }
   return n;
+}
+/* The `next`s of block body `body` appended to out[*n..max); 0 when they do not all fit */
+static int ybt_put_nexts(const NodeTable *nt, int body, int *out, int *n, int max) {
+  ybt_full = 0;
+  *n += ybt_collect_next(nt, body, out + *n, max - *n, 0);
+  return !ybt_full;
 }
 
 int an_block_nexts(const NodeTable *nt, int body, int *out, int max) {
   ybt_cut = 0;
+  ybt_full = 0;
   int n = ybt_collect_next(nt, body, out, max, 0);
   return ybt_cut ? -1 : n;
 }
 
-int yield_block_tails(Compiler *c, int mi, int *out, int max) {
-  if (max <= 0) return 0;
+static int yield_block_tails(Compiler *c, int mi, int *out, int max) {
   for (int i = 0; i < g_yvt_depth; i++)
     if (g_yvt_mi[i] == mi) return 0;
   if (g_yvt_depth >= MAX_YVT_DEPTH) return 0;
   g_yvt_mi[g_yvt_depth++] = mi;
 
   const NodeTable *nt = c->nt;
-  int n = 0;
+  int n = 0, full = 0;
   YvtIndex *y = yvt_get(c);
   YvtIt yit; yvt_it_init(c, &yit, mi);
-  for (int ii; n < max && (ii = yvt_it_next(&yit)) >= 0; ) {
+  for (int ii; !full && (ii = yvt_it_next(&yit)) >= 0; ) {
     int cid = y->ids[ii];
     int blk = nt_ref(nt, cid, "block");
     if (!yvt_may_reach(c, ii, mi)) continue;
@@ -4328,22 +4340,39 @@ int yield_block_tails(Compiler *c, int mi, int *out, int max) {
       if (!call_forwards_own_block(c, cid)) {
         int pbody = yvt_proc_arg_body(c, blk);
         int pn = 0; const int *pd = pbody >= 0 ? nt_arr(nt, pbody, "body", &pn) : NULL;
-        if (pd && pn > 0) out[n++] = pd[pn - 1];
-        if (yield_block_tails_next && pd && n < max) n += ybt_collect_next(nt, pbody, out + n, max - n, 0);
+        if (pd && pn > 0 && !(full = n >= max)) out[n++] = pd[pn - 1];
+        if (!full && yield_block_tails_next && pd) full = !ybt_put_nexts(nt, pbody, out, &n, max);
         continue;
       }
       Scope *encl = comp_scope_of(c, cid);
       int emi = encl ? (int)(encl - c->scopes) : -1;
-      if (emi >= 0 && emi != mi) n += yield_block_tails(c, emi, out + n, max - n);
+      int k = emi >= 0 && emi != mi ? yield_block_tails(c, emi, out + n, max - n) : 0;
+      if (k < 0) full = 1;
+      else n += k;
       continue;
     }
     int bb = nt_ref(nt, blk, "body");
     int bn = 0; const int *bd = bb >= 0 ? nt_arr(nt, bb, "body", &bn) : NULL;
-    if (bd && bn > 0) out[n++] = bd[bn - 1];
-    if (yield_block_tails_next && bb >= 0 && n < max) n += ybt_collect_next(nt, bb, out + n, max - n, 0);
+    if (bd && bn > 0 && !(full = n >= max)) out[n++] = bd[bn - 1];
+    if (!full && yield_block_tails_next && bb >= 0) full = !ybt_put_nexts(nt, bb, out, &n, max);
   }
   g_yvt_depth--;
-  return n;
+  return full ? -1 : n;
+}
+/* See analyze_internal.h. */
+int *yield_block_tails_all(Compiler *c, int mi, int next, int *np) {
+  int *out = NULL, n = 0;
+  int sv = yield_block_tails_next;
+  yield_block_tails_next = next;
+  for (int max = 64;; max *= 2) {
+    int *grown = realloc(out, (size_t)max * sizeof *out);
+    if (!grown) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    out = grown;
+    if ((n = yield_block_tails(c, mi, out, max)) >= 0) break;
+  }
+  yield_block_tails_next = sv;
+  *np = n;
+  return out;
 }
 /* The calls whose literal block reaches `mi`'s yield, as yield_block_tails
    finds them (a forwarded block delegating to the enclosing method's
@@ -4454,19 +4483,17 @@ int yield_value_diverges(Compiler *c, int mi) {
      a block that plainly returns a String, and nothing was reported (#4819).
      Compare the sites themselves instead: two that answer different types
      diverge whether or not a union exists for them. */
-  {
-    int tails[32];
-    int nsite = yield_block_tails(c, mi, tails, 32);
-    TyKind seen = TY_UNKNOWN; int have = 0;
-    for (int i = 0; i < nsite; i++) {
-      TyKind bt = tails[i] >= 0 ? infer_type(c, tails[i]) : TY_NIL;
-      if (bt == TY_VOID) bt = TY_NIL;
-      if (bt == TY_UNKNOWN) continue;
-      if (!have) { seen = bt; have = 1; continue; }
-      if (bt != seen) return 1;
-    }
+  int nsite, *tails = yield_block_tails_all(c, mi, 0, &nsite), diverges = 0;
+  TyKind seen = TY_UNKNOWN; int have = 0;
+  for (int i = 0; i < nsite && !diverges; i++) {
+    TyKind bt = tails[i] >= 0 ? infer_type(c, tails[i]) : TY_NIL;
+    if (bt == TY_VOID) bt = TY_NIL;
+    if (bt == TY_UNKNOWN) continue;
+    if (!have) { seen = bt; have = 1; continue; }
+    diverges = bt != seen;
   }
-  return 0;
+  free(tails);
+  return diverges;
 }
 /* The value type `node` contributes to an accumulator, widened to poly when it
    is a `yield` whose enclosing method's block value type diverges across call

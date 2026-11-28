@@ -3175,14 +3175,14 @@ static int yield_recv_builtin_every_site(Compiler *c, int call) {
   Scope *ys = comp_scope_of(c, y);
   if (!ys || ys->is_proc_form || ys->is_lowered_yield) return 0;
   int ymi = (int)(ys - c->scopes);
-  int tails[32], any = 0;
-  int nsite = yield_block_tails(c, ymi, tails, 32);
+  int any = 0, nsite, *tails = yield_block_tails_all(c, ymi, 0, &nsite);
   for (int s = 0; s < nsite; s++) {
     TyKind bt = tails[s] >= 0 ? infer_type(c, tails[s]) : TY_NIL, rr;
     if (bt == TY_UNKNOWN) continue;
     any = 1;
-    if (!yield_recv_chain_kind(c, call, bt, &rr)) return 0;
+    if (!yield_recv_chain_kind(c, call, bt, &rr)) { any = 0; break; }
   }
+  free(tails);
   return any;
 }
 

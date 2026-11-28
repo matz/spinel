@@ -647,8 +647,13 @@ static void cplan_top_self_marks(Compiler *c) {
       if (!nm) { mk[sc] = 1; break; }
       int rv = nt_ref(nt, id, "receiver");
       if (rv >= 0 && nt_kind(nt, rv) == NK_SelfNode && is_store_alias(nm)) sto[sc] = 1;
-      if (rv >= 0) break;
-      if (cplan_bare_call_takes_self(c, nm)) { mk[sc] = 1; break; }
+      if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) break;
+      /* a call on the def's own self, bare or `self.` (which reaches a private def as the bare call does): its lookup
+         may end at a top-level def of the name, which then runs on that self, so the call is an edge to every such
+         def even where self's class may answer it first (a bare call the desugar gives `self`, which then keeps its
+         edges) */
+      int takes = rv >= 0 || cplan_bare_call_takes_self(c, nm);
+      if (takes) mk[sc] = 1;
       int found = 0;
       for (int t = an_scopes_named_first(c, nm); t >= 0; t = an_scopes_named_next(c, nm, t))
         if (cplan_is_top_def_scope(c, t)) { found = 1; if (canon[t] != sc) cplan_top_edge_add(&edges, &ne, &cap, sc, canon[t]); }
@@ -656,7 +661,7 @@ static void cplan_top_self_marks(Compiler *c) {
         int tm = call_target(c, -1, -1, nm, CT_TOP, NULL);   /* (an alias of a def) */
         if (tm >= 0 && cplan_is_top_def_scope(c, tm)) { found = 1; if (canon[tm] != sc) cplan_top_edge_add(&edges, &ne, &cap, sc, canon[tm]); }
       }
-      if (!found && !kernel_function_ignores_self(nm)) mk[sc] = 1;
+      if (!found && !takes && !kernel_function_ignores_self(nm)) mk[sc] = 1;
       break;
     }
     default: break;

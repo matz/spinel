@@ -347,9 +347,19 @@ int desugar_bare_class_self_calls(Compiler *c) {
        method of self's class. A bare identifier keeps its vcall form (`guard_vcall`): where self lacks the method the
        error is a NameError, as CRuby's. */
     Scope *encl = comp_scope_of(c, id);
-    if (nt_ref(nt, id, "receiver") < 0 && encl && cplan_top_receiver(c, encl->idx) &&
-        cplan_bare_call_takes_self(c, nm) &&
-        ie_class_of(c, id) == -1 && self_class_body(c, id) < 0 && !cplan_builtin_call(c, id)) {
+    int erv = nt_ref(nt, id, "receiver");
+    int on_self = encl && cplan_top_receiver(c, encl->idx) && ie_class_of(c, id) == -1 &&
+                  self_class_body(c, id) < 0 && !cplan_builtin_call(c, id);
+    /* An explicit `self.m` there is the same lookup, a private top-level def included: it falls back to the def as the
+       bare call's rewrite does (a public_send's call, `vis_enforce`, keeps its visibility). */
+    if (on_self && erv >= 0 && nt_kind(nt, erv) == NK_SelfNode && !nt_str(nt, id, "send_blind") &&
+        !nt_str(nt, id, "vis_enforce") && call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) {
+      nt_set_ignore_visibility(nt, id, 1);
+      nt_node_set_str(nt, id, "send_blind", "1");
+      changed = 1;
+      continue;
+    }
+    if (erv < 0 && on_self && cplan_bare_call_takes_self(c, nm)) {
       int sn = nt_new_node(nt, "SelfNode");
       if (sn < 0) continue;
       comp_grow_node_arrays(c);

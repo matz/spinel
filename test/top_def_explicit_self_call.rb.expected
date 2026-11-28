@@ -1,0 +1,14 @@
+:s_own
+NilClass
+Integer
+Object
+[2, [String, String]]
+[2, [Array, Array]]
+[[1, String], [2, String]]
+Symbol
+Symbol
+[Float, String]
+String
+Object
+[Object, 5]
+[:mm, :not_defined_anywhere]

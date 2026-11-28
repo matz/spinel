@@ -2278,10 +2278,16 @@ int emit_typed_elem_coerce(Compiler *c, int node, TyKind rt, const char *what, B
     /* A read of a String slot (an ivar, a global, a class variable, a
        constant) is stored as that slot's own handle, the String itself: a
        copy of its bytes would be a second String that a change through the
-       element does not reach. */
+       element does not reach. A read that ran first (the operand order)
+       is the String it read then, held in its temp: a later operand may
+       have rebound the slot since (`a.push(@s, (@s = +"z"; "w"))`). */
     int vn = nt_paren_single(c->nt, node);
     NodeKind vk = nt_kind(c->nt, vn);
-    if (repr_slot_read_kind(vk) && strbuf_var_handle(c, vn, b)) return 1;
+    int held = ran_first_handle(node);
+    if (held < 0) held = ran_first_handle(vn);
+    if (held >= 0) { buf_printf(b, "_t%d", held); return 1; }
+    if (repr_slot_read_kind(vk) && !arg_ran_first(node, 0) && !arg_ran_first(vn, 0) &&
+        strbuf_var_handle(c, vn, b)) return 1;
     emit_expr(c, node, b);
     return 0;
   }

@@ -1335,6 +1335,15 @@ int call_breaks(Compiler *c, int id) {
   return block_has_top_break(c, nt_ref(nt, block, "body"));
 }
 
+/* A block's top-level `break <v>` makes call id answer <v> on break, so its
+   result is the union of the normal result and the break value: poly. The
+   break wrapper sets g_infer_ignore_brk to recover the normal result for its
+   inner emission. The one decider of that widening for every rule that
+   types a call. */
+int an_call_break_widens(Compiler *c, int id) {
+  return !g_infer_ignore_brk && call_breaks(c, id);
+}
+
 /* str.unpack1(fmt) with a literal single-directive numeric format: the
    directive fixes the extracted value's type, so the result does not need
    to stay poly (`data[4, 4].unpack1('V')` reading a WAD header count in
@@ -3404,7 +3413,7 @@ int sclass_value_call(Compiler *c, int id) {
    call (the wrapper asks for the method's own type under g_infer_ignore_brk). */
 static TyKind an_root_reopen_call(Compiler *c, int id, const CallPlan *p) {
   an_user_call_record(c, id, p->mi, UC_REOPEN, p->owner_ci);
-  if (!g_infer_ignore_brk && call_breaks(c, id)) return TY_POLY;
+  if (an_call_break_widens(c, id)) return TY_POLY;
   return (c->scopes[p->mi].class_id < 0 || p->owner_ci == comp_core_class(c, CORE_OBJECT)) && c->scopes[p->mi].yields && nt_ref(c->nt, id, "block") >= 0
          ? TY_POLY : an_user_call(c, id, p->mi, UC_REOPEN, p->owner_ci);
 }
@@ -9285,7 +9294,14 @@ static int infer_send_blind(Compiler *c, int id, int recv, const char *name, TyK
     int smi = call_target(c, id, -1, name, CT_TOP, NULL);
     if (smi >= 0) {
       TyKind srt = infer_type(c, recv);
-      if (!send_blind_recv_owns(c, id, recv, srt, name)) { *out = an_user_call(c, id, smi, UC_SEND_BLIND, -1); return 1; }
+      /* the top-level def answers, and a block's break widens that
+         answer as it does any call's: the rules that would widen it run
+         after this one */
+      if (!send_blind_recv_owns(c, id, recv, srt, name)) {
+        TyKind sret = an_user_call(c, id, smi, UC_SEND_BLIND, -1);
+        *out = an_call_break_widens(c, id) ? TY_POLY : sret;
+        return 1;
+      }
       /* a boxed receiver answers by its class, the dispatch or the
          top-level def: boxed, as codegen's split hands either back */
       if (srt == TY_POLY) {
@@ -9839,7 +9855,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   if (recv >= 0 && (infer_type(c, recv) == TY_TIME_RANGE || infer_type(c, recv) == TY_OBJ_RANGE)) {
     const BuiltinOp *op = an_bop_find_arg(c, id, infer_type(c, recv), name, argc, argv, nt_ref(nt, id, "block") >= 0);
     if (op && op->result != TY_UNKNOWN)
-      return !g_infer_ignore_brk && call_breaks(c, id) ? an_planned_call_ret(c, id, TY_POLY) : bop_result(op, op->recv);
+      return an_call_break_widens(c, id) ? an_planned_call_ret(c, id, TY_POLY) : bop_result(op, op->recv);
   }
   { TyKind kr; if (infer_kernel_row(c, id, name, argc, argv, &kr)) return kr; }
   { TyKind ar; if (infer_arysub_call(c, id, &ar)) return ar; }   /* Array's, on an Array subclass (#7449) */
@@ -10132,11 +10148,8 @@ static TyKind infer_call_inner(Compiler *c, int id) {
       (sp_streq(name, "pre_match") || sp_streq(name, "post_match") || sp_streq(name, "to_s")))
     return TY_STRING;
 
-  /* A block with a top-level `break <v>` makes this call return <v>, so its
-     result is the union of the normal result and the break value -- poly. The
-     break wrapper suppresses this (g_infer_ignore_brk) to recover the normal
-     result type for the inner emission. */
-  if (!g_infer_ignore_brk && call_breaks(c, id)) return an_planned_call_ret(c, id, TY_POLY);
+  /* a block's break widens the call's answer (an_call_break_widens) */
+  if (an_call_break_widens(c, id)) return an_planned_call_ret(c, id, TY_POLY);
 
   TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
   if (g_plan_check) an_user_union_record(c, id, recv, rt);

@@ -4428,9 +4428,17 @@ static int masgn_late_operand(Compiler *c, int mwid, int r) {
 /* The operand r of a late target as the target will read it: anything but
    self, a constant or a literal goes to a temp written ahead of the values
    (`__mwr_ = o`, put on pre), and its read of the temp stands in its place;
-   those three read the same later. -1 when the table is full. */
+   those three read the same later. A splat (`a[*keys]`) keeps its splat and
+   holds its operand. -1 when the table is full. */
 static int masgn_pre_read(Compiler *c, int id, int r, int **pre, int *npre) {
   NodeTable *nt = (NodeTable *)c->nt;
+  if (nt_kind(nt, r) == NK_SplatNode) {
+    int e = nt_ref(nt, r, "expression");
+    if (e < 0) return r;
+    if ((e = masgn_pre_read(c, id, e, pre, npre)) < 0) return -1;
+    nt_node_set_ref(nt, r, "expression", e);
+    return r;
+  }
   switch (nt_kind(nt, r)) {
   case NK_SelfNode: case NK_ConstantReadNode: case NK_ConstantPathNode: case NK_IntegerNode:
   case NK_SymbolNode: case NK_StringNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
@@ -4478,26 +4486,32 @@ static int masgn_late_target(Compiler *c, int mwid, int t) {
 /* Read the receiver and indices of a nested target in source order,
    before the right-hand side. The nested assignment then uses the temps. */
 typedef struct { Compiler *c; int id; int **pre; int *npre; } MasgnPre;
+/* 1 (stop) when the table is full */
 static int masgn_leaf_pre_read(NodeTable *nt, int t, void *ctx) {
   MasgnPre *m = ctx;
   NodeKind k = nt_kind(nt, t);
   if (k != NK_CallTargetNode && k != NK_IndexTargetNode) return 0;
   int recv = nt_ref(nt, t, "receiver");
-  if (recv >= 0) nt_node_set_ref(nt, t, "receiver", masgn_pre_read(m->c, m->id, recv, m->pre, m->npre));
+  if (recv >= 0) {
+    if ((recv = masgn_pre_read(m->c, m->id, recv, m->pre, m->npre)) < 0) return 1;
+    nt_node_set_ref(nt, t, "receiver", recv);
+  }
   int args = nt_ref(nt, t, "arguments"), n = 0;
   const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
   if (!n) return 0;
   int *held = malloc(sizeof(int) * (size_t)n);
   if (!held) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   memcpy(held, av, sizeof(int) * (size_t)n);
-  for (int i = 0; i < n; i++) held[i] = masgn_pre_read(m->c, m->id, held[i], m->pre, m->npre);
+  for (int i = 0; i < n; i++)
+    if ((held[i] = masgn_pre_read(m->c, m->id, held[i], m->pre, m->npre)) < 0) { free(held); return 1; }
   nt_node_set_arr(nt, args, "arguments", held, n);
   free(held);
   return 0;
 }
-static void masgn_group_pre_reads(Compiler *c, int id, int t, int **pre, int *npre) {
+/* -1 when the table is full */
+static int masgn_group_pre_reads(Compiler *c, int id, int t, int **pre, int *npre) {
   MasgnPre m = { c, id, pre, npre };
-  masgn_group_each((NodeTable *)c->nt, t, masgn_leaf_pre_read, &m);
+  return masgn_group_each((NodeTable *)c->nt, t, masgn_leaf_pre_read, &m) ? -1 : 0;
 }
 /* The statement that writes target `t` from the temp read `rd`: the
    setter call, or the variable target turned into its write */
@@ -4508,7 +4522,7 @@ static int masgn_late_write(Compiler *c, int id, int t, int rd, int **pre, int *
     return biv_target_write(nt, t, rd);
   }
   if (k == NK_MultiTargetNode) {
-    masgn_group_pre_reads(c, id, t, pre, npre);
+    if (masgn_group_pre_reads(c, id, t, pre, npre) < 0) return -1;
     nt_node_set_type(nt, t, "MultiWriteNode");
     nt_node_set_ref(nt, t, "value", rd);
     return t;

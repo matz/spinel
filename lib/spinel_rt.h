@@ -21993,6 +21993,9 @@ static sp_PolyArray *sp_yielded_args(int pair, sp_RbVal v) {
 }
 static int sp_poly_yields_pair(sp_RbVal v) SP_UNUSED;
 static int sp_poly_yields_pair(sp_RbVal v) {
+  /* a program Enumerable whose each yields several values a step: its walk
+     (sp_obj_each_a) packs them, as an Enumerator's does */
+  if (sp_poly_is_user_obj(v) && v.v.p && sp_obj_yields_pair_fn) return sp_obj_yields_pair_fn(v);
   return (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)
          ? ((sp_Enumerator *)v.v.p)->yields_pair : 0;
 }

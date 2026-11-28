@@ -15157,6 +15157,32 @@ static void emit_obj_each_a_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "    default: return sp_box_nil();\n  }\n}\n");
 }
 
+/* Does the walk of class i's objects (sp_obj_each_a) pack several yielded
+   values into one element: its #each yields several at every site? */
+static int obj_each_yields_pair(Compiler *c, int i) {
+  ClassInfo *ci = &c->classes[i];
+  char elems[320];
+  if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) return 0;
+  if (!comp_enum_reaches(c, i) || !obj_each_elems_text(c, i, "v", elems, sizeof elems)) return 0;
+  return ci->enum_yield_arity > 1 && !ci->enum_yield_packed;
+}
+static int obj_yields_pair_any(Compiler *c) {
+  for (int i = 0; i < c->nclasses; i++) if (obj_each_yields_pair(c, i)) return 1;
+  return 0;
+}
+/* sp_obj_yields_pair, installed as sp_obj_yields_pair_fn: whether a boxed
+   program Enumerable's walked element is a packed step of several values,
+   which a block of one parameter takes the first of (sp_yielded_first), as
+   a typed receiver's lone parameter does (desugar_multi_yield_map_param).
+   Without it the boxed `q.map { |x| x }` answered the packed pairs. */
+static void emit_obj_yields_pair_dispatch(Compiler *c, Buf *b) {
+  if (!obj_yields_pair_any(c)) return;
+  buf_puts(b, "static int sp_obj_yields_pair(sp_RbVal v) {\n  switch (v.cls_id) {\n");
+  for (int i = 0; i < c->nclasses; i++)
+    if (obj_each_yields_pair(c, i)) buf_printf(b, "    case %d: return 1;\n", i);
+  buf_puts(b, "    default: return 0;\n  }\n}\n");
+}
+
 /* User-object #to_ary, installed as sp_obj_to_ary_fn: the CONVERSION protocol
    Kernel#Array asks first, distinct from to_a (enumeration). Only classes that
    define a no-arg to_ary get a case; sp_kernel_array falls to the to_a hook
@@ -19950,6 +19976,8 @@ void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "static sp_RbVal sp_obj_to_a(sp_RbVal v);\n");
   if (obj_each_a_any(c))
     buf_puts(b, "static sp_RbVal sp_obj_each_a(sp_RbVal v);\n");
+  if (obj_yields_pair_any(c))
+    buf_puts(b, "static int sp_obj_yields_pair(sp_RbVal v);\n");
   if (obj_to_ary_any(c))
     buf_puts(b, "static sp_RbVal sp_obj_to_ary(sp_RbVal v);\n");
   if (obj_deconstruct_any(c)) {
@@ -20169,6 +20197,8 @@ void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  sp_obj_to_a_fn = sp_obj_to_a;\n");
   if (obj_each_a_any(c))
     buf_puts(b, "  sp_obj_each_a_fn = sp_obj_each_a;\n");
+  if (obj_yields_pair_any(c))
+    buf_puts(b, "  sp_obj_yields_pair_fn = sp_obj_yields_pair;\n");
   if (obj_to_ary_any(c))
     buf_puts(b, "  sp_obj_to_ary_fn = sp_obj_to_ary;\n");
   if (obj_deconstruct_any(c)) {
@@ -25385,6 +25415,7 @@ static void emit_obj_dispatchers(Compiler *c, Buf *body) {
   emit_obj_is_data(c, body);
   emit_obj_to_a_dispatch(c, body);
   emit_obj_each_a_dispatch(c, body);
+  emit_obj_yields_pair_dispatch(c, body);
   emit_obj_to_ary_dispatch(c, body);
   emit_obj_with_dispatch(c, body);
 }

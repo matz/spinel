@@ -1149,8 +1149,10 @@ static int const_visibility_names(const NodeTable *nt, int call, const char *nm)
 int const_path_private(Compiler *c, int id, char *msg, size_t msg_n) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_ConstantPathNode || !c->node_cbody) return 0;
-  /* (a path that is `Object.const_get("P::A")` rewritten reads it) */
-  if (nt_int(nt, id, "const_get_read", 0)) return 0;
+  /* (a path that is `Object.const_get("P::A")` rewritten reads it, and so
+     does one the reopening of a builtin class spelled bare and the desugar
+     qualified: that read is lexical, inside the class) */
+  if (nt_int(nt, id, "const_get_read", 0) || nt_int(nt, id, "lexical_read", 0)) return 0;
   int par = nt_ref(nt, id, "parent");
   NodeKind pk = par >= 0 ? nt_kind(nt, par) : NK_NilNode;
   if (pk != NK_ConstantReadNode && pk != NK_ConstantPathNode) return 0;

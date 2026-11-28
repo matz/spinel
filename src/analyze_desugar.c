@@ -31936,6 +31936,9 @@ static int brc_new_path(NodeTable *nt, int like, const char *cn, const char *nm)
   nt_node_set_str(nt, par, "name", cn);
   nt_node_set_str(nt, path, "name", nm);
   nt_node_set_ref(nt, path, "parent", par);
+  /* (a read the program spelled bare, inside the class: lexical, so a
+     private constant of the class answers it, as CRuby's does) */
+  nt_node_set_int(nt, path, "lexical_read", 1);
   return path;
 }
 /* A read of a name w holds (written for certain before the def) becomes
@@ -31990,6 +31993,7 @@ static void brc_rewrite_reads(NodeTable *nt, int n, const char *cn, const BrcNam
       nt_node_set_str(nt, par, "name", cn);
       nt_node_set_type(nt, n, "ConstantPathNode");
       nt_node_set_ref(nt, n, "parent", par);
+      nt_node_set_int(nt, n, "lexical_read", 1);   /* (spelled bare inside the class: a private constant answers it) */
       *changed = 1;
       return;
     }

@@ -130,7 +130,7 @@ module Open3
     in_r, in_w = IO.pipe
     in_w.sync = true
     out_r, out_w = IO.pipe
-    wait_thr = __popen_spawn(cmd, opts, { in: in_r, out: out_w, err: out_w }, [in_r, out_w], [in_w, out_r])
+    wait_thr = __popen_spawn(cmd, opts, { in: in_r, out: out_w, err: out_w }, [in_r, out_w], [in_w, out_r], [[1, :out], [2, :err]])
     if block_given?
       begin
         return yield(in_w, out_r, wait_thr)
@@ -146,10 +146,24 @@ module Open3
   # pipes in this process and answers the Thread of Process.detach. A spawn
   # that raises (Errno::ENOENT for a command that is not there) closes every
   # pipe first, where CRuby leaves them to the GC.
-  def self.__popen_spawn(cmd, opts, redirects, child_io, parent_io)
+  def self.__popen_spawn(cmd, opts, redirects, child_io, parent_io, twice = [])
     env = cmd[0].is_a?(Hash) ? cmd[0] : nil
     args = env ? cmd.drop(1) : cmd
-    all = redirects.merge(opts)
+    # a trailing Hash is the options too, as CRuby takes it (`popen2("pwd", { chdir: "/" })`)
+    if args.last.is_a?(Hash)
+      opts = args.last.merge(opts)
+      args = args[0...-1]
+    end
+    # popen2e gives one pipe both streams under `[:out, :err]` in CRuby, where an
+    # option of either is the spawn's ArgumentError; the other forms let the
+    # pipe stand over an option of the same stream, as CRuby assigns it after
+    twice.each do |fd, key|
+      next unless opts.key?(key)
+      __popen_close(child_io)
+      __popen_close(parent_io)
+      raise ArgumentError, "fd #{fd} specified twice"
+    end
+    all = opts.merge(redirects)
     begin
       pid = env ? Process.spawn(env, *args, **all) : Process.spawn(*args, **all)
     rescue Exception

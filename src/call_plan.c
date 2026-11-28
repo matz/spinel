@@ -18003,9 +18003,10 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
   /* (an undef on the chain has run no more than the defs where no version has: the else arm is what the lookup finds
      past all of them, as without one. Versions of more than one visibility ask it with none, -1: what lies past
      them is found whatever theirs, but a method behind them that answers only for their visibility, super's
-     or a reader's, is not told, and the last is kept) */
+     or a reader's, is not told, and the last is kept; on a builtin's chain too for initialize, whose builtin
+     answer ver_named_kind gives: ver_init_else_kind) */
   if (q && nd && (vis || !ct_versioned_string_reader(c, rcls, sg, name)) &&
-      (!ver_builtin_chain(c, rcls, sg, name, ar, blk) ||
+      (!ver_builtin_chain(c, rcls, sg, name, ar, blk) || (!sg && is_initialize_name(name)) ||
        (!sg && vs[nd - 1].v->may && !builtin_object_method_known(name) && !builtin_instance_name_known(name)) ||
        (!sg && is_method_missing_method(name) && class_is_blank_slate(c, rcls))))
     kind = ver_named_kind(q, rcls, sg, name, dto, nd, vs[nd - 1].hist, vis ? vs[0].v->vis : -1, ar, blk, mm, 0);
@@ -18013,10 +18014,6 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
      has: with no version run, the builtin's own, #11819) */
   else if (q && nd && ar >= 0 && ct_versioned_string_reader(c, rcls, sg, name)) kind = VK_BUILTIN;
   else if (q && nd && vis && !sg && ver_builtin_instance_answers(c, rcls, name, ar)) kind = VK_BUILTIN;
-  /* (an exception class's initialize with no version run: the one super
-     reaches, the builtin exception's at the last, as each version's own
-     super does) */
-  else if (q && nd && vis && !sg && is_initialize_name(name) && class_is_exc_subclass(c, rcls)) kind = VK_SUPER;
   /* An optional Symbol conversion is absent until its first override.
      Model the absence even if the call sites only name Kernel.String. */
   else if (q && nd && vis && !(mm & 1) && ver_symbol_conversion_callback(c, rcls, sg, name, ar))
@@ -18054,7 +18051,7 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
       arm[k].stmt = 1 + call;
     }
   int e = ver_entry_emit(c, into, sg, name, ar, blk, spliced, arm, to, face ? avis : NULL, na, fallback, els, 0);
-  if (els >= 0 && (kind == VK_BASIC_MM || priv_else)) {
+  if (e >= 0 && els >= 0 && (kind == VK_BASIC_MM || priv_else)) {
     nt_node_set_int((NodeTable *)c->nt, c->scopes[e].def_node, "vk_basic_mm", 1);
     if (kind == VK_BASIC_MM) {
       scope_local_intern(&c->scopes[e], "__bmm_w");
@@ -18062,10 +18059,9 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
       if (ar < 0) { scope_local_intern(&c->scopes[e], "__bmm_n"); scope_local_intern(&c->scopes[e], "__bmm_a"); }
     }
   }
-  /* (an else arm's super, VK_SUPER's or Kernel's text, finds what the
-     farthest version's would, past every history: ver_named_kind asked
-     it so) */
-  if (els >= 0 && (kind == VK_SUPER || kind == VK_TEXT)) c->scopes[e].super_of = dto[nd - 1] + 1;
+  /* (an else arm's super reaches what the farthest version's own does, ver_named_kind's answer: from into, a class
+     under the versions' own, it would find the table's version of a parent's history) */
+  if (e >= 0 && els >= 0 && (kind == VK_SUPER || kind == VK_TEXT)) c->scopes[e].super_of = dto[nd - 1] + 1;
   return e;
 }
 /* A face entry's arm call `call` of a version whose visibility only the
@@ -19300,7 +19296,8 @@ static int other_answers(Compiler *c, int cls, int sg, const char *name, int cer
    there, mm 1), NoMethodError (NameError in a variable-like call's
    entry, VF_VCALL: ver_absent_else), but VK_KEEP for a name a bare call
    names in an entry shared by every call (shared: an open history's),
-   which does not see the call's form */
+   which does not see the call's form; initialize's what Class#new finds
+   past the versions (ver_init_else_kind) */
 static int ver_name_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 static void ver_name_add(const char ***v, int *n, const char *name) {
   if (!name) return;
@@ -19337,6 +19334,19 @@ static int ver_descendant_has_mm(Compiler *c, int cls, int sg) {
   }
   return 0;
 }
+/* ...for initialize on class cls: what Class#new runs with none of the versions to[0..nv) made, as the farthest
+   one's own super reaches past them all: a method of the program's (a superclass's, a module's copy) or the
+   builtin exception's or record's own (its message, its members), through super (VK_SUPER), else BasicObject's
+   (VK_INIT). VK_KEEP where a version behind the history (behind) is one no super reaches, a module's that no copy
+   stands for, and for another builtin's (an Array's, a Hash's), whose super only a version's own def lowers: a
+   gap, the last version runs there */
+static int ver_init_else_kind(Compiler *c, int cls, const int *to, int nv, int behind) {
+  MethodLookup ml = { .def_class = -1 };
+  if (cplan_super_target(c, -1, &c->scopes[to[nv - 1]], &ml) >= 0) return VK_SUPER;
+  if (behind) return VK_KEEP;
+  if (!ml.bowner || is_basic_object_name(ml.bowner)) return VK_INIT;
+  return class_is_exc_subclass(c, cls) || builtin_owner_kind(ml.bowner) == BOWN_STRUCT ? VK_SUPER : VK_KEEP;
+}
 static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *name, const int *to, int nv, int hist, int vis, int ar, int blk, int mm, int shared) {
   Compiler *c = q->c;
   ElabVersion cv[VER_MAX_ARMS];
@@ -19349,6 +19359,7 @@ static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *na
      core's hook raises nothing). (Not super: an entry of a subclass, whose
      history is its superclass's, would reach that history's version.) */
   if (sg && cls >= 0 && ar == 1 && !blk && is_definition_hook_name(name)) return last < nc - 1 ? VK_KEEP : VK_NOOP;
+  if (!sg && cls >= 0 && is_initialize_name(name)) return ver_init_else_kind(c, cls, to, nv, last < nc - 1);
   for (int i = 0; shared && i < nv; i++) if (to[i] < q->nsup && q->sup[to[i]]) return VK_KEEP;
   if (cls >= 0 && (st = cplan_super_target(c, -1, &c->scopes[to[nv - 1]], NULL)) >= 0) {
     /* (a module's copy has the visibility the module's own table gives it) */
@@ -19376,8 +19387,6 @@ static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *na
   if (!sg && cls >= 0 && ar >= 0 && ver_builtin_instance_answers(c, cls, name, ar)) return VK_BUILTIN;
   /* (...and Object's own, public, past the farthest history: with no version run, the builtin's on self) */
   if (!sg && cls >= 0 && ar >= 0 && last >= nc - 1 && ver_object_builtin_answers(c, cls, name, ar, blk)) return VK_BUILTIN;
-  /* (initialize with no version run, and none of the program's behind the history: BasicObject's) */
-  if (!sg && cls >= 0 && last == nc - 1 && is_initialize_name(name)) return VK_INIT;
   /* (an accessor's history, ver_cond_accessor: the class's own reader is one of its versions) */
   if (!bare && other_answers(c, cls, sg, name, 1, !q->acc)) return VK_KEEP;
   if (par >= 0 && !sg && !ar && !blk) {

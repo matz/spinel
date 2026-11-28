@@ -1566,6 +1566,7 @@ int loop_never_completes(Compiler *c, int node);
    receiver, not instance_exec/eval). When true, the call returns the break
    value on break, so its result type widens to poly. */
 int call_breaks(Compiler *c, int id);
+int an_call_break_widens(Compiler *c, int id);   /* call_breaks, unless the break wrapper asks for the normal result */
 int an_poly_str_upto(Compiler *c, int id);   /* a boxed upto a String receiver may take */
 int an_int_step_range_chain(Compiler *c, int id); /* a blockless times/upto/downto kept as its Range */
 int an_blockless_tuples_kept(Compiler *c, int id); /* a blockless combination & co. kept as its Array */

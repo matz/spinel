@@ -54859,6 +54859,19 @@ static void an_phase_method_backstops(Compiler *c) {
       }
       an_dyn_evidence_add(c, av, an, dyn_arg, dyn_seen, ndyn);
     }
+    /* `case x when m` with m a Method is `m === x`: the subject is a site's
+       one argument, as bam_tab_build counts it */
+    NT_FOREACH_KIND(c->nt, NK_CaseNode, cs) {
+      int pred = nt_ref(c->nt, cs, "predicate");
+      if (pred < 0) continue;
+      int nw = 0; const int *whens = nt_arr(c->nt, cs, "conditions", &nw);
+      for (int w = 0; w < nw; w++) {
+        int wc = 0; const int *conds = nt_arr(c->nt, whens[w], "conditions", &wc);
+        for (int k = 0; k < wc; k++)
+          if (nt_kind(c->nt, conds[k]) != NK_SplatNode && comp_ntype(c, conds[k]) == TY_METHOD)
+            an_dyn_evidence_add(c, &pred, 1, dyn_arg, dyn_seen, ndyn);
+      }
+    }
     /* `run(&m)` with a Method m the analysis does not name (an instance
        variable, a constant, a parameter): each place run calls its block
        calls m's target */

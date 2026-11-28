@@ -11244,15 +11244,17 @@ static int cplan_bind_call_gap(Compiler *c, int id) {
 
 /* A call with an explicit receiver of a top-level def that takes its receiver and stores into it (`self[k] = v`): the
    receiver's element types are not widened for a store made inside the def, as they are for a store at the call (an
-   Object reopening's has the same gap), so a Hash typed by its own writes would raise at the store. Asked of the tree and
-   the def table alone. */
+   Object reopening's has the same gap), so a Hash typed by its own writes would raise at the store. Only when the call's
+   plan reaches that def: a receiver whose class has its own method of the name runs that one. */
 static int cplan_top_store_gap(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
   if (nt_kind(nt, id) != NK_CallNode || !name || recv < 0 || nt_kind(nt, recv) == NK_SelfNode) return 0;
   int t = call_target(c, id, -1, name, CT_TOP, NULL);
-  return t >= 0 && cplan_top_receiver(c, t) && c->top_self_marks[2 * (c->top_self_n + 1) + t];
+  if (t < 0 || !cplan_top_receiver(c, t) || !c->top_self_marks[2 * (c->top_self_n + 1) + t]) return 0;
+  const CallPlan up = cplan_user(c, id);
+  return cplan_virtual_member(c, id, &up, t, NULL);
 }
 
 

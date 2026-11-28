@@ -64,3 +64,26 @@ p StringIO.new(+"hi").set_encoding_by_bom
 s = StringIO.new
 p s.write_nonblock("abc"), s.string
 p (s.sync = false)
+
+# binmode / set_encoding: the StringIO's encoding, and its String's when it
+# can write it (a frozen one keeps its own)
+io = StringIO.new(+"abc")
+p io.binmode.equal?(io), io.external_encoding, io.string.encoding
+p io.read.encoding
+io = StringIO.new("abc".b)
+io.set_encoding("UTF-8")
+p io.external_encoding, io.string.encoding, io.read.encoding
+io.set_encoding(Encoding::BINARY)
+p io.external_encoding, io.string.encoding
+io = StringIO.new("frozen")
+io.binmode
+p io.external_encoding, io.string.encoding
+p StringIO.new(+"q").set_encoding(nil).external_encoding
+begin
+  StringIO.new(+"x").ungetc(Object.new)
+rescue TypeError => e
+  puts "TypeError: #{e.message}"
+end
+io = StringIO.new(+"b".b)
+io.ungetc(0x41)
+p io.string, io.string.encoding

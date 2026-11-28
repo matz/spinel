@@ -213,7 +213,12 @@ void sp_StringIO_print(sp_StringIO *s, const char *str) { sio_write(s, str, (int
 sp_int sp_StringIO_putc(sp_StringIO *s, sp_int ch) { char c = (char)(ch & 0xFF); sio_write(s, &c, 1); return ch; }
 /* Is the buffer binary: the shared handle's own mark, or a borrowed
    String's header */
-static int sio_is_binary(sp_StringIO *s) { return s->str ? (int)s->str->binary : s->borrowed && sp_str_is_binary(s->buf); }
+#define SIO_ENC_BINARY 1
+#define SIO_ENC_UTF8   2
+static int sio_is_binary(sp_StringIO *s) {
+  if (s->enc) return s->enc == SIO_ENC_BINARY;
+  return s->str ? (int)s->str->binary : s->borrowed && sp_str_is_binary(s->buf);
+}
 /* A new String of n bytes from p, BINARY when bin (CRuby: read with a
    length answers ASCII-8BIT, read and gets the buffer's own encoding, #11344) */
 static char *sio_take(const char *p, int64_t n, int bin) {
@@ -794,3 +799,21 @@ void sp_StringIO_ungetbytes(sp_StringIO *s, const char *d) {SP_GC_ROOT(s);SP_GC_
   sio_unlock(s);
   free(copy);
 }
+
+/* #binmode / #set_encoding: CRuby's strio_binmode / strio_set_encoding -- the
+   StringIO reads in that encoding from now on, and its String is re-tagged
+   too when the StringIO can write it (a frozen one keeps its own). Spinel's
+   Strings are UTF-8 or BINARY: stringio.rb refuses the others. */
+sp_StringIO *sp_StringIO_set_enc(sp_StringIO *s, sp_int e) {
+  s->enc = (int)e;
+  if (s->str && !(s->closed & SIO_NO_WRITE) && !s->ro && !sp_String_is_frozen(s->str)) {
+    /* the tag is the handle's, stamped into the payload header by
+       sp_fd_publish, which only ever sets it: a UTF-8 String clears it */
+    s->str->binary = e == SIO_ENC_BINARY;
+    if (!s->str->binary) ((sp_str_hdr *)sp_fd_base(s->str->data))->size &= ~SP_STR_SIZE_BINARY;
+    sp_fd_publish(s->str);
+  }
+  return s;
+}
+sp_int sp_StringIO_enc(sp_StringIO *s) { return s->enc; }
+sp_StringIO *sp_StringIO_binmode(sp_StringIO *s) { return sp_StringIO_set_enc(s, SIO_ENC_BINARY); }

@@ -93,6 +93,13 @@ module StringIOPackage
   native_method :lineno=,  [:int], :int, "sp_StringIO_set_lineno"
   # the bytes #ungetc / #ungetbyte push back (below, in Ruby)
   native_method :__ungetbytes, [:string], :nil, "sp_StringIO_ungetbytes"
+  # the StringIO's own encoding: 0 its String's, 1 BINARY, 2 UTF-8
+  native_method :__set_enc, [:int], :self, "sp_StringIO_set_enc"
+  native_method :__enc,     [], :int,      "sp_StringIO_enc"
+  # BINARY from now on, its String too when the StringIO can write it. A
+  # native :self like #flush: a Ruby `def binmode` answering a StringIO
+  # mistyped `x.binmode` where x may also be an IO (the IO arm's sp_File *)
+  native_method :binmode,   [], :self,     "sp_StringIO_binmode"
   native_method :sync,     [], :bool,    "sp_StringIO_sync"
   native_method :isatty,   [], :bool,    "sp_StringIO_isatty"
   native_method :tty?,     [], :bool,    "sp_StringIO_isatty"
@@ -212,9 +219,9 @@ class StringIO
   def ungetc(c)
     return nil if c.nil?
     if c.is_a?(Integer)
-      __ungetbytes(c.chr(Encoding::UTF_8))
+      __ungetbytes(external_encoding == Encoding::BINARY ? c.chr : c.chr(Encoding::UTF_8))
     else
-      __ungetbytes(c.to_str)
+      __ungetbytes(__str_arg(c))
     end
     nil
   end
@@ -224,9 +231,16 @@ class StringIO
     if c.is_a?(Integer)
       __ungetbytes((c & 0xff).chr)
     else
-      __ungetbytes(c.to_str)
+      __ungetbytes(__str_arg(c))
     end
     nil
+  end
+
+  # a String argument, through #to_str, else TypeError (CRuby's StringValue)
+  def __str_arg(c)
+    return c if c.is_a?(String)
+    raise TypeError, "no implicit conversion of #{c.class} into String" unless c.respond_to?(:to_str)
+    c.to_str
   end
 
   # printf: the formatted String, written; nil, as IO#printf answers
@@ -240,28 +254,40 @@ class StringIO
     write(s)
   end
 
-  # A StringIO is always in sync, and binary mode changes nothing about its
-  # bytes here (the String keeps its encoding)
+  # A StringIO is always in sync
   def sync=(v)
     v
   end
 
-  def binmode
-    self
-  end
-
-  # The encoding is the String's: spinel's Strings carry UTF-8, ASCII-8BIT or
-  # US-ASCII, and a StringIO does not re-tag them. #set_encoding answers self
-  # and changes nothing.
+  # The StringIO's own encoding once #binmode or #set_encoding set one, else
+  # its String's
   def external_encoding
-    string.encoding
+    e = __enc
+    if e == 1
+      Encoding::BINARY
+    elsif e == 2
+      Encoding::UTF_8
+    else
+      string.encoding
+    end
   end
 
   def internal_encoding
     nil
   end
 
+  # An Encoding or its name ("ext:int" takes the first); nil is the default
+  # external, UTF-8. Spinel's Strings are UTF-8 or BINARY, so another
+  # encoding raises rather than read as one of them.
   def set_encoding(ext, int = nil, **opts)
+    name = ext.nil? ? "UTF-8" : ext.to_s.split(":").first.to_s.upcase
+    if name == "UTF-8"
+      __set_enc(2)
+    elsif name == "ASCII-8BIT" || name == "BINARY"
+      __set_enc(1)
+    else
+      raise NotImplementedError, "StringIO#set_encoding(#{name}): spinel's Strings are UTF-8 or ASCII-8BIT"
+    end
     self
   end
 

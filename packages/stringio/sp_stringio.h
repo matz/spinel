@@ -30,6 +30,9 @@ typedef struct sp_StringIO_s {
   int ro;              /* no write: 1 opened on a frozen String (even after
                           #string=), 2 handed one by #string= */
   int lock;            /* 1 while a thread writes (sio_lock, threaded build) */
+  int enc;             /* the StringIO's own encoding, set by #binmode /
+                          #set_encoding: 0 none (its String's), SIO_ENC_BINARY,
+                          SIO_ENC_UTF8 */
 } sp_StringIO;
 
 sp_StringIO *sp_StringIO_new(sp_int cls_id);
@@ -64,6 +67,9 @@ sp_bool sp_StringIO_closed_read_p(sp_StringIO *s);
 sp_bool sp_StringIO_closed_write_p(sp_StringIO *s);
 sp_int sp_StringIO_set_lineno(sp_StringIO *s, sp_int n);
 void sp_StringIO_ungetbytes(sp_StringIO *s, const char *d);
+sp_StringIO *sp_StringIO_set_enc(sp_StringIO *s, sp_int e);
+sp_int sp_StringIO_enc(sp_StringIO *s);
+sp_StringIO *sp_StringIO_binmode(sp_StringIO *s);
 sp_bool sp_StringIO_eof_p(sp_StringIO *s);
 sp_int sp_StringIO_truncate(sp_StringIO *s, sp_int l);
 void sp_StringIO_close(sp_StringIO *s);

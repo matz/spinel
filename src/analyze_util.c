@@ -4425,6 +4425,26 @@ int *yield_block_tails_all(Compiler *c, int mi, int next, int *np) {
   *np = n;
   return out;
 }
+/* See analyze_internal.h. A walk that follows a tail on reaches yields
+   again, and through blocks that yield (`def a = b { yield }`, `def b = a {
+   yield }`) the same method's. Each open walk is on c->ytail_visits, and
+   one that would visit a method's tails while the same fn is visiting them
+   (for values as wide: its `next` at least as large) answers -1 at once.
+   That frame is visiting those tails, so a walk that unions what they
+   answer loses nothing; unmarked, the revisit repeated the outer frame's
+   walk without end. */
+struct YieldTailVisit { int mi, next; YieldTailFn fn; struct YieldTailVisit *up; };
+int yield_tails_visit(Compiler *c, int mi, int next, YieldTailFn fn, void *ud) {
+  for (struct YieldTailVisit *v = c->ytail_visits; v; v = v->up)
+    if (v->mi == mi && v->fn == fn && v->next >= next) return -1;
+  struct YieldTailVisit self = { mi, next, fn, c->ytail_visits };
+  int n, *tails = yield_block_tails_all(c, mi, next, &n), r = 0;
+  c->ytail_visits = &self;
+  for (int i = 0; i < n && !r; i++) r = fn(c, tails[i], ud);
+  c->ytail_visits = self.up;
+  free(tails);
+  return r;
+}
 /* The calls whose literal block reaches `mi`'s yield, as yield_block_tails
    finds them (a forwarded block delegating to the enclosing method's
    calls), into out; how many, or -1 when a chain of forwarded blocks runs

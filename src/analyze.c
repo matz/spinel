@@ -40884,6 +40884,16 @@ static int sg_civ_reader_call(Compiler *c, int v) {
   return ivi >= 0 && (cls->ivar_types[ivi] == TY_INT || cls->ivar_types[ivi] == TY_FLOAT);
 }
 
+/* a yield's block tail, and one spliced where its `break` leaves with the
+   value (yield_tails_visit) */
+static int nullable_int_tail(Compiler *c, int tail, void *ud) {
+  (void)ud;
+  return nullable_int_value(c, tail);
+}
+static int nullable_int_spliced_tail(Compiler *c, int tail, void *ud) {
+  (void)ud;
+  return nt_kind(c->nt, tail) == NK_BreakNode ? jump_value_nil(c, tail) : nullable_int_value(c, tail);
+}
 /* a value position of nullable_int_value's conditional: an absent arm is
    nil, and a walk that gave up may be */
 static int nullable_int_leaf(const VpLeaf *leaf, void *ud) {
@@ -41027,13 +41037,12 @@ int nullable_int_value(Compiler *c, int v) {
     Scope *ys = comp_scope_of(c, v);
     int ymi = ys ? (int)(ys - c->scopes) : -1;
     if (ymi < 0) return 0;
-    /* a block's `next v` is one of its values too */
-    int n, *tails = yield_block_tails_all(c, ymi, 1, &n), nil = 0;
-    /* no literal block in sight (an escaping &blk called through the proc ABI):
-       its value arrives boxed, so nothing unboxed carries a nil */
-    for (int i = 0; i < n && !nil; i++) nil = nullable_int_value(c, tails[i]);
-    free(tails);
-    return nil;
+    /* a block's `next v` is one of its values too. No literal block in sight
+       (an escaping &blk called through the proc ABI): its value arrives
+       boxed, so nothing unboxed carries a nil. A yield of a method whose
+       tails an outer frame is asking (a block that yields back into it)
+       adds none of its own. */
+    return yield_tails_visit(c, ymi, 1, nullable_int_tail, NULL) > 0;
   }
   /* `super` answers the ancestor's method, and a yielding one answers its
      block's value: a block written at the super (`super { nil }`,
@@ -41184,15 +41193,9 @@ int nullable_int_value(Compiler *c, int v) {
       if (lb >= 0 && nt_kind(nt, lb) == NK_BlockNode && block_jumps_nil(c, lb)) return 1;
       /* the method's own block passed on (`&b`): the blocks its callers wrote */
       Scope *fs = ft < 0 && call_forwards_own_block(c, v) ? comp_scope_of(c, v) : NULL;
-      if (fs) {
-        /* (their `break`s too: the splice is left with the value) */
-        int n, *tails = yield_block_tails_all(c, (int)(fs - c->scopes), is_instance_eval_family(cn) ? 2 : 1, &n), nil = 0;
-        for (int i = 0; i < n && !nil; i++)
-          nil = nt_kind(nt, tails[i]) == NK_BreakNode ? jump_value_nil(c, tails[i])
-                : nt_kind(nt, tails[i]) == NK_NilNode || nullable_int_value(c, tails[i]);
-        free(tails);
-        if (nil) return 1;
-      }
+      /* (their `break`s too: the splice is left with the value) */
+      if (fs && yield_tails_visit(c, (int)(fs - c->scopes), is_instance_eval_family(cn) ? 2 : 1,
+                                  nullable_int_spliced_tail, NULL) > 0) return 1;
     }
     if (rcv0 >= 0 && cn && (is_find_alias(cn)) &&
         nullable_int_elem_expr(c, rcv0, 0)) return 1;
@@ -56677,6 +56680,15 @@ static void an_presence_poly_ivar(Compiler *c, int site, int k, const char *ivn,
     for (int i = 0; i < c->nclasses; i++) if (set[i]) an_presence_class(c, site, i, how, depth);
   free(set);
 }
+/* a boxed yield's block tail presented (yield_tails_visit), counted */
+typedef struct { int site, how, n; } PresenceTails;
+static void an_presence_node(Compiler *c, int site, int v, int how);
+static int an_presence_tail(Compiler *c, int tail, void *ud) {
+  PresenceTails *pt = (PresenceTails *)ud;
+  pt->n++;
+  an_presence_node(c, pt->site, tail, pt->how);
+  return 0;
+}
 /* What node v holds: a literal's elements one by one, a typed value by its
    type, a boxed value or a general Array's elements or a Hash's boxed
    values by the classes pivs bounds them to (none when it cannot). */
@@ -56698,13 +56710,12 @@ static void an_presence_node(Compiler *c, int site, int v, int how) {
   TyKind t = comp_ntype(c, v);
   /* a boxed yield's value is its blocks': the tail of each literal block
      that can reach the method's yield, as typed there (the walk of a
-     boxed value does not follow a yield to its blocks) */
+     boxed value does not follow a yield to its blocks); none of its own
+     when an outer frame is presenting that method's tails already */
   if (k == NK_YieldNode && t == TY_POLY) {
     Scope *ys = comp_scope_of(c, v);
-    int n = 0, *tl = ys ? yield_block_tails_all(c, (int)(ys - c->scopes), 0, &n) : NULL;
-    for (int i = 0; i < n; i++) an_presence_node(c, site, tl[i], how);
-    free(tl);
-    if (n > 0) return;
+    PresenceTails pt = { site, how, 0 };
+    if (ys && (yield_tails_visit(c, (int)(ys - c->scopes), 0, an_presence_tail, &pt) < 0 || pt.n > 0)) return;
   }
   int elems = t == TY_POLY_ARRAY || (ty_is_hash(t) && ty_hash_val(t) == TY_POLY);
   if (t != TY_POLY && !elems) { an_presence_type(c, site, t, how, 0); return; }

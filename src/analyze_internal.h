@@ -330,6 +330,12 @@ TyKind yield_value_type(Compiler *c, int mi);
    analyze_util.c), every one of them, with yield_block_tails_next set to
    `next` for the walk: a malloc'd list the caller frees, its length in *np. */
 int *yield_block_tails_all(Compiler *c, int mi, int next, int *np);
+/* fn on each of those tails, for a walk that follows a tail on (it may be a
+   yield again): the first nonzero answer, 0 when none, or -1 when fn is
+   visiting mi's tails already, in the frame that unions them (see
+   analyze_util.c). */
+typedef int (*YieldTailFn)(Compiler *c, int tail, void *ud);
+int yield_tails_visit(Compiler *c, int mi, int next, YieldTailFn fn, void *ud);
 /* The NextNode ids of a block body that leave that block (a nested block's,
    lambda's, def's or loop's own `next` excluded), at most max; answers how
    many, or -1 when the walk stopped at its depth cap and may have missed one.

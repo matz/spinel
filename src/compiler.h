@@ -1947,6 +1947,8 @@ typedef struct {
   unsigned char *bsl_val;
   int bsl_n, bsl_depth;
   unsigned bsl_cur;
+  /* the yield_tails_visit walks open now, innermost first (analyze_util.c) */
+  struct YieldTailVisit *ytail_visits;
   struct SbArgIndex *sb_args; /* settled parameter sources, built once for storage */
   /* the names the program's global writes assign, as of the node table it
      was made for (analyze_infer.c, gvar_has_write; NULL before the first ask) */

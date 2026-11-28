@@ -1522,8 +1522,9 @@ static void lr_nbody_note(LoadRecord *r, int b, int a, int sg, const char *name)
    (want): the found header's class, LR_UNKNOWN_CLASS for an alias or one
    not known, LR_NEW for a new class. The map also keys a class builder's
    call, and the constant write holding it, by what the builder makes
-   (builder, EB_*; EB_NONE on a header) and the class node of a run-time
-   class's site (site, -1 for none): such an entry opens no class
+   (builder, EB_*; EB_NONE on a header), the CNR_* reason a refused one
+   gives (why, read under EB_SELF_REFUSED) and the class node of a run-time
+   class's site (site_def, -1 for none): such an entry opens no class
    (cls and want LR_UNKNOWN_CLASS), so the header readers answer it as a
    node they hold nothing for. */
 typedef struct LrHeader { int node, cls, owner, verdict, found, want, next; char *leaf; unsigned char builder, why; int site_def; } LrHeader;
@@ -1541,7 +1542,9 @@ static LrHeader *lr_header(LoadRecord *r, int node, int make) {
   for (int i = r->hdr_head[h]; i >= 0; i = r->hdr[i].next) if (r->hdr[i].node == node) return &r->hdr[i];
   if (!make) return NULL;
   r->hdr = lr_grow(r->hdr, &r->chdr, r->nhdr, sizeof *r->hdr);
-  r->hdr[r->nhdr] = (LrHeader){ node, LR_UNKNOWN_CLASS, LR_UNKNOWN_CLASS, ELAB_UNKNOWN, -1, LR_UNKNOWN_CLASS, r->hdr_head[h], NULL, EB_NONE, -1 };
+  r->hdr[r->nhdr] = (LrHeader){ .node = node, .cls = LR_UNKNOWN_CLASS, .owner = LR_UNKNOWN_CLASS, .verdict = ELAB_UNKNOWN,
+                                .found = -1, .want = LR_UNKNOWN_CLASS, .next = r->hdr_head[h], .leaf = NULL,
+                                .builder = EB_NONE, .why = 0, .site_def = -1 };
   r->hdr_head[h] = r->nhdr;
   return &r->hdr[r->nhdr++];
 }

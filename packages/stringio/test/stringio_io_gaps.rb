@@ -87,3 +87,6 @@ end
 io = StringIO.new(+"b".b)
 io.ungetc(0x41)
 p io.string, io.string.encoding
+io = StringIO.new("\xEF\xBB\xBFab".b)
+p io.set_encoding_by_bom, io.external_encoding, io.string.encoding, io.read
+p StringIO.new("\xEF\xBB\xBF".b, "w").set_encoding_by_bom

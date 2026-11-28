@@ -291,12 +291,16 @@ class StringIO
     self
   end
 
-  # A UTF-8 byte order mark at the start is skipped and named; spinel has no
-  # UTF-16/32, so their marks are left in place and the answer is nil.
+  # A UTF-8 byte order mark at the start is skipped, and the StringIO's
+  # encoding becomes UTF-8 (its String's too when it can write it), as
+  # CRuby's; nil when there is none or the StringIO is not readable. Spinel
+  # has no UTF-16/32, so their marks are left in place and the answer is nil.
   def set_encoding_by_bom
+    return nil if closed_read?
     s = string
     if s.bytesize >= 3 && s.getbyte(0) == 0xEF && s.getbyte(1) == 0xBB && s.getbyte(2) == 0xBF
       self.pos = 3
+      __set_enc(2)
       Encoding::UTF_8
     end
   end

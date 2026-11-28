@@ -73,10 +73,15 @@ static int pure_walk_node(Compiler *c, int id, const OrderWalk *w) {
   if (w->code && walk_value_only(c, id, w)) return 1;
   switch (nt_kind(nt, id)) {
     case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode:
-    case NK_ClassVariableReadNode: case NK_SelfNode: case NK_IntegerNode:
+    case NK_SelfNode: case NK_IntegerNode:
     case NK_FloatNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
     case NK_SymbolNode:
       return 1;
+    /* a class variable reads its slot, as an ivar does; one no write
+       declares raises NameError there, as an unset constant does below
+       (cvar_read_raises) */
+    case NK_ClassVariableReadNode:
+      return !cvar_read_raises(c, id);
     /* a constant the program defines reads its static (`cst_NAME`, see
        emit_constant_expr), as an ivar or class variable read does; one read
        during its own Class.new init can raise, and any other spelling (a

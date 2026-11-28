@@ -28336,6 +28336,11 @@ static int operand_binds_user_box(Compiler *c, int v) {
          strbuf_poly_user_boxes(c, v);
 }
 
+/* Does operand v raise where it runs (cvar_read_raises)? It is bound for
+   that effect: the call never reads its temp. */
+static int operand_raises(Compiler *c, int v) {
+  return cvar_read_raises(c, nt_paren_single(c->nt, v));
+}
 /* held[i]: is argument operand[i] (the receiver, operand 0 when has_recv,
    is never one) a new heap value only the C argument list would hold -- one
    that allocates where it stands, of a reference type, not a container
@@ -28352,6 +28357,11 @@ static void operands_held_for_later(Compiler *c, const int *operand, int nop, in
     /* A class argument a fold discards still runs its read effect,
        even when no later operand allocates. */
     if (i >= has_recv && !ran && an_const_read_keeps_class(c, v) && subtree_has_side_effect(c, v)) held[i] = 1;
+    /* So does a read that raises where it runs (cvar_read_raises): the
+       operands ahead of it run first, then it raises, and the call is not
+       made, whatever order its arm would make it in (File.open opened the
+       file before it read its `encoding:`). */
+    if (i >= has_recv && !ran && operand_raises(c, v)) held[i] = 1;
     /* (a read of a String slot is no new value: the operand order holds
        its handle where a sibling may rebind it, string_group_at) */
     /* (nor is a frozen literal standing alone, repr_frozen_literal_alone:
@@ -28711,7 +28721,10 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
             : operand_binds_user_box(c, operand[i]) ? 2 : 0;
     /* (a splat's temp holds the Array it gathers, emit_splat_operand_array's
        sp_PolyArray *, whatever the node's own type says of its elements) */
-    TyKind t = operand[i] == harg || bsh ? TY_STRBUF : bfb ? TY_POLY : fr ? TY_STRING :
+    /* (a read that raises runs for that alone, operand_raises: it holds
+       no value) */
+    int rz = operand_raises(c, operand[i]);
+    TyKind t = rz ? TY_POLY : operand[i] == harg || bsh ? TY_STRBUF : bfb ? TY_POLY : fr ? TY_STRING :
                k == NK_SplatNode ? TY_POLY_ARRAY : repr_of(c, operand[i]).as_ty;
     if (t == TY_UNKNOWN || t == TY_VOID || t == TY_NIL) {
       if (unb < 0) return 0;
@@ -28824,10 +28837,11 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     render_bound_operand(c, node[rendered], fresh[rendered],
                          operand_binds_handle(c, node[rendered], harg) || hdl[rendered] || sh[rendered],
                          oo[rendered], fb[rendered], &opb[rendered], &opp[rendered]);
-    if (text_is_raise_token(opb[rendered].p)) ok = 0;
+    if (text_is_raise_token(opb[rendered].p) && !operand_raises(c, node[rendered])) ok = 0;
   }
   Buf ob; memset(&ob, 0, sizeof ob);
   int tmp[nb];
+  int nraise = 0;
   if (ok) {
     int held[nb], nh = 0;
     for (int i = 0; i < nb; i++) {
@@ -28841,9 +28855,12 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
       if (i == elem_at) {
         render_bound_operand(c, node[i], fresh[i], operand_binds_handle(c, node[i], harg) || hdl[i] || sh[i],
                              oo[i], fb[i], &opb[i], &opp[i]);
-        if (text_is_raise_token(opb[i].p)) ok = 0;
+        if (text_is_raise_token(opb[i].p) && !operand_raises(c, node[i])) ok = 0;
       }
       tmp[i] = ++g_tmp;
+      /* (a read that raises runs for that alone: the call keeps its own
+         text, the raise its emitters fit to each slot) */
+      if (operand_raises(c, node[i])) { nraise++; continue; }
       if (sh[i]) {
         ran_first_bind_read(node[i], tmp[i]);
         continue;
@@ -28873,8 +28890,12 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     emit_call(c, id, &ob);
     g_operand_order_node = saved_node;
     while (nh > 0) view_pop(c, held[--nh]);
-    view_unbind(g_n_argov - (nb));
+    view_unbind(g_n_argov - (nb - nraise));
     if (text_is_raise_token(ob.p)) ok = 0;
+    /* (a read that raises runs in its place only where the call hoists
+       nothing ahead of the statement: a hoist runs before every operand,
+       and the call's own text of the read is its raise) */
+    if (nraise && g_pre->p && g_pre->len > pre_mark) ok = 0;
     /* An arm that stores back into its receiver -- a poly `[]=` splice
        answering a new String, `@bytes = sp_poly_splice(@bytes, ...)` -- treats
        the operand as its slot; bound, the store lands in the temp and the
@@ -28886,7 +28907,7 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
         else if (g_pre->p && g_pre->len > pre_mark && text_uses_tmp(g_pre->p + pre_mark, tmp[i])) ok = 0;
         continue;
       }
-      if ((!text_uses_tmp(ob.p, tmp[i]) && !an_const_read_keeps_class(c, node[i])) ||
+      if ((!text_uses_tmp(ob.p, tmp[i]) && !an_const_read_keeps_class(c, node[i]) && !operand_raises(c, node[i])) ||
           text_assigns_tmp(ob.p, tmp[i])) ok = 0;
       else if (g_pre->p && g_pre->len > pre_mark &&
                text_uses_tmp(g_pre->p + pre_mark, tmp[i])) ok = 0;
@@ -28902,7 +28923,7 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
       render_bound_operand(c, node[rendered], fresh[rendered],
                            operand_binds_handle(c, node[rendered], harg) || hdl[rendered] || sh[rendered],
                            oo[rendered], fb[rendered], &opb[rendered], &opp[rendered]);
-      if (text_is_raise_token(opb[rendered].p)) ok = 0;
+      if (text_is_raise_token(opb[rendered].p) && !operand_raises(c, node[rendered])) ok = 0;
     }
   }
   if (!ok) {
@@ -28933,6 +28954,11 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     }
     if (opp[i].p) buf_puts(b, opp[i].p);
     free(opp[i].p);
+    if (operand_raises(c, node[i])) {
+      buf_printf(b, "(void)(%s); ", opb[i].p ? opb[i].p : "0");
+      free(opb[i].p);
+      continue;
+    }
     if (!oo[i] && ty[i] == TY_STRING && opb[i].p)
       buf_printf(b, hdl[i] ? "sp_String * _t%d = %s; " : "__auto_type _t%d = (%s); ", tmp[i], opb[i].p);
     /* (and a handle temp takes a text of either face as the handle) */

@@ -6744,7 +6744,12 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, bodyIndent);
     /* a param that holds its nil takes the element with it */
     int o0 = clv0 && oint_kind(clv0->type) && slot_is_oint(clv0) && !sp_streq(k, "Poly");
-    buf_printf(g_pre, "lv_%s = sp_%sArray_%s%s(_t%d, _t%d);\n", p0, k, o0 ? "oget" : "get", o0 ? "" : typed_elem_store_sfx(rt), trecv, ti);
+    /* an Integer element into a parameter a nested block's write widened to
+       Bignum (`x = x.gcd(boxed)`; the cell takes no shadow): lifted, as a
+       local's write converts it (CF_INT2BIG) */
+    int lift_big = !o0 && clv0 && clv0->type == TY_BIGINT && et_elem == TY_INT;
+    buf_printf(g_pre, "lv_%s = %ssp_%sArray_%s%s(_t%d, _t%d)%s;\n", p0, lift_big ? "sp_bigint_new_int(" : "", k,
+               o0 ? "oget" : "get", o0 ? "" : typed_elem_store_sfx(rt), trecv, ti, lift_big ? ")" : "");
   }
   /* a `*rest` param: splat-only wraps the whole element; alongside required
      params it binds empty (scalar elements never distribute) */

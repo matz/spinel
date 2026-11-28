@@ -3979,6 +3979,16 @@ void emit_iter_param_assign(Compiler *c, int block, const char *p0_orig,
     buf_printf(b, "lv_%s = %s;\n", p0_ren, ub.p ? ub.p : src_expr);
     free(ub.p);
   }
+  /* an Integer element into a parameter the body widened to Bignum (a
+     write of `x.gcd(boxed)` in an inner block): the element lifted, as a
+     local's write converts (emit_coerce); assigned as it was, the C did not
+     build */
+  else if (src_type == TY_INT && pt == TY_BIGINT) {
+    buf_printf(b, "lv_%s = sp_bigint_new_int(%s);\n", p0_ren, src_expr);
+  }
+  else if (src_type == TY_POLY && pt == TY_BIGINT) {
+    buf_printf(b, "lv_%s = sp_poly_as_bigint(%s);\n", p0_ren, src_expr);
+  }
   else {
     buf_printf(b, "lv_%s = %s;\n", p0_ren, src_expr);
   }
@@ -6820,13 +6830,18 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
           buf_puts(b, ";\n");
         }
         else {
-        buf_printf(b, "lv_%s = ", p0);
+        /* an Integer element into a parameter a nested block's write widened
+           to Bignum (`x = x.gcd(boxed)` in a `times` block): lifted, as a
+           local's write converts it (CF_INT2BIG); assigned as it was, the C
+           did not build */
+        int lift_big = !o0 && bp0_type == TY_BIGINT && et == TY_INT;
+        buf_printf(b, "lv_%s = %s", p0, lift_big ? "sp_bigint_new_int(" : "");
         /* (an oint slot's element in place, its nil a nil-free length rules out) */
         int cob = ehcv && hd[0] ? iter_cob_open(c, recv, o0, et, t, b) : 0;
         buf_printf(b, "sp_%sArray_%s(", k, o0 ? "oget" : "get");
         buf_puts(b, rb.p); buf_printf(b, ", _t%d)", t);
         if (cob) hc_cob_mark(b, 2);
-        buf_puts(b, ";\n");
+        buf_puts(b, lift_big ? ");\n" : ";\n");
         }
       }
     }

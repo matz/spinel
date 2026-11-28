@@ -127,4 +127,5 @@ cruby_oracle('string_buffers')
 cruby_oracle('text_scan')
 cruby_oracle('private_sends')
 cruby_oracle('st_hashes')
+cruby_oracle('unsigned_longs')
 puts 'C extension compiler bridge: CRuby oracle and GC modes passed'

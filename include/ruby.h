@@ -115,6 +115,8 @@ long long rb_num2ll(VALUE);
 #define NUM2LL(v) rb_num2ll((VALUE)(v))
 unsigned long rb_num2ulong(VALUE);
 #define NUM2ULONG(v) rb_num2ulong((VALUE)(v))
+unsigned long long rb_num2ull(VALUE);
+#define NUM2ULL(v) rb_num2ull((VALUE)(v))
 #define NUM2SIZET(v) ((size_t)rb_num2ulong((VALUE)(v)))
 /* the narrower conversions take CRuby's ranges: a negative number down to the
    signed type's minimum wraps, past either end raises its RangeError */

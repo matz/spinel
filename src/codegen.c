@@ -5995,8 +5995,9 @@ int visible_as_target(Compiler *c, int k, int target) {
 }
 
 /* The C name parameter i of s has at the top of its function, as
-   emit_method_signature writes it: a volatile one is `lv_x__in` there. */
-static void sg_param_cname(Compiler *c, Scope *s, int i, char *out, size_t n) {
+   emit_method_signature writes it: a volatile one is `lv_x__in` there.
+   Appended to out, whatever the name's length. */
+static void sg_param_cname(Compiler *c, Scope *s, int i, Buf *out) {
   int si = (int)(s - c->scopes), pv = 0;
   LocalVar *p = scope_local(s, s->pnames[i]);
   if (si >= 0 && si < c->nscopes && p && !p->is_cell && scope_has_begin(c, si)) {
@@ -6005,7 +6006,7 @@ static void sg_param_cname(Compiler *c, Scope *s, int i, char *out, size_t n) {
     pv = pall || name_list_has(pvol, npvol, s->pnames[i]);
     free(pvol);
   }
-  snprintf(out, n, pv ? "lv_%s__in" : "lv_%s", s->pnames[i]);
+  buf_printf(out, pv ? "lv_%s__in" : "lv_%s", s->pnames[i]);
 }
 
 /* Does an instance of par answer `n` as Object does: no class in its chain
@@ -6068,12 +6069,13 @@ static int sg_object_default(Compiler *c, Scope *s, int par, Buf *out) {
     LocalVar *a = scope_local(s, s->pnames[0]);
     const char *neg = sp_streq(n, "!=") ? "!" : "";
     if (!a) return 0;
-    char an[160]; sg_param_cname(c, s, 0, an, sizeof an);
+    Buf an; memset(&an, 0, sizeof an); sg_param_cname(c, s, 0, &an);
     if (comp_ty_value_obj(c, a->type)) buf_printf(out, "%s0", neg);
-    else if (ty_is_object(a->type)) buf_printf(out, "%s((void *)self == (void *)%s)", neg, an);
+    else if (ty_is_object(a->type)) buf_printf(out, "%s((void *)self == (void *)%s)", neg, an.p);
     else if (a->type == TY_POLY)
-      buf_printf(out, "%s(%s.tag == SP_TAG_OBJ && %s.v.p == (void *)self)", neg, an, an);
+      buf_printf(out, "%s(%s.tag == SP_TAG_OBJ && %s.v.p == (void *)self)", neg, an.p, an.p);
     else buf_printf(out, "%s0", neg);
+    free(an.p);
     return 1;
   }
   return 0;
@@ -6502,9 +6504,8 @@ static void emit_top_main_entry(Compiler *c, Scope *s, Buf *b) {
   buf_printf(b, " { %s%s(%s", method_is_void(s) ? "" : "return ", mc_receiver_method(c, s),
              c->main_self_ready ? "sp_main_self_ready()" : "sp_main_self()");
   for (int i = 0; i < s->nparams; i++) {
-    char parameter[160];
-    sg_param_cname(c, s, i, parameter, sizeof parameter);
-    buf_printf(b, ", %s", parameter);
+    buf_puts(b, ", ");
+    sg_param_cname(c, s, i, b);
   }
   if (s->blk_param && s->blk_param[0] && !s->yields) buf_printf(b, ", lv_%s", s->blk_param);
   buf_puts(b, "); }\n");
@@ -8620,11 +8621,12 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
       for (int i = 0; i < s->nparams; i++) {
         LocalVar *a = scope_local(s, s->pnames[i]);
         LocalVar *bp = scope_local(ps, ps->pnames[i]);
-        char an[160]; sg_param_cname(c, s, i, an, sizeof an);
+        Buf an; memset(&an, 0, sizeof an); sg_param_cname(c, s, i, &an);
         buf_puts(&cb, ", ");
-        if (!a || !bp || a->type == bp->type) buf_puts(&cb, an);
-        else if (bp->type == TY_POLY) emit_boxed_text(c, a->type, an, &cb);
-        else emit_unbox_text(c, bp->type, an, &cb);
+        if (!a || !bp || a->type == bp->type) buf_puts(&cb, an.p);
+        else if (bp->type == TY_POLY) emit_boxed_text(c, a->type, an.p, &cb);
+        else emit_unbox_text(c, bp->type, an.p, &cb);
+        free(an.p);
       }
       if (s->blk_param && s->blk_param[0] && !s->yields) buf_printf(&cb, ", lv_%s", s->blk_param);
       buf_puts(&cb, ")");

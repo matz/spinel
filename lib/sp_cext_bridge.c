@@ -309,8 +309,41 @@ long long rb_num2ll(VALUE value) {
         rb_raise(rb_eTypeError,"no implicit conversion from string");
     return (long long)rb_num2long(value);
 }
-/* NUM2ULONG: a negative number wraps, as CRuby's rb_num2ulong */
-unsigned long rb_num2ulong(VALUE value) { return (unsigned long)rb_num2long(value); }
+/* NUM2ULONG / NUM2ULL as CRuby's rb_num2ulong / rb_num2ull: a negative number
+ * down to the signed minimum wraps, a Bignum or a Float up to the unsigned
+ * maximum converts, past either end raises CRuby's RangeError */
+size_t sp_bigint_to_le_bytes(sp_Bigint *, unsigned char *, size_t);
+static unsigned long long num2unsigned(VALUE value,const char *type) {
+    sp_RbVal number=sp_cext_rbval(value);
+    if(number.tag==SP_TAG_BIGINT) {
+        sp_Bigint *b=(sp_Bigint *)number.v.p;
+        int negative=sp_bigint_sign(b)<0;
+        /* (a negative Bignum is a magnitude here: -(2**63), which a Bignum may hold, still wraps) */
+        if(sp_bigint_bit_length(b)>64)
+            rb_raise(rb_eRangeError,negative ? "bignum out of range of %s" : "bignum too big to convert into '%s'",type);
+        unsigned char bytes[8]={0};
+        sp_bigint_to_le_bytes(b,bytes,sizeof bytes);
+        unsigned long long n=0;
+        for(int i=7;i>=0;i--)n=(n<<8)|bytes[i];
+        if(!negative)return n;
+        if(n>9223372036854775808ULL)rb_raise(rb_eRangeError,"bignum out of range of %s",type);
+        return 0ULL-n;
+    }
+    if(number.tag==SP_TAG_FLT) {
+        double d=number.v.f;
+        if(d<9223372036854775808.0 && d>-9223372036854775809.0)return (unsigned long long)(long long)d;
+        if(d>=0 && d<18446744073709551616.0)return (unsigned long long)d;
+        char text[32];
+        if(isnan(d))snprintf(text,sizeof text,"NaN");
+        else if(isinf(d))snprintf(text,sizeof text,d<0?"-Inf":"Inf");
+        else snprintf(text,sizeof text,"%-.10g",d);
+        /* (CRuby names Integer for unsigned long here, the type for unsigned long long) */
+        rb_raise(rb_eRangeError,"float %s out of range of %s",text,strcmp(type,"unsigned long") ? type : "integer");
+    }
+    return (unsigned long long)rb_num2long(value);
+}
+unsigned long rb_num2ulong(VALUE value) { return (unsigned long)num2unsigned(value,"unsigned long"); }
+unsigned long long rb_num2ull(VALUE value) { return num2unsigned(value,"unsigned long long"); }
 VALUE rb_ull2inum(unsigned long long number) {
     if(number<=(unsigned long long)INT64_MAX)return sp_cext_value(sp_box_int((int64_t)number));
     /* past the word: twice its upper 63 bits, plus its low bit */

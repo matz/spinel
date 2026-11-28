@@ -100,6 +100,9 @@ module StringIOPackage
   # native :self like #flush: a Ruby `def binmode` answering a StringIO
   # mistyped `x.binmode` where x may also be an IO (the IO arm's sp_File *)
   native_method :binmode,   [], :self,     "sp_StringIO_binmode"
+  # #reopen's in-place restart (below, in Ruby): the String, the sides its
+  # mode leaves closed (1 read, 2 write), truncate, append
+  native_method :__reopen,  [:string, :int, :int, :int], :nil, "sp_StringIO_reopen"
   native_method :sync,     [], :bool,    "sp_StringIO_sync"
   native_method :isatty,   [], :bool,    "sp_StringIO_isatty"
   native_method :tty?,     [], :bool,    "sp_StringIO_isatty"
@@ -303,5 +306,38 @@ class StringIO
       __set_enc(2)
       Encoding::UTF_8
     end
+  end
+
+  # #reopen: start over -- with no argument on an empty String, read-write;
+  # on a String (and a mode: a String, or IO::* flags); or as a copy of
+  # another StringIO (#to_strio converts), CRuby's argument forms. Position
+  # and line number restart at 0 (a copy takes the other's).
+  def reopen(*args)
+    if args.empty?
+      __reopen(+"", 0, 0, 0)
+    elsif args.size == 1 && !args[0].is_a?(String)
+      o = args[0]
+      o = o.to_strio if !o.is_a?(StringIO) && o.respond_to?(:to_strio)
+      raise TypeError, "can't convert #{args[0].class} into StringIO" unless o.is_a?(StringIO)
+      __reopen(o.string, (o.closed_read? ? 1 : 0) | (o.closed_write? ? 2 : 0), 0, 0)
+      self.pos = o.pos
+      self.lineno = o.lineno
+    else
+      str = __str_arg(args[0])
+      if args.size == 1
+        __reopen(str, str.frozen? ? 2 : 0, 0, 0)
+      elsif args[1].is_a?(Integer)
+        m = args[1]
+        acc = m & 3
+        sides = acc == File::WRONLY ? 1 : (acc == File::RDWR ? 0 : 2)
+        __reopen(str, sides, (m & File::TRUNC) != 0 ? 1 : 0, (m & File::APPEND) != 0 ? 1 : 0)
+      else
+        ms = __str_arg(args[1])
+        c = ms[0]
+        sides = ms.include?("+") ? 0 : (c == "r" ? 2 : 1)
+        __reopen(str, sides, c == "w" ? 1 : 0, c == "a" ? 1 : 0)
+      end
+    end
+    self
   end
 end

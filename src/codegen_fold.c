@@ -5536,8 +5536,11 @@ else {
     fold_elem_getf(rd, sizeof rd, ono, hold, rt, k, tr, "_t%d", tj);
     emit_indent(g_pre, g_indent + 3); buf_printf(g_pre, "%s _t%d = %s;\n", ecs, tb, rd); }
   Scope *sbsc = comp_scope_of(c, block);
-  LocalVar *slv0 = (sbsc && p0) ? scope_local(sbsc, p0) : NULL;
-  LocalVar *slv1 = (sbsc && p1) ? scope_local(sbsc, p1) : NULL;
+  /* (by the parameters' own names: inside an inlined yielding method p0 and
+     p1 are the renamed ones, and the lookup by them found no slot, so a
+     nil-holding parameter was declared plain and the C did not build) */
+  LocalVar *slv0 = (sbsc && p0) ? scope_local(sbsc, block_param_name(c, block, 0)) : NULL;
+  LocalVar *slv1 = (sbsc && p1) ? scope_local(sbsc, block_param_name(c, block, 1)) : NULL;
   TyKind spt0 = slv0 ? slv0->type : TY_UNKNOWN;
   TyKind spt1 = slv1 ? slv1->type : TY_UNKNOWN;
   /* (one representation: a String element's parameter is its handle, so
@@ -5554,9 +5557,13 @@ else {
     const char *pn = pi ? p1 : p0;
     LocalVar *plv = pi ? slv1 : slv0;
     if (!pn) continue;
-    int pto = ono && slot_is_oint(plv);
+    /* a parameter whose slot holds its nil (one an inlined frame declares
+       ahead of its binding) is shadowed as that slot, the body reading it
+       so: a plain element is lifted into it */
+    int pto = slot_is_oint(plv);
     if (pto) buf_puts(g_pre, oint_ctype(et)); else emit_ctype(c, pet, g_pre);
     if (ono && !pto) buf_printf(g_pre, " lv_%s = %s(_t%d); ", pn, oint_arg(et), pi ? tb : ta);
+    else if (!ono && pto) buf_printf(g_pre, " lv_%s = %s(_t%d); ", pn, oint_of(et), pi ? tb : ta);
     else if (hold) buf_printf(g_pre, " lv_%s = _t%d; ", pn, pi ? tb : ta);
     else if (pet != et) buf_printf(g_pre, " lv_%s = SP_STR_HDL(_t%d); ", pn, pi ? tb : ta);
     else buf_printf(g_pre, " lv_%s = _t%d; ", pn, pi ? tb : ta);
@@ -6689,7 +6696,10 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
      the element type and use a C shadow declaration so body emission sees the
      right type. */
   Scope *csc = (p0 && !splat_bound) ? comp_scope_of(c, block) : NULL;
-  LocalVar *clv0 = (csc && p0) ? scope_local(csc, p0) : NULL;
+  /* (the scope holds the parameter under its own name: inside an inlined
+     yielding method p0 is the renamed one, and the lookup by it found no
+     slot, so a nil-holding parameter was bound without its nil (#12779)) */
+  LocalVar *clv0 = (csc && p0) ? scope_local(csc, block_param_name(c, block, 0)) : NULL;
   TyKind csaved0 = clv0 ? clv0->type : TY_UNKNOWN;
   /* a parameter the scope holds as the shared handle binds each String
      element through it (elem_param_is_handle) rather than shadowing it */

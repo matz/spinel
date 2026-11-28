@@ -13427,6 +13427,9 @@ static void lr_readers_from(Compiler *c, LoadRecord *r, int from) {
       else if (rk == NK_SelfNode && !anymaker) lr_reader_self(c, r, &hd, id, keys[i]);
       else lr_reader_add(r, keys[i], id, RD_ANY, -2, 1, 0);
     }
+    /* (a `new` calls the initialize of the class it builds, on the instance, as the call plan binds it:
+       cplan_hook_target) */
+    if (nk && keys[0] && is_new_name(keys[0])) lr_reader_add(r, INITIALIZE_NAME, id, RD_ANY, -2, 0, 0);
   }
   lr_holders_free(&hd);
 }

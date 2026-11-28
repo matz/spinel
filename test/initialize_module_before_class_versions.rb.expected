@@ -1,0 +1,6 @@
+[[:m, []], [:m, [1]], [:m, [1, 2]]]
+"wrong number of arguments (given 2, expected 0..1)"
+"wrong number of arguments (given 2, expected 0..1)"
+[:n, [1]]
+[:r, 1]
+[:r2, 1]

@@ -526,7 +526,8 @@ static SiteSelf cplan_site_self_in(const Compiler *c, const NodeTable *nt, const
   if (by) *by = rb;
   if (rb >= 0) return SITE_SELF_REBOUND;
   const Scope *es = id < c->node_cap ? comp_scope_of((Compiler *)c, id) : NULL;
-  return es && (es->class_id >= 0 || es->is_cmethod) ? SITE_SELF_SCOPE : SITE_SELF_TOP;
+  /* (a class or module body's self is that class: self_class_body) */
+  return es && (es->class_id >= 0 || es->is_cmethod || self_class_body((Compiler *)c, id) >= 0) ? SITE_SELF_SCOPE : SITE_SELF_TOP;
 }
 SiteSelf cplan_site_self(Compiler *c, int id, int *by) {
   return cplan_site_self_in(c, c->nt, nt_parents((NodeTable *)c->nt), id, by);

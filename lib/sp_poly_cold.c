@@ -862,6 +862,9 @@ static const char *sp_poly_class_name_arm(sp_RbVal v, int *id)
         case SP_BUILTIN_CURRY: return (*id = SP_BCLS_PROC, SPL("Proc"));
         case SP_BUILTIN_METHOD:
           return ((sp_BoundMethod *)v.v.p)->unbound ? SPL("UnboundMethod") : SPL("Method");   /* (#3692) */
+        /* the FFI DSL's `:ptr` value: the class the ffi gem gives the same
+           pointer; it answered a blank name (#12868) */
+        case SP_BUILTIN_FOREIGN_PTR: return SPL("FFI::Pointer");
         /* a chain and a product report their own class, as the typed
            #class does */
         case SP_BUILTIN_ENUMERATOR: return sp_enum_class_name(v.v.p);

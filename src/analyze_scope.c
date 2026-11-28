@@ -6419,14 +6419,14 @@ void register_ffi_decls(Compiler *c) {
         const int *els = nt_arr(nt, arr, "elements", &en);
         char **specs = malloc(sizeof(char *) * (size_t)(en + 1));
         if (!specs) { perror("malloc"); exit(1); }
-        for (int ei = 0; ei < en; ei++) specs[ei] = strdup(nt_str(nt, els[ei], "value"));
+        for (int ei = 0; ei < en; ei++) specs[ei] = strdup(ffi_spec_canon(nt_str(nt, els[ei], "value")));
         c->ffi_funcs = ffi_grow(c->ffi_funcs, c->n_ffi_funcs, &c->c_ffi_funcs, 16, sizeof(FfiFunc));
         FfiFunc *f = &c->ffi_funcs[c->n_ffi_funcs++];
         memset(f, 0, sizeof *f);
         f->mod = strdup(mname);
         f->name = strdup(fname);
         f->csym = csym ? strdup(csym) : NULL;
-        f->ret = strdup(ret);
+        f->ret = strdup(ffi_spec_canon(ret));
         f->args = specs;
         f->nargs = en;
         f->via_fp = 1;
@@ -6876,7 +6876,11 @@ void register_ffi_decls(Compiler *c) {
         c->ffi_funcs[fi].mod  = strdup(mname);
         c->ffi_funcs[fi].name = strdup(fname);
         c->ffi_funcs[fi].csym = csym ? strdup(csym) : NULL;
-        c->ffi_funcs[fi].ret   = strdup(ret_spec);
+        c->ffi_funcs[fi].ret   = strdup(ffi_spec_canon(ret_spec));
+        for (int ei = 0; ei < en; ei++) {
+          const char *cs = ffi_spec_canon(arg_specs[ei]);
+          if (cs != arg_specs[ei]) { free(arg_specs[ei]); arg_specs[ei] = strdup(cs); }
+        }
         c->ffi_funcs[fi].args  = arg_specs;
         c->ffi_funcs[fi].nargs = en;
         c->ffi_funcs[fi].blocking = blocking || offload;

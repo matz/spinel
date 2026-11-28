@@ -59,6 +59,17 @@ static const struct { const char *kind; const char *c_type; int width; } FFI_SCA
   { "u64", "uint64_t", 8 }, { "i64", "int64_t", 8 },
 };
 
+/* The spelling the emitters test for: the ffi gem's "pointer" is the DSL's
+   "ptr". The gem's `attach_function :getenv, [:string], :pointer` through
+   the builtin DSL (no sp_ffi.o) kept "pointer", which no emitter knew, so
+   the void * came back as an Integer into a poly slot and the C did not
+   build. The `buffer_*` kinds keep their spelling: an argument's read-only
+   IO::Buffer is admitted under "buffer_in" alone. */
+const char *ffi_spec_canon(const char *spec) {
+  if (spec && sp_streq(spec, "pointer")) return "ptr";
+  return spec;
+}
+
 int ffi_spec_is_str(const char *spec) {
   const FfiSpecInfo *info = ffi_spec_lookup(spec);
   return info && info->ty == TY_STRING;

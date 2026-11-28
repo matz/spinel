@@ -24897,16 +24897,21 @@ static int emit_object_reopen_vis_refusal(Compiler *c, int id, int vrecv, TyKind
     else if (any_class) buf_printf(b, " : sp_nomethod_msg(\"%s\", _t%d)", vnm, tv);
   }
   else {
-    char head[200]; snprintf(head, sizeof head, "%s method '%s' called for an instance of ", kind, vnm);
-    char shead[200]; snprintf(shead, sizeof shead, "%s method '%s' called for ", kind, vnm);
-    int ts = named ? 0 : singleton_recv_text(c, vcid, shead, cname, tv, b);
+    /* (the text ahead of the receiver's, whatever the name's length: an
+       object with singleton methods is named by itself, else an instance
+       of its class) */
+    Buf head; memset(&head, 0, sizeof head);
+    buf_printf(&head, "%s method '%s' called for ", kind, vnm);
+    int ts = named ? 0 : singleton_recv_text(c, vcid, head.p, cname, tv, b);
     buf_puts(b, staged ? "sp_stage_recv_args_msg(" : "sp_stage_recv_msg(");
-    if (named)
-      buf_printf(b, "(&(\"\\xff\" \"%s method '%s' called for %s\")[1])", kind, vnm, cname);
-    else if (ts) buf_printf(b, "_t%d", ts);
-    else if (!(vcid >= 0 && anon_class_text(c, vcid, NULL, head, b)))
-      buf_printf(b, "(&(\"\\xff\" \"%s method '%s' called for an instance of %s\")[1])", kind, vnm, cname);
+    if (ts) buf_printf(b, "_t%d", ts);
+    else {
+      if (!named) buf_puts(&head, "an instance of ");
+      if (named || !(vcid >= 0 && anon_class_text(c, vcid, NULL, head.p, b)))
+        buf_printf(b, "(&(\"\\xff\" \"%s%s\")[1])", head.p, cname);
+    }
     buf_printf(b, ", _t%d%s%s)", tv, staged ? ", " : "", staged ? args.p : "");
+    free(head.p);
   }
   free(args.p);
   buf_puts(b, "; }))");

@@ -1,0 +1,8 @@
+[251, "private method 'mxxxxxxx", "xxxxxxxxxxx' called for #<Object:0x>"]
+[251, "private method 'mxxxxxxx", "xxxxxxxxxxx' called for #<Object:0x>"]
+[1]
+"private method 'k' called for #<Object:0x>"
+[242, "private method 'mxxxxxxx", "xxxxxxxxxxxxxxxxxxxx' called for nil"]
+[260, "private method 'mxxxxxxx", "xx' called for an instance of Object"]
+[265, "private method 'mxxxxxxx", "alled for an instance of #<Class:0x>"]
+"private method 'k' called for an instance of #<Class:0x>"

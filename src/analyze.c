@@ -50211,6 +50211,9 @@ static void share_struct_aset_handles(Compiler *c) {
     if (!an_arg_is_shared_handle(c, v)) continue;
     int nk = 1;
     const int *ks = how == 1 ? &one : poly_recv_classes(c, u, &nk);
+    /* a boxed receiver the plain facts do not bound: the walk through the
+       methods and attr readers it reaches (a Hash an attr holds is no Struct) */
+    if (how == 2 && !ks) ks = poly_recv_classes_followed(c, u, &nk);
     for (int i = 0; i < (ks ? nk : c->nclasses); i++) {
       int k = ks ? ks[i] : i, lo, hi;
       if (how == 2 && cls_fact_excludes(c, nt_ref(nt, u, "receiver"), k)) continue;

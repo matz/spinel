@@ -12448,7 +12448,9 @@ typedef struct PivsFacts {
   int nmemo, cmemo, memo_n, memo_count;
   unsigned memo_ver, memo_rb;  /* memo_rb: the rebound marks' version (ie_rebound_marks) */
   int query, sweep, active;  /* active: the memo entry the query fills, -1 for none */
-  int hash_mode;            /* the query's: 0 classes, 1 Hash origins, 2 callables */
+  int hash_mode;            /* the query's: 0 classes, 1 Hash origins, 2 callables, 3 the classes through
+                               the calls and attr readers the value reaches (poly_recv_classes_followed):
+                               1's arms, 0's strictness (no initialize argument, no walk past a failure) */
   int init_args;            /* the query follows an initialize parameter through the arguments
                                of the `K.new` calls that reach it (presence and Hash origin queries) */
   int init_walk;            /* a Hash origins query is inside such a walk (pivs_unfollowed) */
@@ -13382,7 +13384,44 @@ static int pivs_branches(Compiler *c, int v, char *set, int depth, int elems) {
       if (!c->pivs->hash_mode) return -1;
       int ms[CPT_MAX], vals[64], nm = cplan_targets(c, v, ms, CPT_MAX);
       c->pivs->memo[c->pivs->active].typed = 1;
-      if (nm <= 0) return nm < 0 ? 0 : -1;
+      if (nm < 0) return 0;
+      /* a reader no method answers: the attr readers of the name, each the
+         stores of its ivar in the class declaring it (so a Hash an attr of
+         one class holds bounds the receiver of a store through it, where a
+         Struct of the program would otherwise be taken as reachable) */
+      if (nm == 0) {
+        const char *rn = nt_str(nt, v, "name");
+        int ra = nt_ref(nt, v, "arguments"), rac = 0;
+        if (ra >= 0) nt_arr(nt, ra, "arguments", &rac);
+        if (!rn || rac != 0 || nt_ref(nt, v, "block") >= 0 || nt_ref(nt, v, "receiver") < 0 || elems) return -1;
+        /* a name a builtin class, every object or a native class answers may answer
+           this call (`.first` of an Array): the readers of the name bound nothing then */
+        if (builtin_object_method_known(rn)) return -1;
+        { int bi = 0; if (builtin_next_class_answering(&bi, rn)) return -1; }
+        char ivn[260]; snprintf(ivn, sizeof ivn, "@%s", rn);
+        if (pivs_ix_first(c, PX_SYMBOL, ivn) >= 0) return -1;
+        int found = 0;
+        for (int k = 0; k < c->nclasses; k++) {
+          ClassInfo *ck = &c->classes[k];
+          if (ck->is_native_class) { if (comp_native_method_find(c, k, rn, 0, 0) >= 0) return -1; continue; }
+          if (!comp_is_reader(ck, rn)) continue;
+          if (comp_ivar_index(ck, ivn) < 0) return -1;
+          if (!pivs_var_stores(c, NK_InstanceVariableReadNode, ivn, k, set, depth + 1)) return 0;
+          /* the writer of the attr stores too: each call of it, its value */
+          if (comp_is_writer(ck, rn) || comp_is_sg_writer(ck, rn)) {
+            char wn[262]; snprintf(wn, sizeof wn, "%s=", rn);
+            NT_FOREACH_KIND(nt, NK_CallNode, w) {
+              const char *cn = nt_str(nt, w, "name");
+              if (!cn || !sp_streq(cn, wn) || nt_ref(nt, w, "receiver") < 0) continue;
+              int wa = nt_ref(nt, w, "arguments"), wac = 0;
+              const int *wav = wa >= 0 ? nt_arr(nt, wa, "arguments", &wac) : NULL;
+              if (wac != 1 || !pivs_value(c, nt_paren_single(nt, wav[0]), set, depth + 1)) return 0;
+            }
+          }
+          found = 1;
+        }
+        return found ? 1 : -1;
+      }
       for (int i = 0; i < nm; i++) {
         /* a method whose return an --rbs signature pins to a concrete Hash
            keeps the Hash it declares: its literal is not widened (the C
@@ -13638,7 +13677,7 @@ static PivsFacts *pivs_ready(Compiler *c) {
     f->ninit_done = 0;
     f->memo_ver = c->nt->version;
     f->memo_rb = c->ie_map.rb_ver;
-    f->memo_at = calloc((size_t)(f->memo_count > 0 ? f->memo_count : 1) * 3, sizeof *f->memo_at);
+    f->memo_at = calloc((size_t)(f->memo_count > 0 ? f->memo_count : 1) * 4, sizeof *f->memo_at);
     f->seen = calloc((size_t)(f->memo_count > 0 ? f->memo_count : 1), sizeof *f->seen);
     if (!f->memo_at || !f->seen) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   }
@@ -13649,7 +13688,7 @@ static const char *pivs_call_set(Compiler *c, int call, const int **cls, int *n,
   PivsFacts *f = pivs_ready(c);
   if (cls) { *cls = NULL; *n = 0; }
   if (call < 0 || call >= f->memo_count) return NULL;
-  int m = f->memo_at[(size_t)call * 3 + hashes] - 1;
+  int m = f->memo_at[(size_t)call * 4 + hashes] - 1;
   /* A Hash store on an ivar asks what every store on that ivar of its owner
      asks (the walk reads the ivar's stores, not the call): one memo entry
      answers them all. */
@@ -13661,7 +13700,7 @@ static const char *pivs_call_set(Compiler *c, int call, const int **cls, int *n,
       if (share_owner < 0 || !share_name) share_owner = -1;
       for (int i = 0; share_owner >= 0 && i < f->nshared; i++)
         if (f->shared[i].owner == share_owner && sp_streq(f->shared[i].name, share_name)) {
-          m = f->shared[i].m; f->memo_at[(size_t)call * 3 + hashes] = m + 1; break;
+          m = f->shared[i].m; f->memo_at[(size_t)call * 4 + hashes] = m + 1; break;
         }
     }
   }
@@ -13673,7 +13712,7 @@ static const char *pivs_call_set(Compiler *c, int call, const int **cls, int *n,
       f->memo = nm;
     }
     m = f->nmemo++;
-    f->memo_at[(size_t)call * 3 + hashes] = m + 1;
+    f->memo_at[(size_t)call * 4 + hashes] = m + 1;
     if (share_owner >= 0) {
       if (f->nshared == f->cshared) {
         f->cshared = f->cshared ? f->cshared * 2 : 16;
@@ -13696,7 +13735,7 @@ static const char *pivs_call_set(Compiler *c, int call, const int **cls, int *n,
      types it read are asked again; while both hold, the walk would take the
      same path to the same answer. */
   int stale = 0;
-  if (hashes == 1 && f->memo[m].sweep >= 0 && f->memo[m].sweep != f->sweep && (f->memo[m].typed || f->memo[m].nkey > 0)) {
+  if ((hashes == 1 || hashes == 3) && f->memo[m].sweep >= 0 && f->memo[m].sweep != f->sweep && (f->memo[m].typed || f->memo[m].nkey > 0)) {
     stale = (f->memo[m].typed && f->memo[m].drops != cplan_targets_drops()) || !pivs_keys_hold(c, m);
     if (!stale) f->memo[m].sweep = f->sweep;
   }
@@ -13743,7 +13782,7 @@ int pivs_callables(Compiler *c, int call, int *out, int cap) {
   if (!set) return -1;
   for (int k = 0; k < c->nclasses; k++) if (set[k]) return -1;
   PivsFacts *f = c->pivs;
-  int m = f->memo_at[(size_t)call * 3 + 2] - 1;
+  int m = f->memo_at[(size_t)call * 4 + 2] - 1;
   if (f->memo[m].nhash > cap) return -1;
   memcpy(out, f->memo[m].hash, sizeof(int) * (size_t)f->memo[m].nhash);
   return f->memo[m].nhash;
@@ -13765,7 +13804,7 @@ int poly_ivar_set_reaches(Compiler *c, int call, int k) {
      in `[Kid, Base].each { |k| ... }` gave every class of the program an
      instance slot it never holds. */
   PivsFacts *f = c->pivs;
-  int m = f->memo_at[(size_t)call * 3] - 1;
+  int m = f->memo_at[(size_t)call * 4] - 1;
   if (m >= 0 && f->memo[m].walked) return f->memo[m].set[k];
   return 1;
 }
@@ -13826,13 +13865,20 @@ const char *poly_recv_class_values(Compiler *c, int call) {
   if (call < 0 || call >= c->nt->count) return NULL;
   (void)pivs_call_set(c, call, NULL, NULL, 0);
   PivsFacts *f = c->pivs;
-  int m = f->memo_at[(size_t)call * 3] - 1;
+  int m = f->memo_at[(size_t)call * 4] - 1;
   return m >= 0 && f->memo[m].walked ? f->memo[m].cvals : NULL;
 }
 /* See analyze_internal.h. */
 const int *poly_recv_classes(Compiler *c, int call, int *n) {
   const int *cls;
   return pivs_call_set(c, call, &cls, n, 0) ? cls : NULL;
+}
+/* See analyze.h: the walk that follows the methods and attr readers a call reaches (mode 3): the arms
+   of the Hash-origin walk, with none of its leniency (an initialize argument is not followed, and a
+   failure is a failure), so a bound it answers holds. */
+const int *poly_recv_classes_followed(Compiler *c, int call, int *n) {
+  const int *cls;
+  return pivs_call_set(c, call, &cls, n, 3) ? cls : NULL;
 }
 /* See analyze.h. */
 int poly_recv_may_be(Compiler *c, int call, int k) {
@@ -13863,7 +13909,7 @@ int call_reaches_program_method(Compiler *c, int call) {
 int poly_recv_builtin(Compiler *c, int call) {
   if (!pivs_call_set(c, call, NULL, NULL, 0)) return 1;
   PivsFacts *f = c->pivs;
-  return f->memo[f->memo_at[(size_t)call * 3] - 1].builtin;
+  return f->memo[f->memo_at[(size_t)call * 4] - 1].builtin;
 }
 /* See analyze.h. */
 int pivs_value_classes(Compiler *c, int v, int elems, char *set) {
@@ -14387,7 +14433,7 @@ static int infer_hash_aset_call(Compiler *c, int id) {
   PivsFacts *f = pivs_facts(c);
   if (!f->stores_settled) { f->stores_held = 1; return 0; }
   if (!pivs_call_set(c, id, NULL, NULL, 1)) return 0;
-  int m = f->memo_at[(size_t)id * 3 + 1] - 1, changed = 0;
+  int m = f->memo_at[(size_t)id * 4 + 1] - 1, changed = 0;
   for (int j = 0; j < (merge ? ac : 1); j++) {
     TyKind t = merge ? infer_type(c, av[j]) : TY_UNKNOWN;
     TyKind hk = merge ? ty_hash_key(t) : infer_type(c, av[0]);

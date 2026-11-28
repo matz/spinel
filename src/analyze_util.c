@@ -4368,10 +4368,27 @@ int an_block_nexts(const NodeTable *nt, int body, int *out, int max) {
   return ybt_cut ? -1 : n;
 }
 
-static int yield_block_tails(Compiler *c, int mi, int *out, int max) {
+/* The methods one yield_block_tails_all walk has listed the tails of. A
+   method that forwards its block from two sites (`def f(&) = g(&) + g(&)`)
+   reaches its callers' blocks twice, and a chain of k such methods 2^k
+   times; listed again, they are the same tails, so each method is walked
+   once per walk. */
+typedef struct { int *mi, n, cap; } YbtWalked;
+static int ybt_walked(YbtWalked *w, int mi) {
+  for (int i = 0; i < w->n; i++) if (w->mi[i] == mi) return 1;
+  if (w->n == w->cap) {
+    w->cap = w->cap ? w->cap * 2 : 8;
+    w->mi = realloc(w->mi, (size_t)w->cap * sizeof *w->mi);
+    if (!w->mi) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  }
+  w->mi[w->n++] = mi;
+  return 0;
+}
+static int yield_block_tails(Compiler *c, int mi, int *out, int max, YbtWalked *w) {
   for (int i = 0; i < g_yvt_depth; i++)
     if (g_yvt_mi[i] == mi) return 0;
   if (g_yvt_depth >= MAX_YVT_DEPTH) return 0;
+  if (ybt_walked(w, mi)) return 0;
   g_yvt_mi[g_yvt_depth++] = mi;
 
   const NodeTable *nt = c->nt;
@@ -4397,7 +4414,7 @@ static int yield_block_tails(Compiler *c, int mi, int *out, int max) {
       }
       Scope *encl = comp_scope_of(c, cid);
       int emi = encl ? (int)(encl - c->scopes) : -1;
-      int k = emi >= 0 && emi != mi ? yield_block_tails(c, emi, out + n, max - n) : 0;
+      int k = emi >= 0 && emi != mi ? yield_block_tails(c, emi, out + n, max - n, w) : 0;
       if (k < 0) full = 1;
       else n += k;
       continue;
@@ -4415,12 +4432,15 @@ int *yield_block_tails_all(Compiler *c, int mi, int next, int *np) {
   int *out = NULL, n = 0;
   int sv = yield_block_tails_next;
   yield_block_tails_next = next;
+  YbtWalked w = { NULL, 0, 0 };
   for (int max = 64;; max *= 2) {
     int *grown = realloc(out, (size_t)max * sizeof *out);
     if (!grown) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
     out = grown;
-    if ((n = yield_block_tails(c, mi, out, max)) >= 0) break;
+    w.n = 0;
+    if ((n = yield_block_tails(c, mi, out, max, &w)) >= 0) break;
   }
+  free(w.mi);
   yield_block_tails_next = sv;
   *np = n;
   return out;

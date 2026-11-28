@@ -377,7 +377,7 @@ int desugar_bare_class_self_calls(Compiler *c) {
       /* (where a descendant of self's class overrides the def, the call stays bare: the plan switches on self's
          class, the def its default arm, which hands it self, cplan_self_root_override) */
       Scope *ss = rv < 0 ? comp_scope_of(c, id) : NULL;
-      if (t >= 0 && cplan_top_receiver(c, t) && self_class_body(c, id) < 0 &&
+      if (t >= 0 && cplan_top_receiver(c, t) &&
           !(ss && cplan_self_root_override(c, id, ss->class_id, t))) {
         if (rv < 0) {
           int sn = nt_new_node(nt, "SelfNode");

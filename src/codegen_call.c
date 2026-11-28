@@ -35376,10 +35376,12 @@ int method_takes_bound_self(Compiler *c, int target) {
 }
 
 /* Is the self of the scope call id stands in no object pointer: a top-level
-   def's boxed self, or a builtin's reopening's value? */
+   def's boxed self, a builtin's reopening's value, or a class value (a class
+   method's self, a class or module body's)? */
 int method_self_not_object(Compiler *c, int id) {
   const Scope *s = comp_scope_of(c, id);
-  if (!s || s->is_cmethod) return 0;
+  if (!s) return 0;
+  if (s->is_cmethod || self_class_body(c, id) >= 0) return 1;
   if (s->class_id < 0) return repr_self_boxed(c, (int)(s - c->scopes));
   return is_builtin_reopen(c->classes[s->class_id].name);
 }

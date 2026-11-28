@@ -757,7 +757,8 @@ unsigned ct_vis_flags(Compiler *c, int id, const char *name, unsigned flags);
 enum { VER_MAX_ARMS = 64 };
 int ver_entry_targets(const Compiler *c, int e, int *out, int *tests);
 /* Does target t of a call run method mi: t itself, or one of the methods
-   the arms of t call where t is a version entry (ver_entry_targets)? */
+   the arms of t call where t is a version entry (ver_entry_targets), or
+   one an entry among those runs (a guard entry over a versioned copy's)? */
 int cplan_target_runs(const Compiler *c, int t, int mi);
 /* The methods a Method made of entry e can hold, one for each arm that
    may run at the bind (call_plan.c); tests, when asked: 2k and 2k + 1 the

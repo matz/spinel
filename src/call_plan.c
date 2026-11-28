@@ -15991,11 +15991,15 @@ int cplan_cmethod_may_run_on(Compiler *c, const Scope *encl, int k) {
   return 0;
 }
 
-int cplan_target_runs(const Compiler *c, int t, int mi) {
+/* (depth bounds the entries an arm runs in turn: a guard entry's arm is a version entry at most, whose arms are none) */
+static int cplan_target_runs_at(const Compiler *c, int t, int mi, int depth) {
   if (t < 0 || t == mi) return t >= 0;
-  int to[VER_MAX_ARMS + 1], n = c->scopes[t].entry != ENTRY_NONE ? ver_entry_targets(c, t, to, NULL) : 0;
-  for (int k = 0; k < n; k++) if (to[k] == mi) return 1;
+  int to[VER_MAX_ARMS + 1], n = depth < 3 && c->scopes[t].entry != ENTRY_NONE ? ver_entry_targets(c, t, to, NULL) : 0;
+  for (int k = 0; k < n; k++) if (to[k] != t && cplan_target_runs_at(c, to[k], mi, depth + 1)) return 1;
   return 0;
+}
+int cplan_target_runs(const Compiler *c, int t, int mi) {
+  return cplan_target_runs_at(c, t, mi, 0);
 }
 /* (may an instance of class cls, or of a class under it, have a
    respond_to_missing?, which a capture asks where it finds no method?) */

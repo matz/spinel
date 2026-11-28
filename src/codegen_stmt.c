@@ -25069,11 +25069,15 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
      QUALIFIED spelling raises identically and was not in this list, so
      `begin; NoSuchMod::Missing; rescue NameError; "s"; end` assigned an
      sp_Class to a `const char *` and did not build -- a program CRuby runs. */
+  /* (a poly Array tail into a slot of a scalar Array kind is converted by
+     emit_tail_value, not dropped: an inlined chain of yielding methods
+     answers the poly one where the site's slot is the Integer array) */
   else if (g_result_var && !g_result_poly &&
            (k == NK_CallNode || k == NK_ConstantReadNode ||
             k == NK_ConstantPathNode) &&
            (vty == TY_VOID || vty == TY_NIL ||
             (g_result_ty != TY_UNKNOWN && vty != g_result_ty &&
+             !(vty == TY_POLY_ARRAY && (g_result_ty == TY_STR_ARRAY || g_result_ty == TY_INT_ARRAY || g_result_ty == TY_FLOAT_ARRAY)) &&
              /* a numeric slot takes an int-ish raise result, but not a struct
                 one (an sp_Class from an unknown constant) */
              (!ty_is_numeric(g_result_ty) || !ty_is_numeric(vty))))) {

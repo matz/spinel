@@ -18257,6 +18257,12 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
            (Repr.may_nil), which is all `nil == a[1]` reaches here. */
         buf_puts(b, "(("); emit_expr(c, other, b); buf_printf(b, ") %s 0)", eq ? "==" : "!=");
       }
+      /* a Class slot holds its nil as the nil class value (a nil-defaulted
+         parameter given a Class elsewhere): its own test, where the
+         fallback below answered false for the nil */
+      else if (ot == TY_CLASS) {
+        buf_puts(b, eq ? "sp_class_nil_p(" : "(!sp_class_nil_p("); emit_expr(c, other, b); buf_puts(b, eq ? ")" : "))");
+      }
       else { buf_puts(b, "(("); emit_expr_for_effect(c, other, b); buf_printf(b, "), %d)", eq ? 0 : 1); }
       if (r_niltyped) buf_puts(b, ")");
       else if (a_niltyped) {

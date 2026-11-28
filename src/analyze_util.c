@@ -5670,10 +5670,17 @@ int comp_self_call_mi(Compiler *c, int id, const char *name) {
   return mi;
 }
 
+/* Does class k's instance chain decide name ahead of Object's private
+   top-level def: a method or accessor of the name on it, or an undef on it
+   that takes the name away (the lookup stops there and raises)? */
+int recv_chain_decides(Compiler *c, int call, int k, const char *name) {
+  MethodLookup ml = { .def_class = -1 };
+  return call_answers(c, call, k, name, 0, &ml) || cplan_undef_stops(c, call, k, name);
+}
+
 int send_blind_recv_owns(Compiler *c, int call, int recv, TyKind srt, const char *name) {
   MethodLookup ml = { .def_class = -1 };
-  if (ty_is_object(srt))
-    return call_answers(c, call, ty_object_class(srt), name, 0, &ml);
+  if (ty_is_object(srt)) return recv_chain_decides(c, call, ty_object_class(srt), name);
   /* a class named by a constant (or `self.class`): its own class methods
      come before Object's private top-level def */
   NodeKind rk = nt_kind(c->nt, recv);
@@ -5800,11 +5807,27 @@ int is_method_obj_call(Compiler *c, int node) {
    chain it took (-1 for main's or none) and its side (1: the class
    methods), as an alias's owner is asked (method_obj_alias_owner) and a
    Method of a copy renders the class (method_obj_from_class). */
+/* Does any class's chain take sym away ahead of the top-level def: an
+   undef the lookup stops at? A boxed receiver may be an object of that
+   class. */
+static int method_obj_any_chain_undefs(Compiler *c, int node, const char *sym) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (cplan_undef_stops(c, node, k, sym)) return 1;
+  return 0;
+}
 /* The top-level def `sym` names, for a receiver whose own chain has none:
    Object's private method, which every receiver's Method binds. A builtin
-   value's own method of the name comes first, so it is left to that. */
-static int method_obj_top_def(Compiler *c, int node, const char *sym) {
-  if (builtin_name_below_object(sym)) return -1;
+   value's own method of the name comes first, so it is left to that. k
+   (side 0) is the class whose instance chain the lookup took, -1 for a
+   receiver typed otherwise: an undef on its chain stops the lookup, which
+   leaves the capture a NameError, as on any chain a boxed receiver's class
+   may have (known only at the run). */
+static int method_obj_top_def(Compiler *c, int node, int k, int side, const char *sym) {
+  int recv = nt_ref(c->nt, node, "receiver");
+  TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
+  if (builtin_name_below_object(sym) ||
+      (k >= 0 && !side ? cplan_undef_stops(c, node, k, sym)
+       : (rt == TY_POLY || rt == TY_UNKNOWN) && method_obj_any_chain_undefs(c, node, sym))) return -1;
   int top = call_target(c, node, -1, sym, CT_CAPTURE | CT_TOP, NULL);
   return top >= 0 && cplan_top_receiver(c, top) ? top : -1;
 }
@@ -5912,13 +5935,13 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
   }
   /* A top-level def is Object's private method, which every receiver's Method
      binds: a builtin value's own method of the name comes first */
-  return method_obj_top_def(c, node, sym);
+  return method_obj_top_def(c, node, -1, 0, sym);
 found:
   if (k < 0) return -1;
   if (cls) *cls = k;
   if (sg) *sg = side;
   int mi = call_target(c, node, k, sym, CT_CAPTURE | (side ? CT_CMETHOD : 0), NULL);
-  if (mi < 0 && (mi = method_obj_top_def(c, node, sym)) >= 0) return mi;
+  if (mi < 0 && (mi = method_obj_top_def(c, node, k, side, sym)) >= 0) return mi;
   return mi >= 0 || side ? mi : cplan_capture_missing(c, node);
 }
 

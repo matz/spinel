@@ -1,0 +1,10 @@
+[:top, Other]
+NameError
+NameError
+:again
+NoMethodError
+NoMethodError
+[:top, Other]
+[NameError, Item]
+[NameError, Kid]
+[[NameError, Kid], [:top, Other]]

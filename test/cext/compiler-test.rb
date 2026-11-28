@@ -125,4 +125,5 @@ cruby_oracle('string_returns')
 cruby_oracle('yield_next_result')
 cruby_oracle('string_buffers')
 cruby_oracle('text_scan')
+cruby_oracle('private_sends')
 puts 'C extension compiler bridge: CRuby oracle and GC modes passed'

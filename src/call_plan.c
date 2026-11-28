@@ -849,8 +849,11 @@ static int cplan_top_def_surely_live(Compiler *c, int call, const char *name) {
    an explicit receiver, runs where the root lookup finds the def open to it:
    public at the call, as the load record has it there (cplan_root_method).
    A top-level def is Object's method from where it runs.
-   -1 for a call on self, which is the def's own call, and for a def closed
-   to the call. Where the lookup cannot tell the visibility, and the def is
+   -1 for a call on self, which is the def's own call (the bare call's
+   lookup, private defs included), unless it is a public_send's
+   (`vis_enforce`): that one looks up from self's class as any receiver's
+   does, so only a def open to it answers, and -1 for a def closed to the
+   call. Where the lookup cannot tell the visibility, and the def is
    main's only version, which has surely run where the call does, with a word
    that only the run orders against the call, the def is bound with the
    visibility cell that guards the call (*cell, the history cell + 1:
@@ -863,7 +866,9 @@ static int cplan_root_top_def(Compiler *c, int call, const char *name, const cha
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, call, "receiver");
   if (cell) *cell = 0;
-  if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode || call_target(c, -1, -1, name, CT_TOP, NULL) < 0) return -1;
+  if (recv < 0 || (nt_kind(nt, recv) == NK_SelfNode && !nt_str(nt, call, "vis_enforce")) ||
+      call_target(c, -1, -1, name, CT_TOP, NULL) < 0)
+    return -1;
   int v = -1, rm = cplan_root_method(c, call, cls, name, &v);
   if (rm < 0 || c->scopes[rm].class_id >= 0 || v == SP_VIS_PRIVATE || v == SP_VIS_PROTECTED) return -1;
   /* A public method on the receiver's builtin class precedes Object. */

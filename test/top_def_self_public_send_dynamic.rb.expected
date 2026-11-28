@@ -1,0 +1,42 @@
+[:pm, Object, 1]
+"private method 'm' called for main"
+[:pm, Object, 2]
+"private method 'm' called for main"
+[:m, Object, 3]
+[:pm, Object, 4]
+[[:pm, Object, 5], [:pm, Object, 6]]
+[:pm, Object, 1]
+"private method 'ps' called for main"
+[:pm, String, 1]
+"private method 'm' called for an instance of String"
+[:pm, String, 2]
+"private method 'm' called for an instance of String"
+[:m, String, 3]
+[:pm, String, 4]
+[[:pm, String, 5], [:pm, String, 6]]
+[:pm, String, 1]
+"private method 'ps' called for an instance of String"
+[:pm, K, 1]
+"private method 'm' called for an instance of K"
+[:pm, K, 2]
+"private method 'm' called for an instance of K"
+[:m, K, 3]
+[:pm, K, 4]
+[[:pm, K, 5], [:pm, K, 6]]
+[:pm, K, 1]
+"private method 'ps' called for an instance of K"
+[:pm, Integer, 1]
+"private method 'm' called for an instance of Integer"
+[:pm, Integer, 2]
+"private method 'm' called for an instance of Integer"
+[:m, Integer, 3]
+[:pm, Integer, 4]
+[[:pm, Integer, 5], [:pm, Integer, 6]]
+[:pm, Integer, 1]
+"private method 'ps' called for an instance of Integer"
+[:pm, Object, 1]
+[:pm, Object, 2]
+"private method 'm' called for main"
+[[:pm, Object, 5], [:pm, Object, 6]]
+[:pm, Object, 1]
+"private method 'ps' called for main"

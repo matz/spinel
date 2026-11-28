@@ -267,6 +267,14 @@ int yield_target_push(int block, int saved_block, const char *owner, int nren,
   return 0;
 }
 int yield_target_cur(void) { return g_ytgt_cur; }
+/* A forwarded block (`&b` of the method spliced around the call) that has
+   an entry is the block current at the splice, and the fallback already
+   names its own target, with the proc and lowered context its yields
+   bind: the splice keeps them. Made the block itself, its body's `yield`
+   found no block (LocalJumpError). */
+int yield_target_kept(int block, int saved_block) {
+  return block >= 0 && block == saved_block && g_ytgt_cur >= 0 && g_ytgt[g_ytgt_cur].blk == block;
+}
 void yield_target_pop(int pushed, int saved_cur) {
   if (pushed) g_nytgt--;
   g_ytgt_cur = saved_cur;
@@ -689,13 +697,9 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   char selfbuf[64];
   char cm_selfbuf[32];   /* the class token an inlined class method's self names */
   /* Nested `yield` inside the block body should chain to the block that was
-     active before this inline, not to the inner block. A forwarded block
-     (`def run2(x, &b) = run(x, &b)`) with a yield-target entry is the block
-     current here, and the fallback already names its own target, with the
-     proc and lowered context its yields bind: they stay. Set to the block
-     itself, its body's `yield` found no block (LocalJumpError). */
-  int fwd_kept = block >= 0 && block == saved_block && g_ytgt_cur >= 0 &&
-                 g_ytgt[g_ytgt_cur].blk == block;
+     active before this inline, not to the inner block; a forwarded block
+     (`def run2(x, &b) = run(x, &b)`) keeps its own (yield_target_kept). */
+  int fwd_kept = yield_target_kept(block, saved_block);
   /* the caller's block context, before the lines below switch to the
      callee's: the receiver and the arguments are emitted under it */
   InlineBlockCtx caller_bc;

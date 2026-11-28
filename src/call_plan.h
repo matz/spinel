@@ -1851,6 +1851,9 @@ int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon);
    raises: ver_entry_make)? The call then raises NoMethodError where it
    is. */
 int cplan_undef_stops(Compiler *c, int id, int cls, const char *name);
+/* The builtin class at the root of class cid's chain, by name (Object for a
+   class of the program's own above none), NULL for a BasicObject or blank-slate one. */
+const char *cplan_builtin_name_of(Compiler *c, int cid);
 /* Whether the load record places an active undef on the chain before this call. */
 int cplan_undef_before(Compiler *c, int id, int cls, const char *name);
 /* A cell test for an undef on String. A clear cell reaches the original

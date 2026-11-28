@@ -1,0 +1,14 @@
+[:top, Item]
+[:top, Sub]
+[:len, Item]
+[[:len, Item], [:top, Sub]]
+8
+3
+2
+3
+[:top, Item]
+Object
+[:top, Item]
+[:len, Item]
+2
+1

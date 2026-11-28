@@ -30,3 +30,9 @@ class Probe
   class_eval "def self.pid_ok = $PID == Process.pid"
 end
 p Probe.pid_ok
+
+# a later alias of the name to an ordinary global wins over a special one
+$plain = 5
+alias $pid_or_plain $$
+alias $pid_or_plain $plain
+p $pid_or_plain

@@ -304,7 +304,9 @@ static char *cstr(pm_constant_id_t id) {
    pool, hence names, not constant ids), and a read or write of $NEW is
    emitted as the node $special would have been. A write of an alias of a
    match global stays a write of $NEW: CRuby refuses those too. */
-enum { SP_GA_GVAR = 1, SP_GA_BACKREF, SP_GA_NUMREF };
+/* SP_GA_NONE: `alias $NEW $ordinary` -- the register_globals_consts table's;
+   recorded so a later one overrides an earlier alias of $NEW to a special */
+enum { SP_GA_NONE = 0, SP_GA_GVAR, SP_GA_BACKREF, SP_GA_NUMREF };
 typedef struct { char *from; int kind; char *to; int number; } SpGvarAlias;
 static SpGvarAlias *g_gvar_alias = NULL;
 static int g_ngvar_alias = 0, g_capgvar_alias = 0;
@@ -337,8 +339,8 @@ static bool sp_gvar_alias_visit(const pm_node_t *node, void *data) {
   switch (PM_NODE_TYPE(n->old_name)) {
   case PM_GLOBAL_VARIABLE_READ_NODE:
     a.to = sp_pool_str(cx->p, ((const pm_global_variable_read_node_t *)n->old_name)->name);
-    if (!sp_gvar_special(a.to)) { free(a.to); return false; }
-    a.kind = SP_GA_GVAR;
+    if (sp_gvar_special(a.to)) a.kind = SP_GA_GVAR;
+    else { free(a.to); a.to = NULL; a.kind = SP_GA_NONE; }   /* an ordinary global: it undoes an earlier special alias of the name */
     break;
   case PM_BACK_REFERENCE_READ_NODE:
     a.to = sp_pool_str(cx->p, ((const pm_back_reference_read_node_t *)n->old_name)->name);
@@ -377,7 +379,7 @@ static const SpGvarAlias *sp_gvar_alias_of(pm_constant_id_t name) {
   for (int i = g_ngvar_alias - 1; i >= 0 && !hit; i--)
     if (strcmp(g_gvar_alias[i].from, nm) == 0) hit = &g_gvar_alias[i];
   free(nm);
-  return hit;
+  return hit && hit->kind != SP_GA_NONE ? hit : NULL;
 }
 
 static int sp_in_builtin(const uint8_t *at);

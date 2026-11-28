@@ -2190,23 +2190,21 @@ machine word: `int64` on a 64-bit target, 32 bits on a 32-bit target) raises
 `Integer` or a `Float` raise `RangeError` (`time out of range`) past the
 `int64` range.
 
-#### Aliasing the regexp match globals
+#### Aliasing the special globals
 
-CRuby's `English` library aliases the punctuation match globals to readable
-names (`alias $MATCH $&`, etc.). In Spinel the match globals (`$&`, `` $` ``,
-`$'`, `$+`, `$~`) are not ordinary global-variable storage: a direct read lowers
-to a special regexp runtime accessor. Supporting `alias $name $&` would require a
-separate special-global alias mechanism plus broader `MatchData` compatibility,
-outside the intended AOT subset. Aliasing one of these globals is rejected at
-compile time rather than falling through to an undefined generated symbol:
+CRuby's `English` library gives the punctuation globals readable names
+(`alias $ERROR_INFO $!`, `alias $MATCH $&`, ...). The special globals aren't
+ordinary global-variable storage: codegen reads each by its node kind and
+name. So the front end resolves an alias of one before the node table
+(`sp_gvar_alias_collect`, src/spinel_parse.c). Every file's `alias $NEW
+$special` is collected first, and a read of `$NEW` anywhere in the program is
+then a read of `$special` (a write of `$NEW`, a write of `$special`).
+`require "English"` works this way.
 
-```
-$ spinel uses_english.rb
-Error: global aliasing of regexp special globals is not supported (alias $MATCH $&)
-```
-
-Direct reads of the match globals work as usual; only aliasing them is
-unsupported, so `require "English"` does not compile.
+The specials Spinel refuses to read today (`$@`, `$\`, `$.`, `$>`, `$<`, `$*`)
+are refused under their English names too (`$ERROR_POSITION`, `$ORS`, `$NR`,
+`$DEFAULT_OUTPUT`, `$DEFAULT_INPUT`, `$ARGV`). An alias between two ordinary
+globals still shares one storage slot (`register_globals_consts`).
 
 #### Block returns in required files
 

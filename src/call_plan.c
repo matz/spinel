@@ -4227,9 +4227,13 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
      count; an optional one's default is the version's, which the
      constructor's fixed parameters cannot leave out) */
   if (tm >= 0 && is_initialize_name(name) && c->nver_entries && ver_plain_arity(c, tm, 0) == c->scopes[tm].nparams) {
-    for (int i = 0; i < c->nver_entries; i++) {
+    /* (by the index's chain of the key where it holds every entry, first to
+       last as the scan: every `new` scanned all of a large program's entries) */
+    int ar = c->scopes[tm].nparams, ix = c->ver_ix_nb && c->ver_ix_n == c->nver_entries;
+    for (int i = ix ? c->ver_ix[ver_key_hash(ci, 0, name, ar) % c->ver_ix_nb] : 0; ix ? i >= 0 : i < c->nver_entries;
+         i = ix ? c->ver_ix_next[i] : i + 1) {
       const struct VerEntry *e = &c->ver_entries[i];
-      if (e->cls != ci || e->sg || e->guard || e->scope < 0 || e->ar != c->scopes[tm].nparams || !sp_streq(e->name, name)) continue;
+      if (e->cls != ci || e->sg || e->guard || e->scope < 0 || e->ar != ar || !sp_streq(e->name, name)) continue;
       *m = (MethodLookup){ .kind = ML_METHOD, .def_class = ci };
       return e->scope;
     }
@@ -17530,6 +17534,7 @@ static void ver_entries_index(Compiler *c) {
   free(c->ver_ix); free(c->ver_ix_next); free(c->ver_names); free(c->ver_names_next);
   while (nb < 2u * (unsigned)c->nver_entries) nb *= 2;
   c->ver_ix_nb = nb;
+  c->ver_ix_n = c->nver_entries;
   c->ver_ix = sp_xmalloc(sizeof(int) * nb);
   c->ver_names = sp_xmalloc(sizeof(int) * nb);
   c->ver_ix_next = sp_xmalloc(sizeof(int) * ((size_t)c->nver_entries + 1));

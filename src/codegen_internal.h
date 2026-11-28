@@ -719,8 +719,15 @@ int iter_recv_bind_once(Compiler *c, int node);
    passed block can chain back to the outermost caller's block. */
 extern int  g_yield_block_fallback;
 int yield_block_out(int k);   /* codegen_iter.c */
+/* The break scope a block's top-level `break` leaves: the wrapper of the
+   call that received the block (its serial var) and the ensure, frame and
+   rescue depths there, which the break unwinds to (codegen_stmt.c). One
+   value, so a context handed one level out keeps all four together. */
+typedef struct { const char *var; int ebase, exc_base, rescue_base; } BrkCtx;
+BrkCtx brk_ctx_live(void);         /* the scope where code is emitted now (codegen_util.c) */
+void brk_ctx_install(BrkCtx k);
 int yield_target_push(int block, int saved_block, const char *owner, int nren,
-                      const char *brk, int brk_ebase);   /* codegen_iter.c */
+                      BrkCtx brk);   /* codegen_iter.c */
 void yield_target_pop(int pushed, int saved_cur);
 int yield_target_cur(void);
 /* Where a literal block's `return` goes, recorded while the call holding
@@ -738,14 +745,14 @@ typedef struct {
   int block_id, block_nren, ytgt_cur;
   const char *block_param_name, *block_owner_param_name;
   int yfb, yfb_nren; const char *yfb_owner;
-  const char *blk_brk_fb; int blk_brk_efb;
+  BrkCtx blk_brk_fb;
   const char *self_fb, *self_deref_fb; int emcls_fb;
   const char *self_fb2, *self_deref_fb2; int emcls_fb2;
   int lowered; const char *lowered_blk;
   int lowered_fb; const char *lowered_blk_fb;
   const char *ypr, *ypr_expr_ref; int ypr_expr; TyKind yslot;
   const char *ypr_fb, *ypr_fb2; TyKind yslot_fb, yslot_fb2;
-  const char *brk_var, *ser_var; int brk_ebase, brk_exc_base, brk_rescue_base;
+  BrkCtx block_brk; const char *ser_var;
 } InlineBlockCtx;
 void inline_block_ctx_save(InlineBlockCtx *s);
 void inline_block_ctx_restore(const InlineBlockCtx *s);
@@ -851,10 +858,8 @@ extern const char *g_loop_break_var;
 /* Valued-break-from-block state (see codegen_util.c). */
 extern const char *g_brk_ser_var;
 extern int g_brk_ensure_base;
-extern const char *g_block_brk_var;
-extern const char *g_yield_blk_brk_fallback;
-extern int g_block_brk_ebase;
-extern int g_yield_blk_brk_efallback;
+extern BrkCtx g_block_brk;
+extern BrkCtx g_yield_blk_brk_fb;
 extern int g_proc_body_kind;
 extern const char *g_proc_brk_home;
 extern int g_brk_skip_id;
@@ -927,9 +932,7 @@ extern int g_loop_ensure_base;  /* g_ensure_depth at the innermost C-loop entry:
    a `next` crossing ensure regions opened INSIDE the loop defers through them
    (runs their bodies) before the C continue */
 extern int g_brk_exc_base;
-extern int g_block_brk_exc_base;
 extern int g_brk_rescue_base;
-extern int g_block_brk_rescue_base;
 /* Return type of the method currently being emitted, so a tail/return value
    can be boxed when the method returns poly but the value is concrete. */
 extern TyKind g_ret_type;

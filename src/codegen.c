@@ -17368,12 +17368,8 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   const char *saved_bpn = g_block_param_name;
   const char *saved_bown = g_block_owner_param_name, *saved_yfbpn = g_yield_block_fallback_param_name;
   int saved_yfb = g_yield_block_fallback;
-  const char *saved_bbv = g_block_brk_var, *saved_yfbv = g_yield_blk_brk_fallback;
-  const char *saved_ser = g_brk_ser_var;
-  int saved_bbe = g_block_brk_ebase, saved_yfbe = g_yield_blk_brk_efallback;
-  int saved_bbexc = g_block_brk_exc_base, saved_bexc = g_brk_exc_base;
-  int saved_bbres = g_block_brk_rescue_base, saved_bres = g_brk_rescue_base;
-  int saved_ebase = g_brk_ensure_base;
+  BrkCtx saved_bb = g_block_brk, saved_yfbb = g_yield_blk_brk_fb;
+  BrkCtx saved_live = brk_ctx_live();
 
   g_yield_block_fallback = saved_block;
   g_yield_block_fallback_nren = saved_bnren;
@@ -17384,14 +17380,13 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
      b.call(v) }`). */
   g_yield_block_fallback_param_name = saved_bown;
   g_block_owner_param_name = (block == saved_block) ? saved_yfbpn : saved_bpn;
-  g_yield_blk_brk_fallback = saved_bbv;
-  g_yield_blk_brk_efallback = saved_bbe;
+  g_yield_blk_brk_fb = saved_bb;
   /* the super's literal block yields to the block current here, as an
      inlined call's does: without the entry, a block that yields on from a
      super two levels down (`super { |v| yield v }` in C over the same in B)
      found no block when spliced and raised LocalJumpError */
   int saved_ytgt_cur = yield_target_cur();
-  int pushed_ytgt = yield_target_push(block, saved_block, saved_bpn, saved_nren, saved_ser, saved_ebase);
+  int pushed_ytgt = yield_target_push(block, saved_block, saved_bpn, saved_nren, saved_live);
   g_block_id = block;
   g_block_nren = (block == saved_block) ? saved_bnren : saved_nren;
   inline_block_brk_bind(block == saved_block);
@@ -17571,11 +17566,8 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   yield_target_pop(pushed_ytgt, saved_ytgt_cur);
   g_block_owner_param_name = saved_bown;
   g_yield_block_fallback_param_name = saved_yfbpn;
-  g_block_brk_var = saved_bbv; g_yield_blk_brk_fallback = saved_yfbv;
-  g_block_brk_ebase = saved_bbe; g_yield_blk_brk_efallback = saved_yfbe;
-  g_block_brk_exc_base = saved_bbexc; g_brk_exc_base = saved_bexc;
-  g_block_brk_rescue_base = saved_bbres; g_brk_rescue_base = saved_bres;
-  g_brk_ser_var = saved_ser; g_brk_ensure_base = saved_ebase;
+  g_block_brk = saved_bb; g_yield_blk_brk_fb = saved_yfbb;
+  brk_ctx_install(saved_live);
   g_yield_proc_ref = saved_ypr; g_yield_slot_ty = saved_yslot;
   g_yield_proc_ref_fallback = saved_ypr_fb; g_yield_slot_ty_fallback = saved_yslot_fb;
   g_yield_proc_ref_fallback2 = saved_ypr_fb2; g_yield_slot_ty_fallback2 = saved_yslot_fb2;
@@ -21847,8 +21839,7 @@ typedef struct EmitUnitState {
   const char *retry_label;
   const char *loop_break_var;
   const char *brk_ser_var;
-  const char *block_brk_var;
-  const char *yield_blk_brk_fallback;
+  BrkCtx block_brk, yield_blk_brk_fb;
   const char *proc_brk_home;
   const char *hoist_len_var;
   const char *hoist_len_recv;
@@ -21943,8 +21934,8 @@ void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
   s->retry_label = g_retry_label;
   s->loop_break_var = g_loop_break_var;
   s->brk_ser_var = g_brk_ser_var;
-  s->block_brk_var = g_block_brk_var;
-  s->yield_blk_brk_fallback = g_yield_blk_brk_fallback;
+  s->block_brk = g_block_brk;
+  s->yield_blk_brk_fb = g_yield_blk_brk_fb;
   s->proc_brk_home = g_proc_brk_home;
   s->hoist_len_var = g_hoist_len_var;
   s->hoist_len_recv = g_hoist_len_recv;
@@ -22003,8 +21994,8 @@ void emit_unit_state_restore(Compiler *c, const EmitUnitState *s) {
   g_retry_label = s->retry_label;
   g_loop_break_var = s->loop_break_var;
   g_brk_ser_var = s->brk_ser_var;
-  g_block_brk_var = s->block_brk_var;
-  g_yield_blk_brk_fallback = s->yield_blk_brk_fallback;
+  g_block_brk = s->block_brk;
+  g_yield_blk_brk_fb = s->yield_blk_brk_fb;
   g_proc_brk_home = s->proc_brk_home;
   g_hoist_len_var = s->hoist_len_var;
   g_hoist_len_recv = s->hoist_len_recv;

@@ -20022,7 +20022,7 @@ static int brk_block_direct_only(Compiler *c, const NodeTable *nt, int node, int
   if (node < 0 || depth > 200) return 1;
   NodeKind k = nt_kind(nt, node);
   /* a yield splices the CALLER's block, whose breaks address the caller's
-     own wrapper (by its name, see g_yield_blk_brk_fallback), not this one */
+     own wrapper (by its name, see g_yield_blk_brk_fb), not this one */
   if (k == NK_BeginNode && an_begin_elides_setjmp(c, node)) {
     int ec = nt_ref(nt, node, "ensure_clause");
     if (ec >= 0 && nt_ref(nt, ec, "statements") >= 0) return 0;

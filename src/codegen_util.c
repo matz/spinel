@@ -1598,10 +1598,10 @@ int g_brk_ensure_base = 0;
    the call that received it even when the yield sits inside the method's own
    loops or nested iterators. Paired with g_yield_block_fallback the same way
    g_block_id is. */
-const char *g_block_brk_var = NULL;
-const char *g_yield_blk_brk_fallback = NULL;
-int g_block_brk_ebase = 0;
-int g_yield_blk_brk_efallback = 0;
+BrkCtx g_block_brk = {NULL, 0, 0, 0};
+/* ... and the one of the block one level out (g_yield_block_fallback), which
+   a yield in the spliced block body makes current. */
+BrkCtx g_yield_blk_brk_fb = {NULL, 0, 0, 0};
 /* Proc-literal body context: 1 = lambda (break returns from the lambda),
    2 = non-lambda proc with a break (targets its captured home scope). */
 int g_proc_body_kind = 0;
@@ -1676,9 +1676,14 @@ int g_loop_exc_base = 0;        /* frame depth at the innermost C-loop entry */
 int g_loop_rescue_base = 0;     /* rescue bodies open at that entry (g_rescue_save_depth) */
 int g_loop_ensure_base = 0;     /* ensure depth at the innermost C-loop entry */
 int g_brk_exc_base = 0;         /* frame depth at the valued-break wrapper */
-int g_block_brk_exc_base = 0;   /* ... for yield-block re-entry (mirrors g_block_brk_ebase) */
 int g_brk_rescue_base = 0;      /* rescue bodies open at the valued-break wrapper */
-int g_block_brk_rescue_base = 0;
+BrkCtx brk_ctx_live(void) {
+  return (BrkCtx){g_brk_ser_var, g_brk_ensure_base, g_brk_exc_base, g_brk_rescue_base};
+}
+void brk_ctx_install(BrkCtx k) {
+  g_brk_ser_var = k.var; g_brk_ensure_base = k.ebase;
+  g_brk_exc_base = k.exc_base; g_brk_rescue_base = k.rescue_base;
+}
 int g_method_pr_exc_depth = 0;
 int g_method_pr_rescue_depth = 0;
 /* ... and the ENSURE depth at that target. A `return` inside a yielding

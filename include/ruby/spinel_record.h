@@ -76,6 +76,13 @@ void rb_iter_break_value(VALUE) SP_CEXT_NORETURN;
 #define rb_eql(a, b) ({ VALUE sp_eql_a_ = (a), sp_eql_b_ = (b); \
   sp_eql_a_ == sp_eql_b_ || RTEST(rb_funcall(sp_eql_a_, rb_intern("eql?"), 1, sp_eql_b_)); })
 #define rb_respond_to(obj, id) RTEST(rb_funcall((obj), rb_intern("respond_to?"), 1, ID2SYM(id)))
+/* rb_check_convert_type: the value as it is when it is the type, else what the
+ * named conversion answers, nil when it does not respond; the method is the
+ * call site's literal, so the scanner records it as it does StringValue's */
+VALUE sp_cext_check_convert(VALUE, int, const char *, const char *, VALUE);
+#define rb_check_convert_type(v, t, tname, method) ({ VALUE sp_cc_v_ = (v); int sp_cc_t_ = (t); \
+  rb_type(sp_cc_v_) == sp_cc_t_ && sp_cc_t_ != T_DATA ? sp_cc_v_ : sp_cext_check_convert(sp_cc_v_, sp_cc_t_, (tname), (method), \
+    rb_obj_respond_to(sp_cc_v_, rb_intern(method), 1) ? rb_funcall(sp_cc_v_, rb_intern(method), 0) : Qnil); })
 #define rb_obj_respond_to(obj, id, priv) \
   RTEST(rb_funcall((obj), rb_intern("respond_to?"), 2, ID2SYM(id), (priv) ? Qtrue : Qfalse))
 #endif

@@ -174,6 +174,11 @@ void rb_warn(const char *fmt, ...) {
     fprintf(stderr, "warning: %s\n", message);
 }
 void rb_warning(const char *fmt, ...) { (void)fmt; }
+void rb_error_arity(int argc, int min, int max) {
+    if (min == max) rb_raise(rb_eArgError, "wrong number of arguments (given %d, expected %d)", argc, min);
+    if (max == UNLIMITED_ARGUMENTS) rb_raise(rb_eArgError, "wrong number of arguments (given %d, expected %d+)", argc, min);
+    rb_raise(rb_eArgError, "wrong number of arguments (given %d, expected %d..%d)", argc, min, max);
+}
 void rb_exc_raise(VALUE value) {
     sp_Exception *e = exception(value);
     sp_cext_set_errinfo(value);

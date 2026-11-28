@@ -13549,7 +13549,8 @@ static int lr_frame_builder(const NodeTable *nt, int frame) {
    cannot decide (a def under a condition, a visibility word the run decides)
    stays a condition, as before. Only a guard among the body's own
    statements, on the parameter, with a literal name and the default inherit,
-   is asked; a name every object answers is the core's table, not the
+   is asked, of a class whose singleton the record shows no method_defined?
+   of its own on; a name every object answers is the core's table, not the
    record's, and is left alone. The record shows the class as the mixin
    finds it, so only the guards ahead of any statement of the hook that
    calls anything (an include ahead of the guard may bring the method, a
@@ -13573,6 +13574,8 @@ static void lr_hook_guard_fold_stmt(Compiler *c, int s, const char *param, int c
   const char *m = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") :
                   nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
   if (!m || builtin_object_method_known(m)) return;
+  /* (a class that defines the predicate itself answers it itself) */
+  if (elab_method_at(c, cls, nm, 1, p, NULL) != ELAB_NO) return;
   int o = elab_method_at(c, cls, m, 0, p, NULL), ans;
   if (o == ELAB_NO) ans = 0;
   else if (o == ELAB_YES) {

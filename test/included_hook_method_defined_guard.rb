@@ -69,3 +69,12 @@ end
 
 p Sown.new.m
 p Sown.ancestors.include?(Seeded::Fallback)
+
+# A class that answers method_defined? itself answers the guard itself.
+class Denier
+  def self.method_defined?(_name, _inherit = true) = false
+  def m = :own
+  include Seeded
+end
+
+p Denier.ancestors.include?(Seeded::Fallback)

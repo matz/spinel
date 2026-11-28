@@ -163,6 +163,9 @@ module Open3
       __popen_close(parent_io)
       raise ArgumentError, "fd #{fd} specified twice"
     end
+    # CRuby's popen2e sets the pipe under `[:out, :err]`, over a caller's entry of
+    # that key: the pipe stands here too
+    opts = opts.reject { |k, _| k.is_a?(Array) && k.map(&:to_s).sort == %w[err out] } unless twice.empty?
     all = opts.merge(redirects)
     begin
       pid = env ? Process.spawn(env, *args, **all) : Process.spawn(*args, **all)

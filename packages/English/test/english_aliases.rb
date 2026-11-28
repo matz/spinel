@@ -1,0 +1,26 @@
+# Each English name reads the special global it aliases: errinfo, the match
+# globals, the separators, the process id and status. (The English names of
+# the specials Spinel refuses to read today -- $@, $\, $., $>, $<, $* -- are
+# refused the same way, at the read.)
+require "English"
+
+begin
+  raise ArgumentError, "boom"
+rescue
+  p $ERROR_INFO.class, $ERROR_INFO.message
+end
+p $ERROR_INFO
+
+if "hello world" =~ /o (w)or/
+  p $MATCH, $PREMATCH, $POSTMATCH, $LAST_PAREN_MATCH
+  p $LAST_MATCH_INFO.class, $LAST_MATCH_INFO[1]
+end
+"zzz" =~ /q/
+p $MATCH, $LAST_MATCH_INFO
+
+p $PID == Process.pid, $PROCESS_ID == $$
+system("exit 3")
+p $CHILD_STATUS.exitstatus
+p $FS.inspect, $FIELD_SEPARATOR.inspect, $OFS.inspect, $OUTPUT_FIELD_SEPARATOR.inspect
+p $RS, $INPUT_RECORD_SEPARATOR
+puts "#{$ERROR_INFO.inspect} #$PID".start_with?("nil ")

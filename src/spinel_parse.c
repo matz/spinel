@@ -292,6 +292,94 @@ static char *cstr(pm_constant_id_t id) {
   return buf;
 }
 
+/* ---- `alias $NEW $special` ----
+   english.rb names the interpreter's special globals ($ERROR_INFO for $!,
+   $MATCH for $&, $NR for $., ...). Those are not storage slots: codegen
+   reads each by its node kind and name (`$~` is the last MatchData, `$&` a
+   BackReferenceReadNode), so the register_globals_consts alias table, which
+   maps one storage slot onto another, does not reach them, and a read of
+   $NEW was a plain global that nothing writes: nil. They are resolved here
+   instead, before the node table: every file's aliases are collected first
+   (english.rb is its own file in the load graph, with its own constant
+   pool, hence names, not constant ids), and a read or write of $NEW is
+   emitted as the node $special would have been. A write of an alias of a
+   match global stays a write of $NEW: CRuby refuses those too. */
+enum { SP_GA_GVAR = 1, SP_GA_BACKREF, SP_GA_NUMREF };
+typedef struct { char *from; int kind; char *to; int number; } SpGvarAlias;
+static SpGvarAlias *g_gvar_alias = NULL;
+static int g_ngvar_alias = 0, g_capgvar_alias = 0;
+static int g_in_gvar_alias = 0;   /* flattening an alias's own operands: leave them */
+
+static char *sp_pool_str(const pm_parser_t *p, pm_constant_id_t id) {
+  const pm_constant_t *c = pm_constant_pool_id_to_constant(&p->constant_pool, id);
+  char *buf = malloc(c->length + 1);
+  if (!buf) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+  memcpy(buf, c->start, c->length);
+  buf[c->length] = '\0';
+  return buf;
+}
+/* a global the program can't give a slot of its own: `$` and a name that
+   is not an identifier ($!, $~, $;, $0 ...) */
+static int sp_gvar_special(const char *nm) {
+  if (!nm || nm[0] != '$' || !nm[1]) return 0;
+  if (nm[1] >= '0' && nm[1] <= '9') return 1;
+  for (const char *q = nm + 1; *q; q++)
+    if (!((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || (*q >= '0' && *q <= '9') || *q == '_')) return 1;
+  return 0;
+}
+typedef struct { const pm_parser_t *p; } SpGaCollect;
+static bool sp_gvar_alias_visit(const pm_node_t *node, void *data) {
+  const SpGaCollect *cx = data;
+  if (PM_NODE_TYPE(node) != PM_ALIAS_GLOBAL_VARIABLE_NODE) return true;
+  const pm_alias_global_variable_node_t *n = (const pm_alias_global_variable_node_t *)node;
+  if (PM_NODE_TYPE(n->new_name) != PM_GLOBAL_VARIABLE_READ_NODE) return false;
+  SpGvarAlias a = { NULL, 0, NULL, 0 };
+  switch (PM_NODE_TYPE(n->old_name)) {
+  case PM_GLOBAL_VARIABLE_READ_NODE:
+    a.to = sp_pool_str(cx->p, ((const pm_global_variable_read_node_t *)n->old_name)->name);
+    if (!sp_gvar_special(a.to)) { free(a.to); return false; }
+    a.kind = SP_GA_GVAR;
+    break;
+  case PM_BACK_REFERENCE_READ_NODE:
+    a.to = sp_pool_str(cx->p, ((const pm_back_reference_read_node_t *)n->old_name)->name);
+    a.kind = SP_GA_BACKREF;
+    break;
+  case PM_NUMBERED_REFERENCE_READ_NODE:
+    a.number = (int)((const pm_numbered_reference_read_node_t *)n->old_name)->number;
+    a.kind = SP_GA_NUMREF;
+    break;
+  default:
+    return false;
+  }
+  a.from = sp_pool_str(cx->p, ((const pm_global_variable_read_node_t *)n->new_name)->name);
+  if (g_ngvar_alias == g_capgvar_alias) {
+    g_capgvar_alias = g_capgvar_alias ? g_capgvar_alias * 2 : 16;
+    g_gvar_alias = realloc(g_gvar_alias, (size_t)g_capgvar_alias * sizeof *g_gvar_alias);
+    if (!g_gvar_alias) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+  }
+  g_gvar_alias[g_ngvar_alias++] = a;   /* a later alias of the same name wins (lookup scans back) */
+  return false;
+}
+static void sp_gvar_alias_reset(void) {
+  for (int i = 0; i < g_ngvar_alias; i++) { free(g_gvar_alias[i].from); free(g_gvar_alias[i].to); }
+  g_ngvar_alias = 0;
+}
+static void sp_gvar_alias_collect(const pm_parser_t *p, const pm_node_t *root) {
+  if (!root) return;
+  SpGaCollect cx = { p };
+  pm_visit_node(root, sp_gvar_alias_visit, &cx);
+}
+/* the alias a global's name stands for, NULL for none */
+static const SpGvarAlias *sp_gvar_alias_of(pm_constant_id_t name) {
+  if (!g_ngvar_alias || g_in_gvar_alias) return NULL;
+  char *nm = cstr(name);
+  const SpGvarAlias *hit = NULL;
+  for (int i = g_ngvar_alias - 1; i >= 0 && !hit; i--)
+    if (strcmp(g_gvar_alias[i].from, nm) == 0) hit = &g_gvar_alias[i];
+  free(nm);
+  return hit;
+}
+
 static int sp_in_builtin(const uint8_t *at);
 #include "prism_eval.c"
 #include "sp_snippet.c"
@@ -2417,20 +2505,28 @@ static int flatten_node(pm_node_t *node) {
   case PM_GLOBAL_VARIABLE_WRITE_NODE: {
     pm_global_variable_write_node_t *n = (pm_global_variable_write_node_t *)node;
     N("GlobalVariableWriteNode");
-    NAME("name", n->name);
+    { const SpGvarAlias *ga = sp_gvar_alias_of(n->name);   /* a write of `alias $NEW $special`'s $NEW */
+      if (ga && ga->kind == SP_GA_GVAR) emit_str(id, "name", ga->to);
+      else NAME("name", n->name); }
     R("value", n->value);
     break;
   }
   case PM_GLOBAL_VARIABLE_READ_NODE: {
     pm_global_variable_read_node_t *n = (pm_global_variable_read_node_t *)node;
+    const SpGvarAlias *ga = sp_gvar_alias_of(n->name);   /* `alias $NEW $special` (above) */
+    if (ga && ga->kind == SP_GA_BACKREF) { N("BackReferenceReadNode"); emit_str(id, "name", ga->to); break; }
+    if (ga && ga->kind == SP_GA_NUMREF) { N("NumberedReferenceReadNode"); I("number", ga->number); break; }
     N("GlobalVariableReadNode");
-    NAME("name", n->name);
+    if (ga) emit_str(id, "name", ga->to);
+    else NAME("name", n->name);
     break;
   }
   case PM_GLOBAL_VARIABLE_OPERATOR_WRITE_NODE: {
     pm_global_variable_operator_write_node_t *n = (pm_global_variable_operator_write_node_t *)node;
     N("GlobalVariableOperatorWriteNode");
-    NAME("name", n->name);
+    { const SpGvarAlias *ga = sp_gvar_alias_of(n->name);   /* a write of `alias $NEW $special`'s $NEW */
+      if (ga && ga->kind == SP_GA_GVAR) emit_str(id, "name", ga->to);
+      else NAME("name", n->name); }
     NAME("binary_operator", n->binary_operator);
     R("value", n->value);
     break;
@@ -2438,21 +2534,27 @@ static int flatten_node(pm_node_t *node) {
   case PM_GLOBAL_VARIABLE_OR_WRITE_NODE: {
     pm_global_variable_or_write_node_t *n = (pm_global_variable_or_write_node_t *)node;
     N("GlobalVariableOrWriteNode");
-    NAME("name", n->name);
+    { const SpGvarAlias *ga = sp_gvar_alias_of(n->name);   /* a write of `alias $NEW $special`'s $NEW */
+      if (ga && ga->kind == SP_GA_GVAR) emit_str(id, "name", ga->to);
+      else NAME("name", n->name); }
     R("value", n->value);
     break;
   }
   case PM_GLOBAL_VARIABLE_AND_WRITE_NODE: {
     pm_global_variable_and_write_node_t *n = (pm_global_variable_and_write_node_t *)node;
     N("GlobalVariableAndWriteNode");
-    NAME("name", n->name);
+    { const SpGvarAlias *ga = sp_gvar_alias_of(n->name);   /* a write of `alias $NEW $special`'s $NEW */
+      if (ga && ga->kind == SP_GA_GVAR) emit_str(id, "name", ga->to);
+      else NAME("name", n->name); }
     R("value", n->value);
     break;
   }
   case PM_GLOBAL_VARIABLE_TARGET_NODE: {
     pm_global_variable_target_node_t *n = (pm_global_variable_target_node_t *)node;
     N("GlobalVariableTargetNode");
-    NAME("name", n->name);
+    { const SpGvarAlias *ga = sp_gvar_alias_of(n->name);   /* a write of `alias $NEW $special`'s $NEW */
+      if (ga && ga->kind == SP_GA_GVAR) emit_str(id, "name", ga->to);
+      else NAME("name", n->name); }
     break;
   }
   case PM_NO_KEYWORDS_PARAMETER_NODE: {
@@ -3254,8 +3356,10 @@ else {
        the C output uses one storage slot for both. */
     pm_alias_global_variable_node_t *n = (pm_alias_global_variable_node_t *)node;
     N("AliasGlobalVariableNode");
+    g_in_gvar_alias++;
     R("new_name", n->new_name);
     R("old_name", n->old_name);
+    g_in_gvar_alias--;
     break;
   }
   default: {
@@ -7755,6 +7859,8 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
     rbs = !(*sp_load_flags(&g, f) & SP_FILE_BUILTIN) && sp_inline_rbs_any(&g.gf[f]->src.parser);
   for (int f = 0; f < g.nfile && ok && rbs; f++)
     sp_inline_rbs_declare(&g.gf[f]->src.parser, g.gf[f]->src.root, g.gf[f]->text, strlen(g.gf[f]->text));
+  sp_gvar_alias_reset();
+  for (int f = 0; f < g.nfile && ok; f++) sp_gvar_alias_collect(&g.gf[f]->src.parser, g.gf[f]->src.root);
   for (int f = 0; f < g.nfile && ok; f++) ok = sp_graph_flatten(&g, f, source_file);
   for (int b = 0; b < g.nboot && ok; b++) sp_graph_boot_node(&g, g.boot[b], b);
   if (ok) sp_pre_emit_cli_defines(out_nt->root_id, g.nboot);
@@ -7908,6 +8014,8 @@ NodeTable *sp_parse_snippet_in(const char *src, const SnipFrame *f) {
       g_parser = &parser;
       out_nt = nt_new_table(); node_counter = 0;
       for (int i = 0; f && i < f->nscopes; i++) decl_push(-1);   /* the host's scopes: no decl */
+      sp_gvar_alias_reset();
+      sp_gvar_alias_collect(&parser, root);
       out_nt->root_id = flatten(root);
       if (path) nt_put_source_file(out_nt, path);
       res = out_nt;

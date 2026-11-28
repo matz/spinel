@@ -53,3 +53,16 @@ rescue EOFError
   puts "EOFError"
 end
 p r.finish.class
+
+# without a block, an Enumerator; after close, the stream's fields raise
+r2 = Zlib::GzipReader.new(StringIO.new(bytes))
+p r2.each_byte.first(3), r2.each_char.first(2), r2.each.first(1)
+w2 = Zlib::GzipWriter.new(StringIO.new(+""))
+w2.comment = "c"
+w2.close
+begin
+  w2.comment
+rescue Zlib::GzipFile::Error => e
+  puts "GzipFile::Error: #{e.message}"
+end
+p w2.closed?

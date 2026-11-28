@@ -37,3 +37,8 @@ true
 FIRST LINE
 EOFError
 StringIO
+[102, 105, 114]
+["s", "t"]
+[" line\n"]
+GzipFile::Error: closed gzip stream
+true

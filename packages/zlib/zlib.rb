@@ -554,6 +554,7 @@ module Zlib
     end
 
     def data
+      raise Zlib::GzipFile::Error, "closed gzip stream" if @closed
       @inflated ||= Zlib.raw_inflate(__raw, Zlib::MAX_WBITS + 16)
       @data ||= @inflated
     end
@@ -647,6 +648,7 @@ module Zlib
     end
 
     def each_byte
+      return enum_for(:each_byte) unless block_given?
       while (b = getbyte)
         yield b
       end
@@ -654,6 +656,7 @@ module Zlib
     end
 
     def each_char
+      return enum_for(:each_char) unless block_given?
       while (c = getc)
         yield c
       end
@@ -696,6 +699,7 @@ module Zlib
     end
 
     def each(sep = $/, limit = nil, chomp: false)
+      return enum_for(:each) unless block_given?   # (enum_for with arguments is refused: the Enumerator uses the defaults)
       while (l = gets(sep, limit, chomp: chomp))
         yield l
       end
@@ -755,6 +759,7 @@ module Zlib
     end
 
     def __hbyte(i)
+      raise Zlib::GzipFile::Error, "closed gzip stream" if @closed
       __raw.getbyte(i) || 0
     end
 
@@ -862,37 +867,48 @@ module Zlib
     end
 
     def mtime
+      __open_check
       Time.at(@mtime || 0)
     end
 
     def orig_name
+      __open_check
       @orig_name
     end
 
     def comment
+      __open_check
       @comment
     end
 
     def level
+      __open_check
       @level
     end
 
     def os_code
+      __open_check
       Zlib::OS_CODE
     end
 
     # the CRC-32 and the length of what was written so far
     def crc
+      __open_check
       @crc
     end
 
     def pos
+      __open_check
       @size
     end
     alias tell pos
 
-    def __before_header
+    def __open_check
       raise Zlib::GzipFile::Error, "closed gzip stream" if @closed
+    end
+
+    def __before_header
+      __open_check
       raise Zlib::GzipFile::Error, "header is already written" if @header
     end
 

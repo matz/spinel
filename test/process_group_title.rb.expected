@@ -1,0 +1,15 @@
+true
+true
+true
+[Errno::ESRCH, "No such process"]
+Errno::ESRCH
+0
+true
+[Errno::EPERM, "Operation not permitted"]
+true
+true
+true
+String
+"from-to_str"
+"no implicit conversion of Integer into String"
+[true, true]

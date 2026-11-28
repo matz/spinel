@@ -19905,6 +19905,14 @@ sp_Time *sp_file_ctime(const char *path);
 sp_Time *sp_file_birthtime(const char *path);
 sp_int sp_process_getpriority(sp_int which, sp_int who);
 sp_IntArray *sp_process_groups(void);
+/* Process.getpgid / setpgid / setsid, setproctitle and argv0 (lib/sp_cold.c); the generated main
+   calls sp_proctitle_init first */
+sp_int sp_process_getpgid(sp_int pid);
+sp_int sp_process_setpgid(sp_int pid, sp_int pgid);
+sp_int sp_process_setsid(void);
+void sp_proctitle_init(int argc, char **argv);
+sp_RbVal sp_process_setproctitle(sp_String *title);
+const char *sp_process_argv0(void);
 /* Process.getrlimit / setrlimit (lib/sp_cold.c). A Symbol or String names
    the resource ("NOFILE") or the value ("INFINITY"). */
 sp_PolyArray *sp_process_getrlimit_at(sp_RbVal res, const char *name);

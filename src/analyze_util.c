@@ -5256,6 +5256,11 @@ int hash_new_block_is_proc(Compiler *c, int id) {
      a home can do: in the bare function it ended the block. Taken where the
      hash is made in the method's own frame. */
   if (hash_new_in_def(c, id) && hash_new_body_returns(c, nt_ref(nt, blk, "body"))) return 1;
+  /* in a top-level def run on another object, a block that reads self reads
+     the def's receiver, which only a proc carries: the bare function's self
+     is a class's object or none */
+  const Scope *hs = comp_scope_of(c, id);
+  if (hs && cplan_top_receiver(c, hs->idx) && nt_subtree_has_kind(nt, nt_ref(nt, blk, "body"), NK_SelfNode)) return 1;
   return hash_new_body_needs_frame(c, nt_ref(nt, blk, "body"),
                                    block_param_name(c, blk, 0), block_param_name(c, blk, 1));
 }

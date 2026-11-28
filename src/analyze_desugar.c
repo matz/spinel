@@ -32792,12 +32792,23 @@ static int cbi_forwards_block_to_instance(const NodeTable *nt, const char *nm, i
   return 0;
 }
 
+/* `X.new { }` on a builtin class that builds no class (Array, Hash,
+   Thread, ...): its block keeps the caller's self. Class.new, Module.new and
+   Struct.new run theirs as the new class's body, and a program class's new
+   may hand its block to instance_exec. */
+static int cbi_builtin_new_keeps_self(const NodeTable *nt, int call) {
+  const char *nm = nt_str(nt, call, "name");
+  int r = nt_ref(nt, call, "receiver");
+  const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
+  return is_new_name(nm) && rn && is_builtin_class_name(rn) && !is_class_builder(rn, nm);
+}
 static int cbi_self_changing_block(const NodeTable *nt, int call) {
   const char *nm = nt_str(nt, call, "name");
   if (!nm) return 0;
+  if (is_new_name(nm)) return !cbi_builtin_new_keeps_self(nt, call);
   static const char *const SC[] = { "class_eval", "module_eval", "class_exec", "module_exec",
     "instance_eval", "instance_exec", "define_method", "define_singleton_method",
-    "new", "define", "configure", NULL };
+    "define", "configure", NULL };
   if (str_in(nm, SC)) return 1;
   /* a call of a class method of the program's that runs its block on an
      instance (instance_exec(&block)): receiverless in the body, or on self
@@ -32819,18 +32830,11 @@ static int cev_literal(const NodeTable *nt, int r) {
    whose ivars are rewritten where the block keeps the class as self. 0:
    it does; 1: it rebinds self; 2: it may, the name matching a method of
    the program's that runs its block with another self, on a receiver that
-   could reach it -- what the method is is not known this early.
-   `X.new { }` on a builtin class other than Class, Module or Struct
-   (Array, Hash, Thread, ...) keeps the caller's self. */
+   could reach it -- what the method is is not known this early. */
 static int cev_self_changing_block(const NodeTable *nt, int call) {
   const char *nm = nt_str(nt, call, "name");
-  if (!nm) return 0;
+  if (!nm || cbi_builtin_new_keeps_self(nt, call)) return 0;
   int r = nt_ref(nt, call, "receiver");
-  if (sp_streq(nm, "new")) {
-    const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
-    return !(rn && is_builtin_class_name(rn) && !sp_streq(rn, "Class") && !sp_streq(rn, "Module") &&
-             !sp_streq(rn, "Struct"));
-  }
   if (cbi_self_changing_block(nt, call)) return 1;
   if (nt_ref(nt, call, "block") < 0 || cev_literal(nt, r)) return 0;
   return cbi_forwards_block_to_instance(nt, nm, 0) || cbi_forwards_block_to_instance(nt, nm, 1) ? 2 : 0;

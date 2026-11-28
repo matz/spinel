@@ -17613,6 +17613,42 @@ int widen_shared_cmp_params(Compiler *c) {
   return changed;
 }
 
+/* The default Object#<=> of a class with no `<=>` of its own answers 0
+   when the operands are the same object or `==` (CRuby's rb_equal), so a
+   `<=>` on such an object is a call of the class's `==` with the operand,
+   which the operator table hands over boxed: its parameter is boxed. Typed from that site alone, the
+   dispatch arm the default `<=>` reaches was guarded on the site's class,
+   and an operand of another class fell through to identity. */
+int widen_default_cmp_eq_params(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !sp_streq(nm, "<=>") || nt_ref(nt, id, "block") >= 0) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    int ca = nt_ref(nt, id, "arguments"), ac = 0;
+    const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &ac) : NULL;
+    if (recv < 0 || ac != 1 || nt_kind(nt, av[0]) == NK_SplatNode) continue;
+    TyKind rt = infer_type(c, recv);
+    if (!ty_is_object(rt)) continue;
+    int k = ty_object_class(rt);
+    if (call_target(c, id, k, "<=>", 0, NULL) >= 0) continue;
+    int mi = call_target(c, id, k, "==", 0, NULL);
+    if (mi < 0) continue;
+    Scope *m = &c->scopes[mi];
+    if (m->is_cmethod || m->nparams < 1) continue;
+    int api = arm_arg_param(c, m);
+    LocalVar *p = api >= 0 && m->pnames[api] ? scope_local(m, m->pnames[api]) : NULL;
+    if (!p || p->rbs_seeded) continue;
+    /* boxed, whatever the operand: the table's arm hands the parameter the
+       operand as it arrives, and a parameter no call site typed (boxed as
+       it stood) is not narrowed to this site's class */
+    if (infer_type(c, av[0]) == TY_UNKNOWN) continue;
+    if (lv_widen(p, TY_POLY)) changed = 1;
+  }
+  return changed;
+}
+
 /* Does builtin `name` call `<=>` on the values its block answers with
    another of them as the argument (sort_by, min_by: the table's KEY role)?
    bsearch, sort, min and max ask an answer `<=>` or `>` a number of their

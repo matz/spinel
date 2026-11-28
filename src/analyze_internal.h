@@ -1116,6 +1116,7 @@ int desugar_masgn_class_setters(Compiler *c);
    nested target list? */
 int masgn_nests(const NodeTable *nt, int id);
 int widen_shared_cmp_params(Compiler *c);
+int widen_default_cmp_eq_params(Compiler *c);
 int widen_block_key_cmp_params(Compiler *c);
 int desugar_reduce_proc_arg(Compiler *c);
 int desugar_reduce_splat_args(Compiler *c);

@@ -4751,6 +4751,11 @@ static int new_init_entry_none(Compiler *c, int id, int ci, int *pmi, int *par) 
   int mi = comp_method_in_chain(c, ci, "initialize", &dc);
   mtab_leave(c);
   if (mi < 0) return 0;
+  /* (the entry first: the window's states are asked only of a count the
+     entries' build made one for) */
+  int ar = ver_call_arity(c, id, ci, 0, "initialize", mi);
+  *pmi = mi; *par = ar;
+  if (ver_entry_ix(c, VER_ENTRY_CHAIN, 0, ci, 0, "initialize", ar, VF_NONE) < 0) return 0;
   int framed = elab_plan_enter(c, id), at = elab_call_method(c, id, ci, "initialize", 0, 0), none = at == ELAB_NO;
   if (at == ELAB_UNKNOWN) {
     int n = elab_call_span(c, id, ci, "initialize", 0, ct_after_point(c, id), NULL, ds, VER_MAX_ARMS);
@@ -4758,9 +4763,7 @@ static int new_init_entry_none(Compiler *c, int id, int ci, int *pmi, int *par) 
     for (int k = 0; k < n && k < VER_MAX_ARMS; k++) none |= !ds[k];
   }
   if (framed) elab_plan_leave(c);
-  int ar = ver_call_arity(c, id, ci, 0, "initialize", mi);
-  *pmi = mi; *par = ar;
-  return none && ver_entry_ix(c, VER_ENTRY_CHAIN, 0, ci, 0, "initialize", ar, VF_NONE) >= 0;
+  return none;
 }
 /* (noted where so: the entries' demand makes that entry again with its
    else kind) */
@@ -4802,9 +4805,8 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
      defaults among them, as a call of it does. Asked of no construction,
      the constructor's: the entry of the count its parameters take, where
      they are required alone) */
-  int nw = ver_ctor_count(c, id) != -2;
-  if (tm >= 0 && is_initialize_name(name) && c->nver_entries &&
-      (nw || ver_plain_arity(c, tm, 0) == c->scopes[tm].nparams)) {
+  int nw = tm >= 0 && is_initialize_name(name) && c->nver_entries ? ver_ctor_count(c, id) != -2 : -1;
+  if (nw >= 0 && (nw || ver_plain_arity(c, tm, 0) == c->scopes[tm].nparams)) {
     int ar = nw ? ver_call_arity(c, id, ci, 0, name, tm) : c->scopes[tm].nparams;
     int ix = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, ci, 0, name, ar, VF_NONE);
     if (ix >= 0 && c->ver_entries[ix].scope >= 0) {
@@ -20879,7 +20881,7 @@ void ver_entries_build(Compiler *c) {
       for (int k = 0; k < c->nclasses; k++)
         if (ck >= -1 ? k == ck : dynamic_new_may_reach(c, id, k)) {
           ver_need(c, id, "initialize", k, CT_NOFACE, &o);
-          if (!(nni & (nni - 1)) && !(ni = realloc(ni, sizeof *ni * 2 * (size_t)(nni ? 2 * nni : 1)))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+          if (!(nni & (nni - 1)) && !(ni = realloc(ni, sizeof *ni * 2 * (size_t)(nni ? 2 * nni : 1)))) cplan_oom();
           ni[2 * nni] = id, ni[2 * nni + 1] = k, nni++;
         }
     }

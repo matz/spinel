@@ -6214,7 +6214,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           if (initm >= 0 && ctor_needs_self_defaults_argv(c, initm, dargv, dargc)) {
             int subs = 0, plain = nt_ref(nt, id, "block") < 0;
             for (int k = 0; k < c->nclasses; k++) {
-              if (k == new_cls || !is_descendant(c, k, new_cls)) continue;
+              if (k == new_cls || !is_descendant(c, k, new_cls) || !cplan_cmethod_may_run_on(c, encl, k)) continue;
               ClassInfo *kc = &c->classes[k];
               int ik = cplan_hook_target(c, -1, k, "initialize", NULL);
               if (kc->is_value_type || kc->is_struct || kc->is_native_class || ik < 0 || c->scopes[ik].yields ||
@@ -6228,10 +6228,19 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
               if (arms) {
                 buf_puts(b, "(");
                 for (int k = 0; k < c->nclasses; k++) {
-                  if (k == new_cls || !is_descendant(c, k, new_cls)) continue;
+                  if (k == new_cls || !is_descendant(c, k, new_cls) || !cplan_cmethod_may_run_on(c, encl, k)) continue;
+                  int ik = cplan_hook_target(c, -1, k, "initialize", NULL);
+                  char amsg[256];
+                  if (ik >= 0 && arity_count_error(c, &c->scopes[ik], dargc, amsg, sizeof amsg)) {
+                    buf_printf(b, "%s == %d ? (sp_raise_cls(\"ArgumentError\", ", skey, k);
+                    buf_puts(b, "\"");
+                    emit_c_escaped_n(b, amsg, strlen(amsg));
+                    buf_puts(b, "\"");
+                    buf_printf(b, "), (sp_%s *)NULL) : ", ncls->c_name);
+                    continue;
+                  }
                   buf_printf(b, "%s == %d ? (sp_%s *)", skey, k, ncls->c_name);
-                  emit_ctor_alloc_init(c, k, cplan_hook_target(c, -1, k, "initialize", NULL),
-                                       nt_ref(nt, id, "arguments"), id, scls, b);
+                  emit_ctor_alloc_init(c, k, ik, nt_ref(nt, id, "arguments"), id, scls, b);
                   buf_puts(b, " : ");
                 }
               }
@@ -6255,7 +6264,8 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             if (subtree_has_side_effect(c, av0[a])) plain = 0;
           int nsub = 0;
           for (int k = 0; plain && k < c->nclasses; k++) {
-            if (k == new_cls || !is_descendant(c, k, new_cls) || !class_has_ctor(&c->classes[k])) continue;
+            if (k == new_cls || !is_descendant(c, k, new_cls) || !class_has_ctor(&c->classes[k]) ||
+                !cplan_cmethod_may_run_on(c, encl, k)) continue;
             ClassInfo *kc = &c->classes[k];
             int ik = cplan_hook_target(c, -1, k, "initialize", NULL);
             if (kc->is_value_type || kc->is_struct || kc->is_native_class ||
@@ -6266,7 +6276,8 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           if (plain && nsub > 0) {
             buf_puts(b, "(");
             for (int k = 0; k < c->nclasses; k++) {
-              if (k == new_cls || !is_descendant(c, k, new_cls) || !class_has_ctor(&c->classes[k])) continue;
+              if (k == new_cls || !is_descendant(c, k, new_cls) || !class_has_ctor(&c->classes[k]) ||
+                  !cplan_cmethod_may_run_on(c, encl, k)) continue;
               int ik = cplan_hook_target(c, -1, k, "initialize", NULL);
               /* (a subclass whose initialize cannot take the call's
                  arguments raises CRuby's ArgumentError in its own arm: the

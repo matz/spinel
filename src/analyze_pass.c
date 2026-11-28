@@ -7396,7 +7396,8 @@ int dynamic_new_may_reach(Compiler *c, int call_id, int cid) {
   Scope *s = comp_scope_of(c, call_id);
   int self_cid = -1;
   if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
-    if (s && s->is_cmethod) self_cid = s->class_id;
+    if (s && s->is_cmethod && s->class_id >= 0)
+      return cid == s->class_id || (is_descendant(c, cid, s->class_id) && cplan_cmethod_may_run_on(c, s, cid));
   }
   else if (nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "name") &&
            (sp_streq(nt_str(nt, recv, "name"), "class") ||
@@ -14794,9 +14795,33 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
             changed |= struct_new_types_members(c, id, s->class_id);
           else {
             /* (a bare `new` runs on self, a class that may be one below this
-               one: the table's initialize, as its construction emits it) */
+               one: the table's initialize, as its construction emits it; bind
+               each descendant that can reach this class method and whose
+               initialize takes the call's arguments) */
             int initmi = cplan_hook_target(c, -1, s->class_id, "initialize", NULL);
             if (initmi >= 0) changed |= bind_call_params(c, id, initmi);
+            int nd = 0;
+            const int *ds = comp_descendants(c, s->class_id, &nd);
+            if (nd > 0) {
+              int an = nt_ref(nt, id, "arguments"), argc = 0;
+              const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &argc) : NULL;
+              int dyn_args = nt_argv_has_splat(nt, av, argc) ||
+                             nt_argv_has_kwsplat(nt, av, argc) ||
+                             nt_argv_only_forwarding(nt, av, argc);
+              int npos = 0, kwh = 0;
+              if (!dyn_args) dynamic_new_arg_counts(c, id, &npos, &kwh);
+              for (int di = 0; di < nd; di++) {
+                int k = ds[di];
+                if (k == s->class_id || !cplan_cmethod_may_run_on(c, s, k)) continue;
+                if (cplan_user_new(c, id, k) >= 0) continue;
+                int dinit = cplan_hook_target(c, -1, k, "initialize", NULL);
+                if (dinit < 0 || dinit == initmi) continue;
+                if (!dyn_args && c->scopes[dinit].def_node >= 0 &&
+                    !dynamic_new_fits_initialize(c, dinit, npos, kwh))
+                  continue;
+                changed |= bind_call_params(c, id, dinit);
+              }
+            }
           }
         }
         continue;

@@ -15371,6 +15371,124 @@ static int ver_arm_undef(const Compiler *c, int e, int k) {
   int st = at >= 0 && !k ? ver_first_stmt(nt, nt_ref(nt, at, "statements")) : -1;
   return st >= 0 && nt_int(nt, st, "undef_arm", 0);
 }
+static int cplan_entry_behind(const Compiler *c, int e);
+/* Can executing class method scope mi reach target (directly, through a
+   version entry's arms, or via super)? */
+static int cmethod_scope_reaches(Compiler *c, int mi, int target, int depth) {
+  if (mi < 0 || mi >= c->nscopes) return 0;
+  if (mi == target) return 1;
+  if (depth > 32) return 1;
+  const Scope *m = &c->scopes[mi];
+  if (m->entry != ENTRY_NONE) {
+    int to[VER_MAX_ARMS + 1], nt = ver_entry_targets(c, mi, to, NULL);
+    for (int j = 0; j < nt; j++)
+      if (to[j] >= 0 && to[j] != mi && cmethod_scope_reaches(c, to[j], target, depth + 1)) return 1;
+    int bh = cplan_entry_behind(c, mi);
+    if (bh >= 0 && bh != mi && cmethod_scope_reaches(c, bh, target, depth + 1)) return 1;
+    return 0;
+  }
+  if (depth > 0 && m->class_id >= 0 && m->name) {
+    if (m->mixin_guarded || m->mixin_conditional) return 1;
+    if (!comp_class_is_module(c, &c->classes[m->class_id])) {
+      ElabVersion vs[VER_MAX_ARMS];
+      const char *un = comp_scope_user_name(m);
+      int nv = un ? elab_history_versions(c, m->class_id, 1, un, vs, VER_MAX_ARMS) : -1;
+      if (nv < 0) return 1;
+      for (int i = 0; i < nv; i++) {
+        const LrDef *d = vs[i].v;
+        if (d->unplaced || d->body || d->may || d->kind == LR_REMOVE) return 1;
+        if (d->kind == LR_ALIAS && d->scope <= 0) return 1;
+        if (d->scope > 0 && d->scope != mi && cmethod_scope_reaches(c, d->scope, target, depth + 1)) return 1;
+      }
+    }
+  }
+  if (scope_calls_super(c, mi)) {
+    /* A module method's own super has no class chain until extended. */
+    if (m->class_id >= 0 && comp_class_is_module(c, &c->classes[m->class_id])) return 1;
+    int to[VER_MAX_ARMS], ns = cplan_super_runs(c, (Scope *)m, to);
+    for (int j = 0; j < ns; j++)
+      if (to[j] >= 0 && to[j] != mi && cmethod_scope_reaches(c, to[j], target, depth + 1)) return 1;
+  }
+  return 0;
+}
+
+static int cmethod_name_may_reach(Compiler *c, int k, int owner, const char *nm, int target) {
+  int mi = call_target(c, -1, k, nm, CT_CMETHOD, NULL);
+  if (mi < 0) return 0;
+  if (cmethod_scope_reaches(c, mi, target, 0)) return 1;
+  /* A specialized inherited copy of target means k inherits target rather
+     than overriding it. */
+  if (c->scopes[mi].is_cmethod_copy && !c->scopes[mi].is_extend_copy &&
+      !c->scopes[mi].origin_module_ci && c->scopes[mi].def_node == c->scopes[target].def_node)
+    return 1;
+  int def_cls = c->scopes[mi].class_id;
+  if (def_cls < 0 || def_cls == owner || !is_descendant(c, def_cls, owner)) return 1;
+  if (c->scopes[mi].mixin_guarded || c->scopes[mi].mixin_conditional) return 1;
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = elab_history_versions(c, def_cls, 1, nm, vs, VER_MAX_ARMS);
+  if (nv <= 0) {
+    if (!c->scopes[mi].is_extend_copy || c->scopes[mi].origin_module_ci <= 0) return 1;
+    int mod = c->scopes[mi].origin_module_ci - 1, nmx = 0, settled = 0;
+    const LrMixin *mx = elab_class_mixins(c, def_cls, &nmx);
+    for (int j = 0; j < nmx && !settled; j++)
+      if (mx[j].kind == LR_EXTEND && mx[j].mod == mod && !elab_mixin_may_not_run(&mx[j]))
+        settled = 1;
+    if (!settled) return 1;
+    nv = elab_history_versions(c, mod, 0, nm, vs, VER_MAX_ARMS);
+    if (nv <= 0) return 1;
+  }
+  if (elab_versions_late(c, nm, vs, nv) == 2) return 1;
+  int solid = 0;
+  for (int i = 0; i < nv; i++) {
+    const LrDef *d = vs[i].v;
+    if (d->unplaced || d->body || d->kind == LR_REMOVE) return 1;
+    if (d->kind == LR_ALIAS && d->scope <= 0) return 1;
+    if (d->scope > 0 && cmethod_scope_reaches(c, d->scope, target, 0)) return 1;
+    if (!d->may && (d->kind == LR_DEF || d->kind == LR_DEFINE_METHOD ||
+                    d->kind == LR_ALIAS || d->kind == LR_UNDEF))
+      solid = 1;
+  }
+  if (!solid) return 1;
+  for (int cur = k, g = 0; cur >= 0 && cur != def_cls && g < c->nclasses; cur = c->classes[cur].parent, g++) {
+    ElabVersion cvs[VER_MAX_ARMS];
+    int cnv = elab_history_versions(c, cur, 1, nm, cvs, VER_MAX_ARMS);
+    if (cnv < 0) return 1;
+    for (int i = 0; i < cnv; i++)
+      if (cvs[i].v->scope > 0 && cmethod_scope_reaches(c, cvs[i].v->scope, target, 0)) return 1;
+    if (cur == c->classes[cur].parent) break;
+  }
+  return 0;
+}
+
+int cplan_cmethod_may_run_on(Compiler *c, const Scope *encl, int k) {
+  if (!encl || !encl->is_cmethod || encl->class_id < 0 || !encl->name) return 1;
+  int owner = encl->class_id, target = encl->idx;
+  if (k == owner) return 1;
+  if (k < 0 || k >= c->nclasses || !is_descendant(c, k, owner)) return 0;
+  if (encl->entry != ENTRY_NONE) return 1;
+  const char *uname = comp_scope_user_name(encl);
+  if (!uname || !uname[0]) return 1;
+  if (cmethod_name_may_reach(c, k, owner, uname, target)) return 1;
+  for (int a = k, g = 0; a >= 0 && g < c->nclasses; a = c->classes[a].parent, g++) {
+    const ClassInfo *ac = &c->classes[a];
+    for (int i = 0; ac->alias_sg && i < ac->naliases; i++) {
+      if (!ac->alias_sg[i] || !ac->alias_new[i] || sp_streq(ac->alias_new[i], uname)) continue;
+      if (cmethod_name_may_reach(c, k, owner, ac->alias_new[i], target)) return 1;
+    }
+    for (int e = 0; e < ac->nextended_mods; e++) {
+      int m = ac->extended_mods[e];
+      if (m < 0 || m >= c->nclasses) continue;
+      const ClassInfo *mc = &c->classes[m];
+      for (int i = 0; i < mc->naliases; i++) {
+        if ((mc->alias_sg && mc->alias_sg[i]) || !mc->alias_new[i] || sp_streq(mc->alias_new[i], uname)) continue;
+        if (cmethod_name_may_reach(c, k, owner, mc->alias_new[i], target)) return 1;
+      }
+    }
+    if (a == owner || a == c->classes[a].parent) break;
+  }
+  return 0;
+}
+
 int cplan_target_runs(const Compiler *c, int t, int mi) {
   if (t < 0 || t == mi) return t >= 0;
   int to[VER_MAX_ARMS + 1], n = c->scopes[t].entry != ENTRY_NONE ? ver_entry_targets(c, t, to, NULL) : 0;

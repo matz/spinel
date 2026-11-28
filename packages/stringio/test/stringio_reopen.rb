@@ -50,7 +50,7 @@ rescue TypeError => e
   puts "TypeError: #{e.message}"
 end
 
-orig = StringIO.new(+"Original", IO::RDWR | IO::TRUNC)
+orig = StringIO.new(+"Original", "w+")   # (an Integer mode in the constructor is not modelled yet)
 orig.write("BLAH")
 io.reopen(orig)
 p io.string, io.pos

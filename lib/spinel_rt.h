@@ -14919,9 +14919,12 @@ static inline sp_RbVal sp_poly_clone_freeze(sp_RbVal v, int fz) {
 }
 /* Object#freeze on a boxed value: heap objects flip the GC-header bit
    (sp_gc_is_frozen reports it back), heap strings flip the string marker,
-   every immutable tag (int/float/sym/nil/bool/...) is already frozen. */
+   every immutable tag (int/float/sym/nil/bool/...) is already frozen. A
+   class or module sets the per-class flag frozen? reads, as Class#freeze on
+   a typed receiver does (sp_class_freeze_id). */
 const char *sp_Queue_class_name(sp_queue *q);   /* lib/sp_sched.c: "Thread::Queue" or "Thread::SizedQueue" */
 static inline sp_RbVal sp_poly_freeze(sp_RbVal v) {
+  if (v.tag == SP_TAG_CLASS) { sp_class_freeze_id(v.cls_id); return v; }
   if (sp_poly_is_strbuf(v)) {
     sp_String_freeze((sp_String *)v.v.p);
     return v;

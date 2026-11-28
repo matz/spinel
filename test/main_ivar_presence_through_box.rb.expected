@@ -1,0 +1,17 @@
+false
+[]
+true
+[:@a]
+false
+true
+[:@a, :@late]
+true
+true
+[:@a, :@late, :@n, :@other]
+true
+false
+true
+"instance-variable"
+nil
+[true, 4]
+[false, 0]

@@ -18302,9 +18302,48 @@ void emit_ivar_set_by_name(Compiler *c, int k, const char *obj, const char *syv,
 static void emit_toplevel_slot_store(Compiler *c, int iv, const char *sym, const char *val, Buf *b) {
   int home = c->toplevel_class;
   TyKind type = c->classes[home].ivar_types[iv];
+  /* (and its assigned flag, where a presence reader asks: civ_presence_tracked) */
+  if (civ_presence_tracked(c, home, sym)) buf_printf(b, "civ_%s_%s__set = 1, ", c->classes[home].name, iv_c(sym + 1));
   buf_printf(b, "civ_Toplevel_%s = ", iv_c(sym + 1));
   if (civ_is_oint(c, home, iv)) buf_printf(b, "%s(%s)", oint_unbox(type), val);
   else emit_ivar_slot_value(c, type, val, b);
+}
+/* Whether main, boxed in `objv`, has ivar `sym`, as a C sp_bool: a slot main's
+   literal writes declare is assigned when its flag says so
+   (civ_presence_tracked); any other name lives in main's Object table, where
+   a store through a box puts it (emit_toplevel_ivar_set_by_name). */
+static void emit_main_ivar_defined(Compiler *c, const char *sym, const char *objv, Buf *b) {
+  int home = c->toplevel_class;
+  if (comp_class_ivar_index(&c->classes[home], sym) >= 0 && civ_presence_tracked(c, home, sym))
+    buf_printf(b, "(sp_bool)civ_%s_%s__set", c->classes[home].name, iv_c(sym + 1));
+  else buf_printf(b, "sp_Object_ivar_defined((sp_Object *)%s.v.p, sp_sym_intern(\"%s\"))", objv, sym);
+}
+/* the same for a computed name, the sp_sym in `syv` */
+static void emit_main_ivar_defined_by_name(Compiler *c, const char *syv, const char *objv, Buf *b) {
+  ClassInfo *ci = &c->classes[c->toplevel_class];
+  buf_printf(b, "({ const char *_n = sp_sym_to_s(%s); (void)_n; ", syv);
+  for (int iv = 0; iv < ci->nivars; iv++) {
+    const char *sym = ci->ivars[iv];
+    if (!sym || sym[0] != '@' || !comp_ivar_on(ci, iv, IVS_CLASS)) continue;
+    buf_printf(b, "strcmp(_n, \"%s\") == 0 ? ", sym);
+    emit_main_ivar_defined(c, sym, objv, b);
+    buf_puts(b, " : ");
+  }
+  buf_printf(b, "sp_Object_ivar_defined((sp_Object *)%s.v.p, %s); })", objv, syv);
+}
+/* main's ivar names into the new array `arr`: its assigned named slots, then
+   its Object table's names */
+static void emit_main_ivar_list(Compiler *c, const char *objv, const char *arr, Buf *b) {
+  ClassInfo *ci = &c->classes[c->toplevel_class];
+  buf_printf(b, "%s = sp_PolyArray_new();", arr);
+  for (int iv = 0; iv < ci->nivars; iv++) {
+    const char *sym = ci->ivars[iv];
+    if (!sym || sym[0] != '@' || !comp_ivar_on(ci, iv, IVS_CLASS)) continue;
+    buf_puts(b, " if (");
+    emit_main_ivar_defined(c, sym, objv, b);
+    buf_printf(b, ") sp_PolyArray_push(%s, sp_box_sym(sp_sym_intern(\"%s\")));", arr, sym);
+  }
+  buf_printf(b, " sp_Object_ivar_names_into(%s, (sp_Object *)%s.v.p);", arr, objv);
 }
 /* the same for main's ivars, in the top-level statics; a name main's
    literal writes never use goes to its Object table */
@@ -18725,8 +18764,15 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
         const char *set = ivar_set_test(c, k, sym, ex, tb, sizeof tb);
         buf_printf(b, " case %d: _ivd%d = %s; break;", k, tv, set ? set : "TRUE");
       }
-      buf_printf(b, " case SP_BUILTIN_OBJECT: _ivd%d = sp_Object_ivar_defined((sp_Object *)_t%d.v.p, "
-                    "sp_sym_intern(\"%s\")); break;", tv, tv, sym);
+      buf_printf(b, " case SP_BUILTIN_OBJECT: _ivd%d = ", tv);
+      /* main answers from its named slots (emit_main_ivar_defined) */
+      if (c->toplevel_class >= 0 && comp_class_ivar_index(&c->classes[c->toplevel_class], sym) >= 0) {
+        char objv[24]; snprintf(objv, sizeof objv, "_t%d", tv);
+        buf_printf(b, "_t%d.v.p == sp_main_obj ? ", tv);
+        emit_main_ivar_defined(c, sym, objv, b);
+        buf_puts(b, " : ");
+      }
+      buf_printf(b, "sp_Object_ivar_defined((sp_Object *)_t%d.v.p, sp_sym_intern(\"%s\")); break;", tv, sym);
       char bst[320];
       snprintf(bst, sizeof bst, "_ivd%d = sp_bivar_defined(_t%d, sp_sym_intern(\"%s\"))", tv, tv, sym);
       emit_bivar_arm(c, tv, bst, b);
@@ -18762,7 +18808,14 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
       emit_ivar_defined_by_name(c, k, objp, obj, syv, dv, b);
       buf_puts(b, " break;");
     }
-    buf_printf(b, " case SP_BUILTIN_OBJECT: %s = sp_Object_ivar_defined((sp_Object *)_t%d.v.p, %s); break;", dv, tv, syv);
+    buf_printf(b, " case SP_BUILTIN_OBJECT: %s = ", dv);
+    if (c->toplevel_class >= 0) {
+      char objv[24]; snprintf(objv, sizeof objv, "_t%d", tv);
+      buf_printf(b, "_t%d.v.p == sp_main_obj ? ", tv);
+      emit_main_ivar_defined_by_name(c, syv, objv, b);
+      buf_puts(b, " : ");
+    }
+    buf_printf(b, "sp_Object_ivar_defined((sp_Object *)_t%d.v.p, %s); break;", tv, syv);
     char bst[160];
     snprintf(bst, sizeof bst, "%s = sp_bivar_defined(_t%d, %s)", dv, tv, syv);
     emit_bivar_arm(c, tv, bst, b);
@@ -18786,7 +18839,15 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
       emit_ivar_list_fill(c, k, ob, an, 1, b);
       buf_puts(b, " break;");
     }
-    buf_printf(b, " case SP_BUILTIN_OBJECT: _ivl%d = sp_Object_ivars((sp_Object *)_t%d.v.p); break;", tv, tv);
+    buf_puts(b, " case SP_BUILTIN_OBJECT:");
+    if (c->toplevel_class >= 0) {
+      char objv[24], arr[24];
+      snprintf(objv, sizeof objv, "_t%d", tv); snprintf(arr, sizeof arr, "_ivl%d", tv);
+      buf_printf(b, " if (_t%d.v.p == sp_main_obj) { ", tv);
+      emit_main_ivar_list(c, objv, arr, b);
+      buf_puts(b, " } else");
+    }
+    buf_printf(b, " _ivl%d = sp_Object_ivars((sp_Object *)_t%d.v.p); break;", tv, tv);
     char bst[96];
     snprintf(bst, sizeof bst, "_ivl%d = sp_bivar_list(_t%d)", tv, tv);
     emit_bivar_arm(c, tv, bst, b);

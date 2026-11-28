@@ -7146,15 +7146,23 @@ static int entry_end_finds(Compiler *c, int e) {
   return e >= 0 && c->scopes[e].entry == ENTRY_DISPATCH ? cplan_entry_finds(c, e) : -1;
 }
 /* The class method t of the program's that a call id of the builtin's own name (`new`, `allocate`) on class ci
-   finds, where the record proves the call runs before t is made: the builtin runs, -1. That holds for one a
-   superclass defines as well (the record's chain answers it where the call runs). Not one no def makes
-   (define_singleton_method), which the record does not see. */
-static int ct_cmethod_made_at(Compiler *c, int id, int ci, const char *nm, int t) {
-  int dn = c->scopes[t].def_node;
-  if (nt_kind(c->nt, dn) != NK_DefNode || elab_point_of(c, dn).region < 0) return t;
-  int framed = elab_plan_enter(c, id), at = elab_call_method(c, id, ci, nm, 1, 1);
+   finds, where the record proves the call runs before t is made, at its point or over its whole window (a call in
+   a method or a block): the builtin runs, -1. That holds for one a superclass defines as well (the record's chain
+   answers it where the call runs). Not one no def makes (define_singleton_method), which the record does not see,
+   nor a def at no point the record holds no version of. *unknown: the record proves neither made nor absent. */
+static int ct_cmethod_made_at(Compiler *c, int id, int ci, const char *nm, int t, int *unknown) {
+  int dn = c->scopes[t].def_node, ver = elab_history_holds_scope(c, c->scopes[t].class_id, 1, nm, t) == 1;
+  if (unknown) *unknown = 1;
+  if (nt_kind(c->nt, dn) != NK_DefNode || (!ver && elab_point_of(c, dn).region < 0)) return t;
+  int framed = elab_plan_enter(c, id), at = elab_call_method(c, id, ci, nm, 1, 1), absent = at == ELAB_NO;
+  /* (the window, of a version only: where the record holds the def as no version, a state without it is not one
+     where it is absent) */
+  int made = at == ELAB_YES || (ver && cplan_window_version(c, id, ci, nm, 1, 0) == t);
+  const LrDef *ds[2];
+  if (ver && !made && !absent) absent = elab_call_span(c, id, ci, nm, 1, 0, NULL, ds, 2) == 1 && !ds[0];
   if (framed) elab_plan_leave(c);
-  return at == ELAB_NO ? -1 : t;
+  if (unknown) *unknown = !made && !absent;
+  return absent ? -1 : t;
 }
 /* The program's `new` a call reaches on class ci (cplan_user_new): the one
    call_target finds, and on a record class also in *unplaced whether the
@@ -7170,18 +7178,13 @@ static int user_new_at(Compiler *c, int id, int ci, int *unplaced) {
   if (ct_pin_of(c, id) != -1) return call_target(c, id, ci, nm, CT_CMETHOD, NULL);
   int t = call_target(c, id, ci, nm, CT_CMETHOD, NULL);
   if (t < 0 || c->scopes[t].entry != ENTRY_NONE) return t;
-  /* Any other class: the builtin constructor where the record proves the
-     call runs before the `def self.new` it finds is made (ct_cmethod_made_at) */
-  if (!c->classes[ci].is_struct) return ct_cmethod_made_at(c, id, ci, nm, t);
-  int framed = elab_plan_enter(c, id), at = elab_call_method(c, id, ci, nm, 1, 1), absent = at == ELAB_NO;
-  /* (a call in a method or a block: the def in force over its window, or
-     none over all of it) */
-  int made = at == ELAB_YES || cplan_window_version(c, id, ci, nm, 1, 0) == t;
-  const LrDef *ds[2];
-  if (!made && !absent) absent = elab_call_span(c, id, ci, nm, 1, 0, NULL, ds, 2) == 1 && !ds[0];
-  if (framed) elab_plan_leave(c);
-  if (unplaced) *unplaced = !made && !absent;
-  return made ? t : -1;
+  /* The builtin constructor where the record proves the call runs before
+     the `def self.new` it finds is made (ct_cmethod_made_at); a record class
+     takes no guess where it can tell neither */
+  int unk = 0, m = ct_cmethod_made_at(c, id, ci, nm, t, &unk);
+  if (!c->classes[ci].is_struct) return m;
+  if (unplaced) *unplaced = unk;
+  return unk ? -1 : m;
 }
 /* See call_plan.h. */
 int cplan_user_new(Compiler *c, int id, int ci) {
@@ -7207,7 +7210,7 @@ int cplan_own_allocate(Compiler *c, int call, int ci) {
   if (ci < 0 || ci >= c->nclasses) return 0;
   if (call >= 0 && nt_int(nt, call, "cnew_alloc", 0)) return 0;
   int mi = call_target(c, call, ci, "allocate", CT_CMETHOD, NULL);
-  if (mi >= 0 && call >= 0) mi = ct_cmethod_made_at(c, call, ci, "allocate", mi);
+  if (mi >= 0 && call >= 0) mi = ct_cmethod_made_at(c, call, ci, "allocate", mi, NULL);
   return mi >= 0 && own_allocate_answers(c, call, mi);
 }
 /* Does the program's allocate mi answer for call `call` (-1: any)? Not when
@@ -7230,7 +7233,7 @@ static int own_allocate_answers(Compiler *c, int call, int mi) {
     const LrDef *v = ct_met_version(c, call, pc, "allocate", 1, &none);
     int at = v ? ct_def_version(c, pc, "allocate", 1, v, &dc) : -1;
     if (framed) elab_plan_leave(c);
-    pm = none ? -1 : at >= 0 ? at : ct_cmethod_made_at(c, call, pc, "allocate", pm);
+    pm = none ? -1 : at >= 0 ? at : ct_cmethod_made_at(c, call, pc, "allocate", pm, NULL);
   }
   int parent_own = pm >= 0 && own_allocate_answers(c, call, pm);
   int n = 0, sup = 0, *ids = nt_subtree_ids(nt, &d, 1, &n);

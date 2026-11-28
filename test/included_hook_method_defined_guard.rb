@@ -13,8 +13,8 @@ module SerializeCastValue
   end
 
   def self.included(klass)
-    klass.extend(ClassMethods)
     klass.include DefaultImplementation unless klass.method_defined?(:serialize_cast_value)
+    klass.extend(ClassMethods)
   end
 end
 
@@ -46,3 +46,26 @@ p Value.ancestors.include?(SerializeCastValue::DefaultImplementation)
 p Own.ancestors.include?(SerializeCastValue::DefaultImplementation)
 p Hidden.ancestors.include?(SerializeCastValue::DefaultImplementation)
 p Value.new.serialize_cast_value(1), IntegerType.new.serialize_cast_value("2"), Own.new.serialize_cast_value(3)
+
+# A guard after a statement of the hook that calls anything asks of the class
+# as that statement left it: the include ahead of it brings the method, so
+# the guard stays a condition the run answers (Fallback is not mixed in).
+module Seeded
+  module Seed
+    def m = :seed
+  end
+  module Fallback
+    def m = :fallback
+  end
+  def self.included(base)
+    base.include Seed
+    base.include Fallback unless base.method_defined?(:m)
+  end
+end
+
+class Sown
+  include Seeded
+end
+
+p Sown.new.m
+p Sown.ancestors.include?(Seeded::Fallback)

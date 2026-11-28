@@ -13550,39 +13550,51 @@ static int lr_frame_builder(const NodeTable *nt, int frame) {
    stays a condition, as before. Only a guard among the body's own
    statements, on the parameter, with a literal name and the default inherit,
    is asked; a name every object answers is the core's table, not the
-   record's, and is left alone. */
+   record's, and is left alone. The record shows the class as the mixin
+   finds it, so only the guards ahead of any statement of the hook that
+   calls anything (an include ahead of the guard may bring the method, a
+   call may define it) are answered; the ones after such a statement stay
+   conditions. */
+static void lr_hook_guard_fold_stmt(Compiler *c, int s, const char *param, int cls, LoadPoint p) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NodeKind k = nt_kind(nt, s);
+  if (k != NK_IfNode && k != NK_UnlessNode) return;
+  int e = nt_ref(nt, s, "predicate");
+  if (e < 0 || nt_kind(nt, e) != NK_CallNode || nt_ref(nt, e, "block") >= 0) return;
+  const char *nm = nt_str(nt, e, "name");
+  int pub = nm && sp_streq(nm, "public_method_defined?");
+  if (!nm || (!pub && !sp_streq(nm, "method_defined?"))) return;
+  int r = nt_ref(nt, e, "receiver");
+  if (r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode || !nt_str(nt, r, "name") ||
+      !sp_streq(nt_str(nt, r, "name"), param)) return;
+  int args = nt_ref(nt, e, "arguments"), ac = 0;
+  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
+  if (!av || ac < 1 || ac > 2 || (ac == 2 && nt_kind(nt, av[1]) != NK_TrueNode)) return;
+  const char *m = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") :
+                  nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+  if (!m || builtin_object_method_known(m)) return;
+  int o = elab_method_at(c, cls, m, 0, p, NULL), ans;
+  if (o == ELAB_NO) ans = 0;
+  else if (o == ELAB_YES) {
+    int vis = elab_method_vis_at(c, cls, m, 0, p);
+    if (vis < 0) return;
+    ans = pub ? vis == SP_VIS_PUBLIC : vis != SP_VIS_PRIVATE;
+  }
+  else return;
+  comp_def_asked_add(c, m);
+  nt_node_reset(nt, e, ans ? "TrueNode" : "FalseNode");
+}
+
 static void lr_hook_guard_fold(Compiler *c, int body, const char *param, int cls, LoadPoint p) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n = 0, one = body;
   const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
   if (!st) { st = &one; n = body >= 0; }
   for (int i = 0; i < n; i++) {
-    NodeKind k = nt_kind(nt, st[i]);
-    if (k != NK_IfNode && k != NK_UnlessNode) continue;
-    int e = nt_ref(nt, st[i], "predicate");
-    if (e < 0 || nt_kind(nt, e) != NK_CallNode || nt_ref(nt, e, "block") >= 0) continue;
-    const char *nm = nt_str(nt, e, "name");
-    int pub = nm && sp_streq(nm, "public_method_defined?");
-    if (!nm || (!pub && !sp_streq(nm, "method_defined?"))) continue;
-    int r = nt_ref(nt, e, "receiver");
-    if (r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode || !nt_str(nt, r, "name") ||
-        !sp_streq(nt_str(nt, r, "name"), param)) continue;
-    int args = nt_ref(nt, e, "arguments"), ac = 0;
-    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
-    if (!av || ac < 1 || ac > 2 || (ac == 2 && nt_kind(nt, av[1]) != NK_TrueNode)) continue;
-    const char *m = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") :
-                    nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-    if (!m || builtin_object_method_known(m)) continue;
-    int o = elab_method_at(c, cls, m, 0, p, NULL), ans;
-    if (o == ELAB_NO) ans = 0;
-    else if (o == ELAB_YES) {
-      int vis = elab_method_vis_at(c, cls, m, 0, p);
-      if (vis < 0) continue;
-      ans = pub ? vis == SP_VIS_PUBLIC : vis != SP_VIS_PRIVATE;
-    }
-    else continue;
-    comp_def_asked_add(c, m);
-    nt_node_reset(nt, e, ans ? "TrueNode" : "FalseNode");
+    lr_hook_guard_fold_stmt(c, st[i], param, cls, p);
+    /* (a statement that calls anything may have changed the class's table:
+       the guards after it ask of a class the record does not show) */
+    if (nt_subtree_has_kind(nt, st[i], NK_CallNode)) break;
   }
 }
 

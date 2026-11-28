@@ -5881,6 +5881,30 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
       buf_printf(b, "); \"spinel: Array#%s is not supported\"; })), (void *)0))", name);
       return 1;
     }
+    /* An op outside the set the pass admits, on an array the values route
+       typed (#4846: a one-class hash's `values` is an object array whatever
+       is done with it, so `h.values.find { }`, `.count { }`, `.last(n)` and
+       `.any?` reached here): the elements boxed as a poly array take the
+       poly-array arms, as an Enumerator's do below. The inference typed the
+       call the same way (infer_enum_chain_call). */
+    if (g_n_argov < MAX_ARG_OVERRIDE) {
+      int ta = ++g_tmp, tb = ++g_tmp;
+      Buf rb = expr_buf(c, recv);
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "sp_RbVal _t%d = sp_box_ptr_array_k((void *)(%s), %s); SP_GC_ROOT_RBVAL(_t%d);\n",
+                 tb, rb.p ? rb.p : "NULL", ptr_array_stamp(c, rt), tb);
+      free(rb.p);
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "if (_t%d.tag == SP_TAG_NIL) sp_nil_recv(\"%s\");\n", tb, name);
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PtrArray_to_poly((sp_PtrArray *)_t%d.v.p); SP_GC_ROOT(_t%d);\n", ta, tb, ta);
+      view_bind_temp(recv, ta);
+      int v = view_push(c, recv, TY_POLY_ARRAY);
+      emit_expr(c, id, b);
+      view_pop(c, v);
+      view_unbind(g_n_argov - 1);
+      return 1;
+    }
     return 0;  /* unsupported obj-array op: pass should have prevented this. */
   }
   { int r; if (emit_str_mutator_call(c, id, b, nt, name, recv, argc, argv, rt, &r)) return r; }

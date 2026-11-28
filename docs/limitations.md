@@ -1435,6 +1435,11 @@ The typed-array rule above applies through the box: a store of another kind
 `TypeError`, where CRuby's Array would take the element. An object array of
 one class takes that class and its subclasses.
 
+A one-class hash's `values` is an object array of that class whatever is done
+with it. A call on it outside the set the pointer array compiles (`find { }`,
+`count { }`, `last(n)`, `any?`) runs on its elements boxed, as on a general
+Array.
+
 #### A `Float::INFINITY` bound reports the other bound as a `Float`
 
 An integer `Range` is a value with `sp_int` bounds, which have no

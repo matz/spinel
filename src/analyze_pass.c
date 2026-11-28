@@ -23938,6 +23938,9 @@ void cr_collect_calls(Compiler *c, const NodeTable *nt, int id,
   const char *nm = NULL;
   if (ty_k == NK_CallNode && cr_method_value_queried(nt, id)) {
     cr_add_name(out, n, cap, nt_str(nt, id, "name"));
+    /* (a source_location of a Method of a version entry tells its arms apart by the functions the Method holds,
+       cplan_method_held: they are written out, though none runs) */
+    if (is_source_location_name(nt_str(nt, id, "name"))) cr_add_capture_arms(c, nt_ref(nt, id, "receiver"), out, n, cap);
     cr_collect_method_operands(c, nt, nt_ref(nt, id, "receiver"), out, n, cap, instance_self);
     return;
   }

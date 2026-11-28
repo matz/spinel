@@ -1769,7 +1769,10 @@ int bam_poly_wrapper(const Compiler *c, int mi);     /* binds a boxed receiver, 
 int bam_kernel_wrapper(const Compiler *c, int mi);   /* a Kernel function's: its first parameter is an argument */
 int bam_binop_wrapper(const Compiler *c, int mi);    /* a fixed operand parameter follows its first */
 int bam_wrapper_symbol(const NodeTable *nt, int node);   /* does the literal name a wrapper the maker retargeted */
-int method_expr_is_unbound(Compiler *c, int recv);    /* instance_method with no #bind crossed */
+/* A Method-typed expression's kind: an UnboundMethod (instance_method with no bind crossed, unbind), a Method (a bound
+   lookup, a bind), or MK_UNTOLD */
+typedef enum { MK_UNTOLD, MK_UNBOUND, MK_BOUND } MethodKind;
+MethodKind method_expr_kind(Compiler *c, int recv);
 int proc_to_proc_method_nodes(Compiler *c, int recv, int **out); /* the method(:sym) nodes behind <method>.to_proc */
 int method_call_param_shift(Compiler *c, int mn, int mi); /* 1 when self carries param[0] (__bam wrapper) */
 

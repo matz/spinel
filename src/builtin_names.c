@@ -930,6 +930,8 @@ const char METHOD_NAME[] = "method";
 int is_bound_method_maker(const char *n) { return n && (sp_streq(n, METHOD_NAME) || sp_streq(n, PUBLIC_METHOD_NAME)); }
 /* super_method: the Method of the same method one step up its owner's chain */
 int is_super_method_name(const char *n) { return n && sp_streq(n, "super_method"); }
+/* unbind: the UnboundMethod of a Method */
+int is_unbind_name(const char *n) { return n && sp_streq(n, "unbind"); }
 int is_method_object_maker(const char *n) {
   return n && (sp_streq(n, "method") || sp_streq(n, "public_method") || sp_streq(n, "singleton_method") ||
                sp_streq(n, "instance_method") || sp_streq(n, "public_instance_method"));

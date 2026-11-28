@@ -727,7 +727,7 @@ int emit_op_method_unbind(Compiler *c, const BopCtx *x, Buf *b) {
    yielding target is called through the clone that is emitted for it (#3399). */
 static void emit_super_method_of(Compiler *c, int recv, int tvp, int pmip, Buf *b) {
   const int pfi = scope_proc_form_of(c, pmip), fmip = pfi >= 0 ? pfi : pmip;
-  int sup_unb = method_expr_is_unbound(c, recv);
+  int sup_unb = method_expr_kind(c, recv) == MK_UNBOUND;
   const char *pp = proc_params_arg(method_proc_params(c, pmip));
   if (pp) buf_puts(b, "sp_bm_set_proc_params(");
   buf_printf(b, "%ssp_bm_set_thunk(sp_bm_set_abi(sp_bound_method_new_d(_t%d->self, _t%d->self_kind, (sp_int)(uintptr_t)&", sup_unb ? "sp_bm_set_unbound(" : "", tvp, tvp);
@@ -1351,7 +1351,7 @@ int emit_op_method_receiver(Compiler *c, const BopCtx *x, Buf *b) {
   /* (a bound lookup's: a bind's receiver is its argument, and an unbound
      Method has none) */
   if (method_keeps_receiver(c, mrecv) && is_method_ref_name(nt_str(nt, mn, "name")) &&
-      !method_expr_is_unbound(c, recv)) {
+      method_expr_kind(c, recv) != MK_UNBOUND) {
     int tm = ++g_tmp;
     char rv[48]; snprintf(rv, sizeof rv, "sp_bm_receiver(_t%d)", tm);
     buf_printf(b, "({ sp_BoundMethod *_t%d = ", tm);
@@ -2508,12 +2508,26 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
   /* Method's arms (box, inspect/to_s, name, eql?/equal?, dup/clone, unbind,
      super_method, bind, to_proc, original_name, source_location, owner,
      receiver, arity): builtin-op rows (builtin_ops.c) */
-  if (recv >= 0 && comp_ntype(c, recv) == TY_METHOD &&
-      emit_builtin_op(c, id, recv, TY_METHOD, name, b)) return 1;
+  /* A Method has no bind or bind_call (UnboundMethod's): CRuby's
+     NoMethodError, after the receiver and the arguments have run, for nil
+     where the Method is none (a super_method past the chain's end) */
+  if (recv >= 0 && comp_ntype(c, recv) == TY_METHOD) {
+    if (is_method_bind_name(name) && method_expr_kind(c, recv) == MK_BOUND) {
+      if (g_plan_check) ucall_refused(id);
+      int tr = ++g_tmp;
+      buf_printf(b, "({ sp_BoundMethod *_t%d = ", tr); emit_expr(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT(_t%d); ", tr);
+      for (int k = 0; k < argc; k++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[k], b); buf_puts(b, "); "); }
+      buf_printf(b, "sp_raise_cls(\"NoMethodError\", _t%d ? \"undefined method '%s' for an instance of Method\" : "
+                 "\"undefined method '%s' for nil\"); %s; })", tr, name, name, default_value_from_compiler(c, repr_of(c, id).as_ty));
+      return 1;
+    }
+    if (emit_builtin_op(c, id, recv, TY_METHOD, name, b)) return 1;
+  }
   /* An UNBOUND method is not callable: CRuby's NoMethodError (#2724). */
   if (recv >= 0 && comp_ntype(c, recv) == TY_METHOD &&
       is_call_alias(name) &&
-      method_expr_is_unbound(c, recv)) {
+      method_expr_kind(c, recv) == MK_UNBOUND) {
     if (g_plan_check) ucall_refused(id);
     buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b);
     buf_printf(b, "); sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"undefined method '%s' for an instance of UnboundMethod\")[1])); %s; })",

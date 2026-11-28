@@ -368,6 +368,7 @@ int is_public_method_lookup(const char *n); /* public_instance_method public_met
 int is_method_object_maker(const char *n); /* method public_method singleton_method instance_method public_instance_method */
 int is_bound_method_maker(const char *n);  /* method public_method: a Method of the receiver's own method */
 int is_super_method_name(const char *n);   /* super_method: the Method one step up its owner's chain */
+int is_unbind_name(const char *n);         /* unbind: the UnboundMethod of a Method */
 /* const_get const_source_location nesting attached_object each_object eval binding */
 int is_constant_or_object_reflection(const char *n);
 /* is_constant_or_object_reflection, constants, __const_get__ __const_defined__: a call that reaches a

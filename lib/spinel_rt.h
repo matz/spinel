@@ -7713,6 +7713,21 @@ static sp_RbVal sp_obj_clamp(sp_RbVal v, sp_RbVal lo, sp_RbVal hi) {
   if (hi.tag != SP_TAG_NIL && sp_poly_cmp_ck(v, hi) > 0) return hi;
   return v;
 }
+/* clamp(range) with the Range known at run time only (a local a write that
+   never runs widened): a Range of any kind clamps by its ends, nil for a
+   beginless or endless side, as Comparable#clamp(range) does; an exclusive
+   range with an end cannot clamp, and a value that is no Range is CRuby's
+   TypeError. v is the receiver boxed, and the answer is v or an end. */
+static sp_RbVal sp_poly_clamp_range_box(sp_RbVal v, sp_RbVal r) SP_UNUSED;
+static sp_RbVal sp_poly_clamp_range_box(sp_RbVal v, sp_RbVal r) {
+  SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(r);
+  if (r.tag != SP_TAG_OBJ || !r.v.p || !sp_poly_is_range_kind(r.cls_id))
+    sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Range)", sp_cmperr_desc(r)));
+  sp_RbVal lo = sp_poly_range_begin_v(r), hi = sp_poly_range_end_v(r);
+  if (hi.tag != SP_TAG_NIL && sp_poly_range_exclude_end_p(r))
+    sp_raise_cls("ArgumentError", "cannot clamp with an exclusive range");
+  return sp_obj_clamp(v, lo, hi);
+}
 /* Comparable#clamp(lo, hi) on a receiver whose `<=>` is undefined: CRuby's
    order before it calls it -- both bounds nil answers the receiver, both
    present and lo above hi is the ArgumentError -- else the NoMethodError

@@ -8888,6 +8888,18 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
   else if (sp_streq(name, "split") && argc == 2) {
     buf_printf(b, "sp_str_split_limit(%s, ", r); emit_str_pattern_expr(c, argv[0], b); buf_puts(b, ", "); emit_int_expr(c, argv[1], b); buf_puts(b, ")");
   }
+  /* clamp(range) with the Range known at run time only: its ends, read
+     there (sp_poly_clamp_range_box); the arm below took the value for the Range
+     it was not, and the call raised NoMethodError */
+  else if (sp_streq(name, "clamp") && argc == 1 && comp_ntype(c, argv[0]) == TY_POLY) {
+    Buf cb; memset(&cb, 0, sizeof cb);
+    int tc = ++g_tmp;
+    buf_printf(&cb, "({ sp_RbVal _t%d = sp_box_str_new(%s); SP_GC_ROOT_RBVAL(_t%d); sp_poly_clamp_range_box(_t%d, ", tc, r, tc, tc);
+    emit_boxed(c, argv[0], &cb); buf_puts(&cb, "); })");
+    if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, cb.p);
+    else emit_unbox_text(c, TY_STRING, cb.p, b);
+    free(cb.p);
+  }
   /* a bound of run-time type (boxed) is compared by the runtime's <=>: a
      String one by bytes, anything else is CRuby's comparison error. The
      plain arm below declared it a C string, and it did not compile. */
@@ -9769,6 +9781,15 @@ static int int_arms_clamp_pow(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     buf_printf(b, "sp_num_clamp(sp_box_int(%s), ", r); emit_boxed(c, argv[0], b); buf_puts(b, ", "); emit_boxed(c, argv[1], b); buf_puts(b, ")");
   }
   else if (sp_streq(name, "clamp") && argc == 2) { buf_printf(b, "sp_int_clamp_ck(%s, ", r); emit_expr(c, argv[0], b); buf_puts(b, ", "); emit_expr(c, argv[1], b); buf_puts(b, ")"); }
+  /* clamp(range) with the Range known at run time only: its ends, read
+     there; the answer is the receiver or an end, boxed */
+  else if (sp_streq(name, "clamp") && argc == 1 && comp_ntype(c, argv[0]) == TY_POLY) {
+    Buf cb; memset(&cb, 0, sizeof cb);
+    buf_printf(&cb, "sp_poly_clamp_range_box(sp_box_int(%s), ", r); emit_boxed(c, argv[0], &cb); buf_puts(&cb, ")");
+    if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, cb.p);
+    else emit_unbox_text(c, repr_of(c, id).as_ty, cb.p, b);
+    free(cb.p);
+  }
   else if (sp_streq(name, "clamp") && argc == 1 && comp_ntype(c, argv[0]) == TY_FLOAT_RANGE) {
     /* int.clamp(float_range): the clamped-to bound is the Float endpoint (a
        boxed result); an in-range Int receiver stays Int. */

@@ -19107,7 +19107,11 @@ static int emit_poly_scan_block(Compiler *c, int id, Buf *b, const NodeTable *nt
         buf_printf(b, " const char *lv_%s = SP_STR_B(%s);", sp0r, sm);
     }
     emit_iter_step_lead(c, sbody, sbn, b, 0);
-    buf_printf(b, " } _t%d; })", ts);
+    /* the receiver is the answer: boxed where the call's slot is (a block
+       that breaks with a value of another kind made the slot poly, and the
+       bytes assigned to it did not build) */
+    if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, " } SP_STR_BOX(_t%d); })", ts);
+    else buf_printf(b, " } _t%d; })", ts);
     return 1;
   }
   return 0;

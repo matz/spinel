@@ -1186,8 +1186,13 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
             if (kt == TY_STRING) { *out = TY_STR_POLY_HASH; return 1; }
             /* the key's type hasn't settled yet (mid-fixpoint) -- stay
                unknown rather than locking in poly_poly_hash prematurely,
-               which would then never narrow once kt resolves. */
-            if (kt == TY_UNKNOWN) { *out = TY_UNKNOWN; return 1; }
+               which would then never narrow once kt resolves. An empty
+               Array literal's element has no type to settle to: its key
+               stays unknown, and the Hash is the boxed-key one. */
+            int en0 = 0;
+            if (recv >= 0 && nt_kind(nt, recv) == NK_ArrayNode) nt_arr(nt, recv, "elements", &en0);
+            int empty_lit = recv >= 0 && nt_kind(nt, recv) == NK_ArrayNode && en0 == 0;
+            if (kt == TY_UNKNOWN && !empty_lit) { *out = TY_UNKNOWN; return 1; }
           }
         }
         { *out = TY_POLY_POLY_HASH; return 1; }

@@ -26505,6 +26505,9 @@ char *codegen_program(const NodeTable *nt) {
     buf_puts(body, "    SP_GC_SAVE();\n");
     main_frame_ins = body->len;
     if (g_re_init_needed) buf_puts(body, "    sp_tu_init();\n");
+    /* the host calls init before any entry (the header's contract), so main's self is made here as a program's main
+       makes it */
+    if (c->main_self_ready) buf_puts(body, "    (void)sp_main_self_make();\n");
     /* the library's top level searches $LOAD_PATH as the program's would */
     emit_load_path_seed(c, body);
     if (g_uses_threads || g_uses_thread_current) buf_puts(body, "    sp_sched_init();\n");

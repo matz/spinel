@@ -49,7 +49,7 @@ Dir.mktmpdir('spinel-cxl-') do |tmp|
   end
   Dir.chdir(native) do
     run(RbConfig.ruby, '-rmkmf', '-e', 'create_makefile("cxl_sample")')
-    run('make')
+    run('make', env: CextRecord::MAKE_ENV)
     raise 'CRuby serialization differs' unless run(RbConfig.ruby, 'program.rb') == "80\n"
     raise 'CRuby interruption differs' unless run(RbConfig.ruby, 'interrupt.rb') == "kill ensured\ninterrupted\nraise ensured\n1\n"
     raise 'CRuby parked differs' unless run(RbConfig.ruby, 'parked.rb') == PARKED

@@ -209,9 +209,6 @@ int nullable_elem_ivar_in(Compiler *c, int cid, const char *nm, ClassInfo **out)
    id >= 0; id = an_calls_named_next(id)). Check each node as before. */
 int an_calls_named_first(Compiler *c, const char *name);
 int an_calls_named_next(int id);
-/* is a call of that name one the program wrote (an_written_call: not a call a rewrite made, such as a version
-   entry's of its versions)? */
-int an_written_call(int id);
 /* Does the program reach the method `name`: a call of it the program wrote, or a Symbol or String spelling it
    besides node except that may run it (elab_name_spelled: a send, an alias or alias_method, a method object, an
    instance_method copy; not respond_to? or method_defined?)? */

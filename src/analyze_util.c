@@ -1503,7 +1503,7 @@ int an_aliases_name(Compiler *c, const char *a, const char *b) {
 }
 int an_name_reached(Compiler *c, const char *name, int except) {
   for (int id = an_calls_named_first(c, name); id >= 0; id = an_calls_named_next(id))
-    if (an_written_call(id)) return 1;
+    if (an_written_call(c, id)) return 1;
   return elab_name_spelled(c, name, except, 1);
 }
 

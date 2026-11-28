@@ -1306,6 +1306,12 @@ static BsuperArm cplan_super_instance_arm(Compiler *c, int id, const Scope *s, c
   }
 }
 
+/* Does the arm of Object's uname read a count only the run gives (cplan_super_arm_takes): respond_to?, is_a? and
+   instance_of?'s */
+static int cplan_object_arm_gathers(const char *uname) {
+  ObjectSuperArm a = object_super_arm(uname);
+  return a == OSA_RESPOND_TO || a == OSA_IS_A || a == OSA_INSTANCE_OF;
+}
 /* Does the argument list super id in scope s passes spell as the call on self BSP_OBJECT lowers it to, one the call
    layer takes (cplan_super_args_shape)? Not a `(...)` passed on, nor a bare super's parameters no call spells, nor a
    bare super's keywords into a method whose keywords the builtin's parameters (BAP) do not list, where CRuby passes
@@ -1313,11 +1319,14 @@ static BsuperArm cplan_super_instance_arm(Compiler *c, int id, const Scope *s, c
 static int cplan_object_args_spelled(Compiler *c, int id, const Scope *s, const char *uname, const char *bowner) {
   unsigned sh = cplan_super_args_shape(c, id, s);
   if (sh & (SAS_FWD | SAS_UNSPELLED)) return 0;
-  /* (nor a spread of a run-time length into a method of a bounded count, whose call the call layer does not take:
-     the plan's arm gathers it and checks the count the run gives, emit_super_gathered_args) */
+  /* (nor a spread into a method of a bounded count, whose splat call the call layer does not take: where the run
+     gives its length and no arm of the plan's gathers it, the call on self is a switch on that length over the
+     counts the method takes, cplan_super_gathered, lower_builtin_supers; else the plan's arm answers it) */
   int lo, hi;
   const char *lo_exp, *hi_exp;
-  if ((sh & SAS_SPLAT) && cplan_owner_arity(uname, bowner, &lo, &hi, &lo_exp, &hi_exp)) return 0;
+  if ((sh & SAS_SPLAT) && cplan_owner_arity(uname, bowner, &lo, &hi, &lo_exp, &hi_exp) &&
+      (cplan_object_arm_gathers(uname) || !cplan_super_gathers(c, id, s)))
+    return 0;
   /* (nor a block argument with an effect into a method that reads no block, which is handed none: the plan's arm
      runs it for its effect) */
   if (!object_method_reads_block(uname) && comp_super_blockarg_effect(c->nt, id) >= 0) return 0;
@@ -11312,7 +11321,7 @@ static int cplan_define_method_early(Compiler *c, int host, int dm, int own) {
    object. */
 static int cplan_instance_call_named(Compiler *c, const char *name, int k) {
   for (int id = an_calls_named_first(c, name); id >= 0; id = an_calls_named_next(id))
-    if (an_written_call(id) && an_call_may_reach_instance(c, id, k)) return 1;
+    if (an_written_call(c, id) && an_call_may_reach_instance(c, id, k)) return 1;
   return 0;
 }
 /* Can every local that a definer's scope closes over ride a closure cell (repr_cell_capturable)? */

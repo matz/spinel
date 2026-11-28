@@ -982,6 +982,9 @@ int elab_autoload_file_defines(Compiler *c, int slot, int file);
    the method by a Symbol or a String, name or make methods by computed
    names, or run code the record has not seen? */
 int elab_version_captured(Compiler *c, const char *name);
+/* Is call id one the program wrote: not a call a rewrite made, such as a version entry's of its versions, but for
+   the calls a rewrite makes in a written call's place (a super's switch on its count, super_spread_by_length)? */
+int an_written_call(const Compiler *c, int id);
 /* does a Symbol or a String literal of the program spell `name`, but node except? With runs, only one that may
    run the method, in the program's own code (an_written_call): an argument of a presence query (respond_to?,
    method_defined? and its kin, is_method_presence_name_query), which answers without running it, is none */

@@ -11964,7 +11964,7 @@ int elab_version_captured(Compiler *c, const char *name) {
 /* Is Symbol or String node one that runs no method it names: a node a rewrite made, or a presence query's
    argument (elab_name_spelled's runs)? */
 static int elab_spelling_inert(Compiler *c, int node) {
-  if (!an_written_call(node)) return 1;
+  if (!an_written_call(c, node)) return 1;
   const int *par = comp_parent_map(c);
   int a = par[node], q = a >= 0 && nt_kind(c->nt, a) == NK_ArgumentsNode ? par[a] : -1;
   return q >= 0 && nt_kind(c->nt, q) == NK_CallNode && is_method_presence_name_query(nt_str(c->nt, q, "name"));

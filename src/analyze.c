@@ -11669,7 +11669,7 @@ int desugar_sym_to_proc_lambda_at(Compiler *c, LowerCtx *lc, int id) {
    call is no site here. */
 enum { BAM_VARIADIC = -2 };
 static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int argc,
-                                    int sp_at, int ex);
+                                    int sp_at, int ex, const int *range);
 /* The sites bam_call_argc counts, resolved once per desugar_builtin_method_obj
    run: which Method nodes the receiver of each Method#call / #[] / #=== and
    each block argument can hold (method_recv_nodes) does not depend on the
@@ -12532,7 +12532,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
       int wn = 0;
       const int *wav = nt_arr(nt, cargs, "arguments", &wn);
       int wsp = wn == 1 ? wav[0] : -1;
-      if (wsp >= 0) splat_dispatch_on_length(c, call, &wsp, 1, 0, nt_ref(nt, wsp, "expression"));
+      if (wsp >= 0) splat_dispatch_on_length(c, call, &wsp, 1, 0, nt_ref(nt, wsp, "expression"), NULL);
     }
     /* retarget the Method at the wrapper */
     int an; const int *av = nt_call_args(nt, id, &an);
@@ -45032,9 +45032,11 @@ static int desugar_splat_view_scalars(Compiler *c) {
    counts a user method of the name takes; one with a rest parameter takes
    every count, so the arms run up to the cap of 8 arguments. Returns 0,
    leaving the call to the old expansion, when such a method takes a
-   keyword rest or more than 8 arguments. */
+   keyword rest or more than 8 arguments. A range given (lo, hi) is the
+   counts of the builtin the call is (a lowered super's, its plan's), which
+   no method of the program's widens. */
 static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int argc,
-                                    int sp_at, int ex) {
+                                    int sp_at, int ex, const int *range) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *cnm = nt_str(nt, id, "name");
   int lo, hi, variadic;
@@ -45044,8 +45046,9 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
      CRuby's tables, the block-carrying call's where there is a block */
   int odyn = 0, spec = 0;
   int ctor_lo = 0;
-  int ctor = splat_constructor_arity(c, nt, id, cnm, &ctor_lo);
-  if (ctor >= 0) { lo = ctor_lo; hi = ctor; variadic = 0; }
+  int ctor = range ? -1 : splat_constructor_arity(c, nt, id, cnm, &ctor_lo);
+  if (range) { lo = range[0]; hi = range[1]; variadic = 0; spec = 1; }
+  else if (ctor >= 0) { lo = ctor_lo; hi = ctor; variadic = 0; }
   else if (!splat_builtin_range(cnm, &lo, &hi, &variadic)) {
     if (splat_dyn_arm_range(c, id, cnm, blk >= 0, &lo, &hi, &variadic)) odyn = 1;
     /* another builtin name the list above leaves out */
@@ -45608,12 +45611,12 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     else {
       /* any other operand's length is the run time's: dispatch on it, or
          leave the call as it stands */
-      if (!keep_splat) splat_dispatch_on_length(c, id, argv, argc, sp_at, ex);
+      if (!keep_splat) splat_dispatch_on_length(c, id, argv, argc, sp_at, ex, NULL);
       continue;
     }
     if (keep_splat && n < 0) continue;
     int n_static = n >= 0;
-    if (n < 0 && splat_dispatch_on_length(c, id, argv, argc, sp_at, ex)) continue;
+    if (n < 0 && splat_dispatch_on_length(c, id, argv, argc, sp_at, ex, NULL)) continue;
     /* the optional-argument builtins added for the dispatch keep their old
        unexpanded form where it declines */
     if (n < 0 && !listed) continue;
@@ -48023,10 +48026,13 @@ static void arysub_set_call(Compiler *c, int id, int recv, const char *name, int
   long long ln = nt_int(nt, id, "node_line", 0), fl = nt_int(nt, id, "node_file", 0);
   /* (where the value is read as an Array stays with the node: `[*X.new(a)]`) */
   long long op = nt_int(nt, id, "ary_operand", 0);
+  /* (and a call the program wrote stays one, an_written_call) */
+  long long sw = nt_int(nt, id, "stands_written", 0);
   char *nm = strdup(name);
   int may_private = nt_ignore_visibility(nt, id) || recv < 0;
   nt_node_reset_keep_loc(nt, id, "CallNode");
   if (op) nt_node_set_int(nt, id, "ary_operand", op);
+  if (sw) nt_node_set_int(nt, id, "stands_written", sw);
   nt_node_set_ref(nt, id, "receiver", recv);
   nt_set_ignore_visibility(nt, id, may_private);
   nt_node_set_str(nt, id, "name", nm);
@@ -48463,6 +48469,26 @@ static void rewrite_array_subclass_super(Compiler *c, int id) {
 }
 
 static void arysub_keep_builtin_only(Compiler *c, int m0, const char *name);
+/* The lowered super call id that spreads one splat: the switch on its length over range, the builtin's counts
+   (splat_dispatch_on_length) */
+static void super_spread_by_length(Compiler *c, int id, const int *range) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int an = nt_ref(nt, id, "arguments"), argc = 0, argv[24], sp_at = -1;
+  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &argc) : NULL;
+  if (!av || argc > 24) return;
+  for (int k = 0; k < argc; k++) {
+    argv[k] = av[k];
+    if (nt_kind(nt, av[k]) == NK_SplatNode) sp_at = k;
+  }
+  int ex = sp_at >= 0 ? nt_ref(nt, argv[sp_at], "expression") : -1, n0 = nt->count;
+  const char *nm = nt_str(nt, id, "name");
+  if (ex < 0 || !nm || !splat_dispatch_on_length(c, id, argv, argc, sp_at, ex, range) || !an_written_call(c, id)) return;
+  /* (each arm's call is the written super's, at that count: a builtin no route takes raises its gap there) */
+  for (int k = n0; k < nt->count; k++) {
+    const char *kn = nt_kind(nt, k) == NK_CallNode ? nt_str(nt, k, "name") : NULL;
+    if (kn && sp_streq(kn, nm)) nt_node_set_int(nt, k, "stands_written", 1);
+  }
+}
 /* Each `super` the call plan finds no method of the program's for, whose
    builtin owner has a call path from a program object's self
    (CallPlan.bpath), is the builtin's own call on self: its name, with
@@ -48520,6 +48546,9 @@ static void lower_builtin_supers(Compiler *c) {
       continue;
     }
     char *mn = strdup(mname);
+    /* (a spread whose length the run gives into a builtin of bounded counts, whose splat call the call layer does
+       not take, is a switch on that length over the counts the plan gives, cplan_super_gathered) */
+    int range[2], spread = path == BSP_OBJECT && (sh & SAS_SPLAT) && cplan_super_gathered(c, id, &range[0], &range[1]);
     /* (an Object method that reads no block is handed none: the block a bare super passes reaches no one, and
        passing it would make the method a yielding one, spliced at each call) */
     lower_super_call(c, id, s, mn, 0, args, blk, kfn, path == BSP_PREPENDED || (path == BSP_OBJECT && !object_method_reads_block(mn)));
@@ -48528,7 +48557,8 @@ static void lower_builtin_supers(Compiler *c) {
     /* (a module prepended into a builtin keeps its splat as it was: the length dispatch's poly arm for a boxed self
        calls the prepended method itself, which loses builtin_only: a stack overflow for Hash#fetch) */
     if (nt_kind(nt, id) == NK_CallNode) {
-      if (path != BSP_PREPENDED) expand_static_splat_args(c, id, id + 1);
+      if (spread) super_spread_by_length(c, id, range);
+      else if (path != BSP_PREPENDED) expand_static_splat_args(c, id, id + 1);
       arysub_keep_builtin_only(c, m0, mn);
     }
     free(mn);
@@ -57050,7 +57080,10 @@ static void an_phase_nullable_returns(Compiler *c, const NodeTypes *promoted) {
 /* the node table's size when the analysis began: the calls the program
    wrote are below it, the ones a rewrite made above (an_written_call) */
 static int g_an_src_nodes = -1;
-int an_written_call(int id) { return g_an_src_nodes < 0 || id < g_an_src_nodes; }
+/* See analyze.h. */
+int an_written_call(const Compiler *c, int id) {
+  return g_an_src_nodes < 0 || id < g_an_src_nodes || nt_int(c->nt, id, "stands_written", 0);
+}
 /* An Enumerable call whose receiver only the post-fixpoint backstops
    typed (`out = []` with no typed push, defaulted to an Array there) was
    never rewritten onto its builtins/enumerable.rb copy: the rewrite runs

@@ -25768,7 +25768,6 @@ int call_misses_self_method(Compiler *c, int id) {
          g_emitting_class_id >= 0 && call_target(c, id, g_emitting_class_id, name, 0, NULL) < 0 &&
          an_user_defines_method(c, name);
 }
-int an_written_call(int id);
 /* A call no route of the compiler took, to a method CRuby answers
    (cplan_unrouted: its tables give the receiver's class this name, with the
    visibility and count the call has): the NoMethodError or NameError the
@@ -25792,7 +25791,7 @@ int an_written_call(int id);
    the record proves is nowhere, CRuby's NameError). A slot of a scalar type
    takes it with its default, as the gate's other arms give it. */
 static int emit_unrouted_gap(Compiler *c, int id, Buf *b) {
-  if (!g_gate_raise || !an_written_call(id)) return 0;
+  if (!g_gate_raise || !an_written_call(c, id)) return 0;
   char own[160];
   int nil_answers = 0;
   CplanUnrouted cu = cplan_unrouted(c, id, own, sizeof own, &nil_answers);

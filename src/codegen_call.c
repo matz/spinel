@@ -277,8 +277,21 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
      construct), and g_self points into this buffer -- a shared static would be
      clobbered by the nested inline. */
   char selfbuf[320];   /* a class name plus a cast: 64 truncated the longest of them */
-  g_yield_block_fallback = saved_block;
-  g_yield_block_fallback_nren = saved_bnren;
+  /* a forwarded block with an entry keeps the target it was given
+     (yield_target_kept) */
+  int fwd_kept = fwd_block && yield_target_kept(block, saved_block);
+  if (!fwd_kept) {
+    g_yield_block_fallback = saved_block;
+    g_yield_block_fallback_nren = saved_bnren;
+  }
+  /* ... with its break scope: a yield in the literal block splices the block
+     current here, whose `break` leaves the call that received it, and an
+     entry for the block, as an inlined call's literal block has, so a yield
+     that block reaches two splices further in finds it (a forwarded block
+     keeps the target and scope it was given where it was written) */
+  if (!fwd_block) g_yield_blk_brk_fb = g_block_brk;
+  int pushed_ytgt = yield_target_push(fwd_block ? -1 : block, saved_block, g_block_param_name,
+                                      saved_nren, brk_ctx_live());
   /* the block being captured is caller code: record the caller's self so
      emit_block_invoke can restore it around the spliced block body. Aliasing
      g_self by pointer is safe now that selfbuf is stack-local: it names an
@@ -541,6 +554,7 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
   g_emitting_class_id = saved_emcls;
   /* the caller's block context, its break context among it (a `break`
      after this `new` in the caller's block addresses the caller's wrapper) */
+  yield_target_pop(pushed_ytgt, caller_bc.ytgt_cur);
   inline_block_ctx_restore(&caller_bc);
   view_bind_unpark(c, parked);
   return 1;

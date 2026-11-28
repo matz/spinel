@@ -730,6 +730,7 @@ int yield_target_push(int block, int saved_block, const char *owner, int nren,
                       BrkCtx brk);   /* codegen_iter.c */
 void yield_target_pop(int pushed, int saved_cur);
 int yield_target_cur(void);
+int yield_target_kept(int block, int saved_block);
 /* Where a literal block's `return` goes, recorded while the call holding
    the block is spliced (codegen_iter.c): enter when the splice makes the
    block current, leave with what enter answered when it is done. */

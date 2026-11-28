@@ -1,0 +1,6 @@
+"/"
+["out\n", "err\n"]
+[ArgumentError, "fd 1 specified twice"]
+[ArgumentError, "fd 2 specified twice"]
+"both\n"
+"through the pipe\n"

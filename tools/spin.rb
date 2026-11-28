@@ -1451,12 +1451,14 @@ end
 # --- staleness (newest input mtime vs output mtime) --------------------------
 
 # Return the newest source/configuration mtime, excluding generated, vendored,
-# and hidden directories from the recursive project scan.
-def newest_mtime(dir, newest)
+# and hidden directories from the recursive project scan. `skip` names a
+# child of dir left out: the project's test/ for an executable, which no
+# bin/*.rb requires (a test edit rebuilt every executable).
+def newest_mtime(dir, newest, skip = nil)
   Dir.children(dir).each do |e|
     next if e.start_with?(".")   # .git and friends
     p2 = File.join(dir, e)
-    next if e == "build" || e == "vendor"
+    next if e == "build" || e == "vendor" || e == skip
     if File.directory?(p2)
       newest = newest_mtime(p2, newest)
     elsif e.end_with?(".rb") || e.end_with?(".rbs") || e.end_with?(".c") || e.end_with?(".h") || e == "spin.toml"
@@ -1489,8 +1491,10 @@ end
 
 # Return the newest project, dependency, compiler, or runtime archive mtime
 # so build and test caches invalidate after runtime-only toolchain updates.
-def inputs_mtime(prj)
-  newest = newest_mtime(prj.root, 0)
+# The executables' inputs leave the project's test/ out (tests: false); the
+# test binaries' take it.
+def inputs_mtime(prj, tests: true)
+  newest = newest_mtime(prj.root, 0, tests ? nil : "test")
   prj.dep_paths.each { |d| newest = newest_mtime(d, newest) }
   # Runtime-only changes relink the archives without changing the compiler.
   # Use the same prerequisites we hand external builds through flags --deps.
@@ -1933,7 +1937,7 @@ def cmd_build(prj, targets, extra)
   bins = prj.bins
   spin_die("no bin/*.rb executables to build (a library is exercised via `spin test`)") if bins.empty?
   targets = bins if targets.empty?
-  need = inputs_mtime(prj)
+  need = inputs_mtime(prj, tests: false)
   # Declared native builds run first (vendor/ is excluded from the mtime
   # sweep, so a rebuilt artifact's own mtime is what re-triggers the link).
   prj.native_build_libs.split("\n").each do |l|

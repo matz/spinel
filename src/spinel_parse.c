@@ -5638,7 +5638,20 @@ static int sp_load_target(SpLoadGraph *g, int from, int rel, const char *path, i
     size_t ln = strlen(lib_name);
     if (ln > 3 && strcmp(lib_name + ln - 3, ".rb") == 0) lib_name[ln - 3] = '\0';
     if (how == SP_LOAD_NONE && sp_lib_is_native(lib_name)) how = SP_LOAD_NATIVE;
-    else if (how == SP_LOAD_NONE && sp_require_tolerated(lib_name)) how = SP_LOAD_CORE;
+    else if (how == SP_LOAD_NONE && sp_require_tolerated(lib_name)) {
+      how = SP_LOAD_CORE;
+      /* `require "ffi"` with the package's object unbuilt (no libffi when
+         spinel was built, or a probe that could not run): the builtin DSL
+         answers the gem's declarations, without the gem's FFI::Pointer
+         methods, and a NULL :pointer is nil. Said once, so a program that
+         then calls `null?` on one knows why the method is missing (#12868). */
+      static int said_ffi;
+      if (!said_ffi && strcmp(lib_name, "ffi") == 0) {
+        said_ffi = 1;
+        fprintf(stderr, "spinel: note: require \"ffi\": packages/ffi/sp_ffi.o is not built, so the builtin FFI DSL "
+                        "answers the declarations (no FFI::Pointer methods; a NULL :pointer is nil)\n");
+      }
+    }
     /* the features a require enables (strict require) and the ones it
        names */
     if (how == SP_LOAD_FILE || how == SP_LOAD_NATIVE) sp_feature_mark(lib_name);

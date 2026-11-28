@@ -513,7 +513,13 @@ and nothing else.
 The package needs the system libffi where spinel is built (like openssl, it
 is probed for). Without it, `require "ffi"` stays a no-op and an `extend
 FFI::Library` module is read by the compile-time DSL, which accepts the
-gem's spellings for the literal cases.
+gem's spellings for the literal cases: `:pointer` (and the `:buffer_*`
+kinds) is the DSL's `:ptr`, whose class is `FFI::Pointer` but which has
+none of the gem's methods (`null?`, `read_string`), and which is `nil` when
+the C function answers NULL. The compile says so once
+on its standard error (`spinel: note: require "ffi": packages/ffi/sp_ffi.o
+is not built, ...`), so a program written for the gem knows which layer it
+got.
 
 ## Fiddle (`require "fiddle"`)
 

@@ -971,6 +971,12 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
    which version has run, as a call's do; -1 where no call asked one, and
    the hook keeps the table's method */
 int cplan_hook_entry(const Compiler *c, int ci, const char *name, int ar);
+/* Does the program also write class ci's constant with a value that is
+   not the class's own definition (`K = make` beside `class K`, where make
+   returns a Data or Struct class)? The class `class K` opens is then the
+   value's at run time, whose initialize the program's table of K need not
+   hold: no answer of that table proves BasicObject's runs. */
+int cplan_class_value_held(Compiler *c, int ci);
 /* The initialize the arm for class ci of a `new` on a Class value (call
    id) runs: the site's (cplan_hook_target), else the table's where ci
    is opened at no statement the call may run at (its window): no run

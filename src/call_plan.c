@@ -4863,6 +4863,13 @@ int cplan_raise_class_value(Compiler *c, int id) {
   ct_raise_class(c, id, &val);
   return val;
 }
+/* See call_plan.h. */
+int cplan_class_value_held(Compiler *c, int ci) {
+  if (ci < 0 || ci >= c->nclasses) return 0;
+  for (int w = const_writes_head(c, c->classes[ci].name); w >= 0; w = const_writes_next(c, w))
+    if (class_def_builder(c->nt, w) < 0 && class_def_record(c->nt, w) < 0) return 1;
+  return 0;
+}
 /* See call_plan.h. A class not opened yet at the last statement of the
    site's window (elab_class_live_at) is opened at none of them. */
 int cplan_new_arm_initialize(Compiler *c, int id, int ci) {

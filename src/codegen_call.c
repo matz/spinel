@@ -13116,9 +13116,25 @@ else buf_printf(b, "sp_time_new%s(", is_utc ? "_utc" : "");
   return 1;
 }
 
-static int emit_new_arity_check(Compiler *c, int initm, int argc,
+static int emit_no_param_arity(Compiler *c, const int *argv, int argc, int always, Buf *b);
+static int emit_new_arity_check(Compiler *c, int ci, int initm, int argc,
                                 const int *argv, Buf *pre) {
   const NodeTable *nt = c->nt;
+  /* (BasicObject's initialize, initm -1, takes no argument in any form: a
+     splat's elements or keywords, counted as they run, emit_no_param_arity;
+     the construction then passes it none. Not where the class's constant
+     holds a value the class may be at run time, cplan_class_value_held) */
+  if (initm < 0 && nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) {
+    if (cplan_class_value_held(c, ci)) return 0;
+    Buf ab; memset(&ab, 0, sizeof ab);
+    int r = emit_no_param_arity(c, argv, argc, 0, &ab);
+    if (ab.p) {
+      emit_indent(pre, g_indent);
+      buf_printf(pre, "%s;\n", ab.p);
+    }
+    free(ab.p);
+    return r;
+  }
   if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) return 0;
   int lo, hi;
   if (!class_new_pos_arity(c, initm, &lo, &hi)) return 0;
@@ -15912,6 +15928,74 @@ void emit_struct_kw_member(Compiler *c, ClassInfo *cls, int a, int ht, Buf *b) {
   else if (oint_kind(cls->ivar_types[a])) emit_unbox_text(c, cls->ivar_types[a], gv, b);
   else { TyKind ivt = cls->ivar_types[a]; emit_unbox_nilable_text_h(c, ivt, repr_ivar_is_handle(ivt), gv, b); }
 }
+/* The arguments argv of a call into a callee that takes none of them
+   (BasicObject's initialize, a keyword_init Struct's positionals), run in
+   order into b as statements, then CRuby's ArgumentError for the count
+   they pass: each splat's elements, and keywords one Hash where they hold
+   a key, a `**` spread's counted as it runs. With always, raised whatever
+   the count; else for a count past none. 0, emitting nothing, where a
+   splat's operand gives no count (splat_operand_ok) and !always. */
+static int emit_no_param_arity(Compiler *c, const int *argv, int argc, int always, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int dyn = 0;
+  for (int e2 = 0; e2 < argc; e2++) {
+    int ak = nt_kind(nt, argv[e2]);
+    if (ak == NK_SplatNode) {
+      int op = nt_ref(nt, argv[e2], "expression");
+      if (splat_literal_elements(nt, op, NULL) < 0 && !splat_operand_ok(c, op >= 0 ? op : argv[e2])) {
+        dyn = -1;
+        break;
+      }
+      dyn = 1;
+    }
+    else if (ak == NK_KeywordHashNode && kwh_only_spreads(nt, argv[e2])) dyn = 1;
+  }
+  if (dyn < 0 && !always) return 0;
+  if (dyn <= 0) {
+    for (int e2 = 0; e2 < argc; e2++) {
+      buf_puts(b, "(void)("); emit_boxed(c, argv[e2], b); buf_puts(b, "); ");
+    }
+    if (!argc && !always) return 1;
+    char am[128];
+    arity_message(am, sizeof am, argc, 0, 0, NULL);
+    buf_puts(b, "sp_raise_cls(\"ArgumentError\", ");
+    emit_str_literal(b, am);
+    buf_puts(b, ")");
+    return 1;
+  }
+  int tg = ++g_tmp;
+  buf_printf(b, "sp_int _t%d = 0; ", tg);
+  for (int e2 = 0; e2 < argc; e2++) {
+    int ak = nt_kind(nt, argv[e2]);
+    if (ak == NK_SplatNode) {
+      int op = nt_ref(nt, argv[e2], "expression");
+      const int *lel = NULL;
+      int nl = splat_literal_elements(nt, op, &lel);
+      for (int e = 0; e < nl; e++) {
+        buf_puts(b, "(void)("); emit_boxed(c, lel[e], b);
+        buf_printf(b, "); _t%d++; ", tg);
+      }
+      if (nl >= 0) continue;
+      buf_printf(b, "_t%d += sp_PolyArray_length(", tg);
+      emit_splat_operand_array(c, op >= 0 ? op : argv[e2], b);
+      buf_puts(b, "); ");
+    }
+    else if (ak == NK_KeywordHashNode && kwh_only_spreads(nt, argv[e2])) {
+      Buf kb; memset(&kb, 0, sizeof kb);
+      if (emit_kwh_spread_arg(c, argv[e2], &kb))
+        buf_printf(b, "_t%d += sp_poly_length(%s) > 0; ", tg, kb.p);
+      free(kb.p);
+    }
+    else {
+      buf_puts(b, "(void)("); emit_boxed(c, argv[e2], b);
+      buf_printf(b, "); _t%d++; ", tg);
+    }
+  }
+  char gv[32]; snprintf(gv, sizeof gv, "_t%d", tg);
+  if (always) emit_arity_raise(b, gv, 0, 0, NULL);
+  else emit_arity_check(b, gv, 0, 0, NULL);
+  return 1;
+}
 /* What a Data or Struct construction `ci.new(argv)` answers before its
    members bind, where its generated constructor builds it (`kwh` its sole
    keyword hash, or -1 when it has none or a keyword_init: false Struct
@@ -15942,62 +16026,8 @@ int emit_struct_new_early(Compiler *c, int ci, int argc, const int *argv, int kw
        passes: keywords are one Hash when they hold a key (`S.new(1,
        **nil)` is given 1). With a `**` among them it is counted as they
        run. */
-    int dyn = 0;
-    for (int e2 = 0; e2 < argc; e2++) {
-      int ak = nt_kind(nt, argv[e2]);
-      if (ak == NK_SplatNode) {
-        int op = nt_ref(nt, argv[e2], "expression");
-        if (splat_literal_elements(nt, op, NULL) < 0 && !splat_operand_ok(c, op >= 0 ? op : argv[e2])) {
-          dyn = -1;
-          break;
-        }
-        dyn = 1;
-      }
-      else if (ak == NK_KeywordHashNode && kwh_only_spreads(nt, argv[e2])) dyn = 1;
-    }
     buf_puts(b, "({ ");
-    if (dyn <= 0) {
-      for (int e2 = 0; e2 < argc; e2++) {
-        buf_puts(b, "(void)("); emit_boxed(c, argv[e2], b); buf_puts(b, "); ");
-      }
-      char am[128];
-      arity_message(am, sizeof am, argc, 0, 0, NULL);
-      buf_puts(b, "sp_raise_cls(\"ArgumentError\", ");
-      emit_str_literal(b, am);
-      buf_puts(b, ")");
-    }
-    else {
-      int tg = ++g_tmp;
-      buf_printf(b, "sp_int _t%d = 0; ", tg);
-      for (int e2 = 0; e2 < argc; e2++) {
-        int ak = nt_kind(nt, argv[e2]);
-        if (ak == NK_SplatNode) {
-          int op = nt_ref(nt, argv[e2], "expression");
-          const int *lel = NULL;
-          int nl = splat_literal_elements(nt, op, &lel);
-          for (int e = 0; e < nl; e++) {
-            buf_puts(b, "(void)("); emit_boxed(c, lel[e], b);
-            buf_printf(b, "); _t%d++; ", tg);
-          }
-          if (nl >= 0) continue;
-          buf_printf(b, "_t%d += sp_PolyArray_length(", tg);
-          emit_splat_operand_array(c, op >= 0 ? op : argv[e2], b);
-          buf_puts(b, "); ");
-        }
-        else if (ak == NK_KeywordHashNode && kwh_only_spreads(nt, argv[e2])) {
-          Buf kb; memset(&kb, 0, sizeof kb);
-          if (emit_kwh_spread_arg(c, argv[e2], &kb))
-            buf_printf(b, "_t%d += sp_poly_length(%s) > 0; ", tg, kb.p);
-          free(kb.p);
-        }
-        else {
-          buf_puts(b, "(void)("); emit_boxed(c, argv[e2], b);
-          buf_printf(b, "); _t%d++; ", tg);
-        }
-      }
-      char gv[32]; snprintf(gv, sizeof gv, "_t%d", tg);
-      emit_arity_raise(b, gv, 0, 0, NULL);
-    }
+    emit_no_param_arity(c, argv, argc, 1, b);
     buf_printf(b, "; (sp_%s *)0; })", cls->c_name);
     return 1;
   }
@@ -17563,7 +17593,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       /* Extra/missing positional args to a fixed-arity initialize raise
          ArgumentError at the .new site, as in MRI; the check emits the raise
          into the prelude and the (dead) construction below keeps the type. */
-      emit_new_arity_check(c, initm, argc, argv, g_pre);
+      emit_new_arity_check(c, ci, initm, argc, argv, g_pre);
       /* a default reading the instance runs on the allocated object, and a
          version the constructor does not run on it too */
       if (!ctor_new_runs(c, ci, initm) || ctor_needs_self_defaults_argv(c, initm, argv, argc)) {

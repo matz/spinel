@@ -4393,7 +4393,10 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
 
   /* pin the block param to the receiver type if inference widened it */
   Scope *tsc = p0 ? comp_scope_of(c, block) : NULL;
-  LocalVar *tlv0 = (tsc && p0) ? scope_local(tsc, p0) : NULL;
+  /* (by the parameter's own name: inside an inlined method p0 is the
+     renamed one, and the lookup by it found no slot, so a parameter whose
+     slot holds its nil was bound plain and the C did not build) */
+  LocalVar *tlv0 = (tsc && p0) ? scope_local(tsc, block_param_name(c, block, 0)) : NULL;
   TyKind tsaved0 = tlv0 ? tlv0->type : TY_UNKNOWN;
   int use_shadow = tlv0 && tlv0->type != et && et != TY_UNKNOWN;
   /* A boxed receiver over a SCALAR block parameter keeps the parameter typed

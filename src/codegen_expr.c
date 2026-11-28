@@ -3099,7 +3099,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
   if (sp_streq(ty, "ClassVariableReadNode")) {
     HolderRef h;
     int held = holder_of_node_in(c, id, g_class_body_id, &h);
-    if (held && h.idx < 0 && !c->cvar_set_unplaced) {
+    if (held && cvar_holder_unset(c, &h)) {
       emit_cvar_undeclared_raise(c, id, &h, b);
       return 1;
     }
@@ -3277,7 +3277,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     HolderRef h;
     if (!holder_of_node_in(c, id, g_class_body_id, &h)) { unsupported(c, id, "class variable op-write (no class scope)"); return 1; }
     /* (the read an op-write starts with, of a variable no write declares) */
-    if (h.idx < 0 && !c->cvar_set_unplaced) { emit_cvar_undeclared_raise(c, id, &h, b); return 1; }
+    if (cvar_holder_unset(c, &h)) { emit_cvar_undeclared_raise(c, id, &h, b); return 1; }
     int cid = h.cid, idx = h.idx;
     TyKind ct = idx >= 0 ? c->classes[cid].cvar_types[idx] : TY_INT;
     Buf ref; memset(&ref, 0, sizeof ref);
@@ -3335,7 +3335,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     const char *nm = nt_str(nt, id, "name");
     HolderRef h;
     if (!holder_of_node_in(c, id, g_class_body_id, &h)) { unsupported(c, id, "class variable and-write (no class scope)"); return 1; }
-    if (h.idx < 0 && !c->cvar_set_unplaced) { emit_cvar_undeclared_raise(c, id, &h, b); return 1; }
+    if (cvar_holder_unset(c, &h)) { emit_cvar_undeclared_raise(c, id, &h, b); return 1; }
     Buf ref; memset(&ref, 0, sizeof ref);
     holder_slot_buf(c, &h, &ref);
     TyKind at = h.idx >= 0 ? c->classes[h.cid].cvar_types[h.idx] : TY_UNKNOWN;

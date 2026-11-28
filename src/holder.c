@@ -109,6 +109,16 @@ int const_path_on_class_value(const Compiler *c, int id, TyKind prt) {
 int holder_of_node(const Compiler *c, int node, HolderRef *out) {
   return holder_of_node_in(c, node, holder_cbody(c, node), out);
 }
+int cvar_holder_unset(const Compiler *c, const HolderRef *h) {
+  return h->kind == HK_CVAR && h->idx < 0 && !c->cvar_set_unplaced;
+}
+int cvar_read_raises(const Compiler *c, int node) {
+  NodeKind k = node >= 0 ? nt_kind(c->nt, node) : NK_NONE;
+  HolderRef h;
+  return (k == NK_ClassVariableReadNode || k == NK_ClassVariableOperatorWriteNode ||
+          k == NK_ClassVariableAndWriteNode) &&
+         holder_of_node(c, node, &h) && cvar_holder_unset(c, &h);
+}
 /* The holder alone, its representation left zero: for a caller that wants
    the slot and not how it is stored (the alias widening asks it of every
    aliasing write in every round, and the ivar's nil-byte family walk

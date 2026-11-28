@@ -84,6 +84,13 @@ int holder_cvar_owner(const Compiler *c, int node, const char *nm, int body);
    holder_ivar_side: the object's field, or the class-level global
    (cls_slot) of a class method, a class body or main. */
 int holder_of_node(const Compiler *c, int node, HolderRef *out);
+/* Is h a class variable no write declares, with no class_variable_set left
+   unplaced: a read through it raises NameError (emit_cvar_undeclared_raise)? */
+int cvar_holder_unset(const Compiler *c, const HolderRef *h);
+/* Does node `node` raise where it runs, before it does anything else: a
+   read of such a class variable (cvar_holder_unset), or an op-write or
+   `&&=` that starts with that read? */
+int cvar_read_raises(const Compiler *c, int node);
 /* The object ivar node `node` names, by the one rule the analysis and the
    emitters share: an instance of *cid (IVS_INST) inside an
    instance_eval/exec splice (the receiver's class: the analysis's map for

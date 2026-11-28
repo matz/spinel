@@ -13969,6 +13969,29 @@ static TyKind ivar_merge_with_write(TyKind slot, TyKind vt) {
   return m;
 }
 
+/* A boxed receiver of instance_variable_set call `id` that can be main
+   stores into main's named slots (the top level's statics), through the
+   dispatch's main arm: a literal name's slot, or for a computed name (sym
+   NULL) every slot main's literal writes declare, takes the value's type
+   as a plain write of it would. A name main's writes never use goes to its
+   Object table. Answers whether a slot's type changed. */
+static int main_slots_take_ivar_set(Compiler *c, int id, const char *sym, TyKind vt, NilWrites *writes) {
+  int home = c->toplevel_class;
+  if (home < 0 || !poly_ivar_set_reaches(c, id, home)) return 0;
+  ClassInfo *mk = &c->classes[home];
+  int changed = 0;
+  for (int iv = 0; iv < mk->nivars; iv++) {
+    const char *fn = mk->ivars[iv];
+    if (!fn || fn[0] != '@' || !comp_ivar_on(mk, iv, IVS_CLASS) || (sym && !sp_streq(fn, sym))) continue;
+    if (vt == TY_NIL) nil_write_note(writes, home, fn);
+    else if (!class_ivar_pinned(mk, fn)) {
+      TyKind merged = ivar_merge_with_write(mk->ivar_types[iv], vt);
+      if (merged != mk->ivar_types[iv]) { ivar_set_type(mk, iv, merged); changed = 1; }
+    }
+  }
+  return changed;
+}
+
 static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
   const NodeTable *nt = c->nt;
   int changed = 0;
@@ -14027,6 +14050,7 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
              value's type reaches each of them (the dispatch writes it) */
           else if (rt == TY_POLY) {
             TyKind pvt = infer_type(c, sav[1]);
+            if (main_slots_take_ivar_set(c, id, sym, pvt, writes)) changed = 1;
             for (int k = 0; k < c->nclasses; k++) {
               ClassInfo *pk = &c->classes[k];
               if (!poly_ivar_set_class(c, k)) continue;
@@ -14086,6 +14110,7 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
         if (!self_recv) jside = IVS_INST;
         TyKind vt = infer_type(c, sav[1]);
         int any = 0;
+        if (!self_recv && rt == TY_POLY && main_slots_take_ivar_set(c, id, NULL, vt, writes)) changed = 1;
         for (int k = 0; k < c->nclasses; k++) {
           int hit;
           if (self_recv) hit = k == scid;

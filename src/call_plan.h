@@ -244,6 +244,16 @@ int cplan_main_chain_step(Compiler *c, int id, const char *name);
    p(yield)`), that hands its block to no super and hands its block
    parameter, if any, on only to such a call (`def each(&b) = @a.each(&b)`). */
 int cplan_block_value_ignored(Compiler *c, int call);
+/* Does call run the builtin method of its name, not one of the program's?
+   It does where no method of the program's takes the name. Otherwise only
+   a receiver whose class the call names says so: a class constant whose
+   class methods do not answer the name, or a value of a program class, or
+   of a builtin the program reopens, whose chain does not (Object's
+   included); a builtin's value Object does not answer it for runs the
+   builtin. 1 for the builtin, 0 for the program's, -1 where the call names
+   no class: a receiverless call, or a receiver of no settled type (poly
+   among them), which may run either. */
+int cplan_runs_builtin_of_name(Compiler *c, int call);
 int cplan_accessor_classes(Compiler *c, int id, int *out, int cap);
 /* ...and the methods a super in s that no call stands for may run, into
    to[VER_MAX_ARMS]: that one, or each version a layer of a mixin's copies

@@ -1022,6 +1022,26 @@ static int cplan_bvi_call(Compiler *c, int call) {
   return 1;
 }
 /* See call_plan.h. */
+int cplan_runs_builtin_of_name(Compiler *c, int call) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, call, "name");
+  if (!nm) return -1;
+  if (!an_user_defines_method(c, nm)) return 1;
+  int rv = nt_ref(nt, call, "receiver");
+  if (rv < 0) return -1;
+  NodeKind rk = nt_kind(nt, rv);
+  int ci = rk == NK_ConstantReadNode || rk == NK_ConstantPathNode ? const_node_class_index(c, rv) : -1;
+  if (ci >= 0) return call_target(c, call, ci, nm, CT_CMETHOD, NULL) < 0;
+  TyKind rt = comp_ntype(c, rv);
+  int k = ty_is_object(rt) ? ty_object_class(rt) : -1;
+  if (k < 0) {
+    const char *bn = rt != TY_UNKNOWN && rt != TY_POLY ? core_class_name(core_of_type(rt)) : NULL;
+    if (!bn) return -1;
+    if ((k = comp_class_index(c, bn)) < 0 && (k = comp_class_index(c, "Object")) < 0) return 1;
+  }
+  return !call_answers(c, call, k, nm, 0, NULL);
+}
+/* See call_plan.h. */
 int cplan_block_value_ignored(Compiler *c, int call) {
   /* (the methods' answers stand while no node, type or method has changed
      since they were found, as infer_type's do, and only while the scope

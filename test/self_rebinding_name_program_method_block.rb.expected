@@ -1,0 +1,13 @@
+"outer"
+5
+"OUTER"
+[1]
+[1, "outer"]
+:plain
+"outer"
+String
+1
+[5, 2]
+"outer"
+[1]
+Foo

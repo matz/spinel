@@ -16705,17 +16705,19 @@ void check_block_rest_support(Compiler *c) {
    private/protected visibility distinction is not modeled. #2687 */
 
 /* The literal block of `call` when the call runs it with another self than
-   the code around it: a builtin that rebinds self (is_block_self_call),
-   not a program's method of that name, which may run the block where it
-   stands. A block argument (`&expr`) is not one: its expression runs here.
-   -1 otherwise. */
-static int block_with_own_self(Compiler *c, int call) {
+   the code around it: a builtin that rebinds self (is_block_self_call)
+   that the call runs (cplan_runs_builtin_of_name), not a program's method
+   of that name, which may run the block where it stands. A block argument
+   (`&expr`) is not one: its expression runs here. -1 otherwise. Where
+   the call names no class to tell by, the walker's `unsettled` says. */
+static int block_with_own_self(Compiler *c, int call, int unsettled) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, call, "name");
   int rv = nt_ref(nt, call, "receiver"), blk = nt_ref(nt, call, "block");
   const char *rn = rv >= 0 && nt_kind(nt, rv) == NK_ConstantReadNode ? nt_str(nt, rv, "name") : NULL;
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !is_block_self_call(rn, nm)) return -1;
-  return an_user_defines_method(c, nm) ? -1 : blk;
+  int b = cplan_runs_builtin_of_name(c, call);
+  return (b < 0 ? unsettled : b) ? blk : -1;
 }
 
 /* Repoint every SelfNode under `root` at a fresh ConstantReadNode(cname): the
@@ -16798,7 +16800,8 @@ static void subtree_self_to_recv(Compiler *c, int root, int recv, const char *cn
     nt_node_set_ref(nt, root, "receiver", cr);
     nt_node_set_int(nt, root, "self_call", 1);
   }
-  int keep = k == NK_CallNode ? block_with_own_self(c, root) : -1;
+  /* (a call that names no class to tell by may be the program's, which runs its block here) */
+  int keep = k == NK_CallNode ? block_with_own_self(c, root, 0) : -1;
   for (int i = 0; i < nt_num_refs(nt, root); i++)
     if (!self_to_recv_child(c, root, nt_ref_at(nt, root, i), keep, recv, cname, ci, depth)) return;
   for (int i = 0; i < nt_num_arrs(nt, root); i++) {
@@ -17060,13 +17063,6 @@ static int ie_subtree_uses_local(const NodeTable *nt, int root, const char *name
   }
   return 0;
 }
-/* The literal block of a call, which a call that rebinds self runs on a self
-   of its own; -1 for none or a block argument, whose `&expr` is code of the
-   body around it. */
-static int ie_literal_block(const NodeTable *nt, int call) {
-  int b = nt_ref(nt, call, "block");
-  return b >= 0 && nt_kind(nt, b) == NK_BlockNode ? b : -1;
-}
 static void ie_subtree_retarget(Compiler *c, int root, const char *tmp, int depth) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (root < 0 || root >= nt->count || depth > 200) return;
@@ -17075,7 +17071,8 @@ static void ie_subtree_retarget(Compiler *c, int root, const char *tmp, int dept
   int skip = -1;   /* (the literal block of a call that runs it on a self of its own: that self's, not this receiver's) */
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, root, "name");
-    if (is_block_self_call(NULL, nm)) skip = ie_literal_block(nt, root);
+    /* (a call that names no class to tell by is read as the builtin of its name) */
+    skip = block_with_own_self(c, root, 1);
     if (nm && nt_ref(nt, root, "receiver") < 0 && !ie_kernel_global(nm)) {
       int rd = nt_new_node(nt, "LocalVariableReadNode");
       if (rd < 0) return;
@@ -17150,7 +17147,7 @@ static int ie_subtree_self_calls(Compiler *c, int root, const char *cls, int dep
       nt_set_self_receiver(nt, root, sn);
       changed = 1;
     }
-    if (nm && is_instance_eval_family(nm)) skip = ie_literal_block(nt, root);
+    if (nm && is_instance_eval_family(nm)) skip = block_with_own_self(c, root, 1);
   }
   int nr = nt_num_refs(nt, root);
   for (int i = 0; i < nr; i++) {

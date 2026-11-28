@@ -6763,6 +6763,16 @@ MISSING_METHOD_SITES_LIMIT ?= 2.6
 # under a CPU-time limit, as the fan-out cases do, so such a walk fails the
 # case instead of running on.
 CMETHOD_CYCLES_LIMIT ?= 2.20
+# N classes of one body whose method appends to an ivar what a call of the
+# class's own method answers, that method calling a second and the second
+# a third (test/scale/mutator_arg_methods.sh), compiled to C at N=40 and
+# N=80: desugar_mutator_recv_rebind's counted work. It asks whether a
+# method the argument calls assigns the ivar, by name, to a depth of two
+# calls, and each name has N methods: 15.59x at 2x the classes
+# where each call of a name asked every method of the name again (N^3
+# bodies per append), 2.00x with a name's answer kept for the run
+# of the pass (mrr_callee_assigns). Each compile runs under a CPU-time limit.
+MUTATOR_ARG_METHODS_LIMIT ?= 2.6
 # A chain of forty bangs over a String a method answers, compiled to C with
 # under a CPU-time limit, as the hash-literal fan-out is:
 # strbuf_bang_self_local asked each link once per path that reaches it,
@@ -6907,6 +6917,9 @@ scale-test: $(SPINEL_WORK)
 	gen missing_method_sites 400 mm4.rb; gen missing_method_sites 800 mm8.rb; \
 	mma=$$(sws desugar_missing_method_calls -c -o "$$tmp/mm4.c" "$$tmp/mm4.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	mmb=$$(sws desugar_missing_method_calls -c -o "$$tmp/mm8.c" "$$tmp/mm8.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen mutator_arg_methods 40 ma4.rb; gen mutator_arg_methods 80 ma8.rb; \
+	maa=$$(ulimit -t 20; sws desugar_mutator_recv_rebind -c -o "$$tmp/ma4.c" "$$tmp/ma4.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	mab=$$(ulimit -t 20; sws desugar_mutator_recv_rebind -c -o "$$tmp/ma8.c" "$$tmp/ma8.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen cmethod_cycles 20 cy2.rb; gen cmethod_cycles 40 cy4.rb; \
 	cya=$$(ulimit -t 20; sw -c -o "$$tmp/cy2.c" "$$tmp/cy2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	cyb=$$(ulimit -t 20; sw -c -o "$$tmp/cy4.c" "$$tmp/cy4.rb") || { rm -rf "$$tmp"; exit 1; }; \
@@ -7022,6 +7035,9 @@ scale-test: $(SPINEL_WORK)
 	awk -v a="$$mma" -v b="$$mmb" -v lim="$(MISSING_METHOD_SITES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: missing-method split work at 2x the call sites is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (desugar_missing_method_calls's counted work grew faster than its call sites, as where an undef ask rebuilt the map per site outside the plan frame: see cplan_undef_at and cplan_undef_before)"; exit 1; }; \
+	awk -v a="$$maa" -v b="$$mab" -v lim="$(MUTATOR_ARG_METHODS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
+	  printf "scale-test: mutator receiver rebind work at 2x the classes of one body is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (desugar_mutator_recv_rebind asked every method of a name again at each call of the name: see mrr_callee_assigns)"; exit 1; }; \
 	awk -v a="$$cya" -v b="$$cyb" -v lim="$(CMETHOD_CYCLES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: receiving-class work at 2x a cycle of bare class-method calls is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (a class method in a cycle of bare calls was worked out again on each path into it: see cm_self_cls_visit)"; exit 1; }

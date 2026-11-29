@@ -1,0 +1,9 @@
+"AB"
+-2
+true
+"XY"
+"AB"
+"abab"
+"AB"
+["X", "x"]
+[NoMethodError, "x", NoMethodError]

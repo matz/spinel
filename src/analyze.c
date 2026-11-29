@@ -13473,6 +13473,84 @@ static int sym_to_proc_bind_recv(Compiler *c, int id, int ex) {
   return 1;
 }
 
+/* `expr.to_proc` over a value only the run time knows (a Symbol read out of an
+   Array or a Hash): `(__svq_N = expr; __svq_N.is_a?(Symbol) ?
+   lambda { |r, *a| r.public_send(__svq_N, *a) } : __svq_N.to_proc)`, the
+   Symbol's lambda as a Symbol local's, and the receiver's own to_proc (a
+   Proc, a Method) for anything else. The boxed dispatch had arms for a Proc
+   and a Method alone and raised NoMethodError for the Symbol (#12823). */
+static void proc_param_syms_intern(Compiler *c, int id);
+static int psb_may_be_symbol(Compiler *c, int node);
+static void sv_block_local(NodeTable *nt, const int *parent, int id, const char *vn);
+static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NodeKind ek = nt_kind(nt, ex);
+  /* (an arm of a send by a run-time name is that send's: dyn_send_arms) */
+  if (ek == NK_SymbolNode || nt_safe_nav(nt, id) || nt_int(nt, id, "stp_poly_else", 0) ||
+      nt_int(nt, id, "dyn_arm", 0) || infer_type(c, ex) != TY_POLY) return 0;
+  NT_FOREACH_KIND(nt, NK_BlockArgumentNode, ba)
+    if (nt_ref(nt, ba, "expression") == id) return 0;   /* (`&expr.to_proc`: the block argument's) */
+  /* (only a value a Symbol can reach: a Yielder's or a Method's to_proc is
+     its own, and a send of no name the program knows is refused) */
+  if (!psb_may_be_symbol(c, ex)) return 0;
+  Scope *sc = comp_scope_of(c, id);
+  if (!sc) return 0;
+  char vn[48];
+  snprintf(vn, sizeof vn, "__svq_%s", comp_node_tag(c, id));
+  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+  int base = nt->count;
+  int rds[4];
+  for (int k = 0; k < 4; k++) {
+    rds[k] = nt_new_node(nt, "LocalVariableReadNode");
+    if (rds[k] < 0) return 0;
+    nt_node_set_str(nt, rds[k], "name", vn);
+  }
+  int w = nt_new_node(nt, "LocalVariableWriteNode");
+  int lam = nt_new_node(nt, "CallNode");
+  if (w < 0 || lam < 0) return 0;
+  nt_node_set_str(nt, w, "name", vn);
+  nt_node_set_ref(nt, w, "value", ex);
+  nt_node_set_str(nt, lam, "name", "to_proc");
+  nt_node_set_ref(nt, lam, "receiver", rds[0]);
+  if (line) nt_node_set_int(nt, lam, "node_line", line);
+  comp_grow_node_arrays(c);
+  for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];
+  sym_proc_lambda(c, lam, "public_send", rds[1]);
+  int tp = te_call(nt, rds[2], "to_proc", -1, -1);
+  nt_node_set_int(nt, tp, "stp_poly_else", 1);
+  int els = nt_new_node(nt, "ElseNode");
+  nt_node_set_ref(nt, els, "statements", te_stmts1(nt, tp));
+  int ifn = nt_new_node(nt, "IfNode");
+  nt_node_set_ref(nt, ifn, "predicate", te_call(nt, rds[3], "is_a?", te_args1(nt, te_const(nt, "Symbol")), -1));
+  nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, lam));
+  nt_node_set_ref(nt, ifn, "subsequent", els);
+  int body = nt_new_node(nt, "StatementsNode");
+  int stm[2] = { w, ifn };
+  nt_node_set_arr(nt, body, "body", stm, 2);
+  nt_node_reset(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", body);
+  if (line) nt_node_set_int(nt, id, "node_line", line);
+  if (file) nt_node_set_int(nt, id, "node_file", file);
+  for (int j = base; line && j < nt->count; j++)
+    if (nt_int(nt, j, "node_line", 0) == 0) nt_node_set_int(nt, j, "node_line", line);
+  comp_grow_node_arrays(c);
+  for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];
+  /* the lambda's parameters, as the Symbol local's lambda has them */
+  char pa[64], pr[64];
+  snprintf(pa, sizeof pa, "__svp_a_%s", comp_node_tag(c, lam));
+  snprintf(pr, sizeof pr, "__svp_r_%s", comp_node_tag(c, lam));
+  LocalVar *la = scope_local_intern(sc, pa); if (la) la->is_block_param = 1;
+  LocalVar *lr = scope_local_intern(sc, pr); if (lr) lr->is_block_param = 1;
+  proc_param_syms_intern(c, lam);
+  scope_local_intern(sc, vn);
+  /* (fresh in each run of an enclosing block, as the Symbol local's is: two
+     procs made in one walk keep their own Symbols) */
+  if (*parentp) free(*parentp);
+  *parentp = an_parent_map(nt);
+  if (*parentp) sv_block_local(nt, *parentp, id, vn);
+  return 1;
+}
+
 /* Make `vn` a local of the innermost block or lambda node `id` is in, as the
    parser lists a block's own locals: a block-local is fresh in each run of
    its block, so a proc made in one iteration keeps that iteration's value,
@@ -13572,6 +13650,7 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
     int ex = -1;
     if (is_toproc) {
       if (nt_int(nt, id, "stp_detached", 0)) continue;   /* handed to its block argument, below */
+      if (nt_int(nt, id, "stp_poly_else", 0)) continue;   /* the non-Symbol arm of sym_to_proc_poly_split */
       ex = nt_ref(nt, id, "receiver");
       if (nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "arguments") >= 0) continue;
     }
@@ -13582,6 +13661,7 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
     }
     if (ex < 0 || !nt_type(nt, ex)) continue;
     if (is_toproc && sym_to_proc_bind_recv(c, id, ex)) { changed = 1; continue; }
+    if (is_toproc && sym_to_proc_poly_split(c, id, ex, &parent)) { changed = 1; continue; }
     /* (a literal's lambda is its own lowering's, made before this pass:
        desugar_sym_to_proc_lambda_at) */
     if (nt_kind(nt, ex) != NK_LocalVariableReadNode) continue;
@@ -47430,6 +47510,13 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
       for (int e = 0; e < en; e++) psb_collect(c, els[e], 0, s, depth + 1);
     }
     return;
+  case NK_HashNode:   /* `{ k: :upcase }[:k]`: its values */
+    if (elems) {
+      int en = 0; const int *els = nt_arr(nt, node, "elements", &en);
+      for (int e = 0; e < en; e++)
+        if (nt_kind(nt, els[e]) == NK_AssocNode) psb_collect(c, nt_ref(nt, els[e], "value"), 0, s, depth + 1);
+    }
+    return;
   case NK_InterpolatedSymbolNode:
     if (!elems) s->dyn = 1;
     return;
@@ -47479,6 +47566,13 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
 }
 
 /* A new local read or write of `name`. */
+/* Can `node` evaluate to a Symbol: a literal, or one made at run time? */
+static int psb_may_be_symbol(Compiler *c, int node) {
+  PsbSyms syms; syms.n = 0; syms.dyn = 0;
+  psb_collect(c, node, 0, &syms, 0);
+  return syms.n > 0 || syms.dyn;
+}
+
 static int psb_local(NodeTable *nt, const char *type, const char *name) {
   int n = nt_new_node(nt, type);
   nt_node_set_str(nt, n, "name", name);

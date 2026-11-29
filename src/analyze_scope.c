@@ -15597,6 +15597,21 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
       target = bc_resolve(b, rv); target_known = target != NULL;
     }
     if (target && target[0] == '?') target_known = 0;
+    /* A C extension's declarations, which desugar_cext_decls grafts as classes, modules and constants only after
+       this pass: what they define is defined here too (`module Made` opened first, then Made::Error from C) */
+    if (mode == 0 && rv < 0 && nm && !strncmp(nm, "__cext_", 7) && ac >= 1) {
+      int mod = sp_streq(nm, "__cext_module");
+      const char *cn = bc_sym_arg(nt, av[0]);
+      if (cn && (mod || sp_streq(nm, "__cext_class") || sp_streq(nm, "__cext_reference"))) {
+        bc_define(b, cn);
+        if (mod || sp_streq(nm, "__cext_class")) bc_mod(b, cn, 1)->is_module = mod;
+      }
+      else if (cn && sp_streq(nm, "__cext_constant") && ac >= 2 && bc_sym_arg(nt, av[1])) {
+        char *full = sp_streq(cn, "Object") ? strdup(bc_sym_arg(nt, av[1])) : bc_join(cn, bc_sym_arg(nt, av[1]));
+        bc_define(b, full);
+        free(full);
+      }
+    }
     int a0 = 0;
     const char *m2 = call_sent_name(nt, id, &a0);
     if (mode == 0 && m2 && sp_streq(m2, "const_set") && ac > a0) {

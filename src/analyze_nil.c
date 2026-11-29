@@ -234,15 +234,17 @@ static int nf_ivar_def_list(NF *f, int st, const char *ivn, int mi, int depth) {
   return 0;
 }
 
-/* A raise ends no path normally: it writes every ivar. */
-static int nf_raises(const NodeTable *nt, int n) {
+/* A raise ends no path normally: it writes every ivar. Only raise and fail
+   (a throw is caught by the method's caller, which goes on), and only the
+   Kernel's: an_call_raises knows a program's own `raise` returns. */
+static int nf_raises(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
   n = nt_paren_single(nt, n);
   if (n >= 0 && nt_kind(nt, n) == NK_StatementsNode) {
     int bn = 0; const int *b = nt_arr(nt, n, "body", &bn);
-    return bn > 0 && nf_raises(nt, b[bn - 1]);
+    return bn > 0 && nf_raises(c, b[bn - 1]);
   }
-  const char *cn = n >= 0 && nt_kind(nt, n) == NK_CallNode && nt_ref(nt, n, "receiver") < 0 ? nt_str(nt, n, "name") : NULL;
-  return cn && is_raise_alias(cn);
+  return n >= 0 && an_call_raises(c, n);
 }
 
 /* Does evaluating n, in method mi, write ivar ivn of self on every path
@@ -282,16 +284,16 @@ static int nf_ivar_def(NF *f, int n, const char *ivn, int mi, int depth) {
     int st = nt_ref(nt, n, "statements");
     int els = nt_ref(nt, n, nt_kind(nt, n) == NK_IfNode ? "subsequent" : "else_clause");
     if (st < 0 || els < 0) return 0;
-    return (nf_raises(nt, st) || nf_ivar_def_list(f, st, ivn, mi, depth)) &&
-           (nf_raises(nt, els) || nf_ivar_def(f, els, ivn, mi, depth));
+    return (nf_raises(c, st) || nf_ivar_def_list(f, st, ivn, mi, depth)) &&
+           (nf_raises(c, els) || nf_ivar_def(f, els, ivn, mi, depth));
   }
   case NK_CaseNode: {
     int els = nt_ref(nt, n, "else_clause");
-    if (els < 0 || !(nf_raises(nt, nt_ref(nt, els, "statements")) || nf_ivar_def(f, els, ivn, mi, depth))) return 0;
+    if (els < 0 || !(nf_raises(c, nt_ref(nt, els, "statements")) || nf_ivar_def(f, els, ivn, mi, depth))) return 0;
     int wn = 0; const int *w = nt_arr(nt, n, "conditions", &wn);
     for (int i = 0; i < wn; i++) {
       int ws = nt_ref(nt, w[i], "statements");
-      if (!nf_raises(nt, ws) && !nf_ivar_def_list(f, ws, ivn, mi, depth)) return 0;
+      if (!nf_raises(c, ws) && !nf_ivar_def_list(f, ws, ivn, mi, depth)) return 0;
     }
     return 1;
   }
@@ -622,20 +624,17 @@ static int nf_derefs(Compiler *c, int n, const char *nm, int depth) {
   }
 }
 /* A statement that leaves the list: `return`, `next`, `break`, `raise` */
-static int nf_is_jump(const NodeTable *nt, int s) {
+static int nf_is_jump(Compiler *c, int s) {
+  const NodeTable *nt = c->nt;
   s = nt_paren_single(nt, s);
   if (s < 0) return 0;
   if (nt_kind(nt, s) == NK_StatementsNode) {
     int n = 0; const int *b = nt_arr(nt, s, "body", &n);
-    return n > 0 && nf_is_jump(nt, b[n - 1]);
+    return n > 0 && nf_is_jump(c, b[n - 1]);
   }
   NodeKind k = nt_kind(nt, s);
   if (k == NK_ReturnNode || k == NK_NextNode || k == NK_BreakNode) return 1;
-  if (k == NK_CallNode && nt_ref(nt, s, "receiver") < 0) {
-    const char *cn = nt_str(nt, s, "name");
-    return cn && is_diverging_call(cn);
-  }
-  return 0;
+  return an_call_diverges(c, s);
 }
 /* `return unless nm` / `raise ... if nm.nil?`: after it, nm is not nil */
 static int nf_exit_guard(Compiler *c, int s, const char *nm) {
@@ -644,10 +643,10 @@ static int nf_exit_guard(Compiler *c, int s, const char *nm) {
   if (s < 0) return 0;
   NodeKind k = nt_kind(nt, s);
   if (k == NK_OrNode)   /* `nm or return` */
-    return nf_is_jump(nt, nt_ref(nt, s, "right")) && nf_truthy_implies(c, nt_ref(nt, s, "left"), nm);
+    return nf_is_jump(c, nt_ref(nt, s, "right")) && nf_truthy_implies(c, nt_ref(nt, s, "left"), nm);
   if (k != NK_IfNode && k != NK_UnlessNode) return 0;
   int els = nt_ref(nt, s, k == NK_IfNode ? "subsequent" : "else_clause");
-  if (els >= 0 || !nf_is_jump(nt, nt_ref(nt, s, "statements"))) return 0;
+  if (els >= 0 || !nf_is_jump(c, nt_ref(nt, s, "statements"))) return 0;
   int p = nt_ref(nt, s, "predicate");
   return k == NK_IfNode ? nf_falsy_implies(c, p, nm) : nf_truthy_implies(c, p, nm);
 }
@@ -2117,7 +2116,7 @@ void an_nil_facts(Compiler *c) {
         const char *nm = nt_str(nt, r, "name");
         LocalVar *lv = nf_local_of(&f, r, nm);
         if (!lv || lv->is_param || lv->is_block_param || !nf_open(lv->obj_may_nil) || !nf_tracked(c, lv->type)) continue;
-        if (du_read_maybe_unset(nt, f.par, &f.dp, r, nm)) nf_set(&f, &lv->obj_may_nil, NFW_UNSET);
+        if (du_read_maybe_unset(c, f.par, &f.dp, r, nm)) nf_set(&f, &lv->obj_may_nil, NFW_UNSET);
       }
     du_memo_free();
   }

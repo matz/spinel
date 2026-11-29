@@ -21879,12 +21879,7 @@ static int isa_node_diverges(Compiler *c, int node) {
       k == NK_ReturnNode || k == NK_RedoNode) return 1;
   /* a bare `raise` / `raise E` (or exit/abort/throw) also diverges, so a
      `raise unless v.is_a?(K)` guard proves K for the fall-through (#3150). */
-  if (k == NK_CallNode) {
-    const char *cn = nt_str(nt, node, "name");
-    if (cn && nt_ref(nt, node, "receiver") < 0 &&
-        is_diverging_call(cn))
-      return 1;
-  }
+  if (an_call_diverges(c, node)) return 1;
   if (k == NK_StatementsNode) {
     int n = 0; const int *bb = nt_arr(nt, node, "body", &n);
     return n > 0 && isa_node_diverges(c, bb[n - 1]);
@@ -25185,15 +25180,6 @@ static int an_local_aliases_reach(const ALocalAliases *t, int si, const char *fr
    shared ivar)? */
 static int strbuf_container_stores_string(Compiler *c, const char *contn, Scope *conts);
 static int strbuf_container_stores_nonstring(Compiler *c, const char *contn, Scope *conts);
-/* A receiverless builtin raise leaves no value for a tail to share.
-   An override in the enclosing class's chain can return a value. */
-static int an_call_raises(Compiler *c, int node) {
-  const NodeTable *nt = c->nt;
-  return node >= 0 && nt_kind(nt, node) == NK_CallNode && nt_ref(nt, node, "receiver") < 0 &&
-         nt_str(nt, node, "name") && is_raise_alias(nt_str(nt, node, "name")) &&
-         !an_bare_call_class_owned(c, node) &&
-         call_target(c, node, -1, nt_str(nt, node, "name"), CT_TOP, NULL) < 0;
-}
 /* Is the last statement of statement list `st` a shared handle's slot
    (an_arg_is_shared_handle)? */
 static int an_stmts_last_shared(Compiler *c, int st) {
@@ -42060,10 +42046,11 @@ static int mark_nullable_params_of_zsuper(Compiler *c, int id, int mi) {
    assignment under a modifier `if`) answered 0. A read is covered when an
    earlier statement of a list around it writes the local on every path; any
    other read may see the slot unassigned. */
-static int du_writes(const NodeTable *nt, int n, const char *nm, int depth);
-static int du_list_writes(const NodeTable *nt, int stmts, const char *nm, int depth) {
+static int du_writes(Compiler *c, int n, const char *nm, int depth);
+static int du_list_writes(Compiler *c, int stmts, const char *nm, int depth) {
+  const NodeTable *nt = c->nt;
   int bn = 0; const int *b = stmts >= 0 ? nt_arr(nt, stmts, "body", &bn) : NULL;
-  for (int i = 0; i < bn; i++) if (du_writes(nt, b[i], nm, depth + 1)) return 1;
+  for (int i = 0; i < bn; i++) if (du_writes(c, b[i], nm, depth + 1)) return 1;
   return 0;
 }
 /* Does pattern `n` bind local `nm` when it matches? A pattern that binds
@@ -42084,7 +42071,8 @@ static int du_pattern_binds(const NodeTable *nt, int n, const char *nm, int dept
   return 0;
 }
 /* Does evaluating node `n` write local `nm` on every path through it? */
-static int du_writes(const NodeTable *nt, int n, const char *nm, int depth) {
+static int du_writes(Compiler *c, int n, const char *nm, int depth) {
+  const NodeTable *nt = c->nt;
   if (n < 0 || depth > 64) return 0;
   switch (nt_kind(nt, n)) {
   case NK_LocalVariableWriteNode: case NK_LocalVariableOrWriteNode:
@@ -42097,76 +42085,77 @@ static int du_writes(const NodeTable *nt, int n, const char *nm, int depth) {
     if (wn && sp_streq(wn, nm)) return wk != NK_LocalVariableAndWriteNode;
     /* the value of `||=` and `&&=` runs only on one side of the test */
     if (wk == NK_LocalVariableOrWriteNode || wk == NK_LocalVariableAndWriteNode) return 0;
-    return du_writes(nt, nt_ref(nt, n, "value"), nm, depth + 1);
+    return du_writes(c, nt_ref(nt, n, "value"), nm, depth + 1);
   }
   case NK_MultiWriteNode: case NK_MultiTargetNode: {
     const char *keys[] = { "lefts", "rights" };
     for (int k = 0; k < 2; k++) {
       int ln = 0; const int *l = nt_arr(nt, n, keys[k], &ln);
-      for (int i = 0; i < ln; i++) if (du_writes(nt, l[i], nm, depth + 1)) return 1;
+      for (int i = 0; i < ln; i++) if (du_writes(c, l[i], nm, depth + 1)) return 1;
     }
     int r = nt_ref(nt, n, "rest");
-    if (r >= 0 && du_writes(nt, nt_kind(nt, r) == NK_SplatNode ? nt_ref(nt, r, "expression") : r, nm, depth + 1))
+    if (r >= 0 && du_writes(c, nt_kind(nt, r) == NK_SplatNode ? nt_ref(nt, r, "expression") : r, nm, depth + 1))
       return 1;
-    return du_writes(nt, nt_ref(nt, n, "value"), nm, depth + 1);
+    return du_writes(c, nt_ref(nt, n, "value"), nm, depth + 1);
   }
-  case NK_StatementsNode: return du_list_writes(nt, n, nm, depth);
+  case NK_StatementsNode: return du_list_writes(c, n, nm, depth);
   /* `case v in ...` (and `v => pat`, lowered to one) writes the name when
      every arm's pattern binds it or its body writes it, and the case has no
      else -- CRuby raises NoMatchingPatternError then -- or an else that
      writes it or raises */
   case NK_CaseMatchNode: {
-    if (du_writes(nt, nt_ref(nt, n, "predicate"), nm, depth + 1)) return 1;
+    if (du_writes(c, nt_ref(nt, n, "predicate"), nm, depth + 1)) return 1;
     int wn = 0; const int *w = nt_arr(nt, n, "conditions", &wn);
     if (wn < 1) return 0;
     for (int i = 0; i < wn; i++)
       if (!du_pattern_binds(nt, nt_ref(nt, w[i], "pattern"), nm, depth + 1) &&
-          !du_writes(nt, nt_ref(nt, w[i], "statements"), nm, depth + 1)) return 0;
+          !du_writes(c, nt_ref(nt, w[i], "statements"), nm, depth + 1)) return 0;
     int els = nt_ref(nt, n, "else_clause");
     if (els < 0) return 1;
-    if (du_writes(nt, els, nm, depth + 1)) return 1;
+    if (du_writes(c, els, nm, depth + 1)) return 1;
     int es = nt_ref(nt, els, "statements");
     int en = 0; const int *eb = es >= 0 ? nt_arr(nt, es, "body", &en) : NULL;
     if (!eb || en < 1 || nt_kind(nt, eb[en - 1]) != NK_CallNode) return 0;
-    const char *rn = nt_str(nt, eb[en - 1], "name");
-    return rn && sp_streq(rn, "raise") && nt_ref(nt, eb[en - 1], "receiver") < 0;
+    return an_call_diverges(c, eb[en - 1]);
   }
   /* `v => [a, b]` binds the pattern's names, or raises */
   case NK_MatchRequiredNode:
-    return du_writes(nt, nt_ref(nt, n, "value"), nm, depth + 1) ||
+    return du_writes(c, nt_ref(nt, n, "value"), nm, depth + 1) ||
            du_pattern_binds(nt, nt_ref(nt, n, "pattern"), nm, depth + 1);
-  case NK_ParenthesesNode: return du_writes(nt, nt_ref(nt, n, "body"), nm, depth + 1);
+  case NK_ParenthesesNode: return du_writes(c, nt_ref(nt, n, "body"), nm, depth + 1);
   case NK_BeginNode: {
     /* an ensure always runs; a rescue can finish the begin without the
        body's write, but without one an exception skips what follows */
     int en = nt_ref(nt, n, "ensure_clause");
-    if (en >= 0 && du_writes(nt, nt_ref(nt, en, "statements"), nm, depth + 1)) return 1;
+    if (en >= 0 && du_writes(c, nt_ref(nt, en, "statements"), nm, depth + 1)) return 1;
     if (nt_ref(nt, n, "rescue_clause") >= 0) return 0;
-    return du_writes(nt, nt_ref(nt, n, "statements"), nm, depth + 1);
+    return du_writes(c, nt_ref(nt, n, "statements"), nm, depth + 1);
   }
   case NK_IfNode: case NK_UnlessNode: {
-    if (du_writes(nt, nt_ref(nt, n, "predicate"), nm, depth + 1)) return 1;
+    if (du_writes(c, nt_ref(nt, n, "predicate"), nm, depth + 1)) return 1;
     int els = nt_ref(nt, n, nt_kind(nt, n) == NK_IfNode ? "subsequent" : "else_clause");
-    return els >= 0 && du_writes(nt, nt_ref(nt, n, "statements"), nm, depth + 1) &&
-           du_writes(nt, els, nm, depth + 1);
+    return els >= 0 && du_writes(c, nt_ref(nt, n, "statements"), nm, depth + 1) &&
+           du_writes(c, els, nm, depth + 1);
   }
-  case NK_ElseNode: return du_writes(nt, nt_ref(nt, n, "statements"), nm, depth + 1);
+  case NK_ElseNode: return du_writes(c, nt_ref(nt, n, "statements"), nm, depth + 1);
   case NK_CaseNode: {
-    if (du_writes(nt, nt_ref(nt, n, "predicate"), nm, depth + 1)) return 1;
+    if (du_writes(c, nt_ref(nt, n, "predicate"), nm, depth + 1)) return 1;
     int els = nt_ref(nt, n, "else_clause");
-    if (els < 0 || !du_writes(nt, els, nm, depth + 1)) return 0;
+    if (els < 0 || !du_writes(c, els, nm, depth + 1)) return 0;
     int wn = 0; const int *w = nt_arr(nt, n, "conditions", &wn);
     for (int i = 0; i < wn; i++)
-      if (!du_writes(nt, nt_ref(nt, w[i], "statements"), nm, depth + 1)) return 0;
+      if (!du_writes(c, nt_ref(nt, w[i], "statements"), nm, depth + 1)) return 0;
     return 1;
   }
-  case NK_AndNode: case NK_OrNode: return du_writes(nt, nt_ref(nt, n, "left"), nm, depth + 1);
-  case NK_WhileNode: case NK_UntilNode: return du_writes(nt, nt_ref(nt, n, "predicate"), nm, depth + 1);
+  case NK_AndNode: case NK_OrNode: return du_writes(c, nt_ref(nt, n, "left"), nm, depth + 1);
+  case NK_WhileNode: case NK_UntilNode: return du_writes(c, nt_ref(nt, n, "predicate"), nm, depth + 1);
   case NK_CallNode: {
-    if (du_writes(nt, nt_ref(nt, n, "receiver"), nm, depth + 1)) return 1;
+    if (du_writes(c, nt_ref(nt, n, "receiver"), nm, depth + 1)) return 1;
+    /* a safe navigation skips its arguments on a nil receiver */
+    if (nt_safe_nav(nt, n)) return 0;
     int a = nt_ref(nt, n, "arguments");
     int an = 0; const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-    for (int i = 0; i < an; i++) if (du_writes(nt, av[i], nm, depth + 1)) return 1;
+    for (int i = 0; i < an; i++) if (du_writes(c, av[i], nm, depth + 1)) return 1;
     return 0;
   }
   default: return 0;
@@ -42182,7 +42171,8 @@ static int du_writes(const NodeTable *nt, int n, const char *nm, int depth) {
    times is scanned once per local (scale-test's flat programs). */
 typedef struct { int stmts; const char *nm; int first; } DUMemo;
 static DUMemo *du_memo; static int du_memo_cap, du_memo_n;
-static int du_first_write(const NodeTable *nt, int stmts, const char *nm) {
+static int du_first_write(Compiler *c, int stmts, const char *nm) {
+  const NodeTable *nt = c->nt;
   unsigned h = 2166136261u ^ (unsigned)stmts;
   for (const char *q = nm; *q; q++) { h ^= (unsigned char)*q; h *= 16777619u; }
   if (du_memo_n * 2 >= du_memo_cap) {
@@ -42206,7 +42196,7 @@ static int du_first_write(const NodeTable *nt, int stmts, const char *nm) {
   }
   int bn = 0; const int *b = nt_arr(nt, stmts, "body", &bn);
   int first = bn;
-  for (int i = 0; i < bn; i++) if (du_writes(nt, b[i], nm, 0)) { first = i; break; }
+  for (int i = 0; i < bn; i++) if (du_writes(c, b[i], nm, 0)) { first = i; break; }
   du_memo[j].stmts = stmts; du_memo[j].nm = nm; du_memo[j].first = first; du_memo_n++;
   return first;
 }
@@ -42284,7 +42274,8 @@ static int du_stmt_index(const NodeTable *nt, const int *par, DUPos *dp, int p, 
   }
   return dp->pos[cur];
 }
-int du_read_maybe_unset(const NodeTable *nt, const int *par, DUPos *dp, int rd, const char *nm) {
+int du_read_maybe_unset(Compiler *c, const int *par, DUPos *dp, int rd, const char *nm) {
+  const NodeTable *nt = c->nt;
   int cur = rd, below = -1;
   for (int guard = 0; guard < 4096; guard++) {
     int p = par[cur];
@@ -42311,7 +42302,7 @@ int du_read_maybe_unset(const NodeTable *nt, const int *par, DUPos *dp, int rd, 
     }
     if (pk == NK_StatementsNode) {
       int bn = 0; nt_arr(nt, p, "body", &bn);
-      int first = du_first_write(nt, p, nm);
+      int first = du_first_write(c, p, nm);
       /* the read inside or before that write's own statement is not covered */
       int at = du_stmt_index(nt, par, dp, p, cur);
       if (at >= 0 && at <= first) first = -1;
@@ -43383,7 +43374,7 @@ static void mark_nullable_int_locals(Compiler *c) {
         if (!dp.pos || !dp.done) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
         for (int k = 0; k < nt->count; k++) dp.pos[k] = -1;
       }
-      if (du_read_maybe_unset(nt, par, &dp, r, nm)) { lv->maybe_unset = 1; lv->nullable_int = 1; }
+      if (du_read_maybe_unset(c, par, &dp, r, nm)) { lv->maybe_unset = 1; lv->nullable_int = 1; }
     }
     free(par); free(dp.pos); free(dp.done);
     du_memo_free();
@@ -45322,14 +45313,10 @@ static void desugar_diverging_args(Compiler *c) {
     const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
     for (int i = 0; i < n && k < 0; i++) {
       if (nt_kind(nt, av[i]) == NK_SplatNode) break;
-      const char *dn = nt_kind(nt, av[i]) == NK_CallNode && nt_ref(nt, av[i], "receiver") < 0 ? nt_str(nt, av[i], "name") : NULL;
-      if (dn && is_diverging_call(dn)) k = i;
+      /* (a parenthesised one is left: its operand order is another shape) */
+      if (nt_kind(nt, av[i]) == NK_CallNode && an_call_diverges(c, av[i])) k = i;
     }
-    int own = k < 0 || an_bare_call_class_owned(c, av[k]);
-    for (int i = 0; !own && i < c->nscopes; i++)
-      own = c->scopes[i].class_id < 0 && c->scopes[i].def_node >= 0 && c->scopes[i].name &&
-            sp_streq(c->scopes[i].name, nt_str(nt, av[k], "name"));
-    if (own) continue;
+    if (k < 0) continue;
     int *st = malloc(sizeof(int) * (size_t)(n + 2)), ns = 0, recv = nt_ref(nt, id, "receiver");
     if (!st) continue;
     if (recv >= 0 && subtree_has_side_effect(c, recv)) st[ns++] = recv;

@@ -10819,6 +10819,13 @@ int an_call_diverges(Compiler *c, int id) {
   mtab_pop(c, mt_was);
   return diverges;
 }
+/* ...and a bare raise or fail that reaches Kernel's: what raises into a
+   rescue (a throw is caught by a caller that goes on, an exit is not
+   rescued by a plain rescue) */
+int an_call_raises(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  return an_call_diverges(c, id) && is_raise_alias(nt_str(nt, nt_paren_single(nt, id), "name"));
+}
 /* Whether call `w`, named `wn`, can run a method the program defines: a
    receiverless call (or one on self) when some user method has the name; a
    user object whose class chain defines it; a class or module whose chain
@@ -13068,13 +13075,7 @@ TyKind infer_uncached(Compiler *c, int id) {
        comes from the rescue arms alone, so their type must not widen (#2739) */
     if (body >= 0 && nt_ref(nt, id, "rescue_clause") >= 0) {
       int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
-      if (bn > 0 && bs) {
-        const char *lt = nt_type(nt, bs[bn - 1]);
-        const char *lnm = (lt && sp_streq(lt, "CallNode")) ? nt_str(nt, bs[bn - 1], "name") : NULL;
-        if (lnm && (is_raise_alias(lnm)) &&
-            nt_ref(nt, bs[bn - 1], "receiver") < 0)
-          r = TY_VOID;
-      }
+      if (bn > 0 && bs && an_call_raises(c, bs[bn - 1])) r = TY_VOID;
     }
     /* An empty container body reads UNKNOWN for want of an element type, not
        because it diverges. Left as "no value" the begin took the handler's
@@ -13172,14 +13173,7 @@ TyKind infer_uncached(Compiler *c, int id) {
       if (an_empty_container_kind(c, e)) return TY_POLY;
       /* a KNOWN diverging form never produces a try value however the
          fixpoint settles: keep the rescue arm's type for it */
-      NodeKind ety_k = nt_kind(nt, e);
-      if (ety_k == NK_CallNode && nt_ref(nt, e, "receiver") < 0) {
-        const char *en = nt_str(nt, e, "name");
-        if (en && (sp_streq(en, "throw") || sp_streq(en, "raise") ||
-                   sp_streq(en, "exit") || sp_streq(en, "abort") ||
-                   sp_streq(en, "exit!")))
-          return rt;
-      }
+      if (an_call_diverges(c, e)) return rt;
       return (rt == TY_UNKNOWN || rt == TY_VOID) ? rt : TY_POLY;
     }
     return ty_unify(et, rt);

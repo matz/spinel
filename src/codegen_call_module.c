@@ -408,8 +408,7 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       buf_puts(b, "sp_file_chown("); emit_path_expr(c, argv[2], b); buf_puts(b, ", ");
       for (int ci = 0; ci < 2; ci++) {
         if (ci) buf_puts(b, ", ");
-        if (nt_kind(nt, argv[ci]) == NK_NilNode) buf_puts(b, "-1LL");
-        else emit_int_expr(c, argv[ci], b);
+        emit_chown_id(c, argv[ci], b);
       }
       buf_puts(b, ")"); return 1;
     }

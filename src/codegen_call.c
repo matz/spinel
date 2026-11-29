@@ -23485,7 +23485,8 @@ static int emit_bivar_copy_wrap(Compiler *c, int id, Buf *b) {
     ret = rt;
     dboxed = 0;
   }
-  emit_ctype(c, ret, b); buf_printf(b, " %s = %s", dn, call.p ? call.p : "");
+  /* (a String copy the site keeps as its handle: the copy arm answers bytes) */
+  emit_ctype(c, ret, b); buf_printf(b, ret == TY_STRBUF ? " %s = SP_STR_HDL(%s)" : " %s = %s", dn, call.p ? call.p : "");
   free(pre.p); free(guard.p); free(call.p);
   buf_printf(b, dboxed ? "; SP_GC_ROOT_RBVAL(%s); " : "; SP_GC_ROOT(%s); ", dn);
   if (boxed_copy == 2 && !is_object_copy(nm))

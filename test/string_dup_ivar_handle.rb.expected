@@ -1,0 +1,4 @@
+["first copy", "second"]
+["first", "second"]
+[["a\x00b", "ASCII-8BIT", true, "orig"], ["a\x00b!", "ASCII-8BIT", false, "copy"], ["a\x00b?", "ASCII-8BIT", false, "orig"], ["a\x00b", "ASCII-8BIT", true, "orig"], ["e", "UTF-8", false, nil]]
+["a\x00b", "orig", "a\x00bh", "orig"]

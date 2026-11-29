@@ -1,0 +1,13 @@
+"ab\n"
+"cd;"
+"ef"
+"\ngh"
+nil
+4
+3
+-1
+5
+3
+nil
+"no implicit conversion of Integer into String"
+1

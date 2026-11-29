@@ -13077,6 +13077,12 @@ void arysub_box_id(Compiler *c, TyKind t, Buf *b) {
 }
 
 int program_has_arysub(Compiler *c) { return c->has_arysub; }
+/* a class of the program's is a blank slate (class X < BasicObject) */
+int program_has_blank_slate(Compiler *c) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (class_is_blank_slate(c, k) && !comp_class_is_module(c, &c->classes[k])) return 1;
+  return 0;
+}
 /* The key a switch over the classes of the boxed object _t<tv> takes: its
    cls_id, a sentinel no class matches for anything but an object, and for
    an Array, Hash or String subclass instance, boxed as its builtin, the
@@ -15962,9 +15968,25 @@ static void emit_inspect_walk(Compiler *c, int any_anon, int any_obj, int any_oa
 /* The name of a program class by its id, which a class value is asked for too
    (the C extension bridge, pack, a poly value's class): written wherever a
    program class exists, among the object switches or, with none, alone. */
-static void emit_obj_cls_name_rt(Buf *b) {
+static void emit_obj_cls_name_rt(Compiler *c, Buf *b) {
   buf_puts(b, "static const char *sp_obj_cls_name_rt(int cls_id) {\n"
               "  sp_Class _c = {cls_id}; return sp_class_to_s(_c);\n}\n");
+  /* the blank slates (class X < BasicObject) and the universal names each
+     answers through its own chain: a boxed respond_to? (a defined?)
+     answers Object's universal names for any other object (#12789) */
+  if (!program_has_blank_slate(c)) return;
+  buf_puts(b, "static int sp_blank_slate_rt(int cls_id, const char *m) {\n  switch (cls_id) {\n");
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!class_is_blank_slate(c, k) || comp_class_is_module(c, &c->classes[k])) continue;
+    buf_printf(b, "  case %d: return !sp_str_in_list(m, (const char *const[]){ ", k);
+    for (int u = 0; respond_universal_all[u]; u++)
+      if (call_target(c, -1, k, respond_universal_all[u], 0, NULL) >= 0 ||
+          call_attr_target(c, -1, k, respond_universal_all[u], CT_ATTR, NULL)) {
+        buf_puts(b, "\""); emit_c_escaped(b, respond_universal_all[u]); buf_puts(b, "\", ");
+      }
+    buf_puts(b, "NULL });\n");
+  }
+  buf_puts(b, "  }\n  return 0;\n}\n");
 }
 /* A #to_s or #inspect that yields has no function of its own, only its
    proc-form clone: its arm calls that with no block, and renders the box it
@@ -16142,7 +16164,7 @@ static void emit_obj_inspect_dispatch(Compiler *c, Buf *b) {
                    "static const char *sp_obj_to_path_sw(int cls_id, void *p)",
                    TY_STRING, "return NULL;");
   if (c->uses_kconv || c->uses_kw_to_hash || c->uses_blk_conv) emit_kconv_bridge(c, b);
-  emit_obj_cls_name_rt(b);
+  emit_obj_cls_name_rt(c, b);
   /* the switch is built aside: the walk's table, built with it, comes first */
   Buf sw; memset(&sw, 0, sizeof sw);
   Buf irows; memset(&irows, 0, sizeof irows);
@@ -20106,6 +20128,7 @@ void emit_regex_section(Compiler *c, Buf *b) {
     if (c->uses_kconv || c->uses_kw_to_hash || c->uses_blk_conv) buf_puts(b, "  sp_obj_conv_fn = sp_obj_conv_sw;\n");
   }
   if (c->nclasses > 0) buf_puts(b, "  sp_obj_cls_name_fn = sp_obj_cls_name_rt;\n");
+  if (c->nclasses > 0 && program_has_blank_slate(c)) buf_puts(b, "  sp_blank_slate_fn = sp_blank_slate_rt;\n");   /* #12789 */
   if (program_has_arysub(c)) buf_puts(b, "  sp_bsub_cls_fn = sp_bsub_cls_of;\n");   /* #7449 */
   if (g_needs_class_machinery && comp_reopens_cv_builtin(c)) buf_puts(b, "  sp_cls_reopen_fn = sp_cls_reopen;\n");
   if (g_needs_class_machinery && program_has_masquerade(c))
@@ -25427,7 +25450,7 @@ static void emit_obj_dispatchers(Compiler *c, Buf *body) {
   /* with the switches it is written among them; a program class that has no
      switch still has a name */
   if (g_emit_obj_dispatch) emit_obj_inspect_dispatch(c, body);
-  else if (c->nclasses > 0) emit_obj_cls_name_rt(body);
+  else if (c->nclasses > 0) emit_obj_cls_name_rt(c, body);
   emit_obj_to_hash_dispatch(c, body);
   emit_obj_to_json_dispatch(c, body);
   emit_obj_to_h_dispatch(c, body);
@@ -25936,6 +25959,7 @@ char *codegen_program(const NodeTable *nt) {
       buf_puts(&b, "static int sp_obj_conv_sw(int cls_id, void *p, int which, sp_RbVal *out) SP_COLD SP_NOINLINE;\n");
   }
   if (c->nclasses > 0) buf_puts(&b, "static const char *sp_obj_cls_name_rt(int cls_id) SP_COLD SP_NOINLINE;\n");
+  if (c->nclasses > 0 && program_has_blank_slate(c)) buf_puts(&b, "static int sp_blank_slate_rt(int cls_id, const char *m) SP_COLD SP_NOINLINE;\n");
 
   /* method prototypes (scope 0 is top-level) */
   /* A proc form is named only by a poly dispatch, which is emitted later, so

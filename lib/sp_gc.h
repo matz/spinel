@@ -780,6 +780,10 @@ extern const char *(*sp_obj_cls_name_fn)(int cls_id);
    scan-function table names it, -1 for a plain one. NULL in a program with
    no such class. */
 extern int (*sp_bsub_cls_fn)(sp_RbVal v);
+/* is program class cls_id a blank slate (class X < BasicObject) that lacks
+   method m: Object's universal names are not its (generated
+   sp_blank_slate_rt). NULL in a program with no such class. */
+extern int (*sp_blank_slate_fn)(int cls_id, const char *m);
 /* the class id Ruby sees for a user class id: a synthesized singleton class
    answers as the class it hides behind (generated sp_cls_visible) */
 extern int (*sp_cls_visible_fn)(int cls_id);

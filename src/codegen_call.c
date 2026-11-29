@@ -36213,6 +36213,18 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
     if (!foldable) return -1;
     resolved = 1; yes = include_all;
   }
+  /* a boxed receiver that may hold a blank slate's object (class X <
+     BasicObject) lacking the name: Object's universal names are not its,
+     so the run time answers (sp_poly_responds_builtin, which asks the
+     generated sp_blank_slate_rt). `defined?(b.freeze)` where b may be such
+     an object or a Hash answered "method" for the object (#12789). */
+  if (!resolved && (rt == TY_POLY || rt == TY_UNKNOWN) && !basicobject_own_method(qm) && program_has_blank_slate(c)) {
+    int in_uni = 0;
+    for (int u = 0; uni[u] && !in_uni; u++) in_uni = sp_streq(qm, uni[u]);
+    for (int k = 0; in_uni && k < c->nclasses; k++)
+      if (class_is_blank_slate(c, k) && !comp_class_is_module(c, &c->classes[k]) &&
+          call_target(c, -1, k, qm, 0, NULL) < 0 && !call_attr_target(c, -1, k, qm, CT_ATTR, NULL)) return -1;
+  }
   for (int u = 0; !resolved && uni[u]; u++) if (sp_streq(qm, uni[u])) { yes = resolved = 1; break; }
   /* an Array (Hash) subclass instance answers Array's (Hash's) names (#7449) */
   if (!resolved && recv >= 0 && comp_ty_ary_root(c, rt) >= 0 &&

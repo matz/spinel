@@ -2521,7 +2521,14 @@ static sp_bool sp_poly_responds_builtin(sp_RbVal v, const char *m) {
     "size", "string", "to_a", "values_at", NULL };
   const char *cn;
   if (!m) return 0;
-  if (sp_str_in_list(m, uni)) return 1;
+  if (sp_str_in_list(m, uni)) {
+    /* a blank slate's object (class X < BasicObject) answers BasicObject's
+       own names and its class's, not Object's (#12789) */
+    if (sp_blank_slate_fn && v.tag == SP_TAG_OBJ && v.cls_id >= 0 && sp_blank_slate_fn(v.cls_id, m))
+      return sp_str_in_list(m, (const char *const[]){ "==", "!=", "!", "equal?", "instance_eval",
+                                                       "instance_exec", "__send__", "__id__", NULL });
+    return 1;
+  }
   cn = sp_poly_class_name(v);
   if (!cn) return 0;
   /* an Array subclass instance boxed as its Array answers Array's names

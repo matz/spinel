@@ -22384,7 +22384,6 @@ static void mark_empty_array_operands(Compiler *c) {
    types as the bare-container default (poly array / STR_POLY hash), the same
    thing `x = []; x` returns. Skipped when the method has explicit returns:
    their unification (`return [1]` elsewhere) should keep narrowing. */
-static int an_subtree_has_return(const NodeTable *nt, int n, int depth);
 static void mark_empty_literal_tails(Compiler *c) {
   if (!c->empty_arr_recv || !c->empty_hash_recv) return;
   const NodeTable *nt = c->nt;
@@ -22432,7 +22431,7 @@ static void mark_empty_literal_tails(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_BlockNode, blk) {
     int bs = nt_ref(nt, blk, "body");
     if (bs < 0 || nt_kind(nt, bs) != NK_StatementsNode) continue;
-    if (an_subtree_has_return(nt, bs, 0)) continue;
+    if (subtree_has_return(nt, bs, -1)) continue;
     MARK_EMPTY_TAIL(bs, 1);
   }
   /* A block whose tail is `next v` hands back v as its value, so an empty
@@ -28693,19 +28692,6 @@ static int strbuf_demand_elem_arg(Compiler *c, int an) {
   else r = strbuf_container_source_walk(c, rr, 0, SB_DEMAND);
   sb_elem_nactive--;
   return r;
-}
-/* (a subtree too deep to walk counts as one with a return) */
-static int an_subtree_has_return(const NodeTable *nt, int n, int depth) {
-  if (n < 0) return 0;
-  if (depth > 200) return 1;
-  NodeKind k = nt_kind(nt, n);
-  if (k == NK_ReturnNode) return 1;
-  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return 0;
-  const SpNode *nd = &nt->nodes[n];
-  for (int i = 0; i < nd->nr; i++) if (an_subtree_has_return(nt, nd->r[i].ref, depth + 1)) return 1;
-  for (int i = 0; i < nd->na; i++)
-    for (int j = 0; j < nd->a[i].n; j++) if (an_subtree_has_return(nt, nd->a[i].ids[j], depth + 1)) return 1;
-  return 0;
 }
 /* A String builtin answering a new Array of new Strings nothing else holds
    (`s.split(",")`, `s.scan(re)`, `s.lines`, `s.chars`), or Dir's listing

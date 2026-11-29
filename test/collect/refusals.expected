@@ -2436,6 +2436,20 @@ spinel: test/reject/top_def_calls_main_singleton_class_self.rb:6: a top-level me
 spinel: test/reject/top_def_calls_main_singleton_def_self.rb:7: a top-level method's self is not modelled: this call finds main's singleton method when the method runs on main and Object's when it runs on another object
 == test/reject/top_def_calls_main_singleton_def_self.rb [promote] rc=1
 spinel: test/reject/top_def_calls_main_singleton_def_self.rb:7: a top-level method's self is not modelled: this call finds main's singleton method when the method runs on main and Object's when it runs on another object
+== test/reject/top_def_receiver_binding.rb [default] rc=1
+spinel: test/reject/top_def_receiver_binding.rb:4: unsupported binding is unsupported (no reified local environment in an AOT binary; only binding.local_variable_get(:name) for an in-scope name is): node N (CallNode `binding`) recv=SelfNode/ty50 argc=0
+== test/reject/top_def_receiver_binding.rb [promote] rc=1
+spinel: test/reject/top_def_receiver_binding.rb:4: unsupported binding is unsupported (no reified local environment in an AOT binary; only binding.local_variable_get(:name) for an in-scope name is): node N (CallNode `binding`) recv=SelfNode/ty50 argc=0
+== test/reject/top_def_receiver_private_kernel_method_with_args.rb [default] rc=1
+spinel: test/reject/top_def_receiver_private_kernel_method_with_args.rb:8: unsupported call: node N (CallNode `set_trace_func`) recv=-/ty-1 argc=1 arg0ty2
+spinel: 1 refusal, nothing written
+== test/reject/top_def_receiver_private_kernel_method_with_args.rb [promote] rc=1
+spinel: test/reject/top_def_receiver_private_kernel_method_with_args.rb:8: unsupported call: node N (CallNode `set_trace_func`) recv=-/ty-1 argc=1 arg0ty2
+spinel: 1 refusal, nothing written
+== test/reject/top_def_self_beside_unplaced_visibility_word.rb [default] rc=1
+spinel: test/reject/top_def_self_beside_unplaced_visibility_word.rb:9: a call on another object of a top-level method that reads its self, where a visibility word of the method that the program does not place (in a method body or a lambda) may have run: the method's visibility at the call is not tracked
+== test/reject/top_def_self_beside_unplaced_visibility_word.rb [promote] rc=1
+spinel: test/reject/top_def_self_beside_unplaced_visibility_word.rb:9: a call on another object of a top-level method that reads its self, where a visibility word of the method that the program does not place (in a method body or a lambda) may have run: the method's visibility at the call is not tracked
 == test/reject/toplevel_include_yield_ivar_target.rb [default] rc=1
 spinel: test/reject/toplevel_include_yield_ivar_target.rb:9: an instance variable of a builtin value as a multiple-assignment target: assign it on its own (`@a = x`)
 == test/reject/toplevel_include_yield_ivar_target.rb [promote] rc=1
@@ -2479,4 +2493,10 @@ spinel: test/reject/yield_method_only_in_subclass_when.rb:7: `with_wrapping` tak
 spinel: 1 refusal, nothing written
 == test/reject/yield_method_only_in_subclass_when.rb [promote] rc=1
 spinel: test/reject/yield_method_only_in_subclass_when.rb:7: `with_wrapping` takes a block and is defined only in subclasses of `Order`; define it in `Order` too (for example as `raise NotImplementedError`)
+spinel: 1 refusal, nothing written
+== test/reject/yield_tails_mutual_recursion.rb [default] rc=1
+spinel: test/reject/yield_tails_mutual_recursion.rb:12: a method that uses its block (yield or block.call) and calls itself recursively (inlining cannot terminate; no standalone function to fall back to)
+spinel: 1 refusal, nothing written
+== test/reject/yield_tails_mutual_recursion.rb [promote] rc=1
+spinel: test/reject/yield_tails_mutual_recursion.rb:12: a method that uses its block (yield or block.call) and calls itself recursively (inlining cannot terminate; no standalone function to fall back to)
 spinel: 1 refusal, nothing written

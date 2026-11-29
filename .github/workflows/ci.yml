@@ -279,7 +279,10 @@ jobs:
   linux32:
     name: ubuntu-latest / clang -m32
     if: github.event_name == 'push'
-    runs-on: ubuntu-latest
+    # ubuntu-latest moved to 26.04 (2026-11-30), which has no gcc-multilib,
+    # libc6-dev-i386 or libcrypt-dev:i386, so the toolchain step failed; the
+    # 32-bit packages are 24.04's (the job keeps its name for the caches)
+    runs-on: ubuntu-24.04
     # A hung apt-get in the toolchain step held this job for over four
     # hours on 2026-10-01, and with it the master concurrency group: every
     # later push waited as the group's pending run. The lane takes about

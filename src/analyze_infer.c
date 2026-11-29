@@ -2776,7 +2776,7 @@ static int an_poly_class_live(Compiler *c, int k) {
 static int an_poly_cands_live(Compiler *c, const PolyCand *pcs, int npc, const char *name) {
   for (int pi = 0; pi < npc; pi++) {
     int k = pcs[pi].cls;
-    if (c->classes[k].is_native_class
+    if (c->classes[k].is_native_class && comp_native_binding_class(c, k, name) >= 0
           ? c->classes[k].ctor_reachable && comp_native_method_find(c, k, name, 0, 0) >= 0
           : an_poly_class_live(c, k)) return 1;
   }
@@ -2802,7 +2802,10 @@ static TyKind an_user_read_ty(Compiler *c, int id, const char *name, int argc) {
   int recv = nt_ref(c->nt, id, "receiver");
   for (int k = 0; k < c->nclasses; k++) {
     if (cls_fact_excludes(c, recv, k)) continue;
-    if (c->classes[k].is_native_class) {
+    /* (a native class the program constructs answers a def the package
+       wrote in Ruby on it as a class of the program does, below: the
+       dispatch's arm is that def's, comp_native_binding_class) */
+    if (c->classes[k].is_native_class && comp_native_binding_class(c, k, name) >= 0) {
       int nmk = comp_native_method_find(c, k, name, argc, 0);
       if (nmk >= 0 && native_takes(&c->native_methods[nmk], argc)) {
         TyKind nr = sp_streq(c->native_methods[nmk].ret, "self")
@@ -2841,8 +2844,10 @@ int an_user_ret_disagrees(Compiler *c, const char *name, TyKind want) {
   int live = an_poly_name_live(c, name);
   for (int k = 0; k < c->nclasses; k++) {
     /* a native class answers by its declared bindings, as the dispatch
-       arms do (#4504); a Ruby-side def on it has no arm to disagree with */
-    if (!c->classes[k].is_native_class) continue;
+       arms do (#4504) -- unless the program constructs it and a def the
+       package wrote in Ruby on it answers the name (comp_native_binding_class,
+       #9903): that def's arm is counted with the program's classes below */
+    if (!c->classes[k].is_native_class || comp_native_binding_class(c, k, name) < 0) continue;
     int nmi = comp_native_method_find(c, k, name, 0, 0);
     if (nmi >= 0) {
       TyKind r = sp_streq(c->native_methods[nmi].ret, "self")
@@ -2854,7 +2859,7 @@ int an_user_ret_disagrees(Compiler *c, const char *name, TyKind want) {
   int nr; const int *rp = comp_name_responders(c, name, 0, &nr);
   for (int i = 0, k = 0; rp ? i < nr : k < c->nclasses; i++, k++) {
     if (rp) k = rp[2 * i];
-    if (c->classes[k].is_native_class) continue;
+    if (c->classes[k].is_native_class && comp_native_binding_class(c, k, name) >= 0) continue;
     if (live && !an_poly_class_live(c, k)) continue;
     int mi = rp ? rp[2 * i + 1] : comp_method_in_chain(c, k, name, NULL);
     if (mi < 0 || mi >= c->nscopes) continue;
@@ -4278,7 +4283,14 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
       for (int pi = 0; pi < npc; pi++) {
         int k = pcs[pi].cls;
         if (an_builtin_only) continue;   /* the builtin answer alone is wanted */
-        if (c->classes[k].is_native_class) {
+        /* A native class answers by its bindings -- or, when the program
+           constructs it, by a def the package wrote in Ruby on it
+           (StringIO#reopen), which the dispatch emits as a class's own arm
+           (comp_native_binding_class, #9903): that def's return joins the
+           union below as any class's does. Read from the bindings alone, the
+           union left the def's StringIO out, and the slot it shared with a
+           program class's own `reopen` was that class's pointer. */
+        if (c->classes[k].is_native_class && comp_native_binding_class(c, k, name) >= 0) {
           /* A native class no reachable code constructs is no candidate: its
              binding's return type must not widen the union (a dead FFI
              wrapper's Vector2 put a float `x` beside every int `x`, #4460).

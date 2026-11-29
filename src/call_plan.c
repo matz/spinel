@@ -2491,6 +2491,10 @@ static int ct_entry_of(const Compiler *c, int guard, int rcls, int sg, const cha
   int i = ver_entry_ix(c, guard, 0, rcls, sg, name, ar, VF_NONE);
   return i >= 0 ? c->ver_entries[i].scope : -1;
 }
+/* See call_plan.h. */
+int cplan_hook_entry(const Compiler *c, int ci, const char *name, int ar) {
+  return ci >= 0 && name ? ct_entry_of(c, VER_ENTRY_CHAIN, ci, 0, name, ar) : -1;
+}
 static void ver_cell_name(int cell, char out[32]) {
   snprintf(out, 32, "$__spinel_ver_%d", cell + 1);
 }

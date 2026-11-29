@@ -19642,6 +19642,10 @@ static void emit_obj_hashkey_dispatch(Compiler *c, Buf *b) {
     /* (the function the call runs, with no block: a yielding one's clone) */
     mi = scope_unspliced_fn(c, mi);
     if (mi < 0) continue;
+    /* (a hash with versions: the entry the calls asked over them, which tells at the hook's run which version has
+       run, as a call there does; where none was asked, the table's, cplan_hook_entry) */
+    int ent = cplan_hook_entry(c, k, "hash", 0);
+    if (ent >= 0) mi = ent, defcls = k;
     Scope *m = &c->scopes[mi];   /* signature validated in class_is_hashkey */
     const char *dcn = c->classes[defcls].c_name;
     const char *slf = c->classes[defcls].is_value_type ? "*" : "";

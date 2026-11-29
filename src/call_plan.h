@@ -908,6 +908,12 @@ int cplan_to_ary_method(Compiler *c, int id, int op, int cid);
    answer: self may be a class under ci. ml may be NULL; its def_class is
    the class that holds the method, as comp_method_in_chain gives it. */
 int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLookup *ml);
+/* The version entry the calls of name at ar arguments on class ci asked
+   where they may meet any version (the chain's, of no face), for a hook
+   the runtime runs at any time (sp_gen_obj_hash): its arms tell there
+   which version has run, as a call's do; -1 where no call asked one, and
+   the hook keeps the table's method */
+int cplan_hook_entry(const Compiler *c, int ci, const char *name, int ar);
 /* Does class ci's initialize, defined more than once in the class that
    holds it, have versions the record leaves to the run, with an entry the
    calls of `new` asked over them, which the constructor

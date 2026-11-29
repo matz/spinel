@@ -1068,7 +1068,10 @@ Object, are the else arm too at a count their facts take (`VK_BUILTIN`,
 later private def may give. The else arm is the call a super into Object's
 method lowers to (`BSP_OBJECT`, `cplan_object_self_path`): a builtin-only call
 on self, which has the builtin's type (`dup`, `freeze` answer self); a name
-that reads a block (`tap`) is the else arm only where the entry takes one. One
+that reads a block (`tap`) is the else arm only where the entry takes one. The
+runtime's hash hook, which hashes a user object held in a value or a Hash key,
+runs the entry the calls of `hash` asked (`cplan_hook_entry`), so it answers as
+the call does, and the table's method where no call asked one. One
 compromise stays: an open history's entry, which every call shares, runs the
 method its super reaches (`VK_SUPER`) without asking whether that method's own
 def has run yet, so a super that may meet no version, in a method such an else

@@ -32,3 +32,20 @@ end
 p HostF.new.frozen?, HostF.new.dup.class
 class HostF; def frozen? = :h; def dup = :h; end
 p HostF.new.frozen?, HostF.new.dup
+
+# a value that may hold another class's object, and a Hash key, hash it as
+# the call does: Object's where the module's def has not run
+module G; end
+class HostG; include G; end
+class OtherG; end
+begin
+  raise "skip" if ARGV.size < 3
+  z = [(module G; def hash = 7; end; 0)]
+rescue
+end
+g = HostG.new
+x = g.hash
+v = [g, OtherG.new][ARGV.size % 1]
+p x == v.hash, x == 7, v.hash == 9, {g => 1}[g]
+class HostG; def hash = 9; end
+p g.hash, v.hash

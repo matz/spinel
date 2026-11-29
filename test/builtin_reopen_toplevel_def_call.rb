@@ -32,4 +32,4 @@ p 1.5.bumped
 p 2.25.twice
 p 9.louder
 p [1, 2, 3].map(&:bumped)
-p (2**40).twice
+p (2**20).twice

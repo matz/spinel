@@ -9629,10 +9629,11 @@ static int mv_entries_runs(Compiler *c, const int *par, int call, const int *mis
    and a parameter its method answers by the call's own uses; so does a
    parameter a `return` of its method hands back; a super's operand answers
    by the methods it enters as a call's does. A builtin's operand is
-   data it reads or stores (`p m`, `a << m`, `h[:k] = m`, `m == n`), which
-   its answer may be (`p`'s, a store's): the call's own uses answer, unless
-   the builtin may run what it is given: one with a block, which it may
-   yield it to, one that reaches its target by its operands
+   data it reads or stores (`p m`, `a << m`, `h[:k] = m`, `m == n`, a named
+   ivar's store, is_ivar_set_name), which its answer may be (`p`'s, a
+   store's): the call's own uses answer, unless the builtin may run what it
+   is given: one with a block, which it may yield it to, one that
+   reaches its target by its operands
    (is_opaque_reaching_call: send, define_method, instance_exec), or one
    that keeps code to run later (is_deferred_block_call: a signal
    handler, a finalizer). Any other call, a yield, a super into a
@@ -9660,7 +9661,9 @@ static int mv_arg_runs(Compiler *c, const int *par, int call, int v) {
   if (n < 0) return MVR_RUNS;
   if (n == 0) {
     const char *rn = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
-    if (nt_ref(nt, call, "block") >= 0 || is_opaque_reaching_call(nm) || is_deferred_block_call(rn, nm)) return MVR_RUNS;
+    int store = is_ivar_set_name(nm) && nt_ref(nt, call, "block") < 0;
+    if (!store && (nt_ref(nt, call, "block") >= 0 || is_opaque_reaching_call(nm) || is_deferred_block_call(rn, nm)))
+      return MVR_RUNS;
     return cplan_method_value_runs(c, par, call, MVU_SURE, 1);
   }
   const int *av = call_args(nt, call, &ac);

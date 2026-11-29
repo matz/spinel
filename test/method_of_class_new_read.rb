@@ -2,11 +2,11 @@
 # has no compiled function to bind, but one that is only read runs
 # nothing: its name and class answer as in CRuby, kept in a local or not,
 # compared, unbound, stored in a Hash or an Array (a literal, `<<`, `push`,
-# `[]=`, `store`), printed, and one never read compiles too, as does one
-# handed between locals that read nothing, composed into a proc that is
-# only read, or handed to a method (by a call or a super) that only reads
-# or returns it. A Method of a class made at run time answers its class
-# the same way.
+# `[]=`, `store`) or in an object's ivar by name, printed, and one never
+# read compiles too, as does one handed between locals that read nothing,
+# composed into a proc that is only read, or handed to a method (by a
+# call or a super) that only reads or returns it. A Method of a class
+# made at run time answers its class the same way.
 class K
   def initialize(a = 1) = @a = a
 end
@@ -37,6 +37,9 @@ def show(f) = f.name
 keep(K.method(:new))
 p show(K.method(:new)), keep(K.method(:new)).name
 puts K.method(:new).name
+o = Object.new
+o.instance_variable_set(:@m, K.method(:new))
+p o.instance_variables
 class P
   def f(x) = x.name
 end

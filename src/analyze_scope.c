@@ -13385,29 +13385,30 @@ static int pivs_branches(Compiler *c, int v, char *set, int depth, int elems) {
       int ms[CPT_MAX], vals[64], nm = cplan_targets(c, v, ms, CPT_MAX);
       c->pivs->memo[c->pivs->active].typed = 1;
       if (nm < 0) return 0;
-      /* a reader no method answers: the attr readers of the name, each the
-         stores of its ivar in the class declaring it (so a Hash an attr of
-         one class holds bounds the receiver of a store through it, where a
-         Struct of the program would otherwise be taken as reachable) */
-      if (nm == 0) {
+      /* The followed walk (mode 3): the attr readers of the name answer the
+         call too, beside the methods cplan_targets lists, each the stores
+         of its ivar in the class declaring it and the values of each call of
+         its writer; so a Hash an attr of one class holds bounds the receiver
+         of a store through it, where a Struct of the program would otherwise
+         be taken as reachable. A name a builtin class, every object or a
+         native class answers may answer the call (`.first` of an Array): the
+         readers bound nothing then, nor do the methods. */
+      int attrs = 0;
+      if (c->pivs->hash_mode == 3) {
         const char *rn = nt_str(nt, v, "name");
         int ra = nt_ref(nt, v, "arguments"), rac = 0;
         if (ra >= 0) nt_arr(nt, ra, "arguments", &rac);
         if (!rn || rac != 0 || nt_ref(nt, v, "block") >= 0 || nt_ref(nt, v, "receiver") < 0 || elems) return -1;
-        /* a name a builtin class, every object or a native class answers may answer
-           this call (`.first` of an Array): the readers of the name bound nothing then */
         if (builtin_object_method_known(rn)) return -1;
         { int bi = 0; if (builtin_next_class_answering(&bi, rn)) return -1; }
         char ivn[260]; snprintf(ivn, sizeof ivn, "@%s", rn);
         if (pivs_ix_first(c, PX_SYMBOL, ivn) >= 0) return -1;
-        int found = 0;
         for (int k = 0; k < c->nclasses; k++) {
           ClassInfo *ck = &c->classes[k];
           if (ck->is_native_class) { if (comp_native_method_find(c, k, rn, 0, 0) >= 0) return -1; continue; }
           if (!comp_is_reader(ck, rn)) continue;
           if (comp_ivar_index(ck, ivn) < 0) return -1;
           if (!pivs_var_stores(c, NK_InstanceVariableReadNode, ivn, k, set, depth + 1)) return 0;
-          /* the writer of the attr stores too: each call of it, its value */
           if (comp_is_writer(ck, rn) || comp_is_sg_writer(ck, rn)) {
             char wn[262]; snprintf(wn, sizeof wn, "%s=", rn);
             NT_FOREACH_KIND(nt, NK_CallNode, w) {
@@ -13418,10 +13419,10 @@ static int pivs_branches(Compiler *c, int v, char *set, int depth, int elems) {
               if (wac != 1 || !pivs_value(c, nt_paren_single(nt, wav[0]), set, depth + 1)) return 0;
             }
           }
-          found = 1;
+          attrs++;
         }
-        return found ? 1 : -1;
       }
+      if (nm == 0) return attrs ? 1 : -1;
       for (int i = 0; i < nm; i++) {
         /* a method whose return an --rbs signature pins to a concrete Hash
            keeps the Hash it declares: its literal is not widened (the C

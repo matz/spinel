@@ -1824,6 +1824,12 @@ spinel: 1 refusal, nothing written
 == test/reject/method_of_class_new.rb [promote] rc=1
 spinel: test/reject/method_of_class_new.rb:11: a Method of a class's `new` that the program does not define (Class#new): it has no compiled function to bind. Call `new` directly, or wrap it in a lambda
 spinel: 1 refusal, nothing written
+== test/reject/method_of_class_new_when.rb [default] rc=1
+spinel: test/reject/method_of_class_new_when.rb:9: a Method of a class's `new` that the program does not define (Class#new): it has no compiled function to bind. Call `new` directly, or wrap it in a lambda
+spinel: 1 refusal, nothing written
+== test/reject/method_of_class_new_when.rb [promote] rc=1
+spinel: test/reject/method_of_class_new_when.rb:9: a Method of a class's `new` that the program does not define (Class#new): it has no compiled function to bind. Call `new` directly, or wrap it in a lambda
+spinel: 1 refusal, nothing written
 == test/reject/method_of_package_native_func.rb [default] rc=1
 spinel: test/reject/method_of_package_native_func.rb:8: Base64.method(:strict_decode64) is not supported: a Method object of a package's native function has no compiled function to bind. Call Base64.strict_decode64 directly, or wrap it in a lambda
 spinel: 1 refusal, nothing written

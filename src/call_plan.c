@@ -9516,37 +9516,73 @@ int cplan_class_value_may_be_rt(Compiler *c, int node) {
     if (cplan_rt_site(c, k) && cls_set_has(s, k + c->cls_fact_ncls)) return 1;
   return 0;
 }
-/* Does the Method value of node v reach a use that may run it (any call
-   on it but a reader's, is_method_reader_name), or one this cannot follow?
-   A call on it answers by its name; a local it is written to answers by the calls on each read
-   of the local in its scope; a value nothing reads runs nothing. Anything
-   else (an argument, an element, a return, a block argument) is a use this
-   cannot follow. */
-static int cplan_method_value_runs(Compiler *c, const int *par, int v, int local) {
+/* How cplan_method_value_runs reads a Method value's uses. MVU_MAY: any
+   call on it but a reader's (is_method_reader_name) may run it, and so
+   does a use it cannot follow (an argument, an element, a return). MVU_SURE:
+   only a use that runs it does: a call of it (is_method_invoke's names),
+   a `when` (its ===), a block argument (`&m`), an argument a call but a
+   reader's takes; through parentheses and through the proc its conversion
+   (is_proc_conversion_name) or composition (`>>`, `<<`) makes; a store,
+   a reader's call or a value nothing reads runs nothing. */
+typedef enum { MVU_MAY, MVU_SURE } MvUse;
+static int mv_reads_run(Compiler *c, const int *par, MvUse u, const Scope *sc, const char *vn);
+/* Does the Method value of node v reach a use that runs it, as u reads its
+   uses? A local it is written to answers by each read of the local in its
+   scope (local: follow it; MVU_MAY follows only a write whose value is
+   dropped). */
+static int cplan_method_value_runs(Compiler *c, const int *par, int v, MvUse u, int local) {
   const NodeTable *nt = c->nt;
   if (an_node_dropped(c, v)) return 0;
-  int p = par[v];
-  if (p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == v)
-    return !is_method_reader_name(nt_str(nt, p, "name")) && cplan_bind_call_rt_owner(c, p) < 0;
-  if (!local || p < 0 || nt_kind(nt, p) != NK_LocalVariableWriteNode || nt_ref(nt, p, "value") != v || !an_node_dropped(c, p))
-    return 1;
+  int p = par[v], n = 0;
+  for (; u == MVU_SURE && p >= 0 && nt_kind(nt, p) == NK_StatementsNode && par[p] >= 0 &&
+         nt_kind(nt, par[p]) == NK_ParenthesesNode; p = par[v]) {
+    const int *st = nt_arr(nt, p, "body", &n);
+    if (!n || st[n - 1] != v) return 0;
+    v = par[p];
+  }
+  NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_NONE;
+  if (pk == NK_CallNode && nt_ref(nt, p, "receiver") == v) {
+    const char *nm = nt_str(nt, p, "name");
+    if (u == MVU_MAY) return !is_method_reader_name(nm) && cplan_bind_call_rt_owner(c, p) < 0;
+    return is_method_invoke(nm) || ((is_proc_conversion_name(nm) || is_shift_op(nm)) && cplan_method_value_runs(c, par, p, u, 1));
+  }
+  if (u == MVU_SURE) {
+    if (pk == NK_BlockArgumentNode || pk == NK_WhenNode) return 1;
+    /* (an argument of a reader's call, `m == K.method(:new)`, is read) */
+    if (pk == NK_ArgumentsNode) return par[p] < 0 || nt_kind(nt, par[p]) != NK_CallNode || !is_method_reader_name(nt_str(nt, par[p], "name"));
+    if (pk == NK_AssocNode && nt_ref(nt, p, "value") == v) return par[p] >= 0 && nt_kind(nt, par[p]) == NK_KeywordHashNode;
+  }
+  int follow = local && comp_is_local_write(pk) && nt_ref(nt, p, "value") == v &&
+               (u == MVU_SURE || (pk == NK_LocalVariableWriteNode && an_node_dropped(c, p)));
+  if (!follow) return u == MVU_MAY;
   const char *vn = nt_str(nt, p, "name");
   const Scope *sc = comp_scope_of(c, p);
-  if (!vn || !sc) return 1;
-  /* (each read's answer, by its scope and name, kept for every lookup) */
-  if (c->rt_method_runs_n != c->nscopes) {
-    for (int i = 0; i < c->rt_method_runs_n; i++) anh_free(&c->rt_method_runs[i]);
-    free(c->rt_method_runs);
-    c->rt_method_runs = sp_xcalloc((size_t)c->nscopes + 1,
-                                   sizeof *c->rt_method_runs);
-    c->rt_method_runs_n = c->nscopes;
-    NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
-      const char *rn = nt_str(nt, r, "name");
-      const Scope *rs = rn ? comp_scope_of(c, r) : NULL;
-      if (rs && cplan_method_value_runs(c, par, r, 0)) anh_add(&c->rt_method_runs[rs - c->scopes], rn);
+  /* (`a = b = m`: the write's own value too) */
+  if (!vn || !sc || (u == MVU_SURE && cplan_method_value_runs(c, par, p, u, 1))) return 1;
+  return mv_reads_run(c, par, u, sc, vn);
+}
+/* Does a read of local vn in scope sc run the Method it holds, as u reads
+   its uses? Each read's answer, by its scope and name, is kept for every
+   lookup: one walk of the program per policy, MVU_SURE's to its fixpoint
+   (a read written to another local answers by that local's reads). */
+static int mv_reads_run(Compiler *c, const int *par, MvUse u, const Scope *sc, const char *vn) {
+  const NodeTable *nt = c->nt;
+  if (c->method_runs_n[u] != c->nscopes) {
+    for (int i = 0; i < c->method_runs_n[u]; i++) anh_free(&c->method_runs[u][i]);
+    free(c->method_runs[u]);
+    c->method_runs[u] = sp_xcalloc((size_t)c->nscopes + 1, sizeof *c->method_runs[u]);
+    c->method_runs_n[u] = c->nscopes;
+    for (int more = 1; more;) {
+      more = 0;
+      NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
+        const char *rn = nt_str(nt, r, "name");
+        const Scope *rs = rn ? comp_scope_of(c, r) : NULL;
+        ANameHash *h = rs ? &c->method_runs[u][rs - c->scopes] : NULL;
+        if (h && !anh_has(h, rn) && cplan_method_value_runs(c, par, r, u, u == MVU_SURE)) { anh_add(h, rn); more = u == MVU_SURE; }
+      }
     }
   }
-  return anh_has(&c->rt_method_runs[sc - c->scopes], vn);
+  return anh_has(&c->method_runs[u][sc - c->scopes], vn);
 }
 /* Does Method lookup `id` on receiver `recv` read a class made at run time
    where a Method of a class value cannot (feature_limit): the receiver may
@@ -9574,7 +9610,7 @@ int cplan_bind_call_rt_owner(Compiler *c, int id) {
 }
 static int cplan_rt_class_method_object(Compiler *c, int id, int recv) {
   return recv >= 0 && comp_ntype(c, recv) == TY_CLASS && cplan_class_value_may_be_rt(c, recv) &&
-         cplan_method_value_runs(c, comp_parent_map(c), id, 1);
+         cplan_method_value_runs(c, comp_parent_map(c), id, MVU_MAY, 1);
 }
 int cplan_stmt_at_evaluation(Compiler *c, int node) {
   if (!c->has_rt_classes || node < 0 || !nt_int(c->nt, node, "rt_body_call", 0)) return 0;
@@ -10294,47 +10330,9 @@ static int cplan_capture_gap(Compiler *c, int id) {
     if (!capture_live_at(c, sites[k], ci, name)) return 1;
   return n < 0;
 }
-/* Does the Method value of node v reach a use that runs it: a call of it
-   (is_call_alias's names), a block argument (`&m`), or an argument handed
-   on to a call but a reader's; through parentheses, through the proc its
-   to_proc or curry makes (is_proc_conversion_name), and through a local
-   it is written to, by each read of the local in its scope (depth: the
-   values followed, past 8 an answer of yes). Anything else runs nothing
-   here: a reader's call (`m.name`, `m.unbind`), a store, a value nothing
-   reads. */
-static int cplan_ctor_method_runs(Compiler *c, const int *par, int v, int depth) {
-  const NodeTable *nt = c->nt;
-  if (an_node_dropped(c, v)) return 0;
-  int p = par[v], n = 0;
-  for (; p >= 0 && nt_kind(nt, p) == NK_StatementsNode && par[p] >= 0 && nt_kind(nt, par[p]) == NK_ParenthesesNode; p = par[v]) {
-    const int *st = nt_arr(nt, p, "body", &n);
-    if (!n || st[n - 1] != v) return 0;
-    v = par[p];
-  }
-  NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_NONE;
-  if (pk == NK_CallNode) {
-    const char *nm = nt_str(nt, p, "name");
-    if (nt_ref(nt, p, "receiver") != v) return 0;
-    /* (its proc runs it where that runs) */
-    return is_call_alias(nm) || (is_proc_conversion_name(nm) && (depth >= 8 || cplan_ctor_method_runs(c, par, p, depth + 1)));
-  }
-  if (pk == NK_BlockArgumentNode) return 1;
-  /* (an argument of a reader's call, `m == K.method(:new)`, is read) */
-  if (pk == NK_ArgumentsNode) return par[p] < 0 || nt_kind(nt, par[p]) != NK_CallNode || !is_method_reader_name(nt_str(nt, par[p], "name"));
-  if (pk == NK_AssocNode && nt_ref(nt, p, "value") == v) return par[p] >= 0 && nt_kind(nt, par[p]) == NK_KeywordHashNode;
-  if (!comp_is_local_write(pk) || nt_ref(nt, p, "value") != v) return 0;
-  if (depth >= 8) return 1;
-  const char *vn = nt_str(nt, p, "name");
-  const Scope *sc = comp_scope_of(c, p);
-  if (!vn || !sc || cplan_ctor_method_runs(c, par, p, depth + 1)) return 1;
-  NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
-    const char *rn = nt_str(nt, r, "name");
-    if (rn && sp_streq(rn, vn) && comp_scope_of(c, r) == sc && cplan_ctor_method_runs(c, par, r, depth + 1)) return 1;
-  }
-  return 0;
-}
 /* Is capture id a Method of a program class's `new` that no class method
-   of the program's defines, whose value runs (cplan_ctor_method_runs):
+   of the program's defines, whose value runs (cplan_method_value_runs,
+   MVU_SURE):
    Class#new, whose construction is made at each call site, has no compiled
    function the Method could bind (and calling it raised NoMethodError). A
    value only read (its name, arity, owner, its unbind), stored, or never
@@ -10346,7 +10344,7 @@ static int cplan_capture_ctor_unbound(Compiler *c, int id) {
   if (ci < 0 || !name || !is_new_name(name) || call_target(c, -1, ci, name, CT_CMETHOD, NULL) >= 0 ||
       cplan_capture_absent(c, id, -1))
     return 0;
-  return cplan_ctor_method_runs(c, comp_parent_map(c), id, 0);
+  return cplan_method_value_runs(c, comp_parent_map(c), id, MVU_SURE, 1);
 }
 /* (does a builtin answer name for an instance of program class cid, or
    may it: one of Object's instance methods, public or private, as the

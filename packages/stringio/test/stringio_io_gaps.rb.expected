@@ -1,0 +1,56 @@
+"XYllo"
+0
+"123XYllo"
+0
+"123XYllo"
+"xyz"
+0
+"abc\u0000Z"
+4
+"☺abc"
+"Abc"
+"Abc"
+nil
+false
+true
+false
+true
+true
+IOError: closing non-duplex IO for writing
+true
+false
+"ab"
+IOError: not opened for writing
+11
+"00042|ab |3.14\n"
+[97, 241, 98]
+StringIO
+#<Encoding:UTF-8>
+#<Encoding:BINARY (ASCII-8BIT)>
+nil
+#<Encoding:UTF-8>
+"hi"
+nil
+3
+"abc"
+false
+true
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+TypeError: no implicit conversion of Object into String
+"Ab"
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+"ab"
+nil

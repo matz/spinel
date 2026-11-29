@@ -1064,13 +1064,16 @@ where no version is live is Kernel's (`cplan_arm_text_else`, read by
 arity 0, its inspect `Host(Kernel)#inspect()`. Object's own public methods
 (`hash`, `frozen?`), past the farthest history of a class whose builtin root is
 Object, are the else arm too at a count their facts take (`VK_BUILTIN`,
-`ver_object_builtin_answers`), called on self, rather than the last version,
-whose visibility a later private def may give. One compromise
-stays: an open history's entry, which every call shares, runs the method its
-super reaches (`VK_SUPER`) without asking whether that method's own def has run
-yet, so a super in such a method keeps the last version in every entry
-(`ver_open_else_reaches`, VerNamedAsks.sup 2), master's answer, rather than one
-that meets none where the method itself should not have run.
+`ver_object_builtin_answers`), rather than the last version, whose visibility a
+later private def may give. The else arm is the call a super into Object's
+method lowers to (`BSP_OBJECT`, `cplan_object_self_path`): a builtin-only call
+on self, which has the builtin's type (`dup`, `freeze` answer self); a name
+that reads a block (`tap`) is the else arm only where the entry takes one. One
+compromise stays: an open history's entry, which every call shares, runs the
+method its super reaches (`VK_SUPER`) without asking whether that method's own
+def has run yet, so a super in such a method keeps the last version in every
+entry (`ver_open_else_reaches`, VerNamedAsks.sup 2), master's answer, rather
+than one that meets none where the method itself should not have run.
 
 A call that enforces visibility, where a version on the chain takes a
 visibility only the run tells (a word in a method body), takes the layer's

@@ -1361,6 +1361,18 @@ static int cplan_object_args_spelled(Compiler *c, int id, const Scope *s, const 
    reopened builtin, and a prepended one's self typed as the builtin's value,
    have no such path: `self.m` there reaches no method at run time, or
    returns an Enumerator where the method answers a boxed value. */
+/* Does a super from a method of class cls (behind: the stand-in behind a guard's copies, Scope.super_behind) into
+   builtin bowner's uname reach one of Object's public methods that a call on self answers as on any object of the
+   class (BSP_OBJECT, whatever argument list spells the super, cplan_object_args_spelled)? See cplan_super_path */
+static int cplan_object_self_path(Compiler *c, int cls, int behind, const char *uname, const char *bowner) {
+  int self = 0;
+  const char *root = cls >= 0 ? comp_super_builtin_root(c, cls, &self) : NULL;
+  int slot = root ? builtin_core_class_slot(root) : -1;
+  return !self && (slot == CORE_OBJECT || slot == CORE_BASIC_OBJECT) && !comp_class_is_module(c, &c->classes[cls]) &&
+         (!class_is_blank_slate(c, cls) || builtin_core_class_slot(bowner) == CORE_BASIC_OBJECT) &&
+         object_public_method_name(uname) && (!object_self_call_unanswered(uname) || (behind && is_method_ref_name(uname))) &&
+         !comp_chain_core_answers(c, cls, uname) && (!is_send_family(uname) || behind);
+}
 static BsuperPath cplan_super_path(Compiler *c, int id, const Scope *s, const Scope *st, const char *uname, const char *bowner) {
   /* (the stand-in a version entry's else arm calls for the call made before a later include or prepend is that
      call's method: a Kernel function is private, and the visibility-blind call a lowered super is would answer an
@@ -1385,10 +1397,7 @@ static BsuperPath cplan_super_path(Compiler *c, int id, const Scope *s, const Sc
      of the program's own, send_def_just_supers, and run as Object's), but the stand-in's (Scope.super_behind),
      whose super is the call the sends made before the mixin ran, the same run-time-name send; nor an argument
      list the call on self does not spell, cplan_object_args_spelled) */
-  if (!self && (slot == CORE_OBJECT || slot == CORE_BASIC_OBJECT) && !comp_class_is_module(c, &c->classes[st->class_id]) &&
-      (!class_is_blank_slate(c, st->class_id) || builtin_core_class_slot(bowner) == CORE_BASIC_OBJECT) &&
-      object_public_method_name(uname) && (!object_self_call_unanswered(uname) || (st->super_behind && is_method_ref_name(uname))) && !comp_chain_core_answers(c, st->class_id, uname) &&
-      (!is_send_family(uname) || st->super_behind) && cplan_object_args_spelled(c, id, s, uname, bowner))
+  if (cplan_object_self_path(c, st->class_id, st->super_behind, uname, bowner) && cplan_object_args_spelled(c, id, s, uname, bowner))
     return BSP_OBJECT;
   /* (Array's initialize and initialize_copy are rewrite_array_subclass_super's) */
   return comp_ary_root(c, st->class_id) >= 0 && !is_initialize_family(uname) && comp_arysub_builtin_name(c, id, st->class_id, uname) ? BSP_ARRAY : BSP_NONE;
@@ -14067,12 +14076,17 @@ static int ver_builtin_instance_answers(Compiler *c, int cls, const char *name, 
 }
 /* ...or, for a class whose chain's builtin root is Object (no builtin class of its own above it) and has Kernel,
    one of Object's own public methods every object answers (builtin_object_method_known), taking ar arguments by its
-   facts? (A Kernel row's name, private, is the row's: ver_kernel_row_behind) */
-static int ver_object_builtin_answers(Compiler *c, int cls, const char *name, int ar) {
+   facts, that a super from the class's method reaches as the call on self (cplan_object_self_path, BSP_OBJECT)?
+   The else arm is the call such a super is lowered to (lower_builtin_supers, which runs before the entries are
+   made): the builtin's own on self (builtin_only), its answer the builtin's. Not one that reads its block where the
+   entry takes none (blk 0: tap, whose block the call would not hand on). (A Kernel row's name, private, is the
+   row's: ver_kernel_row_behind) */
+static int ver_object_builtin_answers(Compiler *c, int cls, const char *name, int ar, int blk) {
   const char *root = cls >= 0 ? cu_class_root(c, cls) : NULL, *le, *he;
   int lo, hi;
   return root && is_object_base_name(root) && !bop_kernel_answers(name, -1, 0) && elab_class_kernel(c, cls) == KERN_HAS &&
-         builtin_object_method_known(name) && builtin_class_arity_spec("Object", name, &lo, &hi, &le, &he) && ar >= lo && ar <= hi;
+         builtin_object_method_known(name) && builtin_class_arity_spec("Object", name, &lo, &hi, &le, &he) && ar >= lo && ar <= hi &&
+         (blk || !object_method_reads_block(name)) && cplan_object_self_path(c, cls, 0, name, NULL);
 }
 static int ver_builtin_chain(Compiler *c, int cls, int sg, const char *name, int ar, int blk) {
   if (sg && (bop_class_answers(name, ar, blk) || elab_record_class_of(c, cls) >= 0)) return 0;
@@ -15158,8 +15172,17 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
     /* (an instance side's, a Kernel row's, private: called without a
        receiver; a reopened builtin's own public method, on self) */
     int str_reader = ct_versioned_string_reader(c, w->cls, sg, name);
-    int own = !sg && w->cls >= 0 && w->ar >= 0 && !bop_kernel_answers(name, -1, 0) &&
-              (ver_builtin_instance_answers(c, w->cls, name, w->ar) || ver_object_builtin_answers(c, w->cls, name, w->ar));
+    /* (Object's own: the call on self a super into it is lowered to, builtin_only, handed the block only where the
+       method reads one, ver_object_builtin_answers) */
+    int obj = !sg && w->cls >= 0 && w->ar >= 0 && !bop_kernel_answers(name, -1, 0) && !ver_builtin_instance_answers(c, w->cls, name, w->ar) &&
+              ver_object_builtin_answers(c, w->cls, name, w->ar, w->blk);
+    if (obj) {
+      int call = disp_self_call(nt, name, w->ar, object_method_reads_block(name) ? w->blk : 0);
+      nt_mark_builtin_call(nt, call);
+      ver_pin(c, call, CT_PIN_BUILTIN, 0);
+      return call;
+    }
+    int own = !sg && w->cls >= 0 && w->ar >= 0 && !bop_kernel_answers(name, -1, 0) && ver_builtin_instance_answers(c, w->cls, name, w->ar);
     int ar = bare ? (str_reader ? string_boxed_reader_arity(name) : 0) : w->ar;
     int call = sg || own || str_reader ? disp_self_call(nt, name, ar, w->blk)
                                       : disp_forward_call(nt, name, w->ar, w->blk);
@@ -15368,7 +15391,7 @@ static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *na
      with no version run, the builtin's own, #11819) */
   if (!sg && cls >= 0 && ar >= 0 && ver_builtin_instance_answers(c, cls, name, ar)) return VK_BUILTIN;
   /* (...and Object's own, public, past the farthest history: with no version run, the builtin's on self) */
-  if (!sg && cls >= 0 && ar >= 0 && last >= nc - 1 && ver_object_builtin_answers(c, cls, name, ar)) return VK_BUILTIN;
+  if (!sg && cls >= 0 && ar >= 0 && last >= nc - 1 && ver_object_builtin_answers(c, cls, name, ar, blk)) return VK_BUILTIN;
   if (!bare && cplan_other_answers(c, cls, sg, name, 1)) return VK_KEEP;
   if (par >= 0 && !sg && !ar && !blk) {
     mtab_enter(c);   /* (entry construction: an attribute reader the parent's chain holds, and the visibility its table gives it) */

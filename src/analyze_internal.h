@@ -876,6 +876,7 @@ int desugar_user_send_others(Compiler *c);
 int desugar_method_missing_super(Compiler *c);
 int desugar_super_method_missing(Compiler *c);
 int desugar_missing_method_calls(Compiler *c);
+int desugar_method_missing_why(Compiler *c);
 int ie_receiverless_self_class_of(Compiler *c, int id);
 int ie_block_self_class_of(Compiler *c, int id);
 int desugar_self_class_eval_blocks(Compiler *c);
@@ -1177,8 +1178,12 @@ int disp_self_class_is(Compiler *c, int ci);
 int disp_ahead(NodeTable *nt, const int *st, int n, int expr);
 /* The operands of call id that run code held in locals in CRuby's order,
    their writes into *pre, malloc'd with room for one more (analyze.c): how
-   many, -1 for a form not held */
-int sd_hold_call_operands(Compiler *c, int id, int **pre, int tail);
+   many, -1 for a form not held. SD_HOLD_TAIL: the caller runs code of its
+   own after the operands, so every read is held; SD_HOLD_LEAF_BLOCK: a
+   `&` of a leaf stays on the call */
+enum { SD_HOLD_TAIL = 1, SD_HOLD_LEAF_BLOCK = 2 };
+int sd_hold_call_operands(Compiler *c, int id, int **pre, int flags);
+int sd_hold_call_all(Compiler *c, int id, int **pre);
 int disp_raise_no_method(Compiler *c, const char *name, const char *msg, int ar, int vcall);
 int disp_raise_no_method_self(Compiler *c, const char *name, const char *head, int inst, int ar, int vcall);
 int disp_forward_call(NodeTable *nt, const char *callee, int ar, int blk);
@@ -1198,7 +1203,12 @@ const char *an_builtin_one_keyword(const char *name, const char **default_kind);
 int disp_cell_test(NodeTable *nt, const char *sel, int val, int then, int els);
 int disp_raise_no_method_self(Compiler *c, const char *name, const char *head, int inst, int ar, int vcall);
 int disp_super_call(NodeTable *nt, int ar, int blk);
-int disp_method_missing_call(NodeTable *nt, const char *name, int ar, int blk);
+/* Why a call runs method_missing, the reason BasicObject#method_missing tells its error by (sp_exc_mm_why,
+   lib/sp_exc_ctx.h): a call that found no method, a variable-like call's (NameError), a super's. The faces' raise
+   kinds are the same (call_plan.c, ver_face_raise) */
+enum { MM_WHY_NONE, MM_WHY_VCALL, MM_WHY_SUPER };
+/* `method_missing(:name, <the forward's arguments>, &blk)`, marked with why (desugar_method_missing_why) */
+int disp_method_missing_call(NodeTable *nt, const char *name, int ar, int blk, int why);
 /* Can a call be split to method_missing scope mi: 0 when a super of its
    reaches BasicObject#method_missing as written (the NoMethodError naming
    the call, which a spliced super does not raise) or anything but another

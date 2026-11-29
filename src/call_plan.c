@@ -2831,7 +2831,7 @@ static int ver_kern_mm_pick(Compiler *c, const VerKernSelf *x, int d) {
 /* ...its arm in the else helper (ver_kern_by_self; the holder's method_missing or the raise is the else):
    `method_missing(:name, <the helper's parameters>, &blk)`, pinned to D's, dm (ver_pin) */
 static int ver_kern_mm_arm(Compiler *c, const VerKernSelf *x, int d, int dm) {
-  int call = disp_method_missing_call((NodeTable *)c->nt, x->name, x->ar, x->blk);
+  int call = disp_method_missing_call((NodeTable *)c->nt, x->name, x->ar, x->blk, x->how);
   ver_pin(c, call, dm, 0);
   return call;
 }
@@ -2868,7 +2868,7 @@ static int ver_kern_help(Compiler *c, VerKernHelps *hs, const VerKernSelf *x, in
     int body;
     if (kind) {
       comp_sym_intern(c, x->name);
-      body = ver_kern_by_self(c, x, picks, ver_kern_mm_arm, x->mm >= 0 ? disp_method_missing_call(nt, x->name, ar, blk) : ver_no_method_raise(c, x->cls, 0, x->name, 0, x->how));
+      body = ver_kern_by_self(c, x, picks, ver_kern_mm_arm, x->mm >= 0 ? disp_method_missing_call(nt, x->name, ar, blk, x->how) : ver_no_method_raise(c, x->cls, 0, x->name, 0, x->how));
     }
     else body = ver_kern_by_self(c, x, picks, ver_kern_test_arm, ver_kern_test(c, cells));
     scope = synth_def_scope(c, x->cls, hn, disp_def_build(nt, -1, hn, 0, ar, blk, NULL, 0, body), run);
@@ -4708,6 +4708,7 @@ static int ver_closed_to(int vis, int face) {
 }
 /* The raise a call of face finds no method with (ver_no_method_raise's
    vcall): 1 a variable-like call's NameError, 2 super's NoMethodError */
+/* (the reason a method_missing an arm calls is told, MM_WHY_*: a variable-like call's, a super's) */
 static int ver_face_raise(int face) {
   return face == VF_VCALL ? 1 : face == VF_SUPER ? 2 : 0;
 }
@@ -12944,25 +12945,28 @@ PolyStringArm cplan_poly_string_arm(Compiler *c, int id, const char *name) {
   if (framed) elab_plan_leave(c);
   return a;
 }
-/* The super a method's body is, unconditionally (`super`, `super(n, *a)`):
-   its only statement; -1 for any other body */
-static int cplan_body_super(Compiler *c, int mi) {
+/* The only statement of scope mi's body, past the reason entry a hook starts with (mm_why_entries), or the body
+   that is no statements; -1 for more than one */
+static int cplan_body_only(Compiler *c, int mi) {
   int b = c->scopes[mi].body, n = 0;
   if (b >= 0 && nt_kind(c->nt, b) == NK_StatementsNode) {
     const int *st = nt_arr(c->nt, b, "body", &n);
-    b = st && n == 1 ? st[0] : -1;
+    int entry = n > 0 && nt_int(c->nt, b, "mm_why_entry", 0);
+    b = st && n == 1 + entry ? st[entry] : -1;
   }
+  return b;
+}
+/* The super a method's body is, unconditionally (`super`, `super(n, *a)`):
+   its only statement; -1 for any other body */
+static int cplan_body_super(Compiler *c, int mi) {
+  int b = cplan_body_only(c, mi);
   NodeKind k = b >= 0 ? nt_kind(c->nt, b) : NK_NONE;
   return nt_is_super_kind(k) ? b : -1;
 }
 /* Is scope mi's body only the raise desugar_method_missing_super wrote for
    a super that reached BasicObject#method_missing? */
 static int cplan_body_mm_raise(Compiler *c, int mi) {
-  int b = c->scopes[mi].body, n = 0;
-  if (b >= 0 && nt_kind(c->nt, b) == NK_StatementsNode) {
-    const int *st = nt_arr(c->nt, b, "body", &n);
-    b = st && n == 1 ? st[0] : -1;
-  }
+  int b = cplan_body_only(c, mi);
   return b >= 0 && nt_int(c->nt, b, "mm_super_raise", 0);
 }
 
@@ -13984,10 +13988,14 @@ static int ver_same_source(const NodeTable *nt, int a, int b) {
     if (nt_int(nt, a, at[i], -1) != nt_int(nt, b, at[i], -2)) return 0;
   return 1;
 }
+/* (an arm's call of a method_missing ahead of which desugar_method_missing_why set the reason is the arm's
+   statement still: the call, with its marks, behind the set) */
 static int ver_first_stmt(const NodeTable *nt, int stmts) {
-  int n = 0;
+  int n = 0, m = 0;
   const int *b = stmts >= 0 ? nt_arr(nt, stmts, "body", &n) : NULL;
-  return n ? b[0] : -1;
+  int s = n && nt_kind(nt, b[0]) == NK_ParenthesesNode ? nt_ref(nt, b[0], "body") : -1;
+  const int *in = s >= 0 ? nt_arr(nt, s, "body", &m) : NULL;
+  return m && nt_int(nt, in[m - 1], "mm_why_put", 0) ? in[m - 1] : n ? b[0] : -1;
 }
 /* (in the order of the nodes, for ct_pin_of: an entry's nodes come after
    every earlier entry's, so a pin moves past its own entry's at most) */
@@ -14623,7 +14631,7 @@ static int pos_guard(Compiler *c, int g, int ar, int face) {
    inline_self_below), and the entry takes the caller's block where one reads it (*blk, *spliced, as
    ver_absent_else's VK_MM). With no else arm yet, any other receiver runs els_to, pinned */
 static int ver_end_mm_arms(Compiler *c, int cls, int sg, const char *name, int ar, int *blk, int *spliced, int end_here, int els_to, int last,
-                           int els) {
+                           int els, int why) {
   int nd = 0;
   const int *ds = !sg && cplan_mm_method(c, -1, cls, sg) < 0 ? comp_descendants(c, cls, &nd) : NULL;
   for (int i = nd - 1; i >= 0; i--) {
@@ -14650,7 +14658,7 @@ static int ver_end_mm_arms(Compiler *c, int cls, int sg, const char *name, int a
     }
     else {
       comp_sym_intern(c, name);
-      call = disp_method_missing_call((NodeTable *)c->nt, name, ar, *blk);
+      call = disp_method_missing_call((NodeTable *)c->nt, name, ar, *blk, why);
       if (last < 0) ver_pin(c, call, own, 0);
     }
     els = disp_choose((NodeTable *)c->nt, test, call, els);
@@ -14709,7 +14717,7 @@ static int pos_entry(Compiler *c, const Scope *s, int t, int ar, int face) {
     kind = cplan_mm_method(c, -1, cls, sg) >= 0 ? VK_MM : VK_NOMETHOD;
     els = ver_absent_else(c, kind, cls, sg, name, past >= 0 ? &past : to, past >= 0 ? 1 : nv, ar, ver_face_raise(face), &blk, &spliced);
   }
-  if (end_arm) els = ver_end_mm_arms(c, cls, sg, name, ar, &blk, &spliced, end_here, els_to, to[nv - 1], els);
+  if (end_arm) els = ver_end_mm_arms(c, cls, sg, name, ar, &blk, &spliced, end_here, els_to, to[nv - 1], els, ver_face_raise(face));
   int e = ver_entry_emit(c, cls, sg, name, ar, blk, spliced, arm, to, ver_face_closes(face) ? avis : NULL, nv, els_to, els, 0);
   ver_entry_add(c, name, (struct VerEntry){ NULL, VER_ENTRY_LAYER, cls, sg, ar, e, .finds = ver_else_finds(c, kind, cls, sg, name, SP_VIS_PUBLIC, -1), .from = t + 1, .end_arm = end_arm, .face = face });
   return e;
@@ -14941,12 +14949,15 @@ static int guard_behind_finds_none(Compiler *c, int behind, int cls, int sg, con
   return 1;
 }
 /* The face of a variable-like call (`f`, no receiver, arguments or parentheses: nt_vcall) of guard mi's name, whose
-   arms to[0..n) end in a lookup that finds no method and no method_missing on the chain (guard_behind_finds_none):
-   VF_VCALL, the entry whose raise there is NameError, where any other call's is NoMethodError (guard_entry_make);
-   VF_NONE for any other call, or a guard whose lookup does not end so */
+   arms to[0..n) end in a lookup that finds no method (guard_behind_finds_none): VF_VCALL, the entry whose raise there
+   is NameError, where any other call's is NoMethodError, and whose call of the class's method_missing, where its
+   super raises BasicObject's error (mm_chain 2), tells it a variable-like call's reason (guard_entry_make); VF_NONE
+   for any other call, or a guard whose lookup does not end so */
 static int guard_vcall_face(Compiler *c, int id, int mi, const int *to, int n) {
   const Scope *m = &c->scopes[mi];
-  return id >= 0 && nt_vcall(c->nt, id) && n > 0 && cplan_mm_method(c, -1, m->class_id, m->is_cmethod) < 0 &&
+  if (id < 0 || !nt_vcall(c->nt, id) || n <= 0) return VF_NONE;
+  int mm = cplan_mm_method(c, -1, m->class_id, m->is_cmethod);
+  return (mm < 0 || mm_chain(c, mm) == 2) &&
          guard_behind_finds_none(c, to[n - 1], m->class_id, m->is_cmethod, comp_scope_user_name(m)) ? VF_VCALL : VF_NONE;
 }
 /* Reflection uses the call's selectors, but a method_missing arm does
@@ -15064,11 +15075,11 @@ static int guard_entry_make(Compiler *c, int mi, int ar, int face, int *behind) 
   int absent = guard_behind_finds_none(c, to[n - 1], cls, sg, name);
   int mm = (absent || face) && cplan_mm_method(c, -1, cls, sg) >= 0;
   if (mm && (absent || else_vis)) {
-    els = ver_absent_else(c, VK_MM, cls, sg, name, to, n, ar, 0, &blk, &spliced);
+    els = ver_absent_else(c, VK_MM, cls, sg, name, to, n, ar, ver_face_raise(face), &blk, &spliced);
     if (absent) *behind = to[n - 1];
   } else if (absent) {
     els = ver_absent_else(c, VK_NOMETHOD, cls, sg, name, to, n, ar, ver_face_raise(face), &blk, &spliced);
-    els = ver_end_mm_arms(c, cls, sg, name, ar, &blk, &spliced, 1, to[n - 1], -1, els);
+    els = ver_end_mm_arms(c, cls, sg, name, ar, &blk, &spliced, 1, to[n - 1], -1, els, ver_face_raise(face));
   }
   /* A closed method still calls the receiver's method_missing. Keep
      its forwarding form and the caller's block in the entry. */
@@ -15100,7 +15111,7 @@ static void ver_entry_add(Compiler *c, const char *name, struct VerEntry e) {
    made after the last ask (VerNamed), so that a made entry's nodes
    rebuild no ask's parent map. */
 typedef struct {
-  int cls, sg, hcls, nv, ar, blk, els, espl, refl, atdef, bycount, last, vcall;   /* (espl: the else arm lets a spliced block through, ver_else_block; refl: ver_refl_named; atdef: ver_named_refuse_defs; bycount: ver_named_add; vcall: the entry of a variable-like call, VF_VCALL, whose raise is NameError) */
+  int cls, sg, hcls, nv, ar, blk, els, espl, refl, atdef, bycount, last, vcall;   /* (espl: the else arm lets a spliced block through, ver_else_block; refl: ver_refl_named; atdef: ver_named_refuse_defs; bycount: ver_named_add; vcall: the face's raise kind, ver_face_raise: a variable-like call's entry, VF_VCALL, whose raise is NameError, and the reason a method_missing it calls is told) */
   const char *name, *refuse;
   ElabVersion vs[VER_MAX_ARMS];
   int to[VER_MAX_ARMS];
@@ -15219,7 +15230,7 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
   /* (Kernel's, which takes no argument: CRuby's ArgumentError for any, BSUP_ARITY, and for a count the run gives where
      it is not none, disp_when_fixed_arity) */
   case VK_TEXT: return w->ar < 0 ? disp_when_fixed_arity(c, disp_super_call(nt, 0, 0), 0, 0) : disp_super_call(nt, w->ar, 0);
-  case VK_MM: comp_sym_intern(c, name); return disp_method_missing_call(nt, name, w->ar, w->blk);   /* (its Symbol, made after the literals were interned) */
+  case VK_MM: comp_sym_intern(c, name); return disp_method_missing_call(nt, name, w->ar, w->blk, w->vcall);   /* (its Symbol, made after the literals were interned) */
   case VK_CELL: {
     /* (a Kernel row's name in a class that has Kernel where a cell says so: the row where a cell of its chain is set,
        else NoMethodError; the row's call is made once for each cell) */
@@ -15227,7 +15238,7 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
     int els;
     if (cplan_mm_method(c, -1, cls, sg) >= 0) {
       comp_sym_intern(c, name);
-      els = disp_method_missing_call(nt, name, w->ar, w->blk);
+      els = disp_method_missing_call(nt, name, w->ar, w->blk, w->vcall);
     }
     else els = ver_no_method_raise(c, cls, sg, name, w->ar, w->vcall);
     VerIds cells;

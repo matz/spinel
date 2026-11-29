@@ -1015,7 +1015,16 @@ layer is made once, whatever reaches it:
   answers), its else arm is the end of the lookup, as above, with the
   call's own error: a bare call takes the guard's `VF_VCALL` entry, whose
   raise is NameError (`guard_vcall_face`), and any other raises
-  NoMethodError, not the hidden method's `super`;
+  NoMethodError, not the hidden method's `super`. A class whose own
+  `method_missing` ends in BasicObject's error (`mm_chain` 2) has the
+  `VF_VCALL` entry too: its call of the hook tells it a variable-like call's
+  reason. Each arm that calls a `method_missing` for a call that finds no
+  method sets the reason first (`disp_method_missing_call`'s `why`, the
+  face's `ver_face_raise`), as the split's calls do
+  (`desugar_method_missing_why`), and the rewritten `super` into
+  BasicObject's raises by it (`mms_rewrite`, `sp_exc_mm_why`). Each hook
+  takes the reason at its start, so one a send or a boxed dispatch reaches,
+  which sets none, reads the normal one (`mm_why_entries`);
 - a prepend in a class body in front of the class's own def, which the table
   answers, is the class's first position (`pos_front`): the call takes its
   entry, whose else arm is the own def under its hidden name;

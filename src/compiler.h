@@ -2106,6 +2106,10 @@ typedef struct {
      names_name_error_at (analyze_infer.c, an_program_names_name_error) */
   unsigned char names_name_error;
   int names_name_error_at;
+  /* a super into BasicObject#method_missing is rewritten into its error (mms_rewrite), which reads the reason the
+     call that ran the hook left (sp_exc_mm_why): the calls of a method_missing then set it, and each hook takes it at
+     its start (desugar_method_missing_why) */
+  unsigned char mm_why_read;
   /* ...by name: ver_ix chains the entries of one (class, side, name, parameter
      count) and ver_names one scope-holding entry of each name (ver_entries_index) */
   int *ver_ix, *ver_ix_next, *ver_names, *ver_names_next;

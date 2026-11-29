@@ -12645,7 +12645,7 @@ static int desugar_missing_method_obj(Compiler *c) {
     LocalVar *plv = scope_local(&c->scopes[qs], "__rtm_p");
     if (plv) { lv_set_type(plv, TY_BOOL); plv->rbs_seeded = 1; }   /* (no call of the program passes it) */
     /* the Method's target */
-    int wdef = disp_def_build(nt, -1, wname, 0, -1, 1, NULL, 0, disp_method_missing_call(nt, sym, -1, 1));
+    int wdef = disp_def_build(nt, -1, wname, 0, -1, 1, NULL, 0, disp_method_missing_call(nt, sym, -1, 1, MM_WHY_NONE));
     nt_node_set_int(nt, wdef, "runs_from", id + 1);   /* (its body runs where the Method is called: past the capture) */
     nt_node_set_str(nt, wdef, "bam_sym", sym);   /* its #name and #original_name */
     nt_node_set_int(nt, wdef, "mm_test", qs + 1);
@@ -14089,7 +14089,7 @@ static int desugar_builtin_new_init_args(Compiler *c) {
     int tail = 0;
     for (int f = 0; f < fl.n + fl.nk; f++)
       tail |= subtree_has_side_effect(c, f < fl.n ? c->scopes[fl.mi[f]].pdefault[fl.pi[f]] : nt_ref(nt, fl.kp[f - fl.n], "value"));
-    int *pre = NULL, np = sd_hold_call_operands(c, id, &pre, tail);
+    int *pre = NULL, np = sd_hold_call_operands(c, id, &pre, tail ? SD_HOLD_TAIL : 0);
     if (np < 0) { free(par); free(pre); continue; }   /* (an operand form it does not hold: the plan refuses the call, its arguments still on it) */
     /* (the keys a forward's binding raises for, from the held operands: a BNF_FILL's or a BNF_EMPTY's ahead of the defaults, a
        BNF_RAISE's, and a BNF_EMPTY's whose defaults with an effect the forwards ahead fill (rlate), after them) */
@@ -44565,14 +44565,16 @@ static int sd_hold(Compiler *c, NodeTable *nt, Scope *sc, int id, const char *pf
    ivar read ahead of an operand that runs code is held too, as that code
    may change it (as split_kwsplat_calls and the splat dispatch hold
    them), and so is every one where the caller runs code of its own after
-   the operands and before the call (tail: a builtin `new`'s defaults with
+   the operands and before the call (SD_HOLD_TAIL: a builtin `new`'s defaults with
    an effect, desugar_builtin_new_init_args); the other leaves
    (splat_leaf_node) stay where they are. A splat
    is held as `[*x]`, a `**` as `{**x}`, a `&` that is no Symbol literal
-   as its conversion (`__blk_conv`). Answers how many writes, in *prep
+   as its conversion (`__blk_conv`), or, with SD_HOLD_LEAF_BLOCK, left in
+   place where it hands on a leaf (a step that only needs what runs code
+   held: the method_missing reason). Answers how many writes, in *prep
    (malloc'd, with room for one statement more), -1 for an operand form it
-   does not hold (`...`). */
-int sd_hold_call_operands(Compiler *c, int id, int **prep, int tail) {
+   does not hold (`...`). flags: SD_HOLD_TAIL, SD_HOLD_LEAF_BLOCK */
+int sd_hold_call_operands(Compiler *c, int id, int **prep, int flags) {
   NodeTable *nt = (NodeTable *)c->nt;
   Scope *sc = comp_scope_of(c, id);
   int an = nt_ref(nt, id, "arguments"), n = 0, blk = nt_ref(nt, id, "block"), npre = 0, cap = 1;
@@ -44595,7 +44597,7 @@ int sd_hold_call_operands(Compiler *c, int id, int **prep, int tail) {
     }
   }
   int bexp = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
-  if (bexp >= 0 && nt_kind(nt, bexp) != NK_SymbolNode) slot[ns++] = blk;
+  if (bexp >= 0 && nt_kind(nt, bexp) != NK_SymbolNode && !((flags & SD_HOLD_LEAF_BLOCK) && splat_leaf_node(nt, bexp))) slot[ns++] = blk;
   /* (operands in CRuby's order: 2k is slot k's key, 2k+1 its value or itself) */
   for (int k = 0; k < ns; k++) {
     NodeKind sk = nt_kind(nt, slot[k]);
@@ -44603,7 +44605,7 @@ int sd_hold_call_operands(Compiler *c, int id, int **prep, int tail) {
     if (sk == NK_AssocNode && !splat_leaf_node(nt, nt_ref(nt, slot[k], "key"))) last = 2 * k;
     if (sk == NK_SplatNode || sk == NK_AssocSplatNode || sk == NK_BlockArgumentNode || !splat_leaf_node(nt, v)) last = 2 * k + 1;
   }
-  if (tail) last = 2 * ns;
+  if (flags & SD_HOLD_TAIL) last = 2 * ns;
   for (int k = 0; k < ns; k++) {
     NodeKind sk = nt_kind(nt, slot[k]);
     if (sk == NK_SplatNode || sk == NK_AssocSplatNode || sk == NK_BlockArgumentNode) {
@@ -44638,6 +44640,44 @@ int sd_hold_call_operands(Compiler *c, int id, int **prep, int tail) {
   }
   free(slot);
   return npre;
+}
+/* An operand of a call that runs no code (sd_hold_call_all): a leaf, a keyword pair of leaves, or a splat, a `**` or
+   a `&` of one (the method's own `*`, `**`, `&` and `...` too) */
+static int sd_quiet_operand(NodeTable *nt, int a) {
+  NodeKind k = nt_kind(nt, a);
+  if (k == NK_ForwardingArgumentsNode) return 1;
+  if (k == NK_SplatNode || k == NK_BlockArgumentNode || k == NK_AssocSplatNode) {
+    int x = nt_ref(nt, a, k == NK_AssocSplatNode ? "value" : "expression");
+    return x < 0 || splat_leaf_node(nt, x);
+  }
+  if (k == NK_AssocNode) return splat_leaf_node(nt, nt_ref(nt, a, "key")) && splat_leaf_node(nt, nt_ref(nt, a, "value"));
+  if (k != NK_KeywordHashNode) return splat_leaf_node(nt, a);
+  int en = 0;
+  const int *el = nt_arr(nt, a, "elements", &en);
+  for (int j = 0; j < en; j++) if (!sd_quiet_operand(nt, el[j])) return 0;
+  return 1;
+}
+/* ...and call id's receiver ahead of them, where the receiver or an operand runs code: for a step that comes after
+   all of them and before the lookup, which the caller puts after the writes (the method_missing reason,
+   desugar_method_missing_why). 0 where none runs code, with room in *prep for one statement; -1 for `...` */
+int sd_hold_call_all(Compiler *c, int id, int **prep) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int r = nt_ref(nt, id, "receiver"), an = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block"), n = 0;
+  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
+  int quiet = r < 0 || splat_leaf_node(nt, r);
+  for (int k = 0; k < n && quiet; k++) quiet = sd_quiet_operand(nt, av[k]);
+  if (quiet && blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) quiet = sd_quiet_operand(nt, blk);
+  if (quiet) {
+    *prep = sp_xmalloc(sizeof(int));
+    return 0;
+  }
+  int np = sd_hold_call_operands(c, id, prep, SD_HOLD_LEAF_BLOCK);
+  if (np < 0 || r < 0 || nt_kind(nt, r) == NK_SelfNode) return np;
+  int *pre = sp_xrealloc(*prep, sizeof(int) * (size_t)(np + 2)), one = 0;
+  memmove(pre + 1, pre, sizeof(int) * (size_t)np);
+  nt_node_set_ref(nt, id, "receiver", sd_hold(c, nt, comp_scope_of(c, id), id, "ugr", -1, r, pre, &one));
+  *prep = pre;
+  return np + 1;
 }
 static int kwb_const(NodeTable *nt, const char *name) {
   int k = nt_new_node(nt, "ConstantReadNode");
@@ -52772,6 +52812,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_dynamic_method", desugar_dynamic_method(c));
     ch |= AN_PASS("mark_kept_blocks", an_mark_kept_blocks(c));               /* a block its typed target keeps */
     ch |= AN_PASS("ver_entries_demand", ver_entries_demand(c));               /* a deferred history a call names now */
+    ch |= AN_PASS("desugar_method_missing_why", desugar_method_missing_why(c));   /* method_missing(:m) for a call that found none -> (__mm_why_set(k); method_missing(:m)) */
     ch |= AN_PASS("desugar_dynamic_respond_to", desugar_dynamic_respond_to(c));       /* recv.respond_to?(var) -> static name dispatch */
     ch |= AN_PASS("desugar_toplevel_instance_exec", desugar_toplevel_instance_exec(c));   /* top-level instance_exec(&b) -> b.call */
     ch |= AN_PASS("desugar_binding_lvget", desugar_binding_lvget(c));            /* binding.local_variable_get(:x) -> x.itself */

@@ -18292,7 +18292,12 @@ int disp_super_call(NodeTable *nt, int ar, int blk) {
   nt_node_set_ref(nt, sup, "block", nt_ref(nt, call, "block"));
   return sup;
 }
-int disp_method_missing_call(NodeTable *nt, const char *name, int ar, int blk) {
+/* A call of a method_missing for a call that found no method, for why (MM_WHY_*): the mark
+   desugar_method_missing_why sets the reason by */
+static void mm_why_mark(NodeTable *nt, int call, int why) {
+  nt_node_set_int(nt, call, "mm_why", why + 1);
+}
+int disp_method_missing_call(NodeTable *nt, const char *name, int ar, int blk, int why) {
   int call = disp_forward_call(nt, "method_missing", ar, blk), args = nt_ref(nt, call, "arguments"), n = 0;
   const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
   int sym = nt_new_node(nt, "SymbolNode");
@@ -18303,6 +18308,7 @@ int disp_method_missing_call(NodeTable *nt, const char *name, int ar, int blk) {
   if (args < 0) nt_node_set_ref(nt, call, "arguments", args = nt_new_node(nt, "ArgumentsNode"));
   nt_node_set_arr(nt, args, "arguments", nv, n + 1);
   free(nv);
+  mm_why_mark(nt, call, why);
   return call;
 }
 
@@ -30260,6 +30266,63 @@ static int mms_plain_arg(const NodeTable *nt, int a) {
   NodeKind k = nt_kind(nt, a);
   return k != NK_KeywordHashNode && k != NK_BlockArgumentNode && k != NK_ForwardingArgumentsNode;
 }
+/* A literal of the message's text */
+static int mms_text(NodeTable *nt, int like, const char *text) {
+  int t = fwd_new_node_like(nt, like, "StringNode");
+  nt_node_set_str(nt, t, "unescaped", text);
+  nt_node_set_str(nt, t, "content", text);
+  return t;
+}
+/* `"#{<head>}#{<name>}<mid>#{self.class}"`, the message of
+   BasicObject#method_missing's error, a literal head a part of its own
+   (Kernel#class with kc, the class the object is: for a blank slate, which
+   has none, or past a program's own `class`; not for a subclass of a
+   builtin such as Hash, whose builtin `class` would name Hash) */
+static int mms_message(NodeTable *nt, int like, int head, int name, const char *mid, int kc) {
+  int em = fwd_new_node_like(nt, like, "InterpolatedStringNode");
+  int e0 = head;
+  if (nt_kind(nt, head) != NK_StringNode) {
+    e0 = fwd_new_node_like(nt, like, "EmbeddedStatementsNode");
+    nt_node_set_ref(nt, e0, "statements", cdef_stmts(nt, head));
+  }
+  int e1 = fwd_new_node_like(nt, like, "EmbeddedStatementsNode"), e2 = fwd_new_node_like(nt, like, "EmbeddedStatementsNode");
+  nt_node_set_ref(nt, e1, "statements", cdef_stmts(nt, name));
+  int who = fwd_new_call(nt, fwd_new_node_like(nt, like, "SelfNode"), "class", -1);
+  if (kc) nt_mark_builtin_call(nt, who);
+  nt_node_set_ref(nt, e2, "statements", cdef_stmts(nt, who));
+  int parts[4] = { e0, e1, mms_text(nt, like, mid), e2 };
+  nt_node_set_arr(nt, em, "parts", parts, 4);
+  return em;
+}
+/* `__mms_<tag><site> = <value>` and its read, a local of the super's scope */
+static int mms_hold(Compiler *c, NodeTable *nt, int sp, const char *tag, int value, int *read) {
+  char held[32];
+  snprintf(held, sizeof held, "__mms_%s%d", tag, sp);
+  scope_local_intern(comp_scope_of(c, sp), held);
+  int w = fwd_new_node_like(nt, sp, "LocalVariableWriteNode");
+  nt_node_set_str(nt, w, "name", held);
+  nt_node_set_int(nt, w, "depth", 0);
+  nt_node_set_ref(nt, w, "value", value);
+  *read = mms_local(nt, sp, nt_str(nt, w, "name"), 0);
+  return w;
+}
+/* `__mm_why == why ? <then> : <els>`, the reason the last call of a
+   method_missing for a call that found no method set (sp_exc_mm_why) */
+static int mms_why_is(NodeTable *nt, int like, int why, int then, int els) {
+  int rd = fwd_new_call(nt, -1, "__mm_why", -1);
+  nt_mark_builtin_call(nt, rd);
+  int q = fwd_new_call(nt, rd, "==", nt_new_int(nt, why));
+  nt_mark_builtin_call(nt, q);
+  int ts = fwd_new_node_like(nt, like, "StatementsNode"), es = fwd_new_node_like(nt, like, "StatementsNode");
+  int el = fwd_new_node_like(nt, like, "ElseNode"), ifn = fwd_new_node_like(nt, like, "IfNode");
+  nt_node_set_arr(nt, ts, "body", &then, 1);
+  nt_node_set_arr(nt, es, "body", &els, 1);
+  nt_node_set_ref(nt, el, "statements", es);
+  nt_node_set_ref(nt, ifn, "predicate", q);
+  nt_node_set_ref(nt, ifn, "statements", ts);
+  nt_node_set_ref(nt, ifn, "subsequent", el);
+  return ifn;
+}
 /* `::Symbol === <name> ? <raise> : raise(::ArgumentError, "method name
    must be a Symbol but #{<name>.class} is given")`, BasicObject#method_missing's
    check of the name it is handed (a local read, read again) */
@@ -30316,26 +30379,6 @@ static int mms_symbol_guard(Compiler *c, NodeTable *nt, int like, int raise, int
    call's, so a variable-like call, whose error is NameError's, is not
    split to it. With dry, nothing is rewritten: whether it would be, the
    eligibility mm_chain takes ahead of the pass. */
-/* "#{head}#{name}#{mid}#{self.class}" */
-static int mms_message(NodeTable *nt, int sp, int nmsg, const char *head, const char *mid, int kernel_class) {
-  int em = fwd_new_node_like(nt, sp, "InterpolatedStringNode");
-  int h1 = fwd_new_node_like(nt, sp, "StringNode"), h2 = fwd_new_node_like(nt, sp, "StringNode");
-  nt_node_set_str(nt, h1, "unescaped", head);
-  nt_node_set_str(nt, h1, "content", head);
-  nt_node_set_str(nt, h2, "unescaped", mid);
-  nt_node_set_str(nt, h2, "content", mid);
-  int e1 = fwd_new_node_like(nt, sp, "EmbeddedStatementsNode"), e2 = fwd_new_node_like(nt, sp, "EmbeddedStatementsNode");
-  nt_node_set_ref(nt, e1, "statements", cdef_stmts(nt, nmsg));
-  int who = fwd_new_call(nt, fwd_new_node_like(nt, sp, "SelfNode"), "class", -1);
-  /* (Kernel#class, the class the object is: for a blank slate, which has
-     none, or past a program's own `class`; not for a subclass of a builtin
-     such as Hash, whose builtin `class` would name Hash) */
-  if (kernel_class) nt_mark_builtin_call(nt, who);
-  nt_node_set_ref(nt, e2, "statements", cdef_stmts(nt, who));
-  int parts[4] = { h1, e1, h2, e2 };
-  nt_node_set_arr(nt, em, "parts", parts, 4);
-  return em;
-}
 static int mms_rewrite(Compiler *c, Scope *s, int dry) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, *parent = NULL, def = s->def_node;
@@ -30437,38 +30480,46 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
     }
     int list = fwd_new_node_like(nt, sp, "ArrayNode");
     nt_node_set_arr(nt, list, "elements", elems, ne);
-    /* (the arguments are evaluated before the name is checked: an explicit
-       super's are held in a local ahead of the check) */
+    /* (the arguments are evaluated before the name is checked and the
+       reason read, which they may set: an explicit super's are held in a
+       local ahead of both) */
     int guarded = nt_kind(nt, name) != NK_SymbolNode, hold = -1;
-    if (guarded && ne > 0 && nt_kind(nt, sp) == NK_SuperNode) {
-      char held[32];
-      snprintf(held, sizeof held, "__mms_a%d", sp);
-      scope_local_intern(comp_scope_of(c, sp), held);
-      hold = fwd_new_node_like(nt, sp, "LocalVariableWriteNode");
-      nt_node_set_str(nt, hold, "name", held);
-      nt_node_set_int(nt, hold, "depth", 0);
-      nt_node_set_ref(nt, hold, "value", list);
-      list = mms_local(nt, sp, held, 0);
+    if (ne > 0 && nt_kind(nt, sp) == NK_SuperNode) hold = mms_hold(c, nt, sp, "a", list, &list);
+    /* the message as the reason the call that ran the hook left says (sp_exc_mm_why), held once: "undefined
+       local variable or method '#{name}' for an instance of #{self.class}" for a variable-like call, whose
+       NameError takes no arguments, "super: no superclass method '...'" for a super, and for another call
+       "undefined method '...'", or "private method '#{name}' called for ..." when the name method_missing
+       received is private or protected */
+    int kc = blank || own_class;
+    int head = mms_why_is(nt, sp, MM_WHY_VCALL, mms_text(nt, sp, "undefined local variable or method '"),
+                          mms_why_is(nt, sp, MM_WHY_SUPER, mms_text(nt, sp, "super: no superclass method '"),
+                                     mms_text(nt, sp, "undefined method '")));
+    int em = mms_message(nt, sp, head, nt_clone_subtree(nt, nmsg), "' for an instance of ", kc);
+    if (recv_nm) {
+      /* (for another call only: a variable-like call or a super calls a private or protected method, so its
+         miss is never one of those) */
+      int plain = mms_message(nt, sp, mms_text(nt, sp, "undefined method '"), nt_clone_subtree(nt, nmsg), "' for an instance of ", kc);
+      const char *vis[2][2] = { { "protected_method_defined?", "protected method '" }, { "private_method_defined?", "private method '" } };
+      for (int v = 0; v < 2; v++) {
+        int k = fwd_new_call(nt, fwd_new_node_like(nt, sp, "SelfNode"), "class", -1);
+        if (kc) nt_mark_builtin_call(nt, k);
+        int ifn = fwd_new_node_like(nt, sp, "IfNode"), el = fwd_new_node_like(nt, sp, "ElseNode");
+        int q = fwd_new_call(nt, k, vis[v][0], entry >= 0 ? mms_local(nt, sp, entry_nm, dep[i]) : mms_local(nt, sp, recv_nm, dep[i]));
+        /* (Module's own query: a class's override of it does not run for the message) */
+        nt_mark_builtin_call(nt, q);
+        nt_node_set_int(nt, q, "mm_vis_query", 1);
+        nt_node_set_ref(nt, ifn, "predicate", q);
+        nt_node_set_ref(nt, ifn, "statements", cdef_stmts(nt, mms_message(nt, sp, mms_text(nt, sp, vis[v][1]), nt_clone_subtree(nt, nmsg), "' called for an instance of ", kc)));
+        nt_node_set_ref(nt, el, "statements", cdef_stmts(nt, plain));
+        nt_node_set_ref(nt, ifn, "subsequent", el);
+        plain = ifn;
+      }
+      em = mms_why_is(nt, sp, MM_WHY_NONE, plain, em);
     }
-    /* "undefined method '#{name}' for an instance of #{self.class}", or
-       "private method '#{name}' called for ..." when the name method_missing received is private or protected */
-    int em = mms_message(nt, sp, nt_clone_subtree(nt, nmsg), "undefined method '", "' for an instance of ", blank || own_class);
-    const char *vis[2][2] = { { "protected_method_defined?", "protected method '" }, { "private_method_defined?", "private method '" } };
-    for (int v = 0; v < 2 && recv_nm; v++) {
-      int k = fwd_new_call(nt, fwd_new_node_like(nt, sp, "SelfNode"), "class", -1);
-      if (blank || own_class) nt_mark_builtin_call(nt, k);
-      int ifn = fwd_new_node_like(nt, sp, "IfNode"), el = fwd_new_node_like(nt, sp, "ElseNode");
-      int q = fwd_new_call(nt, k, vis[v][0], entry >= 0 ? mms_local(nt, sp, entry_nm, dep[i]) : mms_local(nt, sp, recv_nm, dep[i]));
-      /* (Module's own query: a class's override of it does not run for the message) */
-      nt_mark_builtin_call(nt, q);
-      nt_node_set_int(nt, q, "mm_vis_query", 1);
-      nt_node_set_ref(nt, ifn, "predicate", q);
-      nt_node_set_ref(nt, ifn, "statements", cdef_stmts(nt, mms_message(nt, sp, nt_clone_subtree(nt, nmsg), vis[v][1], "' called for an instance of ", blank || own_class)));
-      nt_node_set_ref(nt, el, "statements", cdef_stmts(nt, em));
-      nt_node_set_ref(nt, ifn, "subsequent", el);
-      em = ifn;
-    }
-    int raise = disp_raise_parts_named(c, NULL, name, em, -1, list, 0, 0);
+    int msg = -1, mhold = mms_hold(c, nt, sp, "m", em, &msg);
+    int raise = disp_raise_parts_named(c, NULL, name, msg, -1, list, 0, 0);
+    int var_raise = disp_raise_parts_named(c, NULL, nt_clone_subtree(nt, name), nt_clone_subtree(nt, msg), -1, -1, 0, 1);
+    raise = disp_ahead(nt, &mhold, 1, mms_why_is(nt, sp, MM_WHY_VCALL, var_raise, raise));
     if (guarded) raise = mms_symbol_guard(c, nt, sp, raise, nt_clone_subtree(nt, name), dep[i]);
     if (hold >= 0) raise = disp_ahead(nt, &hold, 1, raise);
     nt_node_set_int(nt, raise, "mm_super_raise", 1);   /* (a hand-on to BasicObject's, as the super was: cplan_mm_answers) */
@@ -30480,6 +30531,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
   free(parent);
   if (!changed) return 0;
   nt_node_set_int(nt, def, "mm_super_raise", 1);
+  c->mm_why_read = 1;
   comp_grow_node_arrays(c);
   for (int j = mark; j < nt->count; j++) {
     c->nscope[j] = c->nscope[sup[0]];
@@ -30540,8 +30592,8 @@ static int mm_user(Compiler *c, int id, int k) {
   if (mi < 0 || mi >= c->nscopes) return -1;
   return mm_chain(c, mi) ? mi : -1;
 }
-/* `r.method_missing(:nm, <args>, &blk)` on a copy of r, with id's facts */
-static int mm_call(Compiler *c, NodeTable *nt, int id, int r, const char *nm, int args, int blk) {
+/* `r.method_missing(:nm, <args>, &blk)` on a copy of r, with id's facts, for why (mm_why_mark) */
+static int mm_call(Compiler *c, NodeTable *nt, int id, int r, const char *nm, int args, int blk, int why) {
   int call = fwd_new_node_like(nt, id, "CallNode"), na = fwd_new_node_like(nt, id, "ArgumentsNode");
   int sym = fwd_new_node_like(nt, id, "SymbolNode");
   nt_node_set_str(nt, sym, "value", nm);
@@ -30559,6 +30611,7 @@ static int mm_call(Compiler *c, NodeTable *nt, int id, int r, const char *nm, in
   nt_node_set_ref(nt, call, "block", blk);
   /* (CRuby's dispatch calls a private method_missing too) */
   nt_set_ignore_visibility(nt, call, 1);
+  mm_why_mark(nt, call, why);
   return call;
 }
 /* A super that no method above answers, in an instance method of a class
@@ -30627,7 +30680,7 @@ int desugar_super_method_missing(Compiler *c) {
       }
       int al = fwd_new_node_like(nt, sp, "ArgumentsNode");
       nt_node_set_arr(nt, al, "arguments", args, an);
-      int call = mm_call(c, nt, sp, -1, dn, an ? al : -1, blk);
+      int call = mm_call(c, nt, sp, -1, dn, an ? al : -1, blk, MM_WHY_SUPER);
       if (!parent) parent = an_parent_map(nt);
       if (!parent || parent[sp] < 0) continue;
       nt_replace_child(nt, parent[sp], sp, call);
@@ -30760,7 +30813,8 @@ int desugar_missing_method_calls(Compiler *c) {
         (nt_int(nt, id, "dyn_arm", 0) && !nt_str(nt, id, "vis_enforce"))) continue;
     const char *nm = nt_str(nt, id, "name");
     int r = nt_ref(nt, id, "receiver");
-    if (!nm || sp_streq(nm, "method_missing")) continue;
+    /* (a call of the compiler's own, __mm_why_set's among them, is never missing) */
+    if (!nm || is_method_missing_method(nm) || (r < 0 && bop_kernel_internal(nm))) continue;
     /* (no method_missing of the program's: only a String call that an undef
        may make miss is split, and every other call keeps its plan, as the
        pass's early return had it before String's misses were planned) */
@@ -30789,11 +30843,12 @@ int desugar_missing_method_calls(Compiler *c) {
     int a = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block");
     /* (`self.m` in a block the map runs on one class asks that class, as a bare `m` there does: its self is typed boxed) */
     int ie_self = r >= 0 && nt_kind(nt, r) == NK_SelfNode && (ie_block_self_class_of(c, id) >= 0 || r >= c->cls_fact_n);
+    /* (a variable-like call's error is NameError's: a method_missing's super into BasicObject's tells it by the reason) */
+    int vcall_site = r < 0 && nt_ref(nt, id, "arguments") < 0 && nt_vcall(nt, id), why = vcall_site ? MM_WHY_VCALL : MM_WHY_NONE;
     if (r < 0 || ie_self) {
       if (object_answers) continue;
       /* a receiverless call: self is the method's class or a subclass, or
          an instance_eval block's receiver (ie_receiverless_self_class) */
-      int vcall_site = r < 0 && nt_ref(nt, id, "arguments") < 0 && nt_vcall(nt, id);
       if (vcall_site) {
         Scope *sc = comp_scope_of(c, id);
         int is_local = 0;
@@ -30811,8 +30866,6 @@ int desugar_missing_method_calls(Compiler *c) {
         if (comp_class_is_module(c, &c->classes[k])) continue;
         if (mm_answers(c, id, k, nm) || mm_user(c, id, k) < 0) { others = 1; continue; }
         if (dyn && !mm_defines(c, id, k, nm)) { others = 1; continue; }
-        /* (a variable-like call's error is NameError's, not the NoMethodError such a method_missing's super raises) */
-        if (vcall_site && mm_chain(c, mm_user(c, id, k)) == 2) { others = 1; continue; }
         if (nmiss >= 16) { nmiss = -1; break; }
         miss[nmiss++] = k;
       }
@@ -30870,7 +30923,7 @@ int desugar_missing_method_calls(Compiler *c) {
       if (hold_value) mm_hold_written_value(c, nt, id, a, parent, n0);
       /* (a public_send's call is replaced: its vis_enforce would hold the method_missing call to a public one) */
       if (nt_str(nt, id, "vis_enforce") && parent[id] >= 0) {
-        int mm = mm_call(c, nt, id, r, nm, a, blk);
+        int mm = mm_call(c, nt, id, r, nm, a, blk, why);
         nt_replace_child(nt, parent[id], id, mm);
         for (int i = 0; i < nmiss; i++) mm_relower_sends(c, nt, mm_user(c, id, miss[i]), nm);
         comp_grow_node_arrays(c);
@@ -30906,6 +30959,7 @@ int desugar_missing_method_calls(Compiler *c) {
       free(nv);
       nt_node_set_str(nt, id, "name", "method_missing");
       nt_set_ignore_visibility(nt, id, 1);
+      mm_why_mark(nt, id, why);
       for (int i = 0; i < nmiss; i++) mm_relower_sends(c, nt, mm_user(c, id, miss[i]), nm);
       comp_stamp_scope_from(c, mark, id);
       changed = 1;
@@ -30932,7 +30986,7 @@ int desugar_missing_method_calls(Compiler *c) {
     if (hold_value) { mm_hold_written_value(c, nt, id, a, parent, n0); p = parent[id]; }
     int *pre = NULL, npre = 0;
     if (guard) {
-      npre = sd_hold_call_operands(c, id, &pre, 1);
+      npre = sd_hold_call_operands(c, id, &pre, SD_HOLD_TAIL);
       if (npre < 0) { free(pre); continue; }
       reread = 0;
     }
@@ -30985,7 +31039,7 @@ int desugar_missing_method_calls(Compiler *c) {
       int mr = hold >= 0 ? local_read_like(nt, id, held)
              : r >= 0 ? nt_clone_subtree(nt, r) : fwd_new_node_like(nt, id, "SelfNode");
       if (r >= 0) clones[ncl++] = mr;
-      int mm = mm_call(c, nt, id, mr, nm, a >= 0 ? nt_clone_subtree(nt, a) : -1, blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
+      int mm = mm_call(c, nt, id, mr, nm, a >= 0 ? nt_clone_subtree(nt, a) : -1, blk >= 0 ? nt_clone_subtree(nt, blk) : -1, why);
       replacement = mm_if_call(nt, id, pred, mm, replacement, &es);
     }
     if (str_pred >= 0) {
@@ -30993,7 +31047,7 @@ int desugar_missing_method_calls(Compiler *c) {
       if (str_mi >= 0) {
         int mr = hold >= 0 ? local_read_like(nt, id, held) : nt_clone_subtree(nt, r);
         clones[ncl++] = mr;
-        dispatch = mm_call(c, nt, id, mr, nm, a >= 0 ? nt_clone_subtree(nt, a) : -1, blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
+        dispatch = mm_call(c, nt, id, mr, nm, a >= 0 ? nt_clone_subtree(nt, a) : -1, blk >= 0 ? nt_clone_subtree(nt, blk) : -1, MM_WHY_NONE);
       }
       if (dispatch < 0 || hook_guard >= 0) {
         int er = local_read_like(nt, id, held);
@@ -31060,6 +31114,115 @@ int desugar_missing_method_calls(Compiler *c) {
   g_mm_sends = (MmSends){ 0 };
   free(parent);
   nt_work_step("desugar_missing_method_calls", work);
+  return changed;
+}
+
+/* `(<held operands>; <row>(<arg>); <call>)`: a reason row (`__mm_why_set(why)`, `__mm_why_keep`) run after the
+   operands of call or super id, which may run a hook, and before it (sd_hold_call_all), under parent p; 1 where a
+   held operand moved */
+static int mm_why_put(Compiler *c, NodeTable *nt, int id, int p, const char *row, int arg) {
+  int *pre = NULL, mark = nt->count, np = sd_hold_call_all(c, id, &pre), held = np > 0;
+  if (np < 0) np = 0;
+  int set = fwd_new_call(nt, -1, row, arg);
+  nt_mark_builtin_call(nt, set);
+  pre[np++] = set;
+  nt_replace_child(nt, p, id, disp_ahead(nt, pre, np, id));
+  free(pre);
+  comp_grow_node_arrays(c);
+  for (int j = mark; j < nt->count; j++) {
+    c->nscope[j] = c->nscope[id];
+    if (c->node_cbody && j < c->node_cap && id < c->node_cap) c->node_cbody[j] = c->node_cbody[id];
+  }
+  return held;
+}
+/* Each activation of a program's method_missing takes the reason of the dispatch that reached it, as CRuby's
+   dispatch hands one to every call of method_missing: its body starts with `__mm_why_enter`, which keeps a reason a
+   call set for it and takes a call that found no method's for any other path (a send of a name the run gives, a
+   boxed receiver's dispatch), so no reason outlives the call it was set for. A super into another of the program's
+   hooks hands the current one on (`__mm_why_keep`). 1 where it changed the tree */
+static int mm_why_entries(Compiler *c, NodeTable *nt) {
+  int changed = 0;
+  for (int si = 0; si < c->nscopes; si++) {
+    Scope *s = &c->scopes[si];
+    if (!s->name || s->def_node < 0 || !is_method_missing_method(comp_scope_user_name(s))) continue;
+    int b = s->body;
+    NodeKind bk = b >= 0 ? nt_kind(nt, b) : NK_StatementsNode;
+    if (bk != NK_StatementsNode && bk != NK_BeginNode) continue;
+    if (b >= 0 && nt_int(nt, b, "mm_why_entry", 0)) continue;
+    int sup[64], dep[64], ns = 0, *parent = NULL;
+    if (b >= 0 && mms_collect(nt, b, 0, sup, dep, 64, &ns) && ns && (parent = an_parent_map(nt)))
+      for (int i = 0; i < ns; i++) {
+        int t = cplan_user(c, sup[i]).mi;
+        if (t < 0 || t >= c->nscopes || !is_method_missing_method(comp_scope_user_name(&c->scopes[t])) || parent[sup[i]] < 0) continue;
+        mm_why_put(c, nt, sup[i], parent[sup[i]], "__mm_why_keep", -1);
+        free(parent);
+        parent = an_parent_map(nt);
+      }
+    free(parent);
+    /* (the statements to start: the body's, a begin's, or new ones for an empty body) */
+    int mark = nt->count, st = bk == NK_BeginNode ? nt_ref(nt, b, "statements") : b;
+    if (st < 0) {
+      st = fwd_new_node_like(nt, s->def_node, "StatementsNode");
+      nt_node_set_arr(nt, st, "body", NULL, 0);
+      if (b >= 0) nt_node_set_ref(nt, b, "statements", st);
+      else { nt_node_set_ref(nt, s->def_node, "body", st); s->body = b = st; comp_touch_scope(s->idx); }
+    }
+    nt_node_set_int(nt, b, "mm_why_entry", 1);
+    int enter = fwd_new_call(nt, -1, "__mm_why_enter", -1), bn = 0;
+    nt_mark_builtin_call(nt, enter);
+    const int *bv = nt_arr(nt, st, "body", &bn);
+    int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+    nb[0] = enter;
+    if (bn) memcpy(nb + 1, bv, sizeof(int) * (size_t)bn);
+    nt_node_set_arr(nt, st, "body", nb, bn + 1);
+    free(nb);
+    comp_grow_node_arrays(c);
+    for (int j = mark; j < nt->count; j++) c->nscope[j] = si;
+    changed = 1;
+  }
+  return changed;
+}
+/* A call of a method_missing for a call that found no method (mm_why_mark: the
+   split's, a super's, the call plan's arms) sets the reason CRuby's
+   BasicObject#method_missing tells its error by, as CRuby's dispatch does
+   (mm_why_put), a call of method_missing the program writes keeps the reason
+   that is set (`__mm_why_keep`), and each hook takes it at its start
+   (mm_why_entries). Only once
+   a super is rewritten into that error (Compiler.mm_why_read): a program
+   without one is as it was. */
+int desugar_method_missing_why(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!c->mm_why_read) return 0;
+  int n0 = nt->count, *ids = NULL, n = 0, changed = mm_why_entries(c, nt);
+  for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) {
+    /* (and a call of method_missing the program writes, `k.method_missing(:x)` or a send of it, which no
+       dispatch makes: the hook keeps the reason that is set, as CRuby's does. A computed send's arms (dsend_mm,
+       dyn_arm) are its dispatch's, whose hook takes the normal reason) */
+    if (id >= n0 || nt_int(nt, id, "mm_why_put", 0) ||
+        (nt_int(nt, id, "mm_why", 0) <= 0 && (!is_method_missing_method(nt_str(nt, id, "name")) || nt_int(nt, id, "dsend_mm", 0) || nt_int(nt, id, "dyn_arm", 0)))) continue;
+    if (!(n & (n - 1))) ids = sp_xrealloc(ids, sizeof(int) * (size_t)(n ? 2 * n : 1));
+    ids[n++] = id;
+  }
+  int *parent = n ? an_parent_map(nt) : NULL;
+  for (int i = 0; i < n && parent; i++) {
+    int id = ids[i], p = parent[id], r = nt_ref(nt, id, "receiver");
+    /* (a call on another object that no program method answers, such as a
+       Symbol's method_missing a split's dead arm makes, runs no hook to read
+       the reason: asked again next round, as the receiver's classes may grow.
+       A call on self reaches a subclass's hook under the split's test of
+       self's class, which the call's own plan does not see) */
+    CallPlan pl = r >= 0 && nt_kind(nt, r) != NK_SelfNode ? cplan_user(c, id) : (CallPlan){ .mi = 0 };
+    if (p < 0 || (pl.dispatch == CP_NONE && pl.mi < 0)) continue;
+    nt_node_set_int(nt, id, "mm_why_put", 1);
+    int why = (int)nt_int(nt, id, "mm_why", 0) - 1;
+    int held = why >= 0 ? mm_why_put(c, nt, id, p, "__mm_why_set", nt_new_int(nt, why)) : mm_why_put(c, nt, id, p, "__mm_why_keep", -1);
+    if (r >= 0 && nt_ref(nt, id, "receiver") != r) cls_fact_same(c, nt_ref(nt, id, "receiver"), r);
+    /* (a held operand stands under its write now, which a later call's place may be in) */
+    if (held) { free(parent); parent = an_parent_map(nt); }
+    changed = 1;
+  }
+  free(parent);
+  free(ids);
   return changed;
 }
 

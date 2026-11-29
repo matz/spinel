@@ -6983,10 +6983,12 @@ static int qc_program_defines_struct_or_data(const NodeTable *nt, const char *le
    qualifies: beside a top-level G, `Values.const_set(:G, 13)` is Values's G
    and leaves G alone. M is a constant naming Object or a class or module the
    program defines, so it is a module whichever way the call runs. A program
-   that defines a const_set of its own keeps its calls. */
+   that defines a const_set of its own where a class or module value could
+   reach it (ct_method_defined_for_class_values) keeps its calls; one a
+   plain class gives its instances (an options object's accessor of every
+   name) does not. */
 int desugar_const_set_write_gate(Compiler *c, LowerCtx *lc) {
-  (void)lc;
-  return !ct_method_defined(c->nt, "const_set");
+  return !ct_method_defined_for_class_values(c->nt, lower_parents(c, lc), "const_set");
 }
 int desugar_const_set_write_left(Compiler *c, LowerCtx *lc, int id) {
   const NodeTable *nt = c->nt;

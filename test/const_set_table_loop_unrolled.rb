@@ -50,7 +50,8 @@ class Codes
 end
 p Codes::Red, Codes::Green
 
-# a repeated key: the Hash holds its last value only, and the loop runs once for it
+# a repeated key: the Hash holds it once, where it was first written, with its
+# last value, and the loop runs once for it, in that place
 class Shades
   { Red: 31, Red: 32, Blue: 34 }.each do |name, code|
     puts "#{name} #{code}"
@@ -58,3 +59,10 @@ class Shades
   end
 end
 p Shades::Red, Shades::Blue
+class Tints
+  { Red: 31, Blue: 34, Red: 32 }.each do |name, code|
+    puts "#{name} #{code}"
+    const_set(name, code)
+  end
+end
+p Tints::Red, Tints::Blue

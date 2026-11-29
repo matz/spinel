@@ -37399,14 +37399,15 @@ static int dmu_unroll_one(Compiler *c, const int *recv_of, int n0, int body, int
   int live[2] = { 1, 1 };
   for (int e = 0; e < en; e++) {
     int lits[2];
-    /* a Hash's repeated key holds its last value only: the earlier entries
-       of one are not the table's */
+    /* a Hash's repeated key is one entry, where it was first written, with
+       the value written last: the later entries of one are not the table's */
     if (hash) {
-      int later = 0;
-      for (int f = e + 1; f < en && !later; f++) later = dmu_lit_same(nt, nt_ref(nt, el[e], "key"), nt_ref(nt, el[f], "key"));
-      if (later) continue;
+      int earlier = 0, last = e;
+      for (int f = 0; f < e && !earlier; f++) earlier = dmu_lit_same(nt, nt_ref(nt, el[f], "key"), nt_ref(nt, el[e], "key"));
+      if (earlier) continue;
+      for (int f = e + 1; f < en; f++) if (dmu_lit_same(nt, nt_ref(nt, el[e], "key"), nt_ref(nt, el[f], "key"))) last = f;
+      lits[0] = nt_ref(nt, el[e], "key"); lits[1] = nt_ref(nt, el[last], "value");
     }
-    if (hash) { lits[0] = nt_ref(nt, el[e], "key"); lits[1] = nt_ref(nt, el[e], "value"); }
     else lits[0] = el[e];
     int copy = nt_clone_subtree(nt, bbody);
     comp_grow_node_arrays(c);

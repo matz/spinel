@@ -2338,7 +2338,7 @@ static sp_bool sp_io_responds(sp_File *f, const char *m, int typed) {
     NULL };
   static const char *const iom[] = { "<<", "advise", "autoclose?", "binmode",
     "binmode?", "close", "close_on_exec?", "close_read", "close_write", "closed?",
-    "each", "each_byte", "each_char", "each_line", "eof", "eof?", "fcntl",
+    "each", "each_byte", "each_char", "each_line", "eof", "eof?", "external_encoding", "fcntl",
     "fdatasync", "fileno", "flush", "fsync", "getbyte", "getc", "gets", "isatty",
     "lineno", "path", "pos", "pos=", "pread", "print", "printf", "putc", "puts",
     "pwrite", "read", "read_nonblock", "readbyte", "readchar", "readline",

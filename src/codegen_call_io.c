@@ -767,6 +767,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
        sp_streq(name, "to_path") ||
        boxed_io_byte_mode(nt, name, argc, argv) ||
        sp_streq(name, "tty?") || sp_streq(name, "isatty") ||
+       (sp_streq(name, "external_encoding") && argc == 0) ||
        /* a library's methods (io/console's winsize, winsize=) */
        boxed_io_library_call(c, id, name) ||
        ((sp_streq(name, "__sp_tty_mode") || sp_streq(name, "__sp_tty_restore")) && argc == 1) ||
@@ -1301,6 +1302,8 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       }
       else if (sp_streq(name, "tty?") || sp_streq(name, "isatty"))
         buf_printf(b, "sp_File_tty_p(_t%d); })", tio2);
+      else if (sp_streq(name, "external_encoding"))
+        buf_printf(b, "sp_File_external_encoding(_t%d); })", tio2);
       /* a library's reader (io/console's winsize), through its row */
       else if (bop_io_library_row(lop) && emit_builtin_op_arm_text(c, id, recv, TY_IO, name, tio, 0, b)) buf_puts(b, "; })");
       else if (sp_streq(name, "__sp_tty_mode") || sp_streq(name, "__sp_tty_restore")) {

@@ -1903,6 +1903,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_IO, "to_io",          0, 127, BF_ANY, TY_IO,       BOPE_NONE },
   { TY_IO, "reopen",         1, 127, BF_ANY, TY_IO,       BOPE_TEMPLATE, "sp_File_reopen_io($r, $e0)", BOP_K(TY_IO) },
   { TY_IO, "reopen",         0, 127, BF_ANY, TY_IO,       BOPE_NONE },
+  { TY_IO, "external_encoding", 0, 0, BF_ANY, TY_POLY,     BOPE_TEMPLATE, "sp_File_external_encoding($r)", 0, 0, BOPF_MAY_NIL },  /* an Encoding or nil */
   { TY_IO, "stat",           0,   0, BF_ANY, TY_IO,       BOPE_TEMPLATE, "sp_io_stat_handle($r)", TY_UNKNOWN },
   { TY_IO, "stat",           0, 127, BF_ANY, TY_IO,       BOPE_NONE },
   { TY_IO, "lstat",          0,   0, BF_ANY, TY_IO,       BOPE_TEMPLATE, "sp_file_lstat_handle(sp_File_path($r))", TY_UNKNOWN },

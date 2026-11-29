@@ -394,6 +394,78 @@ static int ct_core_method_changed(const NodeTable *nt, const int *parent, int co
 }
 
 
+/* Does the program define a method `meth` where a class or module value
+   could reach it: a def, an alias, or a definer call that names it or names
+   a method the scan can't read (ct_call_names, as ct_method_defined) -- at
+   the top level (Object's), in a reopening of Module, Class, Object,
+   BasicObject or Kernel or on one of them, in a module's body (one any class
+   may extend), in a singleton class's or on an explicit receiver (`def
+   self.m` in any body, `def X.m`, `define_singleton_method`,
+   `singleton_class.m`), in a
+   class below Module or Class or below a class of the program's, or named in
+   a definer on a receiver the scan cannot place? A def in the body of a
+   plain class (one below a builtin other than Module and Class, or none) is
+   its instances' alone, which no class or module value is: an options
+   object's `def const_set = self[:const_set]` leaves the class bodies'
+   const_set Module's. A definer whose name is not spelled, on a receiver
+   that is not a constant (`klass.define_method(name)`), defines a method of
+   that receiver's instances, which reach a class value only were the
+   variable to hold Module or Class itself: not counted. */
+int ct_method_defined_for_class_values(const NodeTable *nt, const int *parent, const char *meth) {
+  static const char *const roots[] = { "Module", "Class", "Object", "BasicObject", "Kernel", NULL };
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    int recv = -1;
+    if (k == NK_DefNode) {
+      if (!ct_eq(nt_str(nt, id, "name"), meth)) continue;
+      /* a def on a receiver, self among them: a singleton method, the
+         class's own where the body is a class's */
+      if (nt_ref(nt, id, "receiver") >= 0) return 1;
+    }
+    else if (k == NK_AliasMethodNode) {
+      if (!ct_eq(nt_str(nt, nt_ref(nt, id, "new_name"), "value"), meth)) continue;
+    }
+    else if (k == NK_CallNode) {
+      if (!ct_call_names(nt, id, meth)) continue;
+      recv = nt_ref(nt, id, "receiver");
+      const char *cn = nt_str(nt, id, "name");
+      int sing = (cn && ct_eq(cn, "define_singleton_method")) ||
+                 (recv >= 0 && nt_kind(nt, recv) == NK_CallNode && ct_eq(nt_str(nt, recv, "name"), "singleton_class"));
+      if (sing) return 1;
+      if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) {
+        /* on a constant: one of the roots is changed; another class's
+           instances are not class values. On anything else: counted only
+           where the name is spelled (`klass.define_method(:const_set)`) */
+        if (nt_kind(nt, recv) == NK_ConstantReadNode || nt_kind(nt, recv) == NK_ConstantPathNode) {
+          const char *rn = nt_str(nt, recv, "name");
+          for (int i = 0; roots[i]; i++) if (rn && ct_eq(rn, roots[i])) return 1;
+          continue;
+        }
+        int an = 0, from = 0;
+        const int *av = call_args(nt, id, &an);
+        (void)call_sent_name(nt, id, &from);
+        int spelled = 0;
+        for (int i = from; i < an; i++) { const char *lit = ct_lit_name(nt, av[i]); if (lit && ct_eq(lit, meth)) spelled = 1; }
+        if (spelled) return 1;
+        continue;
+      }
+    }
+    else continue;
+    /* on self: the frame the definition stands in */
+    int a = parent[id];
+    while (a >= 0 && !class_def_opens_frame(nt, a) && nt_kind(nt, a) != NK_SingletonClassNode) a = parent[a];
+    if (a < 0 || nt_kind(nt, a) != NK_ClassNode) return 1;   /* the top level, a module, a singleton class, a builder */
+    const char *cn = class_def_bare_name(nt, a);
+    if (!cn) return 1;
+    for (int i = 0; roots[i]; i++) if (ct_eq(cn, roots[i])) return 1;
+    int sup = nt_ref(nt, a, "superclass");
+    if (sup < 0) continue;
+    const char *sn = nt_kind(nt, sup) == NK_ConstantReadNode || nt_kind(nt, sup) == NK_ConstantPathNode ? nt_str(nt, sup, "name") : NULL;
+    if (!sn || ct_eq(sn, "Module") || ct_eq(sn, "Class") || !is_builtin_class_name(sn)) return 1;
+  }
+  return 0;
+}
+
 /* Does the program define a method `meth` anywhere, on any receiver: a def,
    an alias, or a definer call that names it or names a method the scan
    can't read (ct_call_names), directly or through a send. Asked of the methods

@@ -5133,7 +5133,33 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
        the same slot fell to the raise below (#4532). The zero-arg forms
        have their arm in the other dispatch; these answer through the
        boxed helpers the no-user-class path uses. */
-    else if (is_round_family(name) && argc == 1 && splat_a < 0) {
+    /* round(half: m) / round(n, half: m) the same way: a Float or an
+       Integer through the half-mode helpers the typed routes use, the
+       keyword hash no positional (it was read as the digit count, and the
+       arm named a temp nothing declared, #12898) */
+    else if (poly_round_half_call(nt, id, name, pos_argc) && splat_a < 0 && kw && kw->kwn == 1) {
+      if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_ND_ROUND, -1, TY_UNKNOWN, PC_SAME);
+      char nd9[64];
+      if (pos_argc == 0) snprintf(nd9, sizeof nd9, "0");
+      else if (atmp_ty[0] == TY_POLY) snprintf(nd9, sizeof nd9, "sp_poly_arg_int_chk(_t%d)", atmp[0]);
+      else snprintf(nd9, sizeof nd9, "(sp_int)_t%d", atmp[0]);
+      Buf mb; memset(&mb, 0, sizeof mb);
+      { char tn[32]; snprintf(tn, sizeof tn, "_t%d", kw->kwtmp[0]);
+        if (kw->kwty[0] == TY_POLY) buf_puts(&mb, tn);
+        else emit_boxed_text(c, kw->kwty[0], tn, &mb); }
+      Buf nv9; memset(&nv9, 0, sizeof nv9);
+      buf_printf(&nv9, "(_t%d.tag == SP_TAG_FLT ? sp_float_round_half_v(_t%d.v.f, %s, %s)"
+                       " : _t%d.tag == SP_TAG_INT ? sp_box_int(sp_int_round_half_v(_t%d.v.i, %s, %s))"
+                       " : (sp_raise_nomethod(sp_nomethod_msg(\"round\", _t%d)), sp_box_nil()))",
+                 tv, tv, nd9, mb.p ? mb.p : "sp_box_nil()", tv, tv, nd9, mb.p ? mb.p : "sp_box_nil()", tv);
+      free(mb.p);
+      buf_printf(b, " _t%d = ", tr);
+      if (ret == TY_POLY) buf_puts(b, nv9.p ? nv9.p : "");
+      else emit_unbox_text(c, ret, nv9.p ? nv9.p : "", b);
+      buf_puts(b, "; break;");
+      free(nv9.p);
+    }
+    else if (is_round_family(name) && argc == 1 && pos_argc == 1 && splat_a < 0) {
       if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_ND_ROUND, -1, TY_UNKNOWN, PC_SAME);
       char nd9[64];
       /* a Float count is range-checked where the receiver is a number: the

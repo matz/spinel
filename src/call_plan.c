@@ -11803,6 +11803,19 @@ int cplan_arm_args_fit(Compiler *c, Scope *ks, const ArgLayout *L, int pos_argc,
 
 /* The builtin cases emit_poly_cases_n writes after the class arms of a
    dispatch with arguments. */
+/* `round(half: m)` or `round(n, half: m)`: the keyword hash's only key is
+   `half`, a Symbol literal key, beside at most one positional digit count
+   (the poly dispatch's Float and Integer arm takes it, PB_ND_ROUND) */
+int poly_round_half_call(const NodeTable *nt, int id, const char *name, int pos_argc) {
+  if (!name || !sp_streq(name, "round") || pos_argc > 1) return 0;
+  int an = 0, a = nt_ref(nt, id, "arguments");
+  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+  if (an != pos_argc + 1 || nt_kind(nt, av[an - 1]) != NK_KeywordHashNode) return 0;
+  int en = 0; const int *els = nt_arr(nt, av[an - 1], "elements", &en);
+  if (en != 1 || nt_kind(nt, els[0]) != NK_AssocNode) return 0;
+  int k = nt_ref(nt, els[0], "key");
+  return k >= 0 && nt_kind(nt, k) == NK_SymbolNode && nt_str(nt, k, "value") && sp_streq(nt_str(nt, k, "value"), "half");
+}
 static void cpoly_cases_n(Compiler *c, int id, const char *name, int argc, const int *argv, TyKind ret,
                           const TyKind *atmp_ty, const PolySpecialsN *ps, int splat_a, PolyPlan *p, int *cap) {
   int kwh = ps->kwh, plain = kwh < 0 && splat_a < 0;
@@ -11861,7 +11874,8 @@ static void cpoly_cases_n(Compiler *c, int id, const char *name, int argc, const
     else if ((sp_streq(name, "upto") || sp_streq(name, "downto")) && argc == 1 && ps->pos_argc == 1 &&
              splat_a < 0 && nt_ref(c->nt, id, "block") < 0 && ret == TY_POLY)
       cpoly_family(p, cap, PB_ND_UPTO);
-    else if (is_round_family(name) && argc == 1 && splat_a < 0)
+    else if (is_round_family(name) && splat_a < 0 &&
+             ((argc == 1 && ps->pos_argc == 1) || poly_round_half_call(c->nt, id, name, ps->pos_argc)))
       cpoly_family(p, cap, PB_ND_ROUND);
     /* by the positional count, as emit_poly_defaults_n takes the arm */
     else if (splat_a < 0 && poly_num_arm(name, ps->pos_argc) >= 0) cpoly_family(p, cap, PB_ND_NUM);

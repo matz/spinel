@@ -11,8 +11,10 @@
 # or Float on either side, comparison (<=>, ==, <, <=, >, >=, clamp through
 # Comparable), -@, abs, zero?, nonzero?, negative?, positive?, nan?,
 # infinite?, finite?, sign (the SIGN_* constants), BigDecimal::NAN and
-# BigDecimal::INFINITY, to_f, to_i, to_s / inspect in CRuby's "0.xxxen"
-# form, Math.sqrt through to_f (a Float, as in CRuby), the seven rounding
+# BigDecimal::INFINITY, exponent, precision, scale, precision_scale,
+# n_significant_digits, split, fix, frac, hash and eql? (so a BigDecimal
+# is a Hash key, 1.0 and 1 the same one), to_f, to_i / to_int, to_r,
+# to_s / inspect in CRuby's "0.xxxen" form, Math.sqrt through to_f (a Float, as in CRuby), the seven rounding
 # constants (ROUND_UP, ROUND_DOWN, ROUND_HALF_UP, ROUND_HALF_DOWN,
 # ROUND_HALF_EVEN, ROUND_CEILING, ROUND_FLOOR, with CRuby's integer values)
 # and #round(n) / #round(n, mode) for a constant or its Symbol, and #floor,
@@ -535,6 +537,69 @@ class BigDecimal < Numeric
     n = @exp >= 0 ? (m + "0" * @exp).to_i : (m.length + @exp > 0 ? m[0, m.length + @exp].to_i : 0)
     @sign < 0 ? -n : n
   end
+
+  def to_int = to_i
+
+  # The exact value as a Rational, within Integer's range for the
+  # numerator and the power of ten below it.
+  def to_r
+    raise FloatDomainError, __domain_msg if @kind != 0
+    return Rational(0, 1) if @sign == 0
+    m = @sign * __mantissa_s.to_i
+    return Rational(m * 10**@exp, 1) if @exp >= 0
+    Rational(m, 10**-@exp)
+  end
+
+  # ---- introspection ----
+
+  # n of to_s's 0.xxxen form; 0 for a zero, NaN and the infinities.
+  def exponent = @kind == 0 && @sign != 0 ? @digits.length + @exp : 0
+
+  # Digits after the decimal point, trailing zeros not counted.
+  def scale = @kind == 0 && @exp < 0 ? -@exp : 0
+
+  # Digits written out with no exponent and no zeros at either end: those
+  # of the integer part (none below one), then the scale's. 1e20 has 21,
+  # 0.01 has 2.
+  def precision
+    e = exponent
+    (e > 0 ? e : 0) + scale
+  end
+
+  def precision_scale = [precision, scale]
+  def n_significant_digits = @digits.length
+
+  # [sign, significant digits, 10, exponent]; the sign is 0 for NaN and -1
+  # for -0 and -Infinity.
+  def split
+    return [0, "NaN", 10, 0] if @kind == 1
+    return [@sign, "Infinity", 10, 0] if @kind == 2
+    return [__signbit, "0", 10, 0] if @sign == 0
+    [@sign, __mantissa_s, 10, exponent]
+  end
+
+  # The integer part and the fraction, each keeping the value's sign
+  # (-0.5.fix and -1.frac are -0.0); NaN and the infinities answer
+  # themselves.
+  def fix
+    return self if @kind != 0
+    return BigDecimal.__zero(__signbit) if @sign == 0 || @digits.length + @exp <= 0
+    return self if @exp >= 0
+    BigDecimal.new(@sign, @digits[-@exp, @digits.length + @exp], 0)
+  end
+
+  def frac
+    return self if @kind != 0
+    return BigDecimal.__zero(__signbit) if @sign == 0 || @exp >= 0
+    return self if @digits.length + @exp <= 0
+    BigDecimal.new(@sign, @digits[0, -@exp], @exp)
+  end
+
+  # eql? is ==, as in CRuby, so 1.0 and 1 are one Hash key; to_s is
+  # normalised, so equal values hash alike. -0 and 0 hash apart, as they
+  # do in CRuby.
+  def eql?(other) = self == other
+  def hash = to_s.hash
 
   def to_s
     return "NaN" if @kind == 1

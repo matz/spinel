@@ -10,11 +10,9 @@
 # touches the disk, so it answers for paths that do not exist. The rest
 # delegates to File and Dir with the receiver as the path argument.
 #
-# This covers the surface a program actually reaches for rather than every
-# CRuby corner. Not modelled: the Find/FileUtils-backed corners (#find is here
-# but #each_entry, #chown, #lchmod are not), #opendir, #sysopen, #make_link /
-# #make_symlink and #birthtime. Kernel#Pathname() is the toplevel method at
-# the end of this file, spelled the way BigDecimal() and URI() are.
+# Not modelled: #sysopen and Pathname.mktmpdir. Kernel#Pathname() is the
+# toplevel method at the end of this file, spelled the way BigDecimal() and
+# URI() are.
 
 class Pathname
   include Comparable
@@ -76,6 +74,20 @@ class Pathname
 
   def eql?(other)
     self == other
+  end
+
+  alias === ==
+
+  # the path with String#sub applied, as a Pathname: a replacement or a
+  # block, as String#sub takes (neither is its ArgumentError)
+  def sub(pattern, *rest)
+    if rest.size == 1
+      Pathname.new(@path.sub(pattern, rest[0]))
+    elsif rest.empty? && block_given?
+      Pathname.new(@path.sub(pattern) { |m| yield m })
+    else
+      raise ArgumentError, "wrong number of arguments (given #{rest.size + 1}, expected 2)"
+    end
   end
 
   def hash
@@ -303,6 +315,129 @@ class Pathname
     Pathname.new(File.realdirpath(@path))
   end
 
+  # the rest of FileTest, as File answers it for the path
+  def blockdev?
+    File.blockdev?(@path)
+  end
+
+  def chardev?
+    File.chardev?(@path)
+  end
+
+  def executable_real?
+    File.executable_real?(@path)
+  end
+
+  def grpowned?
+    File.grpowned?(@path)
+  end
+
+  def owned?
+    File.owned?(@path)
+  end
+
+  def pipe?
+    File.pipe?(@path)
+  end
+
+  def readable_real?
+    File.readable_real?(@path)
+  end
+
+  def setgid?
+    File.setgid?(@path)
+  end
+
+  def setuid?
+    File.setuid?(@path)
+  end
+
+  def size?
+    File.size?(@path)
+  end
+
+  def socket?
+    File.socket?(@path)
+  end
+
+  def sticky?
+    File.sticky?(@path)
+  end
+
+  def world_readable?
+    File.world_readable?(@path)
+  end
+
+  def world_writable?
+    File.world_writable?(@path)
+  end
+
+  def writable_real?
+    File.writable_real?(@path)
+  end
+
+  def birthtime
+    File.birthtime(@path)
+  end
+
+  def readlink
+    Pathname.new(File.readlink(@path))
+  end
+
+  # A mount point: on another device than its parent, or its own parent ("/")
+  def mountpoint?
+    st = lstat
+    up = parent.lstat
+    st.dev != up.dev || st.ino == up.ino
+  rescue Errno::ENOENT
+    false
+  end
+
+  # ---- changing the file ----
+
+  def chmod(mode)
+    File.chmod(mode, @path)
+  end
+
+  def lchmod(mode)
+    File.lchmod(mode, @path)
+  end
+
+  # a nil id leaves it as it is: -1 to chown(2), as File.chown's own nil
+  def chown(owner, group)
+    File.chown(owner.nil? ? -1 : owner, group.nil? ? -1 : group, @path)
+  end
+
+  def lchown(owner, group)
+    File.lchown(owner.nil? ? -1 : owner, group.nil? ? -1 : group, @path)
+  end
+
+  def utime(atime, mtime)
+    File.utime(atime, mtime, @path)
+  end
+
+  def lutime(atime, mtime)
+    File.lutime(atime, mtime, @path)
+  end
+
+  def truncate(length)
+    File.truncate(@path, length)
+  end
+
+  # this path as a hard link / a symbolic link to old
+  def make_link(old)
+    File.link(old, @path)
+  end
+
+  def make_symlink(old)
+    File.symlink(old, @path)
+  end
+
+  def fnmatch(pattern, flags = 0)
+    File.fnmatch(pattern, @path, flags)
+  end
+  alias fnmatch? fnmatch
+
   # ---- reading and writing ----
 
   def read
@@ -342,6 +477,20 @@ class Pathname
   # Names only, including "." and "..", as Pathnames -- matching CRuby.
   def entries
     Dir.entries(@path).map { |x| Pathname.new(x) }
+  end
+
+  # each entry's name, "." and ".." included, as a Pathname
+  def each_entry
+    return to_enum(:each_entry) unless block_given?
+    Dir.foreach(@path) { |x| yield Pathname.new(x) }
+    nil
+  end
+
+  # with a block, the block's value (the Dir is closed after it); without
+  # one, the open Dir, as CRuby's (which hands its block on to Dir.open)
+  def opendir
+    return Dir.open(@path) unless block_given?
+    Dir.open(@path) { |dir| yield dir }
   end
 
   # The children without "." and "..": full paths by default, bare names

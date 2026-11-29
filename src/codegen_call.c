@@ -23485,6 +23485,12 @@ static int emit_bivar_copy_wrap(Compiler *c, int id, Buf *b) {
     ret = rt;
     dboxed = 0;
   }
+  /* a String's copy answers bytes (sp_str_dup, sp_str_clone_val) whatever
+     the slot the copy is for demands: declared as the handle a `lines <<
+     seq.dup` wants, the bytes were assigned into it and the C did not
+     compile. Held as bytes; the slot makes its handle of the result, as it
+     does of the call unwrapped. */
+  if (ret == TY_STRBUF && rr.kind != RK_BOXED && (rt == TY_STRING || rt == TY_STRBUF)) ret = TY_STRING;
   emit_ctype(c, ret, b); buf_printf(b, " %s = %s", dn, call.p ? call.p : "");
   free(pre.p); free(guard.p); free(call.p);
   buf_printf(b, dboxed ? "; SP_GC_ROOT_RBVAL(%s); " : "; SP_GC_ROOT(%s); ", dn);

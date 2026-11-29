@@ -14618,11 +14618,10 @@ static int pos_guard(Compiler *c, int g, int ar, int face) {
    or that the call hands a block to, which a method_missing only subclasses define cannot take, is no answer the record
    can tell: its receivers run last, pinned, as before the else arm answered them (R's form, which a layer's body's
    super reaches position by position: pos_entry's version of t). With last -1 (a guard entry's, whose method behind
-   its arms finds none, so no version is there to keep) they call that method_missing too, as a call that finds no
-   method does where the code generator lowers it, and the entry takes the caller's block where one reads it (*blk,
-   *spliced, as ver_absent_else's VK_MM), but for one that yields, which no dispatch arm hands a block (the code
-   generator refuses that call): its receivers run els_to, pinned, as before. With no else arm yet, any other
-   receiver runs els_to, pinned */
+   its arms finds none, so no version is there to keep) they call that method_missing too, pinned to it, as a call
+   that finds no method does where the code generator lowers it (self is the class the arm's test proves:
+   inline_self_below), and the entry takes the caller's block where one reads it (*blk, *spliced, as
+   ver_absent_else's VK_MM). With no else arm yet, any other receiver runs els_to, pinned */
 static int ver_end_mm_arms(Compiler *c, int cls, int sg, const char *name, int ar, int *blk, int *spliced, int end_here, int els_to, int last,
                            int els) {
   int nd = 0;
@@ -14636,22 +14635,23 @@ static int ver_end_mm_arms(Compiler *c, int cls, int sg, const char *name, int a
     int bp = c->scopes[own].blk_param && c->scopes[own].blk_param[0];
     int rform = *blk || elab_body_def(c, c->scopes[own].def_node) >= 0 || bp, call;
     if (!rform && !end_here) continue;
-    int keep = rform && (last >= 0 || c->scopes[own].yields), at = last >= 0 ? last : els_to;
-    if (!keep && last < 0 && bp) {
+    int keep = rform && last >= 0;
+    if (last < 0 && (bp || c->scopes[own].yields)) {
       *blk = 1;
-      *spliced = 0;
+      *spliced &= !bp;
     }
     if (els < 0) {
       els = disp_forward_call((NodeTable *)c->nt, c->scopes[els_to].name, ar, *blk);
       ver_pin(c, els, els_to, 0);
     }
     if (keep) {
-      call = disp_forward_call((NodeTable *)c->nt, c->scopes[at].name, ar, *blk);
-      ver_pin(c, call, at, 0);
+      call = disp_forward_call((NodeTable *)c->nt, c->scopes[last].name, ar, *blk);
+      ver_pin(c, call, last, 0);
     }
     else {
       comp_sym_intern(c, name);
       call = disp_method_missing_call((NodeTable *)c->nt, name, ar, *blk);
+      if (last < 0) ver_pin(c, call, own, 0);
     }
     els = disp_choose((NodeTable *)c->nt, test, call, els);
   }

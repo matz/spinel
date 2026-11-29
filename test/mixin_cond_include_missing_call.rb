@@ -17,6 +17,8 @@ end
 class S < K; end
 class T < K; def method_missing(n, *a) = [:mm, n]; end
 class B < K; def method_missing(n, *a, &b) = [:mm, n, b ? b.call : nil]; end
+class Y < K; def method_missing(n, *a, &b) = n == :hi ? [:y, b&.call, self.class] : super; end
+class Y2 < Y; end
 class L < K; end
 def make_missing = L.class_eval { def method_missing(n, *a) = [:late, n] }
 class Later
@@ -37,6 +39,9 @@ show(T.new, :selfd)
 show(B.new, :blk)
 show(B.new, :bare)
 show(K.new, :blk)
+show(Y.new, :blk)
+show(Y2.new, :blk)
+show(Y2.new, :selfd)
 make_missing
 show(L.new, :bare)
 l = Later.new

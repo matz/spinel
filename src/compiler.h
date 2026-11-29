@@ -1983,7 +1983,8 @@ typedef struct {
      emitter marks reaches one (`for @x in`, `rescue => @x`, a writer reached
      by its name); PRES_REMOVED, the program
      removes one. pres_any: an instance_variable_set of a computed name
-     reaches every name. pres_seen: a read of presence reaches some class
+     reaches every name; pres_dyn lists those calls (npres_dyn of them), for
+     the classes each one's receiver can be (ivs_unmarked_write). pres_seen: a read of presence reaches some class
      (an_presence_class). pres_obs: per method scope, whether the code of
      its body may see the object's ivars (ivs_body_may_observe; the answer
      does not depend on the ivar asked about), sized pres_obs_n. */
@@ -1991,6 +1992,8 @@ typedef struct {
   unsigned char *pres_flags;
   int npres, cpres;
   int pres_any;
+  int *pres_dyn;
+  int npres_dyn, cpres_dyn;
   int pres_seen;
   unsigned char *pres_obs;
   int pres_obs_n;

@@ -2137,48 +2137,6 @@ static int subtree_writes_any_local(const NodeTable *nt, int id) {
   return 0;
 }
 
-/* Widen every ARRAY ivar read under `node` (a local's write value: a bare
-   @read, or a conditional whose arms read ivars) to the poly array. A local
-   that aliases ivar arrays and then takes a foreign element widens itself,
-   and its reads become a REBUILT copy of the source -- the push lands on
-   the copy and the receiver's own array answers unchanged (#4210). Widening
-   the sources keeps the local's read a plain pointer. Returns 1 on change. */
-static int widen_aliased_array_ivars(Compiler *c, int node, int cls_id) {
-  const NodeTable *nt = c->nt;
-  if (node < 0 || cls_id < 0 || cls_id >= c->nclasses) return 0;
-  NodeKind k = nt_kind(nt, node);
-  int changed = 0;
-  if (k == NK_InstanceVariableReadNode) {
-    const char *nm = nt_str(nt, node, "name");
-    ClassInfo *ci = &c->classes[cls_id];
-    int iv = nm ? comp_ivar_index(ci, nm) : -1;
-    if (iv < 0 || class_ivar_pinned(ci, nm) || ci->ivar_int_table[iv]) return 0;
-    if (ty_is_array(ci->ivar_types[iv]) && ci->ivar_types[iv] != TY_POLY_ARRAY) {
-      ivar_set_type(ci, iv, TY_POLY_ARRAY);
-      changed = 1;
-    }
-    return changed;
-  }
-  switch (k) {
-  case NK_IfNode: case NK_UnlessNode:
-    changed |= widen_aliased_array_ivars(c, nt_ref(nt, node, "statements"), cls_id);
-    changed |= widen_aliased_array_ivars(c, nt_ref(nt, node,
-                 k == NK_UnlessNode ? "else_clause" : "subsequent"), cls_id);
-    break;
-  case NK_ElseNode:
-    changed |= widen_aliased_array_ivars(c, nt_ref(nt, node, "statements"), cls_id); break;
-  case NK_ParenthesesNode:
-    changed |= widen_aliased_array_ivars(c, nt_ref(nt, node, "body"), cls_id); break;
-  case NK_StatementsNode: {
-    int bn = 0; const int *bb = nt_arr(nt, node, "body", &bn);
-    if (bb && bn > 0) changed |= widen_aliased_array_ivars(c, bb[bn - 1], cls_id);
-    break;
-  }
-  default: break;
-  }
-  return changed;
-}
-
 /* The family of the global, class variable, constant or ivar node kind k
    is a read or a write of (NS_NONE for another kind). */
 enum { NS_NONE, NS_GVAR, NS_CVAR, NS_CONST, NS_IVAR };
@@ -5457,28 +5415,6 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       changed |= widen_ivar_array_params(c, &ivw_ix, watch_cls, watch_nm);
     if (watch_nm && !is_push && !is_splice && ty_is_hash(before) && ty_is_hash(*slot) && *slot != before)
       changed |= retype_ivar_empty_hash_literals(c, &ivw_ix, watch_cls, watch_nm, *slot);
-    /* A LOCAL that widened to the poly array under a push and whose writes
-       read ivar arrays (directly, or through a conditional's arms) is an
-       ALIAS of those arrays: widen the sources too, or the local's read
-       becomes a rebuilt copy and the push mutates the copy while the
-       receiver's own array answers unchanged (#4210's conditional shape). */
-    if (is_push && *slot == TY_POLY_ARRAY &&
-        rty && sp_streq(rty, "LocalVariableReadNode")) {
-      const char *bn2 = nt_str(nt, recv, "name");
-      Scope *bs2 = bn2 ? comp_scope_of(c, recv) : NULL;
-      int bcls = bs2 ? bs2->class_id : -1;
-      if (bcls < 0) bcls = c->toplevel_class;
-      if (bn2 && bs2 && bcls >= 0) {
-        int bsid = (int)(bs2 - c->scopes);
-        for (int _r = lw_index_first(&lw_ix, bn2, bsid); _r >= 0; _r = lw_ix.next[_r]) {
-          int _wi = lw_ix.node[_r];
-          if (nt_kind(nt, _wi) != NK_LocalVariableWriteNode) continue;
-          const char *_wn = nt_str(nt, _wi, "name");
-          if (!_wn || !sp_streq(_wn, bn2) || comp_scope_of(c, _wi) != bs2) continue;
-          if (widen_aliased_array_ivars(c, nt_ref(nt, _wi, "value"), bcls)) changed = 1;
-        }
-      }
-    }
   }
   wbas_share_end();
   return changed | any;

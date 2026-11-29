@@ -314,6 +314,13 @@ static int ct_owned_by(const NodeTable *nt, int o, const char *names) {
   return ct_names_one(nt, p, names);
 }
 
+/* Are a and b one name: reads of one variable, or literals of one text */
+static int ct_same_name_node(const NodeTable *nt, int a, int b) {
+  NodeKind ka = nt_kind(nt, a), kb = nt_kind(nt, b);
+  if (ka != kb) return 0;
+  if (ka == NK_LocalVariableReadNode) return ct_eq(nt_str(nt, a, "name"), nt_str(nt, b, "name"));
+  return ct_eq(ct_lit_name(nt, a), ct_lit_name(nt, b));
+}
 /* Does definer call `call` give or take a method `meth`: 1 when one of the
    names it spells is `meth` or one is not spelled (a variable). A send of a
    literal name (`send(:define_method, :inherited)`) is read as the call it
@@ -325,6 +332,10 @@ static int ct_call_names(const NodeTable *nt, int call, const char *meth) {
   const char *namer = call_sent_name(nt, call, &from);
   if (!namer || !is_method_naming_call(namer)) return 0;
   if (an <= from) return 1;
+  /* `alias_method m, m`, the new name the old (a library's way of silencing
+     CRuby's redefinition warning): no method gets a definition it did not
+     have, whatever m holds */
+  if (sp_streq(namer, "alias_method") && an - from == 2 && ct_same_name_node(nt, av[from], av[from + 1])) return 0;
   for (int i = from; i < an; i++) {
     NodeKind k = nt_kind(nt, av[i]);
     if (k == NK_TrueNode || k == NK_FalseNode) continue;   /* attr's writer flag names no method */

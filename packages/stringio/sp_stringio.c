@@ -850,8 +850,10 @@ void sp_StringIO_restart(sp_StringIO *s, const char *str, sp_int sides, sp_int t
   if (frozen && !(sides & SIO_NO_WRITE)) sp_raise_cls("Errno::EACCES", "Permission denied");
   if (frozen && trunc) sp_raise_cls("FrozenError", "can't modify frozen String");
   sp_StringIO_init_h(s, s->cls_id, h);
+  /* truncate before the mode's closed sides go on: a read-only mode with
+     IO::TRUNC still empties the String, as CRuby's */
+  if (trunc) sp_StringIO_truncate(s, 0);
   s->closed = (int)sides & SIO_SIDES;
   s->closed |= s->closed << 2;
-  if (trunc) sp_StringIO_truncate(s, 0);
   if (append) s->pos = s->len;
 }

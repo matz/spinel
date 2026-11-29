@@ -319,9 +319,14 @@ class StringIO
       o = args[0]
       o = o.to_strio if !o.is_a?(StringIO) && o.respond_to?(:to_strio)
       raise TypeError, "can't convert #{args[0].class} into StringIO" unless o.is_a?(StringIO)
-      __reopen(o.string, (o.closed_read? ? 1 : 0) | (o.closed_write? ? 2 : 0), 0, 0)
-      self.pos = o.pos
-      self.lineno = o.lineno
+      # read before the restart: o may be self
+      str = o.string
+      sides = (o.closed_read? ? 1 : 0) | (o.closed_write? ? 2 : 0)
+      pos = o.pos
+      lineno = o.lineno
+      __reopen(str, sides, 0, 0)
+      self.pos = pos
+      self.lineno = lineno
     else
       str = __str_arg(args[0])
       if args.size == 1

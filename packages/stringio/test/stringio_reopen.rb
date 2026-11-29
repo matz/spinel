@@ -54,3 +54,13 @@ orig = StringIO.new(+"Original", "w+")   # (an Integer mode in the constructor i
 orig.write("BLAH")
 io.reopen(orig)
 p io.string, io.pos
+
+# reopening a StringIO as itself keeps its position and line number
+me = StringIO.new(+"a\nb\nc\n")
+me.gets
+me.reopen(me)
+p me.pos, me.lineno, me.gets
+# a read-only mode with IO::TRUNC still empties the String
+ro = StringIO.new(+"x")
+ro.reopen(+"abc", IO::RDONLY | IO::TRUNC)
+p ro.string, ro.closed_write?

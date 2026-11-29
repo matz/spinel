@@ -23,3 +23,8 @@ TypeError: can't convert Object into StringIO
 TypeError: no implicit conversion of Object into String
 "BLAH"
 4
+2
+1
+"b\n"
+""
+true

@@ -1574,7 +1574,10 @@ pkg-ondemand-test: $(PKG_ONDEMAND_TARGETS)
 # `({ ...; v; })` emitted for `Fiber[:k] = v` in statement position -- fails
 # CI under clang while gcc is silent. The value is intentionally discarded;
 # behaviour is still gated by the output diff. Keep this list minimal.
-TEST_WARN_SUPPRESS := -Wno-unused-value
+TEST_WARN_SUPPRESS = -Wno-unused-value $(if $(filter clang,$(CC_KIND)),-fbracket-depth=4096)
+# (recursively expanded: CC_KIND is defined below. clang stops at 256 nested
+# brackets, which the one-face String macros of a long chain exceed; spinel's
+# own driver passes the same flag to clang, src/main.c)
 
 # The main suite compiles every generated TU with -Werror, so a pointer-type
 # mismatch in emitted C fails a test. The --rbs fixtures did not: they build

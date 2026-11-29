@@ -1,0 +1,72 @@
+[NaN, Infinity, -Infinity, -0.0, Infinity, NaN, -Infinity]
+[-0.0, -0.0, -0.0, 0.0]
+[Infinity, -Infinity, NaN, -0.0, 0.0]
+[0.15e1, 0.1e0, 0.2e1, 0.1e21]
+nan: invalid value for BigDecimal(): "nan"
+Inf: invalid value for BigDecimal(): "Inf"
+-NaN: invalid value for BigDecimal(): "-NaN"
++NaN: invalid value for BigDecimal(): "+NaN"
+Infinity1: invalid value for BigDecimal(): "Infinity1"
+infinity: invalid value for BigDecimal(): "infinity"
+[NaN, Infinity, true, 1]
+[NaN, true, nil, false, false, false, false, 0]
+[Infinity, false, 1, false, false, false, true, 3]
+[-Infinity, false, -1, false, false, true, false, -3]
+[-0.0, false, nil, true, true, false, false, -1]
+[0.0, false, nil, true, true, false, false, 1]
+[0.1e1, false, nil, true, false, false, true, 2]
+[-0.1e1, false, nil, true, false, true, false, -2]
+[0, 1, -1, 2, -2, 3, -3]
+[NaN, Infinity, nil, nil, 0.1e1]
+[NaN, -Infinity, Infinity, 0.0, -0.0, NaN, Infinity, 0.0, -0.0]
+[NaN, NaN, Infinity, Infinity, NaN, NaN, -Infinity, Infinity, -Infinity]
+[0.0, 0.0, -0.0, -0.0, 0.0, 0.0, Infinity, 0.1e1]
+[0.0, 0.0, 0.0]
+[Infinity, NaN, -Infinity, Infinity, -Infinity, -Infinity]
+[Infinity, -Infinity, Infinity, NaN, NaN, NaN, NaN]
+[-0.0, -0.0, 0.0, -0.0, -0.0, -0.0, -0.0]
+[Infinity, -Infinity, -Infinity, Infinity, NaN, NaN, NaN]
+[Infinity, Infinity, -Infinity, -Infinity, NaN]
+[0.0, -0.0, -0.0, -0.0, -0.0]
+[Infinity, -Infinity, -Infinity, NaN, NaN, NaN, Infinity, -Infinity, NaN]
+[-0.0, 0.0, -0.0]
+[false, false, false, true, false, true, true, false]
+[nil, nil, nil, nil, 0, 1, -1]
+[1, -1, -1, 1, 0, 0]
+[false, false, false, false, false, false]
+[true, true, true, true, true, true, false, false]
+[true, true, true, false, true]
+ArgumentError: comparison of BigDecimal with String failed
+ArgumentError: comparison of BigDecimal with nil failed
+ArgumentError: comparison of BigDecimal with String failed
+ArgumentError: comparison of BigDecimal with BigDecimal failed
+ArgumentError: comparison of BigDecimal with 1 failed
+0.1e1
+FloatDomainError: Computation results in 'NaN' (Not a Number)
+FloatDomainError: Computation results in 'NaN' (Not a Number)
+FloatDomainError: Computation results in 'NaN' (Not a Number)
+FloatDomainError: Computation results in 'NaN' (Not a Number)
+FloatDomainError: Computation results in 'NaN' (Not a Number)
+FloatDomainError: Computation results in 'NaN' (Not a Number)
+[NaN, NaN, NaN, NaN, NaN, NaN]
+FloatDomainError: Computation results in 'Infinity'
+FloatDomainError: Computation results in 'Infinity'
+FloatDomainError: Computation results in 'Infinity'
+FloatDomainError: Computation results in 'Infinity'
+FloatDomainError: Computation results in 'Infinity'
+FloatDomainError: Computation results in 'Infinity'
+[Infinity, Infinity, Infinity, Infinity, Infinity, Infinity]
+FloatDomainError: Computation results in '-Infinity'
+FloatDomainError: Computation results in '-Infinity'
+FloatDomainError: Computation results in '-Infinity'
+FloatDomainError: Computation results in '-Infinity'
+FloatDomainError: Computation results in '-Infinity'
+FloatDomainError: Computation results in '-Infinity'
+[-Infinity, -Infinity, -Infinity, -Infinity, -Infinity, -Infinity]
+[0, -0.0, 0, 0, -0.0, -0.0, -0.0, -0.0, 0.0]
+[-0.0, 0, 0, -0.0, -0.0, -0.0]
+[-0.0, -0.0, -0.0, -0.0]
+[-0.0, -0.0, -0.1e-1, -0.0, 0.0, -0.0, -0.0, -0.0, -0.1e-2]
+[-1, 0, 1, 0]
+[true, Infinity, -Infinity, -0.0, -Infinity, 0.0, 0]
+["NaN", "Infinity", "-Infinity", "-0.0", "0.0", "-0.0"]

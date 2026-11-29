@@ -6983,10 +6983,12 @@ static int qc_program_defines_struct_or_data(const NodeTable *nt, const char *le
    qualifies: beside a top-level G, `Values.const_set(:G, 13)` is Values's G
    and leaves G alone. M is a constant naming Object or a class or module the
    program defines, so it is a module whichever way the call runs. A program
-   that defines a const_set of its own keeps its calls. */
+   that defines a const_set of its own where a class or module value could
+   reach it (ct_method_defined_for_class_values) keeps its calls; one a
+   plain class gives its instances (an options object's accessor of every
+   name) does not. */
 int desugar_const_set_write_gate(Compiler *c, LowerCtx *lc) {
-  (void)lc;
-  return !ct_method_defined(c->nt, "const_set");
+  return !ct_method_defined_for_class_values(c->nt, lower_parents(c, lc), "const_set");
 }
 int desugar_const_set_write_left(Compiler *c, LowerCtx *lc, int id) {
   const NodeTable *nt = c->nt;
@@ -16867,7 +16869,7 @@ static int te_tail_is_value(const TeCtx *x, int n);
    the iterator (every shape: if, unless, case, case/in, begin, the rescue
    modifier, `||` and `&&`, parentheses and a `return`'s value); a `return`
    that hands out several values is judged by its first. A return before the
-   tail is not a value position: te_guard_value reads those. */
+   tail is not a value position: te_block_return_value scans those. */
 static int te_value_leaf(const TeCtx *x, int n) {
   const NodeTable *nt = x->c->nt;
   switch (nt_kind(nt, n)) {
@@ -16908,64 +16910,9 @@ static int te_tail_leaf(const VpLeaf *leaf, void *ud) {
   }
   return leaf->kind == VPK_EXPR && te_value_leaf(x, leaf->node);
 }
-/* A `return v`, `if` or `unless` among the statements before the last of a
-   list answers a value too (the guard `return @cache if @cache`), and so
-   does a return inside a case, a case/in or a begin among them. The lists
-   read are those the tail reaches: through if, unless, parentheses, the
-   clauses of a case or a case/in and its else, the body, the rescue
-   clauses and the else of a begin, and a `return`'s value. A return in a
-   block is not read. */
-static int te_guard_value(const TeCtx *x, int n) {
-  const NodeTable *nt = x->c->nt;
-  for (;;) {
-    switch (nt_kind(nt, n)) {
-      case NK_StatementsNode: {
-        int bn = 0; const int *bb = nt_arr(nt, n, "body", &bn);
-        if (bn <= 0) return 0;
-        for (int i = 0; i < bn - 1; i++) {
-          NodeKind k = nt_kind(nt, bb[i]);
-          if (k == NK_ReturnNode || k == NK_IfNode || k == NK_UnlessNode) {
-            if (te_tail_is_value(x, bb[i])) return 1;
-          }
-          else if ((k == NK_CaseNode || k == NK_CaseMatchNode || k == NK_BeginNode) &&
-                   te_guard_value(x, bb[i]))
-            return 1;
-        }
-        n = bb[bn - 1];
-        continue;
-      }
-      case NK_IfNode: case NK_UnlessNode:
-        if (te_guard_value(x, nt_ref(nt, n, "statements"))) return 1;
-        n = nt_ref(nt, n, nt_kind(nt, n) == NK_IfNode ? "subsequent" : "else_clause");
-        continue;
-      case NK_CaseNode: case NK_CaseMatchNode: {
-        int cn = 0; const int *cv = nt_arr(nt, n, "conditions", &cn);
-        for (int i = 0; i < cn; i++)
-          if (te_guard_value(x, nt_ref(nt, cv[i], "statements"))) return 1;
-        n = nt_ref(nt, n, "else_clause");
-        continue;
-      }
-      case NK_BeginNode:
-        if (te_guard_value(x, nt_ref(nt, n, "statements"))) return 1;
-        for (int r = nt_ref(nt, n, "rescue_clause"); r >= 0; r = nt_ref(nt, r, "subsequent"))
-          if (te_guard_value(x, nt_ref(nt, r, "statements"))) return 1;
-        n = nt_ref(nt, n, "else_clause");
-        continue;
-      case NK_ElseNode: n = nt_ref(nt, n, "statements"); continue;
-      case NK_ParenthesesNode: n = nt_ref(nt, n, "body"); continue;
-      case NK_ReturnNode: {
-        int a = nt_ref(nt, n, "arguments");
-        int ac = 0; const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
-        return ac > 0 && te_tail_is_value(x, av[0]);
-      }
-      default: return 0;
-    }
-  }
-}
 static int te_tail_is_value(const TeCtx *x, int n) {
   if (n < 0) return 0;
-  return for_each_value_position(x->c->nt, n, VP_FOLLOW_RETURN | VP_AND_LEFT | VPS_ALL, te_tail_leaf, (void *)x) ||
-         te_guard_value(x, n);
+  return for_each_value_position(x->c->nt, n, VP_FOLLOW_RETURN | VP_AND_LEFT | VPS_ALL, te_tail_leaf, (void *)x);
 }
 
 /* Is `call` the value of a `return` guarded by block_given? alone at the top
@@ -17091,10 +17038,12 @@ static int desugar_scan_enum_consumer(Compiler *c, int te) {
   return 1;
 }
 
-/* A `return v` written inside a block of the method (`@a.each { |x| return x
-   if yield(x) > 1 }`) leaves the method with a value, which neither the tail
-   nor the statements before it show (te_guard_value reads no block): the
-   block form answers it as much as a value tail does. */
+/* A `return v` anywhere in the method's own scope but the tail -- a guard
+   before the last statement (`return @cache if @cache`), one in a block
+   (`@a.each { |x| return x if yield(x) > 1 }`) -- leaves the method with a
+   value the tail does not show: the block form answers it as much as a value
+   tail does. Every return of the scope is judged by its first value, so a
+   guard that only writes (`@count = 0 if @reset`) is no value. */
 static int te_block_return_value(const TeCtx *x, int si) {
   Compiler *c = x->c;
   const NodeTable *nt = c->nt;
@@ -18084,40 +18033,6 @@ static void widen_ivars_read_into_poly(Compiler *c) {
     if (ivi < 0) continue;
     TyKind ivt = c->classes[rcls].ivar_types[ivi];
     if (!ty_is_array(ivt) || ivt == TY_POLY_ARRAY) continue;
-    ivar_set_type(&c->classes[rcls], ivi, TY_POLY_ARRAY);
-  }
-  /* And the shape with no local at all: a push straight through the reader,
-     `self.errors << "blank"` over `@errors = []`. The empty literal defaults
-     to an int array, so the String met sp_IntArray_push and the C compiler
-     refused it -- the same lock seen from the side where no conversion
-     exists to insert. Widen when the ivar's element type cannot hold what is
-     pushed; an int array pushed an int stays an int array. */
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *nm = nt_str(nt, id, "name");
-    if (!nm || (!sp_streq(nm, "<<") && !sp_streq(nm, "push"))) continue;
-    int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0 || nt_kind(nt, recv) != NK_CallNode) continue;
-    { int ca = nt_ref(nt, recv, "arguments");
-      int an = 0; if (ca >= 0) nt_arr(nt, ca, "arguments", &an);
-      if (an > 0 || nt_ref(nt, recv, "block") >= 0) continue; }
-    int rr = nt_ref(nt, recv, "receiver");
-    if (rr < 0) continue;
-    TyKind rt = infer_type(c, rr);
-    if (!ty_is_object(rt)) continue;
-    int rcls = ty_object_class(rt);
-    const char *rn = nt_str(nt, recv, "name");
-    const char *ivn = rn ? an_reader_ivar_name(c, recv, rn, rcls) : NULL;
-    if (!ivn) continue;
-    int ivi = comp_ivar_index(&c->classes[rcls], ivn);
-    if (ivi < 0) continue;
-    TyKind ivt = c->classes[rcls].ivar_types[ivi];
-    if (!ty_is_array(ivt) || ivt == TY_POLY_ARRAY) continue;
-    int ca2 = nt_ref(nt, id, "arguments");
-    int an2 = 0; const int *av2 = ca2 >= 0 ? nt_arr(nt, ca2, "arguments", &an2) : NULL;
-    if (!av2 || an2 != 1) continue;
-    TyKind at = infer_type(c, av2[0]);
-    if (at == TY_UNKNOWN) continue;
-    if (at == ty_array_elem(ivt)) continue;
     ivar_set_type(&c->classes[rcls], ivi, TY_POLY_ARRAY);
   }
 }
@@ -37508,8 +37423,10 @@ static int reassert_rbs_param_seeds(Compiler *c) {
 /* Names whose miss answers nil while the type stays TY_INT (a search index, a
    pop off an empty array): the slot they leave holds nil. */
 /* A File::Stat field on an IO (or a boxed value the call reaches one
-   through) and `File.size?` answer nil where the stat fails or the file is
-   empty: the runtime's sp_stat_field / sp_file_size_q answer an sp_oint. */
+   through), `File.size?` and `File.world_readable?` / `world_writable?`
+   answer nil where the stat fails, the file is empty or others may not read
+   or write it: the runtime's sp_stat_field / sp_file_size_q /
+   sp_file_world_* answer an sp_oint. */
 int file_stat_nil_call(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
   if (v < 0 || nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "block") >= 0) return 0;
@@ -37518,7 +37435,11 @@ int file_stat_nil_call(Compiler *c, int v) {
   if (!nm || rc < 0) return 0;
   int args = nt_ref(nt, v, "arguments"), argc = 0;
   if (args >= 0) nt_arr(nt, args, "arguments", &argc);
-  if (sp_streq(nm, "size?") && argc == 1 && nt_kind(nt, rc) == NK_ConstantReadNode) {
+  /* File.size? / File.world_readable? / File.world_writable?: sp_oint too
+     (sp_file_size_q, sp_file_world_readable / _writable), nil where the
+     file is missing or empty / others may not read or write it */
+  if ((sp_streq(nm, "size?") || sp_streq(nm, "world_readable?") || sp_streq(nm, "world_writable?")) &&
+      argc == 1 && nt_kind(nt, rc) == NK_ConstantReadNode) {
     const char *cn = nt_str(nt, rc, "name");
     return cn && (sp_streq(cn, "File") || sp_streq(cn, "FileTest"));
   }

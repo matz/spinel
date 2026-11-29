@@ -4788,6 +4788,43 @@ static int lr_variable_op_write(NodeKind k) {
   return k == NK_InstanceVariableOperatorWriteNode || k == NK_ClassVariableOperatorWriteNode;
 }
 
+/* The name a super at node n calls the next method of: the name of the def
+   around it (an alias of the def runs it too, and its super still looks up
+   the def's name), through the blocks of plain calls between them, as a
+   super in a block is its method's. NULL where the tree does not tell: no
+   def around it, or a lambda, or the block of a call that may make a
+   method of the block or run it on another self (a send, an eval or exec,
+   a definer or another load effect, a `new` or a `define`) between them;
+   and for a name whose call the record reads by its arguments (a send's
+   name, inject's and reduce's operator), which a super passes on unseen,
+   or one a builtin may answer by running a block the program stored
+   (lr_name_runs_stored_block), but initialize: a builtin's (Enumerator's,
+   Thread's, Fiber's, Hash's) runs or keeps the block it is given, the
+   caller's, and one that walks its argument (Set's) walks it as a call of
+   each on the argument does, which its caller's ask reads */
+static const char *lr_super_name(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  const int *par = lr_par(c, 1);
+  int lim = c->lrec->n;
+  for (int p = par && n >= 0 && n < lim ? par[n] : -1; p >= 0 && p < lim; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode) {
+      const char *nm = nt_str(nt, p, "name");
+      if (!nm || is_send_family(nm) || sp_streq(nm, "inject") || sp_streq(nm, "reduce") ||
+          (lr_name_runs_stored_block(nm) && !sp_streq(nm, "initialize")))
+        return NULL;
+      return nm;
+    }
+    if (k == NK_LambdaNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_ProgramNode) return NULL;
+    if (k == NK_BlockNode) {
+      int call = par[p];
+      const char *cn = call >= 0 && call < lim && nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
+      if (!cn || is_send_family(cn) || is_load_effect_call(cn) || sp_streq(cn, "new") || sp_streq(cn, "define")) return NULL;
+    }
+  }
+  return NULL;
+}
+
 /* What may node n, run, do (lr_body_defines): 0 nothing, LR_OPAQUE_WRITES
    write an instance variable or a class variable, LR_OPAQUE_DEFINES define
    or write anything else. With direct, the runtime's own calls back into the
@@ -4817,7 +4854,13 @@ static int lr_node_defines(Compiler *c, int n, int direct, int depth) {
   }
   if ((k == NK_DefNode || lr_body_call(c, n) >= 0) && (tree || lr_body_held(c, n))) return 0;   /* (the record follows it) */
   int word = k == NK_CallNode && lr_body_word(nt, n) && (tree || lr_body_held(c, n));   /* (it follows the word, and asks its defs) */
-  for (int i = 0; i < (int)(sizeof kinds / sizeof *kinds); i++) if (k == kinds[i]) return LR_OPAQUE_DEFINES;
+  /* (a super calls the next method of its def's name: what the program's
+     methods of that name may do, a builtin's among them, as a call of the
+     name does, lr_call_defines. The block it passes on is the def's
+     caller's, which that caller's ask reads where it is written) */
+  const char *sup = k == NK_SuperNode || k == NK_ForwardingSuperNode ? lr_super_name(c, n) : NULL;
+  if (sup) o = lr_most(o, lr_call_defines(c, sup, direct, depth));
+  else for (int i = 0; i < (int)(sizeof kinds / sizeof *kinds); i++) if (k == kinds[i]) return LR_OPAQUE_DEFINES;
   for (int i = 0; i < nc; i++) if (k == ck[i]) return LR_OPAQUE_DEFINES;
   if (k == NK_BlockArgumentNode && nt_kind(nt, nt_ref(nt, n, "expression")) != NK_SymbolNode) return LR_OPAQUE_DEFINES;   /* a block passed on */
   /* (a hook call grafted after a body's def, lr_body_hook, is past the

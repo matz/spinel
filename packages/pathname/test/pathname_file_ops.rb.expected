@@ -30,6 +30,9 @@ false
 true
 [".", "..", "data.txt", "hard.txt", "soft.txt"]
 ["data.txt", "hard.txt", "soft.txt"]
+Dir
+3
+5
 true
 false
 "info.txt"

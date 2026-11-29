@@ -474,11 +474,15 @@ class Pathname
 
   # each entry's name, "." and ".." included, as a Pathname
   def each_entry
+    return to_enum(:each_entry) unless block_given?
     Dir.foreach(@path) { |x| yield Pathname.new(x) }
     nil
   end
 
+  # with a block, the block's value (the Dir is closed after it); without
+  # one, the open Dir, as CRuby's (which hands its block on to Dir.open)
   def opendir
+    return Dir.open(@path) unless block_given?
     Dir.open(@path) { |dir| yield dir }
   end
 

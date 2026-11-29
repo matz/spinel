@@ -16,7 +16,14 @@ p f.stat.mode & 0777, f.world_readable?, f.world_writable?
 p f.readable_real?, f.writable_real?, f.executable_real?
 f.chmod(0600)
 p f.world_readable?
-p f.birthtime.is_a?(Time) rescue p NotImplementedError
+# a filesystem without birth times raises NotImplementedError (not a
+# StandardError, so it needs its own rescue): either answer prints true
+bt = begin
+  f.birthtime
+rescue NotImplementedError
+  nil
+end
+p bt.nil? || bt.is_a?(Time)
 
 f.truncate(5)
 p f.read
@@ -36,6 +43,10 @@ names = []
 root.each_entry { |e| names << e.to_s }
 p names.sort
 p root.opendir { |d| d.children.sort }
+d = root.opendir
+p d.class, d.children.sort.length
+d.close
+p root.each_entry.map(&:to_s).sort.length
 
 p Pathname.new("/").mountpoint?, root.mountpoint?
 p f.sub(/data/, "info").basename.to_s, f.sub(/\.txt\z/) { |m| m.upcase }.basename.to_s

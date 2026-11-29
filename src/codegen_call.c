@@ -24843,8 +24843,11 @@ static int emit_object_reopen_vis_refusal(Compiler *c, int id, int vrecv, TyKind
   }
   else if (vrt == TY_POLY) {
     /* only when no class of the program answers the name itself; else the
-       dispatch's precheck asks the value's class (emit_poly_vis_precheck) */
-    for (int k = 0; k < c->nclasses; k++)
+       dispatch's precheck asks the value's class (emit_poly_vis_precheck).
+       (A send's fallback arm, CallPlan.send_fallback, takes the values no
+       such class or builtin owner takes: emit_send_blind's test.) */
+    int fallback = guard && cplan_user(c, id).send_fallback >= 0;
+    for (int k = 0; k < c->nclasses && !fallback; k++)
       if (k != oci && (comp_class_is_module(c, &c->classes[k]) ? call_target(c, id, k, vnm, CT_OWN, NULL) >= 0
                                                                : cplan_class_answers_ahead_of_object(c, id, k, vnm))) return 0;
     if (object_reopen_class_value_owns(c, id, oci, vnm, 1, -1)) return 0;
@@ -24853,7 +24856,7 @@ static int emit_object_reopen_vis_refusal(Compiler *c, int id, int vrecv, TyKind
     if (class_value_builtin_answers(c, vnm, 1) && poly_class_reflect_arm(c, id, vnm, NULL)) return 0;
     /* a value whose own builtin class answers the name ahead of Object:
        the dispatch's precheck asks it at run time */
-    if (emit_owner_class_test(c, vrecv, vnm, 0, 1, NULL)) return 0;
+    if (!fallback && emit_owner_class_test(c, vrecv, vnm, 0, 1, NULL)) return 0;
     boxed = any_class = 1;
   }
   else {

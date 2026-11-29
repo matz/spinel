@@ -6836,21 +6836,30 @@ static void emit_cell_test(Compiler *c, const LocalVar *g, int v, Buf *b) {
    method error while none is (emit_undefined_raise). With the def's one version surely live (one),
    only its visibility cell is read. Answers whether it wrote the call; 0 leaves it to the unguarded
    form (a cell no emitted code reads) */
-static int emit_vis_cell_call(Compiler *c, int id, const CallPlan *p, Buf *b, const NodeTable *nt, int recv) {
+static int emit_vis_cell_call(Compiler *c, int id, const CallPlan *p, Buf *b, const NodeTable *nt, int recv, int tm, int boxed) {
   TopDefCells tc;
   if (!cplan_top_def_cells(c, id, p, &tc)) return 0;
   const CplanCells *cs = &tc.cs;
   const LocalVar *g = tc.one ? comp_gvar(c, cs->vis[0] + 1) : NULL;
   int live = !tc.one && cplan_cells_testable(c, cs);
   if ((!g || cplan_cell_dropped(c, g)) && !live) return 0;
-  /* (the tests that a public version is live and that a private one is, each version's cell ored) */
+  /* (the tests that a public version is live and that a private one is, each version's cell ored;
+     a version only its visibility cell tells is public unless that cell says private, and
+     private after) */
   Buf test[2], call, refuse, undef;
   memset(test, 0, sizeof test); memset(&call, 0, sizeof call); memset(&refuse, 0, sizeof refuse); memset(&undef, 0, sizeof undef);
   for (int k = 0; live && k < cs->n; k++)
-    if (cs->ans[k]) {
-      Buf *t = &test[cs->ans[k] != core_bit_of_vis(SP_VIS_PUBLIC)];
-      if (t->len) buf_puts(t, " || ");
-      emit_cell_test(c, comp_gvar(c, cs->cell[k] + 1), cs->val[k], t);
+    for (int t = 0; t < 2; t++) {
+      const LocalVar *vg = cs->vis[k][0] ? comp_gvar(c, cs->vis[k] + 1) : NULL;
+      if (vg ? 0 : !cs->ans[k] || t != (cs->ans[k] != core_bit_of_vis(SP_VIS_PUBLIC))) continue;
+      if (test[t].len) buf_puts(&test[t], " || ");
+      if (vg && !t) buf_puts(&test[t], "(");
+      emit_cell_test(c, comp_gvar(c, cs->cell[k] + 1), cs->val[k], &test[t]);
+      if (vg && !t) {
+        buf_puts(&test[t], " && !(");
+        emit_cell_test(c, vg, SP_VIS_PRIVATE, &test[t]);
+        buf_puts(&test[t], "))");
+      }
     }
   /* (a receiver with an effect is held first, as the arms read it; where an argument has one, the
      receiver and every argument, in order; each in its own form, its nil kept) */
@@ -6863,9 +6872,17 @@ static int emit_vis_cell_call(Compiler *c, int id, const CallPlan *p, Buf *b, co
     hold_bind_operand_pre(c, recv);
   }
   for (int i = 0; args && i < an; i++) hold_bind_operand_pre(c, av[i]);
-  int made = (live && !test[0].len ? 1 : emit_root_reopen_call_plain(c, id, &call, nt, recv, p->owner_ci, p->mi)) &&
+  int made = (live && !test[0].len ? 1 : emit_root_reopen_call_plain(c, id, &call, nt, recv, c->scopes[tm].class_id, tm)) &&
              (live && !test[1].len ? 1 : emit_vis_refusal_guard(c, id, &refuse)) && (!live || emit_undefined_raise(c, id, &undef));
   if (held) view_unbind(mark);
+  /* (a send's fallback arm answers boxed, as the refusals' dead values are: the call fits the
+     node's slot, boxed when that is not; a yielding one's proc form answers boxed already) */
+  if (made && boxed && call.p && !c->scopes[tm].yields && repr_of(c, id).kind != RK_BOXED) {
+    Buf bx; memset(&bx, 0, sizeof bx);
+    emit_boxed_text(c, repr_of(c, id).as_ty, call.p, &bx);
+    free(call.p);
+    call = bx;
+  }
   if (made && live) {
     buf_puts(b, "(");
     if (test[0].len) buf_printf(b, "(%s) ? %s : ", test[0].p, call.p);
@@ -6889,7 +6906,13 @@ static int emit_vis_cell_call(Compiler *c, int id, const CallPlan *p, Buf *b, co
    has no symbol of its own, being spliced where it can. */
 int emit_root_reopen_call(Compiler *c, int id, Buf *b, const NodeTable *nt, int recv, int ci, int mi) {
   const CallPlan p = cplan_user(c, id);
-  return p.mi == mi && (p.vis_cell || p.live_cells) && emit_vis_cell_call(c, id, &p, b, nt, recv) ? 1 : emit_root_reopen_call_plain(c, id, b, nt, recv, ci, mi);
+  return p.mi == mi && (p.vis_cell || p.live_cells) && emit_vis_cell_call(c, id, &p, b, nt, recv, mi, 0) ? 1 : emit_root_reopen_call_plain(c, id, b, nt, recv, ci, mi);
+}
+/* See codegen_call_arms.h. */
+int emit_send_fallback_guarded(Compiler *c, int id, Buf *b) {
+  const CallPlan p = cplan_user(c, id);
+  return p.send_fallback >= 0 && (p.vis_cell || p.live_cells) &&
+         emit_vis_cell_call(c, id, &p, b, c->nt, nt_ref(c->nt, id, "receiver"), p.send_fallback, 1);
 }
 static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTable *nt, int recv, int ci, int mi) {
   if (emit_reopen_block_call(c, id, recv, mi, NULL, b)) return 1;

@@ -480,6 +480,7 @@ unsigned ct_vis_flags(Compiler *c, int id, const char *name, unsigned flags) {
 }
 
 static int cplan_root_def_ran(Compiler *c, int call, int k, const char *name);
+static int ct_every_span(Compiler *c, int id, int cls, const char *name, int sg, const LrDef **out, int cap);
 /* See call_plan.h. */
 int cplan_is_top_def_scope(const Compiler *c, int s) {
   return s >= 1 && s < c->nscopes && c->scopes[s].class_id < 0 && !c->scopes[s].is_cmethod && c->scopes[s].entry == ENTRY_NONE;
@@ -845,12 +846,17 @@ static int cplan_top_lone_vis(Compiler *c, const char *name, int *cell) {
 }
 /* Has main's def of `name` surely run where call `call` runs, as its one
    version, never to be undefined again? Placed in the load, the record's
-   own answer, no condition between; with no place, at every state of the
-   statements it may run in (cplan_root_def_ran). */
+   own answer, no condition between; with no place, the one version at
+   every state of the statements it may run in (ct_every_span). */
 static int cplan_top_def_surely_live(Compiler *c, int call, const char *name) {
   const LrDef *d = NULL;
   LoadPoint p = elab_point_of(c, call);
-  if (p.region < 0) return cplan_root_def_ran(c, call, -1, name);
+  if (p.region < 0) {
+    const LrDef *ds[2];
+    int framed = elab_plan_enter(c, call), n = ct_every_span(c, call, -1 /* main */, name, 0, ds, 2);
+    if (framed) elab_plan_leave(c);
+    return n == 1 && !ds[0]->may;
+  }
   return elab_method_at(c, -1 /* main */, name, 0, p, &d) == ELAB_YES && d && !d->may;
 }
 /* ---- main's def at a call: which version is live there (cplan_top_version_at), with which
@@ -871,6 +877,8 @@ static int cplan_top_vis_at(Compiler *c, int call, const char *name) {
   int oc = comp_core_class(c, CORE_OBJECT), placed = elab_point_of(c, call).region >= 0, at = -1;
   int mv = elab_main_method_vis_at(c, call, name);
   int vis = mv == 1 ? SP_VIS_PUBLIC : mv == 2 ? SP_VIS_PROTECTED : mv == 4 ? SP_VIS_PRIVATE : -1;
+  /* (none where the versions' cells tell the call's runs apart: cplan_top_live) */
+  if (vis < 0 && cplan_top_live(c, call, name)) return -1;
   /* (a call with no place in the load takes the declared one, where
      the def ran before it and may not run again) */
   if (vis < 0 && (placed || !cplan_root_def_ran(c, call, -1, name))) {
@@ -905,8 +913,10 @@ static int cplan_top_vis_at(Compiler *c, int call, const char *name) {
    private where its arm takes it, cplan_top_live_arms), and a target that runs the live one: the
    version entry, or the history's one def? Not where the def has surely run, nor past a `&.`'s nil
    test (emit_object_reopen_vis_refusal's), nor with a splat, keywords or a block argument, which the
-   guard does not hold (emit_vis_cell_call), nor with a block the target's proc cannot hold
-   (cplan_block_proc_holds): there the call keeps the record's answer. */
+   guard does not hold (emit_vis_cell_call), nor for a name Object's builtin surface answers in
+   public (Kernel's yield_self, which cplan_root_top_def finds ahead of the def), nor with a block
+   the target's proc cannot hold (cplan_block_proc_holds): there the call keeps the record's
+   answer. */
 /* Can call `call`'s literal block, which target scope m takes as a proc (its proc form, or
    a real &block), be one? Not where it reads or writes a local from outside it
    (an_block_captures): no capture pass celled it for this call (a block of an iterator's,
@@ -922,12 +932,13 @@ static int cplan_top_live(Compiler *c, int call, const char *name) {
   const NodeTable *nt = c->nt;
   CplanCells cs;
   if (nt_ref(nt, call, "receiver") < 0 || nt_safe_nav(nt, call) || call_plain_argc(c, call) < 0 || elab_main_object_one_entry(c, name) ||
+      core_vis_of_bit(core_method_vis(core_class_name(CORE_OBJECT), name, 1, NULL)) == SP_VIS_PUBLIC ||
       cplan_top_def_surely_live(c, call, name) || !cplan_top_live_arms(c, name, &cs)) return 0;
   int defs = 0, tm = call_target(c, call, -1, name, CT_TOP, NULL);
-  /* (and cells the history writes: one no entry or reader asks for has none) */
+  /* (the history writes the cells for the call: ver_vis_guard_hists) */
   for (int k = 0; k < cs.n; k++) {
-    if (cs.ans[k] == core_bit_of_vis(SP_VIS_PROTECTED) || !comp_gvar(c, cs.cell[k] + 1)) return 0;
-    defs += cs.ans[k] != 0;
+    if (cs.ans[k] == core_bit_of_vis(SP_VIS_PROTECTED)) return 0;
+    defs += cs.ans[k] != 0 || cs.vis[k][0];
   }
   return tm >= 0 && (defs < 2 || c->scopes[tm].entry == ENTRY_DISPATCH || c->scopes[tm].entry == ENTRY_NAMED) &&
          cplan_block_proc_holds(c, call, &c->scopes[tm]);
@@ -991,12 +1002,16 @@ static int cplan_root_top_def(Compiler *c, int call, const char *name, const cha
   return call_target(c, call, -1, name, CT_TOP, NULL);
 }
 
-/* ...bound to call `call` (plan p), with the cells that guard it */
-static void cplan_set_top_def(Compiler *c, int call, const char *name, int tm, int cell, int live, CallPlan *p) {
-  cplan_set(p, tm, c->scopes[tm].class_id, UC_REOPEN, CP_DIRECT);
+/* ...the cells that guard it at call `call` (plan p) */
+static void cplan_set_top_guard(Compiler *c, int call, const char *name, int cell, int live, CallPlan *p) {
   p->vis_cell = cell;
   p->live_cells = (unsigned char)live;
   if (cell) ver_vis_read_add(c, call, name, cell - 1);
+}
+/* ...bound to call `call` (plan p), with them */
+static void cplan_set_top_def(Compiler *c, int call, const char *name, int tm, int cell, int live, CallPlan *p) {
+  cplan_set(p, tm, c->scopes[tm].class_id, UC_REOPEN, CP_DIRECT);
+  cplan_set_top_guard(c, call, name, cell, live, p);
 }
 
 /* A program's own method on builtin class root (CORE_OBJECT, CORE_NUMERIC,
@@ -2386,11 +2401,14 @@ static void cplan_resolve(Compiler *c, int id, CallPlan *p) {
     /* a public_send on a boxed self (a top-level def run on another object)
        of a name a class of the program answers: a self of that class takes
        its arm, any other the public top-level def, Object's, which the
-       lookup finds open to it (cplan_root_top_def) */
+       lookup finds open to it (cplan_root_top_def), with the cells that guard it there */
     else if (recv >= 0 && nt_kind(c->nt, recv) == NK_SelfNode && comp_ntype(c, recv) == TY_POLY &&
              nt_str(c->nt, id, "vis_enforce") && p->via == UC_POLY && p->mi >= 0 && name) {
-      int cell, tm = cplan_root_top_def(c, id, name, core_class_name(CORE_OBJECT), &cell, NULL);
-      if (tm >= 0 && !cell) p->send_fallback = tm;
+      int cell, live, tm = cplan_root_top_def(c, id, name, core_class_name(CORE_OBJECT), &cell, &live);
+      if (tm >= 0) {
+        cplan_set_top_guard(c, id, name, cell, live, p);
+        p->send_fallback = tm;
+      }
     }
     mtab_pop(c, mt_was);
   }
@@ -13937,9 +13955,10 @@ int cplan_class_answers_ahead_of_object(Compiler *c, int call, int k, const char
 /* See call_plan.h. */
 int cplan_guard_closed(Compiler *c, int id, int *vis) {
   const CallPlan p = cplan_user(c, id);
-  if (p.mi < 0 || (!p.vis_cell && !p.live_cells)) return -1;
+  int mi = p.send_fallback >= 0 ? p.send_fallback : p.mi;
+  if (mi < 0 || (!p.vis_cell && !p.live_cells)) return -1;
   if (vis) *vis = SP_VIS_PRIVATE;
-  return p.mi;
+  return mi;
 }
 /* cplan_root_closed, and with untold cplan_root_met: a method whose visibility or def only the
    run tells is met as well */
@@ -17316,7 +17335,10 @@ void ver_cells_settle(Compiler *c) {
     TopDefCells tc;
     const CallPlan p = any && nt_ref(nt, id, "receiver") >= 0 && ver_scope_written(comp_scope_of(c, id)) ? cplan_user(c, id) : (CallPlan){ .mi = -1 };
     if (p.mi < 0 || !p.live_cells || !cplan_top_def_cells(c, id, &p, &tc)) continue;
-    for (int i = 0; i < tc.cs.n; i++) ver_cell_keep(c, tc.cs.cell[i]);
+    for (int i = 0; i < tc.cs.n; i++) {
+      ver_cell_keep(c, tc.cs.cell[i]);
+      if (tc.cs.vis[i][0]) ver_cell_keep(c, tc.cs.vis[i]);
+    }
   }
   /* (a guarded call's cell: kept where the call is in a scope the C writes) */
   for (int i = 0; any && i < c->nver_vis_reads; i++) {
@@ -17514,11 +17536,23 @@ static void ver_vis_read_add(Compiler *c, int call, const char *name, int cell) 
   c->ver_vis_reads[c->nver_vis_reads++] = (struct VerVisRead){ nm, cell, call, 0 };
   if (call < 0) c->ver_vis_read_new = 1;
 }
+/* The history cell of main's `name`, with no twin, -1 for none; *untold, whether the visibility
+   of a version only the run tells (elab_version_vis -1: each word of the name has a write that
+   keeps the history's visibility cell) */
+static int cplan_top_hist_cell(Compiler *c, const char *name, int *untold) {
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = elab_main_object_one_entry(c, name) ? 0 : elab_history_versions(c, -1 /* main */, 0, name, vs, VER_MAX_ARMS);
+  *untold = 0;
+  for (int k = 0; k < nv; k++)
+    *untold |= vs[k].v->kind != LR_UNDEF && vs[k].v->kind != LR_REMOVE && elab_version_vis(c, &vs[k]) == -1;
+  return nv > 0 ? vs[0].cell : -1;
+}
 /* The histories a call on an explicit receiver may be guarded by (cplan_root_top_def), made
-   before the calls' plans are asked: each top-level def of one version, with no twin, whose
-   visibility only the run tells, and which some call of the name with a receiver other
-   than self names, has its cell written (ver_cells_put); a cell no guard reads is
-   dropped (ver_cells_settle) */
+   before the calls' plans are asked: each top-level def with no twin that some call of the
+   name with a receiver names (self's only for a public_send, which enforces the visibility),
+   where only the run tells the def's visibility there or whether it has run, has its cells
+   written (ver_cells_put, ver_guard_writes); a cell no guard reads is dropped
+   (ver_cells_settle) */
 static void ver_vis_guard_hists(Compiler *c) {
   const NodeTable *nt = c->nt;
   /* (the same tree asks the same: a round that changed nothing walks nothing) */
@@ -17534,12 +17568,13 @@ static void ver_vis_guard_hists(Compiler *c) {
   for (int s = 1; s < c->nscopes; s++) {
     const Scope *sc = &c->scopes[s];
     if (c->ver_vis_scope_mark[s] || sc->class_id >= 0 || sc->is_cmethod || !sc->name || sc->def_node < 0 || sc->is_proc_form || sc->replaced) continue;
-    int cell = -1;
+    int untold, cell = -1;
     if (an_calls_named_first(c, sc->name) < 0) continue;
-    if (cplan_top_lone_vis(c, sc->name, &cell) != -1 || cell < 0) { c->ver_vis_scope_mark[s] = 2; continue; }
+    if ((cell = cplan_top_hist_cell(c, sc->name, &untold)) < 0) { c->ver_vis_scope_mark[s] = 2; continue; }
     for (int id = an_calls_named_first(c, sc->name); id >= 0; id = an_calls_named_next(id)) {
       int recv = nt_kind(nt, id) == NK_CallNode && sp_streq(nt_str(nt, id, "name"), sc->name) ? nt_ref(nt, id, "receiver") : -1;
-      if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) continue;
+      if (recv < 0 || (nt_kind(nt, recv) == NK_SelfNode && !nt_str(nt, id, "vis_enforce")) ||
+          (!untold && cplan_top_def_surely_live(c, id, sc->name))) continue;
       ver_vis_read_add(c, -1, sc->name, cell);
       c->ver_vis_scope_mark[s] = 1;
       break;
@@ -17556,15 +17591,18 @@ static void ver_vis_guard_hists(Compiler *c) {
   }
 }
 /* The cells of main's versions of `name` (CallPlan.live_cells), in the history's order: ans[k] the
-   visibility of version k while it is live (core_bit_of_vis; 0 for an undef). 0 where a version's
-   visibility only the run tells, for a history that removes the method, and for none */
+   visibility of version k while it is live (core_bit_of_vis; 0 for an undef, and for one whose
+   visibility only the run tells, which vis[k] names the cell of). 0 for a history that removes the
+   method, and for none */
 static int cplan_top_live_arms(Compiler *c, const char *name, CplanCells *out) {
   ElabVersion vs[VER_MAX_ARMS];
   int nv = name ? elab_history_versions(c, -1 /* main */, 0, name, vs, VER_MAX_ARMS) : 0;
   if (nv <= 0 || !presence_cells_of(c, -1, 0, name, 7, 1, VER_FINDS_NONE, 0, out) || out->n != nv) return 0;
   for (int k = 0; k < nv; k++) {
     int v = out->ans[k] ? elab_version_vis(c, &vs[k]) : -1;
-    if (out->ans[k] && v < 0) return 0;
+    /* (one only the run tells is read from the history's visibility cell, which its def and each
+       word of the name write for the call: ver_vis_guard_hists) */
+    if (out->ans[k] && v < 0) ver_vis_cell_name(vs[k].cell, out->vis[k]);
     out->ans[k] = (unsigned char)(v < 0 ? 0 : core_bit_of_vis(v));
   }
   return 1;
@@ -17605,8 +17643,9 @@ static void ver_word_writes(Compiler *c, const int *par, VerCellsAt *cells, VerW
       if (vs[j].cell >= *nh) *nh = vs[j].cell + 1;
     }
 }
-/* ...and a guarded call's (CallPlan.vis_cell): the history's lone version writes its def's
-   visibility ahead of its def, as an entry's face does, and each word of the name after it */
+/* ...and a guarded call's (CallPlan.vis_cell, .live_cells): each of the history's versions writes
+   its cell, and, where only the run tells a version's visibility, its def's visibility ahead of its
+   def, as an entry's face does, and each word of the name after it */
 static void ver_guard_writes(Compiler *c, const int *par, VerCellsAt *cells, VerWrite **w, int *nw, int *nh, int pass) {
   const NodeTable *nt = c->nt;
   ElabVersion vs[VER_MAX_ARMS];
@@ -17614,13 +17653,19 @@ static void ver_guard_writes(Compiler *c, const int *par, VerCellsAt *cells, Ver
     struct VerVisRead *r = &c->ver_vis_reads[i];
     if (r->call >= 0 || r->written == pass) continue;   /* (written ones claim their keys first, then the new ones write) */
     r->written = 1;
-    int nv = elab_history_versions(c, -1 /* main */, 0, r->name, vs, VER_MAX_ARMS);
-    if (nv != 1 || vs[0].cell != r->cell) continue;
-    ver_word_writes(c, par, cells, w, nw, nh, vs, nv, pass);
-    int node = vs[0].v->node, st = ver_write_stmt(c, nt, par, node);
-    if (st < 0 || par[st] < 0 || !ver_cell_once(cells, node, -2 - vs[0].cell) || !pass) continue;
-    ver_write_add(w, nw, (VerWrite){ par[st], st, node, vs[0].v->vis, vs[0].cell, !ver_stmt_runs_no_code(nt, st), 0, -1, vs[0].v->body != 0, 1 });
-    if (vs[0].cell >= *nh) *nh = vs[0].cell + 1;
+    int nv = elab_history_versions(c, -1 /* main */, 0, r->name, vs, VER_MAX_ARMS), untold = 0;
+    if (nv < 1 || vs[0].cell != r->cell) continue;
+    for (int j = 0; j < nv; j++) {
+      untold |= vs[j].v->kind != LR_UNDEF && vs[j].v->kind != LR_REMOVE && elab_version_vis(c, &vs[j]) == -1;
+      ver_write_version(c, (NodeTable *)nt, par, cells, &vs[j], 0, pass, w, nw, nh);
+    }
+    if (untold) ver_word_writes(c, par, cells, w, nw, nh, vs, nv, pass);
+    for (int j = 0; untold && j < nv; j++) {
+      int node = vs[j].v->node, st = vs[j].v->kind == LR_UNDEF || vs[j].v->kind == LR_REMOVE ? -1 : ver_write_stmt(c, nt, par, node);
+      if (st < 0 || par[st] < 0 || !ver_cell_once(cells, node, -2 - vs[j].cell) || !pass) continue;
+      ver_write_add(w, nw, (VerWrite){ par[st], st, node, vs[j].v->vis, vs[j].cell, !ver_stmt_runs_no_code(nt, st), 0, -1, vs[j].v->body != 0, 1 });
+      if (vs[j].cell >= *nh) *nh = vs[j].cell + 1;
+    }
   }
 }
 /* ...how many it wrote */

@@ -3948,6 +3948,20 @@ static int split_arm_key(Compiler *c, const PolyPlan *arms, int k, int surface) 
 static void emit_send_fallback_pf_call(Compiler *c, int id, Buf *b) {
   emit_reopen_block_call(c, id, nt_ref(c->nt, id, "receiver"), cplan_user(c, id).send_fallback, NULL, b);
 }
+/* ...one the cells guard (CallPlan.vis_cell, .live_cells), boxed; unguarded where no emitted code
+   reads the cells */
+static void emit_send_fallback_cells_call(Compiler *c, int id, Buf *b) {
+  int smi = cplan_user(c, id).send_fallback;
+  if (emit_send_fallback_guarded(c, id, b)) return;
+  if (c->scopes[smi].yields) {
+    emit_send_fallback_pf_call(c, id, b);
+    return;
+  }
+  Buf mb; memset(&mb, 0, sizeof mb);
+  emit_method_call(c, id, &mb);
+  emit_boxed_text(c, c->scopes[smi].ret, mb.p ? mb.p : "0", b);
+  free(mb.p);
+}
 
 int emit_send_blind(Compiler *c, int id, Buf *b) {
   const CallPlan plan = cplan_user(c, id);
@@ -4026,10 +4040,10 @@ int emit_send_blind(Compiler *c, int id, Buf *b) {
         free(dp.p); free(dv.p);
         Buf mp, mb; memset(&mp, 0, sizeof mp); memset(&mb, 0, sizeof mb);
         /* (a yielding def through its proc form, which answers in the call's boxed slot) */
-        int pf = c->scopes[smi].yields;
-        emit_split_pre(c, id, pf ? emit_send_fallback_pf_call : emit_method_call, &mp, &mb);
+        int pf = c->scopes[smi].yields, cells = plan.vis_cell || plan.live_cells;
+        emit_split_pre(c, id, cells ? emit_send_fallback_cells_call : pf ? emit_send_fallback_pf_call : emit_method_call, &mp, &mb);
         buf_puts(b, mp.p ? mp.p : "");
-        if (pf) buf_puts(b, mb.p ? mb.p : "sp_box_nil()");
+        if (pf || cells) buf_puts(b, mb.p ? mb.p : "sp_box_nil()");
         else emit_boxed_text(c, c->scopes[smi].ret, mb.p ? mb.p : "0", b);
         free(mp.p); free(mb.p);
         buf_puts(b, "; }))");

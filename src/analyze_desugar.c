@@ -37084,6 +37084,16 @@ static int dmu_leaf_literal(const NodeTable *nt, int v) {
       return 0;
   }
 }
+/* Are literals a and b the same Hash key (eql?): of one kind, and of one
+   value? */
+static int dmu_lit_same(const NodeTable *nt, int a, int b) {
+  NodeKind k = nt_kind(nt, a);
+  if (k != nt_kind(nt, b)) return 0;
+  if (k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode) return 1;
+  const char *x = k == NK_StringNode ? vis_arg_name(nt, a) : nt_str(nt, a, "value");
+  const char *y = k == NK_StringNode ? vis_arg_name(nt, b) : nt_str(nt, b, "value");
+  return x && y && sp_streq(x, y);
+}
 /* the Hash or Array literal of literals v is, through a `.freeze`; -1 if
    none. *frozen: the table was frozen */
 static int dmu_table_literal(const NodeTable *nt, int v, int *frozen) {
@@ -37389,6 +37399,13 @@ static int dmu_unroll_one(Compiler *c, const int *recv_of, int n0, int body, int
   int live[2] = { 1, 1 };
   for (int e = 0; e < en; e++) {
     int lits[2];
+    /* a Hash's repeated key holds its last value only: the earlier entries
+       of one are not the table's */
+    if (hash) {
+      int later = 0;
+      for (int f = e + 1; f < en && !later; f++) later = dmu_lit_same(nt, nt_ref(nt, el[e], "key"), nt_ref(nt, el[f], "key"));
+      if (later) continue;
+    }
     if (hash) { lits[0] = nt_ref(nt, el[e], "key"); lits[1] = nt_ref(nt, el[e], "value"); }
     else lits[0] = el[e];
     int copy = nt_clone_subtree(nt, bbody);

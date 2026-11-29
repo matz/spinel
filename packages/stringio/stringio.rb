@@ -115,6 +115,9 @@ end
 # With a block, yields the io and returns the block's value; without, acts
 # as .new.
 class StringIO
+  # Enumerable over its lines, which #each yields, as CRuby's StringIO is
+  include Enumerable
+
   def self.open(init = nil, mode = nil)
     io = if mode
       StringIO.new(init, mode)

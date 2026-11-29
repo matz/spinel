@@ -418,7 +418,9 @@ class Set
   def self.elements(enum)
     return enum if Array === enum
     return enum.to_a if Set === enum || Struct === enum || !enum.is_a?(Enumerable)
-    enum.map { |x| x }
+    r = []
+    enum.each { |x| r << x }
+    r
   end
 
   # Set operators build fresh sets; the operand only needs #include? /#each.

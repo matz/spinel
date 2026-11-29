@@ -948,8 +948,9 @@ static int cplan_top_live(Compiler *c, int call, const char *name) {
    - stat: a word naming the def that the record does not place, with no cell, may have run (one in
      a method body or a lambda, lr_version_vis's uncelled), and the version the call meets takes its
      receiver (cplan_top_receiver): the record's answer at the call may be passed by, so the call
-     keeps the static answer, a closed visibility's refusal, else the undefined method's, and runs
-     no version on another receiver (cplan_root_top_def). A version that takes none runs as the
+     runs no version on another receiver (cplan_root_top_def: -2) and keeps a closed visibility's
+     answer, else is refused (cplan_top_stat_gap): CRuby runs the def or raises the closed
+     visibility's error there, never the undefined method's. A version that takes none runs as the
      def's own call does, whatever self is, so the call's lookup answers it as it answers every
      call of a def with no such word: by the visibility the record has there. */
 typedef struct { int tm, vis, cell; unsigned char live, stat; signed char over; } TopDefAt;
@@ -1073,7 +1074,7 @@ int cplan_top_open_test(Compiler *c, int call) {
    call. Where the lookup cannot tell the visibility, the def is bound with
    the cells that guard the call (*cell, *live: cplan_top_def_at), and not
    where they do not tell it, nor where the call keeps the static answer
-   (TopDefAt.stat). The version is the call's (the
+   (TopDefAt.stat: -2). The version is the call's (the
    table's last one is another def where the program defines the name
    again), asked after the lookup, which makes no version demand. */
 static int cplan_root_top_def(Compiler *c, int call, const char *name, const char *cls, int *cell, int *live) {
@@ -1090,7 +1091,7 @@ static int cplan_root_top_def(Compiler *c, int call, const char *name, const cha
   if (core_vis_of_bit(core_method_vis(cls, name, 1, NULL)) == SP_VIS_PUBLIC) return -1;
   TopDefAt a;
   cplan_top_def_at(c, call, name, &a);
-  if (a.stat) return -1;
+  if (a.stat) return -2;
   if (v == -1) {
     if (!a.cell) return -1;
     if (a.live) {
@@ -11553,6 +11554,20 @@ static int cplan_top_store_gap(Compiler *c, int id) {
 }
 
 
+/* A call with an explicit receiver that the root lookup leaves to main's def under a visibility word the record does not
+   place (TopDefAt.stat: cplan_root_top_def's -2), where no class of the receiver's has its own method of the name: the
+   def reads its self, so its version on the receiver is not run, and where the def has surely run at the call
+   (cplan_top_def_surely_live) the static answer, the undefined method, is no answer CRuby gives there. Where it may not
+   have run, CRuby's may be that one, and the call keeps it. */
+static int cplan_top_stat_gap(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  int cell, live;
+  if (nt_kind(nt, id) != NK_CallNode || !name || nt_ref(nt, id, "receiver") < 0 ||
+      cplan_root_top_def(c, id, name, core_class_name(CORE_OBJECT), &cell, &live) != -2) return 0;
+  return cplan_top_def_surely_live(c, id, name) && cplan_user(c, id).mi < 0;
+}
+
 /* A receiverless call in a top-level `def` to a name main has a singleton method
    for (it stays bare: cplan_bare_call_takes_self gives it no self): CRuby's call finds main's
    method when the def runs on main and Object's when it runs on another
@@ -12287,6 +12302,13 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
     cplan_refuse_set(p, CRF_TOP_SELF, CR_FEATURE,
                      "a store through the self of a top-level method run on another object: the receiver's element types "
                      "are not widened for it", buf, cap);
+    return;
+  }
+  if (!what && cplan_top_stat_gap(c, id)) {
+    cplan_refuse_set(p, CRF_TOP_SELF, CR_FEATURE,
+                     "a call on another object of a top-level method that reads its self, where a visibility word of the "
+                     "method that the program does not place (in a method body or a lambda) may have run: the method's "
+                     "visibility at the call is not tracked", buf, cap);
     return;
   }
   if (!what && cplan_main_chain_unsure(c, id)) {

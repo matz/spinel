@@ -1,0 +1,3 @@
+["undefined method 'pv' for an instance of BO", [:bm, :pv, [2]], "undefined method 'pv' for #<Object:0x>", "undefined method 'pv' for an instance of Integer", "undefined method 'pv' for an instance of String", "undefined method 'pv' for class String", "undefined method 'pv' for module Md"]
+["undefined method 'pv' for an instance of BO", [:bm, :pv, [2]], "private method 'pv' called for #<Object:0x>", "private method 'pv' called for an instance of Integer", "private method 'pv' called for an instance of String", "private method 'pv' called for class String", "private method 'pv' called for module Md"]
+["undefined method 'pv' for an instance of BO", [:bm, :pv, [2]], [:pv, 3], [:pv, 4], [:pv, 5], [:pv, 6], [:pv, 7]]

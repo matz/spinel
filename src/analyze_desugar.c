@@ -31412,14 +31412,16 @@ int desugar_super_method_missing(Compiler *c) {
   free(parent);
   return changed;
 }
-static int mm_string_raise(Compiler *c, int id, int recv, const char *name, int args) {
+/* NoMethodError's undefined method raise for an instance of class `cls` (its Ruby name) on recv,
+   the call's arguments args staged on it */
+static int mm_class_raise(Compiler *c, int id, int recv, const char *name, int args, const char *cls) {
   NodeTable *nt = (NodeTable *)c->nt;
   int list = fwd_new_node_like(nt, id, "ArrayNode"), n = 0;
   const int *items = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
   nt_node_set_arr(nt, list, "elements", items, n);
   int msg = fwd_new_node_like(nt, id, "StringNode");
   char text[256];
-  snprintf(text, sizeof text, "undefined method '%s' for an instance of String", name);
+  snprintf(text, sizeof text, "undefined method '%s' for an instance of %s", name, cls);
   nt_node_set_str(nt, msg, "content", text);
   comp_sym_intern(c, name);
   return disp_raise_parts(c, name, msg, recv, list, 0, 0);
@@ -31508,14 +31510,53 @@ static void mm_hold_written_value(Compiler *c, NodeTable *nt, int id, int a, int
   for (int j = vw; j < nt->count; j++) { c->nscope[j] = c->nscope[id]; c->node_cbody[j] = c->node_cbody[id]; }
 }
 
+/* The call id's receiver r read again for a split arm: the held copy (held), else a copy of r, or
+   self where it has none; a copy of r is kept in clones, which take r's facts */
+static int mm_recv_copy(NodeTable *nt, int id, int r, const char *held, int *clones, int *ncl) {
+  int rr = held ? local_read_like(nt, id, held) : r >= 0 ? nt_clone_subtree(nt, r) : fwd_new_node_like(nt, id, "SelfNode");
+  if (r >= 0) clones[(*ncl)++] = rr;
+  return rr;
+}
+/* `rr.instance_of?(::Cls)` (`instance_of?`, not `===`: a subclass that answers the name is no
+   miss), Kernel's, not a class's own */
+static int mm_instance_of(NodeTable *nt, int id, int rr, const char *cls) {
+  int q = fwd_new_node_like(nt, id, "CallNode"), qa = fwd_new_node_like(nt, id, "ArgumentsNode");
+  int kp = mm_path_node(nt, id, cls);
+  nt_node_set_arr(nt, qa, "arguments", &kp, 1);
+  nt_node_set_str(nt, q, "name", "instance_of?");
+  nt_node_set_ref(nt, q, "receiver", rr);
+  nt_node_set_ref(nt, q, "arguments", qa);
+  nt_mark_builtin_call(nt, q);
+  return q;
+}
+/* `l || r` */
+static int mm_or(NodeTable *nt, int id, int l, int r) {
+  int o = fwd_new_node_like(nt, id, "OrNode");
+  nt_node_set_ref(nt, o, "left", l);
+  nt_node_set_ref(nt, o, "right", r);
+  return o;
+}
+/* How a call of `nm` that the cells of main's def guard (cplan_top_cells_guard) runs on an instance
+   of class k, where the def is k's answer: 1 for a class under Object with a method_missing of the
+   program's, which answers while no version open to the call is live (the hook's arm); 2 for a
+   BasicObject class with one, which the def never reaches: method_missing's call; 3 for one with
+   none: the undefined method's raise; 0 where the call runs as the guard has it (k's own method) */
+static int mm_top_kind(Compiler *c, int id, int k, const char *nm) {
+  int t = call_target(c, id, k, nm, 0, NULL);
+  if (comp_class_is_module(c, &c->classes[k]) || (t >= 0 && t < c->nscopes && c->scopes[t].class_id >= 0)) return 0;
+  if (!class_is_blank_slate(c, k)) return mm_user(c, id, k) >= 0 ? 1 : 0;
+  return mm_user(c, id, k) >= 0 ? 2 : 3;
+}
 int desugar_missing_method_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!c->cls_fact) return 0;
   int str_class = comp_core_class(c, CORE_STRING);
   int str_missing = str_class >= 0;
-  int mm_any = 0;
+  int mm_any = 0, bo_any = 0;
   for (int k = 0; k < c->nclasses && !mm_any; k++) mm_any = mm_user(c, -1, k) >= 0;
-  if (!mm_any && !str_missing) return 0;
+  /* (a BasicObject class, which a top-level def the cells guard never reaches: mm_top_kind) */
+  for (int k = 0; k < c->nclasses && !bo_any; k++) bo_any = class_is_blank_slate(c, k);
+  if (!mm_any && !bo_any && !str_missing) return 0;
   unsigned long long work = nt_work_now();
   int n0 = nt->count, changed = 0, *parent = NULL;
   cplan_chain_undef_hold(1);
@@ -31533,7 +31574,7 @@ int desugar_missing_method_calls(Compiler *c) {
     /* (no method_missing of the program's: only a String call that an undef
        may make miss is split, and every other call keeps its plan, as the
        pass's early return had it before String's misses were planned) */
-    if (!mm_any && !cplan_string_may_undef(c, nm)) continue;
+    if (!mm_any && !bo_any && !cplan_string_may_undef(c, nm)) continue;
     /* (a defined? operand is not run: it answers for the name as written) */
     if (!parent) parent = an_parent_map(nt);
     { int d = parent ? parent[id] : -1;
@@ -31544,9 +31585,11 @@ int desugar_missing_method_calls(Compiler *c) {
        turn below (mm_answers), after that class's own lookup, it was a fifth
        of a large application's fixpoint in call_target. */
     int object_answers = mm_object_answers(c, id, nm);
-    if (object_answers && !str_missing) continue;
+    /* (a top-level def the cells guard answers each class as mm_top_kind has it) */
+    int topg = object_answers && r >= 0 && cplan_top_cells_guard(c, id, NULL);
+    if (object_answers && !str_missing && !topg) continue;
     int mark = nt->count;
-    int miss[16], nmiss = 0, others = 0, reread = 0, str_mi = -1;
+    int miss[16], nmiss = 0, others = 0, reread = 0, str_mi = -1, hook[16], hkind[16], nhook = 0;
     int str_arm = 0, str_guard = -1, hook_guard = -1;
     int a = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block");
     /* (`self.m` in a block the map runs on one class asks that class, as a bare `m` there does: its self is typed boxed) */
@@ -31592,14 +31635,22 @@ int desugar_missing_method_calls(Compiler *c) {
           if (str_arm && str_mi >= 0) hook_guard = cplan_string_hook_guard(c, id, str_mi);
         }
       }
-      if (object_answers && !str_arm) continue;
+      if (object_answers && !str_arm && !topg) continue;
       if (!ty_is_object(rt) && rt != TY_POLY && !str_arm) continue;
       const ClsSet *set = cls_fact_node(c, r);
-      if (!object_answers && set && !set->all) {
+      if ((!object_answers || topg) && set && !set->all) {
         for (int k = cls_set_next(set, -1); k >= 0; k = cls_set_next(set, k)) {
           if (str_arm && k == str_class) continue;
           if (k >= c->nclasses) { others = 1; continue; }
-          if (mm_answers(c, id, k, nm)) { others = 1; continue; }
+          /* (a BasicObject class's arm only for a boxed value: the plan binds a typed one's call to its class) */
+          int tk = topg ? mm_top_kind(c, id, k, nm) : -1;
+          if (tk >= 2 && rt != TY_POLY) tk = tk == 2 ? -1 : 0;
+          if (tk == 1 || tk == 3) {
+            if (nhook >= 16) { nmiss = -1; break; }
+            hkind[nhook] = tk, hook[nhook++] = k, others = 1;
+            continue;
+          }
+          if (!tk || (tk < 0 && mm_answers(c, id, k, nm))) { others = 1; continue; }
           if (mm_user(c, id, k) < 0) { others = 1; continue; }
           if (nmiss >= 16) { nmiss = -1; break; }
           miss[nmiss++] = k;
@@ -31612,7 +31663,7 @@ int desugar_missing_method_calls(Compiler *c) {
       }
       else str_arm = 0;
     }
-    if (nmiss <= 0) continue;
+    if (nmiss < 0 || (!nmiss && !nhook)) continue;
     /* an assignment (`s.port = v`, `s[:a] = v`) answers the value it assigns, not what method_missing
        answers: the value is held where it is evaluated and read after the call. A send of a writer's
        name is a method call and answers method_missing's value. */
@@ -31679,7 +31730,7 @@ int desugar_missing_method_calls(Compiler *c) {
     if (!reread && !str_arm && !nt_int(nt, id, "attr_write", 0) && cls_fact_unbounded(c, r) &&
         !ty_is_object(infer_type(c, r))) continue;
     /* (a literal block would be the two calls' one block) */
-    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) continue;
+    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && nmiss) continue;
     if (!parent) parent = an_parent_map(nt);
     int p = parent ? parent[id] : -1;
     if (p < 0) continue;
@@ -31688,6 +31739,7 @@ int desugar_missing_method_calls(Compiler *c) {
     if ((!reread || guard) && !sc) continue;
     int named = 0;
     while (named < nmiss && c->classes[miss[named]].name) named++;
+    for (int i = 0; i < nhook; i++) named -= !c->classes[hook[i]].name;
     if (named < nmiss) continue;
     /* (no check below declines a writer: sd_hold_call_operands fails only for `...`) */
     if (hold_value) { mm_hold_written_value(c, nt, id, a, parent, n0); p = parent[id]; }
@@ -31708,21 +31760,9 @@ int desugar_missing_method_calls(Compiler *c) {
       nt_node_set_ref(nt, hold, "value", r);
       if (r < n0) parent[r] = hold;
     }
-    int pred = -1, str_pred = -1, clones[sizeof miss / sizeof miss[0] + 5], ncl = 0;
+    int pred = -1, str_pred = -1, clones[4 * (sizeof miss / sizeof miss[0]) + 8], ncl = 0;
     for (int i = 0; i < nmiss; i++) {
-      const char *cn = c->classes[miss[i]].name;
-      /* (`instance_of?`, not `===`: a subclass that answers the name is no miss) */
-      int q = fwd_new_node_like(nt, id, "CallNode"), qa = fwd_new_node_like(nt, id, "ArgumentsNode");
-      int rr = hold >= 0 ? local_read_like(nt, id, held)
-             : r >= 0 ? nt_clone_subtree(nt, r) : fwd_new_node_like(nt, id, "SelfNode");
-      if (r >= 0) clones[ncl++] = rr;
-      int kp = mm_path_node(nt, id, cn);
-      nt_node_set_arr(nt, qa, "arguments", &kp, 1);
-      nt_node_set_str(nt, q, "name", "instance_of?");
-      nt_node_set_ref(nt, q, "receiver", rr);
-      nt_node_set_ref(nt, q, "arguments", qa);
-      /* (Kernel's, not a class's own `instance_of?`) */
-      nt_mark_builtin_call(nt, q);
+      int q = mm_instance_of(nt, id, mm_recv_copy(nt, id, r, hold >= 0 ? held : NULL, clones, &ncl), c->classes[miss[i]].name);
       if (str_arm && miss[i] == str_class) {
         if (str_guard >= 0) {
           int test = fwd_new_node_like(nt, id, "AndNode");
@@ -31733,19 +31773,11 @@ int desugar_missing_method_calls(Compiler *c) {
         str_pred = q;
         continue;
       }
-      if (pred < 0) pred = q;
-      else {
-        int o = fwd_new_node_like(nt, id, "OrNode");
-        nt_node_set_ref(nt, o, "left", pred);
-        nt_node_set_ref(nt, o, "right", q);
-        pred = o;
-      }
+      pred = pred < 0 ? q : mm_or(nt, id, pred, q);
     }
     int es = -1, replacement = id;
     if (pred >= 0) {
-      int mr = hold >= 0 ? local_read_like(nt, id, held)
-             : r >= 0 ? nt_clone_subtree(nt, r) : fwd_new_node_like(nt, id, "SelfNode");
-      if (r >= 0) clones[ncl++] = mr;
+      int mr = mm_recv_copy(nt, id, r, hold >= 0 ? held : NULL, clones, &ncl);
       int mm = mm_call(c, nt, id, mr, nm, a >= 0 ? nt_clone_subtree(nt, a) : -1, blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
       replacement = mm_if_call(nt, id, pred, mm, replacement, &es);
     }
@@ -31759,11 +31791,35 @@ int desugar_missing_method_calls(Compiler *c) {
       if (dispatch < 0 || hook_guard >= 0) {
         int er = local_read_like(nt, id, held);
         clones[ncl++] = er;
-        int missing = mm_string_raise(c, id, er, nm, a >= 0 ? nt_clone_subtree(nt, a) : -1);
+        int missing = mm_class_raise(c, id, er, nm, a >= 0 ? nt_clone_subtree(nt, a) : -1, "String");
         dispatch = dispatch < 0 ? missing : mm_if_call(nt, id, hook_guard, dispatch, missing, NULL);
       }
       replacement = mm_if_call(nt, id, str_pred, dispatch, replacement, es < 0 ? &es : NULL);
       if (str_guard >= 0) nt_node_set_int(nt, id, "string_live_builtin", 1);
+    }
+    /* (the classes whose answer the cells of main's def guard, mm_top_kind: a BasicObject class's
+       raise, and for the others the call where a version open to it is live, the hook where none
+       is) */
+    int hpred = -1;
+    for (int i = 0; i < nhook; i++) {
+      int q = mm_instance_of(nt, id, mm_recv_copy(nt, id, r, hold >= 0 ? held : NULL, clones, &ncl), c->classes[hook[i]].name);
+      if (hkind[i] == 1) {
+        hpred = hpred < 0 ? q : mm_or(nt, id, hpred, q);
+        continue;
+      }
+      int er = mm_recv_copy(nt, id, r, hold >= 0 ? held : NULL, clones, &ncl);
+      int raise = mm_class_raise(c, id, er, nm, a >= 0 ? nt_clone_subtree(nt, a) : -1, class_ruby_name(c, hook[i]));
+      replacement = mm_if_call(nt, id, q, raise, replacement, es < 0 ? &es : NULL);
+    }
+    if (hpred >= 0) {
+      nt_node_set_ref(nt, id, "receiver", -1);
+      int cc = nt_clone_subtree(nt, id);
+      nt_node_set_ref(nt, id, "receiver", r);
+      nt_node_set_ref(nt, cc, "receiver", mm_recv_copy(nt, id, r, hold >= 0 ? held : NULL, clones, &ncl));
+      nt_node_set_int(nt, cc, "mm_split", 1);
+      int mr = mm_recv_copy(nt, id, r, hold >= 0 ? held : NULL, clones, &ncl);
+      int mm = mm_call(c, nt, id, mr, nm, a >= 0 ? nt_clone_subtree(nt, a) : -1, blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
+      replacement = mm_if_call(nt, id, hpred, mm_if_call(nt, id, cplan_top_open_test(c, id), cc, mm, NULL), replacement, es < 0 ? &es : NULL);
     }
     nt_node_set_int(nt, id, "mm_split", 1);
     if (hold >= 0) {
@@ -31806,6 +31862,7 @@ int desugar_missing_method_calls(Compiler *c) {
       int mi = str_arm && miss[i] == str_class ? str_mi : mm_user(c, id, miss[i]);
       mm_relower_sends(c, nt, mi, nm);
     }
+    for (int i = 0; i < nhook; i++) if (hkind[i] == 1) mm_relower_sends(c, nt, mm_user(c, id, hook[i]), nm);
     changed = 1;
   }
   cplan_chain_undef_hold(0);

@@ -973,14 +973,68 @@ static void cplan_top_def_at(Compiler *c, int call, const char *name, TopDefAt *
   int vis = lv >= 0 ? lv : oc >= 0 ? cplan_method_vis(c, call, oc, name, 0, &at) : SP_VIS_PRIVATE;
   a->vis = mv < 1 && at < 0 && lv < 0 ? SP_VIS_PRIVATE : vis;
 }
-/* See call_plan.h. */
-int cplan_top_def_cells(Compiler *c, int call, const CallPlan *p, CplanCells *out) {
-  if (p->live_cells) return cplan_top_live_arms(c, nt_str(c->nt, call, "name"), out);
-  if (p->vis_cell <= 0) return 0;
+/* The cells of main's def `name` that a guard of a call reads: its versions' where live, else the
+   one version's visibility cell (cell, 1-based) */
+static int cplan_top_cells_of(Compiler *c, const char *name, int cell, int live, CplanCells *out) {
+  if (live) return cplan_top_live_arms(c, name, out);
+  if (cell <= 0) return 0;
   memset(out, 0, sizeof *out);
   out->n = 1;
-  ver_vis_cell_name(p->vis_cell - 1, out->vis[0]);
+  ver_vis_cell_name(cell - 1, out->vis[0]);
   return 1;
+}
+/* See call_plan.h. */
+int cplan_top_def_cells(Compiler *c, int call, const CallPlan *p, CplanCells *out) {
+  return cplan_top_cells_of(c, nt_str(c->nt, call, "name"), p->vis_cell, p->live_cells, out);
+}
+static int cplan_root_top_def(Compiler *c, int call, const char *name, const char *cls, int *cell, int *live);
+static int cplan_mm_method(Compiler *c, int id, int ci, int cmethod);
+/* `<cell> <op> <v>`, a test of a cell's global */
+static int cplan_cell_cmp(NodeTable *nt, const char *cell, const char *op, int v) {
+  int g = nt_new_node(nt, "GlobalVariableReadNode"), call = nt_new_node(nt, "CallNode"), args = nt_new_node(nt, "ArgumentsNode"), iv = nt_new_int(nt, v);
+  nt_node_set_str(nt, g, "name", cell);
+  nt_node_set_arr(nt, args, "arguments", &iv, 1);
+  nt_node_set_str(nt, call, "name", op);
+  nt_node_set_ref(nt, call, "receiver", g);
+  nt_node_set_ref(nt, call, "arguments", args);
+  nt_node_set_ref(nt, call, "block", -1);
+  return call;
+}
+/* `l && r` (kind "AndNode") or `l || r` ("OrNode"), l alone where r is none */
+static int cplan_logic(NodeTable *nt, const char *kind, int l, int r) {
+  if (l < 0 || r < 0) return l < 0 ? r : l;
+  int n = nt_new_node(nt, kind);
+  nt_node_set_ref(nt, n, "left", l);
+  nt_node_set_ref(nt, n, "right", r);
+  return n;
+}
+/* See call_plan.h. */
+int cplan_top_cells_guard(Compiler *c, int call, CplanCells *cs) {
+  const char *name = nt_kind(c->nt, call) == NK_CallNode ? nt_str(c->nt, call, "name") : NULL;
+  int cell = 0, live = 0;
+  if (!name || cplan_root_top_def(c, call, name, core_class_name(CORE_OBJECT), &cell, &live) < 0 || (!cell && !live)) return 0;
+  CplanCells own;
+  return cplan_top_cells_of(c, name, cell, live, cs ? cs : &own);
+}
+/* See call_plan.h. */
+int cplan_top_open_test(Compiler *c, int call) {
+  CplanCells cs;
+  if (!cplan_top_cells_guard(c, call, &cs)) return -1;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int openp = cplan_top_protected_open(c, call), pub = core_bit_of_vis(SP_VIS_PUBLIC), priv = core_bit_of_vis(SP_VIS_PRIVATE), vers = 0, t = -1;
+  for (int k = 0; k < cs.n; k++) vers |= cs.cell[k][0] != 0;
+  /* (as emit_top_cell_tests has the call arm: a live version open to the call, its visibility
+     cell's closed visibility excepted; with no version cell, the one version's visibility cell
+     open) */
+  for (int k = 0; k < cs.n; k++) {
+    int vg = cs.vis[k][0] != 0, live = cs.cell[k][0] != 0;
+    int open = vg ? cplan_logic(nt, "AndNode", cplan_cell_cmp(nt, cs.vis[k], "!=", SP_VIS_PRIVATE),
+                                openp ? -1 : cplan_cell_cmp(nt, cs.vis[k], "!=", SP_VIS_PROTECTED)) : -1;
+    if (!vers) { t = cplan_logic(nt, "AndNode", t, open); continue; }
+    if (!live || (!vg && !(cs.ans[k] == pub || (cs.ans[k] && cs.ans[k] != priv && openp)))) continue;
+    t = cplan_logic(nt, "OrNode", t, cplan_logic(nt, "AndNode", cplan_cell_cmp(nt, cs.cell[k], "==", cs.val[k]), open));
+  }
+  return t >= 0 ? t : nt_new_node(nt, "FalseNode");
 }
 /* The live version of the top-level def `name` that call `call`, which has
    an explicit receiver, runs where the root lookup finds the def open to it:
@@ -1021,6 +1075,24 @@ static int cplan_root_top_def(Compiler *c, int call, const char *name, const cha
   return call_target(c, call, -1, name, CT_TOP, NULL);
 }
 
+/* Do the cells that guard call `call` to main's def `name` (cell, live: cplan_root_top_def) write
+   its every arm? Not where the method_missing split left the call whole while its receiver may be
+   of a class whose answer they do not write: one with a method_missing, or, boxed, a BasicObject
+   class (mm_top_kind). Such a call keeps no guard and no bind: it is planned as no cells guard it. */
+static int cplan_top_guard_whole(Compiler *c, int call, const char *name, int cell, int live) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, call, "receiver");
+  if ((!cell && !live) || recv < 0 || nt_int(nt, call, "mm_split", 0)) return 1;
+  TyKind rt = comp_ntype(c, recv);
+  if (!ty_is_object(rt) && rt != TY_POLY) return 1;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (comp_class_is_module(c, &c->classes[k]) || cls_fact_excludes(c, recv, k)) continue;
+    int t = call_target(c, call, k, name, 0, NULL);
+    if (t >= 0 && t < c->nscopes && c->scopes[t].class_id >= 0) continue;
+    if (class_is_blank_slate(c, k) ? rt == TY_POLY : cplan_mm_method(c, call, k, 0) >= 0) return 0;
+  }
+  return 1;
+}
 /* ...the cells that guard it at call `call` (plan p) */
 static void cplan_set_top_guard(Compiler *c, int call, const char *name, int cell, int live, CallPlan *p) {
   p->vis_cell = cell;
@@ -1029,6 +1101,7 @@ static void cplan_set_top_guard(Compiler *c, int call, const char *name, int cel
 }
 /* ...bound to call `call` (plan p), with them */
 static void cplan_set_top_def(Compiler *c, int call, const char *name, int tm, int cell, int live, CallPlan *p) {
+  if (!cplan_top_guard_whole(c, call, name, cell, live)) return;
   cplan_set(p, tm, c->scopes[tm].class_id, UC_REOPEN, CP_DIRECT);
   cplan_set_top_guard(c, call, name, cell, live, p);
 }
@@ -2424,7 +2497,7 @@ static void cplan_resolve(Compiler *c, int id, CallPlan *p) {
     else if (recv >= 0 && nt_kind(c->nt, recv) == NK_SelfNode && comp_ntype(c, recv) == TY_POLY &&
              nt_str(c->nt, id, "vis_enforce") && p->via == UC_POLY && p->mi >= 0 && name) {
       int cell, live, tm = cplan_root_top_def(c, id, name, core_class_name(CORE_OBJECT), &cell, &live);
-      if (tm >= 0) {
+      if (tm >= 0 && cplan_top_guard_whole(c, id, name, cell, live)) {
         cplan_set_top_guard(c, id, name, cell, live, p);
         p->send_fallback = tm;
       }
@@ -3080,7 +3153,6 @@ int cplan_class_kernel(Compiler *c, int cls) {
    (cplan_kernel_reaches, comp_super_parent), the raise the one an entry for the name gives (ver_no_method_raise), which
    does not run the call's arguments. */
 static int ver_no_method_raise(Compiler *c, int cls, int sg, const char *name, int ar, int vcall);
-static int cplan_mm_method(Compiler *c, int id, int ci, int cmethod);
 /* `<cell> == 1 || ...` over the Kernel cells *cells lists */
 static int ver_kern_test(Compiler *c, const VerIds *cells) {
   DispArm *arm = malloc(sizeof *arm * (size_t)cells->n);
@@ -13965,9 +14037,11 @@ int cplan_class_answers_ahead_of_object(Compiler *c, int call, int k, const char
   cplan_method_vis(c, call, k, name, 0, &at);
   if (at >= 0 && at != oc) return 1;
   char base[256];
+  /* (a method_missing's values a call the cells of main's def guard does not see: the method_missing
+     split took them, mm_top_kind) */
   return call_attr_target(c, -1, k, name, CT_ATTR, NULL) ||
          (setter_base_name(name, base, sizeof base) && call_attr_target(c, -1, k, base, CT_ATTR | CT_WRITER, NULL)) ||
-         cplan_has_method_missing(c, call, k, 0);
+         (cplan_has_method_missing(c, call, k, 0) && !(call >= 0 && nt_int(c->nt, call, "mm_split", 0) && cplan_top_cells_guard(c, call, NULL)));
 }
 /* See call_plan.h. */
 int cplan_guard_closed(Compiler *c, int id, int *vis) {

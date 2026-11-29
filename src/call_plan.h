@@ -1789,7 +1789,9 @@ int cplan_nil_closed_method(Compiler *c, int call, const char *name, int *vis);
 /* Does an instance of class k answer `name` ahead of Object's method:
    by a method of its chain's other than Object's, a reader or a writer
    (attr_*, a Struct member), a visibility the chain declares below Object
-   (`public :top`), or a method_missing? 0 for Object itself. */
+   (`public :top`), or a method_missing (not for a call the cells of
+   main's def guard that the method_missing split took, whose hook's
+   values never reach it)? 0 for Object itself. */
 int cplan_class_answers_ahead_of_object(Compiler *c, int call, int k, const char *name);
 /* The method an explicit-receiver call id reaches, when it is the
    program's method at the roots (cplan_root_method, from the receiver's
@@ -2108,6 +2110,13 @@ int cplan_cells_testable(Compiler *c, const CplanCells *cs);
    that tells it; no version cell (cs.cell[k] empty) for the def's one version where it has surely
    run. 1 with them in *out, 0 for a plan that reads none */
 int cplan_top_def_cells(Compiler *c, int call, const CallPlan *p, CplanCells *out);
+/* Do the cells of main's def guard call `call`, whose receiver's lookup reaches Object's
+   (cplan_root_top_def's answer, as the plan binds it)? 1 with them in *cs (when given) */
+int cplan_top_cells_guard(Compiler *c, int call, CplanCells *cs);
+/* For such a call, a new node testing that a version open to it is live, which the cells' call arm
+   asks (emit_vis_cell_call): `$v == n && $vis != 4 || ...`; -1 where the cells do not guard it.
+   The method_missing split asks it for a receiver whose class answers by a method_missing */
+int cplan_top_open_test(Compiler *c, int call);
 /* Is main's def, protected, open to call `call` (cplan_root_vis_open: not to a public_send, and
    only where self is an Object)? The cells' protected arm runs the def where it is */
 int cplan_top_protected_open(Compiler *c, int call);

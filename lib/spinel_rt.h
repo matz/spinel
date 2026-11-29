@@ -6338,6 +6338,19 @@ SP_COLD static const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
   if (sp_nomethod_kernel_private(m)) return sp_sprintf("private method '%s' called for %s", m, d);
   return sp_sprintf("undefined method '%s' for %s", m, d);
 }
+/* ...where an object with singleton methods reads by its default to_s, "#<Object:0x...>", as
+   CRuby names it (the guards of a top-level def's cells) */
+SP_COLD static const char *sp_nomethod_recv_desc_own(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.v.p && v.v.p != sp_main_obj && v.cls_id >= 0 && sp_cls_visible_fn && sp_cls_visible_fn((int)v.cls_id) != (int)v.cls_id)
+    return sp_sprintf("#<%s:0x%016llx>", sp_poly_class_name(v), (unsigned long long)(uintptr_t)v.v.p);
+  return sp_nomethod_recv_desc(v);
+}
+SP_COLD static const char *sp_nomethod_msg_own(const char *m, sp_RbVal v) {
+  sp_exc_stage_recv(v);
+  const char *d = sp_nomethod_recv_desc_own(v);
+  if (sp_nomethod_kernel_private(m)) return sp_sprintf("private method '%s' called for %s", m, d);
+  return sp_sprintf("undefined method '%s' for %s", m, d);
+}
 /* The NameError of `recv.method(:m)` where the receiver has no such method:
    CRuby names the receiver's class ("undefined method 'm' for class
    'NilClass'"), where a call's NoMethodError describes the receiver. */

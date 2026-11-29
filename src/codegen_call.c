@@ -21325,7 +21325,7 @@ static int emit_vis_word_absent_x(Compiler *c, int id, const char *cw, int decl,
 static void emit_word_missing(Compiler *c, const char *mn, int cm, int mod, int vcid, Buf *b);
 static int emit_vis_cell_writes(Compiler *c, int id, int elem, Buf *b);
 static void emit_missing_raise(Compiler *c, int m, int kind, const char *self, int anon, const OrderRun *run,
-                               int holder, Buf *b);
+                               int holder, int own, Buf *b);
 int emit_vis_word_absent(Compiler *c, int id, int decl, Buf *b) {
   Buf wb; memset(&wb, 0, sizeof wb);
   int n = emit_vis_cell_write(c, id, &wb), r = emit_vis_word_absent_x(c, id, n ? wb.p : "", decl, b);
@@ -21359,7 +21359,7 @@ static int emit_vis_word_absent_x(Compiler *c, int id, const char *cw, int decl,
     buf_puts(&cn, class_ruby_name(c, nc) ? class_ruby_name(c, nc) : c->classes[nc].name);
     for (int l = 0; l < lv; l++) buf_puts(&cn, ">");
     /* (a bare word, a vcall, raises NameError, as any vcall that finds no method does: emit_missing_raise) */
-    if (nt_vcall(nt, id)) emit_missing_raise(c, id, CM_NAMEERROR, cn.p, -1, NULL, id, b);
+    if (nt_vcall(nt, id)) emit_missing_raise(c, id, CM_NAMEERROR, cn.p, -1, NULL, id, 0, b);
     else {
       buf_puts(b, "sp_raise_cls(\"NoMethodError\", \"undefined method 'module_function' for ");
       emit_c_escaped(b, cn.p);
@@ -24638,11 +24638,11 @@ void emit_vis_raise_boxed(int vis, const char *vnm, int tv, Buf *b) {
    before it allocates), with the arguments staged for #args when args gives
    them (`n, (sp_RbVal[]){...}`, else NULL), the message rooted while their
    list is made */
-static void emit_vis_msg_boxed(int vis, const char *vnm, int tv, const char *args, Buf *b) {
+static void emit_vis_msg_boxed(int vis, const char *vnm, int tv, const char *args, int own, Buf *b) {
   int td = ++g_tmp, tm = ++g_tmp;
-  buf_printf(b, "({ const char *_t%d = sp_nomethod_recv_desc(_t%d); SP_GC_ROOT_STR(_t%d); sp_exc_stage_recv(_t%d); "
+  buf_printf(b, "({ const char *_t%d = sp_nomethod_recv_desc%s(_t%d); SP_GC_ROOT_STR(_t%d); sp_exc_stage_recv(_t%d); "
                 "const char *_t%d = sp_sprintf(\"%%s method '%%s' called for %%s\", \"%s\", \"%s\", _t%d); ",
-             td, tv, td, tv, tm, vis == SP_VIS_PRIVATE ? "private" : "protected", vnm, td);
+             td, own ? "_own" : "", tv, td, tv, tm, vis == SP_VIS_PRIVATE ? "private" : "protected", vnm, td);
   if (args) buf_printf(b, "SP_GC_ROOT_STR(_t%d); sp_stage_args_msg(_t%d, %s); })", tm, tm, args);
   else buf_printf(b, "_t%d; })", tm);
 }
@@ -24821,7 +24821,12 @@ static int emit_object_reopen_vis_refusal(Compiler *c, int id, int vrecv, TyKind
       snprintf(cvname, sizeof cvname, "%s %s", mod ? "module" : "class", bn);
       cname = cvname; named = 1;
     }
-    else if (ci < 0 || ci >= c->nclasses) return 0;
+    /* (a class value the cells' guard has main's def answer for, the plan's: it names itself at
+       run time) */
+    else if (ci < 0 || ci >= c->nclasses) {
+      if (!guard) return 0;
+      boxed = 1;
+    }
     /* (a reopened builtin class or module answers its builtin singleton
        methods ahead of Object's: `class Time; def foo; end` leaves Time.now
        Time's, beside a top-level `def now`) */
@@ -24850,9 +24855,10 @@ static int emit_object_reopen_vis_refusal(Compiler *c, int id, int vrecv, TyKind
        dispatch's precheck asks the value's class (emit_poly_vis_precheck).
        (A send's fallback arm, CallPlan.send_fallback, takes the values no
        such class or builtin owner takes: emit_send_blind's test.) */
+    /* (a guard's arm asks the classes the value may be of: the cells' arms take no other) */
     int fallback = guard && cplan_user(c, id).send_fallback >= 0;
     for (int k = 0; k < c->nclasses && !fallback; k++)
-      if (k != oci && (comp_class_is_module(c, &c->classes[k]) ? call_target(c, id, k, vnm, CT_OWN, NULL) >= 0
+      if (k != oci && !(guard && cls_fact_excludes(c, vrecv, k)) && (comp_class_is_module(c, &c->classes[k]) ? call_target(c, id, k, vnm, CT_OWN, NULL) >= 0
                                                                : cplan_class_answers_ahead_of_object(c, id, k, vnm))) return 0;
     if (object_reopen_class_value_owns(c, id, oci, vnm, 1, -1)) return 0;
     /* a class value answers Class's or Module's public method: the
@@ -24899,7 +24905,7 @@ static int emit_object_reopen_vis_refusal(Compiler *c, int id, int vrecv, TyKind
   if (boxed) {
     /* (a BasicObject reaches no Object method: undefined method's error) */
     if (any_class) buf_printf(b, "sp_poly_kind_of_builtin(_t%d, \"Object\") ? ", tv);
-    emit_vis_msg_boxed(vis, vnm, tv, args.p, b);
+    emit_vis_msg_boxed(vis, vnm, tv, args.p, guard != 0, b);
     if (any_class && staged) buf_printf(b, " : sp_nomethod_msg_args(\"%s\", _t%d, %s)", vnm, tv, args.p);
     else if (any_class) buf_printf(b, " : sp_nomethod_msg(\"%s\", _t%d)", vnm, tv);
   }
@@ -25793,7 +25799,7 @@ static int emit_pinned_vis_raise(Compiler *c, int id, Buf *b) {
                   "if (lv_%s && sp_SymPolyHash_length(lv_%s)) sp_PolyArray_push(_t%d, sp_box_obj(lv_%s, SP_BUILTIN_SYM_POLY_HASH)); "
                   "sp_exc_stage_key(sp_box_poly_array(_t%d)); ", ta, ta, rn, ta, rn, kn, kn, ta, kn, ta);
   }
-  emit_vis_msg_boxed(vis, vnm, tv, args.p, b);
+  emit_vis_msg_boxed(vis, vnm, tv, args.p, 0, b);
   buf_puts(b, "; }))");
   free(args.p); free(ops.p);
   emit_raise_placeholder(c, id, b);
@@ -25872,7 +25878,7 @@ void emit_raise_operands(Compiler *c, int m, int staged, int t0, Buf *b) {
    diverges (coerce_const_raise, text_diverges), and stands for holder's
    value, of holder's own C type. */
 static void emit_missing_raise(Compiler *c, int m, int kind, const char *self, int anon, const OrderRun *run,
-                               int holder, Buf *b) {
+                               int holder, int own, Buf *b) {
   char head[240];
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, m, "name");
@@ -25901,8 +25907,8 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const char *self, i
     buf_printf(b, "({ sp_RbVal _t%d = ", ts);
     if (recv >= 0) emit_boxed(c, recv, b);
     else emit_call_self_boxed(c, m, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); const char *_t%d = sp_nomethod_msg(\"%s\", _t%d); SP_GC_ROOT_STR(_t%d); ",
-               ts, tm, name, ts, tm);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); const char *_t%d = sp_nomethod_msg%s(\"%s\", _t%d); SP_GC_ROOT_STR(_t%d); ",
+               ts, tm, own ? "_own" : "", name, ts, tm);
   }
   buf_puts(b, staged ? "sp_stage_recv_args_msg(" : "sp_stage_recv_msg(");
   if (tm >= 0) buf_printf(b, "_t%d", tm);
@@ -25928,7 +25934,7 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const char *self, i
 /* See codegen_call_arms.h. */
 int emit_undefined_raise(Compiler *c, int id, Buf *b) {
   if (nt_ref(c->nt, id, "receiver") < 0) return 0;
-  emit_missing_raise(c, id, CM_NOMETHOD_SELF, NULL, -1, NULL, id, b);
+  emit_missing_raise(c, id, CM_NOMETHOD_SELF, NULL, -1, NULL, id, 1, b);
   return 1;
 }
 /* A call that finds no method where it runs (cplan_missing): its raise
@@ -25937,7 +25943,7 @@ static int emit_missing_call(Compiler *c, int id, Buf *b) {
   char self[160];
   int anon = -1, kind = cplan_missing(c, id, self, sizeof self, &anon);
   if (kind == CM_NONE) return 0;
-  emit_missing_raise(c, id, kind, self, anon, NULL, id, b);
+  emit_missing_raise(c, id, kind, self, anon, NULL, id, 0, b);
   return 1;
 }
 /* A call that runs into one finding no method in its operands, in CRuby's
@@ -25954,7 +25960,7 @@ static int emit_missing_in_operand(Compiler *c, int id, Buf *b) {
   int anon = -1, kind = cplan_missing(c, m, self, sizeof self, &anon);
   OrderRun run = { NULL, 0, 0 };
   missing_call_in_order(c, id, &run);
-  emit_missing_raise(c, m, kind, self, anon, &run, id, b);
+  emit_missing_raise(c, m, kind, self, anon, &run, id, 0, b);
   free(run.ids);
   return 1;
 }

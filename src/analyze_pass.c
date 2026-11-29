@@ -14241,7 +14241,10 @@ static int bind_case_eqq_subjects(Compiler *c, int *changed, int *any) {
    from a receiver of any class -- the def itself where no candidate class has the name, or
    the arm a switch over the classes that do falls back to (send_fallback). */
 static int plan_top_def_target(Compiler *c, int id, int sends_only) {
-  if (cplan_builtin_call(c, id)) return -1;
+  /* (a name no top-level def has, nor an alias of one, binds none: asked first, as the call's
+     fresh plan asks each of its candidate classes, and the ask runs at every call per round) */
+  const char *nm = nt_str(c->nt, id, "name");
+  if (!nm || call_target(c, -1, -1, nm, CT_TOP, NULL) < 0 || cplan_builtin_call(c, id)) return -1;
   const CallPlan tp = cplan_user_fresh(c, id);
   if (sends_only && tp.send_fallback >= 0) return tp.send_fallback;
   return tp.mi >= 0 && ((tp.via == UC_REOPEN && !sends_only) || tp.via == UC_SEND_BLIND) && tp.dispatch == CP_DIRECT &&

@@ -613,9 +613,14 @@ static int cplan_top_mark_unbound(Compiler *c, const int *canon, unsigned char *
   free(u.sym);
   return ok;
 }
+/* The tree the marks are made for: the node table's count, edits and version, and the scope count */
+static unsigned long cplan_top_stamp(const Compiler *c) {
+  const NodeTable *nt = c->nt;
+  return (unsigned long)nt->count * 1000003ul ^ (unsigned long)c->nscopes * 31ul ^ (unsigned long)nt->edits ^ (unsigned long)nt->version * 7ul;
+}
 static void cplan_top_self_marks(Compiler *c) {
   const NodeTable *nt = c->nt;
-  unsigned long stamp = (unsigned long)nt->count * 1000003ul ^ (unsigned long)c->nscopes * 31ul ^ (unsigned long)nt->edits ^ (unsigned long)nt->version * 7ul;
+  unsigned long stamp = cplan_top_stamp(c);
   if (c->top_self_marks && (c->top_self_hold || c->top_self_stamp == stamp)) return;
   free(c->top_self_marks);
   if (!(c->top_self_marks = calloc(4 * ((size_t)c->nscopes + 1), 1))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
@@ -790,16 +795,22 @@ int cplan_top_method(const Compiler *c, int scope) {
    fresh one, and a pass listed in an_tree_only_passes that read it would show in `make shadow-check`. */
 /* A desugar pass that makes nodes asks the answer for every def or call it meets: held, the answer made at its start
    stands for the pass (its rewrites give a def that runs on another self a `self`, which it already read), and released at
-   its end for the tree it left, so the pass costs one walk, not one per node it makes. */
+   its end for the tree it left, so the pass costs one walk, not one per node it makes. A program with no top-level def
+   has no mark to make, whatever the tree (a pass's rewrites make no scope): it walks nothing, where the pass runs at
+   every fixpoint round, and an ask the pass still makes walks the tree it is at. */
 void cplan_top_receiver_hold(Compiler *c) {
-  cplan_top_self_marks(c);
+  int any = 0;
+  for (int s = 1; s < c->nscopes && !any; s++) any = cplan_is_top_def_scope(c, s);
+  if (any) cplan_top_self_marks(c);
+  else if (c->top_self_marks && c->top_self_stamp != cplan_top_stamp(c)) {
+    free(c->top_self_marks);
+    c->top_self_marks = NULL;
+  }
   c->top_self_hold = 1;
 }
 void cplan_top_receiver_release(Compiler *c) {
-  const NodeTable *nt = c->nt;
   c->top_self_hold = 0;
-  if (c->top_self_marks)
-    c->top_self_stamp = (unsigned long)nt->count * 1000003ul ^ (unsigned long)c->nscopes * 31ul ^ (unsigned long)nt->edits ^ (unsigned long)nt->version * 7ul;
+  if (c->top_self_marks) c->top_self_stamp = cplan_top_stamp(c);
 }
 int cplan_top_receiver(Compiler *c, int scope) {
   /* a top-level def's version entry (ENTRY_DISPATCH, or ENTRY_NAMED, an open history's) hands its receiver to the

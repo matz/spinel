@@ -157,6 +157,9 @@ struct LoadRecord {
      the run points made of it (lr_run_points) */
   struct LrPlan { LrStmt *st; int nst, cst, *at; unsigned char *bits; int n, ncap, nregion, runs_of, nrun, *rend, *rinst, *rentry, *rmade; struct LrExt *ext; int *extix, next, cext, cextix; } plan;
   int *up, nup;              /* [nup] the parent each node's point was climbed from (lr_par) */
+  unsigned char *kd;         /* [nup] each node's part kind and defer bit as the climb left them (lr_points_extend) */
+  int extends;               /* the builds lr_points_extend made of appended nodes alone */
+  int kd_roots, *kd_root_ids;   /* the table's roots when kd was left */
   int *plan_par, plan_depth;
   unsigned char plan_made;
   /* lr_call_point's last answer, under the state it was asked in */
@@ -1014,7 +1017,17 @@ static void elab_points_walk(Compiler *c, int reg) {
   if (was) lr_check_map(c, was, wbits);
   free(was); free(wbits);
   free(r->up); r->up = up; r->nup = n;
-  free(live); free(stack); free(w.entered);
+  /* (the registration's walk leaves another part on the nodes it placed
+     as it went than a rebuild's: no extension from it, the next build is
+     in full) */
+  free(r->kd); r->kd = reg ? NULL : live; r->kd_roots = nroots;
+  free(r->kd_root_ids);
+  r->kd_root_ids = malloc(sizeof(int) * (size_t)(nroots ? nroots : 1));
+  if (!r->kd_root_ids) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  for (int f = 0; f < nroots; f++) r->kd_root_ids[f] = nt_root(nt, f);
+  if (reg) free(live);
+  free(stack); free(w.entered);
+  nt_elab_watch((NodeTable *)nt);
   r->builds++;
   if (sp_timing_on()) r->ms += sp_timing_now() - t0;
 }
@@ -1036,11 +1049,98 @@ static const int *lr_par(Compiler *c, int tree) {
   return r->up ? r->up : tree ? comp_parent_map(c) : NULL;
 }
 
+/* The record over nodes appended since its last full build, where none of
+   the nodes it was built over changed and none of them became the child of
+   an appended one (the table's elab watch, elab_mark): the walk from the
+   roots reaches what it reached, so the appended nodes alone are placed
+   again, by the climb a rebuild runs (their parents may have changed since
+   the last extension), from the parts the build left (kd). A swap the table
+   made and undid (nt_node_swap_arr) is no change of those nodes. 0 where
+   the record must be built again. */
+static int lr_points_extend(Compiler *c, LoadRecord *r) {
+  const NodeTable *nt = c->nt;
+  int m = nt->elab_mark, n = nt->count;
+  if (!r->at || !r->up || !r->kd || r->nup < m || r->n < m || n < m || nt->elab_touched || nt->elab_adopted) return 0;
+  /* (nor one a root of which is appended, or whose roots changed: the walk starts from them) */
+  if (nt_nroots(nt) != r->kd_roots) return 0;
+  for (int f = 0; f < nt_nroots(nt); f++) if (nt_root(nt, f) != r->kd_root_ids[f]) return 0;
+  double t0 = sp_timing_now();
+  lr_fit(r, n);
+  r->ver = nt->version;
+  const int *par = comp_parent_map(c);
+  int *up = realloc(r->up, sizeof(int) * (size_t)(n ? n : 1));
+  unsigned char *kd = realloc(r->kd, (size_t)(n ? n : 1));
+  int *stack = malloc(sizeof(int) * (size_t)(n - m + 1));
+  if (!up || !kd || !stack) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  for (int id = m; id < n; id++) { r->at[id] = -2; r->bits[id] = 0; up[id] = par[id]; kd[id] = (unsigned char)(EP_NODE << 1); }
+  for (int id = m; id < n; id++) {
+    int s = 0, a = id;
+    while (r->at[a] == -2 && up[a] >= 0) { stack[s++] = a; a = up[a]; }
+    if (r->at[a] == -2) r->at[a] = -1;
+    while (s > 0) {
+      int b = stack[--s], p = up[b];
+      r->at[b] = r->at[p];
+      ElabPos pos = { .e = r->at[p], .kind = kd[p] >> 1, .defer = kd[p] & 1, .bits = r->bits[p] };
+      pos = elab_child(c, p, b, &pos);
+      kd[b] = (unsigned char)((pos.kind << 1) | pos.defer);
+      r->bits[b] = (unsigned char)pos.bits;
+    }
+  }
+  free(stack);
+  r->n = n; r->up = up; r->kd = kd; r->nup = n;
+  r->builds++; r->extends++;
+  if (sp_timing_on()) r->ms += sp_timing_now() - t0;
+  return 1;
+}
+
 /* The record as of the table's current nodes: rebuilt when they changed,
    except while the registration's walk makes it */
 static LoadRecord *elab_fresh(Compiler *c) {
   LoadRecord *r = lr_get(c);
-  if (!r->walk && !r->plan_depth && r->hold != 2 && (!r->at || r->n != c->nt->count || r->ver != c->nt->version)) elab_points_walk(c, 0);
+  if (!r->walk && !r->plan_depth && r->hold != 2 && (!r->at || r->n != c->nt->count || r->ver != c->nt->version)) {
+    if (!lr_points_extend(c, r)) elab_points_walk(c, 0);
+    else if (r->check) {
+      /* (SPINEL_ELAB_CHECK: the build the extension stands for, compared) */
+      int n = r->n;
+      int *at = malloc(sizeof(int) * (size_t)n), *up = malloc(sizeof(int) * (size_t)n);
+      unsigned char *bits = malloc((size_t)n), *kd = malloc((size_t)n);
+      if (!at || !up || !bits || !kd) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      memcpy(at, r->at, sizeof(int) * (size_t)n); memcpy(up, r->up, sizeof(int) * (size_t)n);
+      memcpy(bits, r->bits, (size_t)n); memcpy(kd, r->kd, (size_t)n);
+      elab_points_walk(c, 0);
+      int bad = r->n != n;
+      /* (not the nodes a swap holds out of the tree: nothing reads them until
+         it puts them back, where they stand as the extension left them) */
+      unsigned char *out = calloc((size_t)(n ? n : 1), 1);
+      int *todo = malloc(sizeof(int) * (size_t)(n ? n : 1)), ntodo = 0;
+      if (!out || !todo) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      /* (each node marked as it is queued, so the list holds each once) */
+      for (int i = 0; i < c->nt->nelab_out; i++) {
+        int x = c->nt->elab_out[i];
+        if (x >= 0 && x < n && !out[x]) { out[x] = 1; todo[ntodo++] = x; }
+      }
+      while (ntodo > 0) {
+        int x = todo[--ntodo];
+        for (int i = 0, nr = nt_num_refs(c->nt, x); i < nr; i++) {
+          int ch = nt_ref_at(c->nt, x, i);
+          if (ch >= 0 && ch < n && !out[ch]) { out[ch] = 1; todo[ntodo++] = ch; }
+        }
+        for (int i = 0, na = nt_num_arrs(c->nt, x); i < na; i++) {
+          int m = 0; const int *ids = nt_arr_at(c->nt, x, i, &m);
+          for (int j = 0; j < m; j++) if (ids[j] >= 0 && ids[j] < n && !out[ids[j]]) { out[ids[j]] = 1; todo[ntodo++] = ids[j]; }
+        }
+      }
+      free(todo);
+      for (int id = 0; !bad && id < n; id++)
+        if (!out[id] && (at[id] != r->at[id] || bits[id] != r->bits[id] || up[id] != r->up[id] || kd[id] != r->kd[id])) {
+          fprintf(stderr, "spinel-elab-check: extension differs at node %d: at %d/%d bits %d/%d up %d/%d kd %d/%d\n", id, at[id], r->at[id],
+                  bits[id], r->bits[id], up[id], r->up[id], kd[id], r->kd[id]);
+          bad = 1;
+        }
+      free(at); free(up); free(bits); free(kd); free(out);
+      if (bad) abort();
+    }
+  }
   if (r->hold == 1 && !r->walk && !r->plan_depth) r->hold = 2;
   return r;
 }
@@ -15722,7 +15822,7 @@ void elab_free(Compiler *c) {
   if (!r) return;
   if (r->builds && sp_timing_on()) {
     char extra[64];
-    snprintf(extra, sizeof extra, " builds=%d", r->builds);
+    snprintf(extra, sizeof extra, " builds=%d extends=%d", r->builds, r->extends);
     sp_timing_end(sp_timing_now() - r->ms, "an_elab_points", extra);
   }
   for (int i = 0; r->check && i < LR_CHECK_MAX && r->fam[i].reader; i++)
@@ -15732,7 +15832,7 @@ void elab_free(Compiler *c) {
   anh_free(&r->cn_name); anh_free(&r->cn_leaf); free(r->cn_cls);
   for (int i = 0; i < r->cfirst.n; i++) free(r->cfirst_cs[i].st);
   anh_free(&r->cfirst); free(r->cfirst_cs);
-  free(r->plan.st); free(r->plan.at); free(r->plan.bits); free(r->plan_par); free(r->up);
+  free(r->plan.st); free(r->plan.at); free(r->plan.bits); free(r->plan_par); free(r->up); free(r->kd); free(r->kd_root_ids);
   free(r->plan.rend); free(r->plan.rinst); free(r->plan.ext); free(r->plan.extix); free(r->plan.rentry); free(r->plan.rmade);
   for (int i = 0; i < r->nnames; i++) free(r->names[i]);
   for (int i = 0; i < r->nreopens; i++) free(r->reopens[i]);

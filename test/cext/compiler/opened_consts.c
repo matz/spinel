@@ -13,4 +13,7 @@ void Init_opened_consts(void) {
     rb_define_const(mixin, "TONE", INT2FIX(4));
     VALUE holder = rb_define_class_under(mod, "Holder", rb_cObject);
     rb_include_module(holder, mixin);
+    VALUE global = rb_define_module("OpenedGlobal");
+    rb_define_const(global, "OPENED_TOKEN", INT2FIX(9));
+    rb_include_module(rb_cObject, global);
 }

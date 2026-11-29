@@ -854,7 +854,19 @@ static int cplan_top_def_surely_live(Compiler *c, int call, const char *name) {
    private where its arm takes it, cplan_top_live_arms), and a target that runs the live one: the
    version entry, or the history's one def? Not where the def has surely run, nor past a `&.`'s nil
    test (emit_object_reopen_vis_refusal's), nor with a splat, keywords or a block argument, which the
-   guard does not hold (emit_vis_cell_call). */
+   guard does not hold (emit_vis_cell_call), nor with a block the target's proc cannot hold
+   (cplan_block_proc_holds): there the call keeps the record's answer. */
+/* Can call `call`'s literal block, which target scope m takes as a proc (its proc form, or
+   a real &block), be one? Not where it reads or writes a local from outside it
+   (an_block_captures): no capture pass celled it for this call (a block of an iterator's,
+   `map { |i| o.f { i } }`), and the proc refuses. (A local some other proc cells would do,
+   but the passes that place the cells ask before the captures are known.) */
+static int cplan_block_proc_holds(Compiler *c, int call, const Scope *m) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, call, "block");
+  return nt_kind(nt, blk) != NK_BlockNode || !(m->yields || (m->blk_param && m->blk_param[0])) ||
+         !an_block_captures(nt, blk, 0);
+}
 static int cplan_top_live(Compiler *c, int call, const char *name) {
   const NodeTable *nt = c->nt;
   CplanCells cs;
@@ -866,7 +878,8 @@ static int cplan_top_live(Compiler *c, int call, const char *name) {
     if (cs.ans[k] == core_bit_of_vis(SP_VIS_PROTECTED) || !comp_gvar(c, cs.cell[k] + 1)) return 0;
     defs += cs.ans[k] != 0;
   }
-  return tm >= 0 && (defs < 2 || c->scopes[tm].entry == ENTRY_DISPATCH || c->scopes[tm].entry == ENTRY_NAMED);
+  return tm >= 0 && (defs < 2 || c->scopes[tm].entry == ENTRY_DISPATCH || c->scopes[tm].entry == ENTRY_NAMED) &&
+         cplan_block_proc_holds(c, call, &c->scopes[tm]);
 }
 /* The live version of the top-level def `name` that call `call`, which has
    an explicit receiver, runs where the root lookup finds the def open to it:

@@ -11,3 +11,6 @@
 [[:b, Object, 3], [:b, Symbol, 3]]
 "undefined method 'blk3' for an instance of Symbol"
 [Symbol, 13]
+["undefined method 'nv' for nil", "undefined method 'nv' for an instance of Integer", "undefined method 'nv' for an instance of Integer", "undefined method 'nv' for an instance of Integer", "undefined method 'nv' for nil", "undefined method 'nv' for an instance of Float", "undefined method 'nv' for nil", "undefined method 'nv' for an instance of String"]
+"undefined method 'cz' for an instance of String"
+[[:nv, NilClass, 1], [:nv, Integer, 1], [:nv, Integer, nil], [:nv, Integer, 3], [:nv, NilClass, 3], [:nv, Float, 3], [:nv, NilClass, 4], [:nv, String, 4]]

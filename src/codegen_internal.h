@@ -1528,6 +1528,11 @@ void hold_string_handle_decl(Compiler *c, int node, int t, int root, Buf *b);
 int hold_string_handle(Compiler *c, int node, Buf *b);
 /* hold_operand as a statement of its own in g_pre, at the current indent. */
 int hold_operand_pre(Compiler *c, int node, TyKind ty, int boxed, int t, int root);
+/* hold_operand_pre of `node` in its own form, then bound: an Integer /
+   Float whose nil rides beside it is held as its oint (view_bind_temp_o),
+   a boxed value as its box, any other as its type's value. The
+   binding's mark, for view_unbind. */
+int hold_bind_operand_pre(Compiler *c, int node);
 int emit_splat_gather(Compiler *c, Scope *m, const int *argv, const ArgLayout *L);
 /* Does parameter i take the argument written at index i ahead of the first
    splat, however long the splats run? */

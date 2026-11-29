@@ -6851,16 +6851,16 @@ static int emit_vis_cell_call(Compiler *c, int id, const CallPlan *p, Buf *b, co
       emit_cell_test(c, comp_gvar(c, cs.cell[k] + 1), cs.val[k], t);
     }
   /* (a receiver with an effect is held first, as the arms read it; where an argument has one, the
-     receiver and every argument, in order) */
+     receiver and every argument, in order; each in its own form, its nil kept) */
   int an = 0, args = 0, mark = g_n_argov;
   const int *av = call_args(nt, id, &an);
   for (int i = 0; live && i < an; i++) args |= subtree_has_side_effect(c, av[i]);
   int held = args || subtree_has_side_effect(c, recv);
   if (held) {
     argov_reserve();
-    view_bind_temp(recv, hold_operand_pre(c, recv, repr_of(c, recv).as_ty, 0, ++g_tmp, 1));
+    hold_bind_operand_pre(c, recv);
   }
-  for (int i = 0; args && i < an; i++) view_bind_temp(av[i], hold_operand_pre(c, av[i], repr_of(c, av[i]).as_ty, 0, ++g_tmp, 1));
+  for (int i = 0; args && i < an; i++) hold_bind_operand_pre(c, av[i]);
   int made = (live && !test[0].len ? 1 : emit_root_reopen_call_plain(c, id, &call, nt, recv, p->owner_ci, p->mi)) &&
              (live && !test[1].len ? 1 : emit_vis_refusal_guard(c, id, &refuse)) && (!live || emit_undefined_raise(c, id, &undef));
   if (held) view_unbind(mark);

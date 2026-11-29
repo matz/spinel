@@ -4,7 +4,9 @@
 # and after it runs a public def or raises a private one's error, naming
 # the receiver; with two versions, the one that is live. A def that
 # yields runs on the receiver with the call's block, by the version that
-# is live, and so does one a loop defines under a condition
+# is live, and so does one a loop defines under a condition. A receiver or
+# argument that may be nil keeps its nil, and a block reading a local of
+# the method around it still meets the undefined method before the def
 class R; def go = send(:ps); end
 $n = 0
 def bump = ($n += 1)
@@ -42,3 +44,13 @@ p [tr { bb }, tr { :q.send(:bb) }]
   p bs
   public def blk3(x) = [self.class, yield(x)] if k == 0
 end
+def n1(o) = o&.abs.nv(1)
+def n2(o) = 5.nv(o&.abs)
+def n3(o) = o&.to_f.nv(3)
+def n4(o) = o&.upcase.nv(4)
+def nall = [tr { n1(nil) }, tr { n1(-2) }, tr { n2(nil) }, tr { n2(-3) }, tr { n3(nil) }, tr { n3(4) }, tr { n4(nil) }, tr { n4("s") }]
+def cv(o) = [1, 2].map { |i| o.cz(i) { |v| v + i } }
+p nall, tr { cv("s") }
+public def nv(x) = [:nv, self.class, x]
+p nall
+public def cz(x) = [:cz, yield(x)]

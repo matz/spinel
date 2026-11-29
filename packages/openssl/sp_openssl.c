@@ -2508,10 +2508,11 @@ const char *sp_x509_build(const char *base, const char *fields, const char *curv
   }
 }
 
-/* One field of the certificate in `der`, for the readers: version, serial
-   and the two times as decimal digits (a time OpenSSL cannot read answers
-   ""), the subject and the issuer as their DER, the public key as its
-   SubjectPublicKeyInfo DER. "" with the reason when the DER does not parse. */
+/* One field of the certificate in `der`, for the readers: version, serial,
+   the two times as decimal digits (a time OpenSSL cannot read answers ""),
+   the subject and the issuer as their DER, the public key as its
+   SubjectPublicKeyInfo DER, and the signature algorithm as OpenSSL names it.
+   "" with the reason when the DER does not parse. */
 const char *sp_x509_field(const char *der, sp_int code) {
   X509 *x = sp_x509_from_der(der);
   char num[512];
@@ -2578,6 +2579,30 @@ const char *sp_x509_field(const char *der, sp_int code) {
     i2d_PUBKEY(k, &p);
     X509_free(x);
     sp_ffi_bin_len = len;
+    return sp_x509_field_out.p;
+  }
+  case 'g': {
+    const X509_ALGOR *alg = X509_get0_tbs_sigalg(x);
+    const ASN1_OBJECT *obj = NULL;
+    char buf[256];
+    int need;
+    if (alg) X509_ALGOR_get0(&obj, NULL, NULL, alg);
+    if (!obj || (need = OBJ_obj2txt(buf, sizeof buf, obj, 0)) <= 0) {
+      X509_free(x);
+      return sp_x509_fail("OBJ_obj2txt");
+    }
+    if (!sp_x509_room(&sp_x509_field_out, (size_t)need + 1)) {
+      X509_free(x);
+      return sp_x509_fail("out of memory");
+    }
+    if (need < (int)sizeof buf) memcpy(sp_x509_field_out.p, buf, (size_t)need);
+    else if (OBJ_obj2txt(sp_x509_field_out.p, need + 1, obj, 0) != need) {
+      X509_free(x);
+      return sp_x509_fail("OBJ_obj2txt");
+    }
+    X509_free(x);
+    ERR_clear_error();
+    sp_ffi_bin_len = need;
     return sp_x509_field_out.p;
   }
   default:

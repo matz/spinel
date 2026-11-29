@@ -1185,7 +1185,8 @@ p local_variables   # spinel: t.rb:2: warning: Kernel#local_variables is not sup
 never runs (a branch not taken, a method nothing calls) gets the warning if it
 is compiled, and the program builds and answers as before. A call the compiler
 copies (into a mixin's copies, or a method it makes behind them) warns once, at
-the line the program wrote it, or at the def the method was made from.
+the line the program wrote it, or at the def the method was made from, and
+without a line where neither has one.
 
 #### A typed array holds one kind of element
 

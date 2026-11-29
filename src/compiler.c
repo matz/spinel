@@ -695,7 +695,7 @@ void comp_free(Compiler *c) {
   for (int i = 0; i < c->nver_vis_reads; i++) free(c->ver_vis_reads[i].name);
   free(c->ver_vis_reads); c->ver_vis_reads = NULL; c->nver_vis_reads = c->ver_vis_read_new = 0;
   free(c->ver_vis_call_cell); c->ver_vis_call_cell = NULL; c->ver_vis_call_cap = 0;
-  free(c->ver_vis_scope_mark); c->ver_vis_scope_mark = NULL; c->ver_vis_scope_cap = 0;
+  free(c->ver_vis_name_mark); c->ver_vis_name_mark = NULL; c->ver_vis_name_cap = 0;
   free(c->ver_vis_hist_seen); c->ver_vis_hist_seen = NULL; c->ver_vis_hist_cap = 0; c->ver_vis_guard_stamp = 0;
   for (int i = 0; i < c->ndef_asked; i++) free(c->def_asked[i]);
   free(c->def_asked); c->def_asked = NULL; c->ndef_asked = c->cdef_asked = 0;

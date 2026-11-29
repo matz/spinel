@@ -17651,34 +17651,34 @@ static void ver_vis_read_add(Compiler *c, int call, const char *name, int cell) 
   if (call < 0) c->ver_vis_read_new = 1;
 }
 /* The histories a call on an explicit receiver may be guarded by (cplan_root_top_def), made
-   before the calls' plans are asked: each top-level def with no twin that some call of the
-   name with a receiver names (self's only for a public_send, which enforces the visibility)
-   where the def's cells tell the call (cplan_top_def_at), has its cells written
-   (ver_cells_put, ver_guard_writes); a cell no guard reads is dropped (ver_cells_settle) */
+   before the calls' plans are asked: each name of main's history with no twin (a def's, or an
+   alias's, which has no scope of its own) that some call of the name with a receiver names (self's
+   only for a public_send, which enforces the visibility) where the def's cells tell the call
+   (cplan_top_def_at), has its cells written (ver_cells_put, ver_guard_writes); a cell no guard
+   reads is dropped (ver_cells_settle). The names are the calls', as the guard's reader asks them. */
 static void ver_vis_guard_hists(Compiler *c) {
   const NodeTable *nt = c->nt;
   /* (the same tree asks the same: a round that changed nothing walks nothing) */
   unsigned long stamp = ((unsigned long)nt->count * 1000003ul ^ (unsigned long)c->nscopes) * 1000003ul ^ (unsigned long)nt->edits * 31ul ^ (unsigned long)nt->version;
   if (c->ver_vis_guard_stamp == stamp) return;
   c->ver_vis_guard_stamp = stamp;
-  if (c->ver_vis_scope_cap < c->nscopes) {
-    int ncap = c->nscopes;
-    if (!(c->ver_vis_scope_mark = realloc(c->ver_vis_scope_mark, (size_t)ncap))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    memset(c->ver_vis_scope_mark + c->ver_vis_scope_cap, 0, (size_t)(ncap - c->ver_vis_scope_cap));
-    c->ver_vis_scope_cap = ncap;
+  if (c->ver_vis_name_cap < nt->count) {
+    int ncap = nt->count;
+    if (!(c->ver_vis_name_mark = realloc(c->ver_vis_name_mark, (size_t)ncap))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    memset(c->ver_vis_name_mark + c->ver_vis_name_cap, 0, (size_t)(ncap - c->ver_vis_name_cap));
+    c->ver_vis_name_cap = ncap;
   }
-  for (int s = 1; s < c->nscopes; s++) {
-    const Scope *sc = &c->scopes[s];
-    if (c->ver_vis_scope_mark[s] || sc->class_id >= 0 || sc->is_cmethod || !sc->name || sc->def_node < 0 || sc->is_proc_form || sc->replaced) continue;
-    if (an_calls_named_first(c, sc->name) < 0) continue;
-    if (cplan_top_hist_cell(c, sc->name) < 0) { c->ver_vis_scope_mark[s] = 2; continue; }
-    for (int id = an_calls_named_first(c, sc->name); id >= 0; id = an_calls_named_next(id)) {
+  NT_FOREACH_KIND(nt, NK_CallNode, h) {
+    const char *nm = nt_str(nt, h, "name");
+    if (!nm || c->ver_vis_name_mark[h] || an_calls_named_first(c, nm) != h || call_target(c, -1, -1, nm, CT_TOP, NULL) < 0) continue;
+    if (cplan_top_hist_cell(c, nm) < 0) { c->ver_vis_name_mark[h] = 2; continue; }
+    for (int id = h; id >= 0; id = an_calls_named_next(id)) {
       TopDefAt a;
-      if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), sc->name)) continue;
-      cplan_top_def_at(c, id, sc->name, &a);
+      if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), nm)) continue;
+      cplan_top_def_at(c, id, nm, &a);
       if (!a.cell) continue;
-      ver_vis_read_add(c, -1, sc->name, a.cell - 1);
-      c->ver_vis_scope_mark[s] = 1;
+      ver_vis_read_add(c, -1, nm, a.cell - 1);
+      c->ver_vis_name_mark[h] = 1;
       break;
     }
   }

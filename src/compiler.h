@@ -2065,10 +2065,11 @@ typedef struct {
      writes are placed (call_plan.c, ver_cells_put) */
   struct VerVisRead { char *name; int cell, call, written; } *ver_vis_reads;
   int nver_vis_reads, ver_vis_read_new;
-  /* ...each call's own cell + 1, by node (one cell per call), and each scope's state as a history a guard
-     may read: 1 its cell is listed, 2 it has none to list (a version the record proves, or more than one) */
+  /* ...each call's own cell + 1, by node (one cell per call), and each name's state as a history a guard
+     may read, by the first call of the name (an_calls_named_first): 1 its cell is listed, 2 it has none
+     to list (no history of main's) */
   int *ver_vis_call_cell, ver_vis_call_cap;
-  unsigned char *ver_vis_scope_mark; int ver_vis_scope_cap;
+  unsigned char *ver_vis_name_mark; int ver_vis_name_cap;
   unsigned char *ver_vis_hist_seen; int ver_vis_hist_cap;   /* (the cells whose history is listed) */
   unsigned long ver_vis_guard_stamp;   /* the tree's state ver_vis_guard_hists last read (nodes, scopes, edits, version) */
   /* the include calls that may bring Kernel into a class, with the classes whose cell each writes (call_plan.c,

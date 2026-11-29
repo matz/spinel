@@ -1,0 +1,7 @@
+"undefined method 'ali' for an instance of Integer"
+"undefined method 'pw' for an instance of C"
+"undefined method 'pw' for an instance of Integer"
+"private method 'ali' called for an instance of Integer"
+[:pv, 6, C]
+[:pv, 6, Integer]
+[:pv, 6, String]

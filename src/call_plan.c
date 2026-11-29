@@ -937,9 +937,12 @@ static int cplan_top_live(Compiler *c, int call, const char *name) {
    - over: beside a def of Object's own of the name, whether main's is the later where the call
      runs: 1, 0, or -1 where the record cannot order them (elab_main_def_live_at);
    - stat: a word naming the def that the record does not place, with no cell, may have run (one in
-     a method body or a lambda, lr_version_vis's uncelled): the record's answer at the call may be
-     passed by, so the call keeps the static answer, a closed visibility's refusal, else the
-     undefined method's, and runs no version on another receiver (cplan_root_top_def). */
+     a method body or a lambda, lr_version_vis's uncelled), and the version the call meets takes its
+     receiver (cplan_top_receiver): the record's answer at the call may be passed by, so the call
+     keeps the static answer, a closed visibility's refusal, else the undefined method's, and runs
+     no version on another receiver (cplan_root_top_def). A version that takes none runs as the
+     def's own call does, whatever self is, so the call's lookup answers it as it answers every
+     call of a def with no such word: by the visibility the record has there. */
 typedef struct { int tm, vis, cell; unsigned char live, stat; signed char over; } TopDefAt;
 static void cplan_top_def_at(Compiler *c, int call, const char *name, TopDefAt *a) {
   int oc = comp_core_class(c, CORE_OBJECT), at = -1, cl = -1;
@@ -949,7 +952,7 @@ static void cplan_top_def_at(Compiler *c, int call, const char *name, TopDefAt *
   if (tm < 0 || mv == 0 || ct_undefined_at(c, call, -1, name, CT_TOP, tm)) return;
   a->tm = tm;
   if (oc >= 0 && call_target(c, call, oc, name, CT_OWN, NULL) >= 0) a->over = (signed char)elab_main_def_live_at(c, call, name);
-  a->stat = (unsigned char)cplan_top_hist_uncelled(c, name);
+  a->stat = (unsigned char)(cplan_top_receiver(c, tm) && cplan_top_hist_uncelled(c, name));
   /* (a call of the name with no receiver, or on self but a public_send's, skips the visibility
      question, as the def's own call: it reads no cells) */
   const char *cn = nt_str(c->nt, call, "name");

@@ -37113,12 +37113,34 @@ static int attr_splat_expand(NodeTable *nt, SceConsts *x, int body, int i, int s
    Every name define_method is then given is a literal, and a loop nested in
    the body over such a table (`"#{fg}_on_#{bg}"`) unrolls on the next round.
    Only a loop whose block holds no `next`, `break`, `redo` or `retry` of its
-   own and writes none of its variables, and which defines a method, is
-   unrolled; the constant is written once, in the body ahead of the loop, and
-   read elsewhere only where nothing can change it (anywhere, frozen). The
+   own and writes none of its variables, and which defines a method or sets
+   a constant (`const_set(name, Class.new(Base))`), is unrolled; the table's
+   constant is written once, in the body ahead of the loop, and read elsewhere
+   only where nothing can change it (anywhere, frozen). The
    loop's value, the table, is the last statement it leaves. A literal Array
    with one define_method and one variable keeps collect_dm_each_unroll's
-   route, as before. */
+   route, as before. The loops that set a constant unroll first
+   (desugar_table_loop_const_sets), ahead of the builder lowering that notes
+   what a `Class.new(parent)` held by a constant makes; the rest unroll late
+   (desugar_table_loop_defines), once the steps between have put every body
+   in place. A loop of the compile-time run's shape that sets a constant
+   (`H.each { |k, v| const_set(v, Class.new(Base)) }`, H a constant the body
+   gave a Hash literal: ct_try_loop) is the run's, which evaluates it whole
+   at its point in the walk, or refuses it, as before; the unroll takes the
+   other tables, an Array's, a literal's in place, a frozen Hash's. Of
+   those, a loop unrolled for its const_sets alone must be closed over the
+   entry (dmu_closed): one whose block keeps locals of its own (`klass =
+   Class.new(parent); const_set(name, klass)`) stays as written, where the
+   copies' constants would hold the locals, not the class builders their
+   writes must. Every name a const_set gives must be a literal once the
+   variables are the entry's (`n.gsub(/ /, "")` stays as written), a
+   variable that names one read and never called on (`n << "x"` would
+   change the entry, and the name with it), none a
+   constant the program gives a value elsewhere (a `class M::One` ahead:
+   const_set replaces it where a class definition would reopen it,
+   ct_loop_consts_given_elsewhere), and the table's each must be the
+   builtin one (ct_table_each_changed); else the loop stays as written,
+   which Spinel refuses, as before. */
 
 /* a literal an entry may be: copied into each place its variable is read */
 static int dmu_leaf_literal(const NodeTable *nt, int v) {
@@ -37129,6 +37151,16 @@ static int dmu_leaf_literal(const NodeTable *nt, int v) {
     default:
       return 0;
   }
+}
+/* Are literals a and b the same Hash key (eql?): of one kind, and of one
+   value? */
+static int dmu_lit_same(const NodeTable *nt, int a, int b) {
+  NodeKind k = nt_kind(nt, a);
+  if (k != nt_kind(nt, b)) return 0;
+  if (k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode) return 1;
+  const char *x = k == NK_StringNode ? vis_arg_name(nt, a) : nt_str(nt, a, "value");
+  const char *y = k == NK_StringNode ? vis_arg_name(nt, b) : nt_str(nt, b, "value");
+  return x && y && sp_streq(x, y);
 }
 /* the Hash or Array literal of literals v is, through a `.freeze`; -1 if
    none. *frozen: the table was frozen */
@@ -37227,10 +37259,13 @@ static int dmu_blocked(const NodeTable *nt, int node, const char *const *names, 
   return 0;
 }
 /* How many define_methods node calls (outside a method of the body), each
-   a name and a block literal, the form a literal name makes a method of;
-   -1 where one is another (a Proc or a Method as the body, `&blk`), which
-   unrolled would only be refused once per entry */
-static int dmu_defines(const NodeTable *nt, int node) {
+   a name and a block literal, the form a literal name makes a method of,
+   and const_sets of a name and a value, the form a literal name sets a
+   constant through; -1 where a define_method is another (a Proc or a Method
+   as the body, `&blk`), which unrolled would only be refused once per entry.
+   `want`: which of the two are counted (DMU_*) */
+enum { DMU_DEFINES = 1, DMU_CONST_SETS = 2 };
+static int dmu_defines(const NodeTable *nt, int node, int want) {
   if (node < 0) return 0;
   NodeKind k = nt_kind(nt, node);
   if (k == NK_DefNode) return 0;
@@ -37241,23 +37276,48 @@ static int dmu_defines(const NodeTable *nt, int node) {
       int args = nt_ref(nt, node, "arguments"), an = 0, blk = nt_ref(nt, node, "block");
       if (args >= 0) (void)nt_arr(nt, args, "arguments", &an);
       if (an != 1 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return -1;
-      n = 1;
+      if (want & DMU_DEFINES) n = 1;
+    }
+    else if (nm && sp_streq(nm, "const_set") && (want & DMU_CONST_SETS)) {
+      int args = nt_ref(nt, node, "arguments"), an = 0, recv = nt_ref(nt, node, "receiver");
+      if (args >= 0) (void)nt_arr(nt, args, "arguments", &an);
+      /* the frame's own (receiverless, or on self): one on another receiver
+         writes that receiver's constant, which the questions asked of the
+         loop's own path (ct_loop_consts_given_elsewhere) do not cover */
+      if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return -1;
+      if (an == 2 && nt_ref(nt, node, "block") < 0) n = 1;
     }
   }
   for (int j = 0; j < nt_num_refs(nt, node); j++) {
-    int d = dmu_defines(nt, nt_ref_at(nt, node, j));
+    int d = dmu_defines(nt, nt_ref_at(nt, node, j), want);
     if (d < 0) return -1;
     n += d;
   }
   for (int j = 0; j < nt_num_arrs(nt, node); j++) {
     int an = 0; const int *ids = nt_arr_at(nt, node, j, &an);
     for (int m = 0; m < an; m++) {
-      int d = dmu_defines(nt, ids[m]);
+      int d = dmu_defines(nt, ids[m], want);
       if (d < 0) return -1;
       n += d;
     }
   }
   return n;
+}
+/* Is the block body under node closed over the loop's variables names: no
+   local written, none read but them? (a def inside keeps its own locals) */
+static int dmu_closed(const NodeTable *nt, int node, const char *const *names, int nn) {
+  if (node < 0) return 1;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode) return 1;
+  if (k == NK_LocalVariableWriteNode || k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableOrWriteNode ||
+      k == NK_LocalVariableAndWriteNode || k == NK_LocalVariableTargetNode) return 0;
+  if (k == NK_LocalVariableReadNode && !dmu_is_name(nt_str(nt, node, "name"), names, nn)) return 0;
+  for (int j = 0; j < nt_num_refs(nt, node); j++) if (!dmu_closed(nt, nt_ref_at(nt, node, j), names, nn)) return 0;
+  for (int j = 0; j < nt_num_arrs(nt, node); j++) {
+    int an = 0; const int *ids = nt_arr_at(nt, node, j, &an);
+    for (int m = 0; m < an; m++) if (!dmu_closed(nt, ids[m], names, nn)) return 0;
+  }
+  return 1;
 }
 /* Does the parameter list under node name nm (a block's own variable,
    which shadows the loop's)? */
@@ -37317,13 +37377,14 @@ static void dmu_subst(NodeTable *nt, int node, const char *const *names, const i
     free(ids);
   }
 }
-/* A define_method in an unrolled copy whose name is now a literal written
-   in pieces (`"on_#{:red}"`): the name as one Symbol, as a literal name is */
+/* A define_method or const_set in an unrolled copy whose name is now a
+   literal written in pieces (`"on_#{:red}"`, `"#{"Load"}Error"`): the name as
+   one Symbol, as a literal name is */
 static void dmu_fold_names(Compiler *c, int node) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (node < 0 || nt_kind(nt, node) == NK_DefNode) return;
-  if (nt_kind(nt, node) == NK_CallNode && nt_str(nt, node, "name") &&
-      sp_streq(nt_str(nt, node, "name"), "define_method") && nt_ref(nt, node, "receiver") < 0) {
+  const char *fn = nt_kind(nt, node) == NK_CallNode ? nt_str(nt, node, "name") : NULL;
+  if (fn && ((sp_streq(fn, "define_method") && nt_ref(nt, node, "receiver") < 0) || sp_streq(fn, "const_set"))) {
     int args = nt_ref(nt, node, "arguments"), an = 0;
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
     NodeKind k = an >= 1 ? nt_kind(nt, av[0]) : NK_NONE;
@@ -37352,18 +37413,133 @@ static void dmu_fold_names(Compiler *c, int node) {
     free(ids);
   }
 }
+/* Mark in nameof[i] each of the block's variables names[i] read in the
+   name of a const_set under node (`const_set(n, ..)`, `"#{n}Error"`): the
+   variables whose entry a copy's name is */
+static void dmu_name_vars(const NodeTable *nt, int node, const char *const *names, int nn, int *nameof, int in_name) {
+  if (node < 0 || nt_kind(nt, node) == NK_DefNode) return;
+  NodeKind k = nt_kind(nt, node);
+  if (in_name && k == NK_LocalVariableReadNode) {
+    const char *vn = nt_str(nt, node, "name");
+    for (int i = 0; vn && i < nn; i++) if (sp_streq(vn, names[i])) nameof[i] = 1;
+    return;
+  }
+  if (k == NK_CallNode && nt_str(nt, node, "name") && sp_streq(nt_str(nt, node, "name"), "const_set")) {
+    int args = nt_ref(nt, node, "arguments"), an = 0;
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    if (an == 2) dmu_name_vars(nt, av[0], names, nn, nameof, 1);
+  }
+  for (int j = 0; j < nt_num_refs(nt, node); j++) dmu_name_vars(nt, nt_ref_at(nt, node, j), names, nn, nameof, in_name);
+  for (int j = 0; j < nt_num_arrs(nt, node); j++) {
+    int an = 0; const int *ids = nt_arr_at(nt, node, j, &an);
+    for (int m = 0; m < an; m++) dmu_name_vars(nt, ids[m], names, nn, nameof, in_name);
+  }
+}
+/* Is a variable marked in nameof the receiver of a call under node (`n <<
+   "x"` ahead of `const_set(n, ..)`: CRuby changes the entry, and the name
+   with it, where a copy would change a literal of its own)? */
+static int dmu_name_var_receiver(const NodeTable *nt, int node, const char *const *names, const int *nameof, int nn) {
+  if (node < 0 || nt_kind(nt, node) == NK_DefNode) return 0;
+  if (nt_kind(nt, node) == NK_CallNode) {
+    int r = nt_ref(nt, node, "receiver");
+    const char *vn = r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode ? nt_str(nt, r, "name") : NULL;
+    for (int i = 0; vn && i < nn; i++) if (nameof[i] && sp_streq(vn, names[i])) return 1;
+  }
+  for (int j = 0; j < nt_num_refs(nt, node); j++) if (dmu_name_var_receiver(nt, nt_ref_at(nt, node, j), names, nameof, nn)) return 1;
+  for (int j = 0; j < nt_num_arrs(nt, node); j++) {
+    int an = 0; const int *ids = nt_arr_at(nt, node, j, &an);
+    for (int m = 0; m < an; m++) if (dmu_name_var_receiver(nt, ids[m], names, nameof, nn)) return 1;
+  }
+  return 0;
+}
+/* The table's entry e, of its elements el[0..en), as the block's literals
+   (lits[0]; lits[1] the value, for a Hash): 1, or 0 for a Hash's repeated
+   key, which is one entry, where it was first written, with the value
+   written last (the later entries of one are not the table's) */
+static int dmu_entry_lits(const NodeTable *nt, int hash, const int *el, int en, int e, int *lits) {
+  if (!hash) { lits[0] = el[e]; return 1; }
+  int last = e;
+  for (int f = 0; f < e; f++) if (dmu_lit_same(nt, nt_ref(nt, el[f], "key"), nt_ref(nt, el[e], "key"))) return 0;
+  for (int f = e + 1; f < en; f++) if (dmu_lit_same(nt, nt_ref(nt, el[e], "key"), nt_ref(nt, el[f], "key"))) last = f;
+  lits[0] = nt_ref(nt, el[e], "key"); lits[1] = nt_ref(nt, el[last], "value");
+  return 1;
+}
+static void dmu_push_name(char ***out, int *no, char *nm) {
+  char **v = (char **)realloc(*out, sizeof **out * (size_t)(*no + 1));
+  if (!v) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  v[(*no)++] = nm;
+  *out = v;
+}
+/* The names the const_sets under node give once names[i] reads lits[i]
+   (live[i]: not shadowed here), pushed on *out: 1, or 0 where one is no
+   literal then (`n.gsub(/ /, "")`). A name written in pieces folds as
+   dmu_fold_names folds it, on a copy of the name alone, which no root
+   reaches. */
+static int dmu_const_set_names(Compiler *c, int node, const char *const *names, const int *lits, int nn,
+                               const int *live, char ***out, int *no) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (node < 0 || nt_kind(nt, node) == NK_DefNode) return 1;
+  int own[4];
+  const int *lv = live;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_BlockNode || k == NK_LambdaNode) {
+    int pr = nt_ref(nt, node, "parameters");
+    for (int i = 0; i < nn; i++) own[i] = live[i] && !dmu_params_name(nt, pr, names[i]);
+    lv = own;
+  }
+  if (k == NK_CallNode && nt_str(nt, node, "name") && sp_streq(nt_str(nt, node, "name"), "const_set")) {
+    int args = nt_ref(nt, node, "arguments"), an = 0;
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    if (an == 2 && nt_ref(nt, node, "block") < 0) {
+      int a0 = av[0];
+      NodeKind ak = nt_kind(nt, a0);
+      char *nm = NULL;
+      if (ak == NK_LocalVariableReadNode) {
+        const char *vn = nt_str(nt, a0, "name");
+        for (int i = 0; vn && i < nn && !nm; i++)
+          if (lv[i] && sp_streq(vn, names[i])) nm = dm_eval_name(c, lits[i], NULL, -1);
+      }
+      else if (ak == NK_InterpolatedStringNode || ak == NK_InterpolatedSymbolNode) {
+        int copy = nt_clone_subtree(nt, a0);
+        comp_grow_node_arrays(c);
+        dmu_subst(nt, copy, names, lits, nn, lv);
+        comp_grow_node_arrays(c);
+        nm = dm_eval_name(c, copy, NULL, -1);
+      }
+      else nm = dm_eval_name(c, a0, NULL, -1);   /* a String or Symbol literal, or none */
+      if (!nm) return 0;
+      dmu_push_name(out, no, nm);
+    }
+  }
+  for (int j = 0; j < nt_num_refs(nt, node); j++)
+    if (!dmu_const_set_names(c, nt_ref_at(nt, node, j), names, lits, nn, lv, out, no)) return 0;
+  for (int j = 0; j < nt_num_arrs(nt, node); j++) {
+    int an = 0; const int *ids0 = nt_arr_at(nt, node, j, &an);
+    int *ids = (int *)malloc(sizeof(int) * (size_t)(an > 0 ? an : 1));
+    if (!ids) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    if (an > 0) memcpy(ids, ids0, sizeof(int) * (size_t)an);
+    int ok = 1;
+    for (int m = 0; m < an && ok; m++) ok = dmu_const_set_names(c, ids[m], names, lits, nn, lv, out, no);
+    free(ids);
+    if (!ok) return 0;
+  }
+  return 1;
+}
 /* The loop statement st of a class body, unrolled into *out (its
    statements, then the table): 1, or 0 where it is no such loop. body and
    at: the body and st's index there, the table's constant looked up ahead
-   of it. */
-static int dmu_unroll_one(Compiler *c, const int *recv_of, int n0, int body, int at, int st, int **out, int *no) {
+   of it. want: what the block must do for the loop to unroll (DMU_*).
+   each_changed: whether the program changes Array#each, Hash#each and
+   Hash#each_pair (by hash * 2 + pair; -1 until asked), kept over the pass. */
+static int dmu_unroll_one(Compiler *c, const int *recv_of, int n0, int body, int at, int st, int want, int *each_changed,
+                          int **out, int *no) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (nt_kind(nt, st) != NK_CallNode) return 0;
   const char *nm = nt_str(nt, st, "name");
   if (!nm || !(sp_streq(nm, "each") || sp_streq(nm, "each_pair")) || nt_ref(nt, st, "arguments") >= 0) return 0;
   int blk = nt_ref(nt, st, "block"), r = nt_ref(nt, st, "receiver");
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || r < 0) return 0;
-  int frozen = 0, tv = -1;
+  int frozen = 0, tv = -1, run_shape = 0;
   if (nt_kind(nt, r) == NK_ConstantReadNode) {
     const char *cn = nt_str(nt, r, "name");
     int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
@@ -37372,6 +37548,7 @@ static int dmu_unroll_one(Compiler *c, const int *recv_of, int n0, int body, int
       if (nt_kind(nt, bb[i]) == NK_ConstantWriteNode && nt_str(nt, bb[i], "name") &&
           sp_streq(nt_str(nt, bb[i], "name"), cn)) w = bb[i];
     if (w < 0) return 0;
+    run_shape = nt_kind(nt, nt_ref(nt, w, "value")) == NK_HashNode;
     tv = dmu_table_literal(nt, nt_ref(nt, w, "value"), &frozen);
     if (tv < 0 || !dmu_const_settled(nt, recv_of, n0, body, cn, w, r, frozen)) return 0;
   }
@@ -37399,16 +37576,44 @@ static int dmu_unroll_one(Compiler *c, const int *recv_of, int n0, int body, int
   { int sn = 0; const int *ss = nt_arr(nt, bbody, "body", &sn);
     if (!hash && nt_kind(nt, r) == NK_ArrayNode && sn == 1 && nt_kind(nt, ss[0]) == NK_CallNode &&
         nt_str(nt, ss[0], "name") && sp_streq(nt_str(nt, ss[0], "name"), "define_method")) return 0; }
-  if (dmu_defines(nt, bbody) <= 0 || dmu_blocked(nt, bbody, names, rn, 0)) return 0;
+  if (dmu_defines(nt, bbody, want) <= 0 || dmu_blocked(nt, bbody, names, rn, 0)) return 0;
+  /* a loop of the compile-time run's shape that sets a constant is the
+     run's, taken or refused there */
+  int sets = dmu_defines(nt, bbody, DMU_CONST_SETS) > 0;
+  if (sets && run_shape) return 0;
+  /* for its const_sets alone: only a block closed over the entry */
+  if (dmu_defines(nt, bbody, want & DMU_DEFINES) <= 0 && !dmu_closed(nt, bbody, names, rn)) return 0;
+  /* the table's each must be the builtin one */
+  int ci = hash * 2 + (sp_streq(nm, "each_pair") ? 1 : 0);
+  if (each_changed[ci] < 0) each_changed[ci] = ct_table_each_changed(nt, comp_parent_map(c), nt->count, hash ? "Hash" : "Array", nm);
+  if (each_changed[ci]) return 0;
   int en = 0; const int *el0 = nt_arr(nt, tv, "elements", &en);
   int *el = (int *)malloc(sizeof(int) * (size_t)(en > 0 ? en : 1));
   if (!el) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   if (en > 0) memcpy(el, el0, sizeof(int) * (size_t)en);
   int live[2] = { 1, 1 };
+  /* a loop that sets constants: every name a literal once the variables
+     are the entry's, and none a constant the program gives a value
+     elsewhere, else the loop stays as written */
+  if (sets) {
+    /* a variable that names a constant is read, never called on: a call
+       may change the entry (`n << "x"`), and the name with it */
+    int nameof[2] = { 0, 0 };
+    dmu_name_vars(nt, bbody, names, rn, nameof, 0);
+    if (dmu_name_var_receiver(nt, bbody, names, nameof, rn)) { free(el); return 0; }
+    char **cn = NULL; int ncn = 0, ok = 1;
+    for (int e = 0; e < en && ok; e++) {
+      int lits[2];
+      if (dmu_entry_lits(nt, hash, el, en, e, lits)) ok = dmu_const_set_names(c, bbody, names, lits, rn, live, &cn, &ncn);
+    }
+    if (ok) ok = !ct_loop_consts_given_elsewhere(nt, comp_parent_map(c), nt->count, st, (const char *const *)cn, ncn);
+    for (int i = 0; i < ncn; i++) free(cn[i]);
+    free(cn);
+    if (!ok) { free(el); return 0; }
+  }
   for (int e = 0; e < en; e++) {
     int lits[2];
-    if (hash) { lits[0] = nt_ref(nt, el[e], "key"); lits[1] = nt_ref(nt, el[e], "value"); }
-    else lits[0] = el[e];
+    if (!dmu_entry_lits(nt, hash, el, en, e, lits)) continue;
     int copy = nt_clone_subtree(nt, bbody);
     comp_grow_node_arrays(c);
     dmu_subst(nt, copy, names, lits, rn, live);
@@ -37416,14 +37621,24 @@ static int dmu_unroll_one(Compiler *c, const int *recv_of, int n0, int body, int
     dmu_fold_names(c, copy);
     int cn = 0; const int *cs = nt_arr(nt, copy, "body", &cn);
     for (int m = 0; m < cn; m++) xc_push(out, no, cs[m]);
+    /* the statements are the class body's now: the copy, which no root
+       reaches, lets go of them, or a parent map would still name it their
+       parent and a row below would not see them in the body */
+    nt_node_set_arr(nt, copy, "body", NULL, 0);
   }
   free(el);
   xc_push(out, no, r);   /* the loop's value: the table */
+  /* the block leaves the program: a pass that walks the table by id must
+     not read its definers or locals as the program's */
+  nt_subtree_blank(nt, blk);
   return 1;
 }
-int desugar_table_loop_defines(Compiler *c) {
+static int dmu_unroll_loops(Compiler *c, int want) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
+  /* (asked of the table as the pass finds it: a loop a round unlinked has
+     no parent, and its unspelled definers would read as the top level's) */
+  int each_changed[4] = { -1, -1, -1, -1 };
   for (int round = 0; round < 8; round++) {
     int any = 0;
     int n0 = nt->count;
@@ -37444,7 +37659,7 @@ int desugar_table_loop_defines(Compiler *c) {
       int *out = NULL, no = 0, hit = 0;
       for (int i = 0; i < bn; i++) {
         int *part = NULL, np = 0;
-        if (!hit && bb[i] < n0 && dmu_unroll_one(c, recv_of, n0, body, i, bb[i], &part, &np)) {
+        if (!hit && bb[i] < n0 && dmu_unroll_one(c, recv_of, n0, body, i, bb[i], want, each_changed, &part, &np)) {
           for (int m = 0; m < np; m++) xc_push(&out, &no, part[m]);
           hit = 1;
         }
@@ -37459,6 +37674,8 @@ int desugar_table_loop_defines(Compiler *c) {
   }
   return changed;
 }
+int desugar_table_loop_const_sets(Compiler *c) { return dmu_unroll_loops(c, DMU_CONST_SETS); }
+int desugar_table_loop_defines(Compiler *c) { return dmu_unroll_loops(c, DMU_DEFINES | DMU_CONST_SETS); }
 
 /* `[:a, "b"].each { |v| attr_accessor v }`, statement i of a class body:
    the one call with the literals as its names, then the table (the loop's

@@ -15629,7 +15629,8 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
         if (!m->super) m->super = strdup(other);
       }
       else if (sp_streq(nm, "__cext_include") || sp_streq(nm, "__cext_extend")) {
-        BcMod *m = bc_mod(b, cn, 1);
+        /* (Object's includes are the top level's, which the lookup keys "", as `class Object; include M; end` does) */
+        BcMod *m = bc_mod(b, sp_streq(nm, "__cext_include") && sp_streq(cn, "Object") ? "" : cn, 1);
         if (sp_streq(nm, "__cext_extend")) { m->ext = realloc(m->ext, sizeof(char *) * (size_t)(m->next + 1)); m->ext[m->next++] = strdup(other); }
         else { m->inc = realloc(m->inc, sizeof(char *) * (size_t)(m->ninc + 1)); m->inc[m->ninc++] = strdup(other); }
       }

@@ -5204,9 +5204,14 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
           sp_streq(name, "uid") || sp_streq(name, "gid") ||
           sp_streq(name, "euid") || sp_streq(name, "egid") ||
           sp_streq(name, "getsid") || sp_streq(name, "getpgrp") ||
+          (sp_streq(name, "getpgid") && argc == 1) || (sp_streq(name, "setpgid") && argc == 2) ||
+          (sp_streq(name, "setsid") && argc == 0) ||
           sp_streq(name, "daemon") ||
           (sp_streq(name, "getpriority") && argc == 2)) { *out = TY_INT; return 1; }
       if (sp_streq(name, "groups") && argc == 0) { *out = TY_INT_ARRAY; return 1; }
+      /* setproctitle answers its argument; argv0 the program's first argument as it started */
+      if (sp_streq(name, "setproctitle") && argc == 1) { *out = TY_POLY; return 1; }
+      if (sp_streq(name, "argv0") && argc == 0) { *out = TY_STRING; return 1; }
       /* an RLIM_INFINITY above the Integer range is a Bignum */
       if (sp_streq(name, "getrlimit") && argc == 1) { *out = TY_POLY_ARRAY; return 1; }
       if (sp_streq(name, "setrlimit") && (argc == 2 || argc == 3)) { *out = TY_NIL; return 1; }

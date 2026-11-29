@@ -1703,6 +1703,73 @@ int sp_process_rlim_defined(int k) {
 #endif
 }
 
+/* Process.getpgid, setpgid and setsid: the system calls, with CRuby's
+   Errno (its message is strerror alone) where one fails. */
+sp_int sp_process_getpgid(sp_int pid) {
+  pid_t r = getpgid((pid_t)pid);
+  if (r < 0) { int e = errno; sp_raise_cls(sp_errno_class_name(e), strerror(e)); }
+  return (sp_int)r;
+}
+sp_int sp_process_setpgid(sp_int pid, sp_int pgid) {
+  if (setpgid((pid_t)pid, (pid_t)pgid) < 0) { int e = errno; sp_raise_cls(sp_errno_class_name(e), strerror(e)); }
+  return 0;
+}
+sp_int sp_process_setsid(void) {
+  pid_t r = setsid();
+  if (r < 0) { int e = errno; sp_raise_cls(sp_errno_class_name(e), strerror(e)); }
+  return (sp_int)r;
+}
+
+/* Process.setproctitle writes the title over the memory of the command
+   line, the strings of argv and the environment strings after them, as
+   CRuby does where the system has no setproctitle(3) (missing/setproctitle.c):
+   ps reads that memory. sp_proctitle_init runs first in main and copies the
+   strings of argv and environ out of it, so that $0, ARGV and ENV keep
+   theirs. A title is cut to 1023 bytes (CRuby's buffer) and to what the
+   memory holds; the rest of the strings of argv is zeroed, as in CRuby, so
+   that ps shows the title alone. Process.argv0 is argv[0] as the program
+   started. A library (--ext-init) has no main of its own: the title is
+   left alone and argv0 is empty. */
+static char *sp_title_mem;
+static size_t sp_title_argv_len, sp_title_len;
+static const char *sp_title_argv0 = "";
+void sp_proctitle_init(int argc, char **argv) {
+  extern char **environ;
+  if (argc <= 0 || !argv || !argv[0]) return;
+  char *last = NULL;
+  for (int i = 0; i < argc; i++)
+    if (!last || last + 1 == argv[i]) last = argv[i] + strlen(argv[i]);
+  char *last_env = last;
+  int n = 0;
+  for (; environ && environ[n]; n++)
+    if (last_env + 1 == environ[n]) last_env = environ[n] + strlen(environ[n]);
+  sp_title_mem = argv[0];
+  sp_title_argv_len = (size_t)(last - argv[0]);
+  sp_title_len = (size_t)(last_env - argv[0]);
+  sp_title_argv0 = strdup(argv[0]);
+  for (int i = 0; i < argc; i++) argv[i] = strdup(argv[i]);
+  char **env = (char **)calloc((size_t)n + 1, sizeof *env);
+  if (!env) return;
+  for (int i = 0; i < n; i++) env[i] = strdup(environ[i]);
+  environ = env;
+}
+sp_RbVal sp_process_setproctitle(sp_String *h) {
+  /* h: the String, or what its to_str answered (the emitter converts), which is what CRuby answers too */
+  SP_GC_ROOT(h);
+  const char *t = h->data;
+  if (sp_title_len) {
+    size_t len = strlen(t);
+    if (len > 1023) len = 1023;
+    size_t n = len < sp_title_len ? len : sp_title_len - 1;
+    memcpy(sp_title_mem, t, n);
+    sp_title_mem[n] = 0;
+    size_t pad = len > sp_title_argv_len ? sp_title_len : sp_title_argv_len;
+    for (size_t i = n + 1; i < pad; i++) sp_title_mem[i] = 0;
+  }
+  return sp_box_obj(h, SP_BUILTIN_STRBUF);
+}
+const char *sp_process_argv0(void) { return sp_title_argv0; }
+
 sp_PolyArray *sp_process_getrlimit_at(sp_RbVal res, const char *name) {
   SP_GC_ROOT_RBVAL(res);
   struct rlimit rl;

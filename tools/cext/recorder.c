@@ -229,6 +229,9 @@ VALUE rb_str_new(const char *s, long len) {
     if (len) memcpy(n->bytes,s,(size_t)len); return (VALUE)n;
 }
 VALUE rb_str_new_cstr(const char *s) { return rb_str_new(s,(long)strlen(s)); }
+/* Not refused as runtime state: the bridge's own Init makes the value (UTF-8 there); this records the bytes. */
+VALUE rb_utf8_str_new(const char *s, long len) { return rb_str_new(s,len); }
+VALUE rb_utf8_str_new_cstr(const char *s) { return rb_str_new_cstr(s); }
 VALUE rb_str_freeze(VALUE v) { Node *n = node(v,"rb_str_freeze"); if (n->name || n->opaque) refuse("rb_str_freeze","expected string"); if (n->exported && !n->frozen) refuse("rb_str_freeze","freeze string constants before defining them"); n->frozen=1; return v; }
 void rb_define_const(VALUE o, const char *n, VALUE v) {
     constant_name(n);
@@ -350,7 +353,6 @@ void rb_fd_set(int fd,rb_fdset_t *s) { (void)fd;(void)s;DENIED("rb_fd_set"); }
 int rb_fd_isset(int fd,const rb_fdset_t *s) { (void)fd;(void)s;DENIED("rb_fd_isset"); }
 int rb_thread_fd_select(int n,rb_fdset_t *r,rb_fdset_t *w,rb_fdset_t *e,struct timeval *t) { (void)n;(void)r;(void)w;(void)e;(void)t;DENIED("rb_thread_fd_select"); }
 void *sp_cext_allocv(VALUE *v,size_t s,size_t n) { (void)v;(void)s;(void)n;DENIED("RB_ALLOCV_N"); }
-VALUE rb_utf8_str_new(const char *s,long n) { (void)s;(void)n;DENIED("rb_utf8_str_new"); }
 rb_encoding *rb_ascii8bit_encoding(void) { DENIED("rb_ascii8bit_encoding"); }
 VALUE rb_enc_associate(VALUE v,rb_encoding *e) { (void)v;(void)e;DENIED("rb_enc_associate"); }
 int rb_enc_str_coderange(VALUE v) { (void)v;DENIED("rb_enc_str_coderange"); }
@@ -447,7 +449,6 @@ VALUE rb_enc_associate_index(VALUE v,int i) { (void)v;(void)i;DENIED("rb_enc_ass
 VALUE rb_str_export_to_enc(VALUE v,rb_encoding *e) { (void)v;(void)e;DENIED("rb_str_export_to_enc"); }
 VALUE rb_str_encode(VALUE v,VALUE to,int f,VALUE o) { (void)v;(void)to;(void)f;(void)o;DENIED("rb_str_encode"); }
 rb_encoding *rb_default_internal_encoding(void) { DENIED("rb_default_internal_encoding"); }
-VALUE rb_utf8_str_new_cstr(const char *s) { (void)s;DENIED("rb_utf8_str_new_cstr"); }
 VALUE rb_enc_interned_str_cstr(const char *s,rb_encoding *e) { (void)s;(void)e;DENIED("rb_enc_interned_str_cstr"); }
 
 void *rb_thread_call_without_gvl(void *(*fn)(void *), void *data,

@@ -13,8 +13,8 @@ module SerializeCastValue
   end
 
   def self.included(klass)
+    klass.extend(ClassMethods)   # ahead of the guard, as ActiveSupport::Concern's append_features runs it
     klass.include DefaultImplementation unless klass.method_defined?(:serialize_cast_value)
-    klass.extend(ClassMethods)
   end
 end
 
@@ -92,3 +92,25 @@ end
 
 p Both.ancestors.include?(Seeded::Fallback)
 p Both.new.m
+
+# An extend ahead of the guard adds no instance method, unless the module's
+# extended hook does: Pushy's include brings m, so the guard stays a
+# condition the run answers.
+module Pushy
+  def self.extended(base)
+    base.include Seeded::Seed
+  end
+end
+module Pushing
+  def self.included(base)
+    base.extend Pushy
+    base.include Seeded::Fallback unless base.method_defined?(:m)
+  end
+end
+
+class Pushed
+  include Pushing
+end
+
+p Pushed.ancestors.include?(Seeded::Fallback)
+p Pushed.new.m

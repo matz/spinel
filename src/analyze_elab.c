@@ -13570,6 +13570,33 @@ static int lr_frame_builder(const NodeTable *nt, int frame) {
   return (k == NK_ConstantWriteNode || k == NK_LocalVariableWriteNode) && class_def_is_record_call(nt, nt_ref(nt, frame, "value"));
 }
 
+/* Is statement s of a hook's body a plain extend of the class the hook
+   fires on, `base.extend M, ...`: every module named, as the hook's own
+   lexical scope resolves it (lr_class_ref_at climbs to the body the clone
+   was made from), with no extended hook live at p and no extend_object of
+   its own, on a class with no extend of its own? Such a statement gives
+   the class singleton methods only: it changes no answer of
+   method_defined? on it. */
+static int lr_hook_plain_extend(Compiler *c, int s, const char *param, int cls, LoadPoint p) {
+  const NodeTable *nt = c->nt;
+  if (s < 0 || nt_kind(nt, s) != NK_CallNode || nt_ref(nt, s, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, s, "name");
+  int r = nt_ref(nt, s, "receiver");
+  if (!nm || !sp_streq(nm, "extend") || r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode ||
+      !nt_str(nt, r, "name") || !sp_streq(nt_str(nt, r, "name"), param)) return 0;
+  int args = nt_ref(nt, s, "arguments"), ac = 0;
+  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
+  if (!av || ac < 1 || elab_method_at(c, cls, "extend", 1, p, NULL) != ELAB_NO) return 0;
+  for (int i = 0; i < ac; i++) {
+    NodeKind k = nt_kind(nt, av[i]);
+    if (k != NK_ConstantReadNode && k != NK_ConstantPathNode) return 0;
+    int mod = lr_class_ref_at(c, av[i], NULL);
+    if (mod < LR_MAIN || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) return 0;
+    if (lr_hook_live(c, mod, "extended", p, NULL) || elab_method_at(c, mod, "extend_object", 1, p, NULL) != ELAB_NO) return 0;
+  }
+  return 1;
+}
+
 /* A guard of the hook's body on the includer's method table, `base.include M
    unless base.method_defined?(:m)` (`if` too; public_method_defined?
    likewise): the question is of the class the hook fires on, at the mixin,
@@ -13586,9 +13613,11 @@ static int lr_frame_builder(const NodeTable *nt, int frame) {
    record's, and is left alone. The record shows the class as the mixin
    finds it, so only the guards ahead of any statement of the hook that
    calls anything (an include ahead of the guard may bring the method, a
-   call may define it) are answered; the ones after such a statement stay
-   conditions, as do the guards of a hook a statement fires among other
-   modules' (`include A, B`: B's hook runs first). */
+   call may define it), but for a plain extend of the class
+   (lr_hook_plain_extend: ActiveSupport::Concern's append_features runs
+   one ahead of every included hook), are answered; the ones after such a
+   statement stay conditions, as do the guards of a hook a statement fires
+   among other modules' (`include A, B`: B's hook runs first). */
 static void lr_hook_guard_fold_stmt(Compiler *c, int s, const char *param, int cls, LoadPoint p) {
   NodeTable *nt = (NodeTable *)c->nt;
   NodeKind k = nt_kind(nt, s);
@@ -13629,8 +13658,9 @@ static void lr_hook_guard_fold(Compiler *c, int body, const char *param, int cls
   for (int i = 0; i < n; i++) {
     lr_hook_guard_fold_stmt(c, st[i], param, cls, p);
     /* (a statement that calls anything may have changed the class's table:
-       the guards after it ask of a class the record does not show) */
-    if (nt_subtree_has_kind(nt, st[i], NK_CallNode)) break;
+       the guards after it ask of a class the record does not show; an
+       extend of modules whose extended hook is not live has not) */
+    if (nt_subtree_has_kind(nt, st[i], NK_CallNode) && !lr_hook_plain_extend(c, st[i], param, cls, p)) break;
   }
 }
 

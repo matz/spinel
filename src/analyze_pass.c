@@ -23256,7 +23256,6 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
     int bn2 = 0; const int *bb2 = nt_arr(nt, sc->body, "body", &bn2);
     if (bn2 > 0) {
       int last = bb2[bn2 - 1];
-      NodeKind lk = nt_kind(nt, last);
       if (loop_never_completes(c, last))
         tail_unreachable = 1;
       /* A trailing `raise` is unreachable-fall-through for the same reason:
@@ -23265,11 +23264,8 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
          has no rule and lands on poly, which then boxes the return of a
          `return x if cond; raise` guard method and everything downstream
          of its callers. Same rule the branch arms got for raise. */
-      else if (lk == NK_CallNode && nt_ref(nt, last, "receiver") < 0) {
-        const char *lnm = nt_str(nt, last, "name");
-        if (lnm && is_diverging_call(lnm))
-          tail_unreachable = 1;
-      }
+      else if (an_call_diverges(c, last))
+        tail_unreachable = 1;
     }
   }
   TyKind r = empty_body ? TY_POLY

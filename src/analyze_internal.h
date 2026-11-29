@@ -86,7 +86,7 @@ const int *comp_parent_map(Compiler *c);
    per-list memo the walk keeps, freed once a pass is done with it. */
 typedef struct { int *pos; char *done; } DUPos;
 int *du_parent_map(const NodeTable *nt);
-int du_read_maybe_unset(const NodeTable *nt, const int *par, DUPos *dp, int rd, const char *nm);
+int du_read_maybe_unset(Compiler *c, const int *par, DUPos *dp, int rd, const char *nm);
 void du_memo_free(void);
 /* The edges an_value_dropped climbs: where a value is passed on to the
    statement or the block that holds it. */

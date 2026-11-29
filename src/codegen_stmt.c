@@ -19290,6 +19290,12 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
       if (nt_int(nt, stmts[k], "mixin_class_arg", 0) || nt_int(nt, stmts[k], "mixin_const_later", 0)) { emit_stmt_or_defer(c, stmts[k], b, indent); continue; }
       /* an alias_method of a method nothing answers: NameError where it runs */
       if (nt_str(nt, stmts[k], "alias_absent")) { emit_stmt_or_defer(c, stmts[k], b, indent); continue; }
+      /* a const_set on self the load stage left as written (the lowering
+         desugar_const_set_write stays off where the program may define a
+         const_set of its own) sets a constant the generated program has no
+         storage for: emitted as a statement, refused there (deferred at it
+         under --defer-refusals), not skipped as a declaration that set it */
+      if (cn && is_const_set_name(cn) && nt_ref(nt, stmts[k], "receiver") < 0) { emit_stmt_or_defer(c, stmts[k], b, indent); continue; }
       int executable = prog_stmt_call_executable(c, stmts[k], ci);
       /* A name nothing defines -- no method of any class or module in the
          program, no Module or Object method, no declaration the analysis

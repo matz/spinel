@@ -3263,6 +3263,7 @@ int cplan_guarded_call_visibility(Compiler *c, int id, int cls, const char *name
    until then: the guard entry of mi's class for the call's arguments
    (guard_entry_make), which the entries' build makes for every call of
    the name; mi when asked before the build */
+static int guard_vcall_face(Compiler *c, int id, int mi, const int *to, int n);
 static int ct_guard(Compiler *c, int id, int mi, unsigned flags, MethodLookup *ml) {
   int to[VER_MAX_ARMS + 1], n = guard_chain(c, mi, to, NULL, NULL);
   const Scope *m = &c->scopes[mi];
@@ -3289,6 +3290,7 @@ static int ct_guard(Compiler *c, int id, int mi, unsigned flags, MethodLookup *m
     int ar = guard_arity(c, id, to, n);
     int enforcing = (flags & CT_PUBLIC) || (!flags && id >= 0 && cplan_call_enforces_vis(c, id));
     int face = enforcing && guard_needs_face(c, to, n) ? guard_call_face(c, id, to, n) : VF_NONE;
+    if (face == VF_NONE) face = guard_vcall_face(c, id, mi, to, n);
     int ix = ver_entry_ix(c, VER_ENTRY_GUARD, 0, m->class_id, m->is_cmethod, name, ar, face);
     e = ix >= 0 ? c->ver_entries[ix].scope : -1;
   }
@@ -14609,6 +14611,52 @@ static int pos_guard(Compiler *c, int g, int ar, int face) {
   ver_entry_add(c, c->scopes[e].name, (struct VerEntry){ NULL, VER_ENTRY_GUARD, m->class_id, m->is_cmethod, ar, e, .finds = finds, .behind = behind + 1, .face = face });
   return e;
 }
+/* The else arm of an entry of cls's side sg (els, -1 for none yet) where the lookup past its arms ends with no method
+   (end_here), or where an arm past them may end so: where the class has none and a subclass defines its own, a receiver
+   of that class, or of one below it, calls it, and any other runs els: the arm's receiver is tested by its class,
+   innermost last. A subclass's method_missing that a method body defines, which is there only once that body has run,
+   or that the call hands a block to, which a method_missing only subclasses define cannot take, is no answer the record
+   can tell: its receivers run last, pinned, as before the else arm answered them (R's form, which a layer's body's
+   super reaches position by position: pos_entry's version of t). With last -1 (a guard entry's, whose method behind
+   its arms finds none, so no version is there to keep) they call that method_missing too, as a call that finds no
+   method does where the code generator lowers it, and the entry takes the caller's block where one reads it (*blk,
+   *spliced, as ver_absent_else's VK_MM), but for one that yields, which no dispatch arm hands a block (the code
+   generator refuses that call): its receivers run els_to, pinned, as before. With no else arm yet, any other
+   receiver runs els_to, pinned */
+static int ver_end_mm_arms(Compiler *c, int cls, int sg, const char *name, int ar, int *blk, int *spliced, int end_here, int els_to, int last,
+                           int els) {
+  int nd = 0;
+  const int *ds = !sg && cplan_mm_method(c, -1, cls, sg) < 0 ? comp_descendants(c, cls, &nd) : NULL;
+  for (int i = nd - 1; i >= 0; i--) {
+    int own = c->classes[ds[i]].unreferenced ? -1 : cplan_mm_method(c, -1, ds[i], 0);
+    int test = own >= 0 ? disp_self_class_is(c, ds[i]) : -1;
+    if (test < 0) continue;
+    /* (a method_missing that takes a block parameter has no function of its own where the block is only called: no
+       dispatch arm, and nothing to call, so it is no answer either) */
+    int bp = c->scopes[own].blk_param && c->scopes[own].blk_param[0];
+    int rform = *blk || elab_body_def(c, c->scopes[own].def_node) >= 0 || bp, call;
+    if (!rform && !end_here) continue;
+    int keep = rform && (last >= 0 || c->scopes[own].yields), at = last >= 0 ? last : els_to;
+    if (!keep && last < 0 && bp) {
+      *blk = 1;
+      *spliced = 0;
+    }
+    if (els < 0) {
+      els = disp_forward_call((NodeTable *)c->nt, c->scopes[els_to].name, ar, *blk);
+      ver_pin(c, els, els_to, 0);
+    }
+    if (keep) {
+      call = disp_forward_call((NodeTable *)c->nt, c->scopes[at].name, ar, *blk);
+      ver_pin(c, call, at, 0);
+    }
+    else {
+      comp_sym_intern(c, name);
+      call = disp_method_missing_call((NodeTable *)c->nt, name, ar, *blk);
+    }
+    els = disp_choose((NodeTable *)c->nt, test, call, els);
+  }
+  return els;
+}
 /* The entry over the versions of position t (pos_versions), a layer of a
    lookup: an if-chain over the cells of their histories, nearest first,
    whose arm for each version calls its copy. Where a call may meet none of
@@ -14661,38 +14709,7 @@ static int pos_entry(Compiler *c, const Scope *s, int t, int ar, int face) {
     kind = cplan_mm_method(c, -1, cls, sg) >= 0 ? VK_MM : VK_NOMETHOD;
     els = ver_absent_else(c, kind, cls, sg, name, past >= 0 ? &past : to, past >= 0 ? 1 : nv, ar, ver_face_raise(face), &blk, &spliced);
   }
-  if (end_arm) {
-    /* (where the class has none and a subclass defines its own, a receiver of that class, or of one below it, calls it,
-       and any other raises: the arm's receiver is tested by its class, innermost last. A subclass's method_missing that
-       a method body defines, which is there only once that body has run, or that the call hands a block to, which a
-       method_missing only subclasses define cannot take, is no answer the record can tell: its receivers run the
-       version of the position they reach, at every position of the layers, as before the else arm answered them (R's
-       form, which a layer's body's super reaches position by position: the version of t, its last, pinned) */
-    int nd = 0;
-    const int *ds = !sg && cplan_mm_method(c, -1, cls, sg) < 0 ? comp_descendants(c, cls, &nd) : NULL;
-    for (int i = nd - 1; i >= 0; i--) {
-      int own = c->classes[ds[i]].unreferenced ? -1 : cplan_mm_method(c, -1, ds[i], 0);
-      int test = own >= 0 ? disp_self_class_is(c, ds[i]) : -1;
-      if (test < 0) continue;
-      /* (a method_missing that takes a block parameter has no function of its own where the block is only called: no
-         dispatch arm, and nothing to call, so it is no answer either) */
-      int rform = blk || elab_body_def(c, c->scopes[own].def_node) >= 0 || (c->scopes[own].blk_param && c->scopes[own].blk_param[0]), call;
-      if (!rform && !end_here) continue;
-      if (els < 0) {   /* (no else arm yet: the position behind, as the entry pins it) */
-        els = disp_forward_call((NodeTable *)c->nt, c->scopes[els_to].name, ar, blk);
-        ver_pin(c, els, els_to, 0);
-      }
-      if (rform) {
-        call = disp_forward_call((NodeTable *)c->nt, c->scopes[to[nv - 1]].name, ar, blk);
-        ver_pin(c, call, to[nv - 1], 0);
-      }
-      else {
-        comp_sym_intern(c, name);
-        call = disp_method_missing_call((NodeTable *)c->nt, name, ar, blk);
-      }
-      els = disp_choose((NodeTable *)c->nt, test, call, els);
-    }
-  }
+  if (end_arm) els = ver_end_mm_arms(c, cls, sg, name, ar, &blk, &spliced, end_here, els_to, to[nv - 1], els);
   int e = ver_entry_emit(c, cls, sg, name, ar, blk, spliced, arm, to, ver_face_closes(face) ? avis : NULL, nv, els_to, els, 0);
   ver_entry_add(c, name, (struct VerEntry){ NULL, VER_ENTRY_LAYER, cls, sg, ar, e, .finds = ver_else_finds(c, kind, cls, sg, name, SP_VIS_PUBLIC, -1), .from = t + 1, .end_arm = end_arm, .face = face });
   return e;
@@ -14923,6 +14940,15 @@ static int guard_behind_finds_none(Compiler *c, int behind, int cls, int sg, con
   }
   return 1;
 }
+/* The face of a variable-like call (`f`, no receiver, arguments or parentheses: nt_vcall) of guard mi's name, whose
+   arms to[0..n) end in a lookup that finds no method and no method_missing on the chain (guard_behind_finds_none):
+   VF_VCALL, the entry whose raise there is NameError, where any other call's is NoMethodError (guard_entry_make);
+   VF_NONE for any other call, or a guard whose lookup does not end so */
+static int guard_vcall_face(Compiler *c, int id, int mi, const int *to, int n) {
+  const Scope *m = &c->scopes[mi];
+  return id >= 0 && nt_vcall(c->nt, id) && n > 0 && cplan_mm_method(c, -1, m->class_id, m->is_cmethod) < 0 &&
+         guard_behind_finds_none(c, to[n - 1], m->class_id, m->is_cmethod, comp_scope_user_name(m)) ? VF_VCALL : VF_NONE;
+}
 /* Reflection uses the call's selectors, but a method_missing arm does
    not supply a physical method. */
 int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, CplanCells *out) {
@@ -15030,14 +15056,19 @@ static int guard_entry_make(Compiler *c, int mi, int ar, int face, int *behind) 
   const char *name = comp_scope_user_name(m);
   /* the hidden method behind a later include's copy that finds no method:
      CRuby calls the chain's method_missing there, as an open history's
-     entry does for none run (VK_MM) */
+     entry does for none run (VK_MM), and where the chain has none, raises
+     the call's own error: NameError for a variable-like call's entry
+     (VF_VCALL, guard_vcall_face), NoMethodError for any other, but for a
+     receiver whose class defines its own method_missing (ver_end_mm_arms).
+     The hidden method's super would raise super's NoMethodError */
   int absent = guard_behind_finds_none(c, to[n - 1], cls, sg, name);
   int mm = (absent || face) && cplan_mm_method(c, -1, cls, sg) >= 0;
   if (mm && (absent || else_vis)) {
     els = ver_absent_else(c, VK_MM, cls, sg, name, to, n, ar, 0, &blk, &spliced);
     if (absent) *behind = to[n - 1];
-  } else if (absent && guard_is_conditional(c, to, n)) {
-    els = ver_absent_else(c, VK_NOMETHOD, cls, sg, name, to, n, ar, 0, &blk, &spliced);
+  } else if (absent) {
+    els = ver_absent_else(c, VK_NOMETHOD, cls, sg, name, to, n, ar, ver_face_raise(face), &blk, &spliced);
+    els = ver_end_mm_arms(c, cls, sg, name, ar, &blk, &spliced, 1, to[n - 1], -1, els);
   }
   /* A closed method still calls the receiver's method_missing. Keep
      its forwarding form and the caller's block in the entry. */
@@ -16339,6 +16370,11 @@ static void ver_need_guard(Compiler *c, VerNeeds *o, int id, int mi) {
   int to[VER_MAX_ARMS + 1], n = guard_chain(c, mi, to, NULL, NULL);
   VerNeed w = { VER_ENTRY_GUARD, m->class_id, m->is_cmethod, mi, guard_arity(c, id, to, n), comp_scope_user_name(m) };
   if (!ver_need_has(c, o, w)) ver_need_add(o, w);
+  /* (a variable-like call's, whose raise is NameError where the lookup ends: ct_guard) */
+  if ((w.face = guard_vcall_face(c, id, mi, to, n)) != VF_NONE && !(cplan_call_enforces_vis(c, id) && guard_needs_face(c, to, n)) &&
+      !ver_need_has(c, o, w))
+    ver_need_add(o, w);
+  w.face = VF_NONE;
   if (guard_needs_face(c, to, n)) {
     w.face = guard_call_face(c, id, to, n);
     if (!ver_need_has(c, o, w)) ver_need_add(o, w);

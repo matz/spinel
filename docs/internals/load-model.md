@@ -1010,7 +1010,12 @@ layer is made once, whatever reaches it:
 
 - a later prepend's guard entry (`guard_entry_make`) calls the entry of each
   guarded copy it arms and of the method behind its arms, testing the
-  mixin's cell and then the version's cell;
+  mixin's cell and then the version's cell; where that method finds none
+  (an include's or prepend's that has not run, of a name nothing else
+  answers), its else arm is the end of the lookup, as above, with the
+  call's own error: a bare call takes the guard's `VF_VCALL` entry, whose
+  raise is NameError (`guard_vcall_face`), and any other raises
+  NoMethodError, not the hidden method's `super`;
 - a prepend in a class body in front of the class's own def, which the table
   answers, is the class's first position (`pos_front`): the call takes its
   entry, whose else arm is the own def under its hidden name;

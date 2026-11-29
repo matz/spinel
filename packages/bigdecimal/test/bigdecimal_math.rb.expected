@@ -15,6 +15,9 @@
 [[0.317805383034795e1, 1], [0.5723649429247e0, 1], [0.860047015376481e0, 1], [-0.562437164976741e-1, -1], [Infinity, 1]]
 [[0.12345e0, 3], [-0.123e0, -2], 0.12345e3, [NaN, 0]]
 [NaN, NaN, Infinity, Infinity]
+[0.400149088533049e434294482, 0.400149088533049e434294482, 0.1e1, -0.1e1, 0.57100369490784214183e26]
+[-0.1e1, -0.99999999999999999575e0, 0.1e0, 0.1e1]
+TypeError: no implicit conversion of String into Integer
 Math::DomainError: Out of domain argument for asin
 Math::DomainError: Out of domain argument for acosh
 Math::DomainError: Out of domain argument for atanh

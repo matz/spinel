@@ -213,7 +213,34 @@ module BigMath
     prec2 = prec + BigDecimal.double_fig
     prec2 -= x.exponent if x.exponent < 0
     e = exp(x, prec2)
-    (e - BigDecimal(1).div(e, prec2)).div(2, prec)
+    __near_sum(e, BigDecimal(1).div(e, prec2), -1, prec2).div(2, prec)
+  end
+
+  # a + ys * b, exactly when the two overlap within d digits of the larger;
+  # past that the smaller is one sticky digit below the larger's last
+  # digit and d places further, which rounds every way the exact sum does
+  # at d digits or fewer. (e and 1/e for a large x are exponents apart:
+  # the exact sum of BigDecimal("1e9")'s would be 868 million digits.)
+  def self.__near_sum(a, b, ys, d)
+    big = a
+    small = b
+    if a.zero? || b.zero? || !a.finite? || !b.finite?
+      return ys > 0 ? a + b : a - b
+    end
+    flip = b.exponent > a.exponent
+    if flip
+      big = b
+      small = a
+    end
+    low = big.__exp
+    low = big.exponent - d if big.exponent - d < low
+    cut = low - 2
+    if small.exponent < cut
+      small = BigDecimal.new(small.sign < 0 ? -1 : 1, [1], cut - 1)
+      a = flip ? small : big
+      b = flip ? big : small
+    end
+    ys > 0 ? a + b : a - b
   end
 
   def self.cosh(x, prec)
@@ -223,7 +250,7 @@ module BigMath
     return BigDecimal.__inf_result if x.infinite?
     prec2 = prec + BigDecimal.double_fig
     e = exp(x, prec2)
-    (e + BigDecimal(1).div(e, prec2)).div(2, prec)
+    __near_sum(e, BigDecimal(1).div(e, prec2), 1, prec2).div(2, prec)
   end
 
   def self.tanh(x, prec)
@@ -234,7 +261,7 @@ module BigMath
     prec2 = prec + BigDecimal.double_fig + (x.exponent < 0 ? -x.exponent : 0)
     e = exp(x, prec2)
     einv = BigDecimal(1).div(e, prec2)
-    (e - einv).div(e + einv, prec)
+    __near_sum(e, einv, -1, prec2).div(__near_sum(e, einv, 1, prec2), prec)
   end
 
   def self.asinh(x, prec)
@@ -300,8 +327,11 @@ module BigMath
     x = BigDecimal.__coerce_math(x, prec)
     return BigDecimal(-1) if x.infinite? == -1
     if x < -1
-      lg_e = 0.4342944819032518
-      exp_prec = prec + (lg_e * x.to_f).ceil + BigDecimal.double_fig
+      # lg(e) * x, as the gem's Float * BigDecimal makes it; far enough
+      # below -prec, exp(x) is under the precision and the answer is -1
+      t = BigDecimal(0.4342944819032518) * x
+      return BigDecimal(-1) if t < -(prec + BigDecimal.double_fig)
+      exp_prec = prec + t.ceil + BigDecimal.double_fig
     elsif x < 1
       exp_prec = prec - x.exponent + BigDecimal.double_fig
     else
@@ -321,6 +351,7 @@ module BigMath
     return BigDecimal(0) if x == 0
     return -erf(-x, prec) if x < 0
     return BigDecimal(1) if x > 5.0e9 # erf(5000000000) > 1 - 1e-10000000000000000000
+    return BigDecimal(1) if __exp_square_overflows(x)
     if x > 8
       xf = x.to_f
       log10_erfc = -(xf * xf) / Math.log(10) - Math.log10(xf * Math::PI**0.5)
@@ -345,6 +376,7 @@ module BigMath
     return BigDecimal(x.infinite? == 1 ? 0 : 2) if x.infinite?
     return BigDecimal(1).sub(erf(x, prec + BigDecimal.double_fig), prec) if x < 0
     return BigDecimal(0) if x > 5.0e9 # erfc(5000000000) < 1e-10000000000000000000 (underflow)
+    return BigDecimal(0) if __exp_square_overflows(x)
     if x >= 8
       y = __erfc_asymptotic(x, prec)
       return y.mult(1, prec) unless y.nan?
@@ -353,6 +385,14 @@ module BigMath
     c = x.ceil
     high_prec = prec + BigDecimal.double_fig + (c * c / log10).ceil
     BigDecimal(1).sub(erf(x, high_prec), prec)
+  end
+
+  # Does e ** (x * x) have an exponent past the Integer range? Then erfc(x)
+  # underflows (CRuby answers 0.0 at 4.8e9) and the asymptotic series
+  # could not compute it.
+  def self.__exp_square_overflows(x)
+    xf = x.to_f
+    xf * xf * 0.4342944819032518 > BigDecimal::EXP_MAX.to_f
   end
 
   # erf(a + x) from erf(a) by its Taylor series around a
@@ -384,7 +424,8 @@ module BigMath
     xf = x.to_f
     # Range#bsearch: the least k in 1..xf**2 where the term is small enough
     lo = 1
-    hi = (xf * xf).floor
+    sq = xf * xf
+    hi = sq > 1.0e18 ? 1_000_000_000 * 1_000_000_000 : sq.floor
     kmax = 0
     while lo <= hi
       k = (lo + hi) / 2
@@ -555,7 +596,8 @@ module BigMath
 
   def self.ldexp(x, exponent)
     x = BigDecimal.__coerce_math(x, 0)
-    x.finite? ? x._decimal_shift(exponent) : x
+    e = BigDecimal.__precision(exponent)
+    x.finite? ? x._decimal_shift(e) : x
   end
 
   # pi to prec digits, by Machin's formula

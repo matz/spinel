@@ -27,6 +27,10 @@ p [BigMath.gamma(b["5"], 15), BigMath.gamma(b["0.5"], 20), BigMath.gamma(b["-1.5
 p [BigMath.lgamma(b["5"], 15), BigMath.lgamma(b["0.5"], 15), BigMath.lgamma(b["-1.5"], 15), BigMath.lgamma(b["-2.5"], 15), BigMath.lgamma(b["0"], 10)]
 p [BigMath.frexp(b["123.45"]), BigMath.frexp(b["-0.00123"]), BigMath.ldexp(b["0.12345"], 3), BigMath.frexp(BigDecimal::NAN)]
 p [BigMath.sin(BigDecimal::NAN, 10), BigMath.cos(BigDecimal::INFINITY, 10), BigMath.sinh(BigDecimal::INFINITY, 10), BigMath.cosh(-BigDecimal::INFINITY, 10)]
+# far from zero: e and 1 / e are exponents apart; huge negative expm1; a Float exponent
+p [BigMath.sinh(b["1e9"], 15), BigMath.cosh(b["-1e9"], 15), BigMath.tanh(b["1e9"], 15), BigMath.tanh(b["-50"], 20), BigMath.sinh(b["60"], 20)]
+p [BigMath.expm1(b["-1e400"], 15), BigMath.expm1(b["-40"], 20), BigMath.ldexp(b["0.01"], 1.5), BigMath.ldexp(b["0.01"], 2)]
+show { BigMath.ldexp(b["0.01"], "1") }
 show { BigMath.asin(b["2"], 10) }
 show { BigMath.acosh(b["0.5"], 10) }
 show { BigMath.atanh(b["1.5"], 10) }

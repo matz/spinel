@@ -13516,8 +13516,8 @@ static void emit_struct_members_ctors(Compiler *c, const char *const *texts, int
 /* The constructor's call of class cid's initialize, init (of class initcls), up to its open parenthesis: the
    version entry of the constructor's count where the record leaves the initialize the class ends with to the run
    (cplan_hook_target with no construction), else the method itself; a construction of another count runs its own
-   entry on the object it allocates (ctor_site_allocates). Both the by-value and the heap constructor call it, the
-   receiver (`&self`, `self`) after it. */
+   entry on the object it allocates (ctor_site_allocates). The by-value, the heap and the Struct constructor call it,
+   the receiver (`&self`, `self`) after it. */
 static void emit_ctor_init_callee(Compiler *c, int cid, int init, int initcls, Buf *b) {
   if (c->scopes[init].entry || c->scopes[init].version_n) buf_printf(b, "  %s(", mc_method(c, &c->scopes[init]));
   else buf_printf(b, "  sp_%s_initialize(", c->classes[initcls].c_name);
@@ -13579,8 +13579,7 @@ void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b) {
          cast to the ancestor's struct type. (For a direct definition
          sinit_def == cid and this is unchanged.) */
       if (!si->yields) {
-        if (si->version_n) buf_printf(b, "  %s(", mc_method(c, si));
-        else buf_printf(b, "  sp_%s_initialize(", c->classes[sinit_def].c_name);
+        emit_ctor_init_callee(c, cid, sinit, sinit_def, b);
         if (sinit_def != cid) buf_printf(b, "(sp_%s *)", c->classes[sinit_def].c_name);
         buf_puts(b, "self");
         for (int i = 0; i < si->nparams; i++) buf_printf(b, ", lv_%s", si->pnames[i]);

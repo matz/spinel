@@ -1258,6 +1258,12 @@ spinel: 1 refusal, nothing written
 == test/reject/fwd_new_class_value_record_tap_splat.rb [promote] rc=1
 spinel: test/reject/fwd_new_class_value_record_tap_splat.rb:11: `...` forwarded to `new` on a class value, where an initialize takes keywords and a Struct or Data class could be constructed
 spinel: 1 refusal, nothing written
+== test/reject/hash_values_obj_array_arg_runs_code.rb [default] rc=1
+spinel: test/reject/hash_values_obj_array_arg_runs_code.rb:14: unsupported call: node N (CallNode `last`) recv=CallNode/ty1000002 argc=1 arg0ty3
+spinel: 1 refusal, nothing written
+== test/reject/hash_values_obj_array_arg_runs_code.rb [promote] rc=1
+spinel: test/reject/hash_values_obj_array_arg_runs_code.rb:14: unsupported call: node N (CallNode `last`) recv=CallNode/ty1000002 argc=1 arg0ty3
+spinel: 1 refusal, nothing written
 == test/reject/include_module_from_expression.rb [default] rc=1
 spinel: test/reject/include_module_from_expression.rb:9: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
 == test/reject/include_module_from_expression.rb [promote] rc=1

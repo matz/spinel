@@ -12706,13 +12706,23 @@ int infer_default_param_types(Compiler *c) {
         else if (!is_arr && c->hash_want && elit < c->node_cap) {
           TyKind w = c->hash_want[elit];
           if (hp->rbs_seeded) {
-            if (ty_is_hash(hp->type)) {
+            /* A store through a box widened the literal to the general Hash
+               (infer_hash_aset_call, from the settled types): a key or value
+               the seed's form cannot hold, such as an Integer past 64 bits.
+               Set back to the seed, the store widened it again on every
+               round. Let the seed give way below (param_seed_holds), as a
+               non-empty default's does. Before any store has widened a Hash,
+               the literal's kind is the key sites' guess, which the
+               signature corrects. */
+            int store_widened = ty_is_hash(hp->type) && hp->type != TY_POLY_POLY_HASH &&
+                                w == TY_POLY_POLY_HASH && pivs_hash_stores_widened(c) > 0;
+            if (ty_is_hash(hp->type) && !store_widened) {
               if (w != hp->type) { comp_set_hash_want(c, elit, hp->type); changed = 1; }
               if (c->empty_hash_recv && c->empty_hash_recv[elit] && hp->type != TY_STR_POLY_HASH) {
                 comp_set_empty_hash_recv(c, elit, 0); changed = 1;
               }
             }
-            continue;
+            if (!store_widened) continue;
           }
           if (ty_is_hash(hp->type)) {
             if (w == TY_UNKNOWN && hp->why.node == dv && hp->why.reason)

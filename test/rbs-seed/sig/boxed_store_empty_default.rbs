@@ -1,0 +1,3 @@
+class BoxedEmptyDefaultWriter
+  def self.fill: (?Hash[String, Integer] attrs) -> untyped
+end

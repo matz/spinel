@@ -380,7 +380,9 @@ class BigDecimal < Numeric
             break
           end
           break unless __digit?(c)
-          eval_exp = eval_exp * 10 + (c - 48) if eval_exp < 100_000_000_000_000_000
+          # (past 10**8 the exponent stops growing: far beyond any value
+          # the digit arrays could hold, and inside a 32-bit Integer)
+          eval_exp = eval_exp * 10 + (c - 48) if eval_exp < 100_000_000
           ne += 1
           j += 1
         end
@@ -962,6 +964,9 @@ class BigDecimal < Numeric
   # CRuby's BIGDECIMAL_DOUBLE_FIGURES (1 + DBL_DIG).
   def self.double_fig = 16
 
+  # The largest Integer: 2**63 - 1, or 2**31 - 1 on a 32-bit build.
+  EXP_MAX = ((1 << (0.size * 8 - 2)) - 1) * 2 + 1
+
   # self * 10 ** i, exactly
   def _decimal_shift(i)
     return self if @kind != 0 || @sign == 0
@@ -1060,9 +1065,10 @@ class BigDecimal < Numeric
         n <<= 1
         break if n > int_part
         xn *= xn
-        # an exponent past 64 bits overflows or underflows
+        # an exponent past the Integer range overflows or underflows (the
+        # gem tests against 2**63 - 1, which is EXP_MAX on a 64-bit build)
         e = xn.exponent.abs - 1
-        if e > 0 && int_part / n >= 0x7FFFFFFFFFFFFFFF / e
+        if e > 0 && int_part / n >= EXP_MAX / e
           r = (xn.exponent > 0) != neg ? BigDecimal::INFINITY : BigDecimal(0)
           return int_part.even? || x > 0 ? r : -r
         end
@@ -1143,41 +1149,32 @@ end
 # BigDecimal is taken whole (digits does not round it), a Float is its
 # shortest decimal kept to 16 digits or, given digits (at most 16), rounded
 # to them, and a Rational is numerator.div(denominator, digits), which it
-# cannot omit. exception: false answers nil where it would raise.
+# cannot omit.
+#
+# exception: false is refused rather than modelled: answering nil would
+# make every BigDecimal() result in a program nilable, and every method
+# called on one a run-time dispatch.
 def BigDecimal(v, *args, exception: true)
   raise ArgumentError, "wrong number of arguments (given #{args.length + 1}, expected 1..2)" if args.length > 1
-  BigDecimal.__convert(v, args.length == 1 ? BigDecimal.__digits_arg(args[0]) : -1, exception)
+  raise ArgumentError, "BigDecimal(..., exception: false) is not supported by Spinel's bigdecimal" unless exception
+  BigDecimal.__convert(v, args.length == 1 ? BigDecimal.__digits_arg(args[0]) : -1)
 end
 
 class BigDecimal
-  # The body of BigDecimal(); digs is -1 when omitted. bigdecimal/util's
-  # to_d methods call this rather than BigDecimal(), which a method of a
-  # reopened Integer or String cannot reach in Spinel yet.
-  def self.__convert(v, digs, exception)
-    if v.nil? || v == true || v == false
-      return nil unless exception
-      raise TypeError, "can't convert #{v.inspect} into BigDecimal"
-    end
+  # The body of BigDecimal(); digs is -1 when omitted. It always answers
+  # a BigDecimal or raises. bigdecimal/util's to_d methods call this
+  # rather than BigDecimal(), which a method of a reopened Integer or
+  # String cannot reach in Spinel yet.
+  def self.__convert(v, digs)
+    raise TypeError, "can't convert #{v.inspect} into BigDecimal" if v.nil? || v == true || v == false
     return v if v.is_a?(BigDecimal)
     return __parse(v.to_s) if v.is_a?(Integer)
-    if v.is_a?(Float)
-      return nil if !exception && digs > double_fig
-      return __from_float(v, digs < 0 ? 0 : digs)
-    end
+    return __from_float(v, digs < 0 ? 0 : digs) if v.is_a?(Float)
     if v.is_a?(Rational)
-      if digs < 0
-        return nil unless exception
-        raise ArgumentError, "can't omit precision for a Rational."
-      end
+      raise ArgumentError, "can't omit precision for a Rational." if digs < 0
       return __from(v.numerator).div(__from(v.denominator), digs)
     end
-    if v.is_a?(String)
-      b = __scan(v, true)
-      return b unless b.nil?
-      return nil unless exception
-      raise ArgumentError, "invalid value for BigDecimal(): \"#{v}\""
-    end
-    return nil unless exception
+    return __parse(v) if v.is_a?(String)
     raise TypeError, "can't convert #{v.class} into BigDecimal"
   end
 end

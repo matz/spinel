@@ -1,4 +1,4 @@
-[0.1e1, 0.1099511627776e13, -0.5e1, 0.0, 0.0]
+[0.1e1, 0.123456789e10, -0.5e1, 0.0, 0.0]
 [0.1e0, 0.1e0, 0.1e1, 0.3333333333333333e0, 0.333e0, -0.0, NaN, Infinity, 0.1e21, 0.15e-19, 0.12e3, 0.1e0]
 ArgumentError: precision too large.
 ArgumentError: negative precision
@@ -13,7 +13,7 @@ TypeError: can't convert nil into BigDecimal
 TypeError: can't convert true into BigDecimal
 TypeError: can't convert Symbol into BigDecimal
 TypeError: can't convert Array into BigDecimal
-[nil, nil, 0.15e1, nil, nil, 0.12e2]
+[0.12e2, 0.15e1]
 ["#12", 0.12e2]
 ["1d3", 0.1e4]
 ["1D-2", 0.1e-1]

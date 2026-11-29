@@ -9,7 +9,7 @@ require "bigdecimal"
 class Integer < Numeric
   # The Integer as a BigDecimal.
   def to_d
-    BigDecimal.__convert(self, -1, true)
+    BigDecimal.__convert(self, -1)
   end
 end
 
@@ -17,7 +17,7 @@ class Float < Numeric
   # The Float as a BigDecimal: its shortest decimal (kept to 16 digits),
   # or rounded to precision significant digits (at most 16).
   def to_d(precision = 0)
-    BigDecimal.__convert(self, BigDecimal.__digits_arg(precision), true)
+    BigDecimal.__convert(self, BigDecimal.__digits_arg(precision))
   end
 end
 
@@ -53,7 +53,7 @@ class Rational < Numeric
   # The Rational to precision significant digits (0: as BigDecimal#/
   # carries them).
   def to_d(precision = 0)
-    BigDecimal.__convert(self, BigDecimal.__digits_arg(precision), true)
+    BigDecimal.__convert(self, BigDecimal.__digits_arg(precision))
   end
 end
 

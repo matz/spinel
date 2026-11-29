@@ -4859,9 +4859,12 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
        window spans versions asks the entry of its count, as such a call
        does (call_target): one whose else arm answers for none where it may
        run before any version, new_init_none_note); not for an arm of a
-       class the construction never builds, whose entry nothing reaches */
-    const Scope *in = m->why == MLW_MANY && c->ver_built ? comp_scope_of(c, id) : NULL;
-    if (in && comp_scope_may_run(c, (int)(in - c->scopes)) && is_initialize_name(name) && ver_ctor_count(c, id) != -2 && ver_ctor_may_build(c, id, ci)) {
+       class the construction never builds, whose entry nothing reaches,
+       nor over a chain of fewer than two versions or one the record does
+       not hold (nv), where the build asks no entry either (ver_need) */
+    const Scope *in = m->why == MLW_MANY && nv >= 2 && c->ver_built ? comp_scope_of(c, id) : NULL;
+    if (in && comp_scope_may_run(c, (int)(in - c->scopes)) && is_initialize_name(name) && ver_ctor_count(c, id) != -2 &&
+        ver_ctor_may_build(c, id, ci)) {
       int ar = ver_call_arity(c, id, ci, 0, name, tm);
       if (ver_entry_ix(c, VER_ENTRY_CHAIN, 0, ci, 0, name, ar, VF_NONE) < 0)
         ver_absent_note(c, ci, 0, name, tm, ar, 0, !new_init_meets_none(c, id, ci), VF_NONE);

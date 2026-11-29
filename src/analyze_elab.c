@@ -13570,6 +13570,70 @@ static int lr_frame_builder(const NodeTable *nt, int frame) {
   return (k == NK_ConstantWriteNode || k == NK_LocalVariableWriteNode) && class_def_is_record_call(nt, nt_ref(nt, frame, "value"));
 }
 
+/* A guard of the hook's body on the includer's method table, `base.include M
+   unless base.method_defined?(:m)` (`if` too; public_method_defined?
+   likewise): the question is of the class the hook fires on, at the mixin,
+   which the record answers there -- a method the class holds or inherits,
+   public or protected (a private one is not defined to method_defined?), or
+   none. The predicate becomes the literal, which the walk reads as no
+   condition (nt_pred_const): the mixin under it surely runs, or surely does
+   not, and a capture of m on the class binds through it. One the record
+   cannot decide (a def under a condition, a visibility word the run decides)
+   stays a condition, as before. Only a guard among the body's own
+   statements, on the parameter, with a literal name and the default inherit,
+   is asked, of a class whose singleton the record shows no method_defined?
+   of its own on; a name every object answers is the core's table, not the
+   record's, and is left alone. The record shows the class as the mixin
+   finds it, so only the guards ahead of any statement of the hook that
+   calls anything (an include ahead of the guard may bring the method, a
+   call may define it) are answered; the ones after such a statement stay
+   conditions, as do the guards of a hook a statement fires among other
+   modules' (`include A, B`: B's hook runs first). */
+static void lr_hook_guard_fold_stmt(Compiler *c, int s, const char *param, int cls, LoadPoint p) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NodeKind k = nt_kind(nt, s);
+  if (k != NK_IfNode && k != NK_UnlessNode) return;
+  int e = nt_ref(nt, s, "predicate");
+  if (e < 0 || nt_kind(nt, e) != NK_CallNode || nt_ref(nt, e, "block") >= 0) return;
+  const char *nm = nt_str(nt, e, "name");
+  int pub = nm && sp_streq(nm, "public_method_defined?");
+  if (!nm || (!pub && !sp_streq(nm, "method_defined?"))) return;
+  int r = nt_ref(nt, e, "receiver");
+  if (r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode || !nt_str(nt, r, "name") ||
+      !sp_streq(nt_str(nt, r, "name"), param)) return;
+  int args = nt_ref(nt, e, "arguments"), ac = 0;
+  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
+  if (!av || ac < 1 || ac > 2 || (ac == 2 && nt_kind(nt, av[1]) != NK_TrueNode)) return;
+  const char *m = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") :
+                  nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+  if (!m || builtin_object_method_known(m)) return;
+  /* (a class that defines the predicate itself answers it itself) */
+  if (elab_method_at(c, cls, nm, 1, p, NULL) != ELAB_NO) return;
+  int o = elab_method_at(c, cls, m, 0, p, NULL), ans;
+  if (o == ELAB_NO) ans = 0;
+  else if (o == ELAB_YES) {
+    int vis = elab_method_vis_at(c, cls, m, 0, p);
+    if (vis < 0) return;
+    ans = pub ? vis == SP_VIS_PUBLIC : vis != SP_VIS_PRIVATE;
+  }
+  else return;
+  comp_def_asked_add(c, m);
+  nt_node_reset(nt, e, ans ? "TrueNode" : "FalseNode");
+}
+
+static void lr_hook_guard_fold(Compiler *c, int body, const char *param, int cls, LoadPoint p) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n = 0, one = body;
+  const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  if (!st) { st = &one; n = body >= 0; }
+  for (int i = 0; i < n; i++) {
+    lr_hook_guard_fold_stmt(c, st[i], param, cls, p);
+    /* (a statement that calls anything may have changed the class's table:
+       the guards after it ask of a class the record does not show) */
+    if (nt_subtree_has_kind(nt, st[i], NK_CallNode)) break;
+  }
+}
+
 /* The hook a mixin event v fires, after the mixin statement node in the body
    of frame (a class or module header), at point p: the version live on the
    module's singleton there (lr_hook_live) or none. A `def self.<hook>(base)`
@@ -13626,6 +13690,13 @@ static void lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Lo
   if (hb < 0) return;   /* an empty hook: nothing to run */
   int clone = nt_clone_subtree(nt, hb);
   if (clone < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  /* (a statement that mixes in several modules fires their hooks in turn,
+     the last module's first, before the walk records any: a guard of one may
+     ask after another's include, so only a lone module's hook is folded;
+     before the parameter's reads become the class's name) */
+  int ma = nt_ref(nt, node, "arguments"), mn = 0;
+  const int *mv = ma >= 0 ? nt_arr(nt, ma, "arguments", &mn) : NULL;
+  if (mv && mn == 1 && nt_kind(nt, mv[0]) != NK_SplatNode) lr_hook_guard_fold(c, clone, param, v->cls, p);
   InclSubst is = { param, NULL, v->arg, hdr, base };
   incl_subst(c, nt, clone, &is, 1);
   const char *hl = nt_str(nt, dn, "locals");

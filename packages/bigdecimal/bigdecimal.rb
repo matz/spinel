@@ -508,7 +508,7 @@ class BigDecimal < Numeric
   # zeros.
   def __round_sig(n)
     return self if n == 0 || @kind != 0 || @sign == 0 || @digits.length <= n
-    round(n - exponent, ROUND_HALF_UP)
+    __round_places(n - exponent, ROUND_HALF_UP)
   end
 
   # A digit count as CRuby's check_int_precision reads it.
@@ -651,14 +651,16 @@ class BigDecimal < Numeric
   # truncated, anything else through to_int, which must answer an
   # Integer; nil and the rest are a TypeError, before any value is looked
   # at.
+  # (Every return goes through to_i: Spinel types a returned parameter by
+  # what callers pass, so `return n` would hand back a poly value, and the
+  # exponents and digit arrays computed from it would all be poly.)
   def self.__precision(n)
-    return n if n.is_a?(Integer)
-    return n.to_i if n.is_a?(Float)
+    return n.to_i if n.is_a?(Integer) || n.is_a?(Float)
     raise TypeError, "no implicit conversion from nil to integer" if n.nil?
     raise TypeError, "no implicit conversion of #{n.class} into Integer" unless n.respond_to?(:to_int)
     i = n.to_int
-    raise TypeError, "can't convert #{n.class} to Integer (#{n.class}#to_int gives #{i.class})" unless i.is_a?(Integer)
-    i
+    return i.to_i if i.is_a?(Integer)
+    raise TypeError, "can't convert #{n.class} to Integer (#{n.class}#to_int gives #{i.class})"
   end
 
   # round(), round(n) and round(n, mode). No argument, or a single n < 1,
@@ -691,7 +693,17 @@ class BigDecimal < Numeric
       raise FloatDomainError, __domain_msg if to_int
       return self
     end
-    return to_int ? 0 : BigDecimal.__zero(__signbit) if @sign == 0
+    r = __round_places(n, mode)
+    to_int ? r.to_i : r
+  end
+
+  # This finite value rounded to n decimal places in mode: always a
+  # BigDecimal, so the arithmetic built on it (/, add, the digit-taking
+  # methods) answers one type where round's Integer-or-BigDecimal would
+  # make every result a poly value.
+  def __round_places(n, mode)
+    return self if @kind != 0
+    return BigDecimal.__zero(__signbit) if @sign == 0
     # CRuby rounds from a base-1e9 digit array, so when the rounding
     # position falls left of the first stored group -- the value is far
     # below the unit -- every mode but CEILING and FLOOR truncates to zero,
@@ -699,14 +711,13 @@ class BigDecimal < Numeric
     # before the decimal point) and 9 is its BASE_FIG on a 64-bit build.
     exp10 = @digits.length + @exp
     if n + 9 * ((exp10 + 8) / 9) < 0
-      return 0 if to_int
       return BigDecimal.new(1, [1], -n) if mode == ROUND_CEILING && @sign > 0
       return BigDecimal.new(-1, [1], -n) if mode == ROUND_FLOOR && @sign < 0
       return BigDecimal.__zero(@sign)
     end
     # value * 10 ** n is M * 10 ** (exp + n); a nonnegative power is already
     # on a rounding boundary, so nothing drops.
-    return to_int ? to_i : self if @exp + n >= 0
+    return self if @exp + n >= 0
     drop = -(@exp + n)
     q = drop < @digits.length ? @digits[drop, @digits.length - drop] : []
     v = drop <= @digits.length ? @digits[drop - 1] : 0
@@ -733,13 +744,9 @@ class BigDecimal < Numeric
       end
     end
     out = inc ? BigDecimal.__add_mag(q, [1]) : q
-    if out.length == 0
-      return 0 if to_int
-      # a negative that rounds to zero is -0.0, as in CRuby
-      return BigDecimal.__zero(@sign)
-    end
-    result = BigDecimal.new(@sign, out, -n)
-    to_int ? result.to_i : result
+    # a negative that rounds to zero is -0.0, as in CRuby
+    return BigDecimal.__zero(@sign) if out.length == 0
+    BigDecimal.new(@sign, out, -n)
   end
 
   # floor(), ceil() and truncate() answer an Integer; given n they answer a
@@ -753,7 +760,7 @@ class BigDecimal < Numeric
     return round(args[0], mode) if args.length == 1
     raise FloatDomainError, __domain_msg if @kind != 0
     return 0 if @sign == 0
-    round(0, mode).to_i
+    __round_places(0, mode).to_i
   end
 
   # nil when either side is NaN, as for a non-number
@@ -1020,19 +1027,21 @@ class BigDecimal < Numeric
     return BigDecimal.__from(x) if x.is_a?(Integer) || x.is_a?(Float)
     if x.is_a?(Rational)
       d = prec > 2 * double_fig ? prec : 2 * double_fig
-      return BigDecimal.__from(x.numerator).div(BigDecimal.__from(x.denominator), d)
+      return BigDecimal.__from(x.numerator).__quotient(BigDecimal.__from(x.denominator), d)
     end
     raise ArgumentError, "#{x.inspect} can't be coerced into BigDecimal"
   end
 
   # The gem's Internal.coerce_validate_prec.
   def self.__validate_prec(prec, name, accept_zero)
-    unless prec.is_a?(Integer)
-      raise TypeError, "no implicit conversion of #{prec.class} into Integer" unless prec.respond_to?(:to_int)
-      original = prec
-      prec = prec.to_int
-      raise TypeError, "can't convert #{original.class} to Integer" unless prec.is_a?(Integer)
-    end
+    return __prec_range(prec.to_i, name, accept_zero) if prec.is_a?(Integer)
+    raise TypeError, "no implicit conversion of #{prec.class} into Integer" unless prec.respond_to?(:to_int)
+    i = prec.to_int
+    return __prec_range(i.to_i, name, accept_zero) if i.is_a?(Integer)
+    raise TypeError, "can't convert #{prec.class} to Integer"
+  end
+
+  def self.__prec_range(prec, name, accept_zero)
     if accept_zero
       raise ArgumentError, "Negative precision for #{name}" if prec < 0
     else
@@ -1213,7 +1222,7 @@ class BigDecimal
     return __from_float(v, digs < 0 ? 0 : digs) if v.is_a?(Float)
     if v.is_a?(Rational)
       raise ArgumentError, "can't omit precision for a Rational." if digs < 0
-      return __from(v.numerator).div(__from(v.denominator), digs)
+      return __from(v.numerator).__quotient(__from(v.denominator), digs)
     end
     return __parse(v) if v.is_a?(String)
     raise TypeError, "can't convert #{v.class} into BigDecimal"
@@ -1269,7 +1278,7 @@ module BigMath
     while true
       n = prec2 + x.exponent - y.exponent + x2.exponent
       break if n <= 0 || x.zero?
-      x = x.mult(x2.round(n - x2.exponent, BigDecimal::ROUND_HALF_UP), n)
+      x = x.mult(x2.__round_places(n - x2.exponent, BigDecimal::ROUND_HALF_UP), n)
       y = y.add(x.div(2 * i + 1, n), prec2)
       i += 1
     end
@@ -1307,7 +1316,7 @@ module BigMath
 
     # exp(x) = exp(small_prec_part + small_abs_part)
     #        = exp(small_prec_part) * exp(small_abs_part)
-    x_small_prec = x.round(Integer.sqrt(prec2), BigDecimal::ROUND_HALF_UP)
+    x_small_prec = x.__round_places(Integer.sqrt(prec2), BigDecimal::ROUND_HALF_UP)
     y = __exp_taylor(x_small_prec, prec2).mult(__exp_taylor(x.sub(x_small_prec, prec2), prec2), prec2)
 
     # exp(x * 10**k) = exp(x * 10**(k - 1)) ** 10

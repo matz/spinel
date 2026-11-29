@@ -9348,10 +9348,10 @@ int class_value_escapes(Compiler *c, int cid) {
 }
 
 /* Mark in `set` each class the value of `v` can be, when every value it can
-   take is a constant naming a class: through parentheses, the branches of
-   an if, unless, case or case/in, a begin (its body, rescue clauses and
-   else) and the rescue modifier, and either side of `||` or `&&`. 0 when
-   some value can be anything else. */
+   take is a constant naming a class or a class builder's call: through
+   parentheses, the branches of an if, unless, case or case/in, a begin (its
+   body, rescue clauses and else) and the rescue modifier, and either side
+   of `||` or `&&`. 0 when some value can be anything else. */
 typedef struct {
   Compiler *c;
   char *set;
@@ -9359,14 +9359,15 @@ typedef struct {
 } ClassSetLeaves;
 
 static int recv_class_set_at(Compiler *c, int recv, char *set, int depth);
-/* One value position: a constant naming a class marks it, a builtin class's
-   constant, nil and a local whose writes are such values mark what they
-   hold, and anything else (a nil by absence too) fails the walk. */
+/* One value position: a constant naming a class or a builder's call marks it,
+   a builtin class's constant, nil and a local whose writes are such values
+   mark what they hold, and anything else (a nil by absence too) fails the
+   walk. */
 static int class_set_leaf(const VpLeaf *leaf, void *ud) {
   ClassSetLeaves *k = ud;
   const NodeTable *nt = k->c->nt;
   if (leaf->kind == VPK_EXPR &&
-      (nt_is_const_ref_kind(nt_kind(nt, leaf->node)))) {
+      nt_is_const_ref_kind(nt_kind(nt, leaf->node))) {
     int ci = const_node_class_index(k->c, leaf->node);
     if (ci >= 0) {
       k->set[ci] = 1;
@@ -9393,6 +9394,16 @@ static int class_set_leaf(const VpLeaf *leaf, void *ud) {
     for (int i = 0; ok && i < k->c->nclasses; i++) if (sub[i]) k->set[i] = 1;
     free(sub);
     if (ok) return 0;
+  }
+  /* (a class builder's call, `Class.new(K)`: the class it makes, each
+     evaluation's of its site class's code, cplan_class_new) */
+  if (leaf->kind == VPK_EXPR) {
+    int ci = -1;
+    cplan_class_new(k->c, leaf->node, &ci);
+    if (ci >= 0) {
+      k->set[ci] = 1;
+      return 0;
+    }
   }
   k->ok = 0;
   return 1;

@@ -4952,7 +4952,9 @@ int cplan_init_call_void(Compiler *c, int id) {
    parameters stands for them, it is defined more than once in the class
    that holds it (a chain of one each, a subclass's over its parent's, is
    the table's to answer), and the constructions asked an entry over the
-   versions (ver_entries_build)? Not an arm for a class the construction
+   versions (ver_entries_build), of ci or of that class: a construction of
+   a class whose own constructions asked none, an anonymous subclass's
+   (`Class.new(K).new(5)`), runs the same versions? Not an arm for a class the construction
    never builds (ver_ctor_may_build): the arms of a `new` on a Class value
    cover every class (cplan_new_arm_initialize). */
 static int ctor_init_unfit(Compiler *c, int id, int ci, int initm) {
@@ -4960,10 +4962,11 @@ static int ctor_init_unfit(Compiler *c, int id, int ci, int initm) {
   if (id < 0 || initm < 0 || ver_plain_arity(c, initm, 0) == c->scopes[initm].nparams || !ver_ctor_may_build(c, id, ci)) return 0;
   if (cplan_hook_target(c, id, ci, "initialize", &ml) != initm || ml.kind != ML_TABLE || ml.why == MLW_HELD) return 0;
   ElabVersion vs[VER_MAX_ARMS];
-  if (elab_history_versions(c, ml.def_class >= 0 ? ml.def_class : ci, 0, "initialize", vs, VER_MAX_ARMS) < 2) return 0;
+  int hold = ml.def_class >= 0 ? ml.def_class : ci;
+  if (elab_history_versions(c, hold, 0, "initialize", vs, VER_MAX_ARMS) < 2) return 0;
   for (int i = 0; i < c->nver_entries; i++) {
     const struct VerEntry *e = &c->ver_entries[i];
-    if (e->cls == ci && !e->sg && !e->guard && e->scope >= 0 && is_initialize_name(e->name)) return 1;
+    if ((e->cls == ci || e->cls == hold) && !e->sg && !e->guard && e->scope >= 0 && is_initialize_name(e->name)) return 1;
   }
   return 0;
 }

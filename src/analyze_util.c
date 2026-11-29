@@ -5346,6 +5346,8 @@ int is_handler_proc_block(Compiler *c, int id) {
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
   if (!name) return 0;
+  /* the block of a bare `fork` runs in the child as the proc it is (sp_kernel_fork_blk) */
+  if (sp_streq(name, "fork") && recv < 0) return 1;
   if (sp_streq(name, "at_exit") || sp_streq(name, "trap")) {
     if (recv < 0) return 1;
     NodeKind hrk = nt_kind(nt, recv);

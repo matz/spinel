@@ -16467,7 +16467,7 @@ static int block_kept_by_builtin(const char *name) {
     "proc", "lambda", "define_method", "define_singleton_method", "new",
     "instance_exec", "instance_eval", "class_exec", "module_exec",
     "class_eval", "module_eval", "to_enum", "enum_for", "at_exit", "trap",
-    "define_finalizer", NULL };
+    "define_finalizer", "fork", NULL };
   return str_in(name, keep);
 }
 

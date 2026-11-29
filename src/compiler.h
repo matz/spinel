@@ -2099,6 +2099,13 @@ typedef struct {
      answers for self or hands the name on */
   unsigned char *scope_super_facts;
   int nscope_super_facts;
+  /* compute_reachable's runs past the send desugars (its typed runs): from the first, Scope.reachable counts the
+     methods a send reaches, as the sends are calls by then */
+  int reach_passes;
+  /* whether code the program may run names NameError or NoMethodError: 0 unasked, 1 no, 2 yes, as of reach pass
+     names_name_error_at (analyze_infer.c, an_program_names_name_error) */
+  unsigned char names_name_error;
+  int names_name_error_at;
   /* ...by name: ver_ix chains the entries of one (class, side, name, parameter
      count) and ver_names one scope-holding entry of each name (ver_entries_index) */
   int *ver_ix, *ver_ix_next, *ver_names, *ver_names_next;

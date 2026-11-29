@@ -2656,17 +2656,26 @@ int an_program_builds_methods(Compiler *c) {
   return memo;
 }
 
-/* Does the program name NameError or NoMethodError at all? A boxed value's
-   #name is then a Symbol or nil for one of them, beside a class's String. */
+/* Does code the program may run name NameError or NoMethodError at all? A
+   boxed value's #name is then a Symbol or nil for one of them, beside a
+   class's String. A method no call reaches, once reachability counts the
+   methods a send reaches (Compiler.reach_passes: past the send desugars),
+   runs none: a guard entry nothing calls holds its no-method arm's
+   NoMethodError, which no run raises. Each reach pass asks anew, as its
+   reachability may differ from the one before. */
 int an_program_names_name_error(Compiler *c) {
-  static const NodeTable *memo_nt = NULL; static int memo = 0;
-  if (memo_nt == c->nt) return memo;
-  memo_nt = c->nt; memo = 0;
+  if (c->names_name_error && c->names_name_error_at == c->reach_passes) return c->names_name_error == 2;
+  int memo = 0;
   for (int id = 0; id < c->nt->count && !memo; id++) {
     if (!nt_is_const_ref_kind(nt_kind(c->nt, id))) continue;
+    int si = c->reach_passes && id < c->node_cap ? c->nscope[id] : 0;
+    const Scope *sc = si > 0 && si < c->nscopes ? &c->scopes[si] : NULL;
+    if (sc && sc->def_node >= 0 && sc->name && !sc->reachable && !sc->is_proc_form) continue;
     const char *n = key_name(c, id);
     if (n && (sp_streq(n, "NameError") || sp_streq(n, "NoMethodError"))) memo = 1;
   }
+  c->names_name_error = memo ? 2 : 1;
+  c->names_name_error_at = c->reach_passes;
   return memo;
 }
 

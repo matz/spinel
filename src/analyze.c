@@ -1956,6 +1956,7 @@ void compute_reachable(Compiler *c, int typed) {
   }
   free(scope_calls); free(sc_n); free(sc_cap); free(queue);
   mtab_leave(c);
+  if (typed) c->reach_passes++;
 }
 
 /* Mark each user class whose exact cls_id can appear at runtime. A poly value

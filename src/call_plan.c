@@ -14101,14 +14101,14 @@ static int ver_builtin_instance_answers(Compiler *c, int cls, const char *name, 
    facts, that a super from the class's method reaches as the call on self (cplan_object_self_path, BSP_OBJECT)?
    The else arm is the call such a super is lowered to (lower_builtin_supers, which runs before the entries are
    made): the builtin's own on self (builtin_only), its answer the builtin's. Not one that reads its block where the
-   entry takes none (blk 0: tap, whose block the call would not hand on). (A Kernel row's name, private, is the
-   row's: ver_kernel_row_behind) */
+   entry takes none (blk 0: tap, whose block the call would not hand on), but then, whose call without one answers
+   an Enumerator, the builtin's own form. (A Kernel row's name, private, is the row's: ver_kernel_row_behind) */
 static int ver_object_builtin_answers(Compiler *c, int cls, const char *name, int ar, int blk) {
   const char *root = cls >= 0 ? cu_class_root(c, cls) : NULL, *le, *he;
   int lo, hi;
   return root && is_object_base_name(root) && !bop_kernel_answers(name, -1, 0) && elab_class_kernel(c, cls) == KERN_HAS &&
          builtin_object_method_known(name) && builtin_class_arity_spec("Object", name, &lo, &hi, &le, &he) && ar >= lo && ar <= hi &&
-         (blk || !object_method_reads_block(name)) && cplan_object_self_path(c, cls, 0, name, NULL);
+         (blk || !object_method_reads_block(name) || is_then_alias(name)) && cplan_object_self_path(c, cls, 0, name, NULL);
 }
 static int ver_builtin_chain(Compiler *c, int cls, int sg, const char *name, int ar, int blk) {
   if (sg && (bop_class_answers(name, ar, blk) || elab_record_class_of(c, cls) >= 0)) return 0;

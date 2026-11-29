@@ -1000,6 +1000,10 @@ int elab_history_versions(Compiler *c, int cls, int sg, const char *name, ElabVe
 /* ...and whether one of them is the method scope `scope` made of (its def
    or alias: LrDef.scope): 1, 0, or -1 with no record */
 int elab_history_holds_scope(Compiler *c, int cls, int sg, const char *name, int scope);
+/* ...and whether it holds a def or define_method in a body the walk does
+   not place (LrDef.unplaced: a class body in a lambda or a proc), of which
+   no version is made: 1, else 0 (also with no record) */
+int elab_history_unplaced_def(Compiler *c, int cls, int sg, const char *name);
 /* ...and whether main's history of `name` and Object's are one entry of
    Object's method table, each holding a version (a top-level def and a
    reopening of Object's): their versions write one cell, and a call on main

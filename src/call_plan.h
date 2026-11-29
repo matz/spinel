@@ -465,7 +465,8 @@ const char *vis_word_call(const NodeTable *nt, int id, int *skip);
    CT_REACH, CT_CAPTURE or CT_IMPLIED ask, or a name the call does not call
    itself. */
 typedef enum { ML_METHOD, ML_ENTRY, ML_NONE, ML_OBJECT, ML_TABLE, ML_SINGLETON, ML_ATTR, ML_BUILTIN } MlKind;
-/* why the table answers: no window, or an unplaced capture (UNPLACED); the
+/* why the table answers: no window, an unplaced capture, or a hook none
+   beside a def the record does not place (UNPLACED); the
    chain moves inside the window (MOVES); two or more versions, or a window
    with no version, and no entry (MANY); a version the plan cannot map
    (UNMAPPED); the record says no version while the table answers one,
@@ -964,9 +965,10 @@ int cplan_to_ary_method(Compiler *c, int id, int op, int cid);
    and call name one method; the arms of a `new` on a Class value, and its
    block decisions, ask cplan_new_arm_initialize, which may answer the
    table's for a class no run of the site can build. A none is ML_NONE
-   only where the class's constant holds nothing else; else it is
-   ML_TABLE (MLW_HELD), -1 still, as no answer of the tables proves
-   BasicObject's runs. A reader whose
+   only where the class's constant holds nothing else, else ML_TABLE
+   (MLW_HELD), and where no class of its chain defines the name in a body
+   the record does not place, else ML_TABLE (MLW_UNPLACED): -1 still, as
+   no answer of the tables proves BasicObject's runs. A reader whose
    receiver is a self in a class method asks with id -1, the table's
    answer: self may be a class under ci. ml may be NULL; its def_class is
    the class that holds the method, as comp_method_in_chain gives it. */

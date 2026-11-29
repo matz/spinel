@@ -10165,6 +10165,13 @@ int elab_history_holds_scope(Compiler *c, int cls, int sg, const char *name, int
     if (lr_is_version(&h->v[j]) && h->v[j].scope == scope) return 1;
   return 0;
 }
+int elab_history_unplaced_def(Compiler *c, int cls, int sg, const char *name) {
+  LoadRecord *r = c->lrec;
+  const LrHist *h = r && r->recorded ? lr_hist(r, cls, sg != 0, name, 0) : NULL;
+  for (int j = 0; h && j < h->n; j++)
+    if (h->v[j].unplaced && (h->v[j].kind == LR_DEF || h->v[j].kind == LR_DEFINE_METHOD)) return 1;
+  return 0;
+}
 int elab_main_object_one_entry(Compiler *c, const char *name) {
   LoadRecord *r = c->lrec;
   const LrHist *h = r && r->recorded ? lr_hist(r, LR_MAIN, 0, name, 0) : NULL;

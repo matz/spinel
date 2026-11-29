@@ -4797,14 +4797,26 @@ static void new_init_none_note(Compiler *c, int id, int ci, int mi) {
   int ar = 0;
   if (new_init_entry_none(c, id, ci, mi, &ar)) ver_absent_note(c, ci, 0, "initialize", mi, ar, 0, 0, VF_NONE);
 }
-/* A none answer m (ML_NONE) of class ci's hook: the class's only where
-   its constant holds nothing else. A constant the program also writes
-   with a value (`K = make` beside `class K`, make returning a Data or
-   Struct class) holds that value's class at run time, whose method the
-   tables of K need not hold: the answer is theirs, unproved. */
-static void hook_none_held(Compiler *c, int ci, MethodLookup *m) {
-  if (m->kind == ML_NONE && ci >= 0 && const_writes_hold_value(c, c->classes[ci].name))
+/* A none answer m (ML_NONE) of class ci's hook `name`: the class's only
+   where its constant holds nothing else and no class of its chain defines
+   the name where the load record cannot place it. A constant the program
+   also writes with a value (`K = make` beside `class K`, make returning a
+   Data or Struct class) holds that value's class at run time, whose method
+   the tables of K need not hold (MLW_HELD); a def in a class body inside a
+   lambda or a proc (elab_history_unplaced_def) makes no version, and may
+   have run (MLW_UNPLACED). Either way the answer is the tables', unproved:
+   BasicObject's is not shown to run. */
+static void hook_none_held(Compiler *c, int ci, const char *name, MethodLookup *m) {
+  if (m->kind != ML_NONE || ci < 0) return;
+  if (const_writes_hold_value(c, c->classes[ci].name)) {
     *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_HELD, .def_class = -1 };
+    return;
+  }
+  for (int a = ci; a >= 0; a = c->classes[a].parent)
+    if (elab_history_unplaced_def(c, a, 0, name)) {
+      *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_UNPLACED, .def_class = -1 };
+      return;
+    }
 }
 /* See call_plan.h. Class#new's initialize, or the initialize_copy a dup or
    clone runs on the copy (name): none where the record proves
@@ -4844,7 +4856,7 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
   /* (a siteless ask, which every reader of a class's constructions makes with id -1, answers the table's method:
      for a name with versions that is an unasked table line, as call_target's no-site ask reports one) */
   if (g_method_table_check && id < 0 && tm >= 0 && ct_versioned(c, tm, name)) mtab_table(c, id, ci, 0, name, MLW_UNASKED);
-  if (tm < 0) hook_none_held(c, ci, m);
+  if (tm < 0) hook_none_held(c, ci, name, m);
   if (tm < 0 || id < 0 || undef) return tm;
   /* (one version on the chain: the table's, the only one a site meets
      where there is one) */
@@ -4859,7 +4871,7 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
   int vi = -1, unplaced = elab_in_unplaced_block(c, id), absent = !unplaced && nv != 0 && new_init_absent(c, id, ci, name);
   if (absent) {
     *m = (MethodLookup){ .kind = ML_NONE, .def_class = -1 };
-    hook_none_held(c, ci, m);
+    hook_none_held(c, ci, name, m);
   }
   else if (nv == 1) vi = tm;
   else if (unplaced) *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_UNPLACED, .def_class = dc };

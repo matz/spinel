@@ -13129,7 +13129,8 @@ static int emit_new_arity_check(Compiler *c, int id, int ci, int argc, const int
      form: a splat's elements or keywords, counted as they run,
      emit_no_param_arity; the construction then passes it none. An answer
      the tables give unproved, as for a class whose constant also holds a
-     value (MLW_HELD), checks nothing here) */
+     value (MLW_HELD) or whose chain defines initialize where the record
+     cannot place it (MLW_UNPLACED), checks nothing here) */
   if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) {
     if (iml.kind != ML_NONE) return 0;
     Buf ab; memset(&ab, 0, sizeof ab);

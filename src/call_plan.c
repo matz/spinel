@@ -10294,18 +10294,59 @@ static int cplan_capture_gap(Compiler *c, int id) {
     if (!capture_live_at(c, sites[k], ci, name)) return 1;
   return n < 0;
 }
+/* Does the Method value of node v reach a use that runs it: a call of it
+   (is_call_alias's names), a block argument (`&m`), or an argument handed
+   on to a call but a reader's; through parentheses, through the proc its
+   to_proc or curry makes (is_proc_conversion_name), and through a local
+   it is written to, by each read of the local in its scope (depth: the
+   values followed, past 8 an answer of yes). Anything else runs nothing
+   here: a reader's call (`m.name`, `m.unbind`), a store, a value nothing
+   reads. */
+static int cplan_ctor_method_runs(Compiler *c, const int *par, int v, int depth) {
+  const NodeTable *nt = c->nt;
+  if (an_node_dropped(c, v)) return 0;
+  int p = par[v], n = 0;
+  for (; p >= 0 && nt_kind(nt, p) == NK_StatementsNode && par[p] >= 0 && nt_kind(nt, par[p]) == NK_ParenthesesNode; p = par[v]) {
+    const int *st = nt_arr(nt, p, "body", &n);
+    if (!n || st[n - 1] != v) return 0;
+    v = par[p];
+  }
+  NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_NONE;
+  if (pk == NK_CallNode) {
+    const char *nm = nt_str(nt, p, "name");
+    if (nt_ref(nt, p, "receiver") != v) return 0;
+    /* (its proc runs it where that runs) */
+    return is_call_alias(nm) || (is_proc_conversion_name(nm) && (depth >= 8 || cplan_ctor_method_runs(c, par, p, depth + 1)));
+  }
+  if (pk == NK_BlockArgumentNode) return 1;
+  /* (an argument of a reader's call, `m == K.method(:new)`, is read) */
+  if (pk == NK_ArgumentsNode) return par[p] < 0 || nt_kind(nt, par[p]) != NK_CallNode || !is_method_reader_name(nt_str(nt, par[p], "name"));
+  if (pk == NK_AssocNode && nt_ref(nt, p, "value") == v) return par[p] >= 0 && nt_kind(nt, par[p]) == NK_KeywordHashNode;
+  if (!comp_is_local_write(pk) || nt_ref(nt, p, "value") != v) return 0;
+  if (depth >= 8) return 1;
+  const char *vn = nt_str(nt, p, "name");
+  const Scope *sc = comp_scope_of(c, p);
+  if (!vn || !sc || cplan_ctor_method_runs(c, par, p, depth + 1)) return 1;
+  NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
+    const char *rn = nt_str(nt, r, "name");
+    if (rn && sp_streq(rn, vn) && comp_scope_of(c, r) == sc && cplan_ctor_method_runs(c, par, r, depth + 1)) return 1;
+  }
+  return 0;
+}
 /* Is capture id a Method of a program class's `new` that no class method
-   of the program's defines, whose value may run (cplan_method_value_runs):
+   of the program's defines, whose value runs (cplan_ctor_method_runs):
    Class#new, whose construction is made at each call site, has no compiled
    function the Method could bind (and calling it raised NoMethodError). A
-   value only read (its name, arity, owner) or never read runs nothing. */
+   value only read (its name, arity, owner, its unbind), stored, or never
+   read runs nothing here; a call of it under a branch the plan cannot
+   rule out is one that runs. */
 static int cplan_capture_ctor_unbound(Compiler *c, int id) {
   const char *name = NULL;
   int ci = nt_kind(c->nt, id) == NK_CallNode ? cm_capture_class(c, id, &name) : -1;
   if (ci < 0 || !name || !is_new_name(name) || call_target(c, -1, ci, name, CT_CMETHOD, NULL) >= 0 ||
       cplan_capture_absent(c, id, -1))
     return 0;
-  return cplan_method_value_runs(c, comp_parent_map(c), id, 1);
+  return cplan_ctor_method_runs(c, comp_parent_map(c), id, 0);
 }
 /* (does a builtin answer name for an instance of program class cid, or
    may it: one of Object's instance methods, public or private, as the

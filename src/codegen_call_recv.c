@@ -13297,7 +13297,12 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
         return 1;
       }
       if (target >= 0) {
-        if (sp_streq(name, "instance_of?")) {
+        /* (a split's class test asks the object's own class, mm_instance_of, which differs from the
+           class Ruby sees only where a singleton class may hold the object) */
+        if (is_instance_of_query(name) && nt_int(nt, argv[0], "class_test", 0) && cls_id_masquerades(c, cid)) {
+          buf_puts(b, "(("); emit_expr(c, recv, b); buf_printf(b, ")->cls_id == %d)", target);
+        }
+        else if (is_instance_of_query(name)) {
           /* a synthesized singleton subclass is instance_of? its parent
              (CRuby hides the singleton class) */
           if (cid >= 0 && cid < c->nclasses && !c->classes[cid].is_value_type &&

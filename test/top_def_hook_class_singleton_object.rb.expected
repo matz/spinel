@@ -1,0 +1,4 @@
+[:missing, :pv, [1]]
+[[:missing, :pv, [2]], [:missing, :pv, [2]], [:missing, :pv, [2]], "undefined method 'pv' for an instance of Plain", "undefined method 'pv' for nil"]
+[:missing, :pv, [1]]
+[[:missing, :pv, [2]], [:missing, :pv, [2]], [:missing, :pv, [2]], "private method 'pv' called for an instance of Plain", "private method 'pv' called for nil"]

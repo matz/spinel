@@ -13595,9 +13595,14 @@ static int lr_hook_plain_extend(Compiler *c, int s, const char *param, int cls, 
     if (mod < LR_MAIN || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) return 0;
     if (lr_hook_live(c, mod, "extended", p, NULL) || elab_method_at(c, mod, "extend_object", 1, p, NULL) != ELAB_NO) return 0;
     /* (its instance methods become the class's singleton methods: a predicate
-       among them answers the guard itself) */
-    if (elab_method_at(c, mod, "method_defined?", 0, p, NULL) != ELAB_NO ||
-        elab_method_at(c, mod, "public_method_defined?", 0, p, NULL) != ELAB_NO) return 0;
+       among them answers the guard itself, and one it undefines stops the
+       lookup short of Module's, which the record reports as none found,
+       handing back the undef's entry) */
+    static const char *const preds[] = { "method_defined?", "public_method_defined?" };
+    for (int q = 0; q < 2; q++) {
+      const LrDef *d = NULL;
+      if (elab_method_at(c, mod, preds[q], 0, p, &d) != ELAB_NO || (d && d->kind == LR_UNDEF)) return 0;
+    }
   }
   return 1;
 }

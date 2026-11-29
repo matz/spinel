@@ -12342,7 +12342,11 @@ static void cpoly_resolve(Compiler *c, int id, PolyPlan *p, int full) {
   free(p->arm);
   p->arm = NULL; p->n = 0; p->flags = 0; p->full = full;
   p->ntype = comp_ntype(c, id);
-  p->ret = repr_poly_result_slot(p->ntype);
+  /* a call typed as no value (unknown, void, nil) answers boxed, as the
+     emitters render it (emit_poly_dispatch): a bound method's thunk calling
+     a StringIO method that answers an Encoding or nil read its arm as an
+     unbox into a slot of no type, where the emission boxed */
+  p->ret = repr_poly_result_slot(is_scalar_ret(p->ntype) ? p->ntype : TY_POLY);
   p->edits = comp_ty_edits;
   const char *name = nt_str(c->nt, id, "name");
   int recv = nt_ref(c->nt, id, "receiver");

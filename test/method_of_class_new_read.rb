@@ -5,10 +5,10 @@
 # `[]=`, `store`) or in an object's ivar by name, printed, and one never
 # read compiles too, as does one handed between locals that read nothing,
 # composed into a proc that is only read, or handed to a method (by a
-# call or a super) that only reads or returns it, also when forwarded by
-# `(...)`, a rest or a keyword rest, or that reads the rest or keyword
-# rest it lands in. A Method of a class made at run time answers its
-# class the same way.
+# call or a super, a bare one's by each parameter's kind) that only reads
+# or returns it, also when forwarded by `(...)`, a rest or a keyword
+# rest, or that reads the rest or keyword rest it lands in. A Method of a
+# class made at run time answers its class the same way.
 class K
   def initialize(a = 1) = @a = a
 end
@@ -52,6 +52,20 @@ class R < P
   def f(x) = super(x)
 end
 p Q.new.f(K.method(:new)), R.new.f(K.method(:new))
+class P2
+  def go(*r) = r.size
+  def kw(f:) = f.name
+  def ko(**o) = o.size
+  def op(a, b = 2) = b.name
+end
+class Q2 < P2
+  def go(*r) = super
+  def kw(f:) = super
+  def ko(**o) = super
+  def op(a, b = 2) = super
+end
+q2 = Q2.new
+p q2.go(K.method(:new)), q2.kw(f: K.method(:new)), q2.ko(f: K.method(:new)), q2.op(1, K.method(:new))
 def fw(...) = show(...)
 def rest(*r) = show(*r)
 def named(f:) = f.name

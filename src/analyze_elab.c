@@ -13573,8 +13573,9 @@ static int lr_frame_builder(const NodeTable *nt, int frame) {
 /* Is statement s of a hook's body a plain extend of the class the hook
    fires on, `base.extend M, ...`: every module named, as the hook's own
    lexical scope resolves it (lr_class_ref_at climbs to the body the clone
-   was made from), with no extended hook live at p and no extend_object of
-   its own, on a class with no extend of its own? Such a statement gives
+   was made from), with no extended hook live at p, no extend_object of
+   its own and no method_defined? of its own to become the class's, on a
+   class with no extend of its own? Such a statement gives
    the class singleton methods only: it changes no answer of
    method_defined? on it. */
 static int lr_hook_plain_extend(Compiler *c, int s, const char *param, int cls, LoadPoint p) {
@@ -13593,6 +13594,10 @@ static int lr_hook_plain_extend(Compiler *c, int s, const char *param, int cls, 
     int mod = lr_class_ref_at(c, av[i], NULL);
     if (mod < LR_MAIN || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) return 0;
     if (lr_hook_live(c, mod, "extended", p, NULL) || elab_method_at(c, mod, "extend_object", 1, p, NULL) != ELAB_NO) return 0;
+    /* (its instance methods become the class's singleton methods: a predicate
+       among them answers the guard itself) */
+    if (elab_method_at(c, mod, "method_defined?", 0, p, NULL) != ELAB_NO ||
+        elab_method_at(c, mod, "public_method_defined?", 0, p, NULL) != ELAB_NO) return 0;
   }
   return 1;
 }

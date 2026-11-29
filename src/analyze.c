@@ -35898,7 +35898,8 @@ static int pf_scope_named(Compiler *c, const Scope *src, const char *name) {
    self's class, marked in a table of the n0 scopes there are (the caller
    frees it): by a call on an explicit receiver the plan answers as a
    reopening's, or falls back to where no class arm takes the receiver
-   (CallPlan.send_fallback, a call on self's too), or by a super whose chain
+   (CallPlan.send_fallback, a call on self's too, and one on self its
+   versions' cells guard, CallPlan.live_cells), or by a super whose chain
    ends at one. */
 static char *pf_top_receiver_versions(Compiler *c, int n0) {
   const NodeTable *nt = c->nt;
@@ -35919,7 +35920,7 @@ static char *pf_top_receiver_versions(Compiler *c, int n0) {
     if (tm < 0 || !c->scopes[tm].name || !anh_has(&yielding, c->scopes[tm].name)) continue;
     const CallPlan p = cplan_user_fresh(c, id);
     if (p.send_fallback >= 0 && p.send_fallback < n0 && c->scopes[p.send_fallback].yields) mark[p.send_fallback] = 1;
-    if (nt_kind(nt, recv) == NK_SelfNode) continue;
+    if (nt_kind(nt, recv) == NK_SelfNode && !p.live_cells) continue;
     if (p.mi >= 0 && p.mi < n0 && cplan_root_reopen_call(c, id, &p) && c->scopes[p.mi].class_id < 0) mark[p.mi] = 1;
   }
   /* and a super whose chain ends at one: its method may run as a function
@@ -36078,6 +36079,7 @@ int make_yield_proc_forms(Compiler *c) {
     if (src->pf_clone) continue;
     int nb = nt_clone_subtree(nt, src->body);
     if (nb < 0) continue;
+    cplan_pin_copies(c, nb, nt->count);
     comp_scope_new(c, pfname, src->def_node);
     int di = c->nscopes - 1;
     comp_scope_copy_shadow(c, di, s, "#pf");

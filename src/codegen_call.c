@@ -25017,7 +25017,8 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard) {
   int stamped = nt_str(nt, id, "vis_enforce") != NULL;
   int plain = !stamped && vrecv >= 0 && !nt_str(nt, id, "send_blind") &&
               !nt_int(nt, id, "dyn_arm", 0) && !nt_ignore_visibility(nt, id);  /* the class-body desugar keeps permission when it gives the call its class */
-  if (!stamped && !plain) return 0;
+  /* (a call the plan's cells guard is refused by its guard, at run time: emit_vis_cell_call) */
+  if ((!stamped && !plain) || (!guard && cplan_guard_closed(c, id, NULL) >= 0)) return 0;
   const char *vnm = nt_str(nt, id, "name");
   int vcid = -1;
   if (vrecv >= 0) {
@@ -25915,6 +25916,12 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const char *self, i
   buf_puts(b, ts >= 0 ? "); })" : ")");
   buf_puts(b, body ? "; }))" : ")");
   emit_raise_placeholder(c, holder, b);
+}
+/* See codegen_call_arms.h. */
+int emit_undefined_raise(Compiler *c, int id, Buf *b) {
+  if (nt_ref(c->nt, id, "receiver") < 0) return 0;
+  emit_missing_raise(c, id, CM_NOMETHOD_SELF, NULL, -1, NULL, id, b);
+  return 1;
 }
 /* A call that finds no method where it runs (cplan_missing): its raise
    (emit_missing_raise) */

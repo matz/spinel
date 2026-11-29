@@ -163,6 +163,7 @@ typedef struct {
   unsigned char delegate_cut;   /* with delegate_undef: what the builtin answers before it calls the undefined delegate (BCUT_*, the delegate row's): the same object answers true (`==`, `===`) or false (`!=`), clamp's nil bounds and min above max answer as CRuby's */
   unsigned char delegate_undef; /* mi is -1 and delegate (`<=>` behind a Comparable operator, `==` behind `!=` and `===`, or the operator's own name where the record proves it undefined itself) is a method the record proves undefined where the call runs (cplan_implied_target's MLW_RECORD): the call raises CRuby's NoMethodError naming it */
   int vis_cell;             /* the history cell + 1 whose visibility cell guards the call (a top-level def's visibility only the run tells, cplan_root_top_def), 0 for none */
+  unsigned char live_cells; /* main's def, which the record cannot place ahead of the call or after it, bound with its versions' cells guarding the call (cplan_root_top_def, cplan_top_live_arms): it runs the def while a public version is live, raises the private method's error while a private one is, and CRuby's undefined method error while none is */
   int self_arms;            /* a Method's (CP_SWITCH): the arms of the switch on self's class a bare or `self.` capture of a top-level def or Object's method makes it by, one per descendant that overrides the name (cplan_self_arm_list), 0 for none */
   unsigned char self_default; /* with self_arms: the dispatch of that switch's default arm, the capture's target's own (CP_SWITCH over its versions, else CP_DIRECT: cplan_self_default) */
 } CallPlan;
@@ -792,6 +793,9 @@ int cplan_pin_scope(const Compiler *c, int id);
    entry's arm for that version raises with, instead of running it; 0 for
    an arm that runs, and for any other node */
 int cplan_pinned_vis(const Compiler *c, int id);
+/* Pin each of nodes lo..hi-1 that is a copy of a pinned one (nt_clone_source) as its source is: a proc form's clone
+   of a version entry's body runs the versions its arms do */
+void cplan_pin_copies(Compiler *c, int lo, int hi);
 /* flags = 0 or CT_WRITER (a call's instance-chain ask), or CT_CMETHOD (a
    class side's, of a name whose visibility varies:
    elab_method_vis_varies), with CT_PUBLIC (and CT_PROTECTED) added where
@@ -2105,6 +2109,10 @@ int cplan_presence_cells(Compiler *c, int id, int cls, unsigned side, const char
 int cplan_cells_fixed(const CplanCells *cs);
 /* Do the cells hold Integer slots the run-time test reads (repr_slot_kind), each visibility cell kept? */
 int cplan_cells_testable(Compiler *c, const CplanCells *cs);
+/* The cells of main's versions of `name` (CallPlan.live_cells), in the history's order: ans[k] the
+   visibility of version k while it is live (core_bit_of_vis; 0 for an undef). 0 where a version's
+   visibility only the run tells, for a history that removes the method, and for none */
+int cplan_top_live_arms(Compiler *c, const char *name, CplanCells *out);
 /* The answers of presence reader id by the classes its receiver may be,
    where the version cells answer for one of them: a respond_to? of a
    literal Symbol with a literal include_all on an instance (receiver

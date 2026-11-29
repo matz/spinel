@@ -358,6 +358,7 @@ static void cplan_set(CallPlan *p, int mi, int owner, int via, int dispatch) {
   p->bpath = BSP_NONE;
   p->answers_receiver = 0;
   p->vis_cell = 0;
+  p->live_cells = 0;
   p->self_arms = 0;
   p->self_default = CP_NONE;
 }
@@ -800,10 +801,12 @@ void cplan_top_receiver_release(Compiler *c) {
     c->top_self_stamp = (unsigned long)nt->count * 1000003ul ^ (unsigned long)c->nscopes * 31ul ^ (unsigned long)nt->edits ^ (unsigned long)nt->version * 7ul;
 }
 int cplan_top_receiver(Compiler *c, int scope) {
-  /* a top-level def's version entry (ENTRY_DISPATCH) hands its receiver to the version it picks: it takes one where a
-     version of its name does */
+  /* a top-level def's version entry (ENTRY_DISPATCH, or ENTRY_NAMED, an open history's) hands its receiver to the
+     version it picks: it takes one where a version of its name does. A proc form (make_yield_proc_forms) takes one
+     where the method it was cloned from does, an entry's too */
   const Scope *es = scope >= 1 && scope < c->nscopes ? &c->scopes[scope] : NULL;
-  if (es && es->entry == ENTRY_DISPATCH && es->class_id < 0 && !es->is_cmethod && es->name) {
+  if (es && es->pf_source > 0 && es->pf_source - 1 != scope) return cplan_top_receiver(c, es->pf_source - 1);
+  if (es && (es->entry == ENTRY_DISPATCH || es->entry == ENTRY_NAMED) && es->class_id < 0 && !es->is_cmethod && es->name) {
     for (int t = an_scopes_named_first(c, es->name); t >= 0; t = an_scopes_named_next(c, es->name, t))
       if (t != scope && cplan_is_top_def_scope(c, t) && cplan_top_receiver(c, t)) return 1;
     return 0;
@@ -811,7 +814,7 @@ int cplan_top_receiver(Compiler *c, int scope) {
   if (!cplan_is_top_def_scope(c, scope)) return 0;
   cplan_top_self_marks(c);
   /* (whether it is Object's method is read with the marks, cplan_top_method's answer made once per tree) */
-  if (scope >= c->top_self_n) {   /* (a scope made while the answer is held, a proc form: its def's answer) */
+  if (scope >= c->top_self_n) {   /* (a scope made while the answer is held: a def of its name's answer) */
     if (!cplan_top_method(c, scope)) return 0;
     const char *un = comp_scope_user_name(&c->scopes[scope]);
     for (int t = un ? an_scopes_named_first(c, un) : -1; t >= 0; t = an_scopes_named_next(c, un, t))
@@ -845,6 +848,26 @@ static int cplan_top_def_surely_live(Compiler *c, int call, const char *name) {
   if (p.region < 0) return cplan_root_def_ran(c, call, -1, name);
   return elab_method_at(c, -1 /* main */, name, 0, p, &d) == ELAB_YES && d && !d->may;
 }
+/* Does call `call`, which has an explicit receiver, meet main's def of `name` where the record cannot
+   place the def ahead of it or after it, with the versions' cells to tell its runs apart
+   (CallPlan.live_cells: main's history alone, with no reopened Object's twin, each version public or
+   private where its arm takes it, cplan_top_live_arms), and a target that runs the live one: the
+   version entry, or the history's one def? Not where the def has surely run, nor past a `&.`'s nil
+   test (emit_object_reopen_vis_refusal's), nor with a splat, keywords or a block argument, which the
+   guard does not hold (emit_vis_cell_call). */
+static int cplan_top_live(Compiler *c, int call, const char *name) {
+  const NodeTable *nt = c->nt;
+  CplanCells cs;
+  if (nt_ref(nt, call, "receiver") < 0 || nt_safe_nav(nt, call) || call_plain_argc(c, call) < 0 || elab_main_object_one_entry(c, name) ||
+      cplan_top_def_surely_live(c, call, name) || !cplan_top_live_arms(c, name, &cs)) return 0;
+  int defs = 0, tm = call_target(c, call, -1, name, CT_TOP, NULL);
+  /* (and cells the history writes: one no entry or reader asks for has none) */
+  for (int k = 0; k < cs.n; k++) {
+    if (cs.ans[k] == core_bit_of_vis(SP_VIS_PROTECTED) || !comp_gvar(c, cs.cell[k] + 1)) return 0;
+    defs += cs.ans[k] != 0;
+  }
+  return tm >= 0 && (defs < 2 || c->scopes[tm].entry == ENTRY_DISPATCH || c->scopes[tm].entry == ENTRY_NAMED);
+}
 /* The live version of the top-level def `name` that call `call`, which has
    an explicit receiver, runs where the root lookup finds the def open to it:
    public at the call, as the load record has it there (cplan_root_method).
@@ -859,13 +882,16 @@ static int cplan_top_def_surely_live(Compiler *c, int call, const char *name) {
    visibility cell that guards the call (*cell, the history cell + 1:
    cplan_top_lone_vis); a call whose operands have an effect is not (the
    guard's two arms would each run them: the receiver is held first), nor is
-   one with a block. The version is the call's
-   (the table's last one is another def where the program defines the name
-   again), asked after the lookup, which makes no version demand. */
-static int cplan_root_top_def(Compiler *c, int call, const char *name, const char *cls, int *cell) {
+   one with a block. Where the record cannot place the def ahead of the call
+   or after it, the def is bound with its versions' cells guarding the call
+   (*live, cplan_top_live), for a caller that takes them. The version is the
+   call's (the table's last one is another def where the program defines the
+   name again), asked after the lookup, which makes no version demand. */
+static int cplan_root_top_def(Compiler *c, int call, const char *name, const char *cls, int *cell, int *live) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, call, "receiver");
   if (cell) *cell = 0;
+  if (live) *live = 0;
   if (recv < 0 || (nt_kind(nt, recv) == NK_SelfNode && !nt_str(nt, call, "vis_enforce")) ||
       call_target(c, -1, -1, name, CT_TOP, NULL) < 0)
     return -1;
@@ -873,7 +899,8 @@ static int cplan_root_top_def(Compiler *c, int call, const char *name, const cha
   if (rm < 0 || c->scopes[rm].class_id >= 0 || v == SP_VIS_PRIVATE || v == SP_VIS_PROTECTED) return -1;
   /* A public method on the receiver's builtin class precedes Object. */
   if (core_vis_of_bit(core_method_vis(cls, name, 1, NULL)) == SP_VIS_PUBLIC) return -1;
-  if (v != SP_VIS_PUBLIC) {
+  if (live && v == -1) *live = cplan_top_live(c, call, name);
+  if (v != SP_VIS_PUBLIC && !(live && *live)) {
     int cl = -1;
     if (v != -1 || !cell || cplan_top_lone_vis(c, name, &cl) != -1 || cl < 0 || !cplan_top_def_surely_live(c, call, name) ||
         nt_ref(nt, call, "block") >= 0) return -1;
@@ -882,6 +909,14 @@ static int cplan_root_top_def(Compiler *c, int call, const char *name, const cha
     *cell = cl + 1;
   }
   return call_target(c, call, -1, name, CT_TOP, NULL);
+}
+
+/* ...bound to call `call` (plan p), with the cells that guard it */
+static void cplan_set_top_def(Compiler *c, int call, const char *name, int tm, int cell, int live, CallPlan *p) {
+  cplan_set(p, tm, c->scopes[tm].class_id, UC_REOPEN, CP_DIRECT);
+  p->vis_cell = cell;
+  p->live_cells = (unsigned char)live;
+  if (cell) ver_vis_read_add(c, call, name, cell - 1);
 }
 
 /* A program's own method on builtin class root (CORE_OBJECT, CORE_NUMERIC,
@@ -909,12 +944,8 @@ static void cplan_root_reopen(Compiler *c, int call, const char *name, const cha
   /* no method of Object's table: the top level's def, which the lookup finds
      open to the call, ends it */
   else if (mi < 0 && root == CORE_OBJECT) {
-    int cell, tm = cplan_root_top_def(c, call, name, cls, &cell);
-    if (tm >= 0) {
-      cplan_set(p, tm, c->scopes[tm].class_id, UC_REOPEN, CP_DIRECT);
-      p->vis_cell = cell;
-      if (cell) ver_vis_read_add(c, call, name, cell - 1);
-    }
+    int cell, live, tm = cplan_root_top_def(c, call, name, cls, &cell, &live);
+    if (tm >= 0) cplan_set_top_def(c, call, name, tm, cell, live, p);
   }
 }
 
@@ -2189,12 +2220,8 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p) {
        class is one of the name's candidates, which the plan already holds:
        no table is read for it.) */
     if (p->mi < 0 && !builtin_name_below_object(name) && !npc) {
-      int cell, tm = cplan_root_top_def(c, id, name, core_class_name(CORE_OBJECT), &cell);
-      if (tm >= 0) {
-        cplan_set(p, tm, c->scopes[tm].class_id, UC_REOPEN, CP_DIRECT);
-        p->vis_cell = cell;
-        if (cell) ver_vis_read_add(c, id, name, cell - 1);
-      }
+      int cell, live, tm = cplan_root_top_def(c, id, name, core_class_name(CORE_OBJECT), &cell, &live);
+      if (tm >= 0) cplan_set_top_def(c, id, name, tm, cell, live, p);
     }
     return;
   }
@@ -2282,7 +2309,7 @@ static void cplan_resolve(Compiler *c, int id, CallPlan *p) {
        lookup finds open to it (cplan_root_top_def) */
     else if (recv >= 0 && nt_kind(c->nt, recv) == NK_SelfNode && comp_ntype(c, recv) == TY_POLY &&
              nt_str(c->nt, id, "vis_enforce") && p->via == UC_POLY && p->mi >= 0 && name) {
-      int cell, tm = cplan_root_top_def(c, id, name, core_class_name(CORE_OBJECT), &cell);
+      int cell, tm = cplan_root_top_def(c, id, name, core_class_name(CORE_OBJECT), &cell, NULL);
       if (tm >= 0 && !cell) p->send_fallback = tm;
     }
     mtab_pop(c, mt_was);
@@ -3575,6 +3602,13 @@ int cplan_pinned(const Compiler *c, int id) { return ct_pin_of(c, id) != -1; }
 int cplan_pin_scope(const Compiler *c, int id) {
   const struct VerPin *p = ct_pin_find(c, id);
   return p && p->scope >= 0 && !p->vis ? p->scope : -1;
+}
+/* See call_plan.h. */
+void cplan_pin_copies(Compiler *c, int lo, int hi) {
+  for (int id = lo; id < hi; id++) {
+    const struct VerPin *p = ct_pin_find(c, nt_clone_source(c->nt, id));
+    if (p) ver_pin(c, id, p->scope, p->vis);
+  }
 }
 /* Is version vi a top-level method (Object's) that a call asked on a
    class's chain reaches past the class's own versions? The class's table
@@ -13694,14 +13728,14 @@ static int cplan_root_vis(Compiler *c, int call, int k, const char *name) {
        the def ran before it and may not run again) */
     if (vis < 0 && (placed || !cplan_root_def_ran(c, call, k, name))) {
       /* (the version's own arm visibility, where the record proves it for
-         the one version; for a public_send on self that may run ahead of
-         the def, the one that closes the call, as it closed the call on
-         main: the def's private raise, where the run ahead of it gives
-         CRuby's undefined one, which only a check of the def's version cell
-         tells apart) */
+         the one version; none where the versions' cells tell the runs
+         before and after the def apart, cplan_top_live; else, for a
+         public_send on self that may run ahead of the def, the one that
+         closes the call, as it closed the call on main) */
       int lv = cplan_top_def_surely_live(c, call, name) ? cplan_top_lone_vis(c, name, NULL) : -2;
       if (lv == -2 && nt_kind(c->nt, nt_ref(c->nt, call, "receiver")) == NK_SelfNode && nt_str(c->nt, call, "vis_enforce") &&
-          ((lv = cplan_top_lone_vis(c, name, NULL)) != SP_VIS_PRIVATE && lv != SP_VIS_PROTECTED)) lv = -2;
+          (cplan_top_live(c, call, name) ||
+           ((lv = cplan_top_lone_vis(c, name, NULL)) != SP_VIS_PRIVATE && lv != SP_VIS_PROTECTED))) lv = -2;
       return lv >= 0 ? cplan_root_vis_open(c, call, k, name, lv) : -1;
     }
     ElabVersion vs[8];
@@ -13856,7 +13890,7 @@ int cplan_class_answers_ahead_of_object(Compiler *c, int call, int k, const char
 /* See call_plan.h. */
 int cplan_guard_closed(Compiler *c, int id, int *vis) {
   const CallPlan p = cplan_user(c, id);
-  if (p.mi < 0 || !p.vis_cell) return -1;
+  if (p.mi < 0 || (!p.vis_cell && !p.live_cells)) return -1;
   if (vis) *vis = SP_VIS_PRIVATE;
   return p.mi;
 }
@@ -17230,6 +17264,13 @@ void ver_cells_settle(Compiler *c) {
     if (!g || !g->ver_cell || !(ver_scope_written(in) || (makes && in->entry != ENTRY_NONE))) continue;
     if (k != NK_GlobalVariableWriteNode || !nt_int(nt, id, "ver_cell", 0) || !an_node_dropped(c, id)) ver_cell_keep(c, nm);
   }
+  /* (a call its versions' cells guard, CallPlan.live_cells, reads them where it is in a scope the C writes) */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    CplanCells cs;
+    if (!any || nt_ref(nt, id, "receiver") < 0 || !ver_scope_written(comp_scope_of(c, id)) || !cplan_user(c, id).live_cells ||
+        !cplan_top_live_arms(c, nt_str(nt, id, "name"), &cs)) continue;
+    for (int i = 0; i < cs.n; i++) ver_cell_keep(c, cs.cell[i]);
+  }
   /* (a guarded call's cell: kept where the call is in a scope the C writes) */
   for (int i = 0; any && i < c->nver_vis_reads; i++) {
     char cell[32];
@@ -17466,6 +17507,18 @@ static void ver_vis_guard_hists(Compiler *c) {
     ver_vis_read_add(c, -1, qm, cell);
     ver_vis_read_add(c, id, qm, cell);
   }
+}
+/* See call_plan.h. */
+int cplan_top_live_arms(Compiler *c, const char *name, CplanCells *out) {
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = name ? elab_history_versions(c, -1 /* main */, 0, name, vs, VER_MAX_ARMS) : 0;
+  if (nv <= 0 || !presence_cells_of(c, -1, 0, name, 7, 1, VER_FINDS_NONE, 0, out) || out->n != nv) return 0;
+  for (int k = 0; k < nv; k++) {
+    int v = out->ans[k] ? elab_version_vis(c, &vs[k]) : -1;
+    if (out->ans[k] && v < 0) return 0;
+    out->ans[k] = (unsigned char)(v < 0 ? 0 : core_bit_of_vis(v));
+  }
+  return 1;
 }
 /* See call_plan.h. */
 const LocalVar *cplan_vis_cell_var(Compiler *c, const CallPlan *p) {

@@ -6825,32 +6825,58 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
 }
 
 static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTable *nt, int recv, int ci, int mi);
+/* The test that Integer cell g holds v (an sp_RbVal under --int-overflow=promote) */
+static void emit_cell_test(Compiler *c, const LocalVar *g, int v, Buf *b) {
+  buf_printf(b, repr_slot_kind(c, g) == RK_BOXED ? "sp_poly_eq(gv_%s, sp_box_int(%dLL))" : "gv_%s == %dLL", g->name, v);
+}
 /* A call a visibility cell guards (CallPlan.vis_cell): main's def, which the lookup binds where
    its visibility only the run tells, runs unless the cell holds private, where the call
    raises the private method's NoMethodError as a closed call does (emit_vis_refusal_guard,
-   the plan's private arm). Answers whether it wrote the call; 0 leaves it to the unguarded
-   form (a cell no emitted code reads) */
+   the plan's private arm). One its versions' cells guard (CallPlan.live_cells) runs it while
+   a public version is live, raises that refusal while a private one is, and CRuby's undefined
+   method error while none is (emit_undefined_raise). Answers whether it wrote the call; 0
+   leaves it to the unguarded form (a cell no emitted code reads) */
 static int emit_vis_cell_call(Compiler *c, int id, const CallPlan *p, Buf *b, const NodeTable *nt, int recv) {
   const LocalVar *g = cplan_vis_cell_var(c, p);
-  if (!g) return 0;
-  Buf call, refuse;
-  memset(&call, 0, sizeof call); memset(&refuse, 0, sizeof refuse);
-  /* (a receiver with an effect is held first, as both arms read it) */
-  int held = subtree_has_side_effect(c, recv), mark = g_n_argov;
+  CplanCells cs;
+  int live = p->live_cells && cplan_top_live_arms(c, nt_str(nt, id, "name"), &cs) && cplan_cells_testable(c, &cs);
+  if (!g && !live) return 0;
+  /* (the tests that a public version is live and that a private one is, each version's cell ored) */
+  Buf test[2], call, refuse, undef;
+  memset(test, 0, sizeof test); memset(&call, 0, sizeof call); memset(&refuse, 0, sizeof refuse); memset(&undef, 0, sizeof undef);
+  for (int k = 0; live && k < cs.n; k++)
+    if (cs.ans[k]) {
+      Buf *t = &test[cs.ans[k] != core_bit_of_vis(SP_VIS_PUBLIC)];
+      if (t->len) buf_puts(t, " || ");
+      emit_cell_test(c, comp_gvar(c, cs.cell[k] + 1), cs.val[k], t);
+    }
+  /* (a receiver with an effect is held first, as the arms read it; where an argument has one, the
+     receiver and every argument, in order) */
+  int an = 0, args = 0, mark = g_n_argov;
+  const int *av = call_args(nt, id, &an);
+  for (int i = 0; live && i < an; i++) args |= subtree_has_side_effect(c, av[i]);
+  int held = args || subtree_has_side_effect(c, recv);
   if (held) {
     argov_reserve();
     view_bind_temp(recv, hold_operand_pre(c, recv, repr_of(c, recv).as_ty, 0, ++g_tmp, 1));
   }
-  int made = emit_vis_refusal_guard(c, id, &refuse) && emit_root_reopen_call_plain(c, id, &call, nt, recv, p->owner_ci, p->mi);
+  for (int i = 0; args && i < an; i++) view_bind_temp(av[i], hold_operand_pre(c, av[i], repr_of(c, av[i]).as_ty, 0, ++g_tmp, 1));
+  int made = (live && !test[0].len ? 1 : emit_root_reopen_call_plain(c, id, &call, nt, recv, p->owner_ci, p->mi)) &&
+             (live && !test[1].len ? 1 : emit_vis_refusal_guard(c, id, &refuse)) && (!live || emit_undefined_raise(c, id, &undef));
   if (held) view_unbind(mark);
-  if (!made) {
-    free(call.p); free(refuse.p);
-    return 0;
+  if (made && live) {
+    buf_puts(b, "(");
+    if (test[0].len) buf_printf(b, "(%s) ? %s : ", test[0].p, call.p);
+    if (test[1].len) buf_printf(b, "(%s) ? %s : ", test[1].p, refuse.p);
+    buf_printf(b, "%s)", undef.p);
   }
-  buf_printf(b, repr_slot_kind(c, g) == RK_BOXED ? "(sp_poly_eq(gv_%s, sp_box_int(%dLL)) ? %s : %s)" : "(gv_%s == %dLL ? %s : %s)",
-             g->name, SP_VIS_PRIVATE, refuse.p, call.p);
-  free(call.p); free(refuse.p);
-  return 1;
+  else if (made) {
+    buf_puts(b, "(");
+    emit_cell_test(c, g, SP_VIS_PRIVATE, b);
+    buf_printf(b, " ? %s : %s)", refuse.p, call.p);
+  }
+  free(test[0].p); free(test[1].p); free(call.p); free(refuse.p); free(undef.p);
+  return made;
 }
 
 /* A program's method mi on a root class ci (NilClass, Numeric or Object)
@@ -6861,7 +6887,7 @@ static int emit_vis_cell_call(Compiler *c, int id, const CallPlan *p, Buf *b, co
    has no symbol of its own, being spliced where it can. */
 int emit_root_reopen_call(Compiler *c, int id, Buf *b, const NodeTable *nt, int recv, int ci, int mi) {
   const CallPlan p = cplan_user(c, id);
-  return p.mi == mi && p.vis_cell && emit_vis_cell_call(c, id, &p, b, nt, recv) ? 1 : emit_root_reopen_call_plain(c, id, b, nt, recv, ci, mi);
+  return p.mi == mi && (p.vis_cell || p.live_cells) && emit_vis_cell_call(c, id, &p, b, nt, recv) ? 1 : emit_root_reopen_call_plain(c, id, b, nt, recv, ci, mi);
 }
 static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTable *nt, int recv, int ci, int mi) {
   if (emit_reopen_block_call(c, id, recv, mi, NULL, b)) return 1;

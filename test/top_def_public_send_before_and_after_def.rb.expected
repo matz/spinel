@@ -1,0 +1,13 @@
+["undefined method 'later' for main", "undefined method 'later' for an instance of Symbol", "undefined method 'later' for an instance of String", "undefined method 'later' for an instance of R", "undefined method 'pub' for main", "undefined method 'pub' for an instance of Symbol", "undefined method 'pub' for main", "undefined method 'pub' for an instance of Symbol", "undefined method 'later' for an instance of Integer", "undefined method 'pub' for an instance of String", "undefined method 'later' for main", "undefined method 'later' for an instance of Symbol", "undefined method 'two' for main", "undefined method 'two' for an instance of Integer"]
+2
+["private method 'later' called for main", "private method 'later' called for an instance of Symbol", "private method 'later' called for an instance of String", "private method 'later' called for an instance of R", [:pub, Object, 4, nil], [:pub, Symbol, 4, nil], [:pub, Object, 4, 8], [:pub, Symbol, 4, 8], "private method 'later' called for an instance of Integer", [:pub, String, 4, nil], "private method 'later' called for main", "private method 'later' called for an instance of Symbol", "private method 'two' called for main", "private method 'two' called for an instance of Integer"]
+4
+["private method 'later' called for main", "private method 'later' called for an instance of Symbol", "private method 'later' called for an instance of String", "private method 'later' called for an instance of R", [:pub, Object, 4, nil], [:pub, Symbol, 4, nil], [:pub, Object, 4, 8], [:pub, Symbol, 4, 8], "private method 'later' called for an instance of Integer", [:pub, String, 4, nil], "private method 'later' called for main", "private method 'later' called for an instance of Symbol", [:pub, Object, 1], [:pub, Integer, 1]]
+6
+[[:pub, Symbol, 1], [:pub, Object, 1]]
+["private method 'two' called for an instance of Symbol", "private method 'two' called for main"]
+["undefined method 'blk2' for main", "undefined method 'blk2' for an instance of Symbol"]
+[[:a, Object, 3], [:a, Symbol, 3]]
+[[:b, Object, 3], [:b, Symbol, 3]]
+"undefined method 'blk3' for an instance of Symbol"
+[Symbol, 13]

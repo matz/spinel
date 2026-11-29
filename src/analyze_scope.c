@@ -529,11 +529,15 @@ void refuse_super_init_value(Compiler *c) {
    `super` in initialize is above: where its value is used and is not nil
    (a call typed nil answers its nil beside the void call), it is refused
    rather than compiled into C that does not build. CRuby answers the
-   method's last value. Asked on the settled types. */
+   method's last value. Asked on the settled types; a call in a method
+   that never runs (comp_scope_may_run), whose body codegen leaves out, is
+   not asked. */
 void refuse_initialize_call_value(Compiler *c) {
   const NodeTable *nt = c->nt;
   const int *par = NULL;
   for (int id = an_calls_named_first(c, INITIALIZE_NAME); id >= 0; id = an_calls_named_next(id)) {
+    const Scope *in = comp_scope_of(c, id);
+    if (in && !comp_scope_may_run(c, (int)(in - c->scopes))) continue;
     if (comp_ntype(c, id) == TY_NIL || !cplan_init_call_void(c, id)) continue;
     if (!par) par = comp_parent_map(c);
     if (!node_value_used_in_body(nt, par, id)) continue;

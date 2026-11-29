@@ -25,3 +25,10 @@ n = N.new
 p n.initialize(7), n.z
 x = n.send(:initialize, 8)
 p x, n.z
+# A method that is never called may answer an initialize call's value.
+class R
+  attr_reader :r
+  def initialize(r) = @r = r
+  def again(r) = send(:initialize, r)
+end
+p R.new(9).r

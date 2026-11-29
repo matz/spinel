@@ -1228,6 +1228,11 @@ Fluxpinel does not work around such a defect, as the oracle must show it.
 listed test as `known` while it differs, and as `known_fixed` when it
 agrees again, so that the line can go.
 
+Some tests of spinel count the collections of its collector. Fluxpinel
+allocates more than compiled code does, and a few live objects more at the
+start move such a count. `tools/oracle_unstable.tsv` lists these tests, and
+the oracle does not run them.
+
 Thus a difference in the `fx_differs` class is not always a defect of
 Fluxpinel. Fluxpinel holds every value in its most general form, and a runtime path
 for that form can have a defect that the specialized AOT code never

@@ -3345,7 +3345,6 @@ gc_conc_sweep_late_join
 gc_first_thread_threshold
 gc_fresh_receiver_eq_exc_rooted
 gc_fresh_receiver_render_rooted
-gc_full_cadence_request_garbage
 gc_full_cycle_space_bound
 gc_grandparent_ivar_scan
 gc_ivar_set_receiver_root

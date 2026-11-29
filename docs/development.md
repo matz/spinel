@@ -131,6 +131,10 @@ reads the tests that the list gained.
 `tools/oracle_known.tsv` lists the known defects of spinel that the oracle
 finds. The file itself tells when a line can go.
 
+`tools/oracle_unstable.tsv` lists the tests whose answer under Fluxpinel is
+not stable. The oracle does not run a listed test. Give the reason on the
+line of the test.
+
 The spinel tests can leave scratch files in the spinel tree when Fluxpinel
 stops them early. The oracle removes the files that a run adds.
 

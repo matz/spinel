@@ -31,6 +31,9 @@
 # differs is counted as known, not in its class above. A listed test that
 # agrees is counted as known_fixed: its line can go.
 #
+# tools/oracle_unstable.tsv lists the tests whose answer under Fluxpinel is
+# not stable (a count of collections, for one). The oracle does not run them.
+#
 # The output directory gets results.tsv, report.md and, for each test of an
 # interesting class, the outputs under cases/.
 #
@@ -99,6 +102,13 @@ else
   tests.reject! { |t| File.basename(t).start_with?("promote_") }
 end
 tests.select! { |t| File.exist?("#{t}.expected") }
+
+# The tests whose answer under Fluxpinel is not stable are out of the corpus,
+# and so out of the agree list that a run writes.
+UNSTABLE = File.readlines(File.join(__dir__, "oracle_unstable.tsv"), chomp: true)
+               .reject { |l| l.start_with?("#") || l.strip.empty? }
+               .map { |l| l.split("\t").first }
+tests.reject! { |t| UNSTABLE.include?(File.basename(t, ".rb")) }
 
 KNOWN = File.readlines(File.join(__dir__, "oracle_known.tsv"), chomp: true)
             .reject { |l| l.start_with?("#") || l.strip.empty? }

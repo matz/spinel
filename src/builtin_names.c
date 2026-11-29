@@ -1671,11 +1671,7 @@ int is_array_hash_or_object_class(const char *n) {
 }
 
 int is_ivar_access(const char *n) {
-  return sp_streq(n, "instance_variable_get") || is_ivar_set(n);
-}
-
-int is_ivar_set(const char *n) {
-  return sp_streq(n, "instance_variable_set");
+  return sp_streq(n, "instance_variable_get") || is_ivar_set_name(n);
 }
 
 int is_plus_op(const char *n) {

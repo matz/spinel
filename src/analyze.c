@@ -27977,7 +27977,7 @@ static int share_lift_poly_ivar_stores(Compiler *c, int cid, const char *name) {
     /* `o.name = v` (the attribute writer of the ivar) */
     if (an == 1 && strlen(cn) == ln && cn[ln - 1] == '=' && strncmp(cn, name + 1, ln - 1) == 0) v = av[0];
     /* `o.instance_variable_set(:@name, v)` */
-    else if (an == 2 && is_ivar_set(cn) && nt_kind(nt, av[0]) == NK_SymbolNode &&
+    else if (an == 2 && is_ivar_set_name(cn) && nt_kind(nt, av[0]) == NK_SymbolNode &&
              nt_str(nt, av[0], "value") && sp_streq(nt_str(nt, av[0], "value"), name))
       v = av[1];
     if (v >= 0) changed |= share_lift_value(c, v);
@@ -56524,7 +56524,7 @@ static void an_presence_writes(Compiler *c, int id) {
       if (is_allocate_name(nm) ||
           (rr >= 0 && nt_kind(nt, rr) == NK_ConstantReadNode && is_marshal_load(key_name(c, rr), nm)))
         c->pres_noinit = 1; }
-    if (is_ivar_set(nm) && k0 != NK_SymbolNode && k0 != NK_StringNode) c->pres_any = 1;
+    if (is_ivar_set_name(nm) && k0 != NK_SymbolNode && k0 != NK_StringNode) c->pres_any = 1;
     else if (is_ivar_remove_name(nm) && (k0 == NK_SymbolNode || k0 == NK_StringNode))
       comp_pres_note(c, nt_str(nt, av[0], k0 == NK_SymbolNode ? "value" : "content"), PRES_REMOVED);
     else if (is_send_family(nm) || is_method_ref_name(nm)) {

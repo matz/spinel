@@ -2522,12 +2522,14 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
       if (at == TY_POLY) buf_printf(decl, "SP_GC_ROOT_RBVAL(lv_%s); ", svn);
       else if (needs_root(at) && !comp_ty_value_obj(c, at)) buf_printf(decl, "SP_GC_ROOT(lv_%s); ", svn);
       if (g_pre) { buf_puts(g_pre, "\n"); buf_puts(b, "({ "); }
-      nt_node_set_arr((NodeTable *)nt, argsn, "arguments", one, 1);
+      /* (a swap the table undoes: the load record places the read and is
+         not built again, as it was for every such setter) */
+      int held_n = 0;
+      int *held = nt_node_swap_arr((NodeTable *)nt, argsn, "arguments", one, 1, &held_n);
       buf_puts(b, "(void)(");
       emit_setter_call_for_effect(c, id, shr, b);
       buf_puts(b, "); ");
-      int back[1] = { saved0 };
-      nt_node_set_arr((NodeTable *)nt, argsn, "arguments", back, 1);
+      nt_node_restore_arr((NodeTable *)nt, argsn, "arguments", held, held_n);
       /* the assignment's value is the argument as written, nil
          included: its oint where the consumer takes one */
       if (shr && !hv) {

@@ -99,6 +99,15 @@ typedef struct {
      of being rebuilt (an_calls_named_first). */
   int low_mark;
   unsigned char low_touched;
+  /* The count the load record's points were last placed over in full
+     (elab_mark, set by nt_elab_watch), and whether since then a node below
+     it was edited (elab_touched) or became the child of a node at or above
+     it (elab_adopted): without either, the record places only the nodes
+     appended since (lr_points_extend). An edit nt_node_swap_arr makes and
+     nt_node_restore_arr undoes is neither: elab_swaps counts the swaps open. */
+  int elab_mark, elab_swaps;
+  int *elab_out, nelab_out, celab_out;   /* the nodes an open swap holds out of the tree */
+  unsigned char elab_touched, elab_adopted;
   /* The last NT_RENAME_LOG of the renames rename_version counts, by that
      count: the name each replaced and the one it set (nt_renames_spare). */
   NtRename rename_log[NT_RENAME_LOG];
@@ -441,6 +450,14 @@ int  nt_new_int(NodeTable *nt, long long v);                     /* a new Intege
 int  nt_appended_only_local_reads(const NodeTable *nt, int from);
 /* Start watching the nodes below the count for edits (low_mark, low_touched). */
 void nt_low_watch(NodeTable *nt);
+/* Start watching the nodes below the count for the load record (elab_mark). */
+void nt_elab_watch(NodeTable *nt);
+/* Set an array field of a node for a stretch only, its old contents
+   answered (to free or to restore): restored with nt_node_restore_arr
+   before anything else edits the node, the load record takes the stretch
+   as no edit of the nodes it was placed over. */
+int *nt_node_swap_arr(NodeTable *nt, int id, const char *key, const int *ids, int n, int *old_n);
+void nt_node_restore_arr(NodeTable *nt, int id, const char *key, int *held, int n);
 /* A new local variable read of name, counted in read_version. */
 int  nt_new_local_read(NodeTable *nt, const char *name);
 /* The table's version when an index was built, with its two counted parts.

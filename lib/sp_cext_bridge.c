@@ -167,8 +167,8 @@ int rb_const_defined(VALUE outer,ID id) {
     free(full);return found;
 }
 void rb_define_const(VALUE o,const char *n,VALUE v) {
-    (void)o;(void)n;
     if(!binding || next_constant>=binding->constant_count)sp_raise_cls("RuntimeError","C constant definitions outside Init are unsupported");
+    char *full=qualified(o,n);init_path(full);free(full);
     binding->constants[next_constant]=v;
     VALUE *address=&binding->constants[next_constant++];
     if(sp_cext_register_address(address))init_roots->addresses[init_roots->count++]=address;

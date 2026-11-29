@@ -11,3 +11,8 @@ p CextDefinedOuter::MISSING_DEFINED
 p CextDefinedOuter::INNER_BEFORE
 p CextDefinedOuter::INNER_AFTER
 p CextDefinedOuter::Inner.superclass
+p CextDefinedOuter::LIMIT_BEFORE
+p CextDefinedOuter::LIMIT
+p CextDefinedOuter::LIMIT_AFTER
+p CEXT_TOP_LIMIT
+p CextDefinedOuter::TOP_LIMIT_AFTER

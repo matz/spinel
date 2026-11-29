@@ -1,0 +1,11 @@
+1
+Nodes::Unary
+"Nodes::Lock"
+Sum(1)
+Max(2)
+[:Sum, :Max]
+Errors::LoadError
+"boom"
+true
+31
+32

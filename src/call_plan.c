@@ -9532,6 +9532,7 @@ typedef enum { MVU_MAY, MVU_SURE } MvUse;
 enum { MVR_RUNS = 1, MVR_RETURNS = 2 };
 static int mv_reads_run(Compiler *c, const int *par, MvUse u, const Scope *sc, const char *vn);
 static int mv_arg_runs(Compiler *c, const int *par, int call, int v);
+static int mv_splat_runs(Compiler *c, const int *par, int sp);
 /* Does the Method value of node v reach a use that runs it, as u reads its
    uses (MVR_*)? A local it is written to answers by each read of the local
    in its scope (local: follow it; MVU_MAY follows only a write whose value
@@ -9554,9 +9555,8 @@ static int cplan_method_value_runs(Compiler *c, const int *par, int v, MvUse u, 
     return is_proc_conversion_name(nm) || is_shift_op(nm) ? cplan_method_value_runs(c, par, p, u, 1) : 0;
   }
   if (u == MVU_SURE) {
-    /* (a splat spreads its value into the call that takes it: a rest's
-       elements go on to that call) */
-    if (pk == NK_BlockArgumentNode || pk == NK_WhenNode || pk == NK_SplatNode) return MVR_RUNS;
+    if (pk == NK_BlockArgumentNode || pk == NK_WhenNode) return MVR_RUNS;
+    if (pk == NK_SplatNode || pk == NK_AssocSplatNode) return mv_splat_runs(c, par, p);
     if (pk == NK_ArgumentsNode) return mv_arg_runs(c, par, par[p], v);
     /* (a keyword argument binds by its key; a Hash literal's value is stored) */
     if (pk == NK_AssocNode && nt_ref(nt, p, "value") == v) {
@@ -9585,9 +9585,9 @@ static int cplan_method_value_runs(Compiler *c, const int *par, int v, MvUse u, 
 /* What def m, which a call enters, does with argument v of the call's
    operands av (MVR_*): the parameter a plain positional, a declared
    keyword or the rest it lands in binds answers by its reads in m's body
-   (mv_reads_run; a rest's by its elements, which only a splat of it hands
-   on); one the call lays into a keyword rest or a positional Hash is
-   stored there. A method of a `(...)` list hands its operands on, and a
+   (mv_reads_run; a rest's by its elements, which a splat of it hands on,
+   mv_splat_runs); one the call lays into a keyword rest or a positional
+   Hash is stored there. A method of a `(...)` list hands its operands on, and a
    positional a splat may move is the run time's: either may run it. */
 static int mv_param_runs(Compiler *c, const int *par, Scope *m, const int *av, int ac, int v) {
   const NodeTable *nt = c->nt;
@@ -9619,6 +9619,34 @@ static int mv_entries_runs(Compiler *c, const int *par, int call, const int *mis
     int r = mv_param_runs(c, par, &c->scopes[mis[t]], av, ac, v);
     out |= r & MVR_RUNS;
     if (r & MVR_RETURNS) out |= cplan_method_value_runs(c, par, call, MVU_SURE, 1);
+  }
+  return out;
+}
+/* Does splat sp, `*a` or `**o`, run the Method among the elements it
+   spreads (MVR_*), a rest or a keyword rest handed on (`def fw(...) =
+   keep(...)`)? In an Array literal they are its elements. Into a call the
+   run time lays them out, so each method of the program's the call enters
+   answers by every parameter an element may bind (by their reads,
+   mv_reads_run), a parameter its method answers by the call's own uses.
+   A splat into a builtin, a method that is no def or one the plan cannot
+   list may run it. */
+static int mv_splat_runs(Compiler *c, const int *par, int sp) {
+  const NodeTable *nt = c->nt;
+  int a = par[sp];
+  if (a >= 0 && nt_kind(nt, a) == NK_ArrayNode) return cplan_method_value_runs(c, par, sp, MVU_SURE, 0);
+  if (a >= 0 && nt_kind(nt, a) == NK_KeywordHashNode) a = par[a];
+  int call = a >= 0 && nt_kind(nt, a) == NK_ArgumentsNode ? par[a] : -1;
+  NodeKind ck = call >= 0 ? nt_kind(nt, call) : NK_NONE;
+  int mis[CPT_MAX], n = ck == NK_CallNode || ck == NK_SuperNode ? cplan_entries(c, call, mis, CPT_MAX) : CPT_UNKNOWN, out = 0;
+  if (n <= 0) return MVR_RUNS;
+  for (int t = 0; t < n && !(out & MVR_RUNS); t++) {
+    const Scope *m = &c->scopes[mis[t]];
+    if (m->def_node < 0 || nt_kind(nt, m->def_node) != NK_DefNode) return MVR_RUNS;
+    for (int i = 0; i < m->nparams && !(out & MVR_RUNS); i++) {
+      int r = m->pnames[i] ? mv_reads_run(c, par, MVU_SURE, m, m->pnames[i]) : MVR_RUNS;
+      out |= r & MVR_RUNS;
+      if (r & MVR_RETURNS) out |= cplan_method_value_runs(c, par, call, MVU_SURE, 1);
+    }
   }
   return out;
 }

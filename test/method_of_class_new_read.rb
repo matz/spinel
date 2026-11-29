@@ -5,7 +5,8 @@
 # `[]=`, `store`) or in an object's ivar by name, printed, and one never
 # read compiles too, as does one handed between locals that read nothing,
 # composed into a proc that is only read, or handed to a method (by a
-# call or a super) that only reads or returns it. A Method of a class
+# call or a super) that only reads or returns it, also when
+# forwarded by `(...)`, a rest or a keyword rest. A Method of a class
 # made at run time answers its class the same way.
 class K
   def initialize(a = 1) = @a = a
@@ -50,6 +51,13 @@ class R < P
   def f(x) = super(x)
 end
 p Q.new.f(K.method(:new)), R.new.f(K.method(:new))
+def fw(...) = show(...)
+def rest(*r) = show(*r)
+def named(f:) = f.name
+def kw(**o) = named(**o)
+def fkw(...) = named(...)
+fw(K.method(:new))
+p fw(K.method(:new)), rest(K.method(:new)), kw(f: K.method(:new)), fkw(f: K.method(:new))
 def mk = Class.new { def hi = 1 }
 k = mk
 m2 = k.method(:new)

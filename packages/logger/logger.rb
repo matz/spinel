@@ -44,7 +44,8 @@ class Logger
 
   # the level, or the current Fiber's override of it (#with_level)
   def level
-    @level_override[Fiber.current] || @level
+    o = @mon.synchronize { @level_override[Fiber.current] }
+    o || @level
   end
 
   def initialize(logdev = nil, shift_age = 0, shift_size = 1048576, level: DEBUG,
@@ -88,12 +89,15 @@ class Logger
   def with_level(severity)
     key = Fiber.current
     prev = level
-    @level_override[key] = Logger.coerce_level(severity)
+    sev = Logger.coerce_level(severity)
+    # the Hash is shared between threads: its reads and writes take the
+    # logger's monitor; the block runs outside it
+    @mon.synchronize { @level_override[key] = sev }
     result = nil
     begin
       result = yield
     ensure
-      @level_override[key] = prev
+      @mon.synchronize { @level_override[key] = prev }
     end
     result
   end

@@ -1810,6 +1810,10 @@ int cplan_class_answers_ahead_of_object(Compiler *c, int call, int k, const char
    dependencies (a class's method_missing, its chain), so a type that
    rests on its answer is asked again when they move. */
 int cplan_root_closed(Compiler *c, int id, int *vis);
+/* The method call id's lookup meets where cplan_root_closed asks it: the closed one, or one
+   whose visibility, or whether its def has run, only the run tells (where the call raises, or
+   runs it); -1 for any other call. What the call answers, where it answers */
+int cplan_root_met(Compiler *c, int id);
 /* The private arm of a call a visibility cell guards (CallPlan.vis_cell): the def's scope, and
    SP_VIS_PRIVATE in *vis, as cplan_root_closed answers a call closed to its receiver; -1 for any
    other call. The refusal the guard raises where the cell says private is the closed call's */

@@ -1,0 +1,5 @@
+"private method 'priv' called for an instance of String"
+"private method 'priv' called for main"
+"private method 'later' called for an instance of Symbol"
+"private method 'later' called for main"
+"private method 'later' called for an instance of Integer"

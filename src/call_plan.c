@@ -13685,8 +13685,14 @@ static int cplan_root_vis(Compiler *c, int call, int k, const char *name) {
        the def ran before it and may not run again) */
     if (vis < 0 && (placed || !cplan_root_def_ran(c, call, k, name))) {
       /* (the version's own arm visibility, where the record proves it for
-         the one version) */
+         the one version; for a public_send on self that may run ahead of
+         the def, the one that closes the call, as it closed the call on
+         main: the def's private raise, where the run ahead of it gives
+         CRuby's undefined one, which only a check of the def's version cell
+         tells apart) */
       int lv = cplan_top_def_surely_live(c, call, name) ? cplan_top_lone_vis(c, name, NULL) : -2;
+      if (lv == -2 && nt_kind(c->nt, nt_ref(c->nt, call, "receiver")) == NK_SelfNode && nt_str(c->nt, call, "vis_enforce") &&
+          ((lv = cplan_top_lone_vis(c, name, NULL)) != SP_VIS_PRIVATE && lv != SP_VIS_PROTECTED)) lv = -2;
       return lv >= 0 ? cplan_root_vis_open(c, call, k, name, lv) : -1;
     }
     ElabVersion vs[8];
@@ -13845,8 +13851,9 @@ int cplan_guard_closed(Compiler *c, int id, int *vis) {
   if (vis) *vis = SP_VIS_PRIVATE;
   return p.mi;
 }
-/* See call_plan.h. */
-int cplan_root_closed(Compiler *c, int id, int *vis) {
+/* cplan_root_closed, and with untold cplan_root_met: a method whose visibility or def only the
+   run tells is met as well */
+static int cplan_root_meets(Compiler *c, int id, int *vis, int untold) {
   const NodeTable *nt = c->nt;
   const char *name = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
   int recv = name ? nt_ref(nt, id, "receiver") : -1;
@@ -13894,10 +13901,14 @@ int cplan_root_closed(Compiler *c, int id, int *vis) {
      closes the call to the program's root method behind it too */
   if (mi < 0 && (v == SP_VIS_PRIVATE || v == SP_VIS_PROTECTED))
     mi = cplan_root_method(c, id, core_class_name(CORE_OBJECT), name, NULL);
-  if (mi < 0 || (v != SP_VIS_PRIVATE && v != SP_VIS_PROTECTED)) return -1;
+  if (mi < 0 || (v != SP_VIS_PRIVATE && v != SP_VIS_PROTECTED && !(untold && v == -1))) return -1;
   if (vis) *vis = v;
   return mi;
 }
+/* See call_plan.h. */
+int cplan_root_closed(Compiler *c, int id, int *vis) { return cplan_root_meets(c, id, vis, 0); }
+/* See call_plan.h. */
+int cplan_root_met(Compiler *c, int id) { return cplan_root_meets(c, id, NULL, 1); }
 
 /* See call_plan.h. */
 int cplan_top_def_vis(Compiler *c, int call, const char *name) {

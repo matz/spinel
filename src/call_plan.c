@@ -4774,23 +4774,28 @@ static int new_init_meets_none(Compiler *c, int id, int ci) {
   if (framed) elab_plan_leave(c);
   return none;
 }
-static int new_init_entry_none(Compiler *c, int id, int ci, int *pmi, int *par) {
-  int dc = -1;
+/* (the initialize class ci's chain holds in the tables, which a caller
+   asks once per class, not once per construction) */
+static int new_init_method(Compiler *c, int ci) {
   mtab_enter(c);
-  int mi = comp_method_in_chain(c, ci, "initialize", &dc);
+  int mi = comp_method_in_chain(c, ci, "initialize", NULL);
   mtab_leave(c);
+  return mi;
+}
+/* (mi: new_init_method of ci) */
+static int new_init_entry_none(Compiler *c, int id, int ci, int mi, int *par) {
   if (mi < 0) return 0;
   /* (the entry first: the window's states are asked only of a count the
      entries' build made one for) */
   int ar = ver_call_arity(c, id, ci, 0, "initialize", mi);
-  *pmi = mi; *par = ar;
+  *par = ar;
   return ver_entry_ix(c, VER_ENTRY_CHAIN, 0, ci, 0, "initialize", ar, VF_NONE) >= 0 && new_init_meets_none(c, id, ci);
 }
 /* (noted where so: the entries' demand makes that entry again with its
    else kind) */
-static void new_init_none_note(Compiler *c, int id, int ci) {
-  int mi = -1, ar = 0;
-  if (new_init_entry_none(c, id, ci, &mi, &ar)) ver_absent_note(c, ci, 0, "initialize", mi, ar, 0, 0, VF_NONE);
+static void new_init_none_note(Compiler *c, int id, int ci, int mi) {
+  int ar = 0;
+  if (new_init_entry_none(c, id, ci, mi, &ar)) ver_absent_note(c, ci, 0, "initialize", mi, ar, 0, 0, VF_NONE);
 }
 /* A none answer m (ML_NONE) of class ci's hook: the class's only where
    its constant holds nothing else. A constant the program also writes
@@ -5124,12 +5129,13 @@ static void new_census(Compiler *c, struct NewInits *m) {
    sets. */
 static int new_census_none(Compiler *c, struct NewInits *m, int k) {
   if (m->nsites < 0) new_census(c, m);
+  int mi = new_init_method(c, k);
   for (int i = 0; i < m->nsites; i++) {
     const struct NewSite *s = &m->sites[i];
     int builds = s->ci == NEW_ANY ? 1 : s->ci == NEW_ANY_EXC ? class_is_exc_subclass(c, k) :
                  k == s->ci || (s->own && is_descendant(c, k, s->ci));
-    int mi, ar;
-    if (builds && (cplan_hook_target(c, s->id, k, "initialize", NULL) < 0 || new_init_entry_none(c, s->id, k, &mi, &ar))) return 1;
+    int ar;
+    if (builds && (cplan_hook_target(c, s->id, k, "initialize", NULL) < 0 || new_init_entry_none(c, s->id, k, mi, &ar))) return 1;
   }
   return 0;
 }
@@ -21030,8 +21036,17 @@ void ver_entries_build(Compiler *c) {
   free(o.v); free(o.ix); free(o.pre); free(o.ga);
   ver_vcall_twins(c);
   ver_entries_index(c);
-  for (int i = 0; i < nni; i++) new_init_none_note(c, ni[2 * i], ni[2 * i + 1]);   /* (once the entries it gives an else arm are made) */
-  free(ni);
+  /* (once the entries it gives an else arm are made; im: each class's
+     initialize, looked up at its first pair) */
+  int *im = NULL;
+  if (nni && !(im = malloc(sizeof *im * (size_t)c->nclasses))) cplan_oom();
+  for (int k = 0; k < c->nclasses && im; k++) im[k] = -2;
+  for (int i = 0; i < nni; i++) {
+    int k = ni[2 * i + 1];
+    if (im[k] == -2) im[k] = new_init_method(c, k);
+    new_init_none_note(c, ni[2 * i], k, im[k]);
+  }
+  free(im); free(ni);
   /* The table answers the general entry. Copies keep their own super
      chain under a shadow name; argument-specific entries stay hidden. */
   for (int j = 0; j < ngc; j++) {

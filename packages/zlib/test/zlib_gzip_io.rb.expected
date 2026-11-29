@@ -45,3 +45,19 @@ true
 "first"
 "first"
 1
+"note"
+true
+nil
+GzipFile::Error: closed gzip stream
+"note"
+"A\n\n"
+5
+"B"
+"\xE2"
+[65]
+[66]
+8
+[65, 195]
+""
+GzipFile::Error: closed gzip stream
+"\nA\n"

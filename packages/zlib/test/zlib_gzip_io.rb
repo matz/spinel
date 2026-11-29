@@ -73,3 +73,42 @@ buf = +"old"
 p r3.read(5, buf), buf
 w3 = Zlib::GzipWriter.new(StringIO.new(+""), Zlib::BEST_SPEED, nil, external_encoding: Encoding::UTF_8)
 p w3.level
+
+# edge cases: readpartial(0) at EOF, an Integer ungetc is one byte, a
+# broken UTF-8 lead byte reads alone, paragraph mode counts the newlines it
+# skips, header fields end at NUL, putc of a String writes one byte, sync
+# sticks, finish then close is a no-op, a second finish raises
+gz4 = Zlib::GzipWriter.new(io4 = StringIO.new(+""))
+gz4.comment = "note\0junk"
+gz4.sync = true
+p gz4.comment, gz4.sync
+gz4.write("\nA\n\n\nB\xE2AB".b)
+gz4.putc("é")
+gz4.finish
+p gz4.close
+begin
+  gz4.finish
+rescue Zlib::GzipFile::Error => e
+  puts "GzipFile::Error: #{e.message}"
+end
+r4 = Zlib::GzipReader.new(StringIO.new(io4.string))
+p r4.comment
+p r4.gets(""), r4.pos
+p r4.getc, r4.getc, r4.getc.bytes
+p r4.readpartial(1).bytes
+r4.ungetc(0x41)
+p r4.pos, r4.read.bytes
+p r4.readpartial(0)
+r4.finish
+begin
+  r4.pos
+rescue Zlib::GzipFile::Error => e
+  puts "GzipFile::Error: #{e.message}"
+end
+# rewind goes back to where the member starts in the IO
+pre = StringIO.new(+"PREFIX" + io4.string)
+pre.read(6)
+r5 = Zlib::GzipReader.new(pre)
+r5.read(2)
+r5.rewind
+p r5.read(3)

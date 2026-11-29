@@ -553,10 +553,18 @@ module Zlib
       @pos = 0
       @lineno = 0
       @closed = false
+      @finished = false
+      @sync = false
+      # where the gzip member starts in the IO: rewind goes back there
+      @start = io.respond_to?(:pos) ? io.pos : 0
+    end
+
+    def __open_check
+      raise Zlib::GzipFile::Error, "closed gzip stream" if @closed
     end
 
     def data
-      raise Zlib::GzipFile::Error, "closed gzip stream" if @closed
+      __open_check
       @inflated ||= Zlib.raw_inflate(__raw, Zlib::MAX_WBITS + 16)
       @data ||= @inflated
     end
@@ -589,7 +597,13 @@ module Zlib
 
     def readpartial(maxlen, outbuf = nil)
       raise ArgumentError, "negative length #{maxlen} given" if maxlen < 0
-      raise EOFError, "end of file reached" if @at >= data.bytesize
+      d = data
+      if maxlen == 0
+        return String.new unless outbuf
+        outbuf.replace("")
+        return outbuf
+      end
+      raise EOFError, "end of file reached" if @at >= d.bytesize
       s = __take(maxlen)
       return s unless outbuf
       outbuf.replace(s)
@@ -602,11 +616,13 @@ module Zlib
     alias eof eof?
 
     def pos
+      __open_check
       @pos
     end
     alias tell pos
 
     def lineno
+      __open_check
       @lineno
     end
 
@@ -616,7 +632,8 @@ module Zlib
 
     # back to the start of the stream, what #ungetc pushed back dropped
     def rewind
-      @io.seek(0, IO::SEEK_SET) if @io.respond_to?(:seek)
+      __open_check
+      @io.seek(@start, IO::SEEK_SET) if @io.respond_to?(:seek)
       @data = @inflated
       @at = 0
       @pos = 0
@@ -644,8 +661,17 @@ module Zlib
       d = data
       return nil if @at >= d.bytesize
       b = d.getbyte(@at)
-      n = if b >= 0xf8 then 1 elsif b >= 0xf0 then 4 elsif b >= 0xe0 then 3 elsif b >= 0xc0 then 2 else 1 end
-      n = d.bytesize - @at if @at + n > d.bytesize
+      n = if b >= 0xf8 then 1 elsif b >= 0xf0 then 4 elsif b >= 0xe0 then 3 elsif b >= 0xc2 then 2 else 1 end
+      n = 1 if @at + n > d.bytesize
+      i = 1
+      while i < n
+        cb = d.getbyte(@at + i)
+        if cb < 0x80 || cb > 0xbf
+          n = 1
+          break
+        end
+        i += 1
+      end
       __take(n)
     end
 
@@ -682,7 +708,10 @@ module Zlib
       return nil if @at >= d.bytesize
       para = sep == ""
       if para
-        @at += 1 while @at < d.bytesize && d.getbyte(@at) == 10
+        while @at < d.bytesize && d.getbyte(@at) == 10
+          @at += 1
+          @pos += 1
+        end
         return nil if @at >= d.bytesize
         i = d.byteindex("\n\n", @at)
         e = i ? i + 2 : d.bytesize
@@ -694,7 +723,10 @@ module Zlib
       end
       e = @at + limit if limit && limit >= 0 && @at + limit < e
       line = __take(e - @at)
-      @at += 1 while para && @at < d.bytesize && d.getbyte(@at) == 10
+      while para && @at < d.bytesize && d.getbyte(@at) == 10
+        @at += 1
+        @pos += 1
+      end
       @lineno += 1
       return line unless chomp
       para ? line.chomp("") : (sep ? line.chomp(sep) : line)
@@ -727,7 +759,7 @@ module Zlib
     # in front of the read position; the reported position goes back too
     def ungetc(c)
       return nil if c.nil?
-      __unget(c.is_a?(Integer) ? c.chr(Encoding::UTF_8) : c.to_str)
+      __unget(c.is_a?(Integer) ? (c & 0xff).chr : c.to_str)   # an Integer is a byte, as CRuby's
       nil
     end
 
@@ -773,6 +805,7 @@ module Zlib
 
     # the NUL-ended field a header flag (8 name, 16 comment) announces, or nil
     def __hstring(flag)
+      __open_check
       r = __raw
       flags = __hbyte(3)
       return nil if flags & flag == 0
@@ -792,11 +825,11 @@ module Zlib
     end
 
     def sync
-      false
+      @sync
     end
 
     def sync=(v)
-      v
+      @sync = v ? true : false
     end
 
     def closed?
@@ -805,11 +838,16 @@ module Zlib
 
     # done with the stream; the IO stays open, and is the answer
     def finish
+      __open_check
       @closed = true
+      @finished = true
       @io
     end
 
+    # closes the IO too, unless #finish already ended the stream (then a no-op)
     def close
+      return nil if @finished
+      __open_check
       @closed = true
       @io.close
       nil
@@ -857,6 +895,16 @@ module Zlib
       @crc = 0
       @size = 0
       @closed = false
+      @finished = false
+      @sync = false
+    end
+
+    # a header field as written: a copy, up to its first NUL (the format ends
+    # it there), as CRuby's
+    def __field(s)
+      f = s.to_s.dup
+      i = f.index("\0")
+      i ? f[0, i] : f
     end
 
     def mtime=(t)
@@ -866,12 +914,12 @@ module Zlib
 
     def orig_name=(s)
       __before_header
-      @orig_name = s.to_s
+      @orig_name = __field(s)
     end
 
     def comment=(s)
       __before_header
-      @comment = s.to_s
+      @comment = __field(s)
     end
 
     def mtime
@@ -881,12 +929,12 @@ module Zlib
 
     def orig_name
       __open_check
-      @orig_name
+      @orig_name && @orig_name.dup
     end
 
     def comment
       __open_check
-      @comment
+      @comment && @comment.dup
     end
 
     def level
@@ -922,7 +970,6 @@ module Zlib
 
     def __write_header
       return if @header
-      @header = true
       @mtime = Time.now.to_i if @mtime.nil?
       t = @mtime
       flags = (@orig_name ? 8 : 0) | (@comment ? 16 : 0)
@@ -932,14 +979,17 @@ module Zlib
       h << @orig_name.b << "\0" if @orig_name
       h << @comment.b << "\0" if @comment
       @io.write(h)
+      @header = true   # only once the IO took it: a rescued failed write retries it
     end
 
     def write(str)
+      __open_check
       s = str.to_s
       __write_header
       @deflate << s
       @crc = Zlib.crc32(s, @crc)
       @size += s.bytesize
+      flush if @sync
       s.bytesize
     end
 
@@ -951,6 +1001,7 @@ module Zlib
     # Writes to the IO what was written so far, as a block that ends on a
     # byte: a reader of the IO can inflate it before the end.
     def flush(mode = Zlib::SYNC_FLUSH)
+      __open_check
       __write_header
       @io.write(@deflate.flush(mode)) unless mode == Zlib::NO_FLUSH
       @io.flush if @io.respond_to?(:flush)
@@ -974,7 +1025,7 @@ module Zlib
     end
 
     def putc(c)
-      write(c.is_a?(Integer) ? (c & 0xff).chr : c.to_s[0])
+      write(c.is_a?(Integer) ? (c & 0xff).chr : c.to_s.byteslice(0, 1))   # one byte, as CRuby's
       c
     end
 
@@ -982,12 +1033,13 @@ module Zlib
       @io
     end
 
+    # with sync on, each write is flushed through (Zlib::SYNC_FLUSH)
     def sync
-      false
+      @sync
     end
 
     def sync=(v)
-      v
+      @sync = v ? true : false
     end
 
     def closed?
@@ -996,14 +1048,18 @@ module Zlib
 
     # the member's end, without closing the IO, which is the answer
     def finish
+      __open_check
       __write_header
       @io.write(@deflate.finish)
       @io.write([@crc, @size & 0xffffffff].pack("VV"))
       @closed = true
+      @finished = true
       @io
     end
 
+    # finishes the member and closes the IO; a no-op after #finish
     def close
+      return nil if @finished
       io = finish
       io.close
       nil

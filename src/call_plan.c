@@ -164,8 +164,10 @@ CplanRtrLists *cplan_rtr_lists(Compiler *c, int cls) {
   }
   return &m->rtr[cls + 1];
 }
+static void mv_caches_free(Compiler *c);
 void cplan_memo_free(Compiler *c) {
   struct CplanMemo *m = c->cplan_memo;
+  mv_caches_free(c);
   if (!m) return;
   for (int i = 0; i < m->rtr_n; i++) cplan_rtr_free(&m->rtr[i]);
   free(m->rtr);
@@ -9801,12 +9803,26 @@ static int mv_ent(MvFill *F, int s, const char *nm, int make) {
   mv_ints_push(&F->ids[s], F->ne);
   return F->ne++;
 }
+/* The may policy's cache, and the use walk's caches with the fill. */
+static void mv_may_free(Compiler *c) {
+  for (int i = 0; i < c->method_may_runs_n; i++) anh_free(&c->method_may_runs[i]);
+  free(c->method_may_runs);
+  c->method_may_runs = NULL;
+  c->method_may_runs_n = 0;
+}
+static void mv_caches_free(Compiler *c) {
+  mv_may_free(c);
+  mv_fill_free(c->method_fill);
+  c->method_fill = NULL;
+}
 /* The fill of the program as it stands: each read of a local is a source
-   of its entry, and each bare super of every parameter of its method. */
+   of its entry, and each bare super of every parameter of its method. A
+   drain finishes on the fill it started with (the walks it runs may add
+   nodes); the next ask rebuilds it. */
 static MvFill *mv_fill(Compiler *c) {
   const NodeTable *nt = c->nt;
   MvFill *F = c->method_fill;
-  if (F && F->nscopes == c->nscopes && F->nnodes == nt->count) return F;
+  if (F && (F->draining || (F->nscopes == c->nscopes && F->nnodes == nt->count))) return F;
   mv_fill_free(F);
   F = c->method_fill = sp_xcalloc(1, sizeof *F);
   F->names = sp_xcalloc((size_t)c->nscopes + 1, sizeof *F->names);
@@ -9860,9 +9876,16 @@ static void mv_fill_eval(Compiler *c, MvFill *F, const int *par, int item) {
    sources are asked the first time, and whatever they ask is asked in
    turn, until no entry grows; an item that asked an entry is asked again
    when the entry grows. So only the locals a Method can reach are walked,
-   each read once per growth of what it asked. */
+   each read once per growth of what it asked. A scope made during a drain,
+   or a read of vn made during it, is not in the fill, so nothing rules a
+   run out there. */
 static int mv_fill_get(Compiler *c, const int *par, MvUse u, int s, const char *vn) {
   MvFill *F = mv_fill(c);
+  if (s < 0 || s >= F->nscopes) return MVR_RUNS;
+  for (int r = F->nnodes; vn && r < c->nt->count; r++)
+    if (nt_kind(c->nt, r) == NK_LocalVariableReadNode && comp_scope_of(c, r) == &c->scopes[s] &&
+        sp_streq(nt_str(c->nt, r, "name"), vn))
+      return MVR_RUNS;
   int id = mv_ent(F, s, vn, 0), pu = u == MVU_ELEMS;
   if (id < 0) return 0;
   MvInts *dp = &F->e[id].dep[pu];
@@ -9897,9 +9920,8 @@ static int mv_fill_get(Compiler *c, const int *par, MvUse u, int s, const char *
 static int mv_reads_run(Compiler *c, const int *par, MvUse u, const Scope *sc, const char *vn) {
   const NodeTable *nt = c->nt;
   if (u != MVU_MAY) return mv_fill_get(c, par, u, (int)(sc - c->scopes), vn);
-  if (c->method_may_runs_n != c->nscopes) {
-    for (int i = 0; i < c->method_may_runs_n; i++) anh_free(&c->method_may_runs[i]);
-    free(c->method_may_runs);
+  if (c->method_may_runs_n != c->nscopes || !c->method_may_runs) {
+    mv_may_free(c);
     c->method_may_runs = calloc((size_t)c->nscopes + 1, sizeof *c->method_may_runs);
     if (!c->method_may_runs) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
     c->method_may_runs_n = c->nscopes;

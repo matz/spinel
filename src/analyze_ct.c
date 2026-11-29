@@ -400,7 +400,8 @@ static int ct_core_method_changed(const NodeTable *nt, const int *parent, int co
    the top level (Object's), in a reopening of Module, Class, Object,
    BasicObject or Kernel or on one of them, in a module's body (one any class
    may extend), in a singleton class's or on an explicit receiver (`def
-   self.m`, `def X.m`, `define_singleton_method`, `singleton_class.m`), in a
+   self.m` in any body, `def X.m`, `define_singleton_method`,
+   `singleton_class.m`), in a
    class below Module or Class or below a class of the program's, or named in
    a definer on a receiver the scan cannot place? A def in the body of a
    plain class (one below a builtin other than Module and Class, or none) is
@@ -417,9 +418,9 @@ int ct_method_defined_for_class_values(const NodeTable *nt, const int *parent, c
     int recv = -1;
     if (k == NK_DefNode) {
       if (!ct_eq(nt_str(nt, id, "name"), meth)) continue;
-      recv = nt_ref(nt, id, "receiver");
-      if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 1;
-      recv = -1;
+      /* a def on a receiver, self among them: a singleton method, the
+         class's own where the body is a class's */
+      if (nt_ref(nt, id, "receiver") >= 0) return 1;
     }
     else if (k == NK_AliasMethodNode) {
       if (!ct_eq(nt_str(nt, nt_ref(nt, id, "new_name"), "value"), meth)) continue;

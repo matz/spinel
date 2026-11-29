@@ -25,3 +25,4 @@ DefaultBase
 [SuperAccept, SuperAccept, "dyn"]
 [Overrider, String, "dyn"]
 [Base, nil]
+[UnrelatedAliasBase, :ok, {b: 2}]

@@ -122,6 +122,21 @@ class LateExt < Base
   def val = @h
 end
 
+# Unrelated singleton alias on parent (`alias alt other`) must not keep an
+# overriding subclass reachable for `make`.
+class UnrelatedAliasBase
+  def self.make(x) = new(x)
+  def self.other = :ok
+  class << self
+    alias alt other
+  end
+  def initialize(x) = (@x = x)
+end
+class UnrelatedAliasSub < UnrelatedAliasBase
+  def self.make(h) = h
+  def initialize(h) = (@keys = h.keys)
+end
+
 Overrider.new({ a: 1 })
 GrandOverrider.new({ a: 1 })
 GrandSuperToOverrider.new({ a: 1 })
@@ -170,3 +185,5 @@ p LateExt.make({ f: 6 })
   p [k, r.class, r.respond_to?(:val) ? r.val : r]
 end
 p [Base.make(nil).class, SuperAccept.make(nil).val]
+UnrelatedAliasSub.new({ a: 1 })
+p [UnrelatedAliasBase.make("hi").class, UnrelatedAliasSub.alt, UnrelatedAliasSub.make({ b: 2 })]

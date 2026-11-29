@@ -15505,28 +15505,76 @@ static int cmethod_name_may_be_captured(Compiler *c, int owner, const char *nm) 
   return 0;
 }
 
-/* Can class method name `nm` on `owner` ever resolve to `target`? Used so a
-   capture of an unrelated alias (`alias alt other`) does not force `target`
-   to keep overridden subclasses reachable. */
-static int cmethod_owner_name_may_be_target(Compiler *c, int owner, const char *nm, int target) {
-  const char *tun = comp_scope_user_name(&c->scopes[target]);
-  if (tun && sp_streq(nm, tun)) return 1;
-  int omi = call_target(c, -1, owner, nm, CT_CMETHOD, NULL);
-  if (omi >= 0 && cmethod_scope_reaches(c, omi, target, 0)) return 1;
-  ElabVersion ovs[VER_MAX_ARMS];
-  int onv = elab_history_versions(c, owner, 1, nm, ovs, VER_MAX_ARMS);
-  if (onv < 0) return 1;
-  for (int i = 0; i < onv; i++) {
-    const LrDef *d = ovs[i].v;
-    if (d->kind == LR_ALIAS && d->scope <= 0) return 1;
-    if (d->scope > 0 && cmethod_scope_reaches(c, d->scope, target, 0)) return 1;
+/* Can a single LoadRecord method version `d` on `(cls, sg)` resolve to
+   `target`, or is its resolution unknown/unresolved? Note that LR_ALIAS
+   records the original name in `d->target` rather than a scope in `d->scope`. */
+static int cmethod_lr_def_may_reach_target(Compiler *c, int cls, int sg, const LrDef *d, int target, int depth) {
+  if (!d) return 1;
+  if (d->unplaced || d->body || d->kind == LR_REMOVE) return 1;
+  if (d->scope > 0) return cmethod_scope_reaches(c, d->scope, target, 0);
+  if (d->kind == LR_ALIAS) {
+    if (d->absent) return 0;
+    if (!d->target || depth >= 8) return 1;
+    const char *tun = comp_scope_user_name(&c->scopes[target]);
+    if (tun && sp_streq(d->target, tun)) return 1;
+    int ti = sg ? call_target(c, -1, cls, d->target, CT_CMETHOD, NULL)
+                : call_target(c, -1, cls, d->target, 0, NULL);
+    if (ti < 0) return 1;
+    if (cmethod_scope_reaches(c, ti, target, 0)) return 1;
+    if (c->scopes[ti].is_cmethod_copy && !c->scopes[ti].is_extend_copy &&
+        !c->scopes[ti].origin_module_ci && c->scopes[ti].def_node == c->scopes[target].def_node)
+      return 1;
+    ElabVersion tvs[VER_MAX_ARMS];
+    int tnv = elab_history_versions(c, cls, sg, d->target, tvs, VER_MAX_ARMS);
+    if (tnv < 0) return 1;
+    for (int i = 0; i < tnv; i++)
+      if (cmethod_lr_def_may_reach_target(c, cls, sg, tvs[i].v, target, depth + 1)) return 1;
+    return 0;
   }
   return 0;
 }
 
+/* Can class method name `nm` on `owner` (or inherited onto `owner`) ever
+   resolve to `target`, or is its resolution/history unresolved? Used so an
+   unrelated alias (`alias alt other`) neither triggers capture checks nor
+   keeps overridden subclasses reachable for `target`. */
+static int cmethod_owner_name_may_be_target(Compiler *c, int owner, const char *nm, int target) {
+  const char *tun = comp_scope_user_name(&c->scopes[target]);
+  if (tun && sp_streq(nm, tun)) return 1;
+  int omi = call_target(c, -1, owner, nm, CT_CMETHOD, NULL);
+  if (omi >= 0) {
+    if (cmethod_scope_reaches(c, omi, target, 0)) return 1;
+    if (c->scopes[omi].is_cmethod_copy && !c->scopes[omi].is_extend_copy &&
+        !c->scopes[omi].origin_module_ci && c->scopes[omi].def_node == c->scopes[target].def_node)
+      return 1;
+  }
+  ElabVersion ovs[VER_MAX_ARMS];
+  int hcls = owner, hsg = 1;
+  int onv = elab_history_versions(c, owner, 1, nm, ovs, VER_MAX_ARMS);
+  if (onv < 0) return 1;
+  if (onv == 0 && omi >= 0) {
+    if (c->scopes[omi].is_extend_copy && c->scopes[omi].origin_module_ci > 0) {
+      hcls = c->scopes[omi].origin_module_ci - 1;
+      hsg = 0;
+      onv = elab_history_versions(c, hcls, hsg, nm, ovs, VER_MAX_ARMS);
+      if (onv <= 0) return 1;
+    }
+    else {
+      int ocls = c->scopes[omi].class_id;
+      if (ocls < 0 || ocls == owner || is_descendant(c, ocls, owner)) return 1;
+      hcls = ocls;
+      onv = elab_history_versions(c, hcls, hsg, nm, ovs, VER_MAX_ARMS);
+      if (onv < 0) return 1;
+    }
+  }
+  for (int i = 0; i < onv; i++)
+    if (cmethod_lr_def_may_reach_target(c, hcls, hsg, ovs[i].v, target, 0)) return 1;
+  return 0;
+}
+
 static int cmethod_name_may_reach(Compiler *c, int k, int owner, const char *nm, int target) {
-  if (cmethod_owner_name_may_be_target(c, owner, nm, target) &&
-      cmethod_name_may_be_captured(c, owner, nm))
+  int owner_reaches = cmethod_owner_name_may_be_target(c, owner, nm, target);
+  if (owner_reaches && cmethod_name_may_be_captured(c, owner, nm))
     return 1;
   int mi = call_target(c, -1, k, nm, CT_CMETHOD, NULL);
   if (mi < 0) return 0;
@@ -15537,7 +15585,19 @@ static int cmethod_name_may_reach(Compiler *c, int k, int owner, const char *nm,
       !c->scopes[mi].origin_module_ci && c->scopes[mi].def_node == c->scopes[target].def_node)
     return 1;
   int def_cls = c->scopes[mi].class_id;
-  if (def_cls < 0 || def_cls == owner || !is_descendant(c, def_cls, owner)) return 1;
+  if (def_cls < 0) return 1;
+  if (def_cls == owner || !is_descendant(c, def_cls, owner)) {
+    if (owner_reaches) return 1;
+    for (int cur = k, g = 0; cur >= 0 && cur != owner && g < c->nclasses; cur = c->classes[cur].parent, g++) {
+      ElabVersion cvs[VER_MAX_ARMS];
+      int cnv = elab_history_versions(c, cur, 1, nm, cvs, VER_MAX_ARMS);
+      if (cnv < 0) return 1;
+      for (int i = 0; i < cnv; i++)
+        if (cmethod_lr_def_may_reach_target(c, cur, 1, cvs[i].v, target, 0)) return 1;
+      if (cur == c->classes[cur].parent) break;
+    }
+    return 0;
+  }
   if (c->scopes[mi].mixin_guarded || c->scopes[mi].mixin_conditional) return 1;
   ElabVersion vs[VER_MAX_ARMS];
   int nv = elab_history_versions(c, def_cls, 1, nm, vs, VER_MAX_ARMS);

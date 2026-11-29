@@ -609,11 +609,8 @@ static int local_all_writes_empty(Compiler *c, Scope *sc, const char *name, Node
   const NodeTable *nt = c->nt;
   int saw = 0;
   int si = (int)(sc - c->scopes);
-  for (int r = lw_shared_first(c, name, si); r >= 0; r = lw_shared_next(r)) {
-    int id = lw_shared_node(r);
+  for (int id = comp_lvw_first_valued(c, si, name); id >= 0; id = comp_lvw_next_valued(c, id, si, name)) {
     if (nt_kind(nt, id) != NK_LocalVariableWriteNode) continue;
-    const char *wn = nt_str(nt, id, "name");
-    if (!wn || !sp_streq(wn, name) || comp_scope_of(c, id) != sc) continue;
     int v = nt_ref(nt, id, "value");
     if (v < 0) return 0;
     if (bare_new && is_bare_container_new(c, v, k)) { saw = 1; continue; }
@@ -629,9 +626,8 @@ static int local_all_writes_empty(Compiler *c, Scope *sc, const char *name, Node
    assigns an empty `{}` hash literal -- i.e. it is a hash container whose
    contents come from elsewhere (passed by reference into a callee). Such a
    local can safely adopt a hash type from a parameter it is passed to. */
-/* Shared cached write-index accessors (defined after the LWIndex machinery
-   below): bucket walk over (scope, name) instead of a whole-table rescan per
-   query. */
+/* (the writes of a local walk the compiler's index, comp_lvw_first_valued,
+   a bucket over (scope, name) rather than a whole-table rescan per query) */
 int local_all_writes_empty_hash(Compiler *c, Scope *sc, const char *name) {
   return local_all_writes_empty(c, sc, name, NK_HashNode, 0);
 }
@@ -656,11 +652,7 @@ int local_all_writes_fresh_array(Compiler *c, Scope *sc, const char *name) {
   const NodeTable *nt = c->nt;
   int saw = 0;
   int si = (int)(sc - c->scopes);
-  for (int r = lw_shared_first(c, name, si); r >= 0; r = lw_shared_next(r)) {
-    int id = lw_shared_node(r);
-    if (comp_scope_of(c, id) != sc) continue;
-    const char *wn = nt_str(nt, id, "name");
-    if (!wn || !sp_streq(wn, name)) continue;
+  for (int id = comp_lvw_first_valued(c, si, name); id >= 0; id = comp_lvw_next_valued(c, id, si, name)) {
     if (nt_kind(nt, id) != NK_LocalVariableWriteNode) return 0;
     if (!is_fresh_array(c, nt_ref(nt, id, "value"))) return 0;
     saw = 1;
@@ -695,8 +687,7 @@ static void lw_index_build(Compiler *c, LWIndex *ix) {
   const NodeTable *nt = c->nt;
   /* Iterate only the write kinds (kind-grouped id lists) rather than the whole
      table: the write population is a small fraction of the node count, and
-     this build runs per pass -- and per query while the scope index is
-     unfrozen. Chain order becomes kind-grouped instead of globally ascending;
+     this build runs per pass. Chain order becomes kind-grouped instead of globally ascending;
      every consumer is an order-independent existence/uniqueness walk. */
   int n = 0;
   for (int t = 0; t < 4; t++) {
@@ -735,31 +726,6 @@ static int lw_index_first(const LWIndex *ix, const char *name, int scope) {
   return ix->head[lw_hash(name, scope) & (unsigned)(ix->cap - 1)];
 }
 
-/* Long-lived LWIndex behind the local_all_writes_empty_* queries above.
-   Rebuilt when the node table or scope shape moves (append-only table, so
-   count is the growth signal; the scope-index epoch covers renames/reshapes
-   that re-home writes without growing the table). */
-static LWIndex lw_shared_ix;
-static const NodeTable *lw_shared_nt = NULL;
-static int lw_shared_ntc = -1;
-static unsigned lw_shared_gen = 0;
-int lw_shared_first(Compiler *c, const char *name, int scope) {
-  unsigned gen = comp_scope_index_gen();
-  /* While unfrozen, scope shape can move without the epoch ticking; rebuild
-     per query (the build is one table walk -- the same order as the scan
-     these helpers used to do, so the unfrozen phases pay what they always
-     paid while the frozen fixpoint gets the cached bucket walk). */
-  if (!comp_scope_index_is_frozen() ||
-      lw_shared_nt != c->nt || lw_shared_ntc != c->nt->count || lw_shared_gen != gen) {
-    if (lw_shared_nt) lw_index_free(&lw_shared_ix);
-    lw_index_build(c, &lw_shared_ix);
-    lw_shared_nt = c->nt; lw_shared_ntc = c->nt->count; lw_shared_gen = gen;
-  }
-  return lw_index_first(&lw_shared_ix, name, scope);
-}
-int lw_shared_node(int rec) { return lw_shared_ix.node[rec]; }
-int lw_shared_next(int rec) { return lw_shared_ix.next[rec]; }
-
 /* The position of the parameter of method scope `sc`, a positional or a
    declared keyword, that `n` reads, when the body never assigns it (so the
    read is what the call passed); -1 otherwise. */
@@ -775,10 +741,7 @@ static int unassigned_param_or_kwarg_read(Compiler *c, Scope *sc, int n) {
   if (!callee_param_is_declared_kwarg(c, sc, nm) &&
       ((sc->rest_idx >= 0 && k >= sc->rest_idx) || (sc->kwrest_idx >= 0 && k >= sc->kwrest_idx))) return -1;
   int si = (int)(sc - c->scopes);
-  for (int r = lw_shared_first(c, nm, si); r >= 0; r = lw_shared_next(r)) {
-    int w = lw_shared_node(r);
-    if (comp_scope_of(c, w) == sc && sp_streq(nt_str(nt, w, "name"), nm)) return -1;
-  }
+  if (comp_lvw_first_valued(c, si, nm) >= 0) return -1;
   return k;
 }
 /* The same for a positional parameter alone. */
@@ -847,11 +810,12 @@ static int ivw_index_first(const LWIndex *ix, const char *name) {
 }
 
 /* Long-lived ivar-write index behind mark_empty_hash_key_ctx's write-site
-   lookups -- the ivar analogue of lw_shared_ix. The bucket key is the ivar
+   lookups -- the ivar analogue of the compiler's local-write index
+   (comp_lvw_first_sc). The bucket key is the ivar
    name, a syntactic property of the write node that is stable across the
    frozen fixpoint (the defining class is confirmed by the caller per hit, so
-   scope re-homing needs no re-key). Rebuilt on the same signal lw_shared uses:
-   node-table identity/growth, or a scope-index epoch tick. */
+   scope re-homing needs no re-key). Rebuilt on node-table identity/growth, or a
+   scope-index epoch tick. */
 static LWIndex ivw_shared_ix;
 static const NodeTable *ivw_shared_nt = NULL;
 static int ivw_shared_ntc = -1;
@@ -1862,9 +1826,7 @@ static int array_elems_foreign(Compiler *c, int ex, TyKind elem) {
     LocalVar *al = asc ? scope_local(asc, an) : NULL;
     if (al && !al->is_param && !al->is_block_param) {
       int si = (int)(asc - c->scopes), saw = 0, foreign = 0;
-      for (int r = lw_shared_first(c, an, si); r >= 0; r = lw_shared_next(r)) {
-        int w = lw_shared_node(r);
-        if (comp_scope_of(c, w) != asc || !sp_streq(nt_str(nt, w, "name"), an)) continue;
+      for (int w = comp_lvw_first_valued(c, si, an); w >= 0; w = comp_lvw_next_valued(c, w, si, an)) {
         int v = nt_ref(nt, w, "value");
         if (nt_kind(nt, w) != NK_LocalVariableWriteNode || v < 0 || nt_kind(nt, v) != NK_ArrayNode) {
           saw = 0; break;
@@ -4006,10 +3968,9 @@ static void widen_value_hash_literals(Compiler *c, int v, TyKind want) {
         comp_set_hash_want(c, lits.items[q], want);
     free_container_literals(&lits);
     if (!nm) continue;
-    for (int r = lw_shared_first(c, nm, (int)(sc - c->scopes)); r >= 0; r = lw_shared_next(r)) {
-      int w = lw_shared_node(r), wv = nt_ref(nt, w, "value"), seen = 0;
-      if (nt_kind(nt, w) != NK_LocalVariableWriteNode || comp_scope_of(c, w) != sc ||
-          !sp_streq(nt_str(nt, w, "name"), nm)) continue;
+    for (int w = comp_lvw_first_valued(c, (int)(sc - c->scopes), nm); w >= 0; w = comp_lvw_next_valued(c, w, (int)(sc - c->scopes), nm)) {
+      int wv = nt_ref(nt, w, "value"), seen = 0;
+      if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
       for (int q = 0; q < n && !seen; q++) seen = work[q] == wv;
       if (seen) continue;
       if (n == cap) { cap *= 2; work = (int *)realloc(work, sizeof(int) * (size_t)cap); }
@@ -7562,9 +7523,7 @@ static int hash_src_walk(Compiler *c, int v, int apply, int *stack, int depth) {
     /* a multiple assignment's target takes an element it does not convert */
     if (local_has_target_write(c, sc, nm)) return 0;
     int saw = 0, ch = 0;
-    for (int r = lw_shared_first(c, nm, (int)(sc - c->scopes)); r >= 0; r = lw_shared_next(r)) {
-      int w = lw_shared_node(r);
-      if (comp_scope_of(c, w) != sc || !sp_streq(nt_str(nt, w, "name"), nm)) continue;
+    for (int w = comp_lvw_first_valued(c, (int)(sc - c->scopes), nm); w >= 0; w = comp_lvw_next_valued(c, w, (int)(sc - c->scopes), nm)) {
       if (nt_kind(nt, w) != NK_LocalVariableWriteNode && nt_kind(nt, w) != NK_LocalVariableOrWriteNode) return 0;
       int wl[16];
       int nl = value_leaves(c, nt_ref(nt, w, "value"), wl, 0, 16);
@@ -7651,18 +7610,14 @@ static int widen_arg_hash(Compiler *c, int arg) {
       return 1;
     }
     int si = (int)(asc - c->scopes), saw = 0;
-    for (int r = lw_shared_first(c, an, si); r >= 0; r = lw_shared_next(r)) {
-      int w = lw_shared_node(r);
-      if (comp_scope_of(c, w) != asc || !sp_streq(nt_str(nt, w, "name"), an)) continue;
+    for (int w = comp_lvw_first_valued(c, si, an); w >= 0; w = comp_lvw_next_valued(c, w, si, an)) {
       if (nt_kind(nt, w) != NK_LocalVariableWriteNode || !is_fresh_hash(c, nt_ref(nt, w, "value")))
         return widen_hash_sources(c, arg);
       saw = 1;
     }
     if (!saw) return 0;
-    for (int r = lw_shared_first(c, an, si); r >= 0; r = lw_shared_next(r)) {
-      int w = lw_shared_node(r);
-      if (comp_scope_of(c, w) == asc && sp_streq(nt_str(nt, w, "name"), an))
-        want_poly_hash(c, nt_ref(nt, w, "value"));
+    for (int w = comp_lvw_first_valued(c, si, an); w >= 0; w = comp_lvw_next_valued(c, w, si, an)) {
+      want_poly_hash(c, nt_ref(nt, w, "value"));
     }
     lv_set_type(al, TY_POLY_POLY_HASH); al->poly_hash_pin = 1;
     return 1;
@@ -7953,10 +7908,8 @@ static void container_local_literals(Compiler *c, Scope *sc, const char *nm, Con
   const NodeTable *nt = c->nt;
   int si = (int)(sc - c->scopes);
   if (depth > 4 || container_local_seen(out, si, nm, depth)) return;
-  for (int r = lw_shared_first(c, nm, si); r >= 0; r = lw_shared_next(r)) {
-    int w = lw_shared_node(r);
-    if (nt_kind(nt, w) != NK_LocalVariableWriteNode || comp_scope_of(c, w) != sc ||
-        !sp_streq(nt_str(nt, w, "name"), nm)) continue;
+  for (int w = comp_lvw_first_valued(c, si, nm); w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
+    if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
     container_literals(c, nt_ref(nt, w, "value"), out, depth + 1);
   }
   /* a method's parameter: the containers its callers pass there
@@ -8376,10 +8329,8 @@ static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_spli
     const char *rn = nt_str(nt, r, "name");
     Scope *rs = rn ? comp_scope_of(c, r) : NULL;
     int si = rs ? (int)(rs - c->scopes) : -1;
-    for (int q = si >= 0 ? lw_shared_first(c, rn, si) : -1; q >= 0; q = lw_shared_next(q)) {
-      int w = lw_shared_node(q);
-      if (nt_kind(nt, w) != NK_LocalVariableWriteNode || comp_scope_of(c, w) != rs ||
-          !sp_streq(nt_str(nt, w, "name"), rn)) continue;
+    for (int w = si >= 0 ? comp_lvw_first_valued(c, si, rn) : -1; w >= 0; w = comp_lvw_next_valued(c, w, si, rn)) {
+      if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
       int wv = nt_paren_single(c->nt, nt_ref(nt, w, "value"));
       if (wv < 0 || nt_kind(nt, wv) != NK_CallNode) continue;
       container_literals(c, wv, &lits, 0);
@@ -8906,9 +8857,7 @@ static int literal_rows_read(Compiler *c, int v, int apply) {
   if (!lv || lv->is_param || lv->is_block_param || lv->rbs_seeded || local_has_target_write(c, sc, rn) ||
       local_rows_escape(c, r)) return -1;
   int saw = 0, ch = 0;
-  for (int w0 = lw_shared_first(c, rn, (int)(sc - c->scopes)); w0 >= 0; w0 = lw_shared_next(w0)) {
-    int w = lw_shared_node(w0);
-    if (comp_scope_of(c, w) != sc || !sp_streq(nt_str(nt, w, "name"), rn)) continue;
+  for (int w = comp_lvw_first_valued(c, (int)(sc - c->scopes), rn); w >= 0; w = comp_lvw_next_valued(c, w, (int)(sc - c->scopes), rn)) {
     int lit = nt_paren_single(c->nt, nt_ref(nt, w, "value"));
     if (nt_kind(nt, w) != NK_LocalVariableWriteNode || nt_kind(nt, lit) != NK_ArrayNode) return -1;
     int en = 0; const int *ev = nt_arr(nt, lit, "elements", &en);
@@ -9502,9 +9451,7 @@ static int array_src_walk(Compiler *c, int v, int pinned, int apply, SrcWalk *st
       if (masgn_target_walk(c, t, &tw) && !apply) return 0;
       ch |= tw.ch; saw = 1;
     }
-    for (int r = lw_shared_first(c, nm, (int)(sc - c->scopes)); r >= 0; r = lw_shared_next(r)) {
-      int w = lw_shared_node(r);
-      if (comp_scope_of(c, w) != sc || !sp_streq(nt_str(nt, w, "name"), nm)) continue;
+    for (int w = comp_lvw_first_valued(c, (int)(sc - c->scopes), nm); w >= 0; w = comp_lvw_next_valued(c, w, (int)(sc - c->scopes), nm)) {
       if (nt_kind(nt, w) != NK_LocalVariableWriteNode && nt_kind(nt, w) != NK_LocalVariableOrWriteNode) return 0;
       /* each arm of a branch it is written; one that reads the local back
          (`x = m(x) ? x : y`) is this slot's own array */
@@ -9696,7 +9643,7 @@ static int widen_elem_literal_sources(Compiler *c, int r, TyKind elem, int depth
    required named from the first one on its index (idx, else -1: what an
    element iterator yields it). A destructuring parameter is a required
    the block takes apart by a multiple assignment by now
-   (LW_BLOCK_DESTRUCTURE_PARAMS). Rebuilt, as lw_shared_ix is, when the node
+   (LW_BLOCK_DESTRUCTURE_PARAMS). Rebuilt when the node
    table or the scope shape moves; a scan of every call per lookup was
    quadratic in a program of many blocks. */
 static struct { int cap, n, nalloc; int *head, *next, *call, *idx, *pos, *scope; const char **name; } bp_ix;
@@ -10344,10 +10291,8 @@ static int widen_boxed_local_sources(Compiler *c, Scope *sc, const char *nm, Loc
      store cannot fit can only be converted at the slot, and all of them
      are arrays, the local is pinned to the general Array */
   int wl[32], nl = 0, all = 1;
-  for (int r = lw_shared_first(c, nm, (int)(sc - c->scopes)); r >= 0; r = lw_shared_next(r)) {
-    int w = lw_shared_node(r);
+  for (int w = comp_lvw_first_valued(c, (int)(sc - c->scopes), nm); w >= 0; w = comp_lvw_next_valued(c, w, (int)(sc - c->scopes), nm)) {
     NodeKind wk = nt_kind(nt, w);
-    if (comp_scope_of(c, w) != sc || !sp_streq(nt_str(nt, w, "name"), nm)) continue;
     if (wk != NK_LocalVariableWriteNode && wk != NK_LocalVariableOrWriteNode) { all = 0; continue; }
     ch |= wbls_take(c, sc, nm, nt_ref(nt, w, "value"), elem, depth, wl, &nl, &all);
   }
@@ -10581,9 +10526,7 @@ static int local_rows_added(Compiler *c, int v) {
   Scope *sc = nm ? comp_scope_of(c, v) : NULL;
   LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
   if (!lv || lv->is_param || lv->is_block_param || local_has_target_write(c, sc, nm)) return 1;
-  for (int w0 = lw_shared_first(c, nm, (int)(sc - c->scopes)); w0 >= 0; w0 = lw_shared_next(w0)) {
-    int w = lw_shared_node(w0);
-    if (comp_scope_of(c, w) != sc || !sp_streq(nt_str(nt, w, "name"), nm)) continue;
+  for (int w = comp_lvw_first_valued(c, (int)(sc - c->scopes), nm); w >= 0; w = comp_lvw_next_valued(c, w, (int)(sc - c->scopes), nm)) {
     if (nt_kind(nt, w) != NK_LocalVariableWriteNode ||
         nt_kind(nt, nt_paren_single(nt, nt_ref(nt, w, "value"))) != NK_ArrayNode) return 1;
   }
@@ -11310,10 +11253,8 @@ static int cext_widen_containers(Compiler *c, int v, CextWalk *seen) {
   } else if (kind == NK_LocalVariableReadNode) {
     const char *name = nt_str(nt, v, "name"); Scope *scope = comp_scope_of(c, v);
     int si = scope ? (int)(scope - c->scopes) : -1;
-    for (int r = lw_shared_first(c, name, si); r >= 0; r = lw_shared_next(r)) {
-      int w = lw_shared_node(r);
-      if (comp_scope_of(c, w) == scope && sp_streq(nt_str(nt, w, "name"), name))
-        changed |= cext_widen_containers(c, nt_ref(nt, w, "value"), seen);
+    for (int w = comp_lvw_first_valued(c, si, name); w >= 0; w = comp_lvw_next_valued(c, w, si, name)) {
+      changed |= cext_widen_containers(c, nt_ref(nt, w, "value"), seen);
     }
     changed |= cext_widen_stores(c, name, scope, seen);
     int pi = -1;
@@ -11495,9 +11436,7 @@ static int local_only_fresh_hash(Compiler *c, int anode) {
   LocalVar *al = asc ? scope_local(asc, an) : NULL;
   if (!al || al->is_param || al->is_block_param || al->type != TY_UNKNOWN) return 0;
   int si = (int)(asc - c->scopes), saw = 0;
-  for (int r = lw_shared_first(c, an, si); r >= 0; r = lw_shared_next(r)) {
-    int w = lw_shared_node(r);
-    if (comp_scope_of(c, w) != asc || !sp_streq(nt_str(nt, w, "name"), an)) continue;
+  for (int w = comp_lvw_first_valued(c, si, an); w >= 0; w = comp_lvw_next_valued(c, w, si, an)) {
     if (nt_kind(nt, w) != NK_LocalVariableWriteNode) return 0;
     int v = nt_ref(nt, w, "value");
     if (!is_fresh_hash(c, v) || (nt_kind(nt, v) == NK_CallNode && nt_ref(nt, v, "block") >= 0)) return 0;
@@ -12535,9 +12474,7 @@ static int widen_local_str_poly_hash(Compiler *c, int node) {
       local_has_target_write(c, sc, nm))
     return 0;
   int si = (int)(sc - c->scopes), saw = 0;
-  for (int r = lw_shared_first(c, nm, si); r >= 0; r = lw_shared_next(r)) {
-    int w = lw_shared_node(r);
-    if (comp_scope_of(c, w) != sc || !sp_streq(nt_str(nt, w, "name"), nm)) continue;
+  for (int w = comp_lvw_first_valued(c, si, nm); w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
     if (nt_kind(nt, w) != NK_LocalVariableWriteNode) return 0;
     int rv = nt_paren_single(nt, nt_ref(nt, w, "value"));
     if (rv < 0 || rv >= c->node_cap || nt_kind(nt, rv) != NK_HashNode) return 0;
@@ -12550,9 +12487,7 @@ static int widen_local_str_poly_hash(Compiler *c, int node) {
   }
   if (!saw) return 0;
   int ch = 0;
-  for (int r = lw_shared_first(c, nm, si); r >= 0; r = lw_shared_next(r)) {
-    int w = lw_shared_node(r);
-    if (comp_scope_of(c, w) != sc || !sp_streq(nt_str(nt, w, "name"), nm)) continue;
+  for (int w = comp_lvw_first_valued(c, si, nm); w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
     int rv = nt_paren_single(nt, nt_ref(nt, w, "value"));
     if (c->hash_want[rv] != TY_STR_POLY_HASH) {
       comp_set_hash_want(c, rv, TY_STR_POLY_HASH);
@@ -16787,7 +16722,7 @@ static void rehome_block_body(Compiler *c, int body, int encl) {
   while (sp > 0) {
     int nid = stack[--sp];
     if (nid < 0 || nid >= nt->count) continue;
-    if (c->nscope[nid] == bsi) c->nscope[nid] = encl;
+    if (c->nscope[nid] == bsi) { c->nscope[nid] = encl; c->nscope_rewrites++; }
     const SpNode *nd = &nt->nodes[nid];
     int more = nd->nr;
     for (int i2 = 0; i2 < nd->na; i2++) more += nd->a[i2].n;
@@ -24720,9 +24655,7 @@ static int bi_local_no_integer(Compiler *c, Scope *s, const char *lname, BiKindW
   LocalVar *lv = scope_local(s, lname);
   if (lv && bi_kind_says_no_integer(lv->type)) return 1;
   int si = (int)(s - c->scopes);
-  for (int r = lw_shared_first(c, lname, si); r >= 0; r = lw_shared_next(r)) {
-    int id = lw_shared_node(r);
-    if (comp_scope_of(c, id) != s || !sp_streq(nt_str(nt, id, "name"), lname)) continue;
+  for (int id = comp_lvw_first_valued(c, si, lname); id >= 0; id = comp_lvw_next_valued(c, id, si, lname)) {
     /* a plain write by what it holds; any other reads the slot's prior type */
     if (nt_kind(nt, id) == NK_LocalVariableWriteNode) {
       int val = nt_ref(nt, id, "value");

@@ -397,13 +397,6 @@ int pivs_enum_iter(const char *name, char *buf, size_t n);
 int subtree_has_side_effect(Compiler *c, int id);   /* codegen_util.c */
 int call_unused_block(Compiler *c, int id);   /* codegen_util.c */
 
-/* Shared cached local-write index (analyze_pass.c): bucket walk over
-   (scope, name) for "every write of local X in scope S" queries, instead of
-   a whole-table rescan per query. Callers must still confirm scope/name
-   (hash collisions) and node kind on each record. */
-int lw_shared_first(Compiler *c, const char *name, int scope);
-int lw_shared_node(int rec);
-int lw_shared_next(int rec);
 /* Nil narrowing (analyze.c): the facts for a round of the nullable marking,
    and the start of a type-inference round, whose facts are computed when
    first asked. */

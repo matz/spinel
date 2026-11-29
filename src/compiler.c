@@ -5373,21 +5373,48 @@ static void lvws_build(Compiler *c) {
   }
   c->lvws_version = c->nt->version;
   c->lvws_stamp = nt_stamp(c->nt);
+  c->lvws_rewrites = c->nscope_rewrites;
   c->lvws_built = 1;
 }
 int comp_lvw_first_sc(Compiler *c, int scope_idx, const char *name) {
   /* (as comp_lvw_first) */
-  if (c->lvws_built && c->lvws_version != c->nt->version && nt_stamp_holds(c->nt, c->lvws_stamp, 1)) {
+  if (c->lvws_built && c->lvws_version != c->nt->version && c->lvws_rewrites == c->nscope_rewrites &&
+      nt_stamp_holds(c->nt, c->lvws_stamp, 1)) {
     c->lvws_version = c->nt->version;
     c->lvws_stamp = nt_stamp(c->nt);
   }
-  if (!c->lvws_built || c->lvws_version != c->nt->version) lvws_build(c);
+  if (!c->lvws_built || c->lvws_version != c->nt->version || c->lvws_rewrites != c->nscope_rewrites) lvws_build(c);
   if (!c->lvws_built) return -1;
   unsigned b = (sp_strhash(name) ^ ((unsigned)scope_idx * 2654435761u)) & (unsigned)(c->lvws_nbuckets - 1);
   return c->lvws_head[b];
 }
 int comp_lvw_next_sc(const Compiler *c, int w) {
   return (w >= 0 && w < c->lvws_count) ? c->lvws_next[w] : -1;
+}
+/* The writes of `name` in scope `scope_idx` that carry a value: the plain,
+   `||=`, `&&=` and operator writes, one iterator over comp_lvw_first_sc's
+   chain. A LocalVariableTargetNode is no such write: it binds a name without
+   a value of its own (a multiple assignment's target, a `for` index, a
+   `rescue =>`, a pattern capture), and the callers return, refuse or widen
+   on the value a write holds. The chain also holds the other names of the
+   bucket and the writes the scope table homes elsewhere; those are skipped
+   here. */
+static int lvw_valued_from(Compiler *c, int w, int scope_idx, const char *name) {
+  if (scope_idx < 0 || scope_idx >= c->nscopes) return -1;
+  for (; w >= 0; w = comp_lvw_next_sc(c, w)) {
+    NodeKind k = nt_kind(c->nt, w);
+    if (!comp_is_local_write(k) || k == NK_LocalVariableTargetNode) continue;
+    const char *wn = nt_str(c->nt, w, "name");
+    if (!wn || !sp_streq(wn, name)) continue;
+    if (comp_scope_of(c, w) == &c->scopes[scope_idx]) return w;
+  }
+  return -1;
+}
+int comp_lvw_first_valued(Compiler *c, int scope_idx, const char *name) {
+  return lvw_valued_from(c, comp_lvw_first_sc(c, scope_idx, name), scope_idx, name);
+}
+int comp_lvw_next_valued(Compiler *c, int w, int scope_idx, const char *name) {
+  return lvw_valued_from(c, comp_lvw_next_sc(c, w), scope_idx, name);
 }
 /* Does scope scope_idx write the local `name`? A non-empty chain alone
    does not say: the other names in it are hash collisions. */

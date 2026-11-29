@@ -23555,11 +23555,8 @@ static int mark_empty_hash_key_ctx(Compiler *c) {
     int si = (int)(sc - c->scopes);
     int all_empty = 0;
     for (int pass = 0; pass < 2; pass++) {
-      for (int r = lw_shared_first(c, ln, si); r >= 0; r = lw_shared_next(r)) {
-        int w = lw_shared_node(r);
+      for (int w = comp_lvw_first_valued(c, si, ln); w >= 0; w = comp_lvw_next_valued(c, w, si, ln)) {
         if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
-        const char *wn = nt_str(nt, w, "name");
-        if (!wn || !sp_streq(wn, ln) || comp_scope_of(c, w) != sc) continue;
         int wv = empty_hash_write_lit(c, nt_ref(nt, w, "value"));
         if (pass == 0) {
           if (wv < 0) { all_empty = 0; break; }
@@ -38027,12 +38024,10 @@ static int index_write_gaps(Compiler *c, int call, int ix) {
   Scope *sc = comp_scope_of(c, recv);
   const char *nm = nt_str(nt, recv, "name");
   if (k < 1 || !sc || !nm) return 0;
-  for (int r = lw_shared_first(c, nm, (int)(sc - c->scopes)); r >= 0; r = lw_shared_next(r)) {
-    int id = lw_shared_node(r);
-    if (nt_kind(nt, id) != NK_LocalVariableWriteNode || comp_scope_of(c, id) != sc) continue;
-    const char *wn = nt_str(nt, id, "name");
+  for (int id = comp_lvw_first_valued(c, (int)(sc - c->scopes), nm); id >= 0; id = comp_lvw_next_valued(c, id, (int)(sc - c->scopes), nm)) {
+    if (nt_kind(nt, id) != NK_LocalVariableWriteNode) continue;
     int wv = nt_ref(nt, id, "value");
-    if (!wn || !sp_streq(wn, nm) || wv < 0 || nt_kind(nt, wv) != NK_ArrayNode) continue;
+    if (wv < 0 || nt_kind(nt, wv) != NK_ArrayNode) continue;
     int en = 0; nt_arr(nt, wv, "elements", &en);
     if (k > en) return 1;
   }
@@ -38653,11 +38648,8 @@ static int nested_elem_nilable(Compiler *c, int v, int depth) {
     Scope *sc = comp_scope_of(c, v);
     const char *nm = nt_str(nt, v, "name");
     if (!sc || !nm) return 0;
-    for (int r = lw_shared_first(c, nm, (int)(sc - c->scopes)); r >= 0; r = lw_shared_next(r)) {
-      int id = lw_shared_node(r);
+    for (int id = comp_lvw_first_valued(c, (int)(sc - c->scopes), nm); id >= 0; id = comp_lvw_next_valued(c, id, (int)(sc - c->scopes), nm)) {
       if (nt_kind(nt, id) != NK_LocalVariableWriteNode) continue;
-      const char *wn = nt_str(nt, id, "name");
-      if (!wn || !sp_streq(wn, nm) || comp_scope_of(c, id) != sc) continue;
       if (nested_elem_nilable(c, nt_ref(nt, id, "value"), depth + 1)) return 1;
     }
   }
@@ -41431,10 +41423,7 @@ static int aon_container(Compiler *c, int v, int depth) {
     const char *nm = nt_str(nt, v, "name");
     if (!sc || !nm) return 0;
     int saw = 0;
-    for (int r = lw_shared_first(c, nm, (int)(sc - c->scopes)); r >= 0; r = lw_shared_next(r)) {
-      int id = lw_shared_node(r);
-      const char *wn = nt_str(nt, id, "name");
-      if (!wn || !sp_streq(wn, nm) || comp_scope_of(c, id) != sc) continue;
+    for (int id = comp_lvw_first_valued(c, (int)(sc - c->scopes), nm); id >= 0; id = comp_lvw_next_valued(c, id, (int)(sc - c->scopes), nm)) {
       int wk = aon_write_kind(nt, id);
       if (wk < 0) return 0;
       if (!wk) continue;
@@ -41566,10 +41555,7 @@ static void mark_array_or_nil_slots(Compiler *c) {
         if (lv->arr_or_nil || lv->type != TY_POLY || lv->is_param || lv->is_block_param) continue;
         if (lv->is_cell || lv->rbs_seeded) continue;
         int saw = 0, ok = 1;
-        for (int r = lw_shared_first(c, lv->name, s); r >= 0 && ok; r = lw_shared_next(r)) {
-          int id = lw_shared_node(r);
-          const char *wn = nt_str(nt, id, "name");
-          if (!wn || !sp_streq(wn, lv->name) || comp_scope_of(c, id) != sc) continue;
+        for (int id = comp_lvw_first_valued(c, s, lv->name); id >= 0 && ok; id = comp_lvw_next_valued(c, id, s, lv->name)) {
           int wk = aon_write_kind(nt, id);
           if (wk < 0) { ok = 0; break; }
           if (!wk) continue;

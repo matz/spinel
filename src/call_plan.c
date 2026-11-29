@@ -895,6 +895,15 @@ static int cplan_top_hist_uncelled(Compiler *c, const char *name) {
     if (vs[k].v->kind != LR_UNDEF && vs[k].v->kind != LR_REMOVE && elab_version_vis_uncelled(c, &vs[k])) return 1;
   return nv < 0;
 }
+/* Does a version of main's `name` come from main's own `define_method`? Its block's self and parameters are bound as
+   main's, so a call on another receiver keeps master's answer (logged: ARCH-GAPS). */
+static int cplan_top_hist_definer(Compiler *c, const char *name) {
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = elab_history_versions(c, -1 /* main */, 0, name, vs, VER_MAX_ARMS);
+  for (int k = 0; k < nv; k++)
+    if (vs[k].v->kind == LR_DEFINE_METHOD) return 1;
+  return nv < 0;
+}
 /* The target call `call`, which has an explicit receiver, runs under the cells of main's def `name`'s
    versions, where the record cannot place the def ahead of the call or after it (CallPlan.live_cells:
    main's history alone, with no reopened Object's twin, cplan_top_live_arms): the history's one def,
@@ -1075,7 +1084,8 @@ static int cplan_root_top_def(Compiler *c, int call, const char *name, const cha
       call_target(c, -1, -1, name, CT_TOP, NULL) < 0)
     return -1;
   int v = -1, rm = cplan_root_method(c, call, cls, name, &v);
-  if (rm < 0 || c->scopes[rm].class_id >= 0 || v == SP_VIS_PRIVATE || v == SP_VIS_PROTECTED) return -1;
+  if (rm < 0 || c->scopes[rm].class_id >= 0 || v == SP_VIS_PRIVATE || v == SP_VIS_PROTECTED ||
+      cplan_top_hist_definer(c, name)) return -1;
   /* A public method on the receiver's builtin class precedes Object. */
   if (core_vis_of_bit(core_method_vis(cls, name, 1, NULL)) == SP_VIS_PUBLIC) return -1;
   TopDefAt a;

@@ -1,0 +1,8 @@
+[:dm, 1, 2, Object]
+[:dm, 3, 4, Object]
+[:tag, 5, C]
+[:tag, 7, Integer]
+[:tag, 8, String]
+[[:tag, 10, C], [:tag, 10, Integer]]
+true
+true

@@ -1906,6 +1906,10 @@ typedef struct {
   /* per node, 1 once warn_unrouted_call has warned of it */
   unsigned char *unrouted_warned;
   int unrouted_warned_n;
+  /* the warnings warn_unrouted_call printed ("file:line: what"), so that a
+     call the compiler copies warns once for its source site */
+  char **unrouted_sites;
+  int unrouted_nsites;
   /* per local write node, once asked: the source lazy_alias_src_hoist
      answers for it, + 2 (1: none; 0: not asked yet) */
   int *lazy_hoist;

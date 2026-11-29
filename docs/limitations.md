@@ -1183,7 +1183,9 @@ p local_variables   # spinel: t.rb:2: warning: Kernel#local_variables is not sup
 `NotImplementedError` is a `ScriptError`, so a `rescue NameError` or
 `rescue NoMethodError` around such a call does not catch it. A call in code that
 never runs (a branch not taken, a method nothing calls) gets the warning if it
-is compiled, and the program builds and answers as before.
+is compiled, and the program builds and answers as before. A call the compiler
+copies (into a mixin's copies, or a method it makes behind them) warns once, at
+the line the program wrote it, or at the def the method was made from.
 
 #### A typed array holds one kind of element
 

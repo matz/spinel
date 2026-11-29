@@ -527,7 +527,11 @@ const char *unsup_pos(Compiler *c, int id, int *line) {
 /* The compile-time warning of a call CRuby answers that no route of the
    compiler took (cplan_unrouted): `what` names the CRuby method. Once per
    node, and never while a silent probe tries an emission -- the probe's text
-   is dropped, and the emission that is kept warns. */
+   is dropped, and the emission that is kept warns. A node the compiler made
+   with no position of its own (a hidden method's call behind a mixin's
+   copies) warns at the def its method was made from, the user's site that
+   caused it, and not at all where that has none either; a site's warning is
+   printed once, however many copies of its call warn. */
 void warn_unrouted_call(Compiler *c, int id, const char *what) {
   if (g_unsup_probe || id < 0) return;
   if (id >= c->unrouted_warned_n) {
@@ -540,10 +544,18 @@ void warn_unrouted_call(Compiler *c, int id, const char *what) {
   if (c->unrouted_warned[id]) return;
   c->unrouted_warned[id] = 1;
   int ln; const char *file = unsup_pos(c, id, &ln);
-  if (ln > 0)
-    fprintf(stderr, "spinel: %s:%d: warning: %s is not supported (raises NotImplementedError when reached)\n", file, ln, what);
-  else
-    fprintf(stderr, "spinel: warning: %s is not supported (raises NotImplementedError when reached)\n", what);
+  const Scope *sc = ln > 0 ? NULL : comp_scope_of(c, id);
+  if (sc && sc->def_node >= 0) file = unsup_pos(c, sc->def_node, &ln);
+  if (ln <= 0) return;
+  int len = snprintf(NULL, 0, "%s:%d: %s", file, ln, what);
+  char *site = sp_xmalloc((size_t)len + 1);
+  snprintf(site, (size_t)len + 1, "%s:%d: %s", file, ln, what);
+  for (int i = 0; i < c->unrouted_nsites; i++)
+    if (!strcmp(c->unrouted_sites[i], site)) { free(site); return; }
+  char **g = sp_xrealloc(c->unrouted_sites, sizeof *g * (size_t)(c->unrouted_nsites + 1));
+  c->unrouted_sites = g;
+  c->unrouted_sites[c->unrouted_nsites++] = site;
+  fprintf(stderr, "spinel: %s:%d: warning: %s is not supported (raises NotImplementedError when reached)\n", file, ln, what);
 }
 
 /* A receiver an arm passes straight into a C call beside an argument is held

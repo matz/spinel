@@ -634,6 +634,10 @@ void comp_free(Compiler *c) {
   free(c->unrouted_warned);
   c->unrouted_warned = NULL;
   c->unrouted_warned_n = 0;
+  for (int i = 0; i < c->unrouted_nsites; i++) free(c->unrouted_sites[i]);
+  free(c->unrouted_sites);
+  c->unrouted_sites = NULL;
+  c->unrouted_nsites = 0;
   free(c->hash_default_arg_memo);
   c->hash_default_arg_memo = NULL;
   free(c->blk_body_map);

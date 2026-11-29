@@ -291,6 +291,9 @@ class BigDecimal < Numeric
     nf = 0
     ne = 0
     eval_exp = 0
+    eovf = false
+    # (a local: EXP_MAX read inside the digit loop stalls Spinel's analysis)
+    ecap = (EXP_MAX - 9) / 10
     esign = 1
     exp_seen = false
     done = false
@@ -380,9 +383,13 @@ class BigDecimal < Numeric
             break
           end
           break unless __digit?(c)
-          # (past 10**8 the exponent stops growing: far beyond any value
-          # the digit arrays could hold, and inside a 32-bit Integer)
-          eval_exp = eval_exp * 10 + (c - 48) if eval_exp < 100_000_000
+          # an exponent past the Integer range is CRuby's overflow:
+          # Infinity, or zero for a negative one
+          if eval_exp > ecap
+            eovf = true
+          else
+            eval_exp = eval_exp * 10 + (c - 48)
+          end
           ne += 1
           j += 1
         end
@@ -394,7 +401,10 @@ class BigDecimal < Numeric
       return nil if strict && j < n
     end
     return nil if strict && ((ni == 0 && nf == 0) || (exp_seen && ne == 0))
-    BigDecimal.new(sign, digits.reverse, esign * eval_exp - nf)
+    if eovf && digits.any? { |d| d != 0 }
+      return esign > 0 ? __inf(sign) : __zero(sign)
+    end
+    BigDecimal.new(sign, eovf ? [] : digits.reverse, esign * eval_exp - nf)
   end
 
   def coerce(other) = [BigDecimal.__from(other), self]
@@ -403,11 +413,13 @@ class BigDecimal < Numeric
 
   # the signed sum of (s1, a, e) and (s2, b, e2)
   def self.__add(s1, a, e1, s2, b, e2)
+    # a zero adds nothing (and must not align the other's digits to its
+    # exponent: 1e100000000000000000 + 0)
+    return BigDecimal.new(s2, b, e2) if s1 == 0
+    return BigDecimal.new(s1, a, e1) if s2 == 0
     e = e1 < e2 ? e1 : e2
     x = __shift_mag(a, e1 - e)
     y = __shift_mag(b, e2 - e)
-    return BigDecimal.new(s2, y, e) if s1 == 0
-    return BigDecimal.new(s1, x, e) if s2 == 0
     return BigDecimal.new(s1, __add_mag(x, y), e) if s1 == s2
     c = __cmp_mag(x, y)
     return BigDecimal.new(0, [], 0) if c == 0
@@ -467,6 +479,15 @@ class BigDecimal < Numeric
     # scale the dividend so the quotient has at least ix + 1 digits
     k = ix + 1 + b.length - @digits.length
     k = 0 if k < 0
+    # A quotient that terminates does so within 4 digits per divisor digit
+    # (the divisor's factors of 2 and 5), so try that first: ix follows the
+    # operands' precision, which counts an exponent's zeros, and 1e1000000000
+    # / 4 needs no billion-digit shift.
+    kt = 4 * b.length + 1
+    if kt < k
+      qt = BigDecimal.__divmod_mag(BigDecimal.__shift_mag(@digits, kt), b)
+      return BigDecimal.new(s, qt[0], @exp - o.__exp - kt).__round_sig(ix) if qt[1].empty?
+    end
     qr = BigDecimal.__divmod_mag(BigDecimal.__shift_mag(@digits, k), b)
     q = qr[0]
     e = @exp - o.__exp - k
@@ -738,7 +759,23 @@ class BigDecimal < Numeric
     o = BigDecimal.__from(other)
     return nil if @kind == 1 || o.__kind == 1
     return (@kind == 2 ? @sign : 0) <=> (o.__kind == 2 ? o.__sign : 0) if @kind == 2 || o.__kind == 2
-    (self - o).__sign
+    BigDecimal.__cmp_finite(self, o)
+  end
+
+  # <=> of two finite values by sign, leading position and then digits,
+  # never aligning them to the smaller exponent
+  def self.__cmp_finite(x, y)
+    sx = x.__sign
+    sy = y.__sign
+    return sx <=> sy if sx != sy
+    return 0 if sx == 0
+    a = x.__digits
+    b = y.__digits
+    ex = a.length + x.__exp
+    ey = b.length + y.__exp
+    return (ex <=> ey) * sx if ex != ey
+    c = a.length >= b.length ? __cmp_mag(a, __shift_mag(b, a.length - b.length)) : __cmp_mag(__shift_mag(a, b.length - a.length), b)
+    c * sx
   end
 
   def ==(other)
@@ -1065,10 +1102,11 @@ class BigDecimal < Numeric
         n <<= 1
         break if n > int_part
         xn *= xn
-        # an exponent past the Integer range overflows or underflows (the
-        # gem tests against 2**63 - 1, which is EXP_MAX on a 64-bit build)
+        # an exponent past the Integer range overflows or underflows: the
+        # gem's (e * int_part / n >= 2**63 - 1), in Floats so the product
+        # cannot overflow (EXP_MAX is 2**63 - 1 on a 64-bit build)
         e = xn.exponent.abs - 1
-        if e > 0 && int_part / n >= EXP_MAX / e
+        if e > 0 && e.to_f * int_part / n >= EXP_MAX.to_f
           r = (xn.exponent > 0) != neg ? BigDecimal::INFINITY : BigDecimal(0)
           return int_part.even? || x > 0 ? r : -r
         end

@@ -23114,7 +23114,9 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
       emit_expr(c, v, b);
       if (to) buf_puts(b, ")");
     }
-    else if (!emit_named_slot_container(c, v, cv, b)) emit_expr(c, v, b);
+    /* (built at the slot's kind, as the plain write builds its value: a
+       bare `Array.new` into a typed Array slot, emit_expr's poly array) */
+    else if (!emit_named_slot_container(c, v, cv, b)) emit_coerce(c, v, cv->type, CO_HOLD, "a constant write", b);
     buf_puts(b, ";\n");
     if (recv_t >= 0) {
       emit_cpath_recv_check(recv_t, b, indent);

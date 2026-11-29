@@ -534,8 +534,9 @@ static int sp_ssl_verify_chain(X509_STORE_CTX *sctx, void *arg) {
   return X509_verify_cert(sctx);
 }
 
-static int sp_ssl_setup(sp_int fd, const char *hostname, sp_int verify, sp_int verify_hostname, sp_RbVal cert_store,
-                        const char *chain, const char *curve, const char *priv, sp_int min, sp_int max) {
+static int sp_ssl_setup(sp_int fd, const char *sni, const char *verify_host, sp_int verify, sp_int verify_hostname,
+                        sp_RbVal cert_store, const char *chain, const char *curve, const char *priv,
+                        sp_int min, sp_int max) {
   sp_ssl_errbuf[0] = 0;
 
   SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
@@ -576,19 +577,35 @@ else {
   /* The handshake step is SSL_do_handshake, which a server's connection
      shares; this is what makes it a client's. */
   SSL_set_connect_state(ssl);
-  if (hostname && hostname[0]) {
-    SSL_set_tlsext_host_name(ssl, hostname);     /* SNI */
-    if (verify && verify_hostname) {
-      /* Without this the chain validates and the NAME does not, which is the
-         classic way to have TLS and no security. */
-      SSL_set_hostflags(ssl, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
-      if (!SSL_set1_host(ssl, hostname)) {
-        sp_ssl_note("SSL_set1_host");
-        SSL_free(ssl); SSL_CTX_free(ctx);
-        return -1;
-      }
-      SSL_CTX_set_cert_verify_callback(ctx, sp_ssl_verify_chain, NULL);
+  size_t sni_len = sni ? sp_str_byte_len(sni) : 0;
+  if (sni_len > 0) {
+    if (memchr(sni, '\0', sni_len) != NULL) {
+      sp_ssl_note("hostname contains null byte");
+      SSL_free(ssl); SSL_CTX_free(ctx);
+      return -1;
     }
+    if (!SSL_set_tlsext_host_name(ssl, sni)) {
+      sp_ssl_note("SSL_set_tlsext_host_name");
+      SSL_free(ssl); SSL_CTX_free(ctx);
+      return -1;
+    }
+  }
+  size_t vlen = verify_host ? sp_str_byte_len(verify_host) : 0;
+  if (verify && verify_hostname && vlen > 0) {
+    if (memchr(verify_host, '\0', vlen) != NULL) {
+      sp_ssl_note("hostname contains null byte");
+      SSL_free(ssl); SSL_CTX_free(ctx);
+      return -1;
+    }
+    /* Without this the chain validates and the NAME does not, which is the
+       classic way to have TLS and no security. */
+    SSL_set_hostflags(ssl, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+    if (!SSL_set1_host(ssl, verify_host)) {
+      sp_ssl_note("SSL_set1_host");
+      SSL_free(ssl); SSL_CTX_free(ctx);
+      return -1;
+    }
+    SSL_CTX_set_cert_verify_callback(ctx, sp_ssl_verify_chain, NULL);
   }
   if (!SSL_set_fd(ssl, (int)fd)) {
     sp_ssl_note("SSL_set_fd");
@@ -654,9 +671,10 @@ static void sp_ssl_handshake_step(sp_ssl_conn *c) {
    exists -- the handshake may well be unfinished, and sp_ssl_want says so --
    or -1 when the connection could not be built. The handle is kept across
    calls so the handshake can be resumed. */
-sp_int sp_ssl_connect_nb(sp_int fd, const char *hostname, sp_int verify, sp_int verify_hostname, sp_RbVal cert_store,
-                         const char *chain, const char *curve, const char *priv, sp_int min, sp_int max) {
-  int i = sp_ssl_setup(fd, hostname, verify, verify_hostname, cert_store, chain, curve, priv, min, max);
+sp_int sp_ssl_connect_nb(sp_int fd, const char *sni, const char *verify_host, sp_int verify, sp_int verify_hostname,
+                         sp_RbVal cert_store, const char *chain, const char *curve, const char *priv,
+                         sp_int min, sp_int max) {
+  int i = sp_ssl_setup(fd, sni, verify_host, verify, verify_hostname, cert_store, chain, curve, priv, min, max);
   if (i < 0) { sp_ssl_want_state = 4; return -1; }
   sp_ssl_conn *c = &sp_ssl_tab[i];
   int fl = fcntl(c->fd, F_GETFL, 0);

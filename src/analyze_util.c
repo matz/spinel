@@ -6423,16 +6423,7 @@ int scope_has_return(Compiler *c, int scope_idx) {
     c->scope_ret_sgen = sgen;
     c->scope_ret_built = 1;
   }
-  int ans = c->scope_ret_has[scope_idx] ? 1 : 0;
-  if (comp_cache_check_on()) {
-    int ref = scope_has_return_scan(c, scope_idx);
-    if (ans != ref) {
-      fprintf(stderr, "spinel-cache-check: scope_has_return mismatch for scope %d: cached=%d scan=%d\n",
-              scope_idx, ans, ref);
-      abort();
-    }
-  }
-  return ans;
+  return c->scope_ret_has[scope_idx] ? 1 : 0;
 }
 
 /* Resolve a block-bearing CallNode to an INLINE-ABLE yielding user method:

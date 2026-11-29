@@ -367,7 +367,7 @@ int elab_autoload_shadow(Compiler *c, int id);
 /* Whether a literal lambda block's constructor reaches builtin Kernel#lambda. */
 int elab_builtin_lambda(Compiler *c, int call, const int *parent);
 void elab_program(Compiler *c, struct HostStep *h);
-void elab_const_keys(Compiler *c);   /* each constant write and resolved read takes its entity's key (#10787); SPINEL_CONST_KEY_CHECK reports the changes */
+void elab_const_keys(Compiler *c);   /* each constant write and resolved read takes its entity's key (#10787)s */
 /* (the same from the node table alone: a key whose node a later pass
    renamed is stale) */
 static inline const char *nt_const_key(const NodeTable *nt, int node) {

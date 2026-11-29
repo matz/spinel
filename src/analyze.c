@@ -57813,8 +57813,6 @@ void analyze_program(Compiler *c) {
   AN_STEP_V("mark_reader_identity_operands", mark_reader_identity_operands(c));
   /* the representation flags are final from here (repr.h) */
   repr_seal(c);
-  /* no pass between the record's phase and the seal moved its inputs */
-  order_facts_check(c);
   /* the block bodies codegen types per arm, typed here once (#7483) */
   AN_PHASE("arm_facts", an_arm_facts(c));
   /* whole-program conservative nothrow / may_raise facts for setjmp elision */

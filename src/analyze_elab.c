@@ -16523,15 +16523,12 @@ char **elab_const_key_map(Compiler *c) {
 }
 void elab_const_keys(Compiler *c) {
   LoadRecord *r = c->lrec;
-  const char *e = getenv("SPINEL_CONST_KEY_CHECK");
-  int check = e && *e;
   if (!r || !r->recorded) return;
   LrKeyRename *q = NULL; int nq = 0, cq = 0;
   const NodeTable *nt = c->nt;
   ElabNames nx = {0};   /* (the classes by name, for the reads the record cannot bind: lr_const_cand) */
   int ne = 0;
   LrKeyEnt *es = lr_key_entities(c, &ne);
-  long same = 0, differ = 0;
   for (int i = 0; i < ne; i++) {
     const LrHist *h = &r->hist[es[i].h];
     const char *key = es[i].key;
@@ -16541,14 +16538,10 @@ void elab_const_keys(Compiler *c) {
       if (kn < 0) continue;
       const char *qn = nt_str(nt, kn, "name");
       if (!qn) continue;
-      if (sp_streq(qn, key)) { same++; continue; }
-      differ++;
+      if (sp_streq(qn, key)) continue;
       lr_key_queue(&q, &nq, &cq, kn, key);
-      if (check) fprintf(stderr, "constkey: %s line %lld owner=%s qualify=%s record=%s\n", nt_type(nt, h->v[v].node),
-                         (long long)nt_int(nt, h->v[v].node, "node_line", 0), es[i].path[0] ? es[i].path : "main", qn, key);
     }
   }
-  if (check) fprintf(stderr, "constkey: same=%ld differ=%ld\n", same, differ);
   /* the reads: the write each resolves to, by the record, and that write's key */
   int *ent = calloc((size_t)nt->count + 1, sizeof *ent);
   for (int i = 0; i < ne; i++) {
@@ -16564,7 +16557,6 @@ void elab_const_keys(Compiler *c) {
     else if (k == NK_ClassNode || k == NK_ModuleNode) { int cp = nt_ref(nt, id, "constant_path"); if (cp >= 0) skip[cp] = 1; }
     else if (lr_key_node(nt, id) >= 0 && lr_key_node(nt, id) != id) skip[lr_key_node(nt, id)] = 1;
   }
-  long ragree = 0, rdiffer = 0, rno = 0, runk = 0, rcls = 0;
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
     if ((k != NK_ConstantReadNode && k != NK_ConstantPathNode) || skip[id]) continue;
@@ -16580,7 +16572,6 @@ void elab_const_keys(Compiler *c) {
       o = pc < LR_MAIN ? ELAB_UNKNOWN : lr_const_in(c, pc, nm, p, p.region < 0, pc == LR_MAIN, &d, 0, LR_KEY_CONST);
     }
     if (o != ELAB_YES || !d) {
-      if (o == ELAB_NO) rno++; else runk++;
       /* a read the record cannot bind yet names the entity the lookup
          meets first (lr_const_cand) */
       const LrHist *ch = lr_const_cand(c, &nx, id, nm);
@@ -16591,23 +16582,15 @@ void elab_const_keys(Compiler *c) {
             lr_key_queue(&q, &nq, &cq, id, es[i].key);
           break;
         }
-      const char *rn = key_name(c, id);
-      if (check && rn && nm && !sp_streq(rn, nm))
-        fprintf(stderr, "constkey: unresolved-renamed %s %s line %lld name=%s written=%s\n", o == ELAB_NO ? "no" : "unknown",
-                nt_type(nt, id), (long long)nt_int(nt, id, "node_line", 0), rn, nm);
       continue;
     }
     int ei = d->node >= 0 && d->node < nt->count ? ent[d->node] - 1 : -1;
-    if (ei < 0 || es[ei].cls_ent || !es[ei].key) { rcls++; continue; }
+    if (ei < 0 || es[ei].cls_ent || !es[ei].key) continue;
     rent[id] = ei + 1;
     const char *rn = nt_str(nt, id, "name");
-    if (rn && sp_streq(rn, es[ei].key)) { ragree++; continue; }
-    rdiffer++;
+    if (rn && sp_streq(rn, es[ei].key)) continue;
     lr_key_queue(&q, &nq, &cq, id, es[ei].key);
-    if (check) fprintf(stderr, "constkey: read %s line %lld name=%s record=%s\n", nt_type(nt, id),
-                       (long long)nt_int(nt, id, "node_line", 0), rn ? rn : "?", es[ei].key);
   }
-  if (check) fprintf(stderr, "constkey: reads agree=%ld differ=%ld no=%ld unknown=%ld class=%ld\n", ragree, rdiffer, rno, runk, rcls);
   /* the entities and the node map, kept for the slots and the readers
      that ask by node (elab_const_node_key) */
   for (int i = 0; i < r->nckey; i++) free(r->ckey[i]);

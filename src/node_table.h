@@ -354,8 +354,6 @@ void nt_add_autoload(NodeTable *nt, int node, int file, const char *name, const 
    read (elab_autoload_read): "constant" while the registration is pending. */
 int nt_autoload_named(const NodeTable *nt, const char *name);
 void nt_free(NodeTable *nt);
-/* Renumber the nodes to an order: order[k] is the id node k had (node_table.c). */
-void nt_renumber(NodeTable *nt, const int *order);
 
 /* Deep-clone the subtree rooted at `root`; returns the new root id (or -1).
    Appends nodes and grows nt->count -- parallel per-node arrays must be
@@ -425,8 +423,8 @@ void nt_replace_child(NodeTable *nt, int parent, int old, int with);
 /* Each node's parent (-1 for a root and for a node no slot holds), the same
    map an_parent_map makes, kept on the table and updated by its edits
    rather than rebuilt after each. Borrowed: it changes under a caller that
-   edits. A node added, nt_swap_nodes, nt_renumber, nt_truncate, and a node
-   the highest of two holders lets go of replace it (the last four rebuild
+   edits. A node added, nt_swap_nodes, nt_truncate, and a node the highest
+   of two holders lets go of replace it (the last three rebuild
    it at the next ask), and the next ask frees the one replaced. */
 const int *nt_parents(NodeTable *nt);
 /* Drop the nodes from `count` on, which nothing may hold. */

@@ -612,15 +612,6 @@ void comp_grow_node_arrays(Compiler *c) {
   c->node_cap = n;
 }
 
-int comp_cache_check_on(void) {
-  static int on = -1;
-  if (on < 0) {
-    const char *e = getenv("SPINEL_CACHE_CHECK");
-    on = (e && e[0] && !sp_streq(e, "0")) ? 1 : 0;
-  }
-  return on;
-}
-
 void comp_free(Compiler *c) {
   if (!c) return;
   mtab_report(c);   /* (--method-table-check: the end of the program) */

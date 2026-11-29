@@ -1260,44 +1260,6 @@ unsigned nt_kind_gen(const NodeTable *nt, NodeKind k) {
 }
 
 
-/* Renumber the table's nodes: order[k] is the id node k had. Every field
-   that holds a node id moves with it: the refs, the arrays, the root and
-   the int fields the parse writes that hold a node id: a local's decl, node_bi (the
-   builtin node a builtins/ node counts from, plus one) and a root's load_by
-   (the LoadNode that first runs its file). */
-void nt_renumber(NodeTable *nt, const int *order) {
-  int n = nt->count;
-  int *perm = malloc(sizeof(int) * (size_t)(n ? n : 1));
-  SpNode *nodes = malloc(sizeof(SpNode) * (size_t)(nt->node_cap ? nt->node_cap : 1));
-  if (!perm || !nodes) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  for (int k = 0; k < n; k++) perm[order[k]] = k;
-  for (int k = 0; k < n; k++) nodes[k] = nt->nodes[order[k]];
-  for (int k = n; k < nt->node_cap; k++) nodes[k] = nt->nodes[k];
-  for (int k = 0; k < n; k++) {
-    SpNode *nd = &nodes[k];
-    for (int j = 0; j < nd->nr; j++) if (nd->r[j].ref >= 0 && nd->r[j].ref < n) nd->r[j].ref = perm[nd->r[j].ref];
-    for (int j = 0; j < nd->na; j++)
-      for (int q = 0; q < nd->a[j].n; q++) if (nd->a[j].ids[q] >= 0 && nd->a[j].ids[q] < n) nd->a[j].ids[q] = perm[nd->a[j].ids[q]];
-    if (((nd->posmask >> 3) & 1) && nd->pos[3] > 0 && nd->pos[3] <= n) nd->pos[3] = perm[nd->pos[3] - 1] + 1;
-    for (int j = 0; j < nd->ni; j++) {
-      if (sp_streq(nd->i[j].key, "node_bi") && nd->i[j].val > 0 && nd->i[j].val <= n) nd->i[j].val = perm[nd->i[j].val - 1] + 1;
-      if ((sp_streq(nd->i[j].key, "load_by") || sp_streq(nd->i[j].key, "decl")) && nd->i[j].val >= 0 && nd->i[j].val < n) nd->i[j].val = perm[nd->i[j].val];
-    }
-  }
-  free(nt->nodes);
-  nt->nodes = nodes;
-  if (nt->root_id >= 0 && nt->root_id < n) nt->root_id = perm[nt->root_id];
-  for (int f = 0; f < nt->nfile_roots; f++)
-    if (nt->file_roots[f] >= 0 && nt->file_roots[f] < n) nt->file_roots[f] = perm[nt->file_roots[f]];
-  for (int i = 0; i < nt->nautoloads; i++) nt->autoloads[i].node = perm[nt->autoloads[i].node];
-  free(perm);
-  nt->version++; nt->edits++;
-  if (nt->low_mark > 0) nt->low_touched = 1;   /* (every id moved) */
-  par_drop(nt);
-  nki_drop(nt);   /* the ids of each kind moved */
-  free(nt->aux); nt->aux = NULL; nt->aux_cap = 0;   /* and so did each one's entry */
-}
-
 int nt_set_str(NodeTable *nt, int id, const char *key, const char *val) {
   SpNode *nd = (SpNode *)node_at(nt, id);
   if (!nd) return 0;

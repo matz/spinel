@@ -550,8 +550,7 @@ static int unit_pragma(const char *t, size_t st, size_t en, UnitPragma *u) {
    with the line marker in effect at each, and each function's keep_inline
    resolved against the prototypes. Shared by c_split and the --incremental
    split, so both read the text the same way. 0, or -1 when the text holds
-   something this reader does not read (with SPINEL_SPLIT_DEBUG saying
-   where). *prags: the unit pragmas, which IT_UNIT items index. */
+   something this reader does not read. *prags: the unit pragmas, which IT_UNIT items index. */
 static int cs_lex(const char *t, size_t n, Item **items, int *nitems, UnitPragma **prags, int *nprags) {
   Item *it = NULL; int nit = 0, cap = 0;
   UnitPragma *up = NULL; int nup = 0, upcap = 0;
@@ -1740,7 +1739,6 @@ static int cs_write_unit(Split *S, int ui, CSplitUnit *cu, const CSplitUnit *don
      would compile one object for two units */
   for (int k = 0; k < ndone; k++)
     if (strcmp(done[k].path, cu->path) == 0) {
-      if (getenv("SPINEL_SPLIT_DEBUG")) fprintf(stderr, "c_split_units: declined: %s and %s are both %s\n", done[k].label, cu->label, cu->path);
       remove(tmp); return -1;
     }
   if (rename(tmp, cu->path) != 0) { remove(tmp); return -1; }
@@ -1830,7 +1828,6 @@ int c_split_units(const char *pre_path, const char *out_dir, const CSplitOpts *o
   S.t = t; S.n = tn; S.opts = opts; S.dir = out_dir;
   int rc = cs_lex(t, tn, &S.it, &S.nit, &S.up, &S.nup);
   if (rc == 0 && cs_regions(S.it, S.nit, t) != 0) {
-    if (getenv("SPINEL_SPLIT_DEBUG")) fprintf(stderr, "c_split_units: declined: no return from the runtime header\n");
     rc = -1;
   }
   if (rc == 0) {

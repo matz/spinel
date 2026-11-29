@@ -5508,22 +5508,6 @@ static int fi_fiber_stack_risk_scan(Compiler *c) {
   return 0;
 }
 
-static int fi_fiber_stack_risk_full_scan(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  for (int i = 0; i < nt->count; i++) {
-    const char *ty = nt_type(nt, i);
-    NodeKind k = nt_kind(nt, i);
-    if (!ty) continue;
-    if (k == NK_ConstantReadNode) {
-      if (fi_is_fiber_const(key_name(c, i))) return 1;
-    }
-    else if (k == NK_CallNode) {
-      if (fi_is_enum_call(nt_str(nt, i, "name"))) return 1;
-    }
-  }
-  return 0;
-}
-
 /* True when the program can run user code on a fiber stack -- a Fiber, a green
    thread, or a generator Enumerator. SP_FIBER_STACK_SIZE is the ceiling only
    there; on the process stack the same frame has megabytes to sit in. */
@@ -5543,16 +5527,7 @@ int fi_fiber_stack_risk(Compiler *c) {
     c->fiber_risk_memo.shape = shape;
     c->fiber_risk_memo.has_lrec = has_lrec;
   }
-  int ans = c->fiber_risk_memo.ans == 2;
-  if (comp_cache_check_on()) {
-    int ref = fi_fiber_stack_risk_full_scan(c);
-    if (ans != ref) {
-      fprintf(stderr, "spinel-cache-check: fi_fiber_stack_risk mismatch: cached=%d scan=%d\n",
-              ans, ref);
-      abort();
-    }
-  }
-  return ans;
+  return c->fiber_risk_memo.ans == 2;
 }
 
 /* An estimate of the C frame a body contributes once it is absorbed into its

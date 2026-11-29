@@ -38873,7 +38873,7 @@ int prune_unnamed_methods(Compiler *c) {
   /* (an --ext-entry or --ext-class method is a root nothing names) */
   /* (and --dump-load-record and --warn-widen, which tell of the program
      as written: a never-bound parameter is a method nothing calls) */
-  if (getenv("SPINEL_KEEP_UNNAMED") || c->n_cext_extensions || (g_ext_entries && *g_ext_entries) ||
+  if (c->n_cext_extensions || (g_ext_entries && *g_ext_entries) ||
       (g_ext_classes && *g_ext_classes) || g_dump_load_record || g_opt_warn_widen)
     return 0;
   /* a hook that hears of each method defined: every def runs it */

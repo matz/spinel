@@ -19385,9 +19385,26 @@ static int bi_root_defines(const NodeTable *nt, BiRoots *br, const char *nm) {
   if (br->n < 64 && (br->name[br->n] = strdup(nm))) br->ans[br->n++] = o;
   return o;
 }
+/* Is there a receiverless def of nm at the top level of the program (a
+   private method of Object)? */
+static int bi_top_def_named(const NodeTable *nt, const char *nm) {
+  for (int id = 0; id < nt->count; id++)
+    if (nt_kind(nt, id) == NK_DefNode && nt_ref(nt, id, "receiver") < 0 && nt_str(nt, id, "name") &&
+        sp_streq(nt_str(nt, id, "name"), nm) && def_at_top_level(nt, nt->count, id)) return 1;
+  return 0;
+}
 static int bi_keeps_receiverless(const NodeTable *nt, BiRoots *br, const char *cls, int own, const char *nm) {
   if (is_enum_helper_name(nm)) return 1;
-  if (!object_instance_method_name(nm)) return 0;
+  /* In a copy of the program's own method, a top-level def answers a
+     receiverless call the receiver's class has no method for -- it is a
+     private method of Object, which an Integer inherits -- so the call
+     stays as it was and reaches it, as it does from the class's ordinary
+     compilation. `def helper(v) = v + 1; class Integer; def bumped =
+     helper(self); end; 3.bumped` is 4; given `__self` as its receiver it
+     raised NoMethodError. (bigdecimal/util's `Integer#to_d`, which calls
+     `BigDecimal(self)`, is the shape.) */
+  if (!object_instance_method_name(nm))
+    return own && !bi_receiver_answers(cls, nm) && !own_chain_defines(nt, cls, nm) && bi_top_def_named(nt, nm);
   /* in a copy of the program's own method, a public method of Object is
      the receiver's, unless a top-level def of the name may answer first
      (a receiver class with no builtin method of the name): such a call

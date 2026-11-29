@@ -5944,31 +5944,24 @@ TyKind method_obj_adapter_ret(TyKind arr, const char *op) {
    bind crossed, unbind), a Method (a bound lookup, a bind), or untold
    (analyze.h)? Resolves the same way method_recv_node does, but a bind on the
    path means the value is bound (#2724). */
-/* (depth: a local's writes are followed through the locals they read, and
+/* (depth: a local's write is followed through the locals it reads, and
    `m = m` or `a = b; b = a` reads one it is already following) */
 static MethodKind method_expr_kind_d(Compiler *c, int recv, int depth) {
   const NodeTable *nt = c->nt;
   if (recv < 0 || depth > 8) return MK_UNTOLD;
   if (nt_kind(nt, recv) == NK_CallNode) {
     const char *nm = nt_str(nt, recv, "name");
-    if (is_method_bind_name(nm) || (is_bound_method_maker(nm) && method_sym_arg(c, recv) != NULL)) return MK_BOUND;
+    /* (bind_call answers what the method returns, no Method of its own) */
+    if (is_bind_name(nm) || (is_bound_method_maker(nm) && method_sym_arg(c, recv) != NULL)) return MK_BOUND;
     if ((is_instance_method_name(nm) && method_sym_arg(c, recv) != NULL) || is_unbind_name(nm)) return MK_UNBOUND;
     if (is_super_method_name(nm)) return method_expr_kind_d(c, nt_ref(nt, recv, "receiver"), depth + 1);
     return MK_UNTOLD;
   }
+  /* (a local: the kind of its one write's value, which every write kind counts against, local_sole_write; a
+     re-written local is dynamic) */
   if (nt_kind(nt, recv) == NK_LocalVariableReadNode) {
-    const char *vn = nt_str(nt, recv, "name");
-    Scope *sc = vn ? comp_scope_of(c, recv) : NULL;
-    MethodKind k = MK_UNTOLD;
-    int n = 0;
-    for (int w = 0; vn && w < nt->count; w++) {
-      if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
-      const char *wn = nt_str(nt, w, "name");
-      if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != sc) continue;
-      n++;
-      k = method_expr_kind_d(c, nt_ref(nt, w, "value"), depth + 1);
-    }
-    return n == 1 ? k : MK_UNTOLD;   /* a re-written local is dynamic */
+    int v = local_sole_write(c, recv);
+    return v >= 0 ? method_expr_kind_d(c, v, depth + 1) : MK_UNTOLD;
   }
   return MK_UNTOLD;
 }

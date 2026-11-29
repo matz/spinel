@@ -84,6 +84,8 @@ int is_method_invoke(const char *n) {
 }
 
 int is_bind_call(const char *n) { return n && sp_streq(n, "bind_call"); }
+/* bind: an UnboundMethod's Method bound to its argument */
+int is_bind_name(const char *n) { return n && sp_streq(n, "bind"); }
 
 int is_kind_query(const char *n) {
   return sp_streq(n, "is_a?") || sp_streq(n, "kind_of?") || sp_streq(n, "instance_of?");
@@ -1067,7 +1069,7 @@ int is_object_loader(const char *recv, const char *meth, int argc) {
 
 /* UnboundMethod#bind and bind_call */
 int is_method_bind_name(const char *n) {
-  return n && (sp_streq(n, "bind") || is_bind_call(n));
+  return is_bind_name(n) || is_bind_call(n);
 }
 int is_source_location_name(const char *n) {
   return n && sp_streq(n, "source_location");

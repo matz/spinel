@@ -14708,6 +14708,15 @@ int cplan_super_runs(Compiler *c, Scope *s, int *to) {
   }
   return n;
 }
+/* Does entry e's else arm, for no version run, run a builtin's method (VK_BUILTIN's call, pinned so, or Kernel's
+   text, cplan_arm_text_else)? */
+static int ver_else_runs_builtin(Compiler *c, int e) {
+  const NodeTable *nt = c->nt;
+  int at = ver_first_stmt(nt, nt_ref(nt, c->scopes[e].def_node, "body"));
+  while (at >= 0 && nt_kind(nt, at) == NK_IfNode) at = nt_ref(nt, at, "subsequent");
+  int st = at >= 0 ? ver_first_stmt(nt, nt_kind(nt, at) == NK_ElseNode ? nt_ref(nt, at, "statements") : at) : -1;
+  return cplan_arm_text_else(c, e) || (st >= 0 && ct_pin_of(c, st) == CT_PIN_BUILTIN);
+}
 /* The arms of entry e that a super or a super_method reaches, in the order a lookup takes them, each under the test
    of its cells (cplan_method_arms): one that is the entry itself, or that finds no method (the method behind a guard's
    copies whose super reaches none, guard_behind_finds_none), is CPLAN_ARM_NONE. How many, into out (and tests, two
@@ -14799,6 +14808,25 @@ int cplan_super_method_arms(Compiler *c, int mi, int *out, int *tests, int *afte
   *after_own = 0;
   if (c->scopes[mi].entry == ENTRY_DISPATCH || c->scopes[mi].entry == ENTRY_TABLE) {
     n = super_entry_arms(c, mi, out, tests);
+    /* (an else arm that keeps the last version for none run (VK_KEEP: an arm of a version, untested, after that
+       version's own tested arm) holds the table's method, master's Method, whatever version may have run: its
+       super_method is master's too, the table method's own, not the arms past it, which name a version that need
+       not have run either; a version entry's Method a later def's table method stands for, CRuby's builtin there,
+       is a follow-up) */
+    int kept = n > 1 && tests[2 * (n - 1)] < 0 && tests[2 * (n - 1) + 1] < 0 ? out[n - 1] : -1;
+    for (int k = 0; kept >= 0 && k < n - 1; k++)
+      if (out[k] == kept && (tests[2 * k] >= 0 || tests[2 * k + 1] >= 0)) return cplan_super_method_arms(c, kept, out, tests, after_own);
+    /* (an else arm that runs the builtin (VK_BUILTIN's call or Kernel's text, ver_else_runs_builtin): CRuby's
+       super_method past a version is the builtin's Method, which no Method here holds; the nearest version's own
+       super_method, master's answer, stands in that else arm's place, rather than nil or a later def's) */
+    if (n > 1 && out[n - 1] == CPLAN_ARM_NONE && out[0] >= 0 && ver_else_runs_builtin(c, mi)) {
+      int sub[2 * (VER_MAX_ARMS + 1)], st[4 * (VER_MAX_ARMS + 1)], sa = 0, ns = cplan_super_method_arms(c, out[0], sub, st, &sa);
+      n--;
+      for (int k = 0; k < ns && n < 2 * (VER_MAX_ARMS + 1); k++, n++)
+        out[n] = sub[k], tests[2 * n] = st[2 * k], tests[2 * n + 1] = st[2 * k + 1];
+      *after_own = 1;
+      return n;
+    }
     /* (an arm a builtin's method answers behind, cplan_arm_builtin: no Method of the builtin's is held, so a
        super_method that reaches it is nil, as one that reaches a builtin answers) */
     for (int k = 0; k < n; k++)

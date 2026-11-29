@@ -13407,32 +13407,36 @@ static int pivs_branches(Compiler *c, int v, char *set, int depth, int elems) {
         { int bi = 0; if (builtin_next_class_answering(&bi, rn)) return -1; }
         char ivn[260]; snprintf(ivn, sizeof ivn, "@%s", rn);
         if (pivs_ix_first(c, PX_SYMBOL, ivn) >= 0) return -1;
-        /* `K.name` on the constant of a class or module of the program: a
-           `class << self` attr reader of K answers from K's class-level
-           ivar, so the stores of that ivar in K and the values of each
-           `K.name = v` bound the call, as an instance reader's do below. An
-           accessor with storage of its own, or a name no such reader
-           answers, bounds nothing; the instance readers do not answer a
-           call on the class. */
+        /* `K.name` on a constant that names a class or module of the
+           program: a `class << self` attr reader of K answers from K's
+           class-level ivar, so the stores of that ivar in K and the values
+           of each `K.name = v` bound the call, as an instance reader's do
+           below; a class method of the name is followed with the targets
+           as before. An accessor with storage of its own bounds nothing,
+           and the instance readers do not answer a call on the class. A
+           constant holding an instance (`REG = Registry.new`) is no class:
+           its readers are the instance readers below. */
         int rr = nt_ref(nt, v, "receiver");
         NodeKind rrk = nt_kind(nt, rr);
-        if (rrk == NK_ConstantReadNode || rrk == NK_ConstantPathNode) {
-          int k = const_node_class_index(c, rr);
-          if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class) return -1;
-          ClassInfo *ck = &c->classes[k];
-          if (!comp_is_sg_reader(ck, rn) || !comp_is_sg_civ(ck, rn) || comp_ivar_index(ck, ivn) < 0) return -1;
-          if (!pivs_var_stores(c, NK_InstanceVariableReadNode, ivn, k, set, depth + 1)) return 0;
-          if (comp_is_sg_writer(ck, rn)) {
-            char wn[262]; snprintf(wn, sizeof wn, "%s=", rn);
-            NT_FOREACH_KIND(nt, NK_CallNode, w) {
-              const char *cn = nt_str(nt, w, "name");
-              if (!cn || !sp_streq(cn, wn) || nt_ref(nt, w, "receiver") < 0) continue;
-              int wa = nt_ref(nt, w, "arguments"), wac = 0;
-              const int *wav = wa >= 0 ? nt_arr(nt, wa, "arguments", &wac) : NULL;
-              if (wac != 1 || !pivs_value(c, nt_paren_single(nt, wav[0]), set, depth + 1)) return 0;
+        int kc = rrk == NK_ConstantReadNode || rrk == NK_ConstantPathNode ? const_node_class_index(c, rr) : -1;
+        if (kc >= 0 && kc < c->nclasses) {
+          ClassInfo *ck = &c->classes[kc];
+          if (ck->is_native_class) return -1;
+          if (comp_is_sg_reader(ck, rn)) {
+            if (!comp_is_sg_civ(ck, rn) || comp_ivar_index(ck, ivn) < 0) return -1;
+            if (!pivs_var_stores(c, NK_InstanceVariableReadNode, ivn, kc, set, depth + 1)) return 0;
+            if (comp_is_sg_writer(ck, rn)) {
+              char wn[262]; snprintf(wn, sizeof wn, "%s=", rn);
+              NT_FOREACH_KIND(nt, NK_CallNode, w) {
+                const char *cn = nt_str(nt, w, "name");
+                if (!cn || !sp_streq(cn, wn) || nt_ref(nt, w, "receiver") < 0) continue;
+                int wa = nt_ref(nt, w, "arguments"), wac = 0;
+                const int *wav = wa >= 0 ? nt_arr(nt, wa, "arguments", &wac) : NULL;
+                if (wac != 1 || !pivs_value(c, nt_paren_single(nt, wav[0]), set, depth + 1)) return 0;
+              }
             }
+            attrs++;
           }
-          attrs++;
         }
         else for (int k = 0; k < c->nclasses; k++) {
           ClassInfo *ck = &c->classes[k];

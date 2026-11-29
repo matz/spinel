@@ -15012,7 +15012,8 @@ typedef struct {
   ElabVersion vs[VER_MAX_ARMS];
   int to[VER_MAX_ARMS];
 } VerNamed;
-/* (sup: the method scopes a super of the program reaches; vc: the names
+/* (sup: the method scopes a super of the program reaches, 2 for a super in a method an open history's else arm
+   may reach, ver_named_facts; vc: the names
    bare calls name, sorted; rn: the names a call, a super, a Symbol or
    String a call is handed (not define_method's, nor a presence question's, which
    answers from the final methods), an alias or a `&:sym` names, sorted;
@@ -15307,7 +15308,12 @@ int cplan_other_answers(Compiler *c, int cls, int sg, const char *name, int cert
    super of the program reaches a version of an entry shared by every call
    (shared: an open history's, which that super takes, and whose
    NoMethodError would read as a call's, not super's; a chain's entry,
-   ver_entry_make, is no super's), or another method answers the name
+   ver_entry_make, is no super's), or a super in a method an open
+   history's else arm may reach does (a compromise: that else arm runs
+   the method whether or not its def has run yet, so that a super in it
+   keeps master's answer, the last version, rather than one that meets
+   none where the method itself should not have run; the else arm that
+   tells the method's def by its cell is a follow-up), or another method answers the name
    (cplan_other_answers), or the record's chain holds a version behind the
    history that super does not reach (an earlier include's, which the
    include path chains only behind what reaches super); else, in that
@@ -15338,7 +15344,7 @@ static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *na
      core's hook raises nothing). (Not super: an entry of a subclass, whose
      history is its superclass's, would reach that history's version.) */
   if (sg && cls >= 0 && ar == 1 && !blk && is_definition_hook_name(name)) return last < nc - 1 ? VK_KEEP : VK_NOOP;
-  for (int i = 0; shared && i < nv; i++) if (to[i] < q->nsup && q->sup[to[i]]) return VK_KEEP;
+  for (int i = 0; i < nv; i++) if (to[i] < q->nsup && (q->sup[to[i]] == 2 || (shared && q->sup[to[i]]))) return VK_KEEP;
   if (cls >= 0 && (st = cplan_super_target(c, -1, &c->scopes[to[nv - 1]], NULL)) >= 0) {
     /* (a module's copy has the visibility the module's own table gives it) */
     int sc = c->scopes[st].class_id, om = c->scopes[st].origin_module_ci - 1;
@@ -16415,6 +16421,21 @@ static void ver_entries_index(Compiler *c) {
     if (!dup) { c->ver_names_next[i] = c->ver_names[m]; c->ver_names[m] = i; }
   }
 }
+/* Is method s what super reaches from a version of a history the load
+   phase leaves open (elab_history_open): the method the else arm of that
+   history's entry runs for no version run, with no test of whether s's
+   own def has run (VK_SUPER, ver_named_kind)? */
+static int ver_open_else_reaches(Compiler *c, int s) {
+  const Scope *m = &c->scopes[s];
+  const char *name = comp_scope_user_name(m);
+  for (int v = name ? an_scopes_named_first(c, name) : -1; v >= 0; v = an_scopes_named_next(c, name, v)) {
+    const Scope *o = &c->scopes[v];
+    int hc = o->origin_module_ci > 0 ? o->origin_module_ci - 1 : o->class_id;
+    if (v != s && hc >= 0 && o->is_cmethod == m->is_cmethod && elab_history_open(c, hc, o->is_cmethod, name) &&
+        cplan_super_target(c, -1, o, NULL) == s) return 1;
+  }
+  return 0;
+}
 /* The facts the open histories' asks read (VerNamedAsks: sup, vc, rn),
    read from the tree as it stands; ver_named_facts_free frees them */
 static void ver_named_facts(Compiler *c, VerNamedAsks *q, int demand) {
@@ -16424,7 +16445,7 @@ static void ver_named_facts(Compiler *c, VerNamedAsks *q, int demand) {
     NodeKind k = nt_kind(nt, id);
     Scope *s = (k == NK_SuperNode || k == NK_ForwardingSuperNode) ? comp_scope_of(c, id) : NULL;
     int t = s && s->class_id >= 0 && s->name ? cplan_super_target(c, id, s, NULL) : -1;
-    if (t >= 0 && t < c->nscopes) sup[t] = 1;
+    if (t >= 0 && t < c->nscopes) sup[t] = sup[t] == 2 || ver_open_else_reaches(c, (int)(s - c->scopes)) ? 2 : 1;
   }
   const char **vc = NULL;
   int nvc = 0;

@@ -1065,7 +1065,12 @@ arity 0, its inspect `Host(Kernel)#inspect()`. Object's own public methods
 (`hash`, `frozen?`), past the farthest history of a class whose builtin root is
 Object, are the else arm too at a count their facts take (`VK_BUILTIN`,
 `ver_object_builtin_answers`), called on self, rather than the last version,
-whose visibility a later private def may give.
+whose visibility a later private def may give. One compromise
+stays: an open history's entry, which every call shares, runs the method its
+super reaches (`VK_SUPER`) without asking whether that method's own def has run
+yet, so a super in such a method keeps the last version in every entry
+(`ver_open_else_reaches`, VerNamedAsks.sup 2), master's answer, rather than one
+that meets none where the method itself should not have run.
 
 A call that enforces visibility, where a version on the chain takes a
 visibility only the run tells (a word in a method body), takes the layer's

@@ -78,10 +78,16 @@ class Pathname
 
   alias === ==
 
-  # the path with String#sub applied, as a Pathname
-  def sub(pattern, replacement = nil)
-    return Pathname.new(@path.sub(pattern, replacement)) if replacement
-    Pathname.new(@path.sub(pattern) { |m| yield m })
+  # the path with String#sub applied, as a Pathname: a replacement or a
+  # block, as String#sub takes (neither is its ArgumentError)
+  def sub(pattern, *rest)
+    if rest.size == 1
+      Pathname.new(@path.sub(pattern, rest[0]))
+    elsif rest.empty? && block_given?
+      Pathname.new(@path.sub(pattern) { |m| yield m })
+    else
+      raise ArgumentError, "wrong number of arguments (given #{rest.size + 1}, expected 2)"
+    end
   end
 
   def hash
@@ -397,12 +403,13 @@ class Pathname
     File.lchmod(mode, @path)
   end
 
+  # a nil id leaves it as it is: -1 to chown(2), as File.chown's own nil
   def chown(owner, group)
-    File.chown(owner, group, @path)
+    File.chown(owner.nil? ? -1 : owner, group.nil? ? -1 : group, @path)
   end
 
   def lchown(owner, group)
-    File.lchown(owner, group, @path)
+    File.lchown(owner.nil? ? -1 : owner, group.nil? ? -1 : group, @path)
   end
 
   def utime(atime, mtime)

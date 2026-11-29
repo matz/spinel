@@ -18,12 +18,12 @@ f.chmod(0600)
 p f.world_readable?
 # a filesystem without birth times raises NotImplementedError (not a
 # StandardError, so it needs its own rescue): either answer prints true
-bt = begin
-  f.birthtime
+ok = begin
+  f.birthtime.is_a?(Time)
 rescue NotImplementedError
-  nil
+  true
 end
-p bt.nil? || bt.is_a?(Time)
+p ok
 
 f.truncate(5)
 p f.read
@@ -51,6 +51,13 @@ p root.each_entry.map(&:to_s).sort.length
 p Pathname.new("/").mountpoint?, root.mountpoint?
 p f.sub(/data/, "info").basename.to_s, f.sub(/\.txt\z/) { |m| m.upcase }.basename.to_s
 p Pathname.new("x") === Pathname.new("x"), Pathname.new("x") === "x"
+
+begin
+  f.sub(/data/)
+rescue ArgumentError => e
+  puts "ArgumentError"
+end
+p f.chown(nil, f.stat.gid)
 
 root.rmtree
 p root.exist?

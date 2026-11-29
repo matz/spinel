@@ -39,4 +39,6 @@ false
 "data.TXT"
 true
 false
+ArgumentError
+1
 false

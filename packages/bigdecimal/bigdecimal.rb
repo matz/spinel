@@ -215,30 +215,184 @@ class BigDecimal < Numeric
 
   def self.__from(v)
     return v if v.is_a?(BigDecimal)
-    return __parse(v.to_s) if v.is_a?(Integer) || v.is_a?(Float)
+    return __parse(v.to_s) if v.is_a?(Integer)
+    return __from_float(v, 0) if v.is_a?(Float)
     raise TypeError, "#{v.class} can't be coerced into BigDecimal"
   end
 
+  # CRuby's rb_float_convert_to_BigDecimal: digs 0 is the shortest decimal
+  # (Float#to_s), kept to 16 significant digits (BIGDECIMAL_DOUBLE_FIGURES)
+  # by truncation, as CRuby keeps them; digs 1..16 is the Float rounded to
+  # that many digits (dtoa mode 2: correctly rounded, ties to even, which
+  # is what printf's %e does); more is "precision too large.".
+  def self.__from_float(f, digs)
+    return __nan if f.nan?
+    return __inf(f > 0 ? 1 : -1) if f.infinite?
+    return __zero(1.0 / f < 0 ? -1 : 1) if f == 0.0
+    raise ArgumentError, "precision too large." if digs > double_fig
+    b = __parse(digs == 0 ? f.to_s : format("%.#{digs - 1}e", f))
+    b.__truncate_digits(double_fig)
+  end
+
+  # This value with only its first n significant digits (finite values;
+  # the rest are dropped, not rounded).
+  def __truncate_digits(n)
+    return self if @kind != 0 || @digits.length <= n
+    drop = @digits.length - n
+    BigDecimal.new(@sign, @digits[drop, n], @exp + drop)
+  end
+
+  # BigDecimal(String): CRuby's strict parse (VpAlloc), an ArgumentError
+  # for anything else.
   def self.__parse(s)
-    str = s.strip
-    return __nan if str == "NaN"
-    return __inf(1) if str == "Infinity" || str == "+Infinity"
-    return __inf(-1) if str == "-Infinity"
-    str = str.delete("_")
-    m = /\A([-+]?)(\d*)(?:\.(\d*))?(?:[eE]([-+]?\d+))?\z/.match(str)
-    raise ArgumentError, "invalid value for BigDecimal(): \"#{s}\"" unless m
-    whole = m[2]
-    frac = m[3] || ""
-    raise ArgumentError, "invalid value for BigDecimal(): \"#{s}\"" if whole.empty? && frac.empty?
-    all = whole + frac
-    digits = []
-    i = all.length - 1
-    while i >= 0
-      digits << all[i].to_i
-      i -= 1
+    b = __scan(s, true)
+    raise ArgumentError, "invalid value for BigDecimal(): \"#{s}\"" if b.nil?
+    b
+  end
+
+  # String#to_d: the longest number at the start of s, 0.0 for none.
+  def self.interpret_loosely(s)
+    b = __scan(s, false)
+    b.nil? ? __zero(1) : b
+  end
+
+  def self.__space?(c) = c == 32 || (c >= 9 && c <= 13)
+  def self.__digit?(c) = c >= 48 && c <= 57
+
+  # A port of CRuby's VpAlloc. Leading blanks, then "Infinity",
+  # "+Infinity", "-Infinity" or "NaN" followed only by blanks; or an
+  # optional "#", a sign, integer digits, "." and fraction digits, and an
+  # exponent after e, E, d or D. An underscore may stand between two digits
+  # (and end the integer part). Strict, blanks may only trail, anything
+  # else is nil, and so is a number with no digits or an exponent with
+  # none. Not strict, a blank or anything unexpected ends the number, and
+  # nothing valid at the start is nil.
+  def self.__scan(s, strict)
+    n = s.bytesize
+    j = 0
+    j += 1 while j < n && __space?(s.getbyte(j))
+    rest = s.byteslice(j, n - j)
+    ["Infinity", "+Infinity", "-Infinity", "NaN"].each do |w|
+      next unless rest.start_with?(w)
+      k = w.length
+      k += 1 while k < rest.bytesize && __space?(rest.getbyte(k))
+      next if k < rest.bytesize
+      return __nan if w == "NaN"
+      return __inf(w == "-Infinity" ? -1 : 1)
     end
-    exp = (m[4] ? m[4].to_i : 0) - frac.length
-    BigDecimal.new(m[1] == "-" ? -1 : 1, digits, exp)
+    j += 1 if j < n && s.getbyte(j) == 35
+    sign = 1
+    if j < n && (s.getbyte(j) == 45 || s.getbyte(j) == 43)
+      sign = -1 if s.getbyte(j) == 45
+      j += 1
+    end
+    digits = []
+    ni = 0
+    nf = 0
+    ne = 0
+    eval_exp = 0
+    esign = 1
+    exp_seen = false
+    done = false
+    # the integer part
+    while true
+      if j >= n
+        done = true
+        break
+      end
+      c = s.getbyte(j)
+      if !strict && __space?(c)
+        done = true
+        break
+      end
+      if c == 95
+        return nil if ni == 0
+        nx = j + 1 < n ? s.getbyte(j + 1) : 0
+        if nx == 0 || __space?(nx) || __digit?(nx)
+          j += 1
+          next
+        end
+        return nil if strict
+        done = true
+        break
+      end
+      break unless __digit?(c)
+      digits << c - 48
+      ni += 1
+      j += 1
+    end
+    # the fraction
+    if !done && s.getbyte(j) == 46
+      j += 1
+      while true
+        if j >= n
+          done = true
+          break
+        end
+        c = s.getbyte(j)
+        if !strict && __space?(c)
+          done = true
+          break
+        end
+        if c == 95
+          if nf > 0 && j + 1 < n && __digit?(s.getbyte(j + 1))
+            j += 1
+            next
+          end
+          return nil if strict
+          done = true
+          break
+        end
+        break unless __digit?(c)
+        digits << c - 48
+        nf += 1
+        j += 1
+      end
+    end
+    # the exponent
+    if !done
+      c = s.getbyte(j)
+      if c == 101 || c == 69 || c == 100 || c == 68
+        exp_seen = true
+        j += 1
+        if j < n && (s.getbyte(j) == 45 || s.getbyte(j) == 43)
+          esign = -1 if s.getbyte(j) == 45
+          j += 1
+        end
+        while true
+          if j >= n
+            done = true
+            break
+          end
+          c = s.getbyte(j)
+          if !strict && __space?(c)
+            done = true
+            break
+          end
+          if c == 95
+            if ne > 0 && j + 1 < n && __digit?(s.getbyte(j + 1))
+              j += 1
+              next
+            end
+            return nil if strict
+            exp_seen = false if ne == 0
+            done = true
+            break
+          end
+          break unless __digit?(c)
+          eval_exp = eval_exp * 10 + (c - 48) if eval_exp < 100_000_000_000_000_000
+          ne += 1
+          j += 1
+        end
+      end
+    end
+    # trailing blanks; anything after them is invalid when strict
+    if !done
+      j += 1 while j < n && __space?(s.getbyte(j))
+      return nil if strict && j < n
+    end
+    return nil if strict && ((ni == 0 && nf == 0) || (exp_seen && ne == 0))
+    BigDecimal.new(sign, digits.reverse, esign * eval_exp - nf)
   end
 
   def coerce(other) = [BigDecimal.__from(other), self]
@@ -984,11 +1138,48 @@ class BigDecimal < Numeric
   INFINITY = BigDecimal.new(1, [], 0, 2)
 end
 
-# A Float with no precision is its shortest decimal (Float#to_s), as in
-# bigdecimal 4.0; NaN, the infinities and -0.0 carry over.
-def BigDecimal(v)
-  return BigDecimal.__parse(v) if v.is_a?(String)
-  BigDecimal.__from(v)
+# BigDecimal(value), BigDecimal(value, digits), as CRuby's
+# rb_convert_to_BigDecimal: a String is parsed strictly, an Integer or a
+# BigDecimal is taken whole (digits does not round it), a Float is its
+# shortest decimal kept to 16 digits or, given digits (at most 16), rounded
+# to them, and a Rational is numerator.div(denominator, digits), which it
+# cannot omit. exception: false answers nil where it would raise.
+def BigDecimal(v, *args, exception: true)
+  raise ArgumentError, "wrong number of arguments (given #{args.length + 1}, expected 1..2)" if args.length > 1
+  BigDecimal.__convert(v, args.length == 1 ? BigDecimal.__digits_arg(args[0]) : -1, exception)
+end
+
+class BigDecimal
+  # The body of BigDecimal(); digs is -1 when omitted. bigdecimal/util's
+  # to_d methods call this rather than BigDecimal(), which a method of a
+  # reopened Integer or String cannot reach in Spinel yet.
+  def self.__convert(v, digs, exception)
+    if v.nil? || v == true || v == false
+      return nil unless exception
+      raise TypeError, "can't convert #{v.inspect} into BigDecimal"
+    end
+    return v if v.is_a?(BigDecimal)
+    return __parse(v.to_s) if v.is_a?(Integer)
+    if v.is_a?(Float)
+      return nil if !exception && digs > double_fig
+      return __from_float(v, digs < 0 ? 0 : digs)
+    end
+    if v.is_a?(Rational)
+      if digs < 0
+        return nil unless exception
+        raise ArgumentError, "can't omit precision for a Rational."
+      end
+      return __from(v.numerator).div(__from(v.denominator), digs)
+    end
+    if v.is_a?(String)
+      b = __scan(v, true)
+      return b unless b.nil?
+      return nil unless exception
+      raise ArgumentError, "invalid value for BigDecimal(): \"#{v}\""
+    end
+    return nil unless exception
+    raise TypeError, "can't convert #{v.class} into BigDecimal"
+  end
 end
 
 # BigMath.log and BigMath.exp, which require "bigdecimal" defines in

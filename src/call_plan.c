@@ -9610,19 +9610,33 @@ static int mv_param_runs(Compiler *c, const int *par, Scope *m, const int *av, i
   if (pi < 0) return moved ? MVR_RUNS : 0;
   return m->pnames[pi] ? mv_reads_run(c, par, MVU_SURE, m, m->pnames[pi]) : MVR_RUNS;
 }
+/* What the n methods mis that call enters (a call's, a super's) do with
+   operand v of its operands av (MVR_*): each as its parameter does
+   (mv_param_runs), a parameter its method answers by the call's own uses. */
+static int mv_entries_runs(Compiler *c, const int *par, int call, const int *mis, int n, const int *av, int ac, int v) {
+  int out = 0;
+  for (int t = 0; t < n && !(out & MVR_RUNS); t++) {
+    int r = mv_param_runs(c, par, &c->scopes[mis[t]], av, ac, v);
+    out |= r & MVR_RUNS;
+    if (r & MVR_RETURNS) out |= cplan_method_value_runs(c, par, call, MVU_SURE, 1);
+  }
+  return out;
+}
 /* Does argument v of call (MVU_SURE) run the Method it is (MVR_*)? A
    composition on a proc or a Method (`f >> m`) makes the proc the call
    answers, whose uses answer. Each method of the program's the call
    enters (cplan_entries) answers as its parameter does (mv_param_runs),
    and a parameter its method answers by the call's own uses; so does a
-   parameter a `return` of its method hands back. A builtin's operand is
+   parameter a `return` of its method hands back; a super's operand answers
+   by the methods it enters as a call's does. A builtin's operand is
    data it reads or stores (`p m`, `a << m`, `h[:k] = m`, `m == n`), which
    its answer may be (`p`'s, a store's): the call's own uses answer, unless
    the builtin may run what it is given: one with a block, which it may
    yield it to, one that reaches its target by its operands
    (is_opaque_reaching_call: send, define_method, instance_exec), or one
    that keeps code to run later (is_deferred_block_call: a signal
-   handler, a finalizer). Any other call, a yield, a super, may run it. */
+   handler, a finalizer). Any other call, a yield, a super into a
+   builtin, may run it. */
 static int mv_arg_runs(Compiler *c, const int *par, int call, int v) {
   const NodeTable *nt = c->nt;
   NodeKind ck = call >= 0 ? nt_kind(nt, call) : NK_NONE;
@@ -9632,12 +9646,17 @@ static int mv_arg_runs(Compiler *c, const int *par, int call, int v) {
     LocalVar *lv = vs && vn ? scope_local(vs, vn) : NULL;
     return lv && lv->is_param && call_plain_argc(c, call) == 1 ? MVR_RETURNS : MVR_RUNS;
   }
+  if (ck == NK_SuperNode) {
+    int mis[CPT_MAX], n = cplan_entries(c, call, mis, CPT_MAX), ac = 0;
+    const int *av = call_args(nt, call, &ac);
+    return n > 0 ? mv_entries_runs(c, par, call, mis, n, av, ac, v) : MVR_RUNS;
+  }
   if (ck != NK_CallNode) return MVR_RUNS;
   const char *nm = nt_str(nt, call, "name");
   int recv = nt_ref(nt, call, "receiver");
   TyKind rt = recv >= 0 ? comp_ntype(c, recv) : TY_UNKNOWN;
   if (is_shift_op(nm) && (rt == TY_PROC || rt == TY_METHOD)) return cplan_method_value_runs(c, par, call, MVU_SURE, 1);
-  int mis[CPT_MAX], n = cplan_entries(c, call, mis, CPT_MAX), ac = 0, out = 0;
+  int mis[CPT_MAX], n = cplan_entries(c, call, mis, CPT_MAX), ac = 0;
   if (n < 0) return MVR_RUNS;
   if (n == 0) {
     const char *rn = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
@@ -9645,19 +9664,14 @@ static int mv_arg_runs(Compiler *c, const int *par, int call, int v) {
     return cplan_method_value_runs(c, par, call, MVU_SURE, 1);
   }
   const int *av = call_args(nt, call, &ac);
-  for (int t = 0; t < n && !(out & MVR_RUNS); t++) {
-    int r = mv_param_runs(c, par, &c->scopes[mis[t]], av, ac, v);
-    out |= r & MVR_RUNS;
-    if (r & MVR_RETURNS) out |= cplan_method_value_runs(c, par, call, MVU_SURE, 1);
-  }
-  return out;
+  return mv_entries_runs(c, par, call, mis, n, av, ac, v);
 }
 /* Does a read of local vn in scope sc run the Method it holds, as u reads
    its uses (MVR_*)? Each read's answer, by its scope and name, is kept for
    every lookup: one walk of the program per policy, MVU_SURE's to its
    fixpoint (a read written to another local answers by that local's
-   reads, one handed to a method by its parameter's). A bare super hands
-   on every parameter of its method, which may run it. */
+   reads, one handed to a method by its parameter's, one a bare super
+   hands on by the parameter it binds in the methods it enters). */
 static int mv_reads_run(Compiler *c, const int *par, MvUse u, const Scope *sc, const char *vn) {
   const NodeTable *nt = c->nt;
   if (c->method_runs_n[u] != c->nscopes) {
@@ -9670,14 +9684,24 @@ static int mv_reads_run(Compiler *c, const int *par, MvUse u, const Scope *sc, c
     c->method_runs[u] = sp_xcalloc((size_t)c->nscopes + 1, sizeof *c->method_runs[u]);
     if (h2) { free(*h2); *h2 = sp_xcalloc((size_t)c->nscopes + 1, sizeof **h2); }
     c->method_runs_n[u] = c->nscopes;
-    if (h2)
-      NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, z) {
-        const Scope *zs = comp_scope_of(c, z);
-        for (int i = 0; zs && i < zs->nparams; i++)
-          if (zs->pnames[i]) anh_add(&c->method_runs[u][zs - c->scopes], zs->pnames[i]);
-      }
     for (int more = 1; more;) {
       more = 0;
+      /* (a bare super hands its method's parameters on to the methods it
+         enters, as a call's positionals; any other list may run them) */
+      if (h2)
+        NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, z) {
+          Scope *zs = comp_scope_of(c, z);
+          int pp[CPT_MAX], mis[CPT_MAX], np = zs ? comp_zsuper_plain_params(c, zs, pp, CPT_MAX) : -1;
+          int n = np >= 0 ? cplan_entries(c, z, mis, CPT_MAX) : CPT_UNKNOWN;
+          for (int i = 0; zs && i < zs->nparams; i++) {
+            ANameHash *h = &c->method_runs[u][zs - c->scopes], *hr = &(*h2)[zs - c->scopes];
+            const char *pn = zs->pnames[i];
+            if (!pn || (anh_has(h, pn) && anh_has(hr, pn))) continue;
+            int k = n < 0 || i >= np ? MVR_RUNS : mv_entries_runs(c, par, z, mis, n, pp, np, pp[i]);
+            if ((k & MVR_RUNS) && !anh_has(h, pn)) { anh_add(h, pn); more = 1; }
+            if ((k & MVR_RETURNS) && !anh_has(hr, pn)) { anh_add(hr, pn); more = 1; }
+          }
+        }
       NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
         const char *rn = nt_str(nt, r, "name");
         const Scope *rs = rn ? comp_scope_of(c, r) : NULL;

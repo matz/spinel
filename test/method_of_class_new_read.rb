@@ -4,8 +4,9 @@
 # compared, unbound, stored in a Hash or an Array (a literal, `<<`, `push`,
 # `[]=`, `store`), printed, and one never read compiles too, as does one
 # handed between locals that read nothing, composed into a proc that is
-# only read, or handed to a method that only reads or returns it. A Method
-# of a class made at run time answers its class the same way.
+# only read, or handed to a method (by a call or a super) that only reads
+# or returns it. A Method of a class made at run time answers its class
+# the same way.
 class K
   def initialize(a = 1) = @a = a
 end
@@ -36,6 +37,16 @@ def show(f) = f.name
 keep(K.method(:new))
 p show(K.method(:new)), keep(K.method(:new)).name
 puts K.method(:new).name
+class P
+  def f(x) = x.name
+end
+class Q < P
+  def f(x) = super
+end
+class R < P
+  def f(x) = super(x)
+end
+p Q.new.f(K.method(:new)), R.new.f(K.method(:new))
 def mk = Class.new { def hi = 1 }
 k = mk
 m2 = k.method(:new)

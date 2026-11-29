@@ -36587,7 +36587,7 @@ static int mark_nullable_thread_params(Compiler *c) {
 static int mark_struct_super_nullable(Compiler *c, int su) {
   const NodeTable *nt = c->nt;
   Scope *is = comp_scope_of(c, su);
-  if (!is || !is->name || !sp_streq(is->name, "initialize") || is->is_cmethod || is->class_id < 0) return 0;
+  if (!is || !is->name || !is_initialize_name(is->name) || is->is_cmethod || is->class_id < 0) return 0;
   int k = is->class_id, sc = -1;
   for (int hop = 0; k >= 0 && hop < 64; k = c->classes[k].parent, hop++)
     if (c->classes[k].is_struct || c->classes[k].is_data) { sc = k; break; }

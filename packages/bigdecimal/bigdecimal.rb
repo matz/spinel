@@ -42,11 +42,12 @@
 # BigMath.exp are bigdecimal 4.0.1's own Ruby, ported (see "powers and
 # roots" below).
 #
-# Not yet: BigDecimal(Float, precision) and BigDecimal(String, precision).
-# BigDecimal.mode, BigDecimal.limit and the rounding_mode accessors are
-# absent, so the exception mode is always CRuby's default and half up is
-# the only mode #round uses when no mode is given; the `half:` keyword
-# form (round(half: :even)) is not modelled.
+# BigDecimal.mode sets the exception flags (EXCEPTION_NaN, _INFINITY,
+# _ZERODIVIDE: FloatDomainError where CRuby raises it, with its messages)
+# and the rounding mode that round, / and the digit-taking methods use;
+# BigDecimal.limit caps the digits of + - * / results; save_rounding_mode,
+# save_exception_mode and save_limit restore them after a block; round
+# takes half:. CRuby keeps these per thread, this package once per program.
 class BigDecimal < Numeric
   include Comparable
 
@@ -59,6 +60,22 @@ class BigDecimal < Numeric
   ROUND_CEILING = 5
   ROUND_FLOOR = 6
   ROUND_HALF_EVEN = 7
+
+  # BigDecimal.mode's exception flags (EXCEPTION_OVERFLOW is INFINITY's
+  # bit, as in CRuby) and its ROUND_MODE selector.
+  EXCEPTION_INFINITY = 1
+  EXCEPTION_NaN = 2
+  EXCEPTION_UNDERFLOW = 4
+  EXCEPTION_OVERFLOW = 1
+  EXCEPTION_ZERODIVIDE = 16
+  EXCEPTION_ALL = 255
+  ROUND_MODE = 256
+  BASE = 1_000_000_000
+  VERSION = "4.0.1"
+
+  # The global modes: [exception flags, rounding mode, limit]. CRuby keeps
+  # them per thread; here there is one set for the program.
+  MODES = [0, 3, 0]
 
   # CRuby's BigDecimal#sign values.
   SIGN_NaN = 0
@@ -111,6 +128,106 @@ class BigDecimal < Numeric
   def self.__nan = BigDecimal.new(0, [], 0, 1)
   def self.__inf(sign) = BigDecimal.new(sign, [], 0, 2)
   def self.__zero(sign) = BigDecimal.new(sign, [], 0)
+
+  # ---- modes ----
+
+  # mode(EXCEPTION_*) reads those exception flags, mode(EXCEPTION_*, flag)
+  # sets or clears them and answers all of them; mode(ROUND_MODE) reads
+  # the rounding mode, mode(ROUND_MODE, mode) sets it (a ROUND_* Integer or
+  # its Symbol) and answers it. nil as the second argument only reads.
+  def self.mode(which, *args)
+    raise ArgumentError, "wrong number of arguments (given #{args.length + 1}, expected 1..2)" if args.length > 1
+    w = __precision(which)
+    v = args.length == 1 ? args[0] : nil
+    if w == ROUND_MODE
+      MODES[1] = __round_mode(v) unless v.nil?
+      return MODES[1]
+    end
+    return MODES[0] & w if v.nil?
+    raise ArgumentError, "second argument must be true or false" unless v == true || v == false
+    bits = w & (EXCEPTION_INFINITY | EXCEPTION_NaN | EXCEPTION_UNDERFLOW | EXCEPTION_ZERODIVIDE)
+    MODES[0] = v ? (MODES[0] | bits) : (MODES[0] & ~bits)
+    MODES[0]
+  end
+
+  # limit answers the significant-digit limit (0: none) on the results of
+  # + - * /; limit(n) sets it and answers the old one.
+  def self.limit(*args)
+    raise ArgumentError, "wrong number of arguments (given #{args.length}, expected 0..1)" if args.length > 1
+    old = MODES[2]
+    if args.length == 1 && !args[0].nil?
+      n = __precision(args[0])
+      raise ArgumentError, "argument must be positive" if n < 0
+      MODES[2] = n
+    end
+    old
+  end
+
+  # The block's value, with the rounding mode, the exception flags or the
+  # limit put back afterwards, whatever the block did to it.
+  def self.save_rounding_mode
+    saved = MODES[1]
+    begin
+      yield
+    ensure
+      MODES[1] = saved
+    end
+  end
+
+  def self.save_exception_mode
+    saved = MODES[0]
+    begin
+      yield
+    ensure
+      MODES[0] = saved
+    end
+  end
+
+  def self.save_limit
+    saved = MODES[2]
+    begin
+      yield
+    ensure
+      MODES[2] = saved
+    end
+  end
+
+  def self.__rmode = MODES[1]
+
+  # x, raising FloatDomainError when it is NaN or an infinity and that
+  # exception is on. CRuby says "results in" when it checks a value an
+  # operation answers (CheckGetValue) and "results to" when an operation
+  # meets a special value inside (VpException); `to` picks the latter.
+  def self.__chk(v, to)
+    x = __bd(v)
+    return x if x.__kind == 0
+    w = to ? "to" : "in"
+    if x.__kind == 1
+      raise FloatDomainError, (to ? "Computation results to 'NaN'" : "Computation results in 'NaN' (Not a Number)") if MODES[0] & EXCEPTION_NaN != 0
+    elsif MODES[0] & EXCEPTION_INFINITY != 0
+      raise FloatDomainError, "Computation results #{w} '#{x.__sign > 0 ? "" : "-"}Infinity'"
+    end
+    x
+  end
+
+  # v as a BigDecimal-typed value. Spinel types a returned parameter by
+  # what its callers pass, and an element of an Array of BigDecimals (the
+  # pair __divmod answers) is a poly value; narrowing through is_a? gives
+  # every caller of __chk a BigDecimal back.
+  def self.__bd(v)
+    return v if v.is_a?(BigDecimal)
+    raise TypeError, "#{v.class} is not a BigDecimal"
+  end
+
+  # NaN or a signed infinity made inside an operation
+  def self.__nan_to = __chk(__nan, true)
+  def self.__inf_to(sign) = __chk(__inf(sign), true)
+
+  # This value rounded to the limit, when there is one.
+  def __limited
+    l = MODES[2]
+    l == 0 ? self : __round_sig(l)
+  end
 
   # ---- magnitudes: arrays of decimal digits, least significant first ----
 
@@ -216,7 +333,7 @@ class BigDecimal < Numeric
   def self.__from(v)
     return v if v.is_a?(BigDecimal)
     return __parse(v.to_s) if v.is_a?(Integer)
-    return __from_float(v, 0) if v.is_a?(Float)
+    return __chk(__from_float(v, 0), false) if v.is_a?(Float)
     raise TypeError, "#{v.class} can't be coerced into BigDecimal"
   end
 
@@ -253,7 +370,7 @@ class BigDecimal < Numeric
   # String#to_d: the longest number at the start of s, 0.0 for none.
   def self.interpret_loosely(s)
     b = __scan(s, false)
-    b.nil? ? __zero(1) : b
+    b.nil? ? __zero(1) : __chk(b, false)
   end
 
   def self.__space?(c) = c == 32 || (c >= 9 && c <= 13)
@@ -407,7 +524,26 @@ class BigDecimal < Numeric
     BigDecimal.new(sign, eovf ? [] : digits.reverse, esign * eval_exp - nf)
   end
 
-  def coerce(other) = [BigDecimal.__from(other), self]
+  def coerce(other) = [__arg(other), self]
+
+  # An operand as a BigDecimal. A Rational is divided out as CRuby's
+  # GetBDValueWithPrec does it (GetCoercePrec): to the digits asked for, or
+  # with none to the receiver's width in 9-digit words (BASE_FIG, aligned
+  # on the decimal point), and at least 32 digits.
+  def __arg(other, digs = 0)
+    return BigDecimal.__from(other) unless other.is_a?(Rational)
+    prec = digs
+    if prec == 0 && @kind == 0 && @sign != 0
+      hi = @digits.length + @exp - 1
+      prec = (hi / 9 - @exp / 9 + 1) * 9
+    end
+    prec = 32 if prec < 32
+    BigDecimal.__from(other.numerator).__quotient(BigDecimal.__from(other.denominator), prec)
+  end
+
+  # A BigDecimal is immutable: dup and clone are the value itself.
+  def dup = self
+  def clone(freeze: true) = self
 
   # ---- arithmetic ----
 
@@ -429,46 +565,58 @@ class BigDecimal < Numeric
   # x + ys * y, ys 1 or -1. NaN absorbs everything, infinities of opposite
   # signs make NaN, and a sum of two zeros is -0 only when both are.
   def self.__sum(x, y, ys)
-    return __nan if x.__kind == 1 || y.__kind == 1
+    return __chk(__nan, false) if x.__kind == 1 || y.__kind == 1
     if x.__kind == 2 || y.__kind == 2
       a = x.__kind == 2 ? x.__sign : 0
       b = y.__kind == 2 ? y.__sign * ys : 0
-      return __nan if a != 0 && b != 0 && a != b
-      return __inf(a != 0 ? a : b)
+      return __nan_to if a != 0 && b != 0 && a != b
+      return __inf_to(a != 0 ? a : b)
     end
     return __zero(x.__signbit < 0 && y.__signbit * ys < 0 ? -1 : 1) if x.__sign == 0 && y.__sign == 0
     __add(x.__sign, x.__digits, x.__exp, y.__sign * ys, y.__digits, y.__exp)
   end
 
-  def +(other) = BigDecimal.__sum(self, BigDecimal.__from(other), 1)
-  def -(other) = BigDecimal.__sum(self, BigDecimal.__from(other), -1)
+  # + - * round to BigDecimal.limit when one is set.
+  def +(other) = BigDecimal.__sum(self, __arg(other), 1).__limited
+  def -(other) = BigDecimal.__sum(self, __arg(other), -1).__limited
+  def *(other) = __product(__arg(other)).__limited
 
   # The sign of a product or quotient is the product of the sign bits, so
   # a zero result can be -0. Infinity times zero is NaN.
-  def *(other)
-    o = BigDecimal.__from(other)
-    return BigDecimal.__nan if @kind == 1 || o.__kind == 1
+  def __product(o)
+    return BigDecimal.__nan_to if @kind == 1 || o.__kind == 1
     s = __signbit * o.__signbit
     if @kind == 2 || o.__kind == 2
-      return BigDecimal.__nan if zero? || o.zero?
-      return BigDecimal.__inf(s)
+      return BigDecimal.__nan_to if zero? || o.zero?
+      return BigDecimal.__inf_to(s)
     end
     BigDecimal.new(s, BigDecimal.__mul_mag(@digits, o.__digits), @exp + o.__exp)
   end
 
-  def /(other) = __quotient(BigDecimal.__from(other), 0)
+  def /(other) = __quotient(__arg(other), 0)
 
   # self / o to ix significant digits; ix 0 is CRuby's choice for /, the
   # larger operand's precision plus 16 (BIGDECIMAL_DOUBLE_FIGURES), at
-  # least 32. A nonzero divided by zero is an infinity, 0 / 0 and
-  # Infinity / Infinity are NaN, and a finite divided by an infinity is a
-  # signed zero.
+  # least 32, and at most BigDecimal.limit when one is set. A nonzero
+  # divided by zero is an infinity ("Divide by zero" under
+  # EXCEPTION_ZERODIVIDE), 0 / 0 and Infinity / Infinity are NaN, and a
+  # finite divided by an infinity is a signed zero.
   def __quotient(o, ix)
-    return BigDecimal.__nan if @kind == 1 || o.__kind == 1
+    return BigDecimal.__nan_to if @kind == 1 || o.__kind == 1
     s = __signbit * o.__signbit
-    return o.__kind == 2 ? BigDecimal.__nan : BigDecimal.__inf(s) if @kind == 2
-    return BigDecimal.__zero(s) if o.__kind == 2
-    return @sign == 0 ? BigDecimal.__nan : BigDecimal.__inf(s) if o.__sign == 0
+    return o.__kind == 2 ? BigDecimal.__nan_to : BigDecimal.__inf_to(s) if @kind == 2
+    if o.__kind == 2
+      # CRuby's VpIsDefOP sends a finite / Infinity to its Infinity exit
+      # with the zero it made, which is not +Infinity: under
+      # EXCEPTION_INFINITY that raises "results to '-Infinity'"
+      raise FloatDomainError, "Computation results to '-Infinity'" if MODES[0] & EXCEPTION_INFINITY != 0
+      return BigDecimal.__zero(s)
+    end
+    if o.__sign == 0
+      return BigDecimal.__nan_to if @sign == 0
+      raise FloatDomainError, "Divide by zero" if MODES[0] & EXCEPTION_ZERODIVIDE != 0
+      return BigDecimal.__chk(BigDecimal.__inf(s), false)
+    end
     return BigDecimal.__zero(s) if @sign == 0
     if ix == 0
       ix = precision > o.precision ? precision : o.precision
@@ -476,6 +624,7 @@ class BigDecimal < Numeric
       # quotient carries that many digits, so the count stops well short)
       ix = ix > EXP_MAX / 4 ? EXP_MAX / 4 : ix + 16
       ix = 32 if ix < 32
+      ix = MODES[2] if MODES[2] > 0 && MODES[2] < ix
     end
     ix = EXP_MAX / 4 if ix > EXP_MAX / 4
     b = o.__digits
@@ -504,11 +653,10 @@ class BigDecimal < Numeric
   end
 
   # This value rounded to n significant digits (CRuby's VpLeftRound) in the
-  # default mode, half up; n 0 leaves it, as do NaN, the infinities and
-  # zeros.
+  # rounding mode; n 0 leaves it, as do NaN, the infinities and zeros.
   def __round_sig(n)
     return self if n == 0 || @kind != 0 || @sign == 0 || @digits.length <= n
-    __round_places(n - exponent, ROUND_HALF_UP)
+    __round_places(n - exponent, BigDecimal.__rmode)
   end
 
   # A digit count as CRuby's check_int_precision reads it.
@@ -518,36 +666,39 @@ class BigDecimal < Numeric
     i
   end
 
-  # The sum, difference and product rounded to n significant digits (n = 0:
-  # exact, as + - * are).
+  # The sum, difference and product rounded to n significant digits in
+  # place of the limit (n = 0: as + - * are).
   def add(other, n)
     d = BigDecimal.__digits_arg(n)
-    (self + other).__round_sig(d)
+    return self + other if d == 0
+    BigDecimal.__sum(self, __arg(other, d), 1).__round_sig(d)
   end
 
   def sub(other, n)
     d = BigDecimal.__digits_arg(n)
-    (self - other).__round_sig(d)
+    return self - other if d == 0
+    BigDecimal.__sum(self, __arg(other, d), -1).__round_sig(d)
   end
 
   def mult(other, n)
     d = BigDecimal.__digits_arg(n)
-    (self * other).__round_sig(d)
+    return self * other if d == 0
+    __product(__arg(other, d)).__round_sig(d)
   end
 
   # div(v) is the floored quotient, an Integer; div(v, n) the quotient to n
   # significant digits (n = 0: as / does).
   def div(other, *args)
     raise ArgumentError, "wrong number of arguments (given #{args.length + 1}, expected 1..2)" if args.length > 1
-    return __divmod(BigDecimal.__from(other), false)[0].to_i if args.length == 0 || args[0].nil?
+    return __divmod(__arg(other), false)[0].to_i if args.length == 0 || args[0].nil?
     d = BigDecimal.__digits_arg(args[0])
-    __quotient(BigDecimal.__from(other), d)
+    __quotient(__arg(other, d), d)
   end
 
   def quo(other, *args)
     raise ArgumentError, "wrong number of arguments (given #{args.length + 1}, expected 1..2)" if args.length > 1
     d = args.length == 1 ? BigDecimal.__digits_arg(args[0]) : 0
-    __quotient(BigDecimal.__from(other), d)
+    __quotient(__arg(other, d), d)
   end
 
   # [quotient, modulus] as CRuby's BigDecimal_DoDivmod makes them: the
@@ -570,29 +721,31 @@ class BigDecimal < Numeric
     a = d >= 0 ? BigDecimal.__shift_mag(@digits, d) : @digits
     b = d >= 0 ? o.__digits : BigDecimal.__shift_mag(o.__digits, -d)
     dv = BigDecimal.new(@sign * o.__sign, BigDecimal.__divmod_mag(a, b)[0], 0)
-    md = self - dv * o
+    # exact, whatever the limit (CRuby clears it here)
+    md = BigDecimal.__sum(self, dv.__product(o), -1)
     if !truncate && !md.zero? && @sign != o.__sign
-      dv -= 1
-      md += o
+      dv = BigDecimal.__sum(dv, BigDecimal.new(1, [1], 0), -1)
+      md = BigDecimal.__sum(md, o, 1)
     end
     [dv, md]
   end
 
   # a % b = a - b * (a / b).floor, with the modulus taking b's sign;
   # remainder truncates instead, the result taking a's.
-  def %(other) = __divmod(BigDecimal.__from(other), false)[1]
-  def modulo(other) = self % other
-  def remainder(other) = __divmod(BigDecimal.__from(other), true)[1]
+  def %(other) = BigDecimal.__chk(__divmod(__arg(other), false)[1], false)
+  alias modulo %
+  def remainder(other) = BigDecimal.__chk(__divmod(__arg(other), true)[1], false)
 
   # [Integer quotient, BigDecimal modulus], as bigdecimal 4.0 answers.
   def divmod(other)
-    r = __divmod(BigDecimal.__from(other), false)
-    [r[0].to_i, r[1]]
+    r = __divmod(__arg(other), false)
+    m = BigDecimal.__chk(r[1], false)
+    [BigDecimal.__chk(r[0], false).to_i, m]
   end
 
   def -@
-    return self if @kind == 1
-    return BigDecimal.__inf(-@sign) if @kind == 2
+    return BigDecimal.__chk(self, false) if @kind == 1
+    return BigDecimal.__chk(BigDecimal.__inf(-@sign), false) if @kind == 2
     return BigDecimal.__zero(@negz ? 1 : -1) if @sign == 0
     BigDecimal.new(-@sign, @digits, @exp)
   end
@@ -600,8 +753,8 @@ class BigDecimal < Numeric
   def +@ = self
 
   def abs
-    return self if @kind == 1
-    return BigDecimal.__inf(1) if @kind == 2
+    return BigDecimal.__chk(self, false) if @kind == 1
+    return BigDecimal.__chk(BigDecimal.__inf(1), false) if @kind == 2
     BigDecimal.new(@sign == 0 ? 0 : 1, @digits, @exp)
   end
 
@@ -630,9 +783,9 @@ class BigDecimal < Numeric
   # ---- rounding ----
 
   # A mode argument -- a ROUND_* Integer or a Symbol -- as its Integer.
-  # The Symbols are CRuby's: :default is the global half up (the only
-  # default this package has, since BigDecimal.mode is absent), :truncate
-  # and :banker alias :down and :half_even, :ceil aliases :ceiling.
+  # The Symbols are CRuby's: :default is half up (CRuby's ROUND_HALF_UP
+  # default, not the current mode), :truncate and :banker alias :down and
+  # :half_even, :ceil aliases :ceiling.
   def self.__round_mode(mode)
     case mode
     when ROUND_UP, :up then ROUND_UP
@@ -663,35 +816,39 @@ class BigDecimal < Numeric
     raise TypeError, "can't convert #{n.class} to Integer (#{n.class}#to_int gives #{i.class})"
   end
 
-  # round(), round(n) and round(n, mode). No argument, or a single n < 1,
-  # answers an Integer (CRuby's rule); a positive n, or any explicit mode,
-  # answers a BigDecimal. `n` counts decimal places, so a negative n rounds
-  # to a power of ten.
+  # round(), round(n) and round(n, mode), in the rounding mode when none
+  # is given. No argument, or a single n < 1, answers an Integer (CRuby's
+  # rule); a positive n, an explicit mode or half: answers a BigDecimal. `n`
+  # counts decimal places, so a negative n rounds to a power of ten.
+  # half: :up, :down or :even (or a String, any case) picks the half-way
+  # rule; half: nil the current mode.
   #
   # The digit to drop at the rounding position is `v`, whether any nonzero
   # digit follows it `further`, and the kept magnitude is `q`. initialize
   # strips zeros at both ends of the mantissa, so digits[0] is nonzero; when
   # anything is dropped there is therefore a nonzero digit below the
   # position, and `further` is just "was more than one digit dropped".
-  def round(*args)
+  def round(*args, half: :__none)
     raise ArgumentError, "wrong number of arguments (given #{args.length}, expected 0..2)" if args.length > 2
-    mode = ROUND_HALF_UP
+    raise ArgumentError, "wrong number of arguments (given #{args.length + 1}, expected 0..2)" if args.length == 2 && half != :__none
+    mode = BigDecimal.__rmode
     if args.length == 0
       n = 0
-      to_int = true
+      to_int = half == :__none
     elsif args.length == 1
       n = BigDecimal.__precision(args[0])
-      to_int = n < 1
+      to_int = n < 1 && half == :__none
     else
       n = BigDecimal.__precision(args[0])
       mode = BigDecimal.__round_mode(args[1])
       to_int = false
     end
+    mode = BigDecimal.__half_mode(half) unless half == :__none || half.nil?
     # an Integer cannot hold NaN or an infinity; a BigDecimal result is the
     # value itself, whatever the digits and mode
     if @kind != 0
       raise FloatDomainError, __domain_msg if to_int
-      return self
+      return BigDecimal.__chk(self, false)
     end
     r = __round_places(n, mode)
     to_int ? r.to_i : r
@@ -749,6 +906,17 @@ class BigDecimal < Numeric
     BigDecimal.new(@sign, out, -n)
   end
 
+  # half: :up / :down / :even, a Symbol or a String in any case
+  def self.__half_mode(h)
+    s = h.is_a?(Symbol) ? h.to_s : (h.is_a?(String) ? h : nil)
+    raise ArgumentError, "invalid rounding mode (#{h.inspect})" if s.nil?
+    d = s.downcase
+    return ROUND_HALF_UP if d == "up"
+    return ROUND_HALF_DOWN if d == "down"
+    return ROUND_HALF_EVEN if d == "even"
+    raise ArgumentError, "invalid rounding mode (#{s})"
+  end
+
   # floor(), ceil() and truncate() answer an Integer; given n they answer a
   # BigDecimal rounded to n places in that direction, as round(n, mode) does.
   def floor(*args) = __round_toward(ROUND_FLOOR, args)
@@ -765,8 +933,8 @@ class BigDecimal < Numeric
 
   # nil when either side is NaN, as for a non-number
   def <=>(other)
-    return nil unless other.is_a?(BigDecimal) || other.is_a?(Integer) || other.is_a?(Float)
-    o = BigDecimal.__from(other)
+    return nil unless other.is_a?(BigDecimal) || other.is_a?(Integer) || other.is_a?(Float) || other.is_a?(Rational)
+    o = __arg(other)
     return nil if @kind == 1 || o.__kind == 1
     return (@kind == 2 ? @sign : 0) <=> (o.__kind == 2 ? o.__sign : 0) if @kind == 2 || o.__kind == 2
     BigDecimal.__cmp_finite(self, o)
@@ -789,7 +957,7 @@ class BigDecimal < Numeric
   end
 
   def ==(other)
-    return false unless other.is_a?(BigDecimal) || other.is_a?(Integer) || other.is_a?(Float)
+    return false unless other.is_a?(BigDecimal) || other.is_a?(Integer) || other.is_a?(Float) || other.is_a?(Rational)
     (self <=> other) == 0
   end
 
@@ -817,7 +985,7 @@ class BigDecimal < Numeric
   end
 
   def __rel(other)
-    unless other.is_a?(BigDecimal) || other.is_a?(Integer) || other.is_a?(Float)
+    unless other.is_a?(BigDecimal) || other.is_a?(Integer) || other.is_a?(Float) || other.is_a?(Rational)
       raise ArgumentError, "comparison of BigDecimal with #{other.nil? ? "nil" : other.class} failed"
     end
     self <=> other
@@ -848,7 +1016,7 @@ class BigDecimal < Numeric
     @sign < 0 ? -n : n
   end
 
-  def to_int = to_i
+  alias to_int to_i
 
   # The exact value as a Rational, within Integer's range for the
   # numerator and the power of ten below it.
@@ -892,14 +1060,14 @@ class BigDecimal < Numeric
   # (-0.5.fix and -1.frac are -0.0); NaN and the infinities answer
   # themselves.
   def fix
-    return self if @kind != 0
+    return BigDecimal.__chk(self, false) if @kind != 0
     return BigDecimal.__zero(__signbit) if @sign == 0 || @digits.length + @exp <= 0
     return self if @exp >= 0
     BigDecimal.new(@sign, @digits[-@exp, @digits.length + @exp], 0)
   end
 
   def frac
-    return self if @kind != 0
+    return BigDecimal.__chk(self, false) if @kind != 0
     return BigDecimal.__zero(__signbit) if @sign == 0 || @exp >= 0
     return self if @digits.length + @exp <= 0
     BigDecimal.new(@sign, @digits[0, -@exp], @exp)
@@ -908,7 +1076,7 @@ class BigDecimal < Numeric
   # eql? is ==, as in CRuby, so 1.0 and 1 are one Hash key; to_s is
   # normalised, so equal values hash alike. -0 and 0 hash apart, as they
   # do in CRuby.
-  def eql?(other) = self == other
+  alias eql? ==
   def hash = to_s.hash
 
   # to_s, to_s(fmt): the 0.xxxen form, or CRuby's formats. fmt is a
@@ -1002,11 +1170,14 @@ class BigDecimal < Numeric
   #
   # power, **, sqrt and BigMath.log / BigMath.exp below are bigdecimal
   # 4.0.1's lib/bigdecimal.rb (Ruby's license or BSD-2-Clause, as the gem),
-  # ported: loops for Integer#step, & for allbits?, an explicit half-up
-  # mode where the gem's round(n) reads the global one (there is no
-  # BigDecimal.mode yet, so that mode is always half up), no
-  # BigDecimal.limit (always 0), and the exception mode CRuby's default (a
-  # NaN or an infinite result is answered, never raised).
+  # ported: loops for Integer#step, & for allbits?, round(n, mode) with the
+  # current mode where the gem's round(n) reads it (so the answer is always
+  # a BigDecimal), and __nan_to / __inf_result for the gem's
+  # Internal.nan_computation_result / infinity_computation_result.
+
+  # The gem's Internal.infinity_computation_result: Infinity, or
+  # FloatDomainError under EXCEPTION_INFINITY.
+  def self.__inf_result = __chk(__inf(1), false)
 
   # CRuby's BIGDECIMAL_DOUBLE_FIGURES (1 + DBL_DIG).
   def self.double_fig = 16
@@ -1065,7 +1236,7 @@ class BigDecimal < Numeric
     x = self
     y = BigDecimal.__coerce_math(y, prec != 0 ? prec : n_significant_digits)
 
-    return BigDecimal::NAN if x.nan? || y.nan?
+    return BigDecimal.__nan_to if x.nan? || y.nan?
     return BigDecimal(1) if y.zero?
 
     if y.infinite?
@@ -1074,11 +1245,11 @@ class BigDecimal < Numeric
         return BigDecimal(0) if x > -1 && y.positive?
         raise Math::DomainError, "Result undefined for negative base raised to infinite power"
       elsif x < 1
-        return y.positive? ? BigDecimal(0) : BigDecimal::INFINITY
+        return y.positive? ? BigDecimal(0) : BigDecimal.__inf_result
       elsif x == 1
         return BigDecimal(1)
       else
-        return y.positive? ? BigDecimal::INFINITY : BigDecimal(0)
+        return y.positive? ? BigDecimal.__inf_result : BigDecimal(0)
       end
     end
 
@@ -1090,8 +1261,8 @@ class BigDecimal < Numeric
 
     if x.zero?
       return BigDecimal(0) if y > 0
-      return -BigDecimal::INFINITY if y.frac.zero? && y % 2 == 1 && x.sign == -1
-      return BigDecimal::INFINITY
+      return -BigDecimal.__inf_result if y.frac.zero? && y % 2 == 1 && x.sign == -1
+      return BigDecimal.__inf_result
     elsif x < 0
       raise Math::DomainError, "Computation results in complex number" unless y.frac.zero?
       return y % 2 == 0 ? (-x).power(y, prec) : -(-x).power(y, prec)
@@ -1099,9 +1270,10 @@ class BigDecimal < Numeric
       return BigDecimal(1)
     end
 
+    limit = BigDecimal.limit
     frac_part = y.frac
 
-    if frac_part.zero? && prec == 0
+    if frac_part.zero? && prec == 0 && limit == 0
       # an Integer exponent with no precision: exact, by squaring
       int_part = y.fix.to_i
       neg = int_part < 0
@@ -1119,7 +1291,7 @@ class BigDecimal < Numeric
         # cannot overflow (EXP_MAX is 2**63 - 1 on a 64-bit build)
         e = xn.exponent.abs - 1
         if e > 0 && e.to_f * int_part / n >= EXP_MAX.to_f
-          r = (xn.exponent > 0) != neg ? BigDecimal::INFINITY : BigDecimal(0)
+          r = (xn.exponent > 0) != neg ? BigDecimal.__inf_result : BigDecimal(0)
           return int_part.even? || x > 0 ? r : -r
         end
       end
@@ -1132,13 +1304,14 @@ class BigDecimal < Numeric
       result_prec = y.n_significant_digits if y.n_significant_digits > result_prec
       result_prec = BigDecimal.double_fig if BigDecimal.double_fig > result_prec
       result_prec += BigDecimal.double_fig
+      result_prec = limit if limit != 0 && limit < result_prec
     end
     prec2 = result_prec + BigDecimal.double_fig
 
     if y < 0
       inv = x.power(-y, prec2)
       return BigDecimal(0) if inv.infinite?
-      return BigDecimal::INFINITY if inv.zero?
+      return BigDecimal.__inf_result if inv.zero?
       return BigDecimal(1).div(inv, result_prec)
     end
 
@@ -1172,12 +1345,16 @@ class BigDecimal < Numeric
   # digits plus 16), by Newton's method from Math.sqrt's Float.
   def sqrt(prec)
     prec = BigDecimal.__validate_prec(prec, "sqrt", true)
-    return BigDecimal::INFINITY if infinite? == 1
+    return BigDecimal.__inf_result if infinite? == 1
     raise FloatDomainError, "sqrt of negative value" if self < 0
     raise FloatDomainError, "sqrt of 'NaN'(Not a Number)" if nan?
     return self if zero?
 
-    prec = n_significant_digits + BigDecimal.double_fig if prec == 0
+    if prec == 0
+      limit = BigDecimal.limit
+      prec = n_significant_digits + BigDecimal.double_fig
+      prec = limit if limit != 0 && limit < prec
+    end
 
     ex = exponent / 2
     x = _decimal_shift(-2 * ex)
@@ -1219,12 +1396,12 @@ class BigDecimal
     raise TypeError, "can't convert #{v.inspect} into BigDecimal" if v.nil? || v == true || v == false
     return v if v.is_a?(BigDecimal)
     return __parse(v.to_s) if v.is_a?(Integer)
-    return __from_float(v, digs < 0 ? 0 : digs) if v.is_a?(Float)
+    return __chk(__from_float(v, digs < 0 ? 0 : digs), false) if v.is_a?(Float)
     if v.is_a?(Rational)
       raise ArgumentError, "can't omit precision for a Rational." if digs < 0
       return __from(v.numerator).__quotient(__from(v.denominator), digs)
     end
-    return __parse(v) if v.is_a?(String)
+    return __chk(__parse(v), false) if v.is_a?(String)
     raise TypeError, "can't convert #{v.class} into BigDecimal"
   end
 end
@@ -1237,12 +1414,20 @@ module BigMath
   def self.log(x, prec)
     prec = BigDecimal.__validate_prec(prec, "log", false)
     x = BigDecimal.__coerce_math(x, prec)
-    return BigDecimal::NAN if x.nan?
+    return BigDecimal.__nan_to if x.nan?
     raise Math::DomainError, "Negative argument for log" if x < 0
-    return -BigDecimal::INFINITY if x.zero?
-    return BigDecimal::INFINITY if x.infinite?
+    return -BigDecimal.__inf_result if x.zero?
+    return BigDecimal.__inf_result if x.infinite?
     return BigDecimal(0) if x == 1
 
+    BigDecimal.save_limit do
+      BigDecimal.limit(0)
+      __log(x, prec)
+    end
+  end
+
+  # BigMath.log's body, run with no limit
+  def self.__log(x, prec)
     prec2 = prec + BigDecimal.double_fig
     if x > 10 || x < 0.1
       log10 = log(BigDecimal(10), prec2)
@@ -1278,7 +1463,7 @@ module BigMath
     while true
       n = prec2 + x.exponent - y.exponent + x2.exponent
       break if n <= 0 || x.zero?
-      x = x.mult(x2.__round_places(n - x2.exponent, BigDecimal::ROUND_HALF_UP), n)
+      x = x.mult(x2.__round_places(n - x2.exponent, BigDecimal.__rmode), n)
       y = y.add(x.div(2 * i + 1, n), prec2)
       i += 1
     end
@@ -1305,8 +1490,8 @@ module BigMath
   def self.exp(x, prec)
     prec = BigDecimal.__validate_prec(prec, "exp", false)
     x = BigDecimal.__coerce_math(x, prec)
-    return BigDecimal::NAN if x.nan?
-    return x.positive? ? BigDecimal::INFINITY : BigDecimal(0) if x.infinite?
+    return BigDecimal.__nan_to if x.nan?
+    return x.positive? ? BigDecimal.__inf_result : BigDecimal(0) if x.infinite?
     return BigDecimal(1) if x.zero?
 
     # exp(x * 10**cnt) = exp(x)**(10**cnt)
@@ -1316,7 +1501,7 @@ module BigMath
 
     # exp(x) = exp(small_prec_part + small_abs_part)
     #        = exp(small_prec_part) * exp(small_abs_part)
-    x_small_prec = x.__round_places(Integer.sqrt(prec2), BigDecimal::ROUND_HALF_UP)
+    x_small_prec = x.__round_places(Integer.sqrt(prec2), BigDecimal.__rmode)
     y = __exp_taylor(x_small_prec, prec2).mult(__exp_taylor(x.sub(x_small_prec, prec2), prec2), prec2)
 
     # exp(x * 10**k) = exp(x * 10**(k - 1)) ** 10

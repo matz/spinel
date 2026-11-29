@@ -1,0 +1,117 @@
+[0, 3, 0, 0, 0, 0]
+[255, 2, 1, 4, 1, 16, 256, 1000000000]
+-- EXCEPTION_INFINITY
+1
+1+I: FloatDomainError: Computation results to 'Infinity'
+I-1: FloatDomainError: Computation results to 'Infinity'
+1-I: FloatDomainError: Computation results to '-Infinity'
+I*2: FloatDomainError: Computation results to 'Infinity'
+2*I: FloatDomainError: Computation results to 'Infinity'
+I/2: FloatDomainError: Computation results to 'Infinity'
+2/I: FloatDomainError: Computation results to '-Infinity'
+1/0: FloatDomainError: Computation results in 'Infinity'
+-1/0: FloatDomainError: Computation results in '-Infinity'
+I.add(1,3): FloatDomainError: Computation results to 'Infinity'
+I.mult(2,3): FloatDomainError: Computation results to 'Infinity'
+I.div(2,3): FloatDomainError: Computation results to 'Infinity'
+1.div(0,3): FloatDomainError: Computation results in 'Infinity'
+I.round(1): FloatDomainError: Computation results in 'Infinity'
+I.abs: FloatDomainError: Computation results in 'Infinity'
+-I: FloatDomainError: Computation results in '-Infinity'
++I: Infinity
+I.fix: FloatDomainError: Computation results in 'Infinity'
+I.frac: FloatDomainError: Computation results in 'Infinity'
+I.sqrt(2): FloatDomainError: Computation results in 'Infinity'
+I**2: FloatDomainError: Computation results to 'Infinity'
+I%2: NaN
+I.to_f: Infinity
+I<=>1: 1
+I==I: true
+B('Infinity'): FloatDomainError: Computation results in 'Infinity'
+B(Float::INFINITY): FloatDomainError: Computation results in 'Infinity'
+'Infinity'.to_d: FloatDomainError: Computation results in 'Infinity'
+1+Float::INFINITY: FloatDomainError: Computation results in 'Infinity'
+I.nonzero?: Infinity
+I.to_s: Infinity
+1.quo(0): FloatDomainError: Computation results in 'Infinity'
+I.truncate(1): FloatDomainError: Computation results in 'Infinity'
+2**I: FloatDomainError: Computation results in 'Infinity'
+exp(I): FloatDomainError: Computation results in 'Infinity'
+log(0): FloatDomainError: Computation results in 'Infinity'
+-- EXCEPTION_NaN
+2
+N+1: FloatDomainError: Computation results in 'NaN' (Not a Number)
+1+N: FloatDomainError: Computation results in 'NaN' (Not a Number)
+N*0: FloatDomainError: Computation results to 'NaN'
+I*0: FloatDomainError: Computation results to 'NaN'
+I-I: FloatDomainError: Computation results to 'NaN'
+0/0: FloatDomainError: Computation results to 'NaN'
+I/I: FloatDomainError: Computation results to 'NaN'
+N/1: FloatDomainError: Computation results to 'NaN'
+1/N: FloatDomainError: Computation results to 'NaN'
+N.abs: FloatDomainError: Computation results in 'NaN' (Not a Number)
+-N: FloatDomainError: Computation results in 'NaN' (Not a Number)
+N.round(1): FloatDomainError: Computation results in 'NaN' (Not a Number)
+N.fix: FloatDomainError: Computation results in 'NaN' (Not a Number)
+N%1: FloatDomainError: Computation results in 'NaN' (Not a Number)
+I%1: FloatDomainError: Computation results in 'NaN' (Not a Number)
+N.divmod(1): FloatDomainError: Computation results in 'NaN' (Not a Number)
+N.add(1,2): FloatDomainError: Computation results in 'NaN' (Not a Number)
+0.div(0,2): FloatDomainError: Computation results to 'NaN'
+N**2: FloatDomainError: Computation results to 'NaN'
+N.sqrt(2): FloatDomainError: sqrt of 'NaN'(Not a Number)
+B('NaN'): FloatDomainError: Computation results in 'NaN' (Not a Number)
+1+Float::NAN: FloatDomainError: Computation results in 'NaN' (Not a Number)
+N.to_s: NaN
+N==N: false
+N<1: false
+N.remainder(1): FloatDomainError: Computation results in 'NaN' (Not a Number)
+N.quo(1): FloatDomainError: Computation results to 'NaN'
++N: NaN
+N.mult(1,2): FloatDomainError: Computation results to 'NaN'
+log(N): FloatDomainError: Computation results to 'NaN'
+-- EXCEPTION_ZERODIVIDE
+16
+1/0: FloatDomainError: Divide by zero
+0/0: NaN
+1/-0: FloatDomainError: Divide by zero
+1.div(0,2): FloatDomainError: Divide by zero
+1.quo(0): FloatDomainError: Divide by zero
+I/0: Infinity
+N/0: NaN
+1.div(0): ZeroDivisionError: divided by 0
+0**-1: Infinity
+1/0.0: FloatDomainError: Divide by zero
+-- setting
+["ArgumentError: second argument must be true or false", 0, 0, 7, 23, 0]
+[2, 0]
+-- ROUND_MODE
+[7, 7, 2, 2, 0.12e0, 0.7e0, 0.12e0, 0.33333333333333333333333333333333e0, 0.66666666666666666666666666666667e0, 2, 0.2e1, 4]
+[6, -0.33333333333333333333333333333334e0, 0.25e1, "FloatDomainError: sqrt of negative value", 6]
+["ArgumentError: invalid rounding mode (99)", "ArgumentError: invalid rounding mode (foo)", 6, 6]
+[1, 0.66666666666666666666666666666667e0, 0.13e1, 0.11e1, 0.31623e1, 0.14142135623730950488016887242097e1]
+[3, 0.33333333333333333333333333333334e0, 3]
+[:up, 1, -3, 3, 0.25e1, -0.23333333333333333333333333333334e1]
+[:down, 2, -2, 2, 0.24e1, -0.23333333333333333333333333333333e1]
+[:truncate, 2, -2, 2, 0.24e1, -0.23333333333333333333333333333333e1]
+[:half_up, 3, -3, 3, 0.25e1, -0.23333333333333333333333333333333e1]
+[:default, 3, -3, 3, 0.25e1, -0.23333333333333333333333333333333e1]
+[:half_down, 4, -2, 2, 0.24e1, -0.23333333333333333333333333333333e1]
+[:ceiling, 5, -2, 3, 0.25e1, -0.23333333333333333333333333333333e1]
+[:ceil, 5, -2, 3, 0.25e1, -0.23333333333333333333333333333333e1]
+[:floor, 6, -3, 2, 0.24e1, -0.23333333333333333333333333333334e1]
+[:half_even, 7, -2, 2, 0.24e1, -0.23333333333333333333333333333333e1]
+[:banker, 7, -2, 2, 0.24e1, -0.23333333333333333333333333333333e1]
+[1, 1, -3, 3, 0.25e1, -0.23333333333333333333333333333334e1]
+[2, 2, -2, 2, 0.24e1, -0.23333333333333333333333333333333e1]
+[3, 3, -3, 3, 0.25e1, -0.23333333333333333333333333333333e1]
+[4, 4, -2, 2, 0.24e1, -0.23333333333333333333333333333333e1]
+[5, 5, -2, 3, 0.25e1, -0.23333333333333333333333333333333e1]
+[6, 6, -3, 2, 0.24e1, -0.23333333333333333333333333333334e1]
+[7, 7, -2, 2, 0.24e1, -0.23333333333333333333333333333333e1]
+-- limit
+[0, 5, 0.33333e0, 0.12346e1, 0.12346e1, 0.123456789e9, 0.123456789e1, 0.100001e1, 0.12346e1, -0.123456789e1, 0.123456789e1, 0.12345679e1, 0.1e1, [176366841, 0.3e0], -1, 0.14142e1, 0.10737e10]
+[5, 0.667e0, 0, "ArgumentError: argument must be positive", 0, 0.6931471806e0]
+[[0.1024e4, 0.10986123e1, 0.125e0, 0.1666667e1], 0]
+-- round(half:)
+[0.2e1, 0.2e1, 0.3e1, -0.2e1, "ArgumentError: invalid rounding mode (foo)", 0.26e1, 0.3e1, 0.2e1, 0.22e1, 0.24e1, "ArgumentError: wrong number of arguments (given 3, expected 0..2)"]

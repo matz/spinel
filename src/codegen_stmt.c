@@ -11639,6 +11639,16 @@ void emit_case_branch_value(Compiler *c, int stmts, TyKind rt, int cr, Buf *b) {
       emit_unbox_text(c, rt, boxed.p, &val);
       free(boxed.p);
     }
+    /* a byte-valued case reads a handle arm through its byte face, as
+       emit_ternary_arm reads one: a shared String, or an `a || b` whose value
+       is the handle of either side (logic_value_handle) though the chain is
+       typed bytes; assigned as it was, the handle sat in the bytes slot and
+       the C did not compile */
+    else if (rt == TY_STRING && (lt == TY_STRBUF || logic_value_handle(c, tail))) {
+      buf_puts(&val, g_one_held ? "SP_STR_BC(" : "SP_STR_B(");
+      emit_expr(c, tail, &val);
+      buf_puts(&val, ")");
+    }
     else emit_expr(c, tail, &val);
   }
   else buf_puts(&val, rt == TY_POLY ? "sp_box_nil()" : res_zero(c, rt, res_o));

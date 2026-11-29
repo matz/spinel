@@ -25226,15 +25226,6 @@ static int an_local_aliases_reach(const ALocalAliases *t, int si, const char *fr
    shared ivar)? */
 static int strbuf_container_stores_string(Compiler *c, const char *contn, Scope *conts);
 static int strbuf_container_stores_nonstring(Compiler *c, const char *contn, Scope *conts);
-/* A receiverless builtin raise leaves no value for a tail to share.
-   An override in the enclosing class's chain can return a value. */
-static int an_call_raises(Compiler *c, int node) {
-  const NodeTable *nt = c->nt;
-  return node >= 0 && nt_kind(nt, node) == NK_CallNode && nt_ref(nt, node, "receiver") < 0 &&
-         nt_str(nt, node, "name") && is_raise_alias(nt_str(nt, node, "name")) &&
-         !an_bare_call_class_owned(c, node) &&
-         call_target(c, node, -1, nt_str(nt, node, "name"), CT_TOP, NULL) < 0;
-}
 /* Is the last statement of statement list `st` a shared handle's slot
    (an_arg_is_shared_handle)? */
 static int an_stmts_last_shared(Compiler *c, int st) {
@@ -45368,14 +45359,10 @@ static void desugar_diverging_args(Compiler *c) {
     const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
     for (int i = 0; i < n && k < 0; i++) {
       if (nt_kind(nt, av[i]) == NK_SplatNode) break;
-      const char *dn = nt_kind(nt, av[i]) == NK_CallNode && nt_ref(nt, av[i], "receiver") < 0 ? nt_str(nt, av[i], "name") : NULL;
-      if (dn && is_diverging_call(dn)) k = i;
+      /* (a parenthesised one is left: its operand order is another shape) */
+      if (nt_kind(nt, av[i]) == NK_CallNode && an_call_diverges(c, av[i])) k = i;
     }
-    int own = k < 0 || an_bare_call_class_owned(c, av[k]);
-    for (int i = 0; !own && i < c->nscopes; i++)
-      own = c->scopes[i].class_id < 0 && c->scopes[i].def_node >= 0 && c->scopes[i].name &&
-            sp_streq(c->scopes[i].name, nt_str(nt, av[k], "name"));
-    if (own) continue;
+    if (k < 0) continue;
     int *st = malloc(sizeof(int) * (size_t)(n + 2)), ns = 0, recv = nt_ref(nt, id, "receiver");
     if (!st) continue;
     if (recv >= 0 && subtree_has_side_effect(c, recv)) st[ns++] = recv;

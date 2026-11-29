@@ -258,6 +258,7 @@ int is_void_call(const char *name);
 /* The enclosing scope's own chain owns this receiverless call's name, so no
    Kernel arm may claim it (the codegen twin is bare_call_class_owned). */
 int an_bare_call_class_owned(Compiler *c, int id);
+int an_call_raises(Compiler *c, int id);     /* ...of those, a raise or fail (analyze_infer.c) */
 int an_call_diverges(Compiler *c, int id);   /* a bare raise / throw / exit that reaches Kernel's (analyze_infer.c) */
 /* Resolve a struct member from a literal key node: a SymbolNode names a
    member; an IntegerNode is a positional index. Returns the member index

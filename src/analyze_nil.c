@@ -236,7 +236,7 @@ static int nf_ivar_def_list(NF *f, int st, const char *ivn, int mi, int depth) {
 
 /* A raise ends no path normally: it writes every ivar. Only raise and fail
    (a throw is caught by the method's caller, which goes on), and only the
-   Kernel's: an_call_diverges knows a program's own `raise` returns. */
+   Kernel's: an_call_raises knows a program's own `raise` returns. */
 static int nf_raises(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
   n = nt_paren_single(nt, n);
@@ -244,7 +244,7 @@ static int nf_raises(Compiler *c, int n) {
     int bn = 0; const int *b = nt_arr(nt, n, "body", &bn);
     return bn > 0 && nf_raises(c, b[bn - 1]);
   }
-  return n >= 0 && an_call_diverges(c, n) && is_raise_alias(nt_str(nt, n, "name"));
+  return n >= 0 && an_call_raises(c, n);
 }
 
 /* Does evaluating n, in method mi, write ivar ivn of self on every path

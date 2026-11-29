@@ -1,0 +1,7 @@
+[true, true, false, true, Box]
+[true, true, false, true, Box]
+[false, false, true, true, Sub]
+[false, false, true, true, Sub]
+[false, false, false, false, NilClass]
+[true, false, false]
+[true, false]

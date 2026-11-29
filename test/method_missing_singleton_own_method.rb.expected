@@ -1,0 +1,8 @@
+[:own, 1]
+[:missing, :pv, [1]]
+"undefined method 'pv' for an instance of Plain"
+[[:own, 2], [:missing, :pv, [2]], NoMethodError]
+[:own, 3]
+[:missing, :pv, [3]]
+true
+[true, false]

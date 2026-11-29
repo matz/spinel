@@ -1305,6 +1305,7 @@ int fi_fiber_stack_risk(Compiler *c);
 const char *class_ruby_name(Compiler *c, int ci);
 int visible_cls_id(Compiler *c, int k);
 int cls_id_masquerades(Compiler *c, int cid);
+int program_has_masquerade(Compiler *c);
 int visible_as_target(Compiler *c, int k, int target);
 int class_mixes_in(Compiler *c, int cid, int mod, int depth);
 int class_is_comparable(Compiler *c, int cid);

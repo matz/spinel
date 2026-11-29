@@ -6082,7 +6082,7 @@ static int sg_object_default(Compiler *c, Scope *s, int par, Buf *out) {
 }
 
 /* Does some class's runtime id differ from the class Ruby sees for it? */
-static int program_has_masquerade(Compiler *c) {
+int program_has_masquerade(Compiler *c) {
   for (int k = 0; k < c->nclasses; k++) if (visible_cls_id(c, k) != k) return 1;
   return 0;
 }

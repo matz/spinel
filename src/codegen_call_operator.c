@@ -1412,12 +1412,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     if (builtin_rt)
       buf_printf(b, "sp_poly_is_a_dyn(_t%d, sp_box_class(_t%d), %d); })",
                  t, k, sp_streq(name, "instance_of?"));
-    else if (sp_streq(name, "instance_of?"))
-      /* a rescued exception boxes under SP_BUILTIN_EXCEPTION, which names no
-         class: its own class name is the one to compare */
-      buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_EXCEPTION && _t%d.v.p) ? "
-                    "strcmp(((sp_Exception *)_t%d.v.p)->cls_name, sp_class_to_s(_t%d)) == 0 : "
-                    "sp_class_eq(sp_poly_get_class(_t%d), _t%d); })", t, t, t, t, k, t, k);
+    else if (sp_streq(name, "instance_of?")) emit_poly_instance_of_dyn(c, t, k, cplan_builtin_call(c, id), b);
     else
       buf_printf(b, "sp_poly_is_a(_t%d, _t%d); })", t, k);
     if (boxed_ans) buf_puts(b, ")");
@@ -1441,7 +1436,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       if (boxed_ans) buf_puts(b, "sp_box_bool(");
       buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_expr(c, recv, b); buf_printf(b, "; ");
       char v[32]; snprintf(v, sizeof v, "_t%d", t);
-      emit_poly_isa_test(c, cn, v, sp_streq(name, "instance_of?"), b);
+      emit_poly_isa_test(c, cn, v, sp_streq(name, "instance_of?") ? 1 + cplan_builtin_call(c, id) : 0, b);
       buf_puts(b, boxed_ans ? "; }))" : "; })");
       return 1;
     }

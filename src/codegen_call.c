@@ -27174,8 +27174,23 @@ void emit_exc_box_isa_arms(Compiler *c, int cid, const char *v, int exact, int *
   *first = 0;
 }
 
+/* The exact test of boxed value _t<t> against the class value _t<k> (a dynamic instance_of?),
+   closing the statement expression its caller opened; own: the object's own class, not the class
+   Ruby sees, which a test the compiler wrote for its own use asks (cplan_builtin_call: a split's,
+   an Enumerable chain's), since a singleton class with methods of its own runs other code */
+void emit_poly_instance_of_dyn(Compiler *c, int t, int k, int own, Buf *b) {
+  /* a rescued exception boxes under SP_BUILTIN_EXCEPTION, which names no
+     class: its own class name is the one to compare */
+  buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_EXCEPTION && _t%d.v.p) ? "
+                "strcmp(((sp_Exception *)_t%d.v.p)->cls_name, sp_class_to_s(_t%d)) == 0 : ", t, t, t, t, k);
+  if (own || !program_has_masquerade(c)) { buf_printf(b, "sp_class_eq(sp_poly_get_class(_t%d), _t%d); })", t, k); return; }
+  /* (an object with singleton methods is an instance of the class they hide behind: sp_cls_visible) */
+  buf_printf(b, "({ sp_Class _c%d = sp_poly_get_class(_t%d); if (_c%d.cls_id >= 0) _c%d.cls_id = sp_cls_visible((int)_c%d.cls_id); "
+                "sp_class_eq(_c%d, _t%d); }); })", t, t, t, t, t, t, k);
+}
+
 /* The runtime test for `<poly value v> is_a? <class named cn>` (exact: the
-   instance_of? form, no ancestry). Shared by is_a?/kind_of?/instance_of? and by
+   instance_of? form, no ancestry; 2: of the object's own class). Shared by is_a?/kind_of?/instance_of? and by
    `Klass === poly`, which used to carry its own shorter copy of the table and
    answered a constant false for every class it did not list -- `Rational === v`
    was simply never true (#3959). Emits nothing and answers 0 when the name is
@@ -27237,7 +27252,9 @@ int emit_poly_isa_test(Compiler *c, const char *cn, const char *v, int exact, Bu
          `A.new` read out of a mixed array answers is_a?(Greet) as the typed
          receiver does */
       for (int k = 0; k < c->nclasses; k++)
-        if (k == cid || (!exact && class_isa_user(c, k, cid))) {
+        /* (an object with singleton methods is an instance of the class they hide behind, except
+           to a test the compiler wrote for its own use, exact 2: emit_poly_instance_of_dyn) */
+        if (exact == 1 ? visible_as_target(c, k, cid) : k == cid || (!exact && class_isa_user(c, k, cid))) {
           /* an Array subclass instance is boxed as its Array (#7449) */
           if (c->classes[k].ary_root > 0)
             buf_printf(b, "%ssp_bsub_cls_of(%s) == %d", first ? "" : " || ", v, k);

@@ -61,3 +61,5 @@ GzipFile::Error: closed gzip stream
 ""
 GzipFile::Error: closed gzip stream
 "\nA\n"
+[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 4]
+""

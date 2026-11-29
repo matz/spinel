@@ -112,3 +112,22 @@ r5 = Zlib::GzipReader.new(pre)
 r5.read(2)
 r5.rewind
 p r5.read(3)
+
+# getc: only well-formed UTF-8 is one character (no overlong, surrogate or
+# past-U+10FFFF sequences); readpartial clears its buffer at EOF
+io6 = StringIO.new(+"")
+w6 = Zlib::GzipWriter.new(io6)
+w6.write("\xE0\x80\x80\xED\xA0\x80\xF4\x90\x80\x80\xC0\x80\xE2\x82\xAC\xF0\x9F\x98\x80".b)
+w6.finish
+r6 = Zlib::GzipReader.new(StringIO.new(io6.string), external_encoding: Encoding::UTF_8)
+chars = []
+while (c = r6.getc)
+  chars << c.bytes.length
+end
+p chars
+buf6 = +"stale"
+begin
+  r6.readpartial(1, buf6)
+rescue EOFError
+  p buf6
+end

@@ -603,7 +603,10 @@ module Zlib
         outbuf.replace("")
         return outbuf
       end
-      raise EOFError, "end of file reached" if @at >= d.bytesize
+      if @at >= d.bytesize
+        outbuf.replace("") if outbuf
+        raise EOFError, "end of file reached"
+      end
       s = __take(maxlen)
       return s unless outbuf
       outbuf.replace(s)
@@ -660,19 +663,33 @@ module Zlib
     def getc
       d = data
       return nil if @at >= d.bytesize
-      b = d.getbyte(@at)
-      n = if b >= 0xf8 then 1 elsif b >= 0xf0 then 4 elsif b >= 0xe0 then 3 elsif b >= 0xc2 then 2 else 1 end
-      n = 1 if @at + n > d.bytesize
-      i = 1
+      __take(__utf8_len(d, @at))
+    end
+
+    # the length of the well-formed UTF-8 character at `at`, or 1: the second
+    # byte's range depends on the lead (no overlong forms, no surrogates,
+    # nothing past U+10FFFF), the others are 80..BF -- as CRuby reads one
+    def __utf8_len(d, at)
+      b = d.getbyte(at)
+      return 1 if b < 0xc2 || b > 0xf4
+      n = b >= 0xf0 ? 4 : (b >= 0xe0 ? 3 : 2)
+      return 1 if at + n > d.bytesize
+      lo = 0x80
+      hi = 0xbf
+      if b == 0xe0 then lo = 0xa0
+      elsif b == 0xed then hi = 0x9f
+      elsif b == 0xf0 then lo = 0x90
+      elsif b == 0xf4 then hi = 0x8f
+      end
+      c1 = d.getbyte(at + 1)
+      return 1 if c1 < lo || c1 > hi
+      i = 2
       while i < n
-        cb = d.getbyte(@at + i)
-        if cb < 0x80 || cb > 0xbf
-          n = 1
-          break
-        end
+        c = d.getbyte(at + i)
+        return 1 if c < 0x80 || c > 0xbf
         i += 1
       end
-      __take(n)
+      n
     end
 
     def readchar

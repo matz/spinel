@@ -4933,7 +4933,11 @@ int cplan_raise_class_value(Compiler *c, int id) {
   return val;
 }
 /* See call_plan.h. A self receiver, or none, is an instance of the
-   class whose instance method holds the call. */
+   class whose instance method holds the call. A call its visibility
+   refuses raises NoMethodError, which is its value: as the refusal reads
+   it (emit_vis_refusal), the caller's view of the method, or the plan's
+   for a public_send, and not where a visibility cell decides at run
+   time. */
 int cplan_init_call_void(Compiler *c, int id) {
   const char *nm = nt_str(c->nt, id, "name");
   if (!is_initialize_name(nm)) return 0;
@@ -4943,6 +4947,10 @@ int cplan_init_call_void(Compiler *c, int id) {
     if (s && !s->is_cmethod) cls = s->class_id;
   }
   else if (ty_is_object(comp_ntype(c, r))) cls = ty_object_class(comp_ntype(c, r));
+  int stamped = nt_str(c->nt, id, "vis_enforce") != NULL;
+  if (cls >= 0 && (stamped || cplan_call_enforces_vis(c, id)) && !cplan_guarded_call_visibility(c, id, cls, nm) &&
+      (stamped ? cplan_method_vis(c, id, cls, nm, 0, NULL) : method_vis_for_caller(c, id, cls, nm)) != SP_VIS_PUBLIC)
+    return 0;
   int si = cls >= 0 ? call_target(c, id, cls, nm, 0, NULL) : -1;
   return si > 0 && repr_method_ret_storage(&c->scopes[si]) == TY_VOID;
 }

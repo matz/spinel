@@ -1032,7 +1032,7 @@ int cplan_raise_class_value(Compiler *c, int id);
    `o.send(:initialize)` desugared to it, a bare `initialize` in an
    instance method) that binds an initialize of the program's compiled as
    a constructor body, with no value to answer (repr_method_ret_storage
-   TY_VOID)? */
+   TY_VOID), and that its visibility does not refuse? */
 int cplan_init_call_void(Compiler *c, int id);
 /* The to_ary of the program's through which a value of type t converts
    where node `at` takes it apart (the implied to_ary call a row makes on

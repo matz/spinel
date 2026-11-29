@@ -2233,7 +2233,7 @@ int is_method_object_name(const char *n) {
 int is_method_reader_name(const char *n) {
   return n && (sp_streq(n, "name") || sp_streq(n, "arity") || sp_streq(n, "owner") || sp_streq(n, "parameters") ||
                sp_streq(n, "source_location") || sp_streq(n, "inspect") || sp_streq(n, "to_s") ||
-               sp_streq(n, "==") || sp_streq(n, "hash") || sp_streq(n, "receiver"));
+               sp_streq(n, "==") || sp_streq(n, "hash") || sp_streq(n, "receiver") || sp_streq(n, "class"));
 }
 /* Marshal, whose load makes objects with any ivars set */
 int is_marshal_const(const char *n) { return n && sp_streq(n, "Marshal"); }

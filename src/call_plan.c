@@ -2735,6 +2735,7 @@ static int cplan_capture_closed(Compiler *c, int id, int mi, short *cls);
 static int cplan_main_capture_absent(Compiler *c, int id);
 static int cm_capture_class(Compiler *c, int id, const char **name);
 static int cplan_capture_gap(Compiler *c, int id);
+static int cplan_capture_ctor_unbound(Compiler *c, int id);
 static int cplan_arms_have_fns(Compiler *c, int e, int cap);
 /* A bound Method already carries its target. Its arguments are bound by
    the Method adapter, not by the generic call-target argument walk.
@@ -10293,6 +10294,19 @@ static int cplan_capture_gap(Compiler *c, int id) {
     if (!capture_live_at(c, sites[k], ci, name)) return 1;
   return n < 0;
 }
+/* Is capture id a Method of a program class's `new` that no class method
+   of the program's defines, whose value may run (cplan_method_value_runs):
+   Class#new, whose construction is made at each call site, has no compiled
+   function the Method could bind (and calling it raised NoMethodError). A
+   value only read (its name, arity, owner) or never read runs nothing. */
+static int cplan_capture_ctor_unbound(Compiler *c, int id) {
+  const char *name = NULL;
+  int ci = nt_kind(c->nt, id) == NK_CallNode ? cm_capture_class(c, id, &name) : -1;
+  if (ci < 0 || !name || !is_new_name(name) || call_target(c, -1, ci, name, CT_CMETHOD, NULL) >= 0 ||
+      cplan_capture_absent(c, id, -1))
+    return 0;
+  return cplan_method_value_runs(c, comp_parent_map(c), id, 1);
+}
 /* (does a builtin answer name for an instance of program class cid, or
    may it: one of Object's instance methods, public or private, as the
    oracle lists them (Kernel's, BasicObject's: object_instance_method_name),
@@ -14305,6 +14319,12 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
   int gap = what ? 0 : cplan_bycount_gap(c, id);
   if (gap) {
     cplan_refuse_set(p, CRF_LIMIT, CR_FEATURE, cond_def_override_why(gap == BYCOUNT_FRONT), buf, cap);
+    return;
+  }
+  if (!what && cplan_capture_ctor_unbound(c, id)) {
+    cplan_refuse_set(p, CRF_CAPTURE, CR_FEATURE,
+                     "a Method of a class's `new` that the program does not define (Class#new): it has no compiled "
+                     "function to bind. Call `new` directly, or wrap it in a lambda", buf, cap);
     return;
   }
   if (!what && cplan_capture_gap(c, id)) {

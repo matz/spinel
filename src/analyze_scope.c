@@ -13869,11 +13869,17 @@ int poly_cls_value_reaches(Compiler *c, int call, int k) {
      #10939) */
   int recv = nt_ref(c->nt, call, "receiver");
   const ClsSet *cs = recv >= 0 ? cls_fact_node(c, recv) : NULL;
-  if (cs && !cs->all) {
-    int any = 0;
-    for (int m = cls_set_next(cs, c->nclasses - 1); m >= 0 && !any; m = cls_set_next(cs, m)) {
-      int v = m - c->nclasses;
-      if (v >= 0 && v < c->nclasses && (v == k || is_descendant(c, v, k))) any = 1;
+  /* (a set holds class v's Class object as member v + cls_fact_ncls, the
+     class count the facts were solved with: a class registered after them,
+     the top level's pseudo-class made for a top-level ivar, would shift
+     every member read by the current count -- `@k = K` at the top level
+     read as an instance of Toplevel, and `@k.each { }` dropped K's arm,
+     #12861) */
+  if (cs && !cs->all && k < c->cls_fact_ncls) {
+    int any = 0, nb = c->cls_fact_ncls;
+    for (int m = cls_set_next(cs, nb - 1); m >= 0 && !any; m = cls_set_next(cs, m)) {
+      int v = m - nb;
+      if (v >= 0 && v < nb && (v == k || is_descendant(c, v, k))) any = 1;
     }
     if (!any) return 0;
   }

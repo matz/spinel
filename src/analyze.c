@@ -42199,6 +42199,8 @@ static int du_writes(Compiler *c, int n, const char *nm, int depth) {
   case NK_WhileNode: case NK_UntilNode: return du_writes(c, nt_ref(nt, n, "predicate"), nm, depth + 1);
   case NK_CallNode: {
     if (du_writes(c, nt_ref(nt, n, "receiver"), nm, depth + 1)) return 1;
+    /* a safe navigation skips its arguments on a nil receiver */
+    if (nt_safe_nav(nt, n)) return 0;
     int a = nt_ref(nt, n, "arguments");
     int an = 0; const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
     for (int i = 0; i < an; i++) if (du_writes(c, av[i], nm, depth + 1)) return 1;

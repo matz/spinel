@@ -552,11 +552,23 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_attr_name_another_form_makes.rb [promote] rc=1
 spinel: test/reject/class_macro_after_attr_name_another_form_makes.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_block_parameter_written_then_passed_on.rb [default] rc=1
+spinel: test/reject/class_macro_after_block_parameter_written_then_passed_on.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_block_parameter_written_then_passed_on.rb [promote] rc=1
+spinel: test/reject/class_macro_after_block_parameter_written_then_passed_on.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_call_of_a_defining_def_further_down.rb [default] rc=1
 spinel: test/reject/class_macro_after_call_of_a_defining_def_further_down.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_call_of_a_defining_def_further_down.rb [promote] rc=1
 spinel: test/reject/class_macro_after_call_of_a_defining_def_further_down.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_class_body_call_passing_a_proc_to_a_yielding_method.rb [default] rc=1
+spinel: test/reject/class_macro_after_class_body_call_passing_a_proc_to_a_yielding_method.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_class_body_call_passing_a_proc_to_a_yielding_method.rb [promote] rc=1
+spinel: test/reject/class_macro_after_class_body_call_passing_a_proc_to_a_yielding_method.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_computed_send_of_a_defining_method.rb [default] rc=1
 spinel: test/reject/class_macro_after_computed_send_of_a_defining_method.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
@@ -605,6 +617,12 @@ spinel: test/reject/class_macro_after_super_to_a_defining_method.rb:6: Module#de
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_super_to_a_defining_method.rb [promote] rc=1
 spinel: test/reject/class_macro_after_super_to_a_defining_method.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_yield_to_a_defining_block.rb [default] rc=1
+spinel: test/reject/class_macro_after_yield_to_a_defining_block.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_yield_to_a_defining_block.rb [promote] rc=1
+spinel: test/reject/class_macro_after_yield_to_a_defining_block.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_called_at_run_time.rb [default] rc=1
 spinel: test/reject/class_macro_called_at_run_time.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)

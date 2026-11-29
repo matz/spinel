@@ -22,6 +22,12 @@ end
     p [e.class, e.message]
   end
 end
+# its grouped key `[:out, :err]` is the pipe's, as CRuby sets it over a caller's
+Open3.popen2e("sh", "-c", "echo both; echo e >&2", { [:out, :err] => File::NULL }) do |i, oe, t|
+  i.close
+  p oe.read.lines.sort
+  t.join
+end
 Open3.popen2e("sh", "-c", "echo both", { chdir: "/" }) do |i, oe, t|
   i.close
   p oe.read

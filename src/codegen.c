@@ -26165,7 +26165,7 @@ char *codegen_program(const NodeTable *nt) {
   g_has_user_init_copy = 0;
   for (int id = 0, r, dc; id < c->nt->count && !g_has_user_init_copy; id++) {
     const char *dn = nt_kind(c->nt, id) == NK_CallNode ? nt_str(c->nt, id, "name") : NULL;
-    if (dn && (is_copy_alias(dn)) &&
+    if (dn && is_object_copy(dn) &&
         (r = nt_ref(c->nt, id, "receiver")) >= 0 && repr_of(c, r).kind == RK_BOXED)
       for (int k = 0; k < c->nclasses && !g_has_user_init_copy; k++)
         if (user_init_copy_scope(c, k, &dc) >= 0) g_has_user_init_copy = 1;

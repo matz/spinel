@@ -3383,6 +3383,27 @@ int return_in_lambda(Compiler *c, int rid) {
   }
   return 0;
 }
+/* Does any node under `root`, other than the subtree rooted at `skip` (-1:
+   none), carry a ReturnNode? A def, class or module is a boundary, its
+   return leaves it; a block or a lambda is not. Used to reject a method with
+   more than one return shape, and a block body a `return` may decide. */
+int subtree_has_return(const NodeTable *nt, int root, int skip) {
+  if (root < 0 || root == skip) return 0;
+  NodeKind k = nt_kind(nt, root);
+  if (k == NK_ReturnNode) return 1;
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return 0;
+  int nr = nt_num_refs(nt, root);
+  for (int i = 0; i < nr; i++)
+    if (subtree_has_return(nt, nt_ref_at(nt, root, i), skip)) return 1;
+  int na = nt_num_arrs(nt, root);
+  for (int i = 0; i < na; i++) {
+    int n = 0;
+    const int *ids = nt_arr_at(nt, root, i, &n);
+    for (int j = 0; j < n; j++)
+      if (subtree_has_return(nt, ids[j], skip)) return 1;
+  }
+  return 0;
+}
 /* Is node `a` written before node `b`? By the place the parser stamped on
    them (a line and a column of one file), which the nodes a desugar clones
    keep: their ids come after those of every statement of the method. Where a

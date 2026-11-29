@@ -166,7 +166,6 @@ int is_text_conversion(const char *n); /* inspect to_s */
 int is_slice_alias(const char *n); /* [] slice */
 int is_seq_index_call(const char *n); /* [] []= slice slice! byteslice: an Array or String index */
 int is_shift_op(const char *n); /* << >> */
-int is_copy_alias(const char *n); /* clone dup */
 int is_hash_merge_bang(const char *n); /* merge! update */
 int is_membership_alias(const char *n); /* include? member? */
 int is_eql_or_equal(const char *n); /* eql? equal? */
@@ -442,11 +441,9 @@ int is_rational_class_name(const char *n); /* Rational */
 
 int is_ivar_access(const char *n);   /* instance_variable_get instance_variable_set */
 int is_plus_op(const char *n);       /* +: the operator `+=` writes through */
-int is_ivar_set(const char *n);      /* instance_variable_set */
 
 int is_string_append_or_prepend(const char *n); /* << concat prepend */
 
-int is_string_append(const char *n); /* << concat: appends answering the receiver */
 int is_string_byte_mutator(const char *n); /* bytesplice append_as_bytes: byte-level mutators answering the receiver */
 int is_replace_name(const char *n); /* replace: a String's, Array's or Hash's contents swapped for another's, which ignores a block */
 

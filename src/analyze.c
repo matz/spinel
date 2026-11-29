@@ -22339,7 +22339,6 @@ static void mark_empty_array_operands(Compiler *c) {
    types as the bare-container default (poly array / STR_POLY hash), the same
    thing `x = []; x` returns. Skipped when the method has explicit returns:
    their unification (`return [1]` elsewhere) should keep narrowing. */
-static int an_subtree_has_return(const NodeTable *nt, int n, int depth);
 static void mark_empty_literal_tails(Compiler *c) {
   if (!c->empty_arr_recv || !c->empty_hash_recv) return;
   const NodeTable *nt = c->nt;
@@ -22387,7 +22386,7 @@ static void mark_empty_literal_tails(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_BlockNode, blk) {
     int bs = nt_ref(nt, blk, "body");
     if (bs < 0 || nt_kind(nt, bs) != NK_StatementsNode) continue;
-    if (an_subtree_has_return(nt, bs, 0)) continue;
+    if (subtree_has_return(nt, bs, -1)) continue;
     MARK_EMPTY_TAIL(bs, 1);
   }
   /* A block whose tail is `next v` hands back v as its value, so an empty
@@ -27933,7 +27932,7 @@ static int share_lift_poly_ivar_stores(Compiler *c, int cid, const char *name) {
     /* `o.name = v` (the attribute writer of the ivar) */
     if (an == 1 && strlen(cn) == ln && cn[ln - 1] == '=' && strncmp(cn, name + 1, ln - 1) == 0) v = av[0];
     /* `o.instance_variable_set(:@name, v)` */
-    else if (an == 2 && is_ivar_set(cn) && nt_kind(nt, av[0]) == NK_SymbolNode &&
+    else if (an == 2 && is_ivar_set_name(cn) && nt_kind(nt, av[0]) == NK_SymbolNode &&
              nt_str(nt, av[0], "value") && sp_streq(nt_str(nt, av[0], "value"), name))
       v = av[1];
     if (v >= 0) changed |= share_lift_value(c, v);
@@ -28648,19 +28647,6 @@ static int strbuf_demand_elem_arg(Compiler *c, int an) {
   else r = strbuf_container_source_walk(c, rr, 0, SB_DEMAND);
   sb_elem_nactive--;
   return r;
-}
-/* (a subtree too deep to walk counts as one with a return) */
-static int an_subtree_has_return(const NodeTable *nt, int n, int depth) {
-  if (n < 0) return 0;
-  if (depth > 200) return 1;
-  NodeKind k = nt_kind(nt, n);
-  if (k == NK_ReturnNode) return 1;
-  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return 0;
-  const SpNode *nd = &nt->nodes[n];
-  for (int i = 0; i < nd->nr; i++) if (an_subtree_has_return(nt, nd->r[i].ref, depth + 1)) return 1;
-  for (int i = 0; i < nd->na; i++)
-    for (int j = 0; j < nd->a[i].n; j++) if (an_subtree_has_return(nt, nd->a[i].ids[j], depth + 1)) return 1;
-  return 0;
 }
 /* A String builtin answering a new Array of new Strings nothing else holds
    (`s.split(",")`, `s.scan(re)`, `s.lines`, `s.chars`), or Dir's listing
@@ -47251,7 +47237,7 @@ static int desugar_mutator_recv_rebind(Compiler *c) {
     int base = nt_ref(nt, id, "receiver");
     while (base >= 0 && nt_kind(nt, base) == NK_CallNode && nt_ref(nt, base, "receiver") >= 0 &&
            nt_str(nt, base, "name") &&
-           is_string_append(nt_str(nt, base, "name")))
+           is_append_concat(nt_str(nt, base, "name")))
       base = nt_ref(nt, base, "receiver");
     const char *pfx = NULL;
     switch (nt_kind(nt, base)) {
@@ -56608,7 +56594,7 @@ static void an_presence_writes(Compiler *c, int id) {
       if (is_allocate_name(nm) ||
           (rr >= 0 && nt_kind(nt, rr) == NK_ConstantReadNode && is_marshal_load(key_name(c, rr), nm)))
         c->pres_noinit = 1; }
-    if (is_ivar_set(nm) && k0 != NK_SymbolNode && k0 != NK_StringNode) c->pres_any = 1;
+    if (is_ivar_set_name(nm) && k0 != NK_SymbolNode && k0 != NK_StringNode) c->pres_any = 1;
     else if (is_ivar_remove_name(nm) && (k0 == NK_SymbolNode || k0 == NK_StringNode))
       comp_pres_note(c, nt_str(nt, av[0], k0 == NK_SymbolNode ? "value" : "content"), PRES_REMOVED);
     else if (is_send_family(nm) || is_method_ref_name(nm)) {

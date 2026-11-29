@@ -307,6 +307,8 @@ int is_yield_or_blk_param_call(Compiler *c, int node);
 int ie_forwards_block_tail(Compiler *c, int node);
 /* 1 if the `return` is written in a lambda, which it leaves instead of the method. */
 int return_in_lambda(Compiler *c, int rid);
+/* 1 if a ReturnNode lies under `root`, other than under `skip` (-1: none); a def, class or module is a boundary. */
+int subtree_has_return(const NodeTable *nt, int root, int skip);
 /* 1 if scope `si` returns, other than at `guard_ret`, before it. */
 int return_before(Compiler *c, int si, int guard_ret);
 TyKind pinned_guard_unpin_ret(Compiler *c, int mi);

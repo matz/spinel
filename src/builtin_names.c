@@ -1339,10 +1339,6 @@ int is_eq_or_eql(const char *n) {
   return sp_streq(n, "==") || sp_streq(n, "eql?");
 }
 
-int is_copy_alias(const char *n) {
-  return sp_streq(n, "dup") || sp_streq(n, "clone");
-}
-
 int is_pop_shift(const char *n) {
   return sp_streq(n, "pop") || sp_streq(n, "shift");
 }
@@ -1671,11 +1667,7 @@ int is_array_hash_or_object_class(const char *n) {
 }
 
 int is_ivar_access(const char *n) {
-  return sp_streq(n, "instance_variable_get") || is_ivar_set(n);
-}
-
-int is_ivar_set(const char *n) {
-  return sp_streq(n, "instance_variable_set");
+  return sp_streq(n, "instance_variable_get") || is_ivar_set_name(n);
 }
 
 int is_plus_op(const char *n) {
@@ -1684,10 +1676,6 @@ int is_plus_op(const char *n) {
 
 int is_string_append_or_prepend(const char *n) {
   return is_append_concat(n) || sp_streq(n, "prepend");
-}
-
-int is_string_append(const char *n) {
-  return sp_streq(n, "<<") || sp_streq(n, "concat");
 }
 
 int is_string_byte_mutator(const char *n) {
@@ -1706,7 +1694,7 @@ int is_replace_name(const char *n) {
    value; the index is an Integer, a Range, a String or a Regexp). */
 int str_mutator_str_args(const char *n, int argc, int *int_ok) {
   *int_ok = 0;
-  if (is_string_append(n) || sp_streq(n, "append_as_bytes")) { *int_ok = 1; return 0; }
+  if (is_append_concat(n) || sp_streq(n, "append_as_bytes")) { *int_ok = 1; return 0; }
   if (sp_streq(n, "prepend") || (is_replace_name(n) && argc == 1)) return 0;
   if (sp_streq(n, "insert") && argc == 2) return 1;
   if (sp_streq(n, "[]=") && (argc == 2 || argc == 3)) return argc - 1;

@@ -242,7 +242,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
   if (rr.exc && rr.as_ty != TY_EXCEPTION) {
     /* dup/clone copy the whole subclass struct via the GC header size, so
        mutating the copy's ivars leaves the original alone (#2772) */
-    if ((is_copy_alias(name)) && argc == 0 &&
+    if (is_object_copy(name) && argc == 0 &&
         call_target(c, id, ty_object_class(comp_ntype(c, recv)), name, 0, NULL) < 0) {
       int xc2 = ty_object_class(repr_of(c, recv).as_ty);
       buf_printf(b, "((sp_%s *)sp_exc_%s((sp_Exception *)(", c->classes[xc2].c_name,
@@ -665,7 +665,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
 
     /* dup/clone copy the whole (subclass-sized) struct so mutating the copy
        leaves the original alone (#2772) */
-    if ((is_copy_alias(name)) && argc == 0) {
+    if (is_object_copy(name) && argc == 0) {
       buf_printf(b, "sp_exc_%s((sp_Exception *)(", sp_streq(name, "clone") ? "clone" : "dup");
       emit_expr(c, recv, b); buf_puts(b, "))");
       return 1;

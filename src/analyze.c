@@ -47173,7 +47173,7 @@ static int desugar_mutator_recv_rebind(Compiler *c) {
     int base = nt_ref(nt, id, "receiver");
     while (base >= 0 && nt_kind(nt, base) == NK_CallNode && nt_ref(nt, base, "receiver") >= 0 &&
            nt_str(nt, base, "name") &&
-           is_string_append(nt_str(nt, base, "name")))
+           is_append_concat(nt_str(nt, base, "name")))
       base = nt_ref(nt, base, "receiver");
     const char *pfx = NULL;
     switch (nt_kind(nt, base)) {

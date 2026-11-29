@@ -1686,10 +1686,6 @@ int is_string_append_or_prepend(const char *n) {
   return is_append_concat(n) || sp_streq(n, "prepend");
 }
 
-int is_string_append(const char *n) {
-  return sp_streq(n, "<<") || sp_streq(n, "concat");
-}
-
 int is_string_byte_mutator(const char *n) {
   return sp_streq(n, "bytesplice") || sp_streq(n, "append_as_bytes");
 }
@@ -1706,7 +1702,7 @@ int is_replace_name(const char *n) {
    value; the index is an Integer, a Range, a String or a Regexp). */
 int str_mutator_str_args(const char *n, int argc, int *int_ok) {
   *int_ok = 0;
-  if (is_string_append(n) || sp_streq(n, "append_as_bytes")) { *int_ok = 1; return 0; }
+  if (is_append_concat(n) || sp_streq(n, "append_as_bytes")) { *int_ok = 1; return 0; }
   if (sp_streq(n, "prepend") || (is_replace_name(n) && argc == 1)) return 0;
   if (sp_streq(n, "insert") && argc == 2) return 1;
   if (sp_streq(n, "[]=") && (argc == 2 || argc == 3)) return argc - 1;

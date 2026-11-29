@@ -8,7 +8,11 @@ p defined?(Opened::Error)
 p defined?(Opened::LIMIT)
 p defined?(Opened::Inner::DEPTH)
 p defined?(Opened::Missing)
+p defined?(Opened::Child::WIDTH)
+p defined?(Opened::Holder::TONE)
+p defined?(Opened::Child::Missing)
 p Opened::Error.superclass
 p Opened::LIMIT + Opened::Inner::DEPTH
+p Opened::Child::WIDTH + Opened::Holder::TONE
 x = Opened
 p defined?(x::Error)

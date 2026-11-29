@@ -807,6 +807,18 @@ int cplan_top_receiver(Compiler *c, int scope) {
      where the method it was cloned from does, an entry's too */
   const Scope *es = scope >= 1 && scope < c->nscopes ? &c->scopes[scope] : NULL;
   if (es && es->pf_source > 0 && es->pf_source - 1 != scope) return cplan_top_receiver(c, es->pf_source - 1);
+  /* a conditional def's arm, `name#__condN`, runs as its dispatcher's
+     body: it takes one where the dispatcher does */
+  int al = es && es->class_id < 0 && !es->is_cmethod ? mf_arm_base_len(es->name) : -1;
+  if (al > 0) {
+    char base[256];
+    if (al >= (int)sizeof base) return 0;
+    memcpy(base, es->name, (size_t)al);
+    base[al] = 0;
+    for (int t = an_scopes_named_first(c, base); t >= 0; t = an_scopes_named_next(c, base, t))
+      if (c->scopes[t].class_id < 0 && !c->scopes[t].is_cmethod && cplan_top_receiver(c, t)) return 1;
+    return 0;
+  }
   if (es && (es->entry == ENTRY_DISPATCH || es->entry == ENTRY_NAMED) && es->class_id < 0 && !es->is_cmethod && es->name) {
     for (int t = an_scopes_named_first(c, es->name); t >= 0; t = an_scopes_named_next(c, es->name, t))
       if (t != scope && cplan_is_top_def_scope(c, t) && cplan_top_receiver(c, t)) return 1;

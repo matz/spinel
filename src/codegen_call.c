@@ -20067,11 +20067,14 @@ static int brk_block_direct_only(Compiler *c, const NodeTable *nt, int node, int
   return 1;
 }
 /* Is the call a builtin class's reopened yielding method, reached through
-   its proc form (emit_reopen_block_call)? The block is then a proc, not a
-   spliced loop body. */
+   its proc form (emit_reopen_block_call), or one that takes the block as
+   its &block (a conditional def's dispatcher)? The block is then a proc,
+   not a spliced loop body. */
 static int call_reaches_reopen_pf(Compiler *c, int id) {
   const CallPlan pl = cplan_user(c, id);
-  return pl.mi >= 0 && pl.via == UC_REOPEN && c->scopes[pl.mi].yields && scope_proc_form_of(c, pl.mi) >= 0;
+  if (pl.mi < 0 || pl.via != UC_REOPEN) return 0;
+  const Scope *m = &c->scopes[pl.mi];
+  return (m->yields && scope_proc_form_of(c, pl.mi) >= 0) || (m->blk_param && m->blk_param[0]);
 }
 /* The wrapper below can skip its sp_brk_push + setjmp when the iterator
    splices the block as a C loop and every break in it is the goto: a

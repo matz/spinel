@@ -18621,6 +18621,16 @@ int disp_raise_no_method(Compiler *c, const char *name, const char *msg, int ar,
   nt_node_set_str(nt, em, "content", msg);
   return disp_raise_with(c, name, em, ar, vcall);
 }
+/* ...and main's def's, whose dispatcher runs on any receiver: the message
+   msg (main's) is marked to name the receiver at run time
+   (emit_nomethod_msg_arg) */
+static int disp_raise_no_method_recv(Compiler *c, const char *name, const char *msg, int ar) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int em = nt_new_node(nt, "StringNode");
+  nt_node_set_str(nt, em, "content", msg);
+  nt_node_set_int(nt, em, "recv_msg", 1);
+  return disp_raise_with(c, name, em, ar, 0);
+}
 int disp_raise_no_method_self(Compiler *c, const char *name, const char *head, int inst, int ar, int vcall) {
   NodeTable *nt = (NodeTable *)c->nt;
   int em = nt_new_node(nt, "InterpolatedStringNode"), hd = nt_new_node(nt, "StringNode");
@@ -19234,7 +19244,8 @@ int desugar_conditional_defs(Compiler *c) {
     }
     /* a class's or module's hook (included, inherited, method_added and
        the like) left undefined is the core's, a no-op: super reaches it */
-    int els = g[0].cm && is_module_hook_name(base) ? disp_super_call(nt, ar, blk) : disp_raise_no_method(c, base, msg, ar, 0);
+    int els = g[0].cm && is_module_hook_name(base) ? disp_super_call(nt, ar, blk)
+            : cn ? disp_raise_no_method(c, base, msg, ar, 0) : disp_raise_no_method_recv(c, base, msg, ar);
     int def = disp_def_build(nt, g[ng - 1].def, base, nt_ref(nt, g[ng - 1].def, "receiver") >= 0, ar, blk,
                              arm, ng, els);
     free(arm);

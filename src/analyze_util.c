@@ -3864,13 +3864,15 @@ static int yvt_callee_index_scan(Compiler *c, int cid) {
   int rmi = cplan_inline_target(c, cid, &x).mi;
   /* a yielding method the program defines on a builtin class, which the
      plan binds to a call on a builtin value: its yield's block is this
-     call's. Asked of the binding alone, not whether the plan dispatches
-     directly: the dispatch moves as the receiver's type does, which no
-     owner of infer_type's memo follows, and a block value kept while it
-     was direct stood after it was not */
+     call's, and so is the &block of one that hands it on (a conditional
+     def's dispatcher, to the arm it picks). Asked of the binding alone, not
+     whether the plan dispatches directly: the dispatch moves as the
+     receiver's type does, which no owner of infer_type's memo follows, and
+     a block value kept while it was direct stood after it was not */
   if (rmi < 0 && crecv >= 0 && cn) {
     const CallPlan p = cplan_user_fresh(c, cid);
-    if (p.mi >= 0 && p.via == UC_REOPEN && c->scopes[p.mi].yields) rmi = p.mi;
+    const Scope *ps = p.mi >= 0 ? &c->scopes[p.mi] : NULL;
+    if (ps && p.via == UC_REOPEN && (ps->yields || (ps->blk_param && ps->blk_param[0]))) rmi = p.mi;
   }
   return rmi;
 }

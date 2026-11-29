@@ -1,0 +1,34 @@
+[:a, String, 1]
+[:a, Symbol, 2]
+[:a, Integer, 3]
+[:a, Object, 4]
+[:a, String, 6]
+[:a, Symbol, 6]
+[:a, NilClass, 6]
+[[:a, Float, 7], [:a, Float, 8]]
+[:a, String, 1, 2]
+[:in, 2]
+[:a, Symbol, 3, nil]
+[:br, 4]
+[:a, Object, 5, 50]
+[:a, String, 6, [6, Object]]
+[:a, Symbol, 6, [6, Object]]
+[:a, Integer, 7, 6]
+[:br3, 6]
+[:br4, 4]
+[:a, String, 1, 2]
+[:in, 2]
+[:a, Symbol, 3, nil]
+[:br, 4]
+[:a, Object, 5, 50]
+[:a, String, 6, [6, Object]]
+[:a, Symbol, 6, [6, Object]]
+"undefined method 'oz' for an instance of String"
+"undefined method 'oz' for an instance of Symbol"
+"undefined method 'oz' for main"
+"undefined method 'oz' for an instance of String"
+"private method 'pv' called for an instance of String"
+"private method 'pv' called for an instance of Symbol"
+[:a, Object, 3, 3]
+"private method 'pv' called for main"
+"private method 'pv' called for an instance of String"

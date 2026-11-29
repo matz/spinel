@@ -1359,6 +1359,23 @@ static int nomethod_var_args(const NodeTable *nt, int arr, const int **el, int *
   return 1;
 }
 
+/* The message of a NoMethodError for `name` on recv: CRuby's undefined
+   method one, naming the receiver at run time, for a message node the
+   desugar marks so (`recv_msg`: the dispatcher of main's def, whose self
+   is any receiver, disp_raise_no_method_recv) in a dispatcher that may run
+   on another receiver (cplan_top_receiver); else msg as it stands, main's. */
+static void emit_nomethod_msg_arg(Compiler *c, int msg, int name, int recv, Buf *b) {
+  const Scope *ds = msg >= 0 && nt_int(c->nt, msg, "recv_msg", 0) ? comp_scope_of(c, msg) : NULL;
+  const char *nm = ds && cplan_top_receiver(c, (int)(ds - c->scopes)) && nt_kind(c->nt, name) == NK_SymbolNode
+                   ? nt_str(c->nt, name, "value") : NULL;
+  if (!nm) { emit_exc_msg_arg(c, msg, b); return; }
+  buf_puts(b, "sp_nomethod_msg(");
+  emit_str_literal(b, nm);
+  buf_puts(b, ", ");
+  emit_boxed(c, recv, b);
+  buf_puts(b, ")");
+}
+
 /* The raise a dispatcher's no-method arm makes (disp_raise_with marks its
    `NoMethodError.new(msg, :name, [<args>], receiver: self)` disp_nomethod):
    built and raised out of line (sp_raise_nomethod_call), so the call that
@@ -1398,7 +1415,7 @@ int emit_raise_nomethod_new(Compiler *c, int call, Buf *b) {
   if (!nomethod_out_of_line(c, call, &self, &el, &n, &rest, &kw)) return 0;
   const int *argv = call_args(nt, call, &argc);
   buf_puts(b, raise_fn(rest >= 0 ? "sp_raise_nomethod_call_rest" : "sp_raise_nomethod_call"));
-  emit_exc_msg_arg(c, argv[0], b); buf_puts(b, ", ");
+  emit_nomethod_msg_arg(c, argv[0], argv[1], self, b); buf_puts(b, ", ");
   emit_boxed(c, argv[1], b); buf_puts(b, ", ");
   emit_boxed(c, self, b);
   if (rest >= 0) {
@@ -1431,7 +1448,8 @@ int emit_name_error_new_kw(Compiler *c, const char *cn, int argc, const int *arg
   buf_puts(b, "({ ");
   if (tm >= 0) {
     buf_printf(b, "const char *_t%d = ", tm);
-    emit_exc_msg_arg(c, argv[0], b);
+    if (tn >= 0) emit_nomethod_msg_arg(c, argv[0], argv[1], recv_v, b);
+    else emit_exc_msg_arg(c, argv[0], b);
     buf_printf(b, "; SP_GC_ROOT_STR(_t%d); ", tm);
   }
   if (tn >= 0) {

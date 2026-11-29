@@ -7172,17 +7172,23 @@ int elab_version_held_row(const LrDef *v, const char *name, int cside) {
 static int lr_body_word_of(const LrHist *h);
 static int lr_version_extent(Compiler *c, const LrHist *h, const LrDef *v);
 static void lr_open_make(Compiler *c);
-/* Is h a lone def's history on a chain that holds another history of
-   the name the load phase leaves open (elab_history_open)? Its late bit
-   is asked of a name of several histories all the same: the open
-   history's entry reaches h's def past its own versions (its else arm's
-   super, a layer entry, pos_entry), which takes the def by h's cell
-   where a call may meet it unmade */
-static int lr_late_lone_def(Compiler *c, const LrVers *x, const LrHist *h) {
+/* Is h a history of defs alone (one or more: a class's def and its
+   reopenings') on a chain that holds another history of the name the load
+   phase leaves open (elab_history_open)? Its late bit is asked of a name
+   of several histories all the same: the open history's entry reaches h's
+   defs past its own versions (its else arm's super, a layer entry,
+   pos_entry), which takes them by h's cells where a call may meet them
+   unmade, and the chain's entry, whose else arm a call that may meet no
+   version of either history takes (ct_version_at) */
+static int lr_late_defs_beside_open(Compiler *c, const LrVers *x, const LrHist *h) {
   LoadRecord *r = c->lrec;
   int n = 0, open = 0;
-  for (int j = 0; j < h->n; j++) n += lr_is_version(&h->v[j]);
-  if (n != 1 || lr_first_version(h)->kind != LR_DEF) return 0;
+  for (int j = 0; j < h->n; j++) {
+    if (!lr_is_version(&h->v[j])) continue;
+    if (h->v[j].kind != LR_DEF) return 0;
+    n++;
+  }
+  if (!n) return 0;
   lr_open_make(c);
   for (int g = x->first; g >= 0 && !h->open; g = r->hist[g].nlink) open |= &r->hist[g] != h && r->hist[g].open;
   ElabVersion vs[16];
@@ -7215,14 +7221,16 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh) 
       (r->refl_any || lr_refl_has(r->refl, r->nrefl, x->name) || lr_refl_has(r->refl_cell, r->nrefl_cell, x->name) ||
        lr_refl_has(r->refl_capt, r->nrefl_capt, x->name) ||
        (cside && (lr_refl_cell_table(c, x->name, 1) || lr_refl_has(r->refl_fixed[1], r->nrefl_fixed[1], x->name))))) return 0;
-  /* (a lone def's beside an open history: its calls take the open history's entry, whose super reaches the layer
-     over the def's cell, and a reader of the name reads those entries' cells, presence_cells, or takes their arms,
-     cplan_method_arms, as the call does: no reader exempts it) */
-  int lone = !extent && nh > 1 && !cside && !str_reader && lr_late_lone_def(c, x, h);
-  if (!extent && !lone &&
+  /* (defs beside an open history: their calls take the open history's entry, whose super reaches the layer over
+     the defs' cells, or the chain's, and a reader of the name reads those entries' cells, presence_cells, or takes
+     their arms, cplan_method_arms, as the call does: no reader exempts them) */
+  int beside = !extent && nh > 1 && !cside && !str_reader && lr_late_defs_beside_open(c, x, h);
+  if (!extent && !beside &&
       (lr_refl_wide(r) || (!cside && r->refl_cell_list) || lr_refl_has(r->refl, r->nrefl, x->name) || lr_refl_cell_table(c, x->name, cside) ||
        (!cside && lr_refl_has(r->refl_capt, r->nrefl_capt, x->name)) || (nh > 1 && !cside && !str_reader))) return 0;
-  if (str_reader || lr_body_word_of(h)) return 1;
+  /* (whatever a builtin's method of the name: the else arm's kind asks the
+     chain's own, ver_named_kind) */
+  if (str_reader || beside || lr_body_word_of(h)) return 1;
   if (cside)
     return bop_class_answers(x->name, 0, 0) || elab_record_cmethod(c, h->a, x->name) || is_definition_hook_name(x->name) ||
            !(builtin_object_method_known(x->name) || core_class_value_answers("Module#", x->name) ||
@@ -7263,8 +7271,8 @@ static int lr_list_may_list(Compiler *c, int id, int a) {
    the name's shape, not one call's; each entry asks again at its own
    arity and keeps the table's answer where the builtin does not take it.
    Of a name of two or more histories, only the class-side ones are
-   asked, and a lone def's beside an open one (lr_late_lone_def): an
-   instance's chain keeps the table's. Nor, but for that lone def's,
+   asked, and one of defs beside an open one (lr_late_defs_beside_open): an
+   instance's chain keeps the table's. Nor, but for those defs',
    whose calls' entries every reader of the name reads the cells or takes
    the arms of (presence_cells, cplan_method_arms), one a reflection
    reader names (lr_refl_take): a call it guards would take the entry
@@ -8149,16 +8157,21 @@ static int lr_target_runs_block(Compiler *c, int call) {
    at p on the first run of the bodies around it, which may run again):
    ELAB_YES, ELAB_NO (none: ask on), LR_STOP (undefined here), ELAB_UNKNOWN. */
 enum { LR_STOP = ELAB_STOP, LR_ONCE = 2 };
-/* Has may version v run when p does: is p after v in the statement list
-   holding v's statement, or in a body nested in a later statement of that
-   list (the same branch has run v)? Climbs the statements whose bodies
-   hold p's, as deep as p is nested. */
-static int lr_may_dominates(const LoadRecord *r, const LrDef *v, LoadPoint p) {
-  const LrStmt *sv = lr_stmt_of(r, v->node);
-  if (v->may == LR_MAY_IN || !sv || sv->region < 0 || sv->list < 0 || p.region != sv->region || p.seq < 0 || p.seq >= r->nst) return 0;
+/* Is p after node's statement in the statement list holding it, or in a
+   body nested in a later statement of that list (the same branch has run
+   the statement)? Climbs the statements whose bodies hold p's, as deep as
+   p is nested. */
+static int lr_stmt_dominates(const LoadRecord *r, int node, LoadPoint p) {
+  const LrStmt *sv = lr_stmt_of(r, node);
+  if (!sv || sv->region < 0 || sv->list < 0 || p.region != sv->region || p.seq < 0 || p.seq >= r->nst) return 0;
   for (int x = p.seq; x >= 0; x = r->st[x].up)
     if (r->st[x].list == sv->list) return x > (int)(sv - r->st);
   return 0;
+}
+/* ...and has may version v run when p does: its statement has, and v with
+   it (no condition inside the statement, LR_MAY_IN)? */
+static int lr_may_dominates(const LoadRecord *r, const LrDef *v, LoadPoint p) {
+  return v->may != LR_MAY_IN && lr_stmt_dominates(r, v->node, p);
 }
 
 /* Does child x of node p run before its child y? Two elements of one
@@ -8481,11 +8494,21 @@ static void lr_mixin_dups_settle(Compiler *c) {
   r->anc.ready = 1;   /* (lr_chain_reach's walk reads them) */
 }
 
+/* Is a conditional def's first arm (LrDef.arm1) sure to have run at p: on a
+   path that runs whenever the program does (lr_path_sure), or run with its
+   statement (lr_runs_with_stmt) where p's branch has run that statement
+   (lr_stmt_dominates)? */
+static int lr_arm_ran(Compiler *c, int arm, LoadPoint p) {
+  if (elab_cmp(elab_point_of(c, arm), p) != PROG_BEFORE) return 0;
+  return lr_path_sure(c, arm) || (lr_runs_with_stmt(c, arm) && lr_stmt_dominates(c->lrec, arm, p));
+}
+
 /* One ancestor's part of the search of `name` (or of module `mod`): cls's
    prepends (the last first), its own entries, its includes (the last
    first); a singleton's prepends, own methods and extends. ELAB_YES found,
    LR_STOP an undef stops the search there, ELAB_NO go on to the next,
-   ELAB_UNKNOWN for a class the record does not hold (lr_class);
+   ELAB_UNKNOWN for a class the record does not hold (lr_class) and for a
+   method sure to be there whose version the record cannot name;
    *unsure is set where an entry or a mixin may have happened. how: with
    LR_SHADOW, not the includes or extends; with LR_MIXIN_STOPS, a mixin's
    undef stops the search too (LR_STOP), as in CRuby. Without it the search
@@ -8507,12 +8530,20 @@ static int lr_search_one(Compiler *c, int cls, int sg, const char *name, int mod
       /* (with no entry of Object's own, main's are the table's: they
          stand ahead of the modules Object includes) */
       if (name && !h && !sg && cls >= 0 && cls == lr_core(c->lrec, CORE_OBJECT) && !(how & LR_AFTER_MAIN)) h = lr_hist(c->lrec, LR_MAIN, 0, name, 0);
-      int o = name ? lr_own(c, h, cls >= 0 ? lr_table_twin(c, h) : NULL, p, late, vis, out) : ELAB_NO;
+      const LrDef *v = NULL;
+      int o = name ? lr_own(c, h, cls >= 0 ? lr_table_twin(c, h) : NULL, p, late, vis, &v) : ELAB_NO;
+      if (out && v) *out = v;
       /* (a conditional def's dispatcher stands after its last arm, but the
          method is there once an arm has run: from the first arm's point on a
-         none is not the answer) */
+         none is not the answer; where that arm is sure to have run at p
+         (lr_arm_ran) and nothing of the history's stands before p, the
+         method is there and the search ends at it, which of the arms'
+         versions unknown: what lies behind it answers no call) */
       for (int i = 0; o == ELAB_NO && h && i < h->n; i++)
-        if (h->v[i].arm1 && elab_cmp(elab_point_of(c, h->v[i].arm1), p) != PROG_AFTER) o = ELAB_UNKNOWN;
+        if (h->v[i].arm1 && elab_cmp(elab_point_of(c, h->v[i].arm1), p) != PROG_AFTER) {
+          if (!v && lr_arm_ran(c, h->v[i].arm1, p)) return ELAB_UNKNOWN;
+          o = ELAB_UNKNOWN;
+        }
       if (o == ELAB_YES || o == LR_STOP) return o;
       if (o == ELAB_UNKNOWN && !*unsure) *unsure = 1;   /* (the grade only rises: 2 stays) */
       continue;
@@ -8590,7 +8621,7 @@ static int lr_sg_tail(Compiler *c, int cls, const char *name, int mod, LoadPoint
    instance methods every singleton's ancestors end in (lr_sg_tail). With
    vis, an ancestor's visibility change of the name is found as well, for
    the visibility it gives. */
-static int lr_search(Compiler *c, int cls, int sg, const char *name, int mod, LoadPoint p, int late, int vis, const LrDef **out, int depth) {
+static int lr_search_found(Compiler *c, int cls, int sg, const char *name, int mod, LoadPoint p, int late, int vis, const LrDef **out, int depth, int *unsure_out) {
   /* the superclass steps are a loop, not a call each: a chain is as deep as
      the program makes it, and the native stack is not */
   int unsure = 0, o, oc = !sg && cls != LR_MAIN ? lr_core(c->lrec, CORE_OBJECT) : -1, obj_seen = 0;
@@ -8613,6 +8644,13 @@ static int lr_search(Compiler *c, int cls, int sg, const char *name, int mod, Lo
     cls = sup;
   }
   if (o == LR_STOP) o = ELAB_NO;
+  *unsure_out = unsure;
+  return o;
+}
+/* (what it finds past the parts it cannot place, *unsure_out raised by
+   those: ELAB_NO there means the chain may hold no version at p) */
+static int lr_search(Compiler *c, int cls, int sg, const char *name, int mod, LoadPoint p, int late, int vis, const LrDef **out, int depth) {
+  int unsure, o = lr_search_found(c, cls, sg, name, mod, p, late, vis, out, depth, &unsure);
   return unsure ? ELAB_UNKNOWN : o;
 }
 
@@ -11784,6 +11822,15 @@ static int lr_span(Compiler *c, int cls, const char *name, int sg, const ElabWin
 
 int elab_method_span(Compiler *c, int cls, const char *name, int sg, const ElabWindow *w, const LrDef **out, int cap) {
   return lr_span(c, cls, name, sg, w, out, cap, NULL, 0);
+}
+int elab_span_may_lack(Compiler *c, int cls, const char *name, int sg, const ElabWindow *w) {
+  LoadRecord *r = c->lrec;
+  LoadPoint p0 = w->from;
+  if (!r || !r->recorded || !name || cls < LR_MAIN || p0.region < 0 || elab_cmp(p0, w->to) != PROG_BEFORE) return 0;
+  int bl = lr_live_from(c, cls, sg, p0.region), unsure;   /* (from where a call may run on cls, as lr_span) */
+  if (bl >= w->to.seq) bl = w->to.seq - 1;
+  if (p0.seq < bl) p0.seq = bl;
+  return lr_search_found(c, cls, sg, name, -1, p0, 0, 0, NULL, 0, &unsure) == ELAB_NO;
 }
 int elab_instance_span(Compiler *c, int cls, const char *name, const LrDef **out, int cap) {
   LoadRecord *r = elab_fresh(c);

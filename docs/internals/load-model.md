@@ -1035,6 +1035,24 @@ Method's maker the layer's arms in place of the history's else arm
 def's late bit off (`lr_late_asked`): the reader and the call it guards answer
 alike.
 
+A history of defs beside such an open one (a class's def and its reopenings,
+behind an include whose module's def may not have run) is late as a lone def
+is (`lr_late_defs_beside_open`), whatever builtin answers the name elsewhere.
+A call that may meet no version of either takes the chain's entry, whose else
+arm is what the lookup finds past every history its versions are in
+(`ver_named_kind`); where the call's window may meet any version
+(`ELAB_SPAN_ANY`), the record says whether the lookup where it opens may find
+none (`elab_span_may_lack`); a conditional def's dispatcher whose first arm is
+sure to have run there ends that lookup (`lr_arm_ran`). A super of the program
+that reaches a version keeps the last version only in an open history's entry,
+which every call shares: a super that may meet no version takes the chain's
+entry of its own face (`VF_SUPER`), whose raise is super's NoMethodError. The
+else arm's own super (`VK_SUPER`, or Kernel's text) resolves as the farthest
+version's would (`Scope.super_of`). A call of the name at a count no version
+takes asks the entry of no one arity, whose arms raise the ArgumentError each
+version meets (`ver_call_arity`), and a super's face asks the entry of no face
+where the else arm keeps the last version (`VK_KEEP`).
+
 A call that enforces visibility, where a version on the chain takes a
 visibility only the run tells (a word in a method body), takes the layer's
 face entry (`ct_layer_face`, kept beside the plain one by its face): the arm

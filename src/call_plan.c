@@ -2957,6 +2957,14 @@ static int ver_arity(Compiler *c, int id, const int *to, int nto) {
   }
   return ar >= 0 ? ar : fits || (held && n >= 0) ? n : -1;
 }
+/* Does call id run the method `name` with its own arguments: a super, a call
+   by the name, a send-family call of it (ver_call_n drops the name)? Not a
+   reader's ask of it (`respond_to?(:m)`), whose count is the reader's. */
+static int ver_call_runs(const NodeTable *nt, int id, const char *name) {
+  NodeKind k = id >= 0 ? nt_kind(nt, id) : NK_NilNode;
+  const char *cn = k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  return nt_is_super_kind(k) || (cn && name && (sp_streq(cn, name) || is_send_family(cn)));
+}
 /* ...for a version entry of `name` on rcls (mi, the table's answer): the
    versions an entry arms (ver_entry_make) */
 static int ver_call_arity(Compiler *c, int id, int rcls, int sg, const char *name, int mi) {
@@ -2976,7 +2984,10 @@ static int ver_call_arity(Compiler *c, int id, int rcls, int sg, const char *nam
     int s = vs[i].v->kind == LR_REMOVE || vs[i].v->kind == LR_UNDEF ? -1 : ct_def_version(c, rcls, name, sg, vs[i].v, &dc);
     if (s >= 0) to[nto++] = s;
   }
-  return ver_arity(c, id, to, nto);
+  /* (a call of the name at a count no version takes: the entry of no one arity, whose arms pass the call's
+     arguments on and raise the ArgumentError each version meets, where its else arm answers for none) */
+  int ar = ver_arity(c, id, to, nto), n = ar >= 0 && ver_call_runs(c->nt, id, name) ? ver_call_n(c, id, name) : -1;
+  return n >= 0 && n != ar ? -1 : ar;
 }
 /* guard_chain's answer kept for mi (Compiler.guard_memo), into to: their
    count, 0 for none kept */
@@ -3167,7 +3178,7 @@ static int guard_needs_face(Compiler *c, const int *to, int n) {
 /* A guarded chain can hold protected bodies of different owners. Share an
    entry among calls with the same caller class and side. Ordinary faces
    still serve a caller with no protected access and explicit public_send. */
-enum { VF_GUARD_CALLER = VF_VCALL + 1 };
+enum { VF_GUARD_CALLER = VF_SUPER + 1 };
 static int guard_call_face(Compiler *c, int id, const int *to, int n) {
   const char *name = nt_str(c->nt, id, "name");
   if (id < 0 || nt_str(c->nt, id, "vis_enforce") || (name && is_public_send(name))) return VF_PUBLIC;
@@ -4679,6 +4690,11 @@ static int ver_face_closes(int face) {
 static int ver_closed_to(int vis, int face) {
   return ver_face_closes(face) && (vis == SP_VIS_PRIVATE || (face == VF_PUBLIC && vis == SP_VIS_PROTECTED));
 }
+/* The raise a call of face finds no method with (ver_no_method_raise's
+   vcall): 1 a variable-like call's NameError, 2 super's NoMethodError */
+static int ver_face_raise(int face) {
+  return face == VF_VCALL ? 1 : face == VF_SUPER ? 2 : 0;
+}
 /* The face a call asked with flags binds (VF_NONE: it enforces nothing) */
 static int ct_flags_face(unsigned flags) {
   return !(flags & CT_PUBLIC) ? VF_NONE : flags & CT_PROTECTED ? VF_PUBLIC : VF_PRIVATE;
@@ -4887,13 +4903,16 @@ static int ver_protected_closed(Compiler *c, int id, int rcls, const char *name)
 /* The face of the entry call id binds on rcls's chain (side sg): a
    variable-like call's (nt_vcall) where the chain holds an undef, whose arm
    raises NameError for it (VF_VCALL), or where it may meet no version
-   (none), whose else arm does; else ct_face_for's, which for a program
+   (none), whose else arm does; a super's where it may meet none
+   (VF_SUPER), whose else arm raises super's NoMethodError; else ct_face_for's, which for a program
    class's chain tests the protected visibility too where a protected
    version is closed to the call (ver_protected_closed: CT_PROTECTED tells
    only Object's owner apart, object_protected_open). (Elsewhere its entry
    is the one every other call takes.) */
 static int ct_call_face(Compiler *c, int id, int rcls, int sg, const char *name, unsigned flags, int none) {
-  if (id >= 0 && nt_kind(c->nt, id) == NK_CallNode && nt_vcall(c->nt, id) && (none || ver_chain_undef(c, rcls, sg, name) == 1)) return VF_VCALL;   /* (unknown: no vcall face) */
+  NodeKind k = id >= 0 ? nt_kind(c->nt, id) : NK_NilNode;
+  if (k == NK_CallNode && nt_vcall(c->nt, id) && (none || ver_chain_undef(c, rcls, sg, name) == 1)) return VF_VCALL;   /* (unknown: no vcall face) */
+  if (none && nt_is_super_kind(k)) return VF_SUPER;
   /* (a call that enforces visibility, which may meet none of a class's definition hook: the core's private hook
      raises for it, where a send's runs it, ct_core_hook) */
   if (none && sg && id >= 0 && cplan_call_enforces_vis(c, id) && is_definition_hook_name(name)) return VF_PRIVATE;
@@ -5044,7 +5063,9 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
   else if (m.win == ELAB_YES) {
     n = m.n;
     for (int k = 0; k < n && k < VER_MAX_ARMS; k++) none |= late && !ds[k];
-    if (n == ELAB_SPAN_ANY) none |= body;   /* (a method body's version may not be made yet) */
+    /* (a method body's version may not be made yet; nor one the window opens
+       on behind a part the record cannot place, elab_span_may_lack) */
+    if (n == ELAB_SPAN_ANY) none |= body || (late && elab_span_may_lack(c, rcls, name, sg, &w));
     if (n == 1 && ds[0]) vi = ct_def_version(c, rcls, name, sg, d = ds[0], &dc);
   }
   ElabVersion cvs[VER_MAX_ARMS];
@@ -5084,7 +5105,7 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
     int nface = face, nix = nface ? own : ix;
     /* (...where its else arm raises: one that runs a method or the core's
        no-op is the entry of no face, VerEntry.anyform) */
-    if (face == VF_VCALL && own < 0 && ix >= 0 && c->ver_entries[ix].anyform) nface = VF_NONE, nix = ix;
+    if (ver_face_raise(face) && own < 0 && ix >= 0 && c->ver_entries[ix].anyform) nface = VF_NONE, nix = ix;
     if (none && settled && in && comp_scope_may_run(c, (int)(in - c->scopes)) && c->ver_built && !ml->survey &&
         (nix < 0 || !c->ver_entries[nix].absent) &&
         (!(flags & CT_IMPLIED) || kernel_callback))
@@ -13916,10 +13937,10 @@ int cplan_nil(Compiler *c, int id) {
    an include copies, which runs as the includer's copy of the last one):
    the calls keep the table's answer. With the open histories' facts (q),
    for a call that may meet no version of the chain yet: every version an
-   arm, the else arm what the lookup finds with none of them made, where
-   the versions are one history's of one visibility (ver_absent_else; the
-   last version, as for the other calls, where that keeps the table's
-   answer); *absent tells which, and *finds what that else arm finds
+   arm, the else arm what the lookup finds with none of them made, past
+   every history the versions are in, where they share one visibility
+   (ver_absent_else; the last version, as for the other calls, where that
+   keeps the table's answer); *absent tells which, and *finds what that else arm finds
    (ver_else_finds). */
 /* Are defs a and b one def of the source (the same file, line and
    column)? Copies of one def are one method: any of them answers as the
@@ -14161,13 +14182,14 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
   else if (q && nd && vis && !(mm & 1) && ver_symbol_conversion_callback(c, rcls, sg, name, ar))
     kind = VK_NOMETHOD;
   if (kind == VK_NOOP && ver_closed_to(SP_VIS_PRIVATE, face)) kind = VK_NOMETHOD;   /* (the core's hook is private) */
-  /* (an else arm that runs a method or the core's no-op raises nothing of
-     its own, whatever the call's form or its method_missing: asked with a
-     variable-like call's face, the entry of no face, -2, ver_late_make) */
-  int forms = kind == VK_SUPER || kind == VK_IVAR || kind == VK_TEXT || kind == VK_BUILTIN || kind == VK_NOOP;
+  /* (an else arm that runs a method or the core's no-op, or the last
+     version kept (VK_KEEP), raises nothing of its own, whatever the call's
+     form or its method_missing: asked with a variable-like call's face or a
+     super's, the entry of no face, -2, ver_late_make) */
+  int forms = kind == VK_SUPER || kind == VK_IVAR || kind == VK_TEXT || kind == VK_BUILTIN || kind == VK_NOOP || kind == VK_KEEP;
   if (anyform) *anyform = forms;
-  if (q && face == VF_VCALL && forms) return -2;
-  if (kind != VK_KEEP) els = ver_absent_else(c, kind, rcls, sg, name, dto, nd, ar, face == VF_VCALL, &blk, &spliced);
+  if (q && ver_face_raise(face) && forms) return -2;
+  if (kind != VK_KEEP) els = ver_absent_else(c, kind, rcls, sg, name, dto, nd, ar, ver_face_raise(face), &blk, &spliced);
   if (absent) *absent = els >= 0;
   *finds = ver_else_finds(c, kind, rcls, sg, name, nd > 0 ? vs[0].v->vis : SP_VIS_PUBLIC, nd ? dto[nd - 1] : -1);
   int cellv = 0;   /* (a face arm that reads a visibility cell: an entry for one version too) */
@@ -14175,7 +14197,7 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
   if (els < 0 && (q || (nv < 2 && !cellv) || !nd || (same && !face))) return -1;   /* (asked for its else arm only: ver_late_make stores no scope for an entry without one) */
   for (int k = 0; k < na; k++)
     if (to[k] < 0) {
-      arm[k].stmt = 1 + ver_no_method_raise(c, into, sg, name, ar, face == VF_VCALL);
+      arm[k].stmt = 1 + ver_no_method_raise(c, into, sg, name, ar, ver_face_raise(face));
       nt_node_set_int((NodeTable *)c->nt, arm[k].stmt - 1, "undef_arm", 1);   /* (cplan_method_arms) */
     }
     else if (arm[k].stmt < 0) {
@@ -14183,7 +14205,12 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
       nt_set_ignore_visibility((NodeTable *)c->nt, call, 1);
       arm[k].stmt = 1 + call;
     }
-  return ver_entry_emit(c, into, sg, name, ar, blk, spliced, arm, to, face ? avis : NULL, na, fallback, els, 0);
+  int e = ver_entry_emit(c, into, sg, name, ar, blk, spliced, arm, to, face ? avis : NULL, na, fallback, els, 0);
+  /* (an else arm's super, VK_SUPER's or Kernel's text, finds what the
+     farthest version's would, past every history: ver_named_kind asked
+     it so) */
+  if (els >= 0 && (kind == VK_SUPER || kind == VK_TEXT)) c->scopes[e].super_of = dto[nd - 1] + 1;
+  return e;
 }
 /* A face entry's arm call `call` of a version whose visibility only the
    run tells (VerArmVis.cell_face): `if $__spinel_vis_<cell> == private then <call>
@@ -14585,7 +14612,7 @@ static int pos_entry(Compiler *c, const Scope *s, int t, int ar, int face) {
   int end_arm = end_here || (past >= 0 && pos_end_arm(c, els_to));   /* (the lookup past t ends so) */
   if (end_here) {
     kind = cplan_mm_method(c, -1, cls, sg) >= 0 ? VK_MM : VK_NOMETHOD;
-    els = ver_absent_else(c, kind, cls, sg, name, past >= 0 ? &past : to, past >= 0 ? 1 : nv, ar, face == VF_VCALL, &blk, &spliced);
+    els = ver_absent_else(c, kind, cls, sg, name, past >= 0 ? &past : to, past >= 0 ? 1 : nv, ar, ver_face_raise(face), &blk, &spliced);
   }
   if (end_arm) {
     /* (where the class has none and a subclass defines its own, a receiver of that class, or of one below it, calls it,
@@ -15254,8 +15281,10 @@ int cplan_other_answers(Compiler *c, int cls, int sg, const char *name, int cert
 }
 /* The else kind of the entry of history hist (cls's side sg, versions
    to[0..nv), taking ar arguments and a block when blk): VK_KEEP when a
-   super of the program reaches a version (its NoMethodError would read
-   as a call's, not super's), or another method answers the name
+   super of the program reaches a version of an entry shared by every call
+   (shared: an open history's, which that super takes, and whose
+   NoMethodError would read as a call's, not super's; a chain's entry,
+   ver_entry_make, is no super's), or another method answers the name
    (cplan_other_answers), or the record's chain holds a version behind the
    history that super does not reach (an earlier include's, which the
    include path chains only behind what reaches super); else, in that
@@ -15286,7 +15315,7 @@ static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *na
      core's hook raises nothing). (Not super: an entry of a subclass, whose
      history is its superclass's, would reach that history's version.) */
   if (sg && cls >= 0 && ar == 1 && !blk && is_definition_hook_name(name)) return last < nc - 1 ? VK_KEEP : VK_NOOP;
-  for (int i = 0; i < nv; i++) if (to[i] < q->nsup && q->sup[to[i]]) return VK_KEEP;
+  for (int i = 0; shared && i < nv; i++) if (to[i] < q->nsup && q->sup[to[i]]) return VK_KEEP;
   if (cls >= 0 && (st = cplan_super_target(c, -1, &c->scopes[to[nv - 1]], NULL)) >= 0) {
     /* (a module's copy has the visibility the module's own table gives it) */
     int sc = c->scopes[st].class_id, om = c->scopes[st].origin_module_ci - 1;

@@ -873,6 +873,11 @@ void elab_window_open(Compiler *c, ElabWindow *w);
    define). */
 enum { ELAB_SPAN_ANY = -2 };
 int elab_method_span(Compiler *c, int cls, const char *name, int sg, const ElabWindow *w, const LrDef **out, int cap);
+/* ...and may the chain hold no version of it where w opens (once a call may
+   run on cls): the lookup there finds none past the parts it cannot place
+   (a version or a mixin that may not have run), which a window of any
+   version (ELAB_SPAN_ANY) does not tell */
+int elab_span_may_lack(Compiler *c, int cls, const char *name, int sg, const ElabWindow *w);
 /* ...over the whole load and after it, for an instance of cls: the
    versions of its instance method `name` an object with cls among its
    ancestors may meet from the first statement one may exist (lr_rta) on;

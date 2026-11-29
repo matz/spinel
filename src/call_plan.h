@@ -360,8 +360,9 @@ enum { CT_CMETHOD = 1, CT_OWN = 2, CT_TOP = 4, CT_REACH = 8, CT_CAPTURE = 16, CT
    VF_VCALL the entry of a variable-like call (`f`, no receiver, arguments
    or parentheses: nt_vcall) on a chain that holds an undef, whose undef
    arm raises CRuby's NameError for it, where the others raise
-   NoMethodError (ct_call_face) */
-enum { VF_NONE, VF_PRIVATE, VF_PUBLIC, VF_VCALL };
+   NoMethodError (ct_call_face); VF_SUPER the entry of a super that may
+   meet no version of the chain, whose raise is super's NoMethodError */
+enum { VF_NONE, VF_PRIVATE, VF_PUBLIC, VF_VCALL, VF_SUPER };
 /* The names call node id itself calls, into out: a call's or an attribute
    target's name, a `recv.m op= v`'s reader and writer; how many (0 for any
    other node). call_target binds a call of one of them to the method

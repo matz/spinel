@@ -324,6 +324,9 @@ static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, cons
   /* ...and a bound Method of an alias's copy names the receiver's class ahead of the def's */
   else if (ali && !unbound && rc >= 0 && rc != owci && (!m->is_cmethod || alias_orig_replaced(c, m, owci, orig)))
     buf_printf(&d, "%s(%s)", method_desc_class_name(c, rc), ow);
+  /* ...and so does a bound Method of a def its receiver's class inherits (`K(B)#x`) */
+  else if (!unbound && !m->is_cmethod && rc >= 0 && owci >= 0 && rc != owci && is_descendant(c, rc, owci))
+    buf_printf(&d, "%s(%s)", method_desc_class_name(c, rc), ow);
   else buf_puts(&d, ow);
   buf_printf(&d, "%c%s", sep, nm);
   /* a Method named apart from its def (an alias's) writes the def's name
@@ -875,7 +878,9 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2)
     emit_str_literal(b, method_sym_arg(c, mn2));
     { int ar; if (method_scope_arity(c, t2, &ar)) buf_printf(b, ", (sp_int)%d", ar); else buf_puts(b, ", (sp_int)-1"); }
     buf_puts(b, ", ");
-    emit_method_desc_args(c, mn2, t2, -1, method_sym_arg(c, mn2), 0, 0, b);
+    /* (the bound Method's receiver is obj, of the class its inspect names ahead of an inherited def's) */
+    TyKind bty = repr_of(c, argv[0]).as_ty;
+    emit_method_desc_args(c, mn2, t2, ty_is_object(bty) ? ty_object_class(bty) : -1, method_sym_arg(c, mn2), 0, 0, b);
     buf_puts(b, ")");
     { char _s[8 * 64 + 1]; int _fx = 0, _rs = 0, _rt = 0, _pf = 0, _prt = 0;
       int _ab = method_legacy_int_abi(c, t2, 1, _s, sizeof _s, &_fx, &_rs, &_rt);

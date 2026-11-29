@@ -16318,18 +16318,23 @@ static int emit_poly_str_upto(Compiler *c, int id, Buf *b) {
   char ex[48];
   if (argc == 2) snprintf(ex, sizeof ex, "sp_poly_truthy(_t%d[1])", tl);
   else snprintf(ex, sizeof ex, "0");
+  /* (downto: a String has none, and the kinds below walk down) */
+  const char *nm = nt_str(nt, id, "name");
+  int down = nm && sp_streq(nm, "downto");
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "if (sp_rbval_is_string(_t%d) || sp_poly_is_strbuf(_t%d)) { _t%d = 1;"
-                    " _t%d = sp_StrArray_from_string_range(sp_poly_recv_s(_t%d, \"upto\"), sp_poly_arg_str_chk(_t%d[0]), %s); }\n",
-             tr, tr, tx, ts, tr, tl, ex);
+  if (!down)
+    buf_printf(g_pre, "if (sp_rbval_is_string(_t%d) || sp_poly_is_strbuf(_t%d)) { _t%d = 1;"
+                      " _t%d = sp_StrArray_from_string_range(sp_poly_recv_s(_t%d, \"upto\"), sp_poly_arg_str_chk(_t%d[0]), %s); }\n",
+               tr, tr, tx, ts, tr, tl, ex);
+  else buf_puts(g_pre, "if (0) ;\n");
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "else if (_t%d.tag == SP_TAG_INT) { _t%d = 2;", tr, tx);
   if (argc == 2) buf_puts(g_pre, " sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 2, expected 1)\");");
   buf_printf(g_pre, " if (_t%d[0].tag == SP_TAG_BIGINT) _t%d = 3;", tl, tx);
   buf_printf(g_pre, " else if (_t%d[0].tag == SP_TAG_INT) _t%d = _t%d[0].v.i;"
-                    " else if (_t%d[0].tag == SP_TAG_FLT) _t%d = sp_flt_range_bound(_t%d[0].v.f, 1);"
+                    " else if (_t%d[0].tag == SP_TAG_FLT) _t%d = sp_flt_range_bound(_t%d[0].v.f, %d);"
                     " else sp_raise_cls(\"ArgumentError\", sp_sprintf(\"comparison of Integer with %%s failed\", sp_poly_cmp_err_repr(_t%d[0]))); }\n",
-             tl, th, tl, tl, th, tl, tl);
+             tl, th, tl, tl, th, tl, !down, tl);
   /* a Bignum counts boxed, compared by value (a limit that is no number
      is the comparison's ArgumentError) */
   emit_indent(g_pre, g_indent);
@@ -16339,7 +16344,7 @@ static int emit_poly_str_upto(Compiler *c, int id, Buf *b) {
              tr, tx, argc == 2 ? " sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 2, expected 1)\");" : "",
              tl, tl, tl, tl);
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "else sp_raise_nomethod(sp_nomethod_msg_args(\"upto\", _t%d, %d, _t%d));\n", tr, argc, tl);
+  buf_printf(g_pre, "else sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, %d, _t%d));\n", down ? "downto" : "upto", tr, argc, tl);
   int tc = ++g_tmp;
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "sp_RbVal _t%d = _t%d; SP_GC_ROOT_RBVAL(_t%d);\n", tc, tr, tc);
@@ -16352,13 +16357,18 @@ static int emit_poly_str_upto(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_PolyArray *_t%d = NULL; SP_GC_ROOT(_t%d);\n", tb, tb);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "if (_t%d == 3 && _t%d.tag == SP_TAG_BIGINT) { _t%d = sp_PolyArray_new(); while (sp_poly_cmp_ck(_t%d, _t%d[0]) <= 0)"
-                      " { sp_PolyArray_push(_t%d, _t%d); _t%d = sp_poly_add(_t%d, sp_box_int(1)); } }\n",
-               tx, tr, tb, tc, tl, tb, tc, tc, tc);
-    buf_printf(b, "sp_box_nullable_obj((void *)(_t%d == 1 ? sp_enum_step_labeled(sp_Enumerator_new_from(sp_box_nullable_obj((void *)_t%d, SP_BUILTIN_STR_ARRAY)), _t%d, \"upto\", _t%d, %d)"
-                  " : _t%d == 3 && _t%d.tag == SP_TAG_BIGINT ? sp_enum_step_labeled(sp_Enumerator_new_from(sp_box_poly_array(_t%d)), _t%d, \"upto\", _t%d, %d)"
-                  " : sp_int_step_enum((sp_Range){ .first = _t%d.v.i, .last = _t%d, .excl = 0 }, _t%d.v.i, \"upto\", _t%d[0])), SP_BUILTIN_ENUMERATOR)",
-               tx, ts, tr, tl, argc, tx, tr, tb, tr, tl, argc, tr, th, tr, tl);
+    buf_printf(g_pre, "if (_t%d == 3 && _t%d.tag == SP_TAG_BIGINT) { _t%d = sp_PolyArray_new(); while (sp_poly_cmp_ck(_t%d, _t%d[0]) %s 0)"
+                      " { sp_PolyArray_push(_t%d, _t%d); _t%d = %s(_t%d, sp_box_int(1)); } }\n",
+               tx, tr, tb, tc, tl, down ? ">=" : "<=", tb, tc, tc, down ? "sp_poly_sub" : "sp_poly_add", tc);
+    if (down)
+      buf_printf(b, "sp_box_nullable_obj((void *)(_t%d == 3 && _t%d.tag == SP_TAG_BIGINT ? sp_enum_step_labeled(sp_Enumerator_new_from(sp_box_poly_array(_t%d)), _t%d, \"downto\", _t%d, %d)"
+                    " : sp_int_step_enum(sp_range_new_step(_t%d.v.i, _t%d, 0, -1LL), _t%d.v.i, \"downto\", _t%d[0])), SP_BUILTIN_ENUMERATOR)",
+                 tx, tr, tb, tr, tl, argc, tr, th, tr, tl);
+    else
+      buf_printf(b, "sp_box_nullable_obj((void *)(_t%d == 1 ? sp_enum_step_labeled(sp_Enumerator_new_from(sp_box_nullable_obj((void *)_t%d, SP_BUILTIN_STR_ARRAY)), _t%d, \"upto\", _t%d, %d)"
+                    " : _t%d == 3 && _t%d.tag == SP_TAG_BIGINT ? sp_enum_step_labeled(sp_Enumerator_new_from(sp_box_poly_array(_t%d)), _t%d, \"upto\", _t%d, %d)"
+                    " : sp_int_step_enum((sp_Range){ .first = _t%d.v.i, .last = _t%d, .excl = 0 }, _t%d.v.i, \"upto\", _t%d[0])), SP_BUILTIN_ENUMERATOR)",
+                 tx, ts, tr, tl, argc, tx, tr, tb, tr, tl, argc, tr, th, tr, tl);
     return 1;
   }
   const char *p0o = block_param_name(c, block, 0);
@@ -16376,11 +16386,15 @@ static int emit_poly_str_upto(Compiler *c, int id, Buf *b) {
   /* the count past the start is checked against the room left (exact in
      unsigned once start <= limit), so a limit of 2**63-1 ends the loop where
      `start + count > limit` overflowed and went round again */
-  buf_printf(g_pre, "else if (_t%d == 2) { if (_t%d.v.i > _t%d || (uintptr_t)_t%d > (uintptr_t)_t%d - (uintptr_t)_t%d.v.i) break; _t%d = sp_box_int(_t%d.v.i + _t%d); }\n",
-             tx, tr, th, ti, th, tr, te, tr, ti);
+  if (down)
+    buf_printf(g_pre, "else if (_t%d == 2) { if (_t%d.v.i < _t%d || (uintptr_t)_t%d > (uintptr_t)_t%d.v.i - (uintptr_t)_t%d) break; _t%d = sp_box_int(_t%d.v.i - _t%d); }\n",
+               tx, tr, th, ti, tr, th, te, tr, ti);
+  else
+    buf_printf(g_pre, "else if (_t%d == 2) { if (_t%d.v.i > _t%d || (uintptr_t)_t%d > (uintptr_t)_t%d - (uintptr_t)_t%d.v.i) break; _t%d = sp_box_int(_t%d.v.i + _t%d); }\n",
+               tx, tr, th, ti, th, tr, te, tr, ti);
   emit_indent(g_pre, g_indent + 1);
-  buf_printf(g_pre, "else { if (sp_poly_cmp_ck(_t%d, _t%d[0]) > 0) break; _t%d = _t%d; _t%d = sp_poly_add(_t%d, sp_box_int(1)); }\n",
-             tc, tl, te, tc, tc, tc);
+  buf_printf(g_pre, "else { if (sp_poly_cmp_ck(_t%d, _t%d[0]) %s 0) break; _t%d = _t%d; _t%d = %s(_t%d, sp_box_int(1)); }\n",
+             tc, tl, down ? "<" : ">", te, tc, tc, down ? "sp_poly_sub" : "sp_poly_add", tc);
   if (p0) {
     char es[24]; snprintf(es, sizeof es, "_t%d", te);
     emit_iter_param_assign(c, block, p0o, p0, TY_POLY, es, g_pre, g_indent + 1);

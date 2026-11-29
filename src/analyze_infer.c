@@ -1297,14 +1297,20 @@ int an_blockless_tuples_kept(Compiler *c, int id) {
 /* `poly.upto(lim [, exclusive])` whose receiver may be a String at run
    time: a limit that is a String or boxed, or the exclusive flag only
    String#upto takes. Its own emitter tests the receiver's tag
-   (emit_poly_str_upto); with an Integer limit the Integer face keeps it. */
+   (emit_poly_str_upto); with an Integer limit the Integer face keeps it.
+   `poly.downto(lim)` with a limit that is boxed or a Bignum likewise: a
+   Bignum receiver walks down boxed, where the Integer face converted it
+   and raised RangeError (#12801). */
 int an_poly_str_upto(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
   int a = nt_ref(nt, id, "arguments"), an = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-  if (!name || !is_upto_name(name) || recv < 0 || an < 1 || an > 2) return 0;
+  /* (downto too, which a Bignum receiver walks the same way down: no
+     String#downto and no exclusive flag) */
+  int down = name && sp_streq(name, "downto");
+  if (!name || !(is_upto_name(name) || down) || recv < 0 || an < 1 || an > (down ? 1 : 2)) return 0;
   if (nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return 0;
   if (nt_call_has_block_arg(nt, id)) return 0;
   if (infer_type(c, recv) != TY_POLY || an_user_defines_or_reads(c, name)) return 0;

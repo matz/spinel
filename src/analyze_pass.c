@@ -14330,8 +14330,17 @@ static int bind_unnamed_method_args(Compiler *c, int id, BoxedCaps *cl) {
   if (cl->n < 0) {
     int cap = 0;
     cl->n = 0;
+    /* a capture its own invoking call consumes, `method(:kc).call(3)`, hands its Method on to no other call: that
+       call binds its target (bind_method_held_args), and no boxed or unnamed receiver holds it */
+    unsigned char *spent = calloc((size_t)nt->count + 1, 1);
+    if (!spent) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    NT_FOREACH_KIND(nt, NK_CallNode, k) {
+      int r = nt_ref(nt, k, "receiver");
+      const char *kn = nt_str(nt, k, "name");
+      if (r >= 0 && kn && is_method_invoke(kn)) spent[r] = 1;
+    }
     NT_FOREACH_KIND(nt, NK_CallNode, mn) {
-      if (!is_method_obj_call(c, mn)) continue;
+      if (spent[mn] || !is_method_obj_call(c, mn)) continue;
       if (cl->n == cap) {
         cap = cap ? cap * 2 : 8;
         cl->v = realloc(cl->v, sizeof *cl->v * (size_t)cap);
@@ -14339,6 +14348,7 @@ static int bind_unnamed_method_args(Compiler *c, int id, BoxedCaps *cl) {
       }
       cl->v[cl->n++] = (BoxedCap){mn, CAP_UNASKED, NULL};
     }
+    free(spent);
   }
   for (int j = 0; j < cl->n; j++) {
     int *held, nheld = boxed_cap_held(c, &cl->v[j], &held);

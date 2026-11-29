@@ -1,0 +1,31 @@
+[:pm, Object, 1, 2]
+[:pm, Object, 5, 6]
+"[:pm, Object, 7, 2] [:pm, Object, 8, 2]"
+[:py, Object, 0, 10]
+[[:py, Object, 1, 102], [:py, Object, 2, 103]]
+:broke
+[:py, Object, 3, -4]
+[:r_pm, 0, 0]
+[:r_pm, 5, 6]
+"[:r_pm, 7, 0] [:r_pm, 8, 0]"
+[:r_py, 0]
+[[:r_py, 1], [:r_py, 2]]
+[:r_py, 0]
+[:r_py, 3]
+[:pm, String, 1, 2]
+[:pm, String, 5, 6]
+"[:pm, String, 7, 2] [:pm, String, 8, 2]"
+[:py, String, 0, 10]
+[[:py, String, 1, 102], [:py, String, 2, 103]]
+:broke
+[:py, String, 3, -4]
+[:pm, Integer, 1, 2]
+[:pm, Integer, 5, 6]
+"[:pm, Integer, 7, 2] [:pm, Integer, 8, 2]"
+[:py, Integer, 0, 10]
+[[:py, Integer, 1, 102], [:py, Integer, 2, 103]]
+:broke
+[:py, Integer, 3, -4]
+[:pm, Object, 1, 2]
+:broke
+2

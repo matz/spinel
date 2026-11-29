@@ -3944,13 +3944,24 @@ static int split_arm_key(Compiler *c, const PolyPlan *arms, int k, int surface) 
   return surface && class_is_builtin_reopen(c, key) ? -1 : key;
 }
 
+/* The yielding top-level def a send split falls back to (CallPlan.send_fallback), through its proc form */
+static void emit_send_fallback_pf_call(Compiler *c, int id, Buf *b) {
+  emit_reopen_block_call(c, id, nt_ref(c->nt, id, "receiver"), cplan_user(c, id).send_fallback, NULL, b);
+}
+
 int emit_send_blind(Compiler *c, int id, Buf *b) {
-  if (nt_str(c->nt, id, "send_blind")) {
-    const CallPlan plan = cplan_user(c, id);
+  const CallPlan plan = cplan_user(c, id);
+  if (nt_str(c->nt, id, "send_blind") || plan.send_fallback >= 0) {
     /* (a yielding def has no function: the call is spliced where it stands) */
     if (plan.via == UC_SEND_BLIND && !c->scopes[plan.mi].yields) { emit_method_call(c, id, b); return 1; }
     int smi = plan.send_fallback;
     if (smi >= 0) {
+      /* (a block's `break` wraps the whole split first, both arms: emit_brk_wrapped_call
+         comes back here with the call as g_brk_skip_id) */
+      if (id != g_brk_skip_id && g_arm.send_split != id && call_breaks(c, id)) {
+        emit_brk_wrapped_call(c, id, b);
+        return 1;
+      }
       int srcv = nt_ref(c->nt, id, "receiver");
       /* A boxed receiver answers by its class at run time: one whose class
          defines the name takes the dispatch, any other reaches the top-level
@@ -4014,9 +4025,12 @@ int emit_send_blind(Compiler *c, int id, Buf *b) {
         buf_printf(b, "%sSP_BI_BOX(%s); }) : ({ ", dp.p ? dp.p : "", dv.p ? dv.p : "0");
         free(dp.p); free(dv.p);
         Buf mp, mb; memset(&mp, 0, sizeof mp); memset(&mb, 0, sizeof mb);
-        emit_split_pre(c, id, emit_method_call, &mp, &mb);
+        /* (a yielding def through its proc form, which answers in the call's boxed slot) */
+        int pf = c->scopes[smi].yields;
+        emit_split_pre(c, id, pf ? emit_send_fallback_pf_call : emit_method_call, &mp, &mb);
         buf_puts(b, mp.p ? mp.p : "");
-        emit_boxed_text(c, c->scopes[smi].ret, mb.p ? mb.p : "0", b);
+        if (pf) buf_puts(b, mb.p ? mb.p : "sp_box_nil()");
+        else emit_boxed_text(c, c->scopes[smi].ret, mb.p ? mb.p : "0", b);
         free(mp.p); free(mb.p);
         buf_puts(b, "; }))");
         view_unbind(sv_argov);

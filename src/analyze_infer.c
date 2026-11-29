@@ -9326,6 +9326,14 @@ static int infer_send_blind(Compiler *c, int id, int recv, const char *name, TyK
       }
     }
   }
+  /* (so does a public_send on a boxed self whose plan falls back to the top-level def) */
+  else if (recv >= 0 && nt_str(nt, id, "vis_enforce")) {
+    const CallPlan sp = cplan_user_fresh(c, id);
+    if (sp.send_fallback >= 0) {
+      an_user_call_record(c, id, sp.send_fallback, UC_POLY, -1);
+      *out = TY_POLY; return 1;
+    }
+  }
 
   return 0;
 }

@@ -2276,6 +2276,15 @@ static void cplan_resolve(Compiler *c, int id, CallPlan *p) {
       int mi = call_target(c, id, -1, name, CT_TOP, NULL);
       if (mi >= 0 && !c->scopes[mi].yields) p->send_fallback = mi;
     }
+    /* a public_send on a boxed self (a top-level def run on another object)
+       of a name a class of the program answers: a self of that class takes
+       its arm, any other the public top-level def, Object's, which the
+       lookup finds open to it (cplan_root_top_def) */
+    else if (recv >= 0 && nt_kind(c->nt, recv) == NK_SelfNode && comp_ntype(c, recv) == TY_POLY &&
+             nt_str(c->nt, id, "vis_enforce") && p->via == UC_POLY && p->mi >= 0 && name) {
+      int cell, tm = cplan_root_top_def(c, id, name, core_class_name(CORE_OBJECT), &cell);
+      if (tm >= 0 && !cell) p->send_fallback = tm;
+    }
     mtab_pop(c, mt_was);
   }
 }

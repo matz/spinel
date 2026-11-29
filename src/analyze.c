@@ -35897,7 +35897,9 @@ static int pf_scope_named(Compiler *c, const Scope *src, const char *name) {
 /* The yielding top-level defs called as functions outside a switch on
    self's class, marked in a table of the n0 scopes there are (the caller
    frees it): by a call on an explicit receiver the plan answers as a
-   reopening's, or by a super whose chain ends at one. */
+   reopening's, or falls back to where no class arm takes the receiver
+   (CallPlan.send_fallback, a call on self's too), or by a super whose chain
+   ends at one. */
 static char *pf_top_receiver_versions(Compiler *c, int n0) {
   const NodeTable *nt = c->nt;
   char *mark = calloc(n0 > 0 ? (size_t)n0 : 1, 1);
@@ -35912,10 +35914,12 @@ static char *pf_top_receiver_versions(Compiler *c, int n0) {
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *name = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
-    if (!name || recv < 0 || nt_kind(nt, recv) == NK_SelfNode) continue;
+    if (!name || recv < 0) continue;
     int tm = call_target(c, -1, -1, name, CT_TOP, NULL);
     if (tm < 0 || !c->scopes[tm].name || !anh_has(&yielding, c->scopes[tm].name)) continue;
     const CallPlan p = cplan_user_fresh(c, id);
+    if (p.send_fallback >= 0 && p.send_fallback < n0 && c->scopes[p.send_fallback].yields) mark[p.send_fallback] = 1;
+    if (nt_kind(nt, recv) == NK_SelfNode) continue;
     if (p.mi >= 0 && p.mi < n0 && cplan_root_reopen_call(c, id, &p) && c->scopes[p.mi].class_id < 0) mark[p.mi] = 1;
   }
   /* and a super whose chain ends at one: its method may run as a function

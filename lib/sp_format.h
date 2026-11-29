@@ -39,6 +39,7 @@ sp_Complex sp_complex_pow(sp_Complex a, sp_int e);
 sp_Complex sp_complex_pow_c(sp_Complex z, sp_Complex w);   /* z ** w (general) */
 sp_Complex sp_complex_pow_f(sp_Complex z, sp_float e);   /* z ** a real non-Integer e */
 sp_Complex sp_complex_fdiv(sp_Complex a, sp_Complex b);  /* Complex#fdiv by a Complex */
+double sp_int_fdiv(int64_t x, int64_t y);  /* Integer#fdiv by an Integer, as CRuby's */
 sp_Complex sp_complex_pow_rational(sp_Complex z, sp_Rational w);  /* z ** Rational (#2962) */
 sp_float sp_complex_abs(sp_Complex a);
 sp_Complex sp_complex_math_sqrt(sp_Complex a);   /* Math.sqrt of a Complex */

@@ -330,6 +330,57 @@ sp_Complex sp_complex_math_sqrt(sp_Complex a) {
   return c;
 }
 sp_bool sp_complex_eq(sp_Complex a, sp_Complex b) { return a.re == b.re && a.im == b.im; }
+/* Integer#fdiv of two Integers, as CRuby's rb_int_fdiv_double: the exact
+   quotient, not the receiver's double over the divisor's. Past 2**53 the
+   two are divided by their gcd first. A Fixnum (CRuby's, below 2**62) over
+   a divisor a double holds exactly, and a Bignum over a Fixnum, divide as
+   doubles; anything else is big_fdiv_int's quotient of the receiver scaled
+   to 128 bits by the divisor scaled to 64, made here one bit at a time and
+   rounded once: the top 54 bits are kept, the rest only tell whether any
+   is set. builtins/integer.rb's Integer#fdiv is the same for a typed
+   receiver. */
+static int sp_fdiv_accurate(uint64_t u) { return u < (UINT64_C(1) << 53); }
+static int sp_fdiv_fixnum(int64_t v) { return v >= -(INT64_C(1) << 62) && v < (INT64_C(1) << 62); }
+static int sp_fdiv_bits(uint64_t u) { return u ? 64 - __builtin_clzll(u) : 0; }
+double sp_int_fdiv(int64_t x, int64_t y) {
+  if (y == 0) return (double)x / (double)y;
+  uint64_t a = x < 0 ? -(uint64_t)x : (uint64_t)x, b = y < 0 ? -(uint64_t)y : (uint64_t)y;
+  int neg = (x < 0) != (y < 0);
+  if (!(sp_fdiv_accurate(a) && sp_fdiv_accurate(b))) {
+    uint64_t g0 = a, g1 = b;
+    while (g1) { uint64_t t = g0 % g1; g0 = g1; g1 = t; }
+    if (g0 > 1) { a /= g0; b /= g0; }
+  }
+  /* (the reduced operands keep their signs: a and b are at most 2**63) */
+  int xfix = x < 0 ? a <= (UINT64_C(1) << 62) : a < (UINT64_C(1) << 62);
+  int yfix = y < 0 ? b <= (UINT64_C(1) << 62) : b < (UINT64_C(1) << 62);
+  if (xfix && yfix && sp_fdiv_accurate(b)) {
+    double dx = (double)a, dy = (double)b;
+    return neg ? -(dx / dy) : dx / dy;
+  }
+  if (!xfix && yfix) {
+    double dx = (double)a, dy = (double)b;
+    return neg ? -(dx / dy) : dx / dy;
+  }
+  int k = 64 + sp_fdiv_bits(b) - sp_fdiv_bits(a);
+  uint64_t m = a / b, r = a % b;
+  int drop = 0, sticky = 0;
+  while (m >= (UINT64_C(1) << 54)) { sticky |= (int)(m & 1); m >>= 1; drop++; }
+  for (int i = 0; i < k; i++) {
+    int bit = r >= b - r;
+    r = bit ? r - (b - r) : r + r;
+    if (drop == 0 && m < (UINT64_C(1) << 53)) m = m + m + (uint64_t)bit;
+    else { drop++; sticky |= bit; }
+  }
+  if (m >= (UINT64_C(1) << 53)) {
+    int half = (int)(m & 1);
+    m >>= 1; drop++;
+    if (half && (sticky || (m & 1))) m++;
+  }
+  double v = ldexp((double)m, drop - k);
+  return neg ? -v : v;
+}
+
 /* Complex#fdiv by a Complex, as CRuby's f_divide with f_fdiv: Smith's method
    in Floats, whatever the classes of the parts */
 sp_Complex sp_complex_fdiv(sp_Complex a, sp_Complex b) {

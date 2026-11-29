@@ -257,8 +257,101 @@ class Integer
     # type to void, and every caller of `7.fdiv([1, 2])`-shaped code
     # failed to compile ("void value not ignored"). Added the missing
     # TY_FLOAT arm right next to the existing TY_INT/TY_BIGINT one.
-    if other.nil? || other == true || other == false || other.is_a?(Symbol) ||
-       other.is_a?(String) || other.is_a?(Array) || other.is_a?(Hash)
+    #
+    # By an Integer it is CRuby's int_fdiv (numeric.c, bignum.c): the exact
+    # quotient, not the receiver's Float over the divisor's. Where either is
+    # past 2**53 the two are divided by their gcd first. A Fixnum (CRuby's,
+    # below 2**62) over a divisor a Float holds exactly, and a Bignum over a
+    # Fixnum, divide as Floats; anything else is the Integer quotient of the
+    # receiver scaled to 128 to 192 bits by the divisor scaled to 64, which
+    # the Float conversion rounds once. The is_a? is the method's first
+    # test and the arm is written in it, as gcd's: a clone for another kind
+    # of argument then never types the arm.
+    if other.is_a?(Integer)
+      return self.to_f / other if other == 0
+      fixmax = 4611686018427387903
+      g = 1
+      unless self > -9007199254740992 && self < 9007199254740992 && other > -9007199254740992 && other < 9007199254740992
+        # (gcd negates -2**63, which an Integer that is not promoted cannot
+        # hold; its gcd with anything but itself is -2**62's)
+        mn = -9223372036854775807 - 1
+        return 1.0 if self == mn && other == mn
+        g = (self == mn ? -4611686018427387904 : self).gcd(other == mn ? -4611686018427387904 : other)
+      end
+      x = self.div(g)
+      y = other.div(g)
+      xfix = x >= -fixmax - 1 && x <= fixmax
+      yfix = y >= -fixmax - 1 && y <= fixmax
+      return x.to_f / y.to_f if xfix && yfix && y > -9007199254740992 && y < 9007199254740992
+      if !xfix && yfix
+        dx = x.to_f
+        return dx / y.to_f unless dx.infinite?
+      end
+      # (-2**63, whose abs an Integer that is not promoted cannot hold: over
+      # it the quotient is the receiver's Float scaled exactly, and its own
+      # over a divisor past Fixnum is twice -2**62's, the same scaled
+      # quotient one place higher)
+      return x.to_f / -9223372036854775808.0 if y == -9223372036854775807 - 1
+      return 2 * (-4611686018427387904).fdiv(y) if x == -9223372036854775807 - 1
+      neg = (x < 0) != (y < 0)
+      a = x.abs
+      b = y.abs
+      ey = b.bit_length - 64
+      ex = a.bit_length - 128
+      if ex > 64
+        ex -= 64
+      elsif ex > 0
+        ex = 0
+      end
+      if a.bit_length <= 63
+        # (floor(a * 2**k / d), one bit at a time: shifting the receiver to
+        # 128 bits overflows an Integer that is not promoted. d is the
+        # divisor, or past 63 bits the divisor scaled to 64. The top 54 bits
+        # are kept and the rest only tell whether any is set, which is all
+        # the Float conversion's rounding reads.)
+        if b.bit_length <= 63
+          d = b
+          k = ey - ex
+        else
+          d = (y >> ey).abs
+          k = -ex
+        end
+        m = a / d
+        r = a % d
+        drop = 0
+        sticky = false
+        while m >= 18014398509481984
+          sticky = true if m & 1 == 1
+          m >>= 1
+          drop += 1
+        end
+        k.times do
+          bit = r >= d - r
+          r = bit ? r - (d - r) : r + r
+          if drop == 0 && m < 9007199254740992
+            m = m + m + (bit ? 1 : 0)
+          else
+            drop += 1
+            sticky = true if bit
+          end
+        end
+        if m >= 9007199254740992
+          half = m & 1
+          m >>= 1
+          drop += 1
+          m += 1 if half == 1 && (sticky || m & 1 == 1)
+        end
+        v = Math.ldexp(m.to_f, drop + ex - ey)
+      else
+        # (a divisor scaled up is the receiver scaled down by as much:
+        # floor(floor(p / 2**s) / b) is floor(p / (b * 2**s)))
+        xs = ex != 0 ? x >> ex : x
+        q = ey < 0 ? (xs.abs >> -ey) / b : xs.abs / (y >> ey).abs
+        v = Math.ldexp(q.to_f, ex - ey)
+      end
+      neg ? -v : v
+    elsif other.nil? || other == true || other == false || other.is_a?(Symbol) ||
+          other.is_a?(String) || other.is_a?(Array) || other.is_a?(Hash)
       if other.nil? || other == true || other == false || other.is_a?(Symbol)
         raise TypeError, "#{other.inspect} can't be coerced into Integer"
       else
@@ -268,4 +361,5 @@ class Integer
       self.to_f / other
     end
   end
+
 end

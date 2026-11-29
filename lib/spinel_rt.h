@@ -8053,8 +8053,46 @@ static sp_float sp_poly_float_operand(sp_RbVal v) {
   return sp_poly_to_f(v);
 }
 /* Numeric#fdiv: both operands as Floats, always a Float result (#3767). */
+/* Integer#fdiv where either Integer is a Bignum, as CRuby's
+   rb_int_fdiv_double: divided by their gcd first, and then sp_int_fdiv's
+   where both fit in 64 bits; a Bignum over a Fixnum (below 2**62) divides
+   as doubles while the receiver's is finite; anything else is
+   big_fdiv_int's quotient of the receiver scaled to 128 to 192 bits by the
+   divisor scaled to 64 (both shifts floor, as Ruby's >>), converted with
+   one rounding. */
+static sp_float sp_bigint_fdiv(sp_Bigint *x, sp_Bigint *y) SP_COLD SP_NOINLINE;
+static sp_float sp_bigint_fdiv(sp_Bigint *x, sp_Bigint *y) {
+  if (sp_bigint_fits_int(x) && sp_bigint_fits_int(y)) return sp_int_fdiv(sp_bigint_to_int(x), sp_bigint_to_int(y));
+  sp_Bigint *g = sp_bigint_gcd(x, y);
+  if (!(sp_bigint_fits_int(g) && sp_bigint_to_int(g) <= 1)) { x = sp_bigint_div(x, g); y = sp_bigint_div(y, g); }
+  if (sp_bigint_fits_int(x) && sp_bigint_fits_int(y)) return sp_int_fdiv(sp_bigint_to_int(x), sp_bigint_to_int(y));
+  if (sp_bigint_fits_int(y)) {
+    int64_t iy = sp_bigint_to_int(y);
+    if (iy >= -(INT64_C(1) << 62) && iy < (INT64_C(1) << 62)) {
+      double dx = sp_bigint_to_double(x);
+      if (!isinf(dx)) return dx / (double)iy;
+    }
+  }
+  int64_t ey = (int64_t)sp_bigint_bit_length(sp_bigint_abs_v(y)) - 64;
+  if (ey) y = sp_bigint_shr(y, ey);
+  int64_t ex = (int64_t)sp_bigint_bit_length(sp_bigint_abs_v(x)) - 128;
+  if (ex > 64) ex -= 64;
+  else if (ex > 0) ex = 0;
+  if (ex) x = sp_bigint_shr(x, ex);
+  int neg = (sp_bigint_sign(x) < 0) != (sp_bigint_sign(y) < 0);
+  double d = sp_bigint_to_double(sp_bigint_div(sp_bigint_abs_v(x), sp_bigint_abs_v(y)));
+  int64_t e = ex - ey;
+  d = e > 4096 ? (d == 0.0 ? 0.0 : HUGE_VAL) : e < -4096 ? 0.0 : ldexp(d, (int)e);
+  return neg ? -d : d;
+}
 static sp_float sp_poly_fdiv(sp_RbVal a, sp_RbVal b) {
   { sp_RbVal _u; if (sp_poly_coerce_binop("fdiv", a, b, &_u)) return sp_poly_to_f(_u); }
+  /* (two Integers: the exact quotient, as the typed Integer#fdiv) */
+  if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return sp_int_fdiv(a.v.i, b.v.i);
+  if ((a.tag == SP_TAG_INT || a.tag == SP_TAG_BIGINT) && (b.tag == SP_TAG_INT || b.tag == SP_TAG_BIGINT) &&
+      !(b.tag == SP_TAG_INT && b.v.i == 0))
+    return sp_bigint_fdiv(a.tag == SP_TAG_INT ? sp_bigint_new_int(a.v.i) : (sp_Bigint *)a.v.p,
+                          b.tag == SP_TAG_INT ? sp_bigint_new_int(b.v.i) : (sp_Bigint *)b.v.p);
   /* sp_poly_numeric_p is int/float/bigint only, so a Rational receiver was
      turned away from a method it has -- by the guard of a function whose
      very next line knows how to divide one (sp_poly_to_f_with_rational). */

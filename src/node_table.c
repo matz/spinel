@@ -259,6 +259,9 @@ static int par_int_cmp(const void *a, const void *b) { int x = *(const int *)a, 
 /* id's list `was` is `now` (already written): a list rewritten mostly keeps
    its entries, so only the ones it gained or lost move */
 static void par_relist(NodeTable *nt, int id, const int *was, int wn, const int *now, int n) {
+  /* (an appended node taking a placed one, whether or not a parent map is kept) */
+  if (id >= nt->elab_mark)
+    for (int e = 0; e < n; e++) if (now[e] >= 0 && now[e] < nt->elab_mark) nt->elab_adopted = 1;
   if (!nt->par || (!wn && !n)) return;
   int *o = nt_alloc(sizeof(int) * ((size_t)wn + (size_t)n + 1)), *w = o + wn;
   if (wn) memcpy(o, was, sizeof(int) * (size_t)wn);

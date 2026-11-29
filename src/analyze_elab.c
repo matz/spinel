@@ -1114,15 +1114,20 @@ static LoadRecord *elab_fresh(Compiler *c) {
       unsigned char *out = calloc((size_t)(n ? n : 1), 1);
       int *todo = malloc(sizeof(int) * (size_t)(n ? n : 1)), ntodo = 0;
       if (!out || !todo) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-      for (int i = 0; i < c->nt->nelab_out; i++) if (c->nt->elab_out[i] >= 0 && c->nt->elab_out[i] < n) todo[ntodo++] = c->nt->elab_out[i];
+      /* (each node marked as it is queued, so the list holds each once) */
+      for (int i = 0; i < c->nt->nelab_out; i++) {
+        int x = c->nt->elab_out[i];
+        if (x >= 0 && x < n && !out[x]) { out[x] = 1; todo[ntodo++] = x; }
+      }
       while (ntodo > 0) {
         int x = todo[--ntodo];
-        if (out[x]) continue;
-        out[x] = 1;
-        for (int i = 0, nr = nt_num_refs(c->nt, x); i < nr; i++) { int ch = nt_ref_at(c->nt, x, i); if (ch >= 0 && ch < n && !out[ch]) todo[ntodo++] = ch; }
+        for (int i = 0, nr = nt_num_refs(c->nt, x); i < nr; i++) {
+          int ch = nt_ref_at(c->nt, x, i);
+          if (ch >= 0 && ch < n && !out[ch]) { out[ch] = 1; todo[ntodo++] = ch; }
+        }
         for (int i = 0, na = nt_num_arrs(c->nt, x); i < na; i++) {
           int m = 0; const int *ids = nt_arr_at(c->nt, x, i, &m);
-          for (int j = 0; j < m; j++) if (ids[j] >= 0 && ids[j] < n && !out[ids[j]]) todo[ntodo++] = ids[j];
+          for (int j = 0; j < m; j++) if (ids[j] >= 0 && ids[j] < n && !out[ids[j]]) { out[ids[j]] = 1; todo[ntodo++] = ids[j]; }
         }
       }
       free(todo);

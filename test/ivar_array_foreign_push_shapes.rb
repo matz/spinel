@@ -4,8 +4,9 @@
 # pushed element's own array kind, and the later merge unified two typed
 # kinds into the scalar poly box -- where sp_poly_shl coerced the foreign
 # element to the boxed array's kind. The pass consults the ivar's direct
-# writes first now. The conditional shape widens the aliased SOURCES, so
-# the push mutates the receiver's own array, not a rebuilt copy.
+# writes first now. The alias propagation (propagate_alias_widening) widens
+# the aliased SOURCES of a conditional, so the push mutates the receiver's
+# own array, not a rebuilt copy.
 class LitPush
   def initialize
     @a = [0]

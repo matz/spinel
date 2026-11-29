@@ -7085,6 +7085,22 @@ static inline int sp_poly_is_range_kind(int cls_id) {
   return cls_id == SP_BUILTIN_RANGE || cls_id == SP_BUILTIN_FLOAT_RANGE || cls_id == SP_BUILTIN_STR_RANGE ||
          cls_id == SP_BUILTIN_TIME_RANGE || cls_id == SP_BUILTIN_OBJ_RANGE;
 }
+/* String#byteslice with its one argument boxed (`s.byteslice(bp..)`, bp an
+   Integer the analysis cannot type: the Range is built boxed): a Range of
+   any kind slices by its ends, nil for a beginless or endless side, as the
+   typed Range row does (sp_str_byteslice_range); anything else is the
+   Integer form, converted as the Integer row converts it. The Integer row
+   took every boxed argument before, and a Range raised its TypeError. */
+static SP_UNUSED const char *sp_str_byteslice_poly(const char *s, sp_RbVal a) {
+  if (a.tag == SP_TAG_OBJ && a.v.p && sp_poly_is_range_kind(a.cls_id)) {
+    SP_GC_ROOT_RBVAL(a);
+    sp_RbVal lo = sp_poly_range_begin_v(a), hi = sp_poly_range_end_v(a);
+    int lo_none = lo.tag == SP_TAG_NIL, hi_none = hi.tag == SP_TAG_NIL;
+    return sp_str_byteslice_range(s, lo_none ? 0 : sp_poly_arg_int_chk(lo), hi_none ? 0 : sp_poly_arg_int_chk(hi),
+                                  sp_poly_range_exclude_end_p(a) != 0, lo_none, hi_none);
+  }
+  return sp_str_byteslice1(s, sp_poly_arg_int_chk(a));
+}
 /* `try_convert` on a class known only at run time: the argument when it
    already is one of that class, nil otherwise, which is what the typed
    emitters answer for a constant receiver; Integer takes a Float through

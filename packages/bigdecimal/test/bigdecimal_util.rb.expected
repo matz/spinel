@@ -1,0 +1,50 @@
+[0.1e1, 0.123456789e10, -0.5e1, 0.0, 0.0]
+[0.1e0, 0.1e0, 0.1e1, 0.3333333333333333e0, 0.333e0, -0.0, NaN, Infinity, 0.1e21, 0.15e-19, 0.12e3, 0.1e0]
+ArgumentError: precision too large.
+ArgumentError: negative precision
+[0.3e0, 0.1e1, 0.1234567891234567e9, 0.5e-323, 0.1797693134862315e309]
+[0.13e1, 0.1e1, 0.3e0, 0.3e0]
+[0.1e0, 0.2e1, 0.4e1, 0.12e0, 0.123456e1, 0.66667e0]
+[0.3333333333e0, 0.5e1, 0.123456e6, 0.123456e1, 0.123456e1, 0.33333e0, 0.25e0, 0.33333333333333333333333333333333e0, -0.3142857143e1]
+ArgumentError: can't omit precision for a Rational.
+ArgumentError: negative precision
+ArgumentError: negative precision
+TypeError: can't convert nil into BigDecimal
+TypeError: can't convert true into BigDecimal
+TypeError: can't convert Symbol into BigDecimal
+TypeError: can't convert Array into BigDecimal
+[0.12e2, 0.15e1]
+["#12", 0.12e2]
+["1d3", 0.1e4]
+["1D-2", 0.1e-1]
+["1_", 0.1e1]
+["1_000", 0.1e4]
+["1__0", "invalid value for BigDecimal(): \"1__0\""]
+["1_.5", "invalid value for BigDecimal(): \"1_.5\""]
+["1._5", "invalid value for BigDecimal(): \"1._5\""]
+["1.5_", "invalid value for BigDecimal(): \"1.5_\""]
+["1e1_0", 0.1e11]
+["1e_10", "invalid value for BigDecimal(): \"1e_10\""]
+["1e+", "invalid value for BigDecimal(): \"1e+\""]
+["+", "invalid value for BigDecimal(): \"+\""]
+[".", "invalid value for BigDecimal(): \".\""]
+["1.", 0.1e1]
+[".5", 0.5e0]
+["-.5e-1", -0.5e-1]
+["_1", "invalid value for BigDecimal(): \"_1\""]
+["1e", "invalid value for BigDecimal(): \"1e\""]
+["0x1A", "invalid value for BigDecimal(): \"0x1A\""]
+["1.2.3", "invalid value for BigDecimal(): \"1.2.3\""]
+["Inf", "invalid value for BigDecimal(): \"Inf\""]
+["nan", "invalid value for BigDecimal(): \"nan\""]
+["-NaN", "invalid value for BigDecimal(): \"-NaN\""]
+[" 1 ", 0.1e1]
+["NaN x", "invalid value for BigDecimal(): \"NaN x\""]
+["Infinity ", Infinity]
+["\t-Infinity\n", -Infinity]
+["1 2", "invalid value for BigDecimal(): \"1 2\""]
+[" -0 ", -0.0]
+[0.15e1, 0.0, 0.15e1, 0.12e2, 0.1e4, 0.1e1, -0.0, Infinity, NaN, 0.1e6, 0.1e1, 0.5e0, 0.5e1, -0.5e0, 0.1e6, 0.0, 0.0, -0.314e-1, 0.7e1, 0.12e1, 0.0, 0.1e1, 0.1e1, 0.0, Infinity, -Infinity, -0.0, -0.0, 0.0, 0.12e2, 0.1e4, 0.1e1, 0.15e1]
+[0.25e1, 0.0]
+["1.5", "0.000123", "100000000000000000000.0", "NaN", "-0.0", "Infinity", "12345.6789", "-7.0", "0.5", "-12.5", "123456789012345678901.5"]
+[true, 0.15e1]

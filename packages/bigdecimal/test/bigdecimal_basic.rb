@@ -1,8 +1,8 @@
 # The minimal BigDecimal (#4881): construction, the four operations with
 # BigDecimal, Integer and Float on either side, comparison, and the
 # conversions. The .expected file is CRuby's output with its own
-# bigdecimal; a quotient is compared through to_f, since CRuby picks the
-# division precision per operation.
+# bigdecimal; a quotient is compared through to_f (bigdecimal_arith.rb
+# compares quotients digit for digit).
 require "bigdecimal"
 
 a = BigDecimal("1.25")

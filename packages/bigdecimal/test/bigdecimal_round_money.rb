@@ -8,9 +8,7 @@ hours = 3
 p (BigDecimal(rate_cents.to_s) * hours).round(0, BigDecimal::ROUND_HALF_UP)
 
 seconds = 7260
-# The quotient is compared after an exact round(4): CRuby picks its own
-# division precision, the package carries DIV_DIGITS, and only the rounded
-# value is guaranteed to agree.
+# The quotient, rounded to 4 places and as a Float.
 p (BigDecimal(seconds.to_s) / 3600).round(4)
 p (BigDecimal(seconds.to_s) / 3600).to_f
 

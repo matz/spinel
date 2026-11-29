@@ -2300,6 +2300,12 @@ spinel: 1 refusal, nothing written
 == test/reject/table_loop_array_each_redefined.rb [promote] rc=1
 spinel: test/reject/table_loop_array_each_redefined.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
 spinel: 1 refusal, nothing written
+== test/reject/table_loop_array_entry_changed.rb [default] rc=1
+spinel: test/reject/table_loop_array_entry_changed.rb:7: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_array_entry_changed.rb [promote] rc=1
+spinel: test/reject/table_loop_array_entry_changed.rb:7: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: 1 refusal, nothing written
 == test/reject/table_loop_array_other_receiver.rb [default] rc=1
 spinel: test/reject/table_loop_array_other_receiver.rb:8: unsupported call: node N (CallNode `const_set`) recv=ConstantReadNode/ty49 argc=2 arg0ty6
 spinel: 1 refusal, nothing written

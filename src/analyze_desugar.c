@@ -37133,7 +37133,9 @@ static int attr_splat_expand(NodeTable *nt, SceConsts *x, int body, int i, int s
    Class.new(parent); const_set(name, klass)`) stays as written, where the
    copies' constants would hold the locals, not the class builders their
    writes must. Every name a const_set gives must be a literal once the
-   variables are the entry's (`n.gsub(/ /, "")` stays as written), none a
+   variables are the entry's (`n.gsub(/ /, "")` stays as written), a
+   variable that names one read and never called on (`n << "x"` would
+   change the entry, and the name with it), none a
    constant the program gives a value elsewhere (a `class M::One` ahead:
    const_set replaces it where a class definition would reopen it,
    ct_loop_consts_given_elsewhere), and the table's each must be the
@@ -37411,6 +37413,45 @@ static void dmu_fold_names(Compiler *c, int node) {
     free(ids);
   }
 }
+/* Mark in nameof[i] each of the block's variables names[i] read in the
+   name of a const_set under node (`const_set(n, ..)`, `"#{n}Error"`): the
+   variables whose entry a copy's name is */
+static void dmu_name_vars(const NodeTable *nt, int node, const char *const *names, int nn, int *nameof, int in_name) {
+  if (node < 0 || nt_kind(nt, node) == NK_DefNode) return;
+  NodeKind k = nt_kind(nt, node);
+  if (in_name && k == NK_LocalVariableReadNode) {
+    const char *vn = nt_str(nt, node, "name");
+    for (int i = 0; vn && i < nn; i++) if (sp_streq(vn, names[i])) nameof[i] = 1;
+    return;
+  }
+  if (k == NK_CallNode && nt_str(nt, node, "name") && sp_streq(nt_str(nt, node, "name"), "const_set")) {
+    int args = nt_ref(nt, node, "arguments"), an = 0;
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    if (an == 2) dmu_name_vars(nt, av[0], names, nn, nameof, 1);
+  }
+  for (int j = 0; j < nt_num_refs(nt, node); j++) dmu_name_vars(nt, nt_ref_at(nt, node, j), names, nn, nameof, in_name);
+  for (int j = 0; j < nt_num_arrs(nt, node); j++) {
+    int an = 0; const int *ids = nt_arr_at(nt, node, j, &an);
+    for (int m = 0; m < an; m++) dmu_name_vars(nt, ids[m], names, nn, nameof, in_name);
+  }
+}
+/* Is a variable marked in nameof the receiver of a call under node (`n <<
+   "x"` ahead of `const_set(n, ..)`: CRuby changes the entry, and the name
+   with it, where a copy would change a literal of its own)? */
+static int dmu_name_var_receiver(const NodeTable *nt, int node, const char *const *names, const int *nameof, int nn) {
+  if (node < 0 || nt_kind(nt, node) == NK_DefNode) return 0;
+  if (nt_kind(nt, node) == NK_CallNode) {
+    int r = nt_ref(nt, node, "receiver");
+    const char *vn = r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode ? nt_str(nt, r, "name") : NULL;
+    for (int i = 0; vn && i < nn; i++) if (nameof[i] && sp_streq(vn, names[i])) return 1;
+  }
+  for (int j = 0; j < nt_num_refs(nt, node); j++) if (dmu_name_var_receiver(nt, nt_ref_at(nt, node, j), names, nameof, nn)) return 1;
+  for (int j = 0; j < nt_num_arrs(nt, node); j++) {
+    int an = 0; const int *ids = nt_arr_at(nt, node, j, &an);
+    for (int m = 0; m < an; m++) if (dmu_name_var_receiver(nt, ids[m], names, nameof, nn)) return 1;
+  }
+  return 0;
+}
 /* The table's entry e, of its elements el[0..en), as the block's literals
    (lits[0]; lits[1] the value, for a Hash): 1, or 0 for a Hash's repeated
    key, which is one entry, where it was first written, with the value
@@ -37555,6 +37596,11 @@ static int dmu_unroll_one(Compiler *c, const int *recv_of, int n0, int body, int
      are the entry's, and none a constant the program gives a value
      elsewhere, else the loop stays as written */
   if (sets) {
+    /* a variable that names a constant is read, never called on: a call
+       may change the entry (`n << "x"`), and the name with it */
+    int nameof[2] = { 0, 0 };
+    dmu_name_vars(nt, bbody, names, rn, nameof, 0);
+    if (dmu_name_var_receiver(nt, bbody, names, nameof, rn)) { free(el); return 0; }
     char **cn = NULL; int ncn = 0, ok = 1;
     for (int e = 0; e < en && ok; e++) {
       int lits[2];

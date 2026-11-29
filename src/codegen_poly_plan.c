@@ -5543,8 +5543,10 @@ void emit_poly_last_default(Compiler *c, int id, int recv, const char *name, int
   int kept = emit_poly_builtin_default(c, id, recv, name, argc, argv, atmp, atmp_ty, ret, tv, tr, 1, b);
   if (g_plan_check)
     pa_observe(PA_TRIAL, PA_KEY_TRIAL + (done < 0 ? PT_DEFAULT_N : PT_DEFAULT0), -1, TY_UNKNOWN, kept);
-  if (!kept && done == 0)
-    buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", name, tv);
+  if (kept || done != 0) return;
+  buf_puts(b, " default:");
+  if (!emit_poly_default_gap(c, id, argc, argv, atmp, b))
+    buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", name, tv);
 }
 
 /* Does a call on a poly receiver re-enter as an Array call, its elements

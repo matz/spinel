@@ -26073,6 +26073,26 @@ static int emit_unrouted_gap(Compiler *c, int id, Buf *b) {
   if (!boxed) emit_raise_placeholder(c, id, b);
   return 1;
 }
+/* The fallback branch of a dispatch over self for a bare call (one the desugar gave its self, nt_receiverless_written)
+   that no arm's class answers: CRuby runs Kernel's method of the name there, which the plan answers as the gap main's
+   call is (cplan_unrouted's CU_GAP, emit_unrouted_gap), its operands read from the temps the dispatch holds. Writes
+   the branch's body; 0 where the plan answers otherwise. */
+int emit_poly_default_gap(Compiler *c, int id, int argc, const int *argv, const int *atmp, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || nt_kind(nt, recv) != NK_SelfNode || !nt_receiverless_written(nt, id) || nt_ref(nt, id, "block") >= 0 ||
+      (argc > 0 && !atmp) || g_n_argov + argc > MAX_ARG_OVERRIDE) return 0;
+  char own[160];
+  if (cplan_unrouted(c, id, own, sizeof own, NULL) != CU_GAP) return 0;
+  int slot = g_n_argov;
+  for (int a = 0; a < argc; a++) view_bind_temp(argv[a], atmp[a]);
+  Buf gb; memset(&gb, 0, sizeof gb);
+  int ok = emit_unrouted_gap(c, id, &gb);
+  view_unbind(slot);
+  if (ok) buf_printf(b, " (void)(%s); break;", gb.p);
+  free(gb.p);
+  return ok;
+}
 /* Call id emitted again with its receiver recv boxed (PB_SUBDISPATCH, the
    call plan's cplan_poly_sub): the poly dispatch picks the method by the
    value's class. */

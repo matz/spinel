@@ -1,0 +1,3 @@
+[:own, [:kb, 1]]
+[:other, NotImplementedError, "spinel: Kernel#binding is not supported"]
+[:main, NotImplementedError, "spinel: Kernel#binding is not supported"]

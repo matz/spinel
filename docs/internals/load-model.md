@@ -1051,7 +1051,21 @@ else arm's own super (`VK_SUPER`, or Kernel's text) resolves as the farthest
 version's would (`Scope.super_of`). A call of the name at a count no version
 takes asks the entry of no one arity, whose arms raise the ArgumentError each
 version meets (`ver_call_arity`), and a super's face asks the entry of no face
-where the else arm keeps the last version (`VK_KEEP`).
+where the else arm keeps the last version (`VK_KEEP`). Versions of more than
+one visibility ask the else arm too, with no visibility: what lies past them is
+found whatever theirs, but super's target or a reader, which answers only for
+their visibility, is not told, and the last is kept. Kernel's text, an `inspect`
+or `to_s` no version answers, is the else arm at any count and with a block
+(`VK_TEXT`): its super passes the call's arguments on, CRuby's ArgumentError for
+any (`BSUP_ARITY`), and a count only the run tells (a splat) is checked to be
+none first (`disp_when_fixed_arity`). A Method a capture makes of the entry
+where no version is live is Kernel's (`cplan_arm_text_else`, read by
+`cplan_arm_builtin` and `method_scope_arity`): its owner Kernel, no position,
+arity 0, its inspect `Host(Kernel)#inspect()`. Object's own public methods
+(`hash`, `frozen?`), past the farthest history of a class whose builtin root is
+Object, are the else arm too at a count their facts take (`VK_BUILTIN`,
+`ver_object_builtin_answers`), called on self, rather than the last version,
+whose visibility a later private def may give.
 
 A call that enforces visibility, where a version on the chain takes a
 visibility only the run tells (a word in a method body), takes the layer's

@@ -1110,7 +1110,8 @@ static int cplan_send_super_refused(Compiler *c, const Scope *s, const char *una
 static int cplan_super_text(Compiler *c, int id, const Scope *s0, const char *bowner) {
   const Scope *s = comp_super_site(c, s0);
   const char *nm = s->name ? comp_scope_def_name(c, s) : NULL;
-  if (!nm || s->is_cmethod || s->class_id < 0 || s->nparams != 0 || object_super_arm(nm) != OSA_TEXT) return BSUP_NONE;
+  if (!nm || s->is_cmethod || s->class_id < 0 || object_super_arm(nm) != OSA_TEXT) return BSUP_NONE;
+  if (nt_kind(c->nt, id) == NK_ForwardingSuperNode && s->nparams != 0) return BSUP_NONE;
   if (nt_kind(c->nt, id) == NK_SuperNode && nt_ref(c->nt, id, "arguments") >= 0) return BSUP_NONE;
   const ClassInfo *ci = &c->classes[s->class_id];
   if (comp_class_is_module(c, ci)) return BSUP_NONE;
@@ -14064,6 +14065,15 @@ static int ver_builtin_instance_answers(Compiler *c, int cls, const char *name, 
   if (!root || is_object_base_name(root) || !builtin_method_arity(root, name, &a)) return 0;
   return a == ar || (a < 0 && ar >= -a - 1);
 }
+/* ...or, for a class whose chain's builtin root is Object (no builtin class of its own above it) and has Kernel,
+   one of Object's own public methods every object answers (builtin_object_method_known), taking ar arguments by its
+   facts? (A Kernel row's name, private, is the row's: ver_kernel_row_behind) */
+static int ver_object_builtin_answers(Compiler *c, int cls, const char *name, int ar) {
+  const char *root = cls >= 0 ? cu_class_root(c, cls) : NULL, *le, *he;
+  int lo, hi;
+  return root && is_object_base_name(root) && !bop_kernel_answers(name, -1, 0) && elab_class_kernel(c, cls) == KERN_HAS &&
+         builtin_object_method_known(name) && builtin_class_arity_spec("Object", name, &lo, &hi, &le, &he) && ar >= lo && ar <= hi;
+}
 static int ver_builtin_chain(Compiler *c, int cls, int sg, const char *name, int ar, int blk) {
   if (sg && (bop_class_answers(name, ar, blk) || elab_record_class_of(c, cls) >= 0)) return 0;
   if (cls >= 0 && class_builtin_parent(c, cls) != builtin_class_at(CORE_OBJECT)->id) return 1;
@@ -14171,8 +14181,11 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
     same &= ver_same_source(c->nt, c->scopes[s].def_node, c->scopes[mi].def_node);
   }
   /* (an undef on the chain has run no more than the defs where no version has: the else arm is what the lookup finds
-     past all of them, as without one) */
-  if (q && nd && vis && !ver_builtin_chain(c, rcls, sg, name, ar, blk)) kind = ver_named_kind(q, rcls, sg, name, dto, nd, vs[nd - 1].hist, vs[0].v->vis, ar, blk, mm, 0);
+     past all of them, as without one. Versions of more than one visibility ask it with none, -1: what lies past
+     them is found whatever theirs, but a method behind them that answers only for their visibility, super's
+     or a reader's, is not told, and the last is kept) */
+  if (q && nd && (vis || !ct_versioned_string_reader(c, rcls, sg, name)) && !ver_builtin_chain(c, rcls, sg, name, ar, blk))
+    kind = ver_named_kind(q, rcls, sg, name, dto, nd, vs[nd - 1].hist, vis ? vs[0].v->vis : -1, ar, blk, mm, 0);
   /* (on a reopened builtin's instance side, a method the builtin itself
      has: with no version run, the builtin's own, #11819) */
   else if (q && nd && ar >= 0 && ct_versioned_string_reader(c, rcls, sg, name)) kind = VK_BUILTIN;
@@ -14677,6 +14690,12 @@ static int super_entry_arms(Compiler *c, int e, int *out, int *tests) {
   }
   return n;
 }
+/* See call_plan.h. (Scope.super_of: the else arm's super, VK_SUPER's or VK_TEXT's, ver_entry_make; VK_SUPER's
+   reaches a method of the program) */
+int cplan_arm_text_else(Compiler *c, int arm) {
+  const Scope *m = arm >= 0 ? &c->scopes[arm] : NULL;
+  return m && m->entry == ENTRY_DISPATCH && m->super_of && cplan_super_target(c, -1, m, NULL) < 0;
+}
 /* See call_plan.h. */
 int cplan_arm_builtin(Compiler *c, int arm, const char **owner, int *pos_nil) {
   /* (a proc-form clone, the function a Method of a yielding method holds, answers as its method: Scope.pf_source) */
@@ -14685,6 +14704,7 @@ int cplan_arm_builtin(Compiler *c, int arm, const char **owner, int *pos_nil) {
   const char *name = m ? comp_scope_user_name(m) : NULL;
   int is = m && m->super_behind && cplan_super_target(c, -1, m, NULL) < 0 &&
            !guard_behind_finds_none(c, arm, m->class_id, m->is_cmethod, name);
+  is |= cplan_arm_text_else(c, arm);
   const char *bo = is ? comp_super_bowner(c, m, name) : NULL;
   if (owner) *owner = bo;
   if (pos_nil) *pos_nil = 0;
@@ -15103,7 +15123,9 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
   switch (w->els) {
   case VK_SUPER: return disp_super_call(nt, w->ar, w->blk);
   case VK_NOOP: return nt_new_node(nt, "NilNode");
-  case VK_TEXT: return disp_super_call(nt, 0, 0);
+  /* (Kernel's, which takes no argument: CRuby's ArgumentError for any, BSUP_ARITY, and for a count the run gives where
+     it is not none, disp_when_fixed_arity) */
+  case VK_TEXT: return w->ar < 0 ? disp_when_fixed_arity(c, disp_super_call(nt, 0, 0), 0, 0) : disp_super_call(nt, w->ar, 0);
   case VK_MM: comp_sym_intern(c, name); return disp_method_missing_call(nt, name, w->ar, w->blk);   /* (its Symbol, made after the literals were interned) */
   case VK_CELL: {
     /* (a Kernel row's name in a class that has Kernel where a cell says so: the row where a cell of its chain is set,
@@ -15135,7 +15157,8 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
     /* (an instance side's, a Kernel row's, private: called without a
        receiver; a reopened builtin's own public method, on self) */
     int str_reader = ct_versioned_string_reader(c, w->cls, sg, name);
-    int own = !sg && w->cls >= 0 && w->ar >= 0 && !bop_kernel_answers(name, -1, 0) && ver_builtin_instance_answers(c, w->cls, name, w->ar);
+    int own = !sg && w->cls >= 0 && w->ar >= 0 && !bop_kernel_answers(name, -1, 0) &&
+              (ver_builtin_instance_answers(c, w->cls, name, w->ar) || ver_object_builtin_answers(c, w->cls, name, w->ar));
     int ar = bare ? (str_reader ? string_boxed_reader_arity(name) : 0) : w->ar;
     int call = sg || own || str_reader ? disp_self_call(nt, name, ar, w->blk)
                                       : disp_forward_call(nt, name, w->ar, w->blk);
@@ -15324,7 +15347,7 @@ static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *na
     mtab_leave(c);
     return sc >= 0 && sv == vis ? VK_SUPER : VK_KEEP;
   }
-  if (!sg && cls >= 0 && !ar && !blk && (is_inspect_name(name) || is_to_s_name(name)) && builtin_every_object_answers(name, 0)) return VK_TEXT;
+  if (!sg && cls >= 0 && ar >= -1 && (is_inspect_name(name) || is_to_s_name(name)) && builtin_every_object_answers(name, 0)) return VK_TEXT;
   /* (a record class's own builtin takes `*r, **k` passed on too: ar -1) */
   if (sg && cls >= 0 && ((ar >= 0 && bop_class_answers(name, ar, blk)) || elab_record_cmethod(c, cls, name))) return VK_BUILTIN;
   /* (an instance-side name a Kernel row answers behind the versions: the row, called without a receiver at ar arguments,
@@ -15338,6 +15361,8 @@ static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *na
   /* (an instance-side method of the builtin a reopened class stands for:
      with no version run, the builtin's own, #11819) */
   if (!sg && cls >= 0 && ar >= 0 && ver_builtin_instance_answers(c, cls, name, ar)) return VK_BUILTIN;
+  /* (...and Object's own, public, past the farthest history: with no version run, the builtin's on self) */
+  if (!sg && cls >= 0 && ar >= 0 && last >= nc - 1 && ver_object_builtin_answers(c, cls, name, ar)) return VK_BUILTIN;
   if (!bare && cplan_other_answers(c, cls, sg, name, 1)) return VK_KEEP;
   if (par >= 0 && !sg && !ar && !blk) {
     mtab_enter(c);   /* (entry construction: an attribute reader the parent's chain holds, and the visibility its table gives it) */

@@ -2759,6 +2759,8 @@ int method_scope_arity(Compiler *c, int target, int *out) {
     const char *owner = nt_str(nt, dn, "bam_owner"), *name = nt_str(nt, dn, "bam_sym");
     if (owner && name && builtin_method_arity(owner, name, out)) return 1;
   }
+  /* (an entry whose else arm runs Kernel's text, whose Method there is Kernel's, cplan_arm_text_else: none) */
+  if (cplan_arm_text_else(c, target)) { *out = 0; return 1; }
   /* A receiverless Kernel wrapper (`method(:String)`) has no receiver class to
      key on, but its one declared parameter IS a real argument, so the wrapper
      shape under-reports the builtin's arity. Read the builtin's real arity off

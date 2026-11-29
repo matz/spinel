@@ -305,6 +305,8 @@ static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, cons
     if (os >= 0 && c->scopes[os].class_id >= 0) { owci = c->scopes[os].class_id; ali = 1; }
   }
   int asg = 0, ah = mn >= 0 && !unbound ? method_obj_alias_owner(c, mn, &asg) : -1;
+  const char *bo = NULL;
+  if (cplan_arm_text_else(c, mi)) (void)cplan_arm_builtin(c, mi, &bo, NULL);
   if (owci >= 0) {
     ow = method_desc_class_name(c, owci);
     if (m->is_cmethod && om < 0) sep = '.';
@@ -319,6 +321,10 @@ static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, cons
     if (ali && rc >= 0 && rc != owci && alias_orig_replaced(c, m, owci, orig)) buf_printf(&d, "(%s)", ow);
     else if (rc >= 0 && rc != ah) buf_printf(&d, "(%s)", method_desc_class_name(c, ah));
   }
+  /* (Kernel's text a version entry's else arm runs, cplan_arm_text_else: the builtin's Method, its owner after the
+     receiver's class) */
+  else if (bo && !unbound && rc >= 0) buf_printf(&d, "%s(%s)", method_desc_class_name(c, rc), bo);
+  else if (bo) buf_puts(&d, bo);
   else if (om >= 0 && !unbound && rc >= 0)
     buf_printf(&d, m->is_cmethod ? "#<Class:%s>(%s)" : "%s(%s)", method_desc_class_name(c, rc), ow);
   /* ...and a bound Method of an alias's copy names the receiver's class ahead of the def's */
@@ -355,7 +361,7 @@ static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, cons
     buf_printf(&d, "%s&%s", m->nparams ? ", " : "", (blv ? lv_wname(blv) : m->blk_param));
   }
   buf_puts(&d, ")");
-  int ln = scope_def_line(c, m);
+  int ln = bo ? 0 : scope_def_line(c, m);
   if (ln > 0) buf_printf(&d, " %s:%d", scope_def_file(c, m), ln);
   buf_puts(&d, ">");
   emit_str_literal(b, d.p);

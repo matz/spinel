@@ -1,0 +1,22 @@
+eff 3
+eff 4
+["undefined method 'sy' for an instance of Integer", "undefined method 'sy' for an instance of Integer", "undefined method 'sy' for an instance of Integer"]
+eff 3
+eff 4
+eff 3
+eff 4
+["private method 'sy' called for an instance of Integer", "private method 'sy' called for an instance of Integer", "private method 'sy' called for an instance of Integer"]
+["private method 'sy' called for an instance of String", "private method 'sy' called for an instance of String", "private method 'sy' called for an instance of String"]
+eff 3
+eff 4
+eff 3
+eff 4
+eff 3
+eff 4
+["wrong number of arguments (given 2, expected 1)", "wrong number of arguments (given 0, expected 1)", [:sy, Integer, 6]]
+["wrong number of arguments (given 2, expected 1)", "wrong number of arguments (given 0, expected 1)", [:sy, String, 6]]
+["wrong number of arguments (given 2, expected 1)", "wrong number of arguments (given 0, expected 1)", [:sy, NilClass, 6]]
+"wrong number of arguments (given 2, expected 1)"
+"wrong number of arguments (given 2, expected 1)"
+"wrong number of arguments (given 0, expected 1)"
+[:a, 1]

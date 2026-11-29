@@ -11588,8 +11588,11 @@ static int bam_variadic_kernel(const NodeTable *nt, const Scope *m) {
    parameters are its call's arguments one for one: it forwards them to
    versions that all take the same count, so that count is judged here.
    Conditional dispatchers likewise expose real positional arguments; their
-   synthesized names do not exempt callers from the argument contract. */
+   synthesized names do not exempt callers from the argument contract. A
+   yielding method's proc-form clone is judged as the method it was cloned
+   from: a version entry's clone is no entry of its own. */
 static int arity_unjudged(Compiler *c, Scope *m) {
+  if (m->pf_source > 0 && &c->scopes[m->pf_source - 1] != m) return arity_unjudged(c, &c->scopes[m->pf_source - 1]);
   if (m->entry || arity_conditional_dispatch(c, m) || method_is_sym_proc(c, m)) return 0;
   if (m->cs_synth) return 1;
   for (int i = arity_recv_slot(c, m); i < m->nparams; i++)

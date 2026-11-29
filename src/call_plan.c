@@ -4744,6 +4744,7 @@ static int new_init_absent(Compiler *c, int id, int ci, const char *name) {
    never runs. 1 where the entry is made and the construction may meet
    none (*pmi, *par: the table's initialize and the count, for the note). */
 static void ver_absent_note(Compiler *c, int rcls, int sg, const char *name, int mi, int ar, int mm, int span, int face);
+static int ver_ctor_may_build(Compiler *c, int id, int ci);
 /* (the window's part: may construction id of class ci run where no initialize of the program's is made yet) */
 static int new_init_meets_none(Compiler *c, int id, int ci) {
   const LrDef *ds[VER_MAX_ARMS];
@@ -4849,9 +4850,10 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
        after it, as `E.exception` and `E.send(:new)` become `new`, whose
        window spans versions asks the entry of its count, as such a call
        does (call_target): one whose else arm answers for none where it may
-       run before any version, new_init_none_note) */
+       run before any version, new_init_none_note); not for an arm of a
+       class the construction never builds, whose entry nothing reaches */
     const Scope *in = m->why == MLW_MANY && c->ver_built ? comp_scope_of(c, id) : NULL;
-    if (in && comp_scope_may_run(c, (int)(in - c->scopes)) && is_initialize_name(name) && ver_ctor_count(c, id) != -2) {
+    if (in && comp_scope_may_run(c, (int)(in - c->scopes)) && is_initialize_name(name) && ver_ctor_count(c, id) != -2 && ver_ctor_may_build(c, id, ci)) {
       int ar = ver_call_arity(c, id, ci, 0, name, tm);
       if (ver_entry_ix(c, VER_ENTRY_CHAIN, 0, ci, 0, name, ar, VF_NONE) < 0)
         ver_absent_note(c, ci, 0, name, tm, ar, 0, !new_init_meets_none(c, id, ci), VF_NONE);
@@ -4914,16 +4916,11 @@ int cplan_init_call_void(Compiler *c, int id) {
    that holds it (a chain of one each, a subclass's over its parent's, is
    the table's to answer), and the constructions asked an entry over the
    versions (ver_entries_build)? Not an arm for a class the construction
-   never builds (ver_ctor_builds): the arms of a `new` on a Class value
+   never builds (ver_ctor_may_build): the arms of a `new` on a Class value
    cover every class (cplan_new_arm_initialize). */
-enum { VCB_NONE, VCB_CLASS, VCB_DYNAMIC, VCB_RAISE };   /* (ver_ctor_classes) */
-static int ver_ctor_classes(Compiler *c, int id, int *own);
-static int ver_ctor_builds(Compiler *c, int id, int ck, int own, int k);
 static int ctor_init_unfit(Compiler *c, int id, int ci, int initm) {
   MethodLookup ml = { .def_class = -1 };
-  if (id < 0 || initm < 0 || ver_plain_arity(c, initm, 0) == c->scopes[initm].nparams) return 0;
-  int own = -1, ck = ver_ctor_classes(c, id, &own);
-  if (ck != VCB_NONE && !ver_ctor_builds(c, id, ck, own, ci)) return 0;
+  if (id < 0 || initm < 0 || ver_plain_arity(c, initm, 0) == c->scopes[initm].nparams || !ver_ctor_may_build(c, id, ci)) return 0;
   if (cplan_hook_target(c, id, ci, "initialize", &ml) != initm || ml.kind != ML_TABLE || ml.why == MLW_HELD) return 0;
   ElabVersion vs[VER_MAX_ARMS];
   if (elab_history_versions(c, ml.def_class >= 0 ? ml.def_class : ci, 0, "initialize", vs, VER_MAX_ARMS) < 2) return 0;
@@ -20862,6 +20859,7 @@ static void ver_main_undef_guards(Compiler *c) {
   free(at);
   free(par);
 }
+enum { VCB_NONE, VCB_CLASS, VCB_DYNAMIC, VCB_RAISE };
 /* Which classes construction id (ver_ctor_count), one with no block, may
    build, for the entries' build to ask: VCB_CLASS, the one *own a constant
    or a raise of one names (-1 for none of the program's); VCB_DYNAMIC, a
@@ -20883,6 +20881,12 @@ static int ver_ctor_classes(Compiler *c, int id, int *own) {
 /* ...and does it build class k there (ck, own: ver_ctor_classes)? */
 static int ver_ctor_builds(Compiler *c, int id, int ck, int own, int k) {
   return ck == VCB_CLASS ? k == own : ck == VCB_RAISE ? class_is_exc_subclass(c, k) : ck == VCB_DYNAMIC && dynamic_new_may_reach(c, id, k);
+}
+/* May call id build class ci: yes for a call no construction form the
+   entries' build knows (VCB_NONE), which the table answers */
+static int ver_ctor_may_build(Compiler *c, int id, int ci) {
+  int own = -1, ck = ver_ctor_classes(c, id, &own);
+  return ck == VCB_NONE || ver_ctor_builds(c, id, ck, own, ci);
 }
 static int ver_cells_reader(Compiler *c, int id, int written, const char **qm, int *mask);
 void ver_entries_build(Compiler *c) {

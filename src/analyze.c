@@ -16827,7 +16827,7 @@ static int te_tail_is_value(const TeCtx *x, int n);
    the iterator (every shape: if, unless, case, case/in, begin, the rescue
    modifier, `||` and `&&`, parentheses and a `return`'s value); a `return`
    that hands out several values is judged by its first. A return before the
-   tail is not a value position: te_guard_value reads those. */
+   tail is not a value position: te_block_return_value scans those. */
 static int te_value_leaf(const TeCtx *x, int n) {
   const NodeTable *nt = x->c->nt;
   switch (nt_kind(nt, n)) {
@@ -16868,64 +16868,9 @@ static int te_tail_leaf(const VpLeaf *leaf, void *ud) {
   }
   return leaf->kind == VPK_EXPR && te_value_leaf(x, leaf->node);
 }
-/* A `return v`, `if` or `unless` among the statements before the last of a
-   list answers a value too (the guard `return @cache if @cache`), and so
-   does a return inside a case, a case/in or a begin among them. The lists
-   read are those the tail reaches: through if, unless, parentheses, the
-   clauses of a case or a case/in and its else, the body, the rescue
-   clauses and the else of a begin, and a `return`'s value. A return in a
-   block is not read. */
-static int te_guard_value(const TeCtx *x, int n) {
-  const NodeTable *nt = x->c->nt;
-  for (;;) {
-    switch (nt_kind(nt, n)) {
-      case NK_StatementsNode: {
-        int bn = 0; const int *bb = nt_arr(nt, n, "body", &bn);
-        if (bn <= 0) return 0;
-        for (int i = 0; i < bn - 1; i++) {
-          NodeKind k = nt_kind(nt, bb[i]);
-          if (k == NK_ReturnNode || k == NK_IfNode || k == NK_UnlessNode) {
-            if (te_tail_is_value(x, bb[i])) return 1;
-          }
-          else if ((k == NK_CaseNode || k == NK_CaseMatchNode || k == NK_BeginNode) &&
-                   te_guard_value(x, bb[i]))
-            return 1;
-        }
-        n = bb[bn - 1];
-        continue;
-      }
-      case NK_IfNode: case NK_UnlessNode:
-        if (te_guard_value(x, nt_ref(nt, n, "statements"))) return 1;
-        n = nt_ref(nt, n, nt_kind(nt, n) == NK_IfNode ? "subsequent" : "else_clause");
-        continue;
-      case NK_CaseNode: case NK_CaseMatchNode: {
-        int cn = 0; const int *cv = nt_arr(nt, n, "conditions", &cn);
-        for (int i = 0; i < cn; i++)
-          if (te_guard_value(x, nt_ref(nt, cv[i], "statements"))) return 1;
-        n = nt_ref(nt, n, "else_clause");
-        continue;
-      }
-      case NK_BeginNode:
-        if (te_guard_value(x, nt_ref(nt, n, "statements"))) return 1;
-        for (int r = nt_ref(nt, n, "rescue_clause"); r >= 0; r = nt_ref(nt, r, "subsequent"))
-          if (te_guard_value(x, nt_ref(nt, r, "statements"))) return 1;
-        n = nt_ref(nt, n, "else_clause");
-        continue;
-      case NK_ElseNode: n = nt_ref(nt, n, "statements"); continue;
-      case NK_ParenthesesNode: n = nt_ref(nt, n, "body"); continue;
-      case NK_ReturnNode: {
-        int a = nt_ref(nt, n, "arguments");
-        int ac = 0; const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
-        return ac > 0 && te_tail_is_value(x, av[0]);
-      }
-      default: return 0;
-    }
-  }
-}
 static int te_tail_is_value(const TeCtx *x, int n) {
   if (n < 0) return 0;
-  return for_each_value_position(x->c->nt, n, VP_FOLLOW_RETURN | VP_AND_LEFT | VPS_ALL, te_tail_leaf, (void *)x) ||
-         te_guard_value(x, n);
+  return for_each_value_position(x->c->nt, n, VP_FOLLOW_RETURN | VP_AND_LEFT | VPS_ALL, te_tail_leaf, (void *)x);
 }
 
 /* Is `call` the value of a `return` guarded by block_given? alone at the top
@@ -17051,10 +16996,12 @@ static int desugar_scan_enum_consumer(Compiler *c, int te) {
   return 1;
 }
 
-/* A `return v` written inside a block of the method (`@a.each { |x| return x
-   if yield(x) > 1 }`) leaves the method with a value, which neither the tail
-   nor the statements before it show (te_guard_value reads no block): the
-   block form answers it as much as a value tail does. */
+/* A `return v` anywhere in the method's own scope but the tail -- a guard
+   before the last statement (`return @cache if @cache`), one in a block
+   (`@a.each { |x| return x if yield(x) > 1 }`) -- leaves the method with a
+   value the tail does not show: the block form answers it as much as a value
+   tail does. Every return of the scope is judged by its first value, so a
+   guard that only writes (`@count = 0 if @reset`) is no value. */
 static int te_block_return_value(const TeCtx *x, int si) {
   Compiler *c = x->c;
   const NodeTable *nt = c->nt;

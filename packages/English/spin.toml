@@ -1,0 +1,4 @@
+[package]
+name = "English"
+
+# Pre-installed spin package: ships with the compiler, versioned with it.

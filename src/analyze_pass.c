@@ -23750,6 +23750,15 @@ static void cr_mark_implied(Compiler *c, char ***out, int *n, int *cap, const ch
       snprintf(mark, sizeof mark, "\x01%d", mi);
       cr_add_name(out, n, cap, mark);
     }
+  /* (the runtime's key-hash hook runs the entry the plan made of a class's hash, cplan_hook_entry: it is a caller
+     of that entry, which a hashed key of the class's reaches) */
+  for (int k = 0; is_hash_name(name) && k < c->nclasses; k++) {
+    int e = cplan_hook_entry(c, k, name, 0);
+    char mark[24];
+    if (e < 0) continue;
+    snprintf(mark, sizeof mark, "\x01%d", e);
+    cr_add_name(out, n, cap, mark);
+  }
 }
 
 static void cr_collect_implied(Compiler *c, const NodeTable *nt, int id, char ***out, int *n, int *cap) {

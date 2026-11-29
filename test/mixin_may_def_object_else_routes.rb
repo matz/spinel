@@ -49,3 +49,20 @@ v = [g, OtherG.new][ARGV.size % 1]
 p x == v.hash, x == 7, v.hash == 9, {g => 1}[g]
 class HostG; def hash = 9; end
 p g.hash, v.hash
+# a Hash key of a subclass's instance beside one of the class, whose
+# hash only the runtime's hook runs
+module DH; end
+class HostH; include DH; end
+begin
+  raise "skip" if ARGV.size < 3
+  z = [(module DH; def hash = 7; end; 0)]
+rescue
+end
+hh = HostH.new
+class SubH < HostH; end
+sh = SubH.new
+xs = sh.hash
+kh = {sh => 1, hh => 2}
+p kh[sh], kh[hh], xs == sh.hash, [sh, sh].uniq.size
+class HostH; def hash = 9; end
+p kh[sh], sh.hash, {sh => 3}[sh]

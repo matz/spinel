@@ -6,31 +6,37 @@
 # only grows past that under --int-overflow=promote; this works in every mode.
 #
 # Covered: BigDecimal(Integer), BigDecimal(String) (decimal and exponent
-# forms), + - * / with a BigDecimal, Integer or Float on either side,
-# comparison (<=>, ==, <, >, clamp through Comparable), -@, abs, zero?,
-# negative?, positive?, to_f, to_i, to_s / inspect in CRuby's "0.xxxen"
+# forms, "NaN", "Infinity", "+Infinity", "-Infinity", and a signed zero),
+# BigDecimal(Float) with no precision, + - * / with a BigDecimal, Integer
+# or Float on either side, comparison (<=>, ==, <, <=, >, >=, clamp through
+# Comparable), -@, abs, zero?, nonzero?, negative?, positive?, nan?,
+# infinite?, finite?, sign (the SIGN_* constants), BigDecimal::NAN and
+# BigDecimal::INFINITY, to_f, to_i, to_s / inspect in CRuby's "0.xxxen"
 # form, Math.sqrt through to_f (a Float, as in CRuby), the seven rounding
 # constants (ROUND_UP, ROUND_DOWN, ROUND_HALF_UP, ROUND_HALF_DOWN,
 # ROUND_HALF_EVEN, ROUND_CEILING, ROUND_FLOOR, with CRuby's integer values)
 # and #round(n) / #round(n, mode) for a constant or its Symbol, and #floor,
-# #ceil and #truncate with or without n. Every mode
-# is computed on the digit array, so it is exact and never goes through a
-# Float.
+# #ceil and #truncate with or without n. Every mode is computed on the
+# digit array, so it is exact and never goes through a Float.
 #
 # Division carries DIV_DIGITS significant digits, rounding half up (CRuby's
 # default mode). CRuby picks the precision per operation from the operands'
 # sizes; to_f of a result agrees with CRuby's to the Float's precision, not
 # necessarily in the last decimal digit of to_s.
 #
-# Not yet: a Float argument to BigDecimal() (CRuby requires a precision for
-# it), precision arguments, #sqrt, NaN and Infinity. BigDecimal.mode and the
-# rounding_mode accessors are absent, so the default mode (half up) is the
-# only one #round uses when no mode is given; the `half:` keyword form
-# (round(half: :even)) is not modelled. A BigDecimal result of rounding a
-# negative value down to zero is CRuby's signed -0.0, which sign*mantissa
-# cannot represent, so #round raises there rather than answer +0.0. Without
-# Infinity, a division by zero raises ZeroDivisionError where CRuby's
-# default mode answers Infinity.
+# NaN, the two infinities and -0 follow CRuby's default exception mode, in
+# which none of them raises: 1 / 0 is Infinity, 0 / 0 and Infinity -
+# Infinity are NaN, NaN compares unequal to everything (<=> answers nil, the
+# relational operators false), and a negative result that rounds or
+# underflows to zero is -0.0. Converting a NaN or an infinity to an Integer
+# (to_i, round, floor, ceil and truncate with no digits) raises
+# FloatDomainError, as in CRuby.
+#
+# Not yet: BigDecimal(Float, precision) and the other precision arguments,
+# #sqrt. BigDecimal.mode and the rounding_mode accessors are absent, so the
+# exception mode is always CRuby's default and half up is the only mode
+# #round uses when no mode is given; the `half:` keyword form
+# (round(half: :even)) is not modelled.
 class BigDecimal < Numeric
   include Comparable
 
@@ -46,27 +52,57 @@ class BigDecimal < Numeric
   ROUND_FLOOR = 6
   ROUND_HALF_EVEN = 7
 
-  # sign: -1, 0 or 1; digits: least significant first, no leading or
-  # trailing zero (a zero is [] with sign 0)
-  def initialize(sign, digits, exp)
-    lo = 0
-    lo += 1 while lo < digits.length && digits[lo] == 0
-    hi = digits.length
-    hi -= 1 while hi > lo && digits[hi - 1] == 0
-    if lo >= hi
-      @sign = 0
+  # CRuby's BigDecimal#sign values.
+  SIGN_NaN = 0
+  SIGN_POSITIVE_ZERO = 1
+  SIGN_NEGATIVE_ZERO = -1
+  SIGN_POSITIVE_FINITE = 2
+  SIGN_NEGATIVE_FINITE = -2
+  SIGN_POSITIVE_INFINITE = 3
+  SIGN_NEGATIVE_INFINITE = -3
+
+  # sign: -1, 0 or 1; digits: least significant first, stored with no
+  # leading or trailing zero. A zero is [] with sign 0, and remembers a
+  # negative sign given with no nonzero digit as CRuby's -0 (@negz).
+  # kind: 0 for a finite value, 1 for NaN (sign 0), 2 for an infinity of
+  # the given sign; neither has digits.
+  def initialize(sign, digits, exp, kind = 0)
+    @kind = kind
+    @negz = false
+    if kind != 0
+      @sign = kind == 2 ? sign : 0
       @digits = []
       @exp = 0
     else
-      @sign = sign
-      @digits = digits[lo...hi]
-      @exp = exp + lo
+      lo = 0
+      lo += 1 while lo < digits.length && digits[lo] == 0
+      hi = digits.length
+      hi -= 1 while hi > lo && digits[hi - 1] == 0
+      if lo >= hi
+        @sign = 0
+        @digits = []
+        @exp = 0
+        @negz = sign < 0
+      else
+        @sign = sign
+        @digits = digits[lo...hi]
+        @exp = exp + lo
+      end
     end
   end
 
   def __sign = @sign
   def __digits = @digits
   def __exp = @exp
+  def __kind = @kind
+
+  # -1 for a value with the sign bit set (-0 and -Infinity included), 1
+  # otherwise: the sign a product or quotient takes from this operand.
+  def __signbit = @sign < 0 || @negz ? -1 : 1
+
+  def self.__nan = BigDecimal.new(0, [], 0, 1)
+  def self.__inf(sign) = BigDecimal.new(sign, [], 0, 2)
+  def self.__zero(sign) = BigDecimal.new(sign, [], 0)
 
   # ---- magnitudes: arrays of decimal digits, least significant first ----
 
@@ -176,7 +212,11 @@ class BigDecimal < Numeric
   end
 
   def self.__parse(s)
-    str = s.strip.delete("_")
+    str = s.strip
+    return __nan if str == "NaN"
+    return __inf(1) if str == "Infinity" || str == "+Infinity"
+    return __inf(-1) if str == "-Infinity"
+    str = str.delete("_")
     m = /\A([-+]?)(\d*)(?:\.(\d*))?(?:[eE]([-+]?\d+))?\z/.match(str)
     raise ArgumentError, "invalid value for BigDecimal(): \"#{s}\"" unless m
     whole = m[2]
@@ -210,25 +250,46 @@ class BigDecimal < Numeric
     c > 0 ? BigDecimal.new(s1, __sub_mag(x, y), e) : BigDecimal.new(s2, __sub_mag(y, x), e)
   end
 
-  def +(other)
-    o = BigDecimal.__from(other)
-    BigDecimal.__add(@sign, @digits, @exp, o.__sign, o.__digits, o.__exp)
+  # x + ys * y, ys 1 or -1. NaN absorbs everything, infinities of opposite
+  # signs make NaN, and a sum of two zeros is -0 only when both are.
+  def self.__sum(x, y, ys)
+    return __nan if x.__kind == 1 || y.__kind == 1
+    if x.__kind == 2 || y.__kind == 2
+      a = x.__kind == 2 ? x.__sign : 0
+      b = y.__kind == 2 ? y.__sign * ys : 0
+      return __nan if a != 0 && b != 0 && a != b
+      return __inf(a != 0 ? a : b)
+    end
+    return __zero(x.__signbit < 0 && y.__signbit * ys < 0 ? -1 : 1) if x.__sign == 0 && y.__sign == 0
+    __add(x.__sign, x.__digits, x.__exp, y.__sign * ys, y.__digits, y.__exp)
   end
 
-  def -(other)
-    o = BigDecimal.__from(other)
-    BigDecimal.__add(@sign, @digits, @exp, -o.__sign, o.__digits, o.__exp)
-  end
+  def +(other) = BigDecimal.__sum(self, BigDecimal.__from(other), 1)
+  def -(other) = BigDecimal.__sum(self, BigDecimal.__from(other), -1)
 
+  # The sign of a product or quotient is the product of the sign bits, so
+  # a zero result can be -0. Infinity times zero is NaN.
   def *(other)
     o = BigDecimal.__from(other)
-    BigDecimal.new(@sign * o.__sign, BigDecimal.__mul_mag(@digits, o.__digits), @exp + o.__exp)
+    return BigDecimal.__nan if @kind == 1 || o.__kind == 1
+    s = __signbit * o.__signbit
+    if @kind == 2 || o.__kind == 2
+      return BigDecimal.__nan if zero? || o.zero?
+      return BigDecimal.__inf(s)
+    end
+    BigDecimal.new(s, BigDecimal.__mul_mag(@digits, o.__digits), @exp + o.__exp)
   end
 
+  # A nonzero divided by zero is an infinity, 0 / 0 and Infinity / Infinity
+  # are NaN, and a finite divided by an infinity is a signed zero.
   def /(other)
     o = BigDecimal.__from(other)
-    raise ZeroDivisionError, "divided by 0" if o.__sign == 0
-    return BigDecimal.new(0, [], 0) if @sign == 0
+    return BigDecimal.__nan if @kind == 1 || o.__kind == 1
+    s = __signbit * o.__signbit
+    return o.__kind == 2 ? BigDecimal.__nan : BigDecimal.__inf(s) if @kind == 2
+    return BigDecimal.__zero(s) if o.__kind == 2
+    return @sign == 0 ? BigDecimal.__nan : BigDecimal.__inf(s) if o.__sign == 0
+    return BigDecimal.__zero(s) if @sign == 0
     b = o.__digits
     # scale the dividend so the quotient has DIV_DIGITS significant digits
     k = DIV_DIGITS + b.length - @digits.length
@@ -237,15 +298,45 @@ class BigDecimal < Numeric
     q = qr[0]
     # round half up: the remainder doubled against the divisor
     q = BigDecimal.__add_mag(q, [1]) if BigDecimal.__cmp_mag(BigDecimal.__add_mag(qr[1], qr[1]), b) >= 0
-    BigDecimal.new(@sign * o.__sign, q, @exp - o.__exp - k)
+    BigDecimal.new(s, q, @exp - o.__exp - k)
   end
 
-  def -@ = BigDecimal.new(-@sign, @digits, @exp)
+  def -@
+    return self if @kind == 1
+    return BigDecimal.__inf(-@sign) if @kind == 2
+    return BigDecimal.__zero(@negz ? 1 : -1) if @sign == 0
+    BigDecimal.new(-@sign, @digits, @exp)
+  end
+
   def +@ = self
-  def abs = BigDecimal.new(@sign == 0 ? 0 : 1, @digits, @exp)
-  def zero? = @sign == 0
+
+  def abs
+    return self if @kind == 1
+    return BigDecimal.__inf(1) if @kind == 2
+    BigDecimal.new(@sign == 0 ? 0 : 1, @digits, @exp)
+  end
+
+  def zero? = @kind == 0 && @sign == 0
+  def nonzero? = zero? ? nil : self
+  # -0 is neither negative? nor positive?, NaN neither, as in CRuby.
   def negative? = @sign < 0
   def positive? = @sign > 0
+  def nan? = @kind == 1
+  def infinite? = @kind == 2 ? @sign : nil
+  def finite? = @kind == 0
+
+  def sign
+    return SIGN_NaN if @kind == 1
+    return @sign * SIGN_POSITIVE_INFINITE if @kind == 2
+    return @negz ? SIGN_NEGATIVE_ZERO : SIGN_POSITIVE_ZERO if @sign == 0
+    @sign * SIGN_POSITIVE_FINITE
+  end
+
+  # FloatDomainError's message for a NaN or an infinity made an Integer.
+  def __domain_msg
+    return "Computation results in 'NaN' (Not a Number)" if @kind == 1
+    @sign > 0 ? "Computation results in 'Infinity'" : "Computation results in '-Infinity'"
+  end
 
   # ---- rounding ----
 
@@ -305,7 +396,13 @@ class BigDecimal < Numeric
       mode = BigDecimal.__round_mode(args[1])
       to_int = false
     end
-    return to_int ? 0 : BigDecimal.new(0, [], 0) if @sign == 0
+    # an Integer cannot hold NaN or an infinity; a BigDecimal result is the
+    # value itself, whatever the digits and mode
+    if @kind != 0
+      raise FloatDomainError, __domain_msg if to_int
+      return self
+    end
+    return to_int ? 0 : BigDecimal.__zero(__signbit) if @sign == 0
     # CRuby rounds from a base-1e9 digit array, so when the rounding
     # position falls left of the first stored group -- the value is far
     # below the unit -- every mode but CEILING and FLOOR truncates to zero,
@@ -316,8 +413,7 @@ class BigDecimal < Numeric
       return 0 if to_int
       return BigDecimal.new(1, [1], -n) if mode == ROUND_CEILING && @sign > 0
       return BigDecimal.new(-1, [1], -n) if mode == ROUND_FLOOR && @sign < 0
-      raise NotImplementedError, "BigDecimal#round cannot represent a negative zero (CRuby's -0.0)" if @sign < 0
-      return BigDecimal.new(0, [], 0)
+      return BigDecimal.__zero(@sign)
     end
     # value * 10 ** n is M * 10 ** (exp + n); a nonnegative power is already
     # on a rounding boundary, so nothing drops.
@@ -350,10 +446,8 @@ class BigDecimal < Numeric
     out = inc ? BigDecimal.__add_mag(q, [1]) : q
     if out.length == 0
       return 0 if to_int
-      # CRuby answers -0.0 for a negative that rounds to zero; this
-      # representation has no signed zero. Refuse rather than answer +0.0.
-      raise NotImplementedError, "BigDecimal#round cannot represent a negative zero (CRuby's -0.0)" if @sign < 0
-      return BigDecimal.new(0, [], 0)
+      # a negative that rounds to zero is -0.0, as in CRuby
+      return BigDecimal.__zero(@sign)
     end
     result = BigDecimal.new(@sign, out, -n)
     to_int ? result.to_i : result
@@ -361,9 +455,6 @@ class BigDecimal < Numeric
 
   # floor(), ceil() and truncate() answer an Integer; given n they answer a
   # BigDecimal rounded to n places in that direction, as round(n, mode) does.
-  # A magnitude below one is answered directly: rounding it to a unit
-  # through #round would meet the negative zero that representation lacks
-  # (-0.3.ceil is 0 in CRuby).
   def floor(*args) = __round_toward(ROUND_FLOOR, args)
   def ceil(*args) = __round_toward(ROUND_CEILING, args)
   def truncate(*args) = __round_toward(ROUND_DOWN, args)
@@ -371,23 +462,53 @@ class BigDecimal < Numeric
   def __round_toward(mode, args)
     raise ArgumentError, "wrong number of arguments (given #{args.length}, expected 0..1)" if args.length > 1
     return round(args[0], mode) if args.length == 1
+    raise FloatDomainError, __domain_msg if @kind != 0
     return 0 if @sign == 0
-    if @digits.length + @exp <= 0
-      return -1 if mode == ROUND_FLOOR && @sign < 0
-      return 1 if mode == ROUND_CEILING && @sign > 0
-      return 0
-    end
     round(0, mode).to_i
   end
 
+  # nil when either side is NaN, as for a non-number
   def <=>(other)
     return nil unless other.is_a?(BigDecimal) || other.is_a?(Integer) || other.is_a?(Float)
-    (self - BigDecimal.__from(other)).__sign
+    o = BigDecimal.__from(other)
+    return nil if @kind == 1 || o.__kind == 1
+    return (@kind == 2 ? @sign : 0) <=> (o.__kind == 2 ? o.__sign : 0) if @kind == 2 || o.__kind == 2
+    (self - o).__sign
   end
 
   def ==(other)
     return false unless other.is_a?(BigDecimal) || other.is_a?(Integer) || other.is_a?(Float)
     (self <=> other) == 0
+  end
+
+  # CRuby's relational operators answer false when NaN is either side,
+  # where Comparable's would raise on the nil from <=>. A non-number still
+  # raises Comparable's ArgumentError.
+  def <(other)
+    c = __rel(other)
+    !c.nil? && c < 0
+  end
+
+  def <=(other)
+    c = __rel(other)
+    !c.nil? && c <= 0
+  end
+
+  def >(other)
+    c = __rel(other)
+    !c.nil? && c > 0
+  end
+
+  def >=(other)
+    c = __rel(other)
+    !c.nil? && c >= 0
+  end
+
+  def __rel(other)
+    unless other.is_a?(BigDecimal) || other.is_a?(Integer) || other.is_a?(Float)
+      raise ArgumentError, "comparison of BigDecimal with #{other.nil? ? "nil" : other.class} failed"
+    end
+    self <=> other
   end
 
   def __mantissa_s
@@ -401,11 +522,14 @@ class BigDecimal < Numeric
   end
 
   def to_f
-    return 0.0 if @sign == 0
+    return Float::NAN if @kind == 1
+    return @sign > 0 ? Float::INFINITY : -Float::INFINITY if @kind == 2
+    return @negz ? -0.0 : 0.0 if @sign == 0
     "#{@sign < 0 ? "-" : ""}#{__mantissa_s}e#{@exp}".to_f
   end
 
   def to_i
+    raise FloatDomainError, __domain_msg if @kind != 0
     return 0 if @sign == 0
     m = __mantissa_s
     n = @exp >= 0 ? (m + "0" * @exp).to_i : (m.length + @exp > 0 ? m[0, m.length + @exp].to_i : 0)
@@ -413,16 +537,22 @@ class BigDecimal < Numeric
   end
 
   def to_s
-    return "0.0" if @sign == 0
+    return "NaN" if @kind == 1
+    return @sign > 0 ? "Infinity" : "-Infinity" if @kind == 2
+    return @negz ? "-0.0" : "0.0" if @sign == 0
     m = __mantissa_s
     "#{@sign < 0 ? "-" : ""}0.#{m}e#{m.length + @exp}"
   end
 
   def inspect = to_s
+
+  NAN = BigDecimal.new(0, [], 0, 1)
+  INFINITY = BigDecimal.new(1, [], 0, 2)
 end
 
+# A Float with no precision is its shortest decimal (Float#to_s), as in
+# bigdecimal 4.0; NaN, the infinities and -0.0 carry over.
 def BigDecimal(v)
   return BigDecimal.__parse(v) if v.is_a?(String)
-  raise ArgumentError, "can't omit precision for a Float." if v.is_a?(Float)
   BigDecimal.__from(v)
 end

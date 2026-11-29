@@ -2262,6 +2262,9 @@ Scope *comp_scope_of(Compiler *c, int node_id);        /* owning scope */
    keyed on name alone and revalidated against nt->version, so the scope of
    each write is still read fresh at every visit. */
 int comp_is_local_write(NodeKind k);
+/* the writes of `name` in the scope that carry a value */
+int comp_lvw_first_valued(Compiler *c, int scope_idx, const char *name);
+int comp_lvw_next_valued(Compiler *c, int w, int scope_idx, const char *name);
 /* Can the subtree at id write ivar `iv` of class cls's object: a write of
    it, a self call whose method may, or anything else that runs code
    (codegen_util.c) */

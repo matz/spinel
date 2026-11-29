@@ -5398,6 +5398,31 @@ int comp_lvw_first_sc(Compiler *c, int scope_idx, const char *name) {
 int comp_lvw_next_sc(const Compiler *c, int w) {
   return (w >= 0 && w < c->lvws_count) ? c->lvws_next[w] : -1;
 }
+/* The writes of `name` in scope `scope_idx` that carry a value: the plain,
+   `||=`, `&&=` and operator writes, one iterator over comp_lvw_first_sc's
+   chain. A LocalVariableTargetNode is no such write: it binds a name without
+   a value of its own (a multiple assignment's target, a `for` index, a
+   `rescue =>`, a pattern capture), and the callers return, refuse or widen
+   on the value a write holds. The chain also holds the other names of the
+   bucket and the writes the scope table homes elsewhere; those are skipped
+   here. */
+static int lvw_valued_from(Compiler *c, int w, int scope_idx, const char *name) {
+  if (scope_idx < 0 || scope_idx >= c->nscopes) return -1;
+  for (; w >= 0; w = comp_lvw_next_sc(c, w)) {
+    NodeKind k = nt_kind(c->nt, w);
+    if (!comp_is_local_write(k) || k == NK_LocalVariableTargetNode) continue;
+    const char *wn = nt_str(c->nt, w, "name");
+    if (!wn || !sp_streq(wn, name)) continue;
+    if (comp_scope_of(c, w) == &c->scopes[scope_idx]) return w;
+  }
+  return -1;
+}
+int comp_lvw_first_valued(Compiler *c, int scope_idx, const char *name) {
+  return lvw_valued_from(c, comp_lvw_first_sc(c, scope_idx, name), scope_idx, name);
+}
+int comp_lvw_next_valued(Compiler *c, int w, int scope_idx, const char *name) {
+  return lvw_valued_from(c, comp_lvw_next_sc(c, w), scope_idx, name);
+}
 /* Does scope scope_idx write the local `name`? A non-empty chain alone
    does not say: the other names in it are hash collisions. */
 int comp_lvw_any_sc(Compiler *c, int scope_idx, const char *name) {

@@ -2502,12 +2502,8 @@ static int hash_new_default_arg_compute(Compiler *c, int recv) {
     Scope *sc = comp_scope_of(c, recv);
     if (!sc) return -1;
     int found = -1;
-    for (int r = lw_shared_first(c, vn, (int)(sc - c->scopes)); r >= 0;
-         r = lw_shared_next(r)) {
-      int w = lw_shared_node(r);
+    for (int w = comp_lvw_first_valued(c, (int)(sc - c->scopes), vn); w >= 0; w = comp_lvw_next_valued(c, w, (int)(sc - c->scopes), vn)) {
       if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
-      const char *wn = nt_str(nt, w, "name");
-      if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != sc) continue;
       int val = nt_ref(nt, w, "value");
       int dn = val >= 0 ? hash_new_default_arg(c, val) : -1;
       if (dn < 0) return -1;                 /* a non-matching write: dynamic */
@@ -3252,11 +3248,8 @@ int hash_new_blockless(Compiler *c, int recv) {
     Scope *sc = vn ? comp_scope_of(c, recv) : NULL;
     if (!sc) return 0;
     int found = 0;
-    for (int r = lw_shared_first(c, vn, (int)(sc - c->scopes)); r >= 0; r = lw_shared_next(r)) {
-      int w = lw_shared_node(r);
+    for (int w = comp_lvw_first_valued(c, (int)(sc - c->scopes), vn); w >= 0; w = comp_lvw_next_valued(c, w, (int)(sc - c->scopes), vn)) {
       if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
-      const char *wn = nt_str(nt, w, "name");
-      if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != sc) continue;
       int val = nt_ref(nt, w, "value");
       if (val < 0 || !hash_new_blockless(c, val)) return 0;
       found = 1;

@@ -15680,6 +15680,12 @@ static void emit_super_new_ctor(Compiler *c, int id, int ci, const char *rtid, B
   int argc = 0; if (argsn >= 0) nt_arr(nt, argsn, "arguments", &argc);
   if (nt_kind(nt, id) == NK_ForwardingSuperNode) {
     Scope *s = comp_scope_of(c, id);
+    /* (both spellings below call the constructor, which runs the plan's
+       answer with no site: one this construction's plan answers another
+       initialize for, or none, it has no arguments node to bind it with) */
+    if (ctor_site_allocates(c, id, ci, cplan_hook_target(c, id, ci, "initialize", NULL)))
+      unsupported_feature(c, id, "bare super in `self.new` where the construction runs another initialize than the "
+                                 "class's constructor: spell the arguments, `super(*a, **k, &b)`");
     /* A pure forwarder -- `def self.new(*a, **k, &blk) ... super end` -- means
        exactly what `super(*a, **k, &blk)` means, and that spelling already
        compiles. Fill the constructor from the rest array and the keyword-rest

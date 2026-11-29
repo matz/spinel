@@ -13415,10 +13415,14 @@ static int pivs_branches(Compiler *c, int v, char *set, int depth, int elems) {
            as before. An accessor with storage of its own bounds nothing,
            and the instance readers do not answer a call on the class. A
            constant holding an instance (`REG = Registry.new`) is no class:
-           its readers are the instance readers below. */
+           its readers are the instance readers below. One holding a class
+           known only at run time (`K = cond ? A : B`, class_recv_is_dynamic)
+           names no class whose readers could bound the call, and the
+           instance readers do not answer it either: unbounded. */
         int rr = nt_ref(nt, v, "receiver");
         NodeKind rrk = nt_kind(nt, rr);
         int kc = rrk == NK_ConstantReadNode || rrk == NK_ConstantPathNode ? const_node_class_index(c, rr) : -1;
+        if (kc < 0 && (rrk == NK_ConstantReadNode || rrk == NK_ConstantPathNode) && class_recv_is_dynamic(c, rr)) return -1;
         if (kc >= 0 && kc < c->nclasses) {
           ClassInfo *ck = &c->classes[kc];
           if (ck->is_native_class) return -1;

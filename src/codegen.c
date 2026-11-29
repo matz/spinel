@@ -21200,6 +21200,15 @@ int class_builtin_parent(Compiler *c, int cid) {
   return k >= 0 ? class_builtin_superclass(c, k) : -116;
 }
 
+/* Does node i sit in a method codegen does not write out (one nothing
+   reaches, iter_scope_emitted)? Its code is no code of the program's, so
+   no whole-program scan counts what it would need. */
+static int node_scope_unemitted(Compiler *c, int i) {
+  int si = i < c->node_cap ? c->nscope[i] : 0;
+  const Scope *sc = si > 0 && si < c->nscopes ? &c->scopes[si] : NULL;
+  return sc && sc->def_node >= 0 && sc->name && !iter_scope_emitted(c, si);
+}
+
 /* Conservative pre-scan: does the program use the class-introspection helper
    bank (sp_class_to_s / sp_class_superclass / sp_class_is_ancestor /
    sp_class_ancestors / sp_poly_is_a / sp_user_exc_parent / ...)? Any user
@@ -21212,7 +21221,9 @@ int class_builtin_parent(Compiler *c, int cid) {
    the set is deliberately broad. The one constant it lets by is the class a
    receiverless `raise TypeError, msg` names: that raise goes by the class's
    name (sp_raise_cls), and the builtins raise so. Its message is scanned as
-   any other expression. */
+   any other expression. The nodes of a method codegen does not write out
+   need nothing: a guarded copy's entry nothing calls holds its no-method
+   arm's Array and NoMethodError, which no emitted code builds. */
 static unsigned char *scan_dsl_arg_nodes(Compiler *c);
 static int program_needs_class_machinery(Compiler *c) {
   /* A user exception class is matched by rescue through the bank's
@@ -21239,7 +21250,7 @@ static int program_needs_class_machinery(Compiler *c) {
   if (c->nclasses > 0) {
     unsigned char *dsl = scan_dsl_arg_nodes(c);
     for (int i = 0; i < c->nt->count && i < c->node_cap; i++) {
-      if (dsl && dsl[i]) continue;
+      if ((dsl && dsl[i]) || node_scope_unemitted(c, i)) continue;
       /* the settled type: the yield-site hook is installed by now, and
          comp_ntype reads an untyped call to a yielding method as poly.
          This scan decides what the whole program needs, and that reading
@@ -21264,7 +21275,7 @@ static int program_needs_class_machinery(Compiler *c) {
   for (int i = 0; i < nt->count && !need; i++) {
     const char *ty = nt_type(nt, i);
     NodeKind ty_k = nt_kind(nt, i);
-    if (!ty) continue;
+    if (!ty || node_scope_unemitted(c, i)) continue;
     if (ty_k == NK_CallNode) {
       const char *nm = nt_str(nt, i, "name");
       if (nm && (sp_streq(nm, "class") || sp_streq(nm, "is_a?") ||
@@ -21407,9 +21418,7 @@ static int scan_ret_leaf_polyish(const VpLeaf *leaf, void *ud) {
    the parent map, made once. */
 static int thread_read_idle(Compiler *c, int **par, int i) {
   const NodeTable *nt = c->nt;
-  int si = i < c->node_cap ? c->nscope[i] : 0;
-  const Scope *sc = si > 0 && si < c->nscopes ? &c->scopes[si] : NULL;
-  if (sc && sc->def_node >= 0 && sc->name && !iter_scope_emitted(c, si)) return 1;
+  if (node_scope_unemitted(c, i)) return 1;
   if (!*par) *par = du_parent_map(nt);
   int p = (*par)[i];
   return p >= 0 && (nt_is_class_or_mod_kind(nt_kind(nt, p))) &&

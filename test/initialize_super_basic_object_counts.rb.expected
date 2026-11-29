@@ -1,0 +1,32 @@
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 2, expected 0)"
+[]
+"wrong number of arguments (given 2, expected 0)"
+[]
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 2, expected 0)"
+"wrong number of arguments (given 2, expected 0)"
+{}
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 1, expected 0)"
+2
+["wrong number of arguments (given 2, expected 0)", ArgumentError]
+eff 1
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 1, expected 0)"
+7
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 1, expected 0)"
+nil
+"wrong number of arguments (given 1, expected 0)"
+5
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 1, expected 0)"
+nil
+nil
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 1, expected 0)"

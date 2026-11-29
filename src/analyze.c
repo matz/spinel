@@ -17993,40 +17993,6 @@ static void widen_ivars_read_into_poly(Compiler *c) {
     if (!ty_is_array(ivt) || ivt == TY_POLY_ARRAY) continue;
     ivar_set_type(&c->classes[rcls], ivi, TY_POLY_ARRAY);
   }
-  /* And the shape with no local at all: a push straight through the reader,
-     `self.errors << "blank"` over `@errors = []`. The empty literal defaults
-     to an int array, so the String met sp_IntArray_push and the C compiler
-     refused it -- the same lock seen from the side where no conversion
-     exists to insert. Widen when the ivar's element type cannot hold what is
-     pushed; an int array pushed an int stays an int array. */
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *nm = nt_str(nt, id, "name");
-    if (!nm || (!sp_streq(nm, "<<") && !sp_streq(nm, "push"))) continue;
-    int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0 || nt_kind(nt, recv) != NK_CallNode) continue;
-    { int ca = nt_ref(nt, recv, "arguments");
-      int an = 0; if (ca >= 0) nt_arr(nt, ca, "arguments", &an);
-      if (an > 0 || nt_ref(nt, recv, "block") >= 0) continue; }
-    int rr = nt_ref(nt, recv, "receiver");
-    if (rr < 0) continue;
-    TyKind rt = infer_type(c, rr);
-    if (!ty_is_object(rt)) continue;
-    int rcls = ty_object_class(rt);
-    const char *rn = nt_str(nt, recv, "name");
-    const char *ivn = rn ? an_reader_ivar_name(c, recv, rn, rcls) : NULL;
-    if (!ivn) continue;
-    int ivi = comp_ivar_index(&c->classes[rcls], ivn);
-    if (ivi < 0) continue;
-    TyKind ivt = c->classes[rcls].ivar_types[ivi];
-    if (!ty_is_array(ivt) || ivt == TY_POLY_ARRAY) continue;
-    int ca2 = nt_ref(nt, id, "arguments");
-    int an2 = 0; const int *av2 = ca2 >= 0 ? nt_arr(nt, ca2, "arguments", &an2) : NULL;
-    if (!av2 || an2 != 1) continue;
-    TyKind at = infer_type(c, av2[0]);
-    if (at == TY_UNKNOWN) continue;
-    if (at == ty_array_elem(ivt)) continue;
-    ivar_set_type(&c->classes[rcls], ivi, TY_POLY_ARRAY);
-  }
 }
 
 static void widen_ivars_from_pushed_params(Compiler *c) {

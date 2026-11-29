@@ -2151,7 +2151,10 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
       else if (bpn2 && !is_byte && !is_cp && repr_of_slot(c, scope_local(comp_scope_of(c, blk2), bp2)).kind == RK_STRBUF)
         emit_line_param_decl(c, id, bpn2, lt2, b);
       else if (bpn2) {
-        buf_printf(b, " %s lv_%s = _t%d;", (is_byte || is_cp) ? "sp_int" : "const char *", bpn2, lt2);
+        LocalVar *blv2 = (is_byte || is_cp) ? scope_local(comp_scope_of(c, blk2), bp2) : NULL;
+        /* (a slot that holds its nil takes the Integer as its oint) */
+        if (blv2 && slot_is_oint(blv2)) buf_printf(b, " sp_oint lv_%s = sp_oint_of(_t%d);", bpn2, lt2);
+        else buf_printf(b, " %s lv_%s = _t%d;", (is_byte || is_cp) ? "sp_int" : "const char *", bpn2, lt2);
         if (!is_byte && !is_cp) buf_printf(b, " SP_GC_ROOT_STR(lv_%s);", bpn2);
       }
       emit_io_loop_body(c, blk2, bp2, bbb2, bbn2, b);

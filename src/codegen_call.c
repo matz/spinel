@@ -26456,6 +26456,37 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       view_unbind(g_n_argov - 1);
       return 1;
     }
+    {
+      /* the same with a literal block, hoisted to a proc: an Enumerable walk
+         with a block on a receiver only the run time knows that nothing
+         above claimed (`h = Hash.new(0); h.min_by { |k, v| v }`, a Hash no
+         store typed) was this site's NoMethodError (#12772). It comes
+         after the Hash face's re-dispatch above, which takes the names a
+         Hash answers itself. */
+      const char *fpn = nt_str(nt, id, "name");
+      const char *fpop = fpn ? poly_enum_op_for(fpn) : NULL;
+      int flb = nt_ref(nt, id, "block");
+      /* (no argument, which the walk would drop, and no `&.`, whose guard
+         re-enters the call) */
+      if (fpop && recv >= 0 && grt == TY_POLY && flb >= 0 && nt_kind(nt, flb) == NK_BlockNode && argc == 0 &&
+          !nt_safe_nav(nt, id)) {
+        int fbt = hoist_call_block_proc(c, id);
+        if (fbt >= 0) {
+          Buf fpr; memset(&fpr, 0, sizeof fpr); emit_boxed(c, recv, &fpr);
+          Buf fcall; memset(&fcall, 0, sizeof fcall);
+          buf_puts(&fcall, "({ ");
+          emit_poly_iter_recv_reject(c, id, fpn, &fpr, &fcall, 0);
+          buf_printf(&fcall, "sp_poly_enum_proc(%s, %s, _t%d); })", fpr.p ? fpr.p : "sp_box_nil()", fpop, fbt);
+          free(fpr.p);
+          Repr fretr = repr_of(c, id);
+          TyKind fret = fretr.as_ty;
+          if (fretr.kind == RK_BOXED || fret == TY_UNKNOWN) buf_puts(b, fcall.p);
+          else emit_unbox_text(c, fret, fcall.p, b);
+          free(fcall.p);
+          return 1;
+        }
+      }
+    }
     /* Every builtin container and scalar has a closed method table, so an
        unresolved call on one is a real NoMethodError rather than a typo worth
        failing the build over -- and CRuby's is rescuable, which a compile

@@ -3266,6 +3266,23 @@ TyKind infer_call(Compiler *c, int id) {
   if (t == TY_UNKNOWN && builtin_count_refused_boxed(c, id)) return TY_POLY;
   if (t == TY_UNKNOWN && poly_scalar_row_call(c, id)) return TY_POLY;
   if (t == TY_UNKNOWN && poly_cls_value_answers(c, id)) return TY_POLY;
+  /* an Enumerable walk with a literal block on a boxed receiver that nothing
+     above typed (`h = Hash.new(0)` that no store typed, filled through a
+     tap's block parameter): the emitter drives the block through the
+     runtime walk (sp_poly_enum_proc), whose answer is boxed. Typed unknown,
+     the call was a NoMethodError, or emitted for its effect and read as nil
+     (#12772). */
+  if (t == TY_UNKNOWN && !g_infer_optimistic && nt_kind(c->nt, id) == NK_CallNode) {
+    const char *wn = nt_str(c->nt, id, "name");
+    int wr = nt_ref(c->nt, id, "receiver"), wb = nt_ref(c->nt, id, "block");
+    /* (a variable's read: a chain on a blockless call, `kw.transform_values
+       .each_with_index { }`, is the Enumerator lowering's) */
+    NodeKind wrk = wr >= 0 ? nt_kind(c->nt, nt_paren_single(c->nt, wr)) : NK_NONE;
+    int wac = 0; call_args(c->nt, id, &wac);
+    if (wn && wb >= 0 && nt_kind(c->nt, wb) == NK_BlockNode && poly_enum_op_for(wn) && wac == 0 && !nt_safe_nav(c->nt, id) &&
+        (wrk == NK_LocalVariableReadNode || wrk == NK_InstanceVariableReadNode) && comp_ntype(c, wr) == TY_POLY)
+      return TY_POLY;
+  }
   return t;
 }
 

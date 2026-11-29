@@ -834,3 +834,26 @@ sp_StringIO *sp_StringIO_set_enc(sp_StringIO *s, sp_int e) {
 }
 sp_int sp_StringIO_enc(sp_StringIO *s) { return s->enc; }
 sp_StringIO *sp_StringIO_binmode(sp_StringIO *s) { return sp_StringIO_set_enc(s, SIO_ENC_BINARY); }
+
+/* #reopen(string, ...) (named _restart: a Ruby method of StringIO compiles
+   to sp_StringIO_<name>, and #reopen is one): the StringIO starts over on that String, in place
+   (its class id kept), as CRuby's strio_reopen -> strio_init: position and
+   line number 0, its own encoding cleared. `sides` are the closed bits the
+   mode leaves (SIO_NO_READ / SIO_NO_WRITE), `trunc` empties the String and
+   `append` starts at its end. A frozen String opened for writing is EACCES
+   and one to truncate a FrozenError, CRuby's order. stringio.rb turns the
+   mode (a String or IO::* flags) and the argument forms into these. */
+void sp_StringIO_restart(sp_StringIO *s, const char *str, sp_int sides, sp_int trunc, sp_int append) {SP_GC_ROOT(s);SP_GC_ROOT_STR(str);
+  sp_String *h = sp_String_new_shared(str);
+  SP_GC_ROOT(h);
+  int frozen = sp_String_is_frozen(h);
+  if (frozen && !(sides & SIO_NO_WRITE)) sp_raise_cls("Errno::EACCES", "Permission denied");
+  if (frozen && trunc) sp_raise_cls("FrozenError", "can't modify frozen String");
+  sp_StringIO_init_h(s, s->cls_id, h);
+  /* truncate before the mode's closed sides go on: a read-only mode with
+     IO::TRUNC still empties the String, as CRuby's */
+  if (trunc) sp_StringIO_truncate(s, 0);
+  s->closed = (int)sides & SIO_SIDES;
+  s->closed |= s->closed << 2;
+  if (append) s->pos = s->len;
+}

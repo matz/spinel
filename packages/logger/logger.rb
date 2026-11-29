@@ -41,7 +41,12 @@ class Logger
   end
 
   attr_accessor :progname, :formatter
-  attr_reader :level
+
+  # the level, or the current Fiber's override of it (#with_level)
+  def level
+    o = @mon.synchronize { @level_override[Fiber.current] }
+    o || @level
+  end
 
   def initialize(logdev = nil, shift_age = 0, shift_size = 1048576, level: DEBUG,
                  progname: nil, formatter: nil, datetime_format: nil)
@@ -66,11 +71,35 @@ class Logger
     @default_formatter = Formatter.new
     @default_formatter.datetime_format = datetime_format
     @level = 0
+    @level_override = {}
     self.level = level
   end
 
   def level=(sev)
     @level = Logger.coerce_level(sev)
+  end
+  alias sev_threshold level
+  alias sev_threshold= level=
+
+  # The block runs with the level overridden to severity for the current
+  # Fiber only, as CRuby's: other threads and fibers keep theirs. As in
+  # CRuby, the Fiber keeps the level it had before the block as its override
+  # afterwards. The block's value is carried in a local, not left as the
+  # value of begin/ensure (see zlib.rb's GzipReader.open).
+  def with_level(severity)
+    key = Fiber.current
+    prev = level
+    sev = Logger.coerce_level(severity)
+    # the Hash is shared between threads: its reads and writes take the
+    # logger's monitor; the block runs outside it
+    @mon.synchronize { @level_override[key] = sev }
+    result = nil
+    begin
+      result = yield
+    ensure
+      @mon.synchronize { @level_override[key] = prev }
+    end
+    result
   end
 
   def self.coerce_level(sev)
@@ -94,11 +123,11 @@ class Logger
     @default_formatter.datetime_format
   end
 
-  def debug?; @level <= DEBUG; end
-  def info?; @level <= INFO; end
-  def warn?; @level <= WARN; end
-  def error?; @level <= ERROR; end
-  def fatal?; @level <= FATAL; end
+  def debug?; level <= DEBUG; end
+  def info?; level <= INFO; end
+  def warn?; level <= WARN; end
+  def error?; level <= ERROR; end
+  def fatal?; level <= FATAL; end
 
   def debug!; @level = DEBUG; end
   def info!; @level = INFO; end
@@ -108,7 +137,7 @@ class Logger
 
   def add(severity, message = nil, progname = nil, &block)
     severity = UNKNOWN if severity.nil?
-    return true if @logdev.nil? || severity < @level
+    return true if @logdev.nil? || severity < level
     progname = @progname if progname.nil?
     if message.nil?
       if block

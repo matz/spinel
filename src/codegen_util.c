@@ -9271,3 +9271,17 @@ int emit_scalar_recv_maybe_nil(Compiler *c, int node, const char *op, Buf *b) {
 int range_boxes_new(TyKind t) {
   return t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE;
 }
+
+/* One id of File.chown / File#chown (#2987, #3104): nil leaves it as it is,
+   -1 to chown(2). A literal nil, and a value that may be nil (a variable or
+   parameter holding one, typed poly or optional), alike; an Integer is
+   itself. Only the literal was mapped, so a nil arriving in a variable
+   reached the Integer path and raised TypeError. */
+void emit_chown_id(Compiler *c, int node, Buf *b) {
+  if (nt_kind(c->nt, node) == NK_NilNode) { buf_puts(b, "-1LL"); return; }
+  if (infer_type(c, node) == TY_INT && repr_of(c, node).kind != RK_OPT) { emit_int_expr(c, node, b); return; }
+  int tv = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = ", tv);
+  emit_boxed(c, node, b);
+  buf_printf(b, "; sp_poly_nil_p(_t%d) ? (sp_int)-1 : sp_poly_to_int_arg(_t%d); })", tv, tv);
+}

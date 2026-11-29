@@ -908,6 +908,7 @@ int desugar_fiber_prepended_init(Compiler *c);
 int desugar_handle_reopen_self_recv(Compiler *c);
 int desugar_call_or_write_reopen(Compiler *c);
 int ct_method_defined(const NodeTable *nt, const char *meth);   /* the program defines `meth` anywhere (analyze_ct.c) */
+int ct_method_defined_for_class_values(const NodeTable *nt, const int *parent, const char *meth);   /* ...where a class or module value reaches it */
 int ct_loop_consts_given_elsewhere(const NodeTable *nt, const int *parent, int count, int loop,
                                    const char *const *leaves, int n);   /* a const_set loop's names are given a value elsewhere (analyze_ct.c) */
 int ct_table_each_changed(const NodeTable *nt, const int *parent, int count, const char *cls, const char *meth);   /* the program changes cls#meth (analyze_ct.c) */

@@ -4706,9 +4706,11 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
       if (sp_streq(name, "to_io") && argc == 0)
         { *out = an_poly_concrete(c, id, name, an_user_defines_or_reads(c, name) ? TY_POLY : TY_IO); return 1; }
       /* reopen on a stream that may be another object ($stdout once a
-         StringIO was put there), answering the stream, as the TY_IO arm does */
+         StringIO was put there), answering the stream, as the TY_IO arm does
+         -- boxed when a program class defines its own (StringIO#reopen, in
+         the package's Ruby), as for to_io above: each arm answers its class */
       if (sp_streq(name, "reopen") && argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode)
-        { *out = an_poly_concrete(c, id, name, TY_IO); return 1; }
+        { *out = an_poly_concrete(c, id, name, an_user_defines_or_reads(c, name) ? TY_POLY : TY_IO); return 1; }
       /* and its reverse-lookup flag, as the TY_IO arm types it */
       if (sp_streq(name, "do_not_reverse_lookup") && argc == 0 && sp_feature_required("socket"))
         { *out = an_poly_concrete(c, id, name, TY_BOOL); return 1; }
@@ -5978,10 +5980,11 @@ static int infer_string_recv_call(Compiler *c, int id, const NodeTable *nt, cons
     if (sp_streq(name, "unpack") && nt_ref(nt, id, "block") < 0 && (argc == 1 || argc == 2))
       { *out = argc == 1 ? an_unpack_lit_type(nt, argv[0]) : TY_POLY_ARRAY; return 1; }
     /* byteindex/byterindex over a String or Regexp needle -> byte offset or
-       nil. */
+       nil. A poly needle too: str_arms_poly_pattern dispatches it to the same
+       String and Regexp arms, so the call answers the same oint. */
     if ((sp_streq(name, "byteindex") || sp_streq(name, "byterindex")) &&
         (argc == 1 || argc == 2) &&
-        (comp_ntype(c, argv[0]) == TY_STRING || comp_ntype(c, argv[0]) == TY_REGEX))
+        (comp_ntype(c, argv[0]) == TY_STRING || comp_ntype(c, argv[0]) == TY_REGEX || comp_ntype(c, argv[0]) == TY_POLY))
       { *out = TY_INT; return 1; }
     if (sp_streq(name, "each_line") && nt_ref(nt, id, "block") < 0 &&
         string_line_args(c, argc, argv))

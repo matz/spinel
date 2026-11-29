@@ -1,0 +1,8 @@
+Base
+Child
+ArgumentError: wrong number of arguments (given 1, expected 2)
+FwdBase
+ArgumentError: wrong number of arguments (given 1, expected 2)
+ArgumentError: wrong number of arguments (given 1, expected 2)
+FwdPairBase
+FwdPairChild

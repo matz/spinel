@@ -600,6 +600,12 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_sent_inject_of_a_defining_name.rb [promote] rc=1
 spinel: test/reject/class_macro_after_sent_inject_of_a_defining_name.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_super_to_a_defining_method.rb [default] rc=1
+spinel: test/reject/class_macro_after_super_to_a_defining_method.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_super_to_a_defining_method.rb [promote] rc=1
+spinel: test/reject/class_macro_after_super_to_a_defining_method.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_called_at_run_time.rb [default] rc=1
 spinel: test/reject/class_macro_called_at_run_time.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -2138,6 +2144,10 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/stringio_subclass_initialize_no_super.rb:7: NoSuper#initialize does not call super: the StringIO it is would be left unset, where CRuby raises IOError (uninitialized stream) on its first use; call super in initialize
 == test/reject/stringio_subclass_initialize_no_super.rb [promote] rc=1
 spinel: test/reject/stringio_subclass_initialize_no_super.rb:7: NoSuper#initialize does not call super: the StringIO it is would be left unset, where CRuby raises IOError (uninitialized stream) on its first use; call super in initialize
+== test/reject/struct_aset_const_class_value_unbounded.rb [default] rc=1
+spinel: test/reject/struct_aset_const_class_value_unbounded.rb:29: a String stored into a Struct member by `[]=` through a boxed receiver, or by a key that is no literal, is mutated in place, and the member holds a copy (a String is not yet shared by reference through a Struct's `[]=` into a member of another fixed type, or a String member nothing shares). Store it with the member's writer on a receiver typed as the Struct.
+== test/reject/struct_aset_const_class_value_unbounded.rb [promote] rc=1
+spinel: test/reject/struct_aset_const_class_value_unbounded.rb:29: a String stored into a Struct member by `[]=` through a boxed receiver, or by a key that is no literal, is mutated in place, and the member holds a copy (a String is not yet shared by reference through a Struct's `[]=` into a member of another fixed type, or a String member nothing shares). Store it with the member's writer on a receiver typed as the Struct.
 == test/reject/struct_aset_reader_builtin_name.rb [default] rc=1
 spinel: test/reject/struct_aset_reader_builtin_name.rb:14: a String stored into a Struct member by `[]=` through a boxed receiver, or by a key that is no literal, is mutated in place, and the member holds a copy (a String is not yet shared by reference through a Struct's `[]=` into a member of another fixed type, or a String member nothing shares). Store it with the member's writer on a receiver typed as the Struct.
 == test/reject/struct_aset_reader_builtin_name.rb [promote] rc=1
@@ -2150,6 +2160,10 @@ spinel: test/reject/struct_aset_reader_init_arg.rb:16: a String stored into a St
 spinel: test/reject/struct_aset_reader_method_and_attr.rb:18: a String stored into a Struct member by `[]=` through a boxed receiver, or by a key that is no literal, is mutated in place, and the member holds a copy (a String is not yet shared by reference through a Struct's `[]=` into a member of another fixed type, or a String member nothing shares). Store it with the member's writer on a receiver typed as the Struct.
 == test/reject/struct_aset_reader_method_and_attr.rb [promote] rc=1
 spinel: test/reject/struct_aset_reader_method_and_attr.rb:18: a String stored into a Struct member by `[]=` through a boxed receiver, or by a key that is no literal, is mutated in place, and the member holds a copy (a String is not yet shared by reference through a Struct's `[]=` into a member of another fixed type, or a String member nothing shares). Store it with the member's writer on a receiver typed as the Struct.
+== test/reject/struct_aset_sg_reader_unbounded.rb [default] rc=1
+spinel: test/reject/struct_aset_sg_reader_unbounded.rb:17: a String stored into a Struct member by `[]=` through a boxed receiver, or by a key that is no literal, is mutated in place, and the member holds a copy (a String is not yet shared by reference through a Struct's `[]=` into a member of another fixed type, or a String member nothing shares). Store it with the member's writer on a receiver typed as the Struct.
+== test/reject/struct_aset_sg_reader_unbounded.rb [promote] rc=1
+spinel: test/reject/struct_aset_sg_reader_unbounded.rb:17: a String stored into a Struct member by `[]=` through a boxed receiver, or by a key that is no literal, is mutated in place, and the member holds a copy (a String is not yet shared by reference through a Struct's `[]=` into a member of another fixed type, or a String member nothing shares). Store it with the member's writer on a receiver typed as the Struct.
 == test/reject/struct_new_hash_const_alias_after_read.rb [default] rc=1
 spinel: test/reject/struct_new_hash_const_alias_after_read.rb:5: Data.define with member names known only at run time (a splat of a list the compiler cannot read): write the names, or a constant of literal symbols
 == test/reject/struct_new_hash_const_alias_after_read.rb [promote] rc=1

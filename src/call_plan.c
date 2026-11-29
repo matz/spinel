@@ -15375,6 +15375,299 @@ static int ver_arm_undef(const Compiler *c, int e, int k) {
   int st = at >= 0 && !k ? ver_first_stmt(nt, nt_ref(nt, at, "statements")) : -1;
   return st >= 0 && nt_int(nt, st, "undef_arm", 0);
 }
+static int cplan_entry_behind(const Compiler *c, int e);
+/* Can executing class method scope mi reach target (directly, through a
+   version entry's arms, or via super)? */
+static int cmethod_scope_reaches(Compiler *c, int mi, int target, int depth) {
+  if (mi < 0 || mi >= c->nscopes) return 0;
+  if (mi == target) return 1;
+  if (depth > 32) return 1;
+  const Scope *m = &c->scopes[mi];
+  if (m->entry != ENTRY_NONE) {
+    int to[VER_MAX_ARMS + 1], nt = ver_entry_targets(c, mi, to, NULL);
+    for (int j = 0; j < nt; j++)
+      if (to[j] >= 0 && to[j] != mi && cmethod_scope_reaches(c, to[j], target, depth + 1)) return 1;
+    int bh = cplan_entry_behind(c, mi);
+    if (bh >= 0 && bh != mi && cmethod_scope_reaches(c, bh, target, depth + 1)) return 1;
+    return 0;
+  }
+  if (depth > 0 && m->class_id >= 0 && m->name) {
+    if (m->mixin_guarded || m->mixin_conditional) return 1;
+    if (!comp_class_is_module(c, &c->classes[m->class_id])) {
+      ElabVersion vs[VER_MAX_ARMS];
+      const char *un = comp_scope_user_name(m);
+      int nv = un ? elab_history_versions(c, m->class_id, 1, un, vs, VER_MAX_ARMS) : -1;
+      if (nv < 0) return 1;
+      for (int i = 0; i < nv; i++) {
+        const LrDef *d = vs[i].v;
+        if (d->unplaced || d->body || d->may || d->kind == LR_REMOVE) return 1;
+        if (d->kind == LR_ALIAS && d->scope <= 0) return 1;
+        if (d->scope > 0 && d->scope != mi && cmethod_scope_reaches(c, d->scope, target, depth + 1)) return 1;
+      }
+    }
+  }
+  if (scope_calls_super(c, mi)) {
+    /* A module method's own super has no class chain until extended. */
+    if (m->class_id >= 0 && comp_class_is_module(c, &c->classes[m->class_id])) return 1;
+    int to[VER_MAX_ARMS], ns = cplan_super_runs(c, (Scope *)m, to);
+    for (int j = 0; j < ns; j++)
+      if (to[j] >= 0 && to[j] != mi && cmethod_scope_reaches(c, to[j], target, depth + 1)) return 1;
+  }
+  return 0;
+}
+
+/* True when receiver node `recv` of a Method/UnboundMethod maker call is a
+   concrete class constant that cannot produce a Method or UnboundMethod for
+   class method `owner.nm` (nor reach `owner` through `super_method`). */
+static int cmethod_capture_recv_disjoint(Compiler *c, int recv, int owner) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0 || owner < 0 || owner >= c->nclasses) return 0;
+  const ClassInfo *oc = &c->classes[owner];
+  if (comp_class_is_module(c, oc) || !oc->name ||
+      is_object_class_name(oc->name) || sp_streq(oc->name, "BasicObject") ||
+      sp_streq(oc->name, "Class") || sp_streq(oc->name, "Module"))
+    return 0;
+  NodeKind rk = nt_kind(nt, recv);
+  if (rk != NK_ConstantReadNode && rk != NK_ConstantPathNode) return 0;
+  int rc = const_node_class_index(c, recv);
+  if (rc < 0 || rc >= c->nclasses) return 0;
+  const ClassInfo *rcc = &c->classes[rc];
+  if (comp_class_is_module(c, rcc) || !rcc->name ||
+      is_object_class_name(rcc->name) || sp_streq(rcc->name, "BasicObject") ||
+      sp_streq(rcc->name, "Class") || sp_streq(rcc->name, "Module"))
+    return 0;
+  return rc != owner && !is_descendant(c, rc, owner);
+}
+
+/* True if the program aliases any Method/UnboundMethod maker or passes one as
+   a symbol-to-proc block (`&:method` etc.), in which case captures cannot be
+   attributed by direct call name alone. */
+static int maker_aliased_or_symproc(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  static const Compiler *mc;
+  static int mn, mv, me, mcls, mans;
+  if (mc == c && mn == nt->count && mv == nt->version && me == nt->edits && mcls == c->nclasses)
+    return mans;
+  int ans = 0;
+  for (int ci = 0; ci < c->nclasses && !ans; ci++) {
+    const ClassInfo *cl = &c->classes[ci];
+    for (int i = 0; i < cl->naliases && !ans; i++)
+      if (cl->alias_old && cl->alias_old[i] && is_method_object_maker(cl->alias_old[i])) ans = 1;
+  }
+  if (!ans) NT_FOREACH_KIND(nt, NK_BlockArgumentNode, b) {
+    int x = nt_ref(nt, b, "expression");
+    const char *sn = x >= 0 && nt_kind(nt, x) == NK_SymbolNode ? vis_arg_name(nt, x) : NULL;
+    if (sn && is_method_object_maker(sn)) { ans = 1; break; }
+  }
+  mc = c; mn = nt->count; mv = nt->version; me = nt->edits; mcls = c->nclasses;
+  return mans = ans;
+}
+
+/* Can any Method/UnboundMethod capture in the program obtain `owner`'s class
+   method `nm` (directly, via `super_method` from a descendant, via
+   `instance_method`/`unbind`/`bind`, via `owner` dispatch, or through an
+   escaping/dynamic Method)? Conservatively returns 1 unless every capture is
+   proved out of reach of `(owner, nm)`. */
+static int cmethod_name_may_be_captured(Compiler *c, int owner, const char *nm) {
+  if (!nm || !nm[0]) return 1;
+  if (maker_aliased_or_symproc(c)) return 1;
+  const NodeTable *nt = c->nt;
+  static const char *const MAKERS[] = {
+    "method", "public_method", "singleton_method",
+    "instance_method", "public_instance_method", NULL
+  };
+  for (int m = 0; MAKERS[m]; m++) {
+    for (int id = an_calls_named_first(c, MAKERS[m]); id >= 0; id = an_calls_named_next(id)) {
+      int ac = 0;
+      const int *av = call_args(nt, id, &ac);
+      if (ac < 1) continue;
+      const char *sym = vis_arg_name(nt, av[0]);
+      if (sym && !sp_streq(sym, nm)) continue;
+      if (!cmethod_capture_recv_disjoint(c, nt_ref(nt, id, "receiver"), owner)) return 1;
+    }
+  }
+  static const char *const SENDS[] = { "send", "__send__", "public_send", NULL };
+  for (int s = 0; SENDS[s]; s++) {
+    for (int id = an_calls_named_first(c, SENDS[s]); id >= 0; id = an_calls_named_next(id)) {
+      int used = 0, ac = 0;
+      const int *av = call_args(nt, id, &ac);
+      const char *fn = call_sent_name(nt, id, &used);
+      if (fn && is_method_object_maker(fn)) {
+        if (used >= ac) continue;
+        const char *sym = vis_arg_name(nt, av[used]);
+        if (sym && !sp_streq(sym, nm)) continue;
+        if (!cmethod_capture_recv_disjoint(c, nt_ref(nt, id, "receiver"), owner)) return 1;
+      }
+      else if (!fn && ac >= 2) {
+        const char *arg1 = vis_arg_name(nt, av[1]);
+        if (arg1 && sp_streq(arg1, nm) &&
+            !cmethod_capture_recv_disjoint(c, nt_ref(nt, id, "receiver"), owner))
+          return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+/* Can a single LoadRecord method version `d` on `(cls, sg)` resolve to
+   `target`, or is its resolution unknown/unresolved? Note that LR_ALIAS
+   records the original name in `d->target` rather than a scope in `d->scope`. */
+static int cmethod_lr_def_may_reach_target(Compiler *c, int cls, int sg, const LrDef *d, int target, int depth) {
+  if (!d) return 1;
+  if (d->unplaced || d->body || d->kind == LR_REMOVE) return 1;
+  if (d->scope > 0) return cmethod_scope_reaches(c, d->scope, target, 0);
+  if (d->kind == LR_ALIAS) {
+    if (d->absent) return 0;
+    if (!d->target || depth >= 8) return 1;
+    const char *tun = comp_scope_user_name(&c->scopes[target]);
+    if (tun && sp_streq(d->target, tun)) return 1;
+    int ti = sg ? call_target(c, -1, cls, d->target, CT_CMETHOD, NULL)
+                : call_target(c, -1, cls, d->target, 0, NULL);
+    if (ti < 0) return 1;
+    if (cmethod_scope_reaches(c, ti, target, 0)) return 1;
+    if (c->scopes[ti].is_cmethod_copy && !c->scopes[ti].is_extend_copy &&
+        !c->scopes[ti].origin_module_ci && c->scopes[ti].def_node == c->scopes[target].def_node)
+      return 1;
+    ElabVersion tvs[VER_MAX_ARMS];
+    int tnv = elab_history_versions(c, cls, sg, d->target, tvs, VER_MAX_ARMS);
+    if (tnv < 0) return 1;
+    for (int i = 0; i < tnv; i++)
+      if (cmethod_lr_def_may_reach_target(c, cls, sg, tvs[i].v, target, depth + 1)) return 1;
+    return 0;
+  }
+  return 0;
+}
+
+/* Can class method name `nm` on `owner` (or inherited onto `owner`) ever
+   resolve to `target`, or is its resolution/history unresolved? Used so an
+   unrelated alias (`alias alt other`) neither triggers capture checks nor
+   keeps overridden subclasses reachable for `target`. */
+static int cmethod_owner_name_may_be_target(Compiler *c, int owner, const char *nm, int target) {
+  const char *tun = comp_scope_user_name(&c->scopes[target]);
+  if (tun && sp_streq(nm, tun)) return 1;
+  int omi = call_target(c, -1, owner, nm, CT_CMETHOD, NULL);
+  if (omi >= 0) {
+    if (cmethod_scope_reaches(c, omi, target, 0)) return 1;
+    if (c->scopes[omi].is_cmethod_copy && !c->scopes[omi].is_extend_copy &&
+        !c->scopes[omi].origin_module_ci && c->scopes[omi].def_node == c->scopes[target].def_node)
+      return 1;
+  }
+  ElabVersion ovs[VER_MAX_ARMS];
+  int hcls = owner, hsg = 1;
+  int onv = elab_history_versions(c, owner, 1, nm, ovs, VER_MAX_ARMS);
+  if (onv < 0) return 1;
+  if (onv == 0 && omi >= 0) {
+    if (c->scopes[omi].is_extend_copy && c->scopes[omi].origin_module_ci > 0) {
+      hcls = c->scopes[omi].origin_module_ci - 1;
+      hsg = 0;
+      onv = elab_history_versions(c, hcls, hsg, nm, ovs, VER_MAX_ARMS);
+      if (onv <= 0) return 1;
+    }
+    else {
+      int ocls = c->scopes[omi].class_id;
+      if (ocls < 0 || ocls == owner || is_descendant(c, ocls, owner)) return 1;
+      hcls = ocls;
+      onv = elab_history_versions(c, hcls, hsg, nm, ovs, VER_MAX_ARMS);
+      if (onv < 0) return 1;
+    }
+  }
+  for (int i = 0; i < onv; i++)
+    if (cmethod_lr_def_may_reach_target(c, hcls, hsg, ovs[i].v, target, 0)) return 1;
+  return 0;
+}
+
+static int cmethod_name_may_reach(Compiler *c, int k, int owner, const char *nm, int target) {
+  int owner_reaches = cmethod_owner_name_may_be_target(c, owner, nm, target);
+  if (owner_reaches && cmethod_name_may_be_captured(c, owner, nm))
+    return 1;
+  int mi = call_target(c, -1, k, nm, CT_CMETHOD, NULL);
+  if (mi < 0) return 0;
+  if (cmethod_scope_reaches(c, mi, target, 0)) return 1;
+  /* A specialized inherited copy of target means k inherits target rather
+     than overriding it. */
+  if (c->scopes[mi].is_cmethod_copy && !c->scopes[mi].is_extend_copy &&
+      !c->scopes[mi].origin_module_ci && c->scopes[mi].def_node == c->scopes[target].def_node)
+    return 1;
+  int def_cls = c->scopes[mi].class_id;
+  if (def_cls < 0) return 1;
+  if (def_cls == owner || !is_descendant(c, def_cls, owner)) {
+    if (owner_reaches) return 1;
+    for (int cur = k, g = 0; cur >= 0 && cur != owner && g < c->nclasses; cur = c->classes[cur].parent, g++) {
+      ElabVersion cvs[VER_MAX_ARMS];
+      int cnv = elab_history_versions(c, cur, 1, nm, cvs, VER_MAX_ARMS);
+      if (cnv < 0) return 1;
+      for (int i = 0; i < cnv; i++)
+        if (cmethod_lr_def_may_reach_target(c, cur, 1, cvs[i].v, target, 0)) return 1;
+      if (cur == c->classes[cur].parent) break;
+    }
+    return 0;
+  }
+  if (c->scopes[mi].mixin_guarded || c->scopes[mi].mixin_conditional) return 1;
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = elab_history_versions(c, def_cls, 1, nm, vs, VER_MAX_ARMS);
+  if (nv <= 0) {
+    if (!c->scopes[mi].is_extend_copy || c->scopes[mi].origin_module_ci <= 0) return 1;
+    int mod = c->scopes[mi].origin_module_ci - 1, nmx = 0, settled = 0;
+    const LrMixin *mx = elab_class_mixins(c, def_cls, &nmx);
+    for (int j = 0; j < nmx && !settled; j++)
+      if (mx[j].kind == LR_EXTEND && mx[j].mod == mod && !elab_mixin_may_not_run(&mx[j]))
+        settled = 1;
+    if (!settled) return 1;
+    nv = elab_history_versions(c, mod, 0, nm, vs, VER_MAX_ARMS);
+    if (nv <= 0) return 1;
+  }
+  if (elab_versions_late(c, nm, vs, nv) == 2) return 1;
+  int solid = 0;
+  for (int i = 0; i < nv; i++) {
+    const LrDef *d = vs[i].v;
+    if (d->unplaced || d->body || d->kind == LR_REMOVE) return 1;
+    if (d->kind == LR_ALIAS && d->scope <= 0) return 1;
+    if (d->scope > 0 && cmethod_scope_reaches(c, d->scope, target, 0)) return 1;
+    if (!d->may && (d->kind == LR_DEF || d->kind == LR_DEFINE_METHOD ||
+                    d->kind == LR_ALIAS || d->kind == LR_UNDEF))
+      solid = 1;
+  }
+  if (!solid) return 1;
+  for (int cur = k, g = 0; cur >= 0 && cur != def_cls && g < c->nclasses; cur = c->classes[cur].parent, g++) {
+    ElabVersion cvs[VER_MAX_ARMS];
+    int cnv = elab_history_versions(c, cur, 1, nm, cvs, VER_MAX_ARMS);
+    if (cnv < 0) return 1;
+    for (int i = 0; i < cnv; i++)
+      if (cvs[i].v->scope > 0 && cmethod_scope_reaches(c, cvs[i].v->scope, target, 0)) return 1;
+    if (cur == c->classes[cur].parent) break;
+  }
+  return 0;
+}
+
+int cplan_cmethod_may_run_on(Compiler *c, const Scope *encl, int k) {
+  if (!encl || !encl->is_cmethod || encl->class_id < 0 || !encl->name) return 1;
+  int owner = encl->class_id, target = encl->idx;
+  if (k == owner) return 1;
+  if (k < 0 || k >= c->nclasses || !is_descendant(c, k, owner)) return 0;
+  if (encl->entry != ENTRY_NONE) return 1;
+  const char *uname = comp_scope_user_name(encl);
+  if (!uname || !uname[0]) return 1;
+  if (cmethod_name_may_reach(c, k, owner, uname, target)) return 1;
+  for (int a = k, g = 0; a >= 0 && g < c->nclasses; a = c->classes[a].parent, g++) {
+    const ClassInfo *ac = &c->classes[a];
+    for (int i = 0; ac->alias_sg && i < ac->naliases; i++) {
+      if (!ac->alias_sg[i] || !ac->alias_new[i] || sp_streq(ac->alias_new[i], uname)) continue;
+      if (cmethod_name_may_reach(c, k, owner, ac->alias_new[i], target)) return 1;
+    }
+    for (int e = 0; e < ac->nextended_mods; e++) {
+      int m = ac->extended_mods[e];
+      if (m < 0 || m >= c->nclasses) continue;
+      const ClassInfo *mc = &c->classes[m];
+      for (int i = 0; i < mc->naliases; i++) {
+        if ((mc->alias_sg && mc->alias_sg[i]) || !mc->alias_new[i] || sp_streq(mc->alias_new[i], uname)) continue;
+        if (cmethod_name_may_reach(c, k, owner, mc->alias_new[i], target)) return 1;
+      }
+    }
+    if (a == owner || a == c->classes[a].parent) break;
+  }
+  return 0;
+}
+
 int cplan_target_runs(const Compiler *c, int t, int mi) {
   if (t < 0 || t == mi) return t >= 0;
   int to[VER_MAX_ARMS + 1], n = c->scopes[t].entry != ENTRY_NONE ? ver_entry_targets(c, t, to, NULL) : 0;

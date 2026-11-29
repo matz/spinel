@@ -1,0 +1,12 @@
+[6, 7, 8]
+WUnless
+[7, 14, 21]
+WIf
+[6, 7]
+WLocal
+[10, 11]
+WGlobal
+[1, 2, 3]
+WNested
+[1, 2, 3]
+nil

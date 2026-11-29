@@ -50,7 +50,16 @@ module Zlib
   class MemError < Error; end
   class BufError < Error; end
   class VersionError < Error; end
-  class GzipFile < Error; end
+  class GzipFile < Error
+    # CRuby's error for a gzip stream used out of order (a header field set
+    # after the header went out, a closed stream)
+    class Error < Zlib::Error; end
+  end
+
+  # the OS a gzip header names (CRuby's Zlib::OS_CODE on Unix)
+  OS_UNIX = 3
+  OS_UNKNOWN = 0xff
+  OS_CODE = OS_UNIX
 
   module Native
     native_lib "zlib"
@@ -516,43 +525,347 @@ module Zlib
       result
     end
 
-    def initialize(io)
+    # GzipReader.wrap(io) { |gz| ... }: as open, over an IO it is handed
+    def self.wrap(io)
+      gz = new(io)
+      return gz unless block_given?
+      result = nil
+      begin
+        result = yield gz
+      ensure
+        gz.close unless gz.closed?
+      end
+      result
+    end
+
+    # The whole stream is inflated on first use and read from memory: @data
+    # is what is left to read (with what #ungetc pushed back in front of
+    # @at), @at the read index into it, @pos the position CRuby reports
+    # (bytes read less bytes pushed back: -1 after an ungetbyte at the start).
+    # CRuby's options (external_encoding:, internal_encoding:, encoding:) are
+    # taken and not modelled: the stream reads as the package's Strings do
+    def initialize(io, **options)
       @io = io
+      @raw = nil
+      @inflated = nil
       @data = nil
+      @at = 0
       @pos = 0
+      @lineno = 0
+      @closed = false
+      @finished = false
+      @sync = false
+      # where the gzip member starts in the IO: rewind goes back there
+      @start = io.respond_to?(:pos) ? io.pos : 0
+    end
+
+    def __open_check
+      raise Zlib::GzipFile::Error, "closed gzip stream" if @closed
     end
 
     def data
-      @data ||= Zlib.raw_inflate(@io.read, Zlib::MAX_WBITS + 16)
+      __open_check
+      @inflated ||= Zlib.raw_inflate(__raw, Zlib::MAX_WBITS + 16)
+      @data ||= @inflated
     end
 
-    def read(len = nil)
-      d = data
-      return nil if @pos >= d.bytesize && !len.nil?
-      if len.nil?
-        out = d.byteslice(@pos, d.bytesize - @pos)
-        @pos = d.bytesize
-        return out
-      end
-      out = d.byteslice(@pos, len)
+    # the compressed bytes, read once
+    def __raw
+      @raw ||= @io.read
+    end
+
+    # bytes taken from the read index on
+    def __take(n)
+      out = data.byteslice(@at, n)
+      @at += out.bytesize
       @pos += out.bytesize
       out
     end
 
-    def eof?
-      @pos >= data.bytesize
+    def read(len = nil, outbuf = nil)
+      raise ArgumentError, "negative length #{len} given" if len && len < 0
+      d = data
+      if @at >= d.bytesize && !len.nil?
+        outbuf.replace("") if outbuf
+        return nil
+      end
+      s = len.nil? ? __take(d.bytesize - @at) : __take(len)
+      return s unless outbuf
+      outbuf.replace(s)
+      outbuf
     end
 
-    def each_line
-      data.each_line { |l| yield l }
+    def readpartial(maxlen, outbuf = nil)
+      raise ArgumentError, "negative length #{maxlen} given" if maxlen < 0
+      d = data
+      if maxlen == 0
+        return String.new unless outbuf
+        outbuf.replace("")
+        return outbuf
+      end
+      if @at >= d.bytesize
+        outbuf.replace("") if outbuf
+        raise EOFError, "end of file reached"
+      end
+      s = __take(maxlen)
+      return s unless outbuf
+      outbuf.replace(s)
+      outbuf
+    end
+
+    def eof?
+      @at >= data.bytesize
+    end
+    alias eof eof?
+
+    def pos
+      __open_check
+      @pos
+    end
+    alias tell pos
+
+    def lineno
+      __open_check
+      @lineno
+    end
+
+    def lineno=(n)
+      @lineno = n
+    end
+
+    # back to the start of the stream, what #ungetc pushed back dropped
+    def rewind
+      __open_check
+      @io.seek(@start, IO::SEEK_SET) if @io.respond_to?(:seek)
+      @data = @inflated
+      @at = 0
+      @pos = 0
+      @lineno = 0
+      0
+    end
+
+    def getbyte
+      d = data
+      return nil if @at >= d.bytesize
+      b = d.getbyte(@at)
+      @at += 1
+      @pos += 1
+      b
+    end
+
+    def readbyte
+      b = getbyte
+      raise EOFError, "end of file reached" if b.nil?
+      b
+    end
+
+    # the next character: a UTF-8 sequence, or one byte where it is broken
+    def getc
+      d = data
+      return nil if @at >= d.bytesize
+      __take(__utf8_len(d, @at))
+    end
+
+    # the length of the well-formed UTF-8 character at `at`, or 1: the second
+    # byte's range depends on the lead (no overlong forms, no surrogates,
+    # nothing past U+10FFFF), the others are 80..BF -- as CRuby reads one
+    def __utf8_len(d, at)
+      b = d.getbyte(at)
+      return 1 if b < 0xc2 || b > 0xf4
+      n = b >= 0xf0 ? 4 : (b >= 0xe0 ? 3 : 2)
+      return 1 if at + n > d.bytesize
+      lo = 0x80
+      hi = 0xbf
+      if b == 0xe0 then lo = 0xa0
+      elsif b == 0xed then hi = 0x9f
+      elsif b == 0xf0 then lo = 0x90
+      elsif b == 0xf4 then hi = 0x8f
+      end
+      c1 = d.getbyte(at + 1)
+      return 1 if c1 < lo || c1 > hi
+      i = 2
+      while i < n
+        c = d.getbyte(at + i)
+        return 1 if c < 0x80 || c > 0xbf
+        i += 1
+      end
+      n
+    end
+
+    def readchar
+      c = getc
+      raise EOFError, "end of file reached" if c.nil?
+      c
+    end
+
+    def each_byte
+      return enum_for(:each_byte) unless block_given?
+      while (b = getbyte)
+        yield b
+      end
       nil
     end
 
-    def readlines
-      data.lines
+    def each_char
+      return enum_for(:each_char) unless block_given?
+      while (c = getc)
+        yield c
+      end
+      nil
     end
 
+    # gets(sep = $/, limit = nil, chomp: false): a lone Integer is the limit;
+    # sep "" reads a paragraph (and skips the newlines after it), nil the rest
+    def gets(sep = $/, limit = nil, chomp: false)
+      if sep.is_a?(Integer)
+        limit = sep
+        sep = $/
+      end
+      d = data
+      return nil if @at >= d.bytesize
+      para = sep == ""
+      if para
+        while @at < d.bytesize && d.getbyte(@at) == 10
+          @at += 1
+          @pos += 1
+        end
+        return nil if @at >= d.bytesize
+        i = d.byteindex("\n\n", @at)
+        e = i ? i + 2 : d.bytesize
+      elsif sep.nil?
+        e = d.bytesize
+      else
+        i = d.byteindex(sep, @at)
+        e = i ? i + sep.bytesize : d.bytesize
+      end
+      e = @at + limit if limit && limit >= 0 && @at + limit < e
+      line = __take(e - @at)
+      while para && @at < d.bytesize && d.getbyte(@at) == 10
+        @at += 1
+        @pos += 1
+      end
+      @lineno += 1
+      return line unless chomp
+      para ? line.chomp("") : (sep ? line.chomp(sep) : line)
+    end
+
+    def readline(sep = $/, limit = nil, chomp: false)
+      l = gets(sep, limit, chomp: chomp)
+      raise EOFError, "end of file reached" if l.nil?
+      l
+    end
+
+    def each(sep = $/, limit = nil, chomp: false)
+      return enum_for(:each) unless block_given?   # (enum_for with arguments is refused: the Enumerator uses the defaults)
+      while (l = gets(sep, limit, chomp: chomp))
+        yield l
+      end
+      self
+    end
+    alias each_line each
+
+    def readlines(sep = $/, limit = nil, chomp: false)
+      out = []
+      while (l = gets(sep, limit, chomp: chomp))
+        out << l
+      end
+      out
+    end
+
+    # push a String's bytes (an Integer: that character, or that byte) back
+    # in front of the read position; the reported position goes back too
+    def ungetc(c)
+      return nil if c.nil?
+      __unget(c.is_a?(Integer) ? (c & 0xff).chr : c.to_str)   # an Integer is a byte, as CRuby's
+      nil
+    end
+
+    def ungetbyte(c)
+      return nil if c.nil?
+      __unget(c.is_a?(Integer) ? (c & 0xff).chr : c.to_str)
+      nil
+    end
+
+    def __unget(s)
+      d = data
+      @data = d.byteslice(0, @at) + s + d.byteslice(@at, d.bytesize - @at)
+      @pos -= s.bytesize
+    end
+
+    # The header's fields: the modification time, the name and comment if it
+    # carries them, the OS it was written on, and the level its XFL implies
+    def mtime
+      Time.at(__hbyte(4) | (__hbyte(5) << 8) | (__hbyte(6) << 16) | (__hbyte(7) << 24))
+    end
+
+    def os_code
+      __hbyte(9)
+    end
+
+    def level
+      xfl = __hbyte(8)
+      xfl == 2 ? Zlib::BEST_COMPRESSION : (xfl == 4 ? Zlib::BEST_SPEED : Zlib::DEFAULT_COMPRESSION)
+    end
+
+    def orig_name
+      __hstring(8)
+    end
+
+    def comment
+      __hstring(16)
+    end
+
+    def __hbyte(i)
+      raise Zlib::GzipFile::Error, "closed gzip stream" if @closed
+      __raw.getbyte(i) || 0
+    end
+
+    # the NUL-ended field a header flag (8 name, 16 comment) announces, or nil
+    def __hstring(flag)
+      __open_check
+      r = __raw
+      flags = __hbyte(3)
+      return nil if flags & flag == 0
+      at = 10
+      at += 2 + __hbyte(10) + (__hbyte(11) << 8) if flags & 4 != 0
+      if flag == 16 && flags & 8 != 0
+        at += 1 while at < r.bytesize && r.getbyte(at) != 0
+        at += 1
+      end
+      e = at
+      e += 1 while e < r.bytesize && r.getbyte(e) != 0
+      r.byteslice(at, e - at)
+    end
+
+    def to_io
+      @io
+    end
+
+    def sync
+      @sync
+    end
+
+    def sync=(v)
+      @sync = v ? true : false
+    end
+
+    def closed?
+      @closed
+    end
+
+    # done with the stream; the IO stays open, and is the answer
+    def finish
+      __open_check
+      @closed = true
+      @finished = true
+      @io
+    end
+
+    # closes the IO too, unless #finish already ended the stream (then a no-op)
     def close
+      return nil if @finished
+      __open_check
+      @closed = true
       @io.close
       nil
     end
@@ -571,32 +884,150 @@ module Zlib
       result
     end
 
-    def initialize(io, level = Zlib::DEFAULT_COMPRESSION)
+    # GzipWriter.wrap(io, level) { |gz| ... }: as open, over an IO it is handed
+    def self.wrap(io, level = Zlib::DEFAULT_COMPRESSION)
+      gz = new(io, level)
+      return gz unless block_given?
+      result = nil
+      begin
+        result = yield gz
+      ensure
+        gz.close unless gz.closed?
+      end
+      result
+    end
+
+    # The member's header and trailer are written here, around a raw DEFLATE
+    # stream, so the header can carry what CRuby's does: the mtime (the time
+    # the first write went out unless #mtime= set one; 0 means none), the
+    # name and comment, XFL for the best/fastest levels, and the OS.
+    def initialize(io, level = Zlib::DEFAULT_COMPRESSION, strategy = nil, **options)
       @io = io
-      @deflate = Deflate.new(level, Zlib::MAX_WBITS + 16)
+      @level = level.nil? ? Zlib::DEFAULT_COMPRESSION : level
+      @deflate = Deflate.new(@level, -Zlib::MAX_WBITS)
+      @mtime = nil
+      @orig_name = nil
+      @comment = nil
+      @header = false
+      @crc = 0
+      @size = 0
+      @closed = false
+      @finished = false
+      @sync = false
+    end
+
+    # a header field as written: a copy, up to its first NUL (the format ends
+    # it there), as CRuby's
+    def __field(s)
+      f = s.to_s.dup
+      i = f.index("\0")
+      i ? f[0, i] : f
+    end
+
+    def mtime=(t)
+      __before_header
+      @mtime = t.to_i
+    end
+
+    def orig_name=(s)
+      __before_header
+      @orig_name = __field(s)
+    end
+
+    def comment=(s)
+      __before_header
+      @comment = __field(s)
+    end
+
+    def mtime
+      __open_check
+      Time.at(@mtime || 0)
+    end
+
+    def orig_name
+      __open_check
+      @orig_name && @orig_name.dup
+    end
+
+    def comment
+      __open_check
+      @comment && @comment.dup
+    end
+
+    def level
+      __open_check
+      @level
+    end
+
+    def os_code
+      __open_check
+      Zlib::OS_CODE
+    end
+
+    # the CRC-32 and the length of what was written so far
+    def crc
+      __open_check
+      @crc
+    end
+
+    def pos
+      __open_check
+      @size
+    end
+    alias tell pos
+
+    def __open_check
+      raise Zlib::GzipFile::Error, "closed gzip stream" if @closed
+    end
+
+    def __before_header
+      __open_check
+      raise Zlib::GzipFile::Error, "header is already written" if @header
+    end
+
+    def __write_header
+      return if @header
+      @mtime = Time.now.to_i if @mtime.nil?
+      t = @mtime
+      flags = (@orig_name ? 8 : 0) | (@comment ? 16 : 0)
+      xfl = @level == Zlib::BEST_COMPRESSION ? 2 : (@level == Zlib::BEST_SPEED ? 4 : 0)
+      h = [0x1f, 0x8b, 8, flags, t & 0xff, (t >> 8) & 0xff, (t >> 16) & 0xff, (t >> 24) & 0xff,
+           xfl, Zlib::OS_CODE].pack("C*")
+      h << @orig_name.b << "\0" if @orig_name
+      h << @comment.b << "\0" if @comment
+      @io.write(h)
+      @header = true   # only once the IO took it: a rescued failed write retries it
     end
 
     def write(str)
+      __open_check
       s = str.to_s
+      __write_header
       @deflate << s
+      @crc = Zlib.crc32(s, @crc)
+      @size += s.bytesize
+      flush if @sync
       s.bytesize
     end
 
     def <<(str)
-      @deflate << str.to_s
+      write(str)
       self
     end
 
     # Writes to the IO what was written so far, as a block that ends on a
     # byte: a reader of the IO can inflate it before the end.
     def flush(mode = Zlib::SYNC_FLUSH)
+      __open_check
+      __write_header
       @io.write(@deflate.flush(mode)) unless mode == Zlib::NO_FLUSH
       @io.flush if @io.respond_to?(:flush)
       self
     end
 
     def puts(str = "")
-      write("#{str}\n")
+      s = str.to_s
+      write(s.end_with?("\n") ? s : "#{s}\n")
       nil
     end
 
@@ -605,9 +1036,49 @@ module Zlib
       nil
     end
 
-    def close
+    def printf(fmt, *args)
+      write(format(fmt, *args))
+      nil
+    end
+
+    def putc(c)
+      write(c.is_a?(Integer) ? (c & 0xff).chr : c.to_s.byteslice(0, 1))   # one byte, as CRuby's
+      c
+    end
+
+    def to_io
+      @io
+    end
+
+    # with sync on, each write is flushed through (Zlib::SYNC_FLUSH)
+    def sync
+      @sync
+    end
+
+    def sync=(v)
+      @sync = v ? true : false
+    end
+
+    def closed?
+      @closed
+    end
+
+    # the member's end, without closing the IO, which is the answer
+    def finish
+      __open_check
+      __write_header
       @io.write(@deflate.finish)
-      @io.close
+      @io.write([@crc, @size & 0xffffffff].pack("VV"))
+      @closed = true
+      @finished = true
+      @io
+    end
+
+    # finishes the member and closes the IO; a no-op after #finish
+    def close
+      return nil if @finished
+      io = finish
+      io.close
       nil
     end
   end

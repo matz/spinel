@@ -11732,6 +11732,88 @@ static int call_arity_may_raise(Compiler *c, Scope *m, int argc, const int *argv
   return !arity_unjudged(c, m) && kw_plan_error(&P, msg, sizeof msg);
 }
 
+static int fwd_slot_base(Compiler *c, Scope *encl);
+
+/* True when every non-forwarding call site naming `encl`'s user name passes
+   the exact same positional count `fwd_base + nfwd` with no splat, so an
+   excess forwarded count cannot come from a wider sibling call site. */
+static int fwd_all_calls_exact(Compiler *c, const Scope *encl, int fwd_base, int nfwd) {
+  const char *enm = encl ? comp_scope_user_name(encl) : NULL;
+  if (!enm || !enm[0]) return 0;
+  const NodeTable *nt = c->nt;
+  int seen = 0;
+  for (int id = 0; id < nt->count; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    const char *cn = nt_str(nt, id, "name");
+    if (!cn || !sp_streq(cn, enm)) continue;
+    int ac = 0;
+    const int *av = call_args(nt, id, &ac);
+    if (nt_argv_only_forwarding(nt, av, ac)) continue;
+    int pos = nt_argv_kwh(nt, av, ac) >= 0 ? ac - 1 : ac;
+    if (nt_argv_has_splat(nt, av, pos)) return 0;
+    if (pos - fwd_base != nfwd) return 0;
+    seen = 1;
+  }
+  return seen;
+}
+
+/* Arity error for a forwarding-only call `callee(...)` from `encl` into `m`,
+   measured against `encl`'s forwarded positional slots. A shortfall
+   (`nfwd < required`) can never be satisfied at run time; an excess raises
+   only when every call site passes that exact count so a wider sibling call
+   cannot reject a valid shorter one. */
+static int fwd_arity_count_error(Compiler *c, Scope *m, int fwd_arg, char *msg, size_t n) {
+  Scope *encl = comp_scope_of(c, fwd_arg);
+  if (!m || !encl) return 0;
+  int fwd_base = fwd_slot_base(c, encl);
+  int pn = encl->def_node >= 0 ? nt_ref(c->nt, encl->def_node, "parameters") : -1;
+  int kwr = pn >= 0 ? nt_ref(c->nt, pn, "keyword_rest") : -1;
+  int nfwd = 0;
+  if (kwr >= 0 && nt_kind(c->nt, kwr) == NK_ForwardingParameterNode) {
+    for (int i = fwd_base; i < encl->nparams; i++)
+      if (encl->pnames[i] && strncmp(encl->pnames[i], "__fwd_", 6) == 0) nfwd++;
+  }
+  else {
+    nfwd = encl->nparams - fwd_base;
+  }
+  int nreq = 0, ntot = 0;
+  positional_arity(c, m, &nreq, &ntot);
+  int rs = arity_recv_slot(c, m);
+  if (nfwd < nreq - rs) return arity_count_error(c, m, nfwd + rs, msg, n);
+  if (m->rest_idx < 0 && nfwd > ntot - rs && fwd_all_calls_exact(c, encl, fwd_base, nfwd))
+    return arity_count_error(c, m, nfwd + rs, msg, n);
+  return 0;
+}
+
+/* See codegen_internal.h. Matches emit_call_arity_check's rules and order for
+   errors known before run time; splats and `**` spreads that may fail
+   conversion, refuse keywords at run time (KWH_REFUSED without a literal key),
+   or count conditionally (KWC_NONEMPTY) leave the check to the selected arm's
+   runtime path. A forwarding-only `...` call is judged against the enclosing
+   scope's forwarded positional slots (fwd_arity_count_error). */
+int call_static_arity_error(Compiler *c, Scope *m, int argc, const int *argv, char *msg, size_t n) {
+  const NodeTable *nt = c->nt;
+  if (!m) return 0;
+  if (nt_argv_only_forwarding(nt, argv, argc))
+    return fwd_arity_count_error(c, m, argv[0], msg, n);
+  int kwh = nt_argv_kwh(nt, argv, argc) >= 0 ? argv[argc - 1] : -1;
+  int pos_argc = kwh >= 0 ? argc - 1 : argc;
+  int has_splat = nt_argv_has_splat(nt, argv, pos_argc);
+  KwPlan P;
+  kw_plan(c, m, kwh, &P);
+  if (P.role == KWH_REFUSED) {
+    if (!P.literal || P.args_first) return 0;
+    snprintf(msg, n, "no keywords accepted");
+    return 1;
+  }
+  if (!has_splat && !P.args_first && P.count != KWC_NONEMPTY &&
+      arity_count_error(c, m, pos_argc + P.count, msg, n))
+    return 1;
+  if (!has_splat && !P.args_first && !arity_unjudged(c, m) && kw_plan_error(&P, msg, n))
+    return 1;
+  return 0;
+}
+
 /* The positional layout of one call into one callee: which argument, splat
    element or gathered element each positional parameter takes, decided once
    and read by every binder that walks the parameters (emit_args_filled,
@@ -12722,6 +12804,19 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
      directly to the callee, positionally (#1288). The compiler already knows
      foo's args; no rest array / splat is materialized. */
   if (nt_argv_only_forwarding(nt, argv, argc)) {
+    char amsg[512];
+    if (fwd_arity_count_error(c, m, argv[0], amsg, sizeof amsg)) {
+      emit_arity_presence(c, m);
+      emit_argument_error(amsg);
+      for (int i = 0; i < m->nparams; i++) {
+        buf_puts(out, i == 0 ? lead : ", ");
+        int dflt = m->pdefault ? m->pdefault[i] : -1;
+        if (m->pdefault) m->pdefault[i] = -1;
+        emit_arg_or_default(c, m, i, -1, out);
+        if (m->pdefault) m->pdefault[i] = dflt;
+      }
+      return;
+    }
     Scope *encl = comp_scope_of(c, argv[0]);
     /* the enclosing method's leading concrete params are not forwarded
        (fwd_slot_base) */

@@ -230,6 +230,17 @@ module SecureRandom
     end
   end
 
+  # Random::Formatter's other names: rand is random_number (an Integer bound;
+  # the Float forms are not modelled, as for random_number), gen_random is
+  # random_bytes
+  def self.rand(n = 0)
+    random_number(n)
+  end
+
+  def self.gen_random(n)
+    random_bytes(n)
+  end
+
   # Base64 over an explicit alphabet, so the standard and URL-safe forms are
   # one implementation. Written out rather than delegating to the `base64`
   # package: that would make this package's entropy depend on another

@@ -13407,7 +13407,42 @@ static int pivs_branches(Compiler *c, int v, char *set, int depth, int elems) {
         { int bi = 0; if (builtin_next_class_answering(&bi, rn)) return -1; }
         char ivn[260]; snprintf(ivn, sizeof ivn, "@%s", rn);
         if (pivs_ix_first(c, PX_SYMBOL, ivn) >= 0) return -1;
-        for (int k = 0; k < c->nclasses; k++) {
+        /* `K.name` on a constant that names a class or module of the
+           program: a `class << self` attr reader of K answers from K's
+           class-level ivar, so the stores of that ivar in K and the values
+           of each `K.name = v` bound the call, as an instance reader's do
+           below; a class method of the name is followed with the targets
+           as before. An accessor with storage of its own bounds nothing,
+           and the instance readers do not answer a call on the class. A
+           constant holding an instance (`REG = Registry.new`) is no class:
+           its readers are the instance readers below. One holding a class
+           known only at run time (`K = cond ? A : B`, class_recv_is_dynamic)
+           names no class whose readers could bound the call, and the
+           instance readers do not answer it either: unbounded. */
+        int rr = nt_ref(nt, v, "receiver");
+        NodeKind rrk = nt_kind(nt, rr);
+        int kc = rrk == NK_ConstantReadNode || rrk == NK_ConstantPathNode ? const_node_class_index(c, rr) : -1;
+        if (kc < 0 && (rrk == NK_ConstantReadNode || rrk == NK_ConstantPathNode) && class_recv_is_dynamic(c, rr)) return -1;
+        if (kc >= 0 && kc < c->nclasses) {
+          ClassInfo *ck = &c->classes[kc];
+          if (ck->is_native_class) return -1;
+          if (comp_is_sg_reader(ck, rn)) {
+            if (!comp_is_sg_civ(ck, rn) || comp_ivar_index(ck, ivn) < 0) return -1;
+            if (!pivs_var_stores(c, NK_InstanceVariableReadNode, ivn, kc, set, depth + 1)) return 0;
+            if (comp_is_sg_writer(ck, rn)) {
+              char wn[262]; snprintf(wn, sizeof wn, "%s=", rn);
+              NT_FOREACH_KIND(nt, NK_CallNode, w) {
+                const char *cn = nt_str(nt, w, "name");
+                if (!cn || !sp_streq(cn, wn) || nt_ref(nt, w, "receiver") < 0) continue;
+                int wa = nt_ref(nt, w, "arguments"), wac = 0;
+                const int *wav = wa >= 0 ? nt_arr(nt, wa, "arguments", &wac) : NULL;
+                if (wac != 1 || !pivs_value(c, nt_paren_single(nt, wav[0]), set, depth + 1)) return 0;
+              }
+            }
+            attrs++;
+          }
+        }
+        else for (int k = 0; k < c->nclasses; k++) {
           ClassInfo *ck = &c->classes[k];
           if (ck->is_native_class) { if (comp_native_method_find(c, k, rn, 0, 0) >= 0) return -1; continue; }
           if (!comp_is_reader(ck, rn)) continue;
@@ -15570,6 +15605,36 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
       target = bc_resolve(b, rv); target_known = target != NULL;
     }
     if (target && target[0] == '?') target_known = 0;
+    /* A C extension's declarations, which desugar_cext_decls grafts as classes, modules and constants only after
+       this pass: what they define is defined here too (`module Made` opened first, then Made::Error from C) */
+    if (mode == 0 && rv < 0 && nm && !strncmp(nm, "__cext_", 7) && ac >= 1) {
+      int mod = sp_streq(nm, "__cext_module");
+      const char *cn = bc_sym_arg(nt, av[0]);
+      if (cn && (mod || sp_streq(nm, "__cext_class") || sp_streq(nm, "__cext_reference"))) {
+        bc_define(b, cn);
+        if (mod || sp_streq(nm, "__cext_class")) bc_mod(b, cn, 1)->is_module = mod;
+      }
+      else if (cn && sp_streq(nm, "__cext_constant") && ac >= 2 && bc_sym_arg(nt, av[1])) {
+        char *full = sp_streq(cn, "Object") ? strdup(bc_sym_arg(nt, av[1])) : bc_join(cn, bc_sym_arg(nt, av[1]));
+        bc_define(b, full);
+        free(full);
+      }
+    }
+    /* and the ancestry they give: a class's superclass, a module an extension includes or extends with, whose
+       constants the class then answers (`Opened::Child::LIMIT` from Opened::Parent) */
+    if (mode == 1 && rv < 0 && nm && ac >= 2 && bc_sym_arg(nt, av[0]) && bc_sym_arg(nt, av[1])) {
+      const char *cn = bc_sym_arg(nt, av[0]), *other = bc_sym_arg(nt, av[1]);
+      if (sp_streq(nm, "__cext_class")) {
+        BcMod *m = bc_mod(b, cn, 1);
+        if (!m->super) m->super = strdup(other);
+      }
+      else if (sp_streq(nm, "__cext_include") || sp_streq(nm, "__cext_extend")) {
+        /* (Object's includes are the top level's, which the lookup keys "", as `class Object; include M; end` does) */
+        BcMod *m = bc_mod(b, sp_streq(nm, "__cext_include") && sp_streq(cn, "Object") ? "" : cn, 1);
+        if (sp_streq(nm, "__cext_extend")) { m->ext = realloc(m->ext, sizeof(char *) * (size_t)(m->next + 1)); m->ext[m->next++] = strdup(other); }
+        else { m->inc = realloc(m->inc, sizeof(char *) * (size_t)(m->ninc + 1)); m->inc[m->ninc++] = strdup(other); }
+      }
+    }
     int a0 = 0;
     const char *m2 = call_sent_name(nt, id, &a0);
     if (mode == 0 && m2 && sp_streq(m2, "const_set") && ac > a0) {

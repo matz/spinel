@@ -1,0 +1,30 @@
+true
+""
+0
+0
+false
+false
+"reopened"
+false
+true
+"twice"
+true
+false
+"three!"
+false
+false
+"xoodbye"
+"goodbyex"
+"x"
+"frozen"
+Errno::EACCES
+FrozenError
+TypeError: can't convert Object into StringIO
+TypeError: no implicit conversion of Object into String
+"BLAH"
+4
+2
+1
+"b\n"
+""
+true

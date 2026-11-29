@@ -1,6 +1,7 @@
 1
 Nodes::Unary
 "Nodes::Lock"
+"other"
 Sum(1)
 Max(2)
 [:Sum, :Max]
@@ -9,6 +10,8 @@ Errors::LoadError
 true
 31
 32
+10
+30
 Red 32
 Blue 34
 32

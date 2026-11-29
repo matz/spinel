@@ -17,6 +17,14 @@ end
 p Nodes::Limit.new(1).x
 p Nodes::Lock.superclass
 p Nodes::Lock.name
+# a class of the same last name in another module is another constant: the
+# loop above still unrolls
+module Other
+  class Limit
+    def self.where = "other"
+  end
+end
+p Other::Limit.where
 
 module Functions
   class Function
@@ -49,6 +57,14 @@ class Codes
   end
 end
 p Codes::Red, Codes::Green
+
+# a frozen Hash held by a constant is not the compile-time run's table (a
+# Hash literal's is): the loop unrolls
+class Levels
+  TABLE = { Low: 1, High: 3 }.freeze
+  TABLE.each { |name, level| const_set(name, level * 10) }
+end
+p Levels::Low, Levels::High
 
 # a repeated key: the Hash holds it once, where it was first written, with its
 # last value, and the loop runs once for it, in that place

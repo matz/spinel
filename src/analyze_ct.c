@@ -278,6 +278,59 @@ static int ct_const_given_elsewhere(const NodeTable *nt, const int *parent, int 
   return 0;
 }
 
+/* Does const_set `id`, whose name the scan can't spell, stand in a class
+   body's table loop (`T.each { |n| const_set(n, ..) }`)? Such a loop is
+   unrolled with its own names (desugar_table_loop_const_sets), or stays a
+   call Spinel refuses. */
+static int ct_in_body_table_loop(const NodeTable *nt, const int *parent, int id) {
+  for (int a = parent[id]; a >= 0; a = parent[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 0;
+    if (k != NK_BlockNode) continue;
+    int call = parent[a];
+    const char *cn = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
+    if (!cn || nt_ref(nt, call, "block") != a || !(sp_streq(cn, "each") || sp_streq(cn, "each_pair"))) return 0;
+    int st = parent[call];
+    if (st < 0 || nt_kind(nt, st) != NK_StatementsNode || parent[st] < 0) return 0;
+    return nt_kind(nt, parent[st]) == NK_ClassNode || nt_kind(nt, parent[st]) == NK_ModuleNode;
+  }
+  return 0;
+}
+/* For the desugar's unroll of a class body's const_set loop `loop`
+   (dmu_unroll_one): is one of the constants the loop sets, `leaves[0..n)`
+   under the loop's lexical path, given a value elsewhere in the program
+   (ct_const_given_elsewhere's question: a class or module of the name, a
+   write, a const_set naming it), so that the loop stays as written? Not by
+   a const_set the scan can't spell in another class body's table loop,
+   which unrolls with its own names or stays a call Spinel refuses. 1 too
+   where the loop's path can't be spelled. */
+int ct_loop_consts_given_elsewhere(const NodeTable *nt, const int *parent, int count, int loop,
+                                   const char *const *leaves, int n) {
+  char own[1024];
+  if (n <= 0 || !ct_lexical_path(nt, parent, loop, own, sizeof own)) return 1;
+  char **full = (char **)malloc(sizeof *full * (size_t)n);
+  if (!full) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  for (int i = 0; i < n; i++) {
+    size_t l = strlen(own) + strlen(leaves[i]) + 3;
+    full[i] = (char *)malloc(l);
+    if (!full[i]) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    snprintf(full[i], l, "%s%s%s", own, own[0] ? "::" : "", leaves[i]);
+  }
+  int r = 0;
+  for (int id = 0; id < count && !r; id++) {
+    if (!ct_gives_const(nt, parent, id, full, n, loop, own)) continue;
+    if (nt_kind(nt, id) == NK_CallNode) {
+      int an = 0, args = nt_ref(nt, id, "arguments");
+      const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+      if ((an < 1 || !ct_lit_name(nt, av[0])) && ct_in_body_table_loop(nt, parent, id)) continue;
+    }
+    r = 1;
+  }
+  for (int i = 0; i < n; i++) free(full[i]);
+  free(full);
+  return r;
+}
+
 /* `n` names one of the classes and modules `anc` lists (CRuby's ancestors
    of a core class, space-separated, as core_class_ancestors gives them): a
    constant read or a path whose last name is one of them */
@@ -393,6 +446,16 @@ static int ct_core_method_changed(const NodeTable *nt, const int *parent, int co
   return 0;
 }
 
+
+/* For the desugar's unroll of a class body's table loop (dmu_unroll_one):
+   does the program change cls#meth (`Array#each`, `Hash#each_pair`) as the
+   table sees it, so that the loop stays as written? ct_core_method_changed's
+   question, of one method. */
+int ct_table_each_changed(const NodeTable *nt, const int *parent, int count, const char *cls, const char *meth) {
+  CtRan ran;
+  ran.cls = cls; ran.meth = meth;
+  return ct_core_method_changed(nt, parent, count, &ran, 1);
+}
 
 /* Does the program define a method `meth` anywhere, on any receiver: a def,
    an alias, or a definer call that names it or names a method the scan

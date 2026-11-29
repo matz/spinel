@@ -107,7 +107,8 @@ typedef struct {
      nt_node_restore_arr undoes is neither: elab_swaps counts the swaps open. */
   int elab_mark, elab_swaps;
   int *elab_out, nelab_out, celab_out;   /* the nodes an open swap holds out of the tree */
-  unsigned char elab_touched, elab_adopted;
+  unsigned char elab_touched, elab_adopted, elab_built_open;
+  int elab_open;
   /* The last NT_RENAME_LOG of the renames rename_version counts, by that
      count: the name each replaced and the one it set (nt_renames_spare). */
   NtRename rename_log[NT_RENAME_LOG];

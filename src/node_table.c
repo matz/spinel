@@ -342,6 +342,8 @@ void nt_low_watch(NodeTable *nt) {
 void nt_elab_watch(NodeTable *nt) {
   nt->elab_mark = nt->count;
   nt->elab_touched = nt->elab_adopted = 0;
+  /* (a record built while a swap is open places the swapped-in tree, which its restore takes back unseen) */
+  if (nt->elab_open) nt->elab_built_open = 1;
 }
 /* an edit of node id (one nt_low_touch does not see: an int, a ref or an array field), outside a swap */
 static void nt_elab_touch(NodeTable *nt, int id) {
@@ -885,6 +887,7 @@ int *nt_node_swap_arr(NodeTable *nt, int id, const char *key, const int *ids, in
   nt->elab_swaps++;   /* (this edit alone is no edit of the record's nodes) */
   nt_node_set_arr(nt, id, key, ids, n);
   nt->elab_swaps--;
+  nt->elab_open++;
   return held;
 }
 void nt_node_restore_arr(NodeTable *nt, int id, const char *key, int *held, int n) {
@@ -894,6 +897,11 @@ void nt_node_restore_arr(NodeTable *nt, int id, const char *key, int *held, int 
   nt->elab_swaps++;
   nt_node_set_arr(nt, id, key, held, n);
   nt->elab_swaps--;
+  if (nt->elab_open > 0) nt->elab_open--;
+  if (nt->elab_built_open) {
+    nt->elab_touched = 1;
+    if (!nt->elab_open) nt->elab_built_open = 0;
+  }
   free(held);
 }
 void nt_node_set_arr(NodeTable *nt, int id, const char *key, const int *ids, int n) {

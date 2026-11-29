@@ -895,14 +895,40 @@ static int cplan_top_hist_uncelled(Compiler *c, const char *name) {
     if (vs[k].v->kind != LR_UNDEF && vs[k].v->kind != LR_REMOVE && elab_version_vis_uncelled(c, &vs[k])) return 1;
   return nv < 0;
 }
-/* Does a version of main's `name` come from main's own `define_method`? Its block's self and parameters are bound as
-   main's, so a call on another receiver keeps master's answer (logged: ARCH-GAPS). */
-static int cplan_top_hist_definer(Compiler *c, const char *name) {
+/* Is scope s a method main's own `define_method` makes (its def node that call)? Its block's self and parameters are
+   bound as main's, so it is not run for a call on another receiver, which keeps master's answer there (logged:
+   ARCH-GAPS). */
+static int cplan_top_definer_scope(const Compiler *c, int s) {
+  int d = s >= 1 && s < c->nscopes ? c->scopes[s].def_node : -1;
+  return d >= 0 && nt_kind(c->nt, d) == NK_CallNode && is_define_method_name(nt_str(c->nt, d, "name")) &&
+         nt_ref(c->nt, d, "receiver") < 0;
+}
+/* Does top-level def scope s read its self (cplan_top_self_marks' first set, whatever self it runs on)? A scope made
+   after the marks reads it. */
+static int cplan_top_reads_self(Compiler *c, int s) {
+  cplan_top_self_marks(c);
+  return s >= c->top_self_n || c->top_self_marks[s] != 0;
+}
+/* Would a version of main's `name` that the cells select (CallPlan.live_cells), run through `entry`, run with main's
+   self on another receiver? One main's define_method makes (cplan_top_definer_scope), an alias of one (an alias follows
+   its original's kind), and an alias of a top-level def that reads its self where the entry takes no receiver: the
+   entry hands its receiver only to the versions of its own name (cplan_top_receiver), and an alias's arm runs its
+   original's versions as main's call does (a self-free original's answer does not depend on it). Also where the
+   record holds no history of it. */
+static int cplan_top_arm_main_self(Compiler *c, const char *name, int entry, int depth) {
   ElabVersion vs[VER_MAX_ARMS];
   int nv = elab_history_versions(c, -1 /* main */, 0, name, vs, VER_MAX_ARMS);
-  for (int k = 0; k < nv; k++)
-    if (vs[k].v->kind == LR_DEFINE_METHOD) return 1;
-  return nv < 0;
+  if (nv < 0 || depth > 8) return 1;
+  for (int k = 0; k < nv; k++) {
+    const LrDef *v = vs[k].v;
+    if (v->kind == LR_DEFINE_METHOD) return 1;
+    if (v->kind != LR_ALIAS || !v->target) continue;
+    if (cplan_top_arm_main_self(c, v->target, entry, depth + 1)) return 1;
+    if (cplan_top_receiver(c, entry)) continue;
+    for (int t = an_scopes_named_first(c, v->target); t >= 0; t = an_scopes_named_next(c, v->target, t))
+      if (cplan_is_top_def_scope(c, t) && cplan_top_reads_self(c, t)) return 1;
+  }
+  return 0;
 }
 /* The target call `call`, which has an explicit receiver, runs under the cells of main's def `name`'s
    versions, where the record cannot place the def ahead of the call or after it (CallPlan.live_cells:
@@ -1085,13 +1111,15 @@ static int cplan_root_top_def(Compiler *c, int call, const char *name, const cha
       call_target(c, -1, -1, name, CT_TOP, NULL) < 0)
     return -1;
   int v = -1, rm = cplan_root_method(c, call, cls, name, &v);
-  if (rm < 0 || c->scopes[rm].class_id >= 0 || v == SP_VIS_PRIVATE || v == SP_VIS_PROTECTED ||
-      cplan_top_hist_definer(c, name)) return -1;
+  if (rm < 0 || c->scopes[rm].class_id >= 0 || v == SP_VIS_PRIVATE || v == SP_VIS_PROTECTED) return -1;
   /* A public method on the receiver's builtin class precedes Object. */
   if (core_vis_of_bit(core_method_vis(cls, name, 1, NULL)) == SP_VIS_PUBLIC) return -1;
   TopDefAt a;
   cplan_top_def_at(c, call, name, &a);
   if (a.stat) return -2;
+  int t = call_target(c, call, -1, name, CT_TOP, NULL);
+  if (cplan_top_definer_scope(c, t) || cplan_top_definer_scope(c, a.tm) || (a.live && cplan_top_arm_main_self(c, name, a.tm, 0)))
+    return -1;
   if (v == -1) {
     if (!a.cell) return -1;
     if (a.live) {
@@ -1100,7 +1128,7 @@ static int cplan_root_top_def(Compiler *c, int call, const char *name, const cha
     }
     *cell = a.cell;
   }
-  return call_target(c, call, -1, name, CT_TOP, NULL);
+  return t;
 }
 
 /* Do the cells that guard call `call` to main's def `name` (cell, live: cplan_root_top_def) write

@@ -6,3 +6,11 @@
 [[:tag, 10, C], [:tag, 10, Integer]]
 true
 true
+[false, false]
+[[false, false], [false, false]]
+false
+false
+false
+false
+[:dz, 5, Object]
+[:dz, 6, Object]

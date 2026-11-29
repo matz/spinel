@@ -9751,58 +9751,166 @@ static int mv_arg_runs(Compiler *c, const int *par, int call, int v) {
   const int *av = call_args(nt, call, &ac);
   return mv_entries_runs(c, par, call, mis, n, av, ac, v, NULL);
 }
-/* Does a read of local vn in scope sc run the Method it holds, as u reads
-   its uses (MVR_*)? Each read's answer, by its scope and name, is kept for
-   every lookup: one walk of the program per policy, MVU_SURE's to its
-   fixpoint (a read written to another local answers by that local's
-   reads, one handed to a method by its parameter's, one a bare super
-   hands on by the parameter it binds in the methods it enters); the
-   element policy's is built with the sure one's, which reach each other. */
-static int mv_reads_run(Compiler *c, const int *par, MvUse u, const Scope *sc, const char *vn) {
+/* The sure and element policies' answers for the locals a Method of a
+   class's `new` may reach, filled on demand (mv_fill_get): an entry per
+   scope and local name that is read or that a bare super of its method
+   hands on (its sources), its MVR_* per policy, and the items that asked
+   it, re-asked when it grows. An item is a source node and its policy,
+   node * 2 + (MVU_ELEMS). */
+typedef struct { int *v, n, cap; } MvInts;
+typedef struct MvFill MvFill;
+typedef struct {
+  int bits[2];          /* [MVU_SURE, MVU_ELEMS]: MVR_* so far */
+  char asked[2];        /* its sources are queued for that policy */
+  MvInts src, dep[2];
+} MvEnt;
+struct MvFill {
+  int nscopes, nnodes;
+  ANameHash *names;     /* per scope: the locals with an entry */
+  MvInts *ids;          /* per scope: the entry of each name, by its place in names */
+  MvEnt *e;
+  int ne, ce, cur, draining;
+  MvInts work;
+  unsigned char *queued;
+};
+static void mv_ints_push(MvInts *a, int x) {
+  if (a->n == a->cap) {
+    a->cap = a->cap ? a->cap * 2 : 4;
+    a->v = realloc(a->v, sizeof *a->v * (size_t)a->cap);
+    if (!a->v) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  }
+  a->v[a->n++] = x;
+}
+static void mv_fill_free(MvFill *F) {
+  if (!F) return;
+  for (int s = 0; s < F->nscopes; s++) { anh_free(&F->names[s]); free(F->ids[s].v); }
+  for (int i = 0; i < F->ne; i++) { free(F->e[i].src.v); free(F->e[i].dep[0].v); free(F->e[i].dep[1].v); }
+  free(F->names); free(F->ids); free(F->e); free(F->work.v); free(F->queued); free(F);
+}
+/* The entry of local nm in scope s, made when make is set, or -1. */
+static int mv_ent(MvFill *F, int s, const char *nm, int make) {
+  int k = nm ? anh_find(&F->names[s], nm) : -1;
+  if (k >= 0 || !make || !nm) return k >= 0 ? F->ids[s].v[k] : -1;
+  if (F->ne == F->ce) {
+    F->ce = F->ce ? F->ce * 2 : 64;
+    F->e = realloc(F->e, sizeof *F->e * (size_t)F->ce);
+    if (!F->e) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  }
+  memset(&F->e[F->ne], 0, sizeof F->e[F->ne]);
+  anh_add(&F->names[s], nm);
+  mv_ints_push(&F->ids[s], F->ne);
+  return F->ne++;
+}
+/* The fill of the program as it stands: each read of a local is a source
+   of its entry, and each bare super of every parameter of its method. */
+static MvFill *mv_fill(Compiler *c) {
   const NodeTable *nt = c->nt;
-  MvUse b = u == MVU_ELEMS ? MVU_SURE : u, last = b == MVU_SURE ? MVU_ELEMS : b;
-  if (c->method_runs_n[b] != c->nscopes) {
-    for (int w = b; w <= last; w++)
-      for (int j = 0; j < (w == MVU_MAY ? 1 : 2); j++) {
-        ANameHash **h = j ? &c->method_returns[w] : &c->method_runs[w];
-        for (int i = 0; i < c->method_runs_n[b]; i++) anh_free(&(*h)[i]);
-        free(*h);
-        *h = sp_xcalloc((size_t)c->nscopes + 1, sizeof **h);
-      }
-    c->method_runs_n[b] = c->nscopes;
-    for (int more = 1; more;) {
-      more = 0;
-      /* (a bare super hands its method's parameters on to the methods it
-         enters by their kinds, mv_zsuper_param_runs) */
-      if (b == MVU_SURE)
-        NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, z) {
-          Scope *zs = comp_scope_of(c, z);
-          int si = zs ? (int)(zs - c->scopes) : 0;
-          for (int i = 0; zs && i < zs->nparams; i++) {
-            const char *pn = zs->pnames[i];
-            MvUse w = MVU_SURE;
-            int k = pn ? mv_zsuper_param_runs(c, par, z, zs, i, &w) : 0;
-            ANameHash *h = &c->method_runs[w][si], *hr = &c->method_returns[w][si];
-            if ((k & MVR_RUNS) && !anh_has(h, pn)) { anh_add(h, pn); more = 1; }
-            if ((k & MVR_RETURNS) && !anh_has(hr, pn)) { anh_add(hr, pn); more = 1; }
-          }
-        }
-      NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
-        const char *rn = nt_str(nt, r, "name");
-        const Scope *rs = rn ? comp_scope_of(c, r) : NULL;
-        for (int w = b; rs && w <= last; w++) {
-          ANameHash *h = &c->method_runs[w][rs - c->scopes], *hr = w != MVU_MAY ? &c->method_returns[w][rs - c->scopes] : NULL;
-          if (anh_has(h, rn) && (!hr || anh_has(hr, rn))) continue;
-          int k = cplan_method_value_runs(c, par, r, (MvUse)w, w != MVU_MAY);
-          if ((k & MVR_RUNS) && !anh_has(h, rn)) { anh_add(h, rn); more |= w != MVU_MAY; }
-          if (hr && (k & MVR_RETURNS) && !anh_has(hr, rn)) { anh_add(hr, rn); more = 1; }
-        }
-      }
+  MvFill *F = c->method_fill;
+  if (F && F->nscopes == c->nscopes && F->nnodes == nt->count) return F;
+  mv_fill_free(F);
+  F = c->method_fill = sp_xcalloc(1, sizeof *F);
+  F->names = sp_xcalloc((size_t)c->nscopes + 1, sizeof *F->names);
+  F->ids = sp_xcalloc((size_t)c->nscopes + 1, sizeof *F->ids);
+  F->queued = sp_xcalloc((size_t)nt->count * 2 + 2, 1);
+  F->nscopes = c->nscopes, F->nnodes = nt->count, F->cur = -1;
+  NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
+    const Scope *rs = comp_scope_of(c, r);
+    int id = rs ? mv_ent(F, (int)(rs - c->scopes), nt_str(nt, r, "name"), 1) : -1;
+    if (id >= 0) mv_ints_push(&F->e[id].src, r);
+  }
+  NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, z) {
+    const Scope *zs = comp_scope_of(c, z);
+    for (int i = 0; zs && i < zs->nparams; i++) {
+      int id = mv_ent(F, (int)(zs - c->scopes), zs->pnames[i], 1);
+      if (id >= 0) mv_ints_push(&F->e[id].src, z);
     }
   }
-  int i = (int)(sc - c->scopes);
-  return (anh_has(&c->method_runs[u][i], vn) ? MVR_RUNS : 0) |
-         (u != MVU_MAY && anh_has(&c->method_returns[u][i], vn) ? MVR_RETURNS : 0);
+  return F;
+}
+static void mv_fill_queue(MvFill *F, int item) {
+  if (F->queued[item]) return;
+  F->queued[item] = 1;
+  mv_ints_push(&F->work, item);
+}
+/* Entry id gains bits for policy pu: the items that asked it ask again. */
+static void mv_fill_add(MvFill *F, int id, int pu, int bits) {
+  if (id < 0 || !(bits & ~F->e[id].bits[pu])) return;
+  F->e[id].bits[pu] |= bits;
+  for (int d = 0; d < F->e[id].dep[pu].n; d++) mv_fill_queue(F, F->e[id].dep[pu].v[d]);
+}
+/* Ask one item: a read by the walk under its policy, a bare super for
+   each parameter of its method by the parameter's kind. */
+static void mv_fill_eval(Compiler *c, MvFill *F, const int *par, int item) {
+  const NodeTable *nt = c->nt;
+  int nd = item >> 1, pu = item & 1;
+  Scope *s = comp_scope_of(c, nd);
+  int si = s ? (int)(s - c->scopes) : 0;
+  if (s && nt_kind(nt, nd) == NK_ForwardingSuperNode) {
+    for (int i = 0; i < s->nparams; i++) {
+      MvUse w = MVU_SURE;
+      int k = s->pnames[i] ? mv_zsuper_param_runs(c, par, nd, s, i, &w) : 0;
+      mv_fill_add(F, mv_ent(F, si, s->pnames[i], 0), w == MVU_ELEMS, k);
+    }
+  }
+  else if (s)
+    mv_fill_add(F, mv_ent(F, si, nt_str(nt, nd, "name"), 0), pu,
+                cplan_method_value_runs(c, par, nd, pu ? MVU_ELEMS : MVU_SURE, 1));
+}
+/* The sure (or element) policy's answer for local vn of scope s: its
+   sources are asked the first time, and whatever they ask is asked in
+   turn, until no entry grows; an item that asked an entry is asked again
+   when the entry grows. So only the locals a Method can reach are walked,
+   each read once per growth of what it asked. */
+static int mv_fill_get(Compiler *c, const int *par, MvUse u, int s, const char *vn) {
+  MvFill *F = mv_fill(c);
+  int id = mv_ent(F, s, vn, 0), pu = u == MVU_ELEMS;
+  if (id < 0) return 0;
+  MvInts *dp = &F->e[id].dep[pu];
+  if (F->cur >= 0 && (!dp->n || dp->v[dp->n - 1] != F->cur)) mv_ints_push(dp, F->cur);
+  if (!F->e[id].asked[pu]) {
+    F->e[id].asked[pu] = 1;
+    for (int i = 0; i < F->e[id].src.n; i++) {
+      int nd = F->e[id].src.v[i];
+      mv_fill_queue(F, nd * 2 + (nt_kind(c->nt, nd) == NK_ForwardingSuperNode ? 0 : pu));
+    }
+  }
+  if (!F->draining) {
+    F->draining = 1;
+    while (F->work.n) {
+      int item = F->work.v[--F->work.n];
+      F->queued[item] = 0;
+      F->cur = item;
+      mv_fill_eval(c, F, par, item);
+      F->cur = -1;
+    }
+    F->draining = 0;
+  }
+  return F->e[id].bits[pu];
+}
+/* Does a read of local vn in scope sc run the Method it holds, as u reads
+   its uses (MVR_*)? The may policy's answers are one walk of the program,
+   kept per scope and name (a read whose value is dropped answers by the
+   local's reads); the sure and element policies' are filled on demand
+   (mv_fill_get): a read written to another local answers by that local's
+   reads, one handed to a method by its parameter's, one a bare super
+   hands on by the parameters it binds in the methods it enters. */
+static int mv_reads_run(Compiler *c, const int *par, MvUse u, const Scope *sc, const char *vn) {
+  const NodeTable *nt = c->nt;
+  if (u != MVU_MAY) return mv_fill_get(c, par, u, (int)(sc - c->scopes), vn);
+  if (c->method_may_runs_n != c->nscopes) {
+    for (int i = 0; i < c->method_may_runs_n; i++) anh_free(&c->method_may_runs[i]);
+    free(c->method_may_runs);
+    c->method_may_runs = calloc((size_t)c->nscopes + 1, sizeof *c->method_may_runs);
+    if (!c->method_may_runs) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    c->method_may_runs_n = c->nscopes;
+    NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
+      const char *rn = nt_str(nt, r, "name");
+      const Scope *rs = rn ? comp_scope_of(c, r) : NULL;
+      ANameHash *h = rs ? &c->method_may_runs[rs - c->scopes] : NULL;
+      if (h && !anh_has(h, rn) && (cplan_method_value_runs(c, par, r, MVU_MAY, 0) & MVR_RUNS)) anh_add(h, rn);
+    }
+  }
+  return anh_has(&c->method_may_runs[sc - c->scopes], vn) ? MVR_RUNS : 0;
 }
 /* Does Method lookup `id` on receiver `recv` read a class made at run time
    where a Method of a class value cannot (feature_limit): the receiver may

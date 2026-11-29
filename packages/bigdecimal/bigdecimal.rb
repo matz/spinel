@@ -14,12 +14,14 @@
 # BigDecimal::INFINITY, exponent, precision, scale, precision_scale,
 # n_significant_digits, split, fix, frac, hash and eql? (so a BigDecimal
 # is a Hash key, 1.0 and 1 the same one), to_f, to_i / to_int, to_r,
-# to_s / inspect in CRuby's "0.xxxen" form, Math.sqrt through to_f (a Float, as in CRuby), the seven rounding
-# constants (ROUND_UP, ROUND_DOWN, ROUND_HALF_UP, ROUND_HALF_DOWN,
-# ROUND_HALF_EVEN, ROUND_CEILING, ROUND_FLOOR, with CRuby's integer values)
-# and #round(n) / #round(n, mode) for a constant or its Symbol, and #floor,
-# #ceil and #truncate with or without n. Every mode is computed on the
-# digit array, so it is exact and never goes through a Float.
+# to_s / inspect in CRuby's "0.xxxen" form and to_s(fmt) with its formats
+# ("F", "+", " ", digit grouping such as "3F", or an Integer), Math.sqrt
+# through to_f (a Float, as in CRuby), the seven rounding constants
+# (ROUND_UP, ROUND_DOWN, ROUND_HALF_UP, ROUND_HALF_DOWN, ROUND_HALF_EVEN,
+# ROUND_CEILING, ROUND_FLOOR, with CRuby's integer values) and #round(n) /
+# #round(n, mode) for a constant or its Symbol, and #floor, #ceil and
+# #truncate with or without n. Every mode is computed on the digit array,
+# so it is exact and never goes through a Float.
 #
 # Division carries as many significant digits as CRuby's: the larger
 # operand's precision plus 16, and at least 32, rounded half up (CRuby's
@@ -702,12 +704,89 @@ class BigDecimal < Numeric
   def eql?(other) = self == other
   def hash = to_s.hash
 
-  def to_s
+  # to_s, to_s(fmt): the 0.xxxen form, or CRuby's formats. fmt is a
+  # positive Integer (group digits) or a String: an optional leading "+"
+  # (a positive value gets a "+") or " " (a space), then digits (a space
+  # after each group of that many digits, counted out from the decimal
+  # point), then "F" for plain notation. Blanks after the first character
+  # are skipped and any other character ends the format, as in CRuby's
+  # BigDecimal_to_s. NaN and the negative values take no "+" or space, and
+  # zeros and the special values are never grouped.
+  def to_s(*args)
+    raise ArgumentError, "wrong number of arguments (given #{args.length}, expected 0..1)" if args.length > 1
+    fixed = false
+    plus = ""
+    group = 0
+    if args.length == 1
+      f = args[0]
+      if f.is_a?(String)
+        i = 0
+        if f.start_with?(" ")
+          plus = " "
+          i = 1
+        elsif f.start_with?("+")
+          plus = "+"
+          i = 1
+        end
+        while i < f.length
+          c = f[i]
+          i += 1
+          next if c == " " || c == "\t" || c == "\n" || c == "\v" || c == "\f" || c == "\r"
+          if c >= "0" && c <= "9"
+            group = group * 10 + c.to_i
+          else
+            fixed = true if c == "F" || c == "f"
+            break
+          end
+        end
+      else
+        group = BigDecimal.__precision(f)
+        raise ArgumentError, "argument must be positive" if group <= 0
+      end
+    end
     return "NaN" if @kind == 1
-    return @sign > 0 ? "Infinity" : "-Infinity" if @kind == 2
-    return @negz ? "-0.0" : "0.0" if @sign == 0
+    return @sign > 0 ? "#{plus}Infinity" : "-Infinity" if @kind == 2
+    return @negz ? "-0.0" : "#{plus}0.0" if @sign == 0
+    sign = @sign < 0 ? "-" : plus
     m = __mantissa_s
-    "#{@sign < 0 ? "-" : ""}0.#{m}e#{m.length + @exp}"
+    e = m.length + @exp
+    unless fixed
+      m = BigDecimal.__group_from_left(m, group) if group > 0
+      return "#{sign}0.#{m}e#{e}"
+    end
+    # e digits before the point: the mantissa's first e, padded with zeros
+    # when it is shorter; none (a "0") when e <= 0
+    int = e <= 0 ? "0" : (e >= m.length ? m + "0" * (e - m.length) : m[0, e])
+    frac = e >= m.length ? "0" : (e > 0 ? m[e, m.length - e] : "0" * -e + m)
+    if group > 0
+      int = BigDecimal.__group_from_right(int, group) if e > 0
+      frac = BigDecimal.__group_from_left(frac, group) if e < m.length
+    end
+    "#{sign}#{int}.#{frac}"
+  end
+
+  # s with a space after every n characters, counted from its start
+  # ("12345 67891") or from its end ("1 234 567").
+  def self.__group_from_left(s, n)
+    out = +""
+    i = 0
+    while i < s.length
+      out << " " if i > 0 && i % n == 0
+      out << s[i]
+      i += 1
+    end
+    out
+  end
+
+  def self.__group_from_right(s, n)
+    out = +""
+    i = 0
+    while i < s.length
+      out << " " if i > 0 && (s.length - i) % n == 0
+      out << s[i]
+      i += 1
+    end
+    out
   end
 
   def inspect = to_s

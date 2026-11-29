@@ -1588,6 +1588,12 @@ spinel: test/reject/initialize_call_value.rb:15: unsupported value of a call of 
 spinel: test/reject/initialize_call_value_method.rb:10: unsupported value of a call of initialize: initialize is compiled to return nothing, so its last value is not there to answer (see docs/limitations.md)
 == test/reject/initialize_call_value_method.rb [promote] rc=1
 spinel: test/reject/initialize_call_value_method.rb:10: unsupported value of a call of initialize: initialize is compiled to return nothing, so its last value is not there to answer (see docs/limitations.md)
+== test/reject/initialize_entry_raise_yielding.rb [default] rc=1
+spinel: test/reject/initialize_entry_raise_yielding.rb:17: a construction of a class whose initialize takes optional parameters and is redefined (a later `def initialize`), where the construction may run before or after the redefinition: the constructor would run the last definition; give the definitions the same parameters with no defaults
+spinel: 1 refusal, nothing written
+== test/reject/initialize_entry_raise_yielding.rb [promote] rc=1
+spinel: test/reject/initialize_entry_raise_yielding.rb:17: a construction of a class whose initialize takes optional parameters and is redefined (a later `def initialize`), where the construction may run before or after the redefinition: the constructor would run the last definition; give the definitions the same parameters with no defaults
+spinel: 1 refusal, nothing written
 == test/reject/initialize_versions_super_new.rb [default] rc=1
 spinel: test/reject/initialize_versions_super_new.rb:9: a construction of a class whose initialize takes optional parameters and is redefined (a later `def initialize`), where the construction may run before or after the redefinition: the constructor would run the last definition; give the definitions the same parameters with no defaults
 spinel: 1 refusal, nothing written

@@ -4745,6 +4745,14 @@ static int new_init_absent(Compiler *c, int id, int ci, const char *name) {
    none (*pmi, *par: the table's initialize and the count, for the note). */
 static void ver_absent_note(Compiler *c, int rcls, int sg, const char *name, int mi, int ar, int mm, int span, int face);
 static int ver_ctor_may_build(Compiler *c, int id, int ci);
+/* Is entry es one construction id cannot call: an entry whose arms yield
+   is emitted as no function of its own, so only a `new` or a super in a
+   `self.new`, which splice a yielding initialize at the site
+   (emit_ctor_yield_inline), run it; a raise has no block to give and takes
+   the window's answer instead */
+static int ver_entry_spliced_only(Compiler *c, int id, int es) {
+  return id >= 0 && c->scopes[es].yields && nt_kind(c->nt, id) == NK_CallNode && !is_new_name(nt_str(c->nt, id, "name"));
+}
 /* (the window's part: may construction id of class ci run where no initialize of the program's is made yet) */
 static int new_init_meets_none(Compiler *c, int id, int ci) {
   const LrDef *ds[VER_MAX_ARMS];
@@ -4813,7 +4821,7 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
   if (nw >= 0 && (nw || ver_plain_arity(c, tm, 0) == c->scopes[tm].nparams)) {
     int ar = nw ? ver_call_arity(c, id, ci, 0, name, tm) : c->scopes[tm].nparams;
     int ix = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, ci, 0, name, ar, VF_NONE);
-    if (ix >= 0 && c->ver_entries[ix].scope >= 0) {
+    if (ix >= 0 && c->ver_entries[ix].scope >= 0 && !ver_entry_spliced_only(c, id, c->ver_entries[ix].scope)) {
       *m = (MethodLookup){ .kind = ML_METHOD, .def_class = ci };
       return c->ver_entries[ix].scope;
     }

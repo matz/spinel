@@ -63,3 +63,4 @@ p [BigDecimal("1.5").to_digits, BigDecimal("-0.000123").to_digits, BigDecimal("1
    BigDecimal("-0.5").to_digits, BigDecimal("-12.5").to_digits, BigDecimal("123456789012345678901.5").to_digits]
 b = BigDecimal("1.5")
 p [b.to_d.equal?(b), b.to_d]
+

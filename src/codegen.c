@@ -13516,7 +13516,7 @@ static void emit_struct_members_ctors(Compiler *c, const char *const *texts, int
 /* The constructor's call of class cid's initialize, init (of class initcls), up to its open parenthesis: the
    version entry of the constructor's count where the record leaves the initialize the class ends with to the run
    (cplan_hook_target with no construction), else the method itself; a construction of another count runs its own
-   entry on the object it allocates (ctor_new_runs). Both the by-value and the heap constructor call it, the
+   entry on the object it allocates (ctor_site_allocates). Both the by-value and the heap constructor call it, the
    receiver (`&self`, `self`) after it. */
 static void emit_ctor_init_callee(Compiler *c, int cid, int init, int initcls, Buf *b) {
   if (c->scopes[init].entry || c->scopes[init].version_n) buf_printf(b, "  %s(", mc_method(c, &c->scopes[init]));

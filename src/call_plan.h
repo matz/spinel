@@ -977,6 +977,17 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
    which version has run, as a call's do; -1 where no call asked one, and
    the hook keeps the table's method */
 int cplan_hook_entry(const Compiler *c, int ci, const char *name, int ar);
+/* How construction id of class ci runs initm, the initialize the plan
+   binds it (cplan_hook_target, or cplan_new_arm_initialize for an arm of
+   a `new` on a Class value): CTOR_NEW, by the class's constructor
+   sp_<ci>_new (emit_class_new), which runs the one the plan answers with
+   no site (the table's, or the version entry of the constructor's
+   count); CTOR_ALLOC, on an object the construction allocates itself,
+   where it binds another version or entry; CTOR_BASIC, on that object
+   with no initialize of the program's run (initm -1), where the
+   constructor runs one. */
+typedef enum { CTOR_NEW, CTOR_ALLOC, CTOR_BASIC } CtorRun;
+CtorRun cplan_ctor_run(Compiler *c, int id, int ci, int initm);
 /* The initialize the arm for class ci of a `new` on a Class value (call
    id) runs: the site's (cplan_hook_target), else the table's where ci
    is opened at no statement the call may run at (its window): no run

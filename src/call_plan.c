@@ -4892,6 +4892,12 @@ int cplan_init_call_void(Compiler *c, int id) {
   int si = cls >= 0 ? call_target(c, id, cls, nm, 0, NULL) : -1;
   return si > 0 && repr_method_ret_storage(&c->scopes[si]) == TY_VOID;
 }
+/* See call_plan.h. */
+CtorRun cplan_ctor_run(Compiler *c, int id, int ci, int initm) {
+  (void)id;
+  if (initm == cplan_hook_target(c, -1, ci, "initialize", NULL)) return CTOR_NEW;
+  return initm < 0 ? CTOR_BASIC : CTOR_ALLOC;
+}
 /* See call_plan.h. A class not opened yet at the last statement of the
    site's window (elab_class_live_at) is opened at none of them. */
 int cplan_new_arm_initialize(Compiler *c, int id, int ci) {

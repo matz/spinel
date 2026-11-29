@@ -3578,7 +3578,7 @@ static void emit_ctor_dyn_arm_body(Compiler *c, int id, int ci, int initm, int n
   free(selftxt);
   emit_ctor_block_slot(c, id, initm, np > 0 ? ", " : "", &ab);
   g_arm_member_fills = afill.p;
-  emit_ctor_arm_case(c, ci, initm, rt2, self_t, pdpre.p, ab.p ? ab.p : "", is || kw_ctor ? -1 : argc, rtid, b);
+  emit_ctor_arm_case(c, id, ci, initm, rt2, self_t, pdpre.p, ab.p ? ab.p : "", is || kw_ctor ? -1 : argc, rtid, b);
   g_arm_member_fills = NULL;
   free(pdpre.p); free(ab.p); free(afill.p);
 }
@@ -3775,7 +3775,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
          two anon struct classes (so no single one resolves) with an EMPTY
          switch: the call answered nil and the next write through it took the
          nil box's cls_id 0 as a real class (#4048). */
-      if (c->classes[ci].is_struct && (initm < 0 || ctor_new_runs(c, ci, initm))) {
+      if (c->classes[ci].is_struct && (initm < 0 || !ctor_site_allocates(c, id, ci, initm))) {
         int nmem = c->classes[ci].nmembers;
         Buf fills; memset(&fills, 0, sizeof fills);
         struct_nil_fill_stmts(c, ci, 0, "_s->", &fills);
@@ -3804,7 +3804,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
          one that raises (or is refused) stopped the call for all of them */
       Buf apre; memset(&apre, 0, sizeof apre);
       Buf *sv_pre = g_pre; g_pre = &apre;
-      if (!ctor_new_runs(c, ci, initm) || ctor_needs_self_defaults(c, initm, 0)) {
+      if (ctor_site_allocates(c, id, ci, initm) || ctor_needs_self_defaults(c, initm, 0)) {
         Buf av; memset(&av, 0, sizeof av);
         buf_printf(&av, c->classes[ci].is_value_type ? "sp_box_vobj_%s(" : "sp_box_obj(",
                    c->classes[ci].c_name);
@@ -3959,7 +3959,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
            form above */
         Buf apre = {0}, av = {0};
         Buf *sv_pre = g_pre; g_pre = &apre;
-        if (!ctor_new_runs(c, ci, initm) || ctor_needs_self_defaults(c, initm, 0)) {
+        if (ctor_site_allocates(c, id, ci, initm) || ctor_needs_self_defaults(c, initm, 0)) {
           buf_printf(&av, c->classes[ci].is_value_type ? "sp_box_vobj_%s(" : "sp_box_obj(",
                      c->classes[ci].c_name);
           emit_ctor_alloc_init(c, ci, initm, -1, id, rtid, &av);
@@ -4134,7 +4134,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       if (class_is_exc_subclass(c, ci)) {
         int initm = cplan_hook_target(c, id, ci, "initialize", NULL);
         /* (a version the constructor does not run: on the allocated object) */
-        if (initm >= 0 && !ctor_new_runs(c, ci, initm)) {
+        if (initm >= 0 && ctor_site_allocates(c, id, ci, initm)) {
           emit_ctor_alloc_init(c, ci, initm, nt_ref(nt, id, "arguments"), id, NULL, b);
           return 1;
         }
@@ -4204,7 +4204,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
            with too few arguments (a plain `Reg.new` never came this way). */
         if (emit_or_take_back(c, id, b, emit_class_new_call)) return 1;
         int initm = cplan_hook_target(c, id, ci, "initialize", NULL);
-        if (initm >= 0 && !ctor_new_runs(c, ci, initm)) {
+        if (initm >= 0 && ctor_site_allocates(c, id, ci, initm)) {
           emit_ctor_alloc_init(c, ci, initm, nt_ref(nt, id, "arguments"), id, rcls, b);
           return 1;
         }

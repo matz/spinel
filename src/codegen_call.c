@@ -183,7 +183,7 @@ int emit_ctor_new_with_proc(Compiler *c, int id, int ci, const char *rtid, Buf *
      the plan answers here instead (cplan_hook_target) that does not
      yield takes the proc as a plain construction does; one that yields
      runs by its own clone on the proc (ctor_alloc_init). */
-  if (!ctor_new_runs(c, ci, initm)) {
+  if (ctor_site_allocates(c, id, ci, initm)) {
     if (initm < 0 || !c->scopes[initm].yields) return 0;
     if (by_sblk || nt_kind(c->nt, blk) != NK_BlockArgumentNode || scope_proc_form_of(c, initm) < 0) initm = cplan_hook_target(c, -1, ci, "initialize", NULL);
     else { emit_ctor_alloc_init(c, ci, initm, nt_ref(c->nt, id, "arguments"), id, rtid, b); return 1; }
@@ -332,7 +332,7 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
      below. A version the constructor does not run is spliced on the bare
      allocation: sp_X_new would run the other one. */
   buf_printf(b, "sp_%s %s_t%d = ", c->classes[ci].c_name, is_val ? "" : "*", st);
-  if (!ctor_new_runs(c, ci, mi)) emit_obj_alloc_expr(c, ci, rtid, b);
+  if (ctor_site_allocates(c, id, ci, mi)) emit_obj_alloc_expr(c, ci, rtid, b);
   else {
     buf_printf(b, "sp_%s_new%s(", c->classes[ci].c_name, ctor_init_proc_form(c, ci) >= 0 ? "_noinit" : "");
     const char *lead = emit_ctor_rt_arg(c, ci, rtid, b);
@@ -13810,13 +13810,19 @@ static void ctor_init_call(Compiler *c, int cid, int initm, int t, const char *a
   /* These paths bypass the constructor wrapper, which freezes a Data. */
   if (c->classes[cid].is_data) buf_printf(b, "sp_gc_freeze(_t%d); ", t);
 }
-/* Does class cid's constructor sp_<cid>_new (emit_class_new) run
-   initialize initm? It runs the one the call plan answers with no site,
-   the method table's or the version entry of the constructor's count; a
-   construction the plan answers another version or entry for allocates
-   the object and runs that one (emit_ctor_alloc_init) */
-int ctor_new_runs(Compiler *c, int cid, int initm) {
-  return initm == cplan_hook_target(c, -1, cid, "initialize", NULL);
+/* Does construction id of class ci allocate the object and run initm on
+   it itself (emit_ctor_alloc_init), as the plan answers (cplan_ctor_run:
+   CTOR_ALLOC, or CTOR_BASIC for none), where for CTOR_NEW it calls the
+   class's constructor sp_<ci>_new? */
+int ctor_site_allocates(Compiler *c, int id, int ci, int initm) {
+  switch (cplan_ctor_run(c, id, ci, initm)) {
+  case CTOR_NEW:
+    return 0;
+  case CTOR_ALLOC:
+  case CTOR_BASIC:
+    return 1;
+  }
+  return 1;
 }
 
 /* The `case` of a `k.new(...)` dispatch arm for class `ci`: construct with
@@ -13827,16 +13833,16 @@ int ctor_new_runs(Compiler *c, int cid, int initm) {
    (emit_ctor_rt_arg). */
 /* The nil bytes a Struct arm sets for the arguments it was given that turn
    out nil (`k.new("x", nil)`), statements on `_s` (emit_ctor_arm_case) */
-void emit_ctor_arm_case(Compiler *c, int ci, int initm, int rt2, int self_t, const char *pre,
+void emit_ctor_arm_case(Compiler *c, int id, int ci, int initm, int rt2, int self_t, const char *pre,
                                const char *args, int given, const char *rtid, Buf *b) {
   const char *cn = c->classes[ci].c_name;
-  /* A version the constructor does not run (ctor_new_runs: the site's plan
+  /* A version the constructor does not run (ctor_site_allocates: the site's plan
      answers none, or another one) runs on the object allocated here, as
      emit_ctor_alloc_init runs it; a Struct's none is its members
      constructor (emit_struct_members_ctor_name). */
   int members = initm < 0 && c->classes[ci].is_struct;
   Buf apre; memset(&apre, 0, sizeof apre);
-  if (self_t < 0 && !members && !ctor_new_runs(c, ci, initm)) {
+  if (self_t < 0 && !members && ctor_site_allocates(c, id, ci, initm)) {
     if (pre) buf_puts(&apre, pre);
     self_t = ctor_alloc_decl(c, ci, rtid, &apre);
     pre = apre.p;
@@ -15042,7 +15048,7 @@ void emit_raise_class_value(Compiler *c, int id, int kn, int mn, Buf *b) {
     g_nren = pd_base;
     g_pre = sv_pre;
     if (ctor_init_takes_block(c, initm)) buf_puts(&ab, is->nparams > 0 ? ", NULL" : "NULL");
-    emit_ctor_arm_case(c, ci, initm, rt, -1, pdpre.p, ab.p ? ab.p : "", -1, NULL, b);
+    emit_ctor_arm_case(c, id, ci, initm, rt, -1, pdpre.p, ab.p ? ab.p : "", -1, NULL, b);
     free(pdpre.p); free(ab.p);
   }
   ctor_arity_emit(&aerr, b);
@@ -15339,7 +15345,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
       /* (an initialize the constructor runs and the site does not: the
          object alone) */
       Buf obj; memset(&obj, 0, sizeof obj);
-      if (ctor_new_runs(c, ci, -1)) {
+      if (!ctor_site_allocates(c, id, ci, -1)) {
         buf_printf(&obj, "sp_%s_new(", c->classes[ci].c_name);
         emit_ctor_rt_arg(c, ci, rtid, &obj);
         buf_puts(&obj, ")");
@@ -15428,7 +15434,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
     }
     /* a default reading the instance runs on the allocated object, and so
        does a version the constructor does not run */
-    if (!ctor_new_runs(c, ci, initm) || ctor_needs_self_defaults(c, initm, 0)) {
+    if (ctor_site_allocates(c, id, ci, initm) || ctor_needs_self_defaults(c, initm, 0)) {
       g_pre = sv_pre;
       buf_printf(b, "case %d: { %s _t%d=", ci, apre.p ? apre.p : "", rt2);
       buf_printf(b, c->classes[ci].is_value_type ? "sp_box_vobj_%s(" : "sp_box_obj(",
@@ -16493,7 +16499,7 @@ static int emit_struct_new_call_members(Compiler *c, int id, int ci, int argc, c
       /* a default reading the instance runs on the allocated object, as a
          class's does: in the call it read the caller's self; and a version
          the constructor does not run is called on the allocated object */
-      if (!ctor_new_runs(c, ci, scust) || ctor_needs_self_defaults_argv(c, scust, argv, argc)) {
+      if (ctor_site_allocates(c, id, ci, scust) || ctor_needs_self_defaults_argv(c, scust, argv, argc)) {
         emit_ctor_alloc_init(c, ci, scust, nt_ref(nt, id, "arguments"), id, NULL, b);
         return 1;
       }
@@ -17491,7 +17497,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
          dynamically), so box the concrete constructor result to match (#2653) */
       int is_val = comp_ty_value_obj(c, ty_object(ci));
       int initm = cplan_hook_target(c, id, ci, "initialize", NULL);
-      if (!ctor_new_runs(c, ci, initm) || ctor_needs_self_defaults_argv(c, initm, argv, argc)) {
+      if (ctor_site_allocates(c, id, ci, initm) || ctor_needs_self_defaults_argv(c, initm, argv, argc)) {
         buf_printf(b, is_val ? "sp_box_vobj_%s(" : "sp_box_obj(", c->classes[ci].c_name);
         emit_ctor_alloc_init(c, ci, initm, nt_ref(nt, id, "arguments"), id, rcls, b);
         if (is_val) buf_puts(b, ")");
@@ -17534,7 +17540,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         /* a yielding initialize takes this site's block the way any class's does */
         if (initm >= 0 && c->scopes[initm].yields && nt_ref(nt, id, "block") >= 0 &&
             (emit_ctor_yield_inline(c, id, ci, NULL, b) || emit_ctor_new_with_proc(c, id, ci, NULL, b))) { *out = 1; return 1; }
-        if (initm >= 0 && (!ctor_new_runs(c, ci, initm) || ctor_needs_self_defaults_argv(c, initm, argv, argc))) {
+        if (initm >= 0 && (ctor_site_allocates(c, id, ci, initm) || ctor_needs_self_defaults_argv(c, initm, argv, argc))) {
           /* a default reading the instance runs on the allocated object, and
              a version the constructor does not run on it too */
           emit_ctor_alloc_init(c, ci, initm, nt_ref(nt, id, "arguments"), id, NULL, b);
@@ -17612,7 +17618,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       emit_new_arity_check(c, id, ci, argc, argv, g_pre);
       /* a default reading the instance runs on the allocated object, and a
          version the constructor does not run on it too */
-      if (!ctor_new_runs(c, ci, initm) || ctor_needs_self_defaults_argv(c, initm, argv, argc)) {
+      if (ctor_site_allocates(c, id, ci, initm) || ctor_needs_self_defaults_argv(c, initm, argv, argc)) {
         emit_ctor_alloc_init(c, ci, initm, nt_ref(nt, id, "arguments"), id, rcls, b);
         { *out = 1; return 1; }
       }

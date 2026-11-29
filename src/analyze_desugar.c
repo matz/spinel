@@ -7091,7 +7091,7 @@ int desugar_binding_lvget(Compiler *c) {
     if (!get && !set && (!nm || !sp_streq(nm, "local_variable_defined?"))) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0 || nt_kind(nt, recv) != NK_CallNode) continue;
-    if (nt_ref(nt, recv, "receiver") >= 0) continue;      /* binding must be receiverless */
+    if (!nt_receiverless_written(nt, recv)) continue;      /* binding must be receiverless */
     const char *rnm = nt_str(nt, recv, "name");
     if (!rnm || !sp_streq(rnm, "binding")) continue;
     int args = nt_ref(nt, id, "arguments");

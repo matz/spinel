@@ -667,6 +667,12 @@ static inline int nt_ref(const NodeTable *nt, int id, const char *key) {
     if (nd->r[j].disc == d && sp_streq(nd->r[j].key, key)) return nd->r[j].ref;
   return -1;
 }
+/* Is call id written with no receiver: none, or the `self` a desugar gave a bare identifier (nt_set_self_receiver, which
+   keeps its vcall flag), as a top-level def's version on another object has it? */
+static inline int nt_receiverless_written(const NodeTable *nt, int id) {
+  int r = nt_ref(nt, id, "receiver");
+  return r < 0 || (nt_kind(nt, r) == NK_SelfNode && nt_vcall(nt, id));
+}
 static inline const int *nt_arr(const NodeTable *nt, int id, const char *key, int *out_n) {
   NT_WORK();
   if (out_n) *out_n = 0;

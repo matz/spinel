@@ -25866,6 +25866,13 @@ void emit_raise_operands(Compiler *c, int m, int staged, int t0, Buf *b) {
   int fe = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
   if (fe >= 0 && resolve_forwarded_block(c, blk) == blk) emit_block_arg_operand(c, m, fe, b);
 }
+/* Is the self of code at node id an object a top-level def's version on another object runs with (the def's self boxed,
+   repr_self_boxed)? A bare name's NameError there names that object, as the run time describes it, not main. */
+static int top_self_described(Compiler *c, int id) {
+  const Scope *s = comp_scope_of(c, id);
+  int si = s ? (int)(s - c->scopes) : -1;
+  return cplan_is_top_def_scope(c, si) && repr_self_boxed(c, si);
+}
 /* The raise of call m, which finds no method where it runs (cplan_missing
    kind, self, anon): CRuby's NameError or NoMethodError, raised after the
    operands of run that the value at holder runs ahead of m (none for NULL)
@@ -25901,14 +25908,18 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const char *self, i
            name, anon >= 0 && comp_class_is_module(c, &c->classes[anon]) ? "module" : "class");
   /* (an object self, CM_NOMETHOD_SELF: the run time describes it, in a heap String rooted while the staging
      allocates) */
-  int ts = -1, tm = -1;
-  if (kind == CM_NOMETHOD_SELF) {
+  int ts = -1, tm = -1, named = kind == CM_NAMEERROR && recv < 0 && top_self_described(c, m);
+  if (kind == CM_NOMETHOD_SELF || named) {
     ts = ++g_tmp; tm = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", ts);
     if (recv >= 0) emit_boxed(c, recv, b);
     else emit_call_self_boxed(c, m, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); const char *_t%d = sp_nomethod_msg%s(\"%s\", _t%d); SP_GC_ROOT_STR(_t%d); ",
-               ts, tm, own ? "_own" : "", name, ts, tm);
+    if (named)
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); const char *_t%d = sp_sprintf(\"undefined local variable or method '%s' for %%s\", "
+                    "sp_nomethod_recv_desc(_t%d)); SP_GC_ROOT_STR(_t%d); ", ts, tm, name, ts, tm);
+    else
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); const char *_t%d = sp_nomethod_msg%s(\"%s\", _t%d); SP_GC_ROOT_STR(_t%d); ",
+                 ts, tm, own ? "_own" : "", name, ts, tm);
   }
   buf_puts(b, staged ? "sp_stage_recv_args_msg(" : "sp_stage_recv_msg(");
   if (tm >= 0) buf_printf(b, "_t%d", tm);
@@ -26177,6 +26188,18 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       const char *vnm = nt_str(nt, id, "name");
       char head[200], self[160];
       const char *st = cplan_self_text(c, id, g_emitting_class_id, self, sizeof self);
+      /* (in a top-level def's version on another object, self is that object: its error names it) */
+      if (top_self_described(c, id)) {
+        int t = ++g_tmp;
+        Buf sb; memset(&sb, 0, sizeof sb);
+        emit_call_self_boxed(c, id, &sb);
+        buf_printf(b, "(({ sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); sp_raise_cls(\"NameError\", sp_stage_recv_msg(sp_sprintf("
+                      "\"undefined local variable or method '%s' for %%s\", sp_nomethod_recv_desc(_t%d)), _t%d)); })",
+                   t, sb.p ? sb.p : "sp_main_self()", t, vnm ? vnm : "?", t, t);
+        free(sb.p);
+        emit_raise_placeholder(c, id, b);
+        return 1;
+      }
       snprintf(head, sizeof head, "undefined local variable or method '%s' for an instance of ", vnm ? vnm : "?");
       buf_puts(b, "(sp_raise_cls(\"NameError\", ");
       if (!st && anon_class_text(c, g_emitting_class_id, g_self, head, b)) buf_puts(b, ")");
@@ -32615,6 +32638,9 @@ static int emit_top_vcall_guard(Compiler *c, int id, Buf *b) {
   const Scope *s = comp_scope_of(c, id);
   const char *nm = nt_str(nt, id, "name");
   if (!s || !nm || !repr_self_boxed(c, (int)(s - c->scopes))) return 0;
+  /* (a name every object answers that no route takes is the gap main's call is, emit_unrouted_gap: no NameError) */
+  char own[160];
+  if (cplan_unrouted(c, id, own, sizeof own, NULL) == CU_GAP) return 0;
   int t = ++g_tmp;
   Buf sb; memset(&sb, 0, sizeof sb);
   emit_call_self_boxed(c, id, &sb);

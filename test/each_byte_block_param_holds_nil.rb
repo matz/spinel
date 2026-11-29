@@ -36,3 +36,23 @@ def codes(src)
   out
 end
 p codes("abc")
+
+def file_bytes(path)
+  n = 0
+  File.open(path) do |f|
+    f.each_byte do |b|
+      b = nil if b == 0
+      n += 1 if b
+    end
+    f.rewind
+    f.each_codepoint do |c|
+      c = nil if c == 0
+      n += 10 if c
+    end
+  end
+  n
+end
+path2 = File.join(Dir.tmpdir, "each_byte_block_param_holds_nil_f_#{Process.pid}.txt")
+File.write(path2, "ab\0")
+p file_bytes(path2)
+File.delete(path2)

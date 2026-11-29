@@ -12012,18 +12012,27 @@ else if (orecv >= 0 && onm) {
       }
       free(ks);
       free(vs); }
-    buf_puts(pb, "    sp_int _sp_as_buf[16];\n");
+    /* an Array past 16 elements splats in full, as CRuby does: its slots go
+       to a GC buffer and its boxed elements past the channel to the call's
+       wide store, as sp_proc_call_spread_wide publishes a wide call */
+    buf_puts(pb, "    sp_int _sp_as_buf[16]; sp_int *_sp_as_wide = NULL; SP_GC_ROOT(_sp_as_wide);\n");
     buf_printf(pb, "    if (argc == 1%s%s && _sp_proc_poly_args[0].tag == SP_TAG_OBJ && sp_poly_is_array_kind(_sp_proc_poly_args[0].cls_id)) {\n",
                has_kwp ? " && !_sp_haskw" : "", as_gate ? " && _sp_kwpos != 3" : "");
     buf_puts(pb, "      sp_RbVal _sp_as_a = _sp_proc_poly_args[0];\n");
-    buf_puts(pb, "      sp_int _sp_as_n = sp_poly_length(_sp_as_a); if (_sp_as_n > 16) _sp_as_n = 16;\n");
+    buf_puts(pb, "      SP_GC_ROOT_RBVAL(_sp_as_a);\n");
+    buf_puts(pb, "      sp_int _sp_as_n = sp_poly_length(_sp_as_a); sp_int *_sp_as_s = _sp_as_buf;\n");
+    buf_puts(pb, "      if (_sp_as_n > 16) {\n"
+                 "        if ((size_t)_sp_as_n > SIZE_MAX / sizeof(sp_int)) { fprintf(stderr, \"spinel: out of memory\\n\"); abort(); }\n"
+                 "        _sp_as_wide = (sp_int *)sp_gc_alloc(sizeof(sp_int) * (size_t)_sp_as_n, NULL, NULL); _sp_as_s = _sp_as_wide;\n"
+                 "        sp_proc_wide_open(_sp_as_n);\n"
+                 "      }\n");
     buf_puts(pb, "      for (sp_int _i = 0; _i < _sp_as_n; _i++) {\n");
     buf_puts(pb, "        sp_RbVal _e = sp_poly_arr_get(_sp_as_a, _i);\n");
-    buf_puts(pb, "        _sp_proc_poly_args[_i] = _e;\n");
-    buf_puts(pb, "        _sp_as_buf[_i] = sp_rbval_is_string(_e) ? (sp_int)(uintptr_t)sp_poly_unbox_s(_e)\n"
+    buf_puts(pb, "        sp_proc_arg_set(_i, _e);\n");
+    buf_puts(pb, "        _sp_as_s[_i] = sp_rbval_is_string(_e) ? (sp_int)(uintptr_t)sp_poly_unbox_s(_e)\n"
                  "            : _e.tag == SP_TAG_OBJ ? (sp_int)(uintptr_t)_e.v.p : _e.v.i;\n");
     buf_puts(pb, "      }\n");
-    buf_puts(pb, "      args = _sp_as_buf; argc = _sp_as_n;\n");
+    buf_puts(pb, "      args = _sp_as_s; argc = _sp_as_n;\n");
     buf_puts(pb, "    }\n");
   }
   for (int k = 0; k < arity; k++) {

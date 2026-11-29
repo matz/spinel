@@ -14195,6 +14195,13 @@ void emit_dispatch(Compiler *c, int cid, const char *name,
   g_disp_ro = sv_disp_ro;
   g_disp_prune_scope = sv_prune;
 }
+/* How a default of pm, an arm's method on an instance of class cid, reaches
+   its self's ivars: a value type's method takes the object (`.`), but its
+   initialize, a version an entry's arm calls among them, the pointer
+   (scope_takes_self_by_value), which the arm passes it */
+static const char *arm_default_self_deref(Compiler *c, int cid, const Scope *pm) {
+  return comp_ty_value_obj(c, ty_object(cid)) && (!pm || scope_takes_self_by_value(c, pm)) ? "." : "->";
+}
 static void emit_dispatch_in(Compiler *c, int cid, const char *name,
                              const char *selfptr, int argsNode, int blk_node, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -14592,7 +14599,7 @@ else {
            default a missing key falls back to reads the callee's self, as
            the defaults below do: `def m(k1: @d)` called `C.new.m(**h)` read
            the caller's @d, and at the top level named no self at all. */
-        CgSelfBind sv_sb = cg_self_bind(selfptr, comp_ty_value_obj(c, ty_object(cid)) ? "." : "->", pm->class_id);
+        CgSelfBind sv_sb = cg_self_bind(selfptr, arm_default_self_deref(c, cid, pm), pm->class_id);
         emit_ds_param_extract(c, pm, k, ds_tmp_d, ds_type_d, &ab);
         cg_self_unbind(sv_sb);
       }
@@ -14600,7 +14607,7 @@ else {
         /* from the gather or the splat spread in place; a default past its
            end reads the callee's self, as the defaults below do: `def m(a =
            @x, c)` read the caller's */
-        CgSelfBind sv_sb = cg_self_bind(selfptr, comp_ty_value_obj(c, ty_object(cid)) ? "." : "->", pm->class_id);
+        CgSelfBind sv_sb = cg_self_bind(selfptr, arm_default_self_deref(c, cid, pm), pm->class_id);
         if (from == ARG_GATHERED) emit_gathered_param(c, pm, k, splat_tmp_d, &ab);
         /* the dispatch binds each argument to a rooted temp of its own:
            an element's handle is held there, with no second root */
@@ -14613,7 +14620,7 @@ else {
            type receiver is a by-value struct, so its ivars dereference with `.`,
            not `->` (without this, `def m(r = @r)` emits `selfval->iv_r`). */
         CgSelfBind sv_sb = provided < 0
-          ? cg_self_bind(selfptr, comp_ty_value_obj(c, ty_object(cid)) ? "." : "->", pm ? pm->class_id : g_emitting_class_id)
+          ? cg_self_bind(selfptr, arm_default_self_deref(c, cid, pm), pm ? pm->class_id : g_emitting_class_id)
           : (CgSelfBind){ g_self, g_self_deref, g_emitting_class_id };
         /* a provided argument is the caller's expression: a caller local that
            happens to share a parameter's name must not resolve to the temp */

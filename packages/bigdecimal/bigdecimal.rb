@@ -21,10 +21,12 @@
 # #ceil and #truncate with or without n. Every mode is computed on the
 # digit array, so it is exact and never goes through a Float.
 #
-# Division carries DIV_DIGITS significant digits, rounding half up (CRuby's
-# default mode). CRuby picks the precision per operation from the operands'
-# sizes; to_f of a result agrees with CRuby's to the Float's precision, not
-# necessarily in the last decimal digit of to_s.
+# Division carries as many significant digits as CRuby's: the larger
+# operand's precision plus 16, and at least 32, rounded half up (CRuby's
+# default mode) from the exact quotient. div(v, n), quo(v, n), add(v, n),
+# sub(v, n) and mult(v, n) round to n significant digits instead (n = 0:
+# as the operator does); div(v) is the floored quotient as an Integer, and
+# %, modulo, remainder and divmod are exact, with CRuby's signs.
 #
 # NaN, the two infinities and -0 follow CRuby's default exception mode, in
 # which none of them raises: 1 / 0 is Infinity, 0 / 0 and Infinity -
@@ -41,8 +43,6 @@
 # (round(half: :even)) is not modelled.
 class BigDecimal < Numeric
   include Comparable
-
-  DIV_DIGITS = 40
 
   # CRuby's BigDecimal::ROUND_* values, and the internal names its Symbols
   # map to (the same numbers). #round takes either.
@@ -282,25 +282,126 @@ class BigDecimal < Numeric
     BigDecimal.new(s, BigDecimal.__mul_mag(@digits, o.__digits), @exp + o.__exp)
   end
 
-  # A nonzero divided by zero is an infinity, 0 / 0 and Infinity / Infinity
-  # are NaN, and a finite divided by an infinity is a signed zero.
-  def /(other)
-    o = BigDecimal.__from(other)
+  def /(other) = __quotient(BigDecimal.__from(other), 0)
+
+  # self / o to ix significant digits; ix 0 is CRuby's choice for /, the
+  # larger operand's precision plus 16 (BIGDECIMAL_DOUBLE_FIGURES), at
+  # least 32. A nonzero divided by zero is an infinity, 0 / 0 and
+  # Infinity / Infinity are NaN, and a finite divided by an infinity is a
+  # signed zero.
+  def __quotient(o, ix)
     return BigDecimal.__nan if @kind == 1 || o.__kind == 1
     s = __signbit * o.__signbit
     return o.__kind == 2 ? BigDecimal.__nan : BigDecimal.__inf(s) if @kind == 2
     return BigDecimal.__zero(s) if o.__kind == 2
     return @sign == 0 ? BigDecimal.__nan : BigDecimal.__inf(s) if o.__sign == 0
     return BigDecimal.__zero(s) if @sign == 0
+    if ix == 0
+      ix = precision > o.precision ? precision : o.precision
+      ix += 16
+      ix = 32 if ix < 32
+    end
     b = o.__digits
-    # scale the dividend so the quotient has DIV_DIGITS significant digits
-    k = DIV_DIGITS + b.length - @digits.length
+    # scale the dividend so the quotient has at least ix + 1 digits
+    k = ix + 1 + b.length - @digits.length
     k = 0 if k < 0
     qr = BigDecimal.__divmod_mag(BigDecimal.__shift_mag(@digits, k), b)
     q = qr[0]
-    # round half up: the remainder doubled against the divisor
-    q = BigDecimal.__add_mag(q, [1]) if BigDecimal.__cmp_mag(BigDecimal.__add_mag(qr[1], qr[1]), b) >= 0
-    BigDecimal.new(s, q, @exp - o.__exp - k)
+    e = @exp - o.__exp - k
+    # a nonzero remainder is a sticky 1 below the last digit, so every
+    # rounding sees the exact quotient's side of each boundary
+    unless qr[1].empty?
+      q = [1] + q
+      e -= 1
+    end
+    BigDecimal.new(s, q, e).__round_sig(ix)
+  end
+
+  # This value rounded to n significant digits (CRuby's VpLeftRound) in the
+  # default mode, half up; n 0 leaves it, as do NaN, the infinities and
+  # zeros.
+  def __round_sig(n)
+    return self if n == 0 || @kind != 0 || @sign == 0 || @digits.length <= n
+    round(n - exponent, ROUND_HALF_UP)
+  end
+
+  # A digit count as CRuby's check_int_precision reads it.
+  def self.__digits_arg(n)
+    i = __precision(n)
+    raise ArgumentError, "negative precision" if i < 0
+    i
+  end
+
+  # The sum, difference and product rounded to n significant digits (n = 0:
+  # exact, as + - * are).
+  def add(other, n)
+    d = BigDecimal.__digits_arg(n)
+    (self + other).__round_sig(d)
+  end
+
+  def sub(other, n)
+    d = BigDecimal.__digits_arg(n)
+    (self - other).__round_sig(d)
+  end
+
+  def mult(other, n)
+    d = BigDecimal.__digits_arg(n)
+    (self * other).__round_sig(d)
+  end
+
+  # div(v) is the floored quotient, an Integer; div(v, n) the quotient to n
+  # significant digits (n = 0: as / does).
+  def div(other, *args)
+    raise ArgumentError, "wrong number of arguments (given #{args.length + 1}, expected 1..2)" if args.length > 1
+    return __divmod(BigDecimal.__from(other), false)[0].to_i if args.length == 0 || args[0].nil?
+    d = BigDecimal.__digits_arg(args[0])
+    __quotient(BigDecimal.__from(other), d)
+  end
+
+  def quo(other, *args)
+    raise ArgumentError, "wrong number of arguments (given #{args.length + 1}, expected 1..2)" if args.length > 1
+    d = args.length == 1 ? BigDecimal.__digits_arg(args[0]) : 0
+    __quotient(BigDecimal.__from(other), d)
+  end
+
+  # [quotient, modulus] as CRuby's BigDecimal_DoDivmod makes them: the
+  # quotient an integral BigDecimal rounded toward negative infinity
+  # (toward zero when truncate), the modulus self - quotient * o, exact.
+  # A zero divisor raises, unlike /.
+  def __divmod(o, truncate)
+    if @kind == 1 || o.__kind == 1 || (@kind == 2 && o.__kind == 2)
+      return [BigDecimal.__nan, BigDecimal.__nan]
+    end
+    raise ZeroDivisionError, "divided by 0" if o.zero?
+    return [BigDecimal.__inf(@sign == o.__sign ? 1 : -1), BigDecimal.__nan] if @kind == 2
+    return [BigDecimal.__zero(1), self] if @sign == 0
+    if o.__kind == 2
+      return [BigDecimal.new(-1, [1], 0), o] if !truncate && @sign != o.__sign
+      return [BigDecimal.__zero(1), self]
+    end
+    # the integer part of |self| / |o|, self = A * 10**ea and o = B * 10**eb
+    d = @exp - o.__exp
+    a = d >= 0 ? BigDecimal.__shift_mag(@digits, d) : @digits
+    b = d >= 0 ? o.__digits : BigDecimal.__shift_mag(o.__digits, -d)
+    dv = BigDecimal.new(@sign * o.__sign, BigDecimal.__divmod_mag(a, b)[0], 0)
+    md = self - dv * o
+    if !truncate && !md.zero? && @sign != o.__sign
+      dv -= 1
+      md += o
+    end
+    [dv, md]
+  end
+
+  # a % b = a - b * (a / b).floor, with the modulus taking b's sign;
+  # remainder truncates instead, the result taking a's.
+  def %(other) = __divmod(BigDecimal.__from(other), false)[1]
+  def modulo(other) = self % other
+  def remainder(other) = __divmod(BigDecimal.__from(other), true)[1]
+
+  # [Integer quotient, BigDecimal modulus], as bigdecimal 4.0 answers.
+  def divmod(other)
+    r = __divmod(BigDecimal.__from(other), false)
+    [r[0].to_i, r[1]]
   end
 
   def -@

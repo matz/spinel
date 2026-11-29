@@ -37277,8 +37277,12 @@ static int dmu_defines(const NodeTable *nt, int node, int want) {
       if (want & DMU_DEFINES) n = 1;
     }
     else if (nm && sp_streq(nm, "const_set") && (want & DMU_CONST_SETS)) {
-      int args = nt_ref(nt, node, "arguments"), an = 0;
+      int args = nt_ref(nt, node, "arguments"), an = 0, recv = nt_ref(nt, node, "receiver");
       if (args >= 0) (void)nt_arr(nt, args, "arguments", &an);
+      /* the frame's own (receiverless, or on self): one on another receiver
+         writes that receiver's constant, which the questions asked of the
+         loop's own path (ct_loop_consts_given_elsewhere) do not cover */
+      if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return -1;
       if (an == 2 && nt_ref(nt, node, "block") < 0) n = 1;
     }
   }

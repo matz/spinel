@@ -47332,7 +47332,7 @@ static int desugar_mutator_recv_rebind(Compiler *c) {
    rewrite; with no literal in sight it is only bound to __psym_N, which
    desugar_symbol_var_block_arg then sends as it sends any Symbol local. */
 #define PSB_MAX 64
-typedef struct { const char *v[PSB_MAX]; int n; } PsbSyms;
+typedef struct { const char *v[PSB_MAX]; int n; int dyn; } PsbSyms;   /* dyn: a Symbol made at run time reaches it too */
 
 /* The names the `&:name` shorthand lowers (see spinel_parse.c): an
    identifier with an optional `?` or `!`, and the unary operators, whose
@@ -47430,8 +47430,13 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
       for (int e = 0; e < en; e++) psb_collect(c, els[e], 0, s, depth + 1);
     }
     return;
+  case NK_InterpolatedSymbolNode:
+    if (!elems) s->dyn = 1;
+    return;
   case NK_CallNode: {
     const char *nm = nt_str(nt, node, "name");
+    /* `str.to_sym` / `str.intern`: a Symbol no literal names (#12796) */
+    if (!elems && nm && (sp_streq(nm, "to_sym") || sp_streq(nm, "intern"))) { s->dyn = 1; return; }
     if (!elems && nm && (sp_streq(nm, "[]") || sp_streq(nm, "first") || sp_streq(nm, "last") ||
                          sp_streq(nm, "sample") || sp_streq(nm, "fetch") || sp_streq(nm, "at")))
       psb_collect(c, nt_ref(nt, node, "receiver"), 1, s, depth + 1);
@@ -47561,11 +47566,14 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     NodeKind ek = nt_kind(nt, ex);
     if (et != TY_POLY &&
         (et != TY_SYMBOL || ek == NK_LocalVariableReadNode || ek == NK_SymbolNode)) continue;
-    PsbSyms syms; syms.n = 0;
+    PsbSyms syms; syms.n = 0; syms.dyn = 0;
     psb_collect(c, ex, 0, &syms, 0);
+    /* (a Symbol made at run time beside another kind: sent by its name in
+       the last arm; one only ever a Symbol is the Symbol local's) */
+    if (et != TY_POLY) syms.dyn = 0;
     /* a Symbol from nowhere this reads is still a Symbol: named by a local,
        desugar_symbol_var_block_arg sends it */
-    if (syms.n == 0 && et != TY_SYMBOL) continue;
+    if (syms.n == 0 && !syms.dyn && et != TY_SYMBOL) continue;
     Scope *sc = comp_scope_of(c, id);
     if (!sc) continue;
     int first = nt->count;
@@ -47582,9 +47590,35 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     nt_node_set_ref(nt, w1, "value", ex);
     stm[ns++] = w1;
     const char *passed = vn;
-    if (syms.n > 0) {
+    if (syms.n > 0 || syms.dyn) {
       /* built from the last arm up: `... : __psym_N` */
       int tail = psb_local(nt, "LocalVariableReadNode", vn);
+      /* a Symbol made at run time: `__psym_N.is_a?(Symbol) ?
+         lambda { |r, *a| r.public_send(__psym_N, *a) } : __psym_N` */
+      if (syms.dyn) {
+        int lam = nt_new_node(nt, "CallNode");
+        nt_node_set_str(nt, lam, "name", "to_proc");
+        nt_node_set_ref(nt, lam, "receiver", psb_local(nt, "LocalVariableReadNode", vn));
+        long long ln = nt_int(nt, id, "node_line", 0);
+        if (ln) nt_node_set_int(nt, lam, "node_line", ln);
+        comp_grow_node_arrays(c);
+        for (int j = first; j < nt->count; j++) c->nscope[j] = c->nscope[id];
+        sym_proc_lambda(c, lam, "public_send", psb_local(nt, "LocalVariableReadNode", vn));
+        char pa[64], pr2[64];
+        snprintf(pa, sizeof pa, "__svp_a_%s", comp_node_tag(c, lam));
+        snprintf(pr2, sizeof pr2, "__svp_r_%s", comp_node_tag(c, lam));
+        LocalVar *la = scope_local_intern(sc, pa); if (la) la->is_block_param = 1;
+        LocalVar *lr = scope_local_intern(sc, pr2); if (lr) lr->is_block_param = 1;
+        proc_param_syms_intern(c, lam);
+        int es = nt_new_node(nt, "ElseNode");
+        nt_node_set_ref(nt, es, "statements", te_stmts1(nt, tail));
+        int di = nt_new_node(nt, "IfNode");
+        nt_node_set_ref(nt, di, "predicate", te_call(nt, psb_local(nt, "LocalVariableReadNode", vn), "is_a?",
+                                                   te_args1(nt, te_const(nt, "Symbol")), -1));
+        nt_node_set_ref(nt, di, "statements", te_stmts1(nt, lam));
+        nt_node_set_ref(nt, di, "subsequent", es);
+        tail = di;
+      }
       int tst = nt_new_node(nt, "StatementsNode");
       nt_node_set_arr(nt, tst, "body", &tail, 1);
       int arm = nt_new_node(nt, "ElseNode");
@@ -47612,7 +47646,8 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
         arm = ifn;
       }
       int w2 = psb_local(nt, "LocalVariableWriteNode", bn);
-      nt_node_set_ref(nt, w2, "value", arm);
+      /* (with no literal arm, the run-time Symbol's alone) */
+      nt_node_set_ref(nt, w2, "value", syms.n > 0 ? arm : tail);
       stm[ns++] = w2;
       passed = bn;
     }
@@ -47634,8 +47669,8 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     comp_grow_node_arrays(c);
     int encl = c->nscope[id];
     for (int j = first; j < nt->count; j++) c->nscope[j] = encl;
-    lv_set_type(scope_local_intern(sc, vn), syms.n > 0 ? TY_POLY : TY_SYMBOL);
-    if (syms.n > 0) lv_set_type(scope_local_intern(sc, bn), TY_POLY);
+    lv_set_type(scope_local_intern(sc, vn), syms.n > 0 || syms.dyn ? TY_POLY : TY_SYMBOL);
+    if (syms.n > 0 || syms.dyn) lv_set_type(scope_local_intern(sc, bn), TY_POLY);
     changed = 1;
   }
   return changed;

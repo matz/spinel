@@ -19998,6 +19998,11 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
     }
     return 1;
   }
+  /* a value that is a call nothing answers, whose type stayed unknown: the
+     refusal names that call, as a plain call of it is named (an undefined
+     method), not the assignment it feeds */
+  { int uv = nt_ref(nt, id, "value");
+    if (uv >= 0 && nt_kind(nt, uv) == NK_CallNode && comp_ntype(c, uv) == TY_UNKNOWN) unsupported(c, uv, "call"); }
   unsupported(c, id, "multiple assignment");
   return 0;
 }

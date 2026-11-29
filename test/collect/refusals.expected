@@ -1524,6 +1524,18 @@ spinel: 1 refusal, nothing written
 == test/reject/map_bang_with_index_untyped_proc.rb [promote] rc=1
 spinel: test/reject/map_bang_with_index_untyped_proc.rb:6: map!.with_index with a block whose value is untyped, on a typed Array
 spinel: 1 refusal, nothing written
+== test/reject/masgn_from_undefined_call.rb [default] rc=1
+spinel: test/reject/masgn_from_undefined_call.rb:7: undefined method 'popen2e' for a Class: no class in the program defines a class method 'popen2e' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/masgn_from_undefined_call.rb [promote] rc=1
+spinel: test/reject/masgn_from_undefined_call.rb:7: undefined method 'popen2e' for a Class: no class in the program defines a class method 'popen2e' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/masgn_from_undefined_self_call.rb [default] rc=1
+spinel: test/reject/masgn_from_undefined_self_call.rb:3: unsupported call: node N (CallNode `expand_info`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/masgn_from_undefined_self_call.rb [promote] rc=1
+spinel: test/reject/masgn_from_undefined_self_call.rb:3: unsupported call: node N (CallNode `expand_info`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
 == test/reject/merge_boxed_block_param_shapes.rb [default] rc=1
 spinel: test/reject/merge_boxed_block_param_shapes.rb:5: a merge! conflict block with a default, keyword, post-rest or fourth required parameter over a boxed Hash
 spinel: test/reject/merge_boxed_block_param_shapes.rb:9: a merge! conflict block with a default, keyword, post-rest or fourth required parameter over a boxed Hash

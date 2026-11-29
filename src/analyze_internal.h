@@ -1199,6 +1199,14 @@ int disp_cell_test(NodeTable *nt, const char *sel, int val, int then, int els);
 int disp_raise_no_method_self(Compiler *c, const char *name, const char *head, int inst, int ar, int vcall);
 int disp_super_call(NodeTable *nt, int ar, int blk);
 int disp_method_missing_call(NodeTable *nt, const char *name, int ar, int blk);
+/* Can a call be split to method_missing scope mi: 0 when a super of its
+   reaches BasicObject#method_missing as written (the NoMethodError naming
+   the call, which a spliced super does not raise) or anything but another
+   method_missing that can; 2 when it, or one its supers reach, raises that
+   error itself (desugar_method_missing_super's mm_super_raise, or one that
+   pass will rewrite so); 1 else. The one answer to "may a call reach this
+   hook" for the split and the call plan's arms alike (analyze_desugar.c) */
+int mm_chain(Compiler *c, int mi);
 int desugar_dynamic_respond_to(Compiler *c);
 int desugar_toplevel_instance_exec(Compiler *c);
 int desugar_ie_stored_block_self_recv(Compiler *c);   /* instance method: instance_exec(&<stored>) -> self.instance_exec */

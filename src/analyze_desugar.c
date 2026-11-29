@@ -30210,6 +30210,45 @@ static int mms_collect(const NodeTable *nt, int n, int depth, int *sup, int *dep
   }
   return 1;
 }
+/* The supers of method_missing scope mi (mms_collect's, in its order),
+   kept while the node table stands as mm_scope_has_super's answer is: an
+   edit may add, move or drop one. mm_chain asked for them for every call
+   site and every class the receiver can be, each round and each hop of
+   the chain, and the walk over a framework's method_missing bodies was a
+   third of a large application program's fixpoint with mm_has_super's
+   kept. ok is mms_collect's answer: 0 where the body holds more supers
+   than mm_chain follows. */
+typedef struct { signed char asked, ok; int ns, *sup; } MmSupers;
+static MmSupers *mm_supers_memo;
+static int mm_supers_n;
+static unsigned long mm_supers_edits;
+static unsigned mm_supers_version;
+static const MmSupers *mm_scope_supers(Compiler *c, int mi) {
+  const NodeTable *nt = c->nt;
+  if (!mm_supers_memo || mm_supers_n < c->nscopes || mm_supers_edits != nt->edits || mm_supers_version != nt->version) {
+    if (mm_supers_n < c->nscopes) {
+      MmSupers *m = sp_xrealloc(mm_supers_memo,
+                                sizeof *m * (size_t)c->nscopes);
+      for (int i = mm_supers_n; i < c->nscopes; i++) m[i] = (MmSupers){ 0 };
+      mm_supers_memo = m; mm_supers_n = c->nscopes;
+    }
+    for (int i = 0; i < mm_supers_n; i++) mm_supers_memo[i].asked = 0;   /* (the buffers stay for the next ask) */
+    mm_supers_edits = nt->edits; mm_supers_version = nt->version;
+  }
+  MmSupers *e = &mm_supers_memo[mi];
+  if (!e->asked) {
+    int sup[64], dep[64], ns = 0;
+    e->ok = (signed char)mms_collect(nt, c->scopes[mi].body, 0, sup, dep, 64, &ns);
+    e->ns = ns;
+    if (ns > 0) {
+      int *v = sp_xrealloc(e->sup, sizeof(int) * (size_t)ns);
+      memcpy(v, sup, sizeof(int) * (size_t)ns);
+      e->sup = v;
+    }
+    e->asked = 1;
+  }
+  return e;
+}
 static int mms_local(NodeTable *nt, int like, const char *nm, int depth) {
   int r = fwd_new_node_like(nt, like, "LocalVariableReadNode");
   nt_node_set_str(nt, r, "name", nm);
@@ -30275,7 +30314,8 @@ static int mms_symbol_guard(Compiler *c, NodeTable *nt, int like, int raise, int
    answers to NoMethodError (`def method_missing(n, *a) = n == :x ? 1 :
    super`). The def is marked (mm_super_raise): the message is a method
    call's, so a variable-like call, whose error is NameError's, is not
-   split to it. */
+   split to it. With dry, nothing is rewritten: whether it would be, the
+   eligibility mm_chain takes ahead of the pass. */
 /* "#{head}#{name}#{mid}#{self.class}" */
 static int mms_message(NodeTable *nt, int sp, int nmsg, const char *head, const char *mid, int kernel_class) {
   int em = fwd_new_node_like(nt, sp, "InterpolatedStringNode");
@@ -30296,12 +30336,11 @@ static int mms_message(NodeTable *nt, int sp, int nmsg, const char *head, const 
   nt_node_set_arr(nt, em, "parts", parts, 4);
   return em;
 }
-static int mms_rewrite(Compiler *c, int def) {
+static int mms_rewrite(Compiler *c, Scope *s, int dry) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0, *parent = NULL;
-  Scope *s = NULL;
-  for (int i = 0; i < c->nscopes && !s; i++) if (c->scopes[i].def_node == def) s = &c->scopes[i];
-  if (!s || s->is_cmethod || s->class_id < 0 || s->class_id >= c->nclasses) return 0;
+  int changed = 0, *parent = NULL, def = s->def_node;
+  /* (a module's copy in a class is the module's method: origin_module_ci) */
+  if (def < 0 || s->is_cmethod || s->class_id < 0 || s->class_id >= c->nclasses || s->origin_module_ci) return 0;
   ClassInfo *k = &c->classes[s->class_id];
   /* (an instance of a class: Object's, Kernel's or a module's has another message for main or a class) */
   if (comp_class_is_module(c, k) || !k->name || sp_streq(k->name, "Object") || sp_streq(k->name, "BasicObject")) return 0;
@@ -30313,17 +30352,17 @@ static int mms_rewrite(Compiler *c, int def) {
   int rest = pn >= 0 ? nt_ref(nt, pn, "rest") : -1, kwrest = pn >= 0 ? nt_ref(nt, pn, "keyword_rest") : -1;
   /* (a bare super hands on every parameter, which the error's list holds) */
   if (rn + on + qn + (rest >= 0) > 64) return 0;
-  int blank = 0, own_class = program_defines_name(nt, nt->count, "class");
-  /* (a class whose superclass is written BasicObject, or under one) */
-  for (int a = s->class_id, hops = 0; a >= 0 && a < c->nclasses && hops < 64 && !blank; a = c->classes[a].parent, hops++) {
-    int cd = c->classes[a].def_node, sc = cd >= 0 && nt_kind(nt, cd) == NK_ClassNode ? nt_ref(nt, cd, "superclass") : -1;
-    const char *sn = sc >= 0 && (nt_is_const_ref_kind(nt_kind(nt, sc))) ? nt_str(nt, sc, "name") : NULL;
-    blank = sn && sp_streq(sn, "BasicObject");
-  }
   /* (a hook with keywords is left as it was, whichever super it writes) */
   if (kn > 0 || kwrest >= 0) return 0;
   int sup[64], dep[64], ns = 0;
-  if (!mms_collect(nt, nt_ref(nt, def, "body"), 0, sup, dep, 64, &ns) || ns == 0) return 0;
+  if (dry) {
+    /* (the supers mm_scope_supers keeps: mm_chain asks for every call site, the rewrite runs once) */
+    const MmSupers *ms = mm_scope_supers(c, (int)(s - c->scopes));
+    if (!ms->ok) return 0;
+    ns = ms->ns;
+    if (ns > 0) memcpy(sup, ms->sup, sizeof(int) * (size_t)ns);
+  } else if (!mms_collect(nt, nt_ref(nt, def, "body"), 0, sup, dep, 64, &ns)) return 0;
+  if (ns == 0) return 0;
   /* every super is rewritten, or none */
   for (int i = 0; i < ns; i++) {
     /* (one no method of the program's answers: BasicObject's, a builtin's no other answers before it) */
@@ -30344,6 +30383,14 @@ static int mms_rewrite(Compiler *c, int def) {
     for (int j = 0; j < an; j++) if (!mms_plain_arg(nt, av[j]) || (j == 0 && nt_kind(nt, av[j]) == NK_SplatNode)) return 0;
     /* (a super among the arguments: `super(:a, super(:b))`, whose inner raise comes first) */
     if (mm_has_super(nt, a)) return 0;
+  }
+  if (dry) return 1;
+  int blank = 0, own_class = program_defines_name(nt, nt->count, "class");
+  /* (a class whose superclass is written BasicObject, or under one) */
+  for (int a = s->class_id, hops = 0; a >= 0 && a < c->nclasses && hops < 64 && !blank; a = c->classes[a].parent, hops++) {
+    int cd = c->classes[a].def_node, sc = cd >= 0 && nt_kind(nt, cd) == NK_ClassNode ? nt_ref(nt, cd, "superclass") : -1;
+    const char *sn = sc >= 0 && nt_is_const_ref_kind(nt_kind(nt, sc)) ? nt_str(nt, sc, "name") : NULL;
+    blank = sn && is_basic_object_name(sn);
   }
   /* (the wording is the called name's, as received: CRuby's reason for the miss. A body that writes the first
      parameter has it read at entry into a local of its own) */
@@ -30457,77 +30504,41 @@ int desugar_method_missing_super(Compiler *c) {
   int n0 = nt->count, changed = 0;
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_DefNode || nt_int(nt, id, "mm_super_raise", 0) || nt_ref(nt, id, "receiver") >= 0) continue;
-    const char *nm = nt_str(nt, id, "name");
-    if (nm && sp_streq(nm, "method_missing")) changed |= mms_rewrite(c, id);
+    if (!is_method_missing_method(nt_str(nt, id, "name"))) continue;
+    Scope *s = NULL;
+    for (int i = 0; i < c->nscopes && !s; i++) if (c->scopes[i].def_node == id) s = &c->scopes[i];
+    if (s) changed |= mms_rewrite(c, s, 0);
   }
   return changed;
 }
-/* Can a call be split to method_missing scope mi: 0 when a super of its
-   reaches BasicObject#method_missing as written (the NoMethodError naming
-   the call, which a spliced super does not raise) or anything but another
-   method_missing that can; 2 when it, or one its supers reach, raises that
-   error itself (desugar_method_missing_super's mm_super_raise); 1 else */
-/* The supers of method_missing scope mi (mms_collect's, in its order),
-   kept while the node table stands as mm_scope_has_super's answer is: an
-   edit may add, move or drop one. mm_chain asked for them for every call
-   site and every class the receiver can be, each round and each hop of
-   the chain, and the walk over a framework's method_missing bodies was a
-   third of a large application program's fixpoint with mm_has_super's
-   kept. ok is mms_collect's answer: 0 where the body holds more supers
-   than mm_chain follows. */
-typedef struct { signed char asked, ok; int ns, *sup; } MmSupers;
-static MmSupers *mm_supers_memo;
-static int mm_supers_n;
-static unsigned long mm_supers_edits;
-static unsigned mm_supers_version;
-static const MmSupers *mm_scope_supers(Compiler *c, int mi) {
-  const NodeTable *nt = c->nt;
-  if (!mm_supers_memo || mm_supers_n < c->nscopes || mm_supers_edits != nt->edits || mm_supers_version != nt->version) {
-    if (mm_supers_n < c->nscopes) {
-      MmSupers *m = sp_xrealloc(mm_supers_memo,
-                                sizeof *m * (size_t)c->nscopes);
-      for (int i = mm_supers_n; i < c->nscopes; i++) m[i] = (MmSupers){ 0 };
-      mm_supers_memo = m; mm_supers_n = c->nscopes;
-    }
-    for (int i = 0; i < mm_supers_n; i++) mm_supers_memo[i].asked = 0;   /* (the buffers stay for the next ask) */
-    mm_supers_edits = nt->edits; mm_supers_version = nt->version;
-  }
-  MmSupers *e = &mm_supers_memo[mi];
-  if (!e->asked) {
-    int sup[64], dep[64], ns = 0;
-    e->ok = (signed char)mms_collect(nt, c->scopes[mi].body, 0, sup, dep, 64, &ns);
-    e->ns = ns;
-    if (ns > 0) {
-      int *v = sp_xrealloc(e->sup, sizeof(int) * (size_t)ns);
-      memcpy(v, sup, sizeof(int) * (size_t)ns);
-      e->sup = v;
-    }
-    e->asked = 1;
-  }
-  return e;
-}
-static int mm_chain(Compiler *c, int mi, int hops) {
+/* See analyze_internal.h (mm_chain); hops: the supers followed so far */
+static int mm_chain_at(Compiler *c, int mi, int hops) {
   int d = c->scopes[mi].def_node;
   if (d < 0 || nt_int(c->nt, d, "node_bi", 0)) return 0;
   int own = nt_int(c->nt, d, "mm_super_raise", 0) ? 2 : 1;
   if (!mm_scope_has_super(c, mi)) return own;
+  /* (supers desugar_method_missing_super rewrites, before it has) */
+  if (mms_rewrite(c, &c->scopes[mi], 1)) return 2;
   if (hops >= 8) return 0;
   const MmSupers *s = mm_scope_supers(c, mi);
   if (!s->ok) return 0;
   for (int i = 0; i < s->ns; i++) {
     int t = cplan_user(c, s->sup[i]).mi;
-    if (t < 0 || t >= c->nscopes || t == mi || !c->scopes[t].name || !sp_streq(c->scopes[t].name, "method_missing")) return 0;
-    int r = mm_chain(c, t, hops + 1);
+    if (t < 0 || t >= c->nscopes || t == mi || !is_method_missing_method(c->scopes[t].name)) return 0;
+    int r = mm_chain_at(c, t, hops + 1);
     if (!r) return 0;
     if (r > own) own = r;
   }
   return own;
 }
+int mm_chain(Compiler *c, int mi) {
+  return mi >= 0 && mi < c->nscopes ? mm_chain_at(c, mi, 0) : 0;
+}
 /* the program's method_missing class k answers with, or -1 (mm_chain) */
 static int mm_user(Compiler *c, int id, int k) {
   int mi = call_target(c, id, k, "method_missing", 0, NULL);
   if (mi < 0 || mi >= c->nscopes) return -1;
-  return mm_chain(c, mi, 0) ? mi : -1;
+  return mm_chain(c, mi) ? mi : -1;
 }
 /* `r.method_missing(:nm, <args>, &blk)` on a copy of r, with id's facts */
 static int mm_call(Compiler *c, NodeTable *nt, int id, int r, const char *nm, int args, int blk) {
@@ -30801,7 +30812,7 @@ int desugar_missing_method_calls(Compiler *c) {
         if (mm_answers(c, id, k, nm) || mm_user(c, id, k) < 0) { others = 1; continue; }
         if (dyn && !mm_defines(c, id, k, nm)) { others = 1; continue; }
         /* (a variable-like call's error is NameError's, not the NoMethodError such a method_missing's super raises) */
-        if (vcall_site && mm_chain(c, mm_user(c, id, k), 0) == 2) { others = 1; continue; }
+        if (vcall_site && mm_chain(c, mm_user(c, id, k)) == 2) { others = 1; continue; }
         if (nmiss >= 16) { nmiss = -1; break; }
         miss[nmiss++] = k;
       }

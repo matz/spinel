@@ -2298,12 +2298,15 @@ static int cls_value_known_arm(Compiler *c, int id, int k, unsigned unsettled, i
   return t != NULL;
 }
 /* The NotImplementedError of a class-value arm whose list the plan does not
-   tell for class k (PolyArm.untold), in a slot of type ret, into out */
+   tell for class k (PolyArm.untold), in a slot of type ret, into out, with
+   the compile-time warning of the call (warn_unrouted_call) */
 static void cls_value_untold_arm(Compiler *c, int id, int k, TyKind ret, Buf *out) {
-  const char *cn = class_ruby_name(c, k);
-  char msg[400];
+  const char *cn = class_ruby_name(c, k), *nm = nt_str(c->nt, id, "name");
+  char what[200], msg[400];
+  snprintf(what, sizeof what, "%s of a class held in a value, whose methods a mixin that may not have run changes,", nm);
+  warn_unrouted_call(c, id, what);
   snprintf(msg, sizeof msg, "spinel: %s of %s held in a value, whose methods a mixin that may not have run changes, "
-           "is not supported", nt_str(c->nt, id, "name"), cn ? cn : c->classes[k].name);
+           "is not supported", nm, cn ? cn : c->classes[k].name);
   if (ret != TY_POLY) buf_puts(out, "(");
   buf_puts(out, "sp_raise_unrouted(\"NotImplementedError\", \"");
   emit_c_escaped(out, msg);
@@ -5307,9 +5310,10 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   for (int i = 0; send_family_names[i] && comp_has_send_behind(c); i++) {
     int sid = comp_sym_intern(c, send_family_names[i]), dup = 0;
     for (int q = 0; q < nseen && !dup; q++) dup = seen[q] == sid;
-    if (!dup)
-      buf_printf(b, "case %d: { sp_raise_cls(\"NotImplementedError\", \"spinel: a send of %s by a name the run gives is not supported\"); "
-                    "_r%d = sp_box_nil(); break; }\n", sid, send_family_names[i], t);
+    if (dup) continue;
+    warn_unrouted_call(c, id, "a send of a send-family name by a name the run gives");
+    buf_printf(b, "case %d: { sp_raise_cls(\"NotImplementedError\", \"spinel: a send of %s by a name the run gives is not supported\"); "
+                  "_r%d = sp_box_nil(); break; }\n", sid, send_family_names[i], t);
   }
   free(seen);
   buf_puts(b, "default: ");

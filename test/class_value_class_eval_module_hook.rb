@@ -52,3 +52,38 @@ class Metal
 end
 class Posts < Metal; end
 p Posts.table.klass, Posts.name_cache
+
+# `self.class` as the class value: a bare call in the block is the class's,
+# and its receiver stays `self.class`; `defined?(self)` names self
+class Counter
+  def self.ping = @pings = (@pings || 0) + 1
+  def self.pings = @pings
+  def self.kind = @kind
+  def seed
+    self.class.class_eval do
+      @kind = defined?(self)
+      ping
+    end
+  end
+end
+Counter.new.seed
+Counter.new.seed
+p Counter.pings, Counter.kind
+
+# a module's hook setting the subclass's ivars by instance_variable_set, read
+# back by instance_variable_get and by the module's own reader
+module Tagging
+  def inherited(child)
+    super
+    child.instance_variable_set(:@tag, child.name.downcase)
+    child.instance_variable_set(:@seen, child.instance_variable_get(:@seen).to_i + 1)
+  end
+  def tag = @tag
+  def seen = @seen
+end
+class Root
+  extend Tagging
+end
+class Leaf < Root; end
+class Twig < Leaf; end
+p Leaf.tag, Twig.tag, Root.tag, Leaf.seen, Twig.instance_variable_get(:@seen)

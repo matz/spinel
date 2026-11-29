@@ -33166,7 +33166,7 @@ static int civ_const_access_at(NodeTable *nt, int id, const int *parent, int *ne
   if (an != (setter ? 2 : 1)) return 0;
   const char *iv0 = sym_or_str_literal(nt, av[0]);
   if (!civ_name_ok(iv0)) return 0;
-  int m;
+  int m, inst = 0;
   if (nt_kind(nt, r) == NK_ConstantReadNode) {
     const char *cn = nt_str(nt, r, "name");
     m = cn ? civ_target_body(nt, cn) : -1;
@@ -33186,11 +33186,14 @@ static int civ_const_access_at(NodeTable *nt, int id, const int *parent, int *ne
        answer it each on its own slot */
     if (!parent) { if (need) *need = 1; return 0; }
     m = civ_class_value_owner(nt, parent, r);
+    /* (a module's hook: the accessor is the module's instance method, the
+       class method of the classes that extend it) */
+    inst = m >= 0 && nt_kind(nt, m) == NK_ModuleNode;
   }
   if (m < 0) return 0;
   char iv[256]; snprintf(iv, sizeof iv, "%s", iv0);
   int kind = setter ? 1 : has ? 3 : 0;
-  civ_ensure_accessor(nt, m, iv, kind);
+  civ_ensure_accessor_as(nt, m, iv, kind, inst);
   char mname[256];
   snprintf(mname, sizeof mname, class_ivar_accessor_fmt[kind], iv + 1);
   nt_node_set_str(nt, id, "name", mname);
@@ -33393,9 +33396,10 @@ static void cbi_rewrite_access_recv(NodeTable *nt, int id, int recv) {
    module's instance methods, class methods of the classes that extend it.
    1 when rewritten. */
 /* each `self` under node, outside a def or a block (cvce_plain lets none
-   through), as a copy of the receiver r */
+   through), as a copy of the receiver r; `defined?(self)` keeps its self,
+   which it names as such */
 static void cvce_subst_self(NodeTable *nt, int node, int r) {
-  if (node < 0) return;
+  if (node < 0 || nt_kind(nt, node) == NK_DefinedNode) return;
   int nr = nt_num_refs(nt, node);
   for (int j = 0; j < nr; j++) {
     int ch = nt_ref_at(nt, node, j);
@@ -33451,6 +33455,11 @@ static int cvce_rewrite(Compiler *c, NodeTable *nt, const int *parent, int id, i
         k != NK_InstanceVariableOrWriteNode && k != NK_InstanceVariableAndWriteNode) return 0;
     if (!cvce_plain(nt, nt_ref(nt, bb[i], "value"))) return 0;
   }
+  /* (the block's own selfs first: a receiver copied in below, `self.class`,
+     keeps its self) */
+  cvce_subst_self(nt, body, r);
+  comp_grow_node_arrays(c);
+  bb = nt_arr(nt, body, "body", &bn);
   for (int i = 0; i < bn; i++) {
     NodeKind k = nt_kind(nt, bb[i]);
     if (k == NK_CallNode) {
@@ -33460,8 +33469,6 @@ static int cvce_rewrite(Compiler *c, NodeTable *nt, const int *parent, int id, i
     }
     if (k != NK_InstanceVariableWriteNode) cbi_lower_op_writes(nt, bb[i]);
   }
-  cvce_subst_self(nt, body, r);
-  comp_grow_node_arrays(c);
   int *hits = NULL, cap = 0, nhits = 0, trigger = 0;
   CbiProcLocals pl = {0};
   pl.cev = 1;

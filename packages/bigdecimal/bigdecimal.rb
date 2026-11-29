@@ -472,9 +472,12 @@ class BigDecimal < Numeric
     return BigDecimal.__zero(s) if @sign == 0
     if ix == 0
       ix = precision > o.precision ? precision : o.precision
-      ix += 16
+      # (an exponent near the Integer maximum has a precision near it; no
+      # quotient carries that many digits, so the count stops well short)
+      ix = ix > EXP_MAX / 4 ? EXP_MAX / 4 : ix + 16
       ix = 32 if ix < 32
     end
+    ix = EXP_MAX / 4 if ix > EXP_MAX / 4
     b = o.__digits
     # scale the dividend so the quotient has at least ix + 1 digits
     k = ix + 1 + b.length - @digits.length

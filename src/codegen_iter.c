@@ -7272,6 +7272,23 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
     /* Root the boxed receiver so a GC fired by the loop body doesn't free a
        freshly-built collection held only by this temp. */
     emit_indent(b, indent); buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d);\n", ta);
+    /* a Class value in the slot (`@k = K; @k.each { }`, each a method of K's
+       singleton class): the class-side arms of the poly dispatch take it,
+       the block hoisted as a proc, and the walk below is the other kinds'.
+       The walk's check raised NoMethodError for the class (#12861). */
+    int clsw = 0, sv_cls_skip = g_cls_tag_skip;
+    { int ncc = 0; comp_cmethod_candidates(c, name, &ncc);
+      if (ncc > 0 && g_cls_tag_skip != id) {
+        int trc = ++g_tmp;
+        Buf pb; memset(&pb, 0, sizeof pb);
+        if (emit_poly_cls_value_prearm(c, id, name, 0, NULL, NULL, NULL, NULL, ta, trc, TY_POLY, -1, &pb)) {
+          emit_indent(b, indent); buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); (void)_t%d;\n", trc, trc);
+          emit_indent(b, indent); buf_puts(b, pb.p ? pb.p : ""); buf_puts(b, "{\n");
+          clsw = 1;
+        }
+        free(pb.p);
+      }
+    }
     /* inside an Enumerable definition the walk of its own receiver reports
        the method called (enum_walk_name) */
     const char *wn = enum_walk_name(c, id, recv, name);
@@ -7466,6 +7483,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
       buf_printf(b, "_t%d = sp_poly_each_walk_answer(%s, _t%d);\n", twres, ob.p ? ob.p : "sp_box_nil()", ta);
       free(ob.p);
     }
+    if (clsw) { emit_indent(b, indent); buf_puts(b, "}\n"); g_cls_tag_skip = sv_cls_skip; }
     return 1;
   }
   return -1;
@@ -7982,11 +8000,50 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
         buf_printf(b, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d);\n", tp0, pb0.p ? pb0.p : "NULL", tp0);
         free(pb0.p);
         Buf rb0; memset(&rb0, 0, sizeof rb0); emit_boxed(c, irecv, &rb0);
+        /* a Class value in the slot (`@k.each(&pr)`, each a method of K's
+           singleton class): the class-side arms of the poly dispatch take it
+           with the proc, where the driver walked no elements and answered
+           nothing (#12861) */
+        int clsw = 0, sv_cls_skip = g_cls_tag_skip;
+        { int ncc = 0; comp_cmethod_candidates(c, inm, &ncc);
+          if (ncc > 0 && g_cls_tag_skip != id) {
+            int tv = ++g_tmp, trc = ++g_tmp;
+            Buf pb; memset(&pb, 0, sizeof pb);
+            if (emit_poly_cls_value_prearm(c, id, inm, 0, NULL, NULL, NULL, NULL, tv, trc, TY_POLY, tp0, &pb)) {
+              emit_indent(b, indent);
+              buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = sp_box_nil(); (void)_t%d;\n",
+                         tv, rb0.p ? rb0.p : "sp_box_nil()", tv, trc, trc);
+              free(rb0.p); memset(&rb0, 0, sizeof rb0); buf_printf(&rb0, "_t%d", tv);
+              emit_indent(b, indent); buf_puts(b, pb.p ? pb.p : ""); buf_puts(b, "{\n");
+              clsw = 1;
+            }
+            free(pb.p);
+          }
+        }
+        /* a Class value no class method of the name answers (`@n = N;
+           @n.each(&pr)`): CRuby's NoMethodError, where the driver walked
+           nothing. Written only where the receiver's class fact holds a
+           Class value, so a slot that cannot hold one keeps its C. */
+        if (!clsw) {
+          const ClsSet *cs = cls_fact_node(c, irecv);
+          int has_cv = 0;
+          for (int m = cs && !cs->all ? cls_set_next(cs, c->cls_fact_ncls - 1) : -1; m >= 0 && !has_cv; m = cls_set_next(cs, m))
+            has_cv = 1;
+          if (has_cv) {
+            int tv = ++g_tmp;
+            emit_indent(b, indent);
+            buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tv, rb0.p ? rb0.p : "sp_box_nil()", tv);
+            emit_indent(b, indent);
+            buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d));\n", tv, inm, tv);
+            free(rb0.p); memset(&rb0, 0, sizeof rb0); buf_printf(&rb0, "_t%d", tv);
+          }
+        }
         /* a class with no Enumerable raises before the proc is handed on */
         emit_poly_iter_recv_reject(c, id, inm, &rb0, b, indent);
         emit_indent(b, indent);
         buf_printf(b, "(void)sp_poly_enum_proc(%s, %s, _t%d);\n", rb0.p ? rb0.p : "sp_box_nil()", pen, tp0);
         free(rb0.p);
+        if (clsw) { emit_indent(b, indent); buf_puts(b, "}\n"); g_cls_tag_skip = sv_cls_skip; }
         return 1;
       }
       return 0;

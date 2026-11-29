@@ -6410,11 +6410,13 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "int _t%d = sp_poly_yields_pair(_t%d);\n", tpair2, trecv2);
     }
-    /* a Range walks as its members (#4837) */
+    /* a Range walks as its members (#4837); a generator or endless
+       Enumerator one item ahead of the walk, so a block that breaks out
+       stops an endless one, as the boxed each's walk does */
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "_t%d = sp_poly_iter_subject(_t%d);\n", trecv2, trecv2);
+    buf_printf(g_pre, "_t%d = sp_poly_iter_subject_w(_t%d);\n", trecv2, trecv2);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_int _t%d = sp_poly_length(_t%d);\n", tn2, trecv2);
+    buf_printf(g_pre, "sp_int _t%d = sp_enum_is_walker(_t%d) ? 0 : sp_poly_length(_t%d);\n", tn2, trecv2, trecv2);
     emit_indent(g_pre, g_indent);
     /* one value per member: the result takes them all at its first size.
        Only an Array's or a Hash's length counts the members (a File's is
@@ -6434,7 +6436,10 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "const sp_int *_t%d = sp_poly_arr_len_ref(_t%d, &_t%d);\n", tarr2, trecv2, tn2);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < *_t%d; _t%d++) {\n", ti2, ti2, tarr2, ti2);
+    /* (a walker's length is read every turn: it is the items its source
+       has yielded so far, and one more while it has more) */
+    buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < (sp_enum_is_walker(_t%d) ? sp_poly_arr_len_ex(_t%d) : *_t%d); _t%d++) {\n",
+               ti2, ti2, trecv2, trecv2, tarr2, ti2);
     /* pin block param to TY_POLY via shadow declaration */
     Scope *csc2 = p0p ? comp_scope_of(c, block) : NULL;
     LocalVar *clv2 = (csc2 && p0p) ? scope_local(csc2, p0p) : NULL;

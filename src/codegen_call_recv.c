@@ -6114,9 +6114,15 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
       free(rb.p);
       emit_indent(g_pre, g_indent);
       emit_poly_iter_obj_reject(c, id, tbox, name, g_pre);   /* before the conversion through to_a */
+      /* a generator or endless Enumerator is walked one item ahead, as the
+         boxed each's walk is, so a block that breaks out stops an endless
+         one; anything else is the Array sp_poly_arr_recv renders */
+      int twalk = ++g_tmp;
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_arr_recv(_t%d, \"%s\"); SP_GC_ROOT(_t%d);\n",
-                 trecv, tbox, name, trecv);
+      buf_printf(g_pre, "sp_RbVal _t%d = sp_enum_walker_of(_t%d); SP_GC_ROOT_RBVAL(_t%d);\n", twalk, tbox, twalk);
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "sp_PolyArray *_t%d = _t%d.tag != SP_TAG_NIL ? sp_PolyArray_new() : sp_poly_arr_recv(_t%d, \"%s\"); SP_GC_ROOT(_t%d);\n",
+                 trecv, twalk, tbox, name, trecv);
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n", tres, tres);
       /* Hash#select and Hash#reject yield the key and the value as two
@@ -6133,11 +6139,14 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
                    thash, tbox, tbox);
       }
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {\n", ti, ti, trecv, ti);
-      char es[64]; snprintf(es, sizeof es, "sp_PolyArray_get(_t%d, _t%d)", trecv, ti);
+      buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < (_t%d.tag != SP_TAG_NIL ? sp_poly_arr_len_ex(_t%d) : _t%d->len); _t%d++) {\n",
+                 ti, ti, twalk, twalk, trecv, ti);
+      char es[160];
+      snprintf(es, sizeof es, "(_t%d.tag != SP_TAG_NIL ? sp_enum_walk_at(_t%d, _t%d) : sp_PolyArray_get(_t%d, _t%d))",
+               twalk, twalk, ti, trecv, ti);
       int splat = 0;
       if (gather) {
-        char vals[128];
+        char vals[256];
         if (thash) snprintf(vals, sizeof vals, "sp_yielded_args(_t%d, %s)", thash, es);
         else snprintf(vals, sizeof vals, "sp_yielded_args(0, %s)", es);
         emit_boxed_step_binds(c, fblock, vals, g_pre, g_indent + 1, 0);

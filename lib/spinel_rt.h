@@ -13547,6 +13547,21 @@ static sp_bool sp_poly_range_walks(sp_RbVal v) {
   return !r->nobeg && r->step == 0 && !r->fe;
 }
 sp_RbVal sp_dir_each_enumerator(sp_Dir *dir);
+/* The walker of a generator or endless Enumerator; nil for anything else
+   (the boxed select's walk, whose other receivers it renders as an Array) */
+static SP_UNUSED sp_RbVal sp_enum_walker_of(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) return sp_enum_walker_boxed(v);
+  return sp_box_nil();
+}
+/* sp_poly_iter_subject, but a generator or endless Enumerator as its walker
+   (the boxed map's walk, which reads its elements by sp_poly_iter_elem) */
+static SP_UNUSED sp_RbVal sp_poly_iter_subject_w(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) {
+    sp_RbVal w = sp_enum_walker_boxed(v);
+    if (w.tag != SP_TAG_NIL) return w;
+  }
+  return sp_poly_iter_subject(v);
+}
 static sp_RbVal sp_poly_iter_walk(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_DIR && v.v.p)
     return sp_enum_walker_boxed(sp_dir_each_enumerator((sp_Dir *)v.v.p));
@@ -17962,6 +17977,7 @@ static void sp_poly_hash_pair_i(sp_RbVal h, sp_int i, sp_RbVal *k, sp_RbVal *v) 
    insertion index, not integer-key lookup, which sp_poly_arr_get_hash does
    (#2873). */
 static sp_RbVal sp_poly_iter_elem(sp_RbVal recv, sp_int i) {
+  if (sp_enum_is_walker(recv)) return sp_enum_walk_at(recv, i);
   if (recv.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(recv.cls_id)) {
     sp_RbVal k, v;
     sp_poly_hash_pair_i(recv, i, &k, &v);

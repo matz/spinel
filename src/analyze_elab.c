@@ -8827,6 +8827,13 @@ static int lr_vis_cellable(Compiler *c, const LrHist *h, const LrHist *t) {
     }
   return 1;
 }
+/* ...the answer where only the run tells version v's visibility: -1, the cell's, or where a word has no write
+   that keeps the cell, the def's, with *uncelled set (elab_version_vis_uncelled) */
+static int lr_vis_uncelled(Compiler *c, const LrHist *h, const LrHist *t, const LrDef *v, int *uncelled) {
+  if (lr_vis_cellable(c, h, t)) return -1;
+  *uncelled = 1;
+  return v->vis;
+}
 /* The entry, in Object's history of v's name, of the copy a reopened
    Kernel's def v in main's history has in Object's reopening
    (desugar_kernel_reopen, kernel_copy): the one that carries Kernel's
@@ -8840,11 +8847,11 @@ static const LrDef *lr_kernel_copy(Compiler *c, const LrHist *h, const LrDef *v,
     if ((*oh)->v[j].node == cp) return &(*oh)->v[j];
   return NULL;
 }
-static int lr_version_vis(Compiler *c, const LrHist *h, const LrDef *v, int *unmapped, int physical) {
+static int lr_version_vis(Compiler *c, const LrHist *h, const LrDef *v, int *unmapped, int physical, int *uncelled) {
   const NodeTable *nt = c->nt;
   const LrHist *kh = NULL;
   const LrDef *k = lr_kernel_copy(c, h, v, &kh);
-  if (k) return lr_version_vis(c, kh, k, unmapped, physical);   /* (Kernel's method: its copy's visibility) */
+  if (k) return lr_version_vis(c, kh, k, unmapped, physical, uncelled);   /* (Kernel's method: its copy's visibility) */
   const LrHist *t = lr_table_twin(c, h);
   LoadPoint pv = elab_point_of(c, v->node), pw = { -1, -1, -1 };
   int vis = v->vis, changed = 0;
@@ -8859,7 +8866,7 @@ static int lr_version_vis(Compiler *c, const LrHist *h, const LrDef *v, int *unm
          may run on the method an arm made: v's) */
       if ((o == ELAB_NO || (o == ELAB_YES && at != v)) && lr_arm_may_have_run(c, v, p) && elab_cmp(p, pv) == PROG_BEFORE) o = ELAB_UNKNOWN;
       if (o == ELAB_NO || o == LR_STOP || (o == ELAB_YES && at != v)) continue;   /* (it runs on another version, or on none) */
-      if (o != ELAB_YES || w->may || elab_point_partial(c, w->node)) return lr_vis_cellable(c, h, t) ? -1 : v->vis;
+      if (o != ELAB_YES || w->may || elab_point_partial(c, w->node)) return lr_vis_uncelled(c, h, t, v, uncelled);
       changed |= w->vis != v->vis;
       if (pw.region < 0 || elab_cmp(pw, p) == PROG_BEFORE) pw = p, vis = w->vis;
     }
@@ -8868,7 +8875,7 @@ static int lr_version_vis(Compiler *c, const LrHist *h, const LrDef *v, int *unm
   for (int id = an_calls_named_first(c, h->name); id >= 0; id = an_calls_named_next(id))
     if (nt_kind(nt, id) == NK_CallNode && sp_streq(nt_str(nt, id, "name"), h->name) &&
         (nt_ref(nt, id, "receiver") >= 0 || nt_str(nt, id, "vis_enforce")) && lr_vis_call_ahead(c, h, t, v, pv, pw, id, unmapped))
-      return lr_vis_cellable(c, h, t) ? -1 : v->vis;
+      return lr_vis_uncelled(c, h, t, v, uncelled);
   /* (and a send of the name by a literal Symbol, `x.public_send(:m)`, as
      lr_readers reads one, or of a name the record cannot read) */
   int *sends = NULL, ns = an_calls_named_if(c, is_send_family, nt->count, &sends), ahead = 0;
@@ -8877,7 +8884,7 @@ static int lr_version_vis(Compiler *c, const LrHist *h, const LrDef *v, int *unm
     ahead = (!by || sp_streq(by, h->name)) && lr_vis_call_ahead(c, h, t, v, pv, pw, sends[k], unmapped);
   }
   free(sends);
-  return !ahead ? vis : lr_vis_cellable(c, h, t) ? -1 : v->vis;
+  return !ahead ? vis : lr_vis_uncelled(c, h, t, v, uncelled);
 }
 int elab_version_vis(Compiler *c, const ElabVersion *ev) {
   LoadRecord *r = c->lrec;
@@ -8887,16 +8894,27 @@ int elab_version_vis(Compiler *c, const ElabVersion *ev) {
   if (v->arm_vis) return v->arm_vis - 2;
   /* (an answer that met a call with no point yet is not kept: it is
      asked again once the map places the call) */
-  int unmapped = 0, vis = lr_version_vis(c, h, v, &unmapped, 0);
-  if (!unmapped) v->arm_vis = (unsigned char)(vis + 2);
+  int unmapped = 0, uncelled = 0, vis = lr_version_vis(c, h, v, &unmapped, 0, &uncelled);
+  if (!unmapped) v->arm_vis = (unsigned char)(vis + 2), v->arm_uncelled = (unsigned char)uncelled;
   return vis;
+}
+/* See analyze.h. */
+int elab_version_vis_uncelled(Compiler *c, const ElabVersion *ev) {
+  LoadRecord *r = c->lrec;
+  LrHist *h = r && r->recorded && ev->hist >= 0 && ev->hist < r->nhist ? &r->hist[ev->hist] : NULL;
+  if (!h || ev->v < h->v || ev->v >= h->v + h->n) return 0;
+  const LrDef *v = &h->v[ev->v - h->v];
+  if (v->arm_vis) return v->arm_uncelled;
+  int unmapped = 0, uncelled = 0;
+  lr_version_vis(c, h, v, &unmapped, 0, &uncelled);
+  return uncelled;
 }
 /* Reflection can observe a visibility word even with no call of the name. */
 int elab_physical_version_vis(Compiler *c, const ElabVersion *ev) {
   const LoadRecord *r = c->lrec;
   if (!r || !r->recorded || ev->hist < 0 || ev->hist >= r->nhist) return ev->v->vis;
-  int unmapped = 0;
-  return lr_version_vis(c, &r->hist[ev->hist], ev->v, &unmapped, 1);
+  int unmapped = 0, uncelled = 0;
+  return lr_version_vis(c, &r->hist[ev->hist], ev->v, &unmapped, 1, &uncelled);
 }
 /* See analyze.h. */
 int elab_method_vis_gated(Compiler *c, const char *name) {

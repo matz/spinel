@@ -875,6 +875,15 @@ static int cplan_top_hist_cell(Compiler *c, const char *name) {
   ElabVersion vs[VER_MAX_ARMS];
   return !elab_main_object_one_entry(c, name) && elab_history_versions(c, -1 /* main */, 0, name, vs, VER_MAX_ARMS) > 0 ? vs[0].cell : -1;
 }
+/* Does a version of main's `name` take, where only the run tells its visibility, the def's own,
+   a word of the name having no write that keeps its cell (elab_version_vis_uncelled)? */
+static int cplan_top_hist_uncelled(Compiler *c, const char *name) {
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = elab_history_versions(c, -1 /* main */, 0, name, vs, VER_MAX_ARMS);
+  for (int k = 0; k < nv; k++)
+    if (vs[k].v->kind != LR_UNDEF && vs[k].v->kind != LR_REMOVE && elab_version_vis_uncelled(c, &vs[k])) return 1;
+  return nv < 0;
+}
 /* The target call `call`, which has an explicit receiver, runs under the cells of main's def `name`'s
    versions, where the record cannot place the def ahead of the call or after it (CallPlan.live_cells:
    main's history alone, with no reopened Object's twin, cplan_top_live_arms): the history's one def,
@@ -915,21 +924,26 @@ static int cplan_top_live(Compiler *c, int call, const char *name) {
    - live: with cell, the versions' cells tell which is live (CallPlan.live_cells); else the one
      version, surely live, by its visibility cell (CallPlan.vis_cell);
    - over: beside a def of Object's own of the name, whether main's is the later where the call
-     runs: 1, 0, or -1 where the record cannot order them (elab_main_def_live_at). */
-typedef struct { int tm, vis, cell; unsigned char live; signed char over; } TopDefAt;
+     runs: 1, 0, or -1 where the record cannot order them (elab_main_def_live_at);
+   - stat: a word naming the def that the record does not place, with no cell, may have run (one in
+     a method body or a lambda, lr_version_vis's uncelled): the record's answer at the call may be
+     passed by, so the call keeps the static answer, a closed visibility's refusal, else the
+     undefined method's, and runs no version on another receiver (cplan_root_top_def). */
+typedef struct { int tm, vis, cell; unsigned char live, stat; signed char over; } TopDefAt;
 static void cplan_top_def_at(Compiler *c, int call, const char *name, TopDefAt *a) {
   int oc = comp_core_class(c, CORE_OBJECT), at = -1, cl = -1;
-  *a = (TopDefAt){ -1, -1, 0, 0, 1 };
+  *a = (TopDefAt){ -1, -1, 0, 0, 0, 1 };
   int tm = ct_send_shadow(c, call, name) ? -1 : call_target(c, -1, -1, name, CT_TOP, NULL);
   int mv = tm >= 0 ? elab_main_method_vis_at(c, call, name) : 0;
   if (tm < 0 || mv == 0 || ct_undefined_at(c, call, -1, name, CT_TOP, tm)) return;
   a->tm = tm;
   if (oc >= 0 && call_target(c, call, oc, name, CT_OWN, NULL) >= 0) a->over = (signed char)elab_main_def_live_at(c, call, name);
+  a->stat = (unsigned char)cplan_top_hist_uncelled(c, name);
   /* (a call of the name with no receiver, or on self but a public_send's, skips the visibility
      question, as the def's own call: it reads no cells) */
   const char *cn = nt_str(c->nt, call, "name");
   int named = cn && sp_streq(cn, name), recv = named ? nt_ref(c->nt, call, "receiver") : -1;
-  int quiet = named && (recv < 0 || (nt_kind(c->nt, recv) == NK_SelfNode && !nt_str(c->nt, call, "vis_enforce")));
+  int quiet = a->stat || (named && (recv < 0 || (nt_kind(c->nt, recv) == NK_SelfNode && !nt_str(c->nt, call, "vis_enforce"))));
   a->vis = mv == 1 ? SP_VIS_PUBLIC : mv == 2 ? SP_VIS_PROTECTED : mv == 4 ? SP_VIS_PRIVATE : -1;
   if (a->vis >= 0) return;
   int lt = quiet ? -1 : cplan_top_live(c, call, name);
@@ -978,7 +992,8 @@ int cplan_top_def_cells(Compiler *c, int call, const CallPlan *p, CplanCells *ou
    does, so only a def open to it answers, and -1 for a def closed to the
    call. Where the lookup cannot tell the visibility, the def is bound with
    the cells that guard the call (*cell, *live: cplan_top_def_at), and not
-   where they do not tell it. The version is the call's (the
+   where they do not tell it, nor where the call keeps the static answer
+   (TopDefAt.stat). The version is the call's (the
    table's last one is another def where the program defines the name
    again), asked after the lookup, which makes no version demand. */
 static int cplan_root_top_def(Compiler *c, int call, const char *name, const char *cls, int *cell, int *live) {
@@ -992,9 +1007,10 @@ static int cplan_root_top_def(Compiler *c, int call, const char *name, const cha
   if (rm < 0 || c->scopes[rm].class_id >= 0 || v == SP_VIS_PRIVATE || v == SP_VIS_PROTECTED) return -1;
   /* A public method on the receiver's builtin class precedes Object. */
   if (core_vis_of_bit(core_method_vis(cls, name, 1, NULL)) == SP_VIS_PUBLIC) return -1;
+  TopDefAt a;
+  cplan_top_def_at(c, call, name, &a);
+  if (a.stat) return -1;
   if (v == -1) {
-    TopDefAt a;
-    cplan_top_def_at(c, call, name, &a);
     if (!a.cell) return -1;
     if (a.live) {
       *live = 1;
@@ -13856,7 +13872,7 @@ int cplan_root_method(Compiler *c, int call, const char *cls, const char *name, 
     int root = cplan_root_slot(s);
     int k = comp_builtin_class_named(c, a), owner = k;
     int mi = k >= 0 ? call_target(c, call, k, name, CT_OWN, NULL) : -1;
-    TopDefAt top = { -1, -1, 0, 0, 1 };
+    TopDefAt top = { -1, -1, 0, 0, 0, 1 };
     /* a top-level def is Object's from where it runs: of the two, the
        later def answers */
     if (s == CORE_OBJECT) {

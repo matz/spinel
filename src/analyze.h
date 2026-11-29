@@ -325,6 +325,8 @@ typedef struct {
   unsigned char arm_vis; /* a version's: the visibility its face arm takes
                             (elab_version_vis, -1 for the run's), plus 2;
                             0 not asked yet */
+  unsigned char arm_uncelled; /* ...answered as the def's own where only the run tells it but a word has no
+                                 write that keeps its cell (elab_version_vis_uncelled) */
   unsigned char early;  /* a method version's (a def, an alias, an undef,
                            ...): no object of the class, or of one below it, may
                            exist where it runs, so no call on one runs
@@ -959,6 +961,10 @@ int elab_main_object_one_entry(Compiler *c, const char *name);
    calls, which the arm reads of the version's visibility cell. Asked once
    per version (LrDef.arm_vis). */
 int elab_version_vis(Compiler *c, const ElabVersion *ev);
+/* ...does that answer stand for one only the run tells, a word of the name (in a method body, a
+   builder's block) having no write that keeps the version's visibility cell, so that the def's own
+   visibility it gives is not proved? */
+int elab_version_vis_uncelled(Compiler *c, const ElabVersion *ev);
 int elab_physical_version_vis(Compiler *c, const ElabVersion *ev);
 /* ...and the visibility words that write that cell (`public :m`, in the
    version's history or the one that is one table entry with it), by the

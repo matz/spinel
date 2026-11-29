@@ -1,0 +1,24 @@
+"undefined method 'side' for an instance of Integer"
+2
+"private method 'side' called for an instance of Integer"
+"wrong number of arguments (given 0, expected 1)"
+eff 1
+eff 2
+["undefined method 'sd' for an instance of Integer", "undefined method 'sd' for an instance of Integer", "undefined method 'sd' for an instance of Integer"]
+eff 1
+eff 2
+eff 1
+eff 2
+["private method 'sd' called for an instance of Integer", "private method 'sd' called for an instance of Integer", "private method 'sd' called for an instance of Integer"]
+["private method 'sd' called for an instance of String", "private method 'sd' called for an instance of String", "private method 'sd' called for an instance of String"]
+eff 1
+eff 2
+eff 1
+eff 2
+["wrong number of arguments (given 0, expected 1)", "wrong number of arguments (given 2, expected 1)", [:sd, Integer, 5]]
+["wrong number of arguments (given 0, expected 1)", "wrong number of arguments (given 2, expected 1)", [:sd, String, 5]]
+"wrong number of arguments (given 0, expected 1)"
+"wrong number of arguments (given 2, expected 1)"
+"private method 'sd' called for an instance of Integer"
+"private method 'sd' called for an instance of Integer"
+"private method 'sd' called for an instance of Integer"

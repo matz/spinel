@@ -6871,9 +6871,21 @@ static int emit_vis_cell_call(Compiler *c, int id, const CallPlan *p, Buf *b, co
     hold_bind_operand_pre(c, recv);
   }
   for (int i = 0; args && i < an; i++) hold_bind_operand_pre(c, av[i]);
-  int made = (vers && !test[0].len ? 1 : emit_root_reopen_call_plain(c, id, &call, nt, recv, c->scopes[tm].class_id, tm)) &&
-             (vers && !test[1].len ? 1 : emit_vis_refusal_guard(c, id, &refuse)) && (!vers || emit_undefined_raise(c, id, &undef));
+  /* (the call's own prelude, a count's ArgumentError among it, runs in its arm: CRuby looks the
+     method up and checks its visibility before its arity) */
+  Buf cpre; memset(&cpre, 0, sizeof cpre);
+  Buf *sv_pre = g_pre; g_pre = &cpre;
+  int made = vers && !test[0].len ? 1 : emit_root_reopen_call_plain(c, id, &call, nt, recv, c->scopes[tm].class_id, tm);
+  g_pre = sv_pre;
+  made = made && (vers && !test[1].len ? 1 : emit_vis_refusal_guard(c, id, &refuse)) && (!vers || emit_undefined_raise(c, id, &undef));
   if (held) view_unbind(mark);
+  if (made && cpre.len && call.p) {
+    Buf w; memset(&w, 0, sizeof w);
+    buf_printf(&w, "({ %s%s; })", cpre.p, call.p);
+    free(call.p);
+    call = w;
+  }
+  free(cpre.p);
   /* (a send's fallback arm answers boxed, as the refusals' dead values are: the call fits the
      node's slot, boxed when that is not; a yielding one's proc form answers boxed already) */
   if (made && boxed && call.p && !c->scopes[tm].yields && repr_of(c, id).kind != RK_BOXED) {

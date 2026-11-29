@@ -1,5 +1,3 @@
-# frozen_string_literal: false
-#
 #   mutex_m.rb -
 #       $Release Version: 3.0$
 #       $Revision: 1.7 $
@@ -23,6 +21,9 @@
 module Mutex_m
 
   VERSION = "0.3.0"
+
+  # serializes the first-use creation of each includer's mutex (__mu_mutex)
+  MU_SETUP_LOCK = Thread::Mutex.new
 
   # See Thread::Mutex#synchronize
   def mu_synchronize
@@ -71,8 +72,12 @@ module Mutex_m
 
   # spinel: the gem makes the mutex in an initialize(*args) that it puts in
   # front of the includer's (mu_initialize, then super); here it is made on
-  # first use, so an includer's own initialize needs no super.
+  # first use, so an includer's own initialize needs no super. The first
+  # use is serialized: two threads making one each would lock different
+  # mutexes. A caller that reads it unset takes the lock and looks again.
   def __mu_mutex
-    @_mutex ||= Thread::Mutex.new
+    m = @_mutex
+    return m if m
+    MU_SETUP_LOCK.synchronize { @_mutex ||= Thread::Mutex.new }
   end
 end

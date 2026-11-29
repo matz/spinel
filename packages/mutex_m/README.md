@@ -17,5 +17,7 @@ Changes from 0.3.0:
 - The mutex is made on first use. The gem makes it in an `initialize(*args)`
   that runs ahead of the includer's (`mu_initialize`, then `super`), so here
   an includer's own `initialize` needs no `super`.
-- `obj.extend(Mutex_m)` isn't available: Spinel refuses `Object#extend` by
-  design (a per-object method table). `include` it in the class instead.
+- `obj.extend(Mutex_m)` gets no `extend_object` hook here, so the gem's
+  aliasing into the object's singleton class doesn't happen. Spinel also
+  refuses `extend` on a receiver whose creation site it can't see (see
+  `docs/limitations.md`, singleton methods). `include` it in the class.

@@ -15612,6 +15612,20 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
         free(full);
       }
     }
+    /* and the ancestry they give: a class's superclass, a module an extension includes or extends with, whose
+       constants the class then answers (`Opened::Child::LIMIT` from Opened::Parent) */
+    if (mode == 1 && rv < 0 && nm && ac >= 2 && bc_sym_arg(nt, av[0]) && bc_sym_arg(nt, av[1])) {
+      const char *cn = bc_sym_arg(nt, av[0]), *other = bc_sym_arg(nt, av[1]);
+      if (sp_streq(nm, "__cext_class")) {
+        BcMod *m = bc_mod(b, cn, 1);
+        if (!m->super) m->super = strdup(other);
+      }
+      else if (sp_streq(nm, "__cext_include") || sp_streq(nm, "__cext_extend")) {
+        BcMod *m = bc_mod(b, cn, 1);
+        if (sp_streq(nm, "__cext_extend")) { m->ext = realloc(m->ext, sizeof(char *) * (size_t)(m->next + 1)); m->ext[m->next++] = strdup(other); }
+        else { m->inc = realloc(m->inc, sizeof(char *) * (size_t)(m->ninc + 1)); m->inc[m->ninc++] = strdup(other); }
+      }
+    }
     int a0 = 0;
     const char *m2 = call_sent_name(nt, id, &a0);
     if (mode == 0 && m2 && sp_streq(m2, "const_set") && ac > a0) {

@@ -8,7 +8,9 @@ root.mkpath
 f = root + "data.txt"
 f.write("hello world\n")
 
-p f.size?, (root + "none").size?, f.owned?, f.grpowned?
+# (grpowned? is the platform's: a file's group is among the process's groups on
+#  Linux, not always on macOS; the Pathname answer is compared with File's)
+p f.size?, (root + "none").size?, f.owned?, f.grpowned? == File.grpowned?(f.to_s)
 p f.pipe?, f.socket?, f.blockdev?, f.chardev?, Pathname.new("/dev/null").chardev?
 p f.setuid?, f.setgid?, f.sticky?
 f.chmod(0644)

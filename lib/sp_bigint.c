@@ -5597,19 +5597,38 @@ int sp_bigint_mag_u64(sp_Bigint *b, uint64_t *out) {
   return 1;
 }
 
-/* Convert a bigint to the nearest double. Unlike sp_bigint_to_int, which keeps
-   only the low limbs and so truncates any value beyond int64, this folds every
-   limb in (most-significant first, Horner-style) so the full magnitude reaches
-   the double -- matching MRI's Integer#to_f / Rational#to_f. Values too large
-   for a double round to HUGE_VAL (Infinity), as in MRI. */
+/* Convert a bigint to the nearest double, rounded once as MRI's big2dbl
+   rounds (Integer#to_f, Rational#to_f): the magnitude's top 64 bits, the
+   lowest of them set when any bit below is, convert to a double with one
+   rounding, which the scale by the bits dropped keeps. Folding the limbs in
+   one at a time rounded at every limb, a unit in the last place off for a
+   value whose rounding a lower limb decides. Values too large for a double
+   round to HUGE_VAL (Infinity), as in MRI. */
 double sp_bigint_to_double(sp_Bigint *b) {
   if (b == NULL) return 0.0;
   mpz_t *z = &b->mpz;
-  double d = 0.0;
-  for (size_t i = z->sz; i > 0; i--) {
-    d = d * (double)DIG_BASE + (double)z->p[i - 1];
-    if (isinf(d)) break;  /* Infinity is absorbing; the remaining limbs can't change it */
+  size_t sz = z->sz;
+  while (sz > 0 && z->p[sz - 1] == 0) sz--;
+  if (sz == 0) return 0.0;
+  int top = 0;
+  for (mp_limb t = z->p[sz - 1]; t; t >>= 1) top++;
+  size_t nbits = (sz - 1) * DIG_SIZE + (size_t)top;
+  uint64_t v = 0;
+  size_t lo = nbits > 64 ? nbits - 64 : 0;   /* the bit v starts at */
+  int sticky = 0;
+  for (size_t i = 0; i < sz; i++) {
+    size_t at = i * DIG_SIZE;   /* this limb's lowest bit */
+    uint64_t limb = z->p[i];
+    if (at + DIG_SIZE <= lo) { sticky |= limb != 0; continue; }
+    if (at < lo) {
+      size_t cut = lo - at;
+      sticky |= (limb & ((UINT64_C(1) << cut) - 1)) != 0;
+      v |= limb >> cut;
+    }
+    else v |= limb << (at - lo);
   }
+  if (sticky) v |= 1;
+  double d = lo > 2048 ? HUGE_VAL : ldexp((double)v, (int)lo);
   return z->sn < 0 ? -d : d;
 }
 

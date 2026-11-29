@@ -352,9 +352,9 @@ int desugar_bare_class_self_calls(Compiler *c) {
                   self_class_body(c, id) < 0 && !cplan_builtin_call(c, id);
     /* An explicit `self.m` there is the same lookup, a private top-level def included: it falls back to the def as the
        bare call's rewrite does. A public_send's call (`vis_enforce`) keeps the visibility it enforces, here and where
-       the rewrites below give a receiverless one self, as the first does there for one of a top-level def that
-       takes its receiver: it is then `self.public_send(:m)`, which reaches only a def open to self's class and raises
-       naming the receiver otherwise. (A desugar's arm that calls a copy with the receiver as its argument,
+       the rewrites below give a receiverless one self, as the first does there for one of a top-level def, whether
+       or not that def takes its receiver: it is then `self.public_send(:m)`, which reaches only a def open to self's
+       class and raises naming the receiver otherwise. (A desugar's arm that calls a copy with the receiver as its argument,
        `__enum_chain`, is no such call.) */
     int pub = nt_str(nt, id, "vis_enforce") != NULL;
     if (on_self && erv >= 0 && nt_kind(nt, erv) == NK_SelfNode && !nt_str(nt, id, "send_blind") && !pub &&
@@ -364,11 +364,7 @@ int desugar_bare_class_self_calls(Compiler *c) {
       changed = 1;
       continue;
     }
-    int pub_self = 0;
-    if (erv < 0 && on_self && pub) {
-      int pt = call_target(c, id, -1, nm, CT_TOP, NULL);
-      pub_self = pt >= 0 && cplan_top_receiver(c, pt);
-    }
+    int pub_self = erv < 0 && on_self && pub && call_target(c, id, -1, nm, CT_TOP, NULL) >= 0;
     if (erv < 0 && on_self && (pub_self || (!pub && cplan_bare_call_takes_self(c, nm)))) {
       int sn = nt_new_node(nt, "SelfNode");
       if (sn < 0) continue;

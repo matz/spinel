@@ -11591,7 +11591,8 @@ static int cplan_top_stat_gap(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int cell, live;
-  if (nt_kind(nt, id) != NK_CallNode || !name || nt_ref(nt, id, "receiver") < 0 ||
+  /* (an analysis-only respond_to? probe, rt_probe, runs nothing) */
+  if (nt_kind(nt, id) != NK_CallNode || !name || nt_ref(nt, id, "receiver") < 0 || nt_int(nt, id, "rt_probe", 0) ||
       cplan_root_top_def(c, id, name, core_class_name(CORE_OBJECT), &cell, &live) != -2) return 0;
   return cplan_top_def_surely_live(c, id, name) && cplan_user(c, id).mi < 0;
 }

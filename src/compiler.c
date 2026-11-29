@@ -5382,15 +5382,17 @@ static void lvws_build(Compiler *c) {
   }
   c->lvws_version = c->nt->version;
   c->lvws_stamp = nt_stamp(c->nt);
+  c->lvws_rewrites = c->nscope_rewrites;
   c->lvws_built = 1;
 }
 int comp_lvw_first_sc(Compiler *c, int scope_idx, const char *name) {
   /* (as comp_lvw_first) */
-  if (c->lvws_built && c->lvws_version != c->nt->version && nt_stamp_holds(c->nt, c->lvws_stamp, 1)) {
+  if (c->lvws_built && c->lvws_version != c->nt->version && c->lvws_rewrites == c->nscope_rewrites &&
+      nt_stamp_holds(c->nt, c->lvws_stamp, 1)) {
     c->lvws_version = c->nt->version;
     c->lvws_stamp = nt_stamp(c->nt);
   }
-  if (!c->lvws_built || c->lvws_version != c->nt->version) lvws_build(c);
+  if (!c->lvws_built || c->lvws_version != c->nt->version || c->lvws_rewrites != c->nscope_rewrites) lvws_build(c);
   if (!c->lvws_built) return -1;
   unsigned b = (sp_strhash(name) ^ ((unsigned)scope_idx * 2654435761u)) & (unsigned)(c->lvws_nbuckets - 1);
   return c->lvws_head[b];

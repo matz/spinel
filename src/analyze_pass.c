@@ -16757,7 +16757,7 @@ static void rehome_block_body(Compiler *c, int body, int encl) {
   while (sp > 0) {
     int nid = stack[--sp];
     if (nid < 0 || nid >= nt->count) continue;
-    if (c->nscope[nid] == bsi) c->nscope[nid] = encl;
+    if (c->nscope[nid] == bsi) { c->nscope[nid] = encl; c->nscope_rewrites++; }
     const SpNode *nd = &nt->nodes[nid];
     int more = nd->nr;
     for (int i2 = 0; i2 < nd->na; i2++) more += nd->a[i2].n;

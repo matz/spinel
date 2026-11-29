@@ -148,6 +148,9 @@ class BigDecimal < Numeric
     raise ArgumentError, "wrong number of arguments (given #{args.length + 1}, expected 1..2)" if args.length > 1
     w = __precision(which)
     v = args.length == 1 ? args[0] : nil
+    if w != ROUND_MODE && w & (EXCEPTION_INFINITY | EXCEPTION_NaN | EXCEPTION_UNDERFLOW | EXCEPTION_ZERODIVIDE) == 0
+      raise TypeError, "first argument for BigDecimal.mode invalid"
+    end
     if w == ROUND_MODE
       MODES[1] = __round_mode(v) unless v.nil?
       return MODES[1]
@@ -1541,7 +1544,7 @@ class BigDecimal
   # String cannot reach in Spinel yet.
   def self.__convert(v, digs)
     raise TypeError, "can't convert #{v.inspect} into BigDecimal" if v.nil? || v == true || v == false
-    return v if v.is_a?(BigDecimal)
+    return __chk(v, false) if v.is_a?(BigDecimal)
     return __parse(v.to_s) if v.is_a?(Integer)
     return __chk(__from_float(v, digs < 0 ? 0 : digs), false) if v.is_a?(Float)
     if v.is_a?(Rational)

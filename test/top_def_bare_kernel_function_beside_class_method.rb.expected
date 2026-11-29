@@ -1,0 +1,4 @@
+[NoMethodError, "undefined method 'pv' for an instance of K"]
+[NoMethodError, "undefined method 'pv' for an instance of Integer"]
+["3", Object]
+[NoMethodError, "undefined method 'pv' for an instance of K"]

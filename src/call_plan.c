@@ -623,11 +623,13 @@ static void cplan_top_self_marks(Compiler *c) {
   unsigned long stamp = cplan_top_stamp(c);
   if (c->top_self_marks && (c->top_self_hold || c->top_self_stamp == stamp)) return;
   free(c->top_self_marks);
-  if (!(c->top_self_marks = calloc(4 * ((size_t)c->nscopes + 1), 1))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  if (!(c->top_self_marks = calloc(5 * ((size_t)c->nscopes + 1), 1))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   c->top_self_stamp = stamp;
   c->top_self_n = c->nscopes;
-  /* (reads self; runs on a self that is not main; stores through self; is a method of Object, cplan_top_method) */
-  unsigned char *mk = c->top_self_marks, *nmn = mk + c->nscopes + 1, *sto = nmn + c->nscopes + 1, *tm = sto + c->nscopes + 1;
+  /* (reads self; runs on a self that is not main; stores through self; is a method of Object, cplan_top_method; calls
+     bare a Kernel function a class of the program defines) */
+  unsigned char *mk = c->top_self_marks, *nmn = mk + c->nscopes + 1, *sto = nmn + c->nscopes + 1, *tm = sto + c->nscopes + 1,
+                *kfn = tm + c->nscopes + 1;
   int *edges = NULL, ne = 0, cap = 0;
   /* the scopes of one def node (a def and the copies of it an alias makes) share its body: they are one
      scope here, the first of them */
@@ -661,6 +663,18 @@ static void cplan_top_self_marks(Compiler *c) {
          edges) */
       int takes = rv >= 0 || cplan_bare_call_takes_self(c, nm);
       if (takes) mk[sc] = 1;
+      /* a name a class of the program defines that the def's version on another receiver would not answer as CRuby
+         does (logged: ARCH-GAPS), so the def gets no version that takes its receiver: a Kernel function the bare call
+         takes as global (cplan_bare_call_takes_self), which never asks the class's method, or a private Kernel method
+         called with arguments on self, whose dispatch over self's class has no branch that runs Kernel's (a call with
+         none takes the gap main's call is, emit_poly_default_gap) */
+      if (comp_name_answered_any_side(c, nm, 1)) {
+        int argc = 0;
+        (void)call_args(nt, id, &argc);
+        if ((rv < 0 && !takes && kernel_function_ignores_self(nm)) ||
+            (argc > 0 && an_written_call(id) && core_method_vis("Object", nm, 1, NULL) == 4))
+          kfn[sc] = 1;
+      }
       int found = 0;
       for (int t = an_scopes_named_first(c, nm); t >= 0; t = an_scopes_named_next(c, nm, t))
         if (cplan_is_top_def_scope(c, t)) { found = 1; if (canon[t] != sc) cplan_top_edge_add(&edges, &ne, &cap, sc, canon[t]); }
@@ -764,7 +778,15 @@ static void cplan_top_self_marks(Compiler *c) {
     int s = wl[--nw];
     for (int i = start[s]; i < start[s + 1]; i++) if (!mk[by[i]]) { mk[by[i]] = 1; wl[nw++] = by[i]; }
   }
-  for (int s = 1; s < c->nscopes; s++) { mk[s] = mk[canon[s]]; nmn[s] = nmn[canon[s]]; sto[s] = sto[canon[s]]; tm[s] = (unsigned char)cplan_top_method(c, s); }
+  for (int s = 1; s < c->nscopes; s++) if (kfn[s]) wl[nw++] = s;
+  while (nw > 0) {   /* (a caller of such a def runs it on its own self: no version on another receiver either) */
+    int s = wl[--nw];
+    for (int i = start[s]; i < start[s + 1]; i++) if (!kfn[by[i]]) { kfn[by[i]] = 1; wl[nw++] = by[i]; }
+  }
+  for (int s = 1; s < c->nscopes; s++) {
+    mk[s] = mk[canon[s]]; nmn[s] = nmn[canon[s]]; sto[s] = sto[canon[s]]; kfn[s] = kfn[canon[s]];
+    tm[s] = (unsigned char)cplan_top_method(c, s);
+  }
   free(canon); free(fill); free(wl); free(by); free(start); free(edges);
 }
 /* A top-level def may run on any object. Its C entry takes a boxed receiver where its body, or a method it
@@ -842,11 +864,13 @@ int cplan_top_receiver(Compiler *c, int scope) {
     if (!cplan_top_method(c, scope)) return 0;
     const char *un = comp_scope_user_name(&c->scopes[scope]);
     for (int t = un ? an_scopes_named_first(c, un) : -1; t >= 0; t = an_scopes_named_next(c, un, t))
-      if (t < c->top_self_n && cplan_is_top_def_scope(c, t)) return c->top_self_marks[t] != 0 && c->top_self_marks[c->top_self_n + 1 + t] != 0;
+      if (t < c->top_self_n && cplan_is_top_def_scope(c, t))
+        return c->top_self_marks[t] != 0 && c->top_self_marks[c->top_self_n + 1 + t] != 0 &&
+               !c->top_self_marks[4 * (c->top_self_n + 1) + t];
     return 0;
   }
   return c->top_self_marks[3 * (c->top_self_n + 1) + scope] && c->top_self_marks[scope] != 0 &&
-         c->top_self_marks[c->top_self_n + 1 + scope] != 0;
+         c->top_self_marks[c->top_self_n + 1 + scope] != 0 && !c->top_self_marks[4 * (c->top_self_n + 1) + scope];
 }
 
 static void ver_vis_read_add(Compiler *c, int call, const char *name, int cell);
@@ -902,6 +926,17 @@ static int cplan_top_definer_scope(const Compiler *c, int s) {
   int d = s >= 1 && s < c->nscopes ? c->scopes[s].def_node : -1;
   return d >= 0 && nt_kind(c->nt, d) == NK_CallNode && is_define_method_name(nt_str(c->nt, d, "name")) &&
          nt_ref(c->nt, d, "receiver") < 0;
+}
+/* Does top-level def scope s, or with s < 0 any top-level def of `name`, call bare a Kernel function that a class of
+   the program defines (cplan_top_self_marks' fifth set)? Such a def has no version on another receiver
+   (cplan_top_receiver), so a call on one keeps master's answer (logged: ARCH-GAPS). */
+static int cplan_top_kernel_fn_owned(Compiler *c, int s, const char *name) {
+  cplan_top_self_marks(c);
+  const unsigned char *kfn = c->top_self_marks + 4 * (c->top_self_n + 1);
+  if (s >= 0) return s >= 1 && s < c->top_self_n && kfn[s];
+  for (int t = name ? an_scopes_named_first(c, name) : -1; t >= 0; t = an_scopes_named_next(c, name, t))
+    if (t < c->top_self_n && cplan_is_top_def_scope(c, t) && kfn[t]) return 1;
+  return 0;
 }
 /* Does top-level def scope s read its self (cplan_top_self_marks' first set, whatever self it runs on)? A scope made
    after the marks reads it. */
@@ -1118,7 +1153,9 @@ static int cplan_root_top_def(Compiler *c, int call, const char *name, const cha
   cplan_top_def_at(c, call, name, &a);
   if (a.stat) return -2;
   int t = call_target(c, call, -1, name, CT_TOP, NULL);
-  if (cplan_top_definer_scope(c, t) || cplan_top_definer_scope(c, a.tm) || (a.live && cplan_top_arm_main_self(c, name, a.tm, 0)))
+  if (cplan_top_definer_scope(c, t) || cplan_top_definer_scope(c, a.tm) || cplan_top_kernel_fn_owned(c, t, NULL) ||
+      cplan_top_kernel_fn_owned(c, a.tm, NULL) || (a.live && (cplan_top_arm_main_self(c, name, a.tm, 0) ||
+                                                              cplan_top_kernel_fn_owned(c, -1, name))))
     return -1;
   if (v == -1) {
     if (!a.cell) return -1;

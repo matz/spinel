@@ -1049,6 +1049,7 @@ static const char *builtin_const_defined_text(Compiler *c, int recv, int cls, co
   snprintf(buf, size, "1");
   return buf;
 }
+static void emit_top_respond_tests(Compiler *c, const CplanCells *cs, Buf *pub, Buf *all);
 int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {
   if (sp_streq(name, "respond_to?") && argc >= 1 && !respond_to_user_defined(c, id, recv)) {
     NodeKind ak = nt_kind(nt, argv[0]);
@@ -1062,23 +1063,31 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       emit_respond_to_runtime_name(c, id, b, recv, argc, argv, qm);
       return 1;
     }
-    /* main's def whose visibility only the run tells (a word under a condition, in a loop): every value
-       answers by its cell, and a private one to a true include_all */
-    const LocalVar *tg = qm && recv >= 0 && argc <= 2 && !ty_is_object(rt) && !any_class_responds(c, qm) ? cplan_top_def_cell(c, id, qm) : NULL;
-    if (tg) {
+    /* main's def whose version or visibility only the run tells (a def or a word under a condition, in
+       a loop, a call that may run before the def): every value answers by its cells, a public version
+       live, and a live private or protected one to a true include_all */
+    CplanCells tcs;
+    if (qm && recv >= 0 && argc <= 2 && !ty_is_object(rt) && !any_class_responds(c, qm) && cplan_top_respond_cells(c, id, qm, &tcs)) {
       int boxed = repr_of(c, id).kind == RK_BOXED;
+      Buf pub, all;
+      memset(&pub, 0, sizeof pub); memset(&all, 0, sizeof all);
+      emit_top_respond_tests(c, &tcs, &pub, &all);
       if (boxed) buf_puts(b, "sp_box_bool(");
       buf_puts(b, "((void)(");
       emit_expr_for_effect(c, recv, b);
       buf_puts(b, "), ");
       /* (the include_all argument runs once, after the receiver, whether or
          not the cell is public: the cell is read after it) */
-      int ia = argc >= 2 ? ++g_tmp : 0;
+      int ia = argc >= 2 ? ++g_tmp : 0, vers = 0;
+      for (int k = 0; k < tcs.n; k++) vers |= tcs.cell[k][0] != 0;
       if (ia) { buf_printf(b, "({ int _ia%d = (", ia); emit_cond(c, argv[1], b); buf_puts(b, "); "); }
-      buf_printf(b, repr_slot_kind(c, tg) == RK_BOXED ? "sp_poly_eq(gv_%s, sp_box_int(%dLL))" : "(gv_%s == %dLL)", tg->name, SP_VIS_PUBLIC);
-      if (ia) buf_printf(b, " || _ia%d; })", ia);
+      if (ia && vers && !all.len) buf_printf(b, "(void)_ia%d, ", ia);
+      buf_printf(b, "(%s)", pub.len ? pub.p : "0");
+      if (ia && all.len) buf_printf(b, " || (_ia%d && (%s)); })", ia, all.p);
+      else if (ia) buf_printf(b, vers ? "; })" : " || _ia%d; })", ia);
       buf_puts(b, ")");
       if (boxed) buf_puts(b, ")");
+      free(pub.p); free(all.p);
       return 1;
     }
     /* an exception answers a name a builtin exception's reopening defines
@@ -6830,36 +6839,73 @@ static void emit_cell_test(Compiler *c, const char *cell, int v, Buf *b) {
   const LocalVar *g = comp_gvar(c, cell + 1);
   buf_printf(b, g && repr_slot_kind(c, g) == RK_BOXED ? "sp_poly_eq(gv_%s, sp_box_int(%dLL))" : "gv_%s == %dLL", cell + 1, v);
 }
+/* ...and a respond_to?'s (cplan_top_respond_cells), each version's cell ored: *pub that a public
+   version is live, *all, for a true include_all, that any is, empty where every state answers
+   true (the one version, surely live) */
+static void emit_top_respond_tests(Compiler *c, const CplanCells *cs, Buf *pub, Buf *all) {
+  int pb = core_bit_of_vis(SP_VIS_PUBLIC);
+  for (int k = 0; k < cs->n; k++) {
+    int vg = cs->vis[k][0] != 0, live = cs->cell[k][0] != 0;
+    if (vg || cs->ans[k] == pb) {
+      if (pub->len) buf_puts(pub, " || ");
+      if (vg && live) buf_puts(pub, "(");
+      if (live) emit_cell_test(c, cs->cell[k], cs->val[k], pub);
+      if (vg && live) buf_puts(pub, " && ");
+      if (vg) emit_cell_test(c, cs->vis[k], SP_VIS_PUBLIC, pub);
+      if (vg && live) buf_puts(pub, ")");
+    }
+    if (live && cs->ans[k] != pb && (vg || cs->ans[k])) {
+      if (all->len) buf_puts(all, " || ");
+      emit_cell_test(c, cs->cell[k], cs->val[k], all);
+    }
+  }
+}
+/* The tests of the cells cs that call `id` reads of main's def (cplan_top_def_cells), each version's
+   cell ored, in t[0..3), which the call asks in turn: t[0] that a version open to the call is live,
+   t[1] a private one, t[2] a protected one where that is closed to the call
+   (cplan_top_protected_open); a version whose visibility only the run tells, by its visibility
+   cell; the one version where it has surely run (no version cell), by that cell alone, each test
+   whole. An empty test is none. */
+static void emit_top_cell_tests(Compiler *c, int id, const CplanCells *cs, Buf t[3]) {
+  int openp = cplan_top_protected_open(c, id), pub = core_bit_of_vis(SP_VIS_PUBLIC), priv = core_bit_of_vis(SP_VIS_PRIVATE);
+  for (int k = 0; k < cs->n; k++) {
+    int vg = cs->vis[k][0] != 0, live = cs->cell[k][0] != 0;
+    /* (a static answer goes to its one test; an undef's, 0, to none: the undefined arm) */
+    int to = cs->ans[k] == pub || (cs->ans[k] && cs->ans[k] != priv && openp) ? 0 : cs->ans[k] == priv ? 1 : cs->ans[k] ? 2 : -1;
+    for (int j = 0; j < 3; j++) {
+      if (vg ? (j == 2 && openp) || (!j && !live) : j != to) continue;
+      if (t[j].len) buf_puts(&t[j], " || ");
+      int whole = vg && (j != 1 || !live || !openp);   /* (the private test past an open one, all a closed one can be, reads the version cell alone) */
+      if (vg && live && whole) buf_puts(&t[j], "(");
+      if (live) emit_cell_test(c, cs->cell[k], cs->val[k], &t[j]);
+      if (!whole) continue;
+      if (live) buf_puts(&t[j], " && ");
+      if (!j) buf_puts(&t[j], "!(");
+      emit_cell_test(c, cs->vis[k], j == 2 ? SP_VIS_PROTECTED : SP_VIS_PRIVATE, &t[j]);
+      if (!j && !openp) { buf_puts(&t[j], " || "); emit_cell_test(c, cs->vis[k], SP_VIS_PROTECTED, &t[j]); }
+      if (!j) buf_puts(&t[j], ")");
+      if (live) buf_puts(&t[j], ")");
+    }
+  }
+}
 /* A call the cells of main's def guard (CallPlan.vis_cell, .live_cells), with the arms the plan
-   gives (cplan_top_def_cells): main's def runs where the cells say a public version is live, the
-   call raises the private method's NoMethodError as a closed call does where they say a private
-   one is (emit_vis_refusal_guard, the plan's private arm), and CRuby's undefined method error
-   while none is (emit_undefined_raise); with the def's one version surely live, only its
-   visibility cell is read. The settle pass keeps every cell the plan reads (ver_cells_settle).
-   Answers whether it wrote the call; 0 for a plan with no cells */
-static int emit_vis_cell_call(Compiler *c, int id, const CallPlan *p, Buf *b, const NodeTable *nt, int recv, int tm, int boxed) {
+   gives (cplan_top_def_cells): main's def runs where the cells say a version open to the call is
+   live, the call raises the private or protected method's NoMethodError as a closed call does
+   where they say a closed one is (emit_vis_refusal_guard), and CRuby's undefined method error
+   while none is (emit_undefined_raise). The settle pass keeps every cell the plan reads
+   (ver_cells_settle). A plan that says cells is written with them: an arm that cannot be
+   written is the compiler's error, never a call the cells do not guard */
+static void emit_vis_cell_call(Compiler *c, int id, const CallPlan *p, Buf *b, const NodeTable *nt, int recv, int tm, int boxed) {
   CplanCells cs;
-  if (!cplan_top_def_cells(c, id, p, &cs)) return 0;
-  /* (the tests that a public version is live and that a private one is, each version's cell ored;
-     a version only its visibility cell tells is public unless that cell says private, and
-     private after) */
-  Buf test[2], call, refuse, undef;
-  memset(test, 0, sizeof test); memset(&call, 0, sizeof call); memset(&refuse, 0, sizeof refuse); memset(&undef, 0, sizeof undef);
+  if (!cplan_top_def_cells(c, id, p, &cs)) {
+    fprintf(stderr, "spinel: internal: a call the plan guards by a top-level def's cells has none\n");
+    exit(1);
+  }
+  Buf test[3], call, refuse[2], undef;
+  memset(test, 0, sizeof test); memset(&call, 0, sizeof call); memset(refuse, 0, sizeof refuse); memset(&undef, 0, sizeof undef);
+  emit_top_cell_tests(c, id, &cs, test);
   int vers = 0;
   for (int k = 0; k < cs.n; k++) vers |= cs.cell[k][0] != 0;
-  for (int k = 0; vers && k < cs.n; k++)
-    for (int t = 0; t < 2; t++) {
-      int vg = cs.vis[k][0] != 0;
-      if (vg ? 0 : !cs.ans[k] || t != (cs.ans[k] != core_bit_of_vis(SP_VIS_PUBLIC))) continue;
-      if (test[t].len) buf_puts(&test[t], " || ");
-      if (vg && !t) buf_puts(&test[t], "(");
-      emit_cell_test(c, cs.cell[k], cs.val[k], &test[t]);
-      if (vg && !t) {
-        buf_puts(&test[t], " && !(");
-        emit_cell_test(c, cs.vis[k], SP_VIS_PRIVATE, &test[t]);
-        buf_puts(&test[t], "))");
-      }
-    }
   /* (a receiver with an effect is held first, as the arms read it; where an argument has one, the
      receiver and every argument, in order; each in its own form, its nil kept) */
   int an = 0, args = 0, mark = g_n_argov;
@@ -6875,11 +6921,17 @@ static int emit_vis_cell_call(Compiler *c, int id, const CallPlan *p, Buf *b, co
      method up and checks its visibility before its arity) */
   Buf cpre; memset(&cpre, 0, sizeof cpre);
   Buf *sv_pre = g_pre; g_pre = &cpre;
-  int made = vers && !test[0].len ? 1 : emit_root_reopen_call_plain(c, id, &call, nt, recv, c->scopes[tm].class_id, tm);
+  int made = (vers && !test[0].len) || emit_root_reopen_call_plain(c, id, &call, nt, recv, c->scopes[tm].class_id, tm);
   g_pre = sv_pre;
-  made = made && (vers && !test[1].len ? 1 : emit_vis_refusal_guard(c, id, &refuse)) && (!vers || emit_undefined_raise(c, id, &undef));
+  for (int j = 0; j < 2; j++)
+    made = made && (!test[j + 1].len || emit_vis_refusal_guard(c, id, j ? SP_VIS_PROTECTED : SP_VIS_PRIVATE, &refuse[j]));
+  made = made && (!vers || emit_undefined_raise(c, id, &undef));
   if (held) view_unbind(mark);
-  if (made && cpre.len && call.p) {
+  if (!made) {
+    fprintf(stderr, "spinel: internal: an arm of a call a top-level def's cells guard cannot be written\n");
+    exit(1);
+  }
+  if (cpre.len && call.p) {
     Buf w; memset(&w, 0, sizeof w);
     buf_printf(&w, "({ %s%s; })", cpre.p, call.p);
     free(call.p);
@@ -6888,25 +6940,19 @@ static int emit_vis_cell_call(Compiler *c, int id, const CallPlan *p, Buf *b, co
   free(cpre.p);
   /* (a send's fallback arm answers boxed, as the refusals' dead values are: the call fits the
      node's slot, boxed when that is not; a yielding one's proc form answers boxed already) */
-  if (made && boxed && call.p && !c->scopes[tm].yields && repr_of(c, id).kind != RK_BOXED) {
+  if (boxed && call.p && !c->scopes[tm].yields && repr_of(c, id).kind != RK_BOXED) {
     Buf bx; memset(&bx, 0, sizeof bx);
     emit_boxed_text(c, repr_of(c, id).as_ty, call.p, &bx);
     free(call.p);
     call = bx;
   }
-  if (made && vers) {
-    buf_puts(b, "(");
-    if (test[0].len) buf_printf(b, "(%s) ? %s : ", test[0].p, call.p);
-    if (test[1].len) buf_printf(b, "(%s) ? %s : ", test[1].p, refuse.p);
-    buf_printf(b, "%s)", undef.p);
-  }
-  else if (made) {
-    buf_puts(b, "(");
-    emit_cell_test(c, cs.vis[0], SP_VIS_PRIVATE, b);
-    buf_printf(b, " ? %s : %s)", refuse.p, call.p);
-  }
-  free(test[0].p); free(test[1].p); free(call.p); free(refuse.p); free(undef.p);
-  return made;
+  /* (the one version where it has surely run reads only its visibility cell: no undefined arm) */
+  buf_puts(b, "(");
+  for (int j = 0; j < 3; j++)
+    if (test[j].len) buf_printf(b, vers ? "(%s) ? %s : " : "%s ? %s : ", test[j].p, j ? refuse[j - 1].p : call.p);
+  buf_printf(b, "%s)", vers ? undef.p : call.p);
+  for (int j = 0; j < 3; j++) free(test[j].p);
+  free(call.p); free(refuse[0].p); free(refuse[1].p); free(undef.p);
 }
 
 /* A program's method mi on a root class ci (NilClass, Numeric or Object)
@@ -6917,13 +6963,14 @@ static int emit_vis_cell_call(Compiler *c, int id, const CallPlan *p, Buf *b, co
    has no symbol of its own, being spliced where it can. */
 int emit_root_reopen_call(Compiler *c, int id, Buf *b, const NodeTable *nt, int recv, int ci, int mi) {
   const CallPlan p = cplan_user(c, id);
-  return p.mi == mi && (p.vis_cell || p.live_cells) && emit_vis_cell_call(c, id, &p, b, nt, recv, mi, 0) ? 1 : emit_root_reopen_call_plain(c, id, b, nt, recv, ci, mi);
+  if (p.mi != mi || (!p.vis_cell && !p.live_cells)) return emit_root_reopen_call_plain(c, id, b, nt, recv, ci, mi);
+  emit_vis_cell_call(c, id, &p, b, nt, recv, mi, 0);
+  return 1;
 }
 /* See codegen_call_arms.h. */
-int emit_send_fallback_guarded(Compiler *c, int id, Buf *b) {
+void emit_send_fallback_guarded(Compiler *c, int id, Buf *b) {
   const CallPlan p = cplan_user(c, id);
-  return p.send_fallback >= 0 && (p.vis_cell || p.live_cells) &&
-         emit_vis_cell_call(c, id, &p, b, c->nt, nt_ref(c->nt, id, "receiver"), p.send_fallback, 1);
+  emit_vis_cell_call(c, id, &p, b, c->nt, nt_ref(c->nt, id, "receiver"), p.send_fallback, 1);
 }
 static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTable *nt, int recv, int ci, int mi) {
   if (emit_reopen_block_call(c, id, recv, mi, NULL, b)) return 1;

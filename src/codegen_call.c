@@ -24776,6 +24776,7 @@ static int emit_object_reopen_vis_refusal(Compiler *c, int id, int vrecv, TyKind
                                           const char *vnm, int stamped, int guard, Buf *b) {
   int oci = comp_core_class(c, CORE_OBJECT), vis = SP_VIS_PUBLIC, mi = guard ? cplan_guard_closed(c, id, &vis) : cplan_root_closed(c, id, &vis);
   if (mi < 0) return 0;
+  if (guard) vis = guard;   /* (the visibility the guard's arm refuses) */
   /* `x&.public_send(:top)` may hold nil, which it never calls on; `x&.top`
      raises past its nil guard */
   if ((stamped && nt_safe_nav(c->nt, id)) || sn_guard_pending(c, id)) return 0;
@@ -24994,8 +24995,8 @@ int emit_vis_refusal(Compiler *c, int id, Buf *b) {
   return r;
 }
 /* See codegen_call_arms.h. */
-int emit_vis_refusal_guard(Compiler *c, int id, Buf *b) {
-  return emit_vis_refusal_x(c, id, b, 1);
+int emit_vis_refusal_guard(Compiler *c, int id, int vis, Buf *b) {
+  return emit_vis_refusal_x(c, id, b, vis);
 }
 /* The class index a builtin-typed receiver's OWN class reopening declares
    name's visibility at, when the program reopened it with an explicit
@@ -25058,7 +25059,8 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard) {
   /* (main's def is private until a word makes it open, as the root lookup has it at the call; where it cannot tell, private) */
   int top_vis = -1;
   if (top_priv) cplan_root_method(c, id, core_class_name(CORE_OBJECT), vnm, &top_vis);
-  int vis = top_priv ? (top_vis >= 0 ? top_vis : SP_VIS_PRIVATE)
+  int vis = guard ? guard   /* (the visibility the guard's arm refuses) */
+          : top_priv ? (top_vis >= 0 ? top_vis : SP_VIS_PRIVATE)
           : plain ? method_vis_for_caller(c, id, vcid, vnm)
                   : cplan_method_vis(c, id, vcid, vnm, 0, NULL);
   if (vis == SP_VIS_PUBLIC) return 0;

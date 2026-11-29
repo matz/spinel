@@ -1,0 +1,8 @@
+[false, false, NoMethodError]
+[true, true, [:pv, 1]]
+[true, true, [:pv, 1]]
+[false, true, NoMethodError]
+[true, true, [:pv, 1]]
+[false, NoMethodError]
+[true, [:pw, 1]]
+[false, NoMethodError]

@@ -1772,11 +1772,6 @@ int cplan_top_def_vis(Compiler *c, int call, const char *name);
 int cplan_top_def_absent(Compiler *c, int call, const char *name);
 /* ...and the same of the method `name` that Object's, Kernel's or BasicObject's reopening `root` holds. */
 int cplan_root_def_absent(Compiler *c, int call, int root, const char *name);
-/* ...and the cell that holds it where only the run tells (cplan_top_def_vis answers -1): main's def
-   `name`, its one version, has run where call `call` runs, with a word whose order against the
-   call the run decides. The global holds SP_VIS_* (CallPlan.vis_cell); NULL for any other
-   def, and for a cell no emitted code reads. The respond_to? readers ask it */
-const LocalVar *cplan_top_def_cell(Compiler *c, int call, const char *name);
 /* The program's method CRuby's lookup of `name` on an instance of
    builtin class cls reaches first at the roots (NilClass, Numeric,
    Object -- a top-level def is Object's from where it runs, and the later
@@ -2108,11 +2103,21 @@ int cplan_cells_fixed(const CplanCells *cs);
 int cplan_cells_testable(Compiler *c, const CplanCells *cs);
 /* The cells call `call` reads of main's def of its name where its plan p binds the def with only
    the run to tell the def's version or visibility there (CallPlan.vis_cell, .live_cells; the call
-   plan's cplan_top_cells_at decides which), in the history's order: cs.ans[k] the visibility of
+   plan's cplan_top_def_at decides which), in the history's order: cs.ans[k] the visibility of
    version k while it is live (core_bit_of_vis; 0 for an undef), or cs.vis[k] the visibility cell
    that tells it; no version cell (cs.cell[k] empty) for the def's one version where it has surely
    run. 1 with them in *out, 0 for a plan that reads none */
 int cplan_top_def_cells(Compiler *c, int call, const CallPlan *p, CplanCells *out);
+/* Is main's def, protected, open to call `call` (cplan_root_vis_open: not to a public_send, and
+   only where self is an Object)? The cells' protected arm runs the def where it is */
+int cplan_top_protected_open(Compiler *c, int call);
+/* The cells that tell the visibility of main's def `name` where only the run does (cplan_top_def_vis
+   answers -1), as a call of it
+   at respond_to? call `call` reads them (cplan_top_def_cells, of the plan main's def
+   would have there): 1 with them in *out; 0 where the record answers, the cells do not tell it
+   either, and in a program that defines respond_to_missing? (respond_to_missing_defined). The
+   respond_to? readers ask it, and the settle pass keeps what they read */
+int cplan_top_respond_cells(Compiler *c, int call, const char *name, CplanCells *out);
 /* The answers of presence reader id by the classes its receiver may be,
    where the version cells answer for one of them: a respond_to? of a
    literal Symbol with a literal include_all on an instance (receiver

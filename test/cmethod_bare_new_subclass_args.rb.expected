@@ -1,0 +1,28 @@
+{a: 1}
+{a: 1}
+[:a]
+[:a]
+2
+{a: 1}
+[LateExt, "before"]
+Base
+{b: 2}
+{c: 3}
+{d: 4}
+[AliasReach, "hi"]
+[SuperAccept, "hi"]
+[GrandSuperAccept, "hi"]
+NoMethodError
+NoMethodError
+TypeError
+ArgumentError
+SelfNewBase
+DefaultBase
+{e: 5}
+[ExtSuper, "hi"]
+{f: 6}
+[Base, Base, "dyn"]
+[SuperAccept, SuperAccept, "dyn"]
+[Overrider, String, "dyn"]
+[Base, nil]
+[UnrelatedAliasBase, :ok, {b: 2}]

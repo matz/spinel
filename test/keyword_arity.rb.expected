@@ -1,0 +1,4 @@
+Child
+NoKwBase
+ArgumentError: no keywords accepted
+ArgumentError: wrong number of arguments (given 1, expected 0)

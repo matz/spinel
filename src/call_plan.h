@@ -1120,6 +1120,11 @@ int cplan_cls_own_sg_answers(Compiler *c, int call, int k, const char *name, int
    there (a module method a singleton def shadows) is no target of it. */
 int cplan_cbody_direct(Compiler *c, int id);
 int cplan_boxed_cmethod(Compiler *c, int id, const char *name);
+/* Can class method encl run with descendant class k as its receiving class?
+   0 only when k's singleton chain unconditionally shadows encl (and any
+   singleton alias along k..owner) with a method strictly below encl's class
+   that does not reach encl via super or a version entry. */
+int cplan_cmethod_may_run_on(Compiler *c, const Scope *encl, int k);
 /* Object fallback behind a class-gated exception accessor, or -1. */
 int cplan_exc_object_method(Compiler *c, int call, const char *name);
 

@@ -85,4 +85,8 @@ VALUE sp_cext_check_convert(VALUE, int, const char *, const char *, VALUE);
     rb_obj_respond_to(sp_cc_v_, rb_intern(method), 1) ? rb_funcall(sp_cc_v_, rb_intern(method), 0) : Qnil); })
 #define rb_obj_respond_to(obj, id, priv) \
   RTEST(rb_funcall((obj), rb_intern("respond_to?"), 2, ID2SYM(id), (priv) ? Qtrue : Qfalse))
+/* rb_obj_as_string is a macro, not a bridge function, so the scanner sees its to_s as a literal name */
+VALUE sp_cext_obj_as_string(VALUE, VALUE);
+#define rb_obj_as_string(v) ({ VALUE sp_os_v_ = (v); \
+  rb_type(sp_os_v_) == T_STRING ? sp_os_v_ : sp_cext_obj_as_string(sp_os_v_, rb_funcall(sp_os_v_, rb_intern("to_s"), 0)); })
 #endif

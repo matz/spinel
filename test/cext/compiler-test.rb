@@ -128,5 +128,6 @@ cruby_oracle('text_scan')
 cruby_oracle('private_sends')
 cruby_oracle('st_hashes')
 cruby_oracle('unsigned_longs')
+cruby_oracle('obj_as_string')
 cruby_oracle('opened_consts')
 puts 'C extension compiler bridge: CRuby oracle and GC modes passed'

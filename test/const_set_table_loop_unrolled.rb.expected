@@ -2,6 +2,8 @@
 Nodes::Unary
 "Nodes::Lock"
 "other"
+nil
+7
 Sum(1)
 Max(2)
 [:Sum, :Max]

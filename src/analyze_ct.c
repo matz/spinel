@@ -302,8 +302,9 @@ static int ct_in_body_table_loop(const NodeTable *nt, const int *parent, int id)
    (ct_const_given_elsewhere's question: a class or module of the name, a
    write, a const_set naming it), so that the loop stays as written? Not by
    a const_set the scan can't spell in another class body's table loop,
-   which unrolls with its own names or stays a call Spinel refuses. 1 too
-   where the loop's path can't be spelled. */
+   which unrolls with its own names or stays a call Spinel refuses, nor by
+   a call of const_set with fewer than its two arguments, a method of the
+   program's. 1 too where the loop's path can't be spelled. */
 int ct_loop_consts_given_elsewhere(const NodeTable *nt, const int *parent, int count, int loop,
                                    const char *const *leaves, int n) {
   char own[1024];
@@ -320,8 +321,13 @@ int ct_loop_consts_given_elsewhere(const NodeTable *nt, const int *parent, int c
   for (int id = 0; id < count && !r; id++) {
     if (!ct_gives_const(nt, parent, id, full, n, loop, own)) continue;
     if (nt_kind(nt, id) == NK_CallNode) {
-      int an = 0, args = nt_ref(nt, id, "arguments");
+      int an = 0, args = nt_ref(nt, id, "arguments"), splat = 0;
       const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+      for (int i = 0; i < an; i++) splat |= nt_kind(nt, av[i]) == NK_SplatNode;
+      /* Module#const_set takes a name and a value: a call of fewer arguments
+         (an options object's `opts.const_set`, reading an entry) is a
+         method of the program's, which sets no constant */
+      if (an < 2 && !splat) continue;
       if ((an < 1 || !ct_lit_name(nt, av[0])) && ct_in_body_table_loop(nt, parent, id)) continue;
     }
     r = 1;

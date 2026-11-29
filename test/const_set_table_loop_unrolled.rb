@@ -2,6 +2,11 @@
 # block sets a constant named by the entry: one const_set per entry, each
 # with its name a literal, as the loop over define_method names unrolls. The
 # table stays the loop's value, and a name written in pieces is one literal.
+# An options object's `const_set`, a reader of an entry, is a method of the
+# program's, not a constant write: the loops unroll beside it.
+class Opts < Hash
+  def const_set = self[:const_set]
+end
 module Nodes
   class Unary
     attr_reader :x
@@ -25,6 +30,7 @@ module Other
   end
 end
 p Other::Limit.where
+p Opts.new.const_set, Opts.new.tap { |o| o[:const_set] = 7 }.const_set
 
 module Functions
   class Function

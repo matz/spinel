@@ -1767,8 +1767,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
       buf_printf(b, "((void)sp_File_chown(%s, ", r);
       for (int ci = 0; ci < 2; ci++) {
         if (ci) buf_puts(b, ", ");
-        if (nt_kind(nt, argv[ci]) == NK_NilNode) buf_puts(b, "-1LL");
-        else emit_int_expr(c, argv[ci], b);
+        emit_chown_id(c, argv[ci], b);
       }
       buf_puts(b, "), (sp_int)0)");
       free(rb.p); return 1;

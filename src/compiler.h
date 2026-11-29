@@ -1658,12 +1658,16 @@ typedef struct {
                           repeated Class.new with a block, Struct.new or
                           Data.define keeps one class for every evaluation
                           (register_rt_sites; read by cplan_rt_site) */
-  ANameHash *method_runs[2]; /* [method_runs_n[u]] per scope, the locals a read of
-                          which runs a Method held in it, as use policy u reads its
-                          uses (cplan_method_value_runs): one walk of the program,
-                          built at the first lookup */
-  ANameHash *method_returns; /* [method_runs_n[MVU_SURE]] per scope, the locals a read
-                          of which is its method's answer, as the sure policy reads it */
+  ANameHash *method_runs[3]; /* [method_runs_n[u]] per scope, the locals a read of
+                          which runs a Method held in it (MVU_ELEMS: among its
+                          elements), as use policy u reads its uses
+                          (cplan_method_value_runs): one walk of the program,
+                          built at the first lookup, the element policy's with
+                          the sure one's */
+  ANameHash *method_returns[3]; /* [method_runs_n[MVU_SURE]] per scope, the locals a
+                          read of which is its method's answer (MVU_ELEMS: one of
+                          its elements is), as the sure and element policies read
+                          it; [MVU_MAY] unused */
   int method_runs_n[2];
   struct UserMethodKinds { char name[32]; int kinds; } user_methods[8];   /* the UDM_ kinds of the program's own methods of a name, by name (an_user_method_kinds) */
   int nuser_methods;

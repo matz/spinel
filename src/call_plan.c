@@ -9524,8 +9524,11 @@ int cplan_class_value_may_be_rt(Compiler *c, int node) {
    (mv_arg_runs); through parentheses and through the proc its conversion
    (is_proc_conversion_name) or composition (`>>`, `<<`) makes; a store,
    a reader's call or a value nothing reads runs nothing, and a value its
-   method answers is read where that method is called (MVR_RETURNS). */
-typedef enum { MVU_MAY, MVU_SURE } MvUse;
+   method answers is read where that method is called (MVR_RETURNS).
+   MVU_ELEMS: the value holds the Method among its elements (a rest's
+   Array, a keyword rest's Hash), which only a splat of it hands on; any
+   other use reads the container, as a store's reads do. */
+typedef enum { MVU_MAY, MVU_SURE, MVU_ELEMS } MvUse;
 /* What cplan_method_value_runs answers: MVR_RUNS a use runs the value;
    MVR_RETURNS (MVU_SURE) it is its method's answer, which a call handing
    it a parameter reads by the call's own uses. */
@@ -9548,6 +9551,8 @@ static int cplan_method_value_runs(Compiler *c, const int *par, int v, MvUse u, 
     v = par[p];
   }
   NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_NONE;
+  if (u == MVU_ELEMS && (pk == NK_SplatNode || pk == NK_AssocSplatNode)) return mv_splat_runs(c, par, p);
+  if (u == MVU_ELEMS && !(local && comp_is_local_write(pk) && nt_ref(nt, p, "value") == v)) return 0;
   if (pk == NK_CallNode && nt_ref(nt, p, "receiver") == v) {
     const char *nm = nt_str(nt, p, "name");
     if (u == MVU_MAY) return !is_method_reader_name(nm) && cplan_bind_call_rt_owner(c, p) < 0 ? MVR_RUNS : 0;
@@ -9566,7 +9571,7 @@ static int cplan_method_value_runs(Compiler *c, const int *par, int v, MvUse u, 
     }
   }
   int follow = local && comp_is_local_write(pk) && nt_ref(nt, p, "value") == v &&
-               (u == MVU_SURE || (pk == NK_LocalVariableWriteNode && an_node_dropped(c, p)));
+               (u != MVU_MAY || (pk == NK_LocalVariableWriteNode && an_node_dropped(c, p)));
   if (!follow && u == MVU_MAY) return MVR_RUNS;
   if (!follow) {
     /* (the method's answer: its body's value, as the value-position walk
@@ -9579,16 +9584,17 @@ static int cplan_method_value_runs(Compiler *c, const int *par, int v, MvUse u, 
   const Scope *sc = comp_scope_of(c, p);
   if (!vn || !sc) return MVR_RUNS;
   /* (`a = b = m`: the write's own value too) */
-  int own = u == MVU_SURE ? cplan_method_value_runs(c, par, p, u, 1) : 0;
+  int own = u != MVU_MAY ? cplan_method_value_runs(c, par, p, u, 1) : 0;
   return own & MVR_RUNS ? MVR_RUNS : own | mv_reads_run(c, par, u, sc, vn);
 }
 /* What def m, which a call enters, does with argument v of the call's
    operands av (MVR_*): the parameter a plain positional, a declared
    keyword or the rest it lands in binds answers by its reads in m's body
    (mv_reads_run; a rest's by its elements, which a splat of it hands on,
-   mv_splat_runs); one the call lays into a keyword rest or a positional
-   Hash is stored there. A method of a `(...)` list hands its operands on, and a
-   positional a splat may move is the run time's: either may run it. */
+   mv_splat_runs), a keyword no keyword parameter takes by the keyword
+   rest's; one the call lays into a positional Hash is stored there. A
+   method of a `(...)` list hands its operands on, and a positional a
+   splat may move is the run time's: either may run it. */
 static int mv_param_runs(Compiler *c, const int *par, Scope *m, const int *av, int ac, int v) {
   const NodeTable *nt = c->nt;
   int pn = m->def_node >= 0 && nt_kind(nt, m->def_node) == NK_DefNode ? nt_ref(nt, m->def_node, "parameters") : -2;
@@ -9597,7 +9603,9 @@ static int mv_param_runs(Compiler *c, const int *par, Scope *m, const int *av, i
     int key = nt_ref(nt, par[v], "key");
     const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
     if (!kn) return MVR_RUNS;
-    return callee_param_is_declared_kwarg(c, m, kn) ? mv_reads_run(c, par, MVU_SURE, m, kn) : 0;
+    if (callee_param_is_declared_kwarg(c, m, kn)) return mv_reads_run(c, par, MVU_SURE, m, kn);
+    const char *kr = m->kwrest_idx >= 0 ? m->pnames[m->kwrest_idx] : NULL;
+    return kr ? mv_reads_run(c, par, MVU_ELEMS, m, kr) : 0;
   }
   ArgLayout L;
   call_layout(c, m, av, ac, &L);
@@ -9608,7 +9616,8 @@ static int mv_param_runs(Compiler *c, const int *par, Scope *m, const int *av, i
   /* (one no plain parameter binds is in the rest, or the count's error) */
   if (pi < 0 && !moved) pi = m->rest_idx;
   if (pi < 0) return moved ? MVR_RUNS : 0;
-  return m->pnames[pi] ? mv_reads_run(c, par, MVU_SURE, m, m->pnames[pi]) : MVR_RUNS;
+  MvUse pu = pi == m->rest_idx ? MVU_ELEMS : MVU_SURE;
+  return m->pnames[pi] ? mv_reads_run(c, par, pu, m, m->pnames[pi]) : MVR_RUNS;
 }
 /* What the n methods mis that call enters (a call's, a super's) do with
    operand v of its operands av (MVR_*): each as its parameter does
@@ -9627,9 +9636,10 @@ static int mv_entries_runs(Compiler *c, const int *par, int call, const int *mis
    keep(...)`)? In an Array literal they are its elements. Into a call the
    run time lays them out, so each method of the program's the call enters
    answers by every parameter an element may bind (by their reads,
-   mv_reads_run), a parameter its method answers by the call's own uses.
-   A splat into a builtin, a method that is no def or one the plan cannot
-   list may run it. */
+   mv_reads_run; a rest's and a keyword rest's by their elements), a
+   parameter its method answers by the call's own uses. A splat into a
+   builtin, a method that is no def or one the plan cannot list may run
+   it. */
 static int mv_splat_runs(Compiler *c, const int *par, int sp) {
   const NodeTable *nt = c->nt;
   int a = par[sp];
@@ -9643,7 +9653,8 @@ static int mv_splat_runs(Compiler *c, const int *par, int sp) {
     const Scope *m = &c->scopes[mis[t]];
     if (m->def_node < 0 || nt_kind(nt, m->def_node) != NK_DefNode) return MVR_RUNS;
     for (int i = 0; i < m->nparams && !(out & MVR_RUNS); i++) {
-      int r = m->pnames[i] ? mv_reads_run(c, par, MVU_SURE, m, m->pnames[i]) : MVR_RUNS;
+      MvUse pu = i == m->rest_idx || i == m->kwrest_idx ? MVU_ELEMS : MVU_SURE;
+      int r = m->pnames[i] ? mv_reads_run(c, par, pu, m, m->pnames[i]) : MVR_RUNS;
       out |= r & MVR_RUNS;
       if (r & MVR_RETURNS) out |= cplan_method_value_runs(c, par, call, MVU_SURE, 1);
     }
@@ -9702,31 +9713,37 @@ static int mv_arg_runs(Compiler *c, const int *par, int call, int v) {
    every lookup: one walk of the program per policy, MVU_SURE's to its
    fixpoint (a read written to another local answers by that local's
    reads, one handed to a method by its parameter's, one a bare super
-   hands on by the parameter it binds in the methods it enters). */
+   hands on by the parameter it binds in the methods it enters); the
+   element policy's is built with the sure one's, which reach each other. */
 static int mv_reads_run(Compiler *c, const int *par, MvUse u, const Scope *sc, const char *vn) {
   const NodeTable *nt = c->nt;
-  if (c->method_runs_n[u] != c->nscopes) {
-    ANameHash **h2 = u == MVU_SURE ? &c->method_returns : NULL;
-    for (int i = 0; i < c->method_runs_n[u]; i++) {
-      anh_free(&c->method_runs[u][i]);
-      if (h2) anh_free(&(*h2)[i]);
-    }
-    free(c->method_runs[u]);
-    c->method_runs[u] = sp_xcalloc((size_t)c->nscopes + 1, sizeof *c->method_runs[u]);
-    if (h2) { free(*h2); *h2 = sp_xcalloc((size_t)c->nscopes + 1, sizeof **h2); }
-    c->method_runs_n[u] = c->nscopes;
+  MvUse b = u == MVU_ELEMS ? MVU_SURE : u, last = b == MVU_SURE ? MVU_ELEMS : b;
+  if (c->method_runs_n[b] != c->nscopes) {
+    for (int w = b; w <= last; w++)
+      for (int j = 0; j < (w == MVU_MAY ? 1 : 2); j++) {
+        ANameHash **h = j ? &c->method_returns[w] : &c->method_runs[w];
+        for (int i = 0; i < c->method_runs_n[b]; i++) anh_free(&(*h)[i]);
+        free(*h);
+        *h = sp_xcalloc((size_t)c->nscopes + 1, sizeof **h);
+      }
+    c->method_runs_n[b] = c->nscopes;
     for (int more = 1; more;) {
       more = 0;
       /* (a bare super hands its method's parameters on to the methods it
-         enters, as a call's positionals; any other list may run them) */
-      if (h2)
+         enters, as a call's positionals, a rest's or a keyword rest's
+         elements with it; any other list may run them) */
+      if (b == MVU_SURE)
         NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, z) {
           Scope *zs = comp_scope_of(c, z);
           int pp[CPT_MAX], mis[CPT_MAX], np = zs ? comp_zsuper_plain_params(c, zs, pp, CPT_MAX) : -1;
-          int n = np >= 0 ? cplan_entries(c, z, mis, CPT_MAX) : CPT_UNKNOWN;
+          int n = np >= 0 ? cplan_entries(c, z, mis, CPT_MAX) : CPT_UNKNOWN, si = zs ? (int)(zs - c->scopes) : 0;
           for (int i = 0; zs && i < zs->nparams; i++) {
-            ANameHash *h = &c->method_runs[u][zs - c->scopes], *hr = &(*h2)[zs - c->scopes];
+            ANameHash *h = &c->method_runs[MVU_SURE][si], *hr = &c->method_returns[MVU_SURE][si];
             const char *pn = zs->pnames[i];
+            if (pn && (i == zs->rest_idx || i == zs->kwrest_idx) && !anh_has(&c->method_runs[MVU_ELEMS][si], pn)) {
+              anh_add(&c->method_runs[MVU_ELEMS][si], pn);
+              more = 1;
+            }
             if (!pn || (anh_has(h, pn) && anh_has(hr, pn))) continue;
             int k = n < 0 || i >= np ? MVR_RUNS : mv_entries_runs(c, par, z, mis, n, pp, np, pp[i]);
             if ((k & MVR_RUNS) && !anh_has(h, pn)) { anh_add(h, pn); more = 1; }
@@ -9736,18 +9753,19 @@ static int mv_reads_run(Compiler *c, const int *par, MvUse u, const Scope *sc, c
       NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
         const char *rn = nt_str(nt, r, "name");
         const Scope *rs = rn ? comp_scope_of(c, r) : NULL;
-        if (!rs) continue;
-        ANameHash *h = &c->method_runs[u][rs - c->scopes], *hr = h2 ? &(*h2)[rs - c->scopes] : NULL;
-        if (anh_has(h, rn) && (!hr || anh_has(hr, rn))) continue;
-        int k = cplan_method_value_runs(c, par, r, u, u == MVU_SURE);
-        if ((k & MVR_RUNS) && !anh_has(h, rn)) { anh_add(h, rn); more = u == MVU_SURE; }
-        if (hr && (k & MVR_RETURNS) && !anh_has(hr, rn)) { anh_add(hr, rn); more = 1; }
+        for (int w = b; rs && w <= last; w++) {
+          ANameHash *h = &c->method_runs[w][rs - c->scopes], *hr = w != MVU_MAY ? &c->method_returns[w][rs - c->scopes] : NULL;
+          if (anh_has(h, rn) && (!hr || anh_has(hr, rn))) continue;
+          int k = cplan_method_value_runs(c, par, r, (MvUse)w, w != MVU_MAY);
+          if ((k & MVR_RUNS) && !anh_has(h, rn)) { anh_add(h, rn); more |= w != MVU_MAY; }
+          if (hr && (k & MVR_RETURNS) && !anh_has(hr, rn)) { anh_add(hr, rn); more = 1; }
+        }
       }
     }
   }
   int i = (int)(sc - c->scopes);
   return (anh_has(&c->method_runs[u][i], vn) ? MVR_RUNS : 0) |
-         (u == MVU_SURE && anh_has(&c->method_returns[i], vn) ? MVR_RETURNS : 0);
+         (u != MVU_MAY && anh_has(&c->method_returns[u][i], vn) ? MVR_RETURNS : 0);
 }
 /* Does Method lookup `id` on receiver `recv` read a class made at run time
    where a Method of a class value cannot (feature_limit): the receiver may

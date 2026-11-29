@@ -8249,6 +8249,12 @@ static void lr_mixin_dups_settle(Compiler *c) {
    target, so a stop there would bind that copy where an ancestor's method,
    the search's answer past it, binds now. */
 enum { LR_SHADOW = 1, LR_MIXIN_STOPS = 2, LR_AFTER_MAIN = 4 };
+/* May version d, a conditional def's dispatcher, be the method at point p
+   by an arm that ran there? It stands after its last arm, but the method
+   is there once an arm has run: from the first arm's point on. */
+static int lr_arm_may_have_run(Compiler *c, const LrDef *d, LoadPoint p) {
+  return d->arm1 && elab_cmp(elab_point_of(c, d->arm1), p) != PROG_AFTER;
+}
 static int lr_search_mix(Compiler *c, int cls, int sg, LrClass *k, int i, const char *name, int mod, LoadPoint p, int late, int vis, const LrDef **out, int depth, int *unsure, unsigned how);
 static int lr_search_one(Compiler *c, int cls, int sg, const char *name, int mod, LoadPoint p, int late, int vis, const LrDef **out, int depth, int *unsure, unsigned how) {
   LrClass *k = lr_class(c->lrec, cls);
@@ -8263,11 +8269,9 @@ static int lr_search_one(Compiler *c, int cls, int sg, const char *name, int mod
          stand ahead of the modules Object includes) */
       if (name && !h && !sg && cls >= 0 && cls == lr_core(c->lrec, CORE_OBJECT) && !(how & LR_AFTER_MAIN)) h = lr_hist(c->lrec, LR_MAIN, 0, name, 0);
       int o = name ? lr_own(c, h, cls >= 0 ? lr_table_twin(c, h) : NULL, p, late, vis, out) : ELAB_NO;
-      /* (a conditional def's dispatcher stands after its last arm, but the
-         method is there once an arm has run: from the first arm's point on a
-         none is not the answer) */
+      /* (from a conditional def's first arm on, a none is not the answer) */
       for (int i = 0; o == ELAB_NO && h && i < h->n; i++)
-        if (h->v[i].arm1 && elab_cmp(elab_point_of(c, h->v[i].arm1), p) != PROG_AFTER) o = ELAB_UNKNOWN;
+        if (lr_arm_may_have_run(c, &h->v[i], p)) o = ELAB_UNKNOWN;
       if (o == ELAB_YES || o == LR_STOP) return o;
       if (o == ELAB_UNKNOWN && !*unsure) *unsure = 1;   /* (the grade only rises: 2 stays) */
       continue;
@@ -8851,6 +8855,9 @@ static int lr_version_vis(Compiler *c, const LrHist *h, const LrDef *v, int *unm
       if (w->kind != LR_VIS) continue;
       LoadPoint p = elab_point_of(c, w->node);
       int o = w->unplaced || w->body || v->body || p.region < 0 ? ELAB_UNKNOWN : lr_own(c, h, t, p, 0, 0, &at);
+      /* (a word between a conditional def's first arm and its dispatcher
+         may run on the method an arm made: v's) */
+      if ((o == ELAB_NO || (o == ELAB_YES && at != v)) && lr_arm_may_have_run(c, v, p) && elab_cmp(p, pv) == PROG_BEFORE) o = ELAB_UNKNOWN;
       if (o == ELAB_NO || o == LR_STOP || (o == ELAB_YES && at != v)) continue;   /* (it runs on another version, or on none) */
       if (o != ELAB_YES || w->may || elab_point_partial(c, w->node)) return lr_vis_cellable(c, h, t) ? -1 : v->vis;
       changed |= w->vis != v->vis;

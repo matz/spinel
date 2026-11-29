@@ -1,0 +1,8 @@
+["undefined method 'rw' for an instance of Integer", "undefined method 'rw' for an instance of String"]
+[[:a, Integer, 1], [:a, String, 2]]
+["private method 'rw' called for an instance of Integer", "private method 'rw' called for an instance of String"]
+[[:c, 1], [:c, 2]]
+["private method 'rv' called for an instance of Integer", "private method 'rv' called for an instance of String", [:a, Object, 3], "private method 'rv' called for an instance of Integer"]
+["private method 'rv' called for an instance of Integer", "private method 'rv' called for an instance of String", [:a, Object, 3], "private method 'rv' called for an instance of Integer"]
+[[:c, 1], [:c, 2], [:c, 3], [:c, 4]]
+["private method 'rv' called for an instance of Integer", "private method 'rv' called for an instance of String", [:c, 3], "private method 'rv' called for an instance of Integer"]

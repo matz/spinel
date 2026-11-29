@@ -51,3 +51,7 @@ p m.active.find(&:done?)&.pid
 active_jobs = m.active
 p active_jobs.any?
 p JobManager.instance.active.count.to_s
+# a block that changes the array it walks sees its own change, as on any Array
+live = { 1 => Job.new(id: 1, pid: 20, pgid: 20, command: "a"), 2 => Job.new(id: 2, pid: 21, pgid: 21, command: "b") }.values
+p live.count { live.clear; true }
+p live.size

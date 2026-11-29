@@ -5634,6 +5634,27 @@ static void emit_poly_split_args(Compiler *c, int argc, const int *argv, int tv,
 }
 
 /* emit_array_call past its prefix arms, under the empty-receiver views */
+/* An argument that runs no code of the program: a literal or a plain read.
+   The object-array fallback copies the receiver before the call runs its
+   arguments, so an argument that could change the receiver (`a.last((a.clear;
+   1))`) keeps the refusal. Stated alike in analyze_infer.c and
+   codegen_call_recv.c (oa_args_plain). */
+static int oa_args_plain(const NodeTable *nt, int id) {
+  int a = nt_ref(nt, id, "arguments"), n = 0;
+  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    switch (nt_kind(nt, av[i])) {
+      case NK_IntegerNode: case NK_FloatNode: case NK_SymbolNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
+      case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode: case NK_ConstantReadNode:
+        break;
+      case NK_StringNode:
+        break;
+      default: return 0;
+    }
+  }
+  return 1;
+}
+
 static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
@@ -5884,22 +5905,34 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
     /* An op outside the set the pass admits, on an array the values route
        typed (#4846: a one-class hash's `values` is an object array whatever
        is done with it, so `h.values.find { }`, `.count { }`, `.last(n)` and
-       `.any?` reached here): the elements boxed as a poly array take the
-       poly-array arms, as an Enumerator's do below. The inference typed the
-       call the same way (infer_enum_chain_call). */
-    if (g_n_argov < MAX_ARG_OVERRIDE) {
-      int ta = ++g_tmp, tb = ++g_tmp;
+       `.any?` reached here). A call with a block runs on the array boxed by
+       reference, through the poly receiver's arms, as any boxed pointer
+       array does (docs/limitations.md, a nested table or an object array is
+       boxed by reference): a block that changes the array sees its own
+       change, as on any Array. A call with no block runs on a poly array of
+       the boxed elements, through the poly-array arms, since a value the
+       poly route answers for a pointer array (a slice of it) is one the
+       dispatch does not take further; its arguments are literals or plain
+       reads, since the copy is taken before they run. A mutator keeps the refusal: the pass
+       has no typed arm for it, and a copy would take the change. The
+       inference typed the call the same way (infer_enum_chain_call). */
+    if (!bop_name_mutates(name, BOP_MUT_CONTAINER) && g_n_argov < MAX_ARG_OVERRIDE &&
+        (nt_ref(nt, id, "block") >= 0 || oa_args_plain(nt, id))) {
+      int tb = ++g_tmp, ta = ++g_tmp, blk = nt_ref(nt, id, "block") >= 0;
       Buf rb = expr_buf(c, recv);
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "sp_RbVal _t%d = sp_box_ptr_array_k((void *)(%s), %s); SP_GC_ROOT_RBVAL(_t%d);\n",
                  tb, rb.p ? rb.p : "NULL", ptr_array_stamp(c, rt), tb);
       free(rb.p);
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "if (_t%d.tag == SP_TAG_NIL) sp_nil_recv(\"%s\");\n", tb, name);
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PtrArray_to_poly((sp_PtrArray *)_t%d.v.p); SP_GC_ROOT(_t%d);\n", ta, tb, ta);
-      view_bind_temp(recv, ta);
-      int v = view_push(c, recv, TY_POLY_ARRAY);
+      if (blk) view_bind_temp(recv, tb);
+      else {
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "if (_t%d.tag == SP_TAG_NIL) sp_nil_recv(\"%s\");\n", tb, name);
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PtrArray_to_poly((sp_PtrArray *)_t%d.v.p); SP_GC_ROOT(_t%d);\n", ta, tb, ta);
+        view_bind_temp(recv, ta);
+      }
+      int v = view_push(c, recv, blk ? TY_POLY : TY_POLY_ARRAY);
       emit_expr(c, id, b);
       view_pop(c, v);
       view_unbind(g_n_argov - 1);

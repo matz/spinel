@@ -1071,9 +1071,11 @@ on self, which has the builtin's type (`dup`, `freeze` answer self); a name
 that reads a block (`tap`) is the else arm only where the entry takes one. One
 compromise stays: an open history's entry, which every call shares, runs the
 method its super reaches (`VK_SUPER`) without asking whether that method's own
-def has run yet, so a super in such a method keeps the last version in every
-entry (`ver_open_else_reaches`, VerNamedAsks.sup 2), master's answer, rather
-than one that meets none where the method itself should not have run.
+def has run yet, so a super that may meet no version, in a method such an else
+arm may reach, keeps the last version at that super only (`ct_version_at`,
+`ver_open_else_reaches`), master's answer, rather than its entry's NoMethodError
+where CRuby raises at the call; every call into that method shares the super, so
+a call on the method's own class before the target's def keeps it too.
 
 A call that enforces visibility, where a version on the chain takes a
 visibility only the run tells (a word in a method body), takes the layer's

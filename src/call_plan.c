@@ -4919,6 +4919,11 @@ static int ver_protected_closed(Compiler *c, int id, int rcls, const char *name)
    version is closed to the call (ver_protected_closed: CT_PROTECTED tells
    only Object's owner apart, object_protected_open). (Elsewhere its entry
    is the one every other call takes.) */
+/* Is method s what super reaches from a version of a history the load
+   phase leaves open (elab_history_open): the method the else arm of that
+   history's entry runs for no version run, with no test of whether s's
+   own def has run (VK_SUPER, ver_named_kind)? */
+static int ver_open_else_reaches(Compiler *c, int s);
 static int ct_call_face(Compiler *c, int id, int rcls, int sg, const char *name, unsigned flags, int none) {
   NodeKind k = id >= 0 ? nt_kind(c->nt, id) : NK_NilNode;
   if (k == NK_CallNode && nt_vcall(c->nt, id) && (none || ver_chain_undef(c, rcls, sg, name) == 1)) return VF_VCALL;   /* (unknown: no vcall face) */
@@ -5099,6 +5104,17 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
        an entry that was made, or by the entries' build (span); for a
        call that only meets no version, one that answers for none */
     int ar = ver_call_arity(c, id, rcls, sg, name, mi), face = ct_call_face(c, id, rcls, sg, name, ff, none);
+    /* (a compromise: a super that may meet no version, in a method an open history's else arm may reach, which
+       that else arm runs whether or not the method's own def has run, keeps the table's method, the last version,
+       rather than its entry (VF_SUPER), whose NoMethodError the else arm would reach where CRuby raises at the
+       call; the else arm that tells the method's def by its cell is a follow-up) */
+    const Scope *site = face == VF_SUPER ? comp_scope_of(c, id) : NULL;
+    if (site && ver_open_else_reaches(c, (int)(site - c->scopes))) {
+      ml->kind = ML_TABLE;
+      ml->why = MLW_MANY;
+      ml->n = 0;
+      return mi;
+    }
     int ix = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, rcls, sg, name, ar, face), own = ix;
     if (ix < 0 && face) ix = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, rcls, sg, name, ar, VF_NONE);   /* (no face entry made: the entry every arm of which runs) */
     int many = n >= 2 || n == ELAB_SPAN_ANY;
@@ -15026,8 +15042,7 @@ typedef struct {
   ElabVersion vs[VER_MAX_ARMS];
   int to[VER_MAX_ARMS];
 } VerNamed;
-/* (sup: the method scopes a super of the program reaches, 2 for a super in a method an open history's else arm
-   may reach, ver_named_facts; vc: the names
+/* (sup: the method scopes a super of the program reaches; vc: the names
    bare calls name, sorted; rn: the names a call, a super, a Symbol or
    String a call is handed (not define_method's, nor a presence question's, which
    answers from the final methods), an alias or a `&:sym` names, sorted;
@@ -15331,12 +15346,7 @@ int cplan_other_answers(Compiler *c, int cls, int sg, const char *name, int cert
    super of the program reaches a version of an entry shared by every call
    (shared: an open history's, which that super takes, and whose
    NoMethodError would read as a call's, not super's; a chain's entry,
-   ver_entry_make, is no super's), or a super in a method an open
-   history's else arm may reach does (a compromise: that else arm runs
-   the method whether or not its def has run yet, so that a super in it
-   keeps master's answer, the last version, rather than one that meets
-   none where the method itself should not have run; the else arm that
-   tells the method's def by its cell is a follow-up), or another method answers the name
+   ver_entry_make, is no super's), or another method answers the name
    (cplan_other_answers), or the record's chain holds a version behind the
    history that super does not reach (an earlier include's, which the
    include path chains only behind what reaches super); else, in that
@@ -15367,7 +15377,7 @@ static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *na
      core's hook raises nothing). (Not super: an entry of a subclass, whose
      history is its superclass's, would reach that history's version.) */
   if (sg && cls >= 0 && ar == 1 && !blk && is_definition_hook_name(name)) return last < nc - 1 ? VK_KEEP : VK_NOOP;
-  for (int i = 0; i < nv; i++) if (to[i] < q->nsup && (q->sup[to[i]] == 2 || (shared && q->sup[to[i]]))) return VK_KEEP;
+  for (int i = 0; shared && i < nv; i++) if (to[i] < q->nsup && q->sup[to[i]]) return VK_KEEP;
   if (cls >= 0 && (st = cplan_super_target(c, -1, &c->scopes[to[nv - 1]], NULL)) >= 0) {
     /* (a module's copy has the visibility the module's own table gives it) */
     int sc = c->scopes[st].class_id, om = c->scopes[st].origin_module_ci - 1;
@@ -16444,10 +16454,7 @@ static void ver_entries_index(Compiler *c) {
     if (!dup) { c->ver_names_next[i] = c->ver_names[m]; c->ver_names[m] = i; }
   }
 }
-/* Is method s what super reaches from a version of a history the load
-   phase leaves open (elab_history_open): the method the else arm of that
-   history's entry runs for no version run, with no test of whether s's
-   own def has run (VK_SUPER, ver_named_kind)? */
+/* See the declaration. */
 static int ver_open_else_reaches(Compiler *c, int s) {
   const Scope *m = &c->scopes[s];
   const char *name = comp_scope_user_name(m);
@@ -16468,7 +16475,7 @@ static void ver_named_facts(Compiler *c, VerNamedAsks *q, int demand) {
     NodeKind k = nt_kind(nt, id);
     Scope *s = (k == NK_SuperNode || k == NK_ForwardingSuperNode) ? comp_scope_of(c, id) : NULL;
     int t = s && s->class_id >= 0 && s->name ? cplan_super_target(c, id, s, NULL) : -1;
-    if (t >= 0 && t < c->nscopes) sup[t] = sup[t] == 2 || ver_open_else_reaches(c, (int)(s - c->scopes)) ? 2 : 1;
+    if (t >= 0 && t < c->nscopes) sup[t] = 1;
   }
   const char **vc = NULL;
   int nvc = 0;

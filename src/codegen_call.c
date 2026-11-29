@@ -13821,7 +13821,24 @@ int ctor_site_allocates(Compiler *c, int id, int ci, int initm) {
   case CTOR_ALLOC:
   case CTOR_BASIC:
     return 1;
+  case CTOR_REFUSE:
+    unsupported_feature(c, id, "a construction of a class whose initialize takes optional parameters and is redefined "
+                               "(a later `def initialize`), where the construction may run before or after the "
+                               "redefinition: the constructor would run the last definition; give the definitions the "
+                               "same parameters with no defaults");
   }
+  return 1;
+}
+
+/* A construction of class ci at site id, its arguments argsn, that
+   allocates (ctor_site_allocates) for the initialize of the program's the
+   site's plan binds: the allocation and that initialize, into b (rtid: the
+   class the object is built for); 0, with nothing spelled, where the
+   constructor runs it or no initialize of the program's runs */
+int emit_ctor_site_alloc(Compiler *c, int id, int ci, int argsn, const char *rtid, Buf *b) {
+  int initm = cplan_hook_target(c, id, ci, "initialize", NULL);
+  if (initm < 0 || !ctor_site_allocates(c, id, ci, initm)) return 0;
+  emit_ctor_alloc_init(c, ci, initm, argsn, id, rtid, b);
   return 1;
 }
 
@@ -15732,6 +15749,8 @@ static void emit_super_new_ctor(Compiler *c, int id, int ci, const char *rtid, B
     buf_printf(b, "(sp_raise_cls(\"ArgumentError\", \"%s\"), %s)", am, default_value_from_compiler(c, ty_object(ci)));
     return;
   }
+  /* (a version the constructor does not run: on the allocated object) */
+  if (emit_ctor_site_alloc(c, id, ci, argsn, rtid, b)) return;
   if (initm >= 0 && ctor_needs_self_defaults(c, initm, sp_unknown_argc ? 0 : argc)) {
     emit_ctor_alloc_init(c, ci, initm, argsn, id, rtid, b);
     return;

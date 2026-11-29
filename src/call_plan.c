@@ -4744,8 +4744,19 @@ static int new_init_absent(Compiler *c, int id, int ci, const char *name) {
    never runs. 1 where the entry is made and the construction may meet
    none (*pmi, *par: the table's initialize and the count, for the note). */
 static void ver_absent_note(Compiler *c, int rcls, int sg, const char *name, int mi, int ar, int mm, int span, int face);
-static int new_init_entry_none(Compiler *c, int id, int ci, int *pmi, int *par) {
+/* (the window's part: may construction id of class ci run where no initialize of the program's is made yet) */
+static int new_init_meets_none(Compiler *c, int id, int ci) {
   const LrDef *ds[VER_MAX_ARMS];
+  int framed = elab_plan_enter(c, id), at = elab_call_method(c, id, ci, "initialize", 0, 0), none = at == ELAB_NO;
+  if (at == ELAB_UNKNOWN) {
+    int n = elab_call_span(c, id, ci, "initialize", 0, ct_after_point(c, id), NULL, ds, VER_MAX_ARMS);
+    none = n == ELAB_SPAN_ANY;
+    for (int k = 0; k < n && k < VER_MAX_ARMS; k++) none |= !ds[k];
+  }
+  if (framed) elab_plan_leave(c);
+  return none;
+}
+static int new_init_entry_none(Compiler *c, int id, int ci, int *pmi, int *par) {
   int dc = -1;
   mtab_enter(c);
   int mi = comp_method_in_chain(c, ci, "initialize", &dc);
@@ -4755,15 +4766,7 @@ static int new_init_entry_none(Compiler *c, int id, int ci, int *pmi, int *par) 
      entries' build made one for) */
   int ar = ver_call_arity(c, id, ci, 0, "initialize", mi);
   *pmi = mi; *par = ar;
-  if (ver_entry_ix(c, VER_ENTRY_CHAIN, 0, ci, 0, "initialize", ar, VF_NONE) < 0) return 0;
-  int framed = elab_plan_enter(c, id), at = elab_call_method(c, id, ci, "initialize", 0, 0), none = at == ELAB_NO;
-  if (at == ELAB_UNKNOWN) {
-    int n = elab_call_span(c, id, ci, "initialize", 0, ct_after_point(c, id), NULL, ds, VER_MAX_ARMS);
-    none = n == ELAB_SPAN_ANY;
-    for (int k = 0; k < n && k < VER_MAX_ARMS; k++) none |= !ds[k];
-  }
-  if (framed) elab_plan_leave(c);
-  return none;
+  return ver_entry_ix(c, VER_ENTRY_CHAIN, 0, ci, 0, "initialize", ar, VF_NONE) >= 0 && new_init_meets_none(c, id, ci);
 }
 /* (noted where so: the entries' demand makes that entry again with its
    else kind) */
@@ -4842,6 +4845,17 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
     if (m->kind != ML_TABLE) *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_MANY, .def_class = dc };
     vi = tm;
     if (g_method_table_check && nv != 1) mtab_table(c, id, ci, 0, name, m->why);
+    /* (a construction the entries' build did not ask, one a pass spells
+       after it, as `E.exception` and `E.send(:new)` become `new`, whose
+       window spans versions asks the entry of its count, as such a call
+       does (call_target): one whose else arm answers for none where it may
+       run before any version, new_init_none_note) */
+    const Scope *in = m->why == MLW_MANY && c->ver_built ? comp_scope_of(c, id) : NULL;
+    if (in && comp_scope_may_run(c, (int)(in - c->scopes)) && is_initialize_name(name) && ver_ctor_count(c, id) != -2) {
+      int ar = ver_call_arity(c, id, ci, 0, name, tm);
+      if (ver_entry_ix(c, VER_ENTRY_CHAIN, 0, ci, 0, name, ar, VF_NONE) < 0)
+        ver_absent_note(c, ci, 0, name, tm, ar, 0, !new_init_meets_none(c, id, ci), VF_NONE);
+    }
   }
   /* (the class that holds the method the answer is: the table's, or the version's own) */
   if (vi >= 0) m->def_class = vi == tm ? dc : c->scopes[vi].class_id;
@@ -4892,10 +4906,36 @@ int cplan_init_call_void(Compiler *c, int id) {
   int si = cls >= 0 ? call_target(c, id, cls, nm, 0, NULL) : -1;
   return si > 0 && repr_method_ret_storage(&c->scopes[si]) == TY_VOID;
 }
+/* Does construction id of class ci bind initm, the table's answer for want
+   of a proof (cplan_hook_target), where the constructor cannot run the
+   version the site meets: the initialize takes optional parameters, whose
+   defaults are each version's own, so no entry of the constructor's fixed
+   parameters stands for them, it is defined more than once in the class
+   that holds it (a chain of one each, a subclass's over its parent's, is
+   the table's to answer), and the constructions asked an entry over the
+   versions (ver_entries_build)? Not an arm for a class the construction
+   never builds (ver_ctor_builds): the arms of a `new` on a Class value
+   cover every class (cplan_new_arm_initialize). */
+enum { VCB_NONE, VCB_CLASS, VCB_DYNAMIC, VCB_RAISE };   /* (ver_ctor_classes) */
+static int ver_ctor_classes(Compiler *c, int id, int *own);
+static int ver_ctor_builds(Compiler *c, int id, int ck, int own, int k);
+static int ctor_init_unfit(Compiler *c, int id, int ci, int initm) {
+  MethodLookup ml = { .def_class = -1 };
+  if (id < 0 || initm < 0 || ver_plain_arity(c, initm, 0) == c->scopes[initm].nparams) return 0;
+  int own = -1, ck = ver_ctor_classes(c, id, &own);
+  if (ck != VCB_NONE && !ver_ctor_builds(c, id, ck, own, ci)) return 0;
+  if (cplan_hook_target(c, id, ci, "initialize", &ml) != initm || ml.kind != ML_TABLE || ml.why == MLW_HELD) return 0;
+  ElabVersion vs[VER_MAX_ARMS];
+  if (elab_history_versions(c, ml.def_class >= 0 ? ml.def_class : ci, 0, "initialize", vs, VER_MAX_ARMS) < 2) return 0;
+  for (int i = 0; i < c->nver_entries; i++) {
+    const struct VerEntry *e = &c->ver_entries[i];
+    if (e->cls == ci && !e->sg && !e->guard && e->scope >= 0 && is_initialize_name(e->name)) return 1;
+  }
+  return 0;
+}
 /* See call_plan.h. */
 CtorRun cplan_ctor_run(Compiler *c, int id, int ci, int initm) {
-  (void)id;
-  if (initm == cplan_hook_target(c, -1, ci, "initialize", NULL)) return CTOR_NEW;
+  if (initm == cplan_hook_target(c, -1, ci, "initialize", NULL)) return ctor_init_unfit(c, id, ci, initm) ? CTOR_REFUSE : CTOR_NEW;
   return initm < 0 ? CTOR_BASIC : CTOR_ALLOC;
 }
 /* See call_plan.h. A class not opened yet at the last statement of the
@@ -20822,6 +20862,28 @@ static void ver_main_undef_guards(Compiler *c) {
   free(at);
   free(par);
 }
+/* Which classes construction id (ver_ctor_count), one with no block, may
+   build, for the entries' build to ask: VCB_CLASS, the one *own a constant
+   or a raise of one names (-1 for none of the program's); VCB_DYNAMIC, a
+   `new` on a value, those dynamic_new_may_reach answers; VCB_RAISE, a
+   raise of a Class value, every exception class, as its arms build them
+   (cplan_new_arm_initialize); VCB_NONE for a call that constructs nothing */
+static int ver_ctor_classes(Compiler *c, int id, int *own) {
+  const NodeTable *nt = c->nt;
+  if (ver_ctor_count(c, id) == -2 || nt_ref(nt, id, "block") >= 0) return VCB_NONE;
+  int rval = 0, rv = nt_ref(nt, id, "receiver");
+  if ((*own = ct_raise_class(c, id, &rval)) >= 0) return VCB_CLASS;
+  if (rval) return VCB_RAISE;
+  if (!is_new_name(nt_str(nt, id, "name"))) return VCB_NONE;
+  if (rv < 0 || (nt_kind(nt, rv) != NK_ConstantReadNode && nt_kind(nt, rv) != NK_ConstantPathNode) || const_class_value_only(c, rv))
+    return VCB_DYNAMIC;
+  *own = const_node_class_index(c, rv);
+  return VCB_CLASS;
+}
+/* ...and does it build class k there (ck, own: ver_ctor_classes)? */
+static int ver_ctor_builds(Compiler *c, int id, int ck, int own, int k) {
+  return ck == VCB_CLASS ? k == own : ck == VCB_RAISE ? class_is_exc_subclass(c, k) : ck == VCB_DYNAMIC && dynamic_new_may_reach(c, id, k);
+}
 static int ver_cells_reader(Compiler *c, int id, int written, const char **qm, int *mask);
 void ver_entries_build(Compiler *c) {
   const NodeTable *nt = c->nt;
@@ -20875,17 +20937,14 @@ void ver_entries_build(Compiler *c) {
     if (pc >= 0 && cplan_presence_asks(c, id, pc, qm)) ver_need(c, id, qm, pc, CT_CMETHOD | CT_PUBLIC | CT_PROTECTED, &o);
     list_asks(c, id, list_ver_need, &o);   /* (a class-side list asks the same of each name it may list) */
     ct_implied_classes(c, id, ct_version_named, ver_need, &o);
-    /* a `new` runs the initialize of the class it builds, which no name
-       of the call names, and so does a raise of a class (ct_raise_class):
-       where that initialize has versions, the entry over them
-       (cplan_hook_target), of each class the call may build */
-    int iv = ct_version_named(c, "initialize"), rval = 0, rx = iv ? ct_raise_class(c, id, &rval) : -1;
-    if (iv && (rx >= 0 || (nt_kind(nt, id) == NK_CallNode && is_new_name(nt_str(nt, id, "name")) && nt_ref(nt, id, "block") < 0))) {
-      int rv = nt_ref(nt, id, "receiver");
-      int ck = rx >= 0 ? rx : rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv)) &&
-               !const_class_value_only(c, rv) ? const_node_class_index(c, rv) : -2;
+    /* a construction (ver_ctor_count) runs the initialize of the class it
+       builds, which no name of the call names: where that initialize has
+       versions, the entry over them (cplan_hook_target), of each class the
+       call may build (ver_ctor_classes) */
+    int own = -1, ck = ct_version_named(c, "initialize") ? ver_ctor_classes(c, id, &own) : VCB_NONE;
+    if (ck != VCB_NONE) {
       for (int k = 0; k < c->nclasses; k++)
-        if (ck >= -1 ? k == ck : dynamic_new_may_reach(c, id, k)) {
+        if (ver_ctor_builds(c, id, ck, own, k)) {
           ver_need(c, id, "initialize", k, CT_NOFACE, &o);
           if (!(nni & (nni - 1)) && !(ni = realloc(ni, sizeof *ni * 2 * (size_t)(nni ? 2 * nni : 1)))) cplan_oom();
           ni[2 * nni] = id, ni[2 * nni + 1] = k, nni++;

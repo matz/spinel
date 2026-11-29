@@ -985,8 +985,11 @@ int cplan_hook_entry(const Compiler *c, int ci, const char *name, int ar);
    count); CTOR_ALLOC, on an object the construction allocates itself,
    where it binds another version or entry; CTOR_BASIC, on that object
    with no initialize of the program's run (initm -1), where the
-   constructor runs one. */
-typedef enum { CTOR_NEW, CTOR_ALLOC, CTOR_BASIC } CtorRun;
+   constructor runs one; CTOR_REFUSE, where the plan has no answer: the
+   table's, unproved, of an initialize whose versions the constructor
+   cannot stand for (optional parameters, defined more than once), which a
+   construction no entry was made for binds. */
+typedef enum { CTOR_NEW, CTOR_ALLOC, CTOR_BASIC, CTOR_REFUSE } CtorRun;
 CtorRun cplan_ctor_run(Compiler *c, int id, int ci, int initm);
 /* The initialize the arm for class ci of a `new` on a Class value (call
    id) runs: the site's (cplan_hook_target), else the table's where ci

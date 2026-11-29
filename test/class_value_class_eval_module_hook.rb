@@ -59,16 +59,18 @@ class Counter
   def self.ping = @pings = (@pings || 0) + 1
   def self.pings = @pings
   def self.kind = @kind
+  def self.asked = @asked
   def seed
     self.class.class_eval do
       @kind = defined?(self)
+      @asked = defined?(self.ping)
       ping
     end
   end
 end
 Counter.new.seed
 Counter.new.seed
-p Counter.pings, Counter.kind
+p Counter.pings, Counter.kind, Counter.asked
 
 # a module's hook setting the subclass's ivars by instance_variable_set, read
 # back by instance_variable_get and by the module's own reader

@@ -33396,10 +33396,15 @@ static void cbi_rewrite_access_recv(NodeTable *nt, int id, int recv) {
    module's instance methods, class methods of the classes that extend it.
    1 when rewritten. */
 /* each `self` under node, outside a def or a block (cvce_plain lets none
-   through), as a copy of the receiver r; `defined?(self)` keeps its self,
-   which it names as such */
+   through), as a copy of the receiver r; a bare `defined?(self)` keeps its
+   self, which it names as such (one in a `defined?(self.m)` is the class,
+   whose method is asked for) */
 static void cvce_subst_self(NodeTable *nt, int node, int r) {
-  if (node < 0 || nt_kind(nt, node) == NK_DefinedNode) return;
+  if (node < 0) return;
+  if (nt_kind(nt, node) == NK_DefinedNode) {
+    int dv = nt_ref(nt, node, "value");
+    if (dv >= 0 && nt_kind(nt, dv) == NK_SelfNode) return;
+  }
   int nr = nt_num_refs(nt, node);
   for (int j = 0; j < nr; j++) {
     int ch = nt_ref_at(nt, node, j);

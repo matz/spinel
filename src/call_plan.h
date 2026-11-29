@@ -2109,10 +2109,14 @@ int cplan_presence_cells(Compiler *c, int id, int cls, unsigned side, const char
 int cplan_cells_fixed(const CplanCells *cs);
 /* Do the cells hold Integer slots the run-time test reads (repr_slot_kind), each visibility cell kept? */
 int cplan_cells_testable(Compiler *c, const CplanCells *cs);
-/* The cells of main's versions of `name` (CallPlan.live_cells), in the history's order: ans[k] the
-   visibility of version k while it is live (core_bit_of_vis; 0 for an undef). 0 where a version's
-   visibility only the run tells, for a history that removes the method, and for none */
-int cplan_top_live_arms(Compiler *c, const char *name, CplanCells *out);
+/* The cells call `call` reads of main's def of its name where its plan p binds the def with only
+   the run to tell the def's version or visibility there (CallPlan.vis_cell, .live_cells; the call
+   plan's cplan_top_cells_at decides which), in the history's order: cs.ans[k] the visibility of
+   version k while it is live (core_bit_of_vis; 0 for an undef), or cs.vis[k] the visibility cell
+   that tells it; one, where the def's one version has surely run, so the call tests no version
+   cell. 1 with them in *out, 0 for a plan that reads none */
+typedef struct TopDefCells { int one; CplanCells cs; } TopDefCells;
+int cplan_top_def_cells(Compiler *c, int call, const CallPlan *p, TopDefCells *out);
 /* The answers of presence reader id by the classes its receiver may be,
    where the version cells answer for one of them: a respond_to? of a
    literal Symbol with a literal include_all on an instance (receiver

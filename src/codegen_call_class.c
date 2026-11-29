@@ -6829,26 +6829,28 @@ static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTa
 static void emit_cell_test(Compiler *c, const LocalVar *g, int v, Buf *b) {
   buf_printf(b, repr_slot_kind(c, g) == RK_BOXED ? "sp_poly_eq(gv_%s, sp_box_int(%dLL))" : "gv_%s == %dLL", g->name, v);
 }
-/* A call a visibility cell guards (CallPlan.vis_cell): main's def, which the lookup binds where
-   its visibility only the run tells, runs unless the cell holds private, where the call
-   raises the private method's NoMethodError as a closed call does (emit_vis_refusal_guard,
-   the plan's private arm). One its versions' cells guard (CallPlan.live_cells) runs it while
-   a public version is live, raises that refusal while a private one is, and CRuby's undefined
-   method error while none is (emit_undefined_raise). Answers whether it wrote the call; 0
-   leaves it to the unguarded form (a cell no emitted code reads) */
+/* A call a visibility cell guards (CallPlan.vis_cell) or its versions' cells (CallPlan.live_cells),
+   with the cells the plan gives (cplan_top_def_cells): main's def runs where the cells say a public
+   version is live, the call raises the private method's NoMethodError as a closed call does where
+   they say a private one is (emit_vis_refusal_guard, the plan's private arm), and CRuby's undefined
+   method error while none is (emit_undefined_raise). With the def's one version surely live (one),
+   only its visibility cell is read. Answers whether it wrote the call; 0 leaves it to the unguarded
+   form (a cell no emitted code reads) */
 static int emit_vis_cell_call(Compiler *c, int id, const CallPlan *p, Buf *b, const NodeTable *nt, int recv) {
-  const LocalVar *g = cplan_vis_cell_var(c, p);
-  CplanCells cs;
-  int live = p->live_cells && cplan_top_live_arms(c, nt_str(nt, id, "name"), &cs) && cplan_cells_testable(c, &cs);
-  if (!g && !live) return 0;
+  TopDefCells tc;
+  if (!cplan_top_def_cells(c, id, p, &tc)) return 0;
+  const CplanCells *cs = &tc.cs;
+  const LocalVar *g = tc.one ? comp_gvar(c, cs->vis[0] + 1) : NULL;
+  int live = !tc.one && cplan_cells_testable(c, cs);
+  if ((!g || cplan_cell_dropped(c, g)) && !live) return 0;
   /* (the tests that a public version is live and that a private one is, each version's cell ored) */
   Buf test[2], call, refuse, undef;
   memset(test, 0, sizeof test); memset(&call, 0, sizeof call); memset(&refuse, 0, sizeof refuse); memset(&undef, 0, sizeof undef);
-  for (int k = 0; live && k < cs.n; k++)
-    if (cs.ans[k]) {
-      Buf *t = &test[cs.ans[k] != core_bit_of_vis(SP_VIS_PUBLIC)];
+  for (int k = 0; live && k < cs->n; k++)
+    if (cs->ans[k]) {
+      Buf *t = &test[cs->ans[k] != core_bit_of_vis(SP_VIS_PUBLIC)];
       if (t->len) buf_puts(t, " || ");
-      emit_cell_test(c, comp_gvar(c, cs.cell[k] + 1), cs.val[k], t);
+      emit_cell_test(c, comp_gvar(c, cs->cell[k] + 1), cs->val[k], t);
     }
   /* (a receiver with an effect is held first, as the arms read it; where an argument has one, the
      receiver and every argument, in order; each in its own form, its nil kept) */

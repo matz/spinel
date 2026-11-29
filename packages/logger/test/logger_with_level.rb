@@ -21,3 +21,13 @@ rescue RuntimeError
 end
 p log.level
 print io.string
+
+# the override is the current Fiber's: another thread sees the logger's level
+log2 = Logger.new(nil)
+log2.level = :warn
+seen = nil
+log2.with_level(:debug) do
+  seen = Thread.new { log2.level }.value
+  p log2.level
+end
+p seen, log2.debug?

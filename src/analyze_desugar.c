@@ -32862,8 +32862,10 @@ static int civ_name_ok(const char *iv) {
 /* the accessors (class_ivar_accessor_fmt): `kind` 0 the getter, 1 the
    setter, 2 `defined?(@x)`, 3 `instance_variable_defined?(:@x)` (true or
    false where 2 answers defined?'s string or nil) */
-/* the accessor of `kind` in class node m's body, added once */
-static void civ_ensure_accessor(NodeTable *nt, int m, const char *iv, int kind) {
+/* the accessor of `kind` in class node m's body, added once: a class method
+   of m, or with `instance` an instance method of module m, a class method
+   of the classes that extend m */
+static void civ_ensure_accessor_as(NodeTable *nt, int m, const char *iv, int kind, int instance) {
   char mname[256];
   snprintf(mname, sizeof mname, class_ivar_accessor_fmt[kind], iv + 1);
   int body = class_def_body(nt, m);
@@ -32874,7 +32876,8 @@ static void civ_ensure_accessor(NodeTable *nt, int m, const char *iv, int kind) 
   }
   int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
   for (int k = 0; k < bn; k++)
-    if (nt_kind(nt, bs[k]) == NK_DefNode && sp_streq(nt_str(nt, bs[k], "name"), mname)) return;
+    if (nt_kind(nt, bs[k]) == NK_DefNode && sp_streq(nt_str(nt, bs[k], "name"), mname) &&
+        (nt_ref(nt, bs[k], "receiver") < 0) == (instance != 0)) return;
   int d = fwd_new_node_like(nt, m, "DefNode");
   int db = fwd_new_node_like(nt, m, "StatementsNode");
   int e;
@@ -32900,7 +32903,7 @@ static void civ_ensure_accessor(NodeTable *nt, int m, const char *iv, int kind) 
   }
   nt_node_set_arr(nt, db, "body", &e, 1);
   nt_node_set_str(nt, d, "name", mname);
-  nt_node_set_ref(nt, d, "receiver", fwd_new_node_like(nt, m, "SelfNode"));
+  if (!instance) nt_node_set_ref(nt, d, "receiver", fwd_new_node_like(nt, m, "SelfNode"));
   nt_node_set_ref(nt, d, "body", db);
   /* no method of the program's: a call of it is the access it stands for
      (2 for the setter, whose call elab_singleton_made reads as the write) */
@@ -32912,6 +32915,9 @@ static void civ_ensure_accessor(NodeTable *nt, int m, const char *iv, int kind) 
   if (bn > 0) memcpy(nb + 1, bs, sizeof(int) * (size_t)bn);
   nt_node_set_arr(nt, body, "body", nb, bn + 1);
   free(nb);
+}
+static void civ_ensure_accessor(NodeTable *nt, int m, const char *iv, int kind) {
+  civ_ensure_accessor_as(nt, m, iv, kind, 0);
 }
 /* the accessor kind (civ_ensure_accessor's) a collected access needs, -1
    for none, and the ivar it names */
@@ -33093,7 +33099,10 @@ static int civ_writes_local(const NodeTable *nt, int node, const char *name) {
    `class << self`), never assigned in the method, or `self.class` in an
    instance method. Not in a block, where self or the name could mean
    something else, nor in a def on another receiver (`def Other.m`,
-   `def obj.m`), where self is that object. -1 otherwise. */
+   `def obj.m`), where self is that object. -1 otherwise. A plain
+   `def inherited(sub)` in a module body is the hook of the classes that
+   extend the module: the module node then, whose accessors reach them the
+   same way. */
 static int civ_class_value_owner(const NodeTable *nt, const int *parent, int r) {
   int d = civ_enclosing(nt, parent, r, NK_DefNode);
   if (d < 0 || civ_in_block(nt, parent, r, d)) return -1;
@@ -33109,8 +33118,9 @@ static int civ_class_value_owner(const NodeTable *nt, const int *parent, int r) 
     above = civ_enclosing_class(nt, parent, sc);
     if (above < 0 || civ_in_block(nt, parent, sc, above)) return -1;
   }
-  if (!class_def_is_class(nt, above)) return -1;
-  int cm = in_sclass || (dr >= 0 && nt_kind(nt, dr) == NK_SelfNode);
+  int mod = !in_sclass && dr < 0 && nt_kind(nt, above) == NK_ModuleNode;
+  if (!mod && !class_def_is_class(nt, above)) return -1;
+  int cm = in_sclass || mod || (dr >= 0 && nt_kind(nt, dr) == NK_SelfNode);
   NodeKind rk = nt_kind(nt, r);
   if (rk == NK_LocalVariableReadNode) {
     const char *dn = nt_str(nt, d, "name"), *rn = nt_str(nt, r, "name");
@@ -33324,12 +33334,13 @@ static int sce_program_owns_class_eval(const Compiler *c, const NodeTable *nt);
 /* Is the subtree under id an expression a class value's class_eval block
    may run as the class's own statements once its ivars go through the
    class's accessors: ivars, literals, constants, operators and calls on
-   those, and nothing whose self the block gave -- no bare call, self, def,
-   block, yield or local the block's own? */
+   those, and self (the class value, which stands in for it), and nothing
+   else whose self the block gave -- no bare call, def, block, yield or
+   local the block's own? */
 static int cvce_plain(const NodeTable *nt, int id) {
   if (id < 0) return 1;
   NodeKind k = nt_kind(nt, id);
-  if (k == NK_SelfNode || k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode || k == NK_YieldNode ||
+  if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode || k == NK_YieldNode ||
       k == NK_SuperNode || k == NK_ForwardingSuperNode || k == NK_ClassNode || k == NK_ModuleNode ||
       k == NK_SingletonClassNode || k == NK_LocalVariableReadNode || k == NK_LocalVariableWriteNode ||
       k == NK_ClassVariableReadNode || k == NK_ClassVariableWriteNode) return 0;
@@ -33376,7 +33387,36 @@ static void cbi_rewrite_access_recv(NodeTable *nt, int id, int recv) {
    so rewritten, stand where the call stood; the block must be plain
    (cvce_plain), with no parameters. A bare call among the statements is
    the class's own, `klass.default_helper_module!`, and gets the class as
-   its receiver. 1 when rewritten. */
+   its receiver; `self` in a value is the class, and is written as it
+   (`Table.new(klass: self)`). A hook a module gives the class by extend
+   (`def inherited(sub)` in the module's body) has the accessors as the
+   module's instance methods, class methods of the classes that extend it.
+   1 when rewritten. */
+/* each `self` under node, outside a def or a block (cvce_plain lets none
+   through), as a copy of the receiver r */
+static void cvce_subst_self(NodeTable *nt, int node, int r) {
+  if (node < 0) return;
+  int nr = nt_num_refs(nt, node);
+  for (int j = 0; j < nr; j++) {
+    int ch = nt_ref_at(nt, node, j);
+    if (ch < 0) continue;
+    if (nt_kind(nt, ch) == NK_SelfNode) nt_replace_child(nt, node, ch, nt_clone_subtree(nt, r));
+    else cvce_subst_self(nt, ch, r);
+  }
+  int na = nt_num_arrs(nt, node);
+  for (int j = 0; j < na; j++) {
+    int an = 0; const int *ids0 = nt_arr_at(nt, node, j, &an);
+    int *ids = malloc(sizeof(int) * (size_t)(an > 0 ? an : 1));
+    if (!ids) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    if (an > 0) memcpy(ids, ids0, sizeof(int) * (size_t)an);
+    for (int m = 0; m < an; m++) {
+      if (ids[m] < 0) continue;
+      if (nt_kind(nt, ids[m]) == NK_SelfNode) nt_replace_child(nt, node, ids[m], nt_clone_subtree(nt, r));
+      else cvce_subst_self(nt, ids[m], r);
+    }
+    free(ids);
+  }
+}
 /* Does the program give Module's class_eval family a method of its own: a
    def of the name in a reopening of Module, Class, Object, BasicObject or
    Kernel, which a class value's call would reach? One on a class of the
@@ -33420,16 +33460,19 @@ static int cvce_rewrite(Compiler *c, NodeTable *nt, const int *parent, int id, i
     }
     if (k != NK_InstanceVariableWriteNode) cbi_lower_op_writes(nt, bb[i]);
   }
+  cvce_subst_self(nt, body, r);
+  comp_grow_node_arrays(c);
   int *hits = NULL, cap = 0, nhits = 0, trigger = 0;
   CbiProcLocals pl = {0};
   pl.cev = 1;
   cbi_collect(c, nt, body, 1, 0, &pl, &hits, &nhits, &cap, &trigger);
+  int mod = nt_kind(nt, m) == NK_ModuleNode;
   for (int h = 0; h < nhits; h++) {
     const char *iv0;
     int kind = cbi_access_kind(nt, hits[h], &iv0);
     if (kind < 0 || !civ_name_ok(iv0)) continue;
     char iv[256]; snprintf(iv, sizeof iv, "%s", iv0);
-    civ_ensure_accessor(nt, m, iv, kind);
+    civ_ensure_accessor_as(nt, m, iv, kind, mod);
     cbi_rewrite_access_recv(nt, hits[h], r);
   }
   free(hits); free(pl.names); free(pl.doubt);

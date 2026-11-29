@@ -24019,7 +24019,11 @@ void emit_wrong_count(Compiler *c, int id, const char *exp, int eval_recv, int g
    untyped (an arm that never answers): it leads with the raise, its
    operands in the message argument, as emit_missing_raise's does, so a
    slot holding it (a rescue modifier's, a block's value) knows it diverges
-   (text_diverges) and spells its own value. */
+   (text_diverges) and spells its own value: in emit_wrong_count's form its
+   dead value lands in a boxed slot (an interpolation's, an `||`'s) as an
+   int. The two forms are one raise told two ways, each read by its own
+   reader (text_diverges here, emit_face_arm's token there), until both
+   read one fact that the arm raises. */
 void emit_wrong_count_value(Compiler *c, int id, const char *exp, int given, const char *after, Buf *b) {
   const char *dv = wrong_count_dead_value(c, id);
   if (given < 0) given = wrong_count_argc(c, id);

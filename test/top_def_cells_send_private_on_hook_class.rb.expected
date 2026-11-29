@@ -1,0 +1,7 @@
+[[:pv, 1], [:pv, 2], [:mm, :pv, [3]], [:mm, :pv, [4]]]
+[[:pv, 1], [:pv, 2], "private method 'pv' called for an instance of Integer", "private method 'pv' called for an instance of Integer"]
+[[:pv, 1], [:pv, 2], [:pv, 3], [:pv, 4]]
+[[:pv, 1], [:pv, 2], [:pv, 3], [:pv, 4]]
+[[:pv, 1], [:pv, 2], [:mm, :pv, [3]], [:mm, :pv, [4]]]
+[[:pv, 1], [:pv, 2], "private method 'pv' called for an instance of Integer", "private method 'pv' called for an instance of Integer"]
+[[:pv, 6], [:pv, 6]]

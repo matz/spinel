@@ -1003,6 +1003,7 @@ int cplan_top_def_cells(Compiler *c, int call, const CallPlan *p, CplanCells *ou
 }
 static int cplan_root_top_def(Compiler *c, int call, const char *name, const char *cls, int *cell, int *live);
 static int cplan_mm_method(Compiler *c, int id, int ci, int cmethod);
+static int cplan_send_blind_top(Compiler *c, int id, int recv, const char *name);
 /* `<cell> <op> <v>`, a test of a cell's global */
 static int cplan_cell_cmp(NodeTable *nt, const char *cell, const char *op, int v) {
   int g = nt_new_node(nt, "GlobalVariableReadNode"), call = nt_new_node(nt, "CallNode"), args = nt_new_node(nt, "ArgumentsNode"), iv = nt_new_int(nt, v);
@@ -1026,7 +1027,9 @@ static int cplan_logic(NodeTable *nt, const char *kind, int l, int r) {
 int cplan_top_cells_guard(Compiler *c, int call, CplanCells *cs) {
   const char *name = nt_kind(c->nt, call) == NK_CallNode ? nt_str(c->nt, call, "name") : NULL;
   int cell = 0, live = 0;
-  if (!name || cplan_root_top_def(c, call, name, core_class_name(CORE_OBJECT), &cell, &live) < 0 || (!cell && !live)) return 0;
+  /* (a send the plan binds as a send of Object's private method reads no cell: cplan_send_blind_top) */
+  if (!name || cplan_root_top_def(c, call, name, core_class_name(CORE_OBJECT), &cell, &live) < 0 || (!cell && !live) ||
+      cplan_send_blind_top(c, call, nt_ref(c->nt, call, "receiver"), name) >= 0) return 0;
   CplanCells own;
   return cplan_top_cells_of(c, name, cell, live, cs ? cs : &own);
 }
@@ -2188,6 +2191,15 @@ int cplan_native_block_possible(Compiler *c, int id, const PolyCand *pc, int n) 
   return 0;
 }
 
+/* The top-level def a retargeted `x.send(:m)` runs, for a receiver that does not own the name itself
+   (UC_SEND_BLIND): Object's private method, which a send reaches whatever its visibility, so no cell
+   guards it; -1 for any other call. (A yielding def is spliced where the call stands, with its block
+   or without one, where its yield raises.) */
+static int cplan_send_blind_top(Compiler *c, int id, int recv, const char *name) {
+  if (recv < 0 || !nt_str(c->nt, id, "send_blind")) return -1;
+  int smi = call_target(c, id, -1, name, CT_TOP, NULL);
+  return smi >= 0 && !send_blind_recv_owns(c, id, recv, comp_ntype(c, recv), name) ? smi : -1;
+}
 static void cplan_resolve_call(Compiler *c, int id, CallPlan *p) {
   const NodeTable *nt = c->nt;
   if (cplan_builtin_call(c, id)) return;
@@ -2213,15 +2225,10 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p) {
   }
   /* a retargeted `x.send(:m)` reaching a top-level def the receiver does
      not own itself */
-  if (recv >= 0 && nt_str(nt, id, "send_blind")) {
-    int smi = call_target(c, id, -1, name, CT_TOP, NULL);
-    /* (a yielding def is spliced where the call stands, with its block or without one, where its yield raises) */
-    if (smi >= 0) {
-      if (!send_blind_recv_owns(c, id, recv, comp_ntype(c, recv), name)) {
-        cplan_set(p, smi, -1, UC_SEND_BLIND, CP_DIRECT);
-        return;
-      }
-    }
+  int smi = cplan_send_blind_top(c, id, recv, name);
+  if (smi >= 0) {
+    cplan_set(p, smi, -1, UC_SEND_BLIND, CP_DIRECT);
+    return;
   }
   if (recv < 0) {
     /* inside an instance_eval/exec block self is the rebound receiver */

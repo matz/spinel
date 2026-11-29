@@ -56713,7 +56713,15 @@ static void an_presence_writes(Compiler *c, int id) {
       if (is_allocate_name(nm) ||
           (rr >= 0 && nt_kind(nt, rr) == NK_ConstantReadNode && is_marshal_load(key_name(c, rr), nm)))
         c->pres_noinit = 1; }
-    if (is_ivar_set_name(nm) && k0 != NK_SymbolNode && k0 != NK_StringNode) c->pres_any = 1;
+    if (is_ivar_set_name(nm) && k0 != NK_SymbolNode && k0 != NK_StringNode) {
+      c->pres_any = 1;
+      if (c->npres_dyn == c->cpres_dyn) {
+        c->cpres_dyn = c->cpres_dyn ? c->cpres_dyn * 2 : 8;
+        c->pres_dyn = (int *)realloc(c->pres_dyn, sizeof(int) * (size_t)c->cpres_dyn);
+        if (!c->pres_dyn) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      }
+      c->pres_dyn[c->npres_dyn++] = id;
+    }
     else if (is_ivar_remove_name(nm) && (k0 == NK_SymbolNode || k0 == NK_StringNode))
       comp_pres_note(c, nt_str(nt, av[0], k0 == NK_SymbolNode ? "value" : "content"), PRES_REMOVED);
     else if (is_send_family(nm) || is_method_ref_name(nm)) {

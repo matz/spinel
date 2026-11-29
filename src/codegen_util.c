@@ -3244,10 +3244,29 @@ static int ivs_base_kind(Compiler *c, int cid, const char *ivn) {
    analysis noted (Compiler.pres_names), or one a class whose ivars the
    compiler writes itself makes (a Struct's members, which are no ivars,
    among them)? */
+/* Can an instance_variable_set of a computed name (Compiler.pres_dyn) write
+   an ivar of class k? Its name is any name, so it unmarks every ivar of the
+   classes its receiver can be (poly_ivar_set_reaches, as ivs_base_kind
+   asks it); one the analysis bounds to other classes leaves k's flags
+   marked. Every such call unmarked every class of the program before, so a
+   Config writing its own options by name left `compute unless defined? @x`
+   in every other class skipped, its slot nil. */
+static int ivs_dyn_set_reaches(Compiler *c, int k) {
+  for (int i = 0; i < c->npres_dyn; i++) {
+    int u = c->pres_dyn[i];
+    /* (a method of the program's of the name may write anything: every class) */
+    int user = 0;
+    for (int q = 0; q < c->nclasses && !user; q++)
+      user = call_target(c, u, q, "instance_variable_set", CT_OWN | CT_CMETHOD, NULL) >= 0 ||
+             call_target(c, u, q, "instance_variable_set", CT_OWN, NULL) >= 0;
+    if (user || poly_ivar_set_reaches(c, u, k)) return 1;
+  }
+  return 0;
+}
 static int ivs_unmarked_write(Compiler *c, int k, const char *ivn) {
   ClassInfo *ki = &c->classes[k];
   int ix = comp_ivar_index(ki, ivn);
-  return c->pres_any || (comp_pres_flags(c, ivn) & PRES_UNMARKED) || ki->ncs > 0 || ki->is_native_class ||
+  return ivs_dyn_set_reaches(c, k) || (comp_pres_flags(c, ivn) & PRES_UNMARKED) || ki->ncs > 0 || ki->is_native_class ||
          ki->is_data || (ki->is_struct && ix >= 0 && ix < ki->nmembers);
 }
 /* Does ivar ivn of class cid keep an assigned flag? One answer for its

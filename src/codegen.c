@@ -18324,7 +18324,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
     int given = cplan_super_wrong_count(c, id, &exp);
     Buf eb; memset(&eb, 0, sizeof eb);
     emit_super_blockarg_effect(c, id, &eb);
-    emit_wrong_count(c, id, exp ? exp : "0", 0, given, eb.p, b);
+    emit_wrong_count_value(c, id, exp ? exp : "0", given, eb.p, b);
     free(eb.p);
     return;
   }

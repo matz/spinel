@@ -12715,8 +12715,7 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
   /* (a count Class's superclass, subclasses or ancestors does not take raises: typed as the count it takes answers,
      which a caller's other value joins) */
   case BSUP_ARITY:
-    /* (BasicObject#initialize's, which answers nil where it takes the count) */
-    if (!s->is_cmethod) return is_initialize_name(uname) ? TY_NIL : TY_UNKNOWN;
+    if (!s->is_cmethod) return TY_UNKNOWN;
     switch (class_super_arm(uname)) {
     case CSA_SUPERCLASS: return TY_CLASS;
     case CSA_SUBCLASSES: case CSA_ANCESTORS: return TY_POLY_ARRAY;

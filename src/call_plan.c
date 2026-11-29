@@ -4745,6 +4745,15 @@ static int new_init_absent(Compiler *c, int id, int ci, const char *name) {
    none (*pmi, *par: the table's initialize and the count, for the note). */
 static void ver_absent_note(Compiler *c, int rcls, int sg, const char *name, int mi, int ar, int mm, int span, int face);
 static int ver_ctor_may_build(Compiler *c, int id, int ci);
+static int ct_version(Compiler *c, int id, int cls, const char *name, unsigned flags, int mi, MethodLookup *ml);
+/* Does construction id of class ci meet two or more versions of its
+   initialize tm, the test the entries' build asks before it makes an entry
+   (ver_need's ct_version survey)? */
+static int ver_ctor_note_wanted(Compiler *c, int id, int ci, const char *name, int tm) {
+  MethodLookup sv = { .survey = 1, .def_class = -1 };
+  ct_version(c, id, ci, name, CT_NOFACE, tm, &sv);
+  return sv.n >= 2;
+}
 /* Is entry es one construction id cannot call: an entry whose arms yield
    is emitted as no function of its own, so only a `new` or a super in a
    `self.new`, which splice a yielding initialize at the site
@@ -4860,11 +4869,11 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
        does (call_target): one whose else arm answers for none where it may
        run before any version, new_init_none_note); not for an arm of a
        class the construction never builds, whose entry nothing reaches,
-       nor over a chain of fewer than two versions or one the record does
-       not hold (nv), where the build asks no entry either (ver_need) */
+       nor where the site meets fewer than two versions, where the build
+       asks none either (ver_ctor_note_wanted) */
     const Scope *in = m->why == MLW_MANY && nv >= 2 && c->ver_built ? comp_scope_of(c, id) : NULL;
     if (in && comp_scope_may_run(c, (int)(in - c->scopes)) && is_initialize_name(name) && ver_ctor_count(c, id) != -2 &&
-        ver_ctor_may_build(c, id, ci)) {
+        ver_ctor_may_build(c, id, ci) && ver_ctor_note_wanted(c, id, ci, name, tm)) {
       int ar = ver_call_arity(c, id, ci, 0, name, tm);
       if (ver_entry_ix(c, VER_ENTRY_CHAIN, 0, ci, 0, name, ar, VF_NONE) < 0)
         ver_absent_note(c, ci, 0, name, tm, ar, 0, !new_init_meets_none(c, id, ci), VF_NONE);

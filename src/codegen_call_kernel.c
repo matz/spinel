@@ -1707,7 +1707,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         buf_puts(b, "(&(\"\\xff\" \"ENV\")[1])");
         return 1;
       }
-      if (enm && (is_copy_alias(enm)) && eac == 0) {
+      if (enm && is_object_copy(enm) && eac == 0) {
         buf_printf(b, "(sp_raise_cls(\"TypeError\","
                       " (&(\"\\xff\" \"Cannot %s ENV, use ENV.to_h to get a copy of ENV as a hash\")[1])), sp_box_nil())",
                    enm);

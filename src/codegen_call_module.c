@@ -2673,7 +2673,7 @@ int emit_call_enum_random_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       return 1;
     }
     /* dup / clone copy the generator: the same state, a distinct object */
-    if ((is_copy_alias(name)) && argc == 0) {
+    if (is_object_copy(name) && argc == 0) {
       if (sp_streq(name, "clone")) {
         /* clone keeps a frozen receiver's frozen bit; dup does not */
         int ro = ++g_tmp, rd = ++g_tmp;

@@ -1339,10 +1339,6 @@ int is_eq_or_eql(const char *n) {
   return sp_streq(n, "==") || sp_streq(n, "eql?");
 }
 
-int is_copy_alias(const char *n) {
-  return sp_streq(n, "dup") || sp_streq(n, "clone");
-}
-
 int is_pop_shift(const char *n) {
   return sp_streq(n, "pop") || sp_streq(n, "shift");
 }

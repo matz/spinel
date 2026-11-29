@@ -9213,7 +9213,7 @@ static int str_arms_case_search(Compiler *c, Buf *b, const NodeTable *nt, const 
       buf_printf(b, "sp_str_chomp_sep(%s, ", r); emit_str_expr(c, argv[0], b); buf_puts(b, ")");
     }
   }
-  else if ((is_copy_alias(name)) &&
+  else if (is_object_copy(name) &&
            (argc == 0 ||
             (argc == 1 && sp_streq(name, "clone") &&
              nt_kind(nt, argv[0]) == NK_KeywordHashNode &&

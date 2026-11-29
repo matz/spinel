@@ -6209,7 +6209,7 @@ static TyKind local_write_ty(Compiler *c, int id, int stashed) {
           const char *rvnm2 = nt_str(nt, val_id, "name");
           int rvrecv2 = nt_ref(nt, val_id, "receiver");
           if (rvrecv2 >= 0 && rvnm2 &&
-              (is_copy_alias(rvnm2))) {
+              (is_object_copy(rvnm2))) {
             NodeKind rrt2_k = nt_kind(nt, rvrecv2);
             if (rrt2_k == NK_LocalVariableReadNode) {
               const char *rrn2 = nt_str(nt, rvrecv2, "name");
@@ -14615,7 +14615,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
        hook (in codegen) with the original as the sole argument. That call has no
        Ruby CallNode, so seed the hook's first param to the receiver's class here
        -- otherwise it stays TY_UNKNOWN and the backstop prunes the method. */
-    if (recv >= 0 && name && (is_copy_alias(name))) {
+    if (recv >= 0 && name && is_object_copy(name)) {
       TyKind drt = infer_type(c, recv);
       if (ty_is_object(drt)) {
         int dcid = ty_object_class(drt);
@@ -24081,7 +24081,7 @@ static void cr_collect_versions(Compiler *c, const NodeTable *nt, int id, char *
      (cplan_hook_target), on the class of the receiver and, for a
      singleton's dup, the class it shows */
   const char *kn = nt_kind(nt, id) == NK_CallNode ? key_name(c, id) : NULL;
-  if (kn && is_copy_alias(kn) && ct_version_marked(c, "initialize_copy")) {
+  if (kn && is_object_copy(kn) && ct_version_marked(c, "initialize_copy")) {
     int recv = nt_ref(nt, id, "receiver");
     TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
     int cid = ty_is_object(rt) ? ty_object_class(rt) : -1;

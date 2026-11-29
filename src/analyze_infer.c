@@ -8261,7 +8261,7 @@ static int infer_exception_call(Compiler *c, int id, const NodeTable *nt, const 
     if (sp_streq(name, "errno")) { *out = TY_POLY; return 1; }           /* SystemCallError#errno: the Errno:: class's number, nil for the parent (#4560) */
     if (sp_streq(name, "name")) { *out = TY_POLY; return 1; }            /* NameError#name, nil otherwise */
     if (sp_streq(name, "path")) { *out = TY_POLY; return 1; }            /* LoadError#path: a String, or nil for one raised by hand */
-    if (is_copy_alias(name)) { *out = rt; return 1; }  /* a copy keeps the (subclass) type */
+    if (is_object_copy(name)) { *out = rt; return 1; }  /* a copy keeps the (subclass) type */
     if (sp_streq(name, "key") || sp_streq(name, "receiver") || sp_streq(name, "args") ||
         sp_streq(name, "reason") || sp_streq(name, "exit_value") ||
         sp_streq(name, "tag") || sp_streq(name, "value"))
@@ -9866,7 +9866,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* Kernel#dup / #clone an alias captured on a program object
      (builtin_only), or Kernel#freeze a super is: a copy of the receiver, or
      the receiver, whatever the class's own method of the name answers */
-  if ((bonly || cplan_builtin_call(c, id)) && recv >= 0 && (is_copy_alias(name) || is_freeze_name(name))) {
+  if ((bonly || cplan_builtin_call(c, id)) && recv >= 0 && (is_object_copy(name) || is_freeze_name(name))) {
     TyKind crt = infer_type(c, recv);
     if (ty_is_object(crt)) return crt;
   }
@@ -10010,7 +10010,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
      at run time: answering UNKNOWN left the slot open to the usage rules, and an
      int-keyed `copy[i] = v` then typed the copy of an Array as a HASH -- the
      method answered `{}` where CRuby answered an Array (#3952). */
-  if (recv >= 0 && argc == 0 && (is_copy_alias(name)) &&
+  if (recv >= 0 && argc == 0 && is_object_copy(name) &&
       infer_type(c, recv) == TY_POLY) {
     if (c->poly_builtin_ty && !an_pure_reads && id < c->node_cap) comp_set_poly_builtin_ty(c, id, TY_POLY);
     return an_planned_call_ret(c, id, TY_POLY);

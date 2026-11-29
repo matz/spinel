@@ -1285,7 +1285,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
      fell through to the identity shortcut below and aliased the original.
      Value-type objects copy by value already; exception subclasses use distinct
      allocation, so both stay on the identity path. */
-  if (recv >= 0 && (is_copy_alias(name)) &&
+  if (recv >= 0 && is_object_copy(name) &&
       /* a generated READER of the name owns it, as in CRuby (#4190), and so
          does a method the class defines itself: Nokogiri's Node#dup is a deep
          copy, and the built-in shallow copy took its place (#5450). Not for
@@ -1511,7 +1511,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
        freeze/itself on any value stay identity. */
     Repr recv_tr = repr_of(c, recv >= 0 ? recv : -1);
     TyKind recv_t = recv >= 0 ? recv_tr.as_ty : TY_UNKNOWN;
-    int is_dup_clone = is_copy_alias(name);
+    int is_dup_clone = is_object_copy(name);
     int recv_native = ty_is_object(recv_t) &&
                       (c->classes[ty_object_class(recv_t)].is_native_class ||
                        c->classes[ty_object_class(recv_t)].nsub_root > 0);   /* #9269 */

@@ -4803,8 +4803,9 @@ static void new_init_none_note(Compiler *c, int id, int ci, int mi) {
    also writes with a value (`K = make` beside `class K`, make returning a
    Data or Struct class) holds that value's class at run time, whose method
    the tables of K need not hold (MLW_HELD); a def in a class body inside a
-   lambda or a proc (elab_history_unplaced_def) makes no version, and may
-   have run (MLW_UNPLACED). Either way the answer is the tables', unproved:
+   lambda or a proc, or a define_method the compiler made no method of
+   (elab_history_unplaced_def), makes no version, and may have run
+   (MLW_UNPLACED). Either way the answer is the tables', unproved:
    BasicObject's is not shown to run. */
 static void hook_none_held(Compiler *c, int ci, const char *name, MethodLookup *m) {
   if (m->kind != ML_NONE || ci < 0) return;

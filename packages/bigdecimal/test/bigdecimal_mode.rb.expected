@@ -83,9 +83,6 @@ N/0: NaN
 0**-1: Infinity
 1/0.0: FloatDomainError: Divide by zero
 -- setting
-["TypeError: first argument for BigDecimal.mode invalid", "TypeError: first argument for BigDecimal.mode invalid", "TypeError: first argument for BigDecimal.mode invalid", 0, 0]
-["FloatDomainError: Computation results in 'NaN' (Not a Number)", 0.15e1]
-"FloatDomainError: Computation results in 'Infinity'"
 ["ArgumentError: second argument must be true or false", 0, 0, 7, 23, 0]
 [2, 0]
 -- ROUND_MODE

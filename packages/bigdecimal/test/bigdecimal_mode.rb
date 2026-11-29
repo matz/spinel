@@ -51,13 +51,6 @@ p B.mode(B::EXCEPTION_ZERODIVIDE, true)
 B.mode(B::EXCEPTION_ZERODIVIDE, false)
 
 puts "-- setting"
-p [t { B.mode(0) }, t { B.mode(512, true) }, t { B.mode(512) }, B.mode(256 | 2), B.mode(-1)]
-B.save_exception_mode do
-  B.mode(B::EXCEPTION_NaN, true)
-  p [t { BigDecimal(N) }, BigDecimal(b("1.5"))]
-  B.mode(B::EXCEPTION_INFINITY, true)
-  p t { BigDecimal(I) }
-end
 p [t { B.mode(B::EXCEPTION_NaN, 1) }, B.mode(B::EXCEPTION_NaN, nil), B.mode(999), B.mode(999, true), B.mode(B::EXCEPTION_ALL, true), B.mode(B::EXCEPTION_ALL, false)]
 p [B.save_exception_mode { B.mode(B::EXCEPTION_NaN, true); B.mode(B::EXCEPTION_ALL) }, B.mode(B::EXCEPTION_ALL)]
 

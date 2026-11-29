@@ -15603,6 +15603,19 @@ int struct_super_spreads(Compiler *c, int args) {
   return nt_args_has_splat(nt, args) || nt_args_has_kwsplat(nt, args);
 }
 
+/* See analyze.h. */
+int struct_super_omits(Compiler *c, int su, const ClassInfo *cls, int a) {
+  const NodeTable *nt = c->nt;
+  if (cls->is_data || a >= cls->nmembers || nt_kind(nt, su) != NK_SuperNode) return 0;
+  int args = nt_ref(nt, su, "arguments");
+  if (struct_super_spreads(c, args)) return 0;
+  int an = 0;
+  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  if (an == 1 && nt_kind(nt, av[0]) == NK_KeywordHashNode)
+    return cls->kw_init != -1 && kwh_lookup(nt, av[0], cls->ivars[a] + 1) < 0;
+  return a >= an;
+}
+
 static int param_defaults_to_nil(Compiler *c, Scope *s, const char *name) {
   for (int k = 0; name && s->pdefault && k < s->nparams; k++)
     if (s->pnames[k] && sp_streq(s->pnames[k], name))
@@ -15612,7 +15625,8 @@ static int param_defaults_to_nil(Compiler *c, Scope *s, const char *name) {
 
 /* `super` in a Struct or Data's own initialize is what sets the members, so
    the values it passes type them: a forwarded parameter's type, which
-   includes a `nil` default, or an explicit argument's. Typed only from the
+   includes a `nil` default, or an explicit argument's, and nil for a member
+   an explicit one leaves out (struct_super_omits). Typed only from the
    `.new` arguments, a member read the nil a default left as that type's
    zero. */
 static int struct_super_types_members(Compiler *c, int id, Scope *s) {
@@ -15672,6 +15686,7 @@ static int struct_super_types_members(Compiler *c, int id, Scope *s) {
                    param_defaults_to_nil(c, s, nt_str(nt, vnode, "name")));
       }
     }
+    if (at == TY_UNKNOWN && !fwd && struct_super_omits(c, id, cls, a)) at = TY_NIL;
     if (at == TY_UNKNOWN) continue;
     TyKind m = ty_unify(cls->ivar_types[a], at);
     /* A Float member boxes without the nil check an Integer one has, so one

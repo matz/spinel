@@ -36579,6 +36579,51 @@ static int mark_nullable_thread_params(Compiler *c) {
   return changed;
 }
 
+/* An explicit `super(...)` su in a Struct's or Data's own initialize: the
+   member it hands a value that can hold nil (`super(k: v)` the member k,
+   whatever parameter it reads, as in `super(a: b, b: a)`; `super(x, y)` by
+   position) can hold nil, and so can one it leaves out, which Struct's
+   initialize sets nil (struct_super_omits). 1 on a change. */
+static int mark_struct_super_nullable(Compiler *c, int su) {
+  const NodeTable *nt = c->nt;
+  Scope *is = comp_scope_of(c, su);
+  if (!is || !is->name || !sp_streq(is->name, "initialize") || is->is_cmethod || is->class_id < 0) return 0;
+  int k = is->class_id, sc = -1;
+  for (int hop = 0; k >= 0 && hop < 64; k = c->classes[k].parent, hop++)
+    if (c->classes[k].is_struct || c->classes[k].is_data) { sc = k; break; }
+  if (sc < 0) return 0;
+  ClassInfo *sci = &c->classes[sc];
+  int changed = 0;
+  int sa = nt_ref(nt, su, "arguments"), san = 0;
+  const int *sav = sa >= 0 ? nt_arr(nt, sa, "arguments", &san) : NULL;
+  for (int x = 0; x < san; x++) {
+    int one = sav[x], kn = 1;
+    const int *kv = &one;
+    if (nt_kind(nt, one) == NK_KeywordHashNode) kv = nt_arr(nt, one, "elements", &kn);
+    else if (x >= sci->nmembers) continue;
+    for (int e = 0; e < kn; e++) {
+      int m = x, v = kv[e];
+      if (kv != &one) {
+        int key = nt_ref(nt, kv[e], "key");
+        if (nt_kind(nt, kv[e]) != NK_AssocNode || key < 0 || nt_kind(nt, key) != NK_SymbolNode) continue;
+        char ivb[300]; snprintf(ivb, sizeof ivb, "@%s", nt_str(nt, key, "value"));
+        m = comp_ivar_index(sci, ivb);
+        v = nt_ref(nt, kv[e], "value");
+      }
+      if (m < 0 || m >= sci->nmembers || sci->ivar_nullable_int[m]) continue;
+      if (sci->ivar_types[m] != TY_INT && sci->ivar_types[m] != TY_FLOAT) continue;
+      if (!nullable_int_value(c, v)) continue;
+      { sci->ivar_nullable_int[m] = 1; comp_touch_class(sci->idx); } changed = 1;
+    }
+  }
+  for (int m = 0; m < sci->nmembers; m++) {
+    if (sci->ivar_nullable_int[m] || (sci->ivar_types[m] != TY_INT && sci->ivar_types[m] != TY_FLOAT)) continue;
+    if (!struct_super_omits(c, su, sci, m)) continue;
+    { sci->ivar_nullable_int[m] = 1; comp_touch_class(sci->idx); } changed = 1;
+  }
+  return changed;
+}
+
 /* The keyword elements of a `with` (or of a `super` that reaches the
    builtin Data#with) that can give a member nil: a nil or nullable value
    under a Symbol key, the same in a Hash literal under `**`. On a boxed
@@ -37174,39 +37219,8 @@ static void mark_nullable_int_locals(Compiler *c) {
         { sci->ivar_nullable_int[m] = 1; comp_touch_class(sci->idx); } changed = 1;
       }
     }
-    /* ... and an explicit `super(k: v)` hands member k the value v, whatever
-       parameter it reads (`super(a: b, b: a)`); `super(x, y)` by position */
-    NT_FOREACH_KIND(nt, NK_SuperNode, su) {
-      Scope *is = comp_scope_of(c, su);
-      if (!is || !is->name || !sp_streq(is->name, "initialize") || is->is_cmethod || is->class_id < 0) continue;
-      int k = is->class_id, sc = -1;
-      for (int hop = 0; k >= 0 && hop < 64; k = c->classes[k].parent, hop++)
-        if (c->classes[k].is_struct || c->classes[k].is_data) { sc = k; break; }
-      if (sc < 0) continue;
-      ClassInfo *sci = &c->classes[sc];
-      int sa = nt_ref(nt, su, "arguments"), san = 0;
-      const int *sav = sa >= 0 ? nt_arr(nt, sa, "arguments", &san) : NULL;
-      for (int x = 0; x < san; x++) {
-        int one = sav[x], kn = 1;
-        const int *kv = &one;
-        if (nt_kind(nt, one) == NK_KeywordHashNode) kv = nt_arr(nt, one, "elements", &kn);
-        else if (x >= sci->nmembers) continue;
-        for (int e = 0; e < kn; e++) {
-          int m = x, v = kv[e];
-          if (kv != &one) {
-            int key = nt_ref(nt, kv[e], "key");
-            if (nt_kind(nt, kv[e]) != NK_AssocNode || key < 0 || nt_kind(nt, key) != NK_SymbolNode) continue;
-            char ivb[300]; snprintf(ivb, sizeof ivb, "@%s", nt_str(nt, key, "value"));
-            m = comp_ivar_index(sci, ivb);
-            v = nt_ref(nt, kv[e], "value");
-          }
-          if (m < 0 || m >= sci->nmembers || sci->ivar_nullable_int[m]) continue;
-          if (!ty_is_int_or_float(sci->ivar_types[m])) continue;
-          if (!nullable_int_value(c, v)) continue;
-          { sci->ivar_nullable_int[m] = 1; comp_touch_class(sci->idx); } changed = 1;
-        }
-      }
-    }
+    /* ... and an explicit `super(...)` (mark_struct_super_nullable) */
+    NT_FOREACH_KIND(nt, NK_SuperNode, su) changed |= mark_struct_super_nullable(c, su);
     /* `super` from a Data's own `with` that no ancestor defines is the
        builtin Data#with (emit_super_data_with): `super(k: v)` hands member
        k the value v, and a bare super hands each keyword parameter that

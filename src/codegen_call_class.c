@@ -6825,39 +6825,38 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
 }
 
 static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTable *nt, int recv, int ci, int mi);
-/* The test that Integer cell g holds v (an sp_RbVal under --int-overflow=promote) */
-static void emit_cell_test(Compiler *c, const LocalVar *g, int v, Buf *b) {
-  buf_printf(b, repr_slot_kind(c, g) == RK_BOXED ? "sp_poly_eq(gv_%s, sp_box_int(%dLL))" : "gv_%s == %dLL", g->name, v);
+/* The test that Integer cell `cell` holds v (an sp_RbVal under --int-overflow=promote) */
+static void emit_cell_test(Compiler *c, const char *cell, int v, Buf *b) {
+  const LocalVar *g = comp_gvar(c, cell + 1);
+  buf_printf(b, g && repr_slot_kind(c, g) == RK_BOXED ? "sp_poly_eq(gv_%s, sp_box_int(%dLL))" : "gv_%s == %dLL", cell + 1, v);
 }
-/* A call a visibility cell guards (CallPlan.vis_cell) or its versions' cells (CallPlan.live_cells),
-   with the cells the plan gives (cplan_top_def_cells): main's def runs where the cells say a public
-   version is live, the call raises the private method's NoMethodError as a closed call does where
-   they say a private one is (emit_vis_refusal_guard, the plan's private arm), and CRuby's undefined
-   method error while none is (emit_undefined_raise). With the def's one version surely live (one),
-   only its visibility cell is read. Answers whether it wrote the call; 0 leaves it to the unguarded
-   form (a cell no emitted code reads) */
+/* A call the cells of main's def guard (CallPlan.vis_cell, .live_cells), with the arms the plan
+   gives (cplan_top_def_cells): main's def runs where the cells say a public version is live, the
+   call raises the private method's NoMethodError as a closed call does where they say a private
+   one is (emit_vis_refusal_guard, the plan's private arm), and CRuby's undefined method error
+   while none is (emit_undefined_raise); with the def's one version surely live, only its
+   visibility cell is read. The settle pass keeps every cell the plan reads (ver_cells_settle).
+   Answers whether it wrote the call; 0 for a plan with no cells */
 static int emit_vis_cell_call(Compiler *c, int id, const CallPlan *p, Buf *b, const NodeTable *nt, int recv, int tm, int boxed) {
-  TopDefCells tc;
-  if (!cplan_top_def_cells(c, id, p, &tc)) return 0;
-  const CplanCells *cs = &tc.cs;
-  const LocalVar *g = tc.one ? comp_gvar(c, cs->vis[0] + 1) : NULL;
-  int live = !tc.one && cplan_cells_testable(c, cs);
-  if ((!g || cplan_cell_dropped(c, g)) && !live) return 0;
+  CplanCells cs;
+  if (!cplan_top_def_cells(c, id, p, &cs)) return 0;
   /* (the tests that a public version is live and that a private one is, each version's cell ored;
      a version only its visibility cell tells is public unless that cell says private, and
      private after) */
   Buf test[2], call, refuse, undef;
   memset(test, 0, sizeof test); memset(&call, 0, sizeof call); memset(&refuse, 0, sizeof refuse); memset(&undef, 0, sizeof undef);
-  for (int k = 0; live && k < cs->n; k++)
+  int vers = 0;
+  for (int k = 0; k < cs.n; k++) vers |= cs.cell[k][0] != 0;
+  for (int k = 0; vers && k < cs.n; k++)
     for (int t = 0; t < 2; t++) {
-      const LocalVar *vg = cs->vis[k][0] ? comp_gvar(c, cs->vis[k] + 1) : NULL;
-      if (vg ? 0 : !cs->ans[k] || t != (cs->ans[k] != core_bit_of_vis(SP_VIS_PUBLIC))) continue;
+      int vg = cs.vis[k][0] != 0;
+      if (vg ? 0 : !cs.ans[k] || t != (cs.ans[k] != core_bit_of_vis(SP_VIS_PUBLIC))) continue;
       if (test[t].len) buf_puts(&test[t], " || ");
       if (vg && !t) buf_puts(&test[t], "(");
-      emit_cell_test(c, comp_gvar(c, cs->cell[k] + 1), cs->val[k], &test[t]);
+      emit_cell_test(c, cs.cell[k], cs.val[k], &test[t]);
       if (vg && !t) {
         buf_puts(&test[t], " && !(");
-        emit_cell_test(c, vg, SP_VIS_PRIVATE, &test[t]);
+        emit_cell_test(c, cs.vis[k], SP_VIS_PRIVATE, &test[t]);
         buf_puts(&test[t], "))");
       }
     }
@@ -6865,15 +6864,15 @@ static int emit_vis_cell_call(Compiler *c, int id, const CallPlan *p, Buf *b, co
      receiver and every argument, in order; each in its own form, its nil kept) */
   int an = 0, args = 0, mark = g_n_argov;
   const int *av = call_args(nt, id, &an);
-  for (int i = 0; live && i < an; i++) args |= subtree_has_side_effect(c, av[i]);
+  for (int i = 0; i < an; i++) args |= subtree_has_side_effect(c, av[i]);
   int held = args || subtree_has_side_effect(c, recv);
   if (held) {
     argov_reserve();
     hold_bind_operand_pre(c, recv);
   }
   for (int i = 0; args && i < an; i++) hold_bind_operand_pre(c, av[i]);
-  int made = (live && !test[0].len ? 1 : emit_root_reopen_call_plain(c, id, &call, nt, recv, c->scopes[tm].class_id, tm)) &&
-             (live && !test[1].len ? 1 : emit_vis_refusal_guard(c, id, &refuse)) && (!live || emit_undefined_raise(c, id, &undef));
+  int made = (vers && !test[0].len ? 1 : emit_root_reopen_call_plain(c, id, &call, nt, recv, c->scopes[tm].class_id, tm)) &&
+             (vers && !test[1].len ? 1 : emit_vis_refusal_guard(c, id, &refuse)) && (!vers || emit_undefined_raise(c, id, &undef));
   if (held) view_unbind(mark);
   /* (a send's fallback arm answers boxed, as the refusals' dead values are: the call fits the
      node's slot, boxed when that is not; a yielding one's proc form answers boxed already) */
@@ -6883,7 +6882,7 @@ static int emit_vis_cell_call(Compiler *c, int id, const CallPlan *p, Buf *b, co
     free(call.p);
     call = bx;
   }
-  if (made && live) {
+  if (made && vers) {
     buf_puts(b, "(");
     if (test[0].len) buf_printf(b, "(%s) ? %s : ", test[0].p, call.p);
     if (test[1].len) buf_printf(b, "(%s) ? %s : ", test[1].p, refuse.p);
@@ -6891,7 +6890,7 @@ static int emit_vis_cell_call(Compiler *c, int id, const CallPlan *p, Buf *b, co
   }
   else if (made) {
     buf_puts(b, "(");
-    emit_cell_test(c, g, SP_VIS_PRIVATE, b);
+    emit_cell_test(c, cs.vis[0], SP_VIS_PRIVATE, b);
     buf_printf(b, " ? %s : %s)", refuse.p, call.p);
   }
   free(test[0].p); free(test[1].p); free(call.p); free(refuse.p); free(undef.p);

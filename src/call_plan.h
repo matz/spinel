@@ -1814,10 +1814,6 @@ int cplan_class_answers_ahead_of_object(Compiler *c, int call, int k, const char
    dependencies (a class's method_missing, its chain), so a type that
    rests on its answer is asked again when they move. */
 int cplan_root_closed(Compiler *c, int id, int *vis);
-/* The method call id's lookup meets where cplan_root_closed asks it: the closed one, or one
-   whose visibility, or whether its def has run, only the run tells (where the call raises, or
-   runs it); -1 for any other call. What the call answers, where it answers */
-int cplan_root_met(Compiler *c, int id);
 /* The private arm of a call a visibility cell guards (CallPlan.vis_cell): the def's scope, and
    SP_VIS_PRIVATE in *vis, as cplan_root_closed answers a call closed to its receiver; -1 for any
    other call. The refusal the guard raises where the cell says private is the closed call's */
@@ -2107,16 +2103,16 @@ int cplan_cmethod_presence(Compiler *c, int id, int cls, const char *name, int m
 int cplan_presence_cells(Compiler *c, int id, int cls, unsigned side, const char *name, int mask, CplanCells *out);
 /* Does every version of cs answer as none live does (els), each known now: the answer reads no cell */
 int cplan_cells_fixed(const CplanCells *cs);
-/* Do the cells hold Integer slots the run-time test reads (repr_slot_kind), each visibility cell kept? */
+/* Do the cells hold Integer slots the run-time test reads (repr_slot_kind), each visibility cell kept?
+   (An arm with no version cell, cell[k] empty, tests none.) */
 int cplan_cells_testable(Compiler *c, const CplanCells *cs);
 /* The cells call `call` reads of main's def of its name where its plan p binds the def with only
    the run to tell the def's version or visibility there (CallPlan.vis_cell, .live_cells; the call
    plan's cplan_top_cells_at decides which), in the history's order: cs.ans[k] the visibility of
    version k while it is live (core_bit_of_vis; 0 for an undef), or cs.vis[k] the visibility cell
-   that tells it; one, where the def's one version has surely run, so the call tests no version
-   cell. 1 with them in *out, 0 for a plan that reads none */
-typedef struct TopDefCells { int one; CplanCells cs; } TopDefCells;
-int cplan_top_def_cells(Compiler *c, int call, const CallPlan *p, TopDefCells *out);
+   that tells it; no version cell (cs.cell[k] empty) for the def's one version where it has surely
+   run. 1 with them in *out, 0 for a plan that reads none */
+int cplan_top_def_cells(Compiler *c, int call, const CallPlan *p, CplanCells *out);
 /* The answers of presence reader id by the classes its receiver may be,
    where the version cells answer for one of them: a respond_to? of a
    literal Symbol with a literal include_all on an instance (receiver

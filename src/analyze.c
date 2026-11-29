@@ -2829,6 +2829,16 @@ else {
     int om = oc >= 0 && on_obj ? call_target(c, id, oc, name, 0, NULL) : -1;
     if (om >= 0 && c->scopes[om].yields && c->scopes[om].class_id == oc && (mi < 0 || mi == om)) return 1;
   }
+  /* A top-level def the plan binds to an explicit receiver, or a send falls
+     back to, takes the block as a real proc where it yields (its proc form:
+     emit_reopen_block_call) or keeps it (a version entry's), so the block's
+     captures need cells */
+  if (recv >= 0) {
+    const CallPlan tp = cplan_user_fresh(c, id);
+    int tm = tp.send_fallback >= 0 ? tp.send_fallback : cplan_root_reopen_call(c, id, &tp) ? tp.mi : -1;
+    const Scope *ts = tm >= 0 ? &c->scopes[tm] : NULL;
+    if (ts && ts->class_id < 0 && (ts->yields || (ts->blk_param && ts->blk_param[0]))) return 1;
+  }
   if (mi < 0) return 0;
   Scope *m = &c->scopes[mi];
   /* `Y.new { }` on a cycle of constructors (`Y.new` in Y's own yielding
@@ -35897,10 +35907,9 @@ static int pf_scope_named(Compiler *c, const Scope *src, const char *name) {
 /* The yielding top-level defs called as functions outside a switch on
    self's class, marked in a table of the n0 scopes there are (the caller
    frees it): by a call on an explicit receiver the plan answers as a
-   reopening's, or falls back to where no class arm takes the receiver
-   (CallPlan.send_fallback, a call on self's too, and one on self its
-   versions' cells guard, CallPlan.live_cells), or by a super whose chain
-   ends at one. */
+   reopening's (a public_send's on self too), or falls back to where no
+   class arm takes the receiver (CallPlan.send_fallback), or by a super
+   whose chain ends at one. */
 static char *pf_top_receiver_versions(Compiler *c, int n0) {
   const NodeTable *nt = c->nt;
   char *mark = calloc(n0 > 0 ? (size_t)n0 : 1, 1);
@@ -35920,7 +35929,6 @@ static char *pf_top_receiver_versions(Compiler *c, int n0) {
     if (tm < 0 || !c->scopes[tm].name || !anh_has(&yielding, c->scopes[tm].name)) continue;
     const CallPlan p = cplan_user_fresh(c, id);
     if (p.send_fallback >= 0 && p.send_fallback < n0 && c->scopes[p.send_fallback].yields) mark[p.send_fallback] = 1;
-    if (nt_kind(nt, recv) == NK_SelfNode && !p.live_cells) continue;
     if (p.mi >= 0 && p.mi < n0 && cplan_root_reopen_call(c, id, &p) && c->scopes[p.mi].class_id < 0) mark[p.mi] = 1;
   }
   /* and a super whose chain ends at one: its method may run as a function

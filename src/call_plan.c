@@ -883,14 +883,8 @@ static int cplan_top_vis_at(Compiler *c, int call, const char *name) {
      the def ran before it and may not run again) */
   if (vis < 0 && (placed || !cplan_root_def_ran(c, call, -1, name))) {
     /* (the version's own arm visibility, where the record proves it for
-       the one version; none where the versions' cells tell the runs
-       before and after the def apart, cplan_top_live; else, for a
-       public_send on self that may run ahead of the def, the one that
-       closes the call, as it closed the call on main) */
+       the one version) */
     int lv = cplan_top_def_surely_live(c, call, name) ? cplan_top_lone_vis(c, name, NULL) : -2;
-    if (lv == -2 && nt_kind(c->nt, nt_ref(c->nt, call, "receiver")) == NK_SelfNode && nt_str(c->nt, call, "vis_enforce") &&
-        (cplan_top_live(c, call, name) ||
-         ((lv = cplan_top_lone_vis(c, name, NULL)) != SP_VIS_PRIVATE && lv != SP_VIS_PROTECTED))) lv = -2;
     return lv >= 0 ? lv : -1;
   }
   ElabVersion vs[8];
@@ -912,22 +906,12 @@ static int cplan_top_vis_at(Compiler *c, int call, const char *name) {
    (CallPlan.live_cells: main's history alone, with no reopened Object's twin, each version public or
    private where its arm takes it, cplan_top_live_arms), and a target that runs the live one: the
    version entry, or the history's one def? Not where the def has surely run, nor past a `&.`'s nil
-   test (emit_object_reopen_vis_refusal's), nor with a splat, keywords or a block argument, which the
-   guard does not hold (emit_vis_cell_call), nor for a name Object's builtin surface answers in
-   public (Kernel's yield_self, which cplan_root_top_def finds ahead of the def), nor with a block
-   the target's proc cannot hold (cplan_block_proc_holds): there the call keeps the record's
-   answer. */
-/* Can call `call`'s literal block, which target scope m takes as a proc (its proc form, or
-   a real &block), be one? Not where it reads or writes a local from outside it
-   (an_block_captures): no capture pass celled it for this call (a block of an iterator's,
-   `map { |i| o.f { i } }`), and the proc refuses. (A local some other proc cells would do,
-   but the passes that place the cells ask before the captures are known.) */
-static int cplan_block_proc_holds(Compiler *c, int call, const Scope *m) {
-  const NodeTable *nt = c->nt;
-  int blk = nt_ref(nt, call, "block");
-  return nt_kind(nt, blk) != NK_BlockNode || !(m->yields || (m->blk_param && m->blk_param[0])) ||
-         !an_block_captures(nt, blk, 0);
-}
+   test (emit_object_reopen_vis_refusal's), nor with a splat or keywords, which the guard does not
+   hold (emit_vis_cell_call; a block argument, `&b`, is the call's block, which each arm passes on),
+   nor for a name Object's builtin surface answers in public (Kernel's yield_self, which
+   cplan_root_top_def finds ahead of the def): there the call keeps the record's answer. (A
+   literal block goes to the version's proc form, its captures celled for the call:
+   a_call_lifts_block.) */
 static int cplan_top_live(Compiler *c, int call, const char *name) {
   const NodeTable *nt = c->nt;
   CplanCells cs;
@@ -940,37 +924,28 @@ static int cplan_top_live(Compiler *c, int call, const char *name) {
     if (cs.ans[k] == core_bit_of_vis(SP_VIS_PROTECTED)) return 0;
     defs += cs.ans[k] != 0 || cs.vis[k][0];
   }
-  return tm >= 0 && (defs < 2 || c->scopes[tm].entry == ENTRY_DISPATCH || c->scopes[tm].entry == ENTRY_NAMED) &&
-         cplan_block_proc_holds(c, call, &c->scopes[tm]);
+  return tm >= 0 && (defs < 2 || c->scopes[tm].entry == ENTRY_DISPATCH || c->scopes[tm].entry == ENTRY_NAMED);
 }
 /* Where only the run tells call `call` the visibility of main's def `name` (cplan_top_vis_at's -1):
    the cells the call reads instead, for a caller that takes them. Where the record cannot place
    the def ahead of the call or after it, its versions' cells (*live, cplan_top_live); else, where
    the def is main's only version, which has surely run where the call does, with a word that only
    the run orders against the call, its visibility cell (*cell, the history cell + 1:
-   cplan_top_lone_vis), but not for a call whose operands have an effect (the guard's two arms
-   would each run them: the receiver is held first), nor one with a block. 0 for none. */
+   cplan_top_lone_vis). 0 for none. */
 static int cplan_top_cells_at(Compiler *c, int call, const char *name, int *cell, int *live) {
-  const NodeTable *nt = c->nt;
   if (live && (*live = cplan_top_live(c, call, name))) return 1;
   int cl = -1;
-  if (!cell || cplan_top_lone_vis(c, name, &cl) != -1 || cl < 0 || !cplan_top_def_surely_live(c, call, name) ||
-      nt_ref(nt, call, "block") >= 0) return 0;
-  int an = 0; const int *av = call_args(nt, call, &an);
-  for (int i = 0; i < an; i++) if (subtree_has_side_effect(c, av[i])) return 0;
+  if (!cell || cplan_top_lone_vis(c, name, &cl) != -1 || cl < 0 || !cplan_top_def_surely_live(c, call, name)) return 0;
   *cell = cl + 1;
   return 1;
 }
 /* See call_plan.h. */
-int cplan_top_def_cells(Compiler *c, int call, const CallPlan *p, TopDefCells *out) {
-  out->one = 0;
-  if (p->live_cells) return cplan_top_live_arms(c, nt_str(c->nt, call, "name"), &out->cs);
+int cplan_top_def_cells(Compiler *c, int call, const CallPlan *p, CplanCells *out) {
+  if (p->live_cells) return cplan_top_live_arms(c, nt_str(c->nt, call, "name"), out);
   if (p->vis_cell <= 0) return 0;
-  out->one = 1;
-  out->cs.n = 1;
-  out->cs.cell[0][0] = 0;
-  out->cs.ans[0] = 0;
-  ver_vis_cell_name(p->vis_cell - 1, out->cs.vis[0]);
+  memset(out, 0, sizeof *out);
+  out->n = 1;
+  ver_vis_cell_name(p->vis_cell - 1, out->vis[0]);
   return 1;
 }
 /* The live version of the top-level def `name` that call `call`, which has
@@ -6410,9 +6385,9 @@ int root_reopen_defines(Compiler *c, int id, const char *qm) {
    --int-overflow=promote, compared as the entry's arms compare it)? */
 int cplan_cells_testable(Compiler *c, const CplanCells *cs) {
   for (int i = 0; i < cs->n; i++) {
-    LocalVar *g = comp_gvar(c, cs->cell[i] + 1);
+    LocalVar *g = cs->cell[i][0] ? comp_gvar(c, cs->cell[i] + 1) : NULL;
     ReprKind k = g ? repr_slot_kind(c, g) : RK_NONE;
-    if (k != RK_SCALAR && k != RK_BOXED) return 0;
+    if (cs->cell[i][0] && k != RK_SCALAR && k != RK_BOXED) return 0;
     LocalVar *v = cs->vis[i][0] ? comp_gvar(c, cs->vis[i] + 1) : NULL;
     if (cs->vis[i][0] && (!v || (repr_slot_kind(c, v) != RK_SCALAR && repr_slot_kind(c, v) != RK_BOXED) || cplan_cell_dropped(c, v))) return 0;
   }
@@ -13960,9 +13935,8 @@ int cplan_guard_closed(Compiler *c, int id, int *vis) {
   if (vis) *vis = SP_VIS_PRIVATE;
   return mi;
 }
-/* cplan_root_closed, and with untold cplan_root_met: a method whose visibility or def only the
-   run tells is met as well */
-static int cplan_root_meets(Compiler *c, int id, int *vis, int untold) {
+/* See call_plan.h. */
+int cplan_root_closed(Compiler *c, int id, int *vis) {
   const NodeTable *nt = c->nt;
   const char *name = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
   int recv = name ? nt_ref(nt, id, "receiver") : -1;
@@ -14010,14 +13984,10 @@ static int cplan_root_meets(Compiler *c, int id, int *vis, int untold) {
      closes the call to the program's root method behind it too */
   if (mi < 0 && (v == SP_VIS_PRIVATE || v == SP_VIS_PROTECTED))
     mi = cplan_root_method(c, id, core_class_name(CORE_OBJECT), name, NULL);
-  if (mi < 0 || (v != SP_VIS_PRIVATE && v != SP_VIS_PROTECTED && !(untold && v == -1))) return -1;
+  if (mi < 0 || (v != SP_VIS_PRIVATE && v != SP_VIS_PROTECTED)) return -1;
   if (vis) *vis = v;
   return mi;
 }
-/* See call_plan.h. */
-int cplan_root_closed(Compiler *c, int id, int *vis) { return cplan_root_meets(c, id, vis, 0); }
-/* See call_plan.h. */
-int cplan_root_met(Compiler *c, int id) { return cplan_root_meets(c, id, NULL, 1); }
 
 /* See call_plan.h. */
 int cplan_top_def_vis(Compiler *c, int call, const char *name) {
@@ -17330,14 +17300,15 @@ void ver_cells_settle(Compiler *c) {
     if (!g || !g->ver_cell || !(ver_scope_written(in) || (makes && in->entry != ENTRY_NONE))) continue;
     if (k != NK_GlobalVariableWriteNode || !nt_int(nt, id, "ver_cell", 0) || !an_node_dropped(c, id)) ver_cell_keep(c, nm);
   }
-  /* (a call its versions' cells guard, CallPlan.live_cells, reads them where it is in a scope the C writes) */
+  /* (a call the cells of main's def guard, CallPlan.vis_cell, .live_cells, reads them where it is in a
+     scope the C writes: cplan_top_def_cells) */
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    TopDefCells tc;
+    CplanCells cs;
     const CallPlan p = any && nt_ref(nt, id, "receiver") >= 0 && ver_scope_written(comp_scope_of(c, id)) ? cplan_user(c, id) : (CallPlan){ .mi = -1 };
-    if (p.mi < 0 || !p.live_cells || !cplan_top_def_cells(c, id, &p, &tc)) continue;
-    for (int i = 0; i < tc.cs.n; i++) {
-      ver_cell_keep(c, tc.cs.cell[i]);
-      if (tc.cs.vis[i][0]) ver_cell_keep(c, tc.cs.vis[i]);
+    if ((p.mi < 0 && p.send_fallback < 0) || !cplan_top_def_cells(c, id, &p, &cs)) continue;
+    for (int i = 0; i < cs.n; i++) {
+      if (cs.cell[i][0]) ver_cell_keep(c, cs.cell[i]);
+      if (cs.vis[i][0]) ver_cell_keep(c, cs.vis[i]);
     }
   }
   /* (a guarded call's cell: kept where the call is in a scope the C writes) */

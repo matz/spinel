@@ -13555,7 +13555,8 @@ static int lr_frame_builder(const NodeTable *nt, int frame) {
    finds it, so only the guards ahead of any statement of the hook that
    calls anything (an include ahead of the guard may bring the method, a
    call may define it) are answered; the ones after such a statement stay
-   conditions. */
+   conditions, as do the guards of a hook a statement fires among other
+   modules' (`include A, B`: B's hook runs first). */
 static void lr_hook_guard_fold_stmt(Compiler *c, int s, const char *param, int cls, LoadPoint p) {
   NodeTable *nt = (NodeTable *)c->nt;
   NodeKind k = nt_kind(nt, s);
@@ -13657,7 +13658,13 @@ static void lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Lo
   if (hb < 0) return;   /* an empty hook: nothing to run */
   int clone = nt_clone_subtree(nt, hb);
   if (clone < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  lr_hook_guard_fold(c, clone, param, v->cls, p);   /* (before the parameter's reads become the class's name) */
+  /* (a statement that mixes in several modules fires their hooks in turn,
+     the last module's first, before the walk records any: a guard of one may
+     ask after another's include, so only a lone module's hook is folded;
+     before the parameter's reads become the class's name) */
+  int ma = nt_ref(nt, node, "arguments"), mn = 0;
+  const int *mv = ma >= 0 ? nt_arr(nt, ma, "arguments", &mn) : NULL;
+  if (mv && mn == 1 && nt_kind(nt, mv[0]) != NK_SplatNode) lr_hook_guard_fold(c, clone, param, v->cls, p);
   InclSubst is = { param, NULL, v->arg, hdr, base };
   incl_subst(c, nt, clone, &is, 1);
   const char *hl = nt_str(nt, dn, "locals");

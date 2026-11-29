@@ -69,3 +69,26 @@ end
 
 p Sown.new.m
 p Sown.ancestors.include?(Seeded::Fallback)
+
+# A statement that mixes in several modules fires the last one's hook
+# first: B's include brings m before A's guard asks, so the guard stays a
+# condition the run answers.
+module Pair
+  module A
+    def self.included(base)
+      base.include Seeded::Fallback unless base.method_defined?(:m)
+    end
+  end
+  module B
+    def self.included(base)
+      base.include Seeded::Seed
+    end
+  end
+end
+
+class Both
+  include Pair::A, Pair::B
+end
+
+p Both.ancestors.include?(Seeded::Fallback)
+p Both.new.m

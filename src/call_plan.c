@@ -14636,7 +14636,10 @@ static int ver_end_mm_arms(Compiler *c, int cls, int sg, const char *name, int a
   const int *ds = !sg && cplan_mm_method(c, -1, cls, sg) < 0 ? comp_descendants(c, cls, &nd) : NULL;
   for (int i = nd - 1; i >= 0; i--) {
     int own = c->classes[ds[i]].unreferenced ? -1 : cplan_mm_method(c, -1, ds[i], 0);
-    int test = own >= 0 ? disp_self_class_is(c, ds[i]) : -1;
+    /* (nor one whose super the compiler does not follow, a module's or one with keywords or `...`: the split does
+       not run it either (mm_chain 0), and the error the receiver gets is the one that super raises where the hook
+       answers nothing else) */
+    int test = own >= 0 && mm_chain(c, own) ? disp_self_class_is(c, ds[i]) : -1;
     if (test < 0) continue;
     /* (a method_missing that takes a block parameter has no function of its own where the block is only called: no
        dispatch arm, and nothing to call, so it is no answer either) */

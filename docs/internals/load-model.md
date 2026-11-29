@@ -996,7 +996,8 @@ which tests the prepend's cell first. Where nothing lies behind it, the else
 arm is what a call that meets no version made gets: the receiver's
 `method_missing`, or NoMethodError. A subclass's own `method_missing`
 answers its receivers where the class has none (tested by the receiver's
-class), and a class that has one answers every receiver but those of a
+class; one the split would run, `mm_chain`: not one whose `super` the
+compiler does not follow, a module's or one with keywords or `...`), and a class that has one answers every receiver but those of a
 subclass that defines its own (the dispatch of the arm). A subclass whose
 `method_missing` a method body defines, and every subclass where the call
 hands a block (a `method_missing` only subclasses define cannot take one:

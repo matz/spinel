@@ -7492,6 +7492,9 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
             { *out = h != TY_UNKNOWN ? h : TY_POLY_POLY_HASH; return 1; }
           }
         }
+        /* a block value no pair literal: its pairs are taken apart at run
+           time, any kind of key */
+        if (last >= 0) { *out = TY_POLY_POLY_HASH; return 1; }
       }
       { *out = TY_SYM_POLY_HASH; return 1; }
     }

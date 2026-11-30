@@ -5976,7 +5976,21 @@ sp_RbVal sp_poly_arr_values_at(sp_RbVal v, sp_PolyArray *idx) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_MATCHDATA && v.v.p) {
     SP_GC_ROOT_RBVAL(v); SP_GC_ROOT(idx);
     sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
-    for (sp_int i = 0; idx && i < idx->len; i++) sp_PolyArray_push(out, sp_poly_md_group((sp_MatchData *)v.v.p, idx->data[i]));
+    sp_int glen = ((sp_MatchData *)v.v.p)->ncap;
+    for (sp_int i = 0; idx && i < idx->len; i++) {
+      /* a Range selects the run of groups it covers, as Array#values_at's */
+      if (idx->data[i].tag == SP_TAG_OBJ && idx->data[i].cls_id == SP_BUILTIN_RANGE && idx->data[i].v.p) {
+        sp_Range r = *(sp_Range *)idx->data[i].v.p;
+        sp_int f = r.nobeg ? 0 : r.first;
+        if (f < 0) f += glen;
+        if (f < 0) sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_poly_inspect(idx->data[i])));
+        sp_int l = r.noend ? glen - 1 : ((r.last < 0 ? r.last + glen : r.last) - (r.excl ? 1 : 0));
+        for (sp_int k = f; k <= l; k++)
+          sp_PolyArray_push(out, k < glen ? sp_poly_md_group((sp_MatchData *)v.v.p, sp_box_int(k)) : sp_box_nil());
+        continue;
+      }
+      sp_PolyArray_push(out, sp_poly_md_group((sp_MatchData *)v.v.p, idx->data[i]));
+    }
     return sp_box_poly_array(out);
   }
   sp_poly_coll_chk(v, "values_at");

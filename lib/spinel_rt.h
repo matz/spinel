@@ -6072,9 +6072,25 @@ static sp_RbVal sp_poly_encoding(sp_RbVal v) {
    encoding here is ASCII-compatible. The String operand is read first for
    its coderange whichever side it is on, while each encoding keeps its
    side, as CRuby's does. */
+/* The encoding of a Symbol's whole name: US-ASCII when every byte is ASCII,
+   UTF-8 otherwise. The name is read by its length, so a NUL inside it ends
+   nothing (`:"a\0é"` is UTF-8). */
+static const char *sp_sym_name_encoding(sp_sym id) {
+  const char *s = sp_sym_to_s(id);
+  size_t n = sp_str_byte_len(s);
+  for (size_t i = 0; i < n; i++) if ((unsigned char)s[i] >= 0x80) return sp_encoding_utf8().name;
+  return sp_encoding_us_ascii().name;
+}
+/* The UTF-16 and UTF-32 families are not ASCII-compatible: an operand of
+   theirs concatenates with no other encoding's (Encoding.find hands them
+   out) */
+static int sp_enc_name_ascii_compat(const char *n) {
+  return !(strncmp(n, "UTF-16", 6) == 0 || strncmp(n, "UTF-32", 6) == 0);
+}
 static const char *sp_enc_compat_name(sp_RbVal v, int *isstr) {
   *isstr = 0;
   if (v.tag == SP_TAG_ENCODING) return v.v.s;
+  if (v.tag == SP_TAG_SYM) return sp_sym_name_encoding((sp_sym)v.v.i);
   if (sp_rbval_is_string(v)) { *isstr = 1; const char *s = sp_rbval_string_bytes(v); return sp_str_is_binary(s ? s : sp_str_empty) ? sp_encoding_binary().name : sp_encoding_utf8().name; }
   if (v.tag == SP_TAG_SYM || (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p)) {
     sp_RbVal e = sp_poly_encoding(v);
@@ -6094,6 +6110,7 @@ static SP_UNUSED sp_RbVal sp_encoding_compatible(sp_RbVal o1, sp_RbVal o2) {
   if (s2 == NULL) s2 = sp_str_empty;
   if (isstr2 && sp_str_byte_len(s2) == 0) return r1;
   if (isstr1 && isstr2 && sp_str_byte_len(s1) == 0) return sp_str_ascii_only(s2) ? r1 : r2;
+  if (!sp_enc_name_ascii_compat(e1) || !sp_enc_name_ascii_compat(e2)) return sp_box_nil();
   if (!isstr2 && strcmp(e2, sp_encoding_us_ascii().name) == 0) return r1;
   if (!isstr1 && strcmp(e1, sp_encoding_us_ascii().name) == 0) return r2;
   if (!isstr1) { const char *t = s1; s1 = s2; s2 = t; int ti = isstr1; isstr1 = isstr2; isstr2 = ti; }

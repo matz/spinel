@@ -38,3 +38,11 @@ c(b, "")
 s = ["x", "é".b][ARGV.size]
 c(s, "y")
 c(s.encoding, "z".encoding)
+
+# ...a non-ASCII-compatible encoding concatenates with nothing, and a
+# Symbol's whole name decides its encoding, a NUL inside it ending nothing
+c("a", Encoding.find("UTF-16LE"))
+c(Encoding.find("UTF-32BE"), "a")
+c(Encoding.find("UTF-16LE"), Encoding.find("UTF-16LE"))
+c(:"a\0é", Encoding::BINARY)
+c(:"a\0b", "x".b)

@@ -19619,6 +19619,20 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
       emit_boxed(c, recv, b); buf_puts(b, ", "); emit_boxed(c, argv[0], b); buf_puts(b, ")");
       return 1;
     }
+    /* `+`, `-`, `*` or `/` on a value whose class has none (an Exception, a
+       Range, a Regexp, a Proc): CRuby's NoMethodError where the call runs,
+       whatever the operand */
+    if (argc == 1 && (is_add_sub_mul(name) || sp_streq(name, "/")) &&
+        (rt == TY_EXCEPTION || rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE ||
+         rt == TY_REGEX || rt == TY_PROC) &&
+        !user_defines_or_reads(c, name)) {
+      int tr = ++g_tmp, ta = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_boxed(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tr, ta); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, 1, &_t%d)); %s; })",
+                 ta, name, tr, ta, raise_tail_value_c(c, comp_ntype(c, id)));
+      return 1;
+    }
     /* Re-derive result type when cache may be stale due to block-param widening */
     TyKind eff_res = res;
     if (eff_res != TY_INT && eff_res != TY_FLOAT && eff_res != TY_BIGINT) {

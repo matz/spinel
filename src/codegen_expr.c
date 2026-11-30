@@ -6778,10 +6778,13 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
       Scope *nsc = comp_scope_of(c, tv[ti]);
       LocalVar *nlv = nsc ? scope_local(nsc, tnm) : NULL;
       int one_to = nlv && (nlv->type == TY_STRING || nlv->type == TY_STRBUF);
+      /* (a local that also holds another kind is boxed: the capture, or nil) */
+      int boxed = nlv && nlv->type == TY_POLY;
       if (one_to) buf_printf(b, "lv_%s = SP_STR_TO(lv_%s, sp_re_named_capture(sp_re_pat_%d, ", rename_local(tnm), rename_local(tnm), reidx);
+      else if (boxed) buf_printf(b, "lv_%s = sp_box_nullable_str_new(sp_re_named_capture(sp_re_pat_%d, ", rename_local(tnm), reidx);
       else buf_printf(b, "lv_%s = sp_re_named_capture(sp_re_pat_%d, ", rename_local(tnm), reidx);
       emit_str_literal(b, nt_wname(nt, tv[ti]));   /* the group is named as the program wrote it */
-      buf_puts(b, one_to ? ")); " : "); ");
+      buf_puts(b, one_to || boxed ? ")); " : "); ");
     }
     buf_printf(b, "_t%d; })", t);
     return;

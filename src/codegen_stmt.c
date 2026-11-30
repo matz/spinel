@@ -18586,6 +18586,16 @@ static int masgn_call_store(Compiler *c, int tgt, const char *val, TyKind vt, in
   }
   int vn = av[an - 1];
   int boxed = !val || vt == TY_NIL || vt == TY_VOID || vt == TY_UNKNOWN;
+  /* a value text longer than a bound node's slot holds (a parenthesized
+     sequence on the right) is held in a temp of its own first */
+  Buf hold; memset(&hold, 0, sizeof hold);
+  if (!boxed && val_t <= 0 && strlen(val) >= ARGOV_TEXT_LEN - 1) {
+    val_t = ++g_tmp;
+    emit_indent(&hold, indent); emit_ctype(c, vt, &hold);
+    buf_printf(&hold, " _t%d = %s;", val_t, val);
+    if (needs_root(vt)) { buf_puts(&hold, " "); emit_gc_root_tmp(c, vt, val_t, &hold); }
+    buf_puts(&hold, "\n");
+  }
   int vr = view_push(c, recv, comp_ntype(c, recv) == TY_UNKNOWN ? TY_POLY : comp_ntype(c, recv));
   int rb = recv_tmp >= 0 ? view_bind_temp(recv, recv_tmp) : -1;
   int kv = an == 2 ? view_push(c, av[0], repr_of(c, av[0]).as_ty) : -1;
@@ -18598,8 +18608,8 @@ static int masgn_call_store(Compiler *c, int tgt, const char *val, TyKind vt, in
   Buf out; memset(&out, 0, sizeof out);
   int handled = !vis_only || emit_vis_refusal(c, call, &out);
   if (!vis_only) emit_expr(c, call, &out);
-  if (handled) { emit_indent(b, indent); buf_puts(b, out.p); buf_puts(b, ";\n"); }
-  free(out.p);
+  if (handled) { if (hold.p) buf_puts(b, hold.p); emit_indent(b, indent); buf_puts(b, out.p); buf_puts(b, ";\n"); }
+  free(out.p); free(hold.p);
   view_unbind(vb); view_pop(c, vv);
   if (kb >= 0) view_unbind(kb);
   if (kv >= 0) view_pop(c, kv);

@@ -58,6 +58,8 @@
 
 #include "analyze_internal.h"
 #include "builtin_names.h"
+#include "call_plan.h"
+#include "holder.h"
 
 typedef struct {
   Compiler *c;
@@ -430,7 +432,14 @@ void an_const_presence(Compiler *c) {
   for (int id = 0; id < nt->count; id++) {
     const char *rn = cw_read_name(nt, id), *cn = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
     LocalVar *lv = rn && !cw_path_target(&w, id) ? comp_const(c, rn) : NULL;
-    int listed = cn && is_constants_list_name(cn), computed = cn && !rn && is_const_query_name(cn) && nt_ref(nt, id, "arguments") >= 0;
+    /* (a send lists as the call it sends; one of a computed name onto self in a class body may send `constants`,
+       and the dynamic send's arm, made after this pass, lists at the send's point) */
+    const char *sn = cn ? call_sent_name(nt, id, NULL) : NULL;
+    int rv = cn ? nt_ref(nt, id, "receiver") : -1;
+    const Scope *ss = cn && !sn ? comp_scope_of(c, id) : NULL;
+    int body_send = ss && !ss->name && is_send_family(cn) && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) && holder_cbody(c, id) >= 0;
+    int listed = cn && (sn ? is_constants_list_name(sn) : body_send),
+        computed = cn && !rn && is_const_query_name(cn) && nt_ref(nt, id, "arguments") >= 0;
     /* `A.const_defined?(:X)` with X keyed by owner only (A__X, B__X: two
        modules own an X) asks the slot A's chain finds; a receiver known
        only at run time asks each constant of that leaf */

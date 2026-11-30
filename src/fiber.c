@@ -185,6 +185,25 @@ static sp_RbVal fx_toenum_step(void *ctx, int argc, sp_RbVal *argv) {
    (#<Enumerator: io:each_line(chomp: true)>); an empty set is no
    argument, as `**{}` passes none. Also the Enumerator of a builtin
    iterator with no block (IO#each_line, global.c). */
+/* each with a block on an Enumerator of to_enum: the method of the
+   receiver with that block, as Enumerator#each calls it. The answer of
+   the method is the answer of the call (`a.to_enum.each { }` is a). */
+static int fx_toenum_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out) {
+  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_ENUMERATOR || !r.v.p) return 0;
+  const sp_Enumerator *e = (const sp_Enumerator *)r.v.p;
+  if (e->gen != fx_fiber_body || !e->gen_cap) return 0;
+  FxFiberData *d = (FxFiberData *)e->gen_cap;
+  if (d->kind != FX_FIB_TOENUM) return 0;
+  SP_GC_ROOT(d);
+  sp_PolyArray *args = sp_PolyArray_new();
+  SP_GC_ROOT(args);
+  for (sp_int i = 0; d->args && i < d->args->len; i++) sp_PolyArray_push(args, d->args->data[i]);
+  if (d->kw) L.kwhash = args->data[args->len - 1].v.p;
+  *out = fx_send_b(d->recv, d->meth, (int)args->len, args->data, blk);
+  L.kwhash = NULL;
+  return 1;
+}
+
 static sp_RbVal fx_to_enum(sp_RbVal recv, int argc, sp_RbVal *argv) {
   SP_GC_ROOT_RBVAL(recv);
   /* a String of the heap: the scan of d marks it */

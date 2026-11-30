@@ -37,12 +37,24 @@ static int fx_is_hash(sp_RbVal v) {
 /* The caller roots s->src. A typed Hash gives a poly copy, which the
    caller must root through s->hash when it allocates. */
 /* What each { } answers: the receiver, or for an Enumerator made from a
-   value (`4.times`) that value. A generator would run again, so it answers
-   itself. */
+   value (`4.times`, `[1, 2].each`) that value, as the walk of the runtime
+   answers it (sp_enum_walk_result). A generator would run again, so it
+   answers itself, and so does an Enumerator of a method that answers by
+   the values of its block (a stored `a.map`) and an arithmetic sequence
+   (`1.step(5, 2)`). */
 static sp_RbVal fx_each_answer(sp_RbVal r) {
   if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_ENUMERATOR || !r.v.p) return r;
   const sp_Enumerator *e = (const sp_Enumerator *)r.v.p;
-  return !e->gen && e->has_src ? e->source : r;
+  if (e->gen || !(e->has_src || e->source.tag != SP_TAG_NIL)) return r;
+  static const char *const by_block[] = { "select", "filter", "find_all", "reject", "map", "collect",
+                                          "flat_map", "collect_concat", "filter_map", "sort_by", "min_by",
+                                          "max_by", "group_by", "partition", "find", "detect", "find_index",
+                                          "sum", "count", NULL };
+  for (int k = 0; e->meth && by_block[k]; k++)
+    if (!strcmp(e->meth, by_block[k])) return r;
+  /* the label of a sequence holds its arguments: "step(5, 2)", "%(2)" */
+  if (e->meth && (!strncmp(e->meth, "step", 4) || e->meth[0] == '%')) return r;
+  return e->source;
 }
 
 static int fx_seq_open(sp_RbVal r, FxSeq *s) {
@@ -520,7 +532,9 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   }
   if (argc == 0 && (FX_IS("each") || FX_IS("each_entry") || (s.hash && FX_IS("each_pair")))) {
     while (fx_seq_next(&s, &v)) { fx_y1(blk, v); FX_STOP(); }
-    *out = fx_each_answer(r);
+    /* each_entry is a method of Enumerable: it answers its receiver, an
+       Enumerator too */
+    *out = FX_IS("each_entry") ? r : fx_each_answer(r);
     return 1;
   }
   /* each_with_index, and Enumerator#with_index(offset) */
@@ -970,10 +984,11 @@ static int fx_str_iter(sp_RbVal r, const char *name, int argc, const FxBlock *bl
     *out = r;
     return 1;
   }
-  /* read the bytes again after each block call, which can collect */
-  for (size_t i = 0; i < strlen(sp_poly_recv_s(r, name));) {
+  /* read the bytes again after each block call, which can collect; the
+     length is the byte length, as a String can hold a NUL */
+  for (size_t i = 0; i < sp_str_byte_len(sp_poly_recv_s(r, name));) {
     const char *s = sp_poly_recv_s(r, name);
-    size_t n = strlen(s), k = 1;
+    size_t n = sp_str_byte_len(s), k = 1;
     while (i + k < n && ((unsigned char)s[i + k] & 0xC0) == 0x80) k++;
     char *c = sp_str_alloc(k);
     memcpy(c, s + i, k);
@@ -993,6 +1008,13 @@ static sp_RbVal fx_srange_to_a(sp_StrRange g);
    nil, true, false and a Symbol, else the class name. */
 static const char *fx_coerce_name(sp_RbVal v) {
   if (v.tag == SP_TAG_NIL || v.tag == SP_TAG_BOOL || v.tag == SP_TAG_SYM) return sp_poly_inspect(v);
+  return sp_poly_class_name(v);
+}
+
+/* How CRuby names a value in "no implicit conversion of X into Y": nil,
+   true and false by their inspect, else the class name. */
+static const char *fx_conv_name(sp_RbVal v) {
+  if (v.tag == SP_TAG_NIL || v.tag == SP_TAG_BOOL) return sp_poly_inspect(v);
   return sp_poly_class_name(v);
 }
 
@@ -1400,6 +1422,8 @@ static int fx_inject_sym(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
 
 /* The builtin methods that take a block, and inject with a Symbol. */
 static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  /* each { } of an Enumerator of to_enum calls the method it names */
+  if (blk && argc == 0 && FX_IS("each") && fx_toenum_each(r, blk, out)) return 1;
   /* then with no block: an Enumerator over the receiver, #<Enumerator: 1:then> */
   if (!blk && argc == 0 && (FX_IS("then") || FX_IS("yield_self"))) {
     SP_GC_ROOT_RBVAL(r);

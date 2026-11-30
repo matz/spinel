@@ -240,7 +240,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   if (argc == 1 && !blk && FX_IS("replace")) {
     fx_hash_mut(r, name);
     if (!fx_is_hash(argv[0]))
-      sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", sp_poly_class_name(argv[0])));
+      sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", fx_conv_name(argv[0])));
     *out = sp_poly_hash_replace(r, argv[0], 0);
     return 1;
   }
@@ -277,7 +277,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   /* a <= b: every entry of a is in b with an == value */
   if (argc == 1 && (FX_IS("<=") || FX_IS("<") || FX_IS(">=") || FX_IS(">"))) {
     sp_PolyPolyHash *o = sp_poly_as_poly_poly_hash(argv[0]);
-    if (!o) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", sp_poly_class_name(argv[0])));
+    if (!o) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", fx_conv_name(argv[0])));
     SP_GC_ROOT(o);
     sp_PolyPolyHash *small = name[0] == '<' ? h : o, *big = name[0] == '<' ? o : h;
     int sub = small->len <= big->len && (name[1] == '=' || small->len < big->len);
@@ -325,7 +325,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     SP_GC_ROOT(o);
     for (int a = 0; a < argc; a++) {
       sp_PolyPolyHash *x = sp_poly_as_poly_poly_hash(argv[a]);
-      if (!x) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", sp_poly_class_name(argv[a])));
+      if (!x) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", fx_conv_name(argv[a])));
       SP_GC_ROOT(x);
       for (sp_int i = 0; i < x->len; i++) {
         sp_RbVal k = x->keys[x->order[i]];

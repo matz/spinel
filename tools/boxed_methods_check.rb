@@ -3,8 +3,8 @@
 # Boxed-method drift check: every method name src/builtin_ops.c's bop_rows
 # registers for IO, Thread, Mutex, ConditionVariable and Queue must be in
 # the respond_to? lists a BOXED receiver of that class answers from
-# (lib/spinel_rt.h: uni[] for each class, and for an IO the family lists
-# of sp_io_responds that a boxed handle reads), or in
+# (lib/sp_poly_cold.c: uni[] for each class, and for an IO the family lists
+# of sp_io_responds_core that a boxed handle reads), or in
 # KNOWN_GAPS below. A name the typed path calls and the boxed path does
 # not is the shape of boxcar items 11 and 205 (an IO read back out of an
 # Array raised NoMethodError for getbyte and each_line).
@@ -86,9 +86,9 @@ module BoxedMethodsCheck
 
   def run
     ops = File.read(File.join(ROOT, "src/builtin_ops.c"))
-    rt = File.read(File.join(ROOT, "lib/spinel_rt.h"))
+    rt = File.read(File.join(ROOT, "lib/sp_poly_cold.c"))
     raise "no IO rows found in src/builtin_ops.c" if row_names(ops).fetch("IO", []).empty?
-    raise "no iom[] list found in lib/spinel_rt.h" if c_list(rt, "iom").empty?
+    raise "no iom[] list found in lib/sp_poly_cold.c" if c_list(rt, "iom").empty?
     found = problems(ops, rt)
     found.each { |line| warn "boxed-methods-check: #{line}" }
     puts "boxed-methods-check: #{found.empty? ? "OK" : "#{found.size} problem(s)"}"

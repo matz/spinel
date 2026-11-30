@@ -1,6 +1,6 @@
 # respond_to? audit: for every (family, name) pair src/builtin_ops.c's
 # bop_rows actually registers, does a BOXED sample receiver's
-# respond_to?(:name) (lib/spinel_rt.h's sp_poly_responds_builtin) agree
+# respond_to?(:name) (lib/sp_poly_cold.c's sp_poly_responds_builtin_ex) agree
 # with CRuby's own answer?
 #
 #   ruby tools/respond_to_audit.rb [--ref RUBY]

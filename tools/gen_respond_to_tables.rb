@@ -226,6 +226,6 @@ module GenRespondToTables
 end
 
 if $PROGRAM_NAME == __FILE__
-  rt_header = File.read(File.join(GenRespondToTables::ROOT, "lib/spinel_rt.h"))
+  rt_header = File.read(File.join(GenRespondToTables::ROOT, "lib/sp_poly_cold.c"))
   puts GenRespondToTables.generate(rt_header)
 end

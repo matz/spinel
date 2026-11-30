@@ -6035,16 +6035,18 @@ TyKind method_obj_adapter_ret(TyKind arr, const char *op) {
 /* Is this Method-typed expression an UNBOUND method (Klass.instance_method
    with no #bind crossed)? Resolves the same way method_recv_node does, but a
    bind on the path means the value is bound (#2724). */
-int method_expr_is_unbound(Compiler *c, int recv) {
+/* (depth: a local's writes are followed through the locals they read, and
+   `m = m` or `a = b; b = a` reads one it is already following) */
+static int method_expr_is_unbound_d(Compiler *c, int recv, int depth) {
   const NodeTable *nt = c->nt;
-  if (recv < 0) return 0;
+  if (recv < 0 || depth > 8) return 0;
   if (nt_kind(nt, recv) == NK_CallNode) {
     const char *nm = nt_str(nt, recv, "name");
     if (nm && sp_streq(nm, "bind")) return 0;
     if (nm && sp_streq(nm, "instance_method") && method_sym_arg(c, recv) != NULL) return 1;
     if (nm && sp_streq(nm, "unbind")) return 1;
     if (nm && sp_streq(nm, "super_method"))
-      return method_expr_is_unbound(c, nt_ref(nt, recv, "receiver"));
+      return method_expr_is_unbound_d(c, nt_ref(nt, recv, "receiver"), depth + 1);
     return 0;
   }
   if (nt_kind(nt, recv) == NK_LocalVariableReadNode) {
@@ -6056,12 +6058,13 @@ int method_expr_is_unbound(Compiler *c, int recv) {
       const char *wn = nt_str(nt, w, "name");
       if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != sc) continue;
       n++;
-      if (method_expr_is_unbound(c, nt_ref(nt, w, "value"))) found = 1;
+      if (method_expr_is_unbound_d(c, nt_ref(nt, w, "value"), depth + 1)) found = 1;
     }
     return n == 1 && found;   /* a re-written local is dynamic: stay bound-ish */
   }
   return 0;
 }
+int method_expr_is_unbound(Compiler *c, int recv) { return method_expr_is_unbound_d(c, recv, 0); }
 
 /* Do two `method(:sym)` nodes bind the same method the same way: the one
    target, both with or both without a receiver, and a constant receiver

@@ -153,6 +153,7 @@ sp_bool sp_warning_aref(const char *cat);
 void sp_warning_aset(const char *cat, sp_bool v);
 sp_bool sp_warning_enabled(const char *cat);
 void sp_warning_warn(const char *msg);
+const char *sp_warning_category(int i);
 /* Size of the first block of the runtime symbol-intern pool the generated TU
    declares (sp_dyn_syms0). 8 bytes/entry, so the default is a 64 KB static
    buffer holding symbols minted at runtime (String#to_sym, :"#{interp}"); a
@@ -9651,6 +9652,14 @@ static sp_sym sp_sym_intern_n(const char *s, size_t n);
 static sp_sym sp_thread_local_key_bytes(const char *key) {
   if (!key) sp_raise_cls("TypeError", "nil is not a symbol nor a string");
   return sp_sym_intern_n(key, sp_str_byte_len(key));
+}
+
+/* Warning.categories: the category Symbols, in CRuby's order */
+static SP_UNUSED sp_PolyArray *sp_warning_categories(void) {
+  sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
+  for (int i = 0; sp_warning_category(i); i++)
+    sp_PolyArray_push(r, sp_box_sym(sp_sym_intern(sp_warning_category(i))));
+  return r;
 }
 
 static SP_UNUSED sp_RbVal sp_srange_box_end(sp_StrRange r, const char *s) {

@@ -5232,12 +5232,13 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
         key_name(c, recv) && sp_streq(key_name(c, recv), "Encoding") &&
         sp_streq(name, "list") && argc == 0)
       { *out = TY_POLY_ARRAY; return 1; }
-    /* Warning[] / Warning[]= / Warning.warn (codegen_call.c's arm) */
+    /* Warning[] / Warning[]= / Warning.warn / Warning.categories (codegen_call_module.c's arm) */
     if (rk == NK_ConstantReadNode &&
         key_name(c, recv) && sp_streq(key_name(c, recv), "Warning")) {
       if (sp_streq(name, "[]")) { *out = TY_BOOL; return 1; }
       if (sp_streq(name, "[]=")) { *out = TY_POLY; return 1; }   /* the assignment's value: the RHS, boxed */
       if (sp_streq(name, "warn")) { *out = TY_NIL; return 1; }
+      if (sp_streq(name, "categories") && argc == 0) { *out = TY_POLY_ARRAY; return 1; }
     }
     if (rk == NK_ConstantReadNode &&
         key_name(c, recv) && sp_streq(key_name(c, recv), "GC") &&

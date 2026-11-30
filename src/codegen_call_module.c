@@ -1639,10 +1639,11 @@ else {
     }
   }
 
-  /* Warning[category] / Warning[category] = flag / Warning.warn(msg): the
-     category flags live in the runtime (sp_warning_*, lib/sp_cold.c), so a
-     program can silence or re-enable a category at run time and Kernel#warn's
-     `category:` gate reads the same flags. */
+  /* Warning[category] / Warning[category] = flag / Warning.warn(msg) /
+     Warning.categories: the category flags live in the runtime
+     (sp_warning_*, lib/sp_cold.c), so a program can silence or re-enable
+     a category at run time and Kernel#warn's `category:` gate reads the
+     same flags. */
   if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
       key_name(c, recv) && sp_streq(key_name(c, recv), "Warning")) {
     /* the category argument as a C string: a literal symbol becomes a string
@@ -1673,6 +1674,10 @@ else {
       buf_puts(b, "sp_warning_warn(");
       emit_str_expr(c, argv[0], b);
       buf_puts(b, ")");
+      return 1;
+    }
+    if (sp_streq(name, "categories") && argc == 0) {
+      buf_puts(b, "sp_warning_categories()");
       return 1;
     }
   }

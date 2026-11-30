@@ -16181,6 +16181,7 @@ static sp_PolyArray *sp_poly_to_a_yielded(sp_RbVal v, sp_bool as_args) {
    else materializes as sp_poly_to_a_call does, and to_ary is Array's alone. */
 static sp_RbVal sp_poly_to_a_self(const char *m, sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) return v;
+  if (!strcmp(m, "deconstruct")) return sp_box_poly_array(sp_poly_deconstruct_call(v));
   if (strcmp(m, "to_a") != 0) sp_raise_nomethod(sp_nomethod_msg(m, v));
   return sp_box_poly_array(sp_poly_to_a_call(v));
 }

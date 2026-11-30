@@ -2892,9 +2892,17 @@ int an_ty_holds_nil(TyKind t) {
 }
 
 /* Is the array call `id` answers mutated in place: the receiver of an Array
-   mutator, or written to a local that is? */
+   mutator, or written to a local that is? Or is its identity asked, by
+   equal? on it or of it? */
 static int an_to_a_result_mutated(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
+  {
+    const int *par = comp_parent_map(c);
+    int up = par && id < nt->count ? par[id] : -1;
+    /* (the argument's parent is its ArgumentsNode, whose parent is the call) */
+    if (up >= 0 && nt_kind(nt, up) == NK_ArgumentsNode) up = par[up];
+    if (up >= 0 && nt_kind(nt, up) == NK_CallNode && sp_streq(nt_str(nt, up, "name"), "equal?")) return 1;
+  }
   /* the call it is the receiver of, the locals it is written to, and the
      calls on each, off the variable-site index: scanning every call per ask
      (twice over for a written result) made this a large program's hottest
@@ -9836,7 +9844,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
      array can only hand out a converted copy as an sp_PolyArray. Where that
      answer is mutated in place, keep it boxed, so the mutation reaches the
      array the receiver holds. */
-  if (recv >= 0 && argc == 0 && (sp_streq(name, "to_a") || sp_streq(name, "to_ary")) &&
+  if (recv >= 0 && argc == 0 && (sp_streq(name, "to_a") || sp_streq(name, "to_ary") || sp_streq(name, "deconstruct")) &&
       nt_ref(nt, id, "block") < 0 && infer_type(c, recv) == TY_POLY &&
       an_to_a_result_mutated(c, id)) {
     if (!an_user_poly_arm(c, name, argc)) return TY_POLY;

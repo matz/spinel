@@ -19748,7 +19748,8 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
   /* to_a / to_ary typed boxed where the answer is mutated
      (an_to_a_result_mutated): an Array answers itself, not the face's copy */
   if (recv >= 0 && rt == TY_POLY && argc == 0 && nt_ref(nt, id, "block") < 0 &&
-      (sp_streq(name, "to_a") || sp_streq(name, "to_ary")) && repr_of(c, id).kind == RK_BOXED) {
+      (sp_streq(name, "to_a") || sp_streq(name, "to_ary") || sp_streq(name, "deconstruct")) &&
+      repr_of(c, id).kind == RK_BOXED) {
     if (!poly_name_user_claimed(c, name, argc)) {
       buf_printf(b, "sp_poly_to_a_self(\"%s\", ", name);
       emit_expr(c, recv, b); buf_puts(b, ")");

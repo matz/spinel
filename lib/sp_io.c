@@ -2827,12 +2827,26 @@ const char *sp_File_readpartial_or_nil(sp_File *f, sp_int n) {SP_GC_ROOT(f);
   ssize_t got;
   int fe = 0;
   FILE *fp = sp_io_use(f);
+  /* the count and its drain under the stream's lock, which another
+     thread's stdio read takes too: a byte it took in between would leave
+     the fread short of the count, waiting on the descriptor. Nothing under
+     the lock parks; the read(2) of an empty buffer runs after it. */
+  flockfile(fp);
   long pend = (long)sp_io_pending(f);
   if (pend > 0) {
     size_t want = (size_t)n < (size_t)pend ? (size_t)n : (size_t)pend;
-    got = (ssize_t)sp_io_fread_err(f, r, want, &fe);
+    /* (bytes stdio holds: the drain does not block, so it runs outside
+       SP_SIG_BLOCKING, and no default signal is raised under the lock.
+       getc takes an ungetc byte first; an unbuffered fread on FreeBSD
+       skips it and reads the descriptor) */
+    sp_io_clear_stale(fp);
+    got = 0;
+    for (int c; (size_t)got < want && (c = getc_unlocked(fp)) != EOF; ) r[got++] = (char)c;
+    if ((size_t)got < want) fe = sp_io_read_errno(f);
+    funlockfile(fp);
   }
   else {
+    funlockfile(fp);
     do { got = SP_SIG_BLOCKING(read(fileno(fp), r, (size_t)n)); } while (got < 0 && errno == EINTR);
   }
   { int e = errno; sp_io_unuse(f); errno = e; }

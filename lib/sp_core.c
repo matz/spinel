@@ -547,12 +547,17 @@ int sp_snprintf_c_float(char *buf, size_t size, const char *fmt, double v) {
 #endif
   static locale_t sp_c_loc = (locale_t)0;
   if (!sp_c_loc) sp_c_loc = newlocale(LC_ALL_MASK, "C", (locale_t)0);
+#if defined(__NetBSD__)
+  /* NetBSD has no uselocale */
+  if (sp_c_loc) return snprintf_l(buf, size, sp_c_loc, fmt, v);
+#else
   if (sp_c_loc) {
     locale_t old = uselocale(sp_c_loc);
     int n = snprintf(buf, size, fmt, v);
     uselocale(old);
     return n;
   }
+#endif
   return snprintf(buf, size, fmt, v);
 }
 

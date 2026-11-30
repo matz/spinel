@@ -2613,13 +2613,13 @@ const char *an_value_methods_class(Compiler *c, int recv, TyKind rt, const char 
   if (!cn) return NULL;
   if (!cn[0]) return an_user_defines_method(c, name) ? NULL : cn;
   for (const char *p = core_class_ancestors(cn); p && *p;) {
-    const char *e = strchr(p, ' ');
-    size_t l = e ? (size_t)(e - p) : strlen(p);
+    size_t l;
+    const char *next = core_ancestor_step(p, &l);
     char an[64];
     snprintf(an, sizeof an, "%.*s", (int)l, p);
     int uk = comp_builtin_class_named(c, an);
     if (uk >= 0 && comp_name_responder(c, uk, name, CT_OWN) >= 0) return NULL;
-    p += l + (e ? 1 : 0);
+    p = next;
   }
   return cn;
 }

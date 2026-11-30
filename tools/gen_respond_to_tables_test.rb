@@ -58,6 +58,19 @@ abort "\"round\" (in numm) was not deduped out of Integer's array" if integer_bo
 abort "\"digits\" (real Integer-only name) was wrongly deduped away" unless integer_body2.include?('"digits"')
 proc_body = out[/sp_gen_responds_proc\[\] = \{(.*?)\};/m, 1]
 abort "refused method \"ruby2_keywords\" leaked into Proc's array" if proc_body.include?('"ruby2_keywords"')
+cpx_body = out[/sp_gen_responds_complex\[\] = \{(.*?)\};/m, 1]
+abort "CCU-undef'd \"ceil\" leaked into Complex's array" if cpx_body.include?('"ceil"')
+abort "Complex missing \"polar\"" unless cpx_body.include?('"polar"')
+rat_body = out[/sp_gen_responds_rational\[\] = \{(.*?)\};/m, 1]
+abort "excluded \"step\" leaked into Rational's array" if rat_body.include?('"step"')
+abort "Rational missing \"numerator\"" unless rat_body.include?('"numerator"')
+{
+  "Method" => "unbind", "UnboundMethod" => "bind_call", "Regexp" => "casefold?",
+  "MatchData" => "byteoffset", "NilClass" => "rationalize", "TrueClass" => "^",
+}.each do |fam, must|
+  b = out[/sp_gen_responds_#{fam.downcase}\[\] = \{(.*?)\};/m, 1] or abort "missing #{fam}"
+  abort "#{fam} missing #{must.inspect}" unless b.include?("\"#{must}\"")
+end
 checks += 1
 
 # The Proc self-check actually fires: stub method_list with a Proc name

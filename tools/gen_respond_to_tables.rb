@@ -39,18 +39,30 @@ module GenRespondToTables
   # from CRuby's generated src/core_class_methods.inc (own public methods of
   # each listed class/module, plus any extras, minus uni[] and CORE_EXCLUDES).
   CORE_FAMILIES = {
-    "Enumerable" => [%w[Enumerable], %w[each size]],
-    "Symbol"     => [%w[Symbol Comparable], []],
-    "Proc"       => [%w[Proc], []],
-    "Time"       => [%w[Time Comparable], []],
+    "Enumerable"    => [%w[Enumerable], %w[each size]],
+    "Symbol"        => [%w[Symbol Comparable], []],
+    "Proc"          => [%w[Proc], []],
+    "Time"          => [%w[Time Comparable], []],
+    "Method"        => [%w[Method], []],
+    "UnboundMethod" => [%w[UnboundMethod], []],
+    "Regexp"        => [%w[Regexp], []],
+    "MatchData"     => [%w[MatchData], []],
+    "Complex"       => [%w[Complex Numeric], []],
+    "Rational"      => [%w[Rational Numeric Comparable], []],
+    "NilClass"      => [%w[NilClass], []],
+    "TrueClass"     => [%w[TrueClass], []],
   }.freeze
 
   # Methods present in CRuby's core_class_methods.inc that Spinel deliberately
-  # refuses at compile time (see src/call_plan.c and src/builtin_names.c):
-  # keeping them out of respond_to? lets `respond_to?(:ruby2_keywords)` guards
-  # skip the refused call cleanly.
+  # refuses at compile time or does not yet dispatch on boxed receivers:
+  # - Proc#ruby2_keywords: refused at compile time (see src/call_plan.c)
+  # - Numeric#singleton_method_added: raises TypeError on Numeric subclasses;
+  #   excluded on boxed Complex/Rational to match existing respond_to? surface
+  # - Rational#step: left out until boxed dispatch supports it
   CORE_EXCLUDES = {
-    "Proc" => %w[ruby2_keywords],
+    "Proc"     => %w[ruby2_keywords],
+    "Complex"  => %w[singleton_method_added],
+    "Rational" => %w[singleton_method_added step],
   }.freeze
 
   # Which of the shared arrays sp_poly_responds_builtin_ex already ORs
@@ -97,9 +109,15 @@ module GenRespondToTables
     own
   end
 
+  def core_undef_methods(ccm_text)
+    und = Hash.new { |h, k| h[k] = [] }
+    ccm_text.scan(/CCU\("([^"]+)",\s*"([^"]+)"\)/) { |cls, m| und[cls] << m }
+    und
+  end
+
   # rt_header_text: lib/sp_poly_cold.c's current text, read once by the
-  # caller. uni[]/numm[]/rngm[]/excm[] are read from it; Enumerable/Symbol/
-  # Proc/Time are generated from src/core_class_methods.inc.
+  # caller. uni[]/numm[]/rngm[]/excm[] are read from it; CORE_FAMILIES are
+  # generated from src/core_class_methods.inc (respecting CCU undefs).
   def generate(rt_header_text, ccm_text = File.read(File.join(ROOT, "src/core_class_methods.inc")))
     uni = array_literal_names(rt_header_text, "uni")
     numm = array_literal_names(rt_header_text, "numm")
@@ -107,8 +125,9 @@ module GenRespondToTables
     excm = array_literal_names(rt_header_text, "excm")
 
     core_own = core_public_methods(ccm_text)
+    core_und = core_undef_methods(ccm_text)
     core_by_family = CORE_FAMILIES.to_h do |family, (classes, extras)|
-      excl = CORE_EXCLUDES.fetch(family, [])
+      excl = CORE_EXCLUDES.fetch(family, []) + core_und.fetch(classes.first, [])
       [family, (classes.flat_map { |c| core_own.fetch(c, []) } + extras - uni - excl).sort.uniq]
     end
 

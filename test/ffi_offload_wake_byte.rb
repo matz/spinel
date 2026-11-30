@@ -8,7 +8,7 @@
 #
 # The caller looks a moment after it queues the call, so an instant call
 # rarely ends first. To make it happen within a few thousand calls, a
-# SIGALRM every 50 us holds the calling thread for 150 us once per call,
+# SIGALRM every 20 us holds the calling thread for 150 us once per call,
 # which lets the offload thread finish the call when the hold lands between
 # the queueing and the look. Before the first Thread.new the program has one
 # thread besides the offload threads, which block every signal, so the
@@ -48,7 +48,7 @@ module Wake
       sa.sa_flags = SA_RESTART;
       sigemptyset(&sa.sa_mask);
       if (on) sigaction(SIGALRM, &sa, NULL);
-      struct itimerval it = { { 0, on ? 50 : 0 }, { 0, on ? 50 : 0 } };
+      struct itimerval it = { { 0, on ? 20 : 0 }, { 0, on ? 20 : 0 } };
       setitimer(ITIMER_REAL, &it, NULL);
       if (!on) sigaction(SIGALRM, &sa, NULL);
       return on;
@@ -97,7 +97,7 @@ end
 # call can read a left byte together with its own and empty the pipe again.
 Wake.wake_holds(1)
 calls = 0
-while calls < 10_000 && Wake.wake_pipes_holding_bytes == 0
+while Wake.wake_pipes_holding_bytes == 0 && calls < 10_000
   Wake.wake_arm
   Wake.wake_nap(0)
   calls += 1

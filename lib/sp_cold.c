@@ -4221,6 +4221,7 @@ void sp_Enumerator_scan(void *p) {
   if (e->gen_cap) sp_gc_mark(e->gen_cap);
   if (e->peeked) sp_mark_rbval(e->peek_val);
   if (e->is_bsearch) sp_mark_rbval(e->bsearch_result);
+  sp_mark_rbval(e->sub_pat);
   sp_mark_rbval(e->size);
   if (e->has_feed) sp_mark_rbval(e->feed);
   sp_mark_rbval(e->gen_result);

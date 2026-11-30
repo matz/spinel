@@ -7312,7 +7312,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
       Buf pb; memset(&pb, 0, sizeof pb); emit_proc_literal(c, block, &pb);
       emit_indent(b, indent); buf_printf(b, "int _t%d = sp_enum_collector_op(_t%d);\n", top, ta);
       emit_indent(b, indent);
-      buf_printf(b, "if (_t%d >= 0) { sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", top, tproc, pb.p ? pb.p : "NULL", tproc);
+      buf_printf(b, "if (_t%d != -1) { sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", top, tproc, pb.p ? pb.p : "NULL", tproc);
       if (twres) buf_printf(b, "_t%d = ", twres);
       buf_printf(b, "sp_enum_collector_each(_t%d, _t%d, _t%d); }\n", ta, top, tproc);
       emit_indent(b, indent); buf_puts(b, "else {\n");

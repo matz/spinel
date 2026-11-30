@@ -20562,6 +20562,15 @@ static sp_PolyArray *sp_enum_items_from(sp_RbVal v) {
    Its receiver remains the source shown by Enumerator#inspect. */
 sp_Enumerator *sp_Enumerator_new_from_items(sp_PolyArray *items);
 sp_Enumerator *sp_enum_with_src(sp_Enumerator *e, sp_RbVal src, const char *meth);
+/* ...a gsub or gsub! Enumerator, holding its pattern too: its each with a
+   block runs the substitution on src (sp_enum_gsub_each) */
+static SP_UNUSED sp_Enumerator *sp_enum_with_gsub(sp_Enumerator *e, sp_RbVal src, sp_RbVal pat, const char *meth) {
+  SP_GC_ROOT(e); SP_GC_ROOT_RBVAL(src); SP_GC_ROOT_RBVAL(pat); SP_GC_ROOT_STR(meth);
+  sp_enum_with_src(e, src, meth);
+  sp_gc_wb((void *)e);
+  e->sub_pat = pat;
+  return e;
+}
 static sp_Enumerator *sp_poly_bsearch_enum(sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);
   sp_PolyArray *items = sp_enum_items_from(v); SP_GC_ROOT(items);
@@ -24014,12 +24023,17 @@ static sp_RbVal sp_poly_hash_merge_blk(sp_RbVal recv, sp_RbVal other, sp_Proc *b
    (`[1, 2].map.each { |v| v * 10 }` is [10, 20]). The walk a boxed
    receiver's `each` runs inline does not compute that, so for one of these
    it hands its block on as a proc: the collector's op run on the
-   Enumerator's source, or -1 for any other value. */
+   Enumerator's source (SP_ENUM_GSUB_OP for gsub's and gsub!'s), or -1
+   for any other value. */
+#define SP_ENUM_GSUB_OP (-2)   /* a gsub or gsub! Enumerator: sp_enum_gsub_each */
 static SP_UNUSED int sp_enum_collector_op(sp_RbVal v) {
   if (!(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)) return -1;
   const sp_Enumerator *e = (const sp_Enumerator *)v.v.p;
   const char *m = e->meth;
   if (!m || (e->source.tag == SP_TAG_NIL && !e->has_src)) return -1;
+  if (((e->sub_pat.tag == SP_TAG_OBJ && e->sub_pat.cls_id == SP_BUILTIN_REGEX) || sp_rbval_is_string(e->sub_pat)) &&
+      (strncmp(m, "gsub(", 5) == 0 || strncmp(m, "gsub!(", 6) == 0))
+    return SP_ENUM_GSUB_OP;
   static const struct { const char *name; int op; } ops[] = {
     { "map", SP_PENUM_MAP }, { "collect", SP_PENUM_MAP },
     { "select", SP_PENUM_SELECT }, { "filter", SP_PENUM_SELECT }, { "find_all", SP_PENUM_SELECT },
@@ -24029,8 +24043,53 @@ static SP_UNUSED int sp_enum_collector_op(sp_RbVal v) {
     if (strcmp(m, ops[i].name) == 0) return ops[i].op;
   return -1;
 }
+/* A gsub or gsub! Enumerator's each with a block (sp_enum_collector_op's
+   SP_ENUM_GSUB_OP): the substitution, each match replaced by what the block
+   answers for it. gsub answers the new String; gsub! changes the receiver
+   (the Enumerator's source) and answers it, or nil when nothing matched. */
+static sp_RbVal sp_enum_gsub_each(sp_Enumerator *e, sp_Proc *blk) {
+  SP_GC_ROOT(e); SP_GC_ROOT(blk);
+  sp_RbVal pat = e->sub_pat, recv = e->source;
+  int bang = strncmp(e->meth, "gsub!(", 6) == 0;
+  int re = pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_REGEX;
+  if (!re && !sp_rbval_is_string(pat)) sp_scan_bad_pattern(pat);
+  const char *cur = sp_poly_to_s(recv);
+  sp_int len = (sp_int)sp_str_byte_len(cur);
+  /* a copy: the block may change the receiver while the walk reads it */
+  const char *s = sp_str_substr(cur, 0, len); SP_GC_ROOT_STR(s);
+  const char *ps = re ? NULL : sp_poly_to_s(pat); SP_GC_ROOT_STR(ps);
+  sp_int plen = ps ? (sp_int)sp_str_byte_len(ps) : 0;
+  sp_String *out = sp_String_new(""); SP_GC_ROOT(out);
+  out->binary = sp_str_is_binary(s);
+  sp_int pos = 0; int matched = 0;
+  while (pos <= len) {
+    sp_int st, en;
+    if (re) {
+      if (sp_re_match_at((mrb_regexp_pattern *)pat.v.p, s, pos) < 0) break;
+      sp_re_sub_matched = 1;
+      st = sp_re_caps[0]; en = sp_re_caps[1];
+    }
+    else {
+      const char *h = plen <= len - pos ? (const char *)memmem(s + pos, (size_t)(len - pos), ps, (size_t)plen) : NULL;
+      if (!h) break;
+      st = (sp_int)(h - s); en = st + plen;
+    }
+    matched = 1;
+    sp_String_append_n(out, s + pos, (size_t)(st - pos));
+    sp_RbVal r = sp_penum_call1(blk, sp_box_str_new(sp_str_substr(s, st, en - st)));
+    sp_String_append_bin(out, sp_poly_to_s(r));
+    if (en == st) { if (st < len) sp_String_append_n(out, s + st, 1); pos = en + 1; }
+    else pos = en;
+  }
+  if (pos < len) sp_String_append_n(out, s + pos, (size_t)(len - pos));
+  const char *res = sp_str_dup(out->data); SP_GC_ROOT_STR(res);
+  if (!bang) return sp_box_str_new(res);
+  if (!matched) return sp_box_nil();
+  return sp_poly_str_become(recv, res);
+}
 static SP_UNUSED sp_RbVal sp_enum_collector_each(sp_RbVal v, int op, sp_Proc *blk) {
   SP_GC_ROOT_RBVAL(v); SP_GC_ROOT(blk);
+  if (op == SP_ENUM_GSUB_OP) return sp_enum_gsub_each((sp_Enumerator *)v.v.p, blk);
   return sp_poly_enum_proc(((sp_Enumerator *)v.v.p)->source, op, blk);
 }
 /* sum(init) { } on a boxed Array, Hash or Range: init plus each answer.

@@ -73,6 +73,10 @@ typedef struct {
   sp_int bsearch_lo, bsearch_hi, bsearch_mid;
   sp_bool bsearch_waiting;
   sp_RbVal bsearch_result;
+  sp_RbVal sub_pat;                      /* a gsub or gsub! Enumerator's pattern, whose each runs
+                                             the substitution with its block (sp_enum_gsub_each);
+                                             the source is then the receiver (sp_gc_alloc
+                                             zero-fills: no object) */
   unsigned char yields_pair;             /* SP_PAIR_EACH: each item is the two values one step
                                              yields (each_with_index, with_index,
                                              each_with_object, with_object) packed as an Array,

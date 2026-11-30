@@ -334,11 +334,18 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
                   "sp_Enumerator *_t%d = sp_Enumerator_new_from(sp_box_str_array(", tpat, ten);
     if (gre >= 0) buf_printf(b, "sp_re_scan(sp_re_pat_%d, _t%d)", gre, tsg);
     else buf_printf(b, "sp_scan_boxed(_t%d, _t%d)", tsg, tpat);
+    /* The source is the receiver, which gsub!'s each changes
+       (sp_enum_gsub_each): a variable's own value, read again here; any
+       other receiver, evaluated once above, as a copy of its text. */
     int tbox = ++g_tmp;
-    buf_printf(b, ")); SP_GC_ROOT(_t%d); sp_RbVal _t%d = sp_box_str_new(_t%d); SP_GC_ROOT_RBVAL(_t%d); "
-                  "sp_enum_with_src(_t%d, _t%d, "
+    NodeKind rk = nt_kind(nt, recv);
+    buf_printf(b, ")); SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", ten, tbox);
+    if (rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode) emit_boxed(c, recv, b);
+    else buf_printf(b, "sp_box_str_new(_t%d)", tsg);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); "
+                  "sp_enum_with_gsub(_t%d, _t%d, _t%d, "
                   "sp_sprintf(\"%s(%%s)\", sp_poly_inspect(_t%d))); })",
-               ten, tbox, tsg, tbox, ten, tbox, name, tpat);
+               tbox, ten, tbox, tpat, name, tpat);
     return 1;
   }
 no_gsub_enum:

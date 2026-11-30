@@ -2978,7 +2978,7 @@ int an_program_makes_bsearch_enum(Compiler *c) {
 
 /* Can the program make a blockless collector's Enumerator (`a.map`,
    `a.select`, `a.index`: one of sp_enum_collector_op's names, with neither
-   a block nor an argument)? Only then does a boxed receiver's `each { }`
+   a block nor an argument, or a gsub or gsub! of one pattern)? Only then does a boxed receiver's `each { }`
    hand its block on as a proc to the collector such an Enumerator runs
    (codegen's sp_enum_collector_each arm). */
 int an_program_makes_collector_enum(Compiler *c) {
@@ -2991,9 +2991,12 @@ int an_program_makes_collector_enum(Compiler *c) {
   memo = 0;
   for (int id = 0; id < nt->count && !memo; id++) {
     /* (a dynamic send's arm, one per name a send may reach, makes none the program spelled) */
-    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "arguments") >= 0 ||
-        nt_int(nt, id, "dyn_arm", 0)) continue;
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0 || nt_int(nt, id, "dyn_arm", 0)) continue;
     const char *nm = nt_str(nt, id, "name");
+    int argc = 0; call_args(nt, id, &argc);
+    /* (gsub and gsub! take their pattern) */
+    if (nm && argc == 1 && (sp_streq(nm, "gsub") || sp_streq(nm, "gsub!"))) { memo = 1; break; }
+    if (argc) continue;
     for (int i = 0; nm && names[i]; i++)
       if (sp_streq(nm, names[i])) { memo = 1; break; }
   }

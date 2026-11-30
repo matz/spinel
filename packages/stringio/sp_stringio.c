@@ -211,6 +211,11 @@ static void sio_mode_type_error(sp_RbVal mode) {
   const char *k = mode.tag == SP_TAG_SYM ? "Symbol" : mode.tag == SP_TAG_FLT ? "Float" :
                   mode.tag == SP_TAG_BOOL ? (mode.v.b ? "true" : "false") :
                   mode.tag == SP_TAG_OBJ ? sp_poly_class_name(mode) : "Object";
+  /* new(string, mode: "r", ...): keyword options CRuby takes, which this
+     constructor cannot read */
+  if (strcmp(k, "Hash") == 0)
+    sp_raise_cls("NotImplementedError", "StringIO.new's keyword options (mode:, binmode:, ...) are not supported here: "
+                                        "pass the mode as the second argument");
   snprintf(msg, sizeof msg, "no implicit conversion of %s into String", k);
   sp_raise_cls("TypeError", msg);
 }

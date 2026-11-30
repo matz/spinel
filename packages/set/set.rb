@@ -140,10 +140,12 @@ class Set
   end
   private :adopt
 
-  # A new Set that compares as this one does, holding its members: what
-  # CRuby's dup gives the combining operators.
+  # A new Set of this one's class that compares as it does, holding its
+  # members: what CRuby's dup gives the combining operators.
   def same_kind_copy
-    return Set.new(@data) unless @ident
+    return self.class.new(@data) unless @ident
+    # (an identity Set's copy stays a Set: compare_by_identity on a value of
+    # any Set class is no call the compiler takes)
     r = Set.new
     r.compare_by_identity
     @data.each { |x| r.add(x) }
@@ -432,7 +434,7 @@ class Set
   # where either compares by identity: the answer is a plain Set.
   def &(other)
     Set.check_enum(other)
-    r = Set.new
+    r = self.class.new
     if Set === other && size < other.size && (@ident || other.compare_by_identity?)
       @data.each { |x| r.add(x) if other.include?(x) }
       return r
@@ -576,14 +578,15 @@ class Set
     !disjoint?(other)
   end
 
-  # classify { |x| key } -> { key => Set of members }
+  # classify { |x| key } -> { key => Set of members }, each of the
+  # receiver's class (a subclass's, as divide's groups are)
   def classify
     # The nil pre-write pins k to a boxed (poly) key; see divide.
     h = {}
     @data.each do |x|
       k = nil
       k = yield(x)
-      h[k] = Set.new unless h.key?(k)
+      h[k] = self.class.new unless h.key?(k)
       h[k].add(x)
     end
     h
@@ -631,7 +634,7 @@ class Set
       groups = {}
       n.times do |i|
         k = rep[i]
-        groups[k] = Set.new unless groups.key?(k)
+        groups[k] = self.class.new unless groups.key?(k)
         groups[k].add(a[i])
       end
       res = Set.new
@@ -645,7 +648,7 @@ class Set
       @data.each do |x|
         k = nil
         k = func.call(x)
-        h[k] = Set.new unless h.key?(k)
+        h[k] = self.class.new unless h.key?(k)
         h[k].add(x)
       end
       r = Set.new
@@ -659,7 +662,7 @@ class Set
   def flatten
     mark = RecursionGuard.enter_flatten(self)
     raise ArgumentError, "tried to flatten recursive Set" if mark < 0
-    r = Set.new
+    r = self.class.new
     @data.each do |x|
       if x.is_a?(Set)
         x.flatten.each { |y| r.add(y) }

@@ -246,7 +246,6 @@ int face_str_bang_sn_call(Compiler *c, int id);
 int sb_block_hoists(Compiler *c, int id);
 int scan_block_hoists(Compiler *c, int id);
 int strbuf_held_chain(const Compiler *c, int r);
-int sb_held_shadow(const Compiler *c, int node);
 int strbuf_held_self_answer(Compiler *c, int r);
 /* --share-strings: the handle held chain r answers (a bang's answer, its
    receiver's String, or NULL for nil), written to b; 0 and nothing written
@@ -429,8 +428,6 @@ void str_box_close(Buf *b);
 /* Borrow bytes from a handle expression or from an already held temp. */
 void str_read_handle(Buf *b, const char *h);
 void str_read_handle_tmp(Buf *b, int tmp);
-void str_read_handle_open(Buf *b);
-void str_read_handle_close(Buf *b);
 /* A new handle around the bytes the caller emits between the open and the
    close, and the box of a String Range endpoint temp `t` keeps (handle
    field `h`, String field `e`), written in one place (codegen_str.c) */
@@ -512,7 +509,6 @@ int emit_object_methods_reflection(Compiler *c, int id, int recv, int cid, const
 int scope_reads_callee(Compiler *c, int si);
 int sp_yield_site_type(const Compiler *c, int id, TyKind *out);
 int call_targets_yielding_method(Compiler *c, int id);   /* codegen_iter.c */
-TyKind block_next_value_ntype(const Compiler *c, int node);
 /* Argument-hoist overrides (see emit_args_filled): node id -> rooted temp
    name substituted by emit_expr. A site checks for room against
    MAX_ARG_OVERRIDE and falls back when there is none; the table always
@@ -1968,6 +1964,7 @@ int builtin_class_id(const char *name);
 int builtin_class_parent_id(int id);   /* analyze_util.c */
 int is_builtin_class_name(const char *n);
 int process_rlimit_const(const char *n);
+int process_clock_const(const char *n);
 int is_builtin_module_name(const char *n);
 int const_path_in_closed_builtin(Compiler *c, int id);
 int const_path_misses_toplevel(Compiler *c, int id);
@@ -1981,7 +1978,6 @@ int is_syserr_family_name(const char *n);           /* analyze_util.c */
 int class_is_syserr(Compiler *c, int ci);          /* codegen_call.c */
 int class_is_sysexit(Compiler *c, int ci);         /* codegen_call.c */
 int class_takes_exc_attrs(Compiler *c, int ci);    /* codegen_call.c */
-void emit_exc_attrs_call(Compiler *c, int id, const char *self_text, int argc, const int *argv, Buf *b);
 void emit_exc_args_super(Compiler *c, int id, const char *self_text, int attrs, int argc, const int *argv, Buf *b);
 int exc_init_takes_own_args(const char *name);
 int exc_reopen_super_takes_attrs(const char *name);
@@ -2070,7 +2066,6 @@ const char *default_value(TyKind t);
 const char *default_value_from_compiler(Compiler *c, TyKind t);
 void emit_slot_truthy(TyKind t, const char *ref, Buf *b);
 void emit_sentinel_bind(Compiler *c, TyKind t, int node, char *ref, size_t cap, Buf *b);
-const char *typed_elem_box_fn(TyKind t);
 const char *nil_store_sfx(Compiler *c, const char *k, int node);
 #define NIL_STORE_BOXED (-2)   /* nil_store_sfx's node for a boxed element */
 int enum_builtin_node(Compiler *c, int node);
@@ -2339,7 +2334,6 @@ int emit_enum_with_index_expr(Compiler *c, int id, Buf *b);
 int emit_enum_find_expr(Compiler *c, int id, Buf *b);
 int emit_each_with_index_chain(Compiler *c, int id, Buf *b);
 int emit_each_with_index_terminal(Compiler *c, int id, Buf *b);
-int emit_chunk_while_expr(Compiler *c, int id, Buf *b);
 int emit_chunk_family_poly_expr(Compiler *c, int id, Buf *b);
 int emit_chunk_family_enum_expr(Compiler *c, int id, Buf *b);
 int lazy_endpoint_is_infinite(Compiler *c, int right); /* endless / Float::INFINITY literal end */
@@ -2976,6 +2970,9 @@ int emit_op_fiber_raise(Compiler *c, const BopCtx *x, Buf *b);
 /* Complex and Rational row emitters (codegen_call_numeric.c) */
 int emit_op_rational_round(Compiler *c, const BopCtx *x, Buf *b);
 /* Method and Proc row emitters (codegen_call_method.c) */
+/* The test of the cells an arm of a version entry runs under (the two tests
+   cplan_method_arms gives it, `&&`-joined), a C truth value */
+void emit_arm_cells_test(Compiler *c, const int *t, Buf *b);
 int emit_op_method_unbind(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_super_method(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_bind(Compiler *c, const BopCtx *x, Buf *b);
@@ -3208,6 +3205,7 @@ int builtin_arity_admits(const char *cls, const char *name, int argc);
 void warn_unrouted_call(Compiler *c, int id, const char *what);   /* codegen_util.c */
 int emitted_nomethod_token(const char *txt); /* codegen.c */
 int emitted_no_method(const char *txt);      /* codegen.c */
+int comp_has_anon_struct_class(Compiler *c);   /* codegen_call_method.c */
 int order_operand_inert(Compiler *c, int call, int op, int is_recv);   /* codegen_stmt.c */
 /* ...and the count it expects when it does not (NULL when it admits it) */
 const char *builtin_arity_expected(const char *cls, const char *name, int with_block, int argc,
@@ -3598,6 +3596,8 @@ int cvar_is_oint(Compiler *c, int cid, int idx);
    Float node only): a nullable read no guard narrowed, a call answering an
    oint, a nil literal, a conditional with a nullable arm. */
 int node_is_oint(Compiler *c, int node);
+static inline void oint_open(Compiler *c, int id, TyKind t, Buf *b) { if (!node_is_oint(c, id)) buf_printf(b, "%s(", oint_arg(t)); }
+static inline void oint_close(Compiler *c, int id, Buf *b) { if (!node_is_oint(c, id)) buf_puts(b, ")"); }
 /* `obj.class.name`'s dispatch switch has an arm answering an sp_oint / sp_ofloat */
 int class_switch_arm_oint(Compiler *c, int call, int cid, const char *name);
 /* node_is_oint, or a leaf read of a slot that is an oint (a nil guard may

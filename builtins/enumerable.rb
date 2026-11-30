@@ -538,7 +538,7 @@ module Enumerable
       out = []
       each do |x|
         break unless yield x
-        out << x
+        out << __enum_item(self, x)
       end
       out
     else

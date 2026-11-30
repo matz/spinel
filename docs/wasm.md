@@ -38,9 +38,12 @@ program and the runtime are compiled without the sjlj lowering and without
 `lib/wasm32-wasi/libspinel_rt_noexc.a` and the packages'
 `sp_*_wasi_noexc.o`, which `make wasm-rt` builds too.
 
-- A `raise` runs the `at_exit` hooks, prints what an uncaught exception
-  prints and the module traps (`unreachable`). An `ensure` around it does
-  not run.
+- A `raise` prints `Class: message` on stderr and the module traps
+  (`unreachable`); no exception object, backtrace or `at_exit` hook is
+  made or run, so the code for them is left out. An `ensure` around it
+  does not run. The flag is not wasm's alone: see
+  [baremetal-exceptions.md](baremetal-exceptions.md), which also says how a
+  host build's `--debug` keeps the full report.
 - What needs a frame to catch an exception is refused at compile time,
   naming the flag: `rescue` (and its modifier form), `retry`,
   `catch`/`throw`, a `break` out of a block that is not inlined into its

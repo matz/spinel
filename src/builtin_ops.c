@@ -380,6 +380,14 @@ static const BuiltinOp bop_rows[] = {
     BOP_K(TY_STR_INT_HASH) | BOP_K(TY_STR_STR_HASH) | BOP_K(TY_INT_INT_HASH) | BOP_K(TY_INT_STR_HASH) |
     BOP_K(TY_SYM_POLY_HASH) | BOP_K(TY_STR_POLY_HASH) | BOP_K(TY_POLY_POLY_HASH), 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__blk_conv",  1, 1, BF_NONE, TY_POLY, BOPE_CONV_USER_OK, "sp_poly_blk_conv", 0, 0, BOPF_INTERNAL },
+  /* the reason a call of a method_missing for a call that found no method sets and BasicObject#method_missing's error
+     reads (sp_exc_mm_why: desugar_method_missing_why, mms_rewrite), the 4 bit its pending mark: a call sets the reason
+     with the mark, and a hook takes it at its start (__mm_why_enter) or, unmarked, the reason of a call that found
+     none; a super into another hook marks the current one again (__mm_why_keep) */
+  { BOP_KERNEL, "__mm_why_set", 1, 1, BF_NONE, TY_NIL, BOPE_TEMPLATE, "(sp_exc_mm_why = (int)($i0) | 4, 0)", 0, 0, BOPF_INTERNAL },
+  { BOP_KERNEL, "__mm_why_enter", 0, 0, BF_NONE, TY_NIL, BOPE_TEMPLATE, "(sp_exc_mm_why = (sp_exc_mm_why & 4) ? (sp_exc_mm_why & 3) : 0, 0)", 0, 0, BOPF_INTERNAL },
+  { BOP_KERNEL, "__mm_why_keep", 0, 0, BF_NONE, TY_NIL, BOPE_TEMPLATE, "(sp_exc_mm_why |= 4, 0)", 0, 0, BOPF_INTERNAL },
+  { BOP_KERNEL, "__mm_why",     0, 0, BF_NONE, TY_INT, BOPE_TEMPLATE, "((sp_int)(sp_exc_mm_why & 3))", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "String", 1, 1, BF_ANY, TY_STRBUF, BOPE_KERNEL_STRING },
   /* Kernel#respond_to_missing?: false, its two operands, where they have an effect, run first (private: a program's own definition, and the explicit forms that reach it, are the plan's) */
   { BOP_KERNEL, "respond_to_missing?", 2, 2, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "($j0$j1(sp_bool)0)" },
@@ -2344,9 +2352,17 @@ static const BuiltinOp bop_rows[] = {
   { TY_STRING, "slice!",          0, 127, BF_ANY,      TY_STRING,     BOPE_NONE, NULL, 0, 0, BOPF_MAY_NIL | BOPF_WALKS_RECV },  /* removed part, or nil */
   { TY_STRING, "[]",              0, 127, BF_ANY,      TY_STRING,     BOPE_NONE, NULL, 0, 0, BOPF_MAY_NIL },
   { TY_STRING, "slice",           0, 127, BF_ANY,      TY_STRING,     BOPE_NONE, NULL, 0, 0, BOPF_MAY_NIL },
-  { TY_STRING, "byteslice",       2,   2, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "sp_str_byteslice($r, $i0, $i1)", 0, 0, BOPF_MAY_NIL },
+  /* an Integer or Float offset runs no program code and reads the bytes
+     directly; any other argument (an object whose to_int the program
+     defines, a Range of such objects, a boxed value) holds the receiver
+     once ($S, the receiver first, as Ruby evaluates), and converts through
+     the poly helper, which reads the bytes after the conversions -- a to_int
+     may append to the receiver and retire the payload */
+  { TY_STRING, "byteslice",       2,   2, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "sp_str_byteslice($r, $i0, $i1)", BOP_K(TY_INT) | BOP_K(TY_FLOAT), BOP_K(TY_INT) | BOP_K(TY_FLOAT), BOPF_MAY_NIL },
+  { TY_STRING, "byteslice",       2,   2, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "({ sp_String *_t$t = $S; SP_GC_ROOT(_t$t); sp_int _t$u = $i0; sp_int _t$v = $i1; sp_str_byteslice(SP_STR_B(_t$t), _t$u, _t$v); })", 0, 0, BOPF_MAY_NIL },
   { TY_STRING, "byteslice",       1,   1, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "({ sp_Range _t$t = sp_range_ix($e0); sp_str_byteslice_range($r, _t$t.first, _t$t.last, _t$t.excl, _t$t.nobeg, _t$t.noend); })", BOP_K(TY_RANGE) | BOP_K(TY_FLOAT_RANGE), 0, BOPF_MAY_NIL },
-  { TY_STRING, "byteslice",       1,   1, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "sp_str_byteslice1($r, $i0)", 0, 0, BOPF_MAY_NIL },
+  { TY_STRING, "byteslice",       1,   1, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "sp_str_byteslice1($r, $i0)", BOP_K(TY_INT) | BOP_K(TY_FLOAT), 0, BOPF_MAY_NIL },
+  { TY_STRING, "byteslice",       1,   1, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "sp_str_byteslice_poly(SP_STR_BOX($S), $b0)", 0, 0, BOPF_MAY_NIL },
   { TY_STRING, "byteslice",       0, 127, BF_ANY,      TY_STRING,     BOPE_NONE, NULL, 0, 0, BOPF_MAY_NIL },
   { TY_STRING, "bytesplice",      2,   5, BF_ANY,      TY_STRING,     BOPE_STRING_BYTESPLICE, NULL, 0, 0, BOPF_SELF, 7 },
   { TY_STRING, "bytesplice",      0, 127, BF_ANY,      TY_STRING,     BOPE_NONE, NULL, 0, 0, BOPF_SELF },
@@ -3185,8 +3201,11 @@ static const BuiltinOp bop_rows[] = {
 #undef BZ_ARG_SELF
 #undef BZ_ARG_NONE
 
-/* Row indices sorted by (receiver kind, name), built on first use. */
+/* Row indices sorted by (receiver kind, name), plus an O(1) hash table from
+   (receiver kind, name) to the first matching position in bop_index[]. */
 static int bop_index[BOP_NROWS];
+static int *bop_ht;
+static unsigned bop_ht_mask;
 static int bop_indexed;
 
 static int bop_cmp_key(TyKind rt, const char *name, const BuiltinOp *r) {
@@ -3239,6 +3258,23 @@ static void bop_build_index(void) {
 #ifndef NDEBUG
   bop_check_stages();
 #endif
+  size_t cap = 16;
+  while (cap < (size_t)BOP_NROWS * 4) cap <<= 1;
+  bop_ht = malloc(cap * sizeof(int));
+  if (bop_ht) {
+    memset(bop_ht, -1, cap * sizeof(int));
+    bop_ht_mask = (unsigned)(cap - 1);
+    for (int i = 0; i < BOP_NROWS; i++) {
+      const BuiltinOp *r = &bop_rows[bop_index[i]];
+      if (i > 0) {
+        const BuiltinOp *prev = &bop_rows[bop_index[i - 1]];
+        if (prev->recv == r->recv && strcmp(prev->name, r->name) == 0) continue;
+      }
+      unsigned h = (((unsigned)r->recv * 2654435761u) ^ sp_strhash(r->name)) & bop_ht_mask;
+      while (bop_ht[h] >= 0) h = (h + 1) & bop_ht_mask;
+      bop_ht[h] = i;
+    }
+  }
   bop_indexed = 1;
 }
 
@@ -3411,6 +3447,17 @@ const BuiltinOp *bop_find_arg(TyKind rt, const char *name, int argc, int has_blo
    (BOP_NROWS, or a row of another key, when there are none) */
 static int bop_key_first(TyKind rt, const char *name) {
   if (!bop_indexed) bop_build_index();
+  if (bop_ht) {
+    unsigned h = (((unsigned)rt * 2654435761u) ^ sp_strhash(name)) & bop_ht_mask;
+    for (int lo; (lo = bop_ht[h]) >= 0; h = (h + 1) & bop_ht_mask) {
+#ifdef SP_WORK_COUNT
+      g_nt_work++;
+#endif
+      const BuiltinOp *r = &bop_rows[bop_index[lo]];
+      if (r->recv == rt && sp_streq(r->name, name)) return lo;
+    }
+    return BOP_NROWS;
+  }
   int lo = 0, hi = BOP_NROWS;
   while (lo < hi) {
     int mid = lo + (hi - lo) / 2;
@@ -4701,30 +4748,17 @@ static int bop_share_find(TyKind fam, const char *name) {
   return s ? s : iter_share(fam, name);
 }
 
-int bop_share_boxed(TyKind fam, const char *name) {
-  if (!name) return 0;
-  for (int i = bop_share_chain(fam, name); i >= 0 && i < BOP_NSHARE; i = bop_share_next[i])
-    if (!bop_share_rows[i].generated && bop_share_rows[i].fam == fam && sp_streq(bop_share_rows[i].name, name))
-      return bop_share_rows[i].share;
-  return iter_share(fam, name);
-}
-
 int bop_share_named(TyKind fam, const char *name) {
   return name ? bop_share_find(fam, name) : 0;
 }
-/* Is a receiverless builtin row of `name` the compiler's own (BOPF_INTERNAL),
-   at any arity? */
-static int bop_kernel_internal(const char *name) {
+/* See builtin_ops.h. */
+int bop_kernel_internal(const char *name) {
   for (int i = bop_key_first(BOP_KERNEL, name); i < BOP_NROWS; i++) {
     const BuiltinOp *r = &bop_rows[bop_index[i]];
     if (bop_cmp_key(BOP_KERNEL, name, r) != 0) break;
     if (r->flags & BOPF_INTERNAL) return 1;
   }
   return 0;
-}
-int bop_share_kernel(const char *name, int builtin_only) {
-  if (!name || (!builtin_only && bop_kernel_internal(name))) return 0;
-  return bop_share_find(BOP_KERNEL, name);
 }
 int bop_share_kinds(const char *name, int *out, int max) {
   static const TyKind fams[] = { BOP_ANY_RECV, TY_STRING, BOP_ANY_ARRAY, BOP_ANY_HASH };

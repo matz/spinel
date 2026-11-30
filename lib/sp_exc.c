@@ -1674,6 +1674,7 @@ SP_TLS int sp_exc_rootmark[SP_EXC_STACK_MAX];
 SP_TLS sp_cext_arena_mark sp_exc_cextmark[SP_EXC_STACK_MAX];
 #endif
 SP_TLS volatile int sp_exc_top = 0;
+SP_TLS int sp_exc_mm_why;
 SP_TLS const char *sp_exc_cls[SP_EXC_STACK_MAX];
 SP_TLS volatile const char *sp_last_exc_cls = sp_str_empty;
 SP_TLS void *sp_exc_obj[SP_EXC_STACK_MAX];
@@ -1778,6 +1779,7 @@ void sp_exc_ctx_save(void *p) {            /* current globals -> ctx */
     if (!x->shand) sp_oom_die(); }
   for (int i = 0; i < rn; i++) x->shand[i] = sp_exc_handling[i];
   x->rn = rn; x->hooked = sp_at_exit_inherited; x->pcause = sp_pending_cause; x->icause = sp_inflight_cause;
+  x->mmw = sp_exc_mm_why;
   /* The container-walk path travels with the green thread, like the handler
      stack above it: a fiber suspended in the middle of an #inspect resumes
      still knowing what it was inside, and the fiber that runs meanwhile starts
@@ -1818,6 +1820,7 @@ void sp_exc_ctx_load(void *p) {            /* ctx -> current globals */
   sp_unwind_kind = x->uk; sp_unwind_target = x->ut; sp_unwind_exc_top = x->ue; sp_unwind_home = x->uh;
   for (int i = 0; i < x->rn; i++) sp_exc_handling[i] = x->shand[i];
   sp_rescue_sp = x->rn; sp_at_exit_inherited = x->hooked; sp_pending_cause = x->pcause; sp_inflight_cause = x->icause;
+  sp_exc_mm_why = x->mmw;
   if (x->rrn > sp_poly_recur_cap) sp_poly_recur_grow(x->rrn);
   for (int i = 0; i < x->rrn; i++) sp_poly_recur_stack[i] = x->rrf[i];
   sp_poly_recur_top = x->rrn;
@@ -2050,6 +2053,30 @@ static void sp_exc_report_message(void *data) {
 }
 
 SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
+#if defined(SP_EXC_ABORT) && !defined(SP_EXC_ABORT_REPORT)
+  /* --exceptions=abort: nothing can rescue, so no exception object,
+     hierarchy, backtrace or at_exit run. Report "Class: message" and trap
+     (sp_exc_abort_trap flushes the streams); everything below becomes
+     unreachable and the linker drops what only it used. A deferred or
+     absent message prints the class alone. A --debug build's runtime
+     (SP_EXC_ABORT_REPORT) gives the full uncaught report instead. What the
+     program wrote to stdout goes out first, as it would ahead of an exit.
+     Kernel#exit raises SystemExit only with an at_exit hook armed: it exits
+     with its status and runs the hooks, as the full path does (by exact
+     name, so the hierarchy tables stay out). A counted message prints its
+     payload. */
+  if (cls && !strcmp(cls, "SystemExit"))
+    exit(sp_exc_at_exit(sp_exc_exit_status(sp_pending_exc_obj)));
+  fflush(stdout);
+  fputs(cls ? cls : "RuntimeError", stderr);
+  if (msg && !sp_exc_msg_sentinel(msg)) {
+    fputs(": ", stderr);
+    if (sp_cmsg_p(msg)) fwrite(msg + SP_CMSG_HDR, 1, sp_cmsg_len(msg), stderr);
+    else fputs(msg, stderr);
+  }
+  fputc('\n', stderr);
+  sp_exc_abort_trap();
+#endif
 #ifdef SP_EXC_ABORT
   if (sp_exc_reporting_class) {
     sp_exc_print_uncaught_text(sp_exc_reporting_class, NULL, 1);

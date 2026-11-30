@@ -1,0 +1,14 @@
+[:*, "undefined method '*' for an instance of StandardError"]
+[:-, "undefined method '-' for an instance of Range"]
+[:/, "undefined method '/' for an instance of Regexp"]
+[:+, "undefined method '+' for an instance of Proc"]
+[:*, "undefined method '*' for an instance of Range"]
+:done
+(1/4)
+590295810358705651712
+1
+0.75
+"undefined method '/' for nil"
+"undefined method '/' for an instance of String"
+"undefined method '/' for an instance of Time"
+"undefined method '/' for an instance of Regexp"

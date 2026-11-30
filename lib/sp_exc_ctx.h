@@ -73,6 +73,7 @@ typedef struct {
   int hooked;                        /* sp_at_exit_inherited */
   void *pcause;                      /* sp_pending_cause */
   void *icause;                      /* sp_inflight_cause: the exception an ensure body runs for */
+  int mmw;                           /* sp_exc_mm_why */
   sp_poly_recur_frame *rrf; int rrn, rrcap;  /* sp_poly_recur_stack prefix [0..sp_poly_recur_top) */
   int *rrem, *rrcm, *rrbm;           /* the walk-path marks of the exception, catch and break arms */
   int *erm, *ersm, *crm;             /* the GC-root and rescue-stack watermarks of the exception
@@ -107,6 +108,15 @@ extern SP_TLS int sp_poly_recur_mark[SP_EXC_STACK_MAX];
 extern SP_TLS void *sp_exc_handling[SP_EXC_STACK_MAX];
 extern SP_TLS int sp_rescue_sp;
 extern SP_TLS int sp_at_exit_inherited;
+/* Why the running code last called a method_missing for a call that found
+   no method, as CRuby's execution context keeps it (method_missing_reason):
+   0 none was found, 1 a variable-like call's (`f`), 2 a super's, with 4
+   set until the hook it is for starts. The compiled code sets it where it
+   makes that call, each hook takes it at its start (0 where no call set it
+   for that hook), and the error a method_missing's super into
+   BasicObject's raises reads it (NameError for 1). Per fiber, as the
+   handlers are: it travels with the context. */
+extern SP_TLS int sp_exc_mm_why;
 #ifdef SP_CEXT
 extern SP_TLS sp_cext_arena_mark sp_exc_cextmark[SP_EXC_STACK_MAX];
 #endif

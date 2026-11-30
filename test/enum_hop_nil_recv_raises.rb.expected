@@ -1,0 +1,4 @@
+"undefined method 'count' for nil"
+"undefined method 'map' for nil"
+2
+[2, 4]

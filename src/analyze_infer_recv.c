@@ -518,7 +518,7 @@ int infer_hash_call(Compiler *c, int id, TyKind rt, TyKind *out) {
            -- incompatible with a non-hash hash-val type like TY_INT. */
         if (dt == TY_UNKNOWN) {
           NodeKind atn_k = nt_kind(nt, argv[1]);
-          if (atn_k == NK_HashNode || atn_k == NK_KeywordHashNode)
+          if (nt_is_hash_kind(atn_k))
             dt = TY_POLY_POLY_HASH;
         }
         if (ty_unify(vt, dt) == TY_POLY) { *out = TY_POLY; return 1; }
@@ -689,8 +689,7 @@ static int fill_value_fits(Compiler *c, int call, TyKind rt) {
     if (nx != TY_UNKNOWN) fv = fv == TY_UNKNOWN ? nx : ty_unify(fv, nx);
   }
   else {
-    int args = nt_ref(nt, call, "arguments");
-    int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    int an; const int *av = nt_call_args(nt, call, &an);
     if (an < 1) return 1;
     fv = infer_type(c, av[0]);
   }
@@ -795,7 +794,7 @@ static int res_value_dropped(Compiler *c, int n, int top) {
       if (sn > 0 && sv[sn - 1] != cur) return 1;
       continue;
     }
-    if (uk == NK_IfNode || uk == NK_UnlessNode) {
+    if (nt_is_cond_kind(uk)) {
       /* (the predicate's value is a test, read and dropped) */
       if (nt_ref(nt, up, "predicate") == cur) return 1;
       continue;
@@ -827,13 +826,11 @@ static int res_body_ok(Compiler *c, int n, int parent, int top, const char *p0, 
   if (n < 0 || n >= cap) return 1;
   NodeKind k = nt_kind(nt, n);
   if (nt_is_jump(nt, n)) return 0;
-  if ((k == NK_LocalVariableWriteNode || k == NK_LocalVariableOperatorWriteNode ||
-       k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
-       k == NK_LocalVariableTargetNode) && sp_streq(nt_str(nt, n, "name"), p0))
+  if ((nt_is_lvar_write_kind(k)) && sp_streq(nt_str(nt, n, "name"), p0))
     return 0;
   /* a nested block or lambda that names its own p0 hides the accumulator:
      left to the boxed fold */
-  if ((k == NK_BlockNode || k == NK_LambdaNode) && n != parent) {
+  if ((nt_is_block_kind(k)) && n != parent) {
     for (int j = 0; j < 8; j++) {
       const char *bn = block_param_name(c, n, j);
       if (!bn) break;
@@ -844,8 +841,7 @@ static int res_body_ok(Compiler *c, int n, int parent, int top, const char *p0, 
     if (res_tail_has(tail, n)) return 1;
     if (parent < 0 || nt_kind(nt, parent) != NK_CallNode || nt_ref(nt, parent, "receiver") != n) return 0;
     const char *pn = nt_str(nt, parent, "name");
-    int pa = nt_ref(nt, parent, "arguments"), pac = 0;
-    const int *pav = pa >= 0 ? nt_arr(nt, pa, "arguments", &pac) : NULL;
+    int pac; const int *pav = nt_call_args(nt, parent, &pac);
     if (!pn || nt_ref(nt, parent, "block") >= 0) return 0;
     if (is_push_alias(pn)) return pac == 1 && nt_kind(nt, pav[0]) != NK_SplatNode;
     static const char *const reads[] = { "size", "length", "empty?", "any?", "include?", "first",
@@ -869,13 +865,7 @@ static int res_body_ok(Compiler *c, int n, int parent, int top, const char *p0, 
       }
     }
   }
-  int nr = nt_num_refs(nt, n);
-  for (int i = 0; i < nr; i++) if (!res_body_ok(c, nt_ref_at(nt, n, i), n, top, p0, tail, cap, elem)) return 0;
-  int na = nt_num_arrs(nt, n);
-  for (int i = 0; i < na; i++) {
-    int m = 0; const int *a = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) if (!res_body_ok(c, a[j], n, top, p0, tail, cap, elem)) return 0;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (!res_body_ok(c, _ch, n, top, p0, tail, cap, elem)) return 0; }
   return 1;
 }
 /* reduce / inject over an empty `[]` seed with a block that only pushes into
@@ -891,8 +881,7 @@ TyKind reduce_empty_seed_kind(Compiler *c, int id) {
      (as an Integer Range#sum seed is, infer_range_call), so the accumulator
      stays the boxed Array, and the seed takes no part in the fixpoint */
   if (g_promote_mode) return TY_POLY_ARRAY;
-  int args = nt_ref(nt, id, "arguments"), argc = 0;
-  const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
   int blk = nt_ref(nt, id, "block");
   if (argc != 1 || nt_kind(nt, argv[0]) != NK_ArrayNode || blk < 0 || nt_kind(nt, blk) != NK_BlockNode)
     return TY_POLY_ARRAY;
@@ -1453,8 +1442,7 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
    pinned to the instance's Array, as the emitter views it (#7449). The face
    pins one node, so it is the first such argument. */
 static int infer_arysub_arg_call(Compiler *c, int id, TyKind rt, TyKind *out) {
-  int args = nt_ref(c->nt, id, "arguments"), an = 0;
-  const int *av = args >= 0 ? nt_arr(c->nt, args, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(c->nt, id, &an);
   for (int i = 0; i < an; i++) {
     TyKind at = infer_type(c, av[i]);
     if (comp_ty_ary_root(c, at) < 0) continue;

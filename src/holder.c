@@ -101,7 +101,7 @@ int const_path_on_class_value(const Compiler *c, int id, TyKind prt) {
   if (nt_kind(nt, id) != NK_ConstantPathNode || !const_key_at(mc, id)) return 0;
   int par = nt_ref(nt, id, "parent");
   NodeKind pk = par >= 0 ? nt_kind(nt, par) : NK_NONE;
-  if (par < 0 || ((pk == NK_ConstantReadNode || pk == NK_ConstantPathNode) &&
+  if (par < 0 || ((nt_is_const_ref_kind(pk)) &&
                   !(pk == NK_ConstantReadNode && an_const_read_is_value(mc, par)))) return 0;
   return (prt == TY_CLASS || prt == TY_POLY) && !const_leaf_bound(mc, id);
 }

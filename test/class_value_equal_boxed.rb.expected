@@ -1,0 +1,9 @@
+true
+false
+true
+false
+[1, "x", nil, 2.5, Other, :s, Row]
+2
+7
+1
+1

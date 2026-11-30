@@ -430,7 +430,7 @@ SP_RT_NAME_SRC = $(wildcard lib/*.h lib/*.c packages/*/*.h packages/*/*.c)
 # includes it, but as a confusing, unrelated-looking error, and a second
 # `make` run regenerates the same empty file (cmp now matches empty-to-
 # empty) and "succeeds" again, forever hiding the real GenError.
-lib/spinel_rt_responds_generated.h: src/builtin_ops.c src/builtin_zero_ops.inc tools/gen_respond_to_tables.rb tools/builtin_row_gen.rb lib/spinel_rt.h
+lib/spinel_rt_responds_generated.h: src/builtin_ops.c src/builtin_zero_ops.inc src/core_class_methods.inc tools/gen_respond_to_tables.rb tools/builtin_row_gen.rb lib/sp_poly_cold.c
 	@t=$@.tmp.$$$$; \
 	ruby tools/gen_respond_to_tables.rb > $$t || { rm -f $$t; exit 1; }; \
 	if cmp -s $$t $@; then rm -f $$t; else mv $$t $@; fi
@@ -920,6 +920,24 @@ $(SP_RT_NOGC_LIB): $(patsubst lib/regexp/%.c,build/nogc/regexp/%.o,$(RE_SRC)) $(
 $(SP_RT_MT_NOGC_LIB): $(patsubst lib/regexp/%.c,build/mt-nogc/regexp/%.o,$(RE_SRC)) $(addprefix build/mt-nogc/,$(addsuffix .o,$(RT_MEMBERS) sp_gc_none)) $(PLATFORM_MT_OBJ)
 	$(AR_DET) ar rcs $@ $^
 
+# ---- --exceptions=abort runtime (-DSP_EXC_ABORT) ----
+# A host program built with --exceptions=abort: no setjmp/longjmp, a raise
+# prints `Class: message` and traps (lib/sp_exc.c). The report form
+# (-DSP_EXC_ABORT_REPORT), linked for a --debug or -g build, gives the full
+# uncaught report (backtrace, the exception's #message, at_exit) first.
+SP_RT_NOEXC_LIB = lib/libspinel_rt_noexc.a
+SP_RT_NOEXC_REPORT_LIB = lib/libspinel_rt_noexc_report.a
+build/noexc/%.o: lib/%.c $(RT_HDRS)
+	@mkdir -p $(@D)
+	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) -DSP_EXC_ABORT -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
+build/noexc-report/%.o: lib/%.c $(RT_HDRS)
+	@mkdir -p $(@D)
+	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) -DSP_EXC_ABORT -DSP_EXC_ABORT_REPORT -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
+$(SP_RT_NOEXC_LIB): $(RE_OBJ) $(addprefix build/noexc/,$(addsuffix .o,$(RT_MEMBERS))) $(PLATFORM_OBJ)
+	$(AR_DET) ar rcs $@ $^
+$(SP_RT_NOEXC_REPORT_LIB): $(RE_OBJ) $(addprefix build/noexc-report/,$(addsuffix .o,$(RT_MEMBERS))) $(PLATFORM_OBJ)
+	$(AR_DET) ar rcs $@ $^
+
 # ---- Position-independent runtime (-fPIC) ----
 # The same sources, compiled -fPIC, for a library (--ext-init/--ext-entry)
 # a host loads as a shared object: a Python ctypes, Swift or C# host, or a
@@ -1149,6 +1167,29 @@ $(SP_RT_WASI_NOEXC_LIB): $(patsubst lib/regexp/%.c,build/wasm32-wasi-noexc/regex
 	@mkdir -p $(@D)
 	rm -f $@ && $(WASI_AR) rcs $@ $^
 
+# The same with the full uncaught report (-DSP_EXC_ABORT_REPORT), linked for
+# a --debug or -g build, as the host's libspinel_rt_noexc_report.a.
+WASI_NOEXC_REPORT_CFLAGS = $(WASI_NOEXC_CFLAGS) -DSP_EXC_ABORT_REPORT
+SP_RT_WASI_NOEXC_REPORT_LIB = lib/wasm32-wasi/libspinel_rt_noexc_report.a
+
+build/wasm32-wasi-noexc-report/regexp/%.o: lib/regexp/%.c $(RE_HDRS)
+	@mkdir -p $(@D)
+	$(WASI_CC) -c $(COPT) $(SEC_FLAGS) $(RE_CASE_FLAGS) $(WASI_NOEXC_REPORT_CFLAGS) -Ilib/regexp -Ilib/regexp/shim $< -o $@
+
+build/wasm32-wasi-noexc-report/wasi/%.o: lib/wasi/%.c $(WASI_SHIM_HDRS)
+	@mkdir -p $(@D)
+	$(WASI_CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(WASI_NOEXC_REPORT_CFLAGS) -Ilib $< -o $@
+
+build/wasm32-wasi-noexc-report/%.o: lib/%.c $(RT_HDRS) $(WASI_SHIM_HDRS)
+	@mkdir -p $(@D)
+	$(WASI_CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(WASI_NOEXC_REPORT_CFLAGS) -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
+
+$(SP_RT_WASI_NOEXC_REPORT_LIB): $(patsubst lib/regexp/%.c,build/wasm32-wasi-noexc-report/regexp/%.o,$(RE_SRC)) \
+                                $(patsubst lib/wasi/%.c,build/wasm32-wasi-noexc-report/wasi/%.o,$(wildcard lib/wasi/*.c)) \
+                                $(addprefix build/wasm32-wasi-noexc-report/,$(addsuffix .o,$(RT_MEMBERS)))
+	@mkdir -p $(@D)
+	rm -f $@ && $(WASI_AR) rcs $@ $^
+
 # --gc=none (#10699): both wasm archives again with -DSP_GC_NONE, as the
 # native pair above (NOGC_DEF); the driver links one when the C carries the
 # SPINEL_GC_NONE marker. The packages' wasm objects are shared with the
@@ -1196,7 +1237,7 @@ BUNDLED_NATIVE_WASI_NOEXC_OBJS = $(patsubst %_wasi.o,%_wasi_noexc.o,$(BUNDLED_NA
 packages/%_wasi_noexc.o: packages/%.c lib/spinel/runtime.h lib/sp_string.h lib/sp_dtoa.h lib/sp_alloc.h lib/sp_gc.h lib/sp_types.h lib/sp_setjmp.h $(WASI_SHIM_HDRS)
 	$(WASI_CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(WASI_NOEXC_CFLAGS) -Ilib -I$(@D) $< -o $@
 
-wasm-rt: $(SP_RT_WASI_LIB) $(BUNDLED_NATIVE_WASI_OBJS) $(SP_RT_WASI_NOEXC_LIB) $(BUNDLED_NATIVE_WASI_NOEXC_OBJS) $(SP_RT_WASI_NOGC_LIB) $(SP_RT_WASI_NOEXC_NOGC_LIB)
+wasm-rt: $(SP_RT_WASI_LIB) $(BUNDLED_NATIVE_WASI_OBJS) $(SP_RT_WASI_NOEXC_LIB) $(SP_RT_WASI_NOEXC_REPORT_LIB) $(BUNDLED_NATIVE_WASI_NOEXC_OBJS) $(SP_RT_WASI_NOGC_LIB) $(SP_RT_WASI_NOEXC_NOGC_LIB)
 
 # A few of the corpus's programs built with --target=wasm32-wasi and run
 # under wasmtime (WASMTIME, default: the one on PATH) against their expected
@@ -1255,9 +1296,10 @@ wasm-test: $(SPINEL) wasm-rt
 	done; \
 	for t in $(WASM_ABORT_TESTS); do \
 	  bn=$$(basename $$t .rb); \
+	  af=$$(sed -n 's/^# spinel: wasm-abort-flags: //p' $$t); \
 	  for mode in plain --jobs=2 --incremental; do \
 	    case $$mode in plain) m=; lbl="--exceptions=abort";; *) m=$$mode; lbl="--exceptions=abort $$mode";; esac; \
-	    if ! WASI_SDK=$(WASI_SDK) $(SPINEL) --target=wasm32-wasi --exceptions=abort $$m --no-line-map $$t -o $$tmp/$$bn.wasm >/dev/null 2>$$tmp/$$bn.build; then \
+	    if ! WASI_SDK=$(WASI_SDK) $(SPINEL) --target=wasm32-wasi --exceptions=abort $$af $$m --no-line-map $$t -o $$tmp/$$bn.wasm >/dev/null 2>$$tmp/$$bn.build; then \
 	      echo "wasm-test: FAIL (build, $$lbl) $$t"; head -3 $$tmp/$$bn.build; ok=0; continue; fi; \
 	    if grep -q 'unused' $$tmp/$$bn.build; then \
 	      echo "wasm-test: FAIL ($$lbl: a flag the compile or the link does not use) $$t"; grep 'unused' $$tmp/$$bn.build | head -3; ok=0; continue; fi; \
@@ -1302,7 +1344,7 @@ wasm-test: $(SPINEL) wasm-rt
 	done; \
 	rm -rf $$tmp; [ $$ok -eq 1 ]
 
-regexp: $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB)
+regexp: $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB) $(SP_RT_NOEXC_LIB) $(SP_RT_NOEXC_REPORT_LIB)
 
 # ---- In-tree developer tools ----
 
@@ -1629,7 +1671,7 @@ TEST_INDIRECT_FLAGS := $(if $(TEST_INCLUDE_ENV),1,$(shell \
   for arg in $(PCH_FLAGS); do \
     case "$$arg" in ($(TEST_LOCAL_CFLAGS)) ;; (*) printf 1; exit;; esac; \
   done))
-TEST_PCH_KEY := $(if $(TEST_INDIRECT_FLAGS),,$(shell tools/result_cache.sh pch-key "$(CC)" "$(CC_VERSION)" "$(TEST_MANAGED_INCLUDE)" $(PCH_FLAGS) "$(CURDIR)"))
+TEST_PCH_KEY := $(if $(TEST_INDIRECT_FLAGS),,$(shell tools/result_cache.sh pch-key "$(CC)" "$(CC_VERSION)" "$(TEST_MANAGED_INCLUDE)" $(PCH_FLAGS) '$(subst ','\'',$(CURDIR))'))
 PCH_ROOT := build/pch/$(CC_KIND)-$(TEST_PCH_KEY)
 TEST_HOST_OS := $(shell uname -s)
 TEST_PCHS := $(if $(TEST_PCH_KEY),$(addsuffix /spinel_rt.h.gch,$(addprefix $(PCH_ROOT)/,plain nopoly novalues)))
@@ -4993,7 +5035,7 @@ check:
 # to prove it fails closed rather than silently overwriting a good header
 # with empty output. Neither file has CRuby-comparable runtime behavior
 # of its own, so this runs here rather than as a test/*.rb corpus entry.
-gen-respond-to-tables-test: lib/spinel_rt.h
+gen-respond-to-tables-test: lib/sp_poly_cold.c
 	ruby tools/gen_respond_to_tables_test.rb
 	ruby tools/gen_respond_to_tables_makefile_test.rb
 
@@ -5622,6 +5664,9 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB)
 	[ "$$(grep -c 'def speak:' "$$tmp/eps.rbs")" = 2 ] && ! grep -q 'def __prep [0-9]' "$$tmp/eps.rbs" || { echo "infer-test: FAIL (--emit-rbs declared a prepend's hidden copy)"; ok=0; }; \
 	$(SPINEL) test/infer/emit_rbs_prepend_copy_name.rb --emit-rbs -o "$$tmp/epc.rbs" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-rbs on emit_rbs_prepend_copy_name)"; ok=0; }; \
 	[ "$$(grep -c 'def speak:' "$$tmp/epc.rbs")" = 2 ] && grep -q 'def __prep 0 speak' "$$tmp/epc.rbs" && ! grep -q 'def __prep 1 speak' "$$tmp/epc.rbs" || { echo "infer-test: FAIL (--emit-rbs left out a method named like a prepend's hidden copy, or declared the copy)"; ok=0; }; \
+	$(SPINEL) test/infer/emit_rbs_reads_back.rb --emit-rbs -o "$$tmp/erb.rbs" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-rbs on emit_rbs_reads_back)"; ok=0; }; \
+	! grep -q '::::' "$$tmp/erb.rbs" && ! grep -q 'def __enum' "$$tmp/erb.rbs" && [ "$$(grep -c 'def add:' "$$tmp/erb.rbs")" = 1 ] && grep -q 'self.@origin:' "$$tmp/erb.rbs" || { echo "infer-test: FAIL (--emit-rbs wrote A::::Item, a helper method, a def per version, or a class object's ivar as an instance's)"; ok=0; }; \
+	mkdir -p "$$tmp/erbsig" && cp "$$tmp/erb.rbs" "$$tmp/erbsig/" && $(SPINEL) test/infer/emit_rbs_reads_back.rb --rbs "$$tmp/erbsig" -c -o "$$tmp/erb.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (--rbs refused emit_rbs_reads_back's own --emit-rbs)"; ok=0; }; \
 	$(SPINEL) test/infer/emit_types_fields.rb --warn-widen --emit-rbs -o "$$tmp/ww.rbs" 2>&1 >/dev/null | grep -q ': warning: parameter `o` of `dist2`' || { echo "infer-test: FAIL (--warn-widen warns under --emit-rbs too)"; ok=0; }; \
 	grep -q '^spinel: test/infer/emit_types_fields.rb:13:28: note: passed `pts\[0\]` is untyped' "$$tmp/ww.err" && grep -q '^spinel: test/infer/emit_types_fields.rb:12:7: note: from `\[Point.new(1, 2), Point.new(3, 4)\]` is Array\[untyped\] -- born here' "$$tmp/ww.err" || { echo "infer-test: FAIL (--warn-widen: why: an inherited poly is followed to the expression it was born at)"; cat "$$tmp/ww.err"; ok=0; }; \
 	grep -q '^spinel: test/infer/emit_types_fields.rb:15:7: note: passed `"s"` is String, where the slot was Integer (two kinds meet: untyped)' "$$tmp/ww.err" && grep -q '^spinel: test/infer/emit_types_fields.rb:14:7: note: and `1` is Integer' "$$tmp/ww.err" || { echo "infer-test: FAIL (--warn-widen: why: two kinds meeting name both call sites)"; cat "$$tmp/ww.err"; ok=0; }; \
@@ -7080,6 +7125,26 @@ unit-stability-test: $(SPINEL)
 	@tools/unit_stability.sh $(SPINEL)
 gate-props: unit-stability-test
 
+# --exceptions=abort on the host (docs/baremetal-exceptions.md): a raise
+# prints `Class: message` after the program's own output and traps, with no
+# at_exit hook; a -g build gives the full report and runs the hook; rescue
+# is refused naming the flag.
+exceptions-abort-test: $(SPINEL) $(SP_RT_NOEXC_LIB) $(SP_RT_NOEXC_REPORT_LIB)
+	@tmp=$$(mktemp -d /tmp/spinel-exc-abort.XXXXXX); ok=1; t=test/exceptions_abort/raise_reports.rb; \
+	if ! $(SPINEL) --exceptions=abort $$t -o $$tmp/a >/dev/null 2>$$tmp/build; then echo "exceptions-abort-test: FAIL (build)"; head -3 $$tmp/build; ok=0; \
+	else $$tmp/a >$$tmp/out 2>$$tmp/err </dev/null; rc=$$?; \
+	  { [ $$rc -ne 0 ] && grep -qx 'before' $$tmp/out && ! grep -q 'at_exit ran' $$tmp/out && grep -qx 'ArgumentError: bad value 7' $$tmp/err; } || \
+	    { echo "exceptions-abort-test: FAIL (the raise did not print Class: message and trap, rc=$$rc)"; cat $$tmp/out $$tmp/err | head -4; ok=0; }; fi; \
+	if ! $(SPINEL) --exceptions=abort -g $$t -o $$tmp/g >/dev/null 2>$$tmp/build; then echo "exceptions-abort-test: FAIL (build -g)"; head -3 $$tmp/build; ok=0; \
+	else $$tmp/g >$$tmp/out 2>$$tmp/err </dev/null; rc=$$?; \
+	  { [ $$rc -ne 0 ] && grep -q 'at_exit ran' $$tmp/out && grep -q 'bad value 7 (ArgumentError)' $$tmp/err; } || \
+	    { echo "exceptions-abort-test: FAIL (-g: no full report or no at_exit, rc=$$rc)"; cat $$tmp/out $$tmp/err | head -4; ok=0; }; fi; \
+	printf 'begin\n  raise "x"\nrescue\nend\n' > $$tmp/r.rb; \
+	if $(SPINEL) --exceptions=abort $$tmp/r.rb -o $$tmp/r >/dev/null 2>$$tmp/build || ! grep -q 'exceptions=abort' $$tmp/build; then \
+	  echo "exceptions-abort-test: FAIL (rescue was not refused naming the flag)"; ok=0; fi; \
+	rm -rf "$$tmp"; [ $$ok = 1 ] && echo "exceptions-abort-test: pass" || exit 1
+gate-props: exceptions-abort-test
+
 # An --incremental build links the binary a from-scratch build gives, and a
 # local edit recompiles a bounded number of units (tools/incremental_test.sh):
 # warm builds of the scale program's edits against SPINEL_NO_CACHE=1 builds,
@@ -7262,7 +7327,7 @@ install: all bin/spin
 	for h in lib/wasi/*.h; do install -m 644 $$h $(SPNLDIR)/lib/wasi/; done
 	for h in lib/wasi/sys/*.h; do install -m 644 $$h $(SPNLDIR)/lib/wasi/sys/; done
 	$(PLATFORM_INSTALL)
-	@for a in $(SP_RT_WASI_LIB) $(SP_RT_WASI_NOEXC_LIB); do \
+	@for a in $(SP_RT_WASI_LIB) $(SP_RT_WASI_NOEXC_LIB) $(SP_RT_WASI_NOEXC_REPORT_LIB); do \
 	  if [ -f $$a ]; then \
 	    install -d $(SPNLDIR)/lib/wasm32-wasi; \
 	    install -m 644 $$a $(SPNLDIR)/lib/wasm32-wasi/; \

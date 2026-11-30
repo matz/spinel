@@ -1109,6 +1109,8 @@ static inline sp_RbVal sp_box_int_nn(sp_int v) { return sp_box_int(v); }
 int64_t sp_unbox_i64(sp_RbVal v);
 sp_RbVal sp_box_encoding(sp_Encoding e);
 sp_RbVal sp_encoding_find(sp_RbVal v);
+int sp_enc_ascii_compat(const char *name);   /* Encoding#ascii_compatible? by canonical name (lib/sp_cold.c) */
+int sp_enc_dummy(const char *name);          /* Encoding#dummy? by canonical name (lib/sp_cold.c) */
 sp_RbVal sp_encoding_default_external(void);
 sp_RbVal sp_File_external_encoding(void *f);   /* IO#external_encoding (lib/sp_cold.c) */
 sp_RbVal sp_encoding_default_internal(void);

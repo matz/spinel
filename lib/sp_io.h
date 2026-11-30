@@ -29,7 +29,8 @@ typedef struct {
   FILE *fp; const char *path; const char *mode; sp_int lineno;
   unsigned char bin_flag;      /* #binmode was called (#3131) */
   unsigned char ext_enc;       /* #set_encoding chose the encoding a read with
-                                  no length answers: 1 UTF-8, 2 ASCII-8BIT;
+                                  no length answers: 1 UTF-8, 2 ASCII-8BIT, 3
+                                  US-ASCII (read as UTF-8 is, named as set);
                                   0, the handle's binmode decides */
   unsigned char no_autoclose;  /* #autoclose = false (#3131) */
   unsigned char is_sock;       /* a socket handle: writes bypass stdio (#2922) */

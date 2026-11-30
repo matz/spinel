@@ -1,0 +1,5 @@
+0: NameError undefined method 'zz' for class 'NilClass' :zz
+1: NameError undefined method 'zz' for class 'Integer' :zz
+2: NameError undefined method 'zz' for class 'String' :zz
+3: NameError undefined method 'zz' for class 'Array' :zz
+true

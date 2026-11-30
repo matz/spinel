@@ -70,7 +70,8 @@ whether it is that class's singleton side, main's at a file's top level.
 rather than from the file. A class body opened in an iterator's block, or
 in a `begin` with a rescue clause, is partial as a whole, but whenever it
 runs its own statements run whole, so their definitions apply to the
-class (test/class_body_in_block_runs_whole.rb).
+class (test/class_body_in_block_runs_whole.rb); a body in a value takes the
+same facts for its forms (test/nested_body_in_value_frame.rb, below).
 
 `--dump-load-record` prints the record and stops the compile. It reports
 `unread files: possible` when the program may load a file the compiler
@@ -126,8 +127,23 @@ whenever its statement does (`lr_runs_up_to`: no condition, rescue modifier,
 block, lambda, safe navigation or `defined?` between) is placed at that
 statement: its forms are recorded as a top-level body's are, ordered against
 the calls the statement holds by `lr_run_order`, up to the first statement
-that is a `raise` or may jump out of the body (`lr_nested_body`). A placed body
-is held when one of the versions it recorded (`LrNbody.h`: every form that
+that is a `raise` or may jump out of the body (`lr_nested_body`). Each
+placed statement of the body has the frame facts a top-level body's statement
+has (`LrNbody.f`, `lr_form_stmt`): in a `begin` with a rescue clause or an
+iterator's block the body runs whole once it opens, so its forms apply as the
+load phase ends where the blocks around the statement surely run it; a
+statement of the body after one that may raise in a rescued `begin`
+(`prog_rescue_sure`) may not have run, nor may any where a part of the
+statement ahead of the body may raise (`lr_quiet_ahead`), as a statement after
+one that may raise: its defs are may versions of `LR_MAY_IN`, as a bare def
+behind `&&` is, whose cells the run sets in the body, and its mixins carry the
+may (`LrMixin.may`, `elab_mixin_may`). An alias, and an accessor whose history
+holds no def, has no cell that says whether it ran: one there is taken as run
+with the body, as one in a top-level body under `if` is (`lr_alias_form`,
+`lr_attr_placed_may`). A form in a placed body is inside the same loop as its
+statement, so the statement's loop facts (`fmay`, `rep`) are the form's own
+facts, not a special rule: a form in a `while` runs again with its statement.
+A placed body is held when one of the versions it recorded (`LrNbody.h`: every form that
 makes a method, a def, an alias, an attr, a definer call, an undef or a copy,
 with each name it defines) is of `initialize` or a kin of it, which the plan
 answers no body version of, or of a name that has an unplaced def on its side
@@ -388,7 +404,7 @@ only (`lr_word_reach`; module_function makes its versions of those only), where 
 begin or a block: a word that runs whole ends the program where it raises),
 and of every name where an argument is no literal name (arguments are
 evaluated first). The test is the record's own at the word's point
-(`lr_word_has`: `lr_search` for a method the program holds, a def after the
+(`lr_search` for a method the program holds, a def after the
 word is no method yet; the builtin fact only for a name no entry of the
 program's own on the class answers), so a name defined, aliased, included
 or reopened after the word is no method yet. A method counts only where
@@ -821,8 +837,44 @@ unless its body is one the walk does not place. A visibility word in a
 `begin` body with rescue clauses or an iterator's block that surely runs is
 taken to have run for the names it reaches (`lr_word_runs`, below).
 A mixin takes the test
-as the record is made (`LrMixin.applied`). A mixin in a branch the scope
-walk proves unreachable leaves the existing method history in place.
+as the record is made (`LrMixin.applied`). An include or prepend under a
+run-time condition in a class body (`include M if cond`, or one in an `if`
+there) does not apply, but is mixed in where it runs: its copies are
+guarded, and the cell they test is set after it in the statement list it
+runs in (`elab_conditional_mixin_list`), so a call, a presence reader and a
+capture answer as the run decides. A second one of the same module sets
+the first's cell where it runs (`mixin_cond_brought`), a plain one in the
+class's first body too, so the module is there from that statement on; a
+module's own conditional include and a builtin class's are not mixed in.
+Where the class has its own def of the name, the include's copy stands
+behind that def (`__inc N m`), and it is guarded too (`guard_behind`): a
+`super` from the class's own method, or from a subclass's or a later
+module's, reaches it through its guard entry (`super_guard_entry`), and
+until the include has run reaches what stood behind it, the earlier
+include's copy or the hidden `= super` (`mixin_method_behind`), which takes
+the parameters of what it stands in front of: the superclass's method, else
+the builtin's as CRuby lists them (`disp_builtin_params`, where they are
+required ones and a rest), else the module method's; a call passes them as
+it would the builtin's, counted (`params_synthesized`), and a rest into a
+builtin of bounded counts reaches it through a switch on its length
+(`super_spread_by_length`). The one of a send, `__send__` or `public_send`
+re-sends the other arguments where the first names one of those three, as
+CRuby's send does (`disp_send_behind_body`), for its super's run-time-name
+send lists none of them. The hidden method's super stands for the program's call
+(`an_written_call`), so a builtin the compiler has no route for raises its
+`NotImplementedError` there; Kernel#method's is the call on self by the name
+it was handed. Such a copy
+does not stand under the program's name before the entries are made
+(`comp_guard_named`): only that super reaches it. The super's other readers
+take the same entry: `Method#super_method` and `defined?(super)` answer by
+its arms, each under its cell's test (`super_entry_arms`), where the hidden
+`= super` finds no method nil, and where only a builtin's method answers
+behind it `super_method` answers as for any super that reaches a builtin
+(`super_entry_reaches_builtin`). A Method of an entry holds one of its arms, which the run picks, so its `super_method` names the entry and holds the methods after that arm, ending in the last arm's own `super_method` (`cplan_super_method_arms`, `cplan_method_held`); its readers (`call`, `owner`, `arity`, `bind`) switch over those, and the call's value is boxed. An arm that is the method behind the copies where a builtin's method answers (`cplan_arm_builtin`) is the builtin's Method: its `owner` is the builtin's (the super's `bowner`), its `source_location` is `nil` where CRuby writes the builtin in C (the C column of the builtin parameter facts) and the mixin is a reopening's, and is refused where CRuby writes it in Ruby (an `<internal:...>` pair no fact tells) or the mixin is a class body's, and a `super_method` whose arms hold one is `nil`, as one that reaches a builtin is; the arms of a super's guard
+entry are the guarded copies and what stands behind them, never the class's
+own defs, which stand in front (`guard_chain`). A mixin in a
+branch the scope walk proves unreachable leaves the existing method
+history in place.
 
 ### Readers of a body's versions
 
@@ -944,7 +996,8 @@ which tests the prepend's cell first. Where nothing lies behind it, the else
 arm is what a call that meets no version made gets: the receiver's
 `method_missing`, or NoMethodError. A subclass's own `method_missing`
 answers its receivers where the class has none (tested by the receiver's
-class), and a class that has one answers every receiver but those of a
+class; one the split would run, `mm_chain`: not one whose `super` the
+compiler does not follow, a module's or one with keywords or `...`), and a class that has one answers every receiver but those of a
 subclass that defines its own (the dispatch of the arm). A subclass whose
 `method_missing` a method body defines, and every subclass where the call
 hands a block (a `method_missing` only subclasses define cannot take one:
@@ -958,7 +1011,21 @@ layer is made once, whatever reaches it:
 
 - a later prepend's guard entry (`guard_entry_make`) calls the entry of each
   guarded copy it arms and of the method behind its arms, testing the
-  mixin's cell and then the version's cell;
+  mixin's cell and then the version's cell; where that method finds none
+  (an include's or prepend's that has not run, of a name nothing else
+  answers), its else arm is the end of the lookup, as above, with the
+  call's own error: a bare call takes the guard's `VF_VCALL` entry, whose
+  raise is NameError (`guard_vcall_face`), and any other raises
+  NoMethodError, not the hidden method's `super`. A class whose own
+  `method_missing` ends in BasicObject's error (`mm_chain` 2) has the
+  `VF_VCALL` entry too: its call of the hook tells it a variable-like call's
+  reason. Each arm that calls a `method_missing` for a call that finds no
+  method sets the reason first (`disp_method_missing_call`'s `why`, the
+  face's `ver_face_raise`), as the split's calls do
+  (`desugar_method_missing_why`), and the rewritten `super` into
+  BasicObject's raises by it (`mms_rewrite`, `sp_exc_mm_why`). Each hook
+  takes the reason at its start, so one a send or a boxed dispatch reaches,
+  which sets none, reads the normal one (`mm_why_entries`);
 - a prepend in a class body in front of the class's own def, which the table
   answers, is the class's first position (`pos_front`): the call takes its
   entry, whose else arm is the own def under its hidden name;
@@ -967,7 +1034,70 @@ layer is made once, whatever reaches it:
   (`layer_ran_before`), only its versions' cells are tested, else the guard
   entry's;
 - `Method#super_method` writes one Method for each of the entry's arms, as a
-  capture of an entry does (`cplan_super_method_target`).
+  capture of an entry does (`cplan_super_method_target`); past the chain's
+  last method it is nil, and the entry's Method readers raise CRuby's
+  NoMethodError for nil there (`emit_held_method_open`).
+
+An open history's entry (`ver_named_make`) whose else arm's `super` reaches
+such a layer, where a lone def a later statement makes in a module behind it
+is late, ends where that layer's lookup ends. Its readers read both: a
+presence reader of the name (`respond_to?`, `method_defined?` and its kin, a
+method list) the cells of the history's versions and of the layer's, with
+nothing found where none is live (`presence_cells`, `entry_end_finds`); a
+Method's maker the layer's arms in place of the history's else arm
+(`cplan_method_arms`), and CRuby's NameError where none is live
+(`cplan_capture_absent`). So a reader of the name does not keep the lone
+def's late bit off (`lr_late_asked`): the reader and the call it guards answer
+alike.
+
+A history of defs beside such an open one (a class's def and its reopenings,
+behind an include whose module's def may not have run) is late as a lone def
+is (`lr_late_defs_beside_open`), whatever builtin answers the name elsewhere.
+A call that may meet no version of either takes the chain's entry, whose else
+arm is what the lookup finds past every history its versions are in
+(`ver_named_kind`); where the call's window may meet any version
+(`ELAB_SPAN_ANY`), the record says whether the lookup where it opens may find
+none (`elab_span_may_lack`); a conditional def's dispatcher whose first arm is
+sure to have run there ends that lookup (`lr_arm_ran`). A super of the program
+that reaches a version keeps the last version only in an open history's entry,
+which every call shares: a super that may meet no version takes the chain's
+entry of its own face (`VF_SUPER`), whose raise is super's NoMethodError. The
+else arm's own super (`VK_SUPER`, or Kernel's text) resolves as the farthest
+version's would (`Scope.super_of`). A call of the name at a count no version
+takes asks the entry of no one arity, whose arms raise the ArgumentError each
+version meets (`ver_count_arity`), as it asks of a mixin's guard entry, and a
+super's face asks the entry of no face where the else arm keeps the last
+version (`VK_KEEP`). Versions of more than
+one visibility ask the else arm too, with no visibility: what lies past them is
+found whatever theirs, but super's target or a reader, which answers only for
+their visibility, is not told, and the last is kept. Kernel's text, an `inspect`
+or `to_s` no version answers, is the else arm at any count and with a block
+(`VK_TEXT`): its super passes the call's arguments on, CRuby's ArgumentError for
+any (`BSUP_ARITY`), and a count only the run tells (a splat) is checked to be
+none first (`disp_when_fixed_arity`). A Method a capture makes of the entry
+where no version is live is Kernel's (`cplan_arm_text_else`, read by
+`cplan_arm_builtin` and `method_scope_arity`): its owner Kernel, no position,
+arity 0, its inspect `Host(Kernel)#inspect()`. Object's own public methods
+(`hash`, `frozen?`), past the farthest history of a class whose builtin root is
+Object, are the else arm too at a count their facts take (`VK_BUILTIN`,
+`ver_object_builtin_answers`), rather than the last version, whose visibility a
+later private def may give. The else arm is the call a super into Object's
+method lowers to (`BSP_OBJECT`, `cplan_object_self_path`): a builtin-only call
+on self, which has the builtin's type (`dup`, `freeze` answer self); a name
+that reads a block (`tap`) is the else arm only where the entry takes one, but
+`then`, which without one answers an Enumerator, the builtin's own form. The
+runtime's hash hook, which hashes a user object held in a value or a Hash key,
+runs the entry the calls of `hash` asked (`cplan_hook_entry`), so it answers as
+the call does, and the table's method where no call asked one. The hook is a
+caller of that entry, which a hashed key reaches (`cr_mark_implied`), so it is
+emitted where no call binds it. One
+compromise stays: an open history's entry, which every call shares, runs the
+method its super reaches (`VK_SUPER`) without asking whether that method's own
+def has run yet, so a super that may meet no version, in a method such an else
+arm may reach, keeps the last version at that super only (`ct_version_at`,
+`ver_open_else_reaches`), master's answer, rather than its entry's NoMethodError
+where CRuby raises at the call; every call into that method shares the super, so
+a call on the method's own class before the target's def keeps it too.
 
 A call that enforces visibility, where a version on the chain takes a
 visibility only the run tells (a word in a method body), takes the layer's
@@ -980,6 +1110,10 @@ version each guarded copy runs (`guard_version_vis`), and the layer a
 guarded arm calls takes the arm's face (`guard_arm_face`), so it tests its
 own versions; the presence readers read the guard's cells
 (`cplan_guarded_presence`), each copy's visibility from its version's cell.
+They read them too where nothing lies behind the guarded copies
+(`guard_behind_finds_none`): the method is there only where the mixin has
+run, so an include or prepend that may not run (under a condition, in a
+block, behind `&&`) keeps its guard whatever reader names its methods.
 
 The pin of an entry's arm, and of its else arm, is static: it binds the
 method of a class the receiver's class is at or below, whatever the

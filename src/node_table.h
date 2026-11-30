@@ -43,7 +43,6 @@ typedef struct { char *key; unsigned disc; int ref; }          SpRefField;
 typedef struct { char *key; unsigned disc; int *ids; int n; }  SpArrField;
 
 typedef struct {
-  char *type;          /* node type string ("CallNode"), NULL if unset */
   char *content;       /* F content, NULL if none */
   SpStrField *s; int ns, cs;
   SpIntField *i; int ni, ci;
@@ -52,9 +51,14 @@ typedef struct {
      fields they were 3.2 of a node's 3.7 ints, each with its own copy of
      the key, a third of the table's bytes. posmask bit k: slot k is set */
   int pos[4]; unsigned char posmask;
+  /* packed Prism call flags and call-visibility flags (bits 0..5: boolean int
+     fields, cmask tracks which were set for nt_int default and nt_dump;
+     bits 6..7 mirror presence of "vis_enforce" and "send_blind" string fields).
+     kind is the node's NodeKind directly (0 = NK_NONE; names live statically
+     in sp_kind_names[], so no heap-allocated type string is stored). */
+  unsigned char cflags, cmask, kind;
   SpRefField *r; int nr, cr;
   SpArrField *a; int na, ca;
-  int kind;            /* cached NodeKind+1; 0 = not yet computed (see nt_kind) */
 } SpNode;
 
 /* Parse inputs for each closed autoload registration. The Compiler's copy
@@ -88,6 +92,12 @@ typedef struct {
      exactly the edits that can change which node carries which name. Caches
      keyed on node identity or name can revalidate against it. */
   unsigned version;
+  /* Bumped only when an existing node changes NodeKind, nodes are swapped,
+     or the table is truncated (not on pure appends or string edits). */
+  unsigned kind_retype_ver;
+  /* Bumped only when a local-variable write/target node is created, cloned,
+     retyped to/from, renamed, swapped, or truncated. */
+  unsigned lvw_ver;
   /* The parts of version that a local variable read appended by
      nt_new_local_read and a call renamed by nt_node_swap_str or
      nt_node_restore_str bumped (nt_stamp_holds). */
@@ -256,6 +266,8 @@ typedef enum {
 #undef X
   NK__COUNT
 } NodeKind;
+_Static_assert(NK__COUNT <= 255, "NodeKind fits in SpNode.kind (unsigned char)");
+extern const char *const sp_kind_names[];
 
 /* Work accounting for the scaling test (make scale-test): with SP_WORK_COUNT
    defined, every node access and kind-list step counts one unit, and the
@@ -277,25 +289,49 @@ typedef enum {
 unsigned long long nt_work_now(void);
 void nt_work_step(const char *name, unsigned long long since);
 
-/* Integer node-type, computed once per node and cached. NK_NONE if the node
-   has no type or an unrecognized one. */
-/* Slow path: resolve the type string to a kind and cache it in the node. */
-NodeKind nt_kind_resolve(const NodeTable *nt, int id);
-/* The kind is cached in the node as kind+1 after the first resolve, so the
-   steady-state cost must be a load and a compare -- an out-of-line call here
-   measured SLOWER than the inlined byte compare it replaced (the old
-   `sp_streq(nt_type(...), "CallNode")` usually differs on the first byte). */
+/* Integer node-type, stored directly on SpNode as unsigned char (NK_NONE = 0). */
 static inline NodeKind nt_kind(const NodeTable *nt, int id) {
   NT_WORK();
   if (id < 0 || id >= nt->count) return NK_NONE;
-  int k = nt->nodes[id].kind;
-  return k ? (NodeKind)(k - 1) : nt_kind_resolve(nt, id);
+  return (NodeKind)nt->nodes[id].kind;
 }
 /* Is `id` a jump: `break`, `next`, `redo`, `retry` or `return`? (One that
    ends a block's body leaves the block with no value of the body's own.) */
 static inline int nt_is_jump(const NodeTable *nt, int id) {
   NodeKind k = nt_kind(nt, id);
   return k == NK_BreakNode || k == NK_NextNode || k == NK_RedoNode || k == NK_RetryNode || k == NK_ReturnNode;
+}
+static inline int nt_is_const_ref_kind(NodeKind k) {
+  return k == NK_ConstantReadNode || k == NK_ConstantPathNode;
+}
+static inline int nt_is_super_kind(NodeKind k) {
+  return k == NK_SuperNode || k == NK_ForwardingSuperNode;
+}
+static inline int nt_is_block_kind(NodeKind k) {
+  return k == NK_BlockNode || k == NK_LambdaNode;
+}
+static inline int nt_is_cond_kind(NodeKind k) {
+  return k == NK_IfNode || k == NK_UnlessNode;
+}
+static inline int nt_is_class_or_mod_kind(NodeKind k) {
+  return k == NK_ClassNode || k == NK_ModuleNode;
+}
+static inline int nt_is_scope_owner_kind(NodeKind k) {
+  return k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode;
+}
+static inline int nt_is_lvar_write_kind(NodeKind k) {
+  return k == NK_LocalVariableWriteNode || k == NK_LocalVariableTargetNode ||
+         k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableOrWriteNode ||
+         k == NK_LocalVariableAndWriteNode;
+}
+static inline int nt_is_lvar_kind(NodeKind k) {
+  return k == NK_LocalVariableReadNode || nt_is_lvar_write_kind(k);
+}
+static inline int nt_is_hash_kind(NodeKind k) {
+  return k == NK_HashNode || k == NK_KeywordHashNode;
+}
+static inline int nt_is_nonpos_arg_kind(NodeKind k) {
+  return k == NK_SplatNode || k == NK_KeywordHashNode || k == NK_BlockArgumentNode;
 }
 
 /* Node ids of a given kind, in ascending id order (the table's kind index).
@@ -342,6 +378,7 @@ static inline int nt_kind_iter_next(NtKindIter *it) {
    the accessors answer), and a second type or content replaces the first. */
 NodeTable *nt_new_table(void);
 void nt_put_type(NodeTable *nt, int id, const char *type);
+void nt_put_kind(NodeTable *nt, int id, NodeKind kind);
 void nt_put_str(NodeTable *nt, int id, const char *key, const char *val, size_t len);  /* copied */
 void nt_put_int(NodeTable *nt, int id, const char *key, long long val);
 void nt_put_ref(NodeTable *nt, int id, const char *key, int child);
@@ -415,6 +452,7 @@ int nt_call_args_plain(const NodeTable *nt, int id);
 int  nt_new_node(NodeTable *nt, const char *type);                 /* new id, -1 on OOM */
 void nt_node_set_type(NodeTable *nt, int id, const char *type);    /* retype in place */
 void nt_node_reset(NodeTable *nt, int id, const char *type);
+void nt_node_reset_keep_loc(NodeTable *nt, int id, const char *type);
 void nt_node_set_str(NodeTable *nt, int id, const char *key, const char *val);
 /* A temporary rename (an emitter re-entering under another spelling): the
    swap sets key to a copy of val and answers the string it held, NULL when
@@ -492,7 +530,13 @@ enum { SP_LIB_NONE, SP_LIB_LIB, SP_LIB_ROOT, SP_LIB_BUILTIN, SP_LIB_PACKAGE };
 void nt_put_file_tier(NodeTable *nt, int fid, int tier);
 int nt_file_tier(const NodeTable *nt, int fid);
 
-const char *nt_type(const NodeTable *nt, int id);          /* NULL if unset */
+/* Node type string ("CallNode"), or NULL if unset (NK_NONE). */
+static inline const char *nt_type(const NodeTable *nt, int id) {
+  NT_WORK();
+  if (id < 0 || id >= nt->count) return NULL;
+  unsigned char k = nt->nodes[id].kind;
+  return k ? sp_kind_names[k - 1] : NULL;
+}          /* NULL if unset */
 static inline const char *nt_str(const NodeTable *nt, int id, const char *key) {
   NT_WORK();
   if (id < 0 || id >= nt->count) return NULL;
@@ -523,12 +567,32 @@ static inline int nt_pos_slot(const char *key) {
   if (sp_streq(key, "node_bi")) return 3;
   return -1;
 }
+#define NT_CF_IGNORE_VIS  (1u << 0)
+#define NT_CF_SAFE_NAV    (1u << 1)
+#define NT_CF_ATTR_WRITE  (1u << 2)
+#define NT_CF_VCALL       (1u << 3)
+#define NT_CF_DYN_ARM     (1u << 4)
+#define NT_CF_SELF_CALL   (1u << 5)
+#define NT_CF_VIS_ENFORCE (1u << 6)
+#define NT_CF_SEND_BLIND  (1u << 7)
+extern const char *const NT_CFLAG_KEYS[6];
+static inline int nt_cflag_slot(const char *key) {
+  if (strcmp(key, "ignore_visibility") == 0) return 0;
+  if (strcmp(key, "safe_nav") == 0) return 1;
+  if (strcmp(key, "attr_write") == 0) return 2;
+  if (strcmp(key, "vcall") == 0) return 3;
+  if (strcmp(key, "dyn_arm") == 0) return 4;
+  if (strcmp(key, "self_call") == 0) return 5;
+  return -1;
+}
 static inline long long nt_int(const NodeTable *nt, int id, const char *key, long long dflt) {
   NT_WORK();
   if (id < 0 || id >= nt->count) return dflt;
   const SpNode *nd = &nt->nodes[id];
   int ps = nt_pos_slot(key);
   if (ps >= 0) return (nd->posmask >> ps) & 1 ? nd->pos[ps] : dflt;
+  int cs = nt_cflag_slot(key);
+  if (cs >= 0) return (nd->cmask >> cs) & 1 ? (long long)((nd->cflags >> cs) & 1) : dflt;
   unsigned d = sp_field_disc(key);
   for (int j = 0; j < nd->ni; j++)
     if (nd->i[j].disc == d && sp_streq(nd->i[j].key, key)) return nd->i[j].val;
@@ -679,6 +743,11 @@ static inline const int *nt_arr(const NodeTable *nt, int id, const char *key, in
       return nd->a[j].ids;
     }
   return NULL;
+}
+/* Return the argument array of a CallNode / YieldNode / SuperNode `id`,
+   setting *out_n to 0 and returning NULL when it has no ArgumentsNode. */
+static inline const int *nt_call_args(const NodeTable *nt, int id, int *out_n) {
+  return nt_arr(nt, nt_ref(nt, id, "arguments"), "arguments", out_n);
 }
 /* The jump (nt_is_jump) that ends the body of the literal block `blk`, or -1:
    a block ending so never hands its call a value of the body's own. */
@@ -870,6 +939,41 @@ int        nt_num_refs(const NodeTable *nt, int id);
 int        nt_ref_at(const NodeTable *nt, int id, int i);   /* ref value, may be -1 */
 int        nt_num_arrs(const NodeTable *nt, int id);
 const int *nt_arr_at(const NodeTable *nt, int id, int i, int *out_n);
+
+/* Flat iterator over a node's non-negative children (refs first, then each
+   array field's elements in field order). Function-based so break, continue
+   and return work normally:
+     int ch;
+     for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); ) { ... } */
+typedef struct {
+  int id, phase, i, j, nr, na, n;
+  const int *arr;
+} NtChildIter;
+
+static inline NtChildIter nt_children(const NodeTable *nt, int id) {
+  NtChildIter it = { id, 0, 0, 0, nt_num_refs(nt, id), nt_num_arrs(nt, id), 0, NULL };
+  return it;
+}
+
+static inline int nt_child_next(const NodeTable *nt, NtChildIter *it, int *out) {
+  if (it->phase == 0) {
+    while (it->i < it->nr) {
+      int ch = nt_ref_at(nt, it->id, it->i++);
+      if (ch >= 0) { *out = ch; return 1; }
+    }
+    it->phase = 1;
+    it->i = 0;
+  }
+  for (;;) {
+    while (it->j < it->n) {
+      int ch = it->arr[it->j++];
+      if (ch >= 0) { *out = ch; return 1; }
+    }
+    if (it->i >= it->na) return 0;
+    it->arr = nt_arr_at(nt, it->id, it->i++, &it->n);
+    it->j = 0;
+  }
+}
 
 /* The frame an eval's text is parsed in (sp_parse_snippet_in, in
    src/spinel_parse.c): the locals of the scopes around it, outermost

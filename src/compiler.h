@@ -638,11 +638,9 @@ typedef struct {
                                    still, where no super node is left */
   unsigned char mixin_plain_late;   /* a plain copy an include or prepend
                                        that may not run made where its
-                                       guard could not tell the copy's
-                                       readers or a brought module's
-                                       hidden copies apart
-                                       (mixin_presence_unguarded,
-                                       mixin_rebrought_behind): a later
+                                       guard could not tell a brought
+                                       module's hidden copies apart
+                                       (mixin_rebrought_behind): a later
                                        mixin's guard entry never runs it as
                                        the method behind, so that mixin
                                        makes plain copies too
@@ -831,12 +829,9 @@ typedef struct {
 
   LocalVar *locals; /* params + body locals */
   int nlocals, clocals;
-  int *lidx;        /* scope_local's index of `locals` by name: open
-                       addressing over the names' hashes, slot + 1 per
-                       entry, 0 empty. NULL until the table is long enough
-                       to want one; dropped by whatever removes a local
-                       (scope_local_intern keeps it over an append) */
-  int lidx_cap;     /* a power of two, at least twice nlocals */
+  struct ScopeLidx *lidx; /* scope_local's open-addressing index storing (name, hash, idx)
+                             inline to avoid chasing cold LocalVar structs on probe misses */
+  int lidx_cap;     /* a power of two, at least 4 * nlocals */
 } Scope;
 
 /* Is s a method of its class's side cm (1 the class side): a module function
@@ -1646,7 +1641,7 @@ typedef struct {
   int *lvw_head;        /* [lvw_nbuckets] first write id in each name bucket */
   int *lvw_next;        /* [lvw_count] next write id sharing the bucket */
   int lvw_nbuckets, lvw_count;
-  unsigned lvw_version; /* nt->version the index was built for */
+  unsigned lvw_version; /* nt->lvw_ver the index was built for */
   NtStamp lvw_stamp;
   int lvw_built;
 
@@ -1654,7 +1649,7 @@ typedef struct {
   int *lvws_head;       /* [lvws_nbuckets] first write id in each bucket */
   int *lvws_next;       /* [lvws_count] next write id sharing the bucket */
   int lvws_nbuckets, lvws_count;
-  unsigned lvws_version;
+  unsigned lvws_version; /* nt->lvw_ver the index was built for */
   NtStamp lvws_stamp;
   unsigned lvws_rewrites;   /* (nscope_rewrites when it was built) */
   int lvws_built;
@@ -1664,24 +1659,27 @@ typedef struct {
   int sg_parked;
 
   /* node-by-kind chains; see comp_kind_first */
-  int *kind_head;       /* [NK_COUNT-ish buckets] first node id of each kind */
-  int *kind_next;       /* [kind_count] next node id of the same kind */
-  int kind_nkinds, kind_count;
-  unsigned kind_version;
+  int *kind_head;       /* [NK__COUNT] first node id of each kind */
+  int *kind_tail;       /* [NK__COUNT] last node id of each kind */
+  int *kind_next;       /* [kind_cap] next node id of the same kind */
+  int kind_nkinds, kind_count, kind_cap;
+  unsigned kind_version; /* nt->kind_retype_ver the index was built for */
   int kind_built;
 
   /* ReturnNode-by-scope chain; see comp_sret_first */
   int *sret_head;       /* [sret_nscopes] first ReturnNode id in each scope */
   int *sret_next;       /* [sret_count] next ReturnNode id in the same scope */
   int sret_nscopes, sret_count;
-  unsigned sret_version;
+  unsigned sret_version; /* nt_kind_gen(NK_ReturnNode) */
+  unsigned sret_rewrites;
   int sret_built;
 
   /* CallNode-by-scope chain; see comp_scall_first */
   int *scall_head;      /* [scall_nscopes] first CallNode id in each scope */
   int *scall_next;      /* [scall_count] next CallNode id in the same scope */
   int scall_nscopes, scall_count;
-  unsigned scall_version;
+  unsigned scall_version; /* nt_kind_gen(NK_CallNode) */
+  unsigned scall_rewrites;
   int scall_built;
   /* CallNode-with-a-literal-block chain, by the block's scope; see
      comp_bcall_first */
@@ -1694,17 +1692,9 @@ typedef struct {
   int *ret_head;        /* [ret_nscopes] first ReturnNode id per scope */
   int *ret_next;        /* [ret_count] next one in the same scope */
   int ret_nscopes, ret_count;
-  unsigned ret_version;
+  unsigned ret_version; /* nt_kind_gen(NK_ReturnNode) */
+  unsigned ret_rewrites;
   int ret_built;
-
-  /* (CallNode, ivar-read argument)-by-ivar-name index; see comp_ivarg_first */
-  int *ivarg_head;      /* [ivarg_nbuckets] first entry in each name bucket */
-  int *ivarg_next;      /* [ivarg_count] next entry sharing the bucket */
-  int *ivarg_call;      /* [ivarg_count] an entry's CallNode */
-  int *ivarg_arg;       /* [ivarg_count] its InstanceVariableReadNode argument */
-  int ivarg_nbuckets, ivarg_count;
-  unsigned long ivarg_stamp;   /* the table's edits + version it was built at */
-  int ivarg_built;
 
   /* variable-site chains by (kind, variable); see comp_vsite_first */
   int *vs_head;         /* [vs_nbuckets] first entry of each (kind, variable) bucket */
@@ -1883,12 +1873,6 @@ typedef struct {
   /* every String slot is the shared handle (#6765, --share-strings is
      still accepted); the share classes (share.h) are rebuilt as the
      analysis goes for the questions still asked of them. */
-  /* the program's parent map, for the emitter's questions about where a node
-     sits (codegen_util.c's codegen_parents); rebuilt when the node table
-     changed, freed with the Compiler */
-  int *cg_parent;
-  int cg_parent_n;
-  unsigned cg_parent_ver;
   /* the constant_path of every class and module header, sorted (const_node_names_header), and the table it was read from */
   int *hdr_cp, hdr_cp_n, hdr_cp_count;
   unsigned hdr_cp_ver;
@@ -1923,6 +1907,10 @@ typedef struct {
   /* per node, 1 once warn_unrouted_call has warned of it */
   unsigned char *unrouted_warned;
   int unrouted_warned_n;
+  /* the warnings warn_unrouted_call printed ("file:line: what"), so that a
+     call the compiler copies warns once for its source site */
+  char **unrouted_sites;
+  int unrouted_nsites;
   /* per local write node, once asked: the source lazy_alias_src_hoist
      answers for it, + 2 (1: none; 0: not asked yet) */
   int *lazy_hoist;
@@ -2112,6 +2100,17 @@ typedef struct {
      answers for self or hands the name on */
   unsigned char *scope_super_facts;
   int nscope_super_facts;
+  /* compute_reachable's runs past the send desugars (its typed runs): from the first, Scope.reachable counts the
+     methods a send reaches, as the sends are calls by then */
+  int reach_passes;
+  /* whether code the program may run names NameError or NoMethodError: 0 unasked, 1 no, 2 yes, as of reach pass
+     names_name_error_at (analyze_infer.c, an_program_names_name_error) */
+  unsigned char names_name_error;
+  int names_name_error_at;
+  /* a super into BasicObject#method_missing is rewritten into its error (mms_rewrite), which reads the reason the
+     call that ran the hook left (sp_exc_mm_why): the calls of a method_missing then set it, and each hook takes it at
+     its start (desugar_method_missing_why) */
+  unsigned char mm_why_read;
   /* ...by name: ver_ix chains the entries of one (class, side, name, parameter
      count) and ver_names one scope-holding entry of each name (ver_entries_index) */
   int *ver_ix, *ver_ix_next, *ver_names, *ver_names_next;
@@ -2150,6 +2149,10 @@ typedef struct {
      `to` their count and then they are, 0 for a scope not asked yet;
      dropped with ver_memo */
   struct GuardMemo { int *at, nat, *to, nto, cto; } guard_memo, pos_memo, posv_memo, pnext_memo;   /* (call_plan.c: a late layer's runs, pos_runs_front; its versions, pos_versions; the position behind it, pos_next; each dropped when the scope index's generation, a scope's shape edit, a class's shape or mixin record, or the copies made, posv_ns, change (posv_key), and the first and last when the entries are made) */
+  /* a mixin pass's cell writes, recorded together at its end, and the 0
+     seeds it puts ahead of a file's first statement, placed there together,
+     one rebuild of each statement list (analyze_scope.c, cell_writes_flush) */
+  struct CellWrites { int *w, n, cap, defer; struct CellSeed { int list, g; } *seed; int nseed, cseed; } cell_writes;
   unsigned scope_edit_gen;   /* (bumped by comp_touch_scope_shape: a scope's shape moved) */
   unsigned nscope_rewrites;  /* (bumped when a pass re-homes nodes already in the table: nscope changes, the node version does not) */
   struct PosKey { unsigned index, edit, shape, mixin, table; int nclasses; } posv_key;   /* (what the position memos were filled at, pos_memos_sync) */
@@ -2228,6 +2231,11 @@ void comp_def_asked_add(Compiler *c, const char *name);   /* a fold answered a d
 
 /* Resize per-node arrays (ntype/nscope) after the node table grew. */
 void comp_grow_node_arrays(Compiler *c);
+/* Grow per-node arrays and stamp nodes [base, c->nt->count) with scope/cbody. */
+void comp_stamp_new_scope(Compiler *c, int base, int sc);
+void comp_stamp_scope_from(Compiler *c, int base, int ref_id);
+void comp_stamp_new_nodes(Compiler *c, int base, int sc, int cbody);
+void comp_stamp_nodes_from(Compiler *c, int base, int ref_id);
 void comp_node_pbases(Compiler *c);   /* the parsed program nodes' bases (comp_new) */
 const char *comp_node_tag(Compiler *c, int id);
 void comp_name_locals(Compiler *c, int from);
@@ -2271,13 +2279,10 @@ int comp_lvw_next_valued(Compiler *c, int w, int scope_idx, const char *name);
    it, a self call whose method may, or anything else that runs code
    (codegen_util.c) */
 int subtree_may_write_ivar(Compiler *c, int id, const char *iv, int cls, int depth);
-/* ...its answer at `id` itself: 1 yes, 0 no for the whole subtree, -1 ask
-   the node's operands (a self call's method body is asked here, one level
-   deeper). */
-int node_may_write_ivar(Compiler *c, int id, const char *iv, int cls, int depth);
-/* Both questions' one rule, for every instance variable at once: each name
+/* Every instance variable a node or subtree may write: each name
    the node (subtree) may write is handed to `add`, which answers nonzero to
-   stop; 1 when it may write any or `add` stopped it, else as above. */
+   stop; 1 when it may write any or `add` stopped it, else 0 (or -1 for
+   node_ivar_writes when the caller should inspect operands). */
 typedef int (*IvarWriteFn)(void *ctx, const char *iv);
 int node_ivar_writes(Compiler *c, int id, int cls, int depth, IvarWriteFn add, void *ctx);
 int subtree_ivar_writes(Compiler *c, int id, int cls, int depth, IvarWriteFn add, void *ctx);
@@ -2289,6 +2294,7 @@ int comp_lvw_next(const Compiler *c, int w);
 int comp_lvw_first_sc(Compiler *c, int scope_idx, const char *name);
 int comp_lvw_next_sc(const Compiler *c, int w);
 int comp_lvw_any_sc(Compiler *c, int scope_idx, const char *name);
+int comp_collect_array_lits(Compiler *c, int x, int *out, int cap, int mode, int *inline_lit);
 int comp_scall_first(Compiler *c, int scope_idx);
 int comp_scall_next(const Compiler *c, int u);
 int comp_bcall_first(Compiler *c, int scope_idx);
@@ -2297,11 +2303,6 @@ int comp_bcall_next(const Compiler *c, int u);
    version) */
 int comp_ret_first(Compiler *c, int scope_idx);
 int comp_ret_next(const Compiler *c, int u);
-int comp_ivarg_first(Compiler *c, const char *name);
-void comp_ivarg_invalidate(Compiler *c);
-int comp_ivarg_next(const Compiler *c, int e);
-int comp_ivarg_call(const Compiler *c, int e);
-int comp_ivarg_arg(const Compiler *c, int e);
 /* The class whose ivar table holds the ivar a read or write node names, by
    holder_ivar_side (an instance_eval block's receiver, a class method's or
    a class or module body's class, main's Toplevel), or -1. Its entry is
@@ -2479,6 +2480,10 @@ int comp_const_undefined(Compiler *c, int v);
 int comp_defined_guard_true(Compiler *c, int pred);
 int comp_defined_early(Compiler *c, int pred, const char **early, int cap);
 int comp_defined_reads(Compiler *c, int pred, int *reads, int cap);
+/* Process::CLOCK_UPTIME_RAW or ::Process::CLOCK_UPTIME_RAW (a name of
+   process_clock_const) where the program defines no constant of that name
+   in Process: defined? checks the platform's clocks at run time */
+int process_clock_path(Compiler *c, int v);
 /* a constant path whose leaf is no member of the class or module its parent
    names (analyze_util.c) */
 int const_path_misses_member(Compiler *c, int id);
@@ -2985,6 +2990,10 @@ TyKind     builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm
 int        comp_chain_core_answers(Compiler *c, int cid, const char *name);   /* a builtin module the class or a superclass includes has the name ahead of Object */
 int        comp_enum_behind(Compiler *c, int cid);    /* Enumerable's methods behind the class: Enumerable, or an Array, Struct or native ancestor */
 int        core_method_vis(const char *cls, const char *m, int inherit, const char **owner);   /* codegen_call_class.c */
+void       core_own_methods_each(const char *cls, size_t cl, void (*f)(void *, const char *, int), void *ud);   /* codegen_call_class.c */
+const char *core_class_ancestors(const char *cls);   /* codegen_call_class.c */
+const char *core_ancestor_step(const char *p, size_t *len);   /* codegen_call_class.c */
+int        core_ancestry_contains(const char *ancestors, const char *name);   /* codegen_call_class.c */
 int        core_vis_of_bit(int bit);   /* codegen_call_class.c: SP_VIS_* of a core_method_vis bit */
 int        core_bit_of_vis(int vis);   /* ...and the bit of an SP_VIS_* */
 int        core_method_undefined(const char *cls, const char *m);
@@ -3030,8 +3039,15 @@ void comp_cprep_chain_add(ClassInfo *ci, const char *from, const char *to);
    clones, and read back as the name the program wrote. */
 void comp_shadow_name(Compiler *c, int ci, const char *name, char *out, size_t size);
 void comp_scope_set_shadow(Compiler *c, int si, int kind, const char *user);
+/* Is a send, __send__ or public_send the method behind a guard's copies (Scope.super_behind) anywhere in the
+   program? */
+int comp_has_send_behind(const Compiler *c);
 void comp_scope_copy_shadow(Compiler *c, int dst, int src, const char *suffix);
 const char *comp_scope_user_name(const Scope *s);
+/* Does guarded copy s stand under the name the program wrote until the
+   entries are made (Scope.mixin_guarded)? Not a hidden include copy behind
+   the class's own def, which only that def's super reaches */
+static inline int comp_guard_named(const Scope *s) { return s->mixin_guarded && s->shadow != SHADOW_INC; }
 /* Scope s now carries a name it may not have carried (a rename, a shadow
    user name): the unfrozen lookups' index of scopes by name enters it
    under it (smx, compiler.c). Every write of a scope's name calls it. */

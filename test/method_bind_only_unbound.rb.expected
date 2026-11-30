@@ -1,0 +1,12 @@
+arg
+"undefined method 'bind' for an instance of Method"
+"undefined method 'bind_call' for an instance of Method"
+"undefined method 'bind' for an instance of Method"
+[:k, :b]
+[:k, :b]
+"undefined method 'bind' for an instance of Method"
+UnboundMethod
+[:k, :b]
+Method
+"undefined method 'bind' for an instance of Method"
+"undefined method 'bind' for nil"

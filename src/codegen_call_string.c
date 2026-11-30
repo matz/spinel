@@ -265,8 +265,7 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
   /* A Regexp is never equal to an operand of any other type: answer false
      rather than rejecting the program (#3632). */
   if (recv >= 0 && comp_ntype(c, recv) == TY_REGEX && argc == 1 &&
-      (sp_streq(name, "==") || sp_streq(name, "!=") || sp_streq(name, "eql?") ||
-       sp_streq(name, "equal?")) &&
+      (is_class_compare(name)) &&
       comp_ntype(c, argv[0]) != TY_REGEX && repr_of(c, argv[0]).kind != RK_BOXED) {
     /* except nil against the slot's own nil, the NULL pattern */
     if (comp_ntype(c, argv[0]) == TY_NIL && !sp_streq(name, "equal?") && !sp_streq(name, "eql?")) {
@@ -334,11 +333,18 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
                   "sp_Enumerator *_t%d = sp_Enumerator_new_from(sp_box_str_array(", tpat, ten);
     if (gre >= 0) buf_printf(b, "sp_re_scan(sp_re_pat_%d, _t%d)", gre, tsg);
     else buf_printf(b, "sp_scan_boxed(_t%d, _t%d)", tsg, tpat);
+    /* The source is the receiver, which gsub!'s each changes
+       (sp_enum_gsub_each): a variable's own value, read again here; any
+       other receiver, evaluated once above, as a copy of its text. */
     int tbox = ++g_tmp;
-    buf_printf(b, ")); SP_GC_ROOT(_t%d); sp_RbVal _t%d = sp_box_str_new(_t%d); SP_GC_ROOT_RBVAL(_t%d); "
-                  "sp_enum_with_src(_t%d, _t%d, "
+    NodeKind rk = nt_kind(nt, recv);
+    buf_printf(b, ")); SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", ten, tbox);
+    if (rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode) emit_boxed(c, recv, b);
+    else buf_printf(b, "sp_box_str_new(_t%d)", tsg);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); "
+                  "sp_enum_with_gsub(_t%d, _t%d, _t%d, "
                   "sp_sprintf(\"%s(%%s)\", sp_poly_inspect(_t%d))); })",
-               ten, tbox, tsg, tbox, ten, tbox, name, tpat);
+               tbox, ten, tbox, tpat, name, tpat);
     return 1;
   }
 no_gsub_enum:
@@ -1652,8 +1658,7 @@ int emit_op_poly_case_options(Compiler *c, const BopCtx *x, Buf *b) {
         int literals = 1;
         for (int i = 0; i < argc; i++)
           if (nt_kind(nt, argv[i]) != NK_SymbolNode) literals = 0;
-        int *ta = calloc((size_t)argc + 1, sizeof *ta);
-        if (!ta) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+        int *ta = sp_xcalloc((size_t)argc + 1, sizeof *ta);
         /* the operand list the two checks read: the held operands, or the
            splat's gathered list */
         Buf ol; memset(&ol, 0, sizeof ol);

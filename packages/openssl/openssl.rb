@@ -87,7 +87,7 @@ module OpenSSL
     # The last two of connect_nb and accept_nb are the context's protocol
     # bounds, 0 for none; proto_check is min_version= and max_version='s
     # check, 0 or which bound OpenSSL refused.
-    native_func :connect_nb,   [:int, :string, :int, :int, :any, :string, :string, :string, :int, :int], :int,
+    native_func :connect_nb,   [:int, :string, :string, :int, :int, :any, :string, :string, :string, :int, :int], :int,
                 "sp_ssl_connect_nb"
     native_func :handshake_cont, [:int],              :int,    "sp_ssl_handshake_cont"
     native_func :read_nb,      [:int, :int],          :string, "sp_ssl_read_nb"
@@ -410,7 +410,7 @@ module OpenSSL
       # the handle behind #to_io, exactly as CRuby has it.
       include OpenSSL::Buffering
 
-      attr_accessor :hostname
+      attr_reader :hostname
       # sysclose takes the socket with it when this is set, which is what
       # lets a caller hand the socket over and stop tracking it. CRuby's
       # unset default reads back nil where this one reads false: a statically
@@ -422,8 +422,26 @@ module OpenSSL
         @io = io
         @context = context.nil? ? SSLContext.new : context
         @handle = -1
-        @hostname = ""
+        @hostname = nil
+        @hostname_bytes = ""
         @sync_close = false
+      end
+
+      # CRuby's: set the SNI and hostname-verification name, or nil to clear it.
+      # Rejects embedded NUL bytes (ArgumentError) and empty or > 255-byte names
+      # (SSLError, RFC 6066 TLSEXT_MAXLEN_host_name) where CRuby's writer does.
+      def hostname=(host)
+        if host.nil?
+          @hostname = nil
+          @hostname_bytes = ""
+          return nil
+        end
+        s = OpenSSL.send(:comparison_string, host)
+        raise ArgumentError, "string contains null byte" if s.include?("\0")
+        raise SSLError, "ssl3 ext invalid servername" if s.empty? || s.bytesize > 255
+        @hostname = s
+        @hostname_bytes = s.dup
+        host
       end
 
       def context
@@ -681,9 +699,24 @@ module OpenSSL
       # sends them only to a server that asks.
       def start_connect
         key = own_key
-        h = Native.connect_nb(@io.fileno, @hostname,
-                              @context.verify_mode == VERIFY_NONE ? 0 : 1,
-                              @context.verify_hostname ? 1 : 0,
+        verify = @context.verify_mode == VERIFY_NONE ? 0 : 1
+        verify_hostname = @context.verify_hostname ? 1 : 0
+        verify_host = ""
+        if @hostname
+          # One private copy, so the checks and the native call read the same
+          # bytes even if another thread changes @hostname in between.
+          live = @hostname.dup
+          if verify == 1 && verify_hostname == 1
+            # OpenSSL reads a leading "." as "any subdomain"; CRuby's
+            # verify_hostname matches no certificate for it.
+            if live.empty? || live.include?("\0") || live.start_with?(".")
+              raise SSLError, "SSL_connect returned an error: invalid hostname"
+            end
+            verify_host = live
+          end
+        end
+        h = Native.connect_nb(@io.fileno, @hostname_bytes, verify_host,
+                              verify, verify_hostname,
                               @context.cert_store, @context.own_chain,
                               key ? SSLContext.key_curve(key) : "", key ? SSLContext.key_bytes(key) : "",
                               @context.proto_min, @context.proto_max)

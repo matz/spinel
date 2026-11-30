@@ -32,6 +32,14 @@ int process_rlimit_const(const char *n) {
     "RLIMIT_SBSIZE", "RLIMIT_SIGPENDING", "RLIMIT_STACK", NULL };
   return n && str_in(n, names);
 }
+/* a Process::CLOCK_* constant of some platform's CRuby whose clock other
+   platforms lack; its value, or the NameError, comes from the run time */
+int process_clock_const(const char *n) {
+  static const char *const names[] = {
+    "CLOCK_MONOTONIC_RAW", "CLOCK_MONOTONIC_RAW_APPROX",
+    "CLOCK_UPTIME_RAW", "CLOCK_UPTIME_RAW_APPROX", NULL };
+  return n && str_in(n, names);
+}
 
 int is_builtin_class_name(const char *n) {
   const BuiltinClass *r = builtin_row(n);
@@ -123,14 +131,7 @@ static void body_const_writes(const Compiler *c, const NodeTable *nt, int n, con
   if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
       k == NK_ConstantOperatorWriteNode || k == NK_ConstantTargetNode)
     const_pair_add(out, pn, key_name(c, n));
-  int nr = nt_num_refs(nt, n);
-  for (int i = 0; i < nr; i++) body_const_writes(c, nt, nt_ref_at(nt, n, i), pn, out);
-  int na = nt_num_arrs(nt, n);
-  for (int i = 0; i < na; i++) {
-    int m = 0;
-    const int *ids = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) body_const_writes(c, nt, ids[j], pn, out);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) body_const_writes(c, nt, _ch, pn, out); }
 }
 /* the path `pn::nm` (or `::pn::nm`) that node is; none for `self::nm` */
 static void path_const_write(const Compiler *c, const NodeTable *nt, int node, ANameHash *out) {
@@ -200,7 +201,7 @@ static int program_writes_const_through(Compiler *c, int k, const char *nm) {
       if (t < 0 || !sp_streq(nt_str(nt, t, "name"), nm)) continue;
       int par = nt_ref(nt, t, "parent");
       NodeKind pk = par >= 0 ? nt_kind(nt, par) : NK_NONE;
-      if ((pk == NK_ConstantReadNode || pk == NK_ConstantPathNode) && const_node_class_index(c, par) == k) { hit = 1; break; }
+      if ((nt_is_const_ref_kind(pk)) && const_node_class_index(c, par) == k) { hit = 1; break; }
     }
   asking = 0;
   return hit;
@@ -327,12 +328,12 @@ static void places_consts_dynamically(Compiler *c, DynConsts *d) {
   for (int i = 0; i < 4; i++)
     NT_FOREACH_KIND(nt, writes[i], w) {
       int t = nt_ref(nt, w, "target"), q = t >= 0 ? nt_ref(nt, t, "parent") : -1;
-      if (q >= 0 && nt_kind(nt, q) != NK_ConstantReadNode && nt_kind(nt, q) != NK_ConstantPathNode)
+      if (q >= 0 && !nt_is_const_ref_kind(nt_kind(nt, q)))
         dyn_consts_add(d, nt_str(nt, t, "name"));
     }
   NT_FOREACH_KIND(nt, NK_ConstantPathTargetNode, t) {
     int q = nt_ref(nt, t, "parent");
-    if (q >= 0 && nt_kind(nt, q) != NK_ConstantReadNode && nt_kind(nt, q) != NK_ConstantPathNode)
+    if (q >= 0 && !nt_is_const_ref_kind(nt_kind(nt, q)))
       dyn_consts_add(d, nt_str(nt, t, "name"));
   }
 }
@@ -373,7 +374,7 @@ static int const_path_scope(Compiler *c, int seg, int *missing) {
            !comp_const(c, nm) ? k : -1;
   }
   NodeKind pkk = nt_kind(nt, par);
-  if (pkk != NK_ConstantReadNode && pkk != NK_ConstantPathNode) return -1;
+  if (!nt_is_const_ref_kind(pkk)) return -1;
   pk = const_path_scope(c, par, missing);
   if (*missing || pk < 0) {
     /* a builtin scope holds only its own members (String::Foo, with Foo
@@ -477,14 +478,7 @@ int class_lacks_own_const(Compiler *c, int k, const char *nm) {
 static int subtree_holds(const NodeTable *nt, int root, int id) {
   if (root < 0) return 0;
   if (root == id) return 1;
-  int nr = nt_num_refs(nt, root);
-  for (int i = 0; i < nr; i++) if (subtree_holds(nt, nt_ref_at(nt, root, i), id)) return 1;
-  int na = nt_num_arrs(nt, root);
-  for (int i = 0; i < na; i++) {
-    int m = 0;
-    const int *ids = nt_arr_at(nt, root, i, &m);
-    for (int j = 0; j < m; j++) if (subtree_holds(nt, ids[j], id)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) if (subtree_holds(nt, _ch, id)) return 1; }
   return 0;
 }
 /* Is call `call`, `private_constant` (or public_constant, deprecate_constant)
@@ -543,8 +537,7 @@ static int const_node_names_header(Compiler *c, int id) {
     int ncl = 0, nmo = 0;
     const int *cl = nt_nodes_of_kind(nt, NK_ClassNode, &ncl);
     const int *mo = nt_nodes_of_kind(nt, NK_ModuleNode, &nmo);
-    int *v = realloc(c->hdr_cp, sizeof(int) * (size_t)(ncl + nmo + 1));
-    if (!v) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    int *v = sp_xrealloc(c->hdr_cp, sizeof(int) * (size_t)(ncl + nmo + 1));
     int n = 0;
     for (int i = 0; i < ncl; i++) v[n++] = nt_ref(nt, cl[i], "constant_path");
     for (int i = 0; i < nmo; i++) v[n++] = nt_ref(nt, mo[i], "constant_path");
@@ -580,7 +573,7 @@ static int const_node_record_class(Compiler *c, int id, int *core) {
   }
   const int *par = const_node_names_header(c, id) ? comp_parent_map(c) : NULL;
   int hp = par ? par[id] : -1;
-  if (hp >= 0 && (nt_kind(nt, hp) == NK_ClassNode || nt_kind(nt, hp) == NK_ModuleNode) && nt_ref(nt, hp, "constant_path") == id)
+  if (hp >= 0 && (nt_is_class_or_mod_kind(nt_kind(nt, hp))) && nt_ref(nt, hp, "constant_path") == id)
     return elab_header_class(c, hp, NULL, NULL);
   return elab_class_ref_at(c, id, core);
 }
@@ -641,7 +634,7 @@ int const_node_class_index(Compiler *c, int id) {
    there and is evaluated in its place. -1 for none. */
 int const_node_match_class(Compiler *c, int node) {
   NodeKind k = nt_kind(c->nt, node);
-  if (k != NK_ConstantReadNode && k != NK_ConstantPathNode) return -1;
+  if (!nt_is_const_ref_kind(k)) return -1;
   LocalVar *lv = comp_const_at(c, node);
   if (lv && lv->const_early) return -1;
   return const_node_class_index(c, node);
@@ -654,7 +647,7 @@ const char *const_node_match_class_name(Compiler *c, int node) {
   int k = const_node_match_class(c, node);
   if (k >= 0) return c->classes[k].name;
   NodeKind nk = nt_kind(c->nt, node);
-  if (nk != NK_ConstantReadNode && nk != NK_ConstantPathNode) return NULL;
+  if (!nt_is_const_ref_kind(nk)) return NULL;
   LocalVar *lv = comp_const_at(c, node);
   if (!lv || lv->const_early || !const_path_reaches_leaf_const(c, node)) return NULL;
   const char *key = const_key_at(c, node), *real = key ? resolve_class_alias(c, key) : NULL;
@@ -699,7 +692,7 @@ static int const_node_class_index_tree(Compiler *c, int id) {
      AliasP = P; AliasP::Foo is P::Foo, which the walk does not follow) */
   int par = nt_ref(nt, id, "parent");
   NodeKind pk = par >= 0 ? nt_kind(nt, par) : NK_NilNode;
-  const char *pn = pk == NK_ConstantReadNode || pk == NK_ConstantPathNode ? const_key_at(c, par) : NULL;
+  const char *pn = nt_is_const_ref_kind(pk) ? const_key_at(c, par) : NULL;
   int pk2 = pn ? comp_class_index(c, pn) : -1;
   if (!pn || is_object_class_name(pn) || comp_const(c, pn)) return k;
   /* (a builtin scope the program never reopened has no class entry,
@@ -735,11 +728,11 @@ int const_seg_builtin(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
   const char *nm = nt_str(nt, id, "name");
-  if (!nm || (k != NK_ConstantReadNode && k != NK_ConstantPathNode)) return 0;
+  if (!nm || (!nt_is_const_ref_kind(k))) return 0;
   int par = k == NK_ConstantPathNode ? nt_ref(nt, id, "parent") : -1;
   if (par < 0) return builtin_const_name(nm);
   NodeKind pk = nt_kind(nt, par);
-  if (pk != NK_ConstantReadNode && pk != NK_ConstantPathNode) return 0;
+  if (!nt_is_const_ref_kind(pk)) return 0;
   const char *pn = nt_str(nt, par, "name");
   if (!pn) return 0;
   char qn[256];
@@ -905,7 +898,7 @@ static int const_path_write_reaches(Compiler *c, int t, int k) {
   int q = nt_ref(nt, t, "parent");
   if (q < 0) return 0;
   NodeKind qk = nt_kind(nt, q);
-  const char *qn = qk == NK_ConstantReadNode || qk == NK_ConstantPathNode ? nt_str(nt, q, "name") : NULL;
+  const char *qn = nt_is_const_ref_kind(qk) ? nt_str(nt, q, "name") : NULL;
   int qi = qn ? const_node_class_index(c, q) : -1;
   if (qi < 0) return 1;
   for (int a = k, d = 0; a >= 0 && a < c->nclasses && d < 64; a = c->classes[a].parent, d++)
@@ -937,8 +930,7 @@ static void cw_add(struct ConstWrites *cw, int list, const char *nm, int node) {
     if (k >= cw->cap) {
       cw->cap = cw->cap ? cw->cap * 2 : 64;
       for (int l = 0; l < 2; l++) {
-        cw->head[l] = realloc(cw->head[l], sizeof(int) * (size_t)cw->cap);
-        if (!cw->head[l]) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+        cw->head[l] = sp_xrealloc(cw->head[l], sizeof(int) * (size_t)cw->cap);
       }
     }
     cw->head[0][k] = cw->head[1][k] = -1;
@@ -956,8 +948,7 @@ static struct ConstWrites *const_writes_of(Compiler *c) {
   if (cw->nt != nt || cw->ver != nt->version || cw->count != nt->count || cw->gen != elab_const_keys_gen(c)) {
     anh_free(&cw->names); memset(&cw->names, 0, sizeof cw->names);
     free(cw->next);
-    cw->next = malloc(sizeof(int) * (size_t)(nt->count > 0 ? nt->count : 1));
-    if (!cw->next) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    cw->next = sp_xmalloc(sizeof(int) * (size_t)(nt->count > 0 ? nt->count : 1));
     for (int n = 0; n < nt->count; n++) cw->next[n] = -2;   /* not listed */
     cw->nt = nt; cw->ver = nt->version; cw->count = nt->count; cw->gen = elab_const_keys_gen(c);
     static const NodeKind writes[] = { NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode,
@@ -1006,8 +997,7 @@ void builtin_given_free(Compiler *c) {
 }
 static void builtin_given_build(Compiler *c, struct BuiltinGiven *g) {
   const NodeTable *nt = c->nt;
-  char *held = calloc((size_t)(c->nclasses ? c->nclasses : 1), 1);   /* scopes whose members a builtin sees */
-  if (!held) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  char *held = sp_xcalloc((size_t)(c->nclasses ? c->nclasses : 1), 1);
   for (int j = 0; j < c->nclasses; j++)
     if (c->classes[j].is_builtin_const && c->classes[j].name && !is_object_class_name(c->classes[j].name)) held[j] = 1;
   /* a mixin the class table did not record, wherever it stands (a method
@@ -1015,8 +1005,7 @@ static void builtin_given_build(Compiler *c, struct BuiltinGiven *g) {
      it names counts as mixed into every builtin, and a computed one gives
      any name, as a write through a dynamic parent does. The table records
      the calls the load phase applies (LrMixin.applied) */
-  char *rec = calloc((size_t)(nt->count > 0 ? nt->count : 1), 1);
-  if (!rec) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  char *rec = sp_xcalloc((size_t)(nt->count > 0 ? nt->count : 1), 1);
   for (int j = 0; j < c->nclasses; j++) {
     int nm = 0;
     const LrMixin *mx = elab_class_mixins(c, j, &nm);
@@ -1027,7 +1016,7 @@ static void builtin_given_build(Compiler *c, struct BuiltinGiven *g) {
     const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
     for (int i = 0; i < an; i++) {
       NodeKind ak = nt_kind(nt, av[i]);
-      if (ak != NK_ConstantReadNode && ak != NK_ConstantPathNode) { g->dynamic = 1; continue; }
+      if (!nt_is_const_ref_kind(ak)) { g->dynamic = 1; continue; }
       /* (the node's class follows an alias, as the alias chain did) */
       int m = const_node_class_index(c, av[i]);
       if (m >= 0) held[m] = 1;
@@ -1069,7 +1058,7 @@ static void builtin_given_build(Compiler *c, struct BuiltinGiven *g) {
     for (int t = cw->head[1][i]; t >= 0; t = cw->next[t]) {
       int q = nt_ref(nt, t, "parent");
       NodeKind qk = q >= 0 ? nt_kind(nt, q) : NK_NilNode;
-      const char *qn = qk == NK_ConstantReadNode || qk == NK_ConstantPathNode ? nt_str(nt, q, "name") : NULL;
+      const char *qn = nt_is_const_ref_kind(qk) ? nt_str(nt, q, "name") : NULL;
       int qi = qn ? const_node_class_index(c, q) : -1;
       if (qn && is_object_class_name(qn)) continue;
       if (!qn || qi < 0 || held[qi] || c->classes[qi].is_builtin_const) anh_add(&g->names, cw->names.key[i]);
@@ -1155,7 +1144,7 @@ int const_path_private(Compiler *c, int id, char *msg, size_t msg_n) {
   if (nt_int(nt, id, "const_get_read", 0) || nt_int(nt, id, "lexical_read", 0)) return 0;
   int par = nt_ref(nt, id, "parent");
   NodeKind pk = par >= 0 ? nt_kind(nt, par) : NK_NilNode;
-  if (pk != NK_ConstantReadNode && pk != NK_ConstantPathNode) return 0;
+  if (!nt_is_const_ref_kind(pk)) return 0;
   const char *nm = nt_str(nt, id, "name");
   if (!nm) return 0;
   /* the program's private_constant calls, read once for a node table: most
@@ -1213,7 +1202,7 @@ int const_path_misses_toplevel(Compiler *c, int id) {
   int par = nt_ref(nt, id, "parent");
   if (par < 0) return 0;
   NodeKind pk = nt_kind(nt, par);
-  if (pk != NK_ConstantReadNode && pk != NK_ConstantPathNode) return 0;
+  if (!nt_is_const_ref_kind(pk)) return 0;
   const char *pn = nt_str(nt, par, "name"), *nm = const_key_at(c, id);
   if (!pn || !nm || sp_streq(pn, "Object") || const_node_class_index(c, par) < 0 || comp_const(c, pn)) return 0;
   /* the writes of NAME alone: walking every write of the program for each
@@ -1256,6 +1245,9 @@ const char *errno_canonical_name(const char *n) {
 #endif
 #if defined(EDEADLOCK) && defined(EDEADLK)
     { "Errno::EDEADLOCK", "Errno::EDEADLK", EDEADLOCK == EDEADLK },
+#endif
+#if defined(ELAST) && defined(ENOTCAPABLE)
+    { "Errno::ELAST", "Errno::ENOTCAPABLE", ELAST == ENOTCAPABLE },
 #endif
     { NULL, NULL, 0 }
   };
@@ -1310,7 +1302,7 @@ const char *superclass_builtin_exc_name(const Compiler *c, const NodeTable *nt, 
       for (int par = nt_ref(nt, sc, "parent"); par >= 0; par = nt_ref(nt, par, "parent")) {
         NodeKind pk = nt_kind(nt, par);
         const char *pn = nt_str(nt, par, "name");
-        if (!pn || (pk != NK_ConstantReadNode && pk != NK_ConstantPathNode)) { ok = 0; break; }
+        if (!pn || (!nt_is_const_ref_kind(pk))) { ok = 0; break; }
         size_t pl = strlen(pn);
         if (o + pl + 2 >= sizeof q) { ok = 0; break; }
         memmove(q + pl + 2, q, o + 1); memcpy(q, pn, pl); q[pl] = ':'; q[pl + 1] = ':';
@@ -1387,9 +1379,7 @@ int an_regex_local_lit(Compiler *c, int read) {
   int found = -1;
   for (int k = 0; k < nt->count; k++) {
     NodeKind kk = nt_kind(nt, k);
-    if (kk != NK_LocalVariableWriteNode && kk != NK_LocalVariableOrWriteNode &&
-        kk != NK_LocalVariableAndWriteNode && kk != NK_LocalVariableOperatorWriteNode &&
-        kk != NK_LocalVariableTargetNode) continue;
+    if (!nt_is_lvar_write_kind(kk)) continue;
     const char *kn = nt_str(nt, k, "name");
     if (!kn || !sp_streq(kn, nm) || comp_scope_of(c, k) != sc) continue;
     int v = kk == NK_LocalVariableWriteNode ? nt_ref(nt, k, "value") : -1;
@@ -1417,7 +1407,7 @@ const char *an_regex_lit_src(Compiler *c, int nid) {
   NodeKind ty_k = nt_kind(nt, nid);
   if (!ty) return NULL;
   if (ty_k == NK_RegularExpressionNode) return nt_str(nt, nid, "unescaped");
-  int want_const = ty_k == NK_ConstantReadNode || ty_k == NK_ConstantPathNode;
+  int want_const = nt_is_const_ref_kind(ty_k);
   int want_local = ty_k == NK_LocalVariableReadNode && infer_type(c, nid) == TY_REGEX;
   if (!want_const && !want_local) return NULL;
   const char *nm = nt_str(nt, nid, "name");
@@ -1464,9 +1454,8 @@ static void cn_add(const NodeTable *nt, int id) {
     anh_add(&g_cn_names, nm); k = g_cn_names.n - 1;
     if (k >= g_cn_cap) {
       g_cn_cap *= 2;
-      g_cn_first = realloc(g_cn_first, sizeof(int) * (size_t)g_cn_cap);
-      g_cn_last = realloc(g_cn_last, sizeof(int) * (size_t)g_cn_cap);
-      if (!g_cn_first || !g_cn_last) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      g_cn_first = sp_xrealloc(g_cn_first, sizeof(int) * (size_t)g_cn_cap);
+      g_cn_last = sp_xrealloc(g_cn_last, sizeof(int) * (size_t)g_cn_cap);
     }
     g_cn_first[k] = id;
   }
@@ -1478,18 +1467,7 @@ int an_calls_named_first(Compiler *c, const char *name) {
   if (!name) return -1;
   if (g_cn_nt == nt && nt->count >= g_cn_cnt && g_cn_ver != nt->version &&
       nt->low_mark == g_cn_cnt && !nt->low_touched) {
-    /* No node the index holds changed its type or a string field since
-       the build: only nodes were appended (a clone, a new node and the
-       names set on it), so the indexed calls are as they were, and the new
-       calls go onto their chains. make_yield_proc_forms asks for the calls
-       of each yielding method's name and clones between the asks, and each
-       ask rebuilt the index over every call of the program (600k on a Rails
-       program, 85% of a sampled window); the rebound marks ask once per
-       method an include copies or a mixin statement appends
-       (ie_rebound_marks). */
-    int *grown = realloc(g_cn_next, sizeof(int) * (size_t)nt->count);
-    if (!grown) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    g_cn_next = grown;
+    g_cn_next = sp_xrealloc(g_cn_next, sizeof(int) * (size_t)nt->count);
     for (int id = g_cn_cnt; id < nt->count; id++)
       if (nt_kind(nt, id) == NK_CallNode) cn_add(nt, id);
     g_cn_ver = nt->version; g_cn_cnt = nt->count;
@@ -1499,10 +1477,9 @@ int an_calls_named_first(Compiler *c, const char *name) {
     anh_free(&g_cn_names); memset(&g_cn_names, 0, sizeof g_cn_names);
     free(g_cn_first); free(g_cn_next); free(g_cn_last);
     g_cn_cap = 64;
-    g_cn_first = malloc(sizeof(int) * (size_t)g_cn_cap);
-    g_cn_last = malloc(sizeof(int) * (size_t)g_cn_cap);
-    g_cn_next = malloc(sizeof(int) * (size_t)(nt->count > 0 ? nt->count : 1));
-    if (!g_cn_first || !g_cn_next || !g_cn_last) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    g_cn_first = sp_xmalloc(sizeof(int) * (size_t)g_cn_cap);
+    g_cn_last = sp_xmalloc(sizeof(int) * (size_t)g_cn_cap);
+    g_cn_next = sp_xmalloc(sizeof(int) * (size_t)(nt->count > 0 ? nt->count : 1));
     for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) cn_add(nt, id);
     g_cn_nt = nt; g_cn_ver = nt->version; g_cn_cnt = nt->count;
     nt_low_watch((NodeTable *)nt);
@@ -1529,8 +1506,7 @@ int an_aliases_name(Compiler *c, const char *a, const char *b) {
     if (!o || sp_streq(o, a) || (b && sp_streq(o, b))) return 1;
   }
   for (int id = an_calls_named_first(c, "alias_method"); id >= 0; id = an_calls_named_next(id)) {
-    int args = nt_ref(nt, id, "arguments"), n = 0;
-    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
+    int n; const int *av = nt_call_args(nt, id, &n);
     const char *o = n >= 2 ? an_literal_name(nt, av[1]) : NULL;
     if (!o || sp_streq(o, a) || (b && sp_streq(o, b))) return 1;
   }
@@ -1538,7 +1514,7 @@ int an_aliases_name(Compiler *c, const char *a, const char *b) {
 }
 int an_name_reached(Compiler *c, const char *name, int except) {
   for (int id = an_calls_named_first(c, name); id >= 0; id = an_calls_named_next(id))
-    if (an_written_call(id)) return 1;
+    if (an_written_call(c, id)) return 1;
   return elab_name_spelled(c, name, except, 1);
 }
 
@@ -1577,8 +1553,7 @@ static int cn_collect(Compiler *c, const char *const *names, int (*pred)(const c
   const NodeTable *nt = c->nt;
   an_calls_named_first(c, "");   /* the index of the table as it is */
   int n = 0, cap = 64;
-  int *ids = malloc(sizeof(int) * (size_t)cap);
-  if (!ids) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *ids = sp_xmalloc(sizeof(int) * (size_t)cap);
   for (int k = 0; names ? names[k] != NULL : k < g_cn_names.n; k++) {
     int head = -1;
     if (names) { int j = anh_find(&g_cn_names, names[k]); head = j >= 0 ? g_cn_first[j] : -1; }
@@ -1587,8 +1562,7 @@ static int cn_collect(Compiler *c, const char *const *names, int (*pred)(const c
       if (nt_kind(nt, id) != NK_CallNode) continue;
       if (n == cap) {
         cap *= 2;
-        ids = realloc(ids, sizeof(int) * (size_t)cap);
-        if (!ids) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+        ids = sp_xrealloc(ids, sizeof(int) * (size_t)cap);
       }
       ids[n++] = id;
     }
@@ -1610,14 +1584,12 @@ int an_calls_with_block_arg(Compiler *c, int n0, int **out) {
     g_ba_n = 0;
     int cap = 64;
     free(g_ba_ids);
-    g_ba_ids = malloc(sizeof(int) * (size_t)cap);
-    if (!g_ba_ids) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    g_ba_ids = sp_xmalloc(sizeof(int) * (size_t)cap);
     for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) {
       if (nt_call_block_arg(nt, id) < 0) continue;
       if (g_ba_n == cap) {
         cap *= 2;
-        g_ba_ids = realloc(g_ba_ids, sizeof(int) * (size_t)cap);
-        if (!g_ba_ids) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+        g_ba_ids = sp_xrealloc(g_ba_ids, sizeof(int) * (size_t)cap);
       }
       g_ba_ids[g_ba_n++] = id;
     }
@@ -1625,8 +1597,7 @@ int an_calls_with_block_arg(Compiler *c, int n0, int **out) {
   }
   int m = 0;
   while (m < g_ba_n && g_ba_ids[m] < n0) m++;
-  *out = malloc(sizeof(int) * (size_t)(m > 0 ? m : 1));
-  if (!*out) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  *out = sp_xmalloc(sizeof(int) * (size_t)(m > 0 ? m : 1));
   memcpy(*out, g_ba_ids, sizeof(int) * (size_t)m);
   return m;
 }
@@ -1653,10 +1624,9 @@ int an_local_writes_named_first(Compiler *c, const char *name) {
     anh_free(&g_lw_names); memset(&g_lw_names, 0, sizeof g_lw_names);
     free(g_lw_first); free(g_lw_next);
     g_lw_cap = 64;
-    g_lw_first = malloc(sizeof(int) * (size_t)g_lw_cap);
-    g_lw_next = malloc(sizeof(int) * (size_t)(nt->count > 0 ? nt->count : 1));
-    int *last = malloc(sizeof(int) * (size_t)g_lw_cap);
-    if (!g_lw_first || !g_lw_next || !last) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    g_lw_first = sp_xmalloc(sizeof(int) * (size_t)g_lw_cap);
+    g_lw_next = sp_xmalloc(sizeof(int) * (size_t)(nt->count > 0 ? nt->count : 1));
+    int *last = sp_xmalloc(sizeof(int) * (size_t)g_lw_cap);
     for (int id = comp_kind_first(c, NK_LocalVariableWriteNode); id >= 0; id = comp_kind_next(c, id)) {
       const char *nm = nt_str(nt, id, "name");
       if (!nm) continue;
@@ -1666,9 +1636,8 @@ int an_local_writes_named_first(Compiler *c, const char *name) {
         anh_add(&g_lw_names, nm); k = g_lw_names.n - 1;
         if (k >= g_lw_cap) {
           g_lw_cap *= 2;
-          g_lw_first = realloc(g_lw_first, sizeof(int) * (size_t)g_lw_cap);
-          last = realloc(last, sizeof(int) * (size_t)g_lw_cap);
-          if (!g_lw_first || !last) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+          g_lw_first = sp_xrealloc(g_lw_first, sizeof(int) * (size_t)g_lw_cap);
+          last = sp_xrealloc(last, sizeof(int) * (size_t)g_lw_cap);
         }
         g_lw_first[k] = id;
       }
@@ -1762,13 +1731,14 @@ int is_cmp_op(const char *op) {
   return str_in(op, set);
 }
 /* The numeric operations CRuby routes through #coerce: the arithmetic
-   operators, the ordered comparisons and `<=>`, and the named division family.
+   operators, Integer's bitwise &, | and ^, the ordered comparisons and
+   `<=>`, and the named division family.
    `==` is deliberately absent -- Numeric#== answers false for an operand it
    cannot coerce rather than asking, so routing it here would turn a plain
    false into the coerced comparison. */
 int is_numeric_coerce_op(const char *op) {
   static const char *const set[] = {
-    "+", "-", "*", "/", "%", "**",
+    "+", "-", "*", "/", "%", "**", "&", "|", "^",
     "<", ">", "<=", ">=", "<=>",
     "div", "modulo", "remainder", "quo", "fdiv", "divmod", NULL};
   return str_in(op, set);
@@ -1866,7 +1836,7 @@ int class_var_static_ci(Compiler *c, int node) {
     NodeKind vk = nt_kind(nt, val);
     /* a constant, or a path to one by its leaf (`k = Outer::Foo`), as
        class_recv_static_ci reads a receiver */
-    int ci = (vk == NK_ConstantReadNode || vk == NK_ConstantPathNode)
+    int ci = (nt_is_const_ref_kind(vk))
              ? const_node_class_index(c, val) : -1;
     /* k = Struct.new(:a, :b): resolve to the anonymous struct class the walk
        made at this write (keyed by def_node) */
@@ -1886,7 +1856,7 @@ int class_var_static_ci(Compiler *c, int node) {
 int class_recv_static_ci(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, node);
-  if ((k == NK_ConstantReadNode || k == NK_ConstantPathNode) &&
+  if ((nt_is_const_ref_kind(k)) &&
       key_name(c, node))
     return const_node_class_index(c, node);
   if (k == NK_SelfNode) return class_body_self_ci(c, node);
@@ -1953,7 +1923,7 @@ static int class_ivar_static_ci_raw(Compiler *c, int node) {
       int val = nt_ref(nt, w, "value");
       NodeKind vk = val >= 0 ? nt_kind(nt, val) : NK_NONE;
       int ci = stores[s] != NK_InstanceVariableOperatorWriteNode && stores[s] != NK_InstanceVariableTargetNode &&
-               (vk == NK_ConstantReadNode || vk == NK_ConstantPathNode) ? const_node_class_index(c, val) : -1;
+               (nt_is_const_ref_kind(vk)) ? const_node_class_index(c, val) : -1;
       if (ci < 0 || is_builtin_reopen(c->classes[ci].name) || (found >= 0 && found != ci)) return -1;
       found = ci;
     }
@@ -2001,7 +1971,7 @@ int record_recv_class(Compiler *c, int node) {
 int const_writes_may_hold_class(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, node);
-  const char *nm = k == NK_ConstantReadNode || k == NK_ConstantPathNode ? const_key_at(c, node) : NULL;
+  const char *nm = nt_is_const_ref_kind(k) ? const_key_at(c, node) : NULL;
   if (!nm || class_recv_static_ci(c, node) >= 0 || is_builtin_class_name(nm) || resolve_class_alias_chain(c, nm)) return 0;
   const LrDef *d = NULL;
   if (k == NK_ConstantReadNode)
@@ -2080,9 +2050,7 @@ const char *sym_static_value(Compiler *c, int node) {
   int val = -1;
   for (int w = 0; w < nt->count; w++) {
     NodeKind k = nt_kind(nt, w);
-    if (k != NK_LocalVariableWriteNode && k != NK_LocalVariableOrWriteNode &&
-        k != NK_LocalVariableAndWriteNode && k != NK_LocalVariableOperatorWriteNode &&
-        k != NK_LocalVariableTargetNode)
+    if (!nt_is_lvar_write_kind(k))
       continue;
     const char *wn = nt_str(nt, w, "name");
     /* another scope's local of the name is another variable */
@@ -2122,9 +2090,7 @@ int str_self_call(const NodeTable *nt, int id) {
   if (nt_ref(nt, id, "receiver") < 0 || nt_ref(nt, id, "block") >= 0) return 0;
   const char *nm = nt_str(nt, id, "name");
   if (!nm) return 0;
-  int a = nt_ref(nt, id, "arguments");
-  int ac = 0;
-  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
+  int ac; const int *av = nt_call_args(nt, id, &ac);
   if (nt_argv_has(nt, av, ac, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) return 0;
   if (ac == 0 && (sp_streq(nm, "to_s") || sp_streq(nm, "to_str") || sp_streq(nm, "itself") ||
                   sp_streq(nm, "freeze") || sp_streq(nm, "clear") || sp_streq(nm, "reverse!")))
@@ -2412,8 +2378,7 @@ int lazy_resolve_chain(Compiler *c, int n) {
 const char *struct_call_dup_member(Compiler *c, int callnode) {
   const NodeTable *nt = c->nt;
   if (callnode < 0) return NULL;
-  int args = nt_ref(nt, callnode, "arguments");
-  int an = 0; const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  int an; const int *argv = nt_call_args(nt, callnode, &an);
   if (!argv) return NULL;
   for (int a = 0; a < an; a++) {
     if (nt_kind(nt, argv[a]) != NK_SymbolNode) continue;
@@ -2534,9 +2499,7 @@ static int hash_new_default_arg_compute(Compiler *c, int recv) {
   const char *cn = nt_str(nt, cr, "name");
   if (!cn || !sp_streq(cn, "Hash")) return -1;
   if (nt_ref(nt, recv, "block") >= 0) return -1;   /* block default: dproc path */
-  int a = nt_ref(nt, recv, "arguments");
-  int ac = 0;
-  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
+  int ac; const int *av = nt_call_args(nt, recv, &ac);
   if (ac != 1 || !av) return -1;
   NodeKind ak = nt_kind(nt, av[0]);
   if (ak == NK_KeywordHashNode) return -1;
@@ -2628,10 +2591,9 @@ static const Compiler *g_cgl_c;
 void const_get_leaves_begin(Compiler *c) {
   const_get_leaves_end();
   size_t n = (size_t)(c->nclasses > 0 ? c->nclasses : 1);
-  g_cgl_first = malloc(sizeof(int) * n);
-  g_cgl_next = malloc(sizeof(int) * n);
-  int *last = malloc(sizeof(int) * n);
-  if (!g_cgl_first || !g_cgl_next || !last) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  g_cgl_first = sp_xmalloc(sizeof(int) * n);
+  g_cgl_next = sp_xmalloc(sizeof(int) * n);
+  int *last = sp_xmalloc(sizeof(int) * n);
   for (int k = 0; k < c->nclasses; k++) {
     g_cgl_next[k] = -1;
     const char *rn = class_ruby_name(c, k), *l = rn ? strrchr(rn, ':') : NULL;
@@ -2711,7 +2673,7 @@ int const_get_recv_class_for(Compiler *c, int call, int recv, const char *name) 
 int const_get_recv_class(Compiler *c, int call, int recv) {
   const NodeTable *nt = c->nt;
   NodeKind rk = nt_kind(nt, recv);
-  if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) {
+  if (nt_is_const_ref_kind(rk)) {
     const char *nm = key_name(c, recv);
     if (!nm) return CG_NONE;
     int k = const_node_class_index(c, recv);
@@ -2755,7 +2717,7 @@ int const_set_slot(Compiler *c, int call, const char *n, const char **key) {
   *key = NULL;
   if (recv < 0 || !n) return CS_NONE;
   NodeKind rk = nt_kind(nt, recv);
-  const char *rn = rk == NK_ConstantReadNode || rk == NK_ConstantPathNode ? nt_str(nt, recv, "name") : NULL;
+  const char *rn = nt_is_const_ref_kind(rk) ? nt_str(nt, recv, "name") : NULL;
   int ci = rn && is_object_base_name(rn) ? -1 : const_set_recv_ci(c, call, recv);
   const char *cn = ci >= 0 ? c->classes[ci].name : NULL;
   if ((rn && is_object_base_name(rn)) || (cn && is_object_base_name(cn))) {
@@ -3063,8 +3025,7 @@ static int cpv_order(Compiler *c, int k, CpvEnt *out, int cap, int depth, int st
     if (pn < 0) return -1;
     n += pn;
   }
-  CpvEnt *seq = malloc(sizeof *seq * (size_t)cap);
-  if (!seq) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  CpvEnt *seq = sp_xmalloc(sizeof *seq * (size_t)cap);
   for (int pass = 0; pass < 2 && own >= 0; pass++) {
     int nm = pass == 0 ? ci->nprepended_mods : ci->nincluded_mods;
     const int *mods = pass == 0 ? ci->prepended_mods : ci->included_mods;
@@ -3089,8 +3050,7 @@ static int cpv_order(Compiler *c, int k, CpvEnt *out, int cap, int depth, int st
 int const_lookup_order(Compiler *c, int k, int *out, int cap) {
   if (k < 0 || k >= c->nclasses || cap <= 0) return 0;
   enum { CAP = 1024 };
-  CpvEnt *L = malloc(sizeof *L * CAP);
-  if (!L) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  CpvEnt *L = sp_xmalloc(sizeof *L * CAP);
   int n = cpv_order(c, k, L, CAP, 0, 0), m = 0;
   for (int i = 0; i < n; i++) {
     if (L[i].kind == CPV_HEAD) continue;
@@ -3104,8 +3064,7 @@ static int cpv_walk(Compiler *c, int k, const char *nm, const int *cands, int nc
   int own = cls ? class_nested_leaf(c, k, nm) : cpv_own(c, k, nm, cands, ncands);
   if (own >= 0) return own;
   enum { CAP = 1024 };
-  CpvEnt *L = malloc(sizeof *L * CAP);
-  if (!L) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  CpvEnt *L = sp_xmalloc(sizeof *L * CAP);
   int n = cpv_order(c, k, L, CAP, 0, 0), r = -1;
   for (int i = 0; i < n && r < 0; i++) {
     if (L[i].kind == CPV_HEAD || L[i].m == k) continue;
@@ -3128,7 +3087,7 @@ static int cwtv_scan(Compiler *c, const char *nm) {
       int par = t >= 0 ? nt_ref(nt, t, "parent") : -1;
       if (!on || par < 0 || !sp_streq(on, nm)) continue;
       NodeKind pk = nt_kind(nt, par);
-      if (pk != NK_ConstantReadNode && pk != NK_ConstantPathNode) return 1;
+      if (!nt_is_const_ref_kind(pk)) return 1;
     }
   NT_FOREACH_KIND(nt, NK_CallNode, call) {
     const char *cn = nt_str(nt, call, "name");
@@ -3136,8 +3095,7 @@ static int cwtv_scan(Compiler *c, const char *nm) {
     int r = nt_ref(nt, call, "receiver");
     NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NilNode;
     if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) continue;
-    int args = nt_ref(nt, call, "arguments"), an = 0;
-    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    int an; const int *av = nt_call_args(nt, call, &an);
     const char *sn = an >= 1 && nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") : NULL;
     if (!sn || sp_streq(sn, nm)) return 1;
   }
@@ -3162,11 +3120,9 @@ int const_written_through_value(Compiler *c, const char *nm) {
   int m = anh_find(&g_cwtv_memo, nm);
   if (m >= 0) return g_cwtv_ans[m];
   int r = cwtv_scan(c, nm);
-  char *key = strdup(nm);
-  if (!key) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  char *key = sp_xstrdup(nm);
   anh_add(&g_cwtv_memo, key);
-  g_cwtv_ans = realloc(g_cwtv_ans, (size_t)g_cwtv_memo.cap);
-  if (!g_cwtv_ans) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  g_cwtv_ans = sp_xrealloc(g_cwtv_ans, (size_t)g_cwtv_memo.cap);
   g_cwtv_ans[g_cwtv_memo.n - 1] = (unsigned char)r;
   return r;
 }
@@ -3206,11 +3162,10 @@ const LocalVar *const_value_path_top(Compiler *c, const char *nm) {
   int ob = comp_core_class(c, CORE_OBJECT);
   const char *ok = !lv && ob >= 0 ? const_value_owned_key(c, ob, nm) : NULL;
   if (ok) lv = comp_const(c, ok);
-  char *key = strdup(nm);
-  if (!key) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  char *key = sp_xstrdup(nm);
   anh_add(&g_cvt_memo, key);
-  g_cvt_ans = realloc(g_cvt_ans, sizeof(*g_cvt_ans) * (size_t)g_cvt_memo.cap);
-  if (!g_cvt_ans) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  g_cvt_ans = sp_xrealloc(g_cvt_ans,
+                          sizeof(*g_cvt_ans) * (size_t)g_cvt_memo.cap);
   g_cvt_ans[g_cvt_memo.n - 1] = lv;
   return lv;
 }
@@ -3256,7 +3211,7 @@ int hash_new_blockless(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
   if (recv < 0 || !nt_type(nt, recv)) return 0;
   NodeKind k = nt_kind(nt, recv);
-  if (k == NK_HashNode || k == NK_KeywordHashNode) return 1;
+  if (nt_is_hash_kind(k)) return 1;
   if (k == NK_LocalVariableReadNode) {
     const char *vn = nt_str(nt, recv, "name");
     Scope *sc = vn ? comp_scope_of(c, recv) : NULL;
@@ -3457,6 +3412,8 @@ TyKind scan_break_type(Compiler *c, int id, int depth) {
     int v = nt_ref(nt, id, "arguments");
     if (v < 0) return TY_NIL;
     int vargc = 0; const int *vargs = nt_arr(nt, v, "arguments", &vargc);
+    /* `break a, b` and `break *x` leave with the Array they build */
+    if (vargc > 1 || (vargc == 1 && nt_kind(nt, vargs[0]) == NK_SplatNode)) return TY_POLY_ARRAY;
     if (vargc > 0) return infer_type(c, vargs[0]);
     return TY_NIL;
   }
@@ -3489,8 +3446,7 @@ TyKind scan_throw_type(Compiler *c, const char *tag) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "throw") || nt_ref(nt, id, "receiver") >= 0) continue;
-    int v = nt_ref(nt, id, "arguments");
-    int vargc = 0; const int *vargs = v >= 0 ? nt_arr(nt, v, "arguments", &vargc) : NULL;
+    int vargc; const int *vargs = nt_call_args(nt, id, &vargc);
     if (vargc < 1) continue;
     NodeKind tk = nt_kind(nt, vargs[0]);
     const char *tnm = NULL;
@@ -3508,8 +3464,7 @@ TyKind scan_throw_type(Compiler *c, const char *tag) {
    O(methods * nodes * iterations). The structural shape is stable across the
    pass; the callee resolution below still runs fresh. */
 static int yvt_call_forwards_block(const NodeTable *nt, int cid) {
-  int a = nt_ref(nt, cid, "arguments");
-  int an = 0; const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(nt, cid, &an);
   return nt_argv_only_forwarding(nt, av, an);
 }
 static void yvt_tg_build(Compiler *c);
@@ -3526,11 +3481,10 @@ static void yvt_tg_build(Compiler *c);
 static const char *yvt_tg_own(YvtIndex *y, const char *s) {
   if (y->tg_nowned == y->tg_ocap) {
     y->tg_ocap = y->tg_ocap ? y->tg_ocap * 2 : 64;
-    y->tg_owned = realloc(y->tg_owned, sizeof(char *) * (size_t)y->tg_ocap);
-    if (!y->tg_owned) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    y->tg_owned = sp_xrealloc(y->tg_owned,
+                              sizeof(char *) * (size_t)y->tg_ocap);
   }
-  char *cp = strdup(s);
-  if (!cp) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  char *cp = sp_xstrdup(s);
   y->tg_owned[y->tg_nowned++] = cp;
   return cp;
 }
@@ -3584,7 +3538,7 @@ static void yvt_build(Compiler *c) {
     if (!cty) continue;
     /* a `super` reaching a yielding parent is a call site of that parent: the
        block that arrives is the child's own */
-    if (ck == NK_SuperNode || ck == NK_ForwardingSuperNode) {
+    if (nt_is_super_kind(ck)) {
       y->sup_ids[y->sup_n++] = cid;
       continue;
     }
@@ -3594,8 +3548,8 @@ static void yvt_build(Compiler *c) {
   }
   /* the name each super asks for, so that a yielding method resolves the
      supers that can reach its name, not every super of the program */
-  y->sup_key = calloc((size_t)(y->sup_n > 0 ? y->sup_n : 1), sizeof(unsigned));
-  if (!y->sup_key) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  y->sup_key = sp_xcalloc((size_t)(y->sup_n > 0 ? y->sup_n : 1),
+                          sizeof(unsigned));
   for (int ii = 0; ii < y->sup_n; ii++) {
     Scope *cs = comp_scope_of(c, y->sup_ids[ii]);
     if (cs && cs->class_id >= 0 && cs->name) y->sup_key[ii] = yvt_sup_name_key(c, cs);
@@ -3617,11 +3571,10 @@ static void yvt_build(Compiler *c) {
      calls), quadratic in a program of many same-shaped classes. */
   free(y->nm_head); free(y->nm_next); free(y->always);
   y->nb = y->n > 0 ? y->n : 1;
-  y->nm_head = malloc(sizeof(int) * (size_t)y->nb);
-  y->nm_next = malloc(sizeof(int) * (size_t)(y->n > 0 ? y->n : 1));
-  y->always = malloc(sizeof(int) * (size_t)(y->n > 0 ? y->n : 1));
+  y->nm_head = sp_xmalloc(sizeof(int) * (size_t)y->nb);
+  y->nm_next = sp_xmalloc(sizeof(int) * (size_t)(y->n > 0 ? y->n : 1));
+  y->always = sp_xmalloc(sizeof(int) * (size_t)(y->n > 0 ? y->n : 1));
   y->always_n = 0;
-  if (!y->nm_head || !y->nm_next || !y->always) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   for (int b = 0; b < y->nb; b++) y->nm_head[b] = -1;
   for (int ii = y->n - 1; ii >= 0; ii--) {
     const char *cn = nt_str(nt, y->ids[ii], "name");
@@ -3662,16 +3615,14 @@ static void yvt_tg_build(Compiler *c) {
       if (e < 0) { anh_add(&en, a); e = anh_find(&en, a); }
       if (e >= hcap) {
         int nc = e + 64;
-        ehead = realloc(ehead, sizeof(int) * (size_t)nc);
-        if (!ehead) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+        ehead = sp_xrealloc(ehead, sizeof(int) * (size_t)nc);
         for (int j = hcap; j < nc; j++) ehead[j] = -1;
         hcap = nc;
       }
       if (ne == ecap) {
         ecap = ecap ? ecap * 2 : 64;
-        enext = realloc(enext, sizeof(int) * (size_t)ecap);
-        eold = realloc(eold, sizeof(const char *) * (size_t)ecap);
-        if (!enext || !eold) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+        enext = sp_xrealloc(enext, sizeof(int) * (size_t)ecap);
+        eold = sp_xrealloc(eold, sizeof(const char *) * (size_t)ecap);
       }
       enext[ne] = ehead[e]; eold[ne] = o; ehead[e] = ne; ne++;
     }
@@ -3689,8 +3640,8 @@ static void yvt_tg_build(Compiler *c) {
       anh_add(&yn, cn); y = anh_find(&yn, cn);
       if (y >= ycap) {
         int nc = y + 64;
-        yoff = realloc(yoff, sizeof(int) * (size_t)nc); ylen = realloc(ylen, sizeof(int) * (size_t)nc);
-        if (!yoff || !ylen) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+        yoff = sp_xrealloc(yoff, sizeof(int) * (size_t)nc);
+        ylen = sp_xrealloc(ylen, sizeof(int) * (size_t)nc);
         ycap = nc;
       }
       yoff[y] = tn; ylen[y] = 0;
@@ -3705,12 +3656,14 @@ static void yvt_tg_build(Compiler *c) {
         for (int j = e >= 0 ? ehead[e] : -1; j >= 0; j = enext[j]) {
           if (anh_has(&seen, eold[j])) continue;
           anh_add(&seen, eold[j]);
-          if (qn == qcap) { qcap *= 2; q = realloc(q, sizeof(const char *) * (size_t)qcap); if (!q) { fprintf(stderr, "spinel: out of memory\n"); exit(1); } }
+          if (qn == qcap) { qcap *= 2; q = sp_xrealloc(q,
+                                                       sizeof(const char *) * (size_t)qcap); }
           q[qn++] = eold[j];
           int t = anh_find(&yv->tg_names, eold[j]);
           if (t < 0) { const char *own = yvt_tg_own(yv, eold[j]); anh_add(&yv->tg_names, own); t = anh_find(&yv->tg_names, own); }
           if (t >= yv->tg_nn) yv->tg_nn = t + 1;
-          if (tn == tcap) { tcap = tcap ? tcap * 2 : 64; tpool = realloc(tpool, sizeof(int) * (size_t)tcap); if (!tpool) { fprintf(stderr, "spinel: out of memory\n"); exit(1); } }
+          if (tn == tcap) { tcap = tcap ? tcap * 2 : 64; tpool = sp_xrealloc(tpool,
+                                                                             sizeof(int) * (size_t)tcap); }
           tpool[tn++] = t; ylen[y]++;
         }
       }
@@ -3719,21 +3672,19 @@ static void yvt_tg_build(Compiler *c) {
     for (int j = 0; j < ylen[y]; j++) {
       if (np == pcap) {
         pcap = pcap ? pcap * 2 : 256;
-        pair_t = realloc(pair_t, sizeof(int) * (size_t)pcap); pair_ii = realloc(pair_ii, sizeof(int) * (size_t)pcap);
-        if (!pair_t || !pair_ii) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+        pair_t = sp_xrealloc(pair_t, sizeof(int) * (size_t)pcap);
+        pair_ii = sp_xrealloc(pair_ii, sizeof(int) * (size_t)pcap);
       }
       pair_t[np] = tpool[yoff[y] + j]; pair_ii[np] = ii; np++;
     }
   }
   /* the pairs by target name, each name's entries ascending (they were
      met ascending): counting sort */
-  yv->tg_off = calloc((size_t)yv->tg_nn + 1, sizeof(int));
-  yv->tg_ii = malloc(sizeof(int) * (size_t)(np > 0 ? np : 1));
-  if (!yv->tg_off || !yv->tg_ii) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  yv->tg_off = sp_xcalloc((size_t)yv->tg_nn + 1, sizeof(int));
+  yv->tg_ii = sp_xmalloc(sizeof(int) * (size_t)(np > 0 ? np : 1));
   for (int p = 0; p < np; p++) yv->tg_off[pair_t[p] + 1]++;
   for (int t = 0; t < yv->tg_nn; t++) yv->tg_off[t + 1] += yv->tg_off[t];
-  int *fill = malloc(sizeof(int) * (size_t)(yv->tg_nn > 0 ? yv->tg_nn : 1));
-  if (!fill) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *fill = sp_xmalloc(sizeof(int) * (size_t)(yv->tg_nn > 0 ? yv->tg_nn : 1));
   for (int t = 0; t < yv->tg_nn; t++) fill[t] = yv->tg_off[t];
   for (int p = 0; p < np; p++) yv->tg_ii[fill[pair_t[p]]++] = pair_ii[p];
   free(fill); free(pair_t); free(pair_ii); free(tpool); free(yoff); free(ylen); anh_free(&yn);
@@ -3747,8 +3698,7 @@ static void yvt_tg_build(Compiler *c) {
    from, or has grown since */
 static YvtIndex *yvt_get(Compiler *c) {
   if (!c->yvt) {
-    c->yvt = calloc(1, sizeof *c->yvt);
-    if (!c->yvt) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    c->yvt = sp_xcalloc(1, sizeof *c->yvt);
     c->yvt->ntc = -1;
   }
   const NodeTable *nt = c->nt;
@@ -3873,8 +3823,7 @@ static int yvt_callee_index_scan(Compiler *c, int cid) {
        there. A scoped receiver (`NS::Klass`) resolves by its leaf name,
        the key classes are indexed under. */
     else if (is_new_name(cn) && nt_type(nt, crecv) &&
-             (nt_kind(nt, crecv) == NK_ConstantReadNode ||
-              nt_kind(nt, crecv) == NK_ConstantPathNode)) {
+             (nt_is_const_ref_kind(nt_kind(nt, crecv)))) {
       int nci = const_node_class_index(c, crecv);
       if (nci >= 0) rmi = cplan_hook_target(c, cid, nci, "initialize", NULL);
     }
@@ -3884,8 +3833,7 @@ static int yvt_callee_index_scan(Compiler *c, int cid) {
        return type -- instance methods resolve via the ty_is_object arm
        above (#1446). */
     else if (nt_type(nt, crecv) &&
-             (nt_kind(nt, crecv) == NK_ConstantReadNode ||
-              nt_kind(nt, crecv) == NK_ConstantPathNode)) {
+             (nt_is_const_ref_kind(nt_kind(nt, crecv)))) {
       int nci = const_node_class_index(c, crecv);
       if (nci >= 0) rmi = call_target(c, cid, nci, cn, CT_CMETHOD, NULL);
     }
@@ -3952,8 +3900,7 @@ static int yvt_reaches(Compiler *c, int cid, int mi) {
   if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) return 0;
   TyKind rt = infer_type(c, crecv);
   if (rt != TY_POLY && !(rt == TY_CLASS && class_var_static_ci(c, crecv) < 0)) return 0;
-  int a = nt_ref(nt, cid, "arguments");
-  int an = 0; const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(nt, cid, &an);
   if (!init_accepts_kw_call(c, mi, av, an)) return 0;
   int npc = 0;
   const PolyCand *pcs = comp_poly_candidates(c, "initialize", &npc);
@@ -3962,23 +3909,34 @@ static int yvt_reaches(Compiler *c, int cid, int mi) {
   return 0;
 }
 
+typedef struct { TyKind want, found; unsigned num; } BsvArms;
+static void bsv_leaf(BsvArms *a, TyKind t);
+static void bsv_arms(Compiler *c, int v, BsvArms *a, int depth);
+
 /* The value type of every `next` that leaves the block whose body is `node`
    (a nested loop, block, lambda or def binds its own). A bare `next` is nil.
    TY_UNKNOWN when there is none. The block's value is its tail joined with
    these: `{ |i| next 7 if i == 1; nil }` answers 7 or nil, and typing it from
-   the tail alone made the yield nil, so `n += 1 if yield x` never counted. */
-TyKind block_next_value_ty(Compiler *c, int node) {
+   the tail alone made the yield nil, so `n += 1 if yield x` never counted.
+   The mutable compiler is passed as infer for a live type lookup, or NULL
+   to read settled types. A block store gathers individual value arms,
+   since joining types may hide one of them. */
+static TyKind block_next_value_type(const Compiler *c, int node, Compiler *infer, BsvArms *arms) {
   const NodeTable *nt = c->nt;
   if (node < 0) return TY_UNKNOWN;
   NodeKind k = nt_kind(nt, node);
   if (k == NK_NextNode) {
     int a = nt_ref(nt, node, "arguments"); int an = 0;
     const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-    if (an == 0) return TY_NIL;
-    if (an > 1) return TY_POLY_ARRAY;
-    NodeKind ak = nt_kind(nt, av[0]);
-    if (ak == NK_SplatNode) return TY_POLY_ARRAY;
-    return infer_type(c, av[0]);
+    if (an == 1 && nt_kind(nt, av[0]) != NK_SplatNode) {
+      if (!arms) return infer ? infer_type(infer, av[0]) : comp_ntype_settled(c, av[0]);
+      bsv_arms(infer, av[0], arms, 0);
+    } else {
+      TyKind t = an == 0 ? TY_NIL : TY_POLY_ARRAY;
+      if (!arms) return t;
+      bsv_leaf(arms, t);
+    }
+    return TY_UNKNOWN;
   }
   if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode || k == NK_BlockNode ||
       k == NK_LambdaNode || k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode)
@@ -3986,18 +3944,26 @@ TyKind block_next_value_ty(Compiler *c, int node) {
   TyKind r = TY_UNKNOWN;
   int nr = nt_num_refs(nt, node);
   for (int i = 0; i < nr; i++) {
-    TyKind t = block_next_value_ty(c, nt_ref_at(nt, node, i));
+    TyKind t = block_next_value_type(c, nt_ref_at(nt, node, i), infer, arms);
     if (t != TY_UNKNOWN) r = (r == TY_UNKNOWN) ? t : ty_unify(r, t);
   }
   int na = nt_num_arrs(nt, node);
   for (int i = 0; i < na; i++) {
     int n = 0; const int *ids = nt_arr_at(nt, node, i, &n);
     for (int j = 0; j < n; j++) {
-      TyKind t = block_next_value_ty(c, ids[j]);
+      TyKind t = block_next_value_type(c, ids[j], infer, arms);
       if (t != TY_UNKNOWN) r = (r == TY_UNKNOWN) ? t : ty_unify(r, t);
     }
   }
   return r;
+}
+
+TyKind block_next_value_ty(Compiler *c, int node) {
+  return block_next_value_type(c, node, c, NULL);
+}
+
+TyKind block_next_value_ntype(const Compiler *c, int node) {
+  return block_next_value_type(c, node, NULL, NULL);
 }
 
 /* The jump a literal block's body ends in (`break`, `redo`, `retry`,
@@ -4026,7 +3992,6 @@ static int bsv_foreign(TyKind t, TyKind want) {
    another kind: `x == 1 ? nil : :tag` on an Integer Array answered nil,
    the Array widened only to a nullable Integer, and the Symbol was
    stored as an Integer. The kind that holds the Symbol holds nil too. */
-typedef struct { TyKind want, found; unsigned num; } BsvArms;
 static void bsv_leaf(BsvArms *a, TyKind t) {
   if ((a->found == TY_UNKNOWN || (a->found == TY_NIL && t != TY_NIL)) && bsv_foreign(t, a->want))
     a->found = t;
@@ -4051,7 +4016,7 @@ static void bsv_arms(Compiler *c, int v, BsvArms *a, int depth) {
   else if (k == NK_ParenthesesNode || (k == NK_BeginNode && nt_ref(nt, v, "rescue_clause") < 0 &&
                                        nt_ref(nt, v, "else_clause") < 0))
     bsv_arms(c, nt_ref(nt, v, k == NK_ParenthesesNode ? "body" : "statements"), a, depth + 1);
-  else if (k == NK_IfNode || k == NK_UnlessNode) {
+  else if (nt_is_cond_kind(k)) {
     bsv_arms(c, nt_ref(nt, v, "statements"), a, depth + 1);
     bsv_arms(c, nt_ref(nt, v, k == NK_UnlessNode ? "else_clause" : "subsequent"), a, depth + 1);
   }
@@ -4066,31 +4031,6 @@ static void bsv_arms(Compiler *c, int v, BsvArms *a, int depth) {
     bsv_arms(c, nt_ref(nt, v, "right"), a, depth + 1);
   }
   else bsv_leaf(a, infer_type(c, v));
-}
-
-/* Each `next` value under `node` that binds to the block (as
-   block_next_value_ty walks them) into `a`, arm by arm. */
-static void block_next_arms(Compiler *c, int node, BsvArms *a) {
-  const NodeTable *nt = c->nt;
-  if (node < 0) return;
-  NodeKind k = nt_kind(nt, node);
-  if (k == NK_NextNode) {
-    int ar = nt_ref(nt, node, "arguments"); int an = 0;
-    const int *av = ar >= 0 ? nt_arr(nt, ar, "arguments", &an) : NULL;
-    if (an == 1 && nt_kind(nt, av[0]) != NK_SplatNode) bsv_arms(c, av[0], a, 0);
-    else bsv_leaf(a, block_next_value_ty(c, node));
-    return;
-  }
-  if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode || k == NK_BlockNode ||
-      k == NK_LambdaNode || k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode)
-    return;
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) block_next_arms(c, nt_ref_at(nt, node, i), a);
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, node, i, &n);
-    for (int j = 0; j < n; j++) block_next_arms(c, ids[j], a);
-  }
 }
 
 /* The kind a block's value stores into an Array whose elements are `elem`
@@ -4113,7 +4053,7 @@ TyKind block_store_value_ty(Compiler *c, int body, int tail, TyKind joined, TyKi
   if (elem == TY_UNKNOWN ? joined != TY_POLY : joined != TY_POLY && joined != elem) return joined;
   BsvArms a = { elem == TY_STRBUF ? TY_STRING : elem, TY_UNKNOWN, 0 };
   bsv_arms(c, tail, &a, 0);
-  block_next_arms(c, body, &a);
+  block_next_value_type(c, body, c, &a);
   *num = a.num;
   return a.found != TY_UNKNOWN ? a.found : joined;
 }
@@ -4184,13 +4124,7 @@ static int yvt_body_has_exit(const NodeTable *nt, int id, int in_loop, int depth
   if (k == NK_BreakNode && !in_loop) return 1;
   if (k == NK_DefNode || k == NK_LambdaNode || k == NK_ClassNode || k == NK_ModuleNode) return 0;
   if (k == NK_BlockNode || k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode) in_loop = 1;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) if (yvt_body_has_exit(nt, nt_ref_at(nt, id, i), in_loop, depth + 1)) return 1;
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int an = 0; const int *ids = nt_arr_at(nt, id, i, &an);
-    for (int j = 0; j < an; j++) if (yvt_body_has_exit(nt, ids[j], in_loop, depth + 1)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (yvt_body_has_exit(nt, _ch, in_loop, depth + 1)) return 1; }
   return 0;
 }
 
@@ -4272,8 +4206,7 @@ TyKind yield_value_type(Compiler *c, int mi) {
     }
     if (nsite == csite) {
       csite = csite ? csite * 2 : 16;
-      site = realloc(site, sizeof(int) * (size_t)csite);
-      if (!site) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      site = sp_xrealloc(site, sizeof(int) * (size_t)csite);
     }
     site[nsite++] = ii;
   }
@@ -4768,7 +4701,7 @@ int block_given_tail_then_last(Compiler *c, int last) {
   const NodeTable *nt = c->nt;
   if (last < 0) return -1;
   NodeKind k = nt_kind(nt, last);
-  if (k != NK_IfNode && k != NK_UnlessNode) return -1;
+  if (!nt_is_cond_kind(k)) return -1;
   int pred = nt_ref(nt, last, "predicate");
   if (pred < 0 || nt_kind(nt, pred) != NK_CallNode || nt_ref(nt, pred, "receiver") >= 0) return -1;
   const char *pn = nt_str(nt, pred, "name");
@@ -5051,7 +4984,7 @@ static int super_hands_block_tail(Compiler *c, int node, int mi, int depth) {
   const NodeTable *nt = c->nt;
   if (node < 0 || mi < 0 || mi >= c->nscopes || depth > 8) return 0;
   NodeKind k = nt_kind(nt, node);
-  if (k != NK_SuperNode && k != NK_ForwardingSuperNode) return 0;
+  if (!nt_is_super_kind(k)) return 0;
   int blk = nt_ref(nt, node, "block");
   if (blk >= 0) {
     const char *bp = c->scopes[mi].blk_param;
@@ -5215,7 +5148,7 @@ int is_proc_constant(const NodeTable *nt, int n) {
   const char *ty = nt_type(nt, n);
   NodeKind k = nt_kind(nt, n);
   if (!ty) return 0;
-  if (k == NK_ConstantReadNode || k == NK_ConstantPathNode) {
+  if (nt_is_const_ref_kind(k)) {
     const char *nm = nt_str(nt, n, "name");
     return nm && sp_streq(nm, "Proc");
   }
@@ -5250,9 +5183,7 @@ static int hash_new_body_needs_frame(Compiler *c, int id, const char *hp, const 
   const char *ty = nt_type(nt, id);
   NodeKind ty_k = nt_kind(nt, id);
   if (!ty) return 0;
-  if (ty_k == NK_LocalVariableReadNode || ty_k == NK_LocalVariableWriteNode ||
-      ty_k == NK_LocalVariableTargetNode || ty_k == NK_LocalVariableOperatorWriteNode ||
-      ty_k == NK_LocalVariableOrWriteNode || ty_k == NK_LocalVariableAndWriteNode) {
+  if (nt_is_lvar_kind(ty_k)) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !((hp && sp_streq(nm, hp)) || (kp && sp_streq(nm, kp)))) return 1;
   }
@@ -5289,13 +5220,7 @@ static int hash_new_body_returns(Compiler *c, int id) {
   NodeKind k = nt_kind(nt, id);
   if (k == NK_ReturnNode) return 1;
   if (k == NK_DefNode || k == NK_LambdaNode || is_proc_literal(c, id) || is_hash_new_block(nt, id)) return 0;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) if (hash_new_body_returns(c, nt_ref_at(nt, id, i))) return 1;
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) if (hash_new_body_returns(c, ids[j])) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (hash_new_body_returns(c, _ch)) return 1; }
   return 0;
 }
 /* Marks the Hash.new calls written in a def's own statements, with no block,
@@ -5307,13 +5232,7 @@ static void mark_hash_new_in_def(const NodeTable *nt, int id, char *in_def) {
   if (k == NK_DefNode || k == NK_LambdaNode || k == NK_BlockNode || k == NK_ClassNode || k == NK_ModuleNode ||
       k == NK_SingletonClassNode) return;
   if (is_hash_new_block(nt, id)) in_def[id] = 1;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) mark_hash_new_in_def(nt, nt_ref_at(nt, id, i), in_def);
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) mark_hash_new_in_def(nt, ids[j], in_def);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) mark_hash_new_in_def(nt, _ch, in_def); }
 }
 static int hash_new_in_def(Compiler *c, int id) {
   static const Compiler *memo_c; static char *in_def; static int memo_n;
@@ -5491,8 +5410,7 @@ TyKind proc_ret_of(Compiler *c, int node) {
     /* proc << proc / proc >> proc: the composed call returns the OUTER proc's
        value (f<<g outer=f; f>>g outer=g). */
     if (recv >= 0 && name && infer_type(c, recv) == TY_PROC) {
-      int args = nt_ref(nt, node, "arguments");
-      int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+      int an; const int *av = nt_call_args(nt, node, &an);
       if (an == 1 && infer_type(c, av[0]) == TY_PROC) {
         if (sp_streq(name, "<<")) return proc_ret_of(c, recv);
         if (sp_streq(name, ">>")) return proc_ret_of(c, av[0]);
@@ -5668,7 +5586,7 @@ int send_blind_recv_owns(Compiler *c, int call, int recv, TyKind srt, const char
   /* a class named by a constant (or `self.class`): its own class methods
      come before Object's private top-level def */
   NodeKind rk = nt_kind(c->nt, recv);
-  int ci = rk == NK_ConstantReadNode || rk == NK_ConstantPathNode
+  int ci = nt_is_const_ref_kind(rk)
            ? const_node_class_index(c, recv) : self_class_static_ci(c, recv);
   if (ci >= 0 && call_target(c, call, ci, name, CT_CMETHOD, NULL) >= 0) return 1;
   /* then Class's and Module's own (the Class rows), which stand before
@@ -5728,8 +5646,7 @@ const char *method_sym_arg(Compiler *c, int node) {
     int imn = method_recv_node(c, nt_ref(nt, node, "receiver"));
     return imn >= 0 ? method_sym_arg(c, imn) : NULL;
   }
-  int args = nt_ref(nt, node, "arguments");
-  int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(nt, node, &an);
   if (an < 1) return NULL;
   NodeKind ak = nt_kind(nt, av[0]);
   if (ak == NK_SymbolNode) return nt_str(nt, av[0], "value");
@@ -5812,8 +5729,7 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
   {
     const char *nm0 = nt_str(nt, node, "name");
     if (nm0 && sp_streq(nm0, "instance_method")) {
-      const char *rn = (recv >= 0 && (nt_kind(nt, recv) == NK_ConstantReadNode ||
-                                      nt_kind(nt, recv) == NK_ConstantPathNode))
+      const char *rn = (recv >= 0 && (nt_is_const_ref_kind(nt_kind(nt, recv))))
                        ? nt_str(nt, recv, "name") : NULL;
       /* (the class the receiver names: an alias's, a class body's self) */
       k = recv >= 0 && (rn || nt_kind(nt, recv) == NK_SelfNode) ? class_recv_static_ci(c, recv) : -1;
@@ -5875,8 +5791,7 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
     return call_target(c, node, -1, sym, CT_CAPTURE | CT_TOP, NULL);
   if (ty_is_object(rt)) { k = ty_object_class(rt); goto found; }
   /* Klass.method(:cmeth) / Module.method(:mf): the class-side method */
-  if (rt == TY_CLASS && (nt_kind(nt, recv) == NK_ConstantReadNode ||
-                         nt_kind(nt, recv) == NK_ConstantPathNode)) {
+  if (rt == TY_CLASS && (nt_is_const_ref_kind(nt_kind(nt, recv)))) {
     /* `Outer::Mod.method(:m)` names the class by its last segment, as every
        other constant receiver resolves */
     k = class_recv_static_ci(c, recv), side = 1;
@@ -6039,36 +5954,32 @@ TyKind method_obj_adapter_ret(TyKind arr, const char *op) {
   return TY_UNKNOWN;
 }
 
-/* Is this Method-typed expression an UNBOUND method (Klass.instance_method
-   with no #bind crossed)? Resolves the same way method_recv_node does, but a
-   bind on the path means the value is bound (#2724). */
-int method_expr_is_unbound(Compiler *c, int recv) {
+/* Is this Method-typed expression an UnboundMethod (instance_method with no
+   bind crossed, unbind), a Method (a bound lookup, a bind), or untold
+   (analyze.h)? Resolves the same way method_recv_node does, but a bind on the
+   path means the value is bound (#2724). */
+/* (depth: a local's write is followed through the locals it reads, and
+   `m = m` or `a = b; b = a` reads one it is already following) */
+static MethodKind method_expr_kind_d(Compiler *c, int recv, int depth) {
   const NodeTable *nt = c->nt;
-  if (recv < 0) return 0;
+  if (recv < 0 || depth > 8) return MK_UNTOLD;
   if (nt_kind(nt, recv) == NK_CallNode) {
     const char *nm = nt_str(nt, recv, "name");
-    if (nm && sp_streq(nm, "bind")) return 0;
-    if (nm && sp_streq(nm, "instance_method") && method_sym_arg(c, recv) != NULL) return 1;
-    if (nm && sp_streq(nm, "unbind")) return 1;
-    if (nm && sp_streq(nm, "super_method"))
-      return method_expr_is_unbound(c, nt_ref(nt, recv, "receiver"));
-    return 0;
+    /* (bind_call answers what the method returns, no Method of its own) */
+    if (is_bind_name(nm) || (is_bound_method_maker(nm) && method_sym_arg(c, recv) != NULL)) return MK_BOUND;
+    if ((is_instance_method_name(nm) && method_sym_arg(c, recv) != NULL) || is_unbind_name(nm)) return MK_UNBOUND;
+    if (is_super_method_name(nm)) return method_expr_kind_d(c, nt_ref(nt, recv, "receiver"), depth + 1);
+    return MK_UNTOLD;
   }
+  /* (a local: the kind of its one write's value, which every write kind counts against, local_sole_write; a
+     re-written local is dynamic) */
   if (nt_kind(nt, recv) == NK_LocalVariableReadNode) {
-    const char *vn = nt_str(nt, recv, "name");
-    Scope *sc = vn ? comp_scope_of(c, recv) : NULL;
-    int found = 0, n = 0;
-    for (int w = 0; vn && w < nt->count; w++) {
-      if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
-      const char *wn = nt_str(nt, w, "name");
-      if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != sc) continue;
-      n++;
-      if (method_expr_is_unbound(c, nt_ref(nt, w, "value"))) found = 1;
-    }
-    return n == 1 && found;   /* a re-written local is dynamic: stay bound-ish */
+    int v = local_sole_write(c, recv);
+    return v >= 0 ? method_expr_kind_d(c, v, depth + 1) : MK_UNTOLD;
   }
-  return 0;
+  return MK_UNTOLD;
 }
+MethodKind method_expr_kind(Compiler *c, int recv) { return method_expr_kind_d(c, recv, 0); }
 
 /* Do two `method(:sym)` nodes bind the same method the same way: the one
    target, both with or both without a receiver, and a constant receiver
@@ -6079,8 +5990,8 @@ static int method_nodes_same_target(Compiler *c, int a, int b) {
   if (!na || !nb || !sp_streq(na, nb)) return 0;
   int ra = nt_ref(nt, a, "receiver"), rb = nt_ref(nt, b, "receiver");
   if ((ra < 0) != (rb < 0)) return 0;
-  int ca = ra >= 0 && (nt_kind(nt, ra) == NK_ConstantReadNode || nt_kind(nt, ra) == NK_ConstantPathNode);
-  int cb = rb >= 0 && (nt_kind(nt, rb) == NK_ConstantReadNode || nt_kind(nt, rb) == NK_ConstantPathNode);
+  int ca = ra >= 0 && (nt_is_const_ref_kind(nt_kind(nt, ra)));
+  int cb = rb >= 0 && (nt_is_const_ref_kind(nt_kind(nt, rb)));
   if (ca != cb) return 0;
   if (ca) {
     const char *sa = nt_str(nt, ra, "name"), *sb = nt_str(nt, rb, "name");
@@ -6202,8 +6113,7 @@ int method_recv_node(Compiler *c, int recv) {
 static void mrn_push(int **out, int *n, int *cap, int mn) {
   if (*n == *cap) {
     *cap = *cap ? *cap * 2 : 4;
-    *out = realloc(*out, sizeof(int) * (size_t)*cap);
-    if (!*out) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    *out = sp_xrealloc(*out, sizeof(int) * (size_t)*cap);
   }
   (*out)[(*n)++] = mn;
 }
@@ -6491,8 +6401,7 @@ int call_user_yield_mi(Compiler *c, int id) {
     NodeKind rk = nt_kind(nt, recv);
     /* a scoped receiver (NS::Base.transaction { }) resolves by its leaf name,
        the key classes are indexed under */
-    const char *cname = ((rk == NK_ConstantReadNode ||
-                                 rk == NK_ConstantPathNode))
+    const char *cname = ((nt_is_const_ref_kind(rk)))
                         ? key_name(c, recv) : NULL;
     /* ... and `self.class.run { }` by the class self.class names, as the
        inliner does (self_class_static_ci) */
@@ -6526,9 +6435,7 @@ int local_sole_range_node(Compiler *c, int recv) {
   int val = -1;
   for (int w = 0; w < nt->count; w++) {
     NodeKind k = nt_kind(nt, w);
-    if (k != NK_LocalVariableWriteNode && k != NK_LocalVariableOrWriteNode &&
-        k != NK_LocalVariableAndWriteNode && k != NK_LocalVariableOperatorWriteNode &&
-        k != NK_LocalVariableTargetNode)
+    if (!nt_is_lvar_write_kind(k))
       continue;
     const char *wn = nt_str(nt, w, "name");
     if (!wn || !sp_streq(wn, vn)) continue;
@@ -6599,13 +6506,7 @@ static int subtree_builds_name(const NodeTable *nt, int n, int depth) {
     const char *cn = nt_str(nt, n, "name");
     if (cn && (sp_streq(cn, "to_sym") || sp_streq(cn, "intern"))) return 1;
   }
-  int nr = nt_num_refs(nt, n);
-  for (int i = 0; i < nr; i++) if (subtree_builds_name(nt, nt_ref_at(nt, n, i), depth + 1)) return 1;
-  int na = nt_num_arrs(nt, n);
-  for (int i = 0; i < na; i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) if (subtree_builds_name(nt, ids[j], depth + 1)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (subtree_builds_name(nt, _ch, depth + 1)) return 1; }
   return 0;
 }
 /* Does node x name the same container as receiver r: a local of the same
@@ -6651,8 +6552,7 @@ static int container_read_holds_computed(Compiler *c, int arg) {
       continue;
     int wr = nt_ref(nt, w, "receiver");
     if (wr < 0 || !container_same(c, r, wr)) continue;
-    int a = nt_ref(nt, w, "arguments"), an = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+    int an; const int *av = nt_call_args(nt, w, &an);
     if (an >= 1 && subtree_builds_name(nt, av[an - 1], 0)) return 1;
   }
   return 0;
@@ -6729,7 +6629,7 @@ static int param_handed_computed_name(Compiler *c, int arg, const char *vn, int 
       if (x == ts) { x = nt_ref(nt, ts, "receiver"); mm_hop = 1; }
     }
     NodeKind xk = nt_kind(nt, x);
-    if (xk == NK_SplatNode || xk == NK_KeywordHashNode || xk == NK_BlockArgumentNode) continue;
+    if (nt_is_nonpos_arg_kind(xk)) continue;
     if (value_is_computed_name(c, x) || ((xk == NK_LocalVariableReadNode || xk == NK_InstanceVariableReadNode) && send_name_is_computed(c, x, mm_hop ? depth : depth + 1))) res = 1;
   }
   /* the memo may have been rebuilt by a deeper call: write only into the live one */
@@ -6859,8 +6759,7 @@ static const Compiler *iofc_c;
 static const int *io_family_classes(Compiler *c, int *n) {
   if (iofc_c != c || iofc_nclasses != c->nclasses || iofc_shape != comp_class_shape_gen()) {
     free(iofc_ids);
-    iofc_ids = malloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
-    if (!iofc_ids) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    iofc_ids = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
     iofc_n = 0;
     for (int k = 0; k < c->nclasses; k++) if (io_family_class(c, k)) iofc_ids[iofc_n++] = k;
     iofc_c = c; iofc_nclasses = c->nclasses; iofc_shape = comp_class_shape_gen();
@@ -6958,9 +6857,7 @@ const char *time_strict_parser_call(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver");
   const char *rn = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
   if (!rn || !sp_streq(rn, "Time") || nt_ref(nt, id, "block") >= 0) return NULL;
-  int args = nt_ref(nt, id, "arguments");
-  int an = 0;
-  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(nt, id, &an);
   if (an != 1) return NULL;
   if (nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return NULL;
   int tci = comp_core_class(c, CORE_TIME);
@@ -7072,8 +6969,7 @@ int *an_blank_slates_lacking(Compiler *c, const char *name, int *n) {
   for (int k = 0; k < c->nclasses; k++) {
     if (!c->classes[k].instantiated || !class_is_blank_slate(c, k) || comp_method_in_chain(c, k, name, NULL) >= 0)
       continue;
-    out = realloc(out, sizeof(int) * (size_t)(*n + 1));
-    if (!out) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    out = sp_xrealloc(out, sizeof(int) * (size_t)(*n + 1));
     out[(*n)++] = k;
   }
   mtab_leave(c);
@@ -7090,8 +6986,7 @@ int an_super_backtick_shape(Compiler *c, int id, const Scope *s, int *arg) {
   /* a BasicObject instance has no Kernel above it: NoMethodError */
   if (!s->is_cmethod && s->class_id >= 0 && class_is_blank_slate(c, s->class_id)) return -1;
   if (nt_kind(nt, id) == NK_SuperNode) {
-    int a = nt_ref(nt, id, "arguments"), an = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+    int an; const int *av = nt_call_args(nt, id, &an);
     if (an != 1 || nt_ref(nt, id, "block") >= 0) return 0;
     NodeKind ak = nt_kind(nt, av[0]);
     if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) return 0;
@@ -7245,7 +7140,7 @@ static int si_class_may_stop(Compiler *c, int ref, int depth) {
      in OpenSSL::SSL, names no class by itself, and was taken for one that
      may stop) */
   NodeKind rk = nt_kind(c->nt, ref);
-  int k = rk == NK_ConstantReadNode || rk == NK_ConstantPathNode ? const_node_class_index(c, ref) : comp_class_index(c, nm);
+  int k = nt_is_const_ref_kind(rk) ? const_node_class_index(c, ref) : comp_class_index(c, nm);
   if (k < 0) return !is_builtin_exception_name(nm);
   for (int d = 0; k >= 0 && d < 64; d++) {
     ClassInfo *ci = &c->classes[k];
@@ -7254,7 +7149,7 @@ static int si_class_may_stop(Compiler *c, int ref, int depth) {
     int sup = class_def_super(c->nt, ci->def_node);
     if (sup < 0) return 0;
     NodeKind sk = nt_kind(c->nt, sup);
-    if (sk != NK_ConstantReadNode && sk != NK_ConstantPathNode) return 1;
+    if (!nt_is_const_ref_kind(sk)) return 1;
     return si_class_may_stop(c, sup, depth + 1);
   }
   return 1;
@@ -7263,8 +7158,7 @@ static int si_class_may_stop(Compiler *c, int ref, int depth) {
    message String says it cannot. */
 static int si_raise_may_stop(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  int args = nt_ref(nt, id, "arguments"), argc = 0;
-  const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
   if (argc == 0) return 1;   /* re-raises what is being handled */
   int a = argv[0];
   NodeKind ak = nt_kind(nt, a);
@@ -7300,8 +7194,7 @@ static void si_target(SiFacts *f, int from, int mi, int *hit) {
   if (from < 0) { if (f->raises[mi]) *hit = 1; return; }
   if (f->ntg[from] == f->ctg[from]) {
     f->ctg[from] = f->ctg[from] ? f->ctg[from] * 2 : 8;
-    f->tg[from] = (int *)realloc(f->tg[from], sizeof(int) * (size_t)f->ctg[from]);
-    if (!f->tg[from]) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    f->tg[from] = sp_xrealloc(f->tg[from], sizeof(int) * (size_t)f->ctg[from]);
   }
   f->tg[from][f->ntg[from]++] = mi;
 }
@@ -7311,7 +7204,7 @@ static void si_by_name(SiFacts *f, int from, const char *nm, int *hit) {
 }
 static void si_call_targets(Compiler *c, SiFacts *f, int from, int id, const char *nm, int r, TyKind rt, int *hit) {
   const NodeTable *nt = c->nt;
-  if (r >= 0 && sp_streq(nm, "new") && (nt_kind(nt, r) == NK_ConstantReadNode || nt_kind(nt, r) == NK_ConstantPathNode)) {
+  if (r >= 0 && sp_streq(nm, "new") && (nt_is_const_ref_kind(nt_kind(nt, r)))) {
     int k = const_node_class_index(c, r);
     if (k >= 0) {
       int mi = cplan_hook_target(c, id, k, "initialize", NULL);
@@ -7349,10 +7242,10 @@ static int si_walk(Compiler *c, SiFacts *f, int from, int id, int depth) {
   if (id < 0 || id >= nt->count) return 0;
   if (depth > 2000) return 1;
   NodeKind k = nt_kind(nt, id);
-  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 0;
+  if (nt_is_scope_owner_kind(k)) return 0;
   if (k == NK_YieldNode && f->in_loop) return 1;
   int hit = 0;
-  if (k == NK_SuperNode || k == NK_ForwardingSuperNode) {
+  if (nt_is_super_kind(k)) {
     Scope *sc = comp_scope_of(c, id);
     if (!sc) return 1;
     si_by_name(f, from, sc->name, &hit);
@@ -7386,7 +7279,7 @@ static int si_has_yield(const NodeTable *nt, int id, int depth) {
   if (id < 0 || id >= nt->count || depth > 2000) return 0;
   NodeKind k = nt_kind(nt, id);
   if (k == NK_YieldNode) return 1;
-  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 0;
+  if (nt_is_scope_owner_kind(k)) return 0;
   const SpNode *nd = &nt->nodes[id];
   for (int j = 0; j < nd->nr; j++) if (si_has_yield(nt, nd->r[j].ref, depth + 1)) return 1;
   for (int j = 0; j < nd->na; j++)
@@ -7460,8 +7353,8 @@ static void si_facts(Compiler *c) {
   }
   /* each method's own verdict and the methods it may call, then its callers,
      back along those edges */
-  int *work = (int *)malloc(sizeof(int) * ((size_t)ns + 1)), nw = 0;
-  if (!work) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int nw = 0;
+  int *work = sp_xmalloc(sizeof(int) * ((size_t)ns + 1));
   for (int s = 0; s < ns; s++) {
     Scope *sc = &c->scopes[s];
     if (!sc->name || sc->def_node < 0) continue;
@@ -7550,7 +7443,7 @@ int list_cells_shape(const NodeTable *nt, int id) {
   const int *av = call_args(nt, id, &ac);
   NodeKind rk = nt_kind(nt, recv), ak = ac == 1 ? nt_kind(nt, av[0]) : NK_TrueNode;
   /* (an instance-method list folds only in its `(false)` form, emit_class_own_instance_methods) */
-  return ac <= 1 && (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) && (ak == NK_FalseNode || (side == 1 && ak == NK_TrueNode)) ? side : 0;
+  return ac <= 1 && (nt_is_const_ref_kind(rk)) && (ak == NK_FalseNode || (side == 1 && ak == NK_TrueNode)) ? side : 0;
 }
 /* See analyze_internal.h. */
 int list_chain_shape(const NodeTable *nt, int id) {
@@ -7588,11 +7481,27 @@ int respond_to_missing_defined(Compiler *c) {
   unsigned tgen = comp_table_gen, shape = comp_class_shape_gen();
   if (!c->rtm_memo.ans || c->rtm_memo.count != nt->count || c->rtm_memo.version != nt->version || c->rtm_memo.edits != nt->edits ||
       c->rtm_memo.tgen != tgen || c->rtm_memo.shape != shape || c->rtm_memo.ncls != c->nclasses) {
-    int ans = 1 + !an_name_binder_free(c, RESPOND_TO_MISSING_NAME);
+    int ans = 1 + !an_name_maker_free(c, RESPOND_TO_MISSING_NAME, 0);
     c->rtm_memo.ans = ans; c->rtm_memo.count = nt->count; c->rtm_memo.ncls = c->nclasses; c->rtm_memo.version = nt->version;
     c->rtm_memo.tgen = tgen; c->rtm_memo.shape = shape; c->rtm_memo.edits = nt->edits;
   }
   return c->rtm_memo.ans == 2;
+}
+/* See analyze_internal.h. */
+int respond_to_missing_reaches(Compiler *c, int cls) {
+  if (!respond_to_missing_defined(c)) return 0;
+  if (cls < 0 || cls >= c->nclasses || !an_name_maker_free(c, RESPOND_TO_MISSING_NAME, NB_NO_DEFS)) return 1;
+  for (int s = an_scopes_named_first(c, RESPOND_TO_MISSING_NAME); s >= 0; s = an_scopes_named_next(c, RESPOND_TO_MISSING_NAME, s)) {
+    const Scope *m = &c->scopes[s];
+    const ClassInfo *k = m->class_id >= 0 ? &c->classes[m->class_id] : NULL;
+    if (!m->is_cmethod && (!k || (k->name && is_object_root(k->name)))) return 1;   /* (a top-level def is Object's) */
+  }
+  return comp_name_responder(c, cls, RESPOND_TO_MISSING_NAME, 0) >= 0;
+}
+/* See analyze_internal.h. */
+int respond_to_missing_answers(Compiler *c, int id, int cls) {
+  return respond_to_missing_defined(c) && !(id >= 0 && nt_kind(c->nt, id) == NK_CallNode && nt_int(c->nt, id, "rtm_or", 0)) &&
+         respond_to_missing_reaches(c, cls);
 }
 /* Do def's parameters hold `...` (a ForwardingParameterNode as keyword_rest)? */
 int def_takes_forwarding(const NodeTable *nt, int def) {
@@ -7861,7 +7770,7 @@ int ext_method_exported(Compiler *c, int class_id, int si, int typed) {
 static const char *ext_const_leaf(const NodeTable *nt, int id) {
   if (id < 0) return NULL;
   NodeKind k = nt_kind(nt, id);
-  return k == NK_ConstantReadNode || k == NK_ConstantPathNode ? nt_str(nt, id, "name") : NULL;
+  return nt_is_const_ref_kind(k) ? nt_str(nt, id, "name") : NULL;
 }
 
 /* The class definition of the source whose constant name is `name`; -1

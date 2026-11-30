@@ -1,13 +1,13 @@
 # respond_to? audit: for every (family, name) pair src/builtin_ops.c's
 # bop_rows actually registers, does a BOXED sample receiver's
-# respond_to?(:name) (lib/spinel_rt.h's sp_poly_responds_builtin) agree
+# respond_to?(:name) (lib/sp_poly_cold.c's sp_poly_responds_builtin_ex) agree
 # with CRuby's own answer?
 #
 #   ruby tools/respond_to_audit.rb [--ref RUBY]
 #
-# This exists because sp_poly_responds_builtin's per-class tables are a
+# This exists because sp_poly_responds_builtin_ex's per-class tables are a
 # second, hand-maintained copy of what bop_rows already says is
-# implemented (lib/spinel_rt.h's "uni"/"enumm"/"numm"/"intm"/"rngm"/"symm"/
+# implemented (lib/sp_poly_cold.c's "uni"/"enumm"/"numm"/"intm"/"rngm"/"symm"/
 # "procm"/"excm"/"regm"/"mdm" arrays, plus the generated
 # "sp_gen_responds_array"/"hash"/"string"/"float" tables -- see
 # tools/gen_respond_to_tables.rb), and nothing enforces the two stay in
@@ -24,7 +24,7 @@
 # tally/to_set/transform_keys!/unicode_normalize at least, found while
 # writing this script -- tracked separately, NOT fixed here).
 #
-# Scope: 13 classes sp_poly_responds_builtin branches on -- Array,
+# Scope: 13 classes sp_poly_responds_builtin_ex branches on -- Array,
 # Hash, String, Integer, Float, Range, Symbol, Proc, Exception, Regexp,
 # MatchData, Complex, Rational. Exception's
 # per-subclass accessors (errno, key, receiver, name, result, ...) are
@@ -44,7 +44,7 @@
 # TY_STRING's real rows in BuiltinRowGen::FAMILIES.
 #
 # This is NOT a generator: a mismatch here means a human edits
-# lib/spinel_rt.h's tables by hand, the same way the fix that prompted
+# lib/sp_poly_cold.c's tables by hand, the same way the fix that prompted
 # this script did. Generating the tables from bop_rows outright hits real
 # obstacles for Range/Symbol/Exception (bop_rows is not complete for
 # Range/Symbol -- their surface is desugared through Enumerable rather

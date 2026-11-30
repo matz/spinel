@@ -415,10 +415,9 @@ static int cc_split_build(const char *cmd, size_t src_at, size_t src_end,
   sp_timing_end(tm_split, "cc_split", "");
   double tm_cc = sp_timing_now();
   /* the parts through `jobs` slots, the biggest first */
-  int *order = malloc(sizeof(int) * (size_t)nparts);
-  off_t *bytes = calloc((size_t)nparts, sizeof(off_t));
-  pid_t *pids = calloc((size_t)nparts, sizeof(pid_t));
-  if (!order || !bytes || !pids) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *order = sp_xmalloc(sizeof(int) * (size_t)nparts);
+  off_t *bytes = sp_xcalloc((size_t)nparts, sizeof(off_t));
+  pid_t *pids = sp_xcalloc((size_t)nparts, sizeof(pid_t));
   for (int k = 0; k < nparts; k++) {
     struct stat pst;
     order[k] = k;
@@ -559,9 +558,11 @@ static void usage(void) {
     "  --target=wasm32-wasi  Build a WebAssembly module for a WASI host with the\n"
     "              wasi-sdk at $WASI_SDK (default /opt/wasi-sdk); Integer is 32-bit,\n"
     "              and Fiber, Thread, processes and sockets are not available there\n"
-    "  --exceptions=abort  With --target=wasm32-wasi, for a host without wasm\n"
-    "              exception handling: a raise traps, and rescue, retry, catch and a\n"
-    "              break or return that leaves a block through a frame are refused\n"
+    "  --exceptions=abort  No exception handling, for a wasm host without it or a\n"
+    "              small target: a raise prints `Class: message` and traps\n"
+    "              (with --debug or -g, the full uncaught report first), and\n"
+    "              rescue, retry, catch and a break or return that leaves a\n"
+    "              block through a frame are refused\n"
     "  --gc=none   No garbage collector: memory is allocated and never reclaimed,\n"
     "              for a short run under a host's memory cap (also --no-gc;\n"
     "              --gc=on is the default). The collector leaves the build, and\n"
@@ -664,6 +665,17 @@ static const char *runtime_archive(const char *csrc, int threads, int wasi, int 
     return NULL;
   }
   if (*cext) return threads ? "libspinel_cext_rt_mt.a" : "libspinel_cext_rt.a";
+  /* --exceptions=abort on the host: the runtime built without setjmp, whose
+     raise prints `Class: message` and traps, or, for a --debug or -g build,
+     the full uncaught report first (abort_exceptions 2). The wasm build picks
+     its own below. */
+  if (abort_exceptions && !wasi) {
+    if (threads || *gc_none) {
+      fprintf(stderr, "spinel: --exceptions=abort takes neither Thread nor the GC-less runtime on this target yet\n");
+      return NULL;
+    }
+    return abort_exceptions == 2 ? "libspinel_rt_noexc_report.a" : "libspinel_rt_noexc.a";
+  }
   if (*gc_none) return threads ? "libspinel_rt_mt_nogc.a" : "libspinel_rt_nogc.a";
   return threads ? "libspinel_rt_mt.a" : "libspinel_rt.a";
 }
@@ -967,7 +979,7 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
   const char *arch = NULL, *os = NULL;
   if (!sp_streq(cc_cmd, "cc") || sizeof(void *) == 4) {
     int x64 = 0, arm64 = 0, is_i386 = 0, arm = 0, wasm32 = 0;
-    int wasi = 0, lin = 0, apple = 0, fbsd = 0, obsd = 0, win32 = 0;
+    int wasi = 0, lin = 0, apple = 0, fbsd = 0, obsd = 0, nbsd = 0, win32 = 0;
     char ccq[1024];
 #ifdef _WIN32
     snprintf(ccq, sizeof ccq, "%s -E -dM -x c NUL 2>NUL", cc_cmd);
@@ -990,6 +1002,7 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
         else if (!strncmp(line, "#define __APPLE__ ", 18)) apple = 1;
         else if (!strncmp(line, "#define __FreeBSD__ ", 20)) fbsd = 1;
         else if (!strncmp(line, "#define __OpenBSD__ ", 20)) obsd = 1;
+        else if (!strncmp(line, "#define __NetBSD__ ", 19)) nbsd = 1;
         else if (!strncmp(line, "#define _WIN32 ", 15)) win32 = 1;
       }
       pclose(fp);
@@ -1003,7 +1016,7 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
       if (x64) { x64 = 0; is_i386 = 1; }
     }
     arch = (x64 && win32) ? "x64" : x64 ? "x86_64" : arm64 ? "aarch64" : is_i386 ? "i686" : arm ? "arm" : wasm32 ? "wasm32" : "unknown";
-    os = wasi ? "wasi" : lin ? "linux" : apple ? "darwin" : fbsd ? "freebsd" : obsd ? "openbsd" : win32 ? "mingw-ucrt" : "unknown";
+    os = wasi ? "wasi" : lin ? "linux" : apple ? "darwin" : fbsd ? "freebsd" : obsd ? "openbsd" : nbsd ? "netbsd" : win32 ? "mingw-ucrt" : "unknown";
   }
   else {
 #if defined(__i386__)
@@ -1034,6 +1047,8 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
     os = "freebsd";
 #elif defined(__OpenBSD__)
     os = "openbsd";
+#elif defined(__NetBSD__)
+    os = "netbsd";
 #elif defined(_WIN32)
     os = "mingw-ucrt";
 #else
@@ -1093,9 +1108,12 @@ int main(int argc, char **argv) {
      host (wasmtime, Node's WASI, a browser shim), built by the wasi-sdk's
      clang against the runtime archive in lib/wasm32-wasi/. */
   int target_wasi = 0;
-  /* --exceptions=abort (wasm32-wasi only): a runtime without setjmp/longjmp,
-     for a host that has no exception-handling proposal. A raise traps; the
-     constructs that need a frame to catch it are refused (see lib/sp_setjmp.h). */
+  /* --exceptions=abort: a runtime without setjmp/longjmp, for a host that has
+     no exception-handling proposal or no room for the handler stacks (any
+     target, -S's C for a bare-metal toolchain too). A raise prints `Class:
+     message` and traps, a --debug or -g build giving the full report first;
+     the constructs that need a frame to catch it are refused (see
+     lib/sp_setjmp.h). */
   int exc_abort = 0;
   const char *int_overflow = "raise";
   int no_bigint = 0;
@@ -1321,10 +1339,6 @@ int main(int argc, char **argv) {
   }
   g_no_bigint = no_bigint;
   g_traits_promote = g_promote_mode;
-  if (exc_abort && !target_wasi) {
-    fprintf(stderr, "spinel: --exceptions=abort is for --target=wasm32-wasi\n");
-    return 1;
-  }
   g_exc_abort = exc_abort;
   g_target_wasi = target_wasi;
 
@@ -1637,7 +1651,7 @@ int main(int argc, char **argv) {
   int fiber_frame_guard = strstr(csrc, "/* SPINEL_FIBER_FRAME_GUARD */") != NULL;
   int uses_crypt = strstr(csrc, "sp_str_crypt(") != NULL;  /* String#crypt: link -lcrypt */
   int uses_cext, gc_none;
-  const char *rt_lib = runtime_archive(csrc, uses_threads, target_wasi, exc_abort, &uses_cext, &gc_none);
+  const char *rt_lib = runtime_archive(csrc, uses_threads, target_wasi, exc_abort ? (want_g ? 2 : 1) : 0, &uses_cext, &gc_none);
   free(csrc);
   if (!rt_lib) { if (c_is_temp) remove(c_path); return 1; }
   /* wasm has no threads without SharedArrayBuffer and no stack switching
@@ -1650,7 +1664,9 @@ int main(int argc, char **argv) {
       if (c_is_temp) remove(c_path);
       return 1;
     }
-    rt_lib = exc_abort ? (gc_none ? "wasm32-wasi/libspinel_rt_noexc_nogc.a" : "wasm32-wasi/libspinel_rt_noexc.a")
+    /* (a --debug or -g build's abort runtime gives the full uncaught report) */
+    rt_lib = exc_abort ? (gc_none ? "wasm32-wasi/libspinel_rt_noexc_nogc.a"
+                          : want_g ? "wasm32-wasi/libspinel_rt_noexc_report.a" : "wasm32-wasi/libspinel_rt_noexc.a")
                        : (gc_none ? "wasm32-wasi/libspinel_rt_nogc.a" : "wasm32-wasi/libspinel_rt.a");
     if (run_mode) {
       fprintf(stderr, "spinel: -E cannot run a wasm32-wasi module; build it and run it with wasmtime\n");
@@ -1788,6 +1804,13 @@ int main(int argc, char **argv) {
     if (!exc_abort)
       for (size_t wi = 0; wi < sizeof wcfl / sizeof wcfl[0]; wi++) { s_add(&cmd, wcfl[wi]); s_add(&cmd, " "); bi_put(&bi, "cflag", wcfl[wi]); }
     if (exc_abort) { s_add(&cmd, "-DSP_EXC_ABORT "); bi_put(&bi, "define", "-DSP_EXC_ABORT"); }
+    if (exc_abort && want_g && !gc_none) { s_add(&cmd, "-DSP_EXC_ABORT_REPORT "); bi_put(&bi, "define", "-DSP_EXC_ABORT_REPORT"); }
+  }
+  /* --exceptions=abort on the host: the program takes the runtime's abort
+     form, and a --debug or -g build its full-report form (runtime_archive) */
+  if (exc_abort && !target_wasi) {
+    s_add(&cmd, "-DSP_EXC_ABORT "); bi_put(&bi, "define", "-DSP_EXC_ABORT");
+    if (want_g) { s_add(&cmd, "-DSP_EXC_ABORT_REPORT "); bi_put(&bi, "define", "-DSP_EXC_ABORT_REPORT"); }
   }
 #if defined(_WIN32)
   if (!target_wasi) add_platform_flags(&cmd, &bi, SPINEL_PLATFORM_CFLAGS, lib_dir);

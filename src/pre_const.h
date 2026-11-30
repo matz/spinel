@@ -24,7 +24,6 @@ typedef struct {
 
 /* Target platform string (matching lib/spinel_rt.h's SP_RUBY_ARCH "-" SP_RUBY_OS). */
 void sp_pre_set_target_platform(const char *platform);
-const char *sp_pre_target_platform(void);
 int sp_pre_target_platform_known(void);
 
 /* CLI -D NAME[=VALUE] compile-time constants. */

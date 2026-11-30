@@ -419,7 +419,7 @@ static void emit_int(int id, const char *field, long long val) {
    there has no decl). */
 /* An `it` block's parameters, lowered to one numbered parameter that Proc#parameters names no more than CRuby does. */
 static void emit_it_parameters(int id) {
-  nt_put_type(out_nt, id, "NumberedParametersNode");
+  nt_put_kind(out_nt, id, NK_NumberedParametersNode);
   emit_int(id, "maximum", 1);
   emit_int(id, "implicit_it", 1);
 }
@@ -433,10 +433,15 @@ static void emit_local_s(int id, const char *w, int depth) {
   emit_str(id, "name", w);
   if (d >= 0) emit_int(id, "decl", d);
 }
+static void emit_const_name(int id, const char *field, pm_constant_id_t cid) {
+  if (cid == 0) { emit_bytes(id, field, "", 0); return; }
+  const pm_constant_t *c = &g_parser->constant_pool.constants[cid - 1];
+  emit_bytes(id, field, (const char *)c->start, c->length);
+}
 static void emit_local(int id, pm_constant_id_t name, int depth) {
-  char *w = cstr(name);
-  emit_local_s(id, w, depth);
-  free(w);
+  int d = nt_build_scope_at(out_nt, depth);
+  emit_const_name(id, "name", name);
+  if (d >= 0) emit_int(id, "decl", d);
 }
 static void emit_float(int id, double val) {
   /* Issue #766: 64-byte buf; "%.17g" produces at most 24 chars, plus
@@ -1256,30 +1261,30 @@ static void flatten_statements(int id, pm_node_list_t *list) {
    whose PM_PARAMETER_FLAGS_REPEATED_PARAMETER marks a name an earlier
    parameter of the list already bound (`def m(_, _)`; nt_param_repeated). */
 static void flatten_parameter(int id, pm_node_t *node) {
-  const char *type = NULL;
+  NodeKind kind = NK_NONE;
   pm_constant_id_t name = 0;
   pm_node_t *value = NULL;
   switch (PM_NODE_TYPE(node)) {
   case PM_REQUIRED_PARAMETER_NODE:
-    type = "RequiredParameterNode"; name = ((pm_required_parameter_node_t *)node)->name; break;
+    kind = NK_RequiredParameterNode; name = ((pm_required_parameter_node_t *)node)->name; break;
   case PM_OPTIONAL_PARAMETER_NODE:
-    type = "OptionalParameterNode"; name = ((pm_optional_parameter_node_t *)node)->name;
+    kind = NK_OptionalParameterNode; name = ((pm_optional_parameter_node_t *)node)->name;
     value = ((pm_optional_parameter_node_t *)node)->value; break;
   case PM_REST_PARAMETER_NODE:
-    type = "RestParameterNode"; name = ((pm_rest_parameter_node_t *)node)->name; break;
+    kind = NK_RestParameterNode; name = ((pm_rest_parameter_node_t *)node)->name; break;
   case PM_BLOCK_PARAMETER_NODE:
-    type = "BlockParameterNode"; name = ((pm_block_parameter_node_t *)node)->name; break;
+    kind = NK_BlockParameterNode; name = ((pm_block_parameter_node_t *)node)->name; break;
   case PM_BLOCK_LOCAL_VARIABLE_NODE:
-    type = "BlockLocalVariableNode"; name = ((pm_block_local_variable_node_t *)node)->name; break;
+    kind = NK_BlockLocalVariableNode; name = ((pm_block_local_variable_node_t *)node)->name; break;
   case PM_KEYWORD_REST_PARAMETER_NODE:
-    type = "KeywordRestParameterNode"; name = ((pm_keyword_rest_parameter_node_t *)node)->name; break;
+    kind = NK_KeywordRestParameterNode; name = ((pm_keyword_rest_parameter_node_t *)node)->name; break;
   case PM_REQUIRED_KEYWORD_PARAMETER_NODE:
-    type = "RequiredKeywordParameterNode"; name = ((pm_required_keyword_parameter_node_t *)node)->name; break;
+    kind = NK_RequiredKeywordParameterNode; name = ((pm_required_keyword_parameter_node_t *)node)->name; break;
   default:
-    type = "OptionalKeywordParameterNode"; name = ((pm_optional_keyword_parameter_node_t *)node)->name;
+    kind = NK_OptionalKeywordParameterNode; name = ((pm_optional_keyword_parameter_node_t *)node)->name;
     value = ((pm_optional_keyword_parameter_node_t *)node)->value; break;
   }
-  nt_put_type(out_nt, id, type);
+  nt_put_kind(out_nt, id, kind);
   emit_int(id, "flags", node->flags);
   if (name) emit_local(id, name, 0);
   if (value) emit_ref(id, "value", value);
@@ -2170,7 +2175,7 @@ static int flatten_node(pm_node_t *node) {
 #define I(field, val) emit_int(id, field, val)
 #define R(field, child) emit_ref(id, field, (pm_node_t *)(child))
 #define A(field, list) emit_node_array(id, field, list)
-#define NAME(field, cid) do { char *_n = cstr(cid); emit_str(id, field, _n); free(_n); } while(0)
+#define NAME(field, cid) emit_const_name(id, field, cid)
 
   switch (t) {
   case PM_PROGRAM_NODE: {
@@ -3969,6 +3974,11 @@ const char **g_required_features = NULL;
 int g_nrequired_features = 0;
 static const char **sp_boot_features = NULL;
 static int sp_nboot_features = 0;
+static void sp_note_boot_feature(const char *name) {
+  for (int k = 0; k < sp_nboot_features; k++) if (strcmp(sp_boot_features[k], name) == 0) return;
+  const char **bf = realloc(sp_boot_features, sizeof(char *) * (size_t)(sp_nboot_features + 1));
+  if (bf) { sp_boot_features = bf; sp_boot_features[sp_nboot_features++] = strdup(name); }
+}
 static void sp_note_required_feature(const char *name) {
   if (!name || !*name) return;
   for (int i = 0; i < g_nrequired_features; i++)
@@ -5070,7 +5080,8 @@ static int sp_load_file(SpLoadGraph *g, const char *path) {
    (inlined under two conditions) records them once. */
 enum { SP_FILE_WALKED = 1,    /* its sites are recorded */
        SP_FILE_BUILTIN = 2,    /* a builtins/ file: its nodes are builtin ones */
-       SP_FILE_TIER_SHIFT = 2 };   /* bits 2..4: where `require` found it (SP_LIB_*) */
+       SP_FILE_TIER_SHIFT = 2,     /* bits 2..4: where `require` found it (SP_LIB_*) */
+       SP_FILE_BOOT = 32 };        /* a boot library's file or a Ruby file it requires */
 static unsigned char *sp_load_flags(SpLoadGraph *g, int id) {
   if (id >= g->flagcap) {
     int cap = g->flagcap ? g->flagcap : 16;
@@ -5752,15 +5763,16 @@ static int sp_load_target(SpLoadGraph *g, int from, int rel, const char *path, i
   int tier;
   char found[1024];
   int how = sp_load_find(g, from, rel, path, found, sizeof found, &tier) ? SP_LOAD_FILE : SP_LOAD_NONE;
+  const char *feature = NULL;
+  char rn[512], lib_name[256];
   if (rel) {
-    char rn[512];
     snprintf(rn, sizeof rn, "%s", path);
     size_t rl = strlen(rn);
     if (rl > 3 && strcmp(rn + rl - 3, ".rb") == 0) rn[rl - 3] = '\0';
-    sp_note_required_feature(rn[0] == '.' && rn[1] == '/' ? rn + 2 : rn);
+    feature = rn[0] == '.' && rn[1] == '/' ? rn + 2 : rn;
+    sp_note_required_feature(feature);
   }
   else {
-    char lib_name[256];
     snprintf(lib_name, sizeof lib_name, "%s", path);
     size_t ln = strlen(lib_name);
     if (ln > 3 && strcmp(lib_name + ln - 3, ".rb") == 0) lib_name[ln - 3] = '\0';
@@ -5782,13 +5794,18 @@ static int sp_load_target(SpLoadGraph *g, int from, int rel, const char *path, i
     /* the features a require enables (strict require) and the ones it
        names */
     if (how == SP_LOAD_FILE || how == SP_LOAD_NATIVE) sp_feature_mark(lib_name);
-    if (how != SP_LOAD_NONE) sp_note_required_feature(lib_name);
+    if (how != SP_LOAD_NONE) sp_note_required_feature(feature = lib_name);
   }
   int known = g->nfile;
   *to = how == SP_LOAD_FILE ? sp_load_file(g, found) : -1;
   if (*to >= known) sp_graph_inherit(g, *to);
   if (tier == SP_LIB_BUILTIN) *sp_load_flags(g, *to) |= SP_FILE_BUILTIN;
   sp_load_set_tier(g, *to, tier);
+  /* a boot library's own Ruby files load with it */
+  if (how == SP_LOAD_FILE && (*sp_load_flags(g, from) & SP_FILE_BOOT)) {
+    *sp_load_flags(g, *to) |= SP_FILE_BOOT;
+    sp_note_boot_feature(feature);
+  }
   return how;
 }
 
@@ -7450,9 +7467,9 @@ static int sp_graph_flatten(SpLoadGraph *g, int f, const char *source_file) {
 static int sp_graph_boot_load(SpLoadGraph *g, const SpBootLib *b) {
   sp_feature_mark(b->lib);
   sp_note_required_feature(b->lib);
-  const char **bf = realloc(sp_boot_features, sizeof(char *) * (size_t)(sp_nboot_features + 1));
-  if (bf) { sp_boot_features = bf; sp_boot_features[sp_nboot_features++] = strdup(b->lib); }
+  sp_note_boot_feature(b->lib);
   int to = sp_load_file(g, b->path);
+  *sp_load_flags(g, to) |= SP_FILE_BOOT;
   if (b->tier == SP_LIB_BUILTIN) *sp_load_flags(g, to) |= SP_FILE_BUILTIN;
   sp_load_set_tier(g, to, b->tier);
   sp_load_edge(&g->edge, &g->nedge, &g->edgecap, 0, 0, 1, b->lib, SP_LOAD_FILE, to);

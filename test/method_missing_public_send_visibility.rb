@@ -93,3 +93,33 @@ class OutE
   def poke(o) = Qe.new.instance_eval { o.pm }
 end
 p OutE.new.poke([Qe, Qe][ARGV.size].new)
+# A private override of a method every object has misses public_send and another receiver: method_missing takes it.
+class Ko
+  def method_missing(name, *args) = "mm:#{name}"
+  def respond_to_missing?(*) = true
+  private def to_s = "priv"
+  def own = to_s
+end
+ko = [Ko, Ko][ARGV.size].new
+p ko.public_send(:to_s), ko.to_s, ko.own, ko.send(:to_s)
+p [ko, ko][ARGV.size].public_send(:inspect).start_with?("#<Ko")
+# The same for an inherited Object method the class makes private by name.
+class Ki
+  def method_missing(name, *args) = "mm:#{name}"
+  def respond_to_missing?(*) = true
+  private :to_s
+  def own = to_s.start_with?("#<Ki")
+end
+ki = [Ki, Ki][ARGV.size].new
+p ki.public_send(:to_s), ki.to_s, ki.own
+# A receiverless or self public_send of a builtin the String subclass makes private reaches method_missing.
+class Txs < String
+  def method_missing(name, *args) = "mm:#{name}"
+  def respond_to_missing?(*) = true
+  private :to_s
+  def go = public_send(:to_s)
+  def go2 = self.public_send(:to_s)
+  def go3 = to_s
+end
+txs = Txs.new("ab")
+p txs.go, txs.go2, txs.go3

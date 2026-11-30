@@ -1,0 +1,6 @@
+NameError
+:zz
+NameError
+NoMethodError
+[:in_class, NameError]
+done

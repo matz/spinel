@@ -535,6 +535,10 @@ int bop_any_answers(const char *name);
    `included`, ...) whose version entry falls back to super, the core's
    no-op (ver_named_kind). */
 int bop_class_answers(const char *name, int argc, int has_block);
+/* Is a receiverless builtin row of `name` the compiler's own (BOPF_INTERNAL),
+   at any arity: a call the compiler writes, which the program neither writes
+   nor shadows? */
+int bop_kernel_internal(const char *name);
 /* Does a receiverless builtin row (BOP_KERNEL, not one of the compiler's own)
    answer `name` for a call of argc arguments and a block when has_block: a
    Kernel method the program's own def of the name stands in front of
@@ -796,13 +800,11 @@ int bop_share_named(TyKind fam, const char *name);
    the compiler's own (BOPF_INTERNAL) answers only such a call, as
    cplan_kernel_row gives it the row; the program's own call of the name
    reaches no builtin, 0. */
-int bop_share_kernel(const char *name, int builtin_only);
 /* The distinct share kinds of `name` across Object's row and the String,
    Array and Hash rows, whichever of those the receiver turns out to be:
    written to out[0..max), their count answered, 0 when no row names it. */
 int bop_share_kinds(const char *name, int *out, int max);
 /* Hand and iterator contracts only: generated observations cover typed receivers. */
-int bop_share_boxed(TyKind fam, const char *name);
 /* A String method whose value is its receiver, or nil: a bang method that
    answers it, or nil when it changed nothing (`strip!`, `gsub!`), and,
    given a block, an iterator that answers it (`each_char`, `scan`, `tap`). */

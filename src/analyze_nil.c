@@ -118,8 +118,7 @@ static unsigned nf_ivar_hash(int cls, const char *name) {
 static NFIvar *nf_ivar_slot(NF *f, int cls, const char *name) {
   if (f->iv_n * 2 >= f->iv_cap) {
     int ncap = f->iv_cap ? f->iv_cap * 2 : 256;
-    NFIvar *nv = calloc((size_t)ncap, sizeof *nv);
-    if (!nv) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    NFIvar *nv = sp_xcalloc((size_t)ncap, sizeof *nv);
     for (int k = 0; k < f->iv_cap; k++) {
       if (!f->iv[k].name) continue;
       unsigned j = nf_ivar_hash(f->iv[k].cls, f->iv[k].name) & (unsigned)(ncap - 1);
@@ -135,8 +134,7 @@ static NFIvar *nf_ivar_slot(NF *f, int cls, const char *name) {
   }
   /* The table lives for the whole pass, and some callers build the name in a
      stack buffer (an attr reader's or writer's "@name"): keep a copy. */
-  char *own = strdup(name);
-  if (!own) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  char *own = sp_xstrdup(name);
   f->iv[j].cls = cls; f->iv[j].name = own; f->iv[j].wr = 0; f->iv[j].init = 0;
   f->iv[j].val = 0; f->iv[j].val_round = -1; f->iv[j].ewr = 0;
   f->iv_n++;
@@ -401,7 +399,7 @@ static int nf_class_excludes_nil(Compiler *c, int p) {
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
   if (an != 1) return 0;
   NodeKind ak = nt_kind(nt, av[0]);
-  if (ak != NK_ConstantReadNode && ak != NK_ConstantPathNode) return 0;
+  if (!nt_is_const_ref_kind(ak)) return 0;
   const char *k = key_name(c, av[0]);
   if (!k || sp_streq(k, "NilClass") || sp_streq(k, "Object") || sp_streq(k, "BasicObject") ||
       sp_streq(k, "Kernel")) return 0;
@@ -434,8 +432,7 @@ static int nf_truthy_implies(Compiler *c, int p, const char *nm) {
     if (is_kind_query(cn))
       return nf_class_excludes_nil(c, p);
     if (sp_streq(cn, "!=")) {
-      int a = nt_ref(nt, p, "arguments"), an = 0;
-      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+      int an; const int *av = nt_call_args(nt, p, &an);
       return an == 1 && nt_kind(nt, av[0]) == NK_NilNode;
     }
   }
@@ -457,8 +454,7 @@ static int nf_falsy_implies(Compiler *c, int p, const char *nm) {
     if (!nf_is_read_of(nt, r, nm) || nt_kind(nt, nt_paren_single(nt, r)) != NK_LocalVariableReadNode) return 0;
     if (sp_streq(cn, "nil?")) return 1;
     if (sp_streq(cn, "==")) {
-      int a = nt_ref(nt, p, "arguments"), an = 0;
-      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+      int an; const int *av = nt_call_args(nt, p, &an);
       return an == 1 && nt_kind(nt, av[0]) == NK_NilNode;
     }
   }
@@ -489,8 +485,7 @@ static int nf_writes_local(const NodeTable *nt, int n, const char *nm, int depth
 static int nf_region_writes(NF *f, int region, const char *nm) {
   if (f->rg_n * 2 >= f->rg_cap) {
     int ncap = f->rg_cap ? f->rg_cap * 2 : 256;
-    NFRegion *nv = calloc((size_t)ncap, sizeof *nv);
-    if (!nv) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    NFRegion *nv = sp_xcalloc((size_t)ncap, sizeof *nv);
     for (int k = 0; k < f->rg_cap; k++) {
       if (!f->rg[k].name) continue;
       unsigned j = (sp_strhash(f->rg[k].name) * 31u + (unsigned)f->rg[k].region) & (unsigned)(ncap - 1);
@@ -610,8 +605,7 @@ static int nf_derefs(Compiler *c, int n, const char *nm, int depth) {
   case NK_AndNode: case NK_OrNode:
     return nf_derefs(c, nt_ref(nt, n, "left"), nm, depth + 1);
   case NK_ReturnNode: case NK_BreakNode: case NK_NextNode: {
-    int a = nt_ref(nt, n, "arguments"), an = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+    int an; const int *av = nt_call_args(nt, n, &an);
     for (int i = 0; i < an; i++) if (nf_derefs(c, av[i], nm, depth + 1)) return 1;
     return 0;
   }
@@ -644,7 +638,7 @@ static int nf_exit_guard(Compiler *c, int s, const char *nm) {
   NodeKind k = nt_kind(nt, s);
   if (k == NK_OrNode)   /* `nm or return` */
     return nf_is_jump(c, nt_ref(nt, s, "right")) && nf_truthy_implies(c, nt_ref(nt, s, "left"), nm);
-  if (k != NK_IfNode && k != NK_UnlessNode) return 0;
+  if (!nt_is_cond_kind(k)) return 0;
   int els = nt_ref(nt, s, k == NK_IfNode ? "subsequent" : "else_clause");
   if (els >= 0 || !nf_is_jump(c, nt_ref(nt, s, "statements"))) return 0;
   int p = nt_ref(nt, s, "predicate");
@@ -671,7 +665,7 @@ static int nf_local_guarded(NF *f, int rd, const char *nm, const LocalVar *lv) {
     if (pk == NK_DefNode || pk == NK_LambdaNode || pk == NK_BlockNode || pk == NK_ClassNode ||
         pk == NK_ModuleNode || pk == NK_SingletonClassNode) return 0;
     int region = -1;
-    if ((pk == NK_IfNode || pk == NK_UnlessNode) && cur != nt_ref(nt, p, "predicate")) {
+    if ((nt_is_cond_kind(pk)) && cur != nt_ref(nt, p, "predicate")) {
       int pr = nt_ref(nt, p, "predicate");
       int in_then = cur == nt_ref(nt, p, "statements");
       int then_ok = pk == NK_IfNode ? nf_truthy_implies(c, pr, nm) : nf_falsy_implies(c, pr, nm);
@@ -1036,8 +1030,7 @@ static void nf_next_mark_back(NF *f, int n, int depth) {
   NodeKind k = nt_kind(nt, n);
   if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode) return;
   if (k == NK_NextNode) {
-    int a = nt_ref(nt, n, "arguments"), an = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+    int an; const int *av = nt_call_args(nt, n, &an);
     if (an == 1 && nt_kind(nt, av[0]) != NK_SplatNode)
       nf_elem_mark_back(f, av[0], 0);
     return;
@@ -1207,8 +1200,7 @@ static void nf_elem_writes(NF *f) {
     int g = array_mutation_stores(c, id, 1, &from, &to, &elems);
     if (g < 0) continue;
     int why = g;
-    int a = nt_ref(nt, id, "arguments"), an = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+    int an; const int *av = nt_call_args(nt, id, &an);
     for (int k = from; k < to && !why && av; k++)
       why = elems ? nf_elem(f, av[k], 0) : nf_written_nil(nf_expr(f, av[k]));
     /* fill's block fills in its values */
@@ -1288,8 +1280,7 @@ static void nf_bind_yield_elems(NF *f, int id, int blk, int mi, int from_recv, i
       int src = -1;
       if (from_recv) src = nt_ref(nt, id, "receiver");
       else {
-        int ya = nt_ref(nt, yields[mi][y], "arguments"), yn = 0;
-        const int *yv = ya >= 0 ? nt_arr(nt, ya, "arguments", &yn) : NULL;
+        int yn; const int *yv = nt_call_args(nt, yields[mi][y], &yn);
         int splat = nt_argv_has_splat(nt, yv, yn);
         if (!splat && !(yn == 1 && block_param_name(f->c, blk, 1)) && i < yn) src = yv[i];
       }
@@ -1763,8 +1754,7 @@ static void nf_bind_block(NF *f, int id, int blk, int mi, int **yields, int *nyi
     else {
       /* every yield of the method: argument i, or nil past its arguments */
       for (int y = 0; y < nyields[mi] && why != NFW_NIL; y++) {
-        int ya = nt_ref(nt, yields[mi][y], "arguments"), yn = 0;
-        const int *yv = ya >= 0 ? nt_arr(nt, ya, "arguments", &yn) : NULL;
+        int yn; const int *yv = nt_call_args(nt, yields[mi][y], &yn);
         int splat = nt_argv_has_splat(nt, yv, yn);
         if (splat || (yn == 1 && block_param_name(c, blk, 1))) why = nf_or(why, NFW_OPAQUE);   /* spread */
         else why = nf_or(why, i >= yn ? NFW_NIL : nf_expr(f, yv[i]));
@@ -1801,8 +1791,7 @@ static int nf_next_nil(NF *f, int n, int depth) {
   NodeKind k = nt_kind(nt, n);
   if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode) return 0;
   if (k == NK_NextNode) {
-    int a = nt_ref(nt, n, "arguments"), an = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+    int an; const int *av = nt_call_args(nt, n, &an);
     return an == 0 ? NFW_NIL : an == 1 ? nf_expr(f, av[0]) : NFW_NONE;
   }
   for (int i = 0; i < nt_num_refs(nt, n); i++) {
@@ -1822,8 +1811,7 @@ static int nf_next_elem(NF *f, int n, int depth, int edepth) {
   NodeKind k = nt_kind(nt, n);
   if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode) return 0;
   if (k == NK_NextNode) {
-    int a = nt_ref(nt, n, "arguments"), an = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+    int an; const int *av = nt_call_args(nt, n, &an);
     if (an == 0) return NFW_ELEM_NIL;
     if (an == 1) {
       int v = nt_kind(nt, av[0]) == NK_SplatNode ? nt_ref(nt, av[0], "expression") : av[0];
@@ -1883,7 +1871,7 @@ static void nf_calls(NF *f, int **yields, int *nyields) {
        method of W calls on its own class (`def self.empty = new(nil, 0)`) */
     if (mi < 0 && sp_streq(cn, "new")) {
       int k = -1;
-      if (r >= 0 && (nt_kind(nt, r) == NK_ConstantReadNode || nt_kind(nt, r) == NK_ConstantPathNode))
+      if (r >= 0 && (nt_is_const_ref_kind(nt_kind(nt, r))))
         k = const_node_class_index(c, r);
       else if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
         Scope *s = comp_scope_of(c, id);
@@ -1937,8 +1925,7 @@ static void nf_calls(NF *f, int **yields, int *nyields) {
     if (mi < 0) continue;
     /* the block a super hands on is its caller's: not seen */
     nf_set(f, &f->yield_nil[mi], NFW_CALLER);
-    int a = nt_ref(nt, id, "arguments"), an = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+    int an; const int *av = nt_call_args(nt, id, &an);
     nf_bind_params(f, id, mi, av, an);
   }
   NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, id) {
@@ -1966,8 +1953,7 @@ static void nf_returns(NF *f, int **rets, int *nrets) {
     if (!nf_open(m->ret_obj_may_nil) || m->def_node < 0 || (m->name && sp_streq(m->name, "initialize"))) continue;
     int why = m->body < 0 ? NFW_NIL : nf_list(f, m->body);
     for (int k = 0; k < nrets[mi] && why != NFW_NIL; k++) {
-      int ra = nt_ref(nt, rets[mi][k], "arguments"), rn = 0;
-      const int *rv = ra >= 0 ? nt_arr(nt, ra, "arguments", &rn) : NULL;
+      int rn; const int *rv = nt_call_args(nt, rets[mi][k], &rn);
       why = nf_or(why, rn == 0 ? NFW_NIL : rn == 1 ? nf_expr(f, rv[0]) : NFW_NONE);
     }
     nf_set(f, &m->ret_obj_may_nil, why);
@@ -1988,10 +1974,9 @@ static int nf_owner_method(NF *f, int n) {
 /* collect, per method scope, the nodes of kind k that belong to it */
 static void nf_collect(NF *f, NodeKind k, int ***out, int **nout) {
   Compiler *c = f->c;
-  int **v = calloc((size_t)c->nscopes + 1, sizeof *v);
-  int *n = calloc((size_t)c->nscopes + 1, sizeof *n);
-  int *cap = calloc((size_t)c->nscopes + 1, sizeof *cap);
-  if (!v || !n || !cap) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int **v = sp_xcalloc((size_t)c->nscopes + 1, sizeof *v);
+  int *n = sp_xcalloc((size_t)c->nscopes + 1, sizeof *n);
+  int *cap = sp_xcalloc((size_t)c->nscopes + 1, sizeof *cap);
   NT_FOREACH_KIND(f->nt, k, id) {
     int mi = nf_owner_method(f, id);
     if (mi < 0 || mi >= c->nscopes) continue;
@@ -2107,9 +2092,8 @@ void an_nil_facts(Compiler *c) {
   {
     static const NodeKind rk[] = { NK_LocalVariableReadNode, NK_LocalVariableAndWriteNode,
                                    NK_LocalVariableOperatorWriteNode };
-    f.dp.pos = malloc(sizeof(int) * ((size_t)nt->count + 1));
-    f.dp.done = calloc((size_t)nt->count + 1, 1);
-    if (!f.dp.pos || !f.dp.done) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    f.dp.pos = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
+    f.dp.done = sp_xcalloc((size_t)nt->count + 1, 1);
     for (int k = 0; k < nt->count; k++) f.dp.pos[k] = -1;
     for (int q = 0; q < 3; q++)
       NT_FOREACH_KIND(nt, rk[q], r) {
@@ -2153,8 +2137,7 @@ void an_nil_facts(Compiler *c) {
   for (int id = 0; id < nt->count; id++) (void)nf_expr(&f, id);
   /* the element facts, from the same settled slots */
   free(c->nil_elem_fact);
-  c->nil_elem_fact = calloc((size_t)nt->count + 1, 1);
-  if (!c->nil_elem_fact) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  c->nil_elem_fact = sp_xcalloc((size_t)nt->count + 1, 1);
   for (int id = 0; id < nt->count; id++)
     if (nf_elem_tracked(comp_ntype(c, id))) c->nil_elem_fact[id] = (unsigned char)(nf_elem(&f, id, 0) != 0);
   free(c->nil_fact);
@@ -2165,9 +2148,8 @@ void an_nil_facts(Compiler *c) {
     ClassInfo *ci = &c->classes[k];
     free(ci->ivar_obj_may_nil);
     free(ci->ivar_elem_may_nil);
-    ci->ivar_obj_may_nil = calloc((size_t)ci->nivars + 1, 1);
-    ci->ivar_elem_may_nil = calloc((size_t)ci->nivars + 1, 1);
-    if (!ci->ivar_obj_may_nil || !ci->ivar_elem_may_nil) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    ci->ivar_obj_may_nil = sp_xcalloc((size_t)ci->nivars + 1, 1);
+    ci->ivar_elem_may_nil = sp_xcalloc((size_t)ci->nivars + 1, 1);
     ci->n_ivar_obj_may_nil = ci->nivars;
     for (int i = 0; i < ci->nivars; i++)
       ci->ivar_obj_may_nil[i] = (unsigned char)(nf_tracked(c, ci->ivar_types[i]) && nf_ivar(&f, k, ci->ivars[i]) != NFW_NONE);

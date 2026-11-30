@@ -2,6 +2,8 @@
 #include "builtin_ops.h"
 #include "builtin_names.h"
 #include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* ---- The boxed-receiver face table (see types.h) ---- */
@@ -1185,4 +1187,30 @@ int is_scalar_ret(TyKind t) {
      object array are pointers a method can return */
   const TyTraits *tr = ty_traits_of(t);
   return tr ? tr->scalar_ret : (ty_is_object(t) || ty_is_obj_array(t));
+}
+
+void *sp_xmalloc(size_t n) {
+  void *p = malloc(n ? n : 1);
+  if (!p) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  return p;
+}
+
+void *sp_xcalloc(size_t n, size_t sz) {
+  void *p = (n == 0 || sz == 0) ? calloc(1, 1) : calloc(n, sz);
+  if (!p) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  return p;
+}
+
+void *sp_xrealloc(void *ptr, size_t n) {
+  void *p = realloc(ptr, n ? n : 1);
+  if (!p) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  return p;
+}
+
+char *sp_xstrdup(const char *s) {
+  size_t len = strlen(s) + 1;
+  char *p = malloc(len);
+  if (!p) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  memcpy(p, s, len);
+  return p;
 }

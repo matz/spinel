@@ -1034,6 +1034,28 @@ int cplan_super_start(Compiler *c, const Scope *s) {
   if (builtin_owner_kind(root) == BOWN_STRUCT && !is_to_s_name(uname) && !is_inspect_name(uname) && !is_initialize_name(uname)) return par;
   return root && !self && builtin_answers_ahead_of(root, uname, "Object") ? -1 : par;
 }
+int cplan_forwarded_yield_target(Compiler *c, int mi) {
+  const NodeTable *nt = c->nt;
+  for (int depth = 0; mi >= 0 && depth <= 16; depth++) {
+    const Scope *s = &c->scopes[mi];
+    if (s->yields || (s->blk_param && s->blk_param[0])) return mi;
+    if (s->body < 0 || nt_kind(nt, s->body) != NK_StatementsNode) return -1;
+    int n = 0;
+    const int *stmt = nt_arr(nt, s->body, "body", &n);
+    if (n != 1) return -1;
+    int call = stmt[0];
+    if (nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "receiver") >= 0) return -1;
+    int args = nt_ref(nt, call, "arguments"), argc = 0;
+    const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+    if (!nt_argv_only_forwarding(nt, argv, argc)) return -1;
+    const char *name = nt_str(nt, call, "name");
+    if (!name) return -1;
+    mi = call_target(c, call, -1, name, CT_TOP, NULL);
+    if (mi < 0 && s->class_id >= 0) mi = call_target(c, call, s->class_id, name, 0, NULL);
+  }
+  return -1;
+}
+
 static int super_layer_entry(Compiler *c, int id, int t);
 static int super_guard_entry(Compiler *c, int id, int t);
 int cplan_super_target(Compiler *c, int id, const Scope *s0, MethodLookup *ml) {

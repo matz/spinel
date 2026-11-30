@@ -173,6 +173,23 @@ module CextRecord
     File.delete(temp) if temp && File.exist?(temp)
   end
 
+  ASSEMBLY = %w[.S .s].freeze
+  # Ruby's C API and the bridge's: an assembly source calling these would hide the call from the scanner.
+  RUBY_API = /\A(?:rb_|ruby_|sp_|onig)/
+
+  def assembly?(path)
+    ASSEMBLY.include?(File.extname(path))
+  end
+
+  def source?(path)
+    File.file?(path) && (File.extname(path) == '.c' || assembly?(path))
+  end
+
+  # Not C's -std for an assembly source: the assembler-with-cpp driver rejects it.
+  def source_flags(path, flags)
+    assembly?(path) ? flags.reject { |flag| flag.start_with?('-std=') } : flags
+  end
+
   def validate_flags(flags)
     safe = /\A(?:-(?:I|D|U).+|-std=(?:c|gnu)(?:89|90|99|11|17|18|23)|-O[0-3sg]|-g(?:gdb)?[0-3]?|-pipe|-pthread|-f(?:PIC|pic|no-common|no-fast-math|declspec|stack-protector-strong|stack-clash-protection|cf-protection(?:=(?:full|branch|return|none))?|(?:file|debug|macro)-prefix-map=.+|no-strict-aliasing|no-strict-overflow|wrapv|no-omit-frame-pointer|visibility=(?:hidden|default))|-W[A-Za-z0-9_=,.-]+)\z/
     raise Refusal, "unsupported C extension compiler flag" unless flags.all? { |flag| flag.match?(safe) }
@@ -288,6 +305,17 @@ module CextRecord
       sources.each_with_index do |source, i|
         source = File.expand_path(source)
         raise Refusal, "missing C source #{source}" unless File.file?(source)
+        obj = File.join(dir, "extension#{i}.o")
+        if assembly?(source)
+          # Not scanned: machine code names no Ruby method, and nm below refuses one that calls Ruby's C API.
+          command(*compiler, *source_flags(source, flags), "-c", source, "-o", obj)
+          called = command("nm", "-u", "-P", obj).lines.map { |line| line.split.first.to_s }
+          called = called.map { |sym| sym.delete_prefix("_") } if RUBY_PLATFORM.include?("darwin")
+          ruby = called.grep(RUBY_API)
+          raise Refusal, "#{File.basename(source)}: assembly calling #{ruby.sort.join(', ')} is outside the recorder subset" unless ruby.empty?
+          objects << obj
+          next
+        end
         preprocessed=command(*compiler,*flags,"-E",source)
         tokens=preprocessed.scan(TOKEN)
         callable.concat(callable_symbols(tokens))
@@ -297,7 +325,6 @@ module CextRecord
         constant_reads ||= bridge["constant_reads"]
         computed_ids ||= bridge["computed_ids"]
         spread_sends ||= bridge["spread_sends"]
-        obj = File.join(dir, "extension#{i}.o")
         command(*compiler, *flags, "-c", source, "-o", obj)
         objects << obj
       end

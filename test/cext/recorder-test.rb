@@ -138,6 +138,20 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
   File.write(b, '#include "ruby.h"' + "\nvoid helper(char *buf) { buf[0] = 0; rb_define_module(\"Helper\"); }\n")
   check(CextRecord.record(**options.merge(sources: [a,b]))["definitions"].first["path"] == "Helper", "a page-sized frame's stack probe")
 
+  # An assembly source is built and linked, not scanned; one that calls Ruby's C API is refused.
+  asm = File.join(dir, "machine.S")
+  prologue = "#if defined(__APPLE__)\n#define SYMBOL(name) _##name\n#else\n#define SYMBOL(name) name\n#endif\n"
+  File.write(a, '#include "ruby.h"' + "\nextern int machine_word; void Init_sample(void) { if (machine_word == 7) rb_define_module(\"Machine\"); }\n")
+  File.write(asm, prologue + "\t.data\n\t.globl SYMBOL(machine_word)\nSYMBOL(machine_word):\n\t.long 7\n")
+  check(CextRecord.record(**options.merge(sources: [a,asm]))["definitions"].first["path"] == "Machine", "an assembly source's data")
+  File.write(asm, prologue + "\t.data\n\t.globl SYMBOL(machine_word)\nSYMBOL(machine_word):\n\t.long 7\n\t.quad SYMBOL(rb_str_new)\n")
+  begin
+    CextRecord.record(**options.merge(sources: [a,asm]))
+    raise "assembly calling Ruby's C API accepted"
+  rescue CextRecord::Refusal => e
+    check(e.message.include?("rb_str_new") && e.message.include?("assembly"), "assembly calling Ruby's C API")
+  end
+
   # A macro-produced literal survives preprocessing; comments do not create IDs.
   text = "# 1 \"fixture.c\"\nrb_intern(\"str\" \"ip\"); rb_funcall(v, id, 1, (a,b));"
   check(CextRecord.scan(text).first(2) == [["strip"], [1]], "nested argument tokenization")

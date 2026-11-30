@@ -105,8 +105,18 @@ module CextExtconf
     name = get.call('TARGET')
     raise Refusal, 'extconf did not generate a C extension target' unless name.match?(/\A[A-Za-z_][A-Za-z_0-9]*\z/)
     srcdir = File.expand_path(get.call('srcdir'), dir)
-    sources = Shellwords.split(get.call('SRCS')).map { |file| File.expand_path(file, srcdir) }
-    raise Refusal, 'extconf did not name its C sources' if sources.empty? || sources.any? { |path| !File.file?(path) || File.extname(path) != '.c' }
+    # Not SRCS when OBJS is set: SRCS also holds every .c in the directory ($objs leaves bcrypt's crypt.c out) and names
+    # x86.c for an x86.o that make builds from x86.S, while OBJS is what make links.
+    objects = Shellwords.split(get.call('OBJS'))
+    sources = if objects.empty?
+      Shellwords.split(get.call('SRCS')).map { |file| File.expand_path(file, srcdir) }
+    else
+      objects.map do |object|
+        stem = File.expand_path(object, srcdir).delete_suffix('.o')
+        ['.c', *CextRecord::ASSEMBLY].map { |ext| stem + ext }.find { |candidate| File.file?(candidate) } || stem + '.c'
+      end
+    end.uniq
+    raise Refusal, 'extconf did not name its C sources' if sources.empty? || sources.any? { |path| !CextRecord.source?(path) }
     ruby_dirs = %w[hdrdir rubyhdrdir arch_hdrdir rubyarchhdrdir].map { |key| File.expand_path(get.call(key), dir) }.uniq
     words = Shellwords.split(%w[INCFLAGS CPPFLAGS CFLAGS].map { |key| get.call(key) }.join(' '))
     flags = []

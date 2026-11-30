@@ -7936,6 +7936,16 @@ static void pm_bind_lhs_scope(Compiler *c, Scope *s, const char *lnm, Buf *b) {
   emit_scope_local_ref(c, s, lnm, b);
   buf_puts(b, " = ");
 }
+/* A find pattern's `*head` or `*tail`, a slice of the scrutinee's Array
+   (`sl`), into its local: boxed where an arm writes the local a value of
+   another kind */
+static void emit_pm_find_rest(Compiler *c, int id, const char *name, TyKind pt, const char *sl, Buf *b) {
+  TyKind st = ty_is_array(pt) ? pt : TY_POLY_ARRAY;
+  LocalVar *lv = scope_local(comp_scope_of(c, id), name);
+  if (lv && lv->type == TY_POLY) emit_boxed_text(c, st, sl, b);
+  else buf_puts(b, sl);
+  buf_puts(b, ";\n");
+}
 static void pm_bind_lhs(Compiler *c, int node, const char *lnm, Buf *b) {
   pm_bind_lhs_scope(c, comp_scope_of(c, node), lnm, b);
 }
@@ -10183,9 +10193,11 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
             nt_kind(nt, inner) == NK_LocalVariableTargetNode) {
           const char *lnm = nt_str(nt, inner, "name");
           if (lnm) {
+            char sl[160];
+            snprintf(sl, sizeof sl, "sp_%sArray_slice(_t%d, 0LL, _t%d)", find_k, find_arr, find_pos);
             emit_indent(b, body_indent);
             pm_bind_lhs(c, id, lnm, b);
-            buf_printf(b, "sp_%sArray_slice(_t%d, 0LL, _t%d);\n", find_k, find_arr, find_pos);
+            emit_pm_find_rest(c, id, lnm, pt, sl, b);
           }
         }
       }
@@ -10223,10 +10235,12 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
             nt_kind(nt, inner) == NK_LocalVariableTargetNode) {
           const char *rnm = nt_str(nt, inner, "name");
           if (rnm) {
+            char sl[200];
+            snprintf(sl, sizeof sl, "sp_%sArray_slice(_t%d, _t%d + %dLL, _t%d->len - (_t%d + %dLL))",
+                     find_k, find_arr, find_pos, rn, find_arr, find_pos, rn);
             emit_indent(b, body_indent);
             pm_bind_lhs(c, id, rnm, b);
-            buf_printf(b, "sp_%sArray_slice(_t%d, _t%d + %dLL, _t%d->len - (_t%d + %dLL));\n",
-                       find_k, find_arr, find_pos, rn, find_arr, find_pos, rn);
+            emit_pm_find_rest(c, id, rnm, pt, sl, b);
           }
         }
       }

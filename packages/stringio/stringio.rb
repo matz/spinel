@@ -165,11 +165,10 @@ class StringIO
     outbuf
   end
 
-  # The iteration surface, plain Ruby over gets / getc / getbyte. The BLOCK
-  # form only: CRuby answers an Enumerator when no block is given, and a
-  # method returning either that or `self` is a union spinel's typing has no
-  # slot for -- `readlines.each` / `each_char.to_a` say the same thing here.
+  # The iteration surface, plain Ruby over gets / getc / getbyte. Without a
+  # block each answers an Enumerator, as CRuby's does.
   def each_line(sep = "\n", limit = nil, chomp: false)
+    return to_enum(:each_line, sep, limit, chomp: chomp) unless block_given?
     # new locals: the spliced parameters would follow a block that rebinds the
     # variables passed in
     s = sep.is_a?(String) ? sep.to_s : sep
@@ -199,6 +198,7 @@ class StringIO
 
 
   def each_char
+    return to_enum(:each_char) unless block_given?
     while (ch = getc)
       yield ch
     end
@@ -206,6 +206,7 @@ class StringIO
   end
 
   def each_byte
+    return to_enum(:each_byte) unless block_given?
     while !eof?
       yield getbyte
     end
@@ -213,7 +214,10 @@ class StringIO
   end
 
   def each_codepoint
+    return to_enum(:each_codepoint) unless block_given?
     while (ch = getc)
+      # a position inside a multibyte character: getc answers the stray bytes
+      raise ArgumentError, "invalid byte sequence in #{ch.encoding}" unless ch.valid_encoding?
       yield ch.ord
     end
     self

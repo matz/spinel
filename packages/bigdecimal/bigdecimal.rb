@@ -96,7 +96,7 @@ class BigDecimal < Numeric
     @negz = false
     if kind != 0
       @sign = kind == 2 ? sign : 0
-      @digits = []
+      @digits = BigDecimal.__no_digits
       @exp = 0
     else
       lo = 0
@@ -105,13 +105,22 @@ class BigDecimal < Numeric
       hi -= 1 while hi > lo && digits[hi - 1] == 0
       if lo >= hi
         @sign = 0
-        @digits = []
+        @digits = BigDecimal.__no_digits
         @exp = 0
         @negz = sign < 0
       else
-        @sign = sign
-        @digits = digits[lo...hi]
-        @exp = exp + lo
+        @sign = sign.to_i
+        # copied into a fresh Array of Integers, and the exponent made an
+        # Integer: the arguments are typed by every caller, and the fields
+        # stay one type only if they are rebuilt here
+        d = Array.new(hi - lo, 0)
+        j = lo
+        while j < hi
+          d[j - lo] = digits[j].to_i
+          j += 1
+        end
+        @digits = d
+        @exp = (exp + lo).to_i
       end
     end
   end
@@ -125,9 +134,9 @@ class BigDecimal < Numeric
   # otherwise: the sign a product or quotient takes from this operand.
   def __signbit = @sign < 0 || @negz ? -1 : 1
 
-  def self.__nan = BigDecimal.new(0, [], 0, 1)
-  def self.__inf(sign) = BigDecimal.new(sign, [], 0, 2)
-  def self.__zero(sign) = BigDecimal.new(sign, [], 0)
+  def self.__nan = BigDecimal.new(0, __no_digits, 0, 1)
+  def self.__inf(sign) = BigDecimal.new(sign, __no_digits, 0, 2)
+  def self.__zero(sign) = BigDecimal.new(sign, __no_digits, 0)
 
   # ---- modes ----
 
@@ -139,6 +148,9 @@ class BigDecimal < Numeric
     raise ArgumentError, "wrong number of arguments (given #{args.length + 1}, expected 1..2)" if args.length > 1
     w = __precision(which)
     v = args.length == 1 ? args[0] : nil
+    if w != ROUND_MODE && w & (EXCEPTION_INFINITY | EXCEPTION_NaN | EXCEPTION_UNDERFLOW | EXCEPTION_ZERODIVIDE) == 0
+      raise TypeError, "first argument for BigDecimal.mode invalid"
+    end
     if w == ROUND_MODE
       MODES[1] = __round_mode(v) unless v.nil?
       return MODES[1]
@@ -241,24 +253,50 @@ class BigDecimal < Numeric
     0
   end
 
-  def self.__add_mag(a, b)
-    r = []
-    carry = 0
+  # (Every digit array is made with Array.new(n, 0): Spinel types that an
+  # Array of Integers, where [] grown by << is a poly Array whose every
+  # read and write is a run-time dispatch -- most of the package's time.)
+  def self.__no_digits = Array.new(0, 0)
+
+  # a[start, len] as an Array of Integers (a slice may be nil, which would
+  # make its type nilable)
+  def self.__slice(a, start, len)
+    r = Array.new(len, 0)
     i = 0
-    n = a.length > b.length ? a.length : b.length
-    while i < n
-      s = (i < a.length ? a[i] : 0) + (i < b.length ? b[i] : 0) + carry
-      r << s % 10
-      carry = s / 10
+    while i < len
+      r[i] = a[start + i]
       i += 1
     end
-    r << carry if carry > 0
+    r
+  end
+
+  def self.__add_mag(a, b)
+    n = a.length > b.length ? a.length : b.length
+    r = Array.new(n + 1, 0)
+    carry = 0
+    i = 0
+    while i < n
+      s = (i < a.length ? a[i] : 0) + (i < b.length ? b[i] : 0) + carry
+      if s >= 10
+        r[i] = s - 10
+        carry = 1
+      else
+        r[i] = s
+        carry = 0
+      end
+      i += 1
+    end
+    if carry > 0
+      r[n] = carry
+    else
+      r.pop
+    end
     r
   end
 
   # a - b for a >= b
   def self.__sub_mag(a, b)
-    r = []
+    r = Array.new(a.length, 0)
     borrow = 0
     i = 0
     while i < a.length
@@ -269,7 +307,7 @@ class BigDecimal < Numeric
       else
         borrow = 0
       end
-      r << d
+      r[i] = d
       i += 1
     end
     r.pop while r.length > 0 && r[r.length - 1] == 0
@@ -277,7 +315,7 @@ class BigDecimal < Numeric
   end
 
   def self.__mul_mag(a, b)
-    return [] if a.empty? || b.empty?
+    return __no_digits if a.empty? || b.empty?
     r = Array.new(a.length + b.length, 0)
     i = 0
     while i < a.length
@@ -308,24 +346,135 @@ class BigDecimal < Numeric
     Array.new(k, 0) + a
   end
 
-  # [quotient, remainder] of a / b (b nonzero), by long division
-  def self.__divmod_mag(a, b)
+  # The quotient of a / b (b nonzero), by long division; the remainder
+  # replaces the contents of rem (an out parameter, so both stay Arrays of
+  # Integers rather than a poly pair). A divisor of up to 17 digits divides
+  # in an Integer; a longer one estimates each quotient digit from its
+  # leading 16 digits and corrects it, one multiply-subtract per digit.
+  def self.__divmod_mag(a, b, rem)
+    n = b.length
     q = Array.new(a.length, 0)
-    rem = []
-    i = a.length - 1
-    while i >= 0
-      rem = [a[i]] + rem
-      rem.pop while rem.length > 0 && rem[rem.length - 1] == 0
-      d = 0
-      while __cmp_mag(rem, b) >= 0
-        rem = __sub_mag(rem, b)
-        d += 1
+    rem.clear
+    if n <= 17
+      bint = 0
+      j = n - 1
+      while j >= 0
+        bint = bint * 10 + b[j]
+        j -= 1
       end
-      q[i] = d
-      i -= 1
+      r = 0
+      i = a.length - 1
+      while i >= 0
+        r = r * 10 + a[i]
+        d = r / bint
+        q[i] = d
+        r -= d * bint
+        i -= 1
+      end
+      while r > 0
+        rem << r % 10
+        r /= 10
+      end
+    else
+      w = Array.new(n + 1, 0) # the running remainder, below 10 * b
+      blead = 0
+      j = n - 1
+      while j >= n - 16
+        blead = blead * 10 + b[j]
+        j -= 1
+      end
+      i = a.length - 1
+      while i >= 0
+        # w = w * 10 + a[i]
+        j = n
+        while j > 0
+          w[j] = w[j - 1]
+          j -= 1
+        end
+        w[0] = a[i]
+        wlead = 0
+        j = n
+        while j >= n - 16
+          wlead = wlead * 10 + w[j]
+          j -= 1
+        end
+        d = wlead / blead
+        d = 9 if d > 9
+        if d > 0
+          # w -= d * b; a borrow out of the top means d was one too many
+          borrow = 0
+          j = 0
+          while j <= n
+            t = w[j] - (j < n ? b[j] * d : 0) - borrow
+            if t < 0
+              borrow = (9 - t) / 10
+              t += borrow * 10
+            else
+              borrow = 0
+            end
+            w[j] = t
+            j += 1
+          end
+          while borrow > 0
+            d -= 1
+            carry = 0
+            j = 0
+            while j <= n
+              t = w[j] + (j < n ? b[j] : 0) + carry
+              if t >= 10
+                w[j] = t - 10
+                carry = 1
+              else
+                w[j] = t
+                carry = 0
+              end
+              j += 1
+            end
+            borrow -= carry
+          end
+        end
+        # one too few: w is still at least b
+        while __cmp_window(w, b) >= 0
+          borrow = 0
+          j = 0
+          while j <= n
+            t = w[j] - (j < n ? b[j] : 0) - borrow
+            if t < 0
+              w[j] = t + 10
+              borrow = 1
+            else
+              w[j] = t
+              borrow = 0
+            end
+            j += 1
+          end
+          d += 1
+        end
+        q[i] = d
+        i -= 1
+      end
+      top = n
+      top -= 1 while top >= 0 && w[top] == 0
+      j = 0
+      while j <= top
+        rem << w[j]
+        j += 1
+      end
     end
     q.pop while q.length > 0 && q[q.length - 1] == 0
-    [q, rem]
+    q
+  end
+
+  # w (n + 1 digits, leading zeros allowed) <=> b (n digits)
+  def self.__cmp_window(w, b)
+    n = b.length
+    return 1 if w[n] != 0
+    j = n - 1
+    while j >= 0
+      return w[j] <=> b[j] if w[j] != b[j]
+      j -= 1
+    end
+    0
   end
 
   # ---- conversion ----
@@ -356,7 +505,7 @@ class BigDecimal < Numeric
   def __truncate_digits(n)
     return self if @kind != 0 || @digits.length <= n
     drop = @digits.length - n
-    BigDecimal.new(@sign, @digits[drop, n], @exp + drop)
+    BigDecimal.new(@sign, BigDecimal.__slice(@digits, drop, n), @exp + drop)
   end
 
   # BigDecimal(String): CRuby's strict parse (VpAlloc), an ArgumentError
@@ -403,7 +552,7 @@ class BigDecimal < Numeric
       sign = -1 if s.getbyte(j) == 45
       j += 1
     end
-    digits = []
+    digits = Array.new(0, 0)
     ni = 0
     nf = 0
     ne = 0
@@ -437,7 +586,7 @@ class BigDecimal < Numeric
         break
       end
       break unless __digit?(c)
-      digits << c - 48
+      digits << c.to_i - 48
       ni += 1
       j += 1
     end
@@ -464,7 +613,7 @@ class BigDecimal < Numeric
           break
         end
         break unless __digit?(c)
-        digits << c - 48
+        digits << c.to_i - 48
         nf += 1
         j += 1
       end
@@ -521,7 +670,7 @@ class BigDecimal < Numeric
     if eovf && digits.any? { |d| d != 0 }
       return esign > 0 ? __inf(sign) : __zero(sign)
     end
-    BigDecimal.new(sign, eovf ? [] : digits.reverse, esign * eval_exp - nf)
+    BigDecimal.new(sign, eovf ? __no_digits : digits.reverse, esign * eval_exp - nf)
   end
 
   def coerce(other) = [__arg(other), self]
@@ -558,7 +707,7 @@ class BigDecimal < Numeric
     y = __shift_mag(b, e2 - e)
     return BigDecimal.new(s1, __add_mag(x, y), e) if s1 == s2
     c = __cmp_mag(x, y)
-    return BigDecimal.new(0, [], 0) if c == 0
+    return BigDecimal.new(0, __no_digits, 0) if c == 0
     c > 0 ? BigDecimal.new(s1, __sub_mag(x, y), e) : BigDecimal.new(s2, __sub_mag(y, x), e)
   end
 
@@ -637,15 +786,16 @@ class BigDecimal < Numeric
     # / 4 needs no billion-digit shift.
     kt = 4 * b.length + 1
     if kt < k
-      qt = BigDecimal.__divmod_mag(BigDecimal.__shift_mag(@digits, kt), b)
-      return BigDecimal.new(s, qt[0], @exp - o.__exp - kt).__round_sig(ix) if qt[1].empty?
+      rt = BigDecimal.__no_digits
+      qt = BigDecimal.__divmod_mag(BigDecimal.__shift_mag(@digits, kt), b, rt)
+      return BigDecimal.new(s, qt, @exp - o.__exp - kt).__round_sig(ix) if rt.empty?
     end
-    qr = BigDecimal.__divmod_mag(BigDecimal.__shift_mag(@digits, k), b)
-    q = qr[0]
+    rr = BigDecimal.__no_digits
+    q = BigDecimal.__divmod_mag(BigDecimal.__shift_mag(@digits, k), b, rr)
     e = @exp - o.__exp - k
     # a nonzero remainder is a sticky 1 below the last digit, so every
     # rounding sees the exact quotient's side of each boundary
-    unless qr[1].empty?
+    unless rr.empty?
       q = [1] + q
       e -= 1
     end
@@ -720,7 +870,7 @@ class BigDecimal < Numeric
     d = @exp - o.__exp
     a = d >= 0 ? BigDecimal.__shift_mag(@digits, d) : @digits
     b = d >= 0 ? o.__digits : BigDecimal.__shift_mag(o.__digits, -d)
-    dv = BigDecimal.new(@sign * o.__sign, BigDecimal.__divmod_mag(a, b)[0], 0)
+    dv = BigDecimal.new(@sign * o.__sign, BigDecimal.__divmod_mag(a, b, BigDecimal.__no_digits), 0)
     # exact, whatever the limit (CRuby clears it here)
     md = BigDecimal.__sum(self, dv.__product(o), -1)
     if !truncate && !md.zero? && @sign != o.__sign
@@ -876,7 +1026,7 @@ class BigDecimal < Numeric
     # on a rounding boundary, so nothing drops.
     return self if @exp + n >= 0
     drop = -(@exp + n)
-    q = drop < @digits.length ? @digits[drop, @digits.length - drop] : []
+    q = drop < @digits.length ? BigDecimal.__slice(@digits, drop, @digits.length - drop) : BigDecimal.__no_digits
     v = drop <= @digits.length ? @digits[drop - 1] : 0
     further = drop >= 2
     inc = false
@@ -1063,14 +1213,14 @@ class BigDecimal < Numeric
     return BigDecimal.__chk(self, false) if @kind != 0
     return BigDecimal.__zero(__signbit) if @sign == 0 || @digits.length + @exp <= 0
     return self if @exp >= 0
-    BigDecimal.new(@sign, @digits[-@exp, @digits.length + @exp], 0)
+    BigDecimal.new(@sign, BigDecimal.__slice(@digits, -@exp, @digits.length + @exp), 0)
   end
 
   def frac
     return BigDecimal.__chk(self, false) if @kind != 0
     return BigDecimal.__zero(__signbit) if @sign == 0 || @exp >= 0
     return self if @digits.length + @exp <= 0
-    BigDecimal.new(@sign, @digits[0, -@exp], @exp)
+    BigDecimal.new(@sign, BigDecimal.__slice(@digits, 0, -@exp), @exp)
   end
 
   # eql? is ==, as in CRuby, so 1.0 and 1 are one Hash key; to_s is
@@ -1367,8 +1517,8 @@ class BigDecimal < Numeric
     y._decimal_shift(ex).mult(1, prec)
   end
 
-  NAN = BigDecimal.new(0, [], 0, 1)
-  INFINITY = BigDecimal.new(1, [], 0, 2)
+  NAN = BigDecimal.new(0, __no_digits, 0, 1)
+  INFINITY = BigDecimal.new(1, __no_digits, 0, 2)
 end
 
 # BigDecimal(value), BigDecimal(value, digits), as CRuby's
@@ -1394,7 +1544,7 @@ class BigDecimal
   # String cannot reach in Spinel yet.
   def self.__convert(v, digs)
     raise TypeError, "can't convert #{v.inspect} into BigDecimal" if v.nil? || v == true || v == false
-    return v if v.is_a?(BigDecimal)
+    return __chk(v, false) if v.is_a?(BigDecimal)
     return __parse(v.to_s) if v.is_a?(Integer)
     return __chk(__from_float(v, digs < 0 ? 0 : digs), false) if v.is_a?(Float)
     if v.is_a?(Rational)

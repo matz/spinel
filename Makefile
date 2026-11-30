@@ -28,11 +28,17 @@
 #   make test-bootstrap
 #               build with BOOTSTRAP=1 and no ruby on PATH, and check the
 #               result
-#   make dist   write the source archive build/dist/fluxpinel-VERSION.tar.xz,
+#   make dist   write the source archive build/dist/fluxpinel-VERSION.tar.gz,
 #               which builds with no git, no CRuby and no network
 #   make test-dist
 #               make the archive, install from it with no ruby, git or
 #               curl on PATH, and check the result
+#   make rbenv-def
+#               write the definition of this version for ruby-build to
+#               share/ruby-build, from the archive of make dist
+#   make test-rbenv
+#               install with ruby-build from the archive and the
+#               definition, and check the result
 #   make gem-oracle
 #               load the packages of spinel and the files of the libraries
 #               of --irb under Fluxpinel, and report the first failure of
@@ -639,7 +645,7 @@ test-install:
 	$(MAKE) install PREFIX=$(TEST_PREFIX) GEM_DIRS_FIRST=
 	ruby test/install.rb $(TEST_PREFIX) $(CURDIR) $(SPINEL)
 
-# make dist: the source archive DIST_DIR/fluxpinel-VERSION.tar.xz. A
+# make dist: the source archive DIST_DIR/fluxpinel-VERSION.tar.gz. A
 # machine with a C compiler, make and libffi builds it with
 # `make install PREFIX=dir`: no git, no CRuby and no network. The archive
 # has the layout of a checkout after make deps:
@@ -665,7 +671,7 @@ dist: pregen libs
 	  echo "make dist: $(SPINEL) has changes" >&2; exit 1; }
 	@test "$(DIST_DIRTY)" = 1 || test -z "$$(git status --porcelain)" || { \
 	  echo "make dist: the checkout has changes (DIST_DIRTY=1 takes them)" >&2; exit 1; }
-	rm -rf $(DIST_TREE) $(DIST_TREE).tar.xz
+	rm -rf $(DIST_TREE) $(DIST_TREE).tar.gz
 	mkdir -p $(DIST_TREE)/deps/spinel/vendor
 	git ls-files -z | tar --null -T - -cf - | tar -xf - -C $(DIST_TREE)
 	git -C $(SPINEL) archive HEAD ':(exclude)test' ':(exclude)benchmark' ':(exclude).github' | \
@@ -676,9 +682,9 @@ dist: pregen libs
 	cp -R $(PREGEN) $(DIST_TREE)/pregen
 	cp -R $(IRB_LIBS_DIR) $(DIST_TREE)/deps/libs
 	git -C $(SPINEL) rev-parse HEAD > $(DIST_TREE)/.fluxpinel-dist
-	tar -C $(DIST_DIR) -cJf $(DIST_TREE).tar.xz $(DIST_NAME)
+	tar -C $(DIST_DIR) -czf $(DIST_TREE).tar.gz $(DIST_NAME)
 	rm -rf $(DIST_TREE)
-	@ls -l $(DIST_TREE).tar.xz
+	@ls -l $(DIST_TREE).tar.gz
 
 # The archive in a directory of its own (DIST_TEST): make install there
 # with a ruby, a git and a curl that fail first on PATH (test/noruby,
@@ -688,10 +694,46 @@ test-dist:
 	$(MAKE) dist DIST_DIRTY=1
 	rm -rf $(DIST_TEST)
 	mkdir -p $(DIST_TEST)
-	tar -xJf $(DIST_TREE).tar.xz -C $(DIST_TEST)
+	tar -xzf $(DIST_TREE).tar.gz -C $(DIST_TEST)
 	cd $(DIST_TEST)/$(DIST_NAME) && PATH="$(CURDIR)/test/noruby:$(CURDIR)/test/nonet:$$PATH" MAKEFLAGS= \
 	  $(MAKE) install PREFIX=$(CURDIR)/$(DIST_TEST)/prefix
 	ruby test/install.rb $(CURDIR)/$(DIST_TEST)/prefix $(CURDIR)/$(DIST_TEST)/$(DIST_NAME) $(SPINEL)
+
+# make rbenv-def: the definition of this version for ruby-build,
+# RBENV_DEF_DIR/fluxpinel-VERSION, from tools/rbenv_def.in. It names
+# DIST_URL, where the release puts the archive, and the SHA-256 of the
+# archive that make dist wrote. rbenv reads the definitions of
+# share/ruby-build of each plugin, so a clone of this repository in
+# ~/.rbenv/plugins gives `rbenv install fluxpinel-VERSION`.
+RBENV_DEF_DIR = share/ruby-build
+DIST_URL = https://github.com/hasumikin/fluxpinel/releases/download/v$(FX_VERSION)/$(DIST_NAME).tar.gz
+rbenv-def:
+	@test -f $(DIST_TREE).tar.gz || { echo "make rbenv-def: no $(DIST_TREE).tar.gz. Run make dist" >&2; exit 1; }
+	mkdir -p $(RBENV_DEF_DIR)
+	sha=$$( (sha256sum $(DIST_TREE).tar.gz 2>/dev/null || shasum -a 256 $(DIST_TREE).tar.gz) | cut -d' ' -f1) && \
+	  sed -e 's|@NAME@|$(DIST_NAME)|g' -e 's|@URL@|$(DIST_URL)|' -e "s|@SHA@|$$sha|" tools/rbenv_def.in \
+	  > $(RBENV_DEF_DIR)/$(DIST_NAME)
+
+# ruby-build with the definition and the archive of this checkout, into
+# RBENV_TEST/prefix: the archive comes from RUBY_BUILD_CACHE_PATH, so
+# ruby-build fetches nothing. Then the check of make test-install. A
+# machine with no ruby-build skips the check.
+RBENV_TEST = $(BUILD)/rbenv-test
+RUBY_BUILD ?= $(firstword $(shell command -v ruby-build 2>/dev/null) \
+                $(wildcard $(HOME)/.rbenv/plugins/ruby-build/bin/ruby-build))
+ifeq ($(RUBY_BUILD),)
+test-rbenv:
+	@echo "make test-rbenv: no ruby-build on this machine: skipped"
+else
+test-rbenv:
+	$(MAKE) dist DIST_DIRTY=1
+	$(MAKE) rbenv-def RBENV_DEF_DIR=$(RBENV_TEST)/defs
+	rm -rf $(RBENV_TEST)/prefix
+	PATH="$(CURDIR)/test/noruby:$(CURDIR)/test/nonet:$$PATH" MAKEFLAGS= \
+	  RUBY_BUILD_CACHE_PATH=$(CURDIR)/$(DIST_DIR) RUBY_BUILD_DEFINITIONS=$(CURDIR)/$(RBENV_TEST)/defs \
+	  $(RUBY_BUILD) $(DIST_NAME) $(CURDIR)/$(RBENV_TEST)/prefix
+	ruby test/install.rb $(CURDIR)/$(RBENV_TEST)/prefix $(CURDIR) $(SPINEL)
+endif
 
 # Fetches only the pinned commit, and builds spinel in place. A checkout
 # that SPINEL names elsewhere is yours: make deps does not touch it.
@@ -750,5 +792,5 @@ check-spinel-master:
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test park-audit host test-host test-embed test-valgrind oracle regress census gem-oracle optcarrot deps gems libs install test-install pregen test-bootstrap dist test-dist upgrade_spinel \
+.PHONY: all test park-audit host test-host test-embed test-valgrind oracle regress census gem-oracle optcarrot deps gems libs install test-install pregen test-bootstrap dist test-dist rbenv-def test-rbenv upgrade_spinel \
         check-spinel-master clean FORCE

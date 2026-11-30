@@ -69,6 +69,7 @@ no `bundle exec`. Git does not track `Gemfile.lock`.
 | `make test-install` | installs into `build/install/prefix` and runs the four commands there (`test/install.rb`) | about 1 minute from a clean build |
 | `make test-bootstrap` | builds in two stages with no `ruby` on `PATH` (`BOOTSTRAP=1`), compares the generated files with the ones of the plain build, and runs the cases of the command line | about 90 seconds from a clean build |
 | `make test-dist` | makes the source archive, installs from it with no `ruby`, `git` or `curl` on `PATH`, and runs `test/install.rb` on the result | about 2 minutes |
+| `make test-rbenv` | makes the source archive and the definition for ruby-build, installs through ruby-build, and runs `test/install.rb` on the result; a machine with no ruby-build skips it | about 2 minutes |
 | `make regress` | runs the spinel tests in `tools/oracle_agree.txt` under Fluxpinel | about 10 seconds |
 | `make test-valgrind` | runs one session of IRB (`VALGRIND_SESSION`) under valgrind and fails on a read or a write outside a block | about 30 seconds |
 | `make oracle` | runs all the spinel tests under CRuby, Fluxpinel and AOT | more than 10 minutes |
@@ -243,6 +244,36 @@ When it fails, the message gives the old pin.
 The main of Roundhouse follows the master of spinel. When spinel refuses
 the `main.rb` of a new Roundhouse, move the pin of spinel first: run
 `make upgrade_spinel`, then `make upgrade_roundhouse`.
+
+## A release
+
+A release is a tag, a source archive and a definition for ruby-build. The
+file `VERSION` holds the version, one integer. The steps below are for
+version 1.
+
+1. Run `make test-rbenv` on the commit of the release.
+2. Make the tag `v1` and push it.
+3. Run `make dist`. The checkout and the spinel checkout must have no
+   change.
+4. Make the release `v1` on GitHub with the file
+   `build/dist/fluxpinel-1.tar.gz`.
+5. Run `make rbenv-def`. It writes `share/ruby-build/fluxpinel-1`, with
+   the SHA-256 of the archive.
+6. Commit `share/ruby-build/fluxpinel-1` and push.
+
+```sh
+make test-rbenv
+git tag v1
+git push origin v1
+make dist
+gh release create v1 build/dist/fluxpinel-1.tar.gz
+make rbenv-def
+git add share/ruby-build/fluxpinel-1
+```
+
+Do not run `make dist` again after step 5: a new archive has a new
+checksum. For the next release, add 1 to `VERSION` in a commit of its own
+before step 1.
 
 ## The host build
 

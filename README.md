@@ -125,8 +125,9 @@ default), `"build"` (wait for the build) or `"ask"`.
 
 ## Install
 
-Fluxpinel installs with [rbenv](https://github.com/rbenv/rbenv). The
-build needs a C compiler and `make`. It does not need another Ruby.
+Fluxpinel installs with [rbenv](https://github.com/rbenv/rbenv) and
+ruby-build. The build needs a C compiler, `make` and libffi. It does not
+need another Ruby, and it takes about two minutes.
 
 ```sh
 git clone https://github.com/hasumikin/fluxpinel ~/.rbenv/plugins/fluxpinel
@@ -134,6 +135,10 @@ rbenv install fluxpinel-1
 cd my-project
 rbenv local fluxpinel-1
 ```
+
+The clone gives rbenv the definitions of the versions of Fluxpinel. Run
+`git -C ~/.rbenv/plugins/fluxpinel pull` to get the definition of a new
+version.
 
 The version has four commands. They are one binary:
 
@@ -469,13 +474,13 @@ $HOME/.local/fluxpinel/bin/ruby program.rb
 `make test-install` installs into `build/install/prefix` and checks the
 result.
 
-`make dist` writes the source archive `build/dist/fluxpinel-VERSION.tar.xz`.
+`make dist` writes the source archive `build/dist/fluxpinel-VERSION.tar.gz`.
 The archive holds the source of spinel at the pin and the libraries of
 IRB. A machine with a C compiler, `make` and libffi installs from it. The
 build needs no git, no other Ruby and no network.
 
 ```sh
-tar -xJf fluxpinel-1.tar.xz
+tar -xzf fluxpinel-1.tar.gz
 cd fluxpinel-1
 make install PREFIX=$HOME/.local/fluxpinel
 ```

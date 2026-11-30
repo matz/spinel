@@ -867,7 +867,7 @@ builds in two stages.
 
 ### 3.3.12 The source archive
 
-`make dist` writes `build/dist/fluxpinel-VERSION.tar.xz`. A machine with a
+`make dist` writes `build/dist/fluxpinel-VERSION.tar.gz`. A machine with a
 C compiler, `make` and libffi builds it with `make install PREFIX=dir`.
 The build needs no git, no CRuby and no network.
 
@@ -898,6 +898,35 @@ defaults of the Makefile hold (`SPINEL`, `IRB_LIBS_DIR`).
   runs `make install` there. The first directories of `PATH` have a
   `ruby`, a `git` and a `curl` that fail (`test/noruby`, `test/nonet`).
   Then `test/install.rb` checks the install (section 3.3.10).
+
+### 3.3.13 rbenv
+
+rbenv installs Fluxpinel as a version of Ruby, as it does mruby and
+PicoRuby. RubyGems and Bundler are not a part of the install: a library
+comes as a package of spin.
+
+- **The definition.** ruby-build reads a definition, a file of shell,
+  for each version. rbenv adds the directory `share/ruby-build` of each
+  plugin to the definitions. A clone of the Fluxpinel repository in
+  `~/.rbenv/plugins` is such a plugin, so `rbenv install fluxpinel-1`
+  works with no change of ruby-build.
+- **The contents.** The definition names the URL of the source archive
+  and its SHA-256, and a function that runs
+  `make install PREFIX="$PREFIX_PATH"`. `make rbenv-def` writes the file
+  from `tools/rbenv_def.in`, with the checksum of the archive of
+  `make dist`.
+- **The archive is a `.tar.gz`.** ruby-build extracts gzip and bzip2
+  only.
+- **The order of a release.** The definition holds the checksum of the
+  archive, so the archive comes first. The archive of a version does not
+  hold its own definition.
+- **The shims.** rbenv makes a shim for each file of `bin`. A shim runs
+  the file by its path, so the name of the command reaches `argv[0]`
+  (section 3.3.9).
+- **The check.** `make test-rbenv` makes the archive and the definition,
+  and runs ruby-build with them into `build/rbenv-test/prefix`. The
+  archive comes from `RUBY_BUILD_CACHE_PATH`, so ruby-build fetches
+  nothing. Then `test/install.rb` checks the install.
 - A host build with `KERNEL_MAIN` reads no name and no subcommand: all
   its arguments go to the entry.
 - `make` makes `build/ruby`, `build/irb` and `build/xpin` as links to

@@ -95,9 +95,12 @@ jobs:
       - name: make test-bootstrap
         run: make test-bootstrap
 
-      # the source archive: an install from it with no ruby, git or curl
-      - name: make test-dist
-        run: make test-dist
+      # the source archive and the definition for ruby-build: an install
+      # through ruby-build with no ruby, git or curl
+      - name: make test-rbenv
+        run: |
+          git clone -q --depth 1 https://github.com/rbenv/ruby-build.git "$RUNNER_TEMP/ruby-build"
+          make test-rbenv RUBY_BUILD="$RUNNER_TEMP/ruby-build/bin/ruby-build"
 
       - name: make regress
         run: make regress

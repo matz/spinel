@@ -148,14 +148,15 @@ class BigDecimal < Numeric
     raise ArgumentError, "wrong number of arguments (given #{args.length + 1}, expected 1..2)" if args.length > 1
     w = __precision(which)
     v = args.length == 1 ? args[0] : nil
-    if w != ROUND_MODE && w & (EXCEPTION_INFINITY | EXCEPTION_NaN | EXCEPTION_UNDERFLOW | EXCEPTION_ZERODIVIDE) == 0
-      raise TypeError, "first argument for BigDecimal.mode invalid"
-    end
-    if w == ROUND_MODE
+    # (as bigdecimal.c: any selector meeting EXCEPTION_ALL reads or writes
+    # the exception flags, even one with no writable bit, such as 8; a read
+    # answers every flag, not just the selected ones)
+    if w & EXCEPTION_ALL == 0
+      raise TypeError, "first argument for BigDecimal.mode invalid" unless w == ROUND_MODE
       MODES[1] = __round_mode(v) unless v.nil?
       return MODES[1]
     end
-    return MODES[0] & w if v.nil?
+    return MODES[0] if v.nil?
     raise ArgumentError, "second argument must be true or false" unless v == true || v == false
     bits = w & (EXCEPTION_INFINITY | EXCEPTION_NaN | EXCEPTION_UNDERFLOW | EXCEPTION_ZERODIVIDE)
     MODES[0] = v ? (MODES[0] | bits) : (MODES[0] & ~bits)

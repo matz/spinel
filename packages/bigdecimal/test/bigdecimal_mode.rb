@@ -52,6 +52,11 @@ B.mode(B::EXCEPTION_ZERODIVIDE, false)
 
 puts "-- setting"
 p [t { B.mode(0) }, t { B.mode(512, true) }, t { B.mode(512) }, B.mode(256 | 2), B.mode(-1)]
+# a selector meeting EXCEPTION_ALL with no writable bit reads or writes the
+# flags, and a read answers every flag, not only the selected ones
+B.mode(B::EXCEPTION_INFINITY, true)
+p [B.mode(B::EXCEPTION_NaN), B.mode(8), B.mode(8, false), B.mode(32, true), B.mode(0x101)]
+B.mode(B::EXCEPTION_INFINITY, false)
 B.save_exception_mode do
   B.mode(B::EXCEPTION_NaN, true)
   p [t { BigDecimal(N) }, BigDecimal(b("1.5"))]

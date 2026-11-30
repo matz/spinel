@@ -582,9 +582,150 @@ static int ct_core_method_changed(const NodeTable *nt, const int *parent, int co
 }
 
 
+/* the frame the local variables of `node` belong to: the def, class, module
+   or singleton class body around it, or -1 at the top level */
+static int ct_local_frame(const NodeTable *nt, const int *parent, int node) {
+  for (int a = parent[node]; a >= 0; a = parent[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if (k == NK_DefNode || k == NK_SingletonClassNode || class_def_opens_frame(nt, a)) return a;
+  }
+  return -1;
+}
+static int ct_name_can_be(const NodeTable *nt, const int *parent, int count, int node, const char *meth, int depth);
+/* Can the text an interpolated String or Symbol `node` makes be `meth`:
+   where meth holds its literal parts in order, the first at its start and
+   the last at its end (`"#{name}_default"` makes no const_set) */
+static int ct_interp_can_be(const NodeTable *nt, int node, const char *meth) {
+  int pn = 0; const int *parts = nt_arr(nt, node, "parts", &pn);
+  size_t ml = strlen(meth), pos = 0;
+  for (int i = 0; i < pn; i++) {
+    if (nt_kind(nt, parts[i]) != NK_StringNode) continue;   /* an embedded expression: any text */
+    const char *s = nt_str(nt, parts[i], "content");
+    if (!s) return 1;
+    size_t sl = strlen(s);
+    if (pn == 1) return ct_eq(s, meth);
+    if (i == 0) {
+      if (sl > ml || strncmp(meth, s, sl) != 0) return 0;
+      pos = sl;
+    }
+    else if (i == pn - 1) {
+      if (sl > ml - pos || strcmp(meth + ml - sl, s) != 0) return 0;
+      pos = ml;
+    }
+    else {
+      const char *f = strstr(meth + pos, s);
+      if (!f) return 0;
+      pos = (size_t)(f - meth) + sl;
+    }
+  }
+  return 1;
+}
+/* Can required parameter `i` of def `d` be `meth` at a call? Every plain
+   call of the def's name (its one def in the program, no alias of it, no
+   Method object of it) passes at its place a name read by ct_name_can_be;
+   a splat ahead of the place passes anything. A send whose name the scan
+   can't read passes the arguments it is given, which the scan reads at
+   the send: it is not read as a caller of every method. */
+static int ct_param_can_be(const NodeTable *nt, const int *parent, int count, int d, int i, const char *meth, int depth) {
+  static const char *const refs[] = { "method", "public_method", "instance_method", "public_instance_method",
+                                      "singleton_method", NULL };
+  const char *dn = nt_str(nt, d, "name");
+  if (!dn) return 1;
+  int defs = 0;
+  for (int id = 0; id < count; id++) if (nt_kind(nt, id) == NK_DefNode && ct_eq(nt_str(nt, id, "name"), dn)) defs++;
+  if (defs != 1) return 1;
+  for (int id = 0; id < count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_AliasMethodNode) {
+      if (ct_eq(nt_str(nt, nt_ref(nt, id, "old_name"), "value"), dn)) return 1;
+      continue;
+    }
+    if (k != NK_CallNode) continue;
+    const char *cn = nt_str(nt, id, "name");
+    int an = 0, from = 0;
+    const int *av = call_args(nt, id, &an);
+    if (cn && an >= 1 && ct_eq(ct_lit_name(nt, av[0]), dn))
+      for (int r = 0; refs[r]; r++) if (ct_eq(cn, refs[r])) return 1;
+    const char *sent = call_sent_name(nt, id, &from);
+    if (!sent) continue;
+    if (ct_eq(sent, "alias_method") && an - from == 2 && ct_eq(ct_lit_name(nt, av[from + 1]), dn)) return 1;
+    if (!ct_eq(sent, dn)) continue;
+    for (int a = from; a <= from + i && a < an; a++) {
+      NodeKind ak = nt_kind(nt, av[a]);
+      if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) return 1;
+    }
+    if (from + i >= an) continue;   /* too few arguments: not a call of this def */
+    if (ct_name_can_be(nt, parent, count, av[from + i], meth, depth + 1)) return 1;
+  }
+  return 0;
+}
+/* Can the method name `node` gives a definer be `meth`? A literal: its
+   text. An interpolated String or Symbol: by its literal parts
+   (ct_interp_can_be). A local: every value written to it in its frame,
+   and, a parameter of the def, every argument the def's calls pass at its
+   place (ct_param_can_be); one a block takes, or a multiple assignment or
+   an operator write gives, is any name. Anything else -- a call's answer,
+   a splat -- is any name. */
+static int ct_name_can_be(const NodeTable *nt, const int *parent, int count, int node, const char *meth, int depth) {
+  if (node < 0 || depth > 3) return 1;
+  NodeKind k = nt_kind(nt, node);
+  const char *lit = ct_lit_name(nt, node);
+  if (lit) return ct_eq(lit, meth);
+  if (k == NK_InterpolatedStringNode || k == NK_InterpolatedSymbolNode) return ct_interp_can_be(nt, node, meth);
+  if (k != NK_LocalVariableReadNode) return 1;
+  const char *vn = nt_str(nt, node, "name");
+  int frame = ct_local_frame(nt, parent, node), seen = 0;
+  for (int id = 0; id < count; id++) {
+    NodeKind w = nt_kind(nt, id);
+    int write = w == NK_LocalVariableWriteNode || w == NK_LocalVariableOrWriteNode || w == NK_LocalVariableAndWriteNode;
+    int any = w == NK_LocalVariableOperatorWriteNode || w == NK_LocalVariableTargetNode ||
+              w == NK_RequiredParameterNode || w == NK_OptionalParameterNode || w == NK_RestParameterNode ||
+              w == NK_RequiredKeywordParameterNode || w == NK_OptionalKeywordParameterNode ||
+              w == NK_KeywordRestParameterNode || w == NK_BlockParameterNode;
+    if (!write && !any) continue;
+    if (!ct_eq(nt_str(nt, id, "name"), vn) || ct_local_frame(nt, parent, id) != frame) continue;
+    seen = 1;
+    if (write) {
+      if (ct_name_can_be(nt, parent, count, nt_ref(nt, id, "value"), meth, depth + 1)) return 1;
+      continue;
+    }
+    /* a required parameter of the def itself: read at the def's calls */
+    if (w == NK_RequiredParameterNode && frame >= 0 && nt_kind(nt, frame) == NK_DefNode) {
+      int ps = nt_ref(nt, frame, "parameters"), rn = 0, at = -1;
+      const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
+      for (int j = 0; j < rn; j++) if (rq[j] == id) at = j;
+      if (at >= 0) {
+        if (ct_param_can_be(nt, parent, count, frame, at, meth, depth)) return 1;
+        continue;
+      }
+    }
+    return 1;
+  }
+  return seen ? 0 : 1;   /* a name never written here: the scan can't say */
+}
+/* Does definer call `call` name `meth`, or a name that may be it: ct_call_names
+   with a name the scan can't read at once read down to its texts (ct_name_can_be) */
+static int ct_call_may_name(const NodeTable *nt, const int *parent, int count, int call, const char *meth) {
+  int an = 0, from = 0;
+  const int *av = call_args(nt, call, &an);
+  const char *namer = call_sent_name(nt, call, &from);
+  if (!namer || !is_method_naming_call(namer)) return 0;
+  if (an <= from) return 1;
+  if (sp_streq(namer, "alias_method") && an - from == 2 && ct_same_name_node(nt, av[from], av[from + 1])) return 0;
+  for (int i = from; i < an; i++) {
+    NodeKind k = nt_kind(nt, av[i]);
+    if (k == NK_TrueNode || k == NK_FalseNode) continue;   /* attr's writer flag names no method */
+    if (ct_name_can_be(nt, parent, count, av[i], meth, 0)) return 1;
+    if (!is_method_list_call(namer)) break;   /* define_method / alias_method: the first names the method */
+  }
+  return 0;
+}
+
 /* Does the program define a method `meth` where a class or module value
    could reach it: a def, an alias, or a definer call that names it or names
-   a method the scan can't read (ct_call_names, as ct_method_defined) -- at
+   a method the scan can't read down to texts that are not it
+   (ct_call_may_name: an interpolated name's literal parts, a local's writes,
+   a parameter's arguments at the def's calls) -- at
    the top level (Object's), in a reopening of Module, Class, Object,
    BasicObject or Kernel or on one of them, in a module's body (one any class
    may extend), in a singleton class's or on an explicit receiver (`def
@@ -614,7 +755,7 @@ int ct_method_defined_for_class_values(const NodeTable *nt, const int *parent, c
       if (!ct_eq(nt_str(nt, nt_ref(nt, id, "new_name"), "value"), meth)) continue;
     }
     else if (k == NK_CallNode) {
-      if (!ct_call_names(nt, id, meth)) continue;
+      if (!ct_call_may_name(nt, parent, nt->count, id, meth)) continue;
       recv = nt_ref(nt, id, "receiver");
       const char *cn = nt_str(nt, id, "name");
       int sing = (cn && ct_eq(cn, "define_singleton_method")) ||

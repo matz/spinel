@@ -430,7 +430,7 @@ SP_RT_NAME_SRC = $(wildcard lib/*.h lib/*.c packages/*/*.h packages/*/*.c)
 # includes it, but as a confusing, unrelated-looking error, and a second
 # `make` run regenerates the same empty file (cmp now matches empty-to-
 # empty) and "succeeds" again, forever hiding the real GenError.
-lib/spinel_rt_responds_generated.h: src/builtin_ops.c src/builtin_zero_ops.inc tools/gen_respond_to_tables.rb tools/builtin_row_gen.rb lib/spinel_rt.h
+lib/spinel_rt_responds_generated.h: src/builtin_ops.c src/builtin_zero_ops.inc tools/gen_respond_to_tables.rb tools/builtin_row_gen.rb lib/sp_poly_cold.c
 	@t=$@.tmp.$$$$; \
 	ruby tools/gen_respond_to_tables.rb > $$t || { rm -f $$t; exit 1; }; \
 	if cmp -s $$t $@; then rm -f $$t; else mv $$t $@; fi
@@ -4993,7 +4993,7 @@ check:
 # to prove it fails closed rather than silently overwriting a good header
 # with empty output. Neither file has CRuby-comparable runtime behavior
 # of its own, so this runs here rather than as a test/*.rb corpus entry.
-gen-respond-to-tables-test: lib/spinel_rt.h
+gen-respond-to-tables-test: lib/sp_poly_cold.c
 	ruby tools/gen_respond_to_tables_test.rb
 	ruby tools/gen_respond_to_tables_makefile_test.rb
 

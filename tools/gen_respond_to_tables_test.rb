@@ -3,7 +3,7 @@
 require_relative "gen_respond_to_tables"
 
 ROOT = File.expand_path("..", __dir__)
-RT_HEADER = File.read(File.join(ROOT, "lib/spinel_rt.h"))
+RT_HEADER = File.read(File.join(ROOT, "lib/sp_poly_cold.c"))
 
 checks = 0
 

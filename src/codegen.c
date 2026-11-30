@@ -21821,7 +21821,16 @@ static void scan_prologue_features(Compiler *c) {
       /* (the settled type, as program_needs_class_machinery reads it: the
          hook's poly for an untyped call to a yielding method would alone
          set polyish, and with it bring in the render banks) */
-      SP_TT(comp_ntype_settled(c, i));
+      TyKind st = comp_ntype_settled(c, i);
+      /* an empty `[]` / `{}` resolves to TY_UNKNOWN so a later push can
+         narrow it (fold_seed_kind); handed on as a value as it stands (an
+         argument, an element, a return), nothing narrows it and the emitter
+         builds a poly Array or Hash, which `p []` renders */
+      if (st == TY_UNKNOWN && (ik == NK_ArrayNode || ik == NK_HashNode) && par && par[i] >= 0) {
+        NodeKind pk = nt_kind(nt, par[i]);
+        if (pk == NK_ArgumentsNode || pk == NK_ArrayNode || pk == NK_AssocNode || pk == NK_ReturnNode) polyish = 1;
+      }
+      SP_TT(st);
     }
     free(dsl);
     free(ffi_names);

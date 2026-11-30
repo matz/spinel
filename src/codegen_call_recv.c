@@ -13,6 +13,7 @@ int g_ivg_box_node = -1;
 #include "builtin_ops.h"
 #include "share.h"
 #include "codegen_call_arms.h"
+const int *comp_parent_map(Compiler *c);   /* analyze: the parent of each node */
 static const char *cbi_identity_refusal(Compiler *c, int id, int recv, TyKind rt);
 
 /* ---- nil out of band: an emitter whose C result is an sp_oint / sp_ofloat
@@ -16902,12 +16903,30 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     if (!poly_name_user_claimed(c, name, argc)) {
       /* the hop a block of map and its kin reads over a boxed Enumerator
          (desugar's enum_hop_yield_view) */
+      /* the hop the compiler put in front of an Enumerable call (made_to_a):
+         nil's NoMethodError names that call (sp_poly_hop_recv), where its to_a
+         answered [] */
+      const char *hop_of = NULL;
+      if (sp_streq(name, "to_a") && nt_int(nt, id, "made_to_a", 0)) {
+        const int *par = comp_parent_map(c);
+        int up = par && id < nt->count ? par[id] : -1;
+        if (up >= 0 && nt_kind(nt, up) == NK_CallNode && nt_ref(nt, up, "receiver") == id) hop_of = nt_str(nt, up, "name");
+      }
       const char *view = sp_streq(name, "to_a") ? nt_str(nt, id, "enum_yield_view") : NULL;
+      Buf rv; memset(&rv, 0, sizeof rv);
+      if (hop_of) { buf_puts(&rv, "sp_poly_hop_recv("); emit_expr(c, recv, &rv); buf_puts(&rv, ", "); emit_str_literal(&rv, hop_of); buf_puts(&rv, ")"); }
+      else if (view) emit_expr(c, recv, &rv);
       if (view) {
-        buf_puts(b, "sp_poly_to_a_yielded("); emit_expr(c, recv, b);
-        buf_printf(b, ", %d)", sp_streq(view, "args"));
+        buf_printf(b, "sp_poly_to_a_yielded(%s, %d)", rv.p ? rv.p : "sp_box_nil()", sp_streq(view, "args"));
+        free(rv.p);
         { *out = 1; return 1; }
       }
+      if (hop_of) {
+        buf_printf(b, "sp_poly_to_a_call(%s)", rv.p);
+        free(rv.p);
+        { *out = 1; return 1; }
+      }
+      free(rv.p);
       /* to_a itself also answers a Time's fields (sp_poly_to_a_call);
          deconstruct answers MatchData captures, Arrays, and Struct/Data. */
       buf_puts(b, sp_streq(name, "to_a") ? "sp_poly_to_a_call(" : "sp_poly_deconstruct_call(");

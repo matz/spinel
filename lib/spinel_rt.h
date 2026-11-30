@@ -19073,6 +19073,15 @@ static sp_PolyArray *sp_poly_to_a_call(sp_RbVal v) {
   sp_PolyArray_push(a, sp_box_str_new(sp_timev_zone(t)));
   return a;
 }
+/* The to_a the compiler routes an Enumerable call through (made_to_a,
+   `v.count` over a slot that may hold an Enumerator): a value that is no
+   object (nil, a number, true, false, a Symbol) has no such method, and
+   CRuby's NoMethodError names the call itself (m), where its to_a answered
+   [] for nil. */
+static SP_UNUSED sp_RbVal sp_poly_hop_recv(sp_RbVal v, const char *m) {
+  if (v.tag != SP_TAG_OBJ && !sp_rbval_is_string(v)) sp_raise_poly_nomethod(m, v);
+  return v;
+}
 /* to_a of a boxed value as the hop a block of map and its kin reads
    (enum_yield_view): an Enumerator's items as the block binds them
    (sp_Enumerator_to_a_yielded), and any other value's elements each as one

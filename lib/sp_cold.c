@@ -1258,6 +1258,9 @@ double sp_lgamma_pos(double x) {  /* x > 0 */
   return corr + ((x - 0.5) * log(x)) - x + (0.5 * log(2.0 * M_PI)) + (series * inv);
 }
 
+#if !defined(_WIN32)
+double lgamma_r(double, int *);   /* (macOS declares it only under _REENTRANT) */
+#endif
 sp_PolyArray *sp_math_lgamma(double x) {
   int sign = 1; double v;
   /* -Infinity is outside lgamma's domain and raises, as CRuby's does for it
@@ -1266,6 +1269,15 @@ sp_PolyArray *sp_math_lgamma(double x) {
      below would compute inf - inf there and answer NaN. */
   if (x == -INFINITY)
     sp_raise_cls("Math::DomainError", "Numerical argument is out of domain - lgamma");
+#if !defined(_WIN32)
+  /* the C library's, CRuby's own: exact to the last digit, where the series
+     below drifts in the last two or three */
+  if (!(x <= 0.0 && x == floor(x))) {
+    v = isinf(x) ? INFINITY : lgamma_r(x, &sign);
+    if (isinf(x)) sign = 1;
+  }
+  else
+#endif
   if (x > 0.0) {
     v = isinf(x) ? INFINITY : sp_lgamma_pos(x);
   }

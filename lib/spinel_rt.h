@@ -7157,8 +7157,12 @@ static SP_UNUSED const char *sp_str_byteslice_poly(sp_RbVal recv, sp_RbVal a) {
      through the conversions and its bytes read after them. */
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(a);
   if (a.tag == SP_TAG_OBJ && a.v.p && sp_poly_is_range_kind(a.cls_id)) {
+    /* the Range resolves against the length at the call, as CRuby's
+       str_byte_aref reads it before rb_range_beg_len converts the ends; the
+       bytes are read after */
+    sp_int bl = (sp_int)sp_str_byte_len(sp_poly_recv_s(recv, "byteslice"));
     sp_Range r = sp_range_ix_poly(a);
-    return sp_str_byteslice_range(sp_poly_recv_s(recv, "byteslice"), r.first, r.last, r.excl, r.nobeg, r.noend);
+    return sp_str_byteslice_range_len(sp_poly_recv_s(recv, "byteslice"), bl, r.first, r.last, r.excl, r.nobeg, r.noend);
   }
   sp_int i = sp_poly_arg_int_chk(a);
   return sp_str_byteslice1(sp_poly_recv_s(recv, "byteslice"), i);

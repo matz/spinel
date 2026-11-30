@@ -144,6 +144,9 @@ sp_StrArray*sp_str_lines(const char*s);
 const char*sp_str_byteslice(const char*s,sp_int start,sp_int len);
 const char*sp_str_byteslice1(const char*s,sp_int i);
 const char*sp_str_byteslice_range(const char*s,sp_int lo,sp_int hi,int excl,int lo_none,int hi_none);
+/* ...resolving the Range against a length taken earlier (bl): CRuby reads the
+   receiver's length before it converts the ends, whose to_int may grow it */
+const char*sp_str_byteslice_range_len(const char*s,sp_int bl,sp_int lo,sp_int hi,int excl,int lo_none,int hi_none);
 const char*sp_str_bytesplice(const char*s,sp_int start,sp_int len,const char*val);
 const char*sp_str_bytesplice5(const char*s,sp_int start,sp_int len,const char*val,sp_int vstart,sp_int vlen);
 int sp_str_splice_encoding(const char *s, const char *val);

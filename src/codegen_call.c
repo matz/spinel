@@ -25436,8 +25436,7 @@ static int in_subtree_as_run(const NodeTable *nt, int root, int id) {
    NoMethodError? A bare rescue does not count: that a method may be missing
    has to be what the program says it handles. */
 static int call_rescued_as_missing(const NodeTable *nt, int id) {
-  for (int b = 0; b < nt->count; b++) {
-    if (nt_kind(nt, b) != NK_BeginNode) continue;
+  NT_FOREACH_KIND(nt, NK_BeginNode, b) {
     int names = 0;
     for (int r = nt_ref(nt, b, "rescue_clause"); r >= 0 && !names; r = nt_ref(nt, r, "subsequent")) {
       int nexc = 0; const int *exc = nt_arr(nt, r, "exceptions", &nexc);

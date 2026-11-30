@@ -25973,8 +25973,8 @@ static int pw_scope_mutates_param(Compiler *c, int mi, const char *name) {
     "sort_by!", "uniq!", "compact!", "reverse!", "shuffle!", "rotate!",
     "slice!", "keep_if", "flatten!", NULL };
   const NodeTable *nt = c->nt;
-  for (int q = 0; q < nt->count; q++) {
-    if (c->nscope[q] != mi || nt_kind(nt, q) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, q) {
+    if (c->nscope[q] != mi) continue;
     const char *cnm = nt_str(nt, q, "name");
     if (!cnm) continue;
     int r = nt_ref(nt, q, "receiver");
@@ -35843,8 +35843,8 @@ static int a_block_lifted_by_callee_name(Compiler *c, int id, const char *keeps)
    is emitted as its own function, so the yield-splice has no block to inline. */
 static int scope_yields_inside_lifted_body(Compiler *c, int mi) {
   const NodeTable *nt = c->nt;
-  for (int id = 0; id < nt->count; id++) {
-    if (c->nscope[id] != mi || nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (c->nscope[id] != mi) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk < 0 || !nt_subtree_has_kind(nt, blk, NK_YieldNode)) continue;
     const char *nm = nt_str(nt, id, "name");
@@ -36088,8 +36088,8 @@ static char *pf_init_versions(Compiler *c, int n0) {
     for (int i = 1; i < n; i++)
       if (ms[i] >= 0 && ms[i] < n0) mark[ms[i]] = 1;
   }
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_CallNode || !is_new_name(nt_str(nt, id, "name"))) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!is_new_name(nt_str(nt, id, "name"))) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) continue;
     int ks[VER_MAX_ARMS], nk = new_recv_classes(c, nt_ref(nt, id, "receiver"), ks, VER_MAX_ARMS);
@@ -48006,8 +48006,8 @@ static int blk_param_escapes(Compiler *c, Scope *ms) {
   for (int id = 0; id < nt->count; id++) {
     if (nt_kind(nt, id) == NK_YieldNode && comp_scope_of(c, id) == ms) return 0;
   }
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_LocalVariableReadNode || comp_scope_of(c, id) != ms) continue;
+  NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, id) {
+    if (comp_scope_of(c, id) != ms) continue;
     const char *n = nt_str(nt, id, "name");
     if (!n || !sp_streq(n, ms->blk_param)) continue;
     int used = 0;

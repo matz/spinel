@@ -21392,8 +21392,8 @@ static int thread_current_only(const NodeTable *nt, int **par, int i) {
   if (k == NK_LocalVariableWriteNode) {
     const char *tn = nt_str(nt, q, "name");
     if (!tn || strncmp(tn, "__ixr_", 6)) return 0;
-    for (int r = 0; r < nt->count; r++) {
-      if (nt_kind(nt, r) != NK_LocalVariableReadNode || !nt_str(nt, r, "name") || !sp_streq(nt_str(nt, r, "name"), tn)) continue;
+    NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
+      if (!nt_str(nt, r, "name") || !sp_streq(nt_str(nt, r, "name"), tn)) continue;
       int u = (*par)[r];
       const char *um = u >= 0 && nt_kind(nt, u) == NK_CallNode && nt_ref(nt, u, "receiver") == r ? nt_str(nt, u, "name") : NULL;
       if (!um || !(sp_streq(um, "[]") || sp_streq(um, "[]="))) return 0;

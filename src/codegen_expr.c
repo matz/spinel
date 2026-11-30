@@ -1273,8 +1273,7 @@ static int const_ref_is_rescued(Compiler *c, int id) {
    folds its dead arm away before it is emitted. */
 static int const_ref_is_guarded(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  for (int b = 0; b < nt->count; b++) {
-    if (nt_kind(nt, b) != NK_AndNode) continue;
+  NT_FOREACH_KIND(nt, NK_AndNode, b) {
     if (!comp_defined_guard_false(c, nt_ref(nt, b, "left"))) continue;
     if (node_in_subtree(nt, nt_ref(nt, b, "right"), id)) return 1;
   }

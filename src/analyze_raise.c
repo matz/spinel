@@ -897,8 +897,7 @@ static void rf_collect_yield_sites(RF *f) {
   Compiler *c = f->c;
   const NodeTable *nt = f->nt;
   int dyn_all = 0;
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (nm && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send") ||
                sp_streq(nm, "method") || sp_streq(nm, "public_method") ||

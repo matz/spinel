@@ -314,27 +314,32 @@ class BigDecimal < Numeric
     r
   end
 
+  # Column sums first, the carries once at the end: a column holds at most
+  # 81 per digit pair, so it stays an Integer for any length a 32-bit
+  # target can hold, and each digit pair is one multiply-add.
   def self.__mul_mag(a, b)
     return __no_digits if a.empty? || b.empty?
     r = Array.new(a.length + b.length, 0)
+    bn = b.length
     i = 0
     while i < a.length
-      carry = 0
-      j = 0
-      while j < b.length
-        t = r[i + j] + a[i] * b[j] + carry
-        r[i + j] = t % 10
-        carry = t / 10
-        j += 1
-      end
-      k = i + b.length
-      while carry > 0
-        t = r[k] + carry
-        r[k] = t % 10
-        carry = t / 10
-        k += 1
+      ai = a[i]
+      if ai != 0
+        j = 0
+        while j < bn
+          r[i + j] += ai * b[j]
+          j += 1
+        end
       end
       i += 1
+    end
+    carry = 0
+    k = 0
+    while k < r.length
+      t = r[k] + carry
+      r[k] = t % 10
+      carry = t / 10
+      k += 1
     end
     r.pop while r.length > 0 && r[r.length - 1] == 0
     r
@@ -386,7 +391,15 @@ class BigDecimal < Numeric
         r /= 10
       end
     else
-      w = Array.new(n + 1, 0) # the running remainder, below 10 * b
+      # The running remainder lives in place: digit i's window is
+      # w[i, n + 1], below 10 * b, with nothing above it (the dividend
+      # padded with zeros), so no step shifts it.
+      w = Array.new(a.length + n + 1, 0)
+      j = 0
+      while j < a.length
+        w[j] = a[j]
+        j += 1
+      end
       blead = 0
       j = n - 1
       while j >= n - DIV_LEAD
@@ -395,16 +408,9 @@ class BigDecimal < Numeric
       end
       i = a.length - 1
       while i >= 0
-        # w = w * 10 + a[i]
-        j = n
-        while j > 0
-          w[j] = w[j - 1]
-          j -= 1
-        end
-        w[0] = a[i]
         wlead = 0
-        j = n
-        while j >= n - DIV_LEAD
+        j = i + n
+        while j >= i + n - DIV_LEAD
           wlead = wlead * 10 + w[j]
           j -= 1
         end
@@ -415,14 +421,14 @@ class BigDecimal < Numeric
           borrow = 0
           j = 0
           while j <= n
-            t = w[j] - (j < n ? b[j] * d : 0) - borrow
+            t = w[i + j] - (j < n ? b[j] * d : 0) - borrow
             if t < 0
               borrow = (9 - t) / 10
               t += borrow * 10
             else
               borrow = 0
             end
-            w[j] = t
+            w[i + j] = t
             j += 1
           end
           while borrow > 0
@@ -430,12 +436,12 @@ class BigDecimal < Numeric
             carry = 0
             j = 0
             while j <= n
-              t = w[j] + (j < n ? b[j] : 0) + carry
+              t = w[i + j] + (j < n ? b[j] : 0) + carry
               if t >= 10
-                w[j] = t - 10
+                w[i + j] = t - 10
                 carry = 1
               else
-                w[j] = t
+                w[i + j] = t
                 carry = 0
               end
               j += 1
@@ -443,17 +449,17 @@ class BigDecimal < Numeric
             borrow -= carry
           end
         end
-        # one too few: w is still at least b
-        while __cmp_window(w, b) >= 0
+        # one too few: the window is still at least b
+        while __cmp_window_at(w, i, b) >= 0
           borrow = 0
           j = 0
           while j <= n
-            t = w[j] - (j < n ? b[j] : 0) - borrow
+            t = w[i + j] - (j < n ? b[j] : 0) - borrow
             if t < 0
-              w[j] = t + 10
+              w[i + j] = t + 10
               borrow = 1
             else
-              w[j] = t
+              w[i + j] = t
               borrow = 0
             end
             j += 1
@@ -475,13 +481,13 @@ class BigDecimal < Numeric
     q
   end
 
-  # w (n + 1 digits, leading zeros allowed) <=> b (n digits)
-  def self.__cmp_window(w, b)
+  # w[i, n + 1] (leading zeros allowed) <=> b (n digits)
+  def self.__cmp_window_at(w, i, b)
     n = b.length
-    return 1 if w[n] != 0
+    return 1 if w[i + n] != 0
     j = n - 1
     while j >= 0
-      return w[j] <=> b[j] if w[j] != b[j]
+      return w[i + j] <=> b[j] if w[i + j] != b[j]
       j -= 1
     end
     0

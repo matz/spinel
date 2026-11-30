@@ -521,6 +521,12 @@ module BigMath
   # _gamma_spouge_sum_part answers both)
   def self.__spouge_a(prec) = (prec / Math.log10(2 * Math::PI)).ceil
 
+  # log10 of a positive finite BigDecimal as a Float, past Float's range
+  def self.__log10_f(v)
+    e = v.exponent
+    Math.log10(v._decimal_shift(-e).to_f) + e
+  end
+
   def self.__spouge_sum(x, prec, a)
     x -= 1
     low_prec = 16
@@ -531,7 +537,7 @@ module BigMath
     k = 1
     while k <= a - 1
       loggamma_k += Math.log10(k - 1) if k > 1
-      ck = -loggamma_k - k / log10f + (k - 0.5) * Math.log10(a - k) - BigMath.log10(x_low_prec.add(k, low_prec), low_prec).to_f
+      ck = -loggamma_k - k / log10f + (k - 0.5) * Math.log10(a - k) - __log10_f(x_low_prec.add(k, low_prec))
       ck_max = ck if ck_max.nil? || ck > ck_max
       k += 1
     end
@@ -550,7 +556,9 @@ module BigMath
     while k <= a - 1
       y = y.div(1 - k, prec2) if k > 1
       y = y.mult(einv, prec2)
-      z = y.mult(BigDecimal(a - k)**k, prec2).div(BigDecimal(a - k).sqrt(prec2).mult(x.add(k, prec2), prec2), prec2)
+      # (a - k)**k / sqrt(a - k) as (a - k)**(k - 1) * sqrt(a - k): the divisor
+      # is then x + k, a few digits, which divides without a long division
+      z = y.mult(BigDecimal(a - k)**(k - 1), prec2).mult(BigDecimal(a - k).sqrt(prec2), prec2).div(x.add(k, prec2), prec2)
       sum = sum.add(z, prec2)
       k += 1
     end

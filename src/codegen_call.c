@@ -25921,7 +25921,8 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const char *self, i
   const char *name = nt_str(nt, m, "name");
   int recv = nt_ref(nt, m, "receiver");
   int argc = 0; const int *argv = call_args(nt, m, &argc);
-  int staged = (kind == CM_NOMETHOD || kind == CM_NOMETHOD_SELF) &&
+  int vis = kind == CM_PRIVATE_SELF || kind == CM_PROTECTED_SELF;
+  int staged = (kind == CM_NOMETHOD || kind == CM_NOMETHOD_SELF || vis) &&
                !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING);
   int t0 = g_tmp + 1;
   g_tmp += argc;
@@ -25936,19 +25937,23 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const char *self, i
   free(ops.p);
   snprintf(head, sizeof head, "%s '%s' for %s ", kind == CM_NAMEERROR ? "undefined local variable or method" : "undefined method",
            name, anon >= 0 && comp_class_is_module(c, &c->classes[anon]) ? "module" : "class");
-  /* (an object self, CM_NOMETHOD_SELF or a NameError with no self text: the run time describes it, in a heap
-     String rooted while the staging allocates) */
+  /* (an object self, CM_NOMETHOD_SELF, a visibility raise or a NameError with no self text: the run time
+     describes it, in a heap String rooted while the staging allocates) */
   int ts = -1, tm = -1;
-  if (kind == CM_NOMETHOD_SELF || (kind == CM_NAMEERROR && !self)) {
+  if (kind == CM_NOMETHOD_SELF || vis || (kind == CM_NAMEERROR && !self)) {
     ts = ++g_tmp; tm = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", ts);
     if (recv >= 0) emit_boxed(c, recv, b);
     else emit_call_self_boxed(c, m, b);
-    if (kind == CM_NAMEERROR) {
+    if (kind == CM_NAMEERROR || vis) {
       int td = ++g_tmp;
+      const char *what = kind == CM_NAMEERROR ? "undefined local variable or method '%s' for"
+                       : kind == CM_PRIVATE_SELF ? "private method '%s' called for" : "protected method '%s' called for";
+      char fmt[96];
+      snprintf(fmt, sizeof fmt, what, name);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); const char *_t%d = sp_nomethod_recv_desc(_t%d); SP_GC_ROOT_STR(_t%d); "
-                    "const char *_t%d = sp_sprintf(\"undefined local variable or method '%s' for %%s\", _t%d); SP_GC_ROOT_STR(_t%d); ",
-                 ts, td, ts, td, tm, name, td, tm);
+                    "const char *_t%d = sp_sprintf(\"%s %%s\", _t%d); SP_GC_ROOT_STR(_t%d); ",
+                 ts, td, ts, td, tm, fmt, td, tm);
     }
     else
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); const char *_t%d = sp_nomethod_msg(\"%s\", _t%d); SP_GC_ROOT_STR(_t%d); ",
@@ -25980,12 +25985,14 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const char *self, i
    method or a module's copy runs with an instance of another class, which a
    text fixed at compile time misnames. Where the owner gives every self the
    raise (cplan_bare_all_raise); 0 where the static text stays: an
-   instance_eval block's self, an anonymous class's instance, selves the
-   owner cannot list or answers otherwise. */
+   instance_eval arm's builtin self, an anonymous class's instance, selves
+   the owner cannot list or answers otherwise. */
 static int emit_bare_self_raise(Compiler *c, int id, int kind, Buf *b) {
-  if (g_ie_class_id >= 0 || (g_emitting_class_id >= 0 && comp_class_anonymous(c, g_emitting_class_id))) return 0;
-  /* (in a block that may run with another self, main's or the method's self is not the one it runs on) */
-  if (cplan_block_self_call(c, id) >= 0 && !cplan_runs_on_main(c, id)) return 0;
+  if (g_emitting_class_id >= 0 && comp_class_anonymous(c, g_emitting_class_id)) return 0;
+  /* (an instance_eval arm's self is its receiver, a program object's where the text can name it; in another block
+     that may run with another self, main's or the method's self is not the one it runs on) */
+  if (g_ie_class_id >= 0 ? !ie_arm_self_is_object(c) : cplan_block_self_call(c, id) >= 0 && !cplan_runs_on_main(c, id))
+    return 0;
   const Scope *s = comp_scope_of(c, id);
   if (s && s->class_id >= 0 && comp_class_anonymous(c, s->class_id)) return 0;
   if (!cplan_bare_all_raise(c, id)) return 0;

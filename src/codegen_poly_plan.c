@@ -5368,7 +5368,12 @@ void emit_poly_last_default(Compiler *c, int id, int recv, const char *name, int
   int kept = emit_poly_builtin_default(c, id, recv, name, argc, argv, atmp, atmp_ty, ret, tv, tr, 1, b);
   if (g_plan_check)
     pa_observe(PA_TRIAL, PA_KEY_TRIAL + (done < 0 ? PT_DEFAULT_N : PT_DEFAULT0), -1, TY_UNKNOWN, kept);
-  if (!kept && done == 0)
+  /* (a vcall on a boxed self that no class's arm takes, where the owner gives the undefined raise on every self
+     the default may run with: CRuby's NameError, naming self as it runs) */
+  if (!kept && done == 0 && argc == 0 && nt_ref(c->nt, id, "block") < 0 && cplan_bare_default_nameerror(c, id))
+    buf_printf(b, " default: sp_raise_cls(\"NameError\", sp_stage_recv_msg(sp_sprintf(\"undefined local variable or method '%%s' "
+                  "for %%s\", \"%s\", sp_nomethod_recv_desc(_t%d)), _t%d)); break;", name, tv, tv);
+  else if (!kept && done == 0)
     buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", name, tv);
 }
 

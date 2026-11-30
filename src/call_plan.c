@@ -9413,21 +9413,39 @@ int cplan_dispatch_row(Compiler *c, int id) {
 CplanMissing cplan_dispatch_miss(Compiler *c, int id, int cid) {
   const NodeTable *nt = c->nt;
   const char *name = id >= 0 && nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
-  if (!name || cid < 0 || cid >= c->nclasses || call_target(c, id, cid, name, 0, NULL) >= 0 || cplan_dispatch_row(c, id) ||
-      builtin_object_method_known(name) || is_kernel_module_function(name) ||
+  if (!name || cid < 0 || cid >= c->nclasses ||
       (is_comparable_module_method(name) && class_is_comparable(c, cid)) ||
       (name_is_enumerable_module_method(name) && class_mixes_in(c, cid, elab_module_named(c, "Enumerable"), 0)))
     return CM_NONE;
-  /* where a method_missing stands in the program, a bare call's owner says
-     whether self of cid reaches the raise; another call keeps its value */
-  if (call_target(c, id, cid, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0 || an_user_defines_method(c, METHOD_MISSING_NAME)) {
-    if (!cplan_bare_site(c, id)) return CM_NONE;
-    BareArm a = cplan_bare_arm(c, id, cid);
-    if (a.kind != BA_RAISE || a.priv) return CM_NONE;
-  }
+  /* (a bare call: the owner's arm for self of cid; a name a def may still make, and a builtin no route lowers
+     (cplan_unrouted's gap), keep the checks below) */
+  BareArm a = cplan_bare_site(c, id) ? cplan_bare_arm(c, id, cid) : (BareArm){ BA_HELD, -1, 0, 0, 1, 0 };
+  char own[128];
+  if ((a.kind == BA_ROW || a.kind == BA_BUILTIN) && cplan_unrouted(c, id, own, sizeof own, NULL) == CU_GAP) a.kind = BA_HELD;
+  if (a.kind != BA_HELD)
+    return a.kind != BA_RAISE ? CM_NONE : a.priv == 1 ? CM_PRIVATE_SELF : a.priv ? CM_PROTECTED_SELF
+         : a.vcall ? CM_NAMEERROR : CM_NOMETHOD;
+  if (call_target(c, id, cid, name, 0, NULL) >= 0 || cplan_dispatch_row(c, id) ||
+      builtin_object_method_known(name) || is_kernel_module_function(name))
+    return CM_NONE;
+  /* (where a method_missing stands in the program, another call keeps its value) */
+  if (call_target(c, id, cid, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0 || an_user_defines_method(c, METHOD_MISSING_NAME))
+    return CM_NONE;
   for (int k = cid, d = 0; k >= 0 && d <= c->nclasses; k = c->classes[k].parent, d++)
     if (c->classes[k].is_native_class) return CM_NONE;
   return nt_vcall(nt, id) ? CM_NAMEERROR : CM_NOMETHOD;
+}
+/* See call_plan.h. */
+int cplan_bare_default_nameerror(Compiler *c, int id) {
+  if (!cplan_bare_site(c, id) || !nt_vcall(c->nt, id)) return 0;
+  BareArm m = cplan_bare_arm(c, id, BARE_SELF_MAIN);
+  if (m.kind != BA_RAISE || m.priv) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (comp_class_is_module(c, &c->classes[k])) continue;
+    BareArm a = cplan_bare_arm(c, id, k);
+    if (a.kind != BA_CLASS && (a.kind != BA_RAISE || a.priv)) return 0;
+  }
+  return 1;
 }
 /* See call_plan.h. */
 int bare_self_of_class(int k) { return BARE_SELF_CLASS0 - k; }

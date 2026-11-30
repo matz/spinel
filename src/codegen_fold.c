@@ -13629,8 +13629,10 @@ static void emit_dispatch_miss_default(Compiler *c, int cid, int miss_id, const 
     if (pb.p) buf_printf(b, "{ %s", pb.p);
     Buf v; memset(&v, 0, sizeof v);
     if (miss != CM_NONE) emit_obj_self_box(c, cid, selfptr, &v);
-    if (miss == CM_NAMEERROR) {
-      buf_puts(b, "sp_raise_cls(\"NameError\", sp_stage_recv_msg(sp_sprintf(\"undefined local variable or method '%s' for %s\", ");
+    if (miss == CM_NAMEERROR || miss == CM_PRIVATE_SELF || miss == CM_PROTECTED_SELF) {
+      buf_printf(b, "sp_raise_cls(\"%s\", sp_stage_recv_msg(sp_sprintf(\"%s '%%s' %s %%s\", ", miss == CM_NAMEERROR ? "NameError" : "NoMethodError",
+                 miss == CM_NAMEERROR ? "undefined local variable or method" : miss == CM_PRIVATE_SELF ? "private method" : "protected method",
+                 miss == CM_NAMEERROR ? "for" : "called for");
       emit_str_literal(b, name);
       buf_printf(b, ", sp_nomethod_recv_desc(%s)), %s)); ", v.p, v.p);
     }

@@ -1786,7 +1786,7 @@ int cplan_block_arg_builtin_binds(Compiler *c, int id);
    attr_* whose self is an object (an_object_definer_missing): the
    NoMethodError names that object, as the run time describes it (self_text
    empty). Pure. */
-typedef enum { CM_NONE, CM_NAMEERROR, CM_NOMETHOD, CM_NOMETHOD_SELF } CplanMissing;
+typedef enum { CM_NONE, CM_NAMEERROR, CM_NOMETHOD, CM_NOMETHOD_SELF, CM_PRIVATE_SELF, CM_PROTECTED_SELF } CplanMissing;
 int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon);
 /* Does an undef of `name` on class cls's chain stop call id, an instance
    call on a cls receiver (comp_is_undeffed_in_chain), with no version entry
@@ -1873,11 +1873,20 @@ int cplan_program_method_vis(Compiler *c, int node, int ci, const char *m, int i
    descendant without one, an object no singleton definition reached) gets
    CRuby's NameError for a bare name, NoMethodError otherwise. CM_NONE when
    cid's chain, a builtin of every object or a builtin module cid includes
-   (Comparable, Enumerable) answers, or a builtin superclass may. Where the
-   program defines a method_missing, a bare call raises only where its owner
-   (cplan_bare_arm) says self of cid reaches the raise; another call keeps
-   the answer it had. Pure. */
+   (Comparable, Enumerable) answers, a builtin superclass may, or the
+   program defines a method_missing. A bare call's is its owner's arm for
+   self of cid (cplan_bare_arm): the raise where it gives BA_RAISE, a
+   public_send's of a private or protected method CM_PRIVATE_SELF or
+   CM_PROTECTED_SELF. Pure. */
 CplanMissing cplan_dispatch_miss(Compiler *c, int id, int cid);
+/* Does bare vcall id raise NameError on every self a boxed self's dispatch
+   default may run with: the owner gives the undefined raise for main
+   (standing for a builtin value's self: Kernel's and Object's rows, the
+   top-level defs, Object's method_missing) and for every program class
+   that has no arm of its own (BA_CLASS) in the dispatch? 0 where one gives
+   method_missing, a privacy raise, a row or a held answer: the default
+   keeps the dispatch's NoMethodError. */
+int cplan_bare_default_nameerror(Compiler *c, int id);
 /* Does that dispatch's default arm take a builtin Kernel row (BOP_KERNEL) of
    the call's name in place of the raise: the row answers self of any class
    without a method of the name (Kernel#respond_to_missing?'s false)? */

@@ -8,6 +8,8 @@
 # KNOWN_GAPS below. A name the typed path calls and the boxed path does
 # not is the shape of boxcar items 11 and 205 (an IO read back out of an
 # Array raised NoMethodError for getbyte and each_line).
+# tools/boxed_arms_check.rb checks the other direction for an IO: a name in
+# the boxed lists must run on a boxed IO.
 #
 #   ruby tools/boxed_methods_check.rb
 #

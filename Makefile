@@ -5048,6 +5048,15 @@ boxed-methods-check:
 	ruby tools/boxed_methods_check_test.rb
 gate-props: boxed-methods-check
 
+# Each name in a boxed IO's respond_to? lists runs on a boxed IO: one probe
+# program under bin/spinel and the reference Ruby, with a known-gap list
+# that only shrinks (tools/boxed_arms_check.rb).
+.PHONY: boxed-arms-check
+boxed-arms-check: $(SPINEL) $(SP_RT_LIB)
+	ruby tools/boxed_arms_check_test.rb
+	REF_RUBY="$(REF_RUBY)" ruby tools/boxed_arms_check.rb
+gate-props: boxed-arms-check
+
 # Cross-checks sp_poly_responds_builtin's per-class method tables
 # (lib/spinel_rt.h) against src/builtin_ops.c's bop_rows, the actual
 # dispatch registry, so the two cannot drift silently again the way they

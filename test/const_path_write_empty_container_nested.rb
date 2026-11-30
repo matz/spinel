@@ -31,3 +31,12 @@ end
 Reg.add("one")
 Reg::LINES << "two"
 p Reg::LINES
+
+# a path's write of another value keeps its own emission (an Integer that
+# may be nil into an Integer slot is the receiver test's case)
+module Reg
+  class Core
+    Reg::PICK = [3, 1, 2].sort.first
+  end
+end
+p Reg::PICK

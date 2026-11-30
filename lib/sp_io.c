@@ -963,6 +963,18 @@ static int sp_io_tty_poll_vtime(int fd) {
   return (int)t.c_cc[VTIME];
 #endif
 }
+/* Whether this process reads the terminal from the background: not in its
+   foreground process group. Such a read is the kernel's job control (EIO,
+   or a stop by SIGTTIN), which a poll never sees, so the read itself must
+   run. */
+static int sp_io_tty_background(int fd) {
+#if defined(__wasi__) || defined(_WIN32)
+  (void)fd; return 0;
+#else
+  pid_t g = tcgetpgrp(fd);
+  return g > 0 && g != getpgrp();
+#endif
+}
 static int sp_io_wait_readable_probe(sp_File *f, int probe) {SP_GC_ROOT(f);
   if (!f || !SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED)) return 1;
   /* a handle with own_buf parks in its reads (sp_io_rbuf_fill) */
@@ -975,6 +987,9 @@ static int sp_io_wait_readable_probe(sp_File *f, int probe) {SP_GC_ROOT(f);
   if (buffered > 0) return 1;
   if (probe && f->is_sock && sp_sock_read_answers_now(fd)) return 1;
   { int vt = sp_io_tty_poll_vtime(fd);
+    /* a background process reads at once: the kernel answers the read with
+       EIO or stops the process, as it would have without the wait */
+    if (vt >= 0 && sp_io_tty_background(fd)) return 1;
     if (vt == 0) return 1;
     /* a read that waits up to VTIME for a byte: the wait is the scheduler's
        (a timed park), so the other threads run meanwhile, and a wait that

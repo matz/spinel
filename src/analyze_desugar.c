@@ -8935,7 +8935,7 @@ static int dsend_name_leaf(const VpLeaf *leaf, void *ud) {
       const char *s = k == NK_SymbolNode ? nt_str(nt, leaf->node, "value") : nt_str(nt, leaf->node, "content");
       /* only a name the program's literals would offer: method-shaped, and
          not a send itself or a Method's wrapper (dsend_candidates) */
-      if (s && *s && dsend_method_name_shaped(s) && strncmp(s, "__bam_", 6) != 0 && !is_send_family(s)) {
+      if (s && *s && dsend_method_name_shaped(s) && !bam_wrapper_symbol(nt, leaf->node) && !is_send_family(s)) {
         dsend_add_name(a->names, a->n, a->cap, a->seen, s);
         return 0;
       }
@@ -9137,10 +9137,11 @@ char **dsend_candidates(Compiler *c, int *out_n) {
     if (!v || !*v || !dsend_method_name_shaped(v)) continue;
     int skip = is_send_family(v);  /* avoid send-of-send recursion */
     /* the name of a `x.method(:sym)` wrapper, which the Method's own
-       `method(:__bam_N)` spells: no method of the program's, and an arm
-       calling it bound the send's arguments to the wrapper's receiver
-       parameter (a nil there made the receiver slot hold its nil) */
-    if (!skip && strncmp(v, "__bam_", 6) == 0) skip = 1;
+       `method(:__bam_N)` spells (the maker stamps the literal): no method
+       of the program's, and an arm calling it bound the send's arguments
+       to the wrapper's receiver parameter (a nil there made the receiver
+       slot hold its nil) */
+    if (!skip && bam_wrapper_symbol(nt, id)) skip = 1;
     if (!skip && anh_has(&cand_set, v)) skip = 1;
     if (skip) continue;
     if (ncand == candcap) { candcap = candcap ? candcap * 2 : 16; cand = (char **)realloc(cand, sizeof(char *) * candcap); }
@@ -13182,8 +13183,10 @@ static int fwd_bam_lambda_count(Compiler *c, int ex) {
   int mn = nmn == 1 ? mns[0] : nmn == 0 && nt_kind(nt, ex) == NK_CallNode ? ex : -1;
   free(mns);
   const char *w = mn >= 0 ? method_sym_arg(c, mn) : NULL;
-  int mi = w && strncmp(w, "__bam_", 6) == 0 ? call_target(c, mn, -1, w, CT_TOP, NULL) : -1;
-  if (mi >= 0 && c->scopes[mi].def_node >= 0 && c->scopes[mi].rest_idx < 0 &&
+  int an = 0;
+  const int *av = w ? call_args(nt, mn, &an) : NULL;
+  int mi = an >= 1 && bam_wrapper_symbol(nt, av[0]) ? call_target(c, mn, -1, w, CT_TOP, NULL) : -1;
+  if (bam_is_wrapper(c, mi) && c->scopes[mi].rest_idx < 0 &&
       nt_int(nt, c->scopes[mi].def_node, "bam_lambda", 0))
     f = c->scopes[mi].nparams - 1;
   return f;

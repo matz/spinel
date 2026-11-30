@@ -1,0 +1,37 @@
+-2
+[[:req, :a], [:rest, :b]]
+[1, [2, 3]]
+K
+:__bam_y
+2
+7
+11
+ArgumentError
+ArgumentError
+-2
+-2
+[[:req, :__bam_r], [:opt, :__bam_a], [:rest, :__bam_a1]]
+[1, 1, []]
+[1, 2, [3, 4]]
+-3
+[[:req, :a], [:opt, :b], [:rest, :c], [:keyreq, :k]]
+[1, 1, [], 2]
+2
+5
+ArgumentError
+ArgumentError
+[5]
+[1, []]
+true
+1
+8
+ArgumentError
+[1, 2, 3]
+-1
+-1
+-1
+42
+-2
+[15, 16]
+Integer
+:+

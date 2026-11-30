@@ -5793,7 +5793,9 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
   /* a receiver whose method() was retargeted at a synthesized __bam_* wrapper
      (desugar_builtin_method_obj) -- for an object accessor the wrapper is a
      TOP-LEVEL def, not in the object's own class chain, so resolve it there. */
-  if (sym[0] == '_' && sym[1] == '_' && sym[2] == 'b' && sym[3] == 'a' && sym[4] == 'm')
+  int an = 0;
+  const int *av = call_args(nt, node, &an);
+  if (an >= 1 && bam_wrapper_symbol(nt, av[0]))
     return call_target(c, node, -1, sym, CT_CAPTURE | CT_TOP, NULL);
   if (ty_is_object(rt)) { k = ty_object_class(rt); goto found; }
   /* Klass.method(:cmeth) / Module.method(:mf): the class-side method */
@@ -6200,6 +6202,34 @@ int bam_struct_member(Compiler *c, int mi) {
   return comp_member_index(&c->classes[ci], ivn) >= 0;
 }
 
+/* The kind of builtin's Method wrapper scope mi is (desugar_builtin_method_obj
+   stamps it on the def): a receiver-bound one over a typed receiver, over a
+   boxed one, or a Kernel function's. A scope that no maker made is none,
+   whatever it or its parameters are named. */
+static int bam_wrapper_kind(const Compiler *c, int mi) {
+  int dn = mi >= 0 && mi < c->nscopes ? c->scopes[mi].def_node : -1;
+  return dn >= 0 ? (int)nt_int(c->nt, dn, "bam_kind", BAM_KIND_NONE) : BAM_KIND_NONE;
+}
+int bam_is_wrapper(const Compiler *c, int mi) { return bam_wrapper_kind(c, mi) != BAM_KIND_NONE; }
+int bam_recv_wrapper(const Compiler *c, int mi) { return bam_wrapper_kind(c, mi) == BAM_KIND_RECV; }
+int bam_poly_wrapper(const Compiler *c, int mi) { return bam_wrapper_kind(c, mi) == BAM_KIND_POLY; }
+int bam_kernel_wrapper(const Compiler *c, int mi) { return bam_wrapper_kind(c, mi) == BAM_KIND_KERNEL; }
+
+/* Does the Symbol or String literal node name a Method's wrapper: one the
+   maker retargeted (it stamps the builtin's own name, bam_sym, where it sets
+   the wrapper's)? A program's literal `:__bam_x` is no wrapper's. */
+int bam_wrapper_symbol(const NodeTable *nt, int node) {
+  return node >= 0 && nt_str(nt, node, "bam_sym") != NULL;
+}
+
+/* A wrapper with a real operand parameter after its first (`__bam_r <op>
+   __bam_a`, or the receiver's method taking a fixed count): not the one
+   whose call sites disagree, which names its rest `*__bam_a` and takes any
+   count, zero included (`s.method(:split).call`). */
+int bam_binop_wrapper(const Compiler *c, int mi) {
+  return bam_is_wrapper(c, mi) && c->scopes[mi].rest_idx < 0 && c->scopes[mi].nparams >= 2;
+}
+
 /* The method a local's write w makes a Method of: its target, or -1 */
 static int method_write_target(Compiler *c, int w) {
   int mn = method_recv_node(c, nt_ref(c->nt, w, "value"));
@@ -6211,7 +6241,7 @@ static int method_write_target(Compiler *c, int w) {
    Each of its writes must make one, by a `method(:sym)` node with a
    target: one with none raises NameError at the bind, where CRuby may
    find the method (a module function's instance copy, a name
-   respond_to_missing? answers), a boxed receiver's wrapper (bam_poly)
+   respond_to_missing? answers), a boxed receiver's wrapper (bam_poly_wrapper)
    names no method until its receiver's class is known, and of a builtin's
    wrapper (bam_sym) only an accessor's (bam_accessor) and a method_missing
    Method's (cplan_missing_guard: none) have a known position: whether
@@ -6227,7 +6257,7 @@ int method_recv_stamped(Compiler *c, int recv) {
     if (comp_scope_of(c, w) != sc || !wn || !vn || !sp_streq(wn, vn)) continue;
     int mi = method_write_target(c, w);
     int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
-    if (dn < 0 || nt_int(nt, dn, "bam_poly", 0) ||
+    if (dn < 0 || bam_poly_wrapper(c, mi) ||
         (nt_str(nt, dn, "bam_sym") && !nt_int(nt, dn, "bam_accessor", 0) && cplan_missing_guard(c, mi) < 0)) return 0;
     n++;
   }

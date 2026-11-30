@@ -423,7 +423,6 @@ int file_block_param_poly(Compiler *c, int id, const char *pname);
 void gets_sep_arg_texts(Compiler *c, const int *argv, int argc, int strict, Buf *sep, Buf *lim, Buf *chomp);
 int io_line_args_spread(const NodeTable *nt, const int *argv, int argc);
 char adapter_arg_kind(TyKind arr, int is_push, int is_set, int pos);
-int bam_binop_wrapper(const Scope *tm);
 int bm_call_needs_layout(const NodeTable *nt, int id, const int *argv, int argc);
 const char *bm_self_ctype(const Compiler *c, Scope *tm, int shift);
 void emit_bm_self_arg(const char *sct, const char *bm, Buf *b);

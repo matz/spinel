@@ -29,7 +29,7 @@ int g_sn_proc_node = -1;
 const char *bm_self_ctype(const Compiler *c, Scope *tm, int shift) {
   /* (a reopening of Object takes self boxed) */
   if (tm && repr_self_boxed(c, (int)(tm - c->scopes))) return "sp_RbVal";
-  if (!tm || shift != 1 || tm->nparams < 1 || !tm->pnames[0] || strcmp(tm->pnames[0], "__bam_r") != 0) return "void *";
+  if (!tm || shift != 1 || tm->nparams < 1 || !bam_is_wrapper(c, tm->idx)) return "void *";
   LocalVar *pp = scope_local(tm, tm->pnames[0]);
   if (!pp) return "void *";
   if (pp->type == TY_BOOL) return "sp_bool";
@@ -2765,8 +2765,7 @@ int method_scope_arity(Compiler *c, int target, int *out) {
      key on, but its one declared parameter IS a real argument, so the wrapper
      shape under-reports the builtin's arity. Read the builtin's real arity off
      the Kernel table (String 1, Integer -2, puts -1, ...) instead (#4395). */
-  if (c->scopes[target].name && strncmp(c->scopes[target].name, "__bam_", 6) == 0 &&
-      c->scopes[target].body >= 0) {
+  if (bam_is_wrapper(c, target) && c->scopes[target].body >= 0) {
     /* one that reaches the program's def of the name instead (a reopen's)
        has that def's arity */
     int rd = cplan_bam_reopen_target(c, target);
@@ -2800,7 +2799,7 @@ int method_scope_arity(Compiler *c, int target, int *out) {
     nt_arr(nt, pn, "requireds", &n_req);
     nt_arr(nt, pn, "optionals", &n_opt);
     nt_arr(nt, pn, "posts", &n_post);
-    if (c->scopes[target].name && strncmp(c->scopes[target].name, "__bam_", 6) == 0 && n_req > 0)
+    if (bam_is_wrapper(c, target) && n_req > 0)
       n_req--;
     int rp = nt_ref(nt, pn, "rest");
     if (rp >= 0) {
@@ -8241,7 +8240,7 @@ int method_legacy_int_abi(Compiler *c, int mi, int recv_bound, char *out_sig, si
      __bam_r IS a real argument: only a receiver-bound wrapper's first
      parameter rides the self slot (recv_bound is the bind site's "this
      Method carries a receiver" flag). */
-  int is_bam = m->name && strncmp(m->name, "__bam_", 6) == 0;
+  int is_bam = bam_is_wrapper(c, mi);
   int pstart = (is_bam && recv_bound && m->nparams > 0) ? 1 : 0;
   /* both casts pass that receiver as `void *`; an Integer one holding its nil
      is an sp_oint, two registers, and only the thunk passes it as one */
@@ -8328,7 +8327,7 @@ int method_poly_abi(Compiler *c, int mi, int recv_bound, int *out_fixed, int *ou
   if (out_ret) *out_ret = 0;
   if (mi < 0) return 0;
   Scope *m = &c->scopes[mi];
-  int is_bam = m->name && strncmp(m->name, "__bam_", 6) == 0;
+  int is_bam = bam_is_wrapper(c, mi);
   int pstart = (is_bam && recv_bound && m->nparams > 0) ? 1 : 0;
   /* both casts pass that receiver as `void *`; an Integer one holding its nil
      is an sp_oint, two registers, and only the thunk passes it as one */
@@ -23384,23 +23383,6 @@ const char *bam_builtin_sym(Compiler *c, int mi, const char *dflt) {
   return s ? s : dflt;
 }
 
-/* The synthesized wrapper a bound builtin's Method resolves to
-   (`"a b".method(:split)`): its parameter list holds the receiver alone, and
-   the builtin's own arguments pass through it unlisted, so no count can be
-   read off it. */
-static int bam_wrapper(const Scope *tm) {
-  return tm->name && strncmp(tm->name, "__bam_", 6) == 0;
-}
-
-/* A binop wrapper (`__bam_r <op> __bam_a`): its one operand is a real
-   parameter, unlike the arguments a method wrapper forwards. The wrapper
-   whose call sites disagree names its rest `*__bam_a` too, but a rest takes
-   any count, zero included (`s.method(:split).call`), so it is not one. */
-int bam_binop_wrapper(const Scope *tm) {
-  return bam_wrapper(tm) && tm->rest_idx < 0 && tm->nparams >= 2 && tm->pnames &&
-         tm->pnames[1] && sp_streq(tm->pnames[1], "__bam_a");
-}
-
 static void emit_call_unwrapped(Compiler *c, int id, Buf *b);
 static int array_hash_reopen_mi(Compiler *c, int id, TyKind rt, const char *nm, int *aci_out);
 /* A copy of the receiver carries its instance variables (BOPF_COPY_CLASS:
@@ -34038,9 +34020,9 @@ int emit_method_tramp_fn(Compiler *c, Scope *tm, int shift, const char *fname,
      wrapper for a different receiver. Give that wrapper the same boxed
      call path as the captured String methods. */
   int site = (int)nt_int(nt, tm->def_node, "bam_site", 0) - 1;
-  int fixed_boxed_wrapper = boxed_src && nt_int(nt, tm->def_node, "bam_poly", 0) &&
-                           cplan_bam_string_guard(c, site, (int)(tm - c->scopes)) >= 0;
-  int bind = !tm->cs_synth && (!bam_wrapper(tm) || tm->rest_idx >= 0 || fixed_boxed_wrapper);
+  int fixed_boxed_wrapper = boxed_src && bam_poly_wrapper(c, tm->idx) &&
+                           cplan_bam_string_guard(c, site, tm->idx) >= 0;
+  int bind = !tm->cs_synth && (!bam_is_wrapper(c, tm->idx) || tm->rest_idx >= 0 || fixed_boxed_wrapper);
   int nreq = 0, nfixed = 0;
   for (int k = shift; k < np && bind; k++) {
     if (k == tm->rest_idx || k == tm->kwrest_idx) continue;
@@ -34131,7 +34113,7 @@ int emit_method_tramp_fn(Compiler *c, Scope *tm, int shift, const char *fname,
      CRuby raises ArgumentError), as the direct `.call` route refuses it;
      a unary wrapper has none (its own args pass through unlisted) and is
      not judged. */
-  if (bam_binop_wrapper(tm)) {
+  if (bam_binop_wrapper(c, tm->idx)) {
     buf_puts(pb, "  if (argc < 1) ");
     emit_arity_raise(pb, "argc", 1, 2, NULL);
     buf_puts(pb, ";\n");

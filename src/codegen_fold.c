@@ -8555,8 +8555,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
            TypeError where the builtin reads it -- the coercion one for an
            operator's operand (`10 + nil`), the conversion one for another
            argument -- not a refusal of the program */
-        else if (oint_kind(pt) && node_may_be_nil(c, provided) && m->name && !strncmp(m->name, "__bam_", 6) &&
-                 m->pnames[idx] && !strncmp(m->pnames[idx], "__bam_a", 7)) {
+        else if (oint_kind(pt) && node_may_be_nil(c, provided) && bam_is_wrapper(c, m->idx) && idx >= 1) {
           int binop_wrap = idx == 1 && m->nparams == 2 && bam_wrapper_is_operator(c, m);
           emit_oint_unwrap_ck(c, provided, pt, binop_wrap ? g_ck_opnd : NULL, out);
         }
@@ -11474,7 +11473,7 @@ static void emit_arity_presence(Compiler *c, const Scope *m) {
    (a splat, a gather), the C expression `given`, against `m`'s positional
    parameters -- keywords apart, and named in the message as CRuby names
    them. */
-static int bam_variadic_kernel(const NodeTable *nt, const Scope *m);
+static int bam_variadic_kernel(const Compiler *c, const Scope *m);
 static void emit_positional_count_check(Compiler *c, Scope *m, const char *given) {
   int pos_required = 0, pos_params = 0;
   positional_arity(c, m, &pos_required, &pos_params);
@@ -11483,7 +11482,7 @@ static void emit_positional_count_check(Compiler *c, Scope *m, const char *given
   emit_indent(g_pre, g_indent);
   /* no upper bound where the static count has none: a rest, or a Kernel
      wrapper whose builtin takes any count (bam_variadic_kernel) */
-  int unbounded = m && (m->rest_idx >= 0 || bam_variadic_kernel(c->nt, m));
+  int unbounded = m && (m->rest_idx >= 0 || bam_variadic_kernel(c, m));
   emit_arity_presence(c, m);
   /* (an Enumerable copy's receiver slot is in `given` and in the
      parameters, and out of the count CRuby reports) */
@@ -11503,14 +11502,14 @@ static void emit_positional_count_check(Compiler *c, Scope *m, const char *given
    builtin's real arity; a call with more arguments than that is truncated
    rather than raising ArgumentError, matching the behavior before #4395;
    the UB fix (a zero-argument call reads an undefined register) still raises
-   on the shortfall. A receiver-bound wrapper is excluded -- its __bam_r is
-   the receiver, not an argument. */
-static int bam_variadic_kernel(const NodeTable *nt, const Scope *m) {
-  if (!m->name || strncmp(m->name, "__bam_", 6) != 0 || m->body < 0) return 0;
+   on the shortfall. */
+static int bam_variadic_kernel(const Compiler *c, const Scope *m) {
+  const NodeTable *nt = c->nt;
+  if (!bam_kernel_wrapper(c, m->idx) || m->body < 0) return 0;
   int bn = 0;
   const int *bb = nt_arr(nt, m->body, "body", &bn);
   if (bn < 1 || !bb || nt_kind(nt, bb[0]) != NK_CallNode) return 0;
-  if (nt_ref(nt, bb[0], "receiver") >= 0) return 0;   /* receiver-bound wrapper */
+  if (nt_ref(nt, bb[0], "receiver") >= 0) return 0;   /* (Kernel's own call, where the program defines the name) */
   const char *nm = nt_str(nt, bb[0], "name");
   if (!nm) return 0;
   return sp_streq(nm, "puts") || sp_streq(nm, "print") || sp_streq(nm, "p") ||
@@ -11609,7 +11608,7 @@ int arity_count_error(Compiler *c, Scope *m, int given, char *msg, size_t n) {
   }
   /* With a rest there is no upper bound: `def f(a, *r)` called bare ran the
      body with a padded a. */
-  int over = m->rest_idx < 0 && given > nfixed && !bam_variadic_kernel(c->nt, m);
+  int over = m->rest_idx < 0 && given > nfixed && !bam_variadic_kernel(c, m);
   if (!over && given >= nreq) return 0;
   if (given == 0 && method_is_sym_proc(c, m)) {
     snprintf(msg, n, "no receiver given");

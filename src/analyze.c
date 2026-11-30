@@ -12159,6 +12159,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
       nt_node_set_ref(nt, kdef, "parameters", kparams);
       nt_node_set_ref(nt, kdef, "body", kbody);
       nt_node_set_str(nt, kdef, "bam_sym", ksym);   /* the Method's name */
+      nt_node_set_int(nt, kdef, "bam_kind", BAM_KIND_KERNEL);
       /* its #owner, Kernel's (a class's const_get is Module's, which the
          facts do not list) */
       const char *kown = kcls < 0 ? builtin_function_owner(ksym) : NULL;
@@ -12253,7 +12254,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     /* A boxed receiver is not a C pointer the Method's self slot can carry:
        the wrapper takes it inside a one-element array instead,
        `def __bam_<id>(__bam_r, ...) = __bam_r[0].<sym>(...)`, and the call
-       goes through the poly dispatch (codegen boxes the self, bam_poly).
+       goes through the poly dispatch (codegen boxes the self, BAM_KIND_POLY).
        Under promote an Integer, a Bignum's too, may be boxed though it
        infers as Integer here: a plain wrapper had no self slot for it, and
        binding raised NoMethodError naming the wrapper. A Float takes the
@@ -12402,7 +12403,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     nt_node_set_str(nt, def, "name", wname);
     nt_node_set_ref(nt, def, "parameters", params);
     nt_node_set_ref(nt, def, "body", body);
-    if (poly_self) nt_node_set_int(nt, def, "bam_poly", 1);
+    nt_node_set_int(nt, def, "bam_kind", poly_self ? BAM_KIND_POLY : BAM_KIND_RECV);
     if (main_sg) nt_node_set_int(nt, def, "bam_main_sg", 1);   /* (bam_main_singleton) */
     /* a boxed value's class may lack sym: the bind asks it (codegen) */
     if (poly_self && rt == TY_POLY && bam_poly_may_lack(c, sym)) nt_node_set_int(nt, def, "bam_may_lack", 1);
@@ -12512,11 +12513,12 @@ static int desugar_missing_method_obj(Compiler *c) {
     if (!sym || !sym[0] || strlen(sym) > 200) continue;
     if (recv >= 0) rt = infer_type(c, recv);
     else if (sc >= 0 && c->scopes[sc].class_id >= 0 && !c->scopes[sc].is_cmethod) rt = ty_object(c->scopes[sc].class_id);
-    if (strncmp(sym, "__bam_", 6) == 0) {
-      int an = 0;
-      const int *av = call_args(nt, id, &an);
-      sym = an == 1 ? nt_str(nt, av[0], "bam_sym") : NULL;
-      if (!sym || !is_string_boxed_reader(sym)) continue;
+    int an = 0;
+    const int *av = call_args(nt, id, &an);
+    const char *captured = an == 1 ? nt_str(nt, av[0], "bam_sym") : NULL;   /* (a Method wrapper's symbol names the builtin) */
+    if (captured) {
+      sym = captured;
+      if (!is_string_boxed_reader(sym)) continue;
       if (rt == TY_STRING || rt == TY_STRBUF || rt == TY_POLY) k = comp_core_class(c, CORE_STRING);
     } else if (ty_is_object(rt)) {
       int cls = ty_object_class(rt);
@@ -45590,7 +45592,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
       if (s->kwrest_idx >= 0) {
         const Scope *caller = comp_scope_of(c, id);
         if (s->entry == ENTRY_TABLE && s->class_id == comp_core_class(c, CORE_STRING) &&
-            is_string_boxed_reader(cnm) && caller && nt_int(nt, caller->def_node, "bam_poly", 0)) {
+            is_string_boxed_reader(cnm) && caller && bam_poly_wrapper(c, caller->idx)) {
           /* The String entry gathers arbitrary counts. Keep that route
              for the other counts, and keep the fixed builtin arms for
              other receivers of the boxed Method wrapper. */
@@ -46476,22 +46478,6 @@ static void split_kwsplat_calls(Compiler *c, int from) {
   free(al.new_); free(al.old_); anh_free(&al.gated);
   free(spar);
   comp_grow_node_arrays(c);
-}
-
-/* Whether a synthesized `__bam_N` wrapper binds a RECEIVER in its first
-   parameter (`def __bam_N(__bam_r, ...) = __bam_r.sym(...)`), as opposed to
-   the receiverless Kernel wrapper (`def __bam_N(__bam_r, ...) = Integer(__bam_r, ...)`)
-   whose first parameter is an ordinary argument. */
-static int bam_wrapper_binds_receiver(Compiler *c, Scope *sc) {
-  const NodeTable *nt = c->nt;
-  if (!sc->name || strncmp(sc->name, "__bam_", 6) != 0 || sc->body < 0) return 0;
-  int n = 0; const int *st = nt_arr(nt, sc->body, "body", &n);
-  if (n != 1 || nt_kind(nt, st[0]) != NK_CallNode) return 0;
-  int recv = nt_ref(nt, st[0], "receiver");
-  if (recv < 0) return 0;
-  NodeKind rk = nt_kind(nt, recv);
-  const char *rnm = nt_str(nt, recv, "name");
-  return rk == NK_LocalVariableReadNode && rnm && sp_streq(rnm, "__bam_r");
 }
 
 int is_descendant(Compiler *c, int k, int anc);
@@ -54689,7 +54675,7 @@ static void an_phase_method_backstops(Compiler *c) {
          match. Widening it left the stamp describing a poly parameter that
          no call site asks for, and the Method stopped being callable at
          all. */
-      int is_bam_wrap = sc->name && strncmp(sc->name, "__bam_", 6) == 0;
+      int is_bam_wrap = bam_is_wrapper(c, sc->idx);
       for (int i = 0; i < sc->nparams; i++) {
         LocalVar *p = sc->pnames[i] ? scope_local(sc, sc->pnames[i]) : NULL;
         if (p && p->type == TY_UNKNOWN) {
@@ -55155,7 +55141,7 @@ static void an_phase_late_widen(Compiler *c, NodeTypes *promote_before) {
          would be the fuller form. A receiverless Kernel wrapper
          (`method(:String)`, `__bam_r` is its first ARGUMENT) widens with the
          rest: its poly signature is what a promote call site rides. */
-      int is_bam_recv = bam_wrapper_binds_receiver(c, sc);
+      int is_bam_recv = bam_recv_wrapper(c, sc->idx);
       for (int i = 0; i < sc->nlocals; i++) {
         /* Skip block params: they are typed by the iterated collection's
            element type (an IntArray yields int elements), and the block
@@ -55164,7 +55150,7 @@ static void an_phase_late_widen(Compiler *c, NodeTypes *promote_before) {
            and inconsistent reads (e.g. `x.even?` keeps the stale poly type
            while `x*2` sees the retyped int). Method params still widen. */
         if (sc->locals[i].is_block_param) continue;
-        if (is_bam_recv && sc->locals[i].name && sp_streq(sc->locals[i].name, "__bam_r")) continue;
+        if (is_bam_recv && sc->locals[i].name && sp_streq(sc->locals[i].name, sc->pnames[0])) continue;
         /* an unrolled define_method's loop var is its literal, emitted raw */
         if (sc->dm_subst_name && sc->locals[i].name && sp_streq(sc->locals[i].name, sc->dm_subst_name)) continue;
         if (sc->locals[i].type == TY_INT) lv_set_type(&sc->locals[i], TY_POLY);

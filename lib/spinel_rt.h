@@ -8522,59 +8522,77 @@ static sp_RbVal sp_fmt_named_ref(sp_PolyArray *a, const char *nm, char nclose, c
    expand each element of the (any-kind) array as its own argument. puts
    recurses into array elements, as CRuby does. */
 /* puts over an argument list: arrays flatten, an empty one writes nothing */
-/* One `puts` line as ONE locked stdio sequence. The emitters used to write
-   the text and the newline as two calls (fputs, then putchar), and between
-   the two another worker's puts could land: threads logging concurrently
-   produced lines glued together ("1/10/0", then an empty line). The stream
-   lock makes the pair atomic; the argument is already evaluated by the time
-   it is called, so nothing that could park a green thread runs under it. */
+/* One `puts` line as ONE stdio call, or one locked sequence of two. The
+   emitters used to write the text and the newline as two calls (fputs, then
+   putchar), and between the two another worker's puts could land: threads
+   logging concurrently produced lines glued together ("1/10/0", then an
+   empty line). A short line and its newline are one fwrite; the stream lock
+   makes the pair of a long line atomic. The argument is already evaluated
+   by the time it is called, so nothing that could park a green thread runs
+   under the lock. While STDOUT's descriptor is O_NONBLOCK, stdio is left
+   out (sp_io_stdout_put_raw): its fwrite loses bytes on EAGAIN. */
+static inline void sp_stdout_put(const char *s, size_t n, int nl) {
+  char line[256];
+  size_t put;
+  int e;
+  if (SP_UNLIKELY(sp_io_stdout_raw)) { sp_io_stdout_put_raw(s, n, nl); return; }
+  if (!nl) {
+    if (!n || (put = fwrite(s, 1, n, stdout)) == n) return;
+    e = errno;
+  }
+  else if (n < sizeof line) {
+    if (n) memcpy(line, s, n);
+    line[n] = '\n';
+    if ((put = fwrite(line, 1, n + 1, stdout)) == n + 1) return;
+    e = errno;
+  }
+  else {
+    flockfile(stdout);
+    put = fwrite(s, 1, n, stdout);
+    /* (EOF from putc: glibc did not take the newline. BSD stdio may have
+       taken it when the descriptor became O_NONBLOCK outside the runtime,
+       and sp_io_stdout_rest then writes a second one.) */
+    if (put == n && putc_unlocked('\n', stdout) != EOF) put++;
+    e = errno;
+    funlockfile(stdout);
+    if (put == n + 1) return;
+  }
+  sp_io_stdout_rest(s, n, nl, put, e);
+}
 static void sp_puts_line(const char *s) {
-  flockfile(stdout);
-  if (s) fputs(s, stdout);
-  putc_unlocked('\n', stdout);
-  funlockfile(stdout);
+  sp_stdout_put(s, s ? strlen(s) : 0, 1);
 }
 /* Kernel#p's line for an inspect result: its byte count, an embedded NUL
    too, then one newline. */
 static SP_UNUSED void sp_p_line(const char *s) {
-  flockfile(stdout);
-  if (s) fwrite(s, 1, sp_str_byte_len(s), stdout);
-  putc_unlocked('\n', stdout);
-  funlockfile(stdout);
+  sp_stdout_put(s, s ? sp_str_byte_len(s) : 0, 1);
 }
 /* Kernel#puts on a to_s result of n bytes: a trailing newline is not
    doubled. */
 static void sp_puts_bytes_line(const char *s, size_t n) {
-  flockfile(stdout);
-  if (s && n) fwrite(s, 1, n, stdout);
-  if (!s || !n || s[n - 1] != '\n') putc_unlocked('\n', stdout);
-  funlockfile(stdout);
+  if (!s) n = 0;
+  sp_stdout_put(s, n, !n || s[n - 1] != '\n');
 }
 /* Kernel#puts on a C string (a to_s result): a trailing newline is not
    doubled. */
 static void sp_puts_cstr_line(const char *s) {
-  flockfile(stdout);
-  if (s) fputs(s, stdout);
-  if (!s || !*s || s[strlen(s) - 1] != '\n') putc_unlocked('\n', stdout);
-  funlockfile(stdout);
+  size_t n = s ? strlen(s) : 0;
+  sp_stdout_put(s, n, !n || s[n - 1] != '\n');
 }
 /* The same for a String value, sized by its header length so an embedded NUL
    is written. Reads s[-1], so it takes codegen-emitted Strings only. */
 static void sp_puts_str_line(const char *s) {
-  size_t n = sp_str_byte_len(s);
-  flockfile(stdout);
-  if (s) fwrite(s, 1, n, stdout);
-  if (!n || s[n - 1] != '\n') putc_unlocked('\n', stdout);
-  funlockfile(stdout);
+  size_t n = s ? sp_str_byte_len(s) : 0;
+  sp_stdout_put(s, n, !n || s[n - 1] != '\n');
 }
 /* Kernel#print on a String value: every byte, an embedded NUL too. */
 static void sp_print_str_bin(const char *s) {
-  if (s) fwrite(s, 1, sp_str_byte_len(s), stdout);
+  if (s) sp_stdout_put(s, sp_str_byte_len(s), 0);
 }
 static void sp_poly_print(sp_RbVal v) {
   if (sp_rbval_is_string(v)) { sp_print_str_bin(sp_rbval_string_bytes(v)); return; }
   const char *s = sp_poly_to_s(v);
-  if (s) fputs(s, stdout);
+  if (s) sp_stdout_put(s, strlen(s), 0);
 }
 void sp_puts_elems(sp_RbVal a);
 /* `puts *arr`: an empty array is a bare `puts` */

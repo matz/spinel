@@ -611,13 +611,13 @@ void sp_poly_puts(sp_RbVal v)
 {
   switch (v.tag) {
     case SP_TAG_INT: printf("%lld\n", (long long)v.v.i); break;
-    case SP_TAG_FLT: { fputs(sp_float_to_s(v.v.f), stdout); putchar('\n'); break; }
+    case SP_TAG_FLT: sp_puts_line(sp_float_to_s(v.v.f)); break;
     case SP_TAG_BOOL: puts(v.v.b ? "true" : "false"); break;
     case SP_TAG_NIL: putchar('\n'); break;
-    case SP_TAG_SYM: { const char *_ss = sp_sym_to_s((sp_sym)v.v.i); fputs(_ss, stdout); putchar('\n'); break; }
-    case SP_TAG_ENCODING: { const char *_es = v.v.s ? v.v.s : sp_str_empty; fputs(_es, stdout); putchar('\n'); break; }
-    case SP_TAG_CLASS: { fputs(sp_class_val_user(v, sp_class_user_to_s_fn), stdout); putchar('\n'); break; }
-    case SP_TAG_BIGINT: { const char *_bs = sp_bigint_to_s((sp_Bigint *)v.v.p); if (_bs) fputs(_bs, stdout); putchar('\n'); break; }
+    case SP_TAG_SYM: sp_puts_line(sp_sym_to_s((sp_sym)v.v.i)); break;
+    case SP_TAG_ENCODING: sp_puts_line(v.v.s ? v.v.s : sp_str_empty); break;
+    case SP_TAG_CLASS: sp_puts_line(sp_class_val_user(v, sp_class_user_to_s_fn)); break;
+    case SP_TAG_BIGINT: sp_puts_line(sp_bigint_to_s((sp_Bigint *)v.v.p)); break;
     case SP_TAG_OBJ: {
       /* MRI's `puts arr` iterates an Array, printing one element per
          line (using to_s on each); a non-Array OBJ falls back to
@@ -641,7 +641,7 @@ void sp_poly_puts(sp_RbVal v)
         case SP_BUILTIN_FLT_ARRAY: {
           sp_FloatArray *_a = (sp_FloatArray *)v.v.p;
           for (sp_int _i = 0; _i < _a->len; _i++) {
-            fputs(sp_float_opt_to_s(sp_FloatArray_oget(_a, _i)), stdout); putchar('\n');
+            sp_puts_line(sp_float_opt_to_s(sp_FloatArray_oget(_a, _i)));
           }
           break;
         }
@@ -649,12 +649,7 @@ void sp_poly_puts(sp_RbVal v)
           sp_StrArray *_a = (sp_StrArray *)v.v.p;
           for (sp_int _i = 0; _i < _a->len; _i++) {
             const char *_s = SP_SEB(_a->data[_i]);
-            if (_s) {
-              size_t _n = sp_str_byte_len(_s);
-              fwrite(_s, 1, _n, stdout);
-              if (!_n || _s[_n - 1] != '\n') putchar('\n');
-            }
-            else putchar('\n');
+            sp_puts_str_line(_s);
           }
           break;
         }
@@ -662,21 +657,21 @@ void sp_poly_puts(sp_RbVal v)
           sp_IntArray *_a = (sp_IntArray *)v.v.p;
           for (sp_int _i = 0; _i < _a->len; _i++) {
             const char *_s = sp_sym_to_s((sp_sym)_a->data[_a->start + _i]);
-            fputs(_s, stdout); putchar('\n');
+            sp_puts_line(_s);
           }
           break;
         }
-        case SP_BUILTIN_RANGE: puts(sp_range_str(*(sp_Range *)v.v.p)); break;
-        case SP_BUILTIN_FLOAT_RANGE: puts(sp_frange_inspect(*(sp_FloatRange *)v.v.p)); break;
-        case SP_BUILTIN_STR_RANGE: puts(sp_srange_to_s(sp_srange_value(v.v.p))); break;
+        case SP_BUILTIN_RANGE: sp_puts_line(sp_range_str(*(sp_Range *)v.v.p)); break;
+        case SP_BUILTIN_FLOAT_RANGE: sp_puts_line(sp_frange_inspect(*(sp_FloatRange *)v.v.p)); break;
+        case SP_BUILTIN_STR_RANGE: sp_puts_line(sp_srange_to_s(sp_srange_value(v.v.p))); break;
         /* a Time subclass instance, boxed as its Time, shows through its
            class's to_s (an override of its own included) */
         case SP_BUILTIN_TIME: sp_puts_str_line(sp_poly_time_display(v, 0, NULL)); break;
         case SP_BUILTIN_STRBUF: sp_puts_str_line(sp_String_cstr((sp_String *)v.v.p)); break;
-        case SP_BUILTIN_COMPLEX: puts(sp_complex_to_s(*(sp_Complex *)v.v.p)); break;
-        case SP_BUILTIN_RATIONAL: puts(sp_rational_to_s(*(sp_Rational *)v.v.p)); break;
-        case SP_BUILTIN_BIG_RATIONAL: puts(sp_brat_to_s((sp_BigRational *)v.v.p)); break;
-        case SP_BUILTIN_REGEX: puts(sp_re_to_s_str(v.v.p)); break;
+        case SP_BUILTIN_COMPLEX: sp_puts_line(sp_complex_to_s(*(sp_Complex *)v.v.p)); break;
+        case SP_BUILTIN_RATIONAL: sp_puts_line(sp_rational_to_s(*(sp_Rational *)v.v.p)); break;
+        case SP_BUILTIN_BIG_RATIONAL: sp_puts_line(sp_brat_to_s((sp_BigRational *)v.v.p)); break;
+        case SP_BUILTIN_REGEX: sp_puts_line(sp_re_to_s_str(v.v.p)); break;
         case SP_BUILTIN_PTR_ARRAY: {   /* rows or objects, one per line like any array (#4486) */
           sp_PtrArray *_pa = (sp_PtrArray *)v.v.p;
           if (_pa) for (sp_int _i = 0; _i < _pa->len; _i++) sp_poly_puts(sp_PtrArray_elem_box(_pa, _pa->data[_i]));
@@ -697,7 +692,7 @@ void sp_poly_puts(sp_RbVal v)
            sp_poly_to_s, which dispatches the class's user #to_s (falling back to
            the default #<Name:0x..>). The bare #<Object> print skipped the user
            to_s for an object read from a collection (#3189). */
-        default: { fputs(sp_poly_to_s(v), stdout); putchar('\n'); break; }
+        default: sp_puts_line(sp_poly_to_s(v)); break;
       }
       break;
     }
@@ -9157,7 +9152,7 @@ void sp_splat_print(sp_RbVal a) {
     }
     size_t sn = 0;
     const char *s = sp_poly_to_s_bytes(v, &sn);
-    if (s && sn) { sp_io_stdout_check_frozen(); fwrite(s, 1, sn, stdout); }
+    if (s && sn) { sp_io_stdout_check_frozen(); sp_stdout_put(s, sn, 0); }
   }
 }
 

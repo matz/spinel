@@ -702,6 +702,9 @@ void sp_main_stack_run(void (*body)(void)) {
      is what is set, once, before the program's first write and its first
      thread. A file or a pipe keeps the buffer stdio gives it. */
   if (isatty(1)) setvbuf(stdout, NULL, _IONBF, 0);
+  /* ... and so is STDOUT on a descriptor that came O_NONBLOCK */
+  { extern void sp_io_stdout_nb_note(void);
+    sp_io_stdout_nb_note(); }
   /* a closed fd 0 reads as the end of an empty pipe, as CRuby's
      fill_standard_fds makes it, and the program's first open does not take it */
   {

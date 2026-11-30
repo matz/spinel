@@ -17083,7 +17083,7 @@ static int desugar_once_block_next(Compiler *c) {
       nt_node_set_ref(nt, h, "block", -1);
       nt_node_set_ref(nt, id, "receiver", h);
       nt_node_set_int(nt, blk, "next_wrapped", 1);
-      comp_stamp_new_scope(c, base, c->nscope[id]);
+      comp_stamp_scope_from(c, base, id);
       changed = 1;
       continue;
     }
@@ -17111,7 +17111,7 @@ static int desugar_once_block_next(Compiler *c) {
     nt_node_set_ref(nt, blk, "body", outer);
     nt_node_set_int(nt, blk, "next_wrapped", 1);
 
-    comp_stamp_new_scope(c, base, c->nscope[id]);
+    comp_stamp_scope_from(c, base, id);
     changed = 1;
   }
   return changed;
@@ -17730,7 +17730,7 @@ int desugar_block_capture_wrap(Compiler *c) {
     nt_node_set_ref(nt, blk, "body", nbody);
     nt_node_set_int(nt, blk, "cap_wrapped", 1);
 
-    comp_stamp_new_scope(c, base, c->nscope[id]);
+    comp_stamp_scope_from(c, base, id);
     changed = 1;
   }
   return changed;
@@ -18078,7 +18078,7 @@ int desugar_dir_surface(Compiler *c) {
       nt_node_set_ref(nt, id, "receiver", fparen);
       nt_node_set_ref(nt, id, "arguments", -1);
       nt_node_set_ref(nt, id, "block", -1);
-      comp_stamp_new_scope(c, base, c->nscope[id]);
+      comp_stamp_scope_from(c, base, id);
       { Scope *sc = comp_scope_of(c, id);
         LocalVar *lv = sc ? scope_local_intern(sc, fnm) : NULL;
         if (lv) lv->is_block_param = 1; }
@@ -18194,7 +18194,7 @@ int desugar_dir_surface(Compiler *c) {
       nt_node_set_ref(nt, id, "receiver", pr);
       nt_node_set_ref(nt, id, "arguments", -1);
       nt_node_set_ref(nt, id, "block", -1);
-      comp_stamp_new_scope(c, base, c->nscope[id]);
+      comp_stamp_scope_from(c, base, id);
       changed = 1; continue;
     }
     /* a foreach/each_child given &b becomes entries/children (an Array, as
@@ -25053,7 +25053,7 @@ int desugar_io_console_modes(Compiler *c) {
       nt_node_set_ref(nt, id, "receiver", opar);
       nt_node_set_ref(nt, id, "arguments", -1);
       nt_node_set_ref(nt, id, "block", -1);
-      comp_stamp_new_scope(c, base, c->nscope[id]);
+      comp_stamp_scope_from(c, base, id);
       changed = 1;
       continue;
     }

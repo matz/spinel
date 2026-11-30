@@ -30633,6 +30633,14 @@ static int mm_chain_at(Compiler *c, int mi, int hops) {
 int mm_chain(Compiler *c, int mi) {
   return mi >= 0 && mi < c->nscopes ? mm_chain_at(c, mi, 0) : 0;
 }
+/* May bare call id's self be an instance of class cls: the class of the method it is in (or of an instance_eval
+   block's receiver, ie_receiverless_self_class_of) is cls or above it, a module, which any class may include, or
+   unknown? */
+static int mm_bare_self_may_be(Compiler *c, int id, int cls) {
+  if (!nt_vcall(c->nt, id)) return 0;
+  int base = ie_receiverless_self_class_of(c, id);
+  return base < 0 || base >= c->nclasses || base == cls || comp_class_is_module(c, &c->classes[base]) || is_descendant(c, cls, base);
+}
 int mm_made_after_a_call(Compiler *c, const char *name, int own, int cls) {
   int def = c->scopes[own].def_node;
   if (def < 0 || elab_body_def(c, def) >= 0 || elab_point_may(c, def) || elab_point_partial(c, def)) return 0;
@@ -30640,7 +30648,8 @@ int mm_made_after_a_call(Compiler *c, const char *name, int own, int cls) {
   if (d.region < 0 || !elab_class_live_at(c, cls, 0, d)) return 0;
   for (int id = an_calls_named_first(c, name); id >= 0; id = an_calls_named_next(id)) {
     ElabWindow w;
-    if (elab_call_window(c, id, &w) == ELAB_YES && !w.never && elab_cmp(d, w.from) == PROG_AFTER) return 1;
+    if (mm_bare_self_may_be(c, id, cls) && elab_call_window(c, id, &w) == ELAB_YES && !w.never && elab_cmp(d, w.from) == PROG_AFTER)
+      return 1;
   }
   return 0;
 }

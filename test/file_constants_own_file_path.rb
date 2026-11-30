@@ -1,6 +1,5 @@
-# spinel: not-cruby -- CRuby returns the builtin File's 0 for IO::RDONLY here; Spinel leaves IO::X as written beside a File class of the program's own, and the read raises NameError
-# An IO::X read beside `class App::File` does not return that class's
-# constant.
+# An IO::X read beside `class App::File` returns the builtin's
+# constant, as File::Constants is IO's.
 module App; end
 class App::File
   RDONLY = 99

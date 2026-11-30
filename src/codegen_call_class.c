@@ -1102,7 +1102,7 @@ static const char *scope_self_cls_text(Compiler *c, const Scope *s, char *buf, s
    reads (Process::WNOHANG, Math::PI, Process::Status): the C test in buf, 1
    or the platform's (Process::RLIMIT_NOFILE); NULL for another name. OWN,
    the `false` form, takes File's three separators alone in File (its flags
-   are File::Constants') and skips Math's in a class that includes Math. A
+   are File::Constants'), IO's SEEK_* and event masks alone in IO, and skips Math's in a class that includes Math. A
    program class the receiver resolves to (CLS) with another name, such as
    Foo::Process, takes Math's alone, when its chain includes Math. */
 static const char *builtin_const_defined_text(Compiler *c, int recv, int cls, const char *nm, int own, char *buf, size_t size) {
@@ -1130,7 +1130,9 @@ static const char *builtin_const_defined_text(Compiler *c, int recv, int cls, co
   int yes = builtin_class_id(q) != 0 || is_builtin_class_name(q) || is_builtin_module_name(q);
   if (!yes && builtin_scoped_const_type(c, own && !sp_streq(rn, "Math") ? -1 : recv, rn, nm) != TY_UNKNOWN)
     yes = !(own && sp_streq(rn, "File") && !sp_streq(nm, "SEPARATOR") && !sp_streq(nm, "PATH_SEPARATOR") &&
-            !sp_streq(nm, "ALT_SEPARATOR"));
+            !sp_streq(nm, "ALT_SEPARATOR")) &&
+          !(own && sp_streq(rn, "IO") && !(strncmp(nm, "SEEK_", 5) == 0 || sp_streq(nm, "READABLE") ||
+                                           sp_streq(nm, "PRIORITY") || sp_streq(nm, "WRITABLE")));
   if (!yes) return NULL;
   snprintf(buf, size, "1");
   return buf;
@@ -1792,8 +1794,8 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     /* const_get(name, false) searches only the receiver's own constants */
     int cg_own = 0;
     int cg_rk = cg_qm ? const_get_recv_class_for(c, id, recv, cg_qm) : CG_NONE;
-    if (cg_qm && argc >= 2 && nt_kind(nt, argv[1]) == NK_FalseNode) {
-      if (cg_rk != CG_NONE && !const_owned_by_class(c, cg_rk, cg_qm)) cg_own = 1;
+    if (cg_qm && const_get_own_arg(c, recv, argv, argc, cg_qm, cg_rk)) {
+      if (cg_rk != CG_NONE && !const_owned_by_class(c, cg_rk, cg_qm) && !builtin_io_const_own(c, recv, cg_qm)) cg_own = 1;
     }
     /* A receiver known only at run time (a local, a parameter) searches the
        module it holds, not Object: switch on its class id over every module
@@ -2034,13 +2036,14 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       int yes = const_defined_from(c, cd_rk, qm) && !const_defined_basic_object_misses(c, recv, qm);
       /* const_defined?(name, false) restricts the search to the receiver's own
          constants, so an inherited one does not count (#3762) */
-      if (yes && argc >= 2 && nt_kind(nt, argv[1]) == NK_FalseNode) {
+      int cd_own = argc >= 2 && (nt_kind(nt, argv[1]) == NK_FalseNode || nt_kind(nt, argv[1]) == NK_NilNode);
+      if (yes && cd_own) {
         if (cd_rk != CG_NONE && !const_defined_own(c, cd_rk, qm)) yes = 0;
       }
       /* a constant not assigned yet is not defined: asked at run time */
       LocalVar *cd_lv = const_defined_slot(c, cd_rk, qm);
       char bt[160];
-      const char *bcd = yes ? NULL : builtin_const_defined_text(c, recv, cd_rk, qm, argc >= 2 && nt_kind(nt, argv[1]) == NK_FalseNode, bt, sizeof bt);
+      const char *bcd = yes ? NULL : builtin_const_defined_text(c, recv, cd_rk, qm, cd_own, bt, sizeof bt);
       if (yes && const_has_flag(cd_lv)) buf_printf(b, "cst_%s__set", cd_lv->name);
       else if (bcd) buf_puts(b, bcd);
       else buf_printf(b, "%d", yes);

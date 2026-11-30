@@ -7863,8 +7863,8 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
     /* const_get(name, false) searches only the receiver's own constants, so an
        inherited one is a NameError, not that constant's type (#3762) */
     int cg_rk = cgn ? const_get_recv_class_for(c, id, recv, cgn) : CG_NONE;
-    if (cgn && argc >= 2 && nt_kind(nt, argv[1]) == NK_FalseNode) {
-      if (cg_rk != CG_NONE && !const_owned_by_class(c, cg_rk, cgn)) { *out = TY_POLY; return 1; }
+    if (cgn && const_get_own_arg(c, recv, argv, argc, cgn, cg_rk)) {
+      if (cg_rk != CG_NONE && !const_owned_by_class(c, cg_rk, cgn) && !builtin_io_const_own(c, recv, cgn)) { *out = TY_POLY; return 1; }
     }
     /* a CLASS or module name answers the class object itself (#3969) --
        unless a value constant of that leaf is the receiver's own */
@@ -11219,6 +11219,44 @@ static TyKind super_target_ret(Compiler *c, Scope *s, int mi, int id) {
    (Float::INFINITY, File::SEPARATOR, Process::WNOHANG), PAR_ID the parent
    node (Math's PI through a program class that includes Math); TY_UNKNOWN
    for a name the compiler does not read there. */
+/* Is the IO or File that constant reference PAR_ID has as its name the
+   builtin class (a top-level `class IO` reopens the builtin)? A program
+   class App::IO has the leaf and is its own class. With PAR_ID -1 the
+   caller passes the builtin's name itself. */
+int builtin_io_par(Compiler *c, int par_id) {
+  if (par_id < 0) return 1;
+  const char *rn = nt_is_const_ref_kind(nt_kind(c->nt, par_id)) ? nt_str(c->nt, par_id, "name") : NULL;
+  if (!rn || !is_io_class_name(rn)) return 0;
+  int k = const_node_class_index(c, par_id);
+  const char *kn = k >= 0 ? class_ruby_name(c, k) : NULL;
+  return !kn || sp_streq(kn, rn);
+}
+/* The receiver of a const_get or const_defined? call when it is the builtin
+   IO or File, NULL for another */
+static const char *io_const_recv_name(Compiler *c, int recv) {
+  return recv >= 0 && builtin_io_par(c, recv) ? nt_str(c->nt, recv, "name") : NULL;
+}
+/* Is builtin constant NM defined on the IO or File receiver RECV itself,
+   not inherited from File::Constants or IO: File's three separators in
+   File, IO's SEEK_* and event masks in IO? The own-only lookup (false or
+   nil) finds these on the receiver itself. */
+int builtin_io_const_own(Compiler *c, int recv, const char *nm) {
+  const char *rn = io_const_recv_name(c, recv);
+  if (!rn || !nm || builtin_scoped_const_type(c, -1, "File", nm) == TY_UNKNOWN) return 0;
+  if (sp_streq(nm, "SEPARATOR") || sp_streq(nm, "PATH_SEPARATOR") || sp_streq(nm, "ALT_SEPARATOR"))
+    return sp_streq(rn, "File");
+  return sp_streq(rn, "IO") && (strncmp(nm, "SEEK_", 5) == 0 || sp_streq(nm, "READABLE") ||
+                                sp_streq(nm, "PRIORITY") || sp_streq(nm, "WRITABLE"));
+}
+/* Is const_get's second argument the own-only lookup of NM: `false`, or
+   `nil` for a program class (RK) and for the builtin IO and File? A
+   qualified NM ("B::C") with `nil` is resolved segment by segment as before. */
+int const_get_own_arg(Compiler *c, int recv, const int *argv, int argc, const char *nm, int rk) {
+  NodeKind k = argc >= 2 ? nt_kind(c->nt, argv[1]) : NK_TrueNode;
+  if (k != NK_NilNode) return k == NK_FalseNode;
+  if (!nm || strstr(nm, "::")) return 0;
+  return (rk >= 0 && !c->classes[rk].is_builtin_const) || io_const_recv_name(c, recv) != NULL;
+}
 TyKind builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, const char *nm) {
   if (par_nm && sp_streq(par_nm, "Float")) {
     if (nm && (sp_streq(nm, "MAX") || sp_streq(nm, "MIN") || sp_streq(nm, "EPSILON") ||
@@ -11243,9 +11281,12 @@ TyKind builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, co
     if (sp_streq(nm, "UNICODE_VERSION")) return TY_STRING;
     if (encoding_const_name(nm) || sp_streq(nm, "UTF8")) return TY_POLY;
   }
-  if (par_nm && sp_streq(par_nm, "File")) {
-    if (nm && (sp_streq(nm, "SEPARATOR") || sp_streq(nm, "PATH_SEPARATOR") ||
-               sp_streq(nm, "ALT_SEPARATOR"))) return TY_STRING;
+  int io_par = par_nm && is_io_class_name(par_nm) && builtin_io_par(c, par_id);
+  if (io_par && sp_streq(par_nm, "File") && nm &&
+      (sp_streq(nm, "SEPARATOR") || sp_streq(nm, "PATH_SEPARATOR") || sp_streq(nm, "ALT_SEPARATOR")))
+    return TY_STRING;
+  /* File::Constants' names, which IO includes and File inherits */
+  if (io_par) {
     if (nm && (sp_streq(nm, "RDONLY") || sp_streq(nm, "WRONLY") || sp_streq(nm, "RDWR") ||
                sp_streq(nm, "CREAT") || sp_streq(nm, "EXCL") || sp_streq(nm, "TRUNC") ||
                sp_streq(nm, "APPEND") || sp_streq(nm, "NONBLOCK") || sp_streq(nm, "BINARY") ||
@@ -11259,10 +11300,13 @@ TyKind builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, co
                sp_streq(nm, "FNM_SHORTNAME")))
       return TY_INT;   /* File.fnmatch's flags */
   }
-  if (par_nm && (is_io_class_name(par_nm))) {
+  if (io_par) {
     /* IO#seek whence constants (File inherits them from IO) */
     if (nm && (sp_streq(nm, "SEEK_SET") || sp_streq(nm, "SEEK_CUR") ||
                sp_streq(nm, "SEEK_END"))) return TY_INT;
+    /* IO#wait's event masks */
+    if (nm && (sp_streq(nm, "READABLE") || sp_streq(nm, "PRIORITY") ||
+               sp_streq(nm, "WRITABLE"))) return TY_INT;
     /* the null device, IO's and File's through it (the codegen arm) */
     if (nm && sp_streq(nm, "NULL")) return TY_STRING;
   }

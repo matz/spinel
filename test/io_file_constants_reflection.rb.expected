@@ -1,0 +1,27 @@
+true
+true
+8
+true
+false
+true
+false
+[1, 2, 4]
+[1, 4]
+4
+true
+false
+false
+false
+uninitialized constant IO::RDONLY
+0
+1
+"/"
+uninitialized constant File::RDONLY
+1
+2
+4
+0
+"/"
+uninitialized constant IO::RDONLY
+uninitialized constant File::RDONLY
+uninitialized constant File::SEEK_SET

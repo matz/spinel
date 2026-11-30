@@ -26016,8 +26016,9 @@ static int emit_bare_vis_raise(Compiler *c, int id, Buf *b) {
    that reads self answers it, but the def's lowering passes no self yet
    (#12845 is to give it the caller's), so for the self this code is made
    for, unless it is main or has a method of its own of the name (which the
-   call's arms take), the call raises NotImplementedError where it runs
-   instead of answering with main's self. */
+   call's arms take), the call raises NotImplementedError where it runs,
+   after its arguments as CRuby runs them (emit_raise_operands), instead of
+   answering with main's self. */
 static int emit_top_self_gap(Compiler *c, int id, Buf *b) {
   if (!cplan_top_self_raises(c, id)) return 0;
   const char *nm = nt_str(c->nt, id, "name");
@@ -26027,8 +26028,13 @@ static int emit_top_self_gap(Compiler *c, int id, Buf *b) {
   }
   else if (self == BARE_SELF_MAIN || (self != BARE_SELF_ANY && cplan_bare_lookup(c, id, self).kind != BA_TOP))
     return 0;
-  buf_printf(b, "(sp_raise_cls(\"NotImplementedError\", \"%s: a top-level def that reads self, called with another self "
-                "than main, is not supported\")", nm);
+  Buf ops; memset(&ops, 0, sizeof ops);
+  emit_raise_operands(c, id, 0, 0, &ops);
+  buf_puts(b, "(sp_raise_cls(\"NotImplementedError\", ");
+  if (ops.len > 0) { buf_puts(b, "({ "); buf_puts(b, ops.p); }
+  free(ops.p);
+  buf_printf(b, "\"%s: a top-level def that reads self, called with another self than main, is not supported\"", nm);
+  buf_puts(b, ops.len > 0 ? "; }))" : ")");
   emit_raise_placeholder(c, id, b);
   return 1;
 }

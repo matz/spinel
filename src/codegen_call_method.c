@@ -1235,6 +1235,69 @@ static CplanClassArm *capture_self_cls_arms(Compiler *c, int mn, int umi, const 
   *na = kept;
   return arms;
 }
+/* Method#owner of a Method made on a class value the program holds in a
+   variable (`model.method(:primary_key)`), or on a boxed receiver (model an
+   element of an Array of classes, an object whose class only the run time
+   knows): the maker bound no method, and kept the class
+   (sp_bm_set_self_class) or the boxed receiver in its self's one-element
+   holder (sp_bm_set_held), so the receiver picks the owner at run time. A
+   class value on the class side, among the classes of the program with a
+   class method of the name (call_target on the class side, no site: the
+   maker keeps its own plan), each arm the owner the method's facts name
+   (emit_method_owner_class: a module an extend gave it, the class's own
+   singleton class where it defines the method itself), NameError for a
+   class with none, as its `method` would have raised; an instance of a
+   class of the program on the instance side through the arms the plan
+   gives the capture (cplan_capture_class_arms: a def's owner, an accessor's
+   class). A version entry among the arms leaves the call as it was (0): its
+   owner is a run-time test of its cells. A receiver that is neither (a
+   builtin's) raises NotImplementedError: its owner is a class no fact names.
+   1 when emitted. */
+static int emit_method_owner_runtime_recv(Compiler *c, int mn, int target, int recv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int mrecv = mn >= 0 ? nt_ref(nt, mn, "receiver") : -1;
+  /* (the name the maker spells: a boxed receiver's is its wrapper's, which stands for the method named bam_sym) */
+  const char *sym = mn >= 0 ? method_sym_arg(c, mn) : NULL;
+  if (sym && target >= 0) sym = bam_builtin_sym(c, target, sym);
+  if (mrecv < 0 || !sym || !is_method_object_maker(nt_str(nt, mn, "name")) || is_instance_method_name(nt_str(nt, mn, "name")))
+    return 0;
+  Repr rr = repr_of(c, mrecv);
+  if (!((rr.kind == RK_STRUCT && rr.as_ty == TY_CLASS) || rr.kind == RK_BOXED)) return 0;
+  int na = 0;
+  CplanClassArm *arms = rr.kind == RK_BOXED ? cplan_capture_class_arms(c, mn, sym, &na) : NULL;
+  for (int i = 0; i < na; i++)
+    if (arms[i].kind == CP_CARM_ENTRY || (arms[i].kind == CP_CARM_METHOD && arms[i].mi < 0)) { free(arms); return 0; }
+  int tr = ++g_tmp, tv = ++g_tmp, to = ++g_tmp;
+  buf_printf(b, "({ sp_BoundMethod *_t%d = ", tr); emit_expr(c, recv, b);
+  buf_printf(b, "; SP_GC_ROOT(_t%d); sp_RbVal _t%d = _t%d->held ? sp_PolyArray_get((sp_PolyArray *)_t%d->self, 0)"
+                " : _t%d->self_kind == SP_BM_SELF_CLASS ? sp_box_class(sp_bm_self_class(_t%d)) : sp_box_nil();"
+                " sp_Class _o%d = SP_CLASS_NIL; if (_t%d.tag == SP_TAG_CLASS) { switch (sp_unbox_class(_t%d).cls_id) {",
+             tr, tv, tr, tr, tr, tr, to, tv, tv);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (comp_class_is_module(c, &c->classes[k])) continue;
+    int mi = call_target(c, -1, k, sym, CT_CMETHOD, NULL);
+    if (mi < 0) continue;
+    buf_printf(b, " case %d: _o%d = ", k, to);
+    emit_method_owner_class(c, mn, mi, 0, b);
+    buf_puts(b, "; break;");
+  }
+  buf_printf(b, " default: sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '%s' for class '%%s'\", sp_class_val_name(_t%d))); } }"
+                " else { switch (_t%d.tag == SP_TAG_OBJ ? _t%d.cls_id : -1) {", sym, tv, tv, tv);
+  for (int i = 0; i < na; i++) {
+    buf_printf(b, " case %d: _o%d = ", arms[i].cls, to);
+    if (arms[i].kind == CP_CARM_METHOD) emit_method_owner_class(c, mn, arms[i].mi, 0, b);
+    else {
+      CplanAccessor acc;
+      cplan_accessor_met(c, mn, arms[i].cls, sym, &acc);
+      buf_printf(b, "((sp_Class){%d, NULL})", acc.owner >= 0 ? acc.owner : arms[i].cls);
+    }
+    buf_puts(b, "; break;");
+  }
+  free(arms);
+  buf_printf(b, " default: sp_raise_cls(\"NotImplementedError\", \"spinel: Method#owner of a method of a builtin's, on a value "
+                "whose class is known only at run time, is not supported\"); } } _o%d; })", to);
+  return 1;
+}
 /* Method#owner (#2701). The creation site knows it: a user target's owner is its
    defining class; a builtin target's owner is the receiver's class. */
 int emit_op_method_owner(Compiler *c, const BopCtx *x, Buf *b) {
@@ -1327,6 +1390,8 @@ int emit_op_method_owner(Compiler *c, const BopCtx *x, Buf *b) {
     buf_puts(b, "); sp_class_nil_p(_o) ? "); emit_builtin_class_value(c, "Object", b); buf_puts(b, " : _o; })");
     return 1;
   }
+  /* (after the arms the facts answer: a Method made on a class value or a boxed receiver the plan gave no target) */
+  if (emit_method_owner_runtime_recv(c, mn, target, recv, b)) return 1;
   return 0;
 }
 

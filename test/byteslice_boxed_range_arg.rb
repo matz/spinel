@@ -10,3 +10,16 @@ p s.byteslice(bp, 2), s.byteslice(bp)
 p s.byteslice(bp..).encoding
 nb = [nil, "z"][ARGV.size]
 p s.byteslice(nb..), s.byteslice(nb..bp)
+
+# ...an endpoint converted by the program's to_int, which may change the
+# receiver meanwhile: the bytes are those after the conversion, as CRuby reads them
+class Idx
+  def initialize(n, grow) = (@n = n; @grow = grow)
+  def to_int = (@grow << "!"; @n)
+  def <=>(o) = @n <=> o.to_int
+end
+class Idx
+end
+t = [1, +"hello"][ARGV.size + 1]
+p t.byteslice(Idx.new(1, t)..Idx.new(3, t)), t
+p t.byteslice(Idx.new(0, t)), t

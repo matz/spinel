@@ -7136,15 +7136,22 @@ static inline int sp_poly_is_range_kind(int cls_id) {
    typed Range row does (sp_str_byteslice_range); anything else is the
    Integer form, converted as the Integer row converts it. The Integer row
    took every boxed argument before, and a Range raised its TypeError. */
-static SP_UNUSED const char *sp_str_byteslice_poly(const char *s, sp_RbVal a) {
+static SP_UNUSED const char *sp_str_byteslice_poly(sp_RbVal recv, sp_RbVal a) {
+  /* The endpoints convert first: an object endpoint's to_int is the
+     program's code, which may append to the receiver and retire the payload
+     a byte pointer taken before it would point into; the receiver is held
+     through the conversions and its bytes read after them. */
+  SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(a);
   if (a.tag == SP_TAG_OBJ && a.v.p && sp_poly_is_range_kind(a.cls_id)) {
-    SP_GC_ROOT_RBVAL(a);
     sp_RbVal lo = sp_poly_range_begin_v(a), hi = sp_poly_range_end_v(a);
+    SP_GC_ROOT_RBVAL(lo); SP_GC_ROOT_RBVAL(hi);
     int lo_none = lo.tag == SP_TAG_NIL, hi_none = hi.tag == SP_TAG_NIL;
-    return sp_str_byteslice_range(s, lo_none ? 0 : sp_poly_arg_int_chk(lo), hi_none ? 0 : sp_poly_arg_int_chk(hi),
-                                  sp_poly_range_exclude_end_p(a) != 0, lo_none, hi_none);
+    sp_int first = lo_none ? 0 : sp_poly_arg_int_chk(lo), last = hi_none ? 0 : sp_poly_arg_int_chk(hi);
+    int excl = sp_poly_range_exclude_end_p(a) != 0;
+    return sp_str_byteslice_range(sp_poly_recv_s(recv, "byteslice"), first, last, excl, lo_none, hi_none);
   }
-  return sp_str_byteslice1(s, sp_poly_arg_int_chk(a));
+  sp_int i = sp_poly_arg_int_chk(a);
+  return sp_str_byteslice1(sp_poly_recv_s(recv, "byteslice"), i);
 }
 /* `try_convert` on a class known only at run time: the argument when it
    already is one of that class, nil otherwise, which is what the typed

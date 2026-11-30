@@ -69,7 +69,8 @@ static void fx_exc_init(sp_RbVal v, int argc, sp_RbVal *argv) {
     sp_Exception *e = (sp_Exception *)v.v.p;
     int key_error = fx_exc_is(v, "KeyError");
     sp_RbVal recv_k = sp_box_sym(sp_sym_intern("receiver")), key_k = sp_box_sym(sp_sym_intern("key"));
-    if ((key_error || fx_exc_is(v, "FrozenError")) && sp_PolyPolyHash_has_key(kw, recv_k)) {
+    if ((key_error || fx_exc_is(v, "FrozenError") || fx_exc_is(v, "NameError")) &&
+        sp_PolyPolyHash_has_key(kw, recv_k)) {
       sp_gc_wb(e);
       e->xrecv = sp_PolyPolyHash_get(kw, recv_k);
       e->has_recv = 1;
@@ -115,12 +116,56 @@ static void fx_exc_init(sp_RbVal v, int argc, sp_RbVal *argv) {
     }
     return;
   }
-  /* the builtin classes with more arguments (NameError, StopIteration,
-     ...) keep them in fields that Fluxpinel does not set yet */
+  /* NameError.new(msg, name) and NoMethodError.new(msg, name, args,
+     private): the fields that #name, #args and #private_call? answer.
+     One argument too many counts from the message, as in CRuby. */
+  if (fx_exc_is(v, "NameError")) {
+    int nme = fx_exc_is(v, "NoMethodError");
+    int max = nme ? 4 : 2;
+    if (argc > max)
+      sp_raise_cls("ArgumentError",
+                   sp_sprintf("wrong number of arguments (given %d, expected 0..1)", argc - max + 1));
+    /* each call sets every field: one that the call does not give is nil,
+       and the flag false */
+    sp_Exception *ne = (sp_Exception *)v.v.p;
+    sp_gc_wb(ne);
+    ne->xname = argc >= 2 ? argv[1] : sp_box_nil();
+    if (nme) {
+      ne->xkey = argc >= 3 ? argv[2] : sp_box_nil();
+      ne->priv_call = argc >= 4 && sp_poly_truthy(argv[3]);
+    }
+    if (argc > 1) argc = 1;
+  }
+  /* UncaughtThrowError.new(tag, value, msg): the message is a format of
+     the tag (%p) */
+  if (fx_exc_is(v, "UncaughtThrowError")) {
+    if (argc < 2) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 2+)", argc));
+    sp_Exception *te = (sp_Exception *)v.v.p;
+    sp_gc_wb(te);
+    te->xkey = argv[0];
+    te->has_key = 1;
+    te->result = argv[1];
+    if (argc >= 3 && argv[2].tag != SP_TAG_NIL) {
+      const char *fmt = sp_poly_arg_str_chk(argv[2]);
+      SP_GC_ROOT_STR(fmt);
+      const char *at = strstr(fmt, "%p");
+      if (at) {
+        const char *tag = sp_poly_inspect(argv[0]);
+        SP_GC_ROOT_STR(tag);
+        const char *text = sp_sprintf("%.*s%s%s", (int)(at - fmt), fmt, tag, at + 2);
+        SP_GC_ROOT_STR(text);
+        fx_exc_set_msg(te, fx_new_string((const uint8_t *)text, strlen(text)));
+      } else {
+        fx_exc_set_msg(te, argv[2]);
+      }
+    }
+    return;
+  }
+  /* SystemCallError.new(msg, errno) makes an instance of the class of the
+     number, which Fluxpinel does not do yet; another class takes one
+     argument (the keywords are read above) */
   if (argc > 1) {
-    static const char *const more[] = { "NameError", "KeyError", "SignalException", "StopIteration",
-                                        "FrozenError", "UncaughtThrowError", "NoMatchingPatternKeyError",
-                                        "LocalJumpError", "SystemCallError", NULL };
+    static const char *const more[] = { "SystemCallError", NULL };
     for (FxClass *k = fx_class_of(v); k; k = k->super)
       for (int i = 0; more[i]; i++)
         if (!strcmp(k->name, more[i])) fx_gap(sp_sprintf("%s.new with %d arguments", k->name, argc));

@@ -831,6 +831,10 @@ static void fx_block_parts(const pm_node_t *n, const pm_constant_id_list_t **loc
   if (PM_NODE_TYPE_P(n, PM_LAMBDA_NODE)) {
     const pm_lambda_node_t *l = (const pm_lambda_node_t *)n;
     *locals = &l->locals, *params = l->parameters, *body = l->body;
+  } else if (PM_NODE_TYPE_P(n, PM_POST_EXECUTION_NODE)) {
+    /* END { }: a block with no parameter and no local of its own */
+    static const pm_constant_id_list_t none;
+    *locals = &none, *params = NULL, *body = (const pm_node_t *)((const pm_post_execution_node_t *)n)->statements;
   } else {
     const pm_block_node_t *b = (const pm_block_node_t *)n;
     *locals = &b->locals, *params = b->parameters, *body = b->body;
@@ -866,6 +870,9 @@ static sp_RbVal fx_yield_in(const FxBlock *b, int argc, sp_RbVal *argv, int stri
   const pm_node_t *params, *body;
   fx_block_parts(b->node, &locals, &params, &body);
   fx_poll();
+  /* END { }: its statements are in the scope of the statement itself, with
+     no scope of their own */
+  if (PM_NODE_TYPE_P(b->node, PM_POST_EXECUTION_NODE)) return body ? fx_eval(h, body) : sp_box_nil();
   FX_FRAME(bf, locals, self ? *self : h->self, h->cref);
   bf.definee = definee ? definee : h->definee;
   bf.singleton_defs = definee ? sdefs : h->singleton_defs;
@@ -1539,6 +1546,27 @@ static sp_int fx_at_exit_fn(void *cap, sp_int argc, sp_int *args) {
   fx_yield(&((FxProc *)cap)->b, 0, NULL);
   L.ctl = FX_CTL_NONE;
   return 0;
+}
+
+/* END { }: the block is a hook of at_exit, over the scope where the
+   statement runs. The statement registers it once, whatever times it runs
+   (in a loop, in a method called twice). */
+static sp_RbVal fx_end_block(FxFrame *f, const pm_node_t *n) {
+  static const pm_node_t **seen;
+  static int nseen, cap;
+  for (int i = 0; i < nseen; i++)
+    if (seen[i] == n) return sp_box_nil();
+  if (nseen == cap) {
+    cap = cap ? cap * 2 : 8;
+    seen = realloc(seen, sizeof *seen * (size_t)cap);
+  }
+  seen[nseen++] = n;
+  FxBlock b = { .node = n, .home = f, .serial = f->serial, .fs = f->fs, .depth = f->depth };
+  sp_RbVal pv = fx_block_proc(&b);
+  SP_GC_ROOT_RBVAL(pv);
+  sp_Proc *h = sp_proc_new((void *)fx_at_exit_fn, pv.v.p, sp_bm_cap_scan);
+  sp_at_exit_push(h);
+  return sp_box_nil();
 }
 
 /* The hook of trap: as at_exit, a Proc of the runtime whose fn yields to the
@@ -4065,6 +4093,11 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
     return fx_re_nth((int)((const pm_numbered_reference_read_node_t *)n)->number);
   case PM_BACK_REFERENCE_READ_NODE:
     return fx_re_backref(sp_sym_to_s(fx_sym(((const pm_back_reference_read_node_t *)n)->name)));
+  case PM_PRE_EXECUTION_NODE:
+    /* BEGIN { }: it ran before the first statement (fx_run_begin_blocks) */
+    return sp_box_nil();
+  case PM_POST_EXECUTION_NODE:
+    return fx_end_block(f, n);
   default:
     fx_unsupported(n, "node");
   }

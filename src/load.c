@@ -466,6 +466,18 @@ static sp_RbVal fx_eval_string(FxFrame *f, int argc, sp_RbVal *argv) {
   return fx_eval_in(f, f, src, path ? path : fx_eval_source_name(f), line, NULL);
 }
 
+/* The BEGIN blocks of a top level run first, in their order, in the scope
+   of the top level. The walk of the statements then passes them over
+   (PM_PRE_EXECUTION_NODE). */
+static void fx_run_begin_blocks(FxFrame *top, const pm_statements_node_t *stmts) {
+  for (size_t i = 0; stmts && i < stmts->body.size; i++) {
+    const pm_node_t *n = stmts->body.nodes[i];
+    if (!PM_NODE_TYPE_P(n, PM_PRE_EXECUTION_NODE)) continue;
+    const pm_pre_execution_node_t *b = (const pm_pre_execution_node_t *)n;
+    if (b->statements) fx_eval_stmts(top, b->statements);
+  }
+}
+
 /* Runs the top level of a source, as a program of its own. A return at
    its top level ends the file. The first main program sets
    TOPLEVEL_BINDING to its scope. */
@@ -482,6 +494,7 @@ static sp_RbVal fx_run_source_as(const FxSource *s, int main) {
     toplevel = 1;
     fx_const_set(L.object, sp_sym_intern("TOPLEVEL_BINDING"), fx_binding_new(&top, "<main>", 0));
   }
+  fx_run_begin_blocks(&top, prog->statements);
   sp_RbVal v = fx_eval_stmts(&top, prog->statements);
   if (L.ctl == FX_CTL_RETURN && L.ctl_target == &top) L.ctl = FX_CTL_NONE;
   return v;

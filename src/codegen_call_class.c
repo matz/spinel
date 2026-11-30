@@ -1539,6 +1539,8 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       CplanPresence pr;
       PresenceKind pk = presence_at(c, id, ci, inherit ? CT_REACH : CT_OWN, qm, &pr);
       if (pr.undef) { buf_puts(b, "FALSE"); return 1; }
+      /* an includer's Enumerable or Comparable method, public, each or <=> defined or not */
+      if (inherit && !pr.table && cplan_mixin_name(c, ci, qm)) { buf_printf(b, "%d", md_pub); return 1; }
       /* a native class's binding (`IO::Buffer#xor!`) with no def of the name is a public method of its own */
       if (c->classes[ci].is_native_class && comp_native_method_find(c, ci, qm, 0, 0) >= 0 && !pr.table) {
         int vb = refl_explicit_vis(&c->classes[ci], qm);

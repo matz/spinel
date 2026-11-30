@@ -5907,6 +5907,11 @@ int cplan_obj_responds(Compiler *c, int cid, const char *qm, int id) {
      Enumerable includer's, a Comparable's, a Struct's or a Data's
      core names (#2663) */
   if (!found && pr.implied) return 2;
+  /* ...and an includer's Enumerable or Comparable names whether or not it
+     has the `each` or `<=>` they would call: the module's methods are in
+     the class's ancestry all the same (a call of one raises for the
+     missing each or <=>) */
+  if (!found && cid >= 0 && cplan_mixin_name(c, cid, qm)) return 2;
   /* a class-gated accessor of the builtin exception the class descends from (K-055) */
   /* (a `private :key` the class declares on it is the class's own visibility word) */
   if (!found && exc_subclass_inherits_gated_acc(c, cid, qm)) return pr.vis == SP_VIS_PUBLIC ? 2 : 1;
@@ -7120,6 +7125,11 @@ static int pr_implied(Compiler *c, int cls, unsigned side, const char *name) {
       (sk == 1 || class_mixes_in(c, cls, elab_module_named(c, "Enumerable"), 0))) return 1;
   if (cm && comp_method_in_chain(c, cls, "<=>", NULL) >= 0 && class_is_comparable(c, cls)) return 1;
   return is_struct_core_name(name, sk);
+}
+/* See call_plan.h. */
+int cplan_mixin_name(Compiler *c, int cls, const char *name) {
+  if (name_is_enumerable_module_method(name) && class_mixes_in(c, cls, elab_module_named(c, "Enumerable"), 0)) return 1;
+  return is_comparable_module_method(name) && class_is_comparable(c, cls);
 }
 /* Does an undef_method of name stand on cls's chain, on the instance side (whatever builtin answers the name)? */
 static int pr_undef(Compiler *c, int cls, unsigned side, const char *name) {

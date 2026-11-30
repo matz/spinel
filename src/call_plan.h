@@ -1834,6 +1834,12 @@ int cplan_subtree_missing(Compiler *c, int id);
 /* Does any call of the program find no method where it runs
    (cplan_missing)? Asked once, then remembered. */
 int cplan_program_missing(Compiler *c);
+/* Is name one of Enumerable's methods and instance class cls an includer of
+   Enumerable, or one of Comparable's and cls an includer of Comparable,
+   whatever cls defines? The module's methods are in its ancestry then, for
+   respond_to? and method_defined?, though a call of one needs the each or
+   <=> it serves (the presence's implied names ask for that as well). */
+int cplan_mixin_name(Compiler *c, int cls, const char *name);
 /* The node value v runs last when it holds a call cplan_missing answers,
    walking v in CRuby's order for a call (the receiver, then the
    arguments left to right, into nested calls; an operator is a call too):

@@ -406,14 +406,54 @@ static int cplan_call_enforces_vis(Compiler *c, int id) {
          nt_kind(nt, recv) != NK_SelfNode;
 }
 static int object_protected_open(Compiler *c, int id);
+/* Per-node 1-byte cache of ct_enforce_flags + has_block:
+   0 = uncached; otherwise bit 2 = has_block, bits 0..1 = (0->1, CT_PUBLIC->2,
+   CT_PUBLIC|CT_PROTECTED->3). Avoids repeated nt_ref("block"/"receiver"),
+   nt_str("name"), and object_protected_open walks on every call_target ask. */
+static unsigned char ct_enf_byte(Compiler *c, int id) {
+  static unsigned char *tab;
+  static int cap, n_count, n_scopes, n_classes;
+  static const Compiler *k_c;
+  static const NodeTable *k_nt;
+  static unsigned k_ver, k_sgen, k_sc_edit, k_shape;
+  static unsigned long k_edits;
+  const NodeTable *nt = c->nt;
+  if (id < 0 || id >= nt->count) return 1;
+  unsigned sgen = comp_scope_index_gen(), shape = comp_class_shape_gen();
+  if (k_c != c || k_nt != nt || n_count != nt->count || k_ver != nt->version || k_edits != nt->edits ||
+      n_scopes != c->nscopes || n_classes != c->nclasses || k_sgen != sgen ||
+      k_sc_edit != c->scope_edit_gen || k_shape != shape) {
+    if (nt->count > cap) {
+      free(tab);
+      cap = nt->count + 256;
+      tab = sp_xmalloc((size_t)cap);
+    }
+    if (tab && nt->count > 0) memset(tab, 0, (size_t)nt->count);
+    k_c = c; k_nt = nt; n_count = nt->count; k_ver = nt->version; k_edits = nt->edits;
+    n_scopes = c->nscopes; n_classes = c->nclasses; k_sgen = sgen;
+    k_sc_edit = c->scope_edit_gen; k_shape = shape;
+  }
+  unsigned char v = tab[id];
+  if (v) return v;
+  unsigned enf = 0;
+  if (cplan_call_enforces_vis(c, id)) {
+    if (nt->nodes[id].cflags & NT_CF_VIS_ENFORCE) enf = CT_PUBLIC | CT_PROTECTED;
+    else {
+      const char *nm = nt_str(nt, id, "name");
+      enf = CT_PUBLIC | ((nm && is_public_send(nm)) || !object_protected_open(c, id) ? CT_PROTECTED : 0);
+    }
+  }
+  unsigned char code = (unsigned char)((enf == 0 ? 1u : (enf & CT_PROTECTED) ? 3u : 2u) |
+                                       (nt_ref(nt, id, "block") >= 0 ? 4u : 0u));
+  if (cplan_plain_ctx()) tab[id] = code;
+  return code;
+}
 /* The flags an enforcing call id asks with (CT_PUBLIC, and CT_PROTECTED where
    a protected owner is closed to it too), 0 for a call that enforces
    nothing */
 static unsigned ct_enforce_flags(Compiler *c, int id) {
-  if (!cplan_call_enforces_vis(c, id)) return 0;
-  if (c->nt->nodes[id].cflags & NT_CF_VIS_ENFORCE) return CT_PUBLIC | CT_PROTECTED;
-  const char *nm = nt_str(c->nt, id, "name");
-  return CT_PUBLIC | ((nm && is_public_send(nm)) || !object_protected_open(c, id) ? CT_PROTECTED : 0);
+  unsigned char code = ct_enf_byte(c, id) & 3u;
+  return code == 1u ? 0u : code == 2u ? CT_PUBLIC : (CT_PUBLIC | CT_PROTECTED);
 }
 /* See call_plan.h. A call with a block binds no entry (a yielding method is
    called through the proc form of one version), so it asks with none. */
@@ -427,9 +467,12 @@ unsigned ct_vis_flags(Compiler *c, int id, const char *name, unsigned flags) {
      (ct_face_for). Readers ask a class side once per class of the
      program for a call, so the others ask with none.) */
   if (flags & CT_NOFACE) return flags;
-  if ((flags & ~(CT_WRITER | CT_CMETHOD)) || id < 0 || nt_ref(c->nt, id, "block") >= 0) return flags;
+  if ((flags & ~(CT_WRITER | CT_CMETHOD)) || id < 0) return flags;
+  unsigned char b = ct_enf_byte(c, id);
+  if (b & 4u) return flags;
   if ((flags & CT_CMETHOD) && !elab_method_vis_varies(c, name)) return flags;
-  return flags | ct_enforce_flags(c, id);
+  unsigned char code = b & 3u;
+  return flags | (code == 1u ? 0u : code == 2u ? CT_PUBLIC : (CT_PUBLIC | CT_PROTECTED));
 }
 
 static int cplan_root_def_ran(Compiler *c, int call, int k, const char *name);
@@ -1648,7 +1691,7 @@ int cplan_reopen_runs_builtin(Compiler *c, int id, int mi) {
      the name: CRuby runs the builtin's (#10719: `p a.sum` before `class
      Array; def sum`) */
   int k = mi >= 0 ? c->scopes[mi].class_id : -1;
-  const char *kn = k >= 0 && k < c->nclasses && c->classes[k].name && c->classes[k].enclosing_class < 0 &&
+  const char *kn = k >= 0 && k < c->nclasses && c->classes[k].core_slot >= 0 && c->classes[k].enclosing_class < 0 &&
                    builtin_class_id(c->classes[k].name) < 0 ? c->classes[k].name : NULL;
   const char *cn = nt_str(nt, id, "name");
   return kn && builtin_answers_ahead_of(kn, cn, NULL) && cplan_called_before_def(c, id, mi);
@@ -1734,7 +1777,7 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p) {
   }
   /* a retargeted `x.send(:m)` reaching a top-level def the receiver does
      not own itself */
-  if (recv >= 0 && nt_str(nt, id, "send_blind") && nt_ref(nt, id, "block") < 0) {
+  if (recv >= 0 && (nt->nodes[id].cflags & NT_CF_SEND_BLIND) && nt_ref(nt, id, "block") < 0) {
     int smi = call_target(c, id, -1, name, CT_TOP, NULL);
     if (smi >= 0 && !c->scopes[smi].yields) {
       if (!send_blind_recv_owns(c, id, recv, comp_ntype(c, recv), name)) {
@@ -2151,7 +2194,7 @@ void cplan_served_report(void) {
 }
 
 static int ct_send_shadow(Compiler *c, int id, const char *name) {
-  return id >= 0 && (nt_str(c->nt, id, "send_blind") || nt_str(c->nt, id, "vis_enforce")) &&
+  return id >= 0 && (c->nt->nodes[id].cflags & (NT_CF_SEND_BLIND | NT_CF_VIS_ENFORCE)) &&
          comp_name_is_shadow_copy(c, name, SHADOW_PREP);
 }
 
@@ -2417,9 +2460,11 @@ static int ct_calls(Compiler *c, int id, const char *name) {
      construction names used by entry discovery on every target query. */
   if (nt_kind(c->nt, id) == NK_CallNode) {
     const char *nm = nt_str(c->nt, id, "name");
+    if (!nm) return 0;
+    if (nm == name || sp_streq(nm, name)) return 1;
     /* (a send of a literal name calls that name too, call_node_names) */
-    const char *sent = nm && is_send_family(nm) ? call_sent_name(c->nt, id, NULL) : NULL;
-    return (nm && sp_streq(nm, name)) || (sent && sp_streq(sent, name));
+    const char *sent = is_send_family(nm) ? call_sent_name(c->nt, id, NULL) : NULL;
+    return sent && sp_streq(sent, name);
   }
   const char *nm[2];
   int n = call_node_names(c, id, nm);
@@ -5315,9 +5360,9 @@ static int cm_self_kind(Compiler *c, int self) {
    NoMethodError is the undefined method's (`nil.foo` ahead of `class
    Object; private def foo`, `[1].foo` ahead of `class Array; def foo`) */
 static int ct_builtin_reopen_undefined_at(Compiler *c, int id, int cls, const char *name, unsigned flags) {
-  if ((flags & (CT_CMETHOD | CT_TOP | CT_OWN)) || cls < 0 || cls >= c->nclasses || !c->classes[cls].name ||
-      c->classes[cls].enclosing_class >= 0 || !builtin_class_id(c->classes[cls].name) ||
-      !elab_method_versions(c, name))
+  if ((flags & (CT_CMETHOD | CT_TOP | CT_OWN)) || cls < 0 || cls >= c->nclasses ||
+      c->classes[cls].core_slot < 0 || c->classes[cls].enclosing_class >= 0 ||
+      !builtin_class_id(c->classes[cls].name) || !elab_method_versions(c, name))
     return 0;
   int framed = elab_plan_enter(c, id);
   int none = elab_call_method(c, id, cls, name, 0, 1) == ELAB_NO;
@@ -7419,8 +7464,8 @@ PresenceKind cplan_presence(Compiler *c, int id, int cls, unsigned side, const c
   pr_table(c, cls, side, name, out);
   /* an undef_method of a reopened builtin's own method answers where it runs (as ct_builtin_reopen_undefined_at asks a
      reopened builtin's defs); a program class's keeps the table's, whose chain the record does not place */
-  if (out->undef && id >= 0 && !(side & (CT_CMETHOD | CT_TOP | CT_OWN)) && cls >= 0 && cls < c->nclasses && c->classes[cls].name &&
-      c->classes[cls].enclosing_class < 0 && builtin_class_id(c->classes[cls].name) &&
+  if (out->undef && id >= 0 && !(side & (CT_CMETHOD | CT_TOP | CT_OWN)) && cls >= 0 && cls < c->nclasses &&
+      c->classes[cls].core_slot >= 0 && c->classes[cls].enclosing_class < 0 && builtin_class_id(c->classes[cls].name) &&
       name_list_has(c->classes[cls].undefs, c->classes[cls].nundefs, name))
     out->undef = cplan_undef_at(c, id, cls, name) != 0;   /* (where the record cannot tell, the table's) */
   if (pr_in_untyped_block(c, id)) return PR_TABLE;

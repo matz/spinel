@@ -1450,48 +1450,100 @@ static int udm_body_kind(Compiler *c, const NodeTable *nt, const int *par, int d
   if (is_module_const_name(k) || is_class_const_name(k)) return UDM_CLASS_SELF;
   return k && is_object_base_name(k) ? UDM_ANY_SELF : UDM_INSTANCE_SELF;
 }
-int an_user_method_kinds(Compiler *c, const char *name) {
-  if (!name) return 0;
-  for (int i = 0; i < c->nuser_methods; i++)
-    if (sp_streq(c->user_methods[i].name, name)) return c->user_methods[i].kinds;
+typedef struct { const char *name; unsigned hash; int kinds; } UmkSlot;
+static UmkSlot *g_umk_tab;
+static int g_umk_cap, g_umk_used, g_umk_count;
+static const Compiler *g_umk_c;
+static const NodeTable *g_umk_nt;
+static NtStamp g_umk_stamp;
+static unsigned long g_umk_edits;
+
+static void umk_put(const char *name, int kinds) {
+  if (!name || !kinds) return;
+  if ((g_umk_used + 1) * 3 > g_umk_cap) {
+    int ncap = g_umk_cap ? g_umk_cap * 2 : 512;
+    UmkSlot *ntab = sp_xcalloc((size_t)ncap, sizeof *ntab);
+    unsigned nmask = (unsigned)(ncap - 1);
+    for (int i = 0; i < g_umk_cap; i++) {
+      if (!g_umk_tab[i].name) continue;
+      unsigned j = g_umk_tab[i].hash & nmask;
+      while (ntab[j].name) j = (j + 1) & nmask;
+      ntab[j] = g_umk_tab[i];
+    }
+    free(g_umk_tab);
+    g_umk_tab = ntab;
+    g_umk_cap = ncap;
+  }
+  unsigned h = sp_strhash(name), mask = (unsigned)(g_umk_cap - 1), j = h & mask;
+  while (g_umk_tab[j].name) {
+    if (g_umk_tab[j].hash == h && (g_umk_tab[j].name == name || sp_streq(g_umk_tab[j].name, name))) {
+      g_umk_tab[j].kinds |= kinds;
+      return;
+    }
+    j = (j + 1) & mask;
+  }
+  g_umk_tab[j] = (UmkSlot){ name, h, kinds };
+  g_umk_used++;
+}
+
+static void umk_sync(Compiler *c) {
   const NodeTable *nt = c->nt;
-  int kinds = 0;
+  if (g_umk_c == c && g_umk_nt == nt && nt_stamp_holds(nt, g_umk_stamp, 0) &&
+      nt->count >= g_umk_count &&
+      nt->edits == g_umk_edits + (unsigned long)(nt->version - g_umk_stamp.version) &&
+      nt_appended_only_local_reads(nt, g_umk_count)) {
+    g_umk_count = nt->count; g_umk_stamp = nt_stamp(nt); g_umk_edits = nt->edits;
+    return;
+  }
+  if (g_umk_tab && g_umk_cap) memset(g_umk_tab, 0, sizeof *g_umk_tab * (size_t)g_umk_cap);
+  g_umk_used = 0;
+  g_umk_c = c; g_umk_nt = nt; g_umk_count = nt->count; g_umk_stamp = nt_stamp(nt); g_umk_edits = nt->edits;
   const int *par = NULL;
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");
-    if (!dn || !sp_streq(dn, name)) continue;
-    if (nt_ref(nt, d, "receiver") >= 0) { kinds |= UDM_CLASS_SELF; continue; }
+    if (!dn) continue;
+    if (nt_ref(nt, d, "receiver") >= 0) { umk_put(dn, UDM_CLASS_SELF); continue; }
     if (!par) par = comp_parent_map(c);
-    kinds |= udm_body_kind(c, nt, par, d);
+    umk_put(dn, udm_body_kind(c, nt, par, d));
   }
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
     int nn = nt_ref(nt, a, "new_name");
     const char *v = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
-    if (v && sp_streq(v, name)) kinds |= UDM_ANY_SELF;
+    if (v) umk_put(v, UDM_ANY_SELF);
   }
   NT_FOREACH_KIND(nt, NK_CallNode, k) {
     int an = nt_ref(nt, k, "arguments"), ac = 0, used = 0;
     const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
-    const char *v = ac > 0 && is_alias_method_name(nt_str(nt, k, "name")) ? nt_str(nt, av[0], "value") : NULL;
-    if (v && sp_streq(v, name)) kinds |= UDM_ANY_SELF;   /* (a computed new name is none) */
+    if (ac <= 0) continue;
+    const char *cn = nt_str(nt, k, "name");
+    if (cn && is_alias_method_name(cn)) {
+      const char *v = nt_str(nt, av[0], "value");
+      if (v) umk_put(v, UDM_ANY_SELF);   /* (a computed new name is none) */
+    }
     /* (a definer's literal name, as a def's: define_method's first argument, an attr_*'s each, through a send of
        it; a receiver or a send leaves the self open) */
-    const char *dn = ac > 0 ? call_sent_name(nt, k, &used) : NULL;
+    const char *dn = call_sent_name(nt, k, &used);
     for (int i = used; dn && (is_define_method_name(dn) || is_attr_name(dn)) && i < ac && (i == used || is_attr_name(dn)); i++) {
       const char *a = vis_arg_name(nt, av[i]);
-      if (!a || !sp_streq(a, name)) continue;
-      if (used || nt_ref(nt, k, "receiver") >= 0) { kinds |= UDM_ANY_SELF; continue; }
+      if (!a) continue;
+      if (used || nt_ref(nt, k, "receiver") >= 0) { umk_put(a, UDM_ANY_SELF); continue; }
       if (!par) par = comp_parent_map(c);
-      kinds |= udm_body_kind(c, nt, par, k);
+      umk_put(a, udm_body_kind(c, nt, par, k));
     }
   }
-  struct UserMethodKinds *m = &c->user_methods[c->nuser_methods];
-  if (c->nuser_methods < (int)(sizeof c->user_methods / sizeof c->user_methods[0]) && strlen(name) < sizeof m->name) {
-    snprintf(m->name, sizeof m->name, "%s", name);
-    m->kinds = kinds;
-    c->nuser_methods++;
+}
+
+int an_user_method_kinds(Compiler *c, const char *name) {
+  if (!name) return 0;
+  umk_sync(c);
+  if (!g_umk_cap) return 0;
+  unsigned h = sp_strhash(name), mask = (unsigned)(g_umk_cap - 1), j = h & mask;
+  while (g_umk_tab[j].name) {
+    if (g_umk_tab[j].hash == h && (g_umk_tab[j].name == name || sp_streq(g_umk_tab[j].name, name)))
+      return g_umk_tab[j].kinds;
+    j = (j + 1) & mask;
   }
-  return kinds;
+  return 0;
 }
 /* ...one that a receiverless call of `name` whose self is a class
    (class_self: a class body's or a class method's) or an instance could

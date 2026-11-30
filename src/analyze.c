@@ -4575,7 +4575,7 @@ static int ie_ivar_names(Compiler *c, int node, const char **names, int n, int m
 
 static int ie_poly_class_ok(Compiler *c, int k) {
   return !c->classes[k].is_native_class && c->classes[k].ctor_reachable &&
-         builtin_class_id(c->classes[k].name) == 0;
+         (c->classes[k].core_slot < 0 || builtin_class_id(c->classes[k].name) == 0);
 }
 
 /* The classes the poly receiver of call (an instance_eval/exec, or a
@@ -38376,7 +38376,111 @@ int nullable_int_elem_array(Compiler *c, int node) {
    be the receiver of a call that leaves the array as it is, or a value
    position of the value a multiple assignment takes apart. */
 typedef struct { const char *name; int len; int nlit; int lit[8]; int blk[8]; } CArr;
-static CArr *carr_tab; static int carr_n, carr_cap, carr_count = -1;
+typedef struct {
+  CArr r;
+  int wid[8];
+  unsigned hash;
+  unsigned char bad, checked;
+} CArrSlot;
+static CArrSlot *carr_ht;
+static int carr_cap, carr_used, carr_count = -1, carr_global_bad;
+static const NodeTable *carr_nt;
+static NtStamp carr_stamp;
+static unsigned long carr_edits;
+
+static CArrSlot *carr_slot_get(const char *name, int insert) {
+  unsigned h = sp_strhash(name);
+  if (insert && (carr_used + 1) * 3 > carr_cap) {
+    int ncap = carr_cap ? carr_cap * 2 : 128;
+    CArrSlot *ntab = sp_xcalloc((size_t)ncap, sizeof *ntab);
+    unsigned nmask = (unsigned)(ncap - 1);
+    for (int i = 0; i < carr_cap; i++) {
+      if (!carr_ht[i].r.name) continue;
+      unsigned j = carr_ht[i].hash & nmask;
+      while (ntab[j].r.name) j = (j + 1) & nmask;
+      ntab[j] = carr_ht[i];
+    }
+    free(carr_ht); carr_ht = ntab; carr_cap = ncap;
+  }
+  if (!carr_cap) return NULL;
+  unsigned mask = (unsigned)(carr_cap - 1), j = h & mask;
+  while (carr_ht[j].r.name) {
+    if (carr_ht[j].hash == h && (carr_ht[j].r.name == name || sp_streq(carr_ht[j].r.name, name)))
+      return &carr_ht[j];
+    j = (j + 1) & mask;
+  }
+  if (!insert) return NULL;
+  carr_ht[j].r.name = name;
+  carr_ht[j].r.len = -1;
+  carr_ht[j].hash = h;
+  carr_used++;
+  return &carr_ht[j];
+}
+
+static int carr_lit(const NodeTable *nt, int v, int *blk);
+static void carr_add_write(const NodeTable *nt, const char *wn, int id, int v, int is_plain) {
+  if (!wn) return;
+  CArrSlot *s = carr_slot_get(wn, 1);
+  if (s->bad) return;
+  int blk, lit = is_plain ? carr_lit(nt, v, &blk) : -1;
+  if (lit < 0 || s->r.nlit >= 8) { s->bad = 1; s->r.len = -1; return; }
+  int en = 0; nt_arr(nt, lit, "elements", &en);
+  if (s->r.len < 0 || en < s->r.len) s->r.len = en;
+  int pos = s->r.nlit;
+  while (pos > 0 && s->wid[pos - 1] > id) {
+    s->wid[pos] = s->wid[pos - 1];
+    s->r.lit[pos] = s->r.lit[pos - 1];
+    s->r.blk[pos] = s->r.blk[pos - 1];
+    pos--;
+  }
+  s->wid[pos] = id; s->r.lit[pos] = lit; s->r.blk[pos] = blk; s->r.nlit++;
+}
+
+static int carr_has_const_mutation(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_CallNode, cl) {
+    const char *cn = nt_str(nt, cl, "name");
+    if (cn && (sp_streq(cn, "const_set") || sp_streq(cn, "remove_const"))) return 1;
+  }
+  return 0;
+}
+
+static void carr_sync(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (carr_nt == nt && nt_stamp_holds(nt, carr_stamp, 0) &&
+      nt->count >= carr_count &&
+      nt->edits == carr_edits + (unsigned long)(nt->version - carr_stamp.version) &&
+      nt_appended_only_local_reads(nt, carr_count)) {
+    carr_count = nt->count; carr_stamp = nt_stamp(nt); carr_edits = nt->edits;
+    return;
+  }
+  if (carr_ht && carr_cap) memset(carr_ht, 0, sizeof *carr_ht * (size_t)carr_cap);
+  carr_used = 0; carr_nt = nt; carr_count = nt->count; carr_stamp = nt_stamp(nt); carr_edits = nt->edits;
+  carr_global_bad = carr_has_const_mutation(nt);
+  if (carr_global_bad) return;
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, id)
+    carr_add_write(nt, key_name(c, id), id, nt_ref(nt, id, "value"), 1);
+  NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, id) {
+    int tg = nt_ref(nt, id, "target");
+    carr_add_write(nt, tg >= 0 ? nt_str(nt, tg, "name") : NULL, id, nt_ref(nt, id, "value"), 1);
+  }
+  static const NodeKind bad_direct[] = {
+    NK_ConstantOrWriteNode, NK_ConstantAndWriteNode, NK_ConstantOperatorWriteNode,
+    NK_ConstantTargetNode, NK_ConstantPathTargetNode
+  };
+  for (int ki = 0; ki < 5; ki++) {
+    NT_FOREACH_KIND(nt, bad_direct[ki], id)
+      carr_add_write(nt, nt_str(nt, id, "name"), id, -1, 0);
+  }
+  static const NodeKind bad_path[] = {
+    NK_ConstantPathOrWriteNode, NK_ConstantPathAndWriteNode, NK_ConstantPathOperatorWriteNode
+  };
+  for (int ki = 0; ki < 3; ki++) {
+    NT_FOREACH_KIND(nt, bad_path[ki], id) {
+      int tg = nt_ref(nt, id, "target");
+      carr_add_write(nt, tg >= 0 ? nt_str(nt, tg, "name") : NULL, id, -1, 0);
+    }
+  }
+}
 static int carr_lit(const NodeTable *nt, int v, int *blk) {
   *blk = -1;
   if (v >= 0 && nt_kind(nt, v) == NK_CallNode && nt_str(nt, v, "name") && nt_ref(nt, v, "arguments") < 0) {
@@ -38420,33 +38524,22 @@ static int carr_keeps(const char *nm) {
     "frozen?", "dig", "fetch", "values_at", "take", "drop", "uniq", "flatten", "+", "-", "*", "&", "|", NULL };
   return str_in(nm, K);
 }
+static int carr_has_unapproved_read(const NodeTable *nt, const char *name, const unsigned char *ok) {
+  NT_FOREACH_KIND(nt, NK_ConstantReadNode, id)
+    if (!ok[id] && carr_is_read(nt, id, name)) return 1;
+  NT_FOREACH_KIND(nt, NK_ConstantPathNode, id)
+    if (!ok[id] && carr_is_read(nt, id, name)) return 1;
+  return 0;
+}
 static const CArr *const_array(Compiler *c, const char *name) {
   const NodeTable *nt = c->nt;
   if (!name) return NULL;
-  if (carr_count != nt->count) { carr_n = 0; carr_count = nt->count; }
-  for (int i = 0; i < carr_n; i++) if (sp_streq(carr_tab[i].name, name)) return carr_tab[i].len >= 0 ? &carr_tab[i] : NULL;
-  CArr r; memset(&r, 0, sizeof r); r.name = name; r.len = -1;
-  int len = -1, bad = 0;
-  for (int id = 0; id < nt->count && !bad; id++) {
-    NodeKind k = nt_kind(nt, id);
-    const char *wn = NULL; int v = -1;
-    if (k == NK_ConstantWriteNode) { wn = key_name(c, id); v = nt_ref(nt, id, "value"); }
-    else if (k == NK_ConstantPathWriteNode) { int tg = nt_ref(nt, id, "target"); wn = tg >= 0 ? nt_str(nt, tg, "name") : NULL; v = nt_ref(nt, id, "value"); }
-    else if (k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode || k == NK_ConstantOperatorWriteNode ||
-             k == NK_ConstantTargetNode || k == NK_ConstantPathTargetNode) wn = nt_str(nt, id, "name");
-    else if (k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode || k == NK_ConstantPathOperatorWriteNode) {
-      int tg = nt_ref(nt, id, "target"); wn = tg >= 0 ? nt_str(nt, tg, "name") : NULL;
-    }
-    else if (k == NK_CallNode && nt_str(nt, id, "name") &&
-             (sp_streq(nt_str(nt, id, "name"), "const_set") || sp_streq(nt_str(nt, id, "name"), "remove_const"))) bad = 1;
-    if (!wn || !sp_streq(wn, name)) continue;
-    int blk, lit = (k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode) ? carr_lit(nt, v, &blk) : -1;
-    if (lit < 0 || r.nlit >= 8) { bad = 1; break; }
-    int en = 0; nt_arr(nt, lit, "elements", &en);
-    if (len < 0 || en < len) len = en;
-    r.lit[r.nlit] = lit; r.blk[r.nlit] = blk; r.nlit++;
-  }
-  if (!bad && r.nlit > 0) {
+  carr_sync(c);
+  if (carr_global_bad) return NULL;
+  CArrSlot *s = carr_slot_get(name, 0);
+  if (!s || s->bad || s->r.nlit == 0) return NULL;
+  if (!s->checked) {
+    s->checked = 1;
     unsigned char *ok = sp_xcalloc((size_t)nt->count + 1, 1);
     NT_FOREACH_KIND(nt, NK_CallNode, cl) {
       int rc = nt_ref(nt, cl, "receiver");
@@ -38454,15 +38547,11 @@ static const CArr *const_array(Compiler *c, const char *name) {
           !nt_call_has_block_arg(nt, cl)) ok[rc] = 1;
     }
     NT_FOREACH_KIND(nt, NK_MultiWriteNode, mw) carr_mark_masgn_value(nt, nt_ref(nt, mw, "value"), name, ok);
-    for (int id = 0; id < nt->count && !bad; id++)
-      if (carr_is_read(nt, id, name) && !ok[id]) bad = 1;
+    int bad = carr_has_unapproved_read(nt, name, ok);
     free(ok);
+    if (bad) { s->bad = 1; s->r.len = -1; }
   }
-  if (!bad && r.nlit > 0) r.len = len;
-  if (carr_n == carr_cap) { carr_cap = carr_cap ? carr_cap * 2 : 16; carr_tab = sp_xrealloc(carr_tab,
-                                                                                            sizeof(CArr) * (size_t)carr_cap); }
-  carr_tab[carr_n++] = r;
-  return r.len >= 0 ? &carr_tab[carr_n - 1] : NULL;
+  return !s->bad && s->r.len >= 0 ? &s->r : NULL;
 }
 /* `CONST[i]` with i proven in 0...len (or -len...0): a literal, or `x & K`
    with 0 <= K < len */

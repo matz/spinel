@@ -21482,6 +21482,11 @@ static int ffi_binding_receiver(Compiler *c, const int *par, int i, const char *
   return 0;
 }
 
+/* strcmp over two `const char *` slots, for qsort / bsearch */
+static int cstr_ptr_cmp(const void *a, const void *b) {
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
 static void scan_prologue_features(Compiler *c) {
   const NodeTable *nt = c->nt;
   g_uses_symbols = 0;   /* the symbol table counts after the scan (below) */
@@ -21624,17 +21629,23 @@ static void scan_prologue_features(Compiler *c) {
      node exists anywhere */
   if (!g_uses_symbols && c->nsymbols > 0) {
     int dsl_only = dsl_args != NULL;
-    for (int i = 0; i < nt->count && dsl_only; i++)
-      if (nt_kind(nt, i) == NK_SymbolNode && !dsl_args[i]) dsl_only = 0;
-    for (int k = 0; k < c->nsymbols && dsl_only; k++) {
-      int seen = 0;
-      for (int i = 0; i < nt->count && !seen; i++) {
-        if (nt_kind(nt, i) != NK_SymbolNode) continue;
-        const char *v = nt_str(nt, i, "value");
-        if (v && c->symbols[k] && sp_streq(v, c->symbols[k])) seen = 1;
-      }
-      if (!seen) dsl_only = 0;
+    /* the Symbol nodes' values, gathered and sorted once: each table entry
+       is then a binary search, where a scan of every node per entry was
+       quadratic in the program */
+    const char **vals = NULL;
+    int nv = 0, cap = 0;
+    for (int i = comp_kind_first(c, NK_SymbolNode); i >= 0 && dsl_only; i = comp_kind_next(c, i)) {
+      if (!dsl_args[i]) { dsl_only = 0; break; }
+      const char *v = nt_str(nt, i, "value");
+      if (!v) continue;
+      if (nv == cap) { cap = cap ? cap * 2 : 16; vals = sp_xrealloc(vals, sizeof *vals * (size_t)cap); }
+      vals[nv++] = v;
     }
+    if (dsl_only && nv) qsort(vals, (size_t)nv, sizeof *vals, cstr_ptr_cmp);
+    for (int k = 0; k < c->nsymbols && dsl_only; k++)
+      if (!c->symbols[k] || !nv ||
+          !bsearch(&c->symbols[k], vals, (size_t)nv, sizeof *vals, cstr_ptr_cmp)) dsl_only = 0;
+    free(vals);
     if (!dsl_only) g_uses_symbols = 1;
   }
   free(cpar);

@@ -96,11 +96,12 @@ class CSV
       pairs
     end
 
+    # a header named twice keeps its first field, the one row[name] answers
     def to_h
       h = {}
       i = 0
       while i < @headers.size
-        h[@headers[i]] = @fields[i]
+        h[@headers[i]] = @fields[i] unless h.key?(@headers[i])
         i += 1
       end
       h

@@ -1646,7 +1646,7 @@ typedef struct {
   int *lvw_head;        /* [lvw_nbuckets] first write id in each name bucket */
   int *lvw_next;        /* [lvw_count] next write id sharing the bucket */
   int lvw_nbuckets, lvw_count;
-  unsigned lvw_version; /* nt->version the index was built for */
+  unsigned lvw_version; /* nt->lvw_ver the index was built for */
   NtStamp lvw_stamp;
   int lvw_built;
 
@@ -1654,7 +1654,7 @@ typedef struct {
   int *lvws_head;       /* [lvws_nbuckets] first write id in each bucket */
   int *lvws_next;       /* [lvws_count] next write id sharing the bucket */
   int lvws_nbuckets, lvws_count;
-  unsigned lvws_version;
+  unsigned lvws_version; /* nt->lvw_ver the index was built for */
   NtStamp lvws_stamp;
   unsigned lvws_rewrites;   /* (nscope_rewrites when it was built) */
   int lvws_built;
@@ -1664,24 +1664,27 @@ typedef struct {
   int sg_parked;
 
   /* node-by-kind chains; see comp_kind_first */
-  int *kind_head;       /* [NK_COUNT-ish buckets] first node id of each kind */
-  int *kind_next;       /* [kind_count] next node id of the same kind */
-  int kind_nkinds, kind_count;
-  unsigned kind_version;
+  int *kind_head;       /* [NK__COUNT] first node id of each kind */
+  int *kind_tail;       /* [NK__COUNT] last node id of each kind */
+  int *kind_next;       /* [kind_cap] next node id of the same kind */
+  int kind_nkinds, kind_count, kind_cap;
+  unsigned kind_version; /* nt->kind_retype_ver the index was built for */
   int kind_built;
 
   /* ReturnNode-by-scope chain; see comp_sret_first */
   int *sret_head;       /* [sret_nscopes] first ReturnNode id in each scope */
   int *sret_next;       /* [sret_count] next ReturnNode id in the same scope */
   int sret_nscopes, sret_count;
-  unsigned sret_version;
+  unsigned sret_version; /* nt_kind_gen(NK_ReturnNode) */
+  unsigned sret_rewrites;
   int sret_built;
 
   /* CallNode-by-scope chain; see comp_scall_first */
   int *scall_head;      /* [scall_nscopes] first CallNode id in each scope */
   int *scall_next;      /* [scall_count] next CallNode id in the same scope */
   int scall_nscopes, scall_count;
-  unsigned scall_version;
+  unsigned scall_version; /* nt_kind_gen(NK_CallNode) */
+  unsigned scall_rewrites;
   int scall_built;
   /* CallNode-with-a-literal-block chain, by the block's scope; see
      comp_bcall_first */
@@ -1694,7 +1697,8 @@ typedef struct {
   int *ret_head;        /* [ret_nscopes] first ReturnNode id per scope */
   int *ret_next;        /* [ret_count] next one in the same scope */
   int ret_nscopes, ret_count;
-  unsigned ret_version;
+  unsigned ret_version; /* nt_kind_gen(NK_ReturnNode) */
+  unsigned ret_rewrites;
   int ret_built;
 
   /* variable-site chains by (kind, variable); see comp_vsite_first */

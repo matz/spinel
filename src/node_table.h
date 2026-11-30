@@ -88,6 +88,12 @@ typedef struct {
      exactly the edits that can change which node carries which name. Caches
      keyed on node identity or name can revalidate against it. */
   unsigned version;
+  /* Bumped only when an existing node changes NodeKind, nodes are swapped,
+     or the table is truncated (not on pure appends or string edits). */
+  unsigned kind_retype_ver;
+  /* Bumped only when a local-variable write/target node is created, cloned,
+     retyped to/from, renamed, swapped, or truncated. */
+  unsigned lvw_ver;
   /* The parts of version that a local variable read appended by
      nt_new_local_read and a call renamed by nt_node_swap_str or
      nt_node_restore_str bumped (nt_stamp_holds). */

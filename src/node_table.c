@@ -285,12 +285,20 @@ static void par_relist(NodeTable *nt, int id, const int *was, int wn, const int 
   free(o);
 }
 
+static inline int nt_is_lvw_kind(NodeKind k) {
+  return k == NK_LocalVariableWriteNode || k == NK_LocalVariableTargetNode ||
+         k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
+         k == NK_LocalVariableOperatorWriteNode;
+}
+
 void nt_truncate(NodeTable *nt, int count) {
   if (count < nt->elab_mark) nt->elab_touched = 1;
   if (count < 0 || count >= nt->count) return;
   /* (the dropped nodes' slots counted toward the nodes they held) */
   par_drop(nt);
   if (count < nt->low_mark) nt->low_touched = 1;   /* (the ids from count on are made again) */
+  nt->kind_retype_ver++;
+  nt->lvw_ver++;
   nt->count = count;
 }
 
@@ -640,6 +648,7 @@ int nt_clone_subtree(NodeTable *nt, int root) {
     NodeKind k = nt_kind(nt, base + i);
     if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_DefNode)
       nt_node_set_int(nt, base + i, "clone_of", nt_int(nt, list[i], "clone_of", list[i]));
+    if (nt_is_lvw_kind(k)) nt->lvw_ver++;
   }
   nt->version++; nt->edits++;
   par_cover(nt);
@@ -680,7 +689,10 @@ int nt_new_node(NodeTable *nt, const char *type) {
   nt_aux_reset(nt, id, id + 1);
   SpNode *nd = &nt->nodes[id];
   memset(nd, 0, sizeof(SpNode));
-  if (type) node_set_type(nt, nd, type, strlen(type));
+  if (type) {
+    node_set_type(nt, nd, type, strlen(type));
+    if (nt_is_lvw_kind(nt_kind(nt, id))) nt->lvw_ver++;
+  }
   par_cover(nt);
   return id;
 }
@@ -779,6 +791,7 @@ void nt_node_set_str(NodeTable *nt, int id, const char *key, const char *val) {
   SpNode *nd = (SpNode *)node_at(nt, id);
   if (!nd) return;
   nt->version++; nt->edits++;
+  if (nt_is_lvw_kind(nt_kind(nt, id))) nt->lvw_ver++;
   nt_low_touch(nt, id);
   size_t klen = strlen(key), vlen = strlen(val);
   if (vlen == 16 && !strcmp(val, "__cext_extension") && !strcmp(key, "name")) nt->has_cext_decls = 1;
@@ -805,6 +818,7 @@ char *nt_node_swap_str(NodeTable *nt, int id, const char *key, const char *val) 
   SpNode *nd = (SpNode *)node_at(nt, id);
   if (!nd) return NULL;
   nt->version++;
+  if (nt_is_lvw_kind(nt_kind(nt, id))) nt->lvw_ver++;
   nt_low_touch(nt, id);
   if (nt_kind(nt, id) == NK_CallNode && sp_streq(key, "name")) {
     nt_rename_note(nt, nt_str(nt, id, "name"), val);
@@ -825,6 +839,7 @@ void nt_node_restore_str(NodeTable *nt, int id, const char *key, char *held) {
   SpNode *nd = (SpNode *)node_at(nt, id);
   if (!nd) { free(held); return; }
   nt->version++;
+  if (nt_is_lvw_kind(nt_kind(nt, id))) nt->lvw_ver++;
   nt_low_touch(nt, id);
   if (nt_kind(nt, id) == NK_CallNode && sp_streq(key, "name")) {
     nt_rename_note(nt, nt_str(nt, id, "name"), held);
@@ -1163,6 +1178,8 @@ void nt_kind_iter_close(NtKindIter *it) {
   nt->nkind_retired = 0;
 }
 static void nki_drop(NodeTable *nt) {
+  nt->kind_retype_ver++;
+  nt->lvw_ver++;
   nt->nkind_moved = 0;
   if (nt->kind_gen)
     for (int k = 0; k < NK__COUNT; k++) nt->kind_gen[k]++;
@@ -1194,7 +1211,12 @@ static void nki_grow(NodeTable *nt, int k, int need) {
    TrueNode and read its absent name. Noted with the kind it had; the next
    ask moves it. */
 static void nki_retyped(NodeTable *nt, int id, NodeKind was) {
-  if (!nt->kind_ids || id >= nt->kind_count || nt_kind(nt, id) == was) return;
+  NodeKind now = nt_kind(nt, id);
+  if (now != was) {
+    nt->kind_retype_ver++;
+    if (nt_is_lvw_kind(was) || nt_is_lvw_kind(now)) nt->lvw_ver++;
+  }
+  if (!nt->kind_ids || id >= nt->kind_count || now == was) return;
   if (nt->nkind_moved + 2 > nt->ckind_moved) {
     int nc = nt->ckind_moved ? nt->ckind_moved * 2 : 64;
     int *np = (int *)realloc(nt->kind_moved, (size_t)nc * sizeof(int));
@@ -1335,6 +1357,7 @@ int nt_set_str(NodeTable *nt, int id, const char *key, const char *val) {
   SpNode *nd = (SpNode *)node_at(nt, id);
   if (!nd) return 0;
   nt->version++; nt->edits++;
+  if (nt_is_lvw_kind(nt_kind(nt, id))) nt->lvw_ver++;
   nt_low_touch(nt, id);
   if (!strcmp(key, "name")) nt_stale_ckey(nt, nd);
   size_t vlen = strlen(val);

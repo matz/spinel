@@ -91,6 +91,10 @@ jobs:
       - name: make test-install
         run: make test-install
 
+      # a build in two stages, with no ruby on PATH (BOOTSTRAP=1)
+      - name: make test-bootstrap
+        run: make test-bootstrap
+
       - name: make regress
         run: make regress
 

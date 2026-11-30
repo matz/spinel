@@ -23,6 +23,11 @@
 #               build for dir and put the command and its files there
 #   make test-install
 #               install into build/install/prefix and check the result
+#   make pregen write the files that only a CRuby makes to pregen/, for a
+#               build with no CRuby (BOOTSTRAP=1)
+#   make test-bootstrap
+#               build with BOOTSTRAP=1 and no ruby on PATH, and check the
+#               result
 #   make gem-oracle
 #               load the packages of spinel and the files of the libraries
 #               of --irb under Fluxpinel, and report the first failure of
@@ -68,6 +73,32 @@ endif
 endif
 CC ?= cc
 BUILD = build
+# RUBY runs the tools of the build (tools/*.rb). It is the ruby of PATH,
+# or the first stage of a bootstrap build.
+#
+# BOOTSTRAP=1 builds with no CRuby, in two stages (docs/design.md, the
+# build with no CRuby):
+#
+#   1. $(BUILD)/stage1/fluxpinel, a Fluxpinel with no FFI, from the files
+#      of PREGEN (make pregen): the files that only a CRuby makes, and the
+#      off.flags of the machine that made them.
+#   2. $(BUILD)/fluxpinel. The first stage is its RUBY: it makes off.flags,
+#      native.flags and gem_dirs.h for this machine.
+#
+# The first stage is a make of its own with BOOTSTRAP=stage1.
+BOOTSTRAP ?= 0
+PREGEN = pregen
+STAGE1 = $(BUILD)/stage1
+ifeq ($(BOOTSTRAP),0)
+RUBY ?= ruby
+RUBY_DEP =
+else ifeq ($(BOOTSTRAP),stage1)
+RUBY = false
+RUBY_DEP =
+else
+RUBY = $(STAGE1)/fluxpinel
+RUBY_DEP = $(STAGE1)/fluxpinel
+endif
 # The integer overflow mode of spinel: RAISE, WRAP or PROMOTE. It is a
 # macro of spinel_rt.h, so one binary has one mode.
 # INT_OVERFLOW is the mode of Fluxpinel alone. PROMOTE is the semantics of
@@ -110,7 +141,11 @@ endif
 # source (tools/engine_flags.rb).
 FX_VERSION := $(shell cat VERSION)
 FX_SPINEL_REV := $(shell git -C $(SPINEL) rev-parse --short=9 HEAD 2>/dev/null)
-FX_ENGINE_FLAGS := $(if $(wildcard $(SPINEL)/src/analyze.h),$(shell ruby tools/engine_flags.rb $(SPINEL)))
+ifeq ($(BOOTSTRAP),0)
+FX_ENGINE_FLAGS := $(if $(wildcard $(SPINEL)/src/analyze.h),$(shell $(RUBY) tools/engine_flags.rb $(SPINEL)))
+else
+FX_ENGINE_FLAGS := $(shell cat $(PREGEN)/engine.flags)
+endif
 # The Ruby files of the libraries: the packages and the builtins of spinel,
 # and lib/ of Fluxpinel. EMBED=0 reads them from these directories, whose
 # paths go in the binary, so the binary runs on a machine that has them.
@@ -201,10 +236,21 @@ $(BUILD)/bop_gen: tools/bop_gen.c tools/bop_gen_decls.h $(SPINEL_TABLES) SPINEL_
 $(BUILD)/bop_gen_out.c: $(BUILD)/bop_gen
 	$(BUILD)/bop_gen $@ $(BUILD)/manifest.tsv
 
-# off.flags turns off each wrapper that does not compile or link.
-$(BUILD)/off.flags: $(BUILD)/bop_gen_out.c tools/bop_report.rb
+# The first stage of a bootstrap build: the RUBY of the second stage.
+$(STAGE1)/fluxpinel:
+	$(MAKE) BUILD=$(STAGE1) BOOTSTRAP=stage1 FFI=0 EMBED=0 PREFIX= GEM_DIRS_FIRST= $(STAGE1)/fluxpinel
+
+# off.flags turns off each wrapper that does not compile or link. The
+# first stage takes the list of PREGEN.
+ifeq ($(BOOTSTRAP),stage1)
+$(BUILD)/off.flags: $(PREGEN)/off.flags
+	mkdir -p $(BUILD)
+	cp $< $@
+else
+$(BUILD)/off.flags: $(BUILD)/bop_gen_out.c tools/bop_report.rb | $(RUBY_DEP)
 	SPINEL=$(SPINEL) RT_ARCHIVE=$(RT_ARCHIVE) RT_CFLAGS="$(RT_CFLAGS)" RT_LIBS="$(RT_LIBS)" \
-	  ruby tools/bop_report.rb $(BUILD) > $(BUILD)/bop_report.txt
+	  $(RUBY) tools/bop_report.rb $(BUILD) > $(BUILD)/bop_report.txt
+endif
 
 # gem_dirs.h names the lib directories of the libraries of --irb, which
 # make libs puts in IRB_LIBS_DIR. The header changes only when the
@@ -214,27 +260,66 @@ $(BUILD)/off.flags: $(BUILD)/bop_gen_out.c tools/bop_report.rb
 IRB_GEMS = irb reline prism rdoc did_you_mean
 IRB_LIBS_DIR ?= $(CURDIR)/deps/libs
 GEM_DIRS_FIRST ?=
-$(BUILD)/gem_dirs.h: tools/gem_dirs.rb FORCE
+ifeq ($(BOOTSTRAP),stage1)
+# the first stage has no library of --irb
+$(BUILD)/gem_dirs.h:
+	@mkdir -p $(BUILD)
+	@echo '/* the first stage: no library of --irb */' > $@
+else
+$(BUILD)/gem_dirs.h: tools/gem_dirs.rb FORCE | $(RUBY_DEP)
 	@mkdir -p $(BUILD)
 	@GEM_DIRS_FIRST="$(GEM_DIRS_FIRST)" GEM_DIRS_AS="$(if $(PREFIX),$(FX_HOME)/libs)" \
-	  ruby tools/gem_dirs.rb $(IRB_LIBS_DIR) $(IRB_GEMS) > $@.tmp && { cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@; }
+	  $(RUBY) tools/gem_dirs.rb $(IRB_LIBS_DIR) $(IRB_GEMS) > $@.tmp && { cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@; }
+endif
 
 # spinel.rev records the spinel commit that the binary was built from. The
 # oracle compares it with the spinel tree it tests.
-$(BUILD)/native.flags: tools/native_link.rb $(wildcard $(SPINEL)/packages/*/*.rb)
+$(BUILD)/native.flags: tools/native_link.rb $(wildcard $(SPINEL)/packages/*/*.rb) | $(RUBY_DEP)
 	mkdir -p $(BUILD)
-	ruby tools/native_link.rb $(SPINEL) $(THREADS) $(FFI) > $@
+	$(RUBY) tools/native_link.rb $(SPINEL) $(THREADS) $(FFI) > $@
 
-# the builtin methods with a block that src/prelude.rb writes in Ruby
+# prelude.inc: the builtin methods with a block that src/prelude.rb writes
+# in Ruby. responds.inc: the public methods of the builtin classes of
+# CRuby, for respond_to? (src/responds.c); with no gems, so that the
+# methods of RubyGems stay out. A bootstrap build takes the two from
+# PREGEN: only a CRuby makes responds.inc, and prelude.inc is the same on
+# each machine.
+ifeq ($(BOOTSTRAP),0)
 $(BUILD)/prelude.inc: src/prelude.rb tools/prelude_gen.rb
 	mkdir -p $(BUILD)
-	ruby tools/prelude_gen.rb src/prelude.rb > $@
+	$(RUBY) tools/prelude_gen.rb src/prelude.rb > $@
 
-# the public methods of the builtin classes of CRuby, for respond_to?
-# (src/responds.c); with no gems, so that the methods of RubyGems stay out
 $(BUILD)/responds.inc: tools/responds_gen.rb src/fx_tu.c
 	mkdir -p $(BUILD)
-	ruby --disable-gems tools/responds_gen.rb src/fx_tu.c > $@
+	$(RUBY) --disable-gems tools/responds_gen.rb src/fx_tu.c > $@
+else
+$(BUILD)/prelude.inc: $(PREGEN)/prelude.inc
+	mkdir -p $(BUILD)
+	cp $< $@
+
+$(BUILD)/responds.inc: $(PREGEN)/responds.inc
+	mkdir -p $(BUILD)
+	cp $< $@
+endif
+
+# make pregen: the files of PREGEN, from this build and this CRuby, for a
+# bootstrap build (the source archive carries them).
+pregen: $(BUILD)/fluxpinel
+	mkdir -p $(PREGEN)
+	cp $(BUILD)/prelude.inc $(BUILD)/responds.inc $(BUILD)/off.flags $(PREGEN)/
+	ruby tools/engine_flags.rb $(SPINEL) > $(PREGEN)/engine.flags
+
+# A bootstrap build in BOOT_BUILD, with a ruby on PATH that fails when a
+# rule calls it (test/noruby). The files that the first stage makes are
+# the ones of the build with CRuby, and the binary passes the cases of the
+# command line.
+BOOT_BUILD = $(BUILD)/boot
+test-bootstrap: pregen
+	PATH="$(CURDIR)/test/noruby:$$PATH" $(MAKE) BOOTSTRAP=1 BUILD=$(BOOT_BUILD) all
+	cmp $(BOOT_BUILD)/off.flags $(BUILD)/off.flags
+	cmp $(BOOT_BUILD)/native.flags $(BUILD)/native.flags
+	cmp $(BOOT_BUILD)/gem_dirs.h $(BUILD)/gem_dirs.h
+	ruby test/cli.rb $(BOOT_BUILD)/fluxpinel
 
 # int_overflow records the mode of the binary. It changes only when the
 # mode changes, and the binary is then made again. The oracle reads it.
@@ -264,7 +349,7 @@ $(BUILD)/embed.args: FORCE
 
 $(BUILD)/embed.inc: tools/embed_gen.rb $(EMBED_SOURCES) SPINEL_COMMIT $(BUILD)/embed.args
 	@mkdir -p $(BUILD)
-	ruby tools/embed_gen.rb $(EMBED_DIRS) $(if $(EMBED_EXTRA),--extra $(EMBED_EXTRA)) > $@.tmp && mv $@.tmp $@
+	$(RUBY) tools/embed_gen.rb $(EMBED_DIRS) $(if $(EMBED_EXTRA),--extra $(EMBED_EXTRA)) > $@.tmp && mv $@.tmp $@
 
 $(BUILD)/fluxpinel: src/*.c src/*.h $(BUILD)/bop_gen_out.c $(BUILD)/off.flags $(BUILD)/prelude.inc $(BUILD)/responds.inc \
                     $(BUILD)/gem_dirs.h $(NATIVE_FLAGS) VERSION $(BUILD)/int_overflow $(BUILD)/embed_mode $(EMBED_INC) \
@@ -367,11 +452,11 @@ $(HOST)/kernel.libs: $(HOST)/kernel.c
 
 # the wrapper of each entry (host.c)
 $(HOST)/entries.c: $(HOST)/kernel.c tools/entry_gen.rb tools/c_box.rb
-	ruby tools/entry_gen.rb '$(KERNEL_ENTRIES)' $(HOST)/kernel.h > $@
+	$(RUBY) tools/entry_gen.rb '$(KERNEL_ENTRIES)' $(HOST)/kernel.h > $@
 
 # the box of each kind of ivar of the kernel (src/object.c)
 $(HOST)/ivars.c: $(HOST)/kernel.c tools/ivar_gen.rb tools/c_box.rb
-	ruby tools/ivar_gen.rb $(HOST)/kernel.c > $@
+	$(RUBY) tools/ivar_gen.rb $(HOST)/kernel.c > $@
 
 $(HOST)/$(HOST_NAME): src/*.c src/*.h $(HOST)/kernel.c $(HOST)/entries.c $(HOST)/ivars.c $(BUILD)/bop_gen_out.c \
               $(BUILD)/off.flags $(BUILD)/prelude.inc $(BUILD)/responds.inc $(BUILD)/gem_dirs.h $(NATIVE_FLAGS) \
@@ -581,5 +666,5 @@ check-spinel-master:
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test park-audit host test-host test-embed test-valgrind oracle regress census gem-oracle optcarrot deps gems libs install test-install upgrade_spinel \
+.PHONY: all test park-audit host test-host test-embed test-valgrind oracle regress census gem-oracle optcarrot deps gems libs install test-install pregen test-bootstrap upgrade_spinel \
         check-spinel-master clean FORCE

@@ -824,6 +824,46 @@ The binary has four names. The last part of `argv[0]` picks the behavior
   `build/install/prefix`, and `test/install.rb` runs the four commands
   there. It loads libraries of Fluxpinel, of spinel and of IRB. No file
   that a command loads is in the checkout or in the spinel checkout.
+
+### 3.3.11 The build with no CRuby
+
+The build runs small Ruby tools (`tools/*.rb`). A machine that installs
+Fluxpinel has no CRuby, so Fluxpinel runs the tools itself. `BOOTSTRAP=1`
+builds in two stages.
+
+1. **The first stage** is `build/stage1/fluxpinel`, a Fluxpinel with no
+   FFI and no object of a package. It takes each generated file from
+   `pregen/`.
+2. **The second stage** is `build/fluxpinel`. The make variable `RUBY` is
+   the first stage. It makes the files that depend on the machine.
+
+| File | First stage | Second stage |
+|---|---|---|
+| `responds.inc` | `pregen/` | `pregen/` |
+| `prelude.inc` | `pregen/` | `pregen/` |
+| the engine flags (`RUBY_VERSION` and its kin) | `pregen/` | `pregen/` |
+| `off.flags` | `pregen/` | `tools/bop_report.rb` |
+| `native.flags` | not used (`FFI=0`) | `tools/native_link.rb` |
+| `gem_dirs.h` | empty | `tools/gem_dirs.rb` |
+
+- **`make pregen`** writes `pregen/` from a build with CRuby. Only a
+  CRuby makes `responds.inc`: the table holds the methods of its builtin
+  classes. `prelude.inc` and the engine flags are the same on each
+  machine. Git does not track `pregen/`; the source archive carries it.
+- **`off.flags` of the first stage** is the list of the machine that ran
+  `make pregen`. The second stage makes the list again with the compiler
+  of this machine.
+- **The tools need no library.** A tool that a bootstrap build runs uses
+  only builtin classes, because the first stage has no FFI and the
+  package `open3` binds C functions. `tools/bop_report.rb` runs the
+  compiler with `IO.popen`.
+- **The check.** `make test-bootstrap` runs `make pregen`, then a
+  bootstrap build in `build/boot`. The first directory of `PATH` has a
+  `ruby` that fails (`test/noruby`), so a rule that calls CRuby stops the
+  build. The check compares `off.flags`, `native.flags` and `gem_dirs.h`
+  with the ones of the build with CRuby, and runs the cases of the
+  command line on the binary.
+- A build of a checkout uses CRuby and has one stage.
 - A host build with `KERNEL_MAIN` reads no name and no subcommand: all
   its arguments go to the entry.
 - `make` makes `build/ruby`, `build/irb` and `build/xpin` as links to

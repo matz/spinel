@@ -10409,3 +10409,23 @@ sp_Enumerator *sp_poly_step_noarg(sp_RbVal v)
   sp_raise_nomethod(sp_nomethod_msg_args("step", v, 0, (sp_RbVal[]){sp_box_nil()}));
   return NULL;
 }
+
+sp_RbVal sp_poly_io_each(sp_RbVal v, int kind, sp_Proc *blk)
+{
+  SP_GC_ROOT_RBVAL(v); SP_GC_ROOT(blk);
+  sp_File *f = (sp_File *)v.v.p;
+  if (kind == 2) {
+    for (;;) {
+      sp_oint b = sp_File_getbyte(f);
+      if (b.nil) break;
+      sp_penum_call1(blk, sp_box_int(b.v));
+    }
+    return v;
+  }
+  for (;;) {
+    const char *s = kind == 0 ? sp_File_gets_sep(f, "\n", 0, 0) : sp_File_getc(f);
+    if (!s) break;
+    sp_penum_call1(blk, sp_box_str_new(s));
+  }
+  return v;
+}

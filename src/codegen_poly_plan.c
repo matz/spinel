@@ -2453,6 +2453,19 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
     else emit_unbox_text(c, ret, lcall.p, b);
     free(lcall.p);
     buf_puts(b, "; }\nelse ");
+    /* ...and an IO (not a File::Stat) reads its lines, characters or bytes
+       to the end, where a class of the program's own each_line beside it
+       made this dispatch and its arms had no IO among them */
+    int io_kind = line_walk ? 0 : sp_streq(name, "each_char") ? 1 : sp_streq(name, "each_byte") ? 2 : -1;
+    if (io_kind >= 0) {
+      char icall[160];
+      snprintf(icall, sizeof icall, "sp_poly_io_each(_t%d, %d, _t%d)", tv, io_kind, blk_tmp0);
+      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO && _t%d.v.p && !sp_poly_io_is_stat(_t%d)) { _t%d = ",
+                 tv, tv, tv, tv, tr);
+      if (ret == TY_POLY) buf_puts(b, icall);
+      else emit_unbox_text(c, ret, icall, b);
+      buf_puts(b, "; }\nelse ");
+    }
   }
   /* a boxed Proc/Curry/Method in a slot a user `call`/`[]` shadows (#4395) */
   if (emit_poly_callable_prearm(c, name, 0, NULL, NULL, NULL, tv, tr, ret, 0,

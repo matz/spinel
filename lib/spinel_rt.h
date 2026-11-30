@@ -4741,6 +4741,10 @@ static SP_INLINE sp_File *sp_stat_extended_recv(sp_File *f, const char *name) {
 static sp_bool sp_poly_io_owns(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO && v.v.p && ((sp_File *)v.v.p)->is_file;
 }
+/* each_line / each_char / each_byte with a block, no argument, on a boxed
+   IO (kind 0, 1, 2): each line, character or byte read to the end, handed to
+   the block; answers the IO (sp_poly_cold.c) */
+sp_RbVal sp_poly_io_each(sp_RbVal v, int kind, struct sp_Proc *blk);
 static sp_RbVal sp_poly_io_truncate(sp_RbVal v, sp_oint n) {
   if (!sp_poly_io_owns(v)) sp_raise_poly_nomethod("truncate", v);
   if (n.nil) sp_raise_cls("ArgumentError", "wrong number of arguments (given 0, expected 1)");

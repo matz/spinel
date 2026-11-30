@@ -571,8 +571,8 @@ The walker evaluates the prism AST directly (`src/walk.c`).
     Each `.rb` file under `DIR` goes in (a directory named `test` also;
     the three directories of the libraries leave theirs out). The table
     has no listing: `Dir.glob` and `File.exist?` do not see its paths.
-  - The gems of IRB (`--irb`, `--irb-port`) and each other file that a
-    program names are files of the disk in each mode.
+  - The libraries of IRB (`--irb`, `--irb-port`, section 4.2) and each
+    other file that a program names are files of the disk in each mode.
 - **Warnings of the parser.** A source with no error can have warnings
   of prism (a duplicated Hash key, `= literal` in a conditional). Each
   one goes to `Warning.warn` as `path:line: warning: message`, as in
@@ -1211,23 +1211,45 @@ and the C compiler. `make regress` skips this part:
   a test no longer gives the CRuby answer.
 - The run takes about 10 seconds, so it can follow each change of spinel.
 
-### 4.2 The gems of IRB
+### 4.2 The libraries of IRB
 
-The goal of these two checks is IRB on Fluxpinel. The gems come from the
-CRuby that runs make.
+IRB, Reline, rdoc, did_you_mean and the Ruby library of prism are pure
+Ruby. Fluxpinel runs a copy of each at a fixed version, and reads no file
+of a CRuby.
+
+- **The versions.** `IRB_LIBS` names irb, reline, rdoc and did_you_mean:
+  the version of each and the SHA-256 of its `.gem` file. `make libs`
+  (`tools/fetch_libs.rb`) fetches each file from rubygems.org into
+  `deps/libs`. It stops when a checksum is not the one of `IRB_LIBS`.
+- **prism.** spinel fetches the whole gem of prism into `vendor/prism`,
+  and Fluxpinel links the C library of that directory. `make libs` copies
+  `lib` and `include` of that directory to `deps/libs/prism`. The Ruby
+  library and the C library are then one version at each pin.
+- **One copy of the parser.** `patches/prism_ffi.patch` changes
+  `lib/prism/ffi.rb` of the copy. The file then reads the C functions of
+  prism from the process that runs it (`FFI::CURRENT_PROCESS`), not from
+  a shared library. The binary exports these functions.
+- **The load path.** `tools/gem_dirs.rb` writes the lib directories of
+  the five libraries to `build/gem_dirs.h`. Every program has them at the
+  end of `$LOAD_PATH`. `GEM_DIRS_FIRST` names directories that come
+  before them.
+
+Three checks keep IRB right on Fluxpinel.
 
 - **The gem oracle.** `make gem-oracle` runs `tools/gem_oracle.rb`. It
-  loads each entry file of the packages of spinel, and each file of the
-  gems that IRB needs (reline, irb, prism, rdoc), under Fluxpinel. A file
+  loads each entry file of the packages of spinel, and each file of
+  reline, irb, prism and rdoc in `deps/libs`, under Fluxpinel. A file
   that CRuby cannot load alone is skipped. The report
   (`build/gem_oracle/report.md`) gives the first failure of each item, and
   groups the failures by reason.
 - **The sessions.** A file that loads can still give a wrong answer. `make
   test` runs `test/irb.rb`: each session in `test/irb` is the input of an
-  IRB with no terminal. The test runs it under the IRB of CRuby and under
-  `fluxpinel --irb`, and compares the output. It reads an address and a
-  measured time as equal, and drops each line of a backtrace after the
-  first. A session holds only the lines that give the same output.
+  IRB with no terminal. The test runs it under CRuby and under
+  `fluxpinel --irb`, with the files of `deps/libs` on the two sides (prism
+  is the one of CRuby on its side), and compares the output. It reads an
+  address and a measured time as equal, and drops each line of a
+  backtrace after the first. A session holds only the lines that give the
+  same output.
 - **The terminal.** A session with no terminal does not use the line
   editor of Reline. `make test` also runs `test/irb_tty.rb`, which starts
   `fluxpinel --irb` on a pseudo terminal and types as a user does. It
@@ -1332,7 +1354,7 @@ owns the socket, and gives each line to the session.
 - `fluxpinel --console` runs a session on stdin. `kernel/fluxpinel_cruby.rb`
   gives the same session under CRuby, and `test/console.rb` compares the
   two.
-- `--irb` and `--irb-port PORT` run IRB of the gems of CRuby in place of
+- `--irb` and `--irb-port PORT` run IRB (section 4.2) in place of
   this console: on the terminal, or on each telnet connection to the
   running program (`lib/fluxpinel/remote_irb.rb`, and the README).
 
@@ -1658,8 +1680,9 @@ of a host build.
   second (`src/walk.c`). CRuby raises there too; that needs the runtime.
 - **Tests.** minitest runs: `require "minitest/autorun"` runs the tests
   of a file at the exit. Fluxpinel has no RubyGems, so `-I` names the
-  directory of a gem, except for the gems of the build (irb, reline,
-  prism, rdoc), which every program has at the end of `$LOAD_PATH`.
+  directory of a gem, except for the libraries of the build (irb, reline,
+  prism, rdoc, did_you_mean), which every program has at the end of
+  `$LOAD_PATH`.
 
 ### 5.5.2 Deployment: a host build
 

@@ -32,36 +32,33 @@ GEM_DIRS_FIRST = $(HOME)/work/ruby/reline/lib
 The runtime API of spinel is internal and changes often. The pin makes each
 update of spinel an explicit step.
 
-## The gems
+## The libraries of IRB
 
-The build and the tests read some gems of the Ruby that runs make. The
-`Gemfile` names them.
+`--irb` runs irb, reline, prism, rdoc and did_you_mean under Fluxpinel.
+The build has a copy of each in `deps/libs`, at a fixed version. The
+design document has the details (section 4.2).
 
-- `--irb` runs the gems `irb`, `reline`, `prism` and `rdoc` under
-  Fluxpinel. The build records their lib directories
-  (`tools/gem_dirs.rb`), and every program has them at the end of
-  `$LOAD_PATH`.
-- `--irb` also loads `did_you_mean`, for the `Did you mean?` line of an
-  error. CRuby has it as a default gem, with its files in the directory
-  of the standard library. `make gems` installs it in a directory of its
-  own. Without it, `--irb` starts and an error has no such line.
-- `test/m3/ffi_gem.rb` compares with the `ffi` gem under CRuby.
+- `IRB_LIBS` names the version and the SHA-256 of irb, reline, rdoc and
+  did_you_mean.
+- The Ruby library of prism comes from the spinel checkout.
+- `make libs` fills `deps/libs`. `make deps` and `make upgrade_spinel` run
+  it.
 
-Run `make gems` once, and again after a change of the Ruby. It runs
-`bundle install`. Then it builds the shared library of the prism gem,
-which IRB loads through the ffi backend of prism. The library is
-`build/libprism.so` in the directory of the gem (`build/libprism.dylib`
-on macOS). The prism gem of a platform (`arm64-darwin`,
-`x86_64-linux-gnu`) has the sources too, so `make gems` builds the
-library there with no other step.
+Run `make libs` after a change of `IRB_LIBS`. To move a library to a new
+version, write the version and the SHA-256 of its `.gem` file in
+`IRB_LIBS`. Then run `make libs`, `make` and `make test`.
+
+When a library is missing, each `make` prints a warning that names it.
+The build goes on, and `--irb` of that build does not start.
+
+## The gems of the tests
+
+`test/m3/ffi_gem.rb` compares with the ffi gem under CRuby. The `Gemfile`
+names the gem. Run `make gems` once, and again after a change of the
+Ruby. It runs `bundle install`.
 
 Fluxpinel does not run under Bundler. Make and the tests call `ruby` with
-no `bundle exec`, and the build takes the newest version of each gem. Git
-does not track `Gemfile.lock`.
-
-When a gem of `--irb` is missing or too old, each `make` prints a warning
-that names the gem. The build goes on, and `--irb` of that build does not
-start.
+no `bundle exec`. Git does not track `Gemfile.lock`.
 
 ## The checks
 

@@ -48,10 +48,9 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install libffi openssl
 
-      # The gems of the Gemfile: those that --irb runs (irb, reline, rdoc,
-      # prism) and the ffi gem of test/m3/ffi_gem.rb. make gems also builds
-      # the shared library of the prism gem, which IRB loads.
-      - name: Install the gems and build prism's shared library
+      # The gem of the Gemfile: the ffi gem of test/m3/ffi_gem.rb. make deps
+      # fetches the libraries that --irb runs (make libs).
+      - name: Install the gems of the tests
         run: make gems
 
       # The build of spinel takes most of the time. The cache keeps it for
@@ -123,7 +122,7 @@ jobs:
       - name: Install libffi
         run: sudo apt-get update && sudo apt-get install -y libffi-dev
 
-      - name: Install the gems and build prism's shared library
+      - name: Install the gems of the tests
         run: make gems
 
       - name: Fetch and build spinel master
@@ -132,6 +131,10 @@ jobs:
           git -C deps/spinel log -1 --format='spinel master: %H %s'
           make -C deps/spinel deps
           make -C deps/spinel -j$(nproc)
+
+      # The libraries that --irb runs, with the prism of spinel master.
+      - name: Fetch the libraries of IRB
+        run: make libs SPINEL_PIN=0
 
       - name: Build
         run: make -j$(nproc) SPINEL_PIN=0

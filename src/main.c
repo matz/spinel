@@ -13,9 +13,9 @@
    comes from stdin. The directories of RUBYLIB follow those of -I in
    $LOAD_PATH, as in ruby.
 
-   The IRB and Reline of CRuby are pure Ruby: FX_GEM_DIRS (build/gem_dirs.h,
-   from tools/gem_dirs.rb) names the lib directories of their gems on the
-   machine of the build, and every program has them at the end of
+   IRB and Reline are pure Ruby: FX_GEM_DIRS (build/gem_dirs.h, from
+   tools/gem_dirs.rb) names the lib directories of the copies that the
+   build fetched (IRB_LIBS), and every program has them at the end of
    $LOAD_PATH, so that `require "reline"` works as under CRuby. -I and
    RUBYLIB come first, so they can name other copies. --irb runs
    `require "irb"; IRB.start` on that load path.
@@ -155,7 +155,7 @@ static const char fx_usage[] =
   "  -W[level=2]     Set $VERBOSE: 0 nil, 1 false, 2 true\n"
   "  -h, --help      Print this help message\n"
   "  --version       Print the version\n"
-  "  --irb [arg...]  Start IRB (the gems of CRuby); arg... are its options\n"
+  "  --irb [arg...]  Start IRB; arg... are its options\n"
   "  --irb-port PORT Open IRB to each telnet connection on 127.0.0.1:PORT\n"
   "  --console       Read Ruby from stdin, one line at a time, as irb does\n"
   "  --enable=list   Turn features on, --disable=list off: gems (Gem and\n"

@@ -365,23 +365,23 @@ prints the version of Fluxpinel (one integer in `VERSION`), the commit of
 spinel and the version of Ruby that spinel gives.
 
 `require "name"` looks for `name.rb` in each directory of `$LOAD_PATH`
-(`-I`, then `RUBYLIB`, then the gems of the build, or a change of the
-program), then in the packages of spinel.
+(`-I`, then `RUBYLIB`, then the libraries of the build, or a change of
+the program), then in the packages of spinel.
 
-The gems `irb`, `reline`, `prism` and `rdoc` of CRuby are pure Ruby, and
-Fluxpinel runs them. The build records the lib directories of these gems
-of the Ruby that builds Fluxpinel (`tools/gem_dirs.rb`), and every
-program has them at the end of `$LOAD_PATH`: `require "reline"` works
-with no `RUBYLIB`, as under CRuby. Name other copies with `-I` or
-`RUBYLIB`, which come first.
+The libraries `irb`, `reline`, `prism`, `rdoc` and `did_you_mean` are
+pure Ruby, and Fluxpinel runs them. The file `IRB_LIBS` names the version
+of each. The build has a copy of each at that version, and every program
+has their lib directories at the end of `$LOAD_PATH`. `require "reline"`
+works with no `RUBYLIB`, as under CRuby. Fluxpinel reads no file of a
+CRuby. Name other copies with `-I` or `RUBYLIB`, which come first.
 
-`--irb` runs the IRB of these gems. With the gem `did_you_mean` too, an
-error of a session has its `Did you mean?` line. A host program with `KERNEL_MAIN` opens IRB with `--irb` as
-its first argument, with the program loaded but not run.
+`--irb` runs the IRB of these libraries. An error of a session has its
+`Did you mean?` line. A host program with `KERNEL_MAIN` opens IRB with
+`--irb` as its first argument, with the program loaded but not run.
 
-`--irb` needs irb 1.18 or later, which parses with prism. When the build
-found no such irb, `--irb` names the gems and exits with status 1. Run
-`make gems`, and then `make`.
+`--irb` needs irb 1.18 or later, which parses with prism. When `-I` or
+`RUBYLIB` names an older irb, `--irb` names the libraries and exits with
+status 1.
 
 `--irb-port PORT` listens on `127.0.0.1:PORT` before the program runs. A
 host program with `KERNEL_MAIN` takes the two arguments at any place
@@ -423,18 +423,25 @@ needs git, a C compiler, libffi and Ruby for the build tools.
 with Homebrew (`brew install libffi openssl`); the Makefile finds them
 there.
 
-`make gems` installs the gems of the `Gemfile` into the Ruby that runs
-`make`, and builds the shared library of the prism gem. It needs
-Bundler. `--irb`, `--irb-port` and `make test` need the gems. A build
-that only runs programs does not need them: leave `make gems` out. The
-irb that CRuby bundles does not run on Fluxpinel: `--irb` needs irb 1.18
-or later. Run `make gems` before `make`, and again after a change of the
-Ruby.
+`make deps` then runs `make libs`. `make libs` fetches the libraries of
+`--irb` into `deps/libs`:
 
-`make gems` does both steps for prism. The prism gem of a platform has
-the sources too, so `gem install --platform ruby prism` and a `make` by
-hand in the directory of the gem are not necessary. When `make` prints a
-warning of `gem_dirs.rb`, run `make gems` and then `make` again.
+- It fetches irb, reline, rdoc and did_you_mean from rubygems.org, at the
+  versions of `IRB_LIBS`. It stops when the SHA-256 of a file is not the
+  one of `IRB_LIBS`.
+- It copies the Ruby library of prism from the spinel checkout, so the
+  Ruby library and the C library of prism are one version.
+- It applies `patches/prism_ffi.patch` to the copy. The Ruby library then
+  reads the C functions of prism from the Fluxpinel binary, and needs no
+  shared library.
+
+With a spinel checkout of your own, run `make libs` in place of
+`make deps`. When `make` prints a warning of `gem_dirs.rb`, run
+`make libs` and then `make` again.
+
+`make gems` installs the gems of the `Gemfile` into the Ruby that runs
+`make`. It needs Bundler. Only `make test` needs them: `test/m3/ffi_gem.rb`
+compares with the ffi gem under CRuby.
 
 ```sh
 make deps
@@ -460,9 +467,9 @@ on it.
 Fluxpinel, and compares stdout and the exit status. It also runs each
 input in `test/console` through the console of both, and the cases of the
 command line in `test/cli/cases.rb`. Last, it runs each session in
-`test/irb` under the IRB of CRuby and under `fluxpinel --irb`, and compares
-the output. It also types into `fluxpinel --irb` on a pseudo terminal
-(`test/irb_tty.rb`).
+`test/irb` under CRuby and under `fluxpinel --irb`, with the same files of
+IRB on the two sides, and compares the output. It also types into
+`fluxpinel --irb` on a pseudo terminal (`test/irb_tty.rb`).
 
 `build/fluxpinel --console` reads Ruby from stdin, one line at a time, as
 irb does. A host program gives the same console to a socket with

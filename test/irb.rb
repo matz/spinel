@@ -1,7 +1,12 @@
 # irb.rb -- run each session of a directory under the IRB of CRuby and
 # under `fluxpinel --irb`, and compare what the two print.
 #
-# Usage: ruby test/irb.rb FLUXPINEL DIR
+# Usage: ruby test/irb.rb FLUXPINEL DIR LIBS
+#
+# LIBS is the directory of the libraries of --irb (deps/libs). CRuby runs
+# LIBS/irb/exe/irb with the lib directories of irb, reline, rdoc and
+# did_you_mean of LIBS before its own, so the two sides run the same
+# files. prism is the one of CRuby on its side.
 #
 # A session is a file DIR/NAME.txt: the lines that IRB reads from stdin,
 # with no terminal. A session passes when the two outputs (stdout, then
@@ -18,9 +23,13 @@
 require "tmpdir"
 require_relative "../tools/run_limited"
 
-fluxpinel, dir = ARGV
-abort "usage: ruby test/irb.rb FLUXPINEL DIR" unless fluxpinel && dir
+fluxpinel, dir, libs = ARGV
+abort "usage: ruby test/irb.rb FLUXPINEL DIR LIBS" unless libs
 fluxpinel = File.expand_path(fluxpinel)
+libs = File.expand_path(libs)
+abort "irb.rb: no #{libs}/irb: run `make libs`" unless File.directory?(File.join(libs, "irb"))
+CRUBY_IRB = ["ruby", *%w[irb reline rdoc did_you_mean].flat_map { |n| ["-I", File.join(libs, n, "lib")] },
+             File.join(libs, "irb/exe/irb")].freeze
 
 OPTIONS = %w[-f --nocolorize --nomultiline --nosingleline --simple-prompt].freeze
 LIMIT = 120
@@ -43,7 +52,7 @@ failed = files.reject do |file|
   input = File.read(file)
   want = got = nil
   Dir.mktmpdir do |home|
-    want = session(%w[ruby -S irb], input, home)
+    want = session(CRUBY_IRB, input, home)
     got = session([fluxpinel, "--irb"], input, home)
   end
   ok = want == got

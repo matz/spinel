@@ -1,9 +1,11 @@
 # Fluxpinel: an interpreter on the spinel runtime.
 #
 #   make deps   fetch spinel at the commit in SPINEL_COMMIT into deps/spinel
-#               and build it
-#   make gems   install the gems of the Gemfile (IRB and the gems of the
-#               tests) and build the shared library of the prism gem
+#               and build it, then make libs
+#   make libs   fetch the Ruby libraries of --irb at the versions of
+#               IRB_LIBS into deps/libs
+#   make gems   install the gems of the Gemfile, which the tests need,
+#               into the Ruby that runs make
 #   make        build build/fluxpinel
 #   make test   run test/*.rb under CRuby and Fluxpinel and compare, once as is
 #               and once under the GC stress and verify modes of spinel, and
@@ -18,8 +20,9 @@
 #               build with the libraries in the binary (EMBED=1) and run
 #               the tests on that build
 #   make gem-oracle
-#               load the packages of spinel and the files of the gems of IRB
-#               under Fluxpinel, and report the first failure of each
+#               load the packages of spinel and the files of the libraries
+#               of --irb under Fluxpinel, and report the first failure of
+#               each
 #   make optcarrot
 #               run optcarrot under CRuby and Fluxpinel and compare the
 #               checksums (OPTCARROT_FRAMES=n for a short run)
@@ -188,15 +191,16 @@ $(BUILD)/off.flags: $(BUILD)/bop_gen_out.c tools/bop_report.rb
 	SPINEL=$(SPINEL) RT_ARCHIVE=$(RT_ARCHIVE) RT_CFLAGS="$(RT_CFLAGS)" RT_LIBS="$(RT_LIBS)" \
 	  ruby tools/bop_report.rb $(BUILD) > $(BUILD)/bop_report.txt
 
-# gem_dirs.h names the lib directories of the gems of --irb on this
-# machine. The header changes only when the directories change, so a
-# newer gem relinks and nothing else does. GEM_DIRS_FIRST names
-# directories that come before the gems' (a checkout of Reline).
+# gem_dirs.h names the lib directories of the libraries of --irb, which
+# make libs puts in IRB_LIBS_DIR. The header changes only when the
+# directories change. GEM_DIRS_FIRST names directories that come before
+# them (a checkout of Reline).
 IRB_GEMS = irb reline prism rdoc did_you_mean
+IRB_LIBS_DIR ?= $(CURDIR)/deps/libs
 GEM_DIRS_FIRST ?=
 $(BUILD)/gem_dirs.h: tools/gem_dirs.rb FORCE
 	@mkdir -p $(BUILD)
-	@GEM_DIRS_FIRST="$(GEM_DIRS_FIRST)" ruby tools/gem_dirs.rb $(IRB_GEMS) > $@.tmp && { cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@; }
+	@GEM_DIRS_FIRST="$(GEM_DIRS_FIRST)" ruby tools/gem_dirs.rb $(IRB_LIBS_DIR) $(IRB_GEMS) > $@.tmp && { cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@; }
 
 # spinel.rev records the spinel commit that the binary was built from. The
 # oracle compares it with the spinel tree it tests.
@@ -256,7 +260,7 @@ test: $(BUILD)/fluxpinel $(NAMES) park-audit
 	ruby test/console.rb $(BUILD)/fluxpinel test/console
 	SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/console.rb $(BUILD)/fluxpinel test/console
 	ruby test/cli.rb $(BUILD)/fluxpinel
-	ruby test/irb.rb $(BUILD)/fluxpinel test/irb
+	ruby test/irb.rb $(BUILD)/fluxpinel test/irb $(IRB_LIBS_DIR)
 	ruby test/irb_tty.rb $(BUILD)/fluxpinel
 	SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/irb_tty.rb $(BUILD)/fluxpinel
 
@@ -425,11 +429,12 @@ census: $(BUILD)/bop_gen_out.c
 	ruby tools/builtin_census.rb $(BUILD)/manifest.tsv $(BUILD)/regress/shadowed.txt
 
 # The gem oracle: the entry files of the packages of spinel and the files of
-# the gems that IRB needs (reline, irb, prism, rdoc, from the CRuby that runs
-# make), loaded under Fluxpinel. The report lists the first failure of each
-# and groups them by reason: the next things to make work.
+# the libraries of --irb (reline, irb, prism, rdoc, from IRB_LIBS_DIR),
+# loaded under Fluxpinel. The report lists the first failure of each and
+# groups them by reason: the next things to make work.
 gem-oracle: $(BUILD)/fluxpinel
-	ruby tools/gem_oracle.rb --spinel $(SPINEL) --fluxpinel $(BUILD)/fluxpinel --out $(BUILD)/gem_oracle
+	ruby tools/gem_oracle.rb --spinel $(SPINEL) --fluxpinel $(BUILD)/fluxpinel --libs $(IRB_LIBS_DIR) \
+	  --out $(BUILD)/gem_oracle
 
 # optcarrot at the commit in OPTCARROT_COMMIT (the branch that spinel tests),
 # under CRuby and Fluxpinel in promote mode. Both sides must give the same
@@ -449,13 +454,18 @@ optcarrot:
 	ruby tools/optcarrot.rb --dir $(DEPS_OPTCARROT) --fluxpinel $(BUILD)/fluxpinel \
 	  --frames $(OPTCARROT_FRAMES)
 
-# The gems of the Gemfile into the Ruby that runs make, and the shared
-# library of the prism gem: IRB loads prism through its ffi backend
-# (lib/prism/ffi.rb), which opens build/libprism.so (build/libprism.dylib
-# on macOS) in the directory of the gem. Run it after a change of the Ruby.
+# The gems of the Gemfile into the Ruby that runs make: the tests need
+# them, the build does not.
 gems:
 	bundle install
-	$(MAKE) -C "$$(ruby -e 'puts Gem::Specification.find_by_name("prism").full_gem_path')" shared
+
+# The Ruby libraries of --irb into IRB_LIBS_DIR: irb, reline, rdoc and
+# did_you_mean at the versions of IRB_LIBS, from rubygems.org, and the Ruby
+# library of the prism of the spinel checkout (tools/fetch_libs.rb). A
+# library that is there at its version stays. Run it after a change of
+# IRB_LIBS, and after a move of the pin (upgrade_spinel runs it).
+libs:
+	ruby tools/fetch_libs.rb IRB_LIBS $(IRB_LIBS_DIR) $(SPINEL) patches/prism_ffi.patch
 
 # Fetches only the pinned commit, and builds spinel in place. A checkout
 # that SPINEL names elsewhere is yours: make deps does not touch it.
@@ -470,6 +480,7 @@ endif
 	  git -C $(DEPS_SPINEL) checkout -q --detach FETCH_HEAD; fi
 	$(MAKE) -C $(DEPS_SPINEL) deps
 	$(MAKE) -C $(DEPS_SPINEL)
+	$(MAKE) libs
 
 # Moves the pin to the master of spinel and checks Fluxpinel on it. It stops
 # when the checkout has changes. In a checkout of your own, it moves the
@@ -493,7 +504,7 @@ endif
 	MAKEFLAGS= $(MAKE) -C $(SPINEL) deps
 	MAKEFLAGS= $(MAKE) -C $(SPINEL)
 	git -C $(SPINEL) rev-parse HEAD > SPINEL_COMMIT
-	@$(MAKE) all && $(MAKE) test && $(MAKE) test-host && $(MAKE) regress || { \
+	@$(MAKE) libs && $(MAKE) all &&$(MAKE) test && $(MAKE) test-host && $(MAKE) regress || { \
 	  echo "upgrade_spinel: the check failed on $$(cat SPINEL_COMMIT)." \
 	    "The pin was $(SPINEL_COMMIT)." >&2; exit 1; }
 	@echo "upgrade_spinel: SPINEL_COMMIT is $$(cat SPINEL_COMMIT), from $(SPINEL_COMMIT)."
@@ -513,5 +524,5 @@ check-spinel-master:
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test park-audit host test-host test-embed test-valgrind oracle regress census gem-oracle optcarrot deps gems upgrade_spinel \
+.PHONY: all test park-audit host test-host test-embed test-valgrind oracle regress census gem-oracle optcarrot deps gems libs upgrade_spinel \
         check-spinel-master clean FORCE

@@ -1436,10 +1436,6 @@ spinel: test/reject/macro_block_write.rb:7: unsupported send with a runtime meth
 spinel: test/reject/macro_const_added_hook.rb:4: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
 == test/reject/macro_const_added_hook.rb [promote] rc=1
 spinel: test/reject/macro_const_added_hook.rb:4: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
-== test/reject/macro_eval_string_write.rb [default] rc=1
-spinel: test/reject/macro_eval_string_write.rb:9: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
-== test/reject/macro_eval_string_write.rb [promote] rc=1
-spinel: test/reject/macro_eval_string_write.rb:9: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
 == test/reject/macro_extend_in_branch.rb [default] rc=1
 spinel: test/reject/macro_extend_in_branch.rb:5: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty50
 spinel: test/reject/macro_extend_in_branch.rb:12: warning: uninitialized constant Calc::SIZE: defined nowhere in the program (raises NameError when reached)
@@ -2321,6 +2317,18 @@ spinel: test/reject/table_loop_array_computed_name.rb:8: unsupported call: node 
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_array_computed_name.rb [promote] rc=1
 spinel: test/reject/table_loop_array_computed_name.rb:8: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_array_each_class_eval.rb [default] rc=1
+spinel: test/reject/table_loop_array_each_class_eval.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_array_each_class_eval.rb [promote] rc=1
+spinel: test/reject/table_loop_array_each_class_eval.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_array_each_prepended.rb [default] rc=1
+spinel: test/reject/table_loop_array_each_prepended.rb:14: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_array_each_prepended.rb [promote] rc=1
+spinel: test/reject/table_loop_array_each_prepended.rb:14: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_array_each_redefined.rb [default] rc=1
 spinel: test/reject/table_loop_array_each_redefined.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6

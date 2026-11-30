@@ -15,6 +15,17 @@ static int bam_wrapper_is_operator(Compiler *c, const Scope *m) {
     int n = 0; const int *st = nt_arr(nt, body, "body", &n);
     body = n ? st[n - 1] : -1;
   }
+  /* the body branches on `&__bam_b` (desugar_builtin_method_obj): the call
+     sits in each lane, the no-block lane's naming the operator as before */
+  if (body >= 0 && nt_kind(nt, body) == NK_IfNode) {
+    int sub = nt_ref(nt, body, "subsequent");
+    int st2 = sub >= 0 ? nt_ref(nt, sub, "statements") : -1;
+    if (st2 < 0) st2 = nt_ref(nt, body, "statements");
+    if (st2 >= 0) {
+      int n = 0; const int *st = nt_arr(nt, st2, "body", &n);
+      body = n ? st[n - 1] : -1;
+    }
+  }
   const char *op = body >= 0 && nt_kind(nt, body) == NK_CallNode ? nt_str(nt, body, "name") : NULL;
   return op && op[0] && !(op[0] == '_' || (op[0] >= 'a' && op[0] <= 'z') || (op[0] >= 'A' && op[0] <= 'Z'));
 }

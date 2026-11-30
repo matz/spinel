@@ -1,0 +1,43 @@
+UnboundMethod
+:close
+IO
+0
+true
+Kernel
+IO
+String
+-1
+NameError: true
+NoMethodError: true
+Method
+:upcase
+String
+-1
+"AB"
+true
+false
+TypeError-int
+TypeError-ary
+nil
+true
+nil
+true
+"OK"
+3
+42
+TypeError-mixed
+2
+TypeError-object
+[1, 2]
+[1, 2]
+1
+2
+3
+[4]
+[1, 2, 40]
+#<Enumerator: [5]:each>
+"a\nb"
+[1, 2, 40, "a\n", "b"]
+true
+Bare
+"AB"

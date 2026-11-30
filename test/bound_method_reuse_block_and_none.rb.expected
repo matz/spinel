@@ -1,0 +1,14 @@
+1
+2
+[1, 2]
+#<Enumerator: [1, 2]:each>
+#<Enumerator: [1, 2]:each>
+1
+2
+[1, 2]
+#<Enumerator: [3]:each>
+3
+[3]
+[:a, 1]
+true
+Enumerator

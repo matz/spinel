@@ -1153,6 +1153,7 @@ static inline void nt_clear_builtin_call(NodeTable *nt, int id) {
    or reopened on Object — is not what it runs). */
 static inline void nt_set_itself_call(NodeTable *nt, int id) {
   nt_node_set_str(nt, id, "name", "itself");
+  nt_node_set_int(nt, id, "itself_readback", 1);
   nt_set_ignore_visibility(nt, id, 1);
   nt_mark_builtin_call(nt, id);
 }
@@ -1438,6 +1439,16 @@ static inline int nt_paren_single(const NodeTable *nt, int n) {
     n = stmts[0];
   }
   return n;
+}
+/* Also look through synthetic `itself` readbacks, not calls in the source. */
+static inline int nt_value_unwrap(const NodeTable *nt, int n) {
+  for (;;) {
+    n = nt_paren_single(nt, n);
+    if (!nt_int(nt, n, "itself_readback", 0)) return n;
+    int recv = nt_ref(nt, n, "receiver");
+    if (recv < 0) return n;
+    n = recv;
+  }
 }
 /* The arm that continues the ladder `n` (an IfNode or UnlessNode) is an arm
    of, or -1: its `subsequent` when that is an `elsif`, or an `else` whose

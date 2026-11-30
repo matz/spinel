@@ -303,6 +303,13 @@ CallPlan cplan_user(Compiler *c, int id);
    the builtin where its Method is made (a reopen's def of the name), -1
    where it stands for the builtin, -2 where the record cannot tell */
 int cplan_bam_reopen_target(Compiler *c, int mi);
+/* Pin call node `node` to method scope `scope` (ver_pin, visibility 0): a
+   bound builtin's wrapper body call runs the def its maker's site met, not
+   the version a later reopen gives the name (the pin an entry's arm has) */
+void cplan_ver_pin(Compiler *c, int node, int scope);
+/* Drop node's pin (cplan_ver_unpin): a rewrite that turned the call into a
+   dispatch placeholder must not keep resolving it to the pinned def. */
+void cplan_ver_unpin(Compiler *c, int node);
 /* A guarded String chain a builtin Method wrapper selects at capture. */
 int cplan_bam_string_guard(Compiler *c, int cap, int scope);
 /* The program's def of sym that the Method maker node site meets on the

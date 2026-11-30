@@ -21,9 +21,9 @@ block through new: answered
 nil block through new's super: answered
 bare instance_method: NotImplementedError: spinel: Module#instance_method is not supported
 typed hash: answered
-name that is there: NotImplementedError: spinel: Module#instance_method is not supported
+name that is there: answered
 name an alias adds: NotImplementedError: spinel: Module#instance_method is not supported
-package method: NotImplementedError: spinel: Module#instance_method is not supported
+package method: answered
 pp method: NotImplementedError: spinel: Module#instance_method is not supported
 slice
 gap in a spliced block: NotImplementedError: spinel: Kernel#global_variables is not supported

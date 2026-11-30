@@ -9397,9 +9397,15 @@ CplanMissing cplan_dispatch_miss(Compiler *c, int id, int cid) {
   if (!name || cid < 0 || cid >= c->nclasses || call_target(c, id, cid, name, 0, NULL) >= 0 || cplan_dispatch_row(c, id) ||
       builtin_object_method_known(name) || is_kernel_module_function(name) ||
       (is_comparable_module_method(name) && class_is_comparable(c, cid)) ||
-      (name_is_enumerable_module_method(name) && class_mixes_in(c, cid, elab_module_named(c, "Enumerable"), 0)) ||
-      call_target(c, id, cid, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0 || an_user_defines_method(c, METHOD_MISSING_NAME))
+      (name_is_enumerable_module_method(name) && class_mixes_in(c, cid, elab_module_named(c, "Enumerable"), 0)))
     return CM_NONE;
+  /* where a method_missing stands in the program, a bare call's owner says
+     whether self of cid reaches the raise; another call keeps its value */
+  if (call_target(c, id, cid, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0 || an_user_defines_method(c, METHOD_MISSING_NAME)) {
+    if (!cplan_bare_site(c, id)) return CM_NONE;
+    BareArm a = cplan_bare_arm(c, id, cid);
+    if (a.kind != BA_RAISE || a.priv) return CM_NONE;
+  }
   for (int k = cid, d = 0; k >= 0 && d <= c->nclasses; k = c->classes[k].parent, d++)
     if (c->classes[k].is_native_class) return CM_NONE;
   return nt_vcall(nt, id) ? CM_NAMEERROR : CM_NOMETHOD;
@@ -9620,6 +9626,48 @@ int cplan_bare_selves(Compiler *c, int id, int *out, int cap) {
    the raise renders it, where another private or protected one's it does
    not) */
 static int bare_priv_renders(const char *nm, BareArm a) { return a.priv == 1 && nm && kernel_private_method(nm); }
+/* (report: the emitter takes the call as a miss, so another arm is a conflict) */
+static int bare_all_raise(Compiler *c, int id, int report) {
+  int sel[64], n = cplan_bare_selves(c, id, sel, 64), held = 0;
+  char own[128];
+  for (int i = 0; i < n; i++) {
+    BareArm a = cplan_bare_arm(c, id, sel[i]);
+    BareKind k = a.kind;
+    if (k == BA_HELD) held = 1;
+    /* (a self the method_missing split took never reaches the call it left;
+       one it did not take is the split's answer, which does not ask the
+       owner yet: a difference, reported, not a conflict) */
+    else if (k == BA_MM && nt_int(c->nt, id, "mm_split", 0)) continue;
+    else if (k == BA_MM) {
+      if (report && g_plan_check)
+        fprintf(stderr, "plan-check: bare-differs: node %d %s: self %d: method_missing where the call raises\n", id,
+                nt_str(c->nt, id, "name"), sel[i]);
+      return 0;
+    }
+    /* (a public_send's raise for a private or protected method is not the undefined one, which the emitter leaves) */
+    else if (k == BA_RAISE && a.priv && !bare_priv_renders(nt_str(c->nt, id, "name"), a)) return 0;
+    /* (a builtin CRuby answers that no route of the compiler lowers, cplan_unrouted's gap: its fallback is
+       the raise, not another answer of which method runs) */
+    else if ((k == BA_ROW || k == BA_BUILTIN) && cplan_unrouted(c, id, own, sizeof own, NULL) == CU_GAP) {
+      if (report && g_plan_check)
+        fprintf(stderr, "plan-check: bare-differs: node %d %s: self %d: a builtin no route lowers\n", id,
+                nt_str(c->nt, id, "name"), sel[i]);
+      return 0;
+    }
+    else if (k != BA_RAISE) {
+      if (report && g_plan_check)
+        fprintf(stderr, "plan-check: cplan-conflict: bare-arm node %d %s: self %d: arm %d where the call raises\n", id,
+                nt_str(c->nt, id, "name"), sel[i], (int)k);
+      return 0;
+    }
+  }
+  if (report && g_plan_check && n > 0) cplan_served("bare-arm");
+  return n > 0 && !held;
+}
+/* See call_plan.h. */
+int cplan_bare_all_raise(Compiler *c, int id) { return bare_all_raise(c, id, 1); }
+/* See call_plan.h. */
+int cplan_bare_misses(Compiler *c, int id) { return cplan_bare_site(c, id) && bare_all_raise(c, id, 0); }
 /* See call_plan.h. */
 int cplan_subtree_missing(Compiler *c, int id) {
   const NodeTable *nt = c->nt;

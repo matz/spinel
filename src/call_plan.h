@@ -1873,9 +1873,10 @@ int cplan_program_method_vis(Compiler *c, int node, int ci, const char *m, int i
    descendant without one, an object no singleton definition reached) gets
    CRuby's NameError for a bare name, NoMethodError otherwise. CM_NONE when
    cid's chain, a builtin of every object or a builtin module cid includes
-   (Comparable, Enumerable) answers, a builtin superclass may, or the
-   program defines a method_missing anywhere: spinel does not dispatch to
-   one, and the call keeps the answer it had. Pure. */
+   (Comparable, Enumerable) answers, or a builtin superclass may. Where the
+   program defines a method_missing, a bare call raises only where its owner
+   (cplan_bare_arm) says self of cid reaches the raise; another call keeps
+   the answer it had. Pure. */
 CplanMissing cplan_dispatch_miss(Compiler *c, int id, int cid);
 /* Does that dispatch's default arm take a builtin Kernel row (BOP_KERNEL) of
    the call's name in place of the raise: the row answers self of any class
@@ -1919,6 +1920,15 @@ BareArm cplan_bare_arm(Compiler *c, int id, int self);
    than cap). Readers narrow the set (a copy emitted per includer, a typed
    receiver), never widen it. */
 int cplan_bare_selves(Compiler *c, int id, int *out, int cap);
+/* Does bare call id raise on every self the tree lists for it: no method,
+   row or method_missing answers any of them (BA_RAISE, a public_send's
+   private-method raise among them where the raise renders it)? */
+int cplan_bare_misses(Compiler *c, int id);
+/* Bare call id, which an emitter takes as a miss: does the owner give every
+   self the tree lists the raise (BA_RAISE)? 0 where it cannot list them or a
+   def runs late (BA_HELD); a self another arm answers is a disagreement,
+   which --plan-check reports as a cplan-conflict. */
+int cplan_bare_all_raise(Compiler *c, int id);
 /* Do module k's instance methods run only on instances of program classes:
    no object extends it (or a module that includes it), and Object does not
    include it? */

@@ -25936,16 +25936,23 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const char *self, i
   free(ops.p);
   snprintf(head, sizeof head, "%s '%s' for %s ", kind == CM_NAMEERROR ? "undefined local variable or method" : "undefined method",
            name, anon >= 0 && comp_class_is_module(c, &c->classes[anon]) ? "module" : "class");
-  /* (an object self, CM_NOMETHOD_SELF: the run time describes it, in a heap String rooted while the staging
-     allocates) */
+  /* (an object self, CM_NOMETHOD_SELF or a NameError with no self text: the run time describes it, in a heap
+     String rooted while the staging allocates) */
   int ts = -1, tm = -1;
-  if (kind == CM_NOMETHOD_SELF) {
+  if (kind == CM_NOMETHOD_SELF || (kind == CM_NAMEERROR && !self)) {
     ts = ++g_tmp; tm = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", ts);
     if (recv >= 0) emit_boxed(c, recv, b);
     else emit_call_self_boxed(c, m, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); const char *_t%d = sp_nomethod_msg(\"%s\", _t%d); SP_GC_ROOT_STR(_t%d); ",
-               ts, tm, name, ts, tm);
+    if (kind == CM_NAMEERROR) {
+      int td = ++g_tmp;
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); const char *_t%d = sp_nomethod_recv_desc(_t%d); SP_GC_ROOT_STR(_t%d); "
+                    "const char *_t%d = sp_sprintf(\"undefined local variable or method '%s' for %%s\", _t%d); SP_GC_ROOT_STR(_t%d); ",
+                 ts, td, ts, td, tm, name, td, tm);
+    }
+    else
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); const char *_t%d = sp_nomethod_msg(\"%s\", _t%d); SP_GC_ROOT_STR(_t%d); ",
+                 ts, tm, name, ts, tm);
   }
   buf_puts(b, staged ? "sp_stage_recv_args_msg(" : "sp_stage_recv_msg(");
   if (tm >= 0) buf_printf(b, "_t%d", tm);
@@ -25967,6 +25974,23 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const char *self, i
   buf_puts(b, ts >= 0 ? "); })" : ")");
   buf_puts(b, body ? "; }))" : ")");
   emit_raise_placeholder(c, holder, b);
+}
+/* A bare call no method answers for its self: CRuby's NameError (kind
+   CM_NAMEERROR) or NoMethodError, naming self as it runs. A superclass's
+   method or a module's copy runs with an instance of another class, which a
+   text fixed at compile time misnames. Where the owner gives every self the
+   raise (cplan_bare_all_raise); 0 where the static text stays: an
+   instance_eval block's self, an anonymous class's instance, selves the
+   owner cannot list or answers otherwise. */
+static int emit_bare_self_raise(Compiler *c, int id, int kind, Buf *b) {
+  if (g_ie_class_id >= 0 || (g_emitting_class_id >= 0 && comp_class_anonymous(c, g_emitting_class_id))) return 0;
+  /* (in a block that may run with another self, main's or the method's self is not the one it runs on) */
+  if (cplan_block_self_call(c, id) >= 0 && !cplan_runs_on_main(c, id)) return 0;
+  const Scope *s = comp_scope_of(c, id);
+  if (s && s->class_id >= 0 && comp_class_anonymous(c, s->class_id)) return 0;
+  if (!cplan_bare_all_raise(c, id)) return 0;
+  emit_missing_raise(c, id, kind, NULL, -1, NULL, id, b);
+  return 1;
 }
 /* A call that finds no method where it runs (cplan_missing): its raise
    (emit_missing_raise) */
@@ -26204,6 +26228,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       g_gate_raise) {
     int vac = 0; call_args(nt, id, &vac);
     if (vac == 0) {
+      if (emit_bare_self_raise(c, id, CM_NAMEERROR, b)) return 1;
       const char *vnm = nt_str(nt, id, "name");
       char head[200], self[160];
       const char *st = cplan_self_text(c, id, g_emitting_class_id, self, sizeof self);
@@ -26250,6 +26275,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
      failing loudly. The zero-argument spelling of the same thing is the vcall
      arm above, and both ride the same gate switch. */
   if (call_misses_self_method(c, id)) {
+    if (emit_bare_self_raise(c, id, CM_NOMETHOD_SELF, b)) return 1;
     char self[160];
     const char *st = cplan_self_text(c, id, g_emitting_class_id, self, sizeof self);
     TyKind uret = repr_of(c, id).as_ty;
@@ -26286,24 +26312,31 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
   /* (a reader a class below the one being emitted declares is the program's
      too: a send from a base class's method reaches a subclass's attr_reader.
      One an unrelated class declares, or a call with arguments, has no route
-     to it and keeps the raise) */
+     to it and keeps the raise; a name the program defines only for other
+     selves raises where the bare-call owner misses it on every self it
+     lists, cplan_bare_misses, outside an instance_eval arm, whose raise
+     the arms below name) */
   int attr_named = 0;
   for (int k = 0; name && argc == 0 && g_emitting_class_id >= 0 && !attr_named && k < c->nclasses; k++)
     attr_named = is_descendant(c, k, g_emitting_class_id) && comp_is_reader(&c->classes[k], name);
   if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && g_gate_raise && !nt_vcall(nt, id) &&
-      nt_ref(nt, id, "block") < 0 && !an_user_defines_method(c, name) && !attr_named &&
+      nt_ref(nt, id, "block") < 0 && (!an_user_defines_method(c, name) || (g_ie_class_id < 0 && cplan_bare_misses(c, id))) && !attr_named &&
       !builtin_object_method_known(name) && !cplan_module_call_on_class(c, id) &&
       (call_rescued_as_missing(nt, id) || nt_str(nt, id, "send_blind") || nt_str(nt, id, "vis_enforce"))) {
     int plain = !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK);
+    if (plain && emit_bare_self_raise(c, id, CM_NOMETHOD_SELF, b)) return 1;
     if (plain) {
+      /* (a raise the owner gives in an instance_eval arm names the arm's class, not the method's) */
       char self[160];
-      const char *st = cplan_self_text(c, id, g_emitting_class_id, self, sizeof self);
+      int lifted = !call_rescued_as_missing(nt, id) && !nt_str(nt, id, "send_blind") && !nt_str(nt, id, "vis_enforce");
+      int ie = lifted && g_ie_class_id >= 0, sci = ie ? g_ie_class_id : g_emitting_class_id;
+      const char *st = cplan_self_text(c, ie ? -1 : id, sci, self, sizeof self);
       TyKind uret = repr_of(c, id).as_ty;
       buf_puts(b, "(");
       for (int k = 0; k < argc; k++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[k], b); buf_puts(b, "), "); }
       char head[200]; snprintf(head, sizeof head, "undefined method '%s' for an instance of ", name);
       buf_puts(b, "sp_raise_cls(\"NoMethodError\", ");
-      if (!st && anon_class_text(c, g_emitting_class_id, g_self, head, b)) buf_puts(b, ")");
+      if (!st && anon_class_text(c, sci, g_self, head, b)) buf_puts(b, ")");
       else buf_printf(b, "(&(\"\\xff\" \"undefined method '%s' for %s\")[1]))", name, st ? st : "main");
       buf_printf(b, ", %s)", (is_scalar_ret(uret) && uret != TY_UNKNOWN) ? default_value_from_compiler(c, uret) : "sp_box_nil()");
       return 1;

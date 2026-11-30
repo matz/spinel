@@ -15390,7 +15390,13 @@ static SP_UNUSED sp_PolyPolyHash *sp_poly_hash_merge_m(sp_RbVal a, sp_RbVal b) {
     sp_raise_nomethod(sp_nomethod_msg_args("merge", a, 1, &b));
     return NULL;
   }
-  return sp_poly_hash_merge(a, sp_poly_hash_merge_arg(b));
+  /* The receiver is copied before the argument converts, as in CRuby: a
+     to_hash that changes the receiver does not show in the result. */
+  SP_GC_ROOT_RBVAL(b);
+  sp_PolyPolyHash *r = sp_poly_hash_merge(a, sp_box_nil());
+  SP_GC_ROOT(r);
+  sp_poly_hash_merge_into(sp_box_obj(r, SP_BUILTIN_POLY_POLY_HASH), sp_poly_hash_merge_arg(b));
+  return r;
 }
 /* A boxed hash as the concrete symbol-keyed variant: itself when it already is
    one, rebuilt when every key is a Symbol (a hash folded through the general

@@ -1,0 +1,7 @@
+{"a" => 1, "v" => 9}
+{"a" => 1, "late" => true}
+{"a" => 1, "x" => 2, "v" => 9}
+{"k" => 1, "j" => 2}
+0
+NoMethodError
+"no implicit conversion of nil into Hash"

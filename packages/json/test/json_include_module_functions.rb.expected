@@ -1,0 +1,15 @@
+{"a" => [1, 2.5, nil]}
+{a: 1}
+"{\"b\":[true,null]}"
+[
+  1,
+  {
+    "c": 2
+  }
+]
+"[1,\"x\"]"
+JSON::ParserError
+true
+true
+false
+[JSON::ParserError, JSON::GeneratorError]

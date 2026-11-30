@@ -1283,6 +1283,7 @@ int ffi_attach_direct(const NodeTable *nt, int call, const char **fname, const c
 int ffi_attach_direct_stmt(const NodeTable *nt, int body, int call);
 int rewrite_ffi_dynamic_calls(Compiler *c);
 int desugar_builtin_reopen_const_reads(Compiler *c);
+int desugar_builtin_qualified_const_reads(Compiler *c);
 int desugar_builtin_reopen_self_calls(Compiler *c);
 int desugar_builtin_reopen_methods(Compiler *c);
 int desugar_object_method_builtin_overrides(Compiler *c);

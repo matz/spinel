@@ -708,6 +708,22 @@ module JSON
     generate(object, opts)
   end
 
+  # json's module functions: JSON.parse and the rest are also private
+  # methods of whatever includes JSON (ruby/json's tests `include JSON` and
+  # call a bare parse). Each forwards to the module method, whose body calls
+  # the package's own helpers on JSON.
+  def dump(obj, io = nil, limit = nil, kwargs = nil) = JSON.dump(obj, io, limit, kwargs)
+  def parse(source, opts = nil) = JSON.parse(source, opts)
+  def parse!(source, opts = nil) = JSON.parse!(source, opts)
+  def load_file(path, opts = nil) = JSON.load_file(path, opts)
+  def load_file!(path, opts = nil) = JSON.load_file!(path, opts)
+  def generate(obj, opts = nil) = JSON.generate(obj, opts)
+  def fast_generate(obj, opts = nil) = JSON.fast_generate(obj, opts)
+  def pretty_generate(obj, opts = nil) = JSON.pretty_generate(obj, opts)
+  def load(source, proc = nil, options = nil) = JSON.load(source, proc, options)
+  def unsafe_load(source, proc = nil, options = nil) = JSON.unsafe_load(source, proc, options)
+  private :dump, :parse, :parse!, :load_file, :load_file!, :generate, :fast_generate, :pretty_generate, :load, :unsafe_load
+
   class Coder
     def initialize(options = nil, &as_json)
       opts = { strict: true }

@@ -1516,6 +1516,25 @@ module FFI
 
   LIB_SEARCH_DIRS = ["/usr/lib/", "/usr/local/lib/", "/opt/local/lib/", "/opt/homebrew/lib/"]
 
+  # `tried`: the library the failed open was for. The loader's message can
+  # carry the path of a dependency instead, whose script is not followed.
+  def self.__open_ld_script(err, flags, tried)
+    m = /(([^ \t()])+\.so([^ \t:()])*):([ \t])*(invalid ELF header|file too short|invalid file format)/.match(err.to_s)
+    return nil unless m && m[1].start_with?("/") && File.file?(m[1])
+    return nil unless File.basename(m[1]) == File.basename(tried)
+    script = begin
+      # (a linker script is a few lines; the file may vanish after File.file?)
+      return nil if File.size(m[1]) > 65536
+      File.binread(m[1])
+    rescue SystemCallError
+      return nil
+    end
+    t = /(?:GROUP|INPUT)\s*\(\s*([^\s)]+)/.match(script)
+    # (an absolute target only: a bare name would start a loader search
+    # the caller's path did not ask for)
+    t && t[1].start_with?("/") ? DynamicLibrary.try_open(t[1], flags) : nil
+  end
+
   def self.__open_library(name, flags)
     return DynamicLibrary.new(CURRENT_PROCESS, Native.dlopen("", flags)) if name == CURRENT_PROCESS
     candidates = []
@@ -1531,6 +1550,10 @@ module FFI
       lib = DynamicLibrary.try_open(c, flags)
       return lib if lib
       errors << Native.dlerror
+      # a linker script in place of the library (FreeBSD's libc.so): the
+      # gem opens the library its GROUP or INPUT line names
+      lib = __open_ld_script(errors.last, flags, c)
+      return lib if lib
       unless c.start_with?("/")
         LIB_SEARCH_DIRS.each do |dir|
           path = dir + c
@@ -1538,6 +1561,8 @@ module FFI
           lib = DynamicLibrary.try_open(path, flags)
           return lib if lib
           errors << Native.dlerror
+          lib = __open_ld_script(errors.last, flags, path)
+          return lib if lib
         end
       end
     end

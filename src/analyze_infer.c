@@ -6954,6 +6954,11 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
       !an_user_defines_method(c, name))
     { *out = TY_POLY_ARRAY; return 1; }
 
+  /* ...and so does Module#class_variables (emit_class_value_cvars) */
+  if (recv >= 0 && rt == TY_POLY && sp_streq(name, "class_variables") && argc == 0 && nt_ref(nt, id, "block") < 0 &&
+      !an_user_defines_method(c, name))
+    { *out = TY_POLY_ARRAY; return 1; }
+
   /* Module.singleton_writer= / Module.singleton_reader */
   if (recv >= 0 && nt_type(nt, recv) &&
       (nt_kind(nt, recv) == NK_ConstantReadNode ||

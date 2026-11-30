@@ -19562,6 +19562,23 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
     else buf_printf(b, "; sp_box_poly_array(_t%d); })", ta);
     return 1;
   }
+  /* Module#class_variables on a boxed value that is a class: the switch a
+     typed class value takes (emit_class_value_cvars); anything else is the
+     NoMethodError CRuby raises */
+  if (recv >= 0 && rt == TY_POLY && sp_streq(name, "class_variables") && argc == 0 && nt_ref(nt, id, "block") < 0 &&
+      !an_user_defines_method(c, "class_variables")) {
+    int tv = ++g_tmp;
+    TyKind ct = comp_ntype(c, id);
+    buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); if (_t%d.tag != SP_TAG_CLASS) sp_raise_nomethod(sp_nomethod_msg(\"class_variables\", _t%d));", tv, tv, tv);
+    char cv[48]; snprintf(cv, sizeof cv, "sp_unbox_class(_t%d)", tv);
+    Buf lb; memset(&lb, 0, sizeof lb);
+    emit_class_value_cvars(c, cv, &lb);
+    if (ct == TY_POLY_ARRAY) buf_printf(b, " %s; })", lb.p);
+    else buf_printf(b, " sp_box_poly_array(%s); })", lb.p);
+    free(lb.p);
+    return 1;
+  }
   /* #slice on a boxed receiver is two different methods: Hash#slice(*keys)
      answers a sub-Hash, while String#slice / Array#slice is exactly #[]. Only
      the runtime value tells them apart, so branch on it and hand the non-hash

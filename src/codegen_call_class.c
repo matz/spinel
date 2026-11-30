@@ -4643,6 +4643,35 @@ void emit_class_value_constants(Compiler *c, const char *cv, int inherit, Buf *b
   buf_printf(b, " _t%d; })", ta);
 }
 
+/* Module#class_variables of the class value CV (a C expression of
+   sp_Class): a switch on its class id over the program's classes and
+   modules, each listing the class variables it and its ancestors hold, as
+   for a constant receiver. A builtin class holds none the program sees:
+   []. The answer is a PolyArray. */
+void emit_class_value_cvars(Compiler *c, const char *cv, Buf *b) {
+  int ta = ++g_tmp;
+  Buf cvp; memset(&cvp, 0, sizeof cvp);
+  buf_printf(&cvp, "(%s)", cv);
+  buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); switch (", ta, ta);
+  emit_class_value_key(c, -1, cvp.p, b); buf_puts(b, ") {");
+  free(cvp.p);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (c->classes[k].is_native_class) continue;
+    int any = 0;
+    for (int k9 = k; k9 >= 0 && !any; k9 = c->classes[k9].parent) any = c->classes[k9].ncvars > 0;
+    if (!any) continue;
+    buf_printf(b, " case %d:", k);
+    for (int k9 = k; k9 >= 0; k9 = c->classes[k9].parent)
+      for (int q9 = 0; q9 < c->classes[k9].ncvars; q9++) {
+        buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
+        emit_str_literal(b, c->classes[k9].cvars[q9]);
+        buf_puts(b, ")));");
+      }
+    buf_puts(b, " break;");
+  }
+  buf_printf(b, " default: break; } _t%d; })", ta);
+}
+
 /* ClassName.singleton_methods / singleton_methods(false), and a class's
    methods(false) (the same list) and private_methods(false) (its private
    class methods beside Class's own), of a constant or of self in the
@@ -5693,6 +5722,14 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
             buf_puts(b, ")));");
           }
         buf_printf(b, " _t%d; })", ta);
+        return 1;
+      }
+      /* a Class value known only at run time: its class id picks the list */
+      if (comp_ntype(c, recv) == TY_CLASS) {
+        Buf rv; memset(&rv, 0, sizeof rv);
+        emit_expr(c, recv, &rv);
+        emit_class_value_cvars(c, rv.p ? rv.p : "0", b);
+        free(rv.p);
         return 1;
       }
     }

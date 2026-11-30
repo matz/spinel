@@ -20343,8 +20343,10 @@ static char *build_symbol_map_json(Compiler *c) {
 static void ty_to_rbs_into(Compiler *c, TyKind t, Buf *b) {
   if (ty_is_object(t)) {
     int cid = ty_object_class(t);
-    if (cid >= 0 && cid < c->nclasses && c->classes[cid].name)
-      class_ruby_name_into(b, c->classes[cid].name);
+    if (cid >= 0 && cid < c->nclasses && c->classes[cid].name) {
+      const char *rn = class_ruby_name(c, cid);
+      if (rn) buf_puts(b, rn); else class_ruby_name_into(b, c->classes[cid].name);
+    }
     else
       buf_puts(b, "untyped");
     return;
@@ -20427,23 +20429,49 @@ static int rbs_method_type_into(Compiler *c, Buf *b, Scope *s) {
   }
   return degraded;
 }
-static void rbs_method_line(Compiler *c, Buf *b, const char *defprefix, Scope *s) {
+/* A method the compiler made for itself (`__enum_any?__0`, the reader
+   `__spinel_cg_L` of a constant): no method of the program, and not always a
+   name RBS can spell. */
+static int rbs_internal_name(const char *name) {
+  static const char *const pre[] = { "__enum", "__spinel_", "__int_", "__flt_", "__cmp_", "__mon_", NULL };
+  for (int i = 0; name && pre[i]; i++)
+    if (strncmp(name, pre[i], strlen(pre[i])) == 0) return 1;
+  return 0;
+}
+/* One `def` line for scope s and every later version of the same method (a
+   def the program runs again: the same class, side and name), joined as
+   RBS overloads, `(Integer) -> Integer | (Symbol, Symbol) -> String`: a
+   `def` per version declared the method twice, which --rbs refuses. done
+   marks the versions written. */
+static void rbs_method_line(Compiler *c, Buf *b, const char *defprefix, Scope *s, char *done) {
   buf_printf(b, "  %s: ", defprefix);
   int degraded = rbs_method_type_into(c, b, s);
+  for (int sj = (int)(s - c->scopes) + 1; done && sj < c->nscopes; sj++) {
+    Scope *t = &c->scopes[sj];
+    if (done[sj] || t->class_id != s->class_id || !!t->is_cmethod != !!s->is_cmethod ||
+        !t->name || !sp_streq(t->name, s->name) || t->shadow == SHADOW_PREP) continue;
+    Buf one; memset(&one, 0, sizeof one);
+    int d = rbs_method_type_into(c, &one, t);
+    done[sj] = 1;
+    /* a version of the same shape adds nothing */
+    if (one.p && !strstr(b->p, one.p)) { buf_puts(b, " | "); buf_puts(b, one.p); degraded |= d; }
+    free(one.p);
+  }
   if (degraded) buf_puts(b, " # spinel: widened to untyped (slow path)");
   buf_puts(b, "\n");
 }
 
 /* Append every method scope of class `ci` (instance methods when cmeth==0,
    singleton methods when cmeth==1) as RBS lines. */
-static void rbs_class_methods(Compiler *c, Buf *b, int ci, int cmeth) {
+static void rbs_class_methods(Compiler *c, Buf *b, int ci, int cmeth, char *done) {
   for (int si = 1; si < c->nscopes; si++) {
     Scope *s = &c->scopes[si];
-    if (s->class_id != ci || !!s->is_cmethod != !!cmeth) continue;
-    if (!s->name || !*s->name || s->shadow == SHADOW_PREP) continue;
+    if (s->class_id != ci || !!s->is_cmethod != !!cmeth || done[si]) continue;
+    if (!s->name || !*s->name || s->shadow == SHADOW_PREP || rbs_internal_name(s->name)) continue;
+    done[si] = 1;
     Buf pre; memset(&pre, 0, sizeof pre);
     buf_printf(&pre, "def %s%s", cmeth ? "self." : "", s->name);
-    rbs_method_line(c, b, pre.p ? pre.p : "def ?", s);
+    rbs_method_line(c, b, pre.p ? pre.p : "def ?", s, done);
     free(pre.p);
   }
 }
@@ -20453,19 +20481,22 @@ static void rbs_class_methods(Compiler *c, Buf *b, int ci, int cmeth) {
    class with its ivars and instance/singleton methods. */
 static char *build_rbs_text(Compiler *c) {
   Buf b; memset(&b, 0, sizeof b);
+  char *done = calloc((size_t)c->nscopes + 1, 1);
+  if (!done) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   int has_top = 0;
   for (int si = 1; si < c->nscopes; si++) {
     Scope *s = &c->scopes[si];
-    if (s->class_id < 0 && s->name && *s->name) { has_top = 1; break; }
+    if (s->class_id < 0 && s->name && *s->name && !rbs_internal_name(s->name)) { has_top = 1; break; }
   }
   if (has_top) {
     buf_puts(&b, "class Object\n");
     for (int si = 1; si < c->nscopes; si++) {
       Scope *s = &c->scopes[si];
-      if (s->class_id < 0 && s->name && *s->name) {
+      if (s->class_id < 0 && s->name && *s->name && !rbs_internal_name(s->name) && !done[si]) {
+        done[si] = 1;
         Buf pre; memset(&pre, 0, sizeof pre);
         buf_printf(&pre, "def %s", s->name);
-        rbs_method_line(c, &b, pre.p ? pre.p : "def ?", s);
+        rbs_method_line(c, &b, pre.p ? pre.p : "def ?", s, done);
         free(pre.p);
       }
     }
@@ -20477,17 +20508,16 @@ static char *build_rbs_text(Compiler *c) {
     /* Skip the Spinel-injected Method class so the .rbs reflects only the
        user's program (matches the legacy filter). */
     if (sp_streq(cls->name, "Method")) continue;
-    Buf nb; memset(&nb, 0, sizeof nb);
-    class_ruby_name_into(&nb, cls->name);
-    buf_printf(&b, "class %s", nb.p ? nb.p : "");
-    free(nb.p);
+    /* the class's Ruby path (class_ruby_name): the internal name spells
+       its nesting with underscores, and a leaf two modules share
+       (`A::Item`, `B::Item`) is keyed apart, which read back as A::::Item */
+    const char *rn = class_ruby_name(c, ci);
+    buf_printf(&b, "class %s", rn ? rn : cls->name);
     if (cls->parent >= 0 && cls->parent < c->nclasses) {
       const char *pn = c->classes[cls->parent].name;
       if (pn && *pn && !sp_streq(pn, "Object")) {
-        Buf pb; memset(&pb, 0, sizeof pb);
-        class_ruby_name_into(&pb, pn);
-        buf_printf(&b, " < %s", pb.p ? pb.p : "");
-        free(pb.p);
+        const char *prn = class_ruby_name(c, cls->parent);
+        buf_printf(&b, " < %s", prn ? prn : pn);
       }
     }
     buf_puts(&b, "\n");
@@ -20498,10 +20528,11 @@ static char *build_rbs_text(Compiler *c) {
       ty_to_rbs_into(c, cls->ivar_types[k], &b);
       buf_puts(&b, "\n");
     }
-    rbs_class_methods(c, &b, ci, 0);
-    rbs_class_methods(c, &b, ci, 1);
+    rbs_class_methods(c, &b, ci, 0, done);
+    rbs_class_methods(c, &b, ci, 1, done);
     buf_puts(&b, "end\n\n");
   }
+  free(done);
   return b.p ? b.p : strdup("");
 }
 

@@ -3458,6 +3458,9 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
          side channel. The Method arm reads the same temps boxed, exactly as
          emit_poly_callable_prearm's PA_MARG does. */
       int *aptmp = argc ? calloc(argc, sizeof(int)) : NULL;
+      /* (each argument's kind as its temp holds it) */
+      TyKind *aptys = argc ? calloc(argc, sizeof(TyKind)) : NULL;
+      if (aptmp && !aptys) { free(aptmp); aptmp = NULL; }
       Buf pubs; memset(&pubs, 0, sizeof pubs);
       if (aptmp) {
         g_needs_proc_poly_argslot = 1;
@@ -3465,6 +3468,10 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         for (int k = 0; k < argc; k++) {
           Repr ar = repr_of(c, argv[k]);
           TyKind at = ar.as_ty;
+          /* (an untyped empty `[]` is built as an Integer Array,
+             emit_array_hash_literal_expr) */
+          if (!ty_is_object(at) && !c_type_name(at) && nt_kind(nt, argv[k]) == NK_ArrayNode) at = TY_INT_ARRAY;
+          aptys[k] = at;
           int storable = ty_is_object(at) || c_type_name(at) != NULL;
           aptmp[k] = ++g_tmp;
           /* the arg may spill setup into g_pre; emit into a private buffer
@@ -3507,7 +3514,7 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
          the Proc's speculative one (see PA_SLOT) */
       const char *pc_conv = "sp_poly_to_i";
       #define EMIT_POLY_CALL_SLOT(k) do { \
-        TyKind _at = repr_of(c, argv[k]).as_ty; \
+        TyKind _at = aptys ? aptys[k] : repr_of(c, argv[k]).as_ty; \
         if (aptmp) { \
           if (_at == TY_POLY) buf_printf(b, "%s(_t%d)", pc_conv, aptmp[k]); \
           else if (proc_slot_is_ptr(_at) || _at == TY_PROC) buf_printf(b, "(sp_int)(uintptr_t)_t%d", aptmp[k]); \
@@ -3526,7 +3533,7 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
          poly-signatured), the same shape as the prearm's PA_MARG */
       #define EMIT_POLY_CALL_MARG(k) do { \
         if (mabi_poly && aptmp) { \
-          TyKind _at = repr_of(c, argv[k]).as_ty; \
+          TyKind _at = aptys[k]; \
           if (_at == TY_POLY) buf_printf(b, "_t%d", aptmp[k]); \
           else { char _tn[24]; snprintf(_tn, sizeof _tn, "_t%d", aptmp[k]); \
                  emit_boxed_text(c, _at, _tn, b); } \
@@ -3550,7 +3557,7 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         emit_poly_callable_blk_call(c, t, argc, argv, aptmp, pubs.p, argc == 0 ? 0 :
                                     nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? 2 : 1, tblk, b);
         buf_puts(b, yield_else);
-        free(pubs.p); free(aptmp);
+        free(pubs.p); free(aptmp); free(aptys);
         return 1;
       }
       if (pubs.p) { buf_puts(b, "("); buf_puts(b, pubs.p); }
@@ -3646,7 +3653,7 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       free(pubs.p);
       #undef EMIT_POLY_CALL_MARG
       #undef EMIT_POLY_CALL_SLOT
-      free(aptmp);
+      free(aptmp); free(aptys);
       return 1;
     }
   }

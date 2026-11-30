@@ -3707,6 +3707,17 @@ int emit_call_proc_literal_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           return 1;
         }
         if (_fwd >= 0 && comp_ntype(c, _fwd) == TY_PROC) { emit_expr(c, _fwd, b); return 1; }
+        /* a boxed one (the block argument's conversion, __blk_conv, of a
+           value that may be no Proc): the Proc it holds, as it is, and nil's
+           ArgumentError */
+        if (_fwd >= 0 && repr_of(c, _fwd).kind == RK_BOXED) {
+          int tp = ++g_tmp;
+          buf_printf(b, "({ sp_RbVal _t%d = ", tp); emit_boxed(c, _fwd, b);
+          buf_printf(b, "; if (!(_t%d.tag == SP_TAG_OBJ && _t%d.v.p && _t%d.cls_id == SP_BUILTIN_PROC))"
+                        " sp_raise_cls(\"ArgumentError\", \"tried to create Proc object without a block\");"
+                        " (sp_Proc *)_t%d.v.p; })", tp, tp, tp, tp);
+          return 1;
+        }
         if (g_block_id >= 0) { emit_proc_literal(c, g_block_id, b); return 1; }
       }
       emit_proc_literal(c, id, b); return 1;

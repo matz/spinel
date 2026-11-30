@@ -9639,14 +9639,16 @@ BareArm cplan_bare_lookup(Compiler *c, int id, int self) {
    to e itself? So when e is a class's own def, no other method of its name
    calls super (an override's super reaches e with the subclass's self), no
    alias names it, and no alias_method, remove_method (which uncovers it
-   again) or instance_method (whose UnboundMethod a bind runs) names it or
-   a name computed at run time. A descendant whose own lookup of the name is
+   again), instance_method (whose UnboundMethod a bind runs) or method
+   (whose Method's super_method runs an ancestor's on self) names it or a
+   name computed at run time. A descendant whose own lookup of the name is
    another method is then no self inside e: `Date#marshal_load`'s
    `initialize(jd, sg, nil, ...)` is never run by a DateTime, whose
    marshal_load is its own. */
 /* What cplan_scope_runs_only_inherited reads of the whole program, gathered
    once: the names a method calling super has (twice when two do), the names
-   an alias, alias_method, remove_method or instance_method gives, and
+   an alias, alias_method, remove_method or a Method or UnboundMethod maker
+   gives, and
    whether one of those names a method at run time. Sorted for bsearch. */
 typedef struct SelfOnlyFacts {
   const NodeTable *nt; int nscopes;
@@ -9693,7 +9695,8 @@ static const SelfOnlyFacts *self_only_facts(Compiler *c) {
   }
   ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
   for (int i = 0; i < n; i++) {
-    if (!is_method_relocating_call(nt_str(nt, ids[i], "name"))) continue;
+    const char *cn = nt_str(nt, ids[i], "name");
+    if (!is_method_relocating_call(cn) && !is_method_object_maker(cn)) continue;
     int ac = 0;
     const int *av = nt_call_args(nt, ids[i], &ac);
     for (int j = 0; j < ac; j++) {

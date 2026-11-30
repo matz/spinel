@@ -4533,7 +4533,7 @@ static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     }
     /* An assignment of any kind (local/ivar/gvar/cvar/constant/index/attr,
        plain or operator) answers "assignment" without evaluating. */
-    else if (strstr(vt, "WriteNode") || vk == NK_MultiWriteNode)
+    else if (nt_is_write_kind(vk))
       res = "assignment";
     /* `defined?(())`: the empty parentheses are nil's own word */
     else if (vk == NK_ParenthesesNode && nt_ref(nt, v, "body") < 0)

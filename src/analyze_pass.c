@@ -3567,22 +3567,22 @@ static int masgn_unify_elem(Compiler *c, Scope *ms, const int *tgts, int n, TyKi
   const NodeTable *nt = c->nt;
   int changed = 0;
   for (int i = 0; i < n; i++) {
-    const char *lty_ms = nt_type(nt, tgts[i]) ? nt_type(nt, tgts[i]) : "";
-    if (sp_streq(lty_ms, "LocalVariableTargetNode")) {
+    NodeKind lk = nt_kind(nt, tgts[i]);
+    if (lk == NK_LocalVariableTargetNode) {
       const char *lnm = nt_str(nt, tgts[i], "name");
       LocalVar *lv = lnm ? scope_local(ms, lnm) : NULL;
       changed |= masgn_local_take(c, lv, elem, tgts[i]);
     }
-    else if (nt_kind(nt, tgts[i]) == NK_InstanceVariableTargetNode)
+    else if (lk == NK_InstanceVariableTargetNode)
       changed |= masgn_ivar_unify(c, tgts[i], elem);
-    else if (sp_streq(lty_ms, "GlobalVariableTargetNode")) {
+    else if (lk == NK_GlobalVariableTargetNode) {
       const char *gnm = nt_str(nt, tgts[i], "name");
       const char *grn = gnm ? comp_resolve_gvar(c, gnm + 1) : NULL;
       LocalVar *glv = grn ? comp_gvar(c, grn) : NULL;
       if (!glv) continue;
       if (lv_widen(glv, elem)) changed = 1;
     }
-    else if (sp_streq(lty_ms, "ClassVariableTargetNode")) {
+    else if (lk == NK_ClassVariableTargetNode) {
       /* in a method or a class body, the class it is looked up from */
       const char *cvnm = nt_str(nt, tgts[i], "name");
       int cc = cvnm ? holder_cvar_class_in_body(c, tgts[i]) : -1;
@@ -3594,7 +3594,7 @@ static int masgn_unify_elem(Compiler *c, Scope *ms, const int *tgts, int n, TyKi
         cvar_set_type(&c->classes[cc], cvx, mg); changed = 1;
       }
     }
-    else if (sp_streq(lty_ms, "ConstantTargetNode") || sp_streq(lty_ms, "ConstantPathTargetNode")) {
+    else if (nt_is_const_target_kind(lk)) {
       const char *cnm_ms = nt_str(nt, tgts[i], "name");
       LocalVar *cv_ms = cnm_ms ? comp_const(c, cnm_ms) : NULL;
       if (!cv_ms) continue;
@@ -4686,8 +4686,8 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       int leaf = -1;
       if (value_leaves(c, recv, &leaf, 0, 1) == 1) recv = leaf;
     }
-    if (elem_splat_index && nt_kind(nt, recv) != NK_LocalVariableReadNode) continue;
-    const char *rty = nt_type(nt, recv);
+    NodeKind rk = nt_kind(nt, recv);
+    if (elem_splat_index && rk != NK_LocalVariableReadNode) continue;
     /* --share-strings: an element read out of an Array whose Strings are
        shared is boxed, the Array being the general one that holds their
        handles, where the default build reads a String out of a String
@@ -4718,8 +4718,8 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       if (orw >= 0 && !(nt_kind(nt, nt_paren_single(c->nt, recv)) == NK_CallNode &&
                         ty_is_hash(infer_type(c, orw)))) {
         recv = orw;
-        rty = nt_kind(nt, orw) == NK_InstanceVariableOrWriteNode ? "InstanceVariableReadNode"
-                                                                 : "LocalVariableReadNode";
+        rk = nt_kind(nt, orw) == NK_InstanceVariableOrWriteNode ? NK_InstanceVariableReadNode
+                                                                : NK_LocalVariableReadNode;
       }
     }
     /* `x = c.cache; x[k] = v` writes into the hash the getter answers, not
@@ -4727,9 +4727,9 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
        read) takes the write as that source's evidence, through the getter
        branch below. Folding it into the local alone typed the local apart
        from the ivar it aliases, and the C build refused the assignment. */
-    if (is_idx_write && !is_splice && rty && sp_streq(rty, "LocalVariableReadNode")) {
+    if (is_idx_write && !is_splice && rk == NK_LocalVariableReadNode) {
       int src = local_hash_alias_source(c, recv);
-      if (src >= 0) { recv = src; rty = nt_type(nt, src); }
+      if (src >= 0) { recv = src; rk = nt_kind(nt, src); }
     }
     if ((is_push || is_idx_write) && !elem_splat_index) {
       /* each pushed value is its own evidence (`a[0].push(2, "x")`) */
@@ -4749,7 +4749,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
                             net change is the stash compare's job, not this site's */
     const char *watch_nm = NULL;  /* the ivar's name, NULL for a local */
     int watch_cls = -1;           /* the ivar's class, with watch_nm */
-    if (rty && sp_streq(rty, "LocalVariableReadNode")) {
+    if (rk == NK_LocalVariableReadNode) {
       const char *rnm = nt_str(nt, recv, "name");
       Scope *lsc = rnm ? comp_scope_of(c, recv) : NULL;
       LocalVar *lv = lsc ? scope_local(lsc, rnm) : NULL;
@@ -4964,7 +4964,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       slot_lv = lv;
       slot_reset = !lv->is_param && !lv->is_block_param && !lv->rbs_seeded;
     }
-    else if (rty && sp_streq(rty, "InstanceVariableReadNode")) {
+    else if (rk == NK_InstanceVariableReadNode) {
       const char *inm = nt_str(nt, recv, "name");
       Scope *s = comp_scope_of(c, recv);
       int ivar_cls_id = s->class_id;
@@ -4979,20 +4979,20 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       watch_nm = inm;
       watch_cls = ivar_cls_id;
     }
-    else if ((is_push || is_idx_write) && rty &&
-             (sp_streq(rty, "GlobalVariableReadNode") || sp_streq(rty, "ClassVariableReadNode") ||
-              sp_streq(rty, "ConstantReadNode") || sp_streq(rty, "ConstantPathNode"))) {
+    else if ((is_push || is_idx_write) &&
+             (rk == NK_GlobalVariableReadNode || rk == NK_ClassVariableReadNode ||
+              rk == NK_ConstantReadNode || rk == NK_ConstantPathNode)) {
       /* (`Codes::T["k"] = v`, `H::L << 64`: a constant named by its path) */
       changed |= fold_named_slot_evidence(c, recv, is_push, is_splice, is_idx_write, (TyKind)kt, (TyKind)vt);
       continue;
     }
-    else if (is_push && nt_kind(nt, recv) == NK_ArrayNode) {
+    else if (is_push && rk == NK_ArrayNode) {
       /* a literal nothing holds (`["q"].concat([1])`): it is built as the
          general Array when the push stores a kind it cannot hold */
       changed |= push_escape_widen_each(c, id, recv, is_push, (TyKind)vt);
       continue;
     }
-    else if ((is_push || is_idx_write) && rty && sp_streq(rty, "CallNode") &&
+    else if ((is_push || is_idx_write) && rk == NK_CallNode &&
              nt_ref(nt, recv, "block") < 0) {
       /* `getter_method << x` / `getter_method[k] = v` where the getter
          returns @ivar: trace through to that ivar so the container it holds
@@ -5449,8 +5449,8 @@ static int infer_write_multi_assign(Compiler *c, const NodeTable *nt, const unsi
           (is_socket_pair_alias(vnm))));
       if (is_io_pair) {
         for (int i = 0; i < 2; i++) {
-          const char *lty_io = nt_type(nt, lefts[i]) ? nt_type(nt, lefts[i]) : "";
-          if (sp_streq(lty_io, "ConstantTargetNode") || sp_streq(lty_io, "ConstantPathTargetNode")) {
+          NodeKind lk = nt_kind(nt, lefts[i]);
+          if (nt_is_const_target_kind(lk)) {
             /* `R, W = IO.pipe`: an untyped constant gets no slot to assign */
             const char *cnm_io = nt_str(nt, lefts[i], "name");
             LocalVar *cv_io = cnm_io ? comp_const(c, cnm_io) : NULL;
@@ -5460,9 +5460,9 @@ static int infer_write_multi_assign(Compiler *c, const NodeTable *nt, const unsi
             }
             continue;
           }
-          if (sp_streq(lty_io, "GlobalVariableTargetNode"))
+          if (lk == NK_GlobalVariableTargetNode)
             changed |= masgn_unify_elem(c, comp_scope_of(c, id), &lefts[i], 1, TY_IO);
-          if (!sp_streq(lty_io, "LocalVariableTargetNode")) continue;
+          if (lk != NK_LocalVariableTargetNode) continue;
           const char *lnm = nt_str(nt, lefts[i], "name");
           LocalVar *lv = lnm ? scope_local_intern(comp_scope_of(c, id), lnm) : NULL;
           if (lv) lv_set_type(lv, TY_IO);   /* the end-of-pass sweep reports it */
@@ -5481,8 +5481,8 @@ static int infer_write_multi_assign(Compiler *c, const NodeTable *nt, const unsi
       if (ecount == ln) {
         Scope *ms_mr = comp_scope_of(c, id);
         for (int i = 0; i < ln; i++) {
-          const char *lty_mr = nt_type(nt, lefts[i]) ? nt_type(nt, lefts[i]) : "";
-          if (sp_streq(lty_mr, "LocalVariableTargetNode")) {
+          NodeKind lk = nt_kind(nt, lefts[i]);
+          if (lk == NK_LocalVariableTargetNode) {
             const char *lnm = nt_str(nt, lefts[i], "name");
             LocalVar *lv = lnm ? scope_local(ms_mr, lnm) : NULL;
             /* No `changed` for a plain local: this pass reset every one to UNKNOWN at
@@ -5492,11 +5492,11 @@ static int infer_write_multi_assign(Compiler *c, const NodeTable *nt, const unsi
    the change detector for these slots (same rule as slot_reset). */
             changed |= masgn_local_take(c, lv, elems[i], value);
           }
-          else if (nt_kind(nt, lefts[i]) == NK_InstanceVariableTargetNode)
+          else if (lk == NK_InstanceVariableTargetNode)
             changed |= masgn_ivar_unify(c, lefts[i], elems[i]);
-          else if (sp_streq(lty_mr, "GlobalVariableTargetNode") || sp_streq(lty_mr, "ClassVariableTargetNode"))
+          else if (lk == NK_GlobalVariableTargetNode || lk == NK_ClassVariableTargetNode)
             changed |= masgn_unify_elem(c, ms_mr, &lefts[i], 1, elems[i]);
-          else if (sp_streq(lty_mr, "ConstantTargetNode") || sp_streq(lty_mr, "ConstantPathTargetNode")) {
+          else if (nt_is_const_target_kind(lk)) {
             const char *cnm = nt_str(nt, lefts[i], "name");
             LocalVar *cv = cnm ? comp_const(c, cnm) : NULL;
             if (!cv) continue;
@@ -5515,8 +5515,7 @@ static int infer_write_multi_assign(Compiler *c, const NodeTable *nt, const unsi
       /* scalar RHS (`a, b = 1`): the first target gets the scalar, the rest
          their slot default. Type every target as the scalar's kind. Array /
          hash RHS would splat and is handled elsewhere, so skip those. */
-      int multi_src = (vk == NK_CallNode || vk == NK_SuperNode ||
-                              vk == NK_ForwardingSuperNode || vk == NK_YieldNode);
+      int multi_src = nt_is_multi_src_kind(vk);
       if (vty && value >= 0 && !multi_src) {
         TyKind st = infer_type(c, value);
         /* an object the plan converts boxed gives its targets the boxed
@@ -5529,14 +5528,14 @@ static int infer_write_multi_assign(Compiler *c, const NodeTable *nt, const unsi
         if (boxed) st = TY_POLY;
         if (st == TY_POLY || (!cplan_masgn_takes_apart(c, id, value, st) && st != TY_NIL && !ty_is_hash(st))) {
           for (int i = 0; i < ln; i++) {
-            const char *lty_s = nt_type(nt, lefts[i]) ? nt_type(nt, lefts[i]) : "";
-            if (sp_streq(lty_s, "GlobalVariableTargetNode") || sp_streq(lty_s, "ClassVariableTargetNode"))
+            NodeKind lk = nt_kind(nt, lefts[i]);
+            if (lk == NK_GlobalVariableTargetNode || lk == NK_ClassVariableTargetNode)
               changed |= masgn_unify_elem(c, comp_scope_of(c, id), &lefts[i], 1, st);
             /* a constant has no slot until a write types it: the first takes
                the scalar, the rest nil */
-            if (sp_streq(lty_s, "ConstantTargetNode") || sp_streq(lty_s, "ConstantPathTargetNode"))
+            if (nt_is_const_target_kind(lk))
               changed |= masgn_unify_elem(c, comp_scope_of(c, id), &lefts[i], 1, i == 0 ? st : TY_POLY);
-            if (!sp_streq(lty_s, "LocalVariableTargetNode")) continue;
+            if (lk != NK_LocalVariableTargetNode) continue;
             const char *lnm = nt_str(nt, lefts[i], "name");
             LocalVar *lv = lnm ? scope_local(comp_scope_of(c, id), lnm) : NULL;
             changed |= masgn_local_take(c, lv, st, value);
@@ -5546,9 +5545,8 @@ static int infer_write_multi_assign(Compiler *c, const NodeTable *nt, const unsi
           int rn_s = 0;
           const int *rights_s = nt_arr(nt, id, "rights", &rn_s);
           for (int j = 0; j < rn_s; j++) {
-            const char *rty_s = nt_type(nt, rights_s[j]) ? nt_type(nt, rights_s[j]) : "";
-            if (sp_streq(rty_s, "ConstantTargetNode") || sp_streq(rty_s, "ConstantPathTargetNode") ||
-                sp_streq(rty_s, "ClassVariableTargetNode"))
+            NodeKind rk = nt_kind(nt, rights_s[j]);
+            if (nt_is_const_target_kind(rk) || rk == NK_ClassVariableTargetNode)
               changed |= masgn_unify_elem(c, comp_scope_of(c, id), &rights_s[j], 1,
                                           j == 0 && ln == 0 ? st : TY_POLY);
           }
@@ -5584,20 +5582,20 @@ static int infer_write_multi_assign(Compiler *c, const NodeTable *nt, const unsi
             (st != TY_UNKNOWN && !ty_is_array(st) && (ty_is_hash(st) || multi_src))) {
           Scope *ms_poly = comp_scope_of(c, id);
           for (int i = 0; i < ln; i++) {
-            const char *lty_p = nt_type(nt, lefts[i]) ? nt_type(nt, lefts[i]) : "";
-            if (sp_streq(lty_p, "LocalVariableTargetNode"))
+            NodeKind lk = nt_kind(nt, lefts[i]);
+            if (lk == NK_LocalVariableTargetNode)
               changed |= masgn_poly_local(c, ms_poly, lefts[i], TY_POLY, value);
-            else if (sp_streq(lty_p, "GlobalVariableTargetNode") || sp_streq(lty_p, "ClassVariableTargetNode") ||
+            else if (lk == NK_GlobalVariableTargetNode || lk == NK_ClassVariableTargetNode ||
                      masgn_ivar_takes_boxed(c, lefts[i], id, value, i))
               changed |= masgn_unify_elem(c, ms_poly, &lefts[i], 1, TY_POLY);
           }
           int rn_p = 0;
           const int *rights_p = nt_arr(nt, id, "rights", &rn_p);
           for (int j = 0; j < rn_p; j++) {
-            const char *rty_p = nt_type(nt, rights_p[j]) ? nt_type(nt, rights_p[j]) : "";
-            if (sp_streq(rty_p, "LocalVariableTargetNode"))
+            NodeKind rk = nt_kind(nt, rights_p[j]);
+            if (rk == NK_LocalVariableTargetNode)
               changed |= masgn_poly_local(c, ms_poly, rights_p[j], TY_POLY, value);
-            else if (sp_streq(rty_p, "GlobalVariableTargetNode") || sp_streq(rty_p, "ClassVariableTargetNode") ||
+            else if (rk == NK_GlobalVariableTargetNode || rk == NK_ClassVariableTargetNode ||
                 masgn_ivar_takes_boxed(c, rights_p[j], id, value, -1))
               changed |= masgn_unify_elem(c, ms_poly, &rights_p[j], 1, TY_POLY);
           }
@@ -12565,12 +12563,11 @@ int infer_hash_params(Compiler *c) {
       int an = 0;
       const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
       if (an < 1) continue;
-      const char *kty = argv ? nt_type(nt, argv[0]) : NULL;
-      if (!kty) continue;
+      NodeKind kk = argv ? nt_kind(nt, argv[0]) : NK_NONE;
       TyKind want = TY_UNKNOWN;
-      if (sp_streq(kty, "StringNode") || sp_streq(kty, "InterpolatedStringNode"))
+      if (kk == NK_StringNode || kk == NK_InterpolatedStringNode)
         want = TY_STR_POLY_HASH;
-      else if (sp_streq(kty, "SymbolNode"))
+      else if (kk == NK_SymbolNode)
         want = TY_SYM_POLY_HASH;
       if (want == TY_UNKNOWN) continue;
       lv_set_type(lv, want); changed = 1;
@@ -18602,9 +18599,8 @@ static int curry_proc_base(Compiler *c, int recv, int *arity, TyKind *ret) {
     nt_arr(nt, pn, "posts", &po);
     int kn = 0; const int *kws = nt_arr(nt, pn, "keywords", &kn);
     for (int k = 0; k < kn && !kreq; k++) {
-      const char *kty = kws ? nt_type(nt, kws[k]) : NULL;
       /* however many required keywords, CRuby's min counts the one hash */
-      if (kty && sp_streq(kty, "RequiredKeywordParameterNode")) kreq = 1;
+      if (kws && nt_kind(nt, kws[k]) == NK_RequiredKeywordParameterNode) kreq = 1;
     }
   }
   *arity = rn + po + kreq;
@@ -21557,8 +21553,7 @@ int infer_block_params(Compiler *c) {
       if (pn >= 0) {
         Scope *bs = comp_scope_of(c, create);
         int r = nt_ref(nt, pn, "rest");
-        const char *rt = r >= 0 ? nt_type(nt, r) : NULL;
-        const char *rname = (rt && sp_streq(rt, "RestParameterNode")) ? nt_str(nt, r, "name") : NULL;
+        const char *rname = (r >= 0 && nt_kind(nt, r) == NK_RestParameterNode) ? nt_str(nt, r, "name") : NULL;
         if (rname && rname[0]) {
           LocalVar *lv = scope_local_intern(bs, rname);
           lv->is_block_param = 1;
@@ -21584,8 +21579,7 @@ int infer_block_params(Compiler *c) {
     if (pn < 0) continue;
     Scope *bs = comp_scope_of(c, id);
     int r = nt_ref(nt, pn, "rest");
-    const char *rt = r >= 0 ? nt_type(nt, r) : NULL;
-    const char *rname = (rt && sp_streq(rt, "RestParameterNode")) ? nt_str(nt, r, "name") : NULL;
+    const char *rname = (r >= 0 && nt_kind(nt, r) == NK_RestParameterNode) ? nt_str(nt, r, "name") : NULL;
     if (rname && rname[0]) {
       LocalVar *lv = scope_local_intern(bs, rname);
       lv->is_block_param = 1;
@@ -24021,11 +24015,8 @@ void cr_collect_calls(Compiler *c, const NodeTable *nt, int id,
   /* a multiple assignment's attribute or index target calls its writer */
   else if (ty_k == NK_CallTargetNode) nm = nt_str(nt, id, "name");
   else if (ty_k == NK_IndexTargetNode) nm = "[]=";
-  else {
-    size_t tl = strlen(ty);
-    if (tl > 17 && (sp_streq(ty + tl - 17, "OperatorWriteNode")))
-      nm = nt_str(nt, id, "binary_operator");
-  }
+  else if (nt_is_op_write_kind(ty_k))
+    nm = nt_str(nt, id, "binary_operator");
   /* `r[k] op= v`, `r[k] ||= v` and `r[k] &&= v` read and write the element:
      a receiver with its own [] / []= is called for both */
   const char *names[3] = { nm, NULL, NULL };

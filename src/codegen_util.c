@@ -869,15 +869,14 @@ int call_unused_block(Compiler *c, int id) {
 /* See codegen_internal.h. */
 int node_has_side_effect(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  const char *ty = nt_type(nt, id);
   NodeKind k = nt_kind(nt, id);
-  if (!ty) return 0;
+  if (k == NK_NONE) return 0;
   if (view_const_read_done(c, id)) return 0;
   ConstReadEffect ce = an_const_read_effect(c, id);
   if (ce.autoload || ce.class_presence) return 1;
   if (k == NK_ConstantPathNode && an_const_read_effect(c, nt_ref(nt, id, "parent")).presence != NULL) return 1;
   if (k == NK_SuperNode || k == NK_ForwardingSuperNode ||
-      k == NK_YieldNode || strstr(ty, "WriteNode"))
+      k == NK_YieldNode || nt_is_write_kind(k))
     return 1;
   /* a bare Array.new / Hash.new is as empty and as unobservable as the
      literal `[]` / `{}`, which is no effect; a builtin operator over
@@ -2449,7 +2448,7 @@ static int subtree_has_param_named(const Compiler *c, int id, const char *nm) {
       if (sp_streq(nm, numbered_param_name((Compiler *)c, id, q))) return 1;
   }
   if (k == NK_ItParametersNode && sp_streq(nm, "it")) return 1;
-  if (ty && (strstr(ty, "ParameterNode") || k == NK_LocalVariableTargetNode)) {
+  if (nt_is_param_kind(k) || k == NK_LocalVariableTargetNode) {
     const char *pn = nt_str(nt, id, "name");
     if (pn && sp_streq(pn, nm)) return 1;
   }

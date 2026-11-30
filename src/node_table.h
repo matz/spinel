@@ -345,6 +345,109 @@ static inline int nt_is_hash_kind(NodeKind k) {
 static inline int nt_is_nonpos_arg_kind(NodeKind k) {
   return k == NK_SplatNode || k == NK_KeywordHashNode || k == NK_BlockArgumentNode;
 }
+static inline int nt_is_const_target_kind(NodeKind k) {
+  return k == NK_ConstantTargetNode || k == NK_ConstantPathTargetNode;
+}
+static inline int nt_is_multi_src_kind(NodeKind k) {
+  return k == NK_CallNode || k == NK_SuperNode || k == NK_ForwardingSuperNode || k == NK_YieldNode;
+}
+static inline int nt_is_lvar_only_write_kind(NodeKind k) {
+  switch (k) {
+  case NK_LocalVariableWriteNode: case NK_LocalVariableOrWriteNode:
+  case NK_LocalVariableAndWriteNode: case NK_LocalVariableOperatorWriteNode:
+    return 1;
+  default: return 0;
+  }
+}
+static inline int nt_is_ivar_write_kind(NodeKind k) {
+  switch (k) {
+  case NK_InstanceVariableWriteNode: case NK_InstanceVariableOrWriteNode:
+  case NK_InstanceVariableAndWriteNode: case NK_InstanceVariableOperatorWriteNode:
+    return 1;
+  default: return 0;
+  }
+}
+static inline int nt_is_var_write_kind(NodeKind k) {
+  switch (k) {
+  case NK_LocalVariableWriteNode: case NK_LocalVariableOrWriteNode:
+  case NK_LocalVariableAndWriteNode: case NK_LocalVariableOperatorWriteNode:
+  case NK_InstanceVariableWriteNode: case NK_InstanceVariableOrWriteNode:
+  case NK_InstanceVariableAndWriteNode: case NK_InstanceVariableOperatorWriteNode:
+  case NK_GlobalVariableWriteNode: case NK_GlobalVariableOrWriteNode:
+  case NK_GlobalVariableAndWriteNode: case NK_GlobalVariableOperatorWriteNode:
+  case NK_ClassVariableWriteNode: case NK_ClassVariableOrWriteNode:
+  case NK_ClassVariableAndWriteNode: case NK_ClassVariableOperatorWriteNode:
+    return 1;
+  default: return 0;
+  }
+}
+static inline int nt_is_var_target_kind(NodeKind k) {
+  return k == NK_LocalVariableTargetNode || k == NK_InstanceVariableTargetNode ||
+         k == NK_GlobalVariableTargetNode || k == NK_ClassVariableTargetNode;
+}
+static inline int nt_is_write_kind(NodeKind k) {
+  switch (k) {
+  case NK_CallAndWriteNode: case NK_CallOperatorWriteNode: case NK_CallOrWriteNode:
+  case NK_ClassVariableAndWriteNode: case NK_ClassVariableOperatorWriteNode:
+  case NK_ClassVariableOrWriteNode: case NK_ClassVariableWriteNode:
+  case NK_ConstantAndWriteNode: case NK_ConstantOperatorWriteNode:
+  case NK_ConstantOrWriteNode: case NK_ConstantWriteNode:
+  case NK_ConstantPathAndWriteNode: case NK_ConstantPathOperatorWriteNode:
+  case NK_ConstantPathOrWriteNode: case NK_ConstantPathWriteNode:
+  case NK_GlobalVariableAndWriteNode: case NK_GlobalVariableOperatorWriteNode:
+  case NK_GlobalVariableOrWriteNode: case NK_GlobalVariableWriteNode:
+  case NK_IndexAndWriteNode: case NK_IndexOperatorWriteNode: case NK_IndexOrWriteNode:
+  case NK_InstanceVariableAndWriteNode: case NK_InstanceVariableOperatorWriteNode:
+  case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableWriteNode:
+  case NK_LocalVariableAndWriteNode: case NK_LocalVariableOperatorWriteNode:
+  case NK_LocalVariableOrWriteNode: case NK_LocalVariableWriteNode:
+  case NK_MatchWriteNode: case NK_MultiWriteNode:
+    return 1;
+  default: return 0;
+  }
+}
+static inline int nt_is_target_kind(NodeKind k) {
+  switch (k) {
+  case NK_CallTargetNode: case NK_ClassVariableTargetNode:
+  case NK_ConstantPathTargetNode: case NK_ConstantTargetNode:
+  case NK_GlobalVariableTargetNode: case NK_IndexTargetNode:
+  case NK_InstanceVariableTargetNode: case NK_LocalVariableTargetNode:
+  case NK_MultiTargetNode:
+    return 1;
+  default: return 0;
+  }
+}
+static inline int nt_is_param_kind(NodeKind k) {
+  switch (k) {
+  case NK_BlockParameterNode: case NK_ForwardingParameterNode:
+  case NK_KeywordRestParameterNode: case NK_NoKeywordsParameterNode:
+  case NK_OptionalKeywordParameterNode: case NK_OptionalParameterNode:
+  case NK_RequiredKeywordParameterNode: case NK_RequiredParameterNode:
+  case NK_RestParameterNode:
+    return 1;
+  default: return 0;
+  }
+}
+static inline int nt_is_op_write_kind(NodeKind k) {
+  switch (k) {
+  case NK_CallOperatorWriteNode: case NK_ClassVariableOperatorWriteNode:
+  case NK_ConstantOperatorWriteNode: case NK_ConstantPathOperatorWriteNode:
+  case NK_GlobalVariableOperatorWriteNode: case NK_IndexOperatorWriteNode:
+  case NK_InstanceVariableOperatorWriteNode: case NK_LocalVariableOperatorWriteNode:
+    return 1;
+  default: return 0;
+  }
+}
+static inline int nt_is_and_write_kind(NodeKind k) {
+  switch (k) {
+  case NK_CallAndWriteNode: case NK_ClassVariableAndWriteNode:
+  case NK_ConstantAndWriteNode: case NK_ConstantPathAndWriteNode:
+  case NK_GlobalVariableAndWriteNode: case NK_IndexAndWriteNode:
+  case NK_InstanceVariableAndWriteNode: case NK_LocalVariableAndWriteNode:
+    return 1;
+  default: return 0;
+  }
+}
 
 /* Node ids of a given kind, in ascending id order (the table's kind index).
    Lets a pass iterate only the nodes it cares about instead of scanning the

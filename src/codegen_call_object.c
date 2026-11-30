@@ -1548,11 +1548,11 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
            unfrozen copy: CRuby raises ArgumentError. freeze: true / nil (and a
            non-immediate like Range) return the value. (#2597) */
         int fval = kwh_lookup(nt, dv2[0], "freeze");
-        const char *fvt = fval >= 0 ? nt_type(nt, fval) : NULL;
+        NodeKind fk = fval >= 0 ? nt_kind(nt, fval) : NK_NONE;
         const char *icn = recv_t == TY_FLOAT ? "Float" : recv_t == TY_SYMBOL ? "Symbol"
                         : recv_t == TY_NIL ? "NilClass"
                         : (recv_t == TY_INT || recv_t == TY_BIGINT) ? "Integer" : NULL;
-        if (fvt && sp_streq(fvt, "FalseNode") && icn) {
+        if (fk == NK_FalseNode && icn) {
           buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
           buf_printf(b, "), (sp_raise_cls(\"ArgumentError\", \"can't unfreeze %s\"), %s))",
                      icn, default_value_from_compiler(c, recv_t));
@@ -1588,9 +1588,9 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       int cn; const int *cv = nt_call_args(nt, id, &cn);
       if (cn == 1 && cv && nt_kind(nt, cv[0]) == NK_KeywordHashNode) {
         int fval = kwh_lookup(nt, cv[0], "freeze");
-        const char *fvt = fval >= 0 ? nt_type(nt, fval) : NULL;
-        if (fvt && (sp_streq(fvt, "FalseNode") || sp_streq(fvt, "TrueNode") || sp_streq(fvt, "NilNode"))) {
-          int fz = sp_streq(fvt, "FalseNode") ? 0 : sp_streq(fvt, "TrueNode") ? 1 : -1;
+        NodeKind fk = fval >= 0 ? nt_kind(nt, fval) : NK_NONE;
+        if (fk == NK_FalseNode || fk == NK_TrueNode || fk == NK_NilNode) {
+          int fz = fk == NK_FalseNode ? 0 : fk == NK_TrueNode ? 1 : -1;
           buf_puts(b, "sp_poly_clone_freeze("); emit_expr(c, recv, b);
           buf_printf(b, ", %d)", fz);
           return 1;
@@ -3098,9 +3098,9 @@ int emit_op_ivar_reflection(Compiler *c, const BopCtx *x, Buf *b) {
   if (is_set && !frozen_kind)
     unsupported_feature(c, id, "instance_variable_set on a String, an Array or a Hash: Spinel lays out no "
                                "instance variables for a builtin value, so the variable has no slot to live in");
-  const char *a0ty = argc >= 1 ? nt_type(nt, argv[0]) : NULL;
-  const char *sym = a0ty && sp_streq(a0ty, "SymbolNode") ? nt_str(nt, argv[0], "value")
-                  : a0ty && sp_streq(a0ty, "StringNode") ? nt_str(nt, argv[0], "content") : NULL;
+  NodeKind a0k = argc >= 1 ? nt_kind(nt, argv[0]) : NK_NONE;
+  const char *sym = a0k == NK_SymbolNode ? nt_str(nt, argv[0], "value")
+                  : a0k == NK_StringNode ? nt_str(nt, argv[0], "content") : NULL;
   int tv = ++g_tmp;
   buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, 1, tv, 1, " ", b);
   int tn = -1;

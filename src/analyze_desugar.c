@@ -4443,10 +4443,9 @@ static int mrv_jumps(const NodeTable *nt, int v) {
 static int mrv_writes(const NodeTable *nt, int root, const char *vn, int depth) {
   if (root < 0 || root >= nt->count) return 0;
   if (depth > 200) return 1;
-  const char *ty = nt_type(nt, root);
-  size_t tl = ty ? strlen(ty) : 0;
-  if (((tl > 9 && strcmp(ty + tl - 9, "WriteNode") == 0) || (tl > 10 && strcmp(ty + tl - 10, "TargetNode") == 0)) &&
-      strstr(ty, "Variable") && (!vn || sp_streq(nt_str(nt, root, "name"), vn))) return 1;
+  NodeKind k = nt_kind(nt, root);
+  if ((nt_is_var_write_kind(k) || nt_is_var_target_kind(k)) &&
+      (!vn || sp_streq(nt_str(nt, root, "name"), vn))) return 1;
   const SpNode *nd = &nt->nodes[root];
   for (int i = 0; i < nd->nr; i++) if (mrv_writes(nt, nd->r[i].ref, vn, depth + 1)) return 1;
   for (int i = 0; i < nd->na; i++)
@@ -4456,23 +4455,29 @@ static int mrv_writes(const NodeTable *nt, int root, const char *vn, int depth) 
 /* The read of the variable a write node names (`x = v`, `@v ||= e`), or -1
    for another node. */
 static int mrv_target_read(NodeTable *nt, int w) {
-  const char *ty = nt_type(nt, w);
-  static const char *const PFX[] = { "LocalVariable", "InstanceVariable", "GlobalVariable", "ClassVariable", NULL };
-  if (!ty) return -1;
-  size_t tl = strlen(ty);
-  if (tl < 9 || strcmp(ty + tl - 9, "WriteNode") != 0) return -1;
-  for (int i = 0; PFX[i]; i++) {
-    size_t pl = strlen(PFX[i]);
-    if (strncmp(ty, PFX[i], pl) != 0) continue;
-    char rt[48]; snprintf(rt, sizeof rt, "%sReadNode", PFX[i]);
-    int r = nt_new_node(nt, rt);
-    if (r < 0) return -1;
-    nt_node_set_str(nt, r, "name", nt_str(nt, w, "name"));
-    if (i == 0) { nt_node_set_int(nt, r, "depth", nt_int(nt, w, "depth", 0)); nt_local_facts_from(nt, r, w); }
-    nt_node_set_int(nt, r, "node_line", nt_int(nt, w, "node_line", 0));
-    return r;
+  const char *rt = NULL;
+  int is_local = 0;
+  switch (nt_kind(nt, w)) {
+  case NK_LocalVariableWriteNode: case NK_LocalVariableOrWriteNode:
+  case NK_LocalVariableAndWriteNode: case NK_LocalVariableOperatorWriteNode:
+    rt = "LocalVariableReadNode"; is_local = 1; break;
+  case NK_InstanceVariableWriteNode: case NK_InstanceVariableOrWriteNode:
+  case NK_InstanceVariableAndWriteNode: case NK_InstanceVariableOperatorWriteNode:
+    rt = "InstanceVariableReadNode"; break;
+  case NK_GlobalVariableWriteNode: case NK_GlobalVariableOrWriteNode:
+  case NK_GlobalVariableAndWriteNode: case NK_GlobalVariableOperatorWriteNode:
+    rt = "GlobalVariableReadNode"; break;
+  case NK_ClassVariableWriteNode: case NK_ClassVariableOrWriteNode:
+  case NK_ClassVariableAndWriteNode: case NK_ClassVariableOperatorWriteNode:
+    rt = "ClassVariableReadNode"; break;
+  default: return -1;
   }
-  return -1;
+  int r = nt_new_node(nt, rt);
+  if (r < 0) return -1;
+  nt_node_set_str(nt, r, "name", nt_str(nt, w, "name"));
+  if (is_local) { nt_node_set_int(nt, r, "depth", nt_int(nt, w, "depth", 0)); nt_local_facts_from(nt, r, w); }
+  nt_node_set_int(nt, r, "node_line", nt_int(nt, w, "node_line", 0));
+  return r;
 }
 /* The StatementsNodes whose last statement is a value `v` answers: the
    body of a paren, each arm of an if, unless or case. 0 when an arm is
@@ -4544,9 +4549,7 @@ static int mrv_paren_value(const NodeTable *nt, int v) {
     return nm && ac == 0 && nt_ref(nt, v, "block") < 0 &&
            (sp_streq(nm, "to_s") || sp_streq(nm, "to_str") || sp_streq(nm, "itself"));
   }
-  const char *ty = nt_type(nt, v);
-  size_t tl = ty ? strlen(ty) : 0;
-  return tl > 9 && strstr(ty, "Variable") && strcmp(ty + tl - 9, "WriteNode") == 0;
+  return nt_is_var_write_kind(k);
 }
 /* Is `r` a `then`/`yield_self` whose block answers its only parameter,
    unchanged (`s.then { |z| p z; z }`)? */
@@ -4631,7 +4634,7 @@ int desugar_mutator_receiver_value(Compiler *c) {
       continue;
     }
     /* `(@v ||= e) << x`: the write, then the call on the variable */
-    if (mrv_paren_value(nt, r) && strstr(nt_type(nt, r), "WriteNode") && mrv_may_be_string(infer_type(c, r))) {
+    if (mrv_paren_value(nt, r) && nt_is_write_kind(rk) && mrv_may_be_string(infer_type(c, r))) {
       int base = nt->count;
       int tr = mrv_target_read(nt, r), st = nt_new_node(nt, "StatementsNode"), pr = nt_new_node(nt, "ParenthesesNode");
       long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
@@ -8759,9 +8762,7 @@ static int dsend_local_names(Compiler *c, int arg, char ***names, int *n) {
     if (k == NK_LocalVariableReadNode) continue;
     const char *wn = key_name(c, id);
     if (!wn || !sp_streq(wn, vn)) continue;
-    const char *ty = nt_type(nt, id);
-    size_t tl = ty ? strlen(ty) : 0;
-    if (tl > 13 && sp_streq(ty + tl - 13, "ParameterNode")) ok = 0;
+    if (nt_is_param_kind(k)) ok = 0;
     else if (!comp_is_local_write(k)) continue;
     else if (k != NK_LocalVariableWriteNode) ok = 0;
     else { nw++; ok = dsend_literal_names(c, nt_ref(nt, id, "value"), names, n, &cap, &seen); }
@@ -12541,9 +12542,8 @@ int desugar_splat_to_a(Compiler *c) {
     if (nt_kind(nt, id) != NK_SplatNode) continue;
     int val = nt_ref(nt, id, "expression");
     if (val < 0) continue;
-    const char *vty = nt_type(nt, val);
     NodeKind vk = nt_kind(nt, val);
-    if (!vty || strstr(vty, "TargetNode")) continue;
+    if (vk == NK_NONE || nt_is_target_kind(vk)) continue;
     if (vk == NK_CallNode && nt_str(nt, val, "name") &&
         sp_streq(nt_str(nt, val, "name"), "to_a")) continue;
     TyKind t = infer_type(c, val);
@@ -14051,11 +14051,12 @@ int desugar_raise_own_exception(Compiler *c) {
    inside a block or a lambda (closures = 1)? */
 static int fwd_subtree_writes(const NodeTable *nt, int e, const char *name, int closures, int inside) {
   if (e < 0 || e >= nt->count) return 0;
-  const char *ty = nt_type(nt, e), *en = nt_str(nt, e, "name");
-  if (ty && en && sp_streq(name, en) && (strstr(ty, "WriteNode") || strstr(ty, "TargetNode")) &&
-      (!closures || inside))
-    return 1;
-  if (ty && (sp_streq(ty, "BlockNode") || sp_streq(ty, "LambdaNode"))) inside = 1;
+  NodeKind k = nt_kind(nt, e);
+  if ((nt_is_write_kind(k) || nt_is_target_kind(k)) && (!closures || inside)) {
+    const char *en = nt_str(nt, e, "name");
+    if (en && sp_streq(name, en)) return 1;
+  }
+  if (nt_is_block_kind(k)) inside = 1;
   const SpNode *nd = &nt->nodes[e];
   for (int j = 0; j < nd->nr; j++) if (fwd_subtree_writes(nt, nd->r[j].ref, name, closures, inside)) return 1;
   for (int j = 0; j < nd->na; j++)
@@ -14065,9 +14066,7 @@ static int fwd_subtree_writes(const NodeTable *nt, int e, const char *name, int 
 }
 static int fwd_subtree_calls(const NodeTable *nt, int e) {
   if (e < 0 || e >= nt->count) return 0;
-  const char *ty = nt_type(nt, e);
-  if (ty && (sp_streq(ty, "CallNode") || sp_streq(ty, "SuperNode") ||
-             sp_streq(ty, "ForwardingSuperNode") || sp_streq(ty, "YieldNode"))) return 1;
+  if (nt_is_multi_src_kind(nt_kind(nt, e))) return 1;
   const SpNode *nd = &nt->nodes[e];
   for (int j = 0; j < nd->nr; j++) if (fwd_subtree_calls(nt, nd->r[j].ref)) return 1;
   for (int j = 0; j < nd->na; j++)
@@ -19957,9 +19956,9 @@ static int sew_param_named(const NodeTable *nt, int n0, const char *vn) {
   if (g_sew_nt != nt || g_sew_ver != nt->version || g_sew_n0 != n0) {
     anh_free(&g_sew_params); memset(&g_sew_params, 0, sizeof g_sew_params);
     for (int p = 0; p < n0; p++) {
-      const char *pt = nt_type(nt, p), *pn = nt_str(nt, p, "name");
-      if (pt && pn && strstr(pt, "ParameterNode") &&
-          !anh_has(&g_sew_params, pn))
+      if (!nt_is_param_kind(nt_kind(nt, p))) continue;
+      const char *pn = nt_str(nt, p, "name");
+      if (pn && !anh_has(&g_sew_params, pn))
         anh_add(&g_sew_params, pn);
     }
     g_sew_nt = nt; g_sew_ver = nt->version; g_sew_n0 = n0;
@@ -26825,8 +26824,7 @@ static int cbv_self_sclass(const NodeTable *nt, int id, int s) {
    (whose value the row gives at its own site). */
 static int cbv_wrappable(const NodeTable *nt, int leaf, int last) {
   NodeKind k = nt_kind(nt, leaf);
-  const char *ty = nt_type(nt, leaf);
-  return !(k == NK_CallNode && nt_ref(nt, leaf, "receiver") < 0) && !(last && ty && strstr(ty, "WriteNode")) &&
+  return !(k == NK_CallNode && nt_ref(nt, leaf, "receiver") < 0) && !(last && nt_is_write_kind(k)) &&
          k != NK_AliasMethodNode && k != NK_AliasGlobalVariableNode && k != NK_UndefNode && !cbv_body_def(nt, leaf);
 }
 /* The value leaves of a body's last statement s: ids are the expression

@@ -6207,8 +6207,7 @@ static int emit_nullable_numeric_convert(Compiler *c, int id, const int *argv, i
    emitted the raise. */
 static int emit_complex_bool_reject(Compiler *c, int argc, const int *argv, Buf *b) {
   const NodeTable *nt = c->nt;
-  const char *kt1 = argc == 2 ? nt_type(nt, argv[1]) : NULL;
-  if (kt1 && sp_streq(kt1, "KeywordHashNode")) return 0;
+  if (argc == 2 && nt_kind(nt, argv[1]) == NK_KeywordHashNode) return 0;
   if (comp_ntype(c, argv[0]) != TY_BOOL && !(argc == 2 && comp_ntype(c, argv[1]) == TY_BOOL)) return 0;
   int tr = ++g_tmp, ti = ++g_tmp;
   buf_puts(b, "({ "); tr = hold_operand(c, argv[0], TY_POLY, 1, tr, 1, " ", b);
@@ -16949,8 +16948,8 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
          `const char *` for sp_str_dup_external, unboxing a poly-typed
          argument through sp_poly_arg_str_chk (which raises TypeError like
          CRuby for a non-String, non-to_str value). */
-      const char *a0ty = argc >= 1 ? nt_type(nt, argv[0]) : NULL;
-      int has_content = argc >= 1 && !(a0ty && sp_streq(a0ty, "KeywordHashNode"));
+      NodeKind a0k = argc >= 1 ? nt_kind(nt, argv[0]) : NK_NONE;
+      int has_content = argc >= 1 && a0k != NK_KeywordHashNode;
       /* sp_str_dup, not sp_str_dup_external: the argument is a spinel
          string, whose length is in its header. _external sizes with strlen,
          which is right for a C string from getenv and wrong here -- it cut
@@ -16965,7 +16964,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       /* String.new(*a): the content is the splat's one element, none is
          the empty String, and more raise ArgumentError. Taken as the one
          argument it was, the splatted Array went to the String slot. */
-      if (has_content && a0ty && sp_streq(a0ty, "SplatNode") &&
+      if (has_content && a0k == NK_SplatNode &&
           (argc == 1 || (argc == 2 && enc_kw >= 0))) {
         int ta = ++g_tmp;
         buf_printf(&nb, "({ sp_PolyArray *_t%d = sp_poly_to_poly_array(sp_splat_to_array(", ta);
@@ -17572,10 +17571,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
        or hash literal with symbol keys. */
     if (cn && sp_streq(cn, "OpenStruct") && sp_feature_required("ostruct")) {
       int seed = -1;
-      if (argc == 1) {
-        const char *at = nt_type(nt, argv[0]);
-        if (at && (sp_streq(at, "KeywordHashNode") || sp_streq(at, "HashNode"))) seed = argv[0];
-      }
+      if (argc == 1 && nt_is_hash_kind(nt_kind(nt, argv[0]))) seed = argv[0];
       if (argc == 0 || (argc == 1 && seed >= 0)) {
         int th = ++g_tmp;
         buf_printf(b, "({ sp_SymPolyHash *_h%d = sp_SymPolyHash_new(); SP_GC_ROOT(_h%d);", th, th);
@@ -22686,12 +22682,12 @@ static void sdefs_scan(const Compiler *c, const NodeTable *nt, int id, const cha
     const char *nm = nt_str(nt, id, "name");
     int an = nt_ref(nt, id, "arguments"); int n = 0;
     const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
-    const char *a0 = av && n == 1 ? nt_type(nt, av[0]) : NULL;
-    if (nm && a0 && nt_ref(nt, id, "receiver") < 0) {
-      if (!in_singleton && cn && sp_streq(nm, "extend") && sp_streq(a0, "SelfNode"))
+    NodeKind a0k = av && n == 1 ? nt_kind(nt, av[0]) : NK_NONE;
+    if (nm && a0k != NK_NONE && nt_ref(nt, id, "receiver") < 0) {
+      if (!in_singleton && cn && sp_streq(nm, "extend") && a0k == NK_SelfNode)
         sdefs_add(cn, "extend self");
       /* define_method(:m) { } in a singleton body is the class's own too */
-      const char *dm = sp_streq(a0, "SymbolNode") ? nt_str(nt, av[0], "value") : NULL;
+      const char *dm = a0k == NK_SymbolNode ? nt_str(nt, av[0], "value") : NULL;
       if (in_singleton && cn && dm && sp_streq(nm, "define_method")) sdefs_add(cn, dm);
     }
     sdefs_scan(c, nt, nt_ref(nt, id, "block"), cn, in_singleton);   /* `[1].each do def m` */
@@ -27878,13 +27874,11 @@ int operand_is_held_read(Compiler *c, int id) {
    autoloads. */
 int node_may_reassign_state(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  const char *ty = nt_type(nt, id);
-  if (!ty) return 0;
   NodeKind k = nt_kind(nt, id);
+  if (k == NK_NONE) return 0;
   if (k == NK_YieldNode || k == NK_SuperNode || k == NK_ForwardingSuperNode) return 1;
-  if ((strncmp(ty, "InstanceVariable", 16) == 0 || strncmp(ty, "ClassVariable", 13) == 0 ||
-       strncmp(ty, "GlobalVariable", 14) == 0) &&
-      (strstr(ty, "WriteNode") || strstr(ty, "TargetNode")))
+  if ((nt_is_var_write_kind(k) && !nt_is_lvar_only_write_kind(k)) ||
+      k == NK_InstanceVariableTargetNode || k == NK_ClassVariableTargetNode || k == NK_GlobalVariableTargetNode)
     return 1;
   if (k == NK_CallNode) {
     MtabMark mt_was = mtab_push_in(c, id);   /* (the call's question, asked by a walk of its parent) */
@@ -29181,8 +29175,7 @@ static int format_is_own_made(Compiler *c, int v) {
       const char *text = nt_kind(nt, parts[i]) == NK_StringNode ? nt_str(nt, parts[i], "content") : NULL;
       if (text && text[0]) return 1;
     }
-    const char *pty = n == 1 ? nt_type(nt, parts[0]) : NULL;
-    return pty && sp_streq(pty, "EmbeddedStatementsNode");
+    return n == 1 && nt_kind(nt, parts[0]) == NK_EmbeddedStatementsNode;
   }
   if (nt_kind(nt, v) != NK_CallNode) return 0;
   const char *nm = nt_str(nt, v, "name");

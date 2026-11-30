@@ -9275,9 +9275,8 @@ static int str_arms_case_search(Compiler *c, Buf *b, const NodeTable *nt, const 
             (argc == 1 && sp_streq(name, "clone") &&
              nt_kind(nt, argv[0]) == NK_KeywordHashNode &&
              ({ int _fv = kwh_lookup(nt, argv[0], "freeze");
-                const char *_ft = _fv >= 0 ? nt_type(nt, _fv) : NULL;
-                _ft && (sp_streq(_ft, "FalseNode") || sp_streq(_ft, "TrueNode") ||
-                        sp_streq(_ft, "NilNode")); })))) {
+                NodeKind _fk = _fv >= 0 ? nt_kind(nt, _fv) : NK_NONE;
+                _fk == NK_FalseNode || _fk == NK_TrueNode || _fk == NK_NilNode; })))) {
     /* sp_str_dup, not dup_external: the receiver is a spinel string, and
        the byte_len-aware copy carries embedded NULs (dup_external is for
        unmarked C pointers and must stay strlen-based). clone's literal

@@ -4852,7 +4852,10 @@ static int lr_local_written(const NodeTable *nt, int n, const char *name) {
    runs or passes on: the def around it, through the blocks of plain
    calls between them (counted in *blocks), as lr_super_name climbs; -1 where the tree does not
    tell (no def, a lambda, a class body, or the block of a call that may
-   run it on another self or keep it as a method's) */
+   run it on another self or keep it as a method's), or where the def is
+   not one lr_body_defines is asking: that block is its caller's, which
+   only the caller's ask reads, and an ask of statements inside the body
+   itself (lr_between_redefines) has no caller */
 static int lr_block_def(Compiler *c, int n, int *blocks) {
   const NodeTable *nt = c->nt;
   const int *par = lr_par(c, 1);
@@ -4860,7 +4863,10 @@ static int lr_block_def(Compiler *c, int n, int *blocks) {
   *blocks = 0;
   for (int p = par && n >= 0 && n < lim ? par[n] : -1; p >= 0 && p < lim; p = par[p]) {
     NodeKind k = nt_kind(nt, p);
-    if (k == NK_DefNode) return p;
+    if (k == NK_DefNode) {
+      for (int i = 0; i < c->lrec->ndask; i++) if (c->lrec->dask[i].def == p) return p;
+      return -1;
+    }
     if (k == NK_BlockNode) ++*blocks;
     if (k == NK_LambdaNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_ProgramNode) return -1;
     if (k == NK_BlockNode) {

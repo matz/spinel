@@ -17695,13 +17695,8 @@ int desugar_dir_surface(Compiler *c) {
       }
     }
     /* Kernel#open(path, ...) is File.open when no user method shadows it (#2816) */
-    if (nm && recv < 0 && sp_streq(nm, "open") &&
-        call_target(c, id, -1, "open", CT_TOP, NULL) < 0 &&
-        /* ...and no enclosing chain owns it either: comp_method_index sees
-           only a TOP-LEVEL def, so a module's own `open` lost to File.open
-           when a sibling called it bare (#4592) */
-        !an_bare_call_class_owned(c, id) &&
-        nt_ref(nt, id, "arguments") >= 0) {
+    /* (the bare-call owner, cplan_bare_kernel: a module's own `open` called bare by a sibling is the module's, #4592) */
+    if (nm && recv < 0 && is_kernel_open_name(nm) && cplan_bare_kernel(c, id) && nt_ref(nt, id, "arguments") >= 0) {
       int fr2 = nt_new_node(nt, "ConstantReadNode");
       if (fr2 >= 0) {
         nt_node_set_str(nt, fr2, "name", "File");

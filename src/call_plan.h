@@ -1947,11 +1947,22 @@ int cplan_bare_all_raise(Compiler *c, int id);
    no object extends it (or a module that includes it), and Object does not
    include it? */
 int cplan_module_runs_on_instances(Compiler *c, int k);
+/* Does Kernel's function of bare call id's name answer it, not a method of
+   the program's: the owner's arm is Kernel's row on every self it lists;
+   where it cannot list them (or holds the name), no top-level def of the
+   name and no method of the enclosing class's chain answers it. */
+int cplan_bare_kernel(Compiler *c, int id);
+/* Does the owner list the selves of bare call id and answer Kernel's row on
+   none of them (each has a method of the program's, or the raise)? 0 where
+   it cannot list them or holds the name. */
+int cplan_bare_kernel_none(Compiler *c, int id);
 /* May an object of the program lack Kernel's function nm, where a self.nm
    whose selves the owner cannot list runs it: an instance of a blank slate
    or of BasicObject itself (the program names it), or of a class whose
    chain undefs nm? */
 int cplan_self_may_lack_kernel(Compiler *c, const char *nm);
+/* Is call id Kernel#loop with a block (cplan_bare_kernel)? */
+int cplan_kernel_loop(Compiler *c, int id);
 /* Is id such a bare call: receiverless, on literal self, or retargeted
    onto self by the send desugar? */
 int cplan_bare_site(Compiler *c, int id);

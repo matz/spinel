@@ -1424,6 +1424,14 @@ int is_unary_plus(const char *n) {
 int is_loop_name(const char *n) {
   return sp_streq(n, "loop");
 }
+/* Kernel#open, File.open's spelling without a receiver */
+int is_kernel_open_name(const char *n) {
+  return sp_streq(n, "open");
+}
+/* Kernel#eval, which runs a String as code */
+int is_kernel_eval_name(const char *n) {
+  return sp_streq(n, "eval");
+}
 
 int is_size_or_count(const char *n) {
   return sp_streq(n, "size") || sp_streq(n, "count");

@@ -8706,7 +8706,8 @@ static int infer_block_kernel_call(Compiler *c, int id, const NodeTable *nt, con
     }
   }
   /* loop { break val } -> the type of the break value */
-  if (recv < 0 && sp_streq(name, "loop") && !an_bare_call_class_owned(c, id)) {
+  /* (Kernel#loop with or without a block: cplan_kernel_loop is the block form) */
+  if (recv < 0 && is_loop_name(name) && cplan_bare_kernel(c, id)) {
     int blk = nt_ref(nt, id, "block");
     if (blk >= 0) {
       int body = nt_ref(nt, blk, "body");

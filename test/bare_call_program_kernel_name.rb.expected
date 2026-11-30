@@ -1,0 +1,6 @@
+1
+2
+:mine
+:w
+[:walker_loop, [:walker_open, "f"], [:walker_eval, "1 + 1"]]
+:mine

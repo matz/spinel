@@ -2123,9 +2123,7 @@ int strbuf_route_loop(Compiler *c, int v) {
   if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
   const char *nm = nt_str(nt, v, "name");
   int blk = nt_ref(nt, v, "block");
-  return nm && is_loop_name(nm) && nt_ref(nt, v, "receiver") < 0 && nt_ref(nt, v, "arguments") < 0 &&
-         blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && call_target(c, v, -1, nm, CT_TOP, NULL) < 0 &&
-         !bare_call_class_owned(c, v);
+  return nm && nt_ref(nt, v, "arguments") < 0 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && cplan_kernel_loop(c, v);
 }
 /* Does the subtree at n (not a nested method's) hold a `return`? */
 static int strbuf_has_return(const NodeTable *nt, int n) {
@@ -24940,9 +24938,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
   /* Kernel#loop {} at tail position: a valued `break` is the method's return,
      so route it through the value handler (emit_call) rather than the statement
      form, which would drop the break value and return nil. */
-  int is_tail_loop = k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 &&
-                     nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "loop") &&
-                     nt_ref(nt, id, "block") >= 0;
+  int is_tail_loop = k == NK_CallNode && cplan_kernel_loop(c, id);
   /* tap / then / yield_self at tail position carry a value (the receiver /
      the block's value) that IS the method's return -- the statement form
      would drop it and return nil. Route them to the value path below. The
@@ -25140,9 +25136,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
      with that nil) the boxed value was returned as it stood, and the C did
      not compile (#4836). Run it, then answer the slot's nil. */
   else if (!g_result_var && !want_poly && (vty == TY_NIL || vty == TY_UNKNOWN) &&
-           !is_subst && nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "receiver") < 0 &&
-           nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "loop") &&
-           nt_ref(nt, id, "block") >= 0) {
+           !is_subst && cplan_kernel_loop(c, id)) {
     buf_puts(b, "((void)("); emit_expr_for_effect(c, id, b); buf_puts(b, "), ");
     emit_ret_nil(c, g_ret_type, b); buf_puts(b, ")");
   }

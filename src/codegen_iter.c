@@ -1652,8 +1652,7 @@ static int block_tail_needs_value_form(Compiler *c, int id) {
   /* `loop { break v }`: the statement form drops v and leaves the splice
      void; the expression form holds it in a slot of its own (and nil where
      no break has a value) */
-  if (nt_ref(nt, id, "receiver") < 0 && sp_streq(nm, "loop") && nt_ref(nt, id, "block") >= 0 &&
-      nt_ref(nt, id, "arguments") < 0 && call_target(c, id, -1, "loop", CT_TOP, NULL) < 0) return 1;
+  if (cplan_kernel_loop(c, id) && nt_ref(nt, id, "arguments") < 0) return 1;
   /* a String mutator that answers its receiver (concat, replace, insert,
      prepend): the statement form changes the String and has no value,
      and the block answers the String (#8400) */
@@ -8087,7 +8086,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
 
 
   /* loop { ... } -- infinite loop, exited by break */
-  if (recv < 0 && sp_streq(name, "loop")) {
+  if (cplan_kernel_loop(c, id)) {
     int lbody = nt_ref(nt, block, "body");
     /* a body nothing in which can raise StopIteration is a plain C loop: no
        handler to open, and its locals stay out of memory */

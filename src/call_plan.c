@@ -9781,7 +9781,8 @@ int cplan_self_builtin(Compiler *c, int id) {
    dispatch on self has no Kernel arm for the hand-lowered functions yet and
    the tables' per-class lowering decides. A public_send's raise for a
    private method is another answer where the raise renders it (priv);
-   without priv, or where the raise does not render it, -1. */
+   without priv, or where the raise does not render it, -1, as for a miss
+   whose raise does not render (cplan_bare_raises). */
 static int bare_kernel_rows(Compiler *c, int id, int any, int priv) {
   int sel[64], n = cplan_bare_selves(c, id, sel, 64), row = 0;
   if (n <= 0) return -1;
@@ -9790,11 +9791,15 @@ static int bare_kernel_rows(Compiler *c, int id, int any, int priv) {
     BareArm a = cplan_bare_arm(c, id, sel[i]);
     if (a.kind == BA_HELD || (a.kind == BA_RAISE && a.priv && !(priv && bare_priv_renders(nt_str(c->nt, id, "name"), a))))
       return -1;
+    /* (a miss no raise renders: a blank slate's or an undef's of a Kernel function, which keeps the tables' lowering) */
+    if (a.kind == BA_RAISE && !a.priv && !cplan_bare_raises(c, id)) return -1;
     row += a.kind == BA_ROW;
   }
   if (!any && row > 0 && row < n) return -1;
   return any ? row > 0 : row == n;
 }
+/* See call_plan.h. */
+int cplan_bare_kernel_none(Compiler *c, int id) { return bare_kernel_rows(c, id, 1, 1) == 0; }
 /* See call_plan.h. */
 int cplan_self_may_lack_kernel(Compiler *c, const char *nm) {
   for (int k = 0; k < c->nclasses; k++)
@@ -9804,6 +9809,20 @@ int cplan_self_may_lack_kernel(Compiler *c, const char *nm) {
   for (int i = 0; i < n; i++)
     if (is_basic_object_name(nt_str(c->nt, ids[i], "name"))) return 1;
   return 0;
+}
+/* See call_plan.h. */
+int cplan_bare_kernel(Compiler *c, int id) {
+  int rows = bare_kernel_rows(c, id, 0, 1);
+  if (rows >= 0) return rows;
+  const char *nm = nt_str(c->nt, id, "name");
+  return nm && call_target(c, id, -1, nm, CT_TOP, NULL) < 0 && !an_bare_call_class_owned(c, id);
+}
+/* See call_plan.h. */
+int cplan_kernel_loop(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  return nm && is_loop_name(nm) && nt_ref(nt, id, "receiver") < 0 && nt_ref(nt, id, "block") >= 0 &&
+         cplan_bare_kernel(c, id);
 }
 int cplan_kernel_row(Compiler *c, int id, const char *name) {
   const NodeTable *nt = c->nt;
@@ -11324,7 +11343,7 @@ static const char *cplan_eval_what(Compiler *c, int id) {
   if (nt_kind(nt, id) != NK_CallNode) return NULL;
   const char *name = nt_str(nt, id, "name");
   if (!name) return NULL;
-  if (!sp_streq(name, "eval")) return cplan_eval_text_what(c, id, name);
+  if (!is_kernel_eval_name(name)) return cplan_eval_text_what(c, id, name);
   int args = nt_ref(nt, id, "arguments");
   int argc = 0;
   if (args >= 0) nt_arr(nt, args, "arguments", &argc);
@@ -11340,12 +11359,16 @@ static const char *cplan_eval_what(Compiler *c, int id) {
     /* A receiverless `eval(x)` is Kernel#eval only if nothing nearer owns the
        name. A tree-walking interpreter calls its own `eval` from inside the
        class that defines it, and refusing that is refusing the program the
-       method belongs to. */
+       method belongs to. The bare-call owner answers where it lists the
+       selves (Kernel's eval on one of them is refused); elsewhere the
+       tables do. */
+    int rows = bare_kernel_rows(c, id, 1, 0);
+    if (rows >= 0) return rows ? "eval of a runtime string is not supported by AOT compilation (define the code statically)" : NULL;
     Scope *self = comp_scope_of(c, id);
     if (self && self->class_id >= 0 &&
-        call_target(c, -1, self->class_id, "eval", CT_METHODS | CT_SHARED, NULL) >= 0) return NULL;
+        call_target(c, -1, self->class_id, name, CT_METHODS | CT_SHARED, NULL) >= 0) return NULL;
     /* (the refusal keeps the table's answer, as the codegen's own emission of the call does: a def of eval later in the program leaves the call as it is) */
-    if (call_target(c, -1, -1, "eval", CT_TOP | CT_SHARED, NULL) >= 0) return NULL;
+    if (call_target(c, -1, -1, name, CT_TOP | CT_SHARED, NULL) >= 0) return NULL;
   }
   return "eval of a runtime string is not supported by AOT compilation (define the code statically)";
 }

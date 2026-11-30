@@ -269,6 +269,8 @@ int is_range_end_reader(const char *n); /* end last */
 int is_raise_alias(const char *n); /* fail raise */
 int is_unary_plus(const char *n); /* +@ */
 int is_loop_name(const char *n); /* loop */
+int is_kernel_open_name(const char *n); /* open */
+int is_kernel_eval_name(const char *n); /* eval */
 int is_first_or_take(const char *n); /* first take */
 int is_lazy_force(const char *n); /* force to_a */
 int is_lazy_first(const char *n); /* first */

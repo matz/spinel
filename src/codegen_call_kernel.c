@@ -432,10 +432,13 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
   /* ...and the enclosing chain's own method, which `comp_method_index`
      does not see: only a TOP-LEVEL def registers there, so a module's
      `module_function; def format(...)` beside a sibling that calls it
-     bare lost to Kernel#format (#4592). Same ownership test every
-     other Kernel arm here makes. */
-  int kconv = (recv < 0 && call_target(c, id, -1, name, CT_TOP, NULL) < 0 &&
-               !bare_call_class_owned(c, id));
+     bare lost to Kernel#format (#4592). Nor where the bare-call owner
+     answers Kernel's row on none of the selves it lists (a public_send's of
+     a private function raises). Where Kernel's answers some of them, the
+     dispatch on self has no Kernel arm for these hand-lowered functions, so
+     the class this emits decides. */
+  int kconv = recv < 0 && call_target(c, id, -1, name, CT_TOP, NULL) < 0 && !bare_call_class_owned(c, id) &&
+              !cplan_bare_kernel_none(c, id);
   if (!kconv && recv >= 0) {
     TyKind krt = comp_ntype(c, recv);
     NodeKind krk = nt_kind(nt, recv);
@@ -1252,7 +1255,8 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     buf_puts(b, "sp_PolyArray_new())");
     return 1;
   }
-  if (recv < 0 && sp_streq(name, "loop") && argc == 0 && !bare_call_class_owned(c, id)) {
+  /* (Kernel#loop with or without a block: cplan_kernel_loop is the block form) */
+  if (recv < 0 && argc == 0 && is_loop_name(name) && cplan_bare_kernel(c, id)) {
     int blk = nt_ref(nt, id, "block");
     if (blk >= 0) {
       TyKind bt = repr_of(c, id).as_ty;

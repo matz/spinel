@@ -20369,14 +20369,18 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
                  trp, trp, trp, trp, trp);
     }
     else if (sp_streq(name, "byteslice") && argc == 1 &&
-             (repr_of(c, argv[0]).kind == RK_BOXED || comp_ntype(c, argv[0]) == TY_OBJ_RANGE ||
-              comp_ntype(c, argv[0]) == TY_FLOAT_RANGE || comp_ntype(c, argv[0]) == TY_STR_RANGE ||
-              comp_ntype(c, argv[0]) == TY_TIME_RANGE)) {
+             (repr_of(c, argv[0]).kind == RK_BOXED ||
+              (comp_ntype(c, argv[0]) != TY_INT && comp_ntype(c, argv[0]) != TY_FLOAT))) {
       /* byteslice(x) with x boxed (`bp..`, bp an Integer the analysis cannot
          type, builds its Range boxed): a Range or an Integer at run time
          (sp_str_byteslice_poly). The arm below read it as an Integer, and a
          Range raised the TypeError the typed Range arm above was added
-         against. */
+         against. An argument of any other type takes the same path: a Range
+         of the program's objects, or an object whose to_int the program
+         defines, converts inside the helper, after the receiver is rooted
+         and before its bytes are read, where the arm below would read the
+         bytes and run the conversion in one call's arguments, in an order C
+         leaves open. (Integer and Float offsets run no program code.) */
       buf_puts(b, "sp_box_nullable_str_new(sp_str_byteslice_poly(");
       emit_expr(c, recv, b); buf_puts(b, ", ");
       emit_boxed(c, argv[0], b);

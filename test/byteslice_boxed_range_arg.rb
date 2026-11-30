@@ -23,3 +23,16 @@ end
 t = [1, +"hello"][ARGV.size + 1]
 p t.byteslice(Idx.new(1, t)..Idx.new(3, t)), t
 p t.byteslice(Idx.new(0, t)), t
+
+# ...and on a String the analysis types (its own name and endpoint class, so
+# the String stays typed): the same conversions before the bytes are read, and a Range of
+# such objects reaches the slice rather than the Integer conversion
+class Ix
+  def initialize(n, grow) = (@n = n; @grow = grow)
+  def to_int = (@grow << "!"; @n)
+  def <=>(o) = @n <=> o.to_int
+end
+u = +"hello"
+p u.byteslice(Ix.new(1, u)..Ix.new(3, u)), u
+p u.byteslice(Ix.new(0, u)), u
+p u.byteslice(Ix.new(1, u), 2), u

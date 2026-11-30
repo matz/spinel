@@ -2960,8 +2960,7 @@ static const char *resolve_member_symbol(Compiler *c, int node) {
   if (!vn) return NULL;
   Scope *scp = comp_scope_of(c, node);
   const char *found = NULL;
-  for (int w = 0; w < nt->count; w++) {
-    if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
     const char *wn = nt_str(nt, w, "name");
     if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != scp) continue;
     int wv = nt_ref(nt, w, "value");
@@ -3764,8 +3763,7 @@ static int sg_initialize_yields_self(Compiler *c, int id, int ci) {
 static int sg_block_param_new(Compiler *c, int id, const char *name, int *out_ci) {
   const NodeTable *nt = c->nt;
   int blk = -1;
-  for (int b = 0; b < nt->count; b++) {
-    if (nt_kind(nt, b) != NK_BlockNode) continue;
+  NT_FOREACH_KIND(nt, NK_BlockNode, b) {
     int pn = nt_ref(nt, b, "parameters");
     int inner = pn >= 0 ? nt_ref(nt, pn, "parameters") : -1;
     int pnode = inner >= 0 ? inner : pn;
@@ -7779,8 +7777,7 @@ static void check_blk_param_writes_in(Compiler *c, int node, const char *bp,
 
 static void check_blk_param_writes(Compiler *c) {
   const NodeTable *nt = c->nt;
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_DefNode) continue;
+  NT_FOREACH_KIND(nt, NK_DefNode, id) {
     int pn = nt_ref(nt, id, "parameters");
     if (pn < 0) continue;
     int bpn = nt_ref(nt, pn, "block");
@@ -9725,8 +9722,7 @@ static void unbound_module_methods_away(Compiler *c) {
   }
   for (int i = 0; i < c->ntoplevel_includes; i++)
     if (c->toplevel_includes[i] >= 0 && c->toplevel_includes[i] < c->nclasses) bound[c->toplevel_includes[i]] = 1;
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
     int recv = nt_ref(nt, id, "receiver");

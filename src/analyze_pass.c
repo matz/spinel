@@ -6439,8 +6439,7 @@ int infer_write_types(Compiler *c) {
      may read a block-body local defined at a higher node id than this write.
      Those locals were just typed by the main loop above, so recompute here so
      `x` is not stranded at UNKNOWN by within-pass node ordering. */
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_LocalVariableWriteNode) continue;
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, id) {
     int val_id = nt_ref(nt, id, "value");
     if (val_id < 0) continue;
     /* A desugar that spells a node as a sequence of temp writes (an index
@@ -23537,8 +23536,7 @@ int infer_return_types(Compiler *c) {
           block_given_tail_then_last(c, scope_body_last(c, s)) >= 0) continue;
       scope_set_ret_noblock(&c->scopes[s], TY_UNKNOWN);
     }
-    for (int id = 0; id < nt->count; id++) {
-      if (nt_kind(nt, id) != NK_ReturnNode) continue;
+    NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
       Scope *rs = comp_scope_of(c, id);
       if (!rs) continue;
       int si = (int)(rs - c->scopes);

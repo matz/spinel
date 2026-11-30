@@ -5720,8 +5720,7 @@ int desugar_obj_range_via_a(Compiler *c) {
 int desugar_public_method(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "public_method")) continue;
     if (!method_sym_arg(c, id)) continue;   /* literal symbol/string arg only */
@@ -7186,8 +7185,7 @@ static int engine_object_mixes_in(NodeTable *nt) {
   return g_engine_mixes;
 }
 static int engine_object_mixes_in_scan(NodeTable *nt) {
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
     int mix = is_include_name(nm) || is_prepend_name(nm);
@@ -17762,8 +17760,7 @@ static int fwd_waits_on_forwarder(const NodeTable *nt, int def, int hi) {
 /* Does the program make an Enumerator over a method named nm
    (`enum_for(:nm)`, `to_enum(:nm)`)? */
 static int fwd_enumerated(const NodeTable *nt, const char *nm) {
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *m = nt_str(nt, id, "name");
     if (!m || (!sp_streq(m, "enum_for") && !sp_streq(m, "to_enum"))) continue;
     int args = nt_ref(nt, id, "arguments"), an = 0;
@@ -32656,8 +32653,7 @@ static int cbi_forwards_block_to_instance(const NodeTable *nt, const char *nm, i
   if (memo_nt != nt || memo_count != nt->count) {
     int cap[2] = {0, 0};
     for (int w = 0; w < 2; w++) { free(names[w]); names[w] = NULL; nnames[w] = 0; }
-    for (int id = 0; id < nt->count; id++) {
-      if (nt_kind(nt, id) != NK_DefNode) continue;
+    NT_FOREACH_KIND(nt, NK_DefNode, id) {
       int dr = nt_ref(nt, id, "receiver");
       int w = dr < 0 ? 1 : nt_kind(nt, dr) == NK_SelfNode ? 0 : -1;
       if (w < 0) continue;
@@ -39036,8 +39032,7 @@ int desugar_builtin_reopen_self_cmethods(Compiler *c) {
 int desugar_builtin_reopen_named_superclass(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
-  for (int n = 0; n < nt->count; n++) {
-    if (nt_kind(nt, n) != NK_ClassNode) continue;
+  NT_FOREACH_KIND(nt, NK_ClassNode, n) {
     int cp = nt_ref(nt, n, "constant_path"), sc = nt_ref(nt, n, "superclass");
     if (cp < 0 || sc < 0 || nt_kind(nt, cp) != NK_ConstantReadNode || nt_kind(nt, sc) != NK_ConstantReadNode) continue;
     const char *cn = key_name(c, cp), *sn = nt_str(nt, sc, "name");

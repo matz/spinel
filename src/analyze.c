@@ -1992,15 +1992,14 @@ void compute_reachable(Compiler *c, int typed) {
 static int marshal_read_as_value(Compiler *c) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
-  int ans = 0;
   NT_FOREACH_KIND(nt, NK_ConstantReadNode, id) {
     const char *nm = key_name(c, id);
     if (!is_marshal_const(nm)) continue;
     int p = par[id];
     const char *meth = p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id ? nt_str(nt, p, "name") : NULL;
-    if (!meth || !(is_marshal_dump(nm, meth) || is_object_loader(nm, meth, 1))) { ans = 1; break; }
+    if (!meth || !(is_marshal_dump(nm, meth) || is_object_loader(nm, meth, 1))) return 1;
   }
-  return ans;
+  return 0;
 }
 
 /* Can the block of call `call` run with another self: instance_eval and
@@ -2224,8 +2223,7 @@ void compute_instantiated(Compiler *c, int early) {
      instance of the class the clause names, or a subclass of it, which no
      `new` of the program writes (emit_rescue). */
   if (!early && !disable)
-    for (int id = 0; id < nt->count; id++) {
-      if (nt_kind(nt, id) != NK_RescueNode) continue;
+    NT_FOREACH_KIND(nt, NK_RescueNode, id) {
       int ref = nt_ref(nt, id, "reference");
       if (ref < 0 || nt_kind(nt, ref) != NK_LocalVariableTargetNode) continue;
       Scope *encl = comp_scope_of(c, ref);
@@ -10570,10 +10568,8 @@ static void synth_enum_to_a(Compiler *c) {
     int ymany = 0, yone = 0, ysplat = 0;
     { int esi = call_target(c, -1, cls[k], "each", CT_OWN | CT_SHARED, NULL);
       if (esi >= 0)
-        for (int nid = 0; nid < nt->count; nid++) {
+        NT_FOREACH_KIND(nt, NK_YieldNode, nid) {
           if (c->nscope[nid] != esi) continue;
-          NodeKind ynk = nt_kind(nt, nid);
-          if (ynk != NK_YieldNode) continue;
           int ya = nt_ref(nt, nid, "arguments");
           int yn2 = 0;
           const int *yav = ya >= 0 ? nt_arr(nt, ya, "arguments", &yn2) : NULL;
@@ -10587,9 +10583,8 @@ static void synth_enum_to_a(Compiler *c) {
          first value alone (#3792). */
       if (esi >= 0 && c->scopes[esi].blk_param && c->scopes[esi].blk_param[0]) {
         const char *bpn = c->scopes[esi].blk_param;
-        for (int nid = 0; nid < nt->count; nid++) {
+        NT_FOREACH_KIND(nt, NK_CallNode, nid) {
           if (c->nscope[nid] != esi) continue;
-          if (nt_kind(nt, nid) != NK_CallNode) continue;
           const char *cnm2 = nt_str(nt, nid, "name");
           if (!cnm2 || !is_call_or_yield(cnm2)) continue;
           int crv = nt_ref(nt, nid, "receiver");
@@ -12803,8 +12798,7 @@ static int desugar_missing_method_obj(Compiler *c) {
 static int pad_unsupplied_params(Compiler *c) {
   const NodeTable *nt = c->nt;
   int changed = 0;
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     if (nt_ref(nt, id, "receiver") >= 0) continue;
     if (nt_ref(nt, id, "block") >= 0) continue;
     const char *name = nt_str(nt, id, "name");
@@ -19731,8 +19725,7 @@ static unsigned char *oa_dead_block_given_arms(Compiler *c, int nc) {
   const NodeTable *nt = c->nt;
   unsigned char *dead = (unsigned char *)calloc((size_t)nc, 1);
   if (!dead) return NULL;
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_IfNode) continue;
+  NT_FOREACH_KIND(nt, NK_IfNode, id) {
     int pred = nt_ref(nt, id, "predicate");
     if (pred < 0 || nt_kind(nt, pred) != NK_CallNode || nt_ref(nt, pred, "receiver") >= 0) continue;
     const char *pn = nt_str(nt, pred, "name");
@@ -21324,8 +21317,7 @@ static int narrow_object_arrays(Compiler *c) {
   anh_free(&spelled);
   /* a constant reached by a name the program computes or spells as a
      String: `const_get("X")` keeps X boxed, `const_get(name)` every one */
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *cn = nt_str(nt, id, "name");
     if (!cn || !(sp_streq(cn, "const_get") || sp_streq(cn, "const_set") || sp_streq(cn, "remove_const") ||
                  sp_streq(cn, "const_source_location"))) continue;
@@ -21353,8 +21345,7 @@ static int narrow_object_arrays(Compiler *c) {
      call's value, which no slot models, so it stays unclaimed and its
      component dies -- claimed, `a = xs.filter_map { }` narrowed under an
      `a.reject { }` no slot had vetted, and the call was refused. */
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_IfNode) continue;
+  NT_FOREACH_KIND(nt, NK_IfNode, id) {
     int pred = nt_ref(nt, id, "predicate");
     if (pred < 0 || nt_kind(nt, pred) != NK_CallNode || nt_ref(nt, pred, "receiver") >= 0) continue;
     const char *pn = nt_str(nt, pred, "name");
@@ -22591,8 +22582,7 @@ static void mark_empty_literal_tails(Compiler *c) {
   const NodeTable *nt = c->nt;
   char *has_ret = (char *)calloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), 1);
   if (has_ret) {
-    for (int id = 0; id < nt->count; id++) {
-      if (nt_kind(nt, id) != NK_ReturnNode) continue;
+    NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
       Scope *rs = comp_scope_of(c, id);
       if (rs) has_ret[(int)(rs - c->scopes)] = 1;
     }
@@ -22691,8 +22681,7 @@ typedef struct { const Scope *sc; const char *nm; } NonstrIdxWrite;
 static NonstrIdxWrite *nonstr_idx_writes(Compiler *c, int *out_n) {
   const NodeTable *nt = c->nt;
   NonstrIdxWrite *v = NULL; int n = 0, cap = 0;
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "[]=")) continue;
     int recv = nt_ref(nt, id, "receiver");
@@ -22729,8 +22718,7 @@ static void mark_empty_hash_local_writes(Compiler *c, int a) {
   const char *ln = nt_str(nt, a, "name");
   Scope *asc = comp_scope_of(c, a);
   if (!ln || !asc || !local_all_writes_empty_hash(c, asc, ln)) return;
-  for (int w = 0; w < nt->count; w++) {
-    if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
     const char *wn = nt_str(nt, w, "name");
     if (!wn || !sp_streq(wn, ln) || comp_scope_of(c, w) != asc) continue;
     int wv = nt_ref(nt, w, "value");
@@ -22852,8 +22840,7 @@ static void mark_empty_literal_args(Compiler *c) {
 static void mark_empty_hash_cmp_peers(Compiler *c) {
   if (!c->hash_want) return;
   const NodeTable *nt = c->nt;
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm || (!sp_streq(nm, "==") && !sp_streq(nm, "!=") && !sp_streq(nm, "eql?"))) continue;
     int recv = nt_ref(nt, id, "receiver");
@@ -24087,8 +24074,7 @@ static void hash_key_evidence(Compiler *c, int w, const char *cn, const char *ln
 static void mark_empty_hash_const_writes(Compiler *c) {
   if (!c->hash_want) return;
   const NodeTable *nt = c->nt;
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_ConstantWriteNode) continue;
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, id) {
     const char *cn = key_name(c, id);
     int v = nt_ref(nt, id, "value");
     if (!cn || v < 0 || v >= c->node_cap) continue;
@@ -24106,8 +24092,7 @@ static void mark_empty_hash_const_writes(Compiler *c) {
     int en = 0; nt_arr(nt, v, "elements", &en);
     if (en != 0 || ty_is_hash(c->hash_want[v])) continue;
     TyKind kt = TY_UNKNOWN, vt = TY_UNKNOWN;
-    for (int w = 0; w < nt->count; w++) {
-      if (nt_kind(nt, w) != NK_CallNode) continue;
+    NT_FOREACH_KIND(nt, NK_CallNode, w) {
       hash_key_evidence(c, w, cn, NULL, NULL, &kt, &vt);
     }
     /* A parameter whose default is the constant reads it under its own name:
@@ -24124,8 +24109,7 @@ static void mark_empty_hash_const_writes(Compiler *c) {
       const char *dn = nt_str(nt, dv, "name");
       if (!dn || !sp_streq(dn, cn)) continue;
       Scope *rs = comp_scope_of(c, op);
-      for (int w = 0; w < nt->count; w++) {
-        if (nt_kind(nt, w) != NK_CallNode) continue;
+      NT_FOREACH_KIND(nt, NK_CallNode, w) {
         hash_key_evidence(c, w, cn, pnm, rs, &kt, &vt);
       }
     }
@@ -24157,8 +24141,7 @@ static void mark_empty_hash_enum_locals(Compiler *c) {
     "member?", "merge", "merge!", "update", "transform_keys", "transform_values",
     "default=", NULL
   };
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
     int hit = 0;
@@ -24927,8 +24910,7 @@ static int strbuf_any_str_mut(Compiler *c, const char *vn, Scope *vs) {
    A keyword hands over its value just as a positional argument does. */
 static int an_ivar_passed_as_arg(Compiler *c, int cid, const char *nm) {
   const NodeTable *nt = c->nt;
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int args = nt_ref(nt, id, "arguments");
     if (args < 0) continue;
     int an = 0; const int *av = nt_arr(nt, args, "arguments", &an);
@@ -29765,8 +29747,7 @@ static int promote_params_stored_in_shared_ivars(Compiler *c,
   int changed = 0;
   /* --share-strings: the one rule decides first (#6765). */
   changed |= share_default_apply(c);
-  for (int w = 0; w < nt->count; w++) {
-    if (nt_kind(nt, w) != NK_InstanceVariableWriteNode) continue;
+  NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, w) {
     int wv = nt_ref(nt, w, "value");
     if (wv < 0 || nt_kind(nt, wv) != NK_LocalVariableReadNode) continue;
     const char *ivname = nt_str(nt, w, "name");
@@ -30214,8 +30195,7 @@ static int mark_reader_read_only_operands(Compiler *c) {
      already a shared handle, so it changes no representation and no answer,
      only the copy. Where the slot is a plain value the read is already a
      direct one. */
-  for (int ru = 0; ru < nt->count; ru++) {
-    if (nt_kind(nt, ru) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, ru) {
     const char *run = nt_str(nt, ru, "name");
     if (!run || !an_str_read_only_accessor(run)) continue;
     int rrecv2 = nt_ref(nt, ru, "receiver");
@@ -30249,8 +30229,7 @@ static int mark_reader_read_only_operands(Compiler *c) {
      the rule above this promotes NOTHING -- it applies only where the slot is
      already a shared handle -- and it has to run HERE, after the promotion
      fixpoint, because that is when the slot's answer is known. */
-  for (int w7 = 0; w7 < nt->count; w7++) {
-    if (nt_kind(nt, w7) != NK_LocalVariableWriteNode) continue;
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w7) {
     int v7 = nt_ref(nt, w7, "value");
     if (v7 < 0 || nt_kind(nt, v7) != NK_CallNode) continue;
     if (comp_strbuf_box_stored(c, v7) || comp_strbuf_handle_demand_stored(c, v7)) continue;
@@ -30726,8 +30705,7 @@ static int mark_param_read_only_operands(Compiler *c) {
 static int mark_reader_identity_operands(Compiler *c) {
   const NodeTable *nt = c->nt;
   int changed = 0;
-  for (int w = 0; w < nt->count; w++) {
-    if (nt_kind(nt, w) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, w) {
     const char *nm = nt_str(nt, w, "name");
     if (!nm || !is_identity_query(nm)) continue;
     int pair = is_equality_name(nm);
@@ -35896,8 +35874,7 @@ static int super_new_init_any(Compiler *c, Scope *s, int keeps) {
    needs the clone for its constructor to run the body at all. */
 static int pf_dynamic_new(Compiler *c) {
   const NodeTable *nt = c->nt;
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "new")) continue;
     /* `new(..., &pr)`: a proc known only at run time reaches the body
@@ -43797,8 +43774,7 @@ static void mark_nullable_int_locals(Compiler *c) {
     /* An int/float ARRAY local holding such a value hands it to every element
        read and to the block parameter of every iteration over it. The array's
        C element type is unchanged: only the boxing has to know (#3505). */
-    for (int id = 0; id < nt->count; id++) {
-      if (nt_kind(nt, id) != NK_LocalVariableWriteNode) continue;
+    NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, id) {
       int v = nt_ref(nt, id, "value");
       if (v < 0) continue;
       LocalVar *lv = nullable_elem_local(c, id, nt_str(nt, id, "name"));
@@ -52323,8 +52299,7 @@ static void an_phase_class_structure(Compiler *c) {
      surfaces; reject it with a pointer to the modern `Name = Struct.new(...)`. */
   {
     const NodeTable *nt = c->nt;
-    for (int id = 0; id < nt->count; id++) {
-      if (nt_kind(nt, id) != NK_ConstantPathNode) continue;
+    NT_FOREACH_KIND(nt, NK_ConstantPathNode, id) {
       int par = nt_ref(nt, id, "parent");
       const char *pn = (par >= 0 &&
                         nt_kind(nt, par) == NK_ConstantReadNode)
@@ -53659,8 +53634,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ACallTargets rtg = { NULL, 0, 0, -1, 0 };
     int *recRs = (int *)malloc(sizeof(int) * rrcap);
     const NodeTable *rnt = c->nt;
-    for (int w = 0; w < rnt->count; w++) {
-      if (nt_kind(rnt, w) != NK_InstanceVariableWriteNode) continue;
+    NT_FOREACH_KIND(rnt, NK_InstanceVariableWriteNode, w) {
       int wv = nt_ref(rnt, w, "value");
       if (wv < 0 || nt_kind(rnt, wv) != NK_CallNode) continue;
       const char *ivn = nt_str(rnt, w, "name");
@@ -55963,8 +55937,7 @@ static void an_phase_proc_returns(Compiler *c) {
         }
         /* (6a) an attribute's operator write (`box.items |= [x]`): the
            attribute's ivar in the receiver's class takes the answer */
-        for (int id = 0; id < nt->count; id++) {
-          if (nt_kind(nt, id) != NK_CallOperatorWriteNode) continue;
+        NT_FOREACH_KIND(nt, NK_CallOperatorWriteNode, id) {
           int vnode = nt_ref(nt, id, "value"), recv = nt_ref(nt, id, "receiver");
           const char *nm = nt_str(nt, id, "name");
           if (vnode < 0 || recv < 0 || !nm || infer_type(c, vnode) != TY_POLY_ARRAY) continue;
@@ -55980,8 +55953,7 @@ static void an_phase_proc_returns(Compiler *c) {
         /* (6c) an attribute writer's argument (`o.s = [o.a]`): the
            attribute's ivar in the receiver's class, or in every class with
            such an ivar when the receiver is boxed */
-        for (int id = 0; id < nt->count; id++) {
-          if (nt_kind(nt, id) != NK_CallNode) continue;
+        NT_FOREACH_KIND(nt, NK_CallNode, id) {
           const char *nm = nt_str(nt, id, "name");
           if (!name_is_plain_setter(nm)) continue;
           size_t nl = strlen(nm);
@@ -56046,8 +56018,7 @@ static void an_phase_proc_returns(Compiler *c) {
         /* (8) a multiple assignment: a splat target collects a poly array
            from a boxed scalar or a poly-array source, and a plain target
            takes a boxed element out of a poly-array source */
-        for (int id = 0; id < nt->count; id++) {
-          if (nt_kind(nt, id) != NK_MultiWriteNode) continue;
+        NT_FOREACH_KIND(nt, NK_MultiWriteNode, id) {
           int value = nt_ref(nt, id, "value");
           if (value < 0) continue;
           Scope *ms = comp_scope_of(c, id);

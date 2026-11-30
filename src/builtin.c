@@ -1380,6 +1380,12 @@ static int fx_builtin_call(sp_RbVal recv, const char *name, int argc, sp_RbVal *
   int r = fx_builtin_call_1(recv, name, argc, argv, blk, out);
   if (r && !blk && s->bop_answered != depth) fx_trace_shadow(recv, name, argc, argv);
   s->bop_depth = depth - 1;
+  /* dup and clone of a builtin value, and Hash#merge (a dup that takes
+     the other entries): the copy takes the ivars that the map of the
+     runtime keeps for the receiver */
+  if (r && recv.tag == SP_TAG_OBJ && (name[0] == 'd' || name[0] == 'c' || name[0] == 'm') &&
+      (!strcmp(name, "dup") || !strcmp(name, "clone") || !strcmp(name, "merge")))
+    sp_bivar_copy(recv, *out);
   return r;
 }
 

@@ -43,6 +43,7 @@ STOP = {
   /\Asp_fiber_(fire_inject|defer_inject|resume|switch|yield|transfer)/ => "a fiber switch is not a wait",
   /\Asp_Thread_(new|start|spawn|main|current|kill|raise|wakeup)\z/ => "a thread call that does not wait",
   /\Asp_exit\z|\Asp_at_exit|\Asp_main_end/ => "the end of the program",
+  /\Asp_ivtbl_tables_lock\z/ => "the holder of the lock of the ivar tables runs no code of the program and waits for no lock",
 }
 
 # Calls that keep the lock on purpose: "function" for every call of the

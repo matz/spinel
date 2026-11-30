@@ -867,10 +867,17 @@ Fluxpinel gives walker classes their own object kind (`src/object.c`):
   `import_methods` are not defined.
 - **Gaps.** A semantics that Fluxpinel does not model stops the program as an
   unsupported node does (`fx_gap`): an instance of a subclass of a
-  builtin class other than Object, Exception, Struct, Data, Array and
-  Hash, an ivar on a builtin value other than an exception, and the
-  reopening of a CRuby core class that spinel's class table does not name
-  (Random, Method, ...).
+  builtin class other than Object, Exception, Struct, Data, Array, Hash
+  and Numeric, an ivar on a builtin value that the runtime keeps no
+  identity for (a Thread, a Fiber, a Time), and the reopening of a CRuby
+  core class that spinel's class table does not name (Random, Method,
+  ...).
+- **Ivars of a builtin value.** An Array, a Hash, a String with a handle,
+  a Random and a Proc keep their ivars in the map of the runtime
+  (`sp_bivar_set`), as in a program that spinel compiles. The map does
+  not keep the value alive. `dup`, `clone` and `Hash#merge` copy the
+  ivars. A write to a frozen value (an Integer, a Symbol) raises
+  FrozenError.
 
 `sp_cext_dispatch_fn` sends a method by name to a foreign object. It is a
 candidate for the AOT to walker direction of section 3.6.

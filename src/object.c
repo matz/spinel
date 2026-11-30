@@ -1609,12 +1609,23 @@ static sp_RbVal fx_kernel_ivars(const sp_insp_cls *d, sp_RbVal self) {
 }
 #endif
 
+/* Whether the ivars of self live in the map of the runtime (sp_bivar):
+   an Array, a Hash, a String with a handle, a Random or a Proc, as in a
+   program that spinel compiles. The map does not keep the value alive.
+   A class value and an exception keep theirs in a hidden object
+   (fx_ivar_holder), and an object of the program in its slots. */
+static int fx_ivar_in_map(sp_RbVal self, sp_RbVal holder) {
+  if (fx_is_fx_object(holder)) return 0;
+  return self.tag == SP_TAG_OBJ && self.v.p && self.cls_id != SP_BUILTIN_EXCEPTION && sp_bivar_keyed(self);
+}
+
 static sp_RbVal fx_ivar_get(sp_RbVal self, sp_sym name) {
 #ifdef FX_KERNEL_IVARS
   const sp_insp_cls *d = fx_kernel_ivrow(self);
   if (d) return fx_kernel_ivar_get(d, self, name);
 #endif
   sp_RbVal h = fx_ivar_holder(self);
+  if (fx_ivar_in_map(self, h)) return sp_bivar_get(self, name);
   if (!fx_is_fx_object(h) || fx_is_native_obj(h)) return sp_box_nil();
   FxObject *o = (FxObject *)h.v.p;
   int slot = fx_ivar_slot(fx_class_by_id(o->cls_id), name, 0);
@@ -1630,6 +1641,7 @@ static int fx_ivar_defined(sp_RbVal self, sp_sym name) {
   if (d) return fx_kernel_ivar_get(d, self, name).tag != SP_TAG_NIL;
 #endif
   sp_RbVal h = fx_ivar_holder(self);
+  if (fx_ivar_in_map(self, h)) return sp_bivar_defined(self, name);
   if (!fx_is_fx_object(h) || fx_is_native_obj(h)) return 0;
   FxObject *o = (FxObject *)h.v.p;
   int slot = fx_ivar_slot(fx_class_by_id(o->cls_id), name, 0);
@@ -1647,7 +1659,16 @@ static void fx_ivar_set(sp_RbVal self, sp_sym name, sp_RbVal v) {
   SP_GC_ROOT_RBVAL(self);
   SP_GC_ROOT_RBVAL(v);
   sp_RbVal h = fx_ivar_holder(self);
-  if (!fx_is_fx_object(h) || fx_is_native_obj(h)) fx_gap(sp_sprintf("ivar on a %s", sp_poly_class_name(self)));
+  if (!fx_is_fx_object(h) || fx_is_native_obj(h)) {
+    /* a builtin value: the map of the runtime keeps the ivar, and a
+       frozen value (an Integer, a Symbol, a frozen Array) raises
+       FrozenError there. A value with no identity to key on is a gap. */
+    if (fx_ivar_in_map(self, h) || (self.tag != SP_TAG_CLASS && sp_poly_frozen(self))) {
+      sp_bivar_set(self, name, v);
+      return;
+    }
+    fx_gap(sp_sprintf("ivar on a %s", sp_poly_class_name(self)));
+  }
   SP_GC_ROOT_RBVAL(h);
   FxObject *o = (FxObject *)h.v.p;
   /* a frozen object: an ivar, an attr writer or a Struct member */
@@ -1680,6 +1701,11 @@ static sp_RbVal fx_ivar_remove(sp_RbVal self, sp_RbVal namev) {
   /* an immediate value is frozen; a builtin object has no variables */
   if (fx_is_fx_object(self) ? sp_gc_is_frozen(self.v.p) : self.tag != SP_TAG_OBJ && self.tag != SP_TAG_CLASS)
     fx_raise_frozen(self);
+  /* a builtin value: its variable is in the map of the runtime */
+  if (fx_ivar_in_map(self, h)) {
+    sp_exc_stage_name(name);
+    return sp_bivar_remove_obj(sp_bivar_key(self), sp_sym_intern(name));
+  }
   int slot = o ? fx_ivar_slot(fx_class_by_id(o->cls_id), sp_sym_intern(name), 0) : -1;
   if (slot < 0 || !o->iv || slot >= o->iv->len || fx_ivar_gone(o->iv->data[slot])) {
     sp_exc_stage_name(name);
@@ -2099,9 +2125,10 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       const sp_insp_cls *d = fx_kernel_ivrow(r);
       if (d) { *out = fx_kernel_ivars(d, r); return 1; }
 #endif
+      sp_RbVal h = fx_ivar_holder(r);
+      if (fx_ivar_in_map(r, h)) { *out = sp_box_poly_array(sp_bivar_list(r)); return 1; }
       sp_PolyArray *a = sp_PolyArray_new();
       SP_GC_ROOT(a);
-      sp_RbVal h = fx_ivar_holder(r);
       if (fx_is_fx_object(h) && !fx_is_native_obj(h)) {
         FxObject *o = (FxObject *)h.v.p;
         FxClass *c = fx_class_by_id(o->cls_id);
@@ -2157,7 +2184,11 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
                                             : fx_class_of(r)->name;
       sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for class '%s'", fx_name_arg(a), on));
     }
-    if (!strcmp(name, "instance_variable_get")) { *out = fx_ivar_get(r, sp_sym_intern(fx_name_arg(a))); return 1; }
+    if (!strcmp(name, "instance_variable_get")) {
+      sp_ivar_name_check(a);
+      *out = fx_ivar_get(r, sp_sym_intern(fx_name_arg(a)));
+      return 1;
+    }
     if (!strcmp(name, "remove_instance_variable")) { *out = fx_ivar_remove(r, a); return 1; }
   }
   /* Comparable#between? and #clamp from the operators, which answer from
@@ -2171,6 +2202,7 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     return 1;
   }
   if (argc == 2 && !strcmp(name, "instance_variable_set")) {
+    sp_ivar_name_check(argv[0]);
     fx_ivar_set(r, sp_sym_intern(fx_name_arg(argv[0])), argv[1]);
     *out = argv[1];
     return 1;
@@ -2601,6 +2633,16 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
       *out = fx_exc_new(k, argc, argv, blk);
       return 1;
     }
+    /* allocate of an exception class: the exception with no initialize,
+       whose message is the name of its class */
+    if (name[0] == 'a' && argc == 0 && fx_is_exc_class(k)) {
+      sp_RbVal v = fx_exc_box(sp_exc_new(k->name, NULL));
+      sp_Exception *e = (sp_Exception *)v.v.p;
+      e->has_recv = 0;
+      e->has_key = 0;
+      *out = v;
+      return 1;
+    }
     /* a builtin class other than Object and BasicObject makes its own
        instances */
     if (k->cls_id < 0 && k != L.object && strcmp(k->name, "BasicObject")) return 0;
@@ -2630,8 +2672,10 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
        every method they answer in Ruby, and need no builtin part */
     int lazy = 0;
     for (const FxClass *s = k; s && !lazy; s = s->super) lazy = !strcmp(s->name, "Enumerator::Lazy");
+    /* Numeric keeps no state in its instance: an object of the program
+       stands for an instance of its subclass */
     for (const FxClass *s = k->super; s && !lazy; s = s->super)
-      if (s->cls_id < 0 && s != L.object && strcmp(s->name, "BasicObject"))
+      if (s->cls_id < 0 && s != L.object && strcmp(s->name, "BasicObject") && strcmp(s->name, "Numeric"))
         fx_gap(sp_sprintf("instance of a subclass of %s", s->name));
     sp_RbVal obj = fx_new_object(k);
     SP_GC_ROOT_RBVAL(obj);

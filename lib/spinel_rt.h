@@ -15448,6 +15448,19 @@ static sp_PolyPolyHash *sp_poly_hash_recv(sp_RbVal v, const char *m, int mut) {
     sp_raise_frozen_hash_at(v.v.p, v.cls_id);
   return sp_poly_as_pp_hash(v, m);
 }
+/* sub / gsub with a regexp and a boxed replacement: a Hash looks each match
+   up (its #[] as the general hash reads it), anything else is the String
+   replacement */
+static const char *sp_re_sub_v(mrb_regexp_pattern *pat, const char *str, sp_RbVal r) {
+  if (r.tag == SP_TAG_OBJ && r.v.p && sp_poly_is_hash_kind(r.cls_id))
+    return sp_re_sub_poly_hash(pat, str, sp_poly_hash_recv(r, "sub", 0));
+  return sp_re_sub(pat, str, sp_poly_arg_str_chk(r));
+}
+static const char *sp_re_gsub_v(mrb_regexp_pattern *pat, const char *str, sp_RbVal r) {
+  if (r.tag == SP_TAG_OBJ && r.v.p && sp_poly_is_hash_kind(r.cls_id))
+    return sp_re_gsub_poly_hash(pat, str, sp_poly_hash_recv(r, "gsub", 0));
+  return sp_re_gsub(pat, str, sp_poly_arg_str_chk(r));
+}
 /* A key or value the typed original has no representation for: the
    sibling of sp_raise_writeback_kind for a hash. */
 SP_NORETURN SP_COLD static void sp_raise_hash_writeback_kind(sp_RbVal v, const char *what, const char *into) {

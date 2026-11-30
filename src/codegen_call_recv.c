@@ -1258,12 +1258,15 @@ static const char *repl_hash_to_s_fn(Repr hr) {
    default proc runs; NULL for a String replacement */
 static const char *repl_hash_suffix(Repr hr) {
   if (repr_hash_is(hr, TY_STRING, TY_STRING) || repl_hash_to_s_fn(hr)) return "_str_str_hash";
+  /* a boxed one, a Hash or a String only at run time (sp_re_sub_v) */
+  if (hr.kind == RK_BOXED) return "_v";
   return repr_hash_is(hr, TY_POLY, TY_POLY) ? "_poly_hash" : NULL;
 }
 /* The replacement argument of sub/gsub, as that overload takes it */
 static void emit_repl_arg(Compiler *c, int arg, Buf *b) {
   Repr hr = repr_of(c, arg);
   const char *hconv = repl_hash_to_s_fn(hr);
+  if (hr.kind == RK_BOXED && !hconv && !repr_hash_is(hr, TY_STRING, TY_STRING)) { emit_boxed(c, arg, b); return; }
   if (hconv) { buf_printf(b, "%s(", hconv); emit_expr(c, arg, b); buf_puts(b, ")"); }
   else if (repl_hash_suffix(hr)) emit_expr(c, arg, b);
   else emit_str_expr(c, arg, b);

@@ -7822,6 +7822,46 @@ static void emit_kernel_loop_body(Compiler *c, int body, Buf *b, int indent) {
   g_loop_break_var = saved_result;
 }
 
+/* split, chars, bytes, codepoints and grapheme_clusters with a block on a
+   boxed receiver: a String in the box runs the String's own block form, the
+   receiver handed over as its bytes and typed String for the length of that
+   emission (as the user-dispatch default's String arm does); any other value
+   is CRuby's NoMethodError. No other route took the call, which was an
+   unconditional NoMethodError. -1 to go on. */
+static int iter_boxed_str_block_arm(Compiler *c, int id, Buf *b, int indent, const char *name, int recv, TyKind rt) {
+  if (rt != TY_POLY || recv < 0 || !name || g_n_argov + 1 > MAX_ARG_OVERRIDE) return -1;
+  if (!(sp_streq(name, "split") || sp_streq(name, "chars") || sp_streq(name, "bytes") ||
+        sp_streq(name, "codepoints") || sp_streq(name, "grapheme_clusters"))) return -1;
+  /* (a class of the program's that answers the name takes the dispatch) */
+  if (user_defines_or_reads(c, name)) return -1;
+  int tr = ++g_tmp, ts = ++g_tmp;
+  Buf rb; memset(&rb, 0, sizeof rb);
+  emit_boxed(c, recv, &rb);
+  Buf ab; memset(&ab, 0, sizeof ab);
+  int slot = view_bind_temp(recv, ts);
+  int gap = 0;
+  int gw = view_push_gap_watch(id, &gap);
+  int v = view_push(c, recv, TY_STRING);
+  emit_stmt(c, id, &ab, indent + 2);
+  view_pop(c, v);
+  view_pop(c, gw);
+  view_unbind(slot);
+  if (!ab.p || gap || strstr(ab.p, "sp_raise_nomethod(")) { free(rb.p); free(ab.p); return -1; }
+  emit_indent(b, indent); buf_puts(b, "{\n");
+  emit_indent(b, indent + 1);
+  buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tr, rb.p ? rb.p : "sp_box_nil()", tr);
+  emit_indent(b, indent + 1);
+  buf_printf(b, "if (sp_rbval_is_string(_t%d) || sp_poly_is_strbuf(_t%d)) {\n", tr, tr);
+  emit_indent(b, indent + 2);
+  buf_printf(b, "const char *_t%d = sp_poly_recv_s(_t%d, \"%s\"); SP_GC_ROOT_STR(_t%d);\n", ts, tr, name, ts);
+  buf_puts(b, ab.p);
+  emit_indent(b, indent + 1); buf_puts(b, "}\n");
+  emit_indent(b, indent + 1);
+  buf_printf(b, "else sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d));\n", name, tr);
+  emit_indent(b, indent); buf_puts(b, "}\n");
+  free(rb.p); free(ab.p);
+  return 1;
+}
 static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   int block = nt_ref(nt, id, "block");
@@ -8551,6 +8591,8 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
     emit_indent(b, indent); buf_puts(b, "}\n");
     return 1;
   }
+
+  { int rv = iter_boxed_str_block_arm(c, id, b, indent, name, recv, rt); if (rv >= 0) return rv; }
 
   { int rv = iter_hash_arms(c, b, indent, block, name, recv, body, p0, rt); if (rv >= 0) return rv; }
 

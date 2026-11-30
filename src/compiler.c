@@ -804,6 +804,13 @@ void comp_free(Compiler *c) {
   free((TyKind *)c->poly_builtin_ty);
   free(c->bop_inf);
   free(c->ucall_inf);
+  free(c->lvw_head); free(c->lvw_next);
+  free(c->lvws_head); free(c->lvws_next);
+  free(c->kind_head); free(c->kind_tail); free(c->kind_next);
+  free(c->sret_head); free(c->sret_next);
+  free(c->scall_head); free(c->scall_next);
+  free(c->bcall_head); free(c->bcall_next);
+  free(c->ret_head); free(c->ret_next);
   free(c);
 }
 
@@ -5261,37 +5268,59 @@ static int comp_chain_alloc(int **head, int **next, int nb, int n, int *built) {
   *built = 0;
   return 0;
 }
-static void lvw_build(Compiler *c) {
-  free(c->lvw_head); free(c->lvw_next);
-  int n = c->nt->count;
+static void lvw_build_common(Compiler *c, int by_scope) {
+  const NodeKind lvw_kinds[5] = {
+    NK_LocalVariableWriteNode, NK_LocalVariableTargetNode,
+    NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode,
+    NK_LocalVariableOperatorWriteNode
+  };
+  const NodeTable *nt = c->nt;
+  const int *arr[5];
+  int len[5], pos[5] = {0}, total = 0;
+  for (int k = 0; k < 5; k++) { arr[k] = nt_nodes_of_kind(nt, lvw_kinds[k], &len[k]); total += len[k]; }
+  int n = nt->count;
   int nb = 16;
-  while (nb < n && nb < (1 << 22)) nb <<= 1;
-  if (!comp_chain_alloc(&c->lvw_head, &c->lvw_next, nb, n, &c->lvw_built)) return;
-  c->lvw_nbuckets = nb;
-  c->lvw_count = n;
-  for (int b = 0; b < nb; b++) c->lvw_head[b] = -1;
-  for (int w = 0; w < n; w++) {
-    c->lvw_next[w] = -1;
-    if (!comp_is_local_write(nt_kind(c->nt, w))) continue;
-    const char *wn = nt_str(c->nt, w, "name");
+  while (nb < total * 2 && nb < (1 << 22)) nb <<= 1;
+  int **headp = by_scope ? &c->lvws_head : &c->lvw_head;
+  int **nextp = by_scope ? &c->lvws_next : &c->lvw_next;
+  int *builtp = by_scope ? &c->lvws_built : &c->lvw_built;
+  free(*headp); free(*nextp);
+  if (!comp_chain_alloc(headp, nextp, nb, n, builtp)) return;
+  int *head = *headp, *next = *nextp;
+  memset(head, -1, sizeof(int) * (size_t)nb);
+  memset(next, -1, sizeof(int) * (size_t)(n > 0 ? n : 1));
+  /* Merge the 5 sorted kind lists in ascending node order to preserve exact bucket chain order. */
+  for (;;) {
+    int best_k = -1, w = 0;
+    for (int k = 0; k < 5; k++) {
+      if (pos[k] < len[k] && (best_k < 0 || arr[k][pos[k]] < w)) { best_k = k; w = arr[k][pos[k]]; }
+    }
+    if (best_k < 0) break;
+    pos[best_k]++;
+    const char *wn = nt_str(nt, w, "name");
     if (!wn) continue;
-    unsigned b = sp_strhash(wn) & (unsigned)(nb - 1);
-    c->lvw_next[w] = c->lvw_head[b];
-    c->lvw_head[b] = w;
+    unsigned h = sp_strhash(wn);
+    if (by_scope) h ^= (unsigned)scope_index_of_node(c, w) * 2654435761u;
+    unsigned b = h & (unsigned)(nb - 1);
+    next[w] = head[b];
+    head[b] = w;
   }
-  c->lvw_version = c->nt->version;
-  c->lvw_stamp = nt_stamp(c->nt);
-  c->lvw_built = 1;
+  if (by_scope) {
+    c->lvws_nbuckets = nb;
+    c->lvws_count = n;
+    c->lvws_version = nt->lvw_ver;
+    c->lvws_rewrites = c->nscope_rewrites;
+    c->lvws_built = 1;
+  } else {
+    c->lvw_nbuckets = nb;
+    c->lvw_count = n;
+    c->lvw_version = nt->lvw_ver;
+    c->lvw_built = 1;
+  }
 }
+static void lvw_build(Compiler *c) { lvw_build_common(c, 0); }
 int comp_lvw_first(Compiler *c, const char *name) {
-  /* a local variable read appended, or a call renamed, moves no write: the
-     emitters do both for each of thousands of sites (a writer's value
-     temporary, a re-entry under another name), and each rebuilt the index */
-  if (c->lvw_built && c->lvw_version != c->nt->version && nt_stamp_holds(c->nt, c->lvw_stamp, 1)) {
-    c->lvw_version = c->nt->version;
-    c->lvw_stamp = nt_stamp(c->nt);
-  }
-  if (!c->lvw_built || c->lvw_version != c->nt->version) lvw_build(c);
+  if (!c->lvw_built || c->lvw_version != c->nt->lvw_ver) lvw_build(c);
   if (!c->lvw_built) return -1;
   return c->lvw_head[sp_strhash(name) & (unsigned)(c->lvw_nbuckets - 1)];
 }
@@ -5305,38 +5334,9 @@ int comp_lvw_next(const Compiler *c, int w) {
    scope-salted bucket keeps each chain the handful of writes the caller is
    actually after. Chains still carry hash collisions: callers keep their
    name/scope filters. */
-static void lvws_build(Compiler *c) {
-  free(c->lvws_head); free(c->lvws_next);
-  int n = c->nt->count;
-  int nb = 16;
-  while (nb < n && nb < (1 << 22)) nb <<= 1;
-  if (!comp_chain_alloc(&c->lvws_head, &c->lvws_next, nb, n, &c->lvws_built)) return;
-  c->lvws_nbuckets = nb;
-  c->lvws_count = n;
-  for (int b = 0; b < nb; b++) c->lvws_head[b] = -1;
-  for (int w = 0; w < n; w++) {
-    c->lvws_next[w] = -1;
-    if (!comp_is_local_write(nt_kind(c->nt, w))) continue;
-    const char *wn = nt_str(c->nt, w, "name");
-    if (!wn) continue;
-    int si = scope_index_of_node(c, w);
-    unsigned b = (sp_strhash(wn) ^ ((unsigned)si * 2654435761u)) & (unsigned)(nb - 1);
-    c->lvws_next[w] = c->lvws_head[b];
-    c->lvws_head[b] = w;
-  }
-  c->lvws_version = c->nt->version;
-  c->lvws_stamp = nt_stamp(c->nt);
-  c->lvws_rewrites = c->nscope_rewrites;
-  c->lvws_built = 1;
-}
+static void lvws_build(Compiler *c) { lvw_build_common(c, 1); }
 int comp_lvw_first_sc(Compiler *c, int scope_idx, const char *name) {
-  /* (as comp_lvw_first) */
-  if (c->lvws_built && c->lvws_version != c->nt->version && c->lvws_rewrites == c->nscope_rewrites &&
-      nt_stamp_holds(c->nt, c->lvws_stamp, 1)) {
-    c->lvws_version = c->nt->version;
-    c->lvws_stamp = nt_stamp(c->nt);
-  }
-  if (!c->lvws_built || c->lvws_version != c->nt->version || c->lvws_rewrites != c->nscope_rewrites) lvws_build(c);
+  if (!c->lvws_built || c->lvws_version != c->nt->lvw_ver || c->lvws_rewrites != c->nscope_rewrites) lvws_build(c);
   if (!c->lvws_built) return -1;
   unsigned b = (sp_strhash(name) ^ ((unsigned)scope_idx * 2654435761u)) & (unsigned)(c->lvws_nbuckets - 1);
   return c->lvws_head[b];
@@ -5420,20 +5420,24 @@ static void scall_build(Compiler *c) {
   if (!comp_chain_alloc(&c->scall_head, &c->scall_next, ns, n, &c->scall_built)) return;
   c->scall_nscopes = ns;
   c->scall_count = n;
-  for (int s = 0; s < ns; s++) c->scall_head[s] = -1;
-  for (int u = n - 1; u >= 0; u--) {   /* reverse: chains run in node order */
-    c->scall_next[u] = -1;
-    if (nt_kind(c->nt, u) != NK_CallNode) continue;
+  memset(c->scall_head, -1, sizeof(int) * (size_t)ns);
+  memset(c->scall_next, -1, sizeof(int) * (size_t)(n > 0 ? n : 1));
+  int nc = 0;
+  const int *calls = nt_nodes_of_kind(c->nt, NK_CallNode, &nc);
+  for (int i = nc - 1; i >= 0; i--) {   /* reverse: chains run in node order */
+    int u = calls[i];
     int si = c->nscope ? c->nscope[u] : 0;
     if (si < 0 || si >= ns) si = 0;
     c->scall_next[u] = c->scall_head[si];
     c->scall_head[si] = u;
   }
-  c->scall_version = c->nt->version;
+  c->scall_version = nt_kind_gen(c->nt, NK_CallNode);
+  c->scall_rewrites = c->nscope_rewrites;
   c->scall_built = 1;
 }
 int comp_scall_first(Compiler *c, int scope_idx) {
-  if (!c->scall_built || c->scall_version != c->nt->version ||
+  unsigned kg = nt_kind_gen(c->nt, NK_CallNode);
+  if (!c->scall_built || c->scall_version != kg || c->scall_rewrites != c->nscope_rewrites ||
       c->scall_nscopes < c->nscopes) scall_build(c);
   if (!c->scall_built || scope_idx < 0 || scope_idx >= c->scall_nscopes) return -1;
   return c->scall_head[scope_idx];
@@ -5454,10 +5458,12 @@ static void bcall_build(Compiler *c) {
   if (!comp_chain_alloc(&c->bcall_head, &c->bcall_next, ns, n, &c->bcall_built)) return;
   c->bcall_nscopes = ns;
   c->bcall_count = n;
-  for (int s = 0; s < ns; s++) c->bcall_head[s] = -1;
-  for (int u = n - 1; u >= 0; u--) {   /* reverse: chains run in node order */
-    c->bcall_next[u] = -1;
-    if (nt_kind(nt, u) != NK_CallNode) continue;
+  memset(c->bcall_head, -1, sizeof(int) * (size_t)ns);
+  memset(c->bcall_next, -1, sizeof(int) * (size_t)(n > 0 ? n : 1));
+  int nc = 0;
+  const int *calls = nt_nodes_of_kind(nt, NK_CallNode, &nc);
+  for (int i = nc - 1; i >= 0; i--) {   /* reverse: chains run in node order */
+    int u = calls[i];
     int blk = nt_ref(nt, u, "block");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     int si = (int)(comp_scope_of(c, blk) - c->scopes);
@@ -5489,21 +5495,25 @@ static void ret_build(Compiler *c) {
   if (!comp_chain_alloc(&c->ret_head, &c->ret_next, ns, n, &c->ret_built)) return;
   c->ret_nscopes = ns;
   c->ret_count = n;
-  for (int s = 0; s < ns; s++) c->ret_head[s] = -1;
-  for (int u = n - 1; u >= 0; u--) {   /* reverse: chains run in node order */
-    c->ret_next[u] = -1;
-    if (nt_kind(nt, u) != NK_ReturnNode) continue;
+  memset(c->ret_head, -1, sizeof(int) * (size_t)ns);
+  memset(c->ret_next, -1, sizeof(int) * (size_t)(n > 0 ? n : 1));
+  int nr = 0;
+  const int *rets = nt_nodes_of_kind(nt, NK_ReturnNode, &nr);
+  for (int i = nr - 1; i >= 0; i--) {   /* reverse: chains run in node order */
+    int u = rets[i];
     Scope *sc = comp_scope_of(c, u);
     int si = sc ? (int)(sc - c->scopes) : -1;
     if (si < 0 || si >= ns) continue;
     c->ret_next[u] = c->ret_head[si];
     c->ret_head[si] = u;
   }
-  c->ret_version = nt->version;
+  c->ret_version = nt_kind_gen(nt, NK_ReturnNode);
+  c->ret_rewrites = c->nscope_rewrites;
   c->ret_built = 1;
 }
 int comp_ret_first(Compiler *c, int scope_idx) {
-  if (!c->ret_built || c->ret_version != c->nt->version || c->ret_count != c->nt->count ||
+  unsigned kg = nt_kind_gen(c->nt, NK_ReturnNode);
+  if (!c->ret_built || c->ret_version != kg || c->ret_rewrites != c->nscope_rewrites ||
       c->ret_nscopes < c->nscopes) ret_build(c);
   if (!c->ret_built || scope_idx < 0 || scope_idx >= c->ret_nscopes) return -1;
   return c->ret_head[scope_idx];
@@ -5720,24 +5730,62 @@ int comp_lwrite_next(const Compiler *c, int w) {
    walked the whole table per fixpoint round with a kind filter as the first
    test; these chains hand them just the matching nodes. */
 static void kind_build(Compiler *c) {
-  free(c->kind_head); free(c->kind_next);
   int n = c->nt->count;
-  int nk = 0;
-  for (int i = 0; i < n; i++) if ((int)nt_kind(c->nt, i) >= nk) nk = (int)nt_kind(c->nt, i) + 1;
-  if (nk < 1) nk = 1;
-  if (!comp_chain_alloc(&c->kind_head, &c->kind_next, nk, n, &c->kind_built)) return;
-  c->kind_nkinds = nk;
-  c->kind_count = n;
-  for (int k = 0; k < nk; k++) c->kind_head[k] = -1;
-  for (int i = n - 1; i >= 0; i--) {   /* reverse: chains run in node order */
-    c->kind_next[i] = c->kind_head[(int)nt_kind(c->nt, i)];
-    c->kind_head[(int)nt_kind(c->nt, i)] = i;
+  int nk = NK__COUNT;
+  if (!c->kind_head) {
+    c->kind_head = malloc((size_t)nk * sizeof(int));
+    c->kind_tail = malloc((size_t)nk * sizeof(int));
+    if (!c->kind_head || !c->kind_tail) {
+      free(c->kind_head); free(c->kind_tail); c->kind_head = c->kind_tail = NULL;
+      c->kind_built = 0; return;
+    }
+    c->kind_nkinds = nk;
   }
-  c->kind_version = c->nt->version;
+  if (n > c->kind_cap) {
+    int ncap = c->kind_cap ? c->kind_cap : 256;
+    while (ncap < n) ncap *= 2;
+    int *nn = realloc(c->kind_next, (size_t)ncap * sizeof(int));
+    if (!nn) { c->kind_built = 0; return; }
+    c->kind_next = nn;
+    c->kind_cap = ncap;
+  }
+  memset(c->kind_head, -1, (size_t)nk * sizeof(int));
+  memset(c->kind_tail, -1, (size_t)nk * sizeof(int));
+  for (int i = 0; i < n; i++) {
+    int k = (int)nt_kind(c->nt, i);
+    c->kind_next[i] = -1;
+    if (c->kind_tail[k] >= 0) c->kind_next[c->kind_tail[k]] = i;
+    else c->kind_head[k] = i;
+    c->kind_tail[k] = i;
+  }
+  c->kind_count = n;
+  c->kind_version = c->nt->kind_retype_ver;
   c->kind_built = 1;
 }
+static void kind_extend(Compiler *c) {
+  int n = c->nt->count;
+  if (n > c->kind_cap) {
+    int ncap = c->kind_cap ? c->kind_cap : 256;
+    while (ncap < n) ncap *= 2;
+    int *nn = realloc(c->kind_next, (size_t)ncap * sizeof(int));
+    if (!nn) { c->kind_built = 0; return; }
+    c->kind_next = nn;
+    c->kind_cap = ncap;
+  }
+  for (int i = c->kind_count; i < n; i++) {
+    int k = (int)nt_kind(c->nt, i);
+    c->kind_next[i] = -1;
+    if (c->kind_tail[k] >= 0) c->kind_next[c->kind_tail[k]] = i;
+    else c->kind_head[k] = i;
+    c->kind_tail[k] = i;
+  }
+  c->kind_count = n;
+}
 int comp_kind_first(Compiler *c, int kind) {
-  if (!c->kind_built || c->kind_version != c->nt->version) kind_build(c);
+  if (!c->kind_built || c->kind_version != c->nt->kind_retype_ver || c->nt->count < c->kind_count)
+    kind_build(c);
+  else if (c->nt->count > c->kind_count)
+    kind_extend(c);
   if (!c->kind_built || kind < 0 || kind >= c->kind_nkinds) return -1;
   return c->kind_head[kind];
 }
@@ -5757,20 +5805,24 @@ static void sret_build(Compiler *c) {
   if (!comp_chain_alloc(&c->sret_head, &c->sret_next, ns, n, &c->sret_built)) return;
   c->sret_nscopes = ns;
   c->sret_count = n;
-  for (int s = 0; s < ns; s++) c->sret_head[s] = -1;
-  for (int r = n - 1; r >= 0; r--) {   /* reverse: chains run in node order */
-    c->sret_next[r] = -1;
-    if (nt_kind(c->nt, r) != NK_ReturnNode) continue;
+  memset(c->sret_head, -1, sizeof(int) * (size_t)ns);
+  memset(c->sret_next, -1, sizeof(int) * (size_t)(n > 0 ? n : 1));
+  int nr = 0;
+  const int *rets = nt_nodes_of_kind(c->nt, NK_ReturnNode, &nr);
+  for (int i = nr - 1; i >= 0; i--) {   /* reverse: chains run in node order */
+    int r = rets[i];
     int si = c->nscope ? c->nscope[r] : 0;
     if (si < 0 || si >= ns) si = 0;
     c->sret_next[r] = c->sret_head[si];
     c->sret_head[si] = r;
   }
-  c->sret_version = c->nt->version;
+  c->sret_version = nt_kind_gen(c->nt, NK_ReturnNode);
+  c->sret_rewrites = c->nscope_rewrites;
   c->sret_built = 1;
 }
 int comp_sret_first(Compiler *c, int scope_idx) {
-  if (!c->sret_built || c->sret_version != c->nt->version ||
+  unsigned kg = nt_kind_gen(c->nt, NK_ReturnNode);
+  if (!c->sret_built || c->sret_version != kg || c->sret_rewrites != c->nscope_rewrites ||
       c->sret_nscopes < c->nscopes) sret_build(c);
   if (!c->sret_built || scope_idx < 0 || scope_idx >= c->sret_nscopes) return -1;
   return c->sret_head[scope_idx];

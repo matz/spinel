@@ -589,21 +589,87 @@ static const struct { const char *cls, *anc; } core_cls_ancestors[] = {
 #undef CCU
 #undef CCA
 
-/* (the method's name is compared ahead of the class's: a few entries share it, and the table is long) */
+/* Open-addressing hash tables built once over the static core_cls_methods and
+   core_cls_ancestors tables so core_own_vis, core_class_ancestors, and
+   core_method_name_any run in O(1) instead of scanning thousands of rows. */
+static int *core_vis_ht = NULL;
+static unsigned core_vis_mask = 0;
+static int *core_anc_ht = NULL;
+static unsigned core_anc_mask = 0;
+static const char **core_mname_ht = NULL;
+static unsigned core_mname_mask = 0;
+static int core_tables_ready = 0;
+
+static inline unsigned core_hash_n(const char *s, size_t n) {
+  unsigned h = 2166136261u;
+  for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 16777619u; }
+  return h;
+}
+
+static void core_tables_init(void) {
+  if (core_tables_ready) return;
+  size_t nm = 0, na = 0;
+  while (core_cls_methods[nm].cls) nm++;
+  while (core_cls_ancestors[na].cls) na++;
+  size_t vcap = 16; while (vcap < nm * 4) vcap <<= 1;
+  size_t acap = 16; while (acap < na * 4) acap <<= 1;
+  size_t mcap = 16; while (mcap < nm * 4) mcap <<= 1;
+  core_vis_ht = sp_xmalloc(vcap * sizeof(int));
+  core_anc_ht = sp_xmalloc(acap * sizeof(int));
+  core_mname_ht = sp_xcalloc(mcap, sizeof(const char *));
+  memset(core_vis_ht, -1, vcap * sizeof(int));
+  memset(core_anc_ht, -1, acap * sizeof(int));
+  core_vis_mask = (unsigned)(vcap - 1);
+  core_anc_mask = (unsigned)(acap - 1);
+  core_mname_mask = (unsigned)(mcap - 1);
+  for (size_t i = 0; i < nm; i++) {
+    const char *c = core_cls_methods[i].cls, *m = core_cls_methods[i].m;
+    unsigned h = (core_hash_n(c, strlen(c)) ^ (sp_strhash(m) * 2654435761u)) & core_vis_mask;
+    while (core_vis_ht[h] >= 0) {
+      int k = core_vis_ht[h];
+      if (sp_streq(core_cls_methods[k].m, m) && sp_streq(core_cls_methods[k].cls, c)) break;
+      h = (h + 1) & core_vis_mask;
+    }
+    if (core_vis_ht[h] < 0) core_vis_ht[h] = (int)i;
+    if (core_cls_methods[i].vis != CORE_VIS_UNDEF) {
+      unsigned mh = sp_strhash(m) & core_mname_mask;
+      while (core_mname_ht[mh] && !sp_streq(core_mname_ht[mh], m)) mh = (mh + 1) & core_mname_mask;
+      if (!core_mname_ht[mh]) core_mname_ht[mh] = m;
+    }
+  }
+  for (size_t i = 0; i < na; i++) {
+    const char *c = core_cls_ancestors[i].cls;
+    unsigned h = sp_strhash(c) & core_anc_mask;
+    while (core_anc_ht[h] >= 0) {
+      if (sp_streq(core_cls_ancestors[core_anc_ht[h]].cls, c)) break;
+      h = (h + 1) & core_anc_mask;
+    }
+    if (core_anc_ht[h] < 0) core_anc_ht[h] = (int)i;
+  }
+  core_tables_ready = 1;
+}
+
 static int core_own_vis(const char *cls, size_t cl, const char *m, const char **owner) {
-  for (int i = 0; core_cls_methods[i].cls; i++)
+  if (!cls || !m) return 0;
+  if (!core_tables_ready) core_tables_init();
+  unsigned h = (core_hash_n(cls, cl) ^ (sp_strhash(m) * 2654435761u)) & core_vis_mask;
+  for (int i; (i = core_vis_ht[h]) >= 0; h = (h + 1) & core_vis_mask) {
     if (core_cls_methods[i].m[0] == m[0] && sp_streq(core_cls_methods[i].m, m) &&
         !strncmp(core_cls_methods[i].cls, cls, cl) && !core_cls_methods[i].cls[cl]) {
       if (owner && core_cls_methods[i].vis != CORE_VIS_UNDEF) *owner = core_cls_methods[i].cls;
       return core_cls_methods[i].vis;
     }
+  }
   return 0;
 }
 
 /* CRuby's ancestors of core class or module `cls`, nearest first and
    separated by spaces, or NULL where the table does not hold it */
 const char *core_class_ancestors(const char *cls) {
-  for (int i = 0; cls && core_cls_ancestors[i].cls; i++)
+  if (!cls) return NULL;
+  if (!core_tables_ready) core_tables_init();
+  unsigned h = sp_strhash(cls) & core_anc_mask;
+  for (int i; (i = core_anc_ht[h]) >= 0; h = (h + 1) & core_anc_mask)
     if (sp_streq(core_cls_ancestors[i].cls, cls)) return core_cls_ancestors[i].anc;
   return NULL;
 }
@@ -642,8 +708,13 @@ void core_own_methods_each(const char *cls, size_t cl, void (*f)(void *, const c
 /* Is `m` an instance method, of any visibility, of some core class or
    module in CRuby? */
 int core_method_name_any(const char *m) {
-  for (int i = 0; m && core_cls_methods[i].cls; i++)
-    if (sp_streq(core_cls_methods[i].m, m) && core_cls_methods[i].vis != CORE_VIS_UNDEF) return 1;
+  if (!m) return 0;
+  if (!core_tables_ready) core_tables_init();
+  unsigned mh = sp_strhash(m) & core_mname_mask;
+  while (core_mname_ht[mh]) {
+    if (sp_streq(core_mname_ht[mh], m)) return 1;
+    mh = (mh + 1) & core_mname_mask;
+  }
   return 0;
 }
 

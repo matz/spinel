@@ -1603,31 +1603,33 @@ int is_basic_object_name(const char *n) {
    lookup compared the name with every row, and is asked of class names per
    call (is_builtin_reopen, of each class a poly block dispatch weighs). */
 #define BUILTIN_ROW_CAP 512   /* a power of two above 4 * the rows */
-static short builtin_row_slot[BUILTIN_ROW_CAP];
+static struct { const char *name; short slot; } builtin_row_ht[BUILTIN_ROW_CAP];
 static int builtin_row_built;
+static void builtin_row_put(const char *name, short slot) {
+  unsigned h = sp_strhash(name) & (BUILTIN_ROW_CAP - 1);
+  while (builtin_row_ht[h].name && !sp_streq(builtin_row_ht[h].name, name))
+    h = (h + 1) & (BUILTIN_ROW_CAP - 1);
+  if (!builtin_row_ht[h].name) { builtin_row_ht[h].name = name; builtin_row_ht[h].slot = slot; }
+}
 int builtin_core_class_slot(const char *n) {
   if (!n) return -1;
   const BuiltinClass *r;
   if (!builtin_row_built) {
-    for (int i = 0; i < BUILTIN_ROW_CAP; i++) builtin_row_slot[i] = -1;
-    for (int i = 0; (r = builtin_class_at(i)) != NULL; i++) {
-      unsigned h = sp_strhash(r->name) & (BUILTIN_ROW_CAP - 1);
-      while (builtin_row_slot[h] >= 0 && !sp_streq(builtin_class_at(builtin_row_slot[h])->name, r->name))
-        h = (h + 1) & (BUILTIN_ROW_CAP - 1);
-      if (builtin_row_slot[h] < 0) builtin_row_slot[h] = (short)i;   /* a later row of the name: the first answers */
-    }
+    for (int i = 0; (r = builtin_class_at(i)) != NULL; i++)
+      builtin_row_put(r->name, (short)i);   /* a later row of the name: the first answers */
+    builtin_row_put("StringIO", CORE_STRINGIO);
+    builtin_row_put("Set", CORE_SET);
+    builtin_row_put(CLASS_REOPEN_NAME, CORE_CLASS_REOPEN);
+    builtin_row_put("FileTest", CORE_FILETEST);
+    builtin_row_put("Errno", CORE_ERRNO);
+    builtin_row_put("Warning", CORE_WARNING);
     builtin_row_built = 1;
   }
   unsigned h = sp_strhash(n) & (BUILTIN_ROW_CAP - 1);
-  while (builtin_row_slot[h] >= 0 && !sp_streq(builtin_class_at(builtin_row_slot[h])->name, n))
+  while (builtin_row_ht[h].name) {
+    if (sp_streq(builtin_row_ht[h].name, n)) return builtin_row_ht[h].slot;
     h = (h + 1) & (BUILTIN_ROW_CAP - 1);
-  if (builtin_row_slot[h] >= 0) return builtin_row_slot[h];
-  if (sp_streq(n, "StringIO")) return CORE_STRINGIO;
-  if (sp_streq(n, "Set")) return CORE_SET;
-  if (sp_streq(n, CLASS_REOPEN_NAME)) return CORE_CLASS_REOPEN;
-  if (sp_streq(n, "FileTest")) return CORE_FILETEST;
-  if (sp_streq(n, "Errno")) return CORE_ERRNO;
-  if (sp_streq(n, "Warning")) return CORE_WARNING;
+  }
   return -1;
 }
 
@@ -2473,9 +2475,30 @@ int builtin_class_id_answers(int id, const char *m, int cmeth) {
 
 #include "builtin_method_tables.inc"
 static int bmt_cmp(const void *k, const void *e) { return strcmp((const char *)k, ((const BuiltinMethodTable *)e)->name); }
+static const BuiltinMethodTable **bmt_ht;
+static unsigned bmt_ht_mask;
+static int bmt_ht_built;
 static const BuiltinMethodTable *bmt_find(const char *name) {
-  return name ? bsearch(name, BUILTIN_METHOD_TABLES, sizeof BUILTIN_METHOD_TABLES / sizeof *BUILTIN_METHOD_TABLES,
-                        sizeof *BUILTIN_METHOD_TABLES, bmt_cmp) : NULL;
+  if (!name) return NULL;
+  if (!bmt_ht_built) {
+    size_t n = sizeof BUILTIN_METHOD_TABLES / sizeof *BUILTIN_METHOD_TABLES;
+    size_t cap = 16;
+    while (cap < n * 4) cap <<= 1;
+    bmt_ht = sp_xcalloc(cap, sizeof(*bmt_ht));
+    bmt_ht_mask = (unsigned)(cap - 1);
+    for (size_t i = 0; i < n; i++) {
+      unsigned h = sp_strhash(BUILTIN_METHOD_TABLES[i].name) & bmt_ht_mask;
+      while (bmt_ht[h]) h = (h + 1) & bmt_ht_mask;
+      bmt_ht[h] = &BUILTIN_METHOD_TABLES[i];
+    }
+    bmt_ht_built = 1;
+  }
+  unsigned h = sp_strhash(name) & bmt_ht_mask;
+  while (bmt_ht[h]) {
+    if (sp_streq(bmt_ht[h]->name, name)) return bmt_ht[h];
+    h = (h + 1) & bmt_ht_mask;
+  }
+  return NULL;
 }
 /* The name CRuby's Method#== knows builtin cls's instance method `name` by:
    the first of the names that are one method (Array#size and #length;

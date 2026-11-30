@@ -2703,24 +2703,115 @@ static const struct { const char *cls; const char *m; } sp_builtin_names_tbl[] =
 #undef BAM
 #undef BAS
 #undef BAC
+/* O(1) hash tables over sp_builtin_names_tbl and sp_builtin_arity_tbl,
+   built once on first lookup. */
+static int *bi_names_ht = NULL;
+static unsigned bi_names_mask = 0;
+static const char **bi_mname_ht = NULL;
+static unsigned bi_mname_mask = 0;
+static const char **bi_below_ht = NULL;
+static unsigned bi_below_mask = 0;
+static int bi_names_ready = 0;
+
+static void bi_names_init(void) {
+  if (bi_names_ready) return;
+  size_t n = 0;
+  while (sp_builtin_names_tbl[n].cls) n++;
+  size_t cap = 16; while (cap < n * 4) cap <<= 1;
+  bi_names_ht = sp_xmalloc(cap * sizeof(int));
+  bi_mname_ht = sp_xcalloc(cap, sizeof(const char *));
+  bi_below_ht = sp_xcalloc(cap, sizeof(const char *));
+  memset(bi_names_ht, -1, cap * sizeof(int));
+  bi_names_mask = bi_mname_mask = bi_below_mask = (unsigned)(cap - 1);
+  for (size_t i = 0; i < n; i++) {
+    const char *k = sp_builtin_names_tbl[i].cls, *m = sp_builtin_names_tbl[i].m;
+    unsigned h = (sp_strhash(k) ^ (sp_strhash(m) * 2654435761u)) & bi_names_mask;
+    while (bi_names_ht[h] >= 0) {
+      int j = bi_names_ht[h];
+      if (sp_streq(sp_builtin_names_tbl[j].cls, k) && sp_streq(sp_builtin_names_tbl[j].m, m)) break;
+      h = (h + 1) & bi_names_mask;
+    }
+    if (bi_names_ht[h] < 0) bi_names_ht[h] = (int)i;
+    unsigned mh = sp_strhash(m) & bi_mname_mask;
+    while (bi_mname_ht[mh] && !sp_streq(bi_mname_ht[mh], m)) mh = (mh + 1) & bi_mname_mask;
+    if (!bi_mname_ht[mh]) bi_mname_ht[mh] = m;
+    if (!sp_streq(k, "Object") && !sp_streq(k, "Kernel") && !sp_streq(k, "BasicObject")) {
+      unsigned bh = sp_strhash(m) & bi_below_mask;
+      while (bi_below_ht[bh] && !sp_streq(bi_below_ht[bh], m)) bh = (bh + 1) & bi_below_mask;
+      if (!bi_below_ht[bh]) bi_below_ht[bh] = m;
+    }
+  }
+  bi_names_ready = 1;
+}
+
+static int *bi_arity_ht = NULL;
+static unsigned bi_arity_mask = 0;
+static const char **bi_amname_ht = NULL;
+static unsigned bi_amname_mask = 0;
+static const char **bi_afixed_ht = NULL;
+static unsigned bi_afixed_mask = 0;
+static int bi_arity_ready = 0;
+
+static void bi_arity_init(void) {
+  if (bi_arity_ready) return;
+  size_t n = 0;
+  while (sp_builtin_arity_tbl[n].cls) n++;
+  size_t cap = 16; while (cap < n * 4) cap <<= 1;
+  bi_arity_ht = sp_xmalloc(cap * sizeof(int));
+  bi_amname_ht = sp_xcalloc(cap, sizeof(const char *));
+  bi_afixed_ht = sp_xcalloc(cap, sizeof(const char *));
+  memset(bi_arity_ht, -1, cap * sizeof(int));
+  bi_arity_mask = bi_amname_mask = bi_afixed_mask = (unsigned)(cap - 1);
+  for (size_t i = 0; i < n; i++) {
+    const char *k = sp_builtin_arity_tbl[i].cls, *m = sp_builtin_arity_tbl[i].m;
+    if (!m) continue;
+    unsigned h = (sp_strhash(k) ^ (sp_strhash(m) * 2654435761u)) & bi_arity_mask;
+    while (bi_arity_ht[h] >= 0) {
+      int j = bi_arity_ht[h];
+      if (sp_streq(sp_builtin_arity_tbl[j].cls, k) && sp_streq(sp_builtin_arity_tbl[j].m, m)) break;
+      h = (h + 1) & bi_arity_mask;
+    }
+    if (bi_arity_ht[h] < 0) bi_arity_ht[h] = (int)i;
+    unsigned mh = sp_strhash(m) & bi_amname_mask;
+    while (bi_amname_ht[mh] && !sp_streq(bi_amname_ht[mh], m)) mh = (mh + 1) & bi_amname_mask;
+    if (!bi_amname_ht[mh]) bi_amname_ht[mh] = m;
+    if (sp_builtin_arity_tbl[i].a >= 0) {
+      unsigned fh = sp_strhash(m) & bi_afixed_mask;
+      while (bi_afixed_ht[fh] && !sp_streq(bi_afixed_ht[fh], m)) fh = (fh + 1) & bi_afixed_mask;
+      if (!bi_afixed_ht[fh]) bi_afixed_ht[fh] = m;
+    }
+  }
+  bi_arity_ready = 1;
+}
+
 int builtin_instance_method_known(const char *cls, const char *m) {
-  for (int i = 0; sp_builtin_names_tbl[i].cls; i++)
+  if (!cls || !m) return 0;
+  if (!bi_names_ready) bi_names_init();
+  unsigned h = (sp_strhash(cls) ^ (sp_strhash(m) * 2654435761u)) & bi_names_mask;
+  for (int i; (i = bi_names_ht[h]) >= 0; h = (h + 1) & bi_names_mask)
     if (sp_streq(sp_builtin_names_tbl[i].cls, cls) && sp_streq(sp_builtin_names_tbl[i].m, m)) return 1;
   return 0;
 }
 /* Does any builtin class have an instance method of this name? */
 int builtin_instance_name_known(const char *m) {
-  for (int i = 0; sp_builtin_names_tbl[i].cls; i++)
-    if (sp_streq(sp_builtin_names_tbl[i].m, m)) return 1;
+  if (!m) return 0;
+  if (!bi_names_ready) bi_names_init();
+  unsigned mh = sp_strhash(m) & bi_mname_mask;
+  while (bi_mname_ht[mh]) {
+    if (sp_streq(bi_mname_ht[mh], m)) return 1;
+    mh = (mh + 1) & bi_mname_mask;
+  }
   return 0;
 }
 /* does a builtin class below Object (Integer, String, Array, ...) answer m?
    A lookup reaches its method before a top-level def, which is Object's */
 int builtin_name_below_object(const char *m) {
-  for (int i = 0; m && sp_builtin_names_tbl[i].cls; i++) {
-    const char *k = sp_builtin_names_tbl[i].cls;
-    if (sp_streq(sp_builtin_names_tbl[i].m, m) && !sp_streq(k, "Object") && !sp_streq(k, "Kernel") &&
-        !sp_streq(k, "BasicObject")) return 1;
+  if (!m) return 0;
+  if (!bi_names_ready) bi_names_init();
+  unsigned bh = sp_strhash(m) & bi_below_mask;
+  while (bi_below_ht[bh]) {
+    if (sp_streq(bi_below_ht[bh], m)) return 1;
+    bh = (bh + 1) & bi_below_mask;
   }
   return 0;
 }
@@ -2728,8 +2819,16 @@ int builtin_name_below_object(const char *m) {
    builtin table knows (cls, m), and whether m is universal Object surface. */
 int builtin_method_known(const char *cls, const char *m);
 int builtin_method_arity(const char *cls, const char *m, int *out) {
-  for (int i = 0; sp_builtin_arity_tbl[i].cls; i++)
-    if (sp_streq(sp_builtin_arity_tbl[i].cls, cls) && (!m || sp_streq(sp_builtin_arity_tbl[i].m, m)))
+  if (!cls) return 0;
+  if (!m) {
+    for (int i = 0; sp_builtin_arity_tbl[i].cls; i++)
+      if (sp_streq(sp_builtin_arity_tbl[i].cls, cls)) { *out = sp_builtin_arity_tbl[i].a; return 1; }
+    return 0;
+  }
+  if (!bi_arity_ready) bi_arity_init();
+  unsigned h = (sp_strhash(cls) ^ (sp_strhash(m) * 2654435761u)) & bi_arity_mask;
+  for (int i; (i = bi_arity_ht[h]) >= 0; h = (h + 1) & bi_arity_mask)
+    if (sp_streq(sp_builtin_arity_tbl[i].cls, cls) && sp_streq(sp_builtin_arity_tbl[i].m, m))
       { *out = sp_builtin_arity_tbl[i].a; return 1; }
   return 0;
 }
@@ -2739,14 +2838,24 @@ int builtin_method_known(const char *cls, const char *m) {
 }
 /* Does any builtin class have a method `m`? */
 int builtin_method_known_any(const char *m) {
-  for (int i = 0; m && sp_builtin_arity_tbl[i].cls; i++)
-    if (sp_builtin_arity_tbl[i].m && sp_streq(sp_builtin_arity_tbl[i].m, m)) return 1;
+  if (!m) return 0;
+  if (!bi_arity_ready) bi_arity_init();
+  unsigned mh = sp_strhash(m) & bi_amname_mask;
+  while (bi_amname_ht[mh]) {
+    if (sp_streq(bi_amname_ht[mh], m)) return 1;
+    mh = (mh + 1) & bi_amname_mask;
+  }
   return 0;
 }
 /* ...of a fixed Method#arity? */
 int builtin_method_fixed_any(const char *m) {
-  for (int i = 0; m && sp_builtin_arity_tbl[i].cls; i++)
-    if (sp_streq(sp_builtin_arity_tbl[i].m, m) && sp_builtin_arity_tbl[i].a >= 0) return 1;
+  if (!m) return 0;
+  if (!bi_arity_ready) bi_arity_init();
+  unsigned fh = sp_strhash(m) & bi_afixed_mask;
+  while (bi_afixed_ht[fh]) {
+    if (sp_streq(bi_afixed_ht[fh], m)) return 1;
+    fh = (fh + 1) & bi_afixed_mask;
+  }
   return 0;
 }
 /* Arity of a user method target scope (same rule as the Method#arity emit for

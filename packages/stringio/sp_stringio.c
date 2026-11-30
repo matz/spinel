@@ -296,7 +296,10 @@ sp_RbVal sp_StringIO_getbyte(sp_StringIO *s) { sio_check_read(s); sio_sync(s); i
 sp_int sp_StringIO_readbyte(sp_StringIO *s) { sio_check_read(s); sio_sync(s); if (s->pos >= s->len) sp_raise_cls("EOFError", "end of file reached"); return (int64_t)(unsigned char)s->buf[s->pos++]; }
 const char *sp_StringIO_readchar(sp_StringIO *s) {SP_GC_ROOT(s); const char *r = sp_StringIO_getc(s); if (!r) sp_raise_cls("EOFError", "end of file reached"); return r; }
 sp_int sp_StringIO_rewind(sp_StringIO *s) { s->pos = 0; s->lineno = 0; return 0; }
-sp_int sp_StringIO_seek(sp_StringIO *s, sp_int off) { if (off < 0) off = 0; s->pos = off; return 0; }
+/* seek(offset): from the start, as seek(offset, IO::SEEK_SET); a negative
+   offset is CRuby's Errno::EINVAL */
+sp_int sp_StringIO_seek2(sp_StringIO *s, sp_int off, sp_int whence);
+sp_int sp_StringIO_seek(sp_StringIO *s, sp_int off) { return sp_StringIO_seek2(s, off, 0); }
 sp_int sp_StringIO_tell(sp_StringIO *s) { return s->pos; }
 /* pos= moves to any offset at or past 0 (past the end reads nothing); a
    negative one is CRuby's Errno::EINVAL */

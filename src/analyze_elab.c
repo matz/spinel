@@ -9236,6 +9236,16 @@ int elab_version_word(Compiler *c, const ElabVersion *ev, int i, int *node, int 
   }
   return w->gate ? 2 : 1;
 }
+int elab_kernel_def_vis_at(Compiler *c, int node, const char *name) {
+  ElabVersion vs[32];
+  int n = elab_history_versions(c, LR_MAIN, 0, name, vs, 32), vis = -1;
+  LoadPoint p = elab_point_of(c, node);
+  for (int i = 0; i < n; i++)
+    if (nt_int(c->nt, vs[i].v->node, "kernel_def", 0) && !vs[i].v->unplaced &&
+        elab_cmp(elab_point_of(c, vs[i].v->node), p) == PROG_BEFORE)
+      vis = elab_version_vis(c, &vs[i]);
+  return vis;
+}
 int elab_main_history_marked(Compiler *c, const char *name, const char *mark) {
   ElabVersion vs[32];
   int n = elab_history_versions(c, LR_MAIN, 0, name, vs, 32);

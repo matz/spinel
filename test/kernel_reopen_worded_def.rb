@@ -34,3 +34,14 @@ module Kernel
   private def mfq = :mfq
 end
 p Kernel.mfp, Kernel.mfq, Kernel.respond_to?(:mfp), (5.mfp rescue :nm), mfq
+
+# a later public def of Object's leaves Kernel's own method private
+module Kernel
+  private def kw_later = :k
+end
+p Kernel.private_method_defined?(:kw_later)
+class Object
+  public def kw_later = :o
+end
+p Kernel.private_method_defined?(:kw_later), Kernel.public_method_defined?(:kw_later)
+p Object.public_method_defined?(:kw_later), Object.new.kw_later

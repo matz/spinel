@@ -9342,11 +9342,14 @@ int cplan_builtin_method_vis(Compiler *c, int node, int ci, const char *cls, con
   /* main's defs are Object's own methods, ahead of its and Kernel's rows */
   const char *on = ki ? (ki->is_builtin_const && ki->enclosing_class < 0 ? ki->name : NULL) : cls;
   /* (a reopened Kernel's def, which desugar_kernel_reopen hoists to main and copies into Object, is Kernel's own
-     too, at its copy's visibility: cplan_kernel_def) */
+     too, at its own version's visibility where reflection runs, elab_kernel_def_vis_at: a later def of Object's,
+     which is the same entry of Object's table, is no word of Kernel's; Object's entry where none is placed) */
   int oc = comp_core_class(c, CORE_OBJECT);
   if (bv >= 0 && on && builtin_core_class_slot(on) == CORE_KERNEL && oc >= 0 && cplan_kernel_def(c, m) &&
-      call_target(c, -1, oc, m, CT_OWN, NULL) >= 0)
-    return core_bit_of_vis(cplan_program_method_vis(c, node, oc, m, 0));
+      call_target(c, -1, oc, m, CT_OWN, NULL) >= 0) {
+    int kv = node >= 0 ? elab_kernel_def_vis_at(c, node, m) : -1;
+    return core_bit_of_vis(kv >= 0 ? kv : cplan_program_method_vis(c, node, oc, m, 0));
+  }
   int mv = bv >= 0 && on && is_object_class_name(on) ? elab_main_method_vis_at(c, node, m) : -1;
   return mv > 0 ? mv : bv;
 }

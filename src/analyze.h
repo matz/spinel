@@ -991,6 +991,11 @@ int elab_object_own_version_at(Compiler *c, const char *name, LoadPoint p);
    that p does not follow answers ELAB_UNKNOWN, as elab_own_method_at's) */
 int elab_method_made_at(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_main_history_marked(Compiler *c, const char *name, const char *mark);
+/* The visibility (SP_VIS_*) of a reopened Kernel's def of name (main's
+   version marked kernel_def, as Kernel holds it: elab_version_vis reads
+   its copy's), the last one placed before node runs; -1 for none, or more
+   versions than the record's buffer holds. */
+int elab_kernel_def_vis_at(Compiler *c, int node, const char *name);
 /* The state of the record and the node table an answer of elab_chain_versions
    was read from: a kept answer holds while the stamp does (the table's
    version, and the record's made-ness, size and map). */

@@ -23672,6 +23672,8 @@ static SP_UNUSED void sp_sig_default_handler(int no) {
 }
 extern void (*sp_sig_default_handler_fn)(int);
 static SP_UNUSED void sp_sig_install_defaults(void) {
+#ifndef SP_NO_SIGNALS   /* a target with no signals (bare metal): nothing to install, and
+                           no handler reference keeps Interrupt / SignalException linked */
   static const int sigs[] = { SIGINT, SIGTERM };
   sp_sig_default_raiser = sp_sig_default_raise;
   sp_sig_default_handler_fn = sp_sig_default_handler;
@@ -23683,6 +23685,7 @@ static SP_UNUSED void sp_sig_install_defaults(void) {
     sigemptyset(&sa.sa_mask);
     sigaction(no, &sa, NULL);
   }
+#endif
 }
 #endif
 typedef struct { sp_RbVal obj; int which; int had; sp_RbVal ans; } sp_obj_conv_probe;

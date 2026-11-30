@@ -12749,6 +12749,12 @@ static sp_RbVal sp_poly_queue_set_max_n(sp_RbVal v, sp_int n, sp_RbVal *args) {
   return x;
 }
 static sp_RbVal sp_poly_queue_set_max(sp_RbVal v, sp_RbVal x) { return sp_poly_queue_set_max_n(v, 1, &x); }
+/* SizedQueue#max= on a typed Queue: a plain Queue raises NoMethodError with
+   the receiver and the argument, as the boxed one does */
+static void sp_queue_max_writable_v(sp_queue *q, sp_RbVal x) {
+  if (q && sp_Queue_max(q) > 0) return;
+  sp_raise_nomethod(sp_nomethod_msg_args("max=", q ? sp_box_obj(q, SP_BUILTIN_QUEUE) : sp_box_nil(), 1, &x));
+}
 /* max=(*a): the elements of the splatted value are the arguments (nil is
    none, a value that is not an Array is one) */
 static sp_RbVal sp_poly_queue_set_max_splat(sp_RbVal v, sp_RbVal a) {

@@ -167,6 +167,16 @@ static int ic_calls(Compiler *c, int id, IcSink *s, IcMode mode) {
        on) and sends names it computes: any callback name, as for a core name
        the table does not cover */
     if (c->ic && c->ic->has_cext && anh_has(&c->ic->cext, name)) return IC_ANY;
+    /* SizedQueue#max= converts its argument with to_int (rb_num2long). The
+       rows probe Queue, whose class has no max=, so the table has no row */
+    if (nk == NK_CallNode && sp_streq(name, "max=") && (s->roles & BCR_ARG)) {
+      int an; const int *av = nt_call_args(nt, id, &an);
+      /* (one argument, or a sole splat whose element is the argument) */
+      if (call_plain_argc(c, id) == 1 || (an == 1 && nt_argv_has_splat(nt, av, an))) {
+        const char *qc = ic_core_receiver(c, id);
+        if (qc ? sp_streq(qc, "Queue") : !ic_plain_receiver(c, id)) ic_push(s, "to_int", id, BCR_ARG, 0, NULL);
+      }
+    }
     const BopCallback *any = NULL;
     int nany = bop_name_callbacks(name, &any);   /* the union over every receiver: no callback in it, none in a class's */
     if (nany == 0) return s->n;

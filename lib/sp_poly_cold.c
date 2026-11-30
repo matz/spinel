@@ -11,7 +11,7 @@
    `make poly-cold-test` fails when a writable local symbol appears. The symbol
    and class-name tables are generated per program; they are reached through the
    hooks the generated unit installs (sp_sym_name_fn, sp_class_name_fn,
-   sp_json_sym_intern_fn). */
+   sp_json_sym_intern_fn, sp_sym_intern_n_fn). */
 #define SPINEL_EXT_HOST 1
 #include "sp_compat.h"
 #undef SP_CONSTRUCTOR
@@ -564,6 +564,15 @@ sp_obj_succ_fn sp_obj_succ_hook_lib;
 int (*sp_poly_is_a_hook_lib)(sp_RbVal, sp_Class);
 sp_user_aset_fn sp_user_aset_hook_lib;
 sp_orange_walk_fn sp_orange_walk_lib;   /* the generated unit's Range walk (SP_ORANGE_WALK) */
+static sp_PolyArray *sp_orange_walk_checked(const sp_ObjRange *r) {
+  if (r->first.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "can't iterate from NilClass");
+  if (r->last.tag == SP_TAG_NIL) sp_raise_cls("RangeError", "cannot convert endless range to an array");
+  if (!sp_orange_walk_lib)
+    sp_raise_cls("TypeError", sp_sprintf("can't iterate from %s", sp_poly_class_name(r->first)));
+  return sp_orange_walk_lib(r);
+}
+#undef SP_ORANGE_WALK
+#define SP_ORANGE_WALK(r) sp_orange_walk_checked(r)
 sp_obj_eq_fn sp_obj_eq_hook_lib;
 sp_obj_hash_fn sp_obj_hash_hook_lib;
 sp_obj_eql_fn sp_obj_eql_hook_lib;
@@ -572,11 +581,11 @@ sp_RbVal (*sp_bsub_dup_hook_lib)(sp_RbVal, int, sp_bool *);
 /* the symbol interner is generated per program too; a keyword name that is not
    a known symbol reaches it through the hook the generated unit installs */
 sp_sym sp_poly_cold_sym_intern(const char *s) { return sp_json_sym_intern_fn ? sp_json_sym_intern_fn(s) : (sp_sym)0; }
-/* and a counted name, for sp_thread_local_key: this unit compiles the
-   header's sp_poly_has_key and sp_poly_index_poly (slice's key walk), whose
-   Thread arms call it. The hook takes a C string, so a key interns up to its
-   first NUL byte. */
-sp_sym sp_poly_cold_sym_intern_n(const char *s, size_t n) { (void)n; return sp_poly_cold_sym_intern(s); }
+/* and a counted name, for sp_thread_local_key: preserves embedded NUL bytes
+   through the TU-installed counted interner hook. */
+sp_sym sp_poly_cold_sym_intern_n(const char *s, size_t n) {
+  return sp_sym_intern_n_fn ? sp_sym_intern_n_fn(s, n) : sp_poly_cold_sym_intern(s);
+}
 const char *sp_poly_cold_sym_to_s(sp_sym id) { return sp_sym_name_fn ? sp_sym_name_fn(id) : sp_str_empty; }
 const char *sp_poly_cold_class_to_s(sp_Class c) {
   if (c.name) return c.name;
@@ -4701,7 +4710,8 @@ SP_NORETURN SP_COLD void sp_raise_poly_msg_h_cz(void *cz, sp_RbVal v, sp_RbVal m
 
 sp_PolyArray *sp_enum_items_from(sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);   /* the hash arm allocates before reading v again */
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p) return SP_ORANGE_WALK((sp_ObjRange *)v.v.p);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p)
+    return SP_ORANGE_WALK((const sp_ObjRange *)v.v.p);
   if (v.tag == SP_TAG_OBJ) {
     void *p = v.v.p;
     switch (v.cls_id) {

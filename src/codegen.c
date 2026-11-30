@@ -20060,8 +20060,10 @@ void emit_regex_section(Compiler *c, Buf *b) {
      so hand it the raise (see sp_raise_stack_overflow). */
   buf_puts(b, "  sp_stack_overflow_raise_fn = sp_raise_stack_overflow;\n");
   buf_puts(b, "  sp_stack_guard_init();\n");
-  if (g_has_user_cmp)   /* (and the Range walk, which the cold half reaches through the unit's copy: SP_ORANGE_WALK) */
-    buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_cmp_hook, sp_obj_cmp_dispatch);\n  sp_orange_walk_lib = sp_orange_to_a;\n");
+  if (g_has_user_cmp)
+    buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_cmp_hook, sp_obj_cmp_dispatch);\n");
+  if (g_has_user_cmp || g_has_user_succ)   /* (and the Range walk, which the cold half reaches through the unit's copy: SP_ORANGE_WALK) */
+    buf_puts(b, "  sp_orange_walk_lib = sp_orange_to_a;\n");
   if (c->gen_comparable)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_comparable_hook, sp_obj_comparable_dispatch);\n");
   if (program_opens_builtin_cmp(c))
@@ -20125,8 +20127,10 @@ void emit_regex_section(Compiler *c, Buf *b) {
                g_bigl_n);
   /* Install the Marshal vtable: the construction wrappers (spinel_rt.h) plus
      the generated symbol interner and per-class object dump/load. */
-  if (g_emit_sym_rt)
+  if (g_emit_sym_rt) {
     buf_puts(b, "  sp_json_sym_intern_fn = sp_sym_intern;\n");
+    buf_puts(b, "  sp_sym_intern_n_fn = sp_sym_intern_n;\n");
+  }
   if (g_emit_obj_dispatch) {
     buf_puts(b, "  sp_obj_inspect_fn = sp_obj_inspect_sw;\n");
     buf_puts(b, "  sp_obj_to_s_fn = sp_obj_to_s_sw;\n");

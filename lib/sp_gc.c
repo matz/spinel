@@ -69,6 +69,7 @@ sp_RbVal (*sp_json_aref_fn)(sp_RbVal, sp_int) = NULL;
 void (*sp_json_hpair_fn)(sp_RbVal, sp_int, sp_RbVal *, sp_RbVal *) = NULL;
 sp_RbVal (*sp_json_mk_hash_fn)(void) = NULL;
 sp_sym (*sp_json_sym_intern_fn)(const char *) = NULL;
+sp_sym (*sp_sym_intern_n_fn)(const char *, size_t) = NULL;
 void (*sp_json_hash_set_fn)(sp_RbVal, const char *, sp_RbVal) = NULL;
 const char *(*sp_poly_inspect_fn)(sp_RbVal) = NULL;
 const char *(*sp_poly_to_s_fn)(sp_RbVal) = NULL;

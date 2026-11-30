@@ -5864,10 +5864,6 @@ int desugar_enumerable_chain(Compiler *c) {
   return changed;
 }
 
-/* Are the names a and b one name (or both none: an anonymous `*`, `&`)? */
-static int same_param_name(const char *a, const char *b) {
-  return (!a || !*a) ? (!b || !*b) : (b && sp_streq(a, b));
-}
 /* Is node `a`, an argument of a super, the read of the parameter named
    `name` (or, for `*` and `&`, the anonymous one)? */
 static int super_arg_reads_param(const NodeTable *nt, int a, const char *name) {

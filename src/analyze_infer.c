@@ -2642,9 +2642,6 @@ static int class_method_list_listable(Compiler *c, int cid, const char *name) {
   }
   return 1;
 }
-int an_class_singleton_methods_listable(Compiler *c, int cid) {
-  return class_method_list_listable(c, cid, "singleton_methods");
-}
 
 /* The list `name` of the class constant `recv` names: a builtin's, unless a
    reopening defines a class method of the name; a program class's where
@@ -2654,9 +2651,6 @@ static int const_method_list_foldable(Compiler *c, int recv, const char *name) {
   int ci = const_node_class_index(c, recv);
   if (builtin_class_id(cn)) return ci < 0 || comp_name_responder(c, ci, name, CT_CMETHOD) < 0;
   return class_method_list_listable(c, ci, name);
-}
-int an_singleton_methods_foldable(Compiler *c, int recv) {
-  return const_method_list_foldable(c, recv, "singleton_methods");
 }
 
 /* Klass.singleton_methods (with `all` or not), and a class's methods(false)

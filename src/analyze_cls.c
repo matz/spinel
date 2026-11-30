@@ -743,16 +743,6 @@ static void cf_edge(CF *f, int src, int dst) {
   if (f->ptop[src]) cf_ptop_set(f, dst);
   cf_drain(f);
 }
-/* an edge that carries only the objects */
-static void cf_pedge(CF *f, int src, int dst) {
-  if (src < 0 || dst < 0 || src == dst) return;
-  if (!cf_mark(f, CF_KEY(src, dst, 1))) return;
-  cf_push_int(&f->psucc[src], &f->npsucc[src], &f->cpsucc[src], dst);
-  f->changed = 1;
-  if (f->npts[src]) { cf_push_int(&f->fs, &f->nfs, &f->cfs, src); cf_push_int(&f->fs, &f->nfs, &f->cfs, dst); }
-  if (f->ptop[src]) cf_wl_push(f, src);
-  cf_kick(f, src);
-}
 
 /* an edge between x and object o's contents, x -> cont(o) (out) or
    cont(o) -> x (in), once: a store into or a load out of a container asks
@@ -5891,18 +5881,6 @@ static void cf_solve(Compiler *c, int directed, int dump_facts) {
 /* the program's methods a call of the name on a value of set s may run: one
    arm each (an instance method, or a class method for a Class object);
    every class's for ANY */
-/* the same over a list of classes */
-static int cf_arms_list(Compiler *c, const int *ks, int nk, const char *nm) {
-  int ms[64], n = 0;
-  for (int i = 0; i < nk && n < 64; i++) {
-    int mi = comp_method_in_chain(c, ks[i], nm, NULL);
-    if (mi < 0) continue;
-    int dup = 0;
-    for (int j = 0; j < n && !dup; j++) dup = ms[j] == mi;
-    if (!dup) ms[n++] = mi;
-  }
-  return n;
-}
 static int cf_arms(Compiler *c, const ClsSet *s, int any, const char *nm) {
   int ms[64], n = 0;
   for (int k = any ? 0 : cls_set_next(s, -1); k >= 0 && k < 2 * c->nclasses && n < 64; k = any ? k + 1 : cls_set_next(s, k)) {

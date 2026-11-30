@@ -945,9 +945,6 @@ int subtree_ivar_writes(Compiler *c, int id, int cls, int depth, IvarWriteFn add
 static int ivar_write_is(void *iv, const char *wn) {
   return sp_streq(wn, (const char *)iv);
 }
-int node_may_write_ivar(Compiler *c, int id, const char *iv, int cls, int depth) {
-  return node_ivar_writes(c, id, cls, depth, ivar_write_is, (void *)iv);
-}
 int subtree_may_write_ivar(Compiler *c, int id, const char *iv, int cls, int depth) {
   return subtree_ivar_writes(c, id, cls, depth, ivar_write_is, (void *)iv);
 }
@@ -3827,12 +3824,6 @@ int str_mut_var_recv(Compiler *c, int recv) {
 int sb_shadowed_reader(const Compiler *c, int node) {
   return node >= 0 && repr_of(c, node).str_shadow != 0;
 }
-/* --share-strings: the shadow a held chain's shim reads its receiver as
-   (VR_STR_SHADOW 2, emit_held_self_answer_shim), which every value arm
-   writes its answer back to */
-int sb_held_shadow(const Compiler *c, int node) {
-  return node >= 0 && repr_of(c, node).str_shadow == 2;
-}
 /* The arguments of the String mutator `id` that a shim re-runs on its
    shadow copy, run ahead of the copy into rooted temps the arm reads
    (emit_args_run): CRuby evaluates them before the method reads the String,
@@ -5853,9 +5844,6 @@ void emit_sentinel_bind(Compiler *c, TyKind t, int node, char *ref, size_t cap, 
    element's nil bit is set it boxes as the nil it is; an array a computed
    index wrote past the end holds one analyze cannot see, so the static mark
    no longer decides. */
-const char *typed_elem_box_fn(TyKind t) {
-  return t == TY_INT_ARRAY ? "sp_box_int_nf" : "sp_box_float_nf";
-}
 /* The store an Integer or Float array (`k`, "Int" / "Float") takes the value
    `node` with: "_nilable" where a nil can land -- a literal nil, a boxed
    value (whose nil converts to the element's nil bit), an element a builtin

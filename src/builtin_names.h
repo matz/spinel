@@ -112,10 +112,7 @@ int is_class_eval_text_name(const char *n);  /* class_eval module_eval: run a St
 int is_eval_frame_reader(const char *n);  /* eval and exec forms, binding, __dir__: read an eval's frame */
 int is_eval_exec_family(const char *n);   /* class/module/instance eval and exec */
 int is_key_query(const char *n);      /* key? has_key? include? member?: Hash/ENV membership aliases */
-int is_hash_key_lookup(const char *n); /* [] fetch delete and is_key_query: a Hash call that only compares its key */
 int is_receiver_conversion(const char *n); /* to_s to_str itself: conversions a String answers with itself */
-int is_string_conversion(const char *n);   /* to_s to_str +@: conversions that turn a nil receiver into a String */
-int is_string_self_answer(const char *n);   /* to_s to_str itself +@: names a String answers itself to */
 int is_rebinding_reach_call(const char *n); /* call () send instance_variable_set instance_eval yield...: code the walk cannot see */
 int is_to_s_name(const char *n);
 int is_message_name(const char *n);
@@ -528,8 +525,6 @@ int array_unseen_add_kind(const char *n);
 
 int is_scan_name(const char *n); /* scan: a String's match iterator */
 int is_insert_name(const char *n); /* insert */
-int is_arguments_node_type(const char *t); /* ArgumentsNode */
-int is_when_node_type(const char *t);      /* WhenNode */
 int is_clear_name(const char *n); /* clear */
 int is_enumerator_with(const char *n); /* with_index with_object: an enumerator link */
 int is_lazy_chain_name(const char *n);   /* a Lazy's call that answers a Lazy: map, select, take, ... */
@@ -551,7 +546,6 @@ int is_marshal_const(const char *n);     /* Marshal, whose load makes objects wi
 int is_env_const(const char *n);         /* ENV */
 int is_argv_const(const char *n);        /* ARGV */
 int is_engine_string_const(const char *n); /* RUBY_DESCRIPTION RUBY_VERSION ...: a frozen String */
-int is_file_string_const(const char *n); /* File::SEPARATOR PATH_SEPARATOR NULL */
 int is_to_proc_name(const char *n); /* to_proc */
 int is_proc_conversion_name(const char *n); /* to_proc curry: makes a proc */
 int is_aref_name(const char *n);         /* []: an element read */
@@ -693,7 +687,6 @@ typedef enum {
 int strh_op(const char *n, int argc, int block);
 /* the receiver kind a block-taking iterator name belongs to */
 enum { BITER_NONE, BITER_ARRAY, BITER_INTEGER, BITER_STRING };
-int is_pop_name(const char *n);               /* pop */
 
 
 const char *encoding_const_name(const char *nm);  /* Encoding::NM's encoding name, or NULL */
@@ -800,8 +793,6 @@ typedef struct {
   const char *rides;     /* the require that makes the add-on available ("time"), or NULL */
 } PackageFact;
 const PackageFact *package_fact_at(int i);   /* the i-th row, NULL past the last */
-int boot_package_rank(const char *feature);          /* a require of a package CRuby has at boot: its place in their load order, else -1 */
-int boot_package_rank_of_path(const char *path, size_t len);   /* the same for such a package's file (`len` bytes of its path) */
 
 /* ---- Spinel's native classes, modules and exceptions (BUILTIN_CLASSES) ----
    One row per name: which predicate accepts it (BC_*) and its negative

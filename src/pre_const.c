@@ -34,10 +34,6 @@ void sp_pre_set_target_platform(const char *platform) {
   snprintf(g_target_platform, sizeof g_target_platform, "%s", platform);
 }
 
-const char *sp_pre_target_platform(void) {
-  return g_target_platform[0] ? g_target_platform : NULL;
-}
-
 int sp_pre_target_platform_known(void) {
   return g_target_platform[0] != '\0' && strstr(g_target_platform, "unknown") == NULL;
 }

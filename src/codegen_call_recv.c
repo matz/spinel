@@ -4876,23 +4876,6 @@ static int sub_bang_reenters(Compiler *c, int id, int recv, int argc, const int 
   for (int k = 0; k < sn; k++) if (sub_bang_operand_runs(c, sb[k], 0)) return 1;
   return 0;
 }
-/* A mutator whose receiver is not a variable (`s.concat("x").append_as_bytes("y")`)
-   takes it once, into a rooted temp that the arm's other reads of the receiver
-   are bound to (view_bind), as the concat arm does: the receiver is a call with
-   effects of its own, and reading it again for the mutability check, the
-   mutation and the write-back ran it two or three times. A variable receiver
-   returns -1 and is read again, harmlessly, and so does a receiver the
-   operand-order rewrite has already taken into a temp (arg_ran_first): it
-   runs once there, and binding it again would only alias that temp. The
-   caller view_unbinds the result when it is not -1, once its last read of the
-   receiver is emitted. */
-static int emit_str_mut_recv_once(Compiler *c, int recv, int lvw, Buf *b) {
-  if (lvw || arg_ran_first(recv, 0)) return -1;
-  int t = ++g_tmp;
-  buf_printf(b, "const char *_t%d = ", t);
-  emit_recv_rooted(c, recv, t, "SP_GC_ROOT_STR", b);
-  return view_bind_temp(recv, t);
-}
 
 /* String#bytesplice on the String handle h, whose bytes rs reads (an
    expression read more than once): (start, len, str), (start, len, str,

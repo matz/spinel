@@ -5755,9 +5755,6 @@ void emit_exc_args_super(Compiler *c, int id, const char *self_text, int attrs, 
                 "sp_exc_attrs_super(%s, _t%d->len, _t%d->data, sp_box_nil()); })",
              tk, tk, ta, tk, self_text, ta, ta);
 }
-void emit_exc_attrs_call(Compiler *c, int id, const char *self_text, int argc, const int *argv, Buf *b) {
-  emit_exc_args_super(c, id, self_text, 1, argc, argv, b);
-}
 /* Is `name` a builtin exception whose initialize takes arguments of its own
    (SystemExit's status, SignalException's signal, ...), not a message alone? */
 int exc_init_takes_own_args(const char *name) {
@@ -15941,9 +15938,6 @@ int emit_syserr_family_new_reopened(Compiler *c, int id, const char *cn, int arg
    parameter it was never given.
    An explicit `cause:` is not staged while the initialize runs: the
    raise's own call stages it once the exception is built (raise_fn). */
-void emit_exc_reopen_construct(Compiler *c, int ci, int initm, int args, int msg_node, Buf *b) {
-  emit_exc_reopen_construct_as(c, c->classes[ci].name, initm, args, msg_node, -1, b);
-}
 /* The same for the builtin exception class named cname, whose initialize is
    the one of a reopening above it (cname's own reopening, or a builtin's it
    descends from: ArgumentError.new under a reopened StandardError#initialize). */

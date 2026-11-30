@@ -390,28 +390,14 @@ void prog_sort(Compiler *c, int *v, int n, const int *node_of) {
   free(key);
 }
 
-/* prog_order for a reader with no answer of its own where the order is not
-   known: -1 a before b, 1 after, 0 the same node; an UNKNOWN is refused at
-   node `at`, naming the reader (a file loaded at no fixed point gets one in
-   part 3c). */
-int prog_cmp(Compiler *c, int a, int b, int at, const char *reader) {
-  int o = prog_order_for(c, a, b, reader);
-  if (o == PROG_UNKNOWN) {
-    char msg[256];
-    snprintf(msg, sizeof msg, "load model: %s reads the order of two files, one of them loaded at no fixed point, for now", reader);
-    unsupported_feature(c, at, msg);
-  }
-  return o;
-}
-
-/* prog_cmp in the order the load phase runs statements, read from the
+/* Statement order in the order the load phase runs statements, read from the
    record's points (elab_order) rather than from top-level ranks and node
    ids: a file's BEGIN blocks run ahead of its other statements, and the
    statements inside one top-level statement in the order they run. An
    alias captures the definition in effect when it runs (#3737), so the
    alias readers ask this one: a def in a BEGIN block is in effect ahead of
    an alias the file's text holds earlier. An UNKNOWN is refused at `at`,
-   naming the reader, as prog_cmp does. */
+   naming the reader. */
 int prog_cmp_run(Compiler *c, int a, int b, int at, const char *reader) {
   int o = elab_order(c, a, b);
   if (o == PROG_UNKNOWN) {

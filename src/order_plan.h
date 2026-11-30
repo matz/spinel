@@ -112,7 +112,6 @@ int op_order_visited(const Compiler *c, int owner);
 /* The slot of `node` in owner's row, or NULL. */
 const OpSlot *op_slot_of(const Compiler *c, int owner, int node);
 /* Does an AHEAD operand of its list run after `node` before the consumer? */
-int op_held_across(const Compiler *c, int node);
 
 /* --dump-order (1; 2 with =all, the lists that have no row too) */
 extern int g_dump_order;

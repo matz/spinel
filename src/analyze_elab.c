@@ -3283,9 +3283,6 @@ static int lr_has_state(Compiler *c, int cls, int sg, const char *nm, LoadPoint 
 static int lr_has_at(Compiler *c, int cls, int sg, const char *nm, LoadPoint p, int depth) {
   return lr_has_state(c, cls, sg, nm, p, depth) == 1;
 }
-static int lr_word_has(Compiler *c, int cls, int sg, const char *nm, int node) {
-  return lr_has_at(c, cls, sg, nm, elab_point_of(c, node), 0);
-}
 /* ...the operands of visibility word node: av[*skip .. *ac), after a sent word's own (`K.send(:private, :m)`), and in *arr whether an Array
    given alone stands for its elements (`private [:a, :b]`) */
 static const int *lr_word_operands(const NodeTable *nt, int node, int *skip, int *ac, int *arr) {
@@ -16353,9 +16350,6 @@ static int lr_brings_kernel(Compiler *c, int ref, int certain) {
     if ((k->mix[j].kind == LR_INCLUDE || k->mix[j].kind == LR_PREPEND) && !(certain && elab_mixin_may_not_run(&k->mix[j])) &&
         lr_brings_kernel(c, k->mix[j].ref, certain) == 1) return memo[m + 1] = 1;
   return 0;
-}
-int elab_mixin_brings_kernel(Compiler *c, int ref) {
-  return lr_brings_kernel(c, ref, 0);
 }
 int elab_mixin_certain_kernel(Compiler *c, int ref) {
   return lr_brings_kernel(c, ref, 1);

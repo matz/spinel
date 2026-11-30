@@ -20997,6 +20997,7 @@ static sp_bool sp_orange_overlap_v(sp_RbVal a, sp_RbVal o) {
   }
   return !sp_orange_empty_region(ab, ae, ax) && !sp_orange_empty_region(ob, oe, ox);
 }
+static sp_Enumerator *sp_Enumerator_new_from(sp_RbVal arr);
 static sp_RbVal sp_orange_send(sp_ObjRange *r, const char *n, int argc, sp_RbVal a0) {
   SP_GC_ROOT(r);
   if (argc == 0) {
@@ -21006,6 +21007,12 @@ static sp_RbVal sp_orange_send(sp_ObjRange *r, const char *n, int argc, sp_RbVal
     if (!strcmp(n, "last")) return sp_orange_last(r);
     if (!strcmp(n, "min")) return sp_orange_min(r);
     if (!strcmp(n, "max")) return sp_orange_max(r);
+    if (!strcmp(n, "minmax")) {
+      sp_PolyArray *mm = sp_PolyArray_new(); SP_GC_ROOT(mm);
+      sp_PolyArray_push(mm, sp_orange_min(r));
+      sp_PolyArray_push(mm, sp_orange_max(r));
+      return sp_box_poly_array(mm);
+    }
     if (!strcmp(n, "to_a") || !strcmp(n, "entries")) return sp_box_poly_array(SP_ORANGE_WALK(r));
     if (!strcmp(n, "count")) return r->last.tag == SP_TAG_NIL || r->first.tag == SP_TAG_NIL ? sp_box_float(HUGE_VAL) : sp_box_int(SP_ORANGE_WALK(r)->len);
     if (!strcmp(n, "exclude_end?")) return sp_box_bool(r->excl != 0);
@@ -21024,6 +21031,20 @@ static sp_RbVal sp_orange_send(sp_ObjRange *r, const char *n, int argc, sp_RbVal
       return sp_box_bool(a0.tag == SP_TAG_OBJ && a0.cls_id == SP_BUILTIN_OBJ_RANGE && sp_orange_eq(r, (sp_ObjRange *)a0.v.p));
     if (!strcmp(n, "overlap?")) return sp_box_bool(sp_orange_overlap_v(sp_box_obj(r, SP_BUILTIN_OBJ_RANGE), a0));
     if (!strcmp(n, "first")) return sp_box_poly_array(sp_orange_first_n(r, sp_poly_to_i(a0)));
+    /* step(n) and %(n) without a block: the members from the begin by `+ n`
+       (the begin's own +, as CRuby's Range#step reads a non-Numeric begin),
+       up to the end, as an Enumerator */
+    if ((!strcmp(n, "step") || !strcmp(n, "%")) && r->first.tag != SP_TAG_NIL && r->last.tag != SP_TAG_NIL) {
+      SP_GC_ROOT_RBVAL(a0);
+      sp_PolyArray *items = sp_PolyArray_new(); SP_GC_ROOT(items);
+      sp_RbVal x = r->first; SP_GC_ROOT_RBVAL(x);
+      while (sp_orange_le(x, r->last, (int)r->excl)) {
+        sp_PolyArray_push(items, x);
+        x = sp_poly_add(x, a0);
+      }
+      sp_Enumerator *e = sp_Enumerator_new_from(sp_box_poly_array(items)); SP_GC_ROOT(e);
+      return sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
+    }
   }
   sp_raise_cls("NoMethodError", sp_sprintf("undefined method '%s' for an instance of Range", n));
   return sp_box_nil();
@@ -21253,7 +21274,12 @@ static inline int sp_poly_face_hash_ok(sp_RbVal v) { return v.tag == SP_TAG_OBJ 
    sp_poly_face_enum_ok, which is what sp_poly_enum_recv accepts when the
    Enumerable face is the call's only owner (any object: sp_enum_items_from
    answers for the collections and raises for the others). */
-static inline int sp_poly_face_enum_arm_ok(sp_RbVal v) { return sp_poly_face_array_ok(v) || sp_poly_face_hash_ok(v); }
+/* (a Range of objects too: the Enumerable arm reads its members by succ,
+   sp_enum_items_from, as its typed walks do; no Range arm takes it) */
+static inline int sp_poly_face_enum_arm_ok(sp_RbVal v) {
+  return sp_poly_face_array_ok(v) || sp_poly_face_hash_ok(v) ||
+         (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p);
+}
 static sp_PolyPolyHash *sp_poly_as_pp_hash(sp_RbVal v, const char *nm) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_POLY_POLY_HASH)
     return (sp_PolyPolyHash *)v.v.p;

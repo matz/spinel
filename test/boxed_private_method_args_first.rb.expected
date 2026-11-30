@@ -1,0 +1,11 @@
+side or
+or-assign: NoMethodError f=
+or-assign undefined: NameError nope
+side statement
+statement: NoMethodError f=
+side value
+value: NoMethodError f=
+side method
+method: NoMethodError pm
+side op
+op-assign: NoMethodError +

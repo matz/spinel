@@ -11559,7 +11559,6 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
          receiver out from under itself (#3476). */
       buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_poly_str_aset_recv(c, recv, &ps, argv, b);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);
-      emit_poly_vis_precheck(c, id, tv, b);
       /* something with an effect has run: a later argument's prelude is held
          in its place (emit_poly_arg_temp) */
       int ran = subtree_has_side_effect(c, recv);
@@ -11801,6 +11800,9 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
          arm (e.g. an empty `{}` that boxed as PolyPolyHash) still yields the
          default rather than a bare default_value_from_compiler(c, ) (an empty string). */
       int blk_tmp2 = emit_poly_dispatch_block(c, id, name, 0, !has_splat_arg || splat_last, b);
+      /* a private or protected method raises once its arguments have run,
+         as CRuby evaluates them before the visibility check */
+      emit_poly_vis_precheck(c, id, tv, b);
       size_t pd_from = b->len;   /* the region pd_hoist may move out of line */
       /* an Integer / Float answer that can be nil (node_is_oint) is held as
          the oint, as the zero-argument seed does; the arms assign that form */

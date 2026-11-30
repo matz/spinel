@@ -1074,11 +1074,13 @@ module Zlib
       @io
     end
 
-    # finishes the member and closes the IO; a no-op after #finish
+    # finishes the member and closes the IO; a no-op after #finish. (The IO
+    # #finish answers is closed as it comes, with no local between: a local
+    # typed apart from #finish's boxed answer made C that did not compile in
+    # a large program.)
     def close
       return nil if @finished
-      io = finish
-      io.close
+      finish.close
       nil
     end
   end

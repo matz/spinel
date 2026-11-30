@@ -1059,7 +1059,12 @@ static TyKind then_next_array_ty(Compiler *c, int node) {
    block or def) leave with a value the tail's type cannot hold: one of
    another scalar kind, or a bare `next`'s nil? Its value is the block's,
    so the slot boxes it. */
+/* (nil_fits: a bare `next`'s nil is the tail's own nil, an array's NULL) */
+static int then_next_other_scalar_ex(Compiler *c, int node, TyKind tail, int nil_fits);
 static int then_next_other_scalar(Compiler *c, int node, TyKind tail) {
+  return then_next_other_scalar_ex(c, node, tail, 0);
+}
+static int then_next_other_scalar_ex(Compiler *c, int node, TyKind tail, int nil_fits) {
   const NodeTable *nt = c->nt;
   if (node < 0) return 0;
   const char *ty = nt_type(nt, node);
@@ -1070,23 +1075,27 @@ static int then_next_other_scalar(Compiler *c, int node, TyKind tail) {
     const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
     TyKind t = an == 1 ? infer_type(c, av[0]) : TY_NIL;
     if (then_array_kind_joins(t) || t == TY_UNKNOWN) return 0;
+    if (nil_fits && t == TY_NIL) return 0;
     return ty_unify(t, tail) != tail || (t == TY_NIL && tail != TY_NIL && tail != TY_POLY);
   }
   if (ty_k == NK_WhileNode || ty_k == NK_UntilNode || ty_k == NK_ForNode ||
       ty_k == NK_BlockNode || ty_k == NK_LambdaNode || ty_k == NK_DefNode ||
       ty_k == NK_ClassNode || ty_k == NK_ModuleNode) return 0;
   int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) if (then_next_other_scalar(c, nt_ref_at(nt, node, i), tail)) return 1;
+  for (int i = 0; i < nr; i++) if (then_next_other_scalar_ex(c, nt_ref_at(nt, node, i), tail, nil_fits)) return 1;
   int na = nt_num_arrs(nt, node);
   for (int i = 0; i < na; i++) {
     int n = 0; const int *ids = nt_arr_at(nt, node, i, &n);
-    for (int k = 0; k < n; k++) if (then_next_other_scalar(c, ids[k], tail)) return 1;
+    for (int k = 0; k < n; k++) if (then_next_other_scalar_ex(c, ids[k], tail, nil_fits)) return 1;
   }
   return 0;
 }
 
 TyKind then_block_value_ty(Compiler *c, int body, TyKind tail) {
   if (!then_array_kind_joins(tail)) return then_next_other_scalar(c, body, tail) ? TY_POLY : tail;
+  /* an array tail beside a `next` of a String, a Float or an Integer: only a
+     box holds both (an arm's nil is the array's own) */
+  if (then_next_other_scalar_ex(c, body, tail, 1)) return TY_POLY;
   TyKind a = then_next_array_ty(c, body);
   if (a == TY_UNKNOWN || a == tail) return tail;
   return TY_POLY_ARRAY;

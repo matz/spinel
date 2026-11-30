@@ -30299,11 +30299,23 @@ static int mms_text(NodeTable *nt, int like, const char *text) {
   nt_node_set_str(nt, t, "content", text);
   return t;
 }
+/* `<obj>.class.to_s`, the name of the class obj is as an error's message
+   writes it: Module's own to_s, as CRuby names the class without calling
+   a method of the program's (a class's `def self.to_s`). Kernel#class
+   with kc (mms_message) */
+static int mms_class_text(NodeTable *nt, int obj, int kc) {
+  int k = fwd_new_call(nt, obj, "class", -1);
+  if (kc) nt_mark_builtin_call(nt, k);
+  int t = fwd_new_call(nt, k, "to_s", -1);
+  nt_mark_builtin_call(nt, t);
+  return t;
+}
 /* `"#{<head>}#{<name>}<mid>#{self.class}"`, the message of
    BasicObject#method_missing's error, a literal head a part of its own
    (Kernel#class with kc, the class the object is: for a blank slate, which
    has none, or past a program's own `class`; not for a subclass of a
-   builtin such as Hash, whose builtin `class` would name Hash) */
+   builtin such as Hash, whose builtin `class` would name Hash), the
+   class's name by mms_class_text */
 static int mms_message(NodeTable *nt, int like, int head, int name, const char *mid, int kc) {
   int em = fwd_new_node_like(nt, like, "InterpolatedStringNode");
   int e0 = head;
@@ -30313,9 +30325,7 @@ static int mms_message(NodeTable *nt, int like, int head, int name, const char *
   }
   int e1 = fwd_new_node_like(nt, like, "EmbeddedStatementsNode"), e2 = fwd_new_node_like(nt, like, "EmbeddedStatementsNode");
   nt_node_set_ref(nt, e1, "statements", cdef_stmts(nt, name));
-  int who = fwd_new_call(nt, fwd_new_node_like(nt, like, "SelfNode"), "class", -1);
-  if (kc) nt_mark_builtin_call(nt, who);
-  nt_node_set_ref(nt, e2, "statements", cdef_stmts(nt, who));
+  nt_node_set_ref(nt, e2, "statements", cdef_stmts(nt, mms_class_text(nt, fwd_new_node_like(nt, like, "SelfNode"), kc)));
   int parts[4] = { e0, e1, mms_text(nt, like, mid), e2 };
   nt_node_set_arr(nt, em, "parts", parts, 4);
   return em;
@@ -30332,12 +30342,17 @@ static int mms_hold(Compiler *c, NodeTable *nt, int sp, const char *tag, int val
   *read = mms_local(nt, sp, nt_str(nt, w, "name"), 0);
   return w;
 }
-/* `__mm_why == why ? <then> : <els>`, the reason the last call of a
-   method_missing for a call that found no method set (sp_exc_mm_why) */
-static int mms_why_is(NodeTable *nt, int like, int why, int then, int els) {
+/* `__mm_why`, the reason the last call of a method_missing for a call that
+   found no method set (sp_exc_mm_why) */
+static int mms_why_read(NodeTable *nt) {
   int rd = fwd_new_call(nt, -1, "__mm_why", -1);
   nt_mark_builtin_call(nt, rd);
-  int q = fwd_new_call(nt, rd, "==", nt_new_int(nt, why));
+  return rd;
+}
+/* `<reason> == why ? <then> : <els>`, of the reason as read (mms_why_read)
+   and held (a local read, read again) */
+static int mms_why_is(NodeTable *nt, int like, int reason, int why, int then, int els) {
+  int q = fwd_new_call(nt, nt_clone_subtree(nt, reason), "==", nt_new_int(nt, why));
   nt_mark_builtin_call(nt, q);
   int ts = fwd_new_node_like(nt, like, "StatementsNode"), es = fwd_new_node_like(nt, like, "StatementsNode");
   int el = fwd_new_node_like(nt, like, "ElseNode"), ifn = fwd_new_node_like(nt, like, "IfNode");
@@ -30372,9 +30387,7 @@ static int mms_symbol_guard(Compiler *c, NodeTable *nt, int like, int raise, int
   nt_node_set_str(nt, h2, "unescaped", " is given");
   nt_node_set_str(nt, h2, "content", " is given");
   int e1 = fwd_new_node_like(nt, like, "EmbeddedStatementsNode");
-  int who = fwd_new_call(nt, nt_clone_subtree(nt, name), "class", -1);
-  nt_mark_builtin_call(nt, who);
-  nt_node_set_ref(nt, e1, "statements", cdef_stmts(nt, who));
+  nt_node_set_ref(nt, e1, "statements", cdef_stmts(nt, mms_class_text(nt, nt_clone_subtree(nt, name), 1)));
   int parts[3] = { h1, e1, h2 };
   nt_node_set_arr(nt, em, "parts", parts, 3);
   int ra = fwd_new_node_like(nt, like, "ArgumentsNode"), rargs[2] = { ae, em };
@@ -30522,9 +30535,11 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
        NameError takes no arguments, "super: no superclass method '...'" for a super, and for another call
        "undefined method '...'", or "private method '#{name}' called for ..." when the name method_missing
        received is private or protected */
-    int kc = blank || own_class;
-    int head = mms_why_is(nt, sp, MM_WHY_VCALL, mms_text(nt, sp, "undefined local variable or method '"),
-                          mms_why_is(nt, sp, MM_WHY_SUPER, mms_text(nt, sp, "super: no superclass method '"),
+    /* (held before the message is made, which may run a method of the program's that runs a method_missing and
+       sets the reason again: the message and the error read the reason one call left) */
+    int kc = blank || own_class, why = -1, whold = mms_hold(c, nt, sp, "w", mms_why_read(nt), &why);
+    int head = mms_why_is(nt, sp, why, MM_WHY_VCALL, mms_text(nt, sp, "undefined local variable or method '"),
+                          mms_why_is(nt, sp, why, MM_WHY_SUPER, mms_text(nt, sp, "super: no superclass method '"),
                                      mms_text(nt, sp, "undefined method '")));
     int em = mms_message(nt, sp, head, nt_clone_subtree(nt, nmsg), "' for an instance of ", kc);
     if (recv_nm) {
@@ -30546,12 +30561,12 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
         nt_node_set_ref(nt, ifn, "subsequent", el);
         plain = ifn;
       }
-      em = mms_why_is(nt, sp, MM_WHY_NONE, plain, em);
+      em = mms_why_is(nt, sp, why, MM_WHY_NONE, plain, em);
     }
-    int msg = -1, mhold = mms_hold(c, nt, sp, "m", em, &msg);
+    int msg = -1, held[2] = { whold, mms_hold(c, nt, sp, "m", em, &msg) };
     int raise = disp_raise_parts_named(c, NULL, name, msg, -1, list, 0, 0);
     int var_raise = disp_raise_parts_named(c, NULL, nt_clone_subtree(nt, name), nt_clone_subtree(nt, msg), -1, -1, 0, 1);
-    raise = disp_ahead(nt, &mhold, 1, mms_why_is(nt, sp, MM_WHY_VCALL, var_raise, raise));
+    raise = disp_ahead(nt, held, 2, mms_why_is(nt, sp, why, MM_WHY_VCALL, var_raise, raise));
     if (guarded) raise = mms_symbol_guard(c, nt, sp, raise, nt_clone_subtree(nt, name), dep[i]);
     if (nh) raise = disp_ahead(nt, hold, nh, raise);
     nt_node_set_int(nt, raise, "mm_super_raise", 1);   /* (a hand-on to BasicObject's, as the super was: cplan_mm_answers) */

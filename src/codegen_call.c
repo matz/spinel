@@ -3870,13 +3870,7 @@ static int node_may_run_ruby(const NodeTable *nt, int node) {
     case NK_SuperNode: case NK_ForwardingSuperNode: return 1;
     default: break;
   }
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) if (node_may_run_ruby(nt, nt_ref_at(nt, node, i))) return 1;
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *a = nt_arr_at(nt, node, i, &n);
-    for (int j = 0; j < n; j++) if (node_may_run_ruby(nt, a[j])) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (node_may_run_ruby(nt, _ch)) return 1; }
   return 0;
 }
 /* Emit `sp_poly_eq(recv, arg)` (negated when !eq) with recv evaluated strictly
@@ -31730,13 +31724,7 @@ static int subtree_holds(const NodeTable *nt, int root, int target) {
   if (root < 0) return 0;
   if (root == target) return 1;
   if (nt_kind(nt, root) == NK_DefNode) return 0;
-  int nr = nt_num_refs(nt, root);
-  for (int i = 0; i < nr; i++) if (subtree_holds(nt, nt_ref_at(nt, root, i), target)) return 1;
-  int na = nt_num_arrs(nt, root);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, root, i, &n);
-    for (int k = 0; k < n; k++) if (subtree_holds(nt, ids[k], target)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) if (subtree_holds(nt, _ch, target)) return 1; }
   return 0;
 }
 /* Can the Thread or Fiber argument read `arg` run more than once -- in a

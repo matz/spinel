@@ -10323,13 +10323,7 @@ int subtree_has_loop_break(Compiler *c, int root) {
     if (k == NK_CallNode && nt_ref(nt, root, "block") >= 0)
       return 0;
   }
-  int nr = nt_num_refs(nt, root);
-  for (int i = 0; i < nr; i++) if (subtree_has_loop_break(c, nt_ref_at(nt, root, i))) return 1;
-  int na = nt_num_arrs(nt, root);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *el = nt_arr_at(nt, root, i, &n);
-    for (int j = 0; j < n; j++) if (subtree_has_loop_break(c, el[j])) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) if (subtree_has_loop_break(c, _ch)) return 1; }
   return 0;
 }
 
@@ -11941,13 +11935,7 @@ static int subtree_changes_local_syn(Compiler *c, int root, const char *name) {
         nt_str(nt, root, "name") && sp_streq(nt_str(nt, root, "name"), name))
       return 1;
   }
-  int nr = nt_num_refs(nt, root);
-  for (int i = 0; i < nr; i++) if (subtree_changes_local_syn(c, nt_ref_at(nt, root, i), name)) return 1;
-  int na = nt_num_arrs(nt, root);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *el = nt_arr_at(nt, root, i, &n);
-    for (int j = 0; j < n; j++) if (subtree_changes_local_syn(c, el[j], name)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) if (subtree_changes_local_syn(c, _ch, name)) return 1; }
   return 0;
 }
 
@@ -12763,13 +12751,7 @@ static int hc_subtree_loops(const NodeTable *nt, int id) {
   NodeKind k = nt_kind(nt, id);
   if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode) return 1;
   if (k == NK_CallNode && nt_ref(nt, id, "block") >= 0) return 1;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) if (hc_subtree_loops(nt, nt_ref_at(nt, id, i))) return 1;
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *el = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) if (hc_subtree_loops(nt, el[j])) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (hc_subtree_loops(nt, _ch)) return 1; }
   return 0;
 }
 /* Does the subtree run a call whose cost grows with what its receiver
@@ -12787,13 +12769,7 @@ static int subtree_pass_grows(Compiler *c, int id) {
       if (bop_walks_recv(TY_STRING, nm)) return 1;
     }
   }
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) if (subtree_pass_grows(c, nt_ref_at(nt, id, i))) return 1;
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *el = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) if (subtree_pass_grows(c, el[j])) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (subtree_pass_grows(c, _ch)) return 1; }
   return 0;
 }
 /* Does a body the cache took run a pass whose cost grows with what it
@@ -12860,13 +12836,7 @@ static int hc_pass_slow(Compiler *c, int body) {
 static int hc_subtree_stores(const NodeTable *nt, int id) {
   if (id < 0) return 0;
   if (nt_kind(nt, id) == NK_CallNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "[]=")) return 1;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) if (hc_subtree_stores(nt, nt_ref_at(nt, id, i))) return 1;
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *el = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) if (hc_subtree_stores(nt, el[j])) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (hc_subtree_stores(nt, _ch)) return 1; }
   return 0;
 }
 /* The C text a local or instance variable read renders as, on the heap; a
@@ -13008,13 +12978,7 @@ static int poll_subtree_bad(Compiler *c, int n, const char *v, int step, int *st
     const char *nm = nt_str(nt, n, "name");
     if (!nm || nt_ref(nt, n, "block") >= 0 || (!calls_ok && poll_is_method_name(c, nm))) return 1;
   }
-  int nr = nt_num_refs(nt, n);
-  for (int i = 0; i < nr; i++) if (poll_subtree_bad(c, nt_ref_at(nt, n, i), v, step, steps, calls_ok)) return 1;
-  int na = nt_num_arrs(nt, n);
-  for (int i = 0; i < na; i++) {
-    int an = 0; const int *av = nt_arr_at(nt, n, i, &an);
-    for (int j = 0; j < an; j++) if (poll_subtree_bad(c, av[j], v, step, steps, calls_ok)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (poll_subtree_bad(c, _ch, v, step, steps, calls_ok)) return 1; }
   return 0;
 }
 static int poll_while_counted_step(Compiler *c, int pred, int body, int *stepn, int calls_ok);
@@ -13232,13 +13196,7 @@ static int hcv_binds(Compiler *c, int n, const char *nm) {
   int blk = k == NK_BlockNode ? n : k == NK_YieldNode ? g_block_id : -1;
   for (int j = 0; blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && block_param_name(c, blk, j); j++)
     if (sp_streq(block_param_name(c, blk, j), nm)) return 1;
-  int nr = nt_num_refs(nt, n);
-  for (int i = 0; i < nr; i++) if (hcv_binds(c, nt_ref_at(nt, n, i), nm)) return 1;
-  int na = nt_num_arrs(nt, n);
-  for (int i = 0; i < na; i++) {
-    int an = 0; const int *av = nt_arr_at(nt, n, i, &an);
-    for (int j = 0; j < an; j++) if (hcv_binds(c, av[j], nm)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (hcv_binds(c, _ch, nm)) return 1; }
   return 0;
 }
 /* Does the loop with body `body` and block `blk` (-1 for none) leave the
@@ -13649,13 +13607,7 @@ static int chunk_writes_ivar(Compiler *c, int n, const char *nm) {
     const char *cn = nt_str(nt, n, "name");
     if (!cn || name_is_plain_setter(cn) || poll_is_method_name(c, cn)) return 1;
   }
-  int nr = nt_num_refs(nt, n);
-  for (int i = 0; i < nr; i++) if (chunk_writes_ivar(c, nt_ref_at(nt, n, i), nm)) return 1;
-  int na = nt_num_arrs(nt, n);
-  for (int i = 0; i < na; i++) {
-    int an = 0; const int *av = nt_arr_at(nt, n, i, &an);
-    for (int j = 0; j < an; j++) if (chunk_writes_ivar(c, av[j], nm)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (chunk_writes_ivar(c, _ch, nm)) return 1; }
   return 0;
 }
 /* A counted loop's (poll_while_counted) step, when its bound is an Integer
@@ -25779,12 +25731,7 @@ static int ivar_direct_writes(const NodeTable *nt, int id, const char *iv, int o
   int n = (k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode ||
            k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableOperatorWriteNode ||
            k == NK_InstanceVariableTargetNode) && sp_streq(nt_str(nt, id, "name"), iv);
-  for (int i = 0; i < nt_num_refs(nt, id); i++) n += ivar_direct_writes(nt, nt_ref_at(nt, id, i), iv, own);
-  for (int i = 0; i < nt_num_arrs(nt, id); i++) {
-    int m = 0;
-    const int *ids = nt_arr_at(nt, id, i, &m);
-    for (int j = 0; j < m; j++) n += ivar_direct_writes(nt, ids[j], iv, own);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) n += ivar_direct_writes(nt, _ch, iv, own); }
   return n;
 }
 /* A name that runs a constructor again or assigns an ivar by its name. */

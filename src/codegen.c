@@ -121,13 +121,7 @@ static void poll_block_edges(Compiler *c, int n, int t, int **ef, int **et, int 
     }
   }
   if (k == NK_YieldNode || ((k == NK_SuperNode || k == NK_ForwardingSuperNode) && !cplan_core_hook(c, n))) dyn[t] = 1;
-  int nr = nt_num_refs(nt, n);
-  for (int i = 0; i < nr; i++) poll_block_edges(c, nt_ref_at(nt, n, i), t, ef, et, ne, cap, dyn, depth + 1);
-  int na = nt_num_arrs(nt, n);
-  for (int i = 0; i < na; i++) {
-    int an = 0; const int *av = nt_arr_at(nt, n, i, &an);
-    for (int j = 0; j < an; j++) poll_block_edges(c, av[j], t, ef, et, ne, cap, dyn, depth + 1);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) poll_block_edges(c, _ch, t, ef, et, ne, cap, dyn, depth + 1); }
 }
 /* Is method scope si on a cycle of the call graph: a call reaches the
    methods the plan says it enters where the receiver's type settles them
@@ -467,13 +461,7 @@ static int poll_has_loop(const NodeTable *nt, int n) {
   if (n < 0) return 0;
   NodeKind k = nt_kind(nt, n);
   if (k == NK_WhileNode || k == NK_UntilNode) return 1;
-  int nr = nt_num_refs(nt, n);
-  for (int i = 0; i < nr; i++) if (poll_has_loop(nt, nt_ref_at(nt, n, i))) return 1;
-  int na = nt_num_arrs(nt, n);
-  for (int i = 0; i < na; i++) {
-    int an = 0; const int *av = nt_arr_at(nt, n, i, &an);
-    for (int j = 0; j < an; j++) if (poll_has_loop(nt, av[j])) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (poll_has_loop(nt, _ch)) return 1; }
   return 0;
 }
 /* Does every call in node n reach only methods that run short (below)? A
@@ -489,13 +477,7 @@ static int poll_calls_short(Compiler *c, int n) {
     int cnt, first = nm ? poll_names_of(c, nm, &cnt) : 0;
     if (nm) for (int k = 0; k < cnt; k++) if (!poll_scope_short(c, g_poll_names[first + k].scope)) return 0;
   }
-  int nr = nt_num_refs(nt, n);
-  for (int i = 0; i < nr; i++) if (!poll_calls_short(c, nt_ref_at(nt, n, i))) return 0;
-  int na = nt_num_arrs(nt, n);
-  for (int i = 0; i < na; i++) {
-    int an = 0; const int *av = nt_arr_at(nt, n, i, &an);
-    for (int j = 0; j < an; j++) if (!poll_calls_short(c, av[j])) return 0;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (!poll_calls_short(c, _ch)) return 0; }
   return 1;
 }
 /* Does method t run short: no loop, on no call cycle, and only calls of
@@ -530,13 +512,7 @@ static int poll_has_local_write(const NodeTable *nt, int n) {
   if (n < 0) return 0;
   NodeKind k = nt_kind(nt, n);
   if (comp_is_local_write(k) || k == NK_LocalVariableOperatorWriteNode) return 1;
-  int nr = nt_num_refs(nt, n);
-  for (int i = 0; i < nr; i++) if (poll_has_local_write(nt, nt_ref_at(nt, n, i))) return 1;
-  int na = nt_num_arrs(nt, n);
-  for (int i = 0; i < na; i++) {
-    int an = 0; const int *av = nt_arr_at(nt, n, i, &an);
-    for (int j = 0; j < an; j++) if (poll_has_local_write(nt, av[j])) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (poll_has_local_write(nt, _ch)) return 1; }
   return 0;
 }
 int poll_pred_quiet(Compiler *c, int pred) {
@@ -3984,13 +3960,7 @@ static void setjmp_written_names_under(Compiler *c, int id, int in, char ***name
     return;
   }
   if (is_setjmp_construct(c, id) || is_rescuing_yield_call(c, id)) in = 1;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) setjmp_written_names_under(c, nt_ref_at(nt, id, i), in, names, n, cap, all);
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int m = 0; const int *a = nt_arr_at(nt, id, i, &m);
-    for (int j = 0; j < m; j++) setjmp_written_names_under(c, a[j], in, names, n, cap, all);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) setjmp_written_names_under(c, _ch, in, names, n, cap, all); }
 }
 
 /* `create` makes the body, or is its block. A body's locals are asked one
@@ -5256,13 +5226,7 @@ static void fi_collect_calls_walk(Compiler *c, int id, int *out, int *n, int max
   if (id < 0) return;
   if (depth > 4096 || *n >= max) { g_fi_trunc = 1; return; }
   if (nt_kind(nt, id) == NK_CallNode) out[(*n)++] = id;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) fi_collect_calls_walk(c, nt_ref_at(nt, id, i), out, n, max, depth + 1);
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int cn = 0; const int *ids = nt_arr_at(nt, id, i, &cn);
-    for (int j = 0; j < cn; j++) fi_collect_calls_walk(c, ids[j], out, n, max, depth + 1);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) fi_collect_calls_walk(c, _ch, out, n, max, depth + 1); }
 }
 
 /* Not re-walked per ask: fi_build's fixpoints re-list every body's calls and callees on each of up to 256 rounds. */
@@ -8945,11 +8909,7 @@ static void proc_collect_alias(Compiler *c, int id, NameSet *used, NameSet *loca
       proc_collect_alias(c, chain, used, locals, depth + 1);
     }
   }
-  for (int i = 0; i < nt_num_refs(nt, id); i++) proc_collect_alias(c, nt_ref_at(nt, id, i), used, locals, depth);
-  for (int i = 0; i < nt_num_arrs(nt, id); i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int k = 0; k < n; k++) proc_collect_alias(c, ids[k], used, locals, depth);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) proc_collect_alias(c, _ch, used, locals, depth); }
 }
 
 /* The locals a proc body binds (nested blocks included), and what the lazy
@@ -9648,13 +9608,7 @@ static int gen_yields_multi(const Compiler *c, int id, const char *yname) {
       if (ac == 1 && nt_kind(nt, av[0]) == NK_SplatNode) return 1;
     }
   }
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) if (gen_yields_multi(c, nt_ref_at(nt, id, i), yname)) return 1;
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int k = 0; k < n; k++) if (gen_yields_multi(c, ids[k], yname)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (gen_yields_multi(c, _ch, yname)) return 1; }
   return 0;
 }
 

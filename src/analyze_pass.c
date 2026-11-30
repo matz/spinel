@@ -1215,13 +1215,7 @@ static int lambda_body_jumps(const NodeTable *nt, int n, int nested) {
   if (k == NK_LambdaNode || k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode ||
       k == NK_SingletonClassNode) return 0;
   if (k == NK_BlockNode || k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode) nested = 1;
-  int nr = nt_num_refs(nt, n);
-  for (int i = 0; i < nr; i++) if (lambda_body_jumps(nt, nt_ref_at(nt, n, i), nested)) return 1;
-  int na = nt_num_arrs(nt, n);
-  for (int i = 0; i < na; i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) if (lambda_body_jumps(nt, ids[j], nested)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (lambda_body_jumps(nt, _ch, nested)) return 1; }
   return 0;
 }
 
@@ -6798,13 +6792,7 @@ static void mark_body_self(const NodeTable *nt, int id, int owner, int *body_sel
   NodeKind k = nt_kind(nt, id);
   if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return;
   if (k == NK_SelfNode) { body_self[id] = owner; return; }
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) mark_body_self(nt, nt_ref_at(nt, id, i), owner, body_self, depth + 1);
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) mark_body_self(nt, ids[j], owner, body_self, depth + 1);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) mark_body_self(nt, _ch, owner, body_self, depth + 1); }
 }
 
 
@@ -17075,13 +17063,7 @@ int an_subtree_has_ivar(const NodeTable *nt, int node, int depth) {
   if (k == NK_InstanceVariableReadNode || k == NK_InstanceVariableWriteNode ||
       k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode ||
       k == NK_InstanceVariableOperatorWriteNode || k == NK_InstanceVariableTargetNode) return 1;
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) if (an_subtree_has_ivar(nt, nt_ref_at(nt, node, i), depth + 1)) return 1;
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, node, i, &m);
-    for (int j = 0; j < m; j++) if (an_subtree_has_ivar(nt, ids[j], depth + 1)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (an_subtree_has_ivar(nt, _ch, depth + 1)) return 1; }
   return 0;
 }
 
@@ -24399,14 +24381,7 @@ static void bi_collect_assigns(const NodeTable *nt, int id, BiPair *pairs, int *
       if (src && dst && *np < BI_MAX_PAIRS) { pairs[*np].dst = dst; pairs[*np].src = src; (*np)++; }
     }
   }
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) bi_collect_assigns(nt, nt_ref_at(nt, id, i), pairs, np);
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0;
-    const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) bi_collect_assigns(nt, ids[j], pairs, np);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) bi_collect_assigns(nt, _ch, pairs, np); }
 }
 
 /* Does `var`'s value flow into `target` through the assignment pairs?
@@ -24579,14 +24554,7 @@ static void bi_scan_loop_node(Compiler *c, int id, const BiPair *pairs, int np) 
     if (op && lname && (is_mul_or_pow(op)))
       bi_promote(c, id, lname);
   }
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) bi_scan_loop_node(c, nt_ref_at(nt, id, i), pairs, np);
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0;
-    const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) bi_scan_loop_node(c, ids[j], pairs, np);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) bi_scan_loop_node(c, _ch, pairs, np); }
 }
 
 /* Run the self-referential-multiply scan over one loop body subtree. */
@@ -24746,14 +24714,7 @@ static int bi_rw_walk(const NodeTable *nt, int id, int cut) {
     if (op && lname && is_mul_or_pow(op)) bi_rw_cand(p, cut, id, BI_OPW, lname, NULL, NULL);
   }
   int sub = stop ? p : cut;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) if (!bi_rw_walk(nt, nt_ref_at(nt, id, i), sub)) return 0;
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0;
-    const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) if (!bi_rw_walk(nt, ids[j], sub)) return 0;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (!bi_rw_walk(nt, _ch, sub)) return 0; }
   if (first) bi_rw.end[id] = bi_rw.n;
   bi_rw.open[id] = 0;
   return 1;

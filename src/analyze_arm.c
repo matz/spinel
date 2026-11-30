@@ -46,11 +46,7 @@ static void arm_collect(const NodeTable *nt, int n, int **out, int *len, int *ca
   }
   (*out)[(*len)++] = n;
   if (nt_kind(nt, n) == NK_DefNode) return;
-  for (int i = 0; i < nt_num_refs(nt, n); i++) arm_collect(nt, nt_ref_at(nt, n, i), out, len, cap, depth + 1);
-  for (int i = 0; i < nt_num_arrs(nt, n); i++) {
-    int an = 0; const int *av = nt_arr_at(nt, n, i, &an);
-    for (int k = 0; k < an; k++) arm_collect(nt, av[k], out, len, cap, depth + 1);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) arm_collect(nt, _ch, out, len, cap, depth + 1); }
 }
 
 const ArmFact *arm_fact_find(const Compiler *c, int block, TyKind kind) {

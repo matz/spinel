@@ -72,11 +72,7 @@ static int bv_body_has_ensure(const NodeTable *nt, int n, int depth) {
   NodeKind k = nt_kind(nt, n);
   if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_LambdaNode) return 0;
   if (k == NK_BeginNode && nt_ref(nt, n, "ensure_clause") >= 0) return 1;
-  for (int i = 0; i < nt_num_refs(nt, n); i++) if (bv_body_has_ensure(nt, nt_ref_at(nt, n, i), depth + 1)) return 1;
-  for (int i = 0; i < nt_num_arrs(nt, n); i++) {
-    int an = 0; const int *av = nt_arr_at(nt, n, i, &an);
-    for (int j = 0; j < an; j++) if (bv_body_has_ensure(nt, av[j], depth + 1)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (bv_body_has_ensure(nt, _ch, depth + 1)) return 1; }
   return 0;
 }
 
@@ -115,13 +111,7 @@ static int bv_next_boxed_walk(Compiler *c, int n, int depth) {
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
     if (an == 1 && repr_of(c, av[0]).kind == RK_BOXED) return 1;
   }
-  int nr = nt_num_refs(nt, n);
-  for (int i = 0; i < nr; i++) if (bv_next_boxed_walk(c, nt_ref_at(nt, n, i), depth + 1)) return 1;
-  int na = nt_num_arrs(nt, n);
-  for (int i = 0; i < na; i++) {
-    int an = 0; const int *av = nt_arr_at(nt, n, i, &an);
-    for (int j = 0; j < an; j++) if (bv_next_boxed_walk(c, av[j], depth + 1)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (bv_next_boxed_walk(c, _ch, depth + 1)) return 1; }
   return 0;
 }
 static int bv_next_boxed(Compiler *c, int block, TyKind t) {
@@ -4354,13 +4344,7 @@ int fold_body_has_next(Compiler *c, int node) {
   NodeKind k = nt_kind(nt, node);
   if (k == NK_NextNode) return 1;
   if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode) return 0;
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) if (fold_body_has_next(c, nt_ref_at(nt, node, i))) return 1;
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, node, i, &m);
-    for (int j = 0; j < m; j++) if (fold_body_has_next(c, ids[j])) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (fold_body_has_next(c, _ch)) return 1; }
   return 0;
 }
 

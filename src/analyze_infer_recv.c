@@ -869,13 +869,7 @@ static int res_body_ok(Compiler *c, int n, int parent, int top, const char *p0, 
       }
     }
   }
-  int nr = nt_num_refs(nt, n);
-  for (int i = 0; i < nr; i++) if (!res_body_ok(c, nt_ref_at(nt, n, i), n, top, p0, tail, cap, elem)) return 0;
-  int na = nt_num_arrs(nt, n);
-  for (int i = 0; i < na; i++) {
-    int m = 0; const int *a = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) if (!res_body_ok(c, a[j], n, top, p0, tail, cap, elem)) return 0;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (!res_body_ok(c, _ch, n, top, p0, tail, cap, elem)) return 0; }
   return 1;
 }
 /* reduce / inject over an empty `[]` seed with a block that only pushes into

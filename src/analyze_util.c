@@ -123,14 +123,7 @@ static void body_const_writes(const Compiler *c, const NodeTable *nt, int n, con
   if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
       k == NK_ConstantOperatorWriteNode || k == NK_ConstantTargetNode)
     const_pair_add(out, pn, key_name(c, n));
-  int nr = nt_num_refs(nt, n);
-  for (int i = 0; i < nr; i++) body_const_writes(c, nt, nt_ref_at(nt, n, i), pn, out);
-  int na = nt_num_arrs(nt, n);
-  for (int i = 0; i < na; i++) {
-    int m = 0;
-    const int *ids = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) body_const_writes(c, nt, ids[j], pn, out);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) body_const_writes(c, nt, _ch, pn, out); }
 }
 /* the path `pn::nm` (or `::pn::nm`) that node is; none for `self::nm` */
 static void path_const_write(const Compiler *c, const NodeTable *nt, int node, ANameHash *out) {
@@ -477,14 +470,7 @@ int class_lacks_own_const(Compiler *c, int k, const char *nm) {
 static int subtree_holds(const NodeTable *nt, int root, int id) {
   if (root < 0) return 0;
   if (root == id) return 1;
-  int nr = nt_num_refs(nt, root);
-  for (int i = 0; i < nr; i++) if (subtree_holds(nt, nt_ref_at(nt, root, i), id)) return 1;
-  int na = nt_num_arrs(nt, root);
-  for (int i = 0; i < na; i++) {
-    int m = 0;
-    const int *ids = nt_arr_at(nt, root, i, &m);
-    for (int j = 0; j < m; j++) if (subtree_holds(nt, ids[j], id)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) if (subtree_holds(nt, _ch, id)) return 1; }
   return 0;
 }
 /* Is call `call`, `private_constant` (or public_constant, deprecate_constant)
@@ -4177,13 +4163,7 @@ static int yvt_body_has_exit(const NodeTable *nt, int id, int in_loop, int depth
   if (k == NK_BreakNode && !in_loop) return 1;
   if (k == NK_DefNode || k == NK_LambdaNode || k == NK_ClassNode || k == NK_ModuleNode) return 0;
   if (k == NK_BlockNode || k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode) in_loop = 1;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) if (yvt_body_has_exit(nt, nt_ref_at(nt, id, i), in_loop, depth + 1)) return 1;
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int an = 0; const int *ids = nt_arr_at(nt, id, i, &an);
-    for (int j = 0; j < an; j++) if (yvt_body_has_exit(nt, ids[j], in_loop, depth + 1)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (yvt_body_has_exit(nt, _ch, in_loop, depth + 1)) return 1; }
   return 0;
 }
 
@@ -5282,13 +5262,7 @@ static int hash_new_body_returns(Compiler *c, int id) {
   NodeKind k = nt_kind(nt, id);
   if (k == NK_ReturnNode) return 1;
   if (k == NK_DefNode || k == NK_LambdaNode || is_proc_literal(c, id) || is_hash_new_block(nt, id)) return 0;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) if (hash_new_body_returns(c, nt_ref_at(nt, id, i))) return 1;
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) if (hash_new_body_returns(c, ids[j])) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (hash_new_body_returns(c, _ch)) return 1; }
   return 0;
 }
 /* Marks the Hash.new calls written in a def's own statements, with no block,
@@ -5300,13 +5274,7 @@ static void mark_hash_new_in_def(const NodeTable *nt, int id, char *in_def) {
   if (k == NK_DefNode || k == NK_LambdaNode || k == NK_BlockNode || k == NK_ClassNode || k == NK_ModuleNode ||
       k == NK_SingletonClassNode) return;
   if (is_hash_new_block(nt, id)) in_def[id] = 1;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) mark_hash_new_in_def(nt, nt_ref_at(nt, id, i), in_def);
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) mark_hash_new_in_def(nt, ids[j], in_def);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) mark_hash_new_in_def(nt, _ch, in_def); }
 }
 static int hash_new_in_def(Compiler *c, int id) {
   static const Compiler *memo_c; static char *in_def; static int memo_n;
@@ -6595,13 +6563,7 @@ static int subtree_builds_name(const NodeTable *nt, int n, int depth) {
     const char *cn = nt_str(nt, n, "name");
     if (cn && (sp_streq(cn, "to_sym") || sp_streq(cn, "intern"))) return 1;
   }
-  int nr = nt_num_refs(nt, n);
-  for (int i = 0; i < nr; i++) if (subtree_builds_name(nt, nt_ref_at(nt, n, i), depth + 1)) return 1;
-  int na = nt_num_arrs(nt, n);
-  for (int i = 0; i < na; i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) if (subtree_builds_name(nt, ids[j], depth + 1)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (subtree_builds_name(nt, _ch, depth + 1)) return 1; }
   return 0;
 }
 /* Does node x name the same container as receiver r: a local of the same

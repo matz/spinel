@@ -17652,28 +17652,34 @@ int desugar_dir_surface(Compiler *c) {
   /* the parser spliced builtins/file_foreach_first.rb (File.foreach(..).first) */
   const char *foreach_first = lower_row_of(LR_FOREACH_FIRST)->target;
   int has_foreach_first = 0;
-  for (int id = 0; id < n0 && !has_foreach_first; id++)
-    if (nt_kind(nt, id) == NK_DefNode && nt_ref(nt, id, "receiver") >= 0 &&
-        nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), foreach_first))
+  NT_FOREACH_KIND(nt, NK_DefNode, id) {
+    if (id >= n0) break;
+    if (nt_ref(nt, id, "receiver") >= 0 &&
+        nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), foreach_first)) {
       has_foreach_first = 1;
-  for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
-    {
-      const char *dnm = nt_str(nt, id, "name");
-      int drecv = nt_ref(nt, id, "receiver");
-      if (dnm && drecv >= 0 && dir_enumerable_name(dnm) &&
-          infer_type(c, drecv) == TY_DIR) {
-        int base = nt->count;
-        if (an_interpose_recv_call(c, id, "entries", -1) >= 0) {
-          int encl = c->nscope[id];
-          for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
-          changed = 1;
-          continue;
-        }
-      }
+      break;
     }
+  }
+  int ncalls = 0;
+  const int *cids = nt_nodes_of_kind(nt, NK_CallNode, &ncalls);
+  int *calls = ncalls > 0 ? sp_xmalloc(sizeof(int) * (size_t)ncalls) : NULL;
+  if (ncalls > 0) memcpy(calls, cids, sizeof(int) * (size_t)ncalls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (id >= n0) break;
+    if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
+    if (nm && recv >= 0 && dir_enumerable_name(nm) &&
+        infer_type(c, recv) == TY_DIR) {
+      int base = nt->count;
+      if (an_interpose_recv_call(c, id, "entries", -1) >= 0) {
+        int encl = c->nscope[id];
+        for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+        changed = 1;
+        continue;
+      }
+    }
     /* a call chained onto an ENV mutator's result must land on ENV itself,
        not the detached snapshot: (ENV.m1(a).m2(b)) -> (ENV.m1(a); ENV.m2(b))
        (#2844) */
@@ -18195,6 +18201,7 @@ int desugar_dir_surface(Compiler *c) {
       changed = 1; continue;
     }
   }
+  free(calls);
   return changed;
 }
 

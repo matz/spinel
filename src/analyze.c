@@ -6080,13 +6080,24 @@ void build_ie_map(Compiler *c) {
   ie_param_n = 0;
   int dfr_n = 0;
   int *dfr = sp_xmalloc(sizeof(int) * 3 * (size_t)nt->count);
-  for (int pass = 0; pass < 2; pass++)
+  int *cands = NULL, ncands = 0, ccands = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *nm = nt_str(nt, id, "name");
-    if (!nm) continue;
     int blk = nt_ref(nt, id, "block");
-    if (blk < 0 || (!pass && nt_kind(nt, blk) != NK_BlockArgumentNode)) continue;
-    if (!is_instance_eval_family(nm) && !ie_name_may_forward(c, nm)) continue;
+    if (blk < 0) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || (!is_instance_eval_family(nm) && !ie_name_may_forward(c, nm))) continue;
+    if (ncands == ccands) {
+      ccands = ccands ? ccands * 2 : 32;
+      cands = sp_xrealloc(cands, sizeof(int) * (size_t)ccands);
+    }
+    cands[ncands++] = id;
+  }
+  for (int pass = 0; pass < 2; pass++)
+  for (int ci_cand = 0; ci_cand < ncands; ci_cand++) {
+    int id = cands[ci_cand];
+    const char *nm = nt_str(nt, id, "name");
+    int blk = nt_ref(nt, id, "block");
+    if (!pass && nt_kind(nt, blk) != NK_BlockArgumentNode) continue;
     int recv = nt_ref(nt, id, "receiver");
     int cls, rb = recv >= 0 && nt_kind(nt, recv) != NK_SelfNode;
     if (recv < 0) {
@@ -6182,6 +6193,7 @@ void build_ie_map(Compiler *c) {
       }
     }
   }
+  free(cands);
   free(dfr);
   for (int i = 0; i < pend_n; i++) if (pend[i] != -1) mark_ie_own(c, i, pend[i]);
   for (int i = 0; i < ie_param_n; i++) mark_ie_own(c, ie_param_marks[i][0], ie_param_marks[i][1]);
@@ -23295,56 +23307,61 @@ static TyKind ekh_locked_iter_param_elem(Compiler *c, int key) {
 /* (set while the class structure is built, ahead of any inference: a write
    of no type yet says nothing then, and the mark it would pin only widens) */
 static int g_eh_pre_infer = 0;
+static int eh_int_cmp(const void *a, const void *b) {
+  int x = *(const int *)a, y = *(const int *)b;
+  return (x > y) - (x < y);
+}
 static int mark_empty_hash_key_ctx(Compiler *c) {
   int changed = 0;
   if (!c->hash_want) return 0;
   const NodeTable *nt = c->nt;
-  /* The `tap` / `then` / `yield_self` block parameters, collected once. The hop
-     loop below follows a key operation written on such a parameter back to the
-     call's own receiver (#4026), and it asked by scanning the whole node table
-     -- per key site, per hop, and this pass runs on every fixpoint iteration.
-     Ascending id order is the order the scan visited in, so the first match
-     here is the match it found. */
-  int tp_n = 0, ncall = 0;
-  const char **tp_name = NULL;
-  int *tp_recv = NULL;
-  (void)nt_nodes_of_kind(nt, NK_CallNode, &ncall);
-  if (ncall > 0) {
-    /* One CallNode is the most entries this can take, so size to that and fill
-       in a single walk: no growth step to get an allocation failure half way
-       through, which would leave SOME blocks followed and the rest not. */
-    tp_name = sp_xmalloc(sizeof(*tp_name) * (size_t)ncall);
-    tp_recv = sp_xmalloc(sizeof(*tp_recv) * (size_t)ncall);
-    NT_FOREACH_KIND(nt, NK_CallNode, tcid) {
-      const char *cn = nt_str(nt, tcid, "name");
-      if (!cn || !is_tap_alias(cn)) continue;
-      int blk = nt_ref(nt, tcid, "block");
-      if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
-      const char *pn = block_param_name(c, blk, 0);
-      if (!pn) continue;
-      tp_name[tp_n] = pn;
-      tp_recv[tp_n] = nt_ref(nt, tcid, "receiver");
-      tp_n++;
+  /* The `tap` / `then` / `yield_self` block parameters, collected once in
+     ascending id order via the call-name index. */
+  const char *tap_names[4] = { "tap", "then", "yield_self", NULL };
+  const char *key_ops[16] = {
+    "fetch", "[]", "[]=", "store", "key?", "has_key?", "include?", "member?",
+    "dig", "slice", "except", "values_at", "fetch_values", "assoc", "delete", NULL
+  };
+  int tp_n = 0, *tcalls = NULL;
+  int ntcalls = an_calls_named_any(c, tap_names, nt->count, &tcalls);
+  const char **tp_name = ntcalls > 0 ? sp_xmalloc(sizeof(*tp_name) * (size_t)ntcalls) : NULL;
+  int *tp_recv = ntcalls > 0 ? sp_xmalloc(sizeof(*tp_recv) * (size_t)ntcalls) : NULL;
+  for (int q = 0; q < ntcalls; q++) {
+    int tcid = tcalls[q];
+    if (nt_kind(nt, tcid) != NK_CallNode) continue;
+    int blk = nt_ref(nt, tcid, "block");
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+    const char *pn = block_param_name(c, blk, 0);
+    if (!pn) continue;
+    tp_name[tp_n] = pn;
+    tp_recv[tp_n] = nt_ref(nt, tcid, "receiver");
+    tp_n++;
+  }
+  free(tcalls);
+  int *cands = NULL;
+  int ncands = an_calls_named_any(c, key_ops, nt->count, &cands);
+  int ccands = ncands;
+  const NodeKind iwk[4] = {
+    NK_IndexOrWriteNode, NK_IndexAndWriteNode, NK_IndexOperatorWriteNode, NK_IndexTargetNode
+  };
+  int added_iw = 0;
+  for (int ki = 0; ki < 4; ki++) {
+    NT_FOREACH_KIND(nt, iwk[ki], wid) {
+      if (ncands == ccands) {
+        ccands = ccands ? ccands * 2 : 32;
+        cands = sp_xrealloc(cands, sizeof(int) * (size_t)ccands);
+      }
+      cands[ncands++] = wid;
+      added_iw = 1;
     }
   }
-  for (int id = 0; id < nt->count; id++) {
+  if (added_iw && ncands > 1) qsort(cands, (size_t)ncands, sizeof(int), eh_int_cmp);
+  for (int ci_cand = 0; ci_cand < ncands; ci_cand++) {
+    int id = cands[ci_cand];
     NodeKind idk = nt_kind(nt, id);
-    /* `h[k] ||= v` and friends select a variant by their key exactly like a
-       read does, but they are not CallNodes, so the name gate below never saw
-       them and an Integer key fell back to StrPolyHash (#3353) */
     int is_idx_write = (idk == NK_IndexOrWriteNode || idk == NK_IndexAndWriteNode ||
                         idk == NK_IndexOperatorWriteNode || idk == NK_IndexTargetNode);
     if (idk != NK_CallNode && !is_idx_write) continue;
-    const char *nm = is_idx_write ? "[]" : nt_str(nt, id, "name");
-    /* `[]=` / `store` name the key in arg 0 exactly as the reads do, and say
-       the same thing about which variant the literal has to be (#4026), as do
-       the other key-taking methods. */
-    static const char *const key_ops[] = {
-      "fetch", "[]", "[]=", "store", "key?", "has_key?", "include?", "member?",
-      "dig", "slice", "except", "values_at", "fetch_values", "assoc", "delete", NULL };
-    int is_key_op = 0;
-    for (int k = 0; nm && key_ops[k] && !is_key_op; k++) if (sp_streq(nm, key_ops[k])) is_key_op = 1;
-    if (!is_key_op) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0 || recv >= c->node_cap) continue;
     /* A `tap` / `then` block parameter is another name for the call's own
@@ -23575,6 +23592,7 @@ static int mark_empty_hash_key_ctx(Compiler *c) {
       }
     }
   }
+  free(cands);
   free((void *)tp_name);
   free(tp_recv);
   return changed;
@@ -35263,16 +35281,24 @@ static int struct_new_member_arg(Compiler *c, int u, int ci, int a) {
    the slot held a copy, and the constructor's sp_String * parameter did not
    build. Answers 1 when it changed anything. */
 static int promote_ivar_handle_stores(Compiler *c) {
+  int any_shared = 0;
+  for (int ci = 0; ci < c->nclasses && !any_shared; ci++)
+    for (int iv = 0; iv < c->classes[ci].nivars; iv++)
+      if (c->classes[ci].ivar_types[iv] == TY_STRBUF && c->classes[ci].ivar_str_shared[iv]) { any_shared = 1; break; }
+  if (!any_shared) return 0;
   const NodeTable *nt = c->nt;
   int changed = 0;
   MtabMark mt_pass = mtab_mark(c);
   NT_FOREACH_KIND(nt, NK_CallNode, u) {
-    mtab_push_in(c, u);   /* (what the call's name asks of the tables is the call's) */
     const char *nm = nt_str(nt, u, "name");
+    if (!nm) continue;
+    int is_set = name_is_plain_setter(nm), is_sc = !is_set && is_struct_constructor(nm);
+    if (!is_set && !is_sc) continue;
     int recv = nt_ref(nt, u, "receiver");
-    if (!nm || recv < 0 || nt_ref(nt, u, "block") >= 0) continue;
+    if (recv < 0 || nt_ref(nt, u, "block") >= 0) continue;
+    mtab_push_in(c, u);   /* (what the call's name asks of the tables is the call's) */
     TyKind rt = infer_type(c, recv);
-    if (ty_is_object(rt) && name_is_plain_setter(nm)) {
+    if (is_set && ty_is_object(rt)) {
       int argc; const int *argv = nt_call_args(nt, u, &argc);
       char base[256], ivn[258];
       if (argc != 1 || !setter_base_name(nm, base, sizeof base)) continue;
@@ -35285,8 +35311,7 @@ static int promote_ivar_handle_stores(Compiler *c) {
         changed |= dyn_pull_arg(c, argv[0], 1);
       continue;
     }
-    if (!is_struct_constructor(nm)) continue;
-    if (rt != TY_CLASS) continue;
+    if (!is_sc || rt != TY_CLASS) continue;
     TyKind ut = infer_type(c, u);
     int ci = ty_is_object(ut) ? ty_object_class(ut) : -1;
     if (ci < 0 || !(c->classes[ci].is_struct || c->classes[ci].is_data) ||
@@ -35310,8 +35335,25 @@ static int promote_forwarded_rest_args(Compiler *c) {
   fwd_memo_fresh(c);
   g_fwd_codegen = 0;
   changed |= fwd_super_string_params(c);
-  for (int u = comp_kind_first(c, NK_CallNode); u >= 0; u = comp_kind_next(c, u)) {
-    if (nt_kind(nt, u) != NK_CallNode) continue;
+  ANameHash rest_names; memset(&rest_names, 0, sizeof rest_names);
+  for (int s = 0; s < c->nscopes; s++) {
+    if (c->scopes[s].rest_idx < 0 || !fwd_rest_bits(c, s)) continue;
+    const char *sn = c->scopes[s].name;
+    if (sn) {
+      if (!anh_has(&rest_names, sn)) anh_add(&rest_names, sn);
+      if (is_initialize_name(sn) && !anh_has(&rest_names, "new")) anh_add(&rest_names, "new");
+    }
+    if (c->scopes[s].shadow_user && !anh_has(&rest_names, c->scopes[s].shadow_user))
+      anh_add(&rest_names, c->scopes[s].shadow_user);
+  }
+  if (!rest_names.n) { dyn_memo_stale(); return changed; }
+  for (int k = 0; k < c->nclasses; k++)
+    for (int a = 0; a < c->classes[k].naliases; a++)
+      if (c->classes[k].alias_new[a] && !anh_has(&rest_names, c->classes[k].alias_new[a]))
+        anh_add(&rest_names, c->classes[k].alias_new[a]);
+  NT_FOREACH_KIND(nt, NK_CallNode, u) {
+    const char *un = nt_str(nt, u, "name");
+    if (!un || !anh_has(&rest_names, un)) continue;
     int a = nt_ref(nt, u, "arguments");
     if (a < 0) continue;
     int t = fwd_call_target(c, u);
@@ -35343,6 +35385,7 @@ static int promote_forwarded_rest_args(Compiler *c) {
       changed |= dyn_pull_arg(c, av[k], 1);
     }
   }
+  anh_free(&rest_names);
   dyn_memo_stale();
   return changed;
 }

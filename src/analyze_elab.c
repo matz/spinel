@@ -10933,9 +10933,9 @@ static TyKind lr_literal_row_kind(const NodeTable *nt, int rv, long long *n) {
   NodeKind k = rv >= 0 ? nt_kind(nt, rv) : NK_NilNode;
   *n = -1;
   if (k == NK_ArrayNode || k == NK_HashNode) {
+    if (k == NK_ArrayNode ? nt_array_has_splat(nt, rv) : nt_hash_has_splat(nt, rv)) return TY_UNKNOWN;
     int m = 0;
-    const int *el = nt_arr(nt, rv, "elements", &m);
-    for (int i = 0; i < m; i++) if (nt_kind(nt, el[i]) == NK_SplatNode || nt_kind(nt, el[i]) == NK_AssocSplatNode) return TY_UNKNOWN;
+    nt_arr(nt, rv, "elements", &m);
     *n = m;
     return k == NK_ArrayNode ? TY_POLY_ARRAY : TY_POLY_POLY_HASH;
   }

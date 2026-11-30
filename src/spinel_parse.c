@@ -52,6 +52,14 @@ static int node_counter;
 
 /* ---- Name from constant pool ---- */
 static const pm_parser_t *g_parser;
+_Static_assert(NT_PMF_ARGS_FORWARDING  == PM_ARGUMENTS_NODE_FLAGS_CONTAINS_FORWARDING, "pm_flags mismatch");
+_Static_assert(NT_PMF_ARGS_KEYWORDS    == PM_ARGUMENTS_NODE_FLAGS_CONTAINS_KEYWORDS, "pm_flags mismatch");
+_Static_assert(NT_PMF_ARGS_KWSPLAT     == PM_ARGUMENTS_NODE_FLAGS_CONTAINS_KEYWORD_SPLAT, "pm_flags mismatch");
+_Static_assert(NT_PMF_ARGS_SPLAT       == PM_ARGUMENTS_NODE_FLAGS_CONTAINS_SPLAT, "pm_flags mismatch");
+_Static_assert(NT_PMF_ARGS_MULTI_SPLAT == PM_ARGUMENTS_NODE_FLAGS_CONTAINS_MULTIPLE_SPLATS, "pm_flags mismatch");
+_Static_assert(NT_PMF_ARR_SPLAT        == PM_ARRAY_NODE_FLAGS_CONTAINS_SPLAT, "pm_flags mismatch");
+_Static_assert(NT_PMF_KWH_SYMBOL_KEYS  == PM_KEYWORD_HASH_NODE_FLAGS_SYMBOL_KEYS, "pm_flags mismatch");
+
 static const char *g_source_file = "";
 /* Under g_opt_debug, g_opt_line_map or g_opt_positions, flatten() emits a
    per-node `node_line` field, which codegen places C `#line` directives by
@@ -791,6 +799,7 @@ static pm_node_t *sp_made_call(pm_node_t *recv, pm_constant_id_t name, pm_node_t
   if (!recv || PM_NODE_TYPE(recv) == PM_SELF_NODE) c->base.flags |= PM_CALL_NODE_FLAGS_IGNORE_VISIBILITY;
   if (arg) {
     c->arguments = sp_made(PM_ARGUMENTS_NODE, sizeof *c->arguments, at);
+    if (PM_NODE_TYPE(arg) == PM_SPLAT_NODE) c->arguments->base.flags |= PM_ARGUMENTS_NODE_FLAGS_CONTAINS_SPLAT;
     sp_append(&c->arguments->arguments, arg);
   }
   return &c->base;
@@ -2664,6 +2673,7 @@ static int flatten_node(pm_node_t *node) {
   case PM_ARRAY_NODE: {
     pm_array_node_t *n = (pm_array_node_t *)node;
     N(ArrayNode);
+    nt_put_pm_flags(out_nt, id, n->base.flags);
     A("elements", &n->elements);
     break;
   }
@@ -2687,6 +2697,7 @@ static int flatten_node(pm_node_t *node) {
   case PM_KEYWORD_HASH_NODE: {
     pm_keyword_hash_node_t *n = (pm_keyword_hash_node_t *)node;
     N(KeywordHashNode);
+    nt_put_pm_flags(out_nt, id, n->base.flags);
     A("elements", &n->elements);
     break;
   }
@@ -3221,6 +3232,7 @@ else {
   case PM_ARGUMENTS_NODE: {
     pm_arguments_node_t *n = (pm_arguments_node_t *)node;
     N(ArgumentsNode);
+    nt_put_pm_flags(out_nt, id, n->base.flags);
     A("arguments", &n->arguments);
     break;
   }

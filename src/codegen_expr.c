@@ -4917,8 +4917,7 @@ static int emit_array_hash_literal_expr(Compiler *c, int id, Buf *b, const NodeT
     int t = ++g_tmp;
     emit_indent(g_pre, g_indent);
     /* a literal of n elements and no splat takes its buffer at n */
-    int lit_n = array_has_new_cap(k) ? n : 0;
-    for (int j = 0; j < n && lit_n; j++) if (nt_kind(nt, els[j]) == NK_SplatNode) lit_n = 0;
+    int lit_n = array_has_new_cap(k) && !nt_array_has_splat(nt, id) ? n : 0;
     if (lit_n) buf_printf(g_pre, "sp_%sArray *_t%d = sp_%sArray_new_cap(%d);\n", k, t, k, lit_n);
     else buf_printf(g_pre, "sp_%sArray *_t%d = sp_%sArray_new();\n", k, t, k);
     emit_indent(g_pre, g_indent);
@@ -6534,9 +6533,8 @@ static void emit_masgn_value(Compiler *c, int id, Buf *b) {
      the result both read through the override table. Literals are read
      again in place. */
   int en = 0;
-  const int *els = nt_kind(nt, value) == NK_ArrayNode ? nt_arr(nt, value, "elements", &en) : NULL;
-  for (int i = 0; i < en; i++)
-    if (nt_kind(nt, els[i]) == NK_SplatNode) { els = NULL; en = 0; break; }
+  const int *els = nt_kind(nt, value) == NK_ArrayNode && !nt_array_has_splat(nt, value)
+      ? nt_arr(nt, value, "elements", &en) : NULL;
   int one = els ? -1 : value;
   int held = 0, nlift = 0, nback = 0;
   int *lift_views = en > 0 ? alloca(sizeof(int) * (size_t)en * 2) : NULL;

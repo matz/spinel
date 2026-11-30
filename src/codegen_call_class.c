@@ -765,6 +765,9 @@ int refl_builtin_vis(Compiler *c, int ci, const char *m, int inherit, int own, c
    const_get is that method, not Module's. */
 static int obj_defines_own(Compiler *c, int id, int recv, const char *name) {
   TyKind t = repr_of(c, recv).as_ty;
+  /* a boxed receiver that may be an instance of a class defining the name
+     takes the dispatch, whose builtin arm (a class value's) re-enters here */
+  if ((t == TY_POLY || t == TY_UNKNOWN) && !g_poly_builtin_arm && an_user_defines_method(c, name)) return 1;
   return ty_is_object(t) && call_target(c, id, ty_object_class(t), name, 0, NULL) >= 0;
 }
 

@@ -20458,12 +20458,18 @@ static char *build_rbs_text(Compiler *c) {
       if (pn && *pn && !sp_streq(pn, "Object") && rbs_class_path_ok(prn)) buf_printf(&b, " < %s", prn);
     }
     buf_puts(&b, "\n");
+    /* an instance's ivar is `@x`, the class object's own (one the class
+       body sets) `self.@x`, and a name the program uses on both sides is
+       both */
     for (int k = 0; k < cls->nivars; k++) {
       const char *iv = cls->ivars[k];
       if (!iv || !*iv) continue;
-      buf_printf(&b, "  %s: ", iv);
-      ty_to_rbs_into(c, cls->ivar_types[k], &b);
-      buf_puts(&b, "\n");
+      for (int side = IVS_INST; side <= IVS_CLASS; side++) {
+        if (!comp_ivar_on(cls, k, side)) continue;
+        buf_printf(&b, "  %s%s: ", side == IVS_CLASS ? "self." : "", iv);
+        ty_to_rbs_into(c, cls->ivar_types[k], &b);
+        buf_puts(&b, "\n");
+      }
     }
     rbs_class_methods(c, &b, ci, 0, done);
     rbs_class_methods(c, &b, ci, 1, done);

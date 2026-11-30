@@ -32,3 +32,10 @@ class Class
 end
 q = Struct.new(:b) { def half = b / 2 }
 p q.new(8).half
+# ...and an instance variable the class body sets is the class object's.
+class Origin
+  @origin = "class"
+  def self.origin = @origin
+  def initialize(x) = @x = x
+end
+p Origin.new(1).instance_variables, Origin.origin

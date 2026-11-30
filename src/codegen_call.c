@@ -19832,12 +19832,12 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
           buf_printf(b, "; sp_time_add_f(_t%d, -_t%d); })", tt, tu);
       }
       else if (at == TY_RATIONAL) {
-        /* Time +/- Rational: add the fractional seconds through the float path.
-           spinel's Time keeps nanosecond precision, so a Rational whose value
-           is representable in ns (e.g. 1/2) round-trips exactly (#2678). */
+        /* Time +/- Rational: the whole seconds and the nanoseconds the
+           fraction falls on, exactly (sp_time_add_rat), not through a Float,
+           which fell a nanosecond short */
         buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", tt); emit_expr(c, recv, b);
-        buf_printf(b, "; double _t%d = sp_rational_to_f(", tu); emit_expr(c, argv[0], b);
-        buf_printf(b, "); sp_time_add_f(_t%d, %s_t%d); })", tt, sp_streq(name, "-") ? "-" : "", tu);
+        buf_printf(b, "; sp_Rational _t%d = ", tu); emit_expr(c, argv[0], b);
+        buf_printf(b, "; sp_time_add_rat(_t%d, _t%d.num, _t%d.den, %d); })", tt, tu, tu, sp_streq(name, "-") ? 1 : 0);
       }
       else if (at == TY_STRING || at == TY_NIL || at == TY_BOOL || at == TY_SYMBOL ||
                at == TY_TIME || ty_is_array(at) || ty_is_hash(at)) {

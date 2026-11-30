@@ -919,6 +919,24 @@ int sp_timev_cmp(sp_Time a, sp_Time b) {
 sp_Time sp_timev_add_f(sp_Time t, double secs) {
   return sp_timev_add(t, secs);
 }
+/* t + num/den seconds, t - num/den with neg: the whole seconds and the
+   nanoseconds the fraction falls on, exactly, as CRuby keeps a Rational's
+   offset (through a Float, Rational(123456789, 10**9) fell a nanosecond
+   short). A denominator whose remainder times 10**9 would overflow takes
+   the Float. */
+sp_Time sp_timev_add_rat(sp_Time t, int64_t num, int64_t den, int neg) {
+  if (den <= 0 || den > INT64_MAX / 1000000000 || num == INT64_MIN)
+    return sp_timev_add_f(t, (neg ? -1.0 : 1.0) * (double)num / (double)den);
+  if (neg) num = -num;
+  int64_t q = num / den, r = num % den;
+  if (r < 0) { q -= 1; r += den; }
+  int64_t ns = r * 1000000000 / den;
+  sp_Time x = sp_timev_add_i(t, q);
+  int64_t tot = (int64_t)x.tv_nsec + ns;
+  if (tot >= 1000000000) { x = sp_timev_add_i(x, 1); tot -= 1000000000; }
+  x.tv_nsec = (int32_t)tot;
+  return x;
+}
 /* Value hash: equal (tv_sec, tv_nsec) pairs must hash equal regardless of
    zone kind, mirroring Time#== which compares the instant only. */
 int64_t sp_timev_hash(sp_Time t) {
@@ -1369,6 +1387,7 @@ sp_Time *sp_time_add(const sp_Time *t, double secs) { return sp_time_ref(sp_time
 int sp_time_cmp(const sp_Time *a, const sp_Time *b) { return sp_timev_cmp(*a, *b); }
 int64_t sp_time_hash(const sp_Time *t) { return sp_timev_hash(*t); }
 sp_Time *sp_time_add_f(const sp_Time *t, double secs) { return sp_time_ref(sp_timev_add_f(*t, secs)); }
+sp_Time *sp_time_add_rat(const sp_Time *t, int64_t num, int64_t den, int neg) { return sp_time_ref(sp_timev_add_rat(*t, num, den, neg)); }
 sp_Time *sp_time_add_i(const sp_Time *t, int64_t secs) { return sp_time_ref(sp_timev_add_i(*t, secs)); }
 sp_Time *sp_time_sub_i(const sp_Time *t, int64_t secs) { return sp_time_ref(sp_timev_sub_i(*t, secs)); }
 double sp_time_sub_t(const sp_Time *a, const sp_Time *b) { return sp_timev_sub_t(*a, *b); }

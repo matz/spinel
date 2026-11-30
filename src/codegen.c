@@ -21468,16 +21468,15 @@ static int raise_class_arg(Compiler *c, const int *par, int i) {
   return (ac == 1 || ac == 2) && av && av[0] == i;
 }
 
-/* Is constant read i only the receiver of a call to an `ffi_func` binding
-   (`CH32.led(1)` after `ffi_func :led, [:int], :int` inside module CH32)?
-   The binding name is matched against every ffi_func directive's first
-   argument; the constant must be the call's receiver, not an argument. */
-static int ffi_binding_receiver(Compiler *c, const int *par, int i) {
+/* The names the program's receiverless `ffi_func :f, ...` directives bind,
+   gathered once (*n of them; NULL when there are none): every call on a
+   constant asks ffi_binding_receiver, and a scan of every call per such
+   call was quadratic in the program. */
+static const char **ffi_binding_names(Compiler *c, int *n) {
   const NodeTable *nt = c->nt;
-  int p = par[i];
-  if (p < 0 || nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != i) return 0;
-  const char *m = nt_str(nt, p, "name");
-  if (!m) return 0;
+  const char **names = NULL;
+  int cap = 0;
+  *n = 0;
   for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) {
     if (nt_ref(nt, id, "receiver") >= 0) continue;
     const char *dn = nt_str(nt, id, "name");
@@ -21485,8 +21484,31 @@ static int ffi_binding_receiver(Compiler *c, const int *par, int i) {
     int ac = 0; const int *av = call_args(nt, id, &ac);
     if (ac < 1 || av[0] < 0 || nt_kind(nt, av[0]) != NK_SymbolNode) continue;
     const char *fn = nt_str(nt, av[0], "value");
-    if (fn && sp_streq(fn, m)) return 1;
+    if (!fn) continue;
+    if (*n == cap) {
+      cap = cap ? cap * 2 : 8;
+      const char **g = realloc(names, sizeof *g * (size_t)cap);
+      if (!g) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      names = g;
+    }
+    names[(*n)++] = fn;
   }
+  return names;
+}
+/* Is constant read i only the receiver of a call to an `ffi_func` binding
+   (`CH32.led(1)` after `ffi_func :led, [:int], :int` inside module CH32)?
+   The binding name is matched against every ffi_func directive's first
+   argument (names, nn: ffi_binding_names); the constant must be the call's
+   receiver, not an argument. */
+static int ffi_binding_receiver(Compiler *c, const int *par, int i, const char *const *names, int nn) {
+  const NodeTable *nt = c->nt;
+  if (nn == 0) return 0;
+  int p = par[i];
+  if (p < 0 || nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != i) return 0;
+  const char *m = nt_str(nt, p, "name");
+  if (!m) return 0;
+  for (int k = 0; k < nn; k++)
+    if (sp_streq(names[k], m)) return 1;
   return 0;
 }
 
@@ -21750,12 +21772,14 @@ static void scan_prologue_features(Compiler *c) {
        (an_phase_pre_fixpoint leaves its name out of the table too) */
     int *par = an_parent_map(nt);
     unsigned char *dsl = scan_dsl_arg_nodes(c);
+    int nffi = 0;
+    const char **ffi_names = ffi_binding_names(c, &nffi);
     for (int i = 0; i < nt->count && i < c->node_cap; i++) {
       if (par && nt_kind(nt, i) == NK_DefNode && !an_def_value_used(nt, par, i)) continue;
       if (dsl && dsl[i]) continue;
       /* `M.f(...)` where f is one of M's ffi_func bindings: a direct C call,
          and M there is no Class value anything renders */
-      if (par && nt_kind(nt, i) == NK_ConstantReadNode && ffi_binding_receiver(c, par, i)) continue;
+      if (par && nt_kind(nt, i) == NK_ConstantReadNode && ffi_binding_receiver(c, par, i, ffi_names, nffi)) continue;
       /* ...nor the class a receiverless `raise C, msg` names: the raise goes
          by the class's name (sp_raise_cls), as program_needs_class_machinery
          reads it too */
@@ -21779,6 +21803,7 @@ static void scan_prologue_features(Compiler *c) {
       SP_TT(comp_ntype_settled(c, i));
     }
     free(dsl);
+    free(ffi_names);
     free(par);
     for (int sc = 0; sc < c->nscopes; sc++) {
       if (sc > 0 && scope_types_unseen(c, sc)) continue;

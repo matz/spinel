@@ -17696,7 +17696,7 @@ int desugar_dir_surface(Compiler *c) {
     }
     /* Kernel#open(path, ...) is File.open when no user method shadows it (#2816) */
     /* (the bare-call owner, cplan_bare_kernel: a module's own `open` called bare by a sibling is the module's, #4592) */
-    if (nm && recv < 0 && is_kernel_open_name(nm) && cplan_bare_kernel(c, id) && nt_ref(nt, id, "arguments") >= 0) {
+    if (nm && recv < 0 && is_kernel_open_name(nm) && !cplan_top_self_held(c, id) && cplan_bare_kernel(c, id) && nt_ref(nt, id, "arguments") >= 0) {
       int fr2 = nt_new_node(nt, "ConstantReadNode");
       if (fr2 >= 0) {
         nt_node_set_str(nt, fr2, "name", "File");

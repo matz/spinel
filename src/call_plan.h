@@ -2017,6 +2017,22 @@ int cplan_bare_kernel_none(Compiler *c, int id);
 int cplan_self_may_lack_kernel(Compiler *c, const char *nm);
 /* Is call id Kernel#loop with a block (cplan_bare_kernel)? */
 int cplan_kernel_loop(Compiler *c, int id);
+/* Does a top-level def of bare call id's name read self, where the call
+   may run with another self than main? A top-level def's lowering passes
+   it no self yet (#12845 is to give it main's or the caller's), so the
+   owner does not answer the name there. The Kernel readers (cplan_bare_kernel)
+   give the def where the code runs with main (cplan_bare_one_self), leave
+   the call to its arms where the gap answers (cplan_top_self_raises), and
+   elsewhere keep each emitter's own lowering: Kernel's loop by the name,
+   where an emitter asks the top-level table first (a loop's value form, the
+   String-buffer route, File.open for open) the def. */
+int cplan_top_self_held(Compiler *c, int id);
+/* Is such a held call Kernel's loop with a block, in a top-level block
+   an instance_eval runs, where a program class has its own method of the
+   name or a late def may give it one (BA_HELD), left to its arms: the
+   receiver's own method where the arm settles it, the def for main, and
+   NotImplementedError where it runs for any other self (emit_top_self_gap)? */
+int cplan_top_self_raises(Compiler *c, int id);
 /* Is id such a bare call: receiverless, on literal self, or retargeted
    onto self by the send desugar? */
 int cplan_bare_site(Compiler *c, int id);

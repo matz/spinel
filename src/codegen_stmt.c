@@ -2123,7 +2123,8 @@ int strbuf_route_loop(Compiler *c, int v) {
   if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
   const char *nm = nt_str(nt, v, "name");
   int blk = nt_ref(nt, v, "block");
-  return nm && nt_ref(nt, v, "arguments") < 0 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && cplan_kernel_loop(c, v);
+  return nm && nt_ref(nt, v, "arguments") < 0 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && cplan_kernel_loop(c, v) &&
+         !cplan_top_self_held(c, v);
 }
 /* Does the subtree at n (not a nested method's) hold a `return`? */
 static int strbuf_has_return(const NodeTable *nt, int n) {

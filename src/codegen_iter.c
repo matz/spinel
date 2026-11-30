@@ -1652,7 +1652,7 @@ static int block_tail_needs_value_form(Compiler *c, int id) {
   /* `loop { break v }`: the statement form drops v and leaves the splice
      void; the expression form holds it in a slot of its own (and nil where
      no break has a value) */
-  if (cplan_kernel_loop(c, id) && nt_ref(nt, id, "arguments") < 0) return 1;
+  if (cplan_kernel_loop(c, id) && !cplan_top_self_held(c, id) && nt_ref(nt, id, "arguments") < 0) return 1;
   /* a String mutator that answers its receiver (concat, replace, insert,
      prepend): the statement form changes the String and has no value,
      and the block answers the String (#8400) */

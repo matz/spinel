@@ -26012,6 +26012,26 @@ static int emit_bare_vis_raise(Compiler *c, int id, Buf *b) {
   emit_missing_raise(c, id, k == 1 ? CM_PRIVATE_SELF : CM_PROTECTED_SELF, NULL, -1, NULL, id, b);
   return 1;
 }
+/* A held bare call the gap answers (cplan_top_self_raises): a top-level def
+   that reads self answers it, but the def's lowering passes no self yet
+   (#12845 is to give it the caller's), so for the self this code is made
+   for, unless it is main or has a method of its own of the name (which the
+   call's arms take), the call raises NotImplementedError where it runs
+   instead of answering with main's self. */
+static int emit_top_self_gap(Compiler *c, int id, Buf *b) {
+  if (!cplan_top_self_raises(c, id)) return 0;
+  const char *nm = nt_str(c->nt, id, "name");
+  int self = cplan_bare_one_self(c, id, g_ie_class_id);
+  if (g_ie_class_id >= 0 && !ie_arm_self_is_object(c)) {
+    if (core_method_name_any(nm)) return 0;
+  }
+  else if (self == BARE_SELF_MAIN || (self != BARE_SELF_ANY && cplan_bare_lookup(c, id, self).kind != BA_TOP))
+    return 0;
+  buf_printf(b, "(sp_raise_cls(\"NotImplementedError\", \"%s: a top-level def that reads self, called with another self "
+                "than main, is not supported\")", nm);
+  emit_raise_placeholder(c, id, b);
+  return 1;
+}
 /* A call that finds no method where it runs (cplan_missing): its raise
    (emit_missing_raise) */
 static int emit_missing_call(Compiler *c, int id, Buf *b) {
@@ -37527,6 +37547,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
      Kernel arms below, which answer by the name (the call form's visibility
      is the bare-call owner's) */
   if (nt_str(c->nt, id, "vis_enforce") && nt_ref(c->nt, id, "receiver") < 0 && emit_bare_vis_raise(c, id, b)) return;
+  if (emit_top_self_gap(c, id, b)) return;
 
   /* A bare call resolves the way CRuby's ancestry does: the enclosing class's
      own chain, then Object -- where a top-level `def` lands -- and only then a

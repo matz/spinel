@@ -10028,7 +10028,7 @@ int cplan_self_builtin(Compiler *c, int id) {
    without priv, or where the raise does not render it, -1, as for a miss
    whose raise does not render (cplan_bare_raises). */
 static int bare_kernel_rows(Compiler *c, int id, int any, int priv) {
-  int sel[64], n = cplan_bare_selves(c, id, sel, 64), row = 0;
+  int sel[64], n = cplan_top_self_held(c, id) ? -1 : cplan_bare_selves(c, id, sel, 64), row = 0;
   if (n <= 0) return -1;
   for (int i = 0; i < n; i++) {
     if (sel[i] < 0 && sel[i] != BARE_SELF_MAIN) return -1;
@@ -10058,6 +10058,10 @@ int cplan_self_may_lack_kernel(Compiler *c, const char *nm) {
 int cplan_bare_kernel(Compiler *c, int id) {
   int rows = bare_kernel_rows(c, id, 0, 1);
   if (rows >= 0) return rows;
+  /* (held: main's self, which the def's lowering gives, takes the def; a site the gap answers is an ordinary call;
+     elsewhere Kernel's, as master lowers it) */
+  if (cplan_top_self_held(c, id))
+    return cplan_bare_one_self(c, id, -1) != BARE_SELF_MAIN && !cplan_top_self_raises(c, id) && !an_bare_call_class_owned(c, id);
   const char *nm = nt_str(c->nt, id, "name");
   return nm && call_target(c, id, -1, nm, CT_TOP, NULL) < 0 && !an_bare_call_class_owned(c, id);
 }
@@ -10067,6 +10071,28 @@ int cplan_kernel_loop(Compiler *c, int id) {
   const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
   return nm && is_loop_name(nm) && nt_ref(nt, id, "receiver") < 0 && nt_ref(nt, id, "block") >= 0 &&
          cplan_bare_kernel(c, id);
+}
+/* See call_plan.h. */
+int cplan_top_self_raises(Compiler *c, int id) {
+  const Scope *sc = comp_scope_of(c, id);
+  const char *nm = nt_str(c->nt, id, "name");
+  if (!sc || !nm || !kernel_private_method(nm) || !cplan_top_self_held(c, id)) return 0;
+  /* (Kernel's loop with a block, which the readers keep by the name, in a top-level block an instance_eval runs,
+     where a program class has its own method of the name, or one a late def may give it (BA_HELD): its arms take
+     that method or Kernel's loop, whose values master's lowering cannot type as one, a compile error; elsewhere,
+     the def's lowering included, the readers keep master's) */
+  if (!is_loop_name(nm) || nt_ref(c->nt, id, "block") < 0) return 0;
+  if (sc->name || sc->class_id >= 0 || cplan_bare_one_self(c, id, -1) != BARE_SELF_ANY) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    BareKind kind = cplan_bare_arm(c, id, k).kind;
+    if (!comp_class_is_module(c, &c->classes[k]) && (kind == BA_CLASS || kind == BA_HELD)) return 1;
+  }
+  return 0;
+}
+/* See call_plan.h. */
+int cplan_top_self_held(Compiler *c, int id) {
+  const char *nm = cplan_bare_site(c, id) ? nt_str(c->nt, id, "name") : NULL;
+  return nm && !cplan_runs_on_main(c, id) && call_target(c, id, -1, nm, CT_TOP, NULL) >= 0 && cplan_top_name_reads_self(c, nm);
 }
 int cplan_kernel_row(Compiler *c, int id, const char *name) {
   const NodeTable *nt = c->nt;

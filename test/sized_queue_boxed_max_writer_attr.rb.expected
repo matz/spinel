@@ -1,0 +1,8 @@
+5
+7
+6
+6
+NoMethodError: undefined method 'max=' for an instance of Thread::Queue
+[true, [3]]
+ArgumentError: queue size must be positive
+6

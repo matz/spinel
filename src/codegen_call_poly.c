@@ -320,11 +320,12 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   }
 
   /* The Queue names no other builtin answers, on a boxed Queue (one taken
-     out of an Array or an ivar): #enq, #deq and #num_waiting. Anything else
-     in the slot raises NoMethodError at run time. */
+     out of an Array or an ivar): #enq, #deq, #num_waiting and SizedQueue#max=.
+     Anything else in the slot raises NoMethodError at run time. */
   if (recv >= 0 && rt == TY_POLY && nt_ref(nt, id, "block") < 0 &&
       ((argc == 0 && (sp_streq(name, "deq") || sp_streq(name, "num_waiting"))) ||
        (argc == 1 && sp_streq(name, "enq")) ||
+       (sp_streq(name, "max=") && (argc == 1 || !nt_argv_has_splat(nt, argv, argc))) ||
        (argc == 1 && sp_streq(name, "deq")) || (argc == 2 && sp_streq(name, "enq")))) {
     if (!poly_name_user_claimed(c, name, argc)) {
       Buf qv; memset(&qv, 0, sizeof qv);
@@ -332,10 +333,34 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         buf_puts(&qv, "sp_poly_queue_pop_flag("); emit_boxed(c, recv, &qv);
         buf_puts(&qv, ", \"deq\", sp_poly_truthy("); emit_boxed(c, argv[0], &qv); buf_puts(&qv, "))");
       }
-      else if (argc == 2) {   /* enq(obj, non_block) */
+      else if (argc == 2 && sp_streq(name, "enq")) {   /* enq(obj, non_block) */
         buf_puts(&qv, "sp_poly_queue_push_flag("); emit_boxed(c, recv, &qv);
         buf_puts(&qv, ", \"enq\", "); emit_boxed(c, argv[0], &qv);
         buf_puts(&qv, ", sp_poly_truthy("); emit_boxed(c, argv[1], &qv); buf_puts(&qv, "))");
+      }
+      else if (sp_streq(name, "max=")) {   /* the receiver first, then the arguments or the splat */
+        int splat = argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode;
+        int tv = ++g_tmp, ta = g_tmp + 1;
+        g_tmp += argc ? argc : 1;
+        buf_printf(&qv, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, &qv);
+        buf_printf(&qv, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);
+        if (splat) {
+          int ax = nt_ref(nt, argv[0], "expression");
+          if (ax >= 0) poly_sync_arg_after_recv(c, ax, ta, &qv);
+          else buf_printf(&qv, "sp_RbVal _t%d = sp_box_nil(); ", ta);
+          buf_printf(&qv, "sp_poly_queue_set_max_splat(_t%d, _t%d); })", tv, ta);
+        }
+        else {
+          for (int k = 0; k < argc; k++) poly_sync_arg_after_recv(c, argv[k], ta + k, &qv);
+          buf_printf(&qv, "sp_poly_queue_set_max_n(_t%d, %d, ", tv, argc);
+          if (!argc) buf_puts(&qv, "NULL");
+          else {
+            buf_puts(&qv, "(sp_RbVal[]){");
+            for (int k = 0; k < argc; k++) buf_printf(&qv, "%s_t%d", k ? ", " : "", ta + k);
+            buf_puts(&qv, "}");
+          }
+          buf_puts(&qv, "); })");
+        }
       }
       else {
         buf_printf(&qv, "sp_poly_queue_%s(", name);

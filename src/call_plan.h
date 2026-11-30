@@ -1351,6 +1351,8 @@ typedef enum {
   /* a String value-form mutator through the face table (emit_face_str_bang) */
   PB_FACE_STR_BANG,
   PB_IO_TIMEOUT,
+  /* SizedQueue#max= on a boxed Queue beside a program's own max= */
+  PB_QUEUE_SET_MAX,
   /* a boxed receiver's `each { }` beside a program's own each: the kinds
      PB_ENUM_PROC serves walk inline at the call (cplan_each_split) */
   PB_ENUM_INLINE,

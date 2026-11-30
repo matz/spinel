@@ -4670,6 +4670,8 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
       if ((sp_streq(name, "deq") && argc <= 1) || (sp_streq(name, "enq") && (argc == 1 || argc == 2)))
         { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
       if (sp_streq(name, "num_waiting") && argc == 0) { *out = an_poly_concrete(c, id, name, TY_INT); return 1; }
+      if (sp_streq(name, "max=") && (argc == 1 || !nt_argv_has_splat(nt, argv, argc)))
+        { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
       /* and the Mutex's, where no user class owns the name: lock and unlock
          answer the mutex, try_lock and locked? a truth */
       if (argc == 0 && !an_user_poly_arm(c, name, argc)) {

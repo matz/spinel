@@ -12736,6 +12736,27 @@ static sp_queue *sp_poly_as_queue(sp_RbVal v, const char *name) {
 static sp_RbVal sp_poly_queue_num_waiting(sp_RbVal v) { return sp_box_int(sp_Queue_num_waiting(sp_poly_as_queue(v, "num_waiting"))); }
 static sp_RbVal sp_poly_queue_deq(sp_RbVal v) { return sp_Queue_pop(sp_poly_as_queue(v, "deq")); }
 static sp_RbVal sp_poly_queue_enq(sp_RbVal v, sp_RbVal x) { sp_Queue_push(sp_poly_as_queue(v, "enq"), x); return v; }
+/* SizedQueue#max= on a boxed value of n arguments: a plain Queue or another
+   value raises NoMethodError with the receiver and the arguments, before the
+   count and the size are checked */
+static sp_RbVal sp_poly_queue_set_max_n(sp_RbVal v, sp_int n, sp_RbVal *args) {
+  if (!(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_QUEUE && v.v.p && sp_Queue_max((sp_queue *)v.v.p) > 0))
+    sp_raise_nomethod(sp_nomethod_msg_args("max=", v, n, args));
+  if (n != 1) sp_raise_arity(n, 1, 1, NULL);
+  /* (read before the conversion: a to_int can grow a splatted Array and move args) */
+  sp_RbVal x = args[0]; SP_GC_ROOT_RBVAL(x);
+  sp_Queue_set_max((sp_queue *)v.v.p, sp_poly_arg_int_chk(x));
+  return x;
+}
+static sp_RbVal sp_poly_queue_set_max(sp_RbVal v, sp_RbVal x) { return sp_poly_queue_set_max_n(v, 1, &x); }
+/* max=(*a): the elements of the splatted value are the arguments (nil is
+   none, a value that is not an Array is one) */
+static sp_RbVal sp_poly_queue_set_max_splat(sp_RbVal v, sp_RbVal a) {
+  if (!(a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id))) a = sp_splat_to_array(a);
+  SP_GC_ROOT_RBVAL(a);
+  sp_PolyArray *xs = sp_poly_to_poly_array(a); SP_GC_ROOT(xs);
+  return sp_poly_queue_set_max_n(v, xs ? xs->len : 0, xs ? xs->data : NULL);
+}
 /* The Mutex names no other builtin has, on a boxed receiver: lock and
    unlock answer the receiver, the predicates their truth. */
 static sp_mutex *sp_poly_as_mutex(sp_RbVal v, const char *name) {

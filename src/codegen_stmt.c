@@ -17872,6 +17872,14 @@ void emit_boxed_writer_arms(Compiler *c, const char *base, const char *nm,
     else emit_boxed_text(c, at, src, b);
     buf_puts(b, ")); break;");
   }
+  /* and a SizedQueue its max=, beside a program's `attr_accessor :max`; a
+     plain Queue's NoMethodError carries the receiver and the value */
+  if (sp_streq(base, "max") && box_tv >= 0) {
+    buf_printf(b, " case SP_BUILTIN_QUEUE: (void)sp_poly_queue_set_max(_t%d, ", box_tv);
+    if (at == TY_POLY || at == TY_UNKNOWN) buf_puts(b, src);
+    else emit_boxed_text(c, at, src, b);
+    buf_puts(b, "); break;");
+  }
 }
 
 /* The statement that brings a synthesized singleton subclass into being --

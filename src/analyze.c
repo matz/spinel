@@ -40319,12 +40319,17 @@ static void nn_reset(void) {
   if (nn_ihash) for (int k = 0; k < nn_ihcap; k++) nn_ihash[k] = -1;
 }
 
+static int nn_alloc_cap = 0;
 static void nn_alloc(int cap) {
+  nn_cap = cap;
+  if (cap <= nn_alloc_cap && nn_flags) return;
+  int ncap = nn_alloc_cap ? nn_alloc_cap * 2 : cap;
+  while (ncap < cap) ncap *= 2;
+  nn_alloc_cap = ncap;
   free(nn_flags); free(nn_cand); free(nn_par); free(nn_ctx);
   free(nn_seq); free(nn_send); free(nn_ctxpar); free(nn_ctxdep); free(nn_stlist); free(nn_stidx);
   free(nn_loopout); free(nn_retry); free(nn_jump); free(nn_defbody); free(nn_frame);
-  size_t n = (size_t)cap + 1;
-  nn_cap = cap;
+  size_t n = (size_t)ncap + 1;
   nn_flags = malloc(n); nn_retry = malloc(n);
   nn_jump = malloc(n); nn_defbody = malloc(n); nn_frame = malloc(sizeof(int) * n);
   nn_cand = malloc(sizeof(int) * n); nn_par = malloc(sizeof(int) * n); nn_ctx = malloc(sizeof(int) * n);
@@ -40336,11 +40341,19 @@ static void nn_alloc(int cap) {
 /* The program's shape, which the facts' rounds share: parents, contexts,
    statement positions, loops, every occurrence of each local and ivar. */
 static int *nn_roots; static int nn_nroots, nn_croots;
-static int nn_struct_count = -1;
+static const Compiler *nn_struct_c;
+static const NodeTable *nn_struct_nt;
+static int nn_struct_count = -1, nn_struct_nclasses = -1, nn_struct_nscopes = -1;
+static unsigned nn_struct_ver, nn_struct_sgen, nn_struct_shape, nn_struct_sc_edit, nn_struct_lgen;
+static unsigned long nn_struct_edits;
 static void nn_structure(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (nn_cap != nt->count) nn_alloc(nt->count);
-  nn_struct_count = nt->count;
+  nn_struct_c = c; nn_struct_nt = nt;
+  nn_struct_count = nt->count; nn_struct_ver = nt->version; nn_struct_edits = nt->edits;
+  nn_struct_nclasses = c->nclasses; nn_struct_nscopes = c->nscopes;
+  nn_struct_sgen = comp_scope_index_gen(); nn_struct_shape = comp_class_shape_gen();
+  nn_struct_sc_edit = c->scope_edit_gen; nn_struct_lgen = comp_locals_gen();
   size_t n = (size_t)nn_cap + 1;
   memset(nn_retry, 0, n); memset(nn_jump, 0, n); memset(nn_defbody, 0, n);
   memset(nn_ctxdep, 0, sizeof(int) * n); memset(nn_seq, 0, sizeof(int) * n); memset(nn_send, 0, sizeof(int) * n);
@@ -40485,10 +40498,17 @@ static void nn_facts(Compiler *c) {
 }
 
 static void nn_compute_now(Compiler *c, int reuse) {
+  const NodeTable *nt = c->nt;
   nn_busy = 1;
   nn_done_epoch = nn_epoch;
   mtab_enter(c);   /* (whole-program facts) */
-  if (!reuse || nn_struct_count != c->nt->count) nn_structure(c);
+  int struct_ok = nn_struct_c == c && nn_struct_nt == nt &&
+                  nn_struct_count == nt->count && nn_struct_ver == nt->version &&
+                  nn_struct_edits == nt->edits && nn_struct_nclasses == c->nclasses &&
+                  nn_struct_nscopes == c->nscopes && nn_struct_sgen == comp_scope_index_gen() &&
+                  nn_struct_shape == comp_class_shape_gen() && nn_struct_sc_edit == c->scope_edit_gen &&
+                  nn_struct_lgen == comp_locals_gen();
+  if (!(reuse && nn_struct_count == nt->count) && !struct_ok) nn_structure(c);
   nn_facts(c);
   mtab_leave(c);
   nn_busy = 0;

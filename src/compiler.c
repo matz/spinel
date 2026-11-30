@@ -6157,7 +6157,10 @@ void scope_locals_appended(Scope *s) {
   if (s->nlocals * 4 > s->lidx_cap) { free(s->lidx); s->lidx = NULL; s->lidx_cap = 0; }
   else scope_lidx_add(s, s->nlocals - 1);
 }
+static unsigned g_locals_gen = 0;
+unsigned comp_locals_gen(void) { return g_locals_gen; }
 void scope_locals_removed(Scope *s) {
+  g_locals_gen++;
   free(s->lidx); s->lidx = NULL; s->lidx_cap = 0;
 }
 
@@ -6236,6 +6239,7 @@ LocalVar *scope_local_intern(Scope *s, const char *name) {
     s->clocals = s->clocals ? s->clocals * 2 : 8;
     s->locals = realloc(s->locals, sizeof(LocalVar) * (size_t)s->clocals);
   }
+  g_locals_gen++;
   lv = &s->locals[s->nlocals++];
   memset(lv, 0, sizeof *lv);
   lv->name = strdup(name);

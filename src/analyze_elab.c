@@ -140,8 +140,16 @@ typedef struct LrSlot { const char *name; int first, next, points, other; LoadPo
 typedef struct LrSlotPoint { int region, sure, any, next; } LrSlotPoint;
 
 /* How deep lr_body_defines follows the calls of the methods it reads, one
-   name to the next, before it answers that they may define */
-#define LR_DEFINES_DEPTH 64
+   name to the next, before it answers that they may define. A def is on
+   the stack once for each memo key (a cycle answers its guess), so this
+   only bounds the stack: a program with packages (date, digest, time)
+   runs past 64 names from one class-body call, all of which the record
+   can read */
+#define LR_DEFINES_DEPTH 256
+/* ...and how deep lr_node_defines goes into the nodes of all the bodies it
+   is reading at once, before it answers that they may define: the C stack
+   a deep chain of deeply nested bodies takes is bounded by this one */
+#define LR_NODES_DEPTH 8192
 
 struct LoadRecord {
   LrStmt *st; int nst, cst;  /* the walked statements, in the order they run: seq is the index */
@@ -217,6 +225,7 @@ struct LoadRecord {
   /* ...while it is asked (anon_busy), the memo answers stored (lr_version
      on an lr_key_memo key), which it takes back where they may rest on
      its guess */
+  int nodes_depth;   /* lr_node_defines frames on the C stack (LR_NODES_DEPTH) */
   unsigned char anon_busy, anon_guess;   /* (anon_guess: what the cycle is asked as) */
   /* ...and the defs lr_body_defines is asking (dask, ndask), each with its
      key, the guess an ask of it while it is asked answers (g), the lowest
@@ -5029,7 +5038,17 @@ static int lr_block_passed_on(Compiler *c, int n) {
    or has reached (lr_body_followed). While the record watches a name
    (LoadRecord.watch, lr_between_redefines), a def of it, or an alias that
    makes it, defines where the record otherwise follows the def */
+static int lr_node_defines_at(Compiler *c, int n, int direct, int depth);
 static int lr_node_defines(Compiler *c, int n, int direct, int depth) {
+  LoadRecord *r = c->lrec;
+  if (n < 0) return 0;
+  if (r->nodes_depth >= LR_NODES_DEPTH) return LR_OPAQUE_DEFINES;
+  r->nodes_depth++;
+  int o = lr_node_defines_at(c, n, direct, depth);
+  r->nodes_depth--;
+  return o;
+}
+static int lr_node_defines_at(Compiler *c, int n, int direct, int depth) {
   static const NodeKind kinds[] = {
     NK_DefNode, NK_AliasMethodNode, NK_AliasGlobalVariableNode, NK_UndefNode, NK_YieldNode,
     NK_SuperNode, NK_ForwardingSuperNode, NK_ForwardingArgumentsNode, NK_GlobalVariableWriteNode,

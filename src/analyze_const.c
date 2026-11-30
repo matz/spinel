@@ -285,8 +285,7 @@ static const char *cw_read_name(const NodeTable *nt, int id) {
       return nt_const_key_or_name(nt, id);   /* (const_key_at) */
     case NK_CallNode: {
       const char *cn = nt_str(nt, id, "name");
-      int a = nt_ref(nt, id, "arguments"), an = 0;
-      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+      int an; const int *av = nt_call_args(nt, id, &an);
       if (!cn || !is_const_query_name(cn) || an < 1) return NULL;
       NodeKind ak = nt_kind(nt, av[0]);
       return ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;

@@ -3016,8 +3016,7 @@ int comp_arysub_kernel_array(Compiler *c, int id) {
   const char *n = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
   if (!n || !sp_streq(n, "Array") || nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0 ||
       call_target(c, id, -1, n, CT_TOP, NULL) >= 0) return -1;
-  int args = nt_ref(nt, id, "arguments"), an = 0;
-  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(nt, id, &an);
   if (an != 1 || nt_kind(nt, av[0]) == NK_SplatNode) return -1;
   return av[0];
 }
@@ -3264,8 +3263,7 @@ int comp_sg_const_candidates(Compiler *c, int class_id, const char *base, int *o
     if (recv < 0) continue;
     const char *rn = nt_str(nt, recv, "name");
     if (!rn || !sp_streq(rn, cls_name)) continue;
-    int args = nt_ref(nt, id, "arguments");
-    int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    int an; const int *av = nt_call_args(nt, id, &an);
     if (an != 1) return -1;
     NodeKind vk = nt_kind(nt, av[0]);
     if (vk != NK_ConstantReadNode && vk != NK_ConstantPathNode) return -1;
@@ -4812,8 +4810,7 @@ static int cv_self_value(const NodeTable *nt, const unsigned char *nonval, int n
   return 0;
 }
 static void cv_nonval_args(const NodeTable *nt, unsigned char *nonval, int call) {
-  int args = nt_ref(nt, call, "arguments"), an = 0;
-  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(nt, call, &an);
   for (int a = 0; a < an; a++) nonval[av[a]] = 1;
 }
 /* A call with no receiver in a class or module body, made on the class as
@@ -4922,8 +4919,7 @@ static int cv_class_read_plain(Compiler *c, const int *par, int n) {
 /* The name a send / public_send / __send__ call (n) is handed as a literal
    Symbol or String first argument, or NULL when it is computed. */
 static const char *cv_send_literal_name(const NodeTable *nt, int n) {
-  int args = nt_ref(nt, n, "arguments"), an = 0;
-  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(nt, n, &an);
   if (an < 1) return NULL;
   if (nt_kind(nt, av[0]) == NK_SymbolNode) return nt_str(nt, av[0], "value");
   if (nt_kind(nt, av[0]) == NK_StringNode) return nt_str(nt, av[0], "content");
@@ -5867,8 +5863,7 @@ static int bare_gets_scan(const Compiler *c, const NodeTable *nt) {
     }
     else if (ty_k == NK_CallNode) {
       const char *cn = nt_str(nt, i, "name");
-      int ac = 0, args = nt_ref(nt, i, "arguments");
-      const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
+      int ac; const int *av = nt_call_args(nt, i, &ac);
       int splats_only = 1;
       for (int k = 0; k < ac; k++)
         if (nt_kind(nt, av[k]) != NK_SplatNode) splats_only = 0;
@@ -6441,8 +6436,7 @@ int comp_zsuper_plain_params(Compiler *c, const Scope *s, int *out, int cap) {
 int comp_super_plain_argc(Compiler *c, int id, const Scope *s) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) == NK_ForwardingSuperNode) return comp_zsuper_plain_params(c, s, NULL, 0);
-  int sa = nt_ref(nt, id, "arguments"), n = 0;
-  const int *av = sa >= 0 ? nt_arr(nt, sa, "arguments", &n) : NULL;
+  int n; const int *av = nt_call_args(nt, id, &n);
   for (int i = 0; i < n; i++) {
     NodeKind k = nt_kind(nt, av[i]);
     if (k == NK_SplatNode || k == NK_ForwardingArgumentsNode || k == NK_KeywordHashNode || k == NK_BlockArgumentNode)
@@ -6915,7 +6909,7 @@ int allocate_on_own_class(Compiler *c, int id) {
   if (id < 0 || nt_kind(nt, id) != NK_CallNode) return -1;
   const char *nm = nt_str(nt, id, "name");
   if (!nm || !is_allocate_name(nm) || nt_ref(nt, id, "block") >= 0) return -1;
-  int an = 0; nt_arr(nt, nt_ref(nt, id, "arguments"), "arguments", &an);
+  int an = 0; nt_call_args(nt, id, &an);
   if (an) return -1;
   Scope *s = comp_scope_of(c, id);
   int cid = s ? s->class_id : -1;

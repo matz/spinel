@@ -1939,8 +1939,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b);
    refuses as before. */
 static int emit_next_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  int nargs = nt_ref(nt, id, "arguments");
-  int nvc = 0; const int *nv = nargs >= 0 ? nt_arr(nt, nargs, "arguments", &nvc) : NULL;
+  int nvc; const int *nv = nt_call_args(nt, id, &nvc);
   if (!next_is_block_value(c, id)) {
     buf_puts(b, "({\n");
     emit_stmt(c, id, b, g_indent + 1);
@@ -4331,8 +4330,7 @@ static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         /* a reflective `instance_variable_set(:@x, v)` writes it too */
         if (kt_k == NK_CallNode && inm && nt_str(nt, kk, "name") &&
             sp_streq(nt_str(nt, kk, "name"), "instance_variable_set")) {
-          int sa = nt_ref(nt, kk, "arguments"), san = 0;
-          const int *sav = sa >= 0 ? nt_arr(nt, sa, "arguments", &san) : NULL;
+          int san; const int *sav = nt_call_args(nt, kk, &san);
           const char *sn = NULL;
           if (san == 2 && nt_kind(nt, sav[0]) == NK_SymbolNode) sn = nt_str(nt, sav[0], "value");
           else if (san == 2 && nt_kind(nt, sav[0]) == NK_StringNode) sn = nt_str(nt, sav[0], "content");
@@ -7000,8 +6998,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
   if (ty_k == NK_YieldNode) {
     /* Lowered self-recursive yield method: `yield` calls the synthetic __yblk__ proc. */
     if (g_current_scope_is_lowered) {
-      int yargs = nt_ref(nt, id, "arguments");
-      int yargc = 0; const int *yargv = yargs >= 0 ? nt_arr(nt, yargs, "arguments", &yargc) : NULL;
+      int yargc; const int *yargv = nt_call_args(nt, id, &yargc);
       /* The __yblk__ proc publishes its result through the universal boxed
          return channel (_sp_proc_poly_ret); call it for effect, then take the
          raw carrier bits from the slot (v.i aliases the pointer/int value),
@@ -7425,8 +7422,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
      being effect-free simple reads; anything else keeps the clean reject. */
   if (ty_k == NK_IndexOperatorWriteNode) {
     int ir = nt_ref(nt, id, "receiver");
-    int ia = nt_ref(nt, id, "arguments");
-    int iac = 0; const int *iav = ia >= 0 ? nt_arr(nt, ia, "arguments", &iac) : NULL;
+    int iac; const int *iav = nt_call_args(nt, id, &iac);
     if (ir >= 0 && iac == 1) {
       /* A variable or a literal can simply be re-emitted for the read-back; a
          method-call receiver or key cannot, because CRuby evaluates each once

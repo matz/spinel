@@ -689,8 +689,7 @@ static int fill_value_fits(Compiler *c, int call, TyKind rt) {
     if (nx != TY_UNKNOWN) fv = fv == TY_UNKNOWN ? nx : ty_unify(fv, nx);
   }
   else {
-    int args = nt_ref(nt, call, "arguments");
-    int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    int an; const int *av = nt_call_args(nt, call, &an);
     if (an < 1) return 1;
     fv = infer_type(c, av[0]);
   }
@@ -844,8 +843,7 @@ static int res_body_ok(Compiler *c, int n, int parent, int top, const char *p0, 
     if (res_tail_has(tail, n)) return 1;
     if (parent < 0 || nt_kind(nt, parent) != NK_CallNode || nt_ref(nt, parent, "receiver") != n) return 0;
     const char *pn = nt_str(nt, parent, "name");
-    int pa = nt_ref(nt, parent, "arguments"), pac = 0;
-    const int *pav = pa >= 0 ? nt_arr(nt, pa, "arguments", &pac) : NULL;
+    int pac; const int *pav = nt_call_args(nt, parent, &pac);
     if (!pn || nt_ref(nt, parent, "block") >= 0) return 0;
     if (is_push_alias(pn)) return pac == 1 && nt_kind(nt, pav[0]) != NK_SplatNode;
     static const char *const reads[] = { "size", "length", "empty?", "any?", "include?", "first",
@@ -885,8 +883,7 @@ TyKind reduce_empty_seed_kind(Compiler *c, int id) {
      (as an Integer Range#sum seed is, infer_range_call), so the accumulator
      stays the boxed Array, and the seed takes no part in the fixpoint */
   if (g_promote_mode) return TY_POLY_ARRAY;
-  int args = nt_ref(nt, id, "arguments"), argc = 0;
-  const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
   int blk = nt_ref(nt, id, "block");
   if (argc != 1 || nt_kind(nt, argv[0]) != NK_ArrayNode || blk < 0 || nt_kind(nt, blk) != NK_BlockNode)
     return TY_POLY_ARRAY;
@@ -1447,8 +1444,7 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
    pinned to the instance's Array, as the emitter views it (#7449). The face
    pins one node, so it is the first such argument. */
 static int infer_arysub_arg_call(Compiler *c, int id, TyKind rt, TyKind *out) {
-  int args = nt_ref(c->nt, id, "arguments"), an = 0;
-  const int *av = args >= 0 ? nt_arr(c->nt, args, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(c->nt, id, &an);
   for (int i = 0; i < an; i++) {
     TyKind at = infer_type(c, av[i]);
     if (comp_ty_ary_root(c, at) < 0) continue;

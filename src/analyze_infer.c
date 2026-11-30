@@ -247,8 +247,7 @@ static struct { unsigned gen; long key; signed char val; } g_nmemo[SP_NMEMO_SZ];
    may be false (emit_nonblock_exc); only a literal true raises for certain. */
 static int an_nonblock_no_exception(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  int args = nt_ref(nt, id, "arguments");
-  int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(nt, id, &an);
   if (!av || an == 0) return 0;
   NodeKind lk = nt_kind(nt, av[an - 1]);
   if (lk != NK_KeywordHashNode) return 0;
@@ -416,8 +415,7 @@ int an_yield_site_builtin_answer(Compiler *c, int id, TyKind kind, TyKind *out) 
   c->bop_inf[id] = srow ? srow : rkeep;
   if (ft == TY_VOID) ft = TY_UNKNOWN;
   if (ft == TY_POLY) {
-    int an = nt_ref(nt, id, "arguments"), ac = 0;
-    const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+    int ac; const int *av = nt_call_args(nt, id, &ac);
     int poly_arg = 0;
     for (int k = 0; k < ac && av; k++)
       if (comp_ntype(c, av[k]) == TY_POLY) poly_arg = 1;
@@ -821,8 +819,7 @@ static HvSlot *hv_find(int kind, int owner, const char *name, int create) {
 static int hv_op_ok(const NodeTable *nt, int call) {
   const char *nm = nt_str(nt, call, "name");
   if (!nm) return 0;
-  int a = nt_ref(nt, call, "arguments");
-  int an = 0; const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(nt, call, &an);
   if (nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return 0;
   int blk = nt_ref(nt, call, "block");
   int has_blk = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode;
@@ -1435,9 +1432,7 @@ static int ivar_array_elems_int_returning_impl(Compiler *c, int cid, const char 
       if (!rn || !sp_streq(rn, ivname)) continue;
       Scope *s = comp_scope_of(c, id);
       if (!s || s->class_id != cid) continue;
-      int args = nt_ref(nt, id, "arguments");
-      int an = 0;
-      const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+      int an; const int *av = nt_call_args(nt, id, &an);
       if (an < 2) continue;
       int k = table_elem_int_returning(comp_ntype(c, av[1]));
       if (k == 0) return 0;
@@ -1491,9 +1486,7 @@ static int poly_double_index_int(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   if (!nm || !sp_streq(nm, "[]")) return 0;
-  int args = nt_ref(nt, id, "arguments");
-  int an = 0;
-  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(nt, id, &an);
   if (an != 1) return 0;
   NodeKind ak = nt_kind(nt, av[0]);
   if (ak == NK_RangeNode) return 0;   /* slice, not an element */
@@ -1503,9 +1496,7 @@ static int poly_double_index_int(Compiler *c, int id) {
   if (ik != NK_CallNode) return 0;
   const char *inm = nt_str(nt, inner, "name");
   if (!inm || !sp_streq(inm, "[]")) return 0;
-  int iargs = nt_ref(nt, inner, "arguments");
-  int ian = 0;
-  const int *iav = iargs >= 0 ? nt_arr(nt, iargs, "arguments", &ian) : NULL;
+  int ian; const int *iav = nt_call_args(nt, inner, &ian);
   if (ian != 1) return 0;
   (void)iav;
   int ivnode = nt_ref(nt, inner, "receiver");
@@ -1701,8 +1692,7 @@ static int an_own_row_read(Compiler *c, int n, const char *ivname, int depth) {
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, n, "name");
     int rcv = nt_ref(nt, n, "receiver");
-    int a = nt_ref(nt, n, "arguments"), an = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+    int an; const int *av = nt_call_args(nt, n, &an);
     if (!nm || !is_element_at_alias(nm) || rcv < 0 || an != 1 || nt_ref(nt, n, "block") >= 0 ||
         nt_kind(nt, rcv) != NK_InstanceVariableReadNode || an_reopen_owner(c, n, CORE_ARRAY) >= 0) return 0;
     const char *rn = nt_str(nt, rcv, "name");
@@ -1909,9 +1899,7 @@ static int ivar_array_elems_all_int_array_impl(Compiler *c, int cid, const char 
       if (!rn || !sp_streq(rn, ivname)) continue;
       Scope *s = comp_scope_of(c, id);
       if (!s || s->class_id != cid) continue;
-      int args = nt_ref(nt, id, "arguments");
-      int an = 0;
-      const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+      int an; const int *av = nt_call_args(nt, id, &an);
       if (is_store && an < 2) continue;
       /* `@t[a..b] = v` splices v's elements in: what it stores is no row */
       if (is_store && an == 2 && an_range_index(c, av[0])) return 0;
@@ -2063,9 +2051,7 @@ static int const_array_elems_all_int_array_impl(Compiler *c, const char *cname) 
       if (recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode) continue;
       const char *rn = nt_str(nt, recv, "name");
       if (!rn || !sp_streq(rn, cname)) continue;
-      int args = nt_ref(nt, id, "arguments");
-      int an = 0;
-      const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+      int an; const int *av = nt_call_args(nt, id, &an);
       if (an < 2) continue;
       TyKind vt = comp_ntype(c, av[1]);
       if (vt == TY_INT_ARRAY) { saw = 1; continue; }
@@ -2116,9 +2102,7 @@ static int const_poly_index_int_array(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   if (!nm || !sp_streq(nm, "[]")) return 0;
-  int args = nt_ref(nt, id, "arguments");
-  int an = 0;
-  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(nt, id, &an);
   if (an != 1) return 0;
   NodeKind ak = nt_kind(nt, av[0]);
   if (ak == NK_RangeNode) return 0;
@@ -2134,9 +2118,7 @@ static int poly_index_int_array(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   if (!nm || !sp_streq(nm, "[]")) return 0;
-  int args = nt_ref(nt, id, "arguments");
-  int an = 0;
-  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(nt, id, &an);
   if (an != 1) return 0;
   NodeKind ak = nt_kind(nt, av[0]);
   if (ak == NK_RangeNode) return 0;
@@ -2167,8 +2149,7 @@ static int infer_const_int_node(const NodeTable *nt, int id, long long *out) {
    timeout's node, or -1. */
 int an_queue_timeout_arg(const NodeTable *nt, int id) {
   const char *name = nt_str(nt, id, "name");
-  int ca = nt_ref(nt, id, "arguments"), argc = 0;
-  const int *argv = ca >= 0 ? nt_arr(nt, ca, "arguments", &argc) : NULL;
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
   if (!name || nt_argv_has_splat(nt, argv, argc)) return -1;
   int kwh = nt_argv_kwh(nt, argv, argc), n = 0;
   const int *el = kwh >= 0 ? nt_arr(nt, kwh, "elements", &n) : NULL;
@@ -3494,8 +3475,7 @@ void an_user_call_record(Compiler *c, int id, int mi, int via, int owner_ci) {
 static TyKind cmethod_setter_assign_ty(Compiler *c, int id, int mi) {
   if (!c->scopes[mi].is_cmethod || nt_ref(c->nt, id, "block") >= 0 ||
       !call_is_setter_assign(c->nt, id)) return TY_UNKNOWN;
-  int an = nt_ref(c->nt, id, "arguments"), ac = 0;
-  const int *av = an >= 0 ? nt_arr(c->nt, an, "arguments", &ac) : NULL;
+  int ac; const int *av = nt_call_args(c->nt, id, &ac);
   if (ac != 1 || nt_kind(c->nt, av[0]) == NK_SplatNode) return TY_UNKNOWN;
   TyKind rk = infer_type(c, av[0]);
   if (rk == TY_STRBUF) rk = TY_STRING;
@@ -3619,8 +3599,7 @@ const BuiltinOp *an_bop_find_arg(Compiler *c, int id, TyKind rt, const char *nam
    --plan-check asks it for a call emitted once per site of a yield (the
    receiver typed per site), whose recorded row is the last site's. */
 const BuiltinOp *an_bop_row_for_kind(Compiler *c, int id, TyKind rt) {
-  int an = nt_ref(c->nt, id, "arguments"), argc = 0;
-  const int *argv = an >= 0 ? nt_arr(c->nt, an, "arguments", &argc) : NULL;
+  int argc; const int *argv = nt_call_args(c->nt, id, &argc);
   AnBopArgs a = { c, argv };
   const BuiltinOp *op = bop_find_stage(bop_family_of(rt), nt_str(c->nt, id, "name"), argc,
                                        nt_ref(c->nt, id, "block") >= 0, nt_argv_has_splat(c->nt, argv, argc),
@@ -3701,8 +3680,7 @@ static int an_int_nil_sensitive_static(Compiler *c) {
   { static const char *const folds[] = { "reduce", "inject", NULL };
     for (int k = 0; folds[k]; k++)
       for (int cl = an_calls_named_first(c, folds[k]); cl >= 0; cl = an_calls_named_next(cl)) {
-        int an = nt_ref(nt, cl, "arguments"), n = 0;
-        const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
+        int n; const int *av = nt_call_args(nt, cl, &n);
         for (int j = 0; av && j < n; j++)
           if (nt_kind(nt, av[j]) == NK_SymbolNode && is_bit_op_name(nt_str(nt, av[j], "value"))) return 1;
       }
@@ -3748,8 +3726,7 @@ static int an_int_nil_sensitive_use(Compiler *c) {
     for (int cl = an_calls_named_first(c, names[k]); cl >= 0; cl = an_calls_named_next(cl)) {
       int r = nt_ref(nt, cl, "receiver");
       if (r < 0) continue;
-      int an = nt_ref(nt, cl, "arguments"), n = 0;
-      const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
+      int n; const int *av = nt_call_args(nt, cl, &n);
       int hit;
       if (k <= 2) hit = n == 1 && comp_ntype(c, r) == TY_INT;
       else if (k == 3) hit = n >= 1 && comp_ntype(c, r) == TY_INT;
@@ -6070,8 +6047,7 @@ static int infer_int_float_recv_call(Compiler *c, int id, const NodeTable *nt, c
   if (recv >= 0 && rt == TY_FLOAT && sp_streq(name, "step") && nt_ref(nt, id, "block") >= 0) { *out = TY_FLOAT; return 1; }
   if (recv >= 0 && rt == TY_BIGINT && sp_streq(name, "step") && nt_ref(nt, id, "block") >= 0) { *out = TY_BIGINT; return 1; }   /* #4779 */
   if (recv >= 0 && ty_is_numeric(rt) && sp_streq(name, "step") && nt_ref(nt, id, "block") < 0) {
-    int args = nt_ref(nt, id, "arguments");
-    int sc = 0; const int *sv = args >= 0 ? nt_arr(nt, args, "arguments", &sc) : NULL;
+    int sc; const int *sv = nt_call_args(nt, id, &sc);
     int isf = (rt == TY_FLOAT) || (sc >= 1 && infer_type(c, sv[0]) == TY_FLOAT) ||
               (sc >= 2 && infer_type(c, sv[1]) == TY_FLOAT);
     /* a Bignum limit or step walks the sequence boxed (#3006) */
@@ -8043,8 +8019,7 @@ static int infer_indexed_each_terminal(Compiler *c, int id, const NodeTable *nt,
     if (ty_is_array(chain_at)) {
       TyKind elem = ty_array_elem(chain_at);
       if (is_reduce_alias(name)) {
-        int args = nt_ref(nt, id, "arguments");
-        int argc = 0; const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+        int argc; const int *argv = nt_call_args(nt, id, &argc);
         TyKind acc = (argc > 0 && argv) ? infer_type(c, argv[0]) : elem;
         if (acc == TY_NIL) acc = TY_POLY;   /* a nil seed: boxed, as infer_array_reduce's */
         /* an empty `{}` seed is a general boxed-key/value hash builder, like
@@ -8725,8 +8700,7 @@ static int infer_block_kernel_call(Compiler *c, int id, const NodeTable *nt, con
         if (bn > 0) result = infer_type(c, bb[bn - 1]);
       }
       const char *tag = NULL;
-      int targ = nt_ref(nt, id, "arguments");
-      int tac = 0; const int *tav = targ >= 0 ? nt_arr(nt, targ, "arguments", &tac) : NULL;
+      int tac; const int *tav = nt_call_args(nt, id, &tac);
       if (tac >= 1 && nt_type(nt, tav[0])) {
         if (nt_kind(nt, tav[0]) == NK_SymbolNode) tag = nt_str(nt, tav[0], "value");
         else if (nt_kind(nt, tav[0]) == NK_StringNode) tag = nt_str(nt, tav[0], "unescaped");
@@ -9374,8 +9348,7 @@ static int infer_promote_reducer(Compiler *c, int id, TyKind rt, TyKind *out) {
   const char *name = nt_str(nt, id, "name");
   if (!name || nt_ref(nt, id, "block") >= 0) return 0;
   int recv = nt_ref(nt, id, "receiver");
-  int args = nt_ref(nt, id, "arguments"), argc = 0;
-  const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
   int is_mul = 0, seed = -1;
   /* a Range's count / size: 2**63 + 1 for (-2**63..0) */
   if (rt == TY_RANGE && argc == 0 && (sp_streq(name, "count") || sp_streq(name, "size"))) {
@@ -10965,8 +10938,7 @@ static int yield_uses(Compiler *c, int y) {
     NT_FOREACH_KIND(nt, NK_RescueModifierNode, w)
       yu_collect(nt, nt_ref(nt, w, "expression"), w, YU_FRAME);
     NT_FOREACH_KIND(nt, NK_ReturnNode, w) {
-      int an = nt_ref(nt, w, "arguments");
-      int ac = 0; const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+      int ac; const int *av = nt_call_args(nt, w, &ac);
       if (ac == 1) yu_collect(nt, av[0], w, YU_RETURN);
     }
     NT_FOREACH_KIND(nt, NK_BeginNode, w) {
@@ -12996,8 +12968,7 @@ TyKind infer_uncached(Compiler *c, int id) {
     /* `next v` produces the BLOCK's value: its type is v's type (nil when
        bare). Leaving it untyped made a yield whose block ends in `next v`
        infer nil, so the delivered value was discarded at the call site. */
-    int nargs = nt_ref(nt, id, "arguments");
-    int nvc = 0; const int *nv = nargs >= 0 ? nt_arr(nt, nargs, "arguments", &nvc) : NULL;
+    int nvc; const int *nv = nt_call_args(nt, id, &nvc);
     if (nvc > 0) {
       NodeKind ak = nt_kind(nt, nv[0]);
       /* `next *x` delivers the splat-built ARRAY (the SplatNode arm above
@@ -13383,8 +13354,7 @@ int an_rat_operand(Compiler *c, int n, int infer) {
    every Integer local is boxed, so there only a Rational one does. */
 int an_step_rat_bound(Compiler *c, int id, int infer) {
   const NodeTable *nt = c->nt;
-  int args = nt_ref(nt, id, "arguments");
-  int sc = 0; const int *sv = args >= 0 ? nt_arr(nt, args, "arguments", &sc) : NULL;
+  int sc; const int *sv = nt_call_args(nt, id, &sc);
   if (sc < 1 || sc > 2 || nt_kind(nt, sv[0]) == NK_NilNode) return 0;
   int bn = nt_ref(nt, id, "block");
   int blk = bn >= 0 && nt_kind(nt, bn) == NK_BlockNode;
@@ -13407,8 +13377,7 @@ int an_step_rat_bound(Compiler *c, int id, int infer) {
    its Enumerator. */
 int an_range_step_rat(Compiler *c, int id, int infer) {
   const NodeTable *nt = c->nt;
-  int args = nt_ref(nt, id, "arguments");
-  int sc = 0; const int *sv = args >= 0 ? nt_arr(nt, args, "arguments", &sc) : NULL;
+  int sc; const int *sv = nt_call_args(nt, id, &sc);
   if (sc != 1 || !an_rat_operand(c, sv[0], infer)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || range_lit_endless(c, recv)) return 0;
@@ -13449,8 +13418,7 @@ static int an_rat_arith(Compiler *c, int n, int depth) {
   const char *nm = nt_str(nt, n, "name");
   int recv = nt_ref(nt, n, "receiver");
   if (!nm || recv < 0 || nt_ref(nt, n, "block") >= 0) return 0;
-  int args = nt_ref(nt, n, "arguments");
-  int ac = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
+  int ac; const int *av = nt_call_args(nt, n, &ac);
   /* (the operands are asked first: the program's own operator is looked
      up only for arithmetic that would otherwise be a Rational's) */
   if (sp_streq(nm, "-@") || sp_streq(nm, "+@"))

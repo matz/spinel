@@ -560,8 +560,7 @@ int poll_pure_iter(Compiler *c, int id) {
     if (!poll_pure_node(c, lo, 0, 0) || !poll_pure_node(c, hi, 0, 0)) return 0;
   }
   else if (is_each || !poll_scalar_ty(comp_ntype_settled(c, r)) || comp_ntype_settled(c, r) == TY_BOOL || !poll_pure_node(c, r, 0, 0)) return 0;
-  int args = nt_ref(nt, id, "arguments"), an = 0;
-  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(nt, id, &an);
   for (int i = 0; i < an; i++) {
     NodeKind ak = nt_kind(nt, av[i]);
     if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) return 0;
@@ -1646,8 +1645,7 @@ int index_sum_lit(Compiler *c, int node, long long *lit) {
   if (node < 0 || nt_kind(nt, node) != NK_CallNode || nt_ref(nt, node, "receiver") < 0 ||
       nt_ref(nt, node, "block") >= 0) return 0;
   const char *nm = nt_str(nt, node, "name");
-  int a = nt_ref(nt, node, "arguments"), ac = 0;
-  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
+  int ac; const int *av = nt_call_args(nt, node, &ac);
   if (!nm || !is_add_sub(nm) || ac != 1 || nt_kind(nt, av[0]) != NK_IntegerNode ||
       nt_str(nt, av[0], "bigval")) return 0;
   long long v = nt_int(nt, av[0], "value", 0);
@@ -2692,8 +2690,8 @@ static void emit_boxed_strbuf(Compiler *c, int node, TyKind t, const Repr *rp, B
     /* a `next s` tail is its value's */
     int vn = node, na = 0;
     if (nt_kind(c->nt, node) == NK_NextNode && nt_ref(c->nt, node, "arguments") >= 0 &&
-        nt_arr(c->nt, nt_ref(c->nt, node, "arguments"), "arguments", &na) && na == 1)
-      vn = nt_arr(c->nt, nt_ref(c->nt, node, "arguments"), "arguments", &na)[0];
+        nt_call_args(c->nt, node, &na) && na == 1)
+      vn = nt_call_args(c->nt, node, &na)[0];
     if (strbuf_var_handle(c, vn, &vref)) {
       str_box_handle(b, vref.p);
       free(vref.p);
@@ -2949,8 +2947,7 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
      emit_boxed, unlike the expr-position YieldNode emitter, is now reached for
      a lowered yield tail once every proc returns through the boxed channel. */
   if (yield_runs && g_current_scope_is_lowered) {
-    int yargs = nt_ref(c->nt, node, "arguments");
-    int yargc = 0; const int *yargv = yargs >= 0 ? nt_arr(c->nt, yargs, "arguments", &yargc) : NULL;
+    int yargc; const int *yargv = nt_call_args(c->nt, node, &yargc);
     buf_puts(b, "((void)");
     { Buf rb; memset(&rb, 0, sizeof rb); emit_yblk_ref(&rb);
       emit_proc_yield(c, rb.p ? rb.p : "NULL", yargc, yargv, b); free(rb.p); }
@@ -3496,7 +3493,7 @@ void emit_boxed(Compiler *c, int node, Buf *b) {
      tail) boxes v as a next does (emit_boxed_next_value) */
   if (node >= 0 && nt_kind(c->nt, node) == NK_NextNode && nt_ref(c->nt, node, "arguments") >= 0) {
     int na = 0;
-    const int *av = nt_arr(c->nt, nt_ref(c->nt, node, "arguments"), "arguments", &na);
+    const int *av = nt_call_args(c->nt, node, &na);
     TyKind at = na == 1 ? comp_ntype(c, av[0]) : TY_UNKNOWN;
     if ((at == TY_STRING || at == TY_STRBUF) && strbuf_value_carries(c, av[0])) {
       emit_boxed_next_value(c, av[0], b);
@@ -9602,8 +9599,7 @@ static int gen_yields_multi(const Compiler *c, int id, const char *yname) {
     if (nm && sp_streq(nm, "yield") && rcv >= 0 &&
         nt_kind(nt, rcv) == NK_LocalVariableReadNode &&
         nt_str(nt, rcv, "name") && sp_streq(nt_str(nt, rcv, "name"), yname)) {
-      int ar = nt_ref(nt, id, "arguments");
-      int ac = 0; const int *av = ar >= 0 ? nt_arr(nt, ar, "arguments", &ac) : NULL;
+      int ac; const int *av = nt_call_args(nt, id, &ac);
       if (ac != 1) return 1;
       if (ac == 1 && nt_kind(nt, av[0]) == NK_SplatNode) return 1;
     }
@@ -11492,8 +11488,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
       NodeKind tk = nt_kind(nt, bb[bn - 1]);
       if (tk == NK_ReturnNode) {
         tail_is_return = 1;
-        int rargs = nt_ref(nt, bb[bn - 1], "arguments");
-        int ran = 0; const int *rav = rargs >= 0 ? nt_arr(nt, rargs, "arguments", &ran) : NULL;
+        int ran; const int *rav = nt_call_args(nt, bb[bn - 1], &ran);
         if (ran == 1) tail_ret_arg = rav[0];
       }
       ret = repr_of(c, tail_ret_arg >= 0 ? tail_ret_arg : bb[bn - 1]).as_ty;
@@ -17097,8 +17092,7 @@ int emit_super_gathered_args(Compiler *c, int id, Scope *s, int nread, Buf *b) {
     ct = zsuper_gather(c, s, kwpos, b);
   }
   else {
-    int sa = nt_ref(nt, id, "arguments"), n = 0;
-    const int *av = sa >= 0 ? nt_arr(nt, sa, "arguments", &n) : NULL;
+    int n; const int *av = nt_call_args(nt, id, &n);
     ct = ++g_tmp;
     buf_printf(b, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", ct, ct);
     for (int i = 0; i < n; i++) {
@@ -17702,8 +17696,7 @@ static int emit_super_object_builtin(Compiler *c, int id, Scope *s, const char *
     Buf kb; memset(&kb, 0, sizeof kb);
     if (nt_kind(c->nt, id) == NK_ForwardingSuperNode) emit_boxed_fwd_param(c, s, 0, &kb);
     else {
-      int sa = nt_ref(c->nt, id, "arguments"), n = 0;
-      const int *av = nt_arr(c->nt, sa, "arguments", &n);
+      int n; const int *av = nt_call_args(c->nt, id, &n);
       emit_boxed(c, av[0], &kb);
     }
     int tk = ++g_tmp;
@@ -18215,8 +18208,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
      constructor, as its in-place twin on self, or its binding on self */
   if (mi < 0 && (barm == BSUP_NATIVE_CTOR || barm == BSUP_NATIVE)) {
     int root = c->classes[s->class_id].nsub_root - 1;
-    int sa = nt_ref(c->nt, id, "arguments"), sac = 0;
-    const int *sav = sa >= 0 ? nt_arr(c->nt, sa, "arguments", &sac) : NULL;
+    int sac; const int *sav = nt_call_args(c->nt, id, &sac);
     if (barm == BSUP_NATIVE_CTOR) {
       const char *sv = g_native_into;
       g_native_into = g_self;
@@ -20682,8 +20674,7 @@ static int why_pushed_object(Compiler *c, int lit) {
     if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) continue;
     const char *rn = nt_str(nt, recv, "name");
     if (!rn || !sp_streq(rn, nm) || comp_scope_of(c, recv) != ws) continue;
-    int args = nt_ref(nt, id, "arguments");
-    int n = 0; const int *a = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
+    int n; const int *a = nt_call_args(nt, id, &n);
     if (a && n >= 1 && ty_is_object(comp_ntype_settled(c, a[0]))) return ty_object_class(comp_ntype_settled(c, a[0]));
   }
   return -1;
@@ -22215,8 +22206,7 @@ const char *define_method_param_body_refusal(Compiler *c, int id) {
   if (nt_int(nt, id, "dyn_arm", 0)) return NULL;
   Scope *sc = comp_scope_of(c, id);
   if (!sc || sc->def_node < 0 || !sc->reachable) return NULL;
-  int args = nt_ref(nt, id, "arguments"), an = 0;
-  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(nt, id, &an);
   int blk = nt_ref(nt, id, "block"), src = -1;
   if (an == 2 && blk < 0) src = av[1];
   else if (an == 1 && blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) src = nt_ref(nt, blk, "expression");
@@ -22308,8 +22298,7 @@ static int range_rat_walk_dyn_def(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_CallNode, k) {
     const char *cn = nt_str(nt, k, "name");
     if (!cn || nt_int(nt, k, "node_bi", 0) || !(sp_streq(cn, "define_method") || sp_streq(cn, "alias_method"))) continue;
-    int args = nt_ref(nt, k, "arguments");
-    int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    int an; const int *av = nt_call_args(nt, k, &an);
     NodeKind ak = an > 0 ? nt_kind(nt, av[0]) : NK_NONE;
     if (ak != NK_SymbolNode && ak != NK_StringNode) return 1;
   }

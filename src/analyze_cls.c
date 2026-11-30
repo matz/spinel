@@ -1543,8 +1543,7 @@ static void cf_target_write(CF *f, int t, int val) {
   int argv[33], argc = 0;
   if (r < 0) return;
   if (nt_kind(nt, t) == NK_IndexTargetNode) {
-    int a = nt_ref(nt, t, "arguments"), an = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+    int an; const int *av = nt_call_args(nt, t, &an);
     for (int i = 0; i < an && argc < 32; i++) argv[argc++] = av[i];
     nm = "[]=";
   }
@@ -2793,8 +2792,7 @@ static void cf_struct_aset(CF *f, int x, const int *argv) {
 static void cf_native_runtime_value(CF *f, int v) {
   if (!f->directed || f->rtc < 0) { cf_all(f, v); return; }
   if (v >= 0 && v < f->nnodes && nt_kind(f->nt, v) == NK_CallNode) {
-    int a = nt_ref(f->nt, v, "arguments"), an = 0;
-    const int *av = a >= 0 ? nt_arr(f->nt, a, "arguments", &an) : NULL;
+    int an; const int *av = nt_call_args(f->nt, v, &an);
     for (int i = 0; i < an; i++) {
       NodeKind k = nt_kind(f->nt, av[i]);
       cf_escape(f, k == NK_SplatNode ? nt_ref(f->nt, av[i], "expression") : av[i]);
@@ -3559,8 +3557,7 @@ static int cf_enum_copy_bind(CF *f, int mi) {
   int d = c->scopes[mi].def_node;
   int site = d >= 0 ? (int)nt_int(nt, d, "enum_site", -1) : -1;
   if (site < 0 || site >= f->nnodes || nt_kind(nt, site) != NK_CallNode) return 0;
-  int a = nt_ref(nt, site, "arguments"), an = 0;
-  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(nt, site, &an);
   if (nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) return 0;
   int r = nt_ref(nt, site, "receiver");
   if (r < 0) r = cf_self_recv(f, site, cf_scope_of(f, site), nt_str(nt, site, "name"));
@@ -4109,8 +4106,7 @@ static void cf_call_write(CF *f, int v) {
   if (r < 0) { cf_all(f, v); return; }
   int argv[33], argc = 0;
   if (k == NK_IndexAndWriteNode || k == NK_IndexOrWriteNode || k == NK_IndexOperatorWriteNode) {
-    int a = nt_ref(nt, v, "arguments"), an = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+    int an; const int *av = nt_call_args(nt, v, &an);
     for (int i = 0; i < an && argc < 32; i++) argv[argc++] = av[i];
     int pidx = cf_set_of(f, r);
     if (pidx == CF_ALL) cf_call_any(f, v, "[]", argv, argc, -1);
@@ -4849,8 +4845,7 @@ static const char *cf_ivar_lit(CF *f, int call) {
   const NodeTable *nt = f->nt;
   const char *cn = nt_str(nt, call, "name");
   int want = cn && sp_streq(cn, "instance_variable_set") ? 2 : cn && sp_streq(cn, "instance_variable_get") ? 1 : 0;
-  int a = nt_ref(nt, call, "arguments"), n = 0;
-  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &n) : NULL;
+  int n; const int *av = nt_call_args(nt, call, &n);
   if (!want || n != want || nt_ref(nt, call, "block") >= 0) return NULL;
   for (int i = 0; i < n; i++) {
     NodeKind ak = nt_kind(nt, av[i]);
@@ -4887,8 +4882,7 @@ static void cf_collect_dyn(CF *f) {
     }
     /* (a send of one of them is no literal call of it) */
     if (sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send")) {
-      int a1 = nt_ref(nt, id, "arguments"), n1 = 0;
-      const int *v1 = a1 >= 0 ? nt_arr(nt, a1, "arguments", &n1) : NULL;
+      int n1; const int *v1 = nt_call_args(nt, id, &n1);
       NodeKind k1 = n1 > 0 ? nt_kind(nt, v1[0]) : NK_NilNode;
       const char *sn = k1 == NK_SymbolNode ? nt_str(nt, v1[0], "value") : k1 == NK_StringNode ? nt_str(nt, v1[0], "content") : NULL;
       if (sn && (sp_streq(sn, "instance_variable_set") || sp_streq(sn, "instance_variable_get") || sp_streq(sn, "remove_instance_variable"))) f->all_ivars = 1;
@@ -4912,8 +4906,7 @@ static void cf_collect_dyn(CF *f) {
     /* `inject(:m)`, `inject(init, :m)` and `each_with_object(x, &:m)` call m
        with arguments the pass does not see: m takes any class */
     {
-      int a0 = nt_ref(nt, id, "arguments"), n0 = 0;
-      const int *v0 = a0 >= 0 ? nt_arr(nt, a0, "arguments", &n0) : NULL;
+      int n0; const int *v0 = nt_call_args(nt, id, &n0);
       int by_sym = sp_streq(cn, "inject") || sp_streq(cn, "reduce");
       for (int i = 0; by_sym && i < n0; i++)
         if (nt_kind(nt, v0[i]) == NK_SymbolNode) cf_dyn_add(f, nt_str(nt, v0[i], "value"));
@@ -5080,8 +5073,7 @@ static void cf_collect_blk_local(CF *f) {
       const char *cn = nt_str(nt, p, "name");
       if (cn && (sp_streq(cn, "arity") || sp_streq(cn, "nil?") || sp_streq(cn, "lambda?") || sp_streq(cn, "parameters"))) ok = 1;
       else if (cf_blk_call_name(cn) && nt_ref(nt, p, "block") < 0) {
-        int a = nt_ref(nt, p, "arguments"), an = 0;
-        const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+        int an; const int *av = nt_call_args(nt, p, &an);
         ok = an <= CF_YARGS;
         for (int i = 0; i < an && ok; i++) {
           NodeKind k = nt_kind(nt, av[i]);
@@ -5310,7 +5302,7 @@ static void cf_dump_facts(Compiler *c) {
     const char *fp = nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0));
     /* a send of a literal name is `send/name`: the method it reaches is that
        call's (tools/cls_fact_check.rb holds the receiver's builtin classes to it) */
-    int an = 0; const int *av = nt_ref(nt, id, "arguments") >= 0 ? nt_arr(nt, nt_ref(nt, id, "arguments"), "arguments", &an) : NULL;
+    int an = 0; const int *av = nt_ref(nt, id, "arguments") >= 0 ? nt_call_args(nt, id, &an) : NULL;
     const char *lit = cf_send_literal(nt, nt_str(nt, id, "name"), av, an);
     if (lit && strpbrk(lit, " \t\n")) lit = NULL;   /* (a Socket's send(data) is no name) */
     fprintf(stderr, "cls-fact: %s:%d %s%s%s receiver:", fp && *fp ? fp : "?", (int)nt_int(nt, id, "node_line", 0), nt_str(nt, id, "name") ? nt_str(nt, id, "name") : "?", lit ? "/" : "", lit ? lit : "");

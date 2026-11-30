@@ -2916,8 +2916,7 @@ int frange_index_view(Compiler *c, int id) {
   int str = rt == TY_STRING || rt == TY_STRBUF;
   if (str ? !is_seq_index_call(nm) : !ty_is_array(rt) || !(vals || (is_seq_index_call(nm) && !sp_streq(nm, "byteslice"))))
     return -1;
-  int args = nt_ref(nt, id, "arguments"), argc = 0;
-  const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
   int n = vals ? argc : argc >= 1 ? 1 : 0, any = 0;
   for (int i = 0; i < n; i++) any |= comp_ntype(c, argv[i]) == TY_FLOAT_RANGE;
   if (!any) return -1;
@@ -3300,8 +3299,7 @@ static int arysub_view_open(Compiler *c, int id, ArysubView *v) {
     else if (hash == 3 && comp_timesub_copy_name(c, nt_str(nt, id, "name"))) v->copy_class = 1;
     rt = k;
   }
-  int args = nt_ref(nt, id, "arguments"), an = 0;
-  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(nt, id, &an);
   int want = 0;
   for (int i = 0; i < an; i++) want |= comp_ty_ary_root(c, repr_of(c, av[i]).as_ty) >= 0;
   if (want && comp_arysub_args_viewed(c, id, rt)) {

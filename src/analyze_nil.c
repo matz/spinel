@@ -434,8 +434,7 @@ static int nf_truthy_implies(Compiler *c, int p, const char *nm) {
     if (is_kind_query(cn))
       return nf_class_excludes_nil(c, p);
     if (sp_streq(cn, "!=")) {
-      int a = nt_ref(nt, p, "arguments"), an = 0;
-      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+      int an; const int *av = nt_call_args(nt, p, &an);
       return an == 1 && nt_kind(nt, av[0]) == NK_NilNode;
     }
   }
@@ -457,8 +456,7 @@ static int nf_falsy_implies(Compiler *c, int p, const char *nm) {
     if (!nf_is_read_of(nt, r, nm) || nt_kind(nt, nt_paren_single(nt, r)) != NK_LocalVariableReadNode) return 0;
     if (sp_streq(cn, "nil?")) return 1;
     if (sp_streq(cn, "==")) {
-      int a = nt_ref(nt, p, "arguments"), an = 0;
-      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+      int an; const int *av = nt_call_args(nt, p, &an);
       return an == 1 && nt_kind(nt, av[0]) == NK_NilNode;
     }
   }
@@ -610,8 +608,7 @@ static int nf_derefs(Compiler *c, int n, const char *nm, int depth) {
   case NK_AndNode: case NK_OrNode:
     return nf_derefs(c, nt_ref(nt, n, "left"), nm, depth + 1);
   case NK_ReturnNode: case NK_BreakNode: case NK_NextNode: {
-    int a = nt_ref(nt, n, "arguments"), an = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+    int an; const int *av = nt_call_args(nt, n, &an);
     for (int i = 0; i < an; i++) if (nf_derefs(c, av[i], nm, depth + 1)) return 1;
     return 0;
   }
@@ -1036,8 +1033,7 @@ static void nf_next_mark_back(NF *f, int n, int depth) {
   NodeKind k = nt_kind(nt, n);
   if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode) return;
   if (k == NK_NextNode) {
-    int a = nt_ref(nt, n, "arguments"), an = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+    int an; const int *av = nt_call_args(nt, n, &an);
     if (an == 1 && nt_kind(nt, av[0]) != NK_SplatNode)
       nf_elem_mark_back(f, av[0], 0);
     return;
@@ -1207,8 +1203,7 @@ static void nf_elem_writes(NF *f) {
     int g = array_mutation_stores(c, id, 1, &from, &to, &elems);
     if (g < 0) continue;
     int why = g;
-    int a = nt_ref(nt, id, "arguments"), an = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+    int an; const int *av = nt_call_args(nt, id, &an);
     for (int k = from; k < to && !why && av; k++)
       why = elems ? nf_elem(f, av[k], 0) : nf_written_nil(nf_expr(f, av[k]));
     /* fill's block fills in its values */
@@ -1288,8 +1283,7 @@ static void nf_bind_yield_elems(NF *f, int id, int blk, int mi, int from_recv, i
       int src = -1;
       if (from_recv) src = nt_ref(nt, id, "receiver");
       else {
-        int ya = nt_ref(nt, yields[mi][y], "arguments"), yn = 0;
-        const int *yv = ya >= 0 ? nt_arr(nt, ya, "arguments", &yn) : NULL;
+        int yn; const int *yv = nt_call_args(nt, yields[mi][y], &yn);
         int splat = nt_argv_has_splat(nt, yv, yn);
         if (!splat && !(yn == 1 && block_param_name(f->c, blk, 1)) && i < yn) src = yv[i];
       }
@@ -1763,8 +1757,7 @@ static void nf_bind_block(NF *f, int id, int blk, int mi, int **yields, int *nyi
     else {
       /* every yield of the method: argument i, or nil past its arguments */
       for (int y = 0; y < nyields[mi] && why != NFW_NIL; y++) {
-        int ya = nt_ref(nt, yields[mi][y], "arguments"), yn = 0;
-        const int *yv = ya >= 0 ? nt_arr(nt, ya, "arguments", &yn) : NULL;
+        int yn; const int *yv = nt_call_args(nt, yields[mi][y], &yn);
         int splat = nt_argv_has_splat(nt, yv, yn);
         if (splat || (yn == 1 && block_param_name(c, blk, 1))) why = nf_or(why, NFW_OPAQUE);   /* spread */
         else why = nf_or(why, i >= yn ? NFW_NIL : nf_expr(f, yv[i]));
@@ -1801,8 +1794,7 @@ static int nf_next_nil(NF *f, int n, int depth) {
   NodeKind k = nt_kind(nt, n);
   if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode) return 0;
   if (k == NK_NextNode) {
-    int a = nt_ref(nt, n, "arguments"), an = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+    int an; const int *av = nt_call_args(nt, n, &an);
     return an == 0 ? NFW_NIL : an == 1 ? nf_expr(f, av[0]) : NFW_NONE;
   }
   for (int i = 0; i < nt_num_refs(nt, n); i++) {
@@ -1822,8 +1814,7 @@ static int nf_next_elem(NF *f, int n, int depth, int edepth) {
   NodeKind k = nt_kind(nt, n);
   if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode) return 0;
   if (k == NK_NextNode) {
-    int a = nt_ref(nt, n, "arguments"), an = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+    int an; const int *av = nt_call_args(nt, n, &an);
     if (an == 0) return NFW_ELEM_NIL;
     if (an == 1) {
       int v = nt_kind(nt, av[0]) == NK_SplatNode ? nt_ref(nt, av[0], "expression") : av[0];
@@ -1937,8 +1928,7 @@ static void nf_calls(NF *f, int **yields, int *nyields) {
     if (mi < 0) continue;
     /* the block a super hands on is its caller's: not seen */
     nf_set(f, &f->yield_nil[mi], NFW_CALLER);
-    int a = nt_ref(nt, id, "arguments"), an = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+    int an; const int *av = nt_call_args(nt, id, &an);
     nf_bind_params(f, id, mi, av, an);
   }
   NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, id) {
@@ -1966,8 +1956,7 @@ static void nf_returns(NF *f, int **rets, int *nrets) {
     if (!nf_open(m->ret_obj_may_nil) || m->def_node < 0 || (m->name && sp_streq(m->name, "initialize"))) continue;
     int why = m->body < 0 ? NFW_NIL : nf_list(f, m->body);
     for (int k = 0; k < nrets[mi] && why != NFW_NIL; k++) {
-      int ra = nt_ref(nt, rets[mi][k], "arguments"), rn = 0;
-      const int *rv = ra >= 0 ? nt_arr(nt, ra, "arguments", &rn) : NULL;
+      int rn; const int *rv = nt_call_args(nt, rets[mi][k], &rn);
       why = nf_or(why, rn == 0 ? NFW_NIL : rn == 1 ? nf_expr(f, rv[0]) : NFW_NONE);
     }
     nf_set(f, &m->ret_obj_may_nil, why);

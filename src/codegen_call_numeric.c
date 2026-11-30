@@ -789,8 +789,7 @@ int emit_op_float_rationalize(Compiler *c, const BopCtx *x, Buf *b) {
 /* The keyword is structural, so the Range row delegates its emission here. */
 int emit_op_range_clone(Compiler *c, const BopCtx *x, Buf *b) {
   const NodeTable *nt = c->nt;
-  int args = nt_ref(nt, x->id, "arguments"), argc = 0;
-  const int *argv = nt_arr(nt, args, "arguments", &argc);
+  int argc; const int *argv = nt_call_args(nt, x->id, &argc);
   if (!argv || argc != 1) return 0;
   if (nt_kind(nt, argv[0]) != NK_KeywordHashNode) return 0;
   int fv = kwh_lookup(nt, argv[0], "freeze");

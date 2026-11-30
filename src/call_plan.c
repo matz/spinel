@@ -1045,8 +1045,7 @@ int cplan_forwarded_yield_target(Compiler *c, int mi) {
     if (n != 1) return -1;
     int call = stmt[0];
     if (nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "receiver") >= 0) return -1;
-    int args = nt_ref(nt, call, "arguments"), argc = 0;
-    const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+    int argc; const int *argv = nt_call_args(nt, call, &argc);
     if (!nt_argv_only_forwarding(nt, argv, argc)) return -1;
     const char *name = nt_str(nt, call, "name");
     if (!name) return -1;
@@ -1174,8 +1173,7 @@ static int cplan_super_gathers(Compiler *c, int id, const Scope *s) {
   const NodeTable *nt = c->nt;
   if (cplan_super_static_argc(c, id, s, NULL) >= 0) return 0;
   if (nt_kind(nt, id) == NK_ForwardingSuperNode) return !(cplan_zsuper_shape(c, s, 1) & SAS_UNSPELLED);
-  int sa = nt_ref(nt, id, "arguments"), n = 0;
-  const int *av = sa >= 0 ? nt_arr(nt, sa, "arguments", &n) : NULL;
+  int n; const int *av = nt_call_args(nt, id, &n);
   for (int i = 0; i < n; i++) {
     NodeKind k = nt_kind(nt, av[i]);
     if (k == NK_ForwardingArgumentsNode || k == NK_KeywordHashNode || k == NK_BlockArgumentNode ||
@@ -1199,8 +1197,7 @@ static int cplan_super_arm_takes(Compiler *c, int id, const Scope *s, const char
   if (cplan_super_gathers(c, id, s) ||
       (nt_kind(c->nt, id) == NK_ForwardingSuperNode && s->nparams >= lo && (s->nparams <= hi || lo < hi || !hi)))
     return 1;
-  int sa = nt_ref(c->nt, id, "arguments"), an = 0;
-  const int *av = sa >= 0 ? nt_arr(c->nt, sa, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(c->nt, id, &an);
   *unread = nt_argv_has_forwarding(c->nt, av, an);
   return 0;
 }
@@ -1427,8 +1424,7 @@ unsigned cplan_super_args_shape(Compiler *c, int id, const Scope *s) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) == NK_ForwardingSuperNode) return cplan_zsuper_shape(c, s, 1);
   unsigned sh = 0;
-  int an = 0, args = nt_ref(nt, id, "arguments");
-  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(nt, id, &an);
   /* (a `super(...)` from a method whose parameters are its `...` alone passes what a bare super does) */
   if (an == 1 && nt_kind(nt, av[0]) == NK_ForwardingArgumentsNode && cplan_def_forwards_only(c, s)) return cplan_zsuper_shape(c, s, 1);
   for (int i = 0; i < an; i++) {
@@ -1444,8 +1440,7 @@ unsigned cplan_super_args_shape(Compiler *c, int id, const Scope *s) {
 int cplan_super_native(Compiler *c, int id) {
   if (nt_kind(c->nt, id) != NK_SuperNode || cplan_user(c, id).bsuper != BSUP_NATIVE) return -1;
   const Scope *s = comp_scope_of(c, id), *st = comp_super_site(c, s);
-  int sa = nt_ref(c->nt, id, "arguments"), sac = 0;
-  const int *sav = sa >= 0 ? nt_arr(c->nt, sa, "arguments", &sac) : NULL;
+  int sac; const int *sav = nt_call_args(c->nt, id, &sac);
   TyKind natys[8];
   int nta = sac < 8 ? sac : 8;
   for (int a = 0; a < nta; a++) natys[a] = comp_ntype(c, sav[a]);
@@ -2510,8 +2505,7 @@ static int ct_versioned(Compiler *c, int mi, const char *name) {
 static int ver_call_n(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   NodeKind kind = nt_kind(nt, id);
-  int a = nt_ref(nt, id, "arguments"), ac = 0;
-  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
+  int ac; const int *av = nt_call_args(nt, id, &ac);
   int n = kind == NK_CallNode || kind == NK_SuperNode ? call_plain_argc(c, id) : -1;
   if (kind == NK_CallNode && is_send_family(nt_str(nt, id, "name")) && n > 0) n--;
   if (kind == NK_ForwardingSuperNode) {
@@ -4061,8 +4055,7 @@ static int ct_raise_class(Compiler *c, int id, int *val) {
   const NodeTable *nt = c->nt;
   *val = 0;
   if (!cplan_kernel_raise(c, id)) return -1;
-  int args = nt_ref(nt, id, "arguments"), ac = 0;
-  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
+  int ac; const int *av = nt_call_args(nt, id, &ac);
   NodeKind k = ac > 0 ? nt_kind(nt, av[0]) : NK_NONE;
   if (k != NK_ConstantReadNode && k != NK_ConstantPathNode) {
     *val = ac > 0 && class_recv_may_be_dynamic(c, av[0]);
@@ -4551,8 +4544,7 @@ unsigned cplan_target_store_effect(Compiler *c, int tgt) {
     if (cplan_target_writer_switch(c, tgt, cls, nm)) return CPS_CODE;
     return call_target(c, tgt, cls, nm, 0, &ml) >= 0 && ml.def_class >= 0 ? CPS_CODE : 0;
   }
-  int args = nt_ref(nt, tgt, "arguments"), n = 0;
-  const int *keys = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
+  int n; const int *keys = nt_call_args(nt, tgt, &n);
   if (n < 1) return 0;
   if (open || cplan_index_writer(c, cls, NULL) >= 0) return CPS_CODE;
   if (cls >= 0) return 0;
@@ -9750,8 +9742,7 @@ int cplan_cbody_direct(Compiler *c, int id) {
 int cplan_target_binds(Compiler *c, int id, int mi) {
   const NodeTable *nt = c->nt;
   if (id < 0 || mi < 0 || mi >= c->nscopes || nt_kind(nt, id) != NK_CallNode) return 1;
-  int args = nt_ref(nt, id, "arguments"), argc = 0;
-  const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
   /* a trailing keyword hash is judged as the arm judges it: taken as
      keywords, refused, or one more positional Hash (kw_plan) */
   int kwh = nt_argv_kwh(nt, argv, argc);
@@ -10068,8 +10059,7 @@ static int cplan_argc(const NodeTable *nt, int id) {
    modules: a boxed receiver's `prepend` is then Module#prepend, not String's. */
 static int cplan_module_args(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  int a = nt_ref(nt, id, "arguments"), n = 0;
-  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &n) : NULL;
+  int n; const int *av = nt_call_args(nt, id, &n);
   if (n < 1 || !av) return 0;
   for (int i = 0; i < n; i++) {
     NodeKind k = nt_kind(nt, av[i]);
@@ -10124,8 +10114,7 @@ static int cplan_computed_ivar_get(Compiler *c, int id, const char *name) {
   if (!set && !sp_streq(name, "instance_variable_get")) return 0;
   if (!cplan_reachable(c, id)) return 0;
   const NodeTable *nt = c->nt;
-  int args = nt_ref(nt, id, "arguments"), ac = 0;
-  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
+  int ac; const int *av = nt_call_args(nt, id, &ac);
   if (ac != (set ? 2 : 1) || nt_kind(nt, av[0]) == NK_SymbolNode || nt_kind(nt, av[0]) == NK_StringNode) return 0;
   int recv = nt_ref(nt, id, "receiver");
   TyKind rt = recv >= 0 ? comp_ntype(c, recv) : TY_UNKNOWN;
@@ -10640,8 +10629,7 @@ static const char *cplan_runtime_const_get_what(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   if (!nm || !sp_streq(nm, "const_get")) return NULL;
-  int args = nt_ref(nt, id, "arguments");
-  int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(nt, id, &an);
   if (an < 1 || !av) return NULL;
   NodeKind k = nt_kind(nt, av[0]);
   if (k == NK_SymbolNode || k == NK_StringNode) return NULL;
@@ -10765,8 +10753,7 @@ static int cplan_bind_call_gap(Compiler *c, int id) {
   const char *name = nt_str(nt, id, "name");
   if (!name || !sp_streq(name, "bind_call")) return 0;
   int recv = nt_ref(nt, id, "receiver");
-  int args = nt_ref(nt, id, "arguments");
-  int argc = 0; const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
   if (recv < 0 || argc < 1 || nt_kind(nt, argv[0]) == NK_SplatNode) return 0;
   return class_value_instance_method_sym(c, recv) && class_value_bind_call_gap(c, recv);
 }
@@ -11827,8 +11814,7 @@ int cplan_arm_args_fit(Compiler *c, Scope *ks, const ArgLayout *L, int pos_argc,
    (the poly dispatch's Float and Integer arm takes it, PB_ND_ROUND) */
 int poly_round_half_call(const NodeTable *nt, int id, const char *name, int pos_argc) {
   if (!name || !sp_streq(name, "round") || pos_argc > 1) return 0;
-  int an = 0, a = nt_ref(nt, id, "arguments");
-  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(nt, id, &an);
   if (an != pos_argc + 1 || nt_kind(nt, av[an - 1]) != NK_KeywordHashNode) return 0;
   int en = 0; const int *els = nt_arr(nt, av[an - 1], "elements", &en);
   if (en != 1 || nt_kind(nt, els[0]) != NK_AssocNode) return 0;
@@ -13493,8 +13479,7 @@ static int cplan_nil_converted_arg(Compiler *c, int v) {
 }
 static int cplan_nil_arg_converts(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  int a = nt_ref(nt, id, "arguments"), an = 0;
-  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(nt, id, &an);
   for (int i = 0; i < an; i++) {
     int v = av[i];
     if (nt_kind(nt, v) == NK_KeywordHashNode) {
@@ -16519,8 +16504,7 @@ static int ver_stmt_runs_no_code(const NodeTable *nt, int st) {
   if (k == NK_DefNode || k == NK_AliasMethodNode || k == NK_UndefNode) return 1;
   if (k != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 || nt_ref(nt, st, "block") >= 0) return 0;
   const char *nm = nt_str(nt, st, "name");
-  int an = 0, args = nt_ref(nt, st, "arguments");
-  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(nt, st, &an);
   return nm && an == 1 && nt_kind(nt, av[0]) == NK_DefNode && visibility_of_name(nm) > BVIS_MODULE_FUNCTION;
 }
 /* ...and beside each copy of a method body's version (VerWrite.body): a

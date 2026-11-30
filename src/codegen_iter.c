@@ -1410,9 +1410,7 @@ static int call_literal_block(Compiler *c, int site) {
    sp_proc_call returns a raw carrier; the poly result rides _sp_proc_poly_ret. */
 void emit_yield_proc_call(Compiler *c, int site, TyKind result_ty, Buf *b, int indent, int as_expr) {
   const NodeTable *nt = c->nt;
-  int args_node = nt_ref(nt, site, "arguments");
-  int yargc = 0;
-  const int *yargv = args_node >= 0 ? nt_arr(nt, args_node, "arguments", &yargc) : NULL;
+  int yargc; const int *yargv = nt_call_args(nt, site, &yargc);
   int literal = call_literal_block(c, site), ks[16], nk = literal >= 0 ? pivs_callables(c, site, ks, 16) : 0;
   int needed = nk < 0;
   for (int i = 0; i < nk; i++) needed |= proc_body_node(c, ks[i]) < 0 || used_block_param(c, ks[i]) != NULL;
@@ -2712,9 +2710,7 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
   const NodeTable *nt = c->nt;
   int blk = g_block_id;
   int bbody = nt_ref(nt, blk, "body");
-  int args_node = nt_ref(nt, site, "arguments");
-  int yc = 0;
-  const int *yargs = args_node >= 0 ? nt_arr(nt, args_node, "arguments", &yc) : NULL;
+  int yc; const int *yargs = nt_call_args(nt, site, &yc);
   /* emit_block_binds may run the values first into temps the binds read */
   int argov_saved = g_n_argov;
   /* The spliced body and the block's own parameter NAMES resolve at the
@@ -3354,8 +3350,7 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
          argument is its MESSAGE, and taking that put a String where an int
          slot was wanted. */
       if ((ft == TY_UNKNOWN || ft == TY_VOID || ft == TY_NIL) && tail_ret) {
-        int ra = nt_ref(nt, bd2[bn2 - 1], "arguments");
-        int rn = 0; const int *rv = ra >= 0 ? nt_arr(nt, ra, "arguments", &rn) : NULL;
+        int rn; const int *rv = nt_call_args(nt, bd2[bn2 - 1], &rn);
         TyKind rt2 = rn > 0 ? repr_of(c, rv[0]).as_ty : TY_INT;
         ft = is_scalar_ret(rt2) ? rt2 : TY_INT;
       }
@@ -5961,8 +5956,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
      is handled by the value-form emitter (which binds/destructures the
      rows), so defer to it. */
   if (sp_streq(name, "scan") && rt == TY_STRING) {
-    int args = nt_ref(nt, id, "arguments");
-    int sc_argc = 0; const int *sc_argv = args >= 0 ? nt_arr(nt, args, "arguments", &sc_argc) : NULL;
+    int sc_argc; const int *sc_argv = nt_call_args(nt, id, &sc_argc);
     if (sc_argc != 1) return 0;
     int sc_re = re_lit_index(c, sc_argv[0]);
     if (sc_re < 0 && comp_ntype(c, sc_argv[0]) != TY_STRING) return 0;
@@ -6264,9 +6258,7 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
   /* "a".upto("e") { |c| ... }: the members the range walk lists
      (sp_StrArray_from_string_range), the receiver evaluated first */
   if (sp_streq(name, "upto") && rt == TY_STRING && p0) {
-    int args = nt_ref(nt, id, "arguments");
-    int argc = 0;
-    const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+    int argc; const int *argv = nt_call_args(nt, id, &argc);
     if (argc != 1) return 0;
     int tc = ++g_tmp, ta = ++g_tmp, ti = ++g_tmp;
     emit_indent(b, indent); buf_printf(b, "const char *_t%d = ", tc); emit_expr(c, recv, b); buf_puts(b, ";\n");
@@ -6431,8 +6423,7 @@ static int iter_combination_cons_arms(Compiler *c, int id, Buf *b, int indent, c
      reason Hash#each's above is: its length is the loop bound, re-read every
      turn, and a receiver the program does not name has no other holder. */
   if (sp_streq(name, "each_cons") && ty_is_array(rt)) {
-    int args = nt_ref(nt, id, "arguments");
-    int ec = 0; const int *eav = args >= 0 ? nt_arr(nt, args, "arguments", &ec) : NULL;
+    int ec; const int *eav = nt_call_args(nt, id, &ec);
     if (ec != 1) return 0;
     const char *k = (rt == TY_POLY_ARRAY) ? "Poly" : array_kind(rt);
     if (!k) return 0;
@@ -6514,9 +6505,7 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
        boxed value cannot return.) */
     int ewa = with_index_each_array(c, id);
     if (ewa >= 0 && ty_is_array(repr_of(c, ewa).as_ty)) return 0;
-    int wargs = nt_ref(nt, id, "arguments");
-    int wargc = 0;
-    const int *wargv = wargs >= 0 ? nt_arr(nt, wargs, "arguments", &wargc) : NULL;
+    int wargc; const int *wargv = nt_call_args(nt, id, &wargc);
     if (wargc <= 1) {
       const char *p1_orig = block_param_name(c, block, 1);
       const char *p1 = p1_orig ? rename_local(p1_orig) : NULL;
@@ -7040,8 +7029,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
   /* (an Array of one class, narrow_object_arrays, is walked as a typed one:
      its element read as its sp_X *, nil past its end) */
   if (is_zip_name(name) && (ty_is_array(rt) || ty_is_obj_array(rt) || rt == TY_POLY) && block >= 0) {
-    int zargs_n = nt_ref(nt, id, "arguments");
-    int zargc = 0; const int *zargv = zargs_n >= 0 ? nt_arr(nt, zargs_n, "arguments", &zargc) : NULL;
+    int zargc; const int *zargv = nt_call_args(nt, id, &zargc);
     /* The receiver, too, can be an array only at run time (a row read out of a
        poly table): walk it through the boxed accessors. Without this the call
        fell to the runtime dispatch, which has no zip arm at all. */
@@ -8459,9 +8447,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
      or a float limit/step makes it a float walk (yielding floats), computed
      by iteration count to avoid floating-point drift (CRuby semantics). */
   if (sp_streq(name, "step") && (rt == TY_INT || rt == TY_FLOAT)) {
-    int args = nt_ref(nt, id, "arguments");
-    int sargc = 0;
-    const int *sargv = args >= 0 ? nt_arr(nt, args, "arguments", &sargc) : NULL;
+    int sargc; const int *sargv = nt_call_args(nt, id, &sargc);
     /* no limit (or an explicit nil limit): Integer#step iterates unboundedly
        until the block breaks (#2582). Integer receiver + integer step only. */
     int no_limit = sargc == 0 ||

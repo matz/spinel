@@ -163,8 +163,7 @@ static void frame_call_names(Compiler *c, int fn, const char **own, const char *
   int n = call_node_names(c, fn, nm);
   *own = n > 0 ? nm[0] : NULL;
   *tgt = n > 1 ? nm[1] : NULL;
-  int args = nt_ref(nt, fn, "arguments"), an = 0;
-  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(nt, fn, &an);
   const char *was = an > 0 && nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "bam_sym") : NULL;
   if (was && *own && is_method_object_maker(*own)) *tgt = was;
 }

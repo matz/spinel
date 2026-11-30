@@ -753,8 +753,7 @@ static int rf_node(RF *f, int from_scope, int id, int in_block, int depth) {
     }
 
     case NK_YieldNode: {
-      int args = nt_ref(nt, id, "arguments"), na = 0;
-      const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &na) : NULL;
+      int na; const int *av = nt_call_args(nt, id, &na);
       for (int i = 0; i < na; i++) {
         NodeKind ak = nt_kind(nt, av[i]);
         if (ak == NK_SplatNode || ak == NK_KeywordHashNode ||

@@ -1940,8 +1940,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     comp_poly_candidates_at(c, id, name, &npc);
     if (npc > 0) return g_gsub_dispatch_id == id ? 0 : emit_gsub_block_split(c, id, recv, b);
   }
-  int args = nt_ref(nt, id, "arguments");
-  int argc = 0; const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
   if (argc != 1) return 0;
   int reidx = re_lit_index(c, argv[0]);
   int strpat = 0, dynre = 0, polypat = 0;
@@ -2184,8 +2183,7 @@ int emit_sum_block_poly_expr(Compiler *c, int id, Buf *b) {
   if (block_param_is_multi(c, block, 0)) return 0;
   const char *p0 = block_param_name(c, block, 0);
   const char *p0r = p0 ? rename_local(p0) : NULL;
-  int args = nt_ref(nt, id, "arguments");
-  int argc = 0; const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
   if (argc > 1) return 0;
   /* pin the block param to poly before typing the body, so `x.<user method>`
      resolves to the runtime dynamic-dispatch path rather than a static one. */
@@ -2317,8 +2315,7 @@ static int emit_sum_block_over(Compiler *c, int id, int recv, int block, Buf *b)
      "nil can't be coerced" does (#3991). */
   TyKind acct = bn > 0 ? comp_ntype(c, bb[bn - 1]) : TY_POLY;
   if (bn > 0 && acct == TY_NIL) acct = TY_POLY;
-  int args = nt_ref(nt, id, "arguments");
-  int argc = 0; const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
   if (argc > 1) return 0;
   /* A String accumulator needs a String seed -- without one the sum starts at
      the Integer 0 and CRuby raises "String can't be coerced into Integer". */
@@ -2951,8 +2948,7 @@ int emit_cycle_bounded_expr(Compiler *c, int id, Buf *b) {
   if (!name || (!sp_streq(name, "first") && !sp_streq(name, "take"))) return 0;
   /* a program's own Enumerator#first / #take runs instead of the bounded fold */
   if (comp_builtin_kind_reopen_mi(c, id, TY_ENUMERATOR, name) >= 0) return 0;
-  int args = nt_ref(nt, id, "arguments");
-  int ac = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
+  int ac; const int *av = nt_call_args(nt, id, &ac);
   if (ac != 1) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || nt_kind(nt, recv) != NK_CallNode) return 0;
@@ -3373,8 +3369,7 @@ int emit_product_inspect_expr(Compiler *c, int id, Buf *b) {
   int is_slice = sp_streq(m, "slice_before") || sp_streq(m, "slice_after");
   if (!is_product && !is_slice) return 0;
   int pr = nt_ref(nt, recv, "receiver");
-  int pargs = nt_ref(nt, recv, "arguments");
-  int pac = 0; const int *pav = pargs >= 0 ? nt_arr(nt, pargs, "arguments", &pac) : NULL;
+  int pac; const int *pav = nt_call_args(nt, recv, &pac);
   if (pr < 0 || pac != 1) return 0;
   if (repr_of(c, pr).elem != TY_INT) return 0;
   if (is_product) {
@@ -3487,8 +3482,7 @@ int emit_step_array_expr(Compiler *c, int id, Buf *b) {
   if (recv < 0) return 0;
   TyKind rt = comp_ntype(c, recv);
   if (rt != TY_INT && rt != TY_FLOAT && rt != TY_RATIONAL && !(rt == TY_POLY && an_rat_value(c, recv))) return 0;
-  int args = nt_ref(nt, id, "arguments");
-  int sc = 0; const int *sv = args >= 0 ? nt_arr(nt, args, "arguments", &sc) : NULL;
+  int sc; const int *sv = nt_call_args(nt, id, &sc);
   /* no limit, or a nil one, is no end: an Enumerator, decided from the
      receiver and the limit as analyze_infer types it, not from the call's
      own type -- an arm of a boxed receiver's dispatch reads the receiver
@@ -3623,8 +3617,7 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
       int ex = nt_ref(nt, pblk, "expression");
       if (ex >= 0 && nt_kind(nt, ex) == NK_SymbolNode) pop = nt_str(nt, ex, "value");
     }
-    int pargs = nt_ref(nt, id, "arguments");
-    int pac = 0; const int *pav = pargs >= 0 ? nt_arr(nt, pargs, "arguments", &pac) : NULL;
+    int pac; const int *pav = nt_call_args(nt, id, &pac);
     int init_node = -1;
     if (!pop && pac >= 1 && pav) {
       /* a symbol literal, or a local statically holding one (s = :+) */
@@ -3696,8 +3689,7 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
     if (ex >= 0 && nt_kind(nt, ex) == NK_SymbolNode)
       { op = nt_str(nt, ex, "value"); sym_node = ex; }
   }
-  int args = nt_ref(nt, id, "arguments");
-  int argc = 0; const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
   if (op && sym_node >= 0 && argc == 1) init = argv[0];
   else if (!op && argc >= 1) {
     int last = argv[argc - 1];
@@ -3868,8 +3860,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
   if (nt_kind(nt, recv) == NK_ArrayNode) {
     int ren = 0; nt_arr(nt, recv, "elements", &ren);
     if (ren == 0) {
-      int rargs = nt_ref(nt, id, "arguments");
-      int rac = 0; const int *rav = rargs >= 0 ? nt_arr(nt, rargs, "arguments", &rac) : NULL;
+      int rac; const int *rav = nt_call_args(nt, id, &rac);
       Repr selftyr = repr_of(c, id);
       TyKind selfty = selftyr.as_ty;
       int has_init = rac >= 1 && rav &&
@@ -4629,8 +4620,7 @@ static int ewi_chain(Compiler *c, int id, int *out_arr, int *out_off) {
   if (!en || !sp_streq(en, "each") || nt_ref(nt, wir, "block") >= 0) return 0;
   int arr = nt_ref(nt, wir, "receiver");
   if (arr < 0) return 0;
-  int wargs = nt_ref(nt, recv, "arguments");
-  int wargc = 0; const int *wargv = wargs >= 0 ? nt_arr(nt, wargs, "arguments", &wargc) : NULL;
+  int wargc; const int *wargv = nt_call_args(nt, recv, &wargc);
   *out_arr = arr;
   *out_off = (wargc > 0 && wargv) ? wargv[0] : -1;
   return 1;
@@ -4680,8 +4670,7 @@ int emit_each_with_index_chain(Compiler *c, int id, Buf *b) {
   int bn = 0; const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
   if (bn == 0) return 0;
 
-  int args = nt_ref(nt, id, "arguments");
-  int argc = 0; const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
   int init = (argc > 0 && argv) ? argv[0] : -1;
   TyKind acc_ty = elem_t;
   if (init >= 0) { TyKind it = repr_of(c, init).as_ty; if (it != TY_UNKNOWN) acc_ty = it; }
@@ -5954,8 +5943,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
       nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "each_slice") &&
       nt_ref(nt, recv, "block") < 0) {
     int es_recv = nt_ref(nt, recv, "receiver");
-    int es_args = nt_ref(nt, recv, "arguments");
-    int es_argc = 0; const int *es_argv = es_args >= 0 ? nt_arr(nt, es_args, "arguments", &es_argc) : NULL;
+    int es_argc; const int *es_argv = nt_call_args(nt, recv, &es_argc);
     if (es_argc == 1 && es_recv >= 0) {
       Repr arr_r = repr_of(c, es_recv);
       TyKind arr_rt = arr_r.as_ty;
@@ -6049,8 +6037,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
       nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "each_cons") &&
       nt_ref(nt, recv, "block") < 0) {
     int ec_recv = nt_ref(nt, recv, "receiver");
-    int ec_args = nt_ref(nt, recv, "arguments");
-    int ec_argc = 0; const int *ec_argv = ec_args >= 0 ? nt_arr(nt, ec_args, "arguments", &ec_argc) : NULL;
+    int ec_argc; const int *ec_argv = nt_call_args(nt, recv, &ec_argc);
     if (ec_argc == 1 && ec_recv >= 0) {
       Repr arr_r_ec = repr_of(c, ec_recv);
       TyKind arr_ec = arr_r_ec.as_ty;
@@ -6163,10 +6150,8 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
         nt_str(nt, wi_recv, "name") && sp_streq(nt_str(nt, wi_recv, "name"), "each_cons") &&
         nt_ref(nt, wi_recv, "block") < 0) {
       int ec_recv2 = nt_ref(nt, wi_recv, "receiver");
-      int ec_args2 = nt_ref(nt, wi_recv, "arguments");
-      int ec_argc2 = 0; const int *ec_argv2 = ec_args2 >= 0 ? nt_arr(nt, ec_args2, "arguments", &ec_argc2) : NULL;
-      int wi_args = nt_ref(nt, recv, "arguments");
-      int wi_argc = 0; const int *wi_argv = wi_args >= 0 ? nt_arr(nt, wi_args, "arguments", &wi_argc) : NULL;
+      int ec_argc2; const int *ec_argv2 = nt_call_args(nt, wi_recv, &ec_argc2);
+      int wi_argc; const int *wi_argv = nt_call_args(nt, recv, &wi_argc);
       if (ec_argc2 == 1 && ec_recv2 >= 0) {
         Repr arr_r_wi = repr_of(c, ec_recv2);
         TyKind arr_wi = arr_r_wi.as_ty;
@@ -6893,8 +6878,7 @@ int emit_with_index_expr(Compiler *c, int id, Buf *b) {
   int is_rej = shp == TY_ITER_REJECT;
   int collecting = is_map || is_sel || is_rej;
 
-  int wi_args = nt_ref(nt, id, "arguments");
-  int wi_argc = 0; const int *wi_argv = wi_args >= 0 ? nt_arr(nt, wi_args, "arguments", &wi_argc) : NULL;
+  int wi_argc; const int *wi_argv = nt_call_args(nt, id, &wi_argc);
 
   const char *p0 = block_param_name(c, block, 0); if (p0) p0 = rename_local(p0);
   const char *p1 = block_param_name(c, block, 1); if (p1) p1 = rename_local(p1);
@@ -7156,9 +7140,7 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   int inc = name && (is_membership_alias(name));
   if (!name || (!take && !inc && !sp_streq(name, "find") && !sp_streq(name, "detect"))) return 0;
   int block = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
-  int iargs = nt_ref(nt, id, "arguments");
-  int iargc = 0;
-  const int *iargv = iargs >= 0 ? nt_arr(nt, iargs, "arguments", &iargc) : NULL;
+  int iargc; const int *iargv = nt_call_args(nt, id, &iargc);
   /* `find(&pr)`: a Proc drives the test in place of a literal block, called
      once per pulled element (an Enumerable class's find reached this pull
      loop and was refused for having no BlockNode) */
@@ -7345,9 +7327,7 @@ int emit_enum_with_index_expr(Compiler *c, int id, Buf *b) {
   if (block < 0) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || comp_ntype(c, recv) != TY_ENUMERATOR) return 0;
-  int wargs = nt_ref(nt, id, "arguments");
-  int wargc = 0;
-  const int *wargv = wargs >= 0 ? nt_arr(nt, wargs, "arguments", &wargc) : NULL;
+  int wargc; const int *wargv = nt_call_args(nt, id, &wargc);
   if (wargc > 1) return 0;
   const char *p0_orig = block_param_name(c, block, 0);
   const char *p0 = p0_orig ? rename_local(p0_orig) : NULL;

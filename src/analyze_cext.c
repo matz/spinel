@@ -350,8 +350,7 @@ static int constant_owned_in_chain(Compiler *c, int owner, const char *key) {
 }
 static void builtin_constant_read(Compiler *c, int call, int mi) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int an = nt_ref(nt, call, "arguments"), ac = 0;
-  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+  int ac; const int *av = nt_call_args(nt, call, &ac);
   if (ac != 1 || nt_kind(nt, av[0]) != NK_SymbolNode) return;
   const char *key = nt_str(nt, av[0], "value");
   int recv = nt_ref(nt, call, "receiver");
@@ -383,8 +382,7 @@ static void builtin_constant_read(Compiler *c, int call, int mi) {
 }
 void cext_resolve_constant(Compiler *c, int call) {
   if (nt_int(c->nt, call, "cext_const_node", 0)) return;
-  int an = nt_ref(c->nt, call, "arguments"), ac = 0;
-  const int *av = an >= 0 ? nt_arr(c->nt, an, "arguments", &ac) : NULL;
+  int ac; const int *av = nt_call_args(c->nt, call, &ac);
   if (ac != 1 || nt_kind(c->nt, av[0]) != NK_SymbolNode) return;
   const char *key = nt_str(c->nt, av[0], "value");
   int recv = nt_ref(c->nt, call, "receiver");

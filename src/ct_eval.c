@@ -475,8 +475,7 @@ enum { CT_ARGS = 16, CT_MACRO_DEPTH = 16 };
    (*nk), CT_ARGS of each at most. 0 for one not known, or of another kind
    (a splat, `**`, a block argument, a repeated key) */
 static int ct_call_values(const NodeTable *nt, CtEnv *e, int call, CtVal *pv, int *np, const char **kn, CtVal *kv, int *nk) {
-  int an = nt_ref(nt, call, "arguments"), ac = 0;
-  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+  int ac; const int *av = nt_call_args(nt, call, &ac);
   *np = *nk = 0;
   for (int i = 0; i < ac; i++) {
     NodeKind k = nt_kind(nt, av[i]);
@@ -879,8 +878,7 @@ static int ct_exec_one(const NodeTable *nt, CtEnv *e, int n) {
   }
   case NK_ReturnNode: {   /* a macro's frame's: it answers the frame's value */
     if (!e->self_macro) return 0;
-    int args = nt_ref(nt, n, "arguments"), an = 0;
-    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    int an; const int *av = nt_call_args(nt, n, &an);
     if (an > 1 || (an == 1 && nt_kind(nt, av[0]) == NK_SplatNode)) return 0;
     CtVal v;
     memset(&v, 0, sizeof v);

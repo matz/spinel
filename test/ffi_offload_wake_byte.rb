@@ -10,14 +10,27 @@ ENV["SPINEL_WORKERS"] = "1"
 module Wake
   ffi_source <<~C
     #include <errno.h>
+    #include <stdatomic.h>
     #include <time.h>
     #include <sys/ioctl.h>
     #include <sys/stat.h>
+    static atomic_int wake_started_flag, wake_released_flag;
     int wake_nap(int ms) {
       struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L };
       while (nanosleep(&ts, &ts) == -1 && errno == EINTR) {}
       return ms;
     }
+    /* Waits until wake_release is called; gives up after timeout_ms. */
+    int wake_wait(int timeout_ms) {
+      atomic_store(&wake_started_flag, 1);
+      for (int waited = 0; waited < timeout_ms; waited++) {
+        if (atomic_load(&wake_released_flag)) return 1;
+        wake_nap(1);
+      }
+      return 0;
+    }
+    int wake_started(void) { return atomic_load(&wake_started_flag); }
+    int wake_release(void) { atomic_store(&wake_released_flag, 1); return 1; }
     int wake_pipes_holding_bytes(void) {
       int n = 0;
       for (int fd = 3; fd < 64; fd++) {
@@ -30,6 +43,9 @@ module Wake
     }
   C
   ffi_func :wake_nap, [:int], :int, offload: true
+  ffi_func :wake_wait, [:int], :int, offload: true
+  ffi_func :wake_started, [], :int
+  ffi_func :wake_release, [], :int
   ffi_func :wake_pipes_holding_bytes, [], :int
 end
 
@@ -39,10 +55,15 @@ while calls < 300_000 && Wake.wake_pipes_holding_bytes == 0
   calls += 1
 end
 
-t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-woke = [0.0]
-sleeper = Thread.new { sleep 0.05; woke[0] = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0 }
-sleep 0.01
-p Wake.wake_nap(500)
-sleeper.join
-p woke[0] < 0.4
+# The offloaded call below waits until a green thread releases it. With the
+# worker free, the releaser runs while the call waits: 1. With the worker
+# held, the releaser runs only after the call has given up: 0. The timeout
+# only bounds a failing run; a passing one ends as soon as it is released.
+releaser = Thread.new do
+  while Wake.wake_started == 0
+    sleep 0.001
+  end
+  Wake.wake_release
+end
+p Wake.wake_wait(5000)
+releaser.join

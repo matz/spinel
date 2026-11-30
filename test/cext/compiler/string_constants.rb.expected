@@ -1,0 +1,4 @@
+["xn--", "UTF-8", 4, 4, false]
+["café", "UTF-8", 5, 4, false]
+["raw", "ASCII-8BIT", 3, 3, false]
+"xn--abc"

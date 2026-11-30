@@ -6215,11 +6215,13 @@ int bam_recv_wrapper(const Compiler *c, int mi) { return bam_wrapper_kind(c, mi)
 int bam_poly_wrapper(const Compiler *c, int mi) { return bam_wrapper_kind(c, mi) == BAM_KIND_POLY; }
 int bam_kernel_wrapper(const Compiler *c, int mi) { return bam_wrapper_kind(c, mi) == BAM_KIND_KERNEL; }
 
-/* Does the Symbol or String literal node name a Method's wrapper: one the
-   maker retargeted (it stamps the builtin's own name, bam_sym, where it sets
-   the wrapper's)? A program's literal `:__bam_x` is no wrapper's. */
+/* Does the Symbol literal node name a Method's wrapper: one the maker
+   retargeted (it stamps the builtin's own name, bam_sym, where it sets the
+   wrapper's in `value`)? A String literal the maker stamps still spells the
+   builtin's name in `content`, which every reader of it reads, so it names
+   no wrapper; nor does a program's literal `:__bam_x`. */
 int bam_wrapper_symbol(const NodeTable *nt, int node) {
-  return node >= 0 && nt_str(nt, node, "bam_sym") != NULL;
+  return node >= 0 && nt_kind(nt, node) == NK_SymbolNode && nt_str(nt, node, "bam_sym") != NULL;
 }
 
 /* A wrapper with a real operand parameter after its first (`__bam_r <op>

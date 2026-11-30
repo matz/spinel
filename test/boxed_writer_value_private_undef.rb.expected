@@ -1,0 +1,17 @@
+["value Conn", "private method 'request=' called for an instance of Conn"]
+["value Other", :ok, 3]
+["value List", "private method 'request=' called for an instance of List"]
+["value Base", "undefined method 'request=' for an instance of Base"]
+["value nil Conn", "private method 'request=' called for an instance of Conn"]
+["value nil Other", :ok, nil]
+["value nil List", "private method 'request=' called for an instance of List"]
+["value nil Base", "undefined method 'request=' for an instance of Base"]
+["statement Conn", "private method 'request=' called for an instance of Conn"]
+["statement Other", :ok, 5]
+["statement List", "private method 'request=' called for an instance of List"]
+["statement Base", "undefined method 'request=' for an instance of Base"]
+4
+value ran
+["value from a call", "private method 'request=' called for an instance of Conn"]
+nil value ran
+["value nil from a call", "private method 'request=' called for an instance of Conn"]

@@ -3400,6 +3400,8 @@ TyKind scan_break_type(Compiler *c, int id, int depth) {
     int v = nt_ref(nt, id, "arguments");
     if (v < 0) return TY_NIL;
     int vargc = 0; const int *vargs = nt_arr(nt, v, "arguments", &vargc);
+    /* `break a, b` and `break *x` leave with the Array they build */
+    if (vargc > 1 || (vargc == 1 && nt_kind(nt, vargs[0]) == NK_SplatNode)) return TY_POLY_ARRAY;
     if (vargc > 0) return infer_type(c, vargs[0]);
     return TY_NIL;
   }

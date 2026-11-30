@@ -11936,6 +11936,8 @@ static sp_RbVal sp_poly_with_m(sp_RbVal v, sp_RbVal ov) {
 static sp_RbVal sp_poly_to_r_m(sp_RbVal v) {
   if (v.tag == SP_TAG_NIL) return sp_box_rational(sp_rational_new(0, 1));
   if (v.tag == SP_TAG_INT) return sp_box_rational(sp_rational_new(v.v.i, 1));
+  /* a Bignum is its own numerator over 1 */
+  if (v.tag == SP_TAG_BIGINT && v.v.p) return sp_brat_from_bigint((sp_Bigint *)v.v.p);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RATIONAL) return v;
   /* Float#to_r is exact: the rational the binary value really is (#3800),
      a big one under --int-overflow=promote where its terms leave sp_int */
@@ -12069,6 +12071,8 @@ static sp_RbVal sp_float_rationalize_v(double d, int argc, sp_RbVal eps) {
 static sp_RbVal sp_poly_rationalize_m(sp_RbVal v, int argc, sp_RbVal eps) {
   if (v.tag == SP_TAG_NIL) return sp_box_rational(sp_rational_new(0, 1));
   if (v.tag == SP_TAG_INT) return sp_box_rational(sp_rational_new(v.v.i, 1));
+  /* an Integer is exact whatever the epsilon: a Bignum over 1 */
+  if (v.tag == SP_TAG_BIGINT && v.v.p) return sp_brat_from_bigint((sp_Bigint *)v.v.p);
   /* a Float's or a Rational's epsilon is asked for its abs, as CRuby asks
      it: one that is no number raises that NoMethodError, not a conversion's */
   if ((v.tag == SP_TAG_FLT || sp_poly_is_rational(v) || sp_poly_is_brat(v)) && argc) {

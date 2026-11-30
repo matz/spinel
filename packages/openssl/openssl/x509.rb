@@ -230,6 +230,16 @@ module OpenSSL
         key
       end
 
+      # The certificate's signature algorithm as OpenSSL names it
+      # ("sha256WithRSAEncryption", "ecdsa-with-SHA384", "ED25519", ...).
+      # An unsigned certificate has none, and raises OpenSSLError as CRuby does.
+      def signature_algorithm
+        raise OpenSSLError, "OBJ_obj2txt" unless @der
+        out = Native.x509_field(@der, "g".ord)
+        raise OpenSSLError, Native.last_error if out.empty?
+        out
+      end
+
       # Signs the certificate with the key's private half over the digest,
       # given by its name or as an OpenSSL::Digest, and answers self.
       def sign(key, digest)

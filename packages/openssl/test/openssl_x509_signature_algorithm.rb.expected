@@ -1,0 +1,10 @@
+OpenSSL::OpenSSLError
+["sha256WithRSAEncryption", "sha512WithRSAEncryption"]
+["ecdsa-with-SHA384", "ED25519"]
+"ED25519"
+"ecdsa-with-SHA256"
+["ecdsa-with-SHA256", "ecdsa-with-SHA384"]
+"ecdsa-with-SHA256"
+"ecdsa-with-SHA384"
+"ecdsa-with-SHA384"
+"ecdsa-with-SHA384"

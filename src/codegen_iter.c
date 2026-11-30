@@ -7895,7 +7895,8 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
         buf_printf(b, "_t%d = sp_enum_walk(_t%d); sp_bool _t%d = _t%d ? _t%d->str_bytewise : 0;\n", te, te, tbw, te, te);
       }
       emit_indent(b, indent + 1);
-      buf_printf(b, "sp_Fiber *_t%d = sp_Enumerator_new_fiber(_t%d); SP_GC_ROOT(_t%d);\n", tf, te, tf);
+      buf_printf(b, "_t%d = sp_enum_prepare_run(_t%d); sp_Fiber *_t%d = sp_enum_run_fiber(_t%d); SP_GC_ROOT(_t%d);\n",
+                 te, te, tf, te, tf);
       emit_indent(b, indent + 1);
       buf_printf(b, "sp_int _t%d = 0, _t%d = 0; sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", ti, ti2, tv, tv);
       /* a bsearch Enumerator (Array#bsearch without a block) visits the
@@ -7968,7 +7969,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       buf_puts(b, "}\n");
       if (tres) {
         emit_indent(b, indent + 1);
-        buf_printf(b, "if (!_t%d) _t%d = sp_enum_walk_result(_t%d);\n", tf, tres, te);
+        buf_printf(b, "if (!_t%d || !_t%d->gen) _t%d = sp_enum_walk_result(_t%d);\n", te, te, tres, te);
       }
       emit_indent(b, indent);
       buf_puts(b, "}\n");

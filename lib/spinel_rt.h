@@ -16607,7 +16607,8 @@ static sp_Enumerator *sp_enum_fresh_run(sp_Enumerator *e) {
   if (!e) return e;
   /* (a live one's run is a walk copy, laid out from its String now) */
   if (SP_UNLIKELY(e->live)) return sp_enum_walk_copy(e);
-  sp_Enumerator *w = sp_Enumerator_dup(e);
+  sp_Enumerator *w = sp_enum_prepare_run(e);
+  if (w == e) w = sp_Enumerator_dup(e);
   w->fib = NULL; w->cursor = 0; w->peeked = FALSE; w->has_feed = FALSE;
   w->walk_buf = NULL; w->walk_next = 0; w->walk_done = FALSE;
   return w;
@@ -17394,6 +17395,8 @@ static sp_RbVal sp_penum_call2(sp_Proc *blk, sp_RbVal v, sp_RbVal w) {
   sp_proc_call(blk, 2, a);
   return _sp_proc_poly_ret;
 }
+
+SP_COLD sp_Enumerator *sp_adjacent_enumerator(sp_RbVal source, sp_Proc *predicate, sp_bool split_on_true);
 static sp_RbVal sp_penum_call1(sp_Proc *blk, sp_RbVal v);
 /* delete(key) { |k| } on a boxed Hash or Array: the block answers a key
    that was not there */

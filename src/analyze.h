@@ -1764,6 +1764,7 @@ int an_class_can_be_reached(Compiler *c, int ci);
 int class_value_escapes(Compiler *c, int cid);
 
 int a_block_is_lifted(Compiler *c, int id);
+int an_adjacent_predicate_mode(Compiler *c, int id);
 
 /* The parameter of Struct/Data initialize scope `s` that a bare `super`
    forwards into member `a`: the keyword of the member's name, else the a-th

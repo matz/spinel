@@ -16282,6 +16282,7 @@ void check_block_rest_support(Compiler *c) {
     int hit = 0;
     for (int k = 0; no_rest[k]; k++) if (sp_streq(nm, no_rest[k])) { hit = 1; break; }
     if (!hit) continue;
+    if (an_adjacent_predicate_mode(c, id)) continue;
     int recv = nt_ref(nt, id, "receiver");
     TyKind rt = recv >= 0 ? comp_ntype(c, recv) : TY_UNKNOWN;
     if (!(ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_INT ||

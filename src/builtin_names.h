@@ -100,6 +100,7 @@ int is_each_walk(const char *n);      /* each each_entry reverse_each */
 int is_index_query(const char *n);    /* find_index index rindex */
 int is_itself_name(const char *n);    /* itself */
 int is_each_char_name(const char *n);  /* each_char */
+int adjacent_run_mode(const char *n);  /* 1 splits on false, 2 on true */
 int is_self_copy(const char *n);      /* freeze dup clone itself: the receiver, or a copy of it */
 int is_step_call(const char *n);       /* step: Numeric#step and Range#step */
 int is_int_step(const char *n);       /* times upto downto: Integer's counting iterators */

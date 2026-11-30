@@ -4801,7 +4801,7 @@ SP_COLD sp_int sp_enum_walk_len(sp_RbVal v) {
   sp_Enumerator *w = (sp_Enumerator *)v.v.p;
   SP_GC_ROOT(w);
   while (!w->walk_done && w->walk_buf->len <= w->walk_next) {
-    if (w->gen && !w->fib) {
+    if (w->gen && !w->fib && w->gen != sp_enum_direct_generate) {
       sp_Fiber *fiber = sp_Enumerator_new_fiber(w);
       sp_gc_wb(w);
       w->fib = fiber;
@@ -4816,6 +4816,82 @@ SP_COLD sp_int sp_enum_walk_len(sp_RbVal v) {
     sp_PolyArray_push(w->walk_buf, it);
   }
   return w->walk_buf->len;
+}
+
+typedef struct {
+  sp_EnumDirect direct;
+  sp_RbVal source, previous;
+  sp_Proc *predicate;
+  sp_PolyArray *group;
+  sp_int index;
+  sp_bool split_on_true, done;
+} sp_AdjacentRun;
+
+static void sp_adjacent_run_scan(void *p) {
+  sp_AdjacentRun *run = (sp_AdjacentRun *)p;
+  sp_mark_rbval(run->direct.last);
+  sp_mark_rbval(run->source);
+  sp_mark_rbval(run->previous);
+  sp_gc_mark(run->predicate);
+  if (run->group) sp_gc_mark(run->group);
+}
+
+static sp_EnumDirect *sp_adjacent_run_fresh(sp_EnumDirect *direct) {
+  sp_AdjacentRun *source = (sp_AdjacentRun *)direct;
+  SP_GC_ROOT(source);
+  sp_AdjacentRun *run = (sp_AdjacentRun *)sp_gc_alloc(sizeof *run, NULL, sp_adjacent_run_scan);
+  run->direct.fresh = direct->fresh;
+  run->direct.pull = direct->pull;
+  run->source = source->source;
+  run->predicate = source->predicate;
+  run->split_on_true = source->split_on_true;
+  return &run->direct;
+}
+
+static sp_EnumRunStep sp_adjacent_run_pull(sp_EnumDirect *direct, sp_RbVal *out) {
+  sp_AdjacentRun *run = (sp_AdjacentRun *)direct;
+  SP_GC_ROOT(run);
+  if (run->done || (!run->group && !sp_poly_arr_len_ex(run->source))) {
+    run->done = TRUE;
+    *out = sp_box_nil();
+    return SP_ENUM_RUN_RETURN;
+  }
+  if (!run->group) {
+    sp_PolyArray *group = sp_PolyArray_new(); SP_GC_ROOT(group);
+    sp_RbVal item = sp_poly_each_elem(run->source, run->index++);
+    sp_gc_wb(run); run->group = group; run->previous = item;
+    sp_PolyArray_push(group, item);
+  }
+  while (run->index < sp_poly_arr_len_ex(run->source)) {
+    sp_RbVal item = sp_poly_each_elem(run->source, run->index++);
+    SP_GC_ROOT_RBVAL(item);
+    sp_bool split = sp_poly_truthy(sp_penum_call2(run->predicate, run->previous, item)) == run->split_on_true;
+    sp_gc_wb(run); run->previous = item;
+    if (split) {
+      sp_PolyArray *closed = run->group; SP_GC_ROOT(closed);
+      sp_PolyArray *group = sp_PolyArray_new();
+      sp_gc_wb(run); run->group = group;
+      sp_PolyArray_push(group, item);
+      *out = sp_box_poly_array(closed);
+      return SP_ENUM_RUN_YIELD;
+    }
+    sp_PolyArray_push(run->group, item);
+  }
+  run->done = TRUE;
+  *out = sp_box_poly_array(run->group);
+  return SP_ENUM_RUN_YIELD;
+}
+
+SP_COLD sp_Enumerator *sp_adjacent_enumerator(sp_RbVal source, sp_Proc *predicate, sp_bool split_on_true) {
+  SP_GC_ROOT_RBVAL(source); SP_GC_ROOT(predicate);
+  sp_poly_iter_check(source, split_on_true ? "slice_when" : "chunk_while");
+  sp_AdjacentRun *saved = (sp_AdjacentRun *)sp_gc_alloc(sizeof *saved, NULL, sp_adjacent_run_scan);
+  *saved = (sp_AdjacentRun){.direct = {.fresh = sp_adjacent_run_fresh, .pull = sp_adjacent_run_pull},
+                           .source = source, .predicate = predicate,
+                           .split_on_true = split_on_true};
+  sp_Enumerator *e = sp_Enumerator_new_direct(&saved->direct, sp_box_nil());
+  e->has_src = TRUE;
+  return sp_enum_as_gen(e);
 }
 
 void sp_proc_call_spread_wide(sp_Proc *p, sp_Proc *blk, sp_RbVal arr, sp_int n, int kwpos) {
@@ -8038,7 +8114,8 @@ sp_oint sp_enum_find_index_val(sp_RbVal recv, sp_RbVal x) {
   SP_GC_ROOT_RBVAL(x);
   sp_Enumerator *e = (sp_Enumerator *)recv.v.p;
   if (e->gen) {
-    sp_Fiber *f = sp_Enumerator_new_fiber(e);
+    e = sp_enum_prepare_run(e); SP_GC_ROOT(e);
+    sp_Fiber *f = sp_enum_run_fiber(e);
     SP_GC_ROOT(f);
     for (sp_int i = 0; ; i++) {
       sp_RbVal v;

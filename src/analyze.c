@@ -2645,6 +2645,19 @@ static int a_block_call_target(Compiler *c, int id, int roots, int *cls, int *cl
 
 static int a_call_lifts_block(Compiler *c, int id);
 
+/* The Array block that becomes part of a first-class adjacent-run Enumerator. */
+int an_adjacent_predicate_mode(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int mode = adjacent_run_mode(nt_str(nt, id, "name"));
+  if (!mode || nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockNode) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || an_chunk_family_to_a(c, id) || an_reopen_owner(c, id, CORE_ARRAY) >= 0) return 0;
+  switch (infer_type(c, recv)) {
+    case TY_INT_ARRAY: case TY_FLOAT_ARRAY: case TY_POLY_ARRAY: case TY_STR_ARRAY: return mode;
+    default: return 0;
+  }
+}
+
 int a_block_is_lifted(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   NodeKind ty_k = nt_kind(nt, id);
@@ -2663,7 +2676,7 @@ int a_block_is_lifted(Compiler *c, int id) {
   if (ty_k != NK_CallNode) return 0;
   int blk = nt_ref(nt, id, "block");
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
-  return a_call_lifts_block(c, id);
+  return an_adjacent_predicate_mode(c, id) || a_call_lifts_block(c, id);
 }
 
 static int a_call_lifts_block(Compiler *c, int id) {
@@ -3337,7 +3350,8 @@ void mark_proc_captures(Compiler *c) {
     int fib_create = a_is_fiber_or_gen_create(c, id);
     /* a lifted iteration block is consumed while its call runs; everything
        else here may hold its cells past the call (see LocalVar.cell_outlives) */
-    int outlives = !(a_block_is_lifted(c, id) && !is_proc_create(c, id) && !fib_create &&
+    int outlives = !(a_block_is_lifted(c, id) && !an_adjacent_predicate_mode(c, id) &&
+                     !is_proc_create(c, id) && !fib_create &&
                      !is_handler_proc_block(c, id) && !a_block_forwarded_to_proc(c, id));
     /* ...nor does the capture-wrap lambda (desugar_block_capture_wrap): it is
        called where it is made and returns inside the iteration, so its cells
@@ -15253,8 +15267,13 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
            Enumerator and takes no block: with one it is the receiver's
            own each, which answers what each answers */
         if (sp_streq(ern, "__poly_enum_for") || sp_streq(ern, "__to_enum_each")) ern = "each";
+        int source = nt_ref(nt, er, "receiver");
+        /* A window over an Enumerator can already have its element Array
+           interposed. The fused block still answers the original source. */
+        if (is_each_window(ern) && nt_str(nt, source, "enum_hop"))
+          nt_node_set_int(nt, id, "enum_self_result", nt_ref(nt, source, "receiver"));
         nt_node_set_str(nt, id, "name", ern);
-        nt_node_set_ref(nt, id, "receiver", nt_ref(nt, er, "receiver"));
+        nt_node_set_ref(nt, id, "receiver", source);
         int ira = nt_ref(nt, er, "arguments");
         if (ira >= 0) nt_node_set_ref(nt, id, "arguments", ira);
         *changed = 1;

@@ -121,6 +121,27 @@ typedef enum {
   SP_ENUM_RUN_RETURN
 } sp_EnumRunStep;
 
+/* A source that can advance in the caller's fiber. The published Enumerator
+   holds its immutable capture. Every walk gets a fresh capture with a cursor. */
+typedef struct sp_EnumDirect {
+  struct sp_EnumDirect *(*fresh)(struct sp_EnumDirect *);
+  sp_EnumRunStep (*pull)(struct sp_EnumDirect *, sp_RbVal *);
+  sp_RbVal last;
+  sp_bool running;
+} sp_EnumDirect;
+
+void sp_enum_direct_generate(sp_Fiber *fiber);
+sp_Enumerator *sp_Enumerator_new_direct(sp_EnumDirect *capture, sp_RbVal size);
+sp_Enumerator *sp_enum_fresh_direct_run(sp_Enumerator *source);
+static inline sp_Enumerator *sp_enum_prepare_run(sp_Enumerator *source) {
+  if (source && source->gen == sp_enum_direct_generate) return sp_enum_fresh_direct_run(source);
+  return source;
+}
+static inline sp_Fiber *sp_enum_run_fiber(sp_Enumerator *source) {
+  if (source && source->gen == sp_enum_direct_generate) return NULL;
+  return sp_Enumerator_new_fiber(source);
+}
+
 sp_EnumRunStep sp_enum_run_resume(sp_Enumerator *source, sp_Fiber **fiber, sp_RbVal feed, sp_RbVal *out);
 
 /* Advance an independent run through a generator or a snapshot. The caller

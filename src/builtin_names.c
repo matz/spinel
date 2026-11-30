@@ -244,6 +244,11 @@ int is_itself_name(const char *n) {
 int is_each_char_name(const char *n) {
   return sp_streq(n, "each_char");
 }
+int adjacent_run_mode(const char *n) {
+  if (!n) return 0;
+  if (sp_streq(n, "chunk_while")) return 1;
+  return sp_streq(n, "slice_when") ? 2 : 0;
+}
 
 int is_tap_alias(const char *n) {
   return sp_streq(n, "tap") || sp_streq(n, "then") || sp_streq(n, "yield_self");

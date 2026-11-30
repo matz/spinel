@@ -2569,6 +2569,7 @@ int emit_slice_when_chunk_inspect_expr(Compiler *c, int id, Buf *b) {
   if (recv < 0 || nt_kind(nt, recv) != NK_CallNode) return 0;
   const char *m = nt_str(nt, recv, "name");
   if (!m) return 0;
+  if (an_adjacent_predicate_mode(c, recv)) return 0;
   int is_sw = sp_streq(m, "slice_when");
   int is_ck = sp_streq(m, "chunk");
   /* The ordinary Array inspection reads the materialized slice runs. */
@@ -3334,11 +3335,19 @@ int emit_chunk_family_poly_expr(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
-/* array.{chunk_while|slice_when|chunk} { } standing on its own (stored in a
-   local, passed to p, ...): a first-class Enumerator over the eagerly
-   materialized runs, inspecting as the Generator wrapper CRuby shows.
-   Direct .to_a chains are matched earlier at their terminal node. Returns 1 if handled. */
+/* A first-class run Enumerator. Adjacent Array predicates walk the live
+   source at consumption. Other sources use the materialized runs below.
+   Direct .to_a chains have their own emitter at the terminal. */
 int emit_chunk_family_enum_expr(Compiler *c, int id, Buf *b) {
+  int mode = an_adjacent_predicate_mode(c, id);
+  if (mode) {
+    if (nt_safe_nav(c->nt, id) && g_sn_skip != id) return 0;
+    int recv = nt_ref(c->nt, id, "receiver");
+    int source = hold_operand_pre(c, recv, TY_POLY, 1, ++g_tmp, 1);
+    int proc = emit_blk_proc_tmp(c, nt_ref(c->nt, id, "block"));
+    buf_printf(b, "sp_adjacent_enumerator(_t%d, _t%d, %d)", source, proc, mode == 2);
+    return 1;
+  }
   int materialized;
   int tout = emit_chunk_family_runs(c, id, &materialized);
   if (tout < 0) return 0;

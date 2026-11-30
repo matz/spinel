@@ -1,14 +1,163 @@
 # Fluxpinel
 
-Fluxpinel adds a dynamic layer to a program that
-[spinel](https://github.com/matz/spinel) compiles ahead of time.
+Fluxpinel is a Ruby implementation with two engines on one runtime:
 
-Spinel compiles Ruby to C and gives a fast native binary. A compiled
-program is closed: it cannot load new code while it runs. Fluxpinel is a
-Ruby interpreter that lives in the same binary. It opens the program again.
+- an interpreter, which runs all of the program from its source
+- [spinel](https://github.com/matz/spinel), which compiles a part of the
+  program ahead of time (AOT) to native code
 
-Fluxpinel also runs a Ruby script on its own, as the `ruby` command does.
-The runtime of spinel runs inside it.
+A project starts in the interpreter, with no settings. It gets faster when
+you add settings. You do not change the source to move a part to native
+code.
+
+```sh
+ruby app.rb        # the interpreter: no settings, no build
+xpin build         # compile the part that the settings name
+xpin run           # run the program the fastest way that is ready
+```
+
+## From the interpreter to native code, one step at a time
+
+Each step adds lines to the settings. A step does not change the lines of
+the step before it, and it does not change the source. Remove the lines,
+and the project is at the step before.
+
+### Step 0: no settings
+
+```sh
+ruby app.rb
+irb
+```
+
+The interpreter runs all of the program. All of Ruby that Fluxpinel has is
+available: `eval`, `define_method`, `method_missing`. This step is the
+most flexible one and the slowest one.
+
+### Step 1: packages
+
+```toml
+# spin.toml
+[dependencies]
+nokogiri = "0.3"
+```
+
+A package of [spin](https://github.com/matz/spinel/blob/master/docs/spin.md),
+the package tool of spinel, is a tree of source. The interpreter and the
+native code use the same package. For a package that has C, `xpin build`
+makes an interpreter with that C inside. Your code stays in the
+interpreter.
+
+### Step 2: one file of native code
+
+```toml
+# spin.toml
+[fluxpinel]
+aot = "lib/aot.rb"
+```
+
+```ruby
+# lib/aot.rb
+require_relative "parser"
+```
+
+`aot` names one Ruby file. Spinel compiles that file and each file that it
+requires. The interpreter runs the remainder of the program, and calls the
+compiled classes by their names.
+
+### Step 3: more native code, and types
+
+```ruby
+# lib/aot.rb
+require_relative "parser"
+require_relative "models/user"
+require_relative "models/room"
+```
+
+Add a `require` to the file, and the native part becomes larger. Add RBS
+signatures, and spinel keeps more values without a box. The settings do
+not change at this step.
+
+### Step 4: a native program
+
+```toml
+# spin.toml
+[fluxpinel]
+aot = "lib/aot.rb"
+main = "App.main"
+```
+
+The program starts in native code, at the method that `main` names. The
+interpreter stays in the binary for the code that is Ruby at run time: a
+plugin, a script of a user, a console.
+
+### After step 4
+
+A program that has no need of the interpreter builds with `spin build`
+from the same `spin.toml`. The result is a binary of spinel alone.
+
+### What each step keeps
+
+- **The source is the same at each step.** A file of the native part also
+  runs in the interpreter. The settings name the native part, and the
+  source does not.
+- **A step up does not break a call.** The interpreter calls each public
+  method of a compiled class. When spinel does not export a method (a
+  method with a keyword parameter is one example), the interpreter runs
+  that method from its source on the compiled object.
+- **`xpin check` shows the next step.** It prints the step of the project,
+  the files that spinel cannot compile and the line that stops each one,
+  and the compiled methods that run in the interpreter.
+
+## No wait before a run
+
+`xpin run` does not make you wait for a build.
+
+- When the native part is up to date, `xpin run` starts it.
+- When the source is newer than the native part, `xpin run` starts the
+  program in the interpreter immediately and builds the native part in the
+  background. It prints one line that tells you so. `xpin status` shows the
+  progress of the build.
+- `xpin build` prints an estimate of the build time before a long build,
+  from the earlier builds of the project.
+
+`on_stale` in `[fluxpinel]` changes the second rule: `"interpret"` (the
+default), `"build"` (wait for the build) or `"ask"`.
+
+## Install
+
+Fluxpinel installs with [rbenv](https://github.com/rbenv/rbenv). The
+build needs a C compiler and `make`. It does not need another Ruby.
+
+```sh
+git clone https://github.com/hasumikin/fluxpinel ~/.rbenv/plugins/fluxpinel
+rbenv install fluxpinel-1
+cd my-project
+rbenv local fluxpinel-1
+```
+
+The version has four commands. They are one binary:
+
+| Command | Function |
+|---|---|
+| `ruby` | The interpreter, with the command line of `ruby`. It reads no settings of the project. |
+| `irb` | IRB on the interpreter. It reads no settings of the project. |
+| `fluxpinel` | The interpreter (`fluxpinel app.rb`) and the subcommands below. |
+| `xpin` | A short name for `fluxpinel`. |
+
+| Subcommand | Function |
+|---|---|
+| `xpin init` | Write a `spin.toml` for the project. |
+| `xpin add NAME` | Add a package to the project. |
+| `xpin build` | Build the native part that the settings name. |
+| `xpin run [ARGS]` | Run the program the fastest way that is ready. |
+| `xpin check` | Show the step of the project and what stops the next one. |
+| `xpin status` | Show the progress of a build in the background. |
+| `xpin console` | Open IRB with the native part loaded. |
+| `xpin doctor` | Check the C compiler and the libraries that a build needs. |
+
+Fluxpinel has no RubyGems and no Bundler. A library comes as a package of
+spin, so that one line of `spin.toml` serves the interpreter and the
+native code.
 
 ## What you get
 
@@ -28,16 +177,13 @@ The runtime of spinel runs inside it.
   the runtime function of a builtin method, the method gives the same
   result on both sides. Fluxpinel writes some builtin methods itself, and
   the oracle compares them (see below).
-- **A standalone interpreter.** `fluxpinel script.rb` runs a script with
-  no compiled program. A large program such as optcarrot runs (see
-  below).
 - **One source, two ways to run it.** A server that is written in the
-  Ruby that spinel compiles runs under `fluxpinel` while you develop it,
-  with no compile. For deployment, spinel compiles it, and Fluxpinel stays
-  in the binary for the code that is Ruby at run time, such as the pages.
-  See [docs/design.md](docs/design.md), section 5.5.
+  Ruby that spinel compiles runs in the interpreter while you develop it,
+  with no compile. For deployment, spinel compiles it, and the interpreter
+  stays in the binary for the code that is Ruby at run time, such as the
+  pages. See [docs/design.md](docs/design.md), section 5.5.
 
-## An example
+## An example of step 4
 
 [examples/logq](examples/logq) is an access log analyzer. Spinel compiles
 the tool, and a user writes the questions in Ruby. The binary reads them
@@ -109,8 +255,10 @@ program makes at run time.
 
 ## How it works
 
-Spinel compiles the program (the kernel) to C. The build puts the kernel
-and Fluxpinel into one C translation unit (TU):
+Spinel compiles the native part of the program (the kernel) to C. The
+build puts the kernel and the interpreter into one C translation unit
+(TU). There is no load of native code at run time: `xpin build` makes a
+binary of its own for the project, and `xpin run` starts that binary.
 
 ```
 +-------------------------- one TU, one binary --------------------------+
@@ -152,10 +300,9 @@ Fluxpinel cannot yet:
 
 - see the locals of a compiled method (`eval` with a binding)
 - take a call that the compiled code cannot resolve (dynamic dispatch)
-- call a compiled method that has a keyword parameter by name
 - replace a method that compiled code calls directly
-- run as fast as CRuby: the interpreter is for the glue of a program, not
-  for its hot paths
+- run as fast as CRuby: the interpreter is for the flexible parts of a
+  program, and the native part is for its hot paths
 
 The first two gaps in the list need a change to spinel. See
 [docs/design.md](docs/design.md), section 5.
@@ -177,9 +324,9 @@ output:
 The oracle also keeps the promise of "the same semantics" above. See
 [docs/design.md](docs/design.md), section 4.
 
-## A standalone interpreter
+## The interpreter
 
-Fluxpinel runs a Ruby script on its own, as the `ruby` command does. The
+The interpreter runs a Ruby script as the `ruby` command does. The
 arguments after the script go to `ARGV`:
 
 ```sh
@@ -267,9 +414,10 @@ The name joins "flux" and "spinel". "Flux" means a flow and a change.
 Fluxpinel adds a flow to a compiled spinel program, so that the program
 can change while it runs.
 
-## Build and test
+## Build from a checkout
 
-Fluxpinel needs git, a C compiler, libffi and Ruby for the build tools.
+This section is for work on Fluxpinel itself. A build from a checkout
+needs git, a C compiler, libffi and Ruby for the build tools.
 `make deps` fetches spinel at the commit in `SPINEL_COMMIT` into
 `deps/spinel`, and builds it there. On macOS, install libffi and OpenSSL
 with Homebrew (`brew install libffi openssl`); the Makefile finds them

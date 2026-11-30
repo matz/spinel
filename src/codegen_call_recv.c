@@ -4210,6 +4210,8 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
         else if (repr_of(c, argv[1]).kind == RK_BOXED) {
           buf_puts(b, "({ sp_oint _o = sp_array_fill_offset_arg("); emit_expr(c, argv[1], b); buf_puts(b, ", 0); _o.nil ? 0 : _o.v; })");
         }
+        /* (a Bignum offset is CRuby's RangeError, sp_poly_arg_int_chk) */
+        else if (repr_of(c, argv[1]).big) { buf_puts(b, "sp_poly_arg_int_chk(sp_box_bigint("); emit_expr(c, argv[1], b); buf_puts(b, "))"); }
         else emit_int_expr_bound(c, argv[1], "0", b);
         buf_printf(b, "; if (_t%d < 0) _t%d += _t%d; if (_t%d < 0) _t%d = 0;", ts, ts, tn, ts, ts);
         if (argc == 3 && comp_ntype(c, argv[2]) == TY_NIL) {
@@ -4222,6 +4224,7 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
              slot -- is "to the end" as the literal one is */
           buf_printf(b, " sp_oint _t%d = ", tl);
           if (repr_of(c, argv[2]).kind == RK_BOXED) { buf_puts(b, "sp_array_fill_offset_arg("); emit_expr(c, argv[2], b); buf_puts(b, ", 0)"); }
+          else if (repr_of(c, argv[2]).big) { buf_puts(b, "sp_oint_of(sp_poly_arg_int_chk(sp_box_bigint("); emit_expr(c, argv[2], b); buf_puts(b, ")))"); }
           else emit_oint_expr(c, argv[2], TY_INT, b);
           /* end = start+len; negative len = no-op (empty range) */
           buf_printf(b, "; if (!_t%d.nil) { if (_t%d.v < 0) _t%d.v = 0; _t%d = _t%d + _t%d.v; }",

@@ -20453,21 +20453,10 @@ void refl_own_instance_methods(Compiler *c, int ci, int pub, int prot, int priv,
   cplan_list_candidates(c, ci, with_modules ? 0 : CT_OWN, refl_cand_note, &n);
   mtab_build_leave(c);
 }
-/* Enumerable's instance methods in CRuby, all public */
-static const char *const enumerable_method_names[] = {
-    "all?", "any?", "chain", "chunk", "chunk_while", "collect", "collect_concat",
-    "compact", "count", "cycle", "detect", "drop", "drop_while", "each_cons",
-    "each_entry", "each_slice", "each_with_index", "each_with_object", "entries",
-    "filter", "filter_map", "find", "find_all", "find_index", "first", "flat_map",
-    "grep", "grep_v", "group_by", "include?", "inject", "lazy", "map", "max",
-    "max_by", "member?", "min", "min_by", "minmax", "minmax_by", "none?", "one?",
-    "partition", "reduce", "reject", "reverse_each", "select", "slice_after",
-    "slice_before", "slice_when", "sort", "sort_by", "sum", "take", "take_while",
-    "tally", "to_a", "to_h", "to_set", "uniq", "zip", NULL };
-static int enumerable_method_name(const char *m) {
-  for (int i = 0; m && enumerable_method_names[i]; i++)
-    if (sp_streq(enumerable_method_names[i], m)) return 1;
-  return 0;
+typedef struct { ReflNames *r; int pub; } ReflCoreCtx;
+static void refl_note_core_public(void *ud, const char *m, int vis) {
+  ReflCoreCtx *x = ud;
+  if (vis == 1) refl_note_row(x->r, m, x->pub);
 }
 
 /* The names an instance of `cid` answers Object#methods (pub+prot) or
@@ -20482,35 +20471,15 @@ static void refl_object_methods(Compiler *c, int cid, int pub, int prot, int sin
     refl_own_instance_methods(c, k, pub, prot, 0, 1, r);
   }
   if (singleton_only) { mtab_build_leave(c); return; }
-  static const char *const structm[] = {
-    "==", "[]", "[]=", "deconstruct", "deconstruct_keys", "dig", "each", "each_pair",
-    "eql?", "filter", "hash", "inspect", "length", "members", "select", "size",
-    "to_a", "to_h", "to_s", "values", "values_at", NULL };
-  static const char *const datam[] = {
-    "==", "deconstruct", "deconstruct_keys", "eql?", "hash", "inspect", "members",
-    "to_h", "to_s", "with", NULL };
-  const char *const *enumm = enumerable_method_names;
-  static const char *const cmpm[] = {
-    "<", "<=", "==", ">", ">=", "between?", "clamp", NULL };
-  static const char *const objm[] = {
-    "!", "!=", "!~", "<=>", "==", "===", "__id__", "__send__", "class", "clone",
-    "define_singleton_method", "display", "dup", "enum_for", "eql?", "equal?",
-    "extend", "freeze", "frozen?", "hash", "inspect", "instance_eval",
-    "instance_exec", "instance_of?", "instance_variable_defined?",
-    "instance_variable_get", "instance_variable_set", "instance_variables",
-    "is_a?", "itself", "kind_of?", "method", "methods", "nil?", "object_id",
-    "private_methods", "protected_methods", "public_method", "public_methods",
-    "public_send", "remove_instance_variable", "respond_to?", "send",
-    "singleton_class", "singleton_method", "singleton_methods", "tap", "then",
-    "to_enum", "to_s", "yield_self", NULL };
   int sk = class_struct_kind(c, cid);
-  const char *const *core[4] = {
-    sk == 1 ? structm : sk == 2 ? datam : NULL,
-    sk == 1 || class_mixes_in(c, cid, elab_module_named(c, "Enumerable"), 0) ? enumm : NULL,
-    class_is_comparable(c, cid) ? cmpm : NULL,
-    objm };
-  for (int t = 0; t < 4; t++)
-    for (int i = 0; core[t] && core[t][i]; i++) refl_note_row(r, core[t][i], pub);
+  ReflCoreCtx x = { r, pub };
+  if (sk == 1) core_own_methods_each("Struct", 6, refl_note_core_public, &x);
+  else if (sk == 2) core_own_methods_each("Data", 4, refl_note_core_public, &x);
+  if (sk == 1 || class_mixes_in(c, cid, elab_module_named(c, "Enumerable"), 0))
+    core_own_methods_each("Enumerable", 10, refl_note_core_public, &x);
+  if (class_is_comparable(c, cid))
+    core_own_methods_each("Comparable", 10, refl_note_core_public, &x);
+  for (int i = 0; respond_universal[i]; i++) refl_note_row(r, respond_universal[i], pub);
   mtab_build_leave(c);
 }
 
@@ -21076,7 +21045,7 @@ static int rt_probe_unfounded(Compiler *c, int id, TyKind rt, const char *qm) {
      the probe's answer for Enumerable's names (chain, to_set). Any other
      name is not Enumerable's: `length` is Array's and Hash's, so a Range
      or an Enumerator does not answer it. */
-  if (core_ancestry_contains(anc, "Enumerable") && enumerable_method_name(qm)) return 0;
+  if (core_ancestry_contains(anc, "Enumerable") && core_method_vis("Enumerable", qm, 0, NULL) == 1) return 0;
   /* The program's reopenings of the value's ancestors keep the probe's
      answer when they could add the name some other way: a
      respond_to_missing? (only a run-time call could tell), an alias of a

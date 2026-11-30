@@ -20290,16 +20290,23 @@ typedef struct { ANameHash h; int built, any; } OaSpelled;
 static int oa_name_spelled(Compiler *c, OaSpelled *nm, const char *name) {
   const NodeTable *nt = c->nt;
   if (!nm->built) {
+    /* Check first whether any computed send/Method/respond_to? marks every name
+       as spelled: if so, skip building the full name hash table altogether. */
     NT_FOREACH_KIND(nt, NK_CallNode, k) {
       const char *v = nt_str(nt, k, "name");
-      if (v && !anh_has(&nm->h, v)) anh_add(&nm->h, v);
-      if (!v || nm->any || !(is_method_handoff_name(v) || sp_streq(v, "respond_to?"))) continue;
+      if (!v || !(is_method_handoff_name(v) || sp_streq(v, "respond_to?"))) continue;
       int an; const int *av = nt_call_args(nt, k, &an);
       NodeKind ak = an > 0 ? nt_kind(nt, av[0]) : NK_CallNode;
-      if (ak != NK_SymbolNode && ak != NK_StringNode) nm->any = 1;
+      if (ak != NK_SymbolNode && ak != NK_StringNode) { nm->any = 1; break; }
     }
-    NT_FOREACH_KIND(nt, NK_SymbolNode, k) { const char *v = nt_str(nt, k, "value"); if (v && !anh_has(&nm->h, v)) anh_add(&nm->h, v); }
-    NT_FOREACH_KIND(nt, NK_StringNode, k) { const char *v = nt_str(nt, k, "content"); if (v && !anh_has(&nm->h, v)) anh_add(&nm->h, v); }
+    if (!nm->any) {
+      NT_FOREACH_KIND(nt, NK_CallNode, k) {
+        const char *v = nt_str(nt, k, "name");
+        if (v && !anh_has(&nm->h, v)) anh_add(&nm->h, v);
+      }
+      NT_FOREACH_KIND(nt, NK_SymbolNode, k) { const char *v = nt_str(nt, k, "value"); if (v && !anh_has(&nm->h, v)) anh_add(&nm->h, v); }
+      NT_FOREACH_KIND(nt, NK_StringNode, k) { const char *v = nt_str(nt, k, "content"); if (v && !anh_has(&nm->h, v)) anh_add(&nm->h, v); }
+    }
     nm->built = 1;
   }
   return nm->any || anh_has(&nm->h, name);

@@ -10644,14 +10644,17 @@ static void lr_run_points(Compiler *c) {
   r->defs_computed = 0;
   NT_FOREACH_KIND(c->nt, NK_CallNode, b) {
     const char *bn = nt_str(c->nt, b, "name");
+    if (!bn || !is_method_naming_call(bn)) continue;
     int ac; const int *av = nt_call_args(c->nt, b, &ac);
-    if (bn && is_method_naming_call(bn) && ac && !vis_arg_name(c->nt, av[0])) r->defs_computed = 1;
+    if (ac && !vis_arg_name(c->nt, av[0])) { r->defs_computed = 1; break; }
   }
   for (int s = 0; s < r->nst; s++) r->st[s].runs = 0;
-  for (int id = 0; id < r->n; id++)
-    if (r->at[id] >= 0 && !(r->bits[id] & LR_LATE)) {
-      r->st[r->at[id]].runs |= (unsigned char)lr_node_runs(c, id);
+  for (int id = 0; id < r->n; id++) {
+    int st = r->at[id];
+    if (st >= 0 && !(r->bits[id] & LR_LATE) && !(r->st[st].runs & LR_RUN)) {
+      r->st[st].runs |= (unsigned char)lr_node_runs(c, id);
     }
+  }
   lr_region_runs(c);
   for (int s = 0; s < r->nst; s++) {
     LrStmt *e = &r->st[s];

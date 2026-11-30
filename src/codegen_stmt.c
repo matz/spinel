@@ -15226,10 +15226,14 @@ void emit_tail_value(Compiler *c, int node, Buf *b) {
      and storing a receiver pointer in an Enumerator slot is a lie the C
      compiler rightly warns about. Evaluate the tail and leave the slot nil
      (#3953). */
-  if (g_result_var && !g_result_poly && g_ret_type != TY_POLY && needs_root(g_ret_type)) {
+  /* (the slot is the result var's, typed g_result_ty where it is known: a
+     `begin` read as a value inside a method whose own return is another
+     kind) */
+  TyKind slot_t = g_result_var && g_result_ty != TY_UNKNOWN ? g_result_ty : g_ret_type;
+  if (g_result_var && !g_result_poly && slot_t != TY_POLY && needs_root(slot_t)) {
     TyKind vt0 = comp_ntype(c, node);
-    if (ty_is_object(vt0) && !ty_is_object(g_ret_type) && !ty_is_array(g_ret_type) &&
-        !ty_is_hash(g_ret_type) && g_ret_type != TY_STRING && g_ret_type != TY_STRBUF) {
+    if (ty_is_object(vt0) && !ty_is_object(slot_t) && !ty_is_array(slot_t) &&
+        !ty_is_hash(slot_t) && slot_t != TY_STRING && slot_t != TY_STRBUF) {
       buf_puts(b, "((void)("); emit_expr_for_effect(c, node, b); buf_puts(b, "), NULL)");
       return;
     }

@@ -4702,6 +4702,22 @@ SP_NORETURN SP_COLD void sp_raise_poly_msg_h_cz(void *cz, sp_RbVal v, sp_RbVal m
   SP_CAUSE_STAGE(cz); sp_raise_poly_msg_h(v, m);
 }
 
+/* count, count(x) and sum on a boxed IO read its lines one at a time, as
+   its each_line does, and store only the running result */
+sp_int sp_io_lines_count(sp_File *io, int has_x, sp_RbVal x) {SP_GC_ROOT(io); SP_GC_ROOT_RBVAL(x);
+  const char *line = NULL; SP_GC_ROOT_STR(line);
+  sp_int n = 0;
+  while ((line = sp_File_gets_sep(io, SPL("\n"), 0, 0)) != NULL)
+    if (!has_x || sp_poly_rb_equal(sp_box_str_new(line), x)) n++;
+  return n;
+}
+sp_RbVal sp_io_lines_sum(sp_File *io, sp_RbVal acc) {SP_GC_ROOT(io); SP_GC_ROOT_RBVAL(acc);
+  const char *line = NULL; SP_GC_ROOT_STR(line);
+  while ((line = sp_File_gets_sep(io, SPL("\n"), 0, 0)) != NULL)
+    acc = sp_poly_add(acc, sp_box_str_new(line));
+  return acc;
+}
+
 sp_PolyArray *sp_enum_items_from(sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);   /* the hash arm allocates before reading v again */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p)
@@ -4741,6 +4757,8 @@ sp_PolyArray *sp_enum_items_from(sp_RbVal v) {
        sp_poly_to_a_arr does; it fell to the empty array below, so a blockless
        each or reverse_each over one yielded nothing. */
     if (v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) return sp_enum_to_a_boxed(v);
+    /* and a boxed IO to its remaining lines, as its each_line walks them */
+    if (sp_poly_io_lines_p(v)) return sp_enum_to_a_boxed(sp_poly_io_as_lines(v));
     /* A user object materializes through its own #to_a (or the __enum_to_a
        synthesized for an Enumerable that defines #each), the way sp_poly_arr_recv
        already does. Without the arm every such object fell to the empty array
@@ -4833,14 +4851,19 @@ SP_COLD sp_RbVal sp_enum_walker_boxed(sp_RbVal v) {
   sp_Enumerator *w = sp_enum_fresh_run(e);
   SP_GC_ROOT(w);
   sp_PolyArray *buf = sp_PolyArray_new();
-  sp_gc_wb((void *)w); w->walk_buf = buf;
+  sp_gc_wb((void *)w); w->walk_buf = buf; w->walk_base = 0;
   return sp_box_obj(w, SP_BUILTIN_ENUMERATOR);
 }
 
 SP_COLD sp_int sp_enum_walk_len(sp_RbVal v) {
   sp_Enumerator *w = (sp_Enumerator *)v.v.p;
   SP_GC_ROOT(w);
-  while (!w->walk_done && w->walk_buf->len <= w->walk_next) {
+  while (!w->walk_done && w->walk_base + w->walk_buf->len <= w->walk_next) {
+    /* the items before the one the walk reads are dropped */
+    while (w->walk_buf->len > 0 && w->walk_base < w->walk_next - 1) {
+      sp_PolyArray_shift(w->walk_buf);
+      w->walk_base++;
+    }
     if (w->gen && !w->fib && w->gen != sp_enum_direct_generate) {
       sp_Fiber *fiber = sp_Enumerator_new_fiber(w);
       sp_gc_wb(w);
@@ -4855,7 +4878,7 @@ SP_COLD sp_int sp_enum_walk_len(sp_RbVal v) {
     }
     sp_PolyArray_push(w->walk_buf, it);
   }
-  return w->walk_buf->len;
+  return w->walk_base + w->walk_buf->len;
 }
 
 typedef struct {
@@ -5985,6 +6008,7 @@ sp_bool sp_poly_kind_of_builtin(sp_RbVal v, const char *cn) {
 }
 
 sp_int sp_poly_count_val(sp_RbVal v, sp_RbVal x) {
+  if (sp_poly_io_lines_p(v)) return sp_io_lines_count((sp_File *)v.v.p, 1, x);
   /* String#count on a boxed receiver counts characters from a set, not
      elements; without this arm it fell through the array test and answered 0
      for every argument (#3446). */
@@ -6322,6 +6346,11 @@ sp_Enumerator *sp_srange_step_enum(sp_RbVal src, sp_RbVal stride, const char *op
 sp_Enumerator *sp_Enumerator_new_ewi(sp_RbVal arr, sp_int off) {
   /* a boxed generator, endless Enumerator or endless Range pairs as it is
      pulled */
+  if (sp_poly_io_lines_p(arr)) {
+    sp_Enumerator *r = sp_Enumerator_with_index(sp_io_each_enumerator((sp_File *)arr.v.p, SPL("each_line")), off);
+    r->meth = SPL("each_with_index");
+    return r;
+  }
   if (arr.tag == SP_TAG_OBJ && arr.v.p &&
       ((arr.cls_id == SP_BUILTIN_ENUMERATOR &&
         (((sp_Enumerator *)arr.v.p)->gen || ((sp_Enumerator *)arr.v.p)->endless ||
@@ -7819,6 +7848,11 @@ sp_PolyArray *sp_poly_to_a_arr_as(sp_RbVal v, const char *m, int nil_ok) {
 }
 
 sp_RbVal sp_poly_enum_chk(sp_RbVal v, const char *m) {
+  /* a blockless each, each_entry or reverse_each passes the IO itself to
+     its lazy Enumerator (sp_Enumerator_new_from) */
+  SP_GC_ROOT_RBVAL(v);
+  if (strcmp(m, "each") != 0 && strcmp(m, "each_entry") != 0 && strcmp(m, "reverse_each") != 0)
+    v = sp_poly_io_as_lines(v);
   int ft = !strcmp(m, "first") || !strcmp(m, "take");
   /* range_first refuses a beginless Range before it reads the count */
   if (!strcmp(m, "first") && v.tag == SP_TAG_OBJ && v.v.p &&
@@ -8070,6 +8104,8 @@ sp_Enumerator *sp_Enumerator_new_from(sp_RbVal arr) {
      enumerator's own allocation, and the endless arm reads `first` and `step`
      out of it after the capture's. */
   SP_GC_ROOT_RBVAL(arr);
+  /* a boxed IO's lines, each read when the walk calls for the next item */
+  if (sp_poly_io_lines_p(arr)) return sp_io_each_enumerator((sp_File *)arr.v.p, SPL("each_line"));
   if (arr.tag == SP_TAG_OBJ && arr.cls_id == SP_BUILTIN_RANGE && arr.v.p &&
       ((sp_Range *)arr.v.p)->noend) {
     sp_Range *r = (sp_Range *)arr.v.p;
@@ -9694,6 +9730,7 @@ sp_SymPolyHash *sp_timev_deconstruct_all(sp_Time t) {
 }
 
 sp_RbVal sp_poly_first(sp_RbVal v) {
+  SP_POLY_IO_AS_LINES(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) return sp_box_float(sp_frange_first_v((*(sp_FloatRange *)v.v.p)));
   sp_poly_enum_name_chk(v, "first");
   if (sp_rbval_is_string(v) || v.tag == SP_TAG_SYM || sp_poly_is_strbuf(v))
@@ -10213,6 +10250,7 @@ sp_Enumerator *sp_enum_step_labeled(sp_Enumerator *e, sp_RbVal src, const char *
 
 sp_Enumerator *sp_Enumerator_new_from_rev(sp_RbVal arr) {
   SP_GC_ROOT_RBVAL(arr);   /* published into the enumerator below, after several allocations */
+  if (sp_poly_io_lines_p(arr)) return sp_io_each_enumerator((sp_File *)arr.v.p, SPL("reverse_each"));
   sp_PolyArray *items = sp_enum_items_from(arr);
   SP_GC_ROOT(items);
   if (items) {

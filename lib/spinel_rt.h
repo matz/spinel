@@ -10354,7 +10354,22 @@ static sp_PolyPolyHash *sp_PolyPolyHash_from_poly(sp_RbVal src);
    neither), anything else as it is. An endless Range raises RangeError here
    rather than loop forever (#4837). */
 sp_PolyArray *sp_enum_items_from(sp_RbVal v);
+/* A boxed IO handle (a File::Stat is none) is an Enumerable over its lines:
+   its Enumerable calls read it as its each_line Enumerator, line by line */
+sp_RbVal sp_io_lines_enumerator(sp_File *io);
+extern SP_TLS sp_File *sp_io_seeded_walk;
+sp_int sp_io_lines_count(sp_File *io, int has_x, sp_RbVal x);
+sp_RbVal sp_io_lines_sum(sp_File *io, sp_RbVal acc);
+static SP_INLINE sp_bool sp_poly_io_lines_p(sp_RbVal v) {
+  return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO && v.v.p && !sp_poly_io_is_stat(v);
+}
+static SP_INLINE sp_RbVal sp_poly_io_as_lines(sp_RbVal v) {
+  return sp_poly_io_lines_p(v) ? sp_io_lines_enumerator((sp_File *)v.v.p) : v;
+}
+/* the same, in place on a helper's receiver, rooted across the helper */
+#define SP_POLY_IO_AS_LINES(v) SP_GC_ROOT_RBVAL(v); (v) = sp_poly_io_as_lines(v)
 static sp_RbVal sp_poly_iter_subject(sp_RbVal v) {
+  v = sp_poly_io_as_lines(v);
   /* a Range of objects walks its members by succ, and a Range of Times has none */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p) return sp_box_poly_array(SP_ORANGE_WALK((sp_ObjRange *)v.v.p));
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME_RANGE && v.v.p) sp_trange_iterate_raise();
@@ -10402,6 +10417,7 @@ static SP_UNUSED sp_RbVal sp_enum_walker_of(sp_RbVal v) {
 /* sp_poly_iter_subject, but a generator or endless Enumerator as its walker
    (the boxed map's walk, which reads its elements by sp_poly_iter_elem) */
 static SP_UNUSED sp_RbVal sp_poly_iter_subject_w(sp_RbVal v) {
+  if (sp_poly_io_lines_p(v)) return sp_enum_walker_boxed(sp_poly_io_as_lines(v));
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) {
     sp_RbVal w = sp_enum_walker_boxed(v);
     if (w.tag != SP_TAG_NIL) return w;
@@ -10411,6 +10427,7 @@ static SP_UNUSED sp_RbVal sp_poly_iter_subject_w(sp_RbVal v) {
 static sp_RbVal sp_poly_iter_walk(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_DIR && v.v.p)
     return sp_enum_walker_boxed(sp_dir_each_enumerator((sp_Dir *)v.v.p));
+  if (sp_poly_io_lines_p(v)) return sp_enum_walker_boxed(sp_poly_io_as_lines(v));
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) {
     sp_RbVal w = sp_enum_walker_boxed(v);
     if (w.tag != SP_TAG_NIL) return w;
@@ -10428,6 +10445,10 @@ static void sp_poly_iter_check(sp_RbVal v, const char *m) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p &&
       ((sp_Range *)v.v.p)->nobeg && sp_range_step(*(sp_Range *)v.v.p) > 0)
     sp_range_nil_begin_raise();
+  /* the walk of a seedless inject or reduce over a boxed IO starts after
+     the line its `acc = first` took (sp_io_lines_enumerator) */
+  sp_io_seeded_walk = (sp_poly_io_lines_p(v) && (strcmp(m, "inject") == 0 || strcmp(m, "reduce") == 0))
+                      ? (sp_File *)v.v.p : NULL;
   /* a boxed index search's or gsub's Enumerator: this walk does not compute its result */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p && strcmp(m, "each") == 0)
     sp_enum_index_search_each_raise(v.v.p);
@@ -10435,7 +10456,8 @@ static void sp_poly_iter_check(sp_RbVal v, const char *m) {
       (v.cls_id >= 0 || sp_poly_is_array_kind(v.cls_id) ||
        sp_poly_is_hash_kind(v.cls_id) || v.cls_id == SP_BUILTIN_RANGE ||
        v.cls_id == SP_BUILTIN_STR_RANGE || v.cls_id == SP_BUILTIN_ENUMERATOR ||
-       v.cls_id == SP_BUILTIN_OBJ_RANGE || v.cls_id == SP_BUILTIN_TIME_RANGE))
+       v.cls_id == SP_BUILTIN_OBJ_RANGE || v.cls_id == SP_BUILTIN_TIME_RANGE ||
+       sp_poly_io_lines_p(v)))
     return;
   sp_raise_poly_nomethod(m, v);
 }
@@ -12230,6 +12252,8 @@ static int sp_poly_dir_include(sp_RbVal v, sp_RbVal x) {
   return 0;
 }
 static int sp_poly_user_include(sp_RbVal recv, sp_RbVal x) {
+  SP_GC_ROOT_RBVAL(x);
+  SP_POLY_IO_AS_LINES(recv);
   if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_DIR) return sp_poly_dir_include(recv, x);
   /* an Enumerator stops at the first hit, so an endless one answers too */
   if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_ENUMERATOR && recv.v.p)
@@ -12251,6 +12275,8 @@ static sp_RbVal sp_poly_sum(sp_RbVal v) {
      past the switch below and answered 0 (#3446). */
   if (sp_rbval_is_string(v))
     return sp_box_int(sp_str_sum_bits(sp_rbval_string_bytes(v), 16));
+  /* a boxed IO adds its lines to 0, one at a time, as sum(0) does */
+  if (sp_poly_io_lines_p(v)) return sp_io_lines_sum((sp_File *)v.v.p, sp_box_int(0));
   sp_poly_coll_chk(v, "sum");
   /* a Symbol (or any other value that is no collection) has no sum: it
      answered 0 */
@@ -12342,6 +12368,7 @@ static sp_RbVal sp_poly_sum_item(sp_RbVal v, sp_PolyArray *items, sp_int i) {
    numeric class has no exact phase at all and takes that last one from the
    first element (#3234). */
 static sp_RbVal sp_poly_sum_seed(sp_RbVal v, sp_RbVal seed) {
+  if (sp_poly_io_lines_p(v)) return sp_io_lines_sum((sp_File *)v.v.p, seed);
   /* On a String the argument is the bit width of the checksum, not a seed. */
   if (sp_rbval_is_string(v))
     return sp_box_int(sp_str_sum_bits(sp_rbval_string_bytes(v), sp_poly_to_i(seed)));
@@ -12543,6 +12570,7 @@ static sp_RbVal sp_poly_arr_drop(sp_RbVal v, sp_int n) {
    counts its members, which sp_poly_length alone answered 0 for. nil has no
    count (#4485). */
 static sp_int sp_poly_count(sp_RbVal v) {
+  if (sp_poly_io_lines_p(v)) return sp_io_lines_count((sp_File *)v.v.p, 0, sp_box_nil());
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_DIR) return sp_poly_dir_count(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) return sp_frange_poly_count((*(sp_FloatRange *)v.v.p));
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p) return SP_ORANGE_WALK((sp_ObjRange *)v.v.p)->len;
@@ -16786,7 +16814,7 @@ static sp_Enumerator *sp_enum_fresh_run(sp_Enumerator *e) {
   sp_Enumerator *w = sp_enum_prepare_run(e);
   if (w == e) w = sp_Enumerator_dup(e);
   w->fib = NULL; w->gen_finished = FALSE; w->cursor = 0; w->peeked = FALSE; w->has_feed = FALSE;
-  w->walk_buf = NULL; w->walk_next = 0; w->walk_done = FALSE;
+  w->walk_buf = NULL; w->walk_next = 0; w->walk_base = 0; w->walk_done = FALSE;
   return w;
 }
 /* A walker over a generator or endless Enumerator: a fresh enumerator on
@@ -16813,7 +16841,8 @@ SP_COLD sp_int sp_enum_walk_len(sp_RbVal v);
 static sp_RbVal sp_enum_walk_step(sp_RbVal v, sp_int i) {
   sp_Enumerator *w = (sp_Enumerator *)v.v.p;
   if (i >= w->walk_next) w->walk_next = i + 1;
-  return (i >= 0 && i < w->walk_buf->len) ? w->walk_buf->data[i] : sp_box_nil();
+  sp_int j = i - w->walk_base;
+  return (j >= 0 && j < w->walk_buf->len) ? w->walk_buf->data[j] : sp_box_nil();
 }
 static sp_RbVal sp_enum_walk_at(sp_RbVal v, sp_int i) {
   return sp_enum_step_item(sp_poly_yields_pair(v), sp_enum_walk_step(v, i));
@@ -17795,11 +17824,17 @@ static sp_RbVal sp_poly_enum_proc(sp_RbVal recv, int op, sp_Proc *blk) {
     return sp_poly_to_h_val(pairs);
   }
   SP_GC_ROOT_RBVAL(recv);
+  /* a boxed IO is walked as its line Enumerator; each_with_index and
+     reverse_each return the IO itself, and map and count run as each line is read */
+  sp_RbVal self = recv; SP_GC_ROOT_RBVAL(self);
   /* The block is this loop's only handle on its own captures: the caller's
      temp holding it can be dead by now, and everything the block
-     accumulates into hangs off its capture cells. Rooted here rather than
-     in sp_penum_call1, which runs per element. */
+     accumulates into hangs off its capture cells. Rooted here, before the
+     line Enumerator below allocates, rather than in sp_penum_call1, which
+     runs per element. */
   SP_GC_ROOT(blk);
+  int io_lines = sp_poly_io_lines_p(recv);
+  recv = sp_poly_io_as_lines(recv);
   /* sp_poly_arr_len_ex / sp_poly_each_elem, the pair the spliced poly-each
      loop uses: they render a Hash entry as a boxed [k, v] pair, so a hash
      receiver walks its entries here exactly as it would there. */
@@ -17838,8 +17873,10 @@ static sp_RbVal sp_poly_enum_proc(sp_RbVal recv, int op, sp_Proc *blk) {
     if (sp_enum_is_walker(walk) &&
         (op == SP_PENUM_EACH || op == SP_PENUM_EACH_WITH_INDEX || op == SP_PENUM_FIND ||
          op == SP_PENUM_FIND_INDEX || op == SP_PENUM_ANY || op == SP_PENUM_ALL ||
-         op == SP_PENUM_NONE)) {
+         op == SP_PENUM_NONE || (io_lines && (op == SP_PENUM_MAP || op == SP_PENUM_COUNT)))) {
       SP_GC_ROOT_RBVAL(walk);
+      sp_PolyArray *mapped = op == SP_PENUM_MAP ? sp_PolyArray_new() : NULL; SP_GC_ROOT(mapped);
+      sp_int k = 0;
       for (sp_int i = 0; i < sp_poly_arr_len_ex(walk); i++) {
         sp_RbVal e = sp_enum_walk_step(walk, i);
         sp_RbVal a = first_of_pair ? sp_yielded_first(pair, e) : sp_enum_step_item(pair, e);
@@ -17852,12 +17889,16 @@ static sp_RbVal sp_poly_enum_proc(sp_RbVal recv, int op, sp_Proc *blk) {
           case SP_PENUM_ANY: if (sp_poly_truthy(sp_penum_call1(blk, a))) return sp_box_bool(TRUE); break;
           case SP_PENUM_ALL: if (!sp_poly_truthy(sp_penum_call1(blk, a))) return sp_box_bool(FALSE); break;
           case SP_PENUM_NONE: if (sp_poly_truthy(sp_penum_call1(blk, a))) return sp_box_bool(FALSE); break;
+          case SP_PENUM_MAP: sp_PolyArray_push(mapped, sp_penum_call1(blk, a)); break;
+          case SP_PENUM_COUNT: if (sp_poly_truthy(sp_penum_call1(blk, a))) k++; break;
         }
       }
+      if (op == SP_PENUM_MAP) return sp_box_poly_array(mapped);
+      if (op == SP_PENUM_COUNT) return sp_box_int(k);
       /* each answers what the Enumerator's walk does (its body's value, or
          its source), each_with_index the Enumerator */
       if (op == SP_PENUM_EACH) return sp_poly_each_walk_answer(recv, walk);
-      if (op == SP_PENUM_EACH_WITH_INDEX) return recv;
+      if (op == SP_PENUM_EACH_WITH_INDEX) return self;
       if (op == SP_PENUM_FIND || op == SP_PENUM_FIND_INDEX) return sp_box_nil();
       return sp_box_bool(op != SP_PENUM_ANY);
     }
@@ -17905,7 +17946,7 @@ static sp_RbVal sp_poly_enum_proc(sp_RbVal recv, int op, sp_Proc *blk) {
       return sp_poly_each_answer(recv);
     case SP_PENUM_EACH_WITH_INDEX:
       for (sp_int i = 0; i < SP_PENUM_LEN; i++) sp_penum_call2(blk, SP_PENUM_AT(i), sp_box_int(i));
-      return recv;
+      return self;
     case SP_PENUM_EACH_PAIR:
       for (sp_int i = 0; i < n; i++) sp_penum_call1(blk, src->data[i]);
       return recv;
@@ -17921,7 +17962,7 @@ static sp_RbVal sp_poly_enum_proc(sp_RbVal recv, int op, sp_Proc *blk) {
         sp_penum_call1(blk, SP_PENUM_AT(i));
         if (live && sp_poly_arr_len(walk) < i) i = sp_poly_arr_len(walk);
       }
-      return recv;
+      return self;
     case SP_PENUM_UNIQ: {
       /* the first element of each block value, in order, compared as the
          spliced poly uniq loop compares them */

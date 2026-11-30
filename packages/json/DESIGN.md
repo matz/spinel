@@ -177,4 +177,37 @@ Spinel has a few gaps that json.rb and the compiler work around:
 
 ## Status
 
-TODO: the ruby/json test-suite numbers before and after.
+Measured against ruby/json v2.18.0's own test suite: tomash/spinel-stdlib's
+`tools/unit_lite` extracts each test method of `test/json/*_test.rb` into
+one program (173 of them), and `tools/rubyspec/run.sh` classifies each.
+HARNESS-SKEW is a program CRuby 4.0.9 itself fails in its extracted form;
+the other 154 count.
+
+| | PASS | FAIL | ERROR | REJECT | HARNESS-SKEW |
+|---|---|---|---|---|---|
+| master (9a7ce9675) | 12 | 11 | 35 | 96 | 19 |
+| this package | **73** | 16 | 24 | 41 | 19 |
+
+No program that passes on master fails here. (The package's row was taken
+before the last merge of master, which brought the bigdecimal reland and
+no JSON change.)
+
+What is left, by cause:
+
+- Outside this package, in the compiler or runtime (49):
+  - `Object#extend` / `singleton_class` (21): nearly all of
+    `json_common_interface_test`, whose setup extends an object.
+  - `String#encode` to UTF-16 (14): spinel has UTF-8, ASCII-8BIT and
+    US-ASCII only; non-UTF-8 input is a decision above.
+  - `eval` of a runtime string (3), `GC.stress` (3), an anonymous String
+    subclass's `new` (2), `Integer#chr` with an encoding (1), a C type error
+    in generated code (`sp_ofloat` from `sp_float`, 1), "cannot trace" (2),
+    a 100-digit Integer without `--int-overflow=promote` (1), and a test
+    method defined through `include` of a module (1).
+- In this package (12): `JSON.state` (8), `JSON::GenericObject`,
+  `JSON::Fragment` and `JSON::Coder::Config` (one each, not provided), and
+  an OpenStruct subclass as object_class (1; see the decisions above).
+- Wrong answers (19 FAIL, plus 4 ERRORs that are assertion failures or
+  messages): mostly error-message text and edge cases of the generator
+  (`test_frozen`, depth errors, subclass `to_s` keys) and the parser
+  (control characters in strings, invalid surrogates, error snippets).

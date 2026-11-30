@@ -2979,6 +2979,13 @@ static int ver_call_runs(const NodeTable *nt, int id, const char *name) {
   const char *cn = k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
   return nt_is_super_kind(k) || (cn && name && (sp_streq(cn, name) || is_send_family(cn)));
 }
+/* The entry's arity ar for call id of `name`, or -1 where the call runs the name at another count: the entry of no
+   one arity, whose arms pass the call's arguments on and raise the ArgumentError each version meets, where its else
+   arm answers for none */
+static int ver_count_arity(Compiler *c, int id, const char *name, int ar) {
+  int n = ar >= 0 && id >= 0 && ver_call_runs(c->nt, id, name) ? ver_call_n(c, id, name) : -1;
+  return n >= 0 && n != ar ? -1 : ar;
+}
 /* ...for a version entry of `name` on rcls (mi, the table's answer): the
    versions an entry arms (ver_entry_make) */
 static int ver_call_arity(Compiler *c, int id, int rcls, int sg, const char *name, int mi) {
@@ -2998,10 +3005,7 @@ static int ver_call_arity(Compiler *c, int id, int rcls, int sg, const char *nam
     int s = vs[i].v->kind == LR_REMOVE || vs[i].v->kind == LR_UNDEF ? -1 : ct_def_version(c, rcls, name, sg, vs[i].v, &dc);
     if (s >= 0) to[nto++] = s;
   }
-  /* (a call of the name at a count no version takes: the entry of no one arity, whose arms pass the call's
-     arguments on and raise the ArgumentError each version meets, where its else arm answers for none) */
-  int ar = ver_arity(c, id, to, nto), n = ar >= 0 && ver_call_runs(c->nt, id, name) ? ver_call_n(c, id, name) : -1;
-  return n >= 0 && n != ar ? -1 : ar;
+  return ver_count_arity(c, id, name, ver_arity(c, id, to, nto));
 }
 /* guard_chain's answer kept for mi (Compiler.guard_memo), into to: their
    count, 0 for none kept */
@@ -3143,8 +3147,8 @@ static int guard_vis_runs(Compiler *c, const int *to, int n) {
   return 0;
 }
 static int guard_arity(Compiler *c, int id, const int *to, int n) {
-  return guard_is_conditional(c, to, n) ? ver_call_n(c, id, n > 0 && to[0] >= 0 ? comp_scope_user_name(&c->scopes[to[0]]) : NULL)
-                                        : ver_arity(c, id, to, n);
+  const char *name = n > 0 && to[0] >= 0 ? comp_scope_user_name(&c->scopes[to[0]]) : NULL;
+  return guard_is_conditional(c, to, n) ? ver_call_n(c, id, name) : ver_count_arity(c, id, name, ver_arity(c, id, to, n));
 }
 enum { VER_VIS_PRESENT = 1, VER_VIS_STRING_HISTORY = 2 };
 /* A hidden String history whose empty arm is the public builtin. */

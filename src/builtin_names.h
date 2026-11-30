@@ -571,8 +571,9 @@ int is_frame_reading_function(const char *n);   /* __method__ __callee__ __dir__
 int builtin_method_takes_keywords(const char *owner, const char *m);   /* CRuby's parameters of owner's instance method m (BAP) list a keyword or a keyword rest */
 int builtin_method_hands_keywords(const char *owner, const char *m);   /* ...or m is a send, which hands the method it names the keywords it was given */
 /* CRuby's parameters of owner's instance method m (BAP) are required ones and a rest alone: their counts (*rest 0 or 1);
-   0 where the facts have no row for it, or list an optional, a keyword or a block parameter, or a rest of a method whose
-   counts are bounded (the arity facts: it stands for optionals, `methods(regular = true)`) */
+   0 where the facts have no row for it, or list an optional, a keyword or a block parameter. A rest may stand for
+   optionals of a method whose counts are bounded (`respond_to?(name, all = false)`): a super of it switches on the
+   count the run gives, and the builtin raises its own ArgumentError */
 int builtin_method_plain_params(const char *owner, const char *m, int *req, int *rest);
 int is_kernel_module_function(const char *n);
 /* ...and one that never consults self (not `binding`). */

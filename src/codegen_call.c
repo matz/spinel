@@ -22159,10 +22159,7 @@ int builtin_method_plain_params(const char *owner, const char *m, int *req, int 
     else if (!strncmp(e, "rest", 4) && (e[4] == ' ' || e[4] == ':' || !e[4]) && !*rest) *rest = 1;
     else return 0;
   }
-  int slot = builtin_core_class_slot(owner), lo, hi;
-  const char *lo_exp, *hi_exp;
-  const char *cls = builtin_owner_kind(owner) == BOWN_KERNEL || slot == CORE_BASIC_OBJECT || slot == CORE_OBJECT ? "Object" : owner;
-  return !*rest || !builtin_class_arity_spec(cls, m, &lo, &hi, &lo_exp, &hi_exp);
+  return 1;
 }
 /* Does any builtin class or module have a class method `m` (Integer.sqrt)? */
 int builtin_cmethod_name_known(const char *m) {

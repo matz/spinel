@@ -1065,8 +1065,9 @@ entry of its own face (`VF_SUPER`), whose raise is super's NoMethodError. The
 else arm's own super (`VK_SUPER`, or Kernel's text) resolves as the farthest
 version's would (`Scope.super_of`). A call of the name at a count no version
 takes asks the entry of no one arity, whose arms raise the ArgumentError each
-version meets (`ver_call_arity`), and a super's face asks the entry of no face
-where the else arm keeps the last version (`VK_KEEP`). Versions of more than
+version meets (`ver_count_arity`), as it asks of a mixin's guard entry, and a
+super's face asks the entry of no face where the else arm keeps the last
+version (`VK_KEEP`). Versions of more than
 one visibility ask the else arm too, with no visibility: what lies past them is
 found whatever theirs, but super's target or a reader, which answers only for
 their visibility, is not told, and the last is kept. Kernel's text, an `inspect`

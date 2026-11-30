@@ -1196,7 +1196,7 @@ void *sp_xmalloc(size_t n) {
 }
 
 void *sp_xcalloc(size_t n, size_t sz) {
-  void *p = calloc(n ? n : 1, sz ? sz : 1);
+  void *p = (n == 0 || sz == 0) ? calloc(1, 1) : calloc(n, sz);
   if (!p) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   return p;
 }

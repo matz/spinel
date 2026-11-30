@@ -11972,7 +11972,7 @@ static int bam_split_user_method(Compiler *c, int id, int recv, const char *sym)
   nt_node_set_arr(nt, body, "body", &ifn, 1);
   nt_node_reset(nt, id, "ParenthesesNode");
   nt_node_set_ref(nt, id, "body", body);
-  comp_stamp_new_scope(c, base, c->nscope[id]);
+  comp_stamp_scope_from(c, base, id);
   return 1;
 }
 
@@ -12338,7 +12338,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
         }
         nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
         nt_node_set_ref(nt, id, "body", te_stmts1(nt, tail));
-        comp_stamp_new_scope(c, base, c->nscope[id]);
+        comp_stamp_scope_from(c, base, id);
         changed = 1;
         continue;
       }
@@ -12867,7 +12867,7 @@ static int srange_endless_guard(Compiler *c, int id, int recv) {
   int par = nt_new_node(nt, "ParenthesesNode");
   nt_node_set_ref(nt, par, "body", body);
   nt_node_set_ref(nt, id, "receiver", par);
-  comp_stamp_new_scope(c, base0, c->nscope[id]);
+  comp_stamp_scope_from(c, base0, id);
   return 1;
 }
 static int desugar_str_range_methods(Compiler *c) {
@@ -13129,7 +13129,7 @@ static int desugar_reduce_method_symbol(Compiler *c) {
     /* drop the symbol argument, keeping any leading init */
     if (an == 2) nt_node_set_arr(nt, argn, "arguments", av, 1);
     else nt_node_set_ref(nt, id, "arguments", -1);
-    comp_stamp_new_scope(c, base, c->nscope[id]);
+    comp_stamp_scope_from(c, base, id);
     changed = 1;
   }
   return changed;
@@ -13494,7 +13494,7 @@ static int sym_to_proc_bind_recv(Compiler *c, int id, int ex) {
   nt_node_set_arr(nt, body, "body", stm, 2);
   nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
   nt_node_set_ref(nt, id, "body", body);
-  comp_stamp_new_scope(c, base, c->nscope[id]);
+  comp_stamp_scope_from(c, base, id);
   LocalVar *lv = scope_local_intern(sc, vn);
   if (lv) lv_set_type(lv, TY_SYMBOL);
   return 1;
@@ -13540,7 +13540,7 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
   nt_node_set_str(nt, lam, "name", "to_proc");
   nt_node_set_ref(nt, lam, "receiver", rds[0]);
   if (line) nt_node_set_int(nt, lam, "node_line", line);
-  comp_stamp_new_scope(c, base, c->nscope[id]);
+  comp_stamp_scope_from(c, base, id);
   sym_proc_lambda(c, lam, "public_send", rds[1]);
   int tp = te_call(nt, rds[2], "to_proc", -1, -1);
   nt_node_set_int(nt, tp, "stp_poly_else", 1);
@@ -13557,7 +13557,7 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
   nt_node_set_ref(nt, id, "body", body);
   for (int j = base; line && j < nt->count; j++)
     if (nt_int(nt, j, "node_line", 0) == 0) nt_node_set_int(nt, j, "node_line", line);
-  comp_stamp_new_scope(c, base, c->nscope[id]);
+  comp_stamp_scope_from(c, base, id);
   /* the lambda's parameters, as the Symbol local's lambda has them */
   char pa[64], pr[64];
   snprintf(pa, sizeof pa, "__svp_a_%s", comp_node_tag(c, lam));
@@ -13798,7 +13798,7 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
               col = nt_int(nt, id, "node_col", 0);
     nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", stmts);
-    comp_stamp_new_scope(c, base, c->nscope[id]);
+    comp_stamp_scope_from(c, base, id);
     if (sc2) lv_set_type(scope_local_intern(sc2, vn), TY_SYMBOL);
     sv_block_local(nt, parent, id, vn);
     changed = 1;
@@ -14920,7 +14920,7 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
                 nt_node_set_ref(nt, id, "receiver", -1);
                 nt_node_set_ref(nt, id, "arguments", -1);
                 nt_node_set_ref(nt, id, "block", -1);
-                comp_stamp_new_scope(c, base, c->nscope[id]);
+                comp_stamp_scope_from(c, base, id);
               }
             }
             comp_grow_node_arrays(c);
@@ -16706,7 +16706,7 @@ static int desugar_for_enumerable(Compiler *c) {
       free(nb);
       int raw = te_call(nt, coll, "__enum_to_a_raw", -1, -1);
       nt_node_set_ref(nt, id, "collection", raw);
-      comp_stamp_new_scope(c, n1, c->nscope[id]);
+      comp_stamp_scope_from(c, n1, id);
       changed = 1;
       continue;
     }
@@ -16795,7 +16795,7 @@ static int desugar_ewi_pack_values(Compiler *c) {
     for (int q = 0; q < bn; q++) nb[q + 1] = bb[q];
     nt_node_set_arr(nt, body, "body", nb, bn + 1);
     nt_node_set_int(nt, blk, "ewi_packed", 1);
-    comp_stamp_new_scope(c, n1, c->nscope[blk]);
+    comp_stamp_scope_from(c, n1, blk);
     changed = 1;
   }
   free(calls);
@@ -16900,7 +16900,7 @@ static int desugar_multi_yield_map_param(Compiler *c) {
       int raw = te_call(nt, recv, "__enum_to_a_raw", -1, -1);
       nt_node_set_ref(nt, id, "receiver", raw);
     }
-    comp_stamp_new_scope(c, n1, c->nscope[blk]);
+    comp_stamp_scope_from(c, n1, blk);
     if (packed) c->nscope[nt_ref(nt, id, "receiver")] = c->nscope[id];
     changed = 1;
   }
@@ -28614,7 +28614,7 @@ static int desugar_fresh_array_each_writeback(Compiler *c) {
     free(nb);
     nt_node_set_ref(nt, blk, "body", st);
     nt_set_str(nt, w, "name", "map!");
-    comp_stamp_new_scope(c, base, c->nscope[blk]);
+    comp_stamp_scope_from(c, base, blk);
     changed = 1;
   }
   return changed;
@@ -46888,7 +46888,7 @@ static int desugar_mutator_recv_rebind(Compiler *c) {
               col = nt_int(nt, id, "node_col", 0);
     nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", stmts);
-    comp_stamp_new_scope(c, first, c->nscope[id]);
+    comp_stamp_scope_from(c, first, id);
     changed = 1;
   }
   mrr_writes_free();
@@ -47195,7 +47195,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
         nt_node_set_ref(nt, lam, "receiver", psb_local(nt, "LocalVariableReadNode", vn));
         long long ln = nt_int(nt, id, "node_line", 0);
         if (ln) nt_node_set_int(nt, lam, "node_line", ln);
-        comp_stamp_new_scope(c, first, c->nscope[id]);
+        comp_stamp_scope_from(c, first, id);
         sym_proc_lambda(c, lam, "public_send", psb_local(nt, "LocalVariableReadNode", vn));
         char pa[64], pr2[64];
         snprintf(pa, sizeof pa, "__svp_a_%s", comp_node_tag(c, lam));
@@ -47256,7 +47256,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
               col = nt_int(nt, id, "node_col", 0);
     nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", stmts);
-    comp_stamp_new_scope(c, first, c->nscope[id]);
+    comp_stamp_scope_from(c, first, id);
     lv_set_type(scope_local_intern(sc, vn), syms.n > 0 || syms.dyn ? TY_POLY : TY_SYMBOL);
     if (syms.n > 0 || syms.dyn) lv_set_type(scope_local_intern(sc, bn), TY_POLY);
     changed = 1;

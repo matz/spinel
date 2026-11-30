@@ -622,8 +622,8 @@ static int ct_interp_can_be(const NodeTable *nt, int node, const char *meth) {
 }
 /* Can required parameter `i` of def `d` be `meth` at a call? Every plain
    call of the def's name (its one def in the program, no alias of it, no
-   Method object of it) passes at its place a name read by ct_name_can_be;
-   a splat ahead of the place passes anything. A send whose name the scan
+   Method object of it; a `new` is a call of initialize) passes at its place
+   a name read by ct_name_can_be; a splat ahead of the place passes anything. A send whose name the scan
    can't read passes the arguments it is given, which the scan reads at
    the send: it is not read as a caller of every method. */
 static int ct_param_can_be(const NodeTable *nt, const int *parent, int count, int d, int i, const char *meth, int depth) {
@@ -641,15 +641,17 @@ static int ct_param_can_be(const NodeTable *nt, const int *parent, int count, in
       continue;
     }
     if (k != NK_CallNode) continue;
-    const char *cn = nt_str(nt, id, "name");
     int an = 0, from = 0;
     const int *av = call_args(nt, id, &an);
-    if (cn && an >= 1 && ct_eq(ct_lit_name(nt, av[0]), dn))
-      for (int r = 0; refs[r]; r++) if (ct_eq(cn, refs[r])) return 1;
     const char *sent = call_sent_name(nt, id, &from);
     if (!sent) continue;
+    /* a Method object of the name (`method(:m)`, through a send too) */
+    if (an > from && ct_eq(ct_lit_name(nt, av[from]), dn))
+      for (int r = 0; refs[r]; r++) if (ct_eq(sent, refs[r])) return 1;
     if (ct_eq(sent, "alias_method") && an - from == 2 && ct_eq(ct_lit_name(nt, av[from + 1]), dn)) return 1;
-    if (!ct_eq(sent, dn)) continue;
+    /* a `new` runs the built class's initialize with its arguments: any
+       class's, as the scan does not place the receiver */
+    if (!ct_eq(sent, dn) && !(is_new_name(sent) && ct_eq(dn, "initialize"))) continue;
     for (int a = from; a <= from + i && a < an; a++) {
       NodeKind ak = nt_kind(nt, av[a]);
       if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) return 1;

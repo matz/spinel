@@ -13136,7 +13136,7 @@ static int cplan_root_vis(Compiler *c, int call, int k, const char *name) {
   int placed = elab_point_of(c, call).region >= 0;
   if (k < 0) {
     int mv = elab_main_method_vis_at(c, call, name), at = -1;
-    vis = mv == 1 ? SP_VIS_PUBLIC : mv == 2 ? SP_VIS_PROTECTED : mv == 4 ? SP_VIS_PRIVATE : -1;
+    vis = core_vis_of_bit(mv);
     /* (a call with no place in the load takes the declared one, where
        the def ran before it and may not run again) */
     if (vis < 0 && (placed || !cplan_root_def_ran(c, call, k, name))) {
@@ -13261,7 +13261,7 @@ int cplan_root_method(Compiler *c, int call, const char *cls, const char *name, 
     if (root && k >= 0 && cplan_method_vis(c, call, k, name, 0, &at) == SP_VIS_PUBLIC && at == k) return -1;
     if (builtin_owns_instance_method(a, name)) {
       int bv = core_method_vis(a, name, 0, NULL);
-      if (vis) *vis = bv == 4 ? SP_VIS_PRIVATE : bv == 2 ? SP_VIS_PROTECTED : bv == 1 ? SP_VIS_PUBLIC : -1;
+      if (vis) *vis = core_vis_of_bit(bv);
       return -1;
     }
   }

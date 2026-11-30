@@ -14932,7 +14932,7 @@ int elab_main_method_vis_at(Compiler *c, int node, const char *name) {
     if (later == 2 && od->kind != LR_VIS) return -1;
     if (later == 2) v = od->vis;
   }
-  return v == SP_VIS_PUBLIC ? 1 : v == SP_VIS_PROTECTED ? 2 : v == SP_VIS_PRIVATE ? 4 : -1;
+  return core_bit_of_vis(v);
 }
 
 int elab_main_def_live_at(Compiler *c, int node, const char *name) {

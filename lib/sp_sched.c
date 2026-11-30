@@ -6408,6 +6408,10 @@ void sp_offload_call(void (*fn)(void *), void *arg) {
     while (read(p[0], buf, sizeof buf) > 0) got = 1;
   }
   sp_fiber_undefer_inject();
+  /* A call that ended before the loop's first look at `done` left its byte
+     unread: drain it, or the next call on this pipe reads it at once and
+     waits its whole call out in sched_yield, holding the worker. */
+  { char buf[16]; while (read(p[0], buf, sizeof buf) > 0) {} }
   pthread_mutex_lock(&g_off_mu);
   if (g_off_npipes == g_off_cpipes) {
     int nc = g_off_cpipes ? g_off_cpipes * 2 : 8;

@@ -3329,6 +3329,10 @@ sp_bool sp_file_symlink(const char *path) { sp_file_path_nil(path);
 /* map errno to the matching Errno:: class (see sp_io.h) */
 SP_NORETURN void sp_file_raise_errno(const char *op, const char *path) {SP_GC_ROOT_STR(op);SP_GC_ROOT_STR(path);
   int e = errno;   /* read once, before the formatting can touch it */
+  /* the SIGPIPE of the failed write was recorded on the way out of write(2):
+     its trap proc runs here, before the raise, as CRuby runs it in the write,
+     and a proc that raises raises in place of Errno::EPIPE */
+  if (e == EPIPE) { extern void sp_sig_after_wait(void); sp_sig_after_wait(); }
   sp_raise_cls(sp_errno_class_name(e),
                sp_sprintf("%s @ %s - %s", strerror(e), op, path ? path : ""));
 }

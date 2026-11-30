@@ -24554,12 +24554,32 @@ static int dup_params_of(const NodeTable *nt, int owner) {
   return pn >= 0 && nt_kind(nt, pn) == NK_ParametersNode ? pn : -1;
 }
 
+/* The parameter before keyword kw of list pn that has kw's name, where
+   the owner reads no such name: the keyword's name is its key, so it is
+   the one that keeps it, and the other is renamed. -1 for none. */
+static int dup_kw_shadowed(const NodeTable *nt, int owner, int pn, int kw) {
+  static const char *const lists[] = { "requireds", "optionals", "posts" };
+  static const char *const refs[] = { "rest", "keyword_rest", "block" };
+  const char *kn = nt_str(nt, kw, "name");
+  if (!kn || !nt_param_repeated(nt, kw) || dup_param_read_in(nt, owner, kn)) return -1;
+  for (int li = 0; li < 3; li++) {
+    int n = 0; const int *ids = nt_arr(nt, pn, lists[li], &n);
+    for (int k = 0; k < n; k++) if (nt_str(nt, ids[k], "name") && sp_streq(nt_str(nt, ids[k], "name"), kn)) return ids[k];
+  }
+  for (int r = 0; r < 3; r++) {
+    int x = nt_ref(nt, pn, refs[r]);
+    if (x >= 0 && nt_str(nt, x, "name") && sp_streq(nt_str(nt, x, "name"), kn)) return x;
+  }
+  return -1;
+}
 int desugar_duplicate_underscore_params_left(Compiler *c, LowerCtx *lc, int id) {
   const NodeTable *nt = c->nt;
   static const char *const lists[] = { "requireds", "optionals", "posts" };
   static const char *const refs[] = { "rest", "keyword_rest", "block" };
   int pn = dup_params_of(nt, id);
   if (pn < 0) return 0;
+  { int n = 0; const int *ids = nt_arr(nt, pn, "keywords", &n);
+    for (int k = 0; k < n; k++) if (dup_kw_shadowed(nt, id, pn, ids[k]) >= 0) return 1; }
   for (int li = 0; li < 3; li++) {
     int n = 0; const int *ids = nt_arr(nt, pn, lists[li], &n);
     for (int k = 0; k < n; k++)
@@ -24607,6 +24627,23 @@ int desugar_duplicate_underscore_params_at(Compiler *c, LowerCtx *lc, int id) {
     int x = nt_ref(nt, pn, refs[r]);
     if (x >= 0) changed |= rename_repeated_param(c, nt, owner, x, &names, &na, &cap, &lc->serial);
   }
+  /* a keyword repeating an earlier parameter's name (`def m(_, _: nil)`):
+     the keyword keeps its name, its key, and the earlier one, which nothing
+     reads, takes a fresh one */
+  { int n = 0; const int *ids = nt_arr(nt, pn, "keywords", &n);
+    for (int k = 0; k < n; k++) {
+      int p0 = dup_kw_shadowed(nt, owner, pn, ids[k]);
+      if (p0 < 0) continue;
+      const char *nm = nt_str(nt, p0, "name");
+      size_t nnl = strlen(nm) + 24;
+      char *nn = sp_xmalloc(nnl);
+      do snprintf(nn, nnl, "D%d_%s", ++lc->serial, nm);
+      while (dup_param_taken(names, na, nn));
+      nt_set_local_name(nt, p0, nn);
+      free(nn);
+      nt_node_set_int(nt, ids[k], "flags", nt_int(nt, ids[k], "flags", 0) & ~NT_PARAM_REPEATED);
+      changed = 1;
+    } }
   for (int q = 0; q < na; q++) free(names[q]);
   free(names);
   return changed;

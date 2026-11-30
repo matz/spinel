@@ -660,72 +660,6 @@ int local_all_writes_fresh_array(Compiler *c, Scope *sc, const char *name) {
   return saw;
 }
 
-/* Per-pass index of local-variable write nodes keyed by (scope, name). The
-   usage-driven promotion scans in infer_write_types ask "does local X in scope
-   S have any write / an array-typed write"; without this index each such query
-   re-scanned the entire node table, making a program with M such sites
-   O(M * nodes) -- the dominant cost on large auto-generated model graphs. The
-   index groups the write nodes once so each query walks only its own bucket. */
-typedef struct {
-  int *node;   /* local-write node ids */
-  int *next;   /* chain: next record in the same bucket, or -1 */
-  int *head;   /* hash buckets: head record index into node[], or -1 */
-  int cap;     /* bucket count (power of two) */
-} LWIndex;
-
-static unsigned lw_hash(const char *name, int scope) {
-  unsigned h = 2166136261u ^ (unsigned)scope;
-  for (const char *p = name; p && *p; p++) { h ^= (unsigned char)*p; h *= 16777619u; }
-  return h;
-}
-
-static const NodeKind lw_write_kinds[4] = {
-  NK_LocalVariableWriteNode, NK_LocalVariableOrWriteNode,
-  NK_LocalVariableAndWriteNode, NK_LocalVariableOperatorWriteNode};
-
-static void lw_index_build(Compiler *c, LWIndex *ix) {
-  const NodeTable *nt = c->nt;
-  /* Iterate only the write kinds (kind-grouped id lists) rather than the whole
-     table: the write population is a small fraction of the node count, and
-     this build runs per pass. Chain order becomes kind-grouped instead of globally ascending;
-     every consumer is an order-independent existence/uniqueness walk. */
-  int n = 0;
-  for (int t = 0; t < 4; t++) {
-    int kn; nt_nodes_of_kind(nt, lw_write_kinds[t], &kn); n += kn;
-  }
-  int cap = 16;
-  while (cap < n * 2) cap <<= 1;
-  ix->cap = cap;
-  ix->node = (int *)malloc(sizeof(int) * (n > 0 ? n : 1));
-  ix->next = (int *)malloc(sizeof(int) * (n > 0 ? n : 1));
-  ix->head = (int *)malloc(sizeof(int) * cap);
-  for (int i = 0; i < cap; i++) ix->head[i] = -1;
-  int k = 0;
-  for (int t = 0; t < 4; t++) {
-    int kn; const int *ids = nt_nodes_of_kind(nt, lw_write_kinds[t], &kn);
-    for (int j = 0; j < kn; j++) {
-      int id = ids[j];
-      const char *nm = nt_str(nt, id, "name");
-      int sc = (int)(comp_scope_of(c, id) - c->scopes);
-      unsigned h = lw_hash(nm, sc) & (unsigned)(cap - 1);
-      ix->node[k] = id;
-      ix->next[k] = ix->head[h];
-      ix->head[h] = k;
-      k++;
-    }
-  }
-}
-
-static void lw_index_free(LWIndex *ix) {
-  free(ix->node); free(ix->next); free(ix->head);
-}
-
-/* First record index in the bucket for (scope, name); iterate via ix->next.
-   Callers must still confirm scope/name (hash collisions) and node kind. */
-static int lw_index_first(const LWIndex *ix, const char *name, int scope) {
-  return ix->head[lw_hash(name, scope) & (unsigned)(ix->cap - 1)];
-}
-
 /* The position of the parameter of method scope `sc`, a positional or a
    declared keyword, that `n` reads, when the body never assigns it (so the
    read is what the call passed); -1 otherwise. */
@@ -757,13 +691,22 @@ static int mask_add(unsigned long long *mask, int k) {
   return 1;
 }
 
-/* Per-pass index of instance-variable write nodes keyed by ivar name -- the
-   ivar analogue of LWIndex. The usage-driven promotion scans below ask "does
-   @x have a non-empty-hash / typed write"; without this each query re-scanned
-   the whole node table, the dominant cost on ivar-heavy model graphs (the
-   #1302 from_hash/to_hash shape). Indexes both plain and `||=` ivar writes;
-   callers filter by node kind and class. Reuses LWIndex's layout (scope-less,
-   so the bucket key is name only). */
+/* Index instance-variable writes by name for the container promotion scans.
+   The index includes plain and `||=` writes. Readers filter by class and
+   write kind. */
+typedef struct {
+  int *node;
+  int *next;
+  int *head;
+  int cap;
+} IvarWriteIndex;
+
+static void ivw_index_free(IvarWriteIndex *ix) {
+  free(ix->node);
+  free(ix->next);
+  free(ix->head);
+}
+
 static unsigned ivw_hash(const char *name) {
   unsigned h = 2166136261u;
   for (const char *p = name; p && *p; p++) { h ^= (unsigned char)*p; h *= 16777619u; }
@@ -773,12 +716,12 @@ static unsigned ivw_hash(const char *name) {
 static const NodeKind ivw_write_kinds[2] = {
   NK_InstanceVariableWriteNode, NK_InstanceVariableOrWriteNode};
 
-static void ivw_index_build(Compiler *c, LWIndex *ix) {
+static void ivw_index_build(Compiler *c, IvarWriteIndex *ix) {
   const NodeTable *nt = c->nt;
   /* Iterate only the ivar-write kinds (kind-grouped id lists) rather than the
      whole table -- the write population is a small fraction of the node count,
-     and this build reruns whenever the table grows. Same move as
-     lw_index_build; consumers are order-independent existence walks. */
+     and this build reruns whenever the table grows. Readers check for the
+     existence of a matching write. */
   int n = 0;
   for (int t = 0; t < 2; t++) { int kn; nt_nodes_of_kind(nt, ivw_write_kinds[t], &kn); n += kn; }
   int cap = 16;
@@ -805,7 +748,7 @@ static void ivw_index_build(Compiler *c, LWIndex *ix) {
 
 /* First record index in the bucket for ivar `name`; iterate via ix->next.
    Callers must still confirm name (hash collisions), node kind, and class. */
-static int ivw_index_first(const LWIndex *ix, const char *name) {
+static int ivw_index_first(const IvarWriteIndex *ix, const char *name) {
   return ix->head[ivw_hash(name) & (unsigned)(ix->cap - 1)];
 }
 
@@ -816,7 +759,7 @@ static int ivw_index_first(const LWIndex *ix, const char *name) {
    frozen fixpoint (the defining class is confirmed by the caller per hit, so
    scope re-homing needs no re-key). Rebuilt on node-table identity/growth, or a
    scope-index epoch tick. */
-static LWIndex ivw_shared_ix;
+static IvarWriteIndex ivw_shared_ix;
 static const NodeTable *ivw_shared_nt = NULL;
 static int ivw_shared_ntc = -1;
 static unsigned ivw_shared_gen = 0;
@@ -824,7 +767,7 @@ int ivw_shared_first(Compiler *c, const char *name) {
   unsigned gen = comp_scope_index_gen();
   if (!comp_scope_index_is_frozen() ||
       ivw_shared_nt != c->nt || ivw_shared_ntc != c->nt->count || ivw_shared_gen != gen) {
-    if (ivw_shared_nt) lw_index_free(&ivw_shared_ix);
+    if (ivw_shared_nt) ivw_index_free(&ivw_shared_ix);
     ivw_index_build(c, &ivw_shared_ix);
     ivw_shared_nt = c->nt; ivw_shared_ntc = c->nt->count; ivw_shared_gen = gen;
   }
@@ -2467,12 +2410,12 @@ static int alias_read_kind(NodeKind k) {
 enum { VL_NIL = 1, VL_NARROW = 2 };
 static int value_leaves_ex(Compiler *c, int n, int *out, int nout, int cap, int opts);
 
-static int widen_ivar_array_params(Compiler *c, const LWIndex *ivw, int cls, const char *inm);
+static int widen_ivar_array_params(Compiler *c, const IvarWriteIndex *ivw, int cls, const char *inm);
 /* An ivar side the alias widening made the general container: marked for
    the re-narrow (ivar_alias_wide), and the parameters it is assigned hold
    their callers' Arrays, so they widen with it (a reader's ivar: in every
    class that shares the slot, ivar_writes_fresh). */
-static int alias_ivar_widened(Compiler *c, const LWIndex *ivw, const AliasSide *w, TyKind top) {
+static int alias_ivar_widened(Compiler *c, const IvarWriteIndex *ivw, const AliasSide *w, TyKind top) {
   int ch = 0;
   const char *ivn = c->classes[w->cid].ivars[w->iv];
   c->classes[w->cid].ivar_alias_wide[w->iv] = 1;
@@ -2653,7 +2596,7 @@ static int join_container_alias_groups(Compiler *c) {
    direction, so a chain written in either order settles in two. Answers 1
    when a slot that keeps its type across rounds changed; a local is reset
    and re-derived each round, and infer_write_types' sweep reports it. */
-static int propagate_alias_widening(Compiler *c, const LWIndex *ivw) {
+static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
   static const NodeKind alias_writes[] = {
     NK_LocalVariableWriteNode, NK_InstanceVariableWriteNode, NK_GlobalVariableWriteNode,
     NK_ClassVariableWriteNode, NK_ConstantWriteNode };
@@ -2874,7 +2817,7 @@ static int class_or_ancestor(Compiler *c, int a, int k) {
    on the same object, and the layouts must agree), so the guards weigh the
    ancestors' writes and pins: `super; @a[0] = 1` under a superclass's
    `@a = [0]` is an element write, not a Hash the slot starts as. */
-static TyRef ivar_evidence_slot(Compiler *c, const LWIndex *ivw, int ivar_cls_id,
+static TyRef ivar_evidence_slot(Compiler *c, const IvarWriteIndex *ivw, int ivar_cls_id,
                                   const char *inm, int is_push, TyKind *vt) {
   const NodeTable *nt = c->nt;
   ClassInfo *ci = &c->classes[ivar_cls_id];
@@ -3135,17 +3078,14 @@ static int class_owns_getter(Compiler *c, int k, const char *mname) {
 /* The getter call or ivar read a hash local aliases: `x` read at `recv`,
    whose only write in its scope is `x = @c` or `x = recv.getter`, where the
    getter answers an ivar (getter_ivar_targets). -1 otherwise. */
-static int local_hash_alias_source(Compiler *c, const LWIndex *lw, int recv) {
+static int local_hash_alias_source(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, recv, "name");
   Scope *sc = nm ? comp_scope_of(c, recv) : NULL;
   LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
   if (!lv || lv->is_param || lv->is_block_param || !ty_is_hash(lv->type)) return -1;
   int sid = (int)(sc - c->scopes), src = -1, nw = 0;
-  for (int r = lw_index_first(lw, nm, sid); r >= 0; r = lw->next[r]) {
-    int w = lw->node[r];
-    const char *wn = nt_str(nt, w, "name");
-    if (!wn || !sp_streq(wn, nm) || comp_scope_of(c, w) != sc) continue;
+  for (int w = comp_lvw_first_valued(c, sid, nm); w >= 0; w = comp_lvw_next_valued(c, w, sid, nm)) {
     if (nt_kind(nt, w) != NK_LocalVariableWriteNode || ++nw > 1) return -1;
     src = nt_paren_single(c->nt, nt_ref(nt, w, "value"));
   }
@@ -3176,7 +3116,7 @@ static int local_hash_alias_source(Compiler *c, const LWIndex *lw, int recv) {
 }
 
 /* Does class `cls` write `inm` with an array (literal or typed)? */
-static int ivar_has_array_write(Compiler *c, const LWIndex *ivw, int cls, const char *inm) {
+static int ivar_has_array_write(Compiler *c, const IvarWriteIndex *ivw, int cls, const char *inm) {
   const NodeTable *nt = c->nt;
   for (int r = ivw_index_first(ivw, inm); r >= 0; r = ivw->next[r]) {
     int wi = ivw->node[r];
@@ -3199,7 +3139,7 @@ static int widen_block_param_hash_args(Compiler *c, Scope *sc, const char *nm, T
 /* Widens the parameters class `cls` assigns `inm` (`@c = a`) to the
    general Array, as a push through the parameter itself would, with its
    callers' arrays. */
-static int widen_ivar_array_params(Compiler *c, const LWIndex *ivw, int cls, const char *inm) {
+static int widen_ivar_array_params(Compiler *c, const IvarWriteIndex *ivw, int cls, const char *inm) {
   const NodeTable *nt = c->nt;
   int changed = 0;
   for (int r = ivw_index_first(ivw, inm); r >= 0; r = ivw->next[r]) {
@@ -3216,7 +3156,7 @@ static int widen_ivar_array_params(Compiler *c, const LWIndex *ivw, int cls, con
 
 /* 1 when class `cls` assigns `inm` one of its methods' own parameters
    (`@c = h`): the ivar holds the caller's hash. */
-static int ivar_has_param_write(Compiler *c, const LWIndex *ivw, int cls, const char *inm) {
+static int ivar_has_param_write(Compiler *c, const IvarWriteIndex *ivw, int cls, const char *inm) {
   const NodeTable *nt = c->nt;
   for (int r = ivw_index_first(ivw, inm); r >= 0; r = ivw->next[r]) {
     int wi = ivw->node[r];
@@ -3233,7 +3173,7 @@ static int ivar_has_param_write(Compiler *c, const LWIndex *ivw, int cls, const 
    `@c ||= {}`) the poly-keyed variant. A parameter it is assigned
    (`@c = h`) is its caller's hash, and widens as a store through the
    parameter itself would, with its callers' hashes. */
-static void widen_ivar_hash_literals(Compiler *c, const LWIndex *ivw, int cls, const char *inm) {
+static void widen_ivar_hash_literals(Compiler *c, const IvarWriteIndex *ivw, int cls, const char *inm) {
   const NodeTable *nt = c->nt;
   if (!c->hash_want) return;
   for (int r = ivw_index_first(ivw, inm); r >= 0; r = ivw->next[r]) {
@@ -3258,7 +3198,7 @@ static void widen_ivar_hash_literals(Compiler *c, const LWIndex *ivw, int cls, c
    ivar's slot settled on (a write of a shared String widens String values to
    the poly-valued variant): left as the String-valued default, the literal
    builds a hash the slot's boxed store cannot fill. 1 when one changed. */
-static int retype_ivar_empty_hash_literals(Compiler *c, const LWIndex *ivw, int cls, const char *inm, TyKind want) {
+static int retype_ivar_empty_hash_literals(Compiler *c, const IvarWriteIndex *ivw, int cls, const char *inm, TyKind want) {
   const NodeTable *nt = c->nt;
   int changed = 0;
   if (!c->hash_want) return 0;
@@ -3779,18 +3719,16 @@ static int masgn_nested_poly(Compiler *c, Scope *ms, int tgt) {
    copies a local that does (`row = @t[k]; al = row`). A copy is the same
    row, and the direct-alias propagation carries its type back to `row`, so
    widening the copy made `row` a converted copy as well. */
-static int table_row_alias(Compiler *c, const LWIndex *lw, const char *nm, Scope *sc, int depth) {
+static int table_row_alias(Compiler *c, const char *nm, Scope *sc, int depth) {
   const NodeTable *nt = c->nt;
   if (depth > 8) return 0;
-  for (int r = lw_index_first(lw, nm, (int)(sc - c->scopes)); r >= 0; r = lw->next[r]) {
-    int w = lw->node[r];
-    const char *wn = nt_str(nt, w, "name");
-    if (nt_kind(nt, w) != NK_LocalVariableWriteNode || !wn || !sp_streq(wn, nm) ||
-        comp_scope_of(c, w) != sc) continue;
+  int sid = (int)(sc - c->scopes);
+  for (int w = comp_lvw_first_valued(c, sid, nm); w >= 0; w = comp_lvw_next_valued(c, w, sid, nm)) {
+    if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
     int wv = nt_ref(nt, w, "value");
     if (wv >= 0 && nt_kind(nt, wv) == NK_LocalVariableReadNode) {
       const char *src = nt_str(nt, wv, "name");
-      if (src && !sp_streq(src, nm) && table_row_alias(c, lw, src, sc, depth + 1)) return 1;
+      if (src && !sp_streq(src, nm) && table_row_alias(c, src, sc, depth + 1)) return 1;
       continue;
     }
     const char *wcn = wv >= 0 && nt_kind(nt, wv) == NK_CallNode ? nt_str(nt, wv, "name") : NULL;
@@ -4082,7 +4020,7 @@ static int share_str_value_leaves(Compiler *c, int n) {
 /* A boxed ivar (its writes join an Array with a nil or another kind) holds
    its arrays the way a boxed local does: a value of another kind pushed
    widens the arrays it is written (`@a = c ? [1, 2] : nil`). */
-static int widen_boxed_ivar_array_sources(Compiler *c, const LWIndex *ivw, int cls, const char *inm, TyKind elem) {
+static int widen_boxed_ivar_array_sources(Compiler *c, const IvarWriteIndex *ivw, int cls, const char *inm, TyKind elem) {
   const NodeTable *nt = c->nt;
   int changed = 0;
   for (int r = ivw_index_first(ivw, inm); r >= 0; r = ivw->next[r]) {
@@ -4341,7 +4279,7 @@ static int value_is_hash_new(const NodeTable *nt, int id) {
   return name && sp_streq(name, "new") && recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
          nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Hash");
 }
-static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb, int *fb, LWIndex lw_ix, LWIndex ivw_ix) {
+static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb, int *fb, IvarWriteIndex ivw_ix) {
   int changed = 0, any = 0;
   /* the walks the stores start share what they found unchanged, until a
      store reports a change (widen_boxed_array_sources) */
@@ -4712,12 +4650,10 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
           Scope *recv_scope = comp_scope_of(c, recv);
           int recv_sid = (int)(recv_scope - c->scopes);
           int has_write = 0, unsettled = 0;
-          for (int _r = lw_index_first(&lw_ix, rnm2, recv_sid); _r >= 0 && !unsettled; _r = lw_ix.next[_r]) {
-            int _wi = lw_ix.node[_r];
-            if (comp_scope_of(c, _wi) != recv_scope) continue;
-            const char *_wnm = nt_str(nt, _wi, "name");
-            if (!_wnm || !sp_streq(_wnm, rnm2) || nt_int(nt, _wi, "bp_rebind", 0)) continue;
-            int _wv = nt_ref(nt, _wi, "value");
+          for (int w = comp_lvw_first_valued(c, recv_sid, rnm2); w >= 0 && !unsettled;
+               w = comp_lvw_next_valued(c, w, recv_sid, rnm2)) {
+            if (nt_int(nt, w, "bp_rebind", 0)) continue;
+            int _wv = nt_ref(nt, w, "value");
             int _wr = _wv >= 0 && nt_kind(nt, _wv) == NK_CallNode ? nt_ref(nt, _wv, "receiver") : -1;
             if (_wr >= 0 && nt_kind(nt, _wr) == NK_LocalVariableReadNode &&
                 nt_str(nt, _wr, "name") && sp_streq(nt_str(nt, _wr, "name"), rnm2)) continue;
@@ -4827,7 +4763,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
        branch below. Folding it into the local alone typed the local apart
        from the ivar it aliases, and the C build refused the assignment. */
     if (is_idx_write && !is_splice && rty && sp_streq(rty, "LocalVariableReadNode")) {
-      int src = local_hash_alias_source(c, &lw_ix, recv);
+      int src = local_hash_alias_source(c, recv);
       if (src >= 0) { recv = src; rty = nt_type(nt, src); }
     }
     if ((is_push || is_idx_write) && !elem_splat_index) {
@@ -4987,11 +4923,8 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       if (!is_push && lv->type == TY_UNKNOWN) {
         int lsc_sid = (int)(lsc - c->scopes);
         int has_array_write = 0, has_unsettled_write = 0, nwrites = 0;
-        for (int _r = lw_index_first(&lw_ix, rnm, lsc_sid); _r >= 0; _r = lw_ix.next[_r]) {
-          int w = lw_ix.node[_r];
+        for (int w = comp_lvw_first_valued(c, lsc_sid, rnm); w >= 0; w = comp_lvw_next_valued(c, w, lsc_sid, rnm)) {
           if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
-          const char *wn = nt_str(nt, w, "name");
-          if (!wn || !sp_streq(wn, rnm) || comp_scope_of(c, w) != lsc) continue;
           int wv = nt_ref(nt, w, "value");
           if (wv < 0) continue;
           nwrites++;
@@ -5036,11 +4969,9 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
          compare sees the change. */
       if (is_push || is_idx_write) {
         int assigned = 0, hash_write = 0;
-        for (int _r = lw_index_first(&lw_ix, rnm, (int)(lsc - c->scopes)); _r >= 0; _r = lw_ix.next[_r]) {
-          int w = lw_ix.node[_r];
-          const char *wn = nt_str(nt, w, "name");
-          if (!(nt_kind(nt, w) == NK_LocalVariableWriteNode && wn && sp_streq(wn, rnm) &&
-                comp_scope_of(c, w) == lsc)) continue;
+        int lsc_sid = (int)(lsc - c->scopes);
+        for (int w = comp_lvw_first_valued(c, lsc_sid, rnm); w >= 0; w = comp_lvw_next_valued(c, w, lsc_sid, rnm)) {
+          if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
           assigned = 1;
           /* a Hash the local is written (a literal, a Hash.new) answers no
              `<<`: the push is CRuby's NoMethodError, not Array evidence */
@@ -5062,7 +4993,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
          --int-overflow=promote a computed Integer is boxed, so `row << k * 10`
          filled nothing. */
       if (is_push && vt == TY_POLY && ty_is_array(lv->type) && lv->type != TY_POLY_ARRAY) {
-        if (table_row_alias(c, &lw_ix, rnm, lsc, 0)) continue;
+        if (table_row_alias(c, rnm, lsc, 0)) continue;
       }
       slot = &lv->type;
       slot_lv = lv;
@@ -6381,13 +6312,9 @@ int infer_write_types(Compiler *c) {
      result local unifies its arms, else it locks onto a stale estimate. */
   changed |= infer_case_pattern_locals(c);
 
-  /* Index local-write nodes by (scope, name) for the usage-driven promotion
-     scans further down (see the per-scope write-site lookups below). */
-  LWIndex lw_ix;
-  lw_index_build(c, &lw_ix);
   /* Index ivar-write nodes by name for the empty-hash / typed-write promotion
      guards on the InstanceVariableReadNode branches below. */
-  LWIndex ivw_ix;
+  IvarWriteIndex ivw_ix;
   ivw_index_build(c, &ivw_ix);
   PinShadow pins = {0};
 
@@ -6556,7 +6483,7 @@ int infer_write_types(Compiler *c) {
   for (int s = 0; s < fold_ns0; s++)
     for (int i = 0; i < c->scopes[s].nlocals; i++) fold_ty0[fold_base0[s] + i] = c->scopes[s].locals[i].type;
 
-  changed |= infer_write_container_usage(c, nt, nfb, fb, lw_ix, ivw_ix);
+  changed |= infer_write_container_usage(c, nt, nfb, fb, ivw_ix);
 
   /* Container widening across direct aliases (`b = a`): the fold above
      runs AFTER the write-site unification, so an alias assigned before its
@@ -6676,8 +6603,7 @@ int infer_write_types(Compiler *c) {
     if (restored) infer_memo_forget_since(iwt_p0);
   }
   free(iwt_v0); free(iwt_tc); free(iwt_lc); free(iwt_ty);
-  lw_index_free(&lw_ix);
-  lw_index_free(&ivw_ix);
+  ivw_index_free(&ivw_ix);
   g_infer_write_round = 0;
   free(fb);
   return changed;
@@ -9685,6 +9611,12 @@ static void bp_ix_add_holder(Compiler *c, int holder, int params, int lambda, in
     bp_ix_add(holder, -1, BLOCK_REST, sc, nt_str(nt, rest, "name"));
   for (int k = 0; k < s.nk; k++) bp_ix_add(holder, -1, np + k, sc, block_sig_kw_name(c, &s, k));
 }
+static unsigned bp_ix_hash(const char *name, int scope) {
+  unsigned h = 2166136261u ^ (unsigned)scope;
+  for (const char *p = name; p && *p; p++) { h ^= (unsigned char)*p; h *= 16777619u; }
+  return h;
+}
+
 static int bp_ix_first(Compiler *c, const char *name, int scope) {
   const NodeTable *nt = c->nt;
   unsigned gen = comp_scope_index_gen();
@@ -9710,12 +9642,12 @@ static int bp_ix_first(Compiler *c, const char *name, int scope) {
     if (!bp_ix.head) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
     for (int i = 0; i < cap; i++) bp_ix.head[i] = -1;
     for (int k = 0; k < bp_ix.n; k++) {
-      unsigned h = lw_hash(bp_ix.name[k], bp_ix.scope[k]) & (unsigned)(cap - 1);
+      unsigned h = bp_ix_hash(bp_ix.name[k], bp_ix.scope[k]) & (unsigned)(cap - 1);
       bp_ix.next[k] = bp_ix.head[h]; bp_ix.head[h] = k;
     }
     bp_ix_nt = nt; bp_ix_ntc = nt->count; bp_ix_gen = gen;
   }
-  return bp_ix.head[lw_hash(name, scope) & (unsigned)(bp_ix.cap - 1)];
+  return bp_ix.head[bp_ix_hash(name, scope) & (unsigned)(bp_ix.cap - 1)];
 }
 
 /* 1 when one of the values lv[0..n) is a typed array a store of kind

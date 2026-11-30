@@ -5287,10 +5287,14 @@ void comp_descendants_reset(void) {
    grown entry would say: bounded by the table's count, the read went past
    the end of nscope (desugar_value_callable_forwards asks of the receivers
    of calls appended since). */
-Scope *comp_scope_of(Compiler *c, int node_id) {
-  if (node_id < 0 || node_id >= c->node_cap) { IMEMO_DEP_SCOPE(0); return &c->scopes[0]; }
+static int scope_index_of_node(const Compiler *c, int node_id) {
+  if (node_id < 0 || node_id >= c->node_cap || !c->nscope) return 0;
   int idx = c->nscope[node_id];
-  if (idx < 0 || idx >= c->nscopes) idx = 0;
+  return idx >= 0 && idx < c->nscopes ? idx : 0;
+}
+
+Scope *comp_scope_of(Compiler *c, int node_id) {
+  int idx = scope_index_of_node(c, node_id);
   IMEMO_DEP_SCOPE(idx);
   return &c->scopes[idx];
 }
@@ -5367,7 +5371,7 @@ static void lvws_build(Compiler *c) {
     if (!comp_is_local_write(nt_kind(c->nt, w))) continue;
     const char *wn = nt_str(c->nt, w, "name");
     if (!wn) continue;
-    int si = (w < c->nt->count && c->nscope) ? c->nscope[w] : 0;
+    int si = scope_index_of_node(c, w);
     unsigned b = (sp_strhash(wn) ^ ((unsigned)si * 2654435761u)) & (unsigned)(nb - 1);
     c->lvws_next[w] = c->lvws_head[b];
     c->lvws_head[b] = w;

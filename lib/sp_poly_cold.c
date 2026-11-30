@@ -2924,6 +2924,14 @@ sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console) 
     static const char *const condvarm[] = { "broadcast", "signal", "wait", NULL };
     return sp_str_in_list(m, condvarm);
   }
+  /* a boxed Queue or SizedQueue: the names its boxed dispatch answers, and
+     max for a SizedQueue */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_QUEUE && v.v.p) {
+    static const char *const queuem[] = { "<<", "clear", "close", "closed?", "deq", "empty?", "enq",
+      "length", "num_waiting", "pop", "push", "shift", "size", NULL };
+    return sp_str_in_list(m, queuem) ||
+           (strcmp(m, "max") == 0 && strcmp(sp_Queue_class_name((sp_queue *)v.v.p), "Thread::SizedQueue") == 0);
+  }
   if (v.tag == SP_TAG_OBJ && v.v.p &&
       (v.cls_id == SP_BUILTIN_EXCEPTION ||
        /* A user exception boxes under its own class id, not

@@ -16,3 +16,5 @@ p CextDefinedOuter::LIMIT
 p CextDefinedOuter::LIMIT_AFTER
 p CEXT_TOP_LIMIT
 p CextDefinedOuter::TOP_LIMIT_AFTER
+p CextDefinedOuter::LIMIT_READ
+p CextDefinedOuter::TOP_LIMIT_READ

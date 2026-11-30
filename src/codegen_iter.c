@@ -5012,7 +5012,11 @@ int emit_hash_filter_loop(Compiler *c, int recv, int block, TyKind rt, const cha
      whose Hash arm this is (emit_array_filter_loop's Array arm says why):
      the key and the value bind from the two values the step yields, as
      CRuby's block binds them; by name alone, `|*kv|` read nil. */
-  if (block_binds_gathered(c, block)) {
+  /* a block the desugar lowered to one boxed value it takes apart at run
+     time (bs_lowered, over a receiver that may be an Array or a Hash) takes
+     the pair here, as the Array arm's element */
+  int pair1 = kp && !vp && nt_int(nt, block, "bs_lowered", 0) && klv && klv->type == TY_POLY;
+  if (pair1 || block_binds_gathered(c, block)) {
     int tp = ++g_tmp;
     char ks[32]; snprintf(ks, sizeof ks, "_t%d", tkey);
     emit_indent(b, indent + 1);
@@ -5030,8 +5034,14 @@ int emit_hash_filter_loop(Compiler *c, int recv, int block, TyKind rt, const cha
       emit_hash_val_box_text(c, rt, hs2, ks2, b);
     }
     buf_puts(b, ");\n");
-    char vals[32]; snprintf(vals, sizeof vals, "_t%d", tp);
-    emit_boxed_step_binds(c, block, vals, b, indent + 1, 0);
+    if (pair1) {
+      emit_indent(b, indent + 1);
+      buf_printf(b, "sp_RbVal lv_%s = sp_box_poly_array(_t%d); SP_GC_ROOT_RBVAL(lv_%s);\n", kp, tp, kp);
+    }
+    else {
+      char vals[32]; snprintf(vals, sizeof vals, "_t%d", tp);
+      emit_boxed_step_binds(c, block, vals, b, indent + 1, 0);
+    }
     kp = vp = NULL;
   }
   /* a key or a value the block holds outlives its pair when the block drops

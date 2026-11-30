@@ -811,6 +811,7 @@ void comp_free(Compiler *c) {
   free(c->scall_head); free(c->scall_next);
   free(c->bcall_head); free(c->bcall_next);
   free(c->ret_head); free(c->ret_next);
+  free(c->cell_writes.w); free(c->cell_writes.seed);
   free(c);
 }
 

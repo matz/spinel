@@ -12100,6 +12100,77 @@ int an_name_never_made(Compiler *c, const char *name) {
    is passed as the first argument by the bound-call ABI), and the existing
    resolved-target machinery types the .call. The symbol argument is rewritten
    to the wrapper's name. */
+/* Does class k's sym have more than one version the Method's capture could
+   meet: two or more defs of it on k's instances, or a def of it in a module
+   a prepend may put ahead of k's? The boxed capture's wrapper calls sym when
+   the Method is called, so it reaches the last version, where CRuby's
+   Method holds the one in effect at the capture (#12770). */
+static int bam_versions_of(Compiler *c, int k, const char *sym, int any_prepend) {
+  int defs = 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (!sc->name || !sp_streq(sc->name, sym) || sc->def_node < 0 || sc->is_cmethod ||
+        nt_kind(c->nt, sc->def_node) != NK_DefNode) continue;   /* (a def written as one: no accessor's scope) */
+    if (sc->class_id == k) {
+      /* (an accessor's scope -- the attr_* call's placeholder def, nil of
+         no parameter, or `@sym` read or written alone: the capture keeps
+         the one it met by its own record, cplan_accessor_met) */
+      int body = nt_ref(c->nt, sc->def_node, "body"), bn = 0;
+      const int *bb = body >= 0 && nt_kind(c->nt, body) == NK_StatementsNode ? nt_arr(c->nt, body, "body", &bn) : NULL;
+      NodeKind bk = bn == 1 ? nt_kind(c->nt, bb[0]) : NK_NilNode;
+      if (bk == NK_InstanceVariableReadNode || bk == NK_InstanceVariableWriteNode ||
+          (bk == NK_NilNode && nt_ref(c->nt, sc->def_node, "parameters") < 0)) return 0;
+      defs++;
+    }
+    else if (any_prepend && sc->class_id >= 0 && comp_class_is_module(c, &c->classes[sc->class_id])) return 1;
+  }
+  return defs >= 2;
+}
+/* Is the Method capture `id` makes only ever called: the receiver of call,
+   (), [], === or to_proc, a block argument, or the value of a local whose
+   every read in its scope is one of those? A split capture's value is the
+   arm's, which the reflection on a Method (owner, source_location,
+   parameters) does not follow back to a capture, so it stays the wrapper
+   where the Method may be asked about itself. */
+static int bam_use_calls(const NodeTable *nt, const int *par, int v) {
+  static const char *const C[] = { "call", "()", "[]", "===", "to_proc", "yield", NULL };
+  int p = par[v];
+  if (p < 0) return 0;
+  if (nt_kind(nt, p) == NK_BlockArgumentNode) return 1;
+  if (nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != v) return 0;
+  const char *nm = nt_str(nt, p, "name");
+  for (int i = 0; nm && C[i]; i++) if (sp_streq(nm, C[i])) return 1;
+  return 0;
+}
+static int bam_value_only_called(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int *par = an_parent_map(nt);
+  if (!par) return 0;
+  int ok = 0, p = par[id];
+  if (bam_use_calls(nt, par, id)) ok = 1;
+  else if (p >= 0 && nt_kind(nt, p) == NK_LocalVariableWriteNode && nt_ref(nt, p, "value") == id) {
+    const char *vn = nt_str(nt, p, "name");
+    int reads = 0, other = 0;
+    NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
+      if (!vn || !sp_streq(nt_str(nt, r, "name"), vn) || c->nscope[r] != c->nscope[p]) continue;
+      reads++;
+      if (!bam_use_calls(nt, par, r)) { other = 1; break; }
+    }
+    /* (and nothing else writes it: a write of another value merges with it) */
+    int writes = 0;
+    NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w)
+      if (vn && sp_streq(nt_str(nt, w, "name"), vn) && c->nscope[w] == c->nscope[p]) writes++;
+    ok = reads > 0 && !other && writes == 1;
+  }
+  free(par);
+  return ok;
+}
+static int bam_program_prepends(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_CallNode, id)
+    if (sp_streq(nt_str(nt, id, "name"), "prepend")) return 1;
+  return 0;
+}
+
 static int desugar_builtin_method_obj(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -12119,6 +12190,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (ty_k != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "method")) continue;
+    if (nt_int(nt, id, "bam_typed_arm", 0)) continue;   /* (a split's arm: a capture on its narrowed receiver) */
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0) {
       /* receiverless method(:Integer) etc.: a Kernel builtin has no C target
@@ -12305,6 +12377,62 @@ static int desugar_builtin_method_obj(Compiler *c) {
        sp_Range): `(1..3).method(:size)` cast the struct to the pointer and
        the C did not compile, for any name. */
     int poly_self = rt == TY_POLY || rt == TY_FLOAT || rt == TY_RANGE || (g_promote_mode && (rt == TY_INT || rt == TY_BIGINT));
+    /* A boxed local that may hold an instance of a class whose sym has
+       versions (bam_versions_of), its Method only called (bam_value_only_called): `(if x.is_a?(K) then x.method(:sym) ...
+       else x.method(:sym) end)`, each arm a capture on x narrowed to K,
+       which holds the version in effect where it stands, and the else the
+       wrapper below for every other value. */
+    if (rt == TY_POLY && nt_kind(nt, recv) == NK_LocalVariableReadNode && !nt_int(nt, id, "bam_split_done", 0) &&
+        nt_ref(nt, id, "block") < 0 && bam_value_only_called(c, id)) {
+      int nk = 0, any_prepend = -1;
+      const int *ks = poly_recv_classes(c, id, &nk);
+      int vk[16], nvk = 0;
+      for (int i = 0; ks && i < nk && nvk < 16; i++) {
+        int k = ks[i];
+        if (k < 0 || k >= c->nclasses || !c->classes[k].name || comp_class_is_module(c, &c->classes[k])) continue;
+        if (any_prepend < 0) any_prepend = bam_program_prepends(nt);
+        if (bam_versions_of(c, k, sym, any_prepend)) vk[nvk++] = k;
+      }
+      if (nvk > 0) {
+        int base = nt->count;
+        const char *rn = nt_str(nt, recv, "name");
+        int fb = bo_shallow_copy(nt, id);
+        if (fb < 0) continue;
+        nt_node_set_int(nt, fb, "bam_split_done", 1);
+        int tail = nt_new_node(nt, "ElseNode");
+        nt_node_set_ref(nt, tail, "statements", te_stmts1(nt, fb));
+        for (int i = nvk - 1; i >= 0; i--) {
+          int rd = nt_new_node(nt, "LocalVariableReadNode");
+          nt_node_set_str(nt, rd, "name", rn);
+          int rd2 = nt_new_node(nt, "LocalVariableReadNode");
+          nt_node_set_str(nt, rd2, "name", rn);
+          int sy = nt_new_node(nt, "SymbolNode");
+          nt_node_set_str(nt, sy, "value", sym);
+          nt_node_set_str(nt, sy, "unescaped", sym);
+          int arm = te_call(nt, rd2, "method", te_args1(nt, sy), -1);
+          nt_node_set_int(nt, arm, "bam_typed_arm", 1);
+          int ifn = nt_new_node(nt, i == 0 ? "IfNode" : "IfNode");
+          nt_node_set_ref(nt, ifn, "predicate", te_call(nt, rd, "is_a?", te_args1(nt, te_const(nt, c->classes[vk[i]].name)), -1));
+          nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, arm));
+          nt_node_set_ref(nt, ifn, "subsequent", tail);
+          if (i > 0) {
+            int els = nt_new_node(nt, "ElseNode");
+            nt_node_set_ref(nt, els, "statements", te_stmts1(nt, ifn));
+            tail = els;
+          }
+          else tail = ifn;
+        }
+        long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+        nt_node_reset(nt, id, "ParenthesesNode");
+        nt_node_set_ref(nt, id, "body", te_stmts1(nt, tail));
+        if (line) nt_node_set_int(nt, id, "node_line", line);
+        if (file) nt_node_set_int(nt, id, "node_file", file);
+        comp_grow_node_arrays(c);
+        for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];
+        changed = 1;
+        continue;
+      }
+    }
     /* the typed-array (kind, op) trampoline path owns these */
     if (ty_is_array(rt) && sp_streq(sym, "push")) continue;
     /* main's own `to_s` (cplan_main_singleton_call) comes ahead of a

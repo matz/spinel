@@ -9767,7 +9767,7 @@ int cplan_bare_owned(Compiler *c, int id, int self) {
 }
 /* (one class's selves: k, its descendants, or its includers' and theirs
    for a module; -1 for a module whose methods may run on a class or main,
-   cplan_module_runs_on_instances) */
+   cplan_module_runs_on_instances, or for a builtin class's objects; cap + 1 past cap) */
 static int bare_selves_walk(Compiler *c, int k, int cls_side, int e, int *out, int cap);
 /* (memoised per class, side and method while the facts they read stand, Compiler.selves_memo, an open-addressing
    table with k -1 for a free slot: every call of a method asks the same set) */
@@ -9782,18 +9782,33 @@ static int bare_selves_of(Compiler *c, int k, int cls_side, int e, int *out, int
     c->selves_memo_n = 0;
     c->sel_key = key;
   }
+  int at = -1;
   for (int j = mc ? (int)(selves_hash(k, cls_side, e) & (unsigned)(mc - 1)) : 0; mc && m[j].k >= 0; j = (j + 1) & (mc - 1))
     if (m[j].k == k && m[j].side == cls_side && m[j].e == e) {
-      if (m[j].n > cap) break;
+      /* (a kept overflow, no set and n one past the room it was walked with, answers only a caller with no more room:
+         a roomier one walks again and the entry takes its answer) */
+      if (m[j].n > cap) return -1;
+      if (!m[j].v && m[j].n > 0) { at = j; break; }
       if (m[j].n > 0) memcpy(out, m[j].v, sizeof *out * (size_t)m[j].n);
       return m[j].n;
     }
-  int n = bare_selves_walk(c, k, cls_side, e, out, cap);
-  if (n >= cap || comp_scope_moving()) return n;
+  int n = bare_selves_walk(c, k, cls_side, e, out, cap), r = n > cap ? -1 : n;
+  if (comp_scope_moving()) return r;
+  int *v = r > 0 ? malloc(sizeof *v * (size_t)r) : NULL;
+  if (r > 0 && !v) return r;
+  if (r > 0) memcpy(v, out, sizeof *v * (size_t)r);
+  if (at >= 0) {
+    m[at].n = n;
+    m[at].v = v;
+    return r;
+  }
   if (2 * (c->selves_memo_n + 1) > mc) {
     int nc = mc ? 2 * mc : 256;
     struct SelvesMemo *nm = malloc(sizeof *nm * (size_t)nc);
-    if (!nm) return n;
+    if (!nm) {
+      free(v);
+      return r;
+    }
     for (int j = 0; j < nc; j++) nm[j] = (struct SelvesMemo){ -1, 0, 0, 0, NULL };
     for (int i = 0; i < mc; i++) {
       if (m[i].k < 0) continue;
@@ -9804,14 +9819,11 @@ static int bare_selves_of(Compiler *c, int k, int cls_side, int e, int *out, int
     free(m);
     c->selves_memo = m = nm; c->selves_memo_cap = mc = nc;
   }
-  int *v = n > 0 ? malloc(sizeof *v * (size_t)n) : NULL;
-  if (n > 0 && !v) return n;
-  if (n > 0) memcpy(v, out, sizeof *v * (size_t)n);
   int j = (int)(selves_hash(k, cls_side, e) & (unsigned)(mc - 1));
   while (m[j].k >= 0) j = (j + 1) & (mc - 1);
   m[j] = (struct SelvesMemo){ k, cls_side, e, n, v };
   c->selves_memo_n++;
-  return n;
+  return r;
 }
 static int bare_selves_walk(Compiler *c, int k, int cls_side, int e, int *out, int cap) {
   int n = 0, mod = comp_class_is_module(c, &c->classes[k]);
@@ -9821,8 +9833,8 @@ static int bare_selves_walk(Compiler *c, int k, int cls_side, int e, int *out, i
     if (j != k && !is_descendant(c, j, k) && !(mod && class_mixes_in(c, j, k, 0))) continue;
     if (e >= 0 && !cplan_scope_runs_on(c, e, j)) continue;
     /* (a builtin class's objects, a reopening's: their methods are the builtin's, which the owner does not hold) */
-    if (n >= cap || (c->classes[j].name && (is_builtin_reopen(c->classes[j].name) || builtin_class_id(c->classes[j].name) != 0)))
-      return -1;
+    if (c->classes[j].name && (is_builtin_reopen(c->classes[j].name) || builtin_class_id(c->classes[j].name) != 0)) return -1;
+    if (n >= cap) return cap + 1;
     out[n++] = cls_side ? bare_self_of_class(j) : j;
   }
   return n;

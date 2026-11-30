@@ -3962,23 +3962,34 @@ static int yvt_reaches(Compiler *c, int cid, int mi) {
   return 0;
 }
 
+typedef struct { TyKind want, found; unsigned num; } BsvArms;
+static void bsv_leaf(BsvArms *a, TyKind t);
+static void bsv_arms(Compiler *c, int v, BsvArms *a, int depth);
+
 /* The value type of every `next` that leaves the block whose body is `node`
    (a nested loop, block, lambda or def binds its own). A bare `next` is nil.
    TY_UNKNOWN when there is none. The block's value is its tail joined with
    these: `{ |i| next 7 if i == 1; nil }` answers 7 or nil, and typing it from
-   the tail alone made the yield nil, so `n += 1 if yield x` never counted. */
-TyKind block_next_value_ty(Compiler *c, int node) {
+   the tail alone made the yield nil, so `n += 1 if yield x` never counted.
+   The mutable compiler is passed as infer for a live type lookup, or NULL
+   to read settled types. A block store gathers individual value arms,
+   since joining types may hide one of them. */
+static TyKind block_next_value_type(const Compiler *c, int node, Compiler *infer, BsvArms *arms) {
   const NodeTable *nt = c->nt;
   if (node < 0) return TY_UNKNOWN;
   NodeKind k = nt_kind(nt, node);
   if (k == NK_NextNode) {
     int a = nt_ref(nt, node, "arguments"); int an = 0;
     const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-    if (an == 0) return TY_NIL;
-    if (an > 1) return TY_POLY_ARRAY;
-    NodeKind ak = nt_kind(nt, av[0]);
-    if (ak == NK_SplatNode) return TY_POLY_ARRAY;
-    return infer_type(c, av[0]);
+    if (an == 1 && nt_kind(nt, av[0]) != NK_SplatNode) {
+      if (!arms) return infer ? infer_type(infer, av[0]) : comp_ntype_settled(c, av[0]);
+      bsv_arms(infer, av[0], arms, 0);
+    } else {
+      TyKind t = an == 0 ? TY_NIL : TY_POLY_ARRAY;
+      if (!arms) return t;
+      bsv_leaf(arms, t);
+    }
+    return TY_UNKNOWN;
   }
   if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode || k == NK_BlockNode ||
       k == NK_LambdaNode || k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode)
@@ -3986,18 +3997,26 @@ TyKind block_next_value_ty(Compiler *c, int node) {
   TyKind r = TY_UNKNOWN;
   int nr = nt_num_refs(nt, node);
   for (int i = 0; i < nr; i++) {
-    TyKind t = block_next_value_ty(c, nt_ref_at(nt, node, i));
+    TyKind t = block_next_value_type(c, nt_ref_at(nt, node, i), infer, arms);
     if (t != TY_UNKNOWN) r = (r == TY_UNKNOWN) ? t : ty_unify(r, t);
   }
   int na = nt_num_arrs(nt, node);
   for (int i = 0; i < na; i++) {
     int n = 0; const int *ids = nt_arr_at(nt, node, i, &n);
     for (int j = 0; j < n; j++) {
-      TyKind t = block_next_value_ty(c, ids[j]);
+      TyKind t = block_next_value_type(c, ids[j], infer, arms);
       if (t != TY_UNKNOWN) r = (r == TY_UNKNOWN) ? t : ty_unify(r, t);
     }
   }
   return r;
+}
+
+TyKind block_next_value_ty(Compiler *c, int node) {
+  return block_next_value_type(c, node, c, NULL);
+}
+
+TyKind block_next_value_ntype(const Compiler *c, int node) {
+  return block_next_value_type(c, node, NULL, NULL);
 }
 
 /* The jump a literal block's body ends in (`break`, `redo`, `retry`,
@@ -4026,7 +4045,6 @@ static int bsv_foreign(TyKind t, TyKind want) {
    another kind: `x == 1 ? nil : :tag` on an Integer Array answered nil,
    the Array widened only to a nullable Integer, and the Symbol was
    stored as an Integer. The kind that holds the Symbol holds nil too. */
-typedef struct { TyKind want, found; unsigned num; } BsvArms;
 static void bsv_leaf(BsvArms *a, TyKind t) {
   if ((a->found == TY_UNKNOWN || (a->found == TY_NIL && t != TY_NIL)) && bsv_foreign(t, a->want))
     a->found = t;
@@ -4068,31 +4086,6 @@ static void bsv_arms(Compiler *c, int v, BsvArms *a, int depth) {
   else bsv_leaf(a, infer_type(c, v));
 }
 
-/* Each `next` value under `node` that binds to the block (as
-   block_next_value_ty walks them) into `a`, arm by arm. */
-static void block_next_arms(Compiler *c, int node, BsvArms *a) {
-  const NodeTable *nt = c->nt;
-  if (node < 0) return;
-  NodeKind k = nt_kind(nt, node);
-  if (k == NK_NextNode) {
-    int ar = nt_ref(nt, node, "arguments"); int an = 0;
-    const int *av = ar >= 0 ? nt_arr(nt, ar, "arguments", &an) : NULL;
-    if (an == 1 && nt_kind(nt, av[0]) != NK_SplatNode) bsv_arms(c, av[0], a, 0);
-    else bsv_leaf(a, block_next_value_ty(c, node));
-    return;
-  }
-  if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode || k == NK_BlockNode ||
-      k == NK_LambdaNode || k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode)
-    return;
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) block_next_arms(c, nt_ref_at(nt, node, i), a);
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, node, i, &n);
-    for (int j = 0; j < n; j++) block_next_arms(c, ids[j], a);
-  }
-}
-
 /* The kind a block's value stores into an Array whose elements are `elem`
    (`a.map! { }`, `a.fill { }`), given `joined`, the block's tail type joined
    with every `next` value (block_next_value_ty), and `tail`, its last
@@ -4113,7 +4106,7 @@ TyKind block_store_value_ty(Compiler *c, int body, int tail, TyKind joined, TyKi
   if (elem == TY_UNKNOWN ? joined != TY_POLY : joined != TY_POLY && joined != elem) return joined;
   BsvArms a = { elem == TY_STRBUF ? TY_STRING : elem, TY_UNKNOWN, 0 };
   bsv_arms(c, tail, &a, 0);
-  block_next_arms(c, body, &a);
+  block_next_value_type(c, body, c, &a);
   *num = a.num;
   return a.found != TY_UNKNOWN ? a.found : joined;
 }

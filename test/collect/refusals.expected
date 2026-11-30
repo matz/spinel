@@ -1024,6 +1024,12 @@ spinel: 1 refusal, nothing written
 == test/reject/const_set_ambiguous_receiver.rb [promote] rc=1
 spinel: test/reject/const_set_ambiguous_receiver.rb:11: const_set(:X, ...) on a receiver whose class or module is known only at run time is not supported when more than one module holds a constant X: constants are compile-time globals, and which module's X this sets is not known at compile time. Write `Mod.const_set(:X, v)` or `Mod::X = v` (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/const_set_left_by_send_method_ref.rb [default] rc=1
+spinel: test/reject/const_set_left_by_send_method_ref.rb:12: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/const_set_left_by_send_method_ref.rb [promote] rc=1
+spinel: test/reject/const_set_left_by_send_method_ref.rb:12: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: 1 refusal, nothing written
 == test/reject/const_set_left_in_body.rb [default] rc=1
 spinel: test/reject/const_set_left_in_body.rb:14: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
 spinel: 1 refusal, nothing written

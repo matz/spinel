@@ -194,7 +194,7 @@ no JSON change.)
 
 What is left, by cause:
 
-- Outside this package, in the compiler or runtime (49):
+- Outside this package, in the compiler or runtime (50):
   - `Object#extend` / `singleton_class` (21): nearly all of
     `json_common_interface_test`, whose setup extends an object.
   - `String#encode` to UTF-16 (14): spinel has UTF-8, ASCII-8BIT and
@@ -202,12 +202,13 @@ What is left, by cause:
   - `eval` of a runtime string (3), `GC.stress` (3), an anonymous String
     subclass's `new` (2), `Integer#chr` with an encoding (1), a C type error
     in generated code (`sp_ofloat` from `sp_float`, 1), "cannot trace" (2),
-    a 100-digit Integer without `--int-overflow=promote` (1), and a test
+    a 100-digit Integer without `--int-overflow=promote` (1), a test helper
+    the compiler cannot call (`invalid_object`, 1), and a test
     method defined through `include` of a module (1).
 - In this package (12): `JSON.state` (8), `JSON::GenericObject`,
   `JSON::Fragment` and `JSON::Coder::Config` (one each, not provided), and
   an OpenStruct subclass as object_class (1; see the decisions above).
-- Wrong answers (19 FAIL, plus 4 ERRORs that are assertion failures or
+- Wrong answers (16 FAIL, plus 3 ERRORs that are assertion failures or
   messages): mostly error-message text and edge cases of the generator
   (`test_frozen`, depth errors, subclass `to_s` keys) and the parser
   (control characters in strings, invalid surrogates, error snippets).

@@ -4483,13 +4483,27 @@ int emit_srange_hop_row(Compiler *c, int id, int r, const char *name, Buf *b) {
   return emit_builtin_op(c, id, r, TY_STR_RANGE, name, b);
 }
 
-/* Bind the boxed element using the block's usual argument distribution. */
-static void emit_boxed_item_binds(Compiler *c, int block, const char *value, int indent) {
-  char yielded[256];
-  snprintf(yielded, sizeof yielded, "sp_yielded_args(0, %s)", value);
+/* The projected item may still represent several arguments to the stage. */
+static void emit_lazy_item_binds(Compiler *c, int block, const char *value, const char *pair, int indent) {
+  char yielded[96];
+  snprintf(yielded, sizeof yielded, "sp_yielded_args(%s, %s)", pair, value);
   if (emit_boxed_step_binds(c, block, yielded, g_pre, indent, 0)) return;
-  if (emit_iter_autosplat(c, block, TY_POLY_ARRAY, value, indent)) return;
   const char *name = block_param_name(c, block, 0);
+  int np = 0;
+  while (block_param_name(c, block, np)) np++;
+  if (np > 1 || (name && block_rest_marker(c, block))) {
+    int t = ++g_tmp;
+    emit_indent(g_pre, indent);
+    buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", t, value, t);
+    if (*pair != '0') {
+      /* An earlier predicate can shrink a spread Array to one argument. */
+      emit_indent(g_pre, indent);
+      buf_printf(g_pre, "if (%s && sp_poly_length(_t%d) == 1) _t%d = sp_yielded_first(%s, _t%d);\n",
+                 pair, t, t, pair, t);
+    }
+    emit_autosplat_params(c, block, np, t, indent);
+    return;
+  }
   Scope *scope = comp_scope_of(c, block);
   LocalVar *local = scope && name ? scope_local(scope, name) : NULL;
   if (!local) return;
@@ -4497,7 +4511,13 @@ static void emit_boxed_item_binds(Compiler *c, int block, const char *value, int
   TyKind type = slot.handle ? TY_STRBUF : slot.as_ty;
   emit_indent(g_pre, indent);
   buf_printf(g_pre, "lv_%s = ", rename_local(name));
+  char first[96];
+  if (*pair != '0') {
+    snprintf(first, sizeof first, "sp_yielded_first(%s, %s)", pair, value);
+    value = first;
+  }
   if (type == TY_UNKNOWN || type == TY_POLY) buf_puts(g_pre, value);
+  else if (slot_is_oint(local)) emit_unbox_nilable_text(c, type, value, g_pre);
   else emit_unbox_text(c, type, value, g_pre);
   buf_puts(g_pre, ";\n");
 }
@@ -4786,6 +4806,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
     if (ops[oi].kind == OP_TAKE)
       buf_printf(&source_limit, " && _t%d < _t%d", ops[oi].cnt, ops[oi].lim);
   const char *limit = source_limit.p ? source_limit.p : "";
+  int tenum = 0;
   if (src_is_range) {
     emit_indent(g_pre, g_indent);
     if (endless)
@@ -4797,7 +4818,15 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
       buf_printf(g_pre, "for (sp_int _t%d = %s; _t%d <= _t%d - _t%d.excl%s; _t%d++) {\n",
                  tloop, lo_b.p ? lo_b.p : "0", tloop, thi, trange, limit, tloop);
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "sp_RbVal _t%d = sp_box_int(_t%d);\n", tv, tloop);
+    buf_printf(g_pre, "sp_RbVal _t%d = sp_box_int(_t%d);", tv, tloop);
+    for (int oi = 0; oi < nops; oi++) {
+      int kind = ops[oi].kind;
+      if (kind == OP_MAP || kind == OP_FILTERMAP || kind == OP_WITHINDEX || kind == OP_EACHCONS) {
+        buf_printf(g_pre, " SP_GC_ROOT_RBVAL(_t%d);", tv);
+        break;
+      }
+    }
+    buf_puts(g_pre, "\n");
   }
   else if (src_is_intarr) {
     /* a nil element of a nil-carrying Integer array streams as nil, read
@@ -4821,6 +4850,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
        via its fiber, a materialized enumerator via a local cursor -- so an
        infinite generator streams through first(n) without materializing. */
     int te = ++g_tmp, tf = ++g_tmp, tidx = ++g_tmp;
+    tenum = te;
     Buf sb = expr_buf(c, lazy_src);
     emit_indent(g_pre, g_indent);
     if (src_is_srange)
@@ -4861,13 +4891,26 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "if (sp_enum_run_pull(_t%d, &_t%d, &_t%d, sp_box_nil(), &_t%d) != SP_ENUM_RUN_YIELD) break;\n",
                te, tf, tidx, tv);
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d); _t%d = sp_enum_step_item(_t%d->yields_pair, _t%d);\n",
-               tv, tv, te, tv);
+    buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", tv);
   }
   free(source_limit.p);
   free(lo_b.p);
 
   char vbuf[24]; snprintf(vbuf, sizeof vbuf, "_t%d", tv);
+  char source_pair[24];
+  const char *pair = "0";
+  if (tenum) {
+    snprintf(source_pair, sizeof source_pair, "_t%d", ++g_tmp);
+    pair = source_pair;
+    /* Predicates and the terminal use the same projected Array. Keep
+       spread separately so a later bind observes any changes to it. A
+       zero-value yield projects to nil and binds as one argument here. */
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "int %s = sp_yielded_packed(_t%d->yields_pair, %s) && "
+                      "!sp_poly_is_empty_step(%s) ? SP_PAIR_EACH : 0;\n", pair, tenum, vbuf, vbuf);
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "%s = sp_enum_step_item(_t%d->yields_pair, %s);\n", vbuf, tenum, vbuf);
+  }
   /* ops are collected terminal-first; apply them source-first. */
   for (int oi = nops - 1; oi >= 0; oi--) {
     /* Blockless counter stages have no block to bind -- apply and skip the
@@ -4907,6 +4950,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
                  vbuf, ops[oi].cnt);
       emit_indent(g_pre, g_indent + 2);
       buf_printf(g_pre, "%s = sp_box_poly_array(_w); }\n", vbuf);
+      pair = "SP_PAIR_EACH";
       continue;
     }
     if (ops[oi].kind == OP_EACHCONS) {
@@ -4929,6 +4973,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
                  ops[oi].lim, ops[oi].cnt);
       emit_indent(g_pre, g_indent + 2);
       buf_printf(g_pre, "%s = sp_box_poly_array(_w); }\n", vbuf);
+      pair = "0";
       continue;
     }
     int blk = ops[oi].block;
@@ -4936,7 +4981,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
       /* Bind and run the predicate until it first accepts an item. */
       emit_indent(g_pre, g_indent + 1);
       buf_printf(g_pre, "if (_t%d) {\n", ops[oi].cnt);
-      emit_boxed_item_binds(c, blk, vbuf, g_indent + 2);
+      emit_lazy_item_binds(c, blk, vbuf, pair, g_indent + 2);
       int dwb = nt_ref(nt, blk, "body");
       int dwn = 0; const int *dwv = dwb >= 0 ? nt_arr(nt, dwb, "body", &dwn) : NULL;
       emit_iter_step_lead(c, dwb, dwn - 1, g_pre, g_indent + 2);
@@ -4952,7 +4997,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
       emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "}\n");
       continue;
     }
-    emit_boxed_item_binds(c, blk, vbuf, g_indent + 1);
+    emit_lazy_item_binds(c, blk, vbuf, ops[oi].kind == OP_FILTER ? "0" : pair, g_indent + 1);
     int bbody = nt_ref(nt, blk, "body");
     int bn = 0; const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
     emit_iter_step_lead(c, bbody, bn - 1, g_pre, g_indent + 1);
@@ -4962,6 +5007,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
       int svind = g_indent; g_indent += 1; emit_boxed(c, bb[bn - 1], &eb); g_indent = svind;
       emit_indent(g_pre, g_indent + 1);
       buf_printf(g_pre, "%s = %s;\n", vbuf, eb.p ? eb.p : "sp_box_nil()"); free(eb.p);
+      pair = "0";
     }
     else if (ops[oi].kind == OP_FILTERMAP) {
       /* map, then drop a falsy result */
@@ -4969,6 +5015,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
       int svind = g_indent; g_indent += 1; emit_boxed(c, bb[bn - 1], &eb); g_indent = svind;
       emit_indent(g_pre, g_indent + 1);
       buf_printf(g_pre, "%s = %s;\n", vbuf, eb.p ? eb.p : "sp_box_nil()"); free(eb.p);
+      pair = "0";
       emit_indent(g_pre, g_indent + 1);
       buf_printf(g_pre, "if (!sp_poly_truthy(%s)) continue;\n", vbuf);
     }

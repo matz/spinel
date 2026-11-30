@@ -37696,7 +37696,6 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   if (emit_or_take_back(c, id, b, emit_sort_cmp_expr)) return;
   if (emit_or_take_back(c, id, b, emit_minmax_cmp_expr)) return;
   if (emit_or_take_back(c, id, b, emit_step_array_expr)) return;
-  if (emit_or_take_back(c, id, b, emit_chunk_while_expr)) return;
   if (emit_or_take_back(c, id, b, emit_chunk_family_poly_expr)) return;
   if (emit_or_take_back(c, id, b, emit_chunk_family_enum_expr)) return;
   if (emit_or_take_back(c, id, b, emit_chunk_first_class_expr)) return;

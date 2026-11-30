@@ -3018,95 +3018,6 @@ int emit_cycle_bounded_expr(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
-/* int_array.chunk_while { |a, b| cond }.to_a -> array of runs. Adjacent elements
-   stay in one run while the block is true; a boundary falls where it is false
-   (the inverse of slice_when). Materialized as a poly array of boxed int arrays
-   so the result is first-class -- `p`, indexing, and further iteration work.
-   Emits setup to g_pre and the result var to b. Returns 1 if handled. */
-int emit_chunk_while_expr(Compiler *c, int id, Buf *b) {
-  const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
-  if (!name || !sp_streq(name, "to_a")) return 0;
-  int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0 || nt_kind(nt, recv) != NK_CallNode) return 0;
-  const char *m = nt_str(nt, recv, "name");
-  if (!m || (!sp_streq(m, "chunk_while") && !sp_streq(m, "slice_when"))) return 0;
-  int is_sw = sp_streq(m, "slice_when");  /* slice_when boundary = block TRUE */
-  int block = nt_ref(nt, recv, "block");
-  if (block < 0) return 0;
-  int pr = nt_ref(nt, recv, "receiver");
-  if (pr < 0) return 0;
-  Repr prr = repr_of(c, pr);
-  TyKind prt = prr.as_ty;
-  /* an int Range materializes to the int array the walk below expects */
-  int pr_range = (prt == TY_RANGE && range_enum_redispatch(c, recv));
-  if (prr.elem != TY_INT && !pr_range) return 0;
-  int body = nt_ref(nt, block, "body");
-  int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-  if (bn < 1) return 0;
-  const char *p0n = block_param_name(c, block, 0);
-  const char *p1n = block_param_name(c, block, 1);
-  if (!p0n || !p1n) return 0;
-  const char *p0 = rename_local(p0n), *p1 = rename_local(p1n);
-
-  int ta = ++g_tmp, tout = ++g_tmp, tcur = ++g_tmp, ti = ++g_tmp;
-  Buf rb; memset(&rb, 0, sizeof rb);
-  if (pr_range) {
-    int trg = ++g_tmp;
-    buf_printf(&rb, "({ sp_Range _t%d = ", trg);
-    emit_expr(c, pr, &rb);
-    buf_printf(&rb, "; sp_range_to_ia(_t%d); })", trg);
-  }
-  else emit_expr(c, pr, &rb);
-  emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_IntArray *_t%d = %s;\n", ta, rb.p ? rb.p : ""); free(rb.p);
-  emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", ta);
-  emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n", tout, tout);
-  emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_IntArray *_t%d = sp_IntArray_new(); SP_GC_ROOT(_t%d);\n", tcur, tcur);
-  emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_IntArray_length(_t%d); _t%d++) {\n", ti, ti, ta, ti);
-  emit_indent(g_pre, g_indent + 1);
-  buf_printf(g_pre, "lv_%s = ", p0);
-  bp_elem_read(c, block, BP0(c, block), "Int", ta, ti, g_pre);
-  buf_puts(g_pre, ";\n");
-  emit_indent(g_pre, g_indent + 1);
-  buf_printf(g_pre, "sp_IntArray_push_o(_t%d, sp_IntArray_oget(_t%d, _t%d));\n", tcur, ta, ti);   /* the element with its nil */
-  emit_indent(g_pre, g_indent + 1);
-  buf_printf(g_pre, "if (_t%d + 1 < sp_IntArray_length(_t%d)) {\n", ti, ta);
-  emit_indent(g_pre, g_indent + 2);
-  { int tnx = ++g_tmp; buf_printf(g_pre, "sp_int _t%d = _t%d + 1; lv_%s = ", tnx, ti, p1);
-      bp_elem_read(c, block, block_param_name(c, block, 1), "Int", ta, tnx, g_pre); buf_puts(g_pre, ";\n"); }
-  Scope *bsc = comp_scope_of(c, block);
-  LocalVar *lva = bsc ? scope_local(bsc, p0n) : NULL;
-  LocalVar *lvb = bsc ? scope_local(bsc, p1n) : NULL;
-  TyKind pta = lva ? lva->type : TY_UNKNOWN, ptb = lvb ? lvb->type : TY_UNKNOWN;
-  if (lva && lva->type != TY_POLY) lv_set_storage_type(lva, TY_INT);
-  if (lvb && lvb->type != TY_POLY) lv_set_storage_type(lvb, TY_INT);
-  emit_iter_step_lead(c, body, bn - 1, g_pre, g_indent + 2);
-  int save = g_indent; g_indent += 2;
-  /* the block's value by Ruby's truth: a boxed one (`a.send(s, b)`) is no C
-     scalar, and an Integer one is true even at 0 */
-  Buf cb; memset(&cb, 0, sizeof cb); emit_cond(c, bb[bn - 1], &cb); g_indent = save;
-  if (lva) lv_set_storage_type(lva, pta);
-  if (lvb) lv_set_storage_type(lvb, ptb);
-  emit_indent(g_pre, g_indent + 2);
-  buf_printf(g_pre, is_sw ? "if (%s) {\n" : "if (!(%s)) {\n", cb.p ? cb.p : "0"); free(cb.p);
-  emit_indent(g_pre, g_indent + 3);
-  buf_printf(g_pre, "sp_PolyArray_push(_t%d, sp_box_int_array(_t%d));\n", tout, tcur);
-  emit_indent(g_pre, g_indent + 3);
-  buf_printf(g_pre, "_t%d = sp_IntArray_new();\n", tcur);
-  emit_indent(g_pre, g_indent + 2); buf_puts(g_pre, "}\n");
-  emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "}\n");
-  emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
-  emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "if (sp_IntArray_length(_t%d) > 0) sp_PolyArray_push(_t%d, sp_box_int_array(_t%d));\n", tcur, tout, tcur);
-  buf_printf(b, "_t%d", tout);
-  return 1;
-}
-
 /* Bind a chunk / slice_before / slice_after block's params to element ti of
    the snapshot ta, on the line the caller has indented. A block of two or
    more params over a poly snapshot splats an element that is an Array across
@@ -3152,27 +3063,32 @@ static void emit_chunk_elem_bind(Compiler *c, int ta, int ti, const char *p0, co
 
 /* Core of the chunk-family emissions: emit the runs poly-array (or [key,
    run] pairs for chunk) for the chunk-family call node `ck` into g_pre and
-   return its temp id (-1 when the shape is not servable). The receiver may
-   be a poly array (a redirected user-Enumerable receiver included) or a
-   typed int/str array, snapshotted through sp_enum_items_from. Block params
-   pin to TY_POLY for the body emission. */
-static int emit_chunk_family_runs(Compiler *c, int ck) {
+   return its temp id (-1 when the shape is not servable). Direct adjacent
+   materialization walks the live Array. The Enumerator constructor keeps
+   its existing source conversion until it can defer the walk. array_result
+   reports the call's inferred layout; NULL means an explicit .to_a. */
+static int emit_chunk_family_runs(Compiler *c, int ck, int *array_result) {
   const NodeTable *nt = c->nt;
   const char *m = nt_str(nt, ck, "name");
   if (!m) return -1;
   int is_sw = sp_streq(m, "slice_when");
-  int is_cw = sp_streq(m, "chunk_while");
+  int adjacent = is_sw || sp_streq(m, "chunk_while");
   int is_ck = sp_streq(m, "chunk");
   int is_sb = sp_streq(m, "slice_before");
   int is_sa = sp_streq(m, "slice_after");
-  if (!is_sw && !is_cw && !is_ck && !is_sb && !is_sa) return -1;
+  if (!adjacent && !is_ck && !is_sb && !is_sa) return -1;
   /* the block forms only; the value-pattern forms are served elsewhere */
   if ((is_sb || is_sa) && nt_ref(nt, ck, "arguments") >= 0) return -1;
   int block = nt_ref(nt, ck, "block");
   if (block < 0) return -1;
+  /* Inference gives the call inside a guarded .to_a the type of the runs. */
+  int materialized = !array_result || ty_is_array(repr_of(c, ck).as_ty);
+  if (array_result) *array_result = materialized;
+  int live_array = adjacent && materialized;
   int pr = nt_ref(nt, ck, "receiver");
   Repr prr = repr_of(c, pr);
   TyKind prt = prr.as_ty;
+  int int_range = live_array && prt == TY_RANGE && range_enum_redispatch(c, ck);
   /* an empty [] literal never narrowed; serve it as an (empty) poly array */
   int pr_empty_lit = pr >= 0 && prt == TY_UNKNOWN &&
                      nt_kind(nt, pr) == NK_ArrayNode;
@@ -3181,7 +3097,7 @@ static int emit_chunk_family_runs(Compiler *c, int ck) {
     if (pen != 0) pr_empty_lit = 0;
   }
   if (pr < 0 || (prr.elem != TY_POLY && prr.elem != TY_INT && prr.kind != RK_BOXED &&
-                 prr.elem != TY_STRING && prr.elem != TY_FLOAT && !pr_empty_lit))
+                 prr.elem != TY_STRING && prr.elem != TY_FLOAT && !pr_empty_lit && !int_range))
     return -1;
   /* A `&.` call has to reach the safe-nav guard first: this lowering walks the
      receiver and never looks at the operator, so `v&.chunk_while { }` walked a
@@ -3195,7 +3111,7 @@ static int emit_chunk_family_runs(Compiler *c, int ck) {
   const char *p0n = block_param_name(c, block, 0);
   if (!p0n) return -1;
   const char *p1n = block_param_name(c, block, 1);
-  if ((is_sw || is_cw) && !p1n) return -1;
+  if (adjacent && !p1n) return -1;
   const char *p0 = rename_local(p0n);
   const char *p1 = p1n ? rename_local(p1n) : NULL;
 
@@ -3204,8 +3120,8 @@ static int emit_chunk_family_runs(Compiler *c, int ck) {
   LocalVar *lvb = (bsc && p1n) ? scope_local(bsc, p1n) : NULL;
   TyKind pta = lva ? lva->type : TY_UNKNOWN, ptb = lvb ? lvb->type : TY_UNKNOWN;
   /* A poly receiver pins the params poly for the body emission. A typed
-     int/str receiver keeps the pass-assigned param types -- the snapshot's
-     boxed elements unbox into them below. */
+     int/str receiver keeps the pass-assigned parameter types. Boxed elements
+     unbox into them below. */
   int pin_poly = prr.elem == TY_POLY || prr.kind == RK_BOXED;
   /* promote boxes a Struct's int members but not the block params, which
      keep their sp_int declaration: unbox into them as a typed receiver does */
@@ -3222,9 +3138,27 @@ static int emit_chunk_family_runs(Compiler *c, int ck) {
 
   int ta = ++g_tmp, tout = ++g_tmp, tcur = ++g_tmp, ti = ++g_tmp;
   Buf rb; memset(&rb, 0, sizeof rb);
-  if (!pr_empty_lit) emit_expr(c, pr, &rb);
+  if (live_array) {
+    if (int_range) {
+      buf_puts(&rb, "sp_box_int_array(sp_range_to_ia(");
+      emit_expr(c, pr, &rb);
+      buf_puts(&rb, "))");
+    }
+    else if (pr_empty_lit) buf_puts(&rb, "sp_box_poly_array(sp_PolyArray_new())");
+    else emit_boxed(c, pr, &rb);
+  }
+  else if (!pr_empty_lit) emit_expr(c, pr, &rb);
   emit_indent(g_pre, g_indent);
-  if (pr_empty_lit)
+  if (live_array) {
+    buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", ta,
+               rb.p ? rb.p : "sp_box_nil()", ta);
+    if (prr.kind == RK_BOXED) {
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "if (!sp_poly_face_array_ok(_t%d)) _t%d = sp_box_poly_array(sp_poly_arr_recv(_t%d, \"%s\"));\n",
+                 ta, ta, ta, m);
+    }
+  }
+  else if (pr_empty_lit)
     buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n", ta, ta);
   else if (prr.elem == TY_POLY)
     buf_printf(g_pre, "sp_PolyArray *_t%d = %s; SP_GC_ROOT(_t%d);\n", ta, rb.p ? rb.p : "", ta);
@@ -3241,7 +3175,16 @@ static int emit_chunk_family_runs(Compiler *c, int ck) {
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n", tout, tout);
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n", tcur, tcur);
+  int int_runs = live_array && (prr.elem == TY_INT || int_range);
+  const char *group = int_runs ? "Int" : "Poly";
+  const char *box_group = int_runs ? "sp_box_int_array" : "sp_box_poly_array";
+  buf_printf(g_pre, "sp_%sArray *_t%d = sp_%sArray_new(); SP_GC_ROOT(_t%d);\n", group, tcur, group, tcur);
+  int previous = -1, current = -1;
+  if (live_array) {
+    previous = ++g_tmp; current = ++g_tmp;
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", previous, previous);
+  }
   int tpk = -1, thas = -1;
   if (is_ck) {
     tpk = ++g_tmp; thas = ++g_tmp;
@@ -3251,7 +3194,8 @@ static int emit_chunk_family_runs(Compiler *c, int ck) {
     buf_printf(g_pre, "int _t%d = 0;\n", thas);
   }
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++) {\n", ti, ti, ta, ti);
+  buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < %s(_t%d); _t%d++) {\n",
+             ti, ti, live_array ? "sp_poly_arr_len" : "sp_PolyArray_length", ta, ti);
   if (is_ck) {
     int tk = ++g_tmp;
     emit_indent(g_pre, g_indent + 1);
@@ -3327,22 +3271,30 @@ static int emit_chunk_family_runs(Compiler *c, int ck) {
     }
   }
   else {
+    char prev_value[64], curr_value[64];
+    if (live_array) {
+      /* Hold the value that each delivered for the run and the next pair,
+         even if the predicate replaces or removes it. */
+      emit_indent(g_pre, g_indent + 1);
+      buf_printf(g_pre, "sp_RbVal _t%d = sp_poly_arr_get(_t%d, _t%d); SP_GC_ROOT_RBVAL(_t%d);\n",
+                 current, ta, ti, current);
+      snprintf(prev_value, sizeof prev_value, "_t%d", previous);
+      snprintf(curr_value, sizeof curr_value, "_t%d", current);
+    }
+    else {
+      snprintf(prev_value, sizeof prev_value, "sp_PolyArray_get(_t%d, _t%d - 1)", ta, ti);
+      snprintf(curr_value, sizeof curr_value, "sp_PolyArray_get(_t%d, _t%d)", ta, ti);
+    }
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "if (_t%d > 0) {\n", ti);
     emit_indent(g_pre, g_indent + 2);
-    {
-      char gv[48]; snprintf(gv, sizeof gv, "sp_PolyArray_get(_t%d, _t%d - 1)", ta, ti);
-      buf_printf(g_pre, "lv_%s = ", p0);
-      chunk_param_unbox(c, lva, at0, gv, g_pre);
-      buf_puts(g_pre, ";\n");
-    }
+    buf_printf(g_pre, "lv_%s = ", p0);
+    chunk_param_unbox(c, lva, at0, prev_value, g_pre);
+    buf_puts(g_pre, ";\n");
     emit_indent(g_pre, g_indent + 2);
-    {
-      char gv[48]; snprintf(gv, sizeof gv, "sp_PolyArray_get(_t%d, _t%d)", ta, ti);
-      buf_printf(g_pre, "lv_%s = ", p1);
-      chunk_param_unbox(c, lvb, at1, gv, g_pre);
-      buf_puts(g_pre, ";\n");
-    }
+    buf_printf(g_pre, "lv_%s = ", p1);
+    chunk_param_unbox(c, lvb, at1, curr_value, g_pre);
+    buf_puts(g_pre, ";\n");
     Buf cb; memset(&cb, 0, sizeof cb);
     if (!emit_block_cond_next(c, block, g_indent + 2, &cb)) {
       emit_iter_step_lead(c, body, bn - 1, g_pre, g_indent + 2);
@@ -3352,36 +3304,44 @@ static int emit_chunk_family_runs(Compiler *c, int ck) {
     emit_indent(g_pre, g_indent + 2);
     buf_printf(g_pre, is_sw ? "if (%s) {\n" : "if (!(%s)) {\n", cb.p ? cb.p : "0"); free(cb.p);
     emit_indent(g_pre, g_indent + 3);
-    buf_printf(g_pre, "sp_PolyArray_push(_t%d, sp_box_poly_array(_t%d));\n", tout, tcur);
+    buf_printf(g_pre, "sp_PolyArray_push(_t%d, %s(_t%d));\n", tout, box_group, tcur);
     emit_indent(g_pre, g_indent + 3);
-    buf_printf(g_pre, "_t%d = sp_PolyArray_new();\n", tcur);
+    buf_printf(g_pre, "_t%d = sp_%sArray_new();\n", tcur, group);
     emit_indent(g_pre, g_indent + 2); buf_puts(g_pre, "}\n");
     emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "}\n");
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "sp_PolyArray_push(_t%d, sp_PolyArray_get(_t%d, _t%d));\n", tcur, ta, ti);
+    if (int_runs)
+      buf_printf(g_pre, "sp_IntArray_push_o(_t%d, sp_unbox_oint(%s));\n", tcur, curr_value);
+    else
+      buf_printf(g_pre, "sp_PolyArray_push(_t%d, %s);\n", tcur, curr_value);
+    if (live_array) {
+      emit_indent(g_pre, g_indent + 1);
+      buf_printf(g_pre, "_t%d = _t%d;\n", previous, current);
+    }
   }
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   emit_indent(g_pre, g_indent);
   if (is_ck)
     buf_printf(g_pre, "if (_t%d) { sp_PolyArray *_pr = sp_PolyArray_new(); SP_GC_ROOT(_pr); sp_PolyArray_push(_pr, _t%d); sp_PolyArray_push(_pr, sp_box_poly_array(_t%d)); sp_PolyArray_push(_t%d, sp_box_poly_array(_pr)); }\n", thas, tpk, tcur, tout);
   else
-    buf_printf(g_pre, "if (sp_PolyArray_length(_t%d) > 0) sp_PolyArray_push(_t%d, sp_box_poly_array(_t%d));\n", tcur, tout, tcur);
+    buf_printf(g_pre, "if (sp_%sArray_length(_t%d) > 0) sp_PolyArray_push(_t%d, %s(_t%d));\n",
+               group, tcur, tout, box_group, tcur);
   if (lva) lv_set_storage_type(lva, pta);
   if (lvb) lv_set_storage_type(lvb, ptb);
   return tout;
 }
 
 /* array.{chunk_while|slice_when|chunk} { }.to_a -> a poly array of runs
-   (or [key, run] pairs for chunk). The int-array twins above keep their lean
-   typed loops for int receivers reached through them; this one drives boxed
-   elements. Returns 1 if handled. */
+   (or [key, run] pairs for chunk). Returns 1 if handled. */
 int emit_chunk_family_poly_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
-  if (!name || !sp_streq(name, "to_a")) return 0;
+  if (!is_to_a_name(name)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || nt_kind(nt, recv) != NK_CallNode) return 0;
-  int tout = emit_chunk_family_runs(c, recv);
+  /* A receiver held by safe navigation is already materialized. */
+  if (arg_ran_first(recv, 0)) return 0;
+  int tout = emit_chunk_family_runs(c, recv, NULL);
   if (tout < 0) return 0;
   buf_printf(b, "_t%d", tout);
   return 1;
@@ -3390,14 +3350,12 @@ int emit_chunk_family_poly_expr(Compiler *c, int id, Buf *b) {
 /* array.{chunk_while|slice_when|chunk} { } standing on its own (stored in a
    local, passed to p, ...): a first-class Enumerator over the eagerly
    materialized runs, inspecting as the Generator wrapper CRuby shows.
-   Terminal chains (.to_a and the typed int-array forms) are matched earlier
-   at their terminal node and never reach this. Returns 1 if handled. */
+   Direct .to_a chains are matched earlier at their terminal node. Returns 1 if handled. */
 int emit_chunk_family_enum_expr(Compiler *c, int id, Buf *b) {
-  int tout = emit_chunk_family_runs(c, id);
+  int materialized;
+  int tout = emit_chunk_family_runs(c, id, &materialized);
   if (tout < 0) return 0;
-  /* (a call a `.to_a` consumes is the array of runs, as inference types it:
-     reached here inside the `&.` guard of `v&.chunk_while { }&.to_a`) */
-  if (ty_is_array(repr_of(c, id).as_ty)) buf_printf(b, "_t%d", tout);
+  if (materialized) buf_printf(b, "_t%d", tout);
   else buf_printf(b, "sp_enum_as_gen(sp_Enumerator_new_from_items(_t%d))", tout);
   return 1;
 }

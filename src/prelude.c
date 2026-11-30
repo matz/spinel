@@ -16,6 +16,7 @@ static const char fx_prelude_src[] =
 typedef struct {
   const char *cls;   /* the builtin class of the receiver */
   FxMethod *m;
+  int of_class;      /* `def self.name`: the receiver is the class itself */
 } FxPreludeMethod;
 
 static struct {
@@ -24,15 +25,16 @@ static struct {
   int n, cap;
 } fx_prelude;
 
-static void fx_prelude_add(const char *cls, FxMethod *m) {
+static void fx_prelude_add(const char *cls, FxMethod *m, int of_class) {
   if (fx_prelude.n == fx_prelude.cap) {
     fx_prelude.cap = fx_prelude.cap ? fx_prelude.cap * 2 : 32;
     fx_prelude.items = realloc(fx_prelude.items, sizeof *fx_prelude.items * (size_t)fx_prelude.cap);
   }
-  fx_prelude.items[fx_prelude.n++] = (FxPreludeMethod){ cls, m };
+  fx_prelude.items[fx_prelude.n++] = (FxPreludeMethod){ cls, m, of_class };
 }
 
-/* Each `class C ... end` of the top level, and each def in it. */
+/* Each `class C ... end` of the top level, and each def in it. A def with
+   a receiver (`def self.name`) is a class method of C. */
 static void fx_prelude_parse(void) {
   fx_prelude.parsed = 1;
   size_t len = sizeof fx_prelude_src - 1;
@@ -59,7 +61,7 @@ static void fx_prelude_parse(void) {
       const pm_def_node_t *d = (const pm_def_node_t *)body->body.nodes[j];
       FxMethod *m = fx_method_new(FX_M_DEF, fx_sym(d->name), d, 0, L.object);
       m->lexical = L.object;
-      fx_prelude_add(cls, m);
+      fx_prelude_add(cls, m, d->receiver != NULL);
     }
   }
 }
@@ -69,13 +71,22 @@ static void fx_prelude_parse(void) {
    too). */
 static const FxMethod *fx_prelude_find(sp_RbVal r, const char *name) {
   if (!fx_prelude.parsed) fx_prelude_parse();
+  sp_sym s = sp_sym_intern(name);
+  /* a class method (`def self.name`): the receiver is that builtin class */
+  if (r.tag == SP_TAG_CLASS) {
+    const FxClass *k = fx_class_value(r);
+    for (int i = 0; k && i < fx_prelude.n; i++) {
+      const FxPreludeMethod *p = &fx_prelude.items[i];
+      if (p->of_class && p->m->name == s && !strcmp(p->cls, k->name)) return p->m;
+    }
+    return NULL;
+  }
   const char *cls = sp_poly_class_name(r);
   int num = fx_is_integer(r) || r.tag == SP_TAG_FLT;
   int io = r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_IO && r.v.p;
-  sp_sym s = sp_sym_intern(name);
   for (int i = 0; i < fx_prelude.n; i++) {
     const FxPreludeMethod *p = &fx_prelude.items[i];
-    if (p->m->name != s) continue;
+    if (p->of_class || p->m->name != s) continue;
     if (!strcmp(p->cls, cls) || (num && !strcmp(p->cls, "Numeric")) || (io && !strcmp(p->cls, "IO"))) return p->m;
   }
   return NULL;

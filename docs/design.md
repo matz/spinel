@@ -145,7 +145,11 @@ outside the table. Fluxpinel writes these methods by hand:
 1. the methods of one kind of receiver, written by hand: Hash, Array,
    String, Exception, IO, Time, Complex, Encoding and others.
 2. the methods that take a block (`fx_iter`). For a call with a block,
-   the prelude follows. A miss is then a gap, or `NoMethodError` when
+   the prelude follows. After a miss, a method of Enumerable goes to the
+   Array of the elements of a Hash, of a Range with an end or of an
+   Enumerator of a known size (`fx_block_via_array`). A method that does
+   not read its block in CRuby runs as a call with no block
+   (`fx_block_unused`). Another miss is a gap, or `NoMethodError` when
    CRuby lacks the method too (`src/responds.c`).
 3. the core methods, written by hand (`fx_core`). Most of them call one
    `sp_poly_*` function, for example `sp_poly_add` for `+`.

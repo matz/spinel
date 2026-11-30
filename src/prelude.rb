@@ -16,8 +16,11 @@
 # CRuby never calls. `__fx_gap__ "what"` stops at a case that this file
 # does not write, as a gap of Fluxpinel.
 #
-# chunk_while, slice_when and chunk answer an Array, where CRuby answers
-# an Enumerator of the same values.
+# `def self.name` is a class method of the builtin class
+# (Enumerator.produce).
+#
+# chunk_while, slice_when, chunk, slice_before and slice_after answer an
+# Array, where CRuby answers an Enumerator of the same values.
 
 class Array
   def each_index
@@ -251,6 +254,58 @@ class Array
     out
   end
 
+  def slice_before
+    out = []
+    cur = nil
+    self.each do |e|
+      if cur && yield(e)
+        out << cur
+        cur = [e]
+      elsif cur
+        cur << e
+      else
+        yield(e)
+        cur = [e]
+      end
+    end
+    out << cur if cur
+    out
+  end
+
+  def slice_after
+    out = []
+    cur = nil
+    self.each do |e|
+      cur ||= []
+      cur << e
+      if yield(e)
+        out << cur
+        cur = nil
+      end
+    end
+    out << cur if cur
+    out
+  end
+
+  def rfind(ifnone = nil)
+    i = self.size - 1
+    while i >= 0
+      e = self[i]
+      return e if yield(e)
+      i -= 1
+      i = self.size - 1 if i >= self.size
+    end
+    ifnone&.call
+  end
+
+  def to_set
+    self.map { |e| yield e }.to_set
+  end
+
+  def fetch_values(*indexes)
+    indexes.map { |i| self.fetch(i) { |j| yield j } }
+  end
+
   def cycle(n = nil)
     if n.nil?
       while true
@@ -323,6 +378,30 @@ class Array
   def bsearch
     i = self.bsearch_index { |e| yield e }
     i.nil? ? nil : self[i]
+  end
+end
+
+class Enumerator
+  def self.produce(*initial)
+    if initial.size > 1
+      raise ArgumentError, "wrong number of arguments (given #{initial.size}, expected 0..1)"
+    end
+    Enumerator.new(Float::INFINITY) do |y|
+      v = nil
+      first = !initial.empty?
+      loop do
+        v = first ? initial[0] : yield(v)
+        first = false
+        y << v
+      end
+    end
+  end
+
+  def self.product(*enums)
+    lists = enums.map { |e| e.to_a }
+    all = lists.empty? ? [[]] : lists[0].product(*lists[1..])
+    all.each { |t| yield t }
+    nil
   end
 end
 
@@ -440,11 +519,62 @@ class Numeric
     end
     self
   end
+
+  # A limit that the builtin does not take (a Float, a Bignum).
+  def upto(limit)
+    i = self
+    while i <= limit
+      yield i
+      i += 1
+    end
+    self
+  end
+
+  def downto(limit)
+    i = self
+    while i >= limit
+      yield i
+      i -= 1
+    end
+    self
+  end
 end
 
 class String
   def each_byte
     self.bytes.each { |b| yield b }
+    self
+  end
+
+  # The methods that answer an Array give its elements to a block, and
+  # answer the receiver.
+  def split(*args)
+    self.split(*args).each { |s| yield s }
+    self
+  end
+
+  def chars
+    self.chars.each { |c| yield c }
+    self
+  end
+
+  def bytes
+    self.bytes.each { |b| yield b }
+    self
+  end
+
+  def codepoints
+    self.codepoints.each { |c| yield c }
+    self
+  end
+
+  def grapheme_clusters
+    self.grapheme_clusters.each { |g| yield g }
+    self
+  end
+
+  def lines(*args, **opts)
+    self.lines(*args, **opts).each { |l| yield l }
     self
   end
 
@@ -515,6 +645,13 @@ class IO
   def each_byte
     while (b = self.getbyte)
       yield b
+    end
+    self
+  end
+
+  def each_codepoint
+    while (c = self.getc)
+      yield c.ord
     end
     self
   end

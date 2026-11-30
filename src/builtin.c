@@ -1121,6 +1121,57 @@ static int fx_takes_to_int(sp_RbVal recv, const char *name) {
   return 0;
 }
 
+static int fx_enumerable_name(const char *name);
+
+/* A method of Enumerable with a block, on a receiver that no builtin of
+   Fluxpinel takes it for: the Array of the elements takes it. The receiver
+   is a Hash, a Range with an end or an Enumerator of a known finite size;
+   another one stays a gap, as its to_a may not end. The methods that
+   answer their receiver answer it here too. */
+static int fx_block_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                              sp_RbVal *out) {
+  static const char *const self_names[] = { "each_entry", "each_slice", "each_cons", "each_with_index",
+                                            "reverse_each", NULL };
+  /* with_object is each_with_object of an Enumerator */
+  int with_object = recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_ENUMERATOR && !strcmp(name, "with_object");
+  if (!with_object && !fx_enumerable_name(name)) return 0;
+  if (fx_is_array(recv)) return 0;
+  if (fx_is_range(recv)) {
+    if (fx_send(recv, "end", 0, NULL).tag == SP_TAG_NIL) return 0;
+  } else if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_ENUMERATOR && recv.v.p) {
+    sp_RbVal size = fx_send(recv, "size", 0, NULL);
+    if (!fx_is_integer(size)) return 0;
+  } else if (!fx_is_hash(recv)) {
+    return 0;
+  }
+  sp_RbVal a = fx_send(recv, "to_a", 0, NULL);
+  SP_GC_ROOT_RBVAL(a);
+  if (!fx_is_array(a)) return 0;
+  *out = fx_send_b(a, with_object ? "each_with_object" : name, argc, argv, blk);
+  for (int i = 0; self_names[i]; i++)
+    if (!strcmp(name, self_names[i])) { *out = recv; break; }
+  return 1;
+}
+
+/* Whether a builtin method does not read the block of the call, as in
+   CRuby: the call goes on as one with no block. count, index, find_index
+   and rindex read their argument and not the block. */
+static int fx_block_unused(sp_RbVal recv, const char *name, int argc) {
+  static const char *const names[] = {
+    "push", "append", "unshift", "prepend", "concat", "slice", "[]", "clear", "replace", "eql?", "equal?",
+    "to_a", "entries", "key", "receiver", "upcase", "downcase", "capitalize", "swapcase", "upcase!",
+    "downcase!", "capitalize!", "swapcase!", "casecmp", "casecmp?", "size", "length", NULL
+  };
+  static const char *const with_arg[] = { "count", "index", "find_index", "rindex", NULL };
+  (void)recv;
+  for (int i = 0; names[i]; i++)
+    if (!strcmp(name, names[i])) return 1;
+  if (argc >= 1)
+    for (int i = 0; with_arg[i]; i++)
+      if (!strcmp(name, with_arg[i])) return 1;
+  return 0;
+}
+
 /* A builtin call. A String receiver first gets the String of each
    argument that is an object of the program with a to_str, and a count
    or an index of a Range or an Integer converts by its to_int. */
@@ -1303,6 +1354,9 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
         return 1;
       }
     }
+    if (fx_block_via_array(recv, name, argc, argv, blk, out)) return 1;
+    /* a method that does not read its block: the call with no block */
+    if (fx_block_unused(recv, name, argc)) return fx_builtin_call_1(recv, name, argc, argv, NULL, out);
     fx_gap(sp_sprintf("block for the builtin %s#%s", sp_poly_class_name(recv), name));
   }
   /* the core methods and the helpers call one sp_poly_* function of the

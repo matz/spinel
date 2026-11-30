@@ -429,6 +429,11 @@ void *ruby_xmalloc(size_t size) {
     if(!p)rb_raise(rb_eNoMemError,"failed to allocate memory");
     return p;
 }
+char *ruby_strdup(const char *text) {
+    size_t length=strlen(text)+1;
+    char *copy=ruby_xmalloc(length);
+    memcpy(copy,text,length);return copy;
+}
 void *ruby_xmalloc2(size_t count,size_t size) {
     if(size && count>SIZE_MAX/size)rb_raise(rb_eArgError,"malloc: possible integer overflow");
     return ruby_xmalloc(count*size);

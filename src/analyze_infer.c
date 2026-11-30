@@ -2783,7 +2783,8 @@ int ostruct_keeps_method(const char *n) {
    and its methods answer through the classes that include it, so it keeps
    its place in the union as before. */
 static int an_poly_class_live(Compiler *c, int k) {
-  return c->classes[k].ctor_reachable || builtin_class_id(c->classes[k].name) != 0 ||
+  return c->classes[k].ctor_reachable ||
+         (c->classes[k].core_slot >= 0 && builtin_class_id(c->classes[k].name) != 0) ||
          class_is_prim_reopen(c, k) || comp_class_is_module(c, &c->classes[k]);
 }
 /* Whether the census leaves one of candidates pcs a class to answer `name`. */
@@ -9301,7 +9302,7 @@ static int infer_send_blind(Compiler *c, int id, int recv, const char *name, TyK
   const NodeTable *nt = c->nt;
   /* A retargeted `x.send(:m)` depends on the program's method ancestry and
      yielding scopes, not just the builtin receiver and argument kinds. */
-  if (nt_str(nt, id, "send_blind") && recv >= 0 && nt_ref(nt, id, "block") < 0) {
+  if ((nt->nodes[id].cflags & NT_CF_SEND_BLIND) && recv >= 0 && nt_ref(nt, id, "block") < 0) {
     int smi = call_target(c, id, -1, name, CT_TOP, NULL);
     if (smi >= 0 && !(smi < c->nscopes && c->scopes[smi].yields)) {
       TyKind srt = infer_type(c, recv);
@@ -10061,7 +10062,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
      declared sp_StrArray * and assigned a const char *. One rule, asked before
      any builtin arm, keeps the two halves of the compiler on the same method. */
   if (recv < 0 && nt_ref(nt, id, "block") < 0 &&
-      !nt_str(nt, id, "vis_enforce")) {
+      !(nt->nodes[id].cflags & NT_CF_VIS_ENFORCE)) {
     int bmi = call_target(c, id, -1, name, CT_TOP | CT_INCLUDED, NULL);
     int bvia = bmi >= 0 && c->scopes[bmi].class_id >= 0 && !c->scopes[bmi].is_cmethod ? UC_INCLUDED : UC_TOP;
     if (bmi >= 0) {

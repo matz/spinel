@@ -7408,34 +7408,6 @@ sp_RbVal sp_poly_fetch(sp_RbVal recv, sp_RbVal key, int has_dflt, sp_RbVal dflt)
   return sp_box_nil();
 }
 
-sp_RbVal sp_bivar_set(sp_RbVal o, sp_sym k, sp_RbVal v) {
-  if (sp_poly_frozen(o) && o.tag != SP_TAG_CLASS) {
-    /* rooted: the receiver's inspect allocates before the message is built */
-    SP_GC_ROOT_RBVAL(o);
-    const char *what = sp_str_concat((&("\xff" "can't modify frozen ")[1]), sp_poly_class_name(o));
-    SP_GC_ROOT_STR(what);
-    sp_raise_frozen_obj(o, what);
-  }
-  const void *key = sp_bivar_key(o);
-  if (!key)
-    sp_raise_cls("NotImplementedError",
-                 sp_sprintf("instance_variable_set on a %s is not supported: the value keeps no identity "
-                            "for the variable to live on", sp_poly_class_name(o)));
-  SP_GC_ROOT_RBVAL(o); SP_GC_ROOT_RBVAL(v);
-  /* (the table is made and written under the tables' lock: two threads
-     setting two names on one object each keep theirs, #12254) */
-  sp_ivtbl_tables_lock();
-  sp_SymPolyHash *t = (sp_SymPolyHash *)sp_ivtbl_get(key);
-  if (!t) {
-    t = sp_SymPolyHash_new();
-    sp_ivtbl_put(key, t);
-    sp_ivtbl_inspect_fn = sp_bivar_tbl_inspect;
-  }
-  sp_SymPolyHash_set(t, k, v);
-  sp_ivtbl_tables_unlock();
-  return v;
-}
-
 sp_RbVal sp_str_aset_box_key(sp_String *h, sp_RbVal key, sp_RbVal val) {
   const char *cur = sp_String_cstr(h);
   sp_int a, n = 1;

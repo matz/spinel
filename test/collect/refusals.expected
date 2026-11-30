@@ -538,6 +538,30 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_alias_of_a_builtin_call.rb [promote] rc=1
 spinel: test/reject/class_macro_after_alias_of_a_builtin_call.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_alias_of_a_conditional_def_of_a_core_name.rb [default] rc=1
+spinel: test/reject/class_macro_after_alias_of_a_conditional_def_of_a_core_name.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_alias_of_a_conditional_def_of_a_core_name.rb [promote] rc=1
+spinel: test/reject/class_macro_after_alias_of_a_conditional_def_of_a_core_name.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_alias_of_a_core_name_a_builtin_ancestor_has.rb [default] rc=1
+spinel: test/reject/class_macro_after_alias_of_a_core_name_a_builtin_ancestor_has.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_alias_of_a_core_name_a_builtin_ancestor_has.rb [promote] rc=1
+spinel: test/reject/class_macro_after_alias_of_a_core_name_a_builtin_ancestor_has.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_alias_of_a_core_name_after_an_opaque_removal.rb [default] rc=1
+spinel: test/reject/class_macro_after_alias_of_a_core_name_after_an_opaque_removal.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_alias_of_a_core_name_after_an_opaque_removal.rb [promote] rc=1
+spinel: test/reject/class_macro_after_alias_of_a_core_name_after_an_opaque_removal.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_alias_of_a_core_name_before_its_def.rb [default] rc=1
+spinel: test/reject/class_macro_after_alias_of_a_core_name_before_its_def.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_alias_of_a_core_name_before_its_def.rb [promote] rc=1
+spinel: test/reject/class_macro_after_alias_of_a_core_name_before_its_def.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_alias_of_a_defining_method.rb [default] rc=1
 spinel: test/reject/class_macro_after_alias_of_a_defining_method.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written

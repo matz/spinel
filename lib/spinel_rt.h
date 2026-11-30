@@ -3140,6 +3140,32 @@ static SP_UNUSED sp_int sp_bigint_arg_int_chk(sp_Bigint *b) {
   if (!sp_bigint_fits_int(b)) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
   return (sp_int)sp_bigint_to_int(b);
 }
+/* An Integer base to a Bignum exponent past the word, as int_pow takes it:
+   1 and -1 stay exact, 0 is 0 or ZeroDivisionError, and another base is
+   "exponent is too large" */
+static SP_UNUSED sp_int sp_int_pow_bigexp(sp_int base, sp_Bigint *e) {
+  if (base == 1) return 1;
+  if (base == -1) return sp_bigint_even_p(e) ? 1 : -1;
+  if (base == 0) {
+    if (sp_bigint_sign(e) < 0) sp_raise_cls("ZeroDivisionError", "divided by 0");
+    return 0;
+  }
+  sp_raise_cls("ArgumentError", "exponent is too large");
+}
+/* `**` and `pow` with an exponent typed Bignum, for an Integer result and
+   for a Bignum one; a Bignum base to such an exponent is too large */
+static SP_UNUSED int sp_bigint_pow_exp_fits(sp_Bigint *e) {
+  return sp_bigint_fits_int(e) && (sp_int)sp_bigint_to_int(e) != (sp_int)INTPTR_MIN;   /* the word minimum is too large, and its negation overflows */
+}
+static SP_UNUSED sp_int sp_int_pow_big(sp_int base, sp_Bigint *e) {
+  if (sp_bigint_pow_exp_fits(e)) return sp_int_pow(base, (sp_int)sp_bigint_to_int(e));
+  return sp_int_pow_bigexp(base, e);
+}
+static SP_UNUSED sp_Bigint *sp_bigint_pow_big(sp_Bigint *base, sp_Bigint *e) {
+  if (sp_bigint_pow_exp_fits(e)) return sp_bigint_pow(base, sp_bigint_to_int(e));
+  if (!sp_bigint_fits_int(base)) sp_raise_cls("ArgumentError", "exponent is too large");
+  return sp_bigint_new_int(sp_int_pow_bigexp((sp_int)sp_bigint_to_int(base), e));
+}
 sp_int sp_poly_to_i_cold(sp_RbVal v);
 
 /* sp_poly_to_i without the conversion protocol: this slot MIGHT not be read as
@@ -6916,7 +6942,15 @@ static sp_RbVal sp_poly_pow(sp_RbVal a, sp_RbVal b) {
     return sp_box_int(sp_int_pow(a.v.i, b.v.i));
 #endif
   }
+  /* an Integer to a Bignum power (sp_int_pow_bigexp) */
+  if (a.tag == SP_TAG_INT && b.tag == SP_TAG_BIGINT) {
+    sp_Bigint *e = (sp_Bigint *)b.v.p;
+    if (sp_bigint_pow_exp_fits(e)) return sp_poly_pow(a, sp_box_int((sp_int)sp_bigint_to_int(e)));
+    return sp_box_int(sp_int_pow_bigexp(a.v.i, e));
+  }
   if (a.tag == SP_TAG_BIGINT && (b.tag == SP_TAG_INT || b.tag == SP_TAG_BIGINT)) {
+    if (b.tag == SP_TAG_BIGINT && !sp_bigint_pow_exp_fits((sp_Bigint *)b.v.p))
+      return sp_box_bigint(sp_bigint_pow_big((sp_Bigint *)a.v.p, (sp_Bigint *)b.v.p));
     sp_int e = sp_poly_to_i(b);
     if (e < 0) sp_raise_cls("RangeError", "negative exponent");
     return sp_box_bigint(sp_bigint_pow((sp_Bigint *)a.v.p, e));

@@ -9945,6 +9945,17 @@ int cplan_bare_vis_raise(Compiler *c, int id, int iec) {
 /* See call_plan.h. */
 int cplan_bare_misses(Compiler *c, int id) { return cplan_bare_site(c, id) && bare_all_raise(c, id, 0); }
 /* See call_plan.h. */
+int cplan_bare_self_runs(Compiler *c, int id, int mi) {
+  const char *nm = nt_str(c->nt, id, "name");
+  int sel[64], n = cplan_bare_selves(c, id, sel, 64);
+  for (int i = 0; i < n && nm; i++) {
+    int cs = bare_self_class_side(sel[i]);
+    int k = sel[i] == BARE_SELF_MAIN ? comp_core_class(c, CORE_OBJECT) : cs >= 0 ? cs : sel[i];
+    if (k >= 0 && call_target(c, id, k, nm, cs >= 0 ? CT_CMETHOD : 0, NULL) == mi) return 1;
+  }
+  return 0;
+}
+/* See call_plan.h. */
 int cplan_bare_raises(Compiler *c, int id) {
   const char *nm = nt_str(c->nt, id, "name");
   return nm && !core_method_name_any(nm) && !is_compiler_call_name(nm) && cplan_bare_misses(c, id);

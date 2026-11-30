@@ -1970,6 +1970,10 @@ int cplan_bare_reaches_object(Compiler *c, int id);
    row or method_missing answers any of them (BA_RAISE, a public_send's
    private-method raise among them where the raise renders it)? */
 int cplan_bare_misses(Compiler *c, int id);
+/* Does method mi answer bare call id's name on a self the tree lists for it, by that self's lookup: a call
+   the emitter makes of mi there runs where the owner says the call misses (an arm of a switch over the
+   runtime self that names another class runs on none of them)? */
+int cplan_bare_self_runs(Compiler *c, int id, int mi);
 /* ...and no core class
    of CRuby's has a method of its name, so the miss is no builtin the
    compiler lacks, nor a call the compiler made

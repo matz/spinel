@@ -604,9 +604,10 @@ static const char *fx_path_clean(const char *path) {
    first, as the other landings do. */
 static int fx_load_once(char *real, const char *extra) {
 #ifdef FX_KERNEL_SOURCES
-  /* A file of the project that the kernel has as native code is loaded
-     from the start: a require of it runs nothing, so the same program
-     runs with and with no native part. `xpin build` writes the list
+  /* A file of the project or of one of its packages that the kernel has
+     as native code is loaded from the start: a require of it runs
+     nothing, so the same program runs with and with no native part.
+     `xpin build` writes the list
      (lib/fluxpinel/xpin/build.rb). */
   for (const char *const *f = fx_kernel_sources; *f; f++)
     if (!strcmp(*f, real)) {

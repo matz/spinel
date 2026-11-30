@@ -20,7 +20,11 @@ abort "usage: ruby test/xpin.rb BIN [PREFIX SOURCE...]" if bin.nil?
 XPIN = File.join(bin, "xpin")
 RUBY = File.join(bin, "ruby")
 HERE = __dir__
-ENV_OF_RUN = { "RUBYLIB" => nil, "RUBYOPT" => nil,
+# spin keeps the objects of the C code of a package in its cache. A cache
+# of this run makes spin compile the C code in each run.
+CACHE = Dir.mktmpdir
+at_exit { FileUtils.rm_rf(CACHE) }
+ENV_OF_RUN = { "RUBYLIB" => nil, "RUBYOPT" => nil, "XDG_CACHE_HOME" => CACHE,
                "PATH" => "#{File.join(HERE, 'noruby')}:#{ENV['PATH']}" }.freeze
 
 def run(*cmd, dir:)
@@ -79,6 +83,33 @@ Dir.mktmpdir do |root|
   want = "native main: 3\n1 + 2 => 3\nApp.twice(21) => 42\n2**64 => 18446744073709551616\n"
   checks << ["main: the binary starts at App.main", st.success? && out == want, out + err]
 
+  # step 1: a package with C code and no native part of the project. The
+  # projects name the package as ../pkg/gauge.
+  FileUtils.cp_r(File.join(HERE, "xpin", "pkg"), File.join(root, "pkg"))
+  dir = project(root, "deps")
+  out, err, st = run(XPIN, "build", "--allow-native-build", dir: dir)
+  checks << ["deps: xpin build", st.success? && out.empty? && !err.include?("spinel compiles"), out + err]
+  built = File.join(dir, "build/xpin/fluxpinel")
+  out, err, st = run(built, "bin/app.rb", dir: dir)
+  checks << ["deps: the binary calls the C code of the package", st.success? && out == "16\ndeps=16\nfalse\n", out + err]
+  out, err, st = run(RUBY, "-I", File.join(root, "pkg/gauge"), "bin/app.rb", dir: dir)
+  checks << ["deps: the interpreter alone has no such C code",
+             !st.success? && err.include?("FFI function sp_gauge_scale not found"), out + err]
+  record = File.read(File.join(dir, "build/xpin/built"))
+  checks << ["deps: the record has the flags of spin", record.match?(%r{^flags=--strict-require -I #{root}/pkg/gauge .*--link }), record]
+  log = File.read(File.join(dir, "build/xpin/build.log"))
+  found = outside(log, prefix, sources)
+  checks << ["deps: the build reads no file of the sources of the install", found.empty?, found.first(5).join("\n")]
+
+  # a native part that uses the package: the class of the package is
+  # native code too, and the require of it in the program runs nothing
+  dir = project(root, "depaot")
+  out, err, st = run(XPIN, "build", dir: dir)
+  checks << ["depaot: xpin build", st.success? && out.empty?, out + err]
+  out, err, st = run(File.join(dir, "build/xpin/fluxpinel"), "bin/app.rb", dir: dir)
+  checks << ["depaot: the native part and the program use the package",
+             st.success? && out == "meter=15\napp=11\ntrue\ntrue\n", out + err]
+
   # the failures: status 1, one message, no binary
   toml = "[package]\nname = \"t\"\n\n[fluxpinel]\n"
   [
@@ -92,7 +123,7 @@ Dir.mktmpdir do |root|
     ["a main that is not a method", { "spin.toml" => toml + "aot = \"lib/aot.rb\"\nmain = \"main\"\n" },
      /main is not a method of a class or a module/],
     ["a file that spinel refuses", { "lib/tally.rb" => "class Tally\n  def broken(\nend\n" },
-     /\Axpin: spinel compiles lib\/aot\.rb\nxpin: the build failed\. The end of build\/xpin\/build\.log:\n.*tally\.rb/m]
+     /\Axpin: spin reads the packages\nxpin: spinel compiles lib\/aot\.rb\nxpin: the build failed\. The end of build\/xpin\/build\.log:\n.*tally\.rb/m]
   ].each do |what, edits, message|
     dir = project(root, "aot", edits)
     out, err, st = run(XPIN, "build", dir: dir)
@@ -100,7 +131,7 @@ Dir.mktmpdir do |root|
     checks << ["failure: #{what}", ok, out + err]
   end
   out, err, st = run(XPIN, "build", "x", dir: root)
-  checks << ["failure: an argument", st.exitstatus == 1 && err == "xpin: build takes no argument\n", out + err]
+  checks << ["failure: an argument", st.exitstatus == 1 && err == "xpin: build takes --allow-native-build and no other argument\n", out + err]
 end
 
 failed = checks.reject { |_, ok, _| ok }

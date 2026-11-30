@@ -4,17 +4,24 @@
 # The steps are those of the host build of the Makefile of Fluxpinel
 # (docs/design.md, section 3.6), with the files of the build kit:
 #
-#   1. spinel compiles the file of `aot` to C, as a library (kernel.c)
-#   2. the tools of the kit write the wrappers of the entries and the boxes
+#   1. spin finds the packages of the project and compiles their C code
+#      (`spin flags`, flags.rb)
+#   2. spinel compiles the file of `aot` to C, as a library (kernel.c)
+#   3. the tools of the kit write the wrappers of the entries and the boxes
 #      of the ivars (entries.c, ivars.c)
-#   3. the C compiler makes one binary from Fluxpinel and the three files
+#   4. the C compiler makes one binary from Fluxpinel, the three files and
+#      the C code of the packages
+#
+# A project with no `aot` has no steps 2 and 3: its binary is Fluxpinel
+# with the C code of the packages.
 #
 # The output is in build/xpin of the project:
 #
 #   build/xpin/fluxpinel    the binary
 #   build/xpin/build.log    the output of the commands of the last build
 #   build/xpin/built        what the binary came from: the stamp of the kit,
-#                           the settings and each source file
+#                           the settings, the line of `spin flags` and
+#                           each source file
 #   build/xpin/work/        the files of the steps
 
 require "fileutils"
@@ -25,6 +32,7 @@ module Fluxpinel
   module Xpin
     class Build
       OUT = "build/xpin"
+      ALLOW = "--allow-native-build"
 
       def initialize(prog, kit, root)
         @prog = prog
@@ -36,29 +44,42 @@ module Fluxpinel
       end
 
       def run(args)
-        raise Failure, "build takes no argument" unless args.empty?
+        others = args - [ALLOW]
+        raise Failure, "build takes #{ALLOW} and no other argument" unless others.empty?
         settings = Settings.read(File.join(@root, "spin.toml"))
-        aot = settings.aot or raise Failure, "#{settings.path}: [fluxpinel] has no aot, so the project has no native part"
-        source = File.expand_path(aot, @root)
-        raise Failure, "#{settings.path}: aot names #{aot}, which is not a file" unless File.file?(source)
+        aot = settings.aot
+        source = aot && File.expand_path(aot, @root)
+        raise Failure, "#{settings.path}: aot names #{aot}, which is not a file" if aot && !File.file?(source)
 
         FileUtils.mkdir_p(@work)
         File.write(@log, "")
         start = now
-        kernel_c = File.join(@work, "kernel.c")
-        step("spinel compiles #{aot}") { spinel(source, kernel_c, settings.main) }
-        kernel = File.read(kernel_c)
-        File.write(File.join(@work, "kernel_defines.h"), defines_of(kernel))
-        sources = sources_of(kernel)
-        File.write(File.join(@work, "sources.c"), sources_c(sources))
+        step("spin reads the packages") { spin_flags(args.include?(ALLOW)) }
+        flags = Flags.new(File.read(File.join(@work, "spin.flags")), threads?)
+        if aot.nil? && flags.links.empty?
+          raise Failure, "#{settings.path}: [fluxpinel] has no aot and no package has C code, " \
+                         "so the project has no native part"
+        end
+        sources = []
+        kernel = nil
+        if aot
+          kernel_c = File.join(@work, "kernel.c")
+          step("spinel compiles #{aot}") { spinel(source, kernel_c, settings.main, flags) }
+          kernel = File.read(kernel_c)
+          File.write(File.join(@work, "kernel_defines.h"), defines_of(kernel))
+          sources = sources_of(kernel)
+        end
+        File.write(File.join(@work, "sources.c"), sources_c(sources, flags))
         step("the C compiler makes the binary") do
-          tool("entry_gen.rb", settings.main.to_s, File.join(@work, "kernel.h"), to: "entries.c")
-          tool("ivar_gen.rb", kernel_c, to: "ivars.c")
-          link(settings.main, links_of(kernel))
+          if kernel
+            tool("entry_gen.rb", settings.main.to_s, File.join(@work, "kernel.h"), to: "entries.c")
+            tool("ivar_gen.rb", kernel_c, to: "ivars.c")
+          end
+          link(kernel, settings.main, [flags.links.shelljoin, kernel ? links_of(kernel) : ""].reject(&:empty?).join(" "))
         end
         binary = File.join(@out, "fluxpinel")
         File.rename(File.join(@work, "fluxpinel"), binary)
-        File.write(File.join(@out, "built"), record(settings, sources))
+        File.write(File.join(@out, "built"), record(settings, sources, flags))
         say "built #{OUT}/fluxpinel in #{seconds(now - start)}"
       end
 
@@ -92,11 +113,25 @@ module Fluxpinel
         raise Failure, "the build failed. The end of #{OUT}/build.log:\n#{tail}"
       end
 
-      def spinel(source, kernel_c, main)
+      # The flags of the project, in work/spin.flags: `spin flags` finds the
+      # packages of [dependencies] and compiles their C code. A package
+      # with a build step of its own needs the consent of the user (ALLOW);
+      # spin has no terminal here, so it asks no question.
+      def spin_flags(allow)
+        out = File.join(@work, "spin.flags")
+        sh([@kit.spin, "flags", *(allow ? [ALLOW] : [])].shelljoin + " > #{out.shellescape} < /dev/null")
+      end
+
+      # the build of Fluxpinel has threads: a package has an object for it
+      def threads?
+        @kit.cflags.split.include?("-DSP_THREADS")
+      end
+
+      def spinel(source, kernel_c, main, flags)
         args = [@kit.spinel, source, "-c", "-o", kernel_c, "--force", "--int-overflow", @kit.overflow,
                 "-I", @kit.kernel, "--ext-init", "fx_kernel_init", "--ext-class", "all"]
         args.push("--ext-entry", main) if main
-        sh(args.shelljoin)
+        sh(args.shelljoin + " " + flags.text)
       end
 
       # a tool of the kit, which this interpreter runs
@@ -104,18 +139,23 @@ module Fluxpinel
         sh([RbConfig.ruby, File.join(@kit.tools, name), *args].shelljoin + " > " + File.join(@work, to).shellescape)
       end
 
-      def link(main, kernel_links)
+      # The binary: Fluxpinel with the kernel, or Fluxpinel alone for a
+      # project with no native part of its own (kernel is nil). links are
+      # the inputs of the link that the packages and the kernel add.
+      def link(kernel, main, links)
         env = { "CPATH" => @kit.cpath, "LIBRARY_PATH" => @kit.library_path }.reject { |_, v| v.empty? }
         work = @work.shellescape
         src = @kit.src.shellescape
+        with_kernel = [
+          "-DFX_KERNEL=fx_kernel_init", *(main ? ["'-DFX_KERNEL_MAIN=\"#{main}\"'"] : []),
+          "-include #{src}/kernel_prelude.h", "-include #{work}/kernel.c",
+          "-include #{work}/entries.c", "-include #{work}/ivars.c"
+        ]
         line = [
           *env.map { |name, value| "#{name}=#{value.shellescape}" },
-          @kit.cc, @kit.cflags, "-I#{work}", "-DFX_KERNEL=fx_kernel_init",
-          *(main ? ["'-DFX_KERNEL_MAIN=\"#{main}\"'"] : []),
-          "-include #{work}/sources.c", "-include #{src}/kernel_prelude.h", "-include #{work}/kernel.c",
-          "-include #{work}/entries.c", "-include #{work}/ivars.c",
+          @kit.cc, @kit.cflags, "-I#{work}", "-include #{work}/sources.c", *(kernel ? with_kernel : []),
           @kit.flags_of(@kit.off_flags), "-o #{work}/fluxpinel", "#{src}/main.c",
-          @kit.flags_of(@kit.native_flags), @kit.libs, kernel_links
+          @kit.flags_of(@kit.native_flags), @kit.libs, links
         ]
         sh(line.reject(&:empty?).join(" "))
       end
@@ -140,18 +180,20 @@ module Fluxpinel
         files.map { |f| File.expand_path(f, @root) }.select { |f| File.file?(f) }.map { |f| File.realpath(f) }.uniq.sort
       end
 
-      # The files of the project in the kernel, for the require of the
-      # interpreter (src/load.c, FX_KERNEL_SOURCES). A file outside the
-      # project (a library of spinel) is not in the list: the interpreter
-      # has its own copy of such a library.
-      def sources_c(sources)
-        inside = File.realpath(@root) + "/"
-        rows = sources.select { |f| f.start_with?(inside) }.map { |f| "  #{f.inspect},\n" }
-        "#define FX_KERNEL_SOURCES 1\nstatic const char *const fx_kernel_sources[] = {\n#{rows.join}  0\n};\n"
+      # The files of the project and of its packages in the kernel, for the
+      # require of the interpreter (src/load.c, FX_KERNEL_SOURCES), and the
+      # directories of the packages for $LOAD_PATH (src/main.c,
+      # FX_XPIN_LOAD_PATH). A file outside them (a library of spinel) is
+      # not in the list: the interpreter has its own copy of such a library.
+      def sources_c(sources, flags)
+        inside = [@root, *flags.dirs].select { |d| File.directory?(d) }.map { |d| File.realpath(d) + "/" }
+        rows = sources.select { |f| inside.any? { |d| f.start_with?(d) } }.map { |f| "  #{f.inspect},\n" }
+        path = flags.dirs.empty? ? "" : "#define FX_XPIN_LOAD_PATH #{flags.dirs.join(':').inspect}\n"
+        "#define FX_KERNEL_SOURCES 1\n#{path}static const char *const fx_kernel_sources[] = {\n#{rows.join}  0\n};\n"
       end
 
-      def record(settings, sources)
-        ["stamp=#{@kit.stamp}", "aot=#{settings.aot}", "main=#{settings.main}",
+      def record(settings, sources, flags)
+        ["stamp=#{@kit.stamp}", "aot=#{settings.aot}", "main=#{settings.main}", "flags=#{flags.text}",
          "source=#{settings.path}", *sources.map { |f| "source=#{f}" }].join("\n") + "\n"
       end
     end

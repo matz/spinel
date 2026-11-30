@@ -10,6 +10,7 @@
 
 require_relative "xpin/kit"
 require_relative "xpin/settings"
+require_relative "xpin/flags"
 require_relative "xpin/build"
 
 module Fluxpinel

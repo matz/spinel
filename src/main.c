@@ -106,8 +106,13 @@ static void fx_load_path_add(const char *list, int at) {
   }
 }
 
-/* The gem directories of the build, after -I and RUBYLIB. */
+/* The directories of the build, after -I and RUBYLIB: those of the
+   packages of the project (FX_XPIN_LOAD_PATH, which `xpin build` writes
+   from the -I of `spin flags`), then the gem directories. */
 static void fx_gem_load_path(void) {
+#ifdef FX_XPIN_LOAD_PATH
+  fx_load_path_add(FX_XPIN_LOAD_PATH, -1);
+#endif
 #ifdef FX_GEM_DIRS
   fx_load_path_add(FX_GEM_DIRS, -1);
 #endif

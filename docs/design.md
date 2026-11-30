@@ -989,6 +989,26 @@ a project. The settings are in the section `[fluxpinel]` of `spin.toml`:
   and the C compiler makes one binary. `main` is the entry of the kernel
   (`--ext-entry`, `FX_KERNEL_MAIN`). Each class of the kernel is visible
   by its name (`--ext-class all`).
+- **The packages.** `xpin build` runs `spin flags` of the kit in the
+  project first. spin finds the packages of `[dependencies]`, compiles
+  their C code and prints one line (`lib/fluxpinel/xpin/flags.rb`). The
+  line has three uses:
+  - spinel gets the line as it is, so the native part can require a
+    package. An unknown require is an error (`--strict-require`), as in
+    `spin build`.
+  - Each `--link` is an input of the link. A build with threads links
+    `x_mt.o` for the `x.o` that spin names. A bound function
+    (`ffi_func`) is then in the binary, where `dlsym` finds it.
+  - The `-I` directories go in `$LOAD_PATH` after `-I` and `RUBYLIB`
+    (`FX_XPIN_LOAD_PATH`), so the program can require a package.
+- **A project with no `aot`.** A package with C code is enough for a
+  build. The binary is the interpreter with the C code of the packages,
+  and it has no kernel. A project with no `aot` and no such package is
+  an error.
+- **The consent for a build step.** A package can declare a build step
+  of its own, and spin needs the consent of the user for it.
+  `xpin build --allow-native-build` gives the option to spin. spin asks
+  no question in `xpin build`: its input is `/dev/null`.
 - **The output.** It is in `build/xpin` of the project. spin keeps
   `build` for output, so `spin clean` removes it.
 
@@ -996,16 +1016,16 @@ a project. The settings are in the section `[fluxpinel]` of `spin.toml`:
 |---|---|
 | `build/xpin/fluxpinel` | the binary |
 | `build/xpin/build.log` | the commands of the last build and their output |
-| `build/xpin/built` | the stamp of the kit, the settings, and each source file of the kernel |
+| `build/xpin/built` | the stamp of the kit, the settings, the line of `spin flags`, and each source file of the kernel |
 | `build/xpin/work` | the files of the steps |
 
 - **A file of the native part does not load again.** A program requires
   a file that is also in the native part, so that it runs with no native
   part too. In the binary, such a require runs nothing and answers
-  `false`. `xpin build` writes the list of the files of the project in
-  the kernel (`sources.c`), and `fx_load_once` reads it
-  (`FX_KERNEL_SOURCES`). A library of spinel in the kernel is not in the
-  list: the interpreter has its own copy of it.
+  `false`. `xpin build` writes the list of the files of the project and
+  of its packages in the kernel (`sources.c`), and `fx_load_once` reads
+  it (`FX_KERNEL_SOURCES`). A library of spinel in the kernel is not in
+  the list: the interpreter has its own copy of it.
 - **The overflow mode is promote.** The interpreter alone promotes an
   Integer to a Bignum (section 4.3). A binary of `xpin build` has the
   same mode (`XPIN_INT_OVERFLOW`), for the interpreter and for the native
@@ -1019,7 +1039,8 @@ a project. The settings are in the section `[fluxpinel]` of `spin.toml`:
   The C compiler takes most of it: Fluxpinel and the kernel are one TU.
 - **The check.** `make test-xpin` runs `test/xpin.rb` on the projects of
   `test/xpin`, with no `ruby` on `PATH`. It compares the output of the
-  binary with the output of CRuby. `make test-install`, `make test-dist`
+  binary with the output of CRuby. The projects `deps` and `depaot` use
+  the package `test/xpin/pkg/gauge`, which has C code. `make test-install`, `make test-dist`
   and `make test-rbenv` run the same checks with the kit of an install.
 
 ### 3.4 User classes

@@ -21253,6 +21253,7 @@ int class_builtin_parent(Compiler *c, int cid) {
    receiverless `raise TypeError, msg` names: that raise goes by the class's
    name (sp_raise_cls), and the builtins raise so. Its message is scanned as
    any other expression. */
+static unsigned char *scan_dsl_arg_nodes(Compiler *c);
 static int program_needs_class_machinery(Compiler *c) {
   /* A user exception class is matched by rescue through the bank's
      sp_user_exc_parent; any other class needs it only for the
@@ -21273,15 +21274,21 @@ static int program_needs_class_machinery(Compiler *c) {
   /* a boxed value unboxed into a class's slot is checked against the class
      chain (sp_poly_unbox_cls): a class beside any poly, Array or Hash type
      keeps the bank */
-  if (c->nclasses > 0)
+  /* (an FFI or binding directive's arguments, `ffi_func :f, [:int], :int`,
+     are read by the analysis and never evaluated: their Array is no value) */
+  if (c->nclasses > 0) {
+    unsigned char *dsl = scan_dsl_arg_nodes(c);
     for (int i = 0; i < c->nt->count && i < c->node_cap; i++) {
+      if (dsl && dsl[i]) continue;
       /* the settled type: the yield-site hook is installed by now, and
          comp_ntype reads an untyped call to a yielding method as poly.
          This scan decides what the whole program needs, and that reading
          alone would keep the bank */
       TyKind t = comp_ntype_settled(c, i);
-      if (t == TY_POLY || ty_is_array(t) || ty_is_hash(t)) return 1;
+      if (t == TY_POLY || ty_is_array(t) || ty_is_hash(t)) { free(dsl); return 1; }
     }
+    free(dsl);
+  }
   const NodeTable *nt = c->nt;
   unsigned char *raised = calloc((size_t)nt->count + 1, 1);
   for (int i = 0; raised && i < nt->count; i++) {
@@ -21346,6 +21353,7 @@ static void scan_mark_subtree(const NodeTable *nt, int root, unsigned char *m, i
 /* ...nor do the arguments of the FFI and native-binding directives, which
    the analysis reads and no code evaluates (`ffi_func :f, [:int], :int`),
    nor the array and keyword hash of a raise built out of line. */
+int an_user_method_kinds(Compiler *c, const char *name);
 static unsigned char *scan_dsl_arg_nodes(Compiler *c) {
   const NodeTable *nt = c->nt;
   unsigned char *m = NULL;
@@ -21364,7 +21372,9 @@ static unsigned char *scan_dsl_arg_nodes(Compiler *c) {
     if (!nm) continue;
     int hit = strncmp(nm, "ffi_", 4) == 0 || strncmp(nm, "native_", 7) == 0;
     for (int k = 0; dsl[k] && !hit; k++) hit = sp_streq(nm, dsl[k]);
-    if (!hit) continue;
+    /* a method the program defines under such a name evaluates its arguments
+       (`def ffi_sink(x) = 0; ffi_sink(puts(:token))`): no directive */
+    if (!hit || an_user_method_kinds(c, nm)) continue;
     if (!m) { m = (unsigned char *)calloc((size_t)nt->count + 1, 1); if (!m) return NULL; }
     scan_mark_subtree(nt, nt_ref(nt, id, "arguments"), m, 0);
   }
@@ -21445,15 +21455,53 @@ static int thread_read_idle(Compiler *c, int **par, int i) {
   return p >= 0 && (nt_kind(nt, p) == NK_ClassNode || nt_kind(nt, p) == NK_ModuleNode) &&
          nt_ref(nt, p, "constant_path") == i;
 }
+/* Is constant read i the class argument of a receiverless `raise C` or
+   `raise C, msg`? (par: the parent map; the argument list sits between.) */
+static int raise_class_arg(Compiler *c, const int *par, int i) {
+  const NodeTable *nt = c->nt;
+  int p = par[i];
+  if (p >= 0 && nt_kind(nt, p) == NK_ArgumentsNode) p = par[p];
+  if (p < 0 || nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") >= 0) return 0;
+  const char *m = nt_str(nt, p, "name");
+  if (!m || !sp_streq(m, "raise")) return 0;
+  int ac = 0; const int *av = call_args(nt, p, &ac);
+  return (ac == 1 || ac == 2) && av && av[0] == i;
+}
+
+/* Is constant read i only the receiver of a call to an `ffi_func` binding
+   (`CH32.led(1)` after `ffi_func :led, [:int], :int` inside module CH32)?
+   The binding name is matched against every ffi_func directive's first
+   argument; the constant must be the call's receiver, not an argument. */
+static int ffi_binding_receiver(Compiler *c, const int *par, int i) {
+  const NodeTable *nt = c->nt;
+  int p = par[i];
+  if (p < 0 || nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != i) return 0;
+  const char *m = nt_str(nt, p, "name");
+  if (!m) return 0;
+  for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) {
+    if (nt_ref(nt, id, "receiver") >= 0) continue;
+    const char *dn = nt_str(nt, id, "name");
+    if (!dn || !sp_streq(dn, "ffi_func")) continue;
+    int ac = 0; const int *av = call_args(nt, id, &ac);
+    if (ac < 1 || av[0] < 0 || nt_kind(nt, av[0]) != NK_SymbolNode) continue;
+    const char *fn = nt_str(nt, av[0], "value");
+    if (fn && sp_streq(fn, m)) return 1;
+  }
+  return 0;
+}
+
 static void scan_prologue_features(Compiler *c) {
   const NodeTable *nt = c->nt;
-  g_uses_symbols = (c->nsymbols > 0);
+  g_uses_symbols = 0;   /* the symbol table counts after the scan (below) */
   g_uses_marshal = 0;
   g_uses_regex = 0; g_uses_argv = 0; g_uses_threads = 0; g_uses_thread_current = 0; g_uses_finalizers = 0; g_uses_traps = 0;
   g_uses_ensure = 0;
   g_uses_program_name = 0;
   g_reads_match_regs = 0;
   int *cpar = NULL;
+  /* a Symbol in an FFI directive (`ffi_func :f, [:int], :int`) names a C
+     type for the analysis; no code holds it */
+  unsigned char *dsl_args = scan_dsl_arg_nodes(c);
   for (int i = 0; i < nt->count; i++) {
     const char *ty = nt_type(nt, i);
     NodeKind ty_k = nt_kind(nt, i);
@@ -21471,7 +21519,7 @@ static void scan_prologue_features(Compiler *c) {
       g_uses_traps = 1;
     if (ty_k == NK_RegularExpressionNode || ty_k == NK_InterpolatedRegularExpressionNode)
       g_uses_regex = 1;
-    else if (ty_k == NK_SymbolNode || ty_k == NK_InterpolatedSymbolNode)
+    else if ((ty_k == NK_SymbolNode || ty_k == NK_InterpolatedSymbolNode) && !(dsl_args && dsl_args[i]))
       g_uses_symbols = 1;
     else if (ty_k == NK_ConstantReadNode || ty_k == NK_ConstantPathNode) {
       const char *nm = key_name(c, i);
@@ -21578,7 +21626,27 @@ static void scan_prologue_features(Compiler *c) {
       }
     }
   }
+  /* A non-empty symbol table needs the symbol runtime, unless it holds
+     nothing but names an FFI directive's arguments spell (the analysis
+     interns `ffi_func :f, [:int], :int`'s Symbols too) and no other Symbol
+     node exists anywhere */
+  if (!g_uses_symbols && c->nsymbols > 0) {
+    int dsl_only = dsl_args != NULL;
+    for (int i = 0; i < nt->count && dsl_only; i++)
+      if (nt_kind(nt, i) == NK_SymbolNode && !dsl_args[i]) dsl_only = 0;
+    for (int k = 0; k < c->nsymbols && dsl_only; k++) {
+      int seen = 0;
+      for (int i = 0; i < nt->count && !seen; i++) {
+        if (nt_kind(nt, i) != NK_SymbolNode) continue;
+        const char *v = nt_str(nt, i, "value");
+        if (v && c->symbols[k] && sp_streq(v, c->symbols[k])) seen = 1;
+      }
+      if (!seen) dsl_only = 0;
+    }
+    if (!dsl_only) g_uses_symbols = 1;
+  }
   free(cpar);
+  free(dsl_args);
   /* Generic object reflection: when a native package declared it consumes
      object->hash reflection (native_obj_reflect, e.g. json) and the program
      defines any Struct, emit + install sp_obj_to_hash. No feature is named
@@ -21666,7 +21734,14 @@ static void scan_prologue_features(Compiler *c) {
      poly-carrying containers count. Conservative: a flag set just means the
      helper is emitted; `puts "hello"` sets neither. */
   g_emit_sym_rt = g_uses_symbols;
-  g_emit_class_names = (c->nclasses > 0) || g_needs_class_machinery;
+  /* A class or module counts when a value of it can exist or it keeps
+     state; a namespace (`module M` holding ffi_func bindings) is named by
+     nothing that renders. A class used as a value still shows up below as a
+     Class-typed slot (has_class). */
+  g_emit_class_names = g_needs_class_machinery;
+  for (int k = 0; k < c->nclasses && !g_emit_class_names; k++)
+    if (c->classes[k].instantiated || c->classes[k].nivars > 0 || c->classes[k].civars > 0)
+      g_emit_class_names = 1;
   g_emit_obj_dispatch = program_has_obj_arm(c);
   {
     int polyish = 0, has_class = 0;
@@ -21678,6 +21753,17 @@ static void scan_prologue_features(Compiler *c) {
     for (int i = 0; i < nt->count && i < c->node_cap; i++) {
       if (par && nt_kind(nt, i) == NK_DefNode && !an_def_value_used(nt, par, i)) continue;
       if (dsl && dsl[i]) continue;
+      /* `M.f(...)` where f is one of M's ffi_func bindings: a direct C call,
+         and M there is no Class value anything renders */
+      if (par && nt_kind(nt, i) == NK_ConstantReadNode && ffi_binding_receiver(c, par, i)) continue;
+      /* ...nor the class a receiverless `raise C, msg` names: the raise goes
+         by the class's name (sp_raise_cls), as program_needs_class_machinery
+         reads it too */
+      if (par && nt_kind(nt, i) == NK_ConstantReadNode && raise_class_arg(c, par, i)) continue;
+      /* ...nor is the name a `module M` / `class C` line declares */
+      if (par && nt_kind(nt, i) == NK_ConstantReadNode && par[i] >= 0 &&
+          (nt_kind(nt, par[i]) == NK_ModuleNode || nt_kind(nt, par[i]) == NK_ClassNode) &&
+          nt_ref(nt, par[i], "constant_path") == i) continue;
       int si = c->nscope[i];
       if (si > 0 && si < c->nscopes && scope_types_unseen(c, si)) continue;
       /* a value the program throws away (a loop's, a statement's, a

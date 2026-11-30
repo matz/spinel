@@ -1678,7 +1678,7 @@ int desugar_socket_constants(Compiler *c) {
 static int file_constants_index(const char *n) {
   static const char *const names[] = {
     "RDONLY", "WRONLY", "RDWR", "APPEND", "CREAT", "EXCL", "NONBLOCK", "TRUNC", "NOCTTY", "BINARY",
-    "SYNC", "DSYNC", "NOFOLLOW", "LOCK_SH", "LOCK_EX", "LOCK_UN", "LOCK_NB", "NULL",
+    "SYNC", "DSYNC", "NOFOLLOW", "SHARE_DELETE", "LOCK_SH", "LOCK_EX", "LOCK_UN", "LOCK_NB", "NULL",
     "FNM_SYSCASE", "FNM_NOESCAPE", "FNM_PATHNAME", "FNM_DOTMATCH", "FNM_CASEFOLD", "FNM_EXTGLOB", "FNM_SHORTNAME",
   };
   for (int i = 0; n && i < (int)(sizeof names / sizeof names[0]); i++) if (sp_streq(n, names[i])) return i;

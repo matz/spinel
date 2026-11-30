@@ -468,7 +468,7 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
   /* nil?/frozen?/empty?/is_a?(Hash) on an empty hash literal fold to constants
      (a Hash is never nil; a bare {} is unfrozen and empty). */
   if (recv >= 0 && nt_type(nt, recv) &&
-      (nt_kind(nt, recv) == NK_HashNode || nt_kind(nt, recv) == NK_KeywordHashNode) &&
+      (nt_is_hash_kind(nt_kind(nt, recv))) &&
       ({ int _n = 0; nt_arr(nt, recv, "elements", &_n); _n == 0; })) {
     if (argc == 0 && (sp_streq(name, "nil?") || sp_streq(name, "frozen?") || sp_streq(name, "any?"))) { buf_puts(b, "0"); return 1; }
     if (argc == 0 && sp_streq(name, "empty?")) { buf_puts(b, "1"); return 1; }
@@ -1214,7 +1214,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     if (ak == TY_UNKNOWN && argc == 0 && is_freeze_name(name)) {
       NodeKind hvk = nt_kind(nt, recv);
       int hen = 0;
-      if ((hvk == NK_HashNode || hvk == NK_KeywordHashNode) &&
+      if ((nt_is_hash_kind(hvk)) &&
           (nt_arr(nt, recv, "elements", &hen), hen == 0)) {
         int ht = ++g_tmp;
         buf_printf(b, "({ __auto_type _t%d = ", ht);

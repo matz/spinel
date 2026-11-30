@@ -305,8 +305,7 @@ void emit_puts_one(Compiler *c, int arg, Buf *b, int indent) {
   }
   else if (t == TY_UNKNOWN &&
            nt_type(c->nt, arg) &&
-           (nt_kind(c->nt, arg) == NK_ConstantReadNode ||
-            nt_kind(c->nt, arg) == NK_ConstantPathNode)) {
+           (nt_is_const_ref_kind(nt_kind(c->nt, arg)))) {
     /* unresolved constant: emit the expression which will raise NameError */
     buf_puts(b, "(void)("); emit_expr_for_effect(c, arg, b); buf_puts(b, "); putchar('\\n');\n");
   }
@@ -922,7 +921,7 @@ static void system_refuse_unsupported(Compiler *c, int id, const int *argv, int 
   if (argc >= 2) {
     NodeKind lk = nt_kind(c->nt, argv[argc - 1]);
     if (ty_is_hash(comp_ntype(c, argv[argc - 1])) ||
-        (lk == NK_HashNode || lk == NK_KeywordHashNode))
+        (nt_is_hash_kind(lk)))
       unsupported_feature(c, id, "system with an options Hash (use Process.spawn, which takes in:/out:/err:)");
   }
 }
@@ -8078,7 +8077,7 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
      otherwise. A constant path (`in Mod::Klass`) is the same test: with no
      branch here it reached the caller as "no condition" and the arm matched
      every subject. A constant that holds a value is `value === subject`. */
-  if (pk == NK_ConstantReadNode || pk == NK_ConstantPathNode) {
+  if (nt_is_const_ref_kind(pk)) {
     char cq[192];
     const char *cn2 = pk == NK_ConstantReadNode ? const_key_at(c, pat)
                                                 : isa_match_key(c, pat, cq, sizeof cq);
@@ -9353,7 +9352,7 @@ static void emit_pm_nomatch_raise(Compiler *c, int pred, int pat, int guarded, i
    wrapping the real pattern: the pattern, with the guard and its sense out */
 static int pm_unwrap_guard(const NodeTable *nt, int pat, int *guard, int *negate) {
   NodeKind pk = nt_kind(nt, pat);
-  if (pk == NK_IfNode || pk == NK_UnlessNode) {
+  if (nt_is_cond_kind(pk)) {
     int istmts = nt_ref(nt, pat, "statements");
     int in = 0; const int *ib = istmts >= 0 ? nt_arr(nt, istmts, "body", &in) : NULL;
     int gp = nt_ref(nt, pat, "predicate");
@@ -9659,8 +9658,7 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
       int cnode = nt_ref(nt, pat, "constant");
       int ccid = -1;
       if (cnode >= 0 && nt_type(nt, cnode) &&
-          (nt_kind(nt, cnode) == NK_ConstantReadNode ||
-           nt_kind(nt, cnode) == NK_ConstantPathNode)) {
+          (nt_is_const_ref_kind(nt_kind(nt, cnode)))) {
         const char *ccn = nt_str(nt, cnode, "name");
         if (ccn) ccid = const_node_class_index(c, cnode);   /* (an alias's class too) */
       }
@@ -11354,7 +11352,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent) {
              matches by its FULL name ("Errno::ENOENT", the name the raised
              exception carries), the leaf otherwise */
           char cq2[192];
-          const char *cn2 = (cty2_k == NK_ConstantReadNode || cty2_k == NK_ConstantPathNode)
+          const char *cn2 = (nt_is_const_ref_kind(cty2_k))
                            ? isa_match_key(c, conds[j], cq2, sizeof cq2) : NULL;
           /* a VALUE constant (`STATE_TITLE = :title`; registered in
              comp_const with a real type) in `when` is an equality test,
@@ -11594,7 +11592,7 @@ void emit_case_branch_value(Compiler *c, int stmts, TyKind rt, int cr, Buf *b) {
         buf_printf(b, "_cr%d = sp_box_poly_array(sp_PolyArray_new()); ", cr); return;
       }
     }
-    else if (lk == NK_HashNode || lk == NK_KeywordHashNode) {
+    else if (nt_is_hash_kind(lk)) {
       nt_arr(nt, bb[n - 1], "elements", &len);
       const char *hc = ty_hash_cname(rt);
       if (len == 0 && hc) { buf_printf(b, "_cr%d = sp_%sHash_new(); ", cr, hc); return; }
@@ -11776,7 +11774,7 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
         /* when ClassName / Mod::Klass: Module#=== via is_a? semantics */
         NodeKind cty2_k = nt_kind(nt, conds[j]);
         char cq2[192];
-        const char *cn2 = (cty2_k == NK_ConstantReadNode || cty2_k == NK_ConstantPathNode)
+        const char *cn2 = (nt_is_const_ref_kind(cty2_k))
                          ? isa_match_class_name(c, conds[j], cq2, sizeof cq2) : NULL;
         /* value constant in `when`: equality, not a class test (see above) */
         if (cn2 && when_value_const(c, conds[j], cn2)) cn2 = NULL;
@@ -11876,7 +11874,7 @@ static int find_hoistable_strlen(Compiler *c, int root) {
   /* a block's parameters and locals take a new value on every call of it,
      and an outer local may be reassigned inside it: nothing read inside
      one is hoisted */
-  if (k == NK_BlockNode || k == NK_LambdaNode) return -1;
+  if (nt_is_block_kind(k)) return -1;
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, root, "name");
     int recv = nt_ref(nt, root, "receiver");
@@ -12263,8 +12261,7 @@ static int hc_call_ok(Compiler *c, int id, int stmt) {
   for (int i = 0; i < ac; i++) {
     const char *at = nt_type(nt, av[i]);
     NodeKind ak = nt_kind(nt, av[i]);
-    if (!at || ak == NK_SplatNode || ak == NK_KeywordHashNode ||
-        ak == NK_BlockArgumentNode) return 0;
+    if (!at || nt_is_nonpos_arg_kind(ak)) return 0;
   }
   if (call_is_scalar_op(c, id)) return 1;
   /* under promote, a boxed Integer's operator (hc_promoted_int) */
@@ -13760,7 +13757,7 @@ int loop_rescue_sees_interrupt(Compiler *c, int id) {
   if (!par) return 1;
   for (int ch = id, p = par[id]; p >= 0; ch = p, p = par[p]) {
     NodeKind k = nt_kind(nt, p);
-    if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 0;
+    if (nt_is_scope_owner_kind(k)) return 0;
     if (k != NK_BeginNode) continue;
     if (nt_ref(nt, p, "ensure_clause") >= 0) return 1;
     if (ch != nt_ref(nt, p, "statements")) continue;
@@ -15336,7 +15333,7 @@ void emit_tail_value(Compiler *c, int node, Buf *b) {
   { TyKind slot = (g_result_var && g_result_ty != TY_UNKNOWN) ? g_result_ty : g_ret_type;
     if (nk == NK_CallNode && ty_is_array(slot) && comp_ntype(c, node) == TY_UNKNOWN &&
         emit_empty_container_for_slot(c, node, slot, b)) return; }
-  if ((nk == NK_HashNode || nk == NK_KeywordHashNode) && ty_is_hash(g_ret_type)) {
+  if ((nt_is_hash_kind(nk)) && ty_is_hash(g_ret_type)) {
     int hc = 0; nt_arr(c->nt, node, "elements", &hc);
     const char *hcn = ty_hash_cname(g_ret_type);
     if (hc == 0 && hcn) { buf_printf(b, "sp_%sHash_new()", hcn); return; }
@@ -15354,7 +15351,7 @@ void emit_tail_value(Compiler *c, int node, Buf *b) {
       nt_ref(c->nt, node, "block") < 0) {
     int hr = nt_ref(c->nt, node, "receiver");
     NodeKind hrk = nt_kind(c->nt, hr);
-    if ((hrk == NK_ConstantReadNode || hrk == NK_ConstantPathNode) &&
+    if ((nt_is_const_ref_kind(hrk)) &&
         sp_streq(nt_str(c->nt, hr, "name") ? nt_str(c->nt, hr, "name") : "", "Hash")) {
       const char *hcn = ty_hash_cname(g_ret_type);
       int ha = nt_ref(c->nt, node, "arguments"); int hac = 0;
@@ -15430,7 +15427,7 @@ void emit_tail_value(Compiler *c, int node, Buf *b) {
      boxed by emit_case_expr (a nil has no C slot of its own); the method's
      slot takes it unboxed */
   int un = nt_paren_single(c->nt, node);
-  int uif = nt_kind(c->nt, un) == NK_IfNode || nt_kind(c->nt, un) == NK_UnlessNode;
+  int uif = nt_is_cond_kind(nt_kind(c->nt, un));
   int boxed = 0;
   if ((nt_kind(c->nt, node) == NK_CaseNode || (uif && repr_of(c, un).as_ty == TY_UNKNOWN)) &&
       g_ret_type != TY_UNKNOWN && g_ret_type != TY_VOID) {
@@ -15882,7 +15879,7 @@ int rescue_is_catchall_name(const char *n) {
    constant read finds it. */
 static int rescue_operand_is_class_name(Compiler *c, int op) {
   NodeKind k = nt_kind(c->nt, op);
-  if (k != NK_ConstantReadNode && k != NK_ConstantPathNode) return 0;
+  if (!nt_is_const_ref_kind(k)) return 0;
   const char *n = key_name(c, op);
   if (!n || !comp_const(c, n)) return 1;
   /* (a class alias no read reaches before its assignment names its class) */
@@ -16122,7 +16119,7 @@ void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const char *re
         buf_puts(b, ")");
         continue;
       }
-      if (en_k != NK_ConstantReadNode && en_k != NK_ConstantPathNode) continue;
+      if (!nt_is_const_ref_kind(en_k)) continue;
       if (!first) buf_puts(b, " || ");
       int effect = emit_const_read_prefix(c, exc[i], b);
       first = 0;
@@ -17136,8 +17133,8 @@ static int line_block_depth(Compiler *c, int id) {
   int d = 0;
   for (int p = par ? par[id] : -1, hops = 0; p >= 0 && hops < 100000; p = par[p], hops++) {
     NodeKind k = nt_kind(nt, p);
-    if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) break;
-    if (k == NK_BlockNode || k == NK_LambdaNode) d++;
+    if (nt_is_scope_owner_kind(k)) break;
+    if (nt_is_block_kind(k)) d++;
   }
   return d;
 }
@@ -17515,7 +17512,7 @@ int emit_empty_literal_as(Compiler *c, int v, TyKind slot, Buf *b) {
     if (array_kind(slot)) { buf_printf(b, "sp_%sArray_new()", array_kind(slot)); return 1; }
     return 0;
   }
-  if (vk == NK_HashNode || vk == NK_KeywordHashNode) {
+  if (nt_is_hash_kind(vk)) {
     nt_arr(nt, v, "elements", &n);
     if (n || !ty_is_hash(slot)) return 0;
     const char *hcn = ty_hash_cname(slot);
@@ -19270,7 +19267,7 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
     if (sk == NK_SingletonClassNode) {
       int sx = nt_ref(nt, stmts[k], "expression");
       NodeKind sxk = sx >= 0 ? nt_kind(nt, sx) : NK_NilNode;
-      int named = (sxk == NK_ConstantReadNode || sxk == NK_ConstantPathNode) &&
+      int named = (nt_is_const_ref_kind(sxk)) &&
                   const_node_class_index(c, sx) >= 0;
       if (sxk == NK_SelfNode || named || sg_activates_ci(c, stmts[k]) >= 0)
         emit_stmt_or_defer(c, stmts[k], b, indent);
@@ -20444,7 +20441,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
     int el_ec = 0;
     int el_empty_arr = elk == NK_ArrayNode &&
                        (nt_arr(nt, els[i], "elements", &el_ec), el_ec == 0);
-    int el_empty_hash = (elk == NK_HashNode || elk == NK_KeywordHashNode) &&
+    int el_empty_hash = (nt_is_hash_kind(elk)) &&
                         (nt_arr(nt, els[i], "elements", &el_ec), el_ec == 0);
     if ((el_empty_arr || el_empty_hash) && (elt == TY_UNKNOWN || elt == TY_VOID) && i < ln &&
         nt_kind(nt, lefts[i]) == NK_LocalVariableTargetNode) {
@@ -21089,14 +21086,14 @@ static int own_mixin_reach(Compiler *c, int n, unsigned char *seen, int depth) {
   for (int i = 0; i < nr; i++) {
     int ch = nt_ref_at(nt, n, i);
     NodeKind ck = ch >= 0 ? nt_kind(nt, ch) : NK_NilNode;
-    if (ck == NK_DefNode || ck == NK_ClassNode || ck == NK_ModuleNode || ck == NK_SingletonClassNode) continue;
+    if (nt_is_scope_owner_kind(ck)) continue;
     if (own_mixin_reach(c, ch, seen, depth)) return 1;
   }
   for (int i = 0; i < na; i++) {
     int an = 0; const int *av = nt_arr_at(nt, n, i, &an);
     for (int j = 0; j < an; j++) {
       NodeKind ck = nt_kind(nt, av[j]);
-      if (ck == NK_DefNode || ck == NK_ClassNode || ck == NK_ModuleNode || ck == NK_SingletonClassNode) continue;
+      if (nt_is_scope_owner_kind(ck)) continue;
       if (own_mixin_reach(c, av[j], seen, depth)) return 1;
     }
   }
@@ -21725,7 +21722,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     int v_empty_hash = 0;
     if (!v_empty_array && vty) {
       int hen = 0;
-      if (vk == NK_HashNode || vk == NK_KeywordHashNode)
+      if (nt_is_hash_kind(vk))
         v_empty_hash = (nt_arr(nt, v, "elements", &hen), hen == 0);
     }
     int wcid, wiv, wk = ivar_node_slot(c, id, &wcid, &wiv);
@@ -22437,7 +22434,7 @@ static int operand_op_may_raise(Compiler *c, int id) {
 int order_operand_inert(Compiler *c, int call, int op, int is_recv) {
   NodeKind k = nt_kind(c->nt, op);
   if (k == NK_SelfNode) return 1;
-  if (is_recv && (k == NK_ConstantReadNode || k == NK_ConstantPathNode) &&
+  if (is_recv && (nt_is_const_ref_kind(k)) &&
       cplan_const_recv_class(c, call, op, NULL) >= 0) return 1;
   return subtree_is_pure_read(c, op) && !operand_op_may_raise(c, op);
 }
@@ -22591,7 +22588,7 @@ static int emit_named_slot_container(Compiler *c, int v, LocalVar *lv, Buf *b) {
   if (vk == NK_ArrayNode) {
     int ac = 0; nt_arr(nt, vlit, "elements", &ac); v_empty_arr = (ac == 0);
   }
-  if (vk == NK_HashNode || vk == NK_KeywordHashNode) {
+  if (nt_is_hash_kind(vk)) {
     int hec = 0; nt_arr(nt, vlit, "elements", &hec); v_empty_hash = (hec == 0);
   }
   /* a bare `Array.new` (no size, no block) is as empty as `[]`: built at the
@@ -23969,11 +23966,11 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     }
     unsupported(c, id, "singleton class on arbitrary object");
   }
-  if (ty_k == NK_ClassNode || ty_k == NK_ModuleNode) {
+  if (nt_is_class_or_mod_kind(ty_k)) {
     emit_class_definition(c, id, b, indent);
     return;
   }
-  if (ty_k == NK_SuperNode || ty_k == NK_ForwardingSuperNode) {
+  if (nt_is_super_kind(ty_k)) {
     if (!emit_super_inline(c, id, b, indent, 0)) {
       emit_indent(b, indent); emit_super(c, id, b); buf_puts(b, ";\n");
     }
@@ -24133,7 +24130,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
             nt_arr(nt, vn9, "elements", &ven9);
           if (ven9 == 0 &&
               ((vk9 == NK_ArrayNode && ty_is_array(g_ie_next_ty)) ||
-               ((vk9 == NK_HashNode || vk9 == NK_KeywordHashNode) && ty_is_hash(g_ie_next_ty)))) {
+               ((nt_is_hash_kind(vk9)) && ty_is_hash(g_ie_next_ty)))) {
             vt9[nv9++] = view_push(c, vn9, g_ie_next_ty);
             if (vn9 != nv[0]) vt9[nv9++] = view_push(c, nv[0], g_ie_next_ty);
           }
@@ -25281,7 +25278,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
     else if (g_result_ty != TY_UNKNOWN) emit_obj_upcast_prefix(c, g_result_ty, vty, b);
     /* A `super` no method answers raises where it runs, and its token (a boxed nil) is no value of a
        typed result slot (emit_unresolved_coerced_text yields the slot's default) */
-    if (g_result_var && !g_result_poly && g_result_ty != TY_UNKNOWN && (k == NK_SuperNode || k == NK_ForwardingSuperNode)) {
+    if (g_result_var && !g_result_poly && g_result_ty != TY_UNKNOWN && (nt_is_super_kind(k))) {
       Buf tb; memset(&tb, 0, sizeof tb);
       emit_tail_value(c, id, &tb);
       emit_unresolved_coerced_text(c, id, g_result_ty, tb.p ? tb.p : "", b);
@@ -25302,7 +25299,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
 static int stmt_is_folded_return(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
-  if (k != NK_IfNode && k != NK_UnlessNode) return 0;
+  if (!nt_is_cond_kind(k)) return 0;
   if (nt_ref(nt, id, k == NK_UnlessNode ? "else_clause" : "subsequent") >= 0) return 0;
   int pred = nt_ref(nt, id, "predicate");
   int sc = static_block_given_cond(c, pred);

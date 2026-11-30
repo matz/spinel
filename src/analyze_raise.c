@@ -452,7 +452,7 @@ static int rf_call(RF *f, int from_scope, int id, int in_block, int depth) {
       }
       else if (rr.as_ty == TY_CLASS) {
         NodeKind rk = nt_kind(nt, recv);
-        if (rk != NK_ConstantReadNode && rk != NK_ConstantPathNode) return 1;
+        if (!nt_is_const_ref_kind(rk)) return 1;
         if (pl.dispatch != CP_DIRECT) return 1;
         int rk_ci = const_node_class_index(c, recv);
         if (rk_ci < 0 || rk_ci >= c->nclasses) return 1;
@@ -503,7 +503,7 @@ static int rf_call(RF *f, int from_scope, int id, int in_block, int depth) {
 
   /* Plain user class `Foo.new(...)` */
   if (recv >= 0 && sp_streq(nm, "new") &&
-      (nt_kind(nt, recv) == NK_ConstantReadNode || nt_kind(nt, recv) == NK_ConstantPathNode)) {
+      (nt_is_const_ref_kind(nt_kind(nt, recv)))) {
     int k = const_node_class_index(c, recv);
     if (rf_plain_user_class(c, k) && !comp_class_is_module(c, &c->classes[k])) {
       if (c->classes[k].ncm_vis > 0 ||
@@ -885,7 +885,7 @@ static void rf_collect_env(RF *f) {
         if (nm && anh_find(&f->reopened, nm) < 0) anh_add(&f->reopened, nm);
       }
     }
-    else if (k == NK_ConstantReadNode || k == NK_ConstantPathNode) {
+    else if (nt_is_const_ref_kind(k)) {
       const char *nm = nt_str(nt, id, "name");
       if (nm && sp_streq(nm, "Finalizers__")) f->uses_finalizers = 1;
     }
@@ -937,7 +937,7 @@ static int rf_node_in_block(const NodeTable *nt, const int *par, int id) {
   if (!par) return 1;
   for (int p = par[id]; p >= 0; p = par[p]) {
     NodeKind k = nt_kind(nt, p);
-    if (k == NK_BlockNode || k == NK_LambdaNode) return 1;
+    if (nt_is_block_kind(k)) return 1;
     if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode ||
         k == NK_SingletonClassNode || k == NK_ProgramNode)
       return 0;

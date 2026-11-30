@@ -766,9 +766,7 @@ static int hv_slot_key(Compiler *c, int node, int *kind, int *owner, const char 
         comp_class_is_module(c, &c->classes[sc->class_id])) { *outside = 1; return 0; }
     *kind = 0; *owner = hv_root_class(c, sc->class_id); return 1;
   }
-  if (k == NK_LocalVariableReadNode || k == NK_LocalVariableWriteNode ||
-      k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
-      k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableTargetNode) {
+  if (nt_is_lvar_kind(k)) {
     if (!sc) return 0;
     *kind = 1; *owner = (int)(sc - c->scopes); return 1;
   }
@@ -880,9 +878,7 @@ static void hv_build(Compiler *c) {
     int is_ivw = (k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode ||
                   k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableOperatorWriteNode ||
                   k == NK_InstanceVariableTargetNode);
-    int is_lvw = (k == NK_LocalVariableWriteNode || k == NK_LocalVariableOrWriteNode ||
-                  k == NK_LocalVariableAndWriteNode || k == NK_LocalVariableOperatorWriteNode ||
-                  k == NK_LocalVariableTargetNode);
+    int is_lvw = (nt_is_lvar_write_kind(k));
     if (!is_read && !is_ivw && !is_lvw) continue;
     int kind, owner, outside; const char *name;
     if (!hv_slot_key(c, id, &kind, &owner, &name, &outside)) {
@@ -2706,7 +2702,7 @@ int an_program_names_name_error(Compiler *c) {
   if (memo_nt == c->nt) return memo;
   memo_nt = c->nt; memo = 0;
   for (int id = 0; id < c->nt->count && !memo; id++) {
-    if (nt_kind(c->nt, id) != NK_ConstantReadNode && nt_kind(c->nt, id) != NK_ConstantPathNode) continue;
+    if (!nt_is_const_ref_kind(nt_kind(c->nt, id))) continue;
     const char *n = key_name(c, id);
     if (n && (sp_streq(n, "NameError") || sp_streq(n, "NoMethodError"))) memo = 1;
   }
@@ -3562,7 +3558,7 @@ static void an_user_union_record(Compiler *c, int id, int recv, TyKind rt) {
   if (!an_builtin_only && !an_pure_reads && id != an_pinned_node && recv >= 0 &&
       (rt == TY_POLY || (ty_is_object(rt) &&
        builtin_operator_delegate(nt_str(c->nt, id, "name"))) || (rt == TY_CLASS &&
-       nt_kind(c->nt, recv) != NK_ConstantReadNode && nt_kind(c->nt, recv) != NK_ConstantPathNode))) {
+       !nt_is_const_ref_kind(nt_kind(c->nt, recv))))) {
     const CallPlan p = cplan_user_fresh(c, id);
     if (p.mi >= 0) an_user_call_record(c, id, p.mi, rt == TY_CLASS ? UC_POLY : p.via, p.owner_ci);
   }
@@ -5284,7 +5280,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
     }
     /* the same load through the module as a value (`m = Marshal`), which
        emit_marshal_value_call answers by the class at run time */
-    if (rty && rk != NK_ConstantReadNode && rk != NK_ConstantPathNode &&
+    if (rty && !nt_is_const_ref_kind(rk) &&
         (sp_streq(name, "load") || sp_streq(name, "restore")) && argc == 1 &&
         !an_user_defines_method(c, name)) {
       TyKind vrt = infer_type(c, recv);
@@ -5440,7 +5436,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
       { *out = TY_POLY; return 1; }
     /* Fiber.new {} / Thread.new {} / Fiber.current etc.
        Handles both bare Const and ::Const path forms. */
-    if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) {
+    if (nt_is_const_ref_kind(rk)) {
       const char *cn2 = key_name(c, recv);
       if (cn2 && sp_streq(name, "new") && sp_streq(cn2, "Enumerator") &&
           nt_ref(nt, id, "block") >= 0) { *out = TY_ENUMERATOR; return 1; }
@@ -6641,8 +6637,7 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
   /* TY_CLASS method dispatch -- .new on a dynamic class variable returns TY_POLY.
      Exception: self.class.new(...) resolves to the enclosing class statically. */
   if (recv >= 0 && rt == TY_CLASS && sp_streq(name, "new") &&
-      nt_type(nt, recv) && ((nt_kind(nt, recv) != NK_ConstantReadNode &&
-      nt_kind(nt, recv) != NK_ConstantPathNode) || class_recv_is_dynamic(c, recv))) {
+      nt_type(nt, recv) && ((!nt_is_const_ref_kind(nt_kind(nt, recv))) || class_recv_is_dynamic(c, recv))) {
     int _is_self_class = self_class_static_ci(c, recv) >= 0;
     /* a local statically holding one STRUCT class (k = Struct.new(..) /
        k = StructKlass) falls through to the static-class .new arms below --
@@ -6683,7 +6678,7 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
        (activesupport's IsolatedExecutionState keeps its scope as the class
        itself); a user class method of that name keeps its dispatch below */
     if (argc == 0 && sp_streq(name, "current") && nt_type(nt, recv) &&
-        nt_kind(nt, recv) != NK_ConstantReadNode && nt_kind(nt, recv) != NK_ConstantPathNode) {
+        !nt_is_const_ref_kind(nt_kind(nt, recv))) {
       int ncc = 0; comp_cmethod_candidates(c, name, &ncc);
       if (ncc == 0) { *out = TY_POLY; return 1; }
     }
@@ -6713,7 +6708,7 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
        named, that method's answer; a class value, boxed when one of them
        answers more than true or false */
     if (argc == 1 && sp_streq(name, "===")) {
-      int eci = nt_kind(nt, recv) == NK_ConstantReadNode || nt_kind(nt, recv) == NK_ConstantPathNode
+      int eci = nt_is_const_ref_kind(nt_kind(nt, recv))
                 ? const_node_class_index(c, recv) : -2;
       int emi = eci >= 0 ? class_any_cmethod_eqq(c, id, -1, eci) : -1;
       if (emi >= 0 && c->scopes[emi].ret != TY_UNKNOWN) { *out = c->scopes[emi].ret; return 1; }
@@ -6909,7 +6904,7 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
       NodeKind rty0_k = nt_kind(nt, recv);
       int en0 = 0;
       if (rty0_k == NK_ArrayNode) { nt_arr(nt, recv, "elements", &en0); if (!en0) { *out = TY_CLASS; return 1; } }
-      if (rty0_k == NK_HashNode || rty0_k == NK_KeywordHashNode) { nt_arr(nt, recv, "elements", &en0); if (!en0) { *out = TY_CLASS; return 1; } }
+      if (nt_is_hash_kind(rty0_k)) { nt_arr(nt, recv, "elements", &en0); if (!en0) { *out = TY_CLASS; return 1; } }
       /* an argument-less `Array.new` is that same empty array (#3613) */
       if (rty0_k == NK_CallNode && nt_str(nt, recv, "name") &&
           sp_streq(nt_str(nt, recv, "name"), "new") && nt_ref(nt, recv, "block") < 0) {
@@ -6964,8 +6959,7 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
 
   /* Module.singleton_writer= / Module.singleton_reader */
   if (recv >= 0 && nt_type(nt, recv) &&
-      (nt_kind(nt, recv) == NK_ConstantReadNode ||
-       nt_kind(nt, recv) == NK_ConstantPathNode || class_body_self_ci(c, recv) >= 0)) {
+      (nt_is_const_ref_kind(nt_kind(nt, recv)) || class_body_self_ci(c, recv) >= 0)) {
     /* (a class body's self names its class, as the constant would) */
     int bci = class_body_self_ci(c, recv);
     const char *cn = bci >= 0 ? c->classes[bci].name : const_key_at(c, recv);
@@ -7059,7 +7053,7 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
   /* Class#allocate -> a bare instance of that class (no initialize run). */
   if (recv >= 0 && sp_streq(name, "allocate") && argc == 0) {
     NodeKind rk = nt_kind(nt, recv);
-    if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) {
+    if (nt_is_const_ref_kind(rk)) {
       int ci = const_node_class_index(c, recv);
       /* a class method `allocate` of the program's own (on the class or
          module, its singleton class, or a module it extends) is the call's
@@ -7417,7 +7411,7 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
     NodeKind rk = nt_kind(nt, recv);
     int sci = self_class_static_ci(c, recv);
     if (sci < 0 && rk == NK_SelfNode) sci = class_body_self_ci(c, recv);   /* a class body's self */
-    if (sci >= 0 || (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode)) {
+    if (sci >= 0 || (nt_is_const_ref_kind(rk))) {
       int ci = sci >= 0 ? sci : const_node_class_index(c, recv);
       if (ci >= 0) {
         int mi = call_target(c, id, ci, name, CT_CMETHOD, NULL);
@@ -8557,7 +8551,7 @@ static int infer_runtime_value_call(Compiler *c, int id, const NodeTable *nt, co
    states the answer and records it. */
 static int infer_literal_hash_default(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, TyKind *out) {
   if (recv < 0 || !sp_streq(name, "default") || argc > 1 || !nt_type(nt, recv) ||
-      !(nt_kind(nt, recv) == NK_HashNode || nt_kind(nt, recv) == NK_KeywordHashNode))
+      !(nt_is_hash_kind(nt_kind(nt, recv))))
     return 0;
   const BuiltinOp *op = an_bop_find(c, id, BOP_ANY_HASH, name, argc, nt_ref(nt, id, "block") >= 0);
   *out = op ? bop_result(op, TY_UNKNOWN) : TY_POLY;
@@ -9210,7 +9204,7 @@ static int infer_constant_query_call(Compiler *c, int id, const NodeTable *nt, c
   /* A user singleton's return type wins over the builtin's, just as its
      call plan wins in emission and sharing. Inference reads a fresh plan. */
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
-  const char *cn = rk == NK_ConstantReadNode || rk == NK_ConstantPathNode ? key_name(c, recv) : NULL;
+  const char *cn = nt_is_const_ref_kind(rk) ? key_name(c, recv) : NULL;
   if (!an_builtin_only) {
     const CallPlan pl = cplan_const_user(c, id, recv, 1);
     if (pl.mi >= 0) {
@@ -10366,8 +10360,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   if (recv < 0 && (sp_streq(name, "Complex") || sp_streq(name, "Rational")) &&
       argc == 2 && conv_arg_can_answer_nil(c, nt, name, argv) &&
       nt_type(nt, argv[1]) &&
-      (nt_kind(nt, argv[1]) == NK_KeywordHashNode ||
-       nt_kind(nt, argv[1]) == NK_HashNode)) {
+      (nt_is_hash_kind(nt_kind(nt, argv[1])))) {
     int kn9 = 0; const int *els9 = nt_arr(nt, argv[1], "elements", &kn9);
     int only_exc9 = kn9 > 0;
     for (int e = 0; e < kn9 && only_exc9; e++) {
@@ -10460,7 +10453,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
        TY_STR_POLY_HASH, the same C type codegen emits for a bare {}, so the
        declaration, initializer, and readers agree (POLY_POLY would disagree
        with sp_StrPolyHash_new and produce garbage). */
-    else if (rk == NK_HashNode || rk == NK_KeywordHashNode) {
+    else if (nt_is_hash_kind(rk)) {
       int en = 0; nt_arr(nt, recv, "elements", &en);
       if (en == 0) {
         /* object query methods on a bare {} fold to a bool (see codegen) */
@@ -10622,7 +10615,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* Kernel.sleep(seconds) / ::Kernel.sleep -> Integer seconds slept */
   if (recv >= 0 && sp_streq(name, "sleep") && argc <= 1) {
     NodeKind rk = nt_kind(nt, recv);
-    if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) {
+    if (nt_is_const_ref_kind(rk)) {
       const char *rname = nt_str(nt, recv, "name");
       if (rname && sp_streq(rname, "Kernel")) return TY_INT;
     }
@@ -10640,7 +10633,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     }
   /* Signal.trap / Signal.list / Signal.signame; Process.kill (#2735, #2750) */
   if (recv >= 0 && nt_type(nt, recv) &&
-      (nt_kind(nt, recv) == NK_ConstantReadNode || nt_kind(nt, recv) == NK_ConstantPathNode)) {
+      (nt_is_const_ref_kind(nt_kind(nt, recv)))) {
     const char *rname = key_name(c, recv);
     if (rname && sp_streq(rname, "Signal")) {
       if (sp_streq(name, "trap") && argc >= 1) return TY_POLY;
@@ -10768,7 +10761,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
      cover, so it answers here. */
   if (recv >= 0 && sp_streq(name, "default=") && argc == 1 && rt == TY_UNKNOWN &&
       nt_type(nt, recv) &&
-      (nt_kind(nt, recv) == NK_HashNode || nt_kind(nt, recv) == NK_KeywordHashNode))
+      (nt_is_hash_kind(nt_kind(nt, recv))))
     return infer_type(c, argv[0]);
   /* fetch(key, default) on an unknown/empty hash: return the default type */
   if (recv >= 0 && sp_streq(name, "fetch") && argc >= 2 && !ty_is_hash(rt)) {
@@ -10864,7 +10857,7 @@ static int call_may_reach_user_method(Compiler *c, int w, const char *wn) {
     return an_user_defines_method(c, wn);
   }
   NodeKind rk = nt_kind(nt, r);
-  if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) {
+  if (nt_is_const_ref_kind(rk)) {
     const char *cn = nt_str(nt, r, "name");
     int ci = cn ? const_node_class_index(c, r) : -1;
     if (ci >= 0) return call_target(c, w, ci, wn, CT_CMETHOD, NULL) >= 0;
@@ -10999,7 +10992,7 @@ static int branch_diverges(Compiler *c, int b) {
   if (b < 0) return 0;
   NodeKind k = nt_kind(c->nt, b);
   if (k == NK_ElseNode) return stmts_diverge(c, nt_ref(c->nt, b, "statements"));
-  if (k == NK_IfNode || k == NK_UnlessNode) {
+  if (nt_is_cond_kind(k)) {
     int sub = nt_ref(c->nt, b, k == NK_UnlessNode ? "else_clause" : "subsequent");
     return stmts_diverge(c, nt_ref(c->nt, b, "statements")) && branch_diverges(c, sub);
   }
@@ -11295,8 +11288,7 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
     /* the qualifying module is the parent's LEAF name, so a nested path
        (Outer::CSql::TEXT) qualifies by CSql -- the same unqualified name
        the ffi decl registered under */
-    const char *fpnm = ((fpk == NK_ConstantReadNode ||
-                                 fpk == NK_ConstantPathNode))
+    const char *fpnm = ((nt_is_const_ref_kind(fpk)))
                        ? nt_str(nt, fpar, "name") : NULL;
     if (fpnm && nm)
       for (int fci = 0; fci < c->n_ffi_consts; fci++)
@@ -11383,8 +11375,7 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
   {
     int qpar = par_id;
     NodeKind qpk = nt_kind(nt, qpar);
-    const char *qpnm = ((qpk == NK_ConstantReadNode ||
-                                 qpk == NK_ConstantPathNode))
+    const char *qpnm = ((nt_is_const_ref_kind(qpk)))
                        ? nt_str(nt, qpar, "name") : NULL;
     if (qpnm && nm) {
       char qbuf[160];
@@ -11408,8 +11399,7 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
   /* the qualifying module is the parent's leaf name, so a nested / root
      path (`::Float::MAX`) qualifies by `Float` too -- match codegen's
      par_nmc, which already accepts a ConstantPathNode parent here */
-  const char *par_nm = ((par_k == NK_ConstantReadNode ||
-                                   par_k == NK_ConstantPathNode))
+  const char *par_nm = ((nt_is_const_ref_kind(par_k)))
                        ? nt_str(nt, par_id, "name") : NULL;
   { TyKind bt = builtin_scoped_const_type(c, par_id, par_nm, nm); if (bt != TY_UNKNOWN) { *out = bt; return 1; } }
   if (par_nm && sp_streq(par_nm, "Integer")) {
@@ -12834,7 +12824,7 @@ TyKind infer_uncached(Compiler *c, int id) {
     }
     return r;
   }
-  if (nk == NK_IfNode || nk == NK_UnlessNode) return infer_if_unless(c, id, nk);
+  if (nt_is_cond_kind(nk)) return infer_if_unless(c, id, nk);
   if (nk == NK_ElseNode) {
     int s = nt_ref(nt, id, "statements");
     return s >= 0 ? infer_type(c, s) : TY_NIL;
@@ -12857,7 +12847,7 @@ TyKind infer_uncached(Compiler *c, int id) {
     return ctr_site_join(nat, want);
   }
   if (nk == NK_ArrayNode) return infer_array_literal(c, id);
-  if (nk == NK_HashNode || nk == NK_KeywordHashNode) {
+  if (nt_is_hash_kind(nk)) {
     int n = 0;
     const int *els = nt_arr(nt, id, "elements", &n);
     if (n == 0) {
@@ -13015,7 +13005,7 @@ TyKind infer_uncached(Compiler *c, int id) {
     return TY_NIL;
   }
   { TyKind r; if (infer_yield_node(c, id, nt, nk, &r)) return r; }
-  if (nk == NK_SuperNode || nk == NK_ForwardingSuperNode) return infer_super(c, id);
+  if (nt_is_super_kind(nk)) return infer_super(c, id);
   if (nk == NK_AndNode || nk == NK_OrNode) {
     int lnd = nt_ref(nt, id, "left"), rnd = nt_ref(nt, id, "right");
     TyKind lt = infer_type(c, lnd);
@@ -13254,7 +13244,7 @@ static int why_node_origin(Compiler *c, int id, TyKind t) {
     if (name && (recv < 0 || !ty_degraded(comp_ntype_settled(c, recv)))) {
       int cid = -1, want_cm = 0;
       if (ty_is_object(comp_ntype_settled(c, recv))) cid = ty_object_class(comp_ntype_settled(c, recv));
-      else if (recv >= 0 && (nt_kind(nt, recv) == NK_ConstantReadNode || nt_kind(nt, recv) == NK_ConstantPathNode)) {
+      else if (recv >= 0 && (nt_is_const_ref_kind(nt_kind(nt, recv)))) {
         const char *cn = key_name(c, recv);
         cid = cn ? const_node_class_index(c, recv) : -1; want_cm = 1;
       }

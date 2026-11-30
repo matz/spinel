@@ -171,7 +171,7 @@ static const int *ct_args(const NodeTable *nt, int call, int *argc) {
   if (!av) { *argc = 0; return NULL; }
   for (int i = 0; i < *argc; i++) {
     NodeKind k = nt_kind(nt, av[i]);
-    if (k == NK_SplatNode || k == NK_KeywordHashNode || k == NK_BlockArgumentNode) { *argc = -1; return NULL; }
+    if (nt_is_nonpos_arg_kind(k)) { *argc = -1; return NULL; }
   }
   return av;
 }
@@ -492,7 +492,7 @@ static int ct_call_values(const NodeTable *nt, CtEnv *e, int call, CtVal *pv, in
       }
       continue;
     }
-    if (k == NK_SplatNode || k == NK_KeywordHashNode || k == NK_BlockArgumentNode || *np >= CT_ARGS ||
+    if (nt_is_nonpos_arg_kind(k) || *np >= CT_ARGS ||
         !ct_eval(nt, e, av[i], &pv[*np]) || pv[*np].k != CT_VALUE) return 0;
     (*np)++;
   }
@@ -842,7 +842,7 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
     return 1;
   }
   if (!self_recv && argc == 2 && is_index_assign(name) &&
-      (nt_kind(nt, rv) == NK_ConstantReadNode || nt_kind(nt, rv) == NK_ConstantPathNode)) {
+      (nt_is_const_ref_kind(nt_kind(nt, rv)))) {
     CtVal k, v;
     if (!ct_eval(nt, e, av[0], &k) || !ct_eval(nt, e, av[1], &v)) return 0;
     CtFx *f = ct_fx(e, CT_FX_INDEX_SET, call);

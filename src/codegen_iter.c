@@ -557,8 +557,7 @@ static void inline_target_lookup(Compiler *c, int id, const char *name, int recv
     NodeKind rk = nt_kind(nt, recv);
     /* a scoped receiver (NS::Base.transaction { }) resolves by its leaf name,
        the key classes are indexed under */
-    const char *cname = ((rk == NK_ConstantReadNode ||
-                                 rk == NK_ConstantPathNode))
+    const char *cname = ((nt_is_const_ref_kind(rk)))
                         ? key_name(c, recv) : NULL;
     /* (the class the node names: an alias's too) */
   int ci = cname ? const_node_class_index(c, recv) : rk == NK_SelfNode && class_body_self_ci(c, recv) >= 0 ? class_body_self_ci(c, recv) : self_class_static_ci(c, recv);
@@ -613,7 +612,7 @@ static int inline_target_plan(Compiler *c, int id, const char *name, int recv, i
   }
   else if (recv >= 0 && !narrow && g_inline_recv_expr && g_inline_recv_class >= 0 &&
            !ty_is_object(comp_ntype(c, recv)) && self_class_static_ci(c, recv) < 0 &&
-           !(nt_kind(nt, recv) == NK_ConstantReadNode || nt_kind(nt, recv) == NK_ConstantPathNode)) {
+           !(nt_is_const_ref_kind(nt_kind(nt, recv)))) {
     /* a poly arm (#2448): self is pre-bound to a cast of the boxed receiver,
        and the concrete class is supplied out of band */
     CallPlan q = cplan_user_in(c, id, g_inline_recv_class, CPX_ARM);
@@ -662,8 +661,7 @@ static int inline_target_plan(Compiler *c, int id, const char *name, int recv, i
     return 0;
   }
   NodeKind rk = nt_kind(nt, recv);
-  const char *cname = ((rk == NK_ConstantReadNode ||
-                               rk == NK_ConstantPathNode))
+  const char *cname = ((nt_is_const_ref_kind(rk)))
                       ? key_name(c, recv) : NULL;
   /* a class body's self is that class, as a constant naming it is */
   int bci = rk == NK_SelfNode ? class_body_self_ci(c, recv) : -1;
@@ -1607,7 +1605,7 @@ static int block_tail_needs_value_form(Compiler *c, int id) {
   /* a tail `super` into a parent that yields: the statement form splices
      the parent's body as a compound statement, whose value is void
      (`tx { super }`, the parent using its &block) */
-  if (nt_kind(nt, id) == NK_SuperNode || nt_kind(nt, id) == NK_ForwardingSuperNode) return 1;
+  if (nt_is_super_kind(nt_kind(nt, id))) return 1;
   /* a definition as the tail (`{ def m = 1 }`, `{ attr_reader :a }`,
      `{ private def m = 1 }`): the definition emits with its class and its
      statement form is nothing, while the expression is the name as a
@@ -3860,7 +3858,7 @@ int call_targets_yielding_method(Compiler *c, int id) {
   else {
     TyKind rt = comp_ntype(c, recv);
     NodeKind rk = nt_kind(nt, recv);
-    const char *cn = (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode)
+    const char *cn = (nt_is_const_ref_kind(rk))
                      ? key_name(c, recv) : NULL;
     /* (the class the node names, as inline_target_lookup asks) */
     int ci = cn ? const_node_class_index(c, recv) : rk == NK_SelfNode ? class_body_self_ci(c, recv) : -1;

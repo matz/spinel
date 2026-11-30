@@ -401,7 +401,7 @@ static int nf_class_excludes_nil(Compiler *c, int p) {
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
   if (an != 1) return 0;
   NodeKind ak = nt_kind(nt, av[0]);
-  if (ak != NK_ConstantReadNode && ak != NK_ConstantPathNode) return 0;
+  if (!nt_is_const_ref_kind(ak)) return 0;
   const char *k = key_name(c, av[0]);
   if (!k || sp_streq(k, "NilClass") || sp_streq(k, "Object") || sp_streq(k, "BasicObject") ||
       sp_streq(k, "Kernel")) return 0;
@@ -644,7 +644,7 @@ static int nf_exit_guard(Compiler *c, int s, const char *nm) {
   NodeKind k = nt_kind(nt, s);
   if (k == NK_OrNode)   /* `nm or return` */
     return nf_is_jump(c, nt_ref(nt, s, "right")) && nf_truthy_implies(c, nt_ref(nt, s, "left"), nm);
-  if (k != NK_IfNode && k != NK_UnlessNode) return 0;
+  if (!nt_is_cond_kind(k)) return 0;
   int els = nt_ref(nt, s, k == NK_IfNode ? "subsequent" : "else_clause");
   if (els >= 0 || !nf_is_jump(c, nt_ref(nt, s, "statements"))) return 0;
   int p = nt_ref(nt, s, "predicate");
@@ -671,7 +671,7 @@ static int nf_local_guarded(NF *f, int rd, const char *nm, const LocalVar *lv) {
     if (pk == NK_DefNode || pk == NK_LambdaNode || pk == NK_BlockNode || pk == NK_ClassNode ||
         pk == NK_ModuleNode || pk == NK_SingletonClassNode) return 0;
     int region = -1;
-    if ((pk == NK_IfNode || pk == NK_UnlessNode) && cur != nt_ref(nt, p, "predicate")) {
+    if ((nt_is_cond_kind(pk)) && cur != nt_ref(nt, p, "predicate")) {
       int pr = nt_ref(nt, p, "predicate");
       int in_then = cur == nt_ref(nt, p, "statements");
       int then_ok = pk == NK_IfNode ? nf_truthy_implies(c, pr, nm) : nf_falsy_implies(c, pr, nm);
@@ -1883,7 +1883,7 @@ static void nf_calls(NF *f, int **yields, int *nyields) {
        method of W calls on its own class (`def self.empty = new(nil, 0)`) */
     if (mi < 0 && sp_streq(cn, "new")) {
       int k = -1;
-      if (r >= 0 && (nt_kind(nt, r) == NK_ConstantReadNode || nt_kind(nt, r) == NK_ConstantPathNode))
+      if (r >= 0 && (nt_is_const_ref_kind(nt_kind(nt, r))))
         k = const_node_class_index(c, r);
       else if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
         Scope *s = comp_scope_of(c, id);

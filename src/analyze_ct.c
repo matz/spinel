@@ -95,7 +95,7 @@ int ct_in_walk_loop_block(const NodeTable *nt, const int *parent, int call) {
 static int ct_path_text(const NodeTable *nt, int p, char *buf, size_t cap, int *rooted) {
   NodeKind k = p >= 0 ? nt_kind(nt, p) : NK_UnsupportedNode;
   const char *nm = nt_str(nt, p, "name");
-  if (!nm || (k != NK_ConstantReadNode && k != NK_ConstantPathNode)) return 0;
+  if (!nm || (!nt_is_const_ref_kind(k))) return 0;
   buf[0] = '\0';
   if (k == NK_ConstantPathNode) {
     int par = nt_ref(nt, p, "parent");
@@ -115,7 +115,7 @@ static int ct_lexical_path(const NodeTable *nt, const int *parent, int node, cha
   for (int a = parent[node]; a >= 0; a = parent[a]) {
     NodeKind k = nt_kind(nt, a);
     if (k == NK_SingletonClassNode) return 0;
-    if (k != NK_ClassNode && k != NK_ModuleNode) continue;
+    if (!nt_is_class_or_mod_kind(k)) continue;
     char seg[512]; int rooted = 0;
     if (!ct_path_text(nt, nt_ref(nt, a, "constant_path"), seg, sizeof seg, &rooted)) return 0;
     if (strlen(seg) + strlen(buf) + 3 > cap) return 0;
@@ -285,14 +285,14 @@ static int ct_const_given_elsewhere(const NodeTable *nt, const int *parent, int 
 static int ct_in_body_table_loop(const NodeTable *nt, const int *parent, int id) {
   for (int a = parent[id]; a >= 0; a = parent[a]) {
     NodeKind k = nt_kind(nt, a);
-    if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 0;
+    if (nt_is_scope_owner_kind(k)) return 0;
     if (k != NK_BlockNode) continue;
     int call = parent[a];
     const char *cn = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
     if (!cn || nt_ref(nt, call, "block") != a || !(sp_streq(cn, "each") || sp_streq(cn, "each_pair"))) return 0;
     int st = parent[call];
     if (st < 0 || nt_kind(nt, st) != NK_StatementsNode || parent[st] < 0) return 0;
-    return nt_kind(nt, parent[st]) == NK_ClassNode || nt_kind(nt, parent[st]) == NK_ModuleNode;
+    return nt_is_class_or_mod_kind(nt_kind(nt, parent[st]));
   }
   return 0;
 }
@@ -341,7 +341,7 @@ int ct_loop_consts_given_elsewhere(const NodeTable *nt, const int *parent, int c
    a path whose last name is one of them */
 static int ct_names_one(const NodeTable *nt, int n, const char *anc) {
   NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_UnsupportedNode;
-  if (k != NK_ConstantReadNode && k != NK_ConstantPathNode) return 0;
+  if (!nt_is_const_ref_kind(k)) return 0;
   return core_ancestry_contains(anc, nt_str(nt, n, "name"));
 }
 
@@ -466,7 +466,7 @@ static int ct_subtree_spells_def(const NodeTable *nt, int node, const char *meth
 static int ct_named_body_spells_def(const NodeTable *nt, int count, const char *leaf, const char *meth) {
   for (int id = 0; id < count; id++) {
     NodeKind k = nt_kind(nt, id);
-    if (k != NK_ModuleNode && k != NK_ClassNode) continue;
+    if (!nt_is_class_or_mod_kind(k)) continue;
     if (!ct_eq(nt_str(nt, nt_ref(nt, id, "constant_path"), "name"), leaf)) continue;
     if (ct_subtree_spells_def(nt, nt_ref(nt, id, "body"), meth)) return 1;
   }
@@ -495,7 +495,7 @@ static int ct_unplaced_change_reaches(const NodeTable *nt, int count, int id, co
   if (sp_streq(sent, "include") || sp_streq(sent, "prepend")) {
     for (int i = from; i < an; i++) {
       NodeKind k = nt_kind(nt, av[i]);
-      if ((k == NK_ConstantReadNode || k == NK_ConstantPathNode) &&
+      if ((nt_is_const_ref_kind(k)) &&
           ct_named_body_spells_def(nt, count, nt_str(nt, av[i], "name"), meth)) return 1;
     }
     return 0;
@@ -565,7 +565,7 @@ static int ct_core_method_changed(const NodeTable *nt, const int *parent, int co
       }
       /* through a receiver the scan cannot place (a variable, a call's
          answer): where the call spells the method */
-      if (!mine && !self_recv && nt_kind(nt, r) != NK_ConstantReadNode && nt_kind(nt, r) != NK_ConstantPathNode &&
+      if (!mine && !self_recv && !nt_is_const_ref_kind(nt_kind(nt, r)) &&
           !(nt_kind(nt, r) == NK_CallNode && is_new_name(nt_str(nt, r, "name")))) {
         const char *sent = call_sent_name(nt, id, NULL);
         if (sent && is_core_change_call(sent))
@@ -649,7 +649,7 @@ static int ct_param_can_be(const NodeTable *nt, const int *parent, int count, in
     if (!ct_eq(sent, dn) && !(is_new_name(sent) && ct_eq(dn, "initialize"))) continue;
     for (int a = from; a <= from + i && a < an; a++) {
       NodeKind ak = nt_kind(nt, av[a]);
-      if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) return 1;
+      if (nt_is_nonpos_arg_kind(ak)) return 1;
     }
     if (from + i >= an) continue;   /* too few arguments: not a call of this def */
     if (ct_name_can_be(nt, parent, count, av[from + i], meth, depth + 1)) return 1;
@@ -762,7 +762,7 @@ int ct_method_defined_for_class_values(const NodeTable *nt, const int *parent, c
         /* on a constant: one of the roots is changed; another class's
            instances are not class values. On anything else: counted only
            where the name is spelled (`klass.define_method(:const_set)`) */
-        if (nt_kind(nt, recv) == NK_ConstantReadNode || nt_kind(nt, recv) == NK_ConstantPathNode) {
+        if (nt_is_const_ref_kind(nt_kind(nt, recv))) {
           const char *rn = nt_str(nt, recv, "name");
           for (int i = 0; roots[i]; i++) if (rn && ct_eq(rn, roots[i])) return 1;
           continue;
@@ -786,7 +786,7 @@ int ct_method_defined_for_class_values(const NodeTable *nt, const int *parent, c
     for (int i = 0; roots[i]; i++) if (ct_eq(cn, roots[i])) return 1;
     int sup = nt_ref(nt, a, "superclass");
     if (sup < 0) continue;
-    const char *sn = nt_kind(nt, sup) == NK_ConstantReadNode || nt_kind(nt, sup) == NK_ConstantPathNode ? nt_str(nt, sup, "name") : NULL;
+    const char *sn = nt_is_const_ref_kind(nt_kind(nt, sup)) ? nt_str(nt, sup, "name") : NULL;
     if (!sn || ct_eq(sn, "Module") || ct_eq(sn, "Class") || !is_builtin_class_name(sn)) return 1;
   }
   return 0;
@@ -1620,7 +1620,7 @@ static int ct_residual_node(const NodeTable *nt, int id, NodeKind k) {
     if (rv < 0 && is_stmt_output_name(nm)) return 1;
     return nm && rv >= 0 && rk != NK_SelfNode && !is_load_effect_call(nm) && !is_method_name_reflection(nm) &&
            !is_const_query_name(nm) && !is_reflective_access(nm) && !is_definition_hook_name(nm) &&
-           !((rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) && is_class_builder(nt_str(nt, rv, "name"), nm));
+           !((nt_is_const_ref_kind(rk)) && is_class_builder(nt_str(nt, rv, "name"), nm));
   }
   case NK_AliasMethodNode: case NK_AliasGlobalVariableNode: case NK_UndefNode: case NK_SuperNode:
   case NK_ReturnNode: case NK_BreakNode: case NK_NextNode: case NK_RedoNode: case NK_RetryNode:
@@ -1678,7 +1678,7 @@ static int ct_bind(CtBind *b, int id, int lv, int par, int gpar) {
     break;
   default: break;
   }
-  if (k == NK_BlockNode || k == NK_LambdaNode) lv++;
+  if (nt_is_block_kind(k)) lv++;
   for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++)
     if (!ct_bind(b, nt_ref_at(nt, id, i), lv, id, par)) return 0;
   for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++)
@@ -2157,7 +2157,7 @@ static int ct_ivs_branch(Compiler *c, struct CtMacroFacts *f, int n, int stop, C
   if (stop >= 0) {   /* the arm holding stop, from the state before the if */
     if (ct_contains(nt, then, stop)) return ct_ivs_list(c, f, then, stop, st);
     if (el >= 0 && nt_kind(nt, el) == NK_ElseNode) return ct_ivs_list(c, f, nt_ref(nt, el, "statements"), stop, st);
-    if (el >= 0 && (nt_kind(nt, el) == NK_IfNode || nt_kind(nt, el) == NK_UnlessNode)) return ct_ivs_branch(c, f, el, stop, st);
+    if (el >= 0 && (nt_is_cond_kind(nt_kind(nt, el)))) return ct_ivs_branch(c, f, el, stop, st);
     ct_ivs_open(st);
     return 1;
   }
@@ -2183,7 +2183,7 @@ static void ct_ivs_stmt(Compiler *c, struct CtMacroFacts *f, int s, CtIvs *st) {
     ct_ivs_put(st, nt_str(nt, s, "name"), known ? v.mv : mv_nil(), known);
     return;
   }
-  if (k == NK_IfNode || k == NK_UnlessNode) { ct_ivs_branch(c, f, s, -1, st); return; }
+  if (nt_is_cond_kind(k)) { ct_ivs_branch(c, f, s, -1, st); return; }
   if (k == NK_CallNode && f)
     for (int j = 0; j < f->nscall; j++)
       if (f->scall[j] == s) {   /* a macro call left as written: what its run wrote */
@@ -2202,7 +2202,7 @@ static int ct_ivs_list(Compiler *c, struct CtMacroFacts *f, int list, int stop, 
     NodeKind k = nt_kind(nt, s);
     if (s == stop) return 1;
     if (stop >= 0 && ct_contains(nt, s, stop)) {
-      if (k == NK_IfNode || k == NK_UnlessNode) return ct_ivs_branch(c, f, s, stop, st);
+      if (nt_is_cond_kind(k)) return ct_ivs_branch(c, f, s, stop, st);
       ct_ivs_open(st);
       return 1;
     }
@@ -2273,7 +2273,7 @@ static int ct_body_arm(const NodeTable *nt, int body, int list) {
   int n = 0;
   const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
   for (int i = 0; i < n; i++)
-    for (int s = b[i]; s >= 0 && (nt_kind(nt, s) == NK_IfNode || nt_kind(nt, s) == NK_UnlessNode); ) {
+    for (int s = b[i]; s >= 0 && (nt_is_cond_kind(nt_kind(nt, s))); ) {
       int is_if = nt_kind(nt, s) == NK_IfNode, el = nt_ref(nt, s, is_if ? "subsequent" : "else_clause");
       if (ct_body_arm(nt, nt_ref(nt, s, "statements"), list)) return 1;
       if (el >= 0 && nt_kind(nt, el) == NK_ElseNode) return ct_body_arm(nt, nt_ref(nt, el, "statements"), list);

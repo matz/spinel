@@ -1225,8 +1225,7 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
     /* Time.at(sec, usec): the second positional argument is microseconds
        (no unit keyword). tv_nsec = usec * 1000. (#2646) */
     if (sp_streq(name, "at") && argc == 2 &&
-        !(nt_kind(nt, argv[1]) == NK_KeywordHashNode ||
-          nt_kind(nt, argv[1]) == NK_HashNode)) {
+        !(nt_is_hash_kind(nt_kind(nt, argv[1])))) {
       Repr st_repr = repr_of(c, argv[0]);
       TyKind st = st_repr.as_ty;
       int ts = ++g_tmp;

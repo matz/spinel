@@ -1088,7 +1088,7 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
     emit_expr(c, nd, b);
     return;
   }
-  if (ty_is_hash(res) && (bk == NK_HashNode || bk == NK_KeywordHashNode)) {
+  if (ty_is_hash(res) && (nt_is_hash_kind(bk))) {
     int bn = 0; nt_arr(nt, nd, "elements", &bn);
     const char *hc = ty_hash_cname(res);
     if (bn == 0 && hc) { buf_printf(b, "sp_%sHash_new()", hc); return; }
@@ -1110,7 +1110,7 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
       buf_printf(b, "(%s, %s)", ab.p, default_value_from_compiler(c, res));
     }
     else if (ab.p && repr_of(c, un).as_ty == TY_UNKNOWN && res != TY_POLY && res != TY_UNKNOWN &&
-             res != TY_VOID && (nt_kind(nt, un) == NK_IfNode || nt_kind(nt, un) == NK_UnlessNode))
+             res != TY_VOID && (nt_is_cond_kind(nt_kind(nt, un))))
       emit_unbox_text(c, res, ab.p, b);
     else buf_puts(b, ab.p ? ab.p : "");
     free(ab.p);
@@ -2659,7 +2659,7 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
     int v_empty_hash2 = 0;
     if (!v_empty_array2 && vty2) {
       int hen2 = 0;
-      if (vty2_k == NK_HashNode || vty2_k == NK_KeywordHashNode)
+      if (nt_is_hash_kind(vty2_k))
         v_empty_hash2 = (nt_arr(nt, v, "elements", &hen2), hen2 == 0);
     }
     char ref2e[300];
@@ -3751,8 +3751,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
     /* the parent's LEAF name also qualifies through a nested path
        (Outer::CSql::TEXT) -- the ffi decl registers under its module's
        unqualified name */
-    const char *par_nmc = ((par_tyc_k == NK_ConstantReadNode ||
-                                       par_tyc_k == NK_ConstantPathNode))
+    const char *par_nmc = ((nt_is_const_ref_kind(par_tyc_k)))
                           ? nt_str(nt, par_idc, "name") : NULL;
     /* A constant naming a CLASS is a written path (Probe::Block::CODE). A
        constant HOLDING one (BLOCK = Probe::Block; BLOCK::CODE) is a receiver
@@ -4588,7 +4587,7 @@ static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, 
      received a block, else nil -- the same runtime question as block_given?.
      An inlined yielding scope statically has a block; a lowered scope tests
      its runtime __yblk__ parameter; any other scope has no block. */
-  if (!res && (vk == NK_SuperNode || vk == NK_ForwardingSuperNode)) {
+  if (!res && (nt_is_super_kind(vk))) {
     int r = defined_super_reaches(c, v);
     if (r < 0) unsupported(c, id, "defined?(super) where the method super reaches is not known at compile time");
     buf_puts(b, r > 0 ? "SPL(\"super\")" : "NULL");
@@ -7264,7 +7263,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
   if (emit_array_hash_literal_expr(c, id, b, nt, ty)) return;
   if (emit_if_expr(c, id, b, nt, ty)) return;
   if (ty_k == NK_CallNode) { emit_call(c, id, b); return; }
-  if (ty_k == NK_SuperNode || ty_k == NK_ForwardingSuperNode) {
+  if (nt_is_super_kind(ty_k)) {
     if (!emit_super_inline(c, id, b, 0, 1)) emit_reading_no_value(c, id, emit_super, b);
     return;
   }

@@ -543,7 +543,7 @@ int elab_write_value_kind(NodeKind k, int *may) {
    of the program's runs? */
 static int elab_builtin_reopen(Compiler *c, int p) {
   NodeKind k = nt_kind(c->nt, p);
-  if ((k != NK_ClassNode && k != NK_ModuleNode) || (k == NK_ClassNode && nt_ref(c->nt, p, "superclass") >= 0)) return 0;
+  if ((!nt_is_class_or_mod_kind(k)) || (k == NK_ClassNode && nt_ref(c->nt, p, "superclass") >= 0)) return 0;
   const char *cn = class_def_key(c, p);
   return cn && !strstr(cn, "__") && (is_builtin_class_name(cn) || is_builtin_module_name(cn)) && !is_object_base_name(cn);
 }
@@ -608,7 +608,7 @@ ElabPos elab_child(Compiler *c, int p, int ch, const ElabPos *pp) {
     case NK_WhileNode: case NK_UntilNode: case NK_ForNode: {
       /* a condition's constant predicate: whether its statements, and its
          else, run whenever the condition is reached */
-      int pc = k == NK_IfNode || k == NK_UnlessNode ? nt_pred_const(nt, nt_ref(nt, p, "predicate")) : -1;
+      int pc = nt_is_cond_kind(k) ? nt_pred_const(nt, nt_ref(nt, p, "predicate")) : -1;
       int then_runs = k == NK_IfNode ? pc == 1 : k == NK_UnlessNode ? pc == 0 :
                       k == NK_RescueNode ? prog_rescue_runs(nt, p) == 1 : k == NK_ElseNode && pp->sure;
       if (spine && ch == nt_ref(nt, p, "statements")) {
@@ -1640,7 +1640,7 @@ static const char *lr_native_struct_name(const NodeTable *nt, int node) {
 static int lr_class_of(Compiler *c, const LrDef *d, int *core) {
   if (core) *core = -1;
   NodeKind k = d ? nt_kind(c->nt, d->node) : NK_NilNode;
-  if (k == NK_ClassNode || k == NK_ModuleNode || (d && class_def_builder(c->nt, d->node) >= 0))
+  if (nt_is_class_or_mod_kind(k) || (d && class_def_builder(c->nt, d->node) >= 0))
     return elab_header_class(c, d->node, NULL, NULL);
   /* a `native_struct "Name", ...` declaration: the native class it declared
      (register_ffi_decls) */
@@ -1656,7 +1656,7 @@ static int lr_class_of(Compiler *c, const LrDef *d, int *core) {
   }
   NodeKind vk = v >= 0 ? nt_kind(c->nt, v) : NK_NilNode;
   LoadRecord *r = c->lrec;
-  if ((vk != NK_ConstantReadNode && vk != NK_ConstantPathNode) || r->follow >= 16) return LR_UNKNOWN_CLASS;
+  if ((!nt_is_const_ref_kind(vk)) || r->follow >= 16) return LR_UNKNOWN_CLASS;
   r->follow++;
   int ci = lr_class_ref_at(c, v, core);
   r->follow--;
@@ -1738,7 +1738,7 @@ static int lr_class_ref_at(Compiler *c, int node, int *core) {
   const LrDef *d = NULL;
   NodeKind k = node >= 0 ? nt_kind(nt, node) : NK_NilNode;
   if (core) *core = -1;
-  if (k != NK_ConstantPathNode && k != NK_ConstantReadNode) return LR_UNKNOWN_CLASS;
+  if (!nt_is_const_ref_kind(k)) return LR_UNKNOWN_CLASS;
   if (c->lrec->plan_depth) lr_plan_place(c, node, 0);
   const char *nm = lr_written_name(nt, node);
   int o, ci, pc = LR_MAIN, at = lr_anchor(c, node);
@@ -1828,7 +1828,7 @@ static void lr_cls_add(LrClassSet *s, int ci) {
 static int lr_value_leaf(const VpLeaf *leaf, void *ud) {
   LrClassSet *s = ud;
   NodeKind k = leaf->kind == VPK_EXPR ? nt_kind(s->c->nt, leaf->node) : NK_NONE;
-  if (k == NK_ConstantReadNode || k == NK_ConstantPathNode) lr_cls_add(s, lr_class_ref_at(s->c, leaf->node, NULL));
+  if (nt_is_const_ref_kind(k)) lr_cls_add(s, lr_class_ref_at(s->c, leaf->node, NULL));
   else s->bad = 1;
   return s->bad;
 }
@@ -2035,7 +2035,7 @@ static int lr_class_named(Compiler *c, ElabNames *nx, int node, int depth, int c
   for (int a = lr_root_read(nt, node) ? -1 : par[node]; a >= 0; a = par[a]) {   /* (`::X`, read as X: Object's alone) */
     NodeKind ak = nt_kind(nt, a);
     if (ak == NK_SingletonClassNode) return LR_UNKNOWN_CLASS;
-    if (ak != NK_ClassNode && ak != NK_ModuleNode) continue;
+    if (!nt_is_class_or_mod_kind(ak)) continue;
     int cls = elab_header_class(c, a, NULL, NULL);
     if (cls < 0) return LR_UNKNOWN_CLASS;
     int o = lr_class_written_as(c, cls, nm);
@@ -2116,7 +2116,7 @@ int elab_class_ref_one(Compiler *c, int node) {
    has not placed yet, stands at statement e's point: placed now, as the walk
    places it next, for a lookup that cannot wait for it */
 static void lr_place_ref(LoadRecord *r, const NodeTable *nt, int ref, int e, unsigned char bits) {
-  for (int x = ref; e >= 0 && x >= 0 && x < r->n && (nt_kind(nt, x) == NK_ConstantPathNode || nt_kind(nt, x) == NK_ConstantReadNode);
+  for (int x = ref; e >= 0 && x >= 0 && x < r->n && (nt_is_const_ref_kind(nt_kind(nt, x)));
        x = nt_kind(nt, x) == NK_ConstantPathNode ? nt_ref(nt, x, "parent") : -1)
     if (r->at[x] == -2) { r->at[x] = e; r->bits[x] = bits; }
 }
@@ -2157,7 +2157,7 @@ static void lr_frame(ElabRec *x, int e) {
   NodeKind k = nt_kind(nt, node);
   int call = lr_frame_call(nt, node);
   x->vs[e] = BVIS_PUBLIC;
-  if (k == NK_ClassNode || k == NK_ModuleNode) { cls = elab_header_class(x->c, node, NULL, NULL); sg = 0; }
+  if (nt_is_class_or_mod_kind(k)) { cls = elab_header_class(x->c, node, NULL, NULL); sg = 0; }
   else if (k == NK_SingletonClassNode) {
     int ex = nt_ref(nt, node, "expression");
     if (nt_kind(nt, ex) != NK_SelfNode) lr_place_ref(x->r, nt, ex, x->cur, 0);
@@ -2334,7 +2334,7 @@ static int lr_sg_const_owner(int cls) { return cls >= LR_MAIN ? -cls - 2 : 0; }
 /* Is p a path of constant names alone (`A::B`, `::A`, `A`)? */
 static int lr_const_chain(const NodeTable *nt, int p) {
   for (; p >= 0; p = nt_ref(nt, p, "parent"))
-    if (nt_kind(nt, p) != NK_ConstantPathNode && nt_kind(nt, p) != NK_ConstantReadNode) return 0;
+    if (!nt_is_const_ref_kind(nt_kind(nt, p))) return 0;
   return 1;
 }
 
@@ -2380,7 +2380,7 @@ static int lr_const_scope_owner(Compiler *c, int e) {
   for (int f = e >= 0 ? r->st[e].frame : -1; f >= 0; f = r->st[f].frame) {
     NodeKind k = nt_kind(c->nt, r->st[f].node);
     if (k == NK_SingletonClassNode) return lr_singleton_owner(c, f);
-    if (k == NK_ClassNode || k == NK_ModuleNode) break;
+    if (nt_is_class_or_mod_kind(k)) break;
   }
   return lr_const_owner(lr_object_as_main(c, lr_cref(c, e)));
 }
@@ -2420,7 +2420,7 @@ static void lr_const_write(Compiler *c, int node, int e, int fc, int fs, int may
           (in_def ? lr_const_owner(lr_object_as_main(c, lr_singleton_class(c, f))) : lr_singleton_owner(c, f)) : 0;
         break;
       }
-      if (ak == NK_ClassNode || ak == NK_ModuleNode) { owner = lr_const_owner(lr_object_as_main(c, elab_header_class(c, a, NULL, NULL))); break; }
+      if (nt_is_class_or_mod_kind(ak)) { owner = lr_const_owner(lr_object_as_main(c, elab_header_class(c, a, NULL, NULL))); break; }
     }
     fc = owner < 0 ? -owner - 2 : owner - 2;
     fs = owner < 0 ? LR_FS_SCLASS : LR_FS_NONE;
@@ -2673,7 +2673,7 @@ static int lr_header_nested(const NodeTable *nt, const int *par, int n) {
   }
   for (int p = par[n]; p >= 0; p = par[p]) {
     if (nt_kind(nt, p) == NK_ClassNode && elab_names_object(nt, nt_ref(nt, p, "constant_path"))) continue;
-    if (nt_kind(nt, p) == NK_ClassNode || nt_kind(nt, p) == NK_ModuleNode) return 1;
+    if (nt_is_class_or_mod_kind(nt_kind(nt, p))) return 1;
   }
   return 0;
 }
@@ -2890,7 +2890,7 @@ static int lr_body_frame(Compiler *c, const int *par, int n, int node, int e, in
   if (at) *at = -1;
   for (int v = node, p; v >= 0 && v < n && (p = par[v]) >= 0 && p < n; v = p) {
     NodeKind k = nt_kind(nt, p);
-    if ((k == NK_ClassNode || k == NK_ModuleNode) && nt_ref(nt, p, "body") == v) {
+    if ((nt_is_class_or_mod_kind(k)) && nt_ref(nt, p, "body") == v) {
       int cls = elab_header_class(c, p, NULL, NULL);
       if (cls == LR_UNKNOWN_CLASS) lr_bform_miss(c->lrec, p);
       return cls;
@@ -3461,7 +3461,7 @@ static int lr_in_method_body(Compiler *c, int node) {
     for (int p = par[a]; p >= 0 && p < n; a = p, p = par[p]) {
       NodeKind k = nt_kind(nt, p);
       if (k == NK_DefNode) return 1;
-      if (k == NK_ClassNode || k == NK_ModuleNode) return 0;
+      if (nt_is_class_or_mod_kind(k)) return 0;
       if (k == NK_BlockNode && par[p] >= 0 && nt_ref(nt, par[p], "block") == p &&
           (is_define_method_name(nt_str(nt, par[p], "name")) || is_define_singleton_method_name(nt_str(nt, par[p], "name"))))
         return 1;
@@ -3580,8 +3580,7 @@ static int lr_body_def_vis(Compiler *c, const int *par, int n, int d, int sg) {
   int a = d < n ? par[d] : -1, w = a >= 0 && nt_kind(nt, a) == NK_ArgumentsNode ? par[a] : -1;
   if (lr_kin_name(nt_str(nt, d, "name"), sg)) return BVIS_PRIVATE;
   int s = w >= 0 ? w : d, l = s < n ? par[s] : -1, f = l, m = 0, sec = BVIS_PUBLIC;
-  while (f >= 0 && f < n && nt_kind(nt, f) != NK_DefNode && nt_kind(nt, f) != NK_ClassNode && nt_kind(nt, f) != NK_ModuleNode &&
-         nt_kind(nt, f) != NK_SingletonClassNode) f = par[f];
+  while (f >= 0 && f < n && !nt_is_scope_owner_kind(nt_kind(nt, f))) f = par[f];
   const int *st = l >= 0 && nt_kind(nt, l) == NK_StatementsNode && (f < 0 || f >= n || nt_kind(nt, f) != NK_DefNode)
                       ? nt_arr(nt, l, "body", &m) : NULL;
   for (int i = 0; nt_ref(nt, d, "receiver") < 0 && i < m && st[i] != s; i++)
@@ -3790,7 +3789,7 @@ typedef struct LrBodyNames {
 /* ...the last segment of the constant cp spells (NULL for no constant) */
 static const char *lr_leaf(const NodeTable *nt, int cp) {
   NodeKind k = cp >= 0 ? nt_kind(nt, cp) : NK_NilNode;
-  const char *s = k == NK_ConstantReadNode || k == NK_ConstantPathNode ? lr_written_name(nt, cp) : NULL;
+  const char *s = nt_is_const_ref_kind(k) ? lr_written_name(nt, cp) : NULL;
   const char *q = s ? strrchr(s, ':') : NULL;
   return q ? q + 1 : s;
 }
@@ -3834,11 +3833,11 @@ static const char *lr_body_key(Compiler *c, LrBodyNames *x, int h, int depth) {
   int enc = -1, seg[16], ns = 0, lexical = 0;   /* lexical: the path's first segment is a bare name */
   for (int p = x->par[h]; p >= 0 && p < x->n && enc < 0; p = x->par[p]) {
     if (nt_kind(nt, p) == NK_SingletonClassNode) return NULL;
-    if (nt_kind(nt, p) == NK_ClassNode || nt_kind(nt, p) == NK_ModuleNode) enc = p;
+    if (nt_is_class_or_mod_kind(nt_kind(nt, p))) enc = p;
   }
   for (int v = nt_ref(nt, h, "constant_path"); ; v = nt_ref(nt, v, "parent")) {
     NodeKind vk = v >= 0 ? nt_kind(nt, v) : NK_NilNode;
-    if ((vk != NK_ConstantReadNode && vk != NK_ConstantPathNode) || ns == 16 || !lr_leaf(nt, v) || anh_has(&x->cw, lr_leaf(nt, v))) return NULL;
+    if ((!nt_is_const_ref_kind(vk)) || ns == 16 || !lr_leaf(nt, v) || anh_has(&x->cw, lr_leaf(nt, v))) return NULL;
     seg[ns++] = v;
     if ((lexical = vk == NK_ConstantReadNode) || nt_ref(nt, v, "parent") < 0) break;
   }
@@ -3896,7 +3895,7 @@ static void lr_body_untold_call(Compiler *c, const int *par, int n, int id, cons
    constant the program never writes (a class's or a module's)? */
 static int lr_body_object_recv(const NodeTable *nt, const LrBodyNames *x, int recv) {
   NodeKind k = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
-  return k != NK_SelfNode && ((k != NK_ConstantReadNode && k != NK_ConstantPathNode) || anh_has(&x->cw, lr_leaf(nt, recv)));
+  return k != NK_SelfNode && ((!nt_is_const_ref_kind(k)) || anh_has(&x->cw, lr_leaf(nt, recv)));
 }
 static void lr_body_names_read(Compiler *c, const int *par, int n, LrBodyNames *x) {
   const NodeTable *nt = c->nt;
@@ -3915,7 +3914,7 @@ static void lr_body_names_read(Compiler *c, const int *par, int n, LrBodyNames *
       lr_body_names_own(c, par, n, id, 0, 0, nn >= 0 ? vis_arg_name(nt, nn) : NULL, 0, x);
       if (on >= 0 && vis_arg_name(nt, on)) anh_add(&x->unsure, vis_arg_name(nt, on));
     }
-    else if (k == NK_SuperNode || k == NK_ForwardingSuperNode) {
+    else if (nt_is_super_kind(k)) {
       for (int p = par[id]; p >= 0 && p < n; p = par[p])
         if (nt_kind(nt, p) == NK_DefNode) { anh_add(&x->unsure, nt_str(nt, p, "name")); break; }
     }
@@ -3923,7 +3922,7 @@ static void lr_body_names_read(Compiler *c, const int *par, int n, LrBodyNames *
       int ex = nt_ref(nt, id, "expression");
       if (ex >= 0 && nt_kind(nt, ex) == NK_SymbolNode && vis_arg_name(nt, ex)) anh_add(&x->unsure, vis_arg_name(nt, ex));
     }
-    else if (k == NK_ClassNode || k == NK_ModuleNode) {
+    else if (nt_is_class_or_mod_kind(k)) {
       int sp = k == NK_ClassNode ? nt_ref(nt, id, "superclass") : -1;
       if (sp >= 0 && !lr_leaf(nt, sp)) x->anon = 1;
       const char *hl = lr_leaf(nt, nt_ref(nt, id, "constant_path"));
@@ -4092,7 +4091,7 @@ static int lr_body_cmethod(const NodeTable *nt, const int *par, int n, int node)
   int inst = -1;
   for (int v = node, p; v >= 0 && v < n && (p = par[v]) >= 0 && p < n; v = p) {
     NodeKind k = nt_kind(nt, p);
-    if (k == NK_ClassNode || k == NK_ModuleNode) return -1;
+    if (nt_is_class_or_mod_kind(k)) return -1;
     if (k == NK_SingletonClassNode) {
       if (nt_kind(nt, nt_ref(nt, p, "expression")) != NK_SelfNode) return -1;
       if (inst >= 0) return inst;
@@ -4110,7 +4109,7 @@ static int lr_body_cmethod(const NodeTable *nt, const int *par, int n, int node)
 static int lr_body_header_subclassed(Compiler *c, LrBodyNames *x, int d, const char **dk) {
   const NodeTable *nt = c->nt;
   int h = x->par[d];
-  while (h >= 0 && h < x->n && nt_kind(nt, h) != NK_ClassNode && nt_kind(nt, h) != NK_ModuleNode) h = x->par[h];
+  while (h >= 0 && h < x->n && !nt_is_class_or_mod_kind(nt_kind(nt, h))) h = x->par[h];
   const char *k = lr_body_key(c, x, h, 0);
   if (dk) *dk = k;
   return x->anon || x->subany || (k ? anh_has(&x->subs, k) : x->subs.n > 0);
@@ -4157,7 +4156,7 @@ static int lr_body_dsm_unsure(Compiler *c, LrBodyNames *x, int node) {
     if (is_define_method_name(bn)) return 0;   /* (self there is an object) */
     if (!is_define_singleton_method_name(bn)) continue;
     int rv = nt_ref(nt, call, "receiver"), h = call;
-    while (h >= 0 && h < x->n && nt_kind(nt, h) != NK_ClassNode && nt_kind(nt, h) != NK_ModuleNode) h = x->par[h];
+    while (h >= 0 && h < x->n && !nt_is_class_or_mod_kind(nt_kind(nt, h))) h = x->par[h];
     const char *key = rv >= 0 && nt_kind(nt, rv) != NK_SelfNode ? lr_body_ref_key(c, x, lr_leaf(nt, rv), 0) : lr_body_key(c, x, h, 0);
     return x->anon || x->subany || (key ? anh_has(&x->subs, key) : x->subs.n > 0);
   }
@@ -4516,7 +4515,7 @@ static int lr_sclass_around(const NodeTable *nt, const int *par, int n, int node
   for (int v = node, p; v >= 0 && v < n && (p = par[v]) >= 0 && p < n; v = p) {
     NodeKind k = nt_kind(nt, p);
     if (k == NK_SingletonClassNode && nt_ref(nt, p, "body") == v) return p;
-    if (((k == NK_ClassNode || k == NK_ModuleNode) && nt_ref(nt, p, "body") == v) || k == NK_DefNode ||
+    if (((nt_is_class_or_mod_kind(k)) && nt_ref(nt, p, "body") == v) || k == NK_DefNode ||
         (k == NK_BlockNode && par[p] >= 0 && nt_ref(nt, par[p], "block") == p && elab_opens_frame(nt, par[p])))
       return -1;
   }
@@ -4932,7 +4931,7 @@ static int lr_node_defines(Compiler *c, int n, int direct, int depth) {
      methods of that name may do, a builtin's among them, as a call of the
      name does, lr_call_defines. The block it passes on is the def's
      caller's, which that caller's ask reads where it is written) */
-  const char *sup = k == NK_SuperNode || k == NK_ForwardingSuperNode ? lr_super_name(c, n) : NULL;
+  const char *sup = nt_is_super_kind(k) ? lr_super_name(c, n) : NULL;
   int blocks = 0;
   if (sup) o = lr_most(o, lr_call_defines(c, sup, direct, depth));
   /* (a yield runs the block its def was called with: the caller's, which
@@ -5216,7 +5215,7 @@ static int lr_frame_body(const NodeTable *nt, int fnode) {
   if (fnode < 0) return -1;
   NodeKind k = nt_kind(nt, fnode);
   if (k == NK_ProgramNode) return nt_ref(nt, fnode, "statements");
-  if (k == NK_ClassNode || k == NK_ModuleNode) return class_def_body(nt, fnode);
+  if (nt_is_class_or_mod_kind(k)) return class_def_body(nt, fnode);
   if (k == NK_SingletonClassNode) return nt_ref(nt, fnode, "body");
   /* a class_eval frame: its block's statements (#10785) */
   if (k == NK_CallNode && is_class_eval_family(nt_str(nt, fnode, "name"))) {
@@ -5252,7 +5251,7 @@ static int lr_foreign_mixin(ElabRec *x, int node, const LrMixin *m, int cls, int
     if (m->kind != LR_INCLUDE && m->kind != LR_PREPEND && m->kind != LR_EXTEND) return 0;
   }
   else {
-    if (nt_kind(nt, recv) != NK_ConstantReadNode && nt_kind(nt, recv) != NK_ConstantPathNode) return 0;
+    if (!nt_is_const_ref_kind(nt_kind(nt, recv))) return 0;
     if (m->kind != LR_INCLUDE && m->kind != LR_PREPEND && m->kind != LR_EXTEND) return 0;
   }
   /* a module of the program's, or a core module by its name (Comparable) */
@@ -5649,7 +5648,7 @@ static int lr_nested_part(void *ud, int ch, ElabPos *q) {
   if (q->kind == EP_LIST || q->kind == EP_NEW || (q->bits & LR_LATE) || q->defer) return 0;
   /* a header in a value (`p((class K; 1; end))`): its class's first opening
      defines the constant, as a header statement's does (lr_record_stmt) */
-  if ((k == NK_ClassNode || k == NK_ModuleNode) && !q->may) { lr_nested_header(n->x, ch, q->e); lr_nested_body(n, ch, q->e); }
+  if ((nt_is_class_or_mod_kind(k)) && !q->may) { lr_nested_header(n->x, ch, q->e); lr_nested_body(n, ch, q->e); }
   if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_BlockNode ||
       k == NK_LambdaNode || k == NK_DefinedNode) return 0;
   /* q->may is a condition inside the statement (lr_record_stmt starts the
@@ -5770,7 +5769,7 @@ static void lr_record_stmt(ElabRec *x, int e) {
        k == NK_LocalVariableWriteNode) && x->fc[e] >= 0 && x->fc[e] != fc) {   /* a body the class runs */
     LrClass *kc = lr_class(r, x->fc[e]);
     int body = class_def_body(x->c->nt, node);
-    int cp = k == NK_ClassNode || k == NK_ModuleNode ? nt_ref(nt, node, "constant_path") : -1;
+    int cp = nt_is_class_or_mod_kind(k) ? nt_ref(nt, node, "constant_path") : -1;
     /* the first opening defines its constant: in its entity's owner;
        where that is not known, in the lexical scope for a name, in the
        class the scope walk nested it in for a path. A builtin's reopening
@@ -6147,7 +6146,7 @@ static int lr_word_table(Compiler *c, const int *par, int n, int node) {
   if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return lr_class_ref_at(c, recv, NULL);
   for (int p = node < n ? par[node] : -1; p >= 0 && p < n; p = par[p]) {
     NodeKind k = nt_kind(nt, p);
-    if (k == NK_ClassNode || k == NK_ModuleNode) return elab_header_class(c, p, NULL, NULL);
+    if (nt_is_class_or_mod_kind(k)) return elab_header_class(c, p, NULL, NULL);
     if (k == NK_SingletonClassNode) return LR_UNKNOWN_CLASS;
   }
   return LR_MAIN;
@@ -7612,7 +7611,7 @@ static int lr_block_value(Compiler *c, int x, int def, const char **names, int *
 static int lr_hand_on(Compiler *c, int q, int def) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, q);
-  if (k == NK_SuperNode || k == NK_ForwardingSuperNode)
+  if (nt_is_super_kind(k))
     return object_iter_runs_now(nt_str(nt, def, "name")) ? LRB_RUNS : LRB_UNSURE;
   if (k != NK_CallNode) return LRB_UNSURE;
   int w = elab_block_when(c, q, 1);
@@ -10191,7 +10190,7 @@ static void lr_rta_made(LrRta *t, int id, int recv) {
   const NodeTable *nt = t->c->nt;
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
   const Scope *v = rk == NK_SelfNode ? comp_scope_of(t->c, id) : NULL;
-  int k = rk == NK_ConstantReadNode || rk == NK_ConstantPathNode ? lr_rta_const(t, recv) : v && v->is_cmethod ? v->class_id : LR_UNKNOWN_CLASS;
+  int k = nt_is_const_ref_kind(rk) ? lr_rta_const(t, recv) : v && v->is_cmethod ? v->class_id : LR_UNKNOWN_CLASS;
   if (k == LR_CORE || (rk == NK_CallNode && is_class_query(nt_str(nt, recv, "name")) && !lr_defines(t->r, "class"))) return;
   if (k < LR_MAIN || k >= t->c->nclasses) { lr_rta_any(t); return; }
   lr_rta_add(t, k);
@@ -10224,7 +10223,7 @@ static int lr_rta_raised(const VpLeaf *leaf, void *ud) {
   NodeKind k = leaf->kind == VPK_EXPR ? nt_kind(nt, leaf->node) : NK_StringNode;
   int d;
   if (leaf->kind == VPK_NIL) return 0;   /* (a TypeError) */
-  if (leaf->kind == VPK_EXPR && (k == NK_ConstantReadNode || k == NK_ConstantPathNode)) {
+  if (leaf->kind == VPK_EXPR && (nt_is_const_ref_kind(k))) {
     if ((d = lr_rta_const(t, leaf->node)) >= LR_MAIN) lr_rta_call_on(t, "exception", d, 0);
     lr_rta_made(t, x->id, leaf->node);
     lr_rta_call(t, "initialize", RQ_INST);
@@ -10334,7 +10333,7 @@ static void lr_rta_node(LrRta *t, int id) {
   an = nt_ref(nt, id, "arguments");
   av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
-  int rc = rk == NK_ConstantReadNode || rk == NK_ConstantPathNode ? lr_rta_const(t, recv)
+  int rc = nt_is_const_ref_kind(rk) ? lr_rta_const(t, recv)
          : rk == NK_SelfNode ? lr_rta_self(t, id) : LR_UNKNOWN_CLASS;
   int used = 0;   /* (the arguments that name what a send sends) */
   by = nm && is_send_family(nm) ? (ac ? call_sent_name(nt, id, &used) : "")
@@ -10377,7 +10376,7 @@ static void lr_rta_node(LrRta *t, int id) {
      (on an object, in a method body): its methods have instances (a
      send's modules follow the names it sends, which name no module) */
   for (int i = used; is_mixin_call(by) && (rk != NK_SelfNode || elab_body_def(t->c, id) >= 0) && i < ac; i++) {
-    int m = nt_kind(nt, av[i]) == NK_ConstantReadNode || nt_kind(nt, av[i]) == NK_ConstantPathNode ? lr_rta_const(t, av[i]) : LR_UNKNOWN_CLASS;
+    int m = nt_is_const_ref_kind(nt_kind(nt, av[i])) ? lr_rta_const(t, av[i]) : LR_UNKNOWN_CLASS;
     if (m >= 0) lr_rta_add(t, m);
     else lr_rta_any(t);
   }
@@ -10400,7 +10399,7 @@ static void lr_rta_names(LrRta *t) {
     NodeKind k = nt_kind(nt, id);
     const char *cn = k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
     int path = k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathOperatorWriteNode;
-    if (k == NK_ClassNode || k == NK_ModuleNode)
+    if (nt_is_class_or_mod_kind(k))
       t->cname[n++] = (LrRtaName){ lr_written_name(nt, nt_ref(nt, id, "constant_path")), elab_header_class(t->c, id, NULL, NULL) };
     else if (path || k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantOperatorWriteNode) {
       int b = lr_rta_builder(t->c, id);
@@ -11060,7 +11059,7 @@ static void lr_extents(Compiler *c) {
   NT_FOREACH_KIND(c->nt, NK_RedoNode, id) {   /* a redo restarts the block, lambda (or loop) it stands in */
     for (int p = id < n ? par[id] : -1; p >= 0 && p < n; p = par[p]) {
       NodeKind k = nt_kind(c->nt, p);
-      if (k == NK_BlockNode || k == NK_LambdaNode) { if (p < r->cextix && r->extix[p]) r->ext[r->extix[p] - 1].redo = 1; break; }
+      if (nt_is_block_kind(k)) { if (p < r->cextix && r->extix[p]) r->ext[r->extix[p] - 1].redo = 1; break; }
       if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode || k == NK_DefNode) break;
     }
   }
@@ -11804,13 +11803,13 @@ static void lr_reader_self(Compiler *c, LoadRecord *r, const LrHolders *hd, int 
   const int *par = elab_node_parents(c, &np);
   for (int a = id < np ? par[id] : -1; a >= 0 && a < np && body < 0; a = par[a]) {
     NodeKind k = nt_kind(nt, a);
-    if (k == NK_BlockNode || k == NK_LambdaNode || (k == NK_DefNode && def >= 0) ||
+    if (nt_is_block_kind(k) || (k == NK_DefNode && def >= 0) ||
         (k == NK_SingletonClassNode && (def < 0 || nt_kind(nt, nt_ref(nt, a, "expression")) != NK_SelfNode))) {
       def = -1;
       break;
     }
     if (k == NK_DefNode) def = a;
-    else if (k == NK_ClassNode || k == NK_ModuleNode) body = a;
+    else if (nt_is_class_or_mod_kind(k)) body = a;
   }
   int dr = def >= 0 ? nt_ref(nt, def, "receiver") : -1;
   const Scope *sc = def >= 0 && body >= 0 && (dr < 0 || nt_kind(nt, dr) == NK_SelfNode) ? comp_scope_of(c, id) : NULL;
@@ -11880,7 +11879,7 @@ static void lr_readers(Compiler *c, LoadRecord *r) {
     int nk = call_node_names(c, id, keys);
     int recv = nt_ref(nt, id, "receiver");
     NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
-    int k = rk == NK_ConstantReadNode || rk == NK_ConstantPathNode ? lr_class_ref_at(c, recv, NULL)
+    int k = nt_is_const_ref_kind(rk) ? lr_class_ref_at(c, recv, NULL)
           : rk == NK_SelfNode ? elab_self_value_at(c, id) : LR_UNKNOWN_CLASS;
     for (int i = 0; i < nk; i++) {
       if (!keys[i]) continue;
@@ -12329,7 +12328,7 @@ static int lr_lambda_self(Compiler *c, int node, const int *parent) {
   const NodeTable *nt = c->nt;
   for (int p = parent[node]; p >= 0; node = p, p = parent[p]) {
     NodeKind k = nt_kind(nt, p);
-    if ((k == NK_ClassNode || k == NK_ModuleNode) && class_def_body(nt, p) == node)
+    if ((nt_is_class_or_mod_kind(k)) && class_def_body(nt, p) == node)
       return elab_header_class(c, p, NULL, NULL);
     if (k == NK_DefNode || k == NK_LambdaNode || k == NK_SingletonClassNode ||
         (k == NK_BlockNode && (parent[p] < 0 || elab_block_when(c, parent[p], 0) != ELAB_BLK_NOW)))
@@ -12345,7 +12344,7 @@ int elab_builtin_lambda(Compiler *c, int call, const int *parent) {
   if (recv < 0) cls = lr_lambda_self(c, call, parent);
   else {
     NodeKind k = nt_kind(nt, recv);
-    if ((k != NK_ConstantReadNode && k != NK_ConstantPathNode) ||
+    if ((!nt_is_const_ref_kind(k)) ||
         (k == NK_ConstantPathNode && nt_ref(nt, recv, "parent") >= 0) ||
         !is_kernel_module_name(lr_written_name(nt, recv)) || elab_source_values_const(c, "Kernel")) return 0;
     int core = -1;
@@ -12508,7 +12507,7 @@ static int lr_sg_who(Compiler *c, int at, int e) {
   NodeKind k = e >= 0 ? nt_kind(c->nt, e) : NK_SelfNode;
   int sing, core, ci;
   if (k == NK_SelfNode) return (ci = lr_sg_at(c, at, &sing)) == LR_SG_MAIN ? LR_SG_NONE : ci;
-  if (k != NK_ConstantReadNode && k != NK_ConstantPathNode) return LR_SG_ANY;
+  if (!nt_is_const_ref_kind(k)) return LR_SG_ANY;
   ci = lr_class_ref_at(c, e, &core);
   if (ci == LR_LATER) lr_later(c, &ci, e);
   return ci >= 0 ? ci : core >= 0 ? LR_SG_NONE : LR_SG_ANY;
@@ -12753,7 +12752,7 @@ static int lr_cvar_cref_at(Compiler *c, int node) {
   for (int f = r->st[p.seq].frame; f >= 0; f = r->st[f].frame) {
     int h = r->st[f].node;
     NodeKind k = nt_kind(c->nt, h);
-    if ((k == NK_ClassNode || k == NK_ModuleNode) && !nt_int(c->nt, h, "block_made_body", 0))
+    if ((nt_is_class_or_mod_kind(k)) && !nt_int(c->nt, h, "block_made_body", 0))
       return elab_header_class(c, h, NULL, NULL);
   }
   return LR_MAIN;
@@ -12878,7 +12877,7 @@ int elab_written_before(Compiler *c, ElabVar kind, const char *name, LoadPoint p
    been lowered. Class headers do not assign a value slot. */
 static const char *lr_const_slot_name(const NodeTable *nt, int node) {
   NodeKind k = nt_kind(nt, node);
-  if (k == NK_ClassNode || k == NK_ModuleNode) return NULL;
+  if (nt_is_class_or_mod_kind(k)) return NULL;
   if (k == NK_CallNode) {
     /* a const_set the load stage left a call (desugar_const_set_write):
        Object's sets the top-level slot; any other's slot is not known */
@@ -13064,7 +13063,7 @@ static int lr_cref(Compiler *c, int e) {
   for (int f = e >= 0 ? r->st[e].frame : -1; f >= 0; f = r->st[f].frame) {
     NodeKind k = nt_kind(c->nt, r->st[f].node);
     if (k == NK_SingletonClassNode) return LR_UNKNOWN_CLASS;
-    if (k == NK_ClassNode || k == NK_ModuleNode) return elab_header_class(c, r->st[f].node, NULL, NULL);
+    if (nt_is_class_or_mod_kind(k)) return elab_header_class(c, r->st[f].node, NULL, NULL);
   }
   return LR_MAIN;
 }
@@ -13074,7 +13073,7 @@ static int lr_cref(Compiler *c, int e) {
 static int lr_srcw_next(const LoadRecord *r, const NodeTable *nt, const char *name, int i, int values) {
   for (i++; i < r->nsrcw; i++) {
     NodeKind wk = nt_kind(nt, r->srcw[i].node);
-    if (sp_streq(r->srcw[i].name, name) && !(values && (wk == NK_ClassNode || wk == NK_ModuleNode))) return i;
+    if (sp_streq(r->srcw[i].name, name) && !(values && (nt_is_class_or_mod_kind(wk)))) return i;
   }
   return -1;
 }
@@ -13096,7 +13095,7 @@ static int lr_singleton_const_written(Compiler *c, const char *name, int own) {
     for (int a = par[r->srcw[i].node]; a >= 0; a = par[a]) {
       NodeKind k = nt_kind(c->nt, a);
       if (k == NK_SingletonClassNode) return 1;
-      if (k == NK_ClassNode || k == NK_ModuleNode) break;
+      if (nt_is_class_or_mod_kind(k)) break;
     }
   }
   return 0;
@@ -13120,7 +13119,7 @@ static int lr_const_at(Compiler *c, int node, const char *name, LoadPoint p, con
       if (o != ELAB_NO) return o;
       continue;
     }
-    if (k != NK_ClassNode && k != NK_ModuleNode) continue;
+    if (!nt_is_class_or_mod_kind(k)) continue;
     int ci = elab_header_class(c, r->st[g].node, NULL, NULL);
     if (ci < 0) return ELAB_UNKNOWN;
     if (first == LR_MAIN && !singleton) first = ci;
@@ -13232,7 +13231,7 @@ void elab_place_path(Compiler *c, int node, int path, const ElabPos *pos) {
   if (!r || !r->walk || pos->e < 0 || path < 0) return;
   lr_fit(r, nt->count);
   ElabPos q = elab_child(c, node, path, pos);
-  for (int x = path; x >= 0 && (nt_kind(nt, x) == NK_ConstantPathNode || nt_kind(nt, x) == NK_ConstantReadNode);
+  for (int x = path; x >= 0 && (nt_is_const_ref_kind(nt_kind(nt, x)));
        x = nt_kind(nt, x) == NK_ConstantPathNode ? nt_ref(nt, x, "parent") : -1)
     lr_place(r, x, &q);
 }
@@ -13245,7 +13244,7 @@ int elab_header_entity(Compiler *c, int node, const ElabPos *pos) {
      it next, for the lookup of its parent */
   lr_fit(r, nt->count);
   ElabPos q = elab_child(c, node, cp, pos);
-  for (int x = cp; x >= 0 && (nt_kind(nt, x) == NK_ConstantPathNode || nt_kind(nt, x) == NK_ConstantReadNode);
+  for (int x = cp; x >= 0 && (nt_is_const_ref_kind(nt_kind(nt, x)));
        x = nt_kind(nt, x) == NK_ConstantPathNode ? nt_ref(nt, x, "parent") : -1)
     lr_place(r, x, &q);
   LrHeader *h = lr_header(r, node, 1);
@@ -13293,7 +13292,7 @@ void elab_builder_entity(Compiler *c, int node, const ElabPos *pos) {
     if (par >= 0) {
       lr_fit(r, nt->count);
       ElabPos q = elab_child(c, node, t, pos);
-      for (int x = par; x >= 0 && (nt_kind(nt, x) == NK_ConstantPathNode || nt_kind(nt, x) == NK_ConstantReadNode);
+      for (int x = par; x >= 0 && (nt_is_const_ref_kind(nt_kind(nt, x)));
            x = nt_kind(nt, x) == NK_ConstantPathNode ? nt_ref(nt, x, "parent") : -1)
         lr_place(r, x, &q);
     }
@@ -13338,7 +13337,7 @@ void elab_header_opened(Compiler *c, int node, int cls, int made) {
   NodeKind fk = h->found >= 0 ? nt_kind(c->nt, h->found) : NK_NilNode;
   if (h->want == LR_LATER_ALIAS) { lr_family(r, "class header, alias written after it (until N2b)")->asked++; return; }
   if (h->want < 0 && h->want != LR_NEW && h->want != LR_BUILTIN) {
-    lr_family(r, h->found >= 0 && fk != NK_ClassNode && fk != NK_ModuleNode ? "class header, alias" : "class header, not known")->asked++;
+    lr_family(r, h->found >= 0 && !nt_is_class_or_mod_kind(fk) ? "class header, alias" : "class header, not known")->asked++;
     return;
   }
   LrCheck *f = lr_family(r, "class header entity");
@@ -13422,7 +13421,7 @@ static void lr_fire_inherited(Compiler *c, int node) {
   HostStep *h = elab_walk_host(c);
   int sc = class_def_super(nt, node);
   if (!h || sc < 0 || !class_def_is_class(nt, node) || !lr_named(c, "inherited") ||
-      (nt_kind(nt, sc) != NK_ConstantReadNode && nt_kind(nt, sc) != NK_ConstantPathNode))
+      (!nt_is_const_ref_kind(nt_kind(nt, sc))))
     return;
   /* the superclass reference stands at the header's point, which the walk
      places it at next */
@@ -13529,7 +13528,7 @@ static int lr_frame_const(Compiler *c, int def) {
   NodeTable *nt = (NodeTable *)c->nt;
   int cp = class_def_path(nt, def), r;
   if (class_def_builder(nt, def) < 0)
-    return nt_kind(nt, cp) == NK_ConstantReadNode || nt_kind(nt, cp) == NK_ConstantPathNode ? nt_clone_subtree(nt, cp) : -1;
+    return nt_is_const_ref_kind(nt_kind(nt, cp)) ? nt_clone_subtree(nt, cp) : -1;
   if (!class_def_bare_key(c, def)) return -1;
   r = lr_made(nt, def, "ConstantReadNode");
   nt_node_set_str(nt, r, "name", class_def_bare_key(c, def));
@@ -13552,7 +13551,7 @@ static int lr_hook_recv(Compiler *c, int frame) {
     int up = s && s->frame >= 0 ? c->lrec->st[s->frame].node : -1;
     recv = up >= 0 && class_def_opens_frame(nt, up) ? lr_frame_const(c, up) : -1;
   }
-  else if (nt_kind(nt, ex) == NK_ConstantReadNode || nt_kind(nt, ex) == NK_ConstantPathNode) recv = nt_clone_subtree(nt, ex);
+  else if (nt_is_const_ref_kind(nt_kind(nt, ex))) recv = nt_clone_subtree(nt, ex);
   return recv < 0 ? -2 : recv;
 }
 
@@ -13600,7 +13599,7 @@ static int lr_defines_const_missing(const NodeTable *nt, int id) {
 static int lr_const_root_undefined(const NodeTable *nt, int n) {
   while (n >= 0 && nt_kind(nt, n) == NK_ConstantPathNode && nt_ref(nt, n, "parent") >= 0) n = nt_ref(nt, n, "parent");
   NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NONE;
-  const char *nm = k == NK_ConstantReadNode || k == NK_ConstantPathNode ? nt_str(nt, n, "name") : NULL;
+  const char *nm = nt_is_const_ref_kind(k) ? nt_str(nt, n, "name") : NULL;
   if (!nm || is_builtin_class_name(nm) || is_builtin_module_const_name(nm)) return 0;
   for (int id = 0; id < nt->count; id++) {
     NodeKind ik = nt_kind(nt, id);
@@ -13868,7 +13867,7 @@ static int lr_hook_plain_extend(Compiler *c, int s, const char *param, int cls, 
 static void lr_hook_guard_fold_stmt(Compiler *c, int s, const char *param, int cls, LoadPoint p) {
   NodeTable *nt = (NodeTable *)c->nt;
   NodeKind k = nt_kind(nt, s);
-  if (k != NK_IfNode && k != NK_UnlessNode) return;
+  if (!nt_is_cond_kind(k)) return;
   int e = nt_ref(nt, s, "predicate");
   if (e < 0 || nt_kind(nt, e) != NK_CallNode || nt_ref(nt, e, "block") >= 0) return;
   const char *nm = nt_str(nt, e, "name");
@@ -14286,7 +14285,7 @@ void elab_prov_apply(Compiler *c) {
     if (k != NK_ClassNode && k != NK_ModuleNode && k != NK_ConstantWriteNode && k != NK_ConstantPathWriteNode) continue;
     int ci = elab_header_class(c, id, NULL, NULL);
     if (ci < 0 || ci >= c->nclasses || !qcls[ci] || !c->classes[ci].name) continue;
-    int np = k == NK_ClassNode || k == NK_ModuleNode ? nt_ref(nt, id, "constant_path")
+    int np = nt_is_class_or_mod_kind(k) ? nt_ref(nt, id, "constant_path")
            : k == NK_ConstantPathWriteNode ? nt_ref(nt, id, "target") : id;
     if (np >= 0 && !sp_streq(nt_str(nt, np, "qc_name") ? nt_str(nt, np, "qc_name") : "", c->classes[ci].name))
       nt_node_set_str(nt, np, "qc_name", c->classes[ci].name);
@@ -14353,7 +14352,7 @@ int elab_rec_open(Compiler *c, int node, int cp, const char *cname, const char *
        nesting mark the walk strips */
     int path = cp >= 0 && (nt_kind(c->nt, cp) == NK_ConstantPathNode || nt_kind(c->nt, cp) == NK_ConstantPathTargetNode);
     int par = path ? nt_ref(c->nt, cp, "parent") : -1;
-    if (par >= 0 && (nt_kind(c->nt, par) == NK_ConstantReadNode || nt_kind(c->nt, par) == NK_ConstantPathNode)) {
+    if (par >= 0 && (nt_is_const_ref_kind(nt_kind(c->nt, par)))) {
       header_parent_encloses(c, par, ci, cname, qrn != NULL);
     }
     /* `class ::B` (`::B = Class.new do ... end`) names B at the top level
@@ -14551,7 +14550,7 @@ void elab_note_spliced_const_write(Compiler *c, int node) {
 static int lr_write_path(const NodeTable *nt, int w) {
   NodeKind k = nt_kind(nt, w);
   int p = k == NK_ConstantPathTargetNode ? w
-        : k == NK_ClassNode || k == NK_ModuleNode ? nt_ref(nt, w, "constant_path")
+        : nt_is_class_or_mod_kind(k) ? nt_ref(nt, w, "constant_path")
         : k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode ||
           k == NK_ConstantPathOperatorWriteNode ? nt_ref(nt, w, "target") : -1;
   return p >= 0 && (p == w || nt_kind(nt, p) == NK_ConstantPathNode) ? p : -1;
@@ -14562,7 +14561,7 @@ static int lr_write_path(const NodeTable *nt, int w) {
    header gives (`O = Object; class O`) */
 static int lr_may_name_object(const LoadRecord *r, const NodeTable *nt, int cp) {
   NodeKind k = cp >= 0 ? nt_kind(nt, cp) : NK_NONE;
-  const char *leaf = k == NK_ConstantReadNode || k == NK_ConstantPathNode ? lr_written_name(nt, cp) : NULL;
+  const char *leaf = nt_is_const_ref_kind(k) ? lr_written_name(nt, cp) : NULL;
   return !leaf || is_object_class_name(leaf) || lr_srcw_next(r, nt, leaf, -1, 1) >= 0;
 }
 
@@ -14609,7 +14608,7 @@ static int lr_src_opaque(const LoadRecord *r, const NodeTable *nt, const char *n
       if (!ac) continue;
     }
     NodeKind vk = v >= 0 ? nt_kind(nt, v) : NK_NONE;
-    if (vk != NK_ConstantReadNode && vk != NK_ConstantPathNode) return 1;
+    if (!nt_is_const_ref_kind(vk)) return 1;
     /* (a value spelled with the name itself, `CipherError =
        ::OpenSSL::Cipher::CipherError`, names one of the writes asked here) */
     const char *vn = nt_str(nt, v, "name");
@@ -14679,7 +14678,7 @@ static void lr_final_index(Compiler *c) {
   for (int i = 0; i < r->nsrcw; i++) {
     struct LrFinal *f = lr_final(r, r->srcw[i].name, 1);
     NodeKind wk = nt_kind(nt, r->srcw[i].node);
-    if (wk == NK_ClassNode || wk == NK_ModuleNode) f->headers++;
+    if (nt_is_class_or_mod_kind(wk)) f->headers++;
     else f->writes++;
     const char *now = lr_const_written(nt, r->srcw[i].node);
     if (!now || !sp_streq(now, r->srcw[i].name)) f->unseen = 1;
@@ -14760,7 +14759,7 @@ static int lr_builtin_consts(Compiler *c, int cls) {
     LrClass *kc = lr_class(c->lrec, k);
     if (kc && kc->has_sup && lr_later(c, &kc->sup, kc->sup_ref) < 0) {
       NodeKind sk = nt_kind(c->nt, kc->sup_ref);
-      return !((sk == NK_ConstantReadNode || sk == NK_ConstantPathNode) &&
+      return !((nt_is_const_ref_kind(sk)) &&
                is_constless_builtin_name(lr_written_name(c->nt, kc->sup_ref)));
     }
     k = lr_super(c, k);
@@ -14778,7 +14777,7 @@ static int lr_ref_at(Compiler *c, int ref, int site, int *cls, const char **miss
   const NodeTable *nt = c->nt;
   LoadRecord *r = c->lrec;
   NodeKind k = ref >= 0 ? nt_kind(nt, ref) : NK_NilNode;
-  const char *nm = k == NK_ConstantReadNode || k == NK_ConstantPathNode ? lr_written_name(nt, ref) : NULL;
+  const char *nm = nt_is_const_ref_kind(k) ? lr_written_name(nt, ref) : NULL;
   LoadPoint p = elab_point_of(c, site);
   int e = site >= 0 && site < r->n ? r->at[site] : -1, in = LR_MAIN, o, scoped = 0;
   const LrDef *d = NULL;
@@ -14788,7 +14787,7 @@ static int lr_ref_at(Compiler *c, int ref, int site, int *cls, const char **miss
     /* a lexical scope that is a builtin's reopening holds its constants */
     for (int g = r->st[e].frame; g >= 0; g = r->st[g].frame) {
       NodeKind gk = nt_kind(nt, r->st[g].node);
-      if (gk != NK_ClassNode && gk != NK_ModuleNode) continue;
+      if (!nt_is_class_or_mod_kind(gk)) continue;
       int ci = elab_header_class(c, r->st[g].node, NULL, NULL);
       if (in == LR_MAIN) in = ci;
       if (ci < 0 || lr_builtin_consts(c, ci)) return ELAB_UNKNOWN;
@@ -15491,7 +15490,7 @@ int elab_defines(Compiler *c, int cls, const char *name) {
 int elab_mixin_module(Compiler *c, const LrMixin *m) {
   if (m->mod >= 0) return m->mod;
   NodeKind k = m->ref >= 0 ? nt_kind(c->nt, m->ref) : NK_NilNode;
-  int mod = k == NK_ConstantReadNode || k == NK_ConstantPathNode ? elab_module_named(c, key_name(c, m->ref)) : -1;
+  int mod = nt_is_const_ref_kind(k) ? elab_module_named(c, key_name(c, m->ref)) : -1;
   return const_path_builtin_other(c, m->ref, mod) ? -1 : mod;
 }
 
@@ -16024,7 +16023,7 @@ int host_prewalk_shape_at(NodeTable *nt, const int *ids, int n, int flags) {
       if (is_ffi_decl_name(nm) || (is_mixin_call(nm) && !in_walk) ||
           is_const_query_name(nm) || is_instance_eval_family(nm) ||
           (!no_alias && is_alias_method_name(nm)) || is_method_defined_query(nm) ||
-          ((nt_kind(nt, rv) == NK_ConstantReadNode || nt_kind(nt, rv) == NK_ConstantPathNode) &&
+          ((nt_is_const_ref_kind(nt_kind(nt, rv))) &&
            is_class_builder(nt_str(nt, rv, "name"), nm)))
         hit = id;
       break;
@@ -16388,7 +16387,7 @@ int elab_autoload_read(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (!c->nautoloads) return 0;
   NodeKind k = nt_kind(nt, id);
-  if (k != NK_ConstantReadNode && k != NK_ConstantPathNode) return 0;
+  if (!nt_is_const_ref_kind(k)) return 0;
   const char *name = lr_written_name(nt, id);
   LoadPoint p = elab_point_from(c, id), at = elab_point_of(c, id);
   int par = k == NK_ConstantPathNode ? nt_ref(nt, id, "parent") : -1;
@@ -16504,7 +16503,7 @@ static void lr_owner_path(Compiler *c, int owner, char *buf, size_t n) {
 
 static int lr_write_is_class(Compiler *c, int node) {
   NodeKind k = nt_kind(c->nt, node);
-  return k == NK_ClassNode || k == NK_ModuleNode || class_def_builder(c->nt, node) >= 0 || class_def_record(c->nt, node) >= 0;
+  return nt_is_class_or_mod_kind(k) || class_def_builder(c->nt, node) >= 0 || class_def_record(c->nt, node) >= 0;
 }
 
 /* The node whose name a write's key goes on: a path write's target */
@@ -16564,7 +16563,7 @@ static int lr_class_by_written_path_at(Compiler *c, ElabNames *nx, int p, int re
   int n = 0;
   for (int q = p; q >= 0 && n < QC_MAXDEPTH + 2; q = nt_kind(nt, q) == NK_ConstantPathNode ? nt_ref(nt, q, "parent") : -1) {
     NodeKind k = nt_kind(nt, q);
-    if (k != NK_ConstantPathNode && k != NK_ConstantReadNode) return LR_UNKNOWN_CLASS;
+    if (!nt_is_const_ref_kind(k)) return LR_UNKNOWN_CLASS;
     const char *w = lr_written_name(nt, q);
     if (!w) return LR_UNKNOWN_CLASS;
     snprintf(seg[n++], sizeof seg[0], "%s", w);
@@ -16577,7 +16576,7 @@ static int lr_class_by_written_path_at(Compiler *c, ElabNames *nx, int p, int re
   int e = read >= 0 && read < r->n ? r->at[read] : -1;
   for (int g = e >= 0 ? r->st[e].frame : -1; g >= 0 && n > 1; g = r->st[g].frame) {
     NodeKind gk = nt_kind(nt, r->st[g].node);
-    if (gk != NK_ClassNode && gk != NK_ModuleNode) continue;
+    if (!nt_is_class_or_mod_kind(gk)) continue;
     int ci = elab_header_class(c, r->st[g].node, NULL, NULL);
     const char *cn = ci >= 0 ? class_ruby_name(c, ci) : NULL;
     if (!cn) continue;
@@ -16624,7 +16623,7 @@ static const LrHist *lr_const_cand(Compiler *c, ElabNames *nx, int node, const c
         if (owner && (h = lr_hist(r, LR_KEY_CONST, owner, name, 0)) && h->n) return h;
         continue;
       }
-      if (k != NK_ClassNode && k != NK_ModuleNode) continue;
+      if (!nt_is_class_or_mod_kind(k)) continue;
       int ci = elab_header_class(c, r->st[g].node, NULL, NULL);
       if (ci < 0) return NULL;
       if (first == LR_MAIN) first = ci;
@@ -16747,12 +16746,12 @@ void elab_const_keys(Compiler *c) {
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
     if (k == NK_ConstantPathNode) { int pa = nt_ref(nt, id, "parent"); if (pa >= 0) skip[pa] = 1; }
-    else if (k == NK_ClassNode || k == NK_ModuleNode) { int cp = nt_ref(nt, id, "constant_path"); if (cp >= 0) skip[cp] = 1; }
+    else if (nt_is_class_or_mod_kind(k)) { int cp = nt_ref(nt, id, "constant_path"); if (cp >= 0) skip[cp] = 1; }
     else if (lr_key_node(nt, id) >= 0 && lr_key_node(nt, id) != id) skip[lr_key_node(nt, id)] = 1;
   }
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
-    if ((k != NK_ConstantReadNode && k != NK_ConstantPathNode) || skip[id]) continue;
+    if ((!nt_is_const_ref_kind(k)) || skip[id]) continue;
     if (id >= r->n || r->at[id] < 0) continue;   /* (no point: the name as written) */
     const LrDef *d = NULL;
     const char *nm = lr_written_name(nt, id);

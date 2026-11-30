@@ -481,7 +481,7 @@ static void order_tree_mark(const Compiler *c, OrderFacts *f) {
     while (sp > 0) {
       int p = stack[--sp];
       NodeKind pk = nt_kind(nt, p);
-      unsigned char blk = pk == NK_BlockNode || pk == NK_LambdaNode ? 1 : pk == NK_DefNode ? 0 : f->inblk[p];
+      unsigned char blk = nt_is_block_kind(pk) ? 1 : pk == NK_DefNode ? 0 : f->inblk[p];
       int nr = nt_num_refs(nt, p);
       for (int i = 0; i < nr; i++) {
         int ch = nt_ref_at(nt, p, i);

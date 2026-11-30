@@ -4594,10 +4594,12 @@ int ie_poly_self_classes(Compiler *c, int call, const char *name, int body, int 
   if (nn == 64) return 0;
   int ask[64], nask = 0;
   for (int i = 0; i < nn; i++) {
-    /* (a top-level def answers the call, or main's own method does where the call runs on main: either way the name
-       tells nothing of the receiver's class) */
+    /* (a top-level def or a module the top level includes answers the call, or main's own method does where the call
+       runs on main: either way the name tells nothing of the receiver's class) */
     MethodLookup tl = { .def_class = -1 };
-    if (call_target(c, nodes[i], -1, names[i], CT_TOP, &tl) >= 0 || tl.kind == ML_SINGLETON || tl.kind == ML_OBJECT) continue;
+    if (call_target(c, nodes[i], -1, names[i], CT_TOP, &tl) >= 0 || tl.kind == ML_SINGLETON || tl.kind == ML_OBJECT ||
+        comp_object_include_method(c, names[i]) >= 0)
+      continue;
     for (int k = 0; k < c->nclasses; k++) {
       if (ie_poly_class_ok(c, k) && call_answers(c, nodes[i], k, names[i], 0, NULL)) { ask[nask++] = i; break; }
     }
@@ -4644,6 +4646,14 @@ static int ie_poly_mark(Compiler *c, int id, TyKind rt) {
      takes the non-object arm, and the classes are then a guess. Else self is
      still rebound, to each class or none. */
   return n == 1 && !poly_recv_builtin(c, id) ? k[0] : -2 - id;
+}
+/* The class an instance_eval/exec call's block runs on, for a receiver typed rt: its object's class, else the poly
+   receiver's (ie_poly_mark). A module's object names none: no value is an instance of a module, and the self of a
+   module's own method (a top-level include's, which main calls) is main or the caller's */
+static int ie_recv_mark(Compiler *c, int id, TyKind rt) {
+  if (!ty_is_object(rt)) return ie_poly_mark(c, id, rt);
+  int k = ty_object_class(rt);
+  return k >= 0 && k < c->nclasses && comp_class_is_module(c, &c->classes[k]) ? -1 : k;
 }
 
 /* In a call-site KeywordHashNode (`k: 9, j: 2`), the value node bound to the
@@ -6088,7 +6098,7 @@ void build_ie_map(Compiler *c) {
     }
     else {
       TyKind rt = infer_type(c, recv);
-      cls = ty_is_object(rt) ? ty_object_class(rt) : ie_poly_mark(c, id, rt);
+      cls = ie_recv_mark(c, id, rt);
       /* (`self.m { }` in a block the map runs on one class, its self typed boxed: that class's m forwards it) */
       if (cls == -1 && nt_kind(nt, recv) == NK_SelfNode && !ty_is_object(rt) && !is_instance_eval_family(nm) && ie_class_of(c, id) >= 0)
         cls = ie_fwd_resolve(c, ie_forward_target(c, id, ie_class_of(c, id), 0, nm, 1, &rb), blk, &rb);
@@ -55822,7 +55832,7 @@ static void an_phase_storage(Compiler *c) {
     int recv2 = nt_ref(c->nt, id, "receiver");
     if (blk2 < 0 || recv2 < 0) continue;
     TyKind rt2 = comp_ntype(c, recv2);
-    int cls2 = ty_is_object(rt2) ? ty_object_class(rt2) : ie_poly_mark(c, id, rt2);
+    int cls2 = ie_recv_mark(c, id, rt2);
     if (cls2 < 0) continue;
     int is_ie2 = is_instance_eval_family(nm2);
     if (is_ie2) {

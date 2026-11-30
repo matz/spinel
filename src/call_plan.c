@@ -6862,6 +6862,8 @@ static int ct_lookup(Compiler *c, int id, int cls, const char *name, unsigned *f
   /* (a module the top level includes brings its method into Object's chain: where the name has versions there, a
      top-level def after the include among them, the call's own point chooses, as a call on Object's does) */
   if (*flags & CT_INCLUDED) {
+    /* (a self whose chain does not reach Object, a blank slate's, has none of its mixins or main's) */
+    if (!cplan_bare_reaches_object(c, id)) return -1;
     int ext = 0, im = ct_main_mixin(c, id, name, &ext);
     int ob = comp_core_class(c, CORE_OBJECT);
     /* (where the fact does not answer, or the answer moves with when the body runs: the table's, as before) */
@@ -9477,7 +9479,7 @@ static BareArm bare_arm_lookup(Compiler *c, int id, int self) {
      class under BasicObject) has none of; main's singleton method (`def
      self.m` at the top level), which the top lookup falls to where it has no
      def, is main's own and answers no other self */
-  int blank = self >= 0 && class_is_blank_slate(c, self);
+  int blank = !cplan_self_reaches_object(c, self);
   /* (a send onto a blank slate without Kernel misses the send itself, whose raise names send or public_send:
      no reader renders that, so the answer is held) */
   if (blank && (pub || nt_str(nt, id, "send_blind")) && cplan_class_kernel(c, self) != KERN_HAS) { a.kind = BA_HELD; return a; }
@@ -9519,7 +9521,7 @@ static BareArm bare_arm_lookup(Compiler *c, int id, int self) {
   if (undef && !cplan_undef_before(c, id, self, nm)) { a.kind = BA_HELD; return a; }
   int row = !answers && !undef && (kern == KERN_LACKS ? basicobject_own_method(nm)
                          : self >= 0        ? mm_answers(c, id, self, nm)
-                         : cs >= 0          ? bop_class_answers(nm, argc, blk) || mm_object_answers(c, id, nm)
+                         : cs >= 0          ? bop_class_answers(nm, argc, blk) || mm_object_answers(c, id, nm, 1)
                                             : bop_find(BOP_KERNEL, nm, argc, blk) != NULL || builtin_object_method_known(nm) ||
                                                 is_kernel_module_function(nm) || kernel_private_method(nm));
   if (row && (!pub || (a.priv = (unsigned char)bare_pub_vis(c, id, ci, cs >= 0, nm, -1, 0)) == SP_VIS_PUBLIC)) {
@@ -9620,6 +9622,19 @@ int cplan_bare_selves(Compiler *c, int id, int *out, int cap) {
   /* (a module's class method runs on the module alone; its instance method extended into an object, on that object) */
   if (s->is_cmethod && comp_class_is_module(c, &c->classes[s->class_id])) return -1;
   return bare_selves_of(c, s->class_id, s->is_cmethod, out, cap);
+}
+/* See call_plan.h. */
+int cplan_self_reaches_object(Compiler *c, int self) {
+  return self < 0 || self >= c->nclasses || !class_is_blank_slate(c, self);
+}
+/* See call_plan.h. */
+int cplan_bare_reaches_object(Compiler *c, int id) {
+  if (id < 0) return 1;
+  int sel[64], n = cplan_bare_selves(c, id, sel, 64);
+  if (n < 0) return cplan_self_reaches_object(c, cplan_bare_self_at(c, id, ie_block_self_class_of(c, id), -1));
+  for (int j = 0; j < n; j++)
+    if (!cplan_self_reaches_object(c, sel[j])) return 0;
+  return 1;
 }
 /* (a public_send's raise for a private method that the runtime's
    NoMethodError text names private, a Kernel function's (sp_nomethod_msg):

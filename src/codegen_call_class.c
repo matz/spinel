@@ -6175,10 +6175,15 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
   return 0;
 }
 
-/* The self of the call id runs in, boxed: the class a class body's or a class method's self is, main at the top
-   level (and in a top-level def, which runs on main here), else the instance of the method's class, as the
-   method holds it (a builtin's reopening included: emit_reopen_self_boxed) */
+/* The self of the call id runs in, boxed: an instance_eval arm's receiver, of a program class; the class a class
+   body's or a class method's self is, main at the top level (and in a top-level def, which runs on main here), else
+   the instance of the method's class, as the method holds it (a builtin's reopening included:
+   emit_reopen_self_boxed) */
 void emit_call_self_boxed(Compiler *c, int id, Buf *b) {
+  if (g_ie_class_id >= 0 && g_self && ie_arm_self_is_object(c)) {
+    emit_obj_self_box(c, g_ie_class_id, g_self, b);
+    return;
+  }
   const Scope *s = comp_scope_of(c, id);
   char cb[48];
   int body = self_class_body(c, id);
@@ -6189,6 +6194,13 @@ void emit_call_self_boxed(Compiler *c, int id, Buf *b) {
   else buf_puts(b, "sp_main_self()");
 }
 
+/* Is the instance_eval arm being made (g_ie_class_id) one of a program
+   class's objects, which self holds as their pointer: no builtin class's,
+   nor a reopening's? */
+int ie_arm_self_is_object(Compiler *c) {
+  const char *n = g_ie_class_id >= 0 && g_ie_class_id < c->nclasses ? c->classes[g_ie_class_id].name : NULL;
+  return n && !comp_class_is_module(c, &c->classes[g_ie_class_id]) && !is_builtin_reopen(n) && builtin_class_id(n) == 0;
+}
 /* Does the receiver an instance_eval / instance_exec block runs on answer
    the bare call id of name? The block's self is that receiver, so the
    class method the block is written in does not answer it with a sibling
@@ -6548,16 +6560,13 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   }
   /* bare call to a module_function method made available via top-level include */
   if (recv < 0) {
-    /* Inside a class that includes the same module, the receiverless call is
-       that class's own transplanted copy -- with its own self and its own
-       inferred types. Taking the top-level copy here compiled `fill("=")` in
-       an instance method into the module's null-receiver function, whose
-       return type the class copy does not share (#3795). */
-    { Scope *iencl = comp_scope_of(c, id);
-      if (iencl && iencl->class_id >= 0 && !iencl->is_cmethod &&
-          call_target(c, id, iencl->class_id, name, 0, NULL) >= 0)
-        goto skip_toplevel_include;
-    }
+    /* Where a self other than main has the name on its own chain (a class
+       that includes the same module holds its own transplanted copy, with its
+       own self and types; an instance_eval receiver's class its own method),
+       that answers ahead of Object's include: the owner's answer (#3795).
+       (Main's own chain is the mixins this arm binds.) */
+    { int bself = cplan_bare_self_at(c, id, g_ie_class_id, g_emitting_class_id);
+      if (bself != BARE_SELF_MAIN && cplan_bare_owned(c, id, bself)) goto skip_toplevel_include; }
     int imi = call_target(c, id, -1, name, CT_INCLUDED, NULL);
     if (imi >= 0) {
       Scope *ms = &c->scopes[imi];
@@ -7255,8 +7264,9 @@ int emit_call_implicit_self_arms(Compiler *c, int id, Buf *b, const NodeTable *n
          DateAndTime::Zones#in_time_zone, copied into Date and Time -- reaches
          it with self as the receiver, boxed the way the explicit `obj.m`
          fallback boxes its receiver. Only inlining served it before; the
-         method body itself raised NoMethodError. */
-      if (mi < 0 && !self->is_cmethod && nt_ref(nt, id, "block") < 0 && g_self) {
+         method body itself raised NoMethodError. (Not a self whose chain
+         does not reach Object, a blank slate's: cplan_self_reaches_object.) */
+      if (mi < 0 && !self->is_cmethod && nt_ref(nt, id, "block") < 0 && g_self && cplan_self_reaches_object(c, dispatch_cid)) {
         int oc = comp_core_class(c, CORE_OBJECT);
         int omi = oc >= 0 && oc != dispatch_cid ? call_target(c, id, oc, name, 0, NULL) : -1;
         if (omi >= 0) {

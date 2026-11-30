@@ -1920,6 +1920,15 @@ BareArm cplan_bare_arm(Compiler *c, int id, int self);
    than cap). Readers narrow the set (a copy emitted per includer, a typed
    receiver), never widen it. */
 int cplan_bare_selves(Compiler *c, int id, int *out, int cap);
+/* Does self's chain reach Object, whose methods, top-level defs and the
+   modules the top level includes every object of the program answers? Not a
+   class under BasicObject's (a blank slate); main, a class itself and a self
+   no code names (BARE_SELF_ANY) do. */
+int cplan_self_reaches_object(Compiler *c, int self);
+/* ...for every self bare call id runs on (cplan_bare_selves, an instance_eval
+   block's receiver included as inference types it; where the tree lists none,
+   the one self the code names, cplan_bare_self_at). 1 for no call. */
+int cplan_bare_reaches_object(Compiler *c, int id);
 /* Does bare call id raise on every self the tree lists for it: no method,
    row or method_missing answers any of them (BA_RAISE, a public_send's
    private-method raise among them where the raise renders it)? */

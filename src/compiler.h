@@ -2389,7 +2389,8 @@ TyKind dispatch_ret_over(Compiler *c, int cid, const char *name, int cmeth, int 
 int    comp_ffi_const_at(Compiler *c, int node, int *out);
 int    comp_included_method_index(Compiler *c, const char *name, int call_id);
 /* The method of name that a module the top level includes holds (Object's include, not main's extend): one
-   every object's chain reaches after Object's own methods; -1 where none does */
+   every object's chain reaches after Object's own methods, as the copy Object holds where it has one (which
+   takes its self boxed, repr_self_boxed); -1 where none does */
 int    comp_object_include_method(Compiler *c, const char *name);
 int    class_is_blank_slate(Compiler *c, int ci);   /* explicit `< BasicObject` descent */
 int    comp_toplevel_mod_defines(Compiler *c, int id, const char *name, int extend);

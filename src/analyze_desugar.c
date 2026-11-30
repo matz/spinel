@@ -30190,10 +30190,12 @@ int desugar_user_send_others(Compiler *c) {
 int object_instance_method_name(const char *n);
 int builtin_object_method_known(const char *m);
 /* Does every object answer nm without method_missing: a top-level def
-   (Object's, answered ahead of method_missing), Object's or Kernel's
-   method? The part of mm_answers that asks nothing of the class. */
-int mm_object_answers(Compiler *c, int id, const char *nm) {
-  if (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) return 1;
+   (Object's, answered ahead of method_missing) or a module the top level
+   includes, where reaches says the objects asked about have Object on their
+   chain (cplan_self_reaches_object), else Object's or Kernel's method? The
+   part of mm_answers that asks nothing else of the class. */
+int mm_object_answers(Compiler *c, int id, const char *nm, int reaches) {
+  if (reaches && (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0 || comp_object_include_method(c, nm) >= 0)) return 1;
   for (int i = 0; object_methods[i]; i++) if (sp_streq(nm, object_methods[i])) return 1;
   return object_instance_method_name(nm) || builtin_object_method_known(nm) || is_kernel_module_function(nm);
 }
@@ -30241,7 +30243,7 @@ int mm_answers(Compiler *c, int id, int k, const char *nm) {
   /* (an Object method the class makes private or protected, `private :to_s`, answers no public_send or call on
      another receiver: method_missing does) */
   if (vis != SP_VIS_PUBLIC) return 0;
-  return mm_object_answers(c, id, nm);
+  return mm_object_answers(c, id, nm, cplan_self_reaches_object(c, k));
 }
 int mm_builtin_above_answers(Compiler *c, int id, int k, const char *nm) {
   (void)id;
@@ -30941,6 +30943,17 @@ int desugar_self_kernel_call(Compiler *c) {
   }
   return changed;
 }
+/* Does every object call id can run on reach Object (cplan_self_reaches_object): a bare call's selves
+   (cplan_bare_reaches_object), else each class its receiver can be, where the facts bound them */
+static int mm_site_reaches_object(Compiler *c, int id) {
+  int r = nt_ref(c->nt, id, "receiver");
+  if (r < 0 || nt_kind(c->nt, r) == NK_SelfNode) return cplan_bare_reaches_object(c, id);
+  const ClsSet *set = cls_fact_node(c, r);
+  if (!set || set->all) return 1;
+  for (int k = cls_set_next(set, -1); k >= 0; k = cls_set_next(set, k))
+    if (!cplan_self_reaches_object(c, k)) return 0;
+  return 1;
+}
 int desugar_missing_method_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!c->cls_fact) return 0;
@@ -30980,7 +30993,9 @@ int desugar_missing_method_calls(Compiler *c) {
        so there is nothing to split. Asked once here: asked of each class in
        turn below (mm_answers), after that class's own lookup, it was a fifth
        of a large application's fixpoint in call_target. */
-    int object_answers = mm_object_answers(c, id, nm);
+    /* (Object's methods count where every self the call can run on, or every class its receiver can be, has Object on
+       its chain: else the classes are asked one by one below) */
+    int object_answers = mm_object_answers(c, id, nm, mm_site_reaches_object(c, id));
     /* (unless a class may make the name private or protected and the call is a public_send or on another receiver:
        method_missing takes such a call) */
     if (object_answers && (nt_str(nt, id, "vis_enforce") || (r >= 0 && nt_kind(nt, r) != NK_SelfNode)) &&

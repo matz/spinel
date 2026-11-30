@@ -172,7 +172,7 @@ int object_instance_method_name(const char *n);        /* analyze_desugar.c: one
    method_missing, for the call's form? */
 int mm_answers(Compiler *c, int id, int k, const char *nm);
 /* ...the part of it every object has: a top-level def, Object's or Kernel's method */
-int mm_object_answers(Compiler *c, int id, const char *nm);
+int mm_object_answers(Compiler *c, int id, const char *nm, int reaches);
 /* ...the part of it a builtin class above k's chain answers (String#length for a String subclass) */
 int mm_builtin_above_answers(Compiler *c, int id, int k, const char *nm);
 /* the program's method_missing class k falls to that the split can call, or -1 */

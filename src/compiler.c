@@ -6026,14 +6026,11 @@ int comp_included_method_index(Compiler *c, const char *name, int call_id) {
 }
 static int comp_included_method_index_1(Compiler *c, const char *name, int call_id) {
   if (!name) return -1;
-  int main_self = 1;
-  if (call_id >= 0) {
-    Scope *cs = comp_scope_of(c, call_id);
-    if (cs && cs->class_id >= 0 && !cs->is_cmethod &&
-        class_is_blank_slate(c, cs->class_id)) return -1;
-    main_self = self_is_main(c, call_id);
-  }
-  int site = main_self ? main_call_site(c, call_id) : 1;
+  /* (a self whose chain does not reach Object, a blank slate's, is the asker's: ct_lookup) */
+  int main_self = call_id < 0 || self_is_main(c, call_id);
+  /* (any other self reaches Object's includes, as the copy Object holds where it has one) */
+  if (!main_self) return comp_object_include_method(c, name);
+  int site = main_call_site(c, call_id);
   /* a `class << self` body's self is main's singleton class: an Object,
      which has the includes, and not main, which has the extends */
   if (site == 2) main_self = 0;
@@ -6055,10 +6052,13 @@ static int comp_included_method_index_1(Compiler *c, const char *name, int call_
 /* See compiler.h. */
 int comp_object_include_method(Compiler *c, const char *name) {
   if (!name) return -1;
+  int oc = comp_core_class(c, CORE_OBJECT), om = oc >= 0 ? call_target(c, -1, oc, name, 0, NULL) : -1;
   for (int k = c->ntoplevel_includes - 1; k >= 0; k--) {
     if (c->toplevel_extends[k]) continue;
     int mi = toplevel_mod_method(c, k, name, 0);
-    if (mi >= 0) return mi;
+    if (mi < 0) continue;
+    /* (the copy of it Object holds, which runs with the caller's self, where Object has one) */
+    return om >= 0 && c->scopes[om].class_id == oc && c->scopes[om].is_include_copy && c->scopes[om].def_node == c->scopes[mi].def_node ? om : mi;
   }
   return -1;
 }

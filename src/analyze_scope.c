@@ -12191,13 +12191,15 @@ int infer_cvar_types(Compiler *c, int nil_only) {
               comp_kind_first(c, NK_ClassVariableAndWriteNode) >= 0 ||
               comp_kind_first(c, NK_ClassVariableOperatorWriteNode) >= 0;
   int has_t = comp_kind_first(c, NK_ClassVariableTargetNode) >= 0;
-  if (!has_w && !has_t) return 0;
+  int cvset_first = an_calls_named_first(c, "class_variable_set");
+  if (!has_w && !has_t && cvset_first < 0) { c->cvar_set_unplaced = 0; return 0; }
   int changed = 0;
   /* Pass 1: class body-level writes (comp_scope_of returns scope 0, class_id=-1,
      so walk each class's def_node body), registered on the class they are
      looked up from (holder_cvar_class_in_body): the body's own, except in
      the anonymous class header a builder's block is rewritten to, whose
      variables are the enclosing class's. */
+  if (has_w || has_t)
   for (int ci = 0; ci < c->nclasses; ci++) {
     int body = nt_ref(nt, c->classes[ci].def_node, "body");
     int n = 0;
@@ -12268,6 +12270,7 @@ int infer_cvar_types(Compiler *c, int nil_only) {
   /* Pass 2b: every class-body-level write -- one nested in begin/rescue or
      an if (Pass 1 sees only a body's direct statements), and one in a
      reopening of the class rather than the body that defined it. */
+  if (has_w)
   for (int id = 0; id < nt->count; id++) {
     if (!is_cvar_write_kind(nt_kind(nt, id)) || store_unchanged(c, id)) continue;
     Scope *s = comp_scope_of(c, id);
@@ -12283,8 +12286,8 @@ int infer_cvar_types(Compiler *c, int nil_only) {
      desugar may give a bare one its class's constant in a later round. One
      whose literal name is no class variable's raises and declares nothing. */
   c->cvar_set_unplaced = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *nm = nt_str(nt, id, "name");
+  for (int id = cvset_first; id >= 0; id = an_calls_named_next(id)) {
+    const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
     if (!is_cvar_set_name(nm)) continue;
     int recv = nt_ref(nt, id, "receiver");
     int cci = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? const_node_class_index(c, recv) : -1;
@@ -12312,6 +12315,7 @@ int infer_cvar_types(Compiler *c, int nil_only) {
   /* Pass 3: top-level writes (class_id == -1 in scope 0, and not inside any
      class body), and those of a builder's block at the top level, whose
      cref is main's -- use Toplevel pseudo-class. */
+  if (has_w)
   for (int id = 0; id < nt->count; id++) {
     if (!is_cvar_write_kind(nt_kind(nt, id)) || store_unchanged(c, id)) continue;
     if (!nt_str(nt, id, "name")) continue;

@@ -12,6 +12,9 @@
 
 #define SP_RUBY_VERSION "4.0.10"
 
+/* The item projection in the compiler's Enumerable definition. */
+int an_builtin_enum_item_call(const NodeTable *nt, int id);
+
 /* Whether a boxed ivar setter's receiver can hold class k; an unproved
    receiver conservatively reaches every class. Shared by layout/emission. */
 int poly_ivar_set_reaches(Compiler *c, int call, int k);

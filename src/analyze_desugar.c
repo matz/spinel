@@ -19131,6 +19131,12 @@ static int bi_top_def_named(const NodeTable *nt, const char *nm) {
         sp_streq(nt_str(nt, id, "name"), nm) && def_at_top_level(nt, nt->count, id)) return 1;
   return 0;
 }
+
+int an_builtin_enum_item_call(const NodeTable *nt, int id) {
+  return nt_int(nt, id, "node_bi", 0) && nt_ref(nt, id, "receiver") < 0 &&
+         is_enum_item_helper(nt_str(nt, id, "name"));
+}
+
 static int bi_keeps_receiverless(const NodeTable *nt, BiRoots *br, const char *cls, int own, const char *nm) {
   if (is_enum_helper_name(nm)) return 1;
   /* In a copy of the program's own method, a top-level def answers a
@@ -19242,7 +19248,7 @@ static void bi_self_to_local(NodeTable *nt, BiRoots *br, int lo, int hi, const c
     }
     else if (kind == NK_CallNode && nt_ref(nt, id, "receiver") < 0) {
       const char *nm = nt_str(nt, id, "name");
-      if (!nm || bi_keeps_receiverless(nt, br, cls, own, nm)) continue;
+      if (!nm || an_builtin_enum_item_call(nt, id) || bi_keeps_receiverless(nt, br, cls, own, nm)) continue;
       if ((keep_all || (rebound && rebound[id - lo])) && object_public_method_name(nm)) continue;
       int rd = nt_new_node(nt, "LocalVariableReadNode"); if (rd < 0) break;
       nt_node_set_str(nt, rd, "name", "__self");

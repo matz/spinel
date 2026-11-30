@@ -3831,7 +3831,10 @@ sp_RbVal sp_poly_each_elem_slow(sp_RbVal a, sp_int i) {
   if (a.tag != SP_TAG_OBJ) return sp_box_nil();
   if (sp_enum_is_walker(a)) return sp_enum_walk_at(a, i);
   if (a.cls_id == SP_BUILTIN_OBJ_RANGE && a.v.p && ((sp_ObjRange *)a.v.p)->wbuf) return sp_orange_walk_at((sp_ObjRange *)a.v.p, i);
-  { sp_PolyArray *fi = sp_enum_finite_items(a); if (fi) return (i >= 0 && i < fi->len) ? fi->data[i] : sp_box_nil(); }
+  sp_PolyArray *items = sp_enum_finite_items(a);
+  if (items)
+    return i >= 0 && i < items->len
+           ? sp_enum_step_item(sp_poly_yields_pair(a), items->data[i]) : sp_box_nil();
   switch (a.cls_id) {
     case SP_BUILTIN_INT_ARRAY: case SP_BUILTIN_FLT_ARRAY:
     case SP_BUILTIN_STR_ARRAY: case SP_BUILTIN_POLY_ARRAY: case SP_BUILTIN_PTR_ARRAY:
@@ -10124,9 +10127,16 @@ sp_Enumerator *sp_Enumerator_new_from_rev(sp_RbVal arr) {
   return e;
 }
 
+sp_RbVal sp_yield_array_item(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_POLY_ARRAY && v.v.p)
+    return sp_box_poly_array(sp_PolyArray_dup(v.v.p));
+  return sp_yielded_packed(SP_PAIR_EACH, v)
+         ? sp_box_poly_array(sp_yielded_args(SP_PAIR_EACH, v)) : v;
+}
+
 sp_PolyArray *sp_Enumerator_to_a_yielded(sp_Enumerator *e, sp_bool as_args) {
   int pair = e ? e->yields_pair : 0;
-  sp_PolyArray *items = sp_Enumerator_to_a(e);
+  sp_PolyArray *items = sp_enum_to_a(e, TRUE);
   SP_GC_ROOT(items);
   if (!pair && !as_args) return items;
   for (sp_int i = 0; i < items->len; i++) {

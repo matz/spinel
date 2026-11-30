@@ -9558,38 +9558,6 @@ static int stmt_is_yielder_push(Compiler *c, int id, const char *yname) {
 }
 
 
-/* Does a generator body yield several values in one step -- `y.yield(a, b)`,
-   or a splatted `y.yield(*xs)` on its yielder `yname`? The
-   fiber packs such a step as an Array, which the enumerator must then mark
-   yields_pair so a `|*r|` block takes it spread and a `|x|` block its first. */
-static int gen_yields_multi(const Compiler *c, int id, const char *yname) {
-  const NodeTable *nt = c->nt;
-  if (id < 0 || !yname) return 0;
-  const char *ty = nt_type(nt, id);
-  NodeKind ty_k = nt_kind(nt, id);
-  if (!ty) return 0;
-  if (nt_is_scope_owner_kind(ty_k))
-    return 0;
-  /* a nested block or lambda whose own parameter is named like the yielder
-     yields to that parameter, not to this generator */
-  if ((nt_is_block_kind(ty_k)) &&
-      subtree_has_param_named_pub(c, nt_ref(nt, id, "parameters"), yname))
-    return 0;
-  if (ty_k == NK_CallNode) {
-    const char *nm = nt_str(nt, id, "name");
-    int rcv = nt_ref(nt, id, "receiver");
-    if (nm && sp_streq(nm, "yield") && rcv >= 0 &&
-        nt_kind(nt, rcv) == NK_LocalVariableReadNode &&
-        nt_str(nt, rcv, "name") && sp_streq(nt_str(nt, rcv, "name"), yname)) {
-      int ac; const int *av = nt_call_args(nt, id, &ac);
-      if (ac != 1) return 1;
-      if (ac == 1 && nt_kind(nt, av[0]) == NK_SplatNode) return 1;
-    }
-  }
-  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (gen_yields_multi(c, _ch, yname)) return 1; }
-  return 0;
-}
-
 void ahead_body_enter(Compiler *c) { c->ahead_bodies++; }
 void ahead_body_leave(Compiler *c) { c->ahead_bodies--; }
 
@@ -10360,7 +10328,6 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
      If there are captures, allocate a GC-managed capture struct, fill it,
      assign to fiber->user_data, then return the fiber.
      Without captures: just sp_Fiber_new(fname). */
-  int gen_multi = as_gen && gen_yields_multi(c, body, bp0);
   if (ncap > 0 || cap_self || cap_cls) {
     int tc = ++g_tmp;
     /* For a generator the fiber is created lazily by the enumerator, so only the
@@ -10424,9 +10391,9 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
     for (int i = 0; i < ncap; i++) free(cap_rn[i]);
     free(cap_rn);
     if (as_gen) {
-      buf_printf(b, "%ssp_Enumerator_new_gen(%s, _t%d, ", gen_multi ? "sp_enum_mark_pair(" : "", fname, tc);
+      buf_printf(b, "sp_enum_mark_pair(sp_Enumerator_new_gen(%s, _t%d, ", fname, tc);
       emit_enum_size_arg(c, size_node, b);
-      buf_puts(b, gen_multi ? "))" : ")");
+      buf_puts(b, "))");
     }
     else {
       emit_indent(g_pre, g_indent);
@@ -10435,9 +10402,9 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
     }
   }
   else if (as_gen) {
-    buf_printf(b, "%ssp_Enumerator_new_gen(%s, NULL, ", gen_multi ? "sp_enum_mark_pair(" : "", fname);
+    buf_printf(b, "sp_enum_mark_pair(sp_Enumerator_new_gen(%s, NULL, ", fname);
     emit_enum_size_arg(c, size_node, b);
-    buf_puts(b, gen_multi ? "))" : ")");
+    buf_puts(b, "))");
   }
   else {
     buf_printf(b, "sp_Fiber_new(%s)", fname);

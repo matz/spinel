@@ -9647,10 +9647,11 @@ int an_push_lifts_boxed(Compiler *c, int id) {
   return kinds;
 }
 
-/* The receiverless calls the Enumerator desugaring emits, each with one
-   argument: __enum_chain_of([*sources]) is Enumerator::Chain.new,
-   __enum_pairs an Enumerator, __enum_count_int the Integer a count converts to. */
-static int infer_enum_desugar_call(const char *name, int argc, TyKind *out) {
+/* The receiverless calls the Enumerator desugaring emits: __enum_chain_of
+   and __enum_pairs construct Enumerators, __enum_count_int converts a count,
+   and __enum_item projects a yielded step to a boxed Ruby item. */
+static int infer_enum_desugar_call(const NodeTable *nt, int id, const char *name, int argc, TyKind *out) {
+  if (argc == 2 && an_builtin_enum_item_call(nt, id)) { *out = TY_POLY; return 1; }
   if (argc != 1) return 0;
   if (sp_streq(name, "__enum_chain_of") || sp_streq(name, "__enum_pairs")) { *out = TY_ENUMERATOR; return 1; }
   if (sp_streq(name, "__enum_count_int")) { *out = TY_INT; return 1; }
@@ -10353,7 +10354,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
       (rt == TY_BOOL || rt == TY_NIL)) return an_planned_call_ret(c, id, TY_POLY);
   /* __enum_chain(arr): the desugared Enumerable#chain / Enumerator#+ (#2545) */
   if (recv < 0 && sp_streq(name, "__enum_chain") && argc == 1) return TY_ENUMERATOR;
-  { TyKind ed; if (recv < 0 && infer_enum_desugar_call(name, argc, &ed)) return ed; }
+  { TyKind ed; if (recv < 0 && infer_enum_desugar_call(nt, id, name, argc, &ed)) return ed; }
   /* Dir surface (#2823, #2828, #2830) */
   if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
       key_name(c, recv) && sp_streq(key_name(c, recv), "Dir") && (an_builtin_only || cplan_const_user(c, id, recv, 1).mi < 0)) {

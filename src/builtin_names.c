@@ -3477,6 +3477,7 @@ int is_refine_name(const char *n) { return n && sp_streq(n, "refine"); }
 int is_enum_helper_name(const char *n) {
   return n && (sp_streq(n, "__enum_pairs") || sp_streq(n, "__enum_count_int"));
 }
+int is_enum_item_helper(const char *n) { return n && sp_streq(n, "__enum_item"); }
 /* The calls by which a method body changes what the load record holds:
    ones that define, undefine or set methods, constants or variables, mix
    a module in or refine, load a file, or run code it cannot follow from

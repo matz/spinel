@@ -31312,19 +31312,8 @@ static int splat_nonlocal_string(Compiler *c, const int *av, int ac, int fs, int
           (ak != NK_InstanceVariableReadNode || !repr_of(c, av[k]).handle)) return av[k];
       continue;
     }
-    int x = nt_ref(nt, av[k], "expression"), lits[16], nl = 0;
-    if (x >= 0 && nt_kind(nt, x) == NK_ArrayNode) lits[nl++] = x;
-    else if (x >= 0 && nt_kind(nt, x) == NK_LocalVariableReadNode) {
-      const char *xn = nt_str(nt, x, "name");
-      Scope *xs = xn ? comp_scope_of(c, x) : NULL;
-      for (int w = xs ? comp_lvw_first_sc(c, (int)(xs - c->scopes), xn) : -1; w >= 0 && nl < 16;
-           w = comp_lvw_next_sc(c, w)) {
-        if (comp_scope_of(c, w) != xs || nt_kind(nt, w) != NK_LocalVariableWriteNode ||
-            !sp_streq(nt_str(nt, w, "name"), xn)) continue;
-        int wv = nt_ref(nt, w, "value");
-        if (wv >= 0 && nt_kind(nt, wv) == NK_ArrayNode) lits[nl++] = wv;
-      }
-    }
+    int x = nt_ref(nt, av[k], "expression"), lits[16];
+    int nl = comp_collect_array_lits(c, x, lits, 16, 0, NULL);
     for (int l = 0; l < nl; l++) {
       int en = 0; const int *ev = nt_arr(nt, lits[l], "elements", &en);
       int r = splat_nonlocal_string(c, ev, en, 0, depth + 1);
@@ -31421,18 +31410,8 @@ int splat_string_var(Compiler *c, const int *av, int ac, int *fs) {
     if (ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) break;
     if (ak == NK_SplatNode) {
       if (*fs < 0) *fs = k;
-      int x = nt_ref(nt, av[k], "expression"), lits[16], nl = 0;
-      if (x >= 0 && nt_kind(nt, x) == NK_ArrayNode) lits[nl++] = x;
-      else if (x >= 0 && nt_kind(nt, x) == NK_LocalVariableReadNode) {
-        const char *xn = nt_str(nt, x, "name");
-        Scope *xs = xn ? comp_scope_of(c, x) : NULL;
-        for (int w = xs ? comp_lvw_first_sc(c, (int)(xs - c->scopes), xn) : -1; w >= 0 && nl < 16;
-             w = comp_lvw_next_sc(c, w)) {
-          if (comp_scope_of(c, w) != xs || !nt_str(nt, w, "name") || !sp_streq(nt_str(nt, w, "name"), xn)) continue;
-          int wv = nt_kind(nt, w) == NK_LocalVariableWriteNode ? nt_ref(nt, w, "value") : -1;
-          if (wv >= 0 && nt_kind(nt, wv) == NK_ArrayNode) lits[nl++] = wv;
-        }
-      }
+      int x = nt_ref(nt, av[k], "expression"), lits[16];
+      int nl = comp_collect_array_lits(c, x, lits, 16, 0, NULL);
       for (int l = 0; l < nl; l++) {
         int en = 0; const int *ev = nt_arr(nt, lits[l], "elements", &en);
         for (int e = 0; e < en; e++) {

@@ -14121,6 +14121,37 @@ static int raise_kw_split_sym(NodeTable *nt, const char *v) {
   nt_node_set_str(nt, s, "value", v);
   return s;
 }
+static int raise_kw_clone_hash(NodeTable *nt, int id, int kh) {
+  int kn = 0; const int *ke = nt_arr(nt, kh, "elements", &kn);
+  int *kc = malloc(sizeof(int) * (kn > 0 ? kn : 1));
+  for (int j = 0; j < kn; j++) kc[j] = ke[j];
+  int hn = fwd_new_node_like(nt, id, "HashNode");
+  nt_node_set_arr(nt, hn, "elements", kc, kn);
+  free(kc);
+  return hn;
+}
+static int raise_kw_wrap_pair(NodeTable *nt, int id, int a, int b) {
+  int st = nt_new_node(nt, "StatementsNode"), body[2] = { a, b };
+  nt_node_set_arr(nt, st, "body", body, 2);
+  int par = fwd_new_node_like(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, par, "body", st);
+  return par;
+}
+static int raise_kw_finish(Compiler *c, NodeTable *nt, int id, int base, const int *stm, int ns) {
+  int ob = nt_new_node(nt, "StatementsNode");
+  nt_node_set_arr(nt, ob, "body", stm, ns);
+  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+  nt_node_reset(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", ob);
+  nt_node_set_int(nt, id, "node_line", line);
+  nt_node_set_int(nt, id, "node_file", file);
+  comp_grow_node_arrays(c);
+  for (int j = base; j < nt->count; j++) {
+    c->nscope[j] = c->nscope[id];
+    c->node_cbody[j] = c->node_cbody[id];
+  }
+  return 1;
+}
 /* `raise X, m, **h` (or `k => v` with k a variable, or `cause:` beside other
    keys): the raise becomes
      t = {**h}
@@ -14149,13 +14180,7 @@ static int raise_kw_split(Compiler *c, int id, const int *av, int npos) {
   }
   snprintf(th, sizeof th, "__rks_h%s", tag);
   snprintf(tc, sizeof tc, "__rks_c%s", tag);
-  int kn = 0; const int *ke = nt_arr(nt, kh, "elements", &kn);
-  int *kc = malloc(sizeof(int) * (kn > 0 ? kn : 1));
-  for (int j = 0; j < kn; j++) kc[j] = ke[j];
-  int hn = fwd_new_node_like(nt, id, "HashNode");
-  nt_node_set_arr(nt, hn, "elements", kc, kn);
-  free(kc);
-  stm[ns++] = rbt_var(c, nt, id, th, hn);
+  stm[ns++] = rbt_var(c, nt, id, th, raise_kw_clone_hash(nt, id, kh));
   NodeKind k0 = nt_kind(nt, pv[0]);
   int msg_lit = k0 == NK_StringNode || k0 == NK_InterpolatedStringNode;
   /* the cause arm */
@@ -14178,29 +14203,14 @@ static int raise_kw_split(Compiler *c, int id, const int *av, int npos) {
   }
   int ce = raise_kw_split_if(nt, fwd_new_call(nt, rbt_var(c, nt, id, th, -1), "empty?", -1),
                              raise_kw_split_raise(c, nt, id, pv, pnm, npos, th, 0, tc), left);
-  int cst = nt_new_node(nt, "StatementsNode"), cb[2] = { cw, ce };
-  nt_node_set_arr(nt, cst, "body", cb, 2);
-  int cpar = fwd_new_node_like(nt, id, "ParenthesesNode");
-  nt_node_set_ref(nt, cpar, "body", cst);
+  int cpar = raise_kw_wrap_pair(nt, id, cw, ce);
   /* no cause */
   int ne = raise_kw_split_if(nt, fwd_new_call(nt, rbt_var(c, nt, id, th, -1), "empty?", -1),
                              raise_kw_split_raise(c, nt, id, pv, pnm, npos, th, 0, NULL),
                              raise_kw_split_raise(c, nt, id, pv, pnm, npos, th, 1, NULL));
   int has = fwd_new_call(nt, rbt_var(c, nt, id, th, -1), "key?", raise_kw_split_sym(nt, "cause"));
   stm[ns++] = raise_kw_split_if(nt, has, cpar, ne);
-  int ob = nt_new_node(nt, "StatementsNode");
-  nt_node_set_arr(nt, ob, "body", stm, ns);
-  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
-  nt_node_reset(nt, id, "ParenthesesNode");
-  nt_node_set_ref(nt, id, "body", ob);
-  nt_node_set_int(nt, id, "node_line", line);
-  nt_node_set_int(nt, id, "node_file", file);
-  comp_grow_node_arrays(c);
-  for (int j = base; j < nt->count; j++) {
-    c->nscope[j] = c->nscope[id];
-    c->node_cbody[j] = c->node_cbody[id];
-  }
-  return 1;
+  return raise_kw_finish(c, nt, id, base, stm, ns);
 }
 /* `raise(**h)` (or `raise(cause: c)`, `raise(k => v)`): keywords and no
    positional operand. CRuby takes :cause out of the hash; a cause alone is
@@ -14219,14 +14229,8 @@ static int raise_kw_only(Compiler *c, int id, int kh) {
   const char *tag = comp_node_tag(c, id);
   char th[48];
   snprintf(th, sizeof th, "__rko_h%s", tag);
-  int kn = 0; const int *ke = nt_arr(nt, kh, "elements", &kn);
-  int *kc = malloc(sizeof(int) * (kn > 0 ? kn : 1));
-  for (int j = 0; j < kn; j++) kc[j] = ke[j];
-  int hn = fwd_new_node_like(nt, id, "HashNode");
-  nt_node_set_arr(nt, hn, "elements", kc, kn);
-  free(kc);
   int stm[2], ns = 0;
-  stm[ns++] = rbt_var(c, nt, id, th, hn);
+  stm[ns++] = rbt_var(c, nt, id, th, raise_kw_clone_hash(nt, id, kh));
   /* a raise named like id's on the hash temp, or on no operand */
   int bare = fwd_new_call(nt, -1, nt_str(nt, id, "name"), -1);
   fwd_copy_loc(nt, bare, id);
@@ -14250,29 +14254,14 @@ static int raise_kw_only(Compiler *c, int id, int kh) {
   int e1 = fwd_new_call(nt, rbt_var(c, nt, id, th, -1), "empty?", -1);
   nt_mark_builtin_call(nt, e1);
   int ce = raise_kw_split_if(nt, e1, ar, on_t);
-  int cst = nt_new_node(nt, "StatementsNode"), cb[2] = { del, ce };
-  nt_node_set_arr(nt, cst, "body", cb, 2);
-  int cpar = fwd_new_node_like(nt, id, "ParenthesesNode");
-  nt_node_set_ref(nt, cpar, "body", cst);
+  int cpar = raise_kw_wrap_pair(nt, id, del, ce);
   int e2 = fwd_new_call(nt, rbt_var(c, nt, id, th, -1), "empty?", -1);
   nt_mark_builtin_call(nt, e2);
   int ne = raise_kw_split_if(nt, e2, bare, on_t2);
   int has = fwd_new_call(nt, rbt_var(c, nt, id, th, -1), "key?", raise_kw_split_sym(nt, "cause"));
   nt_mark_builtin_call(nt, has);
   stm[ns++] = raise_kw_split_if(nt, has, cpar, ne);
-  int ob = nt_new_node(nt, "StatementsNode");
-  nt_node_set_arr(nt, ob, "body", stm, ns);
-  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
-  nt_node_reset(nt, id, "ParenthesesNode");
-  nt_node_set_ref(nt, id, "body", ob);
-  nt_node_set_int(nt, id, "node_line", line);
-  nt_node_set_int(nt, id, "node_file", file);
-  comp_grow_node_arrays(c);
-  for (int j = base; j < nt->count; j++) {
-    c->nscope[j] = c->nscope[id];
-    c->node_cbody[j] = c->node_cbody[id];
-  }
-  return 1;
+  return raise_kw_finish(c, nt, id, base, stm, ns);
 }
 int desugar_raise_own_exception(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;

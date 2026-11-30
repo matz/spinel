@@ -34612,13 +34612,23 @@ int desugar_index_assign_value(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
   int *parent = NULL;
+  /* Snapshot ascending `[]=` call ids before rewrites grow/edit nt. */
+  int ccap = 0, cn = 0, *cids = NULL;
+  for (int id = an_calls_named_first(c, "[]="); id >= 0; id = an_calls_named_next(id)) {
+    if (id >= n0) break;
+    if (nt_kind(nt, id) != NK_CallNode || !nt_attr_write(nt, id) || nt_safe_nav(nt, id)) continue;
+    if (cn == ccap) { ccap = ccap ? ccap * 2 : 32; cids = sp_xrealloc(cids, sizeof(int) * (size_t)ccap); }
+    cids[cn++] = id;
+  }
+  if (cn == 0) return 0;
   MtabMark mt_pass = mtab_mark(c);
-  for (int id = 0; id < n0; id++) {
+  for (int ci2 = 0; ci2 < cn; ci2++) {
+    int id = cids[ci2];
     mtab_pop(c, mt_pass);
     if (nt_kind(nt, id) != NK_CallNode || !nt_attr_write(nt, id) || nt_safe_nav(nt, id)) continue;
     mtab_push_in(c, id);   /* (what the call's name asks of the tables is the call's) */
     const char *nm = nt_str(nt, id, "name");
-    if (!nm || !sp_streq(nm, "[]=") || nt_ref(nt, id, "block") >= 0) continue;
+    if (!nm || !is_index_assign(nm) || nt_ref(nt, id, "block") >= 0) continue;
     int recv = nt_ref(nt, id, "receiver");
     int an; const int *av = nt_call_args(nt, id, &an);
     if (!av || an < 2) continue;
@@ -34723,6 +34733,7 @@ int desugar_index_assign_value(Compiler *c) {
   }
   mtab_pop(c, mt_pass);
   free(parent);
+  free(cids);
   return changed;
 }
 

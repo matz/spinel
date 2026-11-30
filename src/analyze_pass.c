@@ -12766,20 +12766,58 @@ static int widen_reaching_literals_poly(Compiler *c, int bexpr) {
 int bind_coerce_operator_params(Compiler *c) {
   const NodeTable *nt = c->nt;
   int changed = 0;
+  int has_cmp_cand = 0, has_coerce_def = 0;
+  static const char coerce_nm[] = "coerce";
+  const char *arith_ops[16]; int narith = 0;
+  const char *coerce_ops[16]; int ncoerce = 0;
   /* `coerce` is the numeric protocol's entry point, so its parameter holds a
-     value of whatever type the other operand had. Bind it poly for every
-     definition, not only the ones a `3 + obj` in this program reaches: with no
-     such call site the slot stayed unknown for the whole fixpoint and only a
-     late backstop lifted it to poly, too late for the factory it feeds (the
-     `Q.scalar(other)` -> `Q.new` chain then took an sp_Rational parameter and
-     the build failed). */
+     value of whatever type the other operand had. Also collect which `<=>`,
+     arithmetic-operator, and numeric-coerce-operator methods still have a
+     non-poly unseeded parameter so the call scans below visit only calls of
+     those active names (0 calls scanned once settled). */
   for (int s = 0; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
-    if (!sc->name || !sp_streq(sc->name, "coerce")) continue;
-    if (sc->class_id < 0 || sc->nparams < 1 || !sc->pnames[0]) continue;
-    LocalVar *cp = scope_local(sc, sc->pnames[0]);
-    if (!cp || cp->rbs_seeded) continue;
-    if (lv_widen(cp, TY_POLY)) changed = 1;
+    if (!sc->name || sc->class_id < 0 || sc->is_cmethod) continue;
+    if (sp_streq(sc->name, coerce_nm)) {
+      has_coerce_def = 1;
+      if (sc->nparams >= 1 && sc->pnames[0]) {
+        LocalVar *cp = scope_local(sc, sc->pnames[0]);
+        if (cp && !cp->rbs_seeded && lv_widen(cp, TY_POLY)) changed = 1;
+      }
+      continue;
+    }
+    if (sc->nparams < 1 || !sc->pnames[0]) continue;
+    LocalVar *p0 = scope_local(sc, sc->pnames[0]);
+    if (!p0 || p0->rbs_seeded || p0->type == TY_POLY) continue;
+    if (sc->nparams == 1 && sc->rest_idx < 0 && is_spaceship_name(sc->name)) has_cmp_cand = 1;
+    if (is_arith_op(sc->name)) {
+      int dup = 0;
+      for (int j = 0; j < narith && !dup; j++) dup = sp_streq(arith_ops[j], sc->name);
+      if (!dup && narith < 16) arith_ops[narith++] = sc->name;
+    }
+    if (is_numeric_coerce_op(sc->name)) {
+      int dup = 0;
+      for (int j = 0; j < ncoerce && !dup; j++) dup = sp_streq(coerce_ops[j], sc->name);
+      if (!dup && ncoerce < 16) coerce_ops[ncoerce++] = sc->name;
+    }
+  }
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *cl = &c->classes[k];
+    for (int a = 0; a < cl->naliases; a++) {
+      const char *an = cl->alias_new[a];
+      if (!an) continue;
+      if (sp_streq(an, coerce_nm)) has_coerce_def = 1;
+      if (is_arith_op(an)) {
+        int dup = 0;
+        for (int j = 0; j < narith && !dup; j++) dup = sp_streq(arith_ops[j], an);
+        if (!dup && narith < 16) arith_ops[narith++] = an;
+      }
+      if (is_numeric_coerce_op(an)) {
+        int dup = 0;
+        for (int j = 0; j < ncoerce && !dup; j++) dup = sp_streq(coerce_ops[j], an);
+        if (!dup && ncoerce < 16) coerce_ops[ncoerce++] = an;
+      }
+    }
   }
   /* A user `<=>` has a caller with no call node of its own:
      sp_obj_cmp_dispatch, the boxed hook the runtime comparator installs for
@@ -12816,39 +12854,42 @@ int bind_coerce_operator_params(Compiler *c) {
      and that is the case, and the only case, that narrowing destroys.
      `respond_to?` names no class at all, so it counts as asking about
      something else. */
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *nm = nt_str(nt, id, "name");
-    int isa = nm && is_kind_query(nm);
-    int rtq = nm && sp_streq(nm, "respond_to?");
-    if (!isa && !rtq) continue;
-    int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0) continue;
-    NodeKind rk = nt_kind(nt, recv);
-    if (rk != NK_LocalVariableReadNode) continue;
-    const char *rn = nt_str(nt, recv, "name");
-    if (!rn) continue;
-    Scope *sc = comp_scope_of(c, id);
-    if (!sc || !sc->name || !sp_streq(sc->name, "<=>")) continue;
-    if (sc->class_id < 0 || sc->nparams != 1 || !sc->pnames[0]) continue;
-    if (sc->rest_idx >= 0 || !sp_streq(rn, sc->pnames[0])) continue;
-    if (isa) {
-      /* the class asked about: a bare constant, or the last segment of a
-         path. An expression names no class we can compare, so it counts as
-         asking about something else. */
-      int ca = nt_ref(nt, id, "arguments");
-      int nargs = 0; const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &nargs) : NULL;
-      if (av && nargs == 1) {
-        NodeKind ak = nt_kind(nt, av[0]);
-        const char *cn = NULL;
-        if (nt_is_const_ref_kind(ak))
-          cn = key_name(c, av[0]);
-        if (cn && sc->class_id < c->nclasses && c->classes[sc->class_id].name &&
-            sp_streq(cn, c->classes[sc->class_id].name)) continue;   /* its own class */
+  if (has_cmp_cand) {
+    static const char *const cmp_queries[] = { "is_a?", "kind_of?", "instance_of?", "respond_to?" };
+    for (int qi = 0; qi < 4; qi++) {
+      int isa = qi < 3;
+      for (int id = an_calls_named_first(c, cmp_queries[qi]); id >= 0; id = an_calls_named_next(id)) {
+        if (nt_kind(nt, id) != NK_CallNode) continue;
+        int recv = nt_ref(nt, id, "receiver");
+        if (recv < 0) continue;
+        NodeKind rk = nt_kind(nt, recv);
+        if (rk != NK_LocalVariableReadNode) continue;
+        const char *rn = nt_str(nt, recv, "name");
+        if (!rn) continue;
+        Scope *sc = comp_scope_of(c, id);
+        if (!sc || !sc->name || !is_spaceship_name(sc->name)) continue;
+        if (sc->class_id < 0 || sc->nparams != 1 || !sc->pnames[0]) continue;
+        if (sc->rest_idx >= 0 || !sp_streq(rn, sc->pnames[0])) continue;
+        if (isa) {
+          /* the class asked about: a bare constant, or the last segment of a
+             path. An expression names no class we can compare, so it counts as
+             asking about something else. */
+          int ca = nt_ref(nt, id, "arguments");
+          int nargs = 0; const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &nargs) : NULL;
+          if (av && nargs == 1) {
+            NodeKind ak = nt_kind(nt, av[0]);
+            const char *cn = NULL;
+            if (nt_is_const_ref_kind(ak))
+              cn = key_name(c, av[0]);
+            if (cn && sc->class_id < c->nclasses && c->classes[sc->class_id].name &&
+                sp_streq(cn, c->classes[sc->class_id].name)) continue;   /* its own class */
+          }
+        }
+        LocalVar *p = scope_local(sc, sc->pnames[0]);
+        if (!p || p->rbs_seeded) continue;
+        if (lv_widen(p, TY_POLY)) changed = 1;
       }
     }
-    LocalVar *p = scope_local(sc, sc->pnames[0]);
-    if (!p || p->rbs_seeded) continue;
-    if (lv_widen(p, TY_POLY)) changed = 1;
   }
   /* An operator reached through a POLY receiver goes out to the runtime's
      user-binop dispatch, which hands the argument over boxed -- it cannot know
@@ -12860,69 +12901,61 @@ int bind_coerce_operator_params(Compiler *c) {
      as the dispatch's own arms are (cls_fact_excludes, #8530): `q + 1` on a
      value that is only ever an Integer or a String boxed every program
      class's `+` parameter, and each `v + w` on a Vector went boxed with it. */
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *nm = nt_str(nt, id, "name");
-    if (!nm || !is_arith_op(nm) || nt_ref(nt, id, "block") >= 0) continue;
-    int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0 || infer_type(c, recv) != TY_POLY) continue;
-    int ca = nt_ref(nt, id, "arguments");
-    int argc = 0; if (ca >= 0) nt_arr(nt, ca, "arguments", &argc);
-    if (argc != 1) continue;
-    for (int k = 0; k < c->nclasses; k++) {
-      if (cls_fact_excludes(c, recv, k)) continue;
-      int mi = call_target(c, id, k, nm, 0, NULL);
-      if (mi < 0) continue;
-      Scope *m = &c->scopes[mi];
-      if (m->nparams < 1 || !m->pnames[0]) continue;
-      LocalVar *p = scope_local(m, m->pnames[0]);
-      if (!p || p->rbs_seeded || p->type == TY_POLY) continue;
-      lv_set_type(p, TY_POLY); changed = 1;
-    }
-  }
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *nm = nt_str(nt, id, "name");
-    if (!nm || !is_numeric_coerce_op(nm) || nt_ref(nt, id, "block") >= 0) continue;
-    int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0) continue;
-    TyKind rt = infer_type(c, recv);
-    if (rt != TY_INT && rt != TY_FLOAT && rt != TY_RATIONAL && rt != TY_BIGINT) continue;
-    int argc; const int *argv = nt_call_args(nt, id, &argc);
-    if (!argv || argc != 1) continue;
-    TyKind a0 = infer_type(c, argv[0]);
-    if (!ty_is_object(a0)) continue;
-    int acls = ty_object_class(a0);
-    int coerce_mi = cplan_implied_target(c, id, recv, acls, "coerce", CIT_TABLE, NULL);
-    if (coerce_mi < 0) continue;
-    /* The coerce call this route emits has no node of its own either, and it
-       passes the numeric receiver BOXED. Nothing else binds that parameter:
-       left alone it stayed unknown until a late backstop -- too late to widen
-       the factory it feeds, so `Q.scalar(other)` took an sp_Q* and read a
-       boxed 10 as a pointer (#3497) -- or, where an explicit `m.coerce(4)`
-       did bind it, the two disagreed and the build failed (#3499). */
-    {
-      Scope *cm = &c->scopes[coerce_mi];
-      if (cm->nparams >= 1 && cm->pnames[0]) {
-        LocalVar *cp = scope_local(cm, cm->pnames[0]);
-        if (cp && !cp->rbs_seeded) {
-          if (lv_widen(cp, TY_POLY)) changed = 1;
-        }
+  for (int oi = 0; oi < narith; oi++) {
+    const char *nm = arith_ops[oi];
+    for (int id = an_calls_named_first(c, nm); id >= 0; id = an_calls_named_next(id)) {
+      if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
+      int recv = nt_ref(nt, id, "receiver");
+      if (recv < 0 || infer_type(c, recv) != TY_POLY) continue;
+      int ca = nt_ref(nt, id, "arguments");
+      int argc = 0; if (ca >= 0) nt_arr(nt, ca, "arguments", &argc);
+      if (argc != 1) continue;
+      for (int k = 0; k < c->nclasses; k++) {
+        if (cls_fact_excludes(c, recv, k)) continue;
+        int mi = call_target(c, id, k, nm, 0, NULL);
+        if (mi < 0) continue;
+        Scope *m = &c->scopes[mi];
+        if (m->nparams < 1 || !m->pnames[0]) continue;
+        LocalVar *p = scope_local(m, m->pnames[0]);
+        if (!p || p->rbs_seeded || p->type == TY_POLY) continue;
+        lv_set_type(p, TY_POLY); changed = 1;
       }
     }
-    int op_mi = call_target(c, id, acls, nm, 0, NULL);
-    if (op_mi < 0) continue;
-    Scope *m = &c->scopes[op_mi];
-    if (m->nparams < 1 || !m->pnames[0]) continue;
-    LocalVar *p = scope_local(m, m->pnames[0]);
-    if (!p || p->rbs_seeded) continue;
-    /* Every operation reaches the class through the boxed hook now, which
-       hands the second pair element over as an sp_RbVal -- and which VALUE
-       that is depends on the idiom: `[Klass.new(v), self]` makes it the
-       object, `[Klass.new, v]` makes it the NUMBER. Narrowing the parameter
-       to the object's class guards the dispatch arm on that class, so the
-       second idiom's arm falls through and `5 + obj` raises NoMethodError on
-       a `+` the class defines (found by matz reviewing #4265). The parameter
-       has to be poly. */
-    if (lv_widen(p, TY_POLY)) changed = 1;
+  }
+  if (has_coerce_def) {
+    for (int oi = 0; oi < ncoerce; oi++) {
+      const char *nm = coerce_ops[oi];
+      for (int id = an_calls_named_first(c, nm); id >= 0; id = an_calls_named_next(id)) {
+        if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
+        int recv = nt_ref(nt, id, "receiver");
+        if (recv < 0) continue;
+        TyKind rt = infer_type(c, recv);
+        if (rt != TY_INT && rt != TY_FLOAT && rt != TY_RATIONAL && rt != TY_BIGINT) continue;
+        int argc; const int *argv = nt_call_args(nt, id, &argc);
+        if (!argv || argc != 1) continue;
+        TyKind a0 = infer_type(c, argv[0]);
+        if (!ty_is_object(a0)) continue;
+        int acls = ty_object_class(a0);
+        int coerce_mi = cplan_implied_target(c, id, recv, acls, "coerce", CIT_TABLE, NULL);
+        if (coerce_mi < 0) continue;
+        {
+          Scope *cm = &c->scopes[coerce_mi];
+          if (cm->nparams >= 1 && cm->pnames[0]) {
+            LocalVar *cp = scope_local(cm, cm->pnames[0]);
+            if (cp && !cp->rbs_seeded) {
+              if (lv_widen(cp, TY_POLY)) changed = 1;
+            }
+          }
+        }
+        int op_mi = call_target(c, id, acls, nm, 0, NULL);
+        if (op_mi < 0) continue;
+        Scope *m = &c->scopes[op_mi];
+        if (m->nparams < 1 || !m->pnames[0]) continue;
+        LocalVar *p = scope_local(m, m->pnames[0]);
+        if (!p || p->rbs_seeded) continue;
+        if (lv_widen(p, TY_POLY)) changed = 1;
+      }
+    }
   }
   return changed;
 }

@@ -6023,6 +6023,16 @@ const unsigned char *ie_rebound_marks(Compiler *c) {
   return c->ie_map.rb;
 }
 
+static int ie_program_has_eval(Compiler *c) {
+  static const char *const fam[] = { "instance_eval", "instance_exec" };
+  for (int f = 0; f < 2; f++)
+    if (an_calls_named_first(c, fam[f]) >= 0) return 1;
+  for (int k = 0; k < c->nclasses; k++)
+    for (int a = 0; a < c->classes[k].naliases; a++)
+      if (is_instance_eval_family(c->classes[k].alias_old[a])) return 1;
+  return 0;
+}
+
 /* (Re)build the instance_eval/exec node→class map from current receiver types. */
 void build_ie_map(Compiler *c) {
   const NodeTable *nt = c->nt;
@@ -6032,6 +6042,18 @@ void build_ie_map(Compiler *c) {
      structure's, then each resolved call's that hands a block to a receiver
      other than self (rb) */
   ie_rebound_marks(c);
+  if (!ie_program_has_eval(c)) {
+    int had = 0;
+    for (int i = 0; i < c->ie_map.cap; i++) {
+      if (c->ie_map.cls[i] != -1) { c->ie_map.cls[i] = -1; comp_touch_node(c, i); had = 1; }
+      if (c->ie_map.nonobj[i]) { c->ie_map.nonobj[i] = 0; comp_touch_node(c, i); had = 1; }
+      if (c->ie_map.pending[i]) { c->ie_map.pending[i] = 0; comp_touch_node(c, i); had = 1; }
+      c->ie_map.own[i] = -1;
+      if (c->ie_map.rb[i]) { c->ie_map.rb[i] = 0; had = 1; }
+    }
+    if (had) c->ie_map.rb_ver++;
+    return;
+  }
   /* (the parameters of each block, by its body) */
   for (int i = 0; i < c->ie_map.cap; i++) c->ie_map.prm[i] = -1;
   NT_FOREACH_KIND(nt, NK_BlockNode, bl) { int bd = nt_ref(nt, bl, "body"); if (bd >= 0 && bd < c->ie_map.cap) c->ie_map.prm[bd] = nt_ref(nt, bl, "parameters"); }
@@ -6059,14 +6081,13 @@ void build_ie_map(Compiler *c) {
   int dfr_n = 0;
   int *dfr = sp_xmalloc(sizeof(int) * 3 * (size_t)nt->count);
   for (int pass = 0; pass < 2; pass++)
-  for (int id = 0; id < nt->count; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (k != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
-    int recv = nt_ref(nt, id, "receiver");
     int blk = nt_ref(nt, id, "block");
     if (blk < 0 || (!pass && nt_kind(nt, blk) != NK_BlockArgumentNode)) continue;
+    if (!is_instance_eval_family(nm) && !ie_name_may_forward(c, nm)) continue;
+    int recv = nt_ref(nt, id, "receiver");
     int cls, rb = recv >= 0 && nt_kind(nt, recv) != NK_SelfNode;
     if (recv < 0) {
       /* receiverless instance_eval/exec inside an instance method: self. */
@@ -12877,6 +12898,13 @@ static int desugar_str_range_methods(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
+  /* TY_STR_RANGE is only produced by RangeNode inference: skip the full CallNode
+     scan when no RangeNode currently infers as a String range. */
+  int has_str_range = 0;
+  NT_FOREACH_KIND(nt, NK_RangeNode, rid) {
+    if (infer_type(c, rid) == TY_STR_RANGE) { has_str_range = 1; break; }
+  }
+  if (!has_str_range) return 0;
   static const char *const range_native[] = {
     "begin", "end", "min", "max", "include?", "member?", "cover?", "===",
     "exclude_end?", "==", "!=", "eql?", "inspect", "to_s", "class",
@@ -12895,9 +12923,8 @@ static int desugar_str_range_methods(Compiler *c) {
     /* step / % walk the members by stride: their own arm answers, the block
        form's too when the stride is an Integer (see below, #3671). */
     "step", "%", NULL };
-  for (int id = 0; id < n0; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (k != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= n0) break;
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     if (!nm || recv < 0) continue;
@@ -15745,17 +15772,40 @@ int desugar_enum_method_recv(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
+  /* Methods that can answer on an Enumerator receiver (defined on top-level
+     Object, reopened builtins, or modules): skip infer_type(c, r0) for all
+     other call names when checking whether the program overrides the method
+     on Enumerator. */
+  ANameHash enum_user_names = {0};
+  for (int s = 0; s < c->nscopes; s++) {
+    Scope *sc = &c->scopes[s];
+    if (!sc->name || sc->is_cmethod) continue;
+    if (sc->class_id < 0 ||
+        (sc->class_id < c->nclasses &&
+         (is_builtin_reopen_name(c->classes[sc->class_id].name) ||
+          comp_class_is_module(c, &c->classes[sc->class_id]))))
+      if (!anh_has(&enum_user_names, sc->name)) anh_add(&enum_user_names, sc->name);
+  }
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *cl = &c->classes[k];
+    if (!is_builtin_reopen_name(cl->name) && !comp_class_is_module(c, cl)) continue;
+    for (int a = 0; a < cl->naliases; a++)
+      if (cl->alias_new[a] && !anh_has(&enum_user_names, cl->alias_new[a]))
+        anh_add(&enum_user_names, cl->alias_new[a]);
+  }
   MtabMark mt_pass = mtab_mark(c);
-  for (int id = 0; id < n0; id++) {
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= n0) break;
     mtab_pop(c, mt_pass);
-    if (nt_kind(nt, id) != NK_CallNode) continue;
     mtab_push_in(c, id);   /* (what the call's name asks of the tables is the call's) */
     const char *nm = nt_str(nt, id, "name");
     /* a method the program defines on Enumerator answers the call itself:
        the hops below would hand it to the element array's builtin */
-    { int r0 = nt_ref(nt, id, "receiver");
-      if (nm && r0 >= 0 && infer_type(c, r0) == TY_ENUMERATOR &&
-          cplan_user_fresh(c, id).mi >= 0) continue; }
+    if (nm && anh_has(&enum_user_names, nm)) {
+      int r0 = nt_ref(nt, id, "receiver");
+      if (r0 >= 0 && infer_type(c, r0) == TY_ENUMERATOR &&
+          cplan_user_fresh(c, id).mi >= 0) continue;
+    }
     if (desugar_enum_named_call(c, id, nt, nm, &changed)) continue;
     if (!nm || !is_array_enum_method(nm)) continue;
     /* the name the call was written with, where the pre-pass renamed it
@@ -16065,6 +16115,7 @@ int desugar_enum_method_recv(Compiler *c) {
     if (an_interpose_recv_call(c, id, matn, -1) >= 0) changed = 1;
   }
   mtab_pop(c, mt_pass);
+  anh_free(&enum_user_names);
   return changed;
 }
 

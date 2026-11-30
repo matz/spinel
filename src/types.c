@@ -48,8 +48,9 @@ static const PolyFace ty_poly_face_tbl[] = {
      disagree, so `.to_a` / `.map` read it as the Enumerator's answer (#4779);
      an Integer or Float Range's step(n) materializes the same way */
   {"step", PF_INT | PF_FLOAT | PF_RANGE | PF_FRANGE, 1, 2, 0},
-  /* with no argument at all, a number's endless walk by 1 */
-  {"step", PF_INT | PF_FLOAT, 0, 0, 0},
+  /* with no argument at all, a step of 1 as an Enumerator: a number's
+     endless walk, a Range's members (sp_poly_step_noarg) */
+  {"step", PF_INT | PF_FLOAT | PF_RANGE | PF_FRANGE, 0, 0, 0},
   /* a String Range's blockless step answers an Enumerator, built by its
      own rows: with no row here a boxed one was a NoMethodError */
   {"step", PF_SRANGE, 0, 1, 0},

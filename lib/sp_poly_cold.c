@@ -10384,3 +10384,28 @@ const char *sp_poly_pack(sp_RbVal recv, const char *fmt) {
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC visibility pop
 #endif
+
+sp_Enumerator *sp_poly_step_noarg(sp_RbVal v)
+{
+  SP_GC_ROOT_RBVAL(v);
+  if (v.tag == SP_TAG_INT || v.tag == SP_TAG_FLT) return sp_range_endless_step(v, sp_box_int(1));
+  if (sp_poly_range_is_endless(v)) return (sp_Enumerator *)sp_poly_range_endless_step(v, sp_box_int(1)).v.p;
+  if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id == SP_BUILTIN_RANGE) {
+    sp_Range r = *(sp_Range *)v.v.p;
+    /* a beginless one's walk would start from nil: CRuby's TypeError, raised
+       here rather than when the Enumerator is first read */
+    if (r.nobeg) sp_raise_cls("TypeError", "nil can't be coerced into Integer");
+    sp_range_int_only(r, "Range#step");
+    sp_IntArray *a = sp_IntArray_from_range_step(r.first, r.last, 1, r.excl);
+    return sp_Enumerator_new_from(sp_box_obj(a, SP_BUILTIN_INT_ARRAY));
+  }
+  if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id == SP_BUILTIN_FLOAT_RANGE) {
+    sp_FloatRange r = *(sp_FloatRange *)v.v.p;
+    if (r.omitted & SP_FRANGE_NO_BEGIN) sp_raise_cls("TypeError", "no implicit conversion to float from nil");
+    sp_FloatArray *a = sp_FloatArray_from_step(r.first, r.last, 1.0, r.excl);
+    return sp_Enumerator_new_from(sp_box_obj(a, SP_BUILTIN_FLT_ARRAY));
+  }
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE) return sp_srange_stepped_enum(v, 1, SPL("step"), 0);
+  sp_raise_nomethod(sp_nomethod_msg_args("step", v, 0, (sp_RbVal[]){sp_box_nil()}));
+  return NULL;
+}

@@ -8934,6 +8934,8 @@ static int infer_last_resort_call(Compiler *c, int id, const NodeTable *nt, cons
     int blk = nt_ref(nt, id, "block") >= 0;
     unsigned own = an_zero_arg_builtin_shadowed(c, name, argc) ? 0
                    : ty_poly_face_owners(name, argc, blk, nt_call_args_plain(nt, id), 1) & PF_OWNERS;
+    /* step with no argument: an Enumerator on every owner (sp_poly_step_noarg) */
+    if (sp_streq(name, "step") && argc == 0 && !blk && (own & PF_RANGE)) { *out = TY_ENUMERATOR; return 1; }
     if (own) {
       TyKind r = TY_UNKNOWN;
       for (unsigned bit = 1; bit & PF_OWNERS; bit <<= 1) {

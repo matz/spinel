@@ -19819,6 +19819,17 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
     /* one owner an argument rules out takes the switch's misfit arm: the
        re-entry's typed emitter declines the argument, and the call fell
        to NoMethodError where CRuby raises the conversion's TypeError */
+    /* step with no argument and no block: a step of 1 as an Enumerator on
+       every owner (sp_poly_step_noarg), where a Range's own arm materialized
+       an Array beside the numbers' Enumerator */
+    if (sp_streq(name, "step") && argc == 0 && !has_blk && (kinds & PF_RANGE)) {
+      /* boxed where the call's slot is (a dispatch's builtin arm) */
+      int boxed = repr_of(c, id).kind == RK_BOXED;
+      buf_puts(b, boxed ? "sp_box_obj(sp_poly_step_noarg(" : "sp_poly_step_noarg(");
+      emit_boxed(c, recv, b);
+      buf_puts(b, boxed ? "), SP_BUILTIN_ENUMERATOR)" : ")");
+      return 1;
+    }
     int one = kinds && !(kinds & (kinds - 1)), misfit = one && face_args_misfit(c, id, kinds);
     if (one && !misfit && emit_face_reentry(c, id, kinds, own, b)) return 1;
     /* a blockless step(n) on a boxed ENDLESS Range walks as an Enumerator

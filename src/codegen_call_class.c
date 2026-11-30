@@ -6175,15 +6175,15 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
   return 0;
 }
 
-/* The self of the call id runs in, boxed: an instance_eval arm's receiver, of a program class (held by value when
-   its class is a value type, which its type's box copies to the heap); the class a class
-   body's or a class method's self is, main at the top level (and in a top-level def, which runs on main here), else
-   the instance of the method's class, as the method holds it (a builtin's reopening included:
-   emit_reopen_self_boxed) */
+/* The self of the call id runs in, boxed: an instance_eval arm's receiver, of a program class (through its type's
+   box where its class is a value type, which the box copies to the heap, or a builtin's subclass, which is boxed as
+   that builtin, arysub_box_id); the class a class body's or a class method's self is, main at the top level (and in
+   a top-level def, which runs on main here), else the instance of the method's class, as the method holds it (a
+   builtin's reopening included: emit_reopen_self_boxed) */
 void emit_call_self_boxed(Compiler *c, int id, Buf *b) {
   if (g_ie_class_id >= 0 && g_self && ie_arm_self_is_object(c)) {
     TyKind t = ty_object(g_ie_class_id);
-    if (comp_ty_value_obj(c, t)) emit_boxed_text(c, t, g_self, b);
+    if (comp_ty_value_obj(c, t) || c->classes[g_ie_class_id].ary_root > 0) emit_boxed_text(c, t, g_self, b);
     else emit_obj_self_box(c, g_ie_class_id, g_self, b);
     return;
   }

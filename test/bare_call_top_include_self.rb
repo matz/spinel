@@ -62,3 +62,16 @@ p A.new.instance_eval { me }.instance_eval { who }, A.new.instance_eval { me }.i
 [A.new, G.new, 5].each { |o| p o.instance_eval { who } }
 p Z.new.g, Z.new.who, Z.new.instance_eval { who }
 p((Y.new.instance_eval { who } rescue $!.class), (Y.new.instance_exec(1) { |x| who } rescue $!.class))
+
+# a builtin's subclass's object, as self, stays that builtin's object
+class SubS < String
+  def tag = :subs
+end
+class SubH < Hash
+  def tag = :subh
+end
+s = SubS.new("q").instance_eval { me }
+p s.tag, s.class, s.size, s + "x"
+h = SubH.new.instance_eval { me }
+h[:a] = 1
+p h.tag, h.class, h.size

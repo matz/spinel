@@ -12046,7 +12046,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
         buf_printf(b, " sp_RbVal _t%d = ", tp); emit_blk_value_as(c, block, TY_POLY, b);
         buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d, _t%d; sp_to_h_pair(_t%d, &_t%d, &_t%d);", tp, tk, tv, tp, tk, tv);
         char ks[24], vs[24]; snprintf(ks, sizeof ks, "_t%d", tk); snprintf(vs, sizeof vs, "_t%d", tv);
-        buf_printf(b, " sp_%sHash_set(_t%d, ", hn, rh);
+        buf_puts(b, " "); emit_elem_entry(b, 1, hr.as_ty, hn, "set", ""); buf_printf(b, "(_t%d, ", rh);
         if (hr.key == TY_POLY) buf_puts(b, ks); else emit_unbox_text(c, hr.key, ks, b);
         buf_puts(b, ", ");
         if (hr.val == TY_POLY) buf_puts(b, vs); else emit_unbox_text(c, hr.val, vs, b);

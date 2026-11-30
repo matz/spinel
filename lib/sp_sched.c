@@ -2226,6 +2226,44 @@ static void sp_mutex_wake_waiter(sp_mutex *m) {
   if (t) sched_wake_unlinked(t);
 }
 
+/* A green thread's `held` array: the Mutexes it took, so the thread's death
+   releases them (sp_mutex_release_held). The owner alone writes it, and the
+   array is the thread's own memory, apart from the Mutex the other threads
+   contend on. Main is left out: its end is the program's. */
+/* room for one more, made before the lock is taken, so a failed growth
+   raises with nothing to undo */
+static inline void sp_mutex_held_reserve(sp_thread *t) {
+  if (!t || t == &g_main_thread || t->nheld < t->held_cap) return;
+  int cap = t->held_cap ? 2 * t->held_cap : 4;
+  sp_mutex **nh = (sp_mutex **)realloc(t->held, (size_t)cap * sizeof(sp_mutex *));
+  if (!nh) sp_raise_cls("NoMemoryError", "failed to grow the thread's held Mutexes");
+  t->held = nh;
+  t->held_cap = cap;
+}
+static inline void sp_mutex_held_link(sp_mutex *m, sp_thread *t) {
+  if (!t || t == &g_main_thread) return;
+  sp_gc_wb((void *)t);
+  t->held[t->nheld++] = m;   /* (sp_mutex_held_reserve made the room) */
+}
+static inline void sp_mutex_held_unlink(sp_mutex *m, sp_thread *t) {
+  if (!t || t == &g_main_thread) return;
+  for (int i = t->nheld - 1; i >= 0; i--)
+    if (t->held[i] == m) { t->held[i] = t->held[--t->nheld]; return; }
+}
+/* t has died: each Mutex it holds is unlocked, and a waiter is woken */
+static void sp_mutex_release_held(sp_thread *t) {
+  while (t->nheld > 0) {
+    sp_mutex *m = t->held[--t->nheld];
+    m->depth = 0;
+    SP_ATOMIC_STORE(&m->owner_fiber, 0, __ATOMIC_RELAXED);
+    SP_ATOMIC_STORE(&m->owner, NULL, __ATOMIC_SEQ_CST);
+    sp_mutex_wake_waiter(m);
+  }
+  free(t->held);
+  t->held = NULL;
+  t->held_cap = 0;
+}
+
 static void reg_add(sp_thread *t) {
   REG_LOCK();
   t->all_prev = NULL; t->all_next = g_all;
@@ -3080,6 +3118,7 @@ static void run_thread_once(sp_thread *t) { sp_gc_wb((void*)t);   /* PRE/POST: s
        or an atomic of their own (#8702), so it takes the scheduler lock only
        to wake a main that joins t, or that waits for the last thread */
     t->retval = t->fiber->yielded_value;
+    sp_mutex_release_held(t);   /* ahead of the joiners' wake, as CRuby's */
 #ifdef SP_THREADS
     if (t->home_wid >= 0) {
       int np = SP_ATOMIC_LOAD(&g_wslot[t->home_wid].pinned, __ATOMIC_RELAXED);
@@ -3416,6 +3455,7 @@ static void sp_thread_scan(void *p) {
      not the object's own: a root until a join or value re-raises it */
   if (t->exc_msg) sp_mark_string(t->exc_msg);
   if (t->tls) sp_gc_mark(t->tls);
+  for (int i = 0; i < t->nheld; i++) sp_gc_mark(t->held[i]);
 }
 
 /* lib/sp_cold.c: a delivered Signal.trap before the first thread runs in
@@ -5097,7 +5137,7 @@ static void sp_sched_block_wl(sp_thread **waitlist, sp_wlock *wl, int defer_inje
   else { self->wait_next = NULL; sp_thread **pp = waitlist; while (*pp) pp = &(*pp)->wait_next; *pp = self; }
   if (held) sp_fiber_inject_release(inj, 0);
   wl_unlock(wl);
-  if (release) { SP_ATOMIC_STORE(&release->owner, NULL, __ATOMIC_SEQ_CST); sp_mutex_wake_waiter(release); }
+  if (release) { sp_mutex_held_unlink(release, self); SP_ATOMIC_STORE(&release->owner, NULL, __ATOMIC_SEQ_CST); sp_mutex_wake_waiter(release); }
   if (self == &g_main_thread) {
     SCHED_LOCK();
     for (;;) {
@@ -5203,6 +5243,7 @@ static int sp_sched_block_timeout(sp_thread **waitlist, double deadline, sp_mute
   wl_unlock(wl);
   sp_sysmon_nudge(nudge);
   if (mutex) {   /* released once we are on the list (ConditionVariable#wait) */
+    sp_mutex_held_unlink(mutex, self);
     SP_ATOMIC_STORE(&mutex->owner, NULL, __ATOMIC_SEQ_CST);
     sp_mutex_wake_waiter(mutex);
   }
@@ -5819,21 +5860,23 @@ static void sp_mutex_relock(sp_mutex *m, int deferred) {
   sp_Mutex_lock(m);
 }
 
-static void sp_mutex_lock_thread(sp_mutex *m);
+static int sp_mutex_lock_thread(sp_mutex *m);
 void sp_Mutex_lock(sp_mutex *m) {
   if (g_current ? g_current->in_trap : g_trap_depth_main)
     sp_raise_cls("ThreadError", "can't be called from trap context");
-  sp_mutex_lock_thread(m);
+  sp_mutex_held_reserve(g_current);
+  int fresh = sp_mutex_lock_thread(m);
   SP_ATOMIC_STORE(&m->owner_fiber, sp_fiber_current_uid(), __ATOMIC_RELAXED);
+  if (fresh) sp_mutex_held_link(m, g_current);
 }
-static void sp_mutex_lock_thread(sp_mutex *m) {
+static int sp_mutex_lock_thread(sp_mutex *m) {
   sp_thread *self = g_current;
   sp_thread *expect = NULL;
   if (SP_ATOMIC_CAS(&m->owner, &expect, self, 0,
                                   __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
-    { if (sched_lat_enabled()) SP_ATOMIC_FETCH_ADD(&g_mtx_fast, 1, __ATOMIC_RELAXED); return; }   /* was unlocked: ours, no lock taken */
+    { if (sched_lat_enabled()) SP_ATOMIC_FETCH_ADD(&g_mtx_fast, 1, __ATOMIC_RELAXED); return 1; }   /* was unlocked: ours, no lock taken */
   if (sp_mutex_spin_acquire(m, self))
-    { if (sched_lat_enabled()) SP_ATOMIC_FETCH_ADD(&g_mtx_spin, 1, __ATOMIC_RELAXED); return; }
+    { if (sched_lat_enabled()) SP_ATOMIC_FETCH_ADD(&g_mtx_spin, 1, __ATOMIC_RELAXED); return 1; }
   wl_lock(&m->wl);
   /* the owner re-entering its own Monitor just goes deeper; another Fiber
      of the owner's thread would wait on its own thread for good */
@@ -5841,12 +5884,12 @@ static void sp_mutex_lock_thread(sp_mutex *m) {
     wl_unlock(&m->wl);
     sp_raise_cls("ThreadError", "deadlock; lock already owned by another fiber belonging to the same thread");
   }
-  if (SP_ATOMIC_LOAD(&m->owner, __ATOMIC_SEQ_CST) == self && m->reentrant) { m->depth++; wl_unlock(&m->wl); return; }
+  if (SP_ATOMIC_LOAD(&m->owner, __ATOMIC_SEQ_CST) == self && m->reentrant) { m->depth++; wl_unlock(&m->wl); return 0; }
   if (SP_ATOMIC_LOAD(&m->owner, __ATOMIC_SEQ_CST) == self) { wl_unlock(&m->wl); sp_raise_cls("ThreadError", "deadlock; recursive locking"); }
   expect = NULL;
   if (SP_ATOMIC_CAS(&m->owner, &expect, self, 0,
                                   __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
-    { wl_unlock(&m->wl); return; }
+    { wl_unlock(&m->wl); return 1; }
   /* Count ourselves BEFORE the last look at `owner`: an unlocker that clears
      it after this point re-reads the count and finds us. The count changes
      only under the scheduler lock, but the unlock fast path reads it without
@@ -5859,7 +5902,7 @@ static void sp_mutex_lock_thread(sp_mutex *m) {
                                   __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
     SP_ATOMIC_FETCH_SUB(&m->nwaiters, 1, __ATOMIC_SEQ_CST);   /* released under us; took it instead */
     wl_unlock(&m->wl);
-    return;
+    return 1;
   }
   /* The unlocker clears `owner` and wakes us; we take the mutex ourselves
      with the same exchange the fast path uses, and park again if a running
@@ -5881,6 +5924,7 @@ static void sp_mutex_lock_thread(sp_mutex *m) {
   if (mt0 > 0) sched_hist_add(g_mtx_hist, &g_mtx_n, &g_mtx_max, (sp_monotonic_now() - mt0) * 1e6);
   SP_ATOMIC_FETCH_SUB(&m->nwaiters, 1, __ATOMIC_SEQ_CST);
   wl_unlock(&m->wl);
+  return 1;
 }
 
 void sp_Mutex_unlock(sp_mutex *m) {
@@ -5893,6 +5937,8 @@ void sp_Mutex_unlock(sp_mutex *m) {
     sp_thread *expect = self;
     if (SP_ATOMIC_CAS(&m->owner, &expect, NULL, 0,
                                     __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+      /* (after the release: the array is ours, apart from the Mutex) */
+      sp_mutex_held_unlink(m, self);
       if (SP_ATOMIC_LOAD(&m->nwaiters, __ATOMIC_SEQ_CST) == 0) return;
       /* A waiter counted itself while we were releasing. It is parked, or is
          about to look at `owner` one more time and take it; either way the
@@ -5927,6 +5973,7 @@ void sp_Mutex_unlock(sp_mutex *m) {
     wl_unlock(&m->wl);
     sp_raise_cls("ThreadError", "Attempt to unlock a mutex which is not locked");
   }
+  sp_mutex_held_unlink(m, self);
   SP_ATOMIC_STORE(&m->owner, NULL, __ATOMIC_SEQ_CST);
   { sp_thread *w = wl_take_one(&m->waiters); wl_unlock(&m->wl); if (w) sched_wake_unlinked(w); }
 }
@@ -5934,6 +5981,7 @@ void sp_Mutex_unlock(sp_mutex *m) {
 /* Every read and write of `owner` outside the scheduler lock is atomic, since
    the uncontended lock/unlock paths above no longer take it. */
 sp_bool sp_Mutex_try_lock(sp_mutex *m) {
+  sp_mutex_held_reserve(g_current);
   SCHED_LOCK();
   sp_bool r;
   if (sp_mutex_mine(m, g_current) && m->reentrant) { m->depth++; r = 1; }
@@ -5941,7 +5989,7 @@ sp_bool sp_Mutex_try_lock(sp_mutex *m) {
     sp_thread *expect = NULL;
     r = SP_ATOMIC_CAS(&m->owner, &expect, g_current, 0,
                                     __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? 1 : 0;
-    if (r) SP_ATOMIC_STORE(&m->owner_fiber, sp_fiber_current_uid(), __ATOMIC_RELAXED);
+    if (r) { SP_ATOMIC_STORE(&m->owner_fiber, sp_fiber_current_uid(), __ATOMIC_RELAXED); sp_mutex_held_link(m, g_current); }
   }
   SCHED_UNLOCK();
   return r;
@@ -5988,6 +6036,7 @@ static void sp_CondVar_wait_timeout_blocking(sp_mutex *m, double seconds) {
     SCHED_UNLOCK();
     sp_raise_cls("ThreadError", "Attempt to unlock a mutex which is not locked");
   }
+  sp_mutex_held_unlink(m, g_current);
   SP_ATOMIC_STORE(&m->owner, NULL, __ATOMIC_SEQ_CST);
   sp_mutex_wake_waiter(m);   /* under m's own wait lock */
   SCHED_UNLOCK();
@@ -6037,6 +6086,7 @@ static sp_RbVal sp_CondVar_wait_nb_impl(sp_condvar *cv, sp_mutex *m) {
     SCHED_LOCK();
   }
   sp_fiber_defer_inject();
+  sp_mutex_held_unlink(m, g_current);
   SP_ATOMIC_STORE(&m->owner, NULL, __ATOMIC_SEQ_CST);
   sp_mutex_wake_waiter(m);   /* under m's own wait lock */
   SCHED_UNLOCK();
@@ -6159,6 +6209,15 @@ static void sp_sched_fork_child(void) {
   for (sp_thread *t = g_all, *nx; t; t = nx) {
     nx = t->all_next;
     if (t == self) continue;
+    /* its Mutexes are unlocked with no waiter woken (the waiters are these
+       threads too), as CRuby abandons them in a fork child, and its held
+       array is freed: the thread has no finalizer */
+    for (int i = 0; i < t->nheld; i++) {
+      sp_mutex *m = t->held[i];
+      m->depth = 0; m->nwaiters = 0; m->owner_fiber = 0; m->owner = NULL;
+    }
+    free(t->held);
+    t->held = NULL; t->nheld = 0; t->held_cap = 0;
     if (t->wait_head) {
       sp_thread **pp = t->wait_head;
       while (*pp && *pp != t) pp = &(*pp)->wait_next;

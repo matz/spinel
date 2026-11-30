@@ -46,6 +46,8 @@ typedef struct sp_thread {
   sp_RbVal          arg;         /* Thread.new(arg) -> the block's first param, on first run */
   sp_RbVal          retval;      /* block result (copied from fiber->yielded_value at death) */
   sp_RbVal          name;        /* #name / #name= (a string or nil) */
+  struct sp_mutex **held;        /* the Mutexes it holds, released at its death as CRuby's are */
+  int               nheld, held_cap;
   int               priority;    /* #priority: -3..3, a hint as in CRuby; inherited at spawn */
   const char       *birth_file;  /* creation site for #inspect (#3126); rodata */
   sp_int           birth_line;

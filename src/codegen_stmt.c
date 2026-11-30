@@ -22476,6 +22476,28 @@ int missing_call_raised(Compiler *c, int v) {
   int m = cplan_missing_in_order(c, v);
   return m >= 0 && cplan_missing(c, m, self, sizeof self, NULL) != CM_NONE ? m : -1;
 }
+/* Does the subtree at n call, on self or with no receiver, a name that no
+   method of the program defines and Kernel does not answer (`zz`,
+   `self.zz + 1`): a call that raises its NameError or NoMethodError? */
+static int subtree_calls_defined_nowhere(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (n < 0) return 0;
+  if (nt_kind(nt, n) == NK_CallNode) {
+    const char *nm = nt_str(nt, n, "name");
+    int r = nt_ref(nt, n, "receiver"), argc = 0;
+    call_args(nt, n, &argc);
+    if (nm && (r < 0 || nt_kind(nt, r) == NK_SelfNode) && an_scopes_named_first(c, nm) < 0 &&
+        !bop_find(BOP_KERNEL, nm, argc, nt_ref(nt, n, "block") >= 0)) return 1;
+  }
+  int nr = nt_num_refs(nt, n), na = nt_num_arrs(nt, n);
+  for (int i = 0; i < nr; i++) if (subtree_calls_defined_nowhere(c, nt_ref_at(nt, n, i))) return 1;
+  for (int i = 0; i < na; i++) {
+    int k = 0;
+    const int *ids = nt_arr_at(nt, n, i, &k);
+    for (int j = 0; j < k; j++) if (subtree_calls_defined_nowhere(c, ids[j])) return 1;
+  }
+  return 0;
+}
 /* Run expression e at indent for its effect, its prelude in front of it. */
 static void emit_effect_stmt(Compiler *c, int e, Buf *b, int indent) {
   Buf op, oe; memset(&op, 0, sizeof op); memset(&oe, 0, sizeof oe);
@@ -23046,6 +23068,23 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
         OrderRun run = { NULL, 0, 0 };
         int m = missing_call_in_order(c, v, &run);
         if (m >= 0) emit_missing_run(c, m, &run, b, indent);
+        /* ...and one that calls a method defined nowhere (`X = zz`,
+           `X = zz + 1`), whose text raises that NameError or NoMethodError
+           where it is reached: the value runs for that */
+        else if (subtree_calls_defined_nowhere(c, v)) {
+          size_t pre_mark = g_pre ? g_pre->len : 0;
+          int saved_tmp = g_tmp;
+          Buf vb; memset(&vb, 0, sizeof vb);
+          emit_expr(c, v, &vb);
+          if (vb.p && (text_diverges(vb.p) || strstr(vb.p, "sp_raise_nomethod(") || strstr(vb.p, "sp_raise_cls(\"NameError\""))) {
+            emit_indent(b, indent); buf_printf(b, "(void)(%s);\n", vb.p);
+          }
+          else {
+            if (g_pre && g_pre->len > pre_mark) { g_pre->len = pre_mark; g_pre->p[pre_mark] = '\0'; }
+            g_tmp = saved_tmp;
+          }
+          free(vb.p);
+        }
         free(run.ids);
       }
       return 1;

@@ -18265,6 +18265,16 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
         Buf mh; memset(&mh, 0, sizeof mh);
         int mk, hm = comp_ntype(c, argv2[0]) == TY_STRING && exc_msg_hold(c, argv2[0], b, &mh, &mk);
         buf_printf(b, "(%s->msg = ", g_self);
+        /* keywords alone (`super(**opts)`): none passes no message at all,
+           the class name's default, and some pass their Hash, as its to_s */
+        if (argc2 == 1 && nt_kind(c->nt, argv2[0]) == NK_KeywordHashNode) {
+          int th = ++g_tmp;
+          buf_printf(b, "({ sp_RbVal _t%d = ", th); emit_boxed(c, argv2[0], b);
+          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_length(_t%d) == 0 ? (const char *)NULL : sp_poly_to_s(_t%d); })", th, th, th);
+          buf_printf(b, ", sp_gc_wb((void *)%s), %s->msg)", g_self, g_self);
+          free(mh.p);
+          return;
+        }
         /* nilable: Exception#initialize STRINGIFIES its message (super(nil)
            keeps the class-name default in CRuby), it never type-checks it.
            A boxed nil stays NULL (no message given): emit_str_expr_nilable

@@ -1,0 +1,4 @@
+[:kw_empty, "KwError", "KwError"]
+[:msg_empty, "MsgError", "default"]
+[:msg_given, "MsgError", "boom"]
+[:kw_given, "KwError", "{a: 1}"]

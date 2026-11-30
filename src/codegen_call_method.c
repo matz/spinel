@@ -1281,8 +1281,10 @@ static int emit_method_owner_runtime_recv(Compiler *c, int mn, int target, int r
     emit_method_owner_class(c, mn, mi, 0, b);
     buf_puts(b, "; break;");
   }
-  buf_printf(b, " default: sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '%s' for class '%%s'\", sp_class_val_name(_t%d))); } }"
-                " else { switch (_t%d.tag == SP_TAG_OBJ ? _t%d.cls_id : -1) {", sym, tv, tv, tv);
+  /* (the name as a C literal of its own: a quote or a percent in it is no part of the format) */
+  buf_puts(b, " default: sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '%s' for class '%s'\", ");
+  emit_str_literal(b, sym);
+  buf_printf(b, ", sp_class_val_name(_t%d))); } } else { switch (_t%d.tag == SP_TAG_OBJ ? _t%d.cls_id : -1) {", tv, tv, tv);
   for (int i = 0; i < na; i++) {
     buf_printf(b, " case %d: _o%d = ", arms[i].cls, to);
     if (arms[i].kind == CP_CARM_METHOD) emit_method_owner_class(c, mn, arms[i].mi, 0, b);

@@ -902,6 +902,7 @@ int desugar_method_missing_super(Compiler *c);
 int desugar_super_method_missing(Compiler *c);
 int desugar_missing_method_calls(Compiler *c);
 int desugar_method_missing_why(Compiler *c);
+int desugar_self_kernel_call(Compiler *c);
 int ie_receiverless_self_class_of(Compiler *c, int id);
 int ie_block_self_class_of(Compiler *c, int id);
 int desugar_self_class_eval_blocks(Compiler *c);

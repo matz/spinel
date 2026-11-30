@@ -688,10 +688,15 @@ static inline void nt_set_itself_call(NodeTable *nt, int id) {
 }
 /* A synthesized implicit-self call spells its receiver explicitly while
    retaining the private-call permission of the receiverless form. An
-   explicit denial from a public_send rewrite stays denied. */
+   explicit denial from a public_send rewrite stays denied. The call is
+   marked (nt_self_receiver_made): a desugar of a written `self.` leaves it. */
 static inline void nt_set_self_receiver(NodeTable *nt, int id, int receiver) {
   nt_node_set_ref(nt, id, "receiver", receiver);
   nt_set_ignore_visibility(nt, id, nt_ignore_visibility(nt, id));
+  nt_node_set_int(nt, id, "self_made", 1);
+}
+static inline int nt_self_receiver_made(const NodeTable *nt, int id) {
+  return nt_int(nt, id, "self_made", 0) != 0;
 }
 /* PM_CALL_NODE_FLAGS_ATTRIBUTE_WRITE: the call is written as an assignment,
    `recv.name = v`, `recv.name=(v)` or `recv[i] = v`, so its value is the

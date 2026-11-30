@@ -918,8 +918,15 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
         return 1;
       }
       /* a boxed argument draws by its run-time kind: a Range or Float Range
-         held in a mixed slot was converted to an Integer bound and raised */
-      if (repr_of(c, av[0]).kind == RK_BOXED) {
+         held in a mixed slot was converted to an Integer bound and raised;
+         an Integer that can be nil draws a Float for nil, as rand() does.
+         (A public_send that reaches this arm is one whose privacy raise the
+         owner cannot name for the self it runs on: an instance_eval arm's
+         builtin value, or a call ahead of a late def of the name. It keeps
+         master's conversion, a TypeError for nil, until the raise renders
+         there.) */
+      ReprKind a0k = repr_of(c, av[0]).kind;
+      if (a0k == RK_BOXED || (a0k == RK_OPT && !nt_str(nt, id, "vis_enforce"))) {
         buf_puts(b, "sp_rand_poly(sp_random_default_get(), "); emit_boxed(c, av[0], b); buf_puts(b, ", 1)");
         return 1;
       }

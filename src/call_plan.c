@@ -9615,6 +9615,11 @@ int cplan_bare_selves(Compiler *c, int id, int *out, int cap) {
   if (s->is_cmethod && comp_class_is_module(c, &c->classes[s->class_id])) return -1;
   return bare_selves_of(c, s->class_id, s->is_cmethod, out, cap);
 }
+/* (a public_send's raise for a private method that the runtime's
+   NoMethodError text names private, a Kernel function's (sp_nomethod_msg):
+   the raise renders it, where another private or protected one's it does
+   not) */
+static int bare_priv_renders(const char *nm, BareArm a) { return a.priv == 1 && nm && kernel_private_method(nm); }
 /* See call_plan.h. */
 int cplan_subtree_missing(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
@@ -9683,6 +9688,38 @@ int cplan_self_builtin(Compiler *c, int id) {
   return ci >= 0 && call_target(c, -1, ci, name, CT_CMETHOD, NULL) >= 0 &&
          call_target(c, id, ci, name, CT_CMETHOD, NULL) < 0 && is_kernel_module_function(name);
 }
+/* Does the Kernel row answer bare call id on every self the tree lists for
+   it (1), or on none of them (0)? With any, does it answer one of them? -1
+   where the owner cannot say: the selves are not listed, one is a class
+   (whose Module methods share names with Kernel's), or a def runs late;
+   and, without any, where it answers some selves and not others, since a
+   dispatch on self has no Kernel arm for the hand-lowered functions yet and
+   the tables' per-class lowering decides. A public_send's raise for a
+   private method is another answer where the raise renders it (priv);
+   without priv, or where the raise does not render it, -1. */
+static int bare_kernel_rows(Compiler *c, int id, int any, int priv) {
+  int sel[64], n = cplan_bare_selves(c, id, sel, 64), row = 0;
+  if (n <= 0) return -1;
+  for (int i = 0; i < n; i++) {
+    if (sel[i] < 0 && sel[i] != BARE_SELF_MAIN) return -1;
+    BareArm a = cplan_bare_arm(c, id, sel[i]);
+    if (a.kind == BA_HELD || (a.kind == BA_RAISE && a.priv && !(priv && bare_priv_renders(nt_str(c->nt, id, "name"), a))))
+      return -1;
+    row += a.kind == BA_ROW;
+  }
+  if (!any && row > 0 && row < n) return -1;
+  return any ? row > 0 : row == n;
+}
+/* See call_plan.h. */
+int cplan_self_may_lack_kernel(Compiler *c, const char *nm) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (class_is_blank_slate(c, k) || comp_is_undeffed_in_chain(c, k, nm)) return 1;
+  int n = 0;
+  const int *ids = nt_nodes_of_kind(c->nt, NK_ConstantReadNode, &n);
+  for (int i = 0; i < n; i++)
+    if (is_basic_object_name(nt_str(c->nt, ids[i], "name"))) return 1;
+  return 0;
+}
 int cplan_kernel_row(Compiler *c, int id, const char *name) {
   const NodeTable *nt = c->nt;
   int argc = 0;
@@ -9708,6 +9745,10 @@ int cplan_kernel_row(Compiler *c, int id, const char *name) {
     self = in ? in->class_id : -1;
   }
   int own = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
+  /* the selves the tree lists answer by the bare-call owner: the row when it
+     answers every one of them */
+  int rows = own ? bare_kernel_rows(c, id, 0, 1) : -1;
+  if (rows >= 0) return rows;
   if (!cplan_dispatch_row(c, id) || (self >= 0 && own && call_target(c, id, self, name, 0, NULL) >= 0)) return 0;
   /* ...and no method of the program's answers the call by the plan (a descendant's override) */
   const CallPlan p = cplan_user_fresh(c, id);

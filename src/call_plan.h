@@ -1923,6 +1923,11 @@ int cplan_bare_selves(Compiler *c, int id, int *out, int cap);
    no object extends it (or a module that includes it), and Object does not
    include it? */
 int cplan_module_runs_on_instances(Compiler *c, int k);
+/* May an object of the program lack Kernel's function nm, where a self.nm
+   whose selves the owner cannot list runs it: an instance of a blank slate
+   or of BasicObject itself (the program names it), or of a class whose
+   chain undefs nm? */
+int cplan_self_may_lack_kernel(Compiler *c, const char *nm);
 /* Is id such a bare call: receiverless, on literal self, or retargeted
    onto self by the send desugar? */
 int cplan_bare_site(Compiler *c, int id);

@@ -30908,6 +30908,39 @@ static void mm_hold_written_value(Compiler *c, NodeTable *nt, int id, int a, int
   comp_stamp_nodes_from(c, vw, id);
 }
 
+/* self.kfn(a) -> kfn(a): one of Kernel's module functions (private, as
+   Kernel makes them) called on `self.`. CRuby lets a private method be
+   called on `self.`, and on any self that call runs the method the bare one
+   does (it is no variable-like call, which the bare node is not marked
+   either); the bare call is the form the Kernel arms render. A send or
+   public_send's retargeted call keeps its form, as does a function that
+   reads the calling frame (the bare call's lowering reads the frame it is
+   made in), and one where the bare-call owner does not answer with
+   Kernel's row on every self the tree lists (a program def, a late one, or
+   a builtin class above self's chain, an undef), or where it lists no
+   selves and the program defines the name or an object of it may lack
+   Kernel's function (cplan_self_may_lack_kernel). */
+int desugar_self_kernel_call(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n = 0, changed = 0;
+  const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  for (int i = 0; i < n; i++) {
+    int id = ids[i], r = nt_ref(nt, id, "receiver");
+    const char *nm = nt_str(nt, id, "name");
+    if (r < 0 || nt_kind(nt, r) != NK_SelfNode || !nm || !is_kernel_module_function(nm) || is_frame_reading_function(nm) ||
+        nt_self_receiver_made(nt, id) || nt_int(nt, id, "self_kfn", 0) || nt_str(nt, id, "vis_enforce") ||
+        nt_str(nt, id, "send_blind")) continue;
+    int sel[64], ns = cplan_bare_selves(c, id, sel, 64), keep = 0;
+    if (ns < 0) keep = an_user_defines_method(c, nm) || cplan_self_may_lack_kernel(c, nm);
+    for (int j = 0; j < ns && !keep; j++) keep = cplan_bare_arm(c, id, sel[j]).kind != BA_ROW;
+    if (keep) continue;
+    /* (once: a desugar that gives the bare call its self again keeps it) */
+    nt_node_set_ref(nt, id, "receiver", -1);
+    nt_node_set_int(nt, id, "self_kfn", 1);
+    changed = 1;
+  }
+  return changed;
+}
 int desugar_missing_method_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!c->cls_fact) return 0;

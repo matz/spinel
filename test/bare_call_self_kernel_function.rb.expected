@@ -1,0 +1,16 @@
+[:a_puts, A]
+:a_format
+"002.2"
+
+[nil, B]
+"3-x"
+"002.2"
+1
+2
+[nil, D]
+[ArgumentError, "boom"]
+"ff"
+Float
+Integer
+f
+nil

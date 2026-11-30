@@ -4755,16 +4755,25 @@ sp_RbVal sp_enum_gen_pull(sp_Enumerator *e) {SP_GC_ROOT(e); sp_gc_wb((void*)e);
   }
   if (e->gen_finished) sp_raise_stop_iteration(e->gen_result);
   /* An exception leaves a dead fiber without a completed iteration. */
+  sp_RbVal feed = sp_box_nil();
   if (!e->fib || !sp_Fiber_alive(e->fib)) {
     e->fib = sp_Enumerator_new_fiber(e);
     sp_gc_wb(e);   /* creating the fiber can collect */
+  } else {
+    /* Only a run suspended at a yield can receive a pending feed. */
+    if (e->has_feed) feed = e->feed;
+    e->has_feed = FALSE;
+    e->feed = sp_box_nil();
   }
-  sp_RbVal feed = e->has_feed ? e->feed : sp_box_nil();
-  e->has_feed = FALSE; e->feed = sp_box_nil();   /* consumed by this resume */
-  sp_RbVal v = sp_Fiber_resume(e->fib, feed);
-  if (!sp_Fiber_alive(e->fib)) {
+  /* The resumed callback can rewind the cursor and clear its fiber. */
+  sp_Fiber *fiber = e->fib;
+  SP_GC_ROOT(fiber);
+  sp_RbVal v = sp_Fiber_resume(fiber, feed);
+  if (!sp_Fiber_alive(fiber)) {
     e->gen_finished = TRUE;
     e->gen_result = v;
+    e->has_feed = FALSE;
+    e->feed = sp_box_nil();
     sp_gc_wb(e);
     sp_raise_stop_iteration(v);
   }

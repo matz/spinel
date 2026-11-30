@@ -5132,6 +5132,14 @@ static inline int sp_mutex_mine(sp_mutex *m, sp_thread *self) {
   return SP_ATOMIC_LOAD(&m->owner, __ATOMIC_SEQ_CST) == self &&
          SP_ATOMIC_LOAD(&m->owner_fiber, __ATOMIC_RELAXED) == sp_fiber_current_uid();
 }
+/* The ThreadError of an unlock (or a wait that unlocks) by a Fiber that
+   does not hold m: CRuby's message for a mutex another thread or Fiber
+   holds, and for one that is free */
+static SP_NORETURN void sp_mutex_unlock_raise(sp_mutex *m) {
+  sp_raise_cls("ThreadError", SP_ATOMIC_LOAD(&m->owner, __ATOMIC_SEQ_CST)
+               ? "Attempt to unlock a mutex which is locked by another thread/fiber"
+               : "Attempt to unlock a mutex which is not locked");
+}
 #ifdef SP_THREADS
 /* (#8702) A timed wait parks on its list under the list's own wait lock `wl`
    and schedules its timer under the timer lock, with no scheduler lock held
@@ -5146,7 +5154,7 @@ static inline int sp_mutex_mine(sp_mutex *m, sp_thread *self) {
 static int sp_sched_block_timeout(sp_thread **waitlist, double deadline, sp_mutex *mutex, sp_wlock *wl, int (*no_wait)(void *), void *no_wait_arg) {
   sp_thread *self = g_current;
   if (mutex && !sp_mutex_mine(mutex, self))
-    sp_raise_cls("ThreadError", "Attempt to unlock a mutex which is not locked");
+    sp_mutex_unlock_raise(mutex);
   self->timer_expired = 0;
   wl_lock(wl);
   /* A pending #kill/#raise is checked, and the wait published, with the
@@ -5919,16 +5927,19 @@ void sp_Mutex_unlock(sp_mutex *m) {
   }
   wl_lock(&m->wl);
   if (m->depth > 0 && sp_mutex_mine(m, self)) { m->depth--; wl_unlock(&m->wl); return; }
-  if (SP_ATOMIC_LOAD(&m->owner, __ATOMIC_SEQ_CST) == self && !sp_mutex_mine(m, self)) {
+  if (!sp_mutex_mine(m, self)) {
     wl_unlock(&m->wl);
-    sp_raise_cls("ThreadError", "Attempt to unlock a mutex which is locked by another thread/fiber");
-  }
-  if (SP_ATOMIC_LOAD(&m->owner, __ATOMIC_SEQ_CST) != self) {
-    wl_unlock(&m->wl);
-    sp_raise_cls("ThreadError", "Attempt to unlock a mutex which is not locked");
+    sp_mutex_unlock_raise(m);
   }
   SP_ATOMIC_STORE(&m->owner, NULL, __ATOMIC_SEQ_CST);
   { sp_thread *w = wl_take_one(&m->waiters); wl_unlock(&m->wl); if (w) sched_wake_unlinked(w); }
+}
+
+/* Monitor#exit and #mon_exit: a Fiber that has not entered the Monitor
+   raises CRuby's ThreadError before the unlock */
+void sp_Monitor_exit(sp_mutex *m) {
+  if (!sp_mutex_mine(m, g_current)) sp_raise_cls("ThreadError", "current fiber not owner");
+  sp_Mutex_unlock(m);
 }
 
 /* Every read and write of `owner` outside the scheduler lock is atomic, since
@@ -5964,7 +5975,7 @@ static sp_RbVal sp_CondVar_wait_impl(sp_condvar *cv, sp_mutex *m) {
   /* the owner check and a pending #kill/#raise need no lock; the park
      itself is ordered under the condvar's own (sp_sched_block_wl) */
   if (!sp_mutex_mine(m, g_current))
-    sp_raise_cls("ThreadError", "Attempt to unlock a mutex which is not locked");
+    sp_mutex_unlock_raise(m);
   if (sp_thread_inject_pending(g_current))
     sp_fiber_fire_inject_if_pending();
   double ct0 = sched_lat_enabled() ? sp_monotonic_now() : 0;
@@ -5986,7 +5997,7 @@ static void sp_CondVar_wait_timeout_blocking(sp_mutex *m, double seconds) {
   SCHED_LOCK();
   if (!sp_mutex_mine(m, g_current)) {
     SCHED_UNLOCK();
-    sp_raise_cls("ThreadError", "Attempt to unlock a mutex which is not locked");
+    sp_mutex_unlock_raise(m);
   }
   SP_ATOMIC_STORE(&m->owner, NULL, __ATOMIC_SEQ_CST);
   sp_mutex_wake_waiter(m);   /* under m's own wait lock */
@@ -6029,7 +6040,7 @@ static sp_RbVal sp_CondVar_wait_nb_impl(sp_condvar *cv, sp_mutex *m) {
   SCHED_LOCK();
   if (!sp_mutex_mine(m, g_current)) {
     SCHED_UNLOCK();
-    sp_raise_cls("ThreadError", "Attempt to unlock a mutex which is not locked");
+    sp_mutex_unlock_raise(m);
   }
   if (sp_thread_inject_pending(g_current)) {
     SCHED_UNLOCK();

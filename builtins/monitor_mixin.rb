@@ -69,7 +69,7 @@ module MonitorMixin
   end
 
   def mon_exit
-    __mon_data.unlock
+    __mon_data.exit
     nil
   end
 

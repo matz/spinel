@@ -6276,7 +6276,48 @@ int infer_write_types(Compiler *c) {
   ivw_index_build(c, &ivw_ix);
   PinShadow pins = {0};
 
-  for (int id = 0; id < nt->count; id++) {
+  static struct {
+    const NodeTable *nt;
+    NtStamp st;
+    int count;
+    int *ids;
+    int n, cap;
+  } iwt_cache;
+  if (iwt_cache.nt != nt || !nt_stamp_holds(nt, iwt_cache.st, 1) || nt->count < iwt_cache.count) {
+    iwt_cache.n = 0;
+    for (int id = 0; id < nt->count; id++) {
+      NodeKind k = nt_kind(nt, id);
+      if (k != NK_MatchWriteNode && k != NK_LocalVariableWriteNode &&
+          k != NK_LocalVariableOperatorWriteNode && k != NK_LocalVariableOrWriteNode &&
+          k != NK_LocalVariableAndWriteNode) continue;
+      if (iwt_cache.n == iwt_cache.cap) {
+        iwt_cache.cap = iwt_cache.cap ? iwt_cache.cap * 2 : 256;
+        iwt_cache.ids = sp_xrealloc(iwt_cache.ids, (size_t)iwt_cache.cap * sizeof(int));
+      }
+      iwt_cache.ids[iwt_cache.n++] = id;
+    }
+    iwt_cache.nt = nt;
+    iwt_cache.st = nt_stamp(nt);
+    iwt_cache.count = nt->count;
+  }
+  else if (nt->count > iwt_cache.count) {
+    for (int id = iwt_cache.count; id < nt->count; id++) {
+      NodeKind k = nt_kind(nt, id);
+      if (k != NK_MatchWriteNode && k != NK_LocalVariableWriteNode &&
+          k != NK_LocalVariableOperatorWriteNode && k != NK_LocalVariableOrWriteNode &&
+          k != NK_LocalVariableAndWriteNode) continue;
+      if (iwt_cache.n == iwt_cache.cap) {
+        iwt_cache.cap = iwt_cache.cap ? iwt_cache.cap * 2 : 256;
+        iwt_cache.ids = sp_xrealloc(iwt_cache.ids, (size_t)iwt_cache.cap * sizeof(int));
+      }
+      iwt_cache.ids[iwt_cache.n++] = id;
+    }
+    iwt_cache.st = nt_stamp(nt);
+    iwt_cache.count = nt->count;
+  }
+
+  for (int wi = 0; wi < iwt_cache.n; wi++) {
+    int id = iwt_cache.ids[wi];
     const char *ty = nt_type(nt, id);
     NodeKind ty_k = nt_kind(nt, id);
     if (!ty) continue;
@@ -6297,9 +6338,6 @@ int infer_write_types(Compiler *c) {
       }
       continue;
     }
-    NodeKind k = nt_kind(nt, id);
-    if (k != NK_LocalVariableWriteNode && k != NK_LocalVariableOperatorWriteNode &&
-        k != NK_LocalVariableOrWriteNode && k != NK_LocalVariableAndWriteNode) continue;
     const char *nm = nt_str(nt, id, "name");
     TyKind newt = local_write_ty(c, id, 1);
     if (id < c->node_cap) c->lw_joined[id] = newt;
@@ -14104,8 +14142,47 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
   }
   changed |= bind_case_eqq_subjects(c, &changed, &any);
   changed |= struct_with_super_types_members(c);
-  const int *ids = NULL;
-  int nids = nt->count;
+  static struct {
+    const NodeTable *nt;
+    NtStamp st;
+    int count;
+    int *ids;
+    int n, cap;
+  } ipt_cache;
+  if (ipt_cache.nt != nt || !nt_stamp_holds(nt, ipt_cache.st, 1) || nt->count < ipt_cache.count) {
+    ipt_cache.n = 0;
+    for (int id = 0; id < nt->count; id++) {
+      NodeKind k = nt_kind(nt, id);
+      if (k != NK_CallNode && !nt_is_super_kind(k) &&
+          k != NK_LocalVariableOperatorWriteNode && k != NK_InstanceVariableOperatorWriteNode &&
+          k != NK_CallOrWriteNode && k != NK_CallAndWriteNode) continue;
+      if (ipt_cache.n == ipt_cache.cap) {
+        ipt_cache.cap = ipt_cache.cap ? ipt_cache.cap * 2 : 256;
+        ipt_cache.ids = sp_xrealloc(ipt_cache.ids, (size_t)ipt_cache.cap * sizeof(int));
+      }
+      ipt_cache.ids[ipt_cache.n++] = id;
+    }
+    ipt_cache.nt = nt;
+    ipt_cache.st = nt_stamp(nt);
+    ipt_cache.count = nt->count;
+  }
+  else if (nt->count > ipt_cache.count) {
+    for (int id = ipt_cache.count; id < nt->count; id++) {
+      NodeKind k = nt_kind(nt, id);
+      if (k != NK_CallNode && !nt_is_super_kind(k) &&
+          k != NK_LocalVariableOperatorWriteNode && k != NK_InstanceVariableOperatorWriteNode &&
+          k != NK_CallOrWriteNode && k != NK_CallAndWriteNode) continue;
+      if (ipt_cache.n == ipt_cache.cap) {
+        ipt_cache.cap = ipt_cache.cap ? ipt_cache.cap * 2 : 256;
+        ipt_cache.ids = sp_xrealloc(ipt_cache.ids, (size_t)ipt_cache.cap * sizeof(int));
+      }
+      ipt_cache.ids[ipt_cache.n++] = id;
+    }
+    ipt_cache.st = nt_stamp(nt);
+    ipt_cache.count = nt->count;
+  }
+  const int *ids = ipt_cache.ids;
+  int nids = ipt_cache.n;
   MtabMark mt_pass = mtab_mark(c);
   for (;;) {
   for (int j = 0; j < ncaps; j++) ctmi[j] = CAP_UNASKED;   /* (the captures' targets, as this round stands) */
@@ -21596,27 +21673,29 @@ int infer_block_params(Compiler *c) {
       }
     }
   }
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *cn2 = nt_str(nt, id, "name");
-    if (!cn2 || (!sp_streq(cn2, "proc") && !sp_streq(cn2, "lambda"))) continue;
-    if (nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") < 0) continue;
-    changed |= register_proc_numbered(c, id);
-    int pn = a_proc_params_node(c, id);
-    if (pn < 0) continue;
-    Scope *bs = comp_scope_of(c, id);
-    int r = nt_ref(nt, pn, "rest");
-    const char *rname = (r >= 0 && nt_kind(nt, r) == NK_RestParameterNode) ? nt_str(nt, r, "name") : NULL;
-    if (rname && rname[0]) {
-      LocalVar *lv = scope_local_intern(bs, rname);
-      lv->is_block_param = 1;
-      if (lv->type != TY_POLY_ARRAY) { lv_set_type(lv, TY_POLY_ARRAY); changed = 1; }
+  static const char *const proc_names[] = { "proc", "lambda", NULL };
+  for (int pi = 0; proc_names[pi]; pi++) {
+    for (int id = an_calls_named_first(c, proc_names[pi]); id >= 0; id = an_calls_named_next(id)) {
+      if (nt_kind(nt, id) != NK_CallNode) continue;
+      if (nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") < 0) continue;
+      changed |= register_proc_numbered(c, id);
+      int pn = a_proc_params_node(c, id);
+      if (pn < 0) continue;
+      Scope *bs = comp_scope_of(c, id);
+      int r = nt_ref(nt, pn, "rest");
+      const char *rname = (r >= 0 && nt_kind(nt, r) == NK_RestParameterNode) ? nt_str(nt, r, "name") : NULL;
+      if (rname && rname[0]) {
+        LocalVar *lv = scope_local_intern(bs, rname);
+        lv->is_block_param = 1;
+        if (lv->type != TY_POLY_ARRAY) { lv_set_type(lv, TY_POLY_ARRAY); changed = 1; }
+      }
+      changed |= proc_params_poly(nt, bs, pn, "posts");
+      changed |= proc_params_poly(nt, bs, pn, "optionals");
+      /* Keyword params (`proc { |a:, b: 5| }`): the call-site kwargs arrive as a
+         boxed hash on the proc ABI, so the param binds a boxed value. */
+      if (a_proc_forwarded_with_amp(c, id)) changed |= proc_params_poly(nt, bs, pn, "requireds");
+      changed |= proc_params_poly(nt, bs, pn, "keywords");
     }
-    changed |= proc_params_poly(nt, bs, pn, "posts");
-    changed |= proc_params_poly(nt, bs, pn, "optionals");
-    /* Keyword params (`proc { |a:, b: 5| }`): the call-site kwargs arrive as a
-       boxed hash on the proc ABI, so the param binds a boxed value. */
-    if (a_proc_forwarded_with_amp(c, id)) changed |= proc_params_poly(nt, bs, pn, "requireds");
-    changed |= proc_params_poly(nt, bs, pn, "keywords");
   }
 
   /* `->(x, ...) {}` (LambdaNode): its params live in the enclosing scope (no
@@ -21637,9 +21716,8 @@ int infer_block_params(Compiler *c) {
   }
 
   /* Hash.new { |hash, key| } : hash is the StrPolyHash, key the string key. */
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *cname = nt_str(nt, id, "name");
-    if (!cname || !sp_streq(cname, "new")) continue;
+  for (int id = an_calls_named_first(c, "new"); id >= 0; id = an_calls_named_next(id)) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode) continue;
     const char *rn = key_name(c, recv);
@@ -21659,6 +21737,53 @@ int infer_block_params(Compiler *c) {
     }
   }
 
+  /* Cache CallNodes that carry a block (sorted ascending), so block-param
+     loops below visit only block-bearing calls instead of all CallNodes. */
+  static struct {
+    const NodeTable *nt;
+    NtStamp st;
+    int count;
+    unsigned edits;
+    int *ids;
+    int n, cap;
+  } ibp_bcalls;
+  if (ibp_bcalls.nt != nt || !nt_stamp_holds(nt, ibp_bcalls.st, 0) ||
+      nt->count < ibp_bcalls.count ||
+      (nt->edits - ibp_bcalls.edits) != (unsigned)(nt->count - ibp_bcalls.count)) {
+    ibp_bcalls.n = 0;
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      if (nt_ref(nt, id, "block") < 0) continue;
+      if (ibp_bcalls.n == ibp_bcalls.cap) {
+        ibp_bcalls.cap = ibp_bcalls.cap ? ibp_bcalls.cap * 2 : 128;
+        ibp_bcalls.ids = sp_xrealloc(ibp_bcalls.ids, (size_t)ibp_bcalls.cap * sizeof(int));
+      }
+      ibp_bcalls.ids[ibp_bcalls.n++] = id;
+    }
+    ibp_bcalls.nt = nt;
+    ibp_bcalls.st = nt_stamp(nt);
+    ibp_bcalls.count = nt->count;
+    ibp_bcalls.edits = nt->edits;
+  }
+  else if (nt->count > ibp_bcalls.count) {
+    ibp_bcalls.st = nt_stamp(nt);
+    ibp_bcalls.count = nt->count;
+    ibp_bcalls.edits = nt->edits;
+  }
+
+  /* Check whether any scope is an instance_eval (kind 1) or instance_exec
+     (kind 2) trampoline so non-matching block calls skip infer_type/call_target. */
+  int has_tramp1 = 0, has_tramp2 = 0;
+  int any_ieval = an_calls_named_first(c, "instance_eval") >= 0;
+  int any_iexec = an_calls_named_first(c, "instance_exec") >= 0;
+  if (any_ieval || any_iexec) {
+    for (int si = 0; si < c->nscopes && (!has_tramp1 || !has_tramp2); si++) {
+      if (!c->scopes[si].blk_param || !c->scopes[si].blk_param[0]) continue;
+      int tk = comp_trampoline_kind(c, si);
+      if (tk == 1) has_tramp1 = 1;
+      else if (tk == 2) has_tramp2 = 1;
+    }
+  }
+
   /* recv.instance_eval { |me| } : the block params all receive the receiver
      (Ruby yields self), typed as the receiver's object type. tap/then/
      yield_self also yield self to the block param (they do not rebind self, so
@@ -21666,19 +21791,21 @@ int infer_block_params(Compiler *c) {
      `list.tap { |x| .. }` left x UNKNOWN, so a push of x into a typed array
      could not widen the array's element type (#3144). */
   MtabMark mt_pass = mtab_mark(c);
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+  for (int bi = 0; bi < ibp_bcalls.n; bi++) {
+    int id = ibp_bcalls.ids[bi];
     mtab_pop(c, mt_pass);
     int blk = nt_ref(nt, id, "block");
     if (blk < 0) continue;
     int pn = nt_ref(nt, blk, "parameters");
     if (pn < 0) continue;
-    mtab_push_in(c, id);   /* (the call's own trampoline question) */
     const char *cname = nt_str(nt, id, "name");
     if (!cname) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0) continue;
-    TyKind rt = infer_type(c, recv);
     int yields_self = is_tap_alias(cname);
+    if (!yields_self && !has_tramp1 && !sp_streq(cname, "instance_eval")) continue;
+    mtab_push_in(c, id);   /* (the call's own trampoline question) */
+    TyKind rt = infer_type(c, recv);
     /* a program's method on a root class that the plan binds takes the
        block: its own yield types the parameter, not the receiver */
     if (yields_self) {
@@ -21737,15 +21864,18 @@ int infer_block_params(Compiler *c) {
      arguments as a yield of them does (emit_block_binds), so the binding
      plan types its parameters (block_site_types). */
   mtab_pop(c, mt_pass);
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+  if (any_iexec) {
+  for (int bi = 0; bi < ibp_bcalls.n; bi++) {
+    int id = ibp_bcalls.ids[bi];
     mtab_pop(c, mt_pass);
     int blk = nt_ref(nt, id, "block");
     if (blk < 0) continue;
     int pn = nt_ref(nt, blk, "parameters");
     if (pn < 0) continue;
-    mtab_push_in(c, id);
     const char *cname = nt_str(nt, id, "name");
     if (!cname) continue;
+    if (!has_tramp2 && !sp_streq(cname, "instance_exec")) continue;
+    mtab_push_in(c, id);
     int xrecv = nt_ref(nt, id, "receiver");
     if (xrecv < 0) {
       /* receiverless instance_exec inside an instance method: params still
@@ -21783,13 +21913,13 @@ int infer_block_params(Compiler *c) {
     changed |= block_settle_types(c, blk, &s, pos, absent, pos + np);
     free(pos); free(absent); free(tav);
   }
+  }
 
   /* Fiber.new { |first| ... }: the block param receives the resume value,
      which is always a poly (boxed) value at the runtime ABI boundary. */
   mtab_pop(c, mt_pass);
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *cname = nt_str(nt, id, "name");
-    if (!cname || !sp_streq(cname, "new")) continue;
+  for (int id = an_calls_named_first(c, "new"); id >= 0; id = an_calls_named_next(id)) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0 || !nt_type(nt, recv)) continue;
     NodeKind rrk = nt_kind(nt, recv);
@@ -21823,9 +21953,8 @@ int infer_block_params(Compiler *c) {
      boxes every Integer, does. A worker loop over its index
      (`i = wid; while i < n; ...; i += nt`) ran on boxed values. The nil
      an argument can be is the parameter's too (the nil marking pass). */
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *cname = nt_str(nt, id, "name");
-    if (!cname || !sp_streq(cname, "new")) continue;
+  for (int id = an_calls_named_first(c, "new"); id >= 0; id = an_calls_named_next(id)) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
     int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
     if (!recv_is_const(c, nt, recv, "Thread") || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     int pn = nt_ref(nt, blk, "parameters");
@@ -21858,17 +21987,19 @@ int infer_block_params(Compiler *c) {
      Proc#yield and Proc#=== are calls too: left out, `pr === "four"` handed
      a String to the Integer default and `t.size` answered 8 (the Method arm
      in infer_param_types fixed the same for Method#===). */
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *cname = nt_str(nt, id, "name");
-    if (!cname || !(is_call_alias(cname) || sp_streq(cname, "yield") || sp_streq(cname, "==="))) continue;
-    if (nt_int(nt, id, "rt_probe", 0)) continue;  /* analysis-only respond_to? probe */
-    int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0 || infer_type(c, recv) != TY_PROC) continue;
-    int call_args = nt_ref(nt, id, "arguments");
-    int argc = 0; const int *argv = NULL;
-    if (call_args >= 0) argv = nt_arr(nt, call_args, "arguments", &argc);
-    if (argc == 0) continue;
-    if (cs_type_proc_name(c, recv, argv, argc, 0)) changed = 1;
+  static const char *const proc_call_names[] = { "call", "()", "[]", "yield", "===", NULL };
+  for (int pci = 0; proc_call_names[pci]; pci++) {
+    for (int id = an_calls_named_first(c, proc_call_names[pci]); id >= 0; id = an_calls_named_next(id)) {
+      if (nt_kind(nt, id) != NK_CallNode) continue;
+      if (nt_int(nt, id, "rt_probe", 0)) continue;  /* analysis-only respond_to? probe */
+      int recv = nt_ref(nt, id, "receiver");
+      if (recv < 0 || infer_type(c, recv) != TY_PROC) continue;
+      int call_args = nt_ref(nt, id, "arguments");
+      int argc = 0; const int *argv = NULL;
+      if (call_args >= 0) argv = nt_arr(nt, call_args, "arguments", &argc);
+      if (argc == 0) continue;
+      if (cs_type_proc_name(c, recv, argv, argc, 0)) changed = 1;
+    }
   }
   /* `case v when pr` is `pr === v`: a Proc condition's parameter takes the
      case subject's type. Left out, `case "seven" when ->(s) { s.length }`
@@ -21921,7 +22052,8 @@ int infer_block_params(Compiler *c) {
     }
   }
 
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+  for (int bi = 0; bi < ibp_bcalls.n; bi++) {
+    int id = ibp_bcalls.ids[bi];
     int block = nt_ref(nt, id, "block");
     if (block < 0) continue;
     const char *name = nt_str(nt, id, "name");
@@ -23258,35 +23390,40 @@ int infer_return_types(Compiler *c) {
        union of an Enumerator with the memo `each_with_object` answers was
        neither. The guarded returns are found from their guard, since a
        return node does not know its parent. */
-    unsigned char *noblk = (unsigned char *)calloc((size_t)(nt->count ? nt->count : 1), 1);
-    for (int id = 0; noblk && id < nt->count; id++) {
-      NodeKind gk = nt_kind(nt, id);
-      if (!nt_is_cond_kind(gk)) continue;
-      int pred = nt_ref(nt, id, "predicate");
-      if (pred < 0) continue;
-      int bg = -1;
-      if (gk == NK_UnlessNode) bg = pred;
-      else if (nt_kind(nt, pred) == NK_CallNode && nt_str(nt, pred, "name") &&
-               sp_streq(nt_str(nt, pred, "name"), "!")) bg = nt_ref(nt, pred, "receiver");
-      if (bg < 0 || nt_kind(nt, bg) != NK_CallNode || nt_ref(nt, bg, "receiver") >= 0) continue;
-      const char *bn = nt_str(nt, bg, "name");
-      if (!bn || !sp_streq(bn, "block_given?")) continue;
-      if (nt_ref(nt, id, "subsequent") >= 0) continue;   /* an else arm: not a plain guard */
-      /* only a guard at the method's top level stops every blockless call:
-         one under `if x.nil?` lets the call with an x run on to the body,
-         and typed as the guard's nil it printed nil for a found index
-         (#5097). A nested guard's return is an ordinary return, and so is
-         one after an early return, which the blockless call can answer
-         instead. */
-      Scope *gs = comp_scope_of(c, id);
-      int gn = 0; const int *gb = gs && gs->body >= 0 ? nt_arr(nt, gs->body, "body", &gn) : NULL;
-      int top = 0;
-      for (int k = 0; k < gn && !top; k++) top = gb[k] == id;
-      if (!top) continue;
-      int stm = nt_ref(nt, id, "statements");
-      int sn = 0; const int *sb = stm >= 0 ? nt_arr(nt, stm, "body", &sn) : NULL;
-      for (int k = 0; k < sn; k++)
-        if (nt_kind(nt, sb[k]) == NK_ReturnNode && !return_before(c, (int)(gs - c->scopes), sb[k])) noblk[sb[k]] = 1;
+    unsigned char *noblk = NULL;
+    if (an_calls_named_first(c, "block_given?") >= 0) {
+      noblk = (unsigned char *)calloc((size_t)(nt->count ? nt->count : 1), 1);
+      static const NodeKind cond_kinds[2] = { NK_UnlessNode, NK_IfNode };
+      for (int ck = 0; noblk && ck < 2; ck++) {
+        NT_FOREACH_KIND(nt, cond_kinds[ck], id) {
+          NodeKind gk = cond_kinds[ck];
+          int pred = nt_ref(nt, id, "predicate");
+          if (pred < 0) continue;
+          int bg = -1;
+          if (gk == NK_UnlessNode) bg = pred;
+          else if (nt_kind(nt, pred) == NK_CallNode && nt_str(nt, pred, "name") &&
+                   sp_streq(nt_str(nt, pred, "name"), "!")) bg = nt_ref(nt, pred, "receiver");
+          if (bg < 0 || nt_kind(nt, bg) != NK_CallNode || nt_ref(nt, bg, "receiver") >= 0) continue;
+          const char *bn = nt_str(nt, bg, "name");
+          if (!bn || !sp_streq(bn, "block_given?")) continue;
+          if (nt_ref(nt, id, "subsequent") >= 0) continue;   /* an else arm: not a plain guard */
+          /* only a guard at the method's top level stops every blockless call:
+             one under `if x.nil?` lets the call with an x run on to the body,
+             and typed as the guard's nil it printed nil for a found index
+             (#5097). A nested guard's return is an ordinary return, and so is
+             one after an early return, which the blockless call can answer
+             instead. */
+          Scope *gs = comp_scope_of(c, id);
+          int gn = 0; const int *gb = gs && gs->body >= 0 ? nt_arr(nt, gs->body, "body", &gn) : NULL;
+          int top = 0;
+          for (int k = 0; k < gn && !top; k++) top = gb[k] == id;
+          if (!top) continue;
+          int stm = nt_ref(nt, id, "statements");
+          int sn = 0; const int *sb = stm >= 0 ? nt_arr(nt, stm, "body", &sn) : NULL;
+          for (int k = 0; k < sn; k++)
+            if (nt_kind(nt, sb[k]) == NK_ReturnNode && !return_before(c, (int)(gs - c->scopes), sb[k])) noblk[sb[k]] = 1;
+        }
+      }
     }
     for (int s = 1; s < ns; s++) {
       /* A tail conditional re-derives its blockless value in irt_scope.

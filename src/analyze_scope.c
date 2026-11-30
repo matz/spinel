@@ -14564,7 +14564,51 @@ int infer_ivar_types(Compiler *c) {
       changed = 1;
     }
   }
-  for (int id = 0; id < nt->count; id++) {
+  static struct {
+    const NodeTable *nt;
+    NtStamp st;
+    int count;
+    unsigned edits;
+    int *ids;
+    int n, cap;
+  } iiv_cache;
+  if (iiv_cache.nt != nt || !nt_stamp_holds(nt, iiv_cache.st, 0) ||
+      nt->count < iiv_cache.count ||
+      (nt->edits - iiv_cache.edits) != (unsigned)(nt->count - iiv_cache.count)) {
+    iiv_cache.n = 0;
+    for (int id = 0; id < nt->count; id++) {
+      NodeKind k = nt_kind(nt, id);
+      int keep = (k == NK_InstanceVariableReadNode || k == NK_InstanceVariableTargetNode ||
+                  k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode ||
+                  k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableOperatorWriteNode);
+      if (!keep && k == NK_CallNode) {
+        const char *cn = nt_str(nt, id, "name");
+        if (cn) {
+          char sb[256];
+          keep = sp_streq(cn, "instance_variable_set") || is_store_alias(cn) ||
+                 is_hash_merge_bang(cn) ||
+                 (nt_ref(nt, id, "receiver") >= 0 && setter_base_name(cn, sb, sizeof sb));
+        }
+      }
+      if (!keep) continue;
+      if (iiv_cache.n == iiv_cache.cap) {
+        iiv_cache.cap = iiv_cache.cap ? iiv_cache.cap * 2 : 256;
+        iiv_cache.ids = sp_xrealloc(iiv_cache.ids, (size_t)iiv_cache.cap * sizeof(int));
+      }
+      iiv_cache.ids[iiv_cache.n++] = id;
+    }
+    iiv_cache.nt = nt;
+    iiv_cache.st = nt_stamp(nt);
+    iiv_cache.count = nt->count;
+    iiv_cache.edits = nt->edits;
+  }
+  else if (nt->count > iiv_cache.count) {
+    iiv_cache.st = nt_stamp(nt);
+    iiv_cache.count = nt->count;
+    iiv_cache.edits = nt->edits;
+  }
+  for (int ii = 0; ii < iiv_cache.n; ii++) {
+    int id = iiv_cache.ids[ii];
     const char *ty = nt_type(nt, id);
     NodeKind ty_k = nt_kind(nt, id);
     if (!ty || store_unchanged(c, id)) continue;

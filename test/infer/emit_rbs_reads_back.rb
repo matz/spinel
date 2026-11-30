@@ -19,3 +19,16 @@ class Bag
 end
 p [1, 2].any? { |x| x > 1 }
 p A::Item.new.v, B::Item.new.v
+# ...nor a class the compiler makes for itself: a singleton class, a
+# reopened builtin's, an anonymous Struct.
+class Lone
+  def tag = "lone"
+end
+o = Lone.new
+def o.tag = "special"
+p o.tag
+class Class
+  def note = :c
+end
+q = Struct.new(:b) { def half = b / 2 }
+p q.new(8).half

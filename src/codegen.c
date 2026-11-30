@@ -20178,16 +20178,6 @@ static void json_escape_into(Buf *b, const char *s) {
   }
 }
 
-/* C class name `Foo_Bar` -> Ruby `Foo::Bar`. Lossy when a namespace segment
-   itself contains a literal underscore (same assumption as the backtrace
-   symbolizer). */
-static void class_ruby_name_into(Buf *b, const char *cn) {
-  for (const char *p = cn; *p; p++) {
-    if (*p == '_') buf_puts(b, "::");
-    else buf_printf(b, "%c", (int)*p);
-  }
-}
-
 /* Resolve the source file/line of a method's `def`, falling back gracefully
    when positions weren't stamped (no --debug / --line-map). */
 int scope_def_line(Compiler *c, Scope *s) {
@@ -20267,12 +20257,13 @@ static char *build_symbol_map_json(Compiler *c) {
 /* Append the RBS form of `t`. Containers recurse via the type lattice's
    element/key/value accessors; the boxed `poly` family and anything
    unrecognized degrade to `untyped`. */
+static int rbs_class_path_ok(const char *rn);
 static void ty_to_rbs_into(Compiler *c, TyKind t, Buf *b) {
   if (ty_is_object(t)) {
     int cid = ty_object_class(t);
     if (cid >= 0 && cid < c->nclasses && c->classes[cid].name) {
       const char *rn = class_ruby_name(c, cid);
-      if (rn) buf_puts(b, rn); else class_ruby_name_into(b, c->classes[cid].name);
+      buf_puts(b, rbs_class_path_ok(rn) ? rn : "untyped");
     }
     else
       buf_puts(b, "untyped");
@@ -20356,6 +20347,22 @@ static int rbs_method_type_into(Compiler *c, Buf *b, Scope *s) {
   }
   return degraded;
 }
+/* Is rn a constant path RBS can spell (`A::Item`): each segment a capital
+   letter and then letters, digits or underscores? A class the compiler makes
+   for itself has none (a singleton class's `Lone::::sg::2`, a reopened
+   Class's `Class::::reopen`, an anonymous Struct's `StructAnon::4`). */
+static int rbs_class_path_ok(const char *rn) {
+  if (!rn || !*rn) return 0;
+  const char *p = rn;
+  for (;;) {
+    if (!(*p >= 'A' && *p <= 'Z')) return 0;
+    p++;
+    while ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_') p++;
+    if (!*p) return 1;
+    if (p[0] != ':' || p[1] != ':') return 0;
+    p += 2;
+  }
+}
 /* A method the compiler made for itself (`__enum_any?__0`, the reader
    `__spinel_cg_L` of a constant): no method of the program, and not always a
    name RBS can spell. */
@@ -20438,14 +20445,17 @@ static char *build_rbs_text(Compiler *c) {
     /* the class's Ruby path (class_ruby_name): the internal name spells
        its nesting with underscores, and a leaf two modules share
        (`A::Item`, `B::Item`) is keyed apart, which read back as A::::Item */
+    /* a class the compiler makes for itself is no class of the program's: a
+       singleton class (`def o.tag`), a reopened builtin's keyed class
+       (`Class__reopen`), an anonymous Struct */
+    if (cls->is_anon_struct || singleton_visible_ci(c, ci) != ci || strstr(cls->name, "__")) continue;
     const char *rn = class_ruby_name(c, ci);
-    buf_printf(&b, "class %s", rn ? rn : cls->name);
+    if (!rbs_class_path_ok(rn)) continue;
+    buf_printf(&b, "class %s", rn);
     if (cls->parent >= 0 && cls->parent < c->nclasses) {
       const char *pn = c->classes[cls->parent].name;
-      if (pn && *pn && !sp_streq(pn, "Object")) {
-        const char *prn = class_ruby_name(c, cls->parent);
-        buf_printf(&b, " < %s", prn ? prn : pn);
-      }
+      const char *prn = class_ruby_name(c, cls->parent);
+      if (pn && *pn && !sp_streq(pn, "Object") && rbs_class_path_ok(prn)) buf_printf(&b, " < %s", prn);
     }
     buf_puts(&b, "\n");
     for (int k = 0; k < cls->nivars; k++) {

@@ -874,6 +874,105 @@ static void emit_poly_struct_set(Compiler *c, int id, const PolyUserArgs *U, int
   if (g_plan_check) pa_observe(PA_STRUCT_SET, k, -1, U->ret, PC_SAME);
 }
 
+/* Write the selected Ruby method arm using the checked argument layout. */
+static void emit_poly_user_arm_call(Compiler *c, int id, const PolyUserArgs *U, int k, int mi,
+                                    int defcls, int proc, ArgLayout *layout, const PolyArgs *args, Buf *b) {
+  int tv = U->tv, blk_tmp2 = U->blk_tmp2;
+  Scope *method = &c->scopes[mi];
+  int target = proc >= 0 ? proc : mi;
+  TyKind ret = repr_method_ret_storage(method);
+  Buf cb = {0};
+  /* Sized for the longest class name a bundle produces: at 64 the cast
+     was silently truncated to `..._t2.v` and the build stopped. */
+  char self_arg[320];  /* stack-local: nested inlines each need their own receiver buffer */
+  int self_is_struct = 0;
+  /* A reopened primitive's method takes the unboxed value, not a struct
+     pointer -- read the matching union field instead of casting .v.p to
+     a non-existent sp_<Prim> struct (#4219), as the zero-arg dispatch's
+     arm already does. */
+  { const char *_dcn2 = c->classes[defcls].c_name;
+    if (sp_streq(_dcn2, "Integer"))
+      snprintf(self_arg, sizeof self_arg, "_t%d.v.i", tv);
+    else if (sp_streq(_dcn2, "Numeric"))
+      snprintf(self_arg, sizeof self_arg, "_t%d", tv);
+    else if (sp_streq(_dcn2, "NilClass"))
+      snprintf(self_arg, sizeof self_arg, "0");
+    else if (is_boolean_class_name(_dcn2))
+      snprintf(self_arg, sizeof self_arg, "(int)_t%d.v.i", tv);
+    else if (is_range_or_time_class(_dcn2))
+      snprintf(self_arg, sizeof self_arg, sp_streq(_dcn2, "Time") ? "(sp_%s *)_t%d.v.p" : "*(sp_%s *)_t%d.v.p", _dcn2, tv);   /* a Time is a reference */
+    else if (sp_streq(_dcn2, "Thread"))
+      snprintf(self_arg, sizeof self_arg, "(sp_thread *)_t%d.v.p", tv);
+    else if (io_family_class(c, defcls)) {
+      if (method->yields || (method->blk_param && method->blk_param[0]))
+        unsupported(c, id, "call");
+      snprintf(self_arg, sizeof self_arg, "((sp_File *)_t%d.v.p)", tv);
+    }
+    /* a boxed exception is the runtime's sp_Exception, whatever its class */
+    else if (class_has_exc_name(c, defcls)) {
+      snprintf(self_arg, sizeof self_arg, "((sp_Exception *)_t%d.v.p)", tv);
+      self_is_struct = 1; }
+    else if (is_array_hash_or_object_class(_dcn2))
+      snprintf(self_arg, sizeof self_arg, "_t%d", tv);
+    else if (sp_streq(_dcn2, "Float"))
+      snprintf(self_arg, sizeof self_arg, "_t%d.v.f", tv);
+    else if (repr_self_handle(c, mi))
+      snprintf(self_arg, sizeof self_arg, "sp_poly_as_strbuf(_t%d)", tv);
+    else if (sp_streq(_dcn2, "String"))
+      snprintf(self_arg, sizeof self_arg, "sp_rbval_string_bytes(_t%d)", tv);
+    else if (sp_streq(_dcn2, "Symbol"))
+      snprintf(self_arg, sizeof self_arg, "(sp_sym)_t%d.v.i", tv);
+    /* parenthesized: a default reading an ivar spells `<self>->iv_x`,
+       and a bare cast binds looser than `->` */
+    else {
+      snprintf(self_arg, sizeof self_arg, "((sp_%s *)_t%d.v.p)", _dcn2, tv);
+      self_is_struct = 1; } }
+  /* A by-value class takes a dereferenced receiver in the call (#4091).
+     Its defaults also need the value form for their ivar reads. */
+  buf_printf(&cb, "%s(%s%s", mc_method(c, &c->scopes[target]),
+             c->classes[defcls].is_value_type ? "*" : "", self_arg);
+  const char *saved_self = g_self;
+  /* the defaults below read ivars off this receiver, whatever the
+     calling scope's own self is; a by-value class is the value form */
+  const char *saved_deref = g_self_deref;
+  char default_self[340];
+  snprintf(default_self, sizeof default_self, "%s", self_arg);
+  if (self_is_struct && c->classes[defcls].is_value_type) {
+    snprintf(default_self, sizeof default_self, "(*%s)", self_arg);
+    g_self_deref = ".";
+  }
+  else if (self_is_struct) g_self_deref = "->";
+  Buf pdpre; memset(&pdpre, 0, sizeof pdpre);
+  emit_poly_arm_args(c, method, &c->scopes[target], layout, args, default_self, ", ", &pdpre, &cb);
+  arg_layout_free(layout);
+  g_self = saved_self; g_self_deref = saved_deref;
+  method = &c->scopes[mi];
+  if (method->nparams == 0 && method->blk_param &&
+      method->blk_param[0] && !method->yields)
+    buf_puts(&cb, ", ");   /* self is the first argument; see the zero-arg dispatch */
+  if (scope_needs_proc_form(c, mi)) {
+    if (blk_tmp2 >= 0) buf_printf(&cb, ", _t%d", blk_tmp2);
+    else buf_puts(&cb, ", NULL");
+  }
+  else emit_cmethod_block_arg(c, id, method, blk_tmp2, &cb);
+  buf_puts(&cb, ")");
+  if (pdpre.len > 0) {
+    /* the bindings and the call in one statement expression, so the
+       arm stays a single expression for the boxing below */
+    Buf wb; memset(&wb, 0, sizeof wb);
+    buf_printf(&wb, "({ %s%s; })", pdpre.p ? pdpre.p : "", cb.p ? cb.p : "");
+    free(cb.p); cb = wb;
+  }
+  free(pdpre.p);
+  /* a proc form carries its own inferred return type (#3399) */
+  Scope *callee = &c->scopes[target];
+  if (proc >= 0) ret = repr_method_ret_storage(callee);
+  int convert = emit_poly_user_arm_n(c, id, k, cb.p, ret, callee, U->ret, U->tr,
+                                     plan_slot_oint(c, id, U->ret), U->is_setter_val, b);
+  free(cb.p);
+  if (g_plan_check) pa_observe(proc >= 0 ? PA_PROC_FORM : PA_USER, k, mi, ret, convert);
+}
+
 /* Class k's arm in a poly dispatch with arguments, decided and written as
    the dispatch did before the plan took the arms over: what a dispatch the
    plan cannot serve writes, and, into a scratch buffer, what a class with
@@ -884,7 +983,7 @@ static int poly_user_arm_n_replay(Compiler *c, int id, const char *name, const P
   const NodeTable *nt = c->nt;
   int argc = U->argc, pos_argc = U->pos_argc, kwh = U->kwh, kwall = U->kwall, kwall_any = U->kwall_any;
   int kw_pos = U->kw_pos, has_splat_arg = U->has_splat_arg, splat_a = U->splat_a, stk = U->stk;
-  int is_setter_val = U->is_setter_val, blk_tmp2 = U->blk_tmp2, tv = U->tv, tr = U->tr;
+  int is_setter_val = U->is_setter_val, tv = U->tv, tr = U->tr;
   TyKind ret = U->ret;
   const int *argv = U->argv, *atmp = U->atmp, *htmp = U->htmp;
   const TyKind *atmp_ty = U->atmp_ty;
@@ -1006,7 +1105,8 @@ static int poly_user_arm_n_replay(Compiler *c, int id, const char *name, const P
      block sites had an untyped `opts`, so a Hash's `fetch("k", "")`
      through a poly slot took the Cache arm and handed a String to its
      sp_SymPolyHash * (#4492). */
-  Scope *ks = &c->scopes[scope_proc_form_of(c, mi) >= 0 ? scope_proc_form_of(c, mi) : mi];
+  int proc = scope_proc_form_of(c, mi);
+  Scope *ks = &c->scopes[proc >= 0 ? proc : mi];
   /* which argument each parameter takes, decided once for this arm
      (arg_layout): the type test below and the binding read the same */
   PolyArgs pargs = { argv, pos_argc, atmp, atmp_ty, kw, htmp };
@@ -1093,117 +1193,7 @@ static int poly_user_arm_n_replay(Compiler *c, int id, const char *name, const P
         arm_key_incompat = 1;
     } }
   if (arm_key_incompat) { arg_layout_free(&L); return 0; }
-  TyKind mret = repr_method_ret_storage(&c->scopes[mi]);
-  Buf cb; memset(&cb, 0, sizeof cb);
-  int pfi8 = scope_proc_form_of(c, mi);   /* yielding: call the clone (#3399) */
-  /* the proc form is a separately inferred clone whose parameter types
-     are the ones its C signature carries: read the arguments against
-     it, or a default `{}` for its sp_SymPolyHash * arrived boxed as a
-     PolyPolyHash (#4492) */
-  Scope *ms = &c->scopes[pfi8 >= 0 ? pfi8 : mi];
-  /* a by-value (value-type) class takes self BY VALUE: dereference the
-     boxed pointer rather than passing it, as the sibling arm at the
-     default-dispatch above already does (#2441). Passing the pointer
-     stopped the C build the moment ceaea73e gave `join` a user arm and
-     the user's class happened to be a value type (#4091). */
-  /* Sized for the longest class name a bundle produces: at 64 the cast
-     was silently truncated to `..._t2.v` and the build stopped. */
-  char selfpbuf2[320];  /* stack-local: nested inlines each need their own receiver buffer */
-  int self2_struct = 0;
-  /* A reopened primitive's method takes the unboxed value, not a struct
-     pointer -- read the matching union field instead of casting .v.p to
-     a non-existent sp_<Prim> struct (#4219), as the zero-arg dispatch's
-     arm already does. */
-  { const char *_dcn2 = c->classes[defcls].c_name;
-    if (sp_streq(_dcn2, "Integer"))
-      snprintf(selfpbuf2, sizeof selfpbuf2, "_t%d.v.i", tv);
-    else if (sp_streq(_dcn2, "Numeric"))
-      snprintf(selfpbuf2, sizeof selfpbuf2, "_t%d", tv);
-    else if (sp_streq(_dcn2, "NilClass"))
-      snprintf(selfpbuf2, sizeof selfpbuf2, "0");
-    else if (is_boolean_class_name(_dcn2))
-      snprintf(selfpbuf2, sizeof selfpbuf2, "(int)_t%d.v.i", tv);
-    else if (is_range_or_time_class(_dcn2))
-      snprintf(selfpbuf2, sizeof selfpbuf2, sp_streq(_dcn2, "Time") ? "(sp_%s *)_t%d.v.p" : "*(sp_%s *)_t%d.v.p", _dcn2, tv);   /* a Time is a reference */
-    else if (sp_streq(_dcn2, "Thread"))
-      snprintf(selfpbuf2, sizeof selfpbuf2, "(sp_thread *)_t%d.v.p", tv);
-    else if (io_family_class(c, defcls)) {
-      if (c->scopes[mi].yields || (c->scopes[mi].blk_param && c->scopes[mi].blk_param[0]))
-        unsupported(c, id, "call");
-      snprintf(selfpbuf2, sizeof selfpbuf2, "((sp_File *)_t%d.v.p)", tv);
-    }
-    /* a boxed exception is the runtime's sp_Exception, whatever its class */
-    else if (class_has_exc_name(c, defcls)) {
-      snprintf(selfpbuf2, sizeof selfpbuf2, "((sp_Exception *)_t%d.v.p)", tv);
-      self2_struct = 1; }
-    else if (is_array_hash_or_object_class(_dcn2))
-      snprintf(selfpbuf2, sizeof selfpbuf2, "_t%d", tv);
-    else if (sp_streq(_dcn2, "Float"))
-      snprintf(selfpbuf2, sizeof selfpbuf2, "_t%d.v.f", tv);
-    else if (repr_self_handle(c, mi))
-      snprintf(selfpbuf2, sizeof selfpbuf2, "sp_poly_as_strbuf(_t%d)", tv);
-    else if (sp_streq(_dcn2, "String"))
-      snprintf(selfpbuf2, sizeof selfpbuf2, "sp_rbval_string_bytes(_t%d)", tv);
-    else if (sp_streq(_dcn2, "Symbol"))
-      snprintf(selfpbuf2, sizeof selfpbuf2, "(sp_sym)_t%d.v.i", tv);
-    else if (sp_streq(_dcn2, "NilClass"))
-      snprintf(selfpbuf2, sizeof selfpbuf2, "0");
-    else if (is_array_or_object_class(_dcn2))
-      snprintf(selfpbuf2, sizeof selfpbuf2, "_t%d", tv);
-    else if (is_boolean_class_name(_dcn2))
-      snprintf(selfpbuf2, sizeof selfpbuf2, "(int)_t%d.v.b", tv);
-    /* parenthesized: a default reading an ivar spells `<self>->iv_x`,
-       and a bare cast binds looser than `->` */
-    else {
-      snprintf(selfpbuf2, sizeof selfpbuf2, "((sp_%s *)_t%d.v.p)", _dcn2, tv);
-      self2_struct = 1; } }
-  /* The ARGUMENT differs from the inline receiver: a by-value class
-     takes self BY VALUE, so the boxed pointer is dereferenced for the
-     call while g_self keeps the pointer form its ivar reads want. The
-     sibling arm at the default dispatch has spelled this out since
-     #2441; without it the C build stopped the moment ceaea73e gave
-     `join` a user arm and that user's class was a value type. */
-  buf_printf(&cb, "%s(%s%s", mc_method(c, &c->scopes[pfi8 >= 0 ? pfi8 : mi]),
-             c->classes[defcls].is_value_type ? "*" : "", selfpbuf2);
-  const char *saved_self = g_self;
-  /* the defaults below read ivars off this receiver, whatever the
-     calling scope's own self is; a by-value class is the value form */
-  const char *saved_deref = g_self_deref;
-  char selfdbuf2[340];
-  snprintf(selfdbuf2, sizeof selfdbuf2, "%s", selfpbuf2);
-  if (self2_struct && c->classes[defcls].is_value_type) {
-    snprintf(selfdbuf2, sizeof selfdbuf2, "(*%s)", selfpbuf2);
-    g_self_deref = ".";
-  }
-  else if (self2_struct) g_self_deref = "->";
-  Buf pdpre; memset(&pdpre, 0, sizeof pdpre);
-  emit_poly_arm_args(c, &c->scopes[mi], ms, &L, &pargs, selfdbuf2, ", ", &pdpre, &cb);
-  arg_layout_free(&L);
-  g_self = saved_self; g_self_deref = saved_deref;
-  if (c->scopes[mi].nparams == 0 && c->scopes[mi].blk_param &&
-      c->scopes[mi].blk_param[0] && !c->scopes[mi].yields)
-    buf_puts(&cb, ", ");   /* self is the first argument; see the zero-arg dispatch */
-  if (scope_needs_proc_form(c, mi)) {
-    if (blk_tmp2 >= 0) buf_printf(&cb, ", _t%d", blk_tmp2);
-    else buf_puts(&cb, ", NULL");
-  }
-  else emit_cmethod_block_arg(c, id, &c->scopes[mi], blk_tmp2, &cb);
-  buf_puts(&cb, ")");
-  if (pdpre.len > 0) {
-    /* the bindings and the call in one statement expression, so the
-       arm stays a single expression for the boxing below */
-    Buf wb; memset(&wb, 0, sizeof wb);
-    buf_printf(&wb, "({ %s%s; })", pdpre.p ? pdpre.p : "", cb.p ? cb.p : "");
-    free(cb.p); cb = wb;
-  }
-  free(pdpre.p);
-  /* a proc form carries its own inferred return type (#3399) */
-  int pf8 = pfi8 >= 0;
-  TyKind mret8 = pf8 ? repr_method_ret_storage(&c->scopes[pfi8]) : mret;
-  int pconv = emit_poly_user_arm_n(c, id, k, cb.p, mret8, &c->scopes[pf8 ? pfi8 : mi], ret, tr,
-                                   plan_slot_oint(c, id, ret), is_setter_val, b);
-  free(cb.p);
-  if (g_plan_check) pa_observe(pf8 ? PA_PROC_FORM : PA_USER, k, mi, mret8, pconv);
+  emit_poly_user_arm_call(c, id, U, k, mi, defcls, proc, &L, &pargs, b);
   return 1;
 }
 
@@ -1212,22 +1202,13 @@ static int poly_user_arm_n_replay(Compiler *c, int id, const char *name, const P
    arity refusal, the method or its proc form (mi, its defining class def). */
 static void emit_poly_user_arm_n_plan(Compiler *c, int id, const char *name, const PolyUserArgs *U,
                                       const PolyArm *a, Buf *b) {
-  const NodeTable *nt = c->nt;
-  int argc = U->argc, pos_argc = U->pos_argc, kwh = U->kwh, kwall = U->kwall, kwall_any = U->kwall_any;
-  int kw_pos = U->kw_pos, has_splat_arg = U->has_splat_arg, splat_a = U->splat_a, stk = U->stk;
-  int is_setter_val = U->is_setter_val, blk_tmp2 = U->blk_tmp2, tv = U->tv, tr = U->tr;
-  TyKind ret = U->ret;
-  const int *argv = U->argv, *atmp = U->atmp, *htmp = U->htmp;
-  const TyKind *atmp_ty = U->atmp_ty;
-  const PolyKw *kw = U->kw;
-  (void)nt; (void)argc; (void)kwall; (void)kwall_any; (void)kw_pos; (void)has_splat_arg; (void)stk;
   int k = a->key;
   if (a->kind == PA_STRUCT_SET) { emit_poly_struct_set(c, id, U, k, b); return; }
   if (comp_native_binding_class(c, k, name) >= 0) { poly_user_arm_n_replay(c, id, name, U, k, b); return; }
   int mi = a->mi;
   if (a->kind == PA_ARITY) {
     char arm_exp[600];
-    poly_arm_count(c, &c->scopes[mi], kwh, pos_argc, splat_a, arm_exp, sizeof arm_exp);
+    poly_arm_count(c, &c->scopes[mi], U->kwh, U->pos_argc, U->splat_a, arm_exp, sizeof arm_exp);
     buf_printf(b, " case %d: ", k); emit_poly_arity_raise(b, arm_exp); buf_puts(b, " break;");
     if (g_plan_check) pa_observe(PA_ARITY, k, mi, TY_UNKNOWN, PC_VOID);
     return;
@@ -1241,125 +1222,16 @@ static void emit_poly_user_arm_n_plan(Compiler *c, int id, const char *name, con
      block sites had an untyped `opts`, so a Hash's `fetch("k", "")`
      through a poly slot took the Cache arm and handed a String to its
      sp_SymPolyHash * (#4492). */
-  Scope *ks = &c->scopes[scope_proc_form_of(c, mi) >= 0 ? scope_proc_form_of(c, mi) : mi];
+  int proc = scope_proc_form_of(c, mi);
+  Scope *ks = &c->scopes[proc >= 0 ? proc : mi];
   /* which argument each parameter takes, decided once for this arm
      (arg_layout): the type test below and the binding read the same */
-  PolyArgs pargs = { argv, pos_argc, atmp, atmp_ty, kw, htmp };
+  PolyArgs pargs = { U->argv, U->pos_argc, U->atmp, U->atmp_ty, U->kw, U->htmp };
   ArgLayout L;
   poly_arm_layout(c, ks, &pargs, &L);
-  if (splat_a >= 0 && !L.gather)
+  if (U->splat_a >= 0 && !L.gather)
     unsupported(c, id, "a splat into this parameter list, on a value of more than one type");
-  TyKind mret = repr_method_ret_storage(&c->scopes[mi]);
-  Buf cb; memset(&cb, 0, sizeof cb);
-  int pfi8 = scope_proc_form_of(c, mi);   /* yielding: call the clone (#3399) */
-  /* the proc form is a separately inferred clone whose parameter types
-     are the ones its C signature carries: read the arguments against
-     it, or a default `{}` for its sp_SymPolyHash * arrived boxed as a
-     PolyPolyHash (#4492) */
-  Scope *ms = &c->scopes[pfi8 >= 0 ? pfi8 : mi];
-  /* a by-value (value-type) class takes self BY VALUE: dereference the
-     boxed pointer rather than passing it, as the sibling arm at the
-     default-dispatch above already does (#2441). Passing the pointer
-     stopped the C build the moment ceaea73e gave `join` a user arm and
-     the user's class happened to be a value type (#4091). */
-  /* Sized for the longest class name a bundle produces: at 64 the cast
-     was silently truncated to `..._t2.v` and the build stopped. */
-  char selfpbuf2[320];  /* stack-local: nested inlines each need their own receiver buffer */
-  int self2_struct = 0;
-  /* A reopened primitive's method takes the unboxed value, not a struct
-     pointer -- read the matching union field instead of casting .v.p to
-     a non-existent sp_<Prim> struct (#4219), as the zero-arg dispatch's
-     arm already does. */
-  { const char *_dcn2 = c->classes[defcls].c_name;
-    if (sp_streq(_dcn2, "Integer"))
-      snprintf(selfpbuf2, sizeof selfpbuf2, "_t%d.v.i", tv);
-    else if (sp_streq(_dcn2, "Numeric"))
-      snprintf(selfpbuf2, sizeof selfpbuf2, "_t%d", tv);
-    else if (sp_streq(_dcn2, "NilClass"))
-      snprintf(selfpbuf2, sizeof selfpbuf2, "0");
-    else if (is_boolean_class_name(_dcn2))
-      snprintf(selfpbuf2, sizeof selfpbuf2, "(int)_t%d.v.i", tv);
-    else if (is_range_or_time_class(_dcn2))
-      snprintf(selfpbuf2, sizeof selfpbuf2, sp_streq(_dcn2, "Time") ? "(sp_%s *)_t%d.v.p" : "*(sp_%s *)_t%d.v.p", _dcn2, tv);   /* a Time is a reference */
-    else if (sp_streq(_dcn2, "Thread"))
-      snprintf(selfpbuf2, sizeof selfpbuf2, "(sp_thread *)_t%d.v.p", tv);
-    else if (io_family_class(c, defcls)) {
-      if (c->scopes[mi].yields || (c->scopes[mi].blk_param && c->scopes[mi].blk_param[0]))
-        unsupported(c, id, "call");
-      snprintf(selfpbuf2, sizeof selfpbuf2, "((sp_File *)_t%d.v.p)", tv);
-    }
-    /* a boxed exception is the runtime's sp_Exception, whatever its class */
-    else if (class_has_exc_name(c, defcls)) {
-      snprintf(selfpbuf2, sizeof selfpbuf2, "((sp_Exception *)_t%d.v.p)", tv);
-      self2_struct = 1; }
-    else if (is_array_hash_or_object_class(_dcn2))
-      snprintf(selfpbuf2, sizeof selfpbuf2, "_t%d", tv);
-    else if (sp_streq(_dcn2, "Float"))
-      snprintf(selfpbuf2, sizeof selfpbuf2, "_t%d.v.f", tv);
-    else if (repr_self_handle(c, mi))
-      snprintf(selfpbuf2, sizeof selfpbuf2, "sp_poly_as_strbuf(_t%d)", tv);
-    else if (sp_streq(_dcn2, "String"))
-      snprintf(selfpbuf2, sizeof selfpbuf2, "sp_rbval_string_bytes(_t%d)", tv);
-    else if (sp_streq(_dcn2, "Symbol"))
-      snprintf(selfpbuf2, sizeof selfpbuf2, "(sp_sym)_t%d.v.i", tv);
-    else if (sp_streq(_dcn2, "NilClass"))
-      snprintf(selfpbuf2, sizeof selfpbuf2, "0");
-    else if (is_array_or_object_class(_dcn2))
-      snprintf(selfpbuf2, sizeof selfpbuf2, "_t%d", tv);
-    else if (is_boolean_class_name(_dcn2))
-      snprintf(selfpbuf2, sizeof selfpbuf2, "(int)_t%d.v.b", tv);
-    /* parenthesized: a default reading an ivar spells `<self>->iv_x`,
-       and a bare cast binds looser than `->` */
-    else {
-      snprintf(selfpbuf2, sizeof selfpbuf2, "((sp_%s *)_t%d.v.p)", _dcn2, tv);
-      self2_struct = 1; } }
-  /* The ARGUMENT differs from the inline receiver: a by-value class
-     takes self BY VALUE, so the boxed pointer is dereferenced for the
-     call while g_self keeps the pointer form its ivar reads want. The
-     sibling arm at the default dispatch has spelled this out since
-     #2441; without it the C build stopped the moment ceaea73e gave
-     `join` a user arm and that user's class was a value type. */
-  buf_printf(&cb, "%s(%s%s", mc_method(c, &c->scopes[pfi8 >= 0 ? pfi8 : mi]),
-             c->classes[defcls].is_value_type ? "*" : "", selfpbuf2);
-  const char *saved_self = g_self;
-  /* the defaults below read ivars off this receiver, whatever the
-     calling scope's own self is; a by-value class is the value form */
-  const char *saved_deref = g_self_deref;
-  char selfdbuf2[340];
-  snprintf(selfdbuf2, sizeof selfdbuf2, "%s", selfpbuf2);
-  if (self2_struct && c->classes[defcls].is_value_type) {
-    snprintf(selfdbuf2, sizeof selfdbuf2, "(*%s)", selfpbuf2);
-    g_self_deref = ".";
-  }
-  else if (self2_struct) g_self_deref = "->";
-  Buf pdpre; memset(&pdpre, 0, sizeof pdpre);
-  emit_poly_arm_args(c, &c->scopes[mi], ms, &L, &pargs, selfdbuf2, ", ", &pdpre, &cb);
-  arg_layout_free(&L);
-  g_self = saved_self; g_self_deref = saved_deref;
-  if (c->scopes[mi].nparams == 0 && c->scopes[mi].blk_param &&
-      c->scopes[mi].blk_param[0] && !c->scopes[mi].yields)
-    buf_puts(&cb, ", ");   /* self is the first argument; see the zero-arg dispatch */
-  if (scope_needs_proc_form(c, mi)) {
-    if (blk_tmp2 >= 0) buf_printf(&cb, ", _t%d", blk_tmp2);
-    else buf_puts(&cb, ", NULL");
-  }
-  else emit_cmethod_block_arg(c, id, &c->scopes[mi], blk_tmp2, &cb);
-  buf_puts(&cb, ")");
-  if (pdpre.len > 0) {
-    /* the bindings and the call in one statement expression, so the
-       arm stays a single expression for the boxing below */
-    Buf wb; memset(&wb, 0, sizeof wb);
-    buf_printf(&wb, "({ %s%s; })", pdpre.p ? pdpre.p : "", cb.p ? cb.p : "");
-    free(cb.p); cb = wb;
-  }
-  free(pdpre.p);
-  /* a proc form carries its own inferred return type (#3399) */
-  int pf8 = pfi8 >= 0;
-  TyKind mret8 = pf8 ? repr_method_ret_storage(&c->scopes[pfi8]) : mret;
-  int pconv = emit_poly_user_arm_n(c, id, k, cb.p, mret8, &c->scopes[pf8 ? pfi8 : mi], ret, tr,
-                                   plan_slot_oint(c, id, ret), is_setter_val, b);
-  free(cb.p);
-  if (g_plan_check) pa_observe(pf8 ? PA_PROC_FORM : PA_USER, k, mi, mret8, pconv);
+  emit_poly_user_arm_call(c, id, U, k, mi, defcls, proc, &L, &pargs, b);
 }
 
 /* Class k's arm in call id's poly dispatch with arguments, decided as the

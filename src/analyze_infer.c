@@ -9667,6 +9667,8 @@ int an_push_lifts_boxed(Compiler *c, int id) {
    and __enum_item projects a yielded step to a boxed Ruby item. */
 static int infer_enum_desugar_call(const NodeTable *nt, int id, const char *name, int argc, TyKind *out) {
   if (argc == 2 && an_builtin_enum_item_call(nt, id)) { *out = TY_POLY; return 1; }
+  /* (__enum_pairs(pairs, receiver, memo): a blockless each_with_object's) */
+  if (argc == 3 && sp_streq(name, "__enum_pairs")) { *out = TY_ENUMERATOR; return 1; }
   if (argc != 1) return 0;
   if (sp_streq(name, "__enum_chain_of") || sp_streq(name, "__enum_pairs")) { *out = TY_ENUMERATOR; return 1; }
   if (sp_streq(name, "__enum_count_int")) { *out = TY_INT; return 1; }
@@ -10370,6 +10372,9 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* __enum_chain(arr): the desugared Enumerable#chain / Enumerator#+ (#2545) */
   if (recv < 0 && sp_streq(name, "__enum_chain") && argc == 1) return TY_ENUMERATOR;
   { TyKind ed; if (recv < 0 && infer_enum_desugar_call(nt, id, name, argc, &ed)) return ed; }
+  /* __enum_named(each): its each's value, labeled when it is an
+     Enumerator (codegen_call.c) */
+  if (recv < 0 && argc == 1 && sp_streq(name, "__enum_named")) return infer_type(c, argv[0]);
   /* Dir surface (#2823, #2828, #2830) */
   if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
       key_name(c, recv) && sp_streq(key_name(c, recv), "Dir") && (an_builtin_only || cplan_const_user(c, id, recv, 1).mi < 0)) {

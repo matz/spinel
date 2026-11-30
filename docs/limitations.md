@@ -1383,7 +1383,8 @@ refuse a String change they cannot pass along, naming the line:
   `with_index` too), which is handed a boxed copy of the element: drop the
   `.lazy` (the eager form changes the String itself), or return a new
   String (`x + "!"`);
-- a String held in a global or an instance variable, handed to `Thread.new`
+- a String held in a global, a class variable or an instance variable (or `self`
+  in a String's own method), handed to `Thread.new`
   (`Thread.start`, `Thread.fork`, `::Thread` as well) or to a fiber's
   `resume`, whose block takes it through an optional parameter and changes
   it in place

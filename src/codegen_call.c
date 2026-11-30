@@ -23077,6 +23077,17 @@ static int native_all_any(const NativeMethod *m) {
   for (int a = 0; a < m->nargs; a++) if (!m->args[a] || !sp_streq(m->args[a], "any")) return 0;
   return 1;
 }
+/* Does binding m take whatever binding o of the same count takes: each slot
+   :any, or the spec o's slot has (StringIO.new's [:string, :any] beside its
+   [:string, :string] and [:string, :int])? */
+static int native_covers(const NativeMethod *m, const NativeMethod *o) {
+  for (int a = 0; a < m->nargs; a++) {
+    const char *ms = m->args[a], *os = o->args[a];
+    if (ms && sp_streq(ms, "any")) continue;
+    if (!ms || !os || !sp_streq(ms, os)) return 0;
+  }
+  return 1;
+}
 
 /* A native method or constructor call with a splat argument (`s.print(*arr)`,
    `StringIO.new(*args)`): its count is known only at run time, so the
@@ -23129,8 +23140,24 @@ int emit_native_splat_call(Compiler *c, int id, int cid, const char *name, int r
     }
   }
   if (mn < 0) unsupported(c, id, why);
-  for (int j = 0; j < nc; j++)
-    if (many[j] && !native_all_any(arm[j])) unsupported(c, id, why);
+  /* several of one count: the one that covers every other, if any */
+  for (int j = 0; j < nc; j++) {
+    if (!many[j] || native_all_any(arm[j])) continue;
+    NativeMethod *cover = NULL;
+    for (int i = 0; i < c->n_native_methods && !cover; i++) {
+      NativeMethod *m = &c->native_methods[i];
+      if (m->class_id != cid || m->kind != kind || m->rest || m->nargs != counts[j] || !sp_streq(m->name, name)) continue;
+      int all = 1;
+      for (int k = 0; k < c->n_native_methods && all; k++) {
+        NativeMethod *o = &c->native_methods[k];
+        if (o == m || o->class_id != cid || o->kind != kind || o->rest || o->nargs != counts[j] || !sp_streq(o->name, name)) continue;
+        all = native_covers(m, o);
+      }
+      if (all) cover = m;
+    }
+    if (!cover) unsupported(c, id, why);
+    arm[j] = cover;
+  }
   Repr rr = repr_of(c, id);
   TyKind ret = rr.as_ty;
   int voidret = ret == TY_NIL || ret == TY_VOID || ret == TY_UNKNOWN;

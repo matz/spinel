@@ -4271,7 +4271,12 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       }
       else {
         if (ret == TY_POLY) buf_puts(b, "sp_box_nullable_str_new(");
-        buf_printf(b, "sp_File_read_n((sp_File *)_t%d.v.p, %s)", tv, iv[0]);
+        /* a boxed length may be nil: read(nil) reads to the end, as read does */
+        if (atmp_ty[0] == TY_POLY)
+          buf_printf(b, "(_t%d.tag == SP_TAG_NIL ? sp_File_read((sp_File *)_t%d.v.p) : "
+                        "sp_File_read_n((sp_File *)_t%d.v.p, sp_poly_arg_i(_t%d)))", atmp[0], tv, tv, atmp[0]);
+        else
+          buf_printf(b, "sp_File_read_n((sp_File *)_t%d.v.p, %s)", tv, iv[0]);
       }
       if (ret == TY_POLY) buf_puts(b, ")");
       buf_puts(b, "; break;");

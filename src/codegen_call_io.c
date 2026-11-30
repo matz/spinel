@@ -1505,6 +1505,12 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       }
       /* read(n) reads UP TO n bytes; dropping the count read to EOF, which on
          a socket with a live peer never comes -- `r.read(5)` hung forever. */
+      else if (sp_streq(name, "read") && argc == 1) {
+        /* a length that may be nil reads to the end when it is */
+        char rn[24]; snprintf(rn, sizeof rn, "_t%d", tio2);
+        emit_io_read_len_call(c, rn, argv[0], b);
+        buf_puts(b, "; })");
+      }
       else if (sp_streq(name, "read") && argc >= 1) {
         buf_printf(b, "sp_File_read_n(_t%d, ", tio2);
         emit_int_expr(c, argv[0], b);

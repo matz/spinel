@@ -30922,6 +30922,34 @@ static void mm_hold_written_value(Compiler *c, NodeTable *nt, int id, int a, int
   comp_stamp_nodes_from(c, vw, id);
 }
 
+/* (self, r, at call id may be nil: nil-typed, or of no one type outside main's code, a top-level def's included, which
+   runs on main here; a block that may run on another self, an instance_eval's, is not main's code) */
+static int self_may_be_nil(Compiler *c, int id, int r) {
+  TyKind st = infer_type(c, r);
+  if (st == TY_NIL) return 1;
+  if (st != TY_POLY && st != TY_UNKNOWN) return 0;
+  return cplan_block_self_call(c, id) >= 0 || ie_block_self_class_of(c, id) != -1 ||
+         cplan_bare_self_at(c, id, -1, -1) != BARE_SELF_MAIN;
+}
+/* (the bare call id in `(self.nil? ? nil : id)`, where `self&.` held it) */
+static void self_kfn_nil_guard(Compiler *c, NodeTable *nt, int id) {
+  int up = nt_parents(nt)[id], base = nt->count;
+  if (up < 0) return;
+  int q = fwd_new_call(nt, fwd_new_node_like(nt, id, "SelfNode"), "nil?", -1), niln = fwd_new_node_like(nt, id, "NilNode");
+  int th = fwd_new_node_like(nt, id, "StatementsNode"), es = fwd_new_node_like(nt, id, "StatementsNode");
+  int el = fwd_new_node_like(nt, id, "ElseNode"), ifn = fwd_new_node_like(nt, id, "IfNode");
+  int st = fwd_new_node_like(nt, id, "StatementsNode"), par = fwd_new_node_like(nt, id, "ParenthesesNode");
+  nt_replace_child(nt, up, id, par);
+  nt_node_set_arr(nt, th, "body", &niln, 1);
+  nt_node_set_arr(nt, es, "body", &id, 1);
+  nt_node_set_ref(nt, el, "statements", es);
+  nt_node_set_ref(nt, ifn, "predicate", q);
+  nt_node_set_ref(nt, ifn, "statements", th);
+  nt_node_set_ref(nt, ifn, "subsequent", el);
+  nt_node_set_arr(nt, st, "body", &ifn, 1);
+  nt_node_set_ref(nt, par, "body", st);
+  comp_stamp_nodes_from(c, base, id);
+}
 /* self.kfn(a) -> kfn(a): one of Kernel's module functions (private, as
    Kernel makes them) called on `self.`. CRuby lets a private method be
    called on `self.`, and on any self that call runs the method the bare one
@@ -30933,11 +30961,15 @@ static void mm_hold_written_value(Compiler *c, NodeTable *nt, int id, int a, int
    Kernel's row on every self the tree lists (a program def, a late one, or
    a builtin class above self's chain, an undef), or where it lists no
    selves and the program defines the name or an object of it may lack
-   Kernel's function (cplan_self_may_lack_kernel). */
+   Kernel's function (cplan_self_may_lack_kernel). A `self&.` call where self
+   may be nil (an instance_eval block on nil, a NilClass method, a self of
+   several types: self_may_be_nil) keeps the guard its `&.` was:
+   `(self.nil? ? nil : kfn(a))`, as the safe-navigation desugars test nil. */
 int desugar_self_kernel_call(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n = 0, changed = 0;
+  int n = 0, changed = 0, ng = 0;
   const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  int *guard = NULL;
   for (int i = 0; i < n; i++) {
     int id = ids[i], r = nt_ref(nt, id, "receiver");
     const char *nm = nt_str(nt, id, "name");
@@ -30948,11 +30980,21 @@ int desugar_self_kernel_call(Compiler *c) {
     if (ns < 0) keep = an_user_defines_method(c, nm) || cplan_self_may_lack_kernel(c, nm);
     for (int j = 0; j < ns && !keep; j++) keep = cplan_bare_arm(c, id, sel[j]).kind != BA_ROW;
     if (keep) continue;
+    if (nt_safe_nav(nt, id)) {
+      if (self_may_be_nil(c, id, r)) {
+        guard = sp_xrealloc(guard, sizeof *guard * (size_t)(ng + 1));
+        guard[ng++] = id;
+      }
+      nt_set_safe_nav(nt, id, 0);
+    }
     /* (once: a desugar that gives the bare call its self again keeps it) */
     nt_node_set_ref(nt, id, "receiver", -1);
     nt_node_set_int(nt, id, "self_kfn", 1);
     changed = 1;
   }
+  /* (the guards once the walk is done: they add nodes) */
+  for (int i = 0; i < ng; i++) self_kfn_nil_guard(c, nt, guard[i]);
+  free(guard);
   return changed;
 }
 /* Does every object call id can run on reach Object (cplan_self_reaches_object): a bare call's selves

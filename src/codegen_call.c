@@ -18699,15 +18699,28 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
         emit_indent(g_pre, g_indent);
         emit_ctype(c, obj_t, g_pre);
         buf_printf(g_pre, " _t%d = %s;\n", to2, ob2.p ? ob2.p : ""); free(ob2.p);
-        if (!eq) buf_puts(b, "(!");
-        buf_puts(b, mc_method(c, ms));
-        buf_printf(b, "(_t%d, ", to2);
+        /* the answer is read for its truth, as Numeric#== reads other.==
+           (rb_equal): a #== answering nil is false */
+        TyKind mret = ms->ret;
+        Buf cb; memset(&cb, 0, sizeof cb);
+        buf_puts(&cb, mc_method(c, ms));
+        buf_printf(&cb, "(_t%d, ", to2);
         /* Match the parameter type: if == expects TY_POLY, box the primitive */
         LocalVar *p1 = (ms->nparams > 0) ? scope_local(ms, ms->pnames[0]) : NULL;
-        if (p1 && p1->type == TY_POLY) emit_boxed(c, prim_n, b);
-        else emit_expr(c, prim_n, b);
-        buf_puts(b, ")");
+        if (p1 && p1->type == TY_POLY) emit_boxed(c, prim_n, &cb);
+        else emit_expr(c, prim_n, &cb);
+        buf_puts(&cb, ")");
+        if (!eq) buf_puts(b, "(!");
+        if (mret == TY_BOOL) buf_puts(b, cb.p);
+        else if (mret == TY_NIL) buf_printf(b, "((void)(%s), 0)", cb.p);
+        else {
+          Buf vb; memset(&vb, 0, sizeof vb);
+          emit_boxed_text(c, mret, cb.p, &vb);
+          buf_printf(b, "sp_poly_truthy(%s)", vb.p ? vb.p : "sp_box_nil()");
+          free(vb.p);
+        }
         if (!eq) buf_puts(b, ")");
+        free(cb.p);
         return 1;
       }
       /* other primitive types (string, symbol, bool) are strict: false */

@@ -1613,6 +1613,8 @@ static void builtin_row_put(const char *name, short slot) {
 }
 int builtin_core_class_slot(const char *n) {
   if (!n) return -1;
+  unsigned char c0 = (unsigned char)n[0];
+  if ((c0 < 'A' || c0 > 'Z') && c0 != '_') return -1;
   const BuiltinClass *r;
   if (!builtin_row_built) {
     for (int i = 0; (r = builtin_class_at(i)) != NULL; i++)

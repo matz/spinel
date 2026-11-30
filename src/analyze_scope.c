@@ -2863,6 +2863,10 @@ int class_def_body(const NodeTable *nt, int def_node) {
    a class builder's first argument; -1 for a module, a Struct write or
    none. */
 int class_def_super(const NodeTable *nt, int def_node) {
+  if (def_node < 0) return -1;
+  NodeKind k = nt_kind(nt, def_node);
+  if (k == NK_ClassNode) return nt_ref(nt, def_node, "superclass");
+  if (k == NK_ModuleNode) return -1;
   int b = class_def_builder(nt, def_node);
   if (b < 0) return nt_ref(nt, def_node, "superclass");
   int ac; const int *av = nt_call_args(nt, b, &ac);
@@ -2871,15 +2875,23 @@ int class_def_super(const NodeTable *nt, int def_node) {
 
 /* Was this definition written as a module (`module M`, `M = Module.new`)? */
 int class_def_is_module(const NodeTable *nt, int def_node) {
+  if (def_node < 0) return 0;
+  NodeKind k = nt_kind(nt, def_node);
+  if (k == NK_ModuleNode) return 1;
+  if (k == NK_ClassNode) return 0;
   int module;
-  return builder_call(nt, def_node, &module) >= 0 ? module : def_node >= 0 && nt_kind(nt, def_node) == NK_ModuleNode;
+  return builder_call(nt, def_node, &module) >= 0 ? module : 0;
 }
 
 /* Was this definition written as a class (`class X`, `X = Class.new`): not
    a module, a Struct or Data write, or none? */
 int class_def_is_class(const NodeTable *nt, int def_node) {
+  if (def_node < 0) return 0;
+  NodeKind k = nt_kind(nt, def_node);
+  if (k == NK_ClassNode) return 1;
+  if (k == NK_ModuleNode) return 0;
   int module;
-  return builder_call(nt, def_node, &module) >= 0 ? !module : def_node >= 0 && nt_kind(nt, def_node) == NK_ClassNode;
+  return builder_call(nt, def_node, &module) >= 0 ? !module : 0;
 }
 
 /* Does this definition open a frame whose self and definee are the class: a

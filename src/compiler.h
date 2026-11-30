@@ -2120,6 +2120,8 @@ typedef struct {
   unsigned ver_ix_nb;
   struct VerPin { int node, scope, vis; } *ver_pins;
   int nver_pins;
+  unsigned char *ver_pin_bits;
+  int ver_pin_bits_cap;
   /* Call guards read main's singleton chain (cls -1) or a class's own
      instance history. Their version cells are written once, as an entry's;
      vis: a module's own presence reader reads its versions' visibility cells
@@ -2145,7 +2147,7 @@ typedef struct {
      made (call_plan.c, ct_version): open addressing, name (the memo's own
      copy) NULL for a free slot; dc the class it answers, -2 for the table's;
      kind, why, copies and n the rest of its MethodLookup (call_plan.h) */
-  struct VerMemo { char *name; int id, cls; unsigned flags; int vi, dc; unsigned char kind, why, copies; short n; } *ver_memo;
+  struct VerMemo { char *name; unsigned hash; int id, cls; unsigned flags; int vi, dc; unsigned char kind, why, copies; short n; } *ver_memo;
   int ver_memo_cap, ver_memo_n;
   /* the methods a guard entry chooses from for each scope asked once the
      entries are made (call_plan.c, guard_chain): at[mi] - 1 is where in

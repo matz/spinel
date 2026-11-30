@@ -294,7 +294,8 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     *out = fx_dig_rest(v, argc - 1, argv + 1);
     return 1;
   }
-  if (FX_IS("values_at")) {
+  /* values_at with no argument is a row of the table */
+  if (argc >= 1 && FX_IS("values_at")) {
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);
     for (int i = 0; i < argc; i++) sp_PolyArray_push(a, sp_PolyPolyHash_get(h, argv[i]));

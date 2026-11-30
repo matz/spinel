@@ -3982,7 +3982,10 @@ static void *sp_sysmon_main(void *arg) {
         r->cext_unblock(r->cext_unblock_data);
 #endif
       busy = 1; last_busy = now;
-      if (!SP_ATOMIC_LOAD(&r->preempt_request, __ATOMIC_ACQUIRE) && (now - wslot_since(i)) >= SP_PREEMPT_QUANTUM)
+      /* not a worker in a blocking native call: it reaches no safepoint
+         there, and the signal broke the call off with EINTR */
+      if (!SP_ATOMIC_LOAD(&r->preempt_request, __ATOMIC_ACQUIRE) && (now - wslot_since(i)) >= SP_PREEMPT_QUANTUM &&
+          SP_ATOMIC_LOAD(&g_native_out[i], __ATOMIC_RELAXED) != SP_OUT_NATIVE)
         sched_preempt(i, r);
     }
     /* SPINEL_WORKERS=1 (#9840): no helper runs a green thread, so main's own

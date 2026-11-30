@@ -24,3 +24,13 @@ p [1].map { wrap { 2 } }
 p Kernel.private_method_defined?(:pk), Kernel.method_defined?(:kp), Kernel.public_method_defined?(:pk)
 p Kernel.respond_to?(:pk), Kernel.respond_to?(:pk, true), Object.respond_to?(:kp), 5.respond_to?(:pk, true)
 p((Kernel.pk rescue :nm), Kernel.respond_to?(:mf))
+
+# a module function stays the Kernel module's own when a later word changes
+# only its instance method's visibility
+module Kernel
+  module_function def mfp = :mfp
+  private :mfp
+  module_function
+  private def mfq = :mfq
+end
+p Kernel.mfp, Kernel.mfq, Kernel.respond_to?(:mfp), (5.mfp rescue :nm), mfq

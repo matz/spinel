@@ -1916,10 +1916,13 @@ static int kernel_reopen_top(const Compiler *c, NodeTable *nt, int top, const ch
         nt_node_set_int(nt, def, "kernel_def", 1);   /* (cplan_kernel_def asks for it) */
         nb[nbn++] = def;
         int word = wd >= 0 ? visibility_of_name(nt_str(nt, d, "name")) : sect;
-        /* (a module function is the Kernel module's own too: cplan_class_value_root_vis asks) */
-        if (word == BVIS_MODULE_FUNCTION) nt_node_set_int(nt, def, "kernel_mf", 1);
+        /* (a module function, made under the word or in a module_function section whatever word the def has, is
+           the Kernel module's own too, which a later word on the instance method leaves: cplan_class_value_root_vis
+           asks) */
+        int mf = word == BVIS_MODULE_FUNCTION || sect == BVIS_MODULE_FUNCTION;
+        if (mf) nt_node_set_int(nt, def, "kernel_mf", 1);
         if (*nn < KR_MAX && nt_str(nt, def, "name")) {
-          priv[*nn] = word == BVIS_PRIVATE;
+          priv[*nn] = word == BVIS_PRIVATE && !mf;
           names[(*nn)++] = nt_str(nt, def, "name");
         }
         if (objd) {
@@ -1938,13 +1941,15 @@ static int kernel_reopen_top(const Compiler *c, NodeTable *nt, int top, const ch
       const int *av = vm && visibility_of_name(vm) && !marker ? nt_call_args(nt, d, &an) : NULL;
       for (int a = 0; a < an; a++) {
         const char *sn = nt_kind(nt, av[a]) == NK_SymbolNode ? nt_str(nt, av[a], "value") : NULL;
-        for (int j = 0; sn && j < *nn; j++)
-          if (sp_streq(names[j], sn)) priv[j] = visibility_of_name(vm) == BVIS_PRIVATE;
+        int mf = 0;
         for (int j = 0; sn && j < k; j++) {
           int dj = nt_kind(nt, bb0[j]) == NK_DefNode ? bb0[j] : kr_worded_def(nt, bb0[j]);
-          if (dj >= 0 && sp_streq(nt_str(nt, dj, "name"), sn))
-            nt_node_set_int(nt, dj, "kernel_mf", visibility_of_name(vm) == BVIS_MODULE_FUNCTION);
+          if (dj < 0 || !sp_streq(nt_str(nt, dj, "name"), sn)) continue;
+          if (visibility_of_name(vm) == BVIS_MODULE_FUNCTION) nt_node_set_int(nt, dj, "kernel_mf", 1);
+          mf = nt_int(nt, dj, "kernel_mf", 0);
         }
+        for (int j = 0; sn && j < *nn; j++)
+          if (sp_streq(names[j], sn)) priv[j] = visibility_of_name(vm) == BVIS_PRIVATE && !mf;
       }
       if (objd && vm && visibility_of_name(vm) && nt_ref(nt, d, "block") < 0) {
         int cl = nt_clone_subtree(nt, d);

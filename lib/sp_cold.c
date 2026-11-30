@@ -1360,7 +1360,7 @@ const char *sp_slurp_stream_parked(sp_File *f) {SP_GC_ROOT(f);
   char *buf = sp_str_alloc(cap);
   SP_GC_ROOT_STR(buf);
   for (;;) {
-    sp_io_wait_readable(f);
+    if (!sp_io_wait_readable(f)) break;
     /* fgetc directly so a read error raises with io_fread's message; sp_io_getc would use io_fillbuf's */
     if (!f->own_buf) sp_io_clear_stale(f->fp);
     int ch = f->own_buf ? sp_io_rbuf_getc(f) : SP_SIG_BLOCKING(fgetc(f->fp));
@@ -2926,7 +2926,7 @@ static int sp_File_tail_incomplete(const unsigned char *s, size_t len) {
 const char *sp_File_gets_sep(sp_File *f, const char *sep, sp_int limit, sp_bool chomp) {SP_GC_ROOT(f);SP_GC_ROOT_STR(sep);
   SP_IO_OPEN(f);
   sp_io_check_readable(f);
-  sp_io_wait_readable(f);
+  if (!sp_io_wait_readable(f)) return NULL;
   SP_IO_OPEN(f);   /* the park can return after another thread closed the handle */
   /* an empty separator is paragraph mode, a nil one (NULL) reads to the end;
      a separator that starts with a NUL byte is not empty (strlen cannot tell) */
@@ -3024,7 +3024,7 @@ const char *sp_File_readline_sep(sp_File *f, const char *sep, sp_int limit, sp_b
 }
 const char *sp_File_getc(sp_File *f) {SP_GC_ROOT(f);
   sp_io_check_readable(f);
-  sp_io_wait_readable(f);
+  if (!sp_io_wait_readable(f)) return NULL;
   int ch = sp_io_getc(f);
   if (ch == EOF) return NULL;
   /* A binary handle (a socket, a File opened "rb", one put in binmode or
@@ -3054,7 +3054,7 @@ const char *sp_File_readchar(sp_File *f) {SP_GC_ROOT(f);
 }
 sp_oint sp_File_getbyte(sp_File *f) {
   sp_io_check_readable(f);
-  sp_io_wait_readable(f);
+  if (!sp_io_wait_readable(f)) return sp_oint_nil();
   int ch = sp_io_getc(f);
   return ch == EOF ? sp_oint_nil() : sp_oint_of((sp_int)ch);
 }
@@ -4640,7 +4640,7 @@ static SP_NORETURN void sp_io_copy_stream_raise(int e) {
 /* IO.copy_stream(io, dst): the source IO's bytes to EOF. */
 const char *sp_io_copy_stream_read(sp_File *f) {SP_GC_ROOT(f);
   SP_IO_OPEN(f);
-  sp_io_wait_readable(f);
+  if (!sp_io_wait_readable(f)) return &("\xff" "")[1];
   if (f->own_buf || f->park == 2) return sp_slurp_stream_parked(f);
   int e;
   const char *r = sp_slurp_stream_err(f->fp, &e);

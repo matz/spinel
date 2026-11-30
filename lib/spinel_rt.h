@@ -1340,7 +1340,7 @@ static inline const char *sp_File_gets(sp_File *f) {
   SP_GC_ROOT(f);   /* `File.new(path).gets` holds the File nowhere else */
   SP_IO_OPEN(f);
   sp_io_check_readable(f);
-  sp_io_wait_readable(f);
+  if (!sp_io_wait_readable(f)) return NULL;
   /* getline answers the line whole, however long, with its byte count, so a
      NUL inside it neither ends the line nor drops what follows, as ARGF's
      gets reads it. It grows its buffer on the heap, so a green thread's
@@ -1363,7 +1363,7 @@ static inline const char *sp_File_gets(sp_File *f) {
    each_line loops where the line does not escape the loop body. */
 static inline const char *sp_File_gets_buf(sp_File *f, char *buf, int size) {
   if (!f || !f->fp || f->closed) return NULL;
-  sp_io_wait_readable(f);
+  if (!sp_io_wait_readable(f)) return NULL;
   if (!sp_io_fgets(f, buf, size)) return NULL;
   return buf;
 }
@@ -1374,7 +1374,7 @@ static inline const char *sp_File_gets_buf(sp_File *f, char *buf, int size) {
    stack buffer whose [-1] byte is arbitrary memory breaks the GC mark. */
 static inline const char *sp_File_gets_into(sp_File *f, char *s, int cap) {
   if (!f || !f->fp || f->closed) return NULL;
-  sp_io_wait_readable(f);
+  if (!sp_io_wait_readable(f)) return NULL;
   if (!sp_io_fgets(f, s, cap)) return NULL;
   sp_str_set_len(s, strlen(s));
   f->lineno++;
@@ -1461,7 +1461,11 @@ static inline const char *sp_File_read(sp_File *f) {
   SP_GC_ROOT(f);   /* `IO.for_fd(fd).read` holds the handle nowhere else */
   sp_io_check_readable(f);
   if (SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE)) return sp_File_read_timed(f, -1);
-  sp_io_wait_readable(f);
+  if (!sp_io_wait_readable(f)) {   /* nothing came in the terminal's VTIME: "", as at the end */
+    char *r = sp_str_alloc(0); r[0] = 0; sp_str_set_len(r, 0);
+    if (sp_File_reads_binary(f)) sp_str_mark_binary(r);
+    return r;
+  }
   /* A handle whose read can block fills to EOF through the parking slurp: the
      plain one asks fread for a whole buffer and sits in the kernel between a
      pipe writer's chunks, holding the OS worker (#4307). */
@@ -1494,7 +1498,7 @@ static inline const char *sp_File_read_n(sp_File *f, sp_int n) {
   sp_io_check_readable(f);
   if (n == 0) return sp_str_empty_binary();
   if (SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE)) return sp_File_read_timed(f, n);
-  sp_io_wait_readable(f);
+  if (!sp_io_wait_readable(f)) return NULL;
   char *r = sp_str_alloc((size_t)n);
   size_t got;
   if (f->own_buf) {   /* reads straight into r, and can park with it */

@@ -771,6 +771,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
        /* a library's methods (io/console's winsize, winsize=) */
        boxed_io_library_call(c, id, name) ||
        ((sp_streq(name, "__sp_tty_mode") || sp_streq(name, "__sp_tty_restore")) && (argc == 1 || argc == 4)) ||
+       (sp_streq(name, "__sp_tty_set") && argc == 4) ||
        sp_streq(name, "readlines") || sp_streq(name, "rewind") ||
        poly_io_codepoint_enum(c, id) ||
        sp_streq(name, "readpartial") || sp_streq(name, "sysread") ||
@@ -1306,8 +1307,8 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         buf_printf(b, "sp_File_external_encoding(_t%d); })", tio2);
       /* a library's reader (io/console's winsize), through its row */
       else if (bop_io_library_row(lop) && emit_builtin_op_arm_text(c, id, recv, TY_IO, name, tio, 0, b)) buf_puts(b, "; })");
-      else if (sp_streq(name, "__sp_tty_mode") || sp_streq(name, "__sp_tty_restore")) {
-        buf_printf(b, "%s(_t%d, ", argc == 4 ? "sp_File_tty_mode_opts" : sp_streq(name, "__sp_tty_mode") ? "sp_File_tty_mode" : "sp_File_tty_restore", tio2);
+      else if (sp_streq(name, "__sp_tty_mode") || sp_streq(name, "__sp_tty_restore") || sp_streq(name, "__sp_tty_set")) {
+        buf_printf(b, "%s(_t%d, ", sp_streq(name, "__sp_tty_set") ? "sp_File_tty_set" : argc == 4 ? "sp_File_tty_mode_opts" : sp_streq(name, "__sp_tty_mode") ? "sp_File_tty_mode" : "sp_File_tty_restore", tio2);
         for (int k = 0; k < argc; k++) { if (k) buf_puts(b, ", "); emit_int_expr(c, argv[k], b); }
         buf_puts(b, "); })");
       }
@@ -2285,8 +2286,9 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
       free(rb.p); return 1;
     }
     /* IO#raw / IO#noecho's mode switch and restore (desugar_io_console_modes) */
-    if ((sp_streq(name, "__sp_tty_mode") || sp_streq(name, "__sp_tty_restore")) && (argc == 1 || argc == 4)) {
-      buf_printf(b, "%s(%s, ", argc == 4 ? "sp_File_tty_mode_opts" : sp_streq(name, "__sp_tty_mode") ? "sp_File_tty_mode" : "sp_File_tty_restore", r);
+    if (((sp_streq(name, "__sp_tty_mode") || sp_streq(name, "__sp_tty_restore")) && (argc == 1 || argc == 4)) ||
+        (sp_streq(name, "__sp_tty_set") && argc == 4)) {
+      buf_printf(b, "%s(%s, ", sp_streq(name, "__sp_tty_set") ? "sp_File_tty_set" : argc == 4 ? "sp_File_tty_mode_opts" : sp_streq(name, "__sp_tty_mode") ? "sp_File_tty_mode" : "sp_File_tty_restore", r);
       for (int k = 0; k < argc; k++) { if (k) buf_puts(b, ", "); emit_int_expr(c, argv[k], b); }
       buf_puts(b, ")"); free(rb.p); return 1;
     }

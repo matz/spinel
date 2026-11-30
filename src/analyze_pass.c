@@ -25129,7 +25129,7 @@ int desugar_io_console_modes(Compiler *c) {
     int rio1 = nt_new_node(nt, "LocalVariableReadNode"); nt_node_set_str(nt, rio1, "name", ion);
     int kn = nt_new_node(nt, "IntegerNode"); nt_node_set_int(nt, kn, "value", kind);
     int ma = nt_new_node(nt, "ArgumentsNode");
-    if (intr_lit >= 0 || kmin >= 0 || ktime >= 0) {
+    if (bang || intr_lit >= 0 || kmin >= 0 || ktime >= 0) {
       /* the keyword form: __sp_tty_mode(kind, intr, min, time), -1 for a
          setting left as it is */
       int in = nt_new_node(nt, "IntegerNode"); nt_node_set_int(nt, in, "value", intr_lit);
@@ -25149,8 +25149,10 @@ int desugar_io_console_modes(Compiler *c) {
     nt_node_set_str(nt, wsav, "name", savn);
     nt_node_set_ref(nt, wsav, "value", mode);
     if (bang) {
-      /* raw!: (__io = recv; __io.__sp_tty_mode(...); __io), the mode kept */
+      /* raw!: (__io = recv; __io.__sp_tty_set(...); __io), the mode kept, no
+         settings saved (sp_File_tty_set) */
       if (owned) continue;
+      nt_node_set_str(nt, mode, "name", "__sp_tty_set");
       int rio6 = nt_new_node(nt, "LocalVariableReadNode"); nt_node_set_str(nt, rio6, "name", ion);
       int all[3] = { wio, mode, rio6 };
       int ost = nt_new_node(nt, "StatementsNode"); nt_node_set_arr(nt, ost, "body", all, 3);

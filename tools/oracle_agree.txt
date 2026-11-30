@@ -1,5 +1,5 @@
 # The spinel tests that Fluxpinel answers right, for make regress.
-# make oracle writes this file. spinel: 004399ca630d
+# make oracle writes this file. spinel: f6b62cff6b17
 absolute_class_reopen_inside_module
 abstract_raise_override_return
 accessor_def_history_both_sides
@@ -607,6 +607,7 @@ bignum_boxed_division
 bignum_cmp_rational_boxed
 bignum_coerce_float
 bignum_downto_upto_to_a
+bignum_fdiv_exact_quotient
 bignum_modulo_bit_pow
 bignum_query_to_i
 bignum_rational_arith
@@ -619,6 +620,7 @@ bignum_shift_poly_count
 bignum_size_magnitude
 bignum_step_blockless_enumerator
 bignum_to_f
+bignum_to_f_rounds_once
 bignum_to_i_slot_width
 bignum_to_s_base_rooted
 bignum_truncate
@@ -775,6 +777,7 @@ block_param_walk_name_collision
 block_param_widen_multi_struct
 block_param_widened_to_bignum_by_gcd
 block_param_written_bp_suffix
+block_pass_boxed_computed_symbol
 block_pass_local_rebound_by_proc
 block_pass_reads_ahead_in_order
 block_presence_decided_at_runtime
@@ -1075,6 +1078,7 @@ boxed_symbol_id2name
 boxed_symbol_id2name_user
 boxed_symbol_match_op
 boxed_symbol_name_beside_user_name
+boxed_symbol_to_proc
 boxed_systemexit_status
 boxed_tap_then_reaches_program_method
 boxed_time_asctime_to_a
@@ -1318,6 +1322,7 @@ byref_string_arg_in_rescue_method
 byref_string_param_instance_method
 byref_string_selective_volatile
 byte_conditional_reads_fresh_string_arm
+byteslice_boxed_range_arg
 cached_element_literal_eq
 cached_index_nil_cold
 cached_store_nilable_value
@@ -1386,6 +1391,7 @@ captured_block_call_value
 captured_block_forward_inlined_in_proc
 captured_regexp_cell_scan
 case
+case_arm_handle_in_map_bang
 case_arm_ivar_op_assign_line
 case_array_range_arm
 case_class_subject_when_nil
@@ -1637,6 +1643,7 @@ class_macro_after_alias_name_call
 class_macro_after_attr_form_reader_call
 class_macro_after_call_of_a_def_further_down
 class_macro_after_call_of_a_method_calling_super
+class_macro_after_call_of_a_method_yielding_its_block
 class_macro_after_computed_send_passing_nothing
 class_macro_after_computed_send_passing_one_argument
 class_macro_after_send_and_recursive_methods
@@ -2182,6 +2189,7 @@ const_path_value_parent_nested
 const_path_value_parent_not_module
 const_path_value_parent_value_leaf
 const_path_write_beside_toplevel
+const_path_write_empty_container_nested
 const_path_write_struct_data_holder
 const_presence_after_update
 const_presence_math_own
@@ -2198,7 +2206,9 @@ const_rows_reached_by_another_name
 const_self_ref_raises_name_error
 const_set_in_singleton_method_sets_class_const
 const_set_receiver_scope
+const_set_table_loop_program_reopenings
 const_set_table_loop_unrolled
+const_set_write_beside_computed_definers
 const_set_write_beside_instance_const_set
 const_set_write_beside_singleton_const_set
 const_singleton_lexical_class_value
@@ -2463,6 +2473,7 @@ defined_guard_object_mixin
 defined_guard_require
 defined_guard_rooted_object
 defined_ivar_attr_writer
+defined_ivar_beside_reflective_set
 defined_nested_const_never_written
 defined_on_basic_object_subclass
 defined_op
@@ -2555,6 +2566,7 @@ drop_while_stops_asking
 dsend_class_value_new_recv
 dsend_recv_unsettled_join
 dup_before_conditional_initialize_copy_reopen
+dup_handle_pushed_under_ivar_table
 dup_in_base_method_subclass
 dup_in_proc_declares_pool
 dup_in_proc_subclass
@@ -2715,6 +2727,7 @@ empty_method_returns_nil
 empty_symbol_literal
 encoding_ascii_compatible
 encoding_class_queries
+encoding_compatible
 encoding_constant_compare
 encoding_constant_names
 encoding_find_runtime_name
@@ -3308,6 +3321,7 @@ for_var_two_element_types
 force_encoding_arg_first
 force_encoding_ascii_binary
 force_encoding_computed
+fork_block
 format_arg_rooting
 format_binary
 format_dynamic_named
@@ -3324,6 +3338,7 @@ format_held_long_chain
 format_held_rescue_mod
 format_held_unless
 format_hex_float
+format_hexfloat_precision
 format_interp_binary
 format_made_in_place_held
 format_malformed_specs
@@ -4412,6 +4427,7 @@ io_close_under_inflight_read
 io_close_wakes_parked_reader
 io_close_wakes_polled_waiter
 io_closed_stream_raises
+io_console_raw_keywords
 io_console_raw_noecho
 io_console_respond_to_raw_noecho
 io_copy_stream_boxed_path
@@ -4419,7 +4435,9 @@ io_copy_stream_poly_union
 io_each_block_param_typed
 io_each_forward_poly_respond_to
 io_each_line_splat_args
+io_external_encoding
 io_frozen_bare_output
+io_getbyte_after_eof_grows
 io_getc_binary_handle
 io_gets_long_line
 io_gets_splat_sep_and_limit
@@ -4484,6 +4502,7 @@ io_stat_from_fd
 io_stdin_lines_chomp_paragraph
 io_stdout_tty_chain
 io_sync_assign_value
+io_sync_ungetbyte_readpartial
 io_syswrite_checks_writable
 io_syswrite_offset
 io_tap_chained_call
@@ -5302,6 +5321,7 @@ lowered_yield_never_given_block
 lrama_features
 lv_widen_from_callee_arg_slot
 lvar_reassigned_in_operand
+macro_eval_string_write
 macro_inspect_runtime
 macro_loop_array_each_overridden
 macro_loop_attr_names
@@ -5488,6 +5508,7 @@ matchdata_whole_match
 math_boxed_bignum_arg
 math_domain_error
 math_fn_nil_typeerror
+math_ldexp_bignum_typed_exponent
 math_log1p_domain
 math_poly_arg_unbox
 max_by_count_tie_order
@@ -5550,6 +5571,7 @@ method_capture_boxed_arg_local_targets
 method_capture_boxed_arg_param_pass
 method_capture_boxed_arg_two_adapters
 method_capture_boxed_arg_unnamed_write
+method_capture_boxed_keeps_version
 method_capture_cmethod_takes_class
 method_capture_extend_over_top_level_def
 method_capture_keeps_poly_return
@@ -6935,6 +6957,7 @@ poly_recv_while_family
 poly_reduce_operator_symbol
 poly_regexp_match_at
 poly_regexp_native_named_captures
+poly_regexp_user_reader_same_name
 poly_relop_boxed_in_builtin_arm
 poly_return_value_class
 poly_rewind_kwsplat
@@ -7148,6 +7171,7 @@ proc_arity_keywords
 proc_arity_nil
 proc_arity_opt_rest
 proc_as_block_arg
+proc_auto_splat_wide
 proc_block_param_call
 proc_body_block_fresh_binding
 proc_body_inline_keeps_caller_renames
@@ -9205,6 +9229,7 @@ stringio_multibyte_chars
 stringio_print_puts_many_args
 stringio_readbyte_readchar_putc
 stringio_required_boxed_string_iterators
+stringio_to_set
 strip_nul
 strscan_match_rooted
 strscan_regexp_param

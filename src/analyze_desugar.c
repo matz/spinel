@@ -30617,6 +30617,13 @@ static int mm_builtin_above(Compiler *c, int k) {
   }
   return class_builtin_parent(c, k);
 }
+/* Does a method or an accessor of class k's chain answer nm, the writer of an
+   attr_writer or attr_accessor included, whatever its visibility? */
+static int mm_defines(Compiler *c, int id, int k, const char *nm) {
+  if (call_answers(c, id, k, nm, 0, NULL)) return 1;
+  char base[256];
+  return setter_base_name(nm, base, sizeof base) && call_attr_target(c, id, k, base, CT_ATTR | CT_WRITER, NULL);
+}
 /* Does class k answer nm without method_missing: a method or an accessor of
    its chain, or a method every object has? */
 static int mm_answers(Compiler *c, int id, int k, const char *nm) {
@@ -31256,7 +31263,10 @@ int desugar_missing_method_calls(Compiler *c) {
      split rebuilt the map, #12542) */
   elab_hold(c, 1);
   for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "mm_split", 0) || nt_int(nt, id, "dyn_arm", 0)) continue;
+    /* (a dynamic send's arm keeps its name; a public_send's arm whose method is private or protected
+       is split as the literal public_send is, to method_missing) */
+    if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "mm_split", 0) ||
+        (nt_int(nt, id, "dyn_arm", 0) && !nt_str(nt, id, "vis_enforce"))) continue;
     const char *nm = nt_str(nt, id, "name");
     int r = nt_ref(nt, id, "receiver");
     if (!nm || sp_streq(nm, "method_missing")) continue;
@@ -31276,6 +31286,8 @@ int desugar_missing_method_calls(Compiler *c) {
     int object_answers = mm_object_answers(c, id, nm);
     if (object_answers && !str_missing) continue;
     int mark = nt->count;
+    /* (a dynamic send's arm: a name no class defines is the switch's default arm, method_missing already) */
+    int dyn = nt_int(nt, id, "dyn_arm", 0);
     int miss[16], nmiss = 0, others = 0, reread = 0, str_mi = -1;
     int str_arm = 0, str_guard = -1, hook_guard = -1;
     int a = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block");
@@ -31302,6 +31314,7 @@ int desugar_missing_method_calls(Compiler *c) {
         if (k != base && !is_descendant(c, k, base)) continue;
         if (comp_class_is_module(c, &c->classes[k])) continue;
         if (mm_answers(c, id, k, nm) || mm_user(c, id, k) < 0) { others = 1; continue; }
+        if (dyn && !mm_defines(c, id, k, nm)) { others = 1; continue; }
         /* (a variable-like call's error is NameError's, not the NoMethodError such a method_missing's super raises) */
         if (vcall_site && mm_chain(c, mm_user(c, id, k), 0) == 2) { others = 1; continue; }
         if (nmiss >= 16) { nmiss = -1; break; }
@@ -31331,6 +31344,7 @@ int desugar_missing_method_calls(Compiler *c) {
           if (k >= c->nclasses) { others = 1; continue; }
           if (mm_answers(c, id, k, nm)) { others = 1; continue; }
           if (mm_user(c, id, k) < 0) { others = 1; continue; }
+          if (dyn && !mm_defines(c, id, k, nm)) { others = 1; continue; }
           if (nmiss >= 16) { nmiss = -1; break; }
           miss[nmiss++] = k;
         }
@@ -31509,6 +31523,12 @@ int desugar_missing_method_calls(Compiler *c) {
         replacement = mm_if_call(nt, id, nil, fwd_new_node_like(nt, id, "NilNode"), replacement, NULL);
       }
       replacement = disp_ahead(nt, &hold, 1, replacement);
+    }
+    /* (a dynamic send's arm is found by its marks: the split that replaces it carries them) */
+    if (dyn && replacement != id) {
+      nt_node_set_int(nt, replacement, "dyn_arm", dyn);
+      if (nt_str(nt, id, "dyn_name")) nt_node_set_str(nt, replacement, "dyn_name", nt_str(nt, id, "dyn_name"));
+      if (nt_str(nt, id, "dyn_arm_below")) nt_node_set_str(nt, replacement, "dyn_arm_below", nt_str(nt, id, "dyn_arm_below"));
     }
     nt_replace_child(nt, p, id, replacement);
     free(pre);

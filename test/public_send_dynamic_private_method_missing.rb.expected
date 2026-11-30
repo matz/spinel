@@ -1,0 +1,20 @@
+[:hidden, "private method 'other' called for an instance of K"]
+[:prot, "protected method 'other' called for an instance of K"]
+[:absent, "undefined method 'other' for an instance of K"]
+[:mm, :hidden, [1]]
+1
+[:mm, :hidden, []]
+[:mm, :prot, [1]]
+2
+[:mm, :prot, []]
+[:mm, :hidden, []]
+[:mm, :r]
+1
+[:mm, :w]
+2
+[:mm, :w=, [5]]
+6
+[:mm, :v=, [5]]
+6
+[:mm, :hidden]
+2

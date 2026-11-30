@@ -20061,24 +20061,24 @@ void emit_regex_section(Compiler *c, Buf *b) {
   buf_puts(b, "  sp_stack_overflow_raise_fn = sp_raise_stack_overflow;\n");
   buf_puts(b, "  sp_stack_guard_init();\n");
   if (g_has_user_cmp)   /* (and the Range walk, which the cold half reaches through the unit's copy: SP_ORANGE_WALK) */
-    buf_puts(b, "  sp_obj_cmp_hook = sp_obj_cmp_dispatch;\n  sp_orange_walk_lib = sp_orange_to_a;\n");
+    buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_cmp_hook, sp_obj_cmp_dispatch);\n  sp_orange_walk_lib = sp_orange_to_a;\n");
   if (c->gen_comparable)
-    buf_puts(b, "  sp_obj_comparable_hook = sp_obj_comparable_dispatch;\n");
+    buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_comparable_hook, sp_obj_comparable_dispatch);\n");
   if (program_opens_builtin_cmp(c))
     buf_puts(b, "  sp_cmp_builtin_open = 1;\n");
   emit_cmp_exc_open(c, b);
   if (g_has_user_binop)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_user_binop_hook, sp_user_binop_dispatch);\n");
   if (program_has_user_eql(c))
-    buf_puts(b, "  sp_user_eql_hook = sp_user_eql_dispatch;\n");
+    buf_puts(b, "  SP_INSTALL_HOOK(sp_user_eql_hook, sp_user_eql_dispatch);\n");
   if (g_has_user_aset)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_user_aset_hook, sp_user_aset_dispatch);\n");
   if (g_has_user_coerce)
-    buf_puts(b, "  sp_user_coerce_hook = sp_user_coerce_dispatch;\n");
+    buf_puts(b, "  SP_INSTALL_HOOK(sp_user_coerce_hook, sp_user_coerce_dispatch);\n");
   if (g_has_user_to_io)
     buf_puts(b, "  sp_user_to_io_hook = sp_user_to_io_dispatch;\n");
   if (g_has_user_succ)
-    buf_puts(b, "  sp_obj_succ_hook = sp_obj_succ_dispatch;\n");
+    buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_succ_hook, sp_obj_succ_dispatch);\n");
   if (g_has_user_init_copy)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_user_init_copy_hook, sp_user_init_copy_dispatch);\n");
   if (program_has_arysub(c)) buf_puts(b, "  SP_INSTALL_HOOK(sp_bsub_dup_hook, sp_arysub_dup_dispatch);\n");   /* #7449 */
@@ -20100,7 +20100,7 @@ void emit_regex_section(Compiler *c, Buf *b) {
   if (g_needs_class_machinery)
     buf_puts(b, "  sp_user_exc_parent_fn = sp_user_exc_parent;\n"
                 "  sp_user_exc_modules_fn = sp_user_exc_modules;\n"
-                "  sp_poly_is_a_hook = sp_poly_is_a;\n"
+                "  SP_INSTALL_HOOK(sp_poly_is_a_hook, sp_poly_is_a);\n"
                 "  sp_class_le_id_fn = sp_class_le_ids;\n"
                 "  sp_class_cmp_fn = sp_class_cmp_rv;\n"
                 "  sp_class_kind_of_name_fn = sp_class_kind_of_name;\n"

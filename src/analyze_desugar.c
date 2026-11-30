@@ -3907,7 +3907,7 @@ int desugar_compose_method_operand(Compiler *c) {
       nt_node_set_arr(nt, na, "arguments", &tp, 1);
       nt_node_set_ref(nt, id, "arguments", na);
     }
-    comp_stamp_new_scope(c, base, c->nscope[id]);
+    comp_stamp_scope_from(c, base, id);
     changed = 1;
   }
   free(calls);
@@ -3959,7 +3959,7 @@ int desugar_array_op_to_ary(Compiler *c) {
     nt_node_set_ref(nt, tp, "block", -1);
     nt_node_set_arr(nt, na, "arguments", &tp, 1);
     nt_node_set_ref(nt, id, "arguments", na);
-    comp_stamp_new_scope(c, base, c->nscope[id]);
+    comp_stamp_scope_from(c, base, id);
     changed = 1;
   }
   free(calls);
@@ -4167,7 +4167,7 @@ int desugar_masgn_to_ary(Compiler *c) {
     }
     if (!did) continue;
     if (nt_kind(nt, id) == NK_MultiWriteNode) nt_node_set_int(nt, id, "masgn_ev", 0);
-    comp_stamp_new_scope(c, base, c->nscope[id]);
+    comp_stamp_scope_from(c, base, id);
     changed = 1;
   }
   return changed;
@@ -4392,7 +4392,7 @@ int desugar_masgn_class_setters(Compiler *c) {
     nt_node_set_ref(nt, id, "body", stmts);
     nt_node_set_ref(nt, id, "rest", -1);
     nt_node_set_ref(nt, id, "value", -1);
-    comp_stamp_new_scope(c, base, c->nscope[id]);
+    comp_stamp_scope_from(c, base, id);
     changed = 1;
   }
   return changed;
@@ -4617,7 +4617,7 @@ int desugar_mutator_receiver_value(Compiler *c) {
       nt_node_set_arr(nt, st, "body", seq, 2);
       nt_node_set_ref(nt, id, "body", st);
       if (line > 0) { nt_node_set_int(nt, id, "node_line", line); nt_node_set_int(nt, id, "node_file", file); }
-      comp_stamp_new_scope(c, base, c->nscope[id]);
+      comp_stamp_scope_from(c, base, id);
       changed = 1;
       continue;
     }
@@ -4648,7 +4648,7 @@ int desugar_mutator_receiver_value(Compiler *c) {
       nt_node_set_arr(nt, st, "body", seq, 2);
       nt_node_set_ref(nt, id, "body", st);
       if (line > 0) { nt_node_set_int(nt, id, "node_line", line); nt_node_set_int(nt, id, "node_file", file); }
-      comp_stamp_new_scope(c, base, c->nscope[id]);
+      comp_stamp_scope_from(c, base, id);
       changed = 1;
       continue;
     }
@@ -4741,7 +4741,7 @@ int desugar_mutator_receiver_value(Compiler *c) {
     nt_node_set_arr(nt, st, "body", &top, 1);
     nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", st);
-    comp_stamp_new_scope(c, base, c->nscope[id]);
+    comp_stamp_scope_from(c, base, id);
     changed = 1;
   }
   free(calls);
@@ -4788,7 +4788,7 @@ int desugar_curry_arity_to_int(Compiler *c) {
     nt_node_set_ref(nt, ti, "block", -1);
     nt_node_set_arr(nt, na, "arguments", &ti, 1);
     nt_node_set_ref(nt, id, "arguments", na);
-    comp_stamp_new_scope(c, base, c->nscope[id]);
+    comp_stamp_scope_from(c, base, id);
     changed = 1;
   }
   free(calls);
@@ -4893,7 +4893,7 @@ int desugar_int_enum_with_index(Compiler *c) {
       nt_node_set_ref(nt, id, "arguments", -1);
     }
     else if (an_interpose_recv_call(c, id, "each", -1) < 0) continue;
-    comp_stamp_new_scope(c, base, c->nscope[id]);
+    comp_stamp_scope_from(c, base, id);
     changed = 1;
   }
   free(calls);
@@ -5226,7 +5226,7 @@ int desugar_reduce_proc_arg(Compiler *c) {
     nt_node_set_ref(nt, blocknode, "body", body);
     nt_node_set_ref(nt, id, "block", blocknode);
 
-    comp_stamp_new_scope(c, base, c->nscope[id]);
+    comp_stamp_scope_from(c, base, id);
     Scope *bs = comp_scope_of(c, blocknode);
     for (int k = 0; k < arity; k++) {
       LocalVar *lv = scope_local_intern(bs, pn[k]);
@@ -5694,7 +5694,7 @@ int desugar_enumerable_chain(Compiler *c) {
     nt_node_set_ref(nt, id, "receiver", -1);
     nt_node_set_ref(nt, id, "arguments", newargs);
 
-    comp_stamp_new_scope(c, base, c->nscope[id]);
+    comp_stamp_scope_from(c, base, id);
     changed = 1;
   }
   return changed;
@@ -5936,7 +5936,7 @@ int desugar_implicit_send(Compiler *c) {
       int sn = nt_new_node(nt, "SelfNode");
       if (sn >= 0) nt_set_self_receiver(nt, id, sn);
     }
-    comp_stamp_new_scope(c, base, c->nscope[id]);
+    comp_stamp_scope_from(c, base, id);
     changed = 1;
   }
   return changed;
@@ -6388,7 +6388,7 @@ int desugar_public_send_recv(Compiler *c) {
        that permission, since nothing else distinguishes it from the
        ordinary call it now looks like (#4070 follow-up). */
     if (is_snd) nt_node_set_str(nt, id, "send_blind", "1");
-    comp_stamp_new_scope(c, base, c->nscope[id]);
+    comp_stamp_scope_from(c, base, id);
     expand_static_splat_args(c, id, id + 1);
     changed = 1;
   }
@@ -10093,7 +10093,7 @@ static int desugar_dynamic_method_inner(Compiler *c) {
     }
     nt_node_set_arr(nt, id, "dyn_send_arms", arms, nown);
     free(arms); free(own);
-    comp_stamp_new_scope(c, base, c->nscope[id]);
+    comp_stamp_scope_from(c, base, id);
     changed = 1;
   }
   return changed;
@@ -10249,7 +10249,7 @@ int desugar_dynamic_respond_to(Compiler *c) {
     }
     nt_node_set_arr(nt, id, "dyn_rto_arms", arms, narm);
     free(arms);
-    comp_stamp_new_scope(c, base, c->nscope[id]);
+    comp_stamp_scope_from(c, base, id);
     changed = 1;
   }
   for (int k = 0; k < ncand; k++) free(cand[k]);
@@ -10680,7 +10680,7 @@ int desugar_respond_to_probe(Compiler *c) {
        added) leaves nodes past `base` whose c->nscope would otherwise stay
        uninitialized, desyncing the arrays from nt->count for later passes. */
     if (nt->count > base) {
-      comp_stamp_new_scope(c, base, c->nscope[id]);
+      comp_stamp_scope_from(c, base, id);
     }
     if (np == 0) continue;
     nt_node_set_arr(nt, id, "rt_probes", probes, np);
@@ -10809,7 +10809,7 @@ int desugar_defined_method_call(Compiler *c) {
     }
     nt_node_set_arr(nt, id, "method_guards", guards, gn);
     nt_node_set_ref(nt, id, "method_cond", cond);
-    comp_stamp_new_scope(c, base, c->nscope[id]);
+    comp_stamp_scope_from(c, base, id);
     changed = 1;
   }
   return changed;
@@ -11191,7 +11191,7 @@ int desugar_program_name_op_write(Compiler *c) {
     nt_node_set_ref(nt, w, "value", rhs);
     nt_replace_child(nt, parent[id], id, w);
     /* (the new nodes are in the op-write's scope) */
-    comp_stamp_new_scope(c, mark, c->nscope[id]);
+    comp_stamp_scope_from(c, mark, id);
     /* (the value moved under the new call or Or / And node: an op-write in it,
        `$0 += $0 += "!"`, is replaced there later in this loop) */
     parent[val] = op ? nt_ref(nt, rhs, "arguments") : rhs;
@@ -11305,7 +11305,7 @@ int desugar_call_op_write(Compiler *c) {
       nt_node_set_ref(nt, id, "body", stmts);
       nt_node_set_ref(nt, id, "receiver", -1);
       nt_node_set_ref(nt, id, "value", -1);
-      comp_stamp_new_scope(c, first, c->nscope[id]);
+      comp_stamp_scope_from(c, first, id);
       /* locals were collected before the fixpoint; this one is new */
       scope_local_intern(comp_scope_of(c, tw), tname);
       changed = 1;
@@ -11332,7 +11332,7 @@ int desugar_call_op_write(Compiler *c) {
     nt_node_set_str(nt, id, "name", wname);
     nt_set_attr_write(nt, id, 1);
     nt_node_set_ref(nt, id, "arguments", wargs);
-    comp_stamp_new_scope(c, recv2, c->nscope[id]);
+    comp_stamp_scope_from(c, recv2, id);
     (void)base;
     changed = 1;
   }
@@ -11432,7 +11432,7 @@ int desugar_call_or_write_reopen(Compiler *c) {
     nt_node_set_ref(nt, id, "body", stmts);
     nt_node_set_ref(nt, id, "receiver", -1);
     nt_node_set_ref(nt, id, "value", -1);
-    comp_stamp_new_scope(c, first, c->nscope[id]);
+    comp_stamp_scope_from(c, first, id);
     scope_local_intern(comp_scope_of(c, tw), tname);
     changed = 1;
   }
@@ -11816,7 +11816,7 @@ int desugar_symbol_to_proc_call(Compiler *c) {
     nt_set_ignore_visibility(nt, id, 0);
     nt_node_set_str(nt, id, "name", namebuf);               /* call the named method */
     nt_node_set_ref(nt, id, "arguments", newargs);          /* drop the receiver arg */
-    comp_stamp_new_scope(c, base, c->nscope[id]);
+    comp_stamp_scope_from(c, base, id);
     changed = 1;
   }
   return changed;
@@ -11877,7 +11877,7 @@ int desugar_to_h_block(Compiler *c) {
     if (mapcall < 0) continue;
     nt_node_set_ref(nt, mapcall, "block", blk);
     nt_node_set_ref(nt, id, "block", -1);              /* and no longer carries the block */
-    comp_stamp_new_scope(c, base, c->nscope[id]); /* new nodes share the scope */
+    comp_stamp_scope_from(c, base, id); /* new nodes share the scope */
     changed = 1;
   }
   free(calls);
@@ -12122,7 +12122,7 @@ int desugar_unpack_block(Compiler *c) {
         nt_node_set_ref(nt, id, "body", outer);
       }
     }
-    comp_stamp_new_scope(c, base, c->nscope[id]);   /* new nodes share the scope */
+    comp_stamp_scope_from(c, base, id);   /* new nodes share the scope */
     changed = 1;
   }
   return changed;
@@ -12316,7 +12316,7 @@ int desugar_to_hash_splat(Compiler *c) {
          leaves nodes past `base` whose c->nscope would otherwise stay
          uninitialized, desyncing the arrays from nt->count for later passes. */
       if (nt->count > base) {
-        comp_stamp_new_scope(c, base, c->nscope[id]);
+        comp_stamp_scope_from(c, base, id);
       }
       continue;
     }
@@ -12329,7 +12329,7 @@ int desugar_to_hash_splat(Compiler *c) {
       nt_node_set_int(nt, call, "hashsub_splat", 1);
     }
     nt_node_set_ref(nt, id, "value", call);
-    comp_stamp_new_scope(c, base, c->nscope[id]);
+    comp_stamp_scope_from(c, base, id);
     changed = 1;
   }
   return changed;
@@ -12383,7 +12383,7 @@ int desugar_kernel_array_conv(Compiler *c) {
     int args = nt_ref(nt, id, "arguments");
     int av[1] = { call };
     nt_node_set_arr(nt, args, "arguments", av, 1);
-    comp_stamp_new_scope(c, base, c->nscope[id]);
+    comp_stamp_scope_from(c, base, id);
     changed = 1;
   }
   return changed;
@@ -12523,7 +12523,7 @@ static int splat_conv_via_missing(Compiler *c, int id, int val, int cid, TyKind 
   nt_node_set_arr(nt, body, "body", st, 2);
   nt_node_set_ref(nt, par, "body", body);
   nt_node_set_ref(nt, id, "expression", par);
-  comp_stamp_new_scope(c, base, c->nscope[id]);
+  comp_stamp_scope_from(c, base, id);
   lv_set_type(scope_local_intern(comp_scope_of(c, id), tn), vt);
   cls_fact_same(c, crecv, val);   /* (the copy holds what the operand holds: the call to method_missing is split by it) */
   return 1;
@@ -12583,7 +12583,7 @@ int desugar_splat_to_a(Compiler *c) {
     nt_node_set_ref(nt, call, "block", -1);
     if (md) nt_set_safe_nav(nt, call, 1);
     nt_node_set_ref(nt, id, "expression", call);
-    comp_stamp_new_scope(c, base, c->nscope[id]);
+    comp_stamp_scope_from(c, base, id);
     changed = 1;
   }
   return changed;
@@ -13141,7 +13141,7 @@ static void fwd_branch_on_callable(Compiler *c, int id, int cx) {
     int ln[3] = { id, pred, noblk };
     for (int k = 0; k < 3; k++) { nt_node_set_int(nt, ln[k], "node_line", line); nt_node_set_int(nt, ln[k], "node_file", file); }
   }
-  comp_stamp_new_scope(c, base, c->nscope[id]);
+  comp_stamp_scope_from(c, base, id);
   /* the blockless call is new: a splat it forwards (`split(*args)`) is
      spread to the builtin's arguments as the original's would have been,
      had it carried no block */
@@ -15018,7 +15018,7 @@ int desugar_sort_by_with_index_at(Compiler *c, LowerCtx *lc, int id) {
   nt_node_set_ref(nt, id, "block", mblk);
   if (line) nt_node_set_int(nt, id, "node_line", line);
   if (file) nt_node_set_int(nt, id, "node_file", file);
-  comp_stamp_new_scope(c, base, c->nscope[id]);
+  comp_stamp_scope_from(c, base, id);
   return 1;
 }
 
@@ -23228,7 +23228,7 @@ static int bs_strip_keywords(Compiler *c, int blk, int bp, int pn) {
   for (int k = 0; k < 3; k++) { int n = 0; nt_arr(nt, pn, arrs[k], &n); left += n; }
   if (left == 0 && nt_ref(nt, pn, "rest") < 0) nt_node_set_ref(nt, bp, "parameters", -1);
   nt_node_set_ref(nt, blk, "body", nbody);
-  comp_stamp_new_scope(c, base, c->nscope[blk]);
+  comp_stamp_scope_from(c, base, blk);
   Scope *bs = comp_scope_of(c, blk);
   /* the keywords are plain locals of this block now */
   for (int i = 0; i < kn; i++) scope_local_intern(bs, nt_str(nt, kws[i], "name"));
@@ -23385,7 +23385,7 @@ int desugar_reduce_splat_args(Compiler *c) {
       for (int j = base; j < nt->count; j++)
         if (nt_int(nt, j, "node_line", 0) == 0) { nt_node_set_int(nt, j, "node_line", line); nt_node_set_int(nt, j, "node_file", file); }
     }
-    comp_stamp_new_scope(c, base, c->nscope[id]);
+    comp_stamp_scope_from(c, base, id);
     /* the block's copy sits in the scopes its original does */
     copy_nscope_along(c, blk, blk2);
     Scope *s = comp_scope_of(c, id);
@@ -23502,7 +23502,7 @@ int desugar_iter_splat_args(Compiler *c) {
       for (int j = base; j < nt->count; j++)
         if (nt_int(nt, j, "node_line", 0) == 0) { nt_node_set_int(nt, j, "node_line", line); nt_node_set_int(nt, j, "node_file", file); }
     }
-    comp_stamp_new_scope(c, base, c->nscope[id]);
+    comp_stamp_scope_from(c, base, id);
     Scope *s = comp_scope_of(c, id);
     scope_local_intern(s, rn);
     scope_local_intern(s, sn);
@@ -23722,7 +23722,7 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
     /* (the prologue reads the value as boxed, so narrow_object_arrays
        leaves the array it walks boxed) */
     nt_node_set_int(nt, blk, "bs_lowered", 1);
-    comp_stamp_new_scope(c, base, c->nscope[blk]);
+    comp_stamp_scope_from(c, base, blk);
     Scope *bs = comp_scope_of(c, blk);
     for (int k = 0; k < m; k++) {
       LocalVar *lv = scope_local_intern(bs, argn[k]);
@@ -23968,7 +23968,7 @@ static int desugar_enum_pair_op_sym(Compiler *c, int id, int recv, int blk, cons
   nt_node_set_ref(nt, blocknode, "parameters", bparams);
   nt_node_set_ref(nt, blocknode, "body", body);
   nt_node_set_ref(nt, id, "block", blocknode);
-  comp_stamp_new_scope(c, base, c->nscope[id]);
+  comp_stamp_scope_from(c, base, id);
   Scope *bs = comp_scope_of(c, blocknode);
   for (int k = 0; k < 2; k++) {
     LocalVar *lv = scope_local_intern(bs, k ? pb : pa);
@@ -24010,7 +24010,7 @@ static int sym_proc_blockify_op(Compiler *c, int id) {
   nt_node_set_ref(nt, blocknode, "body", body);
   nt_node_set_str(nt, blocknode, "sym_proc", mn);
   nt_node_set_ref(nt, id, "block", blocknode);
-  comp_stamp_new_scope(c, base, c->nscope[id]);
+  comp_stamp_scope_from(c, base, id);
   LocalVar *lv = scope_local_intern(comp_scope_of(c, blocknode), "_spx");
   if (lv) lv->is_block_param = 1;
   return 1;
@@ -24078,7 +24078,7 @@ static int sym_proc_rest_view(Compiler *c, int blk, const char *mn) {
     nt_node_set_int(nt, blk, "bs_lowered", 0);
   }
   nt_node_set_ref(nt, blk, "body", stmts);
-  comp_stamp_new_scope(c, base, c->nscope[blk]);
+  comp_stamp_scope_from(c, base, blk);
   LocalVar *lv = scope_local_intern(comp_scope_of(c, blk), rn);
   if (lv) lv->is_block_param = 1;
   return 1;
@@ -24113,7 +24113,7 @@ int sym_proc_poly_pair_view(Compiler *c, int id) {
   if (!b.ok || call < 0) return changed;
   nt_node_set_ref(nt, blk, "sym_proc_pair", call);
   nt_node_set_str(nt, blk, "sym_proc_arg", an);
-  comp_stamp_new_scope(c, base, c->nscope[blk]);
+  comp_stamp_scope_from(c, base, blk);
   LocalVar *lv = scope_local_intern(comp_scope_of(c, blk), an);
   if (lv) { lv->is_block_param = 1; lv_set_type(lv, TY_POLY); }
   return 1;
@@ -24198,7 +24198,7 @@ int desugar_enum_pair_lone_param(Compiler *c) {
       nt_node_set_ref(nt, blk, "body", nbody);
     }
     nt_node_set_arr(nt, pn, "requireds", reqs, m);
-    comp_stamp_new_scope(c, base, c->nscope[blk]);
+    comp_stamp_scope_from(c, base, blk);
     for (int k = 1; k < m; k++) {
       LocalVar *lv = scope_local_intern(comp_scope_of(c, blk), ans[k]);
       if (lv) lv->is_block_param = 1;
@@ -24300,7 +24300,7 @@ void enum_hop_yield_view(Compiler *c, int id, int hop) {
   else return;
   nt_node_set_arr(nt, pn, "requireds", &req, 1);
   nt_node_set_str(nt, hop, "enum_yield_view", "args");
-  comp_stamp_new_scope(c, base, c->nscope[blk]);
+  comp_stamp_scope_from(c, base, blk);
   Scope *bs = comp_scope_of(c, blk);
   LocalVar *lv = scope_local_intern(bs, nt_str(nt, req, "name"));
   if (lv) lv->is_block_param = 1;
@@ -30853,7 +30853,7 @@ int desugar_missing_method_calls(Compiler *c) {
       nt_node_set_str(nt, id, "name", "method_missing");
       nt_set_ignore_visibility(nt, id, 1);
       for (int i = 0; i < nmiss; i++) mm_relower_sends(c, nt, mm_user(c, id, miss[i]), nm);
-      comp_stamp_new_scope(c, mark, c->nscope[id]);
+      comp_stamp_scope_from(c, mark, id);
       changed = 1;
       continue;
     }

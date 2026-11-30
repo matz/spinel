@@ -7037,6 +7037,12 @@ void comp_stamp_new_scope(Compiler *c, int base, int sc) {
   for (int k = base; k < c->nt->count; k++) c->nscope[k] = sc;
 }
 
+void comp_stamp_scope_from(Compiler *c, int base, int ref_id) {
+  comp_grow_node_arrays(c);
+  int sc = c->nscope[ref_id];
+  for (int k = base; k < c->nt->count; k++) c->nscope[k] = sc;
+}
+
 void comp_stamp_new_nodes(Compiler *c, int base, int sc, int cbody) {
   comp_grow_node_arrays(c);
   for (int k = base; k < c->nt->count; k++) {
@@ -7046,6 +7052,7 @@ void comp_stamp_new_nodes(Compiler *c, int base, int sc, int cbody) {
 }
 
 void comp_stamp_nodes_from(Compiler *c, int base, int ref_id) {
+  comp_grow_node_arrays(c);
   comp_stamp_new_nodes(c, base, c->nscope[ref_id],
                        c->node_cbody ? c->node_cbody[ref_id] : -1);
 }

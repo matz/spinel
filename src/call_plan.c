@@ -16337,9 +16337,9 @@ typedef struct { int cls; unsigned flags; const char *name; int n; int ok, mi, s
    (VerPre, pre: nbpre slots, npre used) */
 /* A call's ask of the guarded copies of a name it names (ver_need_guard), by what the entries it needs read of the call:
    the name, the call's own name (its face, guard_call_face), its count (ver_call_n), a splat (ver_arity), a public
-   face (vis_enforce, public_send), and the caller's class and side. A second call with the same key needs the same
-   entries, which the first has made (ver_guard_ask_seen) */
-typedef struct { const char *name, *cn; int n, splat, pub, cls, sg; } VerGuardAsk;
+   face (vis_enforce, public_send), whether it is variable-like (nt_vcall: guard_miss_face), and the caller's class
+   and side. A second call with the same key needs the same entries, which the first has made (ver_guard_ask_seen) */
+typedef struct { const char *name, *cn; int n, splat, pub, vc, cls, sg; } VerGuardAsk;
 typedef struct { VerNeed *v; int n; int *ix; unsigned nb; VerPre *pre; int npre; unsigned nbpre; VerGuardAsk *ga; int nga; unsigned nbga; } VerNeeds;
 static int ver_need_has(const Compiler *c, const VerNeeds *o, VerNeed w) {
   if (ver_entry_ix(c, w.guard, w.from, w.cls, w.sg, w.name, w.ar, w.face) >= 0) return 1;
@@ -16382,10 +16382,11 @@ static void ver_need_front(Compiler *c, VerNeeds *o, int id, int mi) {
 }
 static unsigned ver_guard_ask_hash(const VerGuardAsk *k) {
   return ver_mix(sp_strhash(k->name) * 31u + sp_strhash(k->cn ? k->cn : "") * 7u + (unsigned)(k->n + 2) * 131u +
-                 (unsigned)k->splat * 3u + (unsigned)k->pub * 5u + (unsigned)(k->cls + 2) * 257u + (unsigned)k->sg);
+                 (unsigned)k->splat * 3u + (unsigned)k->pub * 5u + (unsigned)k->vc * 11u + (unsigned)(k->cls + 2) * 257u +
+                 (unsigned)k->sg);
 }
 static int ver_guard_ask_eq(const VerGuardAsk *a, const VerGuardAsk *b) {
-  return a->n == b->n && a->splat == b->splat && a->pub == b->pub && a->cls == b->cls && a->sg == b->sg &&
+  return a->n == b->n && a->splat == b->splat && a->pub == b->pub && a->vc == b->vc && a->cls == b->cls && a->sg == b->sg &&
          sp_streq(a->name, b->name) && sp_streq(a->cn ? a->cn : "", b->cn ? b->cn : "");
 }
 /* Has a call with call id's key (VerGuardAsk) asked the guarded copies of `name` already? Records it where not */
@@ -16396,7 +16397,7 @@ static int ver_guard_ask_seen(Compiler *c, VerNeeds *o, int id, const char *name
   const char *cn = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
   const Scope *caller = comp_scope_of(c, id);
   VerGuardAsk k = { name, cn, ver_call_n(c, id, name), nt_argv_has(nt, av, ac, NT_ARG_SPLAT) != 0,
-                    nt_str(nt, id, "vis_enforce") || (cn && is_public_send(cn)),
+                    nt_str(nt, id, "vis_enforce") || (cn && is_public_send(cn)), nt_vcall(nt, id),
                     caller ? caller->class_id : -2, caller ? caller->is_cmethod != 0 : 0 };
   if ((unsigned)o->nga * 2 >= o->nbga) {
     unsigned onb = o->nbga, nb = onb ? onb * 2 : 64;

@@ -1,0 +1,5 @@
+[[NoMethodError, "undefined method 'f' for an instance of K"], [NameError, "undefined local variable or method 'f' for an instance of K"]]
+[NoMethodError, "super: no superclass method 'f' for an instance of C"]
+nil
+[NoMethodError, "super: no superclass method 'f' for an instance of C2"]
+[:hook, :f]

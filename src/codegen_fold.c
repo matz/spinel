@@ -8336,6 +8336,17 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
         buf_puts(out, "sp_poly_as_bigint("); emit_expr(c, provided, out); buf_puts(out, ")");
         return;
       }
+      /* a Float held boxed (promote's `x - 0.5`, an Integer local's
+         arithmetic) reaching a Float parameter is unboxed at the boundary:
+         passed as it is, the sp_RbVal met an sp_float and the C did not
+         build */
+      if (pt == TY_FLOAT && ar.kind == RK_BOXED) {
+        Buf ab; memset(&ab, 0, sizeof ab);
+        emit_expr(c, provided, &ab);
+        emit_unbox_text(c, TY_FLOAT, ab.p ? ab.p : "sp_box_nil()", out);
+        free(ab.p);
+        return;
+      }
       /* A parameter a --rbs seed pins to a typed array (`Array[String]`)
          keeps its kind where inference would have widened it, so a poly
          array reaches it as it is: the elements are converted at the

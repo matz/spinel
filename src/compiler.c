@@ -2223,12 +2223,15 @@ int comp_cmethod_in_class(Compiler *c, int class_id, const char *name) {
 static unsigned cmc_shape = 0;
 void comp_class_shape_changed(void) { cmc_shape++; comp_touch_global(); }   /* (a parent link or an alias: every answer may read a chain) */
 unsigned comp_class_shape_gen(void) { return cmc_shape; }
-static char **cmc_name; static unsigned char *cmc_cm; static int *cmc_sid;   /* per slot: its id in the answers (cmc_pair) */
-static int **cmc_resp; static int *cmc_nresp;   /* per slot: the responders (comp_name_responders), -1 unbuilt */
+typedef struct { char *name; unsigned hash; int sid; int nresp; int *resp; unsigned char cm; } CmcSlot;
+static CmcSlot *cmc_slots;
 static int cmc_cap = 0, cmc_n = 0;
 static unsigned cmc_epoch;   /* bumped when a slot's index can move: a clear, a growth */
 static const Compiler *cmc_c; static unsigned cmc_gen, cmc_shape_at, cmc_table_at;
 static int cmc_nscopes = -1, cmc_nclasses = -1;
+enum { CMC_LAST = 8 };
+static struct { const char *name; int cm, j; unsigned epoch; } cmc_last[CMC_LAST];
+static int cmc_last_at;
 /* The answers by (slot id, class): the method (or reader found) and the
    class that defines it. A hash of the pairs asked, where each slot held
    two ints for every class of the program: a program with a method name
@@ -2246,28 +2249,30 @@ static int cmc_get(int sid, int k, int *dc) {
   return -2;
 }
 static void cmc_put(int sid, int k, int mi, int dc) {
-  if (cmc_pn * 2 >= cmc_pcap) {
+  if (cmc_pn * 4 >= cmc_pcap) {
     CmcPair *op = cmc_pair; int ocap = cmc_pcap;
-    cmc_pcap = ocap ? ocap * 2 : 1024;
+    cmc_pcap = ocap ? ocap * 2 : 2048;
     cmc_pair = sp_xmalloc(sizeof *cmc_pair * (size_t)cmc_pcap);
     for (int i = 0; i < cmc_pcap; i++) cmc_pair[i].sid = -1;
+    unsigned mask = (unsigned)(cmc_pcap - 1);
     for (int i = 0; i < ocap; i++) {
       if (op[i].sid < 0) continue;
-      unsigned h = cmc_phash(op[i].sid, op[i].k) & (unsigned)(cmc_pcap - 1);
-      while (cmc_pair[h].sid >= 0) h = (h + 1) & (unsigned)(cmc_pcap - 1);
+      unsigned h = cmc_phash(op[i].sid, op[i].k) & mask;
+      while (cmc_pair[h].sid >= 0) h = (h + 1) & mask;
       cmc_pair[h] = op[i];
     }
     free(op);
   }
-  unsigned h = cmc_phash(sid, k) & (unsigned)(cmc_pcap - 1);
-  while (cmc_pair[h].sid >= 0 && !(cmc_pair[h].sid == sid && cmc_pair[h].k == k)) h = (h + 1) & (unsigned)(cmc_pcap - 1);
+  unsigned mask = (unsigned)(cmc_pcap - 1);
+  unsigned h = cmc_phash(sid, k) & mask;
+  while (cmc_pair[h].sid >= 0 && !(cmc_pair[h].sid == sid && cmc_pair[h].k == k)) h = (h + 1) & mask;
   if (cmc_pair[h].sid < 0) cmc_pn++;
   cmc_pair[h] = (CmcPair){ sid, k, mi, dc };
 }
 static void cmc_clear(void) {
-  for (int i = 0; i < cmc_cap; i++) if (cmc_name && cmc_name[i]) { free(cmc_name[i]); free(cmc_resp[i]); }
-  free(cmc_name); free(cmc_cm); free(cmc_sid); free(cmc_resp); free(cmc_nresp);
-  cmc_name = NULL; cmc_cm = NULL; cmc_sid = NULL; cmc_resp = NULL; cmc_nresp = NULL; cmc_cap = cmc_n = 0;
+  for (int i = 0; i < cmc_cap; i++) if (cmc_slots && cmc_slots[i].name) { free(cmc_slots[i].name); free(cmc_slots[i].resp); }
+  free(cmc_slots);
+  cmc_slots = NULL; cmc_cap = cmc_n = 0;
   cmc_pairs_clear();
   cmc_epoch++;
 }
@@ -2284,57 +2289,48 @@ static int cmc_slot_idx(Compiler *c, const char *name, int is_cm) {
     cmc_c = c; cmc_gen = sm_gen; cmc_shape_at = cmc_shape; cmc_table_at = comp_table_gen;
     cmc_nscopes = c->nscopes; cmc_nclasses = c->nclasses;
   }
-  if (cmc_n * 2 >= cmc_cap) {
-    int ocap = cmc_cap; char **on = cmc_name; unsigned char *ocm = cmc_cm; int *oa = cmc_sid;
-    int **orp = cmc_resp; int *onr = cmc_nresp;
-    cmc_cap = ocap ? ocap * 2 : 256;
-    cmc_name = sp_xcalloc((size_t)cmc_cap, sizeof(char *));
-    cmc_cm = sp_xcalloc((size_t)cmc_cap, 1);
-    cmc_sid = sp_xcalloc((size_t)cmc_cap, sizeof(int));
-    cmc_resp = sp_xcalloc((size_t)cmc_cap, sizeof(int *));
-    cmc_nresp = sp_xmalloc(sizeof(int) * (size_t)cmc_cap);
-    for (int i = 0; i < cmc_cap; i++) cmc_nresp[i] = -1;
+  if (cmc_n * 4 >= cmc_cap) {
+    int ocap = cmc_cap; CmcSlot *os = cmc_slots;
+    cmc_cap = ocap ? ocap * 2 : 512;
+    cmc_slots = sp_xcalloc((size_t)cmc_cap, sizeof(CmcSlot));
+    unsigned mask = (unsigned)(cmc_cap - 1);
     for (int i = 0; i < ocap; i++) {
-      if (!on[i]) continue;
-      unsigned j = (sp_strhash(on[i]) ^ ocm[i]) & (unsigned)(cmc_cap - 1);
-      while (cmc_name[j]) j = (j + 1) & (unsigned)(cmc_cap - 1);
-      cmc_name[j] = on[i]; cmc_cm[j] = ocm[i]; cmc_sid[j] = oa[i]; cmc_resp[j] = orp[i]; cmc_nresp[j] = onr[i];
+      if (!os[i].name) continue;
+      unsigned j = (os[i].hash ^ os[i].cm) & mask;
+      while (cmc_slots[j].name) j = (j + 1) & mask;
+      cmc_slots[j] = os[i];
     }
-    free(on); free(ocm); free(oa); free(orp); free(onr);
+    free(os);
     cmc_epoch++;
   }
-  /* The last asks' slots: a pass asking every class about one name asks
-     it once per class (1,299 times on a Rails program), each a hash and
-     a probe of the table, and the name is the same string each time. The
-     slot's own name is compared too, so a string reused at the address
-     answers from the table. Four of them: the passes that ask every
-     class ask two or three keys per class (the instance method, the
-     class method, a reader, a writer's name), and one entry missed every
-     time between them. */
-  enum { CMC_LAST = 4 };
-  static struct { const char *name; int cm, j; unsigned epoch; } last[CMC_LAST];
-  static int last_at;
   for (int i = 0; i < CMC_LAST; i++)
-    if (last[i].name == name && last[i].cm == is_cm && last[i].epoch == cmc_epoch && cmc_name[last[i].j] && sp_streq(cmc_name[last[i].j], name))
-      return last[i].j;
-  unsigned j = (sp_strhash(name) ^ (unsigned)is_cm) & (unsigned)(cmc_cap - 1);
-  while (cmc_name[j]) {
-    if (cmc_cm[j] == is_cm && sp_streq(cmc_name[j], name)) break;
-    j = (j + 1) & (unsigned)(cmc_cap - 1);
+    if (cmc_last[i].name == name && cmc_last[i].cm == is_cm && cmc_last[i].epoch == cmc_epoch &&
+        cmc_slots[cmc_last[i].j].name && sp_streq(cmc_slots[cmc_last[i].j].name, name))
+      return cmc_last[i].j;
+  unsigned h0 = sp_strhash(name);
+  unsigned mask = (unsigned)(cmc_cap - 1);
+  unsigned j = (h0 ^ (unsigned)is_cm) & mask;
+  while (cmc_slots[j].name) {
+    if (cmc_slots[j].hash == h0 && cmc_slots[j].cm == (unsigned char)is_cm && sp_streq(cmc_slots[j].name, name)) break;
+    j = (j + 1) & mask;
   }
-  if (!cmc_name[j]) {
-    cmc_name[j] = sp_xstrdup(name);
-    cmc_cm[j] = (unsigned char)is_cm; cmc_sid[j] = cmc_n; cmc_resp[j] = NULL; cmc_nresp[j] = -1; cmc_n++;
+  if (!cmc_slots[j].name) {
+    cmc_slots[j].name = sp_xstrdup(name);
+    cmc_slots[j].hash = h0;
+    cmc_slots[j].cm = (unsigned char)is_cm;
+    cmc_slots[j].sid = cmc_n++;
+    cmc_slots[j].resp = NULL;
+    cmc_slots[j].nresp = -1;
   }
-  last[last_at].name = name; last[last_at].cm = is_cm; last[last_at].j = (int)j; last[last_at].epoch = cmc_epoch;
-  last_at = (last_at + 1) % CMC_LAST;
+  cmc_last[cmc_last_at].name = name; cmc_last[cmc_last_at].cm = is_cm; cmc_last[cmc_last_at].j = (int)j; cmc_last[cmc_last_at].epoch = cmc_epoch;
+  cmc_last_at = (cmc_last_at + 1) & (CMC_LAST - 1);
   return (int)j;
 }
 /* The id of (name, is_cm)'s answers (cmc_get, cmc_put), or -1 when the
    memo cannot be trusted now. */
 static int cmc_slot(Compiler *c, const char *name, int is_cm) {
   int j = cmc_slot_idx(c, name, is_cm);
-  return j < 0 ? -1 : cmc_sid[j];
+  return j < 0 ? -1 : cmc_slots[j].sid;
 }
 static const char *resolve_alias_side(Compiler *c, int class_id, const char *name, int *start_cls, int *builtin, int sg);
 static int chain_lookup(Compiler *c, int class_id, const char *name, int *def_class, int is_cm) {
@@ -2521,7 +2517,7 @@ int comp_method_version(Compiler *c, int class_id, const char *name, int is_cm, 
 const int *comp_name_responders(Compiler *c, const char *name, int is_cm, int *n) {
   int j = cmc_slot_idx(c, name, is_cm);
   if (j < 0) { *n = -1; return NULL; }
-  if (cmc_nresp[j] < 0) {
+  if (cmc_slots[j].nresp < 0) {
     int cap = 8, cnt = 0;
     int *r = sp_xmalloc(sizeof(int) * 2 * (size_t)cap);
     mtab_enter(c);
@@ -2535,17 +2531,17 @@ const int *comp_name_responders(Compiler *c, const char *name, int is_cm, int *n
     mtab_leave(c);
     j = cmc_slot_idx(c, name, is_cm);
     if (j < 0) { free(r); *n = -1; return NULL; }
-    if (cmc_nresp[j] < 0) { cmc_resp[j] = r; cmc_nresp[j] = cnt; }
+    if (cmc_slots[j].nresp < 0) { cmc_slots[j].resp = r; cmc_slots[j].nresp = cnt; }
     else free(r);
   }
-  *n = cmc_nresp[j];
+  *n = cmc_slots[j].nresp;
   /* (the responders are read over every class, and each method found is
      what the asker reads next) */
   if (imemo_dep_on) {
     imemo_dep_global();
-    for (int i = 0; i < cmc_nresp[j]; i++) imemo_dep_scope(cmc_resp[j][2 * i + 1]);
+    for (int i = 0; i < cmc_slots[j].nresp; i++) imemo_dep_scope(cmc_slots[j].resp[2 * i + 1]);
   }
-  return cmc_resp[j];
+  return cmc_slots[j].resp;
 }
 
 /* See compiler.h. The readers move with the reader and alias tables
@@ -6073,18 +6069,22 @@ int comp_toplevel_mod_defines(Compiler *c, int id, const char *name, int extend)
    at its hash, probing linearly, and is built by the first ask that wants
    it; an append adds to it, and the one removal (codegen's escape of a
    copied argument) drops it. */
-enum { SCOPE_LIDX_MIN = 6 };
+typedef struct ScopeLidx { const char *name; unsigned hash; int idx; } ScopeLidx;
+enum { SCOPE_LIDX_MIN = 4 };
 static void scope_lidx_add(Scope *s, int i) {
-  unsigned m = (unsigned)(s->lidx_cap - 1), h = sp_strhash(s->locals[i].name) & m;
-  while (s->lidx[h]) h = (h + 1) & m;
-  s->lidx[h] = i + 1;
+  const char *nm = s->locals[i].name;
+  unsigned h0 = sp_strhash(nm), m = (unsigned)(s->lidx_cap - 1), h = h0 & m;
+  while (s->lidx[h].name) h = (h + 1) & m;
+  s->lidx[h].name = nm;
+  s->lidx[h].hash = h0;
+  s->lidx[h].idx = i;
 }
 static void scope_lidx_build(Scope *s) {
   int cap = 16;
-  while (cap < s->nlocals * 2) cap *= 2;
-  if (s->lidx_cap != cap) { free(s->lidx); s->lidx = malloc(sizeof(int) * (size_t)cap); s->lidx_cap = cap; }
+  while (cap < s->nlocals * 4) cap *= 2;
+  if (s->lidx_cap != cap) { free(s->lidx); s->lidx = malloc(sizeof(ScopeLidx) * (size_t)cap); s->lidx_cap = cap; }
   if (!s->lidx) { s->lidx_cap = 0; return; }
-  memset(s->lidx, 0, sizeof(int) * (size_t)cap);
+  memset(s->lidx, 0, sizeof(ScopeLidx) * (size_t)cap);
   for (int i = 0; i < s->nlocals; i++) scope_lidx_add(s, i);
 }
 /* A define_method block's scope reads and writes the locals of its definer's def as that def's own (Scope.env_host):
@@ -6099,14 +6099,17 @@ static Scope *scope_env_owner(Scope *s, const char *name) {
 }
 LocalVar *scope_local(Scope *s, const char *name) {
   IMEMO_DEP_SCOPE(s->idx);
-  Scope *host = scope_env_owner(s, name);
-  if (host) return scope_local(host, name);
+  if (s->env_host) {
+    Scope *host = scope_env_owner(s, name);
+    if (host) return scope_local(host, name);
+  }
   if (s->nlocals >= SCOPE_LIDX_MIN) {
-    if (!s->lidx || s->nlocals * 2 > s->lidx_cap) scope_lidx_build(s);
+    if (!s->lidx || s->nlocals * 4 > s->lidx_cap) scope_lidx_build(s);
     if (s->lidx) {
-      unsigned m = (unsigned)(s->lidx_cap - 1), h = sp_strhash(name) & m;
-      for (int k; (k = s->lidx[h]) != 0; h = (h + 1) & m)
-        if (sp_streq(s->locals[k - 1].name, name)) return &s->locals[k - 1];
+      unsigned h0 = sp_strhash(name), m = (unsigned)(s->lidx_cap - 1), h = h0 & m;
+      for (; s->lidx[h].name; h = (h + 1) & m)
+        if (s->lidx[h].hash == h0 && (s->lidx[h].name == name || sp_streq(s->lidx[h].name, name)))
+          return &s->locals[s->lidx[h].idx];
       return NULL;
     }
   }
@@ -6118,7 +6121,7 @@ LocalVar *scope_local(Scope *s, const char *name) {
    (dropped: the slots after it moved). */
 void scope_locals_appended(Scope *s) {
   if (!s->lidx) return;
-  if (s->nlocals * 2 > s->lidx_cap) { free(s->lidx); s->lidx = NULL; s->lidx_cap = 0; }
+  if (s->nlocals * 4 > s->lidx_cap) { free(s->lidx); s->lidx = NULL; s->lidx_cap = 0; }
   else scope_lidx_add(s, s->nlocals - 1);
 }
 void scope_locals_removed(Scope *s) {

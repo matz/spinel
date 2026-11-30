@@ -202,6 +202,41 @@ static void imemo_rec_merge(int id) {
   if (d->n < 0) { r->n = -1; return; }
   for (int i = 0; i < d->n; i++) imemo_rec_add(r, d->dep[i]);
 }
+/* The builtin-only answers (an_builtin_answer) keep no entry in the memo
+   above, so a subtree under a call whose builtin answer is asked was
+   inferred again by every asker at every level, exponential in its depth
+   (an operator's nested argument beside a program's own operator). This
+   memo holds them for one outermost an_builtin_answer, keyed by the
+   receiver it pins, while no table changes. */
+static unsigned g_bomemo_gen = 1;
+static unsigned long g_bomemo_edits;
+static unsigned *g_bomemo_stamp;
+static int *g_bomemo_recv;
+static TyKind *g_bomemo_val;
+static ImemoDeps *g_bomemo_deps;
+static int g_bomemo_cap;
+static void bomemo_new_gen(void) {
+  if (++g_bomemo_gen == 0) {
+    if (g_bomemo_stamp) memset(g_bomemo_stamp, 0, sizeof(unsigned) * (size_t)g_bomemo_cap);
+    g_bomemo_gen = 1;
+  }
+}
+static int bomemo_grow(int id, int count) {
+  if (id < g_bomemo_cap) return 1;
+  int ncap = count > id + 1 ? count : id + 1;
+  unsigned *ns = realloc(g_bomemo_stamp, sizeof(unsigned) * (size_t)ncap);
+  if (ns) g_bomemo_stamp = ns;
+  int *nr = realloc(g_bomemo_recv, sizeof(int) * (size_t)ncap);
+  if (nr) g_bomemo_recv = nr;
+  TyKind *nv = realloc(g_bomemo_val, sizeof(TyKind) * (size_t)ncap);
+  if (nv) g_bomemo_val = nv;
+  ImemoDeps *nd = realloc(g_bomemo_deps, sizeof(ImemoDeps) * (size_t)ncap);
+  if (nd) g_bomemo_deps = nd;
+  if (!ns || !nr || !nv || !nd) return 0;
+  memset(g_bomemo_stamp + g_bomemo_cap, 0, sizeof(unsigned) * (size_t)(ncap - g_bomemo_cap));
+  g_bomemo_cap = ncap;
+  return 1;
+}
 enum { IMEMO_TREE, IMEMO_ROUND, IMEMO_SHADOW };
 static int g_imemo_mode = -1;
 static unsigned long g_imemo_shadow_hits, g_imemo_shadow_bad;
@@ -311,6 +346,7 @@ static int an_block_unused_by_builtin(Compiler *c, int id) {
 }
 TyKind an_builtin_answer(Compiler *c, int id) {
   int was = an_builtin_only, was_recv = an_bo_recv;
+  if (!was) bomemo_new_gen();
   an_builtin_only = 1;
   an_bo_recv = nt_kind(c->nt, id) == NK_CallNode ? nt_ref(c->nt, id, "receiver") : -1;
   /* a block handed on as `&b` to a builtin that leaves it unused
@@ -13562,6 +13598,19 @@ TyKind infer_type(Compiler *c, int id) {
   /* see an_builtin_answer: the asked call's receiver keeps its own type */
   if (an_builtin_only && id == an_bo_recv && comp_ntype_settled(c, id) != TY_UNKNOWN)
     return comp_ntype_settled(c, id);
+  int bo_ok = an_builtin_only && !an_pure_reads && !face_active() && an_ie_class_id < 0 && g_infer_blv_pin == 0;
+  if (bo_ok) {
+    unsigned long e = infer_memo_edits(c);
+    if (e != g_bomemo_edits) { g_bomemo_edits = e; bomemo_new_gen(); }
+    if (id < g_bomemo_cap && g_bomemo_stamp[id] == g_bomemo_gen && g_bomemo_recv[id] == an_bo_recv) {
+      if (g_imemo_rec_n > 0) {
+        ImemoRec *r = &g_imemo_rec[g_imemo_rec_n - 1];
+        const ImemoDeps *d = &g_bomemo_deps[id];
+        if (d->n < 0) r->n = -1; else for (int i = 0; i < d->n; i++) imemo_rec_add(r, d->dep[i]);
+      }
+      return g_bomemo_val[id];
+    }
+  }
   /* A depth-0 entry opens a fresh memo generation. A table changed since
      the last look ends what the earlier generations hold: within this tree
      after its own answers, before it with them. */
@@ -13692,6 +13741,15 @@ TyKind infer_type(Compiler *c, int id) {
     static int want = -1;
     if (want < 0) want = (g_opt_warn_widen || g_opt_emit_types) ? 1 : 0;
     if (want && id < c->node_cap) c->norigin[id] = why_node_origin(c, id, t);
+  }
+  /* (a builtin-only answer, while the tables are those it began with) */
+  if (bo_ok && infer_memo_edits(c) == g_bomemo_edits && bomemo_grow(id, c->nt->count)) {
+    g_bomemo_stamp[id] = g_bomemo_gen;
+    g_bomemo_recv[id] = an_bo_recv;
+    g_bomemo_val[id] = t;
+    ImemoDeps *d = &g_bomemo_deps[id];
+    d->at = at0; d->n = rec.n;
+    for (int i = 0; i < (rec.n > 0 ? rec.n : 0); i++) d->dep[i] = rec.dep[i];
   }
   /* memo_ok still holds here: every mode section inside infer_uncached
      restores its flag before returning, so t is the mode-free answer. */

@@ -5626,19 +5626,34 @@ static void reader_name_classes(Compiler *c, int id, const char *qm, CtClassFn f
     }
   }
 }
-typedef struct { int cls, hit; } ChainHit;
+typedef struct { int cls, hit, below; } ChainHit;   /* below: a class under one handed counts too (a guard entry's) */
 static void reader_name_hit(Compiler *c, int id, const char *nm, int k, unsigned flags, void *arg) {
   ChainHit *h = arg;
-  (void)c; (void)id; (void)nm; (void)flags;
-  h->hit |= k == h->cls;
+  (void)id; (void)nm; (void)flags;
+  h->hit |= k == h->cls || (h->below && k >= 0 && is_descendant(c, h->cls, k));
+}
+/* (may such a reader (id) ask class cls of name: reader_name_classes hands it cls, or for a guard entry's name a
+   class above it, whose entry cls's instances take: ver_guard_named) */
+static int ver_guard_named(const Compiler *c, const char *nm, int below);
+static int reader_name_reaches(Compiler *c, int id, int cls, const char *name) {
+  ChainHit h = { cls, 0, !ct_version_named(c, name) && ver_guard_named(c, name, c->nver_entries) };
+  reader_name_classes(c, id, name, reader_name_hit, &h);
+  return h.hit;
 }
 /* Does such a reader (id) read the cells of class cls's name: the keep (presence_asks) asks the same, one name at
    a time */
 static int reader_name_asks(Compiler *c, int id, int cls, const char *name) {
-  ChainHit h = { cls, 0 };
-  if (!ct_version_named(c, name)) return 0;
-  reader_name_classes(c, id, name, reader_name_hit, &h);
-  return h.hit;
+  return ct_version_named(c, name) && reader_name_reaches(c, id, cls, name);
+}
+/* Is nm the name of an instance side's guard entry ahead of entry below (c->nver_entries: any): the copies of a
+   mixin that may not run, whose cells a reader of the name reads as a call there does (cplan_guarded_presence)?
+   The entries' name index answers it (ver_entries_index) */
+static int ver_guard_named(const Compiler *c, const char *nm, int below) {
+  for (int i = c->ver_ix_nb ? c->ver_names[sp_strhash(nm) % c->ver_ix_nb] : -1; i >= 0; i = c->ver_names_next[i]) {
+    const struct VerEntry *e = &c->ver_entries[i];
+    if (i < below && e->guard == VER_ENTRY_GUARD && !e->sg && sp_streq(e->name, nm)) return 1;
+  }
+  return 0;
 }
 /* A receiverless or `self.` list of a class's instance methods names its classes at the site, whatever the name: the
    survey asks each of them the names of its own chain, not every name of the record of each (a reader of one class
@@ -7349,22 +7364,35 @@ static void respond_each_ask(Compiler *c, int id, const char *nm, int k, unsigne
   e->seen[k] = e->stamp;
   e->fn(c, id, nm, k, e->arg);
 }
+/* ...for a guard entry's name, the class handed and each under it, whose instances take its entry */
+static void respond_guard_ask(Compiler *c, int id, const char *nm, int k, unsigned flags, void *arg) {
+  for (int j = 0; k >= 0 && !(flags & (CT_CMETHOD | CT_TOP)) && j < c->nclasses; j++)
+    if (j == k || is_descendant(c, j, k)) respond_each_ask(c, id, nm, j, flags, arg);
+}
 /* See call_plan.h. */
 void cplan_respond_runtime_each(Compiler *c, int id, CplanRespondFn fn, void *arg) {
   if (!respond_to_runtime_name(c, id)) return;
   RespondEach e = { fn, arg, calloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), sizeof(int)), 0 };
   if (!e.seen) cplan_oom();
+  int stamp = 0;
   for (int v = 0; elab_version_name(c, v); v++)
     if (ct_version_named(c, elab_version_name(c, v))) {
-      e.stamp = v + 1;
+      e.stamp = ++stamp;
       reader_name_classes(c, id, elab_version_name(c, v), respond_each_ask, &e);
     }
+  /* (and each name a guard entry holds, once: the guarded copies of a mixin that may not run, cplan_guarded_presence) */
+  for (int i = 0; i < c->nver_entries; i++) {
+    const struct VerEntry *g = &c->ver_entries[i];
+    if (g->guard != VER_ENTRY_GUARD || g->sg || ct_version_named(c, g->name) || ver_guard_named(c, g->name, i)) continue;
+    e.stamp = ++stamp;
+    reader_name_classes(c, id, g->name, respond_guard_ask, &e);
+  }
   free(e.seen);
 }
 /* See call_plan.h. */
 int cplan_respond_runtime_cells(Compiler *c, int id, int cls, const char *name, int all, CplanCells *out) {
-  return respond_to_runtime_name(c, id) && reader_name_asks(c, id, cls, name) &&
-         cplan_presence_cells(c, id, cls, 0, name, all ? 7 : 1, out) && out->n > 0;
+  return respond_to_runtime_name(c, id) && (ct_version_named(c, name) || ver_guard_named(c, name, c->nver_entries)) &&
+         reader_name_reaches(c, id, cls, name) && cplan_presence_cells(c, id, cls, 0, name, all ? 7 : 1, out) && out->n > 0;
 }
 /* See call_plan.h. */
 PresenceKind cplan_presence(Compiler *c, int id, int cls, unsigned side, const char *name, CplanPresence *out) {

@@ -17851,11 +17851,11 @@ static int walk_row_yield_of(Compiler *c, int r) {
 static int walk_row_yield_memo(Compiler *c, const char *mn, int single, int at, TyKind row, int put) {
   typedef struct { const char *mn; unsigned hash; int single, at, row, v; } WrySlot;
   static WrySlot *tab; static int used, cap; static const NodeTable *m_nt;
-  static unsigned m_ver; static unsigned long m_edits; static int m_count;
+  static unsigned m_ver; static unsigned long m_edits, m_ty_edits; static int m_count;
   const NodeTable *nt = c->nt;
-  if (m_nt != nt || m_count != nt->count || m_ver != nt->version || m_edits != nt->edits) {
+  if (m_nt != nt || m_count != nt->count || m_ver != nt->version || m_edits != nt->edits || m_ty_edits != comp_ty_edits) {
     if (tab && cap) memset(tab, 0, sizeof *tab * (size_t)cap);
-    used = 0; m_nt = nt; m_count = nt->count; m_ver = nt->version; m_edits = nt->edits;
+    used = 0; m_nt = nt; m_count = nt->count; m_ver = nt->version; m_edits = nt->edits; m_ty_edits = comp_ty_edits;
   }
   unsigned h = sp_strhash(mn) ^ ((unsigned)single * 2654435761u) ^ ((unsigned)at * 2246822519u) ^ ((unsigned)row * 3266489917u);
   if (cap) {

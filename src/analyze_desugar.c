@@ -30414,15 +30414,19 @@ static int mms_symbol_guard(Compiler *c, NodeTable *nt, int like, int raise, int
    ("super: no superclass method 'method_missing'"), so
    desugar_missing_method_calls left every call such a method_missing
    answers to NoMethodError (`def method_missing(n, *a) = n == :x ? 1 :
-   super`). The def is marked (mm_super_raise): the message is a method
-   call's, so a variable-like call, whose error is NameError's, is not
-   split to it. With dry, nothing is rewritten: whether it would be, the
+   super`). The scope's body is marked (mm_super_raise), a module's copy in
+   a class each its own clone: the message is a method call's, so a
+   variable-like call, whose error is NameError's, is not split to it. With dry, nothing is rewritten: whether it would be, the
    eligibility mm_chain takes ahead of the pass. */
 static int mms_rewrite(Compiler *c, Scope *s, int dry) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, *parent = NULL, def = s->def_node;
-  /* (a module's copy in a class is the module's method: origin_module_ci) */
-  if (def < 0 || s->is_cmethod || s->class_id < 0 || s->class_id >= c->nclasses || s->origin_module_ci) return 0;
+  /* (the supers are the scope's own body's: a module's copy in a class has one of its own, cloned for the class,
+     whose super goes on along the class's chain; a copy that shares the module's body has none, and a version
+     entry's body is the if-chain of its arms, ver_entry_targets) */
+  if (def < 0 || s->body < 0 || s->entry != ENTRY_NONE || s->is_cmethod || s->class_id < 0 || s->class_id >= c->nclasses ||
+      (s->origin_module_ci && s->body == nt_ref(nt, def, "body")))
+    return 0;
   ClassInfo *k = &c->classes[s->class_id];
   /* (an instance of a class: Object's, Kernel's or a module's has another message for main or a class) */
   if (comp_class_is_module(c, k) || !k->name || sp_streq(k->name, "Object") || sp_streq(k->name, "BasicObject")) return 0;
@@ -30443,7 +30447,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
     if (!ms->ok) return 0;
     ns = ms->ns;
     if (ns > 0) memcpy(sup, ms->sup, sizeof(int) * (size_t)ns);
-  } else if (!mms_collect(nt, nt_ref(nt, def, "body"), 0, sup, dep, 64, &ns)) return 0;
+  } else if (!mms_collect(nt, s->body, 0, sup, dep, 64, &ns)) return 0;
   if (ns == 0) return 0;
   /* every super is rewritten, or none */
   for (int i = 0; i < ns; i++) {
@@ -30479,7 +30483,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
   const char *recv_nm = rn > 0 && nt_kind(nt, req[0]) == NK_RequiredParameterNode ? nt_str(nt, req[0], "name") : NULL;
   /* (a private or protected def under a run-time condition: reflection answers as if it ran, so the plain message) */
   if (recv_nm && elab_hidden_may_not_run(c, s->class_id)) recv_nm = NULL;
-  int body = nt_ref(nt, def, "body"), entry = -1;
+  int body = s->body, entry = -1;
   char entry_nm[32] = "";
   if (recv_nm && subtree_writes_var(c, body, recv_nm, VW_LOCAL)) {
     int bn = 0; const int *bs = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
@@ -30577,7 +30581,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
   }
   free(parent);
   if (!changed) return 0;
-  nt_node_set_int(nt, def, "mm_super_raise", 1);
+  nt_node_set_int(nt, body, "mm_super_raise", 1);
   c->mm_why_read = 1;
   comp_grow_node_arrays(c);
   for (int j = mark; j < nt->count; j++) {
@@ -30601,12 +30605,11 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
 int desugar_method_missing_super(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
-  for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_DefNode || nt_int(nt, id, "mm_super_raise", 0) || nt_ref(nt, id, "receiver") >= 0) continue;
-    if (!is_method_missing_method(nt_str(nt, id, "name"))) continue;
-    Scope *s = NULL;
-    for (int i = 0; i < c->nscopes && !s; i++) if (c->scopes[i].def_node == id) s = &c->scopes[i];
-    if (s) changed |= mms_rewrite(c, s, 0);
+  for (int si = 0; si < c->nscopes; si++) {
+    Scope *s = &c->scopes[si];
+    int def = s->def_node;
+    if (def < 0 || def >= n0 || s->body < 0 || nt_int(nt, s->body, "mm_super_raise", 0) || nt_ref(nt, def, "receiver") >= 0) continue;
+    if (is_method_missing_method(nt_str(nt, def, "name"))) changed |= mms_rewrite(c, s, 0);
   }
   return changed;
 }
@@ -30614,7 +30617,7 @@ int desugar_method_missing_super(Compiler *c) {
 static int mm_chain_at(Compiler *c, int mi, int hops) {
   int d = c->scopes[mi].def_node;
   if (d < 0 || nt_int(c->nt, d, "node_bi", 0)) return 0;
-  int own = nt_int(c->nt, d, "mm_super_raise", 0) ? 2 : 1;
+  int b = c->scopes[mi].body, own = b >= 0 && nt_int(c->nt, b, "mm_super_raise", 0) ? 2 : 1;
   if (!mm_scope_has_super(c, mi)) return own;
   /* (supers desugar_method_missing_super rewrites, before it has) */
   if (mms_rewrite(c, &c->scopes[mi], 1)) return 2;

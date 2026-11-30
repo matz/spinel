@@ -1,0 +1,9 @@
+[:k1, :mm]
+[NoMethodError, "undefined method 'qq' for an instance of K1"]
+[:k2, NoMethodError]
+[NoMethodError, "undefined method 'qq' for an instance of K2"]
+:mm
+[NoMethodError, "undefined method 'qq' for an instance of K3", [1]]
+[NameError, "undefined local variable or method 'xy' for an instance of K5"]
+[NoMethodError, "undefined method 'xy' for an instance of K5"]
+:mx

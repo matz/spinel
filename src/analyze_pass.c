@@ -7180,22 +7180,47 @@ static void dynamic_new_arg_counts(Compiler *c, int call_id, int *npos, int *kwh
 }
 /* Does initialize imi take that many arguments? */
 static int dynamic_new_fits_initialize(Compiler *c, int imi, int npos, int kwh) {
+  typedef struct { int def_node, nreq, nopt, nkw; unsigned char rest, kwrest, valid; } DniCache;
+  static DniCache *cache;
+  static int cache_cap, cache_nscopes;
+  static const NodeTable *cache_nt;
+  static unsigned long cache_edits;
+  static unsigned cache_ver;
   const NodeTable *nt = c->nt;
-  int pn = c->scopes[imi].def_node >= 0 ? nt_ref(nt, c->scopes[imi].def_node, "parameters") : -1;
-  int nreq = 0, nopt = 0, npost = 0, nkw = 0, rest = -1, kwrest = -1;
-  if (pn >= 0) {
-    nt_arr(nt, pn, "requireds", &nreq);
-    nt_arr(nt, pn, "optionals", &nopt);
-    nt_arr(nt, pn, "posts", &npost);
-    nt_arr(nt, pn, "keywords", &nkw);
-    rest = nt_ref(nt, pn, "rest");
-    kwrest = nt_ref(nt, pn, "keyword_rest");
+  if (cache_nt != nt || cache_edits != nt->edits || cache_ver != nt->version || cache_nscopes != c->nscopes) {
+    if (c->nscopes > cache_cap) {
+      free(cache);
+      cache_cap = c->nscopes + 64;
+      cache = sp_xmalloc(sizeof *cache * (size_t)cache_cap);
+    }
+    if (cache && c->nscopes > 0) memset(cache, 0, sizeof *cache * (size_t)c->nscopes);
+    cache_nt = nt; cache_edits = nt->edits; cache_ver = nt->version; cache_nscopes = c->nscopes;
   }
-  nreq += npost;
+  int def_node = c->scopes[imi].def_node;
+  DniCache *e = &cache[imi];
+  if (!e->valid || e->def_node != def_node) {
+    int pn = def_node >= 0 ? nt_ref(nt, def_node, "parameters") : -1;
+    int nreq = 0, nopt = 0, npost = 0, nkw = 0, rest = -1, kwrest = -1;
+    if (pn >= 0) {
+      nt_arr(nt, pn, "requireds", &nreq);
+      nt_arr(nt, pn, "optionals", &nopt);
+      nt_arr(nt, pn, "posts", &npost);
+      nt_arr(nt, pn, "keywords", &nkw);
+      rest = nt_ref(nt, pn, "rest");
+      kwrest = nt_ref(nt, pn, "keyword_rest");
+    }
+    e->def_node = def_node;
+    e->nreq = nreq + npost;
+    e->nopt = nopt;
+    e->nkw = nkw;
+    e->rest = (unsigned char)(rest >= 0);
+    e->kwrest = (unsigned char)(kwrest >= 0);
+    e->valid = 1;
+  }
   /* an initialize taking no keywords takes literal ones as one more
      positional */
-  int n = npos + (kwh && nkw == 0 && kwrest < 0);
-  return n >= nreq && (rest >= 0 || n <= nreq + nopt);
+  int n = npos + (kwh && e->nkw == 0 && !e->kwrest);
+  return n >= e->nreq && (e->rest || n <= e->nreq + e->nopt);
 }
 /* See compiler.h. */
 int dynamic_new_initialize(Compiler *c, int call_id, int k) {

@@ -3982,7 +3982,7 @@ int cplan_implied_target(Compiler *c, int site, int op, int cls, const char *nam
    version memos (ver_memo_drop: a fact the windows read changed, a block
    newly kept): every reader of a site asks it, and each ask read the
    site's window from the record. */
-struct NewSites { struct NewSiteSlot { int id, ci, vi; const char *name; MethodLookup m; } *slot; int cap, used, nscopes, ncls, nent; ElabStamp stamp; };
+struct NewSites { struct NewSiteSlot { int id, ci, vi; unsigned hash; const char *name; MethodLookup m; } *slot; int cap, used, nscopes, ncls, nent; ElabStamp stamp; };
 void new_sites_free(Compiler *c) {
   if (!c->new_sites) return;
   free(c->new_sites->slot);
@@ -4006,22 +4006,27 @@ static struct NewSiteSlot *new_sites_slot(Compiler *c, int id, int ci, const cha
     m->ncls = c->nclasses;
     m->nent = c->nver_entries;
   }
-  if (2 * (m->used + 1) > m->cap) {   /* grown: every kept answer moves */
+  if (3 * (m->used + 1) > m->cap) {   /* grown: every kept answer moves */
     struct NewSiteSlot *old = m->slot;
     int ocap = m->cap;
     m->cap = ocap ? 2 * ocap : 256;
     if (!(m->slot = calloc((size_t)m->cap, sizeof *m->slot))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
     for (int i = 0; i < m->cap; i++) m->slot[i].id = -1;
+    unsigned nmask = (unsigned)(m->cap - 1);
     for (int i = 0; i < ocap; i++) {
       if (old[i].id < 0) continue;
-      int j = (int)(new_sites_hash(old[i].id, old[i].ci, old[i].name) & (unsigned)(m->cap - 1));
-      while (m->slot[j].id >= 0) j = (j + 1) & (m->cap - 1);
+      int j = (int)(old[i].hash & nmask);
+      while (m->slot[j].id >= 0) j = (j + 1) & (int)nmask;
       m->slot[j] = old[i];
     }
     free(old);
   }
-  int j = (int)(new_sites_hash(id, ci, name) & (unsigned)(m->cap - 1));
-  while (m->slot[j].id >= 0 && (m->slot[j].id != id || m->slot[j].ci != ci || !sp_streq(m->slot[j].name, name))) j = (j + 1) & (m->cap - 1);
+  unsigned h = new_sites_hash(id, ci, name);
+  unsigned mask = (unsigned)(m->cap - 1);
+  int j = (int)(h & mask);
+  while (m->slot[j].id >= 0 && (m->slot[j].hash != h || m->slot[j].id != id || m->slot[j].ci != ci || !sp_streq(m->slot[j].name, name)))
+    j = (j + 1) & (int)mask;
+  if (m->slot[j].id < 0) m->slot[j].hash = h;
   return &m->slot[j];
 }
 /* Does call id, a construction of class ci (or a copy of an instance of
@@ -4119,7 +4124,7 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
   if (vi >= 0) m->def_class = vi == tm ? dc : c->scopes[vi].class_id;
   /* (asking may have grown the table or rebuilt the record: the slot again) */
   e = new_sites_slot(c, id, ci, name);
-  if (e->id < 0) { *e = (struct NewSiteSlot){ id, ci, vi, name, *m }; c->new_sites->used++; }
+  if (e->id < 0) { unsigned h = e->hash; *e = (struct NewSiteSlot){ id, ci, vi, h, name, *m }; c->new_sites->used++; }
   return vi;
 }
 /* The exception class a Kernel#raise id builds, as its lowering names it

@@ -5620,21 +5620,26 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     if (emit_class_value_singleton_methods(c, id, b, nt, name, recv, argc, argv)) return 1;
     /* `equal?` joins them: a class is one object per name, so identity and
        equality are the same question here (#4271). */
-    if (is_equality_name(name) && argc == 1) {
+    if ((is_equality_name(name) || sp_streq(name, "!=")) && argc == 1) {
       TyKind at = repr_of(c, argv[0]).as_ty;
+      int neg = sp_streq(name, "!=");
       if (at == TY_CLASS) {
         buf_printf(b, "({ sp_Class _cl%d = ", _clt); emit_expr(c, recv, b);
         buf_printf(b, "; sp_Class _cl%da = ", _clt); emit_expr(c, argv[0], b);
-        buf_printf(b, "; sp_class_eq(_cl%d, _cl%da); })", _clt, _clt);
+        buf_printf(b, "; %ssp_class_eq(_cl%d, _cl%da); })", neg ? "!" : "", _clt, _clt);
         return 1;
       }
-    }
-    if (sp_streq(name, "!=" ) && argc == 1) {
-      TyKind at = repr_of(c, argv[0]).as_ty;
-      if (at == TY_CLASS) {
+      /* ...and against a value the compiler does not narrow (a mixed
+         Array's element, a parameter): only another Class value can be the
+         same object. equal? is no one's to redefine; == and != only where no
+         class of the program has a class method of the name */
+      int ncm = 0;
+      if (!sp_streq(name, "equal?")) comp_cmethod_candidates(c, name, &ncm);
+      if (at == TY_POLY && ncm == 0) {
         buf_printf(b, "({ sp_Class _cl%d = ", _clt); emit_expr(c, recv, b);
-        buf_printf(b, "; sp_Class _cl%da = ", _clt); emit_expr(c, argv[0], b);
-        buf_printf(b, "; !sp_class_eq(_cl%d, _cl%da); })", _clt, _clt);
+        buf_printf(b, "; sp_RbVal _cl%dv = ", _clt); emit_boxed(c, argv[0], b);
+        buf_printf(b, "; %s(_cl%dv.tag == SP_TAG_CLASS && sp_class_eq(_cl%d, sp_unbox_class(_cl%dv))); })",
+                   neg ? "!" : "", _clt, _clt, _clt);
         return 1;
       }
     }

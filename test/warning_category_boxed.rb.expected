@@ -1,0 +1,23 @@
+false
+true
+false
+false
+true
+FrozenError
+"can't modify frozen Array: [:deprecated, :experimental, :performance, :strict_unused_block]"
+[TypeError, "wrong argument type Integer (expected Symbol)"]
+[TypeError, "wrong argument type String (expected Symbol)"]
+[TypeError, "wrong argument type nil (expected Symbol)"]
+[TypeError, "wrong argument type Float (expected Symbol)"]
+[TypeError, "wrong argument type true (expected Symbol)"]
+[TypeError, "wrong argument type Integer (expected Symbol)"]
+[ArgumentError, "unknown category: nope"]
+true
+[false, false, false, false]
+false
+"string contains null byte"
+"string contains null byte"
+"wrong argument type Object (expected Symbol)"
+"string contains null byte"
+"string contains null byte"
+false

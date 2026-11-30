@@ -1300,6 +1300,29 @@ int emit_marshal_value_call(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+/* How the Warning arm below reads a category argument, decided once for
+   [] and []=: a literal Symbol as a C string literal, as written; a literal
+   whose name has a NUL byte (`:"deprecated\0x"`, which the C string would
+   end at) or a Symbol-typed expression through sp_warning_sym_name; any
+   other value boxed, through sp_warning_cat_name */
+enum { WCAT_LITERAL, WCAT_SYM, WCAT_BOXED };
+static int warning_cat_kind(Compiler *c, int arg) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, arg) == NK_SymbolNode) {
+    const char *v = nt_str(nt, arg, "value");
+    return v && strlen(v) == nt_str_len(nt, arg, "value") ? WCAT_LITERAL : WCAT_SYM;
+  }
+  return comp_ntype(c, arg) == TY_SYMBOL ? WCAT_SYM : WCAT_BOXED;
+}
+/* The category argument as a C string, for Warning[] */
+static void emit_warning_cat(Compiler *c, int arg, Buf *b) {
+  switch (warning_cat_kind(c, arg)) {
+  case WCAT_LITERAL: emit_str_literal(b, nt_str(c->nt, arg, "value")); break;   /* escapes " and \ */
+  case WCAT_SYM: buf_puts(b, "sp_warning_sym_name("); emit_expr(c, arg, b); buf_puts(b, ")"); break;
+  default: buf_puts(b, "sp_warning_cat_name("); emit_boxed(c, arg, b); buf_puts(b, ")"); break;
+  }
+}
+
 /* IO.select(read, write, error, timeout), and Kernel#select, which is the
    same call. Arrays of boxed values and literal nils go straight to
    sp_io_select; any other array argument (an untyped empty [] is an Integer
@@ -1660,27 +1683,36 @@ else {
   if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
       key_name(c, recv) && sp_streq(key_name(c, recv), "Warning")) {
     /* the category argument as a C string: a literal symbol becomes a string
-       literal; a symbol-typed expression resolves through the symbol table */
-    int cat_ok = argc >= 1 && nt_type(nt, argv[0]) &&
-                 (nt_kind(nt, argv[0]) == NK_SymbolNode ||
-                  comp_ntype(c, argv[0]) == TY_SYMBOL);
+       literal; a symbol-typed expression resolves through the symbol table;
+       another expression is boxed and read by sp_warning_cat_name, which
+       raises TypeError for a value other than a Symbol */
+    int cat_ok = argc >= 1 && nt_type(nt, argv[0]);
     if (sp_streq(name, "[]") && argc == 1 && cat_ok) {
       buf_puts(b, "sp_warning_aref(");
-      if (nt_kind(nt, argv[0]) == NK_SymbolNode)
-        emit_str_literal(b, nt_str(nt, argv[0], "value"));   /* escapes " and \ */
-      else { buf_puts(b, "sp_sym_to_s("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
+      emit_warning_cat(c, argv[0], b);
       buf_puts(b, ")");
       return 1;
     }
     if (sp_streq(name, "[]=") && argc == 2 && cat_ok) {
-      int tv = ++g_tmp;
-      buf_printf(b, "({ sp_RbVal _t%d = ", tv);
+      int kind = warning_cat_kind(c, argv[0]);
+      if (kind == WCAT_LITERAL) {
+        int tv = ++g_tmp;
+        buf_printf(b, "({ sp_RbVal _t%d = ", tv);
+        emit_boxed(c, argv[1], b);
+        buf_puts(b, "; sp_warning_aset(");
+        emit_warning_cat(c, argv[0], b);
+        buf_printf(b, ", sp_poly_truthy(_t%d)); _t%d; })", tv, tv);
+        return 1;
+      }
+      /* the category is evaluated first and checked after the value, as
+         CRuby's []= takes both; a boxed one is rooted across the value */
+      int tc = ++g_tmp, tv = ++g_tmp;
+      if (kind == WCAT_SYM) { buf_printf(b, "({ sp_sym _t%d = ", tc); emit_expr(c, argv[0], b); buf_puts(b, "; "); }
+      else { buf_printf(b, "({ sp_RbVal _t%d = ", tc); emit_boxed(c, argv[0], b); buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tc); }
+      buf_printf(b, "sp_RbVal _t%d = ", tv);
       emit_boxed(c, argv[1], b);
-      buf_puts(b, "; sp_warning_aset(");
-      if (nt_kind(nt, argv[0]) == NK_SymbolNode)
-        emit_str_literal(b, nt_str(nt, argv[0], "value"));
-      else { buf_puts(b, "sp_sym_to_s("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
-      buf_printf(b, ", sp_poly_truthy(_t%d)); _t%d; })", tv, tv);
+      buf_printf(b, "; sp_warning_aset(%s(_t%d), sp_poly_truthy(_t%d)); _t%d; })",
+                 kind == WCAT_SYM ? "sp_warning_sym_name" : "sp_warning_cat_name", tc, tv, tv);
       return 1;
     }
     if (sp_streq(name, "warn") && argc >= 1) {

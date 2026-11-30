@@ -9658,12 +9658,29 @@ static sp_sym sp_thread_local_key_bytes(const char *key) {
   return sp_sym_intern_n(key, sp_str_byte_len(key));
 }
 
-/* Warning.categories: the category Symbols, in CRuby's order */
+/* Warning.categories: the category Symbols, in CRuby's order, frozen */
 static SP_UNUSED sp_PolyArray *sp_warning_categories(void) {
   sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
   for (int i = 0; sp_warning_category(i); i++)
     sp_PolyArray_push(r, sp_box_sym(sp_sym_intern(sp_warning_category(i))));
+  r->frozen = 1;
   return r;
+}
+/* The category name of a Warning[] / Warning[]= Symbol: ArgumentError for
+   a name with a NUL byte, as CRuby's, which would match a category by its
+   first part */
+static SP_UNUSED const char *sp_warning_sym_name(sp_sym y) {
+  const char *n = sp_sym_to_s(y);
+  if (strlen(n) != sp_str_byte_len(n)) sp_raise_cls("ArgumentError", "string contains null byte");
+  return n;
+}
+/* The category name of a boxed Warning[] / Warning[]= argument: a Symbol's
+   name, or CRuby's TypeError for another value */
+static SP_UNUSED const char *sp_warning_cat_name(sp_RbVal v) {
+  if (v.tag == SP_TAG_SYM) return sp_warning_sym_name((sp_sym)v.v.i);
+  sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Symbol)",
+    v.tag == SP_TAG_NIL ? "nil" : v.tag == SP_TAG_BOOL ? (v.v.i ? "true" : "false") : sp_poly_class_name(v)));
+  return NULL;
 }
 
 static SP_UNUSED sp_RbVal sp_srange_box_end(sp_StrRange r, const char *s) {

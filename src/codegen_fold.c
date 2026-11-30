@@ -8339,8 +8339,8 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
       /* a Float held boxed (promote's `x - 0.5`, an Integer local's
          arithmetic) reaching a Float parameter is unboxed at the boundary:
          passed as it is, the sp_RbVal met an sp_float and the C did not
-         build */
-      if (pt == TY_FLOAT && ar.kind == RK_BOXED) {
+         build (a parameter that keeps nil, an sp_ofloat, converts below) */
+      if (pt == TY_FLOAT && ar.kind == RK_BOXED && !(p && slot_is_oint(p))) {
         Buf ab; memset(&ab, 0, sizeof ab);
         emit_expr(c, provided, &ab);
         emit_unbox_text(c, TY_FLOAT, ab.p ? ab.p : "sp_box_nil()", out);

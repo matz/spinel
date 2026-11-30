@@ -616,9 +616,9 @@ void comp_free(Compiler *c) {
   free(c->bsl_val);
   pivs_facts_free(c);
   strbuf_arg_index_free(c);
-  free(c->vs_head); free(c->vs_site); free(c->vs_var); free(c->vs_next); free(c->vs_kind);
+  free(c->vs_head); free(c->vs_tail); free(c->vs_site); free(c->vs_var); free(c->vs_next); free(c->vs_kind);
   free(c->vs_rparent); free(c->vs_whead); free(c->vs_wnext);
-  c->vs_head = c->vs_site = c->vs_var = c->vs_next = c->vs_rparent = NULL;
+  c->vs_head = c->vs_tail = c->vs_site = c->vs_var = c->vs_next = c->vs_rparent = NULL;
   c->vs_whead = c->vs_wnext = NULL;
   c->vs_kind = NULL;
   c->vs_count = c->vs_cap = 0;
@@ -5706,12 +5706,13 @@ static void vsite_add(Compiler *c, VsKind k, int site, int var) {
     c->vs_kind = sp_xrealloc(c->vs_kind, (size_t)c->vs_cap);
   }
   int e = c->vs_count++;
-  int *head = &c->vs_head[vsite_hash(k, vk, vn, key) & (unsigned)(c->vs_nbuckets - 1)];
+  unsigned b = vsite_hash(k, vk, vn, key) & (unsigned)(c->vs_nbuckets - 1);
   c->vs_kind[e] = (unsigned char)k;
   c->vs_site[e] = site;
   c->vs_var[e] = var;
-  c->vs_next[e] = *head;
-  *head = e;
+  c->vs_next[e] = c->vs_head[b];
+  c->vs_head[b] = e;
+  if (c->vs_tail[b] < 0) c->vs_tail[b] = e;
 }
 static void vsite_add_tail(Compiler *c, VsKind k, int site, int var) {
   NodeKind vk; const char *vn; int key;
@@ -5729,9 +5730,9 @@ static void vsite_add_tail(Compiler *c, VsKind k, int site, int var) {
   c->vs_site[e] = site;
   c->vs_var[e] = var;
   c->vs_next[e] = -1;
-  int *p = &c->vs_head[b];
-  while (*p >= 0) p = &c->vs_next[*p];
-  *p = e;
+  if (c->vs_tail[b] >= 0) c->vs_next[c->vs_tail[b]] = e;
+  else c->vs_head[b] = e;
+  c->vs_tail[b] = e;
 }
 static void vsite_build(Compiler *c, int toplevel) {
   const NodeTable *nt = c->nt;
@@ -5740,12 +5741,13 @@ static void vsite_build(Compiler *c, int toplevel) {
   while (nb < n && nb < (1 << 22)) nb <<= 1;
   int ncap = n > 0 ? n : 1;
   size_t sz = (size_t)ncap;
-  free(c->vs_head); free(c->vs_rparent); free(c->vs_whead); free(c->vs_wnext);
+  free(c->vs_head); free(c->vs_tail); free(c->vs_rparent); free(c->vs_whead); free(c->vs_wnext);
   c->vs_head = malloc(sizeof(int) * (size_t)nb);
+  c->vs_tail = malloc(sizeof(int) * (size_t)nb);
   c->vs_rparent = malloc(sz * sizeof(int));
   c->vs_whead = malloc(sz * sizeof(int));
   c->vs_wnext = malloc(sz * sizeof(int));
-  if (!c->vs_head || !c->vs_rparent || !c->vs_whead || !c->vs_wnext) {
+  if (!c->vs_head || !c->vs_tail || !c->vs_rparent || !c->vs_whead || !c->vs_wnext) {
     fprintf(stderr, "spinel: out of memory\n");
     exit(1);
   }
@@ -5753,7 +5755,7 @@ static void vsite_build(Compiler *c, int toplevel) {
   c->vs_count = 0;
   c->vs_nodes = n;
   c->vs_node_cap = ncap;
-  for (int b = 0; b < nb; b++) c->vs_head[b] = -1;
+  for (int b = 0; b < nb; b++) c->vs_head[b] = c->vs_tail[b] = -1;
   for (int i = 0; i < n; i++) c->vs_rparent[i] = c->vs_whead[i] = c->vs_wnext[i] = -1;
   for (int u = n - 1; u >= 0; u--) {   /* reverse: chains run in node order */
     NodeKind k = nt_kind(nt, u);

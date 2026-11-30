@@ -19799,7 +19799,7 @@ static void oa_dyn_init_build(Compiler *c, OAS *sl, int n, OaDynInit *di) {
   for (int s = 0; s < c->nscopes; s++) {
     if (!di->has_lv_slot[s]) continue;
     Scope *M = &c->scopes[s];
-    if (M->is_cmethod || M->nparams <= 0) continue;
+    if (M->nparams <= 0) continue;
     for (int pk = 0; pk < M->nparams; pk++) {
       LocalVar *plv = M->pnames[pk] ? scope_local(M, M->pnames[pk]) : NULL;
       int T = plv ? oa_find(sl, n, s, plv) : -1;

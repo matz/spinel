@@ -12472,8 +12472,12 @@ typedef struct PivsFacts {
   int *memo_at;             /* per node: its call's memo entry + 1, or 0 */
                            /* three slots: classes, Hash origins, callables */
   struct { int call; uint64_t done[4]; unsigned char state[8]; } *seen;
-  int nmemo, cmemo, memo_n, memo_count;
+  int nmemo, cmemo, memo_n, memo_count, memo_cap;
   unsigned memo_ver, memo_rb;  /* memo_rb: the rebound marks' version (ie_rebound_marks) */
+  NtStamp memo_stamp;
+  unsigned long memo_edits;
+  size_t *dirty_slots;
+  int ndirty_slots, cdirty_slots;
   int query, sweep, active;  /* active: the memo entry the query fills, -1 for none */
   int hash_mode;            /* the query's: 0 classes, 1 Hash origins, 2 callables, 3 the classes through
                                the calls and attr readers the value reaches (poly_recv_classes_followed):
@@ -12517,8 +12521,11 @@ static void pivs_rv_clear(PivsFacts *f) {
 void pivs_facts_free(Compiler *c) {
   PivsFacts *f = c->pivs;
   if (!f) return;
-  for (int i = 0; i < f->nmemo; i++) { free(f->memo[i].set); free(f->memo[i].cls); free(f->memo[i].hash); free(f->memo[i].cvals); }
-  free(f->memo); free(f->memo_at); free(f->seen);
+  for (int i = 0; i < f->nmemo; i++) {
+    free(f->memo[i].set); free(f->memo[i].cls); free(f->memo[i].hash); free(f->memo[i].cvals);
+    free(f->memo[i].key_node); free(f->memo[i].key_kind);
+  }
+  free(f->memo); free(f->memo_at); free(f->seen); free(f->shared); free(f->dirty_slots);
   free(f->init_done_q); free(f->init_done_pn);
   pivs_ix_clear(f);
   pivs_rv_clear(f);
@@ -13092,7 +13099,8 @@ static int pivs_write_kind(const NodeTable *nt, int w, NodeKind wk) {
 static ANameHash g_esc_names;
 static int g_esc_cnt = -1;
 static const NodeTable *g_esc_nt;
-static unsigned g_esc_ver;
+static NtStamp g_esc_stamp;
+static unsigned long g_esc_edits;
 static void pivs_esc_note(const NodeTable *nt, int n) {
   const char *vn = pivs_read_root(nt, n);
   if (vn && anh_find(&g_esc_names, vn) < 0) anh_add(&g_esc_names, vn);
@@ -13128,11 +13136,16 @@ static void pivs_local_escapes_build(const NodeTable *nt) {
 /* Does a read of a local named vn appear where it is handed on? */
 static int pivs_local_escapes(Compiler *c, const char *vn) {
   const NodeTable *nt = c->nt;
-  if (g_esc_nt != nt || g_esc_ver != nt->version || g_esc_cnt != nt->count) {
-    anh_free(&g_esc_names); memset(&g_esc_names, 0, sizeof g_esc_names);
-    g_esc_nt = nt; g_esc_ver = nt->version; g_esc_cnt = nt->count;
-    pivs_local_escapes_build(nt);
+  if (g_esc_nt == nt && g_esc_cnt >= 0 && nt_stamp_holds(nt, g_esc_stamp, 0) &&
+      nt->count >= g_esc_cnt &&
+      nt->edits == g_esc_edits + (unsigned long)(nt->version - g_esc_stamp.version) &&
+      nt_appended_only_local_reads(nt, g_esc_cnt)) {
+    g_esc_cnt = nt->count; g_esc_stamp = nt_stamp(nt); g_esc_edits = nt->edits;
+    return anh_find(&g_esc_names, vn) >= 0;
   }
+  anh_free(&g_esc_names); memset(&g_esc_names, 0, sizeof g_esc_names);
+  g_esc_nt = nt; g_esc_cnt = nt->count; g_esc_stamp = nt_stamp(nt); g_esc_edits = nt->edits;
+  pivs_local_escapes_build(nt);
   return anh_find(&g_esc_names, vn) >= 0;
 }
 
@@ -13703,25 +13716,62 @@ static int pivs_elems_uncached(Compiler *c, int arr, char *set, int depth) {
    their targets can change as the receiver types converge. */
 /* The facts, their memo and visit tables sized for the tree and the class
    table as they are now (dropped when either changed). */
+static void pivs_memo_ensure_cap(PivsFacts *f, int need) {
+  int want = need > 0 ? need : 1;
+  if (want <= f->memo_cap) return;
+  int ncap = f->memo_cap ? f->memo_cap * 2 : want;
+  while (ncap < want) ncap *= 2;
+  f->memo_at = sp_xrealloc(f->memo_at, sizeof *f->memo_at * (size_t)ncap * 4);
+  memset(f->memo_at + (size_t)f->memo_cap * 4, 0,
+         sizeof *f->memo_at * (size_t)(ncap - f->memo_cap) * 4);
+  f->seen = sp_xrealloc(f->seen, sizeof *f->seen * (size_t)ncap);
+  memset(f->seen + f->memo_cap, 0, sizeof *f->seen * (size_t)(ncap - f->memo_cap));
+  f->memo_cap = ncap;
+}
+static void pivs_memo_at_set(PivsFacts *f, size_t slot, int val) {
+  if (!f->memo_at[slot]) {
+    if (f->ndirty_slots == f->cdirty_slots) {
+      f->cdirty_slots = f->cdirty_slots ? f->cdirty_slots * 2 : 64;
+      f->dirty_slots = sp_xrealloc(f->dirty_slots, sizeof *f->dirty_slots * (size_t)f->cdirty_slots);
+    }
+    f->dirty_slots[f->ndirty_slots++] = slot;
+  }
+  f->memo_at[slot] = val;
+}
 static PivsFacts *pivs_ready(Compiler *c) {
   PivsFacts *f = pivs_facts(c);
+  const NodeTable *nt = c->nt;
   ie_rebound_marks(c);
-  if (f->memo_n != c->nclasses || f->memo_count != c->nt->count ||
-      f->memo_ver != c->nt->version || f->memo_rb != c->ie_map.rb_ver) {
-    for (int i = 0; i < f->nmemo; i++) {
-      free(f->memo[i].set); free(f->memo[i].cls); free(f->memo[i].hash); free(f->memo[i].cvals);
-      free(f->memo[i].key_node); free(f->memo[i].key_kind);
+  if (f->memo_n == c->nclasses && f->memo_rb == c->ie_map.rb_ver && f->memo_count >= 0) {
+    if (f->memo_count == nt->count && f->memo_ver == nt->version) return f;
+    /* Appended NK_LocalVariableReadNode nodes (nt_new_local_read) cannot
+       change existing receiver-class or Hash-origin memo answers. */
+    if (nt_stamp_holds(nt, f->memo_stamp, 0) && nt->count >= f->memo_count &&
+        nt->edits == f->memo_edits + (unsigned long)(nt->version - f->memo_stamp.version) &&
+        nt_appended_only_local_reads(nt, f->memo_count)) {
+      pivs_memo_ensure_cap(f, nt->count);
+      f->memo_count = nt->count; f->memo_ver = nt->version;
+      f->memo_stamp = nt_stamp(nt); f->memo_edits = nt->edits;
+      return f;
     }
-    free(f->memo_at); free(f->seen);
-    f->nmemo = f->query = 0; f->memo_n = c->nclasses; f->memo_count = c->nt->count;
-    f->nshared = 0;
-    f->ninit_done = 0;
-    f->memo_ver = c->nt->version;
-    f->memo_rb = c->ie_map.rb_ver;
-    f->memo_at = sp_xcalloc((size_t)(f->memo_count > 0 ? f->memo_count : 1) * 4,
-                            sizeof *f->memo_at);
-    f->seen = sp_xcalloc((size_t)(f->memo_count > 0 ? f->memo_count : 1),
-                         sizeof *f->seen);
+  }
+  for (int i = 0; i < f->nmemo; i++) {
+    free(f->memo[i].set); free(f->memo[i].cls); free(f->memo[i].hash); free(f->memo[i].cvals);
+    free(f->memo[i].key_node); free(f->memo[i].key_kind);
+  }
+  for (int i = 0; i < f->ndirty_slots; i++) f->memo_at[f->dirty_slots[i]] = 0;
+  f->ndirty_slots = 0;
+  f->nmemo = 0; f->memo_n = c->nclasses; f->memo_count = nt->count;
+  f->nshared = 0;
+  f->ninit_done = 0;
+  f->memo_ver = nt->version;
+  f->memo_stamp = nt_stamp(nt);
+  f->memo_edits = nt->edits;
+  f->memo_rb = c->ie_map.rb_ver;
+  pivs_memo_ensure_cap(f, nt->count);
+  if (f->query > 2000000000) {
+    memset(f->seen, 0, sizeof *f->seen * (size_t)f->memo_cap);
+    f->query = 0;
   }
   return f;
 }
@@ -13742,7 +13792,7 @@ static const char *pivs_call_set(Compiler *c, int call, const int **cls, int *n,
       if (share_owner < 0 || !share_name) share_owner = -1;
       for (int i = 0; share_owner >= 0 && i < f->nshared; i++)
         if (f->shared[i].owner == share_owner && sp_streq(f->shared[i].name, share_name)) {
-          m = f->shared[i].m; f->memo_at[(size_t)call * 4 + hashes] = m + 1; break;
+          m = f->shared[i].m; pivs_memo_at_set(f, (size_t)call * 4 + hashes, m + 1); break;
         }
     }
   }
@@ -13752,7 +13802,7 @@ static const char *pivs_call_set(Compiler *c, int call, const int **cls, int *n,
       f->memo = sp_xrealloc(f->memo, sizeof *f->memo * (size_t)f->cmemo);
     }
     m = f->nmemo++;
-    f->memo_at[(size_t)call * 4 + hashes] = m + 1;
+    pivs_memo_at_set(f, (size_t)call * 4 + hashes, m + 1);
     if (share_owner >= 0) {
       if (f->nshared == f->cshared) {
         f->cshared = f->cshared ? f->cshared * 2 : 16;

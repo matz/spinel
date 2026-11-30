@@ -425,7 +425,10 @@ module BigMath
     # Range#bsearch: the least k in 1..xf**2 where the term is small enough
     lo = 1
     sq = xf * xf
-    hi = sq > 1.0e18 ? 1_000_000_000 * 1_000_000_000 : sq.floor
+    # capped where (lo + hi) still fits an Integer: 2 ** 60 on a 64-bit
+    # build, 2 ** 28 on a 32-bit one (no term count past it is ever asked)
+    cap = 1 << (0.size * 8 - 4)
+    hi = sq > cap.to_f ? cap : sq.floor
     kmax = 0
     while lo <= hi
       k = (lo + hi) / 2

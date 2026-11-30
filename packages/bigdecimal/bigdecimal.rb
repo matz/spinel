@@ -348,14 +348,24 @@ class BigDecimal < Numeric
 
   # The quotient of a / b (b nonzero), by long division; the remainder
   # replaces the contents of rem (an out parameter, so both stay Arrays of
-  # Integers rather than a poly pair). A divisor of up to 17 digits divides
-  # in an Integer; a longer one estimates each quotient digit from its
-  # leading 16 digits and corrects it, one multiply-subtract per digit.
+  # Integers rather than a poly pair). A divisor of up to DIV_PACK digits
+  # divides in an Integer; a longer one estimates each quotient digit from
+  # its leading DIV_LEAD digits and corrects it, one multiply-subtract per digit.
+  # How many decimal digits division packs into one Integer: every
+  # intermediate (a remainder times 10 plus a digit, a quotient digit times
+  # the divisor) stays below 10 ** (PACK + 1), which is within an Integer
+  # that is 64 bits (17) or, on a 32-bit target without promotion, 32 (8).
+  DIV_PACK = 0.size >= 8 ? 17 : 8
+  # The leading digits a quotient digit is estimated from, the divisor's
+  # (the remainder's window is one longer); the corrections below make up
+  # for an estimate off by one either way.
+  DIV_LEAD = DIV_PACK - 1
+
   def self.__divmod_mag(a, b, rem)
     n = b.length
     q = Array.new(a.length, 0)
     rem.clear
-    if n <= 17
+    if n <= DIV_PACK
       bint = 0
       j = n - 1
       while j >= 0
@@ -379,7 +389,7 @@ class BigDecimal < Numeric
       w = Array.new(n + 1, 0) # the running remainder, below 10 * b
       blead = 0
       j = n - 1
-      while j >= n - 16
+      while j >= n - DIV_LEAD
         blead = blead * 10 + b[j]
         j -= 1
       end
@@ -394,7 +404,7 @@ class BigDecimal < Numeric
         w[0] = a[i]
         wlead = 0
         j = n
-        while j >= n - 16
+        while j >= n - DIV_LEAD
           wlead = wlead * 10 + w[j]
           j -= 1
         end

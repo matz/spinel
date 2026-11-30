@@ -1,0 +1,10 @@
+[[0.12345e0, 3], [-0.123e0, -2], 0.12345e3, [NaN, 0]]
+[NaN, NaN, Infinity, Infinity]
+TypeError: no implicit conversion of String into Integer
+Math::DomainError: Out of domain argument for asin
+Math::DomainError: Out of domain argument for acosh
+Math::DomainError: Out of domain argument for atanh
+Math::DomainError: Out of domain argument for log1p
+Math::DomainError: Numerical argument is out of domain - gamma
+ArgumentError: Zero or negative precision for PI
+ArgumentError: Zero or negative precision for sin

@@ -1667,6 +1667,8 @@ int an_program_builds_methods(Compiler *c);   /* the program builds Method objec
 int an_program_names_name_error(Compiler *c);   /* the program names NameError or NoMethodError */
 int an_program_makes_dir(Compiler *c);   /* the program names Dir anywhere */
 int an_program_makes_bsearch_enum(Compiler *c);   /* Array#bsearch without a block, anywhere */
+int an_program_makes_collector_enum(Compiler *c);   /* a blockless, argless map, select, index, ... anywhere */
+int an_each_collector_arm(Compiler *c, int id);   /* an `each { }` a collector's Enumerator takes as a proc */
 int an_program_makes_io(Compiler *c);   /* a boxed value may be an IO (a syntactic test) */
 int an_program_makes_complex(Compiler *c, const NodeTable *nt);   /* the program builds a Complex */
 int an_zero_arg_builtin_shadowed(Compiler *c, const char *name, int argc);

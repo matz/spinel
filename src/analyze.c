@@ -2976,6 +2976,43 @@ int an_program_makes_bsearch_enum(Compiler *c) {
   return memo;
 }
 
+/* Can the program make a blockless collector's Enumerator (`a.map`,
+   `a.select`, `a.index`: one of sp_enum_collector_op's names, with neither
+   a block nor an argument)? Only then does a boxed receiver's `each { }`
+   hand its block on as a proc to the collector such an Enumerator runs
+   (codegen's sp_enum_collector_each arm). */
+int an_program_makes_collector_enum(Compiler *c) {
+  static const NodeTable *memo_nt = NULL;
+  static int memo_n = -1, memo = 0;
+  static const char *const names[] = { "map", "collect", "select", "filter", "find_all", "reject",
+                                       "sort_by", "index", "find_index", NULL };
+  const NodeTable *nt = c->nt;
+  if (memo_nt == nt && memo_n == nt->count) return memo;
+  memo = 0;
+  for (int id = 0; id < nt->count && !memo; id++) {
+    /* (a dynamic send's arm, one per name a send may reach, makes none the program spelled) */
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "arguments") >= 0 ||
+        nt_int(nt, id, "dyn_arm", 0)) continue;
+    const char *nm = nt_str(nt, id, "name");
+    for (int i = 0; nm && names[i]; i++)
+      if (sp_streq(nm, names[i])) { memo = 1; break; }
+  }
+  memo_nt = nt; memo_n = nt->count;
+  return memo;
+}
+/* Is call id an `each { }` that, on a boxed receiver, takes the arm for a
+   collector's Enumerator? An Enumerable method's walk of its own receiver
+   (`self`, or the `__self` of a yielding method inlined at its call) is
+   not: it yields the items, whatever made them. */
+int an_each_collector_arm(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), "each")) return 0;
+  int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || recv < 0 || nt_kind(nt, recv) == NK_SelfNode) return 0;
+  if (nt_kind(nt, recv) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, recv, "name"), "__self")) return 0;
+  return an_program_makes_collector_enum(c);
+}
+
 /* Can a boxed value in the program be an IO? A conservative syntactic
    test: the program names an IO class or stream constant (File, IO, the
    STD streams, ARGF, Pathname, Tempfile, a *Socket or *Server class),
@@ -3045,6 +3082,11 @@ static int a_block_forwarded_to_proc(Compiler *c, int id) {
   if (sp_streq(name, "each") && recv >= 0 && nt_kind(nt, recv) == NK_CallNode &&
       nt_str(nt, recv, "enum_each_wrap") && nt_ref(nt, recv, "receiver") >= 0 &&
       infer_type(c, nt_ref(nt, recv, "receiver")) == TY_ENUMERATOR && an_program_makes_bsearch_enum(c))
+    return 1;
+  /* `e.each { }` on a boxed receiver, which may hold a blockless
+     collector's Enumerator: its walk takes the block as a proc
+     (an_each_collector_arm) */
+  if (an_each_collector_arm(c, id) && infer_type(c, recv) == TY_POLY)
     return 1;
   int cls, mi = a_block_call_target(c, id, 1, &cls, NULL);
   if (mi < 0) return 0;

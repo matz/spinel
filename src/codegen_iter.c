@@ -7301,6 +7301,23 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
        `each` of its own, which a reopened Dir could answer */
     const char *chk = is_each_name(wn) && an_program_makes_dir(c) && !an_user_recv_defines_method(c, "each")
                       ? "sp_poly_block_iter_check" : "sp_poly_iter_check";
+    /* a blockless collector's Enumerator (`[1, 2].map`) answers what the
+       collector answers, which the walk below does not compute: its each
+       takes the block as a proc, run by the collector on the Enumerator's
+       source (sp_enum_collector_each). Only a program that makes one has
+       the arm, and analysis celled the block's captures for it. */
+    int coll = sp_streq(wn, "each") && an_each_collector_arm(c, id) && comp_ntype(c, recv) == TY_POLY;
+    if (coll) {
+      int top = ++g_tmp, tproc = ++g_tmp;
+      Buf pb; memset(&pb, 0, sizeof pb); emit_proc_literal(c, block, &pb);
+      emit_indent(b, indent); buf_printf(b, "int _t%d = sp_enum_collector_op(_t%d);\n", top, ta);
+      emit_indent(b, indent);
+      buf_printf(b, "if (_t%d >= 0) { sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", top, tproc, pb.p ? pb.p : "NULL", tproc);
+      if (twres) buf_printf(b, "_t%d = ", twres);
+      buf_printf(b, "sp_enum_collector_each(_t%d, _t%d, _t%d); }\n", ta, top, tproc);
+      emit_indent(b, indent); buf_puts(b, "else {\n");
+      free(pb.p);
+    }
     emit_indent(b, indent); buf_printf(b, "%s(_t%d, \"%s\");\n", chk, ta, wn);
     /* `each { |x| }` over an Enumerator yielding several values in a step
        binds x the first of them; the builtins/ walks (`each { |x| yield x }`)
@@ -7483,6 +7500,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
       buf_printf(b, "_t%d = sp_poly_each_walk_answer(%s, _t%d);\n", twres, ob.p ? ob.p : "sp_box_nil()", ta);
       free(ob.p);
     }
+    if (coll) { emit_indent(b, indent); buf_puts(b, "}\n"); }
     if (clsw) { emit_indent(b, indent); buf_puts(b, "}\n"); g_cls_tag_skip = sv_cls_skip; }
     return 1;
   }

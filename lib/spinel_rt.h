@@ -24009,6 +24009,30 @@ static sp_RbVal sp_poly_hash_merge_blk(sp_RbVal recv, sp_RbVal other, sp_Proc *b
   }
   return recv;
 }
+/* A blockless collector's Enumerator (`[1, 2, 3].map`, `a.index`) answers
+   what the collector answers when `each` is given a block
+   (`[1, 2].map.each { |v| v * 10 }` is [10, 20]). The walk a boxed
+   receiver's `each` runs inline does not compute that, so for one of these
+   it hands its block on as a proc: the collector's op run on the
+   Enumerator's source, or -1 for any other value. */
+static SP_UNUSED int sp_enum_collector_op(sp_RbVal v) {
+  if (!(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)) return -1;
+  const sp_Enumerator *e = (const sp_Enumerator *)v.v.p;
+  const char *m = e->meth;
+  if (!m || (e->source.tag == SP_TAG_NIL && !e->has_src)) return -1;
+  static const struct { const char *name; int op; } ops[] = {
+    { "map", SP_PENUM_MAP }, { "collect", SP_PENUM_MAP },
+    { "select", SP_PENUM_SELECT }, { "filter", SP_PENUM_SELECT }, { "find_all", SP_PENUM_SELECT },
+    { "reject", SP_PENUM_REJECT }, { "sort_by", SP_PENUM_SORT_BY },
+    { "index", SP_PENUM_FIND_INDEX }, { "find_index", SP_PENUM_FIND_INDEX } };
+  for (size_t i = 0; i < sizeof ops / sizeof ops[0]; i++)
+    if (strcmp(m, ops[i].name) == 0) return ops[i].op;
+  return -1;
+}
+static SP_UNUSED sp_RbVal sp_enum_collector_each(sp_RbVal v, int op, sp_Proc *blk) {
+  SP_GC_ROOT_RBVAL(v); SP_GC_ROOT(blk);
+  return sp_poly_enum_proc(((sp_Enumerator *)v.v.p)->source, op, blk);
+}
 /* sum(init) { } on a boxed Array, Hash or Range: init plus each answer.
    A String Range walks its members; a Float Range raises the TypeError of
    its walk in sp_poly_enum_proc, as sum { } without init does. */

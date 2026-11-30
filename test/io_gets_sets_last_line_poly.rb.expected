@@ -1,0 +1,6 @@
+"poly\n"
+"# gets / readline on a receiver that is a StringIO or a File set $_ on either\n"
+"# gets / readline on a receiver that is a StringIO or a File set $_ on either"
+"end of file reached"
+nil
+"kept"

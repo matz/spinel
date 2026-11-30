@@ -11200,6 +11200,102 @@ int desugar_program_name_op_write(Compiler *c) {
   return changed;
 }
 
+/* `io.gets` / `io.readline` on an IO, ARGF or StringIO (or a poly of them),
+   in a method that reads $_: `($_ = io.gets)`. CRuby's set $_ to the line
+   they answer; the builtins and StringIO's native methods here do not, so
+   `$_` read nil (a StringIO's, silently) or the IO call was refused. The
+   write is an ordinary one, so $_ takes the call's type as any assigned
+   global does. `io.readline` is `($_ = io.gets) || raise(EOFError, ...)`:
+   at the end CRuby's sets $_ to nil before it raises, and another error
+   leaves $_ as it was, which gets' does too. A class's own gets (a reopened
+   IO's, a StringIO subclass's def) is left alone, as CRuby's Ruby-level
+   methods do not set the caller's $_ either. $_ is the method frame's in
+   CRuby (its blocks share it), so only a call in a method that reads $_
+   itself writes it: a helper's `io.gets` leaves its caller's alone. The
+   call is marked (sets_lastline) so the rewrite happens once;
+   reject_io_gets_last_line refuses a call in such a method it declined. */
+int comp_frame_reads_lastline(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  Scope *frame = comp_scope_of(c, node);
+  NT_FOREACH_KIND(nt, NK_GlobalVariableReadNode, g) {
+    const char *gn = nt_str(nt, g, "name");
+    if (gn && (sp_streq(gn, "$_") || sp_streq(gn, "$LAST_READ_LINE")) && comp_scope_of(c, g) == frame) return 1;
+  }
+  return 0;
+}
+static int lastline_reads(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_GlobalVariableReadNode, g) {
+    const char *gn = nt_str(nt, g, "name");
+    if (gn && (sp_streq(gn, "$_") || sp_streq(gn, "$LAST_READ_LINE"))) return 1;
+  }
+  return 0;
+}
+static int lastline_setter_recv(Compiler *c, int id, int recv, const char *name) {
+  TyKind rt = infer_type(c, recv);
+  if (rt == TY_ARGF) return 1;
+  if (rt == TY_IO) return io_reopen_class(c, id, name) < 0;
+  if (rt == TY_POLY) {
+    /* one of an IO, a StringIO, ...: written unless some class's own def
+       (not a native binding) could be the arm that answers */
+    for (int k = 0; k < c->nclasses; k++)
+      if (comp_native_binding_class(c, k, name) < 0 && comp_method_in_chain(c, k, name, NULL) >= 0) return 0;
+    return 1;
+  }
+  if (!ty_is_object(rt) || ty_object_class(rt) < 0) return 0;
+  int dc = -1;
+  if (comp_method_in_chain(c, ty_object_class(rt), name, &dc) >= 0) return 0;
+  for (int k = ty_object_class(rt); k >= 0; k = c->classes[k].parent)
+    if (c->classes[k].c_name && sp_streq(c->classes[k].c_name, "StringIO")) return 1;
+  return 0;
+}
+int desugar_gets_sets_lastline(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!lastline_reads(nt)) return 0;
+  int changed = 0, n0 = nt->count, *parent = NULL;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "sets_lastline", 0)) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || (!sp_streq(nm, "gets") && !sp_streq(nm, "readline"))) continue;
+    int is_readline = sp_streq(nm, "readline");
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || nt_ref(nt, id, "block") >= 0) continue;
+    Scope *sc = comp_scope_of(c, id);
+    if (sc && !sc->reachable) continue;
+    /* (a readline is written with the receiver's gets: both are its builtins') */
+    if (!lastline_setter_recv(c, id, recv, nm) || (is_readline && !lastline_setter_recv(c, id, recv, "gets")) ||
+        !comp_frame_reads_lastline(c, id))
+      continue;
+    if (!parent) parent = an_parent_map(nt);
+    if (!parent || parent[id] < 0) continue;
+    int mark = nt->count;
+    int w = fwd_new_node_like(nt, id, "GlobalVariableWriteNode");
+    nt_node_set_str(nt, w, "name", "$_");
+    nt_node_set_ref(nt, w, "value", id);
+    int top = w;
+    if (is_readline) {
+      nt_node_set_str(nt, id, "name", "gets");
+      int ec = fwd_new_node_like(nt, id, "ConstantReadNode"), em = fwd_new_node_like(nt, id, "StringNode");
+      nt_node_set_str(nt, ec, "name", "EOFError");
+      nt_node_set_str(nt, em, "content", "end of file reached");
+      int ea[2] = { ec, em }, eargs = fwd_new_node_like(nt, id, "ArgumentsNode"), rc = fwd_new_node_like(nt, id, "CallNode");
+      nt_node_set_arr(nt, eargs, "arguments", ea, 2);
+      nt_node_set_ref(nt, rc, "receiver", -1);
+      nt_node_set_str(nt, rc, "name", "raise");
+      nt_node_set_ref(nt, rc, "arguments", eargs);
+      nt_node_set_ref(nt, rc, "block", -1);
+      top = fwd_new_node_like(nt, id, "OrNode");
+      nt_node_set_ref(nt, top, "left", w);
+      nt_node_set_ref(nt, top, "right", rc);
+    }
+    nt_replace_child(nt, parent[id], id, top);
+    nt_node_set_int(nt, id, "sets_lastline", 1);
+    comp_stamp_scope_from(c, mark, id);
+    changed = 1;
+  }
+  free(parent);
+  return changed;
+}
+
 /* `recv.attr op= value` where the writer is a hand-written `def attr=`.
    Ruby desugars this into a reader call and a writer call; the emitter's own
    lowering goes straight to the backing ivar, which is right for an

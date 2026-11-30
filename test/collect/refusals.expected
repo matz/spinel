@@ -1376,10 +1376,10 @@ spinel: 1 refusal, nothing written
 == test/reject/instance_exec_untraced_proc_param.rb [promote] rc=1
 spinel: test/reject/instance_exec_untraced_proc_param.rb:8: instance_exec/instance_eval of a proc parameter some call site hands a value spinel cannot trace to a proc literal
 spinel: 1 refusal, nothing written
-== test/reject/io_gets_with_last_line_read.rb [default] rc=1
-spinel: test/reject/io_gets_with_last_line_read.rb:3: IO#gets or IO#readline in a program that reads $_: they do not set $_ here, so $_ would not be the line just read. Keep the line in a variable instead
-== test/reject/io_gets_with_last_line_read.rb [promote] rc=1
-spinel: test/reject/io_gets_with_last_line_read.rb:3: IO#gets or IO#readline in a program that reads $_: they do not set $_ here, so $_ would not be the line just read. Keep the line in a variable instead
+== test/reject/io_gets_last_line_mixed_receiver.rb [default] rc=1
+spinel: test/reject/io_gets_last_line_mixed_receiver.rb:9: IO#gets or IO#readline (or StringIO's) in a method that reads $_: this call does not set $_ here (its receiver may also be a class with a gets of its own), so $_ would not be the line just read. Keep the line in a variable instead
+== test/reject/io_gets_last_line_mixed_receiver.rb [promote] rc=1
+spinel: test/reject/io_gets_last_line_mixed_receiver.rb:9: IO#gets or IO#readline (or StringIO's) in a method that reads $_: this call does not set $_ here (its receiver may also be a class with a gets of its own), so $_ would not be the line just read. Keep the line in a variable instead
 == test/reject/io_popen.rb [default] rc=1
 spinel: test/reject/io_popen.rb:4: IO.popen is not supported (Open3.capture2 / capture3 or Process.spawn cover its uses)
 spinel: 1 refusal, nothing written
@@ -1928,10 +1928,6 @@ spinel: 1 refusal, nothing written
 == test/reject/runtime_condition_def_singleton_methods.rb [promote] rc=1
 spinel: test/reject/runtime_condition_def_singleton_methods.rb:8: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
 spinel: 1 refusal, nothing written
-== test/reject/scan_subject_stdin_gets.rb [default] rc=1
-spinel: test/reject/scan_subject_stdin_gets.rb:3: IO#gets or IO#readline in a program that reads $_: they do not set $_ here, so $_ would not be the line just read. Keep the line in a variable instead
-== test/reject/scan_subject_stdin_gets.rb [promote] rc=1
-spinel: test/reject/scan_subject_stdin_gets.rb:3: IO#gets or IO#readline in a program that reads $_: they do not set $_ here, so $_ would not be the line just read. Keep the line in a variable instead
 == test/reject/scrub_bang_block.rb [default] rc=1
 spinel: test/reject/scrub_bang_block.rb:2: String#scrub! with a block is not yet supported: the block would be ignored
 spinel: 1 refusal, nothing written

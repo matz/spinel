@@ -1,0 +1,26 @@
+[:RDONLY, false, true, "example", 0]
+[:RDWR, false, false, "example", 0]
+[:WRONLY, true, false, "example", 0]
+[:WRONLY_TRUNC, true, false, "", 0]
+[:RDWR_APPEND, false, false, "example", 0]
+"abcd"
+"BLAH"
+FrozenError
+Errno::EACCES
+"ro"
+[false, true]
+[true, false]
+[false, false]
+"no implicit conversion of Symbol into String"
+["sub!", true, :buf]
+0
+"he"
+5
+"headX"
+8
+"headXYz\n"
+"headXYz\n"
+"qrst"
+4
+0
+"abc"

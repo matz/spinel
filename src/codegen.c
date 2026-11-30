@@ -22413,10 +22413,25 @@ static void reject_range_rational_bound(Compiler *c) {
   }
 }
 
-/* IO#gets and IO#readline set $_ in CRuby; here they do not, so a program
-   that reads $_ would read nil, or a line some other write left, where
-   CRuby reads the line just read. Such a gets is refused, as a bare gets
-   in such a program keeps its NameError (comp_bare_gets_is_argf). */
+/* IO#gets and IO#readline set $_ in CRuby. desugar_gets_sets_lastline
+   writes it for the calls it can type in a method that reads $_ (marked
+   sets_lastline); one there it declined -- a receiver it could not type, or
+   one of several classes, one of which has a gets of its own -- would leave
+   $_ nil, or a line some other write left, where CRuby reads the line just
+   read when an IO or StringIO answers. Such a gets is refused, as a bare
+   gets in such a program keeps its NameError (comp_bare_gets_is_argf). A
+   call in a method that does not read $_ sets nothing CRuby would read, and
+   a class's own Ruby gets does not set it in CRuby either. */
+static int gets_receiver_sets_lastline(Compiler *c, int id, int rv, const char *name) {
+  TyKind rk = comp_ntype(c, rv);
+  if (rk == TY_ARGF || rk == TY_POLY) return 1;
+  if (rk == TY_IO) return io_reopen_class(c, id, name) < 0;
+  if (!ty_is_object(rk) || ty_object_class(rk) < 0) return 0;
+  if (comp_method_in_chain(c, ty_object_class(rk), name, NULL) >= 0) return 0;
+  for (int k = ty_object_class(rk); k >= 0; k = c->classes[k].parent)
+    if (c->classes[k].c_name && sp_streq(c->classes[k].c_name, "StringIO")) return 1;
+  return 0;
+}
 static void reject_io_gets_last_line(Compiler *c) {
   const NodeTable *nt = c->nt;
   int reads = 0;
@@ -22428,14 +22443,15 @@ static void reject_io_gets_last_line(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *name = nt_str(nt, id, "name");
     if (!name || (!sp_streq(name, "gets") && !sp_streq(name, "readline"))) continue;
+    if (nt_int(nt, id, "sets_lastline", 0)) continue;
     int rv = nt_ref(nt, id, "receiver");
-    if (rv < 0) continue;
-    TyKind rk = comp_ntype(c, rv);
-    if (rk != TY_IO && rk != TY_ARGF) continue;
+    if (rv < 0 || !gets_receiver_sets_lastline(c, id, rv, name)) continue;
     Scope *sc = comp_scope_of(c, id);
     if (sc && !sc->reachable) continue;
-    unsupported_feature(c, id, "IO#gets or IO#readline in a program that reads $_: they do not set $_ here, "
-                               "so $_ would not be the line just read. Keep the line in a variable instead");
+    if (!comp_frame_reads_lastline(c, id)) continue;
+    unsupported_feature(c, id, "IO#gets or IO#readline (or StringIO's) in a method that reads $_: this call does not "
+                               "set $_ here (its receiver may also be a class with a gets of its own), so $_ would not "
+                               "be the line just read. Keep the line in a variable instead");
   }
 }
 

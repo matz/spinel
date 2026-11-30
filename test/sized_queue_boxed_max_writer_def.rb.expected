@@ -1,0 +1,8 @@
+5
+70
+6
+6
+4
+4
+NoMethodError: undefined method 'max=' for an instance of Thread::Queue
+TypeError: no implicit conversion of String into Integer

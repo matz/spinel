@@ -1,0 +1,23 @@
+3
+3
+4
+4
+:pushed
+2
+2
+NoMethodError: undefined method 'max=' for an instance of Thread::Queue
+[true, [2], :max=]
+ArgumentError: queue size must be positive
+TypeError: no implicit conversion of String into Integer
+2
+NoMethodError: undefined method 'max=' for an instance of Integer
+5
+5
+6
+6
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 2, expected 1)
+ArgumentError: wrong number of arguments (given 2, expected 1)
+[6, 7]
+5

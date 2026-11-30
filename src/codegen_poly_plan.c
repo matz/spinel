@@ -110,7 +110,7 @@ static void pa_arm_text(Compiler *c, const PolyArm *a, char *out, size_t n) {
                                      "default first/last(n)", "default delete/dig/values_at",
                                      "default merge", "default aref2", "default aref/fetch",
                                      "block map!", "subclass re-entry", "array re-entry",
-                                     "array re-entry (receiver)", "face str-bang", "io-timeout",
+                                     "array re-entry (receiver)", "face str-bang", "io-timeout", "queue max=",
                                      "enum-inline" };
   /* (one label per family, in the enum's order: a family added without one shifted every label after it) */
   _Static_assert(sizeof fam / sizeof fam[0] == PB_NFAMILIES, "pa_arm_text's fam[] and the PB_ families differ");
@@ -3981,6 +3981,27 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       if (ret == TY_POLY) buf_printf(b, "_t%d = _t%d; ", tr, tv);
       else if (ret == TY_IO) buf_printf(b, "_t%d = _t%d; ", tr, tf);
     }
+    buf_puts(b, "break; }");
+  }
+  /* SizedQueue#max= on a boxed Queue beside a user class's own `def max=` */
+  if (sp_streq(name, "max=") && argc == 1 && kwh < 0 && splat_a < 0) {
+    if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_QUEUE_SET_MAX, -1, TY_UNKNOWN, PC_SAME);
+    buf_puts(b, " case SP_BUILTIN_QUEUE: { ");
+    Buf arg = {0};
+    int held = poly_case_arg_boxed(c, T, kw, 0, &arg, b);
+    char qv[96];
+    snprintf(qv, sizeof qv, "sp_poly_queue_set_max(_t%d, ", tv);
+    if (call_is_setter_assign(nt, id)) buf_printf(b, "%s%s); ", qv, arg.p ? arg.p : "sp_box_nil()");
+    else {
+      buf_printf(b, "_t%d = ", tr);
+      Buf e = {0}; buf_printf(&e, "%s%s)", qv, arg.p ? arg.p : "sp_box_nil()");
+      if (ret == TY_POLY) buf_puts(b, e.p);
+      else emit_unbox_text(c, ret, e.p, b);
+      free(e.p);
+      buf_puts(b, "; ");
+    }
+    if (held) buf_puts(b, " }");
+    free(arg.p);
     buf_puts(b, "break; }");
   }
   /* IO#write on a poly value when a user class owns the name: a Socket or

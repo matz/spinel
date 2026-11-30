@@ -2297,10 +2297,27 @@ static int cls_value_known_arm(Compiler *c, int id, int k, unsigned unsettled, i
   free(nb.p); free(pre);
   return t != NULL;
 }
+/* The NotImplementedError of a class-value arm whose list the plan does not
+   tell for class k (PolyArm.untold), in a slot of type ret, into out, with
+   the compile-time warning of the call (warn_unrouted_call) */
+static void cls_value_untold_arm(Compiler *c, int id, int k, TyKind ret, Buf *out) {
+  const char *cn = class_ruby_name(c, k), *nm = nt_str(c->nt, id, "name");
+  char what[200], msg[400];
+  snprintf(what, sizeof what, "%s of a class held in a value, whose methods a mixin that may not have run changes,", nm);
+  warn_unrouted_call(c, id, what);
+  snprintf(msg, sizeof msg, "spinel: %s of %s held in a value, whose methods a mixin that may not have run changes, "
+           "is not supported", nm, cn ? cn : c->classes[k].name);
+  if (ret != TY_POLY) buf_puts(out, "(");
+  buf_puts(out, "sp_raise_unrouted(\"NotImplementedError\", \"");
+  emit_c_escaped(out, msg);
+  buf_puts(out, "\")");
+  if (ret != TY_POLY) buf_printf(out, ", %s)", default_value_from_compiler(c, ret));
+}
 /* The kept class-value arms of plan p, each `test ? answer : ` into b, the
    receiver held in _t<tv> (with tagged, the test asks its tag first), the
    answers in a slot of type ret; each observed into --plan-check frame
-   `frame` (-1: none). Their count. */
+   `frame` (-1: none). An arm the emission drops whose list the plan does not
+   tell raises NotImplementedError for its class. Their count. */
 static int cls_value_known_arms(Compiler *c, int id, const PolyPlan *p, int tv, TyKind ret, int tagged, int frame, Buf *b) {
   int kept = 0;
   for (int i = 0; i < p->n; i++) {
@@ -2309,6 +2326,7 @@ static int cls_value_known_arms(Compiler *c, int id, const PolyPlan *p, int tv, 
     if (k < 0) continue;
     Buf ab; memset(&ab, 0, sizeof ab);
     int ok = cls_value_known_arm(c, id, k, a->unsettled, tv, ret, &ab);
+    if (!ok && a->untold) { free(ab.p); memset(&ab, 0, sizeof ab); cls_value_untold_arm(c, id, k, ret, &ab); ok = 1; }
     if (ok) {
       if (tagged) buf_printf(b, "_t%d.tag == SP_TAG_CLASS && ", tv);
       emit_cls_value_test(c, k, tv, b);
@@ -2744,6 +2762,8 @@ int method_scope_arity(Compiler *c, int target, int *out) {
     const char *owner = nt_str(nt, dn, "bam_owner"), *name = nt_str(nt, dn, "bam_sym");
     if (owner && name && builtin_method_arity(owner, name, out)) return 1;
   }
+  /* (an entry whose else arm runs Kernel's text, whose Method there is Kernel's, cplan_arm_text_else: none) */
+  if (cplan_arm_text_else(c, target)) { *out = 0; return 1; }
   /* A receiverless Kernel wrapper (`method(:String)`) has no receiver class to
      key on, but its one declared parameter IS a real argument, so the wrapper
      shape under-reports the builtin's arity. Read the builtin's real arity off
@@ -5284,6 +5304,16 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     MtabMark mt_was = mtab_push(c, arms[k]);
     emit_dynamic_send_arm(c, arms[k], t, mo, seen, &nseen, b);
     mtab_pop(c, mt_was);
+  }
+  /* (a name of the send family itself, which CRuby re-sends by and no arm does (dsend_candidates), in a program
+     where a send is the method behind a guard's copies: refused where it runs, not master's NoMethodError) */
+  for (int i = 0; send_family_names[i] && comp_has_send_behind(c); i++) {
+    int sid = comp_sym_intern(c, send_family_names[i]), dup = 0;
+    for (int q = 0; q < nseen && !dup; q++) dup = seen[q] == sid;
+    if (dup) continue;
+    warn_unrouted_call(c, id, "a send of a send-family name by a name the run gives");
+    buf_printf(b, "case %d: { sp_raise_cls(\"NotImplementedError\", \"spinel: a send of %s by a name the run gives is not supported\"); "
+                  "_r%d = sp_box_nil(); break; }\n", sid, send_family_names[i], t);
   }
   free(seen);
   buf_puts(b, "default: ");
@@ -22129,6 +22159,22 @@ int builtin_method_takes_keywords(const char *owner, const char *m) {
     if (!strncmp(e, "key", 3)) return 1;   /* (key:name, keyrest:name) */
   return 0;
 }
+/* See builtin_names.h. */
+int builtin_method_hands_keywords(const char *owner, const char *m) {
+  return builtin_method_takes_keywords(owner, m) || is_send_family(m);
+}
+/* See builtin_names.h. */
+int builtin_method_plain_params(const char *owner, const char *m, int *req, int *rest) {
+  const char *ps = builtin_method_params(owner, m, NULL);
+  if (!ps) return 0;
+  *req = *rest = 0;
+  for (const char *e = ps; *e; e = strchr(e, ' ') ? strchr(e, ' ') + 1 : "") {
+    if (!strncmp(e, "req", 3) && (e[3] == ' ' || e[3] == ':' || !e[3])) ++*req;
+    else if (!strncmp(e, "rest", 4) && (e[4] == ' ' || e[4] == ':' || !e[4]) && !*rest) *rest = 1;
+    else return 0;
+  }
+  return 1;
+}
 /* Does any builtin class or module have a class method `m` (Integer.sqrt)? */
 int builtin_cmethod_name_known(const char *m) {
   for (int i = 0; m && sp_builtin_cmeth_arity_spec_tbl[i].cls; i++)
@@ -25782,7 +25828,6 @@ int call_misses_self_method(Compiler *c, int id) {
          g_emitting_class_id >= 0 && call_target(c, id, g_emitting_class_id, name, 0, NULL) < 0 &&
          an_user_defines_method(c, name);
 }
-int an_written_call(int id);
 /* A call no route of the compiler took, to a method CRuby answers
    (cplan_unrouted: its tables give the receiver's class this name, with the
    visibility and count the call has): the NoMethodError or NameError the
@@ -25806,7 +25851,7 @@ int an_written_call(int id);
    the record proves is nowhere, CRuby's NameError). A slot of a scalar type
    takes it with its default, as the gate's other arms give it. */
 static int emit_unrouted_gap(Compiler *c, int id, Buf *b) {
-  if (!g_gate_raise || !an_written_call(id)) return 0;
+  if (!g_gate_raise || !an_written_call(c, id)) return 0;
   char own[160];
   int nil_answers = 0;
   CplanUnrouted cu = cplan_unrouted(c, id, own, sizeof own, &nil_answers);

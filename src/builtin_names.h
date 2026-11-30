@@ -20,6 +20,7 @@ int is_class_ivar_accessor_name(const char *n);   /* __spinel_civget_x and its k
 int is_call_alias(const char *n);     /* call () []: a Proc/Method's invocation */
 int is_method_invoke(const char *n);  /* call () [] ===: Method invocation */
 int is_bind_call(const char *n);  /* bind_call: an UnboundMethod bound and called in one */
+int is_bind_name(const char *n);  /* bind: an UnboundMethod's Method bound to its argument */
 int is_kind_query(const char *n);     /* is_a? kind_of? instance_of? */
 int is_instance_of_query(const char *n);   /* instance_of? */
 int is_case_eq(const char *n);        /* === */
@@ -37,6 +38,7 @@ int is_inspect_name(const char *n);       /* inspect */
 int is_object_class_name(const char *n);   /* Object alone: the top level's constants */
 int is_object_root(const char *n);    /* Object Kernel BasicObject: the classes every object has */
 int is_send_family(const char *n);    /* send __send__ public_send */
+extern const char *const send_family_names[];   /* the names is_send_family answers, NULL-terminated */
 int is_public_send(const char *n);    /* public_send, which enforces visibility */
 extern const char *const dyn_ivar_set_names[]; /* send __send__ public_send instance_variable_set: may set an ivar by a name they are handed, NULL-terminated */
 int is_dyn_ivar_set_name(const char *n); /* a name in dyn_ivar_set_names */
@@ -226,6 +228,7 @@ int is_marshal_dump(const char *recv, const char *meth); /* Marshal.dump */
 int is_marshal_load(const char *recv, const char *meth); /* Marshal.load */
 int is_object_loader(const char *recv, const char *meth, int argc); /* Marshal.load/restore, YAML/Psych.load family, JSON.load, JSON.parse with options, ObjectSpace._id2ref */
 int is_method_bind_name(const char *n); /* bind bind_call */
+int is_source_location_name(const char *n); /* source_location */
 int is_timeout_call(const char *recv, const char *meth); /* Timeout.timeout(sec, klass) */
 int is_exception_ctor_name(const char *n); /* exception */
 int class_object_universal_method(const char *n); /* Class's public instance methods beyond Object's: new superclass ancestors attr ... */
@@ -358,6 +361,7 @@ int is_class_self_answer(const char *n); /* include extend prepend private_class
 int is_self_rebinding_call(const char *n); /* instance_/class_/module_ eval and exec, define_singleton_method */
 int is_block_self_call(const char *recv, const char *n); /* those, define_method, a class builder: the block's self is another object */
 int is_class_relatives_query(const char *n); /* ancestors superclass subclasses descendants included_modules */
+int is_ancestry_list_name(const char *n);     /* ancestors included_modules: the lists a class's mixins are in */
 int is_class_query(const char *n); /* class */
 int is_method_owner_query(const char *n); /* owner */
 int is_instance_method_name(const char *n); /* instance_method public_instance_method */
@@ -365,6 +369,7 @@ int is_public_method_lookup(const char *n); /* public_instance_method public_met
 int is_method_object_maker(const char *n); /* method public_method singleton_method instance_method public_instance_method */
 int is_bound_method_maker(const char *n);  /* method public_method: a Method of the receiver's own method */
 int is_super_method_name(const char *n);   /* super_method: the Method one step up its owner's chain */
+int is_unbind_name(const char *n);         /* unbind: the UnboundMethod of a Method */
 /* const_get const_source_location nesting attached_object each_object eval binding */
 int is_constant_or_object_reflection(const char *n);
 /* is_constant_or_object_reflection, constants, __const_get__ __const_defined__: a call that reaches a
@@ -564,6 +569,12 @@ int is_dir_blockless_iter(const char *n);  /* foreach each_child: an Enumerator 
 int is_kernel_module_name(const char *n);
 int is_frame_reading_function(const char *n);   /* __method__ __callee__ __dir__ binding block_given? caller caller_locations local_variables: Kernel functions that read the calling frame */
 int builtin_method_takes_keywords(const char *owner, const char *m);   /* CRuby's parameters of owner's instance method m (BAP) list a keyword or a keyword rest */
+int builtin_method_hands_keywords(const char *owner, const char *m);   /* ...or m is a send, which hands the method it names the keywords it was given */
+/* CRuby's parameters of owner's instance method m (BAP) are required ones and a rest alone: their counts (*rest 0 or 1);
+   0 where the facts have no row for it, or list an optional, a keyword or a block parameter. A rest may stand for
+   optionals of a method whose counts are bounded (`respond_to?(name, all = false)`): a super of it switches on the
+   count the run gives, and the builtin raises its own ArgumentError */
+int builtin_method_plain_params(const char *owner, const char *m, int *req, int *rest);
 int is_kernel_module_function(const char *n);
 /* ...and one that never consults self (not `binding`). */
 int kernel_function_ignores_self(const char *n);
@@ -663,6 +674,7 @@ int is_builtin_module_const_name(const char *n);
 int is_untabled_native_class_name(const char *n);
 
 int is_define_method_name(const char *n); /* define_method */
+extern const char EXTEND_NAME[];   /* "extend", the name a lookup of an object's mixin asks */
 extern const char DEFINE_METHOD_NAME[];   /* "define_method", the name a lookup of Module's definer asks */
 extern const char RT_BODY_METHOD_NAME[];  /* the class method a run-time site's block statements move to (cn_rt_body) */
 int is_define_singleton_method_name(const char *n); /* define_singleton_method */

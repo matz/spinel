@@ -1,0 +1,5 @@
+[NoMethodError, NoMethodError, NoMethodError]
+[:solo, NoMethodError]
+NoMethodError
+[2, [:mid, 2], [:mid, 2]]
+[:solo, 2]

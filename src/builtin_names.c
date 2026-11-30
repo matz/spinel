@@ -84,6 +84,8 @@ int is_method_invoke(const char *n) {
 }
 
 int is_bind_call(const char *n) { return n && sp_streq(n, "bind_call"); }
+/* bind: an UnboundMethod's Method bound to its argument */
+int is_bind_name(const char *n) { return n && sp_streq(n, "bind"); }
 
 int is_kind_query(const char *n) {
   return sp_streq(n, "is_a?") || sp_streq(n, "kind_of?") || sp_streq(n, "instance_of?");
@@ -136,6 +138,7 @@ int is_object_root(const char *n) {
 int is_send_family(const char *n) {
   return sp_streq(n, "send") || sp_streq(n, "__send__") || is_public_send(n);
 }
+const char *const send_family_names[] = { "send", "__send__", "public_send", NULL };
 int is_public_send(const char *n) {
   return sp_streq(n, "public_send");
 }
@@ -903,6 +906,10 @@ int is_block_self_call(const char *recv, const char *n) {
   return n && (is_self_rebinding_call(n) || is_define_method_name(n) || is_class_builder(recv, n));
 }
 
+int is_ancestry_list_name(const char *n) {
+  return n && (sp_streq(n, "ancestors") || sp_streq(n, "included_modules"));
+}
+
 int is_class_relatives_query(const char *n) {
   return sp_streq(n, "ancestors") || sp_streq(n, "superclass") || sp_streq(n, "subclasses") ||
          sp_streq(n, "descendants") || sp_streq(n, "included_modules");
@@ -925,6 +932,8 @@ const char METHOD_NAME[] = "method";
 int is_bound_method_maker(const char *n) { return n && (sp_streq(n, METHOD_NAME) || sp_streq(n, PUBLIC_METHOD_NAME)); }
 /* super_method: the Method of the same method one step up its owner's chain */
 int is_super_method_name(const char *n) { return n && sp_streq(n, "super_method"); }
+/* unbind: the UnboundMethod of a Method */
+int is_unbind_name(const char *n) { return n && sp_streq(n, "unbind"); }
 int is_method_object_maker(const char *n) {
   return n && (sp_streq(n, "method") || sp_streq(n, "public_method") || sp_streq(n, "singleton_method") ||
                sp_streq(n, "instance_method") || sp_streq(n, "public_instance_method"));
@@ -1060,7 +1069,10 @@ int is_object_loader(const char *recv, const char *meth, int argc) {
 
 /* UnboundMethod#bind and bind_call */
 int is_method_bind_name(const char *n) {
-  return n && (sp_streq(n, "bind") || is_bind_call(n));
+  return is_bind_name(n) || is_bind_call(n);
+}
+int is_source_location_name(const char *n) {
+  return n && sp_streq(n, "source_location");
 }
 
 /* Timeout.timeout(sec, klass): raises klass.new when the time runs out */
@@ -2964,6 +2976,7 @@ int is_class_name_name(const char *n) { return n && sp_streq(n, "name"); }
 
 int is_alias_method_name(const char *n) { return n && sp_streq(n, "alias_method"); }
 
+const char EXTEND_NAME[] = "extend";
 const char DEFINE_METHOD_NAME[] = "define_method";
 const char RT_BODY_METHOD_NAME[] = "__spinel_rt_body";
 int is_define_method_name(const char *n) {

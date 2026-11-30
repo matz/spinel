@@ -5123,7 +5123,7 @@ static int emit_recv_class_value(Compiler *c, int id, Buf *b, const NodeTable *n
     }
     case TY_ARGF: cn = "ARGF.class"; break;  /* ARGF's singleton class name (CRuby) */
     case TY_NIL: cn = "NilClass"; break;
-    case TY_METHOD: cn = method_expr_is_unbound(c, recv) ? "UnboundMethod" : "Method"; break;
+    case TY_METHOD: cn = method_expr_kind(c, recv) == MK_UNBOUND ? "UnboundMethod" : "Method"; break;
     case TY_MATCHDATA: cn = "MatchData"; break;
     case TY_REGEX: cn = "Regexp"; break;
     case TY_PROC: case TY_CURRY: cn = "Proc"; break;  /* a curried proc is a Proc (#2651) */

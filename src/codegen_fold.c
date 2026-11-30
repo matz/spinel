@@ -8807,6 +8807,15 @@ int rest_kwh_tail(Compiler *c, Scope *m, int kwh, int pos_argc) {
   return kwh;
 }
 
+/* Is m's parameter list the compiler's plumbing, a parameter other than the rest and the `**` unnamed or named
+   `__...`? Not the builtin's parameters the method behind a guard's copies takes (Scope.super_behind), which are its
+   callers' arguments (arity_unjudged). */
+static int params_synthesized(const Scope *m) {
+  for (int i = 0; i < m->nparams && !m->super_behind; i++)
+    if (i != m->rest_idx && i != m->kwrest_idx &&
+        (!m->pnames[i] || (m->pnames[i][0] == '_' && m->pnames[i][1] == '_'))) return 1;
+  return 0;
+}
 /* The arguments a *rest and its posts are laid out over: the positionals,
    and the keyword hash too when it binds as the last post, which in argv it
    follows at argv[pos_argc]. The rest stops npost_rest short of this and
@@ -8837,9 +8846,7 @@ int kwh_gathers(Compiler *c, Scope *m, int kwh, const int *argv, int pos_argc) {
     if (kwh_consumed_by_kwparam(c, m, kwh) ||
         !(spl || (m->rest_idx < 0 && kwh_arg_param(c, m, pos_argc) < 0))) return 0;
   }
-  for (int i = 0; i < m->nparams; i++)
-    if (i != m->rest_idx && i != m->kwrest_idx &&
-        (!m->pnames[i] || (m->pnames[i][0] == '_' && m->pnames[i][1] == '_'))) return 0;
+  if (params_synthesized(m)) return 0;
   return 1;
 }
 
@@ -11492,9 +11499,11 @@ static int bam_variadic_kernel(const Compiler *c, const Scope *m) {
    parameters are its call's arguments one for one: it forwards them to
    versions that all take the same count, so that count is judged here.
    Conditional dispatchers likewise expose real positional arguments; their
-   synthesized names do not exempt callers from the argument contract. */
+   synthesized names do not exempt callers from the argument contract, and
+   nor do those of the method behind a guard's copies (Scope.super_behind),
+   which takes the builtin's parameters as CRuby lists them. */
 static int arity_unjudged(Compiler *c, Scope *m) {
-  if (m->entry || arity_conditional_dispatch(c, m) || method_is_sym_proc(c, m)) return 0;
+  if (m->entry || m->super_behind || arity_conditional_dispatch(c, m) || method_is_sym_proc(c, m)) return 0;
   if (m->cs_synth) return 1;
   for (int i = arity_recv_slot(c, m); i < m->nparams; i++)
     if (m->pnames[i] && m->pnames[i][0] == '_' && m->pnames[i][1] == '_' &&
@@ -11803,7 +11812,7 @@ static int kwh_rides_gather(Compiler *c, Scope *m, int kwh, const int *argv, int
    posts, the requireds after a leading optional -- or a default reads an
    earlier parameter, and a `**` hash that may be no argument (kwh_gathers)
    always does. An inlined call has no in-place spread, so any splat gathers
-   there. Not for a synthesized parameter list, nor a keyword hash the gather
+   there. Not for a synthesized parameter list (params_synthesized), nor a keyword hash the gather
    cannot carry (kwh_rides_gather) and no keyword parameter takes. A rest or a
    `**kwrest` beside them no longer keeps the static layout: the gather
    funds a rest (emit_gathered_param), and a `**kwrest` binds by name. */
@@ -11811,9 +11820,7 @@ static int arg_layout_gathers(Compiler *c, Scope *m, const int *argv, int pos_ar
                               int inlined) {
   const NodeTable *nt = c->nt;
   if (!m || !argv || m->cs_synth) return 0;
-  for (int i = 0; i < m->nparams; i++)
-    if (i != m->rest_idx && i != m->kwrest_idx &&
-        (!m->pnames[i] || (m->pnames[i][0] == '_' && m->pnames[i][1] == '_'))) return 0;
+  if (params_synthesized(m)) return 0;
   if (kwh_gathers(c, m, kwh, argv, pos_argc)) return 1;
   int rides = kwh_rides_gather(c, m, kwh, argv, pos_argc);
   int lead = m->rest_idx >= 0 ? m->rest_idx : m->nparams;

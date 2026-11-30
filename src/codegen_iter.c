@@ -495,7 +495,17 @@ typedef struct {
      this class rather than the host method's */
   int cm_class, cm_self_id;
   int implicit_self;
+  /* a bare call the plan pins to a method of a class below self's (an entry's arm whose receiver its class test
+     proves: ver_end_mm_arms, ver_kern_mm_arm): self is bound to that class, recv_class */
+  int self_below;
 } InlineTarget;
+
+/* The class a bare call id in a method of class ecls binds self to where the plan pins it to mi, a method of a class
+   below ecls (cplan_pinned): that class; -1 for any other call */
+static int inline_self_below(Compiler *c, int id, int mi, int ecls) {
+  int k = mi >= 0 ? c->scopes[mi].class_id : -1;
+  return k >= 0 && ecls >= 0 && k != ecls && !c->classes[k].is_value_type && is_descendant(c, k, ecls) && cplan_pinned(c, id) ? k : -1;
+}
 
 /* a class method of a class (not a module, whose module_function twins
    are its instance methods too) */
@@ -510,7 +520,7 @@ static void emit_inline_receiver(Compiler *c, int mi, int recv, Buf *b) {
 
 static void inline_target_lookup(Compiler *c, int id, const char *name, int recv, InlineTarget *t) {
   const NodeTable *nt = c->nt;
-  t->mi = -1; t->recv_class = -1; t->cm_class = -1; t->cm_self_id = 0; t->implicit_self = 0;
+  t->mi = -1; t->recv_class = -1; t->cm_class = -1; t->cm_self_id = 0; t->implicit_self = 0; t->self_below = 0;
   if (recv < 0) {
     /* A bare call resolves to self first, as Ruby does and as the analyzer
        does (comp_self_call_mi): a top-level `def request` beside a class's
@@ -529,6 +539,7 @@ static void inline_target_lookup(Compiler *c, int id, const char *name, int recv
       if (t->mi < 0 && !cmethod_of_class(c, encl)) {
         t->mi = call_target(c, id, encl->class_id, name, 0, NULL);
         if (t->mi >= 0) t->implicit_self = 1;
+        if ((t->recv_class = inline_self_below(c, id, t->mi, encl->class_id)) >= 0) t->self_below = 1;
       }
     }
     else if (emit_self_class_body(c, id) >= 0) {
@@ -598,7 +609,7 @@ static void inline_target_lookup(Compiler *c, int id, const char *name, int recv
 static int inline_target_plan(Compiler *c, int id, const char *name, int recv, int narrow,
                               InlineTarget *t) {
   const NodeTable *nt = c->nt;
-  t->mi = -1; t->recv_class = -1; t->cm_class = -1; t->cm_self_id = 0; t->implicit_self = 0;
+  t->mi = -1; t->recv_class = -1; t->cm_class = -1; t->cm_self_id = 0; t->implicit_self = 0; t->self_below = 0;
   CallPlan p;
   if (recv < 0 && g_ie_class_id >= 0) {
     /* inside an instance_eval/exec splice self is the rebound receiver: its
@@ -637,6 +648,7 @@ static int inline_target_plan(Compiler *c, int id, const char *name, int recv, i
       if (rcls < 0) { t->mi = p.mi; return 1; }
       if (rcls == comp_core_class(c, CORE_OBJECT) && rcls != ecls) return 0;
       t->mi = p.mi; t->implicit_self = 1;
+      if ((t->recv_class = inline_self_below(c, id, p.mi, ecls)) >= 0) t->self_below = 1;
       return 1;
     }
     if (ecls >= 0 && encl->is_cmethod && p.via == UC_CMETH && p.owner_ci == ecls &&
@@ -699,7 +711,7 @@ static int inline_target_plan(Compiler *c, int id, const char *name, int recv, i
 
 static int inline_target_same(const InlineTarget *a, const InlineTarget *b) {
   return a->mi == b->mi && a->recv_class == b->recv_class && a->cm_class == b->cm_class &&
-         a->cm_self_id == b->cm_self_id && a->implicit_self == b->implicit_self;
+         a->cm_self_id == b->cm_self_id && a->implicit_self == b->implicit_self && a->self_below == b->self_below;
 }
 
 int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
@@ -1058,12 +1070,13 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
      on the way out. */
   const char *saved_recv_expr = g_inline_recv_expr;
   int saved_recv_cls = g_inline_recv_class;
-  if (recv >= 0 && recv_class >= 0) {
+  if ((recv >= 0 || it.self_below) && recv_class >= 0) {
     int self_is_val = c->classes[recv_class].is_value_type;
     int st = ++g_tmp;
     emit_indent(b, indent + 1);
     buf_printf(b, "sp_%s %s_t%d = ", c->classes[recv_class].c_name, self_is_val ? "" : "*", st);
-    emit_inline_receiver(c, mi, recv, b);
+    if (recv >= 0) emit_inline_receiver(c, mi, recv, b);
+    else buf_printf(b, "(sp_%s *)%s", c->classes[recv_class].c_name, g_self ? g_self : "self");   /* (self_below: the arm's test proves it) */
     g_inline_recv_expr = NULL; g_inline_recv_class = -1;
     buf_puts(b, ";");
     /* Root it: for the whole inlined body this temp is the only handle on the

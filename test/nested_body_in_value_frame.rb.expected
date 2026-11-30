@@ -1,0 +1,20 @@
+1
+"in body"
+[2, 1]
+"after body"
+1
+[1, 2]
+[0, NoMethodError]
+[[:pre, :k], :em, 5, 3]
+[0, NoMethodError]
+NoMethodError
+[:none, 0, 1]
+1
+1
+[0, NoMethodError]
+NoMethodError
+[1, 2]
+[0, 0, 2]
+[2, 0, 2]
+[0, 0]
+[5, 0]

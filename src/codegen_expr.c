@@ -4574,7 +4574,23 @@ static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, 
      received a block, else nil -- the same runtime question as block_given?.
      An inlined yielding scope statically has a block; a lowered scope tests
      its runtime __yblk__ parameter; any other scope has no block. */
-  if (!res && (nt_is_super_kind(vk))) {
+  if (!res && nt_is_super_kind(vk)) {
+    /* (a super through a guard entry: "super" under the test of each arm that finds a method, the plan's arms) */
+    int to[2 * (VER_MAX_ARMS + 1)], tests[4 * (VER_MAX_ARMS + 1)], n = cplan_super_defined_arms(c, v, to, tests);
+    if (n > 0) {
+      buf_puts(b, "(");
+      for (int i = 0; i < n; i++) {
+        const int *t = &tests[2 * i];
+        const char *ans = to[i] == CPLAN_ARM_NONE ? "NULL" : "SPL(\"super\")";
+        if (t[0] < 0 && t[1] < 0) { buf_puts(b, ans); n = -1; break; }
+        buf_puts(b, "(");
+        emit_arm_cells_test(c, t, b);
+        buf_printf(b, ") ? %s : ", ans);
+      }
+      if (n >= 0) buf_puts(b, "NULL");
+      buf_puts(b, ")");
+      return 1;
+    }
     int r = defined_super_reaches(c, v);
     if (r < 0) unsupported(c, id, "defined?(super) where the method super reaches is not known at compile time");
     buf_puts(b, r > 0 ? "SPL(\"super\")" : "NULL");

@@ -535,6 +535,10 @@ int bop_any_answers(const char *name);
    `included`, ...) whose version entry falls back to super, the core's
    no-op (ver_named_kind). */
 int bop_class_answers(const char *name, int argc, int has_block);
+/* Is a receiverless builtin row of `name` the compiler's own (BOPF_INTERNAL),
+   at any arity: a call the compiler writes, which the program neither writes
+   nor shadows? */
+int bop_kernel_internal(const char *name);
 /* Does a receiverless builtin row (BOP_KERNEL, not one of the compiler's own)
    answer `name` for a call of argc arguments and a block when has_block: a
    Kernel method the program's own def of the name stands in front of

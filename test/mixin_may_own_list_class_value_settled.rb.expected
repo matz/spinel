@@ -1,0 +1,6 @@
+[:a]
+true
+"A"
+[:a]
+"undefined method 'instance_methods' for nil"
+"undefined method 'public_instance_methods' for nil"

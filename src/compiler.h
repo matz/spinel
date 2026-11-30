@@ -638,11 +638,9 @@ typedef struct {
                                    still, where no super node is left */
   unsigned char mixin_plain_late;   /* a plain copy an include or prepend
                                        that may not run made where its
-                                       guard could not tell the copy's
-                                       readers or a brought module's
-                                       hidden copies apart
-                                       (mixin_presence_unguarded,
-                                       mixin_rebrought_behind): a later
+                                       guard could not tell a brought
+                                       module's hidden copies apart
+                                       (mixin_rebrought_behind): a later
                                        mixin's guard entry never runs it as
                                        the method behind, so that mixin
                                        makes plain copies too
@@ -1908,6 +1906,10 @@ typedef struct {
   /* per node, 1 once warn_unrouted_call has warned of it */
   unsigned char *unrouted_warned;
   int unrouted_warned_n;
+  /* the warnings warn_unrouted_call printed ("file:line: what"), so that a
+     call the compiler copies warns once for its source site */
+  char **unrouted_sites;
+  int unrouted_nsites;
   /* per local write node, once asked: the source lazy_alias_src_hoist
      answers for it, + 2 (1: none; 0: not asked yet) */
   int *lazy_hoist;
@@ -2097,6 +2099,17 @@ typedef struct {
      answers for self or hands the name on */
   unsigned char *scope_super_facts;
   int nscope_super_facts;
+  /* compute_reachable's runs past the send desugars (its typed runs): from the first, Scope.reachable counts the
+     methods a send reaches, as the sends are calls by then */
+  int reach_passes;
+  /* whether code the program may run names NameError or NoMethodError: 0 unasked, 1 no, 2 yes, as of reach pass
+     names_name_error_at (analyze_infer.c, an_program_names_name_error) */
+  unsigned char names_name_error;
+  int names_name_error_at;
+  /* a super into BasicObject#method_missing is rewritten into its error (mms_rewrite), which reads the reason the
+     call that ran the hook left (sp_exc_mm_why): the calls of a method_missing then set it, and each hook takes it at
+     its start (desugar_method_missing_why) */
+  unsigned char mm_why_read;
   /* ...by name: ver_ix chains the entries of one (class, side, name, parameter
      count) and ver_names one scope-holding entry of each name (ver_entries_index) */
   int *ver_ix, *ver_ix_next, *ver_names, *ver_names_next;
@@ -2135,6 +2148,10 @@ typedef struct {
      `to` their count and then they are, 0 for a scope not asked yet;
      dropped with ver_memo */
   struct GuardMemo { int *at, nat, *to, nto, cto; } guard_memo, pos_memo, posv_memo, pnext_memo;   /* (call_plan.c: a late layer's runs, pos_runs_front; its versions, pos_versions; the position behind it, pos_next; each dropped when the scope index's generation, a scope's shape edit, a class's shape or mixin record, or the copies made, posv_ns, change (posv_key), and the first and last when the entries are made) */
+  /* a mixin pass's cell writes, recorded together at its end, and the 0
+     seeds it puts ahead of a file's first statement, placed there together,
+     one rebuild of each statement list (analyze_scope.c, cell_writes_flush) */
+  struct CellWrites { int *w, n, cap, defer; struct CellSeed { int list, g; } *seed; int nseed, cseed; } cell_writes;
   unsigned scope_edit_gen;   /* (bumped by comp_touch_scope_shape: a scope's shape moved) */
   unsigned nscope_rewrites;  /* (bumped when a pass re-homes nodes already in the table: nscope changes, the node version does not) */
   struct PosKey { unsigned index, edit, shape, mixin, table; int nclasses; } posv_key;   /* (what the position memos were filled at, pos_memos_sync) */
@@ -3017,8 +3034,15 @@ void comp_cprep_chain_add(ClassInfo *ci, const char *from, const char *to);
    clones, and read back as the name the program wrote. */
 void comp_shadow_name(Compiler *c, int ci, const char *name, char *out, size_t size);
 void comp_scope_set_shadow(Compiler *c, int si, int kind, const char *user);
+/* Is a send, __send__ or public_send the method behind a guard's copies (Scope.super_behind) anywhere in the
+   program? */
+int comp_has_send_behind(const Compiler *c);
 void comp_scope_copy_shadow(Compiler *c, int dst, int src, const char *suffix);
 const char *comp_scope_user_name(const Scope *s);
+/* Does guarded copy s stand under the name the program wrote until the
+   entries are made (Scope.mixin_guarded)? Not a hidden include copy behind
+   the class's own def, which only that def's super reaches */
+static inline int comp_guard_named(const Scope *s) { return s->mixin_guarded && s->shadow != SHADOW_INC; }
 /* Scope s now carries a name it may not have carried (a rename, a shadow
    user name): the unfrozen lookups' index of scopes by name enters it
    under it (smx, compiler.c). Every write of a scope's name calls it. */

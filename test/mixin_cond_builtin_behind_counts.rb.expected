@@ -1,0 +1,17 @@
+[Array, true]
+[Array, false]
+[ArgumentError, "wrong number of arguments (given 2, expected 0..1)"]
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+true
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+Integer
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+:m
+:m
+[:x, 1, G]
+[:y, 2, G]
+[:x, 1, G]
+:x
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+NameError

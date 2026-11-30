@@ -2067,8 +2067,19 @@ const char *sp_str_format_polyarr(const char *fmt, sp_PolyArray *a) {
       if (c == '*') {
         /* dynamic width / precision: the next positional argument supplies the
            number (a negative width left-justifies, like printf) */
-        if (idx >= a->len) { free(buf); sp_raise_cls("ArgumentError", "too few arguments"); }
-        sp_RbVal wv = a->data[idx]; idx++;
+        /* `*N$` takes the Nth argument (1-based), as a numbered reference */
+        sp_int wpos = 0; const char *wq = p + 1;
+        while (wq < pend && *wq >= '0' && *wq <= '9' && wpos < 100000000) wpos = wpos * 10 + (*wq++ - '0');
+        sp_RbVal wv;
+        if (wpos > 0 && wq < pend && *wq == '$') {
+          if (wpos > a->len) { free(buf); sp_raise_cls("ArgumentError", "too few arguments"); }
+          wv = a->data[wpos - 1];
+          p = wq;   /* (at the `$`, which the p++ below steps past) */
+        }
+        else {
+          if (idx >= a->len) { free(buf); sp_raise_cls("ArgumentError", "too few arguments"); }
+          wv = a->data[idx]; idx++;
+        }
         if (wv.tag == SP_TAG_FLT && !(wv.v.f >= (sp_float)INTPTR_MIN && wv.v.f < -(sp_float)INTPTR_MIN)) {
           free(buf); sp_float_arg_check(wv.v.f);
         }

@@ -16609,7 +16609,7 @@ static sp_Enumerator *sp_enum_fresh_run(sp_Enumerator *e) {
   if (SP_UNLIKELY(e->live)) return sp_enum_walk_copy(e);
   sp_Enumerator *w = sp_enum_prepare_run(e);
   if (w == e) w = sp_Enumerator_dup(e);
-  w->fib = NULL; w->cursor = 0; w->peeked = FALSE; w->has_feed = FALSE;
+  w->fib = NULL; w->gen_finished = FALSE; w->cursor = 0; w->peeked = FALSE; w->has_feed = FALSE;
   w->walk_buf = NULL; w->walk_next = 0; w->walk_done = FALSE;
   return w;
 }

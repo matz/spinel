@@ -4367,6 +4367,7 @@ sp_Enumerator *sp_enum_fresh_direct_run(sp_Enumerator *source) {
   sp_Enumerator *walk = sp_Enumerator_dup(source);
   walk->gen_cap = run;
   walk->fib = NULL;
+  walk->gen_finished = FALSE;
   walk->peeked = FALSE;
   walk->has_feed = FALSE;
   walk->gen_result = sp_box_nil();
@@ -4752,15 +4753,21 @@ sp_RbVal sp_enum_gen_pull(sp_Enumerator *e) {SP_GC_ROOT(e); sp_gc_wb((void*)e);
     if (step == SP_ENUM_RUN_YIELD) return value;
     sp_raise_stop_iteration(step == SP_ENUM_RUN_RETURN ? value : sp_box_nil());
   }
-  if (!e->fib) {
+  if (e->gen_finished) sp_raise_stop_iteration(e->gen_result);
+  /* An exception leaves a dead fiber without a completed iteration. */
+  if (!e->fib || !sp_Fiber_alive(e->fib)) {
     e->fib = sp_Enumerator_new_fiber(e);
     sp_gc_wb(e);   /* creating the fiber can collect */
   }
-  if (!sp_Fiber_alive(e->fib)) sp_raise_stop_iteration(e->gen_result);
   sp_RbVal feed = e->has_feed ? e->feed : sp_box_nil();
   e->has_feed = FALSE; e->feed = sp_box_nil();   /* consumed by this resume */
   sp_RbVal v = sp_Fiber_resume(e->fib, feed);
-  if (!sp_Fiber_alive(e->fib)) { e->gen_result = v; sp_gc_wb((void*)e); sp_raise_stop_iteration(v); }
+  if (!sp_Fiber_alive(e->fib)) {
+    e->gen_finished = TRUE;
+    e->gen_result = v;
+    sp_gc_wb(e);
+    sp_raise_stop_iteration(v);
+  }
   return v;
 }
 static void sp_enum_bsearch_advance(sp_Enumerator *e) {
@@ -4841,7 +4848,7 @@ sp_PolyArray *sp_Enumerator_peek_values(sp_Enumerator *e) {SP_GC_ROOT(e); return
 sp_Enumerator *sp_Enumerator_rewind(sp_Enumerator *e) { sp_gc_wb((void*)e);
   if (!e) return NULL;
   if (e->gen == sp_io_codepoint_gen) sp_io_codepoint_rewind(e);
-  if (e->gen) { e->fib = NULL; e->peeked = FALSE; e->gen_result = sp_box_nil(); }
+  if (e->gen) { e->fib = NULL; e->gen_finished = FALSE; e->peeked = FALSE; e->gen_result = sp_box_nil(); }
   else { e->cursor = 0; if (SP_UNLIKELY(e->live)) sp_enum_live_rewind(e); }
   if (e->is_bsearch) { e->bsearch_lo = 0; e->bsearch_hi = e->items ? e->items->len - 1 : -1; e->bsearch_mid = -1; e->bsearch_waiting = FALSE; e->bsearch_result = sp_box_nil(); e->peeked = FALSE; }
   e->feed = sp_box_nil(); e->has_feed = FALSE;

@@ -39,6 +39,7 @@ typedef struct {
   void (*gen)(sp_Fiber *);                /* generator body (fiber mode, gen != NULL) */
   void *gen_cap;                          /* captures, passed via fiber user_data */
   sp_Fiber *fib;                          /* current generator fiber (lazy) */
+  sp_bool gen_finished;                   /* the external run returned normally */
   sp_bool peeked; sp_RbVal peek_val;     /* #peek lookahead cache */
   sp_RbVal size;                          /* #size for a generator: a value, a
                                              callable (Proc), or nil. Unused by

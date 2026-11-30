@@ -18924,9 +18924,15 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
       buf_puts(b, "; ");
       emit_ctype(c, at, b); buf_printf(b, " _t%d = ", tval);
       if (oel) masgn_conv(c, id, TY_POLY, vt, val, b);
-      else if (at == TY_POLY && !(val && vt == TY_POLY)) buf_puts(b, val && vt == TY_UNKNOWN ? val : "sp_box_nil()");
+      else if (at == TY_POLY && !(val && vt == TY_POLY)) {
+        /* (a nil value's own side effects run, before the precheck can raise) */
+        if (val && vt == TY_UNKNOWN) buf_puts(b, val);
+        else if (val) buf_printf(b, "((void)(%s), sp_box_nil())", val);
+        else buf_puts(b, "sp_box_nil()");
+      }
       else buf_puts(b, val);
-      buf_puts(b, "; switch ("); emit_obj_switch_key(c, tv, b); buf_puts(b, ") {");
+      buf_puts(b, "; "); emit_poly_vis_precheck(c, tgt, tv, b);
+      buf_puts(b, "switch ("); emit_obj_switch_key(c, tv, b); buf_puts(b, ") {");
       char src[32]; snprintf(src, sizeof src, "_t%d", tval);
       char objp[32]; snprintf(objp, sizeof objp, "_t%d.v.p", tv);
       int back = -1, fresh = val && masgn_el_fresh_array(c, id, tgt, at, &back);
@@ -21500,7 +21506,12 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
             emit_indent(b, indent);
             buf_printf(b, "{ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b); buf_puts(b, "; ");
             if (nil_rhs) {
-              buf_printf(b, "sp_RbVal _t%d = sp_box_nil();", tval);
+              /* (a nil value's own side effects run, before the precheck can raise) */
+              buf_printf(b, "sp_RbVal _t%d = ", tval);
+              if (nt_kind(nt, argv[0]) != NK_NilNode) {
+                buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), sp_box_nil());");
+              }
+              else buf_puts(b, "sp_box_nil();");
             }
             else if (unk_rhs) {
               buf_printf(b, "sp_RbVal _t%d = ", tval); emit_boxed(c, argv[0], b); buf_puts(b, ";");
@@ -21528,7 +21539,8 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
                switching on the field alone let a nil receiver take class 0's
                arm and write through its NULL pointer (#4048). Ask the tag,
                as every other cls_id dispatch does. */
-            buf_puts(b, " switch ("); emit_obj_switch_key(c, tv, b); buf_puts(b, ") {");
+            buf_puts(b, " "); emit_poly_vis_precheck(c, id, tv, b);
+            buf_puts(b, "switch ("); emit_obj_switch_key(c, tv, b); buf_puts(b, ") {");
             char src[32]; snprintf(src, sizeof src, "_t%d", tval);
             char objp[32]; snprintf(objp, sizeof objp, "_t%d.v.p", tv);
             emit_boxed_writer_arms(c, base, nm, objp, src, at_eff, argv[0], tv, tval, 0, 0, -1, b);

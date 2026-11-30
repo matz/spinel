@@ -1,0 +1,46 @@
+public_send Conn NoMethodError: private method 'request=' called for an instance of Conn
+argument
+assign Conn NoMethodError: private method 'request=' called for an instance of Conn
+value
+masgn Conn NoMethodError: private method 'request=' called for an instance of Conn
+value Conn NoMethodError: private method 'request=' called for an instance of Conn
+public_send Other set
+argument
+assign Other set
+value
+masgn Other set
+10
+value Other set
+public_send Open set
+argument
+assign Open set
+value
+masgn Open set
+10
+value Open set
+public_send List NoMethodError: private method 'request=' called for an instance of List
+argument
+assign List NoMethodError: private method 'request=' called for an instance of List
+value
+masgn List NoMethodError: private method 'request=' called for an instance of List
+value List NoMethodError: private method 'request=' called for an instance of List
+public_send Table NoMethodError: private method 'request=' called for an instance of Table
+argument
+assign Table NoMethodError: private method 'request=' called for an instance of Table
+value
+masgn Table NoMethodError: private method 'request=' called for an instance of Table
+value Table NoMethodError: private method 'request=' called for an instance of Table
+nil argument
+assign nil Conn NoMethodError: private method 'request=' called for an instance of Conn
+nil value
+masgn nil Conn NoMethodError: private method 'request=' called for an instance of Conn
+nil argument
+assign nil Other set
+nil value
+masgn nil Other set
+redeclared Child set
+6
+redeclared value Child set
+redeclared Other set
+6
+redeclared value Other set

@@ -25316,6 +25316,12 @@ static void emit_object_reopen_vis_precheck(Compiler *c, int id, int tv, const c
   emit_vis_raise_boxed(vis, vnm, tv, b);
   buf_puts(b, "; } } ");
 }
+/* the boxed value _t<tv> is an instance of class k: an Array, Hash, String
+   or Time subclass instance is boxed as its builtin (#7449) */
+static void vis_precheck_key(Compiler *c, int k, int tv, Buf *b) {
+  if (c->classes[k].ary_root > 0) buf_printf(b, "sp_bsub_cls_of(_t%d) == %d", tv, k);
+  else buf_printf(b, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d", tv, tv, k);
+}
 void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b) {
   const NodeTable *nt = c->nt;
   int vrecv = nt_ref(nt, id, "receiver");
@@ -25354,10 +25360,13 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b) {
         if (hit) { undeffed = 1; break; }
         for (int j = 0; j < uc->naliases && !hit; j++) hit = sp_streq(uc->alias_new[j], vnm);
         if (hit || comp_is_reader(uc, vnm) || call_target(c, id, u, vnm, CT_OWN, NULL) >= 0) break;
+        /* (a generated writer declared again below the `undef` is defined) */
+        char ub[256];
+        if (name_is_plain_setter(vnm) && setter_base_name(vnm, ub, sizeof ub) && comp_is_writer(uc, ub)) break;
       }
       if (undeffed) {
-        buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) { sp_exc_stage_recv(_t%d); "
-                      "sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); } ", tv, tv, k, tv, vnm, tv);
+        buf_puts(b, "if ("); vis_precheck_key(c, k, tv, b);
+        buf_printf(b, ") { sp_exc_stage_recv(_t%d); sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); } ", tv, vnm, tv);
         continue;
       }
     }
@@ -25370,8 +25379,8 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b) {
     {
       char head[200]; snprintf(head, sizeof head, "%s method '%s' called for an instance of ",
                                vis == SP_VIS_PRIVATE ? "private" : "protected", vnm);
-      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) { sp_exc_stage_recv(_t%d); sp_raise_cls(\"NoMethodError\", ",
-                 tv, tv, k, tv);
+      buf_puts(b, "if ("); vis_precheck_key(c, k, tv, b);
+      buf_printf(b, ") { sp_exc_stage_recv(_t%d); sp_raise_cls(\"NoMethodError\", ", tv);
       char tvp[32]; snprintf(tvp, sizeof tvp, "_t%d.v.p", tv);
       if (!anon_class_text(c, k, tvp, head, b)) buf_printf(b, "(&(\"\\xff\" \"%s%s\")[1])", head, vrn);
       buf_puts(b, "); } ");

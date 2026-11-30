@@ -1351,10 +1351,10 @@ static int cf_kernel_conversion(const char *nm) {
 static int cf_class_test_arg(CF *f, int v) {
   const NodeTable *nt = f->nt;
   int p = f->par[v];
-  if (p >= 0 && nt_type(nt, p) && sp_streq(nt_type(nt, p), "ArgumentsNode")) p = f->par[p];
+  if (p >= 0 && nt_kind(nt, p) == NK_ArgumentsNode) p = f->par[p];
   if (p < 0) return 0;
   NodeKind pk = nt_kind(nt, p);
-  if (pk == NK_RescueNode || (nt_type(nt, p) && sp_streq(nt_type(nt, p), "WhenNode"))) return 1;
+  if (pk == NK_RescueNode || pk == NK_WhenNode) return 1;
   if (pk != NK_CallNode) return 0;
   const char *cn = nt_str(nt, p, "name");
   if (!cn) return 0;

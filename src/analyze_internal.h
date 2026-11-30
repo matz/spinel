@@ -1413,8 +1413,6 @@ typedef struct YvtIndex YvtIndex;
    asks these instead. */
 int an_scopes_named_first(Compiler *c, const char *nm);
 int an_scopes_named_next(Compiler *c, const char *nm, int s);
-int a_is_local_node(const char *ty);
-int a_is_write_node(const char *ty);
 void a_mark_subtree(Compiler *c, int id, char *inproc);
 void a_collect_used(Compiler *c, int id, ANameSet *out);
 int a_proc_params_node(Compiler *c, int create);

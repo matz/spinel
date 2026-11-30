@@ -1,0 +1,41 @@
+[{"json_class":"Range","a":[1,3,false]},{"json_class":"Range","a":[1,2,true]},{"json_class":"Symbol","s":"sym"},{"json_class":"Regexp","o":1,"s":"ab+c"},{"json_class":"Time","s":1700000000,"n":5000},{"json_class":"Pt","v":[1,2]},{"json_class":"RuntimeError","m":"boom","b":null},{"json_class":"Rational","n":3,"d":4},{"json_class":"Complex","r":1,"i":2},{"json_class":"Set","a":[1,2]},{"json_class":"Date","y":2024,"m":2,"d":29,"sg":2299161.0}]
+[
+  {
+    "json_class": "Range",
+    "a": [
+      1,
+      3,
+      false
+    ]
+  },
+  {
+    "json_class": "Range",
+    "a": [
+      1,
+      2,
+      true
+    ]
+  },
+  {
+    "json_class": "Symbol",
+    "s": "sym"
+  },
+  {
+    "json_class": "Regexp",
+    "o": 1,
+    "s": "ab+c"
+  }
+]
+{"json_class":"Range","a":[1,3,false]} {"json_class":"Range","a":[1,2,true]} {"json_class":"Symbol","s":"sym"} {"json_class":"Regexp","o":1,"s":"ab+c"} {"json_class":"Time","s":1700000000,"n":5000} {"json_class":"Pt","v":[1,2]} {"json_class":"RuntimeError","m":"boom","b":null} {"json_class":"Rational","n":3,"d":4} {"json_class":"Complex","r":1,"i":2} {"json_class":"Set","a":[1,2]} {"json_class":"Date","y":2024,"m":2,"d":29,"sg":2299161.0}
+Range: 1..3
+Range: 1...2
+Symbol: :sym
+Regexp: /ab+c/i
+Time: 2023-11-14 23:13:20.000005 +0100
+Pt: #<struct Pt x=1, y=2>
+Rational: (3/4)
+Complex: (1+2i)
+Set: Set[1, 2]
+Date: #<Date: 2024-02-29 ((2460370j,0s,0n),+0s,2299161j)>
+RuntimeError: boom
+{"json_class" => "Range", "a" => [1, 3, false]}

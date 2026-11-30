@@ -256,12 +256,45 @@ module JSON
       return v unless v.is_a?(@object_class || Hash)
       path = v[JSON.create_id]
       return v unless path
+      ex = __core_exception(path, v)
+      return ex if ex
       klass = begin
         Object.const_get(path)
       rescue NameError => e
         raise ArgumentError, "can't get const #{path}: #{e}"
       end
-      klass.respond_to?(:json_create) ? klass.json_create(v) : v
+      return klass.json_create(v) if klass.respond_to?(:json_create)
+      # json/add/struct's Struct.json_create, which a class Struct.new
+      # makes does not inherit in spinel: the same `new(*v)` by its class
+      if klass < Struct && Struct.respond_to?(:json_create)
+        return klass.new(*v["v"])
+      end
+      v
+    end
+
+    # json/add/exception for a core exception class: spinel's core classes
+    # are not in Object.const_get's table, so the names json/add/exception
+    # would find are looked up here (Exception.json_create's own steps).
+    def __core_exception(path, v)
+      return nil unless Exception.respond_to?(:json_create)
+      e = case path
+          when "Exception" then Exception.new(v["m"])
+          when "StandardError" then StandardError.new(v["m"])
+          when "RuntimeError" then RuntimeError.new(v["m"])
+          when "ArgumentError" then ArgumentError.new(v["m"])
+          when "TypeError" then TypeError.new(v["m"])
+          when "NameError" then NameError.new(v["m"])
+          when "NoMethodError" then NoMethodError.new(v["m"])
+          when "KeyError" then KeyError.new(v["m"])
+          when "IndexError" then IndexError.new(v["m"])
+          when "RangeError" then RangeError.new(v["m"])
+          when "ZeroDivisionError" then ZeroDivisionError.new(v["m"])
+          when "IOError" then IOError.new(v["m"])
+          when "NotImplementedError" then NotImplementedError.new(v["m"])
+          end
+      return nil unless e
+      e.set_backtrace(v["b"]) if v["b"]
+      e
     end
   end
 
@@ -286,10 +319,11 @@ module JSON
 
   PRETTY_OPTIONS = { indent: "  ", space: " ", object_nl: "\n", array_nl: "\n" }.freeze # :nodoc:
 
+  # Always the State walk: it lays out a program's own #to_json the way
+  # json does, where the C pretty printer re-reads it (and misses some).
   def self.pretty_generate(obj, opts = nil)
-    return __pretty_generate(obj) if opts.nil?
     state = State.new(PRETTY_OPTIONS)
-    state.configure(opts)
+    state.configure(opts) if opts
     state.generate(obj, nil)
   end
 
@@ -299,7 +333,7 @@ module JSON
   def self.__to_json(obj, state = nil)
     # a program object's own #to_json takes the argument as it was given
     unless obj.instance_of?(Hash) || obj.instance_of?(Array) || obj.instance_of?(String) || obj.is_a?(Integer) ||
-           obj.is_a?(Float) || obj.nil? || obj == true || obj == false || obj.is_a?(Symbol)
+           obj.is_a?(Float) || obj.nil? || obj == true || obj == false || obj.is_a?(Symbol) || obj.is_a?(Regexp)
       return obj.to_json(state).to_s if obj.respond_to?(:to_json)
     end
     st = State.from_state(state)
@@ -457,7 +491,17 @@ module JSON
       elsif obj == false
         out << "false"
       elsif obj.is_a?(Symbol)
-        out << JSON.__escape(obj.to_s, __esc)
+        # json/add/symbol writes {"json_class":"Symbol",...} unless strict
+        if !@strict && obj.respond_to?(:as_json)
+          __emit(obj.as_json, out)
+        else
+          out << JSON.__escape(obj.to_s, __esc)
+        end
+      elsif obj.is_a?(Regexp) && obj.respond_to?(:as_json)
+        # json/add/regexp's to_json is as_json.to_json(state); a reopened
+        # Regexp's #to_json called on a known Regexp is the compiler's
+        # builtin, which drops the State, so its as_json is walked here
+        __emit(obj.as_json, out)
       else
         __object(obj, out)
       end

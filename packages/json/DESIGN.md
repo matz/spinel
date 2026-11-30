@@ -134,9 +134,46 @@ continues the walk. The pass skips `packages/json/json.rb` itself, where
 `obj.to_json(self)` must stay the real call to the program's own method.
 `x.to_json` with no argument is not rewritten and keeps the C path.
 
-## What is deliberately not supported
+## json/add
 
-TODO: fill in from the measured run (see "Status").
+The gem's `lib/json/add/*.rb` files are copied into `json/add/` as they are.
+Where spinel can't compile a line as written, the line is changed and marked
+`# spinel:`:
+
+- **range, regexp:** `Range.new(...)` / `Regexp.new(...)` are named
+  explicitly, because a bare `new` (or a splat into a core class's `new`)
+  inside a reopened core class isn't reached.
+- **symbol:** there's no `super` into the core `Symbol#to_json`. Under a
+  strict State the name is written directly.
+
+Spinel has a few gaps that json.rb and the compiler work around:
+
+- `Struct.json_create` isn't inherited by a `Struct.new` class. `Loader`
+  calls `klass.new(*v["v"])` for a Struct subclass itself.
+- Core exception classes are missing from `Object.const_get`'s table.
+  `Loader#__core_exception` maps the common names.
+- Reopened Regexp methods are guarded methods of Object, and a reopened
+  Exception's values carry builtin class ids. The C walk's `to_json` hook
+  (`emit_obj_to_json_dispatch` in `src/codegen.c`) has an arm for each.
+- `to_json` on a value the compiler knows is a Regexp or a Symbol is the
+  compiler's builtin, which drops the State. `State#__emit` walks their
+  `as_json`, which is all their `to_json` does.
+- `pretty_generate` always uses the State walk, because the C pretty printer
+  re-reads a program's `to_json` output and misses some of it.
+
+## Known gaps and decisions
+
+| item | status |
+|---|---|
+| `decimal_class:` other than Float (e.g. BigDecimal) | **todo**: raises ArgumentError by name. The C parser needs to hand over the number's original text. |
+| `json/add/*` (core additions) | **done**, except two: the gem's files ship in `json/add/` (see below). |
+| `json/add/bigdecimal` | **open**: compiling bigdecimal together with json takes over 5 minutes (the same slowdown makes two ruby/json tests time out). |
+| `json/add/ostruct` | **left out**: it reopens OpenStruct, which spinel's built-in OpenStruct doesn't allow. |
+| `freeze: true` | **kept as is**: accepted and ignored. |
+| non-UTF-8 input (UTF-16/32) | **deferred**: spinel's `String#encode` knows UTF-8, ASCII-8BIT and US-ASCII only. |
+| `JSON::GenericObject`, OpenStruct subclasses | **left out**: spinel's OpenStruct is built in and can't be subclassed. |
+| speed of the options walk (Ruby compiled to C) | **to measure** once the feature set is close to parity. |
+| `Object#extend`, anonymous `Class.new` fixtures | **never**: refused by spinel by design. |
 
 ## Status
 

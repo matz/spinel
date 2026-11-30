@@ -21353,6 +21353,7 @@ static void scan_mark_subtree(const NodeTable *nt, int root, unsigned char *m, i
 /* ...nor do the arguments of the FFI and native-binding directives, which
    the analysis reads and no code evaluates (`ffi_func :f, [:int], :int`),
    nor the array and keyword hash of a raise built out of line. */
+int an_user_method_kinds(Compiler *c, const char *name);
 static unsigned char *scan_dsl_arg_nodes(Compiler *c) {
   const NodeTable *nt = c->nt;
   unsigned char *m = NULL;
@@ -21371,7 +21372,9 @@ static unsigned char *scan_dsl_arg_nodes(Compiler *c) {
     if (!nm) continue;
     int hit = strncmp(nm, "ffi_", 4) == 0 || strncmp(nm, "native_", 7) == 0;
     for (int k = 0; dsl[k] && !hit; k++) hit = sp_streq(nm, dsl[k]);
-    if (!hit) continue;
+    /* a method the program defines under such a name evaluates its arguments
+       (`def ffi_sink(x) = 0; ffi_sink(puts(:token))`): no directive */
+    if (!hit || an_user_method_kinds(c, nm)) continue;
     if (!m) { m = (unsigned char *)calloc((size_t)nt->count + 1, 1); if (!m) return NULL; }
     scan_mark_subtree(nt, nt_ref(nt, id, "arguments"), m, 0);
   }
@@ -21731,7 +21734,14 @@ static void scan_prologue_features(Compiler *c) {
      poly-carrying containers count. Conservative: a flag set just means the
      helper is emitted; `puts "hello"` sets neither. */
   g_emit_sym_rt = g_uses_symbols;
-  g_emit_class_names = (c->nclasses > 0) || g_needs_class_machinery;
+  /* A class or module counts when a value of it can exist or it keeps
+     state; a namespace (`module M` holding ffi_func bindings) is named by
+     nothing that renders. A class used as a value still shows up below as a
+     Class-typed slot (has_class). */
+  g_emit_class_names = g_needs_class_machinery;
+  for (int k = 0; k < c->nclasses && !g_emit_class_names; k++)
+    if (c->classes[k].instantiated || c->classes[k].nivars > 0 || c->classes[k].civars > 0)
+      g_emit_class_names = 1;
   g_emit_obj_dispatch = program_has_obj_arm(c);
   {
     int polyish = 0, has_class = 0;

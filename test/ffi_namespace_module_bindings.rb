@@ -1,3 +1,4 @@
+# spinel: not-cruby -- ffi_func and ffi_source are spinel directives CRuby does not have
 # ffi_func bindings inside a module used only as a namespace, called through
 # the module constant: the directives' Symbols and argument-type Arrays, and
 # the constant itself, are no values of the program, so it needs no

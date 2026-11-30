@@ -12212,6 +12212,7 @@ static TyKind infer_super(Compiler *c, int id) {
   if (s->class_id < 0 || !s->name) return TY_UNKNOWN;
   MethodLookup ml = { .def_class = -1 };
   int mi = cplan_super_target(c, id, s, &ml);
+  if (mi >= 0) IMEMO_DEP_SCOPE(mi);   /* (the method found is what the answer reads next) */
   const Scope *st = comp_super_site(c, s);
   if (mi < 0) return comp_super_shadow(c, st) ? TY_UNKNOWN : super_builtin_type(c, id, s, comp_super_name(c, ml.from, st));
   /* (a yielding shadow is spliced as a parent is) */

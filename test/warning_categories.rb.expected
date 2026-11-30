@@ -1,0 +1,4 @@
+[:deprecated, :experimental, :performance, :strict_unused_block]
+true
+Known categories: deprecated, experimental, performance, strict_unused_block
+4

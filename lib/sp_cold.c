@@ -8260,6 +8260,10 @@ sp_bool sp_warning_enabled(const char *cat) {
   int i = sp_warning_cat_idx(cat);
   return i < 0 ? 1 : sp_warn_flags[i];
 }
+/* Warning.categories: the category name at index i, NULL past the end */
+const char *sp_warning_category(int i) {
+  return i >= 0 && i < (int)(sizeof sp_warn_cats / sizeof *sp_warn_cats) ? sp_warn_cats[i] : NULL;
+}
 /* Warning.warn: the message as-is (no newline appended), to stderr. */
 void sp_warning_warn(const char *msg) {
   if (msg) fputs(msg, stderr);

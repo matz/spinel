@@ -400,9 +400,10 @@ static int cplan_call_enforces_vis(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int recv = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
   if (recv < 0) return 0;
-  return nt_str(nt, id, "vis_enforce") ||
-         !(nt_ignore_visibility(nt, id) || nt_str(nt, id, "send_blind") || nt_int(nt, id, "dyn_arm", 0) ||
-           nt_kind(nt, recv) == NK_SelfNode || nt_int(nt, id, "self_call", 0));
+  unsigned char cf = nt->nodes[id].cflags;
+  if (cf & NT_CF_VIS_ENFORCE) return 1;
+  return !(cf & (NT_CF_IGNORE_VIS | NT_CF_SEND_BLIND | NT_CF_DYN_ARM | NT_CF_SELF_CALL)) &&
+         nt_kind(nt, recv) != NK_SelfNode;
 }
 static int object_protected_open(Compiler *c, int id);
 /* The flags an enforcing call id asks with (CT_PUBLIC, and CT_PROTECTED where
@@ -410,8 +411,9 @@ static int object_protected_open(Compiler *c, int id);
    nothing */
 static unsigned ct_enforce_flags(Compiler *c, int id) {
   if (!cplan_call_enforces_vis(c, id)) return 0;
+  if (c->nt->nodes[id].cflags & NT_CF_VIS_ENFORCE) return CT_PUBLIC | CT_PROTECTED;
   const char *nm = nt_str(c->nt, id, "name");
-  return CT_PUBLIC | (nt_str(c->nt, id, "vis_enforce") || (nm && is_public_send(nm)) || !object_protected_open(c, id) ? CT_PROTECTED : 0);
+  return CT_PUBLIC | ((nm && is_public_send(nm)) || !object_protected_open(c, id) ? CT_PROTECTED : 0);
 }
 /* See call_plan.h. A call with a block binds no entry (a yielding method is
    called through the proc form of one version), so it asks with none. */

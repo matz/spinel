@@ -3202,6 +3202,7 @@ int builtin_arity_admits(const char *cls, const char *name, int argc);
 void warn_unrouted_call(Compiler *c, int id, const char *what);   /* codegen_util.c */
 int emitted_nomethod_token(const char *txt); /* codegen.c */
 int emitted_no_method(const char *txt);      /* codegen.c */
+int comp_has_anon_struct_class(Compiler *c);   /* codegen_call_method.c */
 int order_operand_inert(Compiler *c, int call, int op, int is_recv);   /* codegen_stmt.c */
 /* ...and the count it expects when it does not (NULL when it admits it) */
 const char *builtin_arity_expected(const char *cls, const char *name, int with_block, int argc,

@@ -579,6 +579,22 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     /* a non-integer operand raises TypeError, as CRuby (#2421) -- except that
        the SHIFT operators accept a Float count and truncate it via to_int
        (`10 << 2.9` is 40); the bitwise &/|/^ still reject a Float. */
+    /* &, | and ^ with a program object (its #coerce answers the pair), a
+       Rational or a Complex (CRuby's TypeError), or a boxed operand that may
+       be one: the boxed operator, which asks the coercion as every other
+       Integer operator does */
+    if (is_bit_op(name) && (ty_is_object(at0) || at0 == TY_RATIONAL || at0 == TY_COMPLEX ||
+                            (a0r.kind == RK_BOXED && at0 == TY_POLY))) {
+      Buf ob; memset(&ob, 0, sizeof ob);
+      buf_puts(&ob, "sp_poly_bitop(");
+      emit_boxed(c, recv, &ob); buf_puts(&ob, ", ");
+      emit_boxed(c, argv[0], &ob);
+      buf_printf(&ob, ", %d)", name[0] == '&' ? 0 : name[0] == '|' ? 1 : 2);
+      if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, ob.p);
+      else emit_unbox_text(c, comp_ntype(c, id), ob.p, b);
+      free(ob.p);
+      return 1;
+    }
     if (emit_int_operand_fail(c, id, recv, argv[0], is_shift, b)) return 1;
     /* &, | and ^ with a Bignum operand promote (#2422). `&` too: a negative
        receiver is sign-extended forever, so `-1 & 0xFFFFFFFFFFFFFFFF` is that

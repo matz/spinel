@@ -7475,6 +7475,10 @@ static sp_RbVal sp_poly_binop_apply(const char *op, sp_RbVal a, sp_RbVal b) {
       case '%': return sp_poly_mod(a, b);
       case '<': return sp_box_bool(sp_poly_lt(a, b));
       case '>': return sp_box_bool(sp_poly_gt(a, b));
+      /* Integer's bitwise operators coerce too (rb_num_coerce_bit) */
+      case '&': return sp_poly_bitop(a, b, 0);
+      case '|': return sp_poly_bitop(a, b, 1);
+      case '^': return sp_poly_bitop(a, b, 2);
       default: break;
     }
   }

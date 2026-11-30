@@ -1720,13 +1720,14 @@ int is_cmp_op(const char *op) {
   return str_in(op, set);
 }
 /* The numeric operations CRuby routes through #coerce: the arithmetic
-   operators, the ordered comparisons and `<=>`, and the named division family.
+   operators, Integer's bitwise &, | and ^, the ordered comparisons and
+   `<=>`, and the named division family.
    `==` is deliberately absent -- Numeric#== answers false for an operand it
    cannot coerce rather than asking, so routing it here would turn a plain
    false into the coerced comparison. */
 int is_numeric_coerce_op(const char *op) {
   static const char *const set[] = {
-    "+", "-", "*", "/", "%", "**",
+    "+", "-", "*", "/", "%", "**", "&", "|", "^",
     "<", ">", "<=", ">=", "<=>",
     "div", "modulo", "remainder", "quo", "fdiv", "divmod", NULL};
   return str_in(op, set);

@@ -5570,11 +5570,47 @@ static int untyped_boxed_call(Compiler *c, int node) {
 }
 
 /* And/or, a rescue modifier and a begin block in value position (emit_expr_node's arms, in their order) */
+/* Classify a rescue-modifier expression `e` against target slot `rt` (`id` is
+   the enclosing RescueModifierNode): sets *e_nil_out and *hdem_out, and
+   returns 1 when `e` diverges and must be emitted for effect alone. */
+static int rescue_mod_expr_diverges(Compiler *c, int id, int e, TyKind rt, Repr er,
+                                    int *e_nil_out, int *hdem_out) {
+  const NodeTable *nt = c->nt;
+  TyKind et = er.as_ty;
+  int one, e_yields = 0, e_nil = 0, e_val = e;
+  switch (vp_one(nt, e, VPS_NONE | VP_PARENS_ONLY, &one)) {
+  case VP1_NODE:
+    e_yields = is_yield_or_blk_param_call(c, one);
+    e_nil = nt_kind(nt, one) == NK_NilNode;
+    e_val = one;
+    break;
+  case VP1_NIL: e_nil = 1; break;
+  case VP1_MANY: break;
+  }
+  int e_diverges = (er.untyped || et == TY_VOID || (et == TY_NIL && rt != TY_POLY && e_yields)) &&
+                   !an_empty_container_kind(c, e);
+  int hdem = rt == TY_STRBUF && repr_of(c, id).demand;
+  if (!e_diverges && e >= 0 && rt != TY_POLY && et != rt && !(hdem && et == TY_STRING) &&
+      !ty_is_numeric(rt) && nt_kind(nt, e_val) == NK_CallNode)
+    e_diverges = 1;
+  *e_nil_out = e_nil;
+  *hdem_out = hdem;
+  return e_diverges;
+}
+
+static void emit_rescue_mod_expr_val(Compiler *c, int e, TyKind rt, Repr er, int res_o,
+                                     int hdem, int e_nil, Buf *b) {
+  if (rt == TY_POLY && er.kind != RK_BOXED) emit_boxed(c, e, b);
+  else if (res_o) emit_oint_expr(c, e, rt, b);
+  else if (hdem) emit_strbuf_handle_of(c, e, b);
+  else if (er.as_ty == TY_NIL && e_nil && nil_value(rt)) emit_ternary_arm_o(c, e, rt, res_o, b);
+  else emit_expr_slot(c, e, rt, b);
+}
+
 /* Emit an rvalue `expr rescue fallback` whose expression provably cannot raise
    (an_rescue_mod_elides_setjmp): skip setjmp and coerce `e` to the modifier's
    result representation. */
 static int emit_rescue_modifier_elided(Compiler *c, int id, int e, Buf *b) {
-  const NodeTable *nt = c->nt;
   TyKind rt = repr_of(c, id).as_ty;
   if (rt == TY_VOID || rt == TY_UNKNOWN || rt == TY_NIL) rt = TY_POLY;
   int res_o = cond_res_oint(c, id, rt);
@@ -5583,30 +5619,11 @@ static int emit_rescue_modifier_elided(Compiler *c, int id, int e, Buf *b) {
     return 1;
   }
   Repr er = repr_of(c, e);
-  TyKind et = er.as_ty;
-  int one, e_yields = 0, e_nil = 0, e_val = e;
-  switch (vp_one(nt, e, VPS_NONE | VP_PARENS_ONLY, &one)) {
-    case VP1_NODE:
-      e_yields = is_yield_or_blk_param_call(c, one);
-      e_nil = nt_kind(nt, one) == NK_NilNode;
-      e_val = one;
-      break;
-    case VP1_NIL: e_nil = 1; break;
-    case VP1_MANY: break;
-  }
-  int e_diverges = (er.untyped || et == TY_VOID || (et == TY_NIL && rt != TY_POLY && e_yields)) &&
-                   !an_empty_container_kind(c, e);
-  int hdem = rt == TY_STRBUF && repr_of(c, id).demand;
-  if (!e_diverges && rt != TY_POLY && et != rt && !(hdem && et == TY_STRING) &&
-      !ty_is_numeric(rt) && nt_kind(nt, e_val) == NK_CallNode)
-    e_diverges = 1;
+  int e_nil = 0, hdem = 0;
+  int e_diverges = rescue_mod_expr_diverges(c, id, e, rt, er, &e_nil, &hdem);
   if (!e_diverges) {
     buf_puts(b, "(");
-    if (rt == TY_POLY && er.kind != RK_BOXED) emit_boxed(c, e, b);
-    else if (res_o) emit_oint_expr(c, e, rt, b);
-    else if (hdem) emit_strbuf_handle_of(c, e, b);
-    else if (et == TY_NIL && e_nil && nil_value(rt)) emit_ternary_arm_o(c, e, rt, res_o, b);
-    else emit_expr_slot(c, e, rt, b);
+    emit_rescue_mod_expr_val(c, e, rt, er, res_o, hdem, e_nil, b);
     buf_puts(b, ")");
     return 1;
   }
@@ -5932,35 +5949,13 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
     buf_puts(b, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
     /* expression arm -- assign result to temp (skip diverging exprs like raise) */
     Repr er = repr_of(c, e);
-    TyKind et = er.as_ty;
     /* An empty container's type reads UNKNOWN for want of an element type (a
        `Hash.new(default)` too, an_empty_container_kind); it still produces a
        value, so it must be assigned rather than emitted for effect and
-       discarded (#3495). */
-    int one, e_yields = 0, e_nil = 0, e_val = e;
-    switch (vp_one(nt, e, VPS_NONE | VP_PARENS_ONLY, &one)) {
-    case VP1_NODE:
-      e_yields = is_yield_or_blk_param_call(c, one);
-      e_nil = nt_kind(nt, one) == NK_NilNode;
-      e_val = one;
-      break;
-    case VP1_NIL: e_nil = 1; break;
-    case VP1_MANY: break;
-    }
-    int e_diverges = (er.untyped || et == TY_VOID || (et == TY_NIL && rt != TY_POLY && e_yields)) &&
-                     !an_empty_container_kind(c, e);
-    /* --share-strings: under a handle demand (strbuf_route_begin) the
-       result slot is the handle, and each value is taken as one */
-    int hdem = rt == TY_STRBUF && repr_of(c, id).demand;
-    /* A call spinel folds into an unconditional raise carries whatever C type
-       that raise helper returns, which need not match the merged slot (the
-       constant-folded `nil.clone(freeze: false)` yields an int against an
-       sp_Class slot). Control never reaches the assignment, so treat it as
-       diverging and emit it for effect alone. (#3021) The call may be the
-       value of statements ahead of it (`(x; call)`), which run all the same. */
-    if (!e_diverges && e >= 0 && rt != TY_POLY && et != rt && !(hdem && et == TY_STRING) &&
-        !ty_is_numeric(rt) && nt_kind(nt, e_val) == NK_CallNode)
-      e_diverges = 1;
+       discarded (#3495). A call folded to an unconditional raise diverges and
+       is emitted for effect alone (#3021). */
+    int e_nil = 0, hdem = 0;
+    int e_diverges = rescue_mod_expr_diverges(c, id, e, rt, er, &e_nil, &hdem);
     buf_puts(b, "  ");
     /* the expression arm's own preludes (an inline-spliced body, a rooted
        temp) must land INSIDE the protected region -- with the enclosing
@@ -5976,13 +5971,7 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
       Buf *sv_pre0 = g_pre; int sv_ind0 = g_indent;
       g_pre = &epre; g_indent = 1;
       Buf ev; memset(&ev, 0, sizeof ev);
-      if (rt == TY_POLY && er.kind != RK_BOXED) emit_boxed(c, e, &ev);
-      else if (res_o) emit_oint_expr(c, e, rt, &ev);
-      else if (hdem) emit_strbuf_handle_of(c, e, &ev);
-      /* A nil type alone can also be an opaque call that raises. Only
-         proven nil values are converted to a slot's own nil here. */
-      else if (et == TY_NIL && e_nil && nil_value(rt)) emit_ternary_arm_o(c, e, rt, res_o, &ev);
-      else emit_expr_slot(c, e, rt, &ev);
+      emit_rescue_mod_expr_val(c, e, rt, er, res_o, hdem, e_nil, &ev);
       g_pre = sv_pre0; g_indent = sv_ind0;
       if (epre.p) buf_puts(b, epre.p);
       buf_printf(b, "_t%d = %s;", t, ev.p ? ev.p : "");

@@ -15857,17 +15857,19 @@ int exc_builtin_reopen_initialize(Compiler *c, int id, const char *cn, int argc,
   return mi >= 0 && (!c->scopes[mi].yields || scope_proc_form_of(c, mi) >= 0) ? mi : -1;
 }
 
-/* See codegen_call_arms.h. A reopening of the class itself or of a class of the
-   SystemCallError family (SystemCallError, Errno::*) reads the arguments as the
-   call wrote them, so those keep their construction as before (-1). */
-int syserr_reinit_initialize(Compiler *c, int id, const char *cn) {
-  if (!cn || !is_syserr_family_name(cn)) return -1;
+/* Shared lookup for a reopened ancestor `initialize` wrapped around a native
+   exception construction: `native_only` restricts the owning ancestor to
+   StandardError/Exception (native-armed exceptions); otherwise any ancestor
+   outside the SystemCallError family qualifies. */
+static int exc_reinit_initialize_above(Compiler *c, int id, const char *cn, int native_only) {
   int rci = comp_builtin_class_named(c, cn);
   if (rci >= 0 && exc_reopen_initialize(c, id, rci) >= 0) return -1;
   int mi = exc_reopen_initialize_above(c, cn, 0, -1);
   if (mi < 0) return -1;
   int oc = c->scopes[mi].class_id;
-  if (oc < 0 || is_syserr_family_name(c->classes[oc].name)) return -1;
+  if (oc < 0) return -1;
+  if (native_only ? !(sp_streq(c->classes[oc].name, "StandardError") || sp_streq(c->classes[oc].name, "Exception"))
+                  : is_syserr_family_name(c->classes[oc].name)) return -1;
   /* the version this call runs, as a program's own `.new` does */
   int sv = cplan_hook_target(c, id, oc, "initialize", NULL);
   if (sv >= 0 && c->scopes[sv].class_id == oc && c->scopes[sv].reachable) mi = sv;
@@ -15880,6 +15882,14 @@ int syserr_reinit_initialize(Compiler *c, int id, const char *cn) {
   int ok = emit_reinit_init_text(c, mi, "_p", "_m", &probe);
   free(probe.p);
   return ok ? mi : -1;
+}
+
+/* See codegen_call_arms.h. A reopening of the class itself or of a class of the
+   SystemCallError family (SystemCallError, Errno::*) reads the arguments as the
+   call wrote them, so those keep their construction as before (-1). */
+int syserr_reinit_initialize(Compiler *c, int id, const char *cn) {
+  if (!cn || !is_syserr_family_name(cn)) return -1;
+  return exc_reinit_initialize_above(c, id, cn, 0);
 }
 void syserr_reinit_open(int *t, Buf *b) {
   *t = ++g_tmp;
@@ -16392,23 +16402,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
    other arguments, so those keep the construction they had. */
 static int native_exc_reinit_initialize(Compiler *c, int id, const char *cn) {
   if (!(exc_init_takes_own_args(cn) || is_exc_receiver_kw_class(cn))) return -1;
-  int rci = comp_builtin_class_named(c, cn);
-  if (rci >= 0 && exc_reopen_initialize(c, id, rci) >= 0) return -1;
-  int mi = exc_reopen_initialize_above(c, cn, 0, -1);
-  if (mi < 0) return -1;
-  int oc = c->scopes[mi].class_id;
-  if (oc < 0 || !(sp_streq(c->classes[oc].name, "StandardError") || sp_streq(c->classes[oc].name, "Exception"))) return -1;
-  int sv = cplan_hook_target(c, id, oc, "initialize", NULL);
-  if (sv >= 0 && c->scopes[sv].class_id == oc && c->scopes[sv].reachable) mi = sv;
-  if (c->scopes[mi].yields) {
-    int pf = scope_proc_form_of(c, mi);
-    if (pf < 0) return -1;
-    mi = pf;
-  }
-  Buf probe = {0};
-  int ok = emit_reinit_init_text(c, mi, "_p", "_m", &probe);
-  free(probe.p);
-  return ok ? mi : -1;
+  return exc_reinit_initialize_above(c, id, cn, 1);
 }
 /* Whether `Cls.new(...)` on the native-armed exception cn gives a message: CRuby's initialize of those
    classes takes the keywords, the name, the args and a status off the arguments and calls super with what is

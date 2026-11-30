@@ -3546,6 +3546,92 @@ static void ctor_deferred_arm(int ci, const char *msg, Buf *b) {
 }
 
 
+/* Emit one dynamic `.new(args)` switch arm body (shared by TY_CLASS and
+   TY_POLY positional constructor dispatches). `kw_ctor` extracts keyword_init
+   struct members from atmp[0]; `gen_ctor` enables Struct/Data member nilbit
+   tracking (#9093). */
+static void emit_ctor_dyn_arm_body(Compiler *c, int id, int ci, int initm, int np, int argc,
+                                   const int *argv, const int *atmp, int rt2, const char *rtid,
+                                   int kw_ctor, int gen_ctor, Buf *b) {
+  Scope *is = initm >= 0 ? &c->scopes[initm] : NULL;
+  ArgLayout L;
+  arg_layout(c, is, NULL, argc, -1, 0, &L);
+  if (ctor_arm_incompat(c, is, &L, argv)) { arg_layout_free(&L); return; }
+  int pd_uid = is && default_refs_earlier_param(c, is) ? ++g_tmp : 0, pd_base = g_nren;
+  Buf pdpre; memset(&pdpre, 0, sizeof pdpre);
+  Buf ab; memset(&ab, 0, sizeof ab);
+  Buf afill; memset(&afill, 0, sizeof afill);   /* nil bytes of given members (#9093) */
+  /* a default reading the instance: allocate first, then run initialize
+     on the object with self bound to it, as emit_ctor_alloc_init does */
+  const char *sv_cs = g_ctor_self, *sv_csd = g_ctor_self_deref;
+  char *selftxt = NULL;
+  int self_t = -1;
+  if (ctor_needs_self_defaults(c, initm, argc)) {
+    self_t = ctor_alloc_decl(c, ci, rtid, &pdpre);
+    selftxt = ctor_self_text(c, ci, initm, self_t);
+    g_ctor_self = selftxt;
+    g_ctor_self_deref = comp_ty_value_obj(c, ty_object(ci)) ? "." : "->";
+  }
+  /* the arm's own statements, a default's hoists among them: ahead of
+     the switch they ran for every class */
+  Buf *sv_pre = g_pre;
+  g_pre = &pdpre;
+  for (int j = 0; j < np; j++) {
+    if (j) buf_puts(&ab, ", ");
+    if (is) {
+      Buf ub; memset(&ub, 0, sizeof ub);
+      emit_ctor_arm_param(c, is, j, &L, atmp, &pdpre, &ub);
+      ctor_arm_arg(c, is, j, ub.p ? ub.p : "", pd_uid, &pdpre, &ab); free(ub.p);
+      continue;
+    }
+    TyKind pt = TY_POLY;
+    int mvi = -1;
+    /* a generated member constructor takes the member's own slot type */
+    if (gen_ctor || c->classes[ci].is_struct) {
+      char mvn[300]; snprintf(mvn, sizeof mvn, "@%s", c->classes[ci].readers[j]);
+      mvi = comp_ivar_index(&c->classes[ci], mvn);
+      if (mvi >= 0 && c->classes[ci].ivar_types[mvi] != TY_UNKNOWN)
+        pt = c->classes[ci].ivar_types[mvi];
+    }
+    if (kw_ctor) {
+      char probe[420];
+      snprintf(probe, sizeof probe,
+               "sp_poly_hash_probe(_t%d, sp_box_sym(sp_sym_intern(\"%s\")), &_kwf)",
+               atmp[0], c->classes[ci].readers[j]);
+      buf_puts(&ab, "({ sp_bool _kwf; sp_RbVal _kwv = ");
+      buf_puts(&ab, probe);
+      buf_puts(&ab, "; (void)_kwf; ");
+      if (pt == TY_POLY) buf_puts(&ab, "_kwv");
+      else emit_unbox_text(c, pt, "_kwv", &ab);
+      buf_puts(&ab, "; })");
+      continue;
+    }
+    if (j >= argc) { buf_puts(&ab, default_value_from_compiler(c, pt)); continue; }   /* a nil-filled member */
+    char tn[24]; snprintf(tn, sizeof tn, "_t%d", atmp[j]);
+    /* an Integer or Float member that can hold nil takes the argument's
+       value, and its nil byte where the argument is nil, as the direct
+       `S.new(x, nil)` sets it (#9093) */
+    if (gen_ctor && mvi >= 0 && oint_kind(pt) && ivar_has_nilbit(c, ci, mvi) && !c->classes[ci].is_value_type) {
+      buf_printf(&ab, "%s(%s).v", oint_unbox(pt), tn);
+      char set[200]; ivar_nilbit_set(c, ci, mvi, "_s->", set, sizeof set);
+      buf_printf(&afill, "if (%s(%s).nil) %s; ", oint_unbox(pt), tn, set);
+      continue;
+    }
+    if (pt != TY_POLY) emit_unbox_text(c, pt, tn, &ab);
+    else buf_puts(&ab, tn);
+  }
+  arg_layout_free(&L);
+  g_nren = pd_base;
+  g_pre = sv_pre;
+  g_ctor_self = sv_cs; g_ctor_self_deref = sv_csd;
+  free(selftxt);
+  emit_ctor_block_slot(c, id, initm, np > 0 ? ", " : "", &ab);
+  g_arm_member_fills = afill.p;
+  emit_ctor_arm_case(c, ci, initm, rt2, self_t, pdpre.p, ab.p ? ab.p : "", is || kw_ctor ? -1 : argc, rtid, b);
+  g_arm_member_fills = NULL;
+  free(pdpre.p); free(ab.p); free(afill.p);
+}
+
 /* The arm of a Class-value `new` with positional arguments, their values
    in the boxed temps atmp, for class ci: the class's constructor, its
    initialize or a record's generated one, takes them as at a static
@@ -3618,71 +3704,7 @@ static void emit_cv_positional_new_arm(Compiler *c, int id, int ci, int argc, co
   }
   /* the arguments' places by the call's layout, and no class whose
      parameters could not hold them (ctor_arm_incompat) */
-  Scope *is2 = initm >= 0 ? &c->scopes[initm] : NULL;
-  ArgLayout L;
-  arg_layout(c, is2, NULL, argc, -1, 0, &L);
-  if (ctor_arm_incompat(c, is2, &L, argv)) { arg_layout_free(&L); return; }
-  int pd_uid = is2 && default_refs_earlier_param(c, is2) ? ++g_tmp : 0, pd_base = g_nren;
-  Buf pdpre; memset(&pdpre, 0, sizeof pdpre);
-  Buf ab; memset(&ab, 0, sizeof ab);
-  /* a default reading the instance: allocate first, then run initialize
-     on the object with self bound to it, as emit_ctor_alloc_init does */
-  const char *sv_cs = g_ctor_self, *sv_csd = g_ctor_self_deref;
-  char *selftxt = NULL;
-  int self_t = -1;
-  if (ctor_needs_self_defaults(c, initm, argc)) {
-    self_t = ctor_alloc_decl(c, ci, rtid, &pdpre);
-    selftxt = ctor_self_text(c, ci, initm, self_t);
-    g_ctor_self = selftxt;
-    g_ctor_self_deref = comp_ty_value_obj(c, ty_object(ci)) ? "." : "->";
-  }
-  /* the arm's own statements, a default's hoists among them: ahead of
-     the switch they ran for every class */
-  Buf *sv_pre = g_pre;
-  g_pre = &pdpre;
-  for (int j = 0; j < np; j++) {
-    if (j) buf_puts(&ab, ", ");
-    if (is2) {
-      Buf ub; memset(&ub, 0, sizeof ub);
-      emit_ctor_arm_param(c, is2, j, &L, atmp, &pdpre, &ub);
-      ctor_arm_arg(c, is2, j, ub.p ? ub.p : "", pd_uid, &pdpre, &ab); free(ub.p);
-      continue;
-    }
-    TyKind pt = TY_POLY;
-    /* a generated member constructor takes the member's own slot type */
-    if (c->classes[ci].is_struct) {
-      char mvn[300]; snprintf(mvn, sizeof mvn, "@%s", c->classes[ci].readers[j]);
-      int mvi = comp_ivar_index(&c->classes[ci], mvn);
-      if (mvi >= 0 && c->classes[ci].ivar_types[mvi] != TY_UNKNOWN)
-        pt = c->classes[ci].ivar_types[mvi];
-    }
-    char tn[24];
-    if (kw_ctor) {
-      char probe[420];
-      snprintf(probe, sizeof probe,
-               "sp_poly_hash_probe(_t%d, sp_box_sym(sp_sym_intern(\"%s\")), &_kwf)",
-               atmp[0], c->classes[ci].readers[j]);
-      buf_puts(&ab, "({ sp_bool _kwf; sp_RbVal _kwv = ");
-      buf_puts(&ab, probe);
-      buf_puts(&ab, "; (void)_kwf; ");
-      if (pt == TY_POLY) buf_puts(&ab, "_kwv");
-      else emit_unbox_text(c, pt, "_kwv", &ab);
-      buf_puts(&ab, "; })");
-      continue;
-    }
-    if (j >= argc) { buf_puts(&ab, default_value_from_compiler(c, pt)); continue; }   /* a nil-filled member */
-    snprintf(tn, sizeof tn, "_t%d", atmp[j]);
-    if (pt != TY_POLY) emit_unbox_text(c, pt, tn, &ab);
-    else buf_puts(&ab, tn);
-  }
-  arg_layout_free(&L);
-  g_nren = pd_base;
-  g_pre = sv_pre;
-  g_ctor_self = sv_cs; g_ctor_self_deref = sv_csd;
-  free(selftxt);
-  emit_ctor_block_slot(c, id, initm, np > 0 ? ", " : "", &ab);
-  emit_ctor_arm_case(c, ci, initm, rt2, self_t, pdpre.p, ab.p ? ab.p : "", is2 || kw_ctor ? -1 : argc, rtid, b);
-  free(pdpre.p); free(ab.p);
+  emit_ctor_dyn_arm_body(c, id, ci, initm, np, argc, argv, atmp, rt2, rtid, kw_ctor, 0, b);
 }
 
 const unsigned char *g_poly_new_only = NULL;
@@ -4034,69 +4056,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
         if (!ctor_arm_takes(c, &c->scopes[initm], argc)) continue;
       }
       /* as in the Class-valued form above */
-      Scope *is = initm >= 0 ? &c->scopes[initm] : NULL;
-      ArgLayout L;
-      arg_layout(c, is, NULL, argc, -1, 0, &L);
-      if (ctor_arm_incompat(c, is, &L, argv)) { arg_layout_free(&L); continue; }
-      int pd_uid = is && default_refs_earlier_param(c, is) ? ++g_tmp : 0, pd_base = g_nren;
-      Buf pdpre; memset(&pdpre, 0, sizeof pdpre);
-      Buf ab; memset(&ab, 0, sizeof ab);
-      Buf afill; memset(&afill, 0, sizeof afill);   /* nil bytes of given members (#9093) */
-      /* a default reading the instance: allocate first, then run initialize
-         on the object with self bound to it, as emit_ctor_alloc_init does */
-      const char *sv_cs = g_ctor_self, *sv_csd = g_ctor_self_deref;
-      char *selftxt = NULL;
-      int self_t = -1;
-      if (ctor_needs_self_defaults(c, initm, argc)) {
-        self_t = ctor_alloc_decl(c, ci, rtid, &pdpre);
-        selftxt = ctor_self_text(c, ci, initm, self_t);
-        g_ctor_self = selftxt;
-        g_ctor_self_deref = comp_ty_value_obj(c, ty_object(ci)) ? "." : "->";
-      }
-      /* the arm's own statements, a default's hoists among them: ahead of
-         the switch they ran for every class */
-      Buf *sv_pre = g_pre;
-      g_pre = &pdpre;
-      for (int j = 0; j < np; j++) {
-        if (j) buf_puts(&ab, ", ");
-        if (is) {
-          Buf ub; memset(&ub, 0, sizeof ub);
-          emit_ctor_arm_param(c, is, j, &L, atmp, &pdpre, &ub);
-          ctor_arm_arg(c, is, j, ub.p ? ub.p : "", pd_uid, &pdpre, &ab); free(ub.p);
-          continue;
-        }
-        TyKind pt = TY_POLY;
-        int mvi = -1;
-        /* a generated member constructor takes the member's own slot type */
-        if (gen_ctor) {
-          char mvn[300]; snprintf(mvn, sizeof mvn, "@%s", c->classes[ci].readers[j]);
-          mvi = comp_ivar_index(&c->classes[ci], mvn);
-          if (mvi >= 0 && c->classes[ci].ivar_types[mvi] != TY_UNKNOWN)
-            pt = c->classes[ci].ivar_types[mvi];
-        }
-        if (j >= argc) { buf_puts(&ab, default_value_from_compiler(c, pt)); continue; }   /* a nil-filled member */
-        char tn[24]; snprintf(tn, sizeof tn, "_t%d", atmp[j]);
-        /* an Integer or Float member that can hold nil takes the argument's
-           value, and its nil byte where the argument is nil, as the direct
-           `S.new(x, nil)` sets it (#9093) */
-        if (mvi >= 0 && oint_kind(pt) && ivar_has_nilbit(c, ci, mvi) && !c->classes[ci].is_value_type) {
-          buf_printf(&ab, "%s(%s).v", oint_unbox(pt), tn);
-          char set[200]; ivar_nilbit_set(c, ci, mvi, "_s->", set, sizeof set);
-          buf_printf(&afill, "if (%s(%s).nil) %s; ", oint_unbox(pt), tn, set);
-          continue;
-        }
-        emit_unbox_text(c, pt, tn, &ab);
-      }
-      arg_layout_free(&L);
-      g_nren = pd_base;
-      g_pre = sv_pre;
-      g_ctor_self = sv_cs; g_ctor_self_deref = sv_csd;
-      free(selftxt);
-      emit_ctor_block_slot(c, id, initm, np > 0 ? ", " : "", &ab);
-      g_arm_member_fills = afill.p;
-      emit_ctor_arm_case(c, ci, initm, rt2, self_t, pdpre.p, ab.p ? ab.p : "", is ? -1 : argc, rtid, b);
-      g_arm_member_fills = NULL;
-      free(pdpre.p); free(ab.p); free(afill.p);
+      emit_ctor_dyn_arm_body(c, id, ci, initm, np, argc, argv, atmp, rt2, rtid, 0, gen_ctor, b);
     }
     ctor_arity_emit(&aerr, b);
     emit_builtin_new_arms(c, argc, atmp, rt2, kt, 1, b);

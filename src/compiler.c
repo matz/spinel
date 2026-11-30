@@ -5713,12 +5713,33 @@ static void vsite_add(Compiler *c, VsKind k, int site, int var) {
   c->vs_next[e] = *head;
   *head = e;
 }
+static void vsite_add_tail(Compiler *c, VsKind k, int site, int var) {
+  NodeKind vk; const char *vn; int key;
+  if (!vsite_key(c, var, &vk, &vn, &key)) return;
+  if (c->vs_count == c->vs_cap) {
+    c->vs_cap = c->vs_cap ? c->vs_cap * 2 : 256;
+    c->vs_site = sp_xrealloc(c->vs_site, sizeof(int) * (size_t)c->vs_cap);
+    c->vs_var = sp_xrealloc(c->vs_var, sizeof(int) * (size_t)c->vs_cap);
+    c->vs_next = sp_xrealloc(c->vs_next, sizeof(int) * (size_t)c->vs_cap);
+    c->vs_kind = sp_xrealloc(c->vs_kind, (size_t)c->vs_cap);
+  }
+  int e = c->vs_count++;
+  unsigned b = vsite_hash(k, vk, vn, key) & (unsigned)(c->vs_nbuckets - 1);
+  c->vs_kind[e] = (unsigned char)k;
+  c->vs_site[e] = site;
+  c->vs_var[e] = var;
+  c->vs_next[e] = -1;
+  int *p = &c->vs_head[b];
+  while (*p >= 0) p = &c->vs_next[*p];
+  *p = e;
+}
 static void vsite_build(Compiler *c, int toplevel) {
   const NodeTable *nt = c->nt;
   int n = nt->count;
   int nb = 16;
   while (nb < n && nb < (1 << 22)) nb <<= 1;
-  size_t sz = (size_t)(n > 0 ? n : 1);
+  int ncap = n > 0 ? n : 1;
+  size_t sz = (size_t)ncap;
   free(c->vs_head); free(c->vs_rparent); free(c->vs_whead); free(c->vs_wnext);
   c->vs_head = malloc(sizeof(int) * (size_t)nb);
   c->vs_rparent = malloc(sz * sizeof(int));
@@ -5731,6 +5752,7 @@ static void vsite_build(Compiler *c, int toplevel) {
   c->vs_nbuckets = nb;
   c->vs_count = 0;
   c->vs_nodes = n;
+  c->vs_node_cap = ncap;
   for (int b = 0; b < nb; b++) c->vs_head[b] = -1;
   for (int i = 0; i < n; i++) c->vs_rparent[i] = c->vs_whead[i] = c->vs_wnext[i] = -1;
   for (int u = n - 1; u >= 0; u--) {   /* reverse: chains run in node order */
@@ -5762,15 +5784,68 @@ static void vsite_build(Compiler *c, int toplevel) {
     }
   }
   c->vs_version = nt->version;
+  c->vs_base_ver = nt->version - nt->read_version - nt->str_swap_ver;
+  c->vs_built_clean = nt->nstr_swaps == 0;
   c->vs_gen = comp_scope_index_gen();
   c->vs_toplevel = toplevel;
   c->vs_built = 1;
 }
+static int vsite_self_call_name(const char *nm) {
+  if (!nm) return 0;
+  return sp_streq(nm, "to_s") || sp_streq(nm, "to_str") || sp_streq(nm, "itself") ||
+         sp_streq(nm, "freeze") || sp_streq(nm, "clear") || sp_streq(nm, "reverse!") ||
+         sp_streq(nm, "replace") || sp_streq(nm, "force_encoding") ||
+         sp_streq(nm, "encode!") || sp_streq(nm, "prepend");
+}
+static int vsite_swaps_harmless(const NodeTable *nt) {
+  for (int i = 0; i < nt->nstr_swaps; i++) {
+    const NtStrSwap *s = &nt->str_swaps[i];
+    if (nt_kind(nt, s->id) != NK_CallNode) return 0;
+    if (!sp_streq(s->key, "name")) continue;
+    if (vsite_self_call_name(s->old_val) || vsite_self_call_name(s->new_val)) return 0;
+    int om = s->old_val && sp_str_mutator(s->old_val, SP_MUT_LOCAL);
+    int nm = s->new_val && sp_str_mutator(s->new_val, SP_MUT_LOCAL);
+    if (!om && !nm) continue;
+    /* A mutator rename still leaves vsite unchanged if this call has no
+       receiver or its receiver chain does not reach a variable read. */
+    int r = nt_ref(nt, s->id, "receiver");
+    if (r < 0) continue;
+    int cur = r;
+    while (str_self_call(nt, nt_paren_single(nt, cur))) cur = nt_ref(nt, nt_paren_single(nt, cur), "receiver");
+    if (vsite_is_read(nt, nt_paren_single(nt, cur))) return 0;
+  }
+  return 1;
+}
 static void vsite_sync(Compiler *c) {
   int toplevel = c->toplevel_class;
-  if (!c->vs_built || !comp_scope_index_is_frozen() || c->vs_version != c->nt->version ||
-      c->vs_nodes != c->nt->count || c->vs_gen != comp_scope_index_gen() || c->vs_toplevel != toplevel)
-    vsite_build(c, toplevel);
+  const NodeTable *nt = c->nt;
+  if (c->vs_built && comp_scope_index_is_frozen() &&
+      c->vs_gen == comp_scope_index_gen() && c->vs_toplevel == toplevel) {
+    if (c->vs_nodes == nt->count && c->vs_version == nt->version) return;
+    if (c->vs_built_clean && nt->count >= c->vs_nodes &&
+        (nt->version - nt->read_version - nt->str_swap_ver) == c->vs_base_ver &&
+        vsite_swaps_harmless(nt)) {
+      if (nt->count > c->vs_nodes) {
+        int n = nt->count;
+        if (n > c->vs_node_cap) {
+          int ncap = c->vs_node_cap ? c->vs_node_cap * 2 : 16;
+          while (ncap < n) ncap *= 2;
+          c->vs_rparent = sp_xrealloc(c->vs_rparent, (size_t)ncap * sizeof(int));
+          c->vs_whead = sp_xrealloc(c->vs_whead, (size_t)ncap * sizeof(int));
+          c->vs_wnext = sp_xrealloc(c->vs_wnext, (size_t)ncap * sizeof(int));
+          c->vs_node_cap = ncap;
+        }
+        for (int u = c->vs_nodes; u < n; u++) {
+          c->vs_rparent[u] = c->vs_whead[u] = c->vs_wnext[u] = -1;
+          if (vsite_is_read(nt, u)) vsite_add_tail(c, VS_READ, u, u);
+        }
+        c->vs_nodes = n;
+      }
+      c->vs_version = nt->version;
+      return;
+    }
+  }
+  vsite_build(c, toplevel);
 }
 /* the entry e or the first after it of e's own kind */
 static int vsite_same_kind(const Compiler *c, int e, int k) {

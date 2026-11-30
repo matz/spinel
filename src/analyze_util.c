@@ -1439,16 +1439,15 @@ const char *an_regex_lit_src(Compiler *c, int nid) {
    the node, which a re-point since the build may have changed; the list
    only narrows the walk. */
 static ANameHash g_cn_names;
-static int *g_cn_first, *g_cn_next, *g_cn_last, g_cn_cap;
+static int *g_cn_first, *g_cn_next, *g_cn_prev, *g_cn_last, *g_cn_bucket, g_cn_cap;
 static const NodeTable *g_cn_nt;
-static unsigned g_cn_ver;
-static int g_cn_cnt = -1;
+static unsigned g_cn_ver, g_cn_swap_ver;
+static int g_cn_cnt = -1, g_cn_built_clean;
 static int g_cn_empty = -1;
-/* call `id` onto its name's chain, at the end: the chains are ascending */
-static void cn_add(const NodeTable *nt, int id) {
-  const char *nm = nt_str(nt, id, "name");
-  if (!nm) return;
-  g_cn_next[id] = -1;
+typedef struct { int id, orig_k; } CnPatch;
+static CnPatch g_cn_applied[NT_STR_SWAPS_MAX];
+static int g_cn_napplied;
+static int cn_bucket_get(const char *nm) {
   int k = anh_find(&g_cn_names, nm);
   if (k < 0) {
     anh_add(&g_cn_names, nm); k = g_cn_names.n - 1;
@@ -1457,31 +1456,140 @@ static void cn_add(const NodeTable *nt, int id) {
       g_cn_first = sp_xrealloc(g_cn_first, sizeof(int) * (size_t)g_cn_cap);
       g_cn_last = sp_xrealloc(g_cn_last, sizeof(int) * (size_t)g_cn_cap);
     }
-    g_cn_first[k] = id;
+    g_cn_first[k] = g_cn_last[k] = -1;
   }
-  else g_cn_next[g_cn_last[k]] = id;
+  return k;
+}
+/* call `id` onto its name's chain, at the end: the chains are ascending */
+static void cn_add(const NodeTable *nt, int id) {
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm) return;
+  int k = cn_bucket_get(nm);
+  int prev = g_cn_last[k];
+  g_cn_prev[id] = prev;
+  g_cn_next[id] = -1;
+  g_cn_bucket[id] = k;
+  if (prev < 0) g_cn_first[k] = id;
+  else g_cn_next[prev] = id;
   g_cn_last[k] = id;
+}
+static void cn_unlink(int id) {
+  int k = g_cn_bucket[id];
+  if (k < 0) return;
+  int p = g_cn_prev[id], nx = g_cn_next[id];
+  if (p >= 0) g_cn_next[p] = nx; else g_cn_first[k] = nx;
+  if (nx >= 0) g_cn_prev[nx] = p; else g_cn_last[k] = p;
+  g_cn_prev[id] = g_cn_next[id] = g_cn_bucket[id] = -1;
+}
+static void cn_insert_sorted(int id, int k) {
+  if (k < 0) return;
+  int first = g_cn_first[k], last = g_cn_last[k];
+  g_cn_bucket[id] = k;
+  if (first < 0) {
+    g_cn_first[k] = g_cn_last[k] = id;
+    g_cn_prev[id] = g_cn_next[id] = -1;
+    return;
+  }
+  if (id > last) {
+    g_cn_prev[id] = last; g_cn_next[id] = -1;
+    g_cn_next[last] = id; g_cn_last[k] = id;
+    return;
+  }
+  if (id < first) {
+    g_cn_prev[id] = -1; g_cn_next[id] = first;
+    g_cn_prev[first] = id; g_cn_first[k] = id;
+    return;
+  }
+  int cur;
+  if (id - first <= last - id) {
+    cur = first;
+    while (cur >= 0 && cur < id) cur = g_cn_next[cur];
+    /* insert before cur */
+    int p = g_cn_prev[cur];
+    g_cn_prev[id] = p; g_cn_next[id] = cur;
+    if (p >= 0) g_cn_next[p] = id; else g_cn_first[k] = id;
+    g_cn_prev[cur] = id;
+  }
+  else {
+    cur = last;
+    while (cur >= 0 && cur > id) cur = g_cn_prev[cur];
+    /* insert after cur */
+    int nx = g_cn_next[cur];
+    g_cn_prev[id] = cur; g_cn_next[id] = nx;
+    g_cn_next[cur] = id;
+    if (nx >= 0) g_cn_prev[nx] = id; else g_cn_last[k] = id;
+  }
+}
+static void cn_undo_swaps(void) {
+  for (int i = g_cn_napplied - 1; i >= 0; i--) {
+    int id = g_cn_applied[i].id, orig_k = g_cn_applied[i].orig_k;
+    cn_unlink(id);
+    if (orig_k >= 0) cn_insert_sorted(id, orig_k);
+  }
+  g_cn_napplied = 0;
+}
+static int cn_swaps_touch_name(const NodeTable *nt, const char *name) {
+  for (int i = 0; i < nt->nstr_swaps; i++) {
+    const NtStrSwap *s = &nt->str_swaps[i];
+    if (nt_kind(nt, s->id) != NK_CallNode || !sp_streq(s->key, "name")) continue;
+    if ((s->old_val && sp_streq(name, s->old_val)) || (s->new_val && sp_streq(name, s->new_val))) return 1;
+  }
+  return 0;
 }
 int an_calls_named_first(Compiler *c, const char *name) {
   const NodeTable *nt = c->nt;
   if (!name) return -1;
-  if (g_cn_nt == nt && nt->count >= g_cn_cnt && g_cn_ver != nt->version &&
+  if (g_cn_nt == nt && g_cn_cnt == nt->count && g_cn_ver == nt->version &&
+      g_cn_napplied == 0 && nt->nstr_swaps == 0) {
+    int k = anh_find(&g_cn_names, name);
+    return k >= 0 ? g_cn_first[k] : -1;
+  }
+  if (g_cn_nt == nt && g_cn_built_clean && nt->count >= g_cn_cnt &&
       nt->low_mark == g_cn_cnt && !nt->low_touched) {
-    g_cn_next = sp_xrealloc(g_cn_next, sizeof(int) * (size_t)nt->count);
-    for (int id = g_cn_cnt; id < nt->count; id++)
-      if (nt_kind(nt, id) == NK_CallNode) cn_add(nt, id);
-    g_cn_ver = nt->version; g_cn_cnt = nt->count;
-    nt_low_watch((NodeTable *)nt);
+    if (g_cn_napplied > 0 && (g_cn_swap_ver != nt->str_swap_ver || nt->count > g_cn_cnt))
+      cn_undo_swaps();
+    if (nt->count > g_cn_cnt) {
+      g_cn_next = sp_xrealloc(g_cn_next, sizeof(int) * (size_t)nt->count);
+      g_cn_prev = sp_xrealloc(g_cn_prev, sizeof(int) * (size_t)nt->count);
+      g_cn_bucket = sp_xrealloc(g_cn_bucket, sizeof(int) * (size_t)nt->count);
+      for (int id = g_cn_cnt; id < nt->count; id++)
+        g_cn_next[id] = g_cn_prev[id] = g_cn_bucket[id] = -1;
+      for (int id = g_cn_cnt; id < nt->count; id++)
+        if (nt_kind(nt, id) == NK_CallNode) cn_add(nt, id);
+      g_cn_cnt = nt->count;
+      nt_low_watch((NodeTable *)nt);
+    }
+    if (nt->nstr_swaps == 0) {
+      g_cn_ver = nt->version; g_cn_swap_ver = nt->str_swap_ver;
+    }
+    else if (g_cn_napplied == 0 && cn_swaps_touch_name(nt, name)) {
+      for (int i = 0; i < nt->nstr_swaps; i++) {
+        const NtStrSwap *s = &nt->str_swaps[i];
+        if (s->id < 0 || s->id >= g_cn_cnt || nt_kind(nt, s->id) != NK_CallNode || !sp_streq(s->key, "name")) continue;
+        int orig_k = g_cn_bucket[s->id];
+        g_cn_applied[g_cn_napplied++] = (CnPatch){ s->id, orig_k };
+        cn_unlink(s->id);
+        if (s->new_val) cn_insert_sorted(s->id, cn_bucket_get(s->new_val));
+      }
+      g_cn_swap_ver = nt->str_swap_ver;
+    }
+    int k = anh_find(&g_cn_names, name);
+    return k >= 0 ? g_cn_first[k] : -1;
   }
   if (g_cn_nt != nt || g_cn_ver != nt->version || g_cn_cnt != nt->count) {
     anh_free(&g_cn_names); memset(&g_cn_names, 0, sizeof g_cn_names);
-    free(g_cn_first); free(g_cn_next); free(g_cn_last);
+    free(g_cn_first); free(g_cn_next); free(g_cn_prev); free(g_cn_last); free(g_cn_bucket);
     g_cn_cap = 64;
+    int nn = nt->count > 0 ? nt->count : 1;
     g_cn_first = sp_xmalloc(sizeof(int) * (size_t)g_cn_cap);
     g_cn_last = sp_xmalloc(sizeof(int) * (size_t)g_cn_cap);
-    g_cn_next = sp_xmalloc(sizeof(int) * (size_t)(nt->count > 0 ? nt->count : 1));
+    g_cn_next = sp_xmalloc(sizeof(int) * (size_t)nn);
+    g_cn_prev = sp_xmalloc(sizeof(int) * (size_t)nn);
+    g_cn_bucket = sp_xmalloc(sizeof(int) * (size_t)nn);
+    for (int id = 0; id < nn; id++) g_cn_next[id] = g_cn_prev[id] = g_cn_bucket[id] = -1;
     for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) cn_add(nt, id);
-    g_cn_nt = nt; g_cn_ver = nt->version; g_cn_cnt = nt->count;
+    g_cn_nt = nt; g_cn_ver = nt->version; g_cn_swap_ver = nt->str_swap_ver;
+    g_cn_cnt = nt->count; g_cn_built_clean = nt->nstr_swaps == 0; g_cn_napplied = 0;
     nt_low_watch((NodeTable *)nt);
   }
   int k = anh_find(&g_cn_names, name);

@@ -1705,9 +1705,9 @@ typedef struct {
   unsigned char *vs_kind; /* [vs_count] an entry's site kind (VsKind) */
   int *vs_rparent;      /* [vs_nodes] the call whose receiver a node is, or -1 */
   int *vs_whead, *vs_wnext; /* [vs_nodes] the local writes whose value a node is, in node order */
-  int vs_nbuckets, vs_count, vs_cap, vs_nodes, vs_toplevel;
-  unsigned vs_version, vs_gen;
-  int vs_built;
+  int vs_nbuckets, vs_count, vs_cap, vs_nodes, vs_node_cap, vs_toplevel;
+  unsigned vs_version, vs_base_ver, vs_gen;
+  int vs_built, vs_built_clean;
 
   char **symbols;   /* interned symbol names; index = sp_sym id */
   size_t *symbol_lens;  /* each name's BYTE length: a name may hold a NUL, and

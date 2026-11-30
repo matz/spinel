@@ -19783,10 +19783,60 @@ static int oa_arg_dropped(Compiler *c, int id, int mi, LocalVar *plv) {
    joined the call's argument into it (`error_type.new("code")`), the write
    pass put the pin back, and the two traded the parameter each round to
    the cap of the fixpoint. */
-static void oa_dynamic_new_kill(Compiler *c, OAS *sl, int n, int id) {
-  if (!cplan_as_new(c, id, -1)) return;
+typedef struct {
+  const unsigned char *has_lv_slot;
+  int has_any_lv;
+  int built;
+  int *cands;
+  int ncands;
+} OaDynInit;
+static void oa_dyn_init_build(Compiler *c, OAS *sl, int n, OaDynInit *di) {
+  di->built = 1;
+  if (!di->has_any_lv || c->nclasses <= 0 || c->nscopes <= 0) return;
+  unsigned char *has_param = (unsigned char *)calloc((size_t)c->nscopes, 1);
+  if (!has_param) { fprintf(stderr, "oom\n"); exit(1); }
+  int any_param = 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    if (!di->has_lv_slot[s]) continue;
+    Scope *M = &c->scopes[s];
+    if (M->is_cmethod || M->nparams <= 0) continue;
+    for (int pk = 0; pk < M->nparams; pk++) {
+      LocalVar *plv = M->pnames[pk] ? scope_local(M, M->pnames[pk]) : NULL;
+      int T = plv ? oa_find(sl, n, s, plv) : -1;
+      if (T >= 0 && sl[T].alive) { has_param[s] = 1; any_param = 1; break; }
+    }
+  }
+  if (!any_param) { free(has_param); return; }
+  int cap = 0;
   for (int k = 0; k < c->nclasses; k++) {
-    int imi = dynamic_new_initialize(c, id, k);
+    int inits[VER_MAX_ARMS], whole = 0;
+    int ni = cplan_new_initializers(c, k, inits, VER_MAX_ARMS, &whole);
+    int keep = !whole;
+    for (int j = 0; !keep && j < ni; j++)
+      if (inits[j] >= 0 && inits[j] < c->nscopes && has_param[inits[j]]) keep = 1;
+    if (!keep && c->nver_entries > 0) {
+      for (int i = 0; !keep && i < c->nver_entries; i++) {
+        const struct VerEntry *e = &c->ver_entries[i];
+        if (e->cls == k && !e->sg && !e->guard && e->scope >= 0 && e->scope < c->nscopes &&
+            has_param[e->scope] && is_initialize_name(e->name))
+          keep = 1;
+      }
+    }
+    if (!keep) continue;
+    if (di->ncands == cap) {
+      cap = cap ? cap * 2 : 16;
+      di->cands = (int *)sp_xrealloc(di->cands, sizeof(int) * (size_t)cap);
+    }
+    di->cands[di->ncands++] = k;
+  }
+  free(has_param);
+}
+static void oa_dynamic_new_kill(Compiler *c, OAS *sl, int n, int id, OaDynInit *di) {
+  if (!di->has_any_lv) return;
+  if (!cplan_as_new(c, id, -1)) return;
+  if (!di->built) oa_dyn_init_build(c, sl, n, di);
+  for (int i = 0; i < di->ncands; i++) {
+    int imi = dynamic_new_initialize(c, id, di->cands[i]);
     if (imi < 0) continue;
     Scope *M = &c->scopes[imi];
     for (int pk = 0; pk < M->nparams; pk++) {
@@ -20889,6 +20939,7 @@ static int narrow_object_arrays(Compiler *c) {
     else if (sl[i].lv && sl[i].sidx >= 0 && sl[i].sidx < c->nscopes) { has_lv_slot[sl[i].sidx] = 1; has_any_lv = 1; }
     else if (!sl[i].lv && sl[i].sidx >= 0 && sl[i].sidx < c->nscopes) { has_ret_slot[sl[i].sidx] = 1; has_any_ret = 1; }
   }
+  OaDynInit dyn_init = { .has_lv_slot = has_lv_slot, .has_any_lv = has_any_lv };
   /* An ivar slot's answer to oa_class_may_answer, asked by its reader's name
      -- the name both rules below ask it for -- once per pass: -1 until
      asked. It scans the class table for subclasses, and a slot it answers
@@ -21162,11 +21213,11 @@ static int narrow_object_arrays(Compiler *c) {
         if (oa_tmi < 0 && rci >= 0 && sp_streq(name, "new"))
           oa_tmi = cplan_hook_target(c, id, rci, "initialize", NULL);
         /* (a constant that holds a Class value, `K = cond ? A : B`) */
-        if (rci < 0) oa_dynamic_new_kill(c, sl, n, id);
+        if (rci < 0) oa_dynamic_new_kill(c, sl, n, id, &dyn_init);
       }
       else {
         TyKind ort = infer_type(c, recv);
-        if (ort == TY_CLASS || ort == TY_POLY) oa_dynamic_new_kill(c, sl, n, id);
+        if (ort == TY_CLASS || ort == TY_POLY) oa_dynamic_new_kill(c, sl, n, id, &dyn_init);
         if (ty_is_object(ort)) {
           oa_tmi = call_target(c, id, ty_object_class(ort), name, 0, &ml);
           /* an attribute reader of the class is no method scope: the call
@@ -21592,7 +21643,7 @@ static int narrow_object_arrays(Compiler *c) {
   free(ivslot);
   #undef OA_IE_KILL
   #undef OA_IVSLOT
-  free(has_lv_slot); free(has_ret_slot);
+  free(has_lv_slot); free(has_ret_slot); free(dyn_init.cands);
   free(sl); free(read_slot); free(call_ret); free(claimed); free(value_ok); free(walk_disc); free(attr_sym); free(dead);
   return changed;
 }

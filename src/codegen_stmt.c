@@ -6669,46 +6669,46 @@ static int ivar_all_writes_nil(Compiler *c, const char *nm) {
   cg_memo_put(&memo, nm, 0, got);
   return got;
 }
+int an_calls_named_first(Compiler *c, const char *name);   /* analyze_internal.h */
+int an_calls_named_next(int id);                           /* analyze_internal.h */
 static int ivar_all_writes_nil_scan(Compiler *c, const char *nm) {
   const NodeTable *nt = c->nt;
   if (!nm) return -1;
   if (ivar_has_generated_writer(c, nm)) return -1;
   int saw_write = 0;
-  for (int id = 0; id < nt->count; id++) {
-    const char *ty = nt_type(nt, id);
-    NodeKind k = nt_kind(nt, id);
-    if (!ty) continue;
-    if (k == NK_InstanceVariableWriteNode) {
-      const char *wn = nt_str(nt, id, "name");
-      if (!wn || !sp_streq(wn, nm)) continue;
-      saw_write = 1;
-      int v = nt_ref(nt, id, "value");
-      NodeKind vk = nt_kind(nt, v);
-      if (vk != NK_NilNode) return -1;  /* a non-nil write */
-    }
-    else if (k == NK_InstanceVariableOrWriteNode ||
-             k == NK_InstanceVariableAndWriteNode ||
-             k == NK_InstanceVariableOperatorWriteNode ||
-             k == NK_InstanceVariableTargetNode) {
+  NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, id) {
+    const char *wn = nt_str(nt, id, "name");
+    if (!wn || !sp_streq(wn, nm)) continue;
+    saw_write = 1;
+    int v = nt_ref(nt, id, "value");
+    if (nt_kind(nt, v) != NK_NilNode) return -1;  /* a non-nil write */
+  }
+  if (!saw_write) return -1;
+  static const NodeKind other_kinds[] = {
+    NK_InstanceVariableOrWriteNode, NK_InstanceVariableAndWriteNode,
+    NK_InstanceVariableOperatorWriteNode, NK_InstanceVariableTargetNode
+  };
+  for (size_t ki = 0; ki < sizeof other_kinds / sizeof *other_kinds; ki++) {
+    NT_FOREACH_KIND(nt, other_kinds[ki], id) {
       const char *wn = nt_str(nt, id, "name");
       if (wn && sp_streq(wn, nm)) return -1;  /* other write forms: unknown */
     }
-    else if (k == NK_CallNode) {
-      /* instance_variable_set writes an ivar the scan cannot attribute
-         syntactically. A literal symbol names its target, so only a matching
-         one disqualifies; a computed name could be any ivar. */
-      const char *cn = nt_str(nt, id, "name");
-      if (!cn || !sp_streq(cn, "instance_variable_set")) continue;
-      int ac; const int *av = nt_call_args(nt, id, &ac);
-      if (ac < 1 || !av) return -1;
-      NodeKind ak = nt_kind(nt, av[0]);
-      if (ak != NK_SymbolNode) return -1;   /* computed name */
-      const char *sv = nt_str(nt, av[0], "value");
-      if (!sv) return -1;
-      if (sp_streq(sv, nm) || (sv[0] != '@' && sp_streq(sv, nm + 1))) return -1;
-    }
   }
-  return saw_write ? 0 : -1;
+  for (int id = an_calls_named_first(c, "instance_variable_set"); id >= 0; id = an_calls_named_next(id)) {
+    /* instance_variable_set writes an ivar the scan cannot attribute
+       syntactically. A literal symbol names its target, so only a matching
+       one disqualifies; a computed name could be any ivar. */
+    const char *cn = nt_str(nt, id, "name");
+    if (!cn || !sp_streq(cn, "instance_variable_set")) continue;
+    int ac; const int *av = nt_call_args(nt, id, &ac);
+    if (ac < 1 || !av) return -1;
+    NodeKind ak = nt_kind(nt, av[0]);
+    if (ak != NK_SymbolNode) return -1;   /* computed name */
+    const char *sv = nt_str(nt, av[0], "value");
+    if (!sv) return -1;
+    if (sp_streq(sv, nm) || (sv[0] != '@' && sp_streq(sv, nm + 1))) return -1;
+  }
+  return 0;
 }
 
 /* An ivar read whose every program-wide write is nil is statically falsy

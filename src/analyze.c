@@ -53908,9 +53908,14 @@ static void an_phase_post_fixpoint(Compiler *c) {
      `Array.new` is as empty, and so is a bare `Hash.new`, which defaults to
      the general Hash: `TABLE = Hash.new` read before (or without) any store
      was the same NameError. */
+  /* ...and a path's write (`Reg::CONTEXT = Array.new` as a statement of a
+     nested class body) binds its constant the same way: left out, the
+     constant was reported defined nowhere and its write refused. */
   for (int id = 0; id < c->nt->count; id++) {
-    if (nt_kind(c->nt, id) != NK_ConstantWriteNode) continue;
-    LocalVar *cwv = comp_const_at(c, id);
+    NodeKind cwk = nt_kind(c->nt, id);
+    if (cwk != NK_ConstantWriteNode && cwk != NK_ConstantPathWriteNode) continue;
+    int cwt = cwk == NK_ConstantPathWriteNode ? nt_ref(c->nt, id, "target") : id;
+    LocalVar *cwv = cwt >= 0 ? comp_const_at(c, cwt) : NULL;
     if (!cwv || cwv->type != TY_UNKNOWN) continue;
     int cwval = nt_ref(c->nt, id, "value");
     if (cwval < 0 || !node_is_empty_container(c, cwval)) continue;

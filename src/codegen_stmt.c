@@ -22569,6 +22569,15 @@ static int emit_named_slot_container(Compiler *c, int v, LocalVar *lv, Buf *b) {
   if (vk == NK_HashNode || vk == NK_KeywordHashNode) {
     int hec = 0; nt_arr(nt, vlit, "elements", &hec); v_empty_hash = (hec == 0);
   }
+  /* a bare `Array.new` (no size, no block) is as empty as `[]`: built at the
+     slot's kind. Emitted as its own call it was a poly array, which a typed
+     Array slot could not take (`Reg::CONTEXT = Array.new`, the slot typed by
+     the pushes elsewhere). */
+  if (vk == NK_CallNode && ty_is_array(lv->type) && is_new_name(nt_str(nt, v, "name")) &&
+      nt_ref(nt, v, "block") < 0 && nt_ref(nt, v, "arguments") < 0) {
+    int ar = nt_ref(nt, v, "receiver");
+    if (ar >= 0 && nt_kind(nt, ar) == NK_ConstantReadNode && nt_str(nt, ar, "name") && sp_streq(nt_str(nt, ar, "name"), "Array")) v_empty_arr = 1;
+  }
   /* `$g = Hash.new` (no args/block): an empty hash whose typed slot needs a
      fresh `sp_XHash_new()`, not the boxed sp_RbVal emit_expr would produce for
      the untyped Hash.new call (#3205). */

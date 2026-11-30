@@ -2697,10 +2697,21 @@ int an_program_builds_methods(Compiler *c) {
    class's String. A method no call reaches, once reachability counts the
    methods a send reaches (Compiler.reach_passes: past the send desugars),
    runs none: a guard entry nothing calls holds its no-method arm's
-   NoMethodError, which no run raises. Each reach pass asks anew, as its
-   reachability may differ from the one before. */
+   NoMethodError, which no run raises. The answer is asked anew where the
+   reachability differs from the one it was of: another reach pass, or a
+   method made reachable in between (a version a plan runs), as the scopes'
+   reachable marks tell it (an_reach_print, which a method made
+   unreachable and another made reachable leave apart). */
+static unsigned an_reach_print(const Compiler *c) {
+  unsigned h = (unsigned)c->nscopes * 2654435761u;
+  for (int s = 0; s < c->nscopes; s++)
+    if (c->scopes[s].reachable) h = (h ^ (unsigned)(s + 1)) * 16777619u;
+  return h;
+}
 int an_program_names_name_error(Compiler *c) {
-  if (c->names_name_error && c->names_name_error_at == c->reach_passes) return c->names_name_error == 2;
+  unsigned print = c->reach_passes ? an_reach_print(c) : 0;
+  if (c->names_name_error && c->names_name_error_at == c->reach_passes && c->names_name_error_reach == print)
+    return c->names_name_error == 2;
   int memo = 0;
   for (int id = 0; id < c->nt->count && !memo; id++) {
     if (!nt_is_const_ref_kind(nt_kind(c->nt, id))) continue;
@@ -2712,6 +2723,7 @@ int an_program_names_name_error(Compiler *c) {
   }
   c->names_name_error = memo ? 2 : 1;
   c->names_name_error_at = c->reach_passes;
+  c->names_name_error_reach = print;
   return memo;
 }
 

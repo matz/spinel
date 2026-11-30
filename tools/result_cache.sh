@@ -45,17 +45,21 @@ RC_FORMAT=1
 LC_ALL=C
 export LC_ALL
 
+# The SHA-256 tool: coreutils, Perl's shasum, then the BSDs' own (sha256 -r
+# on OpenBSD, cksum on NetBSD, whose sha256 has no -r), each printing the
+# hash before the name.
+if command -v sha256sum >/dev/null 2>&1; then RC_SHA="sha256sum"
+elif command -v shasum >/dev/null 2>&1; then RC_SHA="shasum -a 256"
+elif sha256 -r </dev/null >/dev/null 2>&1; then RC_SHA="sha256 -r"
+else RC_SHA="cksum -n -a sha256"; fi
+
 rc_sha() {
-  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
+  $RC_SHA "$@"
 }
 
 # Hash a sorted NUL-delimited file list without launching a hasher per path.
 rc_sha_paths() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    xargs -0 sha256sum
-  else
-    xargs -0 shasum -a 256
-  fi
+  xargs -0 $RC_SHA
 }
 
 # Identifiers whose use makes a program's outcome depend on something outside
@@ -167,11 +171,7 @@ pch-key)
   shift
   include_files=
   if [ -n "$3" ]; then
-    if command -v sha256sum >/dev/null 2>&1; then
-      include_files=$(find -L "$3" -type f -exec sha256sum {} +) || exit 1
-    else
-      include_files=$(find -L "$3" -type f -exec shasum -a 256 {} +) || exit 1
-    fi
+    include_files=$(find -L "$3" -type f -exec $RC_SHA {} +) || exit 1
   fi
   {
     printf '%s\0' "$@"

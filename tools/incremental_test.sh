@@ -96,7 +96,10 @@ ib_env() {
 tail_of() { [ "$rc" = 0 ] || tail -3 "$T/$1.err" | sed 's/^/    /'; }
 same() { cmp -s "$1" "$2" && echo 1 || echo 0; }
 if command -v timeout > /dev/null 2>&1; then run_bin() { timeout 60 "$@"; }; else run_bin() { "$@"; }; fi
-if command -v sha256sum > /dev/null 2>&1; then sha() { sha256sum | cut -c1-64; }; else sha() { shasum -a 256 | cut -c1-64; }; fi
+if command -v sha256sum > /dev/null 2>&1; then sha() { sha256sum | cut -c1-64; }
+elif command -v shasum > /dev/null 2>&1; then sha() { shasum -a 256 | cut -c1-64; }
+elif sha256 -r < /dev/null > /dev/null 2>&1; then sha() { sha256 -r | cut -c1-64; }
+else sha() { cksum -n -a sha256 | cut -c1-64; }; fi
 # touch_days FILE N: set FILE's mtime N days back (GNU and BSD date)
 touch_days() {
   ts=$(date -d "$2 days ago" +%Y%m%d%H%M 2>/dev/null || date -v-"$2"d +%Y%m%d%H%M)

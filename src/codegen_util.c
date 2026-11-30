@@ -1187,42 +1187,6 @@ int is_empty_array_lit(const NodeTable *nt, int id) {
   int n = 0; nt_arr(nt, id, "elements", &n);
   return n == 0;
 }
-/* The cached value type of every `next` leaving the block body `node`: a
-   nested loop, block, lambda or def binds its own. TY_UNKNOWN when none.
-   The block's value is its tail joined with these, exactly as analyze's
-   yield_value_type joins them (block_next_value_ty). */
-TyKind block_next_value_ntype(const Compiler *c, int node) {
-  const NodeTable *nt = c->nt;
-  if (node < 0) return TY_UNKNOWN;
-  NodeKind k = nt_kind(nt, node);
-  if (k == NK_NextNode) {
-    int a = nt_ref(nt, node, "arguments"); int an = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-    if (an == 0) return TY_NIL;
-    if (an > 1) return TY_POLY_ARRAY;
-    NodeKind ak = nt_kind(nt, av[0]);
-    if (ak == NK_SplatNode) return TY_POLY_ARRAY;
-    return comp_ntype_settled(c, av[0]);
-  }
-  if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode || k == NK_BlockNode ||
-      k == NK_LambdaNode || k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode)
-    return TY_UNKNOWN;
-  TyKind r = TY_UNKNOWN;
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) {
-    TyKind t = block_next_value_ntype(c, nt_ref_at(nt, node, i));
-    if (t != TY_UNKNOWN) r = (r == TY_UNKNOWN) ? t : ty_unify(r, t);
-  }
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, node, i, &n);
-    for (int j = 0; j < n; j++) {
-      TyKind t = block_next_value_ntype(c, ids[j]);
-      if (t != TY_UNKNOWN) r = (r == TY_UNKNOWN) ? t : ty_unify(r, t);
-    }
-  }
-  return r;
-}
 /* A builtin arithmetic operator whose receiver is a yield: its value is per
    call site too. The emitter lowers `yield + yield` from the operands' own
    per-site types (sp_str_plus at a site whose block answers a String, a C

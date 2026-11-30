@@ -353,8 +353,10 @@ printf 'puts "xlib"\n' > "$tmp/ext/inc/xlib.rb"
 printf 'def never = require("xlib")\nname = ARGV.empty? ? "xlib" : ARGV.first\np require(name)\n' > "$tmp/ext/main.rb"
 printf 'void spx_lp(void);\nint main(void) { spx_lp(); return 0; }\n' > "$tmp/ext/host.c"
 rt=$(dirname "$SPINEL")/../lib
+# backtrace(3), which the runtime archive calls, is libexecinfo's on the BSDs
+case "$(uname -s)" in FreeBSD|NetBSD|OpenBSD) xlibs=-lexecinfo ;; *) xlibs= ;; esac
 if "$SPINEL" -I "$tmp/ext/inc" -c --no-line-map --ext-init spx_lp "$tmp/ext/main.rb" -o "$tmp/ext/out.c" >"$tmp/ext/cc" 2>&1 &&
-   ${CC:-cc} -O1 -w -I"$rt" "$tmp/ext/host.c" "$tmp/ext/out.c" "$rt/libspinel_rt.a" -lm -o "$tmp/ext/host" >>"$tmp/ext/cc" 2>&1; then
+   ${CC:-cc} -O1 -w -I"$rt" "$tmp/ext/host.c" "$tmp/ext/out.c" "$rt/libspinel_rt.a" $xlibs -lm -o "$tmp/ext/host" >>"$tmp/ext/cc" 2>&1; then
   "$tmp/ext/host" > "$tmp/ext/out" 2>&1 || fail "ext host exits $?"
   printf 'xlib\ntrue\n' | cmp -s - "$tmp/ext/out" ||
     { fail "a library's top level did not find a file on its -I directory"; cat "$tmp/ext/out"; }

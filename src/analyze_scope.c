@@ -1455,7 +1455,7 @@ static UmkSlot *g_umk_tab;
 static int g_umk_cap, g_umk_used, g_umk_count;
 static const Compiler *g_umk_c;
 static const NodeTable *g_umk_nt;
-static unsigned g_umk_ver;
+static NtStamp g_umk_stamp;
 static unsigned long g_umk_edits;
 
 static void umk_put(const char *name, int kinds) {
@@ -1488,21 +1488,16 @@ static void umk_put(const char *name, int kinds) {
 
 static void umk_sync(Compiler *c) {
   const NodeTable *nt = c->nt;
-  if (g_umk_c == c && g_umk_nt == nt && g_umk_ver == nt->version) {
-    if (g_umk_edits == nt->edits && g_umk_count == nt->count) return;
-    /* Appended NK_LocalVariableReadNode nodes (e.g. codegen inlining) cannot
-       introduce DefNode, AliasMethodNode, or CallNode definitions. */
-    if (nt->count > g_umk_count &&
-        nt->edits == g_umk_edits + (unsigned long)(nt->count - g_umk_count)) {
-      int only_lr = 1;
-      for (int i = g_umk_count; i < nt->count; i++)
-        if (nt_kind(nt, i) != NK_LocalVariableReadNode) { only_lr = 0; break; }
-      if (only_lr) { g_umk_count = nt->count; g_umk_edits = nt->edits; return; }
-    }
+  if (g_umk_c == c && g_umk_nt == nt && nt_stamp_holds(nt, g_umk_stamp, 0) &&
+      nt->count >= g_umk_count &&
+      nt->edits == g_umk_edits + (unsigned long)(nt->version - g_umk_stamp.version) &&
+      nt_appended_only_local_reads(nt, g_umk_count)) {
+    g_umk_count = nt->count; g_umk_stamp = nt_stamp(nt); g_umk_edits = nt->edits;
+    return;
   }
   if (g_umk_tab && g_umk_cap) memset(g_umk_tab, 0, sizeof *g_umk_tab * (size_t)g_umk_cap);
   g_umk_used = 0;
-  g_umk_c = c; g_umk_nt = nt; g_umk_count = nt->count; g_umk_ver = nt->version; g_umk_edits = nt->edits;
+  g_umk_c = c; g_umk_nt = nt; g_umk_count = nt->count; g_umk_stamp = nt_stamp(nt); g_umk_edits = nt->edits;
   const int *par = NULL;
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");

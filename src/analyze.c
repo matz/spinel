@@ -38579,7 +38579,7 @@ typedef struct {
 static CArrSlot *carr_ht;
 static int carr_cap, carr_used, carr_count = -1, carr_global_bad;
 static const NodeTable *carr_nt;
-static unsigned carr_ver;
+static NtStamp carr_stamp;
 static unsigned long carr_edits;
 
 static CArrSlot *carr_slot_get(const char *name, int insert) {
@@ -38630,21 +38630,26 @@ static void carr_add_write(const NodeTable *nt, const char *wn, int id, int v, i
   s->wid[pos] = id; s->r.lit[pos] = lit; s->r.blk[pos] = blk; s->r.nlit++;
 }
 
+static int carr_has_const_mutation(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_CallNode, cl) {
+    const char *cn = nt_str(nt, cl, "name");
+    if (cn && (sp_streq(cn, "const_set") || sp_streq(cn, "remove_const"))) return 1;
+  }
+  return 0;
+}
+
 static void carr_sync(Compiler *c) {
   const NodeTable *nt = c->nt;
-  if (carr_nt == nt && carr_ver == nt->version) {
-    if (carr_count == nt->count && carr_edits == nt->edits) return;
-    if (nt->count > carr_count &&
-        nt->edits == carr_edits + (unsigned long)(nt->count - carr_count)) {
-      int only_lr = 1;
-      for (int i = carr_count; i < nt->count; i++)
-        if (nt_kind(nt, i) != NK_LocalVariableReadNode) { only_lr = 0; break; }
-      if (only_lr) { carr_count = nt->count; carr_edits = nt->edits; return; }
-    }
+  if (carr_nt == nt && nt_stamp_holds(nt, carr_stamp, 0) &&
+      nt->count >= carr_count &&
+      nt->edits == carr_edits + (unsigned long)(nt->version - carr_stamp.version) &&
+      nt_appended_only_local_reads(nt, carr_count)) {
+    carr_count = nt->count; carr_stamp = nt_stamp(nt); carr_edits = nt->edits;
+    return;
   }
   if (carr_ht && carr_cap) memset(carr_ht, 0, sizeof *carr_ht * (size_t)carr_cap);
-  carr_used = 0; carr_nt = nt; carr_count = nt->count; carr_ver = nt->version; carr_edits = nt->edits;
-  carr_global_bad = an_calls_named_first(c, "const_set") >= 0 || an_calls_named_first(c, "remove_const") >= 0;
+  carr_used = 0; carr_nt = nt; carr_count = nt->count; carr_stamp = nt_stamp(nt); carr_edits = nt->edits;
+  carr_global_bad = carr_has_const_mutation(nt);
   if (carr_global_bad) return;
   NT_FOREACH_KIND(nt, NK_ConstantWriteNode, id)
     carr_add_write(nt, key_name(c, id), id, nt_ref(nt, id, "value"), 1);
@@ -38713,6 +38718,13 @@ static int carr_keeps(const char *nm) {
     "frozen?", "dig", "fetch", "values_at", "take", "drop", "uniq", "flatten", "+", "-", "*", "&", "|", NULL };
   return str_in(nm, K);
 }
+static int carr_has_unapproved_read(const NodeTable *nt, const char *name, const unsigned char *ok) {
+  NT_FOREACH_KIND(nt, NK_ConstantReadNode, id)
+    if (!ok[id] && carr_is_read(nt, id, name)) return 1;
+  NT_FOREACH_KIND(nt, NK_ConstantPathNode, id)
+    if (!ok[id] && carr_is_read(nt, id, name)) return 1;
+  return 0;
+}
 static const CArr *const_array(Compiler *c, const char *name) {
   const NodeTable *nt = c->nt;
   if (!name) return NULL;
@@ -38722,7 +38734,6 @@ static const CArr *const_array(Compiler *c, const char *name) {
   if (!s || s->bad || s->r.nlit == 0) return NULL;
   if (!s->checked) {
     s->checked = 1;
-    int bad = 0;
     unsigned char *ok = sp_xcalloc((size_t)nt->count + 1, 1);
     NT_FOREACH_KIND(nt, NK_CallNode, cl) {
       int rc = nt_ref(nt, cl, "receiver");
@@ -38730,12 +38741,7 @@ static const CArr *const_array(Compiler *c, const char *name) {
           !nt_call_has_block_arg(nt, cl)) ok[rc] = 1;
     }
     NT_FOREACH_KIND(nt, NK_MultiWriteNode, mw) carr_mark_masgn_value(nt, nt_ref(nt, mw, "value"), name, ok);
-    NT_FOREACH_KIND(nt, NK_ConstantReadNode, id)
-      if (!ok[id] && carr_is_read(nt, id, name)) { bad = 1; break; }
-    if (!bad) {
-      NT_FOREACH_KIND(nt, NK_ConstantPathNode, id)
-        if (!ok[id] && carr_is_read(nt, id, name)) { bad = 1; break; }
-    }
+    int bad = carr_has_unapproved_read(nt, name, ok);
     free(ok);
     if (bad) { s->bad = 1; s->r.len = -1; }
   }

@@ -154,13 +154,15 @@ static int rf_scope_has_complex_params(const Compiler *c, const Scope *sc) {
   return 0;
 }
 
-/* Does a BlockNode have keyword/destructuring/splat parameters that can raise
-   ArgumentError or TypeError (to_ary) on yield? */
+/* Does a BlockNode have keyword/destructuring/splat parameters, or two or
+   more parameters that splat a yielded value (to_ary), that can raise on
+   yield? */
 static int rf_block_has_complex_params(const NodeTable *nt, int blk) {
   int bps = nt_ref(nt, blk, "parameters");
   if (bps < 0) return 0;
   NodeKind bk = nt_kind(nt, bps);
-  if (bk == NK_NumberedParametersNode || bk == NK_ItParametersNode) return 0;
+  if (bk == NK_NumberedParametersNode) return nt_int(nt, bps, "maximum", 0) > 1;
+  if (bk == NK_ItParametersNode) return 0;
   if (bk != NK_BlockParametersNode) return 1;
   int pn = nt_ref(nt, bps, "parameters");
   if (pn < 0) return 0;
@@ -169,7 +171,7 @@ static int rf_block_has_complex_params(const NodeTable *nt, int blk) {
   nt_arr(nt, pn, "optionals", &nopt);
   nt_arr(nt, pn, "keywords", &nkw);
   nt_arr(nt, pn, "posts", &nposts);
-  if (nkw > 0 || nopt > 0 || nposts > 0) return 1;
+  if (nkw > 0 || nopt > 0 || nposts > 0 || nreq > 1) return 1;
   if (nt_ref(nt, pn, "keyword_rest") >= 0 || nt_ref(nt, pn, "rest") >= 0 ||
       nt_ref(nt, pn, "block") >= 0)
     return 1;
@@ -892,6 +894,33 @@ static void rf_collect_env(RF *f) {
   }
 }
 
+/* Record a call site's block for target scope t, when t yields. */
+static void rf_note_yield_site(RF *f, int t, int blk) {
+  if (t < 0 || t >= f->ns || !f->c->scopes[t].yields) return;
+  if (blk < 0 || nt_kind(f->nt, blk) != NK_BlockNode || rf_block_has_complex_params(f->nt, blk))
+    f->yield_unk[t] = 1;
+  else
+    rf_add_yblk(f, t, blk);
+}
+
+/* Mark the yielding scopes a super or a builtin `new` (node id) enters as
+   entered with an unknown block: a literal block there is not recorded, as
+   the method may be entered elsewhere with no call node (an interpolation's
+   to_s). Where cplan_entries cannot list them, the scopes of the names
+   cplan_entries_bound_names returns. */
+static void rf_note_entries(RF *f, int id) {
+  int tg[CPT_MAX], ntg = cplan_entries(f->c, id, tg, CPT_MAX);
+  for (int i = 0; i < ntg; i++) rf_note_yield_site(f, tg[i], -1);
+  if (ntg != CPT_UNKNOWN) return;
+  const char *bn[2];
+  int nb = cplan_entries_bound_names(f->c, id, bn);
+  for (int t = 0; t < f->ns; t++) {
+    const char *nm = comp_scope_user_name(&f->c->scopes[t]);
+    for (int j = 0; j < nb && nm; j++)
+      if (sp_streq(nm, bn[j])) rf_note_yield_site(f, t, -1);
+  }
+}
+
 /* Record call-site blocks for every yielding scope. */
 static void rf_collect_yield_sites(RF *f) {
   Compiler *c = f->c;
@@ -906,27 +935,23 @@ static void rf_collect_yield_sites(RF *f) {
       dyn_all = 1;
     CallPlan pl = cplan_user(c, id);
     int blk = nt_ref(nt, id, "block");
-    if (pl.dispatch == CP_DIRECT && pl.mi >= 0 && pl.mi < f->ns) {
-      if (!c->scopes[pl.mi].yields) continue;
-      if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || rf_block_has_complex_params(nt, blk))
-        f->yield_unk[pl.mi] = 1;
-      else
-        rf_add_yblk(f, pl.mi, blk);
-    }
+    /* a builtin `new` enters the initialize methods it runs (rf_note_entries) */
+    if (nm && sp_streq(nm, "new")) rf_note_entries(f, id);
+    if (pl.dispatch == CP_DIRECT && pl.mi >= 0 && pl.mi < f->ns)
+      rf_note_yield_site(f, pl.mi, blk);
     else if (pl.dispatch == CP_SWITCH || pl.dispatch == CP_PER_ARM) {
       int tg[CPT_MAX];
       int ntg = cplan_targets(c, id, tg, CPT_MAX);
       if (ntg == CPT_UNKNOWN) { dyn_all = 1; continue; }
-      for (int i = 0; i < ntg; i++) {
-        int t = tg[i];
-        if (t < 0 || t >= f->ns || !c->scopes[t].yields) continue;
-        if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || rf_block_has_complex_params(nt, blk))
-          f->yield_unk[t] = 1;
-        else
-          rf_add_yblk(f, t, blk);
-      }
+      for (int i = 0; i < ntg; i++) rf_note_yield_site(f, tg[i], blk);
     }
   }
+  for (int k = 0; k < 2; k++)
+    for (int id = comp_kind_first(c, k ? NK_ForwardingSuperNode : NK_SuperNode); id >= 0; id = comp_kind_next(c, id)) {
+      rf_note_entries(f, id);
+      Scope *s = comp_scope_of(c, id);
+      if (s && s->class_id >= 0 && s->name) rf_note_yield_site(f, cplan_super_target(c, id, s, NULL), -1);
+    }
   if (dyn_all)
     for (int s = 0; s < f->ns; s++)
       if (c->scopes[s].yields) f->yield_unk[s] = 1;

@@ -1167,6 +1167,29 @@ $(SP_RT_WASI_NOEXC_LIB): $(patsubst lib/regexp/%.c,build/wasm32-wasi-noexc/regex
 	@mkdir -p $(@D)
 	rm -f $@ && $(WASI_AR) rcs $@ $^
 
+# The same with the full uncaught report (-DSP_EXC_ABORT_REPORT), linked for
+# a --debug or -g build, as the host's libspinel_rt_noexc_report.a.
+WASI_NOEXC_REPORT_CFLAGS = $(WASI_NOEXC_CFLAGS) -DSP_EXC_ABORT_REPORT
+SP_RT_WASI_NOEXC_REPORT_LIB = lib/wasm32-wasi/libspinel_rt_noexc_report.a
+
+build/wasm32-wasi-noexc-report/regexp/%.o: lib/regexp/%.c $(RE_HDRS)
+	@mkdir -p $(@D)
+	$(WASI_CC) -c $(COPT) $(SEC_FLAGS) $(RE_CASE_FLAGS) $(WASI_NOEXC_REPORT_CFLAGS) -Ilib/regexp -Ilib/regexp/shim $< -o $@
+
+build/wasm32-wasi-noexc-report/wasi/%.o: lib/wasi/%.c $(WASI_SHIM_HDRS)
+	@mkdir -p $(@D)
+	$(WASI_CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(WASI_NOEXC_REPORT_CFLAGS) -Ilib $< -o $@
+
+build/wasm32-wasi-noexc-report/%.o: lib/%.c $(RT_HDRS) $(WASI_SHIM_HDRS)
+	@mkdir -p $(@D)
+	$(WASI_CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(WASI_NOEXC_REPORT_CFLAGS) -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
+
+$(SP_RT_WASI_NOEXC_REPORT_LIB): $(patsubst lib/regexp/%.c,build/wasm32-wasi-noexc-report/regexp/%.o,$(RE_SRC)) \
+                                $(patsubst lib/wasi/%.c,build/wasm32-wasi-noexc-report/wasi/%.o,$(wildcard lib/wasi/*.c)) \
+                                $(addprefix build/wasm32-wasi-noexc-report/,$(addsuffix .o,$(RT_MEMBERS)))
+	@mkdir -p $(@D)
+	rm -f $@ && $(WASI_AR) rcs $@ $^
+
 # --gc=none (#10699): both wasm archives again with -DSP_GC_NONE, as the
 # native pair above (NOGC_DEF); the driver links one when the C carries the
 # SPINEL_GC_NONE marker. The packages' wasm objects are shared with the
@@ -1214,7 +1237,7 @@ BUNDLED_NATIVE_WASI_NOEXC_OBJS = $(patsubst %_wasi.o,%_wasi_noexc.o,$(BUNDLED_NA
 packages/%_wasi_noexc.o: packages/%.c lib/spinel/runtime.h lib/sp_string.h lib/sp_dtoa.h lib/sp_alloc.h lib/sp_gc.h lib/sp_types.h lib/sp_setjmp.h $(WASI_SHIM_HDRS)
 	$(WASI_CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(WASI_NOEXC_CFLAGS) -Ilib -I$(@D) $< -o $@
 
-wasm-rt: $(SP_RT_WASI_LIB) $(BUNDLED_NATIVE_WASI_OBJS) $(SP_RT_WASI_NOEXC_LIB) $(BUNDLED_NATIVE_WASI_NOEXC_OBJS) $(SP_RT_WASI_NOGC_LIB) $(SP_RT_WASI_NOEXC_NOGC_LIB)
+wasm-rt: $(SP_RT_WASI_LIB) $(BUNDLED_NATIVE_WASI_OBJS) $(SP_RT_WASI_NOEXC_LIB) $(SP_RT_WASI_NOEXC_REPORT_LIB) $(BUNDLED_NATIVE_WASI_NOEXC_OBJS) $(SP_RT_WASI_NOGC_LIB) $(SP_RT_WASI_NOEXC_NOGC_LIB)
 
 # A few of the corpus's programs built with --target=wasm32-wasi and run
 # under wasmtime (WASMTIME, default: the one on PATH) against their expected
@@ -1273,9 +1296,10 @@ wasm-test: $(SPINEL) wasm-rt
 	done; \
 	for t in $(WASM_ABORT_TESTS); do \
 	  bn=$$(basename $$t .rb); \
+	  af=$$(sed -n 's/^# spinel: wasm-abort-flags: //p' $$t); \
 	  for mode in plain --jobs=2 --incremental; do \
 	    case $$mode in plain) m=; lbl="--exceptions=abort";; *) m=$$mode; lbl="--exceptions=abort $$mode";; esac; \
-	    if ! WASI_SDK=$(WASI_SDK) $(SPINEL) --target=wasm32-wasi --exceptions=abort $$m --no-line-map $$t -o $$tmp/$$bn.wasm >/dev/null 2>$$tmp/$$bn.build; then \
+	    if ! WASI_SDK=$(WASI_SDK) $(SPINEL) --target=wasm32-wasi --exceptions=abort $$af $$m --no-line-map $$t -o $$tmp/$$bn.wasm >/dev/null 2>$$tmp/$$bn.build; then \
 	      echo "wasm-test: FAIL (build, $$lbl) $$t"; head -3 $$tmp/$$bn.build; ok=0; continue; fi; \
 	    if grep -q 'unused' $$tmp/$$bn.build; then \
 	      echo "wasm-test: FAIL ($$lbl: a flag the compile or the link does not use) $$t"; grep 'unused' $$tmp/$$bn.build | head -3; ok=0; continue; fi; \
@@ -7303,7 +7327,7 @@ install: all bin/spin
 	for h in lib/wasi/*.h; do install -m 644 $$h $(SPNLDIR)/lib/wasi/; done
 	for h in lib/wasi/sys/*.h; do install -m 644 $$h $(SPNLDIR)/lib/wasi/sys/; done
 	$(PLATFORM_INSTALL)
-	@for a in $(SP_RT_WASI_LIB) $(SP_RT_WASI_NOEXC_LIB); do \
+	@for a in $(SP_RT_WASI_LIB) $(SP_RT_WASI_NOEXC_LIB) $(SP_RT_WASI_NOEXC_REPORT_LIB); do \
 	  if [ -f $$a ]; then \
 	    install -d $(SPNLDIR)/lib/wasm32-wasi; \
 	    install -m 644 $$a $(SPNLDIR)/lib/wasm32-wasi/; \

@@ -1661,7 +1661,9 @@ int main(int argc, char **argv) {
       if (c_is_temp) remove(c_path);
       return 1;
     }
-    rt_lib = exc_abort ? (gc_none ? "wasm32-wasi/libspinel_rt_noexc_nogc.a" : "wasm32-wasi/libspinel_rt_noexc.a")
+    /* (a --debug or -g build's abort runtime gives the full uncaught report) */
+    rt_lib = exc_abort ? (gc_none ? "wasm32-wasi/libspinel_rt_noexc_nogc.a"
+                          : want_g ? "wasm32-wasi/libspinel_rt_noexc_report.a" : "wasm32-wasi/libspinel_rt_noexc.a")
                        : (gc_none ? "wasm32-wasi/libspinel_rt_nogc.a" : "wasm32-wasi/libspinel_rt.a");
     if (run_mode) {
       fprintf(stderr, "spinel: -E cannot run a wasm32-wasi module; build it and run it with wasmtime\n");
@@ -1799,6 +1801,7 @@ int main(int argc, char **argv) {
     if (!exc_abort)
       for (size_t wi = 0; wi < sizeof wcfl / sizeof wcfl[0]; wi++) { s_add(&cmd, wcfl[wi]); s_add(&cmd, " "); bi_put(&bi, "cflag", wcfl[wi]); }
     if (exc_abort) { s_add(&cmd, "-DSP_EXC_ABORT "); bi_put(&bi, "define", "-DSP_EXC_ABORT"); }
+    if (exc_abort && want_g && !gc_none) { s_add(&cmd, "-DSP_EXC_ABORT_REPORT "); bi_put(&bi, "define", "-DSP_EXC_ABORT_REPORT"); }
   }
   /* --exceptions=abort on the host: the program takes the runtime's abort
      form, and a --debug or -g build its full-report form (runtime_archive) */

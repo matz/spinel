@@ -9458,11 +9458,16 @@ int cplan_bare_site(Compiler *c, int id) {
   return r < 0 || nt_kind(nt, r) == NK_SelfNode;
 }
 /* The visibility (SP_VIS_*) a public_send reads of the method of
-   name nm it finds for self: a chain's method's, a top-level def's
+   name nm it finds for self: a chain's method's, or the word self's chain
+   says of the name (an accessor's, which has no method scope, mi -1; a
+   `public :format` that opens Kernel's function), a top-level def's
    (private until a word opens it, as the root lookup has it at the call), a
    Kernel function's (private); public for anything else */
 static int bare_pub_vis(Compiler *c, int id, int ci, int cmethod, const char *nm, int mi, int top) {
-  if (mi >= 0 && !top) return cplan_method_vis(c, id, ci, nm, cmethod ? CT_CMETHOD : 0, NULL);
+  if (ci >= 0 && !top) {
+    int at = -1, v = cplan_method_vis(c, id, ci, nm, cmethod ? CPV_CMETHOD : 0, &at);
+    if (mi >= 0 || at >= 0) return v;
+  }
   if (top) {
     int v = -1;
     cplan_root_method(c, id, core_class_name(CORE_OBJECT), nm, &v);

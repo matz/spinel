@@ -88,3 +88,17 @@ class Op
 end
 p((Op.new.t rescue $!.message))
 p((Op.new.u rescue $!.message))
+
+# an accessor made private is private to public_send; a Kernel function a
+# class makes public is public to it
+class PsTok
+  attr_reader :token
+  private :token
+  def initialize = (@token = 1)
+end
+p((PsTok.new.instance_eval { public_send(:token) } rescue $!.class))
+class PsFmt
+  public :format
+  def go = public_send(:format, "%s", "ok")
+end
+p PsFmt.new.go

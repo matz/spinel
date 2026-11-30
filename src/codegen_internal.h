@@ -696,6 +696,7 @@ int scalar_op_over_scalars(Compiler *c, int id);   /* ...whose one operand is a 
 int scalar_op_over_numbers(Compiler *c, int id);   /* ...of Integers and Floats alone */
 int scalar_op_runs_no_code(Compiler *c, int id);   /* ...whose operands run no code of the program's */
 int scalar_op_may_raise(Compiler *c, int id);   /* ...that can raise (a zero divisor, an Integer power, a nil operand) */
+int operand_op_may_raise(Compiler *c, int id);   /* a subtree holding one (`f(1 / n)`, `[x % 0.0]`) */
 /* The operands a value runs before the call in it that finds no method
    where it runs (cplan_missing), each a whole subtree its caller runs for
    its effect; a growable list. */
@@ -946,9 +947,7 @@ extern TyKind g_yield_slot_ty_fallback;
 extern const char *g_yield_lowered_blk_fallback;
 extern const char *g_yield_proc_ref;
 extern int g_yield_proc_expr;
-extern int g_yield_proc_method;
 extern const char *g_yield_proc_expr_ref;
-void refuse_yield_string_copies(Compiler *c, int yargc, const int *yargv);
 extern TyKind g_yield_slot_ty;
 /* the forwarded proc one level further out still, the same pairing
    g_yield_self_fallback2 keeps for self: a literal block (B) handed to an
@@ -1517,7 +1516,6 @@ int zsuper_param_source(Compiler *c, Scope *s, Scope *pm, int j);
 int gathered_param_index(Compiler *c, Scope *m, int i, const char *len, char *idx, size_t cap,
                          int *npost_out);
 extern unsigned g_yield_live_mask;   /* emit_proc_yield: positions whose targets take live bytes */
-void refuse_yield_handle_args(Compiler *c, int id);
 int emit_handle_var_ref(Compiler *c, int a, Buf *b);
 void emit_inline_bind_params(Compiler *c, Scope *m, int args, const int *argv, int argc,
                              const ArgLayout *L, int tag, int saved_nren,
@@ -1729,9 +1727,6 @@ typedef struct { const char *st; NameSet *names; NameSet caps; char capst[32]; s
 void env_bind_begin(Compiler *c, Scope *dm, int dflt, Buf *out, EnvBind *sv);   /* the opening of a default spelled in a define_method method's environment */
 void env_bind_end(Buf *out, EnvBind *sv);
 void emit_env_store(Compiler *c, int id, Buf *b, int indent);   /* a define_method block's environment, stored where its definer runs */
-int splat_string_var(Compiler *c, const int *av, int ac, int *fs);
-void refuse_super_splat(Compiler *c, int id, int target);
-void refuse_yield_splat(Compiler *c, int blk, int yc, const int *yv);
 void emit_proc_call_args(Compiler *c, int call, int argc, const int *argv, Buf *b, int force_poly);
 /* the rooted holder of a by-value struct's box handed to a Proc, and the box
    written through it (codegen_call.c) */
@@ -3511,8 +3506,6 @@ void emit_index_opw_value_into(const char *tmp);
 int emit_index_opw_value_taken(void);
 extern const char *g_iow_recv_ref;
 extern const char *g_iow_key_ref;
-
-void refuse_yield_capwrap(Compiler *c, int blk, int yc, const int *yv);
 
 /* ---- nil out of band: sp_oint / sp_ofloat (codegen_util.c) ----
    No bit pattern of an sp_int or an sp_float means nil. A nullable Integer

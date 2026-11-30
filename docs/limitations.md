@@ -1368,11 +1368,13 @@ ENV through a String Hash of the environment taken at the call, whose
 stores and deletes (`[]=`, `store`, `update`, `delete`, `reject!`,
 `replace`, `clear`, `shift` and the rest) go on to the environment.
 
-#### A String's in-place change through a `Method` or a lazy stage
+#### A String's in-place change through a `Method`, a lazy stage, or a Thread or Fiber
 
-Every String is one object however many names hold it, as in CRuby. Two
-routes still refuse a String change they cannot pass along, naming the
-line:
+Every String is one object however many names hold it, as in CRuby: a
+String handed to a method, a block, a proc, a lambda, `yield`, `super`, a
+splat, a keyword, `instance_exec`, `define_method` or `tap` is the caller's
+own, and an in-place change the callee makes reaches it. Three routes still
+refuse a String change they cannot pass along, naming the line:
 
 - a `Method` bound to one of the String's own in-place mutators
   (`s.method(:<<)`, `s.method(:concat)`, `s.method(:upcase!)`, their
@@ -1382,7 +1384,15 @@ line:
   `take_while` and the other stages up to the first `map`, past a
   `with_index` too), which is handed a boxed copy of the element: drop the
   `.lazy` (the eager form changes the String itself), or return a new
-  String (`x + "!"`).
+  String (`x + "!"`);
+- a String held in a global, a class variable or an instance variable (or `self`
+  in a String's own method), handed to `Thread.new`
+  (`Thread.start`, `Thread.fork`, `::Thread` as well) or to a fiber's
+  `resume`, whose block takes it through an optional parameter and changes
+  it in place
+  (`fiber.resume($g)` with `Fiber.new { |x = nil| x << "!" }`): name the
+  parameter as a plain one (`|x|`), or return the new String from the block.
+  A rest parameter (`|*t|`) answers as CRuby does.
 
 #### A reassigned block parameter, and `yield` inside a proc literal
 

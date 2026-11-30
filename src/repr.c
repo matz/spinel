@@ -1809,6 +1809,12 @@ int repr_static_read_kind(NodeKind k) {
   return k == NK_GlobalVariableReadNode || k == NK_ConstantReadNode || k == NK_ConstantPathNode ||
          k == NK_ClassVariableReadNode;
 }
+int repr_slot_read_kind(NodeKind k) {
+  return k == NK_InstanceVariableReadNode || repr_static_read_kind(k);
+}
+int repr_var_read_kind(NodeKind k) {
+  return k == NK_LocalVariableReadNode || repr_slot_read_kind(k);
+}
 /* The repr_static_share of a path read off a Class value
    (const_path_on_class_value): the slots the class value can name all hold
    the shared handle, so the read is the handle of whichever class it

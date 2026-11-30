@@ -855,6 +855,21 @@ int scalar_op_may_raise(Compiler *c, int id) {
   return 1;
 }
 
+/* Does a subtree hold an operator over scalars that can raise
+   (scalar_op_may_raise: `1 / n`, `x % 0.0`, `2 ** e`)? */
+int operand_op_may_raise(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0) return 0;
+  if (nt_kind(nt, id) == NK_CallNode && call_is_scalar_op(c, id) && scalar_op_may_raise(c, id)) return 1;
+  int nr = nt_num_refs(nt, id), na = nt_num_arrs(nt, id);
+  for (int i = 0; i < nr; i++) if (operand_op_may_raise(c, nt_ref_at(nt, id, i))) return 1;
+  for (int i = 0; i < na; i++) {
+    int n = 0;
+    const int *ids = nt_arr_at(nt, id, i, &n);
+    for (int j = 0; j < n; j++) if (operand_op_may_raise(c, ids[j])) return 1;
+  }
+  return 0;
+}
 /* The block of a call to a builtin that leaves it unused (Array#slice), so
    the call is typed and emitted as the one without it: a literal block, or
    a forwarded `&b` whose operand runs nothing. -1 for any other. */
@@ -1722,11 +1737,8 @@ const char *g_yield_proc_ref = NULL;
    set it could name one (`run(s, &method(:m))`, `run(s, &pr)`), and the ref
    it was named for: a yield checks the pair still matches before it trusts
    the node, since the ref is swapped in more places than this is. -1 when
-   unknown. Read by refuse_yield_string_copies (#6179). */
+   unknown. */
 int g_yield_proc_expr = -1;
-/* The method whose call sites pass the block, when the yield is in a proc
-   form and the proc is its block parameter; else -1. */
-int g_yield_proc_method = -1;
 const char *g_yield_proc_expr_ref = NULL;
 /* The inlined call's return-slot type while g_yield_proc_ref is set: sp_proc_call
    yields poly, but the slot may be concrete (the analyzer typed this forwarding
@@ -2246,6 +2258,19 @@ int emit_typed_elem_coerce(Compiler *c, int node, TyKind rt, const char *what, B
       strh_elem_handle_text(c, node, b);
       return 1;
     }
+    /* A read of a String slot (an ivar, a global, a class variable, a
+       constant) is stored as that slot's own handle, the String itself: a
+       copy of its bytes would be a second String that a change through the
+       element does not reach. A read that ran first (the operand order)
+       is the String it read then, held in its temp: a later operand may
+       have rebound the slot since (`a.push(@s, (@s = +"z"; "w"))`). */
+    int vn = nt_paren_single(c->nt, node);
+    NodeKind vk = nt_kind(c->nt, vn);
+    int held = ran_first_handle(node);
+    if (held < 0) held = ran_first_handle(vn);
+    if (held >= 0) { buf_printf(b, "_t%d", held); return 1; }
+    if (repr_slot_read_kind(vk) && !arg_ran_first(node, 0) && !arg_ran_first(vn, 0) &&
+        strbuf_var_handle(c, vn, b)) return 1;
     emit_expr(c, node, b);
     return 0;
   }
@@ -2280,7 +2305,7 @@ int typed_elem_hold_may_make(Compiler *c, int node, TyKind rt) {
   if (k == NK_NilNode) return 0;
   /* a frozen literal is held as its own static object (strbuf_new_of_text) */
   if (k == NK_StringNode && nt_int(c->nt, node, "fzl", 0)) return 0;
-  int var = k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || repr_static_read_kind(k);
+  int var = repr_var_read_kind(k);
   return !(var && repr_of(c, node).handle);
 }
 /* A POLY variable's slot `ref` lifted into the shared handle as it is read
@@ -3865,8 +3890,7 @@ int strbuf_held_chain(const Compiler *c, int r) {
            strbuf_held_chain(c, nt_ref(nt, r, "receiver"));
   int rr = nt_paren_single(c->nt, nt_ref(nt, r, "receiver"));
   NodeKind rk = rr >= 0 ? nt_kind(nt, rr) : NK_NONE;
-  if (rr < 0 || rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode || rk == NK_SelfNode ||
-      repr_static_read_kind(rk)) return 0;
+  if (rr < 0 || repr_var_read_kind(rk) || rk == NK_SelfNode) return 0;
   /* a bang on a boxed receiver that is no variable (a call's answer)
      answers the receiver's box, or nil (emit_face_str_bang): the handle a
      shared String's box holds */
@@ -3978,7 +4002,7 @@ static int strbuf_bang_self_local_at(const Compiler *c, int v) {
      strbuf_held_chain): it answers that String or nil, on which this call
      raises, or under safe navigation answers nil */
   if (rk == NK_CallNode && strbuf_held_chain(c, r)) return 1;
-  if (rk == NK_InstanceVariableReadNode || repr_static_read_kind(rk))
+  if (repr_slot_read_kind(rk))
     return strbuf_var_handle((Compiler *)c, r, NULL);
   /* a reader call read as the handle on a variable or self (`o.s.strip!`),
      which emit_bang_self_handle reads once */

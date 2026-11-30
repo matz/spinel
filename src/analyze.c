@@ -27714,30 +27714,6 @@ static int an_str_read_only_accessor(const char *n) {
 }
 
 const char *proc_param_name(Compiler *c, int create, int idx);
-/* A block whose body a proc inside captures its parameter from is wrapped
-   in a lambda called at once (desugar_block_capture_wrap): `{ |a| ->(__cap_a)
-   { body }.call(a) }`. The body's mutation of `a` is then one of the
-   wrapper's parameter, and it is the block's element all the same: CRuby's
-   `arr.each { |a| -> { a.upcase! }.call }` changes the Array. Answers 1 when
-   the block `blk`'s body is such a wrapper call handing it `bp` and the
-   wrapper's parameter there is mutated in place. */
-int cap_wrap_mutates_param(Compiler *c, int blk, const char *bp) {
-  const NodeTable *nt = c->nt;
-  if (!nt_int(nt, blk, "cap_wrapped", 0)) return 0;
-  int body = nt_ref(nt, blk, "body"), bn = 0;
-  const int *bv = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-  if (bn != 1 || nt_kind(nt, bv[0]) != NK_CallNode) return 0;
-  int lam = nt_ref(nt, bv[0], "receiver");
-  if (lam < 0 || nt_kind(nt, lam) != NK_LambdaNode || !nt_int(nt, lam, "cap_iife", 0)) return 0;
-  int ac; const int *av = nt_call_args(nt, bv[0], &ac);
-  for (int k = 0; k < ac; k++) {
-    if (nt_kind(nt, av[k]) != NK_LocalVariableReadNode || !nt_str(nt, av[k], "name") ||
-        !sp_streq(nt_str(nt, av[k], "name"), bp)) continue;
-    const char *wn = proc_param_name(c, lam, k);
-    if (wn && strbuf_mut_kind(c, wn, comp_scope_of(c, lam)) == 1) return 1;
-  }
-  return 0;
-}
 
 /* --share-strings (#6765): apply the one rule. Every slot that can hold a
    String is the shared handle (slot_holders); this sets the flags repr_of
@@ -27776,9 +27752,7 @@ static int share_lift_arms(Compiler *c, int n) {
 static int share_lift_value(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, v);
-  if (k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_GlobalVariableReadNode ||
-      k == NK_ClassVariableReadNode || k == NK_ConstantReadNode || k == NK_ConstantPathNode)
-    return 0;
+  if (repr_var_read_kind(k)) return 0;
   /* (nor is a frozen literal: nothing changes it in place, and its box is
      the one object each evaluation answers, which a new handle would not
      be) */
@@ -32234,7 +32208,6 @@ static void dyn_reach_method_node(Compiler *c, int mn, int k, DynReach *r) {
   int nreq = dyn_method_nreq(c, m);
   LocalVar *q = k < nreq && m->pnames[k] ? scope_local(m, m->pnames[k]) : NULL;
   dyn_fold(r, dyn_meth_bits(c, mi), k, k < nreq, m->nparams > nreq, q ? q->type : TY_UNKNOWN);
-  if (k < nreq && !r->mname) { r->mname = m->name; r->pname = m->pnames[k]; }
 }
 
 const char *proc_rest_name(Compiler *c, int create);
@@ -32384,7 +32357,6 @@ static void dyn_reach_value(Compiler *c, int v, int k, int depth, DynReach *r) {
     const char *qn = !pn && r->argc1 > 0 ? dyn_lit_post_name(c, lit, k, r->argc1 - 1) : NULL;
     if (qn) {
       if (dyn_lit_name_appended(c, lit, qn)) r->app = 1;
-      if (!r->pname) r->pname = qn;
       return;
     }
     int open = proc_opt_count(c, v) > 0 || proc_has_rest(c, v) || proc_post_count(c, v) > 0;
@@ -32392,7 +32364,6 @@ static void dyn_reach_value(Compiler *c, int v, int k, int depth, DynReach *r) {
     LocalVar *q = pn && bs ? scope_local(bs, pn) : NULL;
     dyn_fold(r, dyn_lit_bits(c, vk == NK_CallNode ? nt_ref(nt, v, "block") : v), k, pn != NULL, open,
              q ? q->type : TY_UNKNOWN);
-    if (pn && !r->pname) r->pname = pn;
     return;
   }
   /* a value chosen at run time: each arm's */
@@ -32488,17 +32459,13 @@ static void dyn_reach_kw_method(Compiler *c, int mn, const char *key, DynReach *
   unsigned bits = dyn_meth_kw_bits(c, mi, key, &j);
   if (j < 0) return;
   if (bits & 1u) r->app = 1;
-  if (!r->mname) { r->mname = c->scopes[mi].name; r->pname = c->scopes[mi].pnames[j]; }
 }
 static void dyn_reach_kw(Compiler *c, int v, const char *key, int depth, DynReach *r) {
   const NodeTable *nt = c->nt;
   if (v < 0 || depth > 4) { r->unknown = 1; return; }
   NodeKind vk = nt_kind(nt, v);
   if (dyn_is_proc_literal(c, v) || vk == NK_BlockNode) {
-    if (dyn_lit_kw_bits(c, vk == NK_CallNode ? nt_ref(nt, v, "block") : v, key) & 1u) {
-      r->app = 1;
-      if (!r->pname) r->pname = key;
-    }
+    if (dyn_lit_kw_bits(c, vk == NK_CallNode ? nt_ref(nt, v, "block") : v, key) & 1u) r->app = 1;
     return;
   }
   if (comp_ntype(c, v) == TY_METHOD) {
@@ -32553,29 +32520,6 @@ static void dyn_reach_kw(Compiler *c, int v, const char *key, int depth, DynReac
     return;
   }
   r->unknown = 1;
-}
-/* The keyword arm of dyn_call_reach: what the targets of dynamic call `n` do
-   with its keyword `key`. */
-void dyn_call_kw_reach(Compiler *c, int n, const char *key, DynReach *r) {
-  memset(r, 0, sizeof *r);
-  if (!g_dyn.fresh) dyn_memo_reset(c);
-  dyn_reach_kw(c, nt_ref(c->nt, n, "receiver"), key, 0, r);
-  if (r->unknown && !r->app && dyn_any_kw_appender(c)) r->app = 1;
-}
-/* Does method `mi` append to its keyword `key`? *j_out: its index, or -1. */
-int dyn_method_kw_appends(Compiler *c, int mi, const char *key, int *j_out) {
-  if (!g_dyn.fresh) dyn_memo_reset(c);
-  *j_out = -1;
-  if (mi < 0 || mi >= c->nscopes || !key) return 0;
-  return (int)(dyn_meth_kw_bits(c, mi, key, j_out) & 1u);
-}
-/* The keyword arm of dyn_value_reach: a value `v` (-1: unknown). */
-void dyn_value_kw_reach(Compiler *c, int v, const char *key, DynReach *r) {
-  memset(r, 0, sizeof *r);
-  if (!g_dyn.fresh) dyn_memo_reset(c);
-  if (v < 0) r->unknown = 1;
-  else dyn_reach_kw(c, v, key, 0, r);
-  if (r->unknown && !r->app && dyn_any_kw_appender(c)) r->app = 1;
 }
 /* The keyword a KeywordHashNode element binds by name: its Symbol key, when
    its value is a plain local read; NULL for anything else. */
@@ -32934,19 +32878,6 @@ int dyn_open_site(Compiler *c, int n, int *shift) {
   if (rt == TY_CURRY) return 1;
   return rt == TY_POLY && dyn_may_callable(c, r, 0);
 }
-void dyn_open_reach(Compiler *c, int n, int k, DynReach *r) {
-  int shift;
-  memset(r, 0, sizeof *r);
-  if (!g_dyn.fresh) dyn_memo_reset(c);
-  if (dyn_open_site(c, n, &shift)) {
-    /* the values the boxed receiver can hold, followed as at a call on a
-       proc value: what is not followed is unknown */
-    if (!shift) r->argc1 = call_plain_argc(c, n) + 1;
-    dyn_reach_value(c, nt_ref(c->nt, n, "receiver"), k - shift, 0, r);
-  }
-  else r->unknown = 1;
-  if (r->unknown && !r->app && dyn_any_appender(c)) r->app = 1;
-}
 
 /* What the targets of dynamic call `n` do with its argument at position k
    (see DynReach). Asked by the pass below and by the emitters, which run
@@ -32967,16 +32898,6 @@ int dyn_yield_site(Compiler *c, int y) {
   if (y < 0 || nt_kind(c->nt, y) != NK_YieldNode) return -1;
   Scope *s = comp_scope_of(c, y);
   return s && s->name && s->is_lowered_yield ? (int)(s - c->scopes) : -1;
-}
-/* What the blocks method mi's call sites pass do with position k: the yield
-   of a method emitted in proc form, whose block is a parameter. */
-void dyn_blk_reach(Compiler *c, int mi, int k, DynReach *r) {
-  memset(r, 0, sizeof *r);
-  if (!g_dyn.fresh) dyn_memo_reset(c);
-  unsigned bits = dyn_blk_bits(c, mi);
-  if (bits & DYN_OPEN) r->unknown = 1;
-  dyn_fold(r, bits, k, 1, 0, TY_UNKNOWN);
-  if (r->unknown && !r->app && dyn_any_appender(c)) r->app = 1;
 }
 /* The types position k's parameter has in the blocks method mi's call sites
    pass (mi a proc form: the method it copies), into out: the distinct ones,
@@ -33045,43 +32966,10 @@ int dyn_yield_live(Compiler *c, int mi, int k) {
   unsigned bits = dyn_blk_bits(c, mi);
   return !(bits & DYN_OPEN) && !(bits & (1u << (16 + k)));
 }
-/* Does lowered method `mi` yield its parameter j to a block that appends
-   to it? The parameter is then the handle (dyn_pull_site_args), and a
-   caller's String that cannot be pulled into it is refused. */
-int dyn_yield_param_appends(Compiler *c, int mi, int j) {
-  const NodeTable *nt = c->nt;
-  if (mi < 0 || mi >= c->nscopes || !c->scopes[mi].is_lowered_yield) return 0;
-  Scope *m = &c->scopes[mi];
-  if (j < 0 || j >= m->nparams || !m->pnames[j]) return 0;
-  for (int y = comp_kind_first(c, NK_YieldNode); y >= 0; y = comp_kind_next(c, y)) {
-    if (nt_kind(nt, y) != NK_YieldNode || comp_scope_of(c, y) != m) continue;
-    int ac; const int *av = nt_call_args(nt, y, &ac);
-    for (int k = 0; k < ac && k < DYN_ARGS; k++) {
-      if (nt_kind(nt, av[k]) == NK_SplatNode) break;
-      if (nt_kind(nt, av[k]) != NK_LocalVariableReadNode || !nt_str(nt, av[k], "name") ||
-          !sp_streq(nt_str(nt, av[k], "name"), m->pnames[j])) continue;
-      DynReach r;
-      dyn_yield_reach(c, y, k, &r);
-      if (r.app) return 1;
-    }
-  }
-  return 0;
-}
 /* The emitters' memo is filled from the settled types; the analysis marks it
    stale whenever a pass may change them. */
 static void dyn_memo_stale(void) { g_dyn.fresh = 0; }
 
-/* The same questions for the paths not shared yet, which the emitters refuse
-   rather than compile with the append lost (refuse_string_copy): does method
-   `mi` append to its positional parameter j, does literal block `blk` append
-   to its parameter k, what can a block argument's value `v` do at position k,
-   and does the program append through any dynamic target at all. */
-int dyn_method_appends(Compiler *c, int mi, int j) {
-  if (!g_dyn.fresh) dyn_memo_reset(c);
-  if (mi < 0 || mi >= c->nscopes || j < 0 || j >= DYN_ARGS) return 0;
-  if (j >= dyn_method_nreq(c, &c->scopes[mi])) return 0;
-  return (dyn_meth_bits(c, mi) >> j) & 1u;
-}
 int dyn_block_appends(Compiler *c, int blk, int k) {
   if (!g_dyn.fresh) dyn_memo_reset(c);
   if (blk < 0 || k < 0 || k >= DYN_ARGS) return 0;
@@ -33098,9 +32986,7 @@ void dyn_value_reach(Compiler *c, int v, int k, DynReach *r) {
 /* Pull a String variable at a dynamic call into the shared handle: its read
    is marked strbuf_box, so the argument is the handle and the call boxes it
    as one. Answers 1 when it changed anything. A variable this cannot pull --
-   a block parameter, a captured local, an ivar -- stays a plain String, and
-   the emitter refuses the call (refuse_string_copy), never compiling the
-   append away. An element of a local Array literal splatted into the call
+   a block parameter, a captured local, an ivar -- is left as it is. An element of a local Array literal splatted into the call
    (`s = [v]; f.call(*s)`) leaves its read unmarked (`mark_read` 0): the
    container rule (promote_shared_stored_strings) widens the Array to hold
    the handle and marks the read itself, and a read marked here first kept
@@ -33232,9 +33118,8 @@ static unsigned ctor_append_scan(Compiler *c, int mi, unsigned *kept_out) {
   return app;
 }
 
-/* ...memoized for the emitters' refusal, which asks after the last pass.
-   The pass itself scans: converting a parent moves a child's answer within
-   it. */
+/* ...memoized for the readers that ask after the last pass. The pass itself
+   scans: converting a parent moves a child's answer within it. */
 static unsigned ctor_append_bits(Compiler *c, int mi) {
   if (mi < 0 || mi >= g_dyn.nscope) return 0;
   if (!(g_dyn.ctor[mi] & DYN_DONE)) {
@@ -33242,12 +33127,6 @@ static unsigned ctor_append_bits(Compiler *c, int mi) {
     g_dyn.ctor[mi] = DYN_DONE | (app & 0xffffu) | ((kept & 0x3fffu) << 16);
   }
   return g_dyn.ctor[mi];
-}
-/* For the emitters' refusal: does initialize `mi` append to parameter j? */
-int ctor_param_appends(Compiler *c, int mi, int j) {
-  if (!g_dyn.fresh) dyn_memo_reset(c);
-  if (mi < 0 || mi >= c->nscopes || j < 0 || j >= DYN_ARGS) return 0;
-  return (ctor_append_bits(c, mi) >> j) & 1u;
 }
 /* For the binders: does initialize `mi` only read its parameter j's bytes
    (the receiver of a String method that answers a new value, printed,
@@ -33306,7 +33185,7 @@ static int ctor_convert_params(Compiler *c) {
 /* The initialize methods `new` or `raise` call `u` can reach, into out[]
    (at most cap; a cap of c->nscopes holds any set, each target being a
    scope of its own, and the callers pass that: a set cut short would leave
-   an arm the pull and the refusal never see), with *first the index of the call's first argument the
+   an arm the pull never sees), with *first the index of the call's first argument the
    initialize binds (1 for `raise C, s`) and *boxed set when the call
    dispatches on a class value and so hands its arguments over boxed. `C.new`
    reaches C's; `new` or `self.new` in a class method, the class's and its
@@ -33424,10 +33303,9 @@ static int ctor_param_can_share(Compiler *c, int mi, LocalVar *q) {
    at that argument, not only the ones that append: a class it reaches that
    keeps the String (`@s = s`) then keeps the caller's own, as in CRuby,
    where an arm reading a plain String would have taken the handle's live
-   bytes. When one of them cannot take it, the read stays a copy, and the
-   emitter refuses the call. What cannot be pulled -- a block's parameter,
-   a captured local, a global -- is refused the same way
-   (refuse_string_copies). */
+   bytes. When one of them cannot take it, the read is left as it is, and so
+   is what cannot be pulled -- a block's parameter, a captured local, a
+   global. */
 static int ctor_pull_args(Compiler *c) {
   const NodeTable *nt = c->nt;
   int any = 0;
@@ -33508,7 +33386,7 @@ static int ctor_pull_args(Compiler *c) {
              read is marked, as a dynamic call's splat does (#5957's container
              rule). A String-only Array holds bytes until
              promote_spread_string_args marks the element a parameter that
-             appends is placed on; the emitter refuses what is left. */
+             appends is placed on; what is left is left as it is. */
           int sx = ak == NK_LocalVariableReadNode ? ctor_arg_in_splat(c, u, a) : -1;
           if (sx >= 0) {
             if (comp_ntype(c, sx) == TY_POLY_ARRAY) changed |= dyn_pull_arg(c, a, 1);
@@ -33619,7 +33497,7 @@ static void dyn_site_kw_reach(Compiler *c, int n, const char *key, DynReach *r) 
   }
   else if (dyn_open_site(c, n, &shift)) {
     /* a curried proc does not pass keywords on as keywords (CRuby counts
-       them as a position and raises), so it is no keyword site: refused */
+       them as a position and raises), so it is no keyword site */
     if (!shift && comp_ntype(c, nt_ref(nt, n, "receiver")) == TY_CURRY) { r->unlifted = "curry"; return; }
     if (shift) dyn_reach_kw(c, nt_ref(nt, n, "receiver"), key, 0, r);
     else r->unknown = 1;
@@ -33724,7 +33602,7 @@ static int dyn_pull_site_args(Compiler *c, int n) {
     if (!already) {
       DynReach r;
       dyn_site_reach(c, n, k, &r);
-      if (r.unlifted) continue;   /* refused by the emitter */
+      if (r.unlifted) continue;   /* left as it is */
       if (!r.app && !(r.unknown && dyn_any_appender(c))) continue;
     }
     changed |= dyn_pull_arg(c, av[k], 1);
@@ -33742,26 +33620,6 @@ static int dyn_pull_site_args(Compiler *c, int n) {
    parameter is pulled in (dyn_pull_arg a yield's variables,
    pull_args_into_handle_params a method's callers). A program that yields
    no handle into an appending block keeps its C. */
-/* The arguments yield_splice_handles found going into a boxed parameter
-   that the call's block appends to through a yield: a local is pulled into
-   the handle there, and the emitter refuses any other String variable
-   (refuse_yield_handle_args), which would go into the box as a copy. */
-static unsigned char *g_ypoly_need;
-static int g_ypoly_cap;
-static void yield_poly_need_mark(Compiler *c, int a) {
-  if (a < 0) return;
-  if (a >= g_ypoly_cap) {
-    int n = c->nt->count > a ? c->nt->count : a + 1;
-    unsigned char *p = sp_xrealloc(g_ypoly_need, (size_t)n);
-    memset(p + g_ypoly_cap, 0, (size_t)(n - g_ypoly_cap));
-    g_ypoly_need = p; g_ypoly_cap = n;
-  }
-  g_ypoly_need[a] = 1;
-}
-int yield_poly_arg_wants_handle(Compiler *c, int a) {
-  (void)c;
-  return a >= 0 && a < g_ypoly_cap && g_ypoly_need[a];
-}
 /* The keywords of a spliced yield (`yield(k: x)`): a block keyword a
    handle is yielded to, and that the block lends, takes the handle, and
    then every variable yielded to it is pulled in; a proc a call site passes
@@ -33869,8 +33727,6 @@ static int yield_splice_site(Compiler *c, int y, int pass, ALocalAliases *aliase
         }
         int ua = arg_layout_param_node(c, ms, u, pj, NULL);
         if (ua < 0) continue;
-        /* the emitter refuses what this cannot pull (yield_poly_arg_wants_handle) */
-        yield_poly_need_mark(c, ua);
         /* a POLY variable there is lifted into the handle, as at a call
            appending to it (lift_poly_alias_reads), and a POLY ivar too */
         if (nt_kind(nt, ua) == NK_LocalVariableReadNode) changed |= dyn_pull_arg(c, ua, 1) | lift_poly_read(c, NULL, NULL, ua);
@@ -34003,9 +33859,7 @@ static int yield_block_handles(Compiler *c, int splat);
    A spliced yield, and instance_exec, with a splat gather every positional
    value into one Array and bind the block's parameters from it by a
    distribution only the run time knows (emit_block_binds). A parameter
-   the block appends to was bound to a copy of the String it got, so the
-   splice refused the yield (refuse_yield_splat), or appended to the copy
-   when the String landed past the parameters that refusal asks. Such a
+   the block appends to was bound to a copy of the String it got. Such a
    parameter takes the handle, and every String variable the Array holds
    is pulled in: the Array then holds the handle, which the parameter
    unboxes as itself. */
@@ -34061,25 +33915,6 @@ static int splat_pull_items(Compiler *c, const int *iv, int n, int inl, int dept
     if (xs && (param || an_local_array_changed(c, xn, xs))) changed |= strbuf_demand_container_stores(c, xn, xs);
   }
   return changed;
-}
-/* The literal blocks a splat reaches whose appended parameters all take
-   the handle from the gathered Array (block_splat_pull_args): the
-   refusals ask it. */
-static unsigned char *g_bsplat;
-static int g_bsplat_cap;
-static void block_splat_mark(Compiler *c, int blk, int on) {
-  if (blk >= g_bsplat_cap) {
-    if (!on) return;
-    int n = c->nt->count > blk ? c->nt->count : blk + 1;
-    unsigned char *p = sp_xrealloc(g_bsplat, (size_t)n);
-    memset(p + g_bsplat_cap, 0, (size_t)(n - g_bsplat_cap));
-    g_bsplat = p; g_bsplat_cap = n;
-  }
-  g_bsplat[blk] = (unsigned char)on;
-}
-int block_splat_shares(Compiler *c, int blk) {
-  (void)c;
-  return blk >= 0 && blk < g_bsplat_cap && g_bsplat[blk];
 }
 /* Does a call under `node` hand local `vn` as a plain argument to a method
    parameter the method appends to? */
@@ -34142,7 +33977,6 @@ static int block_splat_pull_args(Compiler *c, int blk, const int *av, int n) {
   /* the rest gathers boxes, which hold the handle (block_rest_position) */
   const char *rn = block_rest_name(c, blk);
   if (rn && rn[0] && rest_elems_mutated_walk(c, nt_ref(nt, blk, "body"), rn, 0)) lent = 1;
-  block_splat_mark(c, blk, lent);
   if (!lent) return changed;
   return changed | splat_pull_items(c, av, n, 1, 0);
 }
@@ -34504,8 +34338,7 @@ static int spread_param_appended(Compiler *c, int mi, int pj) {
    after it beside pull_args_into_handle_params. The targets are every
    method of the call's name (a splat's positions are the run time's, and a
    group member that only reads pulls nothing), and a class's initialize
-   for its `new`: bound by value, that one is refused still
-   (refuse_string_copies), since `new` does not share a String yet. A
+   for its `new`: bound by value. A
    `super` with a splat binds the one method it calls from an Array of
    boxes, an argument written after the splat among them: each String
    variable there is pulled, and the parent's parameter, POLY, appends
@@ -34571,38 +34404,6 @@ static int an_local_array_changed_scan(Compiler *c, const char *xn, Scope *xs) {
     for (int k = 0; k < ac; k++)
       if (nt_kind(nt, av[k]) == NK_LocalVariableReadNode && nt_str(nt, av[k], "name") &&
           sp_streq(nt_str(nt, av[k], "name"), xn)) return 1;
-  }
-  return 0;
-}
-int an_local_array_changed_x(Compiler *c, const char *xn, Scope *xs) { return an_local_array_changed(c, xn, xs); }
-/* ...and does it store a String the container rule cannot make the handle:
-   another Array's contents (`replace`, `concat`), or a global, a class
-   variable, an instance variable, a block's parameter pushed into it? */
-int an_local_array_stores_unshared(Compiler *c, const char *xn, Scope *xs) {
-  const NodeTable *nt = c->nt;
-  if (!xn || !xs) return 1;
-  for (int u = comp_scall_first(c, (int)(xs - c->scopes)); u >= 0; u = comp_scall_next(c, u)) {
-    if (nt_kind(nt, u) != NK_CallNode) continue;
-    const char *un = nt_str(nt, u, "name");
-    int r = nt_ref(nt, u, "receiver");
-    if (!un || r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode || !nt_str(nt, r, "name") ||
-        !sp_streq(nt_str(nt, r, "name"), xn) || comp_scope_of(c, r) != xs) continue;
-    if (sp_streq(un, "replace") || sp_streq(un, "concat")) return 1;
-    if (!(sp_streq(un, "<<") || sp_streq(un, "push") || sp_streq(un, "append") || sp_streq(un, "unshift") ||
-          sp_streq(un, "prepend") || sp_streq(un, "insert") || sp_streq(un, "[]="))) continue;
-    int ac; const int *av = nt_call_args(nt, u, &ac);
-    for (int k = 0; k < ac; k++) {
-      NodeKind ak = nt_kind(nt, av[k]);
-      TyKind at = comp_ntype(c, av[k]);
-      if (at != TY_STRING && at != TY_STRBUF && at != TY_POLY) continue;
-      if (ak == NK_GlobalVariableReadNode || ak == NK_ClassVariableReadNode || ak == NK_InstanceVariableReadNode)
-        return 1;
-      if (ak == NK_LocalVariableReadNode) {
-        const char *vn = nt_str(nt, av[k], "name");
-        LocalVar *lv = vn ? scope_local(xs, vn) : NULL;
-        if (lv && lv->is_block_param) return 1;
-      }
-    }
   }
   return 0;
 }
@@ -34944,7 +34745,7 @@ static unsigned fwd_rest_bits(Compiler *c, int mi);
    method still being asked (a cycle of forwarders), 2 the depth bound. */
 static int g_fwd_taint;
 /* How deep the POLY hand-ons one query follows, in steps (two a hand-on):
-   a chain longer than that is refused rather than followed on down the C
+   a chain longer than that is cut off rather than followed on down the C
    stack. Inside a rest forwarder being asked, where nothing is remembered,
    the walk stops after two hand-ons, as before. */
 #define FWD_POLY_DEPTH 512
@@ -34952,7 +34753,7 @@ static int g_fwd_taint;
 /* fwd_rest_bits beside the elements' bits 0-15: an element at offset 16 or
    more, past what the bits and the dynamic masks hold, reaches a parameter
    that appends; and an answer below was cut at the bound. Either way the
-   caller's String cannot be pulled in, and the refusal takes it. */
+   caller's String is not pulled in. */
 #define FWD_REST_PAST 0x10000u
 #define FWD_REST_OPEN 0x20000u
 static int g_fwd_rest_depth;   /* forwarders being asked, nested */
@@ -35190,48 +34991,12 @@ static int fwd_poly_param_handed_on(Compiler *c, int mi, int pj, int depth) {
   return 0;
 }
 
-/* For the emitters' refusal, after the last pass: does method mi forward
-   element i of its rest to a parameter that appends, and does it hand its
-   POLY parameter j on to one? */
-static int g_fwd_codegen;
+/* The per-scope rest memo of promote_forwarded_rest_args, emptied for each
+   run of it. */
 static void fwd_memo_fresh(Compiler *c) {
-  if (g_fwd_codegen && g_fwd_n == c->nscopes) return;
   free(g_fwd_rest);
   g_fwd_n = c->nscopes;
   g_fwd_rest = sp_xcalloc((size_t)g_fwd_n + 1, sizeof(unsigned));
-  g_fwd_codegen = 1;
-}
-/* Each answers 1 when it appends, 0 when it does not, and -1 when it cannot
-   tell -- a POLY hand-on past the depth bound -- which the refusal takes as
-   appending, so an answer cut short is refused rather than copied. */
-int fwd_rest_elem_appends(Compiler *c, int mi, int i) {
-  if (mi < 0 || mi >= c->nscopes || i < 0 || c->scopes[mi].rest_idx < 0) return 0;
-  fwd_memo_fresh(c);
-  unsigned rb = fwd_rest_bits(c, mi);
-  if (i < 16 ? (rb >> i) & 1u : (rb & FWD_REST_PAST) != 0) return 1;
-  return rb & FWD_REST_OPEN ? -1 : 0;
-}
-int fwd_param_appends_at(Compiler *c, int mi, int j) {
-  if (mi < 0 || mi >= c->nscopes || j < 0) return 0;
-  fwd_memo_fresh(c);
-  int outer = g_fwd_taint;
-  g_fwd_taint = 0;
-  int r = fwd_param_appends(c, mi, j, 0);
-  if (!r && (g_fwd_taint & 2)) r = -1;
-  g_fwd_taint = outer;
-  return r;
-}
-int fwd_poly_param_appends(Compiler *c, int mi, int j) {
-  if (mi < 0 || mi >= c->nscopes || j < 0 || j >= c->scopes[mi].nparams) return 0;
-  LocalVar *q = c->scopes[mi].pnames[j] ? scope_local(&c->scopes[mi], c->scopes[mi].pnames[j]) : NULL;
-  if (!q || q->type != TY_POLY || an_param_mutated_in_place(c, mi, j)) return 0;
-  fwd_memo_fresh(c);
-  int outer = g_fwd_taint;
-  g_fwd_taint = 0;
-  int r = fwd_poly_param_handed_on(c, mi, j, 0);
-  if (!r && (g_fwd_taint & 2)) r = -1;
-  g_fwd_taint = outer;
-  return r;
 }
 
 /* A String parameter a `super` hands on to a parameter that appends: one
@@ -35374,9 +35139,7 @@ static int promote_ivar_handle_stores(Compiler *c) {
 static int promote_forwarded_rest_args(Compiler *c) {
   const NodeTable *nt = c->nt;
   int changed = 0;
-  g_fwd_codegen = 0;
   fwd_memo_fresh(c);
-  g_fwd_codegen = 0;
   changed |= fwd_super_string_params(c);
   ANameHash rest_names; memset(&rest_names, 0, sizeof rest_names);
   for (int s = 0; s < c->nscopes; s++) {

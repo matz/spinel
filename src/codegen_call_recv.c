@@ -17725,7 +17725,7 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
         buf_puts(b, ";");
         /* (a variable's handle is rooted by its variable) */
         NodeKind vk = nt_kind(nt, argv[0]);
-        if (vk != NK_LocalVariableReadNode && vk != NK_InstanceVariableReadNode && !repr_static_read_kind(vk))
+        if (!repr_var_read_kind(vk))
           buf_printf(b, " SP_GC_ROOT(_t%d);", tval);
       }
       /* --share-strings: a boxed value the rule shares (`r.a += "x"`, whose

@@ -1403,14 +1403,8 @@ typedef struct {
   int unknown;           /* a target is not known */
   int keeps;             /* a known target reads the plain value and may keep it */
   const char *unlifted;  /* a target reached through a path not shared yet ("bind", "curry") */
-  const char *pname;     /* a parameter it binds, for a diagnostic */
-  const char *mname;     /* the method it binds, when the target is one */
   int argc1;             /* the call's count of plain positional arguments, plus one; 0 if not known */
 } DynReach;
-/* The keyword arm (`f.call(k1: s)`): what the targets do with keyword `key`. */
-void dyn_call_kw_reach(Compiler *c, int n, const char *key, DynReach *r);
-void dyn_value_kw_reach(Compiler *c, int v, const char *key, DynReach *r);
-int dyn_method_kw_appends(Compiler *c, int mi, const char *key, int *j_out);
 /* A keyword-hash element's Symbol key, and its value node in *val. */
 const char *dyn_kw_elem_key(Compiler *c, int el, int *val);
 int dyn_call_site(Compiler *c, int n);
@@ -1418,39 +1412,23 @@ void dyn_call_reach(Compiler *c, int n, int k, DynReach *r);
 void dyn_value_reach(Compiler *c, int v, int k, DynReach *r);
 int dyn_yield_site(Compiler *c, int y);
 void dyn_yield_reach(Compiler *c, int y, int k, DynReach *r);
-void dyn_blk_reach(Compiler *c, int mi, int k, DynReach *r);
-int dyn_yield_param_appends(Compiler *c, int mi, int j);
 int dyn_yield_live(Compiler *c, int mi, int k);
 typedef struct { int unknown, app, keeps, n; TyKind ty[4]; } DynParams;
 void dyn_blk_params(Compiler *c, int mi, int k, DynParams *out);
 int dyn_open_site(Compiler *c, int n, int *shift);
-void dyn_open_reach(Compiler *c, int n, int k, DynReach *r);
-int dyn_method_appends(Compiler *c, int mi, int j);
 /* The code under node may append to local vn in place, or hand it to a
    parameter that appends to it: 1 also for a subtree too deep to be walked
    to the bottom */
 int an_subtree_may_lend_local(Compiler *c, int node, const char *vn);
-int an_local_array_changed_x(Compiler *c, const char *xn, Scope *xs);
-int an_local_array_stores_unshared(Compiler *c, const char *xn, Scope *xs);
-/* 1 appends, 0 does not, -1 cannot tell (refused as appending) */
-int fwd_rest_elem_appends(Compiler *c, int mi, int i);
-int fwd_poly_param_appends(Compiler *c, int mi, int j);
 int refl_im_params_call(Compiler *c, int id);
-/* A boxed parameter's argument a literal block appends to through a yield
-   (yield_splice_handles): a String variable there must be the handle. */
-int yield_poly_arg_wants_handle(Compiler *c, int a);
-/* A literal block a splat into a yield or instance_exec reaches, whose every
-   parameter it appends to takes the handle the gathered Array holds
-   (block_splat_pull_args). */
-int block_splat_shares(Compiler *c, int blk);
-int fwd_param_appends_at(Compiler *c, int mi, int j);
+/* Does literal block blk append to its parameter k, in place or by handing
+   it on to one that does? */
 int dyn_block_appends(Compiler *c, int blk, int k);
 /* `new` and `raise C, s` into an initialize that appends to a String
    parameter (#6179): the initialize methods a call reaches, the argument
    one binds to a parameter, and whether the initialize appends to it. */
 int ctor_call_targets(Compiler *c, int u, int *first, int *boxed, int *out, int cap);
 int ctor_param_arg(Compiler *c, Scope *m, int u, int first, int j);
-int ctor_param_appends(Compiler *c, int mi, int j);
 int ctor_param_reads_only(Compiler *c, int mi, int j);
 int ctor_arg_in_splat(Compiler *c, int u, int a);
 int an_indexed_each_source(const NodeTable *nt, int recv);
@@ -1878,7 +1856,6 @@ int gather_reaches(Compiler *c, Scope *m, const int *argv, int pos_argc, int gat
    passes them as keywords, which such a method takes positionally. */
 int zsuper_kw_positional(Compiler *c, Scope *s, Scope *pm);
 int an_thread_arg_block(Compiler *c, int n);
-int cap_wrap_mutates_param(Compiler *c, int blk, const char *bp);
 int std_stream_boxed(Compiler *c, const char *nm);   /* $stdout/$stderr may hold a non-IO */
 int gvar_has_write(Compiler *c, const char *name);   /* is global name (no `$`) assigned anywhere */
 int std_stream_assigned(Compiler *c, const char *nm);   /* ... or is assigned at all */

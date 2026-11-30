@@ -2620,7 +2620,7 @@ static void emit_boxed_strbuf(Compiler *c, int node, TyKind t, const Repr *rp, B
   }
   /* an ivar's, or a global's (--share-strings), shared handle slot */
   if (rp->strbuf_src == RS_HANDLE &&
-      (k == NK_InstanceVariableReadNode || repr_static_read_kind(k))) {
+      repr_slot_read_kind(k)) {
     Buf srefX; memset(&srefX, 0, sizeof srefX);
     if (strbuf_slot_text(c, node, &srefX)) {
       str_box_handle(b, srefX.p);
@@ -2914,8 +2914,6 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
     }
   }
   Repr tr = repr_of(c, node);
-  if (nt_kind(c->nt, node) == NK_LocalVariableReadNode && tr.as_ty == TY_STRING && tr.poly_lift)
-    unsupported_feature(c, node, "a String is not yet shared by reference through a narrowed boxed iterator element into an appending parameter");
   {
     NodeKind bty0_k = nt_kind(c->nt, node);
     /* `*x` in a boxed value position (break *x / next *x): Ruby's
@@ -17103,7 +17101,6 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   if (g_plan_check) ucall_emitted(id);
   Scope *s = comp_scope_of(c, id);
   if (s->class_id < 0 || !s->name) return 0;
-  refuse_super_splat(c, id, super_plan_mi(c, id));
   const Scope *st = comp_super_site(c, s);
   int p = cplan_super_start(c, st);
   int defcls = -1;
@@ -17919,7 +17916,6 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
   refuse_from_plan(c, id, CRF_LIMIT, "super-refusal");
   if (repr_of(c, id).demand && !repr_native_call_handle(c, id) && repr_call_returns_handle(c, id) && emit_strbuf_route(c, id, b)) return;
   if (g_plan_check) ucall_emitted(id);
-  refuse_super_splat(c, id, super_plan_mi(c, id));
   Scope *s = comp_scope_of(c, id);
   if (s->class_id < 0 || !s->name) { unsupported(c, id, "super (not in a method)"); return; }
   /* where no method of the program's answers, the builtin's arm the call plan chose (CallPlan.bsuper) */

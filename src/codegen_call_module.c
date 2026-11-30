@@ -8,7 +8,6 @@
 #include "codegen_poly.h"
 #include "builtin_ops.h"
 #include "call_plan.h"
-#include "repr.h"
 #include "codegen_call_arms.h"
 
 /* Process.spawn's in/out/err slots, pushed onto _t<topts> in order. The
@@ -222,6 +221,68 @@ static int kwh_read_encoding(const NodeTable *nt, int kwh) {
   }
   if (dedicated) return ext != KWH_ENC_NONE ? ext : KWH_ENC_DEFAULT;
   return enc;
+}
+
+/* File.open / File.new's operands, as the open arm reads them: the path,
+   the mode node (mode: or the second positional), the mode spelled as a
+   String (str_mode, -1 for "r"), the permission bits (-1 for none), how the
+   mode is decided (int_mode: a flag word; poly_mode: at run time), and the
+   encoding: a literal one (enc_lit, KWH_ENC_*) or the node read at run time
+   (enc_rt, -1 for none). */
+typedef struct {
+  int path, mode, str_mode, perm, int_mode, poly_mode, enc_lit, enc_rt;
+} FileOpenSite;
+
+/* The permission bits, an sp_oint (nil is CRuby's default) */
+static void emit_perm_expr(Compiler *c, int n, Buf *b) {
+  if (yield_site_type(c, n) == TY_POLY) { buf_puts(b, "sp_poly_arg_perm("); emit_expr(c, n, b); buf_puts(b, ")"); }
+  else emit_oint_expr(c, n, TY_INT, b);
+}
+
+/* The open itself, an sp_File * */
+static void emit_file_open(Compiler *c, const FileOpenSite *s, Buf *b) {
+  if (s->poly_mode) {
+    buf_puts(b, "sp_File_open_val(");
+    emit_path_expr(c, s->path, b); buf_puts(b, ", ");
+    emit_boxed(c, s->mode, b); buf_puts(b, ", ");
+    if (s->perm >= 0) emit_perm_expr(c, s->perm, b); else buf_puts(b, "sp_oint_nil()");
+    buf_puts(b, ")");
+  }
+  else if (s->int_mode) {
+    buf_puts(b, s->perm >= 0 ? "sp_File_open_flags_perm(" : "sp_File_open_flags(");
+    emit_path_expr(c, s->path, b); buf_puts(b, ", ");
+    emit_int_expr(c, s->mode, b);
+    if (s->perm >= 0) { buf_puts(b, ", "); emit_perm_expr(c, s->perm, b); }
+    buf_puts(b, ")");
+  }
+  else {
+    /* the path and mode are const char * slots: a String reached through a
+       poly binding -- a String ivar the fixpoint widened, an untyped
+       accessor -- would otherwise go in as a raw sp_RbVal (#3385). Identity
+       for a real String. */
+    buf_puts(b, s->perm >= 0 ? "sp_File_open_perm(" : "sp_File_open(");
+    emit_path_expr(c, s->path, b); buf_puts(b, ", ");
+    if (s->str_mode >= 0) emit_str_expr(c, s->str_mode, b);
+    else buf_puts(b, "\"r\"");
+    if (s->perm >= 0) { buf_puts(b, ", "); emit_perm_expr(c, s->perm, b); }
+    buf_puts(b, ")");
+  }
+}
+
+/* The open with its encoding: one read at run time is read after the
+   open, which is rooted while boxing the value allocates. */
+static void emit_file_open_enc(Compiler *c, const FileOpenSite *s, Buf *b) {
+  if (s->enc_rt >= 0) {
+    int te = ++g_tmp;
+    buf_printf(b, "({ sp_File *_t%d = ", te); emit_file_open(c, s, b);
+    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_File_with_enc_val(_t%d, ", te, te);
+    emit_boxed(c, s->enc_rt, b); buf_puts(b, "); })");
+  }
+  else {
+    if (s->enc_lit) buf_puts(b, "sp_File_with_enc(");
+    emit_file_open(c, s, b);
+    if (s->enc_lit) buf_printf(b, ", %d)", s->enc_lit);
+  }
 }
 
 int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
@@ -680,19 +741,18 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       int kw_mode = -1;
       /* a literal `encoding:` or `external_encoding:` of UTF-8 or BINARY is
          the handle's, whatever Encoding.default_external is */
-      int kw_enc = KWH_ENC_NONE, kw_enc_rt = -1, te = 0;
+      FileOpenSite fo = { .path = argv[0], .enc_lit = KWH_ENC_NONE, .enc_rt = -1 };
       if (argc >= 2 && nt_argv_kwh(nt, argv, argc) >= 0) {
         int ev = kwh_lookup(nt, argv[argc - 1], "external_encoding");
         if (ev < 0 && kwh_lookup(nt, argv[argc - 1], "internal_encoding") < 0) ev = kwh_lookup(nt, argv[argc - 1], "encoding");
-        kw_enc = kwh_enc_value(nt, ev);
+        fo.enc_lit = kwh_enc_value(nt, ev);
         /* a variable, a constant or another literal is read at run time
            (sp_File_with_enc_val); reading one runs no code, so the order of
-           the open and the read does not show */
+           the open and the read does not show (a read that raises, an unset
+           class variable's, runs code, so the call's operand order raises
+           it before the open: operand_raises) */
         NodeKind evk = ev >= 0 ? nt_kind(nt, ev) : NK_ProgramNode;
-        if (!kw_enc && (evk == NK_LocalVariableReadNode || evk == NK_InstanceVariableReadNode ||
-                        evk == NK_GlobalVariableReadNode || evk == NK_ConstantReadNode ||
-                        evk == NK_ConstantPathNode || evk == NK_StringNode))
-          kw_enc_rt = ev;
+        if (!fo.enc_lit && (repr_var_read_kind(evk) || evk == NK_StringNode)) fo.enc_rt = ev;
       }
       if (argc >= 2 && nt_argv_kwh(nt, argv, argc) >= 0)
         kw_mode = struct_kwarg_value(c, argv[argc - 1], "mode");
@@ -701,9 +761,11 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
          before #to_str), takes the flags entry; a third positional is the
          permission bits, which reach open(2) for either mode form */
       int mnode = kw_mode >= 0 ? kw_mode : argc >= 2 ? argv[1] : -1;
-      int int_mode = mnode >= 0 &&
-                     (repr_of(c, mnode).as_ty == TY_INT ||
-                      obj_conv_method(c, mnode, repr_of(c, mnode).as_ty, "to_int", TY_INT, NULL) >= 0);
+      fo.mode = mnode;
+      fo.str_mode = kw_mode >= 0 ? kw_mode : argc >= 2 && nt_kind(nt, argv[1]) != NK_KeywordHashNode ? argv[1] : -1;
+      fo.int_mode = mnode >= 0 &&
+                    (repr_of(c, mnode).as_ty == TY_INT ||
+                     obj_conv_method(c, mnode, repr_of(c, mnode).as_ty, "to_int", TY_INT, NULL) >= 0);
       int perm = -1;
       if (nt_argv_kwh(nt, argv, argc) >= 0)
         perm = struct_kwarg_value(c, argv[argc - 1], "perm");
@@ -712,61 +774,15 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         perm = argv[2];
       /* a nil perm is CRuby's default; the runtime reads a nil sp_oint as 0666 */
       if (perm >= 0 && comp_ntype(c, perm) == TY_NIL) perm = -1;
-      #define emit_perm_expr(c, n, b) do { \
-        if (yield_site_type(c, n) == TY_POLY) { buf_puts(b, "sp_poly_arg_perm("); emit_expr(c, n, b); buf_puts(b, ")"); } \
-        else emit_oint_expr(c, n, TY_INT, b); \
-      } while (0)
+      fo.perm = perm;
       /* A mode the analysis cannot classify (a boxed read, a computed flags
          word in a poly slot) is decided at run time rather than assumed to be
          a mode string -- assumed, `File.open(path, h[:mode])` reached
          sp_poly_arg_str_chk and raised "no implicit conversion of Integer
          into String" for the flag word CRuby accepts (#4596). */
-      int poly_mode = mnode >= 0 && !int_mode && repr_of(c, mnode).kind == RK_BOXED;
-      #define EMIT_FILE_OPEN() do { \
-        if (poly_mode) { \
-          buf_puts(b, "sp_File_open_val("); \
-          emit_path_expr(c, argv[0], b); buf_puts(b, ", "); \
-          emit_boxed(c, mnode, b); buf_puts(b, ", "); \
-          if (perm >= 0) emit_perm_expr(c, perm, b); else buf_puts(b, "sp_oint_nil()"); \
-          buf_puts(b, ")"); \
-        } \
-        else if (int_mode) { \
-          buf_puts(b, perm >= 0 ? "sp_File_open_flags_perm(" : "sp_File_open_flags("); \
-          emit_path_expr(c, argv[0], b); buf_puts(b, ", "); \
-          emit_int_expr(c, mnode, b); \
-          if (perm >= 0) { buf_puts(b, ", "); emit_perm_expr(c, perm, b); } \
-          buf_puts(b, ")"); \
-        } \
-        else { \
-          /* the path and mode are const char * slots: a String reached
-             through a poly binding -- a String ivar the fixpoint widened, an
-             untyped accessor -- would otherwise go in as a raw sp_RbVal
-             (#3385). Identity for a real String. */ \
-          buf_puts(b, perm >= 0 ? "sp_File_open_perm(" : "sp_File_open("); \
-          emit_path_expr(c, argv[0], b); buf_puts(b, ", "); \
-          if (kw_mode >= 0) emit_str_expr(c, kw_mode, b); \
-          else if (argc >= 2 && nt_kind(nt, argv[1]) != NK_KeywordHashNode) emit_str_expr(c, argv[1], b); \
-          else buf_puts(b, "\"r\""); \
-          if (perm >= 0) { buf_puts(b, ", "); emit_perm_expr(c, perm, b); } \
-          buf_puts(b, ")"); \
-        } \
-      } while (0)
-      #define EMIT_FILE_OPEN_ENC() do { \
-        if (kw_enc_rt >= 0) { \
-          /* the handle is rooted: boxing the value can allocate */ \
-          te = ++g_tmp; \
-          buf_printf(b, "({ sp_File *_t%d = ", te); EMIT_FILE_OPEN(); \
-          buf_printf(b, "; SP_GC_ROOT(_t%d); sp_File_with_enc_val(_t%d, ", te, te); \
-          emit_boxed(c, kw_enc_rt, b); buf_puts(b, "); })"); \
-        } \
-        else { \
-          if (kw_enc) buf_puts(b, "sp_File_with_enc("); \
-          EMIT_FILE_OPEN(); \
-          if (kw_enc) buf_printf(b, ", %d)", kw_enc); \
-        } \
-      } while (0)
+      fo.poly_mode = mnode >= 0 && !fo.int_mode && repr_of(c, mnode).kind == RK_BOXED;
       if (block < 0) {
-        EMIT_FILE_OPEN_ENC();
+        emit_file_open_enc(c, &fo, b);
         return 1;
       }
       /* File.open(path, mode) { |f| body } -> open, run body, close, return body value */
@@ -780,11 +796,8 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       int scalar = is_scalar_ret(res) && res != TY_VOID && res != TY_NIL && res != TY_UNKNOWN;
       buf_puts(b, "({ ");
       buf_printf(b, "sp_File *_t%d = ", tf);
-      EMIT_FILE_OPEN_ENC();
+      emit_file_open_enc(c, &fo, b);
       buf_puts(b, "; ");
-      #undef EMIT_FILE_OPEN_ENC
-      #undef EMIT_FILE_OPEN
-      #undef emit_perm_expr
       /* Root the handle for the block's duration: the body may allocate and
          trigger a GC, and an unrooted sp_File would be swept (its finalizer
          fcloses mid-iteration, silently truncating each_line loops). */

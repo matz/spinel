@@ -6513,6 +6513,11 @@ sp_RbVal sp_bm_call_spread(sp_BoundMethod *m, sp_Proc *blk, sp_RbVal arr, int kw
 }
 
 /* --- Cold runtime helpers moved from lib/spinel_rt.h --- */
+#if defined(__GNUC__) || defined(__clang__)
+/* Keep internal cold runtime helpers out of .dynsym / --debug backtraces
+   while preserving normal static-archive linkage. */
+#pragma GCC visibility push(hidden)
+#endif
 
 sp_PolyArray *sp_sock_addr_rl(sp_File *f, int peer, int rl) {
   if (!f || !f->is_sock)
@@ -8393,3 +8398,7 @@ void sp_Fiber_storage_replace(sp_Fiber *f, sp_RbVal v) {
   for (sp_int i = 0; i < keys->len; i++)
     sp_Fiber_storage_put(f, (sp_sym)sp_PolyArray_get(keys, i).v.i, sp_PolyArray_get(vals, i));
 }
+
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility pop
+#endif

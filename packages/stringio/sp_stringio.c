@@ -685,6 +685,10 @@ const char *sp_StringIO_read_va(sp_StringIO *s, sp_int n, sp_RbVal *v) {
     sp_raise_cls("ArgumentError", sp_sprintf("negative length %lld given", (long long)count));
   return sio_read_chunk(s, count, rest, out);
 }
+const char *sp_StringIO_read_opt(sp_StringIO *s, sp_RbVal n) {
+  SP_GC_ROOT(s); SP_GC_ROOT_RBVAL(n);
+  return sp_StringIO_read_va(s, 1, &n);
+}
 
 /* --share-strings: a StringIO over the String it is opened on, as CRuby's:
    the shared handle holds the bytes (sio_sync), so a write changes that

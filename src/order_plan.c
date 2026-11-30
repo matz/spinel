@@ -531,14 +531,7 @@ static void order_tree_number(const Compiler *c, OrderFacts *f) {
       int p = stack[--sp];
       f->pre[p] = f->nord;
       f->ord[f->nord++] = p;
-      int nr = nt_num_refs(nt, p);
-      for (int i = 0; i < nr; i++) order_tree_child(f, p, nt_ref_at(nt, p, i), stack, &sp);
-      int na = nt_num_arrs(nt, p);
-      for (int i = 0; i < na; i++) {
-        int k = 0;
-        const int *ids = nt_arr_at(nt, p, i, &k);
-        for (int j = 0; j < k; j++) order_tree_child(f, p, ids[j], stack, &sp);
-      }
+      { int _ch; for (NtChildIter _ci = nt_children(nt, p); nt_child_next(nt, &_ci, &_ch); ) order_tree_child(f, p, _ch, stack, &sp); }
     }
   }
   for (int i = f->nord - 1; i >= 0; i--)
@@ -632,14 +625,7 @@ static void order_local_walk(Compiler *c, OrderFacts *f, int id, int pos) {
   const NodeTable *nt = c->nt;
   if (id < 0 || !(order_sum(c, f, id) & OS_LOCAL)) return;
   order_local_write_at(c, f, id, pos);
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) order_local_walk(c, f, nt_ref_at(nt, id, i), pos);
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0;
-    const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) order_local_walk(c, f, ids[j], pos);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) order_local_walk(c, f, _ch, pos); }
 }
 /* The local index: every local's write in the tree at its place, and a
    reused node's at each further parent's, so a range holds the writes the

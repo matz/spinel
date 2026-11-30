@@ -119,13 +119,7 @@ static void scan_raise_classes(Compiler *c, int id, int *cid, int *bad) {
       return;
     }
   }
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) scan_raise_classes(c, nt_ref_at(nt, id, i), cid, bad);
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int k = 0; k < n; k++) scan_raise_classes(c, ids[k], cid, bad);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) scan_raise_classes(c, _ch, cid, bad); }
 }
 
 /* Bare `rescue => e`: when every raise in the guarded begin body constructs
@@ -560,13 +554,7 @@ static int cr_has_super(const NodeTable *nt, int id) {
   NodeKind k = nt_kind(nt, id);
   if (k == NK_SuperNode || k == NK_ForwardingSuperNode) return 1;
   if (k == NK_DefNode) return 0;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) if (cr_has_super(nt, nt_ref_at(nt, id, i))) return 1;
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int nn = 0; const int *ids = nt_arr_at(nt, id, i, &nn);
-    for (int j = 0; j < nn; j++) if (cr_has_super(nt, ids[j])) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (cr_has_super(nt, _ch)) return 1; }
   return 0;
 }
 
@@ -2408,11 +2396,7 @@ static void a_collect_block_params(Compiler *c, int id, ANameSet *out) {
     int rn = 0; const int *reqs = pn >= 0 ? nt_arr(nt, pn, "requireds", &rn) : NULL;
     for (int k = 0; k < rn; k++) aname_add(out, nt_str(nt, reqs[k], "name"));
   }
-  for (int i = 0; i < nt_num_refs(nt, id); i++) a_collect_block_params(c, nt_ref_at(nt, id, i), out);
-  for (int i = 0; i < nt_num_arrs(nt, id); i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int k = 0; k < n; k++) a_collect_block_params(c, ids[k], out);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) a_collect_block_params(c, _ch, out); }
 }
 void a_collect_alias_used(Compiler *c, int id, ANameSet *out, int depth) {
   const NodeTable *nt = c->nt;
@@ -2428,11 +2412,7 @@ void a_collect_alias_used(Compiler *c, int id, ANameSet *out, int depth) {
       a_collect_alias_used(c, chain, out, depth + 1);
     }
   }
-  for (int i = 0; i < nt_num_refs(nt, id); i++) a_collect_alias_used(c, nt_ref_at(nt, id, i), out, depth);
-  for (int i = 0; i < nt_num_arrs(nt, id); i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int k = 0; k < n; k++) a_collect_alias_used(c, ids[k], out, depth);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) a_collect_alias_used(c, _ch, out, depth); }
 }
 int a_proc_params_node(Compiler *c, int create) {
   NodeKind k = nt_kind(c->nt, create);
@@ -10102,13 +10082,7 @@ static void ef_collect(const NodeTable *nt, int node, const char *dname,
       }
     }
   }
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) ef_collect(nt, nt_ref_at(nt, node, i), dname, stmts, idx, nout, cap);
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, node, i, &m);
-    for (int k = 0; k < m; k++) ef_collect(nt, ids[k], dname, stmts, idx, nout, cap);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) ef_collect(nt, _ch, dname, stmts, idx, nout, cap); }
 }
 
 /* `return enum_for(__method__, a, *rest) unless block_given?` in a method m
@@ -10949,11 +10923,7 @@ static int binds_name_under(const NodeTable *nt, int root, const char *nm) {
   const char *cn = k == NK_CallNode ? nt_str(nt, root, "name") : NULL;
   if (cn && sp_streq(cn, "prepend") && nt_ref(nt, root, "receiver") < 0) return 1;
   if (dyn_def_binds_name(nt, root, nm)) return 1;
-  for (int j = 0; j < nt_num_refs(nt, root); j++) if (binds_name_under(nt, nt_ref_at(nt, root, j), nm)) return 1;
-  for (int j = 0; j < nt_num_arrs(nt, root); j++) {
-    int an = 0; const int *ids = nt_arr_at(nt, root, j, &an);
-    for (int i = 0; i < an; i++) if (binds_name_under(nt, ids[i], nm)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) if (binds_name_under(nt, _ch, nm)) return 1; }
   return 0;
 }
 static int is_hash_const(const NodeTable *nt, int n) {
@@ -17211,13 +17181,7 @@ static int se_leaves_block(const NodeTable *nt, int node) {
   NodeKind k = nt_kind(nt, node);
   if (k == NK_NextNode || k == NK_BreakNode || k == NK_RedoNode) return 1;
   if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode) return 0;
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) if (se_leaves_block(nt, nt_ref_at(nt, node, i))) return 1;
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, node, i, &n);
-    for (int j = 0; j < n; j++) if (se_leaves_block(nt, ids[j])) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (se_leaves_block(nt, _ch)) return 1; }
   return 0;
 }
 
@@ -21806,13 +21770,7 @@ static void nrar_mark_calls(Compiler *c, int root, Scope *s, const char *nm, TyK
         comp_set_nilnarrow(c, recv, t);
     }
   }
-  int nr = nt_num_refs(nt, root);
-  for (int i = 0; i < nr; i++) nrar_mark_calls(c, nt_ref_at(nt, root, i), s, nm, t);
-  int na = nt_num_arrs(nt, root);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, root, i, &n);
-    for (int k = 0; k < n; k++) nrar_mark_calls(c, ids[k], s, nm, t);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) nrar_mark_calls(c, _ch, s, nm, t); }
 }
 
 static void narrow_rescue_arm_reads(Compiler *c) {
@@ -21911,14 +21869,7 @@ static void nng_mark_reads(Compiler *c, int root, Scope *s, const char *pn, TyKi
     if (nm && sp_streq(nm, pn) && comp_scope_of(c, root) == s)
       comp_set_nilnarrow(c, root, t);
   }
-  int nr = nt_num_refs(nt, root);
-  for (int i = 0; i < nr; i++) nng_mark_reads(c, nt_ref_at(nt, root, i), s, pn, t);
-  int na = nt_num_arrs(nt, root);
-  for (int i = 0; i < na; i++) {
-    int n2 = 0;
-    const int *a = nt_arr_at(nt, root, i, &n2);
-    for (int j = 0; j < n2; j++) nng_mark_reads(c, a[j], s, pn, t);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) nng_mark_reads(c, _ch, s, pn, t); }
 }
 
 /* Any write/target of `pn` anywhere in the method disables narrowing (it
@@ -21933,14 +21884,7 @@ static int nng_has_write(Compiler *c, int root, const char *pn) {
     const char *nm = nt_str(nt, root, "name");
     if (nm && sp_streq(nm, pn)) return 1;
   }
-  int nr = nt_num_refs(nt, root);
-  for (int i = 0; i < nr; i++) if (nng_has_write(c, nt_ref_at(nt, root, i), pn)) return 1;
-  int na = nt_num_arrs(nt, root);
-  for (int i = 0; i < na; i++) {
-    int n2 = 0;
-    const int *a = nt_arr_at(nt, root, i, &n2);
-    for (int j = 0; j < n2; j++) if (nng_has_write(c, a[j], pn)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) if (nng_has_write(c, _ch, pn)) return 1; }
   return 0;
 }
 
@@ -22177,14 +22121,7 @@ static void isa_mark_guards(Compiler *c, int root, Scope *s) {
       }
     }
   }
-  int nr = nt_num_refs(nt, root);
-  for (int i = 0; i < nr; i++) isa_mark_guards(c, nt_ref_at(nt, root, i), s);
-  int na = nt_num_arrs(nt, root);
-  for (int i = 0; i < na; i++) {
-    int n2 = 0;
-    const int *a = nt_arr_at(nt, root, i, &n2);
-    for (int j = 0; j < n2; j++) isa_mark_guards(c, a[j], s);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) isa_mark_guards(c, _ch, s); }
 }
 
 static void narrow_isa_guards(Compiler *c) {
@@ -22222,14 +22159,7 @@ static void spnb_ret_walk(Compiler *c, int root, Scope *s, TyKind *base, int *sa
       else { *ok = 0; return; }
     }
   }
-  int nr = nt_num_refs(nt, root);
-  for (int i = 0; i < nr; i++) spnb_ret_walk(c, nt_ref_at(nt, root, i), s, base, saw_nil, ok);
-  int na = nt_num_arrs(nt, root);
-  for (int i = 0; i < na; i++) {
-    int n2 = 0;
-    const int *arr = nt_arr_at(nt, root, i, &n2);
-    for (int j = 0; j < n2; j++) spnb_ret_walk(c, arr[j], s, base, saw_nil, ok);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) spnb_ret_walk(c, _ch, s, base, saw_nil, ok); }
 }
 
 /* tail-value contribution: the body's falling-off value. Each value position of
@@ -22319,14 +22249,7 @@ static void spnb_mark_guards(Compiler *c, int root, Scope *s, const char *nm, Ty
     if (branch >= 0 && !nng_has_write(c, branch, nm))
       nng_mark_reads(c, branch, s, nm, base);
   }
-  int nr = nt_num_refs(nt, root);
-  for (int i = 0; i < nr; i++) spnb_mark_guards(c, nt_ref_at(nt, root, i), s, nm, base);
-  int na = nt_num_arrs(nt, root);
-  for (int i = 0; i < na; i++) {
-    int n2 = 0;
-    const int *arr = nt_arr_at(nt, root, i, &n2);
-    for (int j = 0; j < n2; j++) spnb_mark_guards(c, arr[j], s, nm, base);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) spnb_mark_guards(c, _ch, s, nm, base); }
 }
 
 static void narrow_nil_guard_locals(Compiler *c) {
@@ -28021,11 +27944,7 @@ static int share_lift_jumps(Compiler *c, int n, NodeKind k) {
     const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
     if (argc == 1 && nt_paren_single(nt, argv[0]) >= 0) changed |= share_lift_value(c, nt_paren_single(nt, argv[0]));
   }
-  for (int i = 0; i < nt_num_refs(nt, n); i++) changed |= share_lift_jumps(c, nt_ref_at(nt, n, i), k);
-  for (int i = 0; i < nt_num_arrs(nt, n); i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) changed |= share_lift_jumps(c, ids[j], k);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) changed |= share_lift_jumps(c, _ch, k); }
   return changed;
 }
 /* A parameter is stored to by its call sites: each argument bound to it is
@@ -28519,11 +28438,7 @@ static void strh_reflect_vars(const NodeTable *nt, int n, StrhReflect *r, int de
     const char *nm = nt_str(nt, n, "name");
     if (nm) strh_reflect_add(r, nm);
   }
-  for (int i = 0; i < nt_num_refs(nt, n); i++) strh_reflect_vars(nt, nt_ref_at(nt, n, i), r, depth + 1);
-  for (int i = 0; i < nt_num_arrs(nt, n); i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) strh_reflect_vars(nt, ids[j], r, depth + 1);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) strh_reflect_vars(nt, _ch, r, depth + 1); }
 }
 static void strh_reflect_scan(Compiler *c, StrhReflect *r) {
   const NodeTable *nt = c->nt;
@@ -31677,13 +31592,7 @@ static int dyn_forwards_params(Compiler *c, int node) {
   NodeKind k = nt_kind(nt, node);
   if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return 0;
   if (k == NK_ForwardingSuperNode || k == NK_ForwardingArgumentsNode) return 1;
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) if (dyn_forwards_params(c, nt_ref_at(nt, node, i))) return 1;
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, node, i, &n);
-    for (int j = 0; j < n; j++) if (dyn_forwards_params(c, ids[j])) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (dyn_forwards_params(c, _ch)) return 1; }
   return 0;
 }
 /* Is parameter j of method mi lent, the handle, or appended to? The share
@@ -31881,13 +31790,7 @@ static void dyn_body_scan(Compiler *c, int node, const char **pn, int np, unsign
     }
     return;
   }
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) dyn_body_scan(c, nt_ref_at(nt, node, i), pn, np, app, kept);
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, node, i, &n);
-    for (int j = 0; j < n; j++) dyn_body_scan(c, ids[j], pn, np, app, kept);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) dyn_body_scan(c, _ch, pn, np, app, kept); }
 }
 
 const char *proc_param_name(Compiler *c, int create, int idx);
@@ -31910,13 +31813,7 @@ static int dyn_alias_writes(Compiler *c, int node, Scope *sc, const char *vn, co
         an_local_pure_alias_of(c, (int)(sc - c->scopes), wn, vn, 0))
       out[n++] = wn;
   }
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) n = dyn_alias_writes(c, nt_ref_at(nt, node, i), sc, vn, out, cap, n);
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, node, i, &m);
-    for (int j = 0; j < m; j++) n = dyn_alias_writes(c, ids[j], sc, vn, out, cap, n);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) n = dyn_alias_writes(c, _ch, sc, vn, out, cap, n); }
   return n;
 }
 static int dyn_lit_params(Compiler *c, int lit) {
@@ -34686,13 +34583,7 @@ static int rest_elems_mutated_walk(Compiler *c, int node, const char *rn, int de
       if (bp && strbuf_mut_kind(c, bp, comp_scope_of(c, blk)) == 1) return 1;
     }
   }
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) if (rest_elems_mutated_walk(c, nt_ref_at(nt, node, i), rn, depth + 1)) return 1;
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, node, i, &n);
-    for (int j = 0; j < n; j++) if (rest_elems_mutated_walk(c, ids[j], rn, depth + 1)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (rest_elems_mutated_walk(c, _ch, rn, depth + 1)) return 1; }
   return 0;
 }
 static int rest_elems_mutated(Compiler *c, int mi) {
@@ -38485,13 +38376,7 @@ static int block_jumps_d(const NodeTable *nt, int id, NodeKind k, int **out, int
     return block_jumps_d(nt, nt_ref(nt, id, "collection"), k, out, n, cap, depth + 1);
   if (nk == NK_DefNode || nk == NK_ClassNode || nk == NK_ModuleNode || nk == NK_WhileNode ||
       nk == NK_UntilNode || nk == NK_LambdaNode || nk == NK_ForNode || nk == NK_BlockNode) return 0;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) if (block_jumps_d(nt, nt_ref_at(nt, id, i), k, out, n, cap, depth + 1) < 0) return -1;
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int an = 0; const int *ids = nt_arr_at(nt, id, i, &an);
-    for (int j = 0; j < an; j++) if (block_jumps_d(nt, ids[j], k, out, n, cap, depth + 1) < 0) return -1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (block_jumps_d(nt, _ch, k, out, n, cap, depth + 1) < 0) return -1; }
   return 0;
 }
 /* A `next` or `break` hands on nil: a bare one, or one whose value can be */
@@ -39254,13 +39139,7 @@ static int ivs_subtree_reads(const NodeTable *nt, int n, const char *ivn, int de
   if ((k == NK_InstanceVariableReadNode || k == NK_InstanceVariableOrWriteNode ||
        k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableOperatorWriteNode) &&
       nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), ivn)) return 1;
-  int nr = nt_num_refs(nt, n);
-  for (int i = 0; i < nr; i++) if (ivs_subtree_reads(nt, nt_ref_at(nt, n, i), ivn, depth + 1)) return 1;
-  int na = nt_num_arrs(nt, n);
-  for (int i = 0; i < na; i++) {
-    int an = 0; const int *ids = nt_arr_at(nt, n, i, &an);
-    for (int j = 0; j < an; j++) if (ivs_subtree_reads(nt, ids[j], ivn, depth + 1)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (ivs_subtree_reads(nt, _ch, ivn, depth + 1)) return 1; }
   return 0;
 }
 
@@ -39731,13 +39610,7 @@ static void nn_pre(Compiler *c, int id, int par, int ctx, int loopout, int dep) 
     int n = 0; const int *st = nt_arr(nt, id, "body", &n);
     for (int i = 0; i < n; i++) if (st[i] >= 0 && st[i] < nn_cap) { nn_stlist[st[i]] = id; nn_stidx[st[i]] = i; }
   }
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) nn_pre(c, nt_ref_at(nt, id, i), id, cctx, cloop, cdep);
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *a = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) nn_pre(c, a[j], id, cctx, cloop, cdep);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) nn_pre(c, _ch, id, cctx, cloop, cdep); }
   nn_send[id] = nn_seqc - 1;
 }
 
@@ -47318,13 +47191,7 @@ static void mrr_note_writes(const NodeTable *nt, int n, int encl) {
       g_mrr_w[g_mrr_n].encl = encl; g_mrr_w[g_mrr_n].name = nm; g_mrr_n++;
     }
   }
-  int nr = nt_num_refs(nt, n);
-  for (int i = 0; i < nr; i++) mrr_note_writes(nt, nt_ref_at(nt, n, i), encl);
-  int na = nt_num_arrs(nt, n);
-  for (int i = 0; i < na; i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) mrr_note_writes(nt, ids[j], encl);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) mrr_note_writes(nt, _ch, encl); }
 }
 static void mrr_writes_build(Compiler *c) {
   const NodeTable *nt = c->nt;
@@ -50801,13 +50668,7 @@ static int reinit_body_bound(const NodeTable *nt, int n, int depth) {
   NodeKind k = nt_kind(nt, n);
   if (k == NK_SuperNode || k == NK_ForwardingSuperNode || k == NK_YieldNode) return 1;
   if (k == NK_CallNode && nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), "block_given?")) return 1;
-  int nr = nt_num_refs(nt, n);
-  for (int i = 0; i < nr; i++) if (reinit_body_bound(nt, nt_ref_at(nt, n, i), depth + 1)) return 1;
-  int na = nt_num_arrs(nt, n);
-  for (int i = 0; i < na; i++) {
-    int an = 0; const int *av = nt_arr_at(nt, n, i, &an);
-    for (int j = 0; j < an; j++) if (reinit_body_bound(nt, av[j], depth + 1)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (reinit_body_bound(nt, _ch, depth + 1)) return 1; }
   return 0;
 }
 
@@ -50821,13 +50682,7 @@ static int reinit_rename_calls(NodeTable *nt, int n, const char *to, int depth) 
     nt_node_set_str(nt, n, "name", to);
     hit = 1;
   }
-  int nr = nt_num_refs(nt, n);
-  for (int i = 0; i < nr; i++) hit += reinit_rename_calls(nt, nt_ref_at(nt, n, i), to, depth + 1);
-  int na = nt_num_arrs(nt, n);
-  for (int i = 0; i < na; i++) {
-    int an = 0; const int *av = nt_arr_at(nt, n, i, &an);
-    for (int j = 0; j < an; j++) hit += reinit_rename_calls(nt, av[j], to, depth + 1);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) hit += reinit_rename_calls(nt, _ch, to, depth + 1); }
   return hit;
 }
 
@@ -51489,14 +51344,7 @@ static void cea_into_block(NodeTable *nt, int node, int level) {
     if (d >= level) nt_node_set_int(nt, node, "depth", d + 1);
   }
   int inner = level + (k == NK_BlockNode || k == NK_LambdaNode);
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) cea_into_block(nt, nt_ref_at(nt, node, i), inner);
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int cnt = 0;
-    const int *ids = nt_arr_at(nt, node, i, &cnt);
-    for (int j = 0; j < cnt; j++) cea_into_block(nt, ids[j], inner);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) cea_into_block(nt, _ch, inner); }
 }
 int desugar_body_class_exec_args_left(Compiler *c, LowerCtx *lc, int id) {
   const NodeTable *nt = c->nt;
@@ -56825,13 +56673,7 @@ static void an_presence_unmarked(Compiler *c, int n, int depth) {
       break;
     default: break;
   }
-  int nr = nt_num_refs(nt, n);
-  for (int i = 0; i < nr; i++) an_presence_unmarked(c, nt_ref_at(nt, n, i), depth + 1);
-  int na = nt_num_arrs(nt, n);
-  for (int i = 0; i < na; i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) an_presence_unmarked(c, ids[j], depth + 1);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) an_presence_unmarked(c, _ch, depth + 1); }
 }
 /* Note ivar "@" + the first len bytes of name, a string made as long as the
    name needs. */

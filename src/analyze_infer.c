@@ -1075,13 +1075,7 @@ static int then_next_other_scalar(Compiler *c, int node, TyKind tail) {
   if (ty_k == NK_WhileNode || ty_k == NK_UntilNode || ty_k == NK_ForNode ||
       ty_k == NK_BlockNode || ty_k == NK_LambdaNode || ty_k == NK_DefNode ||
       ty_k == NK_ClassNode || ty_k == NK_ModuleNode) return 0;
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) if (then_next_other_scalar(c, nt_ref_at(nt, node, i), tail)) return 1;
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, node, i, &n);
-    for (int k = 0; k < n; k++) if (then_next_other_scalar(c, ids[k], tail)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (then_next_other_scalar(c, _ch, tail)) return 1; }
   return 0;
 }
 
@@ -1112,13 +1106,7 @@ int block_has_top_break(Compiler *c, int node) {
       k == NK_LambdaNode || k == NK_DefNode ||
       k == NK_ClassNode || k == NK_ModuleNode) return 0;
   if (k == NK_CallNode && nt_ref(nt, node, "block") >= 0) return 0;
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) if (block_has_top_break(c, nt_ref_at(nt, node, i))) return 1;
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *el = nt_arr_at(nt, node, i, &n);
-    for (int j = 0; j < n; j++) if (block_has_top_break(c, el[j])) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (block_has_top_break(c, _ch)) return 1; }
   return 0;
 }
 
@@ -13843,13 +13831,7 @@ void infer_subtree(Compiler *c, int id) {
   NodeKind ty_k = nt_kind(nt, id);
   if (!ty) return;
   if (ty_k == NK_DefNode || ty_k == NK_ClassNode || ty_k == NK_ModuleNode) return;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) infer_subtree(c, nt_ref_at(nt, id, i));
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int k = 0; k < n; k++) infer_subtree(c, ids[k]);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) infer_subtree(c, _ch); }
   infer_type(c, id);
 }
 

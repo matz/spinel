@@ -8374,13 +8374,7 @@ int subtree_reads_match_globals(Compiler *c, int root) {
       if (rn && sp_streq(rn, "Regexp")) return 1;
     }
   }
-  int nr = nt_num_refs(nt, root);
-  for (int i = 0; i < nr; i++) if (subtree_reads_match_globals(c, nt_ref_at(nt, root, i))) return 1;
-  int na = nt_num_arrs(nt, root);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *el = nt_arr_at(nt, root, i, &n);
-    for (int j = 0; j < n; j++) if (subtree_reads_match_globals(c, el[j])) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) if (subtree_reads_match_globals(c, _ch)) return 1; }
   return 0;
 }
 

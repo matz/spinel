@@ -871,6 +871,41 @@ int        nt_ref_at(const NodeTable *nt, int id, int i);   /* ref value, may be
 int        nt_num_arrs(const NodeTable *nt, int id);
 const int *nt_arr_at(const NodeTable *nt, int id, int i, int *out_n);
 
+/* Flat iterator over a node's non-negative children (refs first, then each
+   array field's elements in field order). Function-based so break, continue
+   and return work normally:
+     int ch;
+     for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); ) { ... } */
+typedef struct {
+  int id, phase, i, j, nr, na, n;
+  const int *arr;
+} NtChildIter;
+
+static inline NtChildIter nt_children(const NodeTable *nt, int id) {
+  NtChildIter it = { id, 0, 0, 0, nt_num_refs(nt, id), nt_num_arrs(nt, id), 0, NULL };
+  return it;
+}
+
+static inline int nt_child_next(const NodeTable *nt, NtChildIter *it, int *out) {
+  if (it->phase == 0) {
+    while (it->i < it->nr) {
+      int ch = nt_ref_at(nt, it->id, it->i++);
+      if (ch >= 0) { *out = ch; return 1; }
+    }
+    it->phase = 1;
+    it->i = 0;
+  }
+  for (;;) {
+    while (it->j < it->n) {
+      int ch = it->arr[it->j++];
+      if (ch >= 0) { *out = ch; return 1; }
+    }
+    if (it->i >= it->na) return 0;
+    it->arr = nt_arr_at(nt, it->id, it->i++, &it->n);
+    it->j = 0;
+  }
+}
+
 /* The frame an eval's text is parsed in (sp_parse_snippet_in, in
    src/spinel_parse.c): the locals of the scopes around it, outermost
    first; the line the text starts on; the path `__FILE__` answers in it

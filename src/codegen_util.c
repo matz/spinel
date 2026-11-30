@@ -2770,13 +2770,7 @@ static int ivs_may_observe(Compiler *c, int n, int mi, int depth, int lvl) {
     }
     default: break;
   }
-  int nr = nt_num_refs(nt, n);
-  for (int i = 0; i < nr; i++) if (ivs_may_observe(c, nt_ref_at(nt, n, i), mi, depth + 1, lvl)) return 1;
-  int na = nt_num_arrs(nt, n);
-  for (int i = 0; i < na; i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) if (ivs_may_observe(c, ids[j], mi, depth + 1, lvl)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (ivs_may_observe(c, _ch, mi, depth + 1, lvl)) return 1; }
   return 0;
 }
 static int ivs_writes_toplevel(Compiler *c, int body, const char *ivn, int mi, int depth, int strict) {
@@ -2871,13 +2865,7 @@ static int ivs_order_runs_self(Compiler *c, int v, int depth) {
     case NK_CallNode: if (nt_ref(nt, v, "receiver") < 0) return 1; break;
     default: break;
   }
-  int nr = nt_num_refs(nt, v);
-  for (int i = 0; i < nr; i++) if (ivs_order_runs_self(c, nt_ref_at(nt, v, i), depth + 1)) return 1;
-  int na = nt_num_arrs(nt, v);
-  for (int i = 0; i < na; i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, v, i, &m);
-    for (int j = 0; j < m; j++) if (ivs_order_runs_self(c, ids[j], depth + 1)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, v); nt_child_next(nt, &_ci, &_ch); ) if (ivs_order_runs_self(c, _ch, depth + 1)) return 1; }
   return 0;
 }
 static int ivs_order_walk(Compiler *c, int body, int mi, int leaf, int *ord, int *n, int depth) {
@@ -2988,13 +2976,7 @@ static int ivs_subtree_writes(const NodeTable *nt, int n, const char *ivn, int d
   const char *t = nt_type(nt, n);
   if (t && strncmp(t, "InstanceVariable", 16) == 0 && !strstr(t, "Read") && sp_streq(nt_str(nt, n, "name"), ivn))
     return 1;
-  int nr = nt_num_refs(nt, n);
-  for (int i = 0; i < nr; i++) if (ivs_subtree_writes(nt, nt_ref_at(nt, n, i), ivn, depth + 1)) return 1;
-  int na = nt_num_arrs(nt, n);
-  for (int i = 0; i < na; i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) if (ivs_subtree_writes(nt, ids[j], ivn, depth + 1)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (ivs_subtree_writes(nt, _ch, ivn, depth + 1)) return 1; }
   return 0;
 }
 /* Is class k one whose objects' slot `cid` describes, or whose methods can
@@ -8122,14 +8104,7 @@ static int stmt_wr_walk(Compiler *c, int stmt, int id, const char ***names, int 
     }
   }
   int opaque = 0;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) opaque |= stmt_wr_walk(c, stmt, nt_ref_at(nt, id, i), names, n, cap);
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int k = 0;
-    const int *ids = nt_arr_at(nt, id, i, &k);
-    for (int j = 0; j < k; j++) opaque |= stmt_wr_walk(c, stmt, ids[j], names, n, cap);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) opaque |= stmt_wr_walk(c, stmt, _ch, names, n, cap); }
   return opaque;
 }
 

@@ -1609,13 +1609,7 @@ static void file_detached(Compiler *c, int n, int ds, int depth) {
   const NodeTable *nt = c->nt;
   if (n < 0 || n >= nt->count || depth > 4096) return;
   c->nscope[n] = ds;
-  int nr = nt_num_refs(nt, n);
-  for (int i = 0; i < nr; i++) file_detached(c, nt_ref_at(nt, n, i), ds, depth + 1);
-  int na = nt_num_arrs(nt, n);
-  for (int i = 0; i < na; i++) {
-    int k = 0; const int *ids = nt_arr_at(nt, n, i, &k);
-    for (int j = 0; j < k; j++) file_detached(c, ids[j], ds, depth + 1);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) file_detached(c, _ch, ds, depth + 1); }
 }
 
 /* The Ruby path a class header's parent PAR is written as (`A::B` for
@@ -2337,13 +2331,7 @@ static int mf_uses_callee(const NodeTable *nt, int node) {
   if (node < 0) return 0;
   const char *nm = nt_kind(nt, node) == NK_CallNode ? nt_str(nt, node, "name") : NULL;
   if (nm && sp_streq(nm, "__callee__")) return 1;
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) if (mf_uses_callee(nt, nt_ref_at(nt, node, i))) return 1;
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, node, i, &m);
-    for (int j = 0; j < m; j++) if (mf_uses_callee(nt, ids[j])) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (mf_uses_callee(nt, _ch)) return 1; }
   return 0;
 }
 
@@ -2397,13 +2385,7 @@ static int mf_body_blocks(const NodeTable *nt, int node, const char *base, int l
   const char *nm = k == NK_CallNode ? nt_str(nt, node, "name") : NULL;
   for (int i = 0; nm && names[i]; i++) if (sp_streq(nm, names[i])) return 1;
   if (nm && (int)strlen(nm) == len && !strncmp(nm, base, (size_t)len)) return 1;
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) if (mf_body_blocks(nt, nt_ref_at(nt, node, i), base, len)) return 1;
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, node, i, &m);
-    for (int j = 0; j < m; j++) if (mf_body_blocks(nt, ids[j], base, len)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (mf_body_blocks(nt, _ch, base, len)) return 1; }
   return 0;
 }
 
@@ -4185,13 +4167,7 @@ static int an_block_env_walk(const NodeTable *nt, int node, int level, ANameSet 
     aname_add(names, nt_str(nt, node, "name"));
   }
   int inner = (k == NK_BlockNode || k == NK_LambdaNode) ? level + 1 : level;
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) if (an_block_env_walk(nt, nt_ref_at(nt, node, i), inner, names, yields)) return 1;
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int cnt = 0; const int *ids = nt_arr_at(nt, node, i, &cnt);
-    for (int j = 0; j < cnt; j++) if (an_block_env_walk(nt, ids[j], inner, names, yields)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (an_block_env_walk(nt, _ch, inner, names, yields)) return 1; }
   return 0;
 }
 int an_block_captures(const NodeTable *nt, int node, int level) {
@@ -4375,13 +4351,7 @@ static void sg_reattach_body_defs(Compiler *c, int node, int ci, int top, int se
     if (self_obj) sg_reattach_scope(c, node, ci);
     if (recv < 0 && !top_obj && ci != c->sg_parked - 1) sg_vis_public(c, ci, nt_str(nt, node, "name"));
   }
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) sg_reattach_body_defs(c, nt_ref_at(nt, node, i), ci, 0, self_obj);
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, node, i, &m);
-    for (int j = 0; j < m; j++) sg_reattach_body_defs(c, ids[j], ci, 0, self_obj);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) sg_reattach_body_defs(c, _ch, ci, 0, self_obj); }
 }
 
 /* Move the method scopes a singleton node made onto class ci: the scope whose
@@ -11460,13 +11430,7 @@ static int body_stmt_calls(const NodeTable *nt, int node) {
                 is_alias_method_name(nm) || is_define_method_name(nm) || is_define_singleton_method_name(nm));
     if (!decl) return 1;
   }
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) if (body_stmt_calls(nt, nt_ref_at(nt, node, i))) return 1;
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, node, i, &m);
-    for (int q = 0; q < m; q++) if (body_stmt_calls(nt, ids[q])) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (body_stmt_calls(nt, _ch)) return 1; }
   return 0;
 }
 /* In a class's first body, a statement ahead of its first prepend (or
@@ -15266,13 +15230,7 @@ static void bc_walk(Bc *b, int id, const char *self, int mode);
 
 static void bc_walk_kids(Bc *b, int id, const char *self, int mode) {
   const NodeTable *nt = b->nt;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) bc_walk(b, nt_ref_at(nt, id, i), self, mode);
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, id, i, &m);
-    for (int k = 0; k < m; k++) bc_walk(b, ids[k], self, mode);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) bc_walk(b, _ch, self, mode); }
 }
 
 static int bc_push(Bc *b, const char *full) {

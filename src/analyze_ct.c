@@ -454,11 +454,7 @@ static int ct_subtree_spells_def(const NodeTable *nt, int node, const char *meth
       for (int i = 0; i < an; i++) if (ct_literal_holds(nt, av[i], meth)) return 1;
     }
   }
-  for (int j = 0; j < nt_num_refs(nt, node); j++) if (ct_subtree_spells_def(nt, nt_ref_at(nt, node, j), meth)) return 1;
-  for (int j = 0; j < nt_num_arrs(nt, node); j++) {
-    int an = 0; const int *ids = nt_arr_at(nt, node, j, &an);
-    for (int m = 0; m < an; m++) if (ct_subtree_spells_def(nt, ids[m], meth)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (ct_subtree_spells_def(nt, _ch, meth)) return 1; }
   return 0;
 }
 /* Does a module or class the program defines under the last name `leaf`

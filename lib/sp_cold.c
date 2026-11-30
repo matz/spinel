@@ -5989,7 +5989,7 @@ const char *sp_argf_gets(void) {
 const char *sp_argf_read(void) {
   sp_String *s = sp_String_new(""); SP_GC_ROOT(s);
   const char *line;
-  while ((line = sp_argf_gets())) sp_String_append(s, line);
+  while ((line = sp_argf_gets())) sp_String_append_n(s, line, sp_str_byte_len(line));
   const char *r = sp_str_dup(s->data);
   if (sp_enc_default_ext_bin) sp_str_mark_binary((char *)r);
   return r;

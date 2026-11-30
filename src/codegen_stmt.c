@@ -21459,7 +21459,8 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
               int tp = ++g_tmp, tval = ++g_tmp;
               emit_indent(b, indent);
               buf_printf(b, "{ sp_%s *_t%d = ", c->classes[ty_object_class(rt)].c_name, tp);
-              emit_expr(c, recv, b); buf_puts(b, "; ");
+              emit_expr(c, recv, b);
+              buf_printf(b, "; SP_GC_ROOT(_t%d); ", tp);   /* across the value's evaluation */
               emit_ctype(c, at, b); buf_printf(b, " _t%d = ", tval);
               if (nil_rhs) buf_puts(b, "sp_box_nil()");
               else emit_expr(c, argv[0], b);
@@ -21504,7 +21505,8 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
             TyKind at_eff = (nil_rhs || unk_rhs) ? TY_POLY : at;
             int tv = ++g_tmp, tval = ++g_tmp, hold;
             emit_indent(b, indent);
-            buf_printf(b, "{ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b); buf_puts(b, "; ");
+            buf_printf(b, "{ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
+            buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);   /* across the value's evaluation */
             if (nil_rhs) {
               /* (a nil value's own side effects run, before the precheck can raise) */
               buf_printf(b, "sp_RbVal _t%d = ", tval);

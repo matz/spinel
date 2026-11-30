@@ -1,0 +1,9 @@
+each_key: can't add a new key into hash during iteration
+each: can't add a new key into hash during iteration
+each_value: can't add a new key into hash during iteration
+each_pair: can't add a new key into hash during iteration
+update: no error
+{1 => :c, 2 => :c}
+array grows: no error
+[1, 2, 1, 2, 1]
+5

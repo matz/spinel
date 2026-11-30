@@ -7336,7 +7336,17 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
          past it and yielded nils, and one that grows it is followed (every
          Ruby-defined Enumerable method iterates through this loop on a
          boxed receiver) */
-      buf_printf(b, "for (sp_int _t%d = 0; (void)_t%d, _t%d < sp_poly_arr_len_ex(_t%d); _t%d++) {\n", ti, tn, ti, ta, ti);
+    {
+      /* a Hash that grows past its starting size raises at the step, as
+         the typed loops' check does, where reading the length again
+         walked on through each new key without end */
+      int th = ++g_tmp;
+      buf_printf(b, "int _t%d = _t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id);\n", th, ta, ta);
+      emit_indent(b, indent);
+      buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_poly_arr_len_ex(_t%d); ({ if (_t%d && sp_poly_arr_len_ex(_t%d) > _t%d)"
+                    " sp_raise_cls(\"RuntimeError\", \"can't add a new key into hash during iteration\"); _t%d++; })) {\n",
+                 ti, ti, ta, th, ta, tn, ti);
+    }
     /* multi-param: auto-splat each poly element into params. Ruby splats only
        when the element is itself an Array (sp_poly_each_elem already renders a
        hash pair as a 2-element array, so |k, v| over a hash still splats); a

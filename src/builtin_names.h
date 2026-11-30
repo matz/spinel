@@ -349,7 +349,13 @@ int is_mixin_call(const char *n); /* include extend prepend */
    inspect === == ... respond_to? attr_* visibility. Not include, extend,
    prepend, private_constant, private_class_method and public_class_method:
    those answer their receiver. */
-int is_class_compare(const char *n);  /* == != equal? eql? */
+int is_class_compare(const char *n);         /* == != equal? eql? */
+int is_eq_or_eqq_name(const char *n);        /* == != === eql? equal? */
+int is_print_display_name(const char *n);    /* p pp print puts */
+int is_socket_class_name(const char *n);     /* Socket TCPServer TCPSocket UDPSocket UNIXServer UNIXSocket */
+int is_time_ctor_name(const char *n);        /* at gm local mktime now utc */
+int is_exc_receiver_kw_class(const char *n); /* FrozenError KeyError NameError NoMethodError */
+int is_send_or_method(const char *n);        /* send __send__ public_send method */
 int is_class_plain_query(const char *n);
 int is_class_self_answer(const char *n); /* include extend prepend private_class_method public_class_method private_constant public_constant remove_method undef_method: answer their receiver */
 int is_self_rebinding_call(const char *n); /* instance_/class_/module_ eval and exec, define_singleton_method */

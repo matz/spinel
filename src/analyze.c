@@ -11581,8 +11581,7 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
      an Integer -- a Struct field another site builds with a literal -- the
      boxed value met an sp_int parameter and the build failed (#3939). */
   if (sp_streq(nm, "with_index") && nt_ref(nt, recv, "arguments") < 0 &&
-      (sp_streq(rn, "each_char") || sp_streq(rn, "each_line") || sp_streq(rn, "each_byte") ||
-       sp_streq(rn, "each_codepoint")) &&
+      (is_str_each_iter(rn)) &&
       !(enum_chain_kept(c, lc, id)) &&
       !walk_rewrite_shadowed(c, rn)) {
     /* a block that breaks: the walk's helper answers the String, or the
@@ -12295,7 +12294,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
          every boxed call of the program: a splat anywhere made it an
          Integer, and a String the program passed found no way in (the call
          raised NoMethodError for the Method). */
-      if (sp_streq(ksym, "puts") || sp_streq(ksym, "print") || sp_streq(ksym, "p") || sp_streq(ksym, "pp"))
+      if (is_print_display_name(ksym))
         knf = BAM_VARIADIC;
       int kparams, kargs;
       bam_wrapper_params(nt, NULL, knf, &kparams, &kargs);
@@ -16596,9 +16595,7 @@ int desugar_thread_start_at(Compiler *c, LowerCtx *lc, int id) {
 }
 
 static int is_socket_constructor_class(const char *n) {
-  return n && (sp_streq(n, "TCPSocket") || sp_streq(n, "TCPServer") ||
-               sp_streq(n, "UDPSocket") || sp_streq(n, "UNIXSocket") ||
-               sp_streq(n, "UNIXServer") || sp_streq(n, "Socket"));
+  return n && (is_socket_class_name(n));
 }
 
 /* TCPSocket.open(host, port) and the other socket classes' open without a
@@ -20218,8 +20215,7 @@ static char *oa_defining_symbols(Compiler *c, int nc) {
     int aa = nt_ref(nt, id, "arguments"); int aan = 0;
     const int *aav = aa >= 0 ? nt_arr(nt, aa, "arguments", &aan) : NULL;
     if (class_def_is_record_call(nt, id) ||
-        (recv < 0 && cn && (sp_streq(cn, "attr_reader") || sp_streq(cn, "attr") ||
-                            sp_streq(cn, "attr_accessor") || sp_streq(cn, "attr_writer")))) {
+        (recv < 0 && cn && (is_attr_name(cn)))) {
       for (int k = 0; k < aan; k++) if (aav[k] >= 0 && aav[k] < nc) attr_sym[aav[k]] = 1;
       continue;
     }
@@ -27063,7 +27059,7 @@ static int scope_prints_read(Compiler *c, int si, int r) {
   const NodeTable *nt = c->nt;
   for (int u = comp_scall_first(c, si); u >= 0; u = comp_scall_next(c, u)) {
     const char *un = nt_ref(nt, u, "receiver") < 0 ? nt_str(nt, u, "name") : NULL;
-    if (!un || !(sp_streq(un, "p") || sp_streq(un, "pp") || sp_streq(un, "puts") || sp_streq(un, "print")) ||
+    if (!un || !(is_print_display_name(un)) ||
         an_user_defines_method(c, un) || !(comp_value_dropped(c, u) || scope_answers_read(c, si, u))) continue;
     int ua = nt_ref(nt, u, "arguments"), uc = 0;
     const int *uv = ua >= 0 ? nt_arr(nt, ua, "arguments", &uc) : NULL;
@@ -49286,8 +49282,7 @@ static void rewrite_array_subclass_new(Compiler *c, int id) {
   /* Time's makers on a Time subclass make an instance of it: `X.at(s)` is
      `X.allocate.replace(Time.at(s))`, as `X.new` is when no initialize of
      the program runs */
-  int time_maker = sp_streq(nm, "at") || sp_streq(nm, "now") || sp_streq(nm, "utc") || sp_streq(nm, "gm") ||
-                   sp_streq(nm, "local") || sp_streq(nm, "mktime");
+  int time_maker = is_time_ctor_name(nm);
   if (!sp_streq(nm, "new") && !sp_streq(nm, "[]") && !time_maker) return;
   int k = -1;
   if (recv >= 0 && (nt_kind(nt, recv) == NK_ConstantReadNode || nt_kind(nt, recv) == NK_ConstantPathNode))
@@ -49595,8 +49590,7 @@ static int rewrite_time_maker_class_value(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     if (!nm || recv < 0) continue;
-    if (!(sp_streq(nm, "at") || sp_streq(nm, "now") || sp_streq(nm, "utc") || sp_streq(nm, "gm") ||
-          sp_streq(nm, "local") || sp_streq(nm, "mktime"))) continue;
+    if (!(is_time_ctor_name(nm))) continue;
     NodeKind rk = nt_kind(nt, recv);
     /* (self too: in a class method of Time's that a subclass of the
        program's inherits, packages/time's `self.now`, self is Time or the
@@ -49775,8 +49769,7 @@ static void rewrite_time_maker_class_local(Compiler *c, int id) {
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
   if (!nm || recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) return;
-  if (!(sp_streq(nm, "at") || sp_streq(nm, "now") || sp_streq(nm, "utc") || sp_streq(nm, "gm") ||
-        sp_streq(nm, "local") || sp_streq(nm, "mktime"))) return;
+  if (!(is_time_ctor_name(nm))) return;
   if (!tmcv_local_holds_time_class(c, id, nt_str(nt, recv, "name"))) return;
   int args = nt_ref(nt, id, "arguments");
   int base = nt->count;

@@ -6064,8 +6064,7 @@ static int sg_object_default(Compiler *c, Scope *s, int par, Buf *out) {
     return 1;
   }
   if (s->nparams == 1 && s->ret == TY_BOOL && s->pnames[0] && s->rest_idx != 0 &&
-      (sp_streq(n, "==") || sp_streq(n, "!=") || sp_streq(n, "eql?") || sp_streq(n, "equal?") ||
-       sp_streq(n, "==="))) {
+      (is_eq_or_eqq_name(n))) {
     /* identity, as Object compares */
     LocalVar *a = scope_local(s, s->pnames[0]);
     const char *neg = sp_streq(n, "!=") ? "!" : "";

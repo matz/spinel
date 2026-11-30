@@ -37049,8 +37049,7 @@ static int sce_const_elems(const NodeTable *nt, SceConsts *x, int body, int befo
    `class << self`. Any other splat is marked `attr_splat`: the call would
    declare nothing, so it is refused (feature_limit). */
 static int attr_family(const char *nm) {
-  return nm && (sp_streq(nm, "attr_accessor") || sp_streq(nm, "attr_reader") ||
-                sp_streq(nm, "attr_writer") || sp_streq(nm, "attr"));
+  return nm && (is_attr_name(nm));
 }
 /* Does the program def a method of attr family name nm (`def self.attr_accessor`, a module's
    `def attr_reader`)? A call of nm may reach it in place of Module's. */

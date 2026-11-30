@@ -4955,9 +4955,7 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
       if (cn && sp_streq(cn, "IO")) { *out = TY_IO; return 1; }     /* IO.new(fd) is IO.for_fd */
       if (cn && sp_streq(cn, "Dir")) { *out = TY_DIR; return 1; }   /* Dir.new is an open handle (#2821) */
       /* the socket classes ARE IO handles (#2922) */
-      if (cn && (sp_streq(cn, "TCPServer") || sp_streq(cn, "TCPSocket") ||
-                 sp_streq(cn, "UDPSocket") || sp_streq(cn, "UNIXSocket") ||
-                 sp_streq(cn, "UNIXServer") || sp_streq(cn, "Socket")) &&
+      if (cn && (is_socket_class_name(cn)) &&
           sp_feature_required("socket")) { *out = TY_IO; return 1; }
       if (cn && sp_streq(cn, "OpenStruct") && sp_feature_required("ostruct")) { *out = TY_OPENSTRUCT; return 1; }
       /* A Mutex reached through a PATH is the same Mutex. `Thread::Mutex` is
@@ -5118,9 +5116,7 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
       if (cn && sp_streq(cn, "IO")) { *out = TY_IO; return 1; }     /* IO.new(fd) is IO.for_fd */
       if (cn && sp_streq(cn, "Dir")) { *out = TY_DIR; return 1; }   /* Dir.new is an open handle (#2821) */
       /* the socket classes ARE IO handles (#2922) */
-      if (cn && (sp_streq(cn, "TCPServer") || sp_streq(cn, "TCPSocket") ||
-                 sp_streq(cn, "UDPSocket") || sp_streq(cn, "UNIXSocket") ||
-                 sp_streq(cn, "UNIXServer") || sp_streq(cn, "Socket")) &&
+      if (cn && (is_socket_class_name(cn)) &&
           sp_feature_required("socket")) { *out = TY_IO; return 1; }
       if (cn && sp_streq(cn, "OpenStruct") && sp_feature_required("ostruct")) { *out = TY_OPENSTRUCT; return 1; }
       if (cn && (sp_streq(cn, "Thread") ||
@@ -8369,8 +8365,7 @@ static int infer_exception_call(Compiler *c, int id, const NodeTable *nt, const 
     if (sp_streq(name, "signo")) { *out = TY_INT; return 1; }        /* SignalException#signo */
     if (sp_streq(name, "signm")) { *out = TY_STRING; return 1; }     /* SignalException#signm */
     if (rt == TY_EXCEPTION && sp_streq(name, "exception")) { *out = TY_EXCEPTION; return 1; }  /* self, or a copy carrying a new message */
-    if (sp_streq(name, "eql?") || sp_streq(name, "==") || sp_streq(name, "!=") ||
-        sp_streq(name, "equal?"))
+    if (is_class_compare(name))
       { *out = TY_BOOL; return 1; }
   }
   return 0;

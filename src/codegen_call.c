@@ -5675,8 +5675,7 @@ int class_is_sysexit(Compiler *c, int ci) {
 int class_takes_exc_attrs(Compiler *c, int ci) {
   if (ci < 0 || ci >= c->nclasses || !class_is_exc_subclass(c, ci)) return 0;
   const char *p = exc_builtin_parent(c, ci);
-  return sp_streq(p, "KeyError") || sp_streq(p, "NameError") ||
-         sp_streq(p, "NoMethodError") || sp_streq(p, "FrozenError");
+  return is_exc_receiver_kw_class(p);
 }
 /* A new exception of class `ci` with no message yet: the base-sized one of its
    builtin parent, or its own struct when it has instance variables. ci < 0 is
@@ -5774,8 +5773,7 @@ int exc_reopen_super_takes_attrs(const char *name) {
   return name && sp_streq(name, "NoMethodError");
 }
 static int exc_attrs_family_name(const char *cn) {
-  return sp_streq(cn, "KeyError") || sp_streq(cn, "NameError") ||
-         sp_streq(cn, "NoMethodError") || sp_streq(cn, "FrozenError");
+  return is_exc_receiver_kw_class(cn);
 }
 /* `Cls.new(...)` whose arguments the runtime reads (sp_exc_attrs_super): on
    the program's class ci with no initialize of its own, or (ci < 0) on the
@@ -15967,8 +15965,7 @@ void emit_exc_reopen_construct_as(Compiler *c, const char *cname, int initm, int
   buf_printf(b, "({ sp_Exception *_t%d = sp_exc_new(\"%s\", (&(\"\\xff\")[1])); SP_GC_ROOT(_t%d); ", te, cname, te);
   /* sp_exc_new marks a receiver and a key as recorded: the native arms clear
      them, so `.key` / `.receiver` raise until an initialize records one */
-  if (sp_streq(cname, "KeyError") || sp_streq(cname, "NameError") || sp_streq(cname, "NoMethodError") ||
-      sp_streq(cname, "FrozenError"))
+  if (is_exc_receiver_kw_class(cname))
     buf_printf(b, "_t%d->has_recv = 0; ", te);
   if (sp_streq(cname, "KeyError")) buf_printf(b, "_t%d->has_key = 0; ", te);
   /* a default that reads `self` (`msg = self.class.name`) reads the exception
@@ -16394,8 +16391,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
    run, or -1: a reopening between the class and StandardError (NameError's under NoMethodError) is handed
    other arguments, so those keep the construction they had. */
 static int native_exc_reinit_initialize(Compiler *c, int id, const char *cn) {
-  if (!(exc_init_takes_own_args(cn) || sp_streq(cn, "NameError") || sp_streq(cn, "NoMethodError") ||
-        sp_streq(cn, "KeyError") || sp_streq(cn, "FrozenError"))) return -1;
+  if (!(exc_init_takes_own_args(cn) || is_exc_receiver_kw_class(cn))) return -1;
   int rci = comp_builtin_class_named(c, cn);
   if (rci >= 0 && exc_reopen_initialize(c, id, rci) >= 0) return -1;
   int mi = exc_reopen_initialize_above(c, cn, 0, -1);
@@ -16766,8 +16762,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
          a non-String coerces via to_s (#2741). Built this way it recorded
          neither a key nor a receiver, and the accessors for those raise
          rather than answering nil (#3030). */
-      int clr_recv = sp_streq(cn, "KeyError") || sp_streq(cn, "NameError") ||
-                     sp_streq(cn, "NoMethodError") || sp_streq(cn, "FrozenError");
+      int clr_recv = is_exc_receiver_kw_class(cn);
       int clr_key = sp_streq(cn, "KeyError");
       int tex = clr_recv || clr_key ? ++g_tmp : 0;
       if (tex) buf_printf(b, "({ sp_Exception *_t%d = ", tex);
@@ -27358,8 +27353,7 @@ int subtree_code_is_pure_read(Compiler *c, int id) {
   return order_pure_walk(c, id, &w);
 }
 static int plain_is_attr_call(const char *nm) {
-  return sp_streq(nm, "attr") || sp_streq(nm, "attr_reader") || sp_streq(nm, "attr_writer") ||
-         sp_streq(nm, "attr_accessor");
+  return is_attr_name(nm);
 }
 static int plain_name_in(const char *nm, const char *const *names) {
   for (int w = 0; names[w]; w++) if (sp_streq(nm, names[w])) return 1;
@@ -30013,8 +30007,7 @@ static const char *nil_answer_text(Compiler *c, int id, char *buf, size_t cap) {
     if (sp_streq(nm, "instance_of?")) return "0";
     return sp_streq(k, "Object") || sp_streq(k, "BasicObject") || sp_streq(k, "Kernel") ? "1" : "0";
   }
-  if ((sp_streq(nm, "==") || sp_streq(nm, "===") || sp_streq(nm, "eql?") || sp_streq(nm, "equal?") ||
-       sp_streq(nm, "!=")) && an == 1) {
+  if ((is_eq_or_eqq_name(nm)) && an == 1) {
     Buf ab; memset(&ab, 0, sizeof ab);
     emit_boxed(c, av[0], &ab);
     snprintf(buf, cap, "(%ssp_poly_nil_p(%s))", sp_streq(nm, "!=") ? "!" : "", ab.p ? ab.p : "sp_box_nil()");
@@ -30044,8 +30037,7 @@ int cplan_nil_answer_served(Compiler *c, int id) {
   if ((sp_streq(nm, "nil?") || sp_streq(nm, "!") || sp_streq(nm, "frozen?")) && an == 0) return 1;
   if ((sp_streq(nm, "is_a?") || sp_streq(nm, "kind_of?") || sp_streq(nm, "instance_of?")) && an == 1)
     return nt_kind(nt, av[0]) == NK_ConstantReadNode && key_name(c, av[0]) != NULL;
-  return (sp_streq(nm, "==") || sp_streq(nm, "===") || sp_streq(nm, "eql?") || sp_streq(nm, "equal?") ||
-          sp_streq(nm, "!=")) && an == 1;
+  return (is_eq_or_eqq_name(nm)) && an == 1;
 }
 /* the receiver's text for the test or the answer: the temp the head held,
    or its slot */

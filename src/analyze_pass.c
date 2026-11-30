@@ -8812,7 +8812,7 @@ static int local_rows_escape_ex(Compiler *c, int r, int stores_only) {
       if (stores_only ? use != RECV_STORE : use == RECV_ELEM_READ || use == RECV_READ) nok++;
       continue;
     }
-    if (rc >= 0 || !(sp_streq(cn, "p") || sp_streq(cn, "puts") || sp_streq(cn, "print") || sp_streq(cn, "pp")))
+    if (rc >= 0 || !(is_print_display_name(cn)))
       continue;
     int a = nt_ref(nt, call, "arguments"), an = 0;
     const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
@@ -22984,7 +22984,7 @@ static int arr_src_param(Compiler *c, Scope *sc, const char *nm, TyKind seed, in
       if (k < 0 || (k != sc->class_id && !is_descendant(c, k, sc->class_id))) continue;
     }
     else if (!sp_streq(n2, sc->name)) {
-      if (sp_streq(n2, "send") || sp_streq(n2, "__send__") || sp_streq(n2, "public_send") || sp_streq(n2, "method")) return 1;
+      if (is_send_or_method(n2)) return 1;
       continue;
     }
     int aa = nt_ref(nt, cn, "arguments"), argc = 0;

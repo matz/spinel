@@ -248,6 +248,7 @@ struct LoadRecord {
      (lr_unset_kept) */
   struct LrUnset { int *key; unsigned char *un; int n, cap; struct { unsigned long hgen, nedits; unsigned sgen, shape, tgen, nver; int ncls, nscopes, nclasses; } of; } unset;
   signed char *brings; unsigned long brings_gen; int brings_n;   /* lr_brings_kernel's answer by module: 1 brings Kernel, 2 does not */
+  unsigned *mixwalk, mixmark; int mixwalk_n;   /* lr_may_mix's and lr_cut_mix_has's walk: a module's mark once its mixins are searched (lr_mix_walked) */
   unsigned long hgen;        /* bumped by every change to the histories and the mixins, and by each scope owner the record sets */
   const LrDef **cand; int ncand, ccand, cand_bad; unsigned char collect;   /* elab_class_candidates: the writes lr_last_before passes */
   long opened;               /* LrHist.open is of this many entries (lr_open_make), -1 for none made */
@@ -3143,13 +3144,34 @@ static int lr_class_def_sure(Compiler *c, int cls, int sg, const char *nm, LoadP
   }
   return found;
 }
+/* A search of the modules' mixins starts (lr_may_mix, lr_cut_mix_has): each module's are searched once in it, as a
+   module many paths reach (`include A, B`, both of which include C) answers the same on each, no match where the
+   search goes on */
+static void lr_mix_walk_start(LoadRecord *r) {
+  if (r->mixwalk_n < r->ncls + 1) {
+    free(r->mixwalk);
+    r->mixwalk = sp_xcalloc((size_t)r->ncls + 1, sizeof *r->mixwalk);
+    r->mixwalk_n = r->ncls + 1;
+  }
+  if (!++r->mixmark) {
+    memset(r->mixwalk, 0, sizeof *r->mixwalk * (size_t)r->mixwalk_n);
+    r->mixmark = 1;
+  }
+}
+/* ...has the search walked module mod's mixins already? Marks them where not */
+static int lr_mix_walked(LoadRecord *r, int mod) {
+  if (mod + 1 < 0 || mod + 1 >= r->mixwalk_n) return 0;
+  if (r->mixwalk[mod + 1] == r->mixmark) return 1;
+  r->mixwalk[mod + 1] = r->mixmark;
+  return 0;
+}
 /* ...does mixin m of class or module j bring nm through an include or prepend, its own or one in its module's chain,
    that the record holds as one that may not run where its statement does (LrMixin.may)? */
 static int lr_cut_mix_has(Compiler *c, LrMixin *m, int j, const char *nm, int depth) {
   if (m->kind != LR_INCLUDE && m->kind != LR_PREPEND) return 0;
   if (m->may && depth > 0 && lr_mixin_has(c, m, j, nm, 1)) return 1;
   int mod = lr_mixin_class(c, m);
-  LrClass *km = mod >= 0 && mod != j && depth < lr_chain_bound(c) ? lr_class(c->lrec, mod) : NULL;
+  LrClass *km = mod >= 0 && mod != j && depth < lr_chain_bound(c) && !lr_mix_walked(c->lrec, mod) ? lr_class(c->lrec, mod) : NULL;
   for (int i = 0; km && i < km->nmix; i++)
     if (lr_cut_mix_has(c, &km->mix[i], mod, nm, depth + 1)) return 1;
   return 0;
@@ -3162,7 +3184,7 @@ static int lr_may_mix(Compiler *c, LrMixin *m, int j, const char *nm, int in_bod
   int may = in_body ? m->cond || m->may : elab_mixin_may_not_run(m) || elab_mixin_may(c, m);
   if (may && (!nm || lr_mixin_has(c, m, j, nm, 1))) return 1;
   int mod = lr_mixin_class(c, m);
-  LrClass *km = mod >= 0 && mod != j && depth < lr_chain_bound(c) ? lr_class(c->lrec, mod) : NULL;
+  LrClass *km = mod >= 0 && mod != j && depth < lr_chain_bound(c) && !lr_mix_walked(c->lrec, mod) ? lr_class(c->lrec, mod) : NULL;
   for (int i = 0; km && i < km->nmix; i++)
     if (lr_may_mix(c, &km->mix[i], mod, nm, in_body, depth + 1)) return 1;
   return 0;
@@ -3181,6 +3203,7 @@ int elab_body_may_mixes(Compiler *c, int mod) {
 /* See analyze.h. */
 int elab_chain_may_mixin(Compiler *c, int cls, const char *nm, int in_body) {
   if (!c->lrec || !c->lrec->recorded) return 0;
+  lr_mix_walk_start(c->lrec);
   for (int a = cls, d = 0; a >= 0 && a < c->nclasses && d < lr_chain_bound(c); a = lr_super(c, a), d++) {
     LrClass *kc = lr_class(c->lrec, a);
     for (int i = 0; kc && i < kc->nmix; i++)
@@ -3191,6 +3214,7 @@ int elab_chain_may_mixin(Compiler *c, int cls, const char *nm, int in_body) {
 /* See analyze.h. */
 int elab_chain_cut_mixin_has(Compiler *c, int node, int cls, const char *nm) {
   if (!c->lrec || !c->lrec->recorded || !nm) return 0;
+  lr_mix_walk_start(c->lrec);
   LoadPoint p = elab_point_of(c, node);
   for (int a = cls, d = 0; a >= 0 && a < c->nclasses && d < lr_chain_bound(c); a = lr_super(c, a), d++) {
     LrClass *kc = lr_class(c->lrec, a);
@@ -16140,7 +16164,7 @@ void elab_free(Compiler *c) {
   free(r->srcw);
   free(r->slot); free(r->slot_head); free(r->slotp);
   free(r->fin); free(r->fin_head);
-  free(r->brings); free(r->hist); free(r->mixed); free(r->mby); free(r->mby_at); free(r->rclass); free(r->cref); free(r->sgm); free(r->sgchain); free(r->unset.key); free(r->unset.un); free(r->anc.at); free(r->anc.list); free(r->anc.seen); free(r->anc.walked); free(r->anc.depth); free(r->anc.up); free(r->clsmod); free(r->hhead); free(r->cls); free(r->vers); free(r->vers_head); free(r->valias); free(r->rdr); free(r->rdr_head); free(r->bform); free(r->pword); free(r->set);
+  free(r->brings); free(r->mixwalk); free(r->hist); free(r->mixed); free(r->mby); free(r->mby_at); free(r->rclass); free(r->cref); free(r->sgm); free(r->sgchain); free(r->unset.key); free(r->unset.un); free(r->anc.at); free(r->anc.list); free(r->anc.seen); free(r->anc.walked); free(r->anc.depth); free(r->anc.up); free(r->clsmod); free(r->hhead); free(r->cls); free(r->vers); free(r->vers_head); free(r->valias); free(r->rdr); free(r->rdr_head); free(r->bform); free(r->pword); free(r->set);
   if (r->bnames) { lr_body_names_free(r->bnames); free(r->bnames); }
   for (int i = 0; i < r->nhdr; i++) free(r->hdr[i].leaf);
   free(r->hdr); free(r->hdr_head);

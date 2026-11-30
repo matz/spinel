@@ -15133,7 +15133,8 @@ int infer_for_index(Compiler *c) {
 int infer_catch_block_params(Compiler *c) {
   const NodeTable *nt = c->nt;
   int changed = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+  for (int id = an_calls_named_first(c, "catch"); id >= 0; id = an_calls_named_next(id)) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "catch") || nt_ref(nt, id, "receiver") >= 0) continue;
     int an; const int *av = nt_call_args(nt, id, &an);

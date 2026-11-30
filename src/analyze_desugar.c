@@ -3879,15 +3879,16 @@ int desugar_compose_method_operand(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver");
     int an; const int *av = nt_call_args(nt, id, &an);
     if (recv < 0 || an != 1 || !av) continue;
-    TyKind rt = infer_type(c, recv), at = infer_type(c, av[0]);
+    TyKind rt = infer_type(c, recv);
+    if (rt != TY_METHOD && rt != TY_PROC && rt != TY_POLY) continue;
+    TyKind at = infer_type(c, av[0]);
     int r_m = rt == TY_METHOD, a_m = at == TY_METHOD;
     if (!r_m && !a_m) continue;
     /* The other operand may be a Proc read out of a container, which arrives
        boxed: the composition arm unwraps it. Refusing the shape left a Method
        composed with a container-read Proc unemittable (#3884). A poly `<<` is
        unambiguous here -- the Method side says this is a composition. */
-    if (!(rt == TY_METHOD || rt == TY_PROC || rt == TY_POLY) ||
-        !(at == TY_METHOD || at == TY_PROC || at == TY_POLY)) continue;
+    if (!(at == TY_METHOD || at == TY_PROC || at == TY_POLY)) continue;
     int a0 = av[0];
     int base = nt->count;
     if (r_m && an_interpose_recv_call(c, id, "to_proc", -1) < 0) continue;
@@ -3917,6 +3918,9 @@ int desugar_compose_method_operand(Compiler *c) {
    the conversion and the call agree. An Array subclass instance is an Array
    already and keeps its own elements. */
 int desugar_array_op_to_ary(Compiler *c) {
+  int n_to_ary = -1;
+  comp_name_responders(c, "to_ary", 0, &n_to_ary);
+  if (n_to_ary == 0) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
@@ -5510,25 +5514,27 @@ int desugar_obj_range_via_a(Compiler *c) {
     "inject", "reduce", "find", "detect", "find_index", "find_all", "any?", "all?",
     "none?", "one?", "sort", "sort_by", "min_by", "max_by", "minmax", "group_by",
     "partition", "chunk_while", "slice_when", "zip", "take", "take_while", "drop",
-    "drop_while", "tally", "uniq", "to_set", "sum", "reverse_each", "each_entry", NULL };
+    "drop_while", "tally", "uniq", "to_set", "sum", "reverse_each", "each_entry",
+    "count", "min", "max", "last", NULL };
   int changed = 0, n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
+  int *calls, ncalls = an_calls_named_any(c, VIA_A, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     if (!nm || recv < 0 || nt_int(nt, recv, "made_to_a", 0)) continue;
-    int hit = 0;
-    for (int q = 0; VIA_A[q]; q++) if (sp_streq(nm, VIA_A[q])) { hit = 1; break; }
     /* count, last(n) and min/max with a block walk it */
     int args = nt_ref(nt, id, "arguments"), an = 0;
     if (args >= 0) nt_arr(nt, args, "arguments", &an);
     int blk = nt_ref(nt, id, "block") >= 0;
-    if (!hit && (sp_streq(nm, "count") || sp_streq(nm, "min") || sp_streq(nm, "max"))) hit = blk || an > 0;
-    if (!hit && sp_streq(nm, "last")) hit = an > 0;
+    int hit = 1;
+    if (sp_streq(nm, "count") || sp_streq(nm, "min") || sp_streq(nm, "max")) hit = blk || an > 0;
+    else if (sp_streq(nm, "last")) hit = an > 0;
     /* each with a block walks by succ itself (codegen_iter), so an endless one stops where it breaks */
-    if (sp_streq(nm, "each") && blk && an == 0) hit = 0;
+    else if (sp_streq(nm, "each") && blk && an == 0) hit = 0;
     /* take(n) walks n members (sp_orange_take), as first(n) does */
-    if (sp_streq(nm, "take") && !blk && an == 1) hit = 0;
+    else if (sp_streq(nm, "take") && !blk && an == 1) hit = 0;
     if (!hit) continue;
     if (infer_type(c, recv) != TY_OBJ_RANGE) continue;
     /* a Range reopen's method of the name, or an Enumerable reopening's the
@@ -5552,13 +5558,18 @@ int desugar_obj_range_via_a(Compiler *c) {
     nt_node_set_int(nt, toa, "made_to_a", 1);
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 
 int desugar_public_method(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+  static const char *const pmn[] = { "public_method", NULL };
+  int *calls, ncalls = an_calls_named_any(c, pmn, nt->count, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "public_method")) continue;
     if (!method_sym_arg(c, id)) continue;   /* literal symbol/string arg only */
@@ -5568,6 +5579,7 @@ int desugar_public_method(Compiler *c) {
     nt_node_set_int(nt, id, "public_capture", 1);
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 
@@ -11052,7 +11064,16 @@ static int unused_block_read(TyKind rt, const char *nm) {
 int desugar_unused_block_arg(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+  static const char *const ALL_UBR[] = {
+    "size", "length", "empty?", "join", "include?", "member?",
+    "first", "last", "take", "drop", "at", "dig", "slice", "values_at", "pack", "reverse",
+    "rotate", "compact", "flatten", "to_a", "to_s", "inspect", "frozen?",
+    "key?", "has_key?", "value?", "has_value?", "keys", "values",
+    "bytesize", "start_with?", "end_with?", "upcase", "downcase", "strip", NULL };
+  int *calls, ncalls = an_calls_named_any(c, ALL_UBR, nt->count, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode) continue;
     int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
     if (blk < 0 || recv < 0) continue;
     if (nt_kind(nt, blk) == NK_BlockArgumentNode) {
@@ -11077,6 +11098,7 @@ int desugar_unused_block_arg(Compiler *c) {
     if (nt_argv_has_splat(nt, av, an)) expand_static_splat_args(c, id, id + 1);
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 
@@ -25774,6 +25796,10 @@ int desugar_body_inherited_alias_at(Compiler *c, LowerCtx *lc, int id) {
    still reaches the builtin's. */
 int desugar_builtin_alias_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  int any_aob = 0;
+  for (int s = 0; s < c->nscopes; s++)
+    if (c->scopes[s].def_node >= 0 && nt_str(nt, c->scopes[s].def_node, "alias_of_builtin")) { any_aob = 1; break; }
+  if (!any_aob) return 0;
   int changed = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     if (id >= c->node_cap) continue;

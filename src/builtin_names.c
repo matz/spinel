@@ -932,6 +932,9 @@ int is_method_owner_query(const char *n) {
 }
 
 int is_instance_method_name(const char *n) { return n && (sp_streq(n, "instance_method") || sp_streq(n, "public_instance_method")); }
+/* alias_method remove_method instance_method public_instance_method: a call whose arguments name methods
+   that can run, or stop running, off the class whose body they are written in */
+int is_method_relocating_call(const char *n) { return is_alias_method_name(n) || is_remove_method_name(n) || is_instance_method_name(n); }
 /* public_instance_method, public_method: the lookups that take public methods only */
 const char PUBLIC_METHOD_NAME[] = "public_method";
 int is_public_method_lookup(const char *n) { return n && (sp_streq(n, "public_instance_method") || sp_streq(n, PUBLIC_METHOD_NAME)); }

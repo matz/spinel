@@ -1905,14 +1905,33 @@ int cplan_dispatch_row(Compiler *c, int id);
                lowering cannot follow, so the emitters keep their own answer
    Tree-only: call_target, the tables, the rows and the record. Pure. */
 typedef enum { BA_CLASS, BA_TOP, BA_ROW, BA_BUILTIN, BA_MM, BA_RAISE, BA_HELD } BareKind;
-typedef struct { BareKind kind; int mi; unsigned char vcall, priv; } BareArm;
+typedef struct { BareKind kind; int mi; unsigned char vcall, priv, held, own; } BareArm;
 enum { BARE_SELF_ANY = -1, BARE_SELF_MAIN = -2, BARE_SELF_CLASS0 = -16 };
 /* the self that is program class k itself, and its class */
 int bare_self_of_class(int k);
 int bare_self_class_side(int self);
 BareArm cplan_bare_arm(Compiler *c, int id, int self);
+/* The same lookup with no BA_HELD: the answer the tables give as they
+   stand, held (a def runs late) or not; own is 1 where self's chain answers
+   by a method or accessor of the program's (main's: a module main extends,
+   or Object prepends or includes, where the call meets it). Memoised once
+   the scopes are settled, as cplan_bare_arm. */
+BareArm cplan_bare_lookup(Compiler *c, int id, int self);
+/* The self bare call id runs with in the code being made: an instance_eval
+   arm's receiver class iec, else the class emc a copy of the method is
+   made for (a module's per includer), else the scope's class; a class or
+   module body's or a class method's class itself; BARE_SELF_MAIN at the top
+   level; BARE_SELF_ANY where none. Inference passes the typed instance_eval
+   map's class and no copy (-1). */
+int cplan_bare_self_at(Compiler *c, int id, int iec, int emc);
+/* Does self's chain own receiverless call id (cplan_bare_lookup's own), so
+   that a Kernel arm, below the chain in CRuby's order, stands down? 0 for a
+   call with a receiver or one the compiler made (cplan_builtin_call). */
+int cplan_bare_owned(Compiler *c, int id, int self);
 /* The selves the tree lets bare call id run on: a class's instance
-   method's, the class and its descendants' instances; a module's, its
+   method's, the class and its descendants' instances, less those whose
+   lookup of the method's name is another method (cplan_scope_runs_on); a
+   module's, its
    includers' (each class whose chain includes it) and their descendants';
    a class method's, the class and its descendants themselves; main's at
    the top level. -1 where the tree cannot list them (an instance_eval
@@ -1947,6 +1966,16 @@ int cplan_bare_all_raise(Compiler *c, int id);
    no object extends it (or a module that includes it), and Object does not
    include it? */
 int cplan_module_runs_on_instances(Compiler *c, int k);
+/* Can instance method scope e run only with a self whose class looks its
+   name up to e itself: no other method of the name calls super, and no
+   alias, alias_method, remove_method or instance_method names it (or a
+   name computed at run time)? */
+int cplan_scope_runs_only_inherited(Compiler *c, int e);
+/* Does method scope e run with an instance of class k as self: k's lookup
+   of e's name answers e, or e may run on another class's instances
+   (cplan_scope_runs_only_inherited does not hold)? The owner's selves of
+   a bare call in e are narrowed by it, and so is the dispatch on self. */
+int cplan_scope_runs_on(Compiler *c, int e, int k);
 /* Does Kernel's function of bare call id's name answer it, not a method of
    the program's: the owner's arm is Kernel's row on every self it lists;
    where it cannot list them (or holds the name), no top-level def of the

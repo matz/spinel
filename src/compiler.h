@@ -1904,9 +1904,20 @@ typedef struct {
      + 2 (1: none; 0: not asked yet) */
   int *missing_order;
   int missing_order_n;
-  /* cplan_bare_arm's answers, per site and self, once the scopes are settled */
+  /* cplan_bare_arm's answers, per site and self, once the scopes are settled;
+     before, within one top-level inference tree (an_infer_tree_gen), in a
+     direct-mapped cache of BARE_TREE_MEMO slots that a later tree's answer
+     overwrites */
   struct BareMemo *bare_memo;
   unsigned bare_memo_cap, bare_memo_n;
+  struct BareTreeMemo *bare_tree_memo;
+  /* cplan_bare_selves' self sets, per class, side and method (bare_selves_of),
+     dropped when what they read moves (sel_key: the scope index, the scopes'
+     shapes, the classes' shapes and mixin records, the tables, the counts;
+     open addressing, k -1 for a free slot) */
+  struct SelvesMemo { int k, side, e, n, *v; } *selves_memo;
+  int selves_memo_n, selves_memo_cap;
+  struct SelKey { unsigned index, edit, shape, mixin, table; int nclasses, nscopes; } sel_key;
   /* the whole program's super/alias names self_scope_runs_only_inherited reads, gathered once */
   struct SelfOnlyFacts *self_only;
   /* per node, 1 once warn_unrouted_call has warned of it */

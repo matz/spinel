@@ -9469,13 +9469,18 @@ int cplan_bare_settled(Compiler *c, int id, int self) {
   }
   return 1;
 }
+/* (main's chain: a module main extends, or one Object prepends or includes, where the call meets it) */
+static int bare_main_chain_owns(Compiler *c, int id, const char *nm) {
+  int st = cplan_main_chain_step(c, id, nm);
+  return st > EMC_CORE && st != EMC_OWN && st != EMC_KERNEL;
+}
 static BareArm bare_arm_lookup(Compiler *c, int id, int self) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
-  BareArm a = { BA_RAISE, -1, 0, 0 };
+  BareArm a = { BA_RAISE, -1, 0, 0, 0, 0 };
   a.vcall = nt_ref(nt, id, "receiver") < 0 && nt_ref(nt, id, "arguments") < 0 && nt_ref(nt, id, "block") < 0 &&
             nt_vcall(nt, id);
-  if (!cplan_bare_settled(c, id, self)) { a.kind = BA_HELD; return a; }
+  a.held = !cplan_bare_settled(c, id, self);
   int pub = nt_str(nt, id, "vis_enforce") != NULL;
   int cs = bare_self_class_side(self), ci = self >= 0 ? self : cs;
   int argc = 0;
@@ -9485,8 +9490,9 @@ static BareArm bare_arm_lookup(Compiler *c, int id, int self) {
      of Object, Module and Class it has as an object (comp_class_self_inst_mi) */
   MethodLookup ml = { .def_class = -1 };
   int mi = ci < 0 ? -1 : call_target(c, id, ci, nm, cs >= 0 ? CT_CMETHOD : 0, &ml);
+  a.own = mi >= 0 || ml.kind == ML_ATTR || (self == BARE_SELF_MAIN && bare_main_chain_owns(c, id, nm));
   if (mi < 0 && cs >= 0) mi = comp_class_self_inst_mi(c, id, cs, nm);
-  int top = 0, answers = mi >= 0 || ml.kind == ML_ATTR;
+  int top = 0, answers = mi >= 0 || a.own;
   /* (a native class's binding, the class's own or the one a subclass of it reaches) */
   if (!answers && self >= 0) {
     int nk = c->classes[self].is_native_class ? self : comp_native_answer_class(c, self, nm);
@@ -9499,7 +9505,7 @@ static BareArm bare_arm_lookup(Compiler *c, int id, int self) {
   int blank = !cplan_self_reaches_object(c, self);
   /* (a send onto a blank slate without Kernel misses the send itself, whose raise names send or public_send:
      no reader renders that, so the answer is held) */
-  if (blank && (pub || nt_str(nt, id, "send_blind")) && cplan_class_kernel(c, self) != KERN_HAS) { a.kind = BA_HELD; return a; }
+  if (blank && (pub || nt_str(nt, id, "send_blind")) && cplan_class_kernel(c, self) != KERN_HAS) a.held = 1;
   if (!answers && !blank && (mi = call_target(c, id, -1, nm, CT_TOP, NULL)) >= 0) {
     int main_own = c->scopes[mi].is_cmethod && c->scopes[mi].class_id < 0;
     if (main_own && self != BARE_SELF_MAIN) mi = -1;
@@ -9531,11 +9537,11 @@ static BareArm bare_arm_lookup(Compiler *c, int id, int self) {
   /* (a blank slate has Kernel's only where an include brings it in, and BasicObject's: one an include may bring
      it into at run time is held) */
   int kern = !answers && blank ? cplan_class_kernel(c, self) : KERN_HAS;
-  if (kern == KERN_CELL) { a.kind = BA_HELD; return a; }
+  if (kern == KERN_CELL) a.held = 1, kern = KERN_LACKS;
   /* (an undef of the name on self's chain hides every builtin above it: the raise where the record places it
      before the call, held where it cannot) */
   int undef = !answers && self >= 0 && comp_is_undeffed_in_chain(c, self, nm);
-  if (undef && !cplan_undef_before(c, id, self, nm)) { a.kind = BA_HELD; return a; }
+  if (undef && !cplan_undef_before(c, id, self, nm)) a.held = 1;
   int row = !answers && !undef && (kern == KERN_LACKS ? basicobject_own_method(nm)
                          : self >= 0        ? mm_answers(c, id, self, nm)
                          : cs >= 0          ? bop_class_answers(nm, argc, blk) || mm_object_answers(c, id, nm, 1)
@@ -9558,8 +9564,25 @@ static BareArm bare_arm_lookup(Compiler *c, int id, int self) {
    tables change while the analysis runs, so it is kept only once the scopes
    are settled) */
 typedef struct BareMemo { int id, self; BareArm arm; } BareMemo;
+#define BARE_TREE_MEMO 4096
+struct BareTreeMemo { int id, self; unsigned gen; BareArm arm; };
+/* See call_plan.h. */
 BareArm cplan_bare_arm(Compiler *c, int id, int self) {
-  if (!g_scopes_settled) return bare_arm_lookup(c, id, self);
+  BareArm a = cplan_bare_lookup(c, id, self);
+  if (a.held) a.kind = BA_HELD;
+  return a;
+}
+/* See call_plan.h. */
+BareArm cplan_bare_lookup(Compiler *c, int id, int self) {
+  if (!g_scopes_settled) {
+    unsigned gen = an_infer_tree_gen();
+    if (!gen) return bare_arm_lookup(c, id, self);
+    if (!c->bare_tree_memo && !(c->bare_tree_memo = calloc(BARE_TREE_MEMO, sizeof *c->bare_tree_memo)))
+      return bare_arm_lookup(c, id, self);
+    struct BareTreeMemo *t = &c->bare_tree_memo[(((unsigned)id * 2654435761u) ^ ((unsigned)self * 40503u)) & (BARE_TREE_MEMO - 1)];
+    if (t->gen != gen || t->id != id || t->self != self) *t = (struct BareTreeMemo){ id, self, gen, bare_arm_lookup(c, id, self) };
+    return t->arm;
+  }
   BareMemo *m = c->bare_memo;
   unsigned cap = c->bare_memo_cap;
   unsigned h = ((unsigned)id * 2654435761u) ^ ((unsigned)self * 40503u);
@@ -9586,15 +9609,179 @@ BareArm cplan_bare_arm(Compiler *c, int id, int self) {
   c->bare_memo_n++;
   return a;
 }
+/* Can instance method e run only with a self whose class looks its name up
+   to e itself? So when e is a class's own def, no other method of its name
+   calls super (an override's super reaches e with the subclass's self), no
+   alias names it, and no alias_method, remove_method (which uncovers it
+   again) or instance_method (whose UnboundMethod a bind runs) names it or
+   a name computed at run time. A descendant whose own lookup of the name is
+   another method is then no self inside e: `Date#marshal_load`'s
+   `initialize(jd, sg, nil, ...)` is never run by a DateTime, whose
+   marshal_load is its own. */
+/* What cplan_scope_runs_only_inherited reads of the whole program, gathered
+   once: the names a method calling super has (twice when two do), the names
+   an alias, alias_method, remove_method or instance_method gives, and
+   whether one of those names a method at run time. Sorted for bsearch. */
+typedef struct SelfOnlyFacts {
+  const NodeTable *nt; int nscopes;
+  const char **sup; int nsup;     /* a name per super-calling method */
+  const char **named; int nnamed;
+  int dynamic;
+} SelfOnlyFacts;
+static int sof_cmp(const void *a, const void *b) {
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+static int sof_count(const char **v, int n, const char *nm) {
+  const char **at = n ? bsearch(&nm, v, (size_t)n, sizeof *v, sof_cmp) : NULL;
+  if (!at) return 0;
+  const char **lo = at, **hi = at;
+  while (lo > v && strcmp(lo[-1], nm) == 0) lo--;
+  while (hi + 1 < v + n && strcmp(hi[1], nm) == 0) hi++;
+  return (int)(hi - lo) + 1;
+}
+static void sof_push(const char ***v, int *n, int *cap, const char *nm) {
+  if (*n == *cap) {
+    *cap = *cap ? *cap * 2 : 16;
+    *v = sp_xrealloc(*v, sizeof **v * (size_t)*cap);
+  }
+  (*v)[(*n)++] = nm;
+}
+static const SelfOnlyFacts *self_only_facts(Compiler *c) {
+  if (!c->self_only) c->self_only = sp_xcalloc(1, sizeof *c->self_only);
+  SelfOnlyFacts *fp = c->self_only;
+  const NodeTable *nt = c->nt;
+  if (fp->nt == nt && fp->nscopes == c->nscopes) return fp;
+  free(fp->sup); free(fp->named);
+  memset(fp, 0, sizeof *fp);
+  fp->nt = nt; fp->nscopes = c->nscopes;
+  int csup = 0, cnamed = 0;
+  for (int s = 0; s < c->nscopes; s++)
+    if (c->scopes[s].name && scope_calls_super(c, s)) sof_push(&fp->sup, &fp->nsup, &csup, c->scopes[s].name);
+  int n = 0;
+  const int *ids = nt_nodes_of_kind(nt, NK_AliasMethodNode, &n);
+  for (int i = 0; i < n; i++) {
+    int on = nt_ref(nt, ids[i], "old_name");
+    const char *an = on >= 0 ? nt_str(nt, on, "value") : NULL;
+    if (an) sof_push(&fp->named, &fp->nnamed, &cnamed, an);
+    else fp->dynamic = 1;
+  }
+  ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  for (int i = 0; i < n; i++) {
+    if (!is_method_relocating_call(nt_str(nt, ids[i], "name"))) continue;
+    int ac = 0;
+    const int *av = nt_call_args(nt, ids[i], &ac);
+    for (int j = 0; j < ac; j++) {
+      NodeKind ak = nt_kind(nt, av[j]);
+      const char *v = ak == NK_SymbolNode ? nt_str(nt, av[j], "value")
+                    : ak == NK_StringNode ? nt_str(nt, av[j], "content") : NULL;
+      if (v) sof_push(&fp->named, &fp->nnamed, &cnamed, v);
+      else fp->dynamic = 1;
+    }
+  }
+  if (fp->nsup) qsort(fp->sup, (size_t)fp->nsup, sizeof *fp->sup, sof_cmp);
+  if (fp->nnamed) qsort(fp->named, (size_t)fp->nnamed, sizeof *fp->named, sof_cmp);
+  return fp;
+}
+
+/* See call_plan.h. */
+int cplan_scope_runs_only_inherited(Compiler *c, int e) {
+  const NodeTable *nt = c->nt;
+  if (e < 0 || e >= c->nscopes) return 0;
+  const Scope *es = &c->scopes[e];
+  const char *en = es->name;
+  if (!en || es->is_cmethod || es->is_module_function || es->class_id < 0 ||
+      es->def_node < 0 || nt_kind(nt, es->def_node) != NK_DefNode ||
+      comp_class_is_module(c, &c->classes[es->class_id]))
+    return 0;
+  const SelfOnlyFacts *f = self_only_facts(c);
+  if (f->dynamic || sof_count(f->named, f->nnamed, en)) return 0;
+  /* another method of the name calling super: e's own super is not one */
+  int sup = sof_count(f->sup, f->nsup, en);
+  return sup - (sup && scope_calls_super(c, e)) == 0;
+}
+/* See call_plan.h. */
+int cplan_scope_runs_on(Compiler *c, int e, int k) {
+  if (!cplan_scope_runs_only_inherited(c, e)) return 1;
+  const Scope *s = &c->scopes[e];
+  int got = call_target(c, s->def_node, k, s->name, 0, NULL);
+  /* (an entry, which its class's table answer reaches by the pins of its arms and else arms, is the self of every class
+     that table answers for) */
+  return got == e || (s->entry == ENTRY_DISPATCH && got == call_target(c, s->def_node, s->class_id, s->name, 0, NULL));
+}
+/* See call_plan.h. */
+int cplan_bare_self_at(Compiler *c, int id, int iec, int emc) {
+  const Scope *sc = comp_scope_of(c, id);
+  if (!sc) return BARE_SELF_ANY;
+  /* (in a class or module body self is the class) */
+  int bk = iec < 0 && !sc->name ? self_class_body(c, id) : -1;
+  if (bk >= 0 && bk < c->nclasses) return bare_self_of_class(bk);
+  int cid = iec >= 0 ? iec : emc >= 0 ? emc : sc->class_id;
+  if (cid < 0 || cid >= c->nclasses) return iec < 0 && !sc->is_cmethod ? BARE_SELF_MAIN : BARE_SELF_ANY;
+  return sc->is_cmethod ? bare_self_of_class(cid) : cid;
+}
+/* See call_plan.h. */
+int cplan_bare_owned(Compiler *c, int id, int self) {
+  const NodeTable *nt = c->nt;
+  if (nt_ref(nt, id, "receiver") >= 0 || cplan_builtin_call(c, id) || !nt_str(nt, id, "name") || self == BARE_SELF_ANY) return 0;
+  /* (main's own answer is its chain's alone: no lookup of the rest) */
+  if (self == BARE_SELF_MAIN) return bare_main_chain_owns(c, id, nt_str(nt, id, "name"));
+  return cplan_bare_lookup(c, id, self).own;
+}
 /* (one class's selves: k, its descendants, or its includers' and theirs
    for a module; -1 for a module whose methods may run on a class or main,
    cplan_module_runs_on_instances) */
-static int bare_selves_of(Compiler *c, int k, int cls_side, int *out, int cap) {
+static int bare_selves_walk(Compiler *c, int k, int cls_side, int e, int *out, int cap);
+/* (memoised per class, side and method while the facts they read stand, Compiler.selves_memo, an open-addressing
+   table with k -1 for a free slot: every call of a method asks the same set) */
+static unsigned selves_hash(int k, int side, int e) { return ((unsigned)k * 2654435761u) ^ ((unsigned)e * 40503u) ^ (unsigned)side; }
+static int bare_selves_of(Compiler *c, int k, int cls_side, int e, int *out, int cap) {
+  struct SelKey key = { comp_scope_index_gen(), c->scope_edit_gen, comp_class_shape_gen(), c->mixin_gen, comp_table_gen,
+                        c->nclasses, c->nscopes };
+  struct SelvesMemo *m = c->selves_memo;
+  int mc = c->selves_memo_cap;
+  if (memcmp(&key, &c->sel_key, sizeof key) != 0) {
+    for (int i = 0; i < mc; i++) { free(m[i].v); m[i] = (struct SelvesMemo){ -1, 0, 0, 0, NULL }; }
+    c->selves_memo_n = 0;
+    c->sel_key = key;
+  }
+  for (int j = mc ? (int)(selves_hash(k, cls_side, e) & (unsigned)(mc - 1)) : 0; mc && m[j].k >= 0; j = (j + 1) & (mc - 1))
+    if (m[j].k == k && m[j].side == cls_side && m[j].e == e) {
+      if (m[j].n > cap) break;
+      if (m[j].n > 0) memcpy(out, m[j].v, sizeof *out * (size_t)m[j].n);
+      return m[j].n;
+    }
+  int n = bare_selves_walk(c, k, cls_side, e, out, cap);
+  if (n >= cap || comp_scope_moving()) return n;
+  if (2 * (c->selves_memo_n + 1) > mc) {
+    int nc = mc ? 2 * mc : 256;
+    struct SelvesMemo *nm = malloc(sizeof *nm * (size_t)nc);
+    if (!nm) return n;
+    for (int j = 0; j < nc; j++) nm[j] = (struct SelvesMemo){ -1, 0, 0, 0, NULL };
+    for (int i = 0; i < mc; i++) {
+      if (m[i].k < 0) continue;
+      int j = (int)(selves_hash(m[i].k, m[i].side, m[i].e) & (unsigned)(nc - 1));
+      while (nm[j].k >= 0) j = (j + 1) & (nc - 1);
+      nm[j] = m[i];
+    }
+    free(m);
+    c->selves_memo = m = nm; c->selves_memo_cap = mc = nc;
+  }
+  int *v = n > 0 ? malloc(sizeof *v * (size_t)n) : NULL;
+  if (n > 0 && !v) return n;
+  if (n > 0) memcpy(v, out, sizeof *v * (size_t)n);
+  int j = (int)(selves_hash(k, cls_side, e) & (unsigned)(mc - 1));
+  while (m[j].k >= 0) j = (j + 1) & (mc - 1);
+  m[j] = (struct SelvesMemo){ k, cls_side, e, n, v };
+  c->selves_memo_n++;
+  return n;
+}
+static int bare_selves_walk(Compiler *c, int k, int cls_side, int e, int *out, int cap) {
   int n = 0, mod = comp_class_is_module(c, &c->classes[k]);
   if (mod && !cplan_module_runs_on_instances(c, k)) return -1;
   for (int j = 0; j < c->nclasses; j++) {
     if (comp_class_is_module(c, &c->classes[j])) continue;
     if (j != k && !is_descendant(c, j, k) && !(mod && class_mixes_in(c, j, k, 0))) continue;
+    if (e >= 0 && !cplan_scope_runs_on(c, e, j)) continue;
     /* (a builtin class's objects, a reopening's: their methods are the builtin's, which the owner does not hold) */
     if (n >= cap || (c->classes[j].name && (is_builtin_reopen(c->classes[j].name) || builtin_class_id(c->classes[j].name) != 0)))
       return -1;
@@ -9628,7 +9815,7 @@ int cplan_bare_selves(Compiler *c, int id, int *out, int cap) {
   const char *bn = bb >= 0 ? call_sent_name(c->nt, bsc, NULL) : NULL;
   if (bsc >= 0 && !(bn && is_instance_eval_family(bn)) && ie_own_class_of(c, bb >= 0 ? nt_ref(c->nt, bb, "body") : -1) < 0)
     return -1;
-  if (ieb >= 0 && ieb < c->nclasses) return bare_selves_of(c, ieb, 0, out, cap);
+  if (ieb >= 0 && ieb < c->nclasses) return bare_selves_of(c, ieb, 0, -1, out, cap);
   if (ieb != -1) return -1;
   if (!s->name || prog_is_top_scope(c, s)) {
     if (!cplan_runs_on_main(c, id) || cap < 1) return -1;
@@ -9638,7 +9825,8 @@ int cplan_bare_selves(Compiler *c, int id, int *out, int cap) {
   if (s->class_id < 0 || s->class_id >= c->nclasses || cplan_block_self_call(c, id) >= 0) return -1;
   /* (a module's class method runs on the module alone; its instance method extended into an object, on that object) */
   if (s->is_cmethod && comp_class_is_module(c, &c->classes[s->class_id])) return -1;
-  return bare_selves_of(c, s->class_id, s->is_cmethod, out, cap);
+  /* (a class's instance method runs on no descendant whose lookup of its name is another method, cplan_scope_runs_on) */
+  return bare_selves_of(c, s->class_id, s->is_cmethod, s->is_cmethod ? -1 : (int)(s - c->scopes), out, cap);
 }
 /* See call_plan.h. */
 int cplan_self_reaches_object(Compiler *c, int self) {

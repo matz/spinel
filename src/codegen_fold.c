@@ -13955,20 +13955,12 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
                              const char *selfptr, int argsNode, int blk_node, Buf *b);
 /* The enclosing method of the implicit-self call this dispatch emits, when
    only the classes inheriting it can be self there
-   (self_scope_runs_only_inherited); -1 otherwise */
+   (cplan_scope_runs_only_inherited); -1 otherwise */
 static int g_disp_prune_scope = -1;
 /* Is class k no self of the dispatch being emitted: a descendant whose own
    lookup of the enclosing method is another method? Its arm cannot run,
    and its parameters are not the call's to check (#11613). */
-static int disp_no_self(Compiler *c, int k) {
-  int e = g_disp_prune_scope;
-  if (e < 0) return 0;
-  const Scope *s = &c->scopes[e];
-  int got = call_target(c, s->def_node, k, s->name, 0, NULL);
-  /* (an entry, which its class's table answer reaches by the pins of its arms and else arms, is the self of every class
-     that table answers for) */
-  return got != e && (s->entry != ENTRY_DISPATCH || got != call_target(c, s->def_node, s->class_id, s->name, 0, NULL));
-}
+static int disp_no_self(Compiler *c, int k) { return g_disp_prune_scope >= 0 && !cplan_scope_runs_on(c, g_disp_prune_scope, k); }
 void emit_dispatch(Compiler *c, int cid, const char *name,
                           const char *selfptr, int argsNode, int blk_node, Buf *b) {
   int sv_prune = g_disp_prune_scope;
@@ -13979,7 +13971,7 @@ void emit_dispatch(Compiler *c, int cid, const char *name,
     Scope *es = comp_scope_of(c, g_nd_call_id);
     int e = es ? (int)(es - c->scopes) : -1;
     if (e >= 0 && (g_emitting_class_id < 0 || g_emitting_class_id == es->class_id) &&
-        self_scope_runs_only_inherited(c, e)) g_disp_prune_scope = e;
+        cplan_scope_runs_only_inherited(c, e)) g_disp_prune_scope = e;
   }
   int sv_disp_ro = g_disp_ro, sv_outer = g_n_disp_outer;
   Buf *pre = g_pre;

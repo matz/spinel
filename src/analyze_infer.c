@@ -3048,16 +3048,7 @@ TyKind an_class_concrete(Compiler *c, int id, const char *name, TyKind t) {
 }
 
 int an_bare_call_class_owned(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  if (nt_ref(nt, id, "receiver") >= 0) return 0;
-  if (cplan_builtin_call(c, id)) return 0;
-  const char *name = nt_str(nt, id, "name");
-  if (!name) return 0;
-  Scope *sc = comp_scope_of(c, id);
-  int cid = sc ? sc->class_id : -1;
-  if (cid < 0 || cid >= c->nclasses) return 0;
-  if (sc->is_cmethod) return call_target(c, id, cid, name, CT_CMETHOD, NULL) >= 0;
-  return call_answers(c, id, cid, name, 0, NULL);
+  return cplan_bare_owned(c, id, cplan_bare_self_at(c, id, -1, -1));
 }
 
 static TyKind infer_call_inner(Compiler *c, int id);
@@ -9795,6 +9786,62 @@ static TyKind infer_env_store_result(Compiler *c, int argc, const int *argv) {
   return value == TY_STRING || value == TY_STRBUF || value == TY_NIL ? TY_STRING : TY_POLY;
 }
 
+/* A call with NO receiver resolves the way CRuby's ancestry does: the
+   enclosing scope's own chain first, then Object -- where a top-level `def`
+   lands -- and only then a Kernel builtin. The user-method arm further down
+   said the second part already, but the Kernel arms are reached by POSITION
+   and several sit above it, so `caller`, `p`, `puts` and `loop` were typed
+   from the builtin while codegen called the user's method: the local was
+   declared sp_StrArray * and assigned a const char *. One rule, asked before
+   any builtin arm, keeps the two halves of the compiler on the same method.
+   The type, into *out, where self's chain or Object answers (the join
+   infer_call_inner asks before its Kernel arms); 0 where neither does. */
+static int an_bare_type(Compiler *c, int id, const char *name, TyKind *out) {
+  const NodeTable *nt = c->nt;
+  if (nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0 || nt_str(nt, id, "vis_enforce")) return 0;
+  int bmi = call_target(c, id, -1, name, CT_TOP | CT_INCLUDED, NULL);
+  int bvia = bmi >= 0 && c->scopes[bmi].class_id >= 0 && !c->scopes[bmi].is_cmethod ? UC_INCLUDED : UC_TOP;
+  if (bmi >= 0) {
+    Scope *bsc = comp_scope_of(c, id);
+    /* in a block run by instance_eval, self is the receiver (#7213) */
+    int biec = ie_class_of(c, id);
+    int bcls = biec >= 0 ? biec : bsc ? bsc->class_id : -1;
+    /* (self's chain owns the name ahead of Object, as the codegen twin asks it: cplan_bare_owned) */
+    int shadowed = cplan_bare_owned(c, id, cplan_bare_self_at(c, id, biec, -1));
+    /* A callee that yields carries a block parameter in its C signature,
+       which the arm below is what establishes: answering here left the call
+       site and the definition disagreeing about the signature. */
+    /* a top-level def a descendant of self's class overrides: the switch
+       on self's class answers any of their returns (cplan_self_root_override) */
+    if (!shadowed && bvia == UC_TOP && bsc && biec < 0 && cplan_self_root_override(c, id, bcls, bmi))
+      return *out = dispatch_ret_over(c, bcls, name, 0, bmi, an_user_call(c, id, bmi, UC_INST, bcls), id), 1;
+    if (!shadowed && !(bmi < c->nscopes && c->scopes[bmi].yields))
+      return *out = an_user_call(c, id, bmi, bvia, bvia == UC_TOP ? -1 : c->scopes[bmi].class_id), 1;
+  }
+  /* ...and the first part of that sentence, which only the per-arm
+     `!an_bare_call_class_owned` guards said, one name at a time: the
+     enclosing chain's OWN method answers before any Kernel builtin, with
+     no top-level def of the name anywhere. A module's sibling call is the
+     shape that has none -- `module_function; def trap(m) = raise(...)`
+     beside a `def div` that calls `trap(...)` -- and the Kernel arms below
+     claimed it (#4592). Same ownership test the codegen twin makes. */
+  if (bmi < 0 && ie_class_of(c, id) < 0 && an_bare_call_class_owned(c, id)) {
+    Scope *osc = comp_scope_of(c, id);
+    int ocls = osc ? osc->class_id : -1;
+    int omi = call_target(c, id, ocls, name, osc && osc->is_cmethod ? CT_CMETHOD : 0, NULL);
+    /* the same answer the implicit-self arm below gives, overrides
+       included: codegen's dispatch switches over every descendant's
+       override, so the type must hold each of their returns. Answering
+       the base's declared return alone typed `@snap = attributes` a
+       Hash where the switch answered sp_RbVal (#4600). */
+    /* (a reader nearer than the def it overrides answers instead, as the
+       emitted read does: call_target gives no scope there, #7303) */
+    if (omi >= 0 && omi < c->nscopes && !c->scopes[omi].yields && osc)
+      return *out = an_self_call_ret(c, osc, name, omi, id), 1;
+  }
+  return 0;
+}
+
 /* The type call node id answers, from its receiver, name and arguments:
    the rules below, in their order, the first that knows the call deciding
    it. */
@@ -10038,61 +10085,10 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     if (is_poly_exc_boxed_call(id, name, argc)) return an_planned_call_ret(c, id, TY_POLY);
   }
 
-  /* A call with NO receiver resolves the way CRuby's ancestry does: the
-     enclosing scope's own chain first, then Object -- where a top-level `def`
-     lands -- and only then a Kernel builtin. The user-method arm further down
-     said the second part already, but the Kernel arms are reached by POSITION
-     and several sit above it, so `caller`, `p`, `puts` and `loop` were typed
-     from the builtin while codegen called the user's method: the local was
-     declared sp_StrArray * and assigned a const char *. One rule, asked before
-     any builtin arm, keeps the two halves of the compiler on the same method. */
-  if (recv < 0 && nt_ref(nt, id, "block") < 0 &&
-      !nt_str(nt, id, "vis_enforce")) {
-    int bmi = call_target(c, id, -1, name, CT_TOP | CT_INCLUDED, NULL);
-    int bvia = bmi >= 0 && c->scopes[bmi].class_id >= 0 && !c->scopes[bmi].is_cmethod ? UC_INCLUDED : UC_TOP;
-    if (bmi >= 0) {
-      Scope *bsc = comp_scope_of(c, id);
-      /* in a block run by instance_eval, self is the receiver (#7213) */
-      int biec = ie_class_of(c, id);
-      int bcls = biec >= 0 ? biec : bsc ? bsc->class_id : -1;
-      int shadowed = bcls >= 0 && bcls < c->nclasses &&
-                     ((biec < 0 && bsc->is_cmethod)
-                        ? call_target(c, id, bcls, name, CT_CMETHOD, NULL) >= 0
-                        : (call_target(c, id, bcls, name, 0, NULL) >= 0 ||
-                           comp_is_reader(&c->classes[bcls], name)));
-      /* (so is a class or module body's own class method, comp_cbody_call_mi) */
-      if (!shadowed && biec < 0 && bcls < 0 && comp_cbody_call_mi(c, id, name) >= 0) shadowed = 1;
-      /* A callee that yields carries a block parameter in its C signature,
-         which the arm below is what establishes: answering here left the call
-         site and the definition disagreeing about the signature. */
-      /* a top-level def a descendant of self's class overrides: the switch
-         on self's class answers any of their returns (cplan_self_root_override) */
-      if (!shadowed && bvia == UC_TOP && bsc && biec < 0 && cplan_self_root_override(c, id, bcls, bmi))
-        return dispatch_ret_over(c, bcls, name, 0, bmi, an_user_call(c, id, bmi, UC_INST, bcls), id);
-      if (!shadowed && !(bmi < c->nscopes && c->scopes[bmi].yields))
-        return an_user_call(c, id, bmi, bvia, bvia == UC_TOP ? -1 : c->scopes[bmi].class_id);
-    }
-    /* ...and the first part of that sentence, which only the per-arm
-       `!an_bare_call_class_owned` guards said, one name at a time: the
-       enclosing chain's OWN method answers before any Kernel builtin, with
-       no top-level def of the name anywhere. A module's sibling call is the
-       shape that has none -- `module_function; def trap(m) = raise(...)`
-       beside a `def div` that calls `trap(...)` -- and the Kernel arms below
-       claimed it (#4592). Same ownership test the codegen twin makes. */
-    if (bmi < 0 && ie_class_of(c, id) < 0 && an_bare_call_class_owned(c, id)) {
-      Scope *osc = comp_scope_of(c, id);
-      int ocls = osc ? osc->class_id : -1;
-      int omi = call_target(c, id, ocls, name, osc && osc->is_cmethod ? CT_CMETHOD : 0, NULL);
-      /* the same answer the implicit-self arm below gives, overrides
-         included: codegen's dispatch switches over every descendant's
-         override, so the type must hold each of their returns. Answering
-         the base's declared return alone typed `@snap = attributes` a
-         Hash where the switch answered sp_RbVal (#4600). */
-      /* (a reader nearer than the def it overrides answers instead, as the
-         emitted read does: call_target gives no scope there, #7303) */
-      if (omi >= 0 && omi < c->nscopes && !c->scopes[omi].yields && osc)
-        return an_self_call_ret(c, osc, name, omi, id);
-    }
+  /* (a receiverless call self's chain or Object answers: an_bare_type) */
+  {
+    TyKind bt;
+    if (an_bare_type(c, id, name, &bt)) return bt;
   }
 
   /* the accessors every exception carries, on an instance of a user subclass
@@ -13600,6 +13596,9 @@ unsigned long infer_memo_edits(const Compiler *c) {
 int infer_memo_usable(void) {
   return !face_active() && !an_builtin_only && an_ie_class_id < 0 && g_infer_blv_pin == 0;
 }
+/* The generation of the top-level inference tree now open (the memo above), 0 outside one or in a transient mode:
+   within one tree the tables do not move, so a lookup may keep its answers for the tree (cplan_bare_lookup) */
+unsigned an_infer_tree_gen(void) { return g_infer_depth > 0 && infer_memo_usable() ? g_imemo_gen : 0; }
 
 TyKind infer_type(Compiler *c, int id) {
   if (id < 0 || id >= c->nt->count) return TY_UNKNOWN;

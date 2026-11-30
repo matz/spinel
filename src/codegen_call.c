@@ -33336,27 +33336,7 @@ static void emit_call_held(Compiler *c, int id, Buf *b) {
    they are reached by position. The top-level table is asked ahead of the arms
    (see emit_call_body's head); this is the other half of the same ancestry. */
 int bare_call_class_owned(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  if (nt_ref(nt, id, "receiver") >= 0) return 0;
-  if (cplan_builtin_call(c, id)) return 0;
-  const char *name = nt_str(nt, id, "name");
-  if (!name) return 0;
-  Scope *sc = comp_scope_of(c, id);
-  if (!sc) return 0;
-  /* in a class or module body self is the class: its class methods */
-  int bk = g_ie_class_id < 0 && !sc->name ? self_class_body(c, id) : -1;
-  if (bk >= 0 && bk < c->nclasses) return call_target(c, id, bk, name, CT_CMETHOD, NULL) >= 0;
-  int cid = (g_ie_class_id >= 0) ? g_ie_class_id
-          : (g_emitting_class_id >= 0) ? g_emitting_class_id : sc->class_id;
-  /* (on main's chain, a module main extends or Object prepends or includes, where the call meets it: the main-chain
-     fact) */
-  if (g_ie_class_id < 0 && !sc->is_cmethod) {
-    int st = cplan_main_chain_step(c, id, name);
-    if (st > EMC_CORE && st != EMC_OWN && st != EMC_KERNEL) return 1;
-  }
-  if (cid < 0 || cid >= c->nclasses) return 0;
-  if (sc->is_cmethod) return call_target(c, id, cid, name, CT_CMETHOD, NULL) >= 0;
-  return call_answers(c, id, cid, name, 0, NULL);
+  return cplan_bare_owned(c, id, cplan_bare_self_at(c, id, g_ie_class_id, g_emitting_class_id));
 }
 
 /* A receiverless call to a builtin reopen's OWN method (`def present? =
@@ -37543,12 +37523,9 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
         !(bmi0 < c->nscopes && c->scopes[bmi0].yields)) {
       Scope *esc0 = comp_scope_of(c, id);
       int ecls0 = g_ie_class_id >= 0 ? g_ie_class_id : esc0 ? esc0->class_id : -1;   /* #7213 */
-      int shad0 = ecls0 >= 0 && ecls0 < c->nclasses &&
-                  ((g_ie_class_id < 0 && esc0->is_cmethod) ? call_target(c, id, ecls0, bn0, CT_CMETHOD, NULL) >= 0
-                                    : (call_target(c, id, ecls0, bn0, 0, NULL) >= 0 ||
-                                       comp_is_reader(&c->classes[ecls0], bn0)));
-      /* (so does a class or module body's own class method, comp_cbody_call_mi) */
-      if (!shad0 && g_ie_class_id < 0 && ecls0 < 0 && comp_cbody_call_mi(c, id, bn0) >= 0) shad0 = 1;
+      /* (self's chain owns the name ahead of Object: a method or reader of an instance_eval arm's class, of the
+         class a copy is made for, or of the scope's; a class or module body's own class method) */
+      int shad0 = bare_call_class_owned(c, id);
       /* a descendant of self's class overrides the def: the dispatch on
          self's class below, the def its default (cplan_self_root_override) */
       if (!shad0 && g_ie_class_id < 0 && (g_emitting_class_id < 0 || g_emitting_class_id == ecls0) &&

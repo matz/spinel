@@ -369,6 +369,7 @@ int is_ancestry_list_name(const char *n);     /* ancestors included_modules: the
 int is_class_query(const char *n); /* class */
 int is_method_owner_query(const char *n); /* owner */
 int is_instance_method_name(const char *n); /* instance_method public_instance_method */
+int is_method_relocating_call(const char *n); /* alias_method remove_method instance_method public_instance_method */
 int is_public_method_lookup(const char *n); /* public_instance_method public_method */
 int is_method_object_maker(const char *n); /* method public_method singleton_method instance_method public_instance_method */
 int is_bound_method_maker(const char *n);  /* method public_method: a Method of the receiver's own method */

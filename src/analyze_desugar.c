@@ -11280,6 +11280,12 @@ int desugar_program_name_op_write(Compiler *c) {
   return changed;
 }
 
+/* Is node id the operand of a defined?, which never runs it (`defined?(a.b ||= 1)` is "assignment")?
+   desugar_defined_method_call has looked through any parentheses around it. */
+static int defined_operand(const NodeTable *nt, int id) {
+  NT_FOREACH_KIND(nt, NK_DefinedNode, d) if (nt_ref(nt, d, "value") == id) return 1;
+  return 0;
+}
 /* `recv.attr op= value` where the writer is a hand-written `def attr=`.
    Ruby desugars this into a reader call and a writer call; the emitter's own
    lowering goes straight to the backing ivar, which is right for an
@@ -11339,9 +11345,7 @@ int desugar_call_op_write(Compiler *c) {
       /* defined?(w.n += 1) is "assignment": as the writer call it read "method".
          desugar_defined_method_call has looked through any parentheses
          around it, so the defined? names it as its value. */
-      int under_defined = 0;
-      NT_FOREACH_KIND(nt, NK_DefinedNode, d) if (nt_ref(nt, d, "value") == id) under_defined = 1;
-      if (under_defined) continue;
+      if (defined_operand(nt, id)) continue;
       if (!boxed_native && !is_pow_op(op)) {
         if (!parent) parent = an_parent_map(nt);
         if (!parent) continue;
@@ -11451,7 +11455,8 @@ int desugar_call_or_write_reopen(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver");
     const char *attr = nt_str(nt, id, "name");
     int val = nt_ref(nt, id, "value");
-    if (recv < 0 || !attr || val < 0) continue;
+    /* (under defined? nothing runs: the operator write stays, "assignment") */
+    if (recv < 0 || !attr || val < 0 || defined_operand(nt, id)) continue;
     TyKind rt = infer_type(c, recv);
     if (rt == TY_UNKNOWN || rt == TY_VOID || rt == TY_NIL) continue;
     free(wname);

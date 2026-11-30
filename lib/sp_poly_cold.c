@@ -4840,9 +4840,8 @@ SP_COLD sp_int sp_enum_walk_len(sp_RbVal v) {
     sp_RbVal it;
     if (w->gen) {
       if (!w->fib) {
-        sp_Fiber *f = sp_Fiber_new(w->gen);
-        sp_gc_wb((void *)w); w->fib = f;
-        if (w->gen_cap) { sp_gc_wb((void *)f); f->user_data = w->gen_cap; }
+        w->fib = sp_Enumerator_new_fiber(w);
+        sp_gc_wb(w);
       }
       if (!sp_Fiber_alive(w->fib)) { w->walk_done = TRUE; break; }
       it = sp_Fiber_resume(w->fib, sp_box_nil());

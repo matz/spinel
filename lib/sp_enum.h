@@ -111,6 +111,10 @@ typedef struct {
                                             copy of one */
 } sp_Enumerator;
 
+/* A fresh generator fiber with the Enumerator's captures, or NULL for an
+   item-backed Enumerator. The caller owns and roots the returned fiber. */
+sp_Fiber *sp_Enumerator_new_fiber(sp_Enumerator *e);
+
 /* An Enumerator a String handle backs, or one built on it, or a walk copy of
    either: the Enumerator, then the fields only they use, which no other
    Enumerator allocates, zeroes or marks (sp_EnumStr_scan) */

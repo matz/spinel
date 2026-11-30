@@ -19671,9 +19671,8 @@ static sp_oint sp_enum_find_index_val(sp_RbVal recv, sp_RbVal x) {
   SP_GC_ROOT_RBVAL(x);
   sp_Enumerator *e = (sp_Enumerator *)recv.v.p;
   if (e->gen) {
-    sp_Fiber *f = sp_Fiber_new(e->gen);
+    sp_Fiber *f = sp_Enumerator_new_fiber(e);
     SP_GC_ROOT(f);
-    if (e->gen_cap) { sp_gc_wb((void *)f); f->user_data = e->gen_cap; }
     for (sp_int i = 0; ; i++) {
       if (!sp_Fiber_alive(f)) break;
       sp_RbVal v = sp_Fiber_resume(f, sp_box_nil());

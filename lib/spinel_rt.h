@@ -22698,9 +22698,8 @@ static SP_COLD SP_NOINLINE sp_int sp_enum_walk_len(sp_RbVal v) {
     sp_RbVal it;
     if (w->gen) {
       if (!w->fib) {
-        sp_Fiber *f = sp_Fiber_new(w->gen);
-        sp_gc_wb((void *)w); w->fib = f;
-        if (w->gen_cap) { sp_gc_wb((void *)f); f->user_data = w->gen_cap; }
+        w->fib = sp_Enumerator_new_fiber(w);
+        sp_gc_wb(w);
       }
       if (!sp_Fiber_alive(w->fib)) { w->walk_done = TRUE; break; }
       it = sp_Fiber_resume(w->fib, sp_box_nil());
@@ -22732,9 +22731,8 @@ static sp_oint sp_enum_find_index_val(sp_RbVal recv, sp_RbVal x) {
   SP_GC_ROOT_RBVAL(x);
   sp_Enumerator *e = (sp_Enumerator *)recv.v.p;
   if (e->gen) {
-    sp_Fiber *f = sp_Fiber_new(e->gen);
+    sp_Fiber *f = sp_Enumerator_new_fiber(e);
     SP_GC_ROOT(f);
-    if (e->gen_cap) { sp_gc_wb((void *)f); f->user_data = e->gen_cap; }
     for (sp_int i = 0; ; i++) {
       if (!sp_Fiber_alive(f)) break;
       sp_RbVal v = sp_Fiber_resume(f, sp_box_nil());

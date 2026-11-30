@@ -4228,11 +4228,21 @@ static void sp_wi_cap_scan(void *p) {
   sp_WiCap *cap = (sp_WiCap *)p;
   if (cap->src) sp_gc_mark(cap->src);
 }
+sp_Fiber *sp_Enumerator_new_fiber(sp_Enumerator *e) {
+  if (!e || !e->gen) return NULL;
+  SP_GC_ROOT(e);
+  sp_Fiber *f = sp_Fiber_new(e->gen);
+  if (e->gen_cap) {
+    sp_gc_wb(f);
+    f->user_data = e->gen_cap;
+  }
+  return f;
+}
 /* The next item of a run over source `s` that owns its fiber `*sf` (rooted
    by the caller) and its cursor `*j`; FALSE once the source is spent. */
 static sp_bool sp_src_run_pull(sp_Enumerator *s, sp_Fiber **sf, sp_int *j, sp_RbVal *out) {
   if (s->gen) {
-    if (!*sf) { *sf = sp_Fiber_new(s->gen); if (s->gen_cap) { sp_gc_wb((void*)*sf); (*sf)->user_data = s->gen_cap; } }
+    if (!*sf) *sf = sp_Enumerator_new_fiber(s);
     if (!sp_Fiber_alive(*sf)) return FALSE;
     *out = sp_Fiber_resume(*sf, sp_box_nil());
     return sp_Fiber_alive(*sf);
@@ -4280,17 +4290,7 @@ static void sp_cycle_gen(sp_Fiber *f) {
   SP_GC_ROOT(s);
   for (;;) {
     sp_RbVal v;
-    if (s->gen) {
-      if (!sf) { sf = sp_Fiber_new(s->gen); if (s->gen_cap) { sp_gc_wb((void*)sf); sf->user_data = s->gen_cap; } }
-      if (!sp_Fiber_alive(sf)) break;
-      v = sp_Fiber_resume(sf, sp_box_nil());
-      if (!sp_Fiber_alive(sf)) break;
-    }
-    else {
-      if (s->endless && s->items && s->items->len > 0 && j >= s->items->len) j = 0;
-      if (!s->items || j >= s->items->len) break;
-      v = s->items->data[j++];
-    }
+    if (!sp_src_run_pull(s, &sf, &j, &v)) break;
     sp_PolyArray_push(seen, v);
     sp_Fiber_yield(v);
   }
@@ -4587,9 +4587,8 @@ sp_PtrArray*sp_IntArray_repeated_permutation(sp_IntArray*a,sp_int k){SP_GC_ROOT(
 sp_PtrArray*sp_IntArray_permutation(sp_IntArray*a,sp_int k){SP_GC_ROOT(a);sp_PtrArray*out=sp_PtrArray_new();SP_GC_ROOT(out);if(!a||k<0||k>a->len)return out;sp_IntArray*used=sp_IntArray_new();SP_GC_ROOT(used);for(sp_int i=0;i<a->len;i++)sp_IntArray_push(used,0);sp_IntArray*acc=sp_IntArray_new();SP_GC_ROOT(acc);sp_int_permutation_recur(a,k,used,acc,out);return out;}
 sp_RbVal sp_enum_gen_pull(sp_Enumerator *e) {SP_GC_ROOT(e); sp_gc_wb((void*)e);
   if (!e->fib) {
-    e->fib = sp_Fiber_new(e->gen);
-    sp_gc_wb((void*)e);   /* sp_Fiber_new can collect: the record made on entry is gone by here */
-    if (e->gen_cap) { sp_gc_wb((void*)e->fib); e->fib->user_data = e->gen_cap; }
+    e->fib = sp_Enumerator_new_fiber(e);
+    sp_gc_wb(e);   /* creating the fiber can collect */
   }
   if (!sp_Fiber_alive(e->fib)) sp_raise_stop_iteration(e->gen_result);
   sp_RbVal feed = e->has_feed ? e->feed : sp_box_nil();
@@ -4688,21 +4687,24 @@ sp_RbVal sp_Enumerator_feed(sp_Enumerator *e, sp_RbVal v) {SP_GC_ROOT_RBVAL(v);S
   e->feed = v; e->has_feed = TRUE;
   return sp_box_nil();
 }
+/* Collect a fresh generator walk into its caller's rooted Array. A
+   negative limit means the consumer asked for the whole walk. */
+static void sp_enum_collect_generator(sp_Enumerator *e, sp_PolyArray *r, sp_int limit) {
+  sp_Fiber *f = sp_Enumerator_new_fiber(e);
+  SP_GC_ROOT(f);
+  while (sp_Fiber_alive(f) && (limit < 0 || r->len < limit)) {
+    sp_RbVal v = sp_Fiber_resume(f, sp_box_nil());
+    if (!sp_Fiber_alive(f)) break;
+    sp_PolyArray_push(r, v);
+  }
+}
 sp_PolyArray *sp_Enumerator_take(sp_Enumerator *e, sp_int n) {SP_GC_ROOT(e);
   if (n < 0) sp_raise_cls("ArgumentError", "attempt to take negative size");
   sp_PolyArray *r = sp_PolyArray_new();
   SP_GC_ROOT(r);
   if (n == 0) return r;
   if (e->gen) {
-    sp_Fiber *f = sp_Fiber_new(e->gen);
-    SP_GC_ROOT(f);
-    if (e->gen_cap) { sp_gc_wb((void*)f); f->user_data = e->gen_cap; }
-    for (sp_int i = 0; i < n; i++) {
-      if (!sp_Fiber_alive(f)) break;
-      sp_RbVal v = sp_Fiber_resume(f, sp_box_nil());
-      if (!sp_Fiber_alive(f)) break;
-      sp_PolyArray_push(r, v);
-    }
+    sp_enum_collect_generator(e, r, n);
     return r;
   }
   e = sp_enum_walk(e);   /* (a live one's walk reads a copy of its own) */
@@ -4722,14 +4724,7 @@ sp_PolyArray *sp_Enumerator_to_a(sp_Enumerator *e) {
   SP_GC_ROOT(r);
   if (!e) return r;
   if (e->gen) {
-    sp_Fiber *f = sp_Fiber_new(e->gen);
-    SP_GC_ROOT(f);
-    if (e->gen_cap) { sp_gc_wb((void*)f); f->user_data = e->gen_cap; }
-    while (sp_Fiber_alive(f)) {
-      sp_RbVal v = sp_Fiber_resume(f, sp_box_nil());
-      if (!sp_Fiber_alive(f)) break;
-      sp_PolyArray_push(r, v);
-    }
+    sp_enum_collect_generator(e, r, -1);
     return r;
   }
   e = sp_enum_walk(e);

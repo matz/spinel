@@ -30643,9 +30643,12 @@ static int mm_answers(Compiler *c, int id, int k, const char *nm) {
      unless an undef_method of the name stands on the chain: then method_missing takes it) */
   int bp = k >= 0 ? mm_builtin_above(c, k) : -116;
   if (bp != -116 && bp < 0 && (sp_streq(nm, "initialize") || (builtin_id_has_instance_method(bp, nm) && !cplan_undefined(c, k, 0, nm)))) {
-    /* (a builtin the class makes private or protected answers no call on another receiver: method_missing does) */
-    if (r < 0 || nt_kind(c->nt, r) == NK_SelfNode || cplan_method_vis(c, id, k, nm, 0, NULL) == SP_VIS_PUBLIC) return 1;
+    /* (a builtin the class makes private or protected answers no public_send or call on another receiver: method_missing does) */
+    if ((!pub && (r < 0 || nt_kind(c->nt, r) == NK_SelfNode)) || cplan_method_vis(c, id, k, nm, 0, NULL) == SP_VIS_PUBLIC) return 1;
   }
+  /* (an Object method the class makes private or protected, `private :to_s`, answers no public_send or call on
+     another receiver: method_missing does) */
+  if (vis != SP_VIS_PUBLIC) return 0;
   return mm_object_answers(c, id, nm);
 }
 /* `::A::B` for the qualified class name `A::B` */
@@ -31284,6 +31287,11 @@ int desugar_missing_method_calls(Compiler *c) {
        turn below (mm_answers), after that class's own lookup, it was a fifth
        of a large application's fixpoint in call_target. */
     int object_answers = mm_object_answers(c, id, nm);
+    /* (unless a class may make the name private or protected and the call is a public_send or on another receiver:
+       method_missing takes such a call) */
+    if (object_answers && (nt_str(nt, id, "vis_enforce") || (r >= 0 && nt_kind(nt, r) != NK_SelfNode)) &&
+        elab_method_may_be_hidden(c, nm))
+      object_answers = 0;
     if (object_answers && !str_missing) continue;
     int mark = nt->count;
     /* (a dynamic send's arm: a name no class defines is the switch's default arm, method_missing already) */

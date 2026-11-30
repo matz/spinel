@@ -643,6 +643,27 @@ static int prog_evals_text_in(const NodeTable *nt, int id, int depth) {
 static int prog_body_evals_text(const NodeTable *nt, int def) {
   return def >= 0 && nt_kind(nt, def) == NK_DefNode && prog_evals_text_in(nt, nt_ref(nt, def, "body"), 0);
 }
+/* Does def `def` hold a define_method whose name it cannot read, which the
+   scope walk made the documented refusal (it keeps what the call was in
+   dm_name, analyze_scope.c)? The macro form expands such a call for no
+   name, so a body's call of the def is no declaration it stands for: it
+   runs, and the refusal is raised where CRuby would define the method. */
+static int prog_unread_definer_in(const NodeTable *nt, int n, int depth) {
+  if (n < 0 || depth > 64) return 0;
+  if (nt_kind(nt, n) == NK_DefNode || nt_kind(nt, n) == NK_ClassNode || nt_kind(nt, n) == NK_ModuleNode) return 0;
+  if (nt_kind(nt, n) == NK_CallNode && nt_str(nt, n, "dm_name")) return 1;
+  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++)
+    if (prog_unread_definer_in(nt, nt_ref_at(nt, n, i), depth + 1)) return 1;
+  for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
+    int k = 0;
+    const int *v = nt_arr_at(nt, n, i, &k);
+    for (int j = 0; j < k; j++) if (prog_unread_definer_in(nt, v[j], depth + 1)) return 1;
+  }
+  return 0;
+}
+static int prog_body_unread_definer(const NodeTable *nt, int def) {
+  return def >= 0 && nt_kind(nt, def) == NK_DefNode && prog_unread_definer_in(nt, nt_ref(nt, def, "body"), 0);
+}
 
 /* A registration runs where its ordinary call stands, including in a body
    whose bare calls otherwise default to declarations. */
@@ -675,7 +696,8 @@ int prog_stmt_call_executable(Compiler *c, int id, int ci) {
     if (u == 0 && comp_class_is_module(c, &c->classes[ci])) continue;
     int k = comp_builtin_class_named(c, u == 0 ? "Class" : "Module");
     int mi = k >= 0 && k != ci ? call_target(c, id, k, cn, 0, NULL) : -1;
-    is_user = mi >= 0 && prog_body_evals_text(nt, c->scopes[mi].def_node);
+    is_user = mi >= 0 && (prog_body_evals_text(nt, c->scopes[mi].def_node) ||
+                          prog_body_unread_definer(nt, c->scopes[mi].def_node));
   }
   /* ...and so is one that finds none of the program's methods of its name
      where it runs (`zz` before `def self.zz`): CRuby's NameError there

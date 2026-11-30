@@ -17414,6 +17414,9 @@ void emit_stmt(Compiler *c, int id, Buf *b, int indent) {
   /* (a site class's `inherited` call and its block's statements run at each evaluation instead) */
   if (cplan_stmt_at_evaluation(c, id)) return;
   emit_line_directive(c, id, b);
+  /* a define_method of a name it cannot read, left as its raise (dm_name):
+     the plan's refusal where the method it is in can run */
+  if (nt_kind(c->nt, id) == NK_CallNode && nt_str(c->nt, id, "dm_name")) refuse_from_plan(c, id, CRF_LIMIT, "refuse-limit");
   if (nt_kind(c->nt, id) == NK_LoadNode) { emit_with_prelude(c, id, b, indent, emit_load_stmt); return; }   /* (a computed path's temps) */
   if (emit_const_recv_stmt_wrap(c, id, b, indent, 0)) return;
   if (nt_kind(c->nt, id) == NK_CallNode) emit_mixin_arg_reads(c, id, b, indent);

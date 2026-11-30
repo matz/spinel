@@ -1178,6 +1178,12 @@ spinel: 1 refusal, nothing written
 == test/reject/define_method_struct_block_runtime_cond_in_class.rb [promote] rc=1
 spinel: test/reject/define_method_struct_block_runtime_cond_in_class.rb:7: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
 spinel: 1 refusal, nothing written
+== test/reject/define_method_unread_name_in_body_call.rb [default] rc=1
+spinel: test/reject/define_method_unread_name_in_body_call.rb:12: unsupported call: node N (CallNode `declare`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/define_method_unread_name_in_body_call.rb [promote] rc=1
+spinel: test/reject/define_method_unread_name_in_body_call.rb:12: unsupported call: node N (CallNode `declare`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
 == test/reject/defined_super_builtin_singleton.rb [default] rc=1
 spinel: test/reject/defined_super_builtin_singleton.rb:6: unsupported defined?(super) where the method super reaches is not known at compile time: node N (DefinedNode)
 spinel: 1 refusal, nothing written

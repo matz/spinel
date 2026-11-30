@@ -32656,6 +32656,10 @@ static void emit_call_inner(Compiler *c, int id, Buf *b) {
   if (emit_call_on_held_self_answer(c, id, b)) return;
   if (emit_main_text_call(c, id, b)) return;
   refuse_prepass_at_emit(c, id);
+  /* a define_method of a name it cannot read, which the scope walk left as
+     its raise (dm_name): the plan's refusal, where the method it is in can
+     run (a macro form expands it for no name) */
+  if (nt_str(c->nt, id, "dm_name")) refuse_from_plan(c, id, CRF_LIMIT, "refuse-limit");
   if (emit_call_recv_held_first(c, id, b)) return;
   if (g_plan_check) ucall_emitted(id);
   if (g_repr_check) repr_check_ask(c, id);

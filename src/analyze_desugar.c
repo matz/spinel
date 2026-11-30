@@ -9454,33 +9454,26 @@ static int dsend_recv_rebound(Compiler *c, const NodeTable *nt, int recv, const 
    class (`class String; def shout? ...`), of Object, of Numeric, of
    Enumerable for a class that includes it (`module Enumerable; def
    special?` is an Array's, answered through its copy). */
+typedef struct { char ***own; int *nown; int *cap; ANameHash *seen; } DsendCoreCtx;
+static void dsend_add_core_public(void *ud, const char *m, int vis) {
+  DsendCoreCtx *x = ud;
+  if (vis == 1) dsend_add_name(x->own, x->nown, x->cap, x->seen, m);
+}
+
 static void dsend_add_builtin_names(Compiler *c, const char *bcls, char ***own, int *nown, int *cap,
                                     ANameHash *seen) {
-  static const char *const enumerable_methods[] = { "all?", "any?", "chain", "chunk",
-    "chunk_while", "collect", "collect_concat", "compact", "count", "cycle", "detect", "drop",
-    "drop_while", "each_cons", "each_entry", "each_slice", "each_with_index", "each_with_object",
-    "entries", "filter", "filter_map", "find", "find_all", "find_index", "first", "flat_map",
-    "grep", "grep_v", "group_by", "include?", "inject", "lazy", "map", "max", "max_by",
-    "member?", "min", "min_by", "minmax", "minmax_by", "none?", "one?", "partition", "reduce",
-    "reject", "reverse_each", "select", "slice_after", "slice_before", "slice_when", "sort",
-    "sort_by", "sum", "take", "take_while", "tally", "to_a", "to_h", "to_set", "uniq", "zip", NULL };
-  static const char *const comparable_methods[] = { "<", "<=", "==", ">", ">=", "between?",
-    "clamp", NULL };
-  static const char *const numeric_methods[] = { "+@", "abs2", "angle", "arg", "clone", "conj",
-    "conjugate", "dup", "eql?", "finite?", "i", "imag", "imaginary", "infinite?", "negative?",
-    "nonzero?", "phase", "polar", "positive?", "quo", "real", "real?", "rect", "rectangular",
-    "step", "to_c", NULL };
   const char *bnames[512];
   int nb = builtin_method_names(bcls, bnames, 512);
   for (int k = 0; k < nb; k++) dsend_add_name(own, nown, cap, seen, bnames[k]);
   for (int k = 0; object_methods[k]; k++) dsend_add_name(own, nown, cap, seen, object_methods[k]);
-  int is_enum = sp_streq(bcls, "Array") || sp_streq(bcls, "Hash") || sp_streq(bcls, "Range") ||
-                sp_streq(bcls, "File");
-  int is_num = is_numeric_class_name(bcls);
-  int is_cmp = is_num || sp_streq(bcls, "String") || sp_streq(bcls, "Symbol") || sp_streq(bcls, "Time");
-  for (int k = 0; is_enum && enumerable_methods[k]; k++) dsend_add_name(own, nown, cap, seen, enumerable_methods[k]);
-  for (int k = 0; is_cmp && comparable_methods[k]; k++) dsend_add_name(own, nown, cap, seen, comparable_methods[k]);
-  for (int k = 0; is_num && numeric_methods[k]; k++) dsend_add_name(own, nown, cap, seen, numeric_methods[k]);
+  const char *anc = core_class_ancestors(bcls);
+  int is_enum = anc ? core_ancestry_contains(anc, "Enumerable") : 0;
+  int is_num = anc ? core_ancestry_contains(anc, "Numeric") : is_numeric_class_name(bcls);
+  int is_cmp = anc ? core_ancestry_contains(anc, "Comparable") : is_num;
+  DsendCoreCtx cx = { own, nown, cap, seen };
+  if (is_enum) core_own_methods_each("Enumerable", 10, dsend_add_core_public, &cx);
+  if (is_cmp) core_own_methods_each("Comparable", 10, dsend_add_core_public, &cx);
+  if (is_num) core_own_methods_each("Numeric", 7, dsend_add_core_public, &cx);
   const char *pcls[] = { bcls, "Object", is_num ? "Numeric" : NULL, is_enum ? "Enumerable" : NULL };
   for (int r = 0; r < 4; r++) {
     int pci = pcls[r] ? comp_builtin_class_named(c, pcls[r]) : -1;

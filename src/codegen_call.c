@@ -20987,6 +20987,7 @@ static const char *respond_to_builtin_class(TyKind rt) {
   switch (core) {
   case CORE_INTEGER: case CORE_FLOAT: case CORE_STRING: case CORE_SYMBOL: case CORE_TIME:
   case CORE_ARRAY: case CORE_HASH: case CORE_RANGE: case CORE_ENUMERATOR: case CORE_NILCLASS:
+  case CORE_PROC:
     return core_class_name(core);
   default: return NULL;
   }
@@ -36274,15 +36275,10 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
     return -1;
   }
   /* value-type receivers: their builtin surface is not in any class
-     table; answer the well-known names directly (the probe below only
+     table; answer from CRuby's generated core table (the probe below only
      reports methods spinel can dispatch, a subset of CRuby's answer) */
-  if (!resolved && recv >= 0 && rt == TY_SYMBOL) {
-    static const char *const symm[] = {
-      "to_proc", "to_sym", "id2name", "name", "length", "size",
-      "succ", "next", "upcase", "downcase", "capitalize", "swapcase",
-      "empty?", "start_with?", "end_with?", "<=>", "[]", NULL };
-    for (int u = 0; symm[u]; u++) if (sp_streq(qm, symm[u])) { yes = resolved = 1; break; }
-  }
+  if (!resolved && recv >= 0 && rt == TY_SYMBOL && core_method_vis("Symbol", qm, 1, NULL) == 1)
+    yes = resolved = 1;
   /* the Range value types answer from the same builtin surface a boxed
      range does; the probe below has no reading for them (#3619) */
   if (!resolved && recv >= 0 &&
@@ -36291,26 +36287,16 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
      without next, peek, next_values, peek_values and feed: the site reads
      which one it holds (emit_respond_to's Enumerator arm) */
   if (!resolved && recv >= 0 && rt == TY_ENUMERATOR && is_enum_cursor_name(qm)) return -1;
-  if (!resolved && recv >= 0 && rt == TY_PROC) {
-    static const char *const procm[] = {
-      "call", "()", "[]", "yield", "arity", "lambda?", "curry",
-      "to_proc", "parameters", "<<", ">>", NULL };
-    for (int u = 0; procm[u]; u++) if (sp_streq(qm, procm[u])) { yes = resolved = 1; break; }
-  }
+  if (!resolved && recv >= 0 && rt == TY_PROC && core_method_vis("Proc", qm, 1, NULL) == 1)
+    yes = resolved = 1;
   /* Time: a fixed builtin surface. Unknown names answer false (CRuby),
      which is what the report needs -- previously an unresolved TY_TIME
      receiver fell through to a true-ish default. */
   if (!resolved && recv >= 0 && rt == TY_TIME) {
-    static const char *const timem[] = {
-      "strftime", "year", "month", "mon", "day", "mday", "hour", "min",
-      "sec", "wday", "yday", "to_i", "to_f", "to_r", "usec", "nsec",
-      "tv_sec", "tv_usec", "tv_nsec", "subsec", "utc", "gmtime", "getutc",
-      "localtime", "getlocal", "utc?", "gmt?", "dst?", "isdst", "zone",
-      "asctime", "ctime", "iso8601", "to_a", "to_time",
-      "sunday?", "monday?", "tuesday?", "wednesday?", "thursday?",
-      "friday?", "saturday?", "+", "-", "<=>", "<", ">", "<=", ">=",
-      "between?", "clamp", NULL };
-    for (int u = 0; timem[u]; u++) if (sp_streq(qm, timem[u])) { yes = 1; break; }
+    int vis = core_method_vis("Time", qm, 1, NULL);
+    if (vis > 1 && !foldable) return -1;
+    yes = vis == 1 || (vis > 1 && include_all) ||
+          (vis == 0 && sp_feature_required("time") && builtin_method_answers("Time", qm, 0, 0));
     resolved = 1;
   }
   if (!resolved) {

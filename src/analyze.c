@@ -10852,19 +10852,8 @@ static void synth_to_enum_generators(Compiler *c) {
    one of these on a user `#each` class (that does not define it) is redirected
    through the materialized array. Kept to methods the array path supports. */
 static int is_array_enum_method(const char *nm) {
-  static const char *const names[] = {
-    "map", "collect", "select", "filter", "reject", "to_a", "entries",
-    "find", "detect", "find_index", "count", "sum", "min", "max",
-    "include?", "first", "sort", "sort_by", "min_by", "max_by",
-    "reduce", "inject", "flat_map", "collect_concat",
-    "any?", "all?", "none?", "one?", "take", "drop", "take_while", "drop_while",
-    "filter_map", "partition", "group_by", "each_with_object", "tally",
-    "find_all", "zip", "grep", "grep_v", "to_h", "uniq", "reverse",
-    "member?", "each_with_index", "join", "index", "each",
-    "each_cons", "each_slice", "chunk", "chunk_while", "slice_when",
-    "minmax_by", "cycle", "lazy", "each_entry", "reverse_each", "compact",
-    "chain", "slice_before", "slice_after", "minmax", NULL };
-  return str_in(nm, names);
+  static const char *const extras[] = { "each", "index", "join", "reverse", NULL };
+  return nm && (core_method_vis("Enumerable", nm, 0, NULL) == 1 || str_in(nm, extras));
 }
 
 /* Redirect a bare Enumerable call -- `obj.map { }`, `obj.to_a`, ... -- on a

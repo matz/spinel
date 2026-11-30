@@ -4847,18 +4847,15 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "sp_RbVal _t%d;\n", tv);
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "if (_t%d) { if (!sp_Fiber_alive(_t%d)) break; _t%d = sp_Fiber_resume(_t%d, sp_box_nil()); if (!sp_Fiber_alive(_t%d)) break; }\n",
-               tf, tf, tv, tf, tf);
-    emit_indent(g_pre, g_indent + 1);
-    /* an argless cycle's items are one round that starts over (endless) */
-    /* (a bytewise walk reads the String's byte at its cursor) */
+    /* A bytewise walk reads the String's byte at its cursor. */
     if (live_walk) {
-      buf_printf(g_pre, "else if (SP_UNLIKELY(_t%d)) { if (!sp_enum_str_byte_at(_t%d, _t%d, &_t%d)) break; _t%d++; }\n", tbw, te, tidx, tv, tidx);
+      buf_printf(g_pre, "if (SP_UNLIKELY(_t%d)) { if (!sp_enum_str_byte_at(_t%d, _t%d, &_t%d)) break; _t%d++; }\n",
+                 tbw, te, tidx, tv, tidx);
       emit_indent(g_pre, g_indent + 1);
+      buf_puts(g_pre, "else ");
     }
-    buf_printf(g_pre, "else { if (_t%d && _t%d->endless && _t%d->items && _t%d->items->len > 0 && _t%d >= _t%d->items->len) _t%d = 0;"
-                      " if (!_t%d || !_t%d->items || _t%d >= _t%d->items->len) break; _t%d = _t%d->items->data[_t%d++]; }\n",
-               te, te, te, te, tidx, te, tidx, te, te, tidx, te, tv, te, tidx);
+    buf_printf(g_pre, "if (sp_enum_run_pull(_t%d, &_t%d, &_t%d, sp_box_nil(), &_t%d) != SP_ENUM_RUN_YIELD) break;\n",
+               te, tf, tidx, tv);
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", tv);
   }

@@ -31154,12 +31154,14 @@ static int mm_why_put(Compiler *c, NodeTable *nt, int id, int p, const char *row
    dispatch hands one to every call of method_missing: its body starts with `__mm_why_enter`, which keeps a reason a
    call set for it and takes a call that found no method's for any other path (a send of a name the run gives, a
    boxed receiver's dispatch), so no reason outlives the call it was set for. A super into another of the program's
-   hooks hands the current one on (`__mm_why_keep`). 1 where it changed the tree */
+   hooks hands the current one on (`__mm_why_keep`). A version entry of the name is no hook but the dispatch to
+   one (its arms', which take the reason themselves), and its body the if-chain of its arms (ver_entry_targets).
+   1 where it changed the tree */
 static int mm_why_entries(Compiler *c, NodeTable *nt) {
   int changed = 0;
   for (int si = 0; si < c->nscopes; si++) {
     Scope *s = &c->scopes[si];
-    if (!s->name || s->def_node < 0 || !is_method_missing_method(comp_scope_user_name(s))) continue;
+    if (!s->name || s->def_node < 0 || s->entry != ENTRY_NONE || !is_method_missing_method(comp_scope_user_name(s))) continue;
     int b = s->body;
     NodeKind bk = b >= 0 ? nt_kind(nt, b) : NK_StatementsNode;
     if (bk != NK_StatementsNode && bk != NK_BeginNode) continue;

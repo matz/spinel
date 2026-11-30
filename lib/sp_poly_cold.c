@@ -1375,6 +1375,15 @@ sp_RbVal sp_poly_dup(sp_RbVal v, int keep_frozen)
      changes apart */
   if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id == SP_BUILTIN_TIME)
     return sp_box_time(sp_time_dup((sp_Time *)v.v.p));
+  /* a Proc's copy is a new Proc, unfrozen unless clone keeps it frozen, as
+     the typed receiver's (sp_proc_dup) */
+  if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id == SP_BUILTIN_PROC) {
+    void *p = v.v.p; SP_GC_ROOT(p);
+    v.v.p = sp_proc_dup((sp_Proc *)p, keep_frozen);
+    /* (a boxed Proc's freeze marks its object, which clone keeps too) */
+    if (keep_frozen && sp_gc_is_frozen(p)) sp_gc_freeze(v.v.p);
+    return v;
+  }
 
   /* Hash#dup/#clone on a boxed hash: a shallow copy of the same variant. The
      hash went out as-is, so a `dup` taken to keep the caller's hash intact

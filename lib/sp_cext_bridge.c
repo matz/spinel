@@ -105,6 +105,7 @@ static VALUE lookup(const char *name) {
  * knows, never from the program's Ruby state. */
 static char **init_paths;
 static long *init_slots;
+static sp_cext_extension **init_owners;
 static size_t init_path_count;
 static char *qualified(VALUE outer, const char *name) {
     const char *parent = class_name(outer);
@@ -123,8 +124,10 @@ static void init_path(const char *path, long slot) {
     if (next) init_paths = next;
     long *slots = next ? realloc(init_slots, (init_path_count + 1) * sizeof(*slots)) : NULL;
     if (slots) init_slots = slots;
-    if (!next || !slots) { free(copy); rb_raise(rb_eNoMemError, "C extension Init path allocation failed"); }
-    init_slots[init_path_count] = slot; init_paths[init_path_count++] = copy;
+    sp_cext_extension **owners = slots ? realloc(init_owners, (init_path_count + 1) * sizeof(*owners)) : NULL;
+    if (owners) init_owners = owners;
+    if (!next || !slots || !owners) { free(copy); rb_raise(rb_eNoMemError, "C extension Init path allocation failed"); }
+    init_slots[init_path_count] = slot; init_owners[init_path_count] = binding; init_paths[init_path_count++] = copy;
 }
 static VALUE define_path(const char *full) { init_path(full, -1); return lookup(full); }
 static VALUE define_under(VALUE outer, const char *name) {
@@ -960,10 +963,10 @@ VALUE rb_ivar_defined(VALUE receiver, ID id) {
 }
 VALUE rb_const_get(VALUE receiver, ID id) {
     (void)class_name(receiver);
-    /* Not dispatched for a constant this Init defined: the recorder answers it from its binding, so no stub exists. */
+    /* Not dispatched for a constant this extension's Init defined: the recorder answers it from its binding, so no stub exists. */
     if (binding) {
         char *full = qualified(receiver, rb_id2name(id)); long slot = -1;
-        for (size_t i = init_path_count; i-- > 0 && slot < 0;) if (!strcmp(init_paths[i], full)) slot = init_slots[i] >= 0 ? init_slots[i] : -2;
+        for (size_t i = init_path_count; i-- > 0 && slot < 0;) if (!strcmp(init_paths[i], full)) slot = init_slots[i] >= 0 && init_owners[i] == binding ? init_slots[i] : -2;
         free(full);
         if (slot >= 0) return binding->constants[slot];
     }

@@ -7912,8 +7912,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
         buf_printf(b, "_t%d = sp_enum_walk(_t%d); sp_bool _t%d = _t%d ? _t%d->str_bytewise : 0;\n", te, te, tbw, te, te);
       }
       emit_indent(b, indent + 1);
-      buf_printf(b, "sp_Fiber *_t%d = sp_Enumerator_new_fiber(_t%d); SP_GC_ROOT(_t%d);\n",
-                 tf, te, tf);
+      buf_printf(b, "sp_Fiber *_t%d = sp_Enumerator_new_fiber(_t%d); SP_GC_ROOT(_t%d);\n", tf, te, tf);
       emit_indent(b, indent + 1);
       buf_printf(b, "sp_int _t%d = 0, _t%d = 0; sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", ti, ti2, tv, tv);
       /* a bsearch Enumerator (Array#bsearch without a block) visits the
@@ -7931,25 +7930,24 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       emit_indent(b, indent + 1);
       buf_puts(b, "for (;;) {\n");
       emit_indent(b, indent + 2);
-      if (tres)
-        buf_printf(b, "if (_t%d) { if (!sp_Fiber_alive(_t%d)) break; _t%d = sp_Fiber_resume(_t%d, _t%d); if (!sp_Fiber_alive(_t%d)) { _t%d = _t%d; break; } }\n",
-                   tf, tf, tv, tf, tbv, tf, tres, tv);
-      else
-        buf_printf(b, "if (_t%d) { if (!sp_Fiber_alive(_t%d)) break; _t%d = sp_Fiber_resume(_t%d, _t%d); if (!sp_Fiber_alive(_t%d)) break; }\n",
-                   tf, tf, tv, tf, tbv, tf);
-      emit_indent(b, indent + 2);
-      /* (a bytewise walk reads the String's byte at its cursor) */
+      /* The live String byte walk and bsearch each have a separate cursor. */
       if (live_walk) {
-        buf_printf(b, "else if (SP_UNLIKELY(_t%d)) { if (!sp_enum_str_byte_at(_t%d, _t%d, &_t%d)) break; _t%d++; }\n", tbw, te, ti, tv, ti);
+        buf_printf(b, "if (SP_UNLIKELY(_t%d)) { if (!sp_enum_str_byte_at(_t%d, _t%d, &_t%d)) break; _t%d++; }\n",
+                   tbw, te, ti, tv, ti);
         emit_indent(b, indent + 2);
+        buf_puts(b, "else ");
       }
-      buf_printf(b, "else if (_t%d) { sp_bool _s%d = 0; if (_t%d >= 0 && sp_enum_bsearch_narrow(&_t%d, &_t%d, _t%d, _t%d, &_s%d)) break;"
+      buf_printf(b, "if (_t%d) { sp_bool _s%d = 0; if (_t%d >= 0 && sp_enum_bsearch_narrow(&_t%d, &_t%d, _t%d, _t%d, &_s%d)) break;"
                     " if (_t%d >= _t%d) break; _t%d = _t%d + (_t%d - _t%d) / 2; _t%d = _t%d->items->data[_t%d]; }\n",
                  tbs, tbs, tmid, tlo, thi, tmid, tbv, tbs, tlo, thi, tmid, tlo, thi, tlo, tv, te, tmid);
       emit_indent(b, indent + 2);
-      buf_printf(b, "else { if (_t%d && _t%d->endless && _t%d->items && _t%d->items->len > 0 && _t%d >= _t%d->items->len) _t%d = 0;"
-                    " if (!_t%d || !_t%d->items || _t%d >= _t%d->items->len) break; _t%d = _t%d->items->data[_t%d++]; }\n",
-                 te, te, te, te, ti, te, ti, te, te, ti, te, tv, te, ti);
+      if (tres)
+        buf_printf(b, "else { sp_EnumRunStep step = sp_enum_run_pull(_t%d, &_t%d, &_t%d, _t%d, &_t%d);"
+                      " if (step != SP_ENUM_RUN_YIELD) { if (step == SP_ENUM_RUN_RETURN) _t%d = _t%d; break; } }\n",
+                   te, tf, ti, tbv, tv, tres, tv);
+      else
+        buf_printf(b, "else if (sp_enum_run_pull(_t%d, &_t%d, &_t%d, _t%d, &_t%d) != SP_ENUM_RUN_YIELD) break;\n",
+                   te, tf, ti, tbv, tv);
       emit_indent(b, indent + 2);
       buf_printf(b, "_t%d++;\n", ti2);   /* the element's index, for each_with_index */
       /* one parameter binds the element; two autosplat an array element,

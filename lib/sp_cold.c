@@ -4329,29 +4329,21 @@ sp_Fiber *sp_Enumerator_new_fiber(sp_Enumerator *e) {
   }
   return f;
 }
-/* The next item of a run over source `s` that owns its fiber `*sf` (rooted
-   by the caller) and its cursor `*j`; FALSE once the source is spent. */
-static sp_bool sp_src_run_pull(sp_Enumerator *s, sp_Fiber **sf, sp_int *j, sp_RbVal *out) {
-  if (s->gen) {
-    if (!*sf) *sf = sp_Enumerator_new_fiber(s);
-    if (!sp_Fiber_alive(*sf)) return FALSE;
-    *out = sp_Fiber_resume(*sf, sp_box_nil());
-    return sp_Fiber_alive(*sf);
-  }
-  if (s->endless && s->items && s->items->len > 0 && *j >= s->items->len) *j = 0;
-  if (!s->items || *j >= s->items->len) return FALSE;
-  *out = s->items->data[(*j)++];
-  return TRUE;
+sp_EnumRunStep sp_enum_run_resume(sp_Enumerator *source, sp_Fiber **fiber, sp_RbVal feed, sp_RbVal *out) {
+  if (!*fiber) *fiber = sp_Enumerator_new_fiber(source);
+  if (!sp_Fiber_alive(*fiber)) return SP_ENUM_RUN_DONE;
+  *out = sp_Fiber_resume(*fiber, feed);
+  return sp_Fiber_alive(*fiber) ? SP_ENUM_RUN_YIELD : SP_ENUM_RUN_RETURN;
 }
 static void sp_with_index_gen(sp_Fiber *f) {
   sp_WiCap *cap = (sp_WiCap *)f->user_data;
   sp_Enumerator *s = cap->src;
-  sp_int i = cap->off, j = 0;
-  sp_Fiber *sf = NULL;
-  SP_GC_ROOT(sf);
+  sp_int i = cap->off, cursor = 0;
+  sp_Fiber *fiber = NULL;
+  SP_GC_ROOT(fiber);
   for (;;) {
     sp_RbVal v;
-    if (!sp_src_run_pull(s, &sf, &j, &v)) break;
+    if (sp_enum_run_pull(s, &fiber, &cursor, sp_box_nil(), &v) != SP_ENUM_RUN_YIELD) break;
     sp_PolyArray *pair = sp_PolyArray_new();
     SP_GC_ROOT(pair);
     sp_PolyArray_push(pair, v);
@@ -4371,9 +4363,9 @@ static void sp_cy_cap_scan(void *p) {
 static void sp_cycle_gen(sp_Fiber *f) {
   sp_CyCap *cap = (sp_CyCap *)f->user_data;
   sp_Enumerator *s = cap->src;
-  sp_int j = 0;
-  sp_Fiber *sf = NULL;
-  SP_GC_ROOT(sf);
+  sp_int cursor = 0;
+  sp_Fiber *fiber = NULL;
+  SP_GC_ROOT(fiber);
   sp_PolyArray *seen = sp_PolyArray_new();
   SP_GC_ROOT(seen);
   /* (a live source's run reads a copy of its own) */
@@ -4381,7 +4373,7 @@ static void sp_cycle_gen(sp_Fiber *f) {
   SP_GC_ROOT(s);
   for (;;) {
     sp_RbVal v;
-    if (!sp_src_run_pull(s, &sf, &j, &v)) break;
+    if (sp_enum_run_pull(s, &fiber, &cursor, sp_box_nil(), &v) != SP_ENUM_RUN_YIELD) break;
     sp_PolyArray_push(seen, v);
     sp_Fiber_yield(v);
   }
@@ -4410,14 +4402,14 @@ static void sp_rg_cap_scan(void *p) {
 static void sp_regroup_gen(sp_Fiber *f) {
   sp_RgCap *cap = (sp_RgCap *)f->user_data;
   sp_Enumerator *s = cap->src;
-  sp_int j = 0;
-  sp_Fiber *sf = NULL;
-  SP_GC_ROOT(sf);
+  sp_int cursor = 0;
+  sp_Fiber *fiber = NULL;
+  SP_GC_ROOT(fiber);
   sp_PolyArray *win = sp_PolyArray_new();
   SP_GC_ROOT(win);
   for (;;) {
     sp_RbVal v;
-    if (!sp_src_run_pull(s, &sf, &j, &v)) break;
+    if (sp_enum_run_pull(s, &fiber, &cursor, sp_box_nil(), &v) != SP_ENUM_RUN_YIELD) break;
     sp_PolyArray_push(win, v);
     if (win->len < cap->n) continue;
     sp_PolyArray *g = sp_PolyArray_new();
@@ -4781,11 +4773,11 @@ sp_RbVal sp_Enumerator_feed(sp_Enumerator *e, sp_RbVal v) {SP_GC_ROOT_RBVAL(v);S
 /* Collect a fresh generator walk into its caller's rooted Array. A
    negative limit means the consumer asked for the whole walk. */
 static void sp_enum_collect_generator(sp_Enumerator *e, sp_PolyArray *r, sp_int limit) {
-  sp_Fiber *f = sp_Enumerator_new_fiber(e);
-  SP_GC_ROOT(f);
-  while (sp_Fiber_alive(f) && (limit < 0 || r->len < limit)) {
-    sp_RbVal v = sp_Fiber_resume(f, sp_box_nil());
-    if (!sp_Fiber_alive(f)) break;
+  sp_Fiber *fiber = NULL;
+  SP_GC_ROOT(fiber);
+  while (limit < 0 || r->len < limit) {
+    sp_RbVal v;
+    if (sp_enum_run_resume(e, &fiber, sp_box_nil(), &v) != SP_ENUM_RUN_YIELD) break;
     sp_PolyArray_push(r, v);
   }
 }

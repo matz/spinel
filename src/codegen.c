@@ -22404,10 +22404,11 @@ static void reject_range_rational_bound(Compiler *c) {
   }
 }
 
-/* IO#gets and IO#readline set $_ in CRuby; here they do not, so a program
-   that reads $_ would read nil, or a line some other write left, where
-   CRuby reads the line just read. Such a gets is refused, as a bare gets
-   in such a program keeps its NameError (comp_bare_gets_is_argf). */
+/* IO#gets and IO#readline set $_ in CRuby. desugar_gets_sets_lastline
+   writes it for the calls it can type (marked sets_lastline); one it could
+   not would leave $_ nil, or a line some other write left, where CRuby
+   reads the line just read. Such a gets is refused, as a bare gets in such
+   a program keeps its NameError (comp_bare_gets_is_argf). */
 static void reject_io_gets_last_line(Compiler *c) {
   const NodeTable *nt = c->nt;
   int reads = 0;
@@ -22419,6 +22420,7 @@ static void reject_io_gets_last_line(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *name = nt_str(nt, id, "name");
     if (!name || (!sp_streq(name, "gets") && !sp_streq(name, "readline"))) continue;
+    if (nt_int(nt, id, "sets_lastline", 0)) continue;
     int rv = nt_ref(nt, id, "receiver");
     if (rv < 0) continue;
     TyKind rk = comp_ntype(c, rv);

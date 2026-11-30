@@ -1,5 +1,5 @@
-# IO#gets sets $_ in CRuby and does not here: a program that reads $_
-# after `$stdin.gets` is refused, not answered with a nil $_.
+# $stdin.gets sets $_, as in CRuby, so the block's `$_ << "z"` appends to the
+# String being scanned (it used to be refused: the gets wrote no $_).
 s = $stdin.gets
 acc = []
 begin

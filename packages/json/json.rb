@@ -73,6 +73,7 @@ module JSON
   PARSE_TRAILING = 4 # :nodoc:
   PARSE_CONTROL = 8 # :nodoc:
   PARSE_SYMBOLIZE = 16 # :nodoc:
+  PARSE_DECIMAL = 32 # :nodoc:
 
   def self.parse(source, opts = nil)
     Parser.new(source, opts).parse
@@ -102,6 +103,7 @@ module JSON
       @max_nesting = 100
       @flags = PARSE_DUPLICATES
       @loader = nil
+      @decimal = false
       __configure(opts) if opts
     end
 
@@ -113,6 +115,11 @@ module JSON
       tree = JSON.__parse(@source, @max_nesting, @flags)
       loader = @loader
       return tree if loader.nil?
+      if @decimal
+        # [tree, floats]: each float is its text, also listed in floats
+        loader.decimals = tree[1]
+        tree = tree[0]
+      end
       loader.walk(tree)
     end
 
@@ -126,9 +133,9 @@ module JSON
       __flag(PARSE_CONTROL, opts[:allow_control_characters])
       __flag(PARSE_SYMBOLIZE, opts[:symbolize_names])
       dc = opts[:decimal_class]
-      if dc && dc != Float
-        raise ArgumentError, "unsupported JSON.parse option: decimal_class"
-      end
+      dc = nil if dc == Float
+      @decimal = dc ? true : false
+      __flag(PARSE_DECIMAL, @decimal)
       object_class = opts[:object_class]
       object_class = nil if object_class == Hash
       array_class = opts[:array_class]
@@ -140,8 +147,9 @@ module JSON
         raise ArgumentError, "options :symbolize_names and :create_additions cannot be  used in conjunction"
       end
       on_load = opts[:on_load]
-      if object_class || array_class || additions || on_load
+      if object_class || array_class || additions || on_load || dc
         @loader = Loader.new(object_class, array_class, additions, opts[:match_string], on_load)
+        @loader.decimal_class = dc if dc
       end
     end
 
@@ -211,7 +219,10 @@ module JSON
       call(v)
     end
 
+    attr_writer :decimals, :decimal_class
+
     def call(v)
+      v = __decimal(v) if @decimal_class && v.is_a?(String)
       oc = @object_class
       if oc && v.is_a?(Hash)
         v = __object(oc, v)
@@ -227,6 +238,21 @@ module JSON
     end
 
     private
+
+    # decimal_class: a float's text (one of @decimals, by identity) as json's
+    # parser converts it: try_convert, else new, else the Kernel method of
+    # the class's name (BigDecimal(text))
+    def __decimal(v)
+      ds = @decimals
+      return v unless ds && ds.any? { |d| d.equal?(v) }
+      dc = @decimal_class
+      return dc.try_convert(v) if dc.respond_to?(:try_convert)
+      # BigDecimal has no new: Kernel#BigDecimal, as json resolves it by name
+      return BigDecimal(v) if defined?(BigDecimal) && dc == BigDecimal
+      # (respond_to?(:new) on a class held in a variable answers false in
+      # spinel, so new is the remaining case rather than a test)
+      dc.new(v)
+    end
 
     def __call_on_load(v)
       cb = @on_load

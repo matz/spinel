@@ -165,7 +165,7 @@ Spinel has a few gaps that json.rb and the compiler work around:
 
 | item | status |
 |---|---|
-| `decimal_class:` other than Float (e.g. BigDecimal) | **todo**: raises ArgumentError by name. The C parser needs to hand over the number's original text. |
+| `decimal_class:` | **done**: with it set, the C parser answers each float as its text and lists those Strings, so `Loader` converts exactly those (by identity) with `try_convert`, `BigDecimal()` or `new`. `BigDecimal` itself is blocked by spinel master taking over 8 minutes to compile `require "bigdecimal"`, a regression outside json. |
 | `json/add/*` (core additions) | **done**, except two: the gem's files ship in `json/add/` (see below). |
 | `json/add/bigdecimal` | **open**: compiling bigdecimal together with json takes over 5 minutes (the same slowdown makes two ruby/json tests time out). |
 | `json/add/ostruct` | **left out**: it reopens OpenStruct, which spinel's built-in OpenStruct doesn't allow. |

@@ -1045,7 +1045,9 @@ static void sp_fiber_inject_publish(sp_Fiber*f,int kind,const char*cls,const cha
    unstarted fiber, at body entry (the trampoline). inject==2 is a kill signal;
    inject==1 is an ordinary raise. Clears the slot (under the inject spinlock)
    first so a rescue/retry does not re-fire it. */
-static void sp_fiber_consume_inject(sp_Fiber*f){SP_GC_ROOT(f);int kind=sp_fiber_inject_lock(f);const char*cl=f->inj_cls;const char*ms=f->inj_msg;void*ob=f->inj_obj;f->inj_cls=NULL;f->inj_msg=NULL;f->inj_obj=NULL;sp_fiber_inject_unlock(f,0);if(kind==2)sp_raise_cls(SP_FIBER_KILL_CLS,(&("\xff")[1]));else sp_fiber_reraise(cl,ms,ob);/* kind 1 (Fiber#raise) and 3 (Thread#raise) both re-raise */}
+/* (an exception raised into a wait ends it: sp_sched_wait_span's mark) */
+void sp_sched_wait_span(int on);
+static void sp_fiber_consume_inject(sp_Fiber*f){SP_GC_ROOT(f);sp_sched_wait_span(0);int kind=sp_fiber_inject_lock(f);const char*cl=f->inj_cls;const char*ms=f->inj_msg;void*ob=f->inj_obj;f->inj_cls=NULL;f->inj_msg=NULL;f->inj_obj=NULL;sp_fiber_inject_unlock(f,0);if(kind==2)sp_raise_cls(SP_FIBER_KILL_CLS,(&("\xff")[1]));else sp_fiber_reraise(cl,ms,ob);/* kind 1 (Fiber#raise) and 3 (Thread#raise) both re-raise */}
 
 /* Thread #kill / #raise support: the scheduler sets a pending inject on a target
    thread's fiber, then fires it (sp_fiber_fire_inject_if_pending) when that

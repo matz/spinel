@@ -3425,6 +3425,9 @@ static int sp_fifo_open_read(const char *path, int fl, int perm) {
   /* A Thread#kill or #raise wakes the wait, but is held back until the
      descriptor is closed. */
   sp_fiber_defer_inject();
+  /* the parks below are one sleep to #status, awake between them or not
+     (sp_sched_wait_span): CRuby's reader sleeps in open(2) throughout */
+  sp_sched_wait_span(1);
   /* The descriptor itself says when to go on, and the thread sleeps in
      the scheduler until it does: readable once a writer has sent bytes,
      and on Linux hung up (POLLHUP) once a writer has come and gone, which
@@ -3440,6 +3443,7 @@ static int sp_fifo_open_read(const char *path, int fl, int perm) {
     sp_Fiber *home = sp_fiber_current ? sp_thread_inject_home() : NULL;
     if (sp_fiber_current && (sp_fiber_inject_pending(sp_fiber_current) || (home && sp_fiber_inject_pending(home)))) {
       close(fd);
+      sp_sched_wait_span(0);
       sp_fiber_undefer_inject();
       sp_fiber_fire_inject_if_pending();
       errno = EINTR;
@@ -3447,8 +3451,8 @@ static int sp_fifo_open_read(const char *path, int fl, int perm) {
     }
     struct pollfd pf = { fd, POLLIN, 0 };
     int pr = poll(&pf, 1, 0);
-    if (pr > 0 && (pf.revents & (POLLIN | POLLHUP | POLLERR))) { sp_fiber_undefer_inject(); return sp_fifo_opened(fd); }
-    if (pr < 0 && errno != EINTR) { int e = errno; close(fd); sp_fiber_undefer_inject(); errno = e; return -1; }
+    if (pr > 0 && (pf.revents & (POLLIN | POLLHUP | POLLERR))) { sp_sched_wait_span(0); sp_fiber_undefer_inject(); return sp_fifo_opened(fd); }
+    if (pr < 0 && errno != EINTR) { int e = errno; close(fd); sp_sched_wait_span(0); sp_fiber_undefer_inject(); errno = e; return -1; }
     /* (the IO layer's park, in both runtimes: the one without threads has
        no scheduler wait to link, and never comes here; with threads, a
        timed park, since a deferred inject that lands before the park leaves
@@ -3483,9 +3487,10 @@ int sp_open_fifo_aware(const char *path, int fl, int perm) {
   if (stat(path, &st) != 0 || !S_ISFIFO(st.st_mode))
     return open(path, fl, (mode_t)perm);
   if ((fl & O_ACCMODE) == O_RDONLY) return sp_fifo_open_read(path, fl, perm);
-  for (;;) {
+  for (int spans = 0;; spans = 1) {
     int fd = open(path, fl | O_NONBLOCK, (mode_t)perm);
     if (fd >= 0) {
+      if (spans) sp_sched_wait_span(0);
       int g = fcntl(fd, F_GETFL);
       if (g >= 0) fcntl(fd, F_SETFL, g & ~O_NONBLOCK);
       return fd;
@@ -3493,7 +3498,9 @@ int sp_open_fifo_aware(const char *path, int fl, int perm) {
     /* ENXIO on a write-only open is the one answer the non-blocking form
        invents: "no reader yet". Every other errno is the caller's, and is
        the same errno the blocking form would have given. */
-    if (!(errno == ENXIO && (fl & O_ACCMODE) == O_WRONLY)) return -1;
+    if (!(errno == ENXIO && (fl & O_ACCMODE) == O_WRONLY)) { int e = errno; if (spans) sp_sched_wait_span(0); errno = e; return -1; }
+    /* (the sleeps are one wait to #status, as the reader's parks are) */
+    if (!spans) sp_sched_wait_span(1);
     /* The wait is a sleep of the scheduler: the green thread parks, so the
        other threads run on this worker meanwhile, and the worker parks at
        the barrier of a collection another worker starts. A Thread.pass and

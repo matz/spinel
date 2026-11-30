@@ -3644,6 +3644,7 @@ void sp_Thread_pass(void) {
 }
 
 sp_thread *sp_Thread_current(void) { return g_current; }
+void sp_sched_wait_span(int on) { if (g_current) g_current->wait_span = on ? 1 : 0; }
 /* The fiber a finished transferred fiber hands back to: the green thread's
    own fiber, or NULL on the main thread (its root fiber). */
 sp_Fiber *sp_thread_main_fiber(void) { return g_current ? g_current->fiber : NULL; }
@@ -3704,7 +3705,8 @@ sp_thread *sp_Thread_list_at(sp_int i) {
    finished normally, nil when it died with an unhandled exception. */
 sp_RbVal sp_Thread_status(sp_thread *t) {
   switch (SP_TH_STATE(t)) {
-    case SP_TH_RUNNING: case SP_TH_RUNNABLE: return sp_box_str_fresh(&("\xff" "run")[1]);
+    /* (a thread between the parks of one wait, sp_sched_wait_span, is asleep in it) */
+    case SP_TH_RUNNING: case SP_TH_RUNNABLE: return sp_box_str_fresh(t->wait_span ? &("\xff" "sleep")[1] : &("\xff" "run")[1]);
     case SP_TH_BLOCKED:                       return sp_box_str_fresh(&("\xff" "sleep")[1]);
     default:                                  return t->has_exc ? sp_box_nil() : sp_box_bool(0);
   }
@@ -6125,7 +6127,7 @@ const char *sp_Thread_inspect(sp_thread *t) {
   const char *st = "dead";
   if (t) {
     switch (SP_TH_STATE(t)) {
-      case SP_TH_RUNNING: case SP_TH_RUNNABLE: st = "run"; break;
+      case SP_TH_RUNNING: case SP_TH_RUNNABLE: st = t->wait_span ? "sleep" : "run"; break;
       case SP_TH_BLOCKED: st = "sleep"; break;
       default: st = t->has_exc ? "aborting" : "dead"; break;
     }

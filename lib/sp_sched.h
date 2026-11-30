@@ -58,6 +58,9 @@ typedef struct sp_thread {
                                     stack; a waker may only enqueue it once off_cpu, otherwise it
                                     could be run on a second worker mid-context-switch */
   unsigned char     wake_pending; /* a wake arrived while still on-cpu; the worker enqueues it */
+  unsigned char     wait_span;   /* inside a wait Ruby sees as one sleep that the runtime
+                                    makes of several parks (sp_sched_wait_span: a FIFO's
+                                    open), so #status answers "sleep" between them too */
   unsigned char     internal;    /* the runtime's own (the trap thread, lib/sp_cold.c): left out
                                     of Thread.list, as CRuby has no such Ruby thread */
   unsigned char     repark_front;  /* next sp_sched_block puts this thread at the HEAD of the wait
@@ -190,6 +193,11 @@ int        sp_sched_wait_io_timeout(int fd, short events, double timeout_s);
 int        sp_sched_wait_io_unless(int fd, short events, const unsigned char *cancel);
 int        sp_sched_wait_io_timeout_unless(int fd, short events, double timeout_s, const unsigned char *cancel);
 sp_thread *sp_Thread_current(void);       /* Thread.current */
+/* Mark the current thread as inside one wait (on != 0) or out of it: a wait
+   the runtime makes of several timed parks and re-polls answers #status
+   "sleep" even while the thread is awake between them, as CRuby's thread is
+   asleep for the whole blocking call. */
+void sp_sched_wait_span(int on);
 sp_bool   sp_Thread_alive(sp_thread *t); /* #alive? */
 sp_bool   sp_Thread_set_report_default(sp_bool v);  /* Thread.report_on_exception= */
 sp_bool   sp_Thread_get_report_default(void);        /* Thread.report_on_exception */

@@ -1232,3 +1232,19 @@ sp_RbVal sp_json_parse_limit(const char *s, sp_int max_nesting) {
 }
 
 sp_RbVal sp_json_parse(const char *s) { return sp_json_parse_limit(s, SP_JSON_MAX_NESTING); }
+
+/* JSON::Parser#parse (json.rb): the options read in Ruby, passed down as the
+   flags the C parser acts on by itself. Everything that calls the program's
+   code (on_load, object_class, array_class, create_additions) stays in Ruby,
+   which walks this answer afterwards. */
+#define SP_JSON_PF_DUPLICATES 1
+#define SP_JSON_PF_NAN        2
+#define SP_JSON_PF_TRAILING   4
+#define SP_JSON_PF_CONTROL    8
+#define SP_JSON_PF_SYMBOLIZE 16
+sp_RbVal sp_json_parse_flags(const char *s, sp_int max_nesting, sp_int flags) {
+  sp_RbVal v = sp_json_parse_with(s, max_nesting, (flags & SP_JSON_PF_DUPLICATES) != 0, (flags & SP_JSON_PF_NAN) != 0,
+                                  (flags & SP_JSON_PF_TRAILING) != 0, (flags & SP_JSON_PF_CONTROL) != 0);
+  if ((flags & SP_JSON_PF_SYMBOLIZE) && sp_json_symbolize_fn) v = sp_json_symbolize_fn(v);
+  return v;
+}

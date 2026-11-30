@@ -1,29 +1,10 @@
-# spinel: not-cruby -- Result-changing unsupported options raise by name; callback and custom-class support is separate.
+# spinel: not-cruby -- decimal_class other than Float is not supported yet and raises by name.
 require "json"
-require "ostruct"
 
-[{array_class: Object}, {decimal_class: Object}, {object_class: Object}, {create_additions: true}].each do |options|
-  begin
-    JSON.parse('[{"x":1.5}]', **options)
-  rescue ArgumentError => error
-    puts error.message
-  end
-end
-[nil, false, ->(value) { value }].each do |callback|
-  begin
-    JSON.parse('[{"x":1}]', on_load: callback)
-  rescue ArgumentError => error
-    puts error.message
-  end
-end
-options = {object_class: OpenStruct}
 begin
-  JSON.parse('{}', **options)
+  JSON.parse('[1.5]', decimal_class: Object)
 rescue ArgumentError => error
   puts error.message
 end
-p JSON.parse('[{"x":1}]')
-p JSON.parse('{"x":1}', object_class: Hash)
-p JSON.parse('{"x":1}', object_class: nil)
-p JSON.parse('{"x":1}', object_class: false)
-p JSON.parse('{"x":1}', object_class: OpenStruct).x
+p JSON.parse('[1.5]', decimal_class: Float)
+p JSON.parse('[1.5]', decimal_class: nil)

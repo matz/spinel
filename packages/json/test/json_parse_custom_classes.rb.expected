@@ -1,0 +1,12 @@
+Bag(a=1, b=Bag(c=2))
+List(1, List(2, 3))
+Bag(l=List(1, Bag(k=true)))
+{"x" => 1}
+[1]
+Point 3 4
+[3, 11]
+{"json_class" => "Point", "x" => 3, "y" => 4}
+{"json_class" => "NotCreatable", "v" => 1}
+{"json_class" => "Point", "x" => 3}
+can't get const NoSuchClass: uninitialized constant NoSuchClass
+options :symbolize_names and :create_additions cannot be  used in conjunction

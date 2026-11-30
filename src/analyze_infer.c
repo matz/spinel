@@ -2815,6 +2815,45 @@ static TyKind an_user_read_ty(Compiler *c, int id, const char *name, int argc) {
   TyKind r = TY_UNKNOWN; int found = 0;
   int live = an_poly_name_live(c, name);
   int recv = nt_ref(c->nt, id, "receiver");
+  int nr = -1;
+  const int *resp = comp_name_responders_nodep(c, name, 0, &nr);
+  if (nr >= 0) {
+    if (c->n_native_methods > 0) {
+      int has_nat = 0;
+      for (int i = 0; i < c->n_native_methods; i++)
+        if (c->native_methods[i].kind == 0 && c->native_methods[i].name && sp_streq(c->native_methods[i].name, name))
+          { has_nat = 1; break; }
+      if (has_nat) {
+        for (int k = 0; k < c->nclasses; k++) {
+          if (!c->classes[k].is_native_class || cls_fact_excludes(c, recv, k)) continue;
+          if (comp_native_binding_class(c, k, name) >= 0) {
+            int nmk = comp_native_method_find(c, k, name, argc, 0);
+            if (nmk >= 0 && native_takes(&c->native_methods[nmk], argc)) {
+              TyKind nr2 = sp_streq(c->native_methods[nmk].ret, "self")
+                            ? ty_object(k) : native_spec_to_ty(c->native_methods[nmk].ret);
+              r = found ? ty_unify(r, nr2) : nr2; found = 1;
+            }
+          }
+        }
+      }
+    }
+    for (int i = 0; i < nr; i++) {
+      int k = resp[2 * i], mi = resp[2 * i + 1];
+      if (cls_fact_excludes(c, recv, k)) continue;
+      if (c->classes[k].is_native_class && comp_native_binding_class(c, k, name) >= 0) continue;
+      if (live && !an_poly_class_live(c, k)) continue;
+      PolyCand arm = { .cls = k, .mi = mi, .rdcls = -1, .native = 0 };
+      mi = cplan_cand_target(c, id, name, &arm, 0);
+      if (mi >= 0) {
+        IMEMO_DEP_SCOPE(mi);
+        if (c->scopes[mi].ret != TY_UNKNOWN) {
+          r = found ? ty_unify(r, c->scopes[mi].ret) : (TyKind)c->scopes[mi].ret;
+          found = 1;
+        }
+      }
+    }
+    return found ? r : TY_UNKNOWN;
+  }
   for (int k = 0; k < c->nclasses; k++) {
     if (cls_fact_excludes(c, recv, k)) continue;
     /* (a native class the program constructs answers a def the package
@@ -4231,13 +4270,45 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
         int has_def = 0, has_user_def = 0, has_writer = 0;
         char sbase[256];
         int has_base = setter_base_name(name, sbase, sizeof sbase);
-        for (int k = 0; k < c->nclasses && !(has_user_def && has_writer); k++) {
-          if (comp_poly_arm_defines_n(c, k, name, argc)) {
-            has_def = 1;
-            if (!c->classes[k].is_native_class) has_user_def = 1;
+        int any_writer = has_base && comp_name_writer_any(c, sbase);
+        int nm = -1;
+        const int *resp = comp_name_responders_nodep(c, name, 0, &nm);
+        if (nm >= 0) {
+          for (int i = 0; i < nm && !has_user_def; i++) {
+            int k = resp[2 * i];
+            if (comp_poly_arm_defines_n(c, k, name, argc)) {
+              has_def = 1;
+              if (!c->classes[k].is_native_class) has_user_def = 1;
+            }
           }
-          if (has_base && !c->classes[k].is_native_class &&
-              call_attr_target(c, id, k, sbase, CT_ATTR | CT_WRITER, NULL)) has_writer = 1;
+          if (!has_def && c->n_native_methods > 0) {
+            int has_nat = 0;
+            for (int i = 0; i < c->n_native_methods; i++)
+              if (c->native_methods[i].kind == 0 && c->native_methods[i].name && sp_streq(c->native_methods[i].name, name))
+                { has_nat = 1; break; }
+            if (has_nat) {
+              for (int k = 0; k < c->nclasses && !has_user_def; k++) {
+                if (comp_poly_arm_defines_n(c, k, name, argc)) {
+                  has_def = 1;
+                  if (!c->classes[k].is_native_class) has_user_def = 1;
+                }
+              }
+            }
+          }
+          if (any_writer) {
+            for (int k = 0; k < c->nclasses && !has_writer; k++)
+              if (!c->classes[k].is_native_class &&
+                  call_attr_target(c, id, k, sbase, CT_ATTR | CT_WRITER, NULL)) has_writer = 1;
+          }
+        } else {
+          for (int k = 0; k < c->nclasses && !(has_user_def && has_writer); k++) {
+            if (comp_poly_arm_defines_n(c, k, name, argc)) {
+              has_def = 1;
+              if (!c->classes[k].is_native_class) has_user_def = 1;
+            }
+            if (any_writer && !c->classes[k].is_native_class &&
+                call_attr_target(c, id, k, sbase, CT_ATTR | CT_WRITER, NULL)) has_writer = 1;
+          }
         }
         /* A call the send desugar retargeted (`obj.send(:x=, v)`, and a
            public_send dispatch arm) is a plain call, not an assignment

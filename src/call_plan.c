@@ -3437,7 +3437,7 @@ static unsigned ver_mix(unsigned h) {
    stands (elab_stamp): every call asked of every class of a name asks it,
    and the answer is the chain's. The names are its own copies, as in the
    other version tables (Compiler.ver_entries). */
-struct VerChain { struct VerChainSlot { char *name; int rcls, sg, n, def, body, late; } *slot; int cap, used; ElabStamp stamp; };
+struct VerChain { struct VerChainSlot { char *name; unsigned hash; int rcls, sg, n, def, body, late, bh; } *slot; int cap, used; ElabStamp stamp; };
 void ver_chain_free(Compiler *c) {
   if (!c->ver_chain) return;
   for (int i = 0; i < c->ver_chain->cap; i++) free(c->ver_chain->slot[i].name);
@@ -3448,7 +3448,7 @@ void ver_chain_free(Compiler *c) {
 static unsigned ver_chain_hash(const char *name, int rcls, int sg) {
   return ver_mix(sp_strhash(name) + (unsigned)rcls * 0x9E3779B1u + (unsigned)sg * 0x85EBCA6Bu);
 }
-static int ver_chain_count(Compiler *c, int rcls, int sg, const char *name, int *first_def, int *body, int *late) {
+static const struct VerChainSlot *ver_chain_slot(Compiler *c, int rcls, int sg, const char *name) {
   struct VerChain *m = c->ver_chain;
   if (m && !elab_stamp_same(m->stamp, elab_stamp(c))) { ver_chain_free(c); m = NULL; }
   if (!m) {
@@ -3460,31 +3460,46 @@ static int ver_chain_count(Compiler *c, int rcls, int sg, const char *name, int 
     int ocap = m->cap;
     m->cap = ocap ? 2 * ocap : 1024;
     if (!(m->slot = calloc((size_t)m->cap, sizeof *m->slot))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    unsigned mask = (unsigned)(m->cap - 1);
     for (int i = 0; i < ocap; i++) {
       if (!old[i].name) continue;
-      int j = (int)(ver_chain_hash(old[i].name, old[i].rcls, old[i].sg) & (unsigned)(m->cap - 1));
-      while (m->slot[j].name) j = (j + 1) & (m->cap - 1);
+      int j = (int)(old[i].hash & mask);
+      while (m->slot[j].name) j = (j + 1) & (int)mask;
       m->slot[j] = old[i];
     }
     free(old);
   }
-  int j = (int)(ver_chain_hash(name, rcls, sg) & (unsigned)(m->cap - 1));
-  for (; m->slot[j].name; j = (j + 1) & (m->cap - 1))
-    if (m->slot[j].rcls == rcls && m->slot[j].sg == sg && sp_streq(m->slot[j].name, name)) {
-      *first_def = m->slot[j].def;
-      *body = m->slot[j].body;
-      *late = m->slot[j].late;
-      return m->slot[j].n;
-    }
+  unsigned h = ver_chain_hash(name, rcls, sg);
+  unsigned mask = (unsigned)(m->cap - 1);
+  int j = (int)(h & mask);
+  for (; m->slot[j].name; j = (j + 1) & (int)mask)
+    if (m->slot[j].hash == h && m->slot[j].rcls == rcls && m->slot[j].sg == sg &&
+        (m->slot[j].name == name || sp_streq(m->slot[j].name, name)))
+      return &m->slot[j];
   ElabVersion vs[VER_MAX_ARMS];
   int n = elab_chain_versions(c, rcls, sg, name, vs, VER_MAX_ARMS), def = n >= 1 && vs[0].v->kind == LR_DEF, any = 0;
   for (int k = 0; k < n; k++) any |= elab_version_extent(c, &vs[k]) != 0 || elab_version_held_row(vs[k].v, name, sg);
-  m->slot[j] = (struct VerChainSlot){ name_dup(name), rcls, sg, n, def, any, elab_versions_late(c, name, vs, n) };
+  int bh = -1;
+  if (!sg && rcls >= 0 && rcls < c->nclasses && !c->classes[rcls].is_builtin_const && n >= 1) {
+    int hh = -1, ok = 1;
+    for (int i = 0; i < n; i++) {
+      int node = vs[i].v->node, k = node >= 0 && node < c->node_cap ? c->node_cbody[node] : -1;
+      if (k < 0 || (hh >= 0 && k != hh)) { ok = 0; break; }
+      hh = k;
+    }
+    if (ok && hh >= 0 && hh != rcls && c->classes[hh].is_builtin_const && !is_object_base_name(c->classes[hh].name))
+      bh = hh;
+  }
+  m->slot[j] = (struct VerChainSlot){ name_dup(name), h, rcls, sg, n, def, any, elab_versions_late(c, name, vs, n), bh };
   m->used++;
-  *first_def = def;
-  *body = any;
-  *late = m->slot[j].late;
-  return n;
+  return &m->slot[j];
+}
+static int ver_chain_count(Compiler *c, int rcls, int sg, const char *name, int *first_def, int *body, int *late) {
+  const struct VerChainSlot *s = ver_chain_slot(c, rcls, sg, name);
+  *first_def = s->def;
+  *body = s->body;
+  *late = s->late;
+  return s->n;
 }
 /* Does call id run any time after its point: in a block the record
    answers later or an END body (elab_runs_later), or in a block it takes
@@ -4742,16 +4757,8 @@ static int ct_capture_keeps_table(Compiler *c, int id, int cls, int sg, const ch
    builtin's method there too); an entry made for rcls would hand its own
    typed self to them. */
 static int ct_builtin_versions_holder(Compiler *c, int rcls, const char *name) {
-  ElabVersion vs[VER_MAX_ARMS];
   if (rcls < 0 || rcls >= c->nclasses || c->classes[rcls].is_builtin_const) return -1;
-  int nv = elab_chain_versions(c, rcls, 0, name, vs, VER_MAX_ARMS), h = -1;
-  if (nv < 1) return -1;
-  for (int i = 0; i < nv; i++) {
-    int node = vs[i].v->node, k = node >= 0 && node < c->node_cap ? c->node_cbody[node] : -1;
-    if (k < 0 || (h >= 0 && k != h)) return -1;
-    h = k;
-  }
-  return h != rcls && c->classes[h].is_builtin_const && !is_object_base_name(c->classes[h].name) ? h : -1;
+  return ver_chain_slot(c, rcls, 0, name)->bh;
 }
 /* Does a visibility close a version to a call of face? (Not to one that
    enforces none, nor to a variable-like call's, VF_VCALL, which is open

@@ -16666,11 +16666,15 @@ static sp_RbVal sp_enum_walk_step(sp_RbVal v, sp_int i) {
 static sp_RbVal sp_enum_walk_at(sp_RbVal v, sp_int i) {
   return sp_enum_step_item(sp_poly_yields_pair(v), sp_enum_walk_step(v, i));
 }
-/* A block that binds yield arity reads the encoded step from a walker.
+/* A block that binds yield arity reads the encoded Enumerator step.
    Ordinary receivers keep the item accessor chosen by the caller. */
 static inline sp_RbVal sp_poly_yield_step(sp_RbVal a, sp_int i, int pair,
                                          sp_RbVal (*item_at)(sp_RbVal, sp_int)) {
-  if (pair == SP_PAIR_PACKED && sp_enum_is_walker(a)) return sp_enum_walk_step(a, i);
+  if (pair) {
+    if (sp_enum_is_walker(a)) return sp_enum_walk_step(a, i);
+    sp_PolyArray *items = sp_enum_finite_items(a);
+    if (items && i >= 0 && i < items->len) return items->data[i];
+  }
   return item_at(a, i);
 }
 /* Enumerator#find_index(v), and include? by way of it: a run of its own

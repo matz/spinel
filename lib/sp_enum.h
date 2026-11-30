@@ -34,15 +34,16 @@ static inline sp_bool sp_poly_is_empty_step(sp_RbVal v) {
   return v.tag == SP_TAG_NIL && v.cls_id == 1;
 }
 
-/* A Ruby item made from a packed step owns its Array. A singleton re-yield
-   can then forward that ordinary Array with its identity intact. */
-sp_RbVal sp_yield_pack_item(sp_RbVal v);
+/* A Ruby item projected from several yielded values owns its Array.
+   A singleton yield forwards its value with its identity intact. */
+sp_RbVal sp_yield_array_item(sp_RbVal v);
 static inline sp_RbVal sp_yield_one(sp_RbVal v) {
   if (SP_UNLIKELY(sp_poly_is_empty_step(v))) return sp_box_nil();
-  return SP_UNLIKELY(sp_poly_is_pack(v)) ? sp_yield_pack_item(v) : v;
+  return SP_UNLIKELY(sp_poly_is_pack(v)) ? sp_yield_array_item(v) : v;
 }
 static inline sp_RbVal sp_enum_step_item(int pair, sp_RbVal v) {
-  return pair == SP_PAIR_PACKED ? sp_yield_one(v) : v;
+  if (pair == SP_PAIR_PACKED) return sp_yield_one(v);
+  return pair == SP_PAIR_EACH ? sp_yield_array_item(v) : v;
 }
 
 typedef struct {

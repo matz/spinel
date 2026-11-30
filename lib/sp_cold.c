@@ -4231,14 +4231,6 @@ sp_PolyArray *sp_PolyArray_new_pack(void) {
   a->data = a->inl; a->cap = SP_POLYARR_INLINE; a->len = 0;
   return a;
 }
-sp_RbVal sp_yield_pack_item(sp_RbVal v) {
-  SP_GC_ROOT_RBVAL(v);
-  sp_PolyArray *src = (sp_PolyArray *)v.v.p;
-  sp_PolyArray *out = sp_PolyArray_new();
-  SP_GC_ROOT(out);
-  for (sp_int i = 0; i < src->len; i++) sp_PolyArray_push(out, src->data[i]);
-  return sp_box_poly_array(out);
-}
 void sp_Enumerator_scan(void *p) {
   sp_Enumerator *e = (sp_Enumerator *)p;
   if (e->items) sp_gc_mark(e->items);
@@ -4551,7 +4543,7 @@ sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off) {
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
   for (sp_int i = 0; i < n; i++) {
     sp_PolyArray *pair = sp_PolyArray_new(); SP_GC_ROOT(pair);
-    sp_PolyArray_push(pair, src->data[i]);
+    sp_PolyArray_push(pair, sp_enum_step_item(e->yields_pair, src->data[i]));
     sp_PolyArray_push(pair, sp_box_int(off + i));
     sp_PolyArray_push(out, sp_box_poly_array(pair));
   }
@@ -4892,11 +4884,13 @@ sp_PolyArray *sp_Enumerator_take(sp_Enumerator *e, sp_int n) {SP_GC_ROOT(e);
   sp_int lim = e->items ? e->items->len : 0;
   /* an argless cycle repeats its round as far as n reaches */
   if (e->endless && lim > 0) {
-    for (sp_int i = 0; i < n; i++) sp_PolyArray_push(r, e->items->data[i % lim]);
+    for (sp_int i = 0; i < n; i++)
+      sp_PolyArray_push(r, sp_enum_step_item(e->yields_pair, e->items->data[i % lim]));
     return r;
   }
   if (n < lim) lim = n;
-  for (sp_int i = 0; i < lim; i++) sp_PolyArray_push(r, e->items->data[i]);
+  for (sp_int i = 0; i < lim; i++)
+    sp_PolyArray_push(r, sp_enum_step_item(e->yields_pair, e->items->data[i]));
   return r;
 }
 sp_PolyArray *sp_enum_to_a(sp_Enumerator *e, sp_bool steps) {
@@ -4909,7 +4903,9 @@ sp_PolyArray *sp_enum_to_a(sp_Enumerator *e, sp_bool steps) {
     return r;
   }
   e = sp_enum_walk(e);
-  if (e->items) for (sp_int i = 0; i < e->items->len; i++) sp_PolyArray_push(r, e->items->data[i]);
+  int pair = steps ? 0 : e->yields_pair;
+  if (e->items) for (sp_int i = 0; i < e->items->len; i++)
+    sp_PolyArray_push(r, sp_enum_step_item(pair, e->items->data[i]));
   return r;
 }
 sp_PolyArray *sp_Enumerator_to_a(sp_Enumerator *e) {

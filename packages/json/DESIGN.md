@@ -92,12 +92,47 @@ contain.
 
 `JSON.generate(obj, opts)` → `JSON::State.generate(obj, opts)`.
 
-- The option-free fast path is the C generator. When it meets an object
-  with its own `#to_json`, it calls back into the program through the hook
-  the compiler emits (`sp_obj_to_json_fn`).
-- With a `State`, the walk is the gem's Ruby generator. It calls
-  `obj.to_json(state)` for objects that are not plain values, and C does
-  the string escaping and float formatting.
+- **No options: C.** `JSON.generate(obj)`, `JSON.pretty_generate(obj)`,
+  `JSON.dump` and a bare `x.to_json` run the C walk (`sp_json_val`,
+  `sp_json_pretty`). When it meets an object with its own `#to_json`, it
+  calls back into the program through the hook the compiler emits
+  (`sp_obj_to_json_fn`).
+- **Options or a State: Ruby.** `JSON::State#generate` walks the value in
+  Ruby (`State#__emit`):
+  - core values are handled in place;
+  - a program object gets `obj.to_json(self)`, just as json calls it;
+  - anything else is `obj.to_s` as a JSON string.
+
+  C still writes every String (`sp_json_escape`, which does ascii_only,
+  script_safe and the UTF-8 check) and every Float (`sp_json_float_text`).
+  The layout rules (indent, space, space_before, object_nl, array_nl) and
+  the depth check copy json's C generator (`generate_json_object` and
+  `generate_json_array` in `ext/json/ext/generator/generator.c`), not
+  its pure-Ruby generator, which differs in small ways.
+
+### `x.to_json(state)` and the one compiler pass
+
+The idiom a program writes is:
+
+```ruby
+def to_json(*a) = { "x" => @x }.to_json(*a)
+```
+
+The inner call is a core value's `#to_json` given the State. json
+continues the walk from that State's depth, so the nested object comes
+out indented inside a `pretty_generate`. In spinel, a core value's
+`to_json` is a compiler builtin, so the compiler can't route it to a Ruby
+method of the package by itself. One desugar pass does it instead
+(`desugar_json_state_to_json` in `src/analyze_desugar.c`):
+
+```
+x.to_json(arg)     ->   JSON.__to_json(x, arg)        (json required, one argument)
+```
+
+`JSON.__to_json` builds a State from the argument (`State.from_state`) and
+continues the walk. The pass skips `packages/json/json.rb` itself, where
+`obj.to_json(self)` must stay the real call to the program's own method.
+`x.to_json` with no argument is not rewritten and keeps the C path.
 
 ## What is deliberately not supported
 

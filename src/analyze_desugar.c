@@ -274,6 +274,51 @@ int desugar_bare_spawn(Compiler *c) {
   return changed;
 }
 
+/* `x.to_json(state)` (or `x.to_json(*args)`) with json required:
+   JSON.__to_json(x, state), packages/json/json.rb. json defines #to_json on
+   every core class to continue the State's walk from the State's depth, so
+   that a program's own `def to_json(*a) = to_h.to_json(*a)` nests inside a
+   pretty_generate with the right indent. That walk is the package's Ruby
+   (JSON::State#__emit), which calls a program object's own #to_json as json
+   does; the package's file is left alone, where `obj.to_json(self)` is that
+   call. A call with no argument keeps the C path (json_to_json_is_builtin). */
+int desugar_json_state_to_json(Compiler *c) {
+  if (!sp_feature_required("json")) return 0;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  static const char *const calls_of[] = { "to_json", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, nt->count, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || id >= c->node_cap) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !sp_streq(nm, "to_json")) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode || nt_ref(nt, id, "block") >= 0) continue;
+    int an = 0, args = nt_ref(nt, id, "arguments");
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    if (an != 1) continue;
+    const char *path = nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0));
+    size_t pl = path ? strlen(path) : 0;
+    if (pl >= 12 && sp_streq(path + pl - 12, "json/json.rb")) continue;
+    int cr = nt_new_node(nt, "ConstantReadNode");
+    int nargs = nt_new_node(nt, "ArgumentsNode");
+    if (cr < 0 || nargs < 0) continue;
+    nt_node_set_str(nt, cr, "name", "JSON");
+    int na[2] = { recv, av[0] };
+    nt_node_set_arr(nt, nargs, "arguments", na, 2);
+    comp_grow_node_arrays(c);
+    c->nscope[cr] = c->nscope[id];
+    c->nscope[nargs] = c->nscope[id];
+    nt_node_set_ref(nt, id, "receiver", cr);
+    nt_node_set_ref(nt, id, "arguments", nargs);
+    nt_node_set_str(nt, id, "name", "__to_json");
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
+
 /* A bare `new(...)` in a class body (`MAP = { 0 => new(0) }`, `ONE = new(1)`)
    is a call on the class itself, which is the implicit self there. Nothing
    resolved it: the constant it initialised typed unknown and was dropped,

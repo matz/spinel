@@ -14587,13 +14587,28 @@ static int obj_to_json_method(Compiler *c, int cid, int *defc) {
     if (cplan_method_vis(c, -1, cid, "to_json", 0, NULL) != SP_VIS_PUBLIC) return -1;
   }
   if (!scope_has_callable_symbol(c, mi)) return -1;
-  if (m->nparams > 1 || (m->nparams == 1 && m->rest_idx != 0)) return -1;
+  if (m->nparams > 1) return -1;
   if (m->nparams == 1) {
     LocalVar *lv = scope_local(m, m->pnames[0]);
-    if (!lv || lv->type != TY_POLY_ARRAY) return -1;
+    if (!lv) return -1;
+    /* `def to_json(*a)`: an empty rest array. One plain parameter (a
+       `def to_json(...)` forwarder, or `def to_json(state = nil)`) is the
+       State json's generate passes; the option-free C walk passes nil
+       (obj_to_json_arg), as a call with no State would. */
+    if (m->rest_idx == 0 ? lv->type != TY_POLY_ARRAY : m->rest_idx >= 0) return -1;
   }
   if (defc) *defc = dc;
   return mi;
+}
+/* The argument the dispatch below passes a one-parameter #to_json: an empty
+   rest array, or nil of the parameter's type. */
+static const char *obj_to_json_arg(Compiler *c, int mi) {
+  Scope *m = &c->scopes[mi];
+  if (m->rest_idx == 0) return ", sp_PolyArray_new()";
+  LocalVar *lv = scope_local(m, m->pnames[0]);
+  static char buf[128];
+  snprintf(buf, sizeof buf, ", %s", default_value_from_compiler(c, lv ? lv->type : TY_POLY));
+  return buf;
 }
 
 /* A reopened Rational or Complex is the guard form (mo_guard_class): its
@@ -14680,7 +14695,7 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
       if (pass == 0 && novalue) buf_puts(b, "{ ");
       buf_printf(b, "%s%s(%s%s)", novalue ? "" : "return sp_strbuf_read(",
                  mc_method(c, &c->scopes[mi]), self,
-                 c->scopes[mi].nparams == 1 ? ", sp_PolyArray_new()" : "");
+                 c->scopes[mi].nparams == 1 ? obj_to_json_arg(c, mi) : "");
       buf_puts(b, novalue ? (pass == 0 ? "; return NULL; }\n" : "; return NULL;\n") : ");\n");
     }
   }

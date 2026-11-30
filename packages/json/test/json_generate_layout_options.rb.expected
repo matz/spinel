@@ -1,0 +1,30 @@
+indent: [	1]
+space: {"a": 1}
+space_before: {"a" :1}
+object_nl: {
+"a":1
+}
+array_nl: [
+1
+]
+strict: [1]
+as_json: [1]
+depth: [1]
+allow_duplicate_key: {"a":1}
+allow_duplicate_key nil: {"a":1}
+pretty indent: [
+	1
+]
+pretty no indent: [
+1
+]
+pretty space_before: {
+  "a" : 1
+}
+to_json indent: [  1]
+generate defaults: {"a":[1]}
+pretty defaults: {
+  "a": [
+    1
+  ]
+}

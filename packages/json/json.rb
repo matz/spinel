@@ -13,10 +13,12 @@ module JSON
   native_lib "json"
   native_obj "packages/json/sp_json.o"   # carried C, linked only when required
   native_obj_reflect                     # gates the generated #to_json bridge (sp_obj_to_json_fn)
-  native_func :generate, [:any], :string, "sp_json_val"
+  native_func :__generate, [:any], :string, "sp_json_val"
+  native_func :__escape, [:string, :int], :string, "sp_json_escape"
+  native_func :__float, [:float, :int], :string, "sp_json_float_text"
   native_func :__dump,   [:any, :int], :string, "sp_json_dump"
   native_func :__parse,  [:string, :int, :int], :any, "sp_json_parse_flags"
-  native_func :pretty_generate, [:any], :string, "sp_json_pretty"
+  native_func :__pretty_generate, [:any], :string, "sp_json_pretty"
 
   # JSON.dump(obj[, io][, limit]), as CRuby's: an Integer second argument is
   # the nesting limit (past it, ArgumentError "exceed depth limit"), an IO
@@ -238,4 +240,326 @@ module JSON
   def self.create_id
     "json_class"
   end
+
+  # ---- generating ----------------------------------------------------
+  # See DESIGN.md. With no options the C walk does the whole document; a
+  # State (or options, which make one) walks it here, calling #to_json(state)
+  # on the program's objects as json's generator does, with C writing the
+  # Strings and Floats.
+
+  def self.generate(obj, opts = nil)
+    return __generate(obj) if opts.nil?
+    State.generate(obj, opts, nil)
+  end
+
+  def self.fast_generate(obj, opts = nil)
+    generate(obj, opts)
+  end
+
+  PRETTY_OPTIONS = { indent: "  ", space: " ", object_nl: "\n", array_nl: "\n" }.freeze # :nodoc:
+
+  def self.pretty_generate(obj, opts = nil)
+    return __pretty_generate(obj) if opts.nil?
+    state = State.new(PRETTY_OPTIONS)
+    state.configure(opts)
+    state.generate(obj, nil)
+  end
+
+  # `x.to_json(state)` anywhere outside this file comes here (the compiler's
+  # desugar_json_state_to_json): a core value's #to_json(state) is the State's
+  # walk from the State's depth, as json's Hash#to_json(state) is.
+  def self.__to_json(obj, state = nil)
+    # a program object's own #to_json takes the argument as it was given
+    unless obj.instance_of?(Hash) || obj.instance_of?(Array) || obj.instance_of?(String) || obj.is_a?(Integer) ||
+           obj.is_a?(Float) || obj.nil? || obj == true || obj == false || obj.is_a?(Symbol)
+      return obj.to_json(state).to_s if obj.respond_to?(:to_json)
+    end
+    st = State.from_state(state)
+    out = +""
+    st.__emit(obj, out)
+    out
+  end
+
+  class State
+    def self.generate(obj, opts = nil, io = nil)
+      new(opts).generate(obj, io)
+    end
+
+    def self.from_state(opts)
+      return opts if opts.is_a?(State)
+      return new(opts.to_hash) if opts.respond_to?(:to_hash)
+      return new(opts.to_h) if opts.respond_to?(:to_h)
+      new
+    end
+
+    attr_accessor :indent, :space, :space_before, :object_nl, :array_nl, :as_json,
+                  :max_nesting, :script_safe, :strict, :depth
+    attr_reader :buffer_initial_length
+
+    def initialize(opts = nil)
+      @indent = ""
+      @space = ""
+      @space_before = ""
+      @object_nl = ""
+      @array_nl = ""
+      @allow_nan = false
+      @ascii_only = false
+      @as_json = nil
+      @depth = 0
+      @buffer_initial_length = 1024
+      @script_safe = false
+      @strict = false
+      @max_nesting = 100
+      @allow_duplicate_key = nil
+      configure(opts) if opts
+    end
+
+    def buffer_initial_length=(length)
+      @buffer_initial_length = length if length > 0
+    end
+
+    def allow_nan? = @allow_nan
+    def ascii_only? = @ascii_only
+    def script_safe? = @script_safe
+    alias escape_slash? script_safe?
+    def strict? = @strict
+    def check_circular? = @max_nesting != 0
+    def allow_duplicate_key? = @allow_duplicate_key # :nodoc:
+
+    def escape_slash = @script_safe
+    def escape_slash=(v)
+      @script_safe = v ? true : false
+    end
+
+    def allow_nan=(v)
+      @allow_nan = v ? true : false
+    end
+
+    def ascii_only=(v)
+      @ascii_only = v ? true : false
+    end
+
+    def configure(opts)
+      unless opts.is_a?(Hash)
+        if opts.respond_to?(:to_hash)
+          opts = opts.to_hash
+        elsif opts.respond_to?(:to_h)
+          opts = opts.to_h
+        else
+          raise TypeError, "wrong argument type #{opts.class} (expected Hash)"
+        end
+      end
+      @indent = __layout(opts[:indent]) if opts.key?(:indent)
+      @space = __layout(opts[:space]) if opts.key?(:space)
+      @space_before = __layout(opts[:space_before]) if opts.key?(:space_before)
+      @object_nl = __layout(opts[:object_nl]) if opts.key?(:object_nl)
+      @array_nl = __layout(opts[:array_nl]) if opts.key?(:array_nl)
+      @allow_nan = opts[:allow_nan] ? true : false if opts.key?(:allow_nan)
+      @ascii_only = opts[:ascii_only] ? true : false if opts.key?(:ascii_only)
+      aj = opts[:as_json]
+      @as_json = aj ? aj.to_proc : nil if opts.key?(:as_json)
+      d = opts[:depth]
+      @depth = d ? d.to_int : 0 if opts.key?(:depth)
+      bl = opts[:buffer_initial_length]
+      @buffer_initial_length = bl if bl.is_a?(Integer) && bl > 0
+      if opts.key?(:script_safe)
+        @script_safe = opts[:script_safe] ? true : false
+      elsif opts.key?(:escape_slash)
+        @script_safe = opts[:escape_slash] ? true : false
+      end
+      if opts.key?(:allow_duplicate_key)
+        @allow_duplicate_key = opts[:allow_duplicate_key] ? true : false
+      end
+      @strict = opts[:strict] ? true : false if opts.key?(:strict)
+      if opts.key?(:max_nesting)
+        mn = opts[:max_nesting]
+        @max_nesting = mn ? mn.to_int : 0
+      end
+      self
+    end
+    alias merge configure
+
+    def to_h
+      h = {
+        indent: @indent, space: @space, space_before: @space_before,
+        object_nl: @object_nl, array_nl: @array_nl, as_json: @as_json || false,
+        allow_nan: @allow_nan, ascii_only: @ascii_only, max_nesting: @max_nesting,
+        script_safe: @script_safe, strict: @strict, depth: @depth,
+        buffer_initial_length: @buffer_initial_length
+      }
+      h[:allow_duplicate_key] = @allow_duplicate_key unless @allow_duplicate_key.nil?
+      h
+    end
+    alias to_hash to_h
+
+    def [](name)
+      to_h[name.to_sym]
+    end
+
+    def generate(obj, io = nil)
+      depth = @depth
+      out = +""
+      begin
+        __emit(obj, out)
+      ensure
+        @depth = depth
+      end
+      return out if io.nil?
+      io.write(out)
+      io
+    end
+
+    # The walk: one value appended to `out`, from the State's depth. Public
+    # for JSON.__to_json; not part of the API.
+    def __emit(obj, out) # :nodoc:
+      if obj.is_a?(Hash)
+        __hash(obj, out)
+      elsif obj.is_a?(Array)
+        __array(obj, out)
+      elsif obj.is_a?(String)
+        out << JSON.__escape(obj, __esc)
+      elsif obj.is_a?(Integer)
+        out << obj.to_s
+      elsif obj.is_a?(Float)
+        out << JSON.__float(obj, @allow_nan ? 1 : 0)
+      elsif obj.nil?
+        out << "null"
+      elsif obj == true
+        out << "true"
+      elsif obj == false
+        out << "false"
+      elsif obj.is_a?(Symbol)
+        out << JSON.__escape(obj.to_s, __esc)
+      else
+        __object(obj, out)
+      end
+      out
+    end
+
+    private
+
+    def __layout(v)
+      return "" if v.nil? || v == false
+      raise TypeError, "wrong argument type #{v.class} (expected String)" unless v.is_a?(String)
+      v
+    end
+
+    def __esc
+      (@ascii_only ? 1 : 0) | (@script_safe ? 2 : 0)
+    end
+
+    def __object(obj, out)
+      if @strict
+        aj = @as_json
+        raise ::JSON::GeneratorError, "#{obj.class} not allowed in JSON" unless aj
+        v = aj.call(obj, false)
+        unless v.is_a?(Hash) || v.is_a?(Array) || v.is_a?(String) || v.is_a?(Integer) ||
+               v.is_a?(Float) || v.nil? || v == true || v == false || v.is_a?(Symbol)
+          raise ::JSON::GeneratorError, "#{v.class} returned by #{aj} not allowed in JSON"
+        end
+        __emit(v, out)
+      elsif obj.respond_to?(:to_json)
+        depth = @depth
+        out << obj.to_json(self)
+        @depth = depth
+      else
+        out << JSON.__escape(obj.to_s, __esc)
+      end
+    end
+
+    # Layout as json's C generator writes it (generate_json_object): each
+    # pair after object_nl and the indent; the closing brace on its own line
+    # only when object_nl is set.
+    def __hash(h, out)
+      depth = __enter
+      if h.empty?
+        @depth = depth - 1
+        out << "{}"
+        return
+      end
+      onl = @object_nl
+      ind = @indent
+      out << "{"
+      first = true
+      h.each do |k, v|
+        out << "," unless first
+        first = false
+        out << onl unless onl.empty?
+        out << ind * depth unless ind.empty?
+        __key(k, out)
+        out << @space_before << ":" << @space
+        __emit(v, out)
+        @depth = depth
+      end
+      @depth = depth - 1
+      unless onl.empty?
+        out << onl
+        out << ind * (depth - 1) unless ind.empty?
+      end
+      out << "}"
+    end
+
+    # depth + 1, checked against max_nesting as json's increase_depth does
+    def __enter
+      depth = @depth + 1
+      mn = @max_nesting
+      if mn != 0 && depth > mn
+        raise ::JSON::NestingError, "nesting of #{depth - 1} is too deep. Did you try to serialize objects with circular references?"
+      end
+      @depth = depth
+      depth
+    end
+
+    def __key(k, out)
+      if k.is_a?(String)
+        out << JSON.__escape(k, __esc)
+      elsif k.is_a?(Symbol)
+        out << JSON.__escape(k.to_s, __esc)
+      else
+        if @strict
+          raise ::JSON::GeneratorError, "#{k.class} not allowed as object key in JSON" unless @as_json
+          k = @as_json.call(k, true)
+          raise ::JSON::GeneratorError, "#{k.class} not allowed as object key in JSON" unless k.is_a?(String) || k.is_a?(Symbol)
+        end
+        ks = k.to_s
+        unless ks.is_a?(String)
+          raise TypeError, "#{k.class}#to_s returns an instance of #{ks.class}, expected a String"
+        end
+        out << JSON.__escape(ks, __esc)
+      end
+    end
+
+    # generate_json_array: every element indented when indent is set, the
+    # closing bracket on its own line only when array_nl is.
+    def __array(a, out)
+      depth = __enter
+      if a.empty?
+        @depth = depth - 1
+        out << "[]"
+        return
+      end
+      anl = @array_nl
+      ind = @indent
+      out << "["
+      out << anl unless anl.empty?
+      first = true
+      a.each do |v|
+        unless first
+          out << ","
+          out << anl unless anl.empty?
+        end
+        first = false
+        out << ind * depth unless ind.empty?
+        __emit(v, out)
+        @depth = depth
+      end
+      @depth = depth - 1
+      unless anl.empty?
+        out << anl
+        out << ind * (depth - 1) unless ind.empty?
+      end
+      out << "]"
+    end
+  end
 end
+

@@ -1248,3 +1248,19 @@ sp_RbVal sp_json_parse_flags(const char *s, sp_int max_nesting, sp_int flags) {
   if ((flags & SP_JSON_PF_SYMBOLIZE) && sp_json_symbolize_fn) v = sp_json_symbolize_fn(v);
   return v;
 }
+
+/* JSON::State's Ruby walk (json.rb) hands its leaves here: a String as a
+   JSON string, under the State's ascii_only / script_safe (JB_ESC_* bits),
+   checked as UTF-8 as the C walk checks it; a Float as json writes it, or
+   NaN / Infinity only with allow_nan. */
+const char *sp_json_escape(const char *s, sp_int esc) {
+  SP_GC_ROOT_STR(s);
+  char stk[JB_STACK_N]; jbuf b; JB_ON_STACK(b, stk);
+  b.esc = (int)esc;
+  jb_rstr(&b, s ? s : "");
+  return jb_finish(&b);
+}
+const char *sp_json_float_text(double d, sp_int allow_nan) {
+  return sp_json_scalar_o(sp_box_float(d), allow_nan != 0);
+}
+

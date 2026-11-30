@@ -20777,13 +20777,13 @@ static int value_block_lit_is(const NodeTable *nt, int n, const char *name) {
   const char *v = k == NK_SymbolNode ? nt_str(nt, n, "value") : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
   return v ? sp_streq(v, name) : 1;  /* a name only the run time knows may be it */
 }
-static int value_block_name_free(Compiler *c, const char *name) {
+static int value_block_name_free(Compiler *c, const char *name, unsigned how) {
   NodeTable *nt = (NodeTable *)c->nt;
   static const char *const binders[] = { "define_method", "define_singleton_method", "alias_method", "attr",
                                          "attr_reader", "attr_accessor", "attr_writer", "new", "define", NULL };
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");
-    if (dn && !nt_int(nt, d, "node_bi", 0) && (sp_streq(dn, name) || sp_streq(dn, "method_missing"))) return 0;
+    if (dn && !nt_int(nt, d, "node_bi", 0) && ((!(how & NB_NO_DEFS) && sp_streq(dn, name)) || ((how & NB_MM) && is_method_missing_method(dn)))) return 0;
   }
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, a)
     if (!nt_int(nt, a, "node_bi", 0) && value_block_lit_is(nt, nt_ref(nt, a, "new_name"), name)) return 0;
@@ -20810,7 +20810,8 @@ static int value_block_name_free(Compiler *c, const char *name) {
   }
   return !comp_name_reader_any(c, name);
 }
-int an_name_binder_free(Compiler *c, const char *name) { return value_block_name_free(c, name); }
+int an_name_binder_free(Compiler *c, const char *name) { return value_block_name_free(c, name, NB_MM); }
+int an_name_maker_free(Compiler *c, const char *name, unsigned how) { return value_block_name_free(c, name, how); }
 int desugar_value_form_drop_block(Compiler *c) {
   static const char *const names[] = { "count", "any?", "all?", "none?", "one?", NULL };
   NodeTable *nt = (NodeTable *)c->nt;
@@ -20843,7 +20844,7 @@ int desugar_value_form_drop_block(Compiler *c) {
     int w = 0;
     while (names[w] && !sp_streq(names[w], nm)) w++;
     if (!names[w]) continue;
-    if (nok[w] < 0) nok[w] = value_block_name_free(c, nm);
+    if (nok[w] < 0) nok[w] = value_block_name_free(c, nm, NB_MM);
     if (!nok[w]) continue;
     /* an Enumerator's any?(v) and its siblings have no value-form emitter:
        the call keeps its block, and the path it took before */

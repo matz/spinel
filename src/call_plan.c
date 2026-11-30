@@ -5476,8 +5476,9 @@ static void list_asks(Compiler *c, int id, void (*fn)(Compiler *, int, const cha
    class whose class object it may ask of (flags CT_CMETHOD), whose arm
    reads the cells there (cplan_class_value_presence, cplan_presence_asks); a
    list of a class's own instance methods on a constant (list_cells_shape
-   2), of that class, for each name it may list */
-typedef struct { int id, cside; CtClassFn fn; void *arg; } PresAsk;
+   2), of that class, for each name it may list. A respond_to?'s (rtm) asks no class whose instances a
+   respond_to_missing? may answer for, as its read reads no cells there (cplan_presence_cells) */
+typedef struct { int id, cside; CtClassFn fn; void *arg; int rtm; } PresAsk;
 typedef struct { Compiler *c; int id, cls; CtClassFn fn; void *arg; } PresListAsk;
 static void pres_list_one(void *ud, const char *name, int vis) {
   const PresListAsk *a = ud;
@@ -5488,7 +5489,7 @@ static void pres_ask_one(Compiler *c, int id, const char *nm, int k, unsigned fl
   const PresAsk *a = arg;
   (void)id;
   if (k < 0 || (flags & CT_TOP)) return;
-  if (!(flags & CT_CMETHOD)) a->fn(c, a->id, nm, k, 0, a->arg);
+  if (!(flags & CT_CMETHOD)) { if (!a->rtm || !respond_to_missing_answers(c, a->id, k)) a->fn(c, a->id, nm, k, 0, a->arg); }
   else if (a->cside && cplan_presence_asks(c, a->id, k, nm)) a->fn(c, a->id, nm, k, CT_CMETHOD, a->arg);
 }
 /* Does list id, of a class's own instance methods on a constant (list_cells_shape 2), read the version cells of
@@ -5608,7 +5609,7 @@ static void reader_name_classes(Compiler *c, int id, const char *qm, CtClassFn f
   const NodeTable *nt = c->nt;
   int r = nt_ref(nt, id, "receiver");
   ChainFilter f = { fn, arg };
-  PresAsk a = { id, 0, reader_name_filter, &f };
+  PresAsk a = { id, 0, reader_name_filter, &f, is_respond_to_name(nt_str(nt, id, "name")) };
   if (!is_instance_method_list(nt_str(nt, id, "name"))) ct_version_instance_classes(c, id, qm, pres_ask_one, &a);
   else if (!class_receiver_instances(c, id, r, qm, reader_name_filter, &f) && (r < 0 || nt_kind(nt, r) == NK_SelfNode)) {
     const Scope *cm;
@@ -5689,10 +5690,10 @@ static void presence_asks(Compiler *c, int id, CtClassFn fn, void *arg) {
     if (list_own_reads_cells(c, id, la.cls)) cplan_list_candidates(c, la.cls, CT_OWN, pres_list_one, &la);
     return;
   }
-  /* a chain's list, or a respond_to? of a name only the run knows (not in a program whose respond_to? asks only the
-     methods, respond_to_missing_defined: a list is not answered by them), asks the cells of each name the record
-     holds versions of, as a literal respond_to? of it would */
-  if (list_chain_shape(nt, id) || list_own_object_shape(nt, id) || (respond_to_runtime_name(c, id) && !respond_to_missing_defined(c))) {
+  /* a chain's list, or a respond_to? of a name only the run knows (of the classes no respond_to_missing? answers
+     for, pres_ask_one: a list is not answered by them), asks the cells of each name the record holds versions of,
+     as a literal respond_to? of it would */
+  if (list_chain_shape(nt, id) || list_own_object_shape(nt, id) || respond_to_runtime_name(c, id)) {
     if (self_list_reader(c, id, fn, arg)) return;
     for (int i = 0; elab_version_name(c, i); i++) {
       const char *nm = elab_version_name(c, i);
@@ -5701,11 +5702,11 @@ static void presence_asks(Compiler *c, int id, CtClassFn fn, void *arg) {
     return;
   }
   const char *qm = is_method_presence_name_query(rn) ? method_sym_arg(c, id) : NULL;
-  if (!qm || !ct_version_named(c, qm) || respond_to_missing_defined(c)) return;
+  if (!qm || !ct_version_named(c, qm)) return;
   int r = nt_ref(nt, id, "receiver");
-  PresAsk a = { id, is_respond_to_name(rn), fn, arg };
+  PresAsk a = { id, is_respond_to_name(rn), fn, arg, 1 };
   if (is_respond_to_name(rn)) ct_version_classes(c, id, qm, pres_ask_one, &a);
-  else if (is_method_defined_query(rn) && r >= 0) class_receiver_instances(c, id, r, qm, fn, arg);
+  else if (is_method_defined_query(rn) && r >= 0 && !respond_to_missing_defined(c)) class_receiver_instances(c, id, r, qm, fn, arg);
 }
 /* ...each such reader's of the program (written: in a scope the C writes, ver_scope_written) */
 static int ver_scope_written(const Scope *s);
@@ -5886,7 +5887,7 @@ static int presence_module_cells(Compiler *c, int id, int cls, const char *name,
 }
 /* See call_plan.h. */
 int cplan_presence_cells(Compiler *c, int id, int cls, unsigned side, const char *name, int mask, CplanCells *out) {
-  return !respond_to_missing_defined(c) && presence_cells_at(c, id, cls, side, name, mask, out);
+  return !respond_to_missing_answers(c, id, cls) && presence_cells_at(c, id, cls, side, name, mask, out);
 }
 /* See call_plan.h. */
 int cplan_list_cells(Compiler *c, int id, int cls, unsigned side, const char *name, int mask, CplanCells *out) {
@@ -6122,10 +6123,12 @@ int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {
   NodeKind lk = ac == 2 ? nt_kind(nt, av[1]) : NK_TrueNode;
   /* (a literal name, a literal second argument: include_all, or method_defined?'s inherit) */
   const char *qm = dm ? nt_str(nt, v, "name") : ac == 1 || ac == 2 ? vis_arg_name(nt, av[0]) : NULL;
-  if (!rn || !qm || (lk != NK_TrueNode && lk != NK_FalseNode) || (!is_respond_to_name(rn) && !mask) ||
-      respond_to_missing_defined(c)) return 0;
+  if (!rn || !qm || (lk != NK_TrueNode && lk != NK_FalseNode) || (!is_respond_to_name(rn) && !mask)) return 0;
   int list = 0, cid = -1;
   unsigned side = dm ? CT_REACH : presence_reader_side(nt, id, &mask, &list);
+  /* (a respond_to_missing? answers no class value's method_defined? kin, nor the instances of a class it is not
+     on: respond_to_missing_reaches, which cplan_presence_cells asks of each) */
+  if ((list || !is_respond_to_name(rn)) && respond_to_missing_defined(c)) return 0;
   if (dm) mask = 7;
   int flag = mask == 7;
   CplanCells cs;
@@ -7376,7 +7379,7 @@ PresenceKind cplan_presence(Compiler *c, int id, int cls, unsigned side, const c
   if (pr_in_untyped_block(c, id)) return PR_TABLE;
   int e = call_target(c, id, cls, name, side | CT_REACH, &ml);
   /* (an instance's entry the call takes there: its cells tell, cplan_presence_cells) */
-  if (ml.kind == ML_ENTRY && !(side & (CT_CMETHOD | CT_TOP)) && !respond_to_missing_defined(c)) return PR_CELLS;
+  if (ml.kind == ML_ENTRY && !(side & (CT_CMETHOD | CT_TOP)) && !respond_to_missing_answers(c, id, cls)) return PR_CELLS;
   /* (and a module's own, whose chain's cells a guard writes: pres_module_cells) */
   if (!(side & (CT_CMETHOD | CT_TOP)) && pres_module_cells(c, id, e, &ml, cls, name) && ver_history_vis_guard(c, cls, name) >= 0) return PR_CELLS;
   if (ml.kind == ML_TABLE || ml.kind == ML_ENTRY) return PR_TABLE;

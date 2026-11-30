@@ -7467,11 +7467,27 @@ int respond_to_missing_defined(Compiler *c) {
   unsigned tgen = comp_table_gen, shape = comp_class_shape_gen();
   if (!c->rtm_memo.ans || c->rtm_memo.count != nt->count || c->rtm_memo.version != nt->version || c->rtm_memo.edits != nt->edits ||
       c->rtm_memo.tgen != tgen || c->rtm_memo.shape != shape || c->rtm_memo.ncls != c->nclasses) {
-    int ans = 1 + !an_name_binder_free(c, RESPOND_TO_MISSING_NAME);
+    int ans = 1 + !an_name_maker_free(c, RESPOND_TO_MISSING_NAME, 0);
     c->rtm_memo.ans = ans; c->rtm_memo.count = nt->count; c->rtm_memo.ncls = c->nclasses; c->rtm_memo.version = nt->version;
     c->rtm_memo.tgen = tgen; c->rtm_memo.shape = shape; c->rtm_memo.edits = nt->edits;
   }
   return c->rtm_memo.ans == 2;
+}
+/* See analyze_internal.h. */
+int respond_to_missing_reaches(Compiler *c, int cls) {
+  if (!respond_to_missing_defined(c)) return 0;
+  if (cls < 0 || cls >= c->nclasses || !an_name_maker_free(c, RESPOND_TO_MISSING_NAME, NB_NO_DEFS)) return 1;
+  for (int s = an_scopes_named_first(c, RESPOND_TO_MISSING_NAME); s >= 0; s = an_scopes_named_next(c, RESPOND_TO_MISSING_NAME, s)) {
+    const Scope *m = &c->scopes[s];
+    const ClassInfo *k = m->class_id >= 0 ? &c->classes[m->class_id] : NULL;
+    if (!m->is_cmethod && (!k || (k->name && is_object_root(k->name)))) return 1;   /* (a top-level def is Object's) */
+  }
+  return comp_name_responder(c, cls, RESPOND_TO_MISSING_NAME, 0) >= 0;
+}
+/* See analyze_internal.h. */
+int respond_to_missing_answers(Compiler *c, int id, int cls) {
+  return respond_to_missing_defined(c) && !(id >= 0 && nt_kind(c->nt, id) == NK_CallNode && nt_int(c->nt, id, "rtm_or", 0)) &&
+         respond_to_missing_reaches(c, cls);
 }
 /* Do def's parameters hold `...` (a ForwardingParameterNode as keyword_rest)? */
 int def_takes_forwarding(const NodeTable *nt, int def) {

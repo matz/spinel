@@ -346,6 +346,10 @@ int an_enum_own_find_index(Compiler *c, int id);
 int an_enum_prog_method(Compiler *c, const char *nm);
 /* Can no method of the program take `name`: no def of it or of method_missing, and no alias, define_method, attr_* or Struct / Data member that names it (or names a method only the run time knows)? */
 int an_name_binder_free(Compiler *c, const char *name);
+/* ...as how asks (NB_*): does no def (NB_NO_DEFS: no def counts), alias, define_method, attr_* or Struct / Data
+   member make a method `name`, nor a method_missing def take its calls (NB_MM: a method_missing counts)? */
+enum { NB_MM = 1, NB_NO_DEFS = 2 };
+int an_name_maker_free(Compiler *c, const char *name, unsigned how);
 /* Does no object have a method `name`: no core class has it, and the program can make it nowhere? (analyze.c) */
 int an_name_never_made(Compiler *c, const char *name);
 int an_native_defines_method(Compiler *c, const char *name);
@@ -662,8 +666,16 @@ int list_chain_shape(const NodeTable *nt, int id);
    it reads a chain's) */
 int list_own_object_shape(const NodeTable *nt, int id);
 /* May a respond_to? answer for a name other than by the methods: the program
-   defines respond_to_missing?. The cells answer no respond_to? then. */
+   defines respond_to_missing? (a method_missing is no answer: respond_to?
+   does not ask it). The cells answer no respond_to? then. */
 int respond_to_missing_defined(Compiler *c);
+/* ...of an instance of class cls: a respond_to_missing? its chain holds, or
+   one the tables do not place on a class (one a binder makes, or a top level
+   or root class's def, which every object has); cls < 0: any */
+int respond_to_missing_reaches(Compiler *c, int cls);
+/* ...answer respond_to? call id for an instance of cls: not the methods half
+   the split keeps (rtm_or, desugar_respond_to_missing), and one reaches cls */
+int respond_to_missing_answers(Compiler *c, int id, int cls);
 int exc_has_nonstring_msg_override(Compiler *c);                 /* codegen_util.c */
 int interp_is_literal_fold(const NodeTable *nt, int id);         /* codegen_expr.c */
 int is_fresh_array(Compiler *c, int v);                          /* analyze_pass.c */

@@ -1790,6 +1790,18 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
                    sp_streq(name, "instance_of?") ? "sp_io_instance_of" : "sp_io_is_a", r, icn);
         free(rb.p); return 1;
       }
+      /* ...or a Class value the call forwards (`f.is_a?(klass)` through a
+         bound Method's `*a`), by the name it carries; a value that is no
+         Class or Module is CRuby's TypeError */
+      TyKind kt = repr_of(c, argv[0]).as_ty;
+      if (kt == TY_CLASS || kt == TY_POLY) {
+        buf_printf(b, "%s(%s, sp_class_to_s(sp_isa_class_arg(",
+                   sp_streq(name, "instance_of?") ? "sp_io_instance_of" : "sp_io_is_a", r);
+        if (kt == TY_CLASS) buf_puts(b, "sp_box_class(");
+        emit_expr(c, argv[0], b);
+        buf_puts(b, kt == TY_CLASS ? "))))" : ")))");
+        free(rb.p); return 1;
+      }
     }
     if ((sp_streq(name, "wait_readable") || sp_streq(name, "wait_writable") ||
          sp_streq(name, "wait_priority") || sp_streq(name, "wait")) && argc <= 2) {

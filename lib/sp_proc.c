@@ -423,6 +423,6 @@ void *sp_proc_bound_method(sp_Proc *p) { return p && p->fn == (void *)sp_method_
 void sp_BoundMethod_scan(void *p) {
   sp_BoundMethod *m = (sp_BoundMethod *)p;
   if (!m->self) return;
-  if (m->self_kind == SP_BM_SELF_OBJ) sp_gc_mark(m->self);
+  if (m->self_kind == SP_BM_SELF_OBJ || m->self_kind == SP_BM_SELF_RBVAL) sp_gc_mark(m->self);
   else if (m->self_kind == SP_BM_SELF_STR || m->self_kind == SP_BM_SELF_CLASS) sp_mark_string((const char *)m->self);
 }

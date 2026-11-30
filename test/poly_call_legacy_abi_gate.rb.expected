@@ -29,5 +29,5 @@ toproc_arity: ArgumentError: wrong number of arguments (given 1, expected 2)
 toproc_ptr: TypeError: wrong argument type Integer (expected String)
 5
 "123"
-kernel_zero: NoMethodError
+kernel_zero: ArgumentError
 3

@@ -12997,6 +12997,11 @@ static void fwd_drop_spent_anon_block_param(Compiler *c, int id, int n0) {
   NodeTable *nt = (NodeTable *)c->nt;
   Scope *ms = comp_scope_of(c, id);
   if (!ms || !ms->blk_param || ms->def_node < 0) return;
+  /* a bound builtin's wrapper keeps its `&__bam_b` a real parameter: the
+     bound Method calls its function by signature, where the yield rewrite
+     leaves only the proc form, whose self is boxed (the wrapper's is a
+     PolyArray or a facade pointer) */
+  if (nt_str(nt, ms->def_node, "bam_sym")) return;
   int named = ms->blk_param[0] != 0;
   for (int j = 0; j < n0; j++) {
     if (comp_scope_of(c, j) != ms) continue;
@@ -14560,8 +14565,14 @@ int desugar_value_callable_forwards(Compiler *c) {
     if (!anon && nt_kind(nt, ex) == NK_LocalVariableReadNode) {
       Scope *ms = comp_scope_of(c, id);
       const char *xn = nt_str(nt, ex, "name");
+      /* a bound builtin's wrapper forwards its `&__bam_b` as the value it
+         is: the bound Method calls the wrapper's function by signature, and
+         a yield-rewritten one's only function is the proc form, whose self
+         is boxed (the wrapper's is a PolyArray or a facade pointer) */
+      int bam_wrap = ms && ms->def_node >= 0 && nt_str(nt, ms->def_node, "bam_sym");
       if (ms && ms->name && ms->blk_param && ms->blk_param[0] && xn && sp_streq(xn, ms->blk_param) &&
-          !ms->blk_param_value_use && !fwd_blk_param_read_elsewhere(c, ms, xn, ex))
+          !ms->blk_param_value_use && !bam_wrap &&
+          !fwd_blk_param_read_elsewhere(c, ms, xn, ex))
         anon = 1;
     }
     if (anon) {

@@ -8536,7 +8536,13 @@ static int cu_name_absent(Compiler *c, int id, const char *cls, int ci, const ch
     nx = core_ancestor_step(p, &l);
     snprintf(an, sizeof an, "%.*s", (int)l, p);
     int slot = builtin_core_class_slot(an), ca = slot >= 0 ? comp_core_class(c, slot) : -1;
-    if (ca >= 0) none = elab_call_method(c, id, ca, name, 0, 0) == ELAB_NO;
+    /* a builtin-const class entry no reopen wrote (def_node < 0: one the
+       record keeps for its name's sake, that no body ever defined into)
+       holds exactly CRuby's table methods, which builtin_method_answers
+       already answered: its elab query can only say UNKNOWN of a name the
+       tables do not have */
+    if (ca >= 0 && !(c->classes[ca].is_builtin_const && c->classes[ca].def_node < 0))
+      none = elab_call_method(c, id, ca, name, 0, 0) == ELAB_NO;
   }
   if (framed) elab_plan_leave(c);
   return none;
@@ -13722,6 +13728,21 @@ static void ver_pin(Compiler *c, int node, int scope, int vis) {
   int i = c->nver_pins++;
   for (; i > 0 && c->ver_pins[i - 1].node > node; i--) c->ver_pins[i] = c->ver_pins[i - 1];
   c->ver_pins[i] = (struct VerPin){ node, scope, vis };
+}
+/* See call_plan.h. */
+void cplan_ver_pin(Compiler *c, int node, int scope) { ver_pin(c, node, scope, 0); }
+/* Drop node's pin: a desugar that rewrote the call into another call shape
+   (splat_dispatch_on_length's `itself` of the length dispatch) keeps the
+   pin on the placeholder otherwise, where the lookup the emit asks of its
+   new name resolves the pin's scope instead of the dispatch's value */
+void cplan_ver_unpin(Compiler *c, int node) {
+  int lo = 0, hi = c->nver_pins - 1;
+  while (lo <= hi) {
+    int mid = (lo + hi) / 2, at = c->ver_pins[mid].node;
+    if (at == node) { memmove(&c->ver_pins[mid], &c->ver_pins[mid + 1], (size_t)(c->nver_pins - mid - 1) * sizeof *c->ver_pins); c->nver_pins--; return; }
+    if (at < node) lo = mid + 1;
+    else hi = mid - 1;
+  }
 }
 /* statement g put in statement list `list` at its statement `at` (after it
    when after) */

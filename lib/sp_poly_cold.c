@@ -969,6 +969,13 @@ sp_RbVal sp_poly_slice(sp_RbVal a, sp_int start, sp_int len)
   if (a.tag != SP_TAG_OBJ) sp_raise_poly_nomethod("[]", a);
   /* arr[start, negative] is nil in CRuby (the slice helpers would return []) */
   if (len < 0 && sp_poly_is_array_kind(a.cls_id)) return sp_box_nil();
+  /* ...and so is a start past the end or before the beginning; one at the
+     end is [] */
+  if (sp_poly_is_array_kind(a.cls_id)) {
+    sp_int n = sp_poly_arr_len(a);
+    if (start < 0) start += n;
+    if (start < 0 || start > n) return sp_box_nil();
+  }
   /* bm[a, b]: a boxed bound Method called with two int arguments (optcarrot's
      store dispatch table: `@store[addr][addr, value]`). The raw fn cast is
      only valid for a target whose stamped per-position ABI accepts a scalar

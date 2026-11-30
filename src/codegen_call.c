@@ -25949,11 +25949,11 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const char *self, i
       int td = ++g_tmp;
       const char *what = kind == CM_NAMEERROR ? "undefined local variable or method '%s' for"
                        : kind == CM_PRIVATE_SELF ? "private method '%s' called for" : "protected method '%s' called for";
-      char fmt[96];
-      snprintf(fmt, sizeof fmt, what, name);
+      /* (the name is the format's argument, not its text: a `%` in it, `private def %`, is no conversion) */
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); const char *_t%d = sp_nomethod_recv_desc(_t%d); SP_GC_ROOT_STR(_t%d); "
-                    "const char *_t%d = sp_sprintf(\"%s %%s\", _t%d); SP_GC_ROOT_STR(_t%d); ",
-                 ts, td, ts, td, tm, fmt, td, tm);
+                    "const char *_t%d = sp_sprintf(\"%s %%s\", \"", ts, td, ts, td, tm, what);
+      emit_c_escaped(b, name);
+      buf_printf(b, "\", _t%d); SP_GC_ROOT_STR(_t%d); ", td, tm);
     }
     else
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); const char *_t%d = sp_nomethod_msg(\"%s\", _t%d); SP_GC_ROOT_STR(_t%d); ",

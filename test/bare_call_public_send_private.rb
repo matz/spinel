@@ -77,3 +77,14 @@ begin
 rescue NoMethodError => e
   p e.message
 end
+
+# the raise's text holds the method's name as it is: a `%` in it, and a name
+# longer than a fixed buffer
+class Op
+  private def %(x) = 1
+  private def a_method_name_long_enough_to_pass_the_ninety_six_bytes_of_a_buffer = 2
+  def t = public_send(:%, 2)
+  def u = public_send(:a_method_name_long_enough_to_pass_the_ninety_six_bytes_of_a_buffer)
+end
+p((Op.new.t rescue $!.message))
+p((Op.new.u rescue $!.message))

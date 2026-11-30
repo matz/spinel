@@ -12,3 +12,5 @@
 "private method 'respond_to_missing?' called for an instance of B"
 :kpriv
 "private method 'kpriv' called for class K"
+"private method '%' called for an instance of Op"
+"private method 'a_method_name_long_enough_to_pass_the_ninety_six_bytes_of_a_buffer' called for an instance of Op"

@@ -20799,15 +20799,15 @@ static void refl_value_methods(Compiler *c, const char *cls, int prot, ReflNames
   ReflCoreNote n = { r, prot };
   mtab_build_enter(c);
   for (const char *p = core_class_ancestors(cls); p && *p;) {
-    const char *e = strchr(p, ' ');
-    size_t l = e ? (size_t)(e - p) : strlen(p);
+    size_t l;
+    const char *next = core_ancestor_step(p, &l);
     char an[64];
     snprintf(an, sizeof an, "%.*s", (int)l, p);
     int uk = comp_builtin_class_named(c, an);
     if (uk >= 0 && c->classes[uk].is_builtin_const && c->classes[uk].enclosing_class < 0)
       refl_own_instance_methods(c, uk, 1, prot, 0, 1, r);
     core_own_methods_each(p, l, refl_core_note, &n);
-    p += l + (e ? 1 : 0);
+    p = next;
   }
   mtab_build_leave(c);
 }
@@ -21015,40 +21015,20 @@ int any_class_responds(Compiler *c, const char *qm) {
   return 0;
 }
 const char *builtin_class_of_type(TyKind t);
-/* The builtin classes and modules a value of builtin kind `rt` has among
-   its ancestors; NULL where the kind alone does not name its class. A
-   Boolean may be either true or false: both classes lead its list, and
-   their builtin methods are the same names. */
-static const char *const *builtin_value_ancestry(TyKind rt) {
-  static const char *const num[][7] = {
-    { "Integer", "Numeric", "Comparable", "Object", "Kernel", "BasicObject", NULL },
-    { "Float", "Numeric", "Comparable", "Object", "Kernel", "BasicObject", NULL } };
-  static const char *const cmp[][6] = {
-    { "String", "Comparable", "Object", "Kernel", "BasicObject", NULL },
-    { "Symbol", "Comparable", "Object", "Kernel", "BasicObject", NULL },
-    { "Time", "Comparable", "Object", "Kernel", "BasicObject", NULL } };
-  static const char *const en[][6] = {
-    { "Array", "Enumerable", "Object", "Kernel", "BasicObject", NULL },
-    { "Hash", "Enumerable", "Object", "Kernel", "BasicObject", NULL },
-    { "Range", "Enumerable", "Object", "Kernel", "BasicObject", NULL },
-    { "Enumerator", "Enumerable", "Object", "Kernel", "BasicObject", NULL } };
-  static const char *const nil[] = { "NilClass", "Object", "Kernel", "BasicObject", NULL };
-  static const char *const boolean[] = { "TrueClass", "FalseClass", "Object", "Kernel", "BasicObject", NULL };
-  if (rt == TY_BOOL) return boolean;
-  const char *cn = rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE || rt == TY_TIME_RANGE || rt == TY_OBJ_RANGE ? "Range"
-                 : rt == TY_ENUMERATOR ? "Enumerator" : builtin_class_of_type(rt);
-  if (!cn) return NULL;
-  for (int i = 0; i < 2; i++) if (sp_streq(cn, num[i][0])) return num[i];
-  for (int i = 0; i < 3; i++) if (sp_streq(cn, cmp[i][0])) return cmp[i];
-  for (int i = 0; i < 4; i++) if (sp_streq(cn, en[i][0])) return en[i];
-  return sp_streq(cn, "NilClass") ? nil : NULL;
+/* The builtin receiver classes this respond_to? path can use. Read
+   their ancestor lists from the generated core table. */
+static const char *respond_to_builtin_class(TyKind rt) {
+  if (rt == TY_STRBUF || ty_is_obj_array(rt)) return NULL;
+  if (rt == TY_BOOL) return core_class_name(CORE_TRUECLASS);
+  int core = core_of_type(rt);
+  switch (core) {
+  case CORE_INTEGER: case CORE_FLOAT: case CORE_STRING: case CORE_SYMBOL: case CORE_TIME:
+  case CORE_ARRAY: case CORE_HASH: case CORE_RANGE: case CORE_ENUMERATOR: case CORE_NILCLASS:
+    return core_class_name(core);
+  default: return NULL;
+  }
 }
-/* Whether a respond_to? probe's yes for `qm` on a builtin `rt` value has no
-   basis: CRuby's surface for the value's class lacks the name and no class
-   among its ancestors in the program defines it, while the probe typed only
-   through a predicate name (`zork?` reads as a bool) or through a method the
-   program adds to another builtin (`class Integer; include M; end` asked of
-   a String). */
+
 /* Does class or module k mix in a builtin module (Enumerable), itself or
    through a module of the program it mixes in? Such a module's methods
    are in no table of the program. */
@@ -21062,12 +21042,20 @@ static int mixes_in_builtin_module(Compiler *c, int k, int depth) {
   }
   return 0;
 }
+/* Whether a respond_to? probe's yes for `qm` on a builtin `rt` value has no
+   basis: CRuby's surface for the value's class lacks the name and no class
+   among its ancestors in the program defines it, while the probe typed only
+   through a predicate name (`zork?` reads as a bool) or through a method the
+   program adds to another builtin (`class Integer; include M; end` asked of
+   a String). */
 static int rt_probe_unfounded(Compiler *c, int id, TyKind rt, const char *qm) {
-  const char *const *anc = builtin_value_ancestry(rt);
+  const char *cls = respond_to_builtin_class(rt);
+  const char *anc = core_class_ancestors(cls);
+  const char *false_anc = rt == TY_BOOL ? core_class_ancestors(core_class_name(CORE_FALSECLASS)) : NULL;
   /* an undef_method of the name the value's own class's reopening has run where the call runs (the call plan) */
-  int own = anc && qm ? comp_builtin_class_named(c, anc[0]) : -1;
+  int own = anc && qm ? comp_builtin_class_named(c, cls) : -1;
   if (own >= 0 && cplan_undef_at(c, id, own, qm) == 1) return 1;
-  if (!anc || !qm || builtin_instance_method_known(anc[0], qm) ||
+  if (!anc || !qm || builtin_instance_method_known(cls, qm) ||
       builtin_instance_method_known("Object", qm)) return 0;
   int foreign = 0;
   for (int k = 0; k < c->nclasses; k++) {
@@ -21079,7 +21067,7 @@ static int rt_probe_unfounded(Compiler *c, int id, TyKind rt, const char *qm) {
        theirs. */
     int owns = call_target(c, id, k, qm, CT_REACH, NULL) >= 0;
     if (!owns && (rt != TY_BOOL || call_target(c, -1, k, RESPOND_TO_MISSING_NAME, CT_METHODS, NULL) < 0)) continue;
-    for (int a = 0; anc[a]; a++) if (sp_streq(anc[a], kn)) return 0;
+    if (core_ancestry_contains(anc, kn) || core_ancestry_contains(false_anc, kn)) return 0;
     if (!owns) continue;
     if (is_builtin_reopen(kn)) foreign = 1;
   }
@@ -21094,8 +21082,7 @@ static int rt_probe_unfounded(Compiler *c, int id, TyKind rt, const char *qm) {
      the probe's answer for Enumerable's names (chain, to_set). Any other
      name is not Enumerable's: `length` is Array's and Hash's, so a Range
      or an Enumerator does not answer it. */
-  for (int a = 0; anc[a]; a++)
-    if (sp_streq(anc[a], "Enumerable") && enumerable_method_name(qm)) return 0;
+  if (core_ancestry_contains(anc, "Enumerable") && enumerable_method_name(qm)) return 0;
   /* The program's reopenings of the value's ancestors keep the probe's
      answer when they could add the name some other way: a
      respond_to_missing? (only a run-time call could tell), an alias of a
@@ -21104,9 +21091,7 @@ static int rt_probe_unfounded(Compiler *c, int id, TyKind rt, const char *qm) {
      Integer to_a). */
   for (int k = 0; k < c->nclasses; k++) {
     const char *kn = c->classes[k].name;
-    int a = 0;
-    while (kn && anc[a] && !sp_streq(anc[a], kn)) a++;
-    if (!kn || !anc[a]) continue;
+    if (!core_ancestry_contains(anc, kn) && !core_ancestry_contains(false_anc, kn)) continue;
     if (call_target(c, -1, k, RESPOND_TO_MISSING_NAME, CT_METHODS, NULL) >= 0) return 0;
     const char *al = comp_resolve_alias(c, k, qm);
     if (al && !sp_streq(al, qm)) return 0;
@@ -36266,12 +36251,9 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
      The probe typed no such call, so the answer read false. */
   if (!resolved && recv >= 0 && !ty_is_object(rt) && rt != TY_CLASS && rt != TY_IO &&
       rt != TY_POLY && rt != TY_UNKNOWN && rt != TY_BOOL) {
-    static const char *const rat[] = { "Rational", "Numeric", "Comparable", "Object", NULL };
-    static const char *const cpx[] = { "Complex", "Numeric", "Comparable", "Object", NULL };
-    const char *const *anc = builtin_value_ancestry(rt);
-    if (rt == TY_RATIONAL) anc = rat;
-    else if (rt == TY_COMPLEX) anc = cpx;
-    const char *bn = anc ? anc[0] : NULL;
+    const char *bn = rt == TY_RATIONAL || rt == TY_COMPLEX ? core_class_name(core_of_type(rt))
+                                                         : respond_to_builtin_class(rt);
+    const char *anc = core_class_ancestors(bn);
     int bcls = bn ? core_of_type(rt) : -1;
     int bci = bcls >= 0 ? comp_core_class(c, bcls) : -1;
     /* (an undef in the value's own class hides the name, as does one in
@@ -36279,11 +36261,17 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
     /* (a builtin method of the value's class or a builtin ancestor answers
        first; an attr reader or writer in the chain is left to the paths
        below) */
-    if (bn && (bci < 0 || !builtin_ancestor_accessor(c, bci, qm)) && !builtin_method_known(bn, qm) && core_method_vis(bn, qm, 1, NULL) <= 0 &&
+    if (anc && (bci < 0 || !builtin_ancestor_accessor(c, bci, qm)) && !builtin_method_known(bn, qm) && core_method_vis(bn, qm, 1, NULL) <= 0 &&
         !core_method_undefined(bn, qm) &&
         (bci < 0 || (call_target(c, -1, bci, qm, CT_METHODS, NULL) < 0 && !cplan_undefined(c, bci, 0, qm)))) {
-      for (int a = 1; anc[a] && !sp_streq(anc[a], "Object"); a++) {
-        int k = comp_class_index(c, anc[a]);
+      size_t len;
+      for (const char *a = core_ancestor_step(anc, &len); a;) {
+        char name[96];
+        const char *next = core_ancestor_step(a, &len);
+        snprintf(name, sizeof name, "%.*s", (int)len, a);
+        if (is_object_class_name(name)) break;
+        a = next;
+        int k = comp_class_index(c, name);
         if (k < 0) continue;
         if (cplan_undefined(c, k, 0, qm) || builtin_ancestor_accessor(c, k, qm)) break;
         if (call_target(c, -1, k, qm, CT_METHODS, NULL) < 0) continue;

@@ -9606,16 +9606,6 @@ static int lr_literal_args(const NodeTable *nt, const int *av, int ac, int form)
    runtime calls by itself (method_name_implicitly_invoked) on an object it
    meets, a callable, or one made by a name the record cannot read. */
 enum { LR_RUN = 1, LR_DISPATCH = 2 };
-static int lr_list_has(const char *list, const char *w) {
-  size_t n = w ? strlen(w) : 0;
-  for (const char *p = list; p && n && *p;) {
-    const char *e = strchr(p, ' ');
-    size_t l = e ? (size_t)(e - p) : strlen(p);
-    if (l == n && !strncmp(p, w, n)) return 1;
-    p += l + (e != NULL);
-  }
-  return 0;
-}
 
 /* The modules whose instance methods an object that is a class (bit 1) or a
    module (bit 2) can have: one extended onto a class or a module, or included
@@ -9633,7 +9623,7 @@ static const unsigned char *lr_class_object_modules(Compiler *c, int *all) {
       again = 0;
       for (int k = LR_MAIN; k + 1 < r->ncls; k++) {
         const LrClass *kc = lr_class(r, k);
-        int in_chain = k == LR_MAIN || (k >= 0 && lr_list_has(chain, c->classes[k].name));
+        int in_chain = k == LR_MAIN || (k >= 0 && core_ancestry_contains(chain, c->classes[k].name));
         unsigned char have = r->clsmod[k + 1] | (in_chain ? 1 : 0);
         for (int j = 0; kc && j < kc->nmix; j++) {
           int m = lr_mixin_class(c, &kc->mix[j]);
@@ -9670,7 +9660,7 @@ static int lr_class_hook(Compiler *c, const char *name, int class_only) {
   for (int i = x->first; i >= 0; i = r->hist[i].nlink) {
     const LrHist *h = &r->hist[i];
     if (h->a < LR_MAIN || h->b || h->a == LR_MAIN || h->a >= c->nclasses) return 1;
-    if (lr_list_has(chain, c->classes[h->a].name) || (comp_class_is_module(c, &c->classes[h->a]) && (all || (mods[h->a + 1] & (class_only ? 1 : 3))))) return 1;
+    if (core_ancestry_contains(chain, c->classes[h->a].name) || (comp_class_is_module(c, &c->classes[h->a]) && (all || (mods[h->a + 1] & (class_only ? 1 : 3))))) return 1;
   }
   return 0;
 }
@@ -14932,7 +14922,7 @@ int elab_main_method_vis_at(Compiler *c, int node, const char *name) {
     if (later == 2 && od->kind != LR_VIS) return -1;
     if (later == 2) v = od->vis;
   }
-  return v == SP_VIS_PUBLIC ? 1 : v == SP_VIS_PROTECTED ? 2 : v == SP_VIS_PRIVATE ? 4 : -1;
+  return core_bit_of_vis(v);
 }
 
 int elab_main_def_live_at(Compiler *c, int node, const char *name) {

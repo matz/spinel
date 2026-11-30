@@ -337,24 +337,12 @@ int ct_loop_consts_given_elsewhere(const NodeTable *nt, const int *parent, int c
   return r;
 }
 
-/* is `nm` one of the classes and modules `anc` lists (CRuby's ancestors of
-   a core class, space-separated, as core_class_ancestors gives them) */
-static int ct_name_in(const char *nm, const char *anc) {
-  size_t l = nm ? strlen(nm) : 0;
-  for (const char *p = anc; nm && p && *p; ) {
-    const char *e = strchr(p, ' ');
-    size_t pl = e ? (size_t)(e - p) : strlen(p);
-    if (pl == l && !strncmp(p, nm, l)) return 1;
-    p = e ? e + 1 : p + pl;
-  }
-  return 0;
-}
 /* `n` names one of the classes and modules `anc` lists: a constant read or
    a path whose last name is one of them */
 static int ct_names_one(const NodeTable *nt, int n, const char *anc) {
   NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_UnsupportedNode;
   if (k != NK_ConstantReadNode && k != NK_ConstantPathNode) return 0;
-  return ct_name_in(nt_str(nt, n, "name"), anc);
+  return core_ancestry_contains(anc, nt_str(nt, n, "name"));
 }
 
 /* the class, module or singleton class whose body `node` is in, -1 at the
@@ -375,7 +363,7 @@ static int ct_owner(const NodeTable *nt, const int *parent, int node) {
    where Object is among them); a node out of the program is nobody's */
 static int ct_owned_by(const NodeTable *nt, int o, const char *names) {
   if (o == -2) return 0;
-  if (o < 0) return ct_name_in("Object", names);
+  if (o < 0) return core_ancestry_contains(names, "Object");
   int p = nt_ref(nt, o, nt_kind(nt, o) == NK_SingletonClassNode ? "expression" : "constant_path");
   return ct_names_one(nt, p, names);
 }

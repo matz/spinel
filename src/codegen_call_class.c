@@ -617,6 +617,20 @@ const char *core_ancestor_step(const char *p, size_t *len) {
   return e ? e + 1 : NULL;
 }
 
+/* Is name a member of this space-separated list of core ancestors? */
+int core_ancestry_contains(const char *ancestors, const char *name) {
+  if (!name) return 0;
+  size_t len = strlen(name);
+  for (const char *p = ancestors; p && *p;) {
+    size_t n;
+    const char *next = core_ancestor_step(p, &n);
+    if (n == len && strncmp(p, name, n) == 0) return 1;
+    p = next;
+  }
+  return 0;
+}
+
+
 /* Calls f(ud, m, vis) for each instance method core class or module `cls`
    (its first `cl` bytes) defines itself, in the table's order */
 void core_own_methods_each(const char *cls, size_t cl, void (*f)(void *, const char *, int), void *ud) {
@@ -641,9 +655,7 @@ int core_method_name_any(const char *m) {
    -1 where the table does not hold `cls`. `owner`, when given, is set to
    the class or module that defines it. */
 int core_method_vis(const char *cls, const char *m, int inherit, const char **owner) {
-  const char *anc = NULL;
-  for (int i = 0; cls && !anc && core_cls_ancestors[i].cls; i++)
-    if (sp_streq(core_cls_ancestors[i].cls, cls)) anc = core_cls_ancestors[i].anc;
+  const char *anc = core_class_ancestors(cls);
   if (!anc) return -1;
   if (!inherit) {
     int v = core_own_vis(cls, strlen(cls), m, owner);
@@ -675,8 +687,10 @@ int core_method_undefined(const char *cls, const char *m) {
 /* `private :m` and its kin on class k: the visibility bit it gives m, or 0 */
 static int refl_explicit_vis(const ClassInfo *k, const char *m) {
   for (int i = 0; i < k->nvis; i++)
-    if (sp_streq(k->vis_names[i], m))
-      return k->vis_kinds[i] == SP_VIS_PRIVATE ? 4 : k->vis_kinds[i] == SP_VIS_PROTECTED ? 2 : 1;
+    if (sp_streq(k->vis_names[i], m)) {
+      int bit = core_bit_of_vis(k->vis_kinds[i]);
+      return bit < 0 ? core_bit_of_vis(SP_VIS_PUBLIC) : bit;
+    }
   return 0;
 }
 
@@ -7307,7 +7321,8 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
       if (!pr.table) continue;
       cplan_table_presence(c, k, CT_OWN, qm, &ow);
       int own = ow.table;
-      int vis = pr.vis == SP_VIS_PRIVATE ? 4 : pr.vis == SP_VIS_PROTECTED ? 2 : 1;
+      int vis = core_bit_of_vis(pr.vis);
+      if (vis < 0) vis = core_bit_of_vis(SP_VIS_PUBLIC);
       CplanCells chain_cs, own_cs;
       int guarded = cplan_guarded_presence(c, k, qm, 0, &chain_cs);
       buf_puts(&rows, "      if (!strcmp(name, \"");

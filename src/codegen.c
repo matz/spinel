@@ -17486,8 +17486,17 @@ static void emit_struct_super_spread(Compiler *c, ClassInfo *cls, const int *arg
     if (cls->is_data && cls->nmembers > 0) {
       Buf ml; memset(&ml, 0, sizeof ml);
       for (int a = 0; a < cls->nmembers; a++) buf_printf(&ml, "\"%s\", ", cls->ivars[a] + 1);
+      /* (a key naming no member is unknown, as Data#initialize finds it) */
       buf_printf(b, " sp_kwargs_verify(_t%d, (const char *const[]){%s0}, (const char *const[]){%s0},"
-                    " (const char *const[]){0}, 0);", th, ml.p, ml.p);
+                    " (const char *const[]){0}, 1);", th, ml.p, ml.p);
+      free(ml.p);
+    }
+    /* a keyword Struct's key that names no member is CRuby's ArgumentError */
+    else if (kwh >= 0 && cls->nmembers > 0) {
+      Buf ml; memset(&ml, 0, sizeof ml);
+      for (int a = 0; a < cls->nmembers; a++) buf_printf(&ml, "%s\"%s\"", a ? ", " : "", cls->ivars[a] + 1);
+      buf_printf(b, " if (_t%d.tag != SP_TAG_NIL && sp_poly_length(_t%d) > 0) (void)sp_kw_splat_check(_t%d, (const char *const[]){%s}, %d, NULL, 0);",
+                 th, th, th, ml.p, cls->nmembers);
       free(ml.p);
     }
   }
@@ -17503,6 +17512,14 @@ static void emit_struct_super_spread(Compiler *c, ClassInfo *cls, const int *arg
       buf_printf(b, " if (!_t%d && (", tk);
       buf_printf(b, hash_given, th, th);
       buf_printf(b, ")) sp_PolyArray_push(_t%d, _t%d);", ta, th);
+      /* keywords that are the members: one naming none is CRuby's
+         ArgumentError, `unknown keywords: z` */
+      if (cls->nmembers > 0) {
+        Buf ml; memset(&ml, 0, sizeof ml);
+        for (int a = 0; a < cls->nmembers; a++) buf_printf(&ml, "%s\"%s\"", a ? ", " : "", cls->ivars[a] + 1);
+        buf_printf(b, " if (_t%d) (void)sp_kw_splat_check(_t%d, (const char *const[]){%s}, %d, NULL, 0);", tk, th, ml.p, cls->nmembers);
+        free(ml.p);
+      }
     }
     buf_printf(b, " sp_int _t%d = sp_PolyArray_length(_t%d);", tl, ta);
     buf_printf(b, " if (_t%d > %d) sp_raise_cls(\"ArgumentError\", (&(\"\\xff\" \"struct size differs\")[1]));", tl, cls->nmembers);
@@ -18373,6 +18390,47 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
         if (nm) kw_error_message(kmiss, sizeof kmiss, "missing", nm, ml);
       }
       buf_puts(b, "(");
+      /* a key naming no member: a literal one is CRuby's ArgumentError where
+         the super runs (Data's wording, `unknown keyword: :z`, a Struct's
+         `unknown keywords: z`), and a `**h` of a local's is checked as it
+         runs (sp_kw_splat_check), the members given literally aside */
+      if (kwh >= 0) {
+        int kn = 0; const int *ke = nt_arr(c->nt, kwh, "elements", &kn);
+        char ul[512] = ""; int nu = 0;
+        unsigned char lit[64]; memset(lit, 0, sizeof lit);
+        for (int e = 0; e < kn; e++) {
+          if (nt_kind(c->nt, ke[e]) != NK_AssocNode) continue;
+          int kk = nt_ref(c->nt, ke[e], "key");
+          const char *kname = kk >= 0 && nt_kind(c->nt, kk) == NK_SymbolNode ? nt_str(c->nt, kk, "value") : NULL;
+          if (!kname) continue;
+          int at = -1;
+          for (int a = 0; a < cls->nmembers; a++) if (sp_streq(cls->ivars[a] + 1, kname)) at = a;
+          if (at >= 0) { if (at < 64) lit[at] = 1; continue; }
+          char iv[300]; snprintf(iv, sizeof iv, cls->is_data ? ":%s" : "%s", kname);
+          kw_names_add(ul, sizeof ul, &nu, iv);
+        }
+        if (nu) {
+          char um[700];
+          if (cls->is_data) kw_error_message(um, sizeof um, "unknown", nu, ul);
+          else snprintf(um, sizeof um, "unknown keywords: %s", ul);
+          buf_puts(b, "sp_raise_cls(\"ArgumentError\", "); emit_str_literal(b, um); buf_puts(b, "), ");
+        }
+        for (int e = 0; e < kn && cls->nmembers <= 64; e++) {
+          if (nt_kind(c->nt, ke[e]) != NK_AssocSplatNode) continue;
+          int sv = nt_ref(c->nt, ke[e], "value");
+          if (sv < 0 || nt_kind(c->nt, sv) != NK_LocalVariableReadNode) continue;
+          Buf ml, lb; memset(&ml, 0, sizeof ml); memset(&lb, 0, sizeof lb);
+          for (int a = 0; a < cls->nmembers; a++) {
+            buf_printf(&ml, "%s\"%s\"", a ? ", " : "", cls->ivars[a] + 1);
+            buf_printf(&lb, "%s%d", a ? ", " : "", lit[a]);
+          }
+          int tsv = ++g_tmp;
+          buf_printf(b, "({ sp_RbVal _t%d = ", tsv); emit_boxed(c, sv, b);
+          buf_printf(b, "; if (_t%d.tag != SP_TAG_NIL && sp_poly_length(_t%d) > 0) (void)sp_kw_splat_check(_t%d, (const char *const[]){%s}, %d, (const unsigned char[]){%s}, %d); 0; }), ",
+                     tsv, tsv, tsv, ml.p, cls->nmembers, lb.p, cls->is_data);
+          free(ml.p); free(lb.p);
+        }
+      }
       for (int a = 0; a < cls->nmembers && a < cnt; a++) {
         TyKind ivt = cls->ivar_types[a];
         int roff = -1;

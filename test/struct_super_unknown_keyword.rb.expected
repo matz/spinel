@@ -1,0 +1,7 @@
+[:direct, :argument_error, "unknown keyword: :z"]
+[:child, :argument_error, "unknown keyword: :z"]
+[:explicit, :argument_error, "unknown keyword: :z"]
+[:pair_child, :argument_error, "unknown keywords: z"]
+[:child_ok, :accepted, {x: 1, y: 1}]
+[:pair_child_ok, :accepted, {x: 1, y: 2}]
+[:explicit_kw, :accepted, {x: nil, y: 5}]

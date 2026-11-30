@@ -158,7 +158,7 @@ The version has four commands. They are one binary:
 | `xpin check` | Show the step of the project and what stops the next one. |
 | `xpin status` | Show the progress of a build in the background. |
 | `xpin console` | Open IRB with the native part loaded. |
-| `xpin doctor` | Check the C compiler and the libraries that a build needs. |
+| `xpin doctor` | Check the C compiler and the files that a build needs. |
 
 Fluxpinel has no RubyGems and no Bundler. A library comes as a package of
 spin, so that one line of `spin.toml` serves the interpreter and the
@@ -467,7 +467,7 @@ $HOME/.local/fluxpinel/bin/ruby program.rb
 
 - `dir/bin` has `fluxpinel`, `xpin`, `ruby` and `irb`.
 - `dir/lib/fluxpinel` has the Ruby files of Fluxpinel, of spinel and of
-  IRB.
+  IRB, and the files that `xpin build` needs.
 - The binary holds the path `dir`. Do not move the directory after the
   install.
 

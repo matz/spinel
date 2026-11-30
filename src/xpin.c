@@ -54,17 +54,33 @@ static int fx_xpin_on_path(const char *name) {
    line for each tool; status 1 when one is missing. */
 static int fx_xpin_doctor(const char *prog, int argc, char **argv) {
   (void)prog; (void)argc; (void)argv;
-  static const char *const tools[] = { "cc", "make" };
+  static const char *const tools[] = { "cc" };
   int missing = 0;
   for (size_t i = 0; i < sizeof tools / sizeof *tools; i++) {
     int found = fx_xpin_on_path(tools[i]);
     printf("%-8s %s\n", found ? "ok" : "missing", tools[i]);
     if (!found) missing = 1;
   }
+  /* the build kit of this Fluxpinel (the Makefile, KIT_CONF) */
+#ifdef FX_KIT_CONF
+  int kit = access(FX_KIT_CONF, R_OK) == 0;
+#else
+  int kit = 0;
+#endif
+  printf("%-8s %s\n", kit ? "ok" : "missing", "build kit");
+  if (!kit) missing = 1;
   return missing;
 }
 
 static int fx_xpin_help(const char *prog, int argc, char **argv);
+
+/* A subcommand that lib/fluxpinel/xpin.rb runs. The function is a mark in
+   the table: fx_xpin gives the interpreter the command line
+   `xpin.rb PROG KIT_CONF NAME ARG...`, and does not call it. */
+static int fx_xpin_ruby(const char *prog, int argc, char **argv) {
+  (void)prog; (void)argc; (void)argv;
+  return 2;
+}
 
 /* The subcommands. A row with no function is a subcommand that Fluxpinel
    does not have yet: its name is taken, and it answers status 2. */
@@ -75,7 +91,7 @@ static const struct fx_xpin_cmd {
 } fx_xpin_cmds[] = {
   { "init",    NULL,           "Write a spin.toml for the project" },
   { "add",     NULL,           "Add a package to the project" },
-  { "build",   NULL,           "Build the native part that the settings name" },
+  { "build",   fx_xpin_ruby,   "Build the native part that the settings name" },
   { "run",     NULL,           "Run the program the fastest way that is ready" },
   { "check",   NULL,           "Show the step of the project and what stops the next one" },
   { "status",  NULL,           "Show the progress of a build in the background" },
@@ -95,13 +111,33 @@ static int fx_xpin_help(const char *prog, int argc, char **argv) {
 }
 
 /* Runs the subcommand that argv[1] names and answers its exit status, or
-   -1 when argv[1] is not a subcommand. */
-static int fx_xpin(int argc, char **argv) {
+   -1 when the interpreter must run the command line: argv[1] is not a
+   subcommand, or the subcommand is a Ruby program (fx_xpin_ruby), and the
+   command line is then the one of that program. */
+static int fx_xpin(int *argcp, char ***argvp) {
+  int argc = *argcp;
+  char **argv = *argvp;
   if (argc < 2) return -1;
   const char *prog = fx_argv0_base(argv[0]);
   for (size_t i = 0; i < sizeof fx_xpin_cmds / sizeof *fx_xpin_cmds; i++) {
     const struct fx_xpin_cmd *c = &fx_xpin_cmds[i];
     if (strcmp(argv[1], c->name)) continue;
+    if (c->run == fx_xpin_ruby) {
+#ifdef FX_KIT_CONF
+      char **with = malloc(sizeof *with * (size_t)(argc + 4));
+      with[0] = argv[0];
+      with[1] = FX_LIB_DIR "/fluxpinel/xpin.rb";
+      with[2] = (char *)prog;
+      with[3] = FX_KIT_CONF;
+      for (int k = 1; k <= argc; k++) with[k + 3] = argv[k];
+      *argcp = argc + 3;
+      *argvp = with;
+      return -1;
+#else
+      fprintf(stderr, "%s: this build of Fluxpinel has no build kit, so it has no command %s\n", prog, c->name);
+      return 2;
+#endif
+    }
     if (c->run) return c->run(prog, argc - 2, argv + 2);
     fprintf(stderr, "%s: the command %s is not available yet\n", prog, c->name);
     return 2;

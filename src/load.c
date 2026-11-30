@@ -603,6 +603,17 @@ static const char *fx_path_clean(const char *path) {
    $LOADED_FEATURES does not name it. The landing goes on with the jump
    first, as the other landings do. */
 static int fx_load_once(char *real, const char *extra) {
+#ifdef FX_KERNEL_SOURCES
+  /* A file of the project that the kernel has as native code is loaded
+     from the start: a require of it runs nothing, so the same program
+     runs with and with no native part. `xpin build` writes the list
+     (lib/fluxpinel/xpin/build.rb). */
+  for (const char *const *f = fx_kernel_sources; *f; f++)
+    if (!strcmp(*f, real)) {
+      free(real);
+      return 0;
+    }
+#endif
   for (int i = 0; i < L.nsources; i++)
     if (L.sources[i]->loaded && !strcmp(L.sources[i]->real, real)) {
       free(real);

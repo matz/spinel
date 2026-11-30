@@ -87,6 +87,10 @@ jobs:
       - name: make test-embed
         run: make test-embed
 
+      # xpin build on the projects of test/xpin, with the kit of the checkout
+      - name: make test-xpin
+        run: make test-xpin
+
       # an install into a directory of its own, which runs with no checkout
       - name: make test-install
         run: make test-install

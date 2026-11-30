@@ -152,12 +152,15 @@ CLI_CASES = [
   { as: "ruby", args: ["help"], err: true },
   # fluxpinel and xpin: the name of a subcommand is the subcommand, and
   # any other first argument is the file or an option
-  { args: ["doctor"], out: /\A(ok|missing) +cc\n(ok|missing) +make\n\z/ },
-  { as: "xpin", args: ["doctor"], out: /\A(ok|missing) +cc\n(ok|missing) +make\n\z/ },
-  { as: "xpin", args: ["doctor"], env: { "PATH" => "/nonexistent" }, out: /\Amissing +cc\nmissing +make\n\z/, status: 1 },
-  { as: "xpin", args: ["help"], out: /\AUsage: xpin COMMAND .*^  build +.*not available yet\)$.*^  doctor +/m },
+  { args: ["doctor"], out: /\A(ok|missing) +cc\nok +build kit\n\z/ },
+  { as: "xpin", args: ["doctor"], out: /\A(ok|missing) +cc\nok +build kit\n\z/ },
+  { as: "xpin", args: ["doctor"], env: { "PATH" => "/nonexistent" }, out: /\Amissing +cc\nok +build kit\n\z/, status: 1 },
+  { as: "xpin", args: ["help"], out: /\AUsage: xpin COMMAND .*^  build +[^(\n]*$.*^  run +.*not available yet\)$.*^  doctor +/m },
   { args: ["help"], out: /\AUsage: fluxpinel COMMAND / },
-  { as: "xpin", args: ["build"], out: /\A\z/, status: 2, stderr: /\Axpin: the command build is not available yet\n\z/ },
+  # build is a Ruby program (lib/fluxpinel/xpin.rb); test/xpin.rb has its
+  # cases. The directory of the cases has no spin.toml.
+  { as: "xpin", args: ["build"], out: /\A\z/, status: 1, stderr: /\Axpin: no spin\.toml in / },
+  { args: ["build"], out: /\A\z/, status: 1, stderr: /\Afluxpinel: no spin\.toml in / },
   { args: ["run", "x"], out: /\A\z/, status: 2, stderr: /\Afluxpinel: the command run is not available yet\n\z/ },
   { as: "xpin", args: ["./build", "a"], out: /\A\[:the_file_build, \["a"\]\]\n\z/ },
   { as: "xpin", args: ["--", "build"], out: /\A\[:the_file_build, \[\]\]\n\z/ },

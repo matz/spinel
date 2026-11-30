@@ -797,7 +797,13 @@ The binary has four names. The last part of `argv[0]` picks the behavior
   name of a file. `ruby build` runs the file `build`.
 - The table `fx_xpin_cmds` holds the subcommands. A row with no function
   keeps the name of a subcommand that Fluxpinel does not have: it prints
-  one line on stderr and exits with status 2.
+  one line on stderr and exits with status 2. A row with `fx_xpin_ruby`
+  is a Ruby program (section 3.3.15).
+- A host build with `KERNEL_MAIN` reads no name and no subcommand: all
+  its arguments go to the entry.
+- `make` makes `build/ruby`, `build/irb` and `build/xpin` as links to
+  `build/fluxpinel`. The cases of `test/cli/cases.rb` with `:as` run the
+  command by these names.
 
 ### 3.3.10 The install
 
@@ -808,7 +814,8 @@ The binary has four names. The last part of `argv[0]` picks the behavior
 | `dir/bin` | `fluxpinel`, and the links `xpin`, `ruby` and `irb` |
 | `dir/lib/fluxpinel/lib` | `lib/` of Fluxpinel |
 | `dir/lib/fluxpinel/libs` | the libraries of IRB (section 4.2) |
-| `dir/lib/fluxpinel/spinel/packages`, `builtins` | the Ruby files of spinel, without the directories named `test` |
+| `dir/lib/fluxpinel/spinel/packages`, `builtins` | the libraries of spinel, without the directories named `test` |
+| `dir/lib/fluxpinel/kit`, and the other directories of `dir/lib/fluxpinel/spinel` | the build kit (section 3.3.14) |
 
 - **The paths are in the binary.** A build with `PREFIX` holds the paths
   under `dir/lib/fluxpinel` in the place of the paths of the checkout
@@ -927,11 +934,93 @@ comes as a package of spin.
   and runs ruby-build with them into `build/rbenv-test/prefix`. The
   archive comes from `RUBY_BUILD_CACHE_PATH`, so ruby-build fetches
   nothing. Then `test/install.rb` checks the install.
-- A host build with `KERNEL_MAIN` reads no name and no subcommand: all
-  its arguments go to the entry.
-- `make` makes `build/ruby`, `build/irb` and `build/xpin` as links to
-  `build/fluxpinel`. The cases of `test/cli/cases.rb` with `:as` run the
-  command by these names.
+
+### 3.3.14 The build kit
+
+`xpin build` makes a host build (section 3.6) on the machine of the user.
+The build kit is the set of files that such a build needs.
+
+| Part | Files |
+|---|---|
+| The compiler of spinel | `bin/spinel`, `bin/spin`, and the packages with their objects |
+| The runtime of spinel | the headers of `lib`, one runtime archive, `build/libprism.a`, the headers of prism |
+| The source of Fluxpinel | `src/*.c` and `src/*.h`, `kernel/fluxpinel.rb` |
+| The tools | `tools/entry_gen.rb`, `tools/ivar_gen.rb`, `tools/c_box.rb` |
+| The generated files | `bop_gen_out.c`, `off.flags`, `native.flags`, `prelude.inc`, `responds.inc`, `gem_dirs.h` |
+
+- **`kit.conf` names each part.** The Makefile writes the file: a line
+  `name=value` for each path, and for the flags of the compile and of the
+  link. `xpin build` reads the flags and does not compute them, so the
+  Makefile is the one place that knows them. The binary holds the path of
+  `kit.conf` (`FX_KIT_CONF`).
+- **In a checkout, the kit is the checkout.** `build/kit.conf` names the
+  files of the checkout and of the spinel checkout.
+- **`make install` copies the kit.** The files of Fluxpinel go to
+  `dir/lib/fluxpinel/kit`, and the files of spinel go to
+  `dir/lib/fluxpinel/spinel`. The `kit.conf` of a build with `PREFIX`
+  names the copies. An install is 52 MB with the kit: the compiler of
+  spinel is 18 MB of it.
+- **No CRuby.** The interpreter runs the tools of the kit, as the second
+  stage of a bootstrap build does (section 3.3.11).
+- **A build with `EMBED=1` has no kit.** `xpin build` prints one line
+  there and exits with status 2.
+- `xpin doctor` tells whether the C compiler and `kit.conf` are there.
+
+### 3.3.15 xpin build
+
+`xpin build` makes the binary of the interpreter with the native part of
+a project. The settings are in the section `[fluxpinel]` of `spin.toml`:
+
+| Setting | Value |
+|---|---|
+| `aot` | The Ruby file that spinel compiles, with each file that it requires. |
+| `main` | A method such as `App.main`. The binary starts there, and takes no script. |
+| `on_stale` | `interpret`, `build` or `ask`, for `xpin run`. |
+
+- **A Ruby program.** `src/xpin.c` gives the interpreter the command line
+  `lib/fluxpinel/xpin.rb PROG KIT_CONF build`. A row of `fx_xpin_cmds`
+  with the function `fx_xpin_ruby` is such a subcommand.
+- **The settings.** `lib/fluxpinel/xpin/settings.rb` reads the section
+  `[fluxpinel]` only. Each value is a string. A name that is not a setting
+  is an error, so a wrong spelling does not pass. spin does not read the
+  section.
+- **The steps.** They are the steps of `make host`: spinel compiles the
+  file of `aot` as a kernel, the tools write `entries.c` and `ivars.c`,
+  and the C compiler makes one binary. `main` is the entry of the kernel
+  (`--ext-entry`, `FX_KERNEL_MAIN`). Each class of the kernel is visible
+  by its name (`--ext-class all`).
+- **The output.** It is in `build/xpin` of the project. spin keeps
+  `build` for output, so `spin clean` removes it.
+
+| File | Contents |
+|---|---|
+| `build/xpin/fluxpinel` | the binary |
+| `build/xpin/build.log` | the commands of the last build and their output |
+| `build/xpin/built` | the stamp of the kit, the settings, and each source file of the kernel |
+| `build/xpin/work` | the files of the steps |
+
+- **A file of the native part does not load again.** A program requires
+  a file that is also in the native part, so that it runs with no native
+  part too. In the binary, such a require runs nothing and answers
+  `false`. `xpin build` writes the list of the files of the project in
+  the kernel (`sources.c`), and `fx_load_once` reads it
+  (`FX_KERNEL_SOURCES`). A library of spinel in the kernel is not in the
+  list: the interpreter has its own copy of it.
+- **The overflow mode is promote.** The interpreter alone promotes an
+  Integer to a Bignum (section 4.3). A binary of `xpin build` has the
+  same mode (`XPIN_INT_OVERFLOW`), for the interpreter and for the native
+  part, so a program gives the same Integer with and with no native
+  part.
+- **A failure.** A failure that the user can repair prints one message
+  and exits with status 1. A failed command shows the end of
+  `build/xpin/build.log`. The binary of an earlier build stays until a
+  build completes.
+- **The time.** A build takes about 35 seconds for a small native part.
+  The C compiler takes most of it: Fluxpinel and the kernel are one TU.
+- **The check.** `make test-xpin` runs `test/xpin.rb` on the projects of
+  `test/xpin`, with no `ruby` on `PATH`. It compares the output of the
+  binary with the output of CRuby. `make test-install`, `make test-dist`
+  and `make test-rbenv` run the same checks with the kit of an install.
 
 ### 3.4 User classes
 
@@ -1406,6 +1495,8 @@ where an Integer goes. A host build is different. The mode is a macro of
 mode (`HOST_INT_OVERFLOW`). The C code of the kernel also has the shape
 of its mode: in raise mode, a local of spinel is a machine integer with no
 room for a Bignum. The default there is raise, the default of spinel.
+A binary of `xpin build` is a host build in promote mode
+(section 3.3.15).
 
 ### 4.4 A defect only Fluxpinel reaches
 

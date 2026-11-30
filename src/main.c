@@ -479,7 +479,7 @@ int main(int argc, char **argv) {
   /* the name of the command picks the behavior (xpin.c) */
   int as = fx_invoked_as(argv[0]);
   if (as == FX_AS_FLUXPINEL) {
-    int rc = fx_xpin(argc, argv);
+    int rc = fx_xpin(&argc, &argv);
     if (rc >= 0) return rc;
   }
   if (as == FX_AS_IRB) {

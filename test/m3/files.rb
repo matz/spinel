@@ -46,6 +46,10 @@ t("respond_to?") { [File.respond_to?(:join), File.respond_to?(:write), File.resp
 t("symlink?") { [File.symlink?(a), File.symlink?(dir), File.symlink?(File.join(dir, "fx_nope"))] }
 b = File.join(dir, "fx_files_b.txt")
 File.write(b, "")
+c = File.join(dir, "fx_files_c.txt")
+t("rename") { [File.rename(b, c), File.exist?(b), File.exist?(c), File.rename(Where.new(c), b), File.exist?(b)] }
+t("rename missing") { File.rename(c, b) }
+t("rename arity") { File.rename(b) }
 t("delete") { [File.delete(a, b), File.exist?(a), File.exist?(b)] }
 t("delete missing") { File.unlink(a) }
 t("delete nil") { File.delete(nil) }

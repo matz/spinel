@@ -19966,8 +19966,11 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
     if (want_rx && rx_split_skip == id) want_rx = 0;
     /* (a native class binds the name too, StringScanner#named_captures once
        strscan loads: inference types the call by every arm, so the answer is
-       boxed, and only a value that is a Regexp takes the Regexp's) */
-    int native_owns = want_rx && an_user_defines_or_reads(c, name);
+       boxed, and only a value that is a Regexp takes the Regexp's. A class of
+       the program with a method or a reader of the name is no such binding) */
+    int native_owns = 0;
+    for (int k = 0; want_rx && k < c->nclasses && !native_owns; k++)
+      native_owns = c->classes[k].is_native_class && comp_poly_arm_defines(c, k, name);
     if (want_rx && (native_owns || poly_recv_cls_method_owns(c, id, name))) {
       want_rx = 0;
       if (nt_kind(nt, recv) == NK_LocalVariableReadNode && repr_of(c, id).kind == RK_BOXED) {

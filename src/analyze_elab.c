@@ -159,7 +159,7 @@ struct LoadRecord {
   /* the call plan's frame (elab_plan_enter): the map one build made, swapped
      in while call_target asks its questions, with the parents it climbed and
      the run points made of it (lr_run_points) */
-  struct LrPlan { LrStmt *st; int nst, cst, *at; unsigned char *bits; int n, ncap, nregion, runs_of, nrun, *rend, *rinst, *rentry, *rmade; struct LrExt *ext; int *extix, next, cext, cextix; } plan;
+  struct LrPlan { LrStmt *st; int nst, cst, *at; unsigned char *bits; int n, ncap, nregion, runs_of, runs_ncls, nrun, *rend, *rinst, *rentry, *rmade; unsigned long runs_hgen; struct LrExt *ext; int *extix, next, cext, cextix; } plan;
   int *up, nup;              /* [nup] the parent each node's point was climbed from (lr_par) */
   unsigned char *kd;         /* [nup] each node's part kind and defer bit as the climb left them (lr_points_extend) */
   int extends;               /* the builds lr_points_extend made of appended nodes alone */
@@ -267,7 +267,8 @@ struct LoadRecord {
   struct LrFinal { const char *name; int writes, headers, next; unsigned char unseen, removed; } *fin; int nfin, cfin, *fin_head;
   struct { int builds, nst; long entries; const int *at; unsigned ver; unsigned long edits; } fin_of;
   unsigned char fin_calls;   /* ...1 when a remove_const or a send names no name the record reads: no name is final */
-  int runs_of, nrun, *rend;  /* lr_run_points: the build its bits are of, how many statements run code, each region's end */
+  int runs_of, runs_ncls, nrun, *rend;  /* lr_run_points: the build/classes/hgen its bits are of, how many statements run code, each region's end */
+  unsigned long runs_hgen;
   int *rinst;                /* ...from which statement on an object of each class may exist (lr_rta) */
   struct LrExt *ext; int *extix, next, cext, cextix;   /* the extents of the map's bodies (LrExt): [next] entries, by body node + 1 in extix[cextix]; made again with the run points (lr_run_points) */
   struct LrCRead { const char *name; int node; unsigned char opens; } *cread; int ncread;   /* ...the program's constant reads by name, where a closure's invoking calls are read (lr_const_reads), and */
@@ -1176,10 +1177,11 @@ void elab_hold(Compiler *c, int on) {
    lr_rta's first statements) are facts of one map's statement numbers, so
    they swap with it: the frame and the live map each make their own. */
 static void lr_plan_swap(LoadRecord *r) {
-  struct LrPlan live = { r->st, r->nst, r->cst, r->at, r->bits, r->n, r->ncap, r->nregion, r->runs_of, r->nrun, r->rend, r->rinst, r->rentry, r->rmade, r->ext, r->extix, r->next, r->cext, r->cextix };
+  struct LrPlan live = { r->st, r->nst, r->cst, r->at, r->bits, r->n, r->ncap, r->nregion, r->runs_of, r->runs_ncls, r->nrun, r->rend, r->rinst, r->rentry, r->rmade, r->runs_hgen, r->ext, r->extix, r->next, r->cext, r->cextix };
   r->st = r->plan.st; r->nst = r->plan.nst; r->cst = r->plan.cst; r->at = r->plan.at;
   r->bits = r->plan.bits; r->n = r->plan.n; r->ncap = r->plan.ncap; r->nregion = r->plan.nregion;
-  r->runs_of = r->plan.runs_of; r->nrun = r->plan.nrun; r->rend = r->plan.rend; r->rinst = r->plan.rinst;
+  r->runs_of = r->plan.runs_of; r->runs_ncls = r->plan.runs_ncls; r->runs_hgen = r->plan.runs_hgen;
+  r->nrun = r->plan.nrun; r->rend = r->plan.rend; r->rinst = r->plan.rinst;
   r->rentry = r->plan.rentry; r->rmade = r->plan.rmade; r->ext = r->plan.ext; r->extix = r->plan.extix; r->next = r->plan.next; r->cext = r->plan.cext;
   r->cextix = r->plan.cextix;
   r->plan = live;
@@ -3263,10 +3265,14 @@ static int lr_in_ancestry(Compiler *c, int cls, int sg, int k, LoadPoint p);
    the extent is not known, 2 for an entry no body makes */
 static int lr_runs_with_body(const NodeTable *nt, const int *par, int n, int d, int body);
 static int lr_chain_whole(Compiler *c, int cls, int sg, const char *nm, LoadPoint p);
+static int lr_runs_ready(const Compiler *c, const LoadRecord *r) {
+  int want = r->plan_depth ? 1 : r->builds;
+  return r->rend && r->runs_of == want && r->runs_ncls == c->nclasses && r->runs_hgen == r->hgen;
+}
 static int lr_body_one(Compiler *c, const LrDef *d, int cls, int sg, const char *nm, LoadPoint p) {
   LoadRecord *r = c->lrec;
   if (!d->body || d->kind > LR_REMOVE) return 2;
-  int ready = r->rend && r->runs_of == r->builds && !r->ext_building && p.region == 0;
+  int ready = lr_runs_ready(c, r) && !r->ext_building && p.region == 0;
   const LrExt *e = ready && d->body < r->cextix && r->extix[d->body] ? &r->ext[r->extix[d->body] - 1] : NULL;
   int sure = e ? e->sure : LR_NEVER;
   /* (a def in a block that runs at once where its call does, `K.class_eval { def b }` in a method's body, runs whenever that
@@ -10856,7 +10862,7 @@ static int lr_autoload_region(Compiler *c, int header, int g) {
 }
 static void lr_run_points(Compiler *c) {
   LoadRecord *r = elab_fresh(c);
-  if (r->rend && r->runs_of == r->builds) return;
+  if (lr_runs_ready(c, r)) return;
   if (r->ext_building) { fprintf(stderr, "spinel: internal error: the run points are read while they are built\n"); abort(); }
   r->next = 0;   /* (the extents of the last run points are of statements that moved) */
   free(r->cread); r->cread = NULL; r->ncread = 0; r->creach = -1;   /* (before any read: lr_const_reads and lr_const_reached, whose -1 means not asked yet, build them again) */
@@ -10877,14 +10883,17 @@ static void lr_run_points(Compiler *c) {
   r->defs_computed = 0;
   NT_FOREACH_KIND(c->nt, NK_CallNode, b) {
     const char *bn = nt_str(c->nt, b, "name");
+    if (!bn || !is_method_naming_call(bn)) continue;
     int ac; const int *av = nt_call_args(c->nt, b, &ac);
-    if (bn && is_method_naming_call(bn) && ac && !vis_arg_name(c->nt, av[0])) r->defs_computed = 1;
+    if (ac && !vis_arg_name(c->nt, av[0])) { r->defs_computed = 1; break; }
   }
   for (int s = 0; s < r->nst; s++) r->st[s].runs = 0;
-  for (int id = 0; id < r->n; id++)
-    if (r->at[id] >= 0 && !(r->bits[id] & LR_LATE)) {
-      r->st[r->at[id]].runs |= (unsigned char)lr_node_runs(c, id);
+  for (int id = 0; id < r->n; id++) {
+    int st = r->at[id];
+    if (st >= 0 && !(r->bits[id] & LR_LATE) && !(r->st[st].runs & LR_RUN)) {
+      r->st[st].runs |= (unsigned char)lr_node_runs(c, id);
     }
+  }
   lr_region_runs(c);
   for (int s = 0; s < r->nst; s++) {
     LrStmt *e = &r->st[s];
@@ -10906,7 +10915,9 @@ static void lr_run_points(Compiler *c) {
   lr_rta(c);
   lr_extents(c);
   r->ext_building = 0;
-  r->runs_of = r->builds;
+  r->runs_of = r->plan_depth ? 1 : r->builds;
+  r->runs_ncls = c->nclasses;
+  r->runs_hgen = r->hgen;
 }
 
 /* The statement of region 0 that code of statement e (of any region) starts

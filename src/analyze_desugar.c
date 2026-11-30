@@ -14047,7 +14047,7 @@ int desugar_raise_own_exception(Compiler *c) {
    inside a block or a lambda (closures = 1)? */
 static int fwd_subtree_writes(const NodeTable *nt, int e, const char *name, int closures, int inside) {
   if (e < 0 || e >= nt->count) return 0;
-  const char *ty = nt->nodes[e].type, *en = nt_str(nt, e, "name");
+  const char *ty = nt_type(nt, e), *en = nt_str(nt, e, "name");
   if (ty && en && sp_streq(name, en) && (strstr(ty, "WriteNode") || strstr(ty, "TargetNode")) &&
       (!closures || inside))
     return 1;
@@ -14061,7 +14061,7 @@ static int fwd_subtree_writes(const NodeTable *nt, int e, const char *name, int 
 }
 static int fwd_subtree_calls(const NodeTable *nt, int e) {
   if (e < 0 || e >= nt->count) return 0;
-  const char *ty = nt->nodes[e].type;
+  const char *ty = nt_type(nt, e);
   if (ty && (sp_streq(ty, "CallNode") || sp_streq(ty, "SuperNode") ||
              sp_streq(ty, "ForwardingSuperNode") || sp_streq(ty, "YieldNode"))) return 1;
   const SpNode *nd = &nt->nodes[e];
@@ -38735,7 +38735,7 @@ int prune_unnamed_methods(Compiler *c) {
   int arg_cb = 0;
   for (int id = 0; id < nt->count; id++) {
     const SpNode *nd = &nt->nodes[id];
-    if (!nd->type) continue;
+    if (!nd->kind) continue;
     NodeKind k = nt_kind(nt, id);
     /* (a builtin's def, spliced from builtins/, is the builtin's: a call
        to it is a builtin call, copied for its site where it is lowered) */

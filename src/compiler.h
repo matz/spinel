@@ -829,12 +829,9 @@ typedef struct {
 
   LocalVar *locals; /* params + body locals */
   int nlocals, clocals;
-  int *lidx;        /* scope_local's index of `locals` by name: open
-                       addressing over the names' hashes, slot + 1 per
-                       entry, 0 empty. NULL until the table is long enough
-                       to want one; dropped by whatever removes a local
-                       (scope_local_intern keeps it over an append) */
-  int lidx_cap;     /* a power of two, at least twice nlocals */
+  struct ScopeLidx *lidx; /* scope_local's open-addressing index storing (name, hash, idx)
+                             inline to avoid chasing cold LocalVar structs on probe misses */
+  int lidx_cap;     /* a power of two, at least 4 * nlocals */
 } Scope;
 
 /* Is s a method of its class's side cm (1 the class side): a module function

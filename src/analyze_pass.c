@@ -6893,42 +6893,18 @@ int class_value_escapes(Compiler *c, int cid) {
   }
   esc_n = c->nclasses; esc_count = nt->count; esc_round = g_fixpoint_rounds;
   for (int u = 0; u < nt->count; u++) parent[u] = body_self[u] = -1;
-  /* parents come from a walk down from the root: a desugar that repoints a
-     call's receiver past its parentheses leaves the old ParenthesesNode
-     holding the same child, and read off every node that child's parent
-     was the orphan, so `(c ? A : B).new` never reached the call and A stayed
-     unconstructed (#5272) */
   {
-    int *stack = (int *)malloc(sizeof(int) * nn);
-    int sp = 0;
-    if (!stack) { free(parent); free(body_self); free(esc); esc = NULL; return 1; }
-    for (int r = 0; r < nt_nroots(nt); r++)   /* each file's tree */
-      if (nt_root(nt, r) >= 0 && nt_root(nt, r) < nt->count) stack[sp++] = nt_root(nt, r);
-    while (sp > 0) {
-      int u = stack[--sp];
-      int nr = nt_num_refs(nt, u);
-      for (int i = 0; i < nr; i++) {
-        int ch = nt_ref_at(nt, u, i);
-        if (ch >= 0 && ch < nt->count && parent[ch] < 0 && ch != nt->root_id) { parent[ch] = u; stack[sp++] = ch; }
+    const NodeKind bkinds[3] = { NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode };
+    for (int ki = 0; ki < 3; ki++) {
+      NodeKind k = bkinds[ki];
+      NT_FOREACH_KIND(nt, k, u) {
+        int owner = -2;   /* a singleton class body's self: any class */
+        if (k != NK_SingletonClassNode) {
+          owner = elab_header_class(c, u, NULL, NULL);
+          if (owner < 0) owner = -2;
+        }
+        mark_body_self(nt, nt_ref(nt, u, "body"), owner, body_self, 0);
       }
-      int na = nt_num_arrs(nt, u);
-      for (int i = 0; i < na; i++) {
-        int n = 0; const int *ids = nt_arr_at(nt, u, i, &n);
-        for (int j = 0; j < n; j++)
-          if (ids[j] >= 0 && ids[j] < nt->count && parent[ids[j]] < 0 && ids[j] != nt->root_id) { parent[ids[j]] = u; stack[sp++] = ids[j]; }
-      }
-    }
-    free(stack);
-  }
-  for (int u = 0; u < nt->count; u++) {
-    NodeKind k = nt_kind(nt, u);
-    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) {
-      int owner = -2;   /* a singleton class body's self: any class */
-      if (k != NK_SingletonClassNode) {
-        owner = elab_header_class(c, u, NULL, NULL);
-        if (owner < 0) owner = -2;
-      }
-      mark_body_self(nt, nt_ref(nt, u, "body"), owner, body_self, 0);
     }
   }
   /* A node a rewrite unwrapped (`(c ? A : B).new` taking the conditional as
@@ -6968,42 +6944,40 @@ int class_value_escapes(Compiler *c, int cid) {
   int all = 0;
   for (int u = 0; u < nt->count && !all; u++) {
     NodeKind k = nt_kind(nt, u);
-    if (k == NK_CallNode && str_in(nt_str(nt, u, "name"), reflective)) {
-      /* `const_get(:Get)` / `const_get("A::Get")` names the one class it
-         hands out: only that class escapes. Taken as any class, one
-         literal lookup anywhere bound every `k.new(x)` into every class's
-         initialize, and Campfire's BCrypt::Password took an untyped URL
-         (#5217). A name computed at run time can be any class. */
-      if (sp_streq(nt_str(nt, u, "name"), "const_get")) {
-        int an; const int *av = nt_call_args(nt, u, &an);
-        NodeKind ak = an >= 1 ? nt_kind(nt, av[0]) : NK_NilNode;
-        const char *lit = NULL;
-        if (an >= 1 && ak == NK_SymbolNode) lit = nt_str(nt, av[0], "value");
-        else if (an >= 1 && ak == NK_StringNode) lit = nt_str(nt, av[0], "content");
-        if (lit) {
-          const char *leaf = strrchr(lit, ':');
-          leaf = leaf ? leaf + 1 : lit;
-          for (int d = 0; d < c->nclasses; d++)
-            if (c->classes[d].name && sp_streq(c->classes[d].name, leaf)) esc[d] = 1;
-          continue;
-        }
-      }
-      all = 1; break;
-    }
-    if (k != NK_ConstantReadNode && k != NK_ConstantPathNode && k != NK_SelfNode &&
-        k != NK_CallNode) continue;
     if (k == NK_CallNode) {
       const char *un = nt_str(nt, u, "name");
-      int rc = nt_ref(nt, u, "receiver");
-      const char *rn = rc >= 0 && nt_kind(nt, rc) == NK_ConstantReadNode ? key_name(c, rc) : NULL;
-      /* an anonymous class, unless a constant names it */
-      int anon = un && rn && ((sp_streq(un, "new") && (sp_streq(rn, "Class") || sp_streq(rn, "Struct"))) ||
-                              (sp_streq(un, "define") && sp_streq(rn, "Data")));
-      if (anon && parent[u] >= 0 &&
-          nt_kind(nt, parent[u]) == NK_ConstantWriteNode) continue;
-      if (!anon && (!un || !(sp_streq(un, "class") || sp_streq(un, "superclass") ||
-                             sp_streq(un, "singleton_class")))) continue;
+      if (!un) continue;
+      char c0 = un[0];
+      if ((c0 == 'c' || c0 == 'i' || c0 == 's' || c0 == 'd' || c0 == 'e') && str_in(un, reflective)) {
+        if (c0 == 'c') {
+          int an; const int *av = nt_call_args(nt, u, &an);
+          NodeKind ak = an >= 1 ? nt_kind(nt, av[0]) : NK_NilNode;
+          const char *lit = NULL;
+          if (an >= 1 && ak == NK_SymbolNode) lit = nt_str(nt, av[0], "value");
+          else if (an >= 1 && ak == NK_StringNode) lit = nt_str(nt, av[0], "content");
+          if (lit) {
+            const char *leaf = strrchr(lit, ':');
+            leaf = leaf ? leaf + 1 : lit;
+            for (int d = 0; d < c->nclasses; d++)
+              if (c->classes[d].name && sp_streq(c->classes[d].name, leaf)) esc[d] = 1;
+            continue;
+          }
+        }
+        all = 1; break;
+      }
+      int is_new_or_def = (c0 == 'n' && sp_streq(un, "new")) || (c0 == 'd' && sp_streq(un, "define"));
+      int is_cls_q = (c0 == 'c' && sp_streq(un, "class")) ||
+                     (c0 == 's' && (sp_streq(un, "superclass") || sp_streq(un, "singleton_class")));
+      if (!is_new_or_def && !is_cls_q) continue;
+      if (is_new_or_def) {
+        int rc = nt_ref(nt, u, "receiver");
+        const char *rn = rc >= 0 && nt_kind(nt, rc) == NK_ConstantReadNode ? key_name(c, rc) : NULL;
+        int anon = rn && ((c0 == 'n' && (sp_streq(rn, "Class") || sp_streq(rn, "Struct"))) ||
+                          (c0 == 'd' && sp_streq(rn, "Data")));
+        if (!anon || (parent[u] >= 0 && nt_kind(nt, parent[u]) == NK_ConstantWriteNode)) continue;
+      }
     }
+    else if (k != NK_ConstantReadNode && k != NK_ConstantPathNode && k != NK_SelfNode) continue;
     int passed = value_handed_on(nt, parent, u);
     /* An Object reopening receives its receiver boxed, including a class
        constant consumed directly by the call. */

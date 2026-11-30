@@ -204,6 +204,20 @@ These are deliberate consequences of real parallelism, listed in
   (raised again at `#join` / `#value`), the Fiber (at `#resume`) or the
   Enumerator (at `#next`). A depth CRuby reaches but 256 KB does not is
   `SPINEL_FIBER_STACK`'s to give.
+- **The main thread's stack is the runtime's, not the OS's.** The program
+  body runs on a stack the runtime maps for it (`sp_main_stack_run` in
+  lib/sp_fiber.c) rather than on the process stack, whose size the loader
+  decides (8 MB on macOS) and which a recursion that is only deep, as
+  generated code reaches depths written code does not, outgrows long before
+  it has done anything wrong. It is 64 MB on a 64-bit target and 24 MB on a
+  32-bit one, and a program built at `-O 0` or `-O 1` (or `--debug`) asks
+  for 1 GB by itself, for the same reason as a fiber's 1 MB. Like a fiber's
+  stack it is address space until a page is touched, with a guard page
+  below it, so an overflow raises `SystemStackError` instead of crashing.
+  `SPINEL_MAIN_STACK=<bytes>` (`K`/`M` suffixes) in the environment sets the
+  size and wins over the program's own request; less than 1 MB is taken as
+  1 MB. The default is not larger because where overcommit is disabled the
+  mapping is charged against commit whether or not its pages are touched.
 - **Interleaving is nondeterministic.** The ordering of `Thread.pass`,
   `Thread.list` membership, and the exact moment a `Thread#raise` / `#kill` is
   delivered are nondeterministic, where the single-worker model was
@@ -217,6 +231,8 @@ These are deliberate consequences of real parallelism, listed in
 | `SPINEL_PREEMPT_SIGNAL` | the signal the monitor uses to preempt a busy worker (default `SIGURG`) |
 | `RUBY_THREAD_TIMESLICE` | the timeslice in milliseconds, as CRuby reads it (default 10; CRuby's is 100). A thread woken onto a worker that runs more CPU-bound threads waits behind their timeslices: a shorter one lets it run sooner, but costs those threads throughput whether anything wakes or not. Read at the first `Thread.new` |
 | `SPINEL_WAKE_PREEMPT` | `1` puts a woken thread at the front of its worker's queue, behind any woken before it, and the thread running there yields to it at its next safepoint, instead of the woken one waiting out the timeslices ahead of it. Off by default: it costs nothing where nothing wakes, but where wakes are frequent the threads it preempts lose throughput. Read at the first `Thread.new` |
+| `SPINEL_MAIN_STACK` | the size of the stack the main thread runs on (default 64 MB, 24 MB on a 32-bit target, 1 GB for a program built at `-O 0` or `-O 1`; `K`/`M` suffixes; at least 1 MB). Read once, before the program body starts. See the main thread's stack above |
+| `SPINEL_FIBER_STACK` | the size of every thread's, Fiber's and generator Enumerator's stack (default 256 KB, 1 MB for a program built at `-O 0` or `-O 1`; `K`/`M` suffixes) |
 | `SPINEL_FIBER_STACK_CACHE` | how many freed fiber stacks are kept for reuse (default 32; `0` maps and unmaps one per fiber, as before). A thread's stack goes back when its body returns, and the next thread or fiber of the same size takes it with its guard still in place, so `Thread.new` does not map a stack at all in a steady state. A kept stack keeps the pages its last fiber touched, so the cache holds at most that many stacks' worth of memory, and less than leaving every finished thread's stack mapped until the next collection, as before. Off under AddressSanitizer |
 | `SPINEL_SCHED_STATS` | `1` prints, at exit, what the scheduler's monitor did (turns, polls, readiness arms). `2` also prints every five seconds three histograms of what a green thread waited for: on a run queue after being readied, in `Mutex#lock`, and in `ConditionVariable#wait`, plus how the live threads are pinned across the workers. These are the numbers a tail latency is made of when the CPU is not the bottleneck |
 | `SPINEL_GC_MINOR` | `0` turns the generational object mark off: every collection then marks the whole live heap. On by default since 2026-09-12: a minor cycle marks the young objects plus what the write barrier remembered of the old ones, and a full cycle runs on the cadence the survival ratio sets (`SPINEL_GC_FULL_INTERVAL=N` pins it). `SPINEL_GC_VERIFY_GEN=1` re-marks the whole heap after every minor and names any holder the barrier missed |

@@ -2570,7 +2570,7 @@ static int emit_sum_block_over(Compiler *c, int id, int recv, int block, Buf *b)
   return 1;
 }
 
-/* int_array.slice_when { |a, b| cond }[.to_a].inspect  or
+/* int_array.slice_when { |a, b| cond }.inspect  or
    int_array.chunk { |x| key }[.to_a].inspect  ->  inspect string.
    Emits setup to g_pre and the result variable to b. Returns 1 if handled. */
 int emit_slice_when_chunk_inspect_expr(Compiler *c, int id, Buf *b) {
@@ -2579,15 +2579,15 @@ int emit_slice_when_chunk_inspect_expr(Compiler *c, int id, Buf *b) {
   if (!name || !sp_streq(name, "inspect")) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
-  /* allow .to_a wrapper */
-  if (nt_kind(nt, recv) == NK_CallNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "to_a"))
-    recv = nt_ref(nt, recv, "receiver");
+  int materialized = nt_kind(nt, recv) == NK_CallNode && is_to_a_name(nt_str(nt, recv, "name"));
+  if (materialized) recv = nt_ref(nt, recv, "receiver");
   if (recv < 0 || nt_kind(nt, recv) != NK_CallNode) return 0;
   const char *m = nt_str(nt, recv, "name");
   if (!m) return 0;
   int is_sw = sp_streq(m, "slice_when");
   int is_ck = sp_streq(m, "chunk");
+  /* The ordinary Array inspection reads the materialized slice runs. */
+  if (is_sw && materialized) return 0;
   if (!is_sw && !is_ck) return 0;
   int block = nt_ref(nt, recv, "block");
   if (block < 0) return 0;

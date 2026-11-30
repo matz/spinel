@@ -3372,6 +3372,9 @@ static int sp_fifo_open_read(const char *path, int fl, int perm) {
      waiting, and the thread died of it at the program's end) */
   int fd = open(path, fl | O_NONBLOCK, (mode_t)perm);
   if (fd < 0) return -1;
+  /* A Thread#kill or #raise wakes the wait, but is held back until the
+     descriptor is closed. */
+  sp_fiber_defer_inject();
   /* The descriptor itself says when to go on, and the thread sleeps in
      the scheduler until it does: readable once a writer has sent bytes,
      and on Linux hung up (POLLHUP) once a writer has come and gone, which
@@ -3383,13 +3386,29 @@ static int sp_fifo_open_read(const char *path, int fl, int perm) {
      not at its open: a writer that opens and waits for the reader before
      it writes is not met. */
   for (;;) {
+    /* (inside a Fiber the thread resumed, a kill or raise waits on the thread's home fiber) */
+    sp_Fiber *home = sp_fiber_current ? sp_thread_inject_home() : NULL;
+    if (sp_fiber_current && (sp_fiber_inject_pending(sp_fiber_current) || (home && sp_fiber_inject_pending(home)))) {
+      close(fd);
+      sp_fiber_undefer_inject();
+      sp_fiber_fire_inject_if_pending();
+      errno = EINTR;
+      return -1;
+    }
     struct pollfd pf = { fd, POLLIN, 0 };
     int pr = poll(&pf, 1, 0);
-    if (pr > 0 && (pf.revents & (POLLIN | POLLHUP | POLLERR))) return sp_fifo_opened(fd);
-    if (pr < 0 && errno != EINTR) { int e = errno; close(fd); errno = e; return -1; }
+    if (pr > 0 && (pf.revents & (POLLIN | POLLHUP | POLLERR))) { sp_fiber_undefer_inject(); return sp_fifo_opened(fd); }
+    if (pr < 0 && errno != EINTR) { int e = errno; close(fd); sp_fiber_undefer_inject(); errno = e; return -1; }
     /* (the IO layer's park, in both runtimes: the one without threads has
-       no scheduler wait to link, and never comes here) */
+       no scheduler wait to link, and never comes here; with threads, a
+       timed park, since a deferred inject that lands before the park leaves
+       the thread parked until a writer comes) */
+#ifdef SP_THREADS
+    { extern int sp_sched_wait_io_timeout(int fd, short events, double timeout_s);
+      sp_sched_wait_io_timeout(fd, POLLIN, 0.05); }
+#else
     sp_io_wait_fd_readable(fd);
+#endif
   }
 }
 
@@ -4319,29 +4338,31 @@ static void sp_wi_cap_scan(void *p) {
   sp_WiCap *cap = (sp_WiCap *)p;
   if (cap->src) sp_gc_mark(cap->src);
 }
-/* The next item of a run over source `s` that owns its fiber `*sf` (rooted
-   by the caller) and its cursor `*j`; FALSE once the source is spent. */
-static sp_bool sp_src_run_pull(sp_Enumerator *s, sp_Fiber **sf, sp_int *j, sp_RbVal *out) {
-  if (s->gen) {
-    if (!*sf) { *sf = sp_Fiber_new(s->gen); if (s->gen_cap) { sp_gc_wb((void*)*sf); (*sf)->user_data = s->gen_cap; } }
-    if (!sp_Fiber_alive(*sf)) return FALSE;
-    *out = sp_Fiber_resume(*sf, sp_box_nil());
-    return sp_Fiber_alive(*sf);
+sp_Fiber *sp_Enumerator_new_fiber(sp_Enumerator *e) {
+  if (!e || !e->gen) return NULL;
+  SP_GC_ROOT(e);
+  sp_Fiber *f = sp_Fiber_new(e->gen);
+  if (e->gen_cap) {
+    sp_gc_wb(f);
+    f->user_data = e->gen_cap;
   }
-  if (s->endless && s->items && s->items->len > 0 && *j >= s->items->len) *j = 0;
-  if (!s->items || *j >= s->items->len) return FALSE;
-  *out = s->items->data[(*j)++];
-  return TRUE;
+  return f;
+}
+sp_EnumRunStep sp_enum_run_resume(sp_Enumerator *source, sp_Fiber **fiber, sp_RbVal feed, sp_RbVal *out) {
+  if (!*fiber) *fiber = sp_Enumerator_new_fiber(source);
+  if (!sp_Fiber_alive(*fiber)) return SP_ENUM_RUN_DONE;
+  *out = sp_Fiber_resume(*fiber, feed);
+  return sp_Fiber_alive(*fiber) ? SP_ENUM_RUN_YIELD : SP_ENUM_RUN_RETURN;
 }
 static void sp_with_index_gen(sp_Fiber *f) {
   sp_WiCap *cap = (sp_WiCap *)f->user_data;
   sp_Enumerator *s = cap->src;
-  sp_int i = cap->off, j = 0;
-  sp_Fiber *sf = NULL;
-  SP_GC_ROOT(sf);
+  sp_int i = cap->off, cursor = 0;
+  sp_Fiber *fiber = NULL;
+  SP_GC_ROOT(fiber);
   for (;;) {
     sp_RbVal v;
-    if (!sp_src_run_pull(s, &sf, &j, &v)) break;
+    if (sp_enum_run_pull(s, &fiber, &cursor, sp_box_nil(), &v) != SP_ENUM_RUN_YIELD) break;
     sp_PolyArray *pair = sp_PolyArray_new();
     SP_GC_ROOT(pair);
     sp_PolyArray_push(pair, v);
@@ -4361,9 +4382,9 @@ static void sp_cy_cap_scan(void *p) {
 static void sp_cycle_gen(sp_Fiber *f) {
   sp_CyCap *cap = (sp_CyCap *)f->user_data;
   sp_Enumerator *s = cap->src;
-  sp_int j = 0;
-  sp_Fiber *sf = NULL;
-  SP_GC_ROOT(sf);
+  sp_int cursor = 0;
+  sp_Fiber *fiber = NULL;
+  SP_GC_ROOT(fiber);
   sp_PolyArray *seen = sp_PolyArray_new();
   SP_GC_ROOT(seen);
   /* (a live source's run reads a copy of its own) */
@@ -4371,17 +4392,7 @@ static void sp_cycle_gen(sp_Fiber *f) {
   SP_GC_ROOT(s);
   for (;;) {
     sp_RbVal v;
-    if (s->gen) {
-      if (!sf) { sf = sp_Fiber_new(s->gen); if (s->gen_cap) { sp_gc_wb((void*)sf); sf->user_data = s->gen_cap; } }
-      if (!sp_Fiber_alive(sf)) break;
-      v = sp_Fiber_resume(sf, sp_box_nil());
-      if (!sp_Fiber_alive(sf)) break;
-    }
-    else {
-      if (s->endless && s->items && s->items->len > 0 && j >= s->items->len) j = 0;
-      if (!s->items || j >= s->items->len) break;
-      v = s->items->data[j++];
-    }
+    if (sp_enum_run_pull(s, &fiber, &cursor, sp_box_nil(), &v) != SP_ENUM_RUN_YIELD) break;
     sp_PolyArray_push(seen, v);
     sp_Fiber_yield(v);
   }
@@ -4410,14 +4421,14 @@ static void sp_rg_cap_scan(void *p) {
 static void sp_regroup_gen(sp_Fiber *f) {
   sp_RgCap *cap = (sp_RgCap *)f->user_data;
   sp_Enumerator *s = cap->src;
-  sp_int j = 0;
-  sp_Fiber *sf = NULL;
-  SP_GC_ROOT(sf);
+  sp_int cursor = 0;
+  sp_Fiber *fiber = NULL;
+  SP_GC_ROOT(fiber);
   sp_PolyArray *win = sp_PolyArray_new();
   SP_GC_ROOT(win);
   for (;;) {
     sp_RbVal v;
-    if (!sp_src_run_pull(s, &sf, &j, &v)) break;
+    if (sp_enum_run_pull(s, &fiber, &cursor, sp_box_nil(), &v) != SP_ENUM_RUN_YIELD) break;
     sp_PolyArray_push(win, v);
     if (win->len < cap->n) continue;
     sp_PolyArray *g = sp_PolyArray_new();
@@ -4678,9 +4689,8 @@ sp_PtrArray*sp_IntArray_repeated_permutation(sp_IntArray*a,sp_int k){SP_GC_ROOT(
 sp_PtrArray*sp_IntArray_permutation(sp_IntArray*a,sp_int k){SP_GC_ROOT(a);sp_PtrArray*out=sp_PtrArray_new();SP_GC_ROOT(out);if(!a||k<0||k>a->len)return out;sp_IntArray*used=sp_IntArray_new();SP_GC_ROOT(used);for(sp_int i=0;i<a->len;i++)sp_IntArray_push(used,0);sp_IntArray*acc=sp_IntArray_new();SP_GC_ROOT(acc);sp_int_permutation_recur(a,k,used,acc,out);return out;}
 sp_RbVal sp_enum_gen_pull(sp_Enumerator *e) {SP_GC_ROOT(e); sp_gc_wb((void*)e);
   if (!e->fib) {
-    e->fib = sp_Fiber_new(e->gen);
-    sp_gc_wb((void*)e);   /* sp_Fiber_new can collect: the record made on entry is gone by here */
-    if (e->gen_cap) { sp_gc_wb((void*)e->fib); e->fib->user_data = e->gen_cap; }
+    e->fib = sp_Enumerator_new_fiber(e);
+    sp_gc_wb(e);   /* creating the fiber can collect */
   }
   if (!sp_Fiber_alive(e->fib)) sp_raise_stop_iteration(e->gen_result);
   sp_RbVal feed = e->has_feed ? e->feed : sp_box_nil();
@@ -4779,21 +4789,24 @@ sp_RbVal sp_Enumerator_feed(sp_Enumerator *e, sp_RbVal v) {SP_GC_ROOT_RBVAL(v);S
   e->feed = v; e->has_feed = TRUE;
   return sp_box_nil();
 }
+/* Collect a fresh generator walk into its caller's rooted Array. A
+   negative limit means the consumer asked for the whole walk. */
+static void sp_enum_collect_generator(sp_Enumerator *e, sp_PolyArray *r, sp_int limit) {
+  sp_Fiber *fiber = NULL;
+  SP_GC_ROOT(fiber);
+  while (limit < 0 || r->len < limit) {
+    sp_RbVal v;
+    if (sp_enum_run_resume(e, &fiber, sp_box_nil(), &v) != SP_ENUM_RUN_YIELD) break;
+    sp_PolyArray_push(r, v);
+  }
+}
 sp_PolyArray *sp_Enumerator_take(sp_Enumerator *e, sp_int n) {SP_GC_ROOT(e);
   if (n < 0) sp_raise_cls("ArgumentError", "attempt to take negative size");
   sp_PolyArray *r = sp_PolyArray_new();
   SP_GC_ROOT(r);
   if (n == 0) return r;
   if (e->gen) {
-    sp_Fiber *f = sp_Fiber_new(e->gen);
-    SP_GC_ROOT(f);
-    if (e->gen_cap) { sp_gc_wb((void*)f); f->user_data = e->gen_cap; }
-    for (sp_int i = 0; i < n; i++) {
-      if (!sp_Fiber_alive(f)) break;
-      sp_RbVal v = sp_Fiber_resume(f, sp_box_nil());
-      if (!sp_Fiber_alive(f)) break;
-      sp_PolyArray_push(r, v);
-    }
+    sp_enum_collect_generator(e, r, n);
     return r;
   }
   e = sp_enum_walk(e);   /* (a live one's walk reads a copy of its own) */
@@ -4813,14 +4826,7 @@ sp_PolyArray *sp_Enumerator_to_a(sp_Enumerator *e) {
   SP_GC_ROOT(r);
   if (!e) return r;
   if (e->gen) {
-    sp_Fiber *f = sp_Fiber_new(e->gen);
-    SP_GC_ROOT(f);
-    if (e->gen_cap) { sp_gc_wb((void*)f); f->user_data = e->gen_cap; }
-    while (sp_Fiber_alive(f)) {
-      sp_RbVal v = sp_Fiber_resume(f, sp_box_nil());
-      if (!sp_Fiber_alive(f)) break;
-      sp_PolyArray_push(r, v);
-    }
+    sp_enum_collect_generator(e, r, -1);
     return r;
   }
   e = sp_enum_walk(e);
@@ -6328,7 +6334,9 @@ sp_RbVal sp_File_external_encoding(void *fp) {
   /* a closed handle given nothing answers the default external, as CRuby's
      does, whichever way it was open (sp_File_binmode_p would raise IOError) */
   if (sp_File_closed_p(f)) return sp_encoding_default_external();
-  if (m[0] != 'r' && !strchr(m, '+')) return sp_box_nil();
+  /* a handle that can write (w, a, or +) is given no encoding: nil; one
+     that only reads, the default external */
+  if (m[0] != 'r' || strchr(m, '+')) return sp_box_nil();
   return sp_encoding_default_external();
 }
 sp_RbVal sp_encoding_default_internal(void) {

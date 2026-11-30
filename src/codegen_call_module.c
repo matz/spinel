@@ -1225,8 +1225,7 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
     /* Time.at(sec, usec): the second positional argument is microseconds
        (no unit keyword). tv_nsec = usec * 1000. (#2646) */
     if (sp_streq(name, "at") && argc == 2 &&
-        !(nt_kind(nt, argv[1]) == NK_KeywordHashNode ||
-          nt_kind(nt, argv[1]) == NK_HashNode)) {
+        !(nt_is_hash_kind(nt_kind(nt, argv[1])))) {
       Repr st_repr = repr_of(c, argv[0]);
       TyKind st = st_repr.as_ty;
       int ts = ++g_tmp;
@@ -1263,8 +1262,7 @@ int emit_marshal_value_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
-  int args = nt_ref(nt, id, "arguments"), argc = 0;
-  const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
   if (!name || recv < 0 || argc != 1 || nt_ref(nt, id, "block") >= 0) return 0;
   int dump = sp_streq(name, "dump");
   if (!dump && !sp_streq(name, "load") && !sp_streq(name, "restore")) return 0;

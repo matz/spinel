@@ -19,8 +19,8 @@
 /* A call the analysis typed nil or void (`:s <=> 3`) has no number to
    unwrap: its oint is left bare, discarded or boxed as nil by the consumer. */
 static int oint_unwrap_wanted(Compiler *c, int id) { return !node_is_oint(c, id) && oint_kind(repr_of(c, id).as_ty); }
-static void oint_open(Compiler *c, int id, TyKind t, Buf *b) { if (oint_unwrap_wanted(c, id)) buf_printf(b, "%s(", oint_arg(t)); }
-static void oint_close(Compiler *c, int id, Buf *b) { if (oint_unwrap_wanted(c, id)) buf_puts(b, ")"); }
+static void oint_unwrap_open(Compiler *c, int id, TyKind t, Buf *b) { if (oint_unwrap_wanted(c, id)) buf_printf(b, "%s(", oint_arg(t)); }
+static void oint_unwrap_close(Compiler *c, int id, Buf *b) { if (oint_unwrap_wanted(c, id)) buf_puts(b, ")"); }
 /* A plain answer where the call's consumer wants its oint form (the
    analysis marks the call nullable): wrapped as never nil. */
 static void oint_lift_open(Compiler *c, int id, TyKind t, Buf *b) { if (node_is_oint(c, id)) buf_printf(b, "%s(", oint_of(t)); }
@@ -301,9 +301,9 @@ static int emit_cmp_reopen_arm(Compiler *c, int id, int recv, const int *argv, B
     int cmp_poly = repr_of(c, id).kind == RK_BOXED;
     buf_printf(b, "({ sp_RbVal %s = ", rv); emit_boxed(c, recv, b);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(%s); (%s) ? (%s) : ", rv, rtest, db.p ? db.p : "0");
-    if (cmp_poly) buf_puts(b, "sp_box_oint("); else oint_open(c, id, TY_INT, b);
+    if (cmp_poly) buf_puts(b, "sp_box_oint("); else oint_unwrap_open(c, id, TY_INT, b);
     buf_printf(b, "sp_poly_spaceship(%s, ", rv); emit_boxed(c, argv[0], b); buf_puts(b, ")");
-    if (cmp_poly) buf_puts(b, ")"); else oint_close(c, id, b);
+    if (cmp_poly) buf_puts(b, ")"); else oint_unwrap_close(c, id, b);
     buf_puts(b, "; })");
     free(db.p); free(dpre.p);
     return 1;
@@ -324,7 +324,7 @@ static int emit_cmp_two_elem_reads(Compiler *c, int id, int recv, int arg, TyKin
     return 0;
   const char *k = lrt == TY_FLOAT ? "Float" : "Int";
   const char *off = lrt == TY_FLOAT ? "" : "->start";
-  oint_open(c, id, TY_INT, b);
+  oint_unwrap_open(c, id, TY_INT, b);
   buf_printf(b, "({ sp_%sArray *_a%d = ", k, ta); emit_expr(c, la, b);
   buf_printf(b, "; sp_int _i%d = ", ta); emit_int_expr(c, li, b);
   buf_printf(b, "; sp_%sArray *_a%d = ", k, tb); emit_expr(c, ra, b);
@@ -361,7 +361,7 @@ static int emit_cmp_two_elem_reads(Compiler *c, int id, int recv, int arg, TyKin
                ta, tb, ta, tb, ta, tb);
   else
     buf_printf(b, "sp_oint_of((_o%d.v > _o%d.v) - (_o%d.v < _o%d.v)); }); })", ta, tb, ta, tb);
-  oint_close(c, id, b);
+  oint_unwrap_close(c, id, b);
   return 1;
 }
 
@@ -720,7 +720,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         !(nt_kind(nt, recv) == NK_StringNode && nt_kind(nt, argv[0]) == NK_StringNode)) {
       int tr = ++g_tmp, ta = ++g_tmp;
       int boxed = repr_of(c, id).kind == RK_BOXED;
-      if (boxed) buf_puts(b, "sp_box_oint("); else oint_open(c, id, TY_INT, b);
+      if (boxed) buf_puts(b, "sp_box_oint("); else oint_unwrap_open(c, id, TY_INT, b);
       /* (one representation: an operand of either face is held as it is and compared through its bytes) */
       buf_printf(b, "({ __auto_type _t%d = (", tr); emit_coerce(c, recv, TY_STRING, CO_HOLD, "a comparison operand", b);
       buf_puts(b, "); ");
@@ -729,28 +729,28 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       emit_coerce(c, argv[0], TY_STRING, CO_HOLD, "a comparison operand", b);
       buf_printf(b, "); !_t%d || !_t%d ? ((const void *)_t%d == (const void *)_t%d ? sp_oint_of(0) : sp_oint_nil())"
                     " : sp_oint_of((sp_int)sp_str_cmp_bytes(SP_STR_B(_t%d), SP_STR_B(_t%d))); })", tr, ta, tr, ta, tr, ta);
-      if (boxed) buf_puts(b, ")"); else oint_close(c, id, b);
+      if (boxed) buf_puts(b, ")"); else oint_unwrap_close(c, id, b);
       return 1;
     }
     /* nil <=> nil is 0; nil <=> anything-else is nil (#2383) */
     if (lrt == TY_NIL) {
-      oint_open(c, id, TY_INT, b);
+      oint_unwrap_open(c, id, TY_INT, b);
       buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
       buf_puts(b, "), (void)("); emit_boxed(c, argv[0], b);
       buf_printf(b, "), %s)", lat == TY_NIL ? "sp_oint_of(0)" : "sp_oint_nil()");
-      oint_close(c, id, b);
+      oint_unwrap_close(c, id, b);
       return 1;
     }
     /* Float <=> Rational: compare by float value, agreeing with the operators
        (<, <=, ...) that already coerce (#2596). The reverse direction works. */
     if (lrt == TY_FLOAT && lat == TY_RATIONAL) {
       int ta = ++g_tmp, tb = ++g_tmp;
-      oint_open(c, id, TY_INT, b);
+      oint_unwrap_open(c, id, TY_INT, b);
       buf_printf(b, "({ double _t%d = ", ta); emit_expr(c, recv, b);
       buf_printf(b, "; double _t%d = sp_rational_to_f(", tb); emit_expr(c, argv[0], b);
       buf_printf(b, "); isnan(_t%d) ? sp_oint_nil() : sp_oint_of((sp_int)((_t%d > _t%d) - (_t%d < _t%d))); })",
                  ta, ta, tb, ta, tb);
-      oint_close(c, id, b);
+      oint_unwrap_close(c, id, b);
       return 1;
     }
     /* Float <=> Bignum (either side): compared by value, exactly
@@ -759,13 +759,13 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
        every Float within half an ulp of it. A NaN answers nil. */
     if ((lrt == TY_FLOAT && latr.big) || (lrt == TY_BIGINT && lat == TY_FLOAT)) {
       int tc = ++g_tmp;
-      oint_open(c, id, TY_INT, b);
+      oint_unwrap_open(c, id, TY_INT, b);
       buf_printf(b, "({ int _t%d = sp_bigint_cmp_f(", tc);
       emit_expr(c, lrt == TY_BIGINT ? recv : argv[0], b);
       buf_puts(b, ", ");
       emit_expr(c, lrt == TY_BIGINT ? argv[0] : recv, b);
       buf_printf(b, "); _t%d == 2 ? sp_oint_nil() : sp_oint_of((sp_int)(%s_t%d)); })", tc, lrt == TY_BIGINT ? "" : "-", tc);
-      oint_close(c, id, b);
+      oint_unwrap_close(c, id, b);
       return 1;
     }
     /* Bignum <=> (either side): compare by value, not the pointer identity a
@@ -791,7 +791,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
          where its flag is clear. */
       int nl = cmp_operand_may_be_nil(c, recv), nr = cmp_operand_may_be_nil(c, argv[0]);
       if (nl && nr && emit_cmp_two_elem_reads(c, id, recv, argv[0], lrt, lat, ta, tb, b)) return 1;
-      oint_open(c, id, TY_INT, b);
+      oint_unwrap_open(c, id, TY_INT, b);
       buf_puts(b, "({ ");
       if (nl) { buf_printf(b, "%s _o%d = ", oint_ctype(lrt), ta); emit_oint_expr(c, recv, lrt, b); buf_puts(b, "; "); }
       if (nr) { buf_printf(b, "%s _o%d = ", oint_ctype(lat), tb); emit_oint_expr(c, argv[0], lat, b); buf_puts(b, "; "); }
@@ -817,7 +817,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
                       " : sp_oint_of((sp_int)((_t%d > _t%d) - (_t%d < _t%d))); })", ta, tb, ta, tb, ta, tb);
       else
         buf_printf(b, "sp_oint_of((_t%d > _t%d) - (_t%d < _t%d)); })", ta, tb, ta, tb);
-      oint_close(c, id, b);
+      oint_unwrap_close(c, id, b);
       return 1;
     }
     /* Symbol#<=> is defined only between Symbols; a String (or any other
@@ -826,11 +826,11 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
        ask the receiver's own type rather than trusting lrt alone. */
     if ((lrt == TY_SYMBOL || comp_ntype(c, recv) == TY_SYMBOL) &&
         lat != TY_SYMBOL && lat != TY_POLY && !latr.untyped) {
-      oint_open(c, id, TY_INT, b);
+      oint_unwrap_open(c, id, TY_INT, b);
       buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
       buf_puts(b, "), (void)("); emit_expr_for_effect(c, argv[0], b);
       buf_puts(b, "), sp_oint_nil())");
-      oint_close(c, id, b);
+      oint_unwrap_close(c, id, b);
       return 1;
     }
     /* CRuby's String#<=> asks a non-String operand for #to_str
@@ -853,12 +853,12 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       int tr, to, ts, tc = ++g_tmp;
       int boxed_out = repr_of(c, id).kind == RK_BOXED;
       Buf rb = expr_buf(c, recv);
-      if (boxed_out) buf_puts(b, "sp_box_oint("); else oint_open(c, id, TY_INT, b);
+      if (boxed_out) buf_puts(b, "sp_box_oint("); else oint_unwrap_open(c, id, TY_INT, b);
       emit_str_cmp_prologue(c, rb.p ? rb.p : "", argv[0], &tr, &to, &ts, b);
       buf_printf(b, "({ int _t%d = sp_str_cmp_bytes(_t%d, _t%d);"
                     " sp_oint_of((sp_int)((_t%d > 0) - (_t%d < 0))); }) : sp_oint_nil(); })",
                  tc, tr, ts, tc, tc);
-      if (boxed_out) buf_puts(b, ")"); else oint_close(c, id, b);
+      if (boxed_out) buf_puts(b, ")"); else oint_unwrap_close(c, id, b);
       free(rb.p);
       return 1;
     }
@@ -895,10 +895,10 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         !str_cmp_conv_shape(c, argv[0]) &&
         (ty_is_object(lat) || lat == TY_POLY || lat == TY_UNKNOWN)) {
       int boxed_out = repr_of(c, id).kind == RK_BOXED;
-      if (boxed_out) buf_puts(b, "sp_box_oint("); else oint_open(c, id, TY_INT, b);
+      if (boxed_out) buf_puts(b, "sp_box_oint("); else oint_unwrap_open(c, id, TY_INT, b);
       buf_puts(b, "sp_str_cmp_obj("); emit_expr(c, recv, b);
       buf_puts(b, ", "); emit_boxed(c, argv[0], b); buf_puts(b, ")");
-      if (boxed_out) buf_puts(b, ")"); else oint_close(c, id, b);
+      if (boxed_out) buf_puts(b, ")"); else oint_unwrap_close(c, id, b);
       return 1;
     } }
     if (lrt == TY_STRING && lat == TY_STRING) {
@@ -958,12 +958,12 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     if ((ty_is_array(lrt) || (rlit0 && lrt == TY_UNKNOWN)) &&
         (ty_is_array(lat) || (alit0 && latr.untyped))) {
       int ta = ++g_tmp, tb = ++g_tmp, tk = ++g_tmp, tr = ++g_tmp;
-      oint_open(c, id, TY_INT, b);
+      oint_unwrap_open(c, id, TY_INT, b);
       buf_printf(b, "({ sp_RbVal _t%d = ", ta); emit_boxed(c, recv, b);
       buf_printf(b, "; sp_RbVal _t%d = ", tb); emit_boxed(c, argv[0], b);
       buf_printf(b, "; sp_bool _t%d; sp_int _t%d = sp_poly_arr_cmp(_t%d, _t%d, &_t%d);"
                     " _t%d ? sp_oint_of(_t%d) : sp_oint_nil(); })", tk, tr, ta, tb, tk, tk, tr);
-      oint_close(c, id, b);
+      oint_unwrap_close(c, id, b);
       return 1;
     }
     /* Poly operands (`@n <=> other.n` with int ivars widened to poly in promote
@@ -985,9 +985,9 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         emit_poly_cmp_ordered(c, "sp_poly_spaceship_v", recv, argv[0], b);
         return 1;
       }
-      oint_open(c, id, TY_INT, b);
+      oint_unwrap_open(c, id, TY_INT, b);
       emit_poly_cmp_ordered(c, "sp_poly_spaceship", recv, argv[0], b);
-      oint_close(c, id, b);
+      oint_unwrap_close(c, id, b);
       return 1;
     }
     /* Statically incomparable concrete operands (1 <=> "a"): Ruby answers
@@ -996,12 +996,12 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
        flag set it is nil, and nil <=> nil is 0. */
     if ((lrt == TY_INT || lrt == TY_FLOAT) && lat == TY_NIL && call_returns_nullable_int(c, recv)) {
       char ref[24];
-      oint_open(c, id, TY_INT, b);
+      oint_unwrap_open(c, id, TY_INT, b);
       buf_puts(b, "({ "); emit_sentinel_bind(c, lrt, recv, ref, sizeof ref, b);
       buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "); ");
       emit_slot_truthy(lrt, ref, b);
       buf_puts(b, " ? sp_oint_nil() : sp_oint_of(0); })");
-      oint_close(c, id, b);
+      oint_unwrap_close(c, id, b);
       return 1;
     }
     /* A Hash has no <=> of its own: Object#<=> answers 0 for the same object or
@@ -1012,9 +1012,9 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       char *sv_nm = nt_node_swap_str((NodeTable *)nt, id, "name", "==");
       emit_expr(c, id, &eqb);
       nt_node_restore_str((NodeTable *)nt, id, "name", sv_nm);
-      oint_open(c, id, TY_INT, b);
+      oint_unwrap_open(c, id, TY_INT, b);
       buf_printf(b, "((%s) ? sp_oint_of(0) : sp_oint_nil())", eqb.p ? eqb.p : "0");
-      oint_close(c, id, b);
+      oint_unwrap_close(c, id, b);
       free(eqb.p);
       return 1;
     }
@@ -1029,16 +1029,16 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         !(lrt == TY_EXCEPTION && exc_subclass_defines_cmp(c))) {
       int exc_inst = lrt == TY_EXCEPTION && latr.exc && lat != TY_EXCEPTION;
       if (lat != lrt && !exc_inst) {
-        oint_open(c, id, TY_INT, b);
+        oint_unwrap_open(c, id, TY_INT, b);
         buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
         buf_puts(b, "), (void)("); emit_expr_for_effect(c, argv[0], b);
         buf_puts(b, "), sp_oint_nil())");
-        oint_close(c, id, b);
+        oint_unwrap_close(c, id, b);
         return 1;
       }
       int ta = ++g_tmp, tb = ++g_tmp;
       const char *ct = c_type_name(lrt);
-      oint_open(c, id, TY_INT, b);
+      oint_unwrap_open(c, id, TY_INT, b);
       buf_printf(b, "({ %s_t%d = ", ct, ta); emit_expr(c, recv, b);
       buf_printf(b, "; SP_GC_ROOT(_t%d); ", ta);
       buf_printf(b, "%s_t%d = ", exc_inst ? "void *" : ct, tb);
@@ -1046,18 +1046,18 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       emit_expr(c, argv[0], b);
       if (exc_inst) buf_puts(b, ")");
       buf_printf(b, "; (void *)_t%d == (void *)_t%d ? sp_oint_of(0) : sp_oint_nil(); })", ta, tb);
-      oint_close(c, id, b);
+      oint_unwrap_close(c, id, b);
       return 1;
     }
     if (lrt != TY_UNKNOWN && !latr.untyped &&
         !ty_is_object(lrt) && !ty_is_object(lat)) {
-      oint_open(c, id, TY_INT, b);
+      oint_unwrap_open(c, id, TY_INT, b);
       buf_puts(b, "((void)(");
       emit_expr_for_effect(c, recv, b);
       buf_puts(b, "), (void)(");
       emit_expr_for_effect(c, argv[0], b);
       buf_puts(b, "), sp_oint_nil())");
-      oint_close(c, id, b);
+      oint_unwrap_close(c, id, b);
       return 1;
     }
   }
@@ -1305,10 +1305,10 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     {
       TyKind h_rt = rt, h_a0 = repr_of(c, argv[0]).as_ty;
       if (h_rt == TY_UNKNOWN && nt_type(nt, recv) &&
-          (nt_kind(nt, recv) == NK_HashNode || nt_kind(nt, recv) == NK_KeywordHashNode) &&
+          (nt_is_hash_kind(nt_kind(nt, recv))) &&
           ({ int _n = 0; nt_arr(nt, recv, "elements", &_n); _n == 0; })) h_rt = TY_STR_POLY_HASH;
       if (h_a0 == TY_UNKNOWN && nt_type(nt, argv[0]) &&
-          (nt_kind(nt, argv[0]) == NK_HashNode || nt_kind(nt, argv[0]) == NK_KeywordHashNode) &&
+          (nt_is_hash_kind(nt_kind(nt, argv[0]))) &&
           ({ int _n = 0; nt_arr(nt, argv[0], "elements", &_n); _n == 0; })) h_a0 = TY_STR_POLY_HASH;
       if (ty_is_hash(h_rt) && argc == 1 && ty_is_hash(h_a0)) {
         int strict = sp_streq(name, "<") || sp_streq(name, ">");
@@ -1362,7 +1362,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     }
     if (emit_isa_runtime_flag_class(c, nt, name, eff_rt, recv, argv, b)) return 1;
     /* (the class the constant names: an alias's is the class it holds) */
-    int kcls = nt_kind(nt, argv[0]) == NK_ConstantReadNode || nt_kind(nt, argv[0]) == NK_ConstantPathNode ? const_node_class_index(c, argv[0]) : -1;
+    int kcls = nt_is_const_ref_kind(nt_kind(nt, argv[0])) ? const_node_class_index(c, argv[0]) : -1;
     const char *kcn = kcls >= 0 && c->classes[kcls].name ? c->classes[kcls].name : nt_str(nt, argv[0], "name");
     int yes = ty_matches_class(c, eff_rt, kcn, sp_streq(name, "instance_of?"));
     /* an Integer or a Float reads its nil flag at run time, as nil?
@@ -1801,7 +1801,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
          as its oint where the call's consumer takes one (unwrapped, nil's
          TypeError, otherwise) */
       if (name[0] == '+' && (rt == TY_FLOAT || rt == TY_INT) && node_has_oint_form(c, recv)) {
-        oint_open(c, id, rt, b); emit_oint_expr(c, recv, rt, b); oint_close(c, id, b);
+        oint_unwrap_open(c, id, rt, b); emit_oint_expr(c, recv, rt, b); oint_unwrap_close(c, id, b);
       }
       /* a nullable Integer or Float slot's nil has no -@ */
       /* an Integer's -@ is the mode's checked negation: -(-2**63) leaves

@@ -51,8 +51,7 @@ typedef struct { const char *kind, *name; size_t len; } MethodParam;
 static void method_param_add_n(MethodParam **v, int *n, int *cap, const char *kind, const char *name, size_t len) {
   if (*n == *cap) {
     *cap = *cap ? *cap * 2 : 8;
-    *v = realloc(*v, sizeof(MethodParam) * (size_t)*cap);
-    if (!*v) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    *v = sp_xrealloc(*v, sizeof(MethodParam) * (size_t)*cap);
   }
   (*v)[(*n)++] = (MethodParam){ kind, name, len };
 }
@@ -3237,6 +3236,13 @@ static void emit_poly_callable_blk_call(Compiler *c, int t, int argc, const int 
   buf_printf(b, "}, %d, _t%d)", kwpos, tblk);
   if (pubs) buf_puts(b, ")");
 }
+/* Does the program make an anonymous Struct or Data class, whose #name is
+   nil (sp_class_name_or_nil) where its to_s and inspect print it? */
+int comp_has_anon_struct_class(Compiler *c) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (c->classes[k].is_anon_struct) return 1;
+  return 0;
+}
 
 /* A boxed value's callable surface: a Method read out of a container
    answers name, owner and receiver from its sp_BoundMethod; arity is a
@@ -3276,9 +3282,10 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       int t = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_expr(c, recv, b);
       buf_printf(b, "; _t%d.cls_id == SP_BUILTIN_METHOD ? ", t);
-      /* a Class.new class has no name until a constant names it: nil */
+      /* a Class.new class has no name until a constant names it: nil; nor
+         has an anonymous Struct or Data class */
       char cls_arm[220];
-      if (c->has_anonymous_classes || comp_has_sclass_values(c))
+      if (c->has_anonymous_classes || comp_has_sclass_values(c) || comp_has_anon_struct_class(c))
         snprintf(cls_arm, sizeof cls_arm, "({ const char *_cn%d = sp_class_name_or_nil(sp_unbox_class(_t%d));"
                  " _cn%d ? sp_box_str_new(sp_str_uminus_val(_cn%d)) : sp_box_nil(); })", t, t, t, t);
       else snprintf(cls_arm, sizeof cls_arm, "sp_box_str_new(sp_str_uminus_val(sp_class_val_name(_t%d)))", t);
@@ -3659,7 +3666,7 @@ int emit_call_proc_literal_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       is_literal = 1;
     if (!is_literal && _pr_recv >= 0 && _pr_nm && sp_streq(_pr_nm, "new")) {
       NodeKind _rk = nt_kind(nt, _pr_recv);
-      const char *_rnm = (_rk == NK_ConstantReadNode || _rk == NK_ConstantPathNode)
+      const char *_rnm = (nt_is_const_ref_kind(_rk))
                          ? nt_str(nt, _pr_recv, "name") : NULL;
       if (_rnm && sp_streq(_rnm, "Proc")) is_literal = 1;
     }

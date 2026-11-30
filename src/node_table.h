@@ -297,6 +297,38 @@ static inline int nt_is_jump(const NodeTable *nt, int id) {
   NodeKind k = nt_kind(nt, id);
   return k == NK_BreakNode || k == NK_NextNode || k == NK_RedoNode || k == NK_RetryNode || k == NK_ReturnNode;
 }
+static inline int nt_is_const_ref_kind(NodeKind k) {
+  return k == NK_ConstantReadNode || k == NK_ConstantPathNode;
+}
+static inline int nt_is_super_kind(NodeKind k) {
+  return k == NK_SuperNode || k == NK_ForwardingSuperNode;
+}
+static inline int nt_is_block_kind(NodeKind k) {
+  return k == NK_BlockNode || k == NK_LambdaNode;
+}
+static inline int nt_is_cond_kind(NodeKind k) {
+  return k == NK_IfNode || k == NK_UnlessNode;
+}
+static inline int nt_is_class_or_mod_kind(NodeKind k) {
+  return k == NK_ClassNode || k == NK_ModuleNode;
+}
+static inline int nt_is_scope_owner_kind(NodeKind k) {
+  return k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode;
+}
+static inline int nt_is_lvar_write_kind(NodeKind k) {
+  return k == NK_LocalVariableWriteNode || k == NK_LocalVariableTargetNode ||
+         k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableOrWriteNode ||
+         k == NK_LocalVariableAndWriteNode;
+}
+static inline int nt_is_lvar_kind(NodeKind k) {
+  return k == NK_LocalVariableReadNode || nt_is_lvar_write_kind(k);
+}
+static inline int nt_is_hash_kind(NodeKind k) {
+  return k == NK_HashNode || k == NK_KeywordHashNode;
+}
+static inline int nt_is_nonpos_arg_kind(NodeKind k) {
+  return k == NK_SplatNode || k == NK_KeywordHashNode || k == NK_BlockArgumentNode;
+}
 
 /* Node ids of a given kind, in ascending id order (the table's kind index).
    Lets a pass iterate only the nodes it cares about instead of scanning the
@@ -415,6 +447,7 @@ int nt_call_args_plain(const NodeTable *nt, int id);
 int  nt_new_node(NodeTable *nt, const char *type);                 /* new id, -1 on OOM */
 void nt_node_set_type(NodeTable *nt, int id, const char *type);    /* retype in place */
 void nt_node_reset(NodeTable *nt, int id, const char *type);
+void nt_node_reset_keep_loc(NodeTable *nt, int id, const char *type);
 void nt_node_set_str(NodeTable *nt, int id, const char *key, const char *val);
 /* A temporary rename (an emitter re-entering under another spelling): the
    swap sets key to a copy of val and answers the string it held, NULL when
@@ -680,6 +713,11 @@ static inline const int *nt_arr(const NodeTable *nt, int id, const char *key, in
     }
   return NULL;
 }
+/* Return the argument array of a CallNode / YieldNode / SuperNode `id`,
+   setting *out_n to 0 and returning NULL when it has no ArgumentsNode. */
+static inline const int *nt_call_args(const NodeTable *nt, int id, int *out_n) {
+  return nt_arr(nt, nt_ref(nt, id, "arguments"), "arguments", out_n);
+}
 /* The jump (nt_is_jump) that ends the body of the literal block `blk`, or -1:
    a block ending so never hands its call a value of the body's own. */
 static inline int nt_block_tail_jump(const NodeTable *nt, int blk) {
@@ -870,6 +908,41 @@ int        nt_num_refs(const NodeTable *nt, int id);
 int        nt_ref_at(const NodeTable *nt, int id, int i);   /* ref value, may be -1 */
 int        nt_num_arrs(const NodeTable *nt, int id);
 const int *nt_arr_at(const NodeTable *nt, int id, int i, int *out_n);
+
+/* Flat iterator over a node's non-negative children (refs first, then each
+   array field's elements in field order). Function-based so break, continue
+   and return work normally:
+     int ch;
+     for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); ) { ... } */
+typedef struct {
+  int id, phase, i, j, nr, na, n;
+  const int *arr;
+} NtChildIter;
+
+static inline NtChildIter nt_children(const NodeTable *nt, int id) {
+  NtChildIter it = { id, 0, 0, 0, nt_num_refs(nt, id), nt_num_arrs(nt, id), 0, NULL };
+  return it;
+}
+
+static inline int nt_child_next(const NodeTable *nt, NtChildIter *it, int *out) {
+  if (it->phase == 0) {
+    while (it->i < it->nr) {
+      int ch = nt_ref_at(nt, it->id, it->i++);
+      if (ch >= 0) { *out = ch; return 1; }
+    }
+    it->phase = 1;
+    it->i = 0;
+  }
+  for (;;) {
+    while (it->j < it->n) {
+      int ch = it->arr[it->j++];
+      if (ch >= 0) { *out = ch; return 1; }
+    }
+    if (it->i >= it->na) return 0;
+    it->arr = nt_arr_at(nt, it->id, it->i++, &it->n);
+    it->j = 0;
+  }
+}
 
 /* The frame an eval's text is parsed in (sp_parse_snippet_in, in
    src/spinel_parse.c): the locals of the scopes around it, outermost

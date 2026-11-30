@@ -1,0 +1,4 @@
+TypeError: can't iterate from NilClass
+RangeError: cannot convert endless range to an array
+[1, 2, 2, true, true, true]
+[1, 3, 3]

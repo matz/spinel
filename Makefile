@@ -430,7 +430,7 @@ SP_RT_NAME_SRC = $(wildcard lib/*.h lib/*.c packages/*/*.h packages/*/*.c)
 # includes it, but as a confusing, unrelated-looking error, and a second
 # `make` run regenerates the same empty file (cmp now matches empty-to-
 # empty) and "succeeds" again, forever hiding the real GenError.
-lib/spinel_rt_responds_generated.h: src/builtin_ops.c src/builtin_zero_ops.inc tools/gen_respond_to_tables.rb tools/builtin_row_gen.rb lib/spinel_rt.h
+lib/spinel_rt_responds_generated.h: src/builtin_ops.c src/builtin_zero_ops.inc src/core_class_methods.inc tools/gen_respond_to_tables.rb tools/builtin_row_gen.rb lib/sp_poly_cold.c
 	@t=$@.tmp.$$$$; \
 	ruby tools/gen_respond_to_tables.rb > $$t || { rm -f $$t; exit 1; }; \
 	if cmp -s $$t $@; then rm -f $$t; else mv $$t $@; fi
@@ -920,6 +920,24 @@ $(SP_RT_NOGC_LIB): $(patsubst lib/regexp/%.c,build/nogc/regexp/%.o,$(RE_SRC)) $(
 $(SP_RT_MT_NOGC_LIB): $(patsubst lib/regexp/%.c,build/mt-nogc/regexp/%.o,$(RE_SRC)) $(addprefix build/mt-nogc/,$(addsuffix .o,$(RT_MEMBERS) sp_gc_none)) $(PLATFORM_MT_OBJ)
 	$(AR_DET) ar rcs $@ $^
 
+# ---- --exceptions=abort runtime (-DSP_EXC_ABORT) ----
+# A host program built with --exceptions=abort: no setjmp/longjmp, a raise
+# prints `Class: message` and traps (lib/sp_exc.c). The report form
+# (-DSP_EXC_ABORT_REPORT), linked for a --debug or -g build, gives the full
+# uncaught report (backtrace, the exception's #message, at_exit) first.
+SP_RT_NOEXC_LIB = lib/libspinel_rt_noexc.a
+SP_RT_NOEXC_REPORT_LIB = lib/libspinel_rt_noexc_report.a
+build/noexc/%.o: lib/%.c $(RT_HDRS)
+	@mkdir -p $(@D)
+	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) -DSP_EXC_ABORT -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
+build/noexc-report/%.o: lib/%.c $(RT_HDRS)
+	@mkdir -p $(@D)
+	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) -DSP_EXC_ABORT -DSP_EXC_ABORT_REPORT -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
+$(SP_RT_NOEXC_LIB): $(RE_OBJ) $(addprefix build/noexc/,$(addsuffix .o,$(RT_MEMBERS))) $(PLATFORM_OBJ)
+	$(AR_DET) ar rcs $@ $^
+$(SP_RT_NOEXC_REPORT_LIB): $(RE_OBJ) $(addprefix build/noexc-report/,$(addsuffix .o,$(RT_MEMBERS))) $(PLATFORM_OBJ)
+	$(AR_DET) ar rcs $@ $^
+
 # ---- Position-independent runtime (-fPIC) ----
 # The same sources, compiled -fPIC, for a library (--ext-init/--ext-entry)
 # a host loads as a shared object: a Python ctypes, Swift or C# host, or a
@@ -1302,7 +1320,7 @@ wasm-test: $(SPINEL) wasm-rt
 	done; \
 	rm -rf $$tmp; [ $$ok -eq 1 ]
 
-regexp: $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB)
+regexp: $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB) $(SP_RT_NOEXC_LIB) $(SP_RT_NOEXC_REPORT_LIB)
 
 # ---- In-tree developer tools ----
 
@@ -4993,7 +5011,7 @@ check:
 # to prove it fails closed rather than silently overwriting a good header
 # with empty output. Neither file has CRuby-comparable runtime behavior
 # of its own, so this runs here rather than as a test/*.rb corpus entry.
-gen-respond-to-tables-test: lib/spinel_rt.h
+gen-respond-to-tables-test: lib/sp_poly_cold.c
 	ruby tools/gen_respond_to_tables_test.rb
 	ruby tools/gen_respond_to_tables_makefile_test.rb
 
@@ -5622,6 +5640,9 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB)
 	[ "$$(grep -c 'def speak:' "$$tmp/eps.rbs")" = 2 ] && ! grep -q 'def __prep [0-9]' "$$tmp/eps.rbs" || { echo "infer-test: FAIL (--emit-rbs declared a prepend's hidden copy)"; ok=0; }; \
 	$(SPINEL) test/infer/emit_rbs_prepend_copy_name.rb --emit-rbs -o "$$tmp/epc.rbs" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-rbs on emit_rbs_prepend_copy_name)"; ok=0; }; \
 	[ "$$(grep -c 'def speak:' "$$tmp/epc.rbs")" = 2 ] && grep -q 'def __prep 0 speak' "$$tmp/epc.rbs" && ! grep -q 'def __prep 1 speak' "$$tmp/epc.rbs" || { echo "infer-test: FAIL (--emit-rbs left out a method named like a prepend's hidden copy, or declared the copy)"; ok=0; }; \
+	$(SPINEL) test/infer/emit_rbs_reads_back.rb --emit-rbs -o "$$tmp/erb.rbs" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-rbs on emit_rbs_reads_back)"; ok=0; }; \
+	! grep -q '::::' "$$tmp/erb.rbs" && ! grep -q 'def __enum' "$$tmp/erb.rbs" && [ "$$(grep -c 'def add:' "$$tmp/erb.rbs")" = 1 ] || { echo "infer-test: FAIL (--emit-rbs wrote A::::Item, a helper method, or a def per version)"; ok=0; }; \
+	mkdir -p "$$tmp/erbsig" && cp "$$tmp/erb.rbs" "$$tmp/erbsig/" && $(SPINEL) test/infer/emit_rbs_reads_back.rb --rbs "$$tmp/erbsig" -c -o "$$tmp/erb.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (--rbs refused emit_rbs_reads_back's own --emit-rbs)"; ok=0; }; \
 	$(SPINEL) test/infer/emit_types_fields.rb --warn-widen --emit-rbs -o "$$tmp/ww.rbs" 2>&1 >/dev/null | grep -q ': warning: parameter `o` of `dist2`' || { echo "infer-test: FAIL (--warn-widen warns under --emit-rbs too)"; ok=0; }; \
 	grep -q '^spinel: test/infer/emit_types_fields.rb:13:28: note: passed `pts\[0\]` is untyped' "$$tmp/ww.err" && grep -q '^spinel: test/infer/emit_types_fields.rb:12:7: note: from `\[Point.new(1, 2), Point.new(3, 4)\]` is Array\[untyped\] -- born here' "$$tmp/ww.err" || { echo "infer-test: FAIL (--warn-widen: why: an inherited poly is followed to the expression it was born at)"; cat "$$tmp/ww.err"; ok=0; }; \
 	grep -q '^spinel: test/infer/emit_types_fields.rb:15:7: note: passed `"s"` is String, where the slot was Integer (two kinds meet: untyped)' "$$tmp/ww.err" && grep -q '^spinel: test/infer/emit_types_fields.rb:14:7: note: and `1` is Integer' "$$tmp/ww.err" || { echo "infer-test: FAIL (--warn-widen: why: two kinds meeting name both call sites)"; cat "$$tmp/ww.err"; ok=0; }; \
@@ -7079,6 +7100,26 @@ gate-props: line-map-check
 unit-stability-test: $(SPINEL)
 	@tools/unit_stability.sh $(SPINEL)
 gate-props: unit-stability-test
+
+# --exceptions=abort on the host (docs/baremetal-exceptions.md): a raise
+# prints `Class: message` after the program's own output and traps, with no
+# at_exit hook; a -g build gives the full report and runs the hook; rescue
+# is refused naming the flag.
+exceptions-abort-test: $(SPINEL) $(SP_RT_NOEXC_LIB) $(SP_RT_NOEXC_REPORT_LIB)
+	@tmp=$$(mktemp -d /tmp/spinel-exc-abort.XXXXXX); ok=1; t=test/exceptions_abort/raise_reports.rb; \
+	if ! $(SPINEL) --exceptions=abort $$t -o $$tmp/a >/dev/null 2>$$tmp/build; then echo "exceptions-abort-test: FAIL (build)"; head -3 $$tmp/build; ok=0; \
+	else $$tmp/a >$$tmp/out 2>$$tmp/err </dev/null; rc=$$?; \
+	  { [ $$rc -ne 0 ] && grep -qx 'before' $$tmp/out && ! grep -q 'at_exit ran' $$tmp/out && grep -qx 'ArgumentError: bad value 7' $$tmp/err; } || \
+	    { echo "exceptions-abort-test: FAIL (the raise did not print Class: message and trap, rc=$$rc)"; cat $$tmp/out $$tmp/err | head -4; ok=0; }; fi; \
+	if ! $(SPINEL) --exceptions=abort -g $$t -o $$tmp/g >/dev/null 2>$$tmp/build; then echo "exceptions-abort-test: FAIL (build -g)"; head -3 $$tmp/build; ok=0; \
+	else $$tmp/g >$$tmp/out 2>$$tmp/err </dev/null; rc=$$?; \
+	  { [ $$rc -ne 0 ] && grep -q 'at_exit ran' $$tmp/out && grep -q 'bad value 7 (ArgumentError)' $$tmp/err; } || \
+	    { echo "exceptions-abort-test: FAIL (-g: no full report or no at_exit, rc=$$rc)"; cat $$tmp/out $$tmp/err | head -4; ok=0; }; fi; \
+	printf 'begin\n  raise "x"\nrescue\nend\n' > $$tmp/r.rb; \
+	if $(SPINEL) --exceptions=abort $$tmp/r.rb -o $$tmp/r >/dev/null 2>$$tmp/build || ! grep -q 'exceptions=abort' $$tmp/build; then \
+	  echo "exceptions-abort-test: FAIL (rescue was not refused naming the flag)"; ok=0; fi; \
+	rm -rf "$$tmp"; [ $$ok = 1 ] && echo "exceptions-abort-test: pass" || exit 1
+gate-props: exceptions-abort-test
 
 # An --incremental build links the binary a from-scratch build gives, and a
 # local edit recompiles a bounded number of units (tools/incremental_test.sh):

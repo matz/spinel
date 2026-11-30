@@ -1008,7 +1008,6 @@ int cplan_emitted_targets(Compiler *c, int id, int *out, int cap);
    members are still the program's methods of the call's name or a
    builtin's. CPT_WHY_NONE where it lists the members. */
 enum { CPT_WHY_NONE = 0, CPT_WHY_CAP, CPT_WHY_RECV_UNTYPED };
-int cplan_targets_unknown_why(Compiler *c, int id, int cap);
 /* The user methods call node id enters, into out (at most cap): the
    methods its arguments bind to and its block is handed to, which a call
    graph, a parameter's or a block's facts follow. For a builtin `new`
@@ -1641,7 +1640,6 @@ int cplan_top_def_vis(Compiler *c, int call, const char *name);
    of the name there raises)? 0 where it has, where the record cannot tell, and where there is no such def. */
 int cplan_top_def_absent(Compiler *c, int call, const char *name);
 /* ...and the same of the method `name` that Object's, Kernel's or BasicObject's reopening `root` holds. */
-int cplan_root_def_absent(Compiler *c, int call, int root, const char *name);
 /* ...and the cell that holds it where only the run tells (cplan_top_def_vis answers -1): main's def
    `name`, its one version, has run where call `call` runs, with a word whose order against the
    call the run decides. The global holds SP_VIS_* (CallPlan.vis_cell); NULL for any other
@@ -2175,7 +2173,7 @@ void cplan_own_names(Compiler *c, int cls, CplanNameFn fn, void *ud);
    (cplan_omit_absent). */
 typedef struct { char *name; int root, chain, mi, self_main; } CplanOmitCand;
 const CplanOmitCand *cplan_omit_candidates(Compiler *c, int *n);
-/* Does the record prove candidate k has not run where call `call` runs (cplan_top_def_absent, cplan_root_def_absent
+/* Does the record prove candidate k has not run where call `call` runs (cplan_top_def_absent
    without the table asks the candidate already answers)? */
 int cplan_omit_absent(Compiler *c, int call, const CplanOmitCand *k);
 /* The lists a run-time `respond_to?` tests per class (emit_respond_to_runtime_name): class cls's public names and the

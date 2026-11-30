@@ -53,6 +53,8 @@ sp_int sp_StringIO_putc_i(sp_StringIO *s, sp_int ch);                 /* the [:i
 sp_RbVal sp_StringIO_putc_v(sp_StringIO *s, sp_RbVal v);             /* a run-time value; answers it */
 const char *sp_StringIO_read(sp_StringIO *s);
 const char *sp_StringIO_read_n(sp_StringIO *s, sp_int n);
+/* read(length): to the end for a nil length, as read with none */
+const char *sp_StringIO_read_opt(sp_StringIO *s, sp_RbVal n);
 const char *sp_StringIO_gets(sp_StringIO *s);
 const char *sp_StringIO_getc(sp_StringIO *s);
 sp_RbVal sp_StringIO_getbyte(sp_StringIO *s);   /* nil at the end */

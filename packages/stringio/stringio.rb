@@ -57,7 +57,7 @@ module StringIOPackage
   native_method :putc,     [:any], :any, "sp_StringIO_putc_v"
   native_method :flush,    [], :self,    "sp_StringIO_flush"
   native_method :read,     [], :string,  "sp_StringIO_read"
-  native_method :read,     [:int], :string, "sp_StringIO_read_n"
+  native_method :read,     [:any], :string, "sp_StringIO_read_opt"
   native_method :read,     [:rest], :string, "sp_StringIO_read_va"
   native_method :gets,     [], :string?, "sp_StringIO_gets"
   native_method :gets,     [:string], :string?, "sp_StringIO_gets_sep"

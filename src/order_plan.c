@@ -135,9 +135,7 @@ static void oplist_push(OpList *l, int node) {
   if (node < 0) return;
   if (l->n == l->cap) {
     l->cap = l->cap ? l->cap * 2 : 8;
-    int *nn = realloc(l->node, sizeof *nn * (size_t)l->cap);
-    if (!nn) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    l->node = nn;
+    l->node = sp_xrealloc(l->node, sizeof *l->node * (size_t)l->cap);
   }
   l->node[l->n++] = node;
 }
@@ -351,8 +349,7 @@ static void *order_grow(void *p, int *cap, int need, size_t sz) {
   if (need <= *cap) return p;
   int nc = *cap ? *cap : 16;
   while (nc < need) nc *= 2;
-  p = realloc(p, sz * (size_t)nc);
-  if (!p) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  p = sp_xrealloc(p, sz * (size_t)nc);
   *cap = nc;
   return p;
 }
@@ -384,8 +381,7 @@ static int order_place_cmp(const void *a, const void *b) {
 /* Sorts the writes once they are all in, in both orders. */
 static void order_writes_seal(OrderWrites *w) {
   if (w->n) qsort(w->bypos, (size_t)w->n, sizeof *w->bypos, order_write_by_pos);
-  w->byname = malloc(sizeof *w->byname * (size_t)(w->n + 1));
-  if (!w->byname) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  w->byname = sp_xmalloc(sizeof *w->byname * (size_t)(w->n + 1));
   if (w->n) {
     memcpy(w->byname, w->bypos, sizeof *w->byname * (size_t)w->n);
     qsort(w->byname, (size_t)w->n, sizeof *w->byname, order_write_by_name);
@@ -404,14 +400,12 @@ static int order_write_lb(const OrderWrite *v, int n, int k, int pos) {
   return lo;
 }
 static OrderFacts *order_facts_new(int n) {
-  OrderFacts *f = calloc(1, sizeof *f);
-  if (!f) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  OrderFacts *f = sp_xcalloc(1, sizeof *f);
   f->n = n;
-  f->row_of = malloc(sizeof *f->row_of * (size_t)(n + 1));
-  f->slot_at = malloc(sizeof *f->slot_at * (size_t)(n + 1));
-  f->code = calloc((size_t)n + 1, 1);
-  f->drop = calloc((size_t)n + 1, 1);
-  if (!f->row_of || !f->slot_at || !f->code || !f->drop) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  f->row_of = sp_xmalloc(sizeof *f->row_of * (size_t)(n + 1));
+  f->slot_at = sp_xmalloc(sizeof *f->slot_at * (size_t)(n + 1));
+  f->code = sp_xcalloc((size_t)n + 1, 1);
+  f->drop = sp_xcalloc((size_t)n + 1, 1);
   for (int i = 0; i < n; i++) { f->row_of[i] = -2; f->slot_at[i] = -1; }
   return f;
 }
@@ -466,10 +460,9 @@ int order_runs_code(Compiler *c, int node) {
 static void order_tree_mark(const Compiler *c, OrderFacts *f) {
   const NodeTable *nt = c->nt;
   int n = f->n, sp = 0;
-  int *stack = malloc(sizeof *stack * (size_t)(n + 1));
-  f->par = malloc(sizeof *f->par * (size_t)(n + 1));
-  f->inblk = calloc((size_t)n + 1, 1);
-  if (!stack || !f->par || !f->inblk) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *stack = sp_xmalloc(sizeof *stack * (size_t)(n + 1));
+  f->par = sp_xmalloc(sizeof *f->par * (size_t)(n + 1));
+  f->inblk = sp_xcalloc((size_t)n + 1, 1);
   for (int i = 0; i < n; i++) f->par[i] = -2;
   int nroots = nt->nfile_roots ? nt->nfile_roots : 1;
   for (int r = 0; r < nroots + 2 * c->nscopes; r++) {
@@ -481,7 +474,7 @@ static void order_tree_mark(const Compiler *c, OrderFacts *f) {
     while (sp > 0) {
       int p = stack[--sp];
       NodeKind pk = nt_kind(nt, p);
-      unsigned char blk = pk == NK_BlockNode || pk == NK_LambdaNode ? 1 : pk == NK_DefNode ? 0 : f->inblk[p];
+      unsigned char blk = nt_is_block_kind(pk) ? 1 : pk == NK_DefNode ? 0 : f->inblk[p];
       int nr = nt_num_refs(nt, p);
       for (int i = 0; i < nr; i++) {
         int ch = nt_ref_at(nt, p, i);
@@ -517,11 +510,10 @@ static void order_tree_child(OrderFacts *f, int p, int ch, int *stack, int *sp) 
 static void order_tree_number(const Compiler *c, OrderFacts *f) {
   const NodeTable *nt = c->nt;
   int n = f->n, sp = 0;
-  int *stack = malloc(sizeof *stack * (size_t)(n + 1));
-  f->pre = malloc(sizeof *f->pre * (size_t)(n + 1));
-  f->size = malloc(sizeof *f->size * (size_t)(n + 1));
-  f->ord = malloc(sizeof *f->ord * (size_t)(n + 1));
-  if (!stack || !f->pre || !f->size || !f->ord) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *stack = sp_xmalloc(sizeof *stack * (size_t)(n + 1));
+  f->pre = sp_xmalloc(sizeof *f->pre * (size_t)(n + 1));
+  f->size = sp_xmalloc(sizeof *f->size * (size_t)(n + 1));
+  f->ord = sp_xmalloc(sizeof *f->ord * (size_t)(n + 1));
   for (int i = 0; i < n; i++) { f->pre[i] = -1; f->size[i] = 1; }
   f->nord = 0;
   for (int r = 0; r < n; r++) {
@@ -531,14 +523,7 @@ static void order_tree_number(const Compiler *c, OrderFacts *f) {
       int p = stack[--sp];
       f->pre[p] = f->nord;
       f->ord[f->nord++] = p;
-      int nr = nt_num_refs(nt, p);
-      for (int i = 0; i < nr; i++) order_tree_child(f, p, nt_ref_at(nt, p, i), stack, &sp);
-      int na = nt_num_arrs(nt, p);
-      for (int i = 0; i < na; i++) {
-        int k = 0;
-        const int *ids = nt_arr_at(nt, p, i, &k);
-        for (int j = 0; j < k; j++) order_tree_child(f, p, ids[j], stack, &sp);
-      }
+      { int _ch; for (NtChildIter _ci = nt_children(nt, p); nt_child_next(nt, &_ci, &_ch); ) order_tree_child(f, p, _ch, stack, &sp); }
     }
   }
   for (int i = f->nord - 1; i >= 0; i--)
@@ -562,8 +547,7 @@ static int order_name(OrderFacts *f, const char *nm) {
   int cap = f->capnext;
   f->next = order_grow(f->next, &f->capnext, k + 1, sizeof *f->next);
   if (f->capnext != cap) {
-    f->listed = realloc(f->listed, (size_t)f->capnext);
-    if (!f->listed) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    f->listed = sp_xrealloc(f->listed, (size_t)f->capnext);
   }
   f->next[k] = ORDER_NONE;
   f->listed[k] = 0;
@@ -632,14 +616,7 @@ static void order_local_walk(Compiler *c, OrderFacts *f, int id, int pos) {
   const NodeTable *nt = c->nt;
   if (id < 0 || !(order_sum(c, f, id) & OS_LOCAL)) return;
   order_local_write_at(c, f, id, pos);
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) order_local_walk(c, f, nt_ref_at(nt, id, i), pos);
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0;
-    const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) order_local_walk(c, f, ids[j], pos);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) order_local_walk(c, f, _ch, pos); }
 }
 /* The local index: every local's write in the tree at its place, and a
    reused node's at each further parent's, so a range holds the writes the
@@ -815,9 +792,8 @@ static void facts_none(OrderFacts *f, int owner, int why) {
   if (g_dump_order < 2) return;
   if (f->nnone == f->capnone) {
     f->capnone = f->capnone ? f->capnone * 2 : 64;
-    f->none = realloc(f->none, sizeof *f->none * (size_t)f->capnone);
-    f->none_why = realloc(f->none_why, (size_t)f->capnone);
-    if (!f->none || !f->none_why) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    f->none = sp_xrealloc(f->none, sizeof *f->none * (size_t)f->capnone);
+    f->none_why = sp_xrealloc(f->none_why, (size_t)f->capnone);
   }
   f->none[f->nnone] = owner;
   f->none_why[f->nnone++] = (unsigned char)why;
@@ -903,9 +879,8 @@ static OrderFacts *order_facts_make(Compiler *c) {
   const NodeTable *nt = c->nt;
   OrderFacts *f = order_facts_new(nt->count);
   order_tree_mark(c, f);
-  f->sum = calloc((size_t)f->n + 1, 1);
-  f->iwof = calloc((size_t)f->n + 1, sizeof *f->iwof);
-  if (!f->sum || !f->iwof) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  f->sum = sp_xcalloc((size_t)f->n + 1, 1);
+  f->iwof = sp_xcalloc((size_t)f->n + 1, sizeof *f->iwof);
   order_tree_number(c, f);
   order_local_writes(c, f);
   OpList l; memset(&l, 0, sizeof l);
@@ -942,11 +917,6 @@ const OpSlot *op_slot_of(const Compiler *c, int owner, int node) {
   if (!r || node < 0 || node >= f->n) return NULL;
   int s = f->slot_at[node];
   return s >= r->first && s < r->first + r->n ? &f->slot[s] : NULL;
-}
-int op_held_across(const Compiler *c, int node) {
-  const OrderFacts *f = c->order;
-  if (!f || node < 0 || node >= f->n || f->slot_at[node] < 0) return 0;
-  return (f->slot[f->slot_at[node]].flags & OPF_ACROSS) != 0;
 }
 
 /* ---- --dump-order ---- */
@@ -1027,8 +997,7 @@ static void order_line_add(const Compiler *c, OrderLine **v, int *n, int *cap, i
   const NodeTable *nt = c->nt;
   if (*n == *cap) {
     *cap = *cap ? *cap * 2 : 64;
-    *v = realloc(*v, sizeof **v * (size_t)*cap);
-    if (!*v) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    *v = sp_xrealloc(*v, sizeof **v * (size_t)*cap);
   }
   (*v)[(*n)++] = (OrderLine){ nt_int(nt, owner, "node_file", 0), nt_int(nt, owner, "node_line", 0),
                               nt_int(nt, owner, "node_col", 0), owner, b->p };

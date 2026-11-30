@@ -407,25 +407,10 @@ int is_key_query(const char *n) {
          sp_streq(n, "include?") || sp_streq(n, "member?");
 }
 
-int is_hash_key_lookup(const char *n) {
-  return sp_streq(n, "[]") || is_key_query(n) || sp_streq(n, "fetch") || sp_streq(n, "delete");
-}
-
 int is_receiver_conversion(const char *n) {
   return sp_streq(n, "to_s") || sp_streq(n, "to_str") || sp_streq(n, "itself");
 }
 int is_to_s_name(const char *n) { return n && sp_streq(n, "to_s"); }
-
-/* The conversions that turn a nil receiver into a String ("" for to_s) and
-   answer a String receiver itself: to_s to_str +@. */
-int is_string_conversion(const char *n) {
-  return sp_streq(n, "to_s") || sp_streq(n, "to_str") || sp_streq(n, "+@");
-}
-
-/* The names a String answers itself to: to_s to_str itself +@. */
-int is_string_self_answer(const char *n) {
-  return is_receiver_conversion(n) || sp_streq(n, "+@");
-}
 
 /* A call that can run code of the program's own the walk does not see, and
    so rebind a variable through it: a proc's call, a send, a reflective
@@ -873,6 +858,33 @@ int is_class_plain_query(const char *n) {
 
 int is_class_compare(const char *n) {
   return sp_streq(n, "==") || sp_streq(n, "!=") || sp_streq(n, "equal?") || sp_streq(n, "eql?");
+}
+
+int is_eq_or_eqq_name(const char *n) {
+  return is_class_compare(n) || sp_streq(n, "===");
+}
+
+int is_print_display_name(const char *n) {
+  return sp_streq(n, "p") || sp_streq(n, "pp") || sp_streq(n, "print") || sp_streq(n, "puts");
+}
+
+int is_socket_class_name(const char *n) {
+  return sp_streq(n, "Socket") || sp_streq(n, "TCPServer") || sp_streq(n, "TCPSocket") ||
+         sp_streq(n, "UDPSocket") || sp_streq(n, "UNIXServer") || sp_streq(n, "UNIXSocket");
+}
+
+int is_time_ctor_name(const char *n) {
+  return sp_streq(n, "at") || sp_streq(n, "gm") || sp_streq(n, "local") ||
+         sp_streq(n, "mktime") || sp_streq(n, "now") || sp_streq(n, "utc");
+}
+
+int is_exc_receiver_kw_class(const char *n) {
+  return sp_streq(n, "FrozenError") || sp_streq(n, "KeyError") ||
+         sp_streq(n, "NameError") || sp_streq(n, "NoMethodError");
+}
+
+int is_send_or_method(const char *n) {
+  return is_send_family(n) || sp_streq(n, "method");
 }
 
 int is_class_self_answer(const char *n) {
@@ -2147,11 +2159,6 @@ int is_engine_string_const(const char *n) {
                sp_streq(n, "RUBY_ENGINE") || sp_streq(n, "RUBY_ENGINE_VERSION") ||
                sp_streq(n, "RUBY_RELEASE_DATE") || sp_streq(n, "RUBY_REVISION") || sp_streq(n, "RUBY_COPYRIGHT"));
 }
-/* File's String constants, which codegen emits as static literals (the
-   File arm of the constant path emitter): frozen, one String each */
-int is_file_string_const(const char *n) {
-  return n && (sp_streq(n, "SEPARATOR") || sp_streq(n, "PATH_SEPARATOR") || sp_streq(n, "NULL"));
-}
 /* ARGV, whose Strings CRuby freezes */
 int is_argv_const(const char *n) { return n && sp_streq(n, "ARGV"); }
 /* to_proc alone */
@@ -3015,12 +3022,6 @@ int is_method_presence_name_query(const char *n) {
 int is_undef_method_name(const char *n) { return n && sp_streq(n, "undef_method"); }
 int is_remove_method_name(const char *n) { return n && sp_streq(n, "remove_method"); }
 
-/* node types with no NodeKind of their own, as nt_type spells them */
-int is_arguments_node_type(const char *t) { return t && sp_streq(t, "ArgumentsNode"); }
-
-int is_when_node_type(const char *t) { return t && sp_streq(t, "WhenNode"); }
-
-
 /* The encoding `Encoding::<nm>` names, or NULL. CRuby defines a constant
    for every encoding name and alias with `-` and `.` as `_`, as written and
    upcased (Encoding::Shift_JIS, Encoding::ISO_8859_1,
@@ -3058,8 +3059,6 @@ int strh_op(const char *n, int argc, int block) {
 
 
 
-
-int is_pop_name(const char *n) { return n && sp_streq(n, "pop"); }
 
 int is_mul_op(const char *n) { return n && sp_streq(n, "*"); }
 
@@ -3237,32 +3236,6 @@ static const PackageFact package_facts[] = { SP_PACKAGE_FACTS(SP_PACKAGE_FACT_RO
 #undef SP_PACKAGE_FACT_ROW
 const PackageFact *package_fact_at(int i) {
   return i >= 0 && i < (int)(sizeof package_facts / sizeof package_facts[0]) ? &package_facts[i] : NULL;
-}
-/* The place of boot package `feature` ("set") among the packages CRuby has
-   loaded at boot, in the order the facts list them (the order they load in),
-   or -1 when a require of it is not one. */
-int boot_package_rank(const char *feature) {
-  const PackageFact *pf;
-  int rank = 0;
-  for (int i = 0; feature && (pf = package_fact_at(i)) != NULL; i++) {
-    if (!pf->boot) continue;
-    if (sp_streq(pf->feature, feature)) return rank;
-    rank++;
-  }
-  return -1;
-}
-/* The same for a package's file, the `len` bytes of `path` (".../set/set.rb") */
-int boot_package_rank_of_path(const char *path, size_t len) {
-  const PackageFact *pf;
-  int rank = 0;
-  for (int i = 0; path && (pf = package_fact_at(i)) != NULL; i++) {
-    if (!pf->boot) continue;
-    char tail[256];
-    int tl = snprintf(tail, sizeof tail, "/%s/%s.rb", pf->package, pf->feature);
-    if (tl > 0 && (size_t)tl <= len && !strncmp(path + len - (size_t)tl, tail, (size_t)tl)) return rank;
-    rank++;
-  }
-  return -1;
 }
 
 /* One table for the builtin class/module/exception names. These four

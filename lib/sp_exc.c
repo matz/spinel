@@ -2050,16 +2050,21 @@ static void sp_exc_report_message(void *data) {
 }
 
 SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
-#if defined(SP_EXC_ABORT) && defined(SP_EXC_TERSE)
-  /* --exceptions=abort on a small MCU: nothing can rescue, so no exception
-     object, hierarchy, backtrace or at_exit run. Report "Class: message" and
-     trap; everything below becomes unreachable and the linker drops what only
-     it used. A deferred or absent message prints the class alone. Kernel#exit
-     raises SystemExit only with an at_exit hook armed: it exits with its
-     status and runs the hooks, as the full path does (by exact name, so the
-     hierarchy tables stay out). A counted message prints its payload. */
+#if defined(SP_EXC_ABORT) && !defined(SP_EXC_ABORT_REPORT)
+  /* --exceptions=abort: nothing can rescue, so no exception object,
+     hierarchy, backtrace or at_exit run. Report "Class: message" and trap
+     (sp_exc_abort_trap flushes the streams); everything below becomes
+     unreachable and the linker drops what only it used. A deferred or
+     absent message prints the class alone. A --debug build's runtime
+     (SP_EXC_ABORT_REPORT) gives the full uncaught report instead. What the
+     program wrote to stdout goes out first, as it would ahead of an exit.
+     Kernel#exit raises SystemExit only with an at_exit hook armed: it exits
+     with its status and runs the hooks, as the full path does (by exact
+     name, so the hierarchy tables stay out). A counted message (a Fiber or
+     Thread re-raise's) prints its payload. */
   if (cls && !strcmp(cls, "SystemExit"))
     exit(sp_exc_at_exit(sp_exc_exit_status(sp_pending_exc_obj)));
+  fflush(stdout);
   fputs(cls ? cls : "RuntimeError", stderr);
   if (msg && !sp_exc_msg_sentinel(msg)) {
     fputs(": ", stderr);

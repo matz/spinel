@@ -304,8 +304,7 @@ static int lower_stmts(Compiler *c, LowerCtx *lc, const Lowering *w, int owner, 
                        int ask, int *first) {
   if (sn <= 0) return 0;
   int n = 0;
-  int *st = malloc(sizeof(int) * (size_t)sn);
-  if (!st) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *st = sp_xmalloc(sizeof(int) * (size_t)sn);
   memcpy(st, sv, sizeof(int) * (size_t)sn);
   for (int i = 0; i < sn; i++) {
     lc->owner = owner;
@@ -478,9 +477,8 @@ static void lower_check_again(Compiler *c, LowerCtx *lc, int row) {
 void lower_check_unreachable(Compiler *c, LowerCtx *lc, const char *row, int root) {
   const NodeTable *nt = c->nt;
   int cap = nt_nroots(nt) + 64, top = 0;   /* every root, then the walk's growth */
-  int *st = malloc(sizeof(int) * (size_t)cap);
-  unsigned char *seen = calloc((size_t)nt->count + 1, 1);
-  if (!st || !seen) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *st = sp_xmalloc(sizeof(int) * (size_t)cap);
+  unsigned char *seen = sp_xcalloc((size_t)nt->count + 1, 1);
   for (int pass = 0; pass < 2; pass++) {
     /* pass 0 marks what the roots reach, pass 1 walks the subtree and asks */
     if (pass == 0) for (int r = 0; r < nt_nroots(nt); r++) st[top++ ] = nt_root(nt, r);
@@ -501,7 +499,8 @@ void lower_check_unreachable(Compiler *c, LowerCtx *lc, const char *row, int roo
         const int *ch = &one;
         if (i < nr) one = nt_ref_at(nt, id, i); else ch = nt_arr_at(nt, id, i - nr, &n);
         for (int e = 0; e < n; e++) {
-          if (top == cap) { cap *= 2; st = realloc(st, sizeof(int) * (size_t)cap); if (!st) { fprintf(stderr, "spinel: out of memory\n"); exit(1); } }
+          if (top == cap) { cap *= 2; st = sp_xrealloc(st,
+                                                       sizeof(int) * (size_t)cap); }
           st[top++] = ch[e];
         }
       }
@@ -564,17 +563,6 @@ static void lower_span_collect(NodeTable *nt, LowerSpan *s) {
   qsort(s->nodes, (size_t)s->nnodes, sizeof(int), int_cmp);
 }
 
-int *lower_span_ids(const LowerCtx *lc, int *n) {
-  const LowerSpan *s = lc->span;
-  int m = s->nnodes + (lc->n0 > s->count0 ? lc->n0 - s->count0 : 0);
-  int *ids = malloc(sizeof(int) * (size_t)(m > 0 ? m : 1));
-  if (!ids) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  memcpy(ids, s->nodes, sizeof(int) * (size_t)s->nnodes);
-  for (int id = s->count0; id < lc->n0; id++) ids[s->nnodes + id - s->count0] = id;
-  *n = m;
-  return ids;
-}
-
 /* A row that visits a span's owner, in a span of the walk's: left to
    lower_settle, which visits each owner once for all the spans of its body
    (the walk splices one call at a time, and the visit takes the whole
@@ -585,8 +573,7 @@ static void lower_later(LowerCtx *lc, int row, int owner) {
   if (k >= 0 && lc->later[2 * k + 1] == owner) return;
   if (lc->nlater == lc->clater) {
     lc->clater = lc->clater ? lc->clater * 2 : 16;
-    lc->later = realloc(lc->later, sizeof(int) * 2 * (size_t)lc->clater);
-    if (!lc->later) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    lc->later = sp_xrealloc(lc->later, sizeof(int) * 2 * (size_t)lc->clater);
   }
   lc->later[2 * lc->nlater] = row;
   lc->later[2 * lc->nlater++ + 1] = owner;

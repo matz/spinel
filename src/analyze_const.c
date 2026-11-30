@@ -285,8 +285,7 @@ static const char *cw_read_name(const NodeTable *nt, int id) {
       return nt_const_key_or_name(nt, id);   /* (const_key_at) */
     case NK_CallNode: {
       const char *cn = nt_str(nt, id, "name");
-      int a = nt_ref(nt, id, "arguments"), an = 0;
-      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+      int an; const int *av = nt_call_args(nt, id, &an);
       if (!cn || !is_const_query_name(cn) || an < 1) return NULL;
       NodeKind ak = nt_kind(nt, av[0]);
       return ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
@@ -332,11 +331,9 @@ static int cw_cref_at(ConstWalk *w, int id) {
     for (int i = 0; i < w->ncrefs; i++) if (sp_streq(w->crefs[i], buf)) return i + 1;
     if (w->ncrefs == w->ccrefs) {
       w->ccrefs = w->ccrefs ? w->ccrefs * 2 : 16;
-      w->crefs = realloc(w->crefs, sizeof(char *) * (size_t)w->ccrefs);
-      if (!w->crefs) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      w->crefs = sp_xrealloc(w->crefs, sizeof(char *) * (size_t)w->ccrefs);
     }
-    w->crefs[w->ncrefs] = strdup(buf);
-    if (!w->crefs[w->ncrefs]) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    w->crefs[w->ncrefs] = sp_xstrdup(buf);
     return ++w->ncrefs;
   }
   return 0;
@@ -407,7 +404,7 @@ void an_const_presence(Compiler *c) {
       if (dn && is_const_missing_name(dn)) w.cmissing = 1;
       if (dn && (is_native_decl_name(dn) || is_method_missing_name(dn))) w.native_own = 1;
     }
-    else if (k == NK_ClassNode || k == NK_ModuleNode) {
+    else if (nt_is_class_or_mod_kind(k)) {
       const char *cn = class_def_key(c, id);
       if (cn && (is_builtin_class_name(cn) || is_builtin_reopen_name(cn))) w.reopened = 1;
       if (is_math_module_name(cn)) w.math_own = 1;
@@ -421,8 +418,7 @@ void an_const_presence(Compiler *c) {
     }
   }
   prog_top_stmts(c, cw_top_stmt, &w);   /* the files' top levels, in load order */
-  char *first_settled = calloc(nc, 1), *early_reads = calloc(nc, 1);
-  if (!first_settled || !early_reads) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  char *first_settled = sp_xcalloc(nc, 1), *early_reads = sp_xcalloc(nc, 1);
   for (int i = 0; i < c->nconsts; i++) {
     int early, first = elab_const_first_write(c, c->consts[i].name, &early);
     first_settled[i] = first >= 0 && w.settled[first];
@@ -442,7 +438,7 @@ void an_const_presence(Compiler *c) {
     if (leaf_q) {
       int r = nt_ref(nt, id, "receiver");
       NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
-      if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) {
+      if (nt_is_const_ref_kind(rk)) {
         lv = const_defined_slot(c, const_get_recv_class(c, id, r), rn);
         if (lv) leaf_q = 0;
       }
@@ -478,9 +474,8 @@ void an_const_presence(Compiler *c) {
      level. Each mark is a string (nt_node_set_str); every mark is found
      first and set after the last read of w.par (comp_parent_map, which the
      edits nt_parents names replace), below the presence marks. */
-  int *cref = calloc(nn, sizeof(int));   /* per node: 1 + its cw_cref_at, 0 for no flagged read */
-  char *own = calloc(nn, 1);             /* per node: a read that asks its own class's flag */
-  if (!cref || !own) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *cref = sp_xcalloc(nn, sizeof(int));
+  char *own = sp_xcalloc(nn, 1);
   for (int id = 0; id < nt->count; id++) {
     LocalVar *lv = nt_kind(nt, id) == NK_ConstantReadNode ? comp_const_at(c, id) : NULL;
     if (lv && lv->const_early && cw_placed(&w, id)) cref[id] = 1 + cw_cref_at(&w, id);
@@ -499,7 +494,7 @@ void an_const_presence(Compiler *c) {
   for (int k = 0; k < 2; k++) NT_FOREACH_KIND(nt, kinds[k], id) {
     int parent = w.par[id];
     NodeKind pk = nt_kind(nt, parent);
-    if (cw_path_target(&w, id) || ((pk == NK_ClassNode || pk == NK_ModuleNode) && nt_ref(nt, parent, "constant_path") == id)) continue;
+    if (cw_path_target(&w, id) || ((nt_is_class_or_mod_kind(pk)) && nt_ref(nt, parent, "constant_path") == id)) continue;
     int ci = const_class_presence(c, id, 1);
     if (!ci) continue;
     c->classes[ci - 1].presence_read = 1;
@@ -605,9 +600,8 @@ static void plain_headers_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   int n = c->nclasses, nb = 0;
   free(plain_first);
-  plain_first = calloc((size_t)(n ? n : 1), sizeof *plain_first);
-  int *by = malloc(sizeof(int) * (size_t)(n ? n : 1));
-  if (!plain_first || !by) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  plain_first = sp_xcalloc((size_t)(n ? n : 1), sizeof *plain_first);
+  int *by = sp_xmalloc(sizeof(int) * (size_t)(n ? n : 1));
   plain_nclasses = n;
   for (int ci = 0; ci < n; ci++) {
     const char *full = c->classes[ci].name;
@@ -668,7 +662,7 @@ static int const_class_presence(Compiler *c, int id, int program) {
   if (nt_int(c->nt, id, "class_test", 0)) return 0;
   const char *nm = key_name(c, id);
   NodeKind ik = nt_kind(c->nt, id);
-  int ci = !nm ? -1 : ik == NK_ConstantReadNode || ik == NK_ConstantPathNode ? const_node_class_index(c, id) : comp_class_index(c, nm);
+  int ci = !nm ? -1 : nt_is_const_ref_kind(ik) ? const_node_class_index(c, id) : comp_class_index(c, nm);
   int plain = 0;
   if (!an_class_needs_presence(c, ci)) {
     /* (a plain header's class: the constant pass answers each read once and
@@ -703,7 +697,7 @@ static int const_class_presence(Compiler *c, int id, int program) {
 int an_class_presence_write(Compiler *c, int id) {
   NodeKind k = nt_kind(c->nt, id);
   int ci = -1;
-  if (k == NK_ClassNode || k == NK_ModuleNode) ci = elab_header_class(c, id, NULL, NULL);
+  if (nt_is_class_or_mod_kind(k)) ci = elab_header_class(c, id, NULL, NULL);
   else if (k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode) {
     /* (the class this write defines: `K = Class.new`) */
     ci = comp_class_of_def(c, id);

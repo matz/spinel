@@ -111,6 +111,35 @@ typedef struct {
                                             copy of one */
 } sp_Enumerator;
 
+/* A fresh generator fiber with the Enumerator's captures, or NULL for an
+   item-backed Enumerator. The caller owns and roots the returned fiber. */
+sp_Fiber *sp_Enumerator_new_fiber(sp_Enumerator *e);
+
+typedef enum {
+  SP_ENUM_RUN_DONE,
+  SP_ENUM_RUN_YIELD,
+  SP_ENUM_RUN_RETURN
+} sp_EnumRunStep;
+
+sp_EnumRunStep sp_enum_run_resume(sp_Enumerator *source, sp_Fiber **fiber, sp_RbVal feed, sp_RbVal *out);
+
+/* Advance an independent run through a generator or a snapshot. The caller
+   roots the source and its fiber slot. A return step carries the generator's
+   final value in out. Keep the snapshot step inline for generated loops. */
+static inline sp_EnumRunStep sp_enum_run_pull(sp_Enumerator *source, sp_Fiber **fiber, sp_int *cursor,
+                                             sp_RbVal feed, sp_RbVal *out) {
+  if (!source) return SP_ENUM_RUN_DONE;
+  if (source->gen) return sp_enum_run_resume(source, fiber, feed, out);
+  sp_PolyArray *items = source->items;
+  if (!items) return SP_ENUM_RUN_DONE;
+  if (*cursor >= items->len) {
+    if (!source->endless || !items->len) return SP_ENUM_RUN_DONE;
+    *cursor = 0;
+  }
+  *out = items->data[(*cursor)++];
+  return SP_ENUM_RUN_YIELD;
+}
+
 /* An Enumerator a String handle backs, or one built on it, or a walk copy of
    either: the Enumerator, then the fields only they use, which no other
    Enumerator allocates, zeroes or marks (sp_EnumStr_scan) */

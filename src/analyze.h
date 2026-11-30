@@ -135,9 +135,7 @@ void an_nil_facts(Compiler *c);
    emission (emit_begin, RescueModifierNode) and volatile qualification
    (is_setjmp_construct, scope_emits_setjmp, begin_volatile_names). */
 void an_raise_facts(Compiler *c);
-int an_scope_may_raise(const Compiler *c, int si);
 int an_expr_may_raise(Compiler *c, int id);
-int an_stmt_may_raise(Compiler *c, int id);
 int an_begin_elides_setjmp(const Compiler *c, int id);
 int an_rescue_mod_elides_setjmp(const Compiler *c, int id);
 int an_rescue_elided(const Compiler *c, int id);
@@ -208,8 +206,7 @@ void prog_visit_files(const Compiler *c, void (*fn)(void *ud, int node, int file
 enum { PROG_BEFORE = -1, PROG_SAME = 0, PROG_AFTER = 1, PROG_UNKNOWN = 2 };
 int prog_order(Compiler *c, int a, int b);
 void prog_sort(Compiler *c, int *v, int n, const int *node_of);
-int prog_cmp(Compiler *c, int a, int b, int at, const char *reader);
-int prog_cmp_run(Compiler *c, int a, int b, int at, const char *reader);   /* prog_cmp in the record's run order: BEGIN first */
+int prog_cmp_run(Compiler *c, int a, int b, int at, const char *reader);   /* program order in the record's run order: BEGIN first */
 /* The load-phase record (analyze_elab.c, #9898): where each statement of
    the load phase runs, as a point (region, seq). Region 0 is the load phase
    the load graph places, each other region one file it does not place;
@@ -748,7 +745,6 @@ int elab_class_kernel(Compiler *c, int cls);
 /* Does the module a mixin call's argument node names bring Kernel into the class that mixes it in: 1 for the core
    Kernel and for a module of the program that includes it, 0 for a module that does not, -1 for one the record cannot
    name (a parameter, an expression) */
-int elab_mixin_brings_kernel(Compiler *c, int ref);
 /* ...and surely, through mixins that surely run (an include under a condition does not count) */
 int elab_mixin_certain_kernel(Compiler *c, int ref);
 int elab_mixin_may_not_run(const LrMixin *m);   /* under a condition, after one that decides, or in a reopening that may run after an object of the class exists */
@@ -1685,8 +1681,6 @@ const char *an_value_methods_class(Compiler *c, int recv, TyKind rt, const char 
                                    const int *argv);
 const char *an_value_methods_class_at(Compiler *c, int id, int recv, TyKind rt, const char *name, int argc,
                                       const int *argv);
-int an_class_singleton_methods_listable(Compiler *c, int cid);
-int an_singleton_methods_foldable(Compiler *c, int recv);
 int an_class_method_list_foldable(Compiler *c, const char *name, int recv, int argc, const int *argv);
 int ewo_memo_passed_to_callable_at(Compiler *c, int callid, int pidx);
 
@@ -1867,5 +1861,6 @@ int std_stream_io_frozen(Compiler *c);   /* the program calls freeze on an IO */
    Array's. */
 int strh_call_op(Compiler *c, int call, TyKind rt);
 int strh_var_read(const NodeTable *nt, int n);   /* a variable's read, whatever its kind of variable */
+int oa_args_plain(const NodeTable *nt, int id);
 
 #endif

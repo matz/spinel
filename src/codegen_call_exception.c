@@ -645,8 +645,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
        unwraps a poly operand and stands down for a user subclass's own
        definition */
     if (argc == 1 &&
-        (sp_streq(name, "==") || sp_streq(name, "!=") || sp_streq(name, "===") ||
-         sp_streq(name, "equal?") || sp_streq(name, "eql?")) &&
+        (is_eq_or_eqq_name(name)) &&
         emit_native_object_protocol(c, id, b)) return 1;
     if (sp_streq(name, "nil?") && argc == 0) {
       buf_puts(b, "(("); emit_expr(c, recv, b); buf_puts(b, ") == NULL)");
@@ -841,7 +840,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
    is not yet assigned. */
 static int raise_const_read_early(Compiler *c, int node) {
   NodeKind k = nt_kind(c->nt, node);
-  if (k != NK_ConstantReadNode && k != NK_ConstantPathNode) return 0;
+  if (!nt_is_const_ref_kind(k)) return 0;
   LocalVar *lv = comp_const_at(c, node);
   return lv && lv->const_early;
 }
@@ -943,7 +942,7 @@ static int emit_call_raise_arms_in(Compiler *c, int id, Buf *b, const NodeTable 
                       repr_of(c, cause_node).exc));
       int first_const = ac > 0 && nt_type(nt, av[0]) &&
                         comp_ntype(c, av[0]) != TY_STRING && comp_ntype(c, av[0]) != TY_STRBUF &&
-                        (nt_kind(nt, av[0]) == NK_ConstantReadNode || nt_kind(nt, av[0]) == NK_ConstantPathNode) &&
+                        (nt_is_const_ref_kind(nt_kind(nt, av[0]))) &&
                         !raise_const_read_early(c, av[0]);
       const char *first_cn = first_const ? exc_const_class_name(c, av[0]) : NULL;
       int first_xc = first_cn ? const_node_match_class_or_named(c, av[0]) : -1;
@@ -1017,7 +1016,7 @@ static int emit_call_raise_arms_in(Compiler *c, int id, Buf *b, const NodeTable 
                        " : sp_raise(sp_exc_no_msg))");
     }
     else if (ac == 1 && nt_type(nt, av[0]) &&
-             (nt_kind(nt, av[0]) == NK_ConstantReadNode || nt_kind(nt, av[0]) == NK_ConstantPathNode) &&
+             (nt_is_const_ref_kind(nt_kind(nt, av[0]))) &&
              !raise_const_read_early(c, av[0]) &&
              /* A String constant is the message, as a String variable is. */
              comp_ntype(c, av[0]) != TY_STRING && comp_ntype(c, av[0]) != TY_STRBUF &&
@@ -1095,7 +1094,7 @@ static int emit_call_raise_arms_in(Compiler *c, int id, Buf *b, const NodeTable 
     }
     else if (ac >= 2 && nt_type(nt, av[0]) &&
              comp_ntype(c, av[0]) != TY_STRING && comp_ntype(c, av[0]) != TY_STRBUF &&
-             (nt_kind(nt, av[0]) == NK_ConstantReadNode || nt_kind(nt, av[0]) == NK_ConstantPathNode) &&
+             (nt_is_const_ref_kind(nt_kind(nt, av[0]))) &&
              !raise_const_read_early(c, av[0])) {
       /* `raise Cls, arg` on a user exception subclass with an initialize is
          `raise Cls.new(arg)`: construct the object so its ivars are set and
@@ -1260,7 +1259,7 @@ static int emit_call_raise_arms_in(Compiler *c, int id, Buf *b, const NodeTable 
            shared String's handle (exc_msg_handle) */
         /* `raise "msg"` is `raise RuntimeError, "msg"`: a RuntimeError
            reopening's own initialize runs on it, as that form's does
-           (emit_exc_reopen_construct). Raised by name, it skipped the
+           (emit_exc_reopen_construct_as). Raised by name, it skipped the
            initialize, so its ivars and side effects were missing. */
         int rim = exc_builtin_reopen_initialize(c, id, "RuntimeError", 1, &av[0]);
         if (rim >= 0) {

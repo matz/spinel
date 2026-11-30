@@ -499,8 +499,7 @@ typedef struct {
    is numbered by how many program nodes come before it (the count
    comp_node_tag numbers it by), which the builtins do not change. */
 static int *vp_ord_table(const NodeTable *nt) {
-  int *ord = malloc((size_t)(nt->count ? nt->count : 1) * sizeof *ord);
-  if (!ord) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *ord = sp_xmalloc((size_t)(nt->count ? nt->count : 1) * sizeof *ord);
   int next = 0;
   for (int id = 0; id < nt->count; id++)
     ord[id] = nt_int(nt, id, "node_bi", 0) ? -1 : next++;
@@ -607,8 +606,7 @@ static void vp_dump_scope(const NodeTable *nt, const int *par, FILE *out, const 
     VP_ALL_FLAGS & ~VP_FOLLOW_RETURN, VP_ALL_FLAGS & ~VP_FOLLOW_NEXT, VP_ALL_FLAGS & ~VP_FOLLOW_BREAK,
     VP_ALL_FLAGS & ~(VP_FOLLOW_RETURN | VP_FOLLOW_NEXT | VP_FOLLOW_BREAK)
   };
-  d.seen = calloc((size_t)(nt->count > 0 ? nt->count : 1), 1);
-  if (!d.seen) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  d.seen = sp_xcalloc((size_t)(nt->count > 0 ? nt->count : 1), 1);
   if (title) fprintf(out, "%s line %d\n", title, line);
   else fprintf(out, "main\n");
   for (size_t i = 0; i < sizeof flag_sets / sizeof flag_sets[0] + 1; i++) {
@@ -625,8 +623,7 @@ static void vp_dump_scope(const NodeTable *nt, const int *par, FILE *out, const 
    file in node order (the builtins parsed ahead of it are another file). A
    block is a root of its own: the walk never goes into one. */
 void value_pos_dump(const NodeTable *nt, FILE *out) {
-  int *par = an_parent_map(nt);
-  if (!par) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  const int *par = nt_parents((NodeTable *)nt);
   int *ord = vp_ord_table(nt);
   vp_dump_scope(nt, par, out, ord, NULL, 1, nt_ref(nt, nt->root_id, "statements"));
   for (int id = 0; id < nt->count; id++) {
@@ -639,7 +636,6 @@ void value_pos_dump(const NodeTable *nt, FILE *out) {
     vp_dump_scope(nt, par, out, ord, title, (int)nt_int(nt, id, "node_line", 0), nt_ref(nt, id, "body"));
   }
   free(ord);
-  free(par);
 }
 
 /* ---- --check-value-pos ---- */
@@ -773,13 +769,11 @@ static int vp_check_long(void) {
   for_each_value_position(nt, root, VP_ALL_FLAGS, vp_check_leaf, &ki);
   ok = ok && ki.leaves[VPK_EXPR] == ARMS + 2 && ki.leaves[VPK_GAVE_UP] == 0 && !ki.out_of_order;
   /* and the climb back from the last arm crosses them all */
-  int *par = an_parent_map(nt);
-  if (!par) { nt_free(nt); return 0; }
+  const int *par = nt_parents(nt);
   int deepest = nt_ref(nt, tail, "statements");
   VpUp up;
   vp_climb(nt, par, deepest, VP_ALL_FLAGS, &up);
   ok = ok && up.kind == VPU_ROOT && up.node == root && up.branches == ARMS + 1;
-  free(par);
   nt_free(nt);
   return ok;
 }
@@ -793,12 +787,10 @@ static int vp_check_climb_budget(void) {
   body[0] = p;
   nt_node_set_ref(nt, p, "body", s);
   nt_node_set_arr(nt, s, "body", body, 1);
-  int *par = an_parent_map(nt);
-  if (!par) { nt_free(nt); return 0; }
+  const int *par = nt_parents(nt);
   VpUp up;
   int ok = vp_climb(nt, par, p, VP_ALL_FLAGS, &up) == VPU_GAVE_UP;
   ok &= vp_climb(nt, par, p, VP_ALL_FLAGS | VP_PAREN_ONE, &up) == VPU_GAVE_UP;
-  free(par);
   nt_free(nt);
   return ok;
 }

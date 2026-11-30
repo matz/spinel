@@ -50,7 +50,7 @@ int share_call_stores_block(Compiler *c, int n) {
   if (!nm || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || cplan_has_targets(c, n)) return 0;
   int recv = nt_ref(nt, n, "receiver");
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
-  if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) {
+  if (nt_is_const_ref_kind(rk)) {
     const char *cn = key_name(c, recv);
     return cn && sp_streq(nm, "new") && (sp_streq(cn, "Array") || sp_streq(cn, "Hash"));
   }
@@ -83,11 +83,7 @@ static int sh_has_next(const NodeTable *nt, int n) {
   if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode || k == NK_WhileNode || k == NK_UntilNode ||
       k == NK_ForNode)
     return 0;
-  for (int i = 0; i < nt_num_refs(nt, n); i++) if (sh_has_next(nt, nt_ref_at(nt, n, i))) return 1;
-  for (int i = 0; i < nt_num_arrs(nt, n); i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) if (sh_has_next(nt, ids[j])) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (sh_has_next(nt, _ch)) return 1; }
   return 0;
 }
 /* share.h */

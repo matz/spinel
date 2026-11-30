@@ -47,8 +47,7 @@ typedef struct {
 } RF;
 
 static void *rf_xrealloc(void *p, size_t sz) {
-  void *r = realloc(p, sz);
-  if (!r) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  void *r = sp_xrealloc(p, sz);
   return r;
 }
 
@@ -452,7 +451,7 @@ static int rf_call(RF *f, int from_scope, int id, int in_block, int depth) {
       }
       else if (rr.as_ty == TY_CLASS) {
         NodeKind rk = nt_kind(nt, recv);
-        if (rk != NK_ConstantReadNode && rk != NK_ConstantPathNode) return 1;
+        if (!nt_is_const_ref_kind(rk)) return 1;
         if (pl.dispatch != CP_DIRECT) return 1;
         int rk_ci = const_node_class_index(c, recv);
         if (rk_ci < 0 || rk_ci >= c->nclasses) return 1;
@@ -503,7 +502,7 @@ static int rf_call(RF *f, int from_scope, int id, int in_block, int depth) {
 
   /* Plain user class `Foo.new(...)` */
   if (recv >= 0 && sp_streq(nm, "new") &&
-      (nt_kind(nt, recv) == NK_ConstantReadNode || nt_kind(nt, recv) == NK_ConstantPathNode)) {
+      (nt_is_const_ref_kind(nt_kind(nt, recv)))) {
     int k = const_node_class_index(c, recv);
     if (rf_plain_user_class(c, k) && !comp_class_is_module(c, &c->classes[k])) {
       if (c->classes[k].ncm_vis > 0 ||
@@ -753,8 +752,7 @@ static int rf_node(RF *f, int from_scope, int id, int in_block, int depth) {
     }
 
     case NK_YieldNode: {
-      int args = nt_ref(nt, id, "arguments"), na = 0;
-      const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &na) : NULL;
+      int na; const int *av = nt_call_args(nt, id, &na);
       for (int i = 0; i < na; i++) {
         NodeKind ak = nt_kind(nt, av[i]);
         if (ak == NK_SplatNode || ak == NK_KeywordHashNode ||
@@ -822,12 +820,11 @@ static void rf_tarjan_dfs(RF *f, Tarjan *t, int u) {
 static void rf_mark_cycles_and_propagate(RF *f) {
   int ns = f->ns;
   Tarjan t;
-  t.idx = (int *)calloc((size_t)ns + 1, sizeof(int));
-  t.low = (int *)calloc((size_t)ns + 1, sizeof(int));
-  t.stk = (int *)malloc(sizeof(int) * ((size_t)ns + 1));
-  t.onstk = (unsigned char *)calloc((size_t)ns + 1, 1);
+  t.idx = sp_xcalloc((size_t)ns + 1, sizeof(int));
+  t.low = sp_xcalloc((size_t)ns + 1, sizeof(int));
+  t.stk = sp_xmalloc(sizeof(int) * ((size_t)ns + 1));
+  t.onstk = sp_xcalloc((size_t)ns + 1, 1);
   t.timer = 0; t.sp = 0;
-  if (!t.idx || !t.low || !t.stk || !t.onstk) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   for (int s = 0; s < ns; s++)
     if (!t.idx[s]) rf_tarjan_dfs(f, &t, s);
   free(t.idx); free(t.low); free(t.stk); free(t.onstk);
@@ -885,7 +882,7 @@ static void rf_collect_env(RF *f) {
         if (nm && anh_find(&f->reopened, nm) < 0) anh_add(&f->reopened, nm);
       }
     }
-    else if (k == NK_ConstantReadNode || k == NK_ConstantPathNode) {
+    else if (nt_is_const_ref_kind(k)) {
       const char *nm = nt_str(nt, id, "name");
       if (nm && sp_streq(nm, "Finalizers__")) f->uses_finalizers = 1;
     }
@@ -897,8 +894,7 @@ static void rf_collect_yield_sites(RF *f) {
   Compiler *c = f->c;
   const NodeTable *nt = f->nt;
   int dyn_all = 0;
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (nm && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send") ||
                sp_streq(nm, "method") || sp_streq(nm, "public_method") ||
@@ -938,7 +934,7 @@ static int rf_node_in_block(const NodeTable *nt, const int *par, int id) {
   if (!par) return 1;
   for (int p = par[id]; p >= 0; p = par[p]) {
     NodeKind k = nt_kind(nt, p);
-    if (k == NK_BlockNode || k == NK_LambdaNode) return 1;
+    if (nt_is_block_kind(k)) return 1;
     if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode ||
         k == NK_SingletonClassNode || k == NK_ProgramNode)
       return 0;
@@ -1114,11 +1110,6 @@ void an_raise_facts(Compiler *c) {
   rf_free(&f);
 }
 
-int an_scope_may_raise(const Compiler *c, int si) {
-  if (!c || !c->scope_may_raise || si < 0 || si >= c->scope_may_raise_n) return 1;
-  return c->scope_may_raise[si] != 0;
-}
-
 int an_begin_elides_setjmp(const Compiler *c, int id) {
   if (!c || !c->node_elide_setjmp || id < 0 || id >= c->node_elide_setjmp_n) return 0;
   return nt_kind(c->nt, id) == NK_BeginNode && c->node_elide_setjmp[id] != 0;
@@ -1144,16 +1135,11 @@ int an_expr_may_raise(Compiler *c, int id) {
   f.par = comp_parent_map(c);
   f.scope_mr = c->scope_may_raise;
   f.ns = c->scope_may_raise_n;
-  f.yield_unk = (unsigned char *)calloc((size_t)f.ns + 1, 1);
-  f.nyblk = (int *)calloc((size_t)f.ns + 1, sizeof(int));
-  if (!f.yield_unk || !f.nyblk) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  f.yield_unk = sp_xcalloc((size_t)f.ns + 1, 1);
+  f.nyblk = sp_xcalloc((size_t)f.ns + 1, sizeof(int));
   memset(f.yield_unk, 1, (size_t)f.ns);
   rf_collect_env(&f);
   int mr = rf_node(&f, -1, id, rf_node_in_block(c->nt, f.par, id), 0);
   rf_free(&f);
   return mr;
-}
-
-int an_stmt_may_raise(Compiler *c, int id) {
-  return an_expr_may_raise(c, id);
 }

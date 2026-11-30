@@ -322,7 +322,7 @@ static int node_is_oint_asked(Compiler *c, int node) {
       if (an2 == 0 && blk < 0 && mi < 0 && ml.kind == ML_ATTR)
         return reader_ivar_has_nilbit(c, cid, nm) || dispatch_answers_nil(c, node, cid, nm, -1);
     }
-    else if (nt_kind(nt, r) == NK_ConstantReadNode || nt_kind(nt, r) == NK_ConstantPathNode) {
+    else if (nt_is_const_ref_kind(nt_kind(nt, r))) {
       int rci = const_node_class_index(c, r);
       if (rci >= 0) mi = call_target(c, node, rci, nm, CT_CMETHOD, NULL);
     }
@@ -440,8 +440,7 @@ static int node_is_oint_asked(Compiler *c, int node) {
     }
     /* `o.instance_variable_set(:@x, v)` answers v: its form */
     if (sp_streq(nm, "instance_variable_set") && an2 == 2 && r >= 0) {
-      int a1 = nt_ref(nt, node, "arguments"), a1n = 0;
-      const int *a1a = a1 >= 0 ? nt_arr(nt, a1, "arguments", &a1n) : NULL;
+      int a1n; const int *a1a = nt_call_args(nt, node, &a1n);
       return a1a && a1n == 2 && (nt_kind(nt, a1a[1]) == NK_NilNode || node_has_oint_form(c, a1a[1]));
     }
     /* a receiver that stayed poly: the dispatch answers an oint when a
@@ -469,8 +468,7 @@ static int node_is_oint_asked(Compiler *c, int node) {
     /* `Integer(x, exception: false)` / `Float(x, exception: false)`: nil on
        a failed conversion */
     if (r < 0 && (sp_streq(nm, "Integer") || sp_streq(nm, "Float")) && an2 >= 2) {
-      int a2v = nt_ref(nt, node, "arguments"), a2n = 0;
-      const int *a2a = a2v >= 0 ? nt_arr(nt, a2v, "arguments", &a2n) : NULL;
+      int a2n; const int *a2a = nt_call_args(nt, node, &a2n);
       if (a2n >= 2 && nt_argv_kwh(nt, a2a, a2n) >= 0) return 1;
     }
     /* a class-level attribute reader over an oint static (`Cfg.level`, or
@@ -495,7 +493,7 @@ static int node_is_oint_asked(Compiler *c, int node) {
       }
     }
     /* a class's own methods (File.delete, IO::Buffer.size_of) are no container's */
-    if (r >= 0 && (nt_kind(nt, r) == NK_ConstantReadNode || nt_kind(nt, r) == NK_ConstantPathNode) &&
+    if (r >= 0 && (nt_is_const_ref_kind(nt_kind(nt, r))) &&
         !oint_kind(rt) && rt != TY_COMPLEX && rt != TY_RATIONAL && rt != TY_BIGINT &&
         !ty_is_array(rt) && !ty_is_hash(rt) && rt != TY_RANGE && rt != TY_STRING &&   /* a constant holding a number or a container (Float::INFINITY, FREE = []) is a value */
         !(ty_is_obj_array(rt) && an2 == 1 && (sp_streq(nm, "index") || sp_streq(nm, "find_index"))) &&   /* PAIRS.index(x) on an object array: nil when missing */
@@ -555,8 +553,7 @@ static int node_is_oint_asked(Compiler *c, int node) {
     /* a typed Array's sum(seed) with a seed that may be nil answers it over
        no elements (emit_poly_sum_seed, unboxed into the oint) */
     if (r >= 0 && (rt == TY_INT_ARRAY || rt == TY_FLOAT_ARRAY) && an2 == 1 && blk < 0 && sp_streq(nm, "sum")) {
-      int sa = nt_ref(nt, node, "arguments"), sn = 0;
-      const int *sav = nt_arr(nt, sa, "arguments", &sn);
+      int sn; const int *sav = nt_call_args(nt, node, &sn);
       if (sav && sn == 1 && oint_kind(comp_ntype(c, sav[0])) && nullable_int_value(c, sav[0])) return 1;
     }
     /* a String Range's find_index(v) row answers the position, nil on a miss */
@@ -570,8 +567,7 @@ static int node_is_oint_asked(Compiler *c, int node) {
     if (r >= 0 && ty_is_hash(rt) && sp_streq(nm, "dig") && an2 >= 1) return 1;
     /* fetch with a nil default answers that nil */
     if (r >= 0 && (ty_is_array(rt) || ty_is_hash(rt)) && sp_streq(nm, "fetch") && an2 == 2) {
-      int fv = nt_ref(nt, node, "arguments"), fn = 0;
-      const int *fa = fv >= 0 ? nt_arr(nt, fv, "arguments", &fn) : NULL;
+      int fn; const int *fa = nt_call_args(nt, node, &fn);
       if (fa && fn == 2 && (nt_kind(nt, fa[1]) == NK_NilNode || node_is_oint(c, fa[1]))) return 1;
     }
     /* an element read that can miss, a fold or a search over a container
@@ -696,8 +692,7 @@ static int repr_class_facts(const Compiler *c, TyKind t, int *exc) {
     if (inh_n != c->nclasses || inh_shape != comp_class_shape_gen()) {
       free(inherited);
       inh_n = c->nclasses; inh_shape = comp_class_shape_gen();
-      inherited = calloc((size_t)(inh_n > 0 ? inh_n : 1), 1);
-      if (!inherited) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      inherited = sp_xcalloc((size_t)(inh_n > 0 ? inh_n : 1), 1);
       for (int k = 0; k < inh_n; k++) {
         int p = c->classes[k].parent;
         if (p >= 0 && p < inh_n && p != k) inherited[p] = 1;
@@ -1606,7 +1601,7 @@ static int repr_empty_lit_as(Compiler *c, int v, TyKind slot) {
     nt_arr(nt, v, "elements", &n);
     return !n && (ty_is_ptr_array(slot) || slot == TY_POLY_ARRAY || array_kind(slot));
   }
-  if (vk == NK_HashNode || vk == NK_KeywordHashNode) {
+  if (nt_is_hash_kind(vk)) {
     nt_arr(nt, v, "elements", &n);
     return !n && ty_is_hash(slot) && ty_hash_cname(slot);
   }

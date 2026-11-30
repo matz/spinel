@@ -34,9 +34,10 @@ end
 
 ok = true
 Dir.mktmpdir("poly-cold") do |dir|
-  # 1. mode independence, at the optimization level the library ships with
+  # 1. mode and per-TU macro independence, at the optimization level the library ships with
   digests = {}
-  ["", "-DSP_INT_OVERFLOW_MODE_RAISE", "-DSP_INT_OVERFLOW_MODE_WRAP", "-DSP_INT_OVERFLOW_MODE_PROMOTE"].each do |flag|
+  ["", "-DSP_INT_OVERFLOW_MODE_RAISE", "-DSP_INT_OVERFLOW_MODE_WRAP", "-DSP_INT_OVERFLOW_MODE_PROMOTE",
+   "-DSP_TU_BIVAR_USER"].each do |flag|
     o = File.join(dir, "m.o")
     run(env, *cc, "-O2", "-w", "-c", *flag.split, *inc, src, "-o", o)
     text = run(env, "objdump", "-d", "--no-show-raw-insn", o).lines.drop(3).join

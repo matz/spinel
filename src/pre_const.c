@@ -34,10 +34,6 @@ void sp_pre_set_target_platform(const char *platform) {
   snprintf(g_target_platform, sizeof g_target_platform, "%s", platform);
 }
 
-const char *sp_pre_target_platform(void) {
-  return g_target_platform[0] ? g_target_platform : NULL;
-}
-
 int sp_pre_target_platform_known(void) {
   return g_target_platform[0] != '\0' && strstr(g_target_platform, "unknown") == NULL;
 }
@@ -130,8 +126,7 @@ int sp_pre_define_cli(const char *spec, char *err, size_t err_cap) {
       val.i = iv;
     }
     else {
-      owned = strdup(v);
-      if (!owned) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      owned = sp_xstrdup(v);
       val.kind = SP_PRE_STR;
       val.s = owned;
       val.slen = strlen(owned);
@@ -146,12 +141,9 @@ int sp_pre_define_cli(const char *spec, char *err, size_t err_cap) {
   }
   if (g_ndefines == g_cdefines) {
     g_cdefines = g_cdefines ? g_cdefines * 2 : 8;
-    SpPreDefine *nd = realloc(g_defines, sizeof *nd * (size_t)g_cdefines);
-    if (!nd) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    g_defines = nd;
+    g_defines = sp_xrealloc(g_defines, sizeof *g_defines * (size_t)g_cdefines);
   }
-  char *nm = malloc(nlen + 1);
-  if (!nm) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  char *nm = sp_xmalloc(nlen + 1);
   memcpy(nm, spec, nlen);
   nm[nlen] = '\0';
   g_defines[g_ndefines++] = (SpPreDefine){ nm, nlen, val, owned };

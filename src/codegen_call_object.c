@@ -17,8 +17,6 @@
    consumer takes the oint) and otherwise reads it as the plain scalar through
    sp_oint_arg (TypeError for nil) -- the same wrap the dispatcher applies to an
    oint producer, applied here because this emitter decides the form. */
-static void oint_open(Compiler *c, int id, TyKind t, Buf *b) { if (!node_is_oint(c, id)) buf_printf(b, "%s(", oint_arg(t)); }
-static void oint_close(Compiler *c, int id, Buf *b) { if (!node_is_oint(c, id)) buf_puts(b, ")"); }
 
 /* The parameters of an initialize_copy hook after the original it is handed
    (`def initialize_copy(o, opts = nil)`): each optional one its default,
@@ -468,7 +466,7 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
   /* nil?/frozen?/empty?/is_a?(Hash) on an empty hash literal fold to constants
      (a Hash is never nil; a bare {} is unfrozen and empty). */
   if (recv >= 0 && nt_type(nt, recv) &&
-      (nt_kind(nt, recv) == NK_HashNode || nt_kind(nt, recv) == NK_KeywordHashNode) &&
+      (nt_is_hash_kind(nt_kind(nt, recv))) &&
       ({ int _n = 0; nt_arr(nt, recv, "elements", &_n); _n == 0; })) {
     if (argc == 0 && (sp_streq(name, "nil?") || sp_streq(name, "frozen?") || sp_streq(name, "any?"))) { buf_puts(b, "0"); return 1; }
     if (argc == 0 && sp_streq(name, "empty?")) { buf_puts(b, "1"); return 1; }
@@ -638,8 +636,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       int ninner = nbp >= 0 ? nt_ref(nt, nbp, "parameters") : -1;
       int npnode = ninner >= 0 ? ninner : nbp;
       int nnp = 0; const int *nreqs = npnode >= 0 ? nt_arr(nt, npnode, "requireds", &nnp) : NULL;
-      int niargs = nt_ref(nt, id, "arguments");
-      int niac = 0; const int *niav = niargs >= 0 ? nt_arr(nt, niargs, "arguments", &niac) : NULL;
+      int niac; const int *niav = nt_call_args(nt, id, &niac);
       int nbody = nt_ref(nt, nblk, "body");
       int nbn = 0; const int *nbb = nbody >= 0 ? nt_arr(nt, nbody, "body", &nbn) : NULL;
       /* The block's ivars are the receiver's, and this one has none spinel
@@ -906,8 +903,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         int is_exec = ie_tramp ? (ie_tramp == 2) : sp_streq(name, "instance_exec");
         int bp_node = nt_ref(nt, blk, "parameters");
         NodeKind bpk = nt_kind(nt, bp_node);
-        int iargs = nt_ref(nt, id, "arguments");
-        int iac = 0; const int *iav = iargs >= 0 ? nt_arr(nt, iargs, "arguments", &iac) : NULL;
+        int iac; const int *iav = nt_call_args(nt, id, &iac);
         /* a trailing `k: v` call-site hash binds keyword params, not positionals */
         int ie_kwhash = ie_call_kwhash(c, id);
         if (ie_kwhash >= 0) iac -= 1;
@@ -1214,7 +1210,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     if (ak == TY_UNKNOWN && argc == 0 && is_freeze_name(name)) {
       NodeKind hvk = nt_kind(nt, recv);
       int hen = 0;
-      if ((hvk == NK_HashNode || hvk == NK_KeywordHashNode) &&
+      if ((nt_is_hash_kind(hvk)) &&
           (nt_arr(nt, recv, "elements", &hen), hen == 0)) {
         int ht = ++g_tmp;
         buf_printf(b, "({ __auto_type _t%d = ", ht);
@@ -1291,8 +1287,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       !(!cplan_builtin_call(c, id) && ty_is_object(comp_ntype(c, recv)) &&
         (call_answers(c, -1, ty_object_class(comp_ntype(c, recv)), name, 0, &ml))) &&
       !(comp_ntype(c, recv) == TY_POLY && an_user_defines_method(c, name))) {
-    int dargs = nt_ref(nt, id, "arguments");
-    int dargc = 0; const int *dargv = dargs >= 0 ? nt_arr(nt, dargs, "arguments", &dargc) : NULL;
+    int dargc; const int *dargv = nt_call_args(nt, id, &dargc);
     Repr drr = repr_of(c, recv);
     TyKind drt = drr.as_ty;
     /* clone(freeze: true/false): -1 = not given (copy the receiver's state),
@@ -1547,8 +1542,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         (recv_t == TY_INT || recv_t == TY_FLOAT || recv_t == TY_BOOL ||
          recv_t == TY_NIL || recv_t == TY_SYMBOL ||
          recv_t == TY_RATIONAL || recv_t == TY_COMPLEX || recv_t == TY_BIGINT)) {
-      int dargs2 = nt_ref(nt, id, "arguments");
-      int dn2 = 0; const int *dv2 = dargs2 >= 0 ? nt_arr(nt, dargs2, "arguments", &dn2) : NULL;
+      int dn2; const int *dv2 = nt_call_args(nt, id, &dn2);
       if (dn2 == 1 && nt_kind(nt, dv2[0]) == NK_KeywordHashNode) {
         /* clone(freeze: false) on an always-frozen immediate can't produce an
            unfrozen copy: CRuby raises ArgumentError. freeze: true / nil (and a
@@ -1580,8 +1574,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
        runtime value decides whether `freeze: false` raises, so dispatch on the
        tag at runtime (#3033) */
     if (argc0 == 1 && is_dup_clone && is_clone_name(name) && recv_tr.kind == RK_BOXED) {
-      int cargs = nt_ref(nt, id, "arguments");
-      int cn = 0; const int *cv = cargs >= 0 ? nt_arr(nt, cargs, "arguments", &cn) : NULL;
+      int cn; const int *cv = nt_call_args(nt, id, &cn);
       if (cn == 1 && cv && nt_kind(nt, cv[0]) == NK_KeywordHashNode) {
         int fval = kwh_lookup(nt, cv[0], "freeze");
         const char *fvt = fval >= 0 ? nt_type(nt, fval) : NULL;
@@ -1889,8 +1882,7 @@ static int sn_runs_no_code(Compiler *c, int n, NodeKind rk, const char *nm, int 
       if (!plain && (!cn || recv < 0 || sn_reflective_name(cn) || !ty_runs_no_code(comp_ntype(c, recv)) ||
                      call_target(c, n, -1, cn, CT_TOP, NULL) >= 0 || sn_builtin_reopened_defines(c, cn)))
         return 0;
-      int a = nt_ref(nt, n, "arguments"), ac = 0;
-      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
+      int ac; const int *av = nt_call_args(nt, n, &ac);
       if (!sn_runs_no_code(c, recv, rk, nm, wrote)) return 0;
       for (int i = 0; i < ac; i++) {
         NodeKind ak = nt_kind(nt, av[i]);
@@ -2473,8 +2465,7 @@ static int emit_case_eq_identity(Compiler *c, int id, int recv, Buf *b) {
    receiver is evaluated for its effects. */
 static int emit_blank_slate_defined_ask(Compiler *c, int id, int recv, int ci, Buf *b) {
   const NodeTable *nt = c->nt;
-  int an = nt_ref(nt, id, "arguments"), ac = 0;
-  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+  int ac; const int *av = nt_call_args(nt, id, &ac);
   const char *m = ac == 1 && nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") : NULL;
   CplanPresence pr = { 0 };
   if (m) cplan_table_presence(c, ci, CT_REACH, m, &pr);
@@ -2497,8 +2488,7 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
   {
     int pr = nt_ref(nt, id, "receiver");
     const char *pn = nt_str(nt, id, "name");
-    int pa = nt_ref(nt, id, "arguments");
-    int pc = 0; const int *pv = pa >= 0 ? nt_arr(nt, pa, "arguments", &pc) : NULL;
+    int pc; const int *pv = nt_call_args(nt, id, &pc);
     if (pr >= 0 && pn && sp_streq(pn, "===") && pc == 1 &&
         (repr_of(c, pr).kind == RK_BOXED || comp_ntype(c, pr) == TY_PROC) &&
         !user_defines_or_reads(c, "===")) {
@@ -2552,8 +2542,7 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
   {
     int ic_r = nt_ref(nt, id, "receiver");
     const char *ic_n = nt_str(nt, id, "name");
-    int ic_a = nt_ref(nt, id, "arguments");
-    int ic_c = 0; const int *ic_v = ic_a >= 0 ? nt_arr(nt, ic_a, "arguments", &ic_c) : NULL;
+    int ic_c; const int *ic_v = nt_call_args(nt, id, &ic_c);
     if (ic_r >= 0 && ic_n && sp_streq(ic_n, "initialize_copy") && ic_c == 1 &&
         ty_is_object(comp_ntype(c, ic_r)) &&
         call_target(c, id, ty_object_class(comp_ntype(c, ic_r)), "initialize_copy", CT_METHODS, NULL) < 0) {
@@ -2623,8 +2612,7 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
   {
     int eqr = nt_ref(nt, id, "receiver");
     const char *eqn = nt_str(nt, id, "name");
-    int eqa = nt_ref(nt, id, "arguments");
-    int eqc = 0; const int *eqv = eqa >= 0 ? nt_arr(nt, eqa, "arguments", &eqc) : NULL;
+    int eqc; const int *eqv = nt_call_args(nt, id, &eqc);
     if (eqr >= 0 && eqn && sp_streq(eqn, "equal?") && eqc == 1 && eqv &&
         comp_ntype(c, eqr) == TY_FLOAT && comp_ntype(c, eqv[0]) == TY_FLOAT) {
       int t1 = ++g_tmp, t2 = ++g_tmp;

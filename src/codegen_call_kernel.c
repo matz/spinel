@@ -42,8 +42,6 @@ static int emit_kconv_nil_empty(Compiler *c, int arg, Buf *b) {
   return 1;
 }
 
-static void oint_open(Compiler *c, int id, TyKind t, Buf *b) { if (!node_is_oint(c, id)) buf_printf(b, "%s(", oint_arg(t)); }
-static void oint_close(Compiler *c, int id, Buf *b) { if (!node_is_oint(c, id)) buf_puts(b, ")"); }
 
 /* `*x` gathered into the PolyArray `_t<t>`: the items of the Array the splat
    makes of x (sp_splat_to_array), as one statement with no trailing space.
@@ -760,8 +758,7 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       /* `{}` types as no hash variant at all, so the hash test below missed it
          and an empty Hash literal was rejected as unconvertible (#3746) */
       if (nt_type(nt, av[0]) &&
-          (nt_kind(nt, av[0]) == NK_HashNode ||
-           nt_kind(nt, av[0]) == NK_KeywordHashNode)) {
+          (nt_is_hash_kind(nt_kind(nt, av[0])))) {
         int _hn = 0; nt_arr(nt, av[0], "elements", &_hn);
         if (_hn == 0) empty_arr_lit = 1;
       }
@@ -967,7 +964,7 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
   if (sp_streq(name, "sleep") && argc <= 1 && !bare_call_class_owned(c, id) &&
       (recv < 0 ||
        (nt_type(nt, recv) &&
-        (nt_kind(nt, recv) == NK_ConstantReadNode || nt_kind(nt, recv) == NK_ConstantPathNode) &&
+        (nt_is_const_ref_kind(nt_kind(nt, recv))) &&
         nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Kernel")))) {
     /* a bare sleep, and sleep(nil), sleep until Thread#wakeup */
     if (argc == 0) { buf_puts(b, "(sp_sleep_forever(), (sp_int)0)"); return 1; }
@@ -1552,7 +1549,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     int is_trap = (recv < 0 && sp_streq(name, "trap") && !bare_call_class_owned(c, id));
     if (!is_trap && recv >= 0 && sp_streq(name, "trap") && argc >= 1) {
       NodeKind rty2_k = nt_kind(nt, recv);
-      if (rty2_k == NK_ConstantReadNode || rty2_k == NK_ConstantPathNode) {
+      if (nt_is_const_ref_kind(rty2_k)) {
         const char *rn = nt_str(nt, recv, "name");
         if (rn && sp_streq(rn, "Signal")) is_trap = 1;
       }

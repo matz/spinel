@@ -304,8 +304,8 @@ static const char *struct_layout_prefix(Compiler *c, int k, const char *f) {
   if (slp_n * 2 >= slp_cap) {
     int ocap = slp_cap; char **ok = slp_key, **ov = slp_val;
     slp_cap = ocap ? ocap * 2 : 64;
-    slp_key = calloc((size_t)slp_cap, sizeof *slp_key); slp_val = calloc((size_t)slp_cap, sizeof *slp_val);
-    if (!slp_key || !slp_val) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    slp_key = sp_xcalloc((size_t)slp_cap, sizeof *slp_key);
+    slp_val = sp_xcalloc((size_t)slp_cap, sizeof *slp_val);
     for (int i = 0; i < ocap; i++) {
       if (!ok[i]) continue;
       unsigned j = sp_strhash(ok[i]) & (unsigned)(slp_cap - 1);
@@ -328,8 +328,7 @@ static const char *struct_layout_prefix(Compiler *c, int k, const char *f) {
   const char *body = sb.p ? strchr(sb.p, '\n') : NULL, *at = body ? strstr(body, line) : NULL;
   char *v = at ? strndup(body, (size_t)(at + strlen(line) - body)) : NULL;
   free(sb.p);
-  slp_key[j] = strdup(key); slp_val[j] = v; slp_n++;
-  if (!slp_key[j]) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  slp_key[j] = sp_xstrdup(key); slp_val[j] = v; slp_n++;
   return v;
 }
 /* The class whose struct a reader arm reads ivar @rn of class `def`
@@ -727,8 +726,7 @@ static const char *arm_text_body(const ArmText *a) {
 ArmText *arm_text_next(ArmText *a, int *n, int *cap, int k) {
   if (*n == *cap) {
     *cap = *cap ? *cap * 2 : 8;
-    a = realloc(a, sizeof *a * (size_t)*cap);
-    if (!a) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    a = sp_xrealloc(a, sizeof *a * (size_t)*cap);
   }
   memset(&a[*n], 0, sizeof a[*n]);
   a[*n].k = k;
@@ -741,12 +739,11 @@ ArmText *arm_text_next(ArmText *a, int *n, int *cap, int k) {
    pair (a dispatch over many classes was quadratic in them, scale-test). */
 void arm_texts_flush(ArmText *a, int n, Buf *b) {
   if (n <= 0) return;
-  const char **body = malloc(sizeof *body * (size_t)n);
-  size_t *len = malloc(sizeof *len * (size_t)n);
-  int *lead = malloc(sizeof *lead * (size_t)n), *next = malloc(sizeof *next * (size_t)n), *tail = malloc(sizeof *tail * (size_t)n);
+  const char **body = sp_xmalloc(sizeof *body * (size_t)n);
+  size_t *len = sp_xmalloc(sizeof *len * (size_t)n);
+  int *lead = sp_xmalloc(sizeof *lead * (size_t)n), *next = sp_xmalloc(sizeof *next * (size_t)n), *tail = sp_xmalloc(sizeof *tail * (size_t)n);
   int cap = 16; while (cap < 2 * n) cap <<= 1;
-  int *tab = malloc(sizeof *tab * (size_t)cap);
-  if (!body || !len || !lead || !next || !tail || !tab) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *tab = sp_xmalloc(sizeof *tab * (size_t)cap);
   for (int q = 0; q < cap; q++) tab[q] = -1;
   for (int i = 0; i < n; i++) {
     next[i] = -1; tail[i] = i; lead[i] = i;
@@ -1299,8 +1296,7 @@ static int poly_user_arm_n_decide(Compiler *c, int id, const char *name, const P
      expressions. emit_poly_temp_as reads a held handle into a String
      parameter; compare the binding's representation after that read. */
   int n = U->pos_argc;
-  TyKind *bound = malloc((size_t)(n > 0 ? n : 1) * sizeof *bound);
-  if (!bound) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  TyKind *bound = sp_xmalloc((size_t)(n > 0 ? n : 1) * sizeof *bound);
   if (n > 0) memcpy(bound, U->atmp_ty, (size_t)n * sizeof *bound);
   for (int p = 0; p < ks->nparams; p++) {
     if (L.from[p] != ARG_NODE || L.arg[p] >= n) continue;
@@ -1965,7 +1961,7 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
     int fzn = sp_streq(name, "name");
     /* A Class.new class answers its name only once a constant names it: nil
        before, its display form for to_s and inspect (sp_class_val_display). */
-    if ((c->has_anonymous_classes || comp_has_sclass_values(c)) && fzn)
+    if ((c->has_anonymous_classes || comp_has_sclass_values(c) || comp_has_anon_struct_class(c)) && fzn)
       buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) { const char *_cn%d = sp_class_name_or_nil(sp_unbox_class(_t%d)); "
                     "_t%d = _cn%d ? %ssp_str_uminus_val(_cn%d)%s : %s; } else ",
                  tv, tv, tv, tr, tv, sbopen, tv, sbclose, ret == TY_POLY ? "sp_box_nil()" : "NULL");
@@ -2291,53 +2287,53 @@ static int callable_prearm_blk(Compiler *c, int id, const char *name, int have) 
   return poly_call_blk_proc(c, id, have);
 }
 
-int emit_poly_dispatch_block0(Compiler *c, int id, const char *name, Buf *b) {
+int emit_poly_dispatch_block(Compiler *c, int id, const char *name, int zero_arg, int callable_shape, Buf *b) {
   const NodeTable *nt = c->nt;
   Buf block;
   memset(&block, 0, sizeof block);
   Buf *outer = g_pre;
   g_pre = &block;
   /* class 0 emits a `case 0:` arm here when it defines/inherits the method
-     (nrequired 0) or exposes it as a reader; the dispatch key is then guarded
-     so a boxed scalar (cls_id 0) does not alias it (issue #1576). */
+     with its arity satisfied (or exposes it as a reader); guard the key so a
+     boxed scalar (cls_id 0) cannot alias it (issue #1576). */
   /* A candidate whose method takes `&blk` needs the call's block passed
      to it. Materialize the proc ONCE, ahead of the switch, and hand the
      same temp to every arm -- only one arm runs, and building it per arm
      would allocate a proc per candidate class (#3399). Mirrors the
      class-method cascade, which already does this. */
-  int blk_tmp0 = -1;
-  { int cblk0 = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
-    if (cblk0 >= 0 || (nt_ref(nt, id, "block") >= 0 && g_yield_proc_ref)) {
-      int npc0 = 0;
-      const PolyCand *pc0 = comp_poly_candidates(c, name, &npc0);   /* (#4966) */
-      for (int ki = 0; ki < npc0 && blk_tmp0 < 0; ki++) {
-        int k = pc0[ki].cls;
+  int blk_tmp = -1;
+  { int cblk = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
+    if (cblk >= 0 || (nt_ref(nt, id, "block") >= 0 && g_yield_proc_ref)) {
+      int npc = 0;
+      const PolyCand *pc = comp_poly_candidates(c, name, &npc);   /* (#4966) */
+      for (int ki = 0; ki < npc && blk_tmp < 0; ki++) {
+        int k = pc[ki].cls;
         /* a reopened builtin (Hash, Array, String...) is never `.new`ed, and its arm runs too */
         if (!c->classes[k].instantiated && !class_is_prim_reopen(c, k)) continue;
-        int mi0 = pc0[ki].mi;
-        if (mi0 < 0) continue;
-        Scope *cm0 = &c->scopes[mi0];
+        int mi = zero_arg ? pc[ki].mi : call_target(c, id, k, name, 0, NULL);
+        if (mi < 0) continue;
+        Scope *cm = &c->scopes[mi];
         /* a yielding candidate is reachable through its proc form */
-        if (!scope_has_callable_symbol(c, mi0) && !scope_needs_proc_form(c, mi0)) continue;
-        if ((cm0->blk_param && cm0->blk_param[0] && !cm0->yields) ||
-            scope_needs_proc_form(c, mi0)) {
+        if (!scope_has_callable_symbol(c, mi) && !scope_needs_proc_form(c, mi)) continue;
+        if ((cm->blk_param && cm->blk_param[0] && !cm->yields) ||
+            scope_needs_proc_form(c, mi)) {
           /* `&blk` that survived the forwarding resolution names a REAL
              proc (this function's own block param), not a literal to
              materialize: write the proc expression itself. */
-          blk_tmp0 = hoist_dispatch_blk_proc(c, id, cblk0);
+          blk_tmp = hoist_dispatch_blk_proc(c, id, cblk);
         }
       }
     }
-    /* The builtin and Enumerable fallback can use the block even when
-       every user arm ignores it. Stage the same Proc for both. */
-    if (blk_tmp0 < 0 && poly_blk_prearm_name(name))
-      blk_tmp0 = hoist_dispatch_blk_proc(c, id, cblk0);
+    /* The builtin and Enumerable fallback can use a zero-arg call's block
+       even when every user arm ignores it. Stage the same Proc for both. */
+    if (zero_arg && blk_tmp < 0 && poly_blk_prearm_name(name))
+      blk_tmp = hoist_dispatch_blk_proc(c, id, cblk);
   }
-  blk_tmp0 = callable_prearm_blk(c, id, name, blk_tmp0);
+  if (callable_shape) blk_tmp = callable_prearm_blk(c, id, name, blk_tmp);
   g_pre = outer;
   if (block.p) buf_puts(b, block.p);
   free(block.p);
-  return blk_tmp0;
+  return blk_tmp;
 }
 
 /* The rest of a zero-argument poly dispatch's pre-arms, after the tag
@@ -3779,41 +3775,6 @@ void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps,
   }
 }
 
-int emit_poly_dispatch_block_n(Compiler *c, int id, const char *name, int callable_shape, Buf *b) {
-  const NodeTable *nt = c->nt;
-  Buf block;
-  memset(&block, 0, sizeof block);
-  Buf *outer = g_pre;
-  g_pre = &block;
-  /* class 0 emits a `case 0:` arm here when it defines/inherits the method
-     with its arity satisfied; guard the key so a boxed scalar (cls_id 0)
-     cannot alias it (issue #1576). */
-  /* Same shared-proc materialization the zero-arg dispatch does (#3399). */
-  int blk_tmp2 = -1;
-  { int cblk2 = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
-    if (cblk2 >= 0 || (nt_ref(nt, id, "block") >= 0 && g_yield_proc_ref)) {
-      for (int k = 0; k < c->nclasses && blk_tmp2 < 0; k++) {
-        /* a reopened builtin (Hash, Array, String...) is never `.new`ed, and its arm runs too */
-        if (!c->classes[k].instantiated && !class_is_prim_reopen(c, k)) continue;
-        int mi2 = call_target(c, id, k, name, 0, NULL);
-        if (mi2 < 0) continue;
-        Scope *cm2 = &c->scopes[mi2];
-        if (!scope_has_callable_symbol(c, mi2) && !scope_needs_proc_form(c, mi2)) continue;
-        if ((cm2->blk_param && cm2->blk_param[0] && !cm2->yields) ||
-            scope_needs_proc_form(c, mi2)) {
-          /* a forwarded &blk / anonymous & is a live proc, not a literal
-             to lower -- the same guard the other dispatch arms carry */
-          blk_tmp2 = hoist_dispatch_blk_proc(c, id, cblk2);
-        }
-      }
-    } }
-  if (callable_shape) blk_tmp2 = callable_prearm_blk(c, id, name, blk_tmp2);
-  g_pre = outer;
-  if (block.p) buf_puts(b, block.p);
-  free(block.p);
-  return blk_tmp2;
-}
-
 /* The pre-arms of a poly dispatch with arguments after its tag pre-arms:
    the block a candidate takes, hoisted once as a proc (its temp is the
    result), a class value's class-side arms, a callable value's call (with
@@ -3877,15 +3838,7 @@ void emit_poly_prearms_n_blk(Compiler *c, int id, const char *name, const PolySp
        the dispatch declared it where a declaration can stand), passed as
        the trailing argument marked as keywords. */
     int kht = T->kwh_tmp;
-    if (kht <= 0) {
-      kht = ++g_tmp;
-      buf_printf(b, "sp_SymPolyHash *_t%d = NULL; SP_GC_ROOT(_t%d); "
-                    "if (_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id == SP_BUILTIN_PROC"
-                    " || _t%d.cls_id == SP_BUILTIN_CURRY || _t%d.cls_id == SP_BUILTIN_METHOD)) _t%d = ",
-                 kht, kht, tv, tv, tv, tv, kht);
-      emit_kwh_sym_hash(c, kw, NULL, b);
-      buf_puts(b, "; ");
-    }
+    if (kht <= 0) kht = emit_poly_callable_kwh_decl(c, name, ps, T, kw, b);
     atmp[pos_argc] = kht;
     atmp_ty[pos_argc] = TY_SYM_POLY_HASH;
     called = emit_poly_callable_prearm(c, name, argc, atmp, atmp_ty, NULL, tv, tr, ret, 2, blk_tmp2, b);

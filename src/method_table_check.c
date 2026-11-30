@@ -33,8 +33,7 @@ struct MethodTableCheck {
 };
 
 struct MethodTableCheck *mtab_new(void) {
-  struct MethodTableCheck *m = calloc(1, sizeof *m);
-  if (!m) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  struct MethodTableCheck *m = sp_xcalloc(1, sizeof *m);
   m->frame = -1;
   return m;
 }
@@ -120,8 +119,7 @@ static int site_same(const MtSite *a, const MtSite *b) {
 static void mtab_grow(struct MethodTableCheck *m) {
   free(m->ix);
   m->ixcap = m->ixcap ? 2 * m->ixcap : 1024;
-  m->ix = calloc((size_t)m->ixcap, sizeof *m->ix);
-  if (!m->ix) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  m->ix = sp_xcalloc((size_t)m->ixcap, sizeof *m->ix);
   for (int i = 0; i < m->n; i++) {
     unsigned j = site_hash(&m->site[i]) & (unsigned)(m->ixcap - 1);
     while (m->ix[j]) j = (j + 1) & (unsigned)(m->ixcap - 1);
@@ -139,8 +137,7 @@ static void mtab_note(Compiler *c, MtSite s) {
     if (site_same(&m->site[m->ix[j] - 1], &s)) return;
   if (m->n == m->cap) {
     m->cap = m->cap ? 2 * m->cap : 1024;
-    m->site = realloc(m->site, sizeof *m->site * (size_t)m->cap);
-    if (!m->site) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    m->site = sp_xrealloc(m->site, sizeof *m->site * (size_t)m->cap);
   }
   const char *fname = s.fname, *ftgt = s.ftgt;
   s.name = strdup(s.name);
@@ -163,8 +160,7 @@ static void frame_call_names(Compiler *c, int fn, const char **own, const char *
   int n = call_node_names(c, fn, nm);
   *own = n > 0 ? nm[0] : NULL;
   *tgt = n > 1 ? nm[1] : NULL;
-  int args = nt_ref(nt, fn, "arguments"), an = 0;
-  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(nt, fn, &an);
   const char *was = an > 0 && nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "bam_sym") : NULL;
   if (was && *own && is_method_object_maker(*own)) *tgt = was;
 }
@@ -278,7 +274,7 @@ static const char *reader_family(Compiler *c, const MtSite *s) {
     return ic_node_calls_name(c, fn, name, s->side == MTS_CMETH) ? "implied" : "call";
   }
   NodeKind k = nt_kind(nt, fn);
-  if (k == NK_SuperNode || k == NK_ForwardingSuperNode) {
+  if (nt_is_super_kind(k)) {
     if (super_reads_own_name(c, fn, name)) return "super";
     /* another name's question, asked under the super (D3 a): a respond_to? that supers asks presence, any other the implied call */
     const Scope *sc = comp_scope_of(c, fn);

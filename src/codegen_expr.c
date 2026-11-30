@@ -54,9 +54,7 @@ static void interp_flatten(const NodeTable *nt, int id, int **out, int *n, int *
     }
     if (*n >= *cap) {
       int ncap = *cap ? *cap * 2 : 8;
-      int *grown = realloc(*out, (size_t)ncap * sizeof(int));
-      if (!grown) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-      *out = grown;
+      *out = sp_xrealloc(*out, (size_t)ncap * sizeof(int));
       *cap = ncap;
     }
     (*out)[(*n)++] = part;
@@ -171,15 +169,13 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
     interp_flatten(nt, id, &flat, &n, &fcap);
   } else {
     const int *parts = nt_arr(nt, id, "parts", &n);
-    flat = malloc((size_t)(n ? n : 1) * sizeof(int));
-    if (!flat) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    flat = sp_xmalloc((size_t)(n ? n : 1) * sizeof(int));
     if (n) memcpy(flat, parts, (size_t)n * sizeof(int));
   }
   const int *parts = flat;
   int last_operand = n - 1;
   while (last_operand >= 0 && nt_kind(nt, parts[last_operand]) == NK_StringNode) last_operand--;
-  WPart *wp = malloc(sizeof(WPart) * (size_t)(n > 0 ? n : 1));
-  if (!wp) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  WPart *wp = sp_xmalloc(sizeof(WPart) * (size_t)(n > 0 ? n : 1));
   int nwp = 0, ndyn_or_scalar = 0;
   Buf lits; memset(&lits, 0, sizeof lits);
   Buf decls; memset(&decls, 0, sizeof decls);
@@ -972,13 +968,7 @@ int loop_has_valued_break(Compiler *c, int root) {
         k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode)
       return 0;
   }
-  int nr = nt_num_refs(nt, root);
-  for (int i = 0; i < nr; i++) if (loop_has_valued_break(c, nt_ref_at(nt, root, i))) return 1;
-  int na = nt_num_arrs(nt, root);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *el = nt_arr_at(nt, root, i, &n);
-    for (int j = 0; j < n; j++) if (loop_has_valued_break(c, el[j])) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) if (loop_has_valued_break(c, _ch)) return 1; }
   return 0;
 }
 
@@ -1088,7 +1078,7 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
     emit_expr(c, nd, b);
     return;
   }
-  if (ty_is_hash(res) && (bk == NK_HashNode || bk == NK_KeywordHashNode)) {
+  if (ty_is_hash(res) && (nt_is_hash_kind(bk))) {
     int bn = 0; nt_arr(nt, nd, "elements", &bn);
     const char *hc = ty_hash_cname(res);
     if (bn == 0 && hc) { buf_printf(b, "sp_%sHash_new()", hc); return; }
@@ -1110,7 +1100,7 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
       buf_printf(b, "(%s, %s)", ab.p, default_value_from_compiler(c, res));
     }
     else if (ab.p && repr_of(c, un).as_ty == TY_UNKNOWN && res != TY_POLY && res != TY_UNKNOWN &&
-             res != TY_VOID && (nt_kind(nt, un) == NK_IfNode || nt_kind(nt, un) == NK_UnlessNode))
+             res != TY_VOID && (nt_is_cond_kind(nt_kind(nt, un))))
       emit_unbox_text(c, res, ab.p, b);
     else buf_puts(b, ab.p ? ab.p : "");
     free(ab.p);
@@ -1273,8 +1263,7 @@ static int const_ref_is_rescued(Compiler *c, int id) {
    folds its dead arm away before it is emitted. */
 static int const_ref_is_guarded(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  for (int b = 0; b < nt->count; b++) {
-    if (nt_kind(nt, b) != NK_AndNode) continue;
+  NT_FOREACH_KIND(nt, NK_AndNode, b) {
     if (!comp_defined_guard_false(c, nt_ref(nt, b, "left"))) continue;
     if (node_in_subtree(nt, nt_ref(nt, b, "right"), id)) return 1;
   }
@@ -1946,8 +1935,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b);
    refuses as before. */
 static int emit_next_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  int nargs = nt_ref(nt, id, "arguments");
-  int nvc = 0; const int *nv = nargs >= 0 ? nt_arr(nt, nargs, "arguments", &nvc) : NULL;
+  int nvc; const int *nv = nt_call_args(nt, id, &nvc);
   if (!next_is_block_value(c, id)) {
     buf_puts(b, "({\n");
     emit_stmt(c, id, b, g_indent + 1);
@@ -2660,7 +2648,7 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
     int v_empty_hash2 = 0;
     if (!v_empty_array2 && vty2) {
       int hen2 = 0;
-      if (vty2_k == NK_HashNode || vty2_k == NK_KeywordHashNode)
+      if (nt_is_hash_kind(vty2_k))
         v_empty_hash2 = (nt_arr(nt, v, "elements", &hen2), hen2 == 0);
     }
     char ref2e[300];
@@ -3752,8 +3740,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
     /* the parent's LEAF name also qualifies through a nested path
        (Outer::CSql::TEXT) -- the ffi decl registers under its module's
        unqualified name */
-    const char *par_nmc = ((par_tyc_k == NK_ConstantReadNode ||
-                                       par_tyc_k == NK_ConstantPathNode))
+    const char *par_nmc = ((nt_is_const_ref_kind(par_tyc_k)))
                           ? nt_str(nt, par_idc, "name") : NULL;
     /* A constant naming a CLASS is a written path (Probe::Block::CODE). A
        constant HOLDING one (BLOCK = Probe::Block; BLOCK::CODE) is a receiver
@@ -3828,10 +3815,9 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
          modules it includes, its superclass (const_path_value_const), so a
          subclass or an includer reads its ancestor's and a class with none
          is CRuby's NameError. Object alone reads a top-level one. */
-      int *ccls = malloc(sizeof(int) * (size_t)(c->nclasses + 2));
-      const char **ckey = malloc(sizeof(char *) * (size_t)(c->nclasses + 2));
-      TyKind *cty = malloc(sizeof(TyKind) * (size_t)(c->nclasses + 2));
-      if (!ccls || !ckey || !cty) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      int *ccls = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2));
+      const char **ckey = sp_xmalloc(sizeof(char *) * (size_t)(c->nclasses + 2));
+      TyKind *cty = sp_xmalloc(sizeof(TyKind) * (size_t)(c->nclasses + 2));
       int nc = 0;
       TyKind ct = TY_UNKNOWN; int uniform = 1, mixed = 0, boxable = 1;
       int *cands, ncands = comp_const_tail_cands(c, nm, &cands);
@@ -4338,8 +4324,7 @@ static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         /* a reflective `instance_variable_set(:@x, v)` writes it too */
         if (kt_k == NK_CallNode && inm && nt_str(nt, kk, "name") &&
             sp_streq(nt_str(nt, kk, "name"), "instance_variable_set")) {
-          int sa = nt_ref(nt, kk, "arguments"), san = 0;
-          const int *sav = sa >= 0 ? nt_arr(nt, sa, "arguments", &san) : NULL;
+          int san; const int *sav = nt_call_args(nt, kk, &san);
           const char *sn = NULL;
           if (san == 2 && nt_kind(nt, sav[0]) == NK_SymbolNode) sn = nt_str(nt, sav[0], "value");
           else if (san == 2 && nt_kind(nt, sav[0]) == NK_StringNode) sn = nt_str(nt, sav[0], "content");
@@ -4589,7 +4574,7 @@ static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, 
      received a block, else nil -- the same runtime question as block_given?.
      An inlined yielding scope statically has a block; a lowered scope tests
      its runtime __yblk__ parameter; any other scope has no block. */
-  if (!res && (vk == NK_SuperNode || vk == NK_ForwardingSuperNode)) {
+  if (!res && (nt_is_super_kind(vk))) {
     int r = defined_super_reaches(c, v);
     if (r < 0) unsupported(c, id, "defined?(super) where the method super reaches is not known at compile time");
     buf_puts(b, r > 0 ? "SPL(\"super\")" : "NULL");
@@ -4639,9 +4624,8 @@ static int str_lit_reads_late(Compiler *c, const int *els, int n) {
    its order into a rooted temp, a handle-carrying one as its handle, then
    each pushed once all ran. */
 static void emit_str_lit_late(Compiler *c, const int *els, int n, int t) {
-  int *tmp = malloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
-  char *hnd = malloc((size_t)(n > 0 ? n : 1));
-  if (!tmp || !hnd) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *tmp = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+  char *hnd = sp_xmalloc((size_t)(n > 0 ? n : 1));
   for (int j = 0; j < n; j++) {
     Buf el; memset(&el, 0, sizeof el);
     tmp[j] = ++g_tmp;
@@ -5130,8 +5114,7 @@ else {
       if (sym_poly || poly_poly) {
         /* (a published String before a pair that can change it is boxed as
            its handle: emit_boxed_operand over the value and the pairs after) */
-        int *ops = malloc(sizeof(int) * (size_t)(n - j));
-        if (!ops) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+        int *ops = sp_xmalloc(sizeof(int) * (size_t)(n - j));
         ops[0] = val;
         for (int j2 = j + 1; j2 < n; j2++) ops[j2 - j] = els[j2];
         emit_boxed_operand(c, ops, n - j, 0, &vb);
@@ -5318,8 +5301,7 @@ static void emit_ternary_ladder(Compiler *c, int id, TyKind res, int res_o, Buf 
   const NodeTable *nt = c->nt;
   int n = 1;
   for (int arm = id, nx; (nx = nt_ladder_next(nt, arm)) >= 0 && ternary_ladder_link(c, id, nx, res, res_o); arm = nx) n++;
-  TernaryArm *a = calloc((size_t)n, sizeof *a);
-  if (!a) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  TernaryArm *a = sp_xcalloc((size_t)n, sizeof *a);
   Buf last_val, last_pre;   /* the final else arm */
   memset(&last_val, 0, sizeof last_val); memset(&last_pre, 0, sizeof last_pre);
   int last_node = -1;
@@ -5570,11 +5552,47 @@ static int untyped_boxed_call(Compiler *c, int node) {
 }
 
 /* And/or, a rescue modifier and a begin block in value position (emit_expr_node's arms, in their order) */
+/* Classify a rescue-modifier expression `e` against target slot `rt` (`id` is
+   the enclosing RescueModifierNode): sets *e_nil_out and *hdem_out, and
+   returns 1 when `e` diverges and must be emitted for effect alone. */
+static int rescue_mod_expr_diverges(Compiler *c, int id, int e, TyKind rt, Repr er,
+                                    int *e_nil_out, int *hdem_out) {
+  const NodeTable *nt = c->nt;
+  TyKind et = er.as_ty;
+  int one, e_yields = 0, e_nil = 0, e_val = e;
+  switch (vp_one(nt, e, VPS_NONE | VP_PARENS_ONLY, &one)) {
+  case VP1_NODE:
+    e_yields = is_yield_or_blk_param_call(c, one);
+    e_nil = nt_kind(nt, one) == NK_NilNode;
+    e_val = one;
+    break;
+  case VP1_NIL: e_nil = 1; break;
+  case VP1_MANY: break;
+  }
+  int e_diverges = (er.untyped || et == TY_VOID || (et == TY_NIL && rt != TY_POLY && e_yields)) &&
+                   !an_empty_container_kind(c, e);
+  int hdem = rt == TY_STRBUF && repr_of(c, id).demand;
+  if (!e_diverges && e >= 0 && rt != TY_POLY && et != rt && !(hdem && et == TY_STRING) &&
+      !ty_is_numeric(rt) && nt_kind(nt, e_val) == NK_CallNode)
+    e_diverges = 1;
+  *e_nil_out = e_nil;
+  *hdem_out = hdem;
+  return e_diverges;
+}
+
+static void emit_rescue_mod_expr_val(Compiler *c, int e, TyKind rt, Repr er, int res_o,
+                                     int hdem, int e_nil, Buf *b) {
+  if (rt == TY_POLY && er.kind != RK_BOXED) emit_boxed(c, e, b);
+  else if (res_o) emit_oint_expr(c, e, rt, b);
+  else if (hdem) emit_strbuf_handle_of(c, e, b);
+  else if (er.as_ty == TY_NIL && e_nil && nil_value(rt)) emit_ternary_arm_o(c, e, rt, res_o, b);
+  else emit_expr_slot(c, e, rt, b);
+}
+
 /* Emit an rvalue `expr rescue fallback` whose expression provably cannot raise
    (an_rescue_mod_elides_setjmp): skip setjmp and coerce `e` to the modifier's
    result representation. */
 static int emit_rescue_modifier_elided(Compiler *c, int id, int e, Buf *b) {
-  const NodeTable *nt = c->nt;
   TyKind rt = repr_of(c, id).as_ty;
   if (rt == TY_VOID || rt == TY_UNKNOWN || rt == TY_NIL) rt = TY_POLY;
   int res_o = cond_res_oint(c, id, rt);
@@ -5583,30 +5601,11 @@ static int emit_rescue_modifier_elided(Compiler *c, int id, int e, Buf *b) {
     return 1;
   }
   Repr er = repr_of(c, e);
-  TyKind et = er.as_ty;
-  int one, e_yields = 0, e_nil = 0, e_val = e;
-  switch (vp_one(nt, e, VPS_NONE | VP_PARENS_ONLY, &one)) {
-    case VP1_NODE:
-      e_yields = is_yield_or_blk_param_call(c, one);
-      e_nil = nt_kind(nt, one) == NK_NilNode;
-      e_val = one;
-      break;
-    case VP1_NIL: e_nil = 1; break;
-    case VP1_MANY: break;
-  }
-  int e_diverges = (er.untyped || et == TY_VOID || (et == TY_NIL && rt != TY_POLY && e_yields)) &&
-                   !an_empty_container_kind(c, e);
-  int hdem = rt == TY_STRBUF && repr_of(c, id).demand;
-  if (!e_diverges && rt != TY_POLY && et != rt && !(hdem && et == TY_STRING) &&
-      !ty_is_numeric(rt) && nt_kind(nt, e_val) == NK_CallNode)
-    e_diverges = 1;
+  int e_nil = 0, hdem = 0;
+  int e_diverges = rescue_mod_expr_diverges(c, id, e, rt, er, &e_nil, &hdem);
   if (!e_diverges) {
     buf_puts(b, "(");
-    if (rt == TY_POLY && er.kind != RK_BOXED) emit_boxed(c, e, b);
-    else if (res_o) emit_oint_expr(c, e, rt, b);
-    else if (hdem) emit_strbuf_handle_of(c, e, b);
-    else if (et == TY_NIL && e_nil && nil_value(rt)) emit_ternary_arm_o(c, e, rt, res_o, b);
-    else emit_expr_slot(c, e, rt, b);
+    emit_rescue_mod_expr_val(c, e, rt, er, res_o, hdem, e_nil, b);
     buf_puts(b, ")");
     return 1;
   }
@@ -5932,35 +5931,13 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
     buf_puts(b, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
     /* expression arm -- assign result to temp (skip diverging exprs like raise) */
     Repr er = repr_of(c, e);
-    TyKind et = er.as_ty;
     /* An empty container's type reads UNKNOWN for want of an element type (a
        `Hash.new(default)` too, an_empty_container_kind); it still produces a
        value, so it must be assigned rather than emitted for effect and
-       discarded (#3495). */
-    int one, e_yields = 0, e_nil = 0, e_val = e;
-    switch (vp_one(nt, e, VPS_NONE | VP_PARENS_ONLY, &one)) {
-    case VP1_NODE:
-      e_yields = is_yield_or_blk_param_call(c, one);
-      e_nil = nt_kind(nt, one) == NK_NilNode;
-      e_val = one;
-      break;
-    case VP1_NIL: e_nil = 1; break;
-    case VP1_MANY: break;
-    }
-    int e_diverges = (er.untyped || et == TY_VOID || (et == TY_NIL && rt != TY_POLY && e_yields)) &&
-                     !an_empty_container_kind(c, e);
-    /* --share-strings: under a handle demand (strbuf_route_begin) the
-       result slot is the handle, and each value is taken as one */
-    int hdem = rt == TY_STRBUF && repr_of(c, id).demand;
-    /* A call spinel folds into an unconditional raise carries whatever C type
-       that raise helper returns, which need not match the merged slot (the
-       constant-folded `nil.clone(freeze: false)` yields an int against an
-       sp_Class slot). Control never reaches the assignment, so treat it as
-       diverging and emit it for effect alone. (#3021) The call may be the
-       value of statements ahead of it (`(x; call)`), which run all the same. */
-    if (!e_diverges && e >= 0 && rt != TY_POLY && et != rt && !(hdem && et == TY_STRING) &&
-        !ty_is_numeric(rt) && nt_kind(nt, e_val) == NK_CallNode)
-      e_diverges = 1;
+       discarded (#3495). A call folded to an unconditional raise diverges and
+       is emitted for effect alone (#3021). */
+    int e_nil = 0, hdem = 0;
+    int e_diverges = rescue_mod_expr_diverges(c, id, e, rt, er, &e_nil, &hdem);
     buf_puts(b, "  ");
     /* the expression arm's own preludes (an inline-spliced body, a rooted
        temp) must land INSIDE the protected region -- with the enclosing
@@ -5976,13 +5953,7 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
       Buf *sv_pre0 = g_pre; int sv_ind0 = g_indent;
       g_pre = &epre; g_indent = 1;
       Buf ev; memset(&ev, 0, sizeof ev);
-      if (rt == TY_POLY && er.kind != RK_BOXED) emit_boxed(c, e, &ev);
-      else if (res_o) emit_oint_expr(c, e, rt, &ev);
-      else if (hdem) emit_strbuf_handle_of(c, e, &ev);
-      /* A nil type alone can also be an opaque call that raises. Only
-         proven nil values are converted to a slot's own nil here. */
-      else if (et == TY_NIL && e_nil && nil_value(rt)) emit_ternary_arm_o(c, e, rt, res_o, &ev);
-      else emit_expr_slot(c, e, rt, &ev);
+      emit_rescue_mod_expr_val(c, e, rt, er, res_o, hdem, e_nil, &ev);
       g_pre = sv_pre0; g_indent = sv_ind0;
       if (epre.p) buf_puts(b, epre.p);
       buf_printf(b, "_t%d = %s;", t, ev.p ? ev.p : "");
@@ -7018,8 +6989,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
   if (ty_k == NK_YieldNode) {
     /* Lowered self-recursive yield method: `yield` calls the synthetic __yblk__ proc. */
     if (g_current_scope_is_lowered) {
-      int yargs = nt_ref(nt, id, "arguments");
-      int yargc = 0; const int *yargv = yargs >= 0 ? nt_arr(nt, yargs, "arguments", &yargc) : NULL;
+      int yargc; const int *yargv = nt_call_args(nt, id, &yargc);
       /* The __yblk__ proc publishes its result through the universal boxed
          return channel (_sp_proc_poly_ret); call it for effect, then take the
          raw carrier bits from the slot (v.i aliases the pointer/int value),
@@ -7276,7 +7246,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
   if (emit_array_hash_literal_expr(c, id, b, nt, ty)) return;
   if (emit_if_expr(c, id, b, nt, ty)) return;
   if (ty_k == NK_CallNode) { emit_call(c, id, b); return; }
-  if (ty_k == NK_SuperNode || ty_k == NK_ForwardingSuperNode) {
+  if (nt_is_super_kind(ty_k)) {
     if (!emit_super_inline(c, id, b, 0, 1)) emit_reading_no_value(c, id, emit_super, b);
     return;
   }
@@ -7443,8 +7413,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
      being effect-free simple reads; anything else keeps the clean reject. */
   if (ty_k == NK_IndexOperatorWriteNode) {
     int ir = nt_ref(nt, id, "receiver");
-    int ia = nt_ref(nt, id, "arguments");
-    int iac = 0; const int *iav = ia >= 0 ? nt_arr(nt, ia, "arguments", &iac) : NULL;
+    int iac; const int *iav = nt_call_args(nt, id, &iac);
     if (ir >= 0 && iac == 1) {
       /* A variable or a literal can simply be re-emitted for the read-back; a
          method-call receiver or key cannot, because CRuby evaluates each once

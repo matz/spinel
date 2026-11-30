@@ -604,14 +604,11 @@ int desugar_owned_require_loads(Compiler *c) {
     c->nscope[arg] = c->nscope[args] = c->nscope[id];
     c->node_cbody[arg] = c->node_cbody[args] = c->node_cbody[id];
     nt_node_set_arr(nt, args, "arguments", &arg, 1);
-    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
-    nt_node_reset(nt, id, "CallNode");
+    nt_node_reset_keep_loc(nt, id, "CallNode");
     nt_node_set_str(nt, id, "name", m);
     nt_node_set_ref(nt, id, "receiver", -1);
     nt_node_set_ref(nt, id, "block", -1);
     nt_node_set_ref(nt, id, "arguments", args);
-    nt_node_set_int(nt, id, "node_line", line);
-    nt_node_set_int(nt, id, "node_file", file);
     free(m);
     changed = 1;
   }
@@ -794,11 +791,7 @@ int desugar_masgn_store_evidence(Compiler *c) {
       else rv = value;
       changed |= masgn_ev_store(c, id, rtgt, rv);
     }
-    comp_grow_node_arrays(c);
-    for (int k = n_before; k < nt->count; k++) {
-      c->nscope[k] = c->nscope[id];
-      c->node_cbody[k] = c->node_cbody[id];
-    }
+    comp_stamp_nodes_from(c, n_before, id);
   }
   return changed;
 }
@@ -2579,13 +2572,11 @@ static void hiv_call_into(NodeTable *nt, int id, const char *m, const char *iv, 
   nt_node_set_str(nt, sym, "value", key);
   int av[2] = { sym, val };
   nt_node_set_arr(nt, args, "arguments", av, val >= 0 ? 2 : 1);
-  nt_node_reset(nt, id, "CallNode");
+  nt_node_reset_keep_loc(nt, id, "CallNode");
   nt_node_set_str(nt, id, "name", m);
   nt_node_set_ref(nt, id, "receiver", -1);
   nt_node_set_ref(nt, id, "block", -1);
   nt_node_set_ref(nt, id, "arguments", args);
-  nt_node_set_int(nt, id, "node_line", line);
-  nt_node_set_int(nt, id, "node_file", file);
 }
 static void hiv_rewrite(NodeTable *nt, int node, int is_thread) {
   if (node < 0) return;
@@ -2854,10 +2845,8 @@ static void fpi_rewrite_new(NodeTable *nt, int id) {
   for (int i = 0; i < 3; i++) { nt_node_set_int(nt, seq[i], "node_line", line); nt_node_set_int(nt, seq[i], "node_file", file); }
   nt_node_set_int(nt, mk, "node_line", line); nt_node_set_int(nt, mk, "node_file", file);
   nt_node_set_arr(nt, st, "body", seq, 3);
-  nt_node_reset(nt, id, "ParenthesesNode");
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
   nt_node_set_ref(nt, id, "body", st);
-  nt_node_set_int(nt, id, "node_line", line);
-  nt_node_set_int(nt, id, "node_file", file);
 }
 static int hiv_handle_class(const Compiler *c, const NodeTable *nt, int id);
 static const char *hiv_const_leaf(const NodeTable *nt, int r);
@@ -3684,10 +3673,7 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
       int dn = 0; const int *da = nt_arr(nt, id, stash, &dn);
       cg_share_add(&sh, &key, da, dn);
     }
-    comp_grow_node_arrays(c);
-    int encl = c->nscope[id];
-    int cb = c->node_cbody ? c->node_cbody[id] : -1;
-    for (int j = base; j < nt->count; j++) { c->nscope[j] = encl; if (c->node_cbody) c->node_cbody[j] = cb; }
+    comp_stamp_nodes_from(c, base, id);
     changed = 1;
   }
   free(cand);
@@ -4028,9 +4014,7 @@ int desugar_compose_method_operand(Compiler *c) {
       nt_node_set_arr(nt, na, "arguments", &tp, 1);
       nt_node_set_ref(nt, id, "arguments", na);
     }
-    comp_grow_node_arrays(c);
-    int encl = c->nscope[id];
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_new_scope(c, base, c->nscope[id]);
     changed = 1;
   }
   free(calls);
@@ -4083,9 +4067,7 @@ int desugar_array_op_to_ary(Compiler *c) {
     nt_node_set_ref(nt, tp, "block", -1);
     nt_node_set_arr(nt, na, "arguments", &tp, 1);
     nt_node_set_ref(nt, id, "arguments", na);
-    comp_grow_node_arrays(c);
-    int encl = c->nscope[id];
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_new_scope(c, base, c->nscope[id]);
     changed = 1;
   }
   free(calls);
@@ -4295,8 +4277,7 @@ int desugar_masgn_to_ary(Compiler *c) {
     }
     if (!did) continue;
     if (nt_kind(nt, id) == NK_MultiWriteNode) nt_node_set_int(nt, id, "masgn_ev", 0);
-    comp_grow_node_arrays(c);
-    for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];
+    comp_stamp_new_scope(c, base, c->nscope[id]);
     changed = 1;
   }
   return changed;
@@ -4527,8 +4508,7 @@ int desugar_masgn_class_setters(Compiler *c) {
     nt_node_set_ref(nt, id, "body", stmts);
     nt_node_set_ref(nt, id, "rest", -1);
     nt_node_set_ref(nt, id, "value", -1);
-    comp_grow_node_arrays(c);
-    for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];
+    comp_stamp_new_scope(c, base, c->nscope[id]);
     changed = 1;
   }
   return changed;
@@ -4753,9 +4733,7 @@ int desugar_mutator_receiver_value(Compiler *c) {
       nt_node_set_arr(nt, st, "body", seq, 2);
       nt_node_set_ref(nt, id, "body", st);
       if (line > 0) { nt_node_set_int(nt, id, "node_line", line); nt_node_set_int(nt, id, "node_file", file); }
-      comp_grow_node_arrays(c);
-      int encl = c->nscope[id];
-      for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+      comp_stamp_new_scope(c, base, c->nscope[id]);
       changed = 1;
       continue;
     }
@@ -4786,9 +4764,7 @@ int desugar_mutator_receiver_value(Compiler *c) {
       nt_node_set_arr(nt, st, "body", seq, 2);
       nt_node_set_ref(nt, id, "body", st);
       if (line > 0) { nt_node_set_int(nt, id, "node_line", line); nt_node_set_int(nt, id, "node_file", file); }
-      comp_grow_node_arrays(c);
-      int encl = c->nscope[id];
-      for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+      comp_stamp_new_scope(c, base, c->nscope[id]);
       changed = 1;
       continue;
     }
@@ -4879,12 +4855,9 @@ int desugar_mutator_receiver_value(Compiler *c) {
     /* the call's node is the value now: a paren around it */
     int st = nt_new_node(nt, "StatementsNode");
     nt_node_set_arr(nt, st, "body", &top, 1);
-    nt_node_reset(nt, id, "ParenthesesNode");
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", st);
-    if (line > 0) { nt_node_set_int(nt, id, "node_line", line); nt_node_set_int(nt, id, "node_file", file); }
-    comp_grow_node_arrays(c);
-    int encl = c->nscope[id];
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_new_scope(c, base, c->nscope[id]);
     changed = 1;
   }
   free(calls);
@@ -4932,9 +4905,7 @@ int desugar_curry_arity_to_int(Compiler *c) {
     nt_node_set_ref(nt, ti, "block", -1);
     nt_node_set_arr(nt, na, "arguments", &ti, 1);
     nt_node_set_ref(nt, id, "arguments", na);
-    comp_grow_node_arrays(c);
-    int encl = c->nscope[id];
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_new_scope(c, base, c->nscope[id]);
     changed = 1;
   }
   free(calls);
@@ -5039,9 +5010,7 @@ int desugar_int_enum_with_index(Compiler *c) {
       nt_node_set_ref(nt, id, "arguments", -1);
     }
     else if (an_interpose_recv_call(c, id, "each", -1) < 0) continue;
-    comp_grow_node_arrays(c);
-    int encl = c->nscope[id];
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_new_scope(c, base, c->nscope[id]);
     changed = 1;
   }
   free(calls);
@@ -5383,9 +5352,7 @@ int desugar_reduce_proc_arg(Compiler *c) {
     nt_node_set_ref(nt, blocknode, "body", body);
     nt_node_set_ref(nt, id, "block", blocknode);
 
-    comp_grow_node_arrays(c);
-    int encl = c->nscope[id];
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_new_scope(c, base, c->nscope[id]);
     Scope *bs = comp_scope_of(c, blocknode);
     for (int k = 0; k < arity; k++) {
       LocalVar *lv = scope_local_intern(bs, pn[k]);
@@ -5856,9 +5823,7 @@ int desugar_enumerable_chain(Compiler *c) {
     nt_node_set_ref(nt, id, "receiver", -1);
     nt_node_set_ref(nt, id, "arguments", newargs);
 
-    comp_grow_node_arrays(c);
-    int encl = c->nscope[id];
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_new_scope(c, base, c->nscope[id]);
     changed = 1;
   }
   return changed;
@@ -6105,9 +6070,7 @@ int desugar_implicit_send(Compiler *c) {
       int sn = nt_new_node(nt, "SelfNode");
       if (sn >= 0) nt_set_self_receiver(nt, id, sn);
     }
-    comp_grow_node_arrays(c);
-    int encl = c->nscope[id];
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_new_scope(c, base, c->nscope[id]);
     changed = 1;
   }
   return changed;
@@ -6300,10 +6263,8 @@ static int send_split_by_owner(Compiler *c, int id, const char *nm) {
   int body = nt_new_node(nt, "StatementsNode");
   { int two[2] = { tw, ifn }; nt_node_set_arr(nt, body, "body", two, 2); }
   long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
-  nt_node_reset(nt, id, "ParenthesesNode");
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
   nt_node_set_ref(nt, id, "body", body);
-  nt_node_set_int(nt, id, "node_line", line);
-  nt_node_set_int(nt, id, "node_file", file);
   comp_grow_node_arrays(c);
   for (int j = base; j < nt->count; j++) {
     c->nscope[j] = c->nscope[id];
@@ -6564,9 +6525,7 @@ int desugar_public_send_recv(Compiler *c) {
        that permission, since nothing else distinguishes it from the
        ordinary call it now looks like (#4070 follow-up). */
     if (is_snd) nt_node_set_str(nt, id, "send_blind", "1");
-    comp_grow_node_arrays(c);
-    int encl = c->nscope[id];
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_new_scope(c, base, c->nscope[id]);
     expand_static_splat_args(c, id, id + 1);
     changed = 1;
   }
@@ -6725,8 +6684,7 @@ void step_kw_positional(Compiler *c, NodeTable *nt, int id, int args, int to_v, 
   }
   int pos[2] = { step_kw_paren(nt, to_v), step_kw_paren(nt, by_v) };
   nt_node_set_arr(nt, args, "arguments", pos, 2);
-  comp_grow_node_arrays(c);
-  for (int j = base; j < nt->count; j++) c->nscope[j] = sc;
+  comp_stamp_new_scope(c, base, sc);
 }
 
 int step_kw_unknown(Compiler *c, NodeTable *nt, int id, int args) {
@@ -6802,8 +6760,7 @@ int step_kw_unknown(Compiler *c, NodeTable *nt, int id, int args) {
   free(st);
   elab_swap_nodes(c, id, p);
   nt_node_set_int(nt, p, "step_kw_unk", 1);
-  comp_grow_node_arrays(c);
-  for (int j = base; j < nt->count; j++) c->nscope[j] = sc;
+  comp_stamp_new_scope(c, base, sc);
   return 1;
 }
 
@@ -6951,8 +6908,7 @@ int desugar_binding_lvget(Compiler *c) {
       nt_node_set_ref(nt, id, "receiver", -1);
       nt_node_set_str(nt, id, "name", "raise");
       nt_node_set_ref(nt, id, "arguments", rargs);
-      comp_grow_node_arrays(c);
-      for (int j = base; j < nt->count; j++) c->nscope[j] = sc;
+      comp_stamp_new_scope(c, base, sc);
       changed = 1;
       continue;
     }
@@ -6996,8 +6952,7 @@ int desugar_binding_lvget(Compiler *c) {
        matches so the binding reject (which scans all nodes, including
        unreferenced ones) does not fire on it. */
     nt_node_set_str(nt, recv, "name", "__orphaned__");
-    comp_grow_node_arrays(c);
-    for (int j = base; j < nt->count; j++) c->nscope[j] = sc;
+    comp_stamp_new_scope(c, base, sc);
     changed = 1;
   }
   return changed;
@@ -10318,8 +10273,7 @@ static int desugar_dynamic_method_inner(Compiler *c) {
     }
     nt_node_set_arr(nt, id, "dyn_send_arms", arms, nown);
     free(arms); free(own);
-    comp_grow_node_arrays(c);
-    for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];
+    comp_stamp_new_scope(c, base, c->nscope[id]);
     changed = 1;
   }
   return changed;
@@ -10476,9 +10430,7 @@ int desugar_dynamic_respond_to(Compiler *c) {
     }
     nt_node_set_arr(nt, id, "dyn_rto_arms", arms, narm);
     free(arms);
-    comp_grow_node_arrays(c);
-    int encl = c->nscope[id];
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_new_scope(c, base, c->nscope[id]);
     changed = 1;
   }
   for (int k = 0; k < ncand; k++) free(cand[k]);
@@ -10695,10 +10647,8 @@ int desugar_respond_to_missing(Compiler *c) {
     int body = nt_new_node(nt, "StatementsNode");
     nt_node_set_arr(nt, body, "body", stm, ns);
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
-    nt_node_reset(nt, id, "ParenthesesNode");
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", body);
-    nt_node_set_int(nt, id, "node_line", line);
-    nt_node_set_int(nt, id, "node_file", file);
     if (!computed) comp_sym_intern(c, sbuf);
     comp_grow_node_arrays(c);
     for (int j = base; j < nt->count; j++) {
@@ -10783,10 +10733,7 @@ int desugar_respond_to_flag(Compiler *c) {
     /* the node keeps its id, line and file: the parentheses */
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0),
               col = nt_int(nt, id, "node_col", 0);
-    nt_node_reset(nt, id, "ParenthesesNode");
-    nt_node_set_int(nt, id, "node_line", line);
-    nt_node_set_int(nt, id, "node_file", file);
-    nt_node_set_int(nt, id, "node_col", col);
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", body);
     comp_grow_node_arrays(c);
     for (int j = base; j < nt->count; j++) {
@@ -10917,9 +10864,7 @@ int desugar_respond_to_probe(Compiler *c) {
        added) leaves nodes past `base` whose c->nscope would otherwise stay
        uninitialized, desyncing the arrays from nt->count for later passes. */
     if (nt->count > base) {
-      comp_grow_node_arrays(c);
-      int encl = c->nscope[id];
-      for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+      comp_stamp_new_scope(c, base, c->nscope[id]);
     }
     if (np == 0) continue;
     nt_node_set_arr(nt, id, "rt_probes", probes, np);
@@ -11048,8 +10993,7 @@ int desugar_defined_method_call(Compiler *c) {
     }
     nt_node_set_arr(nt, id, "method_guards", guards, gn);
     nt_node_set_ref(nt, id, "method_cond", cond);
-    comp_grow_node_arrays(c);
-    for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];
+    comp_stamp_new_scope(c, base, c->nscope[id]);
     changed = 1;
   }
   return changed;
@@ -11434,8 +11378,7 @@ int desugar_program_name_op_write(Compiler *c) {
     nt_node_set_ref(nt, w, "value", rhs);
     nt_replace_child(nt, parent[id], id, w);
     /* (the new nodes are in the op-write's scope) */
-    comp_grow_node_arrays(c);
-    for (int j = mark; j < nt->count; j++) c->nscope[j] = c->nscope[id];
+    comp_stamp_new_scope(c, mark, c->nscope[id]);
     /* (the value moved under the new call or Or / And node: an op-write in it,
        `$0 += $0 += "!"`, is replaced there later in this loop) */
     parent[val] = op ? nt_ref(nt, rhs, "arguments") : rhs;
@@ -11549,9 +11492,7 @@ int desugar_call_op_write(Compiler *c) {
       nt_node_set_ref(nt, id, "body", stmts);
       nt_node_set_ref(nt, id, "receiver", -1);
       nt_node_set_ref(nt, id, "value", -1);
-      comp_grow_node_arrays(c);
-      int encl = c->nscope[id];
-      for (int j = first; j < nt->count; j++) c->nscope[j] = encl;
+      comp_stamp_new_scope(c, first, c->nscope[id]);
       /* locals were collected before the fixpoint; this one is new */
       scope_local_intern(comp_scope_of(c, tw), tname);
       changed = 1;
@@ -11578,9 +11519,7 @@ int desugar_call_op_write(Compiler *c) {
     nt_node_set_str(nt, id, "name", wname);
     nt_set_attr_write(nt, id, 1);
     nt_node_set_ref(nt, id, "arguments", wargs);
-    comp_grow_node_arrays(c);
-    int encl = c->nscope[id];
-    for (int j = recv2; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_new_scope(c, recv2, c->nscope[id]);
     (void)base;
     changed = 1;
   }
@@ -11680,9 +11619,7 @@ int desugar_call_or_write_reopen(Compiler *c) {
     nt_node_set_ref(nt, id, "body", stmts);
     nt_node_set_ref(nt, id, "receiver", -1);
     nt_node_set_ref(nt, id, "value", -1);
-    comp_grow_node_arrays(c);
-    int encl = c->nscope[id];
-    for (int j = first; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_new_scope(c, first, c->nscope[id]);
     scope_local_intern(comp_scope_of(c, tw), tname);
     changed = 1;
   }
@@ -12067,9 +12004,7 @@ int desugar_symbol_to_proc_call(Compiler *c) {
     nt_set_ignore_visibility(nt, id, 0);
     nt_node_set_str(nt, id, "name", namebuf);               /* call the named method */
     nt_node_set_ref(nt, id, "arguments", newargs);          /* drop the receiver arg */
-    comp_grow_node_arrays(c);
-    int encl = c->nscope[id];
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_new_scope(c, base, c->nscope[id]);
     changed = 1;
   }
   return changed;
@@ -12130,9 +12065,7 @@ int desugar_to_h_block(Compiler *c) {
     if (mapcall < 0) continue;
     nt_node_set_ref(nt, mapcall, "block", blk);
     nt_node_set_ref(nt, id, "block", -1);              /* and no longer carries the block */
-    comp_grow_node_arrays(c);
-    int encl = c->nscope[id];
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl; /* new nodes share the scope */
+    comp_stamp_new_scope(c, base, c->nscope[id]); /* new nodes share the scope */
     changed = 1;
   }
   free(calls);
@@ -12377,9 +12310,7 @@ int desugar_unpack_block(Compiler *c) {
         nt_node_set_ref(nt, id, "body", outer);
       }
     }
-    comp_grow_node_arrays(c);
-    int encl = c->nscope[id];
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl;   /* new nodes share the scope */
+    comp_stamp_new_scope(c, base, c->nscope[id]);   /* new nodes share the scope */
     changed = 1;
   }
   return changed;
@@ -12476,8 +12407,7 @@ int desugar_to_proc_block_arg(Compiler *c) {
     for (int k = idx; k < bn; k++) nb[k + 1] = body[k];
     nt_node_set_arr(nt, st, "body", nb, bn + 1);
     free(nb);
-    comp_grow_node_arrays(c);
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_new_scope(c, base, encl);
     LocalVar *lv = scope_local_intern(comp_scope_of(c, id), tpname);
     lv_set_type(lv, TY_PROC);
     changed = 1;
@@ -12531,8 +12461,7 @@ int desugar_proc_expr_block_arg(Compiler *c) {
     for (int k = idx; k < bn; k++) nb[k + 1] = body[k];
     nt_node_set_arr(nt, st, "body", nb, bn + 1);
     free(nb);
-    comp_grow_node_arrays(c);
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_new_scope(c, base, encl);
     LocalVar *lv = scope_local_intern(comp_scope_of(c, id), bname);
     lv_set_type(lv, TY_PROC);
     changed = 1;
@@ -12577,9 +12506,7 @@ int desugar_to_hash_splat(Compiler *c) {
          leaves nodes past `base` whose c->nscope would otherwise stay
          uninitialized, desyncing the arrays from nt->count for later passes. */
       if (nt->count > base) {
-        comp_grow_node_arrays(c);
-        int encl = c->nscope[id];
-        for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+        comp_stamp_new_scope(c, base, c->nscope[id]);
       }
       continue;
     }
@@ -12592,9 +12519,7 @@ int desugar_to_hash_splat(Compiler *c) {
       nt_node_set_int(nt, call, "hashsub_splat", 1);
     }
     nt_node_set_ref(nt, id, "value", call);
-    comp_grow_node_arrays(c);
-    int encl = c->nscope[id];
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_new_scope(c, base, c->nscope[id]);
     changed = 1;
   }
   return changed;
@@ -12648,9 +12573,7 @@ int desugar_kernel_array_conv(Compiler *c) {
     int args = nt_ref(nt, id, "arguments");
     int av[1] = { call };
     nt_node_set_arr(nt, args, "arguments", av, 1);
-    comp_grow_node_arrays(c);
-    int encl = c->nscope[id];
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_new_scope(c, base, c->nscope[id]);
     changed = 1;
   }
   return changed;
@@ -12790,9 +12713,7 @@ static int splat_conv_via_missing(Compiler *c, int id, int val, int cid, TyKind 
   nt_node_set_arr(nt, body, "body", st, 2);
   nt_node_set_ref(nt, par, "body", body);
   nt_node_set_ref(nt, id, "expression", par);
-  comp_grow_node_arrays(c);
-  int encl = c->nscope[id];
-  for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+  comp_stamp_new_scope(c, base, c->nscope[id]);
   lv_set_type(scope_local_intern(comp_scope_of(c, id), tn), vt);
   cls_fact_same(c, crecv, val);   /* (the copy holds what the operand holds: the call to method_missing is split by it) */
   return 1;
@@ -12852,9 +12773,7 @@ int desugar_splat_to_a(Compiler *c) {
     nt_node_set_ref(nt, call, "block", -1);
     if (md) nt_set_safe_nav(nt, call, 1);
     nt_node_set_ref(nt, id, "expression", call);
-    comp_grow_node_arrays(c);
-    int encl = c->nscope[id];
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_new_scope(c, base, c->nscope[id]);
     changed = 1;
   }
   return changed;
@@ -12879,9 +12798,8 @@ int desugar_lazy_method_call(Compiler *c) {
     if (chain < 0) continue;
     int base = nt->count;
     int clone = nt_clone_subtree(nt, chain);
-    comp_grow_node_arrays(c);
     int encl = c->nscope[id];
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_new_scope(c, base, encl);
     if (clone < 0) continue;
     nt_node_set_ref(nt, id, "receiver", clone);
     /* the cloned stages carry block parameters that were interned in the
@@ -13413,9 +13331,7 @@ static void fwd_branch_on_callable(Compiler *c, int id, int cx) {
     int ln[3] = { id, pred, noblk };
     for (int k = 0; k < 3; k++) { nt_node_set_int(nt, ln[k], "node_line", line); nt_node_set_int(nt, ln[k], "node_file", file); }
   }
-  comp_grow_node_arrays(c);
-  int encl = c->nscope[id];
-  for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+  comp_stamp_new_scope(c, base, c->nscope[id]);
   /* the blockless call is new: a splat it forwards (`split(*args)`) is
      spread to the builtin's arguments as the original's would have been,
      had it carried no block */
@@ -13572,11 +13488,7 @@ static void exc_ctor_branch_boxed(Compiler *c, int id, int recv, const PolyCand 
   nt_node_set_ref(nt, id, "predicate", pred);
   nt_node_set_ref(nt, id, "statements", then);
   nt_node_set_ref(nt, id, "subsequent", els);
-  comp_grow_node_arrays(c);
-  for (int j = base; j < nt->count; j++) {
-    c->nscope[j] = c->nscope[id];
-    c->node_cbody[j] = c->node_cbody[id];
-  }
+  comp_stamp_nodes_from(c, base, id);
 }
 
 /* A class of Exception answers `exception` as it answers `new`: the arguments
@@ -13755,20 +13667,12 @@ int desugar_exception_super_new(Compiler *c) {
         }
       }
       int self = fwd_new_node_like(nt, id, "SelfNode");
-      long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0), col = nt_int(nt, id, "node_col", -1);
-      nt_node_reset(nt, id, "CallNode");
-      if (line) nt_node_set_int(nt, id, "node_line", line);
-      if (file) nt_node_set_int(nt, id, "node_file", file);
-      if (col >= 0) nt_node_set_int(nt, id, "node_col", col);
+      nt_node_reset_keep_loc(nt, id, "CallNode");
       nt_node_set_str(nt, id, "name", "new");
       nt_node_set_ref(nt, id, "receiver", self);
       nt_node_set_ref(nt, id, "arguments", args);
       nt_node_set_ref(nt, id, "block", -1);
-      comp_grow_node_arrays(c);
-      for (int j = base; j < nt->count; j++) {
-        c->nscope[j] = c->nscope[id];
-        c->node_cbody[j] = c->node_cbody[id];
-      }
+      comp_stamp_nodes_from(c, base, id);
       exc_ctor_spell_new(c, id);
       changed = 1;
     }
@@ -13906,11 +13810,7 @@ static int raise_value_own_exception(Compiler *c, int id, int npos) {
   nt_node_set_arr(nt, est, "body", &kept, 1);
   nt_node_set_ref(nt, el, "statements", est);
   nt_node_set_ref(nt, cur, "subsequent", el);
-  comp_grow_node_arrays(c);
-  for (int j = base; j < nt->count; j++) {
-    c->nscope[j] = c->nscope[id];
-    c->node_cbody[j] = c->node_cbody[id];
-  }
+  comp_stamp_nodes_from(c, base, id);
   free(own);
   return 1;
 }
@@ -14052,17 +13952,10 @@ static int raise_backtrace_arg(Compiler *c, int id, const int *av, int kw) {
     stm[ns++] = fin;
     int ob = nt_new_node(nt, "StatementsNode");
     nt_node_set_arr(nt, ob, "body", stm, ns);
-    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
-    nt_node_reset(nt, id, "ParenthesesNode");
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", ob);
-    nt_node_set_int(nt, id, "node_line", line);
-    nt_node_set_int(nt, id, "node_file", file);
   }
-  comp_grow_node_arrays(c);
-  for (int j = base; j < nt->count; j++) {
-    c->nscope[j] = c->nscope[id];
-    c->node_cbody[j] = c->node_cbody[id];
-  }
+  comp_stamp_nodes_from(c, base, id);
   return 1;
 }
 /* Does keyword hash kw of a raise hold keys only the run time knows (a
@@ -14355,11 +14248,7 @@ int desugar_raise_own_exception(Compiler *c) {
     nt_set_ignore_visibility(nt, ex, 1);   /* raise calls a private one too */
     int moved[2] = { ex, kw ? av[ac - 1] : -1 };
     nt_node_set_arr(nt, args, "arguments", moved, kw ? 2 : 1);
-    comp_grow_node_arrays(c);
-    for (int j = base; j < nt->count; j++) {
-      c->nscope[j] = c->nscope[id];
-      c->node_cbody[j] = c->node_cbody[id];
-    }
+    comp_stamp_nodes_from(c, base, id);
     changed = 1;
   }
   free(calls);
@@ -14520,8 +14409,7 @@ static void fwd_wrap_call(Compiler *c, int id, int *stm, int n) {
   nt_node_set_ref(nt, id, "body", body);
   long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
   if (line > 0) { nt_node_set_int(nt, body, "node_line", line); nt_node_set_int(nt, body, "node_file", file); }
-  comp_grow_node_arrays(c);
-  for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+  comp_stamp_new_scope(c, base, encl);
 }
 
 int desugar_value_callable_forwards(Compiler *c) {
@@ -14926,8 +14814,7 @@ int desugar_value_callable_forwards(Compiler *c) {
        must not count as a use of the parameter */
     if (anon && ex >= 0) nt_node_set_str(nt, ex, "name", "__orphaned__");
 
-    comp_grow_node_arrays(c);
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_new_scope(c, base, encl);
 
     Scope *bs = comp_scope_of(c, blocknode);
     for (int k = 0; k < arity; k++) {
@@ -15343,8 +15230,7 @@ int desugar_sort_by_with_index_at(Compiler *c, LowerCtx *lc, int id) {
   nt_node_set_ref(nt, id, "block", mblk);
   if (line) nt_node_set_int(nt, id, "node_line", line);
   if (file) nt_node_set_int(nt, id, "node_file", file);
-  comp_grow_node_arrays(c);
-  for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];
+  comp_stamp_new_scope(c, base, c->nscope[id]);
   return 1;
 }
 
@@ -17937,8 +17823,8 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
       nt_node_set_ref(nt, pn, "keyword_rest", kp);
       nt_node_set_ref(nt, pn, "block", bp);
       /* the per-node arrays grow over the new parameters, as below */
-      comp_grow_node_arrays(c);
-      for (int j = pbase; j < nt->count; j++) { c->nscope[j] = elab_def_scope_of(c, def); c->node_cbody[j] = c->node_cbody[def]; }
+      comp_stamp_new_nodes(c, pbase, elab_def_scope_of(c, def),
+                           c->node_cbody[def]);
       changed = 1;
       continue;
     }
@@ -17980,8 +17866,8 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
       nt_node_set_ref(nt, pn, "block", bp);
     }
     /* the parameters stand in the method's scope */
-    comp_grow_node_arrays(c);
-    for (int j = base; j < nt->count; j++) { c->nscope[j] = elab_def_scope_of(c, def); c->node_cbody[j] = c->node_cbody[def]; }
+    comp_stamp_new_nodes(c, base, elab_def_scope_of(c, def),
+                         c->node_cbody[def]);
     /* callee(x, ...) -> callee(x, *, **, &) */
     for (int k = 0; k < ncalls; k++) {
       int call = calls[k], cbase = nt->count;
@@ -18043,8 +17929,7 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
         nt_node_set_ref(nt, call, "block", ba);
       }
       /* ...and the call's arguments in the call's */
-      comp_grow_node_arrays(c);
-      for (int j = cbase; j < nt->count; j++) { c->nscope[j] = c->nscope[call]; c->node_cbody[j] = c->node_cbody[call]; }
+      comp_stamp_nodes_from(c, cbase, call);
     }
     changed = 1;
   }
@@ -18326,10 +18211,7 @@ static void cdef_method_name(NodeTable *nt, int id, const char *base) {
       nt_ref(nt, id, "arguments") < 0 && nt_ref(nt, id, "block") < 0) {
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0),
               col = nt_int(nt, id, "node_col", 0);
-    nt_node_reset(nt, id, "SymbolNode");
-    nt_node_set_int(nt, id, "node_line", line);
-    nt_node_set_int(nt, id, "node_file", file);
-    nt_node_set_int(nt, id, "node_col", col);
+    nt_node_reset_keep_loc(nt, id, "SymbolNode");
     nt_node_set_str(nt, id, "value", base);
     return;
   }
@@ -18358,10 +18240,7 @@ static void cdef_refuse(NodeTable *nt, int id, const char *flag) {
   int ex = nt_new_node(nt, "ConstantReadNode");
   int msg = nt_new_node(nt, "StringNode");
   if (args < 0 || ex < 0 || msg < 0) return;
-  nt_node_reset(nt, id, "CallNode");
-  nt_node_set_int(nt, id, "node_line", line);
-  nt_node_set_int(nt, id, "node_file", file);
-  nt_node_set_int(nt, id, "node_col", col);
+  nt_node_reset_keep_loc(nt, id, "CallNode");
   nt_node_set_str(nt, id, "name", "raise");
   nt_node_set_int(nt, id, flag, 1);
   nt_node_set_str(nt, ex, "name", "NotImplementedError");
@@ -18863,9 +18742,7 @@ static void dmo_rewrite(NodeTable *nt, int n, const int *preq, int npreq, int *c
       free(el);
     }
     int self = fwd_new_node_like(nt, n, "SelfNode");
-    long long line = nt_int(nt, n, "node_line", 0);
-    nt_node_reset(nt, n, "CallNode");
-    if (line) nt_node_set_int(nt, n, "node_line", line);
+    nt_node_reset_keep_loc(nt, n, "CallNode");
     nt_node_set_str(nt, n, "name", "method");
     nt_node_set_ref(nt, n, "receiver", self);
     nt_node_set_ref(nt, n, "arguments", args);
@@ -21011,10 +20888,8 @@ int desugar_builtin_splat_forward(Compiler *c) {
     int body = nt_new_node(nt, "StatementsNode");
     int stmts[2] = { hold, tail };
     nt_node_set_arr(nt, body, "body", hold >= 0 ? stmts : &tail, hold >= 0 ? 2 : 1);
-    nt_node_reset(nt, id, "ParenthesesNode");
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", body);
-    nt_node_set_int(nt, id, "node_line", line);
-    nt_node_set_int(nt, id, "node_file", file);
     comp_grow_node_arrays(c);
     for (int j = base; j < nt->count; j++) {
       c->nscope[j] = c->nscope[id];
@@ -22046,8 +21921,7 @@ int desugar_builtin_enum_calls(Compiler *c) {
         }
       }
     }
-    comp_grow_node_arrays(c);
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_new_scope(c, base, encl);
     changed = 1;
   }
   mtab_pop(c, mt_pass);
@@ -22913,8 +22787,7 @@ int desugar_builtin_scalar_calls(Compiler *c) {
     nt_node_set_ref(nt, id, "arguments", nargs);
     nt_node_set_ref(nt, id, "receiver", -1);
     nt_node_set_str(nt, id, "name", gn);
-    comp_grow_node_arrays(c);
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_new_scope(c, base, encl);
     changed = 1;
   }
   mtab_pop(c, mt_pass);
@@ -23275,10 +23148,7 @@ int desugar_recursive_param_defaults_at(Compiler *c, LowerCtx *lc, int id) {
     long long vl = nt_int(nt, v, "node_line", 0), vf = nt_int(nt, v, "node_file", 0),
               vc = nt_int(nt, v, "node_col", 0);
     nt_subtree_blank(nt, v);
-    nt_node_reset(nt, v, "CallNode");
-    nt_node_set_int(nt, v, "node_line", vl);
-    nt_node_set_int(nt, v, "node_file", vf);
-    nt_node_set_int(nt, v, "node_col", vc);
+    nt_node_reset_keep_loc(nt, v, "CallNode");
     nt_node_set_str(nt, v, "name", hname);
     nt_node_set_ref(nt, v, "receiver", -1);
     nt_node_set_ref(nt, v, "block", -1);
@@ -23652,8 +23522,7 @@ static int bs_strip_keywords(Compiler *c, int blk, int bp, int pn) {
   for (int k = 0; k < 3; k++) { int n = 0; nt_arr(nt, pn, arrs[k], &n); left += n; }
   if (left == 0 && nt_ref(nt, pn, "rest") < 0) nt_node_set_ref(nt, bp, "parameters", -1);
   nt_node_set_ref(nt, blk, "body", nbody);
-  comp_grow_node_arrays(c);
-  for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[blk];
+  comp_stamp_new_scope(c, base, c->nscope[blk]);
   Scope *bs = comp_scope_of(c, blk);
   /* the keywords are plain locals of this block now */
   for (int i = 0; i < kn; i++) scope_local_intern(bs, nt_str(nt, kws[i], "name"));
@@ -23810,9 +23679,7 @@ int desugar_reduce_splat_args(Compiler *c) {
       for (int j = base; j < nt->count; j++)
         if (nt_int(nt, j, "node_line", 0) == 0) { nt_node_set_int(nt, j, "node_line", line); nt_node_set_int(nt, j, "node_file", file); }
     }
-    comp_grow_node_arrays(c);
-    int encl = c->nscope[id];
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_new_scope(c, base, c->nscope[id]);
     /* the block's copy sits in the scopes its original does */
     copy_nscope_along(c, blk, blk2);
     Scope *s = comp_scope_of(c, id);
@@ -23929,9 +23796,7 @@ int desugar_iter_splat_args(Compiler *c) {
       for (int j = base; j < nt->count; j++)
         if (nt_int(nt, j, "node_line", 0) == 0) { nt_node_set_int(nt, j, "node_line", line); nt_node_set_int(nt, j, "node_file", file); }
     }
-    comp_grow_node_arrays(c);
-    int encl = c->nscope[id];
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_new_scope(c, base, c->nscope[id]);
     Scope *s = comp_scope_of(c, id);
     scope_local_intern(s, rn);
     scope_local_intern(s, sn);
@@ -24152,8 +24017,7 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
     /* (the prologue reads the value as boxed, so narrow_object_arrays
        leaves the array it walks boxed) */
     nt_node_set_int(nt, blk, "bs_lowered", 1);
-    comp_grow_node_arrays(c);
-    for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[blk];
+    comp_stamp_new_scope(c, base, c->nscope[blk]);
     Scope *bs = comp_scope_of(c, blk);
     for (int k = 0; k < m; k++) {
       LocalVar *lv = scope_local_intern(bs, argn[k]);
@@ -24400,8 +24264,7 @@ static int desugar_enum_pair_op_sym(Compiler *c, int id, int recv, int blk, cons
   nt_node_set_ref(nt, blocknode, "parameters", bparams);
   nt_node_set_ref(nt, blocknode, "body", body);
   nt_node_set_ref(nt, id, "block", blocknode);
-  comp_grow_node_arrays(c);
-  for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];
+  comp_stamp_new_scope(c, base, c->nscope[id]);
   Scope *bs = comp_scope_of(c, blocknode);
   for (int k = 0; k < 2; k++) {
     LocalVar *lv = scope_local_intern(bs, k ? pb : pa);
@@ -24443,8 +24306,7 @@ static int sym_proc_blockify_op(Compiler *c, int id) {
   nt_node_set_ref(nt, blocknode, "body", body);
   nt_node_set_str(nt, blocknode, "sym_proc", mn);
   nt_node_set_ref(nt, id, "block", blocknode);
-  comp_grow_node_arrays(c);
-  for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];
+  comp_stamp_new_scope(c, base, c->nscope[id]);
   LocalVar *lv = scope_local_intern(comp_scope_of(c, blocknode), "_spx");
   if (lv) lv->is_block_param = 1;
   return 1;
@@ -24512,8 +24374,7 @@ static int sym_proc_rest_view(Compiler *c, int blk, const char *mn) {
     nt_node_set_int(nt, blk, "bs_lowered", 0);
   }
   nt_node_set_ref(nt, blk, "body", stmts);
-  comp_grow_node_arrays(c);
-  for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[blk];
+  comp_stamp_new_scope(c, base, c->nscope[blk]);
   LocalVar *lv = scope_local_intern(comp_scope_of(c, blk), rn);
   if (lv) lv->is_block_param = 1;
   return 1;
@@ -24548,8 +24409,7 @@ int sym_proc_poly_pair_view(Compiler *c, int id) {
   if (!b.ok || call < 0) return changed;
   nt_node_set_ref(nt, blk, "sym_proc_pair", call);
   nt_node_set_str(nt, blk, "sym_proc_arg", an);
-  comp_grow_node_arrays(c);
-  for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[blk];
+  comp_stamp_new_scope(c, base, c->nscope[blk]);
   LocalVar *lv = scope_local_intern(comp_scope_of(c, blk), an);
   if (lv) { lv->is_block_param = 1; lv_set_type(lv, TY_POLY); }
   return 1;
@@ -24634,8 +24494,7 @@ int desugar_enum_pair_lone_param(Compiler *c) {
       nt_node_set_ref(nt, blk, "body", nbody);
     }
     nt_node_set_arr(nt, pn, "requireds", reqs, m);
-    comp_grow_node_arrays(c);
-    for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[blk];
+    comp_stamp_new_scope(c, base, c->nscope[blk]);
     for (int k = 1; k < m; k++) {
       LocalVar *lv = scope_local_intern(comp_scope_of(c, blk), ans[k]);
       if (lv) lv->is_block_param = 1;
@@ -24737,8 +24596,7 @@ void enum_hop_yield_view(Compiler *c, int id, int hop) {
   else return;
   nt_node_set_arr(nt, pn, "requireds", &req, 1);
   nt_node_set_str(nt, hop, "enum_yield_view", "args");
-  comp_grow_node_arrays(c);
-  for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[blk];
+  comp_stamp_new_scope(c, base, c->nscope[blk]);
   Scope *bs = comp_scope_of(c, blk);
   LocalVar *lv = scope_local_intern(bs, nt_str(nt, req, "name"));
   if (lv) lv->is_block_param = 1;
@@ -25924,10 +25782,7 @@ static int alias_rewrite_stmt(NodeTable *nt, const char *cls, int body, int k, i
   snprintf(hid, sizeof hid, "%s#inherited", nwc);
   long long line = nt_int(nt, s, "node_line", 0), file = nt_int(nt, s, "node_file", 0),
             col = nt_int(nt, s, "node_col", 0);
-  nt_node_reset(nt, s, "AliasMethodNode");
-  nt_node_set_int(nt, s, "node_line", line);
-  nt_node_set_int(nt, s, "node_file", file);
-  nt_node_set_int(nt, s, "node_col", col);
+  nt_node_reset_keep_loc(nt, s, "AliasMethodNode");
   int ns = fwd_new_node_like(nt, s, "SymbolNode"), os = fwd_new_node_like(nt, s, "SymbolNode");
   nt_node_set_str(nt, ns, "value", hid);
   nt_node_set_str(nt, os, "value", odc);
@@ -26536,12 +26391,7 @@ static int str_node_like(NodeTable *nt, int like, const char *s) {
 /* Turns node `id` into a bare CallNode (a reset drops its position, which a
    refusal naming the construct prints as FILE:LINE). */
 static void cn_reset_call(NodeTable *nt, int id) {
-  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0),
-            col = nt_int(nt, id, "node_col", 0);
-  nt_node_reset(nt, id, "CallNode");
-  nt_node_set_int(nt, id, "node_line", line);
-  nt_node_set_int(nt, id, "node_file", file);
-  nt_node_set_int(nt, id, "node_col", col);
+  nt_node_reset_keep_loc(nt, id, "CallNode");
 }
 
 static int cn_reads_outer_local(const NodeTable *nt, int node, int level) {
@@ -26949,11 +26799,8 @@ int desugar_inline_struct_blocks(Compiler *c) {
     if (last != rd) nt_node_set_ref(nt, last, "receiver", rd);
     int sv[2] = { wr, last };
     nt_node_set_arr(nt, st, "body", sv, 2);
-    long long line = nt_int(nt, at, "node_line", 0), file = nt_int(nt, at, "node_file", 0);
-    nt_node_reset(nt, at, "ParenthesesNode");
+    nt_node_reset_keep_loc(nt, at, "ParenthesesNode");
     nt_node_set_ref(nt, at, "body", st);
-    nt_node_set_int(nt, at, "node_line", line);
-    nt_node_set_int(nt, at, "node_file", file);
     changed = 1;
   }
   free(parent);
@@ -27687,10 +27534,7 @@ static int scm_rewrite_stmt(NodeTable *nt, int id, int st, int in_body) {
   }
   int body = fwd_new_node_like(nt, id, "StatementsNode");
   nt_node_set_arr(nt, body, "body", stmts, n);
-  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
-  nt_node_reset(nt, id, "SingletonClassNode");
-  nt_node_set_int(nt, id, "node_line", line);
-  nt_node_set_int(nt, id, "node_file", file);
+  nt_node_reset_keep_loc(nt, id, "SingletonClassNode");
   nt_node_set_ref(nt, id, "expression", x);
   nt_node_set_ref(nt, id, "body", body);
   return 1;
@@ -28187,10 +28031,7 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
       }
       { /* (the read keeps the call's place, so the record answers it
            after the class it names) */
-        long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
-        nt_node_reset(nt, id, "ConstantReadNode");
-        nt_node_set_int(nt, id, "node_line", line);
-        nt_node_set_int(nt, id, "node_file", file);
+        nt_node_reset_keep_loc(nt, id, "ConstantReadNode");
       }
       nt_node_set_str(nt, id, "name", name);
       cn_host_body(c, h, cls, body);
@@ -28374,10 +28215,7 @@ void incl_subst(const Compiler *c, NodeTable *nt, int node, const InclSubst *is,
     return;
   }
   if (self_mod && (k == NK_SuperNode || k == NK_ForwardingSuperNode) && nt_ref(nt, node, "block") < 0) {
-    long long line = nt_int(nt, node, "node_line", 0), file = nt_int(nt, node, "node_file", 0);
-    nt_node_reset(nt, node, "NilNode");
-    if (line) nt_node_set_int(nt, node, "node_line", line);
-    if (file) nt_node_set_int(nt, node, "node_file", file);
+    nt_node_reset_keep_loc(nt, node, "NilNode");
     return;
   }
   if (k == NK_SelfNode && self_mod) {
@@ -31244,8 +31082,7 @@ static void mm_hold_written_value(Compiler *c, NodeTable *nt, int id, int a, int
   nt_node_set_ref(nt, par, "body", st);
   parent[id] = st;
   /* (the hold's nodes run in the call's scope and class body) */
-  comp_grow_node_arrays(c);
-  for (int j = vw; j < nt->count; j++) { c->nscope[j] = c->nscope[id]; c->node_cbody[j] = c->node_cbody[id]; }
+  comp_stamp_nodes_from(c, vw, id);
 }
 
 int desugar_missing_method_calls(Compiler *c) {
@@ -31419,8 +31256,7 @@ int desugar_missing_method_calls(Compiler *c) {
       nt_node_set_str(nt, id, "name", "method_missing");
       nt_set_ignore_visibility(nt, id, 1);
       for (int i = 0; i < nmiss; i++) mm_relower_sends(c, nt, mm_user(c, id, miss[i]), nm);
-      comp_grow_node_arrays(c);
-      for (int j = mark; j < nt->count; j++) c->nscope[j] = c->nscope[id];
+      comp_stamp_new_scope(c, mark, c->nscope[id]);
       changed = 1;
       continue;
     }
@@ -33587,11 +33423,8 @@ static int cvce_rewrite(Compiler *c, NodeTable *nt, const int *parent, int id, i
     cbi_rewrite_access_recv(nt, hits[h], r);
   }
   free(hits); free(pl.names); free(pl.doubt);
-  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
-  nt_node_reset(nt, id, "ParenthesesNode");
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
   nt_node_set_ref(nt, id, "body", body);
-  if (line) nt_node_set_int(nt, id, "node_line", line);
-  if (file) nt_node_set_int(nt, id, "node_file", file);
   return 1;
 }
 
@@ -33850,15 +33683,12 @@ static void biv_self_call(NodeTable *nt, int id, const char *name, const char *i
   int av[2] = { sym, v };
   nt_node_set_arr(nt, args, "arguments", av, v >= 0 ? 2 : 1);
   int self = fwd_new_node_like(nt, id, "SelfNode");
-  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
-  nt_node_reset(nt, id, "CallNode");
+  nt_node_reset_keep_loc(nt, id, "CallNode");
   nt_node_set_str(nt, id, "name", nb);
   nt_set_ignore_visibility(nt, id, 1);
   nt_set_self_receiver(nt, id, self);
   nt_node_set_ref(nt, id, "arguments", args);
   nt_node_set_ref(nt, id, "block", -1);
-  if (line) nt_node_set_int(nt, id, "node_line", line);
-  if (file) nt_node_set_int(nt, id, "node_file", file);
 }
 
 /* a literal of a kind that holds no ivars: the set on it only raises */
@@ -33948,9 +33778,7 @@ static void biv_rewrite(Compiler *c, NodeTable *nt, int node, int mode) {
     }
     else if (mode == BIV_TABLE) biv_self_call(nt, node, "__bivar_get", ivb, -1);
     else {
-      long long line = nt_int(nt, node, "node_line", 0);
-      nt_node_reset(nt, node, "NilNode");
-      if (line) nt_node_set_int(nt, node, "node_line", line);
+      nt_node_reset_keep_loc(nt, node, "NilNode");
     }
   }
   else if (k == NK_InstanceVariableWriteNode) {
@@ -34853,10 +34681,7 @@ int desugar_reader_index_write(Compiler *c) {
     nt_node_set_int(nt, w, "node_file", nt_int(nt, id, "node_file", 0));
     int seq[2] = { recv, w };
     nt_node_set_arr(nt, body, "body", seq, 2);
-    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
-    nt_node_reset(nt, id, "ParenthesesNode");
-    nt_node_set_int(nt, id, "node_line", line);
-    nt_node_set_int(nt, id, "node_file", file);
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", body);
     comp_grow_node_arrays(c);
     int encl = c->nscope[id];
@@ -34946,10 +34771,7 @@ int desugar_index_assign_user_recv(Compiler *c) {
       scope_local_intern(comp_scope_of(c, id), kname);
     }
     scope_local_intern(comp_scope_of(c, id), vname);
-    comp_grow_node_arrays(c);
-    int encl = c->nscope[id];
-    int cb = c->node_cbody ? c->node_cbody[id] : -1;
-    for (int j = base; j < nt->count; j++) { c->nscope[j] = encl; if (c->node_cbody) c->node_cbody[j] = cb; }
+    comp_stamp_nodes_from(c, base, id);
     changed = 1;
   }
   return changed;
@@ -35103,18 +34925,13 @@ int desugar_index_assign_value(Compiler *c) {
       body[nb++] = held;
       if (imm) body[nb++] = ans;
       nt_node_set_arr(nt, st, "body", body, nb);
-      nt_node_reset(nt, id, "ParenthesesNode");
-      nt_node_set_int(nt, id, "node_line", line);
-      nt_node_set_int(nt, id, "node_file", file);
+      nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
       nt_node_set_ref(nt, id, "body", st);
       if (!imm) scope_local_intern(sc, vname);
       changed = 1;
     }
     free(keys); free(body);
-    comp_grow_node_arrays(c);
-    int encl = c->nscope[id];
-    int cb = c->node_cbody ? c->node_cbody[id] : -1;
-    for (int j = base; j < nt->count; j++) { c->nscope[j] = encl; if (c->node_cbody) c->node_cbody[j] = cb; }
+    comp_stamp_nodes_from(c, base, id);
   }
   mtab_pop(c, mt_pass);
   free(parent);
@@ -35209,8 +35026,7 @@ int desugar_safe_nav_attr_write_at(Compiler *c, LowerCtx *lc, int id) {
   }
   nt_node_set_arr(nt, es, "body", &op, 1);
   nt_node_set_ref(nt, eln, "statements", es);
-  nt_node_reset(nt, id, "IfNode");
-  if (ln > 0) { nt_node_set_int(nt, id, "node_line", ln); nt_node_set_int(nt, id, "node_file", fl); }
+  nt_node_reset_keep_loc(nt, id, "IfNode");
   nt_node_set_ref(nt, id, "predicate", nq);
   nt_node_set_ref(nt, id, "statements", ts);
   nt_node_set_ref(nt, id, "subsequent", eln);
@@ -38638,10 +38454,7 @@ static int bsc_self_class(const NodeTable *nt, int n) {
 static void bsc_to_const(NodeTable *nt, int n, const char *cn) {
   /* (the read keeps the call's line, so the record answers it where
      the call stood) */
-  long long line = nt_int(nt, n, "node_line", 0), file = nt_int(nt, n, "node_file", 0);
-  nt_node_reset(nt, n, "ConstantReadNode");
-  nt_node_set_int(nt, n, "node_line", line);
-  nt_node_set_int(nt, n, "node_file", file);
+  nt_node_reset_keep_loc(nt, n, "ConstantReadNode");
   nt_node_set_str(nt, n, "name", cn);
 }
 static int bsc_walk(NodeTable *nt, int n, const char *cn, int keep_bare) {

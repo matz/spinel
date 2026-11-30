@@ -754,6 +754,18 @@ void nt_node_reset(NodeTable *nt, int id, const char *type) {
   nki_retyped(nt, id, was);
 }
 
+void nt_node_reset_keep_loc(NodeTable *nt, int id, const char *type) {
+  SpNode *nd = (SpNode *)node_at(nt, id);
+  if (!nd) return;
+  unsigned char locmask = (unsigned char)(nd->posmask & 7u);
+  int loc[3] = { nd->pos[0], nd->pos[1], nd->pos[2] };
+  nt_node_reset(nt, id, type);
+  nd->posmask = locmask;
+  nd->pos[0] = loc[0];
+  nd->pos[1] = loc[1];
+  nd->pos[2] = loc[2];
+}
+
 /* A constant's key (elab_const_keys' "ckey") is of the name it had: a
    rename after it, even to the same text, leaves the key behind */
 static void nt_stale_ckey(NodeTable *nt, SpNode *nd) {

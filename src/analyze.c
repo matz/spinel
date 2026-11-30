@@ -17851,23 +17851,51 @@ static int walk_row_yield_of(Compiler *c, int r) {
   }
   return r >= 0 && r < n_of ? of[r] : -1;
 }
-/* walk_row_yield_kept's answers at depth 0, per (scope, place, row kind),
-   for one state of the tree: put >= 0 stores it, -1 asks (-1: not known) */
-static int walk_row_yield_memo(Compiler *c, int s, int at, TyKind row, int put) {
-  static struct { int s, at, row, v; } *m; static int n, cap; static const NodeTable *m_nt;
-  static unsigned m_ver; static unsigned long m_edits; static int m_count;
+/* walk_row_yield_kept's answers at depth 0, per (method name, single-arg
+   yield, place, row kind), for one state of the tree: put >= 0 stores it,
+   -1 asks (-1: not known). Keyed by method name rather than scope because
+   walk_row_yield_kept scans all calls of mn regardless of the yielding
+   scope. */
+static int walk_row_yield_memo(Compiler *c, const char *mn, int single, int at, TyKind row, int put) {
+  typedef struct { const char *mn; unsigned hash; int single, at, row, v; } WrySlot;
+  static WrySlot *tab; static int used, cap; static const NodeTable *m_nt;
+  static unsigned m_ver; static unsigned long m_edits, m_ty_edits; static int m_count;
   const NodeTable *nt = c->nt;
-  if (m_nt != nt || m_count != nt->count || m_ver != nt->version || m_edits != nt->edits) {
-    n = 0; m_nt = nt; m_count = nt->count; m_ver = nt->version; m_edits = nt->edits;
+  if (m_nt != nt || m_count != nt->count || m_ver != nt->version || m_edits != nt->edits || m_ty_edits != comp_ty_edits) {
+    if (tab && cap) memset(tab, 0, sizeof *tab * (size_t)cap);
+    used = 0; m_nt = nt; m_count = nt->count; m_ver = nt->version; m_edits = nt->edits; m_ty_edits = comp_ty_edits;
   }
-  for (int i = 0; i < n; i++)
-    if (m[i].s == s && m[i].at == at && m[i].row == (int)row) { if (put >= 0) m[i].v = put; return m[i].v; }
-  if (put < 0) return -1;
-  if (n == cap) {
-    cap = cap ? cap * 2 : 32;
-    m = sp_xrealloc(m, sizeof *m * (size_t)cap);
+  unsigned h = sp_strhash(mn) ^ ((unsigned)single * 2654435761u) ^ ((unsigned)at * 2246822519u) ^ ((unsigned)row * 3266489917u);
+  if (cap) {
+    unsigned mask = (unsigned)(cap - 1), j = h & mask;
+    while (tab[j].mn) {
+      if (tab[j].hash == h && tab[j].single == single && tab[j].at == at && tab[j].row == (int)row && sp_streq(tab[j].mn, mn)) {
+        if (put >= 0) tab[j].v = put;
+        return tab[j].v;
+      }
+      j = (j + 1) & mask;
+    }
+    if (put < 0) return -1;
+    if ((used + 1) * 3 <= cap) {
+      tab[j] = (WrySlot){ mn, h, single, at, (int)row, put };
+      used++;
+      return put;
+    }
+  } else if (put < 0) return -1;
+  int ncap = cap ? cap * 2 : 256;
+  WrySlot *ntab = sp_xcalloc((size_t)ncap, sizeof *ntab);
+  unsigned nmask = (unsigned)(ncap - 1);
+  for (int i = 0; i < cap; i++) {
+    if (!tab[i].mn) continue;
+    unsigned k = tab[i].hash & nmask;
+    while (ntab[k].mn) k = (k + 1) & nmask;
+    ntab[k] = tab[i];
   }
-  m[n].s = s; m[n].at = at; m[n].row = (int)row; m[n].v = put; n++;
+  free(tab); tab = ntab; cap = ncap;
+  unsigned j = h & nmask;
+  while (tab[j].mn) j = (j + 1) & nmask;
+  tab[j] = (WrySlot){ mn, h, single, at, (int)row, put };
+  used++;
   return put;
 }
 static int walk_row_yield_kept(Compiler *c, int s, int r, TyKind row, int depth) {
@@ -17883,11 +17911,12 @@ static int walk_row_yield_kept(Compiler *c, int s, int r, TyKind row, int depth)
     const char *mn = def >= 0 ? nt_str(nt, def, "name") : NULL;
     if (!mn || depth >= 4) return 0;
     /* (what the calls of the method do with the row at place `at` is the
-       answer of every read the method yields there: asked from a walk, at
-       depth 0, it is kept per (method, place, row kind) for the state of
-       the tree, as a walk of every call of the name per read grew with the
-       program squared) */
-    int memo = depth == 0 ? walk_row_yield_memo(c, s, at, row, -1) : -1;
+       answer of every read any method of that name yields there: asked from a
+       walk, at depth 0, it is kept per (method name, single-arg, place, row
+       kind) for the state of the tree, as a walk of every call of the name per
+       read grew with the program squared) */
+    int single = an == 1;
+    int memo = depth == 0 ? walk_row_yield_memo(c, mn, single, at, row, -1) : -1;
     if (memo >= 0) return memo;
     /* (the calls of that name, by the name index: not every call of the
        program for each such yield) */
@@ -17895,15 +17924,21 @@ static int walk_row_yield_kept(Compiler *c, int s, int r, TyKind row, int depth)
       const char *cn = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
       int blk = cn && sp_streq(cn, mn) ? nt_ref(nt, id, "block") : -1;
       if (blk < 0) continue;
-      if (nt_kind(nt, blk) != NK_BlockNode) return 0;
-      const char *pn = an == 1 && block_param_is_multi(c, blk, 0) ? NULL : block_param_name(c, blk, at);
-      if (!pn) return 0;
+      if (nt_kind(nt, blk) != NK_BlockNode) {
+        if (depth == 0) walk_row_yield_memo(c, mn, single, at, row, 0);
+        return 0;
+      }
+      const char *pn = single && block_param_is_multi(c, blk, 0) ? NULL : block_param_name(c, blk, at);
+      if (!pn) {
+        if (depth == 0) walk_row_yield_memo(c, mn, single, at, row, 0);
+        return 0;
+      }
       if (!walk_row_param_kept(c, c->nscope[blk], pn, row, depth + 1, 0)) {
-        if (depth == 0) walk_row_yield_memo(c, s, at, row, 0);
+        if (depth == 0) walk_row_yield_memo(c, mn, single, at, row, 0);
         return 0;
       }
     }
-    if (depth == 0) walk_row_yield_memo(c, s, at, row, 1);
+    if (depth == 0) walk_row_yield_memo(c, mn, single, at, row, 1);
   }
   return 1;
 }

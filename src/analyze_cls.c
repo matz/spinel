@@ -77,7 +77,7 @@ typedef struct CF {
   Compiler *c; const NodeTable *nt; int *par; int nnodes;
   CFParams *pm;                         /* per scope (cf_params) */
   int nel, cel; int *uf; int *set;      /* union-find: parent, and the root's pool index */
-  ClsSet *pool; int npool, cpool; int *ph; int phcap;
+  ClsSet *pool; unsigned *pool_hash; int npool, cpool; int *ph; int phcap;
   int nwu;                              /* the words a set may span (classes, then Class objects) */
   struct { unsigned long long *d; int *t; int nt; } tb[4];   /* scratch sets: dense words, the ones touched */
   unsigned long long *sw; int *swi;     /* a sparse scratch set (cf_union, cf_kmeet, cf_pool_tb) */
@@ -250,30 +250,36 @@ static int cf_pool(CF *f, ClsSet *s) {
      bound every class's method (the walk's time grew with the square of the
      program). The directed walk, the closed-world one, has no bound. */
   if (!f->directed && n > CF_UNIFIED_MAX) return CF_ALL;
-  if (f->npool * 2 >= f->phcap) {
+  if (f->npool * 3 >= f->phcap) {
     int ncap = f->phcap ? f->phcap * 2 : 1024;
     int *nh = malloc(sizeof *nh * (size_t)ncap);
     if (!nh) cf_oom();
     for (int i = 0; i < ncap; i++) nh[i] = -1;
+    unsigned nmask = (unsigned)(ncap - 1);
     for (int i = 0; i < f->npool; i++) {
-      unsigned j = cf_set_hash(&f->pool[i]) & (unsigned)(ncap - 1);
-      while (nh[j] >= 0) j = (j + 1) & (unsigned)(ncap - 1);
+      unsigned j = f->pool_hash[i] & nmask;
+      while (nh[j] >= 0) j = (j + 1) & nmask;
       nh[j] = i;
     }
     free(f->ph); f->ph = nh; f->phcap = ncap;
   }
-  unsigned j = cf_set_hash(s) & (unsigned)(f->phcap - 1);
+  unsigned h = cf_set_hash(s);
+  unsigned mask = (unsigned)(f->phcap - 1);
+  unsigned j = h & mask;
   while (f->ph[j] >= 0) {
-    if (cf_set_eq(&f->pool[f->ph[j]], s)) return f->ph[j];
-    j = (j + 1) & (unsigned)(f->phcap - 1);
+    int pi = f->ph[j];
+    if (f->pool_hash[pi] == h && cf_set_eq(&f->pool[pi], s)) return pi;
+    j = (j + 1) & mask;
   }
   if (f->npool == f->cpool) {
     f->cpool = f->cpool ? f->cpool * 2 : 256;
     f->pool = realloc(f->pool, sizeof *f->pool * (size_t)f->cpool);
-    if (!f->pool) cf_oom();
+    f->pool_hash = realloc(f->pool_hash, sizeof *f->pool_hash * (size_t)f->cpool);
+    if (!f->pool || !f->pool_hash) cf_oom();
   }
   f->pool[f->npool] = *s;
   cf_words_own(&f->pool[f->npool]);
+  f->pool_hash[f->npool] = h;
   f->ph[j] = f->npool;
   return f->npool++;
 }
@@ -286,19 +292,35 @@ static int cf_pool_tb(CF *f, int b, int bv, int os) {
   return cf_pool(f, &s);
 }
 static int cf_union_set(CF *f, int a, int b);
-#define CF_UMEMO (1 << 16)
+#define CF_UMEMO (1 << 17)
 static int cf_union(CF *f, int a, int b) {
   if (a == b || b == CF_EMPTY) return a;
   if (a == CF_EMPTY) return b;
   if (a == CF_ALL || b == CF_ALL) return CF_ALL;
+  if (a > b) { int t = a; a = b; b = t; }
   /* the walk asks the same two sets again along many edges and rounds:
      the pool's sets are interned, so their union is remembered */
   if (!f->umemo && !(f->umemo = calloc(CF_UMEMO, sizeof *f->umemo))) cf_oom();
-  unsigned h = ((unsigned)a * 2654435761u ^ (unsigned)b * 40503u) & (CF_UMEMO - 1);
+  unsigned h = (unsigned)a * 2654435761u ^ (unsigned)b * 2246822519u;
+  h = (h ^ (h >> 16)) & (CF_UMEMO - 1);
   if (f->umemo[h][2] && f->umemo[h][0] == a && f->umemo[h][1] == b) return f->umemo[h][2] - 1;
   int u = cf_union_set(f, a, b);
   f->umemo[h][0] = a; f->umemo[h][1] = b; f->umemo[h][2] = u + 1;
   return u;
+}
+static inline int cf_set_has_word(const ClsSet *s, int wi, unsigned long long w) {
+  int n = s->nw;
+  if (n <= 4) {
+    for (int i = 0; i < n; i++)
+      if (s->wi[i] == wi) return (s->w[i] & w) == w;
+    return 0;
+  }
+  int lo = 0, hi = n;
+  while (lo < hi) {
+    int m = (lo + hi) >> 1;
+    if (s->wi[m] < wi) lo = m + 1; else hi = m;
+  }
+  return lo < n && s->wi[lo] == wi && (s->w[lo] & w) == w;
 }
 static int cf_union_set(CF *f, int a, int b) {
   const ClsSet *x = &f->pool[a], *y = &f->pool[b];
@@ -312,6 +334,10 @@ static int cf_union_set(CF *f, int a, int b) {
     if (s.bk[q] != x->bk[q]) x_has_y = 0;
     if (s.bk[q] != y->bk[q]) y_has_x = 0;
   }
+  if (y->nw == 0 && x_has_y) return a;
+  if (x->nw == 0 && y_has_x) return b;
+  if (y->nw == 1 && x_has_y && cf_set_has_word(x, y->wi[0], y->w[0])) return a;
+  if (x->nw == 1 && y_has_x && cf_set_has_word(y, x->wi[0], x->w[0])) return b;
   int i = 0, j = 0, n = 0;
   while (i < x->nw || j < y->nw) {
     if (j >= y->nw || (i < x->nw && x->wi[i] < y->wi[j])) { f->swi[n] = x->wi[i]; f->sw[n++] = x->w[i++]; y_has_x = 0; }
@@ -496,7 +522,7 @@ static inline unsigned cf_eh_hash(unsigned long long key, unsigned mask) {
   return (unsigned)(key >> 33) & mask;
 }
 static int cf_mark(CF *f, unsigned long long key) {
-  if (f->ehn * 2 >= f->ehcap) {
+  if ((size_t)f->ehn * 3 >= (size_t)f->ehcap) {
     int ncap = f->ehcap ? f->ehcap * 2 : 1 << 16;
     unsigned long long *nh = calloc((size_t)ncap, sizeof *nh);
     if (!nh) cf_oom();
@@ -516,9 +542,9 @@ static int cf_mark(CF *f, unsigned long long key) {
   return 1;
 }
 #define CF_KEY(a, b, kind) ((((unsigned long long)(unsigned)(a) << 32) | (unsigned)(b)) + 1 + ((unsigned long long)(kind) << 62))
-/* Small-adjacency fast path: nodes with <= 8 outgoing edges/loads/stores check
-   their inline list in L1 cache and only spill to f->eh when crossing 8. */
-#define CF_SMALL_ADJ 8
+/* Small-adjacency fast path: nodes with <= 16 outgoing edges/loads/stores check
+   their inline list in L1 cache and only spill to f->eh when crossing 16. */
+#define CF_SMALL_ADJ 16
 static inline int cf_mark_adj(CF *f, int a, int b, int kind, const int *list, int n) {
   if (n < CF_SMALL_ADJ) {
     for (int i = 0; i < n; i++) if (list[i] == b) return 0;
@@ -576,11 +602,17 @@ static void cf_pts_add(CF *f, int x, int o) {
     cf_edge(f, ko, ks); cf_edge(f, ks, ko);
     return;
   }
-  int lo = 0, hi = f->npts[x];
+  int n = f->npts[x], lo;
   const int *p = f->pts[x];
-  while (lo < hi) { int m = (lo + hi) >> 1; if (p[m] < o) lo = m + 1; else hi = m; }
-  if (lo < f->npts[x] && p[lo] == o) return;
-  if (f->npts[x] >= f->pts_max) {
+  if (n == 0) lo = 0;
+  else if (o >= p[n - 1]) { if (o == p[n - 1]) return; lo = n; }
+  else if (o <= p[0]) { if (o == p[0]) return; lo = 0; }
+  else {
+    int hi = n - 1; lo = 1;
+    while (lo < hi) { int m = (lo + hi) >> 1; if (p[m] < o) lo = m + 1; else hi = m; }
+    if (p[lo] == o) return;
+  }
+  if (n >= f->pts_max) {
     /* a summary's own contents past the cap join the one global summary
        (no summary of summaries); its own past the cap give up */
     if (f->smc[x] == 2) { cf_ptop_set(f, x); return; }
@@ -595,13 +627,15 @@ static void cf_pts_add(CF *f, int x, int o) {
     if (!f->obj_gsum[o]) { f->obj_gsum[o] = 1; int ko = f->obj_cont[o]; cf_edge(f, ko, ks); cf_edge(f, ks, ko); }
     o = sm;     /* the summary is added like any object: it reaches on, loads and stores apply to it */
     if (o < 64 && (f->pts_mask[x] & (1ULL << o))) return;
-    lo = 0; hi = f->npts[x]; p = f->pts[x];
+    lo = 0; int hi = f->npts[x]; p = f->pts[x];
     while (lo < hi) { int m = (lo + hi) >> 1; if (p[m] < o) lo = m + 1; else hi = m; }
     if (lo < f->npts[x] && p[lo] == o) return;
   }
   cf_push_int(&f->pts[x], &f->npts[x], &f->cpts[x], o);
-  memmove(&f->pts[x][lo + 1], &f->pts[x][lo], sizeof(int) * (size_t)(f->npts[x] - 1 - lo));
-  f->pts[x][lo] = o;
+  if (lo < f->npts[x] - 1) {
+    memmove(&f->pts[x][lo + 1], &f->pts[x][lo], sizeof(int) * (size_t)(f->npts[x] - 1 - lo));
+    f->pts[x][lo] = o;
+  }
   if (o < 64) f->pts_mask[x] |= 1ULL << o;
   f->st_pts++;
   f->changed = 1;
@@ -724,7 +758,22 @@ static void cf_drain(CF *f) {
   while (f->nwl || f->nfs) {
     if (f->nfs) {
       int dst = f->fs[--f->nfs], src = f->fs[--f->nfs];
-      for (int j = 0; j < f->npts[src]; j++) cf_pts_add(f, dst, f->pts[src][j]);
+      int nps = f->npts[src];
+      if (f->summ[dst] >= 0) {
+        for (int j = 0; j < nps; j++) {
+          int o = f->pts[src][j];
+          if (!f->obj_gsum[o]) cf_pts_add(f, dst, o);
+        }
+      } else {
+        unsigned long long dmask = f->pts_mask[dst];
+        for (int j = 0; j < nps; j++) {
+          int o = f->pts[src][j];
+          if (o < 64 && (dmask & (1ULL << o))) continue;
+          if (f->summ[dst] >= 0 && f->obj_gsum[o]) continue;
+          cf_pts_add(f, dst, o);
+          dmask = f->pts_mask[dst];
+        }
+      }
       continue;
     }
     int x = f->wl[--f->nwl];
@@ -749,11 +798,37 @@ static void cf_drain(CF *f) {
         }
         if (f->ptop[x]) cf_ptop_set(f, y);
       }
-      for (int j = 0; j < nd; j++) cf_pts_add(f, y, dl[j]);
+      if (nd) {
+        if (f->summ[y] >= 0) {
+          for (int j = 0; j < nd; j++) if (!f->obj_gsum[dl[j]]) cf_pts_add(f, y, dl[j]);
+        } else {
+          unsigned long long ym = f->pts_mask[y];
+          for (int j = 0; j < nd; j++) {
+            int o = dl[j];
+            if (o < 64 && (ym & (1ULL << o))) continue;
+            if (f->summ[y] >= 0 && f->obj_gsum[o]) continue;
+            cf_pts_add(f, y, o);
+            ym = f->pts_mask[y];
+          }
+        }
+      }
     }
     for (int i = 0; i < f->npsucc[x]; i++) {
       int y = f->psucc[x][i];
-      for (int j = 0; j < nd; j++) cf_pts_add(f, y, dl[j]);
+      if (nd) {
+        if (f->summ[y] >= 0) {
+          for (int j = 0; j < nd; j++) if (!f->obj_gsum[dl[j]]) cf_pts_add(f, y, dl[j]);
+        } else {
+          unsigned long long ym = f->pts_mask[y];
+          for (int j = 0; j < nd; j++) {
+            int o = dl[j];
+            if (o < 64 && (ym & (1ULL << o))) continue;
+            if (f->summ[y] >= 0 && f->obj_gsum[o]) continue;
+            cf_pts_add(f, y, o);
+            ym = f->pts_mask[y];
+          }
+        }
+      }
       if (f->ptop[x]) cf_ptop_set(f, y);
     }
     free(dl);
@@ -3051,13 +3126,14 @@ static void cf_call_known(CF *f, int v, int pidx, int recv_el, const char *nm, c
      afresh for the set itself (an empty set takes it until a class comes). */
   int si = cf_site(f, v, recv_el, nm, argv, argc, blk);
   int last = f->site[si].pidx;
-  if (f->site[si].stale || !cf_set_within(&f->pool[last], s)) { last = CF_EMPTY; f->site[si].builtin = 0; }
+  int same = !f->site[si].stale && last == pidx;
+  if (!same && (f->site[si].stale || !cf_set_within(&f->pool[last], s))) { last = CF_EMPTY; f->site[si].builtin = 0; }
   f->site[si].stale = 0;
   int outer = f->cur_site;
   f->cur_site = si;
   int nnew = 0, nbuf[256], *knew = nbuf;
-  if (s->n > (int)(sizeof nbuf / sizeof *nbuf) && !(knew = malloc(sizeof(int) * (size_t)s->n))) cf_oom();
-  {
+  if (!same) {
+    if (s->n > (int)(sizeof nbuf / sizeof *nbuf) && !(knew = malloc(sizeof(int) * (size_t)s->n))) cf_oom();
     const ClsSet *o = &f->pool[last];
     for (int i = 0, j = 0; i < s->nw; i++) {
       while (j < o->nw && o->wi[j] < s->wi[i]) j++;
@@ -5526,10 +5602,11 @@ static void cf_solve(Compiler *c, int directed, int dump_facts) {
   if (!f.sw || !f.swi) cf_oom();
   f.cpool = 256;
   f.pool = malloc(sizeof *f.pool * (size_t)f.cpool);
-  if (!f.pool) cf_oom();
+  f.pool_hash = malloc(sizeof *f.pool_hash * (size_t)f.cpool);
+  if (!f.pool || !f.pool_hash) cf_oom();
   memset(&f.pool[0], 0, sizeof f.pool[0] * 2);
   f.pool[CF_ALL].all = 1;
-  for (int i = 0; i < 2; i++) cf_words_own(&f.pool[i]);
+  for (int i = 0; i < 2; i++) { cf_words_own(&f.pool[i]); f.pool_hash[i] = cf_set_hash(&f.pool[i]); }
   f.npool = 2;
   /* the elements: the nodes first */
   f.cel = nt->count + 1024;
@@ -5879,7 +5956,7 @@ static void cf_solve(Compiler *c, int directed, int dump_facts) {
   if (f.directed && !f.closed) cf_alias_groups(&f);
   if (f.why) cf_why_report(&f);
   /* the pass's own */
-  free(f.par); free(f.uf); free(f.set); free(f.ph); free(f.umemo);
+  free(f.par); free(f.uf); free(f.set); free(f.ph); free(f.pool_hash); free(f.umemo);
   for (int i = 0; i < f.site_n; i++) { free(f.site[i].nm); free(f.site[i].argv); }
   free(f.site); free(f.site_h);
   for (int i = 0; i <= c->nscopes; i++) free(f.ysite[i]);

@@ -31627,12 +31627,11 @@ static void rbself_defs(NodeTable *nt, int node, char **defs, int nd, int *chang
   }
 }
 
-/* The instance methods the bodies of class (or module) `cn` define at their
-   top, appended to defs (the names a bare call there reaches as the
-   program's own) */
-static int rbself_body_defs(NodeTable *nt, int n0, int module, const char *cn, char **defs, int nd, int cap) {
-  for (int m2 = 0; m2 < n0; m2++) {
-    if (module ? !class_def_is_module(nt, m2) : !class_def_is_class(nt, m2)) continue;
+/* The instance methods the bodies in list[0..nlist) of class (or module) `cn`
+   define at their top, appended to defs. */
+static int rbself_body_defs_list(NodeTable *nt, const int *list, int nlist, const char *cn, char **defs, int nd, int cap) {
+  for (int i = 0; i < nlist; i++) {
+    int m2 = list[i];
     const char *cn2 = class_def_name(nt, m2);
     if (!cn2 || !sp_streq(cn2, cn)) continue;
     int b2 = class_def_body(nt, m2);
@@ -31644,77 +31643,37 @@ static int rbself_body_defs(NodeTable *nt, int n0, int module, const char *cn, c
   return nd;
 }
 
-/* The builtin class module `mod` is mixed into, when every include or
-   prepend of it names that one class (`class String; include M; end` or
-   `String.include(M)`), and nothing extends with it: its methods then run
-   with that builtin value as self, as a reopening's do. NULL otherwise, a
-   mixin the walk cannot place included. */
-static const char *rbself_module_host_in(const Compiler *c, NodeTable *nt, int n0, const char *mod, int strict);
-static const char *rbself_module_host(const Compiler *c, NodeTable *nt, int n0, const char *mod) {
-  return rbself_module_host_in(c, nt, n0, mod, 0);
-}
-/* the same, `strict` set (the ivar rewrite, which changes what the
-   module's methods read): Object is a host too (`class Object; include M;
-   end`, the module's methods then run on every value as a reopening of
-   Object's do); a class nested in another body (`module A; class
-   Integer`) is the program's own, no host; and the module's name is read
-   nowhere but in those include and prepend calls and its own headers, so
-   no alias (`QQ = Q`), `send(:include, Q)` or `Q.instance_method` can
-   take its methods to another class unseen */
-/* Does the program write a class of this name under a path or in another
-   body (`class Ns::Integer`, `module Ns; class Integer`)? A receiver
-   `Integer` in `Integer.include(M)` inside another body can then name
-   that class, not the builtin. At the top level it names the builtin. */
-static int rbself_names_own_class(NodeTable *nt, int n0, const char *name) {
-  for (int m = 0; m < n0; m++) {
-    if (!class_def_is_class(nt, m) && !class_def_is_module(nt, m)) continue;
-    const char *cn = class_def_name(nt, m);
-    if (cn && sp_streq(cn, name) && (!class_def_bare_name(nt, m) || engine_lexically_nested(nt, m))) return 1;
-  }
-  return 0;
-}
-static const char *rbself_module_host_in(const Compiler *c, NodeTable *nt, int n0, const char *mod, int strict) {
+/* The builtin class module `mod` is mixed into, from pre-collected
+   include/prepend/extend calls `mix[0..nmix)` and direct body-statement owner
+   map `stmt_cls[0..n0)`. NULL if mixed into multiple classes, a non-builtin,
+   or extended. */
+static const char *rbself_module_host_indexed(const Compiler *c, NodeTable *nt, const int *mix, int nmix,
+                                              const int *stmt_cls, int n0, const char *mod) {
   const char *host = NULL;
-  int reads = 0, used = 0;
-  for (int id = 0; strict && id < n0; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (k == NK_ModuleNode) { int cp = nt_ref(nt, id, "constant_path"); if (cp >= 0 && sp_streq(key_name(c, cp) ? key_name(c, cp) : "", mod)) reads--; }
-    if ((k == NK_ConstantReadNode || k == NK_ConstantPathNode) && sp_streq(nt_str(nt, id, "name") ? nt_str(nt, id, "name") : "", mod)) reads++;
-  }
-  for (int id = 0; id < n0; id++) {
+  for (int q = 0; q < nmix; q++) {
+    int id = mix[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
-    if (!nm || (!sp_streq(nm, "include") && !sp_streq(nm, "prepend") && !sp_streq(nm, "extend"))) continue;
+    if (!nm) continue;
     int an; const int *av = nt_call_args(nt, id, &an);
     int names = 0;
     for (int i = 0; i < an; i++)
-      if (nt_kind(nt, av[i]) == NK_ConstantReadNode && sp_streq(nt_str(nt, av[i], "name") ? nt_str(nt, av[i], "name") : "", mod))
+      if (nt_kind(nt, av[i]) == NK_ConstantReadNode && nt_str(nt, av[i], "name") &&
+          sp_streq(nt_str(nt, av[i], "name"), mod))
         names++;
     if (!names) continue;
-    used += names;
     if (sp_streq(nm, "extend")) return NULL;
     const char *target = NULL;
     int recv = nt_ref(nt, id, "receiver");
     if (recv >= 0) {
       target = nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
-      if (strict && target && engine_lexically_nested(nt, id) && rbself_names_own_class(nt, n0, target)) return NULL;
-    } else
-      for (int m = 0; m < n0 && !target; m++) {
-        if (!class_def_is_class(nt, m)) continue;
-        int b = class_def_body(nt, m), bn = 0;
-        const int *bs = b >= 0 ? nt_arr(nt, b, "body", &bn) : NULL;
-        for (int k = 0; k < bn; k++)
-          if (bs[k] == id) {
-            target = strict && engine_lexically_nested(nt, m) ? NULL : class_def_key(c, m);
-            if (!target) return NULL;
-            break;
-          }
-      }
-    if (!target || !(rbself_builtin(target) || (strict && sp_streq(target, "Object"))) ||
-        (host && !sp_streq(host, target))) return NULL;
+    } else if (id < n0 && stmt_cls[id] >= 0) {
+      target = class_def_key(c, stmt_cls[id]);
+      if (!target) return NULL;
+    }
+    if (!target || !rbself_builtin(target) || (host && !sp_streq(host, target))) return NULL;
     host = target;
   }
-  if (strict && reads != used) return NULL;
   return host;
 }
 
@@ -32059,29 +32018,63 @@ int desugar_builtin_reopen_self_calls_at(Compiler *c, LowerCtx *lc, int id) {
 int desugar_builtin_reopen_self_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
-  /* a module mixed into one builtin class alone: its methods' bare calls are
-     the builtin value's, as a reopening's are (`module M; def shout = upcase
-     + "!"; end; String.include(M)`) */
+  /* Collect all module and class definitions in 0..n0 once, along with all
+     include/prepend/extend calls and direct body-statement class owners, so
+     neither loop rescans 0..n0 per module or per builtin reopening. */
+  int *mods = NULL, nmods = 0, cmods = 0;
+  int *clss = NULL, nclss = 0, cclss = 0;
   for (int m = 0; m < n0; m++) {
-    if (!class_def_is_module(nt, m)) continue;
-    const char *mn = class_def_bare_key(c, m);
-    const char *host = mn ? rbself_module_host(c, nt, n0, mn) : NULL;
-    if (!host) continue;
-    char *defs[512], *hdefs[512];
-    int nd = rbself_body_defs(nt, n0, 1, mn, defs, 0, 512);
-    g_rbself_host_nd = rbself_body_defs(nt, n0, 0, host, hdefs, 0, 512);
-    g_rbself_host_defs = hdefs;
-    rbself_defs(nt, class_def_body(nt, m), defs, nd, &changed, rbself_kind(host));
-    g_rbself_host_defs = NULL; g_rbself_host_nd = 0;
+    NodeKind k = nt_kind(nt, m);
+    if (k != NK_ModuleNode && k != NK_ClassNode && k != NK_ConstantWriteNode && k != NK_ConstantPathWriteNode) continue;
+    if (class_def_is_module(nt, m)) {
+      if (nmods == cmods) { cmods = cmods ? cmods * 2 : 32; mods = sp_xrealloc(mods, sizeof(int) * (size_t)cmods); }
+      mods[nmods++] = m;
+    } else if (class_def_is_class(nt, m)) {
+      if (nclss == cclss) { cclss = cclss ? cclss * 2 : 32; clss = sp_xrealloc(clss, sizeof(int) * (size_t)cclss); }
+      clss[nclss++] = m;
+    }
   }
-  for (int m = 0; m < n0; m++) {
-    if (!class_def_is_class(nt, m)) continue;
+  if (nmods > 0) {
+    static const char *const mix_names[] = { "include", "prepend", "extend", NULL };
+    int *mix = NULL, nmix = an_calls_named_any(c, mix_names, n0, &mix);
+    int *stmt_cls = NULL;
+    if (nmix > 0) {
+      stmt_cls = sp_xmalloc(sizeof(int) * (size_t)(n0 > 0 ? n0 : 1));
+      for (int i = 0; i < n0; i++) stmt_cls[i] = -1;
+      for (int ci = 0; ci < nclss; ci++) {
+        int m = clss[ci];
+        int b = class_def_body(nt, m), bn = 0;
+        const int *bs = b >= 0 ? nt_arr(nt, b, "body", &bn) : NULL;
+        for (int k = 0; k < bn; k++)
+          if (bs[k] >= 0 && bs[k] < n0 && stmt_cls[bs[k]] < 0) stmt_cls[bs[k]] = m;
+      }
+      /* a module mixed into one builtin class alone: its methods' bare calls are
+         the builtin value's, as a reopening's are (`module M; def shout = upcase
+         + "!"; end; String.include(M)`) */
+      for (int mi = 0; mi < nmods; mi++) {
+        int m = mods[mi];
+        const char *mn = class_def_bare_key(c, m);
+        const char *host = mn ? rbself_module_host_indexed(c, nt, mix, nmix, stmt_cls, n0, mn) : NULL;
+        if (!host) continue;
+        char *defs[512], *hdefs[512];
+        int nd = rbself_body_defs_list(nt, mods, nmods, mn, defs, 0, 512);
+        g_rbself_host_nd = rbself_body_defs_list(nt, clss, nclss, host, hdefs, 0, 512);
+        g_rbself_host_defs = hdefs;
+        rbself_defs(nt, class_def_body(nt, m), defs, nd, &changed, rbself_kind(host));
+        g_rbself_host_defs = NULL; g_rbself_host_nd = 0;
+      }
+    }
+    free(stmt_cls);
+    free(mix);
+  }
+  for (int ci = 0; ci < nclss; ci++) {
+    int m = clss[ci];
     const char *cn = class_def_key(c, m);
     if (!cn || !rbself_builtin(cn)) continue;
     /* the methods every body of the class defines */
     char *defs[512]; int nd = 0;
-    for (int m2 = 0; m2 < n0; m2++) {
-      if (!class_def_is_class(nt, m2)) continue;
+    for (int ci2 = 0; ci2 < nclss; ci2++) {
+      int m2 = clss[ci2];
       const char *cn2 = class_def_key(c, m2);
       if (!cn2 || !sp_streq(cn2, cn)) continue;
       int b2 = class_def_body(nt, m2);
@@ -32092,6 +32085,8 @@ int desugar_builtin_reopen_self_calls(Compiler *c) {
     }
     rbself_defs(nt, class_def_body(nt, m), defs, nd, &changed, rbself_kind(cn));
   }
+  free(mods);
+  free(clss);
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }

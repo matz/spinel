@@ -2527,7 +2527,7 @@ int comp_method_version(Compiler *c, int class_id, const char *name, int is_cm, 
    a chain lookup inserts names (this one, an alias it resolves), and an
    insertion grows and rehashes the table, so the slot is found again before
    the list is stored, or the list would land under another name. */
-const int *comp_name_responders(Compiler *c, const char *name, int is_cm, int *n) {
+const int *comp_name_responders_nodep(Compiler *c, const char *name, int is_cm, int *n) {
   int sid = cmc_slot(c, name, is_cm);
   if (sid < 0) { *n = -1; return NULL; }
   if (sid >= cmc_resp_cap || cmc_resp[sid].n < 0) {
@@ -2555,13 +2555,18 @@ const int *comp_name_responders(Compiler *c, const char *name, int is_cm, int *n
     else free(r);
   }
   *n = cmc_resp[sid].n;
+  return cmc_resp[sid].resp;
+}
+
+const int *comp_name_responders(Compiler *c, const char *name, int is_cm, int *n) {
+  const int *resp = comp_name_responders_nodep(c, name, is_cm, n);
   /* (the responders are read over every class, and each method found is
      what the asker reads next) */
-  if (imemo_dep_on) {
+  if (resp && imemo_dep_on) {
     imemo_dep_global();
-    for (int i = 0; i < cmc_resp[sid].n; i++) imemo_dep_scope(cmc_resp[sid].resp[2 * i + 1]);
+    for (int i = 0; i < *n; i++) imemo_dep_scope(resp[2 * i + 1]);
   }
-  return cmc_resp[sid].resp;
+  return resp;
 }
 
 /* See compiler.h. The readers move with the reader and alias tables
@@ -2609,6 +2614,27 @@ int comp_poly_arm_reader_any(Compiler *c, const char *name, int argc) {
   /* (a candidate scan: does any class of the program, at any point, give the name an arm; no call's point is asked, and
      an accessor with versions is an `accessor` table answer. poly_name_user_claimed keeps its answer per name where
      the scope index is frozen; the analysis's and the emitters' other callers ask it directly) */
+  int nm = -1;
+  const int *resp = comp_name_responders_nodep(c, name, 0, &nm);
+  if (nm >= 0) {
+    for (int i = 0; i < nm; i++)
+      if (comp_poly_arm_defines_n(c, resp[2 * i], name, argc)) return 1;
+    if (c->n_native_methods > 0) {
+      int has_nat = 0;
+      for (int i = 0; i < c->n_native_methods; i++)
+        if (c->native_methods[i].kind == 0 && c->native_methods[i].name && sp_streq(c->native_methods[i].name, name))
+          { has_nat = 1; break; }
+      if (has_nat) {
+        for (int k = 0; k < c->nclasses; k++)
+          if (comp_poly_arm_defines_n(c, k, name, argc)) return 1;
+      }
+    }
+    if (comp_name_reader_any(c, name)) {
+      for (int k = 0; k < c->nclasses; k++)
+        if (!c->classes[k].is_native_class && call_attr_target(c, -1, k, name, CT_ATTR, NULL)) return 1;
+    }
+    return 0;
+  }
   for (int k = 0; k < c->nclasses; k++)
     if (comp_poly_arm_defines_n(c, k, name, argc) ||
         (!c->classes[k].is_native_class && call_attr_target(c, -1, k, name, CT_ATTR, NULL))) return 1;
@@ -2715,12 +2741,39 @@ int comp_name_responder(Compiler *c, int cls, const char *name, unsigned side) {
   return mi;
 }
 
-/* See compiler.h. */
+/* See compiler.h. Cached per name like comp_name_reader_any. */
+static char **wra_name; static signed char *wra_ans; static int wra_cap, wra_n;
+static const Compiler *wra_c; static unsigned wra_tgen, wra_shape; static int wra_ncls = -1;
 int comp_name_writer_any(Compiler *c, const char *base) {
+  if (!base) return 0;
+  if (wra_c != c || wra_tgen != comp_table_gen || wra_shape != cmc_shape || wra_ncls != c->nclasses) {
+    for (int i = 0; i < wra_cap; i++) { free(wra_name[i]); wra_name[i] = NULL; }
+    wra_n = 0; wra_c = c; wra_tgen = comp_table_gen; wra_shape = cmc_shape; wra_ncls = c->nclasses;
+  }
+  if (wra_n * 2 >= wra_cap) {
+    int ocap = wra_cap; char **on = wra_name; signed char *oa = wra_ans;
+    wra_cap = ocap ? ocap * 2 : 256;
+    wra_name = sp_xcalloc((size_t)wra_cap, sizeof(char *));
+    wra_ans = sp_xcalloc((size_t)wra_cap, 1);
+    for (int i = 0; i < ocap; i++) {
+      if (!on[i]) continue;
+      unsigned j = sp_strhash(on[i]) & (unsigned)(wra_cap - 1);
+      while (wra_name[j]) j = (j + 1) & (unsigned)(wra_cap - 1);
+      wra_name[j] = on[i]; wra_ans[j] = oa[i];
+    }
+    free(on); free(oa);
+  }
+  unsigned j = sp_strhash(base) & (unsigned)(wra_cap - 1);
+  while (wra_name[j]) {
+    if (sp_streq(wra_name[j], base)) return wra_ans[j];
+    j = (j + 1) & (unsigned)(wra_cap - 1);
+  }
   int ans = 0;
   mtab_enter(c);
   for (int k = 0; k < c->nclasses && !ans; k++) ans = comp_writer_in_chain(c, k, base, NULL);
   mtab_leave(c);
+  wra_name[j] = sp_xstrdup(base);
+  wra_ans[j] = (signed char)ans; wra_n++;
   return ans;
 }
 

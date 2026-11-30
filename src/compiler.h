@@ -2761,6 +2761,7 @@ int        comp_shadowed_body(Compiler *c, int class_id, int is_cm, int def_node
    name for each; at every boxed comparison site, every round, that was a
    third of a Rails program's re-narrow round (1,299 classes). */
 const int *comp_name_responders(Compiler *c, const char *name, int is_cm, int *n);
+const int *comp_name_responders_nodep(Compiler *c, const char *name, int is_cm, int *n);
 void scopes_by_name_free(Compiler *c);
 /* The scopes class cls owns (the top-level ones for -1), in scope order, malloc'd, *n of them. The walks that asked
    every scope of the program for each class read the class's own list while the scope index is frozen. */

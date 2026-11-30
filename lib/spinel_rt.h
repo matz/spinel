@@ -16174,6 +16174,14 @@ static sp_PolyArray *sp_poly_to_a_yielded(sp_RbVal v, sp_bool as_args) {
 /* to_a / to_ary on a boxed value, answered boxed: an Array of any
    representation is itself, as CRuby's Array#to_a is; to_a on anything
    else materializes as sp_poly_to_a_call does, and to_ary is Array's alone. */
+/* The key and value of a to_h block's answer, which must be a pair */
+static void sp_to_h_pair(sp_RbVal p, sp_RbVal *k, sp_RbVal *v) {
+  if (!(p.tag == SP_TAG_OBJ && p.v.p && sp_poly_is_array_kind(p.cls_id)))
+    sp_raise_cls("TypeError", sp_sprintf("wrong element type %s (expected array)", sp_poly_class_name(p)));
+  sp_PolyArray *a = sp_poly_to_poly_array(p);
+  if (a->len != 2) sp_raise_cls("ArgumentError", sp_sprintf("element has wrong array length (expected 2, was %lld)", (long long)a->len));
+  *k = a->data[0]; *v = a->data[1];
+}
 /* The Array an array pattern matches, out of a #deconstruct answer that may
    be none: CRuby's TypeError for anything but an Array */
 static sp_PolyArray *sp_pm_deconstruct_arr(sp_RbVal v) {

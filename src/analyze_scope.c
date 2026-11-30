@@ -9258,7 +9258,7 @@ static BodyMix *body_mixins(Compiler *c, int ci, int body, unsigned kinds, int *
       v = sp_xrealloc(v, sizeof *v * (size_t)cap);
     }
     v[k++] = (BodyMix){ mx[i].node, mx[i].ref, mod, mx[i].kind, list, !mx[i].applied };
-    for (int q = np - 1; q >= 0; q--) v[k++] = (BodyMix){ mx[i].node, -1, pre[q], mx[i].kind, list, 0 };
+    for (int q = np - 1; q >= 0; q--) v[k++] = (BodyMix){ mx[i].node, -1, pre[q], mx[i].kind, list, !mx[i].applied };
   }
   *n = k;
   return v;
@@ -9374,12 +9374,20 @@ static int mixin_cond_late_stmt(Compiler *c, int ci, int body) {
    list of modules leaves out (class_note_included_mod), made guarded
    copies of mod's methods there? An include at stmt then brings nothing
    new and sets their cells where it runs, as one the list holds does. The
-   copies are looked for only where the record holds such an include */
+   copies are looked for only where the record holds such an include, and
+   not where an include of another module stands between the two (the
+   record's order): where that one did not run, CRuby's include at stmt
+   puts mod in front of the other, which the copies behind it cannot
+   answer, so stmt makes copies of its own */
 static int mixin_cond_brought(Compiler *c, int ci, int mod, int stmt) {
   int nmx = 0, any = 0;
   const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
-  for (int i = 0; i < nmx && !any; i++)
-    any = mx[i].kind == LR_INCLUDE && !mx[i].applied && mx[i].node != stmt && elab_mixin_module(c, &mx[i]) == mod;
+  for (int i = 0, before = 1; i < nmx; i++) {
+    if (mx[i].node == stmt) before = 0;
+    if (mx[i].kind != LR_INCLUDE || mx[i].node == stmt) continue;
+    if (elab_mixin_module(c, &mx[i]) == mod) any |= !mx[i].applied;
+    else if (before) any = 0;
+  }
   for (int s = 0; any && s < c->nscopes; s++)
     if (c->scopes[s].class_id == ci && c->scopes[s].is_include_copy && c->scopes[s].mixin_guarded &&
         c->scopes[s].origin_module_ci == mod + 1) return 1;

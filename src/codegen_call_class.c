@@ -6571,12 +6571,14 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       TyKind ort = orr >= 0 ? comp_ntype(c, orr) : TY_UNKNOWN;
       int ocid = ty_is_object(ort) ? ty_object_class(ort) : -1;
       int exc_recv = ort == TY_EXCEPTION || (ocid >= 0 && class_is_exc_subclass(c, ocid));
-      if (cplan_class_reader_overridden(c, ort, name)) return 0;
+      /* (a call bound to the builtin's own reader, whatever the program defines, cplan_builtin_call: Module's) */
+      int bi = cplan_builtin_call(c, id);
+      if (!bi && cplan_class_reader_overridden(c, ort, name)) return 0;
       /* An exception's `name`: the exception classes that define it
          themselves -- a program one, or a reopened builtin one -- answer by
          the class's name, the nearest up its ancestry first
          (emit_exc_cls_name_pick); Module#name for any other class */
-      if (exc_recv && is_class_name_name(name) && exc_cls_name_definers(c, id, name, 1)) {
+      if (!bi && exc_recv && is_class_name_name(name) && exc_cls_name_definers(c, id, name, 1)) {
         int tk = ++g_tmp, tr = ++g_tmp;
         buf_printf(b, "({ sp_Class _t%d = ", tk); emit_expr(c, recv, b);
         buf_printf(b, "; const char *_t%d = NULL; do { ", tr);
@@ -6591,7 +6593,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       /* inspect carries a keyword-init Struct class's suffix; to_s stays the
          bare name (#3947), and name is nil for an anonymous class (#4031) */
       buf_printf(b, "; %s(_cl%d); })",
-                 comp_class_reader_fn(c, name, 0), _clt);
+                 comp_class_reader_fn(c, name, bi), _clt);
     }
     else if (class_recv.as_ty == TY_STRING && class_recv.kind == RK_PTR) emit_expr(c, recv, b);
     else return 0;

@@ -1,0 +1,6 @@
+true
+[ArgumentError, "wrong number of arguments (given 2, expected 0)"]
+true
+[ArgumentError, "wrong number of arguments (given 4, expected 0)"]
+true
+[ArgumentError, "wrong number of arguments (given 3, expected 1)"]

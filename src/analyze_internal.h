@@ -1235,12 +1235,12 @@ int mm_chain(Compiler *c, int mi);
 /* Is the method_missing def `own` (a scope) of class cls a statement the load
    makes for sure, at a point of its own, where an instance of cls may already
    exist (elab_class_live_at: a reopening, not the body that makes the class),
-   past where a call named `name` may first run (elab_call_window), as a
-   reopening below the first call is? A bare call's receiver of cls meets no
-   method_missing there: the call's own NameError names that class. 0 where the
-   record cannot say (a method body's def, one under a condition), where a call
-   keeps reaching the hook. The one answer for the split and the call plan's
-   arms alike (analyze_desugar.c) */
+   past where a bare call named `name` whose self may be an instance of cls
+   may first run (elab_call_window), as a reopening below the first call is?
+   A bare call's receiver of cls meets no method_missing there: the call's own
+   NameError names that class. 0 where the record cannot say (a method body's
+   def, one under a condition), where a call keeps reaching the hook. The one
+   answer for the split and the call plan's arms alike (analyze_desugar.c) */
 int mm_made_after_a_call(Compiler *c, const char *name, int own, int cls);
 int desugar_dynamic_respond_to(Compiler *c);
 int desugar_toplevel_instance_exec(Compiler *c);
@@ -1414,8 +1414,6 @@ typedef struct YvtIndex YvtIndex;
    asks these instead. */
 int an_scopes_named_first(Compiler *c, const char *nm);
 int an_scopes_named_next(Compiler *c, const char *nm, int s);
-int a_is_local_node(const char *ty);
-int a_is_write_node(const char *ty);
 void a_mark_subtree(Compiler *c, int id, char *inproc);
 void a_collect_used(Compiler *c, int id, ANameSet *out);
 int a_proc_params_node(Compiler *c, int create);

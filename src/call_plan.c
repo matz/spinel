@@ -785,7 +785,7 @@ static int cplan_root_slot(int s) {
 }
 /* Is class ci the program's reopening of one of those roots? */
 static int cplan_is_root_class(Compiler *c, int ci) {
-  int s = ci >= 0 && ci < c->nclasses && c->classes[ci].name ? builtin_core_class_slot(c->classes[ci].name) : -1;
+  int s = ci >= 0 && ci < c->nclasses ? c->classes[ci].core_slot : -1;
   return s >= 0 && comp_core_class(c, s) == ci && cplan_root_slot(s);
 }
 /* Is plan p a top-level def bound to an explicit receiver (cplan_root_top_def)?
@@ -3269,7 +3269,7 @@ int cplan_guarded_call_visibility(Compiler *c, int id, int cls, const char *name
    until then: the guard entry of mi's class for the call's arguments
    (guard_entry_make), which the entries' build makes for every call of
    the name; mi when asked before the build */
-static int guard_vcall_face(Compiler *c, int id, int mi, const int *to, int n);
+static int guard_miss_face(Compiler *c, int id, int mi, const int *to, int n);
 static int ct_guard(Compiler *c, int id, int mi, unsigned flags, MethodLookup *ml) {
   int to[VER_MAX_ARMS + 1], n = guard_chain(c, mi, to, NULL, NULL);
   const Scope *m = &c->scopes[mi];
@@ -3296,7 +3296,7 @@ static int ct_guard(Compiler *c, int id, int mi, unsigned flags, MethodLookup *m
     int ar = guard_arity(c, id, to, n);
     int enforcing = (flags & CT_PUBLIC) || (!flags && id >= 0 && cplan_call_enforces_vis(c, id));
     int face = enforcing && guard_needs_face(c, to, n) ? guard_call_face(c, id, to, n) : VF_NONE;
-    if (face == VF_NONE) face = guard_vcall_face(c, id, mi, to, n);
+    if (face == VF_NONE && guard_miss_face(c, id, mi, to, n) == VF_VCALL) face = VF_VCALL;   /* (a super's is its own entry's: super_guard_entry) */
     int ix = ver_entry_ix(c, VER_ENTRY_GUARD, 0, m->class_id, m->is_cmethod, name, ar, face);
     e = ix >= 0 ? c->ver_entries[ix].scope : -1;
   }
@@ -5239,10 +5239,12 @@ static struct VerMemo *ver_memo_slot(Compiler *c, int id, int cls, const char *n
       }
     free(old);
   }
-  unsigned h = ver_mix(((unsigned)id * 0x9E3779B1u) ^ (((unsigned)cls + 0x7F4A7C15u) * 0x85EBCA6Bu) ^ (flags * 0x27D4EB2Fu));
-  for (int i = (int)(h & (unsigned)(c->ver_memo_cap - 1));; i = (i + 1) & (c->ver_memo_cap - 1)) {
+  unsigned nh = id < 0 ? sp_strhash(name) : (unsigned)(unsigned char)name[0];
+  unsigned h = ver_mix(((unsigned)id * 0x9E3779B1u) ^ (((unsigned)cls + 0x7F4A7C15u) * 0x85EBCA6Bu) ^ (flags * 0x27D4EB2Fu) ^ nh);
+  unsigned mask = (unsigned)(c->ver_memo_cap - 1);
+  for (int i = (int)(h & mask);; i = (i + 1) & (int)mask) {
     struct VerMemo *m = &c->ver_memo[i];
-    if (!m->name || (m->id == id && m->cls == cls && m->flags == flags && sp_streq(m->name, name))) return m;
+    if (!m->name || (m->id == id && m->cls == cls && m->flags == flags && (m->name == name || sp_streq(m->name, name)))) return m;
   }
 }
 /* ...asked in the record's frame for the call plan (elab_plan_enter): the
@@ -13279,12 +13281,16 @@ PolyPlan cplan_poly_cls_values(Compiler *c, int id) {
    nor a block: 1. */
 int cplan_nil_scalar_form_ok(Compiler *c, int id, const char *name) {
   const NodeTable *nt = c->nt;
-  int argc = 0, nsplat = 0;
-  const int *argv = call_args(nt, id, &argc);
-  for (int i = 0; i < argc; i++) nsplat += nt_kind(nt, argv[i]) == NK_SplatNode;
-  if (!nsplat && nt_ref(nt, id, "block") < 0) return 1;
+  int args = nt_ref(nt, id, "arguments");
+  int has_splat = args >= 0 && nt_args_has_splat(nt, args);
+  if (!has_splat && nt_ref(nt, id, "block") < 0) return 1;
   if (builtin_object_method_known(name) || builtin_instance_name_known(name)) return 0;
-  if (nsplat > POLY_OBJ_SPREAD_MAX) return 0;
+  int argc = 0, nsplat = 0;
+  const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+  if (has_splat) {
+    for (int i = 0; i < argc; i++) nsplat += nt_kind(nt, argv[i]) == NK_SplatNode;
+    if (nsplat > POLY_OBJ_SPREAD_MAX) return 0;
+  }
   for (int i = 0; i < argc; i++)
     if (nt_kind(nt, argv[i]) != NK_SplatNode && subtree_has_side_effect(c, argv[i])) return 0;
   return 1;
@@ -14860,10 +14866,11 @@ int cplan_super_method_target(Compiler *c, int mi) {
     if (c->ver_entries[i].guard == VER_ENTRY_LAYER && c->ver_entries[i].scope == mi) from = c->ver_entries[i].from - 1;
   t = from != mi ? pos_next(c, from) : cplan_super_target(c, -1, &c->scopes[mi], NULL);
   /* (a copy the super runs through its guard: the guard's entry, whose arms test the mixin's cells, as the super's
-     call takes it: super_guard_entry) */
+     call takes it: super_guard_entry, with super's raise where the lookup finds none, VF_SUPER) */
   if (t >= 0 && c->ver_built && super_through_guard(&c->scopes[t]))
     for (int i = 0; i < c->nver_entries; i++)
-      if (c->ver_entries[i].guard == VER_ENTRY_GUARD && c->ver_entries[i].from == t + 1 && c->ver_entries[i].face == VF_NONE)
+      if (c->ver_entries[i].guard == VER_ENTRY_GUARD && c->ver_entries[i].from == t + 1 &&
+          (c->ver_entries[i].face == VF_NONE || c->ver_entries[i].face == VF_SUPER))
         return super_entry_reaches_builtin(c, c->ver_entries[i].scope) ? -1 : c->ver_entries[i].scope;
   if (t < 0 || !c->ver_built || !pos_versions(c, comp_super_site(c, &c->scopes[from]), t, to, vs, &late)) return t;
   for (int i = 0; i < c->nver_entries; i++)
@@ -14964,12 +14971,14 @@ static int layer_ran_before(Compiler *c, const Scope *s, const Scope *t) {
   return any;
 }
 /* A super starts at its own tail of the prepend chain. The same user name
-   can have multiple tails, keyed by the first copy in each one. */
+   can have multiple tails, keyed by the first copy in each one, and by the
+   raise the super's miss there takes (guard_miss_face) */
 static int super_guard_entry(Compiler *c, int id, int t) {
   const Scope *m = &c->scopes[t];
   if (!super_through_guard(m)) return -1;
+  int to[VER_MAX_ARMS + 1], n = guard_chain(c, t, to, NULL, NULL);
   int i = ver_entry_ix(c, VER_ENTRY_GUARD, t + 1, m->class_id, m->is_cmethod,
-                       comp_scope_user_name(m), ver_call_n(c, id, comp_scope_user_name(m)), VF_NONE);
+                       comp_scope_user_name(m), ver_call_n(c, id, comp_scope_user_name(m)), guard_miss_face(c, id, t, to, n));
   return i >= 0 ? c->ver_entries[i].scope : -1;
 }
 /* Does the method a guard entry's else arm runs, behind (the hidden method
@@ -14993,17 +15002,22 @@ static int guard_behind_finds_none(Compiler *c, int behind, int cls, int sg, con
   }
   return 1;
 }
-/* The face of a variable-like call (`f`, no receiver, arguments or parentheses: nt_vcall) of guard mi's name, whose
-   arms to[0..n) end in a lookup that finds no method (guard_behind_finds_none): VF_VCALL, the entry whose raise there
-   is NameError, where any other call's is NoMethodError, and whose call of the class's method_missing, where its
-   super raises BasicObject's error (mm_chain 2), tells it a variable-like call's reason (guard_entry_make); VF_NONE
-   for any other call, or a guard whose lookup does not end so */
-static int guard_vcall_face(Compiler *c, int id, int mi, const int *to, int n) {
+/* The face of call id where guard mi's arms to[0..n) end in a lookup that finds no method (guard_behind_finds_none)
+   and the call's raise there is not a plain call's NoMethodError: VF_SUPER for a super, whose raise is super's
+   NoMethodError and whose call of the class's method_missing tells it a super's reason (its own entry,
+   super_guard_entry); VF_VCALL for a variable-like call (`f`, no receiver, arguments or parentheses: nt_vcall), whose
+   raise is NameError, and whose call of the class's method_missing, where its super raises BasicObject's error
+   (mm_chain 2), tells it a variable-like call's reason (guard_entry_make). VF_NONE for any other call, or a guard
+   whose lookup does not end so */
+static int guard_miss_face(Compiler *c, int id, int mi, const int *to, int n) {
   const Scope *m = &c->scopes[mi];
-  if (id < 0 || !nt_vcall(c->nt, id) || n <= 0) return VF_NONE;
+  int super = id >= 0 && nt_is_super_kind(nt_kind(c->nt, id));
+  if (id < 0 || n <= 0 || (!super && !nt_vcall(c->nt, id)) ||
+      !guard_behind_finds_none(c, to[n - 1], m->class_id, m->is_cmethod, comp_scope_user_name(m)))
+    return VF_NONE;
+  if (super) return VF_SUPER;
   int mm = cplan_mm_method(c, -1, m->class_id, m->is_cmethod);
-  return (mm < 0 || mm_chain(c, mm) == 2) &&
-         guard_behind_finds_none(c, to[n - 1], m->class_id, m->is_cmethod, comp_scope_user_name(m)) ? VF_VCALL : VF_NONE;
+  return mm < 0 || mm_chain(c, mm) == 2 ? VF_VCALL : VF_NONE;
 }
 /* Reflection uses the call's selectors, but a method_missing arm does
    not supply a physical method. */
@@ -15114,9 +15128,9 @@ static int guard_entry_make(Compiler *c, int mi, int ar, int face, int *behind) 
      CRuby calls the chain's method_missing there, as an open history's
      entry does for none run (VK_MM), and where the chain has none, raises
      the call's own error: NameError for a variable-like call's entry
-     (VF_VCALL, guard_vcall_face), NoMethodError for any other, but for a
-     receiver whose class defines its own method_missing (ver_end_mm_arms).
-     The hidden method's super would raise super's NoMethodError */
+     (VF_VCALL, guard_miss_face), super's NoMethodError for a super's
+     (VF_SUPER), NoMethodError for any other, but for a receiver whose
+     class defines its own method_missing (ver_end_mm_arms) */
   int absent = guard_behind_finds_none(c, to[n - 1], cls, sg, name);
   int mm = (absent || face) && cplan_mm_method(c, -1, cls, sg) >= 0;
   if (mm && (absent || else_vis)) {
@@ -16329,9 +16343,9 @@ typedef struct { int cls; unsigned flags; const char *name; int n; int ok, mi, s
    (VerPre, pre: nbpre slots, npre used) */
 /* A call's ask of the guarded copies of a name it names (ver_need_guard), by what the entries it needs read of the call:
    the name, the call's own name (its face, guard_call_face), its count (ver_call_n), a splat (ver_arity), a public
-   face (vis_enforce, public_send), and the caller's class and side. A second call with the same key needs the same
-   entries, which the first has made (ver_guard_ask_seen) */
-typedef struct { const char *name, *cn; int n, splat, pub, cls, sg; } VerGuardAsk;
+   face (vis_enforce, public_send), whether it is variable-like (nt_vcall: guard_miss_face), and the caller's class
+   and side. A second call with the same key needs the same entries, which the first has made (ver_guard_ask_seen) */
+typedef struct { const char *name, *cn; int n, splat, pub, vc, cls, sg; } VerGuardAsk;
 typedef struct { VerNeed *v; int n; int *ix; unsigned nb; VerPre *pre; int npre; unsigned nbpre; VerGuardAsk *ga; int nga; unsigned nbga; } VerNeeds;
 static int ver_need_has(const Compiler *c, const VerNeeds *o, VerNeed w) {
   if (ver_entry_ix(c, w.guard, w.from, w.cls, w.sg, w.name, w.ar, w.face) >= 0) return 1;
@@ -16374,10 +16388,11 @@ static void ver_need_front(Compiler *c, VerNeeds *o, int id, int mi) {
 }
 static unsigned ver_guard_ask_hash(const VerGuardAsk *k) {
   return ver_mix(sp_strhash(k->name) * 31u + sp_strhash(k->cn ? k->cn : "") * 7u + (unsigned)(k->n + 2) * 131u +
-                 (unsigned)k->splat * 3u + (unsigned)k->pub * 5u + (unsigned)(k->cls + 2) * 257u + (unsigned)k->sg);
+                 (unsigned)k->splat * 3u + (unsigned)k->pub * 5u + (unsigned)k->vc * 11u + (unsigned)(k->cls + 2) * 257u +
+                 (unsigned)k->sg);
 }
 static int ver_guard_ask_eq(const VerGuardAsk *a, const VerGuardAsk *b) {
-  return a->n == b->n && a->splat == b->splat && a->pub == b->pub && a->cls == b->cls && a->sg == b->sg &&
+  return a->n == b->n && a->splat == b->splat && a->pub == b->pub && a->vc == b->vc && a->cls == b->cls && a->sg == b->sg &&
          sp_streq(a->name, b->name) && sp_streq(a->cn ? a->cn : "", b->cn ? b->cn : "");
 }
 /* Has a call with call id's key (VerGuardAsk) asked the guarded copies of `name` already? Records it where not */
@@ -16388,7 +16403,7 @@ static int ver_guard_ask_seen(Compiler *c, VerNeeds *o, int id, const char *name
   const char *cn = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
   const Scope *caller = comp_scope_of(c, id);
   VerGuardAsk k = { name, cn, ver_call_n(c, id, name), nt_argv_has(nt, av, ac, NT_ARG_SPLAT) != 0,
-                    nt_str(nt, id, "vis_enforce") || (cn && is_public_send(cn)),
+                    nt_str(nt, id, "vis_enforce") || (cn && is_public_send(cn)), nt_vcall(nt, id),
                     caller ? caller->class_id : -2, caller ? caller->is_cmethod != 0 : 0 };
   if ((unsigned)o->nga * 2 >= o->nbga) {
     unsigned onb = o->nbga, nb = onb ? onb * 2 : 64;
@@ -16426,8 +16441,8 @@ static void ver_need_guard(Compiler *c, VerNeeds *o, int id, int mi) {
   int to[VER_MAX_ARMS + 1], n = guard_chain(c, mi, to, NULL, NULL);
   VerNeed w = { VER_ENTRY_GUARD, m->class_id, m->is_cmethod, mi, guard_arity(c, id, to, n), comp_scope_user_name(m) };
   if (!ver_need_has(c, o, w)) ver_need_add(o, w);
-  /* (a variable-like call's, whose raise is NameError where the lookup ends: ct_guard) */
-  if ((w.face = guard_vcall_face(c, id, mi, to, n)) != VF_NONE && !(cplan_call_enforces_vis(c, id) && guard_needs_face(c, to, n)) &&
+  /* (a variable-like call's, whose raise is NameError where the lookup ends: ct_guard; a super's is its own ask) */
+  if ((w.face = guard_miss_face(c, id, mi, to, n)) == VF_VCALL && !(cplan_call_enforces_vis(c, id) && guard_needs_face(c, to, n)) &&
       !ver_need_has(c, o, w))
     ver_need_add(o, w);
   w.face = VF_NONE;
@@ -17001,7 +17016,9 @@ void ver_entries_build(Compiler *c) {
       if (n && !ver_need_has(c, &o, w)) ver_need_add(&o, w);
       if (!n && t >= 0 && super_through_guard(&c->scopes[t])) {
         m = &c->scopes[t];
-        w = (VerNeed){ VER_ENTRY_GUARD, m->class_id, m->is_cmethod, t, ver_call_n(c, id, comp_scope_user_name(m)), comp_scope_user_name(m), t + 1 };
+        int gt[VER_MAX_ARMS + 1], gn = guard_chain(c, t, gt, NULL, NULL);
+        w = (VerNeed){ VER_ENTRY_GUARD, m->class_id, m->is_cmethod, t, ver_call_n(c, id, comp_scope_user_name(m)), comp_scope_user_name(m), t + 1,
+                       guard_miss_face(c, id, t, gt, gn) };
         if (!ver_need_has(c, &o, w)) ver_need_add(&o, w);
       }
     }

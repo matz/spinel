@@ -326,6 +326,8 @@ static inline int nt_is_lvw_kind(NodeKind k) {
          k == NK_LocalVariableOperatorWriteNode;
 }
 
+static void nki_drop(NodeTable *nt);
+
 void nt_truncate(NodeTable *nt, int count) {
   if (count < nt->elab_mark) nt->elab_touched = 1;
   if (count < 0 || count >= nt->count) return;
@@ -334,6 +336,7 @@ void nt_truncate(NodeTable *nt, int count) {
   if (count < nt->low_mark) nt->low_touched = 1;   /* (the ids from count on are made again) */
   nt->kind_retype_ver++;
   nt->lvw_ver++;
+  nki_drop(nt);
   nt->count = count;
 }
 
@@ -415,13 +418,43 @@ static SpNode *node_put(NodeTable *nt, int id) {
   return &nt->nodes[id];
 }
 
-void nt_put_type(NodeTable *nt, int id, const char *type) {
-  SpNode *nd = node_put(nt, id);
-  if (nd) nd->kind = (unsigned char)sp_kind_from_name(type);
-}
 void nt_put_kind(NodeTable *nt, int id, NodeKind kind) {
   SpNode *nd = node_put(nt, id);
   if (nd) nd->kind = (unsigned char)kind;
+}
+void nt_put_pm_flags(NodeTable *nt, int id, unsigned flags) {
+  SpNode *nd = node_put(nt, id);
+  if (nd) nd->pm_flags = (unsigned char)(NT_PMF_VALID | (flags & 0x7cu));
+}
+/* Invalidate cached Prism flags on up to `depth` ancestors of `id`, or set
+   `stale_bit` on the table when the parent map is not live or `id` is shared. */
+static void pm_flags_clear_up(NodeTable *nt, int id, int depth, unsigned char stale_bit) {
+  if (nt->par && id >= 0 && id < nt->count && nt->par_nref[id] <= 1) {
+    int p = nt->par[id];
+    if (p >= 0 && p < nt->count) {
+      nt->nodes[p].pm_flags = 0;
+      if (depth > 1) {
+        if (nt->par_nref[p] > 1) { nt->pm_flags_stale |= stale_bit; return; }
+        int gp = nt->par[p];
+        if (gp >= 0 && gp < nt->count) nt->nodes[gp].pm_flags = 0;
+      }
+    }
+    return;
+  }
+  nt->pm_flags_stale |= stale_bit;
+}
+static void pm_flags_on_retype(NodeTable *nt, int id, NodeKind was, NodeKind now) {
+  if (was == now) return;
+  if (was == NK_SplatNode || now == NK_SplatNode)
+    pm_flags_clear_up(nt, id, 1, NT_PMF_STALE_ARGS | NT_PMF_STALE_ARR);
+  else if (was == NK_KeywordHashNode || now == NK_KeywordHashNode ||
+           was == NK_ForwardingArgumentsNode || now == NK_ForwardingArgumentsNode ||
+           was == NK_BlockArgumentNode || now == NK_BlockArgumentNode)
+    pm_flags_clear_up(nt, id, 1, NT_PMF_STALE_ARGS);
+  if (was == NK_AssocSplatNode || now == NK_AssocSplatNode)
+    pm_flags_clear_up(nt, id, 2, NT_PMF_STALE_ARGS | NT_PMF_STALE_KWH);
+  else if (was == NK_AssocNode || was == NK_SymbolNode)
+    pm_flags_clear_up(nt, id, 2, NT_PMF_STALE_KWH);
 }
 void nt_put_str(NodeTable *nt, int id, const char *key, const char *val, size_t len) {
   if (len == 16 && !memcmp(val, "__cext_extension", 16) && !strcmp(key, "name")) nt->has_cext_decls = 1;
@@ -659,7 +692,7 @@ int nt_clone_subtree(NodeTable *nt, int root) {
         dst->s[j].val = dup_n(src->s[j].val, src->s[j].val_len);
       } }
     memcpy(dst->pos, src->pos, sizeof dst->pos); dst->posmask = src->posmask;
-    dst->cflags = src->cflags; dst->cmask = src->cmask;
+    dst->cflags = src->cflags; dst->cmask = src->cmask; dst->pm_flags = src->pm_flags;
     dst->ni = dst->ci = src->ni;
     if (src->ni) { dst->i = nt_alloc(sizeof(SpIntField) * (size_t)src->ni);
       for (int j = 0; j < src->ni; j++) {
@@ -717,7 +750,10 @@ void nt_node_set_type(NodeTable *nt, int id, const char *type) {
   NodeKind was = (NodeKind)nt->nodes[id].kind;
   SpNode *nd = &nt->nodes[id];
   nt_low_touch(nt, id);
-  nd->kind = (unsigned char)sp_kind_from_name(type);
+  NodeKind now = sp_kind_from_name(type);
+  nd->kind = (unsigned char)now;
+  nd->pm_flags = 0;
+  pm_flags_on_retype(nt, id, was, now);
   nt->version++; nt->edits++;
   nki_retyped(nt, id, was);
 }
@@ -810,7 +846,10 @@ void nt_node_reset(NodeTable *nt, int id, const char *type) {
   nd->posmask = 0;
   nd->cflags = 0;
   nd->cmask = 0;
-  nd->kind = (unsigned char)sp_kind_from_name(type);
+  nd->pm_flags = 0;
+  NodeKind now = sp_kind_from_name(type);
+  nd->kind = (unsigned char)now;
+  pm_flags_on_retype(nt, id, was, now);
   nki_retyped(nt, id, was);
 }
 
@@ -942,6 +981,7 @@ void nt_node_set_ref(NodeTable *nt, int id, const char *key, int child) {
   nt_elab_touch(nt, id);
   SpNode *nd = (SpNode *)node_at(nt, id);
   if (!nd) return;
+  if (nd->kind == NK_AssocNode) pm_flags_clear_up(nt, id, 1, NT_PMF_STALE_KWH);
   for (int j = 0; j < nd->nr; j++)
     if (sp_streq(nd->r[j].key, key)) {
       if (nd->r[j].ref != child) { int was = nd->r[j].ref; nd->r[j].ref = child; nt->edits++; nt_parents_moved(nt, id, was, child); }
@@ -996,6 +1036,8 @@ void nt_node_set_arr(NodeTable *nt, int id, const char *key, const int *ids, int
   nt_elab_touch(nt, id);
   SpNode *nd = (SpNode *)node_at(nt, id);
   if (!nd) return;
+  nd->pm_flags = 0;
+  if (nd->kind == NK_KeywordHashNode) pm_flags_clear_up(nt, id, 1, NT_PMF_STALE_ARGS);
   nt->edits++;
   int *copy = NULL;
   if (n > 0) {
@@ -1350,6 +1392,10 @@ void nt_swap_nodes(NodeTable *nt, int a, int b) {
   SpNode t = nt->nodes[a];
   nt->nodes[a] = nt->nodes[b];
   nt->nodes[b] = t;
+  if (nt->nodes[a].kind != nt->nodes[b].kind) {
+    pm_flags_on_retype(nt, a, (NodeKind)nt->nodes[b].kind, (NodeKind)nt->nodes[a].kind);
+    pm_flags_on_retype(nt, b, (NodeKind)nt->nodes[a].kind, (NodeKind)nt->nodes[b].kind);
+  }
   /* a scope that moved is the declaration its locals name by its new number */
   if (nt_is_decl_scope(nt_kind(nt, b))) decl_follow(nt, b, a, b);
   if (nt_is_decl_scope(nt_kind(nt, a))) decl_follow(nt, a, b, a);
@@ -1606,6 +1652,11 @@ const int *nt_arr_at(const NodeTable *nt, int id, int i, int *out_n) {
 int nt_call_args_plain(const NodeTable *nt, int id) {
   int args = nt_ref(nt, id, "arguments");
   if (args < 0) return 1;
+  if (args < nt->count) {
+    const SpNode *nd = &nt->nodes[args];
+    if (nd->kind == NK_ArgumentsNode && (nd->pm_flags & NT_PMF_VALID) && !(nt->pm_flags_stale & NT_PMF_STALE_ARGS))
+      return (nd->pm_flags & NT_PMF_ARGS_SPLAT) == 0;
+  }
   int argc = 0;
   const int *argv = nt_arr(nt, args, "arguments", &argc);
   return !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK);
@@ -1647,6 +1698,7 @@ static int nt_import_rec(NodeTable *dst, const NodeTable *src, int root, int *ma
     nt_node_set_arr(dst, id, sn->a[j].key, ids, n);
     free(ids);
   }
+  if (!src->pm_flags_stale) dst->nodes[id].pm_flags = sn->pm_flags;
   return id;
 }
 int nt_import_subtree(NodeTable *dst, const NodeTable *src, int root) {

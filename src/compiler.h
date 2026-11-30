@@ -1244,6 +1244,7 @@ typedef struct {
   char **cs_names;
   char **cs_kinds;
   int ncs, ccs;
+  short core_slot; /* cached builtin_core_class_slot(name), -1 if none */
 } ClassInfo;
 
 /* The bits of ClassInfo.ivar_elems_shared */
@@ -2104,9 +2105,11 @@ typedef struct {
      methods a send reaches, as the sends are calls by then */
   int reach_passes;
   /* whether code the program may run names NameError or NoMethodError: 0 unasked, 1 no, 2 yes, as of reach pass
-     names_name_error_at (analyze_infer.c, an_program_names_name_error) */
+     names_name_error_at and the reachable marks names_name_error_reach prints (analyze_infer.c,
+     an_program_names_name_error) */
   unsigned char names_name_error;
   int names_name_error_at;
+  unsigned names_name_error_reach;
   /* a super into BasicObject#method_missing is rewritten into its error (mms_rewrite), which reads the reason the
      call that ran the hook left (sp_exc_mm_why): the calls of a method_missing then set it, and each hook takes it at
      its start (desugar_method_missing_why) */

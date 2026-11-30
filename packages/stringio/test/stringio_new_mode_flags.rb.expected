@@ -1,8 +1,8 @@
-[0, false, true, "example", 0]
-[2, false, false, "example", 0]
-[1, true, false, "example", 0]
-[513, true, false, "", 0]
-[1026, false, false, "example", 0]
+[:RDONLY, false, true, "example", 0]
+[:RDWR, false, false, "example", 0]
+[:WRONLY, true, false, "example", 0]
+[:WRONLY_TRUNC, true, false, "", 0]
+[:RDWR_APPEND, false, false, "example", 0]
 "abcd"
 "BLAH"
 FrozenError

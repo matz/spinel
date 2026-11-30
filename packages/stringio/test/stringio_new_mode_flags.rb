@@ -4,9 +4,11 @@
 # Opened to append ("a", "a+", IO::APPEND), the position starts at 0 and
 # each write goes to the end, as CRuby's.
 require "stringio"
-[IO::RDONLY, IO::RDWR, IO::WRONLY, IO::WRONLY | IO::TRUNC, IO::RDWR | IO::APPEND].each do |m|
+# (the flags' values are the host's O_* bits: printed by name, not number)
+{ RDONLY: IO::RDONLY, RDWR: IO::RDWR, WRONLY: IO::WRONLY, WRONLY_TRUNC: IO::WRONLY | IO::TRUNC,
+  RDWR_APPEND: IO::RDWR | IO::APPEND }.each do |name, m|
   io = StringIO.open(+"example", m)
-  p [m, io.closed_read?, io.closed_write?, io.string, io.pos]
+  p [name, io.closed_read?, io.closed_write?, io.string, io.pos]
 end
 io = StringIO.new(+"abc", IO::RDWR | IO::APPEND)
 io.write("d")

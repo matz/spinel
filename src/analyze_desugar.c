@@ -11200,18 +11200,23 @@ int desugar_program_name_op_write(Compiler *c) {
   return changed;
 }
 
-/* `io.gets` / `io.readline` on an IO, ARGF or StringIO (or a poly of them), in a program that
-   reads $_: `($_ = io.gets)`. CRuby's set $_ to the line they answer; the
-   builtins and StringIO's native methods here do not, so `$_` read nil (a
-   StringIO's, silently) or the IO call was refused. The write is an ordinary
-   one, so $_ takes the call's type as any assigned global does. A class's own
-   gets (a reopened IO's, a StringIO subclass's def) is left alone, as CRuby's
-   Ruby-level methods do not set the caller's $_ either. $_ is the method
-   frame's in CRuby (its blocks share it), so only a call in a method that
-   reads $_ itself writes it: a helper's `io.gets` leaves its caller's alone.
-   The call is marked (sets_lastline) so the rewrite happens once. */
-static int lastline_reads_in(Compiler *c, Scope *frame) {
+/* `io.gets` / `io.readline` on an IO, ARGF or StringIO (or a poly of them),
+   in a method that reads $_: `($_ = io.gets)`. CRuby's set $_ to the line
+   they answer; the builtins and StringIO's native methods here do not, so
+   `$_` read nil (a StringIO's, silently) or the IO call was refused. The
+   write is an ordinary one, so $_ takes the call's type as any assigned
+   global does. `io.readline` is `($_ = io.gets) || raise(EOFError, ...)`:
+   at the end CRuby's sets $_ to nil before it raises, and another error
+   leaves $_ as it was, which gets' does too. A class's own gets (a reopened
+   IO's, a StringIO subclass's def) is left alone, as CRuby's Ruby-level
+   methods do not set the caller's $_ either. $_ is the method frame's in
+   CRuby (its blocks share it), so only a call in a method that reads $_
+   itself writes it: a helper's `io.gets` leaves its caller's alone. The
+   call is marked (sets_lastline) so the rewrite happens once;
+   reject_io_gets_last_line refuses a call in such a method it declined. */
+int comp_frame_reads_lastline(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
+  Scope *frame = comp_scope_of(c, node);
   NT_FOREACH_KIND(nt, NK_GlobalVariableReadNode, g) {
     const char *gn = nt_str(nt, g, "name");
     if (gn && (sp_streq(gn, "$_") || sp_streq(gn, "$LAST_READ_LINE")) && comp_scope_of(c, g) == frame) return 1;
@@ -11251,18 +11256,38 @@ int desugar_gets_sets_lastline(Compiler *c) {
     if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "sets_lastline", 0)) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || (!sp_streq(nm, "gets") && !sp_streq(nm, "readline"))) continue;
+    int is_readline = sp_streq(nm, "readline");
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0 || nt_ref(nt, id, "block") >= 0) continue;
     Scope *sc = comp_scope_of(c, id);
     if (sc && !sc->reachable) continue;
-    if (!lastline_setter_recv(c, id, recv, nm) || !lastline_reads_in(c, sc)) continue;
+    /* (a readline is written with the receiver's gets: both are its builtins') */
+    if (!lastline_setter_recv(c, id, recv, nm) || (is_readline && !lastline_setter_recv(c, id, recv, "gets")) ||
+        !comp_frame_reads_lastline(c, id))
+      continue;
     if (!parent) parent = an_parent_map(nt);
     if (!parent || parent[id] < 0) continue;
     int mark = nt->count;
     int w = fwd_new_node_like(nt, id, "GlobalVariableWriteNode");
     nt_node_set_str(nt, w, "name", "$_");
     nt_node_set_ref(nt, w, "value", id);
-    nt_replace_child(nt, parent[id], id, w);
+    int top = w;
+    if (is_readline) {
+      nt_node_set_str(nt, id, "name", "gets");
+      int ec = fwd_new_node_like(nt, id, "ConstantReadNode"), em = fwd_new_node_like(nt, id, "StringNode");
+      nt_node_set_str(nt, ec, "name", "EOFError");
+      nt_node_set_str(nt, em, "content", "end of file reached");
+      int ea[2] = { ec, em }, eargs = fwd_new_node_like(nt, id, "ArgumentsNode"), rc = fwd_new_node_like(nt, id, "CallNode");
+      nt_node_set_arr(nt, eargs, "arguments", ea, 2);
+      nt_node_set_ref(nt, rc, "receiver", -1);
+      nt_node_set_str(nt, rc, "name", "raise");
+      nt_node_set_ref(nt, rc, "arguments", eargs);
+      nt_node_set_ref(nt, rc, "block", -1);
+      top = fwd_new_node_like(nt, id, "OrNode");
+      nt_node_set_ref(nt, top, "left", w);
+      nt_node_set_ref(nt, top, "right", rc);
+    }
+    nt_replace_child(nt, parent[id], id, top);
     nt_node_set_int(nt, id, "sets_lastline", 1);
     comp_stamp_scope_from(c, mark, id);
     changed = 1;

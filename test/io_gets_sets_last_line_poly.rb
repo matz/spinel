@@ -11,3 +11,16 @@ p $_
 f = File.open(__FILE__)
 f.gets(chomp: true)
 p $_
+f.read
+begin
+  f.readline
+rescue EOFError => e
+  p e.message
+end
+p $_
+
+# a helper's gets, in a method that does not read $_, leaves the caller's
+def first_line(io) = io.gets
+$_ = "kept"
+first_line(File.open(__FILE__))
+p $_

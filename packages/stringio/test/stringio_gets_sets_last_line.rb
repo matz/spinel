@@ -33,3 +33,13 @@ def reader(io)
   $_
 end
 p reader(StringIO.new(+"r1\nr2\n"))
+
+# readline at the end sets $_ to nil before it raises EOFError
+io = StringIO.new(+"one\n")
+io.readline
+begin
+  io.readline
+rescue EOFError => e
+  p e.message
+end
+p $_

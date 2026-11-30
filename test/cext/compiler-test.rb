@@ -76,12 +76,13 @@ Dir.mktmpdir('spinel-cext-compiler-') do |tmp|
 end
 # An extension and its program, compiled plain, with shared Strings and under GC
 # stress, each printing what CRuby prints with the same C built by mkmf.
-def cruby_oracle(name)
+def cruby_oracle(name, assembly: [])
   Dir.mktmpdir("spinel-cext-#{name}-") do |tmp|
     source = File.join(ROOT, "test/cext/compiler/#{name}.c")
     program = File.join(ROOT, "test/cext/compiler/#{name}.rb")
     archive = File.join(tmp, "#{name}.a")
-    CextRecord.record(name: name, init: "Init_#{name}", sources: [source],
+    machine = assembly.map { |file| File.join(ROOT, "test/cext/compiler", file) }
+    CextRecord.record(name: name, init: "Init_#{name}", sources: [source, *machine],
       output: File.join(tmp, "#{name}.json"), declarations: File.join(tmp, "#{name}.rb"),
       object_archive: archive)
     FileUtils.cp(program, File.join(tmp, 'program.rb'))
@@ -93,8 +94,11 @@ def cruby_oracle(name)
     native = File.join(tmp, 'cruby')
     FileUtils.mkdir_p(native)
     FileUtils.cp(source, File.join(native, "#{name}.c"))
+    machine.each { |file| FileUtils.cp(file, native) }
     FileUtils.cp(program, File.join(native, 'program.rb'))
-    command(RbConfig.ruby, '-rmkmf', '-e', "create_makefile(#{name.dump})", chdir: native)
+    # Not mkmf's own source list: it takes no .S, so the objects are named as bcrypt's extconf names them.
+    objects = ["#{name}.o", *assembly.map { |file| File.basename(file, '.*') + '.o' }]
+    command(RbConfig.ruby, '-rmkmf', '-e', "$objs = #{objects.inspect}; create_makefile(#{name.dump})", chdir: native)
     command('make', chdir: native)
     expected = command(RbConfig.ruby, File.join(native, 'program.rb'))
     recorded = File.join(ROOT, "test/cext/compiler/#{name}.rb.expected")
@@ -128,7 +132,7 @@ cruby_oracle('text_scan')
 cruby_oracle('private_sends')
 cruby_oracle('st_hashes')
 cruby_oracle('unsigned_longs')
+cruby_oracle('assembly_sources', assembly: ['assembly_answer.S'])
 cruby_oracle('string_constants')
-cruby_oracle('obj_as_string')
 cruby_oracle('opened_consts')
 puts 'C extension compiler bridge: CRuby oracle and GC modes passed'

@@ -22,7 +22,7 @@ module CextBuild
       raise Refusal, "#{table}: sources must name C source files" if patterns.empty?
       sources = patterns.flat_map do |pattern|
         matches = Dir.glob(File.expand_path(pattern, root)).sort
-        raise Refusal, "#{table}: sources entry #{pattern.inspect} matched no C source" if matches.empty? || matches.any? { |p| !File.file?(p) || File.extname(p) != '.c' }
+        raise Refusal, "#{table}: sources entry #{pattern.inspect} matched no C source" if matches.empty? || matches.any? { |p| !CextRecord.source?(p) }
         matches
       end.uniq
       flags = doc.array_text(doc.get(table, 'cflags')).split("\n").map do |flag|
@@ -71,7 +71,7 @@ module CextBuild
     inputs = recipe.fetch('sources').dup
     [[], ['-DSP_THREADS']].each do |variant|
       recipe.fetch('sources').each do |source|
-        deps = CextRecord.command(*compiler, '-std=c11', '-DSP_CEXT_RECORDER', "-I#{CextRecord::ROOT}/include", *flags, *variant, '-M', '-MT', 'spinel_cext', source)
+        deps = CextRecord.command(*compiler, *CextRecord.source_flags(source, ['-std=c11', '-DSP_CEXT_RECORDER', "-I#{CextRecord::ROOT}/include", *flags, *variant]), '-M', '-MT', 'spinel_cext', source)
         inputs.concat(Shellwords.split(deps.partition(':').last.gsub(/\\\n/, ' ')))
       end
     end

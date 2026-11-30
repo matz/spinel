@@ -9202,6 +9202,24 @@ static int string_reader_prepend(Compiler *c, int cls, int mod) {
   }
   return found;
 }
+/* Master's handling of a class body's conditional include or prepend (left
+   out of the body's mixin list, as if it never ran), kept for exactly the
+   programs where a respond_to_missing? may answer through a singleton: one
+   a singleton class defines (def obj.respond_to_missing?), or a module's
+   where the program extends some object. The respond_to? split dispatches
+   such a hook by the static singleton, before the extend or the def has
+   run, so it cannot yet test whether the hook is live; until it can, the
+   include's guarded copies would answer what CRuby does not. */
+static int rtm_singleton_reach(Compiler *c) {
+  int extends = an_calls_named_first(c, EXTEND_NAME) >= 0;
+  for (int s = an_scopes_named_first(c, RESPOND_TO_MISSING_NAME); s >= 0; s = an_scopes_named_next(c, RESPOND_TO_MISSING_NAME, s)) {
+    const Scope *m = &c->scopes[s];
+    const ClassInfo *k = m->class_id >= 0 ? &c->classes[m->class_id] : NULL;
+    if (!k || m->is_cmethod) continue;
+    if (k->is_singleton_of || (extends && comp_class_is_module(c, k))) return 1;
+  }
+  return 0;
+}
 /* The mixins of kinds `kinds` (1 << LrMixKind) the load record holds as
    statements of body `body` of class ci, in the order the passes take
    them: statement by statement, a call's arguments the last first, `include
@@ -9229,6 +9247,7 @@ static BodyMix *body_mixins(Compiler *c, int ci, int body, unsigned kinds, int *
       /* (a conditional include or prepend, in the list it runs in: its
          copies are guarded by a cell set there, where it runs) */
       if (mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND) continue;
+      if (rtm_singleton_reach(c)) continue;   /* (master's handling, where a singleton's hook may answer) */
       list = elab_conditional_mixin_list(c, &mx[i]);
       if (list < 0 || (ci == comp_core_class(c, CORE_STRING) && !(string_prepend && string_reader_prepend(c, ci, mod)))) continue;
     }

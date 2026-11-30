@@ -671,7 +671,9 @@ int list_own_object_shape(const NodeTable *nt, int id);
 int respond_to_missing_defined(Compiler *c);
 /* ...of an instance of class cls: a respond_to_missing? its chain holds, or
    one the tables do not place on a class (one a binder makes, or a top level
-   or root class's def, which every object has); cls < 0: any */
+   or root class's def, which every object has); cls < 0: any. A singleton's
+   or an extended module's is not asked here: the mixin passes keep master's
+   handling for such programs (rtm_singleton_reach, analyze_scope.c) */
 int respond_to_missing_reaches(Compiler *c, int cls);
 /* ...answer respond_to? call id for an instance of cls: not the methods half
    the split keeps (rtm_or, desugar_respond_to_missing), and one reaches cls */

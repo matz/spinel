@@ -673,6 +673,7 @@ int is_builtin_module_const_name(const char *n);
 int is_untabled_native_class_name(const char *n);
 
 int is_define_method_name(const char *n); /* define_method */
+extern const char EXTEND_NAME[];   /* "extend", the name a lookup of an object's mixin asks */
 extern const char DEFINE_METHOD_NAME[];   /* "define_method", the name a lookup of Module's definer asks */
 extern const char RT_BODY_METHOD_NAME[];  /* the class method a run-time site's block statements move to (cn_rt_body) */
 int is_define_singleton_method_name(const char *n); /* define_singleton_method */

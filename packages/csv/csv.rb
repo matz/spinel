@@ -321,18 +321,17 @@ class CSV
     true
   end
 
-  # :numeric / :integer / :float on one field.
+  # :numeric / :integer / :float on one field: what Integer() or Float()
+  # accepts (" 7", "0x10", "1_000"), as CRuby's converters read it.
   def self.convert_field(value, converters)
     return value if value.nil? || converters.nil?
     if converters == :integer || converters == :numeric
-      if value.match?(/\A[+-]?\d+\z/)
-        return value.to_i
-      end
+      i = Integer(value, exception: false)
+      return i unless i.nil?
     end
     if converters == :float || converters == :numeric
-      if value.match?(/\A[+-]?(\d+\.\d*|\.\d+|\d+)([eE][+-]?\d+)?\z/)
-        return value.to_f
-      end
+      f = Float(value, exception: false)
+      return f unless f.nil?
     end
     value
   end

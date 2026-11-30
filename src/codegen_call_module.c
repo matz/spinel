@@ -1387,6 +1387,14 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       return 1;
     }
   }
+  /* Encoding.compatible?(a, b): the encoding their concatenation would take,
+     or nil (sp_encoding_compatible) */
+  if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode && argc == 2 &&
+      sp_streq(name, "compatible?") && nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Encoding") &&
+      !nt_argv_has_splat(nt, argv, argc)) {
+    buf_puts(b, "sp_encoding_compatible("); emit_boxed(c, argv[0], b); buf_puts(b, ", "); emit_boxed(c, argv[1], b); buf_puts(b, ")");
+    return 1;
+  }
   if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode && argc == 0 &&
       sp_streq(name, "list") && nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Encoding")) {
     buf_puts(b, "sp_encoding_list()");

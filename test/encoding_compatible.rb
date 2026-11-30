@@ -1,0 +1,40 @@
+# Encoding.compatible?(a, b): the encoding a concatenation of the two would
+# take, or nil; Strings, Symbols, Regexps and Encodings as operands, by
+# CRuby's rule (an empty String yields, a 7-bit String yields to the other
+# side, US-ASCII yields, two encodings of content agree or not). It was
+# refused as a class method no class defines.
+u = Encoding::UTF_8
+b = Encoding::BINARY
+a = Encoding::US_ASCII
+def c(x, y) = p(Encoding.compatible?(x, y))
+c("a", "b".b)
+c("é", "b".b)
+c("é", "\xff".b)
+c(u, b)
+c(u, u)
+c("a", b)
+c(b, "a")
+c(u, "a".b)
+c("a".b, u)
+c(a, "é")
+c("é", a)
+c(b, "é")
+c(u, a)
+c(a, b)
+c("a", :sym)
+c(:ab, "é")
+c(:"é", "a".b)
+c(:a, :b)
+c(/a/, "b".b)
+c(/a/, b)
+c("a", 1)
+c(nil, "a")
+c("", "\xff".b)
+c("\xff".b, "")
+c("".b, "é")
+c("é", "".b)
+c("", b)
+c(b, "")
+s = ["x", "é".b][ARGV.size]
+c(s, "y")
+c(s.encoding, "z".encoding)

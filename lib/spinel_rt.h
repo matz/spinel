@@ -6064,6 +6064,51 @@ static sp_RbVal sp_poly_encoding(sp_RbVal v) {
   return sp_box_encoding(sp_str_is_binary(sp_poly_recv_s(v, "encoding")) ? sp_encoding_binary() : sp_encoding_utf8());
 }
 
+/* Encoding.compatible?(a, b): the encoding a concatenation of the two would
+   take, or nil, by CRuby's enc_compatible_latter over the operands spinel
+   has: a String (its bytes decide, 7-bit or not, empty or not), a Symbol
+   (US-ASCII when its name is all ASCII, UTF-8 otherwise), a Regexp (its
+   compiled encoding) and an Encoding; anything else answers nil. Every
+   encoding here is ASCII-compatible. The String operand is read first for
+   its coderange whichever side it is on, while each encoding keeps its
+   side, as CRuby's does. */
+static const char *sp_enc_compat_name(sp_RbVal v, int *isstr) {
+  *isstr = 0;
+  if (v.tag == SP_TAG_ENCODING) return v.v.s;
+  if (sp_rbval_is_string(v)) { *isstr = 1; const char *s = sp_rbval_string_bytes(v); return sp_str_is_binary(s ? s : sp_str_empty) ? sp_encoding_binary().name : sp_encoding_utf8().name; }
+  if (v.tag == SP_TAG_SYM || (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p)) {
+    sp_RbVal e = sp_poly_encoding(v);
+    return e.tag == SP_TAG_ENCODING ? e.v.s : NULL;
+  }
+  return NULL;
+}
+static SP_UNUSED sp_RbVal sp_encoding_compatible(sp_RbVal o1, sp_RbVal o2) {
+  SP_GC_ROOT_RBVAL(o1); SP_GC_ROOT_RBVAL(o2);
+  int isstr1, isstr2;
+  const char *e1 = sp_enc_compat_name(o1, &isstr1), *e2 = sp_enc_compat_name(o2, &isstr2);
+  if (!e1 || !e2) return sp_box_nil();
+  sp_RbVal r1 = sp_box_encoding((sp_Encoding){ e1 }), r2 = sp_box_encoding((sp_Encoding){ e2 });
+  if (strcmp(e1, e2) == 0) return r1;
+  const char *s1 = isstr1 ? sp_rbval_string_bytes(o1) : NULL, *s2 = isstr2 ? sp_rbval_string_bytes(o2) : NULL;
+  if (s1 == NULL) s1 = sp_str_empty;
+  if (s2 == NULL) s2 = sp_str_empty;
+  if (isstr2 && sp_str_byte_len(s2) == 0) return r1;
+  if (isstr1 && isstr2 && sp_str_byte_len(s1) == 0) return sp_str_ascii_only(s2) ? r1 : r2;
+  if (!isstr2 && strcmp(e2, sp_encoding_us_ascii().name) == 0) return r1;
+  if (!isstr1 && strcmp(e1, sp_encoding_us_ascii().name) == 0) return r2;
+  if (!isstr1) { const char *t = s1; s1 = s2; s2 = t; int ti = isstr1; isstr1 = isstr2; isstr2 = ti; }
+  if (isstr1) {
+    int cr1 = sp_str_ascii_only(s1) ? 7 : 8;
+    if (isstr2) {
+      int cr2 = sp_str_ascii_only(s2) ? 7 : 8;
+      if (cr1 != cr2) { if (cr1 == 7) return r2; if (cr2 == 7) return r1; }
+      if (cr2 == 7) return r1;
+    }
+    if (cr1 == 7) return r2;
+  }
+  return sp_box_nil();
+}
+
 static sp_RbVal sp_poly_case_conv(sp_RbVal v, const char *(*fn)(const char *), const char *meth) {
   if (v.tag == SP_TAG_SYM && sp_sym_name_fn && sp_json_sym_intern_fn)
     return sp_box_sym(sp_json_sym_intern_fn(fn(sp_sym_name_fn((sp_sym)v.v.i))));

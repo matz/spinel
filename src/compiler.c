@@ -6052,15 +6052,17 @@ static int comp_included_method_index_1(Compiler *c, const char *name, int call_
 /* See compiler.h. */
 int comp_object_include_method(Compiler *c, const char *name) {
   if (!name) return -1;
-  int oc = comp_core_class(c, CORE_OBJECT), om = oc >= 0 ? call_target(c, -1, oc, name, 0, NULL) : -1;
-  for (int k = c->ntoplevel_includes - 1; k >= 0; k--) {
+  int oc = comp_core_class(c, CORE_OBJECT), om = oc >= 0 ? call_target(c, -1, oc, name, 0, NULL) : -1, r = -1;
+  mtab_enter(c);   /* (the plan's own read: the includes' tables, which every non-main self's chain meets past its class's) */
+  for (int k = c->ntoplevel_includes - 1; k >= 0 && r < 0; k--) {
     if (c->toplevel_extends[k]) continue;
     int mi = toplevel_mod_method(c, k, name, 0);
     if (mi < 0) continue;
     /* (the copy of it Object holds, which runs with the caller's self, where Object has one) */
-    return om >= 0 && c->scopes[om].class_id == oc && c->scopes[om].is_include_copy && c->scopes[om].def_node == c->scopes[mi].def_node ? om : mi;
+    r = om >= 0 && c->scopes[om].class_id == oc && c->scopes[om].is_include_copy && c->scopes[om].def_node == c->scopes[mi].def_node ? om : mi;
   }
-  return -1;
+  mtab_leave(c);
+  return r;
 }
 
 /* Does a module main extends hold `name`, for a bare call in top-level code

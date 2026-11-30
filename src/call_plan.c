@@ -9567,7 +9567,7 @@ static BareArm bare_arm_lookup(Compiler *c, int id, int self) {
   if (kern == KERN_CELL) a.held = 1, kern = KERN_LACKS;
   /* (an undef of the name on self's chain hides every builtin above it: the raise where the record places it
      before the call, held where it cannot) */
-  int undef = !answers && self >= 0 && comp_is_undeffed_in_chain(c, self, nm);
+  int undef = !answers && self >= 0 && cplan_undefined(c, self, 0, nm);
   if (undef && !cplan_undef_before(c, id, self, nm)) a.held = 1;
   int row = !answers && !undef && (kern == KERN_LACKS ? basicobject_own_method(nm)
                          : self >= 0        ? mm_answers(c, id, self, nm)
@@ -10086,7 +10086,7 @@ int cplan_bare_kernel_none(Compiler *c, int id) { return bare_kernel_rows(c, id,
 /* See call_plan.h. */
 int cplan_self_may_lack_kernel(Compiler *c, const char *nm) {
   for (int k = 0; k < c->nclasses; k++)
-    if (class_is_blank_slate(c, k) || comp_is_undeffed_in_chain(c, k, nm)) return 1;
+    if (class_is_blank_slate(c, k) || cplan_undefined(c, k, 0, nm)) return 1;
   int n = 0;
   const int *ids = nt_nodes_of_kind(c->nt, NK_ConstantReadNode, &n);
   for (int i = 0; i < n; i++)

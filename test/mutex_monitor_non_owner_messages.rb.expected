@@ -1,0 +1,24 @@
+unlock free: Attempt to unlock a mutex which is not locked
+wait free: Attempt to unlock a mutex which is not locked
+wait(0) free: Attempt to unlock a mutex which is not locked
+wait(0.01) free: Attempt to unlock a mutex which is not locked
+sleep free: Attempt to unlock a mutex which is not locked
+unlock other thread: Attempt to unlock a mutex which is locked by another thread/fiber
+wait other thread: Attempt to unlock a mutex which is locked by another thread/fiber
+wait(0.01) other thread: Attempt to unlock a mutex which is locked by another thread/fiber
+sleep other thread: Attempt to unlock a mutex which is locked by another thread/fiber
+unlock other fiber: Attempt to unlock a mutex which is locked by another thread/fiber
+false
+exit free: current fiber not owner
+mon_exit free: current fiber not owner
+exit other thread: current fiber not owner
+exit other fiber: current fiber not owner
+mon_exit other fiber: current fiber not owner
+false
+exit owner: ok
+exit owner again: ok
+false
+mixin mon_exit free: current fiber not owner
+mixin mon_exit owner: ok
+mixin mon_exit owner again: ok
+mixin mon_exit after: current fiber not owner

@@ -342,6 +342,7 @@ void       sp_Mutex_lock(sp_mutex *m);
 void       sp_sched_trap_enter(void);   /* sp_trap_call runs a trap proc */
 void       sp_sched_trap_leave(void);
 void       sp_Mutex_unlock(sp_mutex *m);
+void       sp_Monitor_exit(sp_mutex *m);   /* Monitor#exit: raises for a non-owner Fiber */
 sp_RbVal   sp_Mutex_sleep(sp_mutex *m, int has_timeout, double timeout);  /* #sleep / #sleep(t) */
 sp_bool   sp_Mutex_try_lock(sp_mutex *m);   /* #try_lock: true if acquired */
 sp_bool   sp_Mutex_locked(sp_mutex *m);     /* #locked? */

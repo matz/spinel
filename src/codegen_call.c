@@ -7935,7 +7935,7 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
     }
     else if (sp_streq(name, "prepend")) {
       buf_printf(b, "sp_String_set_bin(_m%d, ", tv2);
-      for (int j = 0; j < argc; j++) buf_puts(b, "sp_str_concat(");
+      for (int j = 0; j < argc; j++) buf_puts(b, j ? "sp_str_concat(" : "sp_str_prepend_concat(");
       emit_str_expr(c, argv[0], b);
       for (int j = 1; j < argc; j++) { buf_puts(b, ", "); emit_str_expr(c, argv[j], b); buf_puts(b, ")"); }
       buf_printf(b, ", sp_String_cstr(_m%d))); ", tv2);

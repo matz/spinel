@@ -1211,15 +1211,13 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     /* An empty hash literal is typed by context too, and its freeze fell
        through every arm the same way (#3828). Its frozen bit lives in the GC
        header, so the emitted pointer keeps its own type. */
-    if (ak == TY_UNKNOWN && argc == 0 && sp_streq(name, "freeze")) {
+    if (ak == TY_UNKNOWN && argc == 0 && is_freeze_name(name)) {
       NodeKind hvk = nt_kind(nt, recv);
       int hen = 0;
       if ((hvk == NK_HashNode || hvk == NK_KeywordHashNode) &&
           (nt_arr(nt, recv, "elements", &hen), hen == 0)) {
         int ht = ++g_tmp;
-        buf_printf(b, "({ __typeof__(");
-        emit_expr(c, recv, b);
-        buf_printf(b, ") _t%d = ", ht);
+        buf_printf(b, "({ __auto_type _t%d = ", ht);
         emit_expr(c, recv, b);
         buf_printf(b, "; sp_gc_freeze((void *)_t%d); _t%d; })", ht, ht);
         return 1;

@@ -23313,6 +23313,28 @@ static int sp_at_exit_run(int status) {
   sp_fin_run_exit();
   return st;
 }
+/* Kernel#fork with a block: the block runs in the child, and the child ends
+   after it through the at_exit hooks, as CRuby's does (rb_f_fork yields
+   under a protect and calls ruby_stop): falling off the block's end exits 0,
+   an `exit` in it names the status, and an uncaught raise is printed and
+   exits 1, each as the program's own end would. The child starts with the
+   exception and jump stacks empty, as a hook does: the frames of the
+   parent's code around the call are not the child's to return into, so what
+   the block leaves unhandled ends the child by the program's own paths, and
+   a `break` or `return` out of it misses, a LocalJumpError. Both output
+   streams are flushed first, as CRuby flushes them before every fork, or
+   the child would write the parent's buffered lines again at its end. The
+   parent is handed the child's pid. */
+SP_COLD static sp_int sp_kernel_fork_blk(sp_Proc *h) {
+  sp_File_flush(sp_io_stdout()); sp_File_flush(sp_io_stderr());
+  int pid = sp_sched_fork();
+  if (pid != 0) return (sp_int)pid;
+  SP_GC_ROOT(h);
+  sp_exc_top = 0; sp_proc_ret_head = NULL; sp_brk_top = 0; sp_catch_top = 0;
+  sp_int args[16] = {0};   /* sp_proc_call's fixed slot convention */
+  sp_proc_call(h, 0, args);
+  exit(sp_at_exit_run(0));
+}
 /* lib/sp_exc.c's raise drains the hooks through this */
 #ifndef SPINEL_EXT_HOST
 SP_CONSTRUCTOR static void sp_exc_install_at_exit(void) { sp_at_exit_run_fn = sp_at_exit_run; }

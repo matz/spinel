@@ -215,6 +215,15 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     return 1;
   }
 
+  /* fork { ... }: the block runs in the child, as the proc it is
+     (sp_kernel_fork_blk); the parent's value is the child's pid */
+  if (recv < 0 && sp_streq(name, "fork") && argc == 0 && nt_ref(nt, id, "block") >= 0 && !bare_call_class_owned(c, id)) {
+    buf_puts(b, "sp_kernel_fork_blk(");
+    if (!emit_forwarded_proc_arg(c, nt_ref(nt, id, "block"), b)) emit_proc_literal(c, id, b);
+    buf_puts(b, ")");
+    return 1;
+  }
+
   /* at_exit { ... } -> register the block as a Proc; sp_at_exit_run runs
      the hooks in reverse order, from main()'s tail and from every other path
      that ends the program. The registration expression evaluates to the proc;

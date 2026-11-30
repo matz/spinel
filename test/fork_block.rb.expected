@@ -1,0 +1,9 @@
+child: hello 1
+parent: true 0 0
+exit: 3
+child body
+child at_exit
+hooked exit: 5
+raise: 1
+in a method: m
+done

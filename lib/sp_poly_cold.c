@@ -1375,6 +1375,15 @@ sp_RbVal sp_poly_dup(sp_RbVal v, int keep_frozen)
      changes apart */
   if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id == SP_BUILTIN_TIME)
     return sp_box_time(sp_time_dup((sp_Time *)v.v.p));
+  /* a Proc's copy is a new Proc, unfrozen unless clone keeps it frozen, as
+     the typed receiver's (sp_proc_dup) */
+  if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id == SP_BUILTIN_PROC) {
+    void *p = v.v.p; SP_GC_ROOT(p);
+    v.v.p = sp_proc_dup((sp_Proc *)p, keep_frozen);
+    /* (a boxed Proc's freeze marks its object, which clone keeps too) */
+    if (keep_frozen && sp_gc_is_frozen(p)) sp_gc_freeze(v.v.p);
+    return v;
+  }
 
   /* Hash#dup/#clone on a boxed hash: a shallow copy of the same variant. The
      hash went out as-is, so a `dup` taken to keep the caller's hash intact
@@ -2058,8 +2067,24 @@ const char *sp_str_format_polyarr(const char *fmt, sp_PolyArray *a) {
       if (c == '*') {
         /* dynamic width / precision: the next positional argument supplies the
            number (a negative width left-justifies, like printf) */
-        if (idx >= a->len) { free(buf); sp_raise_cls("ArgumentError", "too few arguments"); }
-        sp_RbVal wv = a->data[idx]; idx++;
+        /* `*N$` takes the Nth argument (1-based), as a numbered reference */
+        sp_int wpos = 0; const char *wq = p + 1;
+        while (wq < pend && *wq >= '0' && *wq <= '9' && wpos < 100000000) wpos = wpos * 10 + (*wq++ - '0');
+        sp_RbVal wv;
+        /* (numbered and unnumbered references do not mix, CRuby's messages) */
+        if (wpos > 0 && wq < pend && *wq == '$') {
+          if (used_sequential) { free(buf); sp_raise_cls("ArgumentError", sp_sprintf("numbered(%lld) after unnumbered(%lld)", (long long)wpos, (long long)idx)); }
+          if (wpos > a->len) { free(buf); sp_raise_cls("ArgumentError", "too few arguments"); }
+          wv = a->data[wpos - 1];
+          used_numbered = TRUE;
+          p = wq;   /* (at the `$`, which the p++ below steps past) */
+        }
+        else {
+          if (used_numbered) { free(buf); sp_raise_cls("ArgumentError", sp_sprintf("unnumbered(%lld) mixed with numbered", (long long)idx + 1)); }
+          if (idx >= a->len) { free(buf); sp_raise_cls("ArgumentError", "too few arguments"); }
+          wv = a->data[idx]; idx++;
+          used_sequential = TRUE;
+        }
         if (wv.tag == SP_TAG_FLT && !(wv.v.f >= (sp_float)INTPTR_MIN && wv.v.f < -(sp_float)INTPTR_MIN)) {
           free(buf); sp_float_arg_check(wv.v.f);
         }
@@ -3822,7 +3847,10 @@ sp_RbVal sp_poly_each_elem_slow(sp_RbVal a, sp_int i) {
   if (a.tag != SP_TAG_OBJ) return sp_box_nil();
   if (sp_enum_is_walker(a)) return sp_enum_walk_at(a, i);
   if (a.cls_id == SP_BUILTIN_OBJ_RANGE && a.v.p && ((sp_ObjRange *)a.v.p)->wbuf) return sp_orange_walk_at((sp_ObjRange *)a.v.p, i);
-  { sp_PolyArray *fi = sp_enum_finite_items(a); if (fi) return (i >= 0 && i < fi->len) ? fi->data[i] : sp_box_nil(); }
+  sp_PolyArray *items = sp_enum_finite_items(a);
+  if (items)
+    return i >= 0 && i < items->len
+           ? sp_enum_step_item(sp_poly_yields_pair(a), items->data[i]) : sp_box_nil();
   switch (a.cls_id) {
     case SP_BUILTIN_INT_ARRAY: case SP_BUILTIN_FLT_ARRAY:
     case SP_BUILTIN_STR_ARRAY: case SP_BUILTIN_POLY_ARRAY: case SP_BUILTIN_PTR_ARRAY:
@@ -4529,6 +4557,9 @@ SP_NORETURN SP_COLD void sp_raise_poly(sp_RbVal v) {
      variable's */
   if (sp_poly_is_strbuf(v) && v.v.p) {
     sp_String *h = (sp_String *)v.v.p;
+#if defined(SP_EXC_ABORT) && !defined(SP_EXC_ABORT_REPORT)
+    sp_raise_cls("RuntimeError", sp_String_cstr(h));   /* print and trap, as sp_raise_cls_handle */
+#endif
     SP_GC_ROOT(h);
     sp_Exception *e = sp_exc_new_for_catch("RuntimeError", sp_exc_msg_given(sp_String_cstr(h)));
     SP_GC_ROOT(e);
@@ -4621,6 +4652,9 @@ SP_NORETURN SP_COLD void sp_raise_poly_msg_h(sp_RbVal v, sp_RbVal m) {
         (!strcmp(cn, "Exception") || (sp_user_exc_parent_fn && sp_user_exc_parent_fn(cn)) ||
          sp_exc_parent_of_name(cn))) {
       sp_String *h = (sp_String *)m.v.p;
+#if defined(SP_EXC_ABORT) && !defined(SP_EXC_ABORT_REPORT)
+      sp_raise_cls(cn, sp_strbuf_read(h));   /* print and trap, as sp_raise_cls_handle */
+#endif
       SP_GC_ROOT(h);
       sp_raise_exc((sp_Exception *)sp_exc_attach_msg(
         sp_exc_new_for_catch(cn, sp_exc_msg_given(sp_strbuf_read(h))), h));
@@ -4801,27 +4835,97 @@ SP_COLD sp_int sp_enum_walk_len(sp_RbVal v) {
   sp_Enumerator *w = (sp_Enumerator *)v.v.p;
   SP_GC_ROOT(w);
   while (!w->walk_done && w->walk_buf->len <= w->walk_next) {
-    sp_RbVal it;
-    if (w->gen) {
-      if (!w->fib) {
-        w->fib = sp_Enumerator_new_fiber(w);
-        sp_gc_wb(w);
-      }
-      if (!sp_Fiber_alive(w->fib)) { w->walk_done = TRUE; break; }
-      it = sp_Fiber_resume(w->fib, sp_box_nil());
-      /* the body ended: what it answered is the walk's answer (gen_result,
-         as #next keeps it for StopIteration#result) */
-      if (!sp_Fiber_alive(w->fib)) { sp_gc_wb((void *)w); w->gen_result = it; w->walk_done = TRUE; break; }
+    if (w->gen && !w->fib && w->gen != sp_enum_direct_generate) {
+      sp_Fiber *fiber = sp_Enumerator_new_fiber(w);
+      sp_gc_wb(w);
+      w->fib = fiber;
     }
-    else {
-      sp_int n = w->items ? w->items->len : 0;
-      if (n == 0 || (!w->endless && w->cursor >= n)) { w->walk_done = TRUE; break; }
-      it = w->items->data[w->cursor % n];
-      w->cursor++;
+    sp_RbVal it;
+    sp_EnumRunStep step = sp_enum_run_pull(w, &w->fib, &w->cursor, sp_box_nil(), &it);
+    if (step != SP_ENUM_RUN_YIELD) {
+      if (step == SP_ENUM_RUN_RETURN) { sp_gc_wb(w); w->gen_result = it; }
+      w->walk_done = TRUE;
+      break;
     }
     sp_PolyArray_push(w->walk_buf, it);
   }
   return w->walk_buf->len;
+}
+
+typedef struct {
+  sp_EnumDirect direct;
+  sp_RbVal source, previous;
+  sp_Proc *predicate;
+  sp_PolyArray *group;
+  sp_int index;
+  sp_bool split_on_true, done;
+} sp_AdjacentRun;
+
+static void sp_adjacent_run_scan(void *p) {
+  sp_AdjacentRun *run = (sp_AdjacentRun *)p;
+  sp_mark_rbval(run->direct.last);
+  sp_mark_rbval(run->source);
+  sp_mark_rbval(run->previous);
+  sp_gc_mark(run->predicate);
+  if (run->group) sp_gc_mark(run->group);
+}
+
+static sp_EnumDirect *sp_adjacent_run_fresh(sp_EnumDirect *direct) {
+  sp_AdjacentRun *source = (sp_AdjacentRun *)direct;
+  SP_GC_ROOT(source);
+  sp_AdjacentRun *run = (sp_AdjacentRun *)sp_gc_alloc(sizeof *run, NULL, sp_adjacent_run_scan);
+  run->direct.fresh = direct->fresh;
+  run->direct.pull = direct->pull;
+  run->source = source->source;
+  run->predicate = source->predicate;
+  run->split_on_true = source->split_on_true;
+  return &run->direct;
+}
+
+static sp_EnumRunStep sp_adjacent_run_pull(sp_EnumDirect *direct, sp_RbVal *out) {
+  sp_AdjacentRun *run = (sp_AdjacentRun *)direct;
+  SP_GC_ROOT(run);
+  if (run->done || (!run->group && !sp_poly_arr_len_ex(run->source))) {
+    run->done = TRUE;
+    *out = sp_box_nil();
+    return SP_ENUM_RUN_RETURN;
+  }
+  if (!run->group) {
+    sp_PolyArray *group = sp_PolyArray_new(); SP_GC_ROOT(group);
+    sp_RbVal item = sp_poly_each_elem(run->source, run->index++);
+    sp_gc_wb(run); run->group = group; run->previous = item;
+    sp_PolyArray_push(group, item);
+  }
+  while (run->index < sp_poly_arr_len_ex(run->source)) {
+    sp_RbVal item = sp_poly_each_elem(run->source, run->index++);
+    SP_GC_ROOT_RBVAL(item);
+    sp_bool split = sp_poly_truthy(sp_penum_call2(run->predicate, run->previous, item)) == run->split_on_true;
+    sp_gc_wb(run); run->previous = item;
+    if (split) {
+      sp_PolyArray *closed = run->group; SP_GC_ROOT(closed);
+      sp_PolyArray *group = sp_PolyArray_new();
+      sp_gc_wb(run); run->group = group;
+      sp_PolyArray_push(group, item);
+      *out = sp_box_poly_array(closed);
+      return SP_ENUM_RUN_YIELD;
+    }
+    sp_PolyArray_push(run->group, item);
+  }
+  run->done = TRUE;
+  *out = sp_box_poly_array(run->group);
+  return SP_ENUM_RUN_YIELD;
+}
+
+SP_COLD sp_Enumerator *sp_adjacent_enumerator(sp_RbVal source, sp_Proc *predicate, sp_bool split_on_true) {
+  SP_GC_ROOT_RBVAL(source); SP_GC_ROOT(predicate);
+  sp_poly_iter_check(source, split_on_true ? "slice_when" : "chunk_while");
+  sp_AdjacentRun *saved = (sp_AdjacentRun *)sp_gc_alloc(sizeof *saved, NULL, sp_adjacent_run_scan);
+  *saved = (sp_AdjacentRun){.direct = {.fresh = sp_adjacent_run_fresh, .pull = sp_adjacent_run_pull},
+                           .source = source, .predicate = predicate,
+                           .split_on_true = split_on_true};
+  sp_Enumerator *e = sp_Enumerator_new_direct(&saved->direct, sp_box_nil());
+  e->has_src = TRUE;
+  return sp_enum_as_gen(e);
 }
 
 void sp_proc_call_spread_wide(sp_Proc *p, sp_Proc *blk, sp_RbVal arr, sp_int n, int kwpos) {
@@ -5961,7 +6065,21 @@ sp_RbVal sp_poly_arr_values_at(sp_RbVal v, sp_PolyArray *idx) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_MATCHDATA && v.v.p) {
     SP_GC_ROOT_RBVAL(v); SP_GC_ROOT(idx);
     sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
-    for (sp_int i = 0; idx && i < idx->len; i++) sp_PolyArray_push(out, sp_poly_md_group((sp_MatchData *)v.v.p, idx->data[i]));
+    sp_int glen = ((sp_MatchData *)v.v.p)->ncap;
+    for (sp_int i = 0; idx && i < idx->len; i++) {
+      /* a Range selects the run of groups it covers, as Array#values_at's */
+      if (idx->data[i].tag == SP_TAG_OBJ && idx->data[i].cls_id == SP_BUILTIN_RANGE && idx->data[i].v.p) {
+        sp_Range r = *(sp_Range *)idx->data[i].v.p;
+        sp_int f = r.nobeg ? 0 : r.first;
+        if (f < 0) f += glen;
+        if (f < 0) sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_poly_inspect(idx->data[i])));
+        sp_int l = r.noend ? glen - 1 : ((r.last < 0 ? r.last + glen : r.last) - (r.excl ? 1 : 0));
+        for (sp_int k = f; k <= l; k++)
+          sp_PolyArray_push(out, k < glen ? sp_poly_md_group((sp_MatchData *)v.v.p, sp_box_int(k)) : sp_box_nil());
+        continue;
+      }
+      sp_PolyArray_push(out, sp_poly_md_group((sp_MatchData *)v.v.p, idx->data[i]));
+    }
     return sp_box_poly_array(out);
   }
   sp_poly_coll_chk(v, "values_at");
@@ -6067,6 +6185,8 @@ sp_RbVal sp_poly_exc_acc(sp_RbVal v, const char *which) {
   if (!strcmp(which, "path"))    return sp_exc_path_acc(e);
   if (!strcmp(which, "status"))  return sp_box_int(sp_exc_status_acc(e));
   if (!strcmp(which, "success?")) return sp_box_bool(sp_exc_success_acc(e));
+  if (!strcmp(which, "signo"))   return sp_box_int(sp_exc_signo_acc(e));
+  if (!strcmp(which, "signm"))   return sp_box_str_new(sp_exc_signm_acc(e));
   if (!strcmp(which, "reason"))  return sp_exc_reason_acc(e);
   if (!strcmp(which, "exit_value")) return sp_exc_exit_value_acc(e);
   if (!strcmp(which, "tag"))     return sp_exc_tag_acc(e);
@@ -8044,12 +8164,12 @@ sp_oint sp_enum_find_index_val(sp_RbVal recv, sp_RbVal x) {
   SP_GC_ROOT_RBVAL(x);
   sp_Enumerator *e = (sp_Enumerator *)recv.v.p;
   if (e->gen) {
-    sp_Fiber *f = sp_Enumerator_new_fiber(e);
+    e = sp_enum_prepare_run(e); SP_GC_ROOT(e);
+    sp_Fiber *f = sp_enum_run_fiber(e);
     SP_GC_ROOT(f);
     for (sp_int i = 0; ; i++) {
-      if (!sp_Fiber_alive(f)) break;
-      sp_RbVal v = sp_Fiber_resume(f, sp_box_nil());
-      if (!sp_Fiber_alive(f)) break;
+      sp_RbVal v;
+      if (sp_enum_run_resume(e, &f, sp_box_nil(), &v) != SP_ENUM_RUN_YIELD) break;
       if (sp_poly_rb_equal(v, x)) return sp_oint_of(i);
     }
     return sp_oint_nil();
@@ -10023,9 +10143,16 @@ sp_Enumerator *sp_Enumerator_new_from_rev(sp_RbVal arr) {
   return e;
 }
 
+sp_RbVal sp_yield_array_item(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_POLY_ARRAY && v.v.p)
+    return sp_box_poly_array(sp_PolyArray_dup(v.v.p));
+  return sp_yielded_packed(SP_PAIR_EACH, v)
+         ? sp_box_poly_array(sp_yielded_args(SP_PAIR_EACH, v)) : v;
+}
+
 sp_PolyArray *sp_Enumerator_to_a_yielded(sp_Enumerator *e, sp_bool as_args) {
   int pair = e ? e->yields_pair : 0;
-  sp_PolyArray *items = sp_Enumerator_to_a(e);
+  sp_PolyArray *items = sp_enum_to_a(e, TRUE);
   SP_GC_ROOT(items);
   if (!pair && !as_args) return items;
   for (sp_int i = 0; i < items->len; i++) {

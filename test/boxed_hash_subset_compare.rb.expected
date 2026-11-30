@@ -1,0 +1,5 @@
+true
+true
+false
+true
+"no implicit conversion of Integer into Hash"

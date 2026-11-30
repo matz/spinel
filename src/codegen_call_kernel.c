@@ -1497,12 +1497,17 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     Buf tb; memset(&tb, 0, sizeof tb);
     if (argc >= 1) tag_kind = emit_catch_tag(c, argv[0], &tb);
     else buf_puts(&tb, "(&(\"\\xff\")[1])");
+    /* (a throw read as a value, `"#{throw :x}"`, is its type's zero, or
+       nil, after the jump that never returns) */
+    TyKind vt = comp_ntype(c, id);
+    buf_puts(b, "({ ");
     if (tag_kind < 0) buf_printf(b, "sp_throw_boxed(%s, ", tb.p ? tb.p : "sp_box_nil()");
     else buf_printf(b, "sp_throw(%s, %d, ", tb.p ? tb.p : "", tag_kind);
     free(tb.p);
     if (argc >= 2) emit_boxed(c, argv[1], b);
     else buf_puts(b, "sp_box_nil()");
     buf_puts(b, ")");
+    buf_printf(b, "; %s; })", vt == TY_VOID || vt == TY_UNKNOWN || vt == TY_NIL ? "sp_box_nil()" : raise_tail_value_c(c, vt));
     return 1;
   }
 

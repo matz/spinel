@@ -491,6 +491,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
        sp_streq(name, "line") || sp_streq(name, "column") ||
        sp_streq(name, "key") || sp_streq(name, "receiver") ||
        sp_streq(name, "args") || sp_streq(name, "private_call?") ||
+       sp_streq(name, "signo") || sp_streq(name, "signm") ||
        sp_streq(name, "backtrace") || sp_streq(name, "cause") ||
        is_exception_full_message(name) ||
        (exc_um_skip == id && exc_um_only_acc(name))) &&

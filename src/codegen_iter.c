@@ -495,7 +495,17 @@ typedef struct {
      this class rather than the host method's */
   int cm_class, cm_self_id;
   int implicit_self;
+  /* a bare call the plan pins to a method of a class below self's (an entry's arm whose receiver its class test
+     proves: ver_end_mm_arms, ver_kern_mm_arm): self is bound to that class, recv_class */
+  int self_below;
 } InlineTarget;
+
+/* The class a bare call id in a method of class ecls binds self to where the plan pins it to mi, a method of a class
+   below ecls (cplan_pinned): that class; -1 for any other call */
+static int inline_self_below(Compiler *c, int id, int mi, int ecls) {
+  int k = mi >= 0 ? c->scopes[mi].class_id : -1;
+  return k >= 0 && ecls >= 0 && k != ecls && !c->classes[k].is_value_type && is_descendant(c, k, ecls) && cplan_pinned(c, id) ? k : -1;
+}
 
 /* a class method of a class (not a module, whose module_function twins
    are its instance methods too) */
@@ -510,7 +520,7 @@ static void emit_inline_receiver(Compiler *c, int mi, int recv, Buf *b) {
 
 static void inline_target_lookup(Compiler *c, int id, const char *name, int recv, InlineTarget *t) {
   const NodeTable *nt = c->nt;
-  t->mi = -1; t->recv_class = -1; t->cm_class = -1; t->cm_self_id = 0; t->implicit_self = 0;
+  t->mi = -1; t->recv_class = -1; t->cm_class = -1; t->cm_self_id = 0; t->implicit_self = 0; t->self_below = 0;
   if (recv < 0) {
     /* A bare call resolves to self first, as Ruby does and as the analyzer
        does (comp_self_call_mi): a top-level `def request` beside a class's
@@ -529,6 +539,7 @@ static void inline_target_lookup(Compiler *c, int id, const char *name, int recv
       if (t->mi < 0 && !cmethod_of_class(c, encl)) {
         t->mi = call_target(c, id, encl->class_id, name, 0, NULL);
         if (t->mi >= 0) t->implicit_self = 1;
+        if ((t->recv_class = inline_self_below(c, id, t->mi, encl->class_id)) >= 0) t->self_below = 1;
       }
     }
     else if (emit_self_class_body(c, id) >= 0) {
@@ -598,7 +609,7 @@ static void inline_target_lookup(Compiler *c, int id, const char *name, int recv
 static int inline_target_plan(Compiler *c, int id, const char *name, int recv, int narrow,
                               InlineTarget *t) {
   const NodeTable *nt = c->nt;
-  t->mi = -1; t->recv_class = -1; t->cm_class = -1; t->cm_self_id = 0; t->implicit_self = 0;
+  t->mi = -1; t->recv_class = -1; t->cm_class = -1; t->cm_self_id = 0; t->implicit_self = 0; t->self_below = 0;
   CallPlan p;
   if (recv < 0 && g_ie_class_id >= 0) {
     /* inside an instance_eval/exec splice self is the rebound receiver: its
@@ -637,6 +648,7 @@ static int inline_target_plan(Compiler *c, int id, const char *name, int recv, i
       if (rcls < 0) { t->mi = p.mi; return 1; }
       if (rcls == comp_core_class(c, CORE_OBJECT) && rcls != ecls) return 0;
       t->mi = p.mi; t->implicit_self = 1;
+      if ((t->recv_class = inline_self_below(c, id, p.mi, ecls)) >= 0) t->self_below = 1;
       return 1;
     }
     if (ecls >= 0 && encl->is_cmethod && p.via == UC_CMETH && p.owner_ci == ecls &&
@@ -699,7 +711,7 @@ static int inline_target_plan(Compiler *c, int id, const char *name, int recv, i
 
 static int inline_target_same(const InlineTarget *a, const InlineTarget *b) {
   return a->mi == b->mi && a->recv_class == b->recv_class && a->cm_class == b->cm_class &&
-         a->cm_self_id == b->cm_self_id && a->implicit_self == b->implicit_self;
+         a->cm_self_id == b->cm_self_id && a->implicit_self == b->implicit_self && a->self_below == b->self_below;
 }
 
 int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
@@ -1058,12 +1070,13 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
      on the way out. */
   const char *saved_recv_expr = g_inline_recv_expr;
   int saved_recv_cls = g_inline_recv_class;
-  if (recv >= 0 && recv_class >= 0) {
+  if ((recv >= 0 || it.self_below) && recv_class >= 0) {
     int self_is_val = c->classes[recv_class].is_value_type;
     int st = ++g_tmp;
     emit_indent(b, indent + 1);
     buf_printf(b, "sp_%s %s_t%d = ", c->classes[recv_class].c_name, self_is_val ? "" : "*", st);
-    emit_inline_receiver(c, mi, recv, b);
+    if (recv >= 0) emit_inline_receiver(c, mi, recv, b);
+    else buf_printf(b, "(sp_%s *)%s", c->classes[recv_class].c_name, g_self ? g_self : "self");   /* (self_below: the arm's test proves it) */
     g_inline_recv_expr = NULL; g_inline_recv_class = -1;
     buf_puts(b, ";");
     /* Root it: for the whole inlined body this temp is the only handle on the
@@ -5012,7 +5025,11 @@ int emit_hash_filter_loop(Compiler *c, int recv, int block, TyKind rt, const cha
      whose Hash arm this is (emit_array_filter_loop's Array arm says why):
      the key and the value bind from the two values the step yields, as
      CRuby's block binds them; by name alone, `|*kv|` read nil. */
-  if (block_binds_gathered(c, block)) {
+  /* a block the desugar lowered to one boxed value it takes apart at run
+     time (bs_lowered, over a receiver that may be an Array or a Hash) takes
+     the pair here, as the Array arm's element */
+  int pair1 = kp && !vp && nt_int(nt, block, "bs_lowered", 0) && klv && klv->type == TY_POLY;
+  if (pair1 || block_binds_gathered(c, block)) {
     int tp = ++g_tmp;
     char ks[32]; snprintf(ks, sizeof ks, "_t%d", tkey);
     emit_indent(b, indent + 1);
@@ -5030,8 +5047,14 @@ int emit_hash_filter_loop(Compiler *c, int recv, int block, TyKind rt, const cha
       emit_hash_val_box_text(c, rt, hs2, ks2, b);
     }
     buf_puts(b, ");\n");
-    char vals[32]; snprintf(vals, sizeof vals, "_t%d", tp);
-    emit_boxed_step_binds(c, block, vals, b, indent + 1, 0);
+    if (pair1) {
+      emit_indent(b, indent + 1);
+      buf_printf(b, "sp_RbVal lv_%s = sp_box_poly_array(_t%d); SP_GC_ROOT_RBVAL(lv_%s);\n", kp, tp, kp);
+    }
+    else {
+      char vals[32]; snprintf(vals, sizeof vals, "_t%d", tp);
+      emit_boxed_step_binds(c, block, vals, b, indent + 1, 0);
+    }
     kp = vp = NULL;
   }
   /* a key or a value the block holds outlives its pair when the block drops
@@ -7264,7 +7287,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
     /* `each { |x| }` over an Enumerator yielding several values in a step
        binds x the first of them; the builtins/ walks (`each { |x| yield x }`)
        hand the step on whole */
-    int tpair = 0;
+    int tpair = 0, forwarded_pair = 0;
     int gather = block_binds_gathered(c, block);
     {
       Scope *ss = comp_scope_of(c, id);
@@ -7275,6 +7298,11 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
           !(sn && strncmp(sn, "__enum", 6) == 0)) {
         tpair = ++g_tmp;
         emit_indent(b, indent); buf_printf(b, "int _t%d = sp_poly_yields_pair(_t%d);\n", tpair, ta);
+      }
+      if (builtin_yield_self_pair(c, id) == TY_POLY) {
+        forwarded_pair = ++g_tmp;
+        emit_indent(b, indent);
+        buf_printf(b, "int _t%d = sp_poly_yields_pair(_t%d);\n", forwarded_pair, ta);
       }
     }
     /* an Enumerator (or a String Range) has no element read of its own: walk
@@ -7364,8 +7392,8 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
          several values per step gives them all */
       if (tpair) {
         emit_indent(b, indent + 1);
-        buf_printf(b, "lv_%s = sp_yielded_args(_t%d, sp_poly_each_elem(_t%d, _t%d));\n",
-                   rename_local(block_rest_name(c, block)), tpair, ta, ti);
+        buf_printf(b, "lv_%s = sp_yielded_args(_t%d, sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_each_elem));\n",
+                   rename_local(block_rest_name(c, block)), tpair, ta, ti, tpair);
       }
       else {
         char rsrc[64]; snprintf(rsrc, sizeof rsrc, "sp_poly_each_elem(_t%d, _t%d)", ta, ti);
@@ -7377,7 +7405,9 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
          the element (a Hash entry's [k, v] pair), the half of the pair
          each_value / each_key yield, or every value an Enumerator's step
          yielded */
-      char elem[96]; snprintf(elem, sizeof elem, "sp_poly_each_elem(_t%d, _t%d)", ta, ti);
+      char elem[96];
+      if (tpair) snprintf(elem, sizeof elem, "sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_each_elem)", ta, ti, tpair);
+      else snprintf(elem, sizeof elem, "sp_poly_each_elem(_t%d, _t%d)", ta, ti);
       if (pv_half >= 0) {
         int tel = ++g_tmp;
         emit_indent(b, indent + 1);
@@ -7418,8 +7448,11 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
       Scope *e0s = comp_scope_of(c, block);
       LocalVar *e0lv = e0s ? scope_local(e0s, block_param_name(c, block, 0)) : NULL;
       TyKind e0t = (e0lv && e0lv->type != TY_UNKNOWN) ? e0lv->type : TY_POLY;
-      char src[96];
-      if (tpair) snprintf(src, sizeof src, "sp_yielded_first(_t%d, sp_poly_each_elem(_t%d, _t%d))", tpair, ta, ti);
+      char src[128];
+      if (tpair) snprintf(src, sizeof src, "sp_yielded_first(_t%d, sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_each_elem))",
+                          tpair, ta, ti, tpair);
+      else if (forwarded_pair) snprintf(src, sizeof src, "sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_each_elem)",
+                                       ta, ti, forwarded_pair);
       else snprintf(src, sizeof src, "sp_poly_each_elem(_t%d, _t%d)", ta, ti);
       emit_indent(b, indent + 1);
       emit_block_param_from_boxed(c, p0, e0t, src, b);
@@ -7895,7 +7928,8 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
         buf_printf(b, "_t%d = sp_enum_walk(_t%d); sp_bool _t%d = _t%d ? _t%d->str_bytewise : 0;\n", te, te, tbw, te, te);
       }
       emit_indent(b, indent + 1);
-      buf_printf(b, "sp_Fiber *_t%d = sp_Enumerator_new_fiber(_t%d); SP_GC_ROOT(_t%d);\n", tf, te, tf);
+      buf_printf(b, "_t%d = sp_enum_prepare_run(_t%d); sp_Fiber *_t%d = sp_enum_run_fiber(_t%d); SP_GC_ROOT(_t%d);\n",
+                 te, te, tf, te, tf);
       emit_indent(b, indent + 1);
       buf_printf(b, "sp_int _t%d = 0, _t%d = 0; sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", ti, ti2, tv, tv);
       /* a bsearch Enumerator (Array#bsearch without a block) visits the
@@ -7968,7 +8002,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       buf_puts(b, "}\n");
       if (tres) {
         emit_indent(b, indent + 1);
-        buf_printf(b, "if (!_t%d) _t%d = sp_enum_walk_result(_t%d);\n", tf, tres, te);
+        buf_printf(b, "if (!_t%d || !_t%d->gen) _t%d = sp_enum_walk_result(_t%d);\n", te, te, tres, te);
       }
       emit_indent(b, indent);
       buf_puts(b, "}\n");

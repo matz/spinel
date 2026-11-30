@@ -8755,31 +8755,24 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
    read of any other name is a captured/free variable. (NameSet + helpers are
    defined near the top, shared with the cell-capture machinery.) */
 
-/* True if `id` starts a nested block/lambda whose locals belong to it, not to
-   the proc we're walking -- recursion stops there. */
-int is_nested_block(const char *ty) {
-  return ty && (sp_streq(ty, "BlockNode") || sp_streq(ty, "LambdaNode"));
-}
-
 /* Collect the local names WRITTEN in the proc body subtree (the proc's own
    locals), not descending into nested blocks. */
 void proc_collect_locals(Compiler *c, int id, NameSet *locals) {
   if (id < 0) return;
-  const char *ty = nt_type(c->nt, id);
   NodeKind ty_k = nt_kind(c->nt, id);
-  if (!ty) return;
+  if (ty_k == NK_NONE) return;
   if (nt_is_lvar_write_kind(ty_k))
     nameset_add(locals, nt_str(c->nt, id, "name"));
   int nr = nt_num_refs(c->nt, id);
   for (int i = 0; i < nr; i++) {
     int ch = nt_ref_at(c->nt, id, i);
-    if (ch >= 0 && !is_nested_block(nt_type(c->nt, ch))) proc_collect_locals(c, ch, locals);
+    if (ch >= 0 && !nt_is_block_kind(nt_kind(c->nt, ch))) proc_collect_locals(c, ch, locals);
   }
   int na = nt_num_arrs(c->nt, id);
   for (int i = 0; i < na; i++) {
     int n = 0; const int *ids = nt_arr_at(c->nt, id, i, &n);
     for (int k = 0; k < n; k++)
-      if (ids[k] >= 0 && !is_nested_block(nt_type(c->nt, ids[k]))) proc_collect_locals(c, ids[k], locals);
+      if (ids[k] >= 0 && !nt_is_block_kind(nt_kind(c->nt, ids[k]))) proc_collect_locals(c, ids[k], locals);
   }
 }
 
@@ -8844,9 +8837,8 @@ static void collect_block_param_names(Compiler *c, int blk, NameSet *out) {
    proc_collect_locals this descends through nested blocks. */
 static void collect_locals_deep(Compiler *c, int id, NameSet *out) {
   if (id < 0) return;
-  const char *ty = nt_type(c->nt, id);
   NodeKind ty_k = nt_kind(c->nt, id);
-  if (!ty) return;
+  if (ty_k == NK_NONE) return;
   if (nt_is_lvar_write_kind(ty_k))
     nameset_add(out, nt_str(c->nt, id, "name"));
   {
@@ -8870,7 +8862,7 @@ static void collect_locals_deep(Compiler *c, int id, NameSet *out) {
       }
     }
   }
-  if (is_nested_block(ty)) collect_block_param_names(c, id, out);
+  if (nt_is_block_kind(ty_k)) collect_block_param_names(c, id, out);
   int nr = nt_num_refs(c->nt, id);
   for (int i = 0; i < nr; i++) { int ch = nt_ref_at(c->nt, id, i); if (ch >= 0) collect_locals_deep(c, ch, out); }
   int na = nt_num_arrs(c->nt, id);
@@ -9557,38 +9549,6 @@ static int stmt_is_yielder_push(Compiler *c, int id, const char *yname) {
   return rn && sp_streq(rn, yname);
 }
 
-
-/* Does a generator body yield several values in one step -- `y.yield(a, b)`,
-   or a splatted `y.yield(*xs)` on its yielder `yname`? The
-   fiber packs such a step as an Array, which the enumerator must then mark
-   yields_pair so a `|*r|` block takes it spread and a `|x|` block its first. */
-static int gen_yields_multi(const Compiler *c, int id, const char *yname) {
-  const NodeTable *nt = c->nt;
-  if (id < 0 || !yname) return 0;
-  const char *ty = nt_type(nt, id);
-  NodeKind ty_k = nt_kind(nt, id);
-  if (!ty) return 0;
-  if (nt_is_scope_owner_kind(ty_k))
-    return 0;
-  /* a nested block or lambda whose own parameter is named like the yielder
-     yields to that parameter, not to this generator */
-  if ((nt_is_block_kind(ty_k)) &&
-      subtree_has_param_named_pub(c, nt_ref(nt, id, "parameters"), yname))
-    return 0;
-  if (ty_k == NK_CallNode) {
-    const char *nm = nt_str(nt, id, "name");
-    int rcv = nt_ref(nt, id, "receiver");
-    if (nm && sp_streq(nm, "yield") && rcv >= 0 &&
-        nt_kind(nt, rcv) == NK_LocalVariableReadNode &&
-        nt_str(nt, rcv, "name") && sp_streq(nt_str(nt, rcv, "name"), yname)) {
-      int ac; const int *av = nt_call_args(nt, id, &ac);
-      if (ac != 1) return 1;
-      if (ac == 1 && nt_kind(nt, av[0]) == NK_SplatNode) return 1;
-    }
-  }
-  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (gen_yields_multi(c, _ch, yname)) return 1; }
-  return 0;
-}
 
 void ahead_body_enter(Compiler *c) { c->ahead_bodies++; }
 void ahead_body_leave(Compiler *c) { c->ahead_bodies--; }
@@ -10360,7 +10320,6 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
      If there are captures, allocate a GC-managed capture struct, fill it,
      assign to fiber->user_data, then return the fiber.
      Without captures: just sp_Fiber_new(fname). */
-  int gen_multi = as_gen && gen_yields_multi(c, body, bp0);
   if (ncap > 0 || cap_self || cap_cls) {
     int tc = ++g_tmp;
     /* For a generator the fiber is created lazily by the enumerator, so only the
@@ -10424,9 +10383,9 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
     for (int i = 0; i < ncap; i++) free(cap_rn[i]);
     free(cap_rn);
     if (as_gen) {
-      buf_printf(b, "%ssp_Enumerator_new_gen(%s, _t%d, ", gen_multi ? "sp_enum_mark_pair(" : "", fname, tc);
+      buf_printf(b, "sp_enum_mark_pair(sp_Enumerator_new_gen(%s, _t%d, ", fname, tc);
       emit_enum_size_arg(c, size_node, b);
-      buf_puts(b, gen_multi ? "))" : ")");
+      buf_puts(b, "))");
     }
     else {
       emit_indent(g_pre, g_indent);
@@ -10435,9 +10394,9 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
     }
   }
   else if (as_gen) {
-    buf_printf(b, "%ssp_Enumerator_new_gen(%s, NULL, ", gen_multi ? "sp_enum_mark_pair(" : "", fname);
+    buf_printf(b, "sp_enum_mark_pair(sp_Enumerator_new_gen(%s, NULL, ", fname);
     emit_enum_size_arg(c, size_node, b);
-    buf_puts(b, gen_multi ? "))" : ")");
+    buf_puts(b, "))");
   }
   else {
     buf_printf(b, "sp_Fiber_new(%s)", fname);
@@ -17519,8 +17478,17 @@ static void emit_struct_super_spread(Compiler *c, ClassInfo *cls, const int *arg
     if (cls->is_data && cls->nmembers > 0) {
       Buf ml; memset(&ml, 0, sizeof ml);
       for (int a = 0; a < cls->nmembers; a++) buf_printf(&ml, "\"%s\", ", cls->ivars[a] + 1);
+      /* (a key naming no member is unknown, as Data#initialize finds it) */
       buf_printf(b, " sp_kwargs_verify(_t%d, (const char *const[]){%s0}, (const char *const[]){%s0},"
-                    " (const char *const[]){0}, 0);", th, ml.p, ml.p);
+                    " (const char *const[]){0}, 1);", th, ml.p, ml.p);
+      free(ml.p);
+    }
+    /* a keyword Struct's key that names no member is CRuby's ArgumentError */
+    else if (kwh >= 0 && cls->nmembers > 0) {
+      Buf ml; memset(&ml, 0, sizeof ml);
+      for (int a = 0; a < cls->nmembers; a++) buf_printf(&ml, "%s\"%s\"", a ? ", " : "", cls->ivars[a] + 1);
+      buf_printf(b, " if (_t%d.tag != SP_TAG_NIL && sp_poly_length(_t%d) > 0) (void)sp_kw_splat_check(_t%d, (const char *const[]){%s}, %d, NULL, 0);",
+                 th, th, th, ml.p, cls->nmembers);
       free(ml.p);
     }
   }
@@ -17536,6 +17504,14 @@ static void emit_struct_super_spread(Compiler *c, ClassInfo *cls, const int *arg
       buf_printf(b, " if (!_t%d && (", tk);
       buf_printf(b, hash_given, th, th);
       buf_printf(b, ")) sp_PolyArray_push(_t%d, _t%d);", ta, th);
+      /* keywords that are the members: one naming none is CRuby's
+         ArgumentError, `unknown keywords: z` */
+      if (cls->nmembers > 0) {
+        Buf ml; memset(&ml, 0, sizeof ml);
+        for (int a = 0; a < cls->nmembers; a++) buf_printf(&ml, "%s\"%s\"", a ? ", " : "", cls->ivars[a] + 1);
+        buf_printf(b, " if (_t%d) (void)sp_kw_splat_check(_t%d, (const char *const[]){%s}, %d, NULL, 0);", tk, th, ml.p, cls->nmembers);
+        free(ml.p);
+      }
     }
     buf_printf(b, " sp_int _t%d = sp_PolyArray_length(_t%d);", tl, ta);
     buf_printf(b, " if (_t%d > %d) sp_raise_cls(\"ArgumentError\", (&(\"\\xff\" \"struct size differs\")[1]));", tl, cls->nmembers);
@@ -18298,6 +18274,16 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
         Buf mh; memset(&mh, 0, sizeof mh);
         int mk, hm = comp_ntype(c, argv2[0]) == TY_STRING && exc_msg_hold(c, argv2[0], b, &mh, &mk);
         buf_printf(b, "(%s->msg = ", g_self);
+        /* keywords alone (`super(**opts)`): none passes no message at all,
+           the class name's default, and some pass their Hash, as its to_s */
+        if (argc2 == 1 && nt_kind(c->nt, argv2[0]) == NK_KeywordHashNode) {
+          int th = ++g_tmp;
+          buf_printf(b, "({ sp_RbVal _t%d = ", th); emit_boxed(c, argv2[0], b);
+          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_length(_t%d) == 0 ? (const char *)NULL : sp_poly_to_s(_t%d); })", th, th, th);
+          buf_printf(b, ", sp_gc_wb((void *)%s), %s->msg)", g_self, g_self);
+          free(mh.p);
+          return;
+        }
         /* nilable: Exception#initialize STRINGIFIES its message (super(nil)
            keeps the class-name default in CRuby), it never type-checks it.
            A boxed nil stays NULL (no message given): emit_str_expr_nilable
@@ -18396,6 +18382,47 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
         if (nm) kw_error_message(kmiss, sizeof kmiss, "missing", nm, ml);
       }
       buf_puts(b, "(");
+      /* a key naming no member: a literal one is CRuby's ArgumentError where
+         the super runs (Data's wording, `unknown keyword: :z`, a Struct's
+         `unknown keywords: z`), and a `**h` of a local's is checked as it
+         runs (sp_kw_splat_check), the members given literally aside */
+      if (kwh >= 0) {
+        int kn = 0; const int *ke = nt_arr(c->nt, kwh, "elements", &kn);
+        char ul[512] = ""; int nu = 0;
+        unsigned char lit[64]; memset(lit, 0, sizeof lit);
+        for (int e = 0; e < kn; e++) {
+          if (nt_kind(c->nt, ke[e]) != NK_AssocNode) continue;
+          int kk = nt_ref(c->nt, ke[e], "key");
+          const char *kname = kk >= 0 && nt_kind(c->nt, kk) == NK_SymbolNode ? nt_str(c->nt, kk, "value") : NULL;
+          if (!kname) continue;
+          int at = -1;
+          for (int a = 0; a < cls->nmembers; a++) if (sp_streq(cls->ivars[a] + 1, kname)) at = a;
+          if (at >= 0) { if (at < 64) lit[at] = 1; continue; }
+          char iv[300]; snprintf(iv, sizeof iv, cls->is_data ? ":%s" : "%s", kname);
+          kw_names_add(ul, sizeof ul, &nu, iv);
+        }
+        if (nu) {
+          char um[700];
+          if (cls->is_data) kw_error_message(um, sizeof um, "unknown", nu, ul);
+          else snprintf(um, sizeof um, "unknown keywords: %s", ul);
+          buf_puts(b, "sp_raise_cls(\"ArgumentError\", "); emit_str_literal(b, um); buf_puts(b, "), ");
+        }
+        for (int e = 0; e < kn && cls->nmembers <= 64; e++) {
+          if (nt_kind(c->nt, ke[e]) != NK_AssocSplatNode) continue;
+          int sv = nt_ref(c->nt, ke[e], "value");
+          if (sv < 0 || nt_kind(c->nt, sv) != NK_LocalVariableReadNode) continue;
+          Buf ml, lb; memset(&ml, 0, sizeof ml); memset(&lb, 0, sizeof lb);
+          for (int a = 0; a < cls->nmembers; a++) {
+            buf_printf(&ml, "%s\"%s\"", a ? ", " : "", cls->ivars[a] + 1);
+            buf_printf(&lb, "%s%d", a ? ", " : "", lit[a]);
+          }
+          int tsv = ++g_tmp;
+          buf_printf(b, "({ sp_RbVal _t%d = ", tsv); emit_boxed(c, sv, b);
+          buf_printf(b, "; if (_t%d.tag != SP_TAG_NIL && sp_poly_length(_t%d) > 0) (void)sp_kw_splat_check(_t%d, (const char *const[]){%s}, %d, (const unsigned char[]){%s}, %d); 0; }), ",
+                     tsv, tsv, tsv, ml.p, cls->nmembers, lb.p, cls->is_data);
+          free(ml.p); free(lb.p);
+        }
+      }
       for (int a = 0; a < cls->nmembers && a < cnt; a++) {
         TyKind ivt = cls->ivar_types[a];
         int roff = -1;
@@ -19638,9 +19665,13 @@ static void emit_obj_hashkey_dispatch(Compiler *c, Buf *b) {
       else buf_printf(b, "return %s;\n", fld);
       continue;
     }
+    /* (a hash with versions: the entry the plan made for the hook over them, which tells at the hook's run which
+       version has run, as a call there does; where none was made, the table's, cplan_hook_entry) */
+    int ent = cplan_hook_entry(c, k, "hash", 0);
+    if (ent >= 0) mi = ent, defcls = k;
     if (!c->scopes[mi].reachable) continue;   /* no hash table op reaches it: the key hashes by identity */
     /* (the function the call runs, with no block: a yielding one's clone) */
-    mi = scope_unspliced_fn(c, mi);
+    if (ent < 0) mi = scope_unspliced_fn(c, mi);
     if (mi < 0) continue;
     Scope *m = &c->scopes[mi];   /* signature validated in class_is_hashkey */
     const char *dcn = c->classes[defcls].c_name;
@@ -20178,16 +20209,6 @@ static void json_escape_into(Buf *b, const char *s) {
   }
 }
 
-/* C class name `Foo_Bar` -> Ruby `Foo::Bar`. Lossy when a namespace segment
-   itself contains a literal underscore (same assumption as the backtrace
-   symbolizer). */
-static void class_ruby_name_into(Buf *b, const char *cn) {
-  for (const char *p = cn; *p; p++) {
-    if (*p == '_') buf_puts(b, "::");
-    else buf_printf(b, "%c", (int)*p);
-  }
-}
-
 /* Resolve the source file/line of a method's `def`, falling back gracefully
    when positions weren't stamped (no --debug / --line-map). */
 int scope_def_line(Compiler *c, Scope *s) {
@@ -20267,12 +20288,13 @@ static char *build_symbol_map_json(Compiler *c) {
 /* Append the RBS form of `t`. Containers recurse via the type lattice's
    element/key/value accessors; the boxed `poly` family and anything
    unrecognized degrade to `untyped`. */
+static int rbs_class_path_ok(const char *rn);
 static void ty_to_rbs_into(Compiler *c, TyKind t, Buf *b) {
   if (ty_is_object(t)) {
     int cid = ty_object_class(t);
     if (cid >= 0 && cid < c->nclasses && c->classes[cid].name) {
       const char *rn = class_ruby_name(c, cid);
-      if (rn) buf_puts(b, rn); else class_ruby_name_into(b, c->classes[cid].name);
+      buf_puts(b, rbs_class_path_ok(rn) ? rn : "untyped");
     }
     else
       buf_puts(b, "untyped");
@@ -20356,6 +20378,22 @@ static int rbs_method_type_into(Compiler *c, Buf *b, Scope *s) {
   }
   return degraded;
 }
+/* Is rn a constant path RBS can spell (`A::Item`): each segment a capital
+   letter and then letters, digits or underscores? A class the compiler makes
+   for itself has none (a singleton class's `Lone::::sg::2`, a reopened
+   Class's `Class::::reopen`, an anonymous Struct's `StructAnon::4`). */
+static int rbs_class_path_ok(const char *rn) {
+  if (!rn || !*rn) return 0;
+  const char *p = rn;
+  for (;;) {
+    if (!(*p >= 'A' && *p <= 'Z')) return 0;
+    p++;
+    while ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_') p++;
+    if (!*p) return 1;
+    if (p[0] != ':' || p[1] != ':') return 0;
+    p += 2;
+  }
+}
 /* A method the compiler made for itself (`__enum_any?__0`, the reader
    `__spinel_cg_L` of a constant): no method of the program, and not always a
    name RBS can spell. */
@@ -20438,22 +20476,31 @@ static char *build_rbs_text(Compiler *c) {
     /* the class's Ruby path (class_ruby_name): the internal name spells
        its nesting with underscores, and a leaf two modules share
        (`A::Item`, `B::Item`) is keyed apart, which read back as A::::Item */
+    /* a class the compiler makes for itself is no class of the program's: a
+       singleton class (`def o.tag`), a reopened builtin's keyed class
+       (`Class__reopen`), an anonymous Struct */
+    if (cls->is_anon_struct || singleton_visible_ci(c, ci) != ci || strstr(cls->name, "__")) continue;
     const char *rn = class_ruby_name(c, ci);
-    buf_printf(&b, "class %s", rn ? rn : cls->name);
+    if (!rbs_class_path_ok(rn)) continue;
+    buf_printf(&b, "class %s", rn);
     if (cls->parent >= 0 && cls->parent < c->nclasses) {
       const char *pn = c->classes[cls->parent].name;
-      if (pn && *pn && !sp_streq(pn, "Object")) {
-        const char *prn = class_ruby_name(c, cls->parent);
-        buf_printf(&b, " < %s", prn ? prn : pn);
-      }
+      const char *prn = class_ruby_name(c, cls->parent);
+      if (pn && *pn && !sp_streq(pn, "Object") && rbs_class_path_ok(prn)) buf_printf(&b, " < %s", prn);
     }
     buf_puts(&b, "\n");
+    /* an instance's ivar is `@x`, the class object's own (one the class
+       body sets) `self.@x`, and a name the program uses on both sides is
+       both */
     for (int k = 0; k < cls->nivars; k++) {
       const char *iv = cls->ivars[k];
       if (!iv || !*iv) continue;
-      buf_printf(&b, "  %s: ", iv);
-      ty_to_rbs_into(c, cls->ivar_types[k], &b);
-      buf_puts(&b, "\n");
+      for (int side = IVS_INST; side <= IVS_CLASS; side++) {
+        if (!comp_ivar_on(cls, k, side)) continue;
+        buf_printf(&b, "  %s%s: ", side == IVS_CLASS ? "self." : "", iv);
+        ty_to_rbs_into(c, cls->ivar_types[k], &b);
+        buf_puts(&b, "\n");
+      }
     }
     rbs_class_methods(c, &b, ci, 0, done);
     rbs_class_methods(c, &b, ci, 1, done);
@@ -21196,6 +21243,15 @@ int class_builtin_parent(Compiler *c, int cid) {
   return k >= 0 ? class_builtin_superclass(c, k) : -116;
 }
 
+/* Does node i sit in a method codegen does not write out (one nothing
+   reaches, iter_scope_emitted)? Its code is no code of the program's, so
+   no whole-program scan counts what it would need. */
+static int node_scope_unemitted(Compiler *c, int i) {
+  int si = i < c->node_cap ? c->nscope[i] : 0;
+  const Scope *sc = si > 0 && si < c->nscopes ? &c->scopes[si] : NULL;
+  return sc && sc->def_node >= 0 && sc->name && !iter_scope_emitted(c, si);
+}
+
 /* Conservative pre-scan: does the program use the class-introspection helper
    bank (sp_class_to_s / sp_class_superclass / sp_class_is_ancestor /
    sp_class_ancestors / sp_poly_is_a / sp_user_exc_parent / ...)? Any user
@@ -21208,7 +21264,9 @@ int class_builtin_parent(Compiler *c, int cid) {
    the set is deliberately broad. The one constant it lets by is the class a
    receiverless `raise TypeError, msg` names: that raise goes by the class's
    name (sp_raise_cls), and the builtins raise so. Its message is scanned as
-   any other expression. */
+   any other expression. The nodes of a method codegen does not write out
+   need nothing: a guarded copy's entry nothing calls holds its no-method
+   arm's Array and NoMethodError, which no emitted code builds. */
 static unsigned char *scan_dsl_arg_nodes(Compiler *c);
 static int program_needs_class_machinery(Compiler *c) {
   /* A user exception class is matched by rescue through the bank's
@@ -21235,7 +21293,7 @@ static int program_needs_class_machinery(Compiler *c) {
   if (c->nclasses > 0) {
     unsigned char *dsl = scan_dsl_arg_nodes(c);
     for (int i = 0; i < c->nt->count && i < c->node_cap; i++) {
-      if (dsl && dsl[i]) continue;
+      if ((dsl && dsl[i]) || node_scope_unemitted(c, i)) continue;
       /* the settled type: the yield-site hook is installed by now, and
          comp_ntype reads an untyped call to a yielding method as poly.
          This scan decides what the whole program needs, and that reading
@@ -21260,7 +21318,7 @@ static int program_needs_class_machinery(Compiler *c) {
   for (int i = 0; i < nt->count && !need; i++) {
     const char *ty = nt_type(nt, i);
     NodeKind ty_k = nt_kind(nt, i);
-    if (!ty) continue;
+    if (!ty || node_scope_unemitted(c, i)) continue;
     if (ty_k == NK_CallNode) {
       const char *nm = nt_str(nt, i, "name");
       if (nm && (sp_streq(nm, "class") || sp_streq(nm, "is_a?") ||
@@ -21403,9 +21461,7 @@ static int scan_ret_leaf_polyish(const VpLeaf *leaf, void *ud) {
    the parent map, made once. */
 static int thread_read_idle(Compiler *c, int **par, int i) {
   const NodeTable *nt = c->nt;
-  int si = i < c->node_cap ? c->nscope[i] : 0;
-  const Scope *sc = si > 0 && si < c->nscopes ? &c->scopes[si] : NULL;
-  if (sc && sc->def_node >= 0 && sc->name && !iter_scope_emitted(c, si)) return 1;
+  if (node_scope_unemitted(c, i)) return 1;
   if (!*par) *par = du_parent_map(nt);
   int p = (*par)[i];
   return p >= 0 && (nt_is_class_or_mod_kind(nt_kind(nt, p))) &&
@@ -21464,6 +21520,11 @@ static int ffi_binding_receiver(Compiler *c, const int *par, int i, const char *
   for (int k = 0; k < nn; k++)
     if (sp_streq(names[k], m)) return 1;
   return 0;
+}
+
+/* strcmp over two `const char *` slots, for qsort / bsearch */
+static int cstr_ptr_cmp(const void *a, const void *b) {
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
 }
 
 static void scan_prologue_features(Compiler *c) {
@@ -21608,17 +21669,23 @@ static void scan_prologue_features(Compiler *c) {
      node exists anywhere */
   if (!g_uses_symbols && c->nsymbols > 0) {
     int dsl_only = dsl_args != NULL;
-    for (int i = 0; i < nt->count && dsl_only; i++)
-      if (nt_kind(nt, i) == NK_SymbolNode && !dsl_args[i]) dsl_only = 0;
-    for (int k = 0; k < c->nsymbols && dsl_only; k++) {
-      int seen = 0;
-      for (int i = 0; i < nt->count && !seen; i++) {
-        if (nt_kind(nt, i) != NK_SymbolNode) continue;
-        const char *v = nt_str(nt, i, "value");
-        if (v && c->symbols[k] && sp_streq(v, c->symbols[k])) seen = 1;
-      }
-      if (!seen) dsl_only = 0;
+    /* the Symbol nodes' values, gathered and sorted once: each table entry
+       is then a binary search, where a scan of every node per entry was
+       quadratic in the program */
+    const char **vals = NULL;
+    int nv = 0, cap = 0;
+    for (int i = comp_kind_first(c, NK_SymbolNode); i >= 0 && dsl_only; i = comp_kind_next(c, i)) {
+      if (!dsl_args[i]) { dsl_only = 0; break; }
+      const char *v = nt_str(nt, i, "value");
+      if (!v) continue;
+      if (nv == cap) { cap = cap ? cap * 2 : 16; vals = sp_xrealloc(vals, sizeof *vals * (size_t)cap); }
+      vals[nv++] = v;
     }
+    if (dsl_only && nv) qsort(vals, (size_t)nv, sizeof *vals, cstr_ptr_cmp);
+    for (int k = 0; k < c->nsymbols && dsl_only; k++)
+      if (!c->symbols[k] || !nv ||
+          !bsearch(&c->symbols[k], vals, (size_t)nv, sizeof *vals, cstr_ptr_cmp)) dsl_only = 0;
+    free(vals);
     if (!dsl_only) g_uses_symbols = 1;
   }
   free(cpar);
@@ -21754,7 +21821,16 @@ static void scan_prologue_features(Compiler *c) {
       /* (the settled type, as program_needs_class_machinery reads it: the
          hook's poly for an untyped call to a yielding method would alone
          set polyish, and with it bring in the render banks) */
-      SP_TT(comp_ntype_settled(c, i));
+      TyKind st = comp_ntype_settled(c, i);
+      /* an empty `[]` / `{}` resolves to TY_UNKNOWN so a later push can
+         narrow it (fold_seed_kind); handed on as a value as it stands (an
+         argument, an element, a return), nothing narrows it and the emitter
+         builds a poly Array or Hash, which `p []` renders */
+      if (st == TY_UNKNOWN && (ik == NK_ArrayNode || ik == NK_HashNode) && par && par[i] >= 0) {
+        NodeKind pk = nt_kind(nt, par[i]);
+        if (pk == NK_ArgumentsNode || pk == NK_ArrayNode || pk == NK_AssocNode || pk == NK_ReturnNode) polyish = 1;
+      }
+      SP_TT(st);
     }
     free(dsl);
     free(ffi_names);

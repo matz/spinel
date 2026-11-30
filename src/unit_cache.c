@@ -527,6 +527,13 @@ static void inc_lookup_all(IncBuild *b) {
   sp_timing_end(tm, "cache_lookup", "");
 }
 
+typedef struct { size_t bytes; int idx; } IncMiss;
+static int inc_miss_cmp(const void *a, const void *b) {
+  const IncMiss *x = (const IncMiss *)a, *y = (const IncMiss *)b;
+  if (x->bytes != y->bytes) return x->bytes > y->bytes ? -1 : 1;
+  return (x->idx > y->idx) - (x->idx < y->idx);
+}
+
 /* Compile the misses. The two -Werror flags turn a declaration the
    split's import scan missed into an error instead of an object that calls
    an int-returning guess (spinel compiles with -Wno-all, under which gcc
@@ -536,20 +543,31 @@ static void inc_lookup_all(IncBuild *b) {
    of the first unit that failed, or NULL. */
 static const char *inc_compile(IncBuild *b, int jobs) {
   int nmiss = b->res.n - b->nhit, m = 0;
-  char **cmds = malloc(sizeof(char *) * (size_t)(nmiss > 0 ? nmiss : 1));
-  int *which = malloc(sizeof(int) * (size_t)(nmiss > 0 ? nmiss : 1));
+  IncMiss *miss = malloc(sizeof(IncMiss) * (size_t)(nmiss > 0 ? nmiss : 1));
   for (int k = 0; k < b->res.n; k++) {
     if (b->hit[k]) continue;
+    miss[m].bytes = b->res.units[k].bytes;
+    miss[m].idx = k;
+    m++;
+  }
+  /* Start the largest units first so a heavy unit near the end of units.txt
+     does not run alone at the tail of the parallel build. */
+  if (m > 1 && jobs > 1) qsort(miss, (size_t)m, sizeof *miss, inc_miss_cmp);
+  char **cmds = malloc(sizeof(char *) * (size_t)(m > 0 ? m : 1));
+  int *which = malloc(sizeof(int) * (size_t)(m > 0 ? m : 1));
+  for (int i = 0; i < m; i++) {
+    int k = miss[i].idx;
     const CSplitUnit *u = &b->res.units[k];
     char obj[4096], map[4200] = "";
     inc_unit_obj(u, obj, sizeof obj);
     if (b->o->want_g) snprintf(map, sizeof map, " '-fdebug-prefix-map=%s=spinel-units'", b->work);
     size_t l = strlen(b->flags) + strlen(map) + 2 * strlen(u->path) + 256;
-    cmds[m] = malloc(l);
-    snprintf(cmds[m], l, "%s -Werror=implicit-function-declaration -Werror=implicit-int -frandom-seed=%s%s -c '%s' -o '%s'",
+    cmds[i] = malloc(l);
+    snprintf(cmds[i], l, "%s -Werror=implicit-function-declaration -Werror=implicit-int -frandom-seed=%s%s -c '%s' -o '%s'",
              b->flags, u->hash, map, u->path, obj);
-    which[m++] = k;
+    which[i] = k;
   }
+  free(miss);
   double tm = sp_timing_now();
   int failed = inc_pool_run(cmds, m, jobs);
   char ex[96];

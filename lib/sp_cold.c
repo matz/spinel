@@ -1258,6 +1258,9 @@ double sp_lgamma_pos(double x) {  /* x > 0 */
   return corr + ((x - 0.5) * log(x)) - x + (0.5 * log(2.0 * M_PI)) + (series * inv);
 }
 
+#if !defined(_WIN32)
+double lgamma_r(double, int *);   /* (macOS declares it only under _REENTRANT) */
+#endif
 sp_PolyArray *sp_math_lgamma(double x) {
   int sign = 1; double v;
   /* -Infinity is outside lgamma's domain and raises, as CRuby's does for it
@@ -1266,6 +1269,15 @@ sp_PolyArray *sp_math_lgamma(double x) {
      below would compute inf - inf there and answer NaN. */
   if (x == -INFINITY)
     sp_raise_cls("Math::DomainError", "Numerical argument is out of domain - lgamma");
+#if !defined(_WIN32)
+  /* the C library's, CRuby's own: exact to the last digit, where the series
+     below drifts in the last two or three */
+  if (!(x <= 0.0 && x == floor(x))) {
+    v = isinf(x) ? INFINITY : lgamma_r(x, &sign);
+    if (isinf(x)) sign = 1;
+  }
+  else
+#endif
   if (x > 0.0) {
     v = isinf(x) ? INFINITY : sp_lgamma_pos(x);
   }
@@ -1604,6 +1616,41 @@ sp_int sp_process_rlimit_id(const char *name) {
 int sp_process_rlimit_defined(const char *name) {
   int id;
   return sp_rlimit_lookup(name, &id);
+}
+
+/* the clocks of some platforms' <time.h>: CLOCK_MONOTONIC_RAW on Linux
+   and macOS, the rest on macOS */
+static const struct { const char *name; int id; } sp_clock_names[] = {
+#ifdef CLOCK_MONOTONIC_RAW
+  { "MONOTONIC_RAW", CLOCK_MONOTONIC_RAW },
+#endif
+#ifdef CLOCK_MONOTONIC_RAW_APPROX
+  { "MONOTONIC_RAW_APPROX", CLOCK_MONOTONIC_RAW_APPROX },
+#endif
+#ifdef CLOCK_UPTIME_RAW
+  { "UPTIME_RAW", CLOCK_UPTIME_RAW },
+#endif
+#ifdef CLOCK_UPTIME_RAW_APPROX
+  { "UPTIME_RAW_APPROX", CLOCK_UPTIME_RAW_APPROX },
+#endif
+  { NULL, 0 }
+};
+static int sp_clock_lookup(const char *name, int *id) {
+  for (size_t i = 0; sp_clock_names[i].name; i++)
+    if (strcmp(name, sp_clock_names[i].name) == 0) { *id = sp_clock_names[i].id; return 1; }
+  return 0;
+}
+
+/* Process::CLOCK_<name>, and defined?(Process::CLOCK_<name>), for those */
+sp_int sp_process_clock_id(const char *name) {
+  int id;
+  if (!sp_clock_lookup(name, &id))
+    sp_raise_cls("NameError", sp_sprintf("uninitialized constant Process::CLOCK_%s", name));
+  return id;
+}
+int sp_process_clock_defined(const char *name) {
+  int id;
+  return sp_clock_lookup(name, &id);
 }
 
 /* StringValueCStr's check on a String name */
@@ -3103,12 +3150,15 @@ sp_int sp_File_fsync(sp_File *f) {
   return 0;
 }
 sp_RbVal sp_File_putc(sp_File *f, sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(v);
+  if (sp_rbval_is_string(v)) {
+    /* an empty String writes nothing, on a closed handle too */
+    const char *bytes = sp_rbval_string_bytes(v);
+    if (bytes && sp_str_byte_len(bytes)) { SP_IO_OPEN(f); sp_File_put_byte(f, bytes[0]); }
+    return v;
+  }
   SP_IO_OPEN(f);
   if (v.tag == SP_TAG_INT) sp_File_put_byte(f, (int)(v.v.i & 0xff));
-  else if (sp_rbval_is_string(v)) {
-    const char *bytes = sp_rbval_string_bytes(v);
-    if (bytes && bytes[0]) sp_File_put_byte(f, bytes[0]);
-  }
   /* anything else is no character: CRuby converts it as an Integer and
      raises for nil (the boxed nil wrote nothing and answered nil) */
   else if (v.tag == SP_TAG_NIL) sp_raise_nil_to_int(0);
@@ -4193,13 +4243,10 @@ sp_Enumerator *sp_Enumerator_new_from_items(sp_PolyArray *items);
 sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off);
 sp_Enumerator *sp_Enumerator_new_gen(void (*gen)(sp_Fiber *), void *cap, sp_RbVal size);
 sp_RbVal sp_enum_gen_pull(sp_Enumerator *e);
-sp_RbVal sp_Enumerator_next(sp_Enumerator *e);
-sp_RbVal sp_Enumerator_peek(sp_Enumerator *e);
-sp_PolyArray *sp_enum_values_wrap(sp_RbVal v);
-sp_PolyArray *sp_Enumerator_next_values(sp_Enumerator *e);
-sp_PolyArray *sp_Enumerator_peek_values(sp_Enumerator *e);
+sp_RbVal sp_enum_next_item(sp_Enumerator *e);
+sp_RbVal sp_enum_peek_item(sp_Enumerator *e);
 sp_Enumerator *sp_Enumerator_rewind(sp_Enumerator *e);
-sp_RbVal sp_Enumerator_feed(sp_Enumerator *e, sp_RbVal v);
+sp_RbVal sp_enum_feed_value(sp_Enumerator *e, sp_RbVal v);
 sp_PolyArray *sp_Enumerator_take(sp_Enumerator *e, sp_int n);
 sp_PolyArray *sp_Enumerator_to_a(sp_Enumerator *e);
 void sp_sig_c_handler(int no);
@@ -4323,21 +4370,6 @@ sp_Enumerator *sp_Enumerator_new_from_items(sp_PolyArray *items) {
   e->items = items; e->cursor = 0; e->gen = NULL; e->gen_cap = NULL; e->fib = NULL; e->peeked = FALSE; e->size = sp_box_nil(); e->feed = sp_box_nil(); e->has_feed = FALSE; e->gen_result = sp_box_nil(); e->source = sp_box_nil(); e->meth = SPL("each");
   return e;
 }
-/* Lazy with_index over a generator-backed source (blockless Kernel#loop,
-   external enumerators): pull one value at a time and pair it with the
-   running index, so an infinite source stays drivable via #next (#3236). */
-/* The walk is the pair's own: a fiber of its own over a generator source and
-   an index of its own over a materialized one, so the source's #next cursor
-   is neither read nor moved (`g.with_index.first(4)` then `g.next` answered
-   the fifth element), and an endless cycle's round starts over. The source
-   fiber belongs to this run of the pairing fiber, not to the capture every
-   run shares: #next, to_a, first(n) and a walk each run it separately, and
-   one run starting over replaced the fiber another was reading. */
-typedef struct { sp_Enumerator *src; sp_int off; } sp_WiCap;
-static void sp_wi_cap_scan(void *p) {
-  sp_WiCap *cap = (sp_WiCap *)p;
-  if (cap->src) sp_gc_mark(cap->src);
-}
 sp_Fiber *sp_Enumerator_new_fiber(sp_Enumerator *e) {
   if (!e || !e->gen) return NULL;
   SP_GC_ROOT(e);
@@ -4348,133 +4380,208 @@ sp_Fiber *sp_Enumerator_new_fiber(sp_Enumerator *e) {
   }
   return f;
 }
+/* A direct run, like a suspended fiber, holds its last yield while the
+   consumer handles it. */
+static sp_EnumRunStep sp_enum_direct_pull(sp_EnumDirect *run, sp_RbVal *out) {
+  sp_EnumRunStep step = run->pull(run, out);
+  sp_gc_wb(run);
+  run->last = step == SP_ENUM_RUN_DONE ? sp_box_nil() : *out;
+  return step;
+}
+
+void sp_enum_direct_generate(sp_Fiber *fiber) {
+  sp_EnumDirect *capture = (sp_EnumDirect *)fiber->user_data;
+  sp_EnumDirect *run = capture->fresh(capture);
+  SP_GC_ROOT(run);
+  sp_RbVal value = sp_box_nil(); SP_GC_ROOT_RBVAL(value);
+  sp_EnumRunStep step;
+  while ((step = sp_enum_direct_pull(run, &value)) == SP_ENUM_RUN_YIELD) sp_Fiber_yield(value);
+  sp_gc_wb(fiber);
+  fiber->yielded_value = step == SP_ENUM_RUN_RETURN ? value : sp_box_nil();
+}
+
+sp_Enumerator *sp_Enumerator_new_direct(sp_EnumDirect *capture, sp_RbVal size) {
+  SP_GC_ROOT(capture);
+  return sp_Enumerator_new_gen(sp_enum_direct_generate, capture, size);
+}
+
+sp_Enumerator *sp_enum_fresh_direct_run(sp_Enumerator *source) {
+  SP_GC_ROOT(source);
+  sp_EnumDirect *capture = (sp_EnumDirect *)source->gen_cap;
+  sp_EnumDirect *run = capture->fresh(capture);
+  SP_GC_ROOT(run);
+  run->running = TRUE;
+  sp_Enumerator *walk = sp_Enumerator_dup(source);
+  walk->gen_cap = run;
+  walk->fib = NULL;
+  walk->gen_finished = FALSE;
+  walk->peeked = FALSE;
+  walk->has_feed = FALSE;
+  walk->gen_result = sp_box_nil();
+  return walk;
+}
+
 sp_EnumRunStep sp_enum_run_resume(sp_Enumerator *source, sp_Fiber **fiber, sp_RbVal feed, sp_RbVal *out) {
+  if (source->gen == sp_enum_direct_generate) {
+    sp_EnumDirect *run = (sp_EnumDirect *)source->gen_cap;
+    return sp_enum_direct_pull(run, out);
+  }
   if (!*fiber) *fiber = sp_Enumerator_new_fiber(source);
   if (!sp_Fiber_alive(*fiber)) return SP_ENUM_RUN_DONE;
   *out = sp_Fiber_resume(*fiber, feed);
   return sp_Fiber_alive(*fiber) ? SP_ENUM_RUN_YIELD : SP_ENUM_RUN_RETURN;
 }
-static void sp_with_index_gen(sp_Fiber *f) {
-  sp_WiCap *cap = (sp_WiCap *)f->user_data;
-  sp_Enumerator *s = cap->src;
-  sp_int i = cap->off, cursor = 0;
-  sp_Fiber *fiber = NULL;
-  SP_GC_ROOT(fiber);
-  for (;;) {
-    sp_RbVal v;
-    if (sp_enum_run_pull(s, &fiber, &cursor, sp_box_nil(), &v) != SP_ENUM_RUN_YIELD) break;
-    sp_PolyArray *pair = sp_PolyArray_new();
-    SP_GC_ROOT(pair);
-    sp_PolyArray_push(pair, v);
-    sp_PolyArray_push(pair, sp_box_int(i++));
-    sp_Fiber_yield(sp_box_poly_array(pair));
+/* Each derived walk owns its cursor, its window and any fiber it needs to
+   read its source. A direct source runs in the consumer's fiber. */
+typedef struct {
+  sp_EnumDirect direct;
+  sp_Enumerator *source, *walk;
+  sp_Fiber *fiber;
+  sp_PolyArray *items;
+  sp_int cursor, arg, index;
+  sp_bool cons, exhausted;
+} sp_EnumDerivedRun;
+
+static void sp_enum_derived_scan(void *p) {
+  sp_EnumDerivedRun *run = (sp_EnumDerivedRun *)p;
+  sp_mark_rbval(run->direct.last);
+  sp_gc_mark(run->source);
+  if (run->walk) sp_gc_mark(run->walk);
+  if (run->fiber) sp_gc_mark(run->fiber);
+  if (run->items) sp_gc_mark(run->items);
+}
+
+static sp_EnumDirect *sp_enum_derived_fresh(sp_EnumDirect *direct) {
+  sp_EnumDerivedRun *capture = (sp_EnumDerivedRun *)direct;
+  SP_GC_ROOT(capture);
+  sp_Enumerator *source = sp_enum_prepare_run(sp_enum_walk(capture->source));
+  SP_GC_ROOT(source);
+  sp_EnumDerivedRun *run = (sp_EnumDerivedRun *)sp_gc_alloc(sizeof *run, NULL, sp_enum_derived_scan);
+  run->direct.fresh = direct->fresh;
+  run->direct.pull = direct->pull;
+  run->source = capture->source;
+  run->walk = source;
+  run->arg = capture->arg;
+  run->cons = capture->cons;
+  return &run->direct;
+}
+
+static sp_EnumRunStep sp_enum_derived_pull(sp_EnumDerivedRun *run, sp_RbVal *out) {
+  if (!run->fiber && run->walk->gen && run->walk->gen != sp_enum_direct_generate) {
+    sp_Fiber *fiber = sp_Enumerator_new_fiber(run->walk);
+    sp_gc_wb(run);
+    run->fiber = fiber;
   }
+  return sp_enum_run_pull(run->walk, &run->fiber, &run->cursor, sp_box_nil(), out);
 }
-/* A countless cycle over a generator or endless Enumerator: a run pulls the
-   source on a fiber of its own and yields each item as it arrives, keeping
-   them; when the source ends it goes round the kept items forever. The
-   source is never drained up front, so an endless one answers first(n). */
-typedef struct { sp_Enumerator *src; } sp_CyCap;
-static void sp_cy_cap_scan(void *p) {
-  sp_CyCap *cap = (sp_CyCap *)p;
-  if (cap->src) sp_gc_mark(cap->src);
-}
-static void sp_cycle_gen(sp_Fiber *f) {
-  sp_CyCap *cap = (sp_CyCap *)f->user_data;
-  sp_Enumerator *s = cap->src;
-  sp_int cursor = 0;
-  sp_Fiber *fiber = NULL;
-  SP_GC_ROOT(fiber);
-  sp_PolyArray *seen = sp_PolyArray_new();
-  SP_GC_ROOT(seen);
-  /* (a live source's run reads a copy of its own) */
-  s = sp_enum_walk(s);
-  SP_GC_ROOT(s);
-  for (;;) {
-    sp_RbVal v;
-    if (sp_enum_run_pull(s, &fiber, &cursor, sp_box_nil(), &v) != SP_ENUM_RUN_YIELD) break;
-    sp_PolyArray_push(seen, v);
-    sp_Fiber_yield(v);
+
+static sp_EnumRunStep sp_enum_with_index_pull(sp_EnumDirect *direct, sp_RbVal *out) {
+  sp_EnumDerivedRun *run = (sp_EnumDerivedRun *)direct;
+  sp_RbVal value;
+  sp_EnumRunStep step = sp_enum_derived_pull(run, &value);
+  if (step != SP_ENUM_RUN_YIELD) {
+    if (step == SP_ENUM_RUN_RETURN) *out = value;
+    return step;
   }
-  if (seen->len == 0) return;
-  for (sp_int i = 0;; i = (i + 1) % seen->len) sp_Fiber_yield(seen->data[i]);
+  sp_PolyArray *pair = sp_PolyArray_new();
+  SP_GC_ROOT(pair);
+  sp_PolyArray_push(pair, sp_enum_step_item(run->walk->yields_pair, value));
+  sp_PolyArray_push(pair, sp_box_int(run->arg + run->index++));
+  *out = sp_box_poly_array(pair);
+  return SP_ENUM_RUN_YIELD;
 }
+
+static sp_PolyArray *sp_enum_derived_items(sp_EnumDerivedRun *run) {
+  if (!run->items) {
+    sp_PolyArray *items = sp_PolyArray_new();
+    sp_gc_wb(run);
+    run->items = items;
+  }
+  return run->items;
+}
+
+static sp_EnumRunStep sp_enum_cycle_pull(sp_EnumDirect *direct, sp_RbVal *out) {
+  sp_EnumDerivedRun *run = (sp_EnumDerivedRun *)direct;
+  sp_PolyArray *seen = sp_enum_derived_items(run);
+  if (!run->exhausted) {
+    if (sp_enum_derived_pull(run, out) == SP_ENUM_RUN_YIELD) {
+      sp_PolyArray_push(seen, *out);
+      return SP_ENUM_RUN_YIELD;
+    }
+    run->exhausted = TRUE;
+  }
+  if (!seen->len) {
+    *out = sp_box_nil();
+    return SP_ENUM_RUN_RETURN;
+  }
+  *out = seen->data[run->index];
+  run->index = (run->index + 1) % seen->len;
+  return SP_ENUM_RUN_YIELD;
+}
+
+static sp_EnumRunStep sp_enum_regroup_pull(sp_EnumDirect *direct, sp_RbVal *out) {
+  sp_EnumDerivedRun *run = (sp_EnumDerivedRun *)direct;
+  sp_PolyArray *items = run->items;
+  if (!run->exhausted) {
+    items = sp_enum_derived_items(run);
+    sp_RbVal value;
+    while (items->len < run->arg && sp_enum_derived_pull(run, &value) == SP_ENUM_RUN_YIELD)
+      sp_PolyArray_push(items, sp_enum_step_item(run->walk->yields_pair, value));
+    run->exhausted = items->len < run->arg;
+  }
+  if (!items || !items->len || (run->cons && run->exhausted)) {
+    *out = sp_box_obj(run->source, SP_BUILTIN_ENUMERATOR);
+    return SP_ENUM_RUN_RETURN;
+  }
+  if (run->cons) {
+    sp_PolyArray *window = sp_PolyArray_new_cap(items->len);
+    for (sp_int i = 0; i < items->len; i++) sp_PolyArray_push(window, items->data[i]);
+    memmove(items->data, items->data + 1, (size_t)(--items->len) * sizeof(sp_RbVal));
+    *out = sp_box_poly_array(window);
+  } else {
+    run->items = NULL;
+    *out = sp_box_poly_array(items);
+  }
+  return SP_ENUM_RUN_YIELD;
+}
+
+static sp_Enumerator *sp_enum_derived(sp_Enumerator *e, sp_EnumRunStep (*pull)(sp_EnumDirect *, sp_RbVal *),
+                                     sp_int arg, sp_bool cons, sp_RbVal size) {
+  SP_GC_ROOT(e); SP_GC_ROOT_RBVAL(size);
+  sp_EnumDerivedRun *capture = (sp_EnumDerivedRun *)sp_gc_alloc(sizeof *capture, NULL, sp_enum_derived_scan);
+  capture->direct.fresh = sp_enum_derived_fresh;
+  capture->direct.pull = pull;
+  capture->source = e;
+  capture->arg = arg;
+  capture->cons = cons;
+  sp_Enumerator *r = sp_Enumerator_new_direct(&capture->direct, size);
+  r->source = e->source;
+  return sp_enum_inherit_size(r, e);
+}
+
 sp_Enumerator *sp_Enumerator_cycle_gen(sp_Enumerator *e) {
   SP_GC_ROOT(e);
-  sp_CyCap *cap = (sp_CyCap *)sp_gc_alloc(sizeof(sp_CyCap), NULL, sp_cy_cap_scan);
-  SP_GC_ROOT(cap);
-  cap->src = e;
-  sp_Enumerator *r = sp_Enumerator_new_gen(sp_cycle_gen, cap, sp_box_nil());
+  sp_Enumerator *r = sp_enum_derived(e, sp_enum_cycle_pull, 0, FALSE, sp_box_nil());
   r->yields_pair = e->yields_pair;
-  r->source = e->source;
-  return sp_enum_inherit_size(r, e);
+  return r;
 }
-/* Blockless each_slice(n) / each_cons(n) over a generator or an endless
-   source: the groups are made as a run pulls the source, one group per
-   step, so an endless source answers first(n) (materializing it never
-   returned). A run owns its source fiber, as with_index's does. */
-typedef struct { sp_Enumerator *src; sp_int n; sp_bool cons; } sp_RgCap;
-static void sp_rg_cap_scan(void *p) {
-  sp_RgCap *cap = (sp_RgCap *)p;
-  if (cap->src) sp_gc_mark(cap->src);
-}
-static void sp_regroup_gen(sp_Fiber *f) {
-  sp_RgCap *cap = (sp_RgCap *)f->user_data;
-  sp_Enumerator *s = cap->src;
-  sp_int cursor = 0;
-  sp_Fiber *fiber = NULL;
-  SP_GC_ROOT(fiber);
-  sp_PolyArray *win = sp_PolyArray_new();
-  SP_GC_ROOT(win);
-  for (;;) {
-    sp_RbVal v;
-    if (sp_enum_run_pull(s, &fiber, &cursor, sp_box_nil(), &v) != SP_ENUM_RUN_YIELD) break;
-    sp_PolyArray_push(win, v);
-    if (win->len < cap->n) continue;
-    sp_PolyArray *g = sp_PolyArray_new();
-    SP_GC_ROOT(g);
-    for (sp_int k = 0; k < win->len; k++) sp_PolyArray_push(g, win->data[k]);
-    if (cap->cons) { memmove(win->data, win->data + 1, (size_t)(win->len - 1) * sizeof(sp_RbVal)); win->len--; }
-    else win->len = 0;
-    sp_Fiber_yield(sp_box_poly_array(g));
-  }
-  /* a slice run ends on its short last group, as each_slice's does */
-  if (!cap->cons && win->len > 0) sp_Fiber_yield(sp_box_poly_array(win));
-}
+
 sp_Enumerator *sp_Enumerator_regroup_gen(sp_Enumerator *e, sp_int n, sp_bool cons) {
-  SP_GC_ROOT(e);
-  sp_RgCap *cap = (sp_RgCap *)sp_gc_alloc(sizeof(sp_RgCap), NULL, sp_rg_cap_scan);
-  SP_GC_ROOT(cap);
-  cap->src = e; cap->n = n; cap->cons = cons;
-  sp_Enumerator *r = sp_Enumerator_new_gen(sp_regroup_gen, cap, sp_box_nil());
+  sp_Enumerator *r = sp_enum_derived(e, sp_enum_regroup_pull, n, cons, sp_box_nil());
   SP_GC_ROOT(r);
-  r->source = e->source;
   const char *m = sp_sprintf(cons ? "each_cons(%lld)" : "each_slice(%lld)", (long long)n);
-  sp_gc_wb((void *)r);   /* the sprintf can promote the rooted enumerator */
+  sp_gc_wb(r);
   r->meth = m;
-  return sp_enum_inherit_size(r, e);
+  return r;
 }
+
 sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off) {
   /* one over a String handle pairs its items again at each walk */
   if (sp_enum_live(e)) return sp_enum_derive(e, SP_ENUM_DER_PAIRS, off);
-  /* an endless source pairs lazily too: its pairs never run out */
   if (e && (e->gen || e->endless)) {
-    /* Two allocations, and two things held in nothing but a C local across
-       them. The source enumerator dies at the sp_WiCap allocation below --
-       which is before the cap exists, so rooting the cap cannot cover it --
-       and both `e->size` and `e->source` are then read out of freed memory.
-       The cap dies at the enumerator's own allocation and is not a dead local
-       at that point: it is parked in r->gen_cap, which sp_with_index_gen reads
-       when the fiber first runs and sp_Enumerator_scan walks on every later
-       collection. Rooting either one alone leaves the other. */
-    SP_GC_ROOT(e);
-    sp_WiCap *cap = (sp_WiCap *)sp_gc_alloc(sizeof(sp_WiCap), NULL, sp_wi_cap_scan);
-    SP_GC_ROOT(cap);
-    cap->src = e; cap->off = off;
-    sp_Enumerator *r = sp_Enumerator_new_gen(sp_with_index_gen, cap, e->size);
-    r->source = e->source;
-    r->yields_pair = TRUE;
-    return sp_enum_inherit_size(r, e);
+    sp_Enumerator *r = sp_enum_derived(e, sp_enum_with_index_pull, off, FALSE, e->size);
+    r->yields_pair = SP_PAIR_EACH;
+    return r;
   }
   sp_PolyArray *src = e ? e->items : NULL;
   sp_int n = src ? src->len : 0;
@@ -4486,7 +4593,7 @@ sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off) {
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
   for (sp_int i = 0; i < n; i++) {
     sp_PolyArray *pair = sp_PolyArray_new(); SP_GC_ROOT(pair);
-    sp_PolyArray_push(pair, src->data[i]);
+    sp_PolyArray_push(pair, sp_enum_step_item(e->yields_pair, src->data[i]));
     sp_PolyArray_push(pair, sp_box_int(off + i));
     sp_PolyArray_push(out, sp_box_poly_array(pair));
   }
@@ -4688,15 +4795,36 @@ static void sp_int_repeated_permutation_recur(sp_IntArray*src,sp_int k,sp_IntArr
 sp_PtrArray*sp_IntArray_repeated_permutation(sp_IntArray*a,sp_int k){SP_GC_ROOT(a);sp_PtrArray*out=sp_PtrArray_new();SP_GC_ROOT(out);if(!a||k<0)return out;sp_IntArray*acc=sp_IntArray_new();SP_GC_ROOT(acc);sp_int_repeated_permutation_recur(a,k,acc,out);return out;}
 sp_PtrArray*sp_IntArray_permutation(sp_IntArray*a,sp_int k){SP_GC_ROOT(a);sp_PtrArray*out=sp_PtrArray_new();SP_GC_ROOT(out);if(!a||k<0||k>a->len)return out;sp_IntArray*used=sp_IntArray_new();SP_GC_ROOT(used);for(sp_int i=0;i<a->len;i++)sp_IntArray_push(used,0);sp_IntArray*acc=sp_IntArray_new();SP_GC_ROOT(acc);sp_int_permutation_recur(a,k,used,acc,out);return out;}
 sp_RbVal sp_enum_gen_pull(sp_Enumerator *e) {SP_GC_ROOT(e); sp_gc_wb((void*)e);
-  if (!e->fib) {
+  if (e->gen == sp_enum_direct_generate && ((sp_EnumDirect *)e->gen_cap)->running) {
+    sp_RbVal value;
+    sp_EnumRunStep step = sp_enum_run_resume(e, &e->fib, sp_box_nil(), &value);
+    if (step == SP_ENUM_RUN_YIELD) return value;
+    sp_raise_stop_iteration(step == SP_ENUM_RUN_RETURN ? value : sp_box_nil());
+  }
+  if (e->gen_finished) sp_raise_stop_iteration(e->gen_result);
+  /* An exception leaves a dead fiber without a completed iteration. */
+  sp_RbVal feed = sp_box_nil();
+  if (!e->fib || !sp_Fiber_alive(e->fib)) {
     e->fib = sp_Enumerator_new_fiber(e);
     sp_gc_wb(e);   /* creating the fiber can collect */
+  } else {
+    /* Only a run suspended at a yield can receive a pending feed. */
+    if (e->has_feed) feed = e->feed;
+    e->has_feed = FALSE;
+    e->feed = sp_box_nil();
   }
-  if (!sp_Fiber_alive(e->fib)) sp_raise_stop_iteration(e->gen_result);
-  sp_RbVal feed = e->has_feed ? e->feed : sp_box_nil();
-  e->has_feed = FALSE; e->feed = sp_box_nil();   /* consumed by this resume */
-  sp_RbVal v = sp_Fiber_resume(e->fib, feed);
-  if (!sp_Fiber_alive(e->fib)) { e->gen_result = v; sp_gc_wb((void*)e); sp_raise_stop_iteration(v); }
+  /* The resumed callback can rewind the cursor and clear its fiber. */
+  sp_Fiber *fiber = e->fib;
+  SP_GC_ROOT(fiber);
+  sp_RbVal v = sp_Fiber_resume(fiber, feed);
+  if (!sp_Fiber_alive(fiber)) {
+    e->gen_finished = TRUE;
+    e->gen_result = v;
+    e->has_feed = FALSE;
+    e->feed = sp_box_nil();
+    sp_gc_wb(e);
+    sp_raise_stop_iteration(v);
+  }
   return v;
 }
 static void sp_enum_bsearch_advance(sp_Enumerator *e) {
@@ -4728,7 +4856,7 @@ static sp_RbVal sp_enum_bsearch_next(sp_Enumerator *e) {
   e->bsearch_waiting = TRUE;
   return e->items->data[e->bsearch_mid];
 }
-sp_RbVal sp_Enumerator_next(sp_Enumerator *e) {SP_GC_ROOT(e);
+sp_RbVal sp_enum_next_item(sp_Enumerator *e) {SP_GC_ROOT(e);
   if (e->is_bsearch) {
     if (e->peeked) { e->peeked = FALSE; e->bsearch_waiting = TRUE; return e->peek_val; }
     return sp_enum_bsearch_next(e);
@@ -4745,7 +4873,7 @@ sp_RbVal sp_Enumerator_next(sp_Enumerator *e) {SP_GC_ROOT(e);
   }
   return e->items->data[e->cursor++];
 }
-sp_RbVal sp_Enumerator_peek(sp_Enumerator *e) {SP_GC_ROOT(e); sp_gc_wb((void*)e);
+sp_RbVal sp_enum_peek_item(sp_Enumerator *e) {SP_GC_ROOT(e); sp_gc_wb((void*)e);
   if (e->is_bsearch) {
     if (!e->peeked) {
       sp_enum_bsearch_advance(e);
@@ -4766,24 +4894,16 @@ sp_RbVal sp_Enumerator_peek(sp_Enumerator *e) {SP_GC_ROOT(e); sp_gc_wb((void*)e)
   }
   return e->items->data[e->cursor];
 }
-sp_PolyArray *sp_enum_values_wrap(sp_RbVal v) {SP_GC_ROOT_RBVAL(v);
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_POLY_ARRAY) return (sp_PolyArray *)v.v.p;
-  sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);
-  sp_PolyArray_push(a, v);
-  return a;
-}
-sp_PolyArray *sp_Enumerator_next_values(sp_Enumerator *e) {SP_GC_ROOT(e); return sp_enum_values_wrap(sp_Enumerator_next(e)); }
-sp_PolyArray *sp_Enumerator_peek_values(sp_Enumerator *e) {SP_GC_ROOT(e); return sp_enum_values_wrap(sp_Enumerator_peek(e)); }
 sp_Enumerator *sp_Enumerator_rewind(sp_Enumerator *e) { sp_gc_wb((void*)e);
   if (!e) return NULL;
   if (e->gen == sp_io_codepoint_gen) sp_io_codepoint_rewind(e);
-  if (e->gen) { e->fib = NULL; e->peeked = FALSE; e->gen_result = sp_box_nil(); }
+  if (e->gen) { e->fib = NULL; e->gen_finished = FALSE; e->peeked = FALSE; e->gen_result = sp_box_nil(); }
   else { e->cursor = 0; if (SP_UNLIKELY(e->live)) sp_enum_live_rewind(e); }
   if (e->is_bsearch) { e->bsearch_lo = 0; e->bsearch_hi = e->items ? e->items->len - 1 : -1; e->bsearch_mid = -1; e->bsearch_waiting = FALSE; e->bsearch_result = sp_box_nil(); e->peeked = FALSE; }
   e->feed = sp_box_nil(); e->has_feed = FALSE;
   return e;
 }
-sp_RbVal sp_Enumerator_feed(sp_Enumerator *e, sp_RbVal v) {SP_GC_ROOT_RBVAL(v);SP_GC_ROOT(e); sp_gc_wb((void*)e);
+sp_RbVal sp_enum_feed_value(sp_Enumerator *e, sp_RbVal v) {SP_GC_ROOT_RBVAL(v);SP_GC_ROOT(e); sp_gc_wb((void*)e);
   if (!e) return sp_box_nil();
   if (e->has_feed) sp_raise_cls("TypeError", (&("\xff" "feed value already set")[1]));
   e->feed = v; e->has_feed = TRUE;
@@ -4791,13 +4911,14 @@ sp_RbVal sp_Enumerator_feed(sp_Enumerator *e, sp_RbVal v) {SP_GC_ROOT_RBVAL(v);S
 }
 /* Collect a fresh generator walk into its caller's rooted Array. A
    negative limit means the consumer asked for the whole walk. */
-static void sp_enum_collect_generator(sp_Enumerator *e, sp_PolyArray *r, sp_int limit) {
+static void sp_enum_collect_generator(sp_Enumerator *e, sp_PolyArray *r, sp_int limit, sp_bool steps) {
+  e = sp_enum_prepare_run(e); SP_GC_ROOT(e);
   sp_Fiber *fiber = NULL;
   SP_GC_ROOT(fiber);
   while (limit < 0 || r->len < limit) {
     sp_RbVal v;
     if (sp_enum_run_resume(e, &fiber, sp_box_nil(), &v) != SP_ENUM_RUN_YIELD) break;
-    sp_PolyArray_push(r, v);
+    sp_PolyArray_push(r, steps ? v : sp_enum_step_item(e->yields_pair, v));
   }
 }
 sp_PolyArray *sp_Enumerator_take(sp_Enumerator *e, sp_int n) {SP_GC_ROOT(e);
@@ -4806,32 +4927,39 @@ sp_PolyArray *sp_Enumerator_take(sp_Enumerator *e, sp_int n) {SP_GC_ROOT(e);
   SP_GC_ROOT(r);
   if (n == 0) return r;
   if (e->gen) {
-    sp_enum_collect_generator(e, r, n);
+    sp_enum_collect_generator(e, r, n, FALSE);
     return r;
   }
   e = sp_enum_walk(e);   /* (a live one's walk reads a copy of its own) */
   sp_int lim = e->items ? e->items->len : 0;
   /* an argless cycle repeats its round as far as n reaches */
   if (e->endless && lim > 0) {
-    for (sp_int i = 0; i < n; i++) sp_PolyArray_push(r, e->items->data[i % lim]);
+    for (sp_int i = 0; i < n; i++)
+      sp_PolyArray_push(r, sp_enum_step_item(e->yields_pair, e->items->data[i % lim]));
     return r;
   }
   if (n < lim) lim = n;
-  for (sp_int i = 0; i < lim; i++) sp_PolyArray_push(r, e->items->data[i]);
+  for (sp_int i = 0; i < lim; i++)
+    sp_PolyArray_push(r, sp_enum_step_item(e->yields_pair, e->items->data[i]));
   return r;
 }
-sp_PolyArray *sp_Enumerator_to_a(sp_Enumerator *e) {
+sp_PolyArray *sp_enum_to_a(sp_Enumerator *e, sp_bool steps) {
   SP_GC_ROOT(e);   /* the allocation below can collect it */
   sp_PolyArray *r = sp_PolyArray_new();
   SP_GC_ROOT(r);
   if (!e) return r;
   if (e->gen) {
-    sp_enum_collect_generator(e, r, -1);
+    sp_enum_collect_generator(e, r, -1, steps);
     return r;
   }
   e = sp_enum_walk(e);
-  if (e->items) for (sp_int i = 0; i < e->items->len; i++) sp_PolyArray_push(r, e->items->data[i]);
+  int pair = steps ? 0 : e->yields_pair;
+  if (e->items) for (sp_int i = 0; i < e->items->len; i++)
+    sp_PolyArray_push(r, sp_enum_step_item(pair, e->items->data[i]));
   return r;
+}
+sp_PolyArray *sp_Enumerator_to_a(sp_Enumerator *e) {
+  return sp_enum_to_a(e, FALSE);
 }
 /* ---- Signal.trap delivery ----
    The handler only counts the delivery. It used to run the trap proc right

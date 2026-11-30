@@ -202,6 +202,41 @@ static void imemo_rec_merge(int id) {
   if (d->n < 0) { r->n = -1; return; }
   for (int i = 0; i < d->n; i++) imemo_rec_add(r, d->dep[i]);
 }
+/* The builtin-only answers (an_builtin_answer) keep no entry in the memo
+   above, so a subtree under a call whose builtin answer is asked was
+   inferred again by every asker at every level, exponential in its depth
+   (an operator's nested argument beside a program's own operator). This
+   memo holds them for one outermost an_builtin_answer, keyed by the
+   receiver it pins, while no table changes. */
+static unsigned g_bomemo_gen = 1;
+static unsigned long g_bomemo_edits;
+static unsigned *g_bomemo_stamp;
+static int *g_bomemo_recv;
+static TyKind *g_bomemo_val;
+static ImemoDeps *g_bomemo_deps;
+static int g_bomemo_cap;
+static void bomemo_new_gen(void) {
+  if (++g_bomemo_gen == 0) {
+    if (g_bomemo_stamp) memset(g_bomemo_stamp, 0, sizeof(unsigned) * (size_t)g_bomemo_cap);
+    g_bomemo_gen = 1;
+  }
+}
+static int bomemo_grow(int id, int count) {
+  if (id < g_bomemo_cap) return 1;
+  int ncap = count > id + 1 ? count : id + 1;
+  unsigned *ns = realloc(g_bomemo_stamp, sizeof(unsigned) * (size_t)ncap);
+  if (ns) g_bomemo_stamp = ns;
+  int *nr = realloc(g_bomemo_recv, sizeof(int) * (size_t)ncap);
+  if (nr) g_bomemo_recv = nr;
+  TyKind *nv = realloc(g_bomemo_val, sizeof(TyKind) * (size_t)ncap);
+  if (nv) g_bomemo_val = nv;
+  ImemoDeps *nd = realloc(g_bomemo_deps, sizeof(ImemoDeps) * (size_t)ncap);
+  if (nd) g_bomemo_deps = nd;
+  if (!ns || !nr || !nv || !nd) return 0;
+  memset(g_bomemo_stamp + g_bomemo_cap, 0, sizeof(unsigned) * (size_t)(ncap - g_bomemo_cap));
+  g_bomemo_cap = ncap;
+  return 1;
+}
 enum { IMEMO_TREE, IMEMO_ROUND, IMEMO_SHADOW };
 static int g_imemo_mode = -1;
 static unsigned long g_imemo_shadow_hits, g_imemo_shadow_bad;
@@ -311,6 +346,7 @@ static int an_block_unused_by_builtin(Compiler *c, int id) {
 }
 TyKind an_builtin_answer(Compiler *c, int id) {
   int was = an_builtin_only, was_recv = an_bo_recv;
+  if (!was) bomemo_new_gen();
   an_builtin_only = 1;
   an_bo_recv = nt_kind(c->nt, id) == NK_CallNode ? nt_ref(c->nt, id, "receiver") : -1;
   /* a block handed on as `&b` to a builtin that leaves it unused
@@ -2656,17 +2692,38 @@ int an_program_builds_methods(Compiler *c) {
   return memo;
 }
 
-/* Does the program name NameError or NoMethodError at all? A boxed value's
-   #name is then a Symbol or nil for one of them, beside a class's String. */
+/* Does code the program may run name NameError or NoMethodError at all? A
+   boxed value's #name is then a Symbol or nil for one of them, beside a
+   class's String. A method no call reaches, once reachability counts the
+   methods a send reaches (Compiler.reach_passes: past the send desugars),
+   runs none: a guard entry nothing calls holds its no-method arm's
+   NoMethodError, which no run raises. The answer is asked anew where the
+   reachability differs from the one it was of: another reach pass, or a
+   method made reachable in between (a version a plan runs), as the scopes'
+   reachable marks tell it (an_reach_print, which a method made
+   unreachable and another made reachable leave apart). */
+static unsigned an_reach_print(const Compiler *c) {
+  unsigned h = (unsigned)c->nscopes * 2654435761u;
+  for (int s = 0; s < c->nscopes; s++)
+    if (c->scopes[s].reachable) h = (h ^ (unsigned)(s + 1)) * 16777619u;
+  return h;
+}
 int an_program_names_name_error(Compiler *c) {
-  static const NodeTable *memo_nt = NULL; static int memo = 0;
-  if (memo_nt == c->nt) return memo;
-  memo_nt = c->nt; memo = 0;
+  unsigned print = c->reach_passes ? an_reach_print(c) : 0;
+  if (c->names_name_error && c->names_name_error_at == c->reach_passes && c->names_name_error_reach == print)
+    return c->names_name_error == 2;
+  int memo = 0;
   for (int id = 0; id < c->nt->count && !memo; id++) {
     if (!nt_is_const_ref_kind(nt_kind(c->nt, id))) continue;
+    int si = c->reach_passes && id < c->node_cap ? c->nscope[id] : 0;
+    const Scope *sc = si > 0 && si < c->nscopes ? &c->scopes[si] : NULL;
+    if (sc && sc->def_node >= 0 && sc->name && !sc->reachable && !sc->is_proc_form) continue;
     const char *n = key_name(c, id);
     if (n && (sp_streq(n, "NameError") || sp_streq(n, "NoMethodError"))) memo = 1;
   }
+  c->names_name_error = memo ? 2 : 1;
+  c->names_name_error_at = c->reach_passes;
+  c->names_name_error_reach = print;
   return memo;
 }
 
@@ -2856,9 +2913,17 @@ int an_ty_holds_nil(TyKind t) {
 }
 
 /* Is the array call `id` answers mutated in place: the receiver of an Array
-   mutator, or written to a local that is? */
+   mutator, or written to a local that is? Or is its identity asked, by
+   equal? on it or of it? */
 static int an_to_a_result_mutated(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
+  {
+    const int *par = comp_parent_map(c);
+    int up = par && id < nt->count ? par[id] : -1;
+    /* (the argument's parent is its ArgumentsNode, whose parent is the call) */
+    if (up >= 0 && nt_kind(nt, up) == NK_ArgumentsNode) up = par[up];
+    if (up >= 0 && nt_kind(nt, up) == NK_CallNode && sp_streq(nt_str(nt, up, "name"), "equal?")) return 1;
+  }
   /* the call it is the receiver of, the locals it is written to, and the
      calls on each, off the variable-site index: scanning every call per ask
      (twice over for a written result) made this a large program's hottest
@@ -7439,6 +7504,9 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
             { *out = h != TY_UNKNOWN ? h : TY_POLY_POLY_HASH; return 1; }
           }
         }
+        /* a block value no pair literal: its pairs are taken apart at run
+           time, any kind of key */
+        if (last >= 0) { *out = TY_POLY_POLY_HASH; return 1; }
       }
       { *out = TY_SYM_POLY_HASH; return 1; }
     }
@@ -9491,6 +9559,7 @@ static int is_poly_exc_boxed_accessor(int id, const char *name) {
   return (an_exc_um_reentry(id) && exc_um_only_acc(name)) || sp_streq(name, "backtrace") || sp_streq(name, "result") || sp_streq(name, "errno") ||
          sp_streq(name, "error_code") || sp_streq(name, "key") || sp_streq(name, "receiver") ||
          sp_streq(name, "args") || sp_streq(name, "private_call?") ||
+         sp_streq(name, "signo") || sp_streq(name, "signm") ||
          sp_streq(name, "line") || sp_streq(name, "column");
 }
 /* ...called with no argument, and #exception with or without a message:
@@ -9593,10 +9662,11 @@ int an_push_lifts_boxed(Compiler *c, int id) {
   return kinds;
 }
 
-/* The receiverless calls the Enumerator desugaring emits, each with one
-   argument: __enum_chain_of([*sources]) is Enumerator::Chain.new,
-   __enum_pairs an Enumerator, __enum_count_int the Integer a count converts to. */
-static int infer_enum_desugar_call(const char *name, int argc, TyKind *out) {
+/* The receiverless calls the Enumerator desugaring emits: __enum_chain_of
+   and __enum_pairs construct Enumerators, __enum_count_int converts a count,
+   and __enum_item projects a yielded step to a boxed Ruby item. */
+static int infer_enum_desugar_call(const NodeTable *nt, int id, const char *name, int argc, TyKind *out) {
+  if (argc == 2 && an_builtin_enum_item_call(nt, id)) { *out = TY_POLY; return 1; }
   if (argc != 1) return 0;
   if (sp_streq(name, "__enum_chain_of") || sp_streq(name, "__enum_pairs")) { *out = TY_ENUMERATOR; return 1; }
   if (sp_streq(name, "__enum_count_int")) { *out = TY_INT; return 1; }
@@ -9799,7 +9869,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
      array can only hand out a converted copy as an sp_PolyArray. Where that
      answer is mutated in place, keep it boxed, so the mutation reaches the
      array the receiver holds. */
-  if (recv >= 0 && argc == 0 && (sp_streq(name, "to_a") || sp_streq(name, "to_ary")) &&
+  if (recv >= 0 && argc == 0 && (sp_streq(name, "to_a") || sp_streq(name, "to_ary") || sp_streq(name, "deconstruct")) &&
       nt_ref(nt, id, "block") < 0 && infer_type(c, recv) == TY_POLY &&
       an_to_a_result_mutated(c, id)) {
     if (!an_user_poly_arm(c, name, argc)) return TY_POLY;
@@ -10299,7 +10369,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
       (rt == TY_BOOL || rt == TY_NIL)) return an_planned_call_ret(c, id, TY_POLY);
   /* __enum_chain(arr): the desugared Enumerable#chain / Enumerator#+ (#2545) */
   if (recv < 0 && sp_streq(name, "__enum_chain") && argc == 1) return TY_ENUMERATOR;
-  { TyKind ed; if (recv < 0 && infer_enum_desugar_call(name, argc, &ed)) return ed; }
+  { TyKind ed; if (recv < 0 && infer_enum_desugar_call(nt, id, name, argc, &ed)) return ed; }
   /* Dir surface (#2823, #2828, #2830) */
   if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
       key_name(c, recv) && sp_streq(key_name(c, recv), "Dir") && (an_builtin_only || cplan_const_user(c, id, recv, 1).mi < 0)) {
@@ -11195,7 +11265,7 @@ TyKind builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, co
                sp_streq(nm, "CREAT") || sp_streq(nm, "EXCL") || sp_streq(nm, "TRUNC") ||
                sp_streq(nm, "APPEND") || sp_streq(nm, "NONBLOCK") || sp_streq(nm, "BINARY") ||
                sp_streq(nm, "NOFOLLOW") || sp_streq(nm, "NOCTTY") || sp_streq(nm, "SYNC") ||
-               sp_streq(nm, "DSYNC") ||
+               sp_streq(nm, "DSYNC") || sp_streq(nm, "SHARE_DELETE") ||
                sp_streq(nm, "LOCK_SH") || sp_streq(nm, "LOCK_EX") || sp_streq(nm, "LOCK_UN") ||
                sp_streq(nm, "LOCK_NB")))
       return TY_INT;   /* the open(2)/flock(2) flag constants (#2788, #2808) */
@@ -11217,7 +11287,7 @@ TyKind builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, co
                sp_streq(nm, "CLOCK_PROCESS_CPUTIME_ID") || sp_streq(nm, "CLOCK_THREAD_CPUTIME_ID") ||
                sp_streq(nm, "PRIO_PROCESS") || sp_streq(nm, "PRIO_PGRP") || sp_streq(nm, "PRIO_USER") ||
                sp_streq(nm, "WNOHANG") || sp_streq(nm, "WUNTRACED") ||
-               process_rlimit_const(nm)))
+               process_rlimit_const(nm) || process_clock_const(nm)))
       return TY_INT;
     /* RLIM_INFINITY is a Bignum where rlim_t's maximum passes the Integer range */
     if (nm && (sp_streq(nm, "RLIM_INFINITY") || sp_streq(nm, "RLIM_SAVED_MAX") ||
@@ -12158,6 +12228,7 @@ static TyKind infer_super(Compiler *c, int id) {
   if (s->class_id < 0 || !s->name) return TY_UNKNOWN;
   MethodLookup ml = { .def_class = -1 };
   int mi = cplan_super_target(c, id, s, &ml);
+  if (mi >= 0) IMEMO_DEP_SCOPE(mi);   /* (the method found is what the answer reads next) */
   const Scope *st = comp_super_site(c, s);
   if (mi < 0) return comp_super_shadow(c, st) ? TY_UNKNOWN : super_builtin_type(c, id, s, comp_super_name(c, ml.from, st));
   /* (a yielding shadow is spliced as a parent is) */
@@ -13561,6 +13632,19 @@ TyKind infer_type(Compiler *c, int id) {
   /* see an_builtin_answer: the asked call's receiver keeps its own type */
   if (an_builtin_only && id == an_bo_recv && comp_ntype_settled(c, id) != TY_UNKNOWN)
     return comp_ntype_settled(c, id);
+  int bo_ok = an_builtin_only && !an_pure_reads && !face_active() && an_ie_class_id < 0 && g_infer_blv_pin == 0;
+  if (bo_ok) {
+    unsigned long e = infer_memo_edits(c);
+    if (e != g_bomemo_edits) { g_bomemo_edits = e; bomemo_new_gen(); }
+    if (id < g_bomemo_cap && g_bomemo_stamp[id] == g_bomemo_gen && g_bomemo_recv[id] == an_bo_recv) {
+      if (g_imemo_rec_n > 0) {
+        ImemoRec *r = &g_imemo_rec[g_imemo_rec_n - 1];
+        const ImemoDeps *d = &g_bomemo_deps[id];
+        if (d->n < 0) r->n = -1; else for (int i = 0; i < d->n; i++) imemo_rec_add(r, d->dep[i]);
+      }
+      return g_bomemo_val[id];
+    }
+  }
   /* A depth-0 entry opens a fresh memo generation. A table changed since
      the last look ends what the earlier generations hold: within this tree
      after its own answers, before it with them. */
@@ -13691,6 +13775,15 @@ TyKind infer_type(Compiler *c, int id) {
     static int want = -1;
     if (want < 0) want = (g_opt_warn_widen || g_opt_emit_types) ? 1 : 0;
     if (want && id < c->node_cap) c->norigin[id] = why_node_origin(c, id, t);
+  }
+  /* (a builtin-only answer, while the tables are those it began with) */
+  if (bo_ok && infer_memo_edits(c) == g_bomemo_edits && bomemo_grow(id, c->nt->count)) {
+    g_bomemo_stamp[id] = g_bomemo_gen;
+    g_bomemo_recv[id] = an_bo_recv;
+    g_bomemo_val[id] = t;
+    ImemoDeps *d = &g_bomemo_deps[id];
+    d->at = at0; d->n = rec.n;
+    for (int i = 0; i < (rec.n > 0 ? rec.n : 0); i++) d->dep[i] = rec.dep[i];
   }
   /* memo_ok still holds here: every mode section inside infer_uncached
      restores its flag before returning, so t is the mode-free answer. */

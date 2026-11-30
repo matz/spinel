@@ -380,6 +380,14 @@ static const BuiltinOp bop_rows[] = {
     BOP_K(TY_STR_INT_HASH) | BOP_K(TY_STR_STR_HASH) | BOP_K(TY_INT_INT_HASH) | BOP_K(TY_INT_STR_HASH) |
     BOP_K(TY_SYM_POLY_HASH) | BOP_K(TY_STR_POLY_HASH) | BOP_K(TY_POLY_POLY_HASH), 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__blk_conv",  1, 1, BF_NONE, TY_POLY, BOPE_CONV_USER_OK, "sp_poly_blk_conv", 0, 0, BOPF_INTERNAL },
+  /* the reason a call of a method_missing for a call that found no method sets and BasicObject#method_missing's error
+     reads (sp_exc_mm_why: desugar_method_missing_why, mms_rewrite), the 4 bit its pending mark: a call sets the reason
+     with the mark, and a hook takes it at its start (__mm_why_enter) or, unmarked, the reason of a call that found
+     none; a super into another hook marks the current one again (__mm_why_keep) */
+  { BOP_KERNEL, "__mm_why_set", 1, 1, BF_NONE, TY_NIL, BOPE_TEMPLATE, "(sp_exc_mm_why = (int)($i0) | 4, 0)", 0, 0, BOPF_INTERNAL },
+  { BOP_KERNEL, "__mm_why_enter", 0, 0, BF_NONE, TY_NIL, BOPE_TEMPLATE, "(sp_exc_mm_why = (sp_exc_mm_why & 4) ? (sp_exc_mm_why & 3) : 0, 0)", 0, 0, BOPF_INTERNAL },
+  { BOP_KERNEL, "__mm_why_keep", 0, 0, BF_NONE, TY_NIL, BOPE_TEMPLATE, "(sp_exc_mm_why |= 4, 0)", 0, 0, BOPF_INTERNAL },
+  { BOP_KERNEL, "__mm_why",     0, 0, BF_NONE, TY_INT, BOPE_TEMPLATE, "((sp_int)(sp_exc_mm_why & 3))", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "String", 1, 1, BF_ANY, TY_STRBUF, BOPE_KERNEL_STRING },
   /* Kernel#respond_to_missing?: false, its two operands, where they have an effect, run first (private: a program's own definition, and the explicit forms that reach it, are the plan's) */
   { BOP_KERNEL, "respond_to_missing?", 2, 2, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "($j0$j1(sp_bool)0)" },
@@ -3193,8 +3201,11 @@ static const BuiltinOp bop_rows[] = {
 #undef BZ_ARG_SELF
 #undef BZ_ARG_NONE
 
-/* Row indices sorted by (receiver kind, name), built on first use. */
+/* Row indices sorted by (receiver kind, name), plus an O(1) hash table from
+   (receiver kind, name) to the first matching position in bop_index[]. */
 static int bop_index[BOP_NROWS];
+static int *bop_ht;
+static unsigned bop_ht_mask;
 static int bop_indexed;
 
 static int bop_cmp_key(TyKind rt, const char *name, const BuiltinOp *r) {
@@ -3247,6 +3258,23 @@ static void bop_build_index(void) {
 #ifndef NDEBUG
   bop_check_stages();
 #endif
+  size_t cap = 16;
+  while (cap < (size_t)BOP_NROWS * 4) cap <<= 1;
+  bop_ht = malloc(cap * sizeof(int));
+  if (bop_ht) {
+    memset(bop_ht, -1, cap * sizeof(int));
+    bop_ht_mask = (unsigned)(cap - 1);
+    for (int i = 0; i < BOP_NROWS; i++) {
+      const BuiltinOp *r = &bop_rows[bop_index[i]];
+      if (i > 0) {
+        const BuiltinOp *prev = &bop_rows[bop_index[i - 1]];
+        if (prev->recv == r->recv && strcmp(prev->name, r->name) == 0) continue;
+      }
+      unsigned h = (((unsigned)r->recv * 2654435761u) ^ sp_strhash(r->name)) & bop_ht_mask;
+      while (bop_ht[h] >= 0) h = (h + 1) & bop_ht_mask;
+      bop_ht[h] = i;
+    }
+  }
   bop_indexed = 1;
 }
 
@@ -3419,6 +3447,17 @@ const BuiltinOp *bop_find_arg(TyKind rt, const char *name, int argc, int has_blo
    (BOP_NROWS, or a row of another key, when there are none) */
 static int bop_key_first(TyKind rt, const char *name) {
   if (!bop_indexed) bop_build_index();
+  if (bop_ht) {
+    unsigned h = (((unsigned)rt * 2654435761u) ^ sp_strhash(name)) & bop_ht_mask;
+    for (int lo; (lo = bop_ht[h]) >= 0; h = (h + 1) & bop_ht_mask) {
+#ifdef SP_WORK_COUNT
+      g_nt_work++;
+#endif
+      const BuiltinOp *r = &bop_rows[bop_index[lo]];
+      if (r->recv == rt && sp_streq(r->name, name)) return lo;
+    }
+    return BOP_NROWS;
+  }
   int lo = 0, hi = BOP_NROWS;
   while (lo < hi) {
     int mid = lo + (hi - lo) / 2;
@@ -4711,6 +4750,15 @@ static int bop_share_find(TyKind fam, const char *name) {
 
 int bop_share_named(TyKind fam, const char *name) {
   return name ? bop_share_find(fam, name) : 0;
+}
+/* See builtin_ops.h. */
+int bop_kernel_internal(const char *name) {
+  for (int i = bop_key_first(BOP_KERNEL, name); i < BOP_NROWS; i++) {
+    const BuiltinOp *r = &bop_rows[bop_index[i]];
+    if (bop_cmp_key(BOP_KERNEL, name, r) != 0) break;
+    if (r->flags & BOPF_INTERNAL) return 1;
+  }
+  return 0;
 }
 int bop_share_kinds(const char *name, int *out, int max) {
   static const TyKind fams[] = { BOP_ANY_RECV, TY_STRING, BOP_ANY_ARRAY, BOP_ANY_HASH };

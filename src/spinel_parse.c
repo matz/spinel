@@ -52,6 +52,14 @@ static int node_counter;
 
 /* ---- Name from constant pool ---- */
 static const pm_parser_t *g_parser;
+_Static_assert(NT_PMF_ARGS_FORWARDING  == PM_ARGUMENTS_NODE_FLAGS_CONTAINS_FORWARDING, "pm_flags mismatch");
+_Static_assert(NT_PMF_ARGS_KEYWORDS    == PM_ARGUMENTS_NODE_FLAGS_CONTAINS_KEYWORDS, "pm_flags mismatch");
+_Static_assert(NT_PMF_ARGS_KWSPLAT     == PM_ARGUMENTS_NODE_FLAGS_CONTAINS_KEYWORD_SPLAT, "pm_flags mismatch");
+_Static_assert(NT_PMF_ARGS_SPLAT       == PM_ARGUMENTS_NODE_FLAGS_CONTAINS_SPLAT, "pm_flags mismatch");
+_Static_assert(NT_PMF_ARGS_MULTI_SPLAT == PM_ARGUMENTS_NODE_FLAGS_CONTAINS_MULTIPLE_SPLATS, "pm_flags mismatch");
+_Static_assert(NT_PMF_ARR_SPLAT        == PM_ARRAY_NODE_FLAGS_CONTAINS_SPLAT, "pm_flags mismatch");
+_Static_assert(NT_PMF_KWH_SYMBOL_KEYS  == PM_KEYWORD_HASH_NODE_FLAGS_SYMBOL_KEYS, "pm_flags mismatch");
+
 static const char *g_source_file = "";
 /* Under g_opt_debug, g_opt_line_map or g_opt_positions, flatten() emits a
    per-node `node_line` field, which codegen places C `#line` directives by
@@ -419,7 +427,7 @@ static void emit_int(int id, const char *field, long long val) {
    there has no decl). */
 /* An `it` block's parameters, lowered to one numbered parameter that Proc#parameters names no more than CRuby does. */
 static void emit_it_parameters(int id) {
-  nt_put_type(out_nt, id, "NumberedParametersNode");
+  nt_put_kind(out_nt, id, NK_NumberedParametersNode);
   emit_int(id, "maximum", 1);
   emit_int(id, "implicit_it", 1);
 }
@@ -433,10 +441,15 @@ static void emit_local_s(int id, const char *w, int depth) {
   emit_str(id, "name", w);
   if (d >= 0) emit_int(id, "decl", d);
 }
+static void emit_const_name(int id, const char *field, pm_constant_id_t cid) {
+  if (cid == 0) { emit_bytes(id, field, "", 0); return; }
+  const pm_constant_t *c = &g_parser->constant_pool.constants[cid - 1];
+  emit_bytes(id, field, (const char *)c->start, c->length);
+}
 static void emit_local(int id, pm_constant_id_t name, int depth) {
-  char *w = cstr(name);
-  emit_local_s(id, w, depth);
-  free(w);
+  int d = nt_build_scope_at(out_nt, depth);
+  emit_const_name(id, "name", name);
+  if (d >= 0) emit_int(id, "decl", d);
 }
 static void emit_float(int id, double val) {
   /* Issue #766: 64-byte buf; "%.17g" produces at most 24 chars, plus
@@ -566,35 +579,33 @@ static pm_node_t *flat_pattern(pm_node_t *pat) {
    is (a hook's, whose text runs where the hook is spliced). */
 static void out_scope_locals(int id, const pm_constant_id_list_t *locals) {
   if (locals->size == 0) return;
-  /* join the names in one pass (single cstr per name, no strcat rescans) */
+  /* join Prism's constant-pool slices directly in one allocation */
   size_t total = 1;
-  char **nms = malloc(locals->size * sizeof(char *));
-  if (!nms) return;
   for (size_t li = 0; li < locals->size; li++) {
-    nms[li] = cstr(locals->ids[li]);
-    total += strlen(nms[li]) + 1;
+    pm_constant_id_t cid = locals->ids[li];
+    if (cid) total += g_parser->constant_pool.constants[cid - 1].length;
+    total++;
   }
   char *joined = malloc(total);
-  if (joined) {
-    char *w = joined;
-    for (size_t li = 0; li < locals->size; li++) {
-      if (li) *w++ = ',';
-      size_t nl2 = strlen(nms[li]);
-      memcpy(w, nms[li], nl2); w += nl2;
+  if (!joined) return;
+  char *w = joined;
+  for (size_t li = 0; li < locals->size; li++) {
+    if (li) *w++ = ',';
+    pm_constant_id_t cid = locals->ids[li];
+    if (cid) {
+      const pm_constant_t *c = &g_parser->constant_pool.constants[cid - 1];
+      memcpy(w, c->start, c->length);
+      w += c->length;
     }
-    *w = '\0';
-    emit_str(id, "locals", joined);
-    free(joined);
   }
-  for (size_t li = 0; li < locals->size; li++) free(nms[li]);
-  free(nms);
+  *w = '\0';
+  emit_bytes(id, "locals", joined, (size_t)(w - joined));
+  free(joined);
 }
 
 /* A def's fields: its name, parameters, body and receiver, and its locals */
 static void flat_def(int id, const pm_def_node_t *n) {
-  char *nm = cstr(n->name);
-  emit_str(id, "name", nm);
-  free(nm);
+  emit_const_name(id, "name", n->name);
   decl_push(id);
   emit_ref(id, "parameters", (pm_node_t *)n->parameters);
   emit_ref(id, "body", (pm_node_t *)n->body);
@@ -711,19 +722,15 @@ static int sp_guard_operand(pm_node_t *node, int wrapped) {
   if (!node) return 0;
   if (PM_NODE_TYPE(node) == PM_SOURCE_FILE_NODE) return 1;
   if (PM_NODE_TYPE(node) == PM_GLOBAL_VARIABLE_READ_NODE) {
-    char *gn = cstr(((pm_global_variable_read_node_t *)node)->name);
-    int r = strcmp(gn, "$0") == 0 || strcmp(gn, "$PROGRAM_NAME") == 0 ? 2 : 0;
-    free(gn);
-    return r;
+    pm_constant_id_t gn = ((pm_global_variable_read_node_t *)node)->name;
+    return sp_pm_name_is(g_parser, gn, "$0") || sp_pm_name_is(g_parser, gn, "$PROGRAM_NAME") ? 2 : 0;
   }
   if (wrapped || PM_NODE_TYPE(node) != PM_CALL_NODE) return 0;
   pm_call_node_t *c = (pm_call_node_t *)node;
   if (!c->receiver || PM_NODE_TYPE(c->receiver) != PM_CONSTANT_READ_NODE || c->block) return 0;
   if (!c->arguments || c->arguments->arguments.size != 1) return 0;
-  char *rn = cstr(((pm_constant_read_node_t *)c->receiver)->name);
-  char *mn = cstr(c->name);
-  int ok = strcmp(rn, "File") == 0 && strcmp(mn, "expand_path") == 0;
-  free(rn); free(mn);
+  int ok = sp_pm_name_is(g_parser, ((pm_constant_read_node_t *)c->receiver)->name, "File") &&
+           sp_pm_name_is(g_parser, c->name, "expand_path");
   return ok ? sp_guard_operand(c->arguments->arguments.nodes[0], 1) : 0;
 }
 
@@ -735,9 +742,7 @@ static int sp_program_guard(pm_node_t *node) {
   if (PM_NODE_TYPE(node) != PM_CALL_NODE) return 0;
   pm_call_node_t *c = (pm_call_node_t *)node;
   if (!c->receiver || c->block || !c->arguments || c->arguments->arguments.size != 1) return 0;
-  char *mn = cstr(c->name);
-  int eq = strcmp(mn, "==") == 0 ? 1 : strcmp(mn, "!=") == 0 ? 0 : -1;
-  free(mn);
+  int eq = sp_pm_name_is(g_parser, c->name, "==") ? 1 : sp_pm_name_is(g_parser, c->name, "!=") ? 0 : -1;
   if (eq < 0) return 0;
   pm_node_t *rhs = c->arguments->arguments.nodes[0];
   int rk = sp_guard_operand(c->receiver, 0), ak = sp_guard_operand(rhs, 0);
@@ -794,6 +799,7 @@ static pm_node_t *sp_made_call(pm_node_t *recv, pm_constant_id_t name, pm_node_t
   if (!recv || PM_NODE_TYPE(recv) == PM_SELF_NODE) c->base.flags |= PM_CALL_NODE_FLAGS_IGNORE_VISIBILITY;
   if (arg) {
     c->arguments = sp_made(PM_ARGUMENTS_NODE, sizeof *c->arguments, at);
+    if (PM_NODE_TYPE(arg) == PM_SPLAT_NODE) c->arguments->base.flags |= PM_ARGUMENTS_NODE_FLAGS_CONTAINS_SPLAT;
     sp_append(&c->arguments->arguments, arg);
   }
   return &c->base;
@@ -1256,30 +1262,30 @@ static void flatten_statements(int id, pm_node_list_t *list) {
    whose PM_PARAMETER_FLAGS_REPEATED_PARAMETER marks a name an earlier
    parameter of the list already bound (`def m(_, _)`; nt_param_repeated). */
 static void flatten_parameter(int id, pm_node_t *node) {
-  const char *type = NULL;
+  NodeKind kind = NK_NONE;
   pm_constant_id_t name = 0;
   pm_node_t *value = NULL;
   switch (PM_NODE_TYPE(node)) {
   case PM_REQUIRED_PARAMETER_NODE:
-    type = "RequiredParameterNode"; name = ((pm_required_parameter_node_t *)node)->name; break;
+    kind = NK_RequiredParameterNode; name = ((pm_required_parameter_node_t *)node)->name; break;
   case PM_OPTIONAL_PARAMETER_NODE:
-    type = "OptionalParameterNode"; name = ((pm_optional_parameter_node_t *)node)->name;
+    kind = NK_OptionalParameterNode; name = ((pm_optional_parameter_node_t *)node)->name;
     value = ((pm_optional_parameter_node_t *)node)->value; break;
   case PM_REST_PARAMETER_NODE:
-    type = "RestParameterNode"; name = ((pm_rest_parameter_node_t *)node)->name; break;
+    kind = NK_RestParameterNode; name = ((pm_rest_parameter_node_t *)node)->name; break;
   case PM_BLOCK_PARAMETER_NODE:
-    type = "BlockParameterNode"; name = ((pm_block_parameter_node_t *)node)->name; break;
+    kind = NK_BlockParameterNode; name = ((pm_block_parameter_node_t *)node)->name; break;
   case PM_BLOCK_LOCAL_VARIABLE_NODE:
-    type = "BlockLocalVariableNode"; name = ((pm_block_local_variable_node_t *)node)->name; break;
+    kind = NK_BlockLocalVariableNode; name = ((pm_block_local_variable_node_t *)node)->name; break;
   case PM_KEYWORD_REST_PARAMETER_NODE:
-    type = "KeywordRestParameterNode"; name = ((pm_keyword_rest_parameter_node_t *)node)->name; break;
+    kind = NK_KeywordRestParameterNode; name = ((pm_keyword_rest_parameter_node_t *)node)->name; break;
   case PM_REQUIRED_KEYWORD_PARAMETER_NODE:
-    type = "RequiredKeywordParameterNode"; name = ((pm_required_keyword_parameter_node_t *)node)->name; break;
+    kind = NK_RequiredKeywordParameterNode; name = ((pm_required_keyword_parameter_node_t *)node)->name; break;
   default:
-    type = "OptionalKeywordParameterNode"; name = ((pm_optional_keyword_parameter_node_t *)node)->name;
+    kind = NK_OptionalKeywordParameterNode; name = ((pm_optional_keyword_parameter_node_t *)node)->name;
     value = ((pm_optional_keyword_parameter_node_t *)node)->value; break;
   }
-  nt_put_type(out_nt, id, type);
+  nt_put_kind(out_nt, id, kind);
   emit_int(id, "flags", node->flags);
   if (name) emit_local(id, name, 0);
   if (value) emit_ref(id, "value", value);
@@ -1288,11 +1294,8 @@ static void flatten_parameter(int id, pm_node_t *node) {
 /* An attribute's `+=`, `||=` and `&&=` calls the reader and then the writer:
    both names, the reader as `name` and the writer as `write_name`. */
 static void emit_attr_names(int id, pm_constant_id_t read, pm_constant_id_t write) {
-  char *r = cstr(read), *w = cstr(write);
-  emit_str(id, "name", r);
-  emit_str(id, "write_name", w);
-  free(r);
-  free(w);
+  emit_const_name(id, "name", read);
+  emit_const_name(id, "write_name", write);
 }
 
 /* The Prism flags of a CallNode that the passes read by name, each written
@@ -1996,7 +1999,7 @@ static void sp_pre_emit_cli_defines(int root_id, int after_boot) {
   int st = nt_ref(out_nt, root_id, "statements");
   if (st < 0) {
     st = node_counter++;
-    nt_put_type(out_nt, st, "StatementsNode");
+    nt_put_kind(out_nt, st, NK_StatementsNode);
     nt_put_ref(out_nt, root_id, "statements", st);
   }
   int *cids = malloc(sizeof(int) * (size_t)nd);
@@ -2006,13 +2009,13 @@ static void sp_pre_emit_cli_defines(int root_id, int after_boot) {
     const SpPreVal *v = sp_pre_define_val(i);
     int vid = node_counter++;
     if (v->kind == SP_PRE_BOOL) {
-      nt_put_type(out_nt, vid, v->b ? "TrueNode" : "FalseNode");
+      nt_put_kind(out_nt, vid, v->b ? NK_TrueNode : NK_FalseNode);
     }
     else if (v->kind == SP_PRE_NIL) {
-      nt_put_type(out_nt, vid, "NilNode");
+      nt_put_kind(out_nt, vid, NK_NilNode);
     }
     else if (v->kind == SP_PRE_INT) {
-      nt_put_type(out_nt, vid, "IntegerNode");
+      nt_put_kind(out_nt, vid, NK_IntegerNode);
       emit_int(vid, "value", v->i);
       if (sp_target_int_bits == 32 && (v->i < INT32_MIN || v->i > INT32_MAX)) {
         char bbuf[32];
@@ -2021,12 +2024,12 @@ static void sp_pre_emit_cli_defines(int root_id, int after_boot) {
       }
     }
     else {
-      nt_put_type(out_nt, vid, "StringNode");
+      nt_put_kind(out_nt, vid, NK_StringNode);
       emit_str(vid, "content", v->s ? v->s : "");
       emit_int(vid, "fzl", 1);
     }
     int wid = node_counter++;
-    nt_put_type(out_nt, wid, "ConstantWriteNode");
+    nt_put_kind(out_nt, wid, NK_ConstantWriteNode);
     emit_str(wid, "name", nm);
     nt_put_ref(out_nt, wid, "value", vid);
     emit_int(wid, "cli_define", 1);
@@ -2052,12 +2055,12 @@ static void flat_cond(int id, pm_node_t *node, int is_unless) {
   pm_node_t *other = is_unless ? (pm_node_t *)((pm_unless_node_t *)node)->else_clause
                                : ((pm_if_node_t *)node)->subsequent;
   const char *other_k = is_unless ? "else_clause" : "subsequent";
-  nt_put_type(out_nt, id, is_unless ? "UnlessNode" : "IfNode");
+  nt_put_kind(out_nt, id, is_unless ? NK_UnlessNode : NK_IfNode);
   if (!g_in_pattern && g_flat_pre) {
     int truth = sp_pre_pm_truth(g_parser, pred, g_flat_pre, !g_in_basic_object, 0);
     if (truth >= 0) {
       int pid = node_counter++;
-      nt_put_type(out_nt, pid, truth ? "TrueNode" : "FalseNode");
+      nt_put_kind(out_nt, pid, truth ? NK_TrueNode : NK_FalseNode);
       emit_int(pid, "engine_check", 1);
       if (g_emit_line)
         emit_int(pid, "node_line", (int)pm_newline_list_line(&g_parser->newline_list, pred->location.start, g_parser->start_line));
@@ -2083,7 +2086,7 @@ static void flat_cond(int id, pm_node_t *node, int is_unless) {
 }
 
 static void flat_in(int id, pm_in_node_t *n) {
-  nt_put_type(out_nt, id, "InNode");
+  nt_put_kind(out_nt, id, NK_InNode);
   n->pattern = flat_pattern(n->pattern);
   int prev = g_in_pattern;
   g_in_pattern = 1;
@@ -2093,7 +2096,7 @@ static void flat_in(int id, pm_in_node_t *n) {
 }
 
 static void flat_class(int id, pm_class_node_t *n) {
-  nt_put_type(out_nt, id, "ClassNode");
+  nt_put_kind(out_nt, id, NK_ClassNode);
   out_scope_locals(id, &n->locals);
   emit_ref(id, "constant_path", n->constant_path);
   emit_ref(id, "superclass", flat_superclass(n->superclass));
@@ -2165,22 +2168,22 @@ static int flatten_node(pm_node_t *node) {
     }
   }
 
-#define N(type_name) nt_put_type(out_nt, id, type_name)
+#define N(kind) nt_put_kind(out_nt, id, NK_##kind)
 #define S(field, val) emit_str(id, field, val)
 #define I(field, val) emit_int(id, field, val)
 #define R(field, child) emit_ref(id, field, (pm_node_t *)(child))
 #define A(field, list) emit_node_array(id, field, list)
-#define NAME(field, cid) do { char *_n = cstr(cid); emit_str(id, field, _n); free(_n); } while(0)
+#define NAME(field, cid) emit_const_name(id, field, cid)
 
   switch (t) {
   case PM_PROGRAM_NODE: {
     pm_program_node_t *n = (pm_program_node_t *)node;
-    N("ProgramNode");
+    N(ProgramNode);
     flat_scoped(id, "statements", (pm_node_t *)n->statements);
     break;
   }
   case PM_STATEMENTS_NODE:
-    N("StatementsNode");
+    N(StatementsNode);
     flatten_statements(id, &((pm_statements_node_t *)node)->body);
     break;
   case PM_CLASS_NODE:
@@ -2188,7 +2191,7 @@ static int flatten_node(pm_node_t *node) {
     break;
   case PM_MODULE_NODE: {
     pm_module_node_t *n = (pm_module_node_t *)node;
-    N("ModuleNode");
+    N(ModuleNode);
     out_scope_locals(id, &n->locals);
     R("constant_path", n->constant_path);
     flat_scoped(id, "body", n->body);
@@ -2203,39 +2206,36 @@ static int flatten_node(pm_node_t *node) {
        SingletonClassNode marker survives so dispatch can route
        methods/accessors to the class-method path. */
     pm_singleton_class_node_t *n = (pm_singleton_class_node_t *)node;
-    N("SingletonClassNode");
+    N(SingletonClassNode);
     R("expression", n->expression);
     flat_scoped(id, "body", n->body);
     break;
   }
   case PM_DEF_NODE:
-    N("DefNode");
+    N(DefNode);
     flat_def(id, (const pm_def_node_t *)node);
     break;
   case PM_CALL_NODE: {
     pm_call_node_t *n = (pm_call_node_t *)node;
     if (sp_flatten_call_as(id, n)) break;
-    N("CallNode");
+    N(CallNode);
     NAME("name", n->name);
     /* a bare `warn`: the line and file it was written in, which `uplevel: 0`
        prints ahead of the message -- stamped as __LINE__ and __FILE__ are,
        since node positions exist only under the line map. `Kernel.warn` is
        the same call. */
-    if (!n->receiver || PM_NODE_TYPE(n->receiver) == PM_CONSTANT_READ_NODE) {
-      char *wn = cstr(n->name);
-      if (strcmp(wn, "warn") == 0) {
-        int32_t wl = pm_newline_list_line(&g_parser->newline_list, node->location.start, g_parser->start_line);
-        if (sp_line_map_n > 0 && wl >= 1 && wl <= sp_line_map_n && sp_line_orig[wl] > 0) wl = sp_line_orig[wl];
-        I("warn_line", (long long)wl);
-        const char *rf = sp_node_required_file(node);
-        if (rf) {
-          char *ap = sp_required_file_path(rf);
-          emit_str(id, "warn_path", ap);
-          free(ap);
-        }
-        else emit_str(id, "warn_path", g_source_file);
+    if ((!n->receiver || PM_NODE_TYPE(n->receiver) == PM_CONSTANT_READ_NODE) &&
+        sp_pm_name_is(g_parser, n->name, "warn")) {
+      int32_t wl = pm_newline_list_line(&g_parser->newline_list, node->location.start, g_parser->start_line);
+      if (sp_line_map_n > 0 && wl >= 1 && wl <= sp_line_map_n && sp_line_orig[wl] > 0) wl = sp_line_orig[wl];
+      I("warn_line", (long long)wl);
+      const char *rf = sp_node_required_file(node);
+      if (rf) {
+        char *ap = sp_required_file_path(rf);
+        emit_str(id, "warn_path", ap);
+        free(ap);
       }
-      free(wn);
+      else emit_str(id, "warn_path", g_source_file);
     }
     R("receiver", n->receiver);
     R("arguments", n->arguments);
@@ -2243,35 +2243,33 @@ static int flatten_node(pm_node_t *node) {
     emit_call_flags(id, node);
     /* `__dir__` in a required file is that file's directory: carry the file
        for the compile-time folds, which otherwise see only the entry script */
-    if (!n->receiver && !n->arguments) {
-      char *cn = cstr(n->name);
-      const char *rf = strcmp(cn, "__dir__") == 0 ? sp_node_required_file(node) : NULL;
+    if (!n->receiver && !n->arguments && sp_pm_name_is(g_parser, n->name, "__dir__")) {
+      const char *rf = sp_node_required_file(node);
       if (rf) {
         char *ap = sp_required_file_path(rf);
         emit_str(id, "src_file", ap);
         free(ap);
       }
-      free(cn);
     }
     break;
   }
   case PM_CONSTANT_WRITE_NODE: {
     pm_constant_write_node_t *n = (pm_constant_write_node_t *)node;
-    N("ConstantWriteNode");
+    N(ConstantWriteNode);
     NAME("name", n->name);
     R("value", n->value);
     break;
   }
   case PM_CONSTANT_PATH_WRITE_NODE: {
     pm_constant_path_write_node_t *n = (pm_constant_path_write_node_t *)node;
-    N("ConstantPathWriteNode");
+    N(ConstantPathWriteNode);
     R("value", n->value);
     R("target", n->target);
     break;
   }
   case PM_CONSTANT_OPERATOR_WRITE_NODE: {
     pm_constant_operator_write_node_t *n = (pm_constant_operator_write_node_t *)node;
-    N("ConstantOperatorWriteNode");
+    N(ConstantOperatorWriteNode);
     NAME("name", n->name);
     NAME("binary_operator", n->binary_operator);
     R("value", n->value);
@@ -2279,21 +2277,21 @@ static int flatten_node(pm_node_t *node) {
   }
   case PM_CONSTANT_OR_WRITE_NODE: {
     pm_constant_or_write_node_t *n = (pm_constant_or_write_node_t *)node;
-    N("ConstantOrWriteNode");
+    N(ConstantOrWriteNode);
     NAME("name", n->name);
     R("value", n->value);
     break;
   }
   case PM_CONSTANT_AND_WRITE_NODE: {
     pm_constant_and_write_node_t *n = (pm_constant_and_write_node_t *)node;
-    N("ConstantAndWriteNode");
+    N(ConstantAndWriteNode);
     NAME("name", n->name);
     R("value", n->value);
     break;
   }
   case PM_CONSTANT_PATH_OPERATOR_WRITE_NODE: {
     pm_constant_path_operator_write_node_t *n = (pm_constant_path_operator_write_node_t *)node;
-    N("ConstantPathOperatorWriteNode");
+    N(ConstantPathOperatorWriteNode);
     NAME("binary_operator", n->binary_operator);
     R("value", n->value);
     R("target", (pm_node_t *)n->target);
@@ -2301,47 +2299,47 @@ static int flatten_node(pm_node_t *node) {
   }
   case PM_CONSTANT_PATH_OR_WRITE_NODE: {
     pm_constant_path_or_write_node_t *n = (pm_constant_path_or_write_node_t *)node;
-    N("ConstantPathOrWriteNode");
+    N(ConstantPathOrWriteNode);
     R("value", n->value);
     R("target", (pm_node_t *)n->target);
     break;
   }
   case PM_CONSTANT_PATH_AND_WRITE_NODE: {
     pm_constant_path_and_write_node_t *n = (pm_constant_path_and_write_node_t *)node;
-    N("ConstantPathAndWriteNode");
+    N(ConstantPathAndWriteNode);
     R("value", n->value);
     R("target", (pm_node_t *)n->target);
     break;
   }
   case PM_CONSTANT_READ_NODE: {
     pm_constant_read_node_t *n = (pm_constant_read_node_t *)node;
-    N("ConstantReadNode");
+    N(ConstantReadNode);
     NAME("name", n->name);
     break;
   }
   case PM_CONSTANT_PATH_NODE: {
     pm_constant_path_node_t *n = (pm_constant_path_node_t *)node;
-    N("ConstantPathNode");
+    N(ConstantPathNode);
     R("parent", n->parent);
     NAME("name", n->name);
     break;
   }
   case PM_LOCAL_VARIABLE_WRITE_NODE: {
     pm_local_variable_write_node_t *n = (pm_local_variable_write_node_t *)node;
-    N("LocalVariableWriteNode");
+    N(LocalVariableWriteNode);
     emit_local(id, n->name, n->depth); I("depth", n->depth);
     R("value", n->value);
     break;
   }
   case PM_LOCAL_VARIABLE_READ_NODE: {
     pm_local_variable_read_node_t *n = (pm_local_variable_read_node_t *)node;
-    N("LocalVariableReadNode");
+    N(LocalVariableReadNode);
     emit_local(id, n->name, n->depth); I("depth", n->depth);
     break;
   }
   case PM_LOCAL_VARIABLE_OPERATOR_WRITE_NODE: {
     pm_local_variable_operator_write_node_t *n = (pm_local_variable_operator_write_node_t *)node;
-    N("LocalVariableOperatorWriteNode");
+    N(LocalVariableOperatorWriteNode);
     emit_local(id, n->name, n->depth); I("depth", n->depth);
     NAME("binary_operator", n->binary_operator);
     R("value", n->value);
@@ -2349,46 +2347,46 @@ static int flatten_node(pm_node_t *node) {
   }
   case PM_LOCAL_VARIABLE_OR_WRITE_NODE: {
     pm_local_variable_or_write_node_t *n = (pm_local_variable_or_write_node_t *)node;
-    N("LocalVariableOrWriteNode");
+    N(LocalVariableOrWriteNode);
     emit_local(id, n->name, n->depth); I("depth", n->depth);
     R("value", n->value);
     break;
   }
   case PM_LOCAL_VARIABLE_AND_WRITE_NODE: {
     pm_local_variable_and_write_node_t *n = (pm_local_variable_and_write_node_t *)node;
-    N("LocalVariableAndWriteNode");
+    N(LocalVariableAndWriteNode);
     emit_local(id, n->name, n->depth); I("depth", n->depth);
     R("value", n->value);
     break;
   }
   case PM_LOCAL_VARIABLE_TARGET_NODE: {
     pm_local_variable_target_node_t *n = (pm_local_variable_target_node_t *)node;
-    N("LocalVariableTargetNode");
+    N(LocalVariableTargetNode);
     emit_local(id, n->name, n->depth); I("depth", n->depth);
     break;
   }
   case PM_INSTANCE_VARIABLE_WRITE_NODE: {
     pm_instance_variable_write_node_t *n = (pm_instance_variable_write_node_t *)node;
-    N("InstanceVariableWriteNode");
+    N(InstanceVariableWriteNode);
     NAME("name", n->name);
     R("value", n->value);
     break;
   }
   case PM_INSTANCE_VARIABLE_READ_NODE: {
     pm_instance_variable_read_node_t *n = (pm_instance_variable_read_node_t *)node;
-    N("InstanceVariableReadNode");
+    N(InstanceVariableReadNode);
     NAME("name", n->name);
     break;
   }
   case PM_INSTANCE_VARIABLE_TARGET_NODE: {
     pm_instance_variable_target_node_t *n = (pm_instance_variable_target_node_t *)node;
-    N("InstanceVariableTargetNode");
+    N(InstanceVariableTargetNode);
     NAME("name", n->name);
     break;
   }
   case PM_CALL_TARGET_NODE: {
     pm_call_target_node_t *n = (pm_call_target_node_t *)node;
-    N("CallTargetNode");
+    N(CallTargetNode);
     NAME("name", n->name);
     R("receiver", n->receiver);
     emit_call_flags(id, node);
@@ -2396,40 +2394,40 @@ static int flatten_node(pm_node_t *node) {
   }
   case PM_CONSTANT_TARGET_NODE: {
     pm_constant_target_node_t *n = (pm_constant_target_node_t *)node;
-    N("ConstantTargetNode");
+    N(ConstantTargetNode);
     NAME("name", n->name);
     break;
   }
   case PM_CLASS_VARIABLE_TARGET_NODE: {
     pm_class_variable_target_node_t *n = (pm_class_variable_target_node_t *)node;
-    N("ClassVariableTargetNode");
+    N(ClassVariableTargetNode);
     NAME("name", n->name);
     break;
   }
   case PM_CONSTANT_PATH_TARGET_NODE: {
     pm_constant_path_target_node_t *n = (pm_constant_path_target_node_t *)node;
-    N("ConstantPathTargetNode");
+    N(ConstantPathTargetNode);
     R("parent", n->parent);
     NAME("name", n->name);
     break;
   }
   case PM_INSTANCE_VARIABLE_AND_WRITE_NODE: {
     pm_instance_variable_and_write_node_t *n = (pm_instance_variable_and_write_node_t *)node;
-    N("InstanceVariableAndWriteNode");
+    N(InstanceVariableAndWriteNode);
     NAME("name", n->name);
     R("value", n->value);
     break;
   }
   case PM_INSTANCE_VARIABLE_OR_WRITE_NODE: {
     pm_instance_variable_or_write_node_t *n = (pm_instance_variable_or_write_node_t *)node;
-    N("InstanceVariableOrWriteNode");
+    N(InstanceVariableOrWriteNode);
     NAME("name", n->name);
     R("value", n->value);
     break;
   }
   case PM_INSTANCE_VARIABLE_OPERATOR_WRITE_NODE: {
     pm_instance_variable_operator_write_node_t *n = (pm_instance_variable_operator_write_node_t *)node;
-    N("InstanceVariableOperatorWriteNode");
+    N(InstanceVariableOperatorWriteNode);
     NAME("name", n->name);
     NAME("binary_operator", n->binary_operator);
     R("value", n->value);
@@ -2437,20 +2435,20 @@ static int flatten_node(pm_node_t *node) {
   }
   case PM_CLASS_VARIABLE_WRITE_NODE: {
     pm_class_variable_write_node_t *n = (pm_class_variable_write_node_t *)node;
-    N("ClassVariableWriteNode");
+    N(ClassVariableWriteNode);
     NAME("name", n->name);
     R("value", n->value);
     break;
   }
   case PM_CLASS_VARIABLE_READ_NODE: {
     pm_class_variable_read_node_t *n = (pm_class_variable_read_node_t *)node;
-    N("ClassVariableReadNode");
+    N(ClassVariableReadNode);
     NAME("name", n->name);
     break;
   }
   case PM_CLASS_VARIABLE_OPERATOR_WRITE_NODE: {
     pm_class_variable_operator_write_node_t *n = (pm_class_variable_operator_write_node_t *)node;
-    N("ClassVariableOperatorWriteNode");
+    N(ClassVariableOperatorWriteNode);
     NAME("name", n->name);
     NAME("binary_operator", n->binary_operator);
     R("value", n->value);
@@ -2458,40 +2456,40 @@ static int flatten_node(pm_node_t *node) {
   }
   case PM_CLASS_VARIABLE_OR_WRITE_NODE: {
     pm_class_variable_or_write_node_t *n = (pm_class_variable_or_write_node_t *)node;
-    N("ClassVariableOrWriteNode");
+    N(ClassVariableOrWriteNode);
     NAME("name", n->name);
     R("value", n->value);
     break;
   }
   case PM_CLASS_VARIABLE_AND_WRITE_NODE: {
     pm_class_variable_and_write_node_t *n = (pm_class_variable_and_write_node_t *)node;
-    N("ClassVariableAndWriteNode");
+    N(ClassVariableAndWriteNode);
     NAME("name", n->name);
     R("value", n->value);
     break;
   }
   case PM_INDEX_OPERATOR_WRITE_NODE: {
     pm_index_operator_write_node_t *n = (pm_index_operator_write_node_t *)node;
-    N("IndexOperatorWriteNode");
+    N(IndexOperatorWriteNode);
     NAME("binary_operator", n->binary_operator);
     emit_index_write_fields(id, node, n->receiver, n->arguments, n->value);
     break;
   }
   case PM_INDEX_AND_WRITE_NODE: {
     pm_index_and_write_node_t *n = (pm_index_and_write_node_t *)node;
-    N("IndexAndWriteNode");
+    N(IndexAndWriteNode);
     emit_index_write_fields(id, node, n->receiver, n->arguments, n->value);
     break;
   }
   case PM_INDEX_OR_WRITE_NODE: {
     pm_index_or_write_node_t *n = (pm_index_or_write_node_t *)node;
-    N("IndexOrWriteNode");
+    N(IndexOrWriteNode);
     emit_index_write_fields(id, node, n->receiver, n->arguments, n->value);
     break;
   }
   case PM_INDEX_TARGET_NODE: {
     pm_index_target_node_t *n = (pm_index_target_node_t *)node;
-    N("IndexTargetNode");
+    N(IndexTargetNode);
     /* CRuby refuses private []= on masgn and for targets, even on self. */
     R("receiver", n->receiver);
     R("arguments", n->arguments);
@@ -2499,7 +2497,7 @@ static int flatten_node(pm_node_t *node) {
   }
   case PM_CALL_OPERATOR_WRITE_NODE: {
     pm_call_operator_write_node_t *n = (pm_call_operator_write_node_t *)node;
-    N("CallOperatorWriteNode");
+    N(CallOperatorWriteNode);
     R("receiver", n->receiver);
     emit_attr_names(id, n->read_name, n->write_name);
     NAME("binary_operator", n->binary_operator);
@@ -2509,7 +2507,7 @@ static int flatten_node(pm_node_t *node) {
   }
   case PM_CALL_AND_WRITE_NODE: {
     pm_call_and_write_node_t *n = (pm_call_and_write_node_t *)node;
-    N("CallAndWriteNode");
+    N(CallAndWriteNode);
     R("receiver", n->receiver);
     emit_attr_names(id, n->read_name, n->write_name);
     R("value", n->value);
@@ -2518,7 +2516,7 @@ static int flatten_node(pm_node_t *node) {
   }
   case PM_CALL_OR_WRITE_NODE: {
     pm_call_or_write_node_t *n = (pm_call_or_write_node_t *)node;
-    N("CallOrWriteNode");
+    N(CallOrWriteNode);
     R("receiver", n->receiver);
     emit_attr_names(id, n->read_name, n->write_name);
     R("value", n->value);
@@ -2527,7 +2525,7 @@ static int flatten_node(pm_node_t *node) {
   }
   case PM_GLOBAL_VARIABLE_WRITE_NODE: {
     pm_global_variable_write_node_t *n = (pm_global_variable_write_node_t *)node;
-    N("GlobalVariableWriteNode");
+    N(GlobalVariableWriteNode);
     { const SpGvarAlias *ga = sp_gvar_alias_of(n->name);   /* a write of `alias $NEW $special`'s $NEW */
       if (ga && ga->kind == SP_GA_GVAR) emit_str(id, "name", ga->to);
       else NAME("name", n->name); }
@@ -2537,16 +2535,16 @@ static int flatten_node(pm_node_t *node) {
   case PM_GLOBAL_VARIABLE_READ_NODE: {
     pm_global_variable_read_node_t *n = (pm_global_variable_read_node_t *)node;
     const SpGvarAlias *ga = sp_gvar_alias_of(n->name);   /* `alias $NEW $special` (above) */
-    if (ga && ga->kind == SP_GA_BACKREF) { N("BackReferenceReadNode"); emit_str(id, "name", ga->to); break; }
-    if (ga && ga->kind == SP_GA_NUMREF) { N("NumberedReferenceReadNode"); I("number", ga->number); break; }
-    N("GlobalVariableReadNode");
+    if (ga && ga->kind == SP_GA_BACKREF) { N(BackReferenceReadNode); emit_str(id, "name", ga->to); break; }
+    if (ga && ga->kind == SP_GA_NUMREF) { N(NumberedReferenceReadNode); I("number", ga->number); break; }
+    N(GlobalVariableReadNode);
     if (ga) emit_str(id, "name", ga->to);
     else NAME("name", n->name);
     break;
   }
   case PM_GLOBAL_VARIABLE_OPERATOR_WRITE_NODE: {
     pm_global_variable_operator_write_node_t *n = (pm_global_variable_operator_write_node_t *)node;
-    N("GlobalVariableOperatorWriteNode");
+    N(GlobalVariableOperatorWriteNode);
     { const SpGvarAlias *ga = sp_gvar_alias_of(n->name);   /* a write of `alias $NEW $special`'s $NEW */
       if (ga && ga->kind == SP_GA_GVAR) emit_str(id, "name", ga->to);
       else NAME("name", n->name); }
@@ -2556,7 +2554,7 @@ static int flatten_node(pm_node_t *node) {
   }
   case PM_GLOBAL_VARIABLE_OR_WRITE_NODE: {
     pm_global_variable_or_write_node_t *n = (pm_global_variable_or_write_node_t *)node;
-    N("GlobalVariableOrWriteNode");
+    N(GlobalVariableOrWriteNode);
     { const SpGvarAlias *ga = sp_gvar_alias_of(n->name);   /* a write of `alias $NEW $special`'s $NEW */
       if (ga && ga->kind == SP_GA_GVAR) emit_str(id, "name", ga->to);
       else NAME("name", n->name); }
@@ -2565,7 +2563,7 @@ static int flatten_node(pm_node_t *node) {
   }
   case PM_GLOBAL_VARIABLE_AND_WRITE_NODE: {
     pm_global_variable_and_write_node_t *n = (pm_global_variable_and_write_node_t *)node;
-    N("GlobalVariableAndWriteNode");
+    N(GlobalVariableAndWriteNode);
     { const SpGvarAlias *ga = sp_gvar_alias_of(n->name);   /* a write of `alias $NEW $special`'s $NEW */
       if (ga && ga->kind == SP_GA_GVAR) emit_str(id, "name", ga->to);
       else NAME("name", n->name); }
@@ -2574,7 +2572,7 @@ static int flatten_node(pm_node_t *node) {
   }
   case PM_GLOBAL_VARIABLE_TARGET_NODE: {
     pm_global_variable_target_node_t *n = (pm_global_variable_target_node_t *)node;
-    N("GlobalVariableTargetNode");
+    N(GlobalVariableTargetNode);
     { const SpGvarAlias *ga = sp_gvar_alias_of(n->name);   /* a write of `alias $NEW $special`'s $NEW */
       if (ga && ga->kind == SP_GA_GVAR) emit_str(id, "name", ga->to);
       else NAME("name", n->name); }
@@ -2587,12 +2585,12 @@ static int flatten_node(pm_node_t *node) {
        at the codegen level. We emit the node so a ParametersNode
        carrying it doesn't leave a NULL keyword slot, but the
        compile-time effect is nothing. */
-    N("NoKeywordsParameterNode");
+    N(NoKeywordsParameterNode);
     break;
   }
   case PM_INTEGER_NODE: {
     pm_integer_node_t *n = (pm_integer_node_t *)node;
-    N("IntegerNode");
+    N(IntegerNode);
     I("value", pm_int_value(&n->value));
     /* A literal wider than int64 (`100000000000000000000`) saturates `value`;
        keep the exact decimal text so codegen can build an arbitrary-precision
@@ -2602,7 +2600,7 @@ static int flatten_node(pm_node_t *node) {
   }
   case PM_FLOAT_NODE: {
     pm_float_node_t *n = (pm_float_node_t *)node;
-    N("FloatNode");
+    N(FloatNode);
     emit_float(id, n->value);
     break;
   }
@@ -2611,7 +2609,7 @@ static int flatten_node(pm_node_t *node) {
        IntegerNode or FloatNode in `numeric`. Codegen surfaces this
        as a sp_Complex literal {re=0, im=numeric}. */
     pm_imaginary_node_t *n = (pm_imaginary_node_t *)node;
-    N("ImaginaryNode");
+    N(ImaginaryNode);
     R("numeric", n->numeric);
     break;
   }
@@ -2625,7 +2623,7 @@ static int flatten_node(pm_node_t *node) {
        which (1 the numerator, 2 the denominator), so the literal is
        built as the big Rational instead of a saturated sp_int pair. */
     pm_rational_node_t *n = (pm_rational_node_t *)node;
-    N("RationalNode");
+    N(RationalNode);
     S("rat_num", pm_int_text(&n->numerator));
     S("rat_den", pm_int_text(&n->denominator));
     int big = (pm_int_overflows(&n->numerator) ? 1 : 0) | (pm_int_overflows(&n->denominator) ? 2 : 0);
@@ -2634,7 +2632,7 @@ static int flatten_node(pm_node_t *node) {
   }
   case PM_STRING_NODE: {
     pm_string_node_t *n = (pm_string_node_t *)node;
-    N("StringNode");
+    N(StringNode);
     emit_pm_string(id, "content", &n->unescaped);
     /* `fzl` only when the literal's file has the frozen pragma, so the AST
        text is byte-identical for programs without one. */
@@ -2643,50 +2641,51 @@ static int flatten_node(pm_node_t *node) {
   }
   case PM_INTERPOLATED_STRING_NODE: {
     pm_interpolated_string_node_t *n = (pm_interpolated_string_node_t *)node;
-    N("InterpolatedStringNode");
+    N(InterpolatedStringNode);
     A("parts", &n->parts);
     if (sp_node_fsl(node)) I("fzl", 1);  /* adjacent-literal fold ("a" "b") */
     break;
   }
   case PM_EMBEDDED_STATEMENTS_NODE: {
     pm_embedded_statements_node_t *n = (pm_embedded_statements_node_t *)node;
-    N("EmbeddedStatementsNode");
+    N(EmbeddedStatementsNode);
     R("statements", n->statements);
     break;
   }
   case PM_SYMBOL_NODE: {
     pm_symbol_node_t *n = (pm_symbol_node_t *)node;
-    N("SymbolNode");
+    N(SymbolNode);
     emit_pm_string(id, "value", &n->unescaped);
     break;
   }
   case PM_TRUE_NODE:
-    N("TrueNode");
+    N(TrueNode);
     break;
   case PM_FALSE_NODE:
-    N("FalseNode");
+    N(FalseNode);
     break;
   case PM_NIL_NODE:
-    N("NilNode");
+    N(NilNode);
     break;
   case PM_SELF_NODE:
-    N("SelfNode");
+    N(SelfNode);
     break;
   case PM_ARRAY_NODE: {
     pm_array_node_t *n = (pm_array_node_t *)node;
-    N("ArrayNode");
+    N(ArrayNode);
+    nt_put_pm_flags(out_nt, id, n->base.flags);
     A("elements", &n->elements);
     break;
   }
   case PM_HASH_NODE: {
     pm_hash_node_t *n = (pm_hash_node_t *)node;
-    N("HashNode");
+    N(HashNode);
     A("elements", &n->elements);
     break;
   }
   case PM_ASSOC_NODE: {
     pm_assoc_node_t *n = (pm_assoc_node_t *)node;
-    N("AssocNode");
+    N(AssocNode);
     R("key", n->key);
     /* Hash shorthand `{ x: }` lowers to an AssocNode whose value is a
        PM_IMPLICIT_NODE. The top-level PM_IMPLICIT_NODE case below
@@ -2697,13 +2696,14 @@ static int flatten_node(pm_node_t *node) {
   }
   case PM_KEYWORD_HASH_NODE: {
     pm_keyword_hash_node_t *n = (pm_keyword_hash_node_t *)node;
-    N("KeywordHashNode");
+    N(KeywordHashNode);
+    nt_put_pm_flags(out_nt, id, n->base.flags);
     A("elements", &n->elements);
     break;
   }
   case PM_RANGE_NODE: {
     pm_range_node_t *n = (pm_range_node_t *)node;
-    N("RangeNode");
+    N(RangeNode);
     R("left", n->left);
     R("right", n->right);
     /* PM_RANGE_FLAGS_EXCLUDE_END: nt_range_excl tells `..` (inclusive)
@@ -2716,7 +2716,7 @@ static int flatten_node(pm_node_t *node) {
     break;
   case PM_ELSE_NODE: {
     pm_else_node_t *n = (pm_else_node_t *)node;
-    N("ElseNode");
+    N(ElseNode);
     R("statements", n->statements);
     break;
   }
@@ -2725,7 +2725,7 @@ static int flatten_node(pm_node_t *node) {
     break;
   case PM_WHILE_NODE: {
     pm_while_node_t *n = (pm_while_node_t *)node;
-    N("WhileNode");
+    N(WhileNode);
     R("predicate", n->predicate);
     R("statements", n->statements);
     /* PM_LOOP_FLAGS_BEGIN_MODIFIER: begin..end while form, which is a
@@ -2736,7 +2736,7 @@ static int flatten_node(pm_node_t *node) {
   }
   case PM_UNTIL_NODE: {
     pm_until_node_t *n = (pm_until_node_t *)node;
-    N("UntilNode");
+    N(UntilNode);
     R("predicate", n->predicate);
     R("statements", n->statements);
     I("flags", n->base.flags);
@@ -2744,7 +2744,7 @@ static int flatten_node(pm_node_t *node) {
   }
   case PM_FOR_NODE: {
     pm_for_node_t *n = (pm_for_node_t *)node;
-    N("ForNode");
+    N(ForNode);
     R("index", n->index);
     R("collection", n->collection);
     R("statements", n->statements);
@@ -2752,7 +2752,7 @@ static int flatten_node(pm_node_t *node) {
   }
   case PM_CASE_NODE: {
     pm_case_node_t *n = (pm_case_node_t *)node;
-    N("CaseNode");
+    N(CaseNode);
     R("predicate", n->predicate);
     A("conditions", &n->conditions);
     R("else_clause", n->else_clause);
@@ -2760,7 +2760,7 @@ static int flatten_node(pm_node_t *node) {
   }
   case PM_CASE_MATCH_NODE: {
     pm_case_match_node_t *n = (pm_case_match_node_t *)node;
-    N("CaseMatchNode");
+    N(CaseMatchNode);
     R("predicate", n->predicate);
     A("conditions", &n->conditions);
     R("else_clause", n->else_clause);
@@ -2768,7 +2768,7 @@ static int flatten_node(pm_node_t *node) {
   }
   case PM_WHEN_NODE: {
     pm_when_node_t *n = (pm_when_node_t *)node;
-    N("WhenNode");
+    N(WhenNode);
     A("conditions", &n->conditions);
     R("statements", n->statements);
     break;
@@ -2778,7 +2778,7 @@ static int flatten_node(pm_node_t *node) {
     break;
   case PM_BEGIN_NODE: {
     pm_begin_node_t *n = (pm_begin_node_t *)node;
-    N("BeginNode");
+    N(BeginNode);
     R("statements", n->statements);
     R("rescue_clause", n->rescue_clause);
     R("ensure_clause", n->ensure_clause);
@@ -2787,13 +2787,13 @@ static int flatten_node(pm_node_t *node) {
   }
   case PM_ENSURE_NODE: {
     pm_ensure_node_t *n = (pm_ensure_node_t *)node;
-    N("EnsureNode");
+    N(EnsureNode);
     R("statements", n->statements);
     break;
   }
   case PM_RESCUE_NODE: {
     pm_rescue_node_t *n = (pm_rescue_node_t *)node;
-    N("RescueNode");
+    N(RescueNode);
     A("exceptions", &n->exceptions);
     R("reference", n->reference);
     R("statements", n->statements);
@@ -2802,41 +2802,41 @@ static int flatten_node(pm_node_t *node) {
   }
   case PM_RESCUE_MODIFIER_NODE: {
     pm_rescue_modifier_node_t *n = (pm_rescue_modifier_node_t *)node;
-    N("RescueModifierNode");
+    N(RescueModifierNode);
     R("expression", n->expression);
     R("rescue_expression", n->rescue_expression);
     break;
   }
   case PM_RETURN_NODE: {
     pm_return_node_t *n = (pm_return_node_t *)node;
-    N("ReturnNode");
+    N(ReturnNode);
     R("arguments", n->arguments);
     break;
   }
   case PM_BREAK_NODE: {
     pm_break_node_t *n = (pm_break_node_t *)node;
-    N("BreakNode");
+    N(BreakNode);
     R("arguments", n->arguments);
     break;
   }
   case PM_NEXT_NODE: {
     pm_next_node_t *n = (pm_next_node_t *)node;
-    N("NextNode");
+    N(NextNode);
     R("arguments", n->arguments);
     break;
   }
   case PM_RETRY_NODE:
-    N("RetryNode");
+    N(RetryNode);
     break;
   case PM_YIELD_NODE: {
     pm_yield_node_t *n = (pm_yield_node_t *)node;
-    N("YieldNode");
+    N(YieldNode);
     R("arguments", n->arguments);
     break;
   }
   case PM_BLOCK_NODE: {
     pm_block_node_t *n = (pm_block_node_t *)node;
-    N("BlockNode"); decl_push(id);
+    N(BlockNode); decl_push(id);
     if (!n->opening_loc.start) I("sym_proc_block", 1);  /* an &:name block (sp_sym_proc_block) has no `{` */
     /* Block-local variables (params + first-assigned-inside): Ruby scoping
        makes non-param locals FRESH on every block invocation; codegen needs
@@ -2847,7 +2847,7 @@ static int flatten_node(pm_node_t *node) {
       if (PM_NODE_TYPE(n->parameters) == PM_BLOCK_PARAMETERS_NODE) {
         pm_block_parameters_node_t *bp = (pm_block_parameters_node_t *)n->parameters;
         int bpid = node_counter++;
-        nt_put_type(out_nt, bpid, "BlockParametersNode");
+        nt_put_kind(out_nt, bpid, NK_BlockParametersNode);
         if (in_bi) emit_int(bpid, "node_bi", g_bi_base + 1);
         if (bp->parameters) emit_ref(bpid, "parameters", (pm_node_t *)bp->parameters);
         emit_node_array(bpid, "locals", &bp->locals);   /* (the `; x` declarations, apart from the scope's names above) */
@@ -2856,7 +2856,7 @@ static int flatten_node(pm_node_t *node) {
 else if (PM_NODE_TYPE(n->parameters) == PM_NUMBERED_PARAMETERS_NODE) {
         pm_numbered_parameters_node_t *np = (pm_numbered_parameters_node_t *)n->parameters;
         int npid = node_counter++;
-        nt_put_type(out_nt, npid, "NumberedParametersNode");
+        nt_put_kind(out_nt, npid, NK_NumberedParametersNode);
         if (in_bi) emit_int(npid, "node_bi", g_bi_base + 1);
         emit_int(npid, "maximum", np->maximum);
         nt_put_ref(out_nt, id, "parameters", npid);
@@ -2870,7 +2870,7 @@ else {
   }
   case PM_PARAMETERS_NODE: {
     pm_parameters_node_t *n = (pm_parameters_node_t *)node;
-    N("ParametersNode");
+    N(ParametersNode);
     A("requireds", &n->requireds);
     A("optionals", &n->optionals);
     A("keywords", &n->keywords);
@@ -2900,38 +2900,38 @@ else {
      * provides the proc to forward (typically a LocalVariableReadNode
      * for a `&block`-captured param, or a SymbolNode for `&:to_s`). */
     pm_block_argument_node_t *n = (pm_block_argument_node_t *)node;
-    N("BlockArgumentNode");
+    N(BlockArgumentNode);
     R("expression", n->expression);
     break;
   }
   case PM_PARENTHESES_NODE: {
     pm_parentheses_node_t *n = (pm_parentheses_node_t *)node;
-    N("ParenthesesNode");
+    N(ParenthesesNode);
     R("body", n->body);
     break;
   }
   case PM_AND_NODE: {
     pm_and_node_t *n = (pm_and_node_t *)node;
-    N("AndNode");
+    N(AndNode);
     R("left", n->left);
     R("right", n->right);
     break;
   }
   case PM_OR_NODE: {
     pm_or_node_t *n = (pm_or_node_t *)node;
-    N("OrNode");
+    N(OrNode);
     R("left", n->left);
     R("right", n->right);
     break;
   }
   case PM_DEFINED_NODE: {
     pm_defined_node_t *n = (pm_defined_node_t *)node;
-    N("DefinedNode");
+    N(DefinedNode);
     R("value", n->value);
     break;
   }
   case PM_SOURCE_LINE_NODE: {
-    N("SourceLineNode");
+    N(SourceLineNode);
     int32_t line = pm_newline_list_line(&g_parser->newline_list, node->location.start, g_parser->start_line);
     /* the line in the file it was written in: the buffer line counts every
        required file spliced in above it */
@@ -2945,7 +2945,7 @@ else {
        required file answers
        its own absolute path, which the source map attributes the node to
        (#4839). */
-    N("SourceFileNode");
+    N(SourceFileNode);
     { const char *rf = sp_node_required_file(node);
       if (rf) {
         char *ap = sp_required_file_path(rf);
@@ -2959,7 +2959,7 @@ else {
   case PM_SOURCE_ENCODING_NODE: {
     /* `__ENCODING__`. Spinel sources are UTF-8; codegen returns a
        small Encoding value for Ruby-compatible `.class` / `.name`. */
-    N("SourceEncodingNode");
+    N(SourceEncodingNode);
     break;
   }
   case PM_IMPLICIT_NODE: {
@@ -2997,7 +2997,7 @@ else {
   }
   case PM_SPLAT_NODE: {
     pm_splat_node_t *n = (pm_splat_node_t *)node;
-    N("SplatNode");
+    N(SplatNode);
     R("expression", n->expression);
     break;
   }
@@ -3006,26 +3006,26 @@ else {
        keyword args. Wraps the inner hash expression; codegen
        handles the expansion at call sites. Issue #917. */
     pm_assoc_splat_node_t *n = (pm_assoc_splat_node_t *)node;
-    N("AssocSplatNode");
+    N(AssocSplatNode);
     R("value", n->value);
     break;
   }
   case PM_SUPER_NODE: {
     pm_super_node_t *n = (pm_super_node_t *)node;
-    N("SuperNode");
+    N(SuperNode);
     R("arguments", n->arguments);
     R("block", n->block);
     break;
   }
   case PM_FORWARDING_SUPER_NODE: {
     pm_forwarding_super_node_t *n = (pm_forwarding_super_node_t *)node;
-    N("ForwardingSuperNode");
+    N(ForwardingSuperNode);
     R("block", (pm_node_t *)n->block);
     break;
   }
   case PM_MULTI_WRITE_NODE: {
     pm_multi_write_node_t *n = (pm_multi_write_node_t *)node;
-    N("MultiWriteNode");
+    N(MultiWriteNode);
     A("lefts", &n->lefts);
     if (n->rest) R("rest", n->rest);
     A("rights", &n->rights);
@@ -3033,21 +3033,21 @@ else {
     break;
   }
   case PM_IMPLICIT_REST_NODE:
-    N("ImplicitRestNode");
+    N(ImplicitRestNode);
     break;
   /* `def foo(...)` forwarding parameter and `bar(...)` forwarding
      arguments. No payload: `...` has no explicit names. analyze/codegen
      lower these into synthetic `*args, **kw, &block` slots (issue
      #1288). */
   case PM_FORWARDING_PARAMETER_NODE:
-    N("ForwardingParameterNode");
+    N(ForwardingParameterNode);
     break;
   case PM_FORWARDING_ARGUMENTS_NODE:
-    N("ForwardingArgumentsNode");
+    N(ForwardingArgumentsNode);
     break;
   case PM_LAMBDA_NODE: {
     pm_lambda_node_t *n = (pm_lambda_node_t *)node;
-    N("LambdaNode");
+    N(LambdaNode);
     decl_push(id); out_scope_locals(id, &n->locals);
     /* a lambda holds no numbered-parameters node: how many `_1`.. it reads is on the lambda */
     if (n->parameters && PM_NODE_TYPE(n->parameters) == PM_NUMBERED_PARAMETERS_NODE)
@@ -3069,19 +3069,19 @@ else if (PM_NODE_TYPE(n->parameters) != PM_NUMBERED_PARAMETERS_NODE && PM_NODE_T
   }
   case PM_X_STRING_NODE: {
     pm_x_string_node_t *n = (pm_x_string_node_t *)node;
-    N("XStringNode");
+    N(XStringNode);
     emit_pm_string(id, "content", &n->unescaped);
     break;
   }
   case PM_INTERPOLATED_X_STRING_NODE: {
     pm_interpolated_x_string_node_t *n = (pm_interpolated_x_string_node_t *)node;
-    N("InterpolatedXStringNode");
+    N(InterpolatedXStringNode);
     A("parts", &n->parts);
     break;
   }
   case PM_REGULAR_EXPRESSION_NODE: {
     pm_regular_expression_node_t *n = (pm_regular_expression_node_t *)node;
-    N("RegularExpressionNode");
+    N(RegularExpressionNode);
     emit_pm_string(id, "unescaped", &n->unescaped);
     /* Emit Prism's regex flags so the codegen can pass /i, /x, /m
        through to the engine (nt_regexp_opts). */
@@ -3094,20 +3094,20 @@ else if (PM_NODE_TYPE(n->parameters) != PM_NUMBERED_PARAMETERS_NODE && PM_NODE_T
        Codegen builds the pattern string via compile_interpolated and
        feeds it to sp_re_runtime_compile at execution time. */
     pm_interpolated_regular_expression_node_t *n = (pm_interpolated_regular_expression_node_t *)node;
-    N("InterpolatedRegularExpressionNode");
+    N(InterpolatedRegularExpressionNode);
     A("parts", &n->parts);
     I("flags", n->base.flags);
     break;
   }
   case PM_NUMBERED_REFERENCE_READ_NODE: {
     pm_numbered_reference_read_node_t *n = (pm_numbered_reference_read_node_t *)node;
-    N("NumberedReferenceReadNode");
+    N(NumberedReferenceReadNode);
     I("number", n->number);
     break;
   }
   case PM_MATCH_WRITE_NODE: {
     pm_match_write_node_t *n = (pm_match_write_node_t *)node;
-    N("MatchWriteNode");
+    N(MatchWriteNode);
     R("call", n->call);
     A("targets", &n->targets);  /* LocalVariableTargetNode per named group */
     break;
@@ -3123,12 +3123,12 @@ else if (PM_NODE_TYPE(n->parameters) != PM_NUMBERED_PARAMETERS_NODE && PM_NODE_T
     n->pattern = flat_pattern(n->pattern);
     if (n->pattern && PM_NODE_TYPE_P(n->pattern, PM_LOCAL_VARIABLE_TARGET_NODE)) {
       pm_local_variable_target_node_t *t = (pm_local_variable_target_node_t *)n->pattern;
-      N("LocalVariableWriteNode");
+      N(LocalVariableWriteNode);
       emit_local(id, t->name, t->depth);
       R("value", n->value);
     }
 else {
-      N("MatchRequiredNode");
+      N(MatchRequiredNode);
       R("value", n->value);
       R("pattern", n->pattern);
     }
@@ -3137,7 +3137,7 @@ else {
   case PM_MATCH_PREDICATE_NODE: {
     /* `expr in pattern`: a boolean one-line pattern test (Ruby 3.0+). */
     pm_match_predicate_node_t *n = (pm_match_predicate_node_t *)node;
-    N("MatchPredicateNode");
+    N(MatchPredicateNode);
     R("value", n->value);
     n->pattern = flat_pattern(n->pattern);
     R("pattern", n->pattern);
@@ -3145,7 +3145,7 @@ else {
   }
   case PM_ALTERNATION_PATTERN_NODE: {
     pm_alternation_pattern_node_t *n = (pm_alternation_pattern_node_t *)node;
-    N("AlternationPatternNode");
+    N(AlternationPatternNode);
     R("left", n->left);
     R("right", n->right);
     break;
@@ -3157,7 +3157,7 @@ else {
        emit requireds as a node-id array; rest / posts / constant
        handled later when the codegen path catches up. Issue #669. */
     pm_array_pattern_node_t *n = (pm_array_pattern_node_t *)node;
-    N("ArrayPatternNode");
+    N(ArrayPatternNode);
     R("constant", n->constant);
     A("requireds", &n->requireds);
     R("rest", n->rest);
@@ -3171,7 +3171,7 @@ else {
        (not yet handled by codegen). Rest covers `**rest` (also not
        yet handled). Issue #805. */
     pm_hash_pattern_node_t *n = (pm_hash_pattern_node_t *)node;
-    N("HashPatternNode");
+    N(HashPatternNode);
     R("constant", n->constant);
     A("elements", &n->elements);
     R("rest", n->rest);
@@ -3185,7 +3185,7 @@ else {
        (variable-position match) are not yet implemented but the
        shape no longer drops to UnsupportedNode. Issue #805. */
     pm_find_pattern_node_t *n = (pm_find_pattern_node_t *)node;
-    N("FindPatternNode");
+    N(FindPatternNode);
     R("constant", n->constant);
     R("left", (pm_node_t *)n->left);
     A("requireds", &n->requireds);
@@ -3196,7 +3196,7 @@ else {
     /* `case x in pat => var` -- match `pat`, bind matched value to
        `var` (LocalVariableTargetNode). Issue #884. */
     pm_capture_pattern_node_t *n = (pm_capture_pattern_node_t *)node;
-    N("CapturePatternNode");
+    N(CapturePatternNode);
     R("value", (pm_node_t *)n->value);
     R("target", (pm_node_t *)n->target);
     break;
@@ -3205,7 +3205,7 @@ else {
     /* `case x in ^(expr)`. The pinned expression is evaluated at
        match time and compared by `==` against the scrutinee. */
     pm_pinned_expression_node_t *n = (pm_pinned_expression_node_t *)node;
-    N("PinnedExpressionNode");
+    N(PinnedExpressionNode);
     R("expression", n->expression);
     break;
   }
@@ -3219,25 +3219,26 @@ else {
        codegen treats them uniformly -- both are "match the scrutinee
        by `==` against this expression". */
     pm_pinned_variable_node_t *n = (pm_pinned_variable_node_t *)node;
-    N("PinnedVariableNode");
+    N(PinnedVariableNode);
     R("expression", n->variable);
     break;
   }
   case PM_NUMBERED_PARAMETERS_NODE: {
     pm_numbered_parameters_node_t *n = (pm_numbered_parameters_node_t *)node;
-    N("NumberedParametersNode");
+    N(NumberedParametersNode);
     I("maximum", n->maximum);
     break;
   }
   case PM_ARGUMENTS_NODE: {
     pm_arguments_node_t *n = (pm_arguments_node_t *)node;
-    N("ArgumentsNode");
+    N(ArgumentsNode);
+    nt_put_pm_flags(out_nt, id, n->base.flags);
     A("arguments", &n->arguments);
     break;
   }
   case PM_BLOCK_PARAMETERS_NODE: {
     pm_block_parameters_node_t *n = (pm_block_parameters_node_t *)node;
-    N("BlockParametersNode");
+    N(BlockParametersNode);
     if (n->parameters) R("parameters", n->parameters);
     break;
   }
@@ -3254,7 +3255,7 @@ else {
        LocalVariableReadNode named "_1" so it pairs with the
        lowered NumberedParametersNode { maximum: 1 } above; implicit_it keeps it
        apart from a written `_1` (blockarg_plain_read). */
-    N("LocalVariableReadNode"); I("implicit_it", 1);
+    N(LocalVariableReadNode); I("implicit_it", 1);
     emit_local_s(id, "_1", 0);
     break;
   case PM_INTERPOLATED_SYMBOL_NODE: {
@@ -3263,7 +3264,7 @@ else {
        Spinel treats dynamic symbols as their assembled string value
        since it doesn't intern non-literal symbols. */
     pm_interpolated_symbol_node_t *n = (pm_interpolated_symbol_node_t *)node;
-    N("InterpolatedSymbolNode");
+    N(InterpolatedSymbolNode);
     A("parts", &n->parts);
     break;
   }
@@ -3272,14 +3273,14 @@ else {
        without re-evaluating the loop guard or advancing the
        iterator. Codegen emits a labeled `goto` to a label installed
        at the top of the iteration body. */
-    N("RedoNode");
+    N(RedoNode);
     break;
   case PM_BACK_REFERENCE_READ_NODE: {
     /* `$&`, `$~`, `$'`, $`. Spinel populates sp_re_match_str / _pre /
        _post during regex matches alongside sp_re_captures (which the
        NumberedReferenceReadNode arm already reads). */
     pm_back_reference_read_node_t *n = (pm_back_reference_read_node_t *)node;
-    N("BackReferenceReadNode");
+    N(BackReferenceReadNode);
     NAME("name", n->name);
     break;
   }
@@ -3289,7 +3290,7 @@ else {
        group becomes a MultiTargetNode that recursively unpacks its
        slot of the RHS into the inner targets. */
     pm_multi_target_node_t *n = (pm_multi_target_node_t *)node;
-    N("MultiTargetNode");
+    N(MultiTargetNode);
     A("lefts", &n->lefts);
     if (n->rest) R("rest", n->rest);
     A("rights", &n->rights);
@@ -3308,10 +3309,10 @@ else {
        slot unchanged. The wrapped StatementsNode gets a fresh id
        allocated via node_counter++. */
     pm_embedded_variable_node_t *n = (pm_embedded_variable_node_t *)node;
-    N("EmbeddedStatementsNode");
+    N(EmbeddedStatementsNode);
     int var_id = flatten(n->variable);
     int stmts_id = node_counter++;
-    nt_put_type(out_nt, stmts_id, "StatementsNode");
+    nt_put_kind(out_nt, stmts_id, NK_StatementsNode);
     if (in_bi) emit_int(stmts_id, "node_bi", g_bi_base + 1);
     int *body = malloc(sizeof(int));
     if (!body) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
@@ -3329,7 +3330,7 @@ else {
        pointing to the same body, so dispatch on `.greet` lands on the
        same C function as `.hello`. */
     pm_alias_method_node_t *n = (pm_alias_method_node_t *)node;
-    N("AliasMethodNode");
+    N(AliasMethodNode);
     R("new_name", n->new_name);
     R("old_name", n->old_name);
     break;
@@ -3340,11 +3341,11 @@ else {
        stack last in first out at exit. So it is read as `at_exit { ... }`,
        marked end_once for codegen to register it on the first run only. */
     pm_post_execution_node_t *n = (pm_post_execution_node_t *)node;
-    N("CallNode");
+    N(CallNode);
     emit_str(id, "name", "at_exit");
     I("end_once", 1);
     int bid = node_counter++;
-    nt_put_type(out_nt, bid, "BlockNode");
+    nt_put_kind(out_nt, bid, NK_BlockNode);
     if (in_bi) emit_int(bid, "node_bi", g_bi_base + 1);
     emit_ref(bid, "body", (pm_node_t *)n->statements);
     nt_put_ref(out_nt, id, "block", bid);
@@ -3356,7 +3357,7 @@ else {
        bodies during a pre-pass and emits them at the very top of
        main() in source-encounter order. */
     pm_pre_execution_node_t *n = (pm_pre_execution_node_t *)node;
-    N("PreExecutionNode");
+    N(PreExecutionNode);
     R("statements", n->statements);
     break;
   }
@@ -3367,7 +3368,7 @@ else {
        leave compile-time enforcement of "calling an undef'd method
        fails" to a future pass. */
     pm_undef_node_t *n = (pm_undef_node_t *)node;
-    N("UndefNode");
+    N(UndefNode);
     A("names", &n->names);
     break;
   }
@@ -3378,7 +3379,7 @@ else {
        resolves $copy to $orig everywhere the alias is in scope, so
        the C output uses one storage slot for both. */
     pm_alias_global_variable_node_t *n = (pm_alias_global_variable_node_t *)node;
-    N("AliasGlobalVariableNode");
+    N(AliasGlobalVariableNode);
     g_in_gvar_alias++;
     R("new_name", n->new_name);
     R("old_name", n->old_name);
@@ -3395,7 +3396,7 @@ else {
     size_t plen = prism_kind_to_pascal(pm_node_type_to_str(t), pretty, sizeof(pretty));
     int32_t line = pm_newline_list_line(&g_parser->newline_list, node->location.start, g_parser->start_line);
 
-    N("UnsupportedNode");
+    N(UnsupportedNode);
     emit_bytes(id, "kind", pretty, plen);
     emit_int(id, "source_line", (long long)line);
     break;
@@ -3425,7 +3426,7 @@ static int sp_flatten_call_as(int id, pm_call_node_t *n) {
   pm_node_t *node = (pm_node_t *)n;
   int pg = sp_program_guard(node);
   if (pg) {
-    nt_put_type(out_nt, id, pg == 1 ? "TrueNode" : "FalseNode");
+    nt_put_kind(out_nt, id, pg == 1 ? NK_TrueNode : NK_FalseNode);
     emit_int(id, "program_guard", 1);
     return 1;
   }
@@ -3435,7 +3436,7 @@ static int sp_flatten_call_as(int id, pm_call_node_t *n) {
     return 0;   /* the registration belongs to the ordinary CallNode */
   }
   pm_node_t *arg = n->arguments->arguments.nodes[0];
-  nt_put_type(out_nt, id, "LoadNode");
+  nt_put_kind(out_nt, id, NK_LoadNode);
   char *m = cstr(n->name);
   emit_str(id, "method", m);
   free(m);
@@ -3969,6 +3970,11 @@ const char **g_required_features = NULL;
 int g_nrequired_features = 0;
 static const char **sp_boot_features = NULL;
 static int sp_nboot_features = 0;
+static void sp_note_boot_feature(const char *name) {
+  for (int k = 0; k < sp_nboot_features; k++) if (strcmp(sp_boot_features[k], name) == 0) return;
+  const char **bf = realloc(sp_boot_features, sizeof(char *) * (size_t)(sp_nboot_features + 1));
+  if (bf) { sp_boot_features = bf; sp_boot_features[sp_nboot_features++] = strdup(name); }
+}
 static void sp_note_required_feature(const char *name) {
   if (!name || !*name) return;
   for (int i = 0; i < g_nrequired_features; i++)
@@ -5070,7 +5076,8 @@ static int sp_load_file(SpLoadGraph *g, const char *path) {
    (inlined under two conditions) records them once. */
 enum { SP_FILE_WALKED = 1,    /* its sites are recorded */
        SP_FILE_BUILTIN = 2,    /* a builtins/ file: its nodes are builtin ones */
-       SP_FILE_TIER_SHIFT = 2 };   /* bits 2..4: where `require` found it (SP_LIB_*) */
+       SP_FILE_TIER_SHIFT = 2,     /* bits 2..4: where `require` found it (SP_LIB_*) */
+       SP_FILE_BOOT = 32 };        /* a boot library's file or a Ruby file it requires */
 static unsigned char *sp_load_flags(SpLoadGraph *g, int id) {
   if (id >= g->flagcap) {
     int cap = g->flagcap ? g->flagcap : 16;
@@ -5752,15 +5759,16 @@ static int sp_load_target(SpLoadGraph *g, int from, int rel, const char *path, i
   int tier;
   char found[1024];
   int how = sp_load_find(g, from, rel, path, found, sizeof found, &tier) ? SP_LOAD_FILE : SP_LOAD_NONE;
+  const char *feature = NULL;
+  char rn[512], lib_name[256];
   if (rel) {
-    char rn[512];
     snprintf(rn, sizeof rn, "%s", path);
     size_t rl = strlen(rn);
     if (rl > 3 && strcmp(rn + rl - 3, ".rb") == 0) rn[rl - 3] = '\0';
-    sp_note_required_feature(rn[0] == '.' && rn[1] == '/' ? rn + 2 : rn);
+    feature = rn[0] == '.' && rn[1] == '/' ? rn + 2 : rn;
+    sp_note_required_feature(feature);
   }
   else {
-    char lib_name[256];
     snprintf(lib_name, sizeof lib_name, "%s", path);
     size_t ln = strlen(lib_name);
     if (ln > 3 && strcmp(lib_name + ln - 3, ".rb") == 0) lib_name[ln - 3] = '\0';
@@ -5782,13 +5790,18 @@ static int sp_load_target(SpLoadGraph *g, int from, int rel, const char *path, i
     /* the features a require enables (strict require) and the ones it
        names */
     if (how == SP_LOAD_FILE || how == SP_LOAD_NATIVE) sp_feature_mark(lib_name);
-    if (how != SP_LOAD_NONE) sp_note_required_feature(lib_name);
+    if (how != SP_LOAD_NONE) sp_note_required_feature(feature = lib_name);
   }
   int known = g->nfile;
   *to = how == SP_LOAD_FILE ? sp_load_file(g, found) : -1;
   if (*to >= known) sp_graph_inherit(g, *to);
   if (tier == SP_LIB_BUILTIN) *sp_load_flags(g, *to) |= SP_FILE_BUILTIN;
   sp_load_set_tier(g, *to, tier);
+  /* a boot library's own Ruby files load with it */
+  if (how == SP_LOAD_FILE && (*sp_load_flags(g, from) & SP_FILE_BOOT)) {
+    *sp_load_flags(g, *to) |= SP_FILE_BOOT;
+    sp_note_boot_feature(feature);
+  }
   return how;
 }
 
@@ -7450,9 +7463,9 @@ static int sp_graph_flatten(SpLoadGraph *g, int f, const char *source_file) {
 static int sp_graph_boot_load(SpLoadGraph *g, const SpBootLib *b) {
   sp_feature_mark(b->lib);
   sp_note_required_feature(b->lib);
-  const char **bf = realloc(sp_boot_features, sizeof(char *) * (size_t)(sp_nboot_features + 1));
-  if (bf) { sp_boot_features = bf; sp_boot_features[sp_nboot_features++] = strdup(b->lib); }
+  sp_note_boot_feature(b->lib);
   int to = sp_load_file(g, b->path);
+  *sp_load_flags(g, to) |= SP_FILE_BOOT;
   if (b->tier == SP_LIB_BUILTIN) *sp_load_flags(g, to) |= SP_FILE_BUILTIN;
   sp_load_set_tier(g, to, b->tier);
   sp_load_edge(&g->edge, &g->nedge, &g->edgecap, 0, 0, 1, b->lib, SP_LOAD_FILE, to);
@@ -7465,7 +7478,7 @@ static int sp_graph_boot_load(SpLoadGraph *g, const SpBootLib *b) {
    as their statement indices (`b - nboot`, sp_graph_boot) say. */
 static void sp_graph_boot_node(SpLoadGraph *g, int e, int at) {
   int id = node_counter++;
-  nt_put_type(out_nt, id, "LoadNode");
+  nt_put_kind(out_nt, id, NK_LoadNode);
   emit_str(id, "method", "require");
   emit_str(id, "path", g->edge[e].name);
   emit_str(id, "how", "file");

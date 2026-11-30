@@ -50,15 +50,11 @@ static inline void emit_indent(Buf *b, int n) { for (int i = 0; i < n; i++) buf_
    (`Integer`) or a top-level scoped constant (`::Integer`); both name the same
    class. Returns the name, or NULL for a nested path or a non-constant. */
 static inline const char *isa_const_name(const NodeTable *nt, int arg) {
-  const char *t = arg >= 0 ? nt_type(nt, arg) : NULL;
-  if (!t) return NULL;
-  if (sp_streq(t, "ConstantReadNode")) return nt_key_name(nt, arg);
-  /* A ConstantPathNode names a class by its last segment, whether root-scoped
-     (`::Integer`, parent < 0) or namespace-qualified (`Outer::Thing`, parent
-     >= 0). Resolving the latter too lets is_a? answer a namespace-qualified
-     class instead of falling to the dynamic path, which raised on a builtin
-     receiver where CRuby returns false (#3258). */
-  if (sp_streq(t, "ConstantPathNode"))
+  NodeKind k = nt_kind(nt, arg);
+  /* ConstantReadNode (`Integer`) or ConstantPathNode (root-scoped `::Integer`
+     or namespace-qualified `Outer::Thing`, #3258): both name the class by
+     their leaf segment. */
+  if (k == NK_ConstantReadNode || k == NK_ConstantPathNode)
     return nt_key_name(nt, arg);
   return NULL;
 }
@@ -70,20 +66,19 @@ static inline const char *isa_const_name(const NodeTable *nt, int arg) {
    bare or root-anchored (`::X`) constant, buf for a nested path, or NULL for
    a non-constant / overlong path. */
 static inline const char *isa_const_qualname(const NodeTable *nt, int arg, char *buf, size_t bufsz) {
-  const char *t = arg >= 0 ? nt_type(nt, arg) : NULL;
-  if (!t) return NULL;
-  if (sp_streq(t, "ConstantReadNode")) return nt_str(nt, arg, "name");
-  if (!sp_streq(t, "ConstantPathNode")) return NULL;
+  NodeKind k = nt_kind(nt, arg);
+  if (k == NK_ConstantReadNode) return nt_str(nt, arg, "name");
+  if (k != NK_ConstantPathNode) return NULL;
   const char *leaf = nt_key_name(nt, arg);
   if (!leaf) return NULL;
   char segs[8][64]; int nseg = 0; int ok = 1;
   int qpar = nt_ref(nt, arg, "parent");
   while (qpar >= 0 && nseg < 8) {
-    const char *pty = nt_type(nt, qpar);
+    NodeKind pk = nt_kind(nt, qpar);
     const char *pn = nt_str(nt, qpar, "name");
-    if (!pty || !pn) { ok = 0; break; }
-    if (sp_streq(pty, "ConstantReadNode")) { snprintf(segs[nseg++], sizeof segs[0], "%s", pn); break; }
-    if (sp_streq(pty, "ConstantPathNode")) { snprintf(segs[nseg++], sizeof segs[0], "%s", pn); qpar = nt_ref(nt, qpar, "parent"); continue; }
+    if (!pn) { ok = 0; break; }
+    if (pk == NK_ConstantReadNode) { snprintf(segs[nseg++], sizeof segs[0], "%s", pn); break; }
+    if (pk == NK_ConstantPathNode) { snprintf(segs[nseg++], sizeof segs[0], "%s", pn); qpar = nt_ref(nt, qpar, "parent"); continue; }
     ok = 0; break;
   }
   if (!ok) return NULL;
@@ -1964,6 +1959,7 @@ int builtin_class_id(const char *name);
 int builtin_class_parent_id(int id);   /* analyze_util.c */
 int is_builtin_class_name(const char *n);
 int process_rlimit_const(const char *n);
+int process_clock_const(const char *n);
 int is_builtin_module_name(const char *n);
 int const_path_in_closed_builtin(Compiler *c, int id);
 int const_path_misses_toplevel(Compiler *c, int id);
@@ -2970,6 +2966,9 @@ int emit_op_fiber_raise(Compiler *c, const BopCtx *x, Buf *b);
 /* Complex and Rational row emitters (codegen_call_numeric.c) */
 int emit_op_rational_round(Compiler *c, const BopCtx *x, Buf *b);
 /* Method and Proc row emitters (codegen_call_method.c) */
+/* The test of the cells an arm of a version entry runs under (the two tests
+   cplan_method_arms gives it, `&&`-joined), a C truth value */
+void emit_arm_cells_test(Compiler *c, const int *t, Buf *b);
 int emit_op_method_unbind(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_super_method(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_bind(Compiler *c, const BopCtx *x, Buf *b);
@@ -3468,7 +3467,6 @@ void emit_poly_quantifier_walk(Compiler *c, int id, int ta, int tp, int tn, int 
 void emit_poly_iter_obj_reject_as(Compiler *c, int call, int tv, const char *name, const char *shown, Buf *b);
 void emit_poly_iter_recv_reject(Compiler *c, int call, const char *name, Buf *rb, Buf *out, int indent);
 void emit_method_signature(Compiler *c, Scope *s, Buf *b);
-int is_nested_block(const char *ty);
 void proc_collect_locals(Compiler *c, int id, NameSet *locals);
 int conv_reads_shared_storage(Compiler *c, int node);
 int emit_array_into_poly_slot(Compiler *c, TyKind slot, int v, Buf *b);

@@ -12,6 +12,9 @@
 
 #define SP_RUBY_VERSION "4.0.10"
 
+/* The item projection in the compiler's Enumerable definition. */
+int an_builtin_enum_item_call(const NodeTable *nt, int id);
+
 /* Whether a boxed ivar setter's receiver can hold class k; an unproved
    receiver conservatively reaches every class. Shared by layout/emission. */
 int poly_ivar_set_reaches(Compiler *c, int call, int k);
@@ -355,8 +358,11 @@ typedef enum { LR_INCLUDE, LR_EXTEND, LR_PREPEND, LR_SG_PREPEND } LrMixKind;   /
    before any object of the class, or of one below it, may exist
    (lr_early_settle). unplaced: recorded by a body the walk does not
    place (lr_nested_body), as an unplaced LrDef is: its statement's point
-   is no point the call runs at. */
-typedef struct { int node, kind, mod, ref; unsigned char dup, cond, applied; int open; unsigned char early, unplaced; } LrMixin;
+   is no point the call runs at. may: it may not run where its
+   statement does (a body in a value in a rescued begin, behind a part
+   that may raise, lr_nested_body), as a may LrDef of LR_MAY_IN;
+   elab_mixin_may reads it with the statement's. */
+typedef struct { int node, kind, mod, ref; unsigned char dup, cond, applied; int open; unsigned char early, unplaced, may; } LrMixin;
 typedef enum { ELAB_GVAR, ELAB_MAIN_IVAR, ELAB_CONST } ElabVar;
 struct HostStep;
 /* ELAB_UNKNOWN for an unresolved receiver, ELAB_YES for possible shadowing on a resolved chain. */
@@ -747,7 +753,21 @@ int elab_class_kernel(Compiler *c, int cls);
    name (a parameter, an expression) */
 /* ...and surely, through mixins that surely run (an include under a condition does not count) */
 int elab_mixin_certain_kernel(Compiler *c, int ref);
+/* Does mixin m run only under a condition: its statement's (elab_point_may), or its own inside the statement (LrMixin.may)? */
+int elab_mixin_may(Compiler *c, const LrMixin *m);
 int elab_mixin_may_not_run(const LrMixin *m);   /* under a condition, after one that decides, or in a reopening that may run after an object of the class exists */
+/* Does the lookup of instance method nm on cls, from node, meet an include or prepend that may not run where its
+   statement does (LrMixin.may: behind a part of its statement that may raise first) in a module that cls or a
+   superclass mixes in, whose module brings nm, ahead of a def of the class that surely ran (lr_class_def_sure)? (One
+   on the class or a superclass itself makes guarded copies there, whose cells the capture reads.) */
+int elab_chain_cut_mixin_has(Compiler *c, int node, int cls, const char *nm);
+/* Does cls's chain (cls, its superclasses, the modules they mix in) hold an include or prepend that may not run where
+   its body does (elab_mixin_may_not_run, elab_mixin_may), one that brings nm (NULL: any)? in_body: only one its body
+   may not run, behind a condition or a part of its statement that may raise first (LrMixin.cond, LrMixin.may) */
+int elab_chain_may_mixin(Compiler *c, int cls, const char *nm, int in_body);
+/* Does some class or module body hold an include or prepend of module mod that the body may not run (behind a
+   condition or a part of its statement that may raise first: LrMixin.cond, LrMixin.may)? */
+int elab_body_may_mixes(Compiler *c, int mod);
 /* What a call of name on an object of class d finds on d's chain below class upto (its prepends, own table, includes
    and their modules' mixins, then its superclass's, up to upto's, which is left out), the same from the first point an
    object of d may exist to the load's end: ELAB_YES where it runs the def or define_method at one of nodes (an alias
@@ -856,6 +876,11 @@ void elab_window_open(Compiler *c, ElabWindow *w);
    define). */
 enum { ELAB_SPAN_ANY = -2 };
 int elab_method_span(Compiler *c, int cls, const char *name, int sg, const ElabWindow *w, const LrDef **out, int cap);
+/* ...and may the chain hold no version of it where w opens (once a call may
+   run on cls): the lookup there finds none past the parts it cannot place
+   (a version or a mixin that may not have run), which a window of any
+   version (ELAB_SPAN_ANY) does not tell */
+int elab_span_may_lack(Compiler *c, int cls, const char *name, int sg, const ElabWindow *w);
 /* ...over the whole load and after it, for an instance of cls: the
    versions of its instance method `name` an object with cls among its
    ancestors may meet from the first statement one may exist (lr_rta) on;
@@ -982,6 +1007,9 @@ int elab_autoload_file_defines(Compiler *c, int slot, int file);
    the method by a Symbol or a String, name or make methods by computed
    names, or run code the record has not seen? */
 int elab_version_captured(Compiler *c, const char *name);
+/* Is call id one the program wrote: not a call a rewrite made, such as a version entry's of its versions, but for
+   the calls a rewrite makes in a written call's place (a super's switch on its count, super_spread_by_length)? */
+int an_written_call(const Compiler *c, int id);
 /* does a Symbol or a String literal of the program spell `name`, but node except? With runs, only one that may
    run the method, in the program's own code (an_written_call): an argument of a presence query (respond_to?,
    method_defined? and its kin, is_method_presence_name_query), which answers without running it, is none */
@@ -1024,7 +1052,7 @@ int elab_foreign_mixin_open(Compiler *c, int cls, int body);   /* the frame of c
    module, in the order they run: `include A, B` as `include B` then
    `include A`, A nearest; *n their number */
 const LrMixin *elab_class_mixins(Compiler *c, int cls, int *n);
-int elab_conditional_prepend_list(Compiler *c, const LrMixin *m);
+int elab_conditional_mixin_list(Compiler *c, const LrMixin *m);   /* the list a conditional include or prepend runs in, inside its body; -1 */
 int elab_mix_on_singleton(int kind);   /* an extend, or a prepend of the singleton class */
 /* does a body of cls define name with a def of its own on its instance
    side, wherever in the body (under a condition, in a block), placed or
@@ -1234,9 +1262,10 @@ void elab_absent_aliases(Compiler *c);
    a version of its own, a method register_attr_versions makes and
    elab_attr_scope links to it (LrDef.scope); so is the version of an
    accessor a body declares (LrDef.body), which is no slot of its class's
-   from the start; *n of them, the caller frees the array. Any other
-   accessor of a history no def is in stays its class's slot or field
-   alone. */
+   from the start, and of one a placed body in a value declares where it
+   may not run (LR_MAY_IN), taken as run with the body; *n of them, the
+   caller frees the array. Any other accessor of a history no def is in
+   stays its class's slot or field alone. */
 ElabEntry *elab_replaced_attrs(Compiler *c, int *n);
 /* ...is entry e of them one of a history that mixes accessors and defs (a
    def replaces it: Scope.attr_version), not a body's accessor alone, whose
@@ -1748,7 +1777,10 @@ int bam_poly_wrapper(const Compiler *c, int mi);     /* binds a boxed receiver, 
 int bam_kernel_wrapper(const Compiler *c, int mi);   /* a Kernel function's: its first parameter is an argument */
 int bam_binop_wrapper(const Compiler *c, int mi);    /* a fixed operand parameter follows its first */
 int bam_wrapper_symbol(const NodeTable *nt, int node);   /* does the literal name a wrapper the maker retargeted */
-int method_expr_is_unbound(Compiler *c, int recv);    /* instance_method with no #bind crossed */
+/* A Method-typed expression's kind: an UnboundMethod (instance_method with no bind crossed, unbind), a Method (a bound
+   lookup, a bind), or MK_UNTOLD */
+typedef enum { MK_UNTOLD, MK_UNBOUND, MK_BOUND } MethodKind;
+MethodKind method_expr_kind(Compiler *c, int recv);
 int proc_to_proc_method_nodes(Compiler *c, int recv, int **out); /* the method(:sym) nodes behind <method>.to_proc */
 int method_call_param_shift(Compiler *c, int mn, int mi); /* 1 when self carries param[0] (__bam wrapper) */
 
@@ -1764,6 +1796,7 @@ int an_class_can_be_reached(Compiler *c, int ci);
 int class_value_escapes(Compiler *c, int cid);
 
 int a_block_is_lifted(Compiler *c, int id);
+int an_adjacent_predicate_mode(Compiler *c, int id);
 
 /* The parameter of Struct/Data initialize scope `s` that a bare `super`
    forwards into member `a`: the keyword of the member's name, else the a-th

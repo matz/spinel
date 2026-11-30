@@ -1,0 +1,12 @@
+[Array, true]
+[Array, false]
+[Array, false]
+[ArgumentError, "wrong number of arguments (given 2, expected 0..1)"]
+[Array, true]
+[Array, true]
+[Array, true]
+[ArgumentError, "wrong number of arguments (given 2, expected 0..1)"]
+[Array, false]
+Integer
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+false

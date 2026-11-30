@@ -1,0 +1,12 @@
+true
+"undefined method 'owner' for nil"
+"undefined method 'source_location' for nil"
+"undefined method 'arity' for nil"
+"undefined method 'parameters' for nil"
+false
+B
+Array
+0
+[]
+[:k, :b]
+[:j, [:m, :b]]

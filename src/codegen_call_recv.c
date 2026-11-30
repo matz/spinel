@@ -1258,12 +1258,15 @@ static const char *repl_hash_to_s_fn(Repr hr) {
    default proc runs; NULL for a String replacement */
 static const char *repl_hash_suffix(Repr hr) {
   if (repr_hash_is(hr, TY_STRING, TY_STRING) || repl_hash_to_s_fn(hr)) return "_str_str_hash";
+  /* a boxed one, a Hash or a String only at run time (sp_re_sub_v) */
+  if (hr.kind == RK_BOXED) return "_v";
   return repr_hash_is(hr, TY_POLY, TY_POLY) ? "_poly_hash" : NULL;
 }
 /* The replacement argument of sub/gsub, as that overload takes it */
 static void emit_repl_arg(Compiler *c, int arg, Buf *b) {
   Repr hr = repr_of(c, arg);
   const char *hconv = repl_hash_to_s_fn(hr);
+  if (hr.kind == RK_BOXED && !hconv && !repr_hash_is(hr, TY_STRING, TY_STRING)) { emit_boxed(c, arg, b); return; }
   if (hconv) { buf_printf(b, "%s(", hconv); emit_expr(c, arg, b); buf_puts(b, ")"); }
   else if (repl_hash_suffix(hr)) emit_expr(c, arg, b);
   else emit_str_expr(c, arg, b);
@@ -4207,6 +4210,8 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
         else if (repr_of(c, argv[1]).kind == RK_BOXED) {
           buf_puts(b, "({ sp_oint _o = sp_array_fill_offset_arg("); emit_expr(c, argv[1], b); buf_puts(b, ", 0); _o.nil ? 0 : _o.v; })");
         }
+        /* (a Bignum offset is CRuby's RangeError, sp_poly_arg_int_chk) */
+        else if (repr_of(c, argv[1]).big) { buf_puts(b, "sp_poly_arg_int_chk(sp_box_bigint("); emit_expr(c, argv[1], b); buf_puts(b, "))"); }
         else emit_int_expr_bound(c, argv[1], "0", b);
         buf_printf(b, "; if (_t%d < 0) _t%d += _t%d; if (_t%d < 0) _t%d = 0;", ts, ts, tn, ts, ts);
         if (argc == 3 && comp_ntype(c, argv[2]) == TY_NIL) {
@@ -4219,6 +4224,7 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
              slot -- is "to the end" as the literal one is */
           buf_printf(b, " sp_oint _t%d = ", tl);
           if (repr_of(c, argv[2]).kind == RK_BOXED) { buf_puts(b, "sp_array_fill_offset_arg("); emit_expr(c, argv[2], b); buf_puts(b, ", 0)"); }
+          else if (repr_of(c, argv[2]).big) { buf_puts(b, "sp_oint_of(sp_poly_arg_int_chk(sp_box_bigint("); emit_expr(c, argv[2], b); buf_puts(b, ")))"); }
           else emit_oint_expr(c, argv[2], TY_INT, b);
           /* end = start+len; negative len = no-op (empty range) */
           buf_printf(b, "; if (!_t%d.nil) { if (_t%d.v < 0) _t%d.v = 0; _t%d = _t%d + _t%d.v; }",
@@ -6060,6 +6066,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
     if (fbn >= 1) {
       int keep_truthy = !pf_rej;  /* select/filter/find_all keep truthy */
       int trecv = ++g_tmp, ti = ++g_tmp, tres = ++g_tmp, tbox = ++g_tmp;
+      int gather = block_binds_gathered(c, fblock), thash = 0;
       Buf rb = expr_buf(c, recv);
       /* Keep the receiver boxed as well as coerced: Hash#select answers a
          Hash, Array#select an Array, and only the runtime value says which
@@ -6086,7 +6093,6 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
          values (find_all yields the pair whole, as Hash#each does): a lone
          `|k|` takes the key, and a block of any other shape than plain
          requireds binds the step's values by the proc distribution. */
-      int gather = block_binds_gathered(c, fblock), thash = 0;
       int lone = !gather && bp && !block_param_name(c, fblock, 1) && !block_rest_marker(c, fblock) &&
                  !block_param_is_multi(c, fblock, 0);
       if ((gather || lone) && !pf_fa) {
@@ -6095,21 +6101,39 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
         buf_printf(g_pre, "int _t%d = _t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id);\n",
                    thash, tbox, tbox);
       }
+      int tpair = 0;
+      if (gather) {
+        tpair = ++g_tmp;
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "int _t%d = sp_poly_yields_pair(_t%d);\n", tpair, tbox);
+      }
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < (_t%d.tag != SP_TAG_NIL ? sp_poly_arr_len_ex(_t%d) : _t%d->len); _t%d++) {\n",
                  ti, ti, twalk, twalk, trecv, ti);
-      char es[160];
-      snprintf(es, sizeof es, "(_t%d.tag != SP_TAG_NIL ? sp_enum_walk_at(_t%d, _t%d) : sp_PolyArray_get(_t%d, _t%d))",
-               twalk, twalk, ti, trecv, ti);
+      int item = ++g_tmp;
+      char es[128];
+      snprintf(es, sizeof es, "(_t%d.tag != SP_TAG_NIL ? _t%d : sp_PolyArray_get(_t%d, _t%d))", twalk, item, trecv, ti);
       int splat = 0;
       if (gather) {
-        char vals[256];
-        if (thash) snprintf(vals, sizeof vals, "sp_yielded_args(_t%d, %s)", thash, es);
-        else snprintf(vals, sizeof vals, "sp_yielded_args(0, %s)", es);
+        int raw = ++g_tmp;
+        emit_indent(g_pre, g_indent + 1);
+        buf_printf(g_pre, "sp_RbVal _t%d = _t%d.tag != SP_TAG_NIL ? sp_enum_walk_step(_t%d, _t%d) : sp_PolyArray_get(_t%d, _t%d);\n",
+                   raw, twalk, twalk, ti, trecv, ti);
+        emit_indent(g_pre, g_indent + 1);
+        buf_printf(g_pre, "sp_RbVal _t%d = sp_enum_step_item(_t%d, _t%d); SP_GC_ROOT_RBVAL(_t%d);\n",
+                   item, tpair, raw, item);
+        char vals[128];
+        if (thash) snprintf(vals, sizeof vals, "sp_yielded_item_args(_t%d, _t%d, _t%d)", thash, raw, item);
+        else snprintf(vals, sizeof vals, "sp_yielded_item_args(0, _t%d, _t%d)", raw, item);
         emit_boxed_step_binds(c, fblock, vals, g_pre, g_indent + 1, 0);
         splat = 1;
       }
-      else splat = emit_iter_autosplat(c, fblock, TY_POLY_ARRAY, es, g_indent + 1);
+      else {
+        emit_indent(g_pre, g_indent + 1);
+        buf_printf(g_pre, "sp_RbVal _t%d = _t%d.tag != SP_TAG_NIL ? sp_enum_walk_at(_t%d, _t%d) : sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n",
+                   item, twalk, twalk, ti, item);
+        splat = emit_iter_autosplat(c, fblock, TY_POLY_ARRAY, es, g_indent + 1);
+      }
       if (!splat && bp && thash) {
         emit_indent(g_pre, g_indent + 1);
         buf_printf(g_pre, "sp_RbVal lv_%s = sp_yielded_first(_t%d, %s);\n", bp, thash, es);
@@ -9913,7 +9937,7 @@ static int int_arms_clamp_pow(Compiler *c, int id, Buf *b, const NodeTable *nt, 
      sp_rational_new(1, 0) answered (1/0) */
   else if (sp_streq(name, "pow") && argc == 1 &&
            nt_kind(nt, argv[0]) == NK_IntegerNode &&
-           nt_int(nt, argv[0], "value", 0) < 0) {
+           !nt_str(nt, argv[0], "bigval") && nt_int(nt, argv[0], "value", 0) < 0) {
     long long ex = (long long)nt_int(nt, argv[0], "value", 0);
     int ub = an_unit_int_literal(nt, recv);
     /* a base of 1 or -1 is an Integer: 1, or -1 for an odd exponent */
@@ -9927,6 +9951,9 @@ static int int_arms_clamp_pow(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   /* a constant pair the analysis found past the word (`2.pow(70)`) */
   else if (sp_streq(name, "pow") && argc == 1 && comp_ntype(c, id) == TY_BIGINT) {
     buf_printf(b, "sp_bigint_pow(sp_bigint_new_int(%s), (int64_t)(", r); emit_int_expr(c, argv[0], b); buf_puts(b, "))");
+  }
+  else if (sp_streq(name, "pow") && argc == 1 && comp_ntype(c, argv[0]) == TY_BIGINT) {
+    buf_printf(b, "sp_int_pow_big(%s, ", r); emit_bigint_operand(c, argv[0], b); buf_puts(b, ")");
   }
   else if (sp_streq(name, "pow") && argc == 1) { buf_printf(b, "sp_int_pow(%s, ", r); emit_int_expr(c, argv[0], b); buf_puts(b, ")"); }
   else if (sp_streq(name, "coerce") && argc == 1) {
@@ -12013,7 +12040,18 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
           char fb[300]; snprintf(fb, sizeof fb, "_t%d->iv_%s", t, iv_c(sc->ivars[i] + 1));
           buf_printf(b, " lv_%s = ", vp); emit_member_box(c, sc, i, fb, b); buf_puts(b, ";");
         }
-        emit_struct_to_h_pair(c, block, bbody, ke, ve, hr, hn, rh, b);
+        if (ke >= 0 || last < 0) { emit_struct_to_h_pair(c, block, bbody, ke, ve, hr, hn, rh, b); continue; }
+        /* a block value no `[k, v]` literal: the pair it answers, taken
+           apart at run time (CRuby's TypeError for anything but a pair) */
+        int tp = ++g_tmp, tk = ++g_tmp, tv = ++g_tmp;
+        buf_printf(b, " sp_RbVal _t%d = ", tp); emit_blk_value_as(c, block, TY_POLY, b);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d, _t%d; sp_to_h_pair(_t%d, &_t%d, &_t%d);", tp, tk, tv, tp, tk, tv);
+        char ks[24], vs[24]; snprintf(ks, sizeof ks, "_t%d", tk); snprintf(vs, sizeof vs, "_t%d", tv);
+        buf_printf(b, " sp_%sHash_set(_t%d, ", hn, rh);
+        if (hr.key == TY_POLY) buf_puts(b, ks); else emit_unbox_text(c, hr.key, ks, b);
+        buf_puts(b, ", ");
+        if (hr.val == TY_POLY) buf_puts(b, vs); else emit_unbox_text(c, hr.val, vs, b);
+        buf_puts(b, ");");
       }
     }
     else {
@@ -19748,7 +19786,8 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
   /* to_a / to_ary typed boxed where the answer is mutated
      (an_to_a_result_mutated): an Array answers itself, not the face's copy */
   if (recv >= 0 && rt == TY_POLY && argc == 0 && nt_ref(nt, id, "block") < 0 &&
-      (sp_streq(name, "to_a") || sp_streq(name, "to_ary")) && repr_of(c, id).kind == RK_BOXED) {
+      (sp_streq(name, "to_a") || sp_streq(name, "to_ary") || sp_streq(name, "deconstruct")) &&
+      repr_of(c, id).kind == RK_BOXED) {
     if (!poly_name_user_claimed(c, name, argc)) {
       buf_printf(b, "sp_poly_to_a_self(\"%s\", ", name);
       emit_expr(c, recv, b); buf_puts(b, ")");

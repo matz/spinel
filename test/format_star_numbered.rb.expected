@@ -1,0 +1,13 @@
+"    ab|"
+"3.14"
+"   42|"
+"x   |"
+"    2.500|"
+["%*.*2$s", "numbered(2) after unnumbered(1)"]
+["%1$*s|", "unnumbered(1) mixed with numbered"]
+["%1$*2$.*s", "unnumbered(1) mixed with numbered"]
+["%*2$.*2$s", "unnumbered(1) mixed with numbered"]
+["%2$*1$s", "    5"]
+["%*2$s", "unnumbered(1) mixed with numbered"]
+["%*s|", "    5|"]
+["%-*s|", "5    |"]

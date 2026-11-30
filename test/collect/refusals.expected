@@ -988,12 +988,6 @@ spinel: 1 refusal, nothing written
 == test/reject/computed_ivar_set_poly_user_method.rb [promote] rc=1
 spinel: test/reject/computed_ivar_set_poly_user_method.rb:13: Object#instance_variable_set with a non-literal name on a receiver that may be an instance of a class defining its own instance_variable_set is not supported (see docs/limitations.md)
 spinel: 1 refusal, nothing written
-== test/reject/cond_def_module_function_no_else.rb [default] rc=1
-spinel: unsupported call: node N (CallNode `m#__cond1`) recv=-/ty-1 argc=0
-spinel: 1 refusal, nothing written
-== test/reject/cond_def_module_function_no_else.rb [promote] rc=1
-spinel: unsupported call: node N (CallNode `m#__cond1`) recv=-/ty-1 argc=0
-spinel: 1 refusal, nothing written
 == test/reject/cond_def_module_function_split.rb [default] rc=1
 spinel: unsupported call: node N (CallNode `m#__cond1`) recv=-/ty-1 argc=0
 spinel: 1 refusal, nothing written

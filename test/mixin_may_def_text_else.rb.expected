@@ -1,0 +1,29 @@
+true
+NoMethodError
+2
+true
+"wrong number of arguments (given 1, expected 0)"
+true
+[6, false]
+[8, true]
+Kernel
+0
+nil
+true
+"#<Method: HostC(Kernel)#to_s()>"
+HostC
+"h"
+Kernel
+true
+false
+false
+NoMethodError
+9
+:h
+true
+"wrong number of arguments (given 1, expected 0)"
+Kernel
+0
+"h0"
+"h1"
+Kernel

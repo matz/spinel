@@ -94,6 +94,7 @@ sp_Time sp_timev_add(sp_Time t, double secs);
 int sp_timev_cmp(sp_Time a, sp_Time b);
 int64_t sp_timev_hash(sp_Time t);
 sp_Time sp_timev_add_f(sp_Time t, double secs);
+sp_Time sp_timev_add_rat(sp_Time t, int64_t num, int64_t den, int neg);   /* exact to the nanosecond */
 sp_Time sp_timev_add_i(sp_Time t, int64_t secs);
 sp_Time sp_timev_sub_i(sp_Time t, int64_t secs);
 double sp_timev_sub_t(sp_Time a, sp_Time b);
@@ -159,6 +160,7 @@ sp_Time *sp_time_add(const sp_Time *t, double secs);
 int sp_time_cmp(const sp_Time *a, const sp_Time *b);
 int64_t sp_time_hash(const sp_Time *t);
 sp_Time *sp_time_add_f(const sp_Time *t, double secs);
+sp_Time *sp_time_add_rat(const sp_Time *t, int64_t num, int64_t den, int neg);
 sp_Time *sp_time_add_i(const sp_Time *t, int64_t secs);
 sp_Time *sp_time_sub_i(const sp_Time *t, int64_t secs);
 double sp_time_sub_t(const sp_Time *a, const sp_Time *b);

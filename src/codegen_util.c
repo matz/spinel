@@ -527,7 +527,12 @@ const char *unsup_pos(Compiler *c, int id, int *line) {
 /* The compile-time warning of a call CRuby answers that no route of the
    compiler took (cplan_unrouted): `what` names the CRuby method. Once per
    node, and never while a silent probe tries an emission -- the probe's text
-   is dropped, and the emission that is kept warns. */
+   is dropped, and the emission that is kept warns. A node the compiler made
+   with no position of its own (a hidden method's call behind a mixin's
+   copies) warns at the def its method was made from, the user's site that
+   caused it, and where that has none either, with the bare text, so every
+   such call warns; a site's warning (the bare text's, by what) is printed
+   once, however many copies of its call warn. */
 void warn_unrouted_call(Compiler *c, int id, const char *what) {
   if (g_unsup_probe || id < 0) return;
   if (id >= c->unrouted_warned_n) {
@@ -540,10 +545,19 @@ void warn_unrouted_call(Compiler *c, int id, const char *what) {
   if (c->unrouted_warned[id]) return;
   c->unrouted_warned[id] = 1;
   int ln; const char *file = unsup_pos(c, id, &ln);
-  if (ln > 0)
-    fprintf(stderr, "spinel: %s:%d: warning: %s is not supported (raises NotImplementedError when reached)\n", file, ln, what);
-  else
-    fprintf(stderr, "spinel: warning: %s is not supported (raises NotImplementedError when reached)\n", what);
+  const Scope *sc = ln > 0 ? NULL : comp_scope_of(c, id);
+  if (sc && sc->def_node >= 0) file = unsup_pos(c, sc->def_node, &ln);
+  int len = ln > 0 ? snprintf(NULL, 0, "%s:%d: %s", file, ln, what) : (int)strlen(what);
+  char *site = sp_xmalloc((size_t)len + 1);
+  if (ln > 0) snprintf(site, (size_t)len + 1, "%s:%d: %s", file, ln, what);
+  else memcpy(site, what, (size_t)len + 1);
+  for (int i = 0; i < c->unrouted_nsites; i++)
+    if (!strcmp(c->unrouted_sites[i], site)) { free(site); return; }
+  char **g = sp_xrealloc(c->unrouted_sites, sizeof *g * (size_t)(c->unrouted_nsites + 1));
+  c->unrouted_sites = g;
+  c->unrouted_sites[c->unrouted_nsites++] = site;
+  if (ln > 0) fprintf(stderr, "spinel: %s:%d: warning: %s is not supported (raises NotImplementedError when reached)\n", file, ln, what);
+  else fprintf(stderr, "spinel: warning: %s is not supported (raises NotImplementedError when reached)\n", what);
 }
 
 /* A receiver an arm passes straight into a C call beside an argument is held
@@ -1918,18 +1932,23 @@ int re_lit_node(Compiler *c, int nid) {
   if (cg_memo_get(c, &memo, nm, tag, &got)) return got;
   int found = -1;
   if (want_local) found = an_regex_local_lit(c, nid);
-  for (int k = 0; want_const && k < nt->count && found < 0; k++) {
-    const char *kt = nt_type(nt, k);
-    NodeKind kk = nt_kind(nt, k);
-    if (!kt) continue;
-    if (kk != NK_ConstantWriteNode && kk != NK_ConstantPathWriteNode) continue;
-    const char *kn = const_key_at(c, k);
-    if (!kn || !sp_streq(kn, nm)) continue;
-    int v = nt_ref(nt, k, "value");
-    if (v >= 0 && nt_kind(nt, v) == NK_CallNode &&
-        nt_str(nt, v, "name") && sp_streq(nt_str(nt, v, "name"), "freeze"))
-      v = nt_ref(nt, v, "receiver");
-    if (v >= 0 && nt_kind(nt, v) == NK_RegularExpressionNode) found = v;
+  /* (the first write of the name in node order whose value is a literal:
+     the table's kind index, not a walk of every node per name, which made
+     a program of N constants N^2) */
+  for (int w = 0, at = -1, nk = 0; want_const && w < 2; w++) {
+    /* (the ids ascend, so a write past the one found ends the kind's search; the body reads the table alone, so
+       its id array stands while the loop reads it, and a break leaves the loop) */
+    const int *ks = nt_nodes_of_kind(nt, w ? NK_ConstantPathWriteNode : NK_ConstantWriteNode, &nk);
+    for (int i = 0; i < nk; i++) {
+      int k = ks[i];
+      if (at >= 0 && k > at) break;
+      const char *kn = const_key_at(c, k);
+      if (!kn || !sp_streq(kn, nm)) continue;
+      int v = nt_ref(nt, k, "value");
+      const char *vn = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
+      if (vn && is_freeze_name(vn)) v = nt_ref(nt, v, "receiver");
+      if (v >= 0 && nt_kind(nt, v) == NK_RegularExpressionNode) { found = v; at = k; break; }
+    }
   }
   cg_memo_put(&memo, nm, tag, found);
   return found;

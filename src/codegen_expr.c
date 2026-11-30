@@ -2360,8 +2360,8 @@ static void emit_local_orw_result(Compiler *c, int id, LocalVar *lv, const char 
 }
 
 /* Local-variable reads and writes and instance-variable writes in value position (emit_expr_node's arms, in their order) */
-static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *ty) {
-  if (sp_streq(ty, "LocalVariableReadNode")) {
+static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {
+  if (ty_k == NK_LocalVariableReadNode) {
     const char *lrn = nt_str(nt, id, "name");
     /* a splat operand the length dispatch reads (splat_operand_read): a boxed
        one is the Array the splat makes of it, a scalar wrapped in one */
@@ -2469,7 +2469,7 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
     }
     emit_local_read_face(c, id, lrn, slv, b); return 1;
   }
-  if (sp_streq(ty, "LocalVariableWriteNode")) {
+  if (ty_k == NK_LocalVariableWriteNode) {
     /* assignment used as expression: ({ lv = rhs; lv; }) */
     const char *nm = nt_str(nt, id, "name");
     int v = nt_ref(nt, id, "value");
@@ -2592,7 +2592,7 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
     buf_puts(b, "; })");
     return 1;
   }
-  if (sp_streq(ty, "LocalVariableOperatorWriteNode")) {
+  if (ty_k == NK_LocalVariableOperatorWriteNode) {
     /* c += 3 used as expression: ({ <op-assign>; <c>; }). The value-yielding
        read goes through emit_local_ref so a celled (captured) local derefs its
        shared cell (*_cell_c) instead of a bare lv_c -- the latter is undeclared
@@ -2616,7 +2616,7 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
     buf_puts(b, "; })");
     return 1;
   }
-  if (sp_streq(ty, "InstanceVariableWriteNode")) {
+  if (ty_k == NK_InstanceVariableWriteNode) {
     /* @ivar = rhs used as expression: ({ self->iv_x = rhs; self->iv_x; }) */
     const char *nm = nt_str(nt, id, "name");
     int v = nt_ref(nt, id, "value");
@@ -2787,8 +2787,8 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
     emit_ivar_write_result(c, id, v, ivt2, ref2e, b);
     return 1;
   }
-  if (sp_streq(ty, "InstanceVariableOrWriteNode") || sp_streq(ty, "InstanceVariableAndWriteNode")) {
-    int is_or = sp_streq(ty, "InstanceVariableOrWriteNode");
+  if (ty_k == NK_InstanceVariableOrWriteNode || ty_k == NK_InstanceVariableAndWriteNode) {
+    int is_or = ty_k == NK_InstanceVariableOrWriteNode;
     const char *nm = nt_str(nt, id, "name");
     int v = nt_ref(nt, id, "value");
     Scope *cws3 = comp_scope_of(c, id);
@@ -2854,8 +2854,8 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
     free(fz.p);
     return 1;
   }
-  if (sp_streq(ty, "LocalVariableOrWriteNode") || sp_streq(ty, "LocalVariableAndWriteNode")) {
-    int is_or = sp_streq(ty, "LocalVariableOrWriteNode");
+  if (ty_k == NK_LocalVariableOrWriteNode || ty_k == NK_LocalVariableAndWriteNode) {
+    int is_or = ty_k == NK_LocalVariableOrWriteNode;
     const char *nm = nt_str(nt, id, "name");
     int v = nt_ref(nt, id, "value");
     LocalVar *lv = scope_local(comp_scope_of(c, id), nm);
@@ -2985,8 +2985,8 @@ void emit_cvar_undeclared_raise(Compiler *c, int id, const HolderRef *h, Buf *b)
   buf_printf(b, "%s)", raise_tail_value(repr_of(c, id).as_ty));
 }
 
-static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *ty) {
-  if (sp_streq(ty, "InstanceVariableReadNode")) {
+static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {
+  if (ty_k == NK_InstanceVariableReadNode) {
     const char *nm = nt_str(nt, id, "name");  /* "@x" */
     Scope *cs = comp_scope_of(c, id);
     Repr rp = repr_of(c, id);
@@ -3084,7 +3084,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     free(ref.p);
     return 1;
   }
-  if (sp_streq(ty, "ClassVariableReadNode")) {
+  if (ty_k == NK_ClassVariableReadNode) {
     HolderRef h;
     int held = holder_of_node_in(c, id, g_class_body_id, &h);
     if (held && h.idx < 0 && !c->cvar_set_unplaced) {
@@ -3110,7 +3110,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     unsupported(c, id, held ? "class variable read beside a class_variable_set Spinel cannot place"
                             : "class variable read (no class scope)");
   }
-  if (sp_streq(ty, "ClassVariableWriteNode")) {  /* in value position: yields the assigned value */
+  if (ty_k == NK_ClassVariableWriteNode) {  /* in value position: yields the assigned value */
     const char *nm = nt_str(nt, id, "name");
     int v = nt_ref(nt, id, "value");
     HolderRef h;
@@ -3161,7 +3161,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     free(sref.p);
     return 1;
   }
-  if (sp_streq(ty, "GlobalVariableOperatorWriteNode")) {
+  if (ty_k == NK_GlobalVariableOperatorWriteNode) {
     /* `$g += v` as a value: parenthesized assignment yielding the updated
        slot, the same shapes as the statement form (string + concatenates). */
     const char *nm = nt_str(nt, id, "name");
@@ -3187,7 +3187,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     }
     return 1;
   }
-  if (sp_streq(ty, "GlobalVariableWriteNode")) {
+  if (ty_k == NK_GlobalVariableWriteNode) {
     /* `$g = v` as a value: ({ <the write>; gv_g; }) -- the statement form
        builds the slot's value, and the slot is the expression's value */
     const char *nm = nt_str(nt, id, "name");
@@ -3223,7 +3223,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     else buf_printf(b, gvar_is_oint(c, lv) && !node_is_oint(c, id) ? "gv_%s.v; })" : "gv_%s; })", rn);
     return 1;
   }
-  if (sp_streq(ty, "ConstantWriteNode")) {
+  if (ty_k == NK_ConstantWriteNode) {
     /* `m(A = v)` / `(A = v) + 1`: ({ <the write>; cst_A; }) -- the statement
        form sets the constant, and the constant is the expression's value */
     const char *nm = const_key_at(c, id);
@@ -3255,7 +3255,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     buf_puts(b, "; })");
     return 1;
   }
-  if (sp_streq(ty, "GlobalVariableOrWriteNode") || sp_streq(ty, "GlobalVariableAndWriteNode")) {
+  if (ty_k == NK_GlobalVariableOrWriteNode || ty_k == NK_GlobalVariableAndWriteNode) {
     const char *nm = nt_str(nt, id, "name");
     const char *rn = nm ? comp_resolve_gvar(c, nm + 1) : NULL;
     LocalVar *lv = rn ? comp_gvar(c, rn) : NULL;
@@ -3274,7 +3274,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
                              NULL, b);
     return 1;
   }
-  if (sp_streq(ty, "ClassVariableOperatorWriteNode")) {
+  if (ty_k == NK_ClassVariableOperatorWriteNode) {
     const char *op = nt_str(nt, id, "binary_operator");
     int v = nt_ref(nt, id, "value");
     HolderRef h;
@@ -3304,7 +3304,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     free(ref.p);
     return 1;
   }
-  if (sp_streq(ty, "ClassVariableOrWriteNode")) {
+  if (ty_k == NK_ClassVariableOrWriteNode) {
     const char *nm = nt_str(nt, id, "name");
     int v = nt_ref(nt, id, "value");
     HolderRef h;
@@ -3333,7 +3333,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     free(ref.p);
     return 1;
   }
-  if (sp_streq(ty, "ClassVariableAndWriteNode")) {
+  if (ty_k == NK_ClassVariableAndWriteNode) {
     int v = nt_ref(nt, id, "value");
     const char *nm = nt_str(nt, id, "name");
     HolderRef h;
@@ -3359,7 +3359,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     free(ref.p);
     return 1;
   }
-  if (sp_streq(ty, "GlobalVariableReadNode")) {
+  if (ty_k == NK_GlobalVariableReadNode) {
     const char *nm = nt_str(nt, id, "name");
     /* predefined punctuation globals: $/ is the record separator "\n"; $! / $; /
        $, read nil (spinel doesn't honor the split/print-sep defaults) */
@@ -3417,14 +3417,14 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     }
     unsupported(c, id, "global variable read");
   }
-  if (sp_streq(ty, "NumberedReferenceReadNode")) {
+  if (ty_k == NK_NumberedReferenceReadNode) {
     /* $1..$9 -> the n-th capture of the last match (NULL when absent) */
     long long n = nt_int(nt, id, "number", 0);
     if (n >= 1 && n <= 9) buf_printf(b, "sp_re_captures[%lld]", n);
     else buf_puts(b, "NULL");
     return 1;
   }
-  if (sp_streq(ty, "BackReferenceReadNode")) {
+  if (ty_k == NK_BackReferenceReadNode) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm) { buf_puts(b, "NULL"); return 1; }
     if (sp_streq(nm, "$~")) buf_puts(b, "sp_re_last_matchdata()");
@@ -3557,6 +3557,7 @@ int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const
     if (sp_streq(nm, "SYNC"))     { buf_puts(b, "((sp_int)O_SYNC)"); return 1; }
     if (sp_streq(nm, "DSYNC"))    { buf_puts(b, "((sp_int)O_DSYNC)"); return 1; }
     if (sp_streq(nm, "BINARY"))   { buf_puts(b, "((sp_int)0)"); return 1; }
+    if (sp_streq(nm, "SHARE_DELETE")) { buf_puts(b, "((sp_int)0)"); return 1; }   /* 0 off Windows, as in CRuby */
     /* the flock(2) operation constants (#2808) */
     if (sp_streq(nm, "LOCK_SH")) { buf_puts(b, "((sp_int)LOCK_SH)"); return 1; }
     if (sp_streq(nm, "LOCK_EX")) { buf_puts(b, "((sp_int)LOCK_EX)"); return 1; }
@@ -3591,6 +3592,8 @@ int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const
        C macro so the value is the platform's own clock id, as CRuby's is. */
     if (sp_streq(nm, "CLOCK_PROCESS_CPUTIME_ID")) { buf_puts(b, "((sp_int)CLOCK_PROCESS_CPUTIME_ID)"); return 1; }
     if (sp_streq(nm, "CLOCK_THREAD_CPUTIME_ID"))  { buf_puts(b, "((sp_int)CLOCK_THREAD_CPUTIME_ID)"); return 1; }
+    /* the clocks a platform may lack, by name from the run time */
+    if (process_clock_const(nm)) { buf_printf(b, "sp_process_clock_id(\"%s\")", nm + 6); return 1; }
     /* getpriority/setpriority `which` selectors (#3046) */
     if (sp_streq(nm, "PRIO_PROCESS")) { buf_puts(b, "((sp_int)PRIO_PROCESS)"); return 1; }
     if (sp_streq(nm, "PRIO_PGRP"))    { buf_puts(b, "((sp_int)PRIO_PGRP)"); return 1; }
@@ -3625,8 +3628,8 @@ static int const_path_program_member(Compiler *c, int id, int par, const char *p
    `checks` holds the parents' presence checks of a path: the raise of an
    undefined path takes them and empties the buffer, any other form leaves
    them to the caller. */
-static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const NodeTable *nt, const char *ty, int slot) {
-  if (sp_streq(ty, "ConstantReadNode")) {
+static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const NodeTable *nt, NodeKind ty_k, int slot) {
+  if (ty_k == NK_ConstantReadNode) {
     const char *nm = const_key_at(c, id);
     LocalVar *cv = nm ? comp_const(c, nm) : NULL;
     /* --share-strings: a constant holding the shared handle (#6765) */
@@ -3720,7 +3723,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
     else unsupported(c, id, "constant read");
     return 1;
   }
-  if (sp_streq(ty, "ConstantPathNode")) {
+  if (ty_k == NK_ConstantPathNode) {
     /* a private constant read through its scope: CRuby's NameError */
     {
       char pmsg[512];
@@ -4099,15 +4102,15 @@ void emit_const_lookup_failure(Compiler *c, int id, Buf *b) {
   free(pre.p);
 }
 
-static int emit_constant_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *ty, int slot) {
+static int emit_constant_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k, int slot) {
   if (!nt_kind_is_constant(nt_kind(nt, id))) return 0;
   int par = nt_kind(nt, id) == NK_ConstantPathNode ? nt_ref(nt, id, "parent") : -1;
   int dynamic = nt_kind(nt, par) == NK_ConstantReadNode && an_const_read_is_value(c, par);
   Buf pre = {0};
   int effect = !dynamic && !view_const_read_done(c, id) ? emit_const_read_prefix(c, par, &pre) : 0;
-  if (!effect) return emit_constant_value(c, id, b, &pre, nt, ty, slot);
+  if (!effect) return emit_constant_value(c, id, b, &pre, nt, ty_k, slot);
   Buf v = {0};
-  int result = emit_constant_value(c, id, &v, &pre, nt, ty, slot);
+  int result = emit_constant_value(c, id, &v, &pre, nt, ty_k, slot);
   /* checks no raise took lead the value; a raise that took them is the value */
   if (pre.len) buf_printf(b, "%s%s)", pre.p, v.p ? v.p : "");
   else buf_puts(b, v.p ? v.p : "");
@@ -4116,7 +4119,7 @@ static int emit_constant_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, 
 }
 
 void emit_constant_slot(Compiler *c, int id, Buf *b) {
-  emit_constant_expr(c, id, b, c->nt, nt_type(c->nt, id), 1);
+  emit_constant_expr(c, id, b, c->nt, nt_kind(c->nt, id), 1);
 }
 
 /* defined?(super): 1 where the super of its method reaches a method, 0
@@ -4182,7 +4185,7 @@ static void emit_defined_seg_test(Compiler *c, int seg, Buf *b) {
 }
 
 /* A defined?(...) expression (emit_expr_node's arms, in their order) */
-static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *ty);
+static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k);
 /* Whether the program makes NM private anywhere (`private_constant :NM`):
    defined? is nil for such a name read through a path */
 static int defined_path_privatized(Compiler *c, const char *nm) {
@@ -4280,18 +4283,18 @@ static int defined_value_path(Compiler *c, int v, Buf *b) {
   buf_printf(b, " default: break; } _t%d_r; })", tk);
   return 1;
 }
-static int emit_defined_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *ty) {
+static int emit_defined_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {
   int v = nt_kind(nt, id) == NK_DefinedNode ? nt_ref(nt, id, "value") : -1;
   int par = c->nautoloads && v >= 0 && nt_kind(nt, v) == NK_ConstantPathNode ? nt_ref(nt, v, "parent") : -1;
   size_t mark = b->len;
-  if (par < 0 || !emit_const_autoload_run(c, par, b)) return emit_defined_value(c, id, b, nt, ty);
-  int result = emit_defined_value(c, id, b, nt, ty);
+  if (par < 0 || !emit_const_autoload_run(c, par, b)) return emit_defined_value(c, id, b, nt, ty_k);
+  int result = emit_defined_value(c, id, b, nt, ty_k);
   if (result) buf_puts(b, ")");
   else buf_erase(b, mark, b->len - mark);
   return result;
 }
-static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *ty) {
-  if (!(sp_streq(ty, "DefinedNode"))) return 0;
+static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {
+  if (ty_k != NK_DefinedNode) return 0;
   /* defined? examines its argument recursively without evaluating: any
      unresolvable constant anywhere in the subtree makes the whole answer
      nil (CRuby re-checks each reference). */
@@ -4439,6 +4442,11 @@ static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       buf_printf(b, "(sp_process_rlimit_defined(\"%s\") ? SPL(\"constant\") : NULL)", nt_str(nt, v, "name") + 7);
       return 1;
     }
+    else if (vk == NK_ConstantPathNode && process_clock_path(c, v)) {
+      /* the platform's <time.h> decides which of these clocks exist */
+      buf_printf(b, "(sp_process_clock_defined(\"%s\") ? SPL(\"constant\") : NULL)", nt_str(nt, v, "name") + 6);
+      return 1;
+    }
     else if (vk == NK_ConstantPathNode && nt_kind(nt, nt_ref(nt, v, "parent")) == NK_ConstantReadNode &&
              sp_streq(nt_str(nt, nt_ref(nt, v, "parent"), "name"), "Process") &&
              (sp_streq(nt_str(nt, v, "name"), "RLIM_SAVED_MAX") || sp_streq(nt_str(nt, v, "name"), "RLIM_SAVED_CUR")) &&
@@ -4574,7 +4582,23 @@ static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, 
      received a block, else nil -- the same runtime question as block_given?.
      An inlined yielding scope statically has a block; a lowered scope tests
      its runtime __yblk__ parameter; any other scope has no block. */
-  if (!res && (nt_is_super_kind(vk))) {
+  if (!res && nt_is_super_kind(vk)) {
+    /* (a super through a guard entry: "super" under the test of each arm that finds a method, the plan's arms) */
+    int to[2 * (VER_MAX_ARMS + 1)], tests[4 * (VER_MAX_ARMS + 1)], n = cplan_super_defined_arms(c, v, to, tests);
+    if (n > 0) {
+      buf_puts(b, "(");
+      for (int i = 0; i < n; i++) {
+        const int *t = &tests[2 * i];
+        const char *ans = to[i] == CPLAN_ARM_NONE ? "NULL" : "SPL(\"super\")";
+        if (t[0] < 0 && t[1] < 0) { buf_puts(b, ans); n = -1; break; }
+        buf_puts(b, "(");
+        emit_arm_cells_test(c, t, b);
+        buf_printf(b, ") ? %s : ", ans);
+      }
+      if (n >= 0) buf_puts(b, "NULL");
+      buf_puts(b, ")");
+      return 1;
+    }
     int r = defined_super_reaches(c, v);
     if (r < 0) unsupported(c, id, "defined?(super) where the method super reaches is not known at compile time");
     buf_puts(b, r > 0 ? "SPL(\"super\")" : "NULL");
@@ -4754,8 +4778,8 @@ static int lit_table(Compiler *c, int id, int is_hash) {
 }
 
 /* An Array or Hash literal ([...], {...}, a keyword hash) (emit_expr_node's arms, in their order) */
-static int emit_array_hash_literal_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *ty) {
-  if (sp_streq(ty, "ArrayNode")) {
+static int emit_array_hash_literal_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {
+  if (ty_k == NK_ArrayNode) {
     int n = 0;
     const int *els = nt_arr(nt, id, "elements", &n);
     Repr atr = repr_of(c, id);
@@ -4893,8 +4917,7 @@ static int emit_array_hash_literal_expr(Compiler *c, int id, Buf *b, const NodeT
     int t = ++g_tmp;
     emit_indent(g_pre, g_indent);
     /* a literal of n elements and no splat takes its buffer at n */
-    int lit_n = array_has_new_cap(k) ? n : 0;
-    for (int j = 0; j < n && lit_n; j++) if (nt_kind(nt, els[j]) == NK_SplatNode) lit_n = 0;
+    int lit_n = array_has_new_cap(k) && !nt_array_has_splat(nt, id) ? n : 0;
     if (lit_n) buf_printf(g_pre, "sp_%sArray *_t%d = sp_%sArray_new_cap(%d);\n", k, t, k, lit_n);
     else buf_printf(g_pre, "sp_%sArray *_t%d = sp_%sArray_new();\n", k, t, k);
     emit_indent(g_pre, g_indent);
@@ -4984,7 +5007,7 @@ else {
     buf_printf(b, "_t%d", t);
     return 1;
   }
-  if (sp_streq(ty, "HashNode") || sp_streq(ty, "KeywordHashNode")) {
+  if (ty_k == NK_HashNode || ty_k == NK_KeywordHashNode) {
     Repr hr = repr_of(c, id);
     TyKind ht = hr.as_ty;
     const char *hn = ty_hash_cname(ht);
@@ -4994,7 +5017,7 @@ else {
       if (ne2 == 0) hn = "StrPoly";
       else unsupported(c, id, "hash literal (key/value type)");
     }
-    int lt = repr_hash_is(hr, TY_POLY, TY_POLY) && sp_streq(ty, "HashNode") ? lit_table(c, id, 1) : -1;
+    int lt = repr_hash_is(hr, TY_POLY, TY_POLY) && ty_k == NK_HashNode ? lit_table(c, id, 1) : -1;
     if (lt >= 0) {
       int t = ++g_tmp;
       emit_indent(g_pre, g_indent);
@@ -5394,14 +5417,14 @@ static TyKind cond_value_ty(Compiler *c, int id) {
   TyKind res = repr_of(c, id).as_ty;
   return res == TY_VOID || res == TY_NIL || res == TY_UNKNOWN ? TY_POLY : res;
 }
-static int emit_if_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *ty) {
-  if (!(sp_streq(ty, "IfNode") || sp_streq(ty, "UnlessNode"))) return 0;
+static int emit_if_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {
+  if (!(ty_k == NK_IfNode || ty_k == NK_UnlessNode)) return 0;
   /* if/unless as a value: a ternary when both branches are single
      value-expressions. Arm emission (boxing / empty-literal typing) lives
      in emit_ternary_arm below the switch. */
   int pred = nt_ref(nt, id, "predicate");
   int then_b = nt_ref(nt, id, "statements");
-  int is_unless = sp_streq(ty, "UnlessNode");
+  int is_unless = ty_k == NK_UnlessNode;
   int sub = nt_ref(nt, id, is_unless ? "else_clause" : "subsequent");
   int tn = 0;
   const int *tb = then_b >= 0 ? nt_arr(nt, then_b, "body", &tn) : NULL;
@@ -5625,9 +5648,9 @@ static int emit_rescue_modifier_elided(Compiler *c, int id, int e, Buf *b) {
   return 1;
 }
 
-static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *ty) {
-  if (sp_streq(ty, "AndNode") || sp_streq(ty, "OrNode")) {
-    int is_and = sp_streq(ty, "AndNode");
+static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {
+  if (ty_k == NK_AndNode || ty_k == NK_OrNode) {
+    int is_and = ty_k == NK_AndNode;
     int left = nt_ref(nt, id, "left"), right = nt_ref(nt, id, "right");
     TyKind lt = repr_of(c, left).as_ty, res = repr_of(c, id).as_ty;
     /* --share-strings: a bang's held answer on an arm is boxed as its handle
@@ -5912,7 +5935,7 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
     return 1;
   }
 
-  if (sp_streq(ty, "RescueModifierNode")) {
+  if (ty_k == NK_RescueModifierNode) {
     /* `expr rescue fallback` as an rvalue: evaluate expr under setjmp;
        on exception, evaluate fallback instead. */
     int e  = nt_ref(nt, id, "expression");
@@ -6032,7 +6055,7 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
     return 1;
   }
 
-  if (sp_streq(ty, "BeginNode")) {
+  if (ty_k == NK_BeginNode) {
     /* begin/rescue as an rvalue: hoist the block into g_pre so the temp
        is assigned before the surrounding expression reads it. */
     TyKind rt = repr_of(c, id).as_ty;
@@ -6358,8 +6381,8 @@ static int emit_range_literal(Compiler *c, int id, Buf *b, const NodeTable *nt) 
 /* ...the arm (emit_expr_node's arms, in their order): the Range `s.upto(t)`
    walks (desugar_string_upto) tests an s that can be nil, or is boxed, once
    both ends have run (sp_srange_upto_recv) */
-static int emit_range_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *ty) {
-  if (!(sp_streq(ty, "RangeNode"))) return 0;
+static int emit_range_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {
+  if (ty_k != NK_RangeNode) return 0;
   int left = nt_ref(nt, id, "left");
   Repr r = repr_of(c, id);
   if (!nt_int(nt, id, "made_upto", 0) || left < 0 || r.kind == RK_BOXED || r.range != TY_STRING ||
@@ -6510,9 +6533,8 @@ static void emit_masgn_value(Compiler *c, int id, Buf *b) {
      the result both read through the override table. Literals are read
      again in place. */
   int en = 0;
-  const int *els = nt_kind(nt, value) == NK_ArrayNode ? nt_arr(nt, value, "elements", &en) : NULL;
-  for (int i = 0; i < en; i++)
-    if (nt_kind(nt, els[i]) == NK_SplatNode) { els = NULL; en = 0; break; }
+  const int *els = nt_kind(nt, value) == NK_ArrayNode && !nt_array_has_splat(nt, value)
+      ? nt_arr(nt, value, "elements", &en) : NULL;
   int one = els ? -1 : value;
   int held = 0, nlift = 0, nback = 0;
   int *lift_views = en > 0 ? alloca(sizeof(int) * (size_t)en * 2) : NULL;
@@ -6599,9 +6621,8 @@ static void emit_masgn_value(Compiler *c, int id, Buf *b) {
 
 static void emit_expr_node(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  const char *ty = nt_type(nt, id);
   NodeKind ty_k = nt_kind(nt, id);
-  if (!ty) unsupported(c, id, "expression (no type)");
+  if (ty_k == NK_NONE) unsupported(c, id, "expression (no type)");
 
   /* Hoisted call argument: substitute the rooted temp (see emit_args_filled). */
   for (int i = g_n_argov - 1; i >= 0; i--)
@@ -6754,16 +6775,19 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
       Scope *nsc = comp_scope_of(c, tv[ti]);
       LocalVar *nlv = nsc ? scope_local(nsc, tnm) : NULL;
       int one_to = nlv && (nlv->type == TY_STRING || nlv->type == TY_STRBUF);
+      /* (a local that also holds another kind is boxed: the capture, or nil) */
+      int boxed = nlv && nlv->type == TY_POLY;
       if (one_to) buf_printf(b, "lv_%s = SP_STR_TO(lv_%s, sp_re_named_capture(sp_re_pat_%d, ", rename_local(tnm), rename_local(tnm), reidx);
+      else if (boxed) buf_printf(b, "lv_%s = sp_box_nullable_str_new(sp_re_named_capture(sp_re_pat_%d, ", rename_local(tnm), reidx);
       else buf_printf(b, "lv_%s = sp_re_named_capture(sp_re_pat_%d, ", rename_local(tnm), reidx);
       emit_str_literal(b, nt_wname(nt, tv[ti]));   /* the group is named as the program wrote it */
-      buf_puts(b, one_to ? ")); " : "); ");
+      buf_puts(b, one_to || boxed ? ")); " : "); ");
     }
     buf_printf(b, "_t%d; })", t);
     return;
   }
-  if (emit_range_expr(c, id, b, nt, ty)) return;
-  if (emit_local_ivar_write_expr(c, id, b, nt, ty)) return;
+  if (emit_range_expr(c, id, b, nt, ty_k)) return;
+  if (emit_local_ivar_write_expr(c, id, b, nt, ty_k)) return;
   if (ty_k == NK_WhileNode || ty_k == NK_UntilNode) {
     /* A loop in value position evaluates to nil, unless a valued `break`
        supplies a value. When it can, declare a poly result temp defaulting to
@@ -7152,9 +7176,9 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
     return;
   }
   if (nt_kind(c->nt, id) == NK_SelfNode) { emit_self_expr(c, id, b); return; }
-  if (emit_ivar_cvar_gvar_expr(c, id, b, nt, ty)) return;
-  if (emit_constant_expr(c, id, b, nt, ty, 0)) return;
-  if (emit_defined_expr(c, id, b, nt, ty)) return;
+  if (emit_ivar_cvar_gvar_expr(c, id, b, nt, ty_k)) return;
+  if (emit_constant_expr(c, id, b, nt, ty_k, 0)) return;
+  if (emit_defined_expr(c, id, b, nt, ty_k)) return;
   if (ty_k == NK_ParenthesesNode) {
     int body = nt_ref(nt, id, "body");
     int n = 0;
@@ -7243,14 +7267,14 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
     }
     return;
   }
-  if (emit_array_hash_literal_expr(c, id, b, nt, ty)) return;
-  if (emit_if_expr(c, id, b, nt, ty)) return;
+  if (emit_array_hash_literal_expr(c, id, b, nt, ty_k)) return;
+  if (emit_if_expr(c, id, b, nt, ty_k)) return;
   if (ty_k == NK_CallNode) { emit_call(c, id, b); return; }
   if (nt_is_super_kind(ty_k)) {
     if (!emit_super_inline(c, id, b, 0, 1)) emit_reading_no_value(c, id, emit_super, b);
     return;
   }
-  if (emit_and_or_begin_expr(c, id, b, nt, ty)) return;
+  if (emit_and_or_begin_expr(c, id, b, nt, ty_k)) return;
 
   /* MultiWriteNode as expression (emit_masgn_value) */
   if (ty_k == NK_MultiWriteNode) { emit_masgn_value(c, id, b); return; }

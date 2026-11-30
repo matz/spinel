@@ -2569,6 +2569,7 @@ int emit_slice_when_chunk_inspect_expr(Compiler *c, int id, Buf *b) {
   if (recv < 0 || nt_kind(nt, recv) != NK_CallNode) return 0;
   const char *m = nt_str(nt, recv, "name");
   if (!m) return 0;
+  if (an_adjacent_predicate_mode(c, recv)) return 0;
   int is_sw = sp_streq(m, "slice_when");
   int is_ck = sp_streq(m, "chunk");
   /* The ordinary Array inspection reads the materialized slice runs. */
@@ -3334,11 +3335,19 @@ int emit_chunk_family_poly_expr(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
-/* array.{chunk_while|slice_when|chunk} { } standing on its own (stored in a
-   local, passed to p, ...): a first-class Enumerator over the eagerly
-   materialized runs, inspecting as the Generator wrapper CRuby shows.
-   Direct .to_a chains are matched earlier at their terminal node. Returns 1 if handled. */
+/* A first-class run Enumerator. Adjacent Array predicates walk the live
+   source at consumption. Other sources use the materialized runs below.
+   Direct .to_a chains have their own emitter at the terminal. */
 int emit_chunk_family_enum_expr(Compiler *c, int id, Buf *b) {
+  int mode = an_adjacent_predicate_mode(c, id);
+  if (mode) {
+    if (nt_safe_nav(c->nt, id) && g_sn_skip != id) return 0;
+    int recv = nt_ref(c->nt, id, "receiver");
+    int source = hold_operand_pre(c, recv, TY_POLY, 1, ++g_tmp, 1);
+    int proc = emit_blk_proc_tmp(c, nt_ref(c->nt, id, "block"));
+    buf_printf(b, "sp_adjacent_enumerator(_t%d, _t%d, %d)", source, proc, mode == 2);
+    return 1;
+  }
   int materialized;
   int tout = emit_chunk_family_runs(c, id, &materialized);
   if (tout < 0) return 0;
@@ -6384,7 +6393,8 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     buf_puts(g_pre, "{\n");
     if (gather2) {
       char vals[160];
-      snprintf(vals, sizeof vals, "sp_yielded_args(_t%d, sp_poly_iter_elem(_t%d, _t%d))", tpair2, trecv2, ti2);
+      snprintf(vals, sizeof vals, "sp_yielded_args(_t%d, sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_iter_elem))",
+               tpair2, trecv2, ti2, tpair2);
       if (p0p) { emit_indent(g_pre, g_indent + 2); buf_printf(g_pre, "sp_RbVal lv_%s;\n", p0p); }
       emit_boxed_step_binds(c, block, vals, g_pre, g_indent + 2, 0);
     }
@@ -6403,7 +6413,8 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
       int te3 = ++g_tmp;
       tpacked2 = ++g_tmp;
       emit_indent(g_pre, g_indent + 2);
-      buf_printf(g_pre, "sp_RbVal _t%d = sp_poly_iter_elem(_t%d, _t%d);\n", te3, trecv2, ti2);
+      buf_printf(g_pre, "sp_RbVal _t%d = sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_iter_elem);\n",
+                 te3, trecv2, ti2, tpair2);
       emit_indent(g_pre, g_indent + 2);
       buf_printf(g_pre, "int _t%d = sp_yielded_packed(_t%d, _t%d);\n", tpacked2, tpair2, te3);
       emit_indent(g_pre, g_indent + 2);
@@ -6414,8 +6425,8 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     }
     else if (p0p && tpair2) {
       emit_indent(g_pre, g_indent + 2);
-      buf_printf(g_pre, "sp_RbVal lv_%s = sp_yielded_first(_t%d, sp_poly_iter_elem(_t%d, _t%d));\n",
-                 p0p, tpair2, trecv2, ti2);
+      buf_printf(g_pre, "sp_RbVal lv_%s = sp_yielded_first(_t%d, sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_iter_elem));\n",
+                 p0p, tpair2, trecv2, ti2, tpair2);
     }
     else if (p0p) {
       emit_indent(g_pre, g_indent + 2);
@@ -6430,8 +6441,8 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     /* a lone rest takes the step's values */
     if (has_rest2 && !gather2) {
       emit_indent(g_pre, g_indent + 2);
-      buf_printf(g_pre, "lv_%s = sp_yielded_args(_t%d, sp_poly_iter_elem(_t%d, _t%d));\n",
-                 rename_local(restn2), tpair2, trecv2, ti2);
+      buf_printf(g_pre, "lv_%s = sp_yielded_args(_t%d, sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_iter_elem));\n",
+                 rename_local(restn2), tpair2, trecv2, ti2, tpair2);
     }
     /* a `next <v>` answers for this element: the body writes a slot and the
        push below reads it, where the bare `continue` of a tail read skipped
@@ -7227,7 +7238,11 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   buf_puts(g_pre, "for (;;) {\n");
   int din = g_indent + 2;
   emit_indent(g_pre, din);
-  buf_printf(g_pre, "_t%d = sp_Enumerator_next(_t%d);\n", tv, te);
+  buf_printf(g_pre, "_t%d = sp_enum_next_item(_t%d);\n", tv, te);
+  if (!take && !inc) {
+    emit_indent(g_pre, din);
+    buf_printf(g_pre, "_t%d = sp_enum_step_item(_t%d->yields_pair, _t%d);\n", tv, te, tv);
+  }
   if (inc) {
     emit_indent(g_pre, din);
     buf_printf(g_pre, "if (sp_poly_rb_equal(_t%d, _t%d)) { _t%d = TRUE; break; }\n", tv, tneedle, tres);
@@ -7282,7 +7297,8 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
       emit_indent(g_pre, din);
       if (take)
         buf_printf(g_pre, "if (!sp_poly_truthy(_t%d)) break;\n"
-                          "        sp_PolyArray_push(_t%d, _t%d);\n", tt, tres, tv);
+                          "        sp_PolyArray_push(_t%d, sp_enum_step_item(_t%d->yields_pair, _t%d));\n",
+                   tt, tres, te, tv);
       else if (f_ifnone)
         buf_printf(g_pre, "if (sp_poly_truthy(_t%d)) { _t%d = _t%d; _tf%d = 1; break; }\n",
                    tt, tres, tv, tfn);
@@ -8807,6 +8823,15 @@ int rest_kwh_tail(Compiler *c, Scope *m, int kwh, int pos_argc) {
   return kwh;
 }
 
+/* Is m's parameter list the compiler's plumbing, a parameter other than the rest and the `**` unnamed or named
+   `__...`? Not the builtin's parameters the method behind a guard's copies takes (Scope.super_behind), which are its
+   callers' arguments (arity_unjudged). */
+static int params_synthesized(const Scope *m) {
+  for (int i = 0; i < m->nparams && !m->super_behind; i++)
+    if (i != m->rest_idx && i != m->kwrest_idx &&
+        (!m->pnames[i] || (m->pnames[i][0] == '_' && m->pnames[i][1] == '_'))) return 1;
+  return 0;
+}
 /* The arguments a *rest and its posts are laid out over: the positionals,
    and the keyword hash too when it binds as the last post, which in argv it
    follows at argv[pos_argc]. The rest stops npost_rest short of this and
@@ -8837,9 +8862,7 @@ int kwh_gathers(Compiler *c, Scope *m, int kwh, const int *argv, int pos_argc) {
     if (kwh_consumed_by_kwparam(c, m, kwh) ||
         !(spl || (m->rest_idx < 0 && kwh_arg_param(c, m, pos_argc) < 0))) return 0;
   }
-  for (int i = 0; i < m->nparams; i++)
-    if (i != m->rest_idx && i != m->kwrest_idx &&
-        (!m->pnames[i] || (m->pnames[i][0] == '_' && m->pnames[i][1] == '_'))) return 0;
+  if (params_synthesized(m)) return 0;
   return 1;
 }
 
@@ -11492,9 +11515,11 @@ static int bam_variadic_kernel(const Compiler *c, const Scope *m) {
    parameters are its call's arguments one for one: it forwards them to
    versions that all take the same count, so that count is judged here.
    Conditional dispatchers likewise expose real positional arguments; their
-   synthesized names do not exempt callers from the argument contract. */
+   synthesized names do not exempt callers from the argument contract, and
+   nor do those of the method behind a guard's copies (Scope.super_behind),
+   which takes the builtin's parameters as CRuby lists them. */
 static int arity_unjudged(Compiler *c, Scope *m) {
-  if (m->entry || arity_conditional_dispatch(c, m) || method_is_sym_proc(c, m)) return 0;
+  if (m->entry || m->super_behind || arity_conditional_dispatch(c, m) || method_is_sym_proc(c, m)) return 0;
   if (m->cs_synth) return 1;
   for (int i = arity_recv_slot(c, m); i < m->nparams; i++)
     if (m->pnames[i] && m->pnames[i][0] == '_' && m->pnames[i][1] == '_' &&
@@ -11803,7 +11828,7 @@ static int kwh_rides_gather(Compiler *c, Scope *m, int kwh, const int *argv, int
    posts, the requireds after a leading optional -- or a default reads an
    earlier parameter, and a `**` hash that may be no argument (kwh_gathers)
    always does. An inlined call has no in-place spread, so any splat gathers
-   there. Not for a synthesized parameter list, nor a keyword hash the gather
+   there. Not for a synthesized parameter list (params_synthesized), nor a keyword hash the gather
    cannot carry (kwh_rides_gather) and no keyword parameter takes. A rest or a
    `**kwrest` beside them no longer keeps the static layout: the gather
    funds a rest (emit_gathered_param), and a `**kwrest` binds by name. */
@@ -11811,9 +11836,7 @@ static int arg_layout_gathers(Compiler *c, Scope *m, const int *argv, int pos_ar
                               int inlined) {
   const NodeTable *nt = c->nt;
   if (!m || !argv || m->cs_synth) return 0;
-  for (int i = 0; i < m->nparams; i++)
-    if (i != m->rest_idx && i != m->kwrest_idx &&
-        (!m->pnames[i] || (m->pnames[i][0] == '_' && m->pnames[i][1] == '_'))) return 0;
+  if (params_synthesized(m)) return 0;
   if (kwh_gathers(c, m, kwh, argv, pos_argc)) return 1;
   int rides = kwh_rides_gather(c, m, kwh, argv, pos_argc);
   int lead = m->rest_idx >= 0 ? m->rest_idx : m->nparams;

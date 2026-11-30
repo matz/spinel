@@ -29,9 +29,20 @@
    dereferencing its string. The query side folds to a constant: the callers
    pass string literals, and the accessors below are inline, so
    sp_field_disc("receiver") is computed at compile time. */
+#if defined(__GNUC__) || defined(__clang__)
+#define NT_INLINE static inline __attribute__((always_inline))
+#else
+#define NT_INLINE static inline
+#endif
 #define SP_FIELD_DISC(k, klen) ((unsigned)(unsigned char)(k)[0] | ((unsigned)(klen) << 8))
-static inline unsigned sp_field_disc(const char *k) {
+NT_INLINE unsigned sp_field_disc(const char *k) {
   return SP_FIELD_DISC(k, __builtin_strlen(k));
+}
+NT_INLINE int nt_key_eq(const char *a, const char *b) {
+  for (;; a++, b++) {
+    if (*a != *b) return 0;
+    if (*a == 0) return 1;
+  }
 }
 /* A call rename nt_node_swap_str or nt_node_restore_str made: the name it
    replaced and the one it set, or cut when either did not fit. */
@@ -43,7 +54,6 @@ typedef struct { char *key; unsigned disc; int ref; }          SpRefField;
 typedef struct { char *key; unsigned disc; int *ids; int n; }  SpArrField;
 
 typedef struct {
-  char *type;          /* node type string ("CallNode"), NULL if unset */
   char *content;       /* F content, NULL if none */
   SpStrField *s; int ns, cs;
   SpIntField *i; int ni, ci;
@@ -52,9 +62,14 @@ typedef struct {
      fields they were 3.2 of a node's 3.7 ints, each with its own copy of
      the key, a third of the table's bytes. posmask bit k: slot k is set */
   int pos[4]; unsigned char posmask;
+  /* packed Prism call flags and call-visibility flags (bits 0..5: boolean int
+     fields, cmask tracks which were set for nt_int default and nt_dump;
+     bits 6..7 mirror presence of "vis_enforce" and "send_blind" string fields).
+     kind is the node's NodeKind directly (0 = NK_NONE; names live statically
+     in sp_kind_names[], so no heap-allocated type string is stored). */
+  unsigned char cflags, cmask, kind, pm_flags;
   SpRefField *r; int nr, cr;
   SpArrField *a; int na, ca;
-  int kind;            /* cached NodeKind+1; 0 = not yet computed (see nt_kind) */
 } SpNode;
 
 /* Parse inputs for each closed autoload registration. The Compiler's copy
@@ -88,6 +103,12 @@ typedef struct {
      exactly the edits that can change which node carries which name. Caches
      keyed on node identity or name can revalidate against it. */
   unsigned version;
+  /* Bumped only when an existing node changes NodeKind, nodes are swapped,
+     or the table is truncated (not on pure appends or string edits). */
+  unsigned kind_retype_ver;
+  /* Bumped only when a local-variable write/target node is created, cloned,
+     retyped to/from, renamed, swapped, or truncated. */
+  unsigned lvw_ver;
   /* The parts of version that a local variable read appended by
      nt_new_local_read and a call renamed by nt_node_swap_str or
      nt_node_restore_str bumped (nt_stamp_holds). */
@@ -99,6 +120,7 @@ typedef struct {
      of being rebuilt (an_calls_named_first). */
   int low_mark;
   unsigned char low_touched;
+  unsigned char pm_flags_stale;   /* NT_PMF_STALE_* bits: invalidated when a retype occurs without nt->par */
   /* The count the load record's points were last placed over in full
      (elab_mark, set by nt_elab_watch), and whether since then a node below
      it was edited (elab_touched) or became the child of a node at or above
@@ -256,6 +278,8 @@ typedef enum {
 #undef X
   NK__COUNT
 } NodeKind;
+_Static_assert(NK__COUNT <= 255, "NodeKind fits in SpNode.kind (unsigned char)");
+extern const char *const sp_kind_names[];
 
 /* Work accounting for the scaling test (make scale-test): with SP_WORK_COUNT
    defined, every node access and kind-list step counts one unit, and the
@@ -277,19 +301,11 @@ typedef enum {
 unsigned long long nt_work_now(void);
 void nt_work_step(const char *name, unsigned long long since);
 
-/* Integer node-type, computed once per node and cached. NK_NONE if the node
-   has no type or an unrecognized one. */
-/* Slow path: resolve the type string to a kind and cache it in the node. */
-NodeKind nt_kind_resolve(const NodeTable *nt, int id);
-/* The kind is cached in the node as kind+1 after the first resolve, so the
-   steady-state cost must be a load and a compare -- an out-of-line call here
-   measured SLOWER than the inlined byte compare it replaced (the old
-   `sp_streq(nt_type(...), "CallNode")` usually differs on the first byte). */
+/* Integer node-type, stored directly on SpNode as unsigned char (NK_NONE = 0). */
 static inline NodeKind nt_kind(const NodeTable *nt, int id) {
   NT_WORK();
   if (id < 0 || id >= nt->count) return NK_NONE;
-  int k = nt->nodes[id].kind;
-  return k ? (NodeKind)(k - 1) : nt_kind_resolve(nt, id);
+  return (NodeKind)nt->nodes[id].kind;
 }
 /* Is `id` a jump: `break`, `next`, `redo`, `retry` or `return`? (One that
    ends a block's body leaves the block with no value of the body's own.) */
@@ -372,8 +388,26 @@ static inline int nt_kind_iter_next(NtKindIter *it) {
    past the end extends the table to it; a node's fields keep their arrival
    order, a second field of the same key is appended after the first (which
    the accessors answer), and a second type or content replaces the first. */
+/* Cached Prism node flags in SpNode.pm_flags (bit 7 = NT_PMF_VALID, bits 2..6
+   mirror Prism's own flags verbatim, verified by _Static_assert in
+   spinel_parse.c). Cleared automatically when the node or a relevant child is
+   mutated after parse. */
+#define NT_PMF_VALID            0x80u
+#define NT_PMF_ARGS_FORWARDING  0x04u  /* PM_ARGUMENTS_NODE_FLAGS_CONTAINS_FORWARDING */
+#define NT_PMF_ARGS_KEYWORDS    0x08u  /* PM_ARGUMENTS_NODE_FLAGS_CONTAINS_KEYWORDS */
+#define NT_PMF_ARGS_KWSPLAT     0x10u  /* PM_ARGUMENTS_NODE_FLAGS_CONTAINS_KEYWORD_SPLAT */
+#define NT_PMF_ARGS_SPLAT       0x20u  /* PM_ARGUMENTS_NODE_FLAGS_CONTAINS_SPLAT */
+#define NT_PMF_ARGS_MULTI_SPLAT 0x40u  /* PM_ARGUMENTS_NODE_FLAGS_CONTAINS_MULTIPLE_SPLATS */
+#define NT_PMF_ARR_SPLAT        0x04u  /* PM_ARRAY_NODE_FLAGS_CONTAINS_SPLAT */
+#define NT_PMF_KWH_SYMBOL_KEYS  0x04u  /* PM_KEYWORD_HASH_NODE_FLAGS_SYMBOL_KEYS */
+
+#define NT_PMF_STALE_ARGS       0x01u
+#define NT_PMF_STALE_ARR        0x02u
+#define NT_PMF_STALE_KWH        0x04u
+
 NodeTable *nt_new_table(void);
-void nt_put_type(NodeTable *nt, int id, const char *type);
+void nt_put_kind(NodeTable *nt, int id, NodeKind kind);
+void nt_put_pm_flags(NodeTable *nt, int id, unsigned flags);
 void nt_put_str(NodeTable *nt, int id, const char *key, const char *val, size_t len);  /* copied */
 void nt_put_int(NodeTable *nt, int id, const char *key, long long val);
 void nt_put_ref(NodeTable *nt, int id, const char *key, int child);
@@ -525,47 +559,89 @@ enum { SP_LIB_NONE, SP_LIB_LIB, SP_LIB_ROOT, SP_LIB_BUILTIN, SP_LIB_PACKAGE };
 void nt_put_file_tier(NodeTable *nt, int fid, int tier);
 int nt_file_tier(const NodeTable *nt, int fid);
 
-const char *nt_type(const NodeTable *nt, int id);          /* NULL if unset */
-static inline const char *nt_str(const NodeTable *nt, int id, const char *key) {
+/* Node type string ("CallNode"), or NULL if unset (NK_NONE). */
+static inline const char *nt_type(const NodeTable *nt, int id) {
+  NT_WORK();
+  if (id < 0 || id >= nt->count) return NULL;
+  unsigned char k = nt->nodes[id].kind;
+  return k ? sp_kind_names[k - 1] : NULL;
+}          /* NULL if unset */
+static inline const char *nt_str_d(const NodeTable *nt, int id, const char *key, unsigned d) {
   NT_WORK();
   if (id < 0 || id >= nt->count) return NULL;
   const SpNode *nd = &nt->nodes[id];
-  unsigned d = sp_field_disc(key);
   for (int j = 0; j < nd->ns; j++)
     if (nd->s[j].disc == d && sp_streq(nd->s[j].key, key)) return nd->s[j].val;
   return NULL;
 }
+NT_INLINE const char *nt_str(const NodeTable *nt, int id, const char *key) {
+  return nt_str_d(nt, id, key, sp_field_disc(key));
+}
 /* Overwrite an existing string field's value (no-op if the key is absent).
    Returns 1 if the field was found and updated. */
 int         nt_set_str(NodeTable *nt, int id, const char *key, const char *val);
-static inline size_t nt_str_len(const NodeTable *nt, int id, const char *key) {
+static inline size_t nt_str_len_d(const NodeTable *nt, int id, const char *key, unsigned d) {
   if (id < 0 || id >= nt->count) return 0;
   const SpNode *nd = &nt->nodes[id];
-  unsigned d = sp_field_disc(key);
   for (int j = 0; j < nd->ns; j++)
     if (nd->s[j].disc == d && sp_streq(nd->s[j].key, key)) return nd->s[j].val_len;
   return 0;
 }
+NT_INLINE size_t nt_str_len(const NodeTable *nt, int id, const char *key) {
+  return nt_str_len_d(nt, id, key, sp_field_disc(key));
+}
 static const char *const NT_POS_KEYS[4] = { "node_line", "node_file", "node_col", "node_bi" };
 /* The slot a position key is held in (SpNode.pos), -1 for any other key.
    With a literal key, as the callers pass, it folds to a constant. */
-static inline int nt_pos_slot(const char *key) {
-  if (sp_streq(key, "node_line")) return 0;
-  if (sp_streq(key, "node_file")) return 1;
-  if (sp_streq(key, "node_col")) return 2;
-  if (sp_streq(key, "node_bi")) return 3;
+NT_INLINE int nt_pos_slot(const char *key) {
+  if (nt_key_eq(key, "node_line")) return 0;
+  if (nt_key_eq(key, "node_file")) return 1;
+  if (nt_key_eq(key, "node_col")) return 2;
+  if (nt_key_eq(key, "node_bi")) return 3;
   return -1;
 }
-static inline long long nt_int(const NodeTable *nt, int id, const char *key, long long dflt) {
+#define NT_CF_IGNORE_VIS  (1u << 0)
+#define NT_CF_SAFE_NAV    (1u << 1)
+#define NT_CF_ATTR_WRITE  (1u << 2)
+#define NT_CF_VCALL       (1u << 3)
+#define NT_CF_DYN_ARM     (1u << 4)
+#define NT_CF_SELF_CALL   (1u << 5)
+#define NT_CF_VIS_ENFORCE (1u << 6)
+#define NT_CF_SEND_BLIND  (1u << 7)
+extern const char *const NT_CFLAG_KEYS[6];
+NT_INLINE int nt_cflag_slot(const char *key) {
+  if (nt_key_eq(key, "ignore_visibility")) return 0;
+  if (nt_key_eq(key, "safe_nav")) return 1;
+  if (nt_key_eq(key, "attr_write")) return 2;
+  if (nt_key_eq(key, "vcall")) return 3;
+  if (nt_key_eq(key, "dyn_arm")) return 4;
+  if (nt_key_eq(key, "self_call")) return 5;
+  return -1;
+}
+static inline long long nt_int_d(const NodeTable *nt, int id, const char *key, unsigned d, long long dflt) {
   NT_WORK();
   if (id < 0 || id >= nt->count) return dflt;
   const SpNode *nd = &nt->nodes[id];
-  int ps = nt_pos_slot(key);
-  if (ps >= 0) return (nd->posmask >> ps) & 1 ? nd->pos[ps] : dflt;
-  unsigned d = sp_field_disc(key);
   for (int j = 0; j < nd->ni; j++)
     if (nd->i[j].disc == d && sp_streq(nd->i[j].key, key)) return nd->i[j].val;
   return dflt;
+}
+NT_INLINE long long nt_int(const NodeTable *nt, int id, const char *key, long long dflt) {
+  int ps = nt_pos_slot(key);
+  if (ps >= 0) {
+    NT_WORK();
+    if (id < 0 || id >= nt->count) return dflt;
+    const SpNode *nd = &nt->nodes[id];
+    return (nd->posmask >> ps) & 1 ? nd->pos[ps] : dflt;
+  }
+  int cs = nt_cflag_slot(key);
+  if (cs >= 0) {
+    NT_WORK();
+    if (id < 0 || id >= nt->count) return dflt;
+    const SpNode *nd = &nt->nodes[id];
+    return (nd->cmask >> cs) & 1 ? (long long)((nd->cflags >> cs) & 1) : dflt;
+  }
+  return nt_int_d(nt, id, key, sp_field_disc(key), dflt);
 }
 /* PM_PARAMETER_FLAGS_REPEATED_PARAMETER (bit 2 of a parameter node's
    "flags"): the node repeats a name an earlier parameter of the same list
@@ -691,27 +767,31 @@ static inline int nt_any_builtin_call(const NodeTable *nt) {
 static inline void nt_clear_builtin_call(NodeTable *nt, int id) {
   nt_node_set_int(nt, id, "builtin_only", 0);
 }
-static inline int nt_ref(const NodeTable *nt, int id, const char *key) {
+static inline int nt_ref_d(const NodeTable *nt, int id, const char *key, unsigned d) {
   NT_WORK();
   if (id < 0 || id >= nt->count) return -1;
   const SpNode *nd = &nt->nodes[id];
-  unsigned d = sp_field_disc(key);
   for (int j = 0; j < nd->nr; j++)
     if (nd->r[j].disc == d && sp_streq(nd->r[j].key, key)) return nd->r[j].ref;
   return -1;
 }
-static inline const int *nt_arr(const NodeTable *nt, int id, const char *key, int *out_n) {
+NT_INLINE int nt_ref(const NodeTable *nt, int id, const char *key) {
+  return nt_ref_d(nt, id, key, sp_field_disc(key));
+}
+static inline const int *nt_arr_d(const NodeTable *nt, int id, const char *key, unsigned d, int *out_n) {
   NT_WORK();
   if (out_n) *out_n = 0;
   if (id < 0 || id >= nt->count) return NULL;
   const SpNode *nd = &nt->nodes[id];
-  unsigned d = sp_field_disc(key);
   for (int j = 0; j < nd->na; j++)
     if (nd->a[j].disc == d && sp_streq(nd->a[j].key, key)) {
       if (out_n) *out_n = nd->a[j].n;
       return nd->a[j].ids;
     }
   return NULL;
+}
+NT_INLINE const int *nt_arr(const NodeTable *nt, int id, const char *key, int *out_n) {
+  return nt_arr_d(nt, id, key, sp_field_disc(key), out_n);
 }
 /* Return the argument array of a CallNode / YieldNode / SuperNode `id`,
    setting *out_n to 0 and returning NULL when it has no ArgumentsNode. */
@@ -782,9 +862,54 @@ static inline int nt_argv_splat_count(const NodeTable *nt, const int *argv, int 
     if (nt_kind(nt, argv[i]) == NK_SplatNode) n++;
   return n;
 }
+/* Does an ArrayNode contain a SplatNode (`*a`)? Fast-path from Prism's
+   PM_ARRAY_NODE_FLAGS_CONTAINS_SPLAT cached in SpNode.pm_flags. */
+static inline int nt_array_has_splat(const NodeTable *nt, int arr) {
+  if (arr < 0 || arr >= nt->count) return 0;
+  const SpNode *nd = &nt->nodes[arr];
+  if (nd->kind == NK_ArrayNode && (nd->pm_flags & NT_PMF_VALID) && !(nt->pm_flags_stale & NT_PMF_STALE_ARR))
+    return (nd->pm_flags & NT_PMF_ARR_SPLAT) != 0;
+  int n = 0; const int *el = nt_arr(nt, arr, "elements", &n);
+  for (int i = 0; i < n; i++)
+    if (nt_kind(nt, el[i]) == NK_SplatNode) return 1;
+  return 0;
+}
+/* Is every element of KeywordHashNode `kwh` an AssocNode with a SymbolNode key
+   (no `**h` splat and no computed/string key)? Fast-path from Prism's
+   PM_KEYWORD_HASH_NODE_FLAGS_SYMBOL_KEYS cached in SpNode.pm_flags. */
+static inline int nt_kwh_symbol_keys(const NodeTable *nt, int kwh) {
+  if (kwh < 0 || kwh >= nt->count) return 1;
+  const SpNode *nd = &nt->nodes[kwh];
+  if (nd->kind == NK_KeywordHashNode &&
+      (nd->pm_flags & (NT_PMF_VALID | NT_PMF_KWH_SYMBOL_KEYS)) == (NT_PMF_VALID | NT_PMF_KWH_SYMBOL_KEYS) &&
+      !(nt->pm_flags_stale & NT_PMF_STALE_KWH))
+    return 1;
+  int n = 0; const int *el = nt_arr(nt, kwh, "elements", &n);
+  for (int i = 0; i < n; i++)
+    if (nt_kind(nt, el[i]) != NK_AssocNode || nt_kind(nt, nt_ref(nt, el[i], "key")) != NK_SymbolNode)
+      return 0;
+  return 1;
+}
+/* Query a Prism PM_ARGUMENTS_NODE_FLAGS_* bit on an ArgumentsNode id in O(1),
+   falling back to scanning `arguments` when the node was mutated or synthesized. */
+static inline int nt_args_has_splat(const NodeTable *nt, int args) {
+  if (args < 0 || args >= nt->count) return 0;
+  const SpNode *nd = &nt->nodes[args];
+  if (nd->kind == NK_ArgumentsNode && (nd->pm_flags & NT_PMF_VALID) && !(nt->pm_flags_stale & NT_PMF_STALE_ARGS))
+    return (nd->pm_flags & NT_PMF_ARGS_SPLAT) != 0;
+  int ac = 0; const int *av = nt_arr(nt, args, "arguments", &ac);
+  return nt_argv_has_splat(nt, av, ac);
+}
 /* A keyword hash of `**h` splats alone (`f(**h)`, `f(**a, **b)`), which
    passes nothing when they are all empty, where a `k: v` always passes. */
 static inline int nt_kwh_splats_only(const NodeTable *nt, int kwh) {
+  if (kwh >= 0 && kwh < nt->count) {
+    const SpNode *nd = &nt->nodes[kwh];
+    if (nd->kind == NK_KeywordHashNode &&
+        (nd->pm_flags & (NT_PMF_VALID | NT_PMF_KWH_SYMBOL_KEYS)) == (NT_PMF_VALID | NT_PMF_KWH_SYMBOL_KEYS) &&
+        !(nt->pm_flags_stale & NT_PMF_STALE_KWH))
+      return 0;
+  }
   int en = 0;
   const int *els = nt_kind(nt, kwh) == NK_KeywordHashNode ? nt_arr(nt, kwh, "elements", &en) : NULL;
   for (int e = 0; e < en; e++)
@@ -812,6 +937,13 @@ static inline int nt_argv_only_forwarding(const NodeTable *nt, const int *argv, 
 }
 /* Does a Hash or KeywordHash literal spread another hash (`**h`)? */
 static inline int nt_hash_has_splat(const NodeTable *nt, int hash) {
+  if (hash >= 0 && hash < nt->count) {
+    const SpNode *nd = &nt->nodes[hash];
+    if (nd->kind == NK_KeywordHashNode &&
+        (nd->pm_flags & (NT_PMF_VALID | NT_PMF_KWH_SYMBOL_KEYS)) == (NT_PMF_VALID | NT_PMF_KWH_SYMBOL_KEYS) &&
+        !(nt->pm_flags_stale & NT_PMF_STALE_KWH))
+      return 0;
+  }
   int n = 0; const int *el = hash >= 0 ? nt_arr(nt, hash, "elements", &n) : NULL;
   for (int e = 0; e < n; e++)
     if (nt_kind(nt, el[e]) == NK_AssocSplatNode) return 1;

@@ -34,11 +34,24 @@ static inline sp_bool sp_poly_is_empty_step(sp_RbVal v) {
   return v.tag == SP_TAG_NIL && v.cls_id == 1;
 }
 
+/* A Ruby item projected from several yielded values owns its Array.
+   A singleton yield forwards its value with its identity intact. */
+sp_RbVal sp_yield_array_item(sp_RbVal v);
+static inline sp_RbVal sp_yield_one(sp_RbVal v) {
+  if (SP_UNLIKELY(sp_poly_is_empty_step(v))) return sp_box_nil();
+  return SP_UNLIKELY(sp_poly_is_pack(v)) ? sp_yield_array_item(v) : v;
+}
+static inline sp_RbVal sp_enum_step_item(int pair, sp_RbVal v) {
+  if (pair == SP_PAIR_PACKED) return sp_yield_one(v);
+  return pair == SP_PAIR_EACH ? sp_yield_array_item(v) : v;
+}
+
 typedef struct {
   sp_PolyArray *items; sp_int cursor;   /* materialized mode (items != NULL) */
   void (*gen)(sp_Fiber *);                /* generator body (fiber mode, gen != NULL) */
   void *gen_cap;                          /* captures, passed via fiber user_data */
   sp_Fiber *fib;                          /* current generator fiber (lazy) */
+  sp_bool gen_finished;                   /* the external run returned normally */
   sp_bool peeked; sp_RbVal peek_val;     /* #peek lookahead cache */
   sp_RbVal size;                          /* #size for a generator: a value, a
                                              callable (Proc), or nil. Unused by
@@ -121,6 +134,27 @@ typedef enum {
   SP_ENUM_RUN_RETURN
 } sp_EnumRunStep;
 
+/* A source that can advance in the caller's fiber. The published Enumerator
+   holds its immutable capture. Every walk gets a fresh capture with a cursor. */
+typedef struct sp_EnumDirect {
+  struct sp_EnumDirect *(*fresh)(struct sp_EnumDirect *);
+  sp_EnumRunStep (*pull)(struct sp_EnumDirect *, sp_RbVal *);
+  sp_RbVal last;
+  sp_bool running;
+} sp_EnumDirect;
+
+void sp_enum_direct_generate(sp_Fiber *fiber);
+sp_Enumerator *sp_Enumerator_new_direct(sp_EnumDirect *capture, sp_RbVal size);
+sp_Enumerator *sp_enum_fresh_direct_run(sp_Enumerator *source);
+static inline sp_Enumerator *sp_enum_prepare_run(sp_Enumerator *source) {
+  if (source && source->gen == sp_enum_direct_generate) return sp_enum_fresh_direct_run(source);
+  return source;
+}
+static inline sp_Fiber *sp_enum_run_fiber(sp_Enumerator *source) {
+  if (source && source->gen == sp_enum_direct_generate) return NULL;
+  return sp_Enumerator_new_fiber(source);
+}
+
 sp_EnumRunStep sp_enum_run_resume(sp_Enumerator *source, sp_Fiber **fiber, sp_RbVal feed, sp_RbVal *out);
 
 /* Advance an independent run through a generator or a snapshot. The caller
@@ -138,6 +172,11 @@ static inline sp_EnumRunStep sp_enum_run_pull(sp_Enumerator *source, sp_Fiber **
   }
   *out = items->data[(*cursor)++];
   return SP_ENUM_RUN_YIELD;
+}
+
+/* Chain and Product implement Enumerable without external cursor methods. */
+static inline sp_bool sp_enum_has_external_cursor(const sp_Enumerator *e) {
+  return e && !e->is_chain && !e->is_product;
 }
 
 /* An Enumerator a String handle backs, or one built on it, or a walk copy of

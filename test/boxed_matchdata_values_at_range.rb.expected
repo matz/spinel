@@ -1,0 +1,6 @@
+["foo", "bar"]
+["bar", "baz"]
+["foobarbaz", "foo", "baz"]
+["foobarbaz", "foo"]
+["bar", "baz"]
+["foo", "bar", "baz", nil, nil]

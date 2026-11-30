@@ -1,0 +1,6 @@
+[NoMethodError, :foo, "undefined method 'foo' for an instance of A", [:changed]]
+[NoMethodError, "undefined method 'foo' for an instance of B"]
+[NoMethodError, "undefined method 'foo' for an instance of C"]
+[NameError, "undefined local variable or method 'bar' for an instance of Pr"]
+[NoMethodError, "undefined method 'baz' for an instance of Pr"]
+[NoMethodError, "undefined method 'foo' for an instance of Hs"]

@@ -64,3 +64,15 @@ w = Enumerator.new { |y| y.yield(1) }
 w.next
 w.feed(:z)
 begin; w.next; rescue StopIteration => ex; p ex.result; end   # :z (fed)
+
+# A feed queued before the first read survives until the first yield resumes.
+early = Enumerator.new { |y| got = y.yield(:start); y.yield(got) }
+early.feed(:reply)
+p early.next
+p early.next
+
+# Normal completion clears a feed even if the generator never yielded.
+no_values = Enumerator.new { |y| :done }
+no_values.feed(:unused)
+begin; no_values.next; rescue StopIteration => ex; p ex.result; end
+p no_values.feed(:fresh)

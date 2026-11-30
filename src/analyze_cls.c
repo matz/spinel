@@ -56,6 +56,7 @@ int class_has_exc_name(Compiler *c, int ci);   /* codegen.c */
 #define CF_UNIFIED_MAX 16   /* the unified walk's bound on a set (cf_pool) */
 #define CF_YARGS 8      /* yield positions a method's blocks are bound by */
 #define CF_ROUNDS 64
+#define CF_SUPER_CHAIN 64   /* the classes a super's chain holds where it is narrowed to them (cf_super_chain) */
 #define CF_WHY_CAP (-1)
 
 typedef struct { int cls; const char *name; int el; } CFEntry;
@@ -153,12 +154,14 @@ typedef struct CF {
   int **pdel, *npdel, *cpdel;           /* per element: the objects added since it was last sent on */
   int **ld, *nld, *cld, **st, *nst, *cst;   /* per element: the loads out of it, the stores into it */
   unsigned long long *oe_out, *oe_in;   /* per element: bit o, an edge to (out) or from (in) object o's contents was asked of cf_edge once (cf_obj_edge) */
+  unsigned long long *pts_mask;         /* per element: bit o (< 64) present in pts[x] */
   unsigned char *ptop, *esc;            /* may hold an untracked container; its objects escaped */
   unsigned char *smc;                   /* a summary object's contents element: past the cap it gives up */
   int *elobj;                           /* per element: the object it stands for, -1 */
   int *summ;                            /* per element: the object that stands for all it holds past the cap, -1 */
   int *obj_cont, nobj, cobj;            /* per object: its contents element */
   unsigned char *obj_str;               /* (directed) per object: a String, whose contents are bytes (cf_string_node) */
+  unsigned char *obj_gsum;              /* (directed) per object: already bidirectionally linked with gsum */
   int draining;
   int gsum;                             /* the one summary a summary's own contents join past the cap, -1 */
   long st_edges, st_pts, st_drain, st_rounds;
@@ -462,7 +465,7 @@ static void cf_grow_directed(CF *f) {
   CF_GROW(f->pdel); CF_GROW(f->npdel); CF_GROW(f->cpdel);
   CF_GROW(f->ld); CF_GROW(f->nld); CF_GROW(f->cld);
   CF_GROW(f->st); CF_GROW(f->nst); CF_GROW(f->cst);
-  CF_GROW(f->oe_out); CF_GROW(f->oe_in);
+  CF_GROW(f->oe_out); CF_GROW(f->oe_in); CF_GROW(f->pts_mask);
   CF_GROW(f->ptop); CF_GROW(f->esc); CF_GROW(f->elobj); CF_GROW(f->summ); CF_GROW(f->smc);
 #undef CF_GROW
   for (int i = f->dcap; i < ncap; i++) {
@@ -473,7 +476,7 @@ static void cf_grow_directed(CF *f) {
     f->pdel[i] = NULL; f->npdel[i] = 0; f->cpdel[i] = 0;
     f->ld[i] = NULL; f->nld[i] = 0; f->cld[i] = 0;
     f->st[i] = NULL; f->nst[i] = 0; f->cst[i] = 0;
-    f->oe_out[i] = 0; f->oe_in[i] = 0;
+    f->oe_out[i] = 0; f->oe_in[i] = 0; f->pts_mask[i] = 0;
     f->ptop[i] = 0; f->esc[i] = 0; f->elobj[i] = -1; f->summ[i] = -1; f->smc[i] = 0;
   }
   f->dcap = ncap;
@@ -487,25 +490,47 @@ static void cf_wl_push(CF *f, int x) {
   f->inwl[x] = 1; f->wl[f->nwl++] = x;
 }
 /* a key not seen before: 1 (an edge, a pts edge, a load or a store) */
+static inline unsigned cf_eh_hash(unsigned long long key, unsigned mask) {
+  key ^= key >> 33;
+  key *= 0xff51afd7ed558ccdULL;
+  return (unsigned)(key >> 33) & mask;
+}
 static int cf_mark(CF *f, unsigned long long key) {
   if (f->ehn * 2 >= f->ehcap) {
     int ncap = f->ehcap ? f->ehcap * 2 : 1 << 16;
     unsigned long long *nh = calloc((size_t)ncap, sizeof *nh);
     if (!nh) cf_oom();
+    unsigned nmask = (unsigned)(ncap - 1);
     for (int i = 0; i < f->ehcap; i++)
       if (f->eh[i]) {
-        unsigned h = (unsigned)((f->eh[i] * 0x9E3779B97F4A7C15ULL) >> 33) & (unsigned)(ncap - 1);
-        while (nh[h]) h = (h + 1) & (unsigned)(ncap - 1);
+        unsigned h = cf_eh_hash(f->eh[i], nmask);
+        while (nh[h]) h = (h + 1) & nmask;
         nh[h] = f->eh[i];
       }
     free(f->eh); f->eh = nh; f->ehcap = ncap;
   }
-  unsigned h = (unsigned)((key * 0x9E3779B97F4A7C15ULL) >> 33) & (unsigned)(f->ehcap - 1);
-  while (f->eh[h]) { if (f->eh[h] == key) return 0; h = (h + 1) & (unsigned)(f->ehcap - 1); }
+  unsigned mask = (unsigned)(f->ehcap - 1);
+  unsigned h = cf_eh_hash(key, mask);
+  while (f->eh[h]) { if (f->eh[h] == key) return 0; h = (h + 1) & mask; }
   f->eh[h] = key; f->ehn++;
   return 1;
 }
 #define CF_KEY(a, b, kind) ((((unsigned long long)(unsigned)(a) << 32) | (unsigned)(b)) + 1 + ((unsigned long long)(kind) << 62))
+/* Small-adjacency fast path: nodes with <= 8 outgoing edges/loads/stores check
+   their inline list in L1 cache and only spill to f->eh when crossing 8. */
+#define CF_SMALL_ADJ 8
+static inline int cf_mark_adj(CF *f, int a, int b, int kind, const int *list, int n) {
+  if (n < CF_SMALL_ADJ) {
+    for (int i = 0; i < n; i++) if (list[i] == b) return 0;
+    return 1;
+  }
+  if (n == CF_SMALL_ADJ) {
+    for (int i = 0; i < n; i++) if (list[i] == b) return 0;
+    for (int i = 0; i < n; i++) cf_mark(f, CF_KEY(a, list[i], kind));
+    return cf_mark(f, CF_KEY(a, b, kind));
+  }
+  return cf_mark(f, CF_KEY(a, b, kind));
+}
 static void cf_push_int(int **v, int *n, int *cap, int x) {
   if (*n == *cap) { *cap = *cap ? *cap * 2 : 4; if (!(*v = realloc(*v, sizeof(int) * (size_t)*cap))) cf_oom(); }
   (*v)[(*n)++] = x;
@@ -540,14 +565,21 @@ static void cf_obj_edge(CF *f, int x, int o, int out);
 #define CF_PTS_MAX 64
 static int cf_new_obj(CF *f);
 static void cf_pts_add(CF *f, int x, int o) {
-  if (x < 0 || o < 0 || cf_pts_has(f, x, o)) return;
+  if (x < 0 || o < 0) return;
+  if (o < 64 && (f->pts_mask[x] & (1ULL << o))) return;
   /* past the cap, x holds one object whose contents are those of all it
      was handed, joined both ways (Steensgaard over just those contents) */
   if (f->summ[x] >= 0) {
+    if (f->obj_gsum[o]) return;
+    f->obj_gsum[o] = 1;
     int ks = f->obj_cont[f->summ[x]], ko = f->obj_cont[o];
     cf_edge(f, ko, ks); cf_edge(f, ks, ko);
     return;
   }
+  int lo = 0, hi = f->npts[x];
+  const int *p = f->pts[x];
+  while (lo < hi) { int m = (lo + hi) >> 1; if (p[m] < o) lo = m + 1; else hi = m; }
+  if (lo < f->npts[x] && p[lo] == o) return;
   if (f->npts[x] >= f->pts_max) {
     /* a summary's own contents past the cap join the one global summary
        (no summary of summaries); its own past the cap give up */
@@ -556,15 +588,21 @@ static void cf_pts_add(CF *f, int x, int o) {
     int sm = f->gsum;
     f->summ[x] = sm;
     int ks = f->obj_cont[sm];
-    for (int i = 0; i < f->npts[x]; i++) { int ko = f->obj_cont[f->pts[x][i]]; cf_edge(f, ko, ks); cf_edge(f, ks, ko); }
-    { int ko = f->obj_cont[o]; cf_edge(f, ko, ks); cf_edge(f, ks, ko); }
+    for (int i = 0; i < f->npts[x]; i++) {
+      int oi = f->pts[x][i];
+      if (!f->obj_gsum[oi]) { f->obj_gsum[oi] = 1; int ko = f->obj_cont[oi]; cf_edge(f, ko, ks); cf_edge(f, ks, ko); }
+    }
+    if (!f->obj_gsum[o]) { f->obj_gsum[o] = 1; int ko = f->obj_cont[o]; cf_edge(f, ko, ks); cf_edge(f, ks, ko); }
     o = sm;     /* the summary is added like any object: it reaches on, loads and stores apply to it */
+    if (o < 64 && (f->pts_mask[x] & (1ULL << o))) return;
+    lo = 0; hi = f->npts[x]; p = f->pts[x];
+    while (lo < hi) { int m = (lo + hi) >> 1; if (p[m] < o) lo = m + 1; else hi = m; }
+    if (lo < f->npts[x] && p[lo] == o) return;
   }
-  { int lo = 0, hi = f->npts[x];
-    while (lo < hi) { int m = (lo + hi) / 2; if (f->pts[x][m] < o) lo = m + 1; else hi = m; }
-    cf_push_int(&f->pts[x], &f->npts[x], &f->cpts[x], o);
-    memmove(&f->pts[x][lo + 1], &f->pts[x][lo], sizeof(int) * (size_t)(f->npts[x] - 1 - lo));
-    f->pts[x][lo] = o; }
+  cf_push_int(&f->pts[x], &f->npts[x], &f->cpts[x], o);
+  memmove(&f->pts[x][lo + 1], &f->pts[x][lo], sizeof(int) * (size_t)(f->npts[x] - 1 - lo));
+  f->pts[x][lo] = o;
+  if (o < 64) f->pts_mask[x] |= 1ULL << o;
   f->st_pts++;
   f->changed = 1;
   int k = f->obj_cont[o];
@@ -589,10 +627,12 @@ static int cf_new_obj(CF *f) {
     f->cobj = f->cobj ? f->cobj * 2 : 1024;
     if (!(f->obj_cont = realloc(f->obj_cont, sizeof(int) * (size_t)f->cobj))) cf_oom();
     if (!(f->obj_str = realloc(f->obj_str, (size_t)f->cobj))) cf_oom();
+    if (!(f->obj_gsum = realloc(f->obj_gsum, (size_t)f->cobj))) cf_oom();
   }
   int o = f->nobj++;
   f->obj_cont[o] = k;
   f->obj_str[o] = 0;
+  f->obj_gsum[o] = 0;
   return o;
 }
 /* Is node x a String: a literal, an interpolation, or a builtin's answer
@@ -727,7 +767,7 @@ static void cf_kick(CF *f, int src) {
 /* an edge src -> dst, once */
 static void cf_edge(CF *f, int src, int dst) {
   if (src < 0 || dst < 0 || src == dst) return;
-  if (!cf_mark(f, CF_KEY(src, dst, 0))) return;
+  if (!cf_mark_adj(f, src, dst, 0, f->succ[src], f->nsucc[src])) return;
   cf_push_int(&f->succ[src], &f->nsucc[src], &f->csucc[src], dst);
   f->st_edges++;
   f->changed = 1;
@@ -848,7 +888,7 @@ static void cf_flow_at(CF *f, int src, int dst, int line) {
 static void cf_store_at(CF *f, int c, int e, int line) {
   if (f->directed) {
     (void)line; if (c < 0 || e < 0) return;
-    if (!cf_mark(f, CF_KEY(c, e, 2))) return;
+    if (!cf_mark_adj(f, c, e, 2, f->st[c], f->nst[c])) return;
     cf_push_int(&f->st[c], &f->nst[c], &f->cst[c], e);
     f->changed = 1;
     for (int i = 0; i < f->npts[c]; i++) if (!f->obj_str[f->pts[c][i]]) cf_obj_edge(f, e, f->pts[c][i], 1);
@@ -863,7 +903,7 @@ static void cf_store_at(CF *f, int c, int e, int line) {
 static void cf_load_at(CF *f, int c, int v, int line) {
   if (f->directed) {
     (void)line; if (c < 0 || v < 0) return;
-    if (!cf_mark(f, CF_KEY(c, v, 3))) return;
+    if (!cf_mark_adj(f, c, v, 3, f->ld[c], f->nld[c])) return;
     cf_push_int(&f->ld[c], &f->nld[c], &f->cld[c], v);
     f->changed = 1;
     for (int i = 0; i < f->npts[c]; i++) {
@@ -1179,6 +1219,28 @@ static CFByName *cf_byname(CF *f, const char *name) {
   return e;
 }
 
+/* A super in an instance method of class k reaches the methods of its name on k's chain: its classes into ch (cap
+   long), their count; 0 where the super keeps every method of the name: a class the tables do not chain (a module, an
+   object's singleton class, an anonymous class on the way), or a chain longer than cap */
+static int cf_super_chain(CF *f, int k, int *ch, int cap) {
+  Compiler *c = f->c;
+  if (k < 0 || k >= c->nclasses || f->mod[k] || c->classes[k].is_singleton_of) return 0;
+  int n = 0;
+  for (int a = k; a >= 0 && a < c->nclasses; a = c->classes[a].parent) {
+    if (n == cap || comp_class_anonymous(c, a)) return 0;
+    ch[n++] = a;
+  }
+  return n;
+}
+/* ...may that super reach method t: one of a class on the chain (ch, n long), or of what the tables may hold off it
+   (a module's own, a builtin class's reopening, a top-level def) */
+static int cf_super_reaches(CF *f, int t, const int *ch, int n) {
+  Compiler *c = f->c;
+  int k = c->scopes[t].class_id;
+  if (k < 0 || k >= c->nclasses || c->classes[k].is_builtin_const || f->mod[k]) return 1;
+  for (int i = 0; i < n; i++) if (ch[i] == k) return 1;
+  return 0;
+}
 static int cf_is_dyn(CF *f, const char *name) {
   if (f->dyn_all || f->ndsend) return 1;
   for (int i = 0; i < f->ndyn; i++) if (sp_streq(f->dyn[i], name)) return 1;
@@ -1289,10 +1351,10 @@ static int cf_kernel_conversion(const char *nm) {
 static int cf_class_test_arg(CF *f, int v) {
   const NodeTable *nt = f->nt;
   int p = f->par[v];
-  if (p >= 0 && nt_type(nt, p) && sp_streq(nt_type(nt, p), "ArgumentsNode")) p = f->par[p];
+  if (p >= 0 && nt_kind(nt, p) == NK_ArgumentsNode) p = f->par[p];
   if (p < 0) return 0;
   NodeKind pk = nt_kind(nt, p);
-  if (pk == NK_RescueNode || (nt_type(nt, p) && sp_streq(nt_type(nt, p), "WhenNode"))) return 1;
+  if (pk == NK_RescueNode || pk == NK_WhenNode) return 1;
   if (pk != NK_CallNode) return 0;
   const char *cn = nt_str(nt, p, "name");
   if (!cn) return 0;
@@ -4739,8 +4801,10 @@ static void cf_node(CF *f, int v) {
     if (!s->name) { cf_all(f, v); return; }
     int blk = nt_ref(nt, v, "block");
     if (s->is_cmethod && sp_streq(s->name, "new") && s->class_id >= 0) cf_add_set(f, v, f->desc[s->class_id]);
-    /* the ancestors' methods of the name: by name, which is a superset */
+    /* the ancestors' methods of the name: by name, which is a superset, narrowed to the chain of a class's own
+       method (cf_super_chain): n classes' supers of a name, a guarded mixin's arms, bound n * n methods */
     CFByName *b = cf_byname(f, s->name);
+    int ch[CF_SUPER_CHAIN], nch = s->is_cmethod ? 0 : cf_super_chain(f, s->class_id, ch, CF_SUPER_CHAIN);
     int argv2[256], argc2 = 0;
     if (k == NK_SuperNode) {
       int a = nt_ref(nt, v, "arguments"), an = 0;
@@ -4749,11 +4813,9 @@ static void cf_node(CF *f, int v) {
     }
     const int *mis = s->is_cmethod ? b->cmi : b->mi;
     int nmis = s->is_cmethod ? b->ncm : b->n;
-    int others = 0;
     for (int i = 0; i < nmis; i++) {
       int t = mis[i];
-      if (t == mi) continue;
-      others++;
+      if (t == mi || (nch && !cf_super_reaches(f, t, ch, nch))) continue;
       cf_flow(f, f->ret_el[t], v);
       if (k == NK_SuperNode) cf_bind_args(f, t, argv2, argc2);
       else {
@@ -5858,8 +5920,8 @@ static void cf_solve(Compiler *c, int directed, int dump_facts) {
     free(f.sent); free(f.sentp);
     free(f.pdel); free(f.npdel); free(f.cpdel);
     free(f.psucc); free(f.npsucc); free(f.cpsucc); free(f.pts); free(f.npts); free(f.cpts);
-    free(f.ld); free(f.nld); free(f.cld); free(f.st); free(f.nst); free(f.cst); free(f.oe_out); free(f.oe_in);
-    free(f.ptop); free(f.esc); free(f.elobj); free(f.summ); free(f.smc); free(f.obj_cont); free(f.obj_str); free(f.fs);
+    free(f.ld); free(f.nld); free(f.cld); free(f.st); free(f.nst); free(f.cst); free(f.oe_out); free(f.oe_in); free(f.pts_mask);
+    free(f.ptop); free(f.esc); free(f.elobj); free(f.summ); free(f.smc); free(f.obj_cont); free(f.obj_str); free(f.obj_gsum); free(f.fs);
   }
   free(f.exc_kw); free(f.xself);
   mtab_leave(c);
@@ -6085,7 +6147,7 @@ int cls_fact_may_hold_builtin(Compiler *c, int node, int core) {
   /* a member that is a builtin class the program reopens stands for that class and its builtin subclasses
      (an exception or IO it makes or rescues), and is below any class that class is below */
   for (int k = cls_set_next(s, -1); k >= 0 && k < c->nclasses; k = cls_set_next(s, k)) {
-    int rk = builtin_core_class_slot(c->classes[k].name);
+    int rk = c->classes[k].core_slot;
     if (rk >= 0 && (core < 0 || core >= CORE_N || builtin_core_is_a(core, rk) || builtin_core_is_a(rk, core))) return 1;
   }
   if (core < 0 || core >= CORE_N) return 0;

@@ -2297,10 +2297,27 @@ static int cls_value_known_arm(Compiler *c, int id, int k, unsigned unsettled, i
   free(nb.p); free(pre);
   return t != NULL;
 }
+/* The NotImplementedError of a class-value arm whose list the plan does not
+   tell for class k (PolyArm.untold), in a slot of type ret, into out, with
+   the compile-time warning of the call (warn_unrouted_call) */
+static void cls_value_untold_arm(Compiler *c, int id, int k, TyKind ret, Buf *out) {
+  const char *cn = class_ruby_name(c, k), *nm = nt_str(c->nt, id, "name");
+  char what[200], msg[400];
+  snprintf(what, sizeof what, "%s of a class held in a value, whose methods a mixin that may not have run changes,", nm);
+  warn_unrouted_call(c, id, what);
+  snprintf(msg, sizeof msg, "spinel: %s of %s held in a value, whose methods a mixin that may not have run changes, "
+           "is not supported", nm, cn ? cn : c->classes[k].name);
+  if (ret != TY_POLY) buf_puts(out, "(");
+  buf_puts(out, "sp_raise_unrouted(\"NotImplementedError\", \"");
+  emit_c_escaped(out, msg);
+  buf_puts(out, "\")");
+  if (ret != TY_POLY) buf_printf(out, ", %s)", default_value_from_compiler(c, ret));
+}
 /* The kept class-value arms of plan p, each `test ? answer : ` into b, the
    receiver held in _t<tv> (with tagged, the test asks its tag first), the
    answers in a slot of type ret; each observed into --plan-check frame
-   `frame` (-1: none). Their count. */
+   `frame` (-1: none). An arm the emission drops whose list the plan does not
+   tell raises NotImplementedError for its class. Their count. */
 static int cls_value_known_arms(Compiler *c, int id, const PolyPlan *p, int tv, TyKind ret, int tagged, int frame, Buf *b) {
   int kept = 0;
   for (int i = 0; i < p->n; i++) {
@@ -2309,6 +2326,7 @@ static int cls_value_known_arms(Compiler *c, int id, const PolyPlan *p, int tv, 
     if (k < 0) continue;
     Buf ab; memset(&ab, 0, sizeof ab);
     int ok = cls_value_known_arm(c, id, k, a->unsettled, tv, ret, &ab);
+    if (!ok && a->untold) { free(ab.p); memset(&ab, 0, sizeof ab); cls_value_untold_arm(c, id, k, ret, &ab); ok = 1; }
     if (ok) {
       if (tagged) buf_printf(b, "_t%d.tag == SP_TAG_CLASS && ", tv);
       emit_cls_value_test(c, k, tv, b);
@@ -2685,24 +2703,115 @@ static const struct { const char *cls; const char *m; } sp_builtin_names_tbl[] =
 #undef BAM
 #undef BAS
 #undef BAC
+/* O(1) hash tables over sp_builtin_names_tbl and sp_builtin_arity_tbl,
+   built once on first lookup. */
+static int *bi_names_ht = NULL;
+static unsigned bi_names_mask = 0;
+static const char **bi_mname_ht = NULL;
+static unsigned bi_mname_mask = 0;
+static const char **bi_below_ht = NULL;
+static unsigned bi_below_mask = 0;
+static int bi_names_ready = 0;
+
+static void bi_names_init(void) {
+  if (bi_names_ready) return;
+  size_t n = 0;
+  while (sp_builtin_names_tbl[n].cls) n++;
+  size_t cap = 16; while (cap < n * 4) cap <<= 1;
+  bi_names_ht = sp_xmalloc(cap * sizeof(int));
+  bi_mname_ht = sp_xcalloc(cap, sizeof(const char *));
+  bi_below_ht = sp_xcalloc(cap, sizeof(const char *));
+  memset(bi_names_ht, -1, cap * sizeof(int));
+  bi_names_mask = bi_mname_mask = bi_below_mask = (unsigned)(cap - 1);
+  for (size_t i = 0; i < n; i++) {
+    const char *k = sp_builtin_names_tbl[i].cls, *m = sp_builtin_names_tbl[i].m;
+    unsigned h = (sp_strhash(k) ^ (sp_strhash(m) * 2654435761u)) & bi_names_mask;
+    while (bi_names_ht[h] >= 0) {
+      int j = bi_names_ht[h];
+      if (sp_streq(sp_builtin_names_tbl[j].cls, k) && sp_streq(sp_builtin_names_tbl[j].m, m)) break;
+      h = (h + 1) & bi_names_mask;
+    }
+    if (bi_names_ht[h] < 0) bi_names_ht[h] = (int)i;
+    unsigned mh = sp_strhash(m) & bi_mname_mask;
+    while (bi_mname_ht[mh] && !sp_streq(bi_mname_ht[mh], m)) mh = (mh + 1) & bi_mname_mask;
+    if (!bi_mname_ht[mh]) bi_mname_ht[mh] = m;
+    if (!sp_streq(k, "Object") && !sp_streq(k, "Kernel") && !sp_streq(k, "BasicObject")) {
+      unsigned bh = sp_strhash(m) & bi_below_mask;
+      while (bi_below_ht[bh] && !sp_streq(bi_below_ht[bh], m)) bh = (bh + 1) & bi_below_mask;
+      if (!bi_below_ht[bh]) bi_below_ht[bh] = m;
+    }
+  }
+  bi_names_ready = 1;
+}
+
+static int *bi_arity_ht = NULL;
+static unsigned bi_arity_mask = 0;
+static const char **bi_amname_ht = NULL;
+static unsigned bi_amname_mask = 0;
+static const char **bi_afixed_ht = NULL;
+static unsigned bi_afixed_mask = 0;
+static int bi_arity_ready = 0;
+
+static void bi_arity_init(void) {
+  if (bi_arity_ready) return;
+  size_t n = 0;
+  while (sp_builtin_arity_tbl[n].cls) n++;
+  size_t cap = 16; while (cap < n * 4) cap <<= 1;
+  bi_arity_ht = sp_xmalloc(cap * sizeof(int));
+  bi_amname_ht = sp_xcalloc(cap, sizeof(const char *));
+  bi_afixed_ht = sp_xcalloc(cap, sizeof(const char *));
+  memset(bi_arity_ht, -1, cap * sizeof(int));
+  bi_arity_mask = bi_amname_mask = bi_afixed_mask = (unsigned)(cap - 1);
+  for (size_t i = 0; i < n; i++) {
+    const char *k = sp_builtin_arity_tbl[i].cls, *m = sp_builtin_arity_tbl[i].m;
+    if (!m) continue;
+    unsigned h = (sp_strhash(k) ^ (sp_strhash(m) * 2654435761u)) & bi_arity_mask;
+    while (bi_arity_ht[h] >= 0) {
+      int j = bi_arity_ht[h];
+      if (sp_streq(sp_builtin_arity_tbl[j].cls, k) && sp_streq(sp_builtin_arity_tbl[j].m, m)) break;
+      h = (h + 1) & bi_arity_mask;
+    }
+    if (bi_arity_ht[h] < 0) bi_arity_ht[h] = (int)i;
+    unsigned mh = sp_strhash(m) & bi_amname_mask;
+    while (bi_amname_ht[mh] && !sp_streq(bi_amname_ht[mh], m)) mh = (mh + 1) & bi_amname_mask;
+    if (!bi_amname_ht[mh]) bi_amname_ht[mh] = m;
+    if (sp_builtin_arity_tbl[i].a >= 0) {
+      unsigned fh = sp_strhash(m) & bi_afixed_mask;
+      while (bi_afixed_ht[fh] && !sp_streq(bi_afixed_ht[fh], m)) fh = (fh + 1) & bi_afixed_mask;
+      if (!bi_afixed_ht[fh]) bi_afixed_ht[fh] = m;
+    }
+  }
+  bi_arity_ready = 1;
+}
+
 int builtin_instance_method_known(const char *cls, const char *m) {
-  for (int i = 0; sp_builtin_names_tbl[i].cls; i++)
+  if (!cls || !m) return 0;
+  if (!bi_names_ready) bi_names_init();
+  unsigned h = (sp_strhash(cls) ^ (sp_strhash(m) * 2654435761u)) & bi_names_mask;
+  for (int i; (i = bi_names_ht[h]) >= 0; h = (h + 1) & bi_names_mask)
     if (sp_streq(sp_builtin_names_tbl[i].cls, cls) && sp_streq(sp_builtin_names_tbl[i].m, m)) return 1;
   return 0;
 }
 /* Does any builtin class have an instance method of this name? */
 int builtin_instance_name_known(const char *m) {
-  for (int i = 0; sp_builtin_names_tbl[i].cls; i++)
-    if (sp_streq(sp_builtin_names_tbl[i].m, m)) return 1;
+  if (!m) return 0;
+  if (!bi_names_ready) bi_names_init();
+  unsigned mh = sp_strhash(m) & bi_mname_mask;
+  while (bi_mname_ht[mh]) {
+    if (sp_streq(bi_mname_ht[mh], m)) return 1;
+    mh = (mh + 1) & bi_mname_mask;
+  }
   return 0;
 }
 /* does a builtin class below Object (Integer, String, Array, ...) answer m?
    A lookup reaches its method before a top-level def, which is Object's */
 int builtin_name_below_object(const char *m) {
-  for (int i = 0; m && sp_builtin_names_tbl[i].cls; i++) {
-    const char *k = sp_builtin_names_tbl[i].cls;
-    if (sp_streq(sp_builtin_names_tbl[i].m, m) && !sp_streq(k, "Object") && !sp_streq(k, "Kernel") &&
-        !sp_streq(k, "BasicObject")) return 1;
+  if (!m) return 0;
+  if (!bi_names_ready) bi_names_init();
+  unsigned bh = sp_strhash(m) & bi_below_mask;
+  while (bi_below_ht[bh]) {
+    if (sp_streq(bi_below_ht[bh], m)) return 1;
+    bh = (bh + 1) & bi_below_mask;
   }
   return 0;
 }
@@ -2710,8 +2819,16 @@ int builtin_name_below_object(const char *m) {
    builtin table knows (cls, m), and whether m is universal Object surface. */
 int builtin_method_known(const char *cls, const char *m);
 int builtin_method_arity(const char *cls, const char *m, int *out) {
-  for (int i = 0; sp_builtin_arity_tbl[i].cls; i++)
-    if (sp_streq(sp_builtin_arity_tbl[i].cls, cls) && (!m || sp_streq(sp_builtin_arity_tbl[i].m, m)))
+  if (!cls) return 0;
+  if (!m) {
+    for (int i = 0; sp_builtin_arity_tbl[i].cls; i++)
+      if (sp_streq(sp_builtin_arity_tbl[i].cls, cls)) { *out = sp_builtin_arity_tbl[i].a; return 1; }
+    return 0;
+  }
+  if (!bi_arity_ready) bi_arity_init();
+  unsigned h = (sp_strhash(cls) ^ (sp_strhash(m) * 2654435761u)) & bi_arity_mask;
+  for (int i; (i = bi_arity_ht[h]) >= 0; h = (h + 1) & bi_arity_mask)
+    if (sp_streq(sp_builtin_arity_tbl[i].cls, cls) && sp_streq(sp_builtin_arity_tbl[i].m, m))
       { *out = sp_builtin_arity_tbl[i].a; return 1; }
   return 0;
 }
@@ -2721,14 +2838,24 @@ int builtin_method_known(const char *cls, const char *m) {
 }
 /* Does any builtin class have a method `m`? */
 int builtin_method_known_any(const char *m) {
-  for (int i = 0; m && sp_builtin_arity_tbl[i].cls; i++)
-    if (sp_builtin_arity_tbl[i].m && sp_streq(sp_builtin_arity_tbl[i].m, m)) return 1;
+  if (!m) return 0;
+  if (!bi_arity_ready) bi_arity_init();
+  unsigned mh = sp_strhash(m) & bi_amname_mask;
+  while (bi_amname_ht[mh]) {
+    if (sp_streq(bi_amname_ht[mh], m)) return 1;
+    mh = (mh + 1) & bi_amname_mask;
+  }
   return 0;
 }
 /* ...of a fixed Method#arity? */
 int builtin_method_fixed_any(const char *m) {
-  for (int i = 0; m && sp_builtin_arity_tbl[i].cls; i++)
-    if (sp_streq(sp_builtin_arity_tbl[i].m, m) && sp_builtin_arity_tbl[i].a >= 0) return 1;
+  if (!m) return 0;
+  if (!bi_arity_ready) bi_arity_init();
+  unsigned fh = sp_strhash(m) & bi_afixed_mask;
+  while (bi_afixed_ht[fh]) {
+    if (sp_streq(bi_afixed_ht[fh], m)) return 1;
+    fh = (fh + 1) & bi_afixed_mask;
+  }
   return 0;
 }
 /* Arity of a user method target scope (same rule as the Method#arity emit for
@@ -2744,6 +2871,8 @@ int method_scope_arity(Compiler *c, int target, int *out) {
     const char *owner = nt_str(nt, dn, "bam_owner"), *name = nt_str(nt, dn, "bam_sym");
     if (owner && name && builtin_method_arity(owner, name, out)) return 1;
   }
+  /* (an entry whose else arm runs Kernel's text, whose Method there is Kernel's, cplan_arm_text_else: none) */
+  if (cplan_arm_text_else(c, target)) { *out = 0; return 1; }
   /* A receiverless Kernel wrapper (`method(:String)`) has no receiver class to
      key on, but its one declared parameter IS a real argument, so the wrapper
      shape under-reports the builtin's arity. Read the builtin's real arity off
@@ -4483,13 +4612,27 @@ int emit_srange_hop_row(Compiler *c, int id, int r, const char *name, Buf *b) {
   return emit_builtin_op(c, id, r, TY_STR_RANGE, name, b);
 }
 
-/* Bind the boxed element using the block's usual argument distribution. */
-static void emit_boxed_item_binds(Compiler *c, int block, const char *value, int indent) {
-  char yielded[256];
-  snprintf(yielded, sizeof yielded, "sp_yielded_args(0, %s)", value);
+/* The projected item may still represent several arguments to the stage. */
+static void emit_lazy_item_binds(Compiler *c, int block, const char *value, const char *pair, int indent) {
+  char yielded[96];
+  snprintf(yielded, sizeof yielded, "sp_yielded_args(%s, %s)", pair, value);
   if (emit_boxed_step_binds(c, block, yielded, g_pre, indent, 0)) return;
-  if (emit_iter_autosplat(c, block, TY_POLY_ARRAY, value, indent)) return;
   const char *name = block_param_name(c, block, 0);
+  int np = 0;
+  while (block_param_name(c, block, np)) np++;
+  if (np > 1 || (name && block_rest_marker(c, block))) {
+    int t = ++g_tmp;
+    emit_indent(g_pre, indent);
+    buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", t, value, t);
+    if (*pair != '0') {
+      /* An earlier predicate can shrink a spread Array to one argument. */
+      emit_indent(g_pre, indent);
+      buf_printf(g_pre, "if (%s && sp_poly_length(_t%d) == 1) _t%d = sp_yielded_first(%s, _t%d);\n",
+                 pair, t, t, pair, t);
+    }
+    emit_autosplat_params(c, block, np, t, indent);
+    return;
+  }
   Scope *scope = comp_scope_of(c, block);
   LocalVar *local = scope && name ? scope_local(scope, name) : NULL;
   if (!local) return;
@@ -4497,7 +4640,13 @@ static void emit_boxed_item_binds(Compiler *c, int block, const char *value, int
   TyKind type = slot.handle ? TY_STRBUF : slot.as_ty;
   emit_indent(g_pre, indent);
   buf_printf(g_pre, "lv_%s = ", rename_local(name));
+  char first[96];
+  if (*pair != '0') {
+    snprintf(first, sizeof first, "sp_yielded_first(%s, %s)", pair, value);
+    value = first;
+  }
   if (type == TY_UNKNOWN || type == TY_POLY) buf_puts(g_pre, value);
+  else if (slot_is_oint(local)) emit_unbox_nilable_text(c, type, value, g_pre);
   else emit_unbox_text(c, type, value, g_pre);
   buf_puts(g_pre, ";\n");
 }
@@ -4778,25 +4927,42 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
   if (src_is_range) { if (src_range_literal) emit_int_expr(c, left_n, &lo_b); else buf_printf(&lo_b, "_t%d.first", trange); }
   char cbuf[64]; cbuf[0] = 0;
   if (has_count) snprintf(cbuf, sizeof cbuf, " && sp_PolyArray_length(_t%d) < _t%d", tres, tn);
+  /* The last accepted item still passes through downstream stages and
+     the tail flush. Only the next read depends on all take limits. */
+  Buf source_limit = {0};
+  buf_puts(&source_limit, cbuf);
+  for (int oi = 0; oi < nops; oi++)
+    if (ops[oi].kind == OP_TAKE)
+      buf_printf(&source_limit, " && _t%d < _t%d", ops[oi].cnt, ops[oi].lim);
+  const char *limit = source_limit.p ? source_limit.p : "";
+  int tenum = 0;
   if (src_is_range) {
     emit_indent(g_pre, g_indent);
     if (endless)
-      buf_printf(g_pre, "for (sp_int _t%d = %s; 1%s; _t%d++) {\n", tloop, lo_b.p ? lo_b.p : "0", cbuf, tloop);
+      buf_printf(g_pre, "for (sp_int _t%d = %s; 1%s; _t%d++) {\n", tloop, lo_b.p ? lo_b.p : "0", limit, tloop);
     else if (src_range_literal)
       buf_printf(g_pre, "for (sp_int _t%d = %s; _t%d %s _t%d%s; _t%d++) {\n",
-                 tloop, lo_b.p ? lo_b.p : "0", tloop, excl ? "<" : "<=", thi, cbuf, tloop);
+                 tloop, lo_b.p ? lo_b.p : "0", tloop, excl ? "<" : "<=", thi, limit, tloop);
     else
       buf_printf(g_pre, "for (sp_int _t%d = %s; _t%d <= _t%d - _t%d.excl%s; _t%d++) {\n",
-                 tloop, lo_b.p ? lo_b.p : "0", tloop, thi, trange, cbuf, tloop);
+                 tloop, lo_b.p ? lo_b.p : "0", tloop, thi, trange, limit, tloop);
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "sp_RbVal _t%d = sp_box_int(_t%d);\n", tv, tloop);
+    buf_printf(g_pre, "sp_RbVal _t%d = sp_box_int(_t%d);", tv, tloop);
+    for (int oi = 0; oi < nops; oi++) {
+      int kind = ops[oi].kind;
+      if (kind == OP_MAP || kind == OP_FILTERMAP || kind == OP_WITHINDEX || kind == OP_EACHCONS) {
+        buf_printf(g_pre, " SP_GC_ROOT_RBVAL(_t%d);", tv);
+        break;
+      }
+    }
+    buf_puts(g_pre, "\n");
   }
   else if (src_is_intarr) {
     /* a nil element of a nil-carrying Integer array streams as nil, read
        with its nil bit (oget) */
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_IntArray_length(_t%d)%s; _t%d++) {\n",
-               tloop, tloop, tsrc, cbuf, tloop);
+               tloop, tloop, tsrc, limit, tloop);
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "sp_RbVal _t%d = sp_box_oint(sp_IntArray_oget(_t%d, _t%d)); SP_GC_ROOT_RBVAL(_t%d);\n",
                tv, tsrc, tloop, tv);
@@ -4804,7 +4970,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
   else if (src_is_arr) {
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d->len%s; _t%d++) {\n",
-               tloop, tloop, tsrc, cbuf, tloop);
+               tloop, tloop, tsrc, limit, tloop);
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "sp_RbVal _t%d = _t%d->data[_t%d]; SP_GC_ROOT_RBVAL(_t%d);\n", tv, tsrc, tloop, tv);
   }
@@ -4813,6 +4979,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
        via its fiber, a materialized enumerator via a local cursor -- so an
        infinite generator streams through first(n) without materializing. */
     int te = ++g_tmp, tf = ++g_tmp, tidx = ++g_tmp;
+    tenum = te;
     Buf sb = expr_buf(c, lazy_src);
     emit_indent(g_pre, g_indent);
     if (src_is_srange)
@@ -4833,15 +5000,13 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
       buf_printf(g_pre, "_t%d = sp_enum_walk(_t%d); sp_bool _t%d = _t%d ? _t%d->str_bytewise : 0;\n", te, te, tbw, te, te);
     }
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_Fiber *_t%d = sp_Enumerator_new_fiber(_t%d); SP_GC_ROOT(_t%d);\n", tf, te, tf);
+    buf_printf(g_pre, "_t%d = sp_enum_prepare_run(_t%d); sp_Fiber *_t%d = sp_enum_run_fiber(_t%d); SP_GC_ROOT(_t%d);\n",
+               te, te, tf, te, tf);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_int _t%d = 0;\n", tidx);
     emit_indent(g_pre, g_indent);
-    buf_puts(g_pre, "for (;;) {\n");
-    if (has_count) {
-      emit_indent(g_pre, g_indent + 1);
-      buf_printf(g_pre, "if (sp_PolyArray_length(_t%d) >= _t%d) break;\n", tres, tn);
-    }
+    if (*limit) buf_printf(g_pre, "for (; 1%s;) {\n", limit);
+    else buf_puts(g_pre, "for (;;) {\n");
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "sp_RbVal _t%d;\n", tv);
     emit_indent(g_pre, g_indent + 1);
@@ -4857,17 +5022,30 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", tv);
   }
+  free(source_limit.p);
   free(lo_b.p);
 
   char vbuf[24]; snprintf(vbuf, sizeof vbuf, "_t%d", tv);
+  char source_pair[24];
+  const char *pair = "0";
+  if (tenum) {
+    snprintf(source_pair, sizeof source_pair, "_t%d", ++g_tmp);
+    pair = source_pair;
+    /* Predicates and the terminal use the same projected Array. Keep
+       spread separately so a later bind observes any changes to it. A
+       zero-value yield projects to nil and binds as one argument here. */
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "int %s = sp_yielded_packed(_t%d->yields_pair, %s) && "
+                      "!sp_poly_is_empty_step(%s) ? SP_PAIR_EACH : 0;\n", pair, tenum, vbuf, vbuf);
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "%s = sp_enum_step_item(_t%d->yields_pair, %s);\n", vbuf, tenum, vbuf);
+  }
   /* ops are collected terminal-first; apply them source-first. */
   for (int oi = nops - 1; oi >= 0; oi--) {
     /* Blockless counter stages have no block to bind -- apply and skip the
-       block machinery. take breaks the source loop once the limit is reached;
-       drop consumes (skips) the first n elements. */
+       block machinery. take counts accepted items against the source loop's
+       limit. drop consumes (skips) the first n elements. */
     if (ops[oi].kind == OP_TAKE) {
-      emit_indent(g_pre, g_indent + 1);
-      buf_printf(g_pre, "if (_t%d >= _t%d) break;\n", ops[oi].cnt, ops[oi].lim);
       emit_indent(g_pre, g_indent + 1);
       buf_printf(g_pre, "_t%d++;\n", ops[oi].cnt);
       continue;
@@ -4901,6 +5079,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
                  vbuf, ops[oi].cnt);
       emit_indent(g_pre, g_indent + 2);
       buf_printf(g_pre, "%s = sp_box_poly_array(_w); }\n", vbuf);
+      pair = "SP_PAIR_EACH";
       continue;
     }
     if (ops[oi].kind == OP_EACHCONS) {
@@ -4923,6 +5102,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
                  ops[oi].lim, ops[oi].cnt);
       emit_indent(g_pre, g_indent + 2);
       buf_printf(g_pre, "%s = sp_box_poly_array(_w); }\n", vbuf);
+      pair = "0";
       continue;
     }
     int blk = ops[oi].block;
@@ -4930,7 +5110,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
       /* Bind and run the predicate until it first accepts an item. */
       emit_indent(g_pre, g_indent + 1);
       buf_printf(g_pre, "if (_t%d) {\n", ops[oi].cnt);
-      emit_boxed_item_binds(c, blk, vbuf, g_indent + 2);
+      emit_lazy_item_binds(c, blk, vbuf, pair, g_indent + 2);
       int dwb = nt_ref(nt, blk, "body");
       int dwn = 0; const int *dwv = dwb >= 0 ? nt_arr(nt, dwb, "body", &dwn) : NULL;
       emit_iter_step_lead(c, dwb, dwn - 1, g_pre, g_indent + 2);
@@ -4946,7 +5126,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
       emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "}\n");
       continue;
     }
-    emit_boxed_item_binds(c, blk, vbuf, g_indent + 1);
+    emit_lazy_item_binds(c, blk, vbuf, ops[oi].kind == OP_FILTER ? "0" : pair, g_indent + 1);
     int bbody = nt_ref(nt, blk, "body");
     int bn = 0; const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
     emit_iter_step_lead(c, bbody, bn - 1, g_pre, g_indent + 1);
@@ -4956,6 +5136,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
       int svind = g_indent; g_indent += 1; emit_boxed(c, bb[bn - 1], &eb); g_indent = svind;
       emit_indent(g_pre, g_indent + 1);
       buf_printf(g_pre, "%s = %s;\n", vbuf, eb.p ? eb.p : "sp_box_nil()"); free(eb.p);
+      pair = "0";
     }
     else if (ops[oi].kind == OP_FILTERMAP) {
       /* map, then drop a falsy result */
@@ -4963,6 +5144,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
       int svind = g_indent; g_indent += 1; emit_boxed(c, bb[bn - 1], &eb); g_indent = svind;
       emit_indent(g_pre, g_indent + 1);
       buf_printf(g_pre, "%s = %s;\n", vbuf, eb.p ? eb.p : "sp_box_nil()"); free(eb.p);
+      pair = "0";
       emit_indent(g_pre, g_indent + 1);
       buf_printf(g_pre, "if (!sp_poly_truthy(%s)) continue;\n", vbuf);
     }
@@ -5284,6 +5466,16 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     MtabMark mt_was = mtab_push(c, arms[k]);
     emit_dynamic_send_arm(c, arms[k], t, mo, seen, &nseen, b);
     mtab_pop(c, mt_was);
+  }
+  /* (a name of the send family itself, which CRuby re-sends by and no arm does (dsend_candidates), in a program
+     where a send is the method behind a guard's copies: refused where it runs, not master's NoMethodError) */
+  for (int i = 0; send_family_names[i] && comp_has_send_behind(c); i++) {
+    int sid = comp_sym_intern(c, send_family_names[i]), dup = 0;
+    for (int q = 0; q < nseen && !dup; q++) dup = seen[q] == sid;
+    if (dup) continue;
+    warn_unrouted_call(c, id, "a send of a send-family name by a name the run gives");
+    buf_printf(b, "case %d: { sp_raise_cls(\"NotImplementedError\", \"spinel: a send of %s by a name the run gives is not supported\"); "
+                  "_r%d = sp_box_nil(); break; }\n", sid, send_family_names[i], t);
   }
   free(seen);
   buf_puts(b, "default: ");
@@ -6107,6 +6299,14 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
   }
   if (recv < 0 && sp_streq(name, "__enum_pairs") && argc == 1) {
     buf_puts(b, "sp_enum_pairs_new("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+    return 1;
+  }
+  if (argc == 2 && an_builtin_enum_item_call(nt, id)) {
+    buf_puts(b, "sp_enum_step_item(sp_poly_yields_pair(");
+    emit_boxed(c, argv[0], b);
+    buf_puts(b, "), ");
+    emit_boxed(c, argv[1], b);
+    buf_puts(b, ")");
     return 1;
   }
   /* Enumerable count arguments use the same strict conversion as native counts. */
@@ -15147,9 +15347,7 @@ int emit_struct_new_early(Compiler *c, int ci, int argc, const int *argv, int kw
          as CRuby checks the missing ones first; a Struct has no missing
          member. Known here when every key is a Symbol literal. */
       Buf miss; memset(&miss, 0, sizeof miss);
-      int nmiss = 0, sym_keys = 1;
-      for (int e2 = 0; e2 < nke; e2++)
-        if (nt_kind(nt, nt_ref(nt, elke[e2], "key")) != NK_SymbolNode) sym_keys = 0;
+      int nmiss = 0, sym_keys = nt_kwh_symbol_keys(nt, kwh);
       for (int a = 0; cls->is_data && sym_keys && a < cls->nmembers; a++)
         if (struct_kwarg_value(c, kwh, cls->ivars[a] + 1) < 0)
           buf_printf(&miss, "%s:%s", nmiss++ ? ", " : "", cls->ivars[a] + 1);
@@ -19573,6 +19771,16 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
          the gate above (int_arith_fn has no shifts) and take emit_call's
          dedicated bignum-shift arm, which converts the count (emit_int_expr)
          and roots the receiver across its evaluation. */
+      /* (each operand rooted across the evaluation of the other) */
+      if (sp_streq(name, "**") && comp_ntype(c, argv[0]) == TY_BIGINT) {
+        int tr = ++g_tmp, te = ++g_tmp;
+        buf_printf(b, "({ sp_Bigint *_t%d = ", tr);
+        emit_bigint_operand(c, recv, b);
+        buf_printf(b, "; SP_GC_ROOT(_t%d); sp_Bigint *_t%d = ", tr, te);
+        emit_bigint_operand(c, argv[0], b);
+        buf_printf(b, "; SP_GC_ROOT(_t%d); sp_bigint_pow_big(_t%d, _t%d); })", te, tr, te);
+        return 1;
+      }
       if (sp_streq(name, "**")) {
         buf_puts(b, "sp_bigint_pow(");
         emit_bigint_operand(c, recv, b);
@@ -19617,6 +19825,20 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
       buf_printf(b, "sp_poly_%s(", sp_streq(name, "+") ? "add" : sp_streq(name, "-") ? "sub" : sp_streq(name, "*") ? "mul"
                                   : sp_streq(name, "/") ? "div" : "div_m");
       emit_boxed(c, recv, b); buf_puts(b, ", "); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+      return 1;
+    }
+    /* `+`, `-`, `*` or `/` on a value whose class has none (an Exception, a
+       Range, a Regexp, a Proc): CRuby's NoMethodError where the call runs,
+       whatever the operand */
+    if (argc == 1 && (is_add_sub_mul(name) || sp_streq(name, "/")) &&
+        (rt == TY_EXCEPTION || rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE ||
+         rt == TY_REGEX || rt == TY_PROC) &&
+        !user_defines_or_reads(c, name)) {
+      int tr = ++g_tmp, ta = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_boxed(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tr, ta); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, 1, &_t%d)); %s; })",
+                 ta, name, tr, ta, raise_tail_value_c(c, comp_ntype(c, id)));
       return 1;
     }
     /* Re-derive result type when cache may be stale due to block-param widening */
@@ -19832,12 +20054,12 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
           buf_printf(b, "; sp_time_add_f(_t%d, -_t%d); })", tt, tu);
       }
       else if (at == TY_RATIONAL) {
-        /* Time +/- Rational: add the fractional seconds through the float path.
-           spinel's Time keeps nanosecond precision, so a Rational whose value
-           is representable in ns (e.g. 1/2) round-trips exactly (#2678). */
+        /* Time +/- Rational: the whole seconds and the nanoseconds the
+           fraction falls on, exactly (sp_time_add_rat), not through a Float,
+           which fell a nanosecond short */
         buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", tt); emit_expr(c, recv, b);
-        buf_printf(b, "; double _t%d = sp_rational_to_f(", tu); emit_expr(c, argv[0], b);
-        buf_printf(b, "); sp_time_add_f(_t%d, %s_t%d); })", tt, sp_streq(name, "-") ? "-" : "", tu);
+        buf_printf(b, "; sp_Rational _t%d = ", tu); emit_expr(c, argv[0], b);
+        buf_printf(b, "; sp_time_add_rat(_t%d, _t%d.num, _t%d.den, %d); })", tt, tu, tu, sp_streq(name, "-") ? 1 : 0);
       }
       else if (at == TY_STRING || at == TY_NIL || at == TY_BOOL || at == TY_SYMBOL ||
                at == TY_TIME || ty_is_array(at) || ty_is_hash(at)) {
@@ -22115,6 +22337,22 @@ int builtin_method_takes_keywords(const char *owner, const char *m) {
     if (!strncmp(e, "key", 3)) return 1;   /* (key:name, keyrest:name) */
   return 0;
 }
+/* See builtin_names.h. */
+int builtin_method_hands_keywords(const char *owner, const char *m) {
+  return builtin_method_takes_keywords(owner, m) || is_send_family(m);
+}
+/* See builtin_names.h. */
+int builtin_method_plain_params(const char *owner, const char *m, int *req, int *rest) {
+  const char *ps = builtin_method_params(owner, m, NULL);
+  if (!ps) return 0;
+  *req = *rest = 0;
+  for (const char *e = ps; *e; e = strchr(e, ' ') ? strchr(e, ' ') + 1 : "") {
+    if (!strncmp(e, "req", 3) && (e[3] == ' ' || e[3] == ':' || !e[3])) ++*req;
+    else if (!strncmp(e, "rest", 4) && (e[4] == ' ' || e[4] == ':' || !e[4]) && !*rest) *rest = 1;
+    else return 0;
+  }
+  return 1;
+}
 /* Does any builtin class or module have a class method `m` (Integer.sqrt)? */
 int builtin_cmethod_name_known(const char *m) {
   for (int i = 0; m && sp_builtin_cmeth_arity_spec_tbl[i].cls; i++)
@@ -24155,7 +24393,8 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     int te = ++g_tmp;
     buf_printf(b, "({ sp_Enumerator *_t%d = sp_poly_blockless_enum(", te);
     emit_boxed(c, recv, b);
-    buf_printf(b, ", \"%s\"); _t%d->meth = SPL(\"%s\"); _t%d; })", name, te, name, te);
+    buf_printf(b, ", \"%s\", %d); _t%d->meth = SPL(\"%s\"); _t%d; })",
+               name, is_select_reject(name), te, name, te);
     return 1;
   }
   if (recv >= 0 && argc <= sp_streq(name, "find") && nt_ref(nt, id, "block") < 0 &&
@@ -24356,8 +24595,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
        /* blockless Enumerable methods yield an external Enumerator over the
           [key, value] pairs (the block-consuming chain is a later feature) */
        sp_streq(name, "map") || sp_streq(name, "collect") ||
-       sp_streq(name, "select") || sp_streq(name, "filter") ||
-       sp_streq(name, "reject") || sp_streq(name, "find") ||
+       is_select_reject(name) || sp_streq(name, "find") ||
        sp_streq(name, "detect") || sp_streq(name, "find_all") ||
        sp_streq(name, "flat_map") || sp_streq(name, "filter_map") ||
        sp_streq(name, "sort_by") || sp_streq(name, "min_by") ||
@@ -24377,8 +24615,10 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
          stored `h.select` answered the whole Hash from `.with_index { }` */
       int ts = ++g_tmp;
       buf_printf(&eb, "({ sp_RbVal _t%d = ", ts); emit_boxed(c, recv, &eb);
-      buf_printf(&eb, "; SP_GC_ROOT_RBVAL(_t%d); sp_enum_with_src(sp_Enumerator_new_from(_t%d), _t%d, SPL(\"%s\")); })",
-                 ts, ts, ts, name);
+      /* Hash's filters yield two arguments. Enumerable's traversal of the
+         same Hash gets each entry as one Array. */
+      buf_printf(&eb, "; SP_GC_ROOT_RBVAL(_t%d); sp_enum_with_src(%s(_t%d), _t%d, SPL(\"%s\")); })",
+                 ts, is_select_reject(name) ? "sp_enum_pairs_new" : "sp_Enumerator_new_from", ts, ts, name);
     }
     /* ...unless the dispatch's Hash face is emitting it and boxes the
        call's value itself (g_pp_hash_boxes) */
@@ -25768,7 +26008,6 @@ int call_misses_self_method(Compiler *c, int id) {
          g_emitting_class_id >= 0 && call_target(c, id, g_emitting_class_id, name, 0, NULL) < 0 &&
          an_user_defines_method(c, name);
 }
-int an_written_call(int id);
 /* A call no route of the compiler took, to a method CRuby answers
    (cplan_unrouted: its tables give the receiver's class this name, with the
    visibility and count the call has): the NoMethodError or NameError the
@@ -25792,7 +26031,7 @@ int an_written_call(int id);
    the record proves is nowhere, CRuby's NameError). A slot of a scalar type
    takes it with its default, as the gate's other arms give it. */
 static int emit_unrouted_gap(Compiler *c, int id, Buf *b) {
-  if (!g_gate_raise || !an_written_call(id)) return 0;
+  if (!g_gate_raise || !an_written_call(c, id)) return 0;
   char own[160];
   int nil_answers = 0;
   CplanUnrouted cu = cplan_unrouted(c, id, own, sizeof own, &nil_answers);

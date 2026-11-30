@@ -634,6 +634,10 @@ void comp_free(Compiler *c) {
   free(c->unrouted_warned);
   c->unrouted_warned = NULL;
   c->unrouted_warned_n = 0;
+  for (int i = 0; i < c->unrouted_nsites; i++) free(c->unrouted_sites[i]);
+  free(c->unrouted_sites);
+  c->unrouted_sites = NULL;
+  c->unrouted_nsites = 0;
   free(c->hash_default_arg_memo);
   c->hash_default_arg_memo = NULL;
   free(c->blk_body_map);
@@ -800,6 +804,14 @@ void comp_free(Compiler *c) {
   free((TyKind *)c->poly_builtin_ty);
   free(c->bop_inf);
   free(c->ucall_inf);
+  free(c->lvw_head); free(c->lvw_next);
+  free(c->lvws_head); free(c->lvws_next);
+  free(c->kind_head); free(c->kind_tail); free(c->kind_next);
+  free(c->sret_head); free(c->sret_next);
+  free(c->scall_head); free(c->scall_next);
+  free(c->bcall_head); free(c->bcall_next);
+  free(c->ret_head); free(c->ret_next);
+  free(c->cell_writes.w); free(c->cell_writes.seed);
   free(c);
 }
 
@@ -1392,7 +1404,7 @@ static void class_hash_add(Compiler *c, int i) {
    or never: Process, GC and Random have none of the program's). */
 void comp_class_nested(Compiler *c, int k, int encl) {
   c->classes[k].enclosing_class = encl;
-  int core = builtin_core_class_slot(c->classes[k].name);
+  int core = c->classes[k].core_slot;
   if (comp_class_in_namespace(c, k) && core >= 0 && c->core_cls[core] == k) c->core_cls[core] = -1;
 }
 
@@ -1425,6 +1437,7 @@ ClassInfo *comp_class_new(Compiler *c, const char *name, int def_node) {
      to the class entity later (#9898); the first class of this name answers
      until then. */
   int core = builtin_core_class_slot(name);
+  ci->core_slot = (short)core;
   if (core >= 0 && c->core_cls[core] < 0) c->core_cls[core] = ci->idx;
   { ci->def_node = def_node; comp_touch_class(ci->idx); }
   class_def_link(c, ci->idx);
@@ -1450,6 +1463,7 @@ void comp_class_rename(Compiler *c, int i, const char *name) {
   ci->c_name = NULL;
   ci->c_name = sp_class_c_name(c, name);
   ci->is_builtin_const = is_builtin_class_name(name) || is_builtin_module_const_name(name);
+  ci->core_slot = (short)builtin_core_class_slot(name);
   comp_touch_class(i);
 }
 
@@ -1851,15 +1865,16 @@ unsigned comp_scope_index_gen(void) { return sm_gen; }
    index ends at the head: a redefined method is its LAST def, for a class
    and at the top level alike */
 static void sm_add(Compiler *c, int from, int ns) {
+  unsigned mask = (unsigned)(sm_buckets - 1);
   for (int s = from; s < ns; s++) {
     if (!c->scopes[s].name) continue;
     int cm, cls = comp_scope_own_class(c, s, &cm);
     if (cls >= 0) {
-      unsigned b = sm_hash(cls, c->scopes[s].name, cm) % (unsigned)sm_buckets;
+      unsigned b = sm_hash(cls, c->scopes[s].name, cm) & mask;
       sm_next[s] = sm_head[b]; sm_head[b] = s;
     }
     else {
-      unsigned b = sm_hash(-1, c->scopes[s].name, 0) % (unsigned)sm_buckets;
+      unsigned b = sm_hash(-1, c->scopes[s].name, 0) & mask;
       tm_next[s] = tm_head[b]; tm_head[b] = s;
     }
   }
@@ -1871,10 +1886,10 @@ static void sm_build(Compiler *c) {
      rewrites add a method per site, each followed by a lookup -- and the
      scopes already indexed keep their names and classes: the new ones go
      onto the chains. Rebuilt from nothing when the table was reset, shrank,
-     or outgrew twice its buckets. */
-  if (sm_nscopes >= 0 && sm_buckets > 0 && ns > sm_nscopes && ns <= 2 * sm_buckets) {
+     or outgrew its bucket count. */
+  if (sm_nscopes >= 0 && sm_buckets > 0 && ns > sm_nscopes && ns <= sm_buckets) {
     if (ns > sm_cap) {
-      int cap = 2 * sm_buckets;
+      int cap = sm_buckets;
       int *n1 = realloc(sm_next, (size_t)cap * sizeof(int)), *n2 = n1 ? realloc(tm_next, (size_t)cap * sizeof(int)) : NULL;
       if (n1) sm_next = n1;
       if (n2) tm_next = n2;
@@ -1885,8 +1900,10 @@ static void sm_build(Compiler *c) {
     return;
   }
   free(sm_next); free(sm_head); free(tm_next); free(tm_head);
-  sm_buckets = ns > 0 ? ns : 1;
-  sm_cap = sm_buckets;
+  int nb = 16;
+  while (nb < ns * 2) nb <<= 1;
+  sm_buckets = nb;
+  sm_cap = nb;
   sm_next = malloc((size_t)sm_cap * sizeof(int));
   sm_head = malloc((size_t)sm_buckets * sizeof(int));
   tm_next = malloc((size_t)sm_cap * sizeof(int));
@@ -1944,7 +1961,7 @@ void comp_scope_batch_end(void) {
 }
 static int sm_name_matches(const Compiler *c, int s, const char *name) {
   return c->scopes[s].name && (sp_streq(c->scopes[s].name, name) ||
-         (!c->ver_built && c->scopes[s].mixin_guarded && sp_streq(comp_scope_user_name(&c->scopes[s]), name)));
+         (!c->ver_built && comp_guard_named(&c->scopes[s]) && sp_streq(comp_scope_user_name(&c->scopes[s]), name)));
 }
 /* The reverse scan: the highest scope that answers (class_id, name, side),
    so a later (reopened / transplanted) definition wins, matching the frozen
@@ -2045,7 +2062,7 @@ static void smb_names_build(Compiler *c) {
     const char *nm = c->scopes[s].name;
     if (!nm) continue;
     smb.nx_key[2 * n] = sp_strhash(nm); smb.nx_key[2 * n + 1] = (unsigned)s; n++;
-    if (!c->ver_built && c->scopes[s].mixin_guarded) {
+    if (!c->ver_built && comp_guard_named(&c->scopes[s])) {
       const char *un = comp_scope_user_name(&c->scopes[s]);
       if (un && !sp_streq(un, nm)) { smb.nx_key[2 * n] = sp_strhash(un); smb.nx_key[2 * n + 1] = (unsigned)s; n++; }
     }
@@ -2182,9 +2199,10 @@ static int sm_lookup(Compiler *c, int class_id, const char *name, int is_cm) {
   }
   if (sm_nscopes != c->nscopes) sm_build(c);
   if (!sm_buckets) return -1;
+  unsigned mask = (unsigned)(sm_buckets - 1);
   int found = -1;
   for (int side = is_cm & 1; side < (is_cm ? 2 : 1); side++) {   /* (a receiverless ask reads the class side's chain too) */
-    unsigned b = sm_hash(class_id, name, side) % (unsigned)sm_buckets;
+    unsigned b = sm_hash(class_id, name, side) & mask;
     for (int s = sm_head[b]; s > found; s = sm_next[s])
       if (sm_owns_side(c, s, class_id, is_cm) && c->scopes[s].name && sp_streq(c->scopes[s].name, name)) { found = s; break; }
   }
@@ -2216,12 +2234,15 @@ int comp_cmethod_in_class(Compiler *c, int class_id, const char *name) {
 static unsigned cmc_shape = 0;
 void comp_class_shape_changed(void) { cmc_shape++; comp_touch_global(); }   /* (a parent link or an alias: every answer may read a chain) */
 unsigned comp_class_shape_gen(void) { return cmc_shape; }
-static char **cmc_name; static unsigned char *cmc_cm; static int *cmc_sid;   /* per slot: its id in the answers (cmc_pair) */
-static int **cmc_resp; static int *cmc_nresp;   /* per slot: the responders (comp_name_responders), -1 unbuilt */
-static int cmc_cap = 0, cmc_n = 0;
+typedef struct { char *name; unsigned hash; int sid[5]; } CmcSlot;
+typedef struct { int *resp; int n; } CmcResp;
+static CmcSlot *cmc_slots;
+static CmcResp *cmc_resp;
+static int cmc_cap = 0, cmc_nnames = 0, cmc_n = 0, cmc_resp_cap = 0;
 static unsigned cmc_epoch;   /* bumped when a slot's index can move: a clear, a growth */
 static const Compiler *cmc_c; static unsigned cmc_gen, cmc_shape_at, cmc_table_at;
 static int cmc_nscopes = -1, cmc_nclasses = -1;
+static struct { const char *name; int j; unsigned epoch; } cmc_mru;
 /* The answers by (slot id, class): the method (or reader found) and the
    class that defines it. A hash of the pairs asked, where each slot held
    two ints for every class of the program: a program with a method name
@@ -2239,37 +2260,42 @@ static int cmc_get(int sid, int k, int *dc) {
   return -2;
 }
 static void cmc_put(int sid, int k, int mi, int dc) {
-  if (cmc_pn * 2 >= cmc_pcap) {
+  if (cmc_pn * 4 >= cmc_pcap) {
     CmcPair *op = cmc_pair; int ocap = cmc_pcap;
-    cmc_pcap = ocap ? ocap * 2 : 1024;
+    cmc_pcap = ocap ? ocap * 2 : 2048;
     cmc_pair = sp_xmalloc(sizeof *cmc_pair * (size_t)cmc_pcap);
     for (int i = 0; i < cmc_pcap; i++) cmc_pair[i].sid = -1;
+    unsigned mask = (unsigned)(cmc_pcap - 1);
     for (int i = 0; i < ocap; i++) {
       if (op[i].sid < 0) continue;
-      unsigned h = cmc_phash(op[i].sid, op[i].k) & (unsigned)(cmc_pcap - 1);
-      while (cmc_pair[h].sid >= 0) h = (h + 1) & (unsigned)(cmc_pcap - 1);
+      unsigned h = cmc_phash(op[i].sid, op[i].k) & mask;
+      while (cmc_pair[h].sid >= 0) h = (h + 1) & mask;
       cmc_pair[h] = op[i];
     }
     free(op);
   }
-  unsigned h = cmc_phash(sid, k) & (unsigned)(cmc_pcap - 1);
-  while (cmc_pair[h].sid >= 0 && !(cmc_pair[h].sid == sid && cmc_pair[h].k == k)) h = (h + 1) & (unsigned)(cmc_pcap - 1);
+  unsigned mask = (unsigned)(cmc_pcap - 1);
+  unsigned h = cmc_phash(sid, k) & mask;
+  while (cmc_pair[h].sid >= 0 && !(cmc_pair[h].sid == sid && cmc_pair[h].k == k)) h = (h + 1) & mask;
   if (cmc_pair[h].sid < 0) cmc_pn++;
   cmc_pair[h] = (CmcPair){ sid, k, mi, dc };
 }
 static void cmc_clear(void) {
-  for (int i = 0; i < cmc_cap; i++) if (cmc_name && cmc_name[i]) { free(cmc_name[i]); free(cmc_resp[i]); }
-  free(cmc_name); free(cmc_cm); free(cmc_sid); free(cmc_resp); free(cmc_nresp);
-  cmc_name = NULL; cmc_cm = NULL; cmc_sid = NULL; cmc_resp = NULL; cmc_nresp = NULL; cmc_cap = cmc_n = 0;
+  for (int i = 0; i < cmc_cap; i++) if (cmc_slots && cmc_slots[i].name) free(cmc_slots[i].name);
+  free(cmc_slots);
+  cmc_slots = NULL; cmc_cap = cmc_nnames = cmc_n = 0;
+  for (int i = 0; i < cmc_resp_cap; i++) free(cmc_resp[i].resp);
+  free(cmc_resp);
+  cmc_resp = NULL; cmc_resp_cap = 0;
   cmc_pairs_clear();
   cmc_epoch++;
 }
 /* (is_cm is 0 the instance side, 1 the class side, 2 a capture's, and 3 and 4
    the reader and writer chains of accessor_chain; a reader or a writer added
    (comp_table_gen) drops the answers too.) */
-/* The slot of (name, is_cm), made when missing, or -1 when the memo cannot
-   be trusted now. */
-static int cmc_slot_idx(Compiler *c, const char *name, int is_cm) {
+/* The slot of name (holding all 5 sides' sids), made when missing, or -1 when
+   the memo cannot be trusted now. */
+static int cmc_slot_idx(Compiler *c, const char *name) {
   if (!sm_frozen || mv_n || !name || c->nclasses <= 0) return -1;
   if (cmc_c != c || cmc_gen != sm_gen || cmc_shape_at != cmc_shape ||
       cmc_nscopes != c->nscopes || cmc_nclasses != c->nclasses || cmc_table_at != comp_table_gen) {
@@ -2277,57 +2303,47 @@ static int cmc_slot_idx(Compiler *c, const char *name, int is_cm) {
     cmc_c = c; cmc_gen = sm_gen; cmc_shape_at = cmc_shape; cmc_table_at = comp_table_gen;
     cmc_nscopes = c->nscopes; cmc_nclasses = c->nclasses;
   }
-  if (cmc_n * 2 >= cmc_cap) {
-    int ocap = cmc_cap; char **on = cmc_name; unsigned char *ocm = cmc_cm; int *oa = cmc_sid;
-    int **orp = cmc_resp; int *onr = cmc_nresp;
-    cmc_cap = ocap ? ocap * 2 : 256;
-    cmc_name = sp_xcalloc((size_t)cmc_cap, sizeof(char *));
-    cmc_cm = sp_xcalloc((size_t)cmc_cap, 1);
-    cmc_sid = sp_xcalloc((size_t)cmc_cap, sizeof(int));
-    cmc_resp = sp_xcalloc((size_t)cmc_cap, sizeof(int *));
-    cmc_nresp = sp_xmalloc(sizeof(int) * (size_t)cmc_cap);
-    for (int i = 0; i < cmc_cap; i++) cmc_nresp[i] = -1;
+  if (cmc_nnames * 4 >= cmc_cap) {
+    int ocap = cmc_cap; CmcSlot *os = cmc_slots;
+    cmc_cap = ocap ? ocap * 2 : 512;
+    cmc_slots = sp_xcalloc((size_t)cmc_cap, sizeof(CmcSlot));
+    unsigned mask = (unsigned)(cmc_cap - 1);
     for (int i = 0; i < ocap; i++) {
-      if (!on[i]) continue;
-      unsigned j = (sp_strhash(on[i]) ^ ocm[i]) & (unsigned)(cmc_cap - 1);
-      while (cmc_name[j]) j = (j + 1) & (unsigned)(cmc_cap - 1);
-      cmc_name[j] = on[i]; cmc_cm[j] = ocm[i]; cmc_sid[j] = oa[i]; cmc_resp[j] = orp[i]; cmc_nresp[j] = onr[i];
+      if (!os[i].name) continue;
+      unsigned j = os[i].hash & mask;
+      while (cmc_slots[j].name) j = (j + 1) & mask;
+      cmc_slots[j] = os[i];
     }
-    free(on); free(ocm); free(oa); free(orp); free(onr);
+    free(os);
     cmc_epoch++;
   }
-  /* The last asks' slots: a pass asking every class about one name asks
-     it once per class (1,299 times on a Rails program), each a hash and
-     a probe of the table, and the name is the same string each time. The
-     slot's own name is compared too, so a string reused at the address
-     answers from the table. Four of them: the passes that ask every
-     class ask two or three keys per class (the instance method, the
-     class method, a reader, a writer's name), and one entry missed every
-     time between them. */
-  enum { CMC_LAST = 4 };
-  static struct { const char *name; int cm, j; unsigned epoch; } last[CMC_LAST];
-  static int last_at;
-  for (int i = 0; i < CMC_LAST; i++)
-    if (last[i].name == name && last[i].cm == is_cm && last[i].epoch == cmc_epoch && cmc_name[last[i].j] && sp_streq(cmc_name[last[i].j], name))
-      return last[i].j;
-  unsigned j = (sp_strhash(name) ^ (unsigned)is_cm) & (unsigned)(cmc_cap - 1);
-  while (cmc_name[j]) {
-    if (cmc_cm[j] == is_cm && sp_streq(cmc_name[j], name)) break;
-    j = (j + 1) & (unsigned)(cmc_cap - 1);
+  if (cmc_mru.name == name && cmc_mru.epoch == cmc_epoch &&
+      cmc_slots[cmc_mru.j].name && sp_streq(cmc_slots[cmc_mru.j].name, name))
+    return cmc_mru.j;
+  unsigned h0 = sp_strhash(name);
+  unsigned mask = (unsigned)(cmc_cap - 1);
+  unsigned j = h0 & mask;
+  while (cmc_slots[j].name) {
+    if (cmc_slots[j].hash == h0 && sp_streq(cmc_slots[j].name, name)) break;
+    j = (j + 1) & mask;
   }
-  if (!cmc_name[j]) {
-    cmc_name[j] = sp_xstrdup(name);
-    cmc_cm[j] = (unsigned char)is_cm; cmc_sid[j] = cmc_n; cmc_resp[j] = NULL; cmc_nresp[j] = -1; cmc_n++;
+  if (!cmc_slots[j].name) {
+    cmc_slots[j].name = sp_xstrdup(name);
+    cmc_slots[j].hash = h0;
+    for (int s = 0; s < 5; s++) cmc_slots[j].sid[s] = -1;
+    cmc_nnames++;
   }
-  last[last_at].name = name; last[last_at].cm = is_cm; last[last_at].j = (int)j; last[last_at].epoch = cmc_epoch;
-  last_at = (last_at + 1) % CMC_LAST;
+  cmc_mru.name = name; cmc_mru.j = (int)j; cmc_mru.epoch = cmc_epoch;
   return (int)j;
 }
 /* The id of (name, is_cm)'s answers (cmc_get, cmc_put), or -1 when the
    memo cannot be trusted now. */
 static int cmc_slot(Compiler *c, const char *name, int is_cm) {
-  int j = cmc_slot_idx(c, name, is_cm);
-  return j < 0 ? -1 : cmc_sid[j];
+  int j = cmc_slot_idx(c, name);
+  if (j < 0) return -1;
+  int sid = cmc_slots[j].sid[is_cm];
+  if (sid < 0) sid = cmc_slots[j].sid[is_cm] = cmc_n++;
+  return sid;
 }
 static const char *resolve_alias_side(Compiler *c, int class_id, const char *name, int *start_cls, int *builtin, int sg);
 static int chain_lookup(Compiler *c, int class_id, const char *name, int *def_class, int is_cm) {
@@ -2448,12 +2464,12 @@ static int sm_version(Compiler *c, int class_id, const char *name, int is_cm, in
     for (int s = sm_def_first(c, def_node, class_id, &ix); s >= 0; s = ix ? c->def_owners.next[s] : comp_def_older(c, s))
       if ((top ? sm_toplevel(c, s) : sm_owns(c, s, class_id, is_cm)) &&
           c->scopes[s].name && (sp_streq(c->scopes[s].name, name) ||
-            (!c->ver_built && c->scopes[s].mixin_guarded && sp_streq(comp_scope_user_name(&c->scopes[s]), name)))) return s;
+            (!c->ver_built && comp_guard_named(&c->scopes[s]) && sp_streq(comp_scope_user_name(&c->scopes[s]), name)))) return s;
     return -1;
   }
   if (sm_nscopes != c->nscopes) sm_build(c);
   if (!sm_buckets) return -1;
-  unsigned b = sm_hash(top ? -1 : class_id, name, top ? 0 : is_cm) % (unsigned)sm_buckets;
+  unsigned b = sm_hash(top ? -1 : class_id, name, top ? 0 : is_cm) & (unsigned)(sm_buckets - 1);
   for (int s = top ? tm_head[b] : sm_head[b]; s >= 0; s = top ? tm_next[s] : sm_next[s])
     if (c->scopes[s].def_node == def_node && (top ? sm_toplevel(c, s) : sm_owns(c, s, class_id, is_cm)) &&
         c->scopes[s].name && sp_streq(c->scopes[s].name, name)) return s;
@@ -2512,9 +2528,9 @@ int comp_method_version(Compiler *c, int class_id, const char *name, int is_cm, 
    insertion grows and rehashes the table, so the slot is found again before
    the list is stored, or the list would land under another name. */
 const int *comp_name_responders(Compiler *c, const char *name, int is_cm, int *n) {
-  int j = cmc_slot_idx(c, name, is_cm);
-  if (j < 0) { *n = -1; return NULL; }
-  if (cmc_nresp[j] < 0) {
+  int sid = cmc_slot(c, name, is_cm);
+  if (sid < 0) { *n = -1; return NULL; }
+  if (sid >= cmc_resp_cap || cmc_resp[sid].n < 0) {
     int cap = 8, cnt = 0;
     int *r = sp_xmalloc(sizeof(int) * 2 * (size_t)cap);
     mtab_enter(c);
@@ -2526,19 +2542,26 @@ const int *comp_name_responders(Compiler *c, const char *name, int is_cm, int *n
       r[2 * cnt] = k; r[2 * cnt + 1] = mi; cnt++;
     }
     mtab_leave(c);
-    j = cmc_slot_idx(c, name, is_cm);
-    if (j < 0) { free(r); *n = -1; return NULL; }
-    if (cmc_nresp[j] < 0) { cmc_resp[j] = r; cmc_nresp[j] = cnt; }
+    sid = cmc_slot(c, name, is_cm);
+    if (sid < 0) { free(r); *n = -1; return NULL; }
+    if (sid >= cmc_resp_cap) {
+      int nc = cmc_resp_cap ? cmc_resp_cap * 2 : 128;
+      while (nc <= sid) nc *= 2;
+      cmc_resp = sp_xrealloc(cmc_resp, sizeof *cmc_resp * (size_t)nc);
+      for (int i = cmc_resp_cap; i < nc; i++) { cmc_resp[i].resp = NULL; cmc_resp[i].n = -1; }
+      cmc_resp_cap = nc;
+    }
+    if (cmc_resp[sid].n < 0) { cmc_resp[sid].resp = r; cmc_resp[sid].n = cnt; }
     else free(r);
   }
-  *n = cmc_nresp[j];
+  *n = cmc_resp[sid].n;
   /* (the responders are read over every class, and each method found is
      what the asker reads next) */
   if (imemo_dep_on) {
     imemo_dep_global();
-    for (int i = 0; i < cmc_nresp[j]; i++) imemo_dep_scope(cmc_resp[j][2 * i + 1]);
+    for (int i = 0; i < cmc_resp[sid].n; i++) imemo_dep_scope(cmc_resp[sid].resp[2 * i + 1]);
   }
-  return cmc_resp[j];
+  return cmc_resp[sid].resp;
 }
 
 /* See compiler.h. The readers move with the reader and alias tables
@@ -3462,6 +3485,8 @@ static int defined_path_keys(Compiler *c, int pred, const char **early, int cap,
   if (v < 0) return -1;
   NodeKind vk = nt_kind(nt, v);
   if (!nt_is_const_ref_kind(vk)) return -1;
+  /* (the platform's <time.h> decides, at run time: emit_defined_value) */
+  if (vk == NK_ConstantPathNode && process_clock_path(c, v)) return -1;
   /* each leaf must be a member of what its parent names, not only resolve
      by its own name somewhere in the program */
   if (vk == NK_ConstantPathNode && !elab_autoload_read(c, v) && const_path_misses_member(c, v)) return -1;
@@ -3500,6 +3525,17 @@ static int defined_path_keys(Compiler *c, int pred, const char **early, int cap,
     }
     return -1;                                  /* dynamic parent: no fold */
   }
+}
+
+/* See compiler.h. */
+int process_clock_path(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  int par = nt_ref(nt, v, "parent");
+  NodeKind pk = nt_kind(nt, par);
+  if (!(pk == NK_ConstantReadNode || (pk == NK_ConstantPathNode && nt_ref(nt, par, "parent") < 0)) ||
+      !sp_streq(nt_str(nt, par, "name"), "Process") || !process_clock_const(nt_str(nt, v, "name")))
+    return 0;
+  return !(comp_const(c, const_key_at(c, v)) && const_path_reaches_leaf_const(c, v));
 }
 
 /* The dual: a defined? guard that is statically TRUE -- every segment of the
@@ -4507,7 +4543,7 @@ static struct NameOwners *name_owners(Compiler *c) {
     m->sc_next[sc] = m->sc_head[k]; m->sc_head[k] = sc;
     if (k < c->nclasses && s->name) {
       name_owner_add(m, s->name, k);
-      if (s->mixin_guarded) name_owner_add(m, comp_scope_user_name(s), k);
+      if (comp_guard_named(s)) name_owner_add(m, comp_scope_user_name(s), k);
     }
   }
   for (int k = 0; k < c->nclasses; k++) {
@@ -5244,37 +5280,59 @@ static int comp_chain_alloc(int **head, int **next, int nb, int n, int *built) {
   *built = 0;
   return 0;
 }
-static void lvw_build(Compiler *c) {
-  free(c->lvw_head); free(c->lvw_next);
-  int n = c->nt->count;
+static void lvw_build_common(Compiler *c, int by_scope) {
+  const NodeKind lvw_kinds[5] = {
+    NK_LocalVariableWriteNode, NK_LocalVariableTargetNode,
+    NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode,
+    NK_LocalVariableOperatorWriteNode
+  };
+  const NodeTable *nt = c->nt;
+  const int *arr[5];
+  int len[5], pos[5] = {0}, total = 0;
+  for (int k = 0; k < 5; k++) { arr[k] = nt_nodes_of_kind(nt, lvw_kinds[k], &len[k]); total += len[k]; }
+  int n = nt->count;
   int nb = 16;
-  while (nb < n && nb < (1 << 22)) nb <<= 1;
-  if (!comp_chain_alloc(&c->lvw_head, &c->lvw_next, nb, n, &c->lvw_built)) return;
-  c->lvw_nbuckets = nb;
-  c->lvw_count = n;
-  for (int b = 0; b < nb; b++) c->lvw_head[b] = -1;
-  for (int w = 0; w < n; w++) {
-    c->lvw_next[w] = -1;
-    if (!comp_is_local_write(nt_kind(c->nt, w))) continue;
-    const char *wn = nt_str(c->nt, w, "name");
+  while (nb < total * 2 && nb < (1 << 22)) nb <<= 1;
+  int **headp = by_scope ? &c->lvws_head : &c->lvw_head;
+  int **nextp = by_scope ? &c->lvws_next : &c->lvw_next;
+  int *builtp = by_scope ? &c->lvws_built : &c->lvw_built;
+  free(*headp); free(*nextp);
+  if (!comp_chain_alloc(headp, nextp, nb, n, builtp)) return;
+  int *head = *headp, *next = *nextp;
+  memset(head, -1, sizeof(int) * (size_t)nb);
+  memset(next, -1, sizeof(int) * (size_t)(n > 0 ? n : 1));
+  /* Merge the 5 sorted kind lists in ascending node order to preserve exact bucket chain order. */
+  for (;;) {
+    int best_k = -1, w = 0;
+    for (int k = 0; k < 5; k++) {
+      if (pos[k] < len[k] && (best_k < 0 || arr[k][pos[k]] < w)) { best_k = k; w = arr[k][pos[k]]; }
+    }
+    if (best_k < 0) break;
+    pos[best_k]++;
+    const char *wn = nt_str(nt, w, "name");
     if (!wn) continue;
-    unsigned b = sp_strhash(wn) & (unsigned)(nb - 1);
-    c->lvw_next[w] = c->lvw_head[b];
-    c->lvw_head[b] = w;
+    unsigned h = sp_strhash(wn);
+    if (by_scope) h ^= (unsigned)scope_index_of_node(c, w) * 2654435761u;
+    unsigned b = h & (unsigned)(nb - 1);
+    next[w] = head[b];
+    head[b] = w;
   }
-  c->lvw_version = c->nt->version;
-  c->lvw_stamp = nt_stamp(c->nt);
-  c->lvw_built = 1;
+  if (by_scope) {
+    c->lvws_nbuckets = nb;
+    c->lvws_count = n;
+    c->lvws_version = nt->lvw_ver;
+    c->lvws_rewrites = c->nscope_rewrites;
+    c->lvws_built = 1;
+  } else {
+    c->lvw_nbuckets = nb;
+    c->lvw_count = n;
+    c->lvw_version = nt->lvw_ver;
+    c->lvw_built = 1;
+  }
 }
+static void lvw_build(Compiler *c) { lvw_build_common(c, 0); }
 int comp_lvw_first(Compiler *c, const char *name) {
-  /* a local variable read appended, or a call renamed, moves no write: the
-     emitters do both for each of thousands of sites (a writer's value
-     temporary, a re-entry under another name), and each rebuilt the index */
-  if (c->lvw_built && c->lvw_version != c->nt->version && nt_stamp_holds(c->nt, c->lvw_stamp, 1)) {
-    c->lvw_version = c->nt->version;
-    c->lvw_stamp = nt_stamp(c->nt);
-  }
-  if (!c->lvw_built || c->lvw_version != c->nt->version) lvw_build(c);
+  if (!c->lvw_built || c->lvw_version != c->nt->lvw_ver) lvw_build(c);
   if (!c->lvw_built) return -1;
   return c->lvw_head[sp_strhash(name) & (unsigned)(c->lvw_nbuckets - 1)];
 }
@@ -5288,38 +5346,9 @@ int comp_lvw_next(const Compiler *c, int w) {
    scope-salted bucket keeps each chain the handful of writes the caller is
    actually after. Chains still carry hash collisions: callers keep their
    name/scope filters. */
-static void lvws_build(Compiler *c) {
-  free(c->lvws_head); free(c->lvws_next);
-  int n = c->nt->count;
-  int nb = 16;
-  while (nb < n && nb < (1 << 22)) nb <<= 1;
-  if (!comp_chain_alloc(&c->lvws_head, &c->lvws_next, nb, n, &c->lvws_built)) return;
-  c->lvws_nbuckets = nb;
-  c->lvws_count = n;
-  for (int b = 0; b < nb; b++) c->lvws_head[b] = -1;
-  for (int w = 0; w < n; w++) {
-    c->lvws_next[w] = -1;
-    if (!comp_is_local_write(nt_kind(c->nt, w))) continue;
-    const char *wn = nt_str(c->nt, w, "name");
-    if (!wn) continue;
-    int si = scope_index_of_node(c, w);
-    unsigned b = (sp_strhash(wn) ^ ((unsigned)si * 2654435761u)) & (unsigned)(nb - 1);
-    c->lvws_next[w] = c->lvws_head[b];
-    c->lvws_head[b] = w;
-  }
-  c->lvws_version = c->nt->version;
-  c->lvws_stamp = nt_stamp(c->nt);
-  c->lvws_rewrites = c->nscope_rewrites;
-  c->lvws_built = 1;
-}
+static void lvws_build(Compiler *c) { lvw_build_common(c, 1); }
 int comp_lvw_first_sc(Compiler *c, int scope_idx, const char *name) {
-  /* (as comp_lvw_first) */
-  if (c->lvws_built && c->lvws_version != c->nt->version && c->lvws_rewrites == c->nscope_rewrites &&
-      nt_stamp_holds(c->nt, c->lvws_stamp, 1)) {
-    c->lvws_version = c->nt->version;
-    c->lvws_stamp = nt_stamp(c->nt);
-  }
-  if (!c->lvws_built || c->lvws_version != c->nt->version || c->lvws_rewrites != c->nscope_rewrites) lvws_build(c);
+  if (!c->lvws_built || c->lvws_version != c->nt->lvw_ver || c->lvws_rewrites != c->nscope_rewrites) lvws_build(c);
   if (!c->lvws_built) return -1;
   unsigned b = (sp_strhash(name) ^ ((unsigned)scope_idx * 2654435761u)) & (unsigned)(c->lvws_nbuckets - 1);
   return c->lvws_head[b];
@@ -5403,20 +5432,24 @@ static void scall_build(Compiler *c) {
   if (!comp_chain_alloc(&c->scall_head, &c->scall_next, ns, n, &c->scall_built)) return;
   c->scall_nscopes = ns;
   c->scall_count = n;
-  for (int s = 0; s < ns; s++) c->scall_head[s] = -1;
-  for (int u = n - 1; u >= 0; u--) {   /* reverse: chains run in node order */
-    c->scall_next[u] = -1;
-    if (nt_kind(c->nt, u) != NK_CallNode) continue;
+  memset(c->scall_head, -1, sizeof(int) * (size_t)ns);
+  memset(c->scall_next, -1, sizeof(int) * (size_t)(n > 0 ? n : 1));
+  int nc = 0;
+  const int *calls = nt_nodes_of_kind(c->nt, NK_CallNode, &nc);
+  for (int i = nc - 1; i >= 0; i--) {   /* reverse: chains run in node order */
+    int u = calls[i];
     int si = c->nscope ? c->nscope[u] : 0;
     if (si < 0 || si >= ns) si = 0;
     c->scall_next[u] = c->scall_head[si];
     c->scall_head[si] = u;
   }
-  c->scall_version = c->nt->version;
+  c->scall_version = nt_kind_gen(c->nt, NK_CallNode);
+  c->scall_rewrites = c->nscope_rewrites;
   c->scall_built = 1;
 }
 int comp_scall_first(Compiler *c, int scope_idx) {
-  if (!c->scall_built || c->scall_version != c->nt->version ||
+  unsigned kg = nt_kind_gen(c->nt, NK_CallNode);
+  if (!c->scall_built || c->scall_version != kg || c->scall_rewrites != c->nscope_rewrites ||
       c->scall_nscopes < c->nscopes) scall_build(c);
   if (!c->scall_built || scope_idx < 0 || scope_idx >= c->scall_nscopes) return -1;
   return c->scall_head[scope_idx];
@@ -5437,10 +5470,12 @@ static void bcall_build(Compiler *c) {
   if (!comp_chain_alloc(&c->bcall_head, &c->bcall_next, ns, n, &c->bcall_built)) return;
   c->bcall_nscopes = ns;
   c->bcall_count = n;
-  for (int s = 0; s < ns; s++) c->bcall_head[s] = -1;
-  for (int u = n - 1; u >= 0; u--) {   /* reverse: chains run in node order */
-    c->bcall_next[u] = -1;
-    if (nt_kind(nt, u) != NK_CallNode) continue;
+  memset(c->bcall_head, -1, sizeof(int) * (size_t)ns);
+  memset(c->bcall_next, -1, sizeof(int) * (size_t)(n > 0 ? n : 1));
+  int nc = 0;
+  const int *calls = nt_nodes_of_kind(nt, NK_CallNode, &nc);
+  for (int i = nc - 1; i >= 0; i--) {   /* reverse: chains run in node order */
+    int u = calls[i];
     int blk = nt_ref(nt, u, "block");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     int si = (int)(comp_scope_of(c, blk) - c->scopes);
@@ -5472,21 +5507,25 @@ static void ret_build(Compiler *c) {
   if (!comp_chain_alloc(&c->ret_head, &c->ret_next, ns, n, &c->ret_built)) return;
   c->ret_nscopes = ns;
   c->ret_count = n;
-  for (int s = 0; s < ns; s++) c->ret_head[s] = -1;
-  for (int u = n - 1; u >= 0; u--) {   /* reverse: chains run in node order */
-    c->ret_next[u] = -1;
-    if (nt_kind(nt, u) != NK_ReturnNode) continue;
+  memset(c->ret_head, -1, sizeof(int) * (size_t)ns);
+  memset(c->ret_next, -1, sizeof(int) * (size_t)(n > 0 ? n : 1));
+  int nr = 0;
+  const int *rets = nt_nodes_of_kind(nt, NK_ReturnNode, &nr);
+  for (int i = nr - 1; i >= 0; i--) {   /* reverse: chains run in node order */
+    int u = rets[i];
     Scope *sc = comp_scope_of(c, u);
     int si = sc ? (int)(sc - c->scopes) : -1;
     if (si < 0 || si >= ns) continue;
     c->ret_next[u] = c->ret_head[si];
     c->ret_head[si] = u;
   }
-  c->ret_version = nt->version;
+  c->ret_version = nt_kind_gen(nt, NK_ReturnNode);
+  c->ret_rewrites = c->nscope_rewrites;
   c->ret_built = 1;
 }
 int comp_ret_first(Compiler *c, int scope_idx) {
-  if (!c->ret_built || c->ret_version != c->nt->version || c->ret_count != c->nt->count ||
+  unsigned kg = nt_kind_gen(c->nt, NK_ReturnNode);
+  if (!c->ret_built || c->ret_version != kg || c->ret_rewrites != c->nscope_rewrites ||
       c->ret_nscopes < c->nscopes) ret_build(c);
   if (!c->ret_built || scope_idx < 0 || scope_idx >= c->ret_nscopes) return -1;
   return c->ret_head[scope_idx];
@@ -5703,24 +5742,62 @@ int comp_lwrite_next(const Compiler *c, int w) {
    walked the whole table per fixpoint round with a kind filter as the first
    test; these chains hand them just the matching nodes. */
 static void kind_build(Compiler *c) {
-  free(c->kind_head); free(c->kind_next);
   int n = c->nt->count;
-  int nk = 0;
-  for (int i = 0; i < n; i++) if ((int)nt_kind(c->nt, i) >= nk) nk = (int)nt_kind(c->nt, i) + 1;
-  if (nk < 1) nk = 1;
-  if (!comp_chain_alloc(&c->kind_head, &c->kind_next, nk, n, &c->kind_built)) return;
-  c->kind_nkinds = nk;
-  c->kind_count = n;
-  for (int k = 0; k < nk; k++) c->kind_head[k] = -1;
-  for (int i = n - 1; i >= 0; i--) {   /* reverse: chains run in node order */
-    c->kind_next[i] = c->kind_head[(int)nt_kind(c->nt, i)];
-    c->kind_head[(int)nt_kind(c->nt, i)] = i;
+  int nk = NK__COUNT;
+  if (!c->kind_head) {
+    c->kind_head = malloc((size_t)nk * sizeof(int));
+    c->kind_tail = malloc((size_t)nk * sizeof(int));
+    if (!c->kind_head || !c->kind_tail) {
+      free(c->kind_head); free(c->kind_tail); c->kind_head = c->kind_tail = NULL;
+      c->kind_built = 0; return;
+    }
+    c->kind_nkinds = nk;
   }
-  c->kind_version = c->nt->version;
+  if (n > c->kind_cap) {
+    int ncap = c->kind_cap ? c->kind_cap : 256;
+    while (ncap < n) ncap *= 2;
+    int *nn = realloc(c->kind_next, (size_t)ncap * sizeof(int));
+    if (!nn) { c->kind_built = 0; return; }
+    c->kind_next = nn;
+    c->kind_cap = ncap;
+  }
+  memset(c->kind_head, -1, (size_t)nk * sizeof(int));
+  memset(c->kind_tail, -1, (size_t)nk * sizeof(int));
+  for (int i = 0; i < n; i++) {
+    int k = (int)nt_kind(c->nt, i);
+    c->kind_next[i] = -1;
+    if (c->kind_tail[k] >= 0) c->kind_next[c->kind_tail[k]] = i;
+    else c->kind_head[k] = i;
+    c->kind_tail[k] = i;
+  }
+  c->kind_count = n;
+  c->kind_version = c->nt->kind_retype_ver;
   c->kind_built = 1;
 }
+static void kind_extend(Compiler *c) {
+  int n = c->nt->count;
+  if (n > c->kind_cap) {
+    int ncap = c->kind_cap ? c->kind_cap : 256;
+    while (ncap < n) ncap *= 2;
+    int *nn = realloc(c->kind_next, (size_t)ncap * sizeof(int));
+    if (!nn) { c->kind_built = 0; return; }
+    c->kind_next = nn;
+    c->kind_cap = ncap;
+  }
+  for (int i = c->kind_count; i < n; i++) {
+    int k = (int)nt_kind(c->nt, i);
+    c->kind_next[i] = -1;
+    if (c->kind_tail[k] >= 0) c->kind_next[c->kind_tail[k]] = i;
+    else c->kind_head[k] = i;
+    c->kind_tail[k] = i;
+  }
+  c->kind_count = n;
+}
 int comp_kind_first(Compiler *c, int kind) {
-  if (!c->kind_built || c->kind_version != c->nt->version) kind_build(c);
+  if (!c->kind_built || c->kind_version != c->nt->kind_retype_ver || c->nt->count < c->kind_count)
+    kind_build(c);
+  else if (c->nt->count > c->kind_count)
+    kind_extend(c);
   if (!c->kind_built || kind < 0 || kind >= c->kind_nkinds) return -1;
   return c->kind_head[kind];
 }
@@ -5740,20 +5817,24 @@ static void sret_build(Compiler *c) {
   if (!comp_chain_alloc(&c->sret_head, &c->sret_next, ns, n, &c->sret_built)) return;
   c->sret_nscopes = ns;
   c->sret_count = n;
-  for (int s = 0; s < ns; s++) c->sret_head[s] = -1;
-  for (int r = n - 1; r >= 0; r--) {   /* reverse: chains run in node order */
-    c->sret_next[r] = -1;
-    if (nt_kind(c->nt, r) != NK_ReturnNode) continue;
+  memset(c->sret_head, -1, sizeof(int) * (size_t)ns);
+  memset(c->sret_next, -1, sizeof(int) * (size_t)(n > 0 ? n : 1));
+  int nr = 0;
+  const int *rets = nt_nodes_of_kind(c->nt, NK_ReturnNode, &nr);
+  for (int i = nr - 1; i >= 0; i--) {   /* reverse: chains run in node order */
+    int r = rets[i];
     int si = c->nscope ? c->nscope[r] : 0;
     if (si < 0 || si >= ns) si = 0;
     c->sret_next[r] = c->sret_head[si];
     c->sret_head[si] = r;
   }
-  c->sret_version = c->nt->version;
+  c->sret_version = nt_kind_gen(c->nt, NK_ReturnNode);
+  c->sret_rewrites = c->nscope_rewrites;
   c->sret_built = 1;
 }
 int comp_sret_first(Compiler *c, int scope_idx) {
-  if (!c->sret_built || c->sret_version != c->nt->version ||
+  unsigned kg = nt_kind_gen(c->nt, NK_ReturnNode);
+  if (!c->sret_built || c->sret_version != kg || c->sret_rewrites != c->nscope_rewrites ||
       c->sret_nscopes < c->nscopes) sret_build(c);
   if (!c->sret_built || scope_idx < 0 || scope_idx >= c->sret_nscopes) return -1;
   return c->sret_head[scope_idx];
@@ -5880,7 +5961,7 @@ static int sm_top_last(Compiler *c, const char *name, int side) {
   }
   if (sm_nscopes != c->nscopes) sm_build(c);
   if (!sm_buckets) return -1;
-  unsigned b = sm_hash(-1, name, 0) % (unsigned)sm_buckets;
+  unsigned b = sm_hash(-1, name, 0) & (unsigned)(sm_buckets - 1);
   for (int s = tm_head[b]; s >= 0; s = tm_next[s])
     if (sm_toplevel(c, s) && !c->scopes[s].is_cmethod == !side && c->scopes[s].name &&
         sp_streq(c->scopes[s].name, name)) return s;
@@ -6021,18 +6102,22 @@ int comp_toplevel_mod_defines(Compiler *c, int id, const char *name, int extend)
    at its hash, probing linearly, and is built by the first ask that wants
    it; an append adds to it, and the one removal (codegen's escape of a
    copied argument) drops it. */
-enum { SCOPE_LIDX_MIN = 6 };
+typedef struct ScopeLidx { const char *name; unsigned hash; int idx; } ScopeLidx;
+enum { SCOPE_LIDX_MIN = 4 };
 static void scope_lidx_add(Scope *s, int i) {
-  unsigned m = (unsigned)(s->lidx_cap - 1), h = sp_strhash(s->locals[i].name) & m;
-  while (s->lidx[h]) h = (h + 1) & m;
-  s->lidx[h] = i + 1;
+  const char *nm = s->locals[i].name;
+  unsigned h0 = sp_strhash(nm), m = (unsigned)(s->lidx_cap - 1), h = h0 & m;
+  while (s->lidx[h].name) h = (h + 1) & m;
+  s->lidx[h].name = nm;
+  s->lidx[h].hash = h0;
+  s->lidx[h].idx = i;
 }
 static void scope_lidx_build(Scope *s) {
   int cap = 16;
-  while (cap < s->nlocals * 2) cap *= 2;
-  if (s->lidx_cap != cap) { free(s->lidx); s->lidx = malloc(sizeof(int) * (size_t)cap); s->lidx_cap = cap; }
+  while (cap < s->nlocals * 4) cap *= 2;
+  if (s->lidx_cap != cap) { free(s->lidx); s->lidx = malloc(sizeof(ScopeLidx) * (size_t)cap); s->lidx_cap = cap; }
   if (!s->lidx) { s->lidx_cap = 0; return; }
-  memset(s->lidx, 0, sizeof(int) * (size_t)cap);
+  memset(s->lidx, 0, sizeof(ScopeLidx) * (size_t)cap);
   for (int i = 0; i < s->nlocals; i++) scope_lidx_add(s, i);
 }
 /* A define_method block's scope reads and writes the locals of its definer's def as that def's own (Scope.env_host):
@@ -6047,14 +6132,17 @@ static Scope *scope_env_owner(Scope *s, const char *name) {
 }
 LocalVar *scope_local(Scope *s, const char *name) {
   IMEMO_DEP_SCOPE(s->idx);
-  Scope *host = scope_env_owner(s, name);
-  if (host) return scope_local(host, name);
+  if (s->env_host) {
+    Scope *host = scope_env_owner(s, name);
+    if (host) return scope_local(host, name);
+  }
   if (s->nlocals >= SCOPE_LIDX_MIN) {
-    if (!s->lidx || s->nlocals * 2 > s->lidx_cap) scope_lidx_build(s);
+    if (!s->lidx || s->nlocals * 4 > s->lidx_cap) scope_lidx_build(s);
     if (s->lidx) {
-      unsigned m = (unsigned)(s->lidx_cap - 1), h = sp_strhash(name) & m;
-      for (int k; (k = s->lidx[h]) != 0; h = (h + 1) & m)
-        if (sp_streq(s->locals[k - 1].name, name)) return &s->locals[k - 1];
+      unsigned h0 = sp_strhash(name), m = (unsigned)(s->lidx_cap - 1), h = h0 & m;
+      for (; s->lidx[h].name; h = (h + 1) & m)
+        if (s->lidx[h].hash == h0 && (s->lidx[h].name == name || sp_streq(s->lidx[h].name, name)))
+          return &s->locals[s->lidx[h].idx];
       return NULL;
     }
   }
@@ -6066,7 +6154,7 @@ LocalVar *scope_local(Scope *s, const char *name) {
    (dropped: the slots after it moved). */
 void scope_locals_appended(Scope *s) {
   if (!s->lidx) return;
-  if (s->nlocals * 2 > s->lidx_cap) { free(s->lidx); s->lidx = NULL; s->lidx_cap = 0; }
+  if (s->nlocals * 4 > s->lidx_cap) { free(s->lidx); s->lidx = NULL; s->lidx_cap = 0; }
   else scope_lidx_add(s, s->nlocals - 1);
 }
 void scope_locals_removed(Scope *s) {
@@ -6496,6 +6584,12 @@ void comp_shadow_name(Compiler *c, int ci, const char *name, char *out, size_t s
 
 /* Mark scope si a hidden copy of kind (SHADOW_PREP or SHADOW_INC) of the
    method the program wrote as `user`. */
+/* See compiler.h. */
+int comp_has_send_behind(const Compiler *c) {
+  for (int i = 0; i < c->nscopes; i++)
+    if (c->scopes[i].super_behind && c->scopes[i].shadow_user && is_send_family(c->scopes[i].shadow_user)) return 1;
+  return 0;
+}
 void comp_scope_set_shadow(Compiler *c, int si, int kind, const char *user) {
   Scope *s = &c->scopes[si];
   free(s->shadow_user);

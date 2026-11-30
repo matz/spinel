@@ -979,7 +979,7 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
   const char *arch = NULL, *os = NULL;
   if (!sp_streq(cc_cmd, "cc") || sizeof(void *) == 4) {
     int x64 = 0, arm64 = 0, is_i386 = 0, arm = 0, wasm32 = 0;
-    int wasi = 0, lin = 0, apple = 0, fbsd = 0, obsd = 0, win32 = 0;
+    int wasi = 0, lin = 0, apple = 0, fbsd = 0, obsd = 0, nbsd = 0, win32 = 0;
     char ccq[1024];
 #ifdef _WIN32
     snprintf(ccq, sizeof ccq, "%s -E -dM -x c NUL 2>NUL", cc_cmd);
@@ -1002,6 +1002,7 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
         else if (!strncmp(line, "#define __APPLE__ ", 18)) apple = 1;
         else if (!strncmp(line, "#define __FreeBSD__ ", 20)) fbsd = 1;
         else if (!strncmp(line, "#define __OpenBSD__ ", 20)) obsd = 1;
+        else if (!strncmp(line, "#define __NetBSD__ ", 19)) nbsd = 1;
         else if (!strncmp(line, "#define _WIN32 ", 15)) win32 = 1;
       }
       pclose(fp);
@@ -1015,7 +1016,7 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
       if (x64) { x64 = 0; is_i386 = 1; }
     }
     arch = (x64 && win32) ? "x64" : x64 ? "x86_64" : arm64 ? "aarch64" : is_i386 ? "i686" : arm ? "arm" : wasm32 ? "wasm32" : "unknown";
-    os = wasi ? "wasi" : lin ? "linux" : apple ? "darwin" : fbsd ? "freebsd" : obsd ? "openbsd" : win32 ? "mingw-ucrt" : "unknown";
+    os = wasi ? "wasi" : lin ? "linux" : apple ? "darwin" : fbsd ? "freebsd" : obsd ? "openbsd" : nbsd ? "netbsd" : win32 ? "mingw-ucrt" : "unknown";
   }
   else {
 #if defined(__i386__)
@@ -1046,6 +1047,8 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
     os = "freebsd";
 #elif defined(__OpenBSD__)
     os = "openbsd";
+#elif defined(__NetBSD__)
+    os = "netbsd";
 #elif defined(_WIN32)
     os = "mingw-ucrt";
 #else
@@ -1661,7 +1664,9 @@ int main(int argc, char **argv) {
       if (c_is_temp) remove(c_path);
       return 1;
     }
-    rt_lib = exc_abort ? (gc_none ? "wasm32-wasi/libspinel_rt_noexc_nogc.a" : "wasm32-wasi/libspinel_rt_noexc.a")
+    /* (a --debug or -g build's abort runtime gives the full uncaught report) */
+    rt_lib = exc_abort ? (gc_none ? "wasm32-wasi/libspinel_rt_noexc_nogc.a"
+                          : want_g ? "wasm32-wasi/libspinel_rt_noexc_report.a" : "wasm32-wasi/libspinel_rt_noexc.a")
                        : (gc_none ? "wasm32-wasi/libspinel_rt_nogc.a" : "wasm32-wasi/libspinel_rt.a");
     if (run_mode) {
       fprintf(stderr, "spinel: -E cannot run a wasm32-wasi module; build it and run it with wasmtime\n");
@@ -1799,6 +1804,7 @@ int main(int argc, char **argv) {
     if (!exc_abort)
       for (size_t wi = 0; wi < sizeof wcfl / sizeof wcfl[0]; wi++) { s_add(&cmd, wcfl[wi]); s_add(&cmd, " "); bi_put(&bi, "cflag", wcfl[wi]); }
     if (exc_abort) { s_add(&cmd, "-DSP_EXC_ABORT "); bi_put(&bi, "define", "-DSP_EXC_ABORT"); }
+    if (exc_abort && want_g && !gc_none) { s_add(&cmd, "-DSP_EXC_ABORT_REPORT "); bi_put(&bi, "define", "-DSP_EXC_ABORT_REPORT"); }
   }
   /* --exceptions=abort on the host: the program takes the runtime's abort
      form, and a --debug or -g build its full-report form (runtime_archive) */

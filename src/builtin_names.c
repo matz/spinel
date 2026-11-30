@@ -84,6 +84,8 @@ int is_method_invoke(const char *n) {
 }
 
 int is_bind_call(const char *n) { return n && sp_streq(n, "bind_call"); }
+/* bind: an UnboundMethod's Method bound to its argument */
+int is_bind_name(const char *n) { return n && sp_streq(n, "bind"); }
 
 int is_kind_query(const char *n) {
   return sp_streq(n, "is_a?") || sp_streq(n, "kind_of?") || sp_streq(n, "instance_of?");
@@ -136,6 +138,7 @@ int is_object_root(const char *n) {
 int is_send_family(const char *n) {
   return sp_streq(n, "send") || sp_streq(n, "__send__") || is_public_send(n);
 }
+const char *const send_family_names[] = { "send", "__send__", "public_send", NULL };
 int is_public_send(const char *n) {
   return sp_streq(n, "public_send");
 }
@@ -243,6 +246,11 @@ int is_itself_name(const char *n) {
 
 int is_each_char_name(const char *n) {
   return sp_streq(n, "each_char");
+}
+int adjacent_run_mode(const char *n) {
+  if (!n) return 0;
+  if (sp_streq(n, "chunk_while")) return 1;
+  return sp_streq(n, "slice_when") ? 2 : 0;
 }
 
 int is_tap_alias(const char *n) {
@@ -903,6 +911,10 @@ int is_block_self_call(const char *recv, const char *n) {
   return n && (is_self_rebinding_call(n) || is_define_method_name(n) || is_class_builder(recv, n));
 }
 
+int is_ancestry_list_name(const char *n) {
+  return n && (sp_streq(n, "ancestors") || sp_streq(n, "included_modules"));
+}
+
 int is_class_relatives_query(const char *n) {
   return sp_streq(n, "ancestors") || sp_streq(n, "superclass") || sp_streq(n, "subclasses") ||
          sp_streq(n, "descendants") || sp_streq(n, "included_modules");
@@ -925,6 +937,8 @@ const char METHOD_NAME[] = "method";
 int is_bound_method_maker(const char *n) { return n && (sp_streq(n, METHOD_NAME) || sp_streq(n, PUBLIC_METHOD_NAME)); }
 /* super_method: the Method of the same method one step up its owner's chain */
 int is_super_method_name(const char *n) { return n && sp_streq(n, "super_method"); }
+/* unbind: the UnboundMethod of a Method */
+int is_unbind_name(const char *n) { return n && sp_streq(n, "unbind"); }
 int is_method_object_maker(const char *n) {
   return n && (sp_streq(n, "method") || sp_streq(n, "public_method") || sp_streq(n, "singleton_method") ||
                sp_streq(n, "instance_method") || sp_streq(n, "public_instance_method"));
@@ -1060,7 +1074,10 @@ int is_object_loader(const char *recv, const char *meth, int argc) {
 
 /* UnboundMethod#bind and bind_call */
 int is_method_bind_name(const char *n) {
-  return n && (sp_streq(n, "bind") || is_bind_call(n));
+  return is_bind_name(n) || is_bind_call(n);
+}
+int is_source_location_name(const char *n) {
+  return n && sp_streq(n, "source_location");
 }
 
 /* Timeout.timeout(sec, klass): raises klass.new when the time runs out */
@@ -1586,31 +1603,33 @@ int is_basic_object_name(const char *n) {
    lookup compared the name with every row, and is asked of class names per
    call (is_builtin_reopen, of each class a poly block dispatch weighs). */
 #define BUILTIN_ROW_CAP 512   /* a power of two above 4 * the rows */
-static short builtin_row_slot[BUILTIN_ROW_CAP];
+static struct { const char *name; short slot; } builtin_row_ht[BUILTIN_ROW_CAP];
 static int builtin_row_built;
+static void builtin_row_put(const char *name, short slot) {
+  unsigned h = sp_strhash(name) & (BUILTIN_ROW_CAP - 1);
+  while (builtin_row_ht[h].name && !sp_streq(builtin_row_ht[h].name, name))
+    h = (h + 1) & (BUILTIN_ROW_CAP - 1);
+  if (!builtin_row_ht[h].name) { builtin_row_ht[h].name = name; builtin_row_ht[h].slot = slot; }
+}
 int builtin_core_class_slot(const char *n) {
   if (!n) return -1;
   const BuiltinClass *r;
   if (!builtin_row_built) {
-    for (int i = 0; i < BUILTIN_ROW_CAP; i++) builtin_row_slot[i] = -1;
-    for (int i = 0; (r = builtin_class_at(i)) != NULL; i++) {
-      unsigned h = sp_strhash(r->name) & (BUILTIN_ROW_CAP - 1);
-      while (builtin_row_slot[h] >= 0 && !sp_streq(builtin_class_at(builtin_row_slot[h])->name, r->name))
-        h = (h + 1) & (BUILTIN_ROW_CAP - 1);
-      if (builtin_row_slot[h] < 0) builtin_row_slot[h] = (short)i;   /* a later row of the name: the first answers */
-    }
+    for (int i = 0; (r = builtin_class_at(i)) != NULL; i++)
+      builtin_row_put(r->name, (short)i);   /* a later row of the name: the first answers */
+    builtin_row_put("StringIO", CORE_STRINGIO);
+    builtin_row_put("Set", CORE_SET);
+    builtin_row_put(CLASS_REOPEN_NAME, CORE_CLASS_REOPEN);
+    builtin_row_put("FileTest", CORE_FILETEST);
+    builtin_row_put("Errno", CORE_ERRNO);
+    builtin_row_put("Warning", CORE_WARNING);
     builtin_row_built = 1;
   }
   unsigned h = sp_strhash(n) & (BUILTIN_ROW_CAP - 1);
-  while (builtin_row_slot[h] >= 0 && !sp_streq(builtin_class_at(builtin_row_slot[h])->name, n))
+  while (builtin_row_ht[h].name) {
+    if (sp_streq(builtin_row_ht[h].name, n)) return builtin_row_ht[h].slot;
     h = (h + 1) & (BUILTIN_ROW_CAP - 1);
-  if (builtin_row_slot[h] >= 0) return builtin_row_slot[h];
-  if (sp_streq(n, "StringIO")) return CORE_STRINGIO;
-  if (sp_streq(n, "Set")) return CORE_SET;
-  if (sp_streq(n, CLASS_REOPEN_NAME)) return CORE_CLASS_REOPEN;
-  if (sp_streq(n, "FileTest")) return CORE_FILETEST;
-  if (sp_streq(n, "Errno")) return CORE_ERRNO;
-  if (sp_streq(n, "Warning")) return CORE_WARNING;
+  }
   return -1;
 }
 
@@ -2456,26 +2475,138 @@ int builtin_class_id_answers(int id, const char *m, int cmeth) {
 
 #include "builtin_method_tables.inc"
 static int bmt_cmp(const void *k, const void *e) { return strcmp((const char *)k, ((const BuiltinMethodTable *)e)->name); }
+typedef struct {
+  const char *name;
+  unsigned hash;
+  unsigned short tidx;
+  unsigned short flags;
+  unsigned char sing;
+  unsigned char has;
+  unsigned char undef;
+} BmtMemSlot;
+
+static const BuiltinMethodTable **bmt_ht;
+static unsigned bmt_ht_mask;
+static const BuiltinMethodTable ***bmt_anc_ptrs;
+static BmtMemSlot *bmt_mem_ht;
+static unsigned bmt_mem_mask;
+static const BmtAlias **bmt_alias_ht;
+static unsigned bmt_alias_mask;
+static int bmt_ht_built;
+
+static void bmt_mem_put(unsigned short tidx, unsigned char sing, const char *name,
+                        unsigned short flags, int is_undef) {
+  unsigned nh = sp_strhash(name);
+  unsigned h = (nh ^ ((unsigned)tidx * 2654435761u) ^ ((unsigned)sing * 2246822519u)) & bmt_mem_mask;
+  while (bmt_mem_ht[h].name) {
+    if (bmt_mem_ht[h].tidx == tidx && bmt_mem_ht[h].sing == sing &&
+        bmt_mem_ht[h].hash == nh && sp_streq(bmt_mem_ht[h].name, name)) {
+      if (is_undef) bmt_mem_ht[h].undef = 1;
+      else { bmt_mem_ht[h].has = 1; bmt_mem_ht[h].flags = flags; }
+      return;
+    }
+    h = (h + 1) & bmt_mem_mask;
+  }
+  bmt_mem_ht[h].name = name;
+  bmt_mem_ht[h].hash = nh;
+  bmt_mem_ht[h].tidx = tidx;
+  bmt_mem_ht[h].sing = sing;
+  if (is_undef) { bmt_mem_ht[h].undef = 1; }
+  else { bmt_mem_ht[h].has = 1; bmt_mem_ht[h].flags = flags; }
+}
+
+static void bmt_tables_init(void) {
+  if (bmt_ht_built) return;
+  size_t n = sizeof BUILTIN_METHOD_TABLES / sizeof *BUILTIN_METHOD_TABLES;
+  size_t cap = 16;
+  while (cap < n * 4) cap <<= 1;
+  bmt_ht = sp_xcalloc(cap, sizeof(*bmt_ht));
+  bmt_ht_mask = (unsigned)(cap - 1);
+  for (size_t i = 0; i < n; i++) {
+    unsigned h = sp_strhash(BUILTIN_METHOD_TABLES[i].name) & bmt_ht_mask;
+    while (bmt_ht[h]) h = (h + 1) & bmt_ht_mask;
+    bmt_ht[h] = &BUILTIN_METHOD_TABLES[i];
+  }
+  /* Pre-resolve every ancestor name pointer so ancestor walks skip bmt_find. */
+  bmt_anc_ptrs = sp_xcalloc(n, sizeof(*bmt_anc_ptrs));
+  size_t total_mem = 0;
+  for (size_t i = 0; i < n; i++) {
+    const BuiltinMethodTable *t = &BUILTIN_METHOD_TABLES[i];
+    total_mem += (size_t)t->ninst + (size_t)t->nsing + (size_t)t->nundef + (size_t)t->nsundef;
+    if (t->nanc > 0) {
+      bmt_anc_ptrs[i] = sp_xmalloc((size_t)t->nanc * sizeof(*bmt_anc_ptrs[i]));
+      for (int j = 0; j < t->nanc; j++) {
+        const char *an = t->ancestors[j];
+        unsigned h = sp_strhash(an) & bmt_ht_mask;
+        const BuiltinMethodTable *hit = NULL;
+        while (bmt_ht[h]) {
+          if (sp_streq(bmt_ht[h]->name, an)) { hit = bmt_ht[h]; break; }
+          h = (h + 1) & bmt_ht_mask;
+        }
+        bmt_anc_ptrs[i][j] = hit;
+      }
+    }
+  }
+  size_t mcap = 16;
+  while (mcap < total_mem * 4) mcap <<= 1;
+  bmt_mem_ht = sp_xcalloc(mcap, sizeof(*bmt_mem_ht));
+  bmt_mem_mask = (unsigned)(mcap - 1);
+  for (size_t i = 0; i < n; i++) {
+    const BuiltinMethodTable *t = &BUILTIN_METHOD_TABLES[i];
+    for (int j = 0; j < t->ninst; j++) bmt_mem_put((unsigned short)i, 0, t->inst[j], t->iflags[j], 0);
+    for (int j = 0; j < t->nsing; j++) bmt_mem_put((unsigned short)i, 1, t->sing[j], t->sflags[j], 0);
+    for (int j = 0; j < t->nundef; j++) bmt_mem_put((unsigned short)i, 0, t->undef[j], 0, 1);
+    for (int j = 0; j < t->nsundef; j++) bmt_mem_put((unsigned short)i, 1, t->sundef[j], 0, 1);
+  }
+  size_t na = sizeof BMT_ALIASES / sizeof *BMT_ALIASES;
+  size_t acap = 16;
+  while (acap < na * 4) acap <<= 1;
+  bmt_alias_ht = sp_xcalloc(acap, sizeof(*bmt_alias_ht));
+  bmt_alias_mask = (unsigned)(acap - 1);
+  for (size_t i = 0; i < na; i++) {
+    unsigned h = (sp_strhash(BMT_ALIASES[i].owner) ^ (sp_strhash(BMT_ALIASES[i].name) * 2654435761u)) & bmt_alias_mask;
+    while (bmt_alias_ht[h]) h = (h + 1) & bmt_alias_mask;
+    bmt_alias_ht[h] = &BMT_ALIASES[i];
+  }
+  bmt_ht_built = 1;
+}
+
 static const BuiltinMethodTable *bmt_find(const char *name) {
-  return name ? bsearch(name, BUILTIN_METHOD_TABLES, sizeof BUILTIN_METHOD_TABLES / sizeof *BUILTIN_METHOD_TABLES,
-                        sizeof *BUILTIN_METHOD_TABLES, bmt_cmp) : NULL;
+  if (!name) return NULL;
+  if (!bmt_ht_built) bmt_tables_init();
+  unsigned h = sp_strhash(name) & bmt_ht_mask;
+  while (bmt_ht[h]) {
+    if (sp_streq(bmt_ht[h]->name, name)) return bmt_ht[h];
+    h = (h + 1) & bmt_ht_mask;
+  }
+  return NULL;
+}
+static inline const BmtMemSlot *bmt_mem_find(const BuiltinMethodTable *t, int sing_side, const char *m, unsigned nh) {
+  unsigned tidx = (unsigned)(t - BUILTIN_METHOD_TABLES);
+  unsigned h = (nh ^ (tidx * 2654435761u) ^ ((unsigned)sing_side * 2246822519u)) & bmt_mem_mask;
+  while (bmt_mem_ht[h].name) {
+    if (bmt_mem_ht[h].tidx == tidx && bmt_mem_ht[h].sing == (unsigned char)sing_side &&
+        bmt_mem_ht[h].hash == nh && sp_streq(bmt_mem_ht[h].name, m))
+      return &bmt_mem_ht[h];
+    h = (h + 1) & bmt_mem_mask;
+  }
+  return NULL;
 }
 /* The name CRuby's Method#== knows builtin cls's instance method `name` by:
    the first of the names that are one method (Array#size and #length;
    TrueClass#to_s and #inspect), or `name` itself for a method with no
    alias. Two Methods of one builtin method are equal whichever name made
    them, so the Method's identity key is built from this. */
-static int bmt_alias_cmp(const void *k, const void *e) {
-  const char *const *key = k;
-  const BmtAlias *a = e;
-  int c = strcmp(key[0], a->owner);
-  return c ? c : strcmp(key[1], a->name);
-}
 const char *builtin_method_canonical(const char *cls, const char *name) {
   if (!cls || !name) return name;
-  const char *key[2] = { cls, name };
-  const BmtAlias *a = bsearch(key, BMT_ALIASES, sizeof BMT_ALIASES / sizeof *BMT_ALIASES, sizeof *BMT_ALIASES, bmt_alias_cmp);
-  return a ? a->canonical : name;
+  if (!bmt_ht_built) bmt_tables_init();
+  unsigned h = (sp_strhash(cls) ^ (sp_strhash(name) * 2654435761u)) & bmt_alias_mask;
+  while (bmt_alias_ht[h]) {
+    if (sp_streq(bmt_alias_ht[h]->owner, cls) && sp_streq(bmt_alias_ht[h]->name, name))
+      return bmt_alias_ht[h]->canonical;
+    h = (h + 1) & bmt_alias_mask;
+  }
+  return name;
 }
 /* Every name builtin cls's own alias group holds that CRuby's Method#== calls one
    method with `canonical` (itself included), as " a b c " with a space each
@@ -2584,34 +2715,25 @@ static unsigned bmt_loaded(void) {
   seen = n;
   return m;
 }
-static int bmt_has(const char *const *names, const unsigned short *flags, int n, const char *m, unsigned must, int pub) {
-  int lo = 0, hi = n;
-  while (lo < hi) {
-    int mid = lo + (hi - lo) / 2, c = strcmp(m, names[mid]);
-    if (!c) return !must || ((flags[mid] & must) && (!pub || (flags[mid] & BMT_PUBLIC)));
-    if (c < 0) hi = mid; else lo = mid + 1;
-  }
-  return 0;
-}
-/* Does t undefine m itself (sing_side: on its singleton class)? */
-static int bmt_undefines(const BuiltinMethodTable *t, const char *m, int sing_side) {
-  return sing_side ? bmt_has(t->sundef, NULL, t->nsundef, m, 0, 0) : bmt_has(t->undef, NULL, t->nundef, m, 0, 0);
-}
 /* Does an ancestor of t ahead of root (NULL: any) have m among its own instance methods (sing_side: singleton
    methods of a class); pub: only a public one counts. 1 it does (*who, when given, names it), -1 the lookup
    reaches an ancestor that undefines m first (it stops there), 0 neither */
 static int bmt_ancestors_have(const BuiltinMethodTable *t, const char *m, int sing_side, unsigned must, int pub, const char *root,
                               const char **who) {
+  const BuiltinMethodTable *const *ancs = bmt_anc_ptrs[t - BUILTIN_METHOD_TABLES];
+  unsigned nh = sp_strhash(m);
   for (int i = 0; i < t->nanc; i++) {
-    if (root && !strcmp(t->ancestors[i], root)) break;
-    const BuiltinMethodTable *a = bmt_find(t->ancestors[i]);
+    if (root && sp_streq(t->ancestors[i], root)) break;
+    const BuiltinMethodTable *a = ancs[i];
     if (!a || (must && !((t->aflags[i] & must) && (a->flags & must)))) continue;
     if (sing_side && a->module) continue;
-    if (sing_side ? bmt_has(a->sing, a->sflags, a->nsing, m, must, pub) : bmt_has(a->inst, a->iflags, a->ninst, m, must, pub)) {
+    const BmtMemSlot *s = bmt_mem_find(a, sing_side, m, nh);
+    if (!s) continue;
+    if (s->has && (!must || ((s->flags & must) && (!pub || (s->flags & BMT_PUBLIC))))) {
       if (who) *who = t->ancestors[i];
       return 1;
     }
-    if (bmt_undefines(a, m, sing_side)) return -1;
+    if (s->undef) return -1;
   }
   return 0;
 }
@@ -2620,11 +2742,13 @@ static int bmt_ancestors_have(const BuiltinMethodTable *t, const char *m, int si
    undefine on the way -1, neither 0 */
 static int bmt_singleton_chain(const BuiltinMethodTable *t, const char *m, unsigned must, const char **who) {
   if (!t->module) return bmt_ancestors_have(t, m, 1, must, 1, NULL, who);
-  if (bmt_has(t->sing, t->sflags, t->nsing, m, must, 1)) {
+  const BmtMemSlot *s = bmt_mem_find(t, 1, m, sp_strhash(m));
+  if (!s) return 0;
+  if (s->has && (!must || ((s->flags & must) && (s->flags & BMT_PUBLIC)))) {
     if (who) *who = t->name;
     return 1;
   }
-  return bmt_undefines(t, m, 1) ? -1 : 0;
+  return s->undef ? -1 : 0;
 }
 int builtin_method_answers(const char *cls, const char *name, int sg, int certain) {
   const BuiltinMethodTable *t = bmt_find(cls);
@@ -2675,13 +2799,17 @@ const char *builtin_super_owner(const char *root, const char *m, int after_root)
   const BuiltinMethodTable *t = bmt_find(root);
   unsigned must = bmt_loaded();
   if (!t || !m || !(t->flags & must)) return NULL;
+  const BuiltinMethodTable *const *ancs = bmt_anc_ptrs[t - BUILTIN_METHOD_TABLES];
+  unsigned nh = sp_strhash(m);
   for (int i = after_root ? 1 : 0; i < t->nanc; i++) {
     if (!(t->aflags[i] & must)) continue;   /* (a library the program has not required) */
-    const BuiltinMethodTable *a = bmt_find(t->ancestors[i]);
+    const BuiltinMethodTable *a = ancs[i];
     if (!a) return NULL;
     if (!(a->flags & must)) continue;
-    if (bmt_has(a->inst, a->iflags, a->ninst, m, must, 0)) return a->name;
-    if (bmt_undefines(a, m, 0)) return NULL;
+    const BmtMemSlot *s = bmt_mem_find(a, 0, m, nh);
+    if (!s) continue;
+    if (s->has && (!must || (s->flags & must))) return a->name;
+    if (s->undef) return NULL;
   }
   return NULL;
 }
@@ -2711,8 +2839,9 @@ const char *builtin_ancestor_at(const char *cls, int i) {
   if (!t || !(t->flags & must)) return NULL;
   int k = 0, j = i;
   if (bmt_walk.t == t && bmt_walk.must == must && i > bmt_walk.i) k = bmt_walk.k + 1, j = i - bmt_walk.i - 1;
+  const BuiltinMethodTable *const *ancs = bmt_anc_ptrs[t - BUILTIN_METHOD_TABLES];
   for (; k < t->nanc; k++) {
-    const BuiltinMethodTable *a = bmt_find(t->ancestors[k]);
+    const BuiltinMethodTable *a = ancs[k];
     if (!a || !((t->aflags[k] & must) && (a->flags & must))) continue;
     if (j-- == 0) {
       bmt_walk.t = t, bmt_walk.must = must, bmt_walk.i = i, bmt_walk.k = k;
@@ -2725,7 +2854,9 @@ const char *builtin_ancestor_at(const char *cls, int i) {
 int builtin_owns_instance_method(const char *cls, const char *m) {
   const BuiltinMethodTable *t = bmt_find(cls);
   unsigned must = bmt_loaded();
-  return t && m && (t->flags & must) && bmt_has(t->inst, t->iflags, t->ninst, m, must, 0);
+  if (!t || !m || !(t->flags & must)) return 0;
+  const BmtMemSlot *s = bmt_mem_find(t, 0, m, sp_strhash(m));
+  return s && s->has && (!must || (s->flags & must));
 }
 /* does the builtin class with run-time id `id` (-105 for Hash), or a builtin class above it and below Object,
    answer m? A program's class under it (`class MyH < Hash`) answers m by that method before a top-level def */
@@ -2964,6 +3095,7 @@ int is_class_name_name(const char *n) { return n && sp_streq(n, "name"); }
 
 int is_alias_method_name(const char *n) { return n && sp_streq(n, "alias_method"); }
 
+const char EXTEND_NAME[] = "extend";
 const char DEFINE_METHOD_NAME[] = "define_method";
 const char RT_BODY_METHOD_NAME[] = "__spinel_rt_body";
 int is_define_method_name(const char *n) {
@@ -3459,6 +3591,7 @@ int is_refine_name(const char *n) { return n && sp_streq(n, "refine"); }
 int is_enum_helper_name(const char *n) {
   return n && (sp_streq(n, "__enum_pairs") || sp_streq(n, "__enum_count_int"));
 }
+int is_enum_item_helper(const char *n) { return n && sp_streq(n, "__enum_item"); }
 /* The calls by which a method body changes what the load record holds:
    ones that define, undefine or set methods, constants or variables, mix
    a module in or refine, load a file, or run code it cannot follow from

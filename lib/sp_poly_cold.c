@@ -2739,17 +2739,6 @@ sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console) 
      enumerable_method_names in src/codegen_call.c), plus each and size,
      which Array, Hash, Range and Enumerator all define. A boxed Array,
      Hash, Range or Enumerator runs every one of them. */
-  static const char *const enumm[] = {
-    "each", "size",
-    "all?", "any?", "chain", "chunk", "chunk_while", "collect", "collect_concat",
-    "compact", "count", "cycle", "detect", "drop", "drop_while", "each_cons",
-    "each_entry", "each_slice", "each_with_index", "each_with_object", "entries",
-    "filter", "filter_map", "find", "find_all", "find_index", "first", "flat_map",
-    "grep", "grep_v", "group_by", "include?", "inject", "lazy", "map", "max",
-    "max_by", "member?", "min", "min_by", "minmax", "minmax_by", "none?", "one?",
-    "partition", "reduce", "reject", "reverse_each", "select", "slice_after",
-    "slice_before", "slice_when", "sort", "sort_by", "sum", "take", "take_while",
-    "tally", "to_a", "to_h", "to_set", "uniq", "zip", NULL };
   static const char *const numm[] = {
     "+", "-", "*", "/", "%", "**", "<=>", "<", ">", "<=", ">=", "abs",
     "to_i", "to_int", "to_f", "to_r", "to_c", "zero?", "positive?",
@@ -2793,11 +2782,6 @@ sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console) 
        Range, boxed or not (K-026). */
     "to_set",
     NULL };
-  static const char *const symm[] = {
-    "to_proc", "to_sym", "id2name", "name", "length", "size", "succ", "next",
-    "upcase", "downcase", "capitalize", "swapcase", "empty?", "start_with?",
-    "end_with?", "<=>", "[]",
-    "casecmp", "casecmp?", "clamp", "intern", "match?", "slice", NULL };
   /* Verified against src/builtin_ops.c's bop_rows on 2026-10-12: every
      TY_PROC row bop_rows registers, beyond what uni[] above already
      covers, is already a literal in this array -- there is nothing bop_rows
@@ -2805,9 +2789,6 @@ sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console) 
      re-checks this fact on every build and fails loudly if it ever stops
      holding, instead of regenerating this array (there is nothing to
      generate). */
-  static const char *const procm[] = {
-    "call", "()", "[]", "yield", "arity", "lambda?", "curry", "to_proc",
-    "parameters", "<<", ">>", "source_location", NULL };
   /* A Method's and an UnboundMethod's own names: the ones the literal
      respond_to?(:m) fold already answers true for, so a name held in a
      variable gets the same answer (observer's add_observer(m, :call)). */
@@ -2857,18 +2838,18 @@ sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console) 
   if (sp_bsub_cls_fn && v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id) && sp_bsub_cls_fn(v) >= 0)
     cn = "Hash";
   if (strcmp(cn, "Array") == 0)
-    return sp_str_in_list(m, enumm) || sp_str_in_list(m, sp_gen_responds_array);
+    return sp_str_in_list(m, sp_gen_responds_enumerable) || sp_str_in_list(m, sp_gen_responds_array);
   if (strcmp(cn, "Hash") == 0)
-    return sp_str_in_list(m, enumm) || sp_str_in_list(m, sp_gen_responds_hash);
+    return sp_str_in_list(m, sp_gen_responds_enumerable) || sp_str_in_list(m, sp_gen_responds_hash);
   if (strcmp(cn, "String") == 0) return sp_str_in_list(m, sp_gen_responds_string);
   if (strcmp(cn, "Integer") == 0)
     return sp_str_in_list(m, numm) || sp_str_in_list(m, intm) || sp_str_in_list(m, sp_gen_responds_integer);
   if (strcmp(cn, "Float") == 0)
     return sp_str_in_list(m, numm) || sp_str_in_list(m, sp_gen_responds_float);
   if (strcmp(cn, "Range") == 0)
-    return sp_str_in_list(m, enumm) || sp_str_in_list(m, rngm);
-  if (strcmp(cn, "Symbol") == 0) return sp_str_in_list(m, symm);
-  if (strcmp(cn, "Proc") == 0) return sp_str_in_list(m, procm);
+    return sp_str_in_list(m, sp_gen_responds_enumerable) || sp_str_in_list(m, rngm);
+  if (strcmp(cn, "Symbol") == 0) return sp_str_in_list(m, sp_gen_responds_symbol);
+  if (strcmp(cn, "Proc") == 0) return sp_str_in_list(m, sp_gen_responds_proc);
   if (strcmp(cn, "Method") == 0) return sp_str_in_list(m, methm);
   if (strcmp(cn, "UnboundMethod") == 0) return sp_str_in_list(m, umethm);
   if (strcmp(cn, "Regexp") == 0) return sp_str_in_list(m, regm);
@@ -2897,18 +2878,7 @@ sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console) 
   }
   /* a boxed Time (a parameter with a nil default that a call passes a
      Time): Time's own public methods and Comparable's */
-  if (strcmp(cn, "Time") == 0) {
-    static const char *const timem[] = {
-      "+", "-", "<", "<=", "<=>", "==", ">", ">=",
-      "asctime", "between?", "ceil", "clamp", "ctime", "day", "deconstruct_keys", "dst?",
-      "eql?", "floor", "friday?", "getgm", "getlocal", "getutc", "gmt?", "gmt_offset",
-      "gmtime", "gmtoff", "hash", "hour", "inspect", "isdst", "iso8601", "localtime",
-      "mday", "min", "mon", "monday?", "month", "nsec", "round", "saturday?",
-      "sec", "strftime", "subsec", "sunday?", "thursday?", "to_a", "to_f", "to_i",
-      "to_r", "to_s", "tuesday?", "tv_nsec", "tv_sec", "tv_usec", "usec", "utc",
-      "utc?", "utc_offset", "wday", "wednesday?", "xmlschema", "yday", "year", "zone", NULL };
-    return sp_str_in_list(m, timem);
-  }
+  if (strcmp(cn, "Time") == 0) return sp_str_in_list(m, sp_gen_responds_time);
   /* nil answers a small surface of its own; the literal receiver folded it at
      compile time, so only a nil that arrived through a slot came here and got
      a flat false (#3815). */
@@ -2930,14 +2900,14 @@ sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console) 
     static const char *const enumrm[] = {
       "next", "next_values", "peek", "peek_values", "rewind", "with_index",
       NULL };
-    return sp_str_in_list(m, enumm) || sp_str_in_list(m, enumrm);
+    return sp_str_in_list(m, sp_gen_responds_enumerable) || sp_str_in_list(m, enumrm);
   }
   /* a chain or a product is an Enumerator whose #class names its subclass.
      CRuby undefines next, peek, next_values, peek_values and feed there,
      so only rewind and with_index of the Enumerator's own names stay. */
   if (strcmp(cn, "Enumerator::Chain") == 0 || strcmp(cn, "Enumerator::Product") == 0) {
     static const char *const enumcm[] = { "rewind", "with_index", NULL };
-    return sp_str_in_list(m, enumm) || sp_str_in_list(m, enumcm);
+    return sp_str_in_list(m, sp_gen_responds_enumerable) || sp_str_in_list(m, enumcm);
   }
   /* an IO handle in a boxed slot -- a File, a socket, $stderr, a stat --
      by its kind */

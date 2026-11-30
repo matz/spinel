@@ -36291,7 +36291,7 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
     int vis = core_method_vis("Time", qm, 1, NULL);
     if (vis > 1 && !foldable) return -1;
     yes = vis == 1 || (vis > 1 && include_all) ||
-          (vis == 0 && sp_feature_required("time") && builtin_method_answers("Time", qm, 0, 0));
+          (vis == 0 && sp_feature_required("time") && builtin_method_answers("Time", qm, 0, 1));
     resolved = 1;
   }
   if (!resolved) {

@@ -614,6 +614,19 @@ module BigMath
   # pi to prec digits, by Machin's formula
   def self.PI(prec)
     prec = BigDecimal.__validate_prec(prec, "PI", false)
+    # (gamma, lgamma and sin ask for the same precisions over and over; the
+    # series below rounds through * and +, which follow the limit and the
+    # rounding mode, so only the default modes' answers are kept)
+    memo = BigDecimal::MODES[1] == BigDecimal::ROUND_HALF_UP && BigDecimal::MODES[2] == 0
+    return PI_MEMO[prec] if memo && PI_MEMO.key?(prec)
+    pi = __pi(prec)
+    PI_MEMO[prec] = pi if memo
+    pi
+  end
+
+  PI_MEMO = {}
+
+  def self.__pi(prec)
     n = prec + BigDecimal.double_fig
     zero = BigDecimal("0")
     one = BigDecimal("1")

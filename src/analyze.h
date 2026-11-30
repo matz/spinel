@@ -206,7 +206,7 @@ void prog_visit_files(const Compiler *c, void (*fn)(void *ud, int node, int file
 enum { PROG_BEFORE = -1, PROG_SAME = 0, PROG_AFTER = 1, PROG_UNKNOWN = 2 };
 int prog_order(Compiler *c, int a, int b);
 void prog_sort(Compiler *c, int *v, int n, const int *node_of);
-int prog_cmp_run(Compiler *c, int a, int b, int at, const char *reader);   /* prog_cmp in the record's run order: BEGIN first */
+int prog_cmp_run(Compiler *c, int a, int b, int at, const char *reader);   /* program order in the record's run order: BEGIN first */
 /* The load-phase record (analyze_elab.c, #9898): where each statement of
    the load phase runs, as a point (region, seq). Region 0 is the load phase
    the load graph places, each other region one file it does not place;

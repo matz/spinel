@@ -2167,7 +2167,7 @@ void cplan_own_names(Compiler *c, int cls, CplanNameFn fn, void *ud);
    (cplan_omit_absent). */
 typedef struct { char *name; int root, chain, mi, self_main; } CplanOmitCand;
 const CplanOmitCand *cplan_omit_candidates(Compiler *c, int *n);
-/* Does the record prove candidate k has not run where call `call` runs (cplan_top_def_absent, cplan_root_def_absent
+/* Does the record prove candidate k has not run where call `call` runs (cplan_top_def_absent
    without the table asks the candidate already answers)? */
 int cplan_omit_absent(Compiler *c, int call, const CplanOmitCand *k);
 /* The lists a run-time `respond_to?` tests per class (emit_respond_to_runtime_name): class cls's public names and the

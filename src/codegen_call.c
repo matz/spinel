@@ -36139,10 +36139,9 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
      method name, on ANY builtin type (Integer, Range, Symbol, ... -- not
      just Array/Hash, which the first K-028 fix covered), overrides every
      answer path below: the universal Object-method table (`uni[]`, every
-     name in it assumed public), and each per-type hardcoded surface list
-     or early "leave unresolved" return later in this function (Symbol's
-     `symm[]`, Proc's `procm[]`, Time's `timem[]`, Range's early `return -1`)
-     all predate builtin-reopening visibility tracking and don't consult it.
+     name in it assumed public), the per-type core-table checks (Symbol,
+     Proc, Time), and Range's early `return -1` all predate builtin-reopening
+     visibility tracking and don't consult it.
      Checked here, first, so a reopened name wins over all of them (K-028
      follow-up, kilau docs/CATALOG.md). */
   if (!resolved && recv >= 0 && builtin_reopen_vis_class(c, -1, rt, qm) >= 0) {

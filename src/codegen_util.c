@@ -2288,8 +2288,8 @@ void emit_local_ref(Compiler *c, int scope_node, const char *name, Buf *b) {
    --share-strings) gives its shadow copy of a String. A Ruby local cannot
    start with an uppercase letter, so `lv_Sh<T>` is no program local's C
    name, where `lv__sh1`, the old spelling, was the C name of a program
-   local `_sh1`. A shadow read is known by its view (VR_STR_SHADOW 2,
-   sb_held_shadow), not by its name. */
+   local `_sh1`. A shadow read is known by its view (VR_STR_SHADOW 2),
+   not by its name. */
 ShimShadow sb_held_shadow_cname(int tH) {
   ShimShadow n;
   snprintf(n.s, sizeof n.s, "lv_Sh%d", tH);

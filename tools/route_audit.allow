@@ -27,7 +27,6 @@ src/analyze.c oa_copy_name which classes define dup or clone (a program's own ma
 src/analyze.c mixin_earlier_reaches which modules answer the name
 src/analyze.c refuse_mixin_after_calls which classes and modules answer the name
 src/analyze_cls.c cf_arms which classes answer the name
-src/analyze_cls.c cf_arms_list which classes answer the name
 src/analyze_cls.c cf_byname which classes answer the name
 src/analyze_cls.c cf_kpred_classes which classes answer the name
 src/analyze_desugar.c dsend_name_is_helper which subclasses answer the name

@@ -388,7 +388,7 @@ only (`lr_word_reach`; module_function makes its versions of those only), where 
 begin or a block: a word that runs whole ends the program where it raises),
 and of every name where an argument is no literal name (arguments are
 evaluated first). The test is the record's own at the word's point
-(`lr_word_has`: `lr_search` for a method the program holds, a def after the
+(`lr_search` for a method the program holds, a def after the
 word is no method yet; the builtin fact only for a name no entry of the
 program's own on the class answers), so a name defined, aliased, included
 or reopened after the word is no method yet. A method counts only where

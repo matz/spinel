@@ -1,0 +1,110 @@
+/* xpin.c -- the names of the command and its subcommands.
+
+   The binary has four names, and the last part of argv[0] picks the
+   behavior (fx_invoked_as):
+
+     ruby        the interpreter, with the command line of ruby
+     irb         IRB: the same as --irb before the arguments
+     fluxpinel   the interpreter, and the subcommands
+     xpin        a short name for fluxpinel
+
+   Another name is fluxpinel. Under fluxpinel and xpin, a first argument
+   that is the name of a subcommand runs the subcommand (fx_xpin). Any
+   other first argument is an option or the file of the program, as
+   under ruby: `xpin build` is the subcommand, and `xpin ./build` runs the
+   file. */
+
+enum { FX_AS_FLUXPINEL, FX_AS_RUBY, FX_AS_IRB };
+
+/* the last part of argv[0], which names the command */
+static const char *fx_argv0_base(const char *argv0) {
+  const char *slash = strrchr(argv0, '/');
+  return slash ? slash + 1 : argv0;
+}
+
+static int fx_invoked_as(const char *argv0) {
+  const char *base = fx_argv0_base(argv0);
+  if (!strcmp(base, "ruby")) return FX_AS_RUBY;
+  if (!strcmp(base, "irb")) return FX_AS_IRB;
+  return FX_AS_FLUXPINEL;
+}
+
+/* 1 when PATH has an executable file with this name */
+static int fx_xpin_on_path(const char *name) {
+  const char *path = getenv("PATH");
+  if (!path) return 0;
+  size_t len = strlen(name);
+  while (*path) {
+    const char *end = strchr(path, ':');
+    size_t n = end ? (size_t)(end - path) : strlen(path);
+    char file[4096];
+    if (n > 0 && n + 1 + len < sizeof file) {
+      memcpy(file, path, n);
+      file[n] = '/';
+      memcpy(file + n + 1, name, len + 1);
+      if (access(file, X_OK) == 0) return 1;
+    }
+    if (!end) break;
+    path = end + 1;
+  }
+  return 0;
+}
+
+/* xpin doctor: what a build of the native part needs on this machine. A
+   line for each tool; status 1 when one is missing. */
+static int fx_xpin_doctor(const char *prog, int argc, char **argv) {
+  (void)prog; (void)argc; (void)argv;
+  static const char *const tools[] = { "cc", "make" };
+  int missing = 0;
+  for (size_t i = 0; i < sizeof tools / sizeof *tools; i++) {
+    int found = fx_xpin_on_path(tools[i]);
+    printf("%-8s %s\n", found ? "ok" : "missing", tools[i]);
+    if (!found) missing = 1;
+  }
+  return missing;
+}
+
+static int fx_xpin_help(const char *prog, int argc, char **argv);
+
+/* The subcommands. A row with no function is a subcommand that Fluxpinel
+   does not have yet: its name is taken, and it answers status 2. */
+static const struct fx_xpin_cmd {
+  const char *name;
+  int (*run)(const char *prog, int argc, char **argv);
+  const char *help;
+} fx_xpin_cmds[] = {
+  { "init",    NULL,           "Write a spin.toml for the project" },
+  { "add",     NULL,           "Add a package to the project" },
+  { "build",   NULL,           "Build the native part that the settings name" },
+  { "run",     NULL,           "Run the program the fastest way that is ready" },
+  { "check",   NULL,           "Show the step of the project and what stops the next one" },
+  { "status",  NULL,           "Show the progress of a build in the background" },
+  { "console", NULL,           "Open IRB with the native part loaded" },
+  { "doctor",  fx_xpin_doctor, "Check the tools that a build needs" },
+  { "help",    fx_xpin_help,   "Print this list" },
+};
+
+static int fx_xpin_help(const char *prog, int argc, char **argv) {
+  (void)argc; (void)argv;
+  printf("Usage: %s COMMAND [arguments]\n", prog);
+  printf("       %s [options] [--] [filepath] [arguments]   (%s -h shows the options)\n", prog, prog);
+  puts("Commands:");
+  for (size_t i = 0; i < sizeof fx_xpin_cmds / sizeof *fx_xpin_cmds; i++)
+    printf("  %-8s %s%s\n", fx_xpin_cmds[i].name, fx_xpin_cmds[i].help, fx_xpin_cmds[i].run ? "" : " (not available yet)");
+  return 0;
+}
+
+/* Runs the subcommand that argv[1] names and answers its exit status, or
+   -1 when argv[1] is not a subcommand. */
+static int fx_xpin(int argc, char **argv) {
+  if (argc < 2) return -1;
+  const char *prog = fx_argv0_base(argv[0]);
+  for (size_t i = 0; i < sizeof fx_xpin_cmds / sizeof *fx_xpin_cmds; i++) {
+    const struct fx_xpin_cmd *c = &fx_xpin_cmds[i];
+    if (strcmp(argv[1], c->name)) continue;
+    if (c->run) return c->run(prog, argc - 2, argv + 2);
+    fprintf(stderr, "%s: the command %s is not available yet\n", prog, c->name);
+    return 2;
+  }
+  return -1;
+}

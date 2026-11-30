@@ -134,4 +134,25 @@ CLI_CASES = [
   { args: ["-ve", "p $VERBOSE"], out: /#{DESCRIPTION}true\n\z/ },
   { args: ["-h"], out: /\AUsage: fluxpinel / },
   { args: ["--help"], out: /\AUsage: fluxpinel / },
+  # the names of the command (src/xpin.c). ruby has no subcommand: a first
+  # argument is the file of the program
+  { as: "ruby", args: ["build", "a"] },
+  { as: "ruby", args: ["-e", "p [$0, ARGV]", "doctor"] },
+  { as: "ruby", args: ["help"], err: true },
+  # fluxpinel and xpin: the name of a subcommand is the subcommand, and
+  # any other first argument is the file or an option
+  { args: ["doctor"], out: /\A(ok|missing) +cc\n(ok|missing) +make\n\z/ },
+  { as: "xpin", args: ["doctor"], out: /\A(ok|missing) +cc\n(ok|missing) +make\n\z/ },
+  { as: "xpin", args: ["doctor"], env: { "PATH" => "/nonexistent" }, out: /\Amissing +cc\nmissing +make\n\z/, status: 1 },
+  { as: "xpin", args: ["help"], out: /\AUsage: xpin COMMAND .*^  build +.*not available yet\)$.*^  doctor +/m },
+  { args: ["help"], out: /\AUsage: fluxpinel COMMAND / },
+  { as: "xpin", args: ["build"], out: /\A\z/, status: 2, stderr: /\Axpin: the command build is not available yet\n\z/ },
+  { args: ["run", "x"], out: /\A\z/, status: 2, stderr: /\Afluxpinel: the command run is not available yet\n\z/ },
+  { as: "xpin", args: ["./build", "a"], out: /\A\[:the_file_build, \["a"\]\]\n\z/ },
+  { as: "xpin", args: ["--", "build"], out: /\A\[:the_file_build, \[\]\]\n\z/ },
+  { as: "xpin", args: ["-e", "p ARGV", "build"], out: /\A\["build"\]\n\z/ },
+  { as: "xpin", args: ["args.rb", "build"] },
+  # irb: the same as --irb
+  { as: "irb", args: ["-f", "--nocolorize", "--noprompt"], stdin: "1 + 1\n[$0, ARGV]\n",
+    env: { "HOME" => Dir.tmpdir }, out: /^2\n.*^\["irb", \[\]\]\n/m },
 ].freeze

@@ -3,6 +3,10 @@
    Usage: fluxpinel [options] [--] [FILE.rb | -] [ARG...]
           fluxpinel [options] --irb [ARG...]    IRB, with ARG... as its options
           fluxpinel --console    a console on stdin (console.c)
+          fluxpinel COMMAND [ARG...]    a subcommand (xpin.c)
+
+   The name of the command picks the behavior (xpin.c): ruby is the
+   interpreter with no subcommand, irb is --irb, and xpin is fluxpinel.
 
    The options are a part of those of ruby: -c, -e, -I, -r, -v, -w, -W,
    -h and --version (fx_options). With no file and no -e, the program
@@ -62,6 +66,7 @@
 #include "binding.c"
 #include "location.c"
 #include "console.c"
+#include "xpin.c"
 #include "gem_dirs.h"
 
 static int fx_irb;   /* --irb */
@@ -471,6 +476,21 @@ int main(int argc, char **argv) {
   L.args = argv + 1 + skip;
   L.nargs = argc - 1 - skip;
 #else
+  /* the name of the command picks the behavior (xpin.c) */
+  int as = fx_invoked_as(argv[0]);
+  if (as == FX_AS_FLUXPINEL) {
+    int rc = fx_xpin(argc, argv);
+    if (rc >= 0) return rc;
+  }
+  if (as == FX_AS_IRB) {
+    /* irb ARG...: the same as --irb ARG... */
+    char **with = malloc(sizeof *with * (size_t)(argc + 2));
+    with[0] = argv[0];
+    with[1] = "--irb";
+    for (int k = 1; k <= argc; k++) with[k + 1] = argv[k];
+    argv = with;
+    argc++;
+  }
   int i = fx_options(argc, argv);
   /* $0: "-e" for the code of -e, "-" for stdin, "irb" for --irb, else the file */
   if (fx_opt.console) L.path = "(console)";

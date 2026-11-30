@@ -161,7 +161,13 @@ CRYPT_LIBS = -lcrypt
 endif
 LIBS = $(RT_ARCHIVE) $(SPINEL)/build/libprism.a -lm $(CRYPT_LIBS) $(RT_LIBS) $(FFI_LIBS)
 
-all: $(BUILD)/fluxpinel
+# The other names of the command (src/xpin.c): links to the binary.
+NAMES = $(BUILD)/ruby $(BUILD)/irb $(BUILD)/xpin
+
+all: $(BUILD)/fluxpinel $(NAMES)
+
+$(NAMES): $(BUILD)/fluxpinel
+	ln -sf fluxpinel $@
 
 # The generator includes the table and the traits of the spinel source, so
 # a change there regenerates the wrappers.
@@ -244,7 +250,7 @@ $(BUILD)/fluxpinel: src/*.c src/*.h $(BUILD)/bop_gen_out.c $(BUILD)/off.flags $(
 # object that is still referenced.
 TEST_DIRS = test/m2 test/m3
 
-test: $(BUILD)/fluxpinel park-audit
+test: $(BUILD)/fluxpinel $(NAMES) park-audit
 	ruby test/run.rb $(BUILD)/fluxpinel $(TEST_DIRS)
 	SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/run.rb $(BUILD)/fluxpinel $(TEST_DIRS)
 	ruby test/console.rb $(BUILD)/fluxpinel test/console

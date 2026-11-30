@@ -775,6 +775,35 @@ same tests must agree after each step. A step must also show its gain on
 a benchmark: `fib`, and `examples/logq/queries/per_row_block.rb`, which calls into
 the walker once for each row of the log.
 
+### 3.3.9 The names of the command
+
+The binary has four names. The last part of `argv[0]` picks the behavior
+(`fx_invoked_as`, `src/xpin.c`):
+
+| Name | Behavior |
+|---|---|
+| `ruby` | The interpreter, with the command line of `ruby`. It has no subcommand. |
+| `irb` | IRB: the same as `--irb` before the arguments. |
+| `fluxpinel` | The interpreter and the subcommands. |
+| `xpin` | A short name for `fluxpinel`. |
+
+- Another name is `fluxpinel`, so that a binary with a name of a build
+  (`build/host/fluxpinel`, a copy) has the subcommands.
+- Under `fluxpinel` and `xpin`, a first argument that is the name of a
+  subcommand runs the subcommand (`fx_xpin`). The match is of the whole
+  word. Any other first argument is an option or the file of the program:
+  `xpin build` is the subcommand, and `xpin ./build` runs the file.
+- `ruby` reads no subcommand, because tools call `ruby FILE` with any
+  name of a file. `ruby build` runs the file `build`.
+- The table `fx_xpin_cmds` holds the subcommands. A row with no function
+  keeps the name of a subcommand that Fluxpinel does not have: it prints
+  one line on stderr and exits with status 2.
+- A host build with `KERNEL_MAIN` reads no name and no subcommand: all
+  its arguments go to the entry.
+- `make` makes `build/ruby`, `build/irb` and `build/xpin` as links to
+  `build/fluxpinel`. The cases of `test/cli/cases.rb` with `:as` run the
+  command by these names.
+
 ### 3.4 User classes
 
 Spinel compiles each user class to a C struct. The `cls_id` of a class

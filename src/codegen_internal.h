@@ -696,6 +696,7 @@ int scalar_op_over_scalars(Compiler *c, int id);   /* ...whose one operand is a 
 int scalar_op_over_numbers(Compiler *c, int id);   /* ...of Integers and Floats alone */
 int scalar_op_runs_no_code(Compiler *c, int id);   /* ...whose operands run no code of the program's */
 int scalar_op_may_raise(Compiler *c, int id);   /* ...that can raise (a zero divisor, an Integer power, a nil operand) */
+int operand_op_may_raise(Compiler *c, int id);   /* a subtree holding one (`f(1 / n)`, `[x % 0.0]`) */
 /* The operands a value runs before the call in it that finds no method
    where it runs (cplan_missing), each a whole subtree its caller runs for
    its effect; a growable list. */

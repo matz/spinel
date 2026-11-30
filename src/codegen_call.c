@@ -28348,7 +28348,7 @@ static int operand_raises(Compiler *c, int v) {
    later operand that can allocate? Ruby runs it before that operand anyway,
    so binding it ahead of the call moves nothing; only the root is new. */
 static void operands_held_for_later(Compiler *c, const int *operand, int nop, int has_recv, int *held) {
-  int later = 0;
+  int later = 0, raises_later = 0;
   for (int i = nop - 1; i >= 0; i--) {
     int v = operand[i];
     Repr r = repr_of(c, v);
@@ -28361,7 +28361,13 @@ static void operands_held_for_later(Compiler *c, const int *operand, int nop, in
        operands ahead of it run first, then it raises, and the call is not
        made, whatever order its arm would make it in (File.open opened the
        file before it read its `encoding:`). */
-    if (i >= has_recv && !ran && operand_raises(c, v)) held[i] = 1;
+    int raises = i >= has_recv && !ran && operand_raises(c, v);
+    if (raises) held[i] = 1;
+    /* An operand ahead of such a read that can raise itself (`1 / n`, which
+       runs no code and is no effect of its own) is held too: the read is
+       bound ahead of the call text, and the quotient left in it would raise
+       after the read did. */
+    if (i >= has_recv && !ran && raises_later && operand_op_may_raise(c, v)) held[i] = 1;
     /* (a read of a String slot is no new value: the operand order holds
        its handle where a sibling may rebind it, string_group_at) */
     /* (nor is a frozen literal standing alone, repr_frozen_literal_alone:
@@ -28376,6 +28382,7 @@ static void operands_held_for_later(Compiler *c, const int *operand, int nop, in
         !repr_frozen_literal_alone(c, v) && operand_allocates_beside(c, v))
       held[i] = 1;
     if (!ran && operand_allocates_beside(c, v)) later = 1;
+    if (raises) raises_later = 1;
   }
 }
 

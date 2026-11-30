@@ -855,6 +855,21 @@ int scalar_op_may_raise(Compiler *c, int id) {
   return 1;
 }
 
+/* Does a subtree hold an operator over scalars that can raise
+   (scalar_op_may_raise: `1 / n`, `x % 0.0`, `2 ** e`)? */
+int operand_op_may_raise(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0) return 0;
+  if (nt_kind(nt, id) == NK_CallNode && call_is_scalar_op(c, id) && scalar_op_may_raise(c, id)) return 1;
+  int nr = nt_num_refs(nt, id), na = nt_num_arrs(nt, id);
+  for (int i = 0; i < nr; i++) if (operand_op_may_raise(c, nt_ref_at(nt, id, i))) return 1;
+  for (int i = 0; i < na; i++) {
+    int n = 0;
+    const int *ids = nt_arr_at(nt, id, i, &n);
+    for (int j = 0; j < n; j++) if (operand_op_may_raise(c, ids[j])) return 1;
+  }
+  return 0;
+}
 /* The block of a call to a builtin that leaves it unused (Array#slice), so
    the call is typed and emitted as the one without it: a literal block, or
    a forwarded `&b` whose operand runs nothing. -1 for any other. */

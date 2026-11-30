@@ -7572,7 +7572,6 @@ static int case_oint_labels_typed(Compiler *c, const int *whens, int nw) {
   return 1;
 }
 static int emit_when_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b);
-static int operand_op_may_raise(Compiler *c, int id);
 /* One such label against the typed subject `_tN` beside its flag `_oN` */
 static void case_oint_label(Compiler *c, int cond, int t, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -22397,21 +22396,6 @@ static void emit_class_definition(Compiler *c, int id, Buf *b, int indent) {
     emit_class_assign_name(c, ci, class_ruby_name(c, ci), b, indent);
 }
 
-/* Does a subtree hold an operator over scalars that can raise
-   (scalar_op_may_raise: `1 / n`, `x % 0.0`, `2 ** e`)? */
-static int operand_op_may_raise(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  if (id < 0) return 0;
-  if (nt_kind(nt, id) == NK_CallNode && call_is_scalar_op(c, id) && scalar_op_may_raise(c, id)) return 1;
-  int nr = nt_num_refs(nt, id), na = nt_num_arrs(nt, id);
-  for (int i = 0; i < nr; i++) if (operand_op_may_raise(c, nt_ref_at(nt, id, i))) return 1;
-  for (int i = 0; i < na; i++) {
-    int n = 0;
-    const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) if (operand_op_may_raise(c, ids[j])) return 1;
-  }
-  return 0;
-}
 /* Does an operand run nothing and raise nothing, so that a raise after it
    shows the same whether it ran or not: self, a constant receiver the
    load record resolves to a program class, or a pure read none of whose

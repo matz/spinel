@@ -772,21 +772,13 @@ const char *sp_zlib_inflate(const char *src, sp_int window_bits) {SP_GC_ROOT_STR
     }
     if (p[1] & 0x20) { sp_zlib_err = "preset dictionary not supported"; return NULL; }
     off = 2;
-    if (n >= 6) {
-      want = ((uint32_t)p[n - 4] << 24) | ((uint32_t)p[n - 3] << 16) |
-             ((uint32_t)p[n - 2] << 8) | (uint32_t)p[n - 1];
-      check = 1;
-    }
+    check = 1;
   }
   else if (kind == SP_Z_GZIP) {
     long h = sp_zlib_gzip_header(p, n);
     if (h < 0) { sp_zlib_err = "not in gzip format"; return NULL; }
     off = (size_t)h;
-    if (n >= off + 8) {
-      want = (uint32_t)p[n - 8] | ((uint32_t)p[n - 7] << 8) |
-             ((uint32_t)p[n - 6] << 16) | ((uint32_t)p[n - 5] << 24);
-      check = 2;
-    }
+    check = 2;
   }
 
   sp_zlib_in s;
@@ -800,8 +792,20 @@ const char *sp_zlib_inflate(const char *src, sp_int window_bits) {SP_GC_ROOT_STR
     sp_zlib_err = o.err ? "out of memory" : "invalid or incomplete deflate data";
     return NULL;
   }
+  /* The trailer follows the last deflate block, at the byte the inflate
+     stopped on (the whole bytes its bit buffer read ahead are not yet
+     used); bytes after the trailer are ignored, as CRuby's inflate ignores
+     them. A trailer cut short is not checked. */
+  {
+    size_t t = off + s.pos - (size_t)(s.bitcnt / 8);
+    if (check == 1 && n >= t + 4)
+      want = ((uint32_t)p[t] << 24) | ((uint32_t)p[t + 1] << 16) | ((uint32_t)p[t + 2] << 8) | (uint32_t)p[t + 3];
+    else if (check == 2 && n >= t + 8)
+      want = (uint32_t)p[t] | ((uint32_t)p[t + 1] << 8) | ((uint32_t)p[t + 2] << 16) | ((uint32_t)p[t + 3] << 24);
+    else check = 0;
+  }
   if (check == 1 && sp_zlib_adler32(1, o.p, o.len) != want) {
-    free(o.p); sp_zlib_err = "invalid stored block lengths"; return NULL;
+    free(o.p); sp_zlib_err = "incorrect data check"; return NULL;
   }
   if (check == 2 && sp_zlib_crc32(0, o.p, o.len) != want) {
     free(o.p); sp_zlib_err = "invalid compressed data -- crc error"; return NULL;

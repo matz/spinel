@@ -9738,6 +9738,21 @@ int cplan_bare_self_at(Compiler *c, int id, int iec, int emc) {
   return sc->is_cmethod ? bare_self_of_class(cid) : cid;
 }
 /* See call_plan.h. */
+int cplan_bare_one_self(Compiler *c, int id, int iec) {
+  const NodeTable *nt = c->nt;
+  const Scope *sc = comp_scope_of(c, id);
+  if (iec >= 0 || (sc && !sc->name && self_class_body(c, id) >= 0)) return cplan_bare_self_at(c, id, iec, -1);
+  if (!sc || sc->name || sc->class_id >= 0) return BARE_SELF_ANY;
+  /* (a block an instance_eval, a define_method or a class builder runs, or a lambda, outside an instance_eval arm:
+     its self is the receiver's, which this code does not name) */
+  int bs = ct_runs_on_main(c, id) ? -1 : ct_block_self_call(c, id);
+  int rv = bs >= 0 && nt_kind(nt, bs) == NK_CallNode ? nt_ref(nt, bs, "receiver") : -1;
+  const char *bn = bs >= 0 && nt_kind(nt, bs) == NK_CallNode ? call_sent_name(nt, bs, NULL) : NULL;
+  if (bs >= 0 && (!bn || is_block_self_call(rv >= 0 && nt_kind(nt, rv) == NK_ConstantReadNode ? nt_str(nt, rv, "name") : NULL, bn)))
+    return BARE_SELF_ANY;
+  return BARE_SELF_MAIN;
+}
+/* See call_plan.h. */
 int cplan_bare_owned(Compiler *c, int id, int self) {
   const NodeTable *nt = c->nt;
   if (nt_ref(nt, id, "receiver") >= 0 || cplan_builtin_call(c, id) || !nt_str(nt, id, "name") || self == BARE_SELF_ANY) return 0;
@@ -9864,8 +9879,17 @@ int cplan_bare_reaches_object(Compiler *c, int id) {
    the raise renders it, where another private or protected one's it does
    not) */
 static int bare_priv_renders(const char *nm, BareArm a) { return a.priv == 1 && nm && kernel_private_method(nm); }
+static const char *cplan_eval_what(Compiler *c, int id);
+/* (a call the plan refuses as Kernel's eval where the program defines a method of the name: a raise that answers
+   this copy's self would lift the refusal that another self's call still needs, which takes the program's method by
+   the table whether or not its def has run) */
+static int bare_refusal_kept(Compiler *c, int id) {
+  const char *nm = nt_str(c->nt, id, "name");
+  return nm && an_user_defines_method(c, nm) && cplan_eval_what(c, id);
+}
 /* (report: the emitter takes the call as a miss, so another arm is a conflict) */
 static int bare_all_raise(Compiler *c, int id, int report) {
+  if (bare_refusal_kept(c, id)) return 0;
   int sel[64], n = cplan_bare_selves(c, id, sel, 64), held = 0;
   char own[128];
   for (int i = 0; i < n; i++) {
@@ -9904,6 +9928,20 @@ static int bare_all_raise(Compiler *c, int id, int report) {
 }
 /* See call_plan.h. */
 int cplan_bare_all_raise(Compiler *c, int id) { return bare_all_raise(c, id, 1); }
+/* See call_plan.h. */
+int cplan_bare_vis_raise(Compiler *c, int id, int iec) {
+  if (!cplan_bare_site(c, id) || !nt_str(c->nt, id, "vis_enforce") || bare_refusal_kept(c, id)) return 0;
+  int self = cplan_bare_one_self(c, id, iec);
+  if (self == BARE_SELF_ANY && ct_block_self_call(c, id) >= 0 && !ct_runs_on_main(c, id)) return 0;
+  int sel[64], n = self != BARE_SELF_ANY ? 1 : cplan_bare_selves(c, id, sel, 64), p = 0;
+  if (self != BARE_SELF_ANY) sel[0] = self;
+  for (int i = 0; i < n; i++) {
+    BareArm a = cplan_bare_arm(c, id, sel[i]);
+    if (a.kind != BA_RAISE || !a.priv || (p && a.priv != p)) return 0;
+    p = a.priv;
+  }
+  return p;
+}
 /* See call_plan.h. */
 int cplan_bare_misses(Compiler *c, int id) { return cplan_bare_site(c, id) && bare_all_raise(c, id, 0); }
 /* See call_plan.h. */
@@ -12415,6 +12453,9 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
                      "run yet: CRuby raises NameError before the def runs", buf, cap);
     return;
   }
+  /* (a public_send onto self that each self it runs on refuses for the method's visibility raises CRuby's
+     NoMethodError: no limit's or eval's refusal is reached) */
+  if (!what && cplan_bare_vis_raise(c, id, -1)) return;
   if (!what) {
     int stop;
     char why_buf[512];

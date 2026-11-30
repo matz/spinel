@@ -1933,6 +1933,15 @@ BareArm cplan_bare_lookup(Compiler *c, int id, int self);
    level; BARE_SELF_ANY where none. Inference passes the typed instance_eval
    map's class and no copy (-1). */
 int cplan_bare_self_at(Compiler *c, int id, int iec, int emc);
+/* The one self bare call id runs with, where the code is made for one: an
+   instance_eval arm's receiver class iec, a class or module body's class,
+   main in a file's top-level statements and their blocks (a block given to
+   a method of the program's too, whose code runs with main unless an
+   instance_eval arm makes it); BARE_SELF_ANY in a method, which runs on its
+   class's descendants and includers too (cplan_bare_selves lists them), and
+   in a block an instance_eval, a define_method or a class builder runs, or
+   a lambda, outside an arm. */
+int cplan_bare_one_self(Compiler *c, int id, int iec);
 /* Does self's chain own receiverless call id (cplan_bare_lookup's own), so
    that a Kernel arm, below the chain in CRuby's order, stands down? 0 for a
    call with a receiver or one the compiler made (cplan_builtin_call). */
@@ -1971,6 +1980,13 @@ int cplan_bare_raises(Compiler *c, int id);
    def runs late (BA_HELD); a self another arm answers is a disagreement,
    which --plan-check reports as a cplan-conflict. */
 int cplan_bare_all_raise(Compiler *c, int id);
+/* A public_send retargeted onto self (call id, vis_enforce): the
+   visibility raise the owner gives it on the self the code runs with
+   (cplan_bare_one_self of the instance_eval arm's class iec, or every self
+   it lists), 1 for a private method, 2 for a protected one; 0 where a self
+   has another arm, the owner cannot list them, or a method's block may run
+   with another self. The plan refuses no such call. */
+int cplan_bare_vis_raise(Compiler *c, int id, int iec);
 /* Do module k's instance methods run only on instances of program classes:
    no object extends it (or a module that includes it), and Object does not
    include it? */

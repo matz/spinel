@@ -25999,6 +25999,19 @@ static int emit_bare_self_raise(Compiler *c, int id, int kind, Buf *b) {
   emit_missing_raise(c, id, kind, NULL, -1, NULL, id, b);
   return 1;
 }
+/* A public_send retargeted onto self that every self it runs on refuses
+   for the method's visibility (cplan_bare_vis_raise): CRuby's
+   NoMethodError for a private (a top-level def, Kernel's function, a
+   class's private method) or protected method, naming self as it runs; 0
+   where the owner gives none (an instance_eval arm's builtin self too) and
+   the call keeps its arms' answer. */
+static int emit_bare_vis_raise(Compiler *c, int id, Buf *b) {
+  if (g_ie_class_id >= 0 && !ie_arm_self_is_object(c)) return 0;
+  int k = cplan_bare_vis_raise(c, id, g_ie_class_id);
+  if (!k) return 0;
+  emit_missing_raise(c, id, k == 1 ? CM_PRIVATE_SELF : CM_PROTECTED_SELF, NULL, -1, NULL, id, b);
+  return 1;
+}
 /* A call that finds no method where it runs (cplan_missing): its raise
    (emit_missing_raise) */
 static int emit_missing_call(Compiler *c, int id, Buf *b) {
@@ -37509,6 +37522,11 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
      is Object's private instance method -- reachable this way and no other.
      The receiver's own class answers first when it defines the name. */
   if (emit_send_blind(c, id, b)) return;
+  /* A public_send onto self of a method no self it runs on may call
+     publicly: the visibility's raise, ahead of the top-level def and the
+     Kernel arms below, which answer by the name (the call form's visibility
+     is the bare-call owner's) */
+  if (nt_str(c->nt, id, "vis_enforce") && nt_ref(c->nt, id, "receiver") < 0 && emit_bare_vis_raise(c, id, b)) return;
 
   /* A bare call resolves the way CRuby's ancestry does: the enclosing class's
      own chain, then Object -- where a top-level `def` lands -- and only then a

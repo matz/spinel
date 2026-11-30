@@ -1,0 +1,14 @@
+"private method 'helper' called for an instance of P"
+"private method 'sleep' called for an instance of P"
+"private method 'secret' called for an instance of P"
+[:top, 2]
+"private method 'helper' called for an instance of A"
+"private method 'sleep' called for an instance of A"
+"private method 'secret' called for an instance of A"
+[:top, 2]
+"private method 'helper' called for an instance of B"
+"private method 'helper' called for an instance of C"
+"private method 'respond_to_missing?' called for an instance of A"
+"private method 'respond_to_missing?' called for an instance of B"
+:kpriv
+"private method 'kpriv' called for class K"

@@ -1,0 +1,79 @@
+# A public_send that self's lookup finds only a private method for raises
+# CRuby's NoMethodError, naming the self it runs on: a top-level def, a
+# Kernel function and a class's private method, from a superclass's
+# method, a module's method and an instance_exec block; a reopened
+# Kernel's private method from a class method.
+def helper(x) = [:top, x]
+module Kernel
+  private def kpriv = :kpriv
+end
+
+class P
+  def initialize = (@iv = :iv)
+  def via_top = public_send(:helper, 1)
+  def via_kernel = public_send(:sleep, 0)
+  def via_own = public_send(:secret)
+  def direct = helper(2)
+
+  private
+
+  def secret = :secret
+end
+class A < P
+end
+
+module M
+  def from_module = public_send(:helper, 3)
+end
+class B
+  include M
+end
+class C
+  include M
+end
+
+[P.new, A.new].each do |o|
+  begin
+    p o.via_top
+  rescue NoMethodError => e
+    p e.message
+  end
+  begin
+    p o.via_kernel
+  rescue NoMethodError => e
+    p e.message
+  end
+  begin
+    p o.via_own
+  rescue NoMethodError => e
+    p e.message
+  end
+  p o.direct
+end
+[B.new, C.new].each do |o|
+  begin
+    p o.from_module
+  rescue NoMethodError => e
+    p e.message
+  end
+end
+begin
+  p(A.new.instance_exec(1) { |x| public_send(:respond_to_missing?, :x, false) })
+rescue NoMethodError => e
+  p e.message
+end
+begin
+  p(B.new.instance_exec(1) { |x| public_send(:respond_to_missing?, :x, false) })
+rescue NoMethodError => e
+  p e.message
+end
+class K
+  def self.c1 = self.kpriv
+  def self.c2 = public_send(:kpriv)
+end
+p K.c1
+begin
+  p K.c2
+rescue NoMethodError => e
+  p e.message
+end

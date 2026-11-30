@@ -1231,6 +1231,16 @@ int disp_method_missing_call(NodeTable *nt, const char *name, int ar, int blk, i
    pass will rewrite so); 1 else. The one answer to "may a call reach this
    hook" for the split and the call plan's arms alike (analyze_desugar.c) */
 int mm_chain(Compiler *c, int mi);
+/* Is the method_missing def `own` (a scope) of class cls a statement the load
+   makes for sure, at a point of its own, where an instance of cls may already
+   exist (elab_class_live_at: a reopening, not the body that makes the class),
+   past where a call named `name` may first run (elab_call_window), as a
+   reopening below the first call is? A bare call's receiver of cls meets no
+   method_missing there: the call's own NameError names that class. 0 where the
+   record cannot say (a method body's def, one under a condition), where a call
+   keeps reaching the hook. The one answer for the split and the call plan's
+   arms alike (analyze_desugar.c) */
+int mm_made_after_a_call(Compiler *c, const char *name, int own, int cls);
 int desugar_dynamic_respond_to(Compiler *c);
 int desugar_toplevel_instance_exec(Compiler *c);
 int desugar_ie_stored_block_self_recv(Compiler *c);   /* instance method: instance_exec(&<stored>) -> self.instance_exec */

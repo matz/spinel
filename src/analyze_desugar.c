@@ -30587,6 +30587,17 @@ static int mm_chain_at(Compiler *c, int mi, int hops) {
 int mm_chain(Compiler *c, int mi) {
   return mi >= 0 && mi < c->nscopes ? mm_chain_at(c, mi, 0) : 0;
 }
+int mm_made_after_a_call(Compiler *c, const char *name, int own, int cls) {
+  int def = c->scopes[own].def_node;
+  if (def < 0 || elab_body_def(c, def) >= 0 || elab_point_may(c, def) || elab_point_partial(c, def)) return 0;
+  LoadPoint d = elab_point_of(c, def);
+  if (d.region < 0 || !elab_class_live_at(c, cls, 0, d)) return 0;
+  for (int id = an_calls_named_first(c, name); id >= 0; id = an_calls_named_next(id)) {
+    ElabWindow w;
+    if (elab_call_window(c, id, &w) == ELAB_YES && !w.never && elab_cmp(d, w.from) == PROG_AFTER) return 1;
+  }
+  return 0;
+}
 /* the program's method_missing class k answers with, or -1 (mm_chain) */
 static int mm_user(Compiler *c, int id, int k) {
   int mi = call_target(c, id, k, "method_missing", 0, NULL);
@@ -30865,7 +30876,10 @@ int desugar_missing_method_calls(Compiler *c) {
       for (int k = 0; k < c->nclasses && nmiss >= 0; k++) {
         if (k != base && !is_descendant(c, k, base)) continue;
         if (comp_class_is_module(c, &c->classes[k])) continue;
-        if (mm_answers(c, id, k, nm) || mm_user(c, id, k) < 0) { others = 1; continue; }
+        int mu = mm_answers(c, id, k, nm) ? -1 : mm_user(c, id, k);
+        /* (nor a hook a reopening makes past where a bare call may first run: the call's own NameError, as the call
+           plan's arms have it, mm_made_after_a_call) */
+        if (mu < 0 || (vcall_site && mm_made_after_a_call(c, nm, mu, k))) { others = 1; continue; }
         if (dyn && !mm_defines(c, id, k, nm)) { others = 1; continue; }
         if (nmiss >= 16) { nmiss = -1; break; }
         miss[nmiss++] = k;

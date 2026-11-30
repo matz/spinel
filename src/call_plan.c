@@ -14660,7 +14660,11 @@ static int pos_guard(Compiler *c, int g, int ar, int face) {
    its arms finds none, so no version is there to keep) they call that method_missing too, pinned to it, as a call
    that finds no method does where the code generator lowers it (self is the class the arm's test proves:
    inline_self_below), and the entry takes the caller's block where one reads it (*blk, *spliced, as
-   ver_absent_else's VK_MM). With no else arm yet, any other receiver runs els_to, pinned */
+   ver_absent_else's VK_MM), unless a statement makes it past where such a call may first run (mm_made_after_a_call)
+   and the entry is a bare call's (why MM_WHY_VCALL): no arm then, as the call's own NameError names the receiver's
+   class. A `self.` or parenthesised call keeps the arm, master's answer, right once the def has run: until the arm
+   can test a presence cell of the def, dropping it would trade that for the answer before. With no else arm yet, any
+   other receiver runs els_to, pinned */
 static int ver_end_mm_arms(Compiler *c, int cls, int sg, const char *name, int ar, int *blk, int *spliced, int end_here, int els_to, int last,
                            int els, int why) {
   int nd = 0;
@@ -14678,6 +14682,7 @@ static int ver_end_mm_arms(Compiler *c, int cls, int sg, const char *name, int a
     int rform = *blk || elab_body_def(c, c->scopes[own].def_node) >= 0 || bp, call;
     if (!rform && !end_here) continue;
     int keep = rform && last >= 0;
+    if (last < 0 && why == MM_WHY_VCALL && mm_made_after_a_call(c, name, own, ds[i])) continue;   /* (no version to keep: the else arm raises the call's NameError) */
     if (last < 0 && (bp || c->scopes[own].yields)) {
       *blk = 1;
       *spliced &= !bp;

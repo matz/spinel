@@ -1,0 +1,6 @@
+[NameError, "undefined local variable or method 'lo' for an instance of Y"]
+[:early, :lo]
+[NameError, "undefined local variable or method 'lo' for an instance of K"]
+[:w, :lo]
+NameError
+[NameError, 1]

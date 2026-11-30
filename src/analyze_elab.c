@@ -6021,8 +6021,7 @@ static void lr_body_hook(Compiler *c, const int *par, int def, int cls, int sg) 
   }
   nt_node_set_arr(nt, list, "body", out, bn + 1 + tail);
   free(out);
-  comp_grow_node_arrays(c);
-  for (int n = made; n < nt->count; n++) { c->nscope[n] = c->nscope[def]; c->node_cbody[n] = c->node_cbody[def]; }   /* (the scope def stands in: the walk registered it) */
+  comp_stamp_nodes_from(c, made, def);   /* (the scope def stands in: the walk registered it) */
 }
 /* ...the body around a def or word node id the record makes a body's version of (lr_body_def_version), and the
    class and side it acts on (lr_body_target); 0 for none */

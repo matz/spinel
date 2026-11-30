@@ -415,6 +415,7 @@ int nt_call_args_plain(const NodeTable *nt, int id);
 int  nt_new_node(NodeTable *nt, const char *type);                 /* new id, -1 on OOM */
 void nt_node_set_type(NodeTable *nt, int id, const char *type);    /* retype in place */
 void nt_node_reset(NodeTable *nt, int id, const char *type);
+void nt_node_reset_keep_loc(NodeTable *nt, int id, const char *type);
 void nt_node_set_str(NodeTable *nt, int id, const char *key, const char *val);
 /* A temporary rename (an emitter re-entering under another spelling): the
    swap sets key to a copy of val and answers the string it held, NULL when

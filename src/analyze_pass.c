@@ -16612,9 +16612,8 @@ int desugar_class_eval_value(Compiler *c) {
     nt_node_set_ref(nt, id, "block", -1);
     nt_node_set_ref(nt, id, "arguments", -1);
 
-    comp_grow_node_arrays(c);
     int encl = c->nscope[id];
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_new_scope(c, base, encl);
     /* splice the body into the enclosing scope: re-home every node that lived
        in the BLOCK's scope (nested blocks keep their own) */
     rehome_block_body(c, body, encl);
@@ -16902,8 +16901,7 @@ static int desugar_once_block_next(Compiler *c) {
       nt_node_set_ref(nt, h, "block", -1);
       nt_node_set_ref(nt, id, "receiver", h);
       nt_node_set_int(nt, blk, "next_wrapped", 1);
-      comp_grow_node_arrays(c);
-      for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];
+      comp_stamp_new_scope(c, base, c->nscope[id]);
       changed = 1;
       continue;
     }
@@ -16931,9 +16929,7 @@ static int desugar_once_block_next(Compiler *c) {
     nt_node_set_ref(nt, blk, "body", outer);
     nt_node_set_int(nt, blk, "next_wrapped", 1);
 
-    comp_grow_node_arrays(c);
-    int encl = c->nscope[id];
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_new_scope(c, base, c->nscope[id]);
     changed = 1;
   }
   return changed;
@@ -17181,9 +17177,8 @@ int desugar_instance_eval_builtin(Compiler *c) {
     nt_node_set_ref(nt, id, "block", -1);
     nt_node_set_ref(nt, id, "arguments", -1);
 
-    comp_grow_node_arrays(c);
     int encl = c->nscope[id];
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_new_scope(c, base, encl);
     rehome_block_body(c, body, encl);
     for (int k = 0; k < np; k++) {
       if (pdef[k]) rehome_block_body(c, pvals[k], encl);
@@ -17545,9 +17540,7 @@ int desugar_block_capture_wrap(Compiler *c) {
     nt_node_set_ref(nt, blk, "body", nbody);
     nt_node_set_int(nt, blk, "cap_wrapped", 1);
 
-    comp_grow_node_arrays(c);
-    int encl = c->nscope[id];
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_new_scope(c, base, c->nscope[id]);
     changed = 1;
   }
   return changed;
@@ -17893,8 +17886,7 @@ int desugar_dir_surface(Compiler *c) {
       nt_node_set_ref(nt, id, "receiver", fparen);
       nt_node_set_ref(nt, id, "arguments", -1);
       nt_node_set_ref(nt, id, "block", -1);
-      comp_grow_node_arrays(c);
-      for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];
+      comp_stamp_new_scope(c, base, c->nscope[id]);
       { Scope *sc = comp_scope_of(c, id);
         LocalVar *lv = sc ? scope_local_intern(sc, fnm) : NULL;
         if (lv) lv->is_block_param = 1; }
@@ -18010,8 +18002,7 @@ int desugar_dir_surface(Compiler *c) {
       nt_node_set_ref(nt, id, "receiver", pr);
       nt_node_set_ref(nt, id, "arguments", -1);
       nt_node_set_ref(nt, id, "block", -1);
-      comp_grow_node_arrays(c);
-      for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];
+      comp_stamp_new_scope(c, base, c->nscope[id]);
       changed = 1; continue;
     }
     /* a foreach/each_child given &b becomes entries/children (an Array, as
@@ -18199,9 +18190,8 @@ int desugar_dir_surface(Compiler *c) {
       nt_node_set_ref(nt, id, "receiver", oparen);
       nt_node_set_ref(nt, id, "arguments", -1);
       nt_node_set_ref(nt, id, "block", -1);
-      comp_grow_node_arrays(c);
       int encl = c->nscope[id];
-      for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+      comp_stamp_new_scope(c, base, encl);
       /* re-home the block body into the enclosing scope */
       rehome_block_body(c, body, encl);
       changed = 1; continue;
@@ -24789,9 +24779,7 @@ int desugar_io_console_modes(Compiler *c) {
       nt_node_set_ref(nt, id, "receiver", opar);
       nt_node_set_ref(nt, id, "arguments", -1);
       nt_node_set_ref(nt, id, "block", -1);
-      comp_grow_node_arrays(c);
-      int encl = c->nscope[id];
-      for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+      comp_stamp_new_scope(c, base, c->nscope[id]);
       changed = 1;
       continue;
     }

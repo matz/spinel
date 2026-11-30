@@ -552,8 +552,7 @@ void expand_struct_forwarding_super(Compiler *c) {
     }
     nt_node_set_arr(nt, args, "arguments", na, nn);
     free(na); free(kels);
-    comp_grow_node_arrays(c);
-    for (int k = first; k < nt->count; k++) c->nscope[k] = si;
+    comp_stamp_new_scope(c, first, si);
   }
 }
 
@@ -1200,10 +1199,7 @@ static void class_reopen_stmt(Compiler *c, int s, int depth) {
   long long line = nt_int(nt, s, "node_line", 0), file = nt_int(nt, s, "node_file", 0),
             col = nt_int(nt, s, "node_col", 0);
   nt_node_set_ref(nt, blk, "body", -1);
-  nt_node_reset(nt, s, "ModuleNode");
-  nt_node_set_int(nt, s, "node_line", line);
-  nt_node_set_int(nt, s, "node_file", file);
-  nt_node_set_int(nt, s, "node_col", col);
+  nt_node_reset_keep_loc(nt, s, "ModuleNode");
   nt_node_set_ref(nt, s, "constant_path", recv);
   nt_node_set_ref(nt, s, "body", bbody);
   nt_node_set_str(nt, recv, "qc_orig_name", nt_str(nt, recv, "name"));
@@ -1726,8 +1722,7 @@ static int class_superclass_missing(Compiler *c, int id) {
     nt_subtree_blank(nt, sc);
     nt_subtree_blank(nt, nt_ref(nt, id, "body"));
   }
-  nt_node_reset(nt, id, "CallNode");
-  if (col) nt_node_set_int(nt, id, "node_col", col);
+  nt_node_reset_keep_loc(nt, id, "CallNode");
   int made = name_error_raise(nt, id, msg, ln, fl);
   comp_grow_node_arrays(c);
   return made;
@@ -3775,10 +3770,7 @@ static void sg_retarget(Compiler *c, int wnode, const char *snm, int ci) {
   int newcall = nt_kind(nt, wnode) == NK_CallNode ? wnode : nt_ref(nt, wnode, "value");
   int wrecv = nt_ref(nt, newcall, "receiver");
   if (nt_kind(nt, wrecv) != NK_ConstantReadNode) {
-    long long line = nt_int(nt, wrecv, "node_line", 0), file = nt_int(nt, wrecv, "node_file", 0);
-    nt_node_reset(nt, wrecv, "ConstantReadNode");
-    nt_node_set_int(nt, wrecv, "node_line", line);
-    nt_node_set_int(nt, wrecv, "node_file", file);
+    nt_node_reset_keep_loc(nt, wrecv, "ConstantReadNode");
   }
   nt_node_set_str(nt, wrecv, "name", snm);
   nt_node_set_int(nt, wrecv, "made_class", ci + 1);
@@ -10412,11 +10404,7 @@ void desugar_module_prepends(Compiler *c) {
         nt_node_set_int(nt, cr, "node_line", nt_int(nt, a, "node_line", 0));
         nt_node_set_int(nt, cr, "node_file", nt_int(nt, a, "node_file", 0));
         nt_node_set_int(nt, cr, "node_col", nt_int(nt, a, "node_col", 0));
-        comp_grow_node_arrays(c);
-        for (int x = base; x < nt->count; x++) {
-          c->nscope[x] = c->nscope[a];
-          c->node_cbody[x] = c->node_cbody[a];
-        }
+        comp_stamp_nodes_from(c, base, a);
         nargs[nn++] = cr;
         changed = 1;
       }

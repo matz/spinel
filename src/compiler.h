@@ -2213,6 +2213,10 @@ void comp_def_asked_add(Compiler *c, const char *name);   /* a fold answered a d
 
 /* Resize per-node arrays (ntype/nscope) after the node table grew. */
 void comp_grow_node_arrays(Compiler *c);
+/* Grow per-node arrays and stamp nodes [base, c->nt->count) with scope/cbody. */
+void comp_stamp_new_scope(Compiler *c, int base, int sc);
+void comp_stamp_new_nodes(Compiler *c, int base, int sc, int cbody);
+void comp_stamp_nodes_from(Compiler *c, int base, int ref_id);
 void comp_node_pbases(Compiler *c);   /* the parsed program nodes' bases (comp_new) */
 const char *comp_node_tag(Compiler *c, int id);
 void comp_name_locals(Compiler *c, int from);

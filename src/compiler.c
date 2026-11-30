@@ -7031,3 +7031,21 @@ TyKind comp_ask_without_box_mark(Compiler *c, int id, TyKind (*ask)(Compiler *, 
   ((unsigned char *)c->strbuf_box)[id] = was;
   return t;
 }
+
+void comp_stamp_new_scope(Compiler *c, int base, int sc) {
+  comp_grow_node_arrays(c);
+  for (int k = base; k < c->nt->count; k++) c->nscope[k] = sc;
+}
+
+void comp_stamp_new_nodes(Compiler *c, int base, int sc, int cbody) {
+  comp_grow_node_arrays(c);
+  for (int k = base; k < c->nt->count; k++) {
+    c->nscope[k] = sc;
+    if (c->node_cbody) c->node_cbody[k] = cbody;
+  }
+}
+
+void comp_stamp_nodes_from(Compiler *c, int base, int ref_id) {
+  comp_stamp_new_nodes(c, base, c->nscope[ref_id],
+                       c->node_cbody ? c->node_cbody[ref_id] : -1);
+}

@@ -6067,6 +6067,8 @@ sp_RbVal sp_poly_exc_acc(sp_RbVal v, const char *which) {
   if (!strcmp(which, "path"))    return sp_exc_path_acc(e);
   if (!strcmp(which, "status"))  return sp_box_int(sp_exc_status_acc(e));
   if (!strcmp(which, "success?")) return sp_box_bool(sp_exc_success_acc(e));
+  if (!strcmp(which, "signo"))   return sp_box_int(sp_exc_signo_acc(e));
+  if (!strcmp(which, "signm"))   return sp_box_str_new(sp_exc_signm_acc(e));
   if (!strcmp(which, "reason"))  return sp_exc_reason_acc(e);
   if (!strcmp(which, "exit_value")) return sp_exc_exit_value_acc(e);
   if (!strcmp(which, "tag"))     return sp_exc_tag_acc(e);

@@ -3193,8 +3193,11 @@ static const BuiltinOp bop_rows[] = {
 #undef BZ_ARG_SELF
 #undef BZ_ARG_NONE
 
-/* Row indices sorted by (receiver kind, name), built on first use. */
+/* Row indices sorted by (receiver kind, name), plus an O(1) hash table from
+   (receiver kind, name) to the first matching position in bop_index[]. */
 static int bop_index[BOP_NROWS];
+static int *bop_ht;
+static unsigned bop_ht_mask;
 static int bop_indexed;
 
 static int bop_cmp_key(TyKind rt, const char *name, const BuiltinOp *r) {
@@ -3247,6 +3250,23 @@ static void bop_build_index(void) {
 #ifndef NDEBUG
   bop_check_stages();
 #endif
+  size_t cap = 16;
+  while (cap < (size_t)BOP_NROWS * 4) cap <<= 1;
+  bop_ht = malloc(cap * sizeof(int));
+  if (bop_ht) {
+    memset(bop_ht, -1, cap * sizeof(int));
+    bop_ht_mask = (unsigned)(cap - 1);
+    for (int i = 0; i < BOP_NROWS; i++) {
+      const BuiltinOp *r = &bop_rows[bop_index[i]];
+      if (i > 0) {
+        const BuiltinOp *prev = &bop_rows[bop_index[i - 1]];
+        if (prev->recv == r->recv && strcmp(prev->name, r->name) == 0) continue;
+      }
+      unsigned h = (((unsigned)r->recv * 2654435761u) ^ sp_strhash(r->name)) & bop_ht_mask;
+      while (bop_ht[h] >= 0) h = (h + 1) & bop_ht_mask;
+      bop_ht[h] = i;
+    }
+  }
   bop_indexed = 1;
 }
 
@@ -3419,6 +3439,17 @@ const BuiltinOp *bop_find_arg(TyKind rt, const char *name, int argc, int has_blo
    (BOP_NROWS, or a row of another key, when there are none) */
 static int bop_key_first(TyKind rt, const char *name) {
   if (!bop_indexed) bop_build_index();
+  if (bop_ht) {
+    unsigned h = (((unsigned)rt * 2654435761u) ^ sp_strhash(name)) & bop_ht_mask;
+    for (int lo; (lo = bop_ht[h]) >= 0; h = (h + 1) & bop_ht_mask) {
+#ifdef SP_WORK_COUNT
+      g_nt_work++;
+#endif
+      const BuiltinOp *r = &bop_rows[bop_index[lo]];
+      if (r->recv == rt && sp_streq(r->name, name)) return lo;
+    }
+    return BOP_NROWS;
+  }
   int lo = 0, hi = BOP_NROWS;
   while (lo < hi) {
     int mid = lo + (hi - lo) / 2;

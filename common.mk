@@ -42,9 +42,10 @@ endif
 # _FORTIFY_SOURCE, so -Wno-all does not cover it). clang lacks the flag and
 # ignores it via -Wno-unknown-warning-option above.
 OPT     ?= $(COPT)
-# String#crypt is libc crypt(3): glibc keeps it in libcrypt (macOS has it in
-# libSystem). --as-needed drops the DSO when a program never calls it.
-ifeq ($(shell uname -s),Linux)
+# String#crypt is libc crypt(3): glibc, FreeBSD and NetBSD keep it in
+# libcrypt (macOS and OpenBSD have it in libc). --as-needed drops the DSO
+# when a program never calls it.
+ifneq ($(filter Linux FreeBSD NetBSD,$(shell uname -s)),)
 LDFLAGS += -lcrypt
 endif
 # backtrace(3), which the runtime archive calls, is libexecinfo's on OpenBSD

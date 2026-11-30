@@ -6147,7 +6147,7 @@ int cls_fact_may_hold_builtin(Compiler *c, int node, int core) {
   /* a member that is a builtin class the program reopens stands for that class and its builtin subclasses
      (an exception or IO it makes or rescues), and is below any class that class is below */
   for (int k = cls_set_next(s, -1); k >= 0 && k < c->nclasses; k = cls_set_next(s, k)) {
-    int rk = builtin_core_class_slot(c->classes[k].name);
+    int rk = c->classes[k].core_slot;
     if (rk >= 0 && (core < 0 || core >= CORE_N || builtin_core_is_a(core, rk) || builtin_core_is_a(rk, core))) return 1;
   }
   if (core < 0 || core >= CORE_N) return 0;

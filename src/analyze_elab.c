@@ -12899,7 +12899,7 @@ int elab_singleton_made(Compiler *c, int cls, int at, const char *own) {
   if (cls < 0 || cls >= c->nclasses) return ELAB_UNKNOWN;
   /* a builtin module CRuby boots with its singleton class made (Math's,
      Process's: their module functions) */
-  int slot = builtin_core_class_slot(c->classes[cls].name);
+  int slot = c->classes[cls].core_slot;
   if (slot >= 0 && comp_core_class(c, slot) == cls && builtin_singleton_at_boot(slot)) return ELAB_YES;
   /* (a node with no point of its own, in a body: from the first statement it may run on, where a form surely run
      before makes it for every run, and a later one may run before a later run) */
@@ -13541,7 +13541,7 @@ void elab_header_opened(Compiler *c, int node, int cls, int made) {
   LoadRecord *r = lr_get(c);
   LrHeader *h = lr_header(r, node, 1);
   h->cls = cls >= 0 ? cls : LR_UNKNOWN_CLASS;
-  int core = cls >= 0 ? builtin_core_class_slot(c->classes[cls].name) : -1;
+  int core = cls >= 0 ? c->classes[cls].core_slot : -1;
   if (core >= 0) r->core[core] = cls + 1;
   if (!r->check || !r->walk || !h->leaf) return;
   NodeKind fk = h->found >= 0 ? nt_kind(c->nt, h->found) : NK_NilNode;
@@ -17209,7 +17209,7 @@ static int lr_sup_object(LrSup *s) {
 }
 /* is cls the program's reopening of the core class or module of that name? */
 static int lr_core_reopening(Compiler *c, int cls) {
-  int slot = cls >= 0 && cls < c->nclasses && c->classes[cls].name ? builtin_core_class_slot(c->classes[cls].name) : -1;
+  int slot = cls >= 0 && cls < c->nclasses ? c->classes[cls].core_slot : -1;
   return slot >= 0 && comp_core_class(c, slot) == cls;
 }
 /* The `super` query is a visitor of the record's chain walk (lr_walk): it reads nothing before the def asking

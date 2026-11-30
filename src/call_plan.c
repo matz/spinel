@@ -785,7 +785,7 @@ static int cplan_root_slot(int s) {
 }
 /* Is class ci the program's reopening of one of those roots? */
 static int cplan_is_root_class(Compiler *c, int ci) {
-  int s = ci >= 0 && ci < c->nclasses && c->classes[ci].name ? builtin_core_class_slot(c->classes[ci].name) : -1;
+  int s = ci >= 0 && ci < c->nclasses ? c->classes[ci].core_slot : -1;
   return s >= 0 && comp_core_class(c, s) == ci && cplan_root_slot(s);
 }
 /* Is plan p a top-level def bound to an explicit receiver (cplan_root_top_def)?
@@ -5239,10 +5239,12 @@ static struct VerMemo *ver_memo_slot(Compiler *c, int id, int cls, const char *n
       }
     free(old);
   }
-  unsigned h = ver_mix(((unsigned)id * 0x9E3779B1u) ^ (((unsigned)cls + 0x7F4A7C15u) * 0x85EBCA6Bu) ^ (flags * 0x27D4EB2Fu));
-  for (int i = (int)(h & (unsigned)(c->ver_memo_cap - 1));; i = (i + 1) & (c->ver_memo_cap - 1)) {
+  unsigned nh = id < 0 ? sp_strhash(name) : (unsigned)(unsigned char)name[0];
+  unsigned h = ver_mix(((unsigned)id * 0x9E3779B1u) ^ (((unsigned)cls + 0x7F4A7C15u) * 0x85EBCA6Bu) ^ (flags * 0x27D4EB2Fu) ^ nh);
+  unsigned mask = (unsigned)(c->ver_memo_cap - 1);
+  for (int i = (int)(h & mask);; i = (i + 1) & (int)mask) {
     struct VerMemo *m = &c->ver_memo[i];
-    if (!m->name || (m->id == id && m->cls == cls && m->flags == flags && sp_streq(m->name, name))) return m;
+    if (!m->name || (m->id == id && m->cls == cls && m->flags == flags && (m->name == name || sp_streq(m->name, name)))) return m;
   }
 }
 /* ...asked in the record's frame for the call plan (elab_plan_enter): the

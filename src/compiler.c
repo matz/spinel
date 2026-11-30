@@ -1403,7 +1403,7 @@ static void class_hash_add(Compiler *c, int i) {
    or never: Process, GC and Random have none of the program's). */
 void comp_class_nested(Compiler *c, int k, int encl) {
   c->classes[k].enclosing_class = encl;
-  int core = builtin_core_class_slot(c->classes[k].name);
+  int core = c->classes[k].core_slot;
   if (comp_class_in_namespace(c, k) && core >= 0 && c->core_cls[core] == k) c->core_cls[core] = -1;
 }
 
@@ -1436,6 +1436,7 @@ ClassInfo *comp_class_new(Compiler *c, const char *name, int def_node) {
      to the class entity later (#9898); the first class of this name answers
      until then. */
   int core = builtin_core_class_slot(name);
+  ci->core_slot = (short)core;
   if (core >= 0 && c->core_cls[core] < 0) c->core_cls[core] = ci->idx;
   { ci->def_node = def_node; comp_touch_class(ci->idx); }
   class_def_link(c, ci->idx);
@@ -1461,6 +1462,7 @@ void comp_class_rename(Compiler *c, int i, const char *name) {
   ci->c_name = NULL;
   ci->c_name = sp_class_c_name(c, name);
   ci->is_builtin_const = is_builtin_class_name(name) || is_builtin_module_const_name(name);
+  ci->core_slot = (short)builtin_core_class_slot(name);
   comp_touch_class(i);
 }
 
@@ -1862,15 +1864,16 @@ unsigned comp_scope_index_gen(void) { return sm_gen; }
    index ends at the head: a redefined method is its LAST def, for a class
    and at the top level alike */
 static void sm_add(Compiler *c, int from, int ns) {
+  unsigned mask = (unsigned)(sm_buckets - 1);
   for (int s = from; s < ns; s++) {
     if (!c->scopes[s].name) continue;
     int cm, cls = comp_scope_own_class(c, s, &cm);
     if (cls >= 0) {
-      unsigned b = sm_hash(cls, c->scopes[s].name, cm) % (unsigned)sm_buckets;
+      unsigned b = sm_hash(cls, c->scopes[s].name, cm) & mask;
       sm_next[s] = sm_head[b]; sm_head[b] = s;
     }
     else {
-      unsigned b = sm_hash(-1, c->scopes[s].name, 0) % (unsigned)sm_buckets;
+      unsigned b = sm_hash(-1, c->scopes[s].name, 0) & mask;
       tm_next[s] = tm_head[b]; tm_head[b] = s;
     }
   }
@@ -1882,10 +1885,10 @@ static void sm_build(Compiler *c) {
      rewrites add a method per site, each followed by a lookup -- and the
      scopes already indexed keep their names and classes: the new ones go
      onto the chains. Rebuilt from nothing when the table was reset, shrank,
-     or outgrew twice its buckets. */
-  if (sm_nscopes >= 0 && sm_buckets > 0 && ns > sm_nscopes && ns <= 2 * sm_buckets) {
+     or outgrew its bucket count. */
+  if (sm_nscopes >= 0 && sm_buckets > 0 && ns > sm_nscopes && ns <= sm_buckets) {
     if (ns > sm_cap) {
-      int cap = 2 * sm_buckets;
+      int cap = sm_buckets;
       int *n1 = realloc(sm_next, (size_t)cap * sizeof(int)), *n2 = n1 ? realloc(tm_next, (size_t)cap * sizeof(int)) : NULL;
       if (n1) sm_next = n1;
       if (n2) tm_next = n2;
@@ -1896,8 +1899,10 @@ static void sm_build(Compiler *c) {
     return;
   }
   free(sm_next); free(sm_head); free(tm_next); free(tm_head);
-  sm_buckets = ns > 0 ? ns : 1;
-  sm_cap = sm_buckets;
+  int nb = 16;
+  while (nb < ns * 2) nb <<= 1;
+  sm_buckets = nb;
+  sm_cap = nb;
   sm_next = malloc((size_t)sm_cap * sizeof(int));
   sm_head = malloc((size_t)sm_buckets * sizeof(int));
   tm_next = malloc((size_t)sm_cap * sizeof(int));
@@ -2193,9 +2198,10 @@ static int sm_lookup(Compiler *c, int class_id, const char *name, int is_cm) {
   }
   if (sm_nscopes != c->nscopes) sm_build(c);
   if (!sm_buckets) return -1;
+  unsigned mask = (unsigned)(sm_buckets - 1);
   int found = -1;
   for (int side = is_cm & 1; side < (is_cm ? 2 : 1); side++) {   /* (a receiverless ask reads the class side's chain too) */
-    unsigned b = sm_hash(class_id, name, side) % (unsigned)sm_buckets;
+    unsigned b = sm_hash(class_id, name, side) & mask;
     for (int s = sm_head[b]; s > found; s = sm_next[s])
       if (sm_owns_side(c, s, class_id, is_cm) && c->scopes[s].name && sp_streq(c->scopes[s].name, name)) { found = s; break; }
   }
@@ -2227,15 +2233,15 @@ int comp_cmethod_in_class(Compiler *c, int class_id, const char *name) {
 static unsigned cmc_shape = 0;
 void comp_class_shape_changed(void) { cmc_shape++; comp_touch_global(); }   /* (a parent link or an alias: every answer may read a chain) */
 unsigned comp_class_shape_gen(void) { return cmc_shape; }
-typedef struct { char *name; unsigned hash; int sid; int nresp; int *resp; unsigned char cm; } CmcSlot;
+typedef struct { char *name; unsigned hash; int sid[5]; } CmcSlot;
+typedef struct { int *resp; int n; } CmcResp;
 static CmcSlot *cmc_slots;
-static int cmc_cap = 0, cmc_n = 0;
+static CmcResp *cmc_resp;
+static int cmc_cap = 0, cmc_nnames = 0, cmc_n = 0, cmc_resp_cap = 0;
 static unsigned cmc_epoch;   /* bumped when a slot's index can move: a clear, a growth */
 static const Compiler *cmc_c; static unsigned cmc_gen, cmc_shape_at, cmc_table_at;
 static int cmc_nscopes = -1, cmc_nclasses = -1;
-enum { CMC_LAST = 8 };
-static struct { const char *name; int cm, j; unsigned epoch; } cmc_last[CMC_LAST];
-static int cmc_last_at;
+static struct { const char *name; int j; unsigned epoch; } cmc_mru;
 /* The answers by (slot id, class): the method (or reader found) and the
    class that defines it. A hash of the pairs asked, where each slot held
    two ints for every class of the program: a program with a method name
@@ -2274,18 +2280,21 @@ static void cmc_put(int sid, int k, int mi, int dc) {
   cmc_pair[h] = (CmcPair){ sid, k, mi, dc };
 }
 static void cmc_clear(void) {
-  for (int i = 0; i < cmc_cap; i++) if (cmc_slots && cmc_slots[i].name) { free(cmc_slots[i].name); free(cmc_slots[i].resp); }
+  for (int i = 0; i < cmc_cap; i++) if (cmc_slots && cmc_slots[i].name) free(cmc_slots[i].name);
   free(cmc_slots);
-  cmc_slots = NULL; cmc_cap = cmc_n = 0;
+  cmc_slots = NULL; cmc_cap = cmc_nnames = cmc_n = 0;
+  for (int i = 0; i < cmc_resp_cap; i++) free(cmc_resp[i].resp);
+  free(cmc_resp);
+  cmc_resp = NULL; cmc_resp_cap = 0;
   cmc_pairs_clear();
   cmc_epoch++;
 }
 /* (is_cm is 0 the instance side, 1 the class side, 2 a capture's, and 3 and 4
    the reader and writer chains of accessor_chain; a reader or a writer added
    (comp_table_gen) drops the answers too.) */
-/* The slot of (name, is_cm), made when missing, or -1 when the memo cannot
-   be trusted now. */
-static int cmc_slot_idx(Compiler *c, const char *name, int is_cm) {
+/* The slot of name (holding all 5 sides' sids), made when missing, or -1 when
+   the memo cannot be trusted now. */
+static int cmc_slot_idx(Compiler *c, const char *name) {
   if (!sm_frozen || mv_n || !name || c->nclasses <= 0) return -1;
   if (cmc_c != c || cmc_gen != sm_gen || cmc_shape_at != cmc_shape ||
       cmc_nscopes != c->nscopes || cmc_nclasses != c->nclasses || cmc_table_at != comp_table_gen) {
@@ -2293,48 +2302,47 @@ static int cmc_slot_idx(Compiler *c, const char *name, int is_cm) {
     cmc_c = c; cmc_gen = sm_gen; cmc_shape_at = cmc_shape; cmc_table_at = comp_table_gen;
     cmc_nscopes = c->nscopes; cmc_nclasses = c->nclasses;
   }
-  if (cmc_n * 4 >= cmc_cap) {
+  if (cmc_nnames * 4 >= cmc_cap) {
     int ocap = cmc_cap; CmcSlot *os = cmc_slots;
     cmc_cap = ocap ? ocap * 2 : 512;
     cmc_slots = sp_xcalloc((size_t)cmc_cap, sizeof(CmcSlot));
     unsigned mask = (unsigned)(cmc_cap - 1);
     for (int i = 0; i < ocap; i++) {
       if (!os[i].name) continue;
-      unsigned j = (os[i].hash ^ os[i].cm) & mask;
+      unsigned j = os[i].hash & mask;
       while (cmc_slots[j].name) j = (j + 1) & mask;
       cmc_slots[j] = os[i];
     }
     free(os);
     cmc_epoch++;
   }
-  for (int i = 0; i < CMC_LAST; i++)
-    if (cmc_last[i].name == name && cmc_last[i].cm == is_cm && cmc_last[i].epoch == cmc_epoch &&
-        cmc_slots[cmc_last[i].j].name && sp_streq(cmc_slots[cmc_last[i].j].name, name))
-      return cmc_last[i].j;
+  if (cmc_mru.name == name && cmc_mru.epoch == cmc_epoch &&
+      cmc_slots[cmc_mru.j].name && sp_streq(cmc_slots[cmc_mru.j].name, name))
+    return cmc_mru.j;
   unsigned h0 = sp_strhash(name);
   unsigned mask = (unsigned)(cmc_cap - 1);
-  unsigned j = (h0 ^ (unsigned)is_cm) & mask;
+  unsigned j = h0 & mask;
   while (cmc_slots[j].name) {
-    if (cmc_slots[j].hash == h0 && cmc_slots[j].cm == (unsigned char)is_cm && sp_streq(cmc_slots[j].name, name)) break;
+    if (cmc_slots[j].hash == h0 && sp_streq(cmc_slots[j].name, name)) break;
     j = (j + 1) & mask;
   }
   if (!cmc_slots[j].name) {
     cmc_slots[j].name = sp_xstrdup(name);
     cmc_slots[j].hash = h0;
-    cmc_slots[j].cm = (unsigned char)is_cm;
-    cmc_slots[j].sid = cmc_n++;
-    cmc_slots[j].resp = NULL;
-    cmc_slots[j].nresp = -1;
+    for (int s = 0; s < 5; s++) cmc_slots[j].sid[s] = -1;
+    cmc_nnames++;
   }
-  cmc_last[cmc_last_at].name = name; cmc_last[cmc_last_at].cm = is_cm; cmc_last[cmc_last_at].j = (int)j; cmc_last[cmc_last_at].epoch = cmc_epoch;
-  cmc_last_at = (cmc_last_at + 1) & (CMC_LAST - 1);
+  cmc_mru.name = name; cmc_mru.j = (int)j; cmc_mru.epoch = cmc_epoch;
   return (int)j;
 }
 /* The id of (name, is_cm)'s answers (cmc_get, cmc_put), or -1 when the
    memo cannot be trusted now. */
 static int cmc_slot(Compiler *c, const char *name, int is_cm) {
-  int j = cmc_slot_idx(c, name, is_cm);
-  return j < 0 ? -1 : cmc_slots[j].sid;
+  int j = cmc_slot_idx(c, name);
+  if (j < 0) return -1;
+  int sid = cmc_slots[j].sid[is_cm];
+  if (sid < 0) sid = cmc_slots[j].sid[is_cm] = cmc_n++;
+  return sid;
 }
 static const char *resolve_alias_side(Compiler *c, int class_id, const char *name, int *start_cls, int *builtin, int sg);
 static int chain_lookup(Compiler *c, int class_id, const char *name, int *def_class, int is_cm) {
@@ -2460,7 +2468,7 @@ static int sm_version(Compiler *c, int class_id, const char *name, int is_cm, in
   }
   if (sm_nscopes != c->nscopes) sm_build(c);
   if (!sm_buckets) return -1;
-  unsigned b = sm_hash(top ? -1 : class_id, name, top ? 0 : is_cm) % (unsigned)sm_buckets;
+  unsigned b = sm_hash(top ? -1 : class_id, name, top ? 0 : is_cm) & (unsigned)(sm_buckets - 1);
   for (int s = top ? tm_head[b] : sm_head[b]; s >= 0; s = top ? tm_next[s] : sm_next[s])
     if (c->scopes[s].def_node == def_node && (top ? sm_toplevel(c, s) : sm_owns(c, s, class_id, is_cm)) &&
         c->scopes[s].name && sp_streq(c->scopes[s].name, name)) return s;
@@ -2519,9 +2527,9 @@ int comp_method_version(Compiler *c, int class_id, const char *name, int is_cm, 
    insertion grows and rehashes the table, so the slot is found again before
    the list is stored, or the list would land under another name. */
 const int *comp_name_responders(Compiler *c, const char *name, int is_cm, int *n) {
-  int j = cmc_slot_idx(c, name, is_cm);
-  if (j < 0) { *n = -1; return NULL; }
-  if (cmc_slots[j].nresp < 0) {
+  int sid = cmc_slot(c, name, is_cm);
+  if (sid < 0) { *n = -1; return NULL; }
+  if (sid >= cmc_resp_cap || cmc_resp[sid].n < 0) {
     int cap = 8, cnt = 0;
     int *r = sp_xmalloc(sizeof(int) * 2 * (size_t)cap);
     mtab_enter(c);
@@ -2533,19 +2541,26 @@ const int *comp_name_responders(Compiler *c, const char *name, int is_cm, int *n
       r[2 * cnt] = k; r[2 * cnt + 1] = mi; cnt++;
     }
     mtab_leave(c);
-    j = cmc_slot_idx(c, name, is_cm);
-    if (j < 0) { free(r); *n = -1; return NULL; }
-    if (cmc_slots[j].nresp < 0) { cmc_slots[j].resp = r; cmc_slots[j].nresp = cnt; }
+    sid = cmc_slot(c, name, is_cm);
+    if (sid < 0) { free(r); *n = -1; return NULL; }
+    if (sid >= cmc_resp_cap) {
+      int nc = cmc_resp_cap ? cmc_resp_cap * 2 : 128;
+      while (nc <= sid) nc *= 2;
+      cmc_resp = sp_xrealloc(cmc_resp, sizeof *cmc_resp * (size_t)nc);
+      for (int i = cmc_resp_cap; i < nc; i++) { cmc_resp[i].resp = NULL; cmc_resp[i].n = -1; }
+      cmc_resp_cap = nc;
+    }
+    if (cmc_resp[sid].n < 0) { cmc_resp[sid].resp = r; cmc_resp[sid].n = cnt; }
     else free(r);
   }
-  *n = cmc_slots[j].nresp;
+  *n = cmc_resp[sid].n;
   /* (the responders are read over every class, and each method found is
      what the asker reads next) */
   if (imemo_dep_on) {
     imemo_dep_global();
-    for (int i = 0; i < cmc_slots[j].nresp; i++) imemo_dep_scope(cmc_slots[j].resp[2 * i + 1]);
+    for (int i = 0; i < cmc_resp[sid].n; i++) imemo_dep_scope(cmc_resp[sid].resp[2 * i + 1]);
   }
-  return cmc_slots[j].resp;
+  return cmc_resp[sid].resp;
 }
 
 /* See compiler.h. The readers move with the reader and alias tables
@@ -5945,7 +5960,7 @@ static int sm_top_last(Compiler *c, const char *name, int side) {
   }
   if (sm_nscopes != c->nscopes) sm_build(c);
   if (!sm_buckets) return -1;
-  unsigned b = sm_hash(-1, name, 0) % (unsigned)sm_buckets;
+  unsigned b = sm_hash(-1, name, 0) & (unsigned)(sm_buckets - 1);
   for (int s = tm_head[b]; s >= 0; s = tm_next[s])
     if (sm_toplevel(c, s) && !c->scopes[s].is_cmethod == !side && c->scopes[s].name &&
         sp_streq(c->scopes[s].name, name)) return s;

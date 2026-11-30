@@ -5630,15 +5630,20 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       }
       /* ...and against a value the compiler does not narrow (a mixed
          Array's element, a parameter): only another Class value can be the
-         same object. equal? is no one's to redefine; == and != only where no
-         class of the program has a class method of the name */
+         same object, and a nil is the nil a superclass of BasicObject's
+         answers (SP_CLASS_NIL). equal? is no one's to redefine; == and !=
+         take the arm only where no class of the program has a class method
+         of the name (a != is the negation of ==, so a class's own == answers
+         it too), as the class value's own method answers ahead of Module's */
       int ncm = 0;
       if (!sp_streq(name, "equal?")) comp_cmethod_candidates(c, name, &ncm);
+      if (neg && ncm == 0) comp_cmethod_candidates(c, "==", &ncm);
       if (at == TY_POLY && ncm == 0) {
         buf_printf(b, "({ sp_Class _cl%d = ", _clt); emit_expr(c, recv, b);
         buf_printf(b, "; sp_RbVal _cl%dv = ", _clt); emit_boxed(c, argv[0], b);
-        buf_printf(b, "; %s(_cl%dv.tag == SP_TAG_CLASS && sp_class_eq(_cl%d, sp_unbox_class(_cl%dv))); })",
-                   neg ? "!" : "", _clt, _clt, _clt);
+        buf_printf(b, "; %s(_cl%dv.tag == SP_TAG_NIL ? _cl%d.cls_id == SP_CLASS_NIL_ID "
+                      ": _cl%dv.tag == SP_TAG_CLASS && sp_class_eq(_cl%d, sp_unbox_class(_cl%dv))); })",
+                   neg ? "!" : "", _clt, _clt, _clt, _clt, _clt);
         return 1;
       }
     }

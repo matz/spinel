@@ -867,6 +867,30 @@ int nt_new_int(NodeTable *nt, long long v) {
   return n;
 }
 
+void nt_copy_loc(NodeTable *nt, int id, int like) {
+  nt_node_set_int(nt, id, "node_line", nt_int(nt, like, "node_line", 0));
+  nt_node_set_int(nt, id, "node_file", nt_int(nt, like, "node_file", 0));
+  nt_node_set_int(nt, id, "node_col", nt_int(nt, like, "node_col", 0));
+}
+
+int nt_new_str_like(NodeTable *nt, int like, const char *s) {
+  int n = nt_new_node(nt, "StringNode");
+  if (n < 0) return -1;
+  nt_copy_loc(nt, n, like);
+  nt_node_set_str(nt, n, "unescaped", s);
+  nt_node_set_str(nt, n, "content", s);
+  return n;
+}
+
+int nt_str_freeze(NodeTable *nt, int n) {
+  if (n >= 0) nt_node_set_int(nt, n, "fzl", 1);
+  return n;
+}
+
+int nt_new_frozen_str_like(NodeTable *nt, int like, const char *s) {
+  return nt_str_freeze(nt, nt_new_str_like(nt, like, s));
+}
+
 /* Turn an existing node INTO a node of another type, dropping every field it
    carried. A desugar that rewrites one construct as another needs the result
    to BE the new node rather than a wrapper around it, because consumers

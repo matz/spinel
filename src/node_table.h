@@ -615,6 +615,22 @@ void nt_truncate(NodeTable *nt, int count);
    table's setters (nt_parents follows it). */
 void nt_parents_moved(NodeTable *nt, int parent, int old, int with);
 int  nt_new_int(NodeTable *nt, long long v);                     /* a new IntegerNode */
+/* Gives node id the source position (line, file, column) of node like,
+   as a node a rewrite makes in like's place. */
+void nt_copy_loc(NodeTable *nt, int id, int like);
+/* A new StringNode of text s, positioned like `like`. */
+int  nt_new_str_like(NodeTable *nt, int like, const char *s);
+/* Marks a String literal a rewrite made (`n`, answered) frozen, as the
+   parser makes every literal of the program's: one the rewrite's own code
+   reads and never hands out (a table key, a bound, an operand of a
+   comparison, a part or the head of a message it builds), or an answer
+   CRuby freezes (defined?'s). Its handle is the literal's static object;
+   an unfrozen one is a new String at each evaluation, allocated where it
+   is read as a handle. A literal that becomes a value of the program's
+   where CRuby's is a new String (an error's message) stays unfrozen. */
+int  nt_str_freeze(NodeTable *nt, int n);
+/* nt_new_str_like, frozen (nt_str_freeze). */
+int  nt_new_frozen_str_like(NodeTable *nt, int like, const char *s);
 /* Are the nodes appended at or after id `from` all local variable reads?
    Such a read is a leaf, so a whole-tree index built before it was appended
    (one that reads no local variable read) is still the index of the table. */

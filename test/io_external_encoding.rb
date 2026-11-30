@@ -18,3 +18,18 @@ p out.external_encoding
 File.open(__FILE__) { |f| p f.external_encoding }
 File.open(__FILE__, "rb") { |f| p f.external_encoding }
 File.open(__FILE__, "r:ASCII-8BIT") { |f| p f.external_encoding }
+
+# ...a socket reads binary, a closed handle answers the default external, and
+# US-ASCII keeps its name
+require "socket"
+a, b = UNIXSocket.pair
+p a.external_encoding
+a.close; b.close
+r, w = IO.pipe
+r.close; w.close
+p r.external_encoding, w.external_encoding
+r, w = IO.pipe
+r.set_encoding("US-ASCII")
+p r.external_encoding
+File.open(__FILE__, "r:US-ASCII") { |f| p f.external_encoding }
+File.open(__FILE__, encoding: "US-ASCII") { |f| p f.external_encoding }

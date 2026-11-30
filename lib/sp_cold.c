@@ -3457,6 +3457,7 @@ sp_File *sp_File_open_flags(const char *path, sp_int fl) { sp_file_path_nil(path
    CRuby's ArgumentError and leaves no descriptor behind. A nil perm is
    CRuby's default, 0666. */
 static int sp_io_mode_enc(const char *name);
+static int sp_io_mode_ext_enc(const char *name);
 sp_File *sp_File_open_perm(const char *path, const char *mode, sp_oint perm) {SP_GC_ROOT_STR(path);SP_GC_ROOT_STR(mode); sp_file_path_nil(path);
   path = sp_str_keep(path);   /* (the File keeps its path: a copy of a live payload, sp_str_keep) */
   const char *m = mode && mode[0] ? mode : "r";
@@ -3476,8 +3477,8 @@ sp_File *sp_File_open_perm(const char *path, const char *mode, sp_oint perm) {SP
   if (ext) {
     char eb[64];
     snprintf(eb, sizeof eb, "%.*s", (int)strcspn(ext + 1, ":"), ext + 1);
-    int e = sp_io_mode_enc(eb);
-    if (e >= 0) f->ext_enc = (unsigned char)(e ? 2 : 1);
+    int e = sp_io_mode_ext_enc(eb);
+    if (e >= 0) f->ext_enc = (unsigned char)e;
   }
   return f;
 }
@@ -6273,6 +6274,13 @@ static int sp_io_mode_enc(const char *name) {
   if (!n) return -1;
   return !strcmp(n, "ASCII-8BIT");
 }
+/* ...as the handle's ext_enc value: 2 ASCII-8BIT, 3 US-ASCII, 1 another; -1
+   for a name no encoding has */
+static int sp_io_mode_ext_enc(const char *name) {
+  const char *n = sp_encoding_canon(name);
+  if (!n) return -1;
+  return !strcmp(n, "ASCII-8BIT") ? 2 : !strcmp(n, "US-ASCII") ? 3 : 1;
+}
 /* File.open(path, encoding: v) with v known at run time: an Encoding or a
    name ("ext:int" too); anything else leaves the handle as it is */
 sp_File *sp_File_with_enc_val(sp_File *f, sp_RbVal v) {
@@ -6280,8 +6288,8 @@ sp_File *sp_File_with_enc_val(sp_File *f, sp_RbVal v) {
   if (s) {
     char eb[64];
     snprintf(eb, sizeof eb, "%.*s", (int)strcspn(s, ":"), s);
-    int e = sp_io_mode_enc(eb);
-    if (e >= 0) f->ext_enc = (unsigned char)(e ? 2 : 1);
+    int e = sp_io_mode_ext_enc(eb);
+    if (e >= 0) f->ext_enc = (unsigned char)e;
   }
   return f;
 }
@@ -6307,10 +6315,17 @@ sp_RbVal sp_encoding_default_external(void) { return sp_box_encoding((sp_Encodin
    only writes, as CRuby answers it (`$stdout.external_encoding` is nil). */
 sp_RbVal sp_File_external_encoding(void *fp) {
   sp_File *f = (sp_File *)fp;
-  if (f->ext_enc) return sp_box_encoding(f->ext_enc == 2 ? (sp_Encoding){ &("\xff" "ASCII-8BIT")[1] } : (sp_Encoding){ &("\xff" "UTF-8")[1] });
+  /* a closed handle answers the default external, as CRuby's does, with no
+     stream to ask (sp_File_binmode_p would raise IOError) */
+  if (sp_File_closed_p(f)) return sp_encoding_default_external();
+  if (f->ext_enc == 2) return sp_box_encoding((sp_Encoding){ &("\xff" "ASCII-8BIT")[1] });
+  if (f->ext_enc == 3) return sp_box_encoding((sp_Encoding){ &("\xff" "US-ASCII")[1] });
+  if (f->ext_enc) return sp_box_encoding((sp_Encoding){ &("\xff" "UTF-8")[1] });
+  /* a socket reads binary (its mode names its kind, not an access mode) */
+  if (f->is_sock || f->bin_flag) return sp_box_encoding((sp_Encoding){ &("\xff" "ASCII-8BIT")[1] });
   const char *m = f->mode && f->mode[0] ? f->mode : "r";
   if (m[0] != 'r' && !strchr(m, '+')) return sp_box_nil();
-  if (sp_File_binmode_p(f)) return sp_box_encoding((sp_Encoding){ &("\xff" "ASCII-8BIT")[1] });
+  if (strchr(m, 'b')) return sp_box_encoding((sp_Encoding){ &("\xff" "ASCII-8BIT")[1] });
   return sp_encoding_default_external();
 }
 sp_RbVal sp_encoding_default_internal(void) {
@@ -6357,7 +6372,7 @@ int sp_force_encoding_mode(sp_RbVal enc) {
   return -1;
 }
 /* The encoding a set_encoding argument names, of the two a String can
-   have: 1 UTF-8 (US-ASCII is UTF-8 here), 2 ASCII-8BIT (nil is the default
+   have: 1 UTF-8, 3 US-ASCII (read as UTF-8, named as set), 2 ASCII-8BIT (nil is the default
    external, one of the two), -1 another encoding, -2 a "BOM|" one, 0 a name
    no encoding has. `*nm` is the name. */
 static int sp_io_enc_side(sp_RbVal v, const char *s, const char **nm) {
@@ -6372,7 +6387,8 @@ static int sp_io_enc_side(sp_RbVal v, const char *s, const char **nm) {
   else n = sp_encoding_find(v).v.s;   /* an Encoding, or CRuby's TypeError */
   *nm = n;
   if (!strcmp(n, "ASCII-8BIT")) return 2;
-  return !strcmp(n, "UTF-8") || !strcmp(n, "US-ASCII") ? 1 : -1;
+  if (!strcmp(n, "US-ASCII")) return 3;
+  return !strcmp(n, "UTF-8") ? 1 : -1;
 }
 /* IO#set_encoding(ext [, int]), or "ext:int". The external encoding is the
    one a read with no length and getc answer (sp_File_reads_binary); a write

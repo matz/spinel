@@ -4616,7 +4616,11 @@ unsigned cplan_target_store_effect(Compiler *c, int tgt) {
     if (open) return CPS_CODE;
     if (!nm || cls < 0) return 0;
     if (cplan_target_writer_switch(c, tgt, cls, nm)) return CPS_CODE;
-    return call_target(c, tgt, cls, nm, 0, &ml) >= 0 && ml.def_class >= 0 ? CPS_CODE : 0;
+    if (call_target(c, tgt, cls, nm, 0, &ml) >= 0 && ml.def_class >= 0) return CPS_CODE;
+    /* (no writer: a store that calls the class's method_missing, desugar_missing_method_calls) */
+    int ev = (int)nt_int(nt, tgt, "aset_ev", 0) - 1;
+    const char *evn = ev >= 0 ? nt_str(nt, ev, "name") : NULL;
+    return evn && is_method_missing_method(evn) ? CPS_CODE : 0;
   }
   int n; const int *keys = nt_call_args(nt, tgt, &n);
   if (n < 1) return 0;

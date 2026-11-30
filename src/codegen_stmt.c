@@ -18171,6 +18171,7 @@ static int masgn_attr_field(Compiler *c, int cls, const char *name,
   *owner = lookup->kind == ML_ATTR && lookup->def_class >= 0 ? lookup->def_class : cls;
   return comp_ivar_index(&c->classes[*owner], name);
 }
+static int masgn_ev_is_mm(const NodeTable *nt, int tgt);
 /* Can the writer a call target `o.x` runs take an element with its nil (a
    writer's parameter that holds one or is boxed, a field with a nil bit or a
    boxed one)? A native writer, or a plain Integer parameter or field, takes
@@ -18189,6 +18190,8 @@ static int masgn_writer_takes_nil(Compiler *c, int tgt) {
     return !wp || slot_is_oint(wp) || wp->type == TY_POLY;
   }
   if (comp_native_method_find(c, crc, nm, 1, 0) >= 0) return 0;
+  /* (no writer: the store is method_missing's call, whose argument is boxed) */
+  if (masgn_ev_is_mm(nt, tgt)) return 1;
   char base[256], ivn[260];
   if (!setter_base_name(nm, base, sizeof base)) return 1;
   snprintf(ivn, sizeof ivn, "@%s", base);
@@ -18566,6 +18569,13 @@ static void masgn_index_key(Compiler *c, int key, TyKind kt, Buf *b) {
    the temp `val` names when it is one the statement already assigned, else
    -1. `recv_tmp` and `key_tmp` are the temps a hoisted receiver and index
    live in, or -1. Answers 0 for a kind of target it does not store. */
+/* A target whose evidence call desugar_missing_method_calls rewrote to the
+   receiver's method_missing (no class the receiver can be defines the writer) */
+static int masgn_ev_is_mm(const NodeTable *nt, int tgt) {
+  int call = (int)nt_int(nt, tgt, "aset_ev", 0) - 1;
+  const char *cn = call >= 0 ? nt_str(nt, call, "name") : NULL;
+  return cn && is_method_missing_method(cn);
+}
 /* An index target a Struct's own `[]=` can take (struct_aset, marked by
    the analysis): the store is its evidence call `recv[key] = value`
    (desugar_masgn_store_evidence), emitted as the single `[]=` is, with the
@@ -18573,11 +18583,18 @@ static void masgn_index_key(Compiler *c, int key, TyKind kt, Buf *b) {
    element (its temp `val_t`, when it has one). A nil element is the boxed
    nil.
    The same evidence call checks any target's visibility before its store. */
+static int masgn_call_store_as(Compiler *c, int tgt, int alt, const char *val, TyKind vt, int val_t,
+                               int recv_tmp, int key_tmp, int indent, int vis_only, Buf *b);
 static int masgn_call_store(Compiler *c, int tgt, const char *val, TyKind vt, int val_t,
                               int recv_tmp, int key_tmp, int indent, int vis_only, Buf *b) {
+  return masgn_call_store_as(c, tgt, -1, val, vt, val_t, recv_tmp, key_tmp, indent, vis_only, b);
+}
+/* ...emitting ALT, a call on the same receiver and value nodes (the store's method_missing, mm_ev), for the call */
+static int masgn_call_store_as(Compiler *c, int tgt, int alt, const char *val, TyKind vt, int val_t,
+                               int recv_tmp, int key_tmp, int indent, int vis_only, Buf *b) {
   const NodeTable *nt = c->nt;
   int call = (int)nt_int(nt, tgt, "aset_ev", 0) - 1;
-  if ((!vis_only && !nt_int(nt, tgt, "struct_aset", 0)) || call < 0) return 0;
+  if ((!vis_only && !nt_int(nt, tgt, "struct_aset", 0) && !masgn_ev_is_mm(nt, tgt) && alt < 0) || call < 0) return 0;
   int recv = nt_ref(nt, call, "receiver"), args = nt_ref(nt, call, "arguments"), an = 0;
   const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
   /* `[]=` with its key, or the member's writer a literal key on a receiver
@@ -18604,16 +18621,33 @@ static int masgn_call_store(Compiler *c, int tgt, const char *val, TyKind vt, in
   int rb = recv_tmp >= 0 ? view_bind_temp(recv, recv_tmp) : -1;
   int kv = an == 2 ? view_push(c, av[0], repr_of(c, av[0]).as_ty) : -1;
   int kb = an == 2 && key_tmp >= 0 ? view_bind_temp(av[0], key_tmp) : -1;
+  /* (an element held with its nil beside it, masgn_elem_temp, reaches method_missing as that boxed oint) */
+  Buf ob; memset(&ob, 0, sizeof ob);
+  if (!boxed && (alt >= 0 || masgn_ev_is_mm(nt, tgt)) && oint_kind(vt) && masgn_oint_temp(val) >= 0) {
+    masgn_conv(c, tgt, TY_POLY, vt, val, &ob);
+    boxed = 1;
+  }
   int vv = view_push(c, vn, boxed ? TY_POLY : vt);
   int vb = g_n_argov;
   if (!boxed && val_t > 0 && vt == TY_STRBUF) ran_first_bind(vn, val_t, val_t);
   else if (!boxed && val_t > 0) view_bind_temp(vn, val_t);
-  else view_bind(vn, "%s", boxed ? "sp_box_nil()" : val);
+  else view_bind(vn, "%s", ob.p ? ob.p : boxed ? "sp_box_nil()" : val);
+  free(ob.p);
   Buf out; memset(&out, 0, sizeof out);
   int handled = !vis_only || emit_vis_refusal(c, call, &out);
-  if (!vis_only) emit_expr(c, call, &out);
-  if (handled) { if (hold.p) buf_puts(b, hold.p); emit_indent(b, indent); buf_puts(b, out.p); buf_puts(b, ";\n"); }
-  free(out.p); free(hold.p);
+  /* (method_missing's symbol and argument Array are set up after the
+     statement's element temps, beside the call) */
+  Buf mpre; memset(&mpre, 0, sizeof mpre);
+  Buf *sv_pre = g_pre; int sv_ind = g_indent, mm = !vis_only && (masgn_ev_is_mm(nt, tgt) || alt >= 0);
+  if (mm) { g_pre = &mpre; g_indent = indent; }
+  if (!vis_only) emit_expr(c, alt >= 0 ? alt : call, &out);
+  if (mm) { g_pre = sv_pre; g_indent = sv_ind; }
+  if (handled) {
+    if (hold.p) buf_puts(b, hold.p);
+    if (mpre.p) buf_puts(b, mpre.p);
+    emit_indent(b, indent); buf_puts(b, out.p); buf_puts(b, ";\n");
+  }
+  free(out.p); free(hold.p); free(mpre.p);
   view_unbind(vb); view_pop(c, vv);
   if (kb >= 0) view_unbind(kb);
   if (kv >= 0) view_pop(c, kv);
@@ -18926,11 +18960,39 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
       char objp[32]; snprintf(objp, sizeof objp, "_t%d.v.p", tv);
       int back = -1, fresh = val && masgn_el_fresh_array(c, id, tgt, at, &back);
       emit_boxed_writer_arms(c, base, nm, objp, src, at, -1, tv, tval, 0, fresh, back, b);
+      /* a class the receiver can be with no writer and a method_missing: that method_missing (mm_ev) */
+      int ev = (int)nt_int(nt, tgt, "aset_ev", 0) - 1, mmc = ev >= 0 ? (int)nt_int(nt, ev, "mm_ev", 0) - 1 : -1;
+      /* (no class the receiver can be has the writer: the evidence call is the method_missing call itself) */
+      if (mmc < 0 && masgn_ev_is_mm(nt, tgt)) mmc = ev;
+      if (mmc >= 0) {
+        int nk = 0;
+        const int *ks = poly_recv_classes(c, ev, &nk);
+        for (int k = 0; k < c->nclasses; k++) {
+          int held = !ks || nk <= 0;
+          for (int j = 0; j < nk && !held; j++) held = ks[j] == k;
+          WriterArm wa;
+          if (!held || comp_class_is_module(c, &c->classes[k]) || writer_arm_of(c, k, base, at, fresh, &wa) >= 0 ||
+              call_target(c, -1, k, METHOD_MISSING_NAME, CT_METHODS, NULL) < 0) continue;
+          buf_printf(b, " case %d: {\n", k);
+          /* (a receiver typed as a class whose descendant has the writer: the store's call takes it typed) */
+          int rt_k = tv;
+          if (vdisp) {
+            const char *cn = c->classes[ty_object_class(crt)].c_name;
+            rt_k = ++g_tmp;
+            emit_indent(b, indent + 1);
+            buf_printf(b, "sp_%s *_t%d = (sp_%s *)_t%d.v.p;\n", cn, rt_k, cn, tv);
+          }
+          masgn_call_store_as(c, tgt, mmc, val ? src : NULL, at, tval, rt_k, -1, indent + 1, 0, b);
+          emit_indent(b, indent); buf_puts(b, "break; }");
+        }
+      }
       buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", nm, tv);
       buf_puts(b, " } }\n");
       return 1;
     }
     if (!ty_is_object(crt)) { unsupported(c, id, "multiple assignment call target non-object"); return 1; }
+    /* (no class the receiver can be defines the writer: its method_missing) */
+    if (masgn_ev_is_mm(nt, tgt)) return masgn_call_store(c, tgt, val, vt, val_t, recv_tmp, key_tmp, indent, 0, b);
     int crc = ty_object_class(crt);
     MethodLookup ml = { .def_class = -1 };
     int wmi = call_target(c, tgt, crc, nm, 0, &ml);
@@ -18965,6 +19027,8 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
       MethodLookup wml = { .def_class = -1 };
       call_target(c, -1, crc, base, CT_WRITER, &wml);
       int wcls, ix = masgn_attr_field(c, crc, ivn, &wml, &wcls);
+      /* (no writer and no field: a nested target's store, which takes no method_missing call) */
+      if (ix < 0 && wml.kind != ML_ATTR) { unsupported(c, id, "multiple assignment call target no writer"); return 1; }
       TyKind ivt = ix >= 0 ? c->classes[wcls].ivar_types[ix] : vt;
       /* the receiver is held once for the assigned mark */
       int pk = comp_ivar_index(&c->classes[crc], ivn) >= 0 && ivar_set_kind(c, crc, ivn) == 3;
@@ -20692,7 +20756,11 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
            `native_method :x=`, runs as a call, and so does an attr writer a
            descendant defines its own `x=` for */
         char rv[32]; snprintf(rv, sizeof rv, "_t%d", tmps[i]);
-        if (!wr2 && wmi2 < 0 && comp_native_method_find(c, rc2, setnm, 1, 0) < 0)
+        /* (a class below with the writer: the store's switch on the receiver's class, masgn_store) */
+        if (!wr2 && wmi2 < 0 && comp_native_method_find(c, rc2, setnm, 1, 0) < 0 && masgn_ev_is_mm(nt, lefts[i]) &&
+            !cplan_target_writer_switch(c, lefts[i], rc2, setnm))
+          masgn_call_store(c, lefts[i], masgn_nil_el(c, els[i]) ? NULL : rv, tmpts[i], tmps[i], ttr[i], ttk[i], indent, 0, b);
+        else if (!wr2 && wmi2 < 0 && comp_native_method_find(c, rc2, setnm, 1, 0) < 0 && !masgn_ev_is_mm(nt, lefts[i]))
           unsupported(c, id, "multiple assignment call target no writer");
         else masgn_store(c, id, mt, lefts[i], masgn_nil_el(c, els[i]) ? NULL : rv, tmpts[i], tmps[i], ttr[i], ttk[i], indent, b);
         continue;

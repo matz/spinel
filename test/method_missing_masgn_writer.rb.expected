@@ -1,0 +1,57 @@
+Q a= [7]
+Q b= [8]
+Q f= [1]
+Q h= [2]
+Q y= [5]
+Q z= [nil]
+Q c= [3]
+Q d= [4]
+[3, 4]
+recv 1
+recv 2
+val 9
+val 10
+Q m= [9]
+Q n= [10]
+Q x= [1]
+Q y= [2]
+Q x= [3]
+Q y= [nil]
+R x= 1
+R y= 2
+R x= 3
+R y= nil
+[3, nil]
+Q k= [5]
+6
+R k= 5
+6
+2
+Q u= [1]
+Q v= [nil]
+Q a= [1]
+Q b= [nil]
+Q a= [1]
+Q b= [2]
+Q c= [nil]
+Q a= [10]
+Q b= [20]
+Q c= [nil]
+Q k= [5]
+6
+R k= 5
+6
+Q k= [:a]
+Q j= [:b]
+A0 k= [1]
+2
+B0 k= 1
+2
+A1 k= [1]
+2
+B1 k= 1
+2
+A1 k= [1]
+2
+[:y=, [1]]
+[:x=, [nil]]

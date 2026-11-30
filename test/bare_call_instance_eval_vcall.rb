@@ -12,3 +12,14 @@ end
     p [e.class, e.message]
   end
 end
+
+# in a class method, an instance_eval block on an instance runs on that
+# instance: its own method answers ahead of a top-level def of the name
+def who = 41
+class Worker
+  def who = "inst"
+end
+class Host
+  def self.launch = Worker.new.instance_eval { who + "!" }
+end
+p Host.launch

@@ -1927,9 +1927,10 @@ BareArm cplan_bare_arm(Compiler *c, int id, int self);
    the scopes are settled, as cplan_bare_arm. */
 BareArm cplan_bare_lookup(Compiler *c, int id, int self);
 /* The self bare call id runs with in the code being made: an instance_eval
-   arm's receiver class iec, else the class emc a copy of the method is
-   made for (a module's per includer), else the scope's class; a class or
-   module body's or a class method's class itself; BARE_SELF_MAIN at the top
+   arm's receiver class iec (an instance of it, in a class method too),
+   else the class emc a copy of the method is made for (a module's per
+   includer), else the scope's class; a class or module body's or a class
+   method's class itself; BARE_SELF_MAIN at the top
    level; BARE_SELF_ANY where none. Inference passes the typed instance_eval
    map's class and no copy (-1). */
 int cplan_bare_self_at(Compiler *c, int id, int iec, int emc);

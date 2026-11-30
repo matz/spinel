@@ -9735,7 +9735,9 @@ int cplan_bare_self_at(Compiler *c, int id, int iec, int emc) {
   if (bk >= 0 && bk < c->nclasses) return bare_self_of_class(bk);
   int cid = iec >= 0 ? iec : emc >= 0 ? emc : sc->class_id;
   if (cid < 0 || cid >= c->nclasses) return iec < 0 && !sc->is_cmethod ? BARE_SELF_MAIN : BARE_SELF_ANY;
-  return sc->is_cmethod ? bare_self_of_class(cid) : cid;
+  /* (an instance_eval arm's self is an instance of iec, in a class method's block too, as codegen moves the block's
+     scope onto it) */
+  return sc->is_cmethod && iec < 0 ? bare_self_of_class(cid) : cid;
 }
 /* See call_plan.h. */
 int cplan_bare_one_self(Compiler *c, int id, int iec) {

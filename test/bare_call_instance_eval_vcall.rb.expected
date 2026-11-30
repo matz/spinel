@@ -2,3 +2,4 @@
 [NameError, "undefined local variable or method 'zz' for an instance of Integer"]
 [NameError, "undefined local variable or method 'zz' for nil"]
 [NameError, "undefined local variable or method 'zz' for an instance of String"]
+"inst!"

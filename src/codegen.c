@@ -4909,7 +4909,7 @@ static int mih_reaches_builtin(Compiler *c, int id) {
   int s = c->nscope[id];
   if (!cplan_builtin_call(c, id) || s < 0 || s >= c->nscopes || c->scopes[s].is_prepend_copy) return 0;
   int k = c->scopes[s].class_id;
-  return comp_plain_class(c, k) && builtin_core_class_slot(c->classes[k].name) < 0;
+  return comp_plain_class(c, k) && c->classes[k].core_slot < 0;
 }
 static void mih_count_call(Compiler *c, int id) {
   const char *nm = nt_str(c->nt, id, "name");
@@ -13431,8 +13431,12 @@ static void emit_ivar_nil_inits(Compiler *c, Buf *b, ClassInfo *ci, const char *
 /* Was this "class" written as `module`? Module-ness lives in the AST node
    kind, not in ClassInfo, and two emitters need the same answer. */
 int comp_class_is_module(Compiler *c, const ClassInfo *ci) {
-  if (ci && ci->def_node < 0) return is_builtin_module_const_name(ci->name);
-  return ci && class_def_is_module(c->nt, ci->def_node);
+  if (!ci) return 0;
+  if (ci->def_node < 0) return is_builtin_module_const_name(ci->name);
+  NodeKind k = nt_kind(c->nt, ci->def_node);
+  if (k == NK_ClassNode) return 0;
+  if (k == NK_ModuleNode) return 1;
+  return class_def_is_module(c->nt, ci->def_node);
 }
 
 /* The proc-form clone of class `cid`'s yielding initialize, when it has one

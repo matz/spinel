@@ -921,7 +921,7 @@ static int cplan_super_top_def_unproven(Compiler *c, const Scope *s, const char 
   if (s->is_cmethod || s->class_id < 0 || comp_class_is_module(c, &c->classes[s->class_id])) return 0;
   int top = s->class_id;
   while (c->classes[top].parent >= 0) top = c->classes[top].parent;
-  if (class_is_blank_slate(c, top) || builtin_core_class_slot(c->classes[top].name) == CORE_BASIC_OBJECT) return 0;
+  if (class_is_blank_slate(c, top) || c->classes[top].core_slot == CORE_BASIC_OBJECT) return 0;
   const char *root = comp_super_builtin_root(c, s->class_id, NULL);
   if (!root || builtin_answers_ahead_of(root, name, "Object") || comp_chain_core_answers(c, s->class_id, name)) return 0;
   for (int t = an_scopes_named_first(c, name); t >= 0; t = an_scopes_named_next(c, name, t))
@@ -977,7 +977,7 @@ int cplan_super_chain_mi(Compiler *c, int id, const Scope *s, int par, const cha
        reopening of it is the top of a chain that does not reach Object
        either) */
     if (mi < 0) {
-      const char *root = class_is_blank_slate(c, top) || builtin_core_class_slot(c->classes[top].name) == CORE_BASIC_OBJECT
+      const char *root = class_is_blank_slate(c, top) || c->classes[top].core_slot == CORE_BASIC_OBJECT
                          ? NULL : comp_super_builtin_root(c, s->class_id, NULL);
       /* (one def on the chain the target is read from, made for sure before the method's own def runs: a top-level function the program makes again has versions,
          and one made later is none a call before it reaches (the plain call takes its presence entry, which raises
@@ -3308,6 +3308,7 @@ static int ct_guard(Compiler *c, int id, int mi, unsigned flags, MethodLookup *m
    (VK_BUILTIN): the pins are kept in the order of their nodes (ver_pin) */
 enum { CT_PIN_BUILTIN = -2 };
 static const struct VerPin *ct_pin_find(const Compiler *c, int id) {
+  if (id < 0 || id >= c->ver_pin_bits_cap || !(c->ver_pin_bits[id >> 3] & (1u << (id & 7)))) return NULL;
   int lo = 0, hi = c->nver_pins - 1;
   while (lo <= hi) {
     int mid = (lo + hi) / 2, at = c->ver_pins[mid].node;
@@ -5224,27 +5225,28 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
    and entries no longer change, so a call asked again (each round of the
    fixpoint asks) gets the version it got. Its slot, a free one where none
    is kept. */
-static struct VerMemo *ver_memo_slot(Compiler *c, int id, int cls, const char *name, unsigned flags) {
-  if (2 * (c->ver_memo_n + 1) > c->ver_memo_cap) {   /* grown: every kept answer moves */
+static unsigned ver_memo_hash(int id, int cls, const char *name, unsigned flags) {
+  unsigned nh = id < 0 ? sp_strhash(name) : (unsigned)(unsigned char)name[0];
+  return ver_mix(((unsigned)id * 0x9E3779B1u) ^ (((unsigned)cls + 0x7F4A7C15u) * 0x85EBCA6Bu) ^ (flags * 0x27D4EB2Fu) ^ nh);
+}
+static struct VerMemo *ver_memo_slot(Compiler *c, int id, int cls, const char *name, unsigned flags, unsigned h) {
+  if (3 * (c->ver_memo_n + 1) > c->ver_memo_cap) {   /* grown: every kept answer moves */
     struct VerMemo *old = c->ver_memo;
     int ocap = c->ver_memo_cap;
     c->ver_memo_cap = ocap ? 2 * ocap : 1024;
     if (!(c->ver_memo = calloc((size_t)c->ver_memo_cap, sizeof *c->ver_memo))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    c->ver_memo_n = 0;
+    unsigned mask = (unsigned)(c->ver_memo_cap - 1);
     for (int i = 0; i < ocap; i++)
       if (old[i].name) {
-        struct VerMemo *m = ver_memo_slot(c, old[i].id, old[i].cls, old[i].name, old[i].flags);
-        *m = old[i];
-        c->ver_memo_n++;
+        for (int j = (int)(old[i].hash & mask);; j = (j + 1) & (int)mask)
+          if (!c->ver_memo[j].name) { c->ver_memo[j] = old[i]; break; }
       }
     free(old);
   }
-  unsigned nh = id < 0 ? sp_strhash(name) : (unsigned)(unsigned char)name[0];
-  unsigned h = ver_mix(((unsigned)id * 0x9E3779B1u) ^ (((unsigned)cls + 0x7F4A7C15u) * 0x85EBCA6Bu) ^ (flags * 0x27D4EB2Fu) ^ nh);
   unsigned mask = (unsigned)(c->ver_memo_cap - 1);
   for (int i = (int)(h & mask);; i = (i + 1) & (int)mask) {
     struct VerMemo *m = &c->ver_memo[i];
-    if (!m->name || (m->id == id && m->cls == cls && m->flags == flags && (m->name == name || sp_streq(m->name, name)))) return m;
+    if (!m->name || (m->hash == h && m->id == id && m->cls == cls && m->flags == flags && (m->name == name || sp_streq(m->name, name)))) return m;
   }
 }
 /* ...asked in the record's frame for the call plan (elab_plan_enter): the
@@ -5252,18 +5254,22 @@ static struct VerMemo *ver_memo_slot(Compiler *c, int id, int cls, const char *n
    plan first asked, not from a map rebuilt per ask */
 static int ct_version(Compiler *c, int id, int cls, const char *name, unsigned flags, int mi, MethodLookup *ml) {
   int memo = !ml->survey && c->ver_built && !elab_check_on(c);
-  const struct VerMemo *m = memo ? ver_memo_slot(c, id, cls, name, flags) : NULL;
+  unsigned h = memo ? ver_memo_hash(id, cls, name, flags) : 0;
+  struct VerMemo *m = memo ? ver_memo_slot(c, id, cls, name, flags, h) : NULL;
   if (m && m->name) {
     if (m->dc != -2) ml->def_class = m->dc;
     ml->kind = m->kind; ml->why = m->why; ml->copies = m->copies; ml->n = m->n;
     return m->vi;
   }
+  int n0 = c->ver_memo_n, cap0 = c->ver_memo_cap;
   int framed = elab_plan_enter(c, id), dc = ml->def_class;
   MethodLookup at = *ml;
   if (memo) at.def_class = -2;   /* (the class it answers, -2 for the table's) */
   int vi = ct_version_at(c, id, cls, name, flags, mi, &at);
   if (memo && !at.unsure) {
-    *ver_memo_slot(c, id, cls, name, flags) = (struct VerMemo){ name_dup(name), id, cls, flags, vi, at.def_class, at.kind, at.why, at.copies, at.n };
+    struct VerMemo *dst = (c->ver_memo_n == n0 && c->ver_memo_cap == cap0 && m && !m->name)
+                        ? m : ver_memo_slot(c, id, cls, name, flags, h);
+    *dst = (struct VerMemo){ name_dup(name), h, id, cls, flags, vi, at.def_class, at.kind, at.why, at.copies, at.n };
     c->ver_memo_n++;
   }
   *ml = at;
@@ -14050,6 +14056,20 @@ static void ver_pin(Compiler *c, int node, int scope, int vis) {
   int i = c->nver_pins++;
   for (; i > 0 && c->ver_pins[i - 1].node > node; i--) c->ver_pins[i] = c->ver_pins[i - 1];
   c->ver_pins[i] = (struct VerPin){ node, scope, vis };
+  if (node >= 0) {
+    if (node >= c->ver_pin_bits_cap) {
+      int ocap = c->ver_pin_bits_cap;
+      int ncap = ocap ? ocap * 2 : 1024;
+      while (ncap <= node) ncap *= 2;
+      size_t obytes = (size_t)(ocap >> 3), nbytes = (size_t)(ncap >> 3);
+      unsigned char *nb = realloc(c->ver_pin_bits, nbytes);
+      if (!nb) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      memset(nb + obytes, 0, nbytes - obytes);
+      c->ver_pin_bits = nb;
+      c->ver_pin_bits_cap = ncap;
+    }
+    c->ver_pin_bits[node >> 3] |= (unsigned char)(1u << (node & 7));
+  }
 }
 /* statement g put in statement list `list` at its statement `at` (after it
    when after) */

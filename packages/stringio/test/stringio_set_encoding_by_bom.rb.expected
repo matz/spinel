@@ -1,0 +1,13 @@
+[#<Encoding:UTF-8>, #<Encoding:UTF-8>, 3, "abc"]
+[#<Encoding:UTF-16LE>, #<Encoding:UTF-16LE>, 2, ""]
+[#<Encoding:UTF-16LE>, #<Encoding:UTF-16LE>, 2, "abc"]
+[#<Encoding:UTF-16LE>, #<Encoding:UTF-16LE>, 2, "\x00"]
+[#<Encoding:UTF-16LE>, #<Encoding:UTF-16LE>, 2, "\x00a"]
+[#<Encoding:UTF-16BE>, #<Encoding:UTF-16BE>, 2, "ab"]
+[#<Encoding:UTF-32LE>, #<Encoding:UTF-32LE>, 4, "ab"]
+[#<Encoding:UTF-32BE>, #<Encoding:UTF-32BE>, 4, "ab"]
+[nil, #<Encoding:BINARY (ASCII-8BIT)>, 0, "abc"]
+[nil, #<Encoding:BINARY (ASCII-8BIT)>, 0, ""]
+[nil, #<Encoding:BINARY (ASCII-8BIT)>, 0, "\xFE"]
+"ab"
+FrozenError

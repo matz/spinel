@@ -32,12 +32,15 @@ typedef struct sp_StringIO_s {
   int lock;            /* 1 while a thread writes (sio_lock, threaded build) */
   int enc;             /* the StringIO's own encoding, set by #binmode /
                           #set_encoding: 0 none (its String's), SIO_ENC_BINARY,
-                          SIO_ENC_UTF8 */
+                          SIO_ENC_UTF8; 3..6 the UTF-16LE/16BE/32LE/32BE
+                          #set_encoding_by_bom found, read as BINARY */
 } sp_StringIO;
 
 sp_StringIO *sp_StringIO_new(sp_int cls_id);
 sp_StringIO *sp_StringIO_new_s(sp_int cls_id, const char *init);
 sp_StringIO *sp_StringIO_new_sm(sp_int cls_id, const char *init, const char *mode);
+sp_StringIO *sp_StringIO_new_si(sp_int cls_id, const char *init, sp_int flags);
+sp_StringIO *sp_StringIO_new_sa(sp_int cls_id, const char *init, sp_RbVal mode);
 const char *sp_StringIO_string(sp_StringIO *s);
 sp_int sp_StringIO_pos(sp_StringIO *s);
 sp_int sp_StringIO_set_pos(sp_StringIO *s, sp_int p);
@@ -111,6 +114,8 @@ void sp_StringIO_scan_gc(void *p);          /* GC scan: what a subclass's scan m
 void sp_StringIO_init(sp_StringIO *s, sp_int cls_id);
 void sp_StringIO_init_s(sp_StringIO *s, sp_int cls_id, const char *init);
 void sp_StringIO_init_sm(sp_StringIO *s, sp_int cls_id, const char *init, const char *mode);
+void sp_StringIO_init_si(sp_StringIO *s, sp_int cls_id, const char *init, sp_int flags);
+void sp_StringIO_init_sa(sp_StringIO *s, sp_int cls_id, const char *init, sp_RbVal mode);
 /* --share-strings: the forms over the String as its shared handle (the
    binding's `native_share`): opened on it, with a mode, or on a String of
    its own; and #string answering that handle itself */

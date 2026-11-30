@@ -30,3 +30,9 @@ p pr.respond_to?(:source_location)
 p pr.respond_to?(:binding)
 p pr.respond_to?(:"()")
 p pr.respond_to?(:no_such_proc_method)
+
+# Live undef_method on Symbol still turns respond_to? false.
+class Symbol
+  undef_method :casecmp
+end
+p s.respond_to?(:casecmp)

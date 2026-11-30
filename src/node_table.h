@@ -680,6 +680,11 @@ static inline const int *nt_arr(const NodeTable *nt, int id, const char *key, in
     }
   return NULL;
 }
+/* Return the argument array of a CallNode / YieldNode / SuperNode `id`,
+   setting *out_n to 0 and returning NULL when it has no ArgumentsNode. */
+static inline const int *nt_call_args(const NodeTable *nt, int id, int *out_n) {
+  return nt_arr(nt, nt_ref(nt, id, "arguments"), "arguments", out_n);
+}
 /* The jump (nt_is_jump) that ends the body of the literal block `blk`, or -1:
    a block ending so never hands its call a value of the body's own. */
 static inline int nt_block_tail_jump(const NodeTable *nt, int blk) {

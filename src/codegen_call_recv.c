@@ -1423,9 +1423,7 @@ int emit_array_splat_mutator(Compiler *c, int id, Buf *b) {
   int is_unshift = is_prepend_alias(name);
   int is_insert = sp_streq(name, "insert");
   int is_concat = sp_streq(name, "concat");
-  int args = nt_ref(nt, id, "arguments");
-  int argc = 0;
-  const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
   /* `a.<<(*xs, *ys)`: Array#<< takes one argument, so the spread count is
      checked at run time; one splat alone has its own arm */
   int is_shovel = sp_streq(name, "<<") && argc >= 2;
@@ -5567,9 +5565,7 @@ int emit_array_call(Compiler *c, int id, Buf *b) {
        and the receiver still run. */
     if (nm0 && sp_streq(nm0, "equal?")) {
       int recv0 = nt_ref(nt0, id, "receiver");
-      int args0 = nt_ref(nt0, id, "arguments");
-      int an0 = 0;
-      const int *av0 = args0 >= 0 ? nt_arr(nt0, args0, "arguments", &an0) : NULL;
+      int an0; const int *av0 = nt_call_args(nt0, id, &an0);
       if (recv0 >= 0 && an0 == 1 && ty_is_array(comp_ntype(c, recv0))) {
         Repr at0r = repr_of(c, av0[0]);
         TyKind at0 = at0r.as_ty;
@@ -11862,8 +11858,7 @@ void emit_super_data_with(Compiler *c, int id, Scope *s, Buf *b) {
   else {
     if (nt_ref(nt, id, "block") >= 0)
       unsupported_feature(c, id, "`super` from Data#with with a block (CRuby hands it to to_h)");
-    int sa = nt_ref(nt, id, "arguments"), san = 0;
-    const int *sav = sa >= 0 ? nt_arr(nt, sa, "arguments", &san) : NULL;
+    int san; const int *sav = nt_call_args(nt, id, &san);
     if (san > 1 || (san == 1 && nt_kind(nt, sav[0]) != NK_KeywordHashNode))
       unsupported_feature(c, id, "`super` from Data#with with a positional argument (keywords only)");
     kwh = san == 1 ? sav[0] : -1;
@@ -12238,8 +12233,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
     /* Data#with copy-update: a new instance with the given members
        overridden, the rest copied from the receiver. Members are passed to
        the generated constructor in declaration order. */
-    int wargs = nt_ref(nt, id, "arguments");
-    int wargc = 0; const int *wargv = wargs >= 0 ? nt_arr(nt, wargs, "arguments", &wargc) : NULL;
+    int wargc; const int *wargv = nt_call_args(nt, id, &wargc);
     /* no arguments: CRuby answers the receiver itself, not a copy */
     if (wargc == 0) { emit_expr(c, recv, b); { *out = 1; return 1; } }
     int wkwh = nt_argv_kwh(nt, wargv, wargc);
@@ -14668,9 +14662,7 @@ void emit_range_step_stride(Compiler *c, int argc, const int *argv, int as_float
 TyKind emit_range_step_array(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
-  int args = nt_ref(nt, id, "arguments");
-  int argc = 0;
-  const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
   /* a step written without an argument is CRuby's step of 1: the stride below
      is then the literal 1, and the call stays as written */
   int bare = argc < 1;

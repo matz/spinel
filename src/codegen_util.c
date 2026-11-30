@@ -578,8 +578,7 @@ int hold_recv_open(Compiler *c, int recv, int boxed, const char *ctype, const ch
 
 void emit_yielder_yield(Compiler *c, int id, const char *cn, Buf *b) {
   const NodeTable *nt = c->nt;
-  int ar = nt_ref(nt, id, "arguments");
-  int ac = 0; const int *av = ar >= 0 ? nt_arr(nt, ar, "arguments", &ac) : NULL;
+  int ac; const int *av = nt_call_args(nt, id, &ac);
   buf_puts(b, "sp_Fiber_yield(");
   /* y.yield(*xs) yields as many values as xs holds */
   if (ac == 1 && nt_kind(nt, av[0]) == NK_SplatNode) {
@@ -2761,8 +2760,7 @@ static int ivs_may_observe(Compiler *c, int n, int mi, int depth, int lvl) {
       if ((r < 0 || nt_kind(nt, r) == NK_SelfNode) && ivs_self_call_may_observe(c, n, cid, nm, lvl)) return 1;
       if (is_ivar_presence_read(nm) && !is_inspect_print(nm)) return 1;
       if (is_inspect_print(nm) && r < 0) {
-        int a = nt_ref(nt, n, "arguments"), ac = 0;
-        const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
+        int ac; const int *av = nt_call_args(nt, n, &ac);
         for (int i = 0; i < ac; i++) if (!ivs_never_nil(c, av[i]) || nt_kind(nt, av[i]) == NK_ArrayNode ||
                                          nt_kind(nt, av[i]) == NK_HashNode) return 1;
       }
@@ -3090,8 +3088,7 @@ static int ivs_reflect_only(Compiler *c, int cid, const char *ivn) {
   /* asked per class and ivar: the calls of the name, not every call */
   for (int u = an_calls_named_first(c, "instance_variable_set"); u >= 0; u = an_calls_named_next(u)) {
     if (nt_kind(nt, u) != NK_CallNode || !is_ivar_set_name(nt_str(nt, u, "name"))) continue;
-    int a = nt_ref(nt, u, "arguments"), ac = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
+    int ac; const int *av = nt_call_args(nt, u, &ac);
     if (ac != 2) continue;
     const char *sn = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") :
                      nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
@@ -3167,8 +3164,7 @@ static int ivs_base_kind(Compiler *c, int cid, const char *ivn) {
     for (int u = an_calls_named_first(c, outside[on]); u >= 0 && kind == 1; u = an_calls_named_next(u)) {
       const char *un = nt_str(nt, u, "name");
       if (nt_kind(nt, u) != NK_CallNode || !un || !sp_streq(un, outside[on])) continue;
-      int a = nt_ref(nt, u, "arguments"), ac = 0;
-      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
+      int ac; const int *av = nt_call_args(nt, u, &ac);
       if (sp_streq(un, "instance_variable_set")) {
         if (cplan_builtin_call(c, u) && !poly_ivar_set_reaches(c, u, cid)) continue;
         int nmok = ac == 2 && (nt_kind(nt, av[0]) == NK_SymbolNode || nt_kind(nt, av[0]) == NK_StringNode);
@@ -3843,8 +3839,7 @@ int sb_held_shadow(const Compiler *c, int node) {
    the override mark to unbind at once the arm is emitted. */
 int sb_shim_args_first(Compiler *c, int id, Buf *pre, int indent) {
   int mark = g_n_argov;
-  int a = nt_ref(c->nt, id, "arguments"), argc = 0;
-  const int *argv = a >= 0 ? nt_arr(c->nt, a, "arguments", &argc) : NULL;
+  int argc; const int *argv = nt_call_args(c->nt, id, &argc);
   if (argc == 0) return mark;
   Buf *sv_pre = g_pre; int sv_ind = g_indent;
   g_pre = pre; g_indent = indent;
@@ -4078,8 +4073,7 @@ int strbuf_poly_ivar_mutated(Compiler *c, int n) {
   if (!pn || !str_changing_name(pn) || is_freeze_name(pn)) return 0;
   /* (a mutator's name a Hash or an Array answers too, `[]=` or `<<`: only
      a slot of the name some class keeps a String in has a handle to give) */
-  int a = nt_ref(c->nt, n, "arguments"), ac = 0;
-  const int *av = a >= 0 ? nt_arr(c->nt, a, "arguments", &ac) : NULL;
+  int ac; const int *av = nt_call_args(c->nt, n, &ac);
   const char *ivn = ac == 1 ? nt_str(c->nt, av[0], "value") : NULL;
   if (!ivn) return 0;
   for (int k = 0; k < c->nclasses; k++) {
@@ -4233,8 +4227,7 @@ int one_str_elem_call(Compiler *c, int v, TyKind rt) {
   if (rt == TY_STR_ARRAY) return strh_call_op(c, v, TY_STR_ARRAY) != STRH_NONE;
   if (rt != TY_STR_STR_HASH && rt != TY_INT_STR_HASH) return 0;
   const char *nm = nt_str(nt, v, "name");
-  int ca = nt_ref(nt, v, "arguments"), argc = 0;
-  const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &argc) : NULL;
+  int argc; const int *av = nt_call_args(nt, v, &argc);
   if (!nm || nt_ref(nt, v, "block") >= 0 || nt_argv_has(nt, av, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return 0;
   return argc == 1 && (sp_streq(nm, "[]") || sp_streq(nm, "fetch") || sp_streq(nm, "delete"));
 }
@@ -5784,8 +5777,7 @@ static int plain_expr(Compiler *c, int n, int depth) {
         !nt_safe_nav(nt, n) && cplan_user(c, n).dispatch == CP_NONE) return 1;
     if (!nm || recv < 0 || nt_ref(nt, n, "block") >= 0) return 0;
     if (nt_safe_nav(nt, n)) return 0;   /* nil&.+(1) is nil */
-    int args = nt_ref(nt, n, "arguments"), argc = 0;
-    const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+    int argc; const int *argv = nt_call_args(nt, n, &argc);
     /* a collection's or String's size: a count, never nil (unless the program
        reopens the class with its own) */
     if (argc == 0 && (!strcmp(nm, "size") || !strcmp(nm, "length") || !strcmp(nm, "bytesize"))) {
@@ -6930,8 +6922,7 @@ int str_append_chain(Compiler *c, int recv, int *chain, int *base) {
     const char *cnm = nt_str(nt, cur, "name");
     int crecv = nt_ref(nt, cur, "receiver");
     if (!cnm || !sp_streq(cnm, "<<") || crecv < 0 || comp_ntype(c, crecv) != TY_STRING) break;
-    int cargs = nt_ref(nt, cur, "arguments");
-    int cac = 0; const int *cav = cargs >= 0 ? nt_arr(nt, cargs, "arguments", &cac) : NULL;
+    int cac; const int *cav = nt_call_args(nt, cur, &cac);
     if (cac != 1) break;
     chain[nchain++] = cav[0];
     cur = crecv;
@@ -7019,8 +7010,7 @@ const char *array_index_bad_class(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int ir = nt_ref(nt, id, "receiver");
   const char *inm = nt_str(nt, id, "name");
-  int ia = nt_ref(nt, id, "arguments");
-  int ic = 0; const int *iv = ia >= 0 ? nt_arr(nt, ia, "arguments", &ic) : NULL;
+  int ic; const int *iv = nt_call_args(nt, id, &ic);
   TyKind irt = ir >= 0 ? comp_ntype(c, ir) : TY_UNKNOWN;
   if (ir < 0 || !inm || ic < 1 || !iv || iv[0] < 0) return NULL;
   if (!(ty_is_array(irt) || ty_is_obj_array(irt))) return NULL;
@@ -7710,8 +7700,7 @@ static int read_is_held(Compiler *c, int node) {
     if (!read_is_held(c, recv)) return 0;
     if (call_is_field_read(c, node, &alloc)) return !alloc;
     const char *nm = nt_str(nt, node, "name");
-    int a = nt_ref(nt, node, "arguments"), ac = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
+    int ac; const int *av = nt_call_args(nt, node, &ac);
     if (!nm || !sp_streq(nm, "[]") || ac != 1 || nt_ref(nt, node, "block") >= 0 ||
         !(ty_is_array(comp_ntype(c, recv)) || ty_is_obj_array(comp_ntype(c, recv))) ||
         comp_ntype(c, av[0]) != TY_INT || array_index_is_own(c))
@@ -7879,8 +7868,7 @@ static int tmc_body_includes(const Compiler *c, int k, int mod) {
         if (nt_kind(nt, bb[i]) != NK_CallNode || nt_ref(nt, bb[i], "receiver") >= 0) continue;
         const char *cl = nt_str(nt, bb[i], "name");
         if (!cl || !sp_streq(cl, "include")) continue;
-        int args = nt_ref(nt, bb[i], "arguments"), an = 0;
-        const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+        int an; const int *av = nt_call_args(nt, bb[i], &an);
         for (int a = 0; a < an; a++) {
           NodeKind ak = nt_kind(nt, av[a]);
           const char *an2 = nt_kind_is_constant(ak) ? nt_str(nt, av[a], "name") : NULL;

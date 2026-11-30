@@ -545,8 +545,7 @@ static int ct_core_method_changed(const NodeTable *nt, const int *parent, int co
       int self_recv = r < 0 || nt_kind(nt, r) == NK_SelfNode;
       int naming = is_method_naming_call(nm), change = is_core_change_call(nm);
       if (is_refine_name(nm)) {
-        int an = 0, args = nt_ref(nt, id, "arguments");
-        const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+        int an; const int *av = nt_call_args(nt, id, &an);
         for (int i = 0; i < n && an; i++) if (ct_names_one(nt, av[0], ct_ran_reach(&ran[i]))) return 1;
         continue;
       }
@@ -1315,8 +1314,7 @@ static CtConstIdx *ct_const_idx(const NodeTable *nt, int count) {
     case NK_CallNode: {
       const char *cn = nt_str(nt, id, "name");
       if (!cn || !is_const_set_name(cn)) break;
-      int an = 0, args = nt_ref(nt, id, "arguments");
-      const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+      int an; const int *av = nt_call_args(nt, id, &an);
       leaf = an ? ct_lit_name(nt, av[0]) : NULL;
       if (!leaf) { ct_idx_push(&x->unsp, &x->nunsp, &x->cunsp, id); continue; }
       break;

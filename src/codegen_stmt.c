@@ -2230,8 +2230,7 @@ static int strbuf_inline_returns_ok(Compiler *c, int mi, int n) {
   if (k == NK_DefNode) return 1;
   if (k == NK_BlockNode || k == NK_LambdaNode) return !strbuf_has_return(nt, n);
   if (k == NK_ReturnNode) {
-    int args = nt_ref(nt, n, "arguments"), an = 0;
-    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    int an; const int *av = nt_call_args(nt, n, &an);
     return an == 0 || (an == 1 && strbuf_inline_tail_ok(c, mi, av[0], 1));
   }
   for (int i = 0; i < nt_num_refs(nt, n); i++)
@@ -3648,8 +3647,7 @@ static int strbuf_chain_links_m(Compiler *c, int v, int base, int *args, int mul
       if (nm && is_receiver_conversion(nm) && !nt_safe_nav(nt, cur)) continue;
       return -1;
     }
-    int a = nt_ref(nt, cur, "arguments"), ac = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
+    int ac; const int *av = nt_call_args(nt, cur, &ac);
     if (multi && nm && is_concat_name(nm) && ac >= 2 && !call_takes_splat(nt, cur)) {
       for (int i = 0; i < ac; i++)
         if (comp_ntype(c, av[i]) != TY_STRING && comp_ntype(c, av[i]) != TY_STRBUF) return -1;
@@ -5229,9 +5227,7 @@ void emit_assign(Compiler *c, int id, Buf *b, int indent) {
     if ((hrk == NK_ConstantReadNode || hrk == NK_ConstantPathNode) &&
         sp_streq(key_name(c, hr) ? key_name(c, hr) : "", "Hash")) {
       is_hash_new = 1;
-      int ha = nt_ref(c->nt, v, "arguments");
-      int hac = 0;
-      const int *hav = ha >= 0 ? nt_arr(c->nt, ha, "arguments", &hac) : NULL;
+      int hac; const int *hav = nt_call_args(c->nt, v, &hac);
       /* `Hash.new(capacity: n)` has no default: the hash is its keywords */
       if (hac >= 1 && nt_kind(c->nt, hav[0]) == NK_KeywordHashNode) hash_new_capacity = 1;
       else if (hac >= 1) hash_new_default = hav[0];
@@ -6554,8 +6550,7 @@ int static_isa_cond(Compiler *c, int pred) {
   int recv = nt_ref(nt, pred, "receiver");
   if (recv < 0) return -1;
   TyKind rt = comp_ntype(c, recv);
-  int args = nt_ref(nt, pred, "arguments");
-  int ac = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
+  int ac; const int *av = nt_call_args(nt, pred, &ac);
   if (ac != 1 || !av || nt_kind(nt, av[0]) != NK_ConstantReadNode) return -1;
   const char *target_name = key_name(c, av[0]);
   if (!target_name) return -1;
@@ -6707,8 +6702,7 @@ static int ivar_all_writes_nil_scan(Compiler *c, const char *nm) {
          one disqualifies; a computed name could be any ivar. */
       const char *cn = nt_str(nt, id, "name");
       if (!cn || !sp_streq(cn, "instance_variable_set")) continue;
-      int args = nt_ref(nt, id, "arguments");
-      int ac = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
+      int ac; const int *av = nt_call_args(nt, id, &ac);
       if (ac < 1 || !av) return -1;
       NodeKind ak = nt_kind(nt, av[0]);
       if (ak != NK_SymbolNode) return -1;   /* computed name */
@@ -12178,8 +12172,7 @@ static void hcp_compute(Compiler *c) {
       Scope *ms = &c->scopes[mi];
       if (ms->nparams == 0) continue;
       int r = nt_ref(nt, call, "receiver");
-      int a = nt_ref(nt, call, "arguments"), an = 0;
-      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+      int an; const int *av = nt_call_args(nt, call, &an);
       int plain = (r < 0 || nt_kind(nt, r) == NK_SelfNode) && comp_self_call_mi(c, call, nm) == mi;
       for (int i = 0; plain && i < an; i++) {
         const char *at = nt_type(nt, av[i]);
@@ -12225,8 +12218,7 @@ int hc_iob_read(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
-  int a = nt_ref(nt, id, "arguments"), ac = 0;
-  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
+  int ac; const int *av = nt_call_args(nt, id, &ac);
   if (!nm || !sp_streq(nm, "get_value") || recv < 0 || ac != 2 || nt_ref(nt, id, "block") >= 0 ||
       nt_kind(nt, av[0]) != NK_SymbolNode || !hc_iob_binding(c, id, comp_ntype(c, recv), nm, 2))
     return 0;
@@ -12242,8 +12234,7 @@ int hc_iob_write(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
-  int a = nt_ref(nt, id, "arguments"), ac = 0;
-  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
+  int ac; const int *av = nt_call_args(nt, id, &ac);
   if (!nm || !sp_streq(nm, "set_value") || recv < 0 || ac != 3 || nt_ref(nt, id, "block") >= 0 ||
       nt_kind(nt, av[0]) != NK_SymbolNode || !hc_iob_binding(c, id, comp_ntype(c, recv), nm, 3))
     return 0;
@@ -12355,8 +12346,7 @@ static int hc_block_loop(Compiler *c, int id) {
      Float, Rational or boxed step, which may walk Floats or boxed values,
      and not a Range#step the program defines */
   if (rt == TY_RANGE && sp_streq(nm, "step")) {
-    int a = nt_ref(nt, id, "arguments"), an = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+    int an; const int *av = nt_call_args(nt, id, &an);
     return an <= 1 && (an < 1 || comp_ntype(c, av[0]) == TY_INT) &&
            !an_range_step_rat(c, id, 0) && !cplan_builtin_overridden(c, "Range", "step");
   }
@@ -12378,8 +12368,7 @@ static int hc_block_loop_ok(Compiler *c, int id, HcRegion *r) {
   int rv = with_index_each_array(c, id);
   if (rv < 0) rv = nt_ref(nt, id, "receiver");
   if (!hc_node_ok(c, rv, 0, r)) return 0;
-  int a = nt_ref(nt, id, "arguments"), an = 0;
-  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(nt, id, &an);
   for (int i = 0; i < an; i++) if (!hc_node_ok(c, av[i], 0, r)) return 0;
   return hc_node_ok(c, nt_ref(nt, blk, "body"), 1, r);
 }
@@ -12717,8 +12706,7 @@ int hoisted_value_is_stmt(Compiler *c, int id) {
   if (nt_paren_single(c->nt, s) == id) return 1;
   NodeKind k = nt_kind(c->nt, s);
   if (k == NK_ReturnNode) {
-    int n = 0, ra = nt_ref(c->nt, s, "arguments");
-    const int *rv = ra >= 0 ? nt_arr(c->nt, ra, "arguments", &n) : NULL;
+    int n; const int *rv = nt_call_args(c->nt, s, &n);
     return n == 1 && nt_paren_single(c->nt, rv[0]) == id;
   }
   return (k == NK_LocalVariableWriteNode || k == NK_InstanceVariableWriteNode ||
@@ -12920,8 +12908,7 @@ static void hc_bounded_index(Compiler *c, int prev, int pred, int body, HcRegion
   if (prev < 0 || pred < 0 || body < 0 || nt_kind(nt, pred) != NK_CallNode) return;
   const char *op = nt_str(nt, pred, "name");
   int iv = nt_ref(nt, pred, "receiver");
-  int pa = nt_ref(nt, pred, "arguments"), pac = 0;
-  const int *pav = pa >= 0 ? nt_arr(nt, pa, "arguments", &pac) : NULL;
+  int pac; const int *pav = nt_call_args(nt, pred, &pac);
   if (!op || !sp_streq(op, "<") || pac != 1 || iv < 0 || nt_kind(nt, iv) != NK_LocalVariableReadNode) return;
   const char *in = nt_str(nt, iv, "name");
   int len = pav[0];
@@ -13066,8 +13053,7 @@ static int poll_while_counted_step(Compiler *c, int pred, int body, int *stepn, 
    names that length: every pass's i lies below it. */
 static int hc_bounded_cond(Compiler *c, int pred, Buf *out, char *trip, size_t tcap) {
   const NodeTable *nt = c->nt;
-  int pa = nt_ref(nt, pred, "arguments"), pac = 0;
-  const int *pav = nt_arr(nt, pa, "arguments", &pac);
+  int pac; const int *pav = nt_call_args(nt, pred, &pac);
   int av = nt_ref(nt, pav[0], "receiver");
   char hd[64], hl[64], hw[64];
   if (!hc_ptr_array(c, av, hd, hl, sizeof hd) &&
@@ -13660,7 +13646,7 @@ static long long chunk_counted_step(Compiler *c, int pred, int body) {
   const NodeTable *nt = c->nt;
   int w;
   if (subtree_has_own_next(nt, body) || !poll_while_counted_step(c, pred, body, &w, 1)) return 0;
-  int a = nt_ref(nt, pred, "arguments"), ac = 0; const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
+  int ac; const int *av = nt_call_args(nt, pred, &ac);
   int bd = ac == 1 ? av[0] : -1;
   if (bd < 0 || comp_ntype_settled(c, bd) != TY_INT) return 0;
   NodeKind bk = nt_kind(nt, bd);
@@ -13671,7 +13657,7 @@ static long long chunk_counted_step(Compiler *c, int pred, int body) {
   int val = nt_ref(nt, w, "value");
   if (nt_kind(nt, w) == NK_LocalVariableOperatorWriteNode) return nt_int(nt, val, "value", 0);
   if (is_succ_alias(nt_str(nt, val, "name"))) return 1;
-  int va = nt_ref(nt, val, "arguments"), vc = 0; const int *vv = va >= 0 ? nt_arr(nt, va, "arguments", &vc) : NULL;
+  int vc; const int *vv = nt_call_args(nt, val, &vc);
   return vc == 1 ? nt_int(nt, vv[0], "value", 0) : 0;
 }
 /* A run of a chunked loop, in _pr<k>: SP_CHUNK_RUN of the counted variable
@@ -14372,8 +14358,7 @@ static int hv_index(HvCtx *x, int off, int w) {
       nt_ref(nt, off, "block") >= 0 || comp_ntype(x->c, off) != TY_INT)
     return 0;
   int recv = nt_ref(nt, off, "receiver");
-  int a = nt_ref(nt, off, "arguments"), ac = 0;
-  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
+  int ac; const int *av = nt_call_args(nt, off, &ac);
   if (recv < 0 || ac != 1) return 0;
   int l = nt_paren_single(nt, recv), r = nt_paren_single(nt, av[0]);
   if (nt_kind(nt, l) == NK_IntegerNode) { int t = l; l = r; r = t; }
@@ -15605,9 +15590,7 @@ void emit_return(Compiler *c, int id, Buf *b, int indent) {
 }
 
 static void emit_return_1(Compiler *c, int id, Buf *b, int indent) {
-  int args = nt_ref(c->nt, id, "arguments");
-  int n = 0;
-  const int *a = args >= 0 ? nt_arr(c->nt, args, "arguments", &n) : NULL;
+  int n; const int *a = nt_call_args(c->nt, id, &n);
 
   /* A funnel set inside the body being emitted is a splice's (`_yretN`,
      `_sretN`): proc and fiber bodies clear the method's on entry. The
@@ -17947,8 +17930,7 @@ void emit_sg_activate(Compiler *c, int node, int recv, Buf *b, int indent) {
   for (int k = 0; k < sn && !defines; k++) {
     int st = ss[k];
     if (nt_kind(c->nt, st) == NK_CallNode) {
-      int an = nt_ref(c->nt, st, "arguments"), na = 0;
-      const int *av = an >= 0 ? nt_arr(c->nt, an, "arguments", &na) : NULL;
+      int na; const int *av = nt_call_args(c->nt, st, &na);
       st = na == 1 ? av[0] : -1;
     }
     defines = st >= 0 && nt_kind(c->nt, st) == NK_DefNode;
@@ -17967,8 +17949,7 @@ static void masgn_target_parts(const NodeTable *nt, int t, int *recv, int *key) 
   if (!ty) return;
   if (k == NK_IndexTargetNode) {
     *recv = nt_ref(nt, t, "receiver");
-    int args = nt_ref(nt, t, "arguments"), n = 0;
-    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
+    int n; const int *av = nt_call_args(nt, t, &n);
     if (n >= 1) *key = av[0];
   }
   else if (k == NK_CallTargetNode) *recv = nt_ref(nt, t, "receiver");
@@ -17976,8 +17957,7 @@ static void masgn_target_parts(const NodeTable *nt, int t, int *recv, int *key) 
 /* The second key of an index target that has two (`a[i, n]`), else -1. */
 static int masgn_target_key2(const NodeTable *nt, int t) {
   if (nt_kind(nt, t) != NK_IndexTargetNode) return -1;
-  int args = nt_ref(nt, t, "arguments"), n = 0;
-  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
+  int n; const int *av = nt_call_args(nt, t, &n);
   return n == 2 ? av[1] : -1;
 }
 /* Whether evaluating a part or a value can allocate, and so collect. A builtin
@@ -19112,8 +19092,7 @@ void emit_boxed_next_value(Compiler *c, int v, Buf *b) {
 }
 static void emit_break_value(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  int bargs = nt_ref(nt, id, "arguments");
-  int bvargc = 0; const int *bvargs = bargs >= 0 ? nt_arr(nt, bargs, "arguments", &bvargc) : NULL;
+  int bvargc; const int *bvargs = nt_call_args(nt, id, &bvargc);
   if (bvargc == 0) buf_puts(b, "sp_box_nil()");
   else if (bvargc == 1) emit_boxed(c, bvargs[0], b);
   else {
@@ -19151,8 +19130,7 @@ static int emit_next_leaving_body(Compiler *c, int id, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   if (g_fiber_body >= 0 && subtree_owns_next(nt, g_fiber_body, id)) {
     emit_indent(b, indent); buf_puts(b, "{ _fb->yielded_value = ");
-    int fa = nt_ref(nt, id, "arguments"), fn = 0;
-    const int *fv = fa >= 0 ? nt_arr(nt, fa, "arguments", &fn) : NULL;
+    int fn; const int *fv = nt_call_args(nt, id, &fn);
     if (fn == 1) emit_boxed_next_value(c, fv[0], b);
     else emit_break_value(c, id, b);
     buf_puts(b, "; ");
@@ -19169,8 +19147,7 @@ static int emit_next_leaving_body(Compiler *c, int id, Buf *b, int indent) {
     return 1;
   }
   if (!g_in_proc_body || g_c_loop_depth != 0) return 0;
-  int nargs = nt_ref(nt, id, "arguments");
-  int nvc = 0; const int *nv = nargs >= 0 ? nt_arr(nt, nargs, "arguments", &nvc) : NULL;
+  int nvc; const int *nv = nt_call_args(nt, id, &nvc);
   if (g_ensure_depth > 0) { emit_return_deferred(c, nv, nvc, b, indent); return 1; }
   if (proc_ret_slot()) {
     emit_indent(b, indent); buf_printf(b, "%s = ", proc_ret_slot());
@@ -20778,9 +20755,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
     }
     else if (lk == NK_IndexTargetNode) {
       int recv_id = nt_ref(nt, lefts[i], "receiver");
-      int idx_args = nt_ref(nt, lefts[i], "arguments");
-      int idx_argc = 0;
-      const int *idx_argv = idx_args >= 0 ? nt_arr(nt, idx_args, "arguments", &idx_argc) : NULL;
+      int idx_argc; const int *idx_argv = nt_call_args(nt, lefts[i], &idx_argc);
       if (recv_id < 0 || idx_argc < 1 || idx_argc > 2) { unsupported(c, id, "multiple assignment index target"); continue; }
       Repr recv_tr = repr_of(c, recv_id);
       TyKind recv_t = recv_tr.as_ty;
@@ -21485,8 +21460,7 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
       else if (rt == TY_POLY) {
         char base[256];
         if (setter_base_name(nm, base, sizeof base)) {
-          int args = nt_ref(nt, id, "arguments");
-          int an = 0; const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+          int an; const int *argv = nt_call_args(nt, id, &an);
           int ncand = 0;
           for (int k = 0; k < c->nclasses; k++)
             if (comp_is_writer(&c->classes[k], base)) ncand++;
@@ -22516,8 +22490,7 @@ static void emit_effect_stmt(Compiler *c, int e, Buf *b, int indent) {
    nothing and cannot raise is skipped. */
 static void emit_args_for_effect(Compiler *c, int call, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
-  int an = nt_ref(nt, call, "arguments"), ac = 0;
-  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+  int ac; const int *av = nt_call_args(nt, call, &ac);
   for (int i = 0; i < ac; i++)
     if (nt_kind(nt, av[i]) != NK_DefNode && !order_operand_inert(c, call, av[i], 0)) emit_effect_stmt(c, av[i], b, indent);
 }
@@ -23575,8 +23548,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
 
   if (ty_k == NK_YieldNode) {
     if (g_current_scope_is_lowered) {
-      int yargs = nt_ref(nt, id, "arguments");
-      int yargc = 0; const int *yargv = yargs >= 0 ? nt_arr(nt, yargs, "arguments", &yargc) : NULL;
+      int yargc; const int *yargv = nt_call_args(nt, id, &yargc);
       emit_indent(b, indent);
       { Buf rb; memset(&rb, 0, sizeof rb); emit_yblk_ref(&rb);
         emit_proc_yield(c, rb.p ? rb.p : "NULL", yargc, yargv, b); free(rb.p); }
@@ -24073,8 +24045,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
       /* the loop's value is unused, but Ruby still EVALUATES the break
          value expression for its side effects (`break kept.concat(list)`,
          #3297): run each argument for effect before leaving. */
-      int bargs = nt_ref(nt, id, "arguments");
-      int bvargc = 0; const int *bvargs = bargs >= 0 ? nt_arr(nt, bargs, "arguments", &bvargc) : NULL;
+      int bvargc; const int *bvargs = nt_call_args(nt, id, &bvargc);
       for (int k = 0; k < bvargc; k++) {
         emit_indent(b, indent);
         buf_puts(b, "(void)(");
@@ -24109,8 +24080,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
   if (ty_k == NK_NextNode) {
     if (emit_next_leaving_body(c, id, b, indent)) return;
     if (g_ie_next_var) {
-      int nargs = nt_ref(nt, id, "arguments");
-      int nvc = 0; const int *nv = nargs >= 0 ? nt_arr(nt, nargs, "arguments", &nvc) : NULL;
+      int nvc; const int *nv = nt_call_args(nt, id, &nvc);
       if (nvc > 0) {
         /* An empty `[]` / `{}` carries no kind of its own, and the destination
            is the block's own value slot: build the literal at THAT kind, or the
@@ -24176,8 +24146,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
        proc-body path above, which has said `(void)(...)` since it was
        written; a literal needs no evaluating (#4235). */
     else {
-      int nargs2 = nt_ref(nt, id, "arguments");
-      int nvc2 = 0; const int *nv2 = nargs2 >= 0 ? nt_arr(nt, nargs2, "arguments", &nvc2) : NULL;
+      int nvc2; const int *nv2 = nt_call_args(nt, id, &nvc2);
       for (int a = 0; a < nvc2; a++) {
         if (node_is_pure_literal(nt, nv2[a])) continue;
         emit_indent(b, indent);
@@ -25416,8 +25385,7 @@ static int hc_joint_emit(Compiler *c, const int *stmts, int m, Buf *b, int inden
   int sv_cur = g_stmt_cur, sv_prev = g_stmt_prev;
   int nb = g_n_argov;
   for (int j = 0; j < m; j++) {
-    int args = nt_ref(nt, stmts[j], "arguments"), argc = 0;
-    const int *argv = nt_arr(nt, args, "arguments", &argc);
+    int argc; const int *argv = nt_call_args(nt, stmts[j], &argc);
     g_stmt_cur = stmts[j]; g_stmt_prev = j ? stmts[j - 1] : sv_prev;
     view_bind_temp(argv[0], kt[j]);
     int tok = view_push_range_tested(c, stmts[j], opnd[j] ? RANGE_TESTED_OPND : 0);
@@ -26354,8 +26322,7 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
          there, and the links above take the held handle */
       if (cur != nt_paren_single(c->nt, id) && (arg_ran_first(cur, 0) || nt_safe_nav(nt, cur)))
         break;
-      int cargs = nt_ref(nt, cur, "arguments");
-      int cac = 0; const int *cav = cargs >= 0 ? nt_arr(nt, cargs, "arguments", &cac) : NULL;
+      int cac; const int *cav = nt_call_args(nt, cur, &cac);
       if (cac != 1) break;
       chain[nchain++] = cav[0];
       cur = crecv;
@@ -27448,9 +27415,7 @@ static void iow_key_decl(Compiler *c, int ahead, int key, Buf *b, const char *ty
 int emit_index_opw_hoist(Compiler *c, int id, Buf *pre, int indent) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
-  int args = nt_ref(nt, id, "arguments");
-  int argc = 0;
-  const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
   if (recv < 0 || argc != 1 || !pre) return 0;
   int ahead = iow_key_ahead(c, id, argv[0]);
   Repr rr = repr_of(c, recv);

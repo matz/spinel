@@ -1624,8 +1624,7 @@ int elab_builder_class(Compiler *c, int node) {
 static const char *lr_native_struct_name(const NodeTable *nt, int node) {
   if (nt_kind(nt, node) != NK_CallNode || nt_ref(nt, node, "receiver") >= 0) return NULL;
   const char *nm = nt_str(nt, node, "name");
-  int a = nt_ref(nt, node, "arguments"), an = 0;
-  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(nt, node, &an);
   if (!nm || !sp_streq(nm, "native_struct") || an < 2 || nt_kind(nt, av[0]) != NK_StringNode) return NULL;
   const char *name = vis_arg_name(nt, av[0]);
   return name && name[0] && !strchr(name, ':') ? name : NULL;
@@ -2533,8 +2532,7 @@ static const char *lr_alias_old(const NodeTable *nt, int n) {
     int on = nt_ref(nt, n, "old_name");
     return on >= 0 ? vis_arg_name(nt, on) : NULL;
   }
-  int an = nt_ref(nt, n, "arguments"), ac = 0;
-  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+  int ac; const int *av = nt_call_args(nt, n, &ac);
   return ac == 2 && nt_ref(nt, n, "block") < 0 ? vis_arg_name(nt, av[1]) : NULL;
 }
 /* The names the program defines methods by, wherever it does (a statement
@@ -4402,8 +4400,7 @@ static int lr_body_def_version(Compiler *c, const int *par, int n, int d, int sg
     lr_word_side(c, par, n, d, -1, &cls, &wsg);
     int reach = lr_word_reach(c, d, cls, wsg, &copies, NULL);
     for (int k = 0; k < reach && lr_word_name(nt, d, k, 1); k++) if (!lr_body_name_free(c, par, n, lr_word_name(nt, d, k, 1), -1)) return 0;
-    int an = nt_ref(nt, d, "arguments"), ac = 0;
-    const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+    int ac; const int *av = nt_call_args(nt, d, &ac);
     for (int i = 0; i < ac; i++) if (nt_kind(nt, av[i]) == NK_DefNode && !lr_body_def_version(c, par, n, av[i], sg)) return 0;
     return 1;
   }
@@ -4556,7 +4553,7 @@ int elab_body_word(Compiler *c, int id, int *cls) {
     for (int j = 0; wh && j < wh->n && !have; j++) have = wh->v[j].node == id && wh->v[j].body;
     if (!have && lr_word_name(nt, id, 0, 1) && !lr_cside_word_absent(c, id, *cls)) return 0;
   }
-  const int *av = nt_arr(nt, nt_ref(nt, id, "arguments"), "arguments", &an);
+  const int *av = nt_call_args(nt, id, &an);
   for (int i = 0; i < an; i++) ad |= nt_kind(nt, av[i]) == NK_DefNode;
   const LrHist *h = ad ? lr_hist(r, LR_KEY_HELD, id, "", 0) : NULL;
   return !ad || (h && h->n && h->v[h->n - 1].vis);
@@ -5297,8 +5294,7 @@ static int lr_prot_scan_part(void *ud, int ch, ElabPos *q) {
    operands do: a raise in a block, behind `&&` or in a rescue modifier is not asked */
 static int lr_raise_operand(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
-  int an = nt_ref(nt, node, "arguments"), ac = 0;
-  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+  int ac; const int *av = nt_call_args(nt, node, &ac);
   for (int i = 0; i < ac; i++) {
     const char *nm = nt_kind(nt, av[i]) == NK_CallNode && nt_ref(nt, av[i], "receiver") < 0 ? nt_str(nt, av[i], "name") : NULL;
     if (nm && is_raise_alias(nm) && !lr_named(c, nm)) return 1;
@@ -10691,8 +10687,7 @@ static void lr_run_points(Compiler *c) {
   r->defs_computed = 0;
   NT_FOREACH_KIND(c->nt, NK_CallNode, b) {
     const char *bn = nt_str(c->nt, b, "name");
-    int an = nt_ref(c->nt, b, "arguments"), ac = 0;
-    const int *av = an >= 0 ? nt_arr(c->nt, an, "arguments", &ac) : NULL;
+    int ac; const int *av = nt_call_args(c->nt, b, &ac);
     if (bn && is_method_naming_call(bn) && ac && !vis_arg_name(c->nt, av[0])) r->defs_computed = 1;
   }
   for (int s = 0; s < r->nst; s++) r->st[s].runs = 0;
@@ -11393,8 +11388,7 @@ static int lr_owner_in(const int *owners, int n, int a) {
    itself (not one an ancestor overtook), or, on a receiver not known, one
    cls's ancestry holds? */
 static int lr_cvar_set_seen(Compiler *c, int cls, const int *owners, int n, int call, int on) {
-  int an = 0, a = nt_ref(c->nt, call, "arguments");
-  const int *av = a >= 0 ? nt_arr(c->nt, a, "arguments", &an) : NULL;
+  int an; const int *av = nt_call_args(c->nt, call, &an);
   const char *nm = an ? vis_arg_name(c->nt, av[0]) : NULL;
   if (!nm) return 0;
   if (on >= 0 && !lr_owner_in(owners, n, on)) return 1;
@@ -12408,8 +12402,7 @@ static int lr_name_taken_away(const NodeTable *nt, const char *name) {
   NT_FOREACH_KIND(nt, NK_CallNode, k) {
     const char *nm = nt_str(nt, k, "name");
     if (!is_undef_method_name(nm) && !is_remove_method_name(nm)) continue;
-    int an = nt_ref(nt, k, "arguments"), n = 0;
-    const int *v = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
+    int n; const int *v = nt_call_args(nt, k, &n);
     for (int i = 0; i < n; i++) {
       const char *s = vis_arg_name(nt, v[i]);
       if (!s || sp_streq(s, name)) return 1;
@@ -12827,8 +12820,7 @@ static int lr_runs(Compiler *c, int cls, const char *name, LoadPoint p) {
 static int lr_form_answer(Compiler *c, int node, int cls, int sg) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, node, "name");
-  int an = nt_ref(nt, node, "arguments"), ac = 0;
-  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+  int ac; const int *av = nt_call_args(nt, node, &ac);
   LoadPoint p = elab_point_of(c, node);
   const char *hook[2];
   int nh = ac ? definition_form_hooks(nm, sg, hook) : 0, mix = is_mixin_call(nm);
@@ -13585,8 +13577,7 @@ static int lr_defines_const_missing(const NodeTable *nt, int id) {
   if (!nm) return 0;
   if (k == NK_DefNode) return is_const_missing_name(nm);
   if (!is_define_singleton_method_name(nm) && !is_define_method_name(nm)) return 0;
-  int an = nt_ref(nt, id, "arguments"), ac = 0;
-  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+  int ac; const int *av = nt_call_args(nt, id, &ac);
   if (ac < 1) return 0;
   NodeKind ak = nt_kind(nt, av[0]);
   const char *dn = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "unescaped") : NULL;
@@ -13612,8 +13603,7 @@ static int lr_const_root_undefined(const NodeTable *nt, int n) {
     else if (ik == NK_CallNode) {
       const char *cn = nt_str(nt, id, "name");
       if (cn && (sp_streq(cn, "const_set") || sp_streq(cn, "autoload"))) {
-        int an = nt_ref(nt, id, "arguments"), ac = 0;
-        const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+        int ac; const int *av = nt_call_args(nt, id, &ac);
         if (ac < 1) return 0;
         NodeKind ak = nt_kind(nt, av[0]);
         in = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "unescaped") : NULL;
@@ -13630,8 +13620,7 @@ static int lr_const_set_names(const NodeTable *nt, const char *nm) {
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *cn = nt_str(nt, id, "name");
     if (!cn || !(sp_streq(cn, "const_set") || sp_streq(cn, "autoload"))) continue;
-    int an = nt_ref(nt, id, "arguments"), ac = 0;
-    const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+    int ac; const int *av = nt_call_args(nt, id, &ac);
     if (ac < 1) continue;
     NodeKind ak = nt_kind(nt, av[0]);
     const char *in = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "unescaped") : NULL;
@@ -13648,8 +13637,7 @@ static int lr_const_names_open(const NodeTable *nt) {
     if (!nm) continue;
     if (lr_defines_const_missing(nt, id)) return 1;
     if (ik == NK_CallNode && (sp_streq(nm, "const_set") || sp_streq(nm, "autoload"))) {
-      int an = nt_ref(nt, id, "arguments"), ac = 0;
-      const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+      int ac; const int *av = nt_call_args(nt, id, &ac);
       if (ac < 1 || (nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode)) return 1;
     }
   }
@@ -13723,8 +13711,7 @@ static int lr_opaque_may_define(Compiler *c, int k) {
     int n = op->v[j].node, core = 0;
     const char *nm = n >= 0 && nt_kind(nt, n) == NK_CallNode ? nt_str(nt, n, "name") : NULL;
     if (nm && is_mixin_call(nm)) {
-      int an = nt_ref(nt, n, "arguments"), ac = 0;
-      const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+      int ac; const int *av = nt_call_args(nt, n, &ac);
       core = ac > 0;
       /* (core modules, or constants the program defines nowhere: a NameError) */
       for (int q = 0; q < ac && core; q++)
@@ -13821,8 +13808,7 @@ static int lr_hook_plain_extend(Compiler *c, int s, const char *param, int cls, 
   int r = nt_ref(nt, s, "receiver");
   if (!nm || !sp_streq(nm, "extend") || r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode ||
       !nt_str(nt, r, "name") || !sp_streq(nt_str(nt, r, "name"), param)) return 0;
-  int args = nt_ref(nt, s, "arguments"), ac = 0;
-  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
+  int ac; const int *av = nt_call_args(nt, s, &ac);
   if (!av || ac < 1 || elab_method_at(c, cls, "extend", 1, p, NULL) != ELAB_NO) return 0;
   for (int i = 0; i < ac; i++) {
     NodeKind k = nt_kind(nt, av[i]);
@@ -13877,8 +13863,7 @@ static void lr_hook_guard_fold_stmt(Compiler *c, int s, const char *param, int c
   int r = nt_ref(nt, e, "receiver");
   if (r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode || !nt_str(nt, r, "name") ||
       !sp_streq(nt_str(nt, r, "name"), param)) return;
-  int args = nt_ref(nt, e, "arguments"), ac = 0;
-  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
+  int ac; const int *av = nt_call_args(nt, e, &ac);
   if (!av || ac < 1 || ac > 2 || (ac == 2 && nt_kind(nt, av[1]) != NK_TrueNode)) return;
   const char *m = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") :
                   nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
@@ -13971,8 +13956,7 @@ static void lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Lo
      the last module's first, before the walk records any: a guard of one may
      ask after another's include, so only a lone module's hook is folded;
      before the parameter's reads become the class's name) */
-  int ma = nt_ref(nt, node, "arguments"), mn = 0;
-  const int *mv = ma >= 0 ? nt_arr(nt, ma, "arguments", &mn) : NULL;
+  int mn; const int *mv = nt_call_args(nt, node, &mn);
   if (mv && mn == 1 && nt_kind(nt, mv[0]) != NK_SplatNode) lr_hook_guard_fold(c, clone, param, v->cls, p);
   InclSubst is = { param, NULL, v->arg, hdr, base };
   incl_subst(c, nt, clone, &is, 1);
@@ -17106,8 +17090,7 @@ static int lr_sup_chain(LrSup *s, int cls, int sg) {
 static int lr_builtin_mixin_call(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, node, "name");
-  int an = nt_ref(nt, node, "arguments"), ac = 0;
-  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+  int ac; const int *av = nt_call_args(nt, node, &ac);
   if (!nm || !is_mixin_call(nm) || ac == 0) return 0;
   for (int i = 0; i < ac; i++) {
     const char *bn = nt_kind_is_constant(nt_kind(nt, av[i])) ? lr_written_name(nt, av[i]) : NULL;

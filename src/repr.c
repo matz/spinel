@@ -440,8 +440,7 @@ static int node_is_oint_asked(Compiler *c, int node) {
     }
     /* `o.instance_variable_set(:@x, v)` answers v: its form */
     if (sp_streq(nm, "instance_variable_set") && an2 == 2 && r >= 0) {
-      int a1 = nt_ref(nt, node, "arguments"), a1n = 0;
-      const int *a1a = a1 >= 0 ? nt_arr(nt, a1, "arguments", &a1n) : NULL;
+      int a1n; const int *a1a = nt_call_args(nt, node, &a1n);
       return a1a && a1n == 2 && (nt_kind(nt, a1a[1]) == NK_NilNode || node_has_oint_form(c, a1a[1]));
     }
     /* a receiver that stayed poly: the dispatch answers an oint when a
@@ -469,8 +468,7 @@ static int node_is_oint_asked(Compiler *c, int node) {
     /* `Integer(x, exception: false)` / `Float(x, exception: false)`: nil on
        a failed conversion */
     if (r < 0 && (sp_streq(nm, "Integer") || sp_streq(nm, "Float")) && an2 >= 2) {
-      int a2v = nt_ref(nt, node, "arguments"), a2n = 0;
-      const int *a2a = a2v >= 0 ? nt_arr(nt, a2v, "arguments", &a2n) : NULL;
+      int a2n; const int *a2a = nt_call_args(nt, node, &a2n);
       if (a2n >= 2 && nt_argv_kwh(nt, a2a, a2n) >= 0) return 1;
     }
     /* a class-level attribute reader over an oint static (`Cfg.level`, or
@@ -555,8 +553,7 @@ static int node_is_oint_asked(Compiler *c, int node) {
     /* a typed Array's sum(seed) with a seed that may be nil answers it over
        no elements (emit_poly_sum_seed, unboxed into the oint) */
     if (r >= 0 && (rt == TY_INT_ARRAY || rt == TY_FLOAT_ARRAY) && an2 == 1 && blk < 0 && sp_streq(nm, "sum")) {
-      int sa = nt_ref(nt, node, "arguments"), sn = 0;
-      const int *sav = nt_arr(nt, sa, "arguments", &sn);
+      int sn; const int *sav = nt_call_args(nt, node, &sn);
       if (sav && sn == 1 && oint_kind(comp_ntype(c, sav[0])) && nullable_int_value(c, sav[0])) return 1;
     }
     /* a String Range's find_index(v) row answers the position, nil on a miss */
@@ -570,8 +567,7 @@ static int node_is_oint_asked(Compiler *c, int node) {
     if (r >= 0 && ty_is_hash(rt) && sp_streq(nm, "dig") && an2 >= 1) return 1;
     /* fetch with a nil default answers that nil */
     if (r >= 0 && (ty_is_array(rt) || ty_is_hash(rt)) && sp_streq(nm, "fetch") && an2 == 2) {
-      int fv = nt_ref(nt, node, "arguments"), fn = 0;
-      const int *fa = fv >= 0 ? nt_arr(nt, fv, "arguments", &fn) : NULL;
+      int fn; const int *fa = nt_call_args(nt, node, &fn);
       if (fa && fn == 2 && (nt_kind(nt, fa[1]) == NK_NilNode || node_is_oint(c, fa[1]))) return 1;
     }
     /* an element read that can miss, a fold or a search over a container

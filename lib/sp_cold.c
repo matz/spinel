@@ -6315,17 +6315,19 @@ sp_RbVal sp_encoding_default_external(void) { return sp_box_encoding((sp_Encodin
    only writes, as CRuby answers it (`$stdout.external_encoding` is nil). */
 sp_RbVal sp_File_external_encoding(void *fp) {
   sp_File *f = (sp_File *)fp;
-  /* a closed handle answers the default external, as CRuby's does, with no
-     stream to ask (sp_File_binmode_p would raise IOError) */
-  if (sp_File_closed_p(f)) return sp_encoding_default_external();
+  /* what the handle was given stays, open or closed: set_encoding's choice,
+     binmode, a "b" mode, a socket's kind (a socket reads binary; its mode
+     names its kind, not an access mode) */
   if (f->ext_enc == 2) return sp_box_encoding((sp_Encoding){ &("\xff" "ASCII-8BIT")[1] });
   if (f->ext_enc == 3) return sp_box_encoding((sp_Encoding){ &("\xff" "US-ASCII")[1] });
   if (f->ext_enc) return sp_box_encoding((sp_Encoding){ &("\xff" "UTF-8")[1] });
-  /* a socket reads binary (its mode names its kind, not an access mode) */
   if (f->is_sock || f->bin_flag) return sp_box_encoding((sp_Encoding){ &("\xff" "ASCII-8BIT")[1] });
   const char *m = f->mode && f->mode[0] ? f->mode : "r";
-  if (m[0] != 'r' && !strchr(m, '+')) return sp_box_nil();
   if (strchr(m, 'b')) return sp_box_encoding((sp_Encoding){ &("\xff" "ASCII-8BIT")[1] });
+  /* a closed handle given nothing answers the default external, as CRuby's
+     does, whichever way it was open (sp_File_binmode_p would raise IOError) */
+  if (sp_File_closed_p(f)) return sp_encoding_default_external();
+  if (m[0] != 'r' && !strchr(m, '+')) return sp_box_nil();
   return sp_encoding_default_external();
 }
 sp_RbVal sp_encoding_default_internal(void) {

@@ -432,6 +432,7 @@ VALUE sp_cext_to_str(VALUE v,VALUE c) { (void)v;(void)c;DENIED("StringValue"); }
 int rb_scan_args(int argc,const VALUE *argv,const char *fmt,...) { (void)argc;(void)argv;(void)fmt;DENIED("rb_scan_args"); }
 void *ruby_xmalloc(size_t n) { return alloc(n); }
 void *ruby_xmalloc2(size_t c,size_t n) { return alloc(c*n); }
+char *ruby_strdup(const char *s) { size_t n=strlen(s)+1; char *copy=alloc(n); memcpy(copy,s,n); return copy; }
 void *ruby_xcalloc(size_t c,size_t n) { return alloc(c*n); }
 void *ruby_xrealloc(void *p,size_t n) { void *q=realloc(p,n); if(!q)refuse("xrealloc","out of memory"); return q; }
 void *ruby_xrealloc2(void *p,size_t c,size_t n) { return ruby_xrealloc(p,c*n); }

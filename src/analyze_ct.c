@@ -357,20 +357,24 @@ static int ct_names_one(const NodeTable *nt, int n, const char *anc) {
   return ct_name_in(nt_str(nt, n, "name"), anc);
 }
 
-/* the class, module or singleton class whose body `node` is in, or -1 at
-   the top level */
+/* the class, module or singleton class whose body `node` is in, -1 at the
+   top level, or -2 for a node the program no longer holds: one a graft
+   replaced in its body (a class_eval text's call, sce_body) has no parent,
+   as the program node has, and is nobody's, not the top level's */
 static int ct_owner(const NodeTable *nt, const int *parent, int node) {
-  for (int a = parent[node]; a >= 0; a = parent[a]) {
-    NodeKind k = nt_kind(nt, a);
-    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return a;
+  int a = node;
+  for (; parent[a] >= 0; a = parent[a]) {
+    NodeKind k = nt_kind(nt, parent[a]);
+    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return parent[a];
   }
-  return -1;
+  return nt_kind(nt, a) == NK_ProgramNode ? -1 : -2;
 }
 
 /* is owner `o` (ct_owner) one of `names` (ct_names_one): a class or module
    of that name, the singleton class of one, or the top level (Object's,
-   where Object is among them) */
+   where Object is among them); a node out of the program is nobody's */
 static int ct_owned_by(const NodeTable *nt, int o, const char *names) {
+  if (o == -2) return 0;
   if (o < 0) return ct_name_in("Object", names);
   int p = nt_ref(nt, o, nt_kind(nt, o) == NK_SingletonClassNode ? "expression" : "constant_path");
   return ct_names_one(nt, p, names);
@@ -409,12 +413,15 @@ static int ct_call_names(const NodeTable *nt, int call, const char *meth) {
 }
 
 /* The classes a reopening of which may put a method ahead of cls#meth in an
-   instance's lookup: cls alone where cls defines meth itself
-   (builtin_instance_method_known: Array#each) -- an ancestor's def, an
-   include anywhere and a prepend into an ancestor all come after the class's
-   own method -- else cls and CRuby's ancestors of it (core_class_ancestors). */
+   instance's lookup: cls alone where cls defines meth itself (an own row of
+   core_class_methods.inc, core_method_vis without inheritance: Array#each)
+   -- an ancestor's def, an include anywhere and a prepend into an ancestor
+   all come after the class's own method -- else cls and CRuby's ancestors of
+   it (core_class_ancestors): Class#const_set is Module's, which a
+   reopening of Module changes. */
+static int ct_ran_own(const CtRan *r) { return core_method_vis(r->cls, r->meth, 0, NULL) > 0; }
 static const char *ct_ran_reach(const CtRan *r) {
-  return builtin_instance_method_known(r->cls, r->meth) ? r->cls : core_class_ancestors(r->cls);
+  return ct_ran_own(r) ? r->cls : core_class_ancestors(r->cls);
 }
 /* Does definer call `call` spell `meth` among the methods it names
    (ct_call_names, but a name the scan can't read spells nothing) */
@@ -565,7 +572,7 @@ static int ct_core_method_changed(const NodeTable *nt, const int *parent, int co
         if (!(self_recv ? ct_owned_by(nt, ct_owner(nt, parent, id), names) : ct_names_one(nt, r, names))) continue;
         mine = 1;
         /* a module included here comes after a method the class defines itself */
-        if (ct_eq(nm, "include") && builtin_instance_method_known(ran[i].cls, ran[i].meth)) continue;
+        if (ct_eq(nm, "include") && ct_ran_own(&ran[i])) continue;
         if (naming ? ct_call_names(nt, id, ran[i].meth) : 1) return 1;
       }
       /* through a receiver the scan cannot place (a variable, a call's

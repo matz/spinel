@@ -2050,6 +2050,16 @@ static void sp_exc_report_message(void *data) {
 }
 
 SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
+#if defined(SP_EXC_ABORT) && defined(SP_EXC_TERSE)
+  /* --exceptions=abort on a small MCU: nothing can rescue, so no exception
+     object, hierarchy, backtrace or at_exit run. Report "Class: message" and
+     trap; everything below becomes unreachable and the linker drops what only
+     it used. A deferred or absent message prints the class alone. */
+  fputs(cls ? cls : "RuntimeError", stderr);
+  if (msg && !sp_exc_msg_sentinel(msg)) { fputs(": ", stderr); fputs(msg, stderr); }
+  fputc('\n', stderr);
+  sp_exc_abort_trap();
+#endif
 #ifdef SP_EXC_ABORT
   if (sp_exc_reporting_class) {
     sp_exc_print_uncaught_text(sp_exc_reporting_class, NULL, 1);

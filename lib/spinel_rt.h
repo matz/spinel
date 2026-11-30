@@ -19498,6 +19498,10 @@ SP_NORETURN SP_COLD static void sp_raise_u_cz(void *cz, const char *msg) {
 /* A typed raise using a String message keeps its object for Exception#message.
    The boxed dummy result lets this diverging call feed any expression slot. */
 SP_NORETURN SP_COLD static sp_RbVal sp_raise_cls_handle(const char *cls, sp_String *msg) {
+#if defined(SP_EXC_ABORT) && defined(SP_EXC_TERSE)
+  /* nothing can rescue it: no object to keep, print and trap (sp_raise_cls) */
+  sp_raise_cls(cls, msg ? sp_strbuf_read(msg) : NULL);
+#endif
   SP_GC_ROOT(msg);
   sp_Exception *e = sp_exc_new_for_catch(cls, sp_exc_msg_given(sp_strbuf_read(msg)));
   /* (the program's `raise KeyError, msg` records no key or receiver: #key raises, as in CRuby) */

@@ -560,7 +560,8 @@ static void usage(void) {
     "              wasi-sdk at $WASI_SDK (default /opt/wasi-sdk); Integer is 32-bit,\n"
     "              and Fiber, Thread, processes and sockets are not available there\n"
     "  --exceptions=abort  With --target=wasm32-wasi, for a host without wasm\n"
-    "              exception handling: a raise traps, and rescue, retry, catch and a\n"
+    "              exception handling, or with -S, for C a bare-metal toolchain\n"
+    "              builds: a raise traps, and rescue, retry, catch and a\n"
     "              break or return that leaves a block through a frame are refused\n"
     "  --gc=none   No garbage collector: memory is allocated and never reclaimed,\n"
     "              for a short run under a host's memory cap (also --no-gc;\n"
@@ -1093,8 +1094,9 @@ int main(int argc, char **argv) {
      host (wasmtime, Node's WASI, a browser shim), built by the wasi-sdk's
      clang against the runtime archive in lib/wasm32-wasi/. */
   int target_wasi = 0;
-  /* --exceptions=abort (wasm32-wasi only): a runtime without setjmp/longjmp,
-     for a host that has no exception-handling proposal. A raise traps; the
+  /* --exceptions=abort (wasm32-wasi, or -S for a bare-metal toolchain): a
+     runtime without setjmp/longjmp, for a host that has no exception-handling
+     proposal or no room for the handler stacks. A raise traps; the
      constructs that need a frame to catch it are refused (see lib/sp_setjmp.h). */
   int exc_abort = 0;
   const char *int_overflow = "raise";
@@ -1321,8 +1323,9 @@ int main(int argc, char **argv) {
   }
   g_no_bigint = no_bigint;
   g_traits_promote = g_promote_mode;
-  if (exc_abort && !target_wasi) {
-    fprintf(stderr, "spinel: --exceptions=abort is for --target=wasm32-wasi\n");
+  /* bare-metal MCU builds (-S, the C handed to a cross toolchain) take it too */
+  if (exc_abort && !target_wasi && !stdout_mode) {
+    fprintf(stderr, "spinel: --exceptions=abort is for --target=wasm32-wasi or -S\n");
     return 1;
   }
   g_exc_abort = exc_abort;

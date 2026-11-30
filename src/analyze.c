@@ -51769,6 +51769,12 @@ static void an_phase_desugar_register(Compiler *c) {
      Struct.new */
   lower_run(c, &lc, LW_BIND_MEMBER_HELPERS);
   AN_STEP_V("desugar_cext_decls", desugar_cext_decls(c));
+  /* -S output never reaches runtime_archive's refusal (src/main.c): refuse
+     here, once the C extensions are known, with the same message */
+  if (g_exc_abort && c->n_cext_extensions) {
+    fprintf(stderr, "spinel: C extensions currently require the native exception runtime\n");
+    exit(1);
+  }
   lower_run(c, &lc, LW_MARK_SYM_PROC_BLOCKS);               /* { |_spx| _spx.m } is `&:m` */
   lower_run(c, &lc, LW_BUILDER_BLOCK_PARAM);        /* X = Class.new do |k| -> k = self, ahead of the body's locals */
   lower_run(c, &lc, LW_BODY_LOCAL_SCOPES);          /* a class body local -> a name of its own */

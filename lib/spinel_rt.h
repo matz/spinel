@@ -19364,6 +19364,9 @@ SP_NORETURN SP_COLD static void sp_raise_poly(sp_RbVal v) {
      variable's */
   if (sp_poly_is_strbuf(v) && v.v.p) {
     sp_String *h = (sp_String *)v.v.p;
+#if defined(SP_EXC_ABORT) && defined(SP_EXC_TERSE)
+    sp_raise_cls("RuntimeError", sp_String_cstr(h));   /* print and trap, as sp_raise_cls_handle */
+#endif
     SP_GC_ROOT(h);
     sp_Exception *e = sp_exc_new_for_catch("RuntimeError", sp_exc_msg_given(sp_String_cstr(h)));
     SP_GC_ROOT(e);
@@ -19461,6 +19464,9 @@ SP_NORETURN SP_COLD static void sp_raise_poly_msg_h(sp_RbVal v, sp_RbVal m) {
         (!strcmp(cn, "Exception") || (sp_user_exc_parent_fn && sp_user_exc_parent_fn(cn)) ||
          sp_exc_parent_of_name(cn))) {
       sp_String *h = (sp_String *)m.v.p;
+#if defined(SP_EXC_ABORT) && defined(SP_EXC_TERSE)
+      sp_raise_cls(cn, sp_strbuf_read(h));   /* print and trap, as sp_raise_cls_handle */
+#endif
       SP_GC_ROOT(h);
       sp_raise_exc((sp_Exception *)sp_exc_attach_msg(
         sp_exc_new_for_catch(cn, sp_exc_msg_given(sp_strbuf_read(h))), h));

@@ -2054,9 +2054,18 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
   /* --exceptions=abort on a small MCU: nothing can rescue, so no exception
      object, hierarchy, backtrace or at_exit run. Report "Class: message" and
      trap; everything below becomes unreachable and the linker drops what only
-     it used. A deferred or absent message prints the class alone. */
+     it used. A deferred or absent message prints the class alone. Kernel#exit
+     raises SystemExit only with an at_exit hook armed: it exits with its
+     status and runs the hooks, as the full path does (by exact name, so the
+     hierarchy tables stay out). A counted message prints its payload. */
+  if (cls && !strcmp(cls, "SystemExit"))
+    exit(sp_exc_at_exit(sp_exc_exit_status(sp_pending_exc_obj)));
   fputs(cls ? cls : "RuntimeError", stderr);
-  if (msg && !sp_exc_msg_sentinel(msg)) { fputs(": ", stderr); fputs(msg, stderr); }
+  if (msg && !sp_exc_msg_sentinel(msg)) {
+    fputs(": ", stderr);
+    if (sp_cmsg_p(msg)) fwrite(msg + SP_CMSG_HDR, 1, sp_cmsg_len(msg), stderr);
+    else fputs(msg, stderr);
+  }
   fputc('\n', stderr);
   sp_exc_abort_trap();
 #endif

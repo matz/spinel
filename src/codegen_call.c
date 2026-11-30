@@ -4798,16 +4798,24 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
   if (src_is_range) { if (src_range_literal) emit_int_expr(c, left_n, &lo_b); else buf_printf(&lo_b, "_t%d.first", trange); }
   char cbuf[64]; cbuf[0] = 0;
   if (has_count) snprintf(cbuf, sizeof cbuf, " && sp_PolyArray_length(_t%d) < _t%d", tres, tn);
+  /* The last accepted item still passes through downstream stages and
+     the tail flush. Only the next read depends on all take limits. */
+  Buf source_limit = {0};
+  buf_puts(&source_limit, cbuf);
+  for (int oi = 0; oi < nops; oi++)
+    if (ops[oi].kind == OP_TAKE)
+      buf_printf(&source_limit, " && _t%d < _t%d", ops[oi].cnt, ops[oi].lim);
+  const char *limit = source_limit.p ? source_limit.p : "";
   if (src_is_range) {
     emit_indent(g_pre, g_indent);
     if (endless)
-      buf_printf(g_pre, "for (sp_int _t%d = %s; 1%s; _t%d++) {\n", tloop, lo_b.p ? lo_b.p : "0", cbuf, tloop);
+      buf_printf(g_pre, "for (sp_int _t%d = %s; 1%s; _t%d++) {\n", tloop, lo_b.p ? lo_b.p : "0", limit, tloop);
     else if (src_range_literal)
       buf_printf(g_pre, "for (sp_int _t%d = %s; _t%d %s _t%d%s; _t%d++) {\n",
-                 tloop, lo_b.p ? lo_b.p : "0", tloop, excl ? "<" : "<=", thi, cbuf, tloop);
+                 tloop, lo_b.p ? lo_b.p : "0", tloop, excl ? "<" : "<=", thi, limit, tloop);
     else
       buf_printf(g_pre, "for (sp_int _t%d = %s; _t%d <= _t%d - _t%d.excl%s; _t%d++) {\n",
-                 tloop, lo_b.p ? lo_b.p : "0", tloop, thi, trange, cbuf, tloop);
+                 tloop, lo_b.p ? lo_b.p : "0", tloop, thi, trange, limit, tloop);
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "sp_RbVal _t%d = sp_box_int(_t%d);\n", tv, tloop);
   }
@@ -4816,7 +4824,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
        with its nil bit (oget) */
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_IntArray_length(_t%d)%s; _t%d++) {\n",
-               tloop, tloop, tsrc, cbuf, tloop);
+               tloop, tloop, tsrc, limit, tloop);
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "sp_RbVal _t%d = sp_box_oint(sp_IntArray_oget(_t%d, _t%d)); SP_GC_ROOT_RBVAL(_t%d);\n",
                tv, tsrc, tloop, tv);
@@ -4824,7 +4832,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
   else if (src_is_arr) {
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d->len%s; _t%d++) {\n",
-               tloop, tloop, tsrc, cbuf, tloop);
+               tloop, tloop, tsrc, limit, tloop);
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "sp_RbVal _t%d = _t%d->data[_t%d]; SP_GC_ROOT_RBVAL(_t%d);\n", tv, tsrc, tloop, tv);
   }
@@ -4853,15 +4861,13 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
       buf_printf(g_pre, "_t%d = sp_enum_walk(_t%d); sp_bool _t%d = _t%d ? _t%d->str_bytewise : 0;\n", te, te, tbw, te, te);
     }
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_Fiber *_t%d = sp_Enumerator_new_fiber(_t%d); SP_GC_ROOT(_t%d);\n", tf, te, tf);
+    buf_printf(g_pre, "_t%d = sp_enum_prepare_run(_t%d); sp_Fiber *_t%d = sp_enum_run_fiber(_t%d); SP_GC_ROOT(_t%d);\n",
+               te, te, tf, te, tf);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_int _t%d = 0;\n", tidx);
     emit_indent(g_pre, g_indent);
-    buf_puts(g_pre, "for (;;) {\n");
-    if (has_count) {
-      emit_indent(g_pre, g_indent + 1);
-      buf_printf(g_pre, "if (sp_PolyArray_length(_t%d) >= _t%d) break;\n", tres, tn);
-    }
+    if (*limit) buf_printf(g_pre, "for (; 1%s;) {\n", limit);
+    else buf_puts(g_pre, "for (;;) {\n");
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "sp_RbVal _t%d;\n", tv);
     emit_indent(g_pre, g_indent + 1);
@@ -4877,17 +4883,16 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", tv);
   }
+  free(source_limit.p);
   free(lo_b.p);
 
   char vbuf[24]; snprintf(vbuf, sizeof vbuf, "_t%d", tv);
   /* ops are collected terminal-first; apply them source-first. */
   for (int oi = nops - 1; oi >= 0; oi--) {
     /* Blockless counter stages have no block to bind -- apply and skip the
-       block machinery. take breaks the source loop once the limit is reached;
-       drop consumes (skips) the first n elements. */
+       block machinery. take counts accepted items against the source loop's
+       limit. drop consumes (skips) the first n elements. */
     if (ops[oi].kind == OP_TAKE) {
-      emit_indent(g_pre, g_indent + 1);
-      buf_printf(g_pre, "if (_t%d >= _t%d) break;\n", ops[oi].cnt, ops[oi].lim);
       emit_indent(g_pre, g_indent + 1);
       buf_printf(g_pre, "_t%d++;\n", ops[oi].cnt);
       continue;

@@ -11,3 +11,7 @@ nil
 -1
 nil
 :z
+:start
+:reply
+:done
+nil

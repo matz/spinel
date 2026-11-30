@@ -19,6 +19,10 @@
 #   make test-embed
 #               build with the libraries in the binary (EMBED=1) and run
 #               the tests on that build
+#   make install PREFIX=dir
+#               build for dir and put the command and its files there
+#   make test-install
+#               install into build/install/prefix and check the result
 #   make gem-oracle
 #               load the packages of spinel and the files of the libraries
 #               of --irb under Fluxpinel, and report the first failure of
@@ -117,13 +121,24 @@ FX_ENGINE_FLAGS := $(if $(wildcard $(SPINEL)/src/analyze.h),$(shell ruby tools/e
 # EMBED_EXTRA adds directories of a program under EMBED=1, as NAME=DIR
 # pairs: DIR/a/b.rb is /@fluxpinel/NAME/a/b.rb in the binary, for a require
 # or a load of that path. Each .rb file under DIR goes in.
+#
+# PREFIX is the directory of an install (make install). A build with
+# PREFIX reads the files from the directory that make install fills,
+# FX_HOME, and not from the checkout: the binary runs with no checkout.
+# One build directory has one PREFIX (the file prefix_mode).
 EMBED ?= 0
 EMBED_EXTRA ?=
+PREFIX ?=
+FX_HOME = $(PREFIX)/lib/fluxpinel
 EMBED_DIRS = packages=$(SPINEL)/packages builtins=$(SPINEL)/builtins lib=lib
 ifeq ($(EMBED),1)
 LIB_DIR_FLAGS = -DFX_EMBED -DFX_PACKAGES_DIR='"/@fluxpinel/packages"' \
          -DFX_BUILTINS_DIR='"/@fluxpinel/builtins"' -DFX_LIB_DIR='"/@fluxpinel/lib"'
 EMBED_INC = $(BUILD)/embed.inc
+else ifneq ($(PREFIX),)
+LIB_DIR_FLAGS = -DFX_PACKAGES_DIR='"$(FX_HOME)/spinel/packages"' \
+         -DFX_BUILTINS_DIR='"$(FX_HOME)/spinel/builtins"' -DFX_LIB_DIR='"$(FX_HOME)/lib"'
+EMBED_INC =
 else
 LIB_DIR_FLAGS = -DFX_PACKAGES_DIR='"$(SPINEL)/packages"' -DFX_BUILTINS_DIR='"$(SPINEL)/builtins"' \
          -DFX_LIB_DIR='"$(CURDIR)/lib"'
@@ -194,13 +209,15 @@ $(BUILD)/off.flags: $(BUILD)/bop_gen_out.c tools/bop_report.rb
 # gem_dirs.h names the lib directories of the libraries of --irb, which
 # make libs puts in IRB_LIBS_DIR. The header changes only when the
 # directories change. GEM_DIRS_FIRST names directories that come before
-# them (a checkout of Reline).
+# them (a checkout of Reline). A build with PREFIX names the copies that
+# make install puts in FX_HOME/libs.
 IRB_GEMS = irb reline prism rdoc did_you_mean
 IRB_LIBS_DIR ?= $(CURDIR)/deps/libs
 GEM_DIRS_FIRST ?=
 $(BUILD)/gem_dirs.h: tools/gem_dirs.rb FORCE
 	@mkdir -p $(BUILD)
-	@GEM_DIRS_FIRST="$(GEM_DIRS_FIRST)" ruby tools/gem_dirs.rb $(IRB_LIBS_DIR) $(IRB_GEMS) > $@.tmp && { cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@; }
+	@GEM_DIRS_FIRST="$(GEM_DIRS_FIRST)" GEM_DIRS_AS="$(if $(PREFIX),$(FX_HOME)/libs)" \
+	  ruby tools/gem_dirs.rb $(IRB_LIBS_DIR) $(IRB_GEMS) > $@.tmp && { cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@; }
 
 # spinel.rev records the spinel commit that the binary was built from. The
 # oracle compares it with the spinel tree it tests.
@@ -230,6 +247,12 @@ $(BUILD)/embed_mode: FORCE
 	@mkdir -p $(BUILD)
 	@echo '$(EMBED_MODE)' | cmp -s - $@ || echo '$(EMBED_MODE)' > $@
 
+# prefix_mode records the PREFIX of the binary, as int_overflow does the
+# mode.
+$(BUILD)/prefix_mode: FORCE
+	@mkdir -p $(BUILD)
+	@echo '$(PREFIX)' | cmp -s - $@ || echo '$(PREFIX)' > $@
+
 # the Ruby files of the libraries, and of EMBED_EXTRA, as a table of C,
 # for EMBED=1. embed.args makes the table again for a new EMBED_EXTRA.
 EMBED_EXTRA_DIRS = $(foreach pair,$(EMBED_EXTRA),$(word 2,$(subst =, ,$(pair))))
@@ -244,7 +267,8 @@ $(BUILD)/embed.inc: tools/embed_gen.rb $(EMBED_SOURCES) SPINEL_COMMIT $(BUILD)/e
 	ruby tools/embed_gen.rb $(EMBED_DIRS) $(if $(EMBED_EXTRA),--extra $(EMBED_EXTRA)) > $@.tmp && mv $@.tmp $@
 
 $(BUILD)/fluxpinel: src/*.c src/*.h $(BUILD)/bop_gen_out.c $(BUILD)/off.flags $(BUILD)/prelude.inc $(BUILD)/responds.inc \
-                    $(BUILD)/gem_dirs.h $(NATIVE_FLAGS) VERSION $(BUILD)/int_overflow $(BUILD)/embed_mode $(EMBED_INC)
+                    $(BUILD)/gem_dirs.h $(NATIVE_FLAGS) VERSION $(BUILD)/int_overflow $(BUILD)/embed_mode $(EMBED_INC) \
+                    $(BUILD)/prefix_mode
 	$(CC) $(CFLAGS) $$(cat $(BUILD)/off.flags) -o $@ src/main.c $(if $(NATIVE_FLAGS),$$(cat $(NATIVE_FLAGS))) \
 	  $(LIBS)
 	git -C $(SPINEL) rev-parse HEAD > $(BUILD)/spinel.rev
@@ -467,6 +491,39 @@ gems:
 libs:
 	ruby tools/fetch_libs.rb IRB_LIBS $(IRB_LIBS_DIR) $(SPINEL) patches/prism_ffi.patch
 
+# make install PREFIX=dir: a build of its own for PREFIX (INSTALL_BUILD),
+# then the files that the binary reads, under DESTDIR:
+#
+#   PREFIX/bin                           fluxpinel, and the links xpin, ruby, irb
+#   PREFIX/lib/fluxpinel/lib             lib/ of Fluxpinel
+#   PREFIX/lib/fluxpinel/libs            the libraries of --irb (IRB_LIBS_DIR)
+#   PREFIX/lib/fluxpinel/spinel/packages, builtins
+#                                        the Ruby files of spinel; a directory
+#                                        named test stays out
+#
+# The install does not need the checkout after that. make test-install
+# installs into INSTALL_BUILD/prefix and checks the result.
+INSTALL_BUILD = $(BUILD)/install
+INSTALL_TO = $(DESTDIR)$(PREFIX)
+INSTALL_HOME = $(DESTDIR)$(FX_HOME)
+install:
+	@test -n "$(PREFIX)" || { echo "make install: set PREFIX, the directory of the install" >&2; exit 1; }
+	$(MAKE) BUILD=$(INSTALL_BUILD) PREFIX=$(PREFIX) all
+	mkdir -p $(INSTALL_TO)/bin $(INSTALL_HOME)/spinel
+	cp $(INSTALL_BUILD)/fluxpinel $(INSTALL_TO)/bin/fluxpinel
+	for n in xpin ruby irb; do ln -sf fluxpinel $(INSTALL_TO)/bin/$$n; done
+	rm -rf $(INSTALL_HOME)/lib $(INSTALL_HOME)/libs $(INSTALL_HOME)/spinel/packages $(INSTALL_HOME)/spinel/builtins
+	cp -R lib $(INSTALL_HOME)/lib
+	cp -R $(IRB_LIBS_DIR) $(INSTALL_HOME)/libs
+	cd $(SPINEL) && find packages builtins -name '*.rb' -not -path '*/test/*' | tar -cf - -T - | tar -xf - -C $(INSTALL_HOME)/spinel
+	cp LICENSE $(INSTALL_HOME)/LICENSE
+	cp $(SPINEL)/LICENSE $(INSTALL_HOME)/spinel/LICENSE
+
+TEST_PREFIX = $(CURDIR)/$(INSTALL_BUILD)/prefix
+test-install:
+	$(MAKE) install PREFIX=$(TEST_PREFIX) GEM_DIRS_FIRST=
+	ruby test/install.rb $(TEST_PREFIX) $(CURDIR) $(SPINEL)
+
 # Fetches only the pinned commit, and builds spinel in place. A checkout
 # that SPINEL names elsewhere is yours: make deps does not touch it.
 deps:
@@ -524,5 +581,5 @@ check-spinel-master:
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test park-audit host test-host test-embed test-valgrind oracle regress census gem-oracle optcarrot deps gems libs upgrade_spinel \
+.PHONY: all test park-audit host test-host test-embed test-valgrind oracle regress census gem-oracle optcarrot deps gems libs install test-install upgrade_spinel \
         check-spinel-master clean FORCE

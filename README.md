@@ -452,6 +452,23 @@ make test
 make optcarrot
 ```
 
+`make install PREFIX=dir` builds for `dir` and puts the commands and their
+files there. The install does not read the checkout after that.
+
+```sh
+make install PREFIX=$HOME/.local/fluxpinel
+$HOME/.local/fluxpinel/bin/ruby program.rb
+```
+
+- `dir/bin` has `fluxpinel`, `xpin`, `ruby` and `irb`.
+- `dir/lib/fluxpinel` has the Ruby files of Fluxpinel, of spinel and of
+  IRB.
+- The binary holds the path `dir`. Do not move the directory after the
+  install.
+
+`make test-install` installs into `build/install/prefix` and checks the
+result.
+
 To use a spinel checkout of your own, set `SPINEL` on the command line or
 in `config.mk`. Git does not track `config.mk`.
 

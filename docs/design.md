@@ -798,6 +798,32 @@ The binary has four names. The last part of `argv[0]` picks the behavior
 - The table `fx_xpin_cmds` holds the subcommands. A row with no function
   keeps the name of a subcommand that Fluxpinel does not have: it prints
   one line on stderr and exits with status 2.
+
+### 3.3.10 The install
+
+`make install PREFIX=dir` gives a directory that runs with no checkout.
+
+| Path | Contents |
+|---|---|
+| `dir/bin` | `fluxpinel`, and the links `xpin`, `ruby` and `irb` |
+| `dir/lib/fluxpinel/lib` | `lib/` of Fluxpinel |
+| `dir/lib/fluxpinel/libs` | the libraries of IRB (section 4.2) |
+| `dir/lib/fluxpinel/spinel/packages`, `builtins` | the Ruby files of spinel, without the directories named `test` |
+
+- **The paths are in the binary.** A build with `PREFIX` holds the paths
+  under `dir/lib/fluxpinel` in the place of the paths of the checkout
+  (`LIB_DIR_FLAGS`, `GEM_DIRS_AS` of `tools/gem_dirs.rb`). The directory
+  of an install does not move, as with CRuby. rbenv names the directory
+  before the build, so a fixed path is sufficient.
+- **A build of its own.** `make install` builds in `build/install`. One
+  build directory has one `PREFIX` (the file `prefix_mode`), so the
+  build of the checkout stays as it is.
+- **`DESTDIR`.** The files go under `$(DESTDIR)$(PREFIX)`, for a package
+  that installs into a staging directory.
+- **The check.** `make test-install` installs into
+  `build/install/prefix`, and `test/install.rb` runs the four commands
+  there. It loads libraries of Fluxpinel, of spinel and of IRB. No file
+  that a command loads is in the checkout or in the spinel checkout.
 - A host build with `KERNEL_MAIN` reads no name and no subcommand: all
   its arguments go to the entry.
 - `make` makes `build/ruby`, `build/irb` and `build/xpin` as links to

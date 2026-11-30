@@ -87,6 +87,10 @@ jobs:
       - name: make test-embed
         run: make test-embed
 
+      # an install into a directory of its own, which runs with no checkout
+      - name: make test-install
+        run: make test-install
+
       - name: make regress
         run: make regress
 

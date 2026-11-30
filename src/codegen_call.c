@@ -36238,9 +36238,13 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
   }
   /* value-type receivers: their builtin surface is not in any class
      table; answer from CRuby's generated core table (the probe below only
-     reports methods spinel can dispatch, a subset of CRuby's answer) */
-  if (!resolved && recv >= 0 && rt == TY_SYMBOL && core_method_vis("Symbol", qm, 1, NULL) == 1)
-    yes = resolved = 1;
+     reports methods spinel can dispatch, a subset of CRuby's answer), while
+     still respecting a live undef_method on the class's reopening. */
+  if (!resolved && recv >= 0 && rt == TY_SYMBOL && core_method_vis("Symbol", qm, 1, NULL) == 1) {
+    int own = comp_builtin_class_named(c, "Symbol");
+    yes = !(own >= 0 && cplan_undef_at(c, id, own, qm) == 1);
+    resolved = 1;
+  }
   /* the Range value types answer from the same builtin surface a boxed
      range does; the probe below has no reading for them (#3619) */
   if (!resolved && recv >= 0 &&
@@ -36249,16 +36253,21 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
      without next, peek, next_values, peek_values and feed: the site reads
      which one it holds (emit_respond_to's Enumerator arm) */
   if (!resolved && recv >= 0 && rt == TY_ENUMERATOR && is_enum_cursor_name(qm)) return -1;
-  if (!resolved && recv >= 0 && rt == TY_PROC && core_method_vis("Proc", qm, 1, NULL) == 1)
-    yes = resolved = 1;
+  if (!resolved && recv >= 0 && rt == TY_PROC && core_method_vis("Proc", qm, 1, NULL) == 1) {
+    int own = comp_builtin_class_named(c, "Proc");
+    yes = !(own >= 0 && cplan_undef_at(c, id, own, qm) == 1);
+    resolved = 1;
+  }
   /* Time: a fixed builtin surface. Unknown names answer false (CRuby),
      which is what the report needs -- previously an unresolved TY_TIME
      receiver fell through to a true-ish default. */
   if (!resolved && recv >= 0 && rt == TY_TIME) {
     int vis = core_method_vis("Time", qm, 1, NULL);
     if (vis > 1 && !foldable) return -1;
-    yes = vis == 1 || (vis > 1 && include_all) ||
-          (vis == 0 && sp_feature_required("time") && builtin_method_answers("Time", qm, 0, 1));
+    int own = comp_builtin_class_named(c, "Time");
+    yes = !(own >= 0 && cplan_undef_at(c, id, own, qm) == 1) &&
+          (vis == 1 || (vis > 1 && include_all) ||
+           (vis == 0 && sp_feature_required("time") && builtin_method_answers("Time", qm, 0, 1)));
     resolved = 1;
   }
   if (!resolved) {

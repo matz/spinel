@@ -11478,8 +11478,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      method expects across all its call sites (its blk_ret): if that unified type
      is poly, return poly here so the sp_proc_call ABI is consistent. */
   if (ret != TY_POLY && !ret_proc) {
-    int owner = -1;
-    for (int oid = 0; oid < nt->count; oid++) if (nt_ref(nt, oid, "block") == create) { owner = oid; break; }
+    int owner = cg_block_owner(c, create);
     if (owner >= 0 && nt_kind(nt, owner) == NK_CallNode) {
       const char *onm = nt_str(nt, owner, "name");
       int orecv = nt_ref(nt, owner, "receiver");
@@ -11487,8 +11486,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
       if (orecv < 0 && onm) {
         mi = call_target(c, owner, -1, onm, CT_TOP, NULL);
         if (mi < 0) { Scope *osc = comp_scope_of(c, owner); if (osc && osc->class_id >= 0) mi = call_target(c, owner, osc->class_id, onm, 0, NULL); }
-      }
-else if (orecv >= 0 && onm) {
+      } else if (orecv >= 0 && onm) {
         TyKind ort = comp_ntype(c, orecv);
         if (ty_is_object(ort)) mi = call_target(c, owner, ty_object_class(ort), onm, 0, NULL);
       }

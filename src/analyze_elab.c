@@ -1439,7 +1439,7 @@ static int lr_form_answer(Compiler *c, int node, int cls, int sg);
    may be a later one than the last the load phase surely applies
    (elab_history_open); late: lr_late_make's late bit of the history, 1
    no, 2 yes, 3 not asked */
-typedef struct LrHist { int a, b; char *name; LrDef *v; int n, cap, next, nlink; unsigned char open, late; } LrHist;
+typedef struct LrHist { int a, b; unsigned hash; char *name; LrDef *v; int n, cap, next, nlink; unsigned char open, late; } LrHist;
 /* sup: the superclass the first header naming one names, as resolved
    there (has_sup); LR_UNKNOWN_CLASS when it is not a class the record knows */
 typedef struct LrClass { LrOpen *open; int nopen, copen; LrMixin *mix; int nmix, cmix, sup, sup_ref; unsigned char has_sup, unheld, vconst, auto_computed; } LrClass;   /* vconst: a header in a value wrote its constant (lr_nested_header) */   /* unheld: the module is mixed onto a receiver the record holds no class of (an object, `o.extend M`) */
@@ -1497,8 +1497,9 @@ static void lr_hist_heads(LoadRecord *r, int n, int relink) {
   if (!(r->hhead = malloc(sizeof(int) * (size_t)n))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   r->nhbuckets = n;
   for (int k = 0; k < n; k++) r->hhead[k] = -1;
+  unsigned mask = (unsigned)(n - 1);
   for (int i = 0; relink && i < r->nhist; i++) {
-    unsigned h = lr_hash_raw(r->hist[i].a, r->hist[i].b, r->hist[i].name) % (unsigned)n;
+    unsigned h = r->hist[i].hash & mask;
     r->hist[i].next = r->hhead[h];
     r->hhead[h] = i;
   }
@@ -1506,17 +1507,19 @@ static void lr_hist_heads(LoadRecord *r, int n, int relink) {
 
 static LrHist *lr_hist(LoadRecord *r, int a, int b, const char *name, int make) {
   if (!name || !r->hhead) return NULL;
-  unsigned h = lr_hash_raw(a, b, name) % (unsigned)r->nhbuckets;
+  unsigned rh = lr_hash_raw(a, b, name);
+  unsigned h = rh & (unsigned)(r->nhbuckets - 1);
   for (int i = r->hhead[h]; i >= 0; i = r->hist[i].next)
-    if (r->hist[i].a == a && r->hist[i].b == b && sp_streq(r->hist[i].name, name)) return &r->hist[i];
+    if (r->hist[i].hash == rh && r->hist[i].a == a && r->hist[i].b == b && sp_streq(r->hist[i].name, name))
+      return &r->hist[i];
   if (!make) return NULL;
   r->hist = lr_grow(r->hist, &r->chist, r->nhist, sizeof *r->hist);
   LrHist *x = &r->hist[r->nhist];
-  *x = (LrHist){ a, b, strdup(name), NULL, 0, 0, r->hhead[h], -1, 0 };
+  *x = (LrHist){ a, b, rh, strdup(name), NULL, 0, 0, r->hhead[h], -1, 0, 0 };
   if (!x->name) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   r->hhead[h] = r->nhist++;
   r->hgen++;
-  if (r->nhist >= 2 * r->nhbuckets) lr_hist_heads(r, r->nhbuckets * 4, 1);
+  if (r->nhist >= r->nhbuckets) lr_hist_heads(r, r->nhbuckets * 4, 1);
   return x;
 }
 

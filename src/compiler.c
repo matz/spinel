@@ -1865,6 +1865,7 @@ unsigned comp_scope_index_gen(void) { return sm_gen; }
 /* Scopes from `from` on into the chains, ascending so the highest scope
    index ends at the head: a redefined method is its LAST def, for a class
    and at the top level alike */
+static int tm_count[2];
 static void sm_add(Compiler *c, int from, int ns) {
   unsigned mask = (unsigned)(sm_buckets - 1);
   for (int s = from; s < ns; s++) {
@@ -1877,6 +1878,8 @@ static void sm_add(Compiler *c, int from, int ns) {
     else {
       unsigned b = sm_hash(-1, c->scopes[s].name, 0) & mask;
       tm_next[s] = tm_head[b]; tm_head[b] = s;
+      if (c->scopes[s].class_id < 0 && (!c->scopes[s].entry || c->scopes[s].entry == ENTRY_NAMED))
+        tm_count[c->scopes[s].is_cmethod ? 1 : 0]++;
     }
   }
   sm_nscopes = ns;
@@ -1901,6 +1904,7 @@ static void sm_build(Compiler *c) {
     return;
   }
   free(sm_next); free(sm_head); free(tm_next); free(tm_head);
+  tm_count[0] = tm_count[1] = 0;
   int nb = 16;
   while (nb < ns * 2) nb <<= 1;
   sm_buckets = nb;
@@ -6022,7 +6026,7 @@ static int sm_top_last(Compiler *c, const char *name, int side) {
     return sm_scan(c, -1, name, 3 + side);
   }
   if (sm_nscopes != c->nscopes) sm_build(c);
-  if (!sm_buckets) return -1;
+  if (!sm_buckets || !tm_count[side ? 1 : 0]) return -1;
   unsigned b = sm_hash(-1, name, 0) & (unsigned)(sm_buckets - 1);
   for (int s = tm_head[b]; s >= 0; s = tm_next[s])
     if (sm_toplevel(c, s) && !c->scopes[s].is_cmethod == !side && c->scopes[s].name &&
@@ -6033,6 +6037,18 @@ static int sm_top_last(Compiler *c, const char *name, int side) {
    is not known to run on main reaches Object's (call_target asks main's
    first for one that does). */
 static int comp_method_index_direct(Compiler *c, const char *name) {
+  if (sm_frozen && name) {
+    if (sm_nscopes != c->nscopes) sm_build(c);
+    if (!sm_buckets || (!tm_count[0] && !tm_count[1])) return -1;
+    unsigned b = sm_hash(-1, name, 0) & (unsigned)(sm_buckets - 1);
+    int fb = -1;
+    for (int s = tm_head[b]; s >= 0; s = tm_next[s]) {
+      if (!sm_toplevel(c, s) || !c->scopes[s].name || !sp_streq(c->scopes[s].name, name)) continue;
+      if (!c->scopes[s].is_cmethod) return s;
+      if (fb < 0) fb = s;
+    }
+    return fb;
+  }
   int s = sm_top_last(c, name, 0);
   return s >= 0 ? s : sm_top_last(c, name, 1);
 }

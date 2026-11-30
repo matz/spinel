@@ -1904,6 +1904,11 @@ typedef struct {
      + 2 (1: none; 0: not asked yet) */
   int *missing_order;
   int missing_order_n;
+  /* cplan_bare_arm's answers, per site and self, once the scopes are settled */
+  struct BareMemo *bare_memo;
+  unsigned bare_memo_cap, bare_memo_n;
+  /* the whole program's super/alias names self_scope_runs_only_inherited reads, gathered once */
+  struct SelfOnlyFacts *self_only;
   /* per node, 1 once warn_unrouted_call has warned of it */
   unsigned char *unrouted_warned;
   int unrouted_warned_n;
@@ -2383,6 +2388,9 @@ TyKind dispatch_ret_over(Compiler *c, int cid, const char *name, int cmeth, int 
    told apart. */
 int    comp_ffi_const_at(Compiler *c, int node, int *out);
 int    comp_included_method_index(Compiler *c, const char *name, int call_id);
+/* The method of name that a module the top level includes holds (Object's include, not main's extend): one
+   every object's chain reaches after Object's own methods; -1 where none does */
+int    comp_object_include_method(Compiler *c, const char *name);
 int    class_is_blank_slate(Compiler *c, int ci);   /* explicit `< BasicObject` descent */
 int    comp_toplevel_mod_defines(Compiler *c, int id, const char *name, int extend);
 

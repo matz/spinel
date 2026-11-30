@@ -1,0 +1,11 @@
+[:tz, 0]
+[:oz, B]
+[:kz, B]
+[:bz, 1]
+[:tz, 2]
+[:tz, 0]
+"private method 'tz' called for class A"
+[:oz, A]
+[:oz, A]
+[:kz, A]
+"private method 'kz' called for class A"

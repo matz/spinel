@@ -8573,6 +8573,10 @@ static int dsend_every_object_name(Compiler *c, int oc, const char *nm) {
   int tm = comp_name_responder(c, -1, nm, 0);
   return (oc >= 0 && comp_name_responder(c, oc, nm, 0) >= 0) || (tm >= 0 && !c->scopes[tm].is_cmethod);
 }
+/* ...by a top-level def that may read self, where Object's chain has none of the name */
+static int dsend_top_def_reads_self(Compiler *c, int oc, const char *nm) {
+  return !(oc >= 0 && comp_name_responder(c, oc, nm, 0) >= 0) && cplan_top_name_reads_self(c, nm);
+}
 static void dsend_add_every_object_names(Compiler *c, int cls, char **in, int nin,
                                          char ***names, int *n, int *cap, ANameHash *seen) {
   if (cls >= 0 && class_is_blank_slate(c, cls)) return;
@@ -8852,9 +8856,30 @@ static int dsend_class_recv(Compiler *c, int send, int recv) {
   return -1;
 }
 
+/* Might a computed name hold a Kernel function's name that no arm takes: a Symbol or String literal in the
+   expression it comes from (`w = [:puts].first`) that a Kernel row answers and none of the arms is? The dispatch's
+   default would raise for it where CRuby runs the function. */
+static int dsend_kernel_unarmed(Compiler *c, int node, char **arms, int narms, int argc, int blk) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = node >= 0 ? nt_kind(nt, node) : NK_NONE;
+  const char *s = k == NK_SymbolNode ? nt_str(nt, node, "value") : k == NK_StringNode ? nt_str(nt, node, "content") : NULL;
+  if (s && (bop_kernel_answers(s, argc, blk) || kernel_private_method(s) || is_kernel_module_function(s))) {
+    int armed = 0;
+    for (int j = 0; j < narms && !armed; j++) armed = sp_streq(arms[j], s);
+    if (!armed) return 1;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, node); node >= 0 && nt_child_next(nt, &it, &ch);)
+    if (dsend_kernel_unarmed(c, ch, arms, narms, argc, blk)) return 1;
+  return 0;
+}
+
 /* The class methods `cls` answers: its own and inherited `def self.m`s.
    `self` in a class method may be a subclass, so every descendant's count
-   too (a base's `send("#{x}_hook")` reaching a hook only a subclass has). */
+   too (a base's `send("#{x}_hook")` reaching a hook only a subclass has).
+   Then what the class reaches as an object through Object, which every
+   class does (a blank slate's class too): a top-level def, a reopened
+   Object's or Kernel's method (dsend_add_every_object_names). */
 static int dsend_class_names(Compiler *c, int cls, char ***out) {
   char **names = NULL; int n = 0, cap = 0;
   ANameHash seen; memset(&seen, 0, sizeof seen);
@@ -8866,7 +8891,18 @@ static int dsend_class_names(Compiler *c, int cls, char ***out) {
       if (call_target(c, -1, d, sc->name, CT_CMETHOD | CT_SHARED, NULL) >= 0) dsend_add_name(&names, &n, &cap, &seen, sc->name);   /* (a survey of the class side's names: no call's point) */
     }
   }
+  int nin = 0, owned, n0 = n;
+  char **in = dsn_inames(c, &nin, &owned);
+  dsend_add_every_object_names(c, -1, in, nin, &names, &n, &cap, &seen);
+  if (owned) dsn_inames_free(in, nin);
   anh_free(&seen);
+  /* (not a method the compiler made for itself, the enumerator's `__enumw_map` or a builtin's per-site copy, which
+     no Ruby name reaches) */
+  int w = n0;
+  for (int k = n0; k < n; k++)
+    if (name_is_synth_method(c, names[k]) || comp_name_is_shadow_copy(c, names[k], SHADOW_PREP)) free(names[k]);
+    else names[w++] = names[k];
+  n = w;
   *out = names;
   return n;
 }
@@ -9473,8 +9509,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       if (s0 == NK_SymbolNode || s0 == NK_StringNode) continue;
       int sn = nt_new_node(nt, "SelfNode");
       if (sn < 0) continue;
-      comp_grow_node_arrays(c);
-      c->nscope[sn] = c->nscope[id];
+      comp_stamp_nodes_from(c, sn, id);
       nt_set_self_receiver(nt, id, sn);
       recv = sn;
       changed = 1;
@@ -9522,8 +9557,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
         se = nt_new_node(nt, "LocalVariableReadNode");
         if (se < 0) continue;
         nt_node_set_str(nt, se, "name", "__anon_rest");
-        comp_grow_node_arrays(c);
-        c->nscope[se] = c->nscope[id];
+        comp_stamp_nodes_from(c, se, id);
         args = nt_ref(nt, id, "arguments"); argv = nt_arr(nt, args, "arguments", &argc);   /* realloc-safe */
       }
       NodeKind sk = se >= 0 ? nt_kind(nt, se) : NK_NONE;
@@ -9772,10 +9806,14 @@ static int desugar_dynamic_send_inner(Compiler *c) {
          from the base's arms (they resolve there). Anything else stays
          refused rather than raising NoMethodError for a method that
          exists. */
+      /* (a name the class reaches through Object answers on it, as on any object: dsend_class_names lists it; a
+         top-level def that reads self, whose lowering takes main's, refuses: cplan_top_name_reads_self) */
       if (class_recv >= 0) {
-        int whole = !shaped;
+        int whole = !shaped, oc = comp_builtin_class_named(c, "Object");
         for (int k = 0; k < nown && (shaped || whole); k++)
-          if (call_target(c, id, class_recv, own[k], CT_CMETHOD, NULL) < 0) shaped = whole = 0;
+          if (call_target(c, id, class_recv, own[k], CT_CMETHOD, NULL) < 0 &&
+              (!dsend_every_object_name(c, oc, own[k]) || dsend_top_def_reads_self(c, oc, own[k])))
+            shaped = whole = 0;
         /* A name nothing fixes (`self.class.send(enum_name)`) may name
            Class's own methods too (`name`, `new`): they are arms beside the
            class methods, so the send raises only where CRuby's does. */
@@ -9788,6 +9826,12 @@ static int desugar_dynamic_send_inner(Compiler *c) {
           anh_free(&seen);
         }
         else if (!shaped) { for (int j = 0; j < nown; j++) free(own[j]); nown = 0; }
+        /* (a name that may be a Kernel function no arm takes refuses: dsend_kernel_unarmed) */
+        if (nown > 0 && dsend_kernel_unarmed(c, dsend_name_source(c, dsend_name_local(c, argv[0])), own, nown, nrest,
+                                             nt_ref(nt, id, "block") >= 0)) {
+          for (int j = 0; j < nown; j++) free(own[j]);
+          nown = 0;
+        }
       }
       /* A boxed receiver's builtin names come after the program's: past
          their cap they go, and the send dispatches over what it did before
@@ -10013,9 +10057,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     free(arms);
     for (int k = 0; k < nown; k++) free(own[k]);
     free(own);
-    comp_grow_node_arrays(c);
-    int encl = c->nscope[id];
-    for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+    comp_stamp_nodes_from(c, base, id);
     expand_static_splat_args(c, base, nt->count);
     /* A send no candidate can serve (a computed name whose only methods of
        that shape take other counts: activerecord's
@@ -10088,8 +10130,7 @@ static int desugar_dynamic_method_inner(Compiler *c) {
       if (!ss || ss->class_id < 0) continue;
       int sn = nt_new_node(nt, "SelfNode");
       if (sn < 0) continue;
-      comp_grow_node_arrays(c);
-      c->nscope[sn] = c->nscope[id];
+      comp_stamp_nodes_from(c, sn, id);
       nt_set_self_receiver(nt, id, sn);
       recv = sn;
       changed = 1;
@@ -10126,7 +10167,7 @@ static int desugar_dynamic_method_inner(Compiler *c) {
     }
     nt_node_set_arr(nt, id, "dyn_send_arms", arms, nown);
     free(arms); free(own);
-    comp_stamp_scope_from(c, base, id);
+    comp_stamp_nodes_from(c, base, id);
     changed = 1;
   }
   return changed;
@@ -12453,7 +12494,6 @@ static int splat_feeds_user_method(Compiler *c, int sp) {
 static int cdef_local(NodeTable *nt, const char *ty, const char *nm);
 static int cdef_stmts(NodeTable *nt, int st);
 static int module_answers_own_defs(const NodeTable *nt, int mod);
-static int mm_user(Compiler *c, int id, int k);
 /* `t.<name>(:to_a[, true])`: the gate's ask of respond_to? or respond_to_missing? */
 static int splat_ask_call(Compiler *c, const char *tn, const char *name, int nargs) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -30152,7 +30192,7 @@ int builtin_object_method_known(const char *m);
 /* Does every object answer nm without method_missing: a top-level def
    (Object's, answered ahead of method_missing), Object's or Kernel's
    method? The part of mm_answers that asks nothing of the class. */
-static int mm_object_answers(Compiler *c, int id, const char *nm) {
+int mm_object_answers(Compiler *c, int id, const char *nm) {
   if (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) return 1;
   for (int i = 0; object_methods[i]; i++) if (sp_streq(nm, object_methods[i])) return 1;
   return object_instance_method_name(nm) || builtin_object_method_known(nm) || is_kernel_module_function(nm);
@@ -30179,7 +30219,7 @@ static int mm_defines(Compiler *c, int id, int k, const char *nm) {
 }
 /* Does class k answer nm without method_missing: a method or an accessor of
    its chain, or a method every object has? */
-static int mm_answers(Compiler *c, int id, int k, const char *nm) {
+int mm_answers(Compiler *c, int id, int k, const char *nm) {
   MethodLookup ml = { .def_class = -1 };
   /* (a call on self or a send reaches a private method or a protected one, and a public_send only a public one) */
   int r = nt_ref(c->nt, id, "receiver"), pub = nt_str(c->nt, id, "vis_enforce") != NULL;
@@ -30194,8 +30234,7 @@ static int mm_answers(Compiler *c, int id, int k, const char *nm) {
       vis == SP_VIS_PUBLIC) return 1;
   /* (a method of the builtin above its chain, String#length of a String subclass, initialize included,
      unless an undef_method of the name stands on the chain: then method_missing takes it) */
-  int bp = k >= 0 ? mm_builtin_above(c, k) : -116;
-  if (bp != -116 && bp < 0 && (sp_streq(nm, "initialize") || (builtin_id_has_instance_method(bp, nm) && !cplan_undefined(c, k, 0, nm)))) {
+  if (mm_builtin_above_answers(c, id, k, nm)) {
     /* (a builtin the class makes private or protected answers no public_send or call on another receiver: method_missing does) */
     if ((!pub && (r < 0 || nt_kind(c->nt, r) == NK_SelfNode)) || cplan_method_vis(c, id, k, nm, 0, NULL) == SP_VIS_PUBLIC) return 1;
   }
@@ -30203,6 +30242,11 @@ static int mm_answers(Compiler *c, int id, int k, const char *nm) {
      another receiver: method_missing does) */
   if (vis != SP_VIS_PUBLIC) return 0;
   return mm_object_answers(c, id, nm);
+}
+int mm_builtin_above_answers(Compiler *c, int id, int k, const char *nm) {
+  (void)id;
+  int bp = k >= 0 ? mm_builtin_above(c, k) : -116;
+  return bp != -116 && bp < 0 && (is_initialize_name(nm) || (builtin_id_has_instance_method(bp, nm) && !cplan_undefined(c, k, 0, nm)));
 }
 /* `::A::B` for the qualified class name `A::B` */
 static int mm_path_node(NodeTable *nt, int like, const char *qn) {
@@ -30662,7 +30706,7 @@ int mm_made_after_a_call(Compiler *c, const char *name, int own, int cls) {
   return 0;
 }
 /* the program's method_missing class k answers with, or -1 (mm_chain) */
-static int mm_user(Compiler *c, int id, int k) {
+int mm_user(Compiler *c, int id, int k) {
   int mi = call_target(c, id, k, "method_missing", 0, NULL);
   if (mi < 0 || mi >= c->nscopes) return -1;
   return mm_chain(c, mi) ? mi : -1;

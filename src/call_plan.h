@@ -204,6 +204,10 @@ int cplan_object_method_named(Compiler *c, const char *name);
 /* does call id run with main as self (receiverless or on self, at a file's
    top level or in a method of main's own)? */
 int cplan_runs_on_main(Compiler *c, int id);
+/* The nearest call around node id whose literal block may run with another
+   self than the code around it (an instance_eval, a define_method, a block a
+   method of the program's may hand on), or -1 */
+int cplan_block_self_call(Compiler *c, int id);
 /* The step of main's chain (EMC_*, elab_main_chain_at) a self-call of name at call id meets, at its point or over the
    window it may run in; EMC_NONE for none of the program's, EMC_STOP where an undef stops the lookup (no method answers,
    nor the core's); -1 where the record cannot say or the answer moves with
@@ -1702,6 +1706,10 @@ const LocalVar *cplan_top_def_cell(Compiler *c, int call, const char *name);
    then its visibility), a reopened builtin below the roots has one, none
    does, or the record cannot order a top-level def and Object's. */
 int cplan_root_method(Compiler *c, int call, const char *cls, const char *name, int *vis);
+/* May any version of the top-level defs named `name`, or the def an alias of that name stands for, read self? Asked
+   before the lookup, so a def that stays private to a receiver costs nothing more. A top-level def's lowering takes
+   main's self, so a call that runs it with another self holds or refuses where it does. */
+int cplan_top_name_reads_self(Compiler *c, const char *name);
 /* nil's method for the call when it is closed to it (private, or
    protected to this caller): cplan_root_method's from NilClass; -1
    otherwise, or where a method_missing answers */
@@ -1873,6 +1881,57 @@ CplanMissing cplan_dispatch_miss(Compiler *c, int id, int cid);
    the call's name in place of the raise: the row answers self of any class
    without a method of the name (Kernel#respond_to_missing?'s false)? */
 int cplan_dispatch_row(Compiler *c, int id);
+/* What a bare call answers for one self, in CRuby's lookup order: the
+   one owner of that fact. A bare call is receiverless, on `self.`, or a
+   send / public_send the desugar retargeted onto self. A self is an
+   instance of program class k (k >= 0), the class k itself
+   (bare_self_of_class), or main (BARE_SELF_MAIN). The call form is read
+   once: a bare call, `self.` and a send reach a private method, a
+   public_send a public one alone.
+     BA_CLASS  a method or accessor of self's chain (mi, -1 for an accessor)
+     BA_TOP    a top-level def, Object's private method (mi)
+     BA_ROW    a builtin of every object or of self's class: a Kernel row,
+               Object's or Module's method
+     BA_BUILTIN a method of the builtin class above self's chain (String#length
+               for a String subclass's instance)
+     BA_MM     self's method_missing, which the desugar's split renders (mi)
+     BA_RAISE  CRuby's NameError (vcall) or NoMethodError, or for a
+               method the form cannot reach the private (priv 1) or
+               protected (priv 2) one
+     BA_HELD   a def of the name or of method_missing the record does not
+               place before the call can first run (cplan_bare_settled): the
+               answer may change while the program runs, which one site's
+               lowering cannot follow, so the emitters keep their own answer
+   Tree-only: call_target, the tables, the rows and the record. Pure. */
+typedef enum { BA_CLASS, BA_TOP, BA_ROW, BA_BUILTIN, BA_MM, BA_RAISE, BA_HELD } BareKind;
+typedef struct { BareKind kind; int mi; unsigned char vcall, priv; } BareArm;
+enum { BARE_SELF_ANY = -1, BARE_SELF_MAIN = -2, BARE_SELF_CLASS0 = -16 };
+/* the self that is program class k itself, and its class */
+int bare_self_of_class(int k);
+int bare_self_class_side(int self);
+BareArm cplan_bare_arm(Compiler *c, int id, int self);
+/* The selves the tree lets bare call id run on: a class's instance
+   method's, the class and its descendants' instances; a module's, its
+   includers' (each class whose chain includes it) and their descendants';
+   a class method's, the class and its descendants themselves; main's at
+   the top level. -1 where the tree cannot list them (an instance_eval
+   block, a top-level def, a block whose self the record cannot place, more
+   than cap). Readers narrow the set (a copy emitted per includer, a typed
+   receiver), never widen it. */
+int cplan_bare_selves(Compiler *c, int id, int *out, int cap);
+/* Do module k's instance methods run only on instances of program classes:
+   no object extends it (or a module that includes it), and Object does not
+   include it? */
+int cplan_module_runs_on_instances(Compiler *c, int k);
+/* Is id such a bare call: receiverless, on literal self, or retargeted
+   onto self by the send desugar? */
+int cplan_bare_site(Compiler *c, int id);
+/* Is every program def of call id's name, and of method_missing, that
+   self's chain may hold (any self's for BARE_SELF_ANY, every def for a
+   class or main) made before the call can first run (elab_def_before_call),
+   none of them one a call may run ahead of (elab_method_late)? 0 where the
+   record places one later or cannot say. */
+int cplan_bare_settled(Compiler *c, int id, int self);
 /* Does the subtree at id hold a call cplan_missing answers, in a block or
    an operand alike? */
 int cplan_subtree_missing(Compiler *c, int id);

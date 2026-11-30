@@ -6052,6 +6052,17 @@ static int comp_included_method_index_1(Compiler *c, const char *name, int call_
   return -1;
 }
 
+/* See compiler.h. */
+int comp_object_include_method(Compiler *c, const char *name) {
+  if (!name) return -1;
+  for (int k = c->ntoplevel_includes - 1; k >= 0; k--) {
+    if (c->toplevel_extends[k]) continue;
+    int mi = toplevel_mod_method(c, k, name, 0);
+    if (mi >= 0) return mi;
+  }
+  return -1;
+}
+
 /* Does a module main extends hold `name`, for a bare call in top-level code
    (main's singleton class, asked ahead of Object's chain)? */
 int comp_main_extend_defines(Compiler *c, int call_id, const char *name) {

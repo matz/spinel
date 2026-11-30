@@ -7132,7 +7132,7 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
    once: the names a method calling super has (twice when two do), the names
    an alias, alias_method, remove_method or instance_method gives, and
    whether one of those names a method at run time. Sorted for bsearch. */
-typedef struct {
+typedef struct SelfOnlyFacts {
   const NodeTable *nt; int nscopes;
   const char **sup; int nsup;     /* a name per super-calling method */
   const char **named; int nnamed;
@@ -7157,22 +7157,23 @@ static void sof_push(const char ***v, int *n, int *cap, const char *nm) {
   (*v)[(*n)++] = nm;
 }
 static const SelfOnlyFacts *self_only_facts(Compiler *c) {
-  static SelfOnlyFacts f;
+  if (!c->self_only) c->self_only = sp_xcalloc(1, sizeof *c->self_only);
+  SelfOnlyFacts *fp = c->self_only;
   const NodeTable *nt = c->nt;
-  if (f.nt == nt && f.nscopes == c->nscopes) return &f;
-  free(f.sup); free(f.named);
-  memset(&f, 0, sizeof f);
-  f.nt = nt; f.nscopes = c->nscopes;
+  if (fp->nt == nt && fp->nscopes == c->nscopes) return fp;
+  free(fp->sup); free(fp->named);
+  memset(fp, 0, sizeof *fp);
+  fp->nt = nt; fp->nscopes = c->nscopes;
   int csup = 0, cnamed = 0;
   for (int s = 0; s < c->nscopes; s++)
-    if (c->scopes[s].name && scope_calls_super(c, s)) sof_push(&f.sup, &f.nsup, &csup, c->scopes[s].name);
+    if (c->scopes[s].name && scope_calls_super(c, s)) sof_push(&fp->sup, &fp->nsup, &csup, c->scopes[s].name);
   int n = 0;
   const int *ids = nt_nodes_of_kind(nt, NK_AliasMethodNode, &n);
   for (int i = 0; i < n; i++) {
     int on = nt_ref(nt, ids[i], "old_name");
     const char *an = on >= 0 ? nt_str(nt, on, "value") : NULL;
-    if (an) sof_push(&f.named, &f.nnamed, &cnamed, an);
-    else f.dynamic = 1;
+    if (an) sof_push(&fp->named, &fp->nnamed, &cnamed, an);
+    else fp->dynamic = 1;
   }
   static const char *const W[] = { "alias_method", "remove_method", "instance_method",
     "public_instance_method", NULL };
@@ -7187,13 +7188,13 @@ static const SelfOnlyFacts *self_only_facts(Compiler *c) {
       NodeKind ak = nt_kind(nt, av[j]);
       const char *v = ak == NK_SymbolNode ? nt_str(nt, av[j], "value")
                     : ak == NK_StringNode ? nt_str(nt, av[j], "content") : NULL;
-      if (v) sof_push(&f.named, &f.nnamed, &cnamed, v);
-      else f.dynamic = 1;
+      if (v) sof_push(&fp->named, &fp->nnamed, &cnamed, v);
+      else fp->dynamic = 1;
     }
   }
-  if (f.nsup) qsort(f.sup, (size_t)f.nsup, sizeof *f.sup, sof_cmp);
-  if (f.nnamed) qsort(f.named, (size_t)f.nnamed, sizeof *f.named, sof_cmp);
-  return &f;
+  if (fp->nsup) qsort(fp->sup, (size_t)fp->nsup, sizeof *fp->sup, sof_cmp);
+  if (fp->nnamed) qsort(fp->named, (size_t)fp->nnamed, sizeof *fp->named, sof_cmp);
+  return fp;
 }
 
 int self_scope_runs_only_inherited(Compiler *c, int e) {

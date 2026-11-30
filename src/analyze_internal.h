@@ -167,6 +167,16 @@ int builtin_object_method_known(const char *m);
 int core_method_name(const char *n);   /* analyze_desugar.c: a core class's public method */
 int object_public_method_name(const char *n); /* analyze_desugar.c: one of Object's public instance methods */
 int object_instance_method_name(const char *n);        /* analyze_desugar.c: one of Object's instance methods, public or private */
+/* analyze_desugar.c, the method_missing facts the bare-call owner
+   (cplan_bare_arm) reads: does class k answer nm at call id without
+   method_missing, for the call's form? */
+int mm_answers(Compiler *c, int id, int k, const char *nm);
+/* ...the part of it every object has: a top-level def, Object's or Kernel's method */
+int mm_object_answers(Compiler *c, int id, const char *nm);
+/* ...the part of it a builtin class above k's chain answers (String#length for a String subclass) */
+int mm_builtin_above_answers(Compiler *c, int id, int k, const char *nm);
+/* the program's method_missing class k falls to that the split can call, or -1 */
+int mm_user(Compiler *c, int id, int k);
 int class_inherits_builtin_exception(Compiler *c, int ci);
 /* 1 if super node n, in instance method mi `inspect` / `to_s` of a plain
    class, reaches Kernel's, which builds a new String each call. */

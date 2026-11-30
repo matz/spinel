@@ -6023,6 +6023,16 @@ const unsigned char *ie_rebound_marks(Compiler *c) {
   return c->ie_map.rb;
 }
 
+static int ie_program_has_eval(Compiler *c) {
+  static const char *const fam[] = { "instance_eval", "instance_exec" };
+  for (int f = 0; f < 2; f++)
+    if (an_calls_named_first(c, fam[f]) >= 0) return 1;
+  for (int k = 0; k < c->nclasses; k++)
+    for (int a = 0; a < c->classes[k].naliases; a++)
+      if (is_instance_eval_family(c->classes[k].alias_old[a])) return 1;
+  return 0;
+}
+
 /* (Re)build the instance_eval/exec node→class map from current receiver types. */
 void build_ie_map(Compiler *c) {
   const NodeTable *nt = c->nt;
@@ -6032,6 +6042,18 @@ void build_ie_map(Compiler *c) {
      structure's, then each resolved call's that hands a block to a receiver
      other than self (rb) */
   ie_rebound_marks(c);
+  if (!ie_program_has_eval(c)) {
+    int had = 0;
+    for (int i = 0; i < c->ie_map.cap; i++) {
+      if (c->ie_map.cls[i] != -1) { c->ie_map.cls[i] = -1; comp_touch_node(c, i); had = 1; }
+      if (c->ie_map.nonobj[i]) { c->ie_map.nonobj[i] = 0; comp_touch_node(c, i); had = 1; }
+      if (c->ie_map.pending[i]) { c->ie_map.pending[i] = 0; comp_touch_node(c, i); had = 1; }
+      c->ie_map.own[i] = -1;
+      if (c->ie_map.rb[i]) { c->ie_map.rb[i] = 0; had = 1; }
+    }
+    if (had) c->ie_map.rb_ver++;
+    return;
+  }
   /* (the parameters of each block, by its body) */
   for (int i = 0; i < c->ie_map.cap; i++) c->ie_map.prm[i] = -1;
   NT_FOREACH_KIND(nt, NK_BlockNode, bl) { int bd = nt_ref(nt, bl, "body"); if (bd >= 0 && bd < c->ie_map.cap) c->ie_map.prm[bd] = nt_ref(nt, bl, "parameters"); }
@@ -6058,15 +6080,25 @@ void build_ie_map(Compiler *c) {
   ie_param_n = 0;
   int dfr_n = 0;
   int *dfr = sp_xmalloc(sizeof(int) * 3 * (size_t)nt->count);
-  for (int pass = 0; pass < 2; pass++)
-  for (int id = 0; id < nt->count; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (k != NK_CallNode) continue;
-    const char *nm = nt_str(nt, id, "name");
-    if (!nm) continue;
-    int recv = nt_ref(nt, id, "receiver");
+  int *cands = NULL, ncands = 0, ccands = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int blk = nt_ref(nt, id, "block");
-    if (blk < 0 || (!pass && nt_kind(nt, blk) != NK_BlockArgumentNode)) continue;
+    if (blk < 0) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || (!is_instance_eval_family(nm) && !ie_name_may_forward(c, nm))) continue;
+    if (ncands == ccands) {
+      ccands = ccands ? ccands * 2 : 32;
+      cands = sp_xrealloc(cands, sizeof(int) * (size_t)ccands);
+    }
+    cands[ncands++] = id;
+  }
+  for (int pass = 0; pass < 2; pass++)
+  for (int ci_cand = 0; ci_cand < ncands; ci_cand++) {
+    int id = cands[ci_cand];
+    const char *nm = nt_str(nt, id, "name");
+    int blk = nt_ref(nt, id, "block");
+    if (!pass && nt_kind(nt, blk) != NK_BlockArgumentNode) continue;
+    int recv = nt_ref(nt, id, "receiver");
     int cls, rb = recv >= 0 && nt_kind(nt, recv) != NK_SelfNode;
     if (recv < 0) {
       /* receiverless instance_eval/exec inside an instance method: self. */
@@ -6161,6 +6193,7 @@ void build_ie_map(Compiler *c) {
       }
     }
   }
+  free(cands);
   free(dfr);
   for (int i = 0; i < pend_n; i++) if (pend[i] != -1) mark_ie_own(c, i, pend[i]);
   for (int i = 0; i < ie_param_n; i++) mark_ie_own(c, ie_param_marks[i][0], ie_param_marks[i][1]);
@@ -12877,6 +12910,13 @@ static int desugar_str_range_methods(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
+  /* TY_STR_RANGE is only produced by RangeNode inference: skip the full CallNode
+     scan when no RangeNode currently infers as a String range. */
+  int has_str_range = 0;
+  NT_FOREACH_KIND(nt, NK_RangeNode, rid) {
+    if (infer_type(c, rid) == TY_STR_RANGE) { has_str_range = 1; break; }
+  }
+  if (!has_str_range) return 0;
   static const char *const range_native[] = {
     "begin", "end", "min", "max", "include?", "member?", "cover?", "===",
     "exclude_end?", "==", "!=", "eql?", "inspect", "to_s", "class",
@@ -12895,9 +12935,8 @@ static int desugar_str_range_methods(Compiler *c) {
     /* step / % walk the members by stride: their own arm answers, the block
        form's too when the stride is an Integer (see below, #3671). */
     "step", "%", NULL };
-  for (int id = 0; id < n0; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (k != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= n0) break;
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     if (!nm || recv < 0) continue;
@@ -15745,17 +15784,40 @@ int desugar_enum_method_recv(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
+  /* Methods that can answer on an Enumerator receiver (defined on top-level
+     Object, reopened builtins, or modules): skip infer_type(c, r0) for all
+     other call names when checking whether the program overrides the method
+     on Enumerator. */
+  ANameHash enum_user_names = {0};
+  for (int s = 0; s < c->nscopes; s++) {
+    Scope *sc = &c->scopes[s];
+    if (!sc->name || sc->is_cmethod) continue;
+    if (sc->class_id < 0 ||
+        (sc->class_id < c->nclasses &&
+         (is_builtin_reopen_name(c->classes[sc->class_id].name) ||
+          comp_class_is_module(c, &c->classes[sc->class_id]))))
+      if (!anh_has(&enum_user_names, sc->name)) anh_add(&enum_user_names, sc->name);
+  }
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *cl = &c->classes[k];
+    if (!is_builtin_reopen_name(cl->name) && !comp_class_is_module(c, cl)) continue;
+    for (int a = 0; a < cl->naliases; a++)
+      if (cl->alias_new[a] && !anh_has(&enum_user_names, cl->alias_new[a]))
+        anh_add(&enum_user_names, cl->alias_new[a]);
+  }
   MtabMark mt_pass = mtab_mark(c);
-  for (int id = 0; id < n0; id++) {
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= n0) break;
     mtab_pop(c, mt_pass);
-    if (nt_kind(nt, id) != NK_CallNode) continue;
     mtab_push_in(c, id);   /* (what the call's name asks of the tables is the call's) */
     const char *nm = nt_str(nt, id, "name");
     /* a method the program defines on Enumerator answers the call itself:
        the hops below would hand it to the element array's builtin */
-    { int r0 = nt_ref(nt, id, "receiver");
-      if (nm && r0 >= 0 && infer_type(c, r0) == TY_ENUMERATOR &&
-          cplan_user_fresh(c, id).mi >= 0) continue; }
+    if (nm && anh_has(&enum_user_names, nm)) {
+      int r0 = nt_ref(nt, id, "receiver");
+      if (r0 >= 0 && infer_type(c, r0) == TY_ENUMERATOR &&
+          cplan_user_fresh(c, id).mi >= 0) continue;
+    }
     if (desugar_enum_named_call(c, id, nt, nm, &changed)) continue;
     if (!nm || !is_array_enum_method(nm)) continue;
     /* the name the call was written with, where the pre-pass renamed it
@@ -16065,6 +16127,7 @@ int desugar_enum_method_recv(Compiler *c) {
     if (an_interpose_recv_call(c, id, matn, -1) >= 0) changed = 1;
   }
   mtab_pop(c, mt_pass);
+  anh_free(&enum_user_names);
   return changed;
 }
 
@@ -19768,19 +19831,22 @@ static LocalVar **oa_written_locals(Compiler *c, int *nout) {
   const NodeTable *nt = c->nt;
   int n = 0, cap = 0;
   LocalVar **out = NULL;
-  for (int id = 0; id < nt->count; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (!nt_is_lvar_write_kind(k)) continue;
-    const char *nm = nt_str(nt, id, "name");
-    LocalVar *lv = nm ? scope_local(&c->scopes[c->nscope[id]], nm) : NULL;
-    if (!lv) continue;
-    if (n == cap) {
-      cap = cap ? cap * 2 : 64;
-      out = (LocalVar **)realloc(out, sizeof *out * (size_t)cap);
-      if (!out) { fprintf(stderr, "oom\n"); exit(1); }
+  const NodeKind wk[5] = {
+    NK_LocalVariableWriteNode, NK_LocalVariableTargetNode,
+    NK_LocalVariableOperatorWriteNode, NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode
+  };
+  for (int ki = 0; ki < 5; ki++)
+    NT_FOREACH_KIND(nt, wk[ki], id) {
+      const char *nm = nt_str(nt, id, "name");
+      LocalVar *lv = nm ? scope_local(&c->scopes[c->nscope[id]], nm) : NULL;
+      if (!lv) continue;
+      if (n == cap) {
+        cap = cap ? cap * 2 : 64;
+        out = (LocalVar **)realloc(out, sizeof *out * (size_t)cap);
+        if (!out) { fprintf(stderr, "oom\n"); exit(1); }
+      }
+      out[n++] = lv;
     }
-    out[n++] = lv;
-  }
   if (n) qsort(out, (size_t)n, sizeof *out, oa_lv_cmp);
   *nout = n;
   return out;
@@ -19982,34 +20048,35 @@ static char *oa_defining_symbols(Compiler *c, int nc) {
   const NodeTable *nt = c->nt;
   char *attr_sym = (char *)calloc(nc, 1);
   if (!attr_sym) { fprintf(stderr, "oom\n"); exit(1); }
-  for (int id = 0; id < nt->count && id < nc; id++) {
-    NodeKind ty_k = nt_kind(nt, id);
-    if (ty_k == NK_SymbolNode) {
-      Scope *ssc = comp_scope_of(c, id);
-      if (ssc && scope_is_struct_synth(c, (int)(ssc - c->scopes))) attr_sym[id] = 1;
-      continue;
-    }
-    if (ty_k != NK_CallNode) continue;
-    const char *cn = nt_str(nt, id, "name");
-    if (!cn || !(is_struct_constructor(cn) || is_data_class_builder("Data", cn) || is_attr_name(cn))) continue;
-    int recv = nt_ref(nt, id, "receiver");
-    int aa = nt_ref(nt, id, "arguments"); int aan = 0;
-    const int *aav = aa >= 0 ? nt_arr(nt, aa, "arguments", &aan) : NULL;
-    if (class_def_is_record_call(nt, id) ||
-        (recv < 0 && cn && (is_attr_name(cn)))) {
-      for (int k = 0; k < aan; k++) if (aav[k] >= 0 && aav[k] < nc) attr_sym[aav[k]] = 1;
-      continue;
-    }
-    NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
-    int rc = cn && is_struct_constructor(cn) && (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode)
-             ? const_node_class_index(c, recv) : -1;
-    if (rc < 0 || !c->classes[rc].is_struct) continue;
-    for (int k = 0; k < aan; k++) {
-      if (nt_kind(nt, aav[k]) != NK_KeywordHashNode) continue;
-      int en = 0; const int *el = nt_arr(nt, aav[k], "elements", &en);
-      for (int e = 0; e < en; e++) {
-        int key = nt_kind(nt, el[e]) == NK_AssocNode ? nt_ref(nt, el[e], "key") : -1;
-        if (key >= 0 && key < nc && nt_kind(nt, key) == NK_SymbolNode) attr_sym[key] = 1;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, id) {
+    if (id >= nc) break;
+    Scope *ssc = comp_scope_of(c, id);
+    if (ssc && scope_is_struct_synth(c, (int)(ssc - c->scopes))) attr_sym[id] = 1;
+  }
+  const char *cnames[7] = { "new", "[]", "define", "attr", "attr_reader", "attr_writer", "attr_accessor" };
+  for (int ni = 0; ni < 7; ni++) {
+    const char *cn = cnames[ni];
+    int is_sc = ni < 2, is_at = ni >= 3;
+    for (int id = an_calls_named_first(c, cn); id >= 0; id = an_calls_named_next(id)) {
+      if (id >= nc || nt_kind(nt, id) != NK_CallNode) continue;
+      int recv = nt_ref(nt, id, "receiver");
+      int aa = nt_ref(nt, id, "arguments"); int aan = 0;
+      const int *aav = aa >= 0 ? nt_arr(nt, aa, "arguments", &aan) : NULL;
+      if (class_def_is_record_call(nt, id) || (recv < 0 && is_at)) {
+        for (int k = 0; k < aan; k++) if (aav[k] >= 0 && aav[k] < nc) attr_sym[aav[k]] = 1;
+        continue;
+      }
+      if (!is_sc || recv < 0) continue;
+      NodeKind rk = nt_kind(nt, recv);
+      int rc = (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) ? const_node_class_index(c, recv) : -1;
+      if (rc < 0 || !c->classes[rc].is_struct) continue;
+      for (int k = 0; k < aan; k++) {
+        if (nt_kind(nt, aav[k]) != NK_KeywordHashNode) continue;
+        int en = 0; const int *el = nt_arr(nt, aav[k], "elements", &en);
+        for (int e = 0; e < en; e++) {
+          int key = nt_kind(nt, el[e]) == NK_AssocNode ? nt_ref(nt, el[e], "key") : -1;
+          if (key >= 0 && key < nc && nt_kind(nt, key) == NK_SymbolNode) attr_sym[key] = 1;
+        }
       }
     }
   }
@@ -20056,12 +20123,16 @@ static int oa_untyped_walk_tail(Compiler *c, int s) {
 /* narrow_object_arrays step 5e: a method's value handed to a printer is
    read there and kept nowhere, as a local or ivar read is (oa_call_edges) */
 static void oa_printer_claims(Compiler *c, OAS *sl, const int *call_ret, char *claimed, const char *walk_disc, int nc) {
+  if (g_promote_mode) return;
   const NodeTable *nt = c->nt;
-  for (int id = 0; id < nt->count && id < nc; id++) {
-    if (!oa_printer_takes_args(c, id, walk_disc, nc)) continue;
-    int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
-    for (int k = 0; k < argc; k++)
-      if (argv[k] >= 0 && argv[k] < nc && call_ret[argv[k]] >= 0) { claimed[argv[k]] = 1; sl[call_ret[argv[k]]].printed = 1; }
+  const char *pnames[4] = { "p", "pp", "puts", "print" };
+  for (int ni = 0; ni < 4; ni++) {
+    for (int id = an_calls_named_first(c, pnames[ni]); id >= 0; id = an_calls_named_next(id)) {
+      if (id >= nc || !oa_printer_takes_args(c, id, walk_disc, nc)) continue;
+      int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
+      for (int k = 0; k < argc; k++)
+        if (argv[k] >= 0 && argv[k] < nc && call_ret[argv[k]] >= 0) { claimed[argv[k]] = 1; sl[call_ret[argv[k]]].printed = 1; }
+    }
   }
 }
 
@@ -20107,8 +20178,8 @@ static void oa_call_value_uses(Compiler *c, OAS *sl, const int *read_slot, char 
       g_oa_carg_node[k] = -1;
       more = 1;
     }
-    for (int id = 0; id < nt->count; id++) {
-      if (seen[id] || nt_kind(nt, id) != NK_CallNode || (dead && dead[id])) continue;
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      if (seen[id] || (dead && dead[id])) continue;
       int recv = nt_ref(nt, id, "receiver");
       if (recv < 0 || recv >= nc || call_ret[recv] < 0 || claimed[recv] || read_slot[recv] >= 0) continue;
       /* (not a push onto a call on self, `details << x` in a method of the
@@ -20208,8 +20279,8 @@ static void oa_tuple_targets(Compiler *c, OAS *sl, int n, const int *read_slot, 
   const NodeTable *nt = c->nt;
   int *tup_en = (int *)calloc((size_t)(n > 0 ? n : 1), sizeof(int));
   ANameHash tup_names; memset(&tup_names, 0, sizeof tup_names);
-  for (int mw = 0; mw < nt->count && mw < nc; mw++) {
-    if (nt_kind(nt, mw) != NK_MultiWriteNode) continue;
+  NT_FOREACH_KIND(nt, NK_MultiWriteNode, mw) {
+    if (mw >= nc) break;
     int v = nt_ref(nt, mw, "value");
     if (v < 0 || v >= nc || nt_kind(nt, v) != NK_CallNode || call_ret[v] < 0) continue;
     int R = call_ret[v];
@@ -20223,40 +20294,48 @@ static void oa_tuple_targets(Compiler *c, OAS *sl, int n, const int *read_slot, 
   }
   /* the candidates of each name, chained (tup_head by the name's index in
      tup_names), so a node of the name visits only its own */
-  int *tup_head = (int *)malloc(sizeof(int) * (size_t)(tup_names.n > 0 ? tup_names.n : 1));
-  int *tup_next = (int *)malloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
-  for (int k = 0; k < tup_names.n; k++) tup_head[k] = -1;
-  for (int R = 0; R < n; R++) {
-    if (tup_en[R] <= 0) continue;
-    int k = anh_find(&tup_names, c->scopes[sl[R].sidx].name);
-    tup_next[R] = tup_head[k]; tup_head[k] = R;
-  }
-  /* one walk over the program vets every such method's ways in */
-  for (int id = 0; tup_names.n && id < nt->count && id < nc; id++) {
-    NodeKind k = nt_kind(nt, id);
-    const char *nm = k == NK_SymbolNode ? nt_str(nt, id, "value") :
-                     k == NK_StringNode ? nt_str(nt, id, "content") :
-                     k == NK_CallNode || k == NK_DefNode ? nt_str(nt, id, "name") : NULL;
-    if (nt_is_super_kind(k)) {
-      Scope *ss = comp_scope_of(c, id);
-      nm = ss ? ss->name : NULL;
-    }
-    int hk = nm ? anh_find(&tup_names, nm) : -1;
-    if (hk < 0) continue;
-    for (int R = tup_head[hk]; R >= 0; R = tup_next[R]) {
+  if (tup_names.n) {
+    int *tup_head = (int *)malloc(sizeof(int) * (size_t)tup_names.n);
+    int *tup_next = (int *)malloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+    for (int k = 0; k < tup_names.n; k++) tup_head[k] = -1;
+    for (int R = 0; R < n; R++) {
       if (tup_en[R] <= 0) continue;
-      if (k == NK_DefNode) {
-        if (id != c->scopes[sl[R].sidx].def_node) tup_en[R] = -1;
-        continue;
-      }
-      if (k != NK_CallNode || call_ret[id] != R || !oa_call_taken_apart(c, par, id, tup_en[R]) ||
-          (dead && dead[id])) tup_en[R] = -1;
+      int k = anh_find(&tup_names, c->scopes[sl[R].sidx].name);
+      tup_next[R] = tup_head[k]; tup_head[k] = R;
     }
+    /* one walk over the program vets every such method's ways in */
+    const NodeKind tk[6] = {
+      NK_SymbolNode, NK_StringNode, NK_CallNode, NK_DefNode, NK_SuperNode, NK_ForwardingSuperNode
+    };
+    for (int ki = 0; ki < 6; ki++) {
+      NodeKind k = tk[ki];
+      NT_FOREACH_KIND(nt, k, id) {
+        if (id >= nc) break;
+        const char *nm = k == NK_SymbolNode ? nt_str(nt, id, "value") :
+                         k == NK_StringNode ? nt_str(nt, id, "content") :
+                         k == NK_CallNode || k == NK_DefNode ? nt_str(nt, id, "name") : NULL;
+        if (nt_is_super_kind(k)) {
+          Scope *ss = comp_scope_of(c, id);
+          nm = ss ? ss->name : NULL;
+        }
+        int hk = nm ? anh_find(&tup_names, nm) : -1;
+        if (hk < 0) continue;
+        for (int R = tup_head[hk]; R >= 0; R = tup_next[R]) {
+          if (tup_en[R] <= 0) continue;
+          if (k == NK_DefNode) {
+            if (id != c->scopes[sl[R].sidx].def_node) tup_en[R] = -1;
+            continue;
+          }
+          if (k != NK_CallNode || call_ret[id] != R || !oa_call_taken_apart(c, par, id, tup_en[R]) ||
+              (dead && dead[id])) tup_en[R] = -1;
+        }
+      }
+    }
+    free(tup_head); free(tup_next);
   }
   anh_free(&tup_names);
-  free(tup_head); free(tup_next);
-  for (int mw = 0; mw < nt->count && mw < nc; mw++) {
-    if (nt_kind(nt, mw) != NK_MultiWriteNode) continue;
+  NT_FOREACH_KIND(nt, NK_MultiWriteNode, mw) {
+    if (mw >= nc) break;
     int v = nt_ref(nt, mw, "value");
     if (v < 0 || v >= nc || nt_kind(nt, v) != NK_CallNode) continue;
     int ln = 0, rn = 0;
@@ -20410,24 +20489,112 @@ static void oa_collect_spelled(Compiler *c, const OAS *sl, int n, int nc, ANameH
   oa_build_slot_syms(c, sl, n, &slot_syms);
   char *attr_sym = slot_syms.n ? oa_defining_symbols(c, nc) : NULL;
   memset(spelled, 0, sizeof *spelled);
-  for (int id = 0; slot_syms.n && id < nt->count; id++) {
-    NodeKind ty_k = nt_kind(nt, id);
-    const char *mn = NULL;
-    if (ty_k == NK_SymbolNode) {
-      mn = nt_str(nt, id, "value");
-      if (!mn || !anh_has(&slot_syms, mn) || (attr_sym && attr_sym[id])) continue;
+  if (slot_syms.n) {
+    NT_FOREACH_KIND(nt, NK_SymbolNode, id) {
+      const char *mn = nt_str(nt, id, "value");
+      if (!mn || !anh_has(&slot_syms, mn) || (attr_sym && id < nc && attr_sym[id])) continue;
+      if (!anh_has(spelled, mn)) anh_add(spelled, mn);
     }
-    else if (nt_is_super_kind(ty_k)) {
-      Scope *ssc = comp_scope_of(c, id);
-      mn = ssc ? ssc->name : NULL;
-      if (!mn || !anh_has(&slot_syms, mn)) continue;
-    }
-    else continue;
-    if (!anh_has(spelled, mn)) anh_add(spelled, mn);
+    const NodeKind sk[2] = { NK_SuperNode, NK_ForwardingSuperNode };
+    for (int ki = 0; ki < 2; ki++)
+      NT_FOREACH_KIND(nt, sk[ki], id) {
+        Scope *ssc = comp_scope_of(c, id);
+        const char *mn = ssc ? ssc->name : NULL;
+        if (!mn || !anh_has(&slot_syms, mn)) continue;
+        if (!anh_has(spelled, mn)) anh_add(spelled, mn);
+      }
   }
   anh_free(&slot_syms);
   *attr_sym_out = attr_sym;
 }
+static void oa_kill_iv_writers(Compiler *c, OAS *sl, int n, const ANameHash *ivnames) {
+  const NodeTable *nt = c->nt;
+  if (!ivnames->n) return;
+  int nwn = 0, cwn = 0; char **wn = NULL; int *wcls = NULL;
+  const NodeKind w_kinds[6] = {
+    NK_CallNode, NK_CallTargetNode, NK_SymbolNode,
+    NK_CallOperatorWriteNode, NK_CallAndWriteNode, NK_CallOrWriteNode
+  };
+  for (int ki = 0; ki < 6; ki++) {
+    NodeKind ty_k = w_kinds[ki];
+    int trim = ki < 3;
+    NT_FOREACH_KIND(nt, ty_k, id) {
+      const char *nm = ty_k == NK_SymbolNode ? nt_str(nt, id, "value") : nt_str(nt, id, "name");
+      if (!nm) continue;
+      char attr[300];
+      if (trim) {
+        if (!setter_base_name(nm, attr, sizeof attr)) continue;
+      }
+      else {
+        if (strlen(nm) >= sizeof attr) continue;
+        strcpy(attr, nm);
+      }
+      if (!anh_has(ivnames, attr)) continue;
+      int rcls = -1;
+      if (ty_k != NK_SymbolNode) {
+        int recv = nt_ref(nt, id, "receiver");
+        TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
+        if (ty_is_object(rt)) rcls = ty_object_class(rt);
+        if (rcls >= c->nclasses) rcls = -1;
+      }
+      int seen = 0;
+      for (int k = 0; k < nwn && !seen; k++) if (wcls[k] == rcls && sp_streq(wn[k], attr)) seen = 1;
+      if (seen) continue;
+      if (nwn >= cwn) {
+        cwn = cwn ? cwn * 2 : 16;
+        wn = (char **)realloc(wn, sizeof(char *) * (size_t)cwn);
+        wcls = (int *)realloc(wcls, sizeof(int) * (size_t)cwn);
+        if (!wn || !wcls) { fprintf(stderr, "oom\n"); exit(1); }
+      }
+      wcls[nwn] = rcls;
+      wn[nwn++] = strdup(attr);
+    }
+  }
+  for (int i = 0; nwn && i < n; i++) {
+    if (sl[i].ici < 0 || !sl[i].alive) continue;
+    const char *bare = c->classes[sl[i].ici].ivars[sl[i].iiv] + 1;
+    for (int k = 0; k < nwn && sl[i].alive; k++) {
+      if (!sp_streq(wn[k], bare)) continue;
+      if (wcls[k] >= 0 && is_descendant(c, wcls[k], sl[i].ici)) { sl[i].alive = 0; break; }
+      for (int a = sl[i].ici; a >= 0; a = c->classes[a].parent)
+        if (wcls[k] < 0 || a == wcls[k]) { sl[i].alive = 0; break; }
+    }
+  }
+  for (int k = 0; k < nwn; k++) free(wn[k]);
+  free(wn); free(wcls);
+}
+
+static void oa_classify_const_writes(Compiler *c, OAS *sl, int n, const int *read_slot, const int *call_ret,
+                                     char *claimed, const char *value_ok, const int *par, int nc) {
+  const NodeTable *nt = c->nt;
+  const NodeKind cw_kinds[10] = {
+    NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode, NK_ConstantPathOperatorWriteNode, NK_ConstantPathAndWriteNode,
+    NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantOperatorWriteNode, NK_ConstantAndWriteNode,
+    NK_ConstantTargetNode, NK_ConstantPathTargetNode
+  };
+  for (int ki = 0; ki < 10; ki++) {
+    NodeKind ty_k = cw_kinds[ki];
+    int is_path = ki < 4;
+    NT_FOREACH_KIND(nt, ty_k, id) {
+      int tgt = is_path ? nt_ref(nt, id, "target") : -1;
+      LocalVar *cv = tgt >= 0 ? comp_const_at(c, tgt) : comp_const_at(c, id);
+      int S = cv ? oa_find(sl, n, OA_CONST, cv) : -1;
+      if (S < 0) continue;
+      if (ty_k == NK_ConstantTargetNode && oa_masgn_call_of(nt, par, id) >= 0) continue;   /* (step 5f) */
+      int v = nt_ref(nt, id, "value");
+      if (!((ty_k == NK_ConstantWriteNode || ty_k == NK_ConstantPathWriteNode) && id < nc && value_ok[id]) ||
+          is_empty_array_literal(nt, v, c->node_cap)) {
+        sl[S].alive = 0;
+        continue;
+      }
+      int lit = oa_frozen_literal(nt, v);
+      oa_classify_value(c, sl, n, read_slot, call_ret, claimed, S, lit);
+      if (tgt >= 0) claimed[tgt] = 1;
+      if (nt_kind(nt, lit) == NK_ArrayNode) oa_note_src(S, lit);
+    }
+  }
+}
+
 static int narrow_object_arrays(Compiler *c);
 static int narrow_object_arrays_framed(Compiler *c) {
   AnProgramSlots ps;
@@ -20634,12 +20801,19 @@ static int narrow_object_arrays(Compiler *c) {
      slots) per round and took a 100k-line program from seconds to minutes. */
   int **ivslot = (int **)calloc((size_t)(c->nclasses ? c->nclasses : 1), sizeof(int *));
   ANameHash ivnames; memset(&ivnames, 0, sizeof ivnames);
+  unsigned char *has_lv_slot = (unsigned char *)calloc((size_t)(c->nscopes ? c->nscopes : 1), 1);
+  unsigned char *has_ret_slot = (unsigned char *)calloc((size_t)(c->nscopes ? c->nscopes : 1), 1);
+  int has_any_lv = 0, has_any_ret = 0, has_const_slot = 0;
   for (int i = 0; i < n; i++) {
-    if (sl[i].ici < 0) continue;
-    if (!ivslot[sl[i].ici]) ivslot[sl[i].ici] = (int *)calloc((size_t)c->classes[sl[i].ici].nivars, sizeof(int));
-    ivslot[sl[i].ici][sl[i].iiv] = i + 1;
-    const char *bare = c->classes[sl[i].ici].ivars[sl[i].iiv] + 1;
-    if (!anh_has(&ivnames, bare)) anh_add(&ivnames, bare);
+    if (sl[i].ici >= 0) {
+      if (!ivslot[sl[i].ici]) ivslot[sl[i].ici] = (int *)calloc((size_t)c->classes[sl[i].ici].nivars, sizeof(int));
+      ivslot[sl[i].ici][sl[i].iiv] = i + 1;
+      const char *bare = c->classes[sl[i].ici].ivars[sl[i].iiv] + 1;
+      if (!anh_has(&ivnames, bare)) anh_add(&ivnames, bare);
+    }
+    else if (sl[i].sidx == OA_CONST) has_const_slot = 1;
+    else if (sl[i].lv && sl[i].sidx >= 0 && sl[i].sidx < c->nscopes) { has_lv_slot[sl[i].sidx] = 1; has_any_lv = 1; }
+    else if (!sl[i].lv && sl[i].sidx >= 0 && sl[i].sidx < c->nscopes) { has_ret_slot[sl[i].sidx] = 1; has_any_ret = 1; }
   }
   /* An ivar slot's answer to oa_class_may_answer, asked by its reader's name
      -- the name both rules below ask it for -- once per pass: -1 until
@@ -20685,9 +20859,7 @@ static int narrow_object_arrays(Compiler *c) {
      entry) -- one modeled consumer for a `sort`/`sort!` result. The other
      (slot-alias RHS) is recognized in step 5. */
   char *value_ok = (char *)calloc(nc, 1);
-  for (int id = 0; id < nt->count; id++) {
-    NodeKind ty_k = nt_kind(nt, id);
-    if (ty_k != NK_StatementsNode) continue;
+  NT_FOREACH_KIND(nt, NK_StatementsNode, id) {
     int bn = 0; const int *bl = nt_arr(nt, id, "body", &bn);
     for (int i = 0; i < bn; i++) if (bl[i] >= 0 && bl[i] < nc) value_ok[bl[i]] = 1;
   }
@@ -20701,21 +20873,22 @@ static int narrow_object_arrays(Compiler *c) {
   for (int s = 0; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
     if (sc->def_node < 0 || !sc->name || sc->body < 0) continue;
-    if (oa_find(sl, n, s, NULL) >= 0) continue;
+    if (has_ret_slot[s] && oa_find(sl, n, s, NULL) >= 0) continue;
     int bn = 0; const int *bl = nt_arr(nt, sc->body, "body", &bn);
     if (bn > 0 && bl[bn - 1] >= 0 && bl[bn - 1] < nc) value_ok[bl[bn - 1]] = 0;
   }
   /* walk_disc[id]: a walk's value is thrown away (oa_walk_disc) */
   char *walk_disc = oa_walk_disc(c, nc);
-  for (int id = 0; id < nt->count; id++) {
-    NodeKind ty_k = nt_kind(nt, id);
-    if (ty_k != NK_LocalVariableWriteNode) continue;
-    int sidx = c->nscope[id];
-    const char *nm = nt_str(nt, id, "name");
-    LocalVar *lv = nm ? scope_local(&c->scopes[sidx], nm) : NULL;
-    if (!lv || oa_find(sl, n, sidx, lv) < 0) continue;   /* target must be a slot */
-    int v = nt_ref(nt, id, "value");
-    if (v >= 0 && v < nc) value_ok[v] = 1;   /* alias edge made in step 5 */
+  if (has_any_lv) {
+    NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, id) {
+      int sidx = c->nscope[id];
+      if (sidx < 0 || sidx >= c->nscopes || !has_lv_slot[sidx]) continue;
+      const char *nm = nt_str(nt, id, "name");
+      LocalVar *lv = nm ? scope_local(&c->scopes[sidx], nm) : NULL;
+      if (!lv || oa_find(sl, n, sidx, lv) < 0) continue;   /* target must be a slot */
+      int v = nt_ref(nt, id, "value");
+      if (v >= 0 && v < nc) value_ok[v] = 1;   /* alias edge made in step 5 */
+    }
   }
 
   /* 2. map each LocalVariableReadNode of a slot to its slot index. An ivar
@@ -20724,29 +20897,28 @@ static int narrow_object_arrays(Compiler *c) {
         bare reader call from inside the class); a read from any other class
         (a subclass, a module method, a singleton method) is a use this pass
         does not vet and kills the slot. */
-  for (int id = 0; id < nt->count; id++) {
-    read_slot[id] = -1;
-    const char *ty = nt_type(nt, id);
-    NodeKind ty_k = nt_kind(nt, id);
-    if (!ty) continue;
-    if (ty_k == NK_LocalVariableReadNode) {
+  memset(read_slot, -1, sizeof(int) * (size_t)nc);
+  if (has_any_lv) {
+    NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, id) {
       if (dead && dead[id]) continue;
       int sidx = c->nscope[id];
+      if (sidx < 0 || sidx >= c->nscopes || !has_lv_slot[sidx]) continue;
       const char *nm = nt_str(nt, id, "name");
       LocalVar *lv = nm ? scope_local(&c->scopes[sidx], nm) : NULL;
       if (lv) read_slot[id] = oa_find(sl, n, sidx, lv);
-      continue;
     }
-    if (nt_is_const_ref_kind(ty_k)) {
-      if (dead && dead[id]) continue;
-      int dyn = 0, i = oa_const_slot(c, sl, n, id, &dyn);
-      if (i >= 0) { if (dyn) sl[i].alive = 0; else read_slot[id] = i; }
-      continue;
-    }
-    if (ty_k == NK_InstanceVariableReadNode) {
-      /* the slot's class and its subclasses read it from their instance
-         methods; the only other reader is a singleton method of one of them
-         (a class-level ivar of the same name) */
+  }
+  if (has_const_slot) {
+    const NodeKind cr_kinds[2] = { NK_ConstantReadNode, NK_ConstantPathNode };
+    for (int ki = 0; ki < 2; ki++)
+      NT_FOREACH_KIND(nt, cr_kinds[ki], id) {
+        if (dead && dead[id]) continue;
+        int dyn = 0, i = oa_const_slot(c, sl, n, id, &dyn);
+        if (i >= 0) { if (dyn) sl[i].alive = 0; else read_slot[id] = i; }
+      }
+  }
+  if (ivnames.n) {
+    NT_FOREACH_KIND(nt, NK_InstanceVariableReadNode, id) {
       const char *nm = nt_str(nt, id, "name");
       Scope *sc = comp_scope_of(c, id);
       if (!nm || !sc || OA_IE_KILL(id, nm)) continue;
@@ -20754,165 +20926,82 @@ static int narrow_object_arrays(Compiler *c) {
       if (i < 0) continue;
       if (sc->is_cmethod) sl[i].alive = 0;
       else read_slot[id] = i;
-      continue;
     }
-    if (ty_k == NK_CallNode) {
-      if (!ivnames.n) continue;
-      const char *nm = nt_str(nt, id, "name");
-      if (!nm || !anh_has(&ivnames, nm)) continue;
-      int recv = nt_ref(nt, id, "receiver");
-      int args = nt_ref(nt, id, "arguments"); int an = 0;
-      if (args >= 0) nt_arr(nt, args, "arguments", &an);
-      if (an != 0 || nt_ref(nt, id, "block") >= 0) continue;
+    for (int ni = 0; ni < ivnames.n; ni++) {
+      const char *nm = ivnames.key[ni];
       char ivn[300];
-      if (strlen(nm) >= sizeof ivn - 1) continue;
+      if (!nm || strlen(nm) >= sizeof ivn - 1) continue;
       ivn[0] = '@'; strcpy(ivn + 1, nm);
-      /* a bare call in an instance_eval/exec block is the receiver's reader */
-      if (recv < 0 && OA_IE_KILL(id, ivn)) continue;
-      int rci = -1;
-      if (recv >= 0) { TyKind rt = infer_type(c, recv); rci = ty_is_object(rt) ? ty_object_class(rt) : rt == TY_POLY || rt == TY_UNKNOWN ? oa_fact_reader_class(c, id, recv, nm) : -1; }
-      else { Scope *sc = comp_scope_of(c, id); if (sc && !sc->is_cmethod) rci = sc->class_id; }
-      if (rci < 0 || !call_attr_target(c, -1, rci, nm, 0, &ml)) continue;
-      int i = OA_IVSLOT(rci, ivn);
-      /* the synthesized attr_reader only: an explicit `def x; @x; end` is a
-         method with a return slot, reached through call_ret in step 4 */
-      if (i >= 0 && call_target(c, id, rci, nm, 0, NULL) < 0) read_slot[id] = i;
+      for (int id = an_calls_named_first(c, nm); id >= 0; id = an_calls_named_next(id)) {
+        if (nt_kind(nt, id) != NK_CallNode) continue;
+        int recv = nt_ref(nt, id, "receiver");
+        int args = nt_ref(nt, id, "arguments"); int an = 0;
+        if (args >= 0) nt_arr(nt, args, "arguments", &an);
+        if (an != 0 || nt_ref(nt, id, "block") >= 0) continue;
+        if (recv < 0 && OA_IE_KILL(id, ivn)) continue;
+        int rci = -1;
+        if (recv >= 0) { TyKind rt = infer_type(c, recv); rci = ty_is_object(rt) ? ty_object_class(rt) : rt == TY_POLY || rt == TY_UNKNOWN ? oa_fact_reader_class(c, id, recv, nm) : -1; }
+        else { Scope *sc = comp_scope_of(c, id); if (sc && !sc->is_cmethod) rci = sc->class_id; }
+        if (rci < 0 || !call_attr_target(c, -1, rci, nm, 0, &ml)) continue;
+        int i = OA_IVSLOT(rci, ivn);
+        if (i >= 0 && call_target(c, id, rci, nm, 0, NULL) < 0) read_slot[id] = i;
+      }
     }
   }
 
   const int *par = comp_parent_map(c);
-  /* 3. op-assign / multi-target write forms on a slot are unmodeled -> kill.
-        An ivar form directly in an instance method of a class writes that
-        class's ivar, so it kills that slot alone: a memoizing `@t ||= x` in
-        one class is no write of an unrelated class's @t. Anywhere else -- a
-        block (instance_eval, a trampoline), a module, a singleton method, the
-        top level -- self is not settled here, so it kills every class's slot
-        of the name. */
-  unsigned char *in_blk = (unsigned char *)calloc((size_t)nc, 1);
-  for (int id = 0; id < nt->count; id++) {
-    NodeKind ty_k = nt_kind(nt, id);
-    if (nt_is_block_kind(ty_k)) oa_mark_subtree(nt, id, in_blk);
-  }
-  /* (the ivar names such a write names outside its own class, as a set:
-     matched against the slots once below, not per write) */
-  ANameHash ivw; memset(&ivw, 0, sizeof ivw);
-  for (int id = 0; id < nt->count; id++) {
-    const char *ty = nt_type(nt, id);
-    NodeKind ty_k = nt_kind(nt, id);
-    if (!ty) continue;
-    if (ty_k == NK_InstanceVariableOperatorWriteNode ||
-        ty_k == NK_InstanceVariableTargetNode ||
-        ty_k == NK_InstanceVariableAndWriteNode ||
-        ty_k == NK_InstanceVariableOrWriteNode) {
-      const char *nm = nt_str(nt, id, "name");
-      if (!nm) continue;
-      Scope *sc = comp_scope_of(c, id);
-      int own = (sc && !sc->is_cmethod && !in_blk[id] && sc->class_id >= 0 && sc->class_id < c->nclasses &&
-                 c->classes[sc->class_id].def_node >= 0 &&
-                 !comp_class_is_module(c, &c->classes[sc->class_id])) ? sc->class_id : -1;
-      if (own >= 0) {
-        int i = OA_IVSLOT(own, nm);
-        if (i >= 0) sl[i].alive = 0;
-        continue;
+  /* 3. op-assign / multi-target write forms on a slot are unmodeled -> kill. */
+  if (ivnames.n) {
+    unsigned char *in_blk = (unsigned char *)calloc((size_t)nc, 1);
+    NT_FOREACH_KIND(nt, NK_BlockNode, id) oa_mark_subtree(nt, id, in_blk);
+    NT_FOREACH_KIND(nt, NK_LambdaNode, id) oa_mark_subtree(nt, id, in_blk);
+    ANameHash ivw; memset(&ivw, 0, sizeof ivw);
+    const NodeKind ivw_kinds[4] = {
+      NK_InstanceVariableOperatorWriteNode, NK_InstanceVariableTargetNode,
+      NK_InstanceVariableAndWriteNode, NK_InstanceVariableOrWriteNode
+    };
+    for (int ki = 0; ki < 4; ki++)
+      NT_FOREACH_KIND(nt, ivw_kinds[ki], id) {
+        const char *nm = nt_str(nt, id, "name");
+        if (!nm) continue;
+        Scope *sc = comp_scope_of(c, id);
+        int own = (sc && !sc->is_cmethod && !in_blk[id] && sc->class_id >= 0 && sc->class_id < c->nclasses &&
+                   c->classes[sc->class_id].def_node >= 0 &&
+                   !comp_class_is_module(c, &c->classes[sc->class_id])) ? sc->class_id : -1;
+        if (own >= 0) {
+          int i = OA_IVSLOT(own, nm);
+          if (i >= 0) sl[i].alive = 0;
+          continue;
+        }
+        if (!anh_has(&ivw, nm)) anh_add(&ivw, nm);
       }
-      if (!anh_has(&ivw, nm)) anh_add(&ivw, nm);
-      continue;
-    }
-    if (ty_k != NK_LocalVariableOperatorWriteNode &&
-        ty_k != NK_LocalVariableTargetNode &&
-        ty_k != NK_LocalVariableAndWriteNode &&
-        ty_k != NK_LocalVariableOrWriteNode) continue;
-    if (ty_k == NK_LocalVariableTargetNode && oa_masgn_call_of(nt, par, id) >= 0) continue;   /* (step 5f) */
-    int sidx = c->nscope[id];
-    const char *nm = nt_str(nt, id, "name");
-    LocalVar *lv = nm ? scope_local(&c->scopes[sidx], nm) : NULL;
-    int si = lv ? oa_find(sl, n, sidx, lv) : -1;
-    if (si >= 0) sl[si].alive = 0;
+    if (ivw.n)
+      for (int i = 0; i < n; i++)
+        if (sl[i].ici >= 0 && anh_has(&ivw, c->classes[sl[i].ici].ivars[sl[i].iiv])) sl[i].alive = 0;
+    anh_free(&ivw);
+    free(in_blk);
   }
-  if (ivw.n)
-    for (int i = 0; i < n; i++)
-      if (sl[i].ici >= 0 && anh_has(&ivw, c->classes[sl[i].ici].ivars[sl[i].iiv])) sl[i].alive = 0;
-  anh_free(&ivw);
-  free(in_blk);
-
-  /* 3a. a route that INVOKES an ivar's writer. A writer stores whatever it is
-         handed, and a synthesized `attr_accessor`/`attr_writer` one does so
-         with no node in the tree -- so unlike every other write source, an
-         unvetted one leaves nothing behind for step 5a to classify and kill
-         the slot with. Every route is named here instead: `o.t = v` and the
-         multi-target form carry the setter name, the op-assign forms carry the
-         BARE name (they read and write through both), and a `:t=` symbol
-         anywhere is `send`/`method`/`define_method`/`alias`. A route whose
-         receiver is statically an instance of a class reaches only that
-         class's writer or a subclass's, so it kills only those slots: `o.t =
-         v` on a Ctx is no write of an unrelated State's @t. A symbol, or a
-         receiver that is not statically a class instance, kills the slot of
-         every class with the name -- the conservatism step 3 uses too.
-
-         This replaces a blanket bail on any class DECLARING a writer (#4444),
-         which cost the narrowing to writers that are never called -- ones
-         spinel does not even emit. A method absent from the output should not
-         change the output's types.
-
-         Collected as DISTINCT names first, then matched against the slots
-         once: a scan of every slot per setter call is the O(nodes x slots)
-         shape that took a 100k-line program from seconds to minutes (the same
-         trap ivslot above was introduced for). Distinct setter names are tens,
-         not thousands. Each name is kept with its receiver's class (-1 when
-         unresolved), so a pair is distinct by both. */
-  int nwn = 0, cwn = 0; char **wn = NULL; int *wcls = NULL;
-  for (int id = 0; ivnames.n && id < nt->count; id++) {
-    NodeKind ty_k = nt_kind(nt, id);
-    int trim;   /* the node names the SETTER (trim the `=`) or the attribute */
-    if (ty_k == NK_CallNode || ty_k == NK_CallTargetNode ||
-        ty_k == NK_SymbolNode) trim = 1;
-    else if (ty_k == NK_CallOperatorWriteNode || ty_k == NK_CallAndWriteNode ||
-             ty_k == NK_CallOrWriteNode) trim = 0;
-    else continue;
-    const char *nm = ty_k == NK_SymbolNode ? nt_str(nt, id, "value") : nt_str(nt, id, "name");
-    if (!nm) continue;
-    char attr[300];
-    if (trim) {
-      if (!setter_base_name(nm, attr, sizeof attr)) continue;
-    }
-    else {
-      if (strlen(nm) >= sizeof attr) continue;
-      strcpy(attr, nm);
-    }
-    if (!anh_has(&ivnames, attr)) continue;
-    int rcls = -1;
-    if (ty_k != NK_SymbolNode) {
-      int recv = nt_ref(nt, id, "receiver");
-      TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
-      if (ty_is_object(rt)) rcls = ty_object_class(rt);
-      if (rcls >= c->nclasses) rcls = -1;
-    }
-    int seen = 0;
-    for (int k = 0; k < nwn && !seen; k++) if (wcls[k] == rcls && sp_streq(wn[k], attr)) seen = 1;
-    if (seen) continue;
-    if (nwn >= cwn) {
-      cwn = cwn ? cwn * 2 : 16;
-      wn = (char **)realloc(wn, sizeof(char *) * (size_t)cwn);
-      wcls = (int *)realloc(wcls, sizeof(int) * (size_t)cwn);
-      if (!wn || !wcls) { fprintf(stderr, "oom\n"); exit(1); }
-    }
-    wcls[nwn] = rcls;
-    wn[nwn++] = strdup(attr);
-  }
-  for (int i = 0; nwn && i < n; i++) {
-    if (sl[i].ici < 0 || !sl[i].alive) continue;
-    const char *bare = c->classes[sl[i].ici].ivars[sl[i].iiv] + 1;
-    for (int k = 0; k < nwn && sl[i].alive; k++) {
-      if (!sp_streq(wn[k], bare)) continue;
-      /* the slot's class is the receiver's, a subclass of it, or (the slot
-         covering its subclasses' copies) an ancestor of it */
-      if (wcls[k] >= 0 && is_descendant(c, wcls[k], sl[i].ici)) { sl[i].alive = 0; break; }
-      for (int a = sl[i].ici; a >= 0; a = c->classes[a].parent)
-        if (wcls[k] < 0 || a == wcls[k]) { sl[i].alive = 0; break; }
+  if (has_any_lv) {
+    const NodeKind lvw_kinds[4] = {
+      NK_LocalVariableOperatorWriteNode, NK_LocalVariableTargetNode,
+      NK_LocalVariableAndWriteNode, NK_LocalVariableOrWriteNode
+    };
+    for (int ki = 0; ki < 4; ki++) {
+      NodeKind ty_k = lvw_kinds[ki];
+      NT_FOREACH_KIND(nt, ty_k, id) {
+        int sidx = c->nscope[id];
+        if (sidx < 0 || sidx >= c->nscopes || !has_lv_slot[sidx]) continue;
+        if (ty_k == NK_LocalVariableTargetNode && oa_masgn_call_of(nt, par, id) >= 0) continue;   /* (step 5f) */
+        const char *nm = nt_str(nt, id, "name");
+        LocalVar *lv = nm ? scope_local(&c->scopes[sidx], nm) : NULL;
+        int si = lv ? oa_find(sl, n, sidx, lv) : -1;
+        if (si >= 0) sl[si].alive = 0;
+      }
     }
   }
-  for (int k = 0; k < nwn; k++) free(wn[k]);
-  free(wn); free(wcls);
+
+  /* 3a. a route that INVOKES an ivar's writer. */
+  oa_kill_iv_writers(c, sl, n, &ivnames);
 
   OaByName oa_bn = oa_byname_build(c, sl, n);
   ANameHash oa_call_names;
@@ -20943,13 +21032,10 @@ static int narrow_object_arrays(Compiler *c) {
   OaPend *pend = NULL; int npend = 0, cpend = 0;
   /* 4. CallNodes: classify slot-as-receiver (supported op + element evidence)
         and slot-as-arg (positional into a resolvable free method -> edge). */
-  for (int id = 0; id < nt->count; id++) {
-    NodeKind ty_k = nt_kind(nt, id);
-    if (ty_k != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     if (dead && dead[id]) continue;
     const char *name = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
-    int has_block = nt_ref(nt, id, "block") >= 0;
     int args = nt_ref(nt, id, "arguments");
     int argc = 0; const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
     if (recv >= 0 && read_slot[recv] >= 0)
@@ -21040,16 +21126,17 @@ static int narrow_object_arrays(Compiler *c) {
 
   /* 5. LocalVariableWriteNode sources: object literal -> evidence; alias to
         another slot -> edge; empty/nil -> neutral; anything else -> kill. */
-  for (int id = 0; id < nt->count; id++) {
-    NodeKind ty_k = nt_kind(nt, id);
-    if (ty_k != NK_LocalVariableWriteNode) continue;
-    if (dead && dead[id]) continue;
-    int sidx = c->nscope[id];
-    const char *nm = nt_str(nt, id, "name");
-    LocalVar *lv = nm ? scope_local(&c->scopes[sidx], nm) : NULL;
-    int S = lv ? oa_find(sl, n, sidx, lv) : -1;
-    if (S < 0) continue;
-    oa_classify_value(c, sl, n, read_slot, call_ret, claimed, S, nt_ref(nt, id, "value"));
+  if (has_any_lv) {
+    NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, id) {
+      if (dead && dead[id]) continue;
+      int sidx = c->nscope[id];
+      if (sidx < 0 || sidx >= c->nscopes || !has_lv_slot[sidx]) continue;
+      const char *nm = nt_str(nt, id, "name");
+      LocalVar *lv = nm ? scope_local(&c->scopes[sidx], nm) : NULL;
+      int S = lv ? oa_find(sl, n, sidx, lv) : -1;
+      if (S < 0) continue;
+      oa_classify_value(c, sl, n, read_slot, call_ret, claimed, S, nt_ref(nt, id, "value"));
+    }
   }
 
   /* 5'. a parameter's default: one more of its sources */
@@ -21057,73 +21144,41 @@ static int narrow_object_arrays(Compiler *c) {
 
   /* 5a. InstanceVariableWriteNode sources, the same way; a write from a
          method of another class (or a singleton method) is unvetted. */
-  for (int id = 0; id < nt->count; id++) {
-    NodeKind ty_k = nt_kind(nt, id);
-    if (ty_k != NK_InstanceVariableWriteNode) continue;
-    const char *nm = nt_str(nt, id, "name");
-    Scope *sc = comp_scope_of(c, id);
-    if (!nm || !sc || OA_IE_KILL(id, nm)) continue;
-    int i = OA_IVSLOT(sc->class_id, nm);
-    if (i < 0) continue;
-    if (sc->is_cmethod) sl[i].alive = 0;
-    else oa_classify_value(c, sl, n, read_slot, call_ret, claimed, i, nt_ref(nt, id, "value"));
+  if (ivnames.n) {
+    NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, id) {
+      const char *nm = nt_str(nt, id, "name");
+      Scope *sc = comp_scope_of(c, id);
+      if (!nm || !sc || OA_IE_KILL(id, nm)) continue;
+      int i = OA_IVSLOT(sc->class_id, nm);
+      if (i < 0) continue;
+      if (sc->is_cmethod) sl[i].alive = 0;
+      else oa_classify_value(c, sl, n, read_slot, call_ret, claimed, i, nt_ref(nt, id, "value"));
+    }
   }
 
-  /* 5a'. a constant's writes: `X = v` (or `M::X = v`) in statement position
-          is its source; any other write form, or one whose value is used
-          too, is unvetted. */
-  for (int id = 0; id < nt->count; id++) {
-    NodeKind ty_k = nt_kind(nt, id);
-    int tgt = ty_k == NK_ConstantPathWriteNode || ty_k == NK_ConstantPathOrWriteNode ||
-              ty_k == NK_ConstantPathOperatorWriteNode || ty_k == NK_ConstantPathAndWriteNode ? nt_ref(nt, id, "target") : -1;
-    LocalVar *cv = tgt >= 0 ? comp_const_at(c, tgt) :
-                   ty_k == NK_ConstantWriteNode || ty_k == NK_ConstantOrWriteNode || ty_k == NK_ConstantOperatorWriteNode ||
-                   ty_k == NK_ConstantAndWriteNode || ty_k == NK_ConstantTargetNode || ty_k == NK_ConstantPathTargetNode
-                   ? comp_const_at(c, id) : NULL;
-    int S = cv ? oa_find(sl, n, OA_CONST, cv) : -1;
-    if (S < 0) continue;
-    if (ty_k == NK_ConstantTargetNode && oa_masgn_call_of(nt, par, id) >= 0) continue;   /* (step 5f) */
-    int v = nt_ref(nt, id, "value");
-    /* (an empty `[]` filled later is built at the kind the passes that
-       stamp empty literals give it, which no write inference of a constant
-       brings into line with this slot) */
-    if (!((ty_k == NK_ConstantWriteNode || ty_k == NK_ConstantPathWriteNode) && id < nc && value_ok[id]) ||
-        is_empty_array_literal(nt, v, c->node_cap)) {
-      sl[S].alive = 0;
-      continue;
-    }
-    int lit = oa_frozen_literal(nt, v);
-    oa_classify_value(c, sl, n, read_slot, call_ret, claimed, S, lit);
-    if (tgt >= 0) claimed[tgt] = 1;   /* `M::X =`'s target path is the write, no read */
-    /* nothing re-derives a constant's literal from the constant: built at
-       the narrowed kind in place, or the write would hand it a poly array */
-    if (nt_kind(nt, lit) == NK_ArrayNode) oa_note_src(S, lit);
-  }
+  /* 5a'. a constant's writes: `X = v` (or `M::X = v`) in statement position */
+  if (has_const_slot) oa_classify_const_writes(c, sl, n, read_slot, call_ret, claimed, value_ok, par, nc);
 
   /* 5b. a return slot's own value: the method's tail expression and every
-         explicit `return`, classified exactly like a local's write sources.
-         A slot already dead is classified too, as the explicit returns below
-         are: the tail call's value then joins it and dies with it. Skipped,
-         the tail kept its statement position as a modeled consumer, so the
-         callee narrowed under a caller that had refused to; the caller read
-         that narrowed value back and stopped being a slot, and the two traded
-         the verdict every round until the cap (#7993). */
-  for (int i = 0; i < n; i++) {
-    if (sl[i].lv || sl[i].ici >= 0) continue;
-    Scope *M = &c->scopes[sl[i].sidx];
-    int bn = 0; const int *bl = M->body >= 0 ? nt_arr(nt, M->body, "body", &bn) : NULL;
-    if (!bl || bn == 0) { sl[i].alive = 0; continue; }
-    oa_classify_value(c, sl, n, read_slot, call_ret, claimed, i, bl[bn - 1]);
-  }
-  for (int id = 0; id < nt->count; id++) {
-    NodeKind ty_k = nt_kind(nt, id);
-    if (ty_k != NK_ReturnNode) continue;
-    if (dead && dead[id]) continue;
-    int R = oa_find(sl, n, c->nscope[id], NULL);
-    if (R < 0) continue;
-    int rn; const int *rv = nt_call_args(nt, id, &rn);
-    if (!rv || rn != 1) { if (rn != 0) sl[R].alive = 0; continue; }   /* a bare `return` is nil: neutral */
-    oa_classify_value(c, sl, n, read_slot, call_ret, claimed, R, rv[0]);
+         explicit `return`, classified exactly like a local's write sources. */
+  if (has_any_ret) {
+    for (int i = 0; i < n; i++) {
+      if (sl[i].lv || sl[i].ici >= 0) continue;
+      Scope *M = &c->scopes[sl[i].sidx];
+      int bn = 0; const int *bl = M->body >= 0 ? nt_arr(nt, M->body, "body", &bn) : NULL;
+      if (!bl || bn == 0) { sl[i].alive = 0; continue; }
+      oa_classify_value(c, sl, n, read_slot, call_ret, claimed, i, bl[bn - 1]);
+    }
+    NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
+      if (dead && dead[id]) continue;
+      int sidx = c->nscope[id];
+      if (sidx < 0 || sidx >= c->nscopes || !has_ret_slot[sidx]) continue;
+      int R = oa_find(sl, n, sidx, NULL);
+      if (R < 0) continue;
+      int rn; const int *rv = nt_call_args(nt, id, &rn);
+      if (!rv || rn != 1) { if (rn != 0) sl[R].alive = 0; continue; }   /* a bare `return` is nil: neutral */
+      oa_classify_value(c, sl, n, read_slot, call_ret, claimed, R, rv[0]);
+    }
   }
 
   /* 5c. a method reachable other than through a call site this pass resolved
@@ -21156,21 +21211,23 @@ static int narrow_object_arrays(Compiler *c) {
   anh_free(&spelled);
   /* a constant reached by a name the program computes or spells as a
      String: `const_get("X")` keeps X boxed, `const_get(name)` every one */
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *cn = nt_str(nt, id, "name");
-    if (!cn || !(sp_streq(cn, "const_get") || sp_streq(cn, "const_set") || sp_streq(cn, "remove_const") ||
-                 sp_streq(cn, "const_source_location"))) continue;
-    int args = nt_ref(nt, id, "arguments"), argc = 0;
-    const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
-    const char *lit = NULL;
-    if (argc >= 1 && nt_kind(nt, argv[0]) == NK_SymbolNode) continue;   /* (spelled above) */
-    if (argc >= 1 && nt_kind(nt, argv[0]) == NK_StringNode) {
-      lit = nt_str(nt, argv[0], "content");
-      const char *sep = lit ? strrchr(lit, ':') : NULL;
-      if (sep) lit = sep + 1;
-    }
-    for (int i = 0; i < n; i++)
-      if (sl[i].sidx == OA_CONST && (!lit || sp_streq(lit, sl[i].lv->name))) sl[i].alive = 0;
+  if (has_const_slot) {
+    const char *cg_names[4] = { "const_get", "const_set", "remove_const", "const_source_location" };
+    for (int ni = 0; ni < 4; ni++)
+      for (int id = an_calls_named_first(c, cg_names[ni]); id >= 0; id = an_calls_named_next(id)) {
+        if (nt_kind(nt, id) != NK_CallNode) continue;
+        int args = nt_ref(nt, id, "arguments"), argc = 0;
+        const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+        const char *lit = NULL;
+        if (argc >= 1 && nt_kind(nt, argv[0]) == NK_SymbolNode) continue;   /* (spelled above) */
+        if (argc >= 1 && nt_kind(nt, argv[0]) == NK_StringNode) {
+          lit = nt_str(nt, argv[0], "content");
+          const char *sep = lit ? strrchr(lit, ':') : NULL;
+          if (sep) lit = sep + 1;
+        }
+        for (int i = 0; i < n; i++)
+          if (sl[i].sidx == OA_CONST && (!lit || sp_streq(lit, sl[i].lv->name))) sl[i].alive = 0;
+      }
   }
 
   /* Enumerable#each_with_index answers `self` from the block arm of
@@ -21184,11 +21241,10 @@ static int narrow_object_arrays(Compiler *c) {
      call's value, which no slot models, so it stays unclaimed and its
      component dies -- claimed, `a = xs.filter_map { }` narrowed under an
      `a.reject { }` no slot had vetted, and the call was refused. */
-  NT_FOREACH_KIND(nt, NK_IfNode, id) {
-    int pred = nt_ref(nt, id, "predicate");
-    if (pred < 0 || nt_kind(nt, pred) != NK_CallNode || nt_ref(nt, pred, "receiver") >= 0) continue;
-    const char *pn = nt_str(nt, pred, "name");
-    if (!pn || !sp_streq(pn, "block_given?")) continue;
+  for (int pred = an_calls_named_first(c, "block_given?"); pred >= 0; pred = an_calls_named_next(pred)) {
+    if (pred >= nc || nt_kind(nt, pred) != NK_CallNode || nt_ref(nt, pred, "receiver") >= 0) continue;
+    int id = par[pred];
+    if (id < 0 || id >= nc || nt_kind(nt, id) != NK_IfNode || nt_ref(nt, id, "predicate") != pred) continue;
     int arms[2];
     arms[0] = nt_ref(nt, id, "statements");
     int sub = nt_ref(nt, id, "subsequent");
@@ -21267,11 +21323,11 @@ static int narrow_object_arrays(Compiler *c) {
         write claimed it above, the value went somewhere unmodeled. And a
         return slot no call site reached at all may be a method entered by
         a route this pass never saw (oa_unreached_returns). */
-  for (int id = 0; id < nt->count; id++)
+  for (int id = 0; id < nt->count; id++) {
     if (call_ret[id] >= 0 && !claimed[id] && !value_ok[id]) sl[call_ret[id]].alive = 0;
-  oa_unreached_returns(c, sl, n, &oa_named); anh_free(&oa_named.h);
-  for (int id = 0; id < nt->count; id++)
     if (read_slot[id] >= 0 && !claimed[id]) sl[read_slot[id]].alive = 0;
+  }
+  oa_unreached_returns(c, sl, n, &oa_named); anh_free(&oa_named.h);
 
   /* 7. resolve components: roll member alive/cls up to the root, then a
         component narrows only if every member is alive and one class is known. */
@@ -21462,6 +21518,7 @@ static int narrow_object_arrays(Compiler *c) {
   free(ivslot);
   #undef OA_IE_KILL
   #undef OA_IVSLOT
+  free(has_lv_slot); free(has_ret_slot);
   free(sl); free(read_slot); free(call_ret); free(claimed); free(value_ok); free(walk_disc); free(attr_sym); free(dead);
   return changed;
 }
@@ -23250,56 +23307,61 @@ static TyKind ekh_locked_iter_param_elem(Compiler *c, int key) {
 /* (set while the class structure is built, ahead of any inference: a write
    of no type yet says nothing then, and the mark it would pin only widens) */
 static int g_eh_pre_infer = 0;
+static int eh_int_cmp(const void *a, const void *b) {
+  int x = *(const int *)a, y = *(const int *)b;
+  return (x > y) - (x < y);
+}
 static int mark_empty_hash_key_ctx(Compiler *c) {
   int changed = 0;
   if (!c->hash_want) return 0;
   const NodeTable *nt = c->nt;
-  /* The `tap` / `then` / `yield_self` block parameters, collected once. The hop
-     loop below follows a key operation written on such a parameter back to the
-     call's own receiver (#4026), and it asked by scanning the whole node table
-     -- per key site, per hop, and this pass runs on every fixpoint iteration.
-     Ascending id order is the order the scan visited in, so the first match
-     here is the match it found. */
-  int tp_n = 0, ncall = 0;
-  const char **tp_name = NULL;
-  int *tp_recv = NULL;
-  (void)nt_nodes_of_kind(nt, NK_CallNode, &ncall);
-  if (ncall > 0) {
-    /* One CallNode is the most entries this can take, so size to that and fill
-       in a single walk: no growth step to get an allocation failure half way
-       through, which would leave SOME blocks followed and the rest not. */
-    tp_name = sp_xmalloc(sizeof(*tp_name) * (size_t)ncall);
-    tp_recv = sp_xmalloc(sizeof(*tp_recv) * (size_t)ncall);
-    NT_FOREACH_KIND(nt, NK_CallNode, tcid) {
-      const char *cn = nt_str(nt, tcid, "name");
-      if (!cn || !is_tap_alias(cn)) continue;
-      int blk = nt_ref(nt, tcid, "block");
-      if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
-      const char *pn = block_param_name(c, blk, 0);
-      if (!pn) continue;
-      tp_name[tp_n] = pn;
-      tp_recv[tp_n] = nt_ref(nt, tcid, "receiver");
-      tp_n++;
+  /* The `tap` / `then` / `yield_self` block parameters, collected once in
+     ascending id order via the call-name index. */
+  const char *tap_names[4] = { "tap", "then", "yield_self", NULL };
+  const char *key_ops[16] = {
+    "fetch", "[]", "[]=", "store", "key?", "has_key?", "include?", "member?",
+    "dig", "slice", "except", "values_at", "fetch_values", "assoc", "delete", NULL
+  };
+  int tp_n = 0, *tcalls = NULL;
+  int ntcalls = an_calls_named_any(c, tap_names, nt->count, &tcalls);
+  const char **tp_name = ntcalls > 0 ? sp_xmalloc(sizeof(*tp_name) * (size_t)ntcalls) : NULL;
+  int *tp_recv = ntcalls > 0 ? sp_xmalloc(sizeof(*tp_recv) * (size_t)ntcalls) : NULL;
+  for (int q = 0; q < ntcalls; q++) {
+    int tcid = tcalls[q];
+    if (nt_kind(nt, tcid) != NK_CallNode) continue;
+    int blk = nt_ref(nt, tcid, "block");
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+    const char *pn = block_param_name(c, blk, 0);
+    if (!pn) continue;
+    tp_name[tp_n] = pn;
+    tp_recv[tp_n] = nt_ref(nt, tcid, "receiver");
+    tp_n++;
+  }
+  free(tcalls);
+  int *cands = NULL;
+  int ncands = an_calls_named_any(c, key_ops, nt->count, &cands);
+  int ccands = ncands;
+  const NodeKind iwk[4] = {
+    NK_IndexOrWriteNode, NK_IndexAndWriteNode, NK_IndexOperatorWriteNode, NK_IndexTargetNode
+  };
+  int added_iw = 0;
+  for (int ki = 0; ki < 4; ki++) {
+    NT_FOREACH_KIND(nt, iwk[ki], wid) {
+      if (ncands == ccands) {
+        ccands = ccands ? ccands * 2 : 32;
+        cands = sp_xrealloc(cands, sizeof(int) * (size_t)ccands);
+      }
+      cands[ncands++] = wid;
+      added_iw = 1;
     }
   }
-  for (int id = 0; id < nt->count; id++) {
+  if (added_iw && ncands > 1) qsort(cands, (size_t)ncands, sizeof(int), eh_int_cmp);
+  for (int ci_cand = 0; ci_cand < ncands; ci_cand++) {
+    int id = cands[ci_cand];
     NodeKind idk = nt_kind(nt, id);
-    /* `h[k] ||= v` and friends select a variant by their key exactly like a
-       read does, but they are not CallNodes, so the name gate below never saw
-       them and an Integer key fell back to StrPolyHash (#3353) */
     int is_idx_write = (idk == NK_IndexOrWriteNode || idk == NK_IndexAndWriteNode ||
                         idk == NK_IndexOperatorWriteNode || idk == NK_IndexTargetNode);
     if (idk != NK_CallNode && !is_idx_write) continue;
-    const char *nm = is_idx_write ? "[]" : nt_str(nt, id, "name");
-    /* `[]=` / `store` name the key in arg 0 exactly as the reads do, and say
-       the same thing about which variant the literal has to be (#4026), as do
-       the other key-taking methods. */
-    static const char *const key_ops[] = {
-      "fetch", "[]", "[]=", "store", "key?", "has_key?", "include?", "member?",
-      "dig", "slice", "except", "values_at", "fetch_values", "assoc", "delete", NULL };
-    int is_key_op = 0;
-    for (int k = 0; nm && key_ops[k] && !is_key_op; k++) if (sp_streq(nm, key_ops[k])) is_key_op = 1;
-    if (!is_key_op) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0 || recv >= c->node_cap) continue;
     /* A `tap` / `then` block parameter is another name for the call's own
@@ -23530,6 +23592,7 @@ static int mark_empty_hash_key_ctx(Compiler *c) {
       }
     }
   }
+  free(cands);
   free((void *)tp_name);
   free(tp_recv);
   return changed;
@@ -35218,16 +35281,24 @@ static int struct_new_member_arg(Compiler *c, int u, int ci, int a) {
    the slot held a copy, and the constructor's sp_String * parameter did not
    build. Answers 1 when it changed anything. */
 static int promote_ivar_handle_stores(Compiler *c) {
+  int any_shared = 0;
+  for (int ci = 0; ci < c->nclasses && !any_shared; ci++)
+    for (int iv = 0; iv < c->classes[ci].nivars; iv++)
+      if (c->classes[ci].ivar_types[iv] == TY_STRBUF && c->classes[ci].ivar_str_shared[iv]) { any_shared = 1; break; }
+  if (!any_shared) return 0;
   const NodeTable *nt = c->nt;
   int changed = 0;
   MtabMark mt_pass = mtab_mark(c);
   NT_FOREACH_KIND(nt, NK_CallNode, u) {
-    mtab_push_in(c, u);   /* (what the call's name asks of the tables is the call's) */
     const char *nm = nt_str(nt, u, "name");
+    if (!nm) continue;
+    int is_set = name_is_plain_setter(nm), is_sc = !is_set && is_struct_constructor(nm);
+    if (!is_set && !is_sc) continue;
     int recv = nt_ref(nt, u, "receiver");
-    if (!nm || recv < 0 || nt_ref(nt, u, "block") >= 0) continue;
+    if (recv < 0 || nt_ref(nt, u, "block") >= 0) continue;
+    mtab_push_in(c, u);   /* (what the call's name asks of the tables is the call's) */
     TyKind rt = infer_type(c, recv);
-    if (ty_is_object(rt) && name_is_plain_setter(nm)) {
+    if (is_set && ty_is_object(rt)) {
       int argc; const int *argv = nt_call_args(nt, u, &argc);
       char base[256], ivn[258];
       if (argc != 1 || !setter_base_name(nm, base, sizeof base)) continue;
@@ -35240,8 +35311,7 @@ static int promote_ivar_handle_stores(Compiler *c) {
         changed |= dyn_pull_arg(c, argv[0], 1);
       continue;
     }
-    if (!is_struct_constructor(nm)) continue;
-    if (rt != TY_CLASS) continue;
+    if (!is_sc || rt != TY_CLASS) continue;
     TyKind ut = infer_type(c, u);
     int ci = ty_is_object(ut) ? ty_object_class(ut) : -1;
     if (ci < 0 || !(c->classes[ci].is_struct || c->classes[ci].is_data) ||
@@ -35265,8 +35335,25 @@ static int promote_forwarded_rest_args(Compiler *c) {
   fwd_memo_fresh(c);
   g_fwd_codegen = 0;
   changed |= fwd_super_string_params(c);
-  for (int u = comp_kind_first(c, NK_CallNode); u >= 0; u = comp_kind_next(c, u)) {
-    if (nt_kind(nt, u) != NK_CallNode) continue;
+  ANameHash rest_names; memset(&rest_names, 0, sizeof rest_names);
+  for (int s = 0; s < c->nscopes; s++) {
+    if (c->scopes[s].rest_idx < 0 || !fwd_rest_bits(c, s)) continue;
+    const char *sn = c->scopes[s].name;
+    if (sn) {
+      if (!anh_has(&rest_names, sn)) anh_add(&rest_names, sn);
+      if (is_initialize_name(sn) && !anh_has(&rest_names, "new")) anh_add(&rest_names, "new");
+    }
+    if (c->scopes[s].shadow_user && !anh_has(&rest_names, c->scopes[s].shadow_user))
+      anh_add(&rest_names, c->scopes[s].shadow_user);
+  }
+  if (!rest_names.n) { dyn_memo_stale(); return changed; }
+  for (int k = 0; k < c->nclasses; k++)
+    for (int a = 0; a < c->classes[k].naliases; a++)
+      if (c->classes[k].alias_new[a] && !anh_has(&rest_names, c->classes[k].alias_new[a]))
+        anh_add(&rest_names, c->classes[k].alias_new[a]);
+  NT_FOREACH_KIND(nt, NK_CallNode, u) {
+    const char *un = nt_str(nt, u, "name");
+    if (!un || !anh_has(&rest_names, un)) continue;
     int a = nt_ref(nt, u, "arguments");
     if (a < 0) continue;
     int t = fwd_call_target(c, u);
@@ -35298,6 +35385,7 @@ static int promote_forwarded_rest_args(Compiler *c) {
       changed |= dyn_pull_arg(c, av[k], 1);
     }
   }
+  anh_free(&rest_names);
   dyn_memo_stale();
   return changed;
 }

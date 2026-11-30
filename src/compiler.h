@@ -1244,6 +1244,7 @@ typedef struct {
   char **cs_names;
   char **cs_kinds;
   int ncs, ccs;
+  short core_slot; /* cached builtin_core_class_slot(name), -1 if none */
 } ClassInfo;
 
 /* The bits of ClassInfo.ivar_elems_shared */

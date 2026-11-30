@@ -29,9 +29,20 @@
    dereferencing its string. The query side folds to a constant: the callers
    pass string literals, and the accessors below are inline, so
    sp_field_disc("receiver") is computed at compile time. */
+#if defined(__GNUC__) || defined(__clang__)
+#define NT_INLINE static inline __attribute__((always_inline))
+#else
+#define NT_INLINE static inline
+#endif
 #define SP_FIELD_DISC(k, klen) ((unsigned)(unsigned char)(k)[0] | ((unsigned)(klen) << 8))
-static inline unsigned sp_field_disc(const char *k) {
+NT_INLINE unsigned sp_field_disc(const char *k) {
   return SP_FIELD_DISC(k, __builtin_strlen(k));
+}
+NT_INLINE int nt_key_eq(const char *a, const char *b) {
+  for (;; a++, b++) {
+    if (*a != *b) return 0;
+    if (*a == 0) return 1;
+  }
 }
 /* A call rename nt_node_swap_str or nt_node_restore_str made: the name it
    replaced and the one it set, or cut when either did not fit. */
@@ -555,34 +566,38 @@ static inline const char *nt_type(const NodeTable *nt, int id) {
   unsigned char k = nt->nodes[id].kind;
   return k ? sp_kind_names[k - 1] : NULL;
 }          /* NULL if unset */
-static inline const char *nt_str(const NodeTable *nt, int id, const char *key) {
+static inline const char *nt_str_d(const NodeTable *nt, int id, const char *key, unsigned d) {
   NT_WORK();
   if (id < 0 || id >= nt->count) return NULL;
   const SpNode *nd = &nt->nodes[id];
-  unsigned d = sp_field_disc(key);
   for (int j = 0; j < nd->ns; j++)
     if (nd->s[j].disc == d && sp_streq(nd->s[j].key, key)) return nd->s[j].val;
   return NULL;
 }
+NT_INLINE const char *nt_str(const NodeTable *nt, int id, const char *key) {
+  return nt_str_d(nt, id, key, sp_field_disc(key));
+}
 /* Overwrite an existing string field's value (no-op if the key is absent).
    Returns 1 if the field was found and updated. */
 int         nt_set_str(NodeTable *nt, int id, const char *key, const char *val);
-static inline size_t nt_str_len(const NodeTable *nt, int id, const char *key) {
+static inline size_t nt_str_len_d(const NodeTable *nt, int id, const char *key, unsigned d) {
   if (id < 0 || id >= nt->count) return 0;
   const SpNode *nd = &nt->nodes[id];
-  unsigned d = sp_field_disc(key);
   for (int j = 0; j < nd->ns; j++)
     if (nd->s[j].disc == d && sp_streq(nd->s[j].key, key)) return nd->s[j].val_len;
   return 0;
 }
+NT_INLINE size_t nt_str_len(const NodeTable *nt, int id, const char *key) {
+  return nt_str_len_d(nt, id, key, sp_field_disc(key));
+}
 static const char *const NT_POS_KEYS[4] = { "node_line", "node_file", "node_col", "node_bi" };
 /* The slot a position key is held in (SpNode.pos), -1 for any other key.
    With a literal key, as the callers pass, it folds to a constant. */
-static inline int nt_pos_slot(const char *key) {
-  if (sp_streq(key, "node_line")) return 0;
-  if (sp_streq(key, "node_file")) return 1;
-  if (sp_streq(key, "node_col")) return 2;
-  if (sp_streq(key, "node_bi")) return 3;
+NT_INLINE int nt_pos_slot(const char *key) {
+  if (nt_key_eq(key, "node_line")) return 0;
+  if (nt_key_eq(key, "node_file")) return 1;
+  if (nt_key_eq(key, "node_col")) return 2;
+  if (nt_key_eq(key, "node_bi")) return 3;
   return -1;
 }
 #define NT_CF_IGNORE_VIS  (1u << 0)
@@ -594,27 +609,39 @@ static inline int nt_pos_slot(const char *key) {
 #define NT_CF_VIS_ENFORCE (1u << 6)
 #define NT_CF_SEND_BLIND  (1u << 7)
 extern const char *const NT_CFLAG_KEYS[6];
-static inline int nt_cflag_slot(const char *key) {
-  if (strcmp(key, "ignore_visibility") == 0) return 0;
-  if (strcmp(key, "safe_nav") == 0) return 1;
-  if (strcmp(key, "attr_write") == 0) return 2;
-  if (strcmp(key, "vcall") == 0) return 3;
-  if (strcmp(key, "dyn_arm") == 0) return 4;
-  if (strcmp(key, "self_call") == 0) return 5;
+NT_INLINE int nt_cflag_slot(const char *key) {
+  if (nt_key_eq(key, "ignore_visibility")) return 0;
+  if (nt_key_eq(key, "safe_nav")) return 1;
+  if (nt_key_eq(key, "attr_write")) return 2;
+  if (nt_key_eq(key, "vcall")) return 3;
+  if (nt_key_eq(key, "dyn_arm")) return 4;
+  if (nt_key_eq(key, "self_call")) return 5;
   return -1;
 }
-static inline long long nt_int(const NodeTable *nt, int id, const char *key, long long dflt) {
+static inline long long nt_int_d(const NodeTable *nt, int id, const char *key, unsigned d, long long dflt) {
   NT_WORK();
   if (id < 0 || id >= nt->count) return dflt;
   const SpNode *nd = &nt->nodes[id];
-  int ps = nt_pos_slot(key);
-  if (ps >= 0) return (nd->posmask >> ps) & 1 ? nd->pos[ps] : dflt;
-  int cs = nt_cflag_slot(key);
-  if (cs >= 0) return (nd->cmask >> cs) & 1 ? (long long)((nd->cflags >> cs) & 1) : dflt;
-  unsigned d = sp_field_disc(key);
   for (int j = 0; j < nd->ni; j++)
     if (nd->i[j].disc == d && sp_streq(nd->i[j].key, key)) return nd->i[j].val;
   return dflt;
+}
+NT_INLINE long long nt_int(const NodeTable *nt, int id, const char *key, long long dflt) {
+  int ps = nt_pos_slot(key);
+  if (ps >= 0) {
+    NT_WORK();
+    if (id < 0 || id >= nt->count) return dflt;
+    const SpNode *nd = &nt->nodes[id];
+    return (nd->posmask >> ps) & 1 ? nd->pos[ps] : dflt;
+  }
+  int cs = nt_cflag_slot(key);
+  if (cs >= 0) {
+    NT_WORK();
+    if (id < 0 || id >= nt->count) return dflt;
+    const SpNode *nd = &nt->nodes[id];
+    return (nd->cmask >> cs) & 1 ? (long long)((nd->cflags >> cs) & 1) : dflt;
+  }
+  return nt_int_d(nt, id, key, sp_field_disc(key), dflt);
 }
 /* PM_PARAMETER_FLAGS_REPEATED_PARAMETER (bit 2 of a parameter node's
    "flags"): the node repeats a name an earlier parameter of the same list
@@ -740,27 +767,31 @@ static inline int nt_any_builtin_call(const NodeTable *nt) {
 static inline void nt_clear_builtin_call(NodeTable *nt, int id) {
   nt_node_set_int(nt, id, "builtin_only", 0);
 }
-static inline int nt_ref(const NodeTable *nt, int id, const char *key) {
+static inline int nt_ref_d(const NodeTable *nt, int id, const char *key, unsigned d) {
   NT_WORK();
   if (id < 0 || id >= nt->count) return -1;
   const SpNode *nd = &nt->nodes[id];
-  unsigned d = sp_field_disc(key);
   for (int j = 0; j < nd->nr; j++)
     if (nd->r[j].disc == d && sp_streq(nd->r[j].key, key)) return nd->r[j].ref;
   return -1;
 }
-static inline const int *nt_arr(const NodeTable *nt, int id, const char *key, int *out_n) {
+NT_INLINE int nt_ref(const NodeTable *nt, int id, const char *key) {
+  return nt_ref_d(nt, id, key, sp_field_disc(key));
+}
+static inline const int *nt_arr_d(const NodeTable *nt, int id, const char *key, unsigned d, int *out_n) {
   NT_WORK();
   if (out_n) *out_n = 0;
   if (id < 0 || id >= nt->count) return NULL;
   const SpNode *nd = &nt->nodes[id];
-  unsigned d = sp_field_disc(key);
   for (int j = 0; j < nd->na; j++)
     if (nd->a[j].disc == d && sp_streq(nd->a[j].key, key)) {
       if (out_n) *out_n = nd->a[j].n;
       return nd->a[j].ids;
     }
   return NULL;
+}
+NT_INLINE const int *nt_arr(const NodeTable *nt, int id, const char *key, int *out_n) {
+  return nt_arr_d(nt, id, key, sp_field_disc(key), out_n);
 }
 /* Return the argument array of a CallNode / YieldNode / SuperNode `id`,
    setting *out_n to 0 and returning NULL when it has no ArgumentsNode. */

@@ -5625,7 +5625,10 @@ int desugar_enumerable_chain(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
+  const char *chain_calls[3] = { "chain", "+", NULL };
+  int *calls = NULL, ncalls = an_calls_named_any(c, chain_calls, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
@@ -5692,6 +5695,7 @@ int desugar_enumerable_chain(Compiler *c) {
     comp_stamp_scope_from(c, base, id);
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 
@@ -21078,25 +21082,27 @@ int desugar_builtin_enum_calls(Compiler *c) {
   if (!defcls) { free(chained); free(in_default); return 0; }
   int *exact = defcls + c->nclasses + 1;
   int fi_own = -1;  /* find_index_program_own, read once when needed */
-  for (int id = 0; chained && id < n0; id++) {
-    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") < 0) continue;
-    const char *nm = nt_str(nt, id, "name");
-    /* `recv.m.with_index { |x, i| }` is the Enumerator chain the typed
-       emitters serve per name (as map.with_index is); rewritten, the inner
-       call answers a plain Enumerator over the elements and the chain
-       loses the method it came from */
-    if (!nm || (!sp_streq(nm, "each") && !sp_streq(nm, "with_index") && !sp_streq(nm, "each_with_index"))) continue;
-    int er = nt_ref(nt, id, "receiver");
-    /* grep/grep_v answer an Array blockless, never an Enumerator, and their
-       block maps rather than iterates: `a.grep(p).each { }` is an each over
-       that Array, and left for the chain rule it was left unrewritten, so
-       the call named a method Array does not have (Benchmark.benchmark) */
-    const char *ern = (er >= 0 && er < n0) ? nt_str(nt, er, "name") : NULL;
-    if (ern && (sp_streq(ern, "grep") || sp_streq(ern, "grep_v"))) continue;
-    if (er >= 0 && er < n0 && nt_kind(nt, er) == NK_CallNode && nt_ref(nt, er, "block") < 0) chained[er] = 1;
-  }
+  const char *ec_names[3] = { "each", "with_index", "each_with_index" };
+  for (int ni = 0; chained && ni < 3; ni++)
+    for (int id = an_calls_named_first(c, ec_names[ni]); id >= 0 && id < n0; id = an_calls_named_next(id)) {
+      if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") < 0) continue;
+      int er = nt_ref(nt, id, "receiver");
+      /* grep/grep_v answer an Array blockless, never an Enumerator, and their
+         block maps rather than iterates: `a.grep(p).each { }` is an each over
+         that Array, and left for the chain rule it was left unrewritten, so
+         the call named a method Array does not have (Benchmark.benchmark) */
+      const char *ern = (er >= 0 && er < n0) ? nt_str(nt, er, "name") : NULL;
+      if (ern && (sp_streq(ern, "grep") || sp_streq(ern, "grep_v"))) continue;
+      if (er >= 0 && er < n0 && nt_kind(nt, er) == NK_CallNode && nt_ref(nt, er, "block") < 0) chained[er] = 1;
+    }
+  int ncalls = 0;
+  const int *cids = nt_nodes_of_kind(nt, NK_CallNode, &ncalls);
+  int *calls = ncalls > 0 ? sp_xmalloc(sizeof(int) * (size_t)ncalls) : NULL;
+  if (ncalls > 0) memcpy(calls, cids, sizeof(int) * (size_t)ncalls);
   MtabMark mt_pass = mtab_mark(c);
-  for (int id = 0; id < n0; id++) {
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (id >= n0) break;
     mtab_pop(c, mt_pass);
     if (nt_kind(nt, id) != NK_CallNode) continue;
     mtab_push_in(c, id);   /* (what the call's name asks of the tables is the call's) */
@@ -21711,6 +21717,7 @@ int desugar_builtin_enum_calls(Compiler *c) {
     changed = 1;
   }
   mtab_pop(c, mt_pass);
+  free(calls);
   free(chained); free(in_default); free(defcls);
   return changed;
 }
@@ -30726,14 +30733,26 @@ static int mm_call(Compiler *c, NodeTable *nt, int id, int r, const char *nm, in
    BodyProxy#method_missing). `method_missing(:name, <args>, &blk)` on self.
    A bare super in a method with keyword parameters is left as it is. */
 int desugar_super_method_missing(Compiler *c) {
+  const char *mm_name = "method_missing";
+  int has_mm = an_scopes_named_first(c, mm_name) >= 0;
+  for (int k = 0; !has_mm && k < c->nclasses; k++)
+    for (int a = 0; a < c->classes[k].naliases; a++)
+      if (c->classes[k].alias_new[a] && sp_streq(c->classes[k].alias_new[a], mm_name)) { has_mm = 1; break; }
+  if (!has_mm) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0, *parent = NULL;
-  for (int def = 0; def < n0; def++) {
+  int ndefs = 0;
+  const int *dids = nt_nodes_of_kind(nt, NK_DefNode, &ndefs);
+  int *defs = ndefs > 0 ? sp_xmalloc(sizeof(int) * (size_t)ndefs) : NULL;
+  if (ndefs > 0) memcpy(defs, dids, sizeof(int) * (size_t)ndefs);
+  for (int q = 0; q < ndefs; q++) {
+    int def = defs[q];
+    if (def >= n0) break;
     if (nt_kind(nt, def) != NK_DefNode || nt_ref(nt, def, "receiver") >= 0) continue;
     const char *dn = nt_str(nt, def, "name");
-    if (!dn || sp_streq(dn, "method_missing")) continue;
+    if (!dn || sp_streq(dn, mm_name)) continue;
     Scope *s = NULL;
-    for (int i = 0; i < c->nscopes && !s; i++) if (c->scopes[i].def_node == def) s = &c->scopes[i];
+    for (int si = comp_def_newest(c, def); si >= 0; si = comp_def_older(c, si)) s = &c->scopes[si];
     if (!s || s->is_cmethod || s->class_id < 0 || comp_class_is_module(c, &c->classes[s->class_id]) ||
         c->classes[s->class_id].nsub_root > 0) continue;   /* (a native class's subclass: its super is the native binding's) */
     int sup[64], dep[64], ns = 0;
@@ -30797,6 +30816,7 @@ int desugar_super_method_missing(Compiler *c) {
       changed = 1;
     }
   }
+  free(defs);
   free(parent);
   return changed;
 }
@@ -34682,13 +34702,23 @@ int desugar_index_assign_value(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
   int *parent = NULL;
+  /* Snapshot ascending `[]=` call ids before rewrites grow/edit nt. */
+  int ccap = 0, cn = 0, *cids = NULL;
+  for (int id = an_calls_named_first(c, "[]="); id >= 0; id = an_calls_named_next(id)) {
+    if (id >= n0) break;
+    if (nt_kind(nt, id) != NK_CallNode || !nt_attr_write(nt, id) || nt_safe_nav(nt, id)) continue;
+    if (cn == ccap) { ccap = ccap ? ccap * 2 : 32; cids = sp_xrealloc(cids, sizeof(int) * (size_t)ccap); }
+    cids[cn++] = id;
+  }
+  if (cn == 0) return 0;
   MtabMark mt_pass = mtab_mark(c);
-  for (int id = 0; id < n0; id++) {
+  for (int ci2 = 0; ci2 < cn; ci2++) {
+    int id = cids[ci2];
     mtab_pop(c, mt_pass);
     if (nt_kind(nt, id) != NK_CallNode || !nt_attr_write(nt, id) || nt_safe_nav(nt, id)) continue;
     mtab_push_in(c, id);   /* (what the call's name asks of the tables is the call's) */
     const char *nm = nt_str(nt, id, "name");
-    if (!nm || !sp_streq(nm, "[]=") || nt_ref(nt, id, "block") >= 0) continue;
+    if (!nm || !is_index_assign(nm) || nt_ref(nt, id, "block") >= 0) continue;
     int recv = nt_ref(nt, id, "receiver");
     int an; const int *av = nt_call_args(nt, id, &an);
     if (!av || an < 2) continue;
@@ -34793,6 +34823,7 @@ int desugar_index_assign_value(Compiler *c) {
   }
   mtab_pop(c, mt_pass);
   free(parent);
+  free(cids);
   return changed;
 }
 

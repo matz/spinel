@@ -1119,9 +1119,9 @@ static sp_int sp_sock_write(sp_File *f, const char *s, size_t n) {
 /* Direct write to a regular file's descriptor, bypassing the stdio
    buffer. IO#syswrite is unbuffered: the bytes must reach the file
    before the next call returns, so there is nothing to flush and no
-   read/write switching hazard on the shared FILE*. Sockets and sync
-   parkable handles keep sp_sock_write, which already writes straight
-   to the descriptor. */
+   read/write switching hazard on the shared FILE*. A handle whose writes
+   park (sp_io_write_parks) keeps sp_sock_write, which already writes
+   straight to the descriptor. */
 static sp_int sp_io_write_raw(sp_File *f, const char *s, size_t n) {
   int fd = fileno(f->fp);
   size_t off = 0;
@@ -1222,15 +1222,18 @@ void sp_io_check_readable(sp_File *f) {
 
 /* Do this handle's writes wait in the scheduler while the descriptor is
    full? A socket's do, and so do a pipe's, a FIFO's or a terminal's when
-   stdio holds nothing between calls: a sync handle (an IO.pipe write end)
-   or stderr, which stdio leaves unbuffered. So does a handle whose
-   descriptor is O_NONBLOCK (wnonblock, as a write here set it), which
-   `sync = false` leaves set: stdio would drop bytes on EAGAIN. IO#write,
-   IO#puts, IO#print, IO#putc and Kernel#warn all write through
-   sp_File_write_len, which asks this. */
+   stdio holds nothing between calls: a sync handle (an IO.pipe write end,
+   or STDERR from the start), which stdio leaves unbuffered. STDERR's do
+   after `sync = false` as well, and so do those of a handle on the open
+   file of an IO.pipe write end (wown: the end itself, a dup of it, a
+   stream reopened onto it): another handle on that open file can set
+   O_NONBLOCK on it later. So does a handle whose descriptor is O_NONBLOCK
+   (wnonblock, as a write here set it), which `sync = false` leaves set:
+   stdio would drop bytes on EAGAIN. IO#write, IO#puts, IO#print, IO#putc
+   and Kernel#warn all write through sp_File_write_len, which asks this. */
 static int sp_io_write_parks(sp_File *f) {
   if (f->is_sock || f->own_buf == SP_OWN_SOCK) return 1;
-  return (f->sync_on || f->fp == stderr || f->wnonblock == 1) && sp_io_parkable(f);
+  return (f->sync_on || f->fp == stderr || f->wown || f->wnonblock == 1) && sp_io_parkable(f);
 }
 static sp_int sp_File_write_len(sp_File *f, const char *s, size_t n) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
   /* the raw loop is what fwrite would do on an unbuffered stream, and it can
@@ -1292,8 +1295,7 @@ sp_int sp_File_syswrite(sp_File *f, const char *s, size_t n) {SP_GC_ROOT(f);SP_G
   SP_IO_OPEN(f);
   sp_io_check_writable(f);
   if (!s) return 0;
-  if (f->is_sock || f->own_buf == SP_OWN_SOCK) return sp_sock_write(f, s, n);
-  if (f->sync_on && sp_io_parkable(f)) return sp_sock_write(f, s, n);
+  if (sp_io_write_parks(f)) return sp_sock_write(f, s, n);
   return sp_io_write_raw(f, s, n);
 }
 
@@ -1481,7 +1483,7 @@ void sp_io_stdout_check_frozen(void) { sp_io_check_frozen(sp_io_stdout()); }
 
 sp_File *sp_io_stderr(void) {
   static sp_StaticFile s = { SP_STATIC_FILE_LEAD, { NULL, SPL("<STDERR>"), SPL("w") } };
-  if (!s.f.fp) s.f.fp = stderr;
+  if (!s.f.fp) { s.f.fp = stderr; s.f.sync_on = 1; }   /* sync, as in CRuby; stdio starts stderr unbuffered */
   return &s.f;
 }
 
@@ -3511,10 +3513,13 @@ sp_bool sp_File_set_sync(sp_File *f, sp_bool on) {
      output, with no clue where it had hung. The stream is flushed first so
      the buffer swap loses nothing. A handle on a terminal stays unbuffered
      when sync goes off: CRuby writes a terminal through whatever #sync
-     answers (sp_main_stack_run does the same for STDOUT at start). */
+     answers (sp_main_stack_run does the same for STDOUT at start). A handle
+     on the open file of an IO.pipe write end (wown) stays unbuffered too: its
+     writes park (sp_io_write_parks), and bytes a bare print or puts left in
+     the stream would reach the pipe after them. */
   fflush(f->fp);
   if (f->fp != sp_io_closed_sentinel())
-    setvbuf(f->fp, NULL, (on || isatty(fileno(f->fp))) ? _IONBF : _IOFBF, 0);
+    setvbuf(f->fp, NULL, (on || f->wown || isatty(fileno(f->fp))) ? _IONBF : _IOFBF, 0);
   return on;
 }
 sp_bool sp_File_autoclose_p(sp_File *f) { SP_IO_OPEN(f); return !f->no_autoclose; }
@@ -3562,14 +3567,19 @@ sp_File *sp_File_reopen_io(sp_File *f, sp_File *other) {SP_GC_ROOT(f);SP_GC_ROOT
      write end the handle writes through, and a full pipe parks its writer
      in the scheduler (sp_io_write_parks) instead of holding the worker in
      write(2) while a reader thread on that worker waits to drain it; back
-     onto a dup of the stream it is buffered again. stderr stays unbuffered. */
+     onto a dup of the stream it is buffered again. */
   /* and the other's open file is the program's own IO.pipe end, made
      before any child had it: a write may set it non-blocking, so two
      writers between a poll and a write cannot sleep in the kernel either */
   if (other->wown) { f->wown = 1; f->wgen = other->wgen; }
   { int osync = other->is_sock || other->sync_on;
     if (osync && !f->sync_on) sp_File_set_sync(f, 1);
-    else if (!osync && f->sync_on && f->fp != stderr) sp_File_set_sync(f, 0); }
+    else if (!osync) sp_File_set_sync(f, 0); }   /* buffered again, unless wown */
+  /* the descriptor shares the other's open file, and O_NONBLOCK with it: a
+     buffered write past the room would lose bytes on EAGAIN in stdio, so a
+     write parks (sp_io_write_parks) */
+  { int fl = fcntl(fileno(f->fp), F_GETFL);
+    if (fl >= 0 && (fl & O_NONBLOCK)) { f->wnonblock = 1; f->wgen = SP_ATOMIC_LOAD(&sp_io_child_fds_gen, __ATOMIC_ACQUIRE); } }
   /* a thread parked on the number waits on the old file, which the event
      set holds, not the number: readied now (sp_sched_ev_forget), it writes
      to the new one, as #reopen(path) does */
@@ -3603,7 +3613,7 @@ const char *sp_io_fd_mode(int fd) {
    descriptor -- so the copy starts where the original stands. glibc's and
    musl's fflush do both; BSD's only writes. A descriptor with no offset (a
    pipe) keeps its read-ahead with the original, as CRuby's does. The copy is close-on-exec, and sync where the
-   original is ($stderr always is). A File::Stat shares the handle type and
+   original is. A File::Stat shares the handle type and
    has no descriptor: it is answered as itself, as before. */
 sp_File *sp_File_dup(sp_File *f, int keep_frozen) {SP_GC_ROOT(f);
   if (f && f->mode && (strcmp(f->mode, "stat") == 0 || strcmp(f->mode, "lstat") == 0)) return f;
@@ -3646,7 +3656,7 @@ sp_File *sp_File_dup(sp_File *f, int keep_frozen) {SP_GC_ROOT(f);
   g->is_file = f->is_file;
   g->frozen = keep_frozen ? f->frozen : 0;
   g->timeout = SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE);
-  if (f->sync_on || f->fp == stderr) sp_File_set_sync(g, 1);
+  if (f->sync_on) sp_File_set_sync(g, 1);
   return g;
 }
 /* IO#close_on_exec? / #close_on_exec= via the FD_CLOEXEC descriptor flag. */
@@ -3932,6 +3942,8 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
   /* a mode given replaces the handle's, as CRuby's does: an earlier
      #binmode or #set_encoding no longer decides what a read answers */
   if (mode && mode[0]) { f->bin_flag = 0; f->ext_enc = 0; }
+  /* and the sync too: the new mode carries none */
+  if (mode && mode[0] && f->sync_on) sp_File_set_sync(f, 0);
   if (om != km) f->mode = om;
   f->lineno = 0;
   return f;

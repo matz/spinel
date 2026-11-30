@@ -20,8 +20,6 @@ static const char *cbi_identity_refusal(Compiler *c, int id, int recv, TyKind rt
    consumer takes the oint) and otherwise reads it as the plain scalar through
    sp_oint_arg (TypeError for nil) -- the same wrap the dispatcher applies to an
    oint producer, applied here because this emitter decides the form. */
-static void oint_open(Compiler *c, int id, TyKind t, Buf *b) { if (!node_is_oint(c, id)) buf_printf(b, "%s(", oint_arg(t)); }
-static void oint_close(Compiler *c, int id, Buf *b) { if (!node_is_oint(c, id)) buf_puts(b, ")"); }
 /* A plain answer where the call's consumer wants its oint form (the
    analysis marks the call nullable): wrapped as never nil. */
 static void oint_lift_open(Compiler *c, int id, TyKind t, Buf *b) { if (node_is_oint(c, id)) buf_printf(b, "%s(", oint_of(t)); }
@@ -5617,27 +5615,6 @@ static void emit_poly_split_args(Compiler *c, int argc, const int *argv, int tv,
 }
 
 /* emit_array_call past its prefix arms, under the empty-receiver views */
-/* An argument that runs no code of the program: a literal or a plain read.
-   The object-array fallback copies the receiver before the call runs its
-   arguments, so an argument that could change the receiver (`a.last((a.clear;
-   1))`) keeps the refusal. Stated alike in analyze_infer.c and
-   codegen_call_recv.c (oa_args_plain). */
-static int oa_args_plain(const NodeTable *nt, int id) {
-  int a = nt_ref(nt, id, "arguments"), n = 0;
-  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &n) : NULL;
-  for (int i = 0; i < n; i++) {
-    switch (nt_kind(nt, av[i])) {
-      case NK_IntegerNode: case NK_FloatNode: case NK_SymbolNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
-      case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode: case NK_ConstantReadNode:
-        break;
-      case NK_StringNode:
-        break;
-      default: return 0;
-    }
-  }
-  return 1;
-}
-
 static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");

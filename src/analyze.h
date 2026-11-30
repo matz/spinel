@@ -1861,5 +1861,6 @@ int std_stream_io_frozen(Compiler *c);   /* the program calls freeze on an IO */
    Array's. */
 int strh_call_op(Compiler *c, int call, TyKind rt);
 int strh_var_read(const NodeTable *nt, int n);   /* a variable's read, whatever its kind of variable */
+int oa_args_plain(const NodeTable *nt, int id);
 
 #endif

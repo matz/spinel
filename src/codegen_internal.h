@@ -3593,6 +3593,8 @@ int cvar_is_oint(Compiler *c, int cid, int idx);
    Float node only): a nullable read no guard narrowed, a call answering an
    oint, a nil literal, a conditional with a nullable arm. */
 int node_is_oint(Compiler *c, int node);
+static inline void oint_open(Compiler *c, int id, TyKind t, Buf *b) { if (!node_is_oint(c, id)) buf_printf(b, "%s(", oint_arg(t)); }
+static inline void oint_close(Compiler *c, int id, Buf *b) { if (!node_is_oint(c, id)) buf_puts(b, ")"); }
 /* `obj.class.name`'s dispatch switch has an arm answering an sp_oint / sp_ofloat */
 int class_switch_arm_oint(Compiler *c, int call, int cid, const char *name);
 /* node_is_oint, or a leaf read of a slot that is an oint (a nil guard may

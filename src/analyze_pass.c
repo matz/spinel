@@ -12331,77 +12331,10 @@ void seed_unsupplied_nil_defaults(Compiler *c) {
     }
   }
 }
-/* 1 iff `node` provably evaluates to a freshly allocated (unaliased) Hash or
-   nil, so widening it through a copying runtime converter cannot break object
-   identity or drop mutations visible through another reference. */
-static int fresh_hash_value_rec(Compiler *c, int node, int *stack, int depth) {
-  const NodeTable *nt = c->nt;
-  if (node < 0 || depth > 4) return 0;
-  stack[depth] = -1;
-  node = value_node_or_self(nt, node);
-  if (node < 0) return 0;
-  NodeKind k = nt_kind(nt, node);
-  if (k == NK_NilNode || k == NK_HashNode || k == NK_KeywordHashNode) return 1;
-  if (k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_CaseMatchNode ||
-      k == NK_AndNode || k == NK_OrNode || k == NK_BeginNode || k == NK_RescueModifierNode) {
-    int lv[16];
-    int n = value_leaves_ex(c, node, lv, 0, 16, VL_NIL);
-    if (n < 0) return 0;
-    for (int i = 0; i < n; i++) {
-      if (lv[i] == node || !fresh_hash_value_rec(c, lv[i], stack, depth + 1)) return 0;
-    }
-    return 1;
-  }
-  if (k != NK_CallNode || nt_ref(nt, node, "block") >= 0) return 0;
-  const char *nm = nt_str(nt, node, "name");
-  int recv = nt_ref(nt, node, "receiver");
-  if (nm && recv >= 0) {
-    if (nt_kind(nt, recv) == NK_ConstantReadNode && sp_streq(nm, "new") &&
-        sp_streq(nt_str(nt, recv, "name"), "Hash") && cplan_const_user(c, node, recv, 1).mi < 0)
-      return 1;
-    TyKind rt = infer_type(c, recv);
-    if (ty_is_hash(rt) && nt_ref(nt, node, "arguments") < 0 && cplan_user_fresh(c, node).mi < 0) {
-      if (sp_streq(nm, "dup") || sp_streq(nm, "clone")) return 1;
-      if (sp_streq(nm, "freeze") || sp_streq(nm, "itself"))
-        return fresh_hash_value_rec(c, recv, stack, depth + 1);
-    }
-  }
-  int mi = backprop_call_target(c, node);
-  if (mi < 0) return 0;
-  for (int d = 0; d < depth; d++) if (stack[d] == mi) return 0;
-  Scope *m = &c->scopes[mi];
-  int broad = m->class_id < 0 || comp_class_is_module(c, &c->classes[m->class_id]);
-  int other = broad || method_has_other_body(c, mi);
-  stack[depth] = mi;
-  for (int t = other ? 1 : mi; t < (other ? c->nscopes : mi + 1); t++) {
-    Scope *o = &c->scopes[t];
-    if (t != mi) {
-      if (!(o->name && m->name && sp_streq(o->name, m->name) && o->is_cmethod == m->is_cmethod))
-        continue;
-      if (!broad && o->class_id != m->class_id &&
-          !(o->class_id >= 0 && is_descendant(c, o->class_id, m->class_id)))
-        continue;
-    }
-    if (o->body < 0 || o->ret_specialized || o->cs_synth || o->is_lowered_yield) return 0;
-    int lv[16];
-    int n = method_value_leaves_or_nil(c, t, lv, 16);
-    if (n < 0) return 0;
-    for (int i = 0; i < n; i++) {
-      if (!fresh_hash_value_rec(c, lv[i], stack, depth + 1)) return 0;
-    }
-  }
-  return 1;
-}
-
-int an_is_fresh_hash_value(Compiler *c, int node) {
-  int stack[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
-  return fresh_hash_value_rec(c, node, stack, 0);
-}
-
-/* 1 iff `node` provably evaluates to a freshly allocated (unaliased) Array or
-   nil, so widening it into PolyArray via a copying converter keeps Ruby's
-   aliasing semantics intact. */
-static int fresh_array_value_rec(Compiler *c, int node, int *stack, int depth) {
+/* 1 iff `node` provably evaluates to a freshly allocated (unaliased) Hash
+   (want_hash=1) or Array (want_hash=0) or nil, so widening it through a
+   copying runtime converter keeps Ruby's aliasing semantics intact. */
+static int fresh_container_value_rec(Compiler *c, int node, int want_hash, int *stack, int depth) {
   const NodeTable *nt = c->nt;
   if (node < 0 || depth > 4) return 0;
   stack[depth] = -1;
@@ -12409,24 +12342,32 @@ static int fresh_array_value_rec(Compiler *c, int node, int *stack, int depth) {
   if (node < 0) return 0;
   NodeKind k = nt_kind(nt, node);
   if (k == NK_NilNode) return 1;
-  if (is_fresh_array(c, node)) return 1;
+  if (want_hash ? (k == NK_HashNode || k == NK_KeywordHashNode) : is_fresh_array(c, node)) return 1;
   if (k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_CaseMatchNode ||
       k == NK_AndNode || k == NK_OrNode || k == NK_BeginNode || k == NK_RescueModifierNode) {
     int lv[16];
     int n = value_leaves_ex(c, node, lv, 0, 16, VL_NIL);
     if (n < 0) return 0;
     for (int i = 0; i < n; i++) {
-      if (lv[i] == node || !fresh_array_value_rec(c, lv[i], stack, depth + 1)) return 0;
+      if (lv[i] == node || !fresh_container_value_rec(c, lv[i], want_hash, stack, depth + 1)) return 0;
     }
     return 1;
   }
   if (k != NK_CallNode || nt_ref(nt, node, "block") >= 0) return 0;
   const char *nm = nt_str(nt, node, "name");
   int recv = nt_ref(nt, node, "receiver");
-  if (nm && recv >= 0 && ty_is_array(infer_type(c, recv)) &&
-      nt_ref(nt, node, "arguments") < 0 && cplan_user_fresh(c, node).mi < 0 &&
-      (sp_streq(nm, "freeze") || sp_streq(nm, "itself")))
-    return fresh_array_value_rec(c, recv, stack, depth + 1);
+  if (nm && recv >= 0) {
+    if (want_hash && nt_kind(nt, recv) == NK_ConstantReadNode && sp_streq(nm, "new") &&
+        sp_streq(nt_str(nt, recv, "name"), "Hash") && cplan_const_user(c, node, recv, 1).mi < 0)
+      return 1;
+    TyKind rt = infer_type(c, recv);
+    if ((want_hash ? ty_is_hash(rt) : ty_is_array(rt)) &&
+        nt_ref(nt, node, "arguments") < 0 && cplan_user_fresh(c, node).mi < 0) {
+      if (want_hash && (sp_streq(nm, "dup") || sp_streq(nm, "clone"))) return 1;
+      if (sp_streq(nm, "freeze") || sp_streq(nm, "itself"))
+        return fresh_container_value_rec(c, recv, want_hash, stack, depth + 1);
+    }
+  }
   int mi = backprop_call_target(c, node);
   if (mi < 0) return 0;
   for (int d = 0; d < depth; d++) if (stack[d] == mi) return 0;
@@ -12448,15 +12389,20 @@ static int fresh_array_value_rec(Compiler *c, int node, int *stack, int depth) {
     int n = method_value_leaves_or_nil(c, t, lv, 16);
     if (n < 0) return 0;
     for (int i = 0; i < n; i++) {
-      if (!fresh_array_value_rec(c, lv[i], stack, depth + 1)) return 0;
+      if (!fresh_container_value_rec(c, lv[i], want_hash, stack, depth + 1)) return 0;
     }
   }
   return 1;
 }
 
+int an_is_fresh_hash_value(Compiler *c, int node) {
+  int stack[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
+  return fresh_container_value_rec(c, node, 1, stack, 0);
+}
+
 int an_is_fresh_array_value(Compiler *c, int node) {
   int stack[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
-  return fresh_array_value_rec(c, node, stack, 0);
+  return fresh_container_value_rec(c, node, 0, stack, 0);
 }
 
 /* Widen a local variable whose every write in its scope is a String-keyed Hash

@@ -11256,7 +11256,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
       emit_expr(c, recv, b);
       buf_puts(b, "; ");
       if (root_recv) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tv);
-      int blk_tmp0 = emit_poly_dispatch_block0(c, id, name, b);
+      int blk_tmp0 = emit_poly_dispatch_block(c, id, name, 1, 1, b);
       emit_poly_vis_precheck(c, id, tv, b);
       size_t pd_from = b->len;   /* the region pd_hoist may move out of line */
       /* the result slot: an Integer / Float dispatch whose answer can be nil
@@ -11647,7 +11647,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
          supplied default, so a receiver whose runtime variant matches no switch
          arm (e.g. an empty `{}` that boxed as PolyPolyHash) still yields the
          default rather than a bare default_value_from_compiler(c, ) (an empty string). */
-      int blk_tmp2 = emit_poly_dispatch_block_n(c, id, name, !has_splat_arg || splat_last, b);
+      int blk_tmp2 = emit_poly_dispatch_block(c, id, name, 0, !has_splat_arg || splat_last, b);
       size_t pd_from = b->len;   /* the region pd_hoist may move out of line */
       /* an Integer / Float answer that can be nil (node_is_oint) is held as
          the oint, as the zero-argument seed does; the arms assign that form */
@@ -37107,45 +37107,6 @@ static int emit_anon_struct_value(Compiler *c, int id, Buf *b) {
   return 0;
 }
 
-/* Does evaluating `n` run none of the program's code and store nothing? A
-   pure read, a global, a String literal, and an Array, a Hash or a Range
-   made of those. A call among them is a pure read whose name the program
-   has not given the builtin (`[]` on an Array may be its own), and an
-   operator is one of Integers and Floats, for `5 == o` runs o's ==; a Hash
-   key is a String, a Symbol or an Integer, for any other key's hash may be
-   the program's. A whitelist, as subtree_is_pure_read is. */
-static int sn_arg_runs_nothing(Compiler *c, int n) {
-  const NodeTable *nt = c->nt;
-  if (n < 0) return 1;
-  switch (nt_kind(nt, n)) {
-    case NK_GlobalVariableReadNode: case NK_StringNode: return 1;
-    case NK_CallNode: {
-      int r = nt_ref(nt, n, "receiver");
-      const char *nm = nt_str(nt, n, "name");
-      if (!subtree_is_pure_read(c, n) ||
-          (r >= 0 && nm && comp_builtin_kind_reopen_mi(c, n, comp_ntype(c, r), nm) >= 0)) return 0;
-      if (call_is_scalar_op(c, n) && !scalar_op_over_numbers(c, n)) return 0;
-      break;
-    }
-    case NK_AssocNode: {
-      TyKind kt = comp_ntype(c, nt_ref(nt, n, "key"));
-      if (kt != TY_STRING && kt != TY_SYMBOL && kt != TY_INT) return 0;
-      break;
-    }
-    case NK_ParenthesesNode: case NK_StatementsNode: case NK_ArrayNode: case NK_HashNode:
-    case NK_KeywordHashNode: case NK_RangeNode: case NK_ArgumentsNode: break;
-    default:
-      return subtree_is_pure_read(c, n);
-  }
-  int nr = nt_num_refs(nt, n), na = nt_num_arrs(nt, n);
-  for (int i = 0; i < nr; i++) if (!sn_arg_runs_nothing(c, nt_ref_at(nt, n, i))) return 0;
-  for (int i = 0; i < na; i++) {
-    int k = 0;
-    const int *ids = nt_arr_at(nt, n, i, &k);
-    for (int j = 0; j < k; j++) if (!sn_arg_runs_nothing(c, ids[j])) return 0;
-  }
-  return 1;
-}
 /* The program's own method `mi` on a builtin class takes call `id` ahead of
    the builtin arms. What stands ahead of the plain call there: an IO
    reopening has an emitter of its own, and a `&.` on a String, an Integer
@@ -37164,7 +37125,7 @@ static int sn_arg_runs_nothing(Compiler *c, int n) {
    program's code (`ys[0]` against its own Array#[]) is not read again.
    Any other String receiver runs once, into a temp, and is guarded only
    where no argument and no default the call leaves out can run the
-   program's code (sn_arg_runs_nothing); it is rooted there unless nothing
+   program's code (arg_runs_nothing); it is rooted there unless nothing
    can run between the temp and the call (no hoist, and each parameter
    given a pure read of its own type). A method that keeps self as a
    handle (--share-strings) takes the receiver's handle, which the temp is
@@ -37180,15 +37141,15 @@ static int emit_reopen_call_first(Compiler *c, int id, int recv, TyKind rt, cons
   int an = nt_ref(c->nt, id, "arguments"), argc = 0;
   const int *argv = an >= 0 ? nt_arr(c->nt, an, "arguments", &argc) : NULL;
   Scope *m = &c->scopes[mi];
-  int reread = rt == TY_STRING && ((subtree_is_pure_read(c, recv) && sn_arg_runs_nothing(c, recv)) ||
+  int reread = rt == TY_STRING && ((subtree_is_pure_read(c, recv) && arg_runs_nothing(c, recv)) ||
                                    nt_kind(c->nt, nt_paren_single(c->nt, recv)) == NK_GlobalVariableReadNode);
   if (rt == TY_STRING && !reread) {
     int given = argc - (nt_argv_kwh(c->nt, argv, argc) >= 0);
-    for (int i = 0; i < argc; i++) if (!sn_arg_runs_nothing(c, argv[i])) return 0;
+    for (int i = 0; i < argc; i++) if (!arg_runs_nothing(c, argv[i])) return 0;
     for (int i = 0; m->pdefault && i < m->nparams; i++) {
       int d = m->pdefault[i];
       if (d < 0 || (!callee_param_is_declared_kwarg(c, m, m->pnames[i]) && arg_slot_for_param(c, m, i, given) >= 0)) continue;
-      if (!sn_arg_runs_nothing(c, d)) return 0;
+      if (!arg_runs_nothing(c, d)) return 0;
     }
   }
   int t = ++g_tmp, box = rr.kind == RK_BOXED && nat != TY_POLY && nat != TY_UNKNOWN && nat != TY_VOID;

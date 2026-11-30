@@ -123,7 +123,7 @@ int trange_poly_name(const char *name, int argc);
 void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps, const PolyTemps *T, Buf *b);
 void emit_poly_str_aset_prearm(Compiler *c, int recv, const PolySpecialsN *ps, const PolyTemps *T, Buf *b);
 void emit_poly_str_aset_recv(Compiler *c, int recv, const PolySpecialsN *ps, const int *argv, Buf *b);
-int emit_poly_dispatch_block_n(Compiler *c, int id, const char *name, int callable_shape, Buf *b);
+int emit_poly_dispatch_block(Compiler *c, int id, const char *name, int zero_arg, int callable_shape, Buf *b);
 void emit_poly_prearms_n_blk(Compiler *c, int id, const char *name, const PolySpecialsN *ps, const PolyTemps *T,
                              int *atmp, TyKind *atmp_ty, const PolyKw *kw, const int *htmp, int is_setter_val,
                              int splat_a, int splat_last, int stk, int blk_tmp2, Buf *b);
@@ -160,7 +160,6 @@ int  emit_poly_callable_spread_prearm(Compiler *c, const char *name, int sa, con
                                       int tv, int tr, TyKind ret, Buf *b);
 void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecials0 *ps, TyKind ret,
                         int tv, int tr, Buf *b);
-int emit_poly_dispatch_block0(Compiler *c, int id, const char *name, Buf *b);
 void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpecials0 *ps, TyKind ret,
                             int tv, int tr, int blk_tmp0, Buf *b);
 int  emit_poly_callable_prearm(Compiler *c, const char *name, int argc,

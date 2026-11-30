@@ -42,8 +42,6 @@ static int emit_kconv_nil_empty(Compiler *c, int arg, Buf *b) {
   return 1;
 }
 
-static void oint_open(Compiler *c, int id, TyKind t, Buf *b) { if (!node_is_oint(c, id)) buf_printf(b, "%s(", oint_arg(t)); }
-static void oint_close(Compiler *c, int id, Buf *b) { if (!node_is_oint(c, id)) buf_puts(b, ")"); }
 
 /* `*x` gathered into the PolyArray `_t<t>`: the items of the Array the splat
    makes of x (sp_splat_to_array), as one statement with no trailing space.

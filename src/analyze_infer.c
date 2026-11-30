@@ -8106,9 +8106,8 @@ static int infer_indexed_each_terminal(Compiler *c, int id, const NodeTable *nt,
 /* An argument that runs no code of the program: a literal or a plain read.
    The object-array fallback copies the receiver before the call runs its
    arguments, so an argument that could change the receiver (`a.last((a.clear;
-   1))`) keeps the refusal. Stated alike in analyze_infer.c and
-   codegen_call_recv.c (oa_args_plain). */
-static int oa_args_plain(const NodeTable *nt, int id) {
+   1))`) keeps the refusal. Shared with codegen_call_recv.c. */
+int oa_args_plain(const NodeTable *nt, int id) {
   int a = nt_ref(nt, id, "arguments"), n = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &n) : NULL;
   for (int i = 0; i < n; i++) {

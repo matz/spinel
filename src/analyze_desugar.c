@@ -26295,6 +26295,16 @@ static int str_node_like(NodeTable *nt, int like, const char *s) {
   nt_node_set_str(nt, n, "content", s);
   return n;
 }
+/* ...frozen, as the parser makes every literal of the program's: one the
+   lowering's own code reads and never hands out (a table key, a bound, the
+   head of a message `+` builds), or an answer CRuby freezes. Its handle is
+   the literal's static object; an unfrozen one is a new String at each
+   evaluation, allocated where it is read as a handle. */
+static int frozen_str_node_like(NodeTable *nt, int like, const char *s) {
+  int n = str_node_like(nt, like, s);
+  if (n >= 0) nt_node_set_int(nt, n, "fzl", 1);
+  return n;
+}
 
 /* Turns node `id` into a bare CallNode (a reset drops its position, which a
    refusal naming the construct prints as FILE:LINE). */
@@ -29156,8 +29166,7 @@ static void scg_add_def_body(NodeTable *nt, int cls, const char *cname, int like
   int d = fwd_new_node_like(nt, like, "DefNode");
   int db = fwd_new_node_like(nt, like, "StatementsNode");
   if (raising == 2) {
-    int sn = str_node_like(nt, like, "constant");
-    nt_node_set_int(nt, sn, "fzl", 1);   /* defined?'s answers are frozen */
+    int sn = frozen_str_node_like(nt, like, "constant");   /* defined?'s answers are frozen */
     nt_node_set_arr(nt, db, "body", &sn, 1);
   }
   else if (raising == 3) {
@@ -29876,7 +29885,7 @@ static int cg_def(NodeTable *nt, int like, const char *mname, const char *op,
     int as = fwd_new_node_like(nt, like, "AssocNode");
     int cr = fwd_new_node_like(nt, like, "ConstantReadNode");
     nt_node_set_str(nt, cr, "name", names[i]);
-    nt_node_set_ref(nt, as, "key", str_node_like(nt, like, names[i]));
+    nt_node_set_ref(nt, as, "key", frozen_str_node_like(nt, like, names[i]));
     nt_node_set_ref(nt, as, "value", cr);
     els[i] = as;
   }
@@ -29921,7 +29930,7 @@ static int cg_def(NodeTable *nt, int like, const char *mname, const char *op,
     int sws = fwd_new_node_like(nt, like, "CallNode");
     nt_node_set_str(nt, sws, "name", "to_s");
     nt_node_set_ref(nt, sws, "receiver", local_read_like(nt, like, "__cg_n"));
-    int swc = str_node_like(nt, like, ":");
+    int swc = frozen_str_node_like(nt, like, ":");
     nt_node_set_arr(nt, swa, "arguments", &swc, 1);
     nt_node_set_str(nt, sw, "name", "start_with?");
     nt_node_set_ref(nt, sw, "receiver", sws);
@@ -29947,7 +29956,7 @@ static int cg_def(NodeTable *nt, int like, const char *mname, const char *op,
       nt_node_set_ref(nt, pts, "receiver", local_read_like(nt, like, "__cg_n"));
       nt_node_set_arr(nt, cata, "arguments", &pts, 1);
       nt_node_set_str(nt, cat, "name", "+");
-      nt_node_set_ref(nt, cat, "receiver", str_node_like(nt, like, pre));
+      nt_node_set_ref(nt, cat, "receiver", frozen_str_node_like(nt, like, pre));
       nt_node_set_ref(nt, cat, "arguments", cata);
       nt_node_set_arr(nt, pca, "arguments", &cat, 1);
       nt_node_set_str(nt, pcr, "name", "Object");
@@ -29991,7 +30000,7 @@ static int cg_def(NodeTable *nt, int like, const char *mname, const char *op,
     int catk = local_read_like(nt, like, "__cg_k");
     nt_node_set_arr(nt, cata, "arguments", &catk, 1);
     nt_node_set_str(nt, cat, "name", "+");
-    nt_node_set_ref(nt, cat, "receiver", str_node_like(nt, like, msg));
+    nt_node_set_ref(nt, cat, "receiver", frozen_str_node_like(nt, like, msg));
     nt_node_set_ref(nt, cat, "arguments", cata);
     int rc = fwd_new_node_like(nt, like, "CallNode");
     int rca = fwd_new_node_like(nt, like, "ArgumentsNode");
@@ -30019,7 +30028,7 @@ static int cg_def(NodeTable *nt, int like, const char *mname, const char *op,
     nt_node_set_ref(nt, c0, "arguments", c0a);
     int bw = fwd_new_node_like(nt, like, "CallNode");
     int bwa = fwd_new_node_like(nt, like, "ArgumentsNode");
-    int bwv[2] = { str_node_like(nt, like, "A"), str_node_like(nt, like, "Z") };
+    int bwv[2] = { frozen_str_node_like(nt, like, "A"), frozen_str_node_like(nt, like, "Z") };
     nt_node_set_arr(nt, bwa, "arguments", bwv, 2);
     nt_node_set_str(nt, bw, "name", "between?");
     nt_node_set_ref(nt, bw, "receiver", c0);
@@ -30029,7 +30038,7 @@ static int cg_def(NodeTable *nt, int like, const char *mname, const char *op,
     int cat2k = local_read_like(nt, like, "__cg_k");
     nt_node_set_arr(nt, cat2a, "arguments", &cat2k, 1);
     nt_node_set_str(nt, cat2, "name", "+");
-    nt_node_set_ref(nt, cat2, "receiver", str_node_like(nt, like, "wrong constant name "));
+    nt_node_set_ref(nt, cat2, "receiver", frozen_str_node_like(nt, like, "wrong constant name "));
     nt_node_set_ref(nt, cat2, "arguments", cat2a);
     int rc2 = fwd_new_node_like(nt, like, "CallNode");
     int rc2a = fwd_new_node_like(nt, like, "ArgumentsNode");

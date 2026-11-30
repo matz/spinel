@@ -963,31 +963,31 @@ static int sp_io_tty_poll_vtime(int fd) {
   return (int)t.c_cc[VTIME];
 #endif
 }
-static void sp_io_wait_readable_probe(sp_File *f, int probe) {SP_GC_ROOT(f);
-  if (!f || !SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED)) return;
+static int sp_io_wait_readable_probe(sp_File *f, int probe) {SP_GC_ROOT(f);
+  if (!f || !SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED)) return 1;
   /* a handle with own_buf parks in its reads (sp_io_rbuf_fill) */
-  if (f->own_buf) return;
-  if (!sp_io_parkable(f)) return;
+  if (f->own_buf) return 1;
+  if (!sp_io_parkable(f)) return 1;
   FILE *fp = sp_io_use(f);
   size_t buffered = sp_io_pending(f);
   int fd = fileno(fp);
   sp_io_unuse(f);
-  if (buffered > 0) return;
-  if (probe && f->is_sock && sp_sock_read_answers_now(fd)) return;
-  f->poll_empty = 0;
+  if (buffered > 0) return 1;
+  if (probe && f->is_sock && sp_sock_read_answers_now(fd)) return 1;
   { int vt = sp_io_tty_poll_vtime(fd);
-    if (vt == 0) return;
+    if (vt == 0) return 1;
     /* a read that waits up to VTIME for a byte: the wait is the scheduler's
-       (a timed park), so the other threads run meanwhile; a wait that found
-       no byte makes the getc after it answer at once (poll_empty), where the
-       terminal would have waited VTIME a second time */
-    if (vt > 0) { if (!sp_io_wait_events(f, vt / 10.0, 0)) f->poll_empty = 1; return; } }
+       (a timed park), so the other threads run meanwhile, and a wait that
+       found no byte is the read's answer (0): the caller does not read,
+       which would have had the terminal wait VTIME a second time */
+    if (vt > 0) return sp_io_wait_events(f, vt / 10.0, 0) != 0; }
   sp_io_park_fd_readable(fd, &f->closed);
   /* woken by a close from another thread: the handle is gone, and a read
      would touch a descriptor that is closed or already someone else's */
   if (SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) sp_raise_cls("IOError", "stream closed in another thread");
+  return 1;
 }
-void sp_io_wait_readable(sp_File *f) { sp_io_wait_readable_probe(f, 1); }
+int sp_io_wait_readable(sp_File *f) { return sp_io_wait_readable_probe(f, 1); }
 
 void sp_io_child_fds_given(void) {
   SP_ATOMIC_FETCH_ADD(&sp_io_child_fds_gen, 1u, __ATOMIC_RELEASE);
@@ -2871,7 +2871,7 @@ const char *sp_File_readpartial_or_nil(sp_File *f, sp_int n) {SP_GC_ROOT(f);
   sp_io_check_readable(f);
   if (n < 0) sp_raise_cls("EOFError", "end of file reached");
   if (n == 0) return sp_str_empty_binary();
-  sp_io_wait_readable(f);
+  if (!sp_io_wait_readable(f)) return NULL;
   /* a handle with its own buffer: what it holds, or what one fill brings,
      read before the String exists (the fill can park) */
   if (f->own_buf) return sp_io_rbuf_partial(f, (size_t)n, 0);
@@ -3266,7 +3266,7 @@ sp_int sp_File_flush(sp_File *f) {
 
 sp_bool sp_File_eof_p(sp_File *f) {
   sp_io_check_readable(f);
-  sp_io_wait_readable(f);
+  if (!sp_io_wait_readable(f)) return TRUE;
   int c = sp_io_getc(f);
   if (c == EOF) return TRUE;
   sp_io_ungetc(f, c);
@@ -3475,7 +3475,7 @@ void sp_file_rename(const char *from, const char *to) {SP_GC_ROOT_STR(from);SP_G
 /* IO#readbyte: like #getbyte but EOFError at end of file. */
 sp_int sp_File_readbyte(sp_File *f) {
   sp_io_check_readable(f);
-  sp_io_wait_readable(f);
+  if (!sp_io_wait_readable(f)) sp_raise_cls("EOFError", "end of file reached");
   int ch = sp_io_getc(f);
   if (ch == EOF) sp_raise_cls("EOFError", "end of file reached");
   return (sp_int)(unsigned char)ch;

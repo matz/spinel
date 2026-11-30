@@ -73,10 +73,6 @@ typedef struct {
   unsigned char park_first;    /* own_buf: the last read found nothing, so a
                                   fill on an empty rbuf parks before it reads */
   unsigned char park_first_run; /* own_buf: fills in a row that parked first */
-  unsigned char poll_empty;    /* a terminal read with a VTIME waited it out in
-                                  the scheduler and found no byte: the stdio
-                                  read after it answers EOF at once, not after
-                                  the terminal's own wait again (sp_io_getc) */
   unsigned char rlock;         /* own_buf: held while a reader changes rbuf
                                   (sp_io_rlock, sp_io.c) */
   char *rbuf;                  /* own_buf: the bytes read and not yet taken
@@ -176,7 +172,12 @@ int sp_io_fd_use(sp_File *f);         /* the descriptor, with a use of the handl
 void sp_io_fd_unuse(sp_File *f);      /* drop it; errno is kept */
 void sp_io_flush_for_size(sp_File *f); /* File#size's flush, raising as a write does */
 void sp_io_stdout_check_frozen(void);
-void sp_io_wait_readable(sp_File *f);
+/* Parks until a read on f would not block. 0 when the wait was a terminal's
+   VTIME (VMIN 0) and no byte came in it: the read's answer is then nothing, as
+   the terminal's own read would have answered after the same wait, and the
+   caller answers its end-of-stream form without reading (a read would start
+   the terminal's VTIME over). 1 otherwise. */
+int sp_io_wait_readable(sp_File *f);
 void sp_io_wait_fd_readable(int fd);
 /* Held around a fork that execs, and around a pipe whose close-on-exec flag
    is set after it is made (no pipe2): no child inherits a half-made pipe */
@@ -217,7 +218,6 @@ static inline void sp_io_clear_stale(FILE *fp) {
    into a String holds it rooted (SP_GC_ROOT_STR) across the read. */
 static inline int sp_io_getc(sp_File *f) {
   if (f->own_buf) return sp_io_rbuf_getc(f);
-  if (f->poll_empty) { f->poll_empty = 0; return EOF; }
   sp_io_clear_stale(f->fp);
   int c = SP_SIG_BLOCKING(fgetc(f->fp));
   if (c == EOF) sp_io_check_ferror(f, 1);

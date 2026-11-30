@@ -16449,30 +16449,6 @@ int block_site_values(Compiler *c, const BlockSig *s, const int *av, int ac, int
 
 int a_proc_params_node(Compiler *c, int create); /* forward decl */
 
-/* Follow a chain of pure `...` forwarders (a method whose whole body is a
-   single `target(...)` call) starting at `mi` until reaching the method that
-   actually yields (or owns the &block). Returns that method's index, or -1.
-   Lets a block passed to a forwarder be typed from the real yielder's args. */
-static int forwarding_yield_target(Compiler *c, int mi, int depth) {
-  if (mi < 0 || depth > 16) return -1;
-  Scope *m = &c->scopes[mi];
-  if (m->yields || (m->blk_param && m->blk_param[0])) return mi;
-  int body = m->body;
-  if (body < 0 || nt_kind(c->nt, body) != NK_StatementsNode) return -1;
-  int n = 0; const int *st = nt_arr(c->nt, body, "body", &n);
-  if (n != 1) return -1;
-  int call = st[0];
-  if (nt_kind(c->nt, call) != NK_CallNode || nt_ref(c->nt, call, "receiver") >= 0) return -1;
-  int args = nt_ref(c->nt, call, "arguments");
-  int ac = 0; const int *av = args >= 0 ? nt_arr(c->nt, args, "arguments", &ac) : NULL;
-  if (!nt_argv_only_forwarding(c->nt, av, ac)) return -1;
-  const char *tn = nt_str(c->nt, call, "name");
-  if (!tn) return -1;
-  int t = call_target(c, call, -1, tn, CT_TOP, NULL);
-  if (t < 0 && m->class_id >= 0) t = call_target(c, call, m->class_id, tn, 0, NULL);
-  return forwarding_yield_target(c, t, depth + 1);
-}
-
 /* Builtins that keep the block they are handed (`proc(&b)`,
    `define_method(:m, &b)`, `Thread.new(&b)`) or run it with a self and
    arguments no site here shows (`o.instance_exec(x, &b)`). */
@@ -16511,7 +16487,7 @@ static int block_reach(Compiler *c, int si, char *seen, int fold, int depth, Blo
   }
   if (!bsi_fstart || si >= bsi_ns) return 0;
   if (bsi_super && bsi_super[si] && c->scopes[si].class_id >= 0) {
-    int y = forwarding_yield_target(c, cplan_super_target(c, -1, &c->scopes[si], NULL), 0);
+    int y = cplan_forwarded_yield_target(c, cplan_super_target(c, -1, &c->scopes[si], NULL));
     if (y >= 0 && block_reach(c, y, seen, 1, depth + 1, visit, ctx)) return 1;
   }
   for (int k = 0; k < bsi_flen[si]; k++) {
@@ -16535,7 +16511,7 @@ static int block_reach(Compiler *c, int si, char *seen, int fold, int depth, Blo
       else byname = rt == TY_UNKNOWN || rt == TY_POLY;
     }
     if (t >= 0) {
-      int y = forwarding_yield_target(c, t, 0);
+      int y = cplan_forwarded_yield_target(c, t);
       if (y >= 0 && block_reach(c, y, seen, 1, depth + 1, visit, ctx)) return 1;
       continue;
     }
@@ -16546,7 +16522,7 @@ static int block_reach(Compiler *c, int si, char *seen, int fold, int depth, Blo
     for (int u = byname ? an_scopes_named_first(c, fn) : -1; u >= 1; u = an_scopes_named_next(c, fn, u)) {
       Scope *us = &c->scopes[u];
       if (us->is_cmethod) continue;
-      int y = forwarding_yield_target(c, u, 0);
+      int y = cplan_forwarded_yield_target(c, u);
       if (y < 0) continue;
       found = 1;
       if (block_reach(c, y, seen, 1, depth + 1, visit, ctx)) return 1;
@@ -20080,7 +20056,7 @@ int block_param_values(Compiler *c, int holder, int at, int rix, BlockValueVisit
     int arms[VER_MAX_ARMS + 1];
     int na = c->scopes[targets[i]].entry ? ver_entry_targets(c, targets[i], arms, NULL) : (arms[0] = targets[i], 1);
     for (int j = 0; j < na; j++) {
-      int y = forwarding_yield_target(c, arms[j], 0);
+      int y = cplan_forwarded_yield_target(c, arms[j]);
       if (y < 0 || seen[y]) continue;
       block_own_sites(c, holder, arms[j], y, 0, bpv_site, &x);
       block_reach(c, y, seen, 0, 0, bpv_site, &x);
@@ -20226,9 +20202,7 @@ static int new_block_initialize(Compiler *c, int id, int *several) {
     if (cplan_user_new(c, cls >= 0 ? -1 : id, k) >= 0) continue;
     int mi = cls >= 0 ? cplan_hook_target(c, -1, k, "initialize", NULL) : cplan_new_arm_initialize(c, id, k);
     if (mi < 0 || c->scopes[mi].is_cmethod || mi == found) continue;
-    Scope *m = &c->scopes[mi];
-    if (!m->yields && !(m->blk_param && m->blk_param[0]) && forwarding_yield_target(c, mi, 0) < 0)
-      continue;
+    if (cplan_forwarded_yield_target(c, mi) < 0) continue;
     if (found >= 0) { *several = 1; return -1; }
     found = mi;
   }
@@ -20299,13 +20273,13 @@ static int const_recv_cmethod_mi(Compiler *c, int call, int recv, const char *na
 
 /* Every place the block `call` hands to method ymi is called -- a yield, a
    `blk.call` (block_sites), through a pure `...` forwarder
-   (forwarding_yield_target), and through a call ymi hands its own `&blk` on
+   (cplan_forwarded_yield_target), and through a call ymi hands its own `&blk` on
    to -- with the arguments it passes: visit(c, site, argv, argc, ctx) for
    each. Answers the OR of what visit answers. */
 int method_obj_block_sites_each(Compiler *c, int ymi, int call, int depth,
                                 int (*visit)(Compiler *, int, const int *, int, void *), void *ctx) {
   const NodeTable *nt = c->nt;
-  int y = depth > 4 ? -1 : forwarding_yield_target(c, ymi, 0);
+  int y = depth > 4 ? -1 : cplan_forwarded_yield_target(c, ymi);
   if (y < 0) return 0;
   int changed = 0;
   const int *sites = NULL;
@@ -21442,7 +21416,7 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
       else if (ty_is_object(infer_type(c, recv))) ymi = call_target(c, id, ty_object_class(infer_type(c, recv)), name, 0, NULL);
       else ymi = const_recv_cmethod_mi(c, id, recv, name);
     }
-    if (ymi >= 0 && forwarding_yield_target(c, ymi, 0) >= 0) {
+    if (ymi >= 0 && cplan_forwarded_yield_target(c, ymi) >= 0) {
       for (int j = 0; j < ntgt; j++) changed |= bind_method_obj_block_sites(c, ymi, bmns[j], id);
       free(bmns);
       return changed | 2;
@@ -21653,10 +21627,7 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
         for (int i = 0, k = 0; rp ? i < nr : k < c->nclasses; i++, k++) {
           int km = rp ? rp[2 * i + 1] : call_target(c, id, k, name, 0, NULL);
           if (km < 0) continue;
-          Scope *ks = &c->scopes[km];
-          int forwards = ks->yields || (ks->blk_param && ks->blk_param[0]) ||
-                         forwarding_yield_target(c, km, 0) >= 0;
-          if (!forwards) continue;
+          if (cplan_forwarded_yield_target(c, km) < 0) continue;
           ndef++; found = km;
         }
         /* ...unless a Proc or a Method the receiver may hold answers the
@@ -21730,12 +21701,8 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
     }
     /* A block passed to a pure `...` forwarder is really consumed by the
        method the forward eventually reaches; type its params from there. */
-    int yld_mi = mi;
-    if (mi >= 0 && !c->scopes[mi].yields &&
-        !(c->scopes[mi].blk_param && c->scopes[mi].blk_param[0])) {
-      int t = forwarding_yield_target(c, mi, 0);
-      if (t >= 0) yld_mi = t;
-    }
+    int target = cplan_forwarded_yield_target(c, mi);
+    int yld_mi = target >= 0 ? target : mi;
     /* A block the method yields to, calls through its &block, or hands to
        a receiverless instance_exec: every such site binds it, and the
        binding plan types its parameters from all of them at once
@@ -21786,9 +21753,7 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
        block typed UNKNOWN, unified with the raising body's void, and the
        method came out void -- so a caller reading its value was refused
        (#4431). The block's value flows nowhere, so poly costs nothing. */
-    if (mi >= 0 && !c->scopes[mi].yields &&
-        !(c->scopes[mi].blk_param && c->scopes[mi].blk_param[0]) &&
-        forwarding_yield_target(c, mi, 0) < 0) {
+    if (mi >= 0 && cplan_forwarded_yield_target(c, mi) < 0) {
       Scope *bs = comp_scope_of(c, block);
       for (int k = 0; ; k++) {
         const char *bp = block_param_name(c, block, k);

@@ -57,32 +57,6 @@ static void hoist_loop_recv_as(Compiler *c, TyKind rt, Buf *rb, Buf *b, int inde
   buf_printf(rb, "_t%d", t);
 }
 
-/* Follow a chain of pure `...` forwarders (a method whose whole body is a
-   single `target(...)` call, no receiver) from `mi` to the method that
-   actually yields or owns the &block; return its index, else -1. A real-
-   function forwarder can't pass a literal block down to a yielding target,
-   so a block-bearing call is redirected straight to that final target. */
-static int pure_forwarding_target(Compiler *c, int mi, int depth) {
-  if (mi < 0 || depth > 16) return -1;
-  Scope *m = &c->scopes[mi];
-  if (m->yields || (m->blk_param && m->blk_param[0])) return mi;
-  int body = m->body;
-  if (body < 0 || nt_kind(c->nt, body) != NK_StatementsNode) return -1;
-  int n = 0; const int *st = nt_arr(c->nt, body, "body", &n);
-  if (n != 1) return -1;
-  int call = st[0];
-  NodeKind ck = nt_kind(c->nt, call);
-  if (ck != NK_CallNode || nt_ref(c->nt, call, "receiver") >= 0) return -1;
-  int args = nt_ref(c->nt, call, "arguments");
-  int ac = 0; const int *av = args >= 0 ? nt_arr(c->nt, args, "arguments", &ac) : NULL;
-  if (!nt_argv_only_forwarding(c->nt, av, ac)) return -1;
-  const char *tn = nt_str(c->nt, call, "name");
-  if (!tn) return -1;
-  int t = call_target(c, call, -1, tn, CT_TOP, NULL);
-  if (t < 0 && m->class_id >= 0) t = call_target(c, call, m->class_id, tn, 0, NULL);
-  return pure_forwarding_target(c, t, depth + 1);
-}
-
 /* Inline a call to a free-function yielding method `foo(args) { |bp| ... }`:
    declare the method's locals (renamed to avoid clashing with the call
    site), bind params to args, then emit the method body with yield
@@ -751,7 +725,7 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   {
     int blk0 = nt_ref(nt, id, "block");
     if (blk0 >= 0 && nt_kind(nt, blk0) == NK_BlockNode) {
-      int t = pure_forwarding_target(c, mi, 0);
+      int t = cplan_forwarded_yield_target(c, mi);
       if (t >= 0) mi = t;
     }
   }
@@ -3461,10 +3435,7 @@ int poly_block_dispatch_cands(Compiler *c, int id, int *cand, int max) {
     if (!c->classes[k].instantiated || class_is_builtin_reopen(c, k)) continue;
     int km = call_target(c, id, k, name, 0, NULL);
     if (km < 0) continue;
-    Scope *ks = &c->scopes[km];
-    int consumes = ks->yields || (ks->blk_param && ks->blk_param[0]) ||
-                   pure_forwarding_target(c, km, 0) >= 0;
-    if (!consumes) return 0;  /* a non-block method in the mix: not our shape */
+    if (cplan_forwarded_yield_target(c, km) < 0) return 0;
     /* More classes than the switch takes: one left out would reach the
        default arm, which raises NoMethodError for a method it has. The
        ordinary poly dispatch serves every class. */

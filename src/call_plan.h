@@ -449,6 +449,10 @@ int call_attr_target(Compiler *c, int id, int cls, const char *name, unsigned fl
 /* Does a method or an attribute answer this ask (call_target's scope, or
    ML_ATTR)? Its negation is "nothing of the program's answers". */
 int call_answers(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *out);
+/* The scope that receives a block through a chain of bare `target(...)`
+   bodies, or -1 if the chain cannot be followed to a yielding method or
+   one with a named block parameter. */
+int cplan_forwarded_yield_target(Compiler *c, int mi);
 /* A super's parent-chain target, asked from class par under name; ml (NULL
    for the scope only) is call_target's, with from par (the lookup's start,
    whatever class answered: ml->def_class) */

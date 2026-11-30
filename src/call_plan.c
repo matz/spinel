@@ -6204,6 +6204,16 @@ int cplan_class_responds(Compiler *c, int ci, const char *qm, int id) {
   }
   return cplan_class_builtin_responds(c, ci, qm);
 }
+/* See call_plan.h. */
+int cplan_class_value_root_vis(Compiler *c, int id, int ci, const char *cls, const char *qm) {
+  if (ci >= 0 ? cplan_class_responds(c, ci, qm, id) : class_object_builtin_responds(qm, is_builtin_module_name(cls), 0, 0))
+    return -1;
+  if (cls && builtin_cmethod_known(cls, qm)) return -1;
+  /* (a reopened Kernel's module function is the module's own: desugar_kernel_reopen marks it) */
+  if (cls && builtin_core_class_slot(cls) == CORE_KERNEL && elab_main_history_marked(c, qm, "kernel_mf")) return -1;
+  int v = root_reopen_method_vis(c, id, -1, qm);
+  return v >= 0 ? v : cplan_top_def_vis(c, id, qm);
+}
 /* Does class k's class method qm, which its table holds (pr), count for a
    reader of the visibilities in mask at call id: by the visibility the
    record has where id runs; else the table's where the name's visibility
@@ -9312,6 +9322,12 @@ int cplan_builtin_method_vis(Compiler *c, int node, int ci, const char *cls, con
   int bv = ki ? refl_builtin_vis(c, ci, m, inherit, own, NULL) : core_method_vis(cls, m, inherit, NULL);
   /* main's defs are Object's own methods, ahead of its and Kernel's rows */
   const char *on = ki ? (ki->is_builtin_const && ki->enclosing_class < 0 ? ki->name : NULL) : cls;
+  /* (a reopened Kernel's def, which desugar_kernel_reopen hoists to main and copies into Object, is Kernel's own
+     too, at its copy's visibility: cplan_kernel_def) */
+  int oc = comp_core_class(c, CORE_OBJECT);
+  if (bv >= 0 && on && builtin_core_class_slot(on) == CORE_KERNEL && oc >= 0 && cplan_kernel_def(c, m) &&
+      call_target(c, -1, oc, m, CT_OWN, NULL) >= 0)
+    return core_bit_of_vis(cplan_program_method_vis(c, node, oc, m, 0));
   int mv = bv >= 0 && on && is_object_class_name(on) ? elab_main_method_vis_at(c, node, m) : -1;
   return mv > 0 ? mv : bv;
 }

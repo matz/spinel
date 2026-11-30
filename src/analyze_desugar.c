@@ -1832,6 +1832,15 @@ static int kr_is_visibility_marker(const NodeTable *nt, int st) {
   const char *nm = nt_str(nt, st, "name");
   return nm && visibility_of_name(nm);
 }
+/* The def a visibility word takes as its one argument (`private def m`),
+   which the reopening hoists as it does a bare def; -1 for any other statement */
+static int kr_worded_def(const NodeTable *nt, int st) {
+  if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 || nt_ref(nt, st, "block") >= 0) return -1;
+  const char *nm = nt_str(nt, st, "name");
+  int argc = 0;
+  const int *args = nm && visibility_of_name(nm) ? nt_call_args(nt, st, &argc) : NULL;
+  return argc == 1 && nt_kind(nt, args[0]) == NK_DefNode && nt_ref(nt, args[0], "receiver") < 0 ? args[0] : -1;
+}
 /* In a Kernel def's copy in Object, a bare call to another of the
    reopening's methods is a call on self: the Object method, not the
    top-level copy, which would run with the main object as self and lose a
@@ -1854,8 +1863,9 @@ static void kr_self_calls(NodeTable *nt, int node, const char *const *names, int
 }
 enum { KR_MAX = 256 };
 /* One file's top level (statements `top`): its `module Kernel` reopenings'
-   defs hoisted, their names added to names[*nn]; the number hoisted. */
-static int kernel_reopen_top(const Compiler *c, NodeTable *nt, int top, const char **names, int *nn) {
+   defs hoisted, their names added to names[*nn], with priv[] set for a private one that is no module function,
+   which the Kernel module itself does not answer; the number hoisted. */
+static int kernel_reopen_top(const Compiler *c, NodeTable *nt, int top, const char **names, unsigned char *priv, int *nn) {
   if (top < 0) return 0;
   int tn = 0; const int *tb0 = nt_arr(nt, top, "body", &tn);
   if (!tb0 || tn == 0) return 0;
@@ -1869,7 +1879,7 @@ static int kernel_reopen_top(const Compiler *c, NodeTable *nt, int top, const ch
     int body = nt_ref(nt, st, "body");
     int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
     for (int k = 0; k < bn; k++)
-      if (nt_kind(nt, bb[k]) == NK_DefNode && nt_ref(nt, bb[k], "receiver") < 0) hoisted++;
+      if ((nt_kind(nt, bb[k]) == NK_DefNode && nt_ref(nt, bb[k], "receiver") < 0) || kr_worded_def(nt, bb[k]) >= 0) hoisted++;
   }
   if (!hoisted) return 0;
   int *tb = (int *)malloc(sizeof(int) * (size_t)tn);
@@ -1896,34 +1906,59 @@ static int kernel_reopen_top(const Compiler *c, NodeTable *nt, int top, const ch
        methods private instance methods) stays private there and an explicit
        receiver is refused. */
     int *objd = (int *)malloc(sizeof(int) * (size_t)(bn + 1));
-    int nobj = 0, made = nt->count;
+    int nobj = 0, made = nt->count, sect = BVIS_PUBLIC;   /* (the word a bare marker sets for the defs after it) */
     for (int k = 0; k < bn; k++) {
-      int d = bb0[k];
-      if (nt_kind(nt, d) == NK_DefNode && nt_ref(nt, d, "receiver") < 0) {
-        nt_node_set_int(nt, d, "kernel_def", 1);   /* (cplan_kernel_def asks for it) */
-        nb[nbn++] = d;
-        if (*nn < KR_MAX && nt_str(nt, d, "name")) names[(*nn)++] = nt_str(nt, d, "name");
+      int d = bb0[k], wd = kr_worded_def(nt, d);
+      /* (a worded def, `private def m`, hoists its def, and its copy in Object is the worded one, so the word
+         goes with it) */
+      if ((nt_kind(nt, d) == NK_DefNode && nt_ref(nt, d, "receiver") < 0) || wd >= 0) {
+        int def = wd >= 0 ? wd : d;
+        nt_node_set_int(nt, def, "kernel_def", 1);   /* (cplan_kernel_def asks for it) */
+        nb[nbn++] = def;
+        int word = wd >= 0 ? visibility_of_name(nt_str(nt, d, "name")) : sect;
+        /* (a module function is the Kernel module's own too: cplan_class_value_root_vis asks) */
+        if (word == BVIS_MODULE_FUNCTION) nt_node_set_int(nt, def, "kernel_mf", 1);
+        if (*nn < KR_MAX && nt_str(nt, def, "name")) {
+          priv[*nn] = word == BVIS_PRIVATE;
+          names[(*nn)++] = nt_str(nt, def, "name");
+        }
         if (objd) {
-          int cl = nt_clone_subtree(nt, d);
+          int cl = nt_clone_subtree(nt, d), cd = cl >= 0 && wd >= 0 ? kr_worded_def(nt, cl) : cl;
+          if (cl >= 0 && wd >= 0 && visibility_of_name(nt_str(nt, d, "name")) == BVIS_MODULE_FUNCTION) nt_node_set_str(nt, cl, "name", "private");
           /* (the copy carries Kernel's visibility, with the reopening's words: lr_kernel_copy reads it) */
-          if (cl >= 0) objd[nobj++] = cl, nt_node_set_int(nt, d, "kernel_copy", cl + 1);
+          if (cd >= 0) objd[nobj++] = cl, nt_node_set_int(nt, def, "kernel_copy", cd + 1);
         }
         continue;
       }
       const char *vm = nt_kind(nt, d) == NK_CallNode && nt_ref(nt, d, "receiver") < 0
                        ? nt_str(nt, d, "name") : NULL;
-      int marker = kr_is_visibility_marker(nt, d);
+      int marker = kr_is_visibility_marker(nt, d), an = 0;
+      if (marker) sect = visibility_of_name(vm);
+      /* (`private :m` names a def above it) */
+      const int *av = vm && visibility_of_name(vm) && !marker ? nt_call_args(nt, d, &an) : NULL;
+      for (int a = 0; a < an; a++) {
+        const char *sn = nt_kind(nt, av[a]) == NK_SymbolNode ? nt_str(nt, av[a], "value") : NULL;
+        for (int j = 0; sn && j < *nn; j++)
+          if (sp_streq(names[j], sn)) priv[j] = visibility_of_name(vm) == BVIS_PRIVATE;
+        for (int j = 0; sn && j < k; j++) {
+          int dj = nt_kind(nt, bb0[j]) == NK_DefNode ? bb0[j] : kr_worded_def(nt, bb0[j]);
+          if (dj >= 0 && sp_streq(nt_str(nt, dj, "name"), sn))
+            nt_node_set_int(nt, dj, "kernel_mf", visibility_of_name(vm) == BVIS_MODULE_FUNCTION);
+        }
+      }
       if (objd && vm && visibility_of_name(vm) && nt_ref(nt, d, "block") < 0) {
         int cl = nt_clone_subtree(nt, d);
         if (cl >= 0) {
-          if (sp_streq(vm, "module_function")) nt_node_set_str(nt, cl, "name", "private");
+          if (visibility_of_name(vm) == BVIS_MODULE_FUNCTION) nt_node_set_str(nt, cl, "name", "private");
           objd[nobj++] = cl;
         }
       }
       if (!marker) rest[nrest++] = d;
     }
-    for (int o = 0; o < nobj; o++)
-      if (nt_kind(nt, objd[o]) == NK_DefNode) kr_self_calls(nt, nt_ref(nt, objd[o], "body"), names, *nn);
+    for (int o = 0; o < nobj; o++) {
+      int od = nt_kind(nt, objd[o]) == NK_DefNode ? objd[o] : kr_worded_def(nt, objd[o]);
+      if (od >= 0) kr_self_calls(nt, nt_ref(nt, od, "body"), names, *nn);
+    }
     if (nrest) { nt_node_set_arr(nt, body, "body", rest, nrest); nb[nbn++] = st; }
     if (nobj) {
       int oc = nt_new_node(nt, "ClassNode");
@@ -1953,19 +1988,22 @@ static int kernel_reopen_top(const Compiler *c, NodeTable *nt, int top, const ch
 int desugar_kernel_reopen(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, hoisted = 0;
-  const char *names[KR_MAX]; int nn = 0;
+  const char *names[KR_MAX]; unsigned char priv[KR_MAX]; int nn = 0;
   for (int r = 0; r < nt_nroots(nt); r++)   /* each file's top level */
-    hoisted += kernel_reopen_top(c, nt, nt_ref(nt, nt_root(nt, r), "statements"), names, &nn);
+    hoisted += kernel_reopen_top(c, nt, nt_ref(nt, nt_root(nt, r), "statements"), names, priv, &nn);
   if (!hoisted) return 0;
-  /* Kernel.silence_warnings { } -> silence_warnings { } */
+  /* Kernel.silence_warnings { } -> silence_warnings { }; not a private method that is no module function, which
+     the module does not answer (its last word: priv) */
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode) continue;
     const char *rn = nt_str(nt, recv, "name"), *cn = nt_str(nt, id, "name");
     if (!rn || !cn || !sp_streq(rn, "Kernel")) continue;
+    int named = -1;
     for (int k = 0; k < nn; k++)
-      if (sp_streq(names[k], cn)) { nt_node_set_ref(nt, id, "receiver", -1); break; }
+      if (sp_streq(names[k], cn)) named = k;
+    if (named >= 0 && !priv[named]) nt_node_set_ref(nt, id, "receiver", -1);
   }
   comp_grow_node_arrays(c);
   return 1;

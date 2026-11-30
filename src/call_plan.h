@@ -2075,6 +2075,10 @@ int cplan_class_value_presence(Compiler *c, int id, const char *qm, CplanPresLis
    (cplan_class_builtin_responds); -1 for no call, the program's answer
    anywhere. */
 int cplan_class_responds(Compiler *c, int ci, const char *qm, int id);
+/* ...and where neither its class side nor the builtin one of class cls (ci, or -1 for a builtin class or module with
+   no entry) has qm, the visibility of the method of Object's it reaches, a root reopening's or a top-level def's
+   (root_reopen_method_vis, cplan_top_def_vis); -1 where the class side answers or no such method is there */
+int cplan_class_value_root_vis(Compiler *c, int id, int ci, const char *cls, const char *qm);
 /* ...with none of its program's class methods: the builtin ones
    (class_object_builtin_responds, of the class's kind) */
 int cplan_class_builtin_responds(Compiler *c, int ci, const char *qm);

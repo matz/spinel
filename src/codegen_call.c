@@ -36460,8 +36460,12 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
         yes = cplan_class_responds(c, ci, qm, id);
         /* A reopening retains the builtin methods its own table does not list. */
         if (!yes && (is_builtin_class_name(rcn) || is_builtin_module_const_name(rcn)) &&
-            !(comp_class_is_module(c, &c->classes[ci]) && class_only_method(qm)))
-          rt_probe_answer(c, id, &yes);
+            !(comp_class_is_module(c, &c->classes[ci]) && class_only_method(qm)) && rt_probe_answer(c, id, &yes) &&
+            yes && cplan_class_value_root_vis(c, id, ci, rcn, qm) > SP_VIS_PUBLIC) {
+          /* (Object's private or protected method the probe typed answers only to include_all) */
+          if (!foldable) return -1;
+          yes = include_all;
+        }
         /* a private/protected class method answers only to include_all */
         if (yes && foldable && cplan_method_vis(c, id, ci, qm, CPV_CMETHOD, NULL) != SP_VIS_PUBLIC)
           yes = include_all;
@@ -36485,7 +36489,14 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
       else if (rcn && ci < 0 && builtin_class_id(rcn) != 0 && (bop_flags(TY_CLASS, qm) & BOPF_PRIVATE)) {
         if (foldable) { resolved = 1; yes = 0; }
       }
-      else if (rt_probe_answer(c, id, &yes)) resolved = 1;
+      else if (rt_probe_answer(c, id, &yes)) {
+        resolved = 1;
+        /* (as for a reopening's entry above) */
+        if (yes && rcn && ci < 0 && cplan_class_value_root_vis(c, id, -1, rcn, qm) > SP_VIS_PUBLIC) {
+          if (!foldable) return -1;
+          yes = include_all;
+        }
+      }
     }
     /* self in a class or module body is that class, as a constant naming
        it is */

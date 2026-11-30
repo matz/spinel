@@ -30501,16 +30501,22 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
       int an = 0;
       const int *av = nt_call_args(nt, sp, &an);
       name = av[0];
-      nmsg = nt_clone_subtree(nt, av[0]);
       for (int j = 1; j < an; j++) elems[ne++] = av[j];
     }
     int list = fwd_new_node_like(nt, sp, "ArrayNode");
     nt_node_set_arr(nt, list, "elements", elems, ne);
     /* (the arguments are evaluated before the name is checked and the
        reason read, which they may set: an explicit super's are held in a
-       local ahead of both) */
-    int guarded = nt_kind(nt, name) != NK_SymbolNode, hold = -1;
-    if (ne > 0 && nt_kind(nt, sp) == NK_SuperNode) hold = mms_hold(c, nt, sp, "a", list, &list);
+       local ahead of both, the name first where a later one writes its
+       variable, `super(name, (name = :x))`, as the call reads it first) */
+    int guarded = nt_kind(nt, name) != NK_SymbolNode, hold[2], nh = 0;
+    if (ne > 0 && nt_kind(nt, sp) == NK_SuperNode) {
+      int rewrites = 0;
+      for (int j = 0; j < ne && guarded && !rewrites; j++) rewrites = subtree_writes_var(c, elems[j], nt_str(nt, name, "name"), VW_LOCAL);
+      if (rewrites) hold[nh++] = mms_hold(c, nt, sp, "f", name, &name);
+      hold[nh++] = mms_hold(c, nt, sp, "a", list, &list);
+    }
+    if (nmsg < 0) nmsg = nt_clone_subtree(nt, name);
     /* the message as the reason the call that ran the hook left says (sp_exc_mm_why), held once: "undefined
        local variable or method '#{name}' for an instance of #{self.class}" for a variable-like call, whose
        NameError takes no arguments, "super: no superclass method '...'" for a super, and for another call
@@ -30547,7 +30553,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
     int var_raise = disp_raise_parts_named(c, NULL, nt_clone_subtree(nt, name), nt_clone_subtree(nt, msg), -1, -1, 0, 1);
     raise = disp_ahead(nt, &mhold, 1, mms_why_is(nt, sp, MM_WHY_VCALL, var_raise, raise));
     if (guarded) raise = mms_symbol_guard(c, nt, sp, raise, nt_clone_subtree(nt, name), dep[i]);
-    if (hold >= 0) raise = disp_ahead(nt, &hold, 1, raise);
+    if (nh) raise = disp_ahead(nt, hold, nh, raise);
     nt_node_set_int(nt, raise, "mm_super_raise", 1);   /* (a hand-on to BasicObject's, as the super was: cplan_mm_answers) */
     int p = parent[sp];
     if (p < 0) continue;

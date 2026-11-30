@@ -107,8 +107,7 @@ void argov_reserve(void) {
   if (!nodes || !texts) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   memcpy(nodes, g_argov_node, sizeof *nodes * (size_t)g_n_argov);
   memcpy(texts, g_argov_text, sizeof *texts * (size_t)g_n_argov);
-  unsigned char *flags = calloc((size_t)cap, 1);
-  if (!flags) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  unsigned char *flags = sp_xcalloc((size_t)cap, 1);
   memcpy(flags, g_argov_flag, (size_t)g_n_argov);
   if (g_argov_node != argov_node0) { free(g_argov_node); free(g_argov_text); free(g_argov_flag); }
   g_argov_node = nodes; g_argov_text = texts; g_argov_flag = flags; g_argov_cap = cap;

@@ -10,15 +10,13 @@ static void *ct_grow(void *p, int *cap, int need, size_t elem) {
   if (need <= *cap) return p;
   int nc = *cap ? *cap * 2 : 8;
   while (nc < need) nc *= 2;
-  void *r = realloc(p, elem * (size_t)nc);
-  if (!r) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  void *r = sp_xrealloc(p, elem * (size_t)nc);
   *cap = nc;
   return r;
 }
 
 static char *ct_strdup(const char *s) {
-  char *r = strdup(s);
-  if (!r) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  char *r = sp_xstrdup(s);
   return r;
 }
 
@@ -63,8 +61,7 @@ static void ct_fx_clear(CtFx *f) {
 
 /* f's statement runs where it stands: the locals it reads then */
 static void ct_fx_snap(const CtEnv *e, CtFx *f) {
-  f->snap = malloc(sizeof *f->snap * (size_t)(e->nloc + 1));
-  if (!f->snap) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  f->snap = sp_xmalloc(sizeof *f->snap * (size_t)(e->nloc + 1));
   memcpy(f->snap, e->loc, sizeof *f->snap * (size_t)e->nloc);
   f->nsnap = e->nloc;
 }
@@ -353,8 +350,7 @@ int ct_eval(const NodeTable *nt, CtEnv *e, int node, CtVal *out) {
     int en = 0;
     const int *el = nt_arr(nt, node, "elements", &en);
     out->mv = mv_nil(); out->mv.k = MV_ARR; out->mv.n = en;
-    out->mv.a = calloc((size_t)en + 1, sizeof(Mv));
-    if (!out->mv.a) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    out->mv.a = sp_xcalloc((size_t)en + 1, sizeof(Mv));
     for (int i = 0; i < en; i++)
       if (nt_kind(nt, el[i]) == NK_SplatNode || !ct_value(nt, e, el[i], &out->mv.a[i])) return 0;
     return 1;
@@ -530,8 +526,7 @@ static int ct_bind_params(const NodeTable *nt, CtEnv *e, int def, const CtVal *p
     int from = rn + on, cnt = np > from ? np - from : 0;
     CtVal r; memset(&r, 0, sizeof r);
     r.mv = mv_nil(); r.mv.k = MV_ARR; r.mv.n = cnt;
-    r.mv.a = calloc((size_t)cnt + 1, sizeof(Mv));
-    if (!r.mv.a) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    r.mv.a = sp_xcalloc((size_t)cnt + 1, sizeof(Mv));
     for (int i = 0; i < cnt; i++) {
       if (pv[from + i].k != CT_VALUE) return 0;
       r.mv.a[i] = pv[from + i].mv;
@@ -567,8 +562,7 @@ static int ct_run_macro_as(const NodeTable *nt, CtEnv *e, int call, int def, CtV
   const char *kn[CT_ARGS];
   if (e->depth >= CT_MACRO_DEPTH || (body >= 0 && nt_kind(nt, body) != NK_StatementsNode) ||
       !ct_call_values(nt, e, call, pv, &np, kn, kv, &nk)) return 0;
-  CtLocal *saved = malloc(sizeof *saved * (size_t)(e->nloc + 1));
-  if (!saved) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  CtLocal *saved = sp_xmalloc(sizeof *saved * (size_t)(e->nloc + 1));
   int nsaved = e->nloc, caller = e->frame;
   memcpy(saved, e->loc, sizeof *saved * (size_t)nsaved);
   e->nloc = 0;
@@ -596,8 +590,7 @@ static int ct_run_macro_as(const NodeTable *nt, CtEnv *e, int call, int def, CtV
   e->ret = ret;
   e->depth--;
   e->frame = caller;
-  e->frames[f].loc = malloc(sizeof(CtLocal) * (size_t)(e->nloc + 1));
-  if (!e->frames[f].loc) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  e->frames[f].loc = sp_xmalloc(sizeof(CtLocal) * (size_t)(e->nloc + 1));
   memcpy(e->frames[f].loc, e->loc, sizeof(CtLocal) * (size_t)e->nloc);
   e->frames[f].nloc = e->nloc;
   memcpy(e->loc, saved, sizeof *saved * (size_t)nsaved);
@@ -628,9 +621,9 @@ static void ct_fold_sends(const NodeTable *nt, CtEnv *e, CtFx *f, int id) {
     Mv mn;
     if ((rv < 0 || nt_kind(nt, rv) == NK_SelfNode) && argc >= 1 && nt_kind(nt, av[0]) != NK_SymbolNode &&
         ct_value(nt, e, av[0], &mn) && (mn.k == MV_SYM || mn.k == MV_STR) && mn.s[0] && mv_sym_plain(mn.s)) {
-      f->fold = realloc(f->fold, sizeof *f->fold * (size_t)(f->nfold + 1));
-      f->foldv = realloc(f->foldv, sizeof *f->foldv * (size_t)(f->nfold + 1));
-      if (!f->fold || !f->foldv) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      f->fold = sp_xrealloc(f->fold, sizeof *f->fold * (size_t)(f->nfold + 1));
+      f->foldv = sp_xrealloc(f->foldv,
+                             sizeof *f->foldv * (size_t)(f->nfold + 1));
       f->fold[f->nfold] = av[0];
       f->foldv[f->nfold++] = ct_strdup(mn.s);
     }
@@ -782,8 +775,7 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
   if (e->self_name && name && argc > 0 && blk < 0 && (is_attr_reader_family(name) || is_attr_writer_family(name))) {
     sg = rv >= 0 && nt_kind(nt, rv) != NK_SelfNode;
     if (sg ? !ct_self_singleton(nt, e, rv) : !ct_self_core(nt, e, call, name)) return 0;
-    char **v = calloc((size_t)argc, sizeof *v);
-    if (!v) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    char **v = sp_xcalloc((size_t)argc, sizeof *v);
     int ok = 1;
     for (int i = 0; i < argc && ok; i++) {
       Mv mn;

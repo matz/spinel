@@ -1658,8 +1658,7 @@ int emit_op_poly_case_options(Compiler *c, const BopCtx *x, Buf *b) {
         int literals = 1;
         for (int i = 0; i < argc; i++)
           if (nt_kind(nt, argv[i]) != NK_SymbolNode) literals = 0;
-        int *ta = calloc((size_t)argc + 1, sizeof *ta);
-        if (!ta) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+        int *ta = sp_xcalloc((size_t)argc + 1, sizeof *ta);
         /* the operand list the two checks read: the held operands, or the
            splat's gathered list */
         Buf ol; memset(&ol, 0, sizeof ol);

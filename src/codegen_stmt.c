@@ -10870,8 +10870,7 @@ static void when_pre_close(WhenPre *wp, Buf *b) {
   if (!wp->open) return;
   g_pre = wp->sv; wp->open = 0;
   if (wp->pre.len) {
-    char *test = strdup(b->p + wp->at);
-    if (!test) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    char *test = sp_xstrdup(b->p + wp->at);
     b->len = wp->at; b->p[b->len] = '\0';
     buf_puts(b, "({ "); buf_puts(b, wp->pre.p); buf_puts(b, test); buf_puts(b, "; })");
     free(test);
@@ -12095,8 +12094,7 @@ static void hcp_names_build(Compiler *c) {
   free(hcp_names);
   hcp_names_cap = 1024;
   while (hcp_names_cap < c->nscopes * 2 + 2) hcp_names_cap *= 2;
-  hcp_names = calloc((size_t)hcp_names_cap, sizeof *hcp_names);
-  if (!hcp_names) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  hcp_names = sp_xcalloc((size_t)hcp_names_cap, sizeof *hcp_names);
   for (int s = 1; s < c->nscopes; s++) {
     if (!c->scopes[s].name) continue;
     HcpName *e = hcp_name_slot(c->scopes[s].name);
@@ -13239,8 +13237,7 @@ static void *hcv_begin_ex(Compiler *c, int node, int body, int blk, const char *
      clears it for a loop that took none. Not a pass that may be long,
      hc_pass_slow, as emit_while_loop's quiet loop) */
   if (walk && (g_uses_threads || g_uses_finalizers) && g_poll_loop_nest > 0 && !hc_pass_slow(c, body)) g_loop_quiet = 1;
-  HcVer *v = calloc(1, sizeof *v);
-  if (!v) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  HcVer *v = sp_xcalloc(1, sizeof *v);
   v->id = ++g_hcv_seq; v->node = node; v->body = body; v->blk = blk; v->bi = bi;
   v->ubody = ubody; v->ublk = ublk;
   v->bic = bic ? strdup(bic) : NULL;
@@ -14023,8 +14020,7 @@ static void emit_while_loop(Compiler *c, int id, Buf *b, int indent, int is_unti
 typedef struct { HcRegion r; Buf buf; Buf *out; Compiler *c; int id, splice_blk, counts; } HcIter;
 void *hc_iter_begin(Compiler *c, int id, Buf **bp) {
   if (g_hc || !hc_block_loop(c, id)) return NULL;
-  HcIter *h = calloc(1, sizeof *h);
-  if (!h) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  HcIter *h = sp_xcalloc(1, sizeof *h);
   if (!hc_block_loop_ok(c, id, &h->r)) { hc_region_free(&h->r); free(h); return NULL; }
   h->r.id = ++g_hc_seq;
   h->r.inl = hc_in_splice_or_expr();
@@ -21036,8 +21032,7 @@ static int own_mixin_reach(Compiler *c, int n, unsigned char *seen, int depth) {
   return 0;
 }
 static int own_mixin_body_reaches_builtin(Compiler *c, int dn) {
-  unsigned char *seen = calloc((size_t)c->nscopes + 1, 1);
-  if (!seen) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  unsigned char *seen = sp_xcalloc((size_t)c->nscopes + 1, 1);
   int r = own_mixin_reach(c, dn, seen, 0);
   free(seen);
   return r;
@@ -22392,9 +22387,7 @@ int missing_call_in_order(Compiler *c, int v, OrderRun *run) {
     if (order_operand_inert(c, v, op, i < 0)) continue;
     if (run->n == run->cap) {
       run->cap = run->cap ? run->cap * 2 : 8;
-      int *ids = realloc(run->ids, sizeof(int) * (size_t)run->cap);
-      if (!ids) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-      run->ids = ids;
+      run->ids = sp_xrealloc(run->ids, sizeof(int) * (size_t)run->cap);
     }
     run->ids[run->n++] = op;
   }
@@ -25251,15 +25244,13 @@ static int stmt_is_folded_return(Compiler *c, int id) {
 int block_of_body(Compiler *c, int body) {
   int n = c->nt->count;
   if (n > c->blk_body_map_n) {
-    int *g = realloc(c->blk_body_map, sizeof(int) * (size_t)n);
-    if (!g) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    c->blk_body_map = g;
-    for (int i2 = c->blk_body_map_n; i2 < n; i2++) g[i2] = -1;
+    c->blk_body_map = sp_xrealloc(c->blk_body_map, sizeof(int) * (size_t)n);
+    for (int i2 = c->blk_body_map_n; i2 < n; i2++) c->blk_body_map[i2] = -1;
     for (int i2 = c->blk_body_map_n; i2 < n; i2++) {
       NodeKind t2_k = nt_kind(c->nt, i2);
       if (t2_k == NK_BlockNode) {
         int b2 = nt_ref(c->nt, i2, "body");
-        if (b2 >= 0 && b2 < n) g[b2] = i2;
+        if (b2 >= 0 && b2 < n) c->blk_body_map[b2] = i2;
       }
     }
     c->blk_body_map_n = n;

@@ -97,8 +97,7 @@ static int emit_class_value_aref(Compiler *c, int id, Buf *b, int recv, int argc
   int sv_cbt = hoist_ctor_block(c, id, b);
   Buf av; memset(&av, 0, sizeof av);
   buf_puts(&av, argc ? "(sp_RbVal[]){" : "NULL");
-  int *atmp = calloc((size_t)(argc > 0 ? argc : 1), sizeof(int));
-  if (!atmp) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *atmp = sp_xcalloc((size_t)(argc > 0 ? argc : 1), sizeof(int));
   for (int a = 0; a < argc; a++) {
     atmp[a] = ++g_tmp;
     buf_printf(b, "sp_RbVal _t%d = ", atmp[a]); emit_boxed(c, argv[a], b);
@@ -1832,8 +1831,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
            the read is marked for it */
         if (cgv && repr_of_slot(c, cgv).kind == RK_STRBUF && !cgv->init_guarded) {
           size_t sref_len = strlen(cg_key) + 5;
-          char *sref = malloc(sref_len);
-          if (!sref) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+          char *sref = sp_xmalloc(sref_len);
           snprintf(sref, sref_len, "cst_%s", cg_key);
           emit_strbuf_node_read(c, id, sref, b);
           free(sref);
@@ -4430,8 +4428,7 @@ static int emit_class_instance_methods_list(Compiler *c, int id, Buf *b, const N
   return 1;
 }
 static int emit_class_instance_methods_all(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
-  int *ks = malloc(sizeof *ks * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
-  if (!ks) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *ks = sp_xmalloc(sizeof *ks * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
   int done = emit_class_instance_methods_list(c, id, b, nt, name, recv, argc, argv, ks);
   free(ks);
   return done;
@@ -4934,8 +4931,8 @@ static int emit_class_own_instance_methods(Compiler *c, int id, Buf *b, const No
   /* a class method's self, and the classes below it where the method takes
      its receiving class (cplan_self_list_classes), each listing its own */
   if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && (sp_streq(name, "instance_methods") || sp_streq(name, "public_instance_methods"))) {
-    int *ks = malloc(sizeof *ks * (size_t)(c->nclasses > 0 ? c->nclasses : 1)), ci = -1;
-    if (!ks) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    int ci = -1;
+    int *ks = sp_xmalloc(sizeof *ks * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
     unsigned form = 0;
     int nks = cplan_self_list_classes(c, id, recv, name, ks, &ci, &form), dyn = (form & CSL_DYN) != 0, at_site = 0;
     if (nks > 0 && (form & CSL_SPLICE) && g_self && g_emitting_class_id >= 0) ci = g_emitting_class_id, dyn = 0, at_site = 1;
@@ -7085,8 +7082,7 @@ static int sof_count(const char **v, int n, const char *nm) {
 static void sof_push(const char ***v, int *n, int *cap, const char *nm) {
   if (*n == *cap) {
     *cap = *cap ? *cap * 2 : 16;
-    *v = (const char **)realloc(*v, sizeof **v * (size_t)*cap);
-    if (!*v) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    *v = sp_xrealloc(*v, sizeof **v * (size_t)*cap);
   }
   (*v)[(*n)++] = nm;
 }

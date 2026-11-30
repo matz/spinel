@@ -415,10 +415,9 @@ static int cc_split_build(const char *cmd, size_t src_at, size_t src_end,
   sp_timing_end(tm_split, "cc_split", "");
   double tm_cc = sp_timing_now();
   /* the parts through `jobs` slots, the biggest first */
-  int *order = malloc(sizeof(int) * (size_t)nparts);
-  off_t *bytes = calloc((size_t)nparts, sizeof(off_t));
-  pid_t *pids = calloc((size_t)nparts, sizeof(pid_t));
-  if (!order || !bytes || !pids) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *order = sp_xmalloc(sizeof(int) * (size_t)nparts);
+  off_t *bytes = sp_xcalloc((size_t)nparts, sizeof(off_t));
+  pid_t *pids = sp_xcalloc((size_t)nparts, sizeof(pid_t));
   for (int k = 0; k < nparts; k++) {
     struct stat pst;
     order[k] = k;

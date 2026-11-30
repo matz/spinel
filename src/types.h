@@ -7,6 +7,7 @@
  */
 #ifndef SPINEL_TYPES_H
 #define SPINEL_TYPES_H
+#include <stddef.h>
 
 /* Fast equality for short strings. The iterated analysis/codegen passes compare
    huge numbers of short keys / type names / method names; glibc's strcmp
@@ -484,5 +485,11 @@ static inline int ty_is_builtin_ptr(TyKind t) {
   int n = 0; while (tr->ctype[n]) n++;
   return n > 0 && tr->ctype[n - 1] == '*';
 }
+
+/* Checked compiler allocators: exit(1) with an OOM message on allocation failure. */
+void *sp_xmalloc(size_t n);
+void *sp_xcalloc(size_t n, size_t sz);
+void *sp_xrealloc(void *ptr, size_t n);
+char *sp_xstrdup(const char *s);
 
 #endif

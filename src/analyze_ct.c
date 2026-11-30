@@ -309,12 +309,10 @@ int ct_loop_consts_given_elsewhere(const NodeTable *nt, const int *parent, int c
                                    const char *const *leaves, int n) {
   char own[1024];
   if (n <= 0 || !ct_lexical_path(nt, parent, loop, own, sizeof own)) return 1;
-  char **full = (char **)malloc(sizeof *full * (size_t)n);
-  if (!full) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  char **full = sp_xmalloc(sizeof *full * (size_t)n);
   for (int i = 0; i < n; i++) {
     size_t l = strlen(own) + strlen(leaves[i]) + 3;
-    full[i] = (char *)malloc(l);
-    if (!full[i]) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    full[i] = sp_xmalloc(l);
     snprintf(full[i], l, "%s%s%s", own, own[0] ? "::" : "", leaves[i]);
   }
   int r = 0;
@@ -870,8 +868,8 @@ static int ct_table(const NodeTable *nt, CtEnv *e, int h, Mv **keys, Mv **vals, 
   int en = 0;
   const int *el = nt_arr(nt, h, "elements", &en);
   *n = en;
-  *keys = calloc((size_t)en + 1, sizeof(Mv)); *vals = calloc((size_t)en + 1, sizeof(Mv));
-  if (!*keys || !*vals) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  *keys = sp_xcalloc((size_t)en + 1, sizeof(Mv));
+  *vals = sp_xcalloc((size_t)en + 1, sizeof(Mv));
   int ok = 1;
   for (int i = 0; i < en && ok; i++) {
     CtVal kv, vv;
@@ -911,8 +909,7 @@ static void ct_made_objects(Mv v, const void ***ids, int *n, int *cap) {
   if (!id) return;
   if (*n == *cap) {
     *cap = *cap ? *cap * 2 : 16;
-    *ids = realloc(*ids, sizeof(void *) * (size_t)*cap);
-    if (!*ids) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    *ids = sp_xrealloc(*ids, sizeof(void *) * (size_t)*cap);
   }
   (*ids)[(*n)++] = id;
   for (int i = 0; v.k == MV_ARR && i < v.n; i++) ct_made_objects(v.a[i], ids, n, cap);
@@ -963,8 +960,7 @@ static int ct_value_node(NodeTable *nt, const CtEnv *e, CtVal v) {
     return id;
   case MV_SYM: id = ct_node(nt, "SymbolNode"); nt_node_set_str(nt, id, "value", v.mv.s); return id;
   default: {
-    int *el = malloc(sizeof(int) * ((size_t)v.mv.n + 1));
-    if (!el) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    int *el = sp_xmalloc(sizeof(int) * ((size_t)v.mv.n + 1));
     for (int i = 0; i < v.mv.n; i++) {
       CtVal x; memset(&x, 0, sizeof x); x.mv = v.mv.a[i];
       el[i] = ct_value_node(nt, e, x);
@@ -980,8 +976,7 @@ static int ct_value_node(NodeTable *nt, const CtEnv *e, CtVal v) {
 static void ct_push(int **v, int *n, int *cap, int id) {
   if (*n == *cap) {
     *cap = *cap ? *cap * 2 : 16;
-    *v = realloc(*v, sizeof(int) * (size_t)*cap);
-    if (!*v) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    *v = sp_xrealloc(*v, sizeof(int) * (size_t)*cap);
   }
   (*v)[(*n)++] = id;
 }
@@ -992,9 +987,8 @@ static void ct_push(int **v, int *n, int *cap, int id) {
    value elsewhere, every value spellable when it is written? */
 static int ct_effects_writable(const NodeTable *nt, const int *parent, int count, const CtEnv *e, const char *outer, int loop,
                                const CtLoopAt *at) {
-  int *named = calloc((size_t)e->ncls + 1, sizeof(int));
-  char **full = calloc((size_t)e->nfx + 1, sizeof(char *));
-  if (!named || !full) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *named = sp_xcalloc((size_t)e->ncls + 1, sizeof(int));
+  char **full = sp_xcalloc((size_t)e->nfx + 1, sizeof(char *));
   int ok = 1, nfull = 0;
   for (int i = 0; i < e->nfx && ok; i++) {
     const CtFx *f = &e->fx[i];
@@ -1006,8 +1000,7 @@ static int ct_effects_writable(const NodeTable *nt, const int *parent, int count
     else if (f->k == CT_FX_CONST_SET) {
       for (int j = 0; j < i && ok; j++) if (e->fx[j].k == CT_FX_CONST_SET && ct_eq(e->fx[j].name, f->name)) ok = 0;
       size_t len = strlen(outer) + strlen(f->name) + 3;
-      full[nfull] = malloc(len);
-      if (!full[nfull]) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      full[nfull] = sp_xmalloc(len);
       snprintf(full[nfull++], len, "%s%s%s", outer, outer[0] ? "::" : "", f->name);
       if (ok && f->names) named[f->val.cls] = 1;
       else if (ok) ok = ct_spellable(e, named, f->val);
@@ -1023,9 +1016,8 @@ static int ct_effects_writable(const NodeTable *nt, const int *parent, int count
 
 /* the statements the effects stand for, appended to *out */
 static void ct_effects_write(NodeTable *nt, const CtEnv *e, int **out, int *n, int *cap) {
-  int **ivars = calloc((size_t)e->ncls + 1, sizeof(int *));
-  int *niv = calloc((size_t)e->ncls + 1, sizeof(int)), *civ = calloc((size_t)e->ncls + 1, sizeof(int));
-  if (!ivars || !niv || !civ) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int **ivars = sp_xcalloc((size_t)e->ncls + 1, sizeof(int *));
+  int *niv = sp_xcalloc((size_t)e->ncls + 1, sizeof(int)), *civ = sp_xcalloc((size_t)e->ncls + 1, sizeof(int));
   for (int i = 0; i < e->nfx; i++) {
     const CtFx *f = &e->fx[i];
     if (f->k == CT_FX_IVAR_SET) {
@@ -1285,17 +1277,16 @@ static int ct_idx_slot(CtConstIdx *x, const char *leaf, int add) {
   }
 }
 static void ct_idx_push(int **v, int *n, int *cap, int id) {
-  if (*n == *cap) { *cap = *cap ? *cap * 2 : 4; *v = realloc(*v, sizeof **v * (size_t)*cap); if (!*v) { fprintf(stderr, "spinel: out of memory\n"); exit(1); } }
+  if (*n == *cap) { *cap = *cap ? *cap * 2 : 4; *v = sp_xrealloc(*v,
+                                                                 sizeof **v * (size_t)*cap); }
   (*v)[(*n)++] = id;
 }
 static CtConstIdx *ct_const_idx(const NodeTable *nt, int count) {
-  CtConstIdx *x = calloc(1, sizeof *x);
-  if (!x) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  CtConstIdx *x = sp_xcalloc(1, sizeof *x);
   x->cap = 64;
   while (x->cap < count / 2) x->cap *= 2;
-  x->name = calloc((size_t)x->cap, sizeof *x->name); x->ids = calloc((size_t)x->cap, sizeof *x->ids);
-  x->nid = calloc((size_t)x->cap, sizeof *x->nid); x->cid = calloc((size_t)x->cap, sizeof *x->cid);
-  if (!x->name || !x->ids || !x->nid || !x->cid) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  x->name = sp_xcalloc((size_t)x->cap, sizeof *x->name); x->ids = sp_xcalloc((size_t)x->cap, sizeof *x->ids);
+  x->nid = sp_xcalloc((size_t)x->cap, sizeof *x->nid); x->cid = sp_xcalloc((size_t)x->cap, sizeof *x->cid);
   for (int id = 0; id < count; id++) {
     const char *leaf = NULL;
     switch (nt_kind(nt, id)) {
@@ -1321,9 +1312,8 @@ static CtConstIdx *ct_const_idx(const NodeTable *nt, int count) {
     if (x->used * 2 >= x->cap) {   /* grow: rehash the names */
       CtConstIdx y = *x;
       x->cap *= 2; x->used = 0;
-      x->name = calloc((size_t)x->cap, sizeof *x->name); x->ids = calloc((size_t)x->cap, sizeof *x->ids);
-      x->nid = calloc((size_t)x->cap, sizeof *x->nid); x->cid = calloc((size_t)x->cap, sizeof *x->cid);
-      if (!x->name || !x->ids || !x->nid || !x->cid) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      x->name = sp_xcalloc((size_t)x->cap, sizeof *x->name); x->ids = sp_xcalloc((size_t)x->cap, sizeof *x->ids);
+      x->nid = sp_xcalloc((size_t)x->cap, sizeof *x->nid); x->cid = sp_xcalloc((size_t)x->cap, sizeof *x->cid);
       for (int i = 0; i < y.cap; i++) if (y.name[i]) {
         int k = ct_idx_slot(x, y.name[i], 1);
         x->ids[k] = y.ids[i]; x->nid[k] = y.nid[i]; x->cid[k] = y.cid[i];
@@ -1386,9 +1376,8 @@ static int ct_macro_core_changed(Compiler *c, HostStep *h, const CtRan *ran, int
     if (k == f->n) {
       if (f->n == f->cap) {
         f->cap = f->cap ? f->cap * 2 : 8;
-        f->ran = realloc(f->ran, sizeof *f->ran * (size_t)f->cap);
-        f->changed = realloc(f->changed, (size_t)f->cap);
-        if (!f->ran || !f->changed) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+        f->ran = sp_xrealloc(f->ran, sizeof *f->ran * (size_t)f->cap);
+        f->changed = sp_xrealloc(f->changed, (size_t)f->cap);
       }
       f->ran[k].cls = strdup(ran[i].cls);
       f->ran[k].meth = strdup(ran[i].meth);
@@ -1460,8 +1449,7 @@ static int ct_promote(CtBind *b, const CtLocal *l, const char *nm) {
   if (!top) return 0;
   if (b->nprom == b->cprom) {
     b->cprom = b->cprom ? b->cprom * 2 : 8;
-    b->prom = realloc(b->prom, sizeof *b->prom * (size_t)b->cprom);
-    if (!b->prom) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    b->prom = sp_xrealloc(b->prom, sizeof *b->prom * (size_t)b->cprom);
   }
   char *as = NULL;
   for (int k = 1; !as || ct_local_taken(b, as); k++) {
@@ -1568,8 +1556,7 @@ static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
   if (!b->apply) return 1;
   long long line = nt_int(nt, id, "node_line", -1), file = nt_int(nt, id, "node_file", -1), col = nt_int(nt, id, "node_col", -1);
   if (arr) {
-    int *el = malloc(sizeof(int) * ((size_t)mv.n + 1));
-    if (!el) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    int *el = sp_xmalloc(sizeof(int) * ((size_t)mv.n + 1));
     for (int i = 0; i < mv.n; i++) {
       CtVal x; memset(&x, 0, sizeof x); x.mv = mv.a[i];
       el[i] = ct_value_node(nt, b->e, x);
@@ -1749,8 +1736,7 @@ static int ct_name_made(void *arg, const char *name) {
   struct CtMacroFacts *mf = arg;
   if (mf->nmade == mf->cmade) {
     mf->cmade = mf->cmade * 2 + 8;
-    mf->made = realloc(mf->made, sizeof(char *) * (size_t)mf->cmade);
-    if (!mf->made) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    mf->made = sp_xrealloc(mf->made, sizeof(char *) * (size_t)mf->cmade);
   }
   if (!(mf->made[mf->nmade++] = strdup(name))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   return 1;
@@ -1864,8 +1850,8 @@ static int ct_fx_stmt(CtBind *b, Compiler *c, int list, int call, const CtFx *f)
     return st;
   }
   int n = f->k == CT_FX_DEFINE_METHOD ? 1 : f->nattrs;
-  int dm = ct_node_at(nt, "CallNode", call), da = ct_node_at(nt, "ArgumentsNode", call), *syms = malloc(sizeof(int) * (size_t)n);
-  if (!syms) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int dm = ct_node_at(nt, "CallNode", call), da = ct_node_at(nt, "ArgumentsNode", call);
+  int *syms = sp_xmalloc(sizeof(int) * (size_t)n);
   for (int i = 0; i < n; i++) {
     syms[i] = ct_node_at(nt, "SymbolNode", call);
     nt_node_set_str(nt, syms[i], "value", f->k == CT_FX_DEFINE_METHOD ? f->name : f->attrs[i]);
@@ -2006,8 +1992,7 @@ static void ct_ivs_put(CtIvs *s, const char *nm, Mv v, int known) {
   if (!x) {
     if (s->n == s->cap) {
       s->cap = s->cap ? s->cap * 2 : 8;
-      s->iv = realloc(s->iv, sizeof *s->iv * (size_t)s->cap);
-      if (!s->iv) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      s->iv = sp_xrealloc(s->iv, sizeof *s->iv * (size_t)s->cap);
     }
     x = &s->iv[s->n++];
     x->name = strdup(nm);
@@ -2283,9 +2268,8 @@ static void ct_state_note(Compiler *c, HostStep *h, int call, CtEnv *e, int seed
   struct CtMacroFacts *f = ct_macro_facts(c, h);
   if (f->nscall == f->cscall) {
     f->cscall = f->cscall ? f->cscall * 2 : 8;
-    f->scall = realloc(f->scall, sizeof *f->scall * (size_t)f->cscall);
-    f->sw = realloc(f->sw, sizeof *f->sw * (size_t)f->cscall);
-    if (!f->scall || !f->sw) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    f->scall = sp_xrealloc(f->scall, sizeof *f->scall * (size_t)f->cscall);
+    f->sw = sp_xrealloc(f->sw, sizeof *f->sw * (size_t)f->cscall);
   }
   CtIvs *w = &f->sw[f->nscall];
   memset(w, 0, sizeof *w);
@@ -2348,8 +2332,7 @@ int ct_table_loop_form(Compiler *c, int st, int list, int j) {
   struct CtMacroFacts *f = ct_macro_facts(c, h);
   if (!f->cidx) f->cidx = ct_const_idx(nt, f->count);
   at.idx = f->cidx;
-  int *before = malloc(sizeof(int) * ((size_t)bn + 1));
-  if (!before) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *before = sp_xmalloc(sizeof(int) * ((size_t)bn + 1));
   memcpy(before, bb, sizeof(int) * (size_t)bn);
   int *out = NULL, n = 0, cap = 0, pcount = f->count, *parent = f->parent;
   for (int k = 0; k < j; k++) ct_push(&out, &n, &cap, before[k]);
@@ -2398,9 +2381,8 @@ static int ct_ffi_decl_note(Compiler *c, HostStep *h, int call, int cls, LoadPoi
   struct CtMacroFacts *f = ct_macro_facts(c, h);
   if (f->nscall == f->cscall) {
     f->cscall = f->cscall ? f->cscall * 2 : 8;
-    f->scall = realloc(f->scall, sizeof *f->scall * (size_t)f->cscall);
-    f->sw = realloc(f->sw, sizeof *f->sw * (size_t)f->cscall);
-    if (!f->scall || !f->sw) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    f->scall = sp_xrealloc(f->scall, sizeof *f->scall * (size_t)f->cscall);
+    f->sw = sp_xrealloc(f->sw, sizeof *f->sw * (size_t)f->cscall);
   }
   CtIvs *w = &f->sw[f->nscall];
   memset(w, 0, sizeof *w);
@@ -2470,15 +2452,14 @@ int ct_macro_form(Compiler *c, int call, int list, int j) {
     ct_env_ivar_set(&e, st.iv[i].name, v);
   }
   e.ivar_open = st.open;
-  int seeded = e.nivar, *seed_nw = malloc(sizeof(int) * ((size_t)seeded + 1));
-  if (!seed_nw) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int seeded = e.nivar;
+  int *seed_nw = sp_xmalloc(sizeof(int) * ((size_t)seeded + 1));
   for (int i = 0; i < seeded; i++) seed_nw[i] = e.ivar[i].nw;
   ct_ivs_free(&st);
   int ran = ct_macro_call(nt, &e, call), ok = ran, defs = 0;
   /* a text effect's statements, grafted now (tid[f], tn[f]): each effect
      carries tn[f] statements, the others one */
-  int **tid = calloc((size_t)e.nfx + 1, sizeof *tid), *tn = calloc((size_t)e.nfx + 1, sizeof *tn);
-  if (!tid || !tn) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int **tid = sp_xcalloc((size_t)e.nfx + 1, sizeof *tid), *tn = sp_xcalloc((size_t)e.nfx + 1, sizeof *tn);
   for (int f = 0; f < e.nfx && ok; f++) {
     CtFxKind k = e.fx[f].k;
     tn[f] = k != CT_FX_EVAL;
@@ -2496,8 +2477,7 @@ int ct_macro_form(Compiler *c, int call, int list, int j) {
     if (e.fx[f].k != CT_FX_LOCAL && e.fx[f].k != CT_FX_ATTR && e.fx[f].k != CT_FX_EVAL &&
         (e.fx[f].k != CT_FX_CONST_SET || e.fx[f].vcode))
       ok = ct_bind_fx(&b, c, list, &e.fx[f], ct_fx_code(&e.fx[f], nt));
-  unsigned char *bound = calloc((size_t)e.nfx + 1, 1);
-  if (!bound) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  unsigned char *bound = sp_xcalloc((size_t)e.nfx + 1, 1);
   for (int more = 1; ok && more; ) {
     more = 0;
     for (int f = 0; f < e.nfx && ok; f++)
@@ -2525,8 +2505,7 @@ int ct_macro_form(Compiler *c, int call, int list, int j) {
   free(seed_nw);
   /* each statement, bound, where the call stood (a run that leaves none,
      ct_ran_dm_refusal's, leaves nil there, as the call's value is unread) */
-  int *out = malloc(sizeof(int) * (size_t)(bn + nout + 1));
-  if (!out) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *out = sp_xmalloc(sizeof(int) * (size_t)(bn + nout + 1));
   memcpy(out, bb, sizeof(int) * (size_t)j);
   b.apply = 1;
   for (int f = 0, o = j; f < e.nfx; f++)

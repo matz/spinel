@@ -54,9 +54,7 @@ static void interp_flatten(const NodeTable *nt, int id, int **out, int *n, int *
     }
     if (*n >= *cap) {
       int ncap = *cap ? *cap * 2 : 8;
-      int *grown = realloc(*out, (size_t)ncap * sizeof(int));
-      if (!grown) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-      *out = grown;
+      *out = sp_xrealloc(*out, (size_t)ncap * sizeof(int));
       *cap = ncap;
     }
     (*out)[(*n)++] = part;
@@ -171,15 +169,13 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
     interp_flatten(nt, id, &flat, &n, &fcap);
   } else {
     const int *parts = nt_arr(nt, id, "parts", &n);
-    flat = malloc((size_t)(n ? n : 1) * sizeof(int));
-    if (!flat) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    flat = sp_xmalloc((size_t)(n ? n : 1) * sizeof(int));
     if (n) memcpy(flat, parts, (size_t)n * sizeof(int));
   }
   const int *parts = flat;
   int last_operand = n - 1;
   while (last_operand >= 0 && nt_kind(nt, parts[last_operand]) == NK_StringNode) last_operand--;
-  WPart *wp = malloc(sizeof(WPart) * (size_t)(n > 0 ? n : 1));
-  if (!wp) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  WPart *wp = sp_xmalloc(sizeof(WPart) * (size_t)(n > 0 ? n : 1));
   int nwp = 0, ndyn_or_scalar = 0;
   Buf lits; memset(&lits, 0, sizeof lits);
   Buf decls; memset(&decls, 0, sizeof decls);
@@ -3820,10 +3816,9 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
          modules it includes, its superclass (const_path_value_const), so a
          subclass or an includer reads its ancestor's and a class with none
          is CRuby's NameError. Object alone reads a top-level one. */
-      int *ccls = malloc(sizeof(int) * (size_t)(c->nclasses + 2));
-      const char **ckey = malloc(sizeof(char *) * (size_t)(c->nclasses + 2));
-      TyKind *cty = malloc(sizeof(TyKind) * (size_t)(c->nclasses + 2));
-      if (!ccls || !ckey || !cty) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      int *ccls = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2));
+      const char **ckey = sp_xmalloc(sizeof(char *) * (size_t)(c->nclasses + 2));
+      TyKind *cty = sp_xmalloc(sizeof(TyKind) * (size_t)(c->nclasses + 2));
       int nc = 0;
       TyKind ct = TY_UNKNOWN; int uniform = 1, mixed = 0, boxable = 1;
       int *cands, ncands = comp_const_tail_cands(c, nm, &cands);
@@ -4630,9 +4625,8 @@ static int str_lit_reads_late(Compiler *c, const int *els, int n) {
    its order into a rooted temp, a handle-carrying one as its handle, then
    each pushed once all ran. */
 static void emit_str_lit_late(Compiler *c, const int *els, int n, int t) {
-  int *tmp = malloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
-  char *hnd = malloc((size_t)(n > 0 ? n : 1));
-  if (!tmp || !hnd) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *tmp = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+  char *hnd = sp_xmalloc((size_t)(n > 0 ? n : 1));
   for (int j = 0; j < n; j++) {
     Buf el; memset(&el, 0, sizeof el);
     tmp[j] = ++g_tmp;
@@ -5121,8 +5115,7 @@ else {
       if (sym_poly || poly_poly) {
         /* (a published String before a pair that can change it is boxed as
            its handle: emit_boxed_operand over the value and the pairs after) */
-        int *ops = malloc(sizeof(int) * (size_t)(n - j));
-        if (!ops) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+        int *ops = sp_xmalloc(sizeof(int) * (size_t)(n - j));
         ops[0] = val;
         for (int j2 = j + 1; j2 < n; j2++) ops[j2 - j] = els[j2];
         emit_boxed_operand(c, ops, n - j, 0, &vb);
@@ -5309,8 +5302,7 @@ static void emit_ternary_ladder(Compiler *c, int id, TyKind res, int res_o, Buf 
   const NodeTable *nt = c->nt;
   int n = 1;
   for (int arm = id, nx; (nx = nt_ladder_next(nt, arm)) >= 0 && ternary_ladder_link(c, id, nx, res, res_o); arm = nx) n++;
-  TernaryArm *a = calloc((size_t)n, sizeof *a);
-  if (!a) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  TernaryArm *a = sp_xcalloc((size_t)n, sizeof *a);
   Buf last_val, last_pre;   /* the final else arm */
   memset(&last_val, 0, sizeof last_val); memset(&last_pre, 0, sizeof last_pre);
   int last_node = -1;

@@ -499,8 +499,7 @@ typedef struct {
    is numbered by how many program nodes come before it (the count
    comp_node_tag numbers it by), which the builtins do not change. */
 static int *vp_ord_table(const NodeTable *nt) {
-  int *ord = malloc((size_t)(nt->count ? nt->count : 1) * sizeof *ord);
-  if (!ord) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *ord = sp_xmalloc((size_t)(nt->count ? nt->count : 1) * sizeof *ord);
   int next = 0;
   for (int id = 0; id < nt->count; id++)
     ord[id] = nt_int(nt, id, "node_bi", 0) ? -1 : next++;
@@ -607,8 +606,7 @@ static void vp_dump_scope(const NodeTable *nt, const int *par, FILE *out, const 
     VP_ALL_FLAGS & ~VP_FOLLOW_RETURN, VP_ALL_FLAGS & ~VP_FOLLOW_NEXT, VP_ALL_FLAGS & ~VP_FOLLOW_BREAK,
     VP_ALL_FLAGS & ~(VP_FOLLOW_RETURN | VP_FOLLOW_NEXT | VP_FOLLOW_BREAK)
   };
-  d.seen = calloc((size_t)(nt->count > 0 ? nt->count : 1), 1);
-  if (!d.seen) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  d.seen = sp_xcalloc((size_t)(nt->count > 0 ? nt->count : 1), 1);
   if (title) fprintf(out, "%s line %d\n", title, line);
   else fprintf(out, "main\n");
   for (size_t i = 0; i < sizeof flag_sets / sizeof flag_sets[0] + 1; i++) {

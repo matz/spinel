@@ -23,3 +23,12 @@ class Host
   def self.launch = Worker.new.instance_eval { who + "!" }
 end
 p Host.launch
+
+# an instance_exec block on an object its class holds by value names that
+# object in a NameError
+class Cell
+  def initialize = (@n = 7)
+  def tap_it(&b) = instance_exec(&b)
+end
+p Cell.new.tap_it { @n * 2 }
+p Cell.new.tap_it { (zz rescue $!.message) }

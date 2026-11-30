@@ -6175,13 +6175,16 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
   return 0;
 }
 
-/* The self of the call id runs in, boxed: an instance_eval arm's receiver, of a program class; the class a class
+/* The self of the call id runs in, boxed: an instance_eval arm's receiver, of a program class (held by value when
+   its class is a value type, which its type's box copies to the heap); the class a class
    body's or a class method's self is, main at the top level (and in a top-level def, which runs on main here), else
    the instance of the method's class, as the method holds it (a builtin's reopening included:
    emit_reopen_self_boxed) */
 void emit_call_self_boxed(Compiler *c, int id, Buf *b) {
   if (g_ie_class_id >= 0 && g_self && ie_arm_self_is_object(c)) {
-    emit_obj_self_box(c, g_ie_class_id, g_self, b);
+    TyKind t = ty_object(g_ie_class_id);
+    if (comp_ty_value_obj(c, t)) emit_boxed_text(c, t, g_self, b);
+    else emit_obj_self_box(c, g_ie_class_id, g_self, b);
     return;
   }
   const Scope *s = comp_scope_of(c, id);

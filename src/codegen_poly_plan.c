@@ -3842,15 +3842,7 @@ void emit_poly_prearms_n_blk(Compiler *c, int id, const char *name, const PolySp
        the dispatch declared it where a declaration can stand), passed as
        the trailing argument marked as keywords. */
     int kht = T->kwh_tmp;
-    if (kht <= 0) {
-      kht = ++g_tmp;
-      buf_printf(b, "sp_SymPolyHash *_t%d = NULL; SP_GC_ROOT(_t%d); "
-                    "if (_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id == SP_BUILTIN_PROC"
-                    " || _t%d.cls_id == SP_BUILTIN_CURRY || _t%d.cls_id == SP_BUILTIN_METHOD)) _t%d = ",
-                 kht, kht, tv, tv, tv, tv, kht);
-      emit_kwh_sym_hash(c, kw, NULL, b);
-      buf_puts(b, "; ");
-    }
+    if (kht <= 0) kht = emit_poly_callable_kwh_decl(c, name, ps, T, kw, b);
     atmp[pos_argc] = kht;
     atmp_ty[pos_argc] = TY_SYM_POLY_HASH;
     called = emit_poly_callable_prearm(c, name, argc, atmp, atmp_ty, NULL, tv, tr, ret, 2, blk_tmp2, b);

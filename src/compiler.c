@@ -5426,6 +5426,37 @@ int comp_lvw_any_sc(Compiler *c, int scope_idx, const char *name) {
   }
   return 0;
 }
+/* Collect ArrayNode literals that expression `x` directly denotes, either as
+   an inline ArrayNode or via writes to a local variable in its scope.
+   mode == 0: gather all plain LocalVariableWriteNode writes with ArrayNode RHS.
+   mode == 1: require every plain LocalVariableWriteNode write to have an ArrayNode RHS.
+   mode == 2: require every write in the lvw chain to be a plain write with an ArrayNode RHS. */
+int comp_collect_array_lits(Compiler *c, int x, int *out, int cap, int mode, int *inline_lit) {
+  const NodeTable *nt = c->nt;
+  if (inline_lit) *inline_lit = 0;
+  if (x < 0) return 0;
+  if (nt_kind(nt, x) == NK_ArrayNode) {
+    if (inline_lit) *inline_lit = 1;
+    if (cap > 0) { out[0] = x; return 1; }
+    return 0;
+  }
+  if (nt_kind(nt, x) != NK_LocalVariableReadNode) return 0;
+  const char *xn = nt_str(nt, x, "name");
+  Scope *xs = xn ? comp_scope_of(c, x) : NULL;
+  if (!xs) return 0;
+  int nl = 0;
+  for (int w = comp_lvw_first_sc(c, (int)(xs - c->scopes), xn); w >= 0 && nl < cap;
+       w = comp_lvw_next_sc(c, w)) {
+    const char *wn = nt_str(nt, w, "name");
+    if (comp_scope_of(c, w) != xs || !wn || !sp_streq(wn, xn)) continue;
+    int is_lvw = nt_kind(nt, w) == NK_LocalVariableWriteNode;
+    if (mode != 2 && !is_lvw) continue;
+    int wv = is_lvw ? nt_ref(nt, w, "value") : -1;
+    if (wv >= 0 && nt_kind(nt, wv) == NK_ArrayNode) out[nl++] = wv;
+    else if (mode != 0) return 0;
+  }
+  return nl;
+}
 
 /* Every CallNode in a scope, chained. The strbuf shape checks walked the
    whole node table per candidate local to find the calls of one scope; this

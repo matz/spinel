@@ -33790,18 +33790,8 @@ static int dyn_pull_site_args(Compiler *c, int n) {
       }
       if (!any || x < 0) break;
       changed |= spread_demand_changed_local(c, av[k]);
-      int lits[64], nl = 0;
-      if (nt_kind(nt, x) == NK_ArrayNode) lits[nl++] = x;
-      else if (nt_kind(nt, x) == NK_LocalVariableReadNode) {
-        const char *xn = nt_str(nt, x, "name");
-        Scope *xs = xn ? comp_scope_of(c, x) : NULL;
-        for (int w = xs ? comp_lvw_first_sc(c, (int)(xs - c->scopes), xn) : -1; w >= 0 && nl < 64;
-             w = comp_lvw_next_sc(c, w)) {
-          if (nt_kind(nt, w) != NK_LocalVariableWriteNode || comp_scope_of(c, w) != xs) continue;
-          int wv = nt_ref(nt, w, "value");
-          if (wv >= 0 && nt_kind(nt, wv) == NK_ArrayNode) lits[nl++] = wv;
-        }
-      }
+      int lits[64];
+      int nl = comp_collect_array_lits(c, x, lits, 64, 0, NULL);
       for (int l = 0; l < nl; l++) {
         int en = 0; const int *ev = nt_arr(nt, lits[l], "elements", &en);
         for (int e = 0; e < en; e++) {
@@ -34121,36 +34111,7 @@ static int block_rest_pull_args(Compiler *c, int blk, const int *av, int n, Scop
   }
   return changed;
 }
-static int yield_rest_handles(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  int changed = 0;
-  dyn_blk_index(c);
-  for (int y = comp_kind_first(c, NK_YieldNode); y >= 0; y = comp_kind_next(c, y)) {
-    if (nt_kind(nt, y) != NK_YieldNode) continue;
-    Scope *ms = comp_scope_of(c, y);
-    if (!ms || !ms->name || !ms->yields) continue;
-    int mi = (int)(ms - c->scopes);
-    int aa = nt_ref(nt, y, "arguments"), ac = 0;
-    const int *av = aa >= 0 ? nt_arr(nt, aa, "arguments", &ac) : NULL;
-    if (ac == 0) continue;
-    int h = anh_find(&g_dyn.bnames, sp_streq(ms->name, "initialize") ? "new" : ms->name);
-    for (int e = h >= 0 ? g_dyn.bhead[h] : -1; e >= 0; e = g_dyn.bnext[e]) {
-      int u = g_dyn.bnode[e], blk = nt_ref(nt, u, "block");
-      if (nt_kind(nt, blk) != NK_BlockNode || dyn_call_target_mi(c, u) != mi) continue;
-      changed |= block_rest_pull_args(c, blk, av, ac, ms, u);
-    }
-  }
-  for (int u = comp_kind_first(c, NK_CallNode); u >= 0; u = comp_kind_next(c, u)) {
-    if (nt_kind(nt, u) != NK_CallNode || !nt_str(nt, u, "name") || !sp_streq(nt_str(nt, u, "name"), "instance_exec"))
-      continue;
-    int blk = nt_ref(nt, u, "block");
-    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
-    int aa = nt_ref(nt, u, "arguments"), ac = 0;
-    const int *av = aa >= 0 ? nt_arr(nt, aa, "arguments", &ac) : NULL;
-    changed |= block_rest_pull_args(c, blk, av, ac, NULL, u);
-  }
-  return changed;
-}
+static int yield_block_handles(Compiler *c, int splat);
 
 /* ---- A String a yield hands on through a splat (#6179) -----------------
 
@@ -34198,15 +34159,8 @@ static int splat_pull_items(Compiler *c, const int *iv, int n, int inl, int dept
     if (x < 0 || nt_kind(nt, x) != NK_LocalVariableReadNode) continue;
     const char *xn = nt_str(nt, x, "name");
     Scope *xs = xn ? comp_scope_of(c, x) : NULL;
-    int lits[16], nl = 0;
-    for (int w = xs ? comp_lvw_first_sc(c, (int)(xs - c->scopes), xn) : -1; w >= 0 && nl < 16;
-         w = comp_lvw_next_sc(c, w)) {
-      if (comp_scope_of(c, w) != xs || nt_kind(nt, w) != NK_LocalVariableWriteNode ||
-          !sp_streq(nt_str(nt, w, "name"), xn)) continue;
-      int wv = nt_ref(nt, w, "value");
-      if (wv < 0 || nt_kind(nt, wv) != NK_ArrayNode) { nl = 0; break; }
-      lits[nl++] = wv;
-    }
+    int lits[16];
+    int nl = comp_collect_array_lits(c, x, lits, 16, 1, NULL);
     int param = 0;
     for (int l = 0; l < nl; l++) {
       int en = 0; const int *ev = nt_arr(nt, lits[l], "elements", &en);
@@ -34309,7 +34263,7 @@ static int block_splat_pull_args(Compiler *c, int blk, const int *av, int n) {
   return changed | splat_pull_items(c, av, n, 1, 0);
 }
 
-static int yield_splat_handles(Compiler *c) {
+static int yield_block_handles(Compiler *c, int splat) {
   const NodeTable *nt = c->nt;
   int changed = 0;
   dyn_blk_index(c);
@@ -34325,7 +34279,12 @@ static int yield_splat_handles(Compiler *c) {
     for (int e = h >= 0 ? g_dyn.bhead[h] : -1; e >= 0; e = g_dyn.bnext[e]) {
       int u = g_dyn.bnode[e], blk = nt_ref(nt, u, "block");
       if (dyn_call_target_mi(c, u) != mi) continue;
-      if (nt_kind(nt, blk) == NK_BlockNode) { changed |= block_splat_pull_args(c, blk, av, ac); continue; }
+      if (nt_kind(nt, blk) == NK_BlockNode) {
+        changed |= splat ? block_splat_pull_args(c, blk, av, ac)
+                         : block_rest_pull_args(c, blk, av, ac, ms, u);
+        continue;
+      }
+      if (!splat) continue;
       /* a proc a call site passes with `&` (`y(s, &pr)`): the yield boxes
          the gathered values, so a String one there goes over as the handle
          when the proc appends at a position the splat can reach */
@@ -34347,7 +34306,8 @@ static int yield_splat_handles(Compiler *c) {
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     int aa = nt_ref(nt, u, "arguments"), ac = 0;
     const int *av = aa >= 0 ? nt_arr(nt, aa, "arguments", &ac) : NULL;
-    changed |= block_splat_pull_args(c, blk, av, ac);
+    changed |= splat ? block_splat_pull_args(c, blk, av, ac)
+                     : block_rest_pull_args(c, blk, av, ac, NULL, u);
   }
   return changed;
 }
@@ -34390,8 +34350,8 @@ static int promote_dyncall_string_args(Compiler *c) {
   const NodeTable *nt = c->nt;
   dyn_memo_reset(c);
   int yh = yield_splice_handles(c);
-  yh |= yield_rest_handles(c);
-  yh |= yield_splat_handles(c);
+  yh |= yield_block_handles(c, 0);
+  yh |= yield_block_handles(c, 1);
   int changed = ctor_convert_params(c);
   changed |= ctor_pull_args(c);
   for (int n = comp_kind_first(c, NK_CallNode); n >= 0; n = comp_kind_next(c, n))
@@ -34623,19 +34583,8 @@ int spread_string_reads(Compiler *c, Scope *m, int call, int pj, int *out, int *
     int x = av[k];
     if (nt_kind(nt, x) == NK_SplatNode) {
       int op = nt_ref(nt, x, "expression");
-      int lits[16], nl = 0, inline_lit = 0;
-      if (op >= 0 && nt_kind(nt, op) == NK_ArrayNode) { lits[nl++] = op; inline_lit = 1; }
-      else if (op >= 0 && nt_kind(nt, op) == NK_LocalVariableReadNode) {
-        const char *on = nt_str(nt, op, "name");
-        Scope *os = on ? comp_scope_of(c, op) : NULL;
-        for (int w = os ? comp_lvw_first_sc(c, (int)(os - c->scopes), on) : -1; w >= 0 && nl < 16;
-             w = comp_lvw_next_sc(c, w)) {
-          if (comp_scope_of(c, w) != os || !nt_str(nt, w, "name") || !sp_streq(nt_str(nt, w, "name"), on)) continue;
-          int wv = nt_kind(nt, w) == NK_LocalVariableWriteNode ? nt_ref(nt, w, "value") : -1;
-          if (wv < 0 || nt_kind(nt, wv) != NK_ArrayNode) { nl = 0; break; }
-          lits[nl++] = wv;
-        }
-      }
+      int lits[16], inline_lit = 0;
+      int nl = comp_collect_array_lits(c, op, lits, 16, 2, &inline_lit);
       for (int l = 0; l < nl; l++) {
         int en = 0; const int *ev = nt_arr(nt, lits[l], "elements", &en);
         for (int e = 0; e < en && n < cap; e++) {
@@ -34831,19 +34780,8 @@ static int spread_demand_ivar_elems(Compiler *c, const int *av, int ac) {
     /* one written after the splat is boxed into the same Array */
     if (ak != NK_SplatNode) { if (fs) changed |= spread_demand_ivar(c, av[i]); continue; }
     fs = 1;
-    int x = nt_ref(nt, av[i], "expression"), lits[16], nl = 0;
-    if (x >= 0 && nt_kind(nt, x) == NK_ArrayNode) lits[nl++] = x;
-    else if (x >= 0 && nt_kind(nt, x) == NK_LocalVariableReadNode) {
-      const char *xn = nt_str(nt, x, "name");
-      Scope *xs = xn ? comp_scope_of(c, x) : NULL;
-      for (int w = xs ? comp_lvw_first_sc(c, (int)(xs - c->scopes), xn) : -1; w >= 0 && nl < 16;
-           w = comp_lvw_next_sc(c, w)) {
-        if (comp_scope_of(c, w) != xs || nt_kind(nt, w) != NK_LocalVariableWriteNode ||
-            !sp_streq(nt_str(nt, w, "name"), xn)) continue;
-        int wv = nt_ref(nt, w, "value");
-        if (wv >= 0 && nt_kind(nt, wv) == NK_ArrayNode) lits[nl++] = wv;
-      }
-    }
+    int x = nt_ref(nt, av[i], "expression"), lits[16];
+    int nl = comp_collect_array_lits(c, x, lits, 16, 0, NULL);
     for (int l = 0; l < nl; l++) {
       int en = 0; const int *ev = nt_arr(nt, lits[l], "elements", &en);
       for (int e = 0; e < en; e++) changed |= spread_demand_ivar(c, ev[e]);
@@ -34919,20 +34857,8 @@ static int spread_lift_poly_elems(Compiler *c, const int *av, int ac, int past) 
     }
     else {
       fs = 1;
-      int x = nt_ref(nt, av[i], "expression"), lits[16], nl = 0;
-      if (x >= 0 && nt_kind(nt, x) == NK_ArrayNode) lits[nl++] = x;
-      else if (x >= 0 && nt_kind(nt, x) == NK_LocalVariableReadNode) {
-        const char *xn = nt_str(nt, x, "name");
-        Scope *xs = xn ? comp_scope_of(c, x) : NULL;
-        for (int w = xs ? comp_lvw_first_sc(c, (int)(xs - c->scopes), xn) : -1; w >= 0 && nl < 16;
-             w = comp_lvw_next_sc(c, w)) {
-          if (comp_scope_of(c, w) != xs || nt_kind(nt, w) != NK_LocalVariableWriteNode ||
-              !sp_streq(nt_str(nt, w, "name"), xn)) continue;
-          int wv = nt_ref(nt, w, "value");
-          if (wv < 0 || nt_kind(nt, wv) != NK_ArrayNode) { nl = 0; break; }
-          lits[nl++] = wv;
-        }
-      }
+      int x = nt_ref(nt, av[i], "expression"), lits[16];
+      int nl = comp_collect_array_lits(c, x, lits, 16, 1, NULL);
       for (int l = 0; l < nl; l++) {
         int en = 0; const int *ev = nt_arr(nt, lits[l], "elements", &en);
         for (int e = 0; e < en && nr < 64; e++) reads[nr++] = ev[e];
@@ -35478,18 +35404,8 @@ static int fwd_super_string_params(Compiler *c) {
    rule makes the local Array hold the handle). Answers the count. */
 static int fwd_splat_lit_reads(Compiler *c, int splat, int p, int *out, int *at, int *direct, int cap) {
   const NodeTable *nt = c->nt;
-  int x = nt_ref(nt, splat, "expression"), lits[16], nl = 0, inl = 0;
-  if (x >= 0 && nt_kind(nt, x) == NK_ArrayNode) { lits[nl++] = x; inl = 1; }
-  else if (x >= 0 && nt_kind(nt, x) == NK_LocalVariableReadNode) {
-    const char *xn = nt_str(nt, x, "name");
-    Scope *xs = xn ? comp_scope_of(c, x) : NULL;
-    for (int w = xs ? comp_lvw_first_sc(c, (int)(xs - c->scopes), xn) : -1; w >= 0 && nl < 16; w = comp_lvw_next_sc(c, w)) {
-      if (comp_scope_of(c, w) != xs || !nt_str(nt, w, "name") || !sp_streq(nt_str(nt, w, "name"), xn)) continue;
-      int wv = nt_kind(nt, w) == NK_LocalVariableWriteNode ? nt_ref(nt, w, "value") : -1;
-      if (wv < 0 || nt_kind(nt, wv) != NK_ArrayNode) return 0;
-      lits[nl++] = wv;
-    }
-  }
+  int x = nt_ref(nt, splat, "expression"), lits[16], inl = 0;
+  int nl = comp_collect_array_lits(c, x, lits, 16, 2, &inl);
   int n = 0;
   for (int l = 0; l < nl; l++) {
     int en = 0; const int *ev = nt_arr(nt, lits[l], "elements", &en);

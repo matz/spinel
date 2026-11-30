@@ -1111,7 +1111,9 @@ static sp_int sp_sock_write(sp_File *f, const char *s, size_t n) {
     }
     if (put < 0) {
       if (errno == EINTR) continue;
-      if ((nb || sock) && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      /* (a blocking pipe's write can fail with EAGAIN too: another handle
+         on the open file set O_NONBLOCK after this one read the flag) */
+      if (errno == EAGAIN || errno == EWOULDBLOCK) {
         sp_io_unuse(f);
         sp_io_write_wait(f, deadline);
         fd = fileno(sp_io_use(f));
@@ -3812,13 +3814,13 @@ sp_int sp_File_fcntl(sp_File *f, sp_int cmd, sp_int arg) {SP_GC_ROOT(f);
 #endif
   if (so && set) sp_io_stdout_nb_note();
   /* O_NONBLOCK cleared: the handle's descriptor blocks, and STDOUT's when
-     the file is stdout's. 2, so a write on an IO.pipe end leaves the flag
-     clear; a spawn reads it again (wgen). */
+     the file is stdout's. 2 from here on, also before the first write
+     asked (0), so a write on an IO.pipe end leaves the flag clear. */
   if (clear) {
-    if (f->wnonblock == 1) { f->wnonblock = 2; sp_io_stdout_raw_note(f); }
+    f->wnonblock = 2; sp_io_stdout_raw_note(f);
     /* (a file opened twice has two sets of flags: STDOUT's own is read) */
     int ofl = so ? fcntl(fileno(stdout), F_GETFL) : -1;
-    if (so && ofl >= 0 && !(ofl & O_NONBLOCK)) { sp_File *o = sp_io_stdout(); if (o->wnonblock == 1) { o->wnonblock = 2; sp_io_stdout_raw_note(o); } }
+    if (so && ofl >= 0 && !(ofl & O_NONBLOCK)) { sp_File *o = sp_io_stdout(); o->wnonblock = 2; sp_io_stdout_raw_note(o); }
   }
   return (sp_int)r;
 }

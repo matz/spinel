@@ -30334,11 +30334,23 @@ static int mms_text(NodeTable *nt, int like, const char *text) {
   nt_node_set_str(nt, t, "content", text);
   return t;
 }
+/* `<obj>.class.to_s`, the name of the class obj is as an error's message
+   writes it: Module's own to_s, as CRuby names the class without calling
+   a method of the program's (a class's `def self.to_s`). Kernel#class
+   with kc (mms_message) */
+static int mms_class_text(NodeTable *nt, int obj, int kc) {
+  int k = fwd_new_call(nt, obj, "class", -1);
+  if (kc) nt_mark_builtin_call(nt, k);
+  int t = fwd_new_call(nt, k, "to_s", -1);
+  nt_mark_builtin_call(nt, t);
+  return t;
+}
 /* `"#{<head>}#{<name>}<mid>#{self.class}"`, the message of
    BasicObject#method_missing's error, a literal head a part of its own
    (Kernel#class with kc, the class the object is: for a blank slate, which
    has none, or past a program's own `class`; not for a subclass of a
-   builtin such as Hash, whose builtin `class` would name Hash) */
+   builtin such as Hash, whose builtin `class` would name Hash), the
+   class's name by mms_class_text */
 static int mms_message(NodeTable *nt, int like, int head, int name, const char *mid, int kc) {
   int em = fwd_new_node_like(nt, like, "InterpolatedStringNode");
   int e0 = head;
@@ -30348,9 +30360,7 @@ static int mms_message(NodeTable *nt, int like, int head, int name, const char *
   }
   int e1 = fwd_new_node_like(nt, like, "EmbeddedStatementsNode"), e2 = fwd_new_node_like(nt, like, "EmbeddedStatementsNode");
   nt_node_set_ref(nt, e1, "statements", cdef_stmts(nt, name));
-  int who = fwd_new_call(nt, fwd_new_node_like(nt, like, "SelfNode"), "class", -1);
-  if (kc) nt_mark_builtin_call(nt, who);
-  nt_node_set_ref(nt, e2, "statements", cdef_stmts(nt, who));
+  nt_node_set_ref(nt, e2, "statements", cdef_stmts(nt, mms_class_text(nt, fwd_new_node_like(nt, like, "SelfNode"), kc)));
   int parts[4] = { e0, e1, mms_text(nt, like, mid), e2 };
   nt_node_set_arr(nt, em, "parts", parts, 4);
   return em;
@@ -30367,12 +30377,17 @@ static int mms_hold(Compiler *c, NodeTable *nt, int sp, const char *tag, int val
   *read = mms_local(nt, sp, nt_str(nt, w, "name"), 0);
   return w;
 }
-/* `__mm_why == why ? <then> : <els>`, the reason the last call of a
-   method_missing for a call that found no method set (sp_exc_mm_why) */
-static int mms_why_is(NodeTable *nt, int like, int why, int then, int els) {
+/* `__mm_why`, the reason the last call of a method_missing for a call that
+   found no method set (sp_exc_mm_why) */
+static int mms_why_read(NodeTable *nt) {
   int rd = fwd_new_call(nt, -1, "__mm_why", -1);
   nt_mark_builtin_call(nt, rd);
-  int q = fwd_new_call(nt, rd, "==", nt_new_int(nt, why));
+  return rd;
+}
+/* `<reason> == why ? <then> : <els>`, of the reason as read (mms_why_read)
+   and held (a local read, read again) */
+static int mms_why_is(NodeTable *nt, int like, int reason, int why, int then, int els) {
+  int q = fwd_new_call(nt, nt_clone_subtree(nt, reason), "==", nt_new_int(nt, why));
   nt_mark_builtin_call(nt, q);
   int ts = fwd_new_node_like(nt, like, "StatementsNode"), es = fwd_new_node_like(nt, like, "StatementsNode");
   int el = fwd_new_node_like(nt, like, "ElseNode"), ifn = fwd_new_node_like(nt, like, "IfNode");
@@ -30407,9 +30422,7 @@ static int mms_symbol_guard(Compiler *c, NodeTable *nt, int like, int raise, int
   nt_node_set_str(nt, h2, "unescaped", " is given");
   nt_node_set_str(nt, h2, "content", " is given");
   int e1 = fwd_new_node_like(nt, like, "EmbeddedStatementsNode");
-  int who = fwd_new_call(nt, nt_clone_subtree(nt, name), "class", -1);
-  nt_mark_builtin_call(nt, who);
-  nt_node_set_ref(nt, e1, "statements", cdef_stmts(nt, who));
+  nt_node_set_ref(nt, e1, "statements", cdef_stmts(nt, mms_class_text(nt, nt_clone_subtree(nt, name), 1)));
   int parts[3] = { h1, e1, h2 };
   nt_node_set_arr(nt, em, "parts", parts, 3);
   int ra = fwd_new_node_like(nt, like, "ArgumentsNode"), rargs[2] = { ae, em };
@@ -30436,15 +30449,19 @@ static int mms_symbol_guard(Compiler *c, NodeTable *nt, int like, int raise, int
    ("super: no superclass method 'method_missing'"), so
    desugar_missing_method_calls left every call such a method_missing
    answers to NoMethodError (`def method_missing(n, *a) = n == :x ? 1 :
-   super`). The def is marked (mm_super_raise): the message is a method
-   call's, so a variable-like call, whose error is NameError's, is not
-   split to it. With dry, nothing is rewritten: whether it would be, the
+   super`). The scope's body is marked (mm_super_raise), a module's copy in
+   a class each its own clone: the message is a method call's, so a
+   variable-like call, whose error is NameError's, is not split to it. With dry, nothing is rewritten: whether it would be, the
    eligibility mm_chain takes ahead of the pass. */
 static int mms_rewrite(Compiler *c, Scope *s, int dry) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, *parent = NULL, def = s->def_node;
-  /* (a module's copy in a class is the module's method: origin_module_ci) */
-  if (def < 0 || s->is_cmethod || s->class_id < 0 || s->class_id >= c->nclasses || s->origin_module_ci) return 0;
+  /* (the supers are the scope's own body's: a module's copy in a class has one of its own, cloned for the class,
+     whose super goes on along the class's chain; a copy that shares the module's body has none, and a version
+     entry's body is the if-chain of its arms, ver_entry_targets) */
+  if (def < 0 || s->body < 0 || s->entry != ENTRY_NONE || s->is_cmethod || s->class_id < 0 || s->class_id >= c->nclasses ||
+      (s->origin_module_ci && s->body == nt_ref(nt, def, "body")))
+    return 0;
   ClassInfo *k = &c->classes[s->class_id];
   /* (an instance of a class: Object's, Kernel's or a module's has another message for main or a class) */
   if (comp_class_is_module(c, k) || !k->name || sp_streq(k->name, "Object") || sp_streq(k->name, "BasicObject")) return 0;
@@ -30465,7 +30482,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
     if (!ms->ok) return 0;
     ns = ms->ns;
     if (ns > 0) memcpy(sup, ms->sup, sizeof(int) * (size_t)ns);
-  } else if (!mms_collect(nt, nt_ref(nt, def, "body"), 0, sup, dep, 64, &ns)) return 0;
+  } else if (!mms_collect(nt, s->body, 0, sup, dep, 64, &ns)) return 0;
   if (ns == 0) return 0;
   /* every super is rewritten, or none */
   for (int i = 0; i < ns; i++) {
@@ -30501,7 +30518,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
   const char *recv_nm = rn > 0 && nt_kind(nt, req[0]) == NK_RequiredParameterNode ? nt_str(nt, req[0], "name") : NULL;
   /* (a private or protected def under a run-time condition: reflection answers as if it ran, so the plain message) */
   if (recv_nm && elab_hidden_may_not_run(c, s->class_id)) recv_nm = NULL;
-  int body = nt_ref(nt, def, "body"), entry = -1;
+  int body = s->body, entry = -1;
   char entry_nm[32] = "";
   if (recv_nm && subtree_writes_var(c, body, recv_nm, VW_LOCAL)) {
     int bn = 0; const int *bs = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
@@ -30536,24 +30553,32 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
       int an = 0;
       const int *av = nt_call_args(nt, sp, &an);
       name = av[0];
-      nmsg = nt_clone_subtree(nt, av[0]);
       for (int j = 1; j < an; j++) elems[ne++] = av[j];
     }
     int list = fwd_new_node_like(nt, sp, "ArrayNode");
     nt_node_set_arr(nt, list, "elements", elems, ne);
     /* (the arguments are evaluated before the name is checked and the
        reason read, which they may set: an explicit super's are held in a
-       local ahead of both) */
-    int guarded = nt_kind(nt, name) != NK_SymbolNode, hold = -1;
-    if (ne > 0 && nt_kind(nt, sp) == NK_SuperNode) hold = mms_hold(c, nt, sp, "a", list, &list);
+       local ahead of both, the name first where a later one writes its
+       variable, `super(name, (name = :x))`, as the call reads it first) */
+    int guarded = nt_kind(nt, name) != NK_SymbolNode, hold[2], nh = 0;
+    if (ne > 0 && nt_kind(nt, sp) == NK_SuperNode) {
+      int rewrites = 0;
+      for (int j = 0; j < ne && guarded && !rewrites; j++) rewrites = subtree_writes_var(c, elems[j], nt_str(nt, name, "name"), VW_LOCAL);
+      if (rewrites) hold[nh++] = mms_hold(c, nt, sp, "f", name, &name);
+      hold[nh++] = mms_hold(c, nt, sp, "a", list, &list);
+    }
+    if (nmsg < 0) nmsg = nt_clone_subtree(nt, name);
     /* the message as the reason the call that ran the hook left says (sp_exc_mm_why), held once: "undefined
        local variable or method '#{name}' for an instance of #{self.class}" for a variable-like call, whose
        NameError takes no arguments, "super: no superclass method '...'" for a super, and for another call
        "undefined method '...'", or "private method '#{name}' called for ..." when the name method_missing
        received is private or protected */
-    int kc = blank || own_class;
-    int head = mms_why_is(nt, sp, MM_WHY_VCALL, mms_text(nt, sp, "undefined local variable or method '"),
-                          mms_why_is(nt, sp, MM_WHY_SUPER, mms_text(nt, sp, "super: no superclass method '"),
+    /* (held before the message is made, which may run a method of the program's that runs a method_missing and
+       sets the reason again: the message and the error read the reason one call left) */
+    int kc = blank || own_class, why = -1, whold = mms_hold(c, nt, sp, "w", mms_why_read(nt), &why);
+    int head = mms_why_is(nt, sp, why, MM_WHY_VCALL, mms_text(nt, sp, "undefined local variable or method '"),
+                          mms_why_is(nt, sp, why, MM_WHY_SUPER, mms_text(nt, sp, "super: no superclass method '"),
                                      mms_text(nt, sp, "undefined method '")));
     int em = mms_message(nt, sp, head, nt_clone_subtree(nt, nmsg), "' for an instance of ", kc);
     if (recv_nm) {
@@ -30575,14 +30600,14 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
         nt_node_set_ref(nt, ifn, "subsequent", el);
         plain = ifn;
       }
-      em = mms_why_is(nt, sp, MM_WHY_NONE, plain, em);
+      em = mms_why_is(nt, sp, why, MM_WHY_NONE, plain, em);
     }
-    int msg = -1, mhold = mms_hold(c, nt, sp, "m", em, &msg);
+    int msg = -1, held[2] = { whold, mms_hold(c, nt, sp, "m", em, &msg) };
     int raise = disp_raise_parts_named(c, NULL, name, msg, -1, list, 0, 0);
     int var_raise = disp_raise_parts_named(c, NULL, nt_clone_subtree(nt, name), nt_clone_subtree(nt, msg), -1, -1, 0, 1);
-    raise = disp_ahead(nt, &mhold, 1, mms_why_is(nt, sp, MM_WHY_VCALL, var_raise, raise));
+    raise = disp_ahead(nt, held, 2, mms_why_is(nt, sp, why, MM_WHY_VCALL, var_raise, raise));
     if (guarded) raise = mms_symbol_guard(c, nt, sp, raise, nt_clone_subtree(nt, name), dep[i]);
-    if (hold >= 0) raise = disp_ahead(nt, &hold, 1, raise);
+    if (nh) raise = disp_ahead(nt, hold, nh, raise);
     nt_node_set_int(nt, raise, "mm_super_raise", 1);   /* (a hand-on to BasicObject's, as the super was: cplan_mm_answers) */
     int p = parent[sp];
     if (p < 0) continue;
@@ -30591,7 +30616,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
   }
   free(parent);
   if (!changed) return 0;
-  nt_node_set_int(nt, def, "mm_super_raise", 1);
+  nt_node_set_int(nt, body, "mm_super_raise", 1);
   c->mm_why_read = 1;
   comp_grow_node_arrays(c);
   for (int j = mark; j < nt->count; j++) {
@@ -30615,12 +30640,11 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
 int desugar_method_missing_super(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
-  for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_DefNode || nt_int(nt, id, "mm_super_raise", 0) || nt_ref(nt, id, "receiver") >= 0) continue;
-    if (!is_method_missing_method(nt_str(nt, id, "name"))) continue;
-    Scope *s = NULL;
-    for (int i = 0; i < c->nscopes && !s; i++) if (c->scopes[i].def_node == id) s = &c->scopes[i];
-    if (s) changed |= mms_rewrite(c, s, 0);
+  for (int si = 0; si < c->nscopes; si++) {
+    Scope *s = &c->scopes[si];
+    int def = s->def_node;
+    if (def < 0 || def >= n0 || s->body < 0 || nt_int(nt, s->body, "mm_super_raise", 0) || nt_ref(nt, def, "receiver") >= 0) continue;
+    if (is_method_missing_method(nt_str(nt, def, "name"))) changed |= mms_rewrite(c, s, 0);
   }
   return changed;
 }
@@ -30628,7 +30652,7 @@ int desugar_method_missing_super(Compiler *c) {
 static int mm_chain_at(Compiler *c, int mi, int hops) {
   int d = c->scopes[mi].def_node;
   if (d < 0 || nt_int(c->nt, d, "node_bi", 0)) return 0;
-  int own = nt_int(c->nt, d, "mm_super_raise", 0) ? 2 : 1;
+  int b = c->scopes[mi].body, own = b >= 0 && nt_int(c->nt, b, "mm_super_raise", 0) ? 2 : 1;
   if (!mm_scope_has_super(c, mi)) return own;
   /* (supers desugar_method_missing_super rewrites, before it has) */
   if (mms_rewrite(c, &c->scopes[mi], 1)) return 2;
@@ -30647,6 +30671,14 @@ static int mm_chain_at(Compiler *c, int mi, int hops) {
 int mm_chain(Compiler *c, int mi) {
   return mi >= 0 && mi < c->nscopes ? mm_chain_at(c, mi, 0) : 0;
 }
+/* May bare call id's self be an instance of class cls: the class of the method it is in (or of an instance_eval
+   block's receiver, ie_receiverless_self_class_of) is cls or above it, a module, which any class may include, or
+   unknown? */
+static int mm_bare_self_may_be(Compiler *c, int id, int cls) {
+  if (!nt_vcall(c->nt, id)) return 0;
+  int base = ie_receiverless_self_class_of(c, id);
+  return base < 0 || base >= c->nclasses || base == cls || comp_class_is_module(c, &c->classes[base]) || is_descendant(c, cls, base);
+}
 int mm_made_after_a_call(Compiler *c, const char *name, int own, int cls) {
   int def = c->scopes[own].def_node;
   if (def < 0 || elab_body_def(c, def) >= 0 || elab_point_may(c, def) || elab_point_partial(c, def)) return 0;
@@ -30654,7 +30686,8 @@ int mm_made_after_a_call(Compiler *c, const char *name, int own, int cls) {
   if (d.region < 0 || !elab_class_live_at(c, cls, 0, d)) return 0;
   for (int id = an_calls_named_first(c, name); id >= 0; id = an_calls_named_next(id)) {
     ElabWindow w;
-    if (elab_call_window(c, id, &w) == ELAB_YES && !w.never && elab_cmp(d, w.from) == PROG_AFTER) return 1;
+    if (mm_bare_self_may_be(c, id, cls) && elab_call_window(c, id, &w) == ELAB_YES && !w.never && elab_cmp(d, w.from) == PROG_AFTER)
+      return 1;
   }
   return 0;
 }

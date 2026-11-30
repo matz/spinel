@@ -48576,8 +48576,9 @@ static void rewrite_array_subclass_super(Compiler *c, int id) {
 }
 
 static void arysub_keep_builtin_only(Compiler *c, int m0, const char *name);
-/* The lowered super call id that spreads one splat: the switch on its length over range, the builtin's counts
-   (splat_dispatch_on_length) */
+/* The lowered super call id that spreads its splats: the switch on the length of what they spread over range, the
+   builtin's counts (splat_dispatch_on_length). More than one, or arguments after one, spread as the one list they
+   make, `super(x, *a, y, *b)` as `x, *[*a, y, *b]`, in their order */
 static void super_spread_by_length(Compiler *c, int id, const int *range) {
   NodeTable *nt = (NodeTable *)c->nt;
   int an = nt_ref(nt, id, "arguments"), argc = 0, argv[24], sp_at = -1;
@@ -48585,9 +48586,17 @@ static void super_spread_by_length(Compiler *c, int id, const int *range) {
   if (!av || argc > 24) return;
   for (int k = 0; k < argc; k++) {
     argv[k] = av[k];
-    if (nt_kind(nt, av[k]) == NK_SplatNode) sp_at = k;
+    if (sp_at < 0 && nt_kind(nt, av[k]) == NK_SplatNode) sp_at = k;
   }
-  int ex = sp_at >= 0 ? nt_ref(nt, argv[sp_at], "expression") : -1, n0 = nt->count;
+  int n0 = nt->count;
+  if (sp_at >= 0 && sp_at < argc - 1) {
+    int list = nt_new_node(nt, "ArrayNode"), sp = nt_new_node(nt, "SplatNode");
+    nt_node_set_arr(nt, list, "elements", argv + sp_at, argc - sp_at);
+    nt_node_set_ref(nt, sp, "expression", list);
+    argv[sp_at] = sp;
+    argc = sp_at + 1;
+  }
+  int ex = sp_at >= 0 ? nt_ref(nt, argv[sp_at], "expression") : -1;
   const char *nm = nt_str(nt, id, "name");
   if (ex < 0 || !nm || !splat_dispatch_on_length(c, id, argv, argc, sp_at, ex, range) || !an_written_call(c, id)) return;
   /* (each arm's call is the written super's, at that count: a builtin no route takes raises its gap there) */

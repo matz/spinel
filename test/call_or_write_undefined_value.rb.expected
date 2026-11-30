@@ -1,0 +1,47 @@
+7
+70
+70
+"a"
+"a!"
+1.0
+1.5
+[1]
+[1, 0]
+Box
+Box
+:a
+:a
+true
+true
+70
+1.5
+70
+1.0
+1.5
+1..3
+1..3
+{a: 1}
+{a: 1}
+NameError: side
+1.5
+30
+NameError: inner
+nil
+nil
+nil
+NameError: side
+NameError: side
+NameError: side
+NameError: side
+NoMethodError: nope
+NameError: Nope
+nil
+nil
+nil
+70
+"a!"
+1.5
+7
+7
+NameError: side
+nil

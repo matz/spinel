@@ -1710,10 +1710,22 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
   int rnil = rmi >= 0 && (rdt == TY_NIL || rdt == TY_VOID);
   if (rdt == TY_UNKNOWN || rdt == TY_VOID || rdt == TY_NIL) rdt = rnil ? TY_POLY : want;
   TyKind vt = repr_of(c, v).as_ty;
+  /* (a TY_UNKNOWN value, such as a call of a method the program defines
+     nowhere: emit_unresolved_coerced writes the call's raise for the temp's
+     type) */
+  int vunk = vt == TY_UNKNOWN;
   /* TY_NIL joins them: emit_ctype spells it `void`, so a literal nil on the
      right declared a void temp. nil is a value here (`u.g ||= nil` is nil in
      CRuby), and the slot that has to hold it is the poly one. */
   if (vt == TY_UNKNOWN || vt == TY_VOID || vt == TY_NIL) vt = want;
+  /* (a TY_UNKNOWN value under a boxed node has the writer parameter's type:
+     emit_coerce_text refuses a boxed value for a Float, Symbol or boolean
+     parameter) */
+  if (vunk && vt == TY_POLY && wmi >= 0 && wvis == SP_VIS_PUBLIC) {
+    Scope *ws = &c->scopes[wmi];
+    LocalVar *pv = (ws->nparams > 0 && ws->pnames[0]) ? scope_local(ws, ws->pnames[0]) : NULL;
+    if (pv && pv->type != TY_UNKNOWN && pv->type != TY_VOID && pv->type != TY_NIL) vt = pv->type;
+  }
 
   int tr = ++g_tmp, tv = ++g_tmp, tw = ++g_tmp;
   /* a reader written out that answers its nil beside the value: the temp is
@@ -1806,6 +1818,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     Buf *saved_pre = g_pre; g_pre = &vpre;
     if (vo) emit_oint_expr(c, v, vt, &vval);
     else if (vt == TY_POLY && repr_of(c, v).kind != RK_BOXED) emit_boxed(c, v, &vval);
+    else if (vunk) emit_unresolved_coerced(c, v, vt, &vval);
     else emit_expr(c, v, &vval);
     g_pre = saved_pre;
     if (vpre.p) buf_puts(b, vpre.p);

@@ -951,12 +951,16 @@ static int sp_sock_read_answers_now(int fd) {
    io/console's raw(min: 0, time: t), Reline draining what is typed) answers
    at once, with nothing or after VTIME, as CRuby's read does: no park, which
    waited for a byte that may never come. */
-static int sp_io_tty_polls(int fd) {
+/* ...its VTIME, in tenths of a second: 0 for a read that answers at once, n
+   for one that waits up to n tenths; -1 for a handle that is no such
+   terminal. */
+static int sp_io_tty_poll_vtime(int fd) {
 #if defined(__wasi__) || defined(_WIN32)
-  (void)fd; return 0;
+  (void)fd; return -1;
 #else
   struct termios t;
-  return isatty(fd) && tcgetattr(fd, &t) == 0 && !(t.c_lflag & ICANON) && t.c_cc[VMIN] == 0;
+  if (!isatty(fd) || tcgetattr(fd, &t) != 0 || (t.c_lflag & ICANON) || t.c_cc[VMIN] != 0) return -1;
+  return (int)t.c_cc[VTIME];
 #endif
 }
 static void sp_io_wait_readable_probe(sp_File *f, int probe) {SP_GC_ROOT(f);
@@ -970,7 +974,14 @@ static void sp_io_wait_readable_probe(sp_File *f, int probe) {SP_GC_ROOT(f);
   sp_io_unuse(f);
   if (buffered > 0) return;
   if (probe && f->is_sock && sp_sock_read_answers_now(fd)) return;
-  if (sp_io_tty_polls(fd)) return;
+  f->poll_empty = 0;
+  { int vt = sp_io_tty_poll_vtime(fd);
+    if (vt == 0) return;
+    /* a read that waits up to VTIME for a byte: the wait is the scheduler's
+       (a timed park), so the other threads run meanwhile; a wait that found
+       no byte makes the getc after it answer at once (poll_empty), where the
+       terminal would have waited VTIME a second time */
+    if (vt > 0) { if (!sp_io_wait_events(f, vt / 10.0, 0)) f->poll_empty = 1; return; } }
   sp_io_park_fd_readable(fd, &f->closed);
   /* woken by a close from another thread: the handle is gone, and a read
      would touch a descriptor that is closed or already someone else's */
@@ -1338,6 +1349,7 @@ sp_int sp_File_tty_mode(sp_File *f, sp_int kind) {
   return 0;
 }
 sp_int sp_File_tty_mode_opts(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime) { (void)intr; (void)vmin; (void)vtime; return sp_File_tty_mode(f, kind); }
+sp_int sp_File_tty_set(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime) { return sp_File_tty_mode_opts(f, kind, intr, vmin, vtime); }
 sp_int sp_File_tty_restore(sp_File *f, sp_int slot) { (void)f; (void)slot; return 0; }
 #else
 #define SP_TTY_SLOTS 16
@@ -1348,6 +1360,21 @@ sp_int sp_File_tty_mode(sp_File *f, sp_int kind) { return sp_File_tty_mode_opts(
 /* ... with raw's keywords: intr 1 keeps the interrupt keys live (ISIG,
    BRKINT and OPOST stay, as CRuby's set_rawmode with intr: true), min and
    time set the read's VMIN and VTIME; -1 leaves each as the mode has it. */
+/* The mode on the settings read from the terminal: raw (kind 1) is
+   cfmakeraw's, keeping the interrupt keys with intr, and min and time set
+   the read's VMIN and VTIME -- time in seconds, VTIME in tenths, as CRuby
+   multiplies it; noecho (2) drops the echo flags alone. */
+static void sp_tty_apply(struct termios *t, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime) {
+  if (kind == 1) {
+    cfmakeraw(t);
+    t->c_lflag &= ~(tcflag_t)(ECHOE | ECHOK);
+    if (intr == 1) { t->c_iflag |= BRKINT; t->c_lflag |= ISIG; t->c_oflag |= OPOST; }
+    if (vmin >= 0) t->c_cc[VMIN] = (cc_t)vmin;
+    if (vtime >= 0) t->c_cc[VTIME] = (cc_t)(vtime * 10);
+  } else {
+    t->c_lflag &= ~(tcflag_t)(ECHO | ECHOE | ECHOK | ECHONL);
+  }
+}
 sp_int sp_File_tty_mode_opts(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime) {
   SP_IO_OPEN(f);
   int fd = (int)sp_File_fileno(f);
@@ -1359,21 +1386,25 @@ sp_int sp_File_tty_mode_opts(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, 
   sp_tty_saved[slot] = t;
   sp_tty_saved_fd[slot] = fd;
   sp_tty_saved_used[slot] = 1;
-  if (kind == 1) {
-    cfmakeraw(&t);
-    t.c_lflag &= ~(tcflag_t)(ECHOE | ECHOK);
-    if (intr == 1) { t.c_iflag |= BRKINT; t.c_lflag |= ISIG; t.c_oflag |= OPOST; }
-    if (vmin >= 0) t.c_cc[VMIN] = (cc_t)vmin;
-    if (vtime >= 0) t.c_cc[VTIME] = (cc_t)vtime;
-  } else {
-    t.c_lflag &= ~(tcflag_t)(ECHO | ECHOE | ECHOK | ECHONL);
-  }
+  sp_tty_apply(&t, kind, intr, vmin, vtime);
   if (tcsetattr(fd, TCSANOW, &t) != 0) {
     int e = errno;
     sp_tty_saved_used[slot] = 0;
     sp_raise_cls(sp_errno_class_name(e), strerror(e));
   }
   return (sp_int)slot;
+}
+/* raw!: the mode set for good, so no settings are saved and no slot is
+   taken. Through the slot-keeping entry each raw! held one of the sixteen
+   slots, and the seventeenth call raised "terminal modes nested too deep". */
+sp_int sp_File_tty_set(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime) {
+  SP_IO_OPEN(f);
+  int fd = (int)sp_File_fileno(f);
+  struct termios t;
+  if (tcgetattr(fd, &t) != 0) { int e = errno; sp_raise_cls(sp_errno_class_name(e), strerror(e)); }
+  sp_tty_apply(&t, kind, intr, vmin, vtime);
+  if (tcsetattr(fd, TCSANOW, &t) != 0) { int e = errno; sp_raise_cls(sp_errno_class_name(e), strerror(e)); }
+  return 0;
 }
 /* The settings slot `slot` saved, back on the terminal they came from. */
 sp_int sp_File_tty_restore(sp_File *f, sp_int slot) {

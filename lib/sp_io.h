@@ -73,6 +73,10 @@ typedef struct {
   unsigned char park_first;    /* own_buf: the last read found nothing, so a
                                   fill on an empty rbuf parks before it reads */
   unsigned char park_first_run; /* own_buf: fills in a row that parked first */
+  unsigned char poll_empty;    /* a terminal read with a VTIME waited it out in
+                                  the scheduler and found no byte: the stdio
+                                  read after it answers EOF at once, not after
+                                  the terminal's own wait again (sp_io_getc) */
   unsigned char rlock;         /* own_buf: held while a reader changes rbuf
                                   (sp_io_rlock, sp_io.c) */
   char *rbuf;                  /* own_buf: the bytes read and not yet taken
@@ -197,9 +201,14 @@ int sp_io_read_errno(sp_File *f);
 SP_NORETURN void sp_io_raise_read_error(sp_File *f, int e, int fillbuf);
 void sp_io_check_ferror(sp_File *f, int fillbuf);
 /* An error flag a write or an earlier read left on the stream is cleared
-   before a stdio read, so the flag after the read is that read's own. */
+   before a stdio read, so the flag after the read is that read's own. So is
+   its end-of-file flag: a read that found no byte (a file read to its end
+   that grows, a terminal in a polling mode with no key yet) does not end
+   the handle, and the next read asks the descriptor again, as CRuby's
+   reads do; stdio answered every read after it from the flag, so a
+   `getbyte` that once found nothing found nothing ever after. */
 static inline void sp_io_clear_stale(FILE *fp) {
-  if (ferror(fp)) clearerr(fp);
+  if (ferror(fp) || feof(fp)) clearerr(fp);
 }
 /* Readers of an IO handle's stream call these instead of stdio: each is the
    stdio call of the same name on the handle's FILE, or, for a handle with
@@ -208,6 +217,7 @@ static inline void sp_io_clear_stale(FILE *fp) {
    into a String holds it rooted (SP_GC_ROOT_STR) across the read. */
 static inline int sp_io_getc(sp_File *f) {
   if (f->own_buf) return sp_io_rbuf_getc(f);
+  if (f->poll_empty) { f->poll_empty = 0; return EOF; }
   sp_io_clear_stale(f->fp);
   int c = SP_SIG_BLOCKING(fgetc(f->fp));
   if (c == EOF) sp_io_check_ferror(f, 1);
@@ -442,6 +452,7 @@ sp_int sp_File_fileno(sp_File *f);     /* #fileno */
 sp_IntArray *sp_File_winsize(sp_File *f); /* #winsize -> [rows, cols] (ioctl, or [0,0]) */
 sp_int sp_File_tty_mode(sp_File *f, sp_int kind);   /* IO#raw (1) / IO#noecho (2): set, answer the saved slot */
 sp_int sp_File_tty_mode_opts(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime);   /* ... raw(intr:, min:, time:) */
+sp_int sp_File_tty_set(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime);   /* raw!: the mode set, no slot kept */
 sp_int sp_File_tty_restore(sp_File *f, sp_int slot); /* ... and back */
 sp_IntArray *sp_File_set_winsize(sp_File *f, sp_IntArray *size); /* #winsize= [rows, cols(, xpx, ypx)] (ioctl; Errno on a non-tty) */
 

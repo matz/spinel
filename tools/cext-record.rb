@@ -18,6 +18,10 @@ module CextRecord
     File.expand_path("..", __dir__)
   end
   ROOT = sdk_root
+  # The environment of a `make` run on an mkmf Makefile. A gmake parent's
+  # MAKEFLAGS (its jobserver option) is an error to BSD make, the `make` of
+  # the BSDs.
+  MAKE_ENV = {"MAKEFLAGS" => nil, "MFLAGS" => nil, "MAKELEVEL" => nil}.freeze
   # Only deterministic libc helpers are allowed in this initial subset. In
   # particular getenv/environ, files, clocks, dynamic loading and process APIs
   # cannot be reached even through a local helper in Init.

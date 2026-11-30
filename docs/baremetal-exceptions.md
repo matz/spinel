@@ -1,38 +1,43 @@
-# `--exceptions=abort` on bare metal, and `SP_EXC_TERSE`
+# `--exceptions=abort`
 
-`--exceptions=abort` was made for wasm32-wasi hosts without exception
-handling (docs/wasm.md). A bare-metal MCU build has the same need and a
-second one, flash: on a 32 KB part (a CH32V203G6: 32 KB flash, 10 KB RAM)
-the handler stacks, exception objects, backtraces and the builtin class
-and errno tables are a third of the budget.
+`--exceptions=abort` builds a program without exception handling: no
+handler stacks, no `setjmp`/`longjmp` (`lib/sp_setjmp.h`), and a raise
+that nothing can rescue. It was made for wasm32-wasi hosts without the
+exception-handling proposal ([wasm.md](wasm.md)), and it is not limited
+to them: a host build (`-o`) and the C that `-S` writes for a bare-metal
+toolchain take it too.
 
-Such a build compiles the generated C itself with a cross toolchain, so it
-asks spinel for C with `-S`. `--exceptions=abort` is now accepted with
-`-S` as well as with `--target=wasm32-wasi`; the runtime archive and the
-program are then compiled with `-DSP_EXC_ABORT`, as the wasm build does.
+## What a raise does
 
-## `SP_EXC_TERSE` (opt-in, with `SP_EXC_ABORT`)
+A raise prints `Class: message` on stderr (the class alone for a raise
+with no message) and traps, after what the program wrote to stdout. It
+makes no exception object, captures no backtrace and runs no `at_exit`
+hook, and the linker leaves out what only those used. On a small MCU
+that is a large part of the budget: on rv32imac (`-Os`, newlib-nano), a
+program whose only exception is `raise ArgumentError, "bad value #{x}"`
+goes from 31.6 KB of flash to 21.5 KB.
 
-Under `--exceptions=abort` nothing can rescue a raise, but `sp_raise_cls`
-still builds the exception object, captures a backtrace, runs `at_exit`
-hooks and formats the full uncaught report before it traps. With
-`-DSP_EXC_TERSE` as well, a raise prints `Class: message` on stderr and
-traps at once (`sp_raise_cls`, and `sp_raise_cls_handle` for a raise with a
-built message string), and the linker drops what only the full path used.
+A host build with `--debug` or `-g` gives the full uncaught report
+instead (the exception's own `#message`, the backtrace with `--debug`,
+then the `at_exit` hooks) before it traps. It links the report form of
+the runtime, `lib/libspinel_rt_noexc_report.a`, where the default is
+`lib/libspinel_rt_noexc.a`; both are built with the other host runtimes.
+The wasm32-wasi build keeps the short form either way.
 
-Measured on rv32imac (`-Os`, newlib-nano): a program whose only exception
-is `raise ArgumentError, "bad value #{x}"` goes from 31.6 KB to 21.5 KB.
+What needs a frame to catch an exception is refused at compile time,
+naming the flag: `rescue` (and its modifier form), `retry`,
+`catch`/`throw`, a `break` out of a block that is not inlined into its
+method, a `return` out of a proc, and `Fiber`.
 
-What a program loses under `SP_EXC_TERSE`, compared with plain
-`--exceptions=abort`: `at_exit` hooks do not run on an uncaught raise, a
-custom `#message` / `#to_s` is not called for the report, and there is no
-backtrace. Both are opt-in; without `SP_EXC_TERSE` nothing changes.
+## Bare metal
 
-## The design questions
+A bare-metal build compiles the C itself with a cross toolchain: it asks
+for the C with `-S --exceptions=abort` and compiles that C and the
+runtime's sources with `-DSP_EXC_ABORT` (and `-DSP_EXC_ABORT_REPORT` as
+well for the full report).
 
-1. Is `-S` the right gate for `--exceptions=abort` outside wasm, or should
-   bare metal be a named target (`--target=baremetal-rv32`, ...) that
-   implies it, the way `--target=wasm32-wasi` implies its runtime?
-2. Should `SP_EXC_TERSE` stay a C define the build passes, or become a
-   compiler option (`--exceptions=abort-terse`) so the generated C says
-   which runtime it needs?
+## Not yet
+
+On the host, `--exceptions=abort` takes neither `Thread` nor the GC-less
+runtime (`--gc=none`): there is no runtime archive of those forms
+without exception handling yet.

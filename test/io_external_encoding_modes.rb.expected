@@ -1,0 +1,12 @@
+r: #<Encoding:UTF-8>
+r+: nil
+w: nil
+w+: nil
+a: nil
+a+: nil
+rb: #<Encoding:BINARY (ASCII-8BIT)>
+r+b: #<Encoding:BINARY (ASCII-8BIT)>
+wb: #<Encoding:BINARY (ASCII-8BIT)>
+ab: #<Encoding:BINARY (ASCII-8BIT)>
+w+b: #<Encoding:BINARY (ASCII-8BIT)>
+a+b: #<Encoding:BINARY (ASCII-8BIT)>

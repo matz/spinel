@@ -6328,7 +6328,9 @@ sp_RbVal sp_File_external_encoding(void *fp) {
   /* a closed handle given nothing answers the default external, as CRuby's
      does, whichever way it was open (sp_File_binmode_p would raise IOError) */
   if (sp_File_closed_p(f)) return sp_encoding_default_external();
-  if (m[0] != 'r' && !strchr(m, '+')) return sp_box_nil();
+  /* a handle that can write (w, a, or +) is given no encoding: nil; one
+     that only reads, the default external */
+  if (m[0] != 'r' || strchr(m, '+')) return sp_box_nil();
   return sp_encoding_default_external();
 }
 sp_RbVal sp_encoding_default_internal(void) {

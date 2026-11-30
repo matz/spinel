@@ -265,8 +265,7 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
   /* A Regexp is never equal to an operand of any other type: answer false
      rather than rejecting the program (#3632). */
   if (recv >= 0 && comp_ntype(c, recv) == TY_REGEX && argc == 1 &&
-      (sp_streq(name, "==") || sp_streq(name, "!=") || sp_streq(name, "eql?") ||
-       sp_streq(name, "equal?")) &&
+      (is_class_compare(name)) &&
       comp_ntype(c, argv[0]) != TY_REGEX && repr_of(c, argv[0]).kind != RK_BOXED) {
     /* except nil against the slot's own nil, the NULL pattern */
     if (comp_ntype(c, argv[0]) == TY_NIL && !sp_streq(name, "equal?") && !sp_streq(name, "eql?")) {

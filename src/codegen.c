@@ -6064,8 +6064,7 @@ static int sg_object_default(Compiler *c, Scope *s, int par, Buf *out) {
     return 1;
   }
   if (s->nparams == 1 && s->ret == TY_BOOL && s->pnames[0] && s->rest_idx != 0 &&
-      (sp_streq(n, "==") || sp_streq(n, "!=") || sp_streq(n, "eql?") || sp_streq(n, "equal?") ||
-       sp_streq(n, "==="))) {
+      (is_eq_or_eqq_name(n))) {
     /* identity, as Object compares */
     LocalVar *a = scope_local(s, s->pnames[0]);
     const char *neg = sp_streq(n, "!=") ? "!" : "";
@@ -21403,8 +21402,8 @@ static int thread_current_only(const NodeTable *nt, int **par, int i) {
   if (k == NK_LocalVariableWriteNode) {
     const char *tn = nt_str(nt, q, "name");
     if (!tn || strncmp(tn, "__ixr_", 6)) return 0;
-    for (int r = 0; r < nt->count; r++) {
-      if (nt_kind(nt, r) != NK_LocalVariableReadNode || !nt_str(nt, r, "name") || !sp_streq(nt_str(nt, r, "name"), tn)) continue;
+    NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
+      if (!nt_str(nt, r, "name") || !sp_streq(nt_str(nt, r, "name"), tn)) continue;
       int u = (*par)[r];
       const char *um = u >= 0 && nt_kind(nt, u) == NK_CallNode && nt_ref(nt, u, "receiver") == r ? nt_str(nt, u, "name") : NULL;
       if (!um || !(sp_streq(um, "[]") || sp_streq(um, "[]="))) return 0;

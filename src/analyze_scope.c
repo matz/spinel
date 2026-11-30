@@ -3060,7 +3060,7 @@ static int rsl_stmt_defines(const NodeTable *nt, int st, const char *name) {
   }
   /* alias_method, attr_reader and the like: the names they make */
   if (sp_streq(cn, "alias_method") && an >= 1) return rsl_sym_is(nt, av[0], name);
-  if (sp_streq(cn, "attr_reader") || sp_streq(cn, "attr_writer") || sp_streq(cn, "attr_accessor") || sp_streq(cn, "attr")) {
+  if (is_attr_name(cn)) {
     for (int i = 0; i < an; i++) if (rsl_sym_is(nt, av[i], name)) return 1;
     return 0;
   }
@@ -8125,8 +8125,7 @@ static void mark_anon_superclass_reflection(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver");
     const char *what = NULL;
     if (is_anon_reflect_name(nm)) what = nm;
-    else if (nm && (sp_streq(nm, "send") || sp_streq(nm, "public_send") || sp_streq(nm, "__send__") ||
-                    sp_streq(nm, "method"))) {
+    else if (nm && (is_send_or_method(nm))) {
       int a = nt_ref(nt, id, "arguments"), ac = 0;
       const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
       if (ac >= 1 && nt_kind(nt, av[0]) == NK_SymbolNode && is_anon_reflect_name(nt_str(nt, av[0], "value")))
@@ -11022,8 +11021,7 @@ static signed char *cm_names_memo(const SgAliasNames *an) {
    `Sup.__send__(:inherited, self)`, is one. */
 static const char *cls_call_name(Compiler *c, int id) {
   const char *nm = nt_str(c->nt, id, "name");
-  int named = nm && (sp_streq(nm, "method") || sp_streq(nm, "send") || sp_streq(nm, "__send__") ||
-                     sp_streq(nm, "public_send"));
+  int named = nm && (is_send_or_method(nm));
   const char *sym = named ? method_sym_arg(c, id) : NULL;
   return sym ? sym : nm;
 }
@@ -12562,7 +12560,7 @@ static int pivs_is_read_of(const NodeTable *nt, int n, const char *vn) {
    moved onto its copy (pivs_enum_iter)? */
 static int pivs_rv_reads_name(const char *name) {
   for (int i = 0; PIVS_SELF[i]; i++) if (sp_streq(name, PIVS_SELF[i])) return 1;
-  return sp_streq(name, "p") || sp_streq(name, "puts") || sp_streq(name, "print") || sp_streq(name, "pp") ||
+  return is_print_display_name(name) ||
          strncmp(name, "__enum_", 7) == 0;
 }
 static void pivs_rv_build(Compiler *c, PivsFacts *f);
@@ -13209,7 +13207,7 @@ static void pivs_rv_build(Compiler *c, PivsFacts *f) {
       f->rv_call[ne] = u; f->rv_next[ne] = f->rv_head[b]; f->rv_head[b] = ne++;
     }
     const char *cn = nt_str(nt, u, "name");
-    if (r < 0 && cn && (sp_streq(cn, "p") || sp_streq(cn, "puts") || sp_streq(cn, "print") || sp_streq(cn, "pp")))
+    if (r < 0 && cn && (is_print_display_name(cn)))
       continue;
     char eit[64];
     int itfirst = 0;

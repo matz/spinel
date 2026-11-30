@@ -645,8 +645,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
        unwraps a poly operand and stands down for a user subclass's own
        definition */
     if (argc == 1 &&
-        (sp_streq(name, "==") || sp_streq(name, "!=") || sp_streq(name, "===") ||
-         sp_streq(name, "equal?") || sp_streq(name, "eql?")) &&
+        (is_eq_or_eqq_name(name)) &&
         emit_native_object_protocol(c, id, b)) return 1;
     if (sp_streq(name, "nil?") && argc == 0) {
       buf_puts(b, "(("); emit_expr(c, recv, b); buf_puts(b, ") == NULL)");

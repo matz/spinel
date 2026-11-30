@@ -7545,8 +7545,8 @@ static int me_top_stmt(const NodeTable *nt, int id) {
 static int me_record_defines(Compiler *c, const char *cls, const char *m, int in, int *is_data) {
   const NodeTable *nt = c->nt;
   int found = 0, unknown = 0, rec = 0, data = -1;
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_ConstantWriteNode || subtree_has(nt, in, id)) continue;
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, id) {
+    if (subtree_has(nt, in, id)) continue;
     const char *nm = nt_str(nt, id, "name");
     int call = nm && sp_streq(nm, cls) ? class_def_record(nt, id) : -1;
     if (call < 0) continue;
@@ -37049,8 +37049,7 @@ static int sce_const_elems(const NodeTable *nt, SceConsts *x, int body, int befo
    `class << self`. Any other splat is marked `attr_splat`: the call would
    declare nothing, so it is refused (feature_limit). */
 static int attr_family(const char *nm) {
-  return nm && (sp_streq(nm, "attr_accessor") || sp_streq(nm, "attr_reader") ||
-                sp_streq(nm, "attr_writer") || sp_streq(nm, "attr"));
+  return nm && (is_attr_name(nm));
 }
 /* Does the program def a method of attr family name nm (`def self.attr_accessor`, a module's
    `def attr_reader`)? A call of nm may reach it in place of Module's. */

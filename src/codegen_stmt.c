@@ -996,7 +996,7 @@ int emit_output_call(Compiler *c, int id, Buf *b, int indent) {
      printed is out before an exec replaces the process (puts, print and pp
      leave theirs in the buffer, as CRuby's do) */
   int p_flush = sp_streq(name, "p") && argc >= 1;
-  if (sp_streq(name, "puts") || sp_streq(name, "print") || sp_streq(name, "p") || sp_streq(name, "pp")) {
+  if (is_print_display_name(name)) {
     if (emit_output_spilled(c, id, name, argc, argv, b, indent)) {
       if (p_flush) { emit_indent(b, indent); buf_puts(b, "fflush(stdout);\n"); }
       return 1;

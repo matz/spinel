@@ -5384,6 +5384,30 @@ static void emit_cmp_block_sign(Compiler *c, int tail, TyKind cmp_ty, int boxed,
   free(ba.p); free(bb.p); free(bans.p);
 }
 
+/* Resolve a two-arg comparator block's return shape (`sort`, `sort!`, `min`,
+   `max`, `minmax`): boxed when the answer may be nil, raises at the tail, or
+   uses `next` with a non-int sign type. Returns 0 if the block cannot lower
+   inline. */
+static int cmp_block_shape(Compiler *c, int block, int bn, const int *bb,
+                           TyKind *out_ty, int *out_boxed, int *out_nil) {
+  if (bn < 1 && nt_kind(c->nt, block) != NK_BlockNode) return 0;
+  TyKind cmp_ty = TY_NIL;
+  int cmp_boxed = 0;
+  if (bn > 0) { Repr cmp_r = repr_of(c, bb[bn - 1]); cmp_ty = cmp_r.as_ty; cmp_boxed = cmp_r.kind == RK_BOXED; }
+  int nil_cmp = !cmp_boxed && (cmp_ty == TY_NIL || bv_value_may_be_nil(c, block, cmp_ty));
+  /* a Float, Rational or Bignum answer counts by its sign; one whose
+     block has a `next` is boxed, as the next's value can be of another
+     kind than the tail's */
+  if (!nil_cmp && !cmp_boxed && cmp_ans_by_sign(c, cmp_ty) && iter_step_needs_frame(c, block)) nil_cmp = 1;
+  if (cmp_tail_raises(c, bn > 0 ? bb[bn - 1] : -1, cmp_ty, cmp_boxed)) nil_cmp = 1;
+  if (nil_cmp) cmp_boxed = 1;
+  else if (cmp_ty != TY_INT && !cmp_boxed && !cmp_ans_by_sign(c, cmp_ty)) return 0;
+  *out_ty = cmp_ty;
+  *out_boxed = cmp_boxed;
+  *out_nil = nil_cmp;
+  return 1;
+}
+
 /* sort { |a, b| a <=> b } as an expression: stable bubble sort of a copy,
    ordered by the comparator block (which yields the <=> sign). Returns 1 if
    handled. */
@@ -5424,18 +5448,9 @@ int emit_sort_cmp_expr(Compiler *c, int id, Buf *b) {
      always nil (`{ nil }`, an empty block) is taken boxed, and raises for the
      first pair; a block argument (`&:<=>`) has no body here, and a later arm
      takes it. */
-  if (bn < 1 && nt_kind(nt, block) != NK_BlockNode) return 0;
   TyKind cmp_ty = TY_NIL;
-  int cmp_boxed = 0;
-  if (bn > 0) { Repr cmp_r = repr_of(c, bb[bn - 1]); cmp_ty = cmp_r.as_ty; cmp_boxed = cmp_r.kind == RK_BOXED; }
-  int nil_cmp = !cmp_boxed && (cmp_ty == TY_NIL || bv_value_may_be_nil(c, block, cmp_ty));
-  /* a Float, Rational or Bignum answer counts by its sign; one whose
-     block has a `next` is boxed, as the next's value can be of another
-     kind than the tail's */
-  if (!nil_cmp && !cmp_boxed && cmp_ans_by_sign(c, cmp_ty) && iter_step_needs_frame(c, block)) nil_cmp = 1;
-  if (cmp_tail_raises(c, bn > 0 ? bb[bn - 1] : -1, cmp_ty, cmp_boxed)) nil_cmp = 1;
-  if (nil_cmp) cmp_boxed = 1;
-  else if (cmp_ty != TY_INT && !cmp_boxed && !cmp_ans_by_sign(c, cmp_ty)) return 0;
+  int cmp_boxed = 0, nil_cmp = 0;
+  if (!cmp_block_shape(c, block, bn, bb, &cmp_ty, &cmp_boxed, &nil_cmp)) return 0;
   /* an element parameter holding its nil (an Integer array with nils):
      the elements move as oints, and their nil bits with them */
   int ono = 0;
@@ -5658,18 +5673,9 @@ int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b) {
      a user <=> anywhere in the program -- is unwrapped (#3622). One that is
      always nil is taken boxed, and raises for the first pair; a block
      argument has no body here, and a later arm takes it. */
-  if (bn < 1 && nt_kind(nt, block) != NK_BlockNode) return 0;
   TyKind cmp_ty = TY_NIL;
-  int cmp_boxed = 0;
-  if (bn > 0) { Repr cmp_r = repr_of(c, bb[bn - 1]); cmp_ty = cmp_r.as_ty; cmp_boxed = cmp_r.kind == RK_BOXED; }
-  int nil_cmp = !cmp_boxed && (cmp_ty == TY_NIL || bv_value_may_be_nil(c, block, cmp_ty));
-  /* a Float, Rational or Bignum answer counts by its sign; one whose
-     block has a `next` is boxed, as the next's value can be of another
-     kind than the tail's */
-  if (!nil_cmp && !cmp_boxed && cmp_ans_by_sign(c, cmp_ty) && iter_step_needs_frame(c, block)) nil_cmp = 1;
-  if (cmp_tail_raises(c, bn > 0 ? bb[bn - 1] : -1, cmp_ty, cmp_boxed)) nil_cmp = 1;
-  if (nil_cmp) cmp_boxed = 1;
-  else if (cmp_ty != TY_INT && !cmp_boxed && !cmp_ans_by_sign(c, cmp_ty)) return 0;
+  int cmp_boxed = 0, nil_cmp = 0;
+  if (!cmp_block_shape(c, block, bn, bb, &cmp_ty, &cmp_boxed, &nil_cmp)) return 0;
   int trv = ++g_tmp, tn = ++g_tmp, tmin = ++g_tmp, tmax = ++g_tmp, ti = ++g_tmp, te = ++g_tmp;
   Scope *bsc = comp_scope_of(c, block);
   LocalVar *lv_p0 = (bsc && p0) ? scope_local(bsc, p0) : NULL;
@@ -7882,8 +7888,8 @@ int arg_slot_for_param(Compiler *c, Scope *m, int idx, int argc) {
 static int scope_mutates_array_local(Compiler *c, int mi, const char *name, int depth) {
   const NodeTable *nt = c->nt;
   if (depth > 3 || mi < 0) return 0;
-  for (int q = 0; q < nt->count; q++) {
-    if (c->nscope[q] != mi || nt_kind(nt, q) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, q) {
+    if (c->nscope[q] != mi) continue;
     int r = nt_ref(nt, q, "receiver");
     if (r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode) {
       const char *rn = nt_str(nt, r, "name");
@@ -11704,8 +11710,7 @@ static int fwd_all_calls_exact(Compiler *c, const Scope *encl, int fwd_base, int
   if (!enm || !enm[0]) return 0;
   const NodeTable *nt = c->nt;
   int seen = 0;
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *cn = nt_str(nt, id, "name");
     if (!cn || !sp_streq(cn, enm)) continue;
     int ac = 0;

@@ -875,6 +875,33 @@ int is_class_compare(const char *n) {
   return sp_streq(n, "==") || sp_streq(n, "!=") || sp_streq(n, "equal?") || sp_streq(n, "eql?");
 }
 
+int is_eq_or_eqq_name(const char *n) {
+  return is_class_compare(n) || sp_streq(n, "===");
+}
+
+int is_print_display_name(const char *n) {
+  return sp_streq(n, "p") || sp_streq(n, "pp") || sp_streq(n, "print") || sp_streq(n, "puts");
+}
+
+int is_socket_class_name(const char *n) {
+  return sp_streq(n, "Socket") || sp_streq(n, "TCPServer") || sp_streq(n, "TCPSocket") ||
+         sp_streq(n, "UDPSocket") || sp_streq(n, "UNIXServer") || sp_streq(n, "UNIXSocket");
+}
+
+int is_time_ctor_name(const char *n) {
+  return sp_streq(n, "at") || sp_streq(n, "gm") || sp_streq(n, "local") ||
+         sp_streq(n, "mktime") || sp_streq(n, "now") || sp_streq(n, "utc");
+}
+
+int is_exc_receiver_kw_class(const char *n) {
+  return sp_streq(n, "FrozenError") || sp_streq(n, "KeyError") ||
+         sp_streq(n, "NameError") || sp_streq(n, "NoMethodError");
+}
+
+int is_send_or_method(const char *n) {
+  return is_send_family(n) || sp_streq(n, "method");
+}
+
 int is_class_self_answer(const char *n) {
   return n && (is_mixin_call(n) || sp_streq(n, "private_class_method") || sp_streq(n, "public_class_method") ||
                sp_streq(n, "private_constant") || sp_streq(n, "public_constant") ||

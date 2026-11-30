@@ -4791,6 +4791,8 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
       /* getbyte's byte or nil, the handle from binmode and set_encoding, nil
          from the half closes, as the TY_IO arm types them */
       if (sp_streq(name, "getbyte") && argc == 0) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+      /* external_encoding: an Encoding or nil, as the TY_IO row types it */
+      if (sp_streq(name, "external_encoding") && argc == 0) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
       if ((sp_streq(name, "binmode") && argc == 0) ||
           (sp_streq(name, "set_encoding") && (argc == 1 || argc == 2) && !nt_argv_has_splat(nt, argv, argc) &&
            nt_argv_kwh(nt, argv, argc) < 0))

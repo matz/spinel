@@ -6301,6 +6301,18 @@ sp_RbVal sp_encoding_find(sp_RbVal v) {
   return sp_box_nil();
 }
 sp_RbVal sp_encoding_default_external(void) { return sp_box_encoding((sp_Encoding){ sp_enc_default_ext }); }
+/* IO#external_encoding: the encoding #set_encoding chose (UTF-8 or
+   ASCII-8BIT, sp_File.ext_enc), else for a handle that reads, ASCII-8BIT in
+   binmode and Encoding.default_external otherwise, and nil for one that
+   only writes, as CRuby answers it (`$stdout.external_encoding` is nil). */
+sp_RbVal sp_File_external_encoding(void *fp) {
+  sp_File *f = (sp_File *)fp;
+  if (f->ext_enc) return sp_box_encoding(f->ext_enc == 2 ? (sp_Encoding){ &("\xff" "ASCII-8BIT")[1] } : (sp_Encoding){ &("\xff" "UTF-8")[1] });
+  const char *m = f->mode && f->mode[0] ? f->mode : "r";
+  if (m[0] != 'r' && !strchr(m, '+')) return sp_box_nil();
+  if (sp_File_binmode_p(f)) return sp_box_encoding((sp_Encoding){ &("\xff" "ASCII-8BIT")[1] });
+  return sp_encoding_default_external();
+}
 sp_RbVal sp_encoding_default_internal(void) {
   return sp_enc_default_int ? sp_box_encoding((sp_Encoding){ sp_enc_default_int }) : sp_box_nil();
 }

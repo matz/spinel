@@ -1110,6 +1110,7 @@ int64_t sp_unbox_i64(sp_RbVal v);
 sp_RbVal sp_box_encoding(sp_Encoding e);
 sp_RbVal sp_encoding_find(sp_RbVal v);
 sp_RbVal sp_encoding_default_external(void);
+sp_RbVal sp_File_external_encoding(void *f);   /* IO#external_encoding (lib/sp_cold.c) */
 sp_RbVal sp_encoding_default_internal(void);
 sp_RbVal sp_encoding_set_default_external(sp_RbVal v);
 sp_RbVal sp_encoding_set_default_internal(sp_RbVal v);

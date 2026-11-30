@@ -25041,21 +25041,58 @@ int desugar_io_console_modes(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!sp_feature_enabled("io/console")) return 0;
   int n0 = nt->count, changed = 0;
-  static const char *const calls_of[] = { "raw", "noecho", NULL };
+  static const char *const calls_of[] = { "raw", "raw!", "noecho", NULL };
   int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
-    if (!nm || (!sp_streq(nm, "raw") && !sp_streq(nm, "noecho"))) continue;
+    if (!nm || (!sp_streq(nm, "raw") && !sp_streq(nm, "raw!") && !sp_streq(nm, "noecho"))) continue;
+    int bang = sp_streq(nm, "raw!");
     int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
-    if (recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_ref(nt, id, "arguments") >= 0) continue;
+    if (recv < 0) continue;
+    /* the block: a literal one, `&:getbyte` (the io's method of the name
+       is the body), or none for raw!, whose mode stays */
+    const char *symblk = NULL;
+    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) {
+      int bex = nt_ref(nt, blk, "expression");
+      if (bex < 0 || nt_kind(nt, bex) != NK_SymbolNode || !(symblk = nt_str(nt, bex, "value"))) continue;
+    }
+    else if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) continue;
+    if (bang ? blk >= 0 : blk < 0) continue;
+    /* the keywords of raw and raw!: intr: a true/false literal, min: and
+       time: Integers; noecho takes none */
+    int args = nt_ref(nt, id, "arguments");
+    int intr_lit = -1, kmin = -1, ktime = -1;
+    if (args >= 0) {
+      if (sp_streq(nm, "noecho")) continue;
+      int an = 0; const int *av = nt_arr(nt, args, "arguments", &an);
+      if (an != 1 || nt_kind(nt, av[0]) != NK_KeywordHashNode) continue;
+      int en = 0; const int *el = nt_arr(nt, av[0], "elements", &en);
+      int ok = en > 0;
+      for (int e = 0; e < en && ok; e++) {
+        if (nt_kind(nt, el[e]) != NK_AssocNode) { ok = 0; break; }
+        int key = nt_ref(nt, el[e], "key"), val = nt_ref(nt, el[e], "value");
+        const char *kw = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+        if (!kw || val < 0) { ok = 0; break; }
+        if (sp_streq(kw, "intr")) {
+          NodeKind vk = nt_kind(nt, val);
+          if (vk == NK_TrueNode) intr_lit = 1;
+          else if (vk == NK_FalseNode || vk == NK_NilNode) intr_lit = 0;
+          else ok = 0;
+        }
+        else if (sp_streq(kw, "min")) kmin = val;
+        else if (sp_streq(kw, "time")) ktime = val;
+        else ok = 0;
+      }
+      if (!ok) continue;
+    }
     if (nt_int(nt, id, "ioc_kept", 0)) continue;   /* the program class's arm of a dispatch made here */
-    int body = nt_ref(nt, blk, "body");
+    int body = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
     if (body >= 0 && nt_subtree_has_kind(nt, body, NK_DefNode)) continue;
     int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
     if (bn > 60) continue;
-    int kind = sp_streq(nm, "raw") ? 1 : 2;
+    int kind = sp_streq(nm, "noecho") ? 2 : 1;
     /* the receiver's type decides: an IO takes io/console's form; a value
        known only at run time takes it when it is an IO, and a program class
        with a method of the name (tty-reader's own Mode#raw) keeps its call */
@@ -25066,6 +25103,7 @@ int desugar_io_console_modes(Compiler *c) {
       if (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) continue;   /* a top-level def answers on any receiver */
       for (int k = 0; k < c->nclasses && !owned; k++) owned = call_target(c, id, k, nm, CT_OWN, NULL) >= 0;
     }
+    if (bang && owned) continue;   /* raw! on a value that may be a program class: its own call */
     int kbase = nt->count;
     int keep = owned ? nt_clone_subtree(nt, id) : -1;
     if (owned && keep < 0) continue;
@@ -25075,7 +25113,7 @@ int desugar_io_console_modes(Compiler *c) {
     snprintf(valn, sizeof valn, "__ioc_val_%s", comp_node_tag(c, id));
     Scope *es = comp_scope_of(c, id);
     if (!es) continue;
-    const char *bp0 = block_param_name(c, blk, 0);
+    const char *bp0 = body >= 0 ? block_param_name(c, blk, 0) : NULL;
     /* interned before any pointer is taken (an intern can grow the array) */
     scope_local_intern(es, ion); scope_local_intern(es, savn); scope_local_intern(es, valn);
     if (bp0) scope_local_intern(es, bp0);
@@ -25090,7 +25128,18 @@ int desugar_io_console_modes(Compiler *c) {
     /* __sav = __io.__sp_tty_mode(kind) */
     int rio1 = nt_new_node(nt, "LocalVariableReadNode"); nt_node_set_str(nt, rio1, "name", ion);
     int kn = nt_new_node(nt, "IntegerNode"); nt_node_set_int(nt, kn, "value", kind);
-    int ma = nt_new_node(nt, "ArgumentsNode"); nt_node_set_arr(nt, ma, "arguments", &kn, 1);
+    int ma = nt_new_node(nt, "ArgumentsNode");
+    if (intr_lit >= 0 || kmin >= 0 || ktime >= 0) {
+      /* the keyword form: __sp_tty_mode(kind, intr, min, time), -1 for a
+         setting left as it is */
+      int in = nt_new_node(nt, "IntegerNode"); nt_node_set_int(nt, in, "value", intr_lit);
+      int mn = kmin, tn = ktime;
+      if (mn < 0) { mn = nt_new_node(nt, "IntegerNode"); nt_node_set_int(nt, mn, "value", -1); }
+      if (tn < 0) { tn = nt_new_node(nt, "IntegerNode"); nt_node_set_int(nt, tn, "value", -1); }
+      int four[4] = { kn, in, mn, tn };
+      nt_node_set_arr(nt, ma, "arguments", four, 4);
+    }
+    else nt_node_set_arr(nt, ma, "arguments", &kn, 1);
     int mode = nt_new_node(nt, "CallNode");
     nt_node_set_str(nt, mode, "name", "__sp_tty_mode");
     nt_node_set_ref(nt, mode, "receiver", rio1);
@@ -25099,6 +25148,23 @@ int desugar_io_console_modes(Compiler *c) {
     int wsav = nt_new_node(nt, "LocalVariableWriteNode");
     nt_node_set_str(nt, wsav, "name", savn);
     nt_node_set_ref(nt, wsav, "value", mode);
+    if (bang) {
+      /* raw!: (__io = recv; __io.__sp_tty_mode(...); __io), the mode kept */
+      if (owned) continue;
+      int rio6 = nt_new_node(nt, "LocalVariableReadNode"); nt_node_set_str(nt, rio6, "name", ion);
+      int all[3] = { wio, mode, rio6 };
+      int ost = nt_new_node(nt, "StatementsNode"); nt_node_set_arr(nt, ost, "body", all, 3);
+      int opar = nt_new_node(nt, "ParenthesesNode"); nt_node_set_ref(nt, opar, "body", ost);
+      nt_set_itself_call(nt, id);
+      nt_node_set_ref(nt, id, "receiver", opar);
+      nt_node_set_ref(nt, id, "arguments", -1);
+      nt_node_set_ref(nt, id, "block", -1);
+      comp_grow_node_arrays(c);
+      int encl = c->nscope[id];
+      for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+      changed = 1;
+      continue;
+    }
     /* __val = (x = __io; body) */
     int items[64]; int ni = 0;
     if (bp0) {
@@ -25110,6 +25176,16 @@ int desugar_io_console_modes(Compiler *c) {
       items[ni++] = wp;
     }
     for (int k = 0; k < bn; k++) items[ni++] = bb[k];
+    if (symblk) {
+      /* `&:getbyte`: the io's method of the name */
+      int rio7 = nt_new_node(nt, "LocalVariableReadNode"); nt_node_set_str(nt, rio7, "name", ion);
+      int sc = nt_new_node(nt, "CallNode");
+      nt_node_set_str(nt, sc, "name", symblk);
+      nt_node_set_ref(nt, sc, "receiver", rio7);
+      nt_node_set_ref(nt, sc, "arguments", -1);
+      nt_node_set_ref(nt, sc, "block", -1);
+      items[ni++] = sc;
+    }
     if (ni == 0) { items[ni++] = nt_new_node(nt, "NilNode"); }
     int pst = nt_new_node(nt, "StatementsNode"); nt_node_set_arr(nt, pst, "body", items, ni);
     int par = nt_new_node(nt, "ParenthesesNode"); nt_node_set_ref(nt, par, "body", pst);

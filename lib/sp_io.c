@@ -947,6 +947,18 @@ static int sp_sock_read_answers_now(int fd) {
 
 /* `probe`: a socket is asked whether its read answers now before the park.
    A listening socket has no peer, so accept parks without it. */
+/* A terminal in a non-canonical mode whose read waits for no byte (VMIN 0:
+   io/console's raw(min: 0, time: t), Reline draining what is typed) answers
+   at once, with nothing or after VTIME, as CRuby's read does: no park, which
+   waited for a byte that may never come. */
+static int sp_io_tty_polls(int fd) {
+#if defined(__wasi__) || defined(_WIN32)
+  (void)fd; return 0;
+#else
+  struct termios t;
+  return isatty(fd) && tcgetattr(fd, &t) == 0 && !(t.c_lflag & ICANON) && t.c_cc[VMIN] == 0;
+#endif
+}
 static void sp_io_wait_readable_probe(sp_File *f, int probe) {SP_GC_ROOT(f);
   if (!f || !SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED)) return;
   /* a handle with own_buf parks in its reads (sp_io_rbuf_fill) */
@@ -958,6 +970,7 @@ static void sp_io_wait_readable_probe(sp_File *f, int probe) {SP_GC_ROOT(f);
   sp_io_unuse(f);
   if (buffered > 0) return;
   if (probe && f->is_sock && sp_sock_read_answers_now(fd)) return;
+  if (sp_io_tty_polls(fd)) return;
   sp_io_park_fd_readable(fd, &f->closed);
   /* woken by a close from another thread: the handle is gone, and a read
      would touch a descriptor that is closed or already someone else's */
@@ -1324,13 +1337,18 @@ sp_int sp_File_tty_mode(sp_File *f, sp_int kind) {
   sp_raise_cls(sp_errno_class_name(ENOTTY), strerror(ENOTTY));
   return 0;
 }
+sp_int sp_File_tty_mode_opts(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime) { (void)intr; (void)vmin; (void)vtime; return sp_File_tty_mode(f, kind); }
 sp_int sp_File_tty_restore(sp_File *f, sp_int slot) { (void)f; (void)slot; return 0; }
 #else
 #define SP_TTY_SLOTS 16
 static struct termios sp_tty_saved[SP_TTY_SLOTS];
 static int sp_tty_saved_fd[SP_TTY_SLOTS];
 static int sp_tty_saved_used[SP_TTY_SLOTS];
-sp_int sp_File_tty_mode(sp_File *f, sp_int kind) {
+sp_int sp_File_tty_mode(sp_File *f, sp_int kind) { return sp_File_tty_mode_opts(f, kind, -1, -1, -1); }
+/* ... with raw's keywords: intr 1 keeps the interrupt keys live (ISIG,
+   BRKINT and OPOST stay, as CRuby's set_rawmode with intr: true), min and
+   time set the read's VMIN and VTIME; -1 leaves each as the mode has it. */
+sp_int sp_File_tty_mode_opts(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime) {
   SP_IO_OPEN(f);
   int fd = (int)sp_File_fileno(f);
   struct termios t;
@@ -1344,6 +1362,9 @@ sp_int sp_File_tty_mode(sp_File *f, sp_int kind) {
   if (kind == 1) {
     cfmakeraw(&t);
     t.c_lflag &= ~(tcflag_t)(ECHOE | ECHOK);
+    if (intr == 1) { t.c_iflag |= BRKINT; t.c_lflag |= ISIG; t.c_oflag |= OPOST; }
+    if (vmin >= 0) t.c_cc[VMIN] = (cc_t)vmin;
+    if (vtime >= 0) t.c_cc[VTIME] = (cc_t)vtime;
   } else {
     t.c_lflag &= ~(tcflag_t)(ECHO | ECHOE | ECHOK | ECHONL);
   }

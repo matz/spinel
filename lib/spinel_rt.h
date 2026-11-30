@@ -13091,6 +13091,60 @@ static sp_bool sp_poly_thread_report(sp_RbVal v) {
   sp_raise_nomethod(sp_nomethod_msg("report_on_exception", v));
   return 0;
 }
+/* The value Thread#name= stores: nil, or a frozen String of its own copied
+   from an unfrozen one, as $0's (sp_program_name_of_poly); another class
+   raises TypeError before the store, and a String with a NUL byte raises
+   ArgumentError, as CRuby's StringValueCStr */
+static SP_UNUSED sp_RbVal sp_thread_name_arg(sp_RbVal v) {
+  if (v.tag == SP_TAG_NIL) return v;
+  if (v.tag == SP_TAG_CLASS || v.tag == SP_TAG_ENCODING) sp_raise_no_str_conversion(v);
+  const char *s = sp_poly_arg_str_chk(v);
+  if (s && memchr(s, 0, sp_str_byte_len(s))) sp_raise_cls("ArgumentError", "string contains null byte");
+  return sp_box_str_new(sp_program_name_of(s));
+}
+/* The Integer Thread#priority= takes, checked as CRuby's NUM2INT before the
+   clamp to -3..3 */
+static SP_UNUSED sp_int sp_thread_priority_arg(sp_RbVal v) {
+  sp_int n = sp_poly_arg_int_chk(v);
+  if (n > 2147483647LL) sp_raise_cls("RangeError", sp_sprintf("integer %lld too big to convert to 'int'", (long long)n));
+  if (n < -2147483647LL - 1) sp_raise_cls("RangeError", sp_sprintf("integer %lld too small to convert to 'int'", (long long)n));
+  return n;
+}
+/* The other Thread methods on a boxed receiver (emit_call_poly_builtin_arms),
+   each answering a boxed value: another receiver raises NoMethodError with
+   the receiver and the arguments. */
+static SP_UNUSED sp_thread *sp_poly_as_thread(sp_RbVal v, const char *name, sp_int n, sp_RbVal *args) {
+  if (!(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD && v.v.p)) sp_raise_nomethod(sp_nomethod_msg_args(name, v, n, args));
+  return (sp_thread *)v.v.p;
+}
+static SP_UNUSED sp_RbVal sp_poly_thread_set_name(sp_RbVal v, sp_RbVal x) {
+  sp_thread *t = sp_poly_as_thread(v, "name=", 1, &x);
+  SP_GC_ROOT(t); SP_GC_ROOT_RBVAL(x);
+  sp_Thread_set_name(t, sp_thread_name_arg(x));
+  return x;
+}
+static SP_UNUSED sp_RbVal sp_poly_thread_set_report(sp_RbVal v, sp_RbVal x) {
+  sp_Thread_set_report(sp_poly_as_thread(v, "report_on_exception=", 1, &x), sp_poly_truthy(x));
+  return x;
+}
+static SP_UNUSED sp_RbVal sp_poly_thread_set_priority(sp_RbVal v, sp_RbVal x) {
+  sp_thread *t = sp_poly_as_thread(v, "priority=", 1, &x);
+  SP_GC_ROOT(t);   /* (across a program's to_int) */
+  sp_Thread_set_priority(t, sp_thread_priority_arg(x));
+  return x;
+}
+static SP_UNUSED sp_RbVal sp_poly_thread_priority(sp_RbVal v) { return sp_box_int(sp_Thread_get_priority(sp_poly_as_thread(v, "priority", 0, NULL))); }
+#ifdef SP_THREADS
+static SP_UNUSED sp_RbVal sp_poly_thread_stop_p(sp_RbVal v) { return sp_box_bool(sp_Thread_stop_p(sp_poly_as_thread(v, "stop?", 0, NULL))); }
+static SP_UNUSED sp_RbVal sp_poly_thread_wakeup(sp_RbVal v) { sp_Thread_wakeup(sp_poly_as_thread(v, "wakeup", 0, NULL)); return v; }
+static SP_UNUSED sp_RbVal sp_poly_thread_run(sp_RbVal v) { sp_Thread_run(sp_poly_as_thread(v, "run", 0, NULL)); return v; }
+#else
+/* the single-threaded runtime has no sp_Thread_wakeup, sp_Thread_run or
+   sp_Thread_stop_p: its one Thread is the caller, which is running */
+static SP_UNUSED sp_RbVal sp_poly_thread_stop_p(sp_RbVal v) { (void)sp_poly_as_thread(v, "stop?", 0, NULL); return sp_box_bool(0); }
+static SP_UNUSED sp_RbVal sp_poly_thread_wakeup(sp_RbVal v) { (void)sp_poly_as_thread(v, "wakeup", 0, NULL); return v; }
+static SP_UNUSED sp_RbVal sp_poly_thread_run(sp_RbVal v) { (void)sp_poly_as_thread(v, "run", 0, NULL); return v; }
+#endif
 static sp_RbVal sp_poly_thread_status(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD) return sp_Thread_status((sp_thread *)v.v.p);
   /* a SystemExit's exit status, as the typed accessor reads it; any other

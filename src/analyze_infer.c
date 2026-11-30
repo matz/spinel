@@ -4139,6 +4139,16 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
           ((argc == 1 && (sp_streq(name, "thread_variable_get") || sp_streq(name, "thread_variable?"))) ||
            (argc == 2 && sp_streq(name, "thread_variable_set"))) &&
           !cplan_boxed_own_arm(c, name, argc)) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+      /* and its priority, stop?, wakeup, run and writers, where no class of
+         the program has the method (a class method too); beside a program's
+         attr writer the value is the writer arms' own */
+      char thwb[64];
+      if (nt_ref(nt, id, "block") < 0 && boxed_thread_method_fn(name, argc) && !nt_argv_has_splat(nt, argv, argc) &&
+          !cplan_boxed_own_arm(c, name, argc) && !comp_name_answered(c, name, 1) &&
+          !(argc == 1 && setter_base_name(name, thwb, sizeof thwb) && comp_name_writer_any(c, thwb))) {
+        *out = an_poly_concrete(c, id, name, sp_streq(name, "priority") ? TY_INT : sp_streq(name, "stop?") ? TY_BOOL : TY_POLY);
+        return 1;
+      }
       /* nil-aware conversions (a nil local widens to poly): boxed results */
       if (nt_ref(nt, id, "block") < 0 &&
           ((argc == 0 && (sp_streq(name, "to_a") || sp_streq(name, "to_h") ||

@@ -1,0 +1,5 @@
+[:recv, :arg, :recv, :arg, :recv, :arg]
+"o"
+2
+[:recv, :arg, :recv, :arg]
+["o", 2, true]

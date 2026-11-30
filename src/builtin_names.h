@@ -149,6 +149,9 @@ int is_block_value_dropped_iter(const char *n); /* the above, each_entry reverse
 int is_each_window(const char *n); /* each_cons each_slice: consecutive or disjoint element windows */
 int is_sum_name(const char *n);
 int is_reduce_alias(const char *n); /* inject reduce: Enumerable reduction aliases */
+/* priority stop? wakeup run (no argument), name= report_on_exception= priority= (one):
+   the Thread methods a boxed receiver calls through sp_poly_thread_*, the helper's name or NULL */
+const char *boxed_thread_method_fn(const char *n, int argc);
 int is_minmax_query(const char *n); /* min max: extrema queries */
 int is_minmax_pair(const char *n); /* minmax: both extrema in one answer */
 int is_endpoint_query(const char *n); /* first last: collection or Range endpoints */

@@ -864,6 +864,40 @@ builds in two stages.
   with the ones of the build with CRuby, and runs the cases of the
   command line on the binary.
 - A build of a checkout uses CRuby and has one stage.
+
+### 3.3.12 The source archive
+
+`make dist` writes `build/dist/fluxpinel-VERSION.tar.xz`. A machine with a
+C compiler, `make` and libffi builds it with `make install PREFIX=dir`.
+The build needs no git, no CRuby and no network.
+
+The archive has the layout of a checkout after `make deps`, so the
+defaults of the Makefile hold (`SPINEL`, `IRB_LIBS_DIR`).
+
+| Path | Contents |
+|---|---|
+| the root | the tracked files of Fluxpinel |
+| `pregen/` | the files of `make pregen` (section 3.3.11) |
+| `deps/spinel/` | the source of spinel at the pin |
+| `deps/libs/` | the libraries of IRB (section 4.2) |
+| `.fluxpinel-dist` | the commit of spinel |
+
+- **The source of spinel** has no `test` and no `benchmark` directory:
+  they are most of its files, and a build does not read them. It has
+  `vendor/prism` and `vendor/rbs`, which `make deps` of spinel fetches.
+  It also has `lib/spinel_rt_responds_generated.h`, which the Makefile of
+  spinel writes with ruby.
+- **`.fluxpinel-dist`** changes the build. The build is a bootstrap
+  build. It first runs the make of `deps/spinel` (the stamp
+  `.fluxpinel-built`). It reads the commit of spinel from the file, not
+  from git, and does not check the pin.
+- **`make dist` stops** when the spinel checkout or the checkout of
+  Fluxpinel has a change. `DIST_DIRTY=1` takes the tracked files of
+  Fluxpinel as the directory has them.
+- **The check.** `make test-dist` makes the archive, extracts it, and
+  runs `make install` there. The first directories of `PATH` have a
+  `ruby`, a `git` and a `curl` that fail (`test/noruby`, `test/nonet`).
+  Then `test/install.rb` checks the install (section 3.3.10).
 - A host build with `KERNEL_MAIN` reads no name and no subcommand: all
   its arguments go to the entry.
 - `make` makes `build/ruby`, `build/irb` and `build/xpin` as links to

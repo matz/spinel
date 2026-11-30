@@ -28,6 +28,11 @@
 #   make test-bootstrap
 #               build with BOOTSTRAP=1 and no ruby on PATH, and check the
 #               result
+#   make dist   write the source archive build/dist/fluxpinel-VERSION.tar.xz,
+#               which builds with no git, no CRuby and no network
+#   make test-dist
+#               make the archive, install from it with no ruby, git or
+#               curl on PATH, and check the result
 #   make gem-oracle
 #               load the packages of spinel and the files of the libraries
 #               of --irb under Fluxpinel, and report the first failure of
@@ -60,6 +65,18 @@ DEPS_SPINEL = $(CURDIR)/deps/spinel
 SPINEL ?= $(DEPS_SPINEL)
 SPINEL_URL ?= https://github.com/matz/spinel.git
 SPINEL_COMMIT := $(shell cat SPINEL_COMMIT)
+# A source archive (make dist) has the file .fluxpinel-dist, which holds
+# the commit of its spinel source. A build there has no git and no CRuby:
+# it is a bootstrap build, it builds the spinel of deps/spinel first
+# (SPINEL_BUILT), and it reads the commit from the file.
+DIST_MARK := $(wildcard .fluxpinel-dist)
+ifneq ($(DIST_MARK),)
+SPINEL_PIN = 0
+BOOTSTRAP ?= 1
+SPINEL_BUILT = $(SPINEL)/.fluxpinel-built
+else
+SPINEL_BUILT =
+endif
 SPINEL_PIN ?= 1
 ifeq ($(SPINEL_PIN),1)
 ifeq ($(filter deps gems clean upgrade_spinel,$(MAKECMDGOALS)),)
@@ -140,7 +157,11 @@ endif
 # spinel gives a program (RUBY_VERSION and its kin) come from the spinel
 # source (tools/engine_flags.rb).
 FX_VERSION := $(shell cat VERSION)
+ifneq ($(DIST_MARK),)
+FX_SPINEL_REV := $(shell cut -c1-9 .fluxpinel-dist)
+else
 FX_SPINEL_REV := $(shell git -C $(SPINEL) rev-parse --short=9 HEAD 2>/dev/null)
+endif
 ifeq ($(BOOTSTRAP),0)
 FX_ENGINE_FLAGS := $(if $(wildcard $(SPINEL)/src/analyze.h),$(shell $(RUBY) tools/engine_flags.rb $(SPINEL)))
 else
@@ -227,7 +248,16 @@ $(NAMES): $(BUILD)/fluxpinel
 SPINEL_TABLES = $(SPINEL)/src/builtin_ops.c $(SPINEL)/src/builtin_ops.h $(SPINEL)/src/types.c \
                 $(SPINEL)/src/types.h $(wildcard $(SPINEL)/src/*.inc)
 
-$(BUILD)/bop_gen: tools/bop_gen.c tools/bop_gen_decls.h $(SPINEL_TABLES) SPINEL_COMMIT
+# A source archive builds its spinel first, with a make of its own: the
+# variables of this make (BUILD, PREFIX) are not the ones of spinel.
+SPINEL_JOBS ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+ifneq ($(SPINEL_BUILT),)
+$(SPINEL_BUILT):
+	MAKEFLAGS= $(MAKE) -C $(SPINEL) -j$(SPINEL_JOBS)
+	touch $@
+endif
+
+$(BUILD)/bop_gen: tools/bop_gen.c tools/bop_gen_decls.h $(SPINEL_TABLES) SPINEL_COMMIT | $(SPINEL_BUILT)
 	mkdir -p $(BUILD)
 	$(CC) -std=gnu11 -include stdarg.h -include builtin_names.h -include tools/bop_gen_decls.h \
 	  -I$(SPINEL)/src -o $@ $< \
@@ -237,7 +267,7 @@ $(BUILD)/bop_gen_out.c: $(BUILD)/bop_gen
 	$(BUILD)/bop_gen $@ $(BUILD)/manifest.tsv
 
 # The first stage of a bootstrap build: the RUBY of the second stage.
-$(STAGE1)/fluxpinel:
+$(STAGE1)/fluxpinel: | $(SPINEL_BUILT)
 	$(MAKE) BUILD=$(STAGE1) BOOTSTRAP=stage1 FFI=0 EMBED=0 PREFIX= GEM_DIRS_FIRST= $(STAGE1)/fluxpinel
 
 # off.flags turns off each wrapper that does not compile or link. The
@@ -356,7 +386,7 @@ $(BUILD)/fluxpinel: src/*.c src/*.h $(BUILD)/bop_gen_out.c $(BUILD)/off.flags $(
                     $(BUILD)/prefix_mode
 	$(CC) $(CFLAGS) $$(cat $(BUILD)/off.flags) -o $@ src/main.c $(if $(NATIVE_FLAGS),$$(cat $(NATIVE_FLAGS))) \
 	  $(LIBS)
-	git -C $(SPINEL) rev-parse HEAD > $(BUILD)/spinel.rev
+	$(if $(DIST_MARK),cp .fluxpinel-dist,git -C $(SPINEL) rev-parse HEAD >) $(BUILD)/spinel.rev
 
 # A missing GC root passes the plain run and fails the stress run: the
 # collector runs at each allocation, and the verify mode aborts on a freed
@@ -609,6 +639,60 @@ test-install:
 	$(MAKE) install PREFIX=$(TEST_PREFIX) GEM_DIRS_FIRST=
 	ruby test/install.rb $(TEST_PREFIX) $(CURDIR) $(SPINEL)
 
+# make dist: the source archive DIST_DIR/fluxpinel-VERSION.tar.xz. A
+# machine with a C compiler, make and libffi builds it with
+# `make install PREFIX=dir`: no git, no CRuby and no network. The archive
+# has the layout of a checkout after make deps:
+#
+#   the tracked files of Fluxpinel
+#   pregen/           make pregen
+#   deps/spinel/      the source of spinel at the pin, with no test and no
+#                     benchmark directory, with vendor/prism and vendor/rbs
+#                     (the files that its make deps fetches) and the
+#                     header that its make writes with ruby
+#   deps/libs/        make libs
+#   .fluxpinel-dist   the commit of spinel
+#
+# The spinel checkout must have no change. Fluxpinel too: the archive
+# takes the tracked files as the directory has them, so DIST_DIRTY=1 makes
+# an archive of work that is not committed (make test-dist).
+DIST_DIR = $(BUILD)/dist
+DIST_NAME = fluxpinel-$(FX_VERSION)
+DIST_TREE = $(DIST_DIR)/$(DIST_NAME)
+DIST_DIRTY ?= 0
+dist: pregen libs
+	@test -z "$$(git -C $(SPINEL) status --porcelain)" || { \
+	  echo "make dist: $(SPINEL) has changes" >&2; exit 1; }
+	@test "$(DIST_DIRTY)" = 1 || test -z "$$(git status --porcelain)" || { \
+	  echo "make dist: the checkout has changes (DIST_DIRTY=1 takes them)" >&2; exit 1; }
+	rm -rf $(DIST_TREE) $(DIST_TREE).tar.xz
+	mkdir -p $(DIST_TREE)/deps/spinel/vendor
+	git ls-files -z | tar --null -T - -cf - | tar -xf - -C $(DIST_TREE)
+	git -C $(SPINEL) archive HEAD ':(exclude)test' ':(exclude)benchmark' ':(exclude).github' | \
+	  tar -xf - -C $(DIST_TREE)/deps/spinel
+	cp -R $(SPINEL)/vendor/prism $(SPINEL)/vendor/rbs $(DIST_TREE)/deps/spinel/vendor/
+	printf '%s\n%s\n' "$$(git -C $(SPINEL) rev-parse --short HEAD)" unreleased > $(DIST_TREE)/deps/spinel/.spinel-dist
+	cp $(SPINEL)/lib/spinel_rt_responds_generated.h $(DIST_TREE)/deps/spinel/lib/
+	cp -R $(PREGEN) $(DIST_TREE)/pregen
+	cp -R $(IRB_LIBS_DIR) $(DIST_TREE)/deps/libs
+	git -C $(SPINEL) rev-parse HEAD > $(DIST_TREE)/.fluxpinel-dist
+	tar -C $(DIST_DIR) -cJf $(DIST_TREE).tar.xz $(DIST_NAME)
+	rm -rf $(DIST_TREE)
+	@ls -l $(DIST_TREE).tar.xz
+
+# The archive in a directory of its own (DIST_TEST): make install there
+# with a ruby, a git and a curl that fail first on PATH (test/noruby,
+# test/nonet), then the check of make test-install on the result.
+DIST_TEST = $(BUILD)/dist-test
+test-dist:
+	$(MAKE) dist DIST_DIRTY=1
+	rm -rf $(DIST_TEST)
+	mkdir -p $(DIST_TEST)
+	tar -xJf $(DIST_TREE).tar.xz -C $(DIST_TEST)
+	cd $(DIST_TEST)/$(DIST_NAME) && PATH="$(CURDIR)/test/noruby:$(CURDIR)/test/nonet:$$PATH" MAKEFLAGS= \
+	  $(MAKE) install PREFIX=$(CURDIR)/$(DIST_TEST)/prefix
+	ruby test/install.rb $(CURDIR)/$(DIST_TEST)/prefix $(CURDIR)/$(DIST_TEST)/$(DIST_NAME) $(SPINEL)
+
 # Fetches only the pinned commit, and builds spinel in place. A checkout
 # that SPINEL names elsewhere is yours: make deps does not touch it.
 deps:
@@ -666,5 +750,5 @@ check-spinel-master:
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test park-audit host test-host test-embed test-valgrind oracle regress census gem-oracle optcarrot deps gems libs install test-install pregen test-bootstrap upgrade_spinel \
+.PHONY: all test park-audit host test-host test-embed test-valgrind oracle regress census gem-oracle optcarrot deps gems libs install test-install pregen test-bootstrap dist test-dist upgrade_spinel \
         check-spinel-master clean FORCE

@@ -469,6 +469,19 @@ $HOME/.local/fluxpinel/bin/ruby program.rb
 `make test-install` installs into `build/install/prefix` and checks the
 result.
 
+`make dist` writes the source archive `build/dist/fluxpinel-VERSION.tar.xz`.
+The archive holds the source of spinel at the pin and the libraries of
+IRB. A machine with a C compiler, `make` and libffi installs from it. The
+build needs no git, no other Ruby and no network.
+
+```sh
+tar -xJf fluxpinel-1.tar.xz
+cd fluxpinel-1
+make install PREFIX=$HOME/.local/fluxpinel
+```
+
+`make test-dist` makes the archive and checks an install from it.
+
 To use a spinel checkout of your own, set `SPINEL` on the command line or
 in `config.mk`. Git does not track `config.mk`.
 

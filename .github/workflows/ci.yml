@@ -95,6 +95,10 @@ jobs:
       - name: make test-bootstrap
         run: make test-bootstrap
 
+      # the source archive: an install from it with no ruby, git or curl
+      - name: make test-dist
+        run: make test-dist
+
       - name: make regress
         run: make regress
 

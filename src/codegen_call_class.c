@@ -559,7 +559,7 @@ static int refl_md_literal_call(const NodeTable *nt, int recv, int arg) {
   NodeKind ak = nt_kind(nt, arg);
   NodeKind rk = nt_kind(nt, recv);
   return (ak == NK_SymbolNode || ak == NK_StringNode) &&
-         (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode);
+         (nt_is_const_ref_kind(rk));
 }
 
 
@@ -732,7 +732,7 @@ const char *refl_builtin_root(Compiler *c, int ci) {
   const char *exc = sc >= 0 ? superclass_builtin_exc_name(c, c->nt, sc) : NULL;
   NodeKind sk = sc >= 0 ? nt_kind(c->nt, sc) : NK_NilNode;
   if (exc) return exc;
-  if (sk == NK_ConstantReadNode || sk == NK_ConstantPathNode) return nt_str(c->nt, sc, "name");
+  if (nt_is_const_ref_kind(sk)) return nt_str(c->nt, sc, "name");
   return sc >= 0 ? "" : "Object";
 }
 
@@ -1036,7 +1036,7 @@ static const char *scope_self_cls_text(Compiler *c, const Scope *s, char *buf, s
    Foo::Process, takes Math's alone, when its chain includes Math. */
 static const char *builtin_const_defined_text(Compiler *c, int recv, int cls, const char *nm, int own, char *buf, size_t size) {
   NodeKind rk = nt_kind(c->nt, recv);
-  const char *rn = rk == NK_ConstantReadNode || rk == NK_ConstantPathNode ? nt_str(c->nt, recv, "name") : NULL;
+  const char *rn = nt_is_const_ref_kind(rk) ? nt_str(c->nt, recv, "name") : NULL;
   if (!rn || !nm || strstr(nm, "::")) return NULL;
   /* (UTF8 is Spinel's alias, which CRuby's Encoding does not define) */
   if (sp_streq(rn, "Encoding") && sp_streq(nm, "UTF8")) return NULL;
@@ -1487,7 +1487,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   /* a constant path receiver (`CGI::EscapeExt.method_defined?`, cgi/escape.rb)
      names its class by the leaf, as constant paths resolve here */
   if (md_family && recv >= 0 && argc >= 1 && nt_type(nt, recv) &&
-      (nt_kind(nt, recv) == NK_ConstantReadNode || nt_kind(nt, recv) == NK_ConstantPathNode)) {
+      (nt_is_const_ref_kind(nt_kind(nt, recv)))) {
     NodeKind ak = nt_kind(nt, argv[0]);
     const char *qm = NULL;
     if (ak == NK_SymbolNode) qm = nt_str(nt, argv[0], "value");
@@ -1853,8 +1853,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
          as Klass::C. const_get's result is poly, so box it (#2685). */
       {
         NodeKind rvk = nt_kind(nt, recv);
-        const char *rnm = ((rvk == NK_ConstantReadNode ||
-                                   rvk == NK_ConstantPathNode)) ? nt_str(nt, recv, "name") : NULL;
+        const char *rnm = ((nt_is_const_ref_kind(rvk))) ? nt_str(nt, recv, "name") : NULL;
         TyKind bt = rnm ? builtin_scoped_const_type(c, recv, rnm, cg_qm) : TY_UNKNOWN;
         char bq[256];
         if (rnm) snprintf(bq, sizeof bq, "%s::%s", rnm, cg_qm);
@@ -1884,8 +1883,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
            class/module (M, or nested M::N); a builtin like Object resolves to no
            user-class index and stays unqualified, matching CRuby. */
         NodeKind rcv_k = nt_kind(nt, recv);
-        const char *rcv_nm = ((rcv_k == NK_ConstantReadNode ||
-                                         rcv_k == NK_ConstantPathNode)) ? nt_str(nt, recv, "name") : NULL;
+        const char *rcv_nm = ((nt_is_const_ref_kind(rcv_k))) ? nt_str(nt, recv, "name") : NULL;
         int rcid = rcv_nm ? const_node_class_index(c, recv) : -1;
         const char *qn = rcid >= 0 ? class_ruby_name(c, rcid) : NULL;
         if (rcid >= 0 && !qn) qn = c->classes[rcid].name;
@@ -2256,8 +2254,7 @@ int attr_assign_slot(Compiler *c, int id, int *cid, int *iv) {
   int recv = nt_ref(nt, id, "receiver"), argc = 0;
   const int *argv = call_args(nt, id, &argc);
   if (recv < 0 || argc != 1 || nt_ref(nt, id, "block") >= 0 || !call_is_setter_assign(nt, id) ||
-      nt_kind(nt, argv[0]) == NK_SplatNode || nt_kind(nt, argv[0]) == NK_KeywordHashNode ||
-      nt_kind(nt, argv[0]) == NK_BlockArgumentNode)
+      nt_is_nonpos_arg_kind(nt_kind(nt, argv[0])))
     return 0;
   TyKind rt = repr_of(c, recv).as_ty;
   size_t ln = strlen(name);
@@ -2594,7 +2591,7 @@ int emit_cmethod_setter_assign(Compiler *c, int id, Buf *b) {
    (analyze_cls.c). */
 int json_parse_ostruct_opts(Compiler *c, int kwh) {
   const NodeTable *nt = c->nt;
-  if (kwh < 0 || (nt_kind(nt, kwh) != NK_KeywordHashNode && nt_kind(nt, kwh) != NK_HashNode)) return 0;
+  if (kwh < 0 || (!nt_is_hash_kind(nt_kind(nt, kwh)))) return 0;
   int ocv = kwh_lookup(nt, kwh, "object_class");
   return ocv >= 0 && nt_kind(nt, ocv) == NK_ConstantReadNode && nt_str(nt, ocv, "name") &&
          sp_streq(nt_str(nt, ocv, "name"), "OpenStruct") && sp_feature_required("ostruct");
@@ -2621,7 +2618,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
   if (recv >= 0) {
     NodeKind rty_nv_k = nt_kind(nt, recv);
     const char *nvmod = NULL;
-    if (rty_nv_k == NK_ConstantReadNode || rty_nv_k == NK_ConstantPathNode)
+    if (nt_is_const_ref_kind(rty_nv_k))
       nvmod = key_name(c, recv);
     int nvi = nvmod ? comp_native_find(c, nvmod, name) : -1;
     if (nvi >= 0) {
@@ -3200,7 +3197,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     /* (a class body's self is its class: `self.v = x`) */
     int sci = rk == NK_SelfNode ? class_body_self_ci(c, recv) : -1;
     if (sci >= 0 && c->classes[sci].name && emit_sg_accessor(c, id, sci, c->classes[sci].name, name, argc, argv, b)) return 1;
-    if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) {
+    if (nt_is_const_ref_kind(rk)) {
       /* (the class the node names, an alias's too: its own name spells its symbols) */
       int ci = const_node_class_index(c, recv);
       if (ci >= 0 && c->classes[ci].name && emit_sg_accessor(c, id, ci, c->classes[ci].name, name, argc, argv, b)) return 1;
@@ -3442,7 +3439,7 @@ int emit_call_const_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *n
     /* (a class body's self is its class, as the constant would be) */
     int bci = rk == NK_SelfNode ? class_body_self_ci(c, recv) : -1;
     const char *rname = bci >= 0 ? c->classes[bci].name : key_name(c, recv);
-    if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode || bci >= 0) {
+    if (nt_is_const_ref_kind(rk) || bci >= 0) {
       int ci = bci >= 0 ? bci : const_node_class_index(c, recv);
       int defcls = -1, mi = -1;
       /* the target is the call's plan (call_plan.c): the constant's class
@@ -3803,7 +3800,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
      then cast to the struct pointer (#3992). */
   if (recv >= 0 && sp_streq(name, "new") && comp_ntype(c, recv) == TY_CLASS &&
       nt_type(nt, recv) &&
-      ((nt_kind(nt, recv) != NK_ConstantReadNode && nt_kind(nt, recv) != NK_ConstantPathNode) ||
+      ((!nt_is_const_ref_kind(nt_kind(nt, recv))) ||
        class_recv_is_dynamic(c, recv)) &&
       class_var_static_ci(c, recv) < 0 && self_class_static_ci(c, recv) < 0 &&
       argc == 0) {
@@ -4098,7 +4095,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
   }
   if (recv >= 0 && sp_streq(name, "allocate") && argc == 0 && comp_ntype(c, recv) == TY_CLASS &&
       nt_type(nt, recv) &&
-      (nt_kind(nt, recv) == NK_ConstantReadNode || nt_kind(nt, recv) == NK_ConstantPathNode)) {
+      (nt_is_const_ref_kind(nt_kind(nt, recv)))) {
     int acid = const_node_class_index(c, recv);
     /* (a class method `allocate` of the program's own is the user dispatch's) */
     if (cplan_own_allocate(c, id, acid)) return 0;
@@ -5336,8 +5333,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
        the class-method dispatch below. */
     int cls_shadowed = 0;
     if (nt_type(nt, recv) &&
-        (nt_kind(nt, recv) == NK_ConstantReadNode ||
-         nt_kind(nt, recv) == NK_ConstantPathNode) &&   /* `Outer::Nested.name(x)`: the leaf keys the class (#4526) */
+        (nt_is_const_ref_kind(nt_kind(nt, recv))) &&   /* `Outer::Nested.name(x)`: the leaf keys the class (#4526) */
         key_name(c, recv)) {
       int sci = const_node_class_index(c, recv);
       if (sci >= 0 && call_target(c, id, sci, name, CT_CMETHOD, NULL) >= 0) cls_shadowed = 1;
@@ -5402,7 +5398,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
        handle of the class the value names; a user class method of that name
        keeps the dispatch below. */
     if (sp_streq(name, "current") && argc == 0 && nt_type(nt, recv) &&
-        nt_kind(nt, recv) != NK_ConstantReadNode && nt_kind(nt, recv) != NK_ConstantPathNode) {
+        !nt_is_const_ref_kind(nt_kind(nt, recv))) {
       int ncc = 0; comp_cmethod_candidates(c, name, &ncc);
       if (ncc == 0) {
         char cid_expr[40]; snprintf(cid_expr, sizeof cid_expr, "_cl%d.cls_id", _clt);
@@ -5454,7 +5450,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           return 1;
         }
         int vci = view_class_is(c, recv, ELAB_GAIN_CONSTS);   /* a class-tag arm's: as its class's literal */
-        int lit0 = vci >= 0 || rk0 == NK_ConstantReadNode || rk0 == NK_ConstantPathNode;
+        int lit0 = vci >= 0 || nt_is_const_ref_kind(rk0);
         int rk0c = lit0 ? (vci >= 0 ? vci : const_get_recv_class(c, id, recv)) : CG_NONE;
         int yes = lit0 ? const_defined_from(c, rk0c, cn0) &&
                          !(vci < 0 && const_defined_basic_object_misses(c, recv, cn0))
@@ -5558,8 +5554,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
        #2674 */
     if (sp_streq(name, "constants") && argc <= 1 && class_recv_user_cmethod(c, id, recv, name) < 0) {
       const char *rcn = nt_type(nt, recv) &&
-                        (nt_kind(nt, recv) == NK_ConstantReadNode ||
-                         nt_kind(nt, recv) == NK_ConstantPathNode)
+                        (nt_is_const_ref_kind(nt_kind(nt, recv)))
                         ? key_name(c, recv) : NULL;
       int rci = rcn ? const_node_class_index(c, recv) : -1;
       /* `self.constants` (a bare `constants` is given self by desugar): in a
@@ -5739,8 +5734,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     /* (a class method `===` of the program's own, which the call's plan
        names, answers instead: emit_call_cmethod_arms calls it) */
     NodeKind rvt2_k = nt_kind(nt, recv);
-    const char *rcn2 = ((rvt2_k == NK_ConstantReadNode ||
-                                 rvt2_k == NK_ConstantPathNode)) ? key_name(c, recv) : NULL;
+    const char *rcn2 = ((nt_is_const_ref_kind(rvt2_k))) ? key_name(c, recv) : NULL;
     /* an alias of a class (`E = Mod::ParseError`) is no longer renamed to
        the class it names: ask the node which class it is */
     int rci2 = rcn2 ? const_node_class_index(c, recv) : -1;

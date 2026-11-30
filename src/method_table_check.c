@@ -274,7 +274,7 @@ static const char *reader_family(Compiler *c, const MtSite *s) {
     return ic_node_calls_name(c, fn, name, s->side == MTS_CMETH) ? "implied" : "call";
   }
   NodeKind k = nt_kind(nt, fn);
-  if (k == NK_SuperNode || k == NK_ForwardingSuperNode) {
+  if (nt_is_super_kind(k)) {
     if (super_reads_own_name(c, fn, name)) return "super";
     /* another name's question, asked under the super (D3 a): a respond_to? that supers asks presence, any other the implied call */
     const Scope *sc = comp_scope_of(c, fn);

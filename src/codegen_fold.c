@@ -8354,7 +8354,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
          Must be checked before the poly-unbox path below, as at==TY_UNKNOWN for {}.  */
       else {
         int phn = 0;
-        int is_empty_hash = (pty_node_k == NK_HashNode || pty_node_k == NK_KeywordHashNode) &&
+        int is_empty_hash = (nt_is_hash_kind(pty_node_k)) &&
                              (nt_arr(c->nt, provided, "elements", &phn), phn == 0);
         if (is_empty_hash && at == TY_UNKNOWN && ty_is_hash(pt)) {
           const char *hn = ty_hash_cname(pt);
@@ -9425,7 +9425,7 @@ static int kw_splat_operand_nilable(Compiler *c, int node, TyKind t) {
       const char *cn = nt_str(c->nt, node, "name");
       int rcv = nt_ref(c->nt, node, "receiver");
       if (cn && sp_streq(cn, "new") && rcv >= 0 &&
-          (nt_kind(c->nt, rcv) == NK_ConstantReadNode || nt_kind(c->nt, rcv) == NK_ConstantPathNode)) {
+          (nt_is_const_ref_kind(nt_kind(c->nt, rcv)))) {
         int ci = const_node_class_index(c, rcv);
         if (ci >= 0 && cplan_user_new(c, node, ci) < 0) return 0;
       }

@@ -1372,7 +1372,7 @@ int emit_call_hash_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
      hash lvalue; a literal {} receiver just yields the value. */
   if (recv >= 0 && sp_streq(name, "default=") && argc == 1 && !ty_is_hash(rt) &&
       nt_type(nt, recv) &&
-      (nt_kind(nt, recv) == NK_HashNode || nt_kind(nt, recv) == NK_KeywordHashNode)) {
+      (nt_is_hash_kind(nt_kind(nt, recv)))) {
     TyKind vt = repr_of(c, argv[0]).as_ty;
     int t = ++g_tmp;
     buf_puts(b, "({ ");

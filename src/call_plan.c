@@ -164,7 +164,7 @@ static int cplan_module_put_ahead(Compiler *c, const char *mname) {
       const int *argv = call_args(c->nt, id, &argc);
       for (int i = 0; i < argc; i++) {
         NodeKind k = nt_kind(c->nt, argv[i]);
-        const char *an = k == NK_ConstantReadNode || k == NK_ConstantPathNode ? nt_str(c->nt, argv[i], "name") : NULL;
+        const char *an = nt_is_const_ref_kind(k) ? nt_str(c->nt, argv[i], "name") : NULL;
         for (int d = 0; an && comp_class_index(c, an) < 0 && d < c->nconsts; d++) {
           const char *src = const_alias_source(c, an);
           if (!src) break;
@@ -203,7 +203,7 @@ static int call_in_block(Compiler *c, int id) {
   for (int a = par[id]; a >= 0; a = par[a]) {
     NodeKind k = nt_kind(nt, a);
     if (k == NK_DefNode) return 0;
-    if (k == NK_BlockNode || k == NK_LambdaNode) return 1;
+    if (nt_is_block_kind(k)) return 1;
   }
   return 0;
 }
@@ -366,7 +366,7 @@ static const char *cplan_builtin_name_of(Compiler *c, int cid) {
 int cplan_class_value_answers(Compiler *c, int id, int recv, const char *name) {
   const NodeTable *nt = c->nt;
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
-  int named = rk == NK_ConstantReadNode || rk == NK_ConstantPathNode;
+  int named = nt_is_const_ref_kind(rk);
   const char *bn = rk == NK_ConstantReadNode || (rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0) ? key_name(c, recv) : NULL;
   int ci = named ? const_node_class_index(c, recv) : -1;
   int own = ci >= 0 && !(c->classes[ci].is_builtin_const && !comp_class_in_namespace(c, ci));
@@ -675,7 +675,7 @@ static int cplan_bvi_forwards(const NodeTable *nt, const char *bp, int n) {
 static int cplan_bvi_body(Compiler *c, int s, const char *bp, int n) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, n);
-  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 1;
+  if (nt_is_scope_owner_kind(k)) return 1;
   if (k == NK_YieldNode && c->nscope[n] == s && !an_value_dropped(c, comp_parent_map(c), n)) return 0;
   if (super_forwards_caller_block(c, n)) return 0;
   if (bp && bp[0] && k == NK_LocalVariableReadNode && sp_streq(nt_str(nt, n, "name"), bp)) return 0;
@@ -1771,7 +1771,7 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p) {
   }
   int sci = self_class_static_ci(c, recv);   /* `self.class` naming one class */
   int bci = rk == NK_SelfNode ? class_body_self_ci(c, recv) : -1;   /* a class body's self */
-  if (sci >= 0 || bci >= 0 || (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode)) {
+  if (sci >= 0 || bci >= 0 || (nt_is_const_ref_kind(rk))) {
     int ci = sci >= 0 ? sci : bci >= 0 ? bci : const_node_class_index(c, recv);
     int mi = ci < 0 ? -1 : cplan_cmethod_target(c, id, ci, name, 0);
     /* a package's native_func, which the constant calls in C directly; its
@@ -1978,7 +1978,7 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p) {
 static void cplan_resolve(Compiler *c, int id, CallPlan *p) {
   cplan_set(p, -1, -1, UC_NONE, CP_NONE);
   NodeKind k = nt_kind(c->nt, id);
-  if (k == NK_SuperNode || k == NK_ForwardingSuperNode) cplan_resolve_super(c, id, p);   /* (its reads stay the super family's to convert) */
+  if (nt_is_super_kind(k)) cplan_resolve_super(c, id, p);   /* (its reads stay the super family's to convert) */
   else if (k == NK_CallNode) {
     MtabMark mt_was = mtab_push_in(c, id);   /* (what the resolution asks of the tables is the call's) */
     cplan_resolve_call(c, id, p);
@@ -2003,7 +2003,7 @@ static void cplan_resolve(Compiler *c, int id, CallPlan *p) {
 CallPlan cplan_const_user(Compiler *c, int id, int recv, int fresh) {
   const NodeTable *nt = c->nt;
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
-  const char *cn = rk == NK_ConstantReadNode || rk == NK_ConstantPathNode ? const_key_at(c, recv) : NULL;
+  const char *cn = nt_is_const_ref_kind(rk) ? const_key_at(c, recv) : NULL;
   CallPlan none;
   cplan_set(&none, -1, -1, UC_NONE, CP_NONE);
   if (!cn || c->nclasses == 0) return none;
@@ -2126,7 +2126,7 @@ void cplan_check_missing(Compiler *c, int id, int mi, int ci, const char *name, 
   if (ct_send_shadow(c, id, name)) return;
   int own = cmeth ? comp_cmethod_in_chain(c, ci, name, NULL) : comp_method_in_chain(c, ci, name, NULL);
   NodeKind k = nt_kind(c->nt, id);
-  if (cmeth && (k == NK_SuperNode || k == NK_ForwardingSuperNode)) {
+  if (cmeth && (nt_is_super_kind(k))) {
     Scope *sc = comp_scope_of(c, id);
     if (sc && !comp_super_shadow(c, comp_super_site(c, sc))) own = cplan_super_chain_mi(c, id, sc, ci, name, NULL);
   }
@@ -2291,7 +2291,7 @@ int call_node_names(Compiler *c, int id, const char *out[2]) {
     out[n++] = nt_str(nt, id, "name");
     out[n++] = nt_str(nt, id, "write_name");
   }
-  else if (k == NK_SuperNode || k == NK_ForwardingSuperNode) {
+  else if (nt_is_super_kind(k)) {
     Scope *s0 = comp_scope_of(c, id);
     const Scope *s = s0 ? comp_super_site(c, s0) : NULL;
     if (s && s->name && !comp_super_shadow(c, s))
@@ -2586,7 +2586,7 @@ static void ver_kern_sites(Compiler *c) {
     int own = s->class_id, nd = 0;
     if (!par) par = du_parent_map(nt);
     for (int a = id; own >= 0 && a >= 0 && par[a] >= 0 && a != s->def_node; a = par[a])
-      if (nt_kind(nt, a) == NK_BlockNode || nt_kind(nt, a) == NK_LambdaNode) own = -1;   /* (a block's self is another) */
+      if (nt_is_block_kind(nt_kind(nt, a))) own = -1;   /* (a block's self is another) */
     if (own < 0 || !(class_is_blank_slate(c, own) || comp_class_is_module(c, &c->classes[own]))) continue;
     ver_kern_add(c, id, own);
     const int *ds = comp_descendants(c, own, &nd);
@@ -4760,14 +4760,14 @@ static int ct_block_self_caller(Compiler *c, const int *par, int n, int bsc, int
   int out = rk == NK_SelfNode && ie ? block_self_call_in(c, par, n, bsc, tree) : -1;
   if (out >= 0) return ct_block_self_caller(c, par, n, out, caller, tree);
   if (rk == NK_SelfNode) return ie ? caller : -1;
-  if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) return -1;
+  if (nt_is_const_ref_kind(rk)) return -1;
   int nw = ie && rk == NK_CallNode && is_new_name(call_sent_name(nt, rv, NULL)), nr = nw ? nt_ref(nt, rv, "receiver") : -1;
   const Scope *cs = nw && (nr < 0 || nt_kind(nt, nr) == NK_SelfNode) ? comp_scope_of(c, bsc) : NULL;
   int own = nw && (!tree || !tree->takes(tree->ctx, "new"));
   if (cs && cs->is_cmethod && cs->class_id >= 0 && block_self_call_in(c, par, n, bsc, tree) < 0)
     return own && (tree ? !tree->subclassed(tree->ctx, bsc) : cplan_user_new(c, -1, cs->class_id) < 0 && !class_has_subclass(c, cs->class_id))
            ? cs->class_id : CPLAN_SELF_UNKNOWN;
-  if (nr < 0 || (nt_kind(nt, nr) != NK_ConstantReadNode && nt_kind(nt, nr) != NK_ConstantPathNode)) return CPLAN_SELF_UNKNOWN;
+  if (nr < 0 || (!nt_is_const_ref_kind(nt_kind(nt, nr)))) return CPLAN_SELF_UNKNOWN;
   if (tree) return own ? -1 : CPLAN_SELF_UNKNOWN;
   int ci = const_node_class_index(c, nr);
   /* (a class of the program's own `new` on its chain, wherever the program
@@ -5326,7 +5326,7 @@ static int cells_reader_class(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver");
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
   const Scope *cm;
-  if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) return class_recv_static_ci(c, recv);
+  if (nt_is_const_ref_kind(rk)) return class_recv_static_ci(c, recv);
   return rk == NK_SelfNode ? cplan_site_self_class(c, id, &cm) : -1;
 }
 /* See call_plan.h. */
@@ -5423,7 +5423,7 @@ static int class_receiver_instances(Compiler *c, int id, int r, const char *qm, 
   NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_SelfNode;
   PresAsk a = { id, 0, fn, arg };
   int k;
-  if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) {
+  if (nt_is_const_ref_kind(rk)) {
     if ((k = class_recv_static_ci(c, r)) >= 0) fn(c, id, qm, k, 0, arg);
     return 1;
   }
@@ -5803,7 +5803,7 @@ int cplan_list_cells(Compiler *c, int id, int cls, unsigned side, const char *na
    final tables alone (PR_TABLE). */
 PresenceKind presence_at(Compiler *c, int id, int cls, unsigned side, const char *qm, CplanPresence *pr) {
   NodeKind k = id >= 0 ? nt_kind(c->nt, id) : NK_SuperNode;
-  if (k == NK_SuperNode || k == NK_ForwardingSuperNode) {
+  if (nt_is_super_kind(k)) {
     cplan_table_presence(c, cls, side, qm, pr);
     return PR_TABLE;
   }
@@ -6021,7 +6021,7 @@ int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {
   if (list) {
     /* a class value's method_defined?: a constant's class, or any the value may be; its public versions' cells */
     NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
-    int one = rk == NK_ConstantReadNode || rk == NK_ConstantPathNode ? class_recv_static_ci(c, recv) : -1;
+    int one = nt_is_const_ref_kind(rk) ? class_recv_static_ci(c, recv) : -1;
     out->form = PRL_CLASS;
     for (int k = one >= 0 ? one : 0; k < (one >= 0 ? one + 1 : c->nclasses); k++)
       if (presence_at(c, id, k, side, qm, &pr) == PR_CELLS && cplan_list_cells(c, id, k, side, qm, mask, &cs)) presence_arm(c, out, k, &cs, -1);
@@ -6206,7 +6206,7 @@ static int own_allocate_answers(Compiler *c, int call, int mi) {
   int parent_own = pm >= 0 && own_allocate_answers(c, call, pm);
   int n = 0, sup = 0, *ids = nt_subtree_ids(nt, &d, 1, &n);
   for (int i = 0; i < n && !sup; i++)
-    sup = (nt_kind(nt, ids[i]) == NK_SuperNode || nt_kind(nt, ids[i]) == NK_ForwardingSuperNode) &&
+    sup = (nt_is_super_kind(nt_kind(nt, ids[i]))) &&
           !allocate_super_reaches_class(c, ids[i]) && !parent_own;
   free(ids);
   return !sup;
@@ -6289,7 +6289,7 @@ static int block_self_call_in(Compiler *c, const int *par, int n, int node, cons
   int found = -1;
   for (int p = node >= 0 && node < n ? par[node] : -1, k = 0; p >= 0 && p < n && k < n; p = par[p], k++) {
     NodeKind pk = nt_kind(nt, p);
-    if (pk == NK_DefNode || pk == NK_ClassNode || pk == NK_ModuleNode || pk == NK_SingletonClassNode) break;
+    if (nt_is_scope_owner_kind(pk)) break;
     if (pk == NK_LambdaNode) { found = p; break; }
     int call = pk == NK_BlockNode ? par[p] : -1;
     if (call < 0 || call >= n || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != p) continue;
@@ -7540,7 +7540,7 @@ static int module_tree(Compiler *c, int m, int *mods, int *n, int cap) {
       if (prep || an == 0) return 0;
       for (int j = 0; j < an; j++) {
         NodeKind ak = nt_kind(nt, aa[j]);
-        int im = ak == NK_ConstantReadNode || ak == NK_ConstantPathNode ? class_recv_static_ci(c, aa[j]) : -1;
+        int im = nt_is_const_ref_kind(ak) ? class_recv_static_ci(c, aa[j]) : -1;
         if (im < 0 || !module_tree(c, im, mods, n, cap)) return 0;
       }
     }
@@ -7835,7 +7835,7 @@ int cplan_own_class_reflection(Compiler *c, int id, int recv, const char *name) 
 int cplan_recv_class(Compiler *c, int id, int recv) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, recv);
-  const char *nm = k == NK_ConstantReadNode || k == NK_ConstantPathNode ? nt_str(nt, recv, "name") : NULL;
+  const char *nm = nt_is_const_ref_kind(k) ? nt_str(nt, recv, "name") : NULL;
   int ci = k == NK_SelfNode ? self_class_static_ci(c, recv) : nm ? class_recv_static_ci(c, recv) : -1;
   if (nt_int(nt, id, "class_recv", 0)) return 1;
   if (nm && is_builtin_module_const_name(nm)) return 0;   /* (a core module has an entry that is no module's) */
@@ -7985,7 +7985,7 @@ static void ct_landing_classes(Compiler *c, int id, CtLanding at, const char *nm
   const NodeTable *nt = c->nt;
   int r = at.kind == CTL_VALUE ? at.node : -1;
   NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
-  int cref = rk == NK_ConstantReadNode || rk == NK_ConstantPathNode, rc = cref ? elab_class_ref_at(c, r, NULL) : -1;
+  int cref = nt_is_const_ref_kind(rk), rc = cref ? elab_class_ref_at(c, r, NULL) : -1;
   /* a constant the record cannot settle to one class (one a run-time
      condition defines, or binds to either of two) names one of the classes
      its writes may bind there, when the record can list them */
@@ -8062,7 +8062,7 @@ void ct_version_instance_classes(Compiler *c, int id, const char *nm, CtClassFn 
 }
 void ct_version_classes(Compiler *c, int id, const char *nm, CtClassFn fn, void *arg) {
   NodeKind kind = nt_kind(c->nt, id);
-  if (kind == NK_SuperNode || kind == NK_ForwardingSuperNode) {
+  if (nt_is_super_kind(kind)) {
     Scope *s0 = comp_scope_of(c, id);
     const Scope *s = s0 ? comp_super_site(c, s0) : NULL;
     if (s && !comp_super_shadow(c, s)) {
@@ -8291,7 +8291,7 @@ int cplan_rt_family(const Compiler *c, int ci) {
 int cplan_class_value_may_be_rt(Compiler *c, int node) {
   if (!c->has_rt_classes) return 0;
   NodeKind nk = node >= 0 ? nt_kind(c->nt, node) : NK_NilNode;
-  if (nk == NK_ConstantReadNode || nk == NK_ConstantPathNode) {
+  if (nt_is_const_ref_kind(nk)) {
     int core = -1;
     if (const_node_class_index(c, node) >= 0 || (elab_class_ref_at(c, node, &core) < 0 && core >= 0)) return 0;
   }
@@ -8399,7 +8399,7 @@ int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon) {
   const char *name = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
   int recv = name ? nt_ref(nt, id, "receiver") : -1;
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
-  int cr = rk == NK_ConstantReadNode || rk == NK_ConstantPathNode;
+  int cr = nt_is_const_ref_kind(rk);
   if (!name || (recv >= 0 && !cr && rk != NK_SelfNode)) return CM_NONE;
   /* (a define_method or attr_* on self where self is an object, which Module's methods are not on:
      an_object_definer_missing) */
@@ -8700,7 +8700,7 @@ CplanUnrouted cplan_unrouted(Compiler *c, int id, char *owner, size_t cap, int *
       subj_cls = c->classes[cval].is_builtin_const ? c->classes[cval].name : class_ruby_name(c, cval);
     }
   }
-  else if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) {
+  else if (nt_is_const_ref_kind(rk)) {
     int core = -1, ci = cplan_const_recv_class(c, id, recv, &core);
     const char *nm = core >= 0 ? core_class_name(core) : NULL;   /* a builtin class or module (also a reopened one) */
     if (!nm && ci < 0) return CU_NONE;
@@ -8768,7 +8768,7 @@ static int cm_capture_class(Compiler *c, int id, const char **name) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
-  int cr = rk == NK_ConstantReadNode || rk == NK_ConstantPathNode;
+  int cr = nt_is_const_ref_kind(rk);
   const char *sym = method_sym_arg(c, id);
   if (!is_method_obj_call(c, id) || is_instance_method_name(nt_str(nt, id, "name")) ||
       (recv >= 0 && !cr && rk != NK_SelfNode) || !sym)
@@ -8803,7 +8803,7 @@ static int cplan_capture_names(Compiler *c, int id, int cls, int sg, const char 
     int recv = nt_ref(c->nt, id, "receiver");
     NodeKind rk = recv >= 0 ? nt_kind(c->nt, recv) : NK_SelfNode;
     comp_descendants(c, cls, &nd);
-    if (nd && !(sg && (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode))) return 0;
+    if (nd && !(sg && (nt_is_const_ref_kind(rk)))) return 0;
   }
   for (int s = an_scopes_named_first(c, name); s >= 0; s = an_scopes_named_next(c, name, s)) {
     int sc = c->scopes[s].class_id;
@@ -9166,7 +9166,7 @@ int cplan_self_builtin(Compiler *c, int id) {
   const char *name = nt_str(nt, id, "name");
   if (!name || recv < 0 || !nt_int(nt, id, "self_call", 0)) return 0;
   NodeKind rk = nt_kind(nt, recv);
-  int ci = rk == NK_ConstantReadNode || rk == NK_ConstantPathNode ? cplan_const_recv_class(c, id, recv, NULL) : -1;
+  int ci = nt_is_const_ref_kind(rk) ? cplan_const_recv_class(c, id, recv, NULL) : -1;
   return ci >= 0 && call_target(c, -1, ci, name, CT_CMETHOD, NULL) >= 0 &&
          call_target(c, id, ci, name, CT_CMETHOD, NULL) < 0 && is_kernel_module_function(name);
 }
@@ -9211,7 +9211,7 @@ const BuiltinOp *cplan_builtin_handle_row(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0) return NULL;
   NodeKind k = nt_kind(nt, id);
-  if (k == NK_SuperNode || k == NK_ForwardingSuperNode) {
+  if (nt_is_super_kind(k)) {
     const Scope *s = comp_scope_of(c, id);
     if (!s || s->class_id < 0 || c->classes[s->class_id].is_value_type) return NULL;
     const Scope *site = comp_super_site(c, s);
@@ -9392,7 +9392,7 @@ static int ct_new_initializers(Compiler *c, int id, int *out) {
   /* (an untabled builtin runs no program initialize only while reopening,
      subclassing, prepend, class_eval and define_method on it are refused:
      revisit when they are lifted) */
-  if ((k == NK_ConstantReadNode || k == NK_ConstantPathNode) && !comp_const(c, const_key_at(c, r)) &&
+  if ((nt_is_const_ref_kind(k)) && !comp_const(c, const_key_at(c, r)) &&
       (const_seg_builtin(c, r) || (k == NK_ConstantReadNode && is_untabled_native_class_name(nt_str(nt, r, "name")))))
     return 0;
   TyKind rt = comp_ntype(c, r);
@@ -9674,7 +9674,7 @@ int cplan_cls_value_arms(Compiler *c, int id, const char *name, int argc, int **
      call: no arm) */
   NodeKind rk = recv >= 0 ? nt_kind(c->nt, recv) : NK_NONE;
   if (recv < 0 || comp_ntype(c, recv) != TY_CLASS || !class_recv_is_dynamic(c, recv)) return 0;
-  if ((rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) && const_node_class_index(c, recv) >= 0) return 0;
+  if ((nt_is_const_ref_kind(rk)) && const_node_class_index(c, recv) >= 0) return 0;
   int n = 0, veto = nt_ref(c->nt, id, "block") >= 0;
   unsigned low = 0;
   if (!(*cls = malloc(sizeof(int) * (size_t)(c->nclasses + 1))) || !(*mi = malloc(sizeof(int) * (size_t)(c->nclasses + 1)))) {
@@ -9942,7 +9942,7 @@ static int ct_mixed_new_entries(Compiler *c, int id, int *out) {
 static int ct_new_entries(Compiler *c, int id, int *out) {
   if (id < 0 || id >= c->node_cap) return -2;
   NodeKind k = nt_kind(c->nt, id);
-  if (k == NK_SuperNode || k == NK_ForwardingSuperNode) return ct_super_new_initializers(c, id, out);
+  if (nt_is_super_kind(k)) return ct_super_new_initializers(c, id, out);
   if (k != NK_CallNode || !is_new_name(nt_str(c->nt, id, "name"))) return -2;
   return cplan_user_fresh(c, id).dispatch != CP_NONE ? ct_mixed_new_entries(c, id, out) : ct_new_initializers(c, id, out);
 }
@@ -9960,7 +9960,7 @@ int cplan_entries(Compiler *c, int id, int *out, int cap) {
 int cplan_entries_bound_names(Compiler *c, int id, const char *names[2]) {
   if (id < 0 || id >= c->node_cap) return 0;
   NodeKind k = nt_kind(c->nt, id);
-  const Scope *s = k == NK_SuperNode || k == NK_ForwardingSuperNode ? comp_scope_of(c, id) : NULL;
+  const Scope *s = nt_is_super_kind(k) ? comp_scope_of(c, id) : NULL;
   /* (a super's name is its method's) */
   const char *nm = k == NK_CallNode ? nt_str(c->nt, id, "name") : s ? comp_scope_def_name(c, s) : NULL;
   return nm ? cplan_name_bound_names(nm, names) : 0;
@@ -10133,7 +10133,7 @@ static int limit_exempt(Compiler *c, int id, int lx) {
   case LX_RECV_CMETHOD: {
     int recv = nt_ref(nt, id, "receiver");
     NodeKind rk = nt_kind(nt, recv);
-    int ci = rk == NK_ConstantReadNode || rk == NK_ConstantPathNode
+    int ci = nt_is_const_ref_kind(rk)
                ? const_node_class_index(c, recv) : -1;
     return ci >= 0 && call_target(c, id, ci, name, CT_CMETHOD, NULL) >= 0;
   }
@@ -10437,7 +10437,7 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
 
   /* The receiver's constant name, for the limits that are keyed on it. */
   NodeKind rty_k = nt_kind(nt, recv);
-  const char *rcn = (rty_k == NK_ConstantReadNode || rty_k == NK_ConstantPathNode)
+  const char *rcn = (nt_is_const_ref_kind(rty_k))
                     ? key_name(c, recv) : NULL;
   const char *why = hit >= 0 ? tbl[hit].why : NULL;
   if (why) *lx = LX_NAME;
@@ -10693,7 +10693,7 @@ static const char *cplan_eval_what(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver");
   if (recv >= 0) {
     NodeKind rk = nt_kind(nt, recv);
-    if (rk != NK_ConstantReadNode && rk != NK_ConstantPathNode) return NULL;
+    if (!nt_is_const_ref_kind(rk)) return NULL;
     const char *rnm = nt_str(nt, recv, "name");
     if (!rnm || !sp_streq(rnm, "Kernel")) return NULL;
   }
@@ -10797,7 +10797,7 @@ static int cplan_bycount_shadow_super(Compiler *c, const Scope *in, const char *
 }
 static int cplan_bycount_gap(Compiler *c, int id) {
   NodeKind k = nt_kind(c->nt, id);
-  const Scope *in = k == NK_SuperNode || k == NK_ForwardingSuperNode ? comp_scope_of(c, id) : NULL;   /* (a super names its method's) */
+  const Scope *in = nt_is_super_kind(k) ? comp_scope_of(c, id) : NULL;   /* (a super names its method's) */
   const char *nm = in ? comp_scope_user_name(in) : nt_str(c->nt, id, "name");
   int gap = 0;
   if ((!c->nver_bycount && !c->nver_refl && !c->nver_refl_priv) || (k != NK_CallNode && !in) || !nm ||
@@ -10950,7 +10950,7 @@ static int ct_init_forwards(Compiler *c, int mi, int ci, int argc, int open, int
   const int *bb = b >= 0 && nt_kind(c->nt, b) == NK_StatementsNode ? nt_arr(c->nt, b, "body", &n) : NULL;
   if (!sc->is_prepend_copy || sc->class_id != ci || !bb || n != 1) return 0;
   NodeKind k = nt_kind(c->nt, bb[0]);
-  return (k == NK_SuperNode || k == NK_ForwardingSuperNode) && ct_super_passes_params(c, sc, bb[0], argc, open, kw_ok);
+  return (nt_is_super_kind(k)) && ct_super_passes_params(c, sc, bb[0], argc, open, kw_ok);
 }
 /* The keywords a builtin's `new` passes on (ct_call_keywords): none, some
    for certain (a literal key), or maybe none (only `**h` or `...`, which may
@@ -11446,7 +11446,7 @@ static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t
 static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, size_t cap) {
   cplan_set(p, -1, -1, UC_NONE, CP_NONE);
   NodeKind k = nt_kind(c->nt, id);
-  if (k == NK_SuperNode || k == NK_ForwardingSuperNode) {
+  if (nt_is_super_kind(k)) {
     int gap = cplan_bycount_gap(c, id);
     if (gap) {
       cplan_refuse_set(p, CRF_LIMIT, CR_FEATURE, cond_def_override_why(gap == BYCOUNT_FRONT), buf, cap);
@@ -12687,7 +12687,7 @@ static int cplan_body_super(Compiler *c, int mi) {
     b = st && n == 1 ? st[0] : -1;
   }
   NodeKind k = b >= 0 ? nt_kind(c->nt, b) : NK_NONE;
-  return k == NK_SuperNode || k == NK_ForwardingSuperNode ? b : -1;
+  return nt_is_super_kind(k) ? b : -1;
 }
 /* Is scope mi's body only the raise desugar_method_missing_super wrote for
    a super that reached BasicObject#method_missing? */
@@ -12724,7 +12724,7 @@ static int cplan_own_value_leaf(const VpLeaf *leaf, void *ud) {
   NodeKind k = leaf->kind == VPK_EXPR ? nt_kind(w->c->nt, leaf->node) : NK_NONE;
   /* (a walk that gave up is taken as dead: the refusal is the safe answer) */
   if (leaf->kind == VPK_GAVE_UP ||
-      ((k == NK_SuperNode || k == NK_ForwardingSuperNode) && cplan_user(w->c, leaf->node).mi < 0)) {
+      ((nt_is_super_kind(k)) && cplan_user(w->c, leaf->node).mi < 0)) {
     w->dead = 1;
     return 0;
   }
@@ -14848,7 +14848,7 @@ static int other_mixins_answer(Compiler *c, int k, int sg, const char *name, int
     /* a module of the program by a builtin's name reopens it (a library's
        `module Enumerable`): the builtin's methods are still there */
     const char *mn = mx[j].mod >= 0 ? c->classes[mx[j].mod].name :
-      (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) ? nt_str(c->nt, r, "name") : NULL;
+      (nt_is_const_ref_kind(rk)) ? nt_str(c->nt, r, "name") : NULL;
     if (mn && builtin_method_answers(mn, name, 0, certain)) return 1;
   }
   return 0;
@@ -15422,7 +15422,7 @@ static int cmethod_capture_recv_disjoint(Compiler *c, int recv, int owner) {
       sp_streq(oc->name, "Class") || sp_streq(oc->name, "Module"))
     return 0;
   NodeKind rk = nt_kind(nt, recv);
-  if (rk != NK_ConstantReadNode && rk != NK_ConstantPathNode) return 0;
+  if (!nt_is_const_ref_kind(rk)) return 0;
   int rc = const_node_class_index(c, recv);
   if (rc < 0 || rc >= c->nclasses) return 0;
   const ClassInfo *rcc = &c->classes[rc];
@@ -16292,7 +16292,7 @@ void ver_entries_build(Compiler *c) {
     if (nt_kind(nt, id) == NK_CallNode && is_new_name(nt_str(nt, id, "name")) && nt_ref(nt, id, "block") < 0 &&
         ct_version_named(c, "initialize")) {
       int rv = nt_ref(nt, id, "receiver");
-      int ck = rv >= 0 && (nt_kind(nt, rv) == NK_ConstantReadNode || nt_kind(nt, rv) == NK_ConstantPathNode) &&
+      int ck = rv >= 0 && (nt_is_const_ref_kind(nt_kind(nt, rv))) &&
                !const_class_value_only(c, rv) ? const_node_class_index(c, rv) : -2;
       for (int k = 0; k < c->nclasses; k++)
         if (ck >= -1 ? k == ck : dynamic_new_may_reach(c, id, k)) ver_need(c, id, "initialize", k, CT_NOFACE, &o);

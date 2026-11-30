@@ -50,7 +50,7 @@ int share_call_stores_block(Compiler *c, int n) {
   if (!nm || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || cplan_has_targets(c, n)) return 0;
   int recv = nt_ref(nt, n, "receiver");
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
-  if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) {
+  if (nt_is_const_ref_kind(rk)) {
     const char *cn = key_name(c, recv);
     return cn && sp_streq(nm, "new") && (sp_streq(cn, "Array") || sp_streq(cn, "Hash"));
   }

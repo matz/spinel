@@ -3666,7 +3666,7 @@ int emit_call_proc_literal_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       is_literal = 1;
     if (!is_literal && _pr_recv >= 0 && _pr_nm && sp_streq(_pr_nm, "new")) {
       NodeKind _rk = nt_kind(nt, _pr_recv);
-      const char *_rnm = (_rk == NK_ConstantReadNode || _rk == NK_ConstantPathNode)
+      const char *_rnm = (nt_is_const_ref_kind(_rk))
                          ? nt_str(nt, _pr_recv, "name") : NULL;
       if (_rnm && sp_streq(_rnm, "Proc")) is_literal = 1;
     }

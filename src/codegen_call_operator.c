@@ -1305,10 +1305,10 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     {
       TyKind h_rt = rt, h_a0 = repr_of(c, argv[0]).as_ty;
       if (h_rt == TY_UNKNOWN && nt_type(nt, recv) &&
-          (nt_kind(nt, recv) == NK_HashNode || nt_kind(nt, recv) == NK_KeywordHashNode) &&
+          (nt_is_hash_kind(nt_kind(nt, recv))) &&
           ({ int _n = 0; nt_arr(nt, recv, "elements", &_n); _n == 0; })) h_rt = TY_STR_POLY_HASH;
       if (h_a0 == TY_UNKNOWN && nt_type(nt, argv[0]) &&
-          (nt_kind(nt, argv[0]) == NK_HashNode || nt_kind(nt, argv[0]) == NK_KeywordHashNode) &&
+          (nt_is_hash_kind(nt_kind(nt, argv[0]))) &&
           ({ int _n = 0; nt_arr(nt, argv[0], "elements", &_n); _n == 0; })) h_a0 = TY_STR_POLY_HASH;
       if (ty_is_hash(h_rt) && argc == 1 && ty_is_hash(h_a0)) {
         int strict = sp_streq(name, "<") || sp_streq(name, ">");
@@ -1362,7 +1362,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     }
     if (emit_isa_runtime_flag_class(c, nt, name, eff_rt, recv, argv, b)) return 1;
     /* (the class the constant names: an alias's is the class it holds) */
-    int kcls = nt_kind(nt, argv[0]) == NK_ConstantReadNode || nt_kind(nt, argv[0]) == NK_ConstantPathNode ? const_node_class_index(c, argv[0]) : -1;
+    int kcls = nt_is_const_ref_kind(nt_kind(nt, argv[0])) ? const_node_class_index(c, argv[0]) : -1;
     const char *kcn = kcls >= 0 && c->classes[kcls].name ? c->classes[kcls].name : nt_str(nt, argv[0], "name");
     int yes = ty_matches_class(c, eff_rt, kcn, sp_streq(name, "instance_of?"));
     /* an Integer or a Float reads its nil flag at run time, as nil?

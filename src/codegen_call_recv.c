@@ -147,7 +147,7 @@ TyKind comp_recv_type(Compiler *c, int recv) {
     nt_arr(c->nt, recv, "elements", &en);
     if (en == 0) return TY_POLY_ARRAY;
   }
-  else if (k == NK_HashNode || k == NK_KeywordHashNode) {
+  else if (nt_is_hash_kind(k)) {
     nt_arr(c->nt, recv, "elements", &en);
     if (en == 0) return TY_STR_POLY_HASH;
   }
@@ -6418,7 +6418,7 @@ void emit_hash_pairs_expr(Compiler *c, int recv, TyKind rt, const char *hn, Buf 
 static int hash_lit_empty(const NodeTable *nt, int n) {
   const char *ty = nt_type(nt, n);
   NodeKind k = nt_kind(nt, n);
-  if (!ty || !(k == NK_HashNode || k == NK_KeywordHashNode)) return 0;
+  if (!ty || !(nt_is_hash_kind(k))) return 0;
   int en = 0; nt_arr(nt, n, "elements", &en);
   return en == 0;
 }
@@ -7566,7 +7566,7 @@ else {
         /* Empty `{}` default infers TY_UNKNOWN but is a hash -- incompatible with int/str etc. */
         if (dr.untyped) {
           NodeKind atn_k = nt_kind(c->nt, argv[1]);
-          if (atn_k == NK_HashNode || atn_k == NK_KeywordHashNode)
+          if (nt_is_hash_kind(atn_k))
             dt = TY_POLY_POLY_HASH;
         }
         int needs_box = (vt != TY_POLY && ty_unify(vt, dt) == TY_POLY);
@@ -7790,7 +7790,7 @@ else {
            after the frozen check. (An empty `{}` has no inferable variant, so
            it can't take the loop.) */
         NodeKind aty0_k = nt_kind(nt, argv[0]);
-        if (aty0_k == NK_HashNode || aty0_k == NK_KeywordHashNode) {
+        if (nt_is_hash_kind(aty0_k)) {
           int en = 0; nt_arr(nt, argv[0], "elements", &en);
           if (en == 0) {
             /* nothing to merge, but a frozen receiver refuses it all the same */
@@ -15811,7 +15811,7 @@ static int face_fill_in_place(Compiler *c, int id) {
   if (!is_fill_name(nt_str(nt, id, "name")) || nt_ref(nt, id, "block") >= 0 || argc < 1 || argc > 3) return 0;
   for (int i = 0; i < argc; i++) {
     NodeKind k = nt_kind(nt, argv[i]);
-    if (k == NK_SplatNode || k == NK_BlockArgumentNode || k == NK_KeywordHashNode) return 0;
+    if (nt_is_nonpos_arg_kind(k)) return 0;
     if (i > 0 && comp_ntype(c, argv[i]) != TY_INT) return 0;
   }
   return 1;
@@ -16765,7 +16765,7 @@ int emit_boxed_class_aref(Compiler *c, int id, Buf *b) {
       g_n_argov + argc + 1 <= MAX_ARG_OVERRIDE) {
     for (int i = 0; i < argc; i++) {
       NodeKind ak = nt_kind(nt, argv[i]);
-      if (ak == NK_KeywordHashNode || ak == NK_SplatNode || ak == NK_BlockArgumentNode) return 0;
+      if (nt_is_nonpos_arg_kind(ak)) return 0;
       if (aref_arg_in_place(nt, argv[i])) continue;
       TyKind at = repr_of(c, argv[i]).as_ty;
       if (at == TY_UNKNOWN || at == TY_VOID || !c_type_name(at)) return 0;
@@ -19401,9 +19401,7 @@ static const char *cbi_identity_refusal(Compiler *c, int id, int recv, TyKind rt
     int isw = holder_kind == NK_InstanceVariableReadNode
               ? (k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode ||
                  k == NK_InstanceVariableOperatorWriteNode || k == NK_InstanceVariableAndWriteNode)
-              : (k == NK_LocalVariableWriteNode || k == NK_LocalVariableOrWriteNode ||
-                 k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableAndWriteNode ||
-                 k == NK_LocalVariableTargetNode);
+              : (nt_is_lvar_write_kind(k));
     if (!isw) continue;
     int v = nt_ref(nt, n, "value");
     if (n == p || (v >= 0 && nt_kind(nt, v) == NK_NilNode)) continue;

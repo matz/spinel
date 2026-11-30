@@ -297,6 +297,38 @@ static inline int nt_is_jump(const NodeTable *nt, int id) {
   NodeKind k = nt_kind(nt, id);
   return k == NK_BreakNode || k == NK_NextNode || k == NK_RedoNode || k == NK_RetryNode || k == NK_ReturnNode;
 }
+static inline int nt_is_const_ref_kind(NodeKind k) {
+  return k == NK_ConstantReadNode || k == NK_ConstantPathNode;
+}
+static inline int nt_is_super_kind(NodeKind k) {
+  return k == NK_SuperNode || k == NK_ForwardingSuperNode;
+}
+static inline int nt_is_block_kind(NodeKind k) {
+  return k == NK_BlockNode || k == NK_LambdaNode;
+}
+static inline int nt_is_cond_kind(NodeKind k) {
+  return k == NK_IfNode || k == NK_UnlessNode;
+}
+static inline int nt_is_class_or_mod_kind(NodeKind k) {
+  return k == NK_ClassNode || k == NK_ModuleNode;
+}
+static inline int nt_is_scope_owner_kind(NodeKind k) {
+  return k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode;
+}
+static inline int nt_is_lvar_write_kind(NodeKind k) {
+  return k == NK_LocalVariableWriteNode || k == NK_LocalVariableTargetNode ||
+         k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableOrWriteNode ||
+         k == NK_LocalVariableAndWriteNode;
+}
+static inline int nt_is_lvar_kind(NodeKind k) {
+  return k == NK_LocalVariableReadNode || nt_is_lvar_write_kind(k);
+}
+static inline int nt_is_hash_kind(NodeKind k) {
+  return k == NK_HashNode || k == NK_KeywordHashNode;
+}
+static inline int nt_is_nonpos_arg_kind(NodeKind k) {
+  return k == NK_SplatNode || k == NK_KeywordHashNode || k == NK_BlockArgumentNode;
+}
 
 /* Node ids of a given kind, in ascending id order (the table's kind index).
    Lets a pass iterate only the nodes it cares about instead of scanning the

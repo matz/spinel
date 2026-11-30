@@ -1105,7 +1105,7 @@ static const char *cf_const_key(const char *name) {
 static int cf_is_class_const(CF *f, int n) {
   if (n < 0) return -1;
   NodeKind k = nt_kind(f->nt, n);
-  if (k != NK_ConstantReadNode && k != NK_ConstantPathNode) return -1;
+  if (!nt_is_const_ref_kind(k)) return -1;
   return const_node_class_index(f->c, n);
 }
 /* the methods named `name`, memoized: the class structure does not move
@@ -1492,7 +1492,7 @@ static int cf_destructured_block_param(CF *f, int v) {
   if (!seen || p < 0 || nt_kind(nt, p) != NK_ParametersNode) return 0;
   p = f->par[p];
   if (p >= 0 && nt_kind(nt, p) == NK_BlockParametersNode) p = f->par[p];
-  return p >= 0 && (nt_kind(nt, p) == NK_BlockNode || nt_kind(nt, p) == NK_LambdaNode);
+  return p >= 0 && (nt_is_block_kind(nt_kind(nt, p)));
 }
 /* name q, a destructuring parameter's, bound from pe, what the parameter
    takes as a whole: an element of it, the value itself (a non-Array is
@@ -1676,7 +1676,7 @@ static int cf_owner_def(CF *f, int v, int lambda_stop, int *lambda) {
     for (int q = f->par ? f->par[v] : -1, d = 0; q >= 0 && d < 100000; q = f->par[q], d++) {
       NodeKind k = nt_kind(f->nt, q);
       if (k == NK_LambdaNode) { if (lambda) *lambda = q; return -1; }
-      if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) break;
+      if (nt_is_scope_owner_kind(k)) break;
     }
   /* the owning scope, which a synthesized def's detached subtree still has */
   int si = cf_scope_of(f, v);
@@ -1687,7 +1687,7 @@ static int cf_owner_def(CF *f, int v, int lambda_stop, int *lambda) {
 static int cf_owner_block(CF *f, int v, int loop_stop) {
   for (int q = f->par ? f->par[v] : -1, d = 0; q >= 0 && d < 100000; q = f->par[q], d++) {
     NodeKind k = nt_kind(f->nt, q);
-    if (k == NK_BlockNode || k == NK_LambdaNode) return q;
+    if (nt_is_block_kind(k)) return q;
     if (loop_stop && (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode)) return -1;
     if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return -1;
   }
@@ -1718,8 +1718,7 @@ static int cf_local_proc_body(CF *f, int x, int *out) {
   int w = -1;
   for (int id = 0; id < nt->count && id < f->nnodes; id++) {
     NodeKind k = nt_kind(nt, id);
-    int lv = k == NK_LocalVariableWriteNode || k == NK_LocalVariableTargetNode || k == NK_LocalVariableOperatorWriteNode ||
-             k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode || k == NK_LocalVariableReadNode;
+    int lv = nt_is_lvar_kind(k);
     if (!lv || !sp_streq(nt_str(nt, id, "name"), ln) || comp_scope_of(f->c, id) != s) continue;
     if (k == NK_LocalVariableReadNode) {
       int ba = f->par ? f->par[id] : -1, call = ba >= 0 ? f->par[ba] : -1;
@@ -2505,7 +2504,7 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
     if (!known && !cf_drops_block_value(nm)) {
       int nr = v >= 0 && v < f->nnodes ? nt_ref(nt, v, "receiver") : -1;
       NodeKind nrk = nr >= 0 ? nt_kind(nt, nr) : NK_NONE;
-      int arr_new = (nrk == NK_ConstantReadNode || nrk == NK_ConstantPathNode) && is_array_new(nt_str(nt, nr, "name"), nm);
+      int arr_new = (nt_is_const_ref_kind(nrk)) && is_array_new(nt_str(nt, nr, "name"), nm);
       if (!arr_new) cf_flow(f, blk, v);
       cf_store(f, v, blk);
     }
@@ -3328,7 +3327,7 @@ static void cf_send_writers(CF *f, int v, int r, const int *argv, int argc) {
         /* (a writer takes one argument: a send's value, unless a splat or a
            keyword hash hands it another) */
         NodeKind vk = argc == 2 ? nt_kind(f->nt, argv[1]) : NK_SplatNode;
-        if (vk != NK_SplatNode && vk != NK_KeywordHashNode && vk != NK_BlockArgumentNode) cf_flow(f, argv[1], ie);
+        if (!nt_is_nonpos_arg_kind(vk)) cf_flow(f, argv[1], ie);
         else cf_all(f, ie);
       }
   }
@@ -3414,7 +3413,7 @@ static void cf_scal_bind(CF *f, int v, const char *nm, int r, const int *argv, i
   if (lo >= f->nscal || strcmp(f->scal[lo].base, nm)) return;
   for (int i = 0; i < argc; i++) {
     NodeKind k = nt_kind(f->nt, argv[i]);
-    if (k == NK_SplatNode || k == NK_BlockArgumentNode || k == NK_KeywordHashNode) return;   /* (no rewrite) */
+    if (nt_is_nonpos_arg_kind(k)) return;   /* (no rewrite) */
   }
   int recv = r >= 0 ? r : cf_lv(f, v, "__self");
   for (int j = lo; j < f->nscal && !strcmp(f->scal[j].base, nm); j++) {
@@ -4015,7 +4014,7 @@ static void cf_call(CF *f, int v) {
     return;
   }
   NodeKind rk = nt_kind(nt, r);
-  if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) {
+  if (nt_is_const_ref_kind(rk)) {
     const char *cn = const_key_at(c, r);
     const char *key = cf_const_key(cn);
     /* a constant the program writes is not the builtin module: what the
@@ -4052,7 +4051,7 @@ static void cf_call(CF *f, int v) {
       int sh = bop_share_named(BOP_CLASS_NEW, key);
       int at = sh == BSH_NEW_DEFAULT ? 0 : sh == BSH_NEW_FILL ? 1 : -1;
       NodeKind ak = at >= 0 && at < argc ? nt_kind(nt, argv[at]) : NK_SplatNode;
-      if (ak != NK_SplatNode && ak != NK_BlockArgumentNode && ak != NK_KeywordHashNode) cf_store(f, v, argv[at]);
+      if (!nt_is_nonpos_arg_kind(ak)) cf_store(f, v, argv[at]);
     }
     cf_builtin_rule(f, v, ce, argv, argc, blk, nm);
     return;
@@ -4186,7 +4185,7 @@ static void cf_rescue(CF *f, int v) {
       /* (a module, or a class with a === of its own, catches whatever it answers true for: builtin exceptions too) */
       if (f->mod[x] || comp_cmethod_in_chain(f->c, x, "===", NULL) >= 0) cf_add_set(f, el, cf_bk_any(f));
     }
-    else if (nt_kind(nt, ex[i]) == NK_ConstantReadNode || nt_kind(nt, ex[i]) == NK_ConstantPathNode) {
+    else if (nt_is_const_ref_kind(nt_kind(nt, ex[i]))) {
       cf_add_set(f, el, f->exc_set);  /* a builtin class: its user subclasses too */
       cf_add_set(f, el, cf_rescue_bk(f, ex[i]));
     }
@@ -4308,7 +4307,7 @@ static int cf_subclass_test(CF *f, int pred, int stmts) {
     if (r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, r, "name"), xn) ||
         nt_int(nt, r, "depth", 0) != nt_int(nt, x, "depth", 0) || ac != 1 || nt_ref(nt, p, "block") >= 0) continue;
     NodeKind ak = nt_kind(nt, av[0]);
-    if (ak != NK_ConstantReadNode && ak != NK_ConstantPathNode) continue;
+    if (!nt_is_const_ref_kind(ak)) continue;
     int kc = const_node_class_index(c, av[0]);
     if (kc < 0 || comp_class_is_module(c, &c->classes[kc])) continue;
     test = kc; strict = sp_streq(cn, "<");
@@ -5114,8 +5113,8 @@ static int cf_blk_call(CF *f, int v, int r, const char *nm, const int *argv, int
 static int cf_in_exec_block(CF *f, int v) {
   for (int q = f->par ? f->par[v] : -1, d = 0; q >= 0 && d < 100000; q = f->par[q], d++) {
     NodeKind k = nt_kind(f->nt, q);
-    if ((k == NK_BlockNode || k == NK_LambdaNode) && q < f->nnodes && f->exec_blk[q]) return 1;
-    if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 0;
+    if ((nt_is_block_kind(k)) && q < f->nnodes && f->exec_blk[q]) return 1;
+    if (nt_is_scope_owner_kind(k)) return 0;
   }
   return 0;
 }

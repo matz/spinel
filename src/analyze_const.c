@@ -404,7 +404,7 @@ void an_const_presence(Compiler *c) {
       if (dn && is_const_missing_name(dn)) w.cmissing = 1;
       if (dn && (is_native_decl_name(dn) || is_method_missing_name(dn))) w.native_own = 1;
     }
-    else if (k == NK_ClassNode || k == NK_ModuleNode) {
+    else if (nt_is_class_or_mod_kind(k)) {
       const char *cn = class_def_key(c, id);
       if (cn && (is_builtin_class_name(cn) || is_builtin_reopen_name(cn))) w.reopened = 1;
       if (is_math_module_name(cn)) w.math_own = 1;
@@ -438,7 +438,7 @@ void an_const_presence(Compiler *c) {
     if (leaf_q) {
       int r = nt_ref(nt, id, "receiver");
       NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
-      if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) {
+      if (nt_is_const_ref_kind(rk)) {
         lv = const_defined_slot(c, const_get_recv_class(c, id, r), rn);
         if (lv) leaf_q = 0;
       }
@@ -494,7 +494,7 @@ void an_const_presence(Compiler *c) {
   for (int k = 0; k < 2; k++) NT_FOREACH_KIND(nt, kinds[k], id) {
     int parent = w.par[id];
     NodeKind pk = nt_kind(nt, parent);
-    if (cw_path_target(&w, id) || ((pk == NK_ClassNode || pk == NK_ModuleNode) && nt_ref(nt, parent, "constant_path") == id)) continue;
+    if (cw_path_target(&w, id) || ((nt_is_class_or_mod_kind(pk)) && nt_ref(nt, parent, "constant_path") == id)) continue;
     int ci = const_class_presence(c, id, 1);
     if (!ci) continue;
     c->classes[ci - 1].presence_read = 1;
@@ -662,7 +662,7 @@ static int const_class_presence(Compiler *c, int id, int program) {
   if (nt_int(c->nt, id, "class_test", 0)) return 0;
   const char *nm = key_name(c, id);
   NodeKind ik = nt_kind(c->nt, id);
-  int ci = !nm ? -1 : ik == NK_ConstantReadNode || ik == NK_ConstantPathNode ? const_node_class_index(c, id) : comp_class_index(c, nm);
+  int ci = !nm ? -1 : nt_is_const_ref_kind(ik) ? const_node_class_index(c, id) : comp_class_index(c, nm);
   int plain = 0;
   if (!an_class_needs_presence(c, ci)) {
     /* (a plain header's class: the constant pass answers each read once and
@@ -697,7 +697,7 @@ static int const_class_presence(Compiler *c, int id, int program) {
 int an_class_presence_write(Compiler *c, int id) {
   NodeKind k = nt_kind(c->nt, id);
   int ci = -1;
-  if (k == NK_ClassNode || k == NK_ModuleNode) ci = elab_header_class(c, id, NULL, NULL);
+  if (nt_is_class_or_mod_kind(k)) ci = elab_header_class(c, id, NULL, NULL);
   else if (k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode) {
     /* (the class this write defines: `K = Class.new`) */
     ci = comp_class_of_def(c, id);

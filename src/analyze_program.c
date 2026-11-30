@@ -416,7 +416,7 @@ static int prog_defines_only_stmts(const Compiler *c, int st) {
     /* (a NilNode is what a desugaring leaves of a statement it took out:
        builtins/ files' modules, desugar_builtins) */
     if (k == NK_DefNode || k == NK_AliasMethodNode || k == NK_NilNode) continue;
-    if ((k == NK_ClassNode || k == NK_ModuleNode) && nt_ref(nt, v[i], "superclass") < 0 &&
+    if ((nt_is_class_or_mod_kind(k)) && nt_ref(nt, v[i], "superclass") < 0 &&
         !an_class_presence_is_read(c, elab_header_class(c, v[i], NULL, NULL)) &&
         prog_defines_only_stmts(c, nt_ref(nt, v[i], "body"))) continue;
     return 0;
@@ -705,7 +705,7 @@ static int prog_registration_dropped(Compiler *c, int id) {
         ch == nt_ref(nt, p, "body") && ck != NK_StatementsNode) return 1;
     if (k == NK_SingletonClassNode) {
       int x = nt_ref(nt, p, "expression"); NodeKind xk = nt_kind(nt, x);
-      if (xk != NK_SelfNode && !((xk == NK_ConstantReadNode || xk == NK_ConstantPathNode) &&
+      if (xk != NK_SelfNode && !((nt_is_const_ref_kind(xk)) &&
           const_node_class_index(c, x) >= 0)) return 1;
     }
     if (k == NK_AliasMethodNode || k == NK_UndefNode ||
@@ -1123,7 +1123,7 @@ static int prog_file_load_src(LoadSrc *s, int r) {
 static int prog_raise_ref(const NodeTable *nt, int a) {
   if (nt_kind(nt, a) == NK_CallNode && is_new_name(nt_str(nt, a, "name"))) a = nt_ref(nt, a, "receiver");
   NodeKind k = a >= 0 ? nt_kind(nt, a) : NK_NilNode;
-  return k == NK_ConstantReadNode || k == NK_ConstantPathNode ? a : -1;
+  return nt_is_const_ref_kind(k) ? a : -1;
 }
 /* ...the class a raise's first argument names by a bare constant, NULL for any other (a constant path with a
    parent included). A constant the source gives a value (`ERR = e`, `K = e.class`) that no
@@ -1143,7 +1143,7 @@ static int prog_rescue_may_catch_load(Compiler *c, int rc) {
   const int *v = nt_arr(nt, rc, "exceptions", &n);
   for (int i = 0; i < n; i++) {
     NodeKind k = nt_kind(nt, v[i]);
-    const char *nm = k == NK_ConstantReadNode || k == NK_ConstantPathNode ? nt_str(nt, v[i], "name") : NULL;
+    const char *nm = nt_is_const_ref_kind(k) ? nt_str(nt, v[i], "name") : NULL;
     if (!nm || is_load_error_catch_name(nm) || elab_source_values_const(c, nm)) return 1;
   }
   return 0;
@@ -1154,7 +1154,7 @@ static int prog_def_scope(const NodeTable *nt, const int *par, int n) {
   int q = n;
   for (;; q = par[q]) {
     NodeKind k = nt_kind(nt, q);
-    if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || par[q] < 0) return q;
+    if (nt_is_scope_owner_kind(k) || par[q] < 0) return q;
   }
 }
 /* Is `name`, read at node n, a parameter of a block or lambda around it, or of its def (blkp_binds_param)? */
@@ -1163,7 +1163,7 @@ static int prog_param_in_scope(Compiler *c, const int *par, int n, const char *n
   for (int q = n; q >= 0; q = par[q]) {
     NodeKind k = nt_kind(nt, q);
     if ((k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode) && blkp_binds_param(c, q, name)) return 1;
-    if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) break;
+    if (nt_is_scope_owner_kind(k)) break;
   }
   return 0;
 }
@@ -1201,7 +1201,7 @@ static int prog_hold_leaf(const VpLeaf *l, void *ud) {
       v = nt_ref(nt, v, "receiver");
       if (v < 0 || !is_new_name(nt_str(nt, l->node, "name"))) return 1;
       k = nt_kind(nt, v);
-      if (k != NK_ConstantReadNode && k != NK_ConstantPathNode) return 1;
+      if (!nt_is_const_ref_kind(k)) return 1;
       /* fall through: the class a `K.new` makes is K's */
     case NK_ConstantReadNode: case NK_ConstantPathNode: {
       const char *nm = nt_str(nt, v, "name");

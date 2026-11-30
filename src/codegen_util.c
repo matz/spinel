@@ -2788,7 +2788,7 @@ static int ivs_writes_toplevel(Compiler *c, int body, const char *ivn, int mi, i
       if (nt_kind(nt, l[i]) == NK_InstanceVariableTargetNode && sp_streq(nt_str(nt, l[i], "name"), ivn)) return 1;
     return 0;
   }
-  if (k == NK_SuperNode || k == NK_ForwardingSuperNode) {
+  if (nt_is_super_kind(k)) {
     if (strict && ivs_may_observe(c, nt_ref(nt, body, "arguments"), mi, 0, 0)) return 0;
     return !c->scopes[mi].is_cmethod && ivs_method_sets(c, cplan_super_target(c, body, &c->scopes[mi], NULL), ivn, depth + 1, strict);
   }
@@ -2889,7 +2889,7 @@ static int ivs_order_walk(Compiler *c, int body, int mi, int leaf, int *ord, int
       if (nt_kind(nt, l[i]) == NK_InstanceVariableTargetNode) ivs_order_add(c, leaf, nt_str(nt, l[i], "name"), ord, n);
     return 1;
   }
-  if (k == NK_SuperNode || k == NK_ForwardingSuperNode)
+  if (nt_is_super_kind(k))
     return !c->scopes[mi].is_cmethod && nt_ref(nt, body, "block") < 0 && !ivs_order_runs_self(c, nt_ref(nt, body, "arguments"), 0) &&
            ivs_order_method(c, cplan_super_target(c, body, &c->scopes[mi], NULL), leaf, ord, n, depth + 1);
   return 0;
@@ -3562,7 +3562,7 @@ int emit_empty_container_for_slot(Compiler *c, int v, TyKind slot, Buf *b) {
     if (array_kind(slot)) { buf_printf(b, "sp_%sArray_new()", array_kind(slot)); return 1; }
     return 0;
   }
-  if (vk == NK_HashNode || vk == NK_KeywordHashNode) {
+  if (nt_is_hash_kind(vk)) {
     nt_arr(nt, v, "elements", &n);
     if (n != 0) return 0;
     const char *hcn = ty_is_hash(slot) ? ty_hash_cname(slot) : NULL;
@@ -5643,9 +5643,7 @@ static void plain_writes_build(Compiler *c) {
   pw_n = 0;
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
-    if (k != NK_LocalVariableWriteNode && k != NK_LocalVariableOperatorWriteNode &&
-        k != NK_LocalVariableOrWriteNode && k != NK_LocalVariableAndWriteNode &&
-        k != NK_LocalVariableTargetNode) continue;
+    if (!nt_is_lvar_write_kind(k)) continue;
     if (pw_n == pw_cap) { pw_cap = pw_cap ? pw_cap * 2 : 1024; pw_list = realloc(pw_list, sizeof *pw_list * (size_t)pw_cap); }
     pw_list[pw_n++].node = id;
   }
@@ -8010,9 +8008,7 @@ static int stmt_wr_walk(Compiler *c, int stmt, int id, const char ***names, int 
   if (id < c->stmt_wr_cap) c->stmt_wr_mark[id] = stmt;
   NodeKind k = nt_kind(nt, id);
   if (k == NK_NumberedParametersNode || k == NK_ItParametersNode) return 1;
-  int lv_bind = k == NK_LocalVariableWriteNode || k == NK_LocalVariableOperatorWriteNode ||
-                k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
-                k == NK_LocalVariableTargetNode;
+  int lv_bind = nt_is_lvar_write_kind(k);
   int param = k == NK_RequiredParameterNode || k == NK_OptionalParameterNode ||
               k == NK_RestParameterNode || k == NK_KeywordRestParameterNode ||
               k == NK_OptionalKeywordParameterNode || k == NK_BlockParameterNode;

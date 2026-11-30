@@ -363,7 +363,7 @@ static int poll_pure_node(Compiler *c, int n, int ret_ok, int stores) {
     int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
     for (int i = 0; i < an; i++) {
       NodeKind ak = nt_kind(nt, av[i]);
-      if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) return 0;
+      if (nt_is_nonpos_arg_kind(ak)) return 0;
       if (!poll_pure_node(c, av[i], ret_ok, stores)) return 0;
     }
     if (recv >= 0 && poll_scalar_ty(comp_ntype_settled(c, recv)) && poll_pure_op(nm))
@@ -1828,7 +1828,7 @@ static int class_is_user_numeric(Compiler *c, int cid) {
     int sup = class_def_super(nt, c->classes[k].def_node);
     if (sup < 0) continue;
     NodeKind sk = nt_kind(nt, sup);
-    const char *sn = (sk == NK_ConstantReadNode || sk == NK_ConstantPathNode) ? key_name(c, sup) : NULL;
+    const char *sn = (nt_is_const_ref_kind(sk)) ? key_name(c, sup) : NULL;
     if (sn && sp_streq(sn, "Numeric")) return 1;
   }
   return 0;
@@ -2288,7 +2288,7 @@ int call_answers_no_value(Compiler *c, int node) {
   if (node < 0) return 0;
   /* a super whose plan reaches such a method (one that only supers on into
      nothing) */
-  if (nt_kind(nt, node) == NK_SuperNode || nt_kind(nt, node) == NK_ForwardingSuperNode) {
+  if (nt_is_super_kind(nt_kind(nt, node))) {
     const CallPlan spl = cplan_user(c, node);
     return spl.via == UC_SUPER && spl.mi >= 0 && !c->scopes[spl.mi].yields && method_is_void(&c->scopes[spl.mi]);
   }
@@ -2309,7 +2309,7 @@ int call_answers_no_value(Compiler *c, int node) {
     if (mi >= 0 && c->scopes[mi].class_id >= 0 && !c->scopes[mi].is_cmethod && self)
       cid = self->class_id;
   }
-  else if (nt_kind(nt, recv) == NK_ConstantReadNode || nt_kind(nt, recv) == NK_ConstantPathNode) {
+  else if (nt_is_const_ref_kind(nt_kind(nt, recv))) {
     int ci = const_node_class_index(c, recv);
     if (ci >= 0) mi = call_target(c, node, ci, nm, CT_CMETHOD, NULL);
   }
@@ -2818,7 +2818,7 @@ static int emit_boxed_cond_arms(Compiler *c, int node, Buf *b) {
   if ((k == NK_OrNode || k == NK_AndNode) && ((t != TY_STRING && t != TY_STRBUF) || strbuf_face_bang_cond(c, node)) &&
       emit_boxed_self_answer_cond(c, node, b))
     return 1;
-  if ((k != NK_IfNode && k != NK_UnlessNode) || (t != TY_STRING && t != TY_STRBUF) ||
+  if ((!nt_is_cond_kind(k)) || (t != TY_STRING && t != TY_STRBUF) ||
       !strbuf_cond_has_handle_leaf(c, node))
     return 0;
   /* an argument that ran ahead as the handle it hands on (emit_arg_temp):
@@ -3130,7 +3130,7 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
     const char *hcn = hrecv >= 0 ? nt_str(c->nt, hrecv, "name") : NULL;
     int han = 0; int haN = nt_ref(c->nt, node, "arguments");
     const int *hav = haN >= 0 ? nt_arr(c->nt, haN, "arguments", &han) : NULL;
-    if ((hk == NK_ConstantReadNode || hk == NK_ConstantPathNode) &&
+    if ((nt_is_const_ref_kind(hk)) &&
         hcn && sp_streq(hcn, "Hash") && han <= 1) {
       /* a `new` the plan refuses (an initialize the builtin construction does not run) is refused here as where
          the call is emitted for its effect */
@@ -3879,9 +3879,7 @@ static void mark_subtree(const NodeTable *nt, int id, char *inb) {
 }
 
 static int lv_is_write_or_target(NodeKind k) {
-  return k == NK_LocalVariableWriteNode || k == NK_LocalVariableOrWriteNode ||
-         k == NK_LocalVariableAndWriteNode || k == NK_LocalVariableOperatorWriteNode ||
-         k == NK_LocalVariableTargetNode;
+  return nt_is_lvar_write_kind(k);
 }
 
 /* Which locals in scope `si` need `volatile`? A `begin` emits a setjmp at its
@@ -3968,7 +3966,7 @@ int proc_local_needs_volatile(Compiler *c, int create, LocalVar *lv) {
   static int for_blk = -1, n = 0, cap = 0, all = 0;
   static char **names = NULL;
   NodeKind k = nt_kind(c->nt, create);
-  int blk = (k == NK_LambdaNode || k == NK_BlockNode) ? create : nt_ref(c->nt, create, "block");
+  int blk = (nt_is_block_kind(k)) ? create : nt_ref(c->nt, create, "block");
   if (!lv || !lv->name) return 0;
   if (blk < 0) return inlined_local_needs_volatile(c, lv);
   if (for_nt != c->nt || for_version != c->nt->version || for_blk != blk) {
@@ -4562,7 +4560,7 @@ static void cm_self_cls_visit(Compiler *c, CmSelfClsWalk *w, int si) {
       if (comp_super_is_class_new(c, nid)) { ans = 1; break; }
       /* and any other super runs the method it reaches on that class, which
          may read it even where this body does not */
-      if ((nt_kind(c->nt, nid) == NK_SuperNode || nt_kind(c->nt, nid) == NK_ForwardingSuperNode) && !cplan_core_hook(c, nid)) { ans = 1; break; }
+      if ((nt_is_super_kind(nt_kind(c->nt, nid))) && !cplan_core_hook(c, nid)) { ans = 1; break; }
       /* a site class's bare `new` or `allocate` (a copy an inherited
          method gets is the site's too) builds the class it is called on,
          which may be one made at run time (emit_ctor_rt_arg) */
@@ -5871,7 +5869,7 @@ static int sjn_call_mi(Compiler *c, int id) {
   if (recv < 0) mi = comp_self_call_mi(c, id, name);
   else {
     NodeKind rk = nt_kind(c->nt, recv);
-    if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) {
+    if (nt_is_const_ref_kind(rk)) {
       int ci = const_node_class_index(c, recv);
       if (ci >= 0) mi = call_target(c, id, ci, name, CT_CMETHOD, NULL);
     } else {
@@ -8770,9 +8768,7 @@ void proc_collect_locals(Compiler *c, int id, NameSet *locals) {
   const char *ty = nt_type(c->nt, id);
   NodeKind ty_k = nt_kind(c->nt, id);
   if (!ty) return;
-  if (ty_k == NK_LocalVariableWriteNode || ty_k == NK_LocalVariableTargetNode ||
-      ty_k == NK_LocalVariableOperatorWriteNode || ty_k == NK_LocalVariableOrWriteNode ||
-      ty_k == NK_LocalVariableAndWriteNode)
+  if (nt_is_lvar_write_kind(ty_k))
     nameset_add(locals, nt_str(c->nt, id, "name"));
   int nr = nt_num_refs(c->nt, id);
   for (int i = 0; i < nr; i++) {
@@ -8796,7 +8792,7 @@ void proc_collect_locals(Compiler *c, int id, NameSet *locals) {
 static void collect_numbered_reads(Compiler *c, int id, NameSet *out) {
   if (id < 0) return;
   NodeKind k = nt_kind(c->nt, id);
-  if (k == NK_BlockNode || k == NK_LambdaNode) return;
+  if (nt_is_block_kind(k)) return;
   if (k == NK_ItLocalVariableReadNode || (k == NK_LocalVariableReadNode && is_numbered_param_name(nt_wname(c->nt, id)))) {
     const char *nm = nt_str(c->nt, id, "name");
     if (nm) nameset_add(out, nm);
@@ -8851,9 +8847,7 @@ static void collect_locals_deep(Compiler *c, int id, NameSet *out) {
   const char *ty = nt_type(c->nt, id);
   NodeKind ty_k = nt_kind(c->nt, id);
   if (!ty) return;
-  if (ty_k == NK_LocalVariableWriteNode || ty_k == NK_LocalVariableTargetNode ||
-      ty_k == NK_LocalVariableOperatorWriteNode || ty_k == NK_LocalVariableOrWriteNode ||
-      ty_k == NK_LocalVariableAndWriteNode)
+  if (nt_is_lvar_write_kind(ty_k))
     nameset_add(out, nt_str(c->nt, id, "name"));
   {
     const char *dl = nt_str(c->nt, id, "dead_locals");
@@ -8923,9 +8917,7 @@ static int name_used_outside(Compiler *c, int id, int skip, const char *name) {
   const char *ty = nt_type(c->nt, id);
   NodeKind ty_k = nt_kind(c->nt, id);
   if (!ty) return 0;
-  if (ty_k == NK_LocalVariableReadNode || ty_k == NK_LocalVariableWriteNode ||
-      ty_k == NK_LocalVariableTargetNode || ty_k == NK_LocalVariableOperatorWriteNode ||
-      ty_k == NK_LocalVariableOrWriteNode || ty_k == NK_LocalVariableAndWriteNode) {
+  if (nt_is_lvar_kind(ty_k)) {
     const char *n = nt_str(c->nt, id, "name");
     if (n && sp_streq(n, name)) return 1;
   }
@@ -9066,9 +9058,7 @@ void proc_collect_used(Compiler *c, int id, NameSet *out) {
   const char *ty = nt_type(c->nt, id);
   NodeKind ty_k = nt_kind(c->nt, id);
   if (!ty) return;
-  if (ty_k == NK_LocalVariableReadNode || ty_k == NK_LocalVariableWriteNode ||
-      ty_k == NK_LocalVariableTargetNode || ty_k == NK_LocalVariableOperatorWriteNode ||
-      ty_k == NK_LocalVariableOrWriteNode || ty_k == NK_LocalVariableAndWriteNode)
+  if (nt_is_lvar_kind(ty_k))
     nameset_add(out, nt_str(c->nt, id, "name"));
   /* yield and block_given? need the forwarded block even without a local read */
   if (ty_k == NK_YieldNode ||
@@ -9197,7 +9187,7 @@ const char *proc_post_name(Compiler *c, int create, int idx) {
 static void proc_collect_used_shallow(Compiler *c, int id, NameSet *out) {
   if (id < 0) return;
   NodeKind k = nt_kind(c->nt, id);
-  if (k == NK_BlockNode || k == NK_LambdaNode) return;
+  if (nt_is_block_kind(k)) return;
   if (k == NK_LocalVariableReadNode) nameset_add(out, nt_str(c->nt, id, "name"));
   int nr = nt_num_refs(c->nt, id);
   for (int i = 0; i < nr; i++) { int ch = nt_ref_at(c->nt, id, i); if (ch >= 0) proc_collect_used_shallow(c, ch, out); }
@@ -9578,12 +9568,11 @@ static int gen_yields_multi(const Compiler *c, int id, const char *yname) {
   const char *ty = nt_type(nt, id);
   NodeKind ty_k = nt_kind(nt, id);
   if (!ty) return 0;
-  if (ty_k == NK_DefNode || ty_k == NK_ClassNode || ty_k == NK_ModuleNode ||
-      ty_k == NK_SingletonClassNode)
+  if (nt_is_scope_owner_kind(ty_k))
     return 0;
   /* a nested block or lambda whose own parameter is named like the yielder
      yields to that parameter, not to this generator */
-  if ((ty_k == NK_BlockNode || ty_k == NK_LambdaNode) &&
+  if ((nt_is_block_kind(ty_k)) &&
       subtree_has_param_named_pub(c, nt_ref(nt, id, "parameters"), yname))
     return 0;
   if (ty_k == NK_CallNode) {
@@ -10472,7 +10461,7 @@ static int proc_body_uses_self(Compiler *c, int id, int class_id) {
   if (!ty) return 0;
   if (ty_k == NK_SelfNode) return 1;
   if (!strncmp(ty, "InstanceVariable", 16)) return 1;
-  if (ty_k == NK_SuperNode || ty_k == NK_ForwardingSuperNode) return 1;
+  if (nt_is_super_kind(ty_k)) return 1;
   if (ty_k == NK_CallNode && nt_ref(c->nt, id, "receiver") < 0) {
     const char *nm = nt_str(c->nt, id, "name");
     if (nm && call_target(c, id, class_id, nm, 0, NULL) >= 0) return 1;
@@ -21159,7 +21148,7 @@ int class_builtin_superclass(Compiler *c, int i) {
   int sc_node = class_def_super(c->nt, c->classes[i].def_node);
   if (sc_node >= 0) {
     NodeKind sc_k = nt_kind(c->nt, sc_node);
-    const char *sc_nm = (sc_k == NK_ConstantReadNode || sc_k == NK_ConstantPathNode) ? key_name(c, sc_node) : NULL;
+    const char *sc_nm = (nt_is_const_ref_kind(sc_k)) ? key_name(c, sc_node) : NULL;
     /* an exception path is read whole: the leaf of Math::DomainError,
        "DomainError", has no id, and the class sat under Object */
     const char *exc_nm = superclass_builtin_exc_name(c, c->nt, sc_node);
@@ -21169,7 +21158,7 @@ int class_builtin_superclass(Compiler *c, int i) {
     for (int d = 0; sc_nm && sc_top && builtin_class_id(sc_nm) == 0 && comp_class_index(c, sc_nm) < 0 && d < 8; d++) {
       int w = const_single_write(c, sc_nm), v = w >= 0 ? nt_ref(c->nt, w, "value") : -1;
       sc_k = v >= 0 ? nt_kind(c->nt, v) : NK_NONE;
-      sc_nm = sc_k == NK_ConstantReadNode || sc_k == NK_ConstantPathNode ? key_name(c, v) : NULL;
+      sc_nm = nt_is_const_ref_kind(sc_k) ? key_name(c, v) : NULL;
       sc_top = sc_k == NK_ConstantReadNode || (sc_k == NK_ConstantPathNode && nt_ref(c->nt, v, "parent") < 0);
       /* (a qualified target names a builtin only as Thread's, as builtin_value_superclass reads one:
          `Other::Hash` is another module's constant) */
@@ -21285,7 +21274,7 @@ static int program_needs_class_machinery(Compiler *c) {
       if (nm && (sp_streq(nm, "instance_eval") || sp_streq(nm, "instance_exec")))
         need = 1;
     }
-    else if (ty_k == NK_ConstantReadNode || ty_k == NK_ConstantPathNode) {
+    else if (nt_is_const_ref_kind(ty_k)) {
       const char *nm = key_name(c, i);
       if (nm && is_builtin_class_name(nm) && !(raised && raised[i])) need = 1;
     }
@@ -21419,7 +21408,7 @@ static int thread_read_idle(Compiler *c, int **par, int i) {
   if (sc && sc->def_node >= 0 && sc->name && !iter_scope_emitted(c, si)) return 1;
   if (!*par) *par = du_parent_map(nt);
   int p = (*par)[i];
-  return p >= 0 && (nt_kind(nt, p) == NK_ClassNode || nt_kind(nt, p) == NK_ModuleNode) &&
+  return p >= 0 && (nt_is_class_or_mod_kind(nt_kind(nt, p))) &&
          nt_ref(nt, p, "constant_path") == i;
 }
 /* Is constant read i the class argument of a receiverless `raise C` or
@@ -21508,7 +21497,7 @@ static void scan_prologue_features(Compiler *c) {
       g_uses_regex = 1;
     else if ((ty_k == NK_SymbolNode || ty_k == NK_InterpolatedSymbolNode) && !(dsl_args && dsl_args[i]))
       g_uses_symbols = 1;
-    else if (ty_k == NK_ConstantReadNode || ty_k == NK_ConstantPathNode) {
+    else if (nt_is_const_ref_kind(ty_k)) {
       const char *nm = key_name(c, i);
       if (!nm) continue;
       /* A class a bundled library defines, named without requiring it. CRuby
@@ -21751,7 +21740,7 @@ static void scan_prologue_features(Compiler *c) {
       if (par && nt_kind(nt, i) == NK_ConstantReadNode && raise_class_arg(c, par, i)) continue;
       /* ...nor is the name a `module M` / `class C` line declares */
       if (par && nt_kind(nt, i) == NK_ConstantReadNode && par[i] >= 0 &&
-          (nt_kind(nt, par[i]) == NK_ModuleNode || nt_kind(nt, par[i]) == NK_ClassNode) &&
+          (nt_is_class_or_mod_kind(nt_kind(nt, par[i]))) &&
           nt_ref(nt, par[i], "constant_path") == i) continue;
       int si = c->nscope[i];
       if (si > 0 && si < c->nscopes && scope_types_unseen(c, si)) continue;
@@ -24241,7 +24230,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
         int sc = class_def_super(nt, c->classes[i].def_node);
         if (sc >= 0) {
           NodeKind sk = nt_kind(c->nt, sc);
-          if (sk == NK_ConstantReadNode || sk == NK_ConstantPathNode) {
+          if (nt_is_const_ref_kind(sk)) {
             par = key_name(c, sc);
             pci = const_node_class_index(c, sc);
           }

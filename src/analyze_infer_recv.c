@@ -518,7 +518,7 @@ int infer_hash_call(Compiler *c, int id, TyKind rt, TyKind *out) {
            -- incompatible with a non-hash hash-val type like TY_INT. */
         if (dt == TY_UNKNOWN) {
           NodeKind atn_k = nt_kind(nt, argv[1]);
-          if (atn_k == NK_HashNode || atn_k == NK_KeywordHashNode)
+          if (nt_is_hash_kind(atn_k))
             dt = TY_POLY_POLY_HASH;
         }
         if (ty_unify(vt, dt) == TY_POLY) { *out = TY_POLY; return 1; }
@@ -794,7 +794,7 @@ static int res_value_dropped(Compiler *c, int n, int top) {
       if (sn > 0 && sv[sn - 1] != cur) return 1;
       continue;
     }
-    if (uk == NK_IfNode || uk == NK_UnlessNode) {
+    if (nt_is_cond_kind(uk)) {
       /* (the predicate's value is a test, read and dropped) */
       if (nt_ref(nt, up, "predicate") == cur) return 1;
       continue;
@@ -826,13 +826,11 @@ static int res_body_ok(Compiler *c, int n, int parent, int top, const char *p0, 
   if (n < 0 || n >= cap) return 1;
   NodeKind k = nt_kind(nt, n);
   if (nt_is_jump(nt, n)) return 0;
-  if ((k == NK_LocalVariableWriteNode || k == NK_LocalVariableOperatorWriteNode ||
-       k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
-       k == NK_LocalVariableTargetNode) && sp_streq(nt_str(nt, n, "name"), p0))
+  if ((nt_is_lvar_write_kind(k)) && sp_streq(nt_str(nt, n, "name"), p0))
     return 0;
   /* a nested block or lambda that names its own p0 hides the accumulator:
      left to the boxed fold */
-  if ((k == NK_BlockNode || k == NK_LambdaNode) && n != parent) {
+  if ((nt_is_block_kind(k)) && n != parent) {
     for (int j = 0; j < 8; j++) {
       const char *bn = block_param_name(c, n, j);
       if (!bn) break;

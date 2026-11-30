@@ -24,12 +24,38 @@ module JSON
   # the nesting limit (past it, ArgumentError "exceed depth limit"), an IO
   # one gets the text written and is the answer; there is no 100-level cap
   # but that limit, and NaN / Infinity are written out (dump's allow_nan).
-  def self.dump(obj, io = nil, limit = nil)
-    if limit.nil? && io.is_a?(Integer)
-      limit = io
-      io = nil
+  def self.dump(obj, io = nil, limit = nil, kwargs = nil)
+    if kwargs.nil?
+      if limit.nil?
+        if io.is_a?(Hash)
+          kwargs = io
+          io = nil
+        end
+      elsif limit.is_a?(Hash)
+        kwargs = limit
+        limit = nil
+      end
     end
-    text = __dump(obj, limit || 0)
+    unless io.nil?
+      if io.respond_to?(:to_io)
+        io = io.to_io
+      elsif limit.nil? && !io.respond_to?(:write)
+        limit = io
+        io = nil
+      end
+    end
+    if kwargs
+      # options given: the State walk, with dump's defaults under them
+      opts = { max_nesting: false, allow_nan: true }
+      opts[:max_nesting] = limit if limit
+      kwargs.each { |k, v| opts[k] = v }
+      begin
+        return State.generate(obj, opts, io)
+      rescue ::JSON::NestingError
+        raise ArgumentError, "exceed depth limit"
+      end
+    end
+    text = __dump(obj, limit ? limit.to_int : 0)
     return text if io.nil?
     io.write(text)
     io
@@ -107,7 +133,9 @@ module JSON
       object_class = nil if object_class == Hash
       array_class = opts[:array_class]
       array_class = nil if array_class == Array
-      additions = opts[:create_additions] ? true : false
+      # json's ParserOptions: anything but false (nil too: JSON.load's
+      # default, which json 2.18 only warns about) turns additions on
+      additions = opts.key?(:create_additions) && opts[:create_additions] != false
       if additions && opts[:symbolize_names]
         raise ArgumentError, "options :symbolize_names and :create_additions cannot be  used in conjunction"
       end
@@ -561,5 +589,85 @@ module JSON
       out << "]"
     end
   end
+
+  # ---- load, dump, Coder ----------------------------------------------
+
+  def self.load_default_options = { allow_nan: true, allow_blank: true, create_additions: nil }
+  def self.unsafe_load_default_options = { max_nesting: false, allow_nan: true, allow_blank: true, create_additions: true }
+
+  def self.load(source, proc = nil, options = nil)
+    if proc && options.nil? && proc.is_a?(Hash)
+      options = proc
+      proc = nil
+    end
+    __load(source, proc, load_default_options, options)
+  end
+
+  def self.unsafe_load(source, proc = nil, options = nil)
+    if proc && options.nil? && proc.is_a?(Hash)
+      options = proc
+      proc = nil
+    end
+    __load(source, proc, unsafe_load_default_options, options)
+  end
+
+  def self.__load(source, proc, defaults, options) # :nodoc:
+    opts = defaults
+    options.each { |k, v| opts[k] = v } if options
+    unless source.is_a?(String)
+      if source.respond_to?(:to_str)
+        source = source.to_str
+      elsif source.respond_to?(:to_io)
+        source = source.to_io.read
+      elsif source.respond_to?(:read)
+        source = source.read
+      end
+    end
+    source = "null" if opts[:allow_blank] && (source.nil? || source.empty?)
+    opts[:on_load] = proc.to_proc if proc
+    parse(source, opts)
+  end
+
+  def self.[](object, opts = nil)
+    if object.is_a?(String)
+      return parse(object, opts)
+    elsif object.respond_to?(:to_str)
+      str = object.to_str
+      return parse(str, opts) if str.is_a?(String)
+    end
+    generate(object, opts)
+  end
+
+  class Coder
+    def initialize(options = nil, &as_json)
+      opts = { strict: true }
+      options.each { |k, v| opts[k] = v } if options
+      opts[:strict] = true
+      opts[:as_json] = as_json if as_json
+      @options = opts
+      @state = State.new(opts)
+    end
+
+    def dump(object, io = nil)
+      @state.generate(object, io)
+    end
+    alias generate dump
+
+    def load(source)
+      Parser.new(source, @options).parse
+    end
+    alias parse load
+
+    def load_file(path)
+      load(File.read(path))
+    end
+  end
 end
 
+module Kernel
+  private
+
+  def JSON(object, opts = nil)
+    JSON[object, opts]
+  end
+end

@@ -326,6 +326,8 @@ static inline int nt_is_lvw_kind(NodeKind k) {
          k == NK_LocalVariableOperatorWriteNode;
 }
 
+static void nki_drop(NodeTable *nt);
+
 void nt_truncate(NodeTable *nt, int count) {
   if (count < nt->elab_mark) nt->elab_touched = 1;
   if (count < 0 || count >= nt->count) return;
@@ -334,6 +336,7 @@ void nt_truncate(NodeTable *nt, int count) {
   if (count < nt->low_mark) nt->low_touched = 1;   /* (the ids from count on are made again) */
   nt->kind_retype_ver++;
   nt->lvw_ver++;
+  nki_drop(nt);
   nt->count = count;
 }
 

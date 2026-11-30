@@ -4,7 +4,7 @@
 # Generates lib/spinel_rt_responds_generated.h: the respond_to? reflection
 # arrays for the five classes whose bop_rows[] coverage is complete enough
 # to generate from (Proc/Range/Symbol/Exception's self-checks below cover
-# the other four classes sp_poly_responds_builtin branches on that aren't
+# the other four classes sp_poly_responds_builtin_ex branches on that aren't
 # generated, for the structural reasons each check's own comment gives).
 #
 #   ruby tools/gen_respond_to_tables.rb > lib/spinel_rt_responds_generated.h
@@ -37,7 +37,7 @@ module GenRespondToTables
 
   # Core classes/modules whose boxed respond_to? arrays are generated directly
   # from CRuby's generated src/core_class_methods.inc (own public methods of
-  # each listed class/module, plus any extras, minus uni[]).
+  # each listed class/module, plus any extras, minus uni[] and CORE_EXCLUDES).
   CORE_FAMILIES = {
     "Enumerable" => [%w[Enumerable], %w[each size]],
     "Symbol"     => [%w[Symbol Comparable], []],
@@ -45,7 +45,15 @@ module GenRespondToTables
     "Time"       => [%w[Time Comparable], []],
   }.freeze
 
-  # Which of the shared arrays sp_poly_responds_builtin already ORs
+  # Methods present in CRuby's core_class_methods.inc that Spinel deliberately
+  # refuses at compile time (see src/call_plan.c and src/builtin_names.c):
+  # keeping them out of respond_to? lets `respond_to?(:ruby2_keywords)` guards
+  # skip the refused call cleanly.
+  CORE_EXCLUDES = {
+    "Proc" => %w[ruby2_keywords],
+  }.freeze
+
+  # Which of the shared arrays sp_poly_responds_builtin_ex already ORs
   # in alongside each class's generated array -- uni[] unconditionally for
   # every class (checked once, before any class dispatch), Enumerable
   # additionally for Array and Hash, numm[] additionally for Integer and
@@ -99,8 +107,9 @@ module GenRespondToTables
     excm = array_literal_names(rt_header_text, "excm")
 
     core_own = core_public_methods(ccm_text)
-    core_by_family = CORE_FAMILIES.transform_values do |(classes, extras)|
-      (classes.flat_map { |c| core_own.fetch(c, []) } + extras - uni).sort.uniq
+    core_by_family = CORE_FAMILIES.to_h do |family, (classes, extras)|
+      excl = CORE_EXCLUDES.fetch(family, [])
+      [family, (classes.flat_map { |c| core_own.fetch(c, []) } + extras - uni - excl).sort.uniq]
     end
 
     enumm = core_by_family.fetch("Enumerable")
@@ -140,7 +149,7 @@ module GenRespondToTables
     return if missing.empty?
 
     raise GenError,
-          "bop_rows now has Proc method(s) procm[]/uni[] in lib/spinel_rt.h " \
+          "bop_rows now has Proc method(s) procm[]/uni[] in lib/sp_poly_cold.c " \
           "don't cover: #{missing.join(", ")}. Add them to procm[] by hand " \
           "(Proc is verified-complete, not generated -- see the spec)."
   end
@@ -162,7 +171,7 @@ module GenRespondToTables
     return if missing.empty?
 
     raise GenError,
-          "bop_rows now has Range method(s) rngm[]/enumm[]/uni[] in lib/spinel_rt.h " \
+          "bop_rows now has Range method(s) rngm[]/enumm[]/uni[] in lib/sp_poly_cold.c " \
           "don't cover: #{missing.join(", ")}. Add them to rngm[] by hand " \
           "(Range is not generated -- see the spec)."
   end
@@ -181,7 +190,7 @@ module GenRespondToTables
     return if missing.empty?
 
     raise GenError,
-          "bop_rows now has Symbol method(s) symm[]/uni[] in lib/spinel_rt.h " \
+          "bop_rows now has Symbol method(s) symm[]/uni[] in lib/sp_poly_cold.c " \
           "don't cover: #{missing.join(", ")}. Add them to symm[] by hand " \
           "(Symbol is not generated -- see the spec)."
   end
@@ -190,7 +199,7 @@ module GenRespondToTables
   # already cover, must either be in excm[] or be one of the subclass-
   # gating if-chain's literal names (exception_gated_names). bop_rows has
   # no owning-subclass field for these (key, receiver, errno, ...), so
-  # sp_poly_responds_builtin gates each by hand with sp_exc_is_a -- not an
+  # sp_poly_responds_builtin_ex gates each by hand with sp_exc_is_a -- not an
   # array literal, hence the separate scan instead of array_literal_names.
   def check_exception_coverage(uni, excm, gated)
     exc_rows = BuiltinRowGen.method_list
@@ -203,33 +212,33 @@ module GenRespondToTables
 
     raise GenError,
           "bop_rows now has Exception method(s) excm[]/the subclass-gating " \
-          "if-chain/uni[] in lib/spinel_rt.h don't cover: #{missing.join(", ")}. " \
+          "if-chain/uni[] in lib/sp_poly_cold.c don't cover: #{missing.join(", ")}. " \
           "Add them to excm[] (if every exception has it) or the if-chain " \
           "(if only one subclass does) by hand -- Exception is not generated; " \
           "see the spec."
   end
 
-  # The strcmp(m, "...") literals inside sp_poly_responds_builtin's
+  # The strcmp(m, "...") literals inside sp_poly_responds_builtin_ex's
   # Exception arm, bounded by its SP_BUILTIN_EXCEPTION check and its
   # trailing `return 0;` -- the per-subclass accessor gate bop_rows cannot
   # express itself, so it is a C if-chain rather than an array literal.
   def exception_gated_names(text)
     start = text.index("v.cls_id == SP_BUILTIN_EXCEPTION") or
-      raise GenError, "no Exception arm found in lib/spinel_rt.h (sp_poly_responds_builtin changed shape?)"
+      raise GenError, "no Exception arm found in lib/sp_poly_cold.c (sp_poly_responds_builtin_ex changed shape?)"
     stop = text.index(/return 0;\s*\}/, start) or
-      raise GenError, "Exception arm in lib/spinel_rt.h has no closing `return 0; }`"
+      raise GenError, "Exception arm in lib/sp_poly_cold.c has no closing `return 0; }`"
     text[start...stop].scan(/strcmp\(m, "([^"]+)"\)/).flatten.uniq
   end
 
   # The string literals inside `static const char *const <array_name>[] =
-  # { ... };` in lib/spinel_rt.h's text, by direct string scanning (the
+  # { ... };` in lib/sp_poly_cold.c's text, by direct string scanning (the
   # same "read the hand-kept array as text" approach builtin_row_gen.rb
   # itself already uses on builtin_ops.c).
   def array_literal_names(text, array_name)
     start = text.index(/static const char \*const #{array_name}\[\] = \{/) or
-      raise GenError, "no #{array_name}[] array found in lib/spinel_rt.h"
+      raise GenError, "no #{array_name}[] array found in lib/sp_poly_cold.c"
     stop = text.index("};", start) or
-      raise GenError, "#{array_name}[] array in lib/spinel_rt.h has no closing };"
+      raise GenError, "#{array_name}[] array in lib/sp_poly_cold.c has no closing };"
     text[start...stop].scan(/"((?:[^"\\]|\\.)*)"/).flatten.map { |s| s.gsub(/\\(.)/, '\1') }
   end
 

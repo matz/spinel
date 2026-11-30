@@ -9,7 +9,7 @@ p [s.respond_to?(:<), s.respond_to?(:<=), s.respond_to?(:>), s.respond_to?(:>=),
    s.respond_to?(:=~), s.respond_to?(:intern), s.respond_to?(:no_such_sym_method)]
 
 pr = items[1]
-p [pr.respond_to?(:call), pr.respond_to?(:binding), pr.respond_to?(:ruby2_keywords),
+p [pr.respond_to?(:call), pr.respond_to?(:binding), pr.respond_to?(:parameters),
    pr.respond_to?(:source_location), pr.respond_to?(:"()"), pr.respond_to?(:no_such_proc_method)]
 
 t = items[2]

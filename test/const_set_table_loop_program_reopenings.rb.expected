@@ -1,0 +1,5 @@
+[:Base, :One, :Two]
+M::Base
+"stamped"
+"stamped"
+["attr_writer :name"]

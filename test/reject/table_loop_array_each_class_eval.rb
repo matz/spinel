@@ -1,0 +1,12 @@
+# A class body's loop over an Array literal that names classes with
+# const_set unrolls only while Array#each is the builtin one. Here the
+# program gives Array an each of its own through Array.class_eval, so CRuby
+# defines Nine, not One. The loop is left as written, which Spinel refuses.
+Array.class_eval do
+  def each; yield "Nine"; self; end
+end
+module M
+  class Base; end
+  %w[One].each { |n| const_set(n, Class.new(Base)) }
+end
+p M.constants.sort

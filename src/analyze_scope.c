@@ -12186,6 +12186,12 @@ static int cvar_note_write(Compiler *c, int cid, int id, int nil_only) {
    Symbol slots, which have no nil representation. */
 int infer_cvar_types(Compiler *c, int nil_only) {
   const NodeTable *nt = c->nt;
+  int has_w = comp_kind_first(c, NK_ClassVariableWriteNode) >= 0 ||
+              comp_kind_first(c, NK_ClassVariableOrWriteNode) >= 0 ||
+              comp_kind_first(c, NK_ClassVariableAndWriteNode) >= 0 ||
+              comp_kind_first(c, NK_ClassVariableOperatorWriteNode) >= 0;
+  int has_t = comp_kind_first(c, NK_ClassVariableTargetNode) >= 0;
+  if (!has_w && !has_t) return 0;
   int changed = 0;
   /* Pass 1: class body-level writes (comp_scope_of returns scope 0, class_id=-1,
      so walk each class's def_node body), registered on the class they are
@@ -12233,11 +12239,19 @@ int infer_cvar_types(Compiler *c, int nil_only) {
      body-level writes in a REOPENED class/module body: those sit in scope 0
      like top-level code, but the scope pass recorded the enclosing body's
      class in node_cbody, and the cvar is that class's (not Toplevel's). */
-  for (int id = 0; id < nt->count; id++) {
-    if (!is_cvar_write_kind(nt_kind(nt, id)) || store_unchanged(c, id)) continue;
-    int wcid = holder_cvar_class_in_body(c, id);
-    if (wcid < 0) continue;
-    if (cvar_note_write(c, wcid, id, nil_only)) changed = 1;
+  if (has_w) {
+    static const NodeKind cwk[4] = {
+      NK_ClassVariableWriteNode, NK_ClassVariableOrWriteNode,
+      NK_ClassVariableAndWriteNode, NK_ClassVariableOperatorWriteNode
+    };
+    for (int ki = 0; ki < 4; ki++) {
+      NT_FOREACH_KIND(nt, cwk[ki], id) {
+        if (store_unchanged(c, id)) continue;
+        int wcid = holder_cvar_class_in_body(c, id);
+        if (wcid < 0) continue;
+        if (cvar_note_write(c, wcid, id, nil_only)) changed = 1;
+      }
+    }
   }
   /* A multiple-assignment target (`@@a, *@@r = ...`), in a method or a class
      body and on either side of a splat, declares its cvar too; the elements'

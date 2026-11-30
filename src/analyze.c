@@ -12128,16 +12128,21 @@ static int desugar_builtin_method_obj(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
+  static const char *const mnames[] = { "method", NULL };
+  int *mcalls, nmcalls = an_calls_named_any(c, mnames, n0, &mcalls);
+  if (nmcalls == 0) { free(mcalls); return 0; }
   /* (the main-chain fact of every receiverless capture, asked before the rewrites below add nodes: an ask after one
      would re-walk the program's points per capture) */
-  int *kst_of = sp_xcalloc((size_t)(n0 > 0 ? n0 : 1), sizeof *kst_of);
-  for (int id = 0; id < n0; id++) {
-    kst_of[id] = -1;
+  int *kst_of = sp_xmalloc((size_t)nmcalls * sizeof *kst_of);
+  for (int q = 0; q < nmcalls; q++) {
+    int id = mcalls[q];
+    kst_of[q] = -1;
     if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) continue;
     const char *ks = is_bound_method_maker(nt_str(nt, id, "name")) ? method_sym_arg(c, id) : NULL;
-    if (ks && ks[0] && ks[0] != '_') kst_of[id] = cplan_main_chain_step(c, id, ks);
+    if (ks && ks[0] && ks[0] != '_') kst_of[q] = cplan_main_chain_step(c, id, ks);
   }
-  for (int id = 0; id < n0; id++) {
+  for (int q = 0; q < nmcalls; q++) {
+    int id = mcalls[q];
     NodeKind ty_k = nt_kind(nt, id);
     if (ty_k != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
@@ -12176,7 +12181,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
       /* a user def wins where main has it at the capture; one that main defines only later (or removed) is not the
          Method's: it binds Kernel's, whose wrapper calls it through Kernel, not through main (CRuby's lookup at the
          capture) */
-      int kst = kcls < 0 ? kst_of[id] : -1;
+      int kst = kcls < 0 ? kst_of[q] : -1;
       if (kst == EMC_PREPEND) kst = -1;   /* (an Object prepend: the table's, as before) */
       if (kst == EMC_MAIN || kst == EMC_STOP || kst > EMC_CORE) continue;   /* (an undef stops the lookup: the plan's NameError) */
       int tbl = call_target(c, -1, -1, ksym, CT_TOP | CT_SHARED, NULL) >= 0;
@@ -12579,6 +12584,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     changed = 1;
   }
   free(kst_of);
+  free(mcalls);
   bam_tab_free();
   bsu_tab_free();
   return changed;
@@ -12778,10 +12784,32 @@ static int literal_splat_spread(const NodeTable *nt, const int *av, int an, int 
    methods keep the runtime splat shape: emit_args_filled handles it and
    carries the correct ArgumentError timing for arity mismatches. Type-aware
    (user-object receivers excluded), hence in the fixpoint. */
+static int cmp_int_asc(const void *a, const void *b) {
+  int x = *(const int *)a, y = *(const int *)b;
+  return (x > y) - (x < y);
+}
 static int expand_literal_splat_args(Compiler *c) {
   const NodeTable *nt = c->nt;
+  if (comp_kind_first(c, NK_SplatNode) < 0) return 0;
   int changed = 0;
-  for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) {
+  int *cands = NULL, nc = 0, cap = 0;
+  const int *par = NULL;
+  NT_FOREACH_KIND(nt, NK_SplatNode, sp) {
+    int in0 = nt_ref(nt, sp, "expression");
+    if (in0 < 0 || nt_kind(nt, in0) != NK_ArrayNode) continue;
+    if (!par) par = comp_parent_map(c);
+    int an = sp < nt->count ? par[sp] : -1;
+    if (an < 0 || nt_kind(nt, an) != NK_ArgumentsNode) continue;
+    int cl = an < nt->count ? par[an] : -1;
+    if (cl < 0 || nt_kind(nt, cl) != NK_CallNode || nt_ref(nt, cl, "arguments") != an) continue;
+    if (nc == cap) { cap = cap ? cap * 2 : 16; cands = sp_xrealloc(cands, sizeof(int) * (size_t)cap); }
+    cands[nc++] = cl;
+  }
+  if (!nc) { free(cands); return 0; }
+  if (nc > 1) qsort(cands, (size_t)nc, sizeof(int), cmp_int_asc);
+  for (int q = 0; q < nc; q++) {
+    int id = cands[q];
+    if (q > 0 && id == cands[q - 1]) continue;
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
@@ -12818,6 +12846,7 @@ static int expand_literal_splat_args(Compiler *c) {
     nt_node_set_arr((NodeTable *)nt, (int)argsn, "arguments", na, m0);
     changed = 1;
   }
+  free(cands);
   return changed;
 }
 
@@ -13262,14 +13291,13 @@ static int desugar_symbol_string_methods(Compiler *c) {
     "match", "match?", "=~", "[]", "slice", "start_with?", "end_with?",
     "between?", "<", "<=", ">", ">=", "<=>", "count", "index", "tr",
     "sub", "gsub", NULL };
-  for (int id = 0; id < n0; id++) {
+  int *calls, ncalls = an_calls_named_any(c, SYMSTR, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     NodeKind k = nt_kind(nt, id);
     if (k != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
-    int hit = 0;
-    for (int j = 0; SYMSTR[j]; j++) if (sp_streq(nm, SYMSTR[j])) { hit = 1; break; }
-    if (!hit) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0 || infer_type(c, recv) != TY_SYMBOL) continue;
     /* an `at` desugar_array_at rewrote: Symbol has #[] but no #at */
@@ -13311,6 +13339,7 @@ static int desugar_symbol_string_methods(Compiler *c) {
     }
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 
@@ -16155,30 +16184,32 @@ static int desugar_yielder_block_arg(Compiler *c) {
      -- are collected once, ascending; each is still tested in full where it
      is used, since a rewrite for one generator (`&y.to_proc` -> `&y`) can
      make a node a candidate's match for the next. */
-  int *tp_ids = NULL, ntp = 0, *ba_ids = NULL, nba = 0, has_gen = 0;
-  for (int id = 0; id < n0 && !has_gen; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
-    const char *nm = nt_str(nt, id, "name");
-    if (nm && sp_streq(nm, "new") && nt_ref(nt, id, "block") >= 0) has_gen = 1;
+  int *tp_ids = NULL, ntp = 0, *ba_ids = NULL, nba = 0;
+  int *gens = NULL, ngens = 0, gcap = 0;
+  for (int en = an_calls_named_first(c, "new"); en >= 0; en = an_calls_named_next(en)) {
+    if (en >= n0 || nt_kind(nt, en) != NK_CallNode) continue;
+    int erecv = nt_ref(nt, en, "receiver");
+    if (erecv < 0 || !nt_is_const_ref_kind(nt_kind(nt, erecv))) continue;
+    const char *ecn = key_name(c, erecv);
+    if (!ecn || !sp_streq(ecn, "Enumerator")) continue;
+    int eblk = nt_ref(nt, en, "block");
+    if (eblk < 0 || nt_kind(nt, eblk) != NK_BlockNode) continue;
+    if (ngens == gcap) { gcap = gcap ? gcap * 2 : 8; gens = sp_xrealloc(gens, sizeof(int) * (size_t)gcap); }
+    gens[ngens++] = en;
   }
-  if (!has_gen) return 0;
+  if (!ngens) { free(gens); return 0; }
+  if (ngens > 1) qsort(gens, (size_t)ngens, sizeof(int), cmp_int_asc);
   tp_ids = malloc(sizeof(int) * (size_t)(n0 > 0 ? n0 : 1));
   ba_ids = malloc(sizeof(int) * (size_t)(n0 > 0 ? n0 : 1));
-  for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= n0) continue;
     const char *nm = nt_str(nt, id, "name");
     if (nm && sp_streq(nm, "to_proc")) tp_ids[ntp++] = id;
     int blk = nt_ref(nt, id, "block");
     if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) ba_ids[nba++] = id;
   }
-  for (int en = 0; en < n0; en++) {
-    if (nt_kind(nt, en) != NK_CallNode) continue;
-    const char *enm = nt_str(nt, en, "name");
-    int erecv = nt_ref(nt, en, "receiver");
-    if (!enm || !sp_streq(enm, "new") || erecv < 0) continue;
-    if (!nt_is_const_ref_kind(nt_kind(nt, erecv))) continue;
-    const char *ecn = key_name(c, erecv);
-    if (!ecn || !sp_streq(ecn, "Enumerator")) continue;
+  for (int gi = 0; gi < ngens; gi++) {
+    int en = gens[gi];
     int eblk = nt_ref(nt, en, "block");
     if (eblk < 0 || nt_kind(nt, eblk) != NK_BlockNode) continue;
     const char *yname = block_param_name(c, eblk, 0);
@@ -16270,7 +16301,7 @@ static int desugar_yielder_block_arg(Compiler *c) {
       changed = 1;
     }
   }
-  free(tp_ids); free(ba_ids);
+  free(gens); free(tp_ids); free(ba_ids);
   return changed;
 }
 
@@ -35351,9 +35382,11 @@ static int promote_forwarded_rest_args(Compiler *c) {
     for (int a = 0; a < c->classes[k].naliases; a++)
       if (c->classes[k].alias_new[a] && !anh_has(&rest_names, c->classes[k].alias_new[a]))
         anh_add(&rest_names, c->classes[k].alias_new[a]);
-  NT_FOREACH_KIND(nt, NK_CallNode, u) {
+  for (int ri = 0; ri < rest_names.n; ri++)
+  for (int u = an_calls_named_first(c, rest_names.key[ri]); u >= 0; u = an_calls_named_next(u)) {
+    if (nt_kind(nt, u) != NK_CallNode) continue;
     const char *un = nt_str(nt, u, "name");
-    if (!un || !anh_has(&rest_names, un)) continue;
+    if (!un || !sp_streq(un, rest_names.key[ri])) continue;
     int a = nt_ref(nt, u, "arguments");
     if (a < 0) continue;
     int t = fwd_call_target(c, u);

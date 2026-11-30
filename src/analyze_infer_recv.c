@@ -1442,11 +1442,11 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
    pinned to the instance's Array, as the emitter views it (#7449). The face
    pins one node, so it is the first such argument. */
 static int infer_arysub_arg_call(Compiler *c, int id, TyKind rt, TyKind *out) {
+  if (!comp_arysub_args_viewed(c, id, rt)) return 0;
   int an; const int *av = nt_call_args(c->nt, id, &an);
   for (int i = 0; i < an; i++) {
     TyKind at = infer_type(c, av[i]);
     if (comp_ty_ary_root(c, at) < 0) continue;
-    if (!comp_arysub_args_viewed(c, id, rt)) return 0;
     TyKind k = comp_ary_kind(c, ty_object_class(at));
     if (k == TY_STRBUF) k = TY_STRING;   /* a String subclass's, read as a copy */
     if (k == TY_UNKNOWN) { *out = TY_UNKNOWN; return 1; }

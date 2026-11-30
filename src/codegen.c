@@ -21769,12 +21769,12 @@ static void scan_prologue_features(Compiler *c) {
 #define SP_TT(t) do { TyKind _t = (t);       if (value_needs_poly_hooks(_t)) polyish = 1;       else if (_t == TY_SYMBOL) g_emit_sym_rt = 1;       else if (_t == TY_CLASS) has_class = 1; } while (0)
     /* a def's Symbol where nothing uses it is no value of the program's
        (an_phase_pre_fixpoint leaves its name out of the table too) */
-    int *par = an_parent_map(nt);
+    const int *par = comp_parent_map(c);
     unsigned char *dsl = scan_dsl_arg_nodes(c);
     int nffi = 0;
     const char **ffi_names = ffi_binding_names(c, &nffi);
     for (int i = 0; i < nt->count && i < c->node_cap; i++) {
-      if (par && nt_kind(nt, i) == NK_DefNode && !an_def_value_used(nt, par, i)) continue;
+      if (nt_kind(nt, i) == NK_DefNode && !an_def_value_used(nt, par, i)) continue;
       if (dsl && dsl[i]) continue;
       /* `M.f(...)` where f is one of M's ffi_func bindings: a direct C call,
          and M there is no Class value anything renders */
@@ -21803,7 +21803,6 @@ static void scan_prologue_features(Compiler *c) {
     }
     free(dsl);
     free(ffi_names);
-    free(par);
     for (int sc = 0; sc < c->nscopes; sc++) {
       if (sc > 0 && scope_types_unseen(c, sc)) continue;
       /* a method's answer is a value where some position of its body

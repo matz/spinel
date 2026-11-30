@@ -4709,30 +4709,8 @@ static int bop_share_find(TyKind fam, const char *name) {
   return s ? s : iter_share(fam, name);
 }
 
-int bop_share_boxed(TyKind fam, const char *name) {
-  if (!name) return 0;
-  for (int i = bop_share_chain(fam, name); i >= 0 && i < BOP_NSHARE; i = bop_share_next[i])
-    if (!bop_share_rows[i].generated && bop_share_rows[i].fam == fam && sp_streq(bop_share_rows[i].name, name))
-      return bop_share_rows[i].share;
-  return iter_share(fam, name);
-}
-
 int bop_share_named(TyKind fam, const char *name) {
   return name ? bop_share_find(fam, name) : 0;
-}
-/* Is a receiverless builtin row of `name` the compiler's own (BOPF_INTERNAL),
-   at any arity? */
-static int bop_kernel_internal(const char *name) {
-  for (int i = bop_key_first(BOP_KERNEL, name); i < BOP_NROWS; i++) {
-    const BuiltinOp *r = &bop_rows[bop_index[i]];
-    if (bop_cmp_key(BOP_KERNEL, name, r) != 0) break;
-    if (r->flags & BOPF_INTERNAL) return 1;
-  }
-  return 0;
-}
-int bop_share_kernel(const char *name, int builtin_only) {
-  if (!name || (!builtin_only && bop_kernel_internal(name))) return 0;
-  return bop_share_find(BOP_KERNEL, name);
 }
 int bop_share_kinds(const char *name, int *out, int max) {
   static const TyKind fams[] = { BOP_ANY_RECV, TY_STRING, BOP_ANY_ARRAY, BOP_ANY_HASH };

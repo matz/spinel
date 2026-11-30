@@ -395,7 +395,6 @@ int disp_nomethod_out_of_line(Compiler *c, int call);   /* (codegen.c's value sc
 const char *exc_gated_acc_fn(const char *name);
 int hoist_exc_recv(Compiler *c, int recv);
 int ctor_init_takes_block(Compiler *c, int initm);
-void emit_exc_reopen_construct(Compiler *c, int ci, int initm, int args, int msg_node, Buf *b);
 int exc_builtin_reopen_initialize(Compiler *c, int id, const char *cn, int argc, const int *argv);
 void emit_exc_reopen_construct_as(Compiler *c, const char *cname, int initm, int args, int msg_node, int call_id, Buf *b);
 void emit_raise_class_value(Compiler *c, int id, int kn, int mn, Buf *b);
@@ -449,7 +448,6 @@ int refl_builtin_vis(Compiler *c, int ci, const char *m, int inherit, int own, c
    (refl_builtin_vis): Object unless the root names another, Struct or Data for theirs; NULL for a builtin or a module at
    the root, "" for a superclass the rows cannot read (codegen_call_class.c) */
 const char *refl_builtin_root(Compiler *c, int ci);
-void core_own_methods_each(const char *cls, size_t cl, void (*f)(void *, const char *, int), void *ud);
 int emit_value_methods_reflection(Compiler *c, int id, Buf *b);   /* codegen_call.c */
 void emit_value_methods_helpers(Compiler *c, const char *const *texts, int ntexts, Buf *protos,
                                 Buf *defs);   /* codegen_call.c */

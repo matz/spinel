@@ -20,8 +20,6 @@ static const char *cbi_identity_refusal(Compiler *c, int id, int recv, TyKind rt
    consumer takes the oint) and otherwise reads it as the plain scalar through
    sp_oint_arg (TypeError for nil) -- the same wrap the dispatcher applies to an
    oint producer, applied here because this emitter decides the form. */
-static void oint_open(Compiler *c, int id, TyKind t, Buf *b) { if (!node_is_oint(c, id)) buf_printf(b, "%s(", oint_arg(t)); }
-static void oint_close(Compiler *c, int id, Buf *b) { if (!node_is_oint(c, id)) buf_puts(b, ")"); }
 /* A plain answer where the call's consumer wants its oint form (the
    analysis marks the call nullable): wrapped as never nil. */
 static void oint_lift_open(Compiler *c, int id, TyKind t, Buf *b) { if (node_is_oint(c, id)) buf_printf(b, "%s(", oint_of(t)); }
@@ -4876,23 +4874,6 @@ static int sub_bang_reenters(Compiler *c, int id, int recv, int argc, const int 
   for (int k = 0; k < sn; k++) if (sub_bang_operand_runs(c, sb[k], 0)) return 1;
   return 0;
 }
-/* A mutator whose receiver is not a variable (`s.concat("x").append_as_bytes("y")`)
-   takes it once, into a rooted temp that the arm's other reads of the receiver
-   are bound to (view_bind), as the concat arm does: the receiver is a call with
-   effects of its own, and reading it again for the mutability check, the
-   mutation and the write-back ran it two or three times. A variable receiver
-   returns -1 and is read again, harmlessly, and so does a receiver the
-   operand-order rewrite has already taken into a temp (arg_ran_first): it
-   runs once there, and binding it again would only alias that temp. The
-   caller view_unbinds the result when it is not -1, once its last read of the
-   receiver is emitted. */
-static int emit_str_mut_recv_once(Compiler *c, int recv, int lvw, Buf *b) {
-  if (lvw || arg_ran_first(recv, 0)) return -1;
-  int t = ++g_tmp;
-  buf_printf(b, "const char *_t%d = ", t);
-  emit_recv_rooted(c, recv, t, "SP_GC_ROOT_STR", b);
-  return view_bind_temp(recv, t);
-}
 
 /* String#bytesplice on the String handle h, whose bytes rs reads (an
    expression read more than once): (start, len, str), (start, len, str,
@@ -5634,27 +5615,6 @@ static void emit_poly_split_args(Compiler *c, int argc, const int *argv, int tv,
 }
 
 /* emit_array_call past its prefix arms, under the empty-receiver views */
-/* An argument that runs no code of the program: a literal or a plain read.
-   The object-array fallback copies the receiver before the call runs its
-   arguments, so an argument that could change the receiver (`a.last((a.clear;
-   1))`) keeps the refusal. Stated alike in analyze_infer.c and
-   codegen_call_recv.c (oa_args_plain). */
-static int oa_args_plain(const NodeTable *nt, int id) {
-  int a = nt_ref(nt, id, "arguments"), n = 0;
-  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &n) : NULL;
-  for (int i = 0; i < n; i++) {
-    switch (nt_kind(nt, av[i])) {
-      case NK_IntegerNode: case NK_FloatNode: case NK_SymbolNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
-      case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode: case NK_ConstantReadNode:
-        break;
-      case NK_StringNode:
-        break;
-      default: return 0;
-    }
-  }
-  return 1;
-}
-
 static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
@@ -7161,8 +7121,7 @@ static int emit_hash_compare_by_identity(Compiler *c, int id, int recv, TyKind r
   /* `x = Hash.new(...).compare_by_identity`: the fresh hash is the one
      x holds, so it takes x's variant -- the key writes type x, not the
      `Hash.new` in front of the call */
-  int cp = -1;
-  { int *par = an_parent_map(nt); if (par) { cp = par[id]; free(par); } }
+  int cp = id >= 0 && id < nt->count ? comp_parent_map(c)[id] : -1;
   TyKind ht = cp >= 0 ? comp_ntype(c, cp) : TY_UNKNOWN;
   int fresh = nt_kind(nt, recv) == NK_CallNode && sp_streq(nt_str(nt, recv, "name"), "new") &&
               nt_kind(nt, nt_ref(nt, recv, "receiver")) == NK_ConstantReadNode &&
@@ -19400,8 +19359,7 @@ static const char *cbi_use_ok(Compiler *c, int use, const int *par) {
 static const char *cbi_identity_refusal(Compiler *c, int id, int recv, TyKind rt) {
   const NodeTable *nt = c->nt;
   if (rt != TY_POLY_POLY_HASH && rt != TY_SYM_POLY_HASH) return "its keys are Strings, Integers or Floats";
-  int *par = an_parent_map(nt);
-  if (!par) return "out of memory";
+  const int *par = comp_parent_map(c);
   /* the holder: `x = <hash>.compare_by_identity`, `@x = ...`, `@x ||= ...`,
      or `x.compare_by_identity` on the holder itself */
   int holder_kind = -1; const char *hname = NULL; int hcls = -1; Scope *hsc = NULL;
@@ -19454,7 +19412,6 @@ static const char *cbi_identity_refusal(Compiler *c, int id, int recv, TyKind rt
     if (v >= 0 && nt_kind(nt, v) == NK_HashNode) continue;   /* (its keys of any kind) */
     why = "the variable holding it is also given another value";
   }
-  free(par);
   return why;
 }
 

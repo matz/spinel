@@ -1697,15 +1697,6 @@ typedef struct {
   unsigned ret_version;
   int ret_built;
 
-  /* (CallNode, ivar-read argument)-by-ivar-name index; see comp_ivarg_first */
-  int *ivarg_head;      /* [ivarg_nbuckets] first entry in each name bucket */
-  int *ivarg_next;      /* [ivarg_count] next entry sharing the bucket */
-  int *ivarg_call;      /* [ivarg_count] an entry's CallNode */
-  int *ivarg_arg;       /* [ivarg_count] its InstanceVariableReadNode argument */
-  int ivarg_nbuckets, ivarg_count;
-  unsigned long ivarg_stamp;   /* the table's edits + version it was built at */
-  int ivarg_built;
-
   /* variable-site chains by (kind, variable); see comp_vsite_first */
   int *vs_head;         /* [vs_nbuckets] first entry of each (kind, variable) bucket */
   int *vs_site;         /* [vs_count] an entry's site node */
@@ -1883,12 +1874,6 @@ typedef struct {
   /* every String slot is the shared handle (#6765, --share-strings is
      still accepted); the share classes (share.h) are rebuilt as the
      analysis goes for the questions still asked of them. */
-  /* the program's parent map, for the emitter's questions about where a node
-     sits (codegen_util.c's codegen_parents); rebuilt when the node table
-     changed, freed with the Compiler */
-  int *cg_parent;
-  int cg_parent_n;
-  unsigned cg_parent_ver;
   /* the constant_path of every class and module header, sorted (const_node_names_header), and the table it was read from */
   int *hdr_cp, hdr_cp_n, hdr_cp_count;
   unsigned hdr_cp_ver;
@@ -2271,13 +2256,10 @@ int comp_lvw_next_valued(Compiler *c, int w, int scope_idx, const char *name);
    it, a self call whose method may, or anything else that runs code
    (codegen_util.c) */
 int subtree_may_write_ivar(Compiler *c, int id, const char *iv, int cls, int depth);
-/* ...its answer at `id` itself: 1 yes, 0 no for the whole subtree, -1 ask
-   the node's operands (a self call's method body is asked here, one level
-   deeper). */
-int node_may_write_ivar(Compiler *c, int id, const char *iv, int cls, int depth);
-/* Both questions' one rule, for every instance variable at once: each name
+/* Every instance variable a node or subtree may write: each name
    the node (subtree) may write is handed to `add`, which answers nonzero to
-   stop; 1 when it may write any or `add` stopped it, else as above. */
+   stop; 1 when it may write any or `add` stopped it, else 0 (or -1 for
+   node_ivar_writes when the caller should inspect operands). */
 typedef int (*IvarWriteFn)(void *ctx, const char *iv);
 int node_ivar_writes(Compiler *c, int id, int cls, int depth, IvarWriteFn add, void *ctx);
 int subtree_ivar_writes(Compiler *c, int id, int cls, int depth, IvarWriteFn add, void *ctx);
@@ -2297,11 +2279,6 @@ int comp_bcall_next(const Compiler *c, int u);
    version) */
 int comp_ret_first(Compiler *c, int scope_idx);
 int comp_ret_next(const Compiler *c, int u);
-int comp_ivarg_first(Compiler *c, const char *name);
-void comp_ivarg_invalidate(Compiler *c);
-int comp_ivarg_next(const Compiler *c, int e);
-int comp_ivarg_call(const Compiler *c, int e);
-int comp_ivarg_arg(const Compiler *c, int e);
 /* The class whose ivar table holds the ivar a read or write node names, by
    holder_ivar_side (an instance_eval block's receiver, a class method's or
    a class or module body's class, main's Toplevel), or -1. Its entry is
@@ -2985,6 +2962,7 @@ TyKind     builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm
 int        comp_chain_core_answers(Compiler *c, int cid, const char *name);   /* a builtin module the class or a superclass includes has the name ahead of Object */
 int        comp_enum_behind(Compiler *c, int cid);    /* Enumerable's methods behind the class: Enumerable, or an Array, Struct or native ancestor */
 int        core_method_vis(const char *cls, const char *m, int inherit, const char **owner);   /* codegen_call_class.c */
+void       core_own_methods_each(const char *cls, size_t cl, void (*f)(void *, const char *, int), void *ud);   /* codegen_call_class.c */
 const char *core_class_ancestors(const char *cls);   /* codegen_call_class.c */
 const char *core_ancestor_step(const char *p, size_t *len);   /* codegen_call_class.c */
 int        core_ancestry_contains(const char *ancestors, const char *name);   /* codegen_call_class.c */

@@ -1259,7 +1259,7 @@ static int emit_call_raise_arms_in(Compiler *c, int id, Buf *b, const NodeTable 
            shared String's handle (exc_msg_handle) */
         /* `raise "msg"` is `raise RuntimeError, "msg"`: a RuntimeError
            reopening's own initialize runs on it, as that form's does
-           (emit_exc_reopen_construct). Raised by name, it skipped the
+           (emit_exc_reopen_construct_as). Raised by name, it skipped the
            initialize, so its ivars and side effects were missing. */
         int rim = exc_builtin_reopen_initialize(c, id, "RuntimeError", 1, &av[0]);
         if (rim >= 0) {

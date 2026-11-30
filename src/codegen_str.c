@@ -118,16 +118,6 @@ void str_read_handle(Buf *b, const char *h) {
 void str_read_handle_tmp(Buf *b, int tmp) {
   buf_printf(b, "%s(_t%d)", str_read_face(), tmp);
 }
-/* ...and around the handle's text the caller emits between the open and the
-   close, as the box of a handle and a new handle are written around theirs
-   (a return tail reads the handle that an emitter renders in place). */
-void str_read_handle_open(Buf *b) {
-  buf_printf(b, "%s(", str_read_face());
-}
-void str_read_handle_close(Buf *b) {
-  buf_puts(b, ")");
-}
-
 /* A new handle around bytes no handle holds: the one place the text of its
    making is written, around the bytes the caller emits between the open
    and the close. It is the shared handle of a String that nothing else

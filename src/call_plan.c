@@ -9771,19 +9771,6 @@ int cplan_cls_arm_takes(Compiler *c, int id, int mi, int argc, int splat) {
   return cplan_target_binds(c, id, mi);
 }
 
-/* See call_plan.h. ct_resolve answers CPT_UNKNOWN only for a member past
-   CPT_MAX or for a receiver of type unknown that no plan resolves. */
-int cplan_targets_unknown_why(Compiler *c, int id, int cap) {
-  int tmp[CPT_MAX];
-  if (cplan_targets(c, id, tmp, cap > CPT_MAX ? CPT_MAX : cap) != CPT_UNKNOWN) return CPT_WHY_NONE;
-  if (g_ct_n[id] >= 0) return CPT_WHY_CAP;   /* resolved, past the caller's cap */
-  const CallPlan p = cplan_user_fresh(c, id);
-  int recv = nt_ref(c->nt, id, "receiver");
-  if ((p.mi < 0 || p.dispatch == CP_REFUSE) && recv >= 0 && comp_ntype(c, recv) == TY_UNKNOWN)
-    return CPT_WHY_RECV_UNTYPED;
-  return CPT_WHY_CAP;
-}
-
 int cplan_targets(Compiler *c, int id, int *out, int cap) {
   if (id < 0 || id >= c->node_cap) return 0;
   if (g_ct_c != c || g_ct_cap < c->node_cap) {
@@ -10286,7 +10273,7 @@ static int ver_list_held(Compiler *c, int id) {
   if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) {
     int k = cplan_const_recv_class(c, id, r, NULL);
     /* a read a pass rewrote from a local has no place in the record: its
-       name, as the list builtin resolves it (an_singleton_methods_foldable) */
+       name, as the list builtin resolves it */
     if (k < -1 && rk == NK_ConstantReadNode) k = comp_class_index(c, nt_str(nt, r, "name"));
     return k < 0 || ver_list_chain(c, k, sg);
   }
@@ -13404,11 +13391,6 @@ static int root_def_absent_at(Compiler *c, int call, int root, const char *name)
   MethodLookup ml = { .def_class = -1 };
   call_target(c, call, root, name, CT_REACH, &ml);
   return ml.kind == ML_NONE && ml.why == MLW_RECORD;
-}
-/* See call_plan.h. */
-int cplan_root_def_absent(Compiler *c, int call, int root, const char *name) {
-  if (call < 0 || root < 0 || !name || call_target(c, -1, root, name, CT_OWN, NULL) < 0) return 0;
-  return root_def_absent_at(c, call, root, name);
 }
 /* See call_plan.h. */
 int cplan_omit_absent(Compiler *c, int call, const CplanOmitCand *k) {

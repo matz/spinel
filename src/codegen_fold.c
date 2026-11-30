@@ -48,8 +48,8 @@ static int oint_kept(Compiler *c, int id, TyKind t) {
   if (id == g_face_oint_id) { if (t != TY_UNKNOWN) g_face_oint_got = t; return 1; }
   return node_is_oint(c, id);
 }
-static void oint_open(Compiler *c, int id, TyKind t, Buf *b) { if (!oint_kept(c, id, t)) buf_printf(b, "%s(", oint_arg(t)); }
-static void oint_close(Compiler *c, int id, Buf *b) { if (!oint_kept(c, id, TY_UNKNOWN)) buf_puts(b, ")"); }
+static void oint_kept_open(Compiler *c, int id, TyKind t, Buf *b) { if (!oint_kept(c, id, t)) buf_printf(b, "%s(", oint_arg(t)); }
+static void oint_kept_close(Compiler *c, int id, Buf *b) { if (!oint_kept(c, id, TY_UNKNOWN)) buf_puts(b, ")"); }
 static void emit_seedless_fold_answer(Compiler *c, int id, TyKind et, int tn, int tacc, Buf *b);
 /* A caller of emit_block_value_into that declared `dest` as the oint of an
    Integer / Float value (a `next nil`, a nullable tail) sets this for the
@@ -1378,7 +1378,7 @@ int emit_bsearch_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "if (!_t%d) _t%d = _t%d;\n", ffound, fres, fsat);
-    oint_open(c, id, TY_FLOAT, b); buf_printf(b, "_t%d", fres); oint_close(c, id, b);
+    oint_kept_open(c, id, TY_FLOAT, b); buf_printf(b, "_t%d", fres); oint_kept_close(c, id, b);
     return 1;
   }
   if (recv < 0 || comp_ntype(c, recv) != TY_RANGE) return 0;
@@ -1481,7 +1481,7 @@ int emit_bsearch_expr(Compiler *c, int id, Buf *b) {
   }
   free(cb.p);
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
-  oint_open(c, id, TY_INT, b); buf_printf(b, "_t%d", tres); oint_close(c, id, b);
+  oint_kept_open(c, id, TY_INT, b); buf_printf(b, "_t%d", tres); oint_kept_close(c, id, b);
   return 1;
 }
 
@@ -3672,10 +3672,10 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
         char accs[24]; snprintf(accs, sizeof accs, "_t%d", tacc);
         /* no initial value and an empty receiver: nil, as the oint's nil */
         if (init_node < 0 && want == TY_INT) {
-          oint_open(c, id, TY_INT, b); buf_printf(b, "sp_poly_as_int_or_nil(%s)", accs); oint_close(c, id, b);
+          oint_kept_open(c, id, TY_INT, b); buf_printf(b, "sp_poly_as_int_or_nil(%s)", accs); oint_kept_close(c, id, b);
         }
         else if (init_node < 0 && want == TY_FLOAT) {
-          oint_open(c, id, TY_FLOAT, b); buf_printf(b, "sp_poly_as_float_or_nil(%s)", accs); oint_close(c, id, b);
+          oint_kept_open(c, id, TY_FLOAT, b); buf_printf(b, "sp_poly_as_float_or_nil(%s)", accs); oint_kept_close(c, id, b);
         }
         else if (wr.kind != RK_BOXED && want != TY_UNKNOWN && is_scalar_ret(want))
           emit_unbox_text(c, want, accs, b);
@@ -3905,7 +3905,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
         else if (selftyr.kind == RK_BOXED) emit_boxed(c, rav[0], b);
         else emit_expr(c, rav[0], b);
       }
-      else if (oint_kind(selfty)) { oint_open(c, id, selfty, b); buf_puts(b, oint_nil(selfty)); oint_close(c, id, b); }
+      else if (oint_kind(selfty)) { oint_kept_open(c, id, selfty, b); buf_puts(b, oint_nil(selfty)); oint_kept_close(c, id, b); }
       else buf_puts(b, "sp_box_nil()");
       return 1;
     }
@@ -7547,7 +7547,7 @@ int emit_find_index_poly_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "{ (void)(%s); _t%d = sp_oint_of(_t%d); break; }\n", cb.p ? cb.p : "0", tres, ti);
   free(cb.p);
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
-  if (repr_of(c, id).as_ty == TY_INT) { oint_open(c, id, TY_INT, b); buf_printf(b, "_t%d", tres); oint_close(c, id, b); }
+  if (repr_of(c, id).as_ty == TY_INT) { oint_kept_open(c, id, TY_INT, b); buf_printf(b, "_t%d", tres); oint_kept_close(c, id, b); }
   else buf_printf(b, "sp_box_oint(_t%d)", tres);
   return 1;
 }
@@ -12229,18 +12229,6 @@ void arg_layout_param_map(Compiler *c, Scope *m, const int *argv, int argc, int 
   ArgBind B;
   arg_bind_begin(c, m, argv, argc, &B);
   for (int j = 0; m && j < m->nparams; j++) out[j] = arg_bind_param(c, m, &B, j, NULL);
-  arg_bind_end(&B);
-}
-/* The same for call `call`'s own arguments and the first n parameters: out[j]
-   (and spread[j], when `spread` is given) are arg_layout_param_node's answers
-   for parameter j < n. The walks that follow a String into a callee asked
-   once per parameter, and worked the call's layout out as many times. */
-void arg_layout_call_param_map(Compiler *c, Scope *m, int call, int n, int *out, int *spread) {
-  int argc = 0;
-  const int *argv = call_arg_list(c, call, &argc);
-  ArgBind B;
-  arg_bind_begin(c, m, argv, argc, &B);
-  for (int j = 0; m && j < m->nparams && j < n; j++) out[j] = arg_bind_param(c, m, &B, j, spread ? &spread[j] : NULL);
   arg_bind_end(&B);
 }
 /* How far from the end of the positionals parameter j of m takes its value,

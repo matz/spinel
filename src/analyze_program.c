@@ -390,28 +390,14 @@ void prog_sort(Compiler *c, int *v, int n, const int *node_of) {
   free(key);
 }
 
-/* prog_order for a reader with no answer of its own where the order is not
-   known: -1 a before b, 1 after, 0 the same node; an UNKNOWN is refused at
-   node `at`, naming the reader (a file loaded at no fixed point gets one in
-   part 3c). */
-int prog_cmp(Compiler *c, int a, int b, int at, const char *reader) {
-  int o = prog_order_for(c, a, b, reader);
-  if (o == PROG_UNKNOWN) {
-    char msg[256];
-    snprintf(msg, sizeof msg, "load model: %s reads the order of two files, one of them loaded at no fixed point, for now", reader);
-    unsupported_feature(c, at, msg);
-  }
-  return o;
-}
-
-/* prog_cmp in the order the load phase runs statements, read from the
+/* Statement order in the order the load phase runs statements, read from the
    record's points (elab_order) rather than from top-level ranks and node
    ids: a file's BEGIN blocks run ahead of its other statements, and the
    statements inside one top-level statement in the order they run. An
    alias captures the definition in effect when it runs (#3737), so the
    alias readers ask this one: a def in a BEGIN block is in effect ahead of
    an alias the file's text holds earlier. An UNKNOWN is refused at `at`,
-   naming the reader, as prog_cmp does. */
+   naming the reader. */
 int prog_cmp_run(Compiler *c, int a, int b, int at, const char *reader) {
   int o = elab_order(c, a, b);
   if (o == PROG_UNKNOWN) {
@@ -873,8 +859,7 @@ void prog_refuse_loads(Compiler *c) {
       if ((class_def_is_class(nt, id) || class_def_is_module(nt, id)) && prog_header_scope_autoloaded(c, id))
         unsupported_feature(c, id, "load model: a class header whose scope an autoload defines, for now");
   }
-  int *parent = an_parent_map(nt);
-  if (!parent) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  const int *parent = comp_parent_map(c);
   NodeKind kinds[] = { NK_LoadNode, NK_ReturnNode };
   for (int ki = 0; ki < 2; ki++) NT_FOREACH_KIND(nt, kinds[ki], id) {
     NodeKind k = kinds[ki];
@@ -906,7 +891,6 @@ void prog_refuse_loads(Compiler *c) {
         }
     }
   }
-  free(parent);
 }
 
 /* A nested block may be emitted as its own callable, with no return path
@@ -1805,8 +1789,9 @@ static int prog_load_in_unmade_class(const NodeTable *nt, const int *parent, int
 static void prog_unplace_candidates(Compiler *c, const unsigned char *seen, const unsigned char *live) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n = nt_nroots(nt);
-  int *parent = an_parent_map(nt), *pos = malloc(sizeof(int) * ((size_t)nt->count + 1));
-  if (!parent || !pos) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  const int *parent = comp_parent_map(c);
+  int *pos = malloc(sizeof(int) * ((size_t)nt->count + 1));
+  if (!pos) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   for (int again = 1; again; ) {
     int sn = 0, *seq = prog_top_seq(c, &sn, NULL);
     for (int i = 0; i < nt->count; i++) pos[i] = -1;
@@ -1835,7 +1820,7 @@ static void prog_unplace_candidates(Compiler *c, const unsigned char *seen, cons
       }
     }
   }
-  free(parent); free(pos);
+  free(pos);
 }
 
 /* See analyze.h. */

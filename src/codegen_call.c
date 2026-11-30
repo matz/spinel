@@ -5754,9 +5754,6 @@ void emit_exc_args_super(Compiler *c, int id, const char *self_text, int attrs, 
                 "sp_exc_attrs_super(%s, _t%d->len, _t%d->data, sp_box_nil()); })",
              tk, tk, ta, tk, self_text, ta, ta);
 }
-void emit_exc_attrs_call(Compiler *c, int id, const char *self_text, int argc, const int *argv, Buf *b) {
-  emit_exc_args_super(c, id, self_text, 1, argc, argv, b);
-}
 /* Is `name` a builtin exception whose initialize takes arguments of its own
    (SystemExit's status, SignalException's signal, ...), not a message alone? */
 int exc_init_takes_own_args(const char *name) {
@@ -11257,7 +11254,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
       emit_expr(c, recv, b);
       buf_puts(b, "; ");
       if (root_recv) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tv);
-      int blk_tmp0 = emit_poly_dispatch_block0(c, id, name, b);
+      int blk_tmp0 = emit_poly_dispatch_block(c, id, name, 1, 1, b);
       emit_poly_vis_precheck(c, id, tv, b);
       size_t pd_from = b->len;   /* the region pd_hoist may move out of line */
       /* the result slot: an Integer / Float dispatch whose answer can be nil
@@ -11648,7 +11645,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
          supplied default, so a receiver whose runtime variant matches no switch
          arm (e.g. an empty `{}` that boxed as PolyPolyHash) still yields the
          default rather than a bare default_value_from_compiler(c, ) (an empty string). */
-      int blk_tmp2 = emit_poly_dispatch_block_n(c, id, name, !has_splat_arg || splat_last, b);
+      int blk_tmp2 = emit_poly_dispatch_block(c, id, name, 0, !has_splat_arg || splat_last, b);
       size_t pd_from = b->len;   /* the region pd_hoist may move out of line */
       /* an Integer / Float answer that can be nil (node_is_oint) is held as
          the oint, as the zero-argument seed does; the arms assign that form */
@@ -15949,9 +15946,6 @@ int emit_syserr_family_new_reopened(Compiler *c, int id, const char *cn, int arg
    parameter it was never given.
    An explicit `cause:` is not staged while the initialize runs: the
    raise's own call stages it once the exception is built (raise_fn). */
-void emit_exc_reopen_construct(Compiler *c, int ci, int initm, int args, int msg_node, Buf *b) {
-  emit_exc_reopen_construct_as(c, c->classes[ci].name, initm, args, msg_node, -1, b);
-}
 /* The same for the builtin exception class named cname, whose initialize is
    the one of a reopening above it (cname's own reopening, or a builtin's it
    descends from: ArgumentError.new under a reopened StandardError#initialize). */
@@ -20461,21 +20455,10 @@ void refl_own_instance_methods(Compiler *c, int ci, int pub, int prot, int priv,
   cplan_list_candidates(c, ci, with_modules ? 0 : CT_OWN, refl_cand_note, &n);
   mtab_build_leave(c);
 }
-/* Enumerable's instance methods in CRuby, all public */
-static const char *const enumerable_method_names[] = {
-    "all?", "any?", "chain", "chunk", "chunk_while", "collect", "collect_concat",
-    "compact", "count", "cycle", "detect", "drop", "drop_while", "each_cons",
-    "each_entry", "each_slice", "each_with_index", "each_with_object", "entries",
-    "filter", "filter_map", "find", "find_all", "find_index", "first", "flat_map",
-    "grep", "grep_v", "group_by", "include?", "inject", "lazy", "map", "max",
-    "max_by", "member?", "min", "min_by", "minmax", "minmax_by", "none?", "one?",
-    "partition", "reduce", "reject", "reverse_each", "select", "slice_after",
-    "slice_before", "slice_when", "sort", "sort_by", "sum", "take", "take_while",
-    "tally", "to_a", "to_h", "to_set", "uniq", "zip", NULL };
-static int enumerable_method_name(const char *m) {
-  for (int i = 0; m && enumerable_method_names[i]; i++)
-    if (sp_streq(enumerable_method_names[i], m)) return 1;
-  return 0;
+typedef struct { ReflNames *r; int pub; } ReflCoreCtx;
+static void refl_note_core_public(void *ud, const char *m, int vis) {
+  ReflCoreCtx *x = ud;
+  if (vis == 1) refl_note_row(x->r, m, x->pub);
 }
 
 /* The names an instance of `cid` answers Object#methods (pub+prot) or
@@ -20490,35 +20473,15 @@ static void refl_object_methods(Compiler *c, int cid, int pub, int prot, int sin
     refl_own_instance_methods(c, k, pub, prot, 0, 1, r);
   }
   if (singleton_only) { mtab_build_leave(c); return; }
-  static const char *const structm[] = {
-    "==", "[]", "[]=", "deconstruct", "deconstruct_keys", "dig", "each", "each_pair",
-    "eql?", "filter", "hash", "inspect", "length", "members", "select", "size",
-    "to_a", "to_h", "to_s", "values", "values_at", NULL };
-  static const char *const datam[] = {
-    "==", "deconstruct", "deconstruct_keys", "eql?", "hash", "inspect", "members",
-    "to_h", "to_s", "with", NULL };
-  const char *const *enumm = enumerable_method_names;
-  static const char *const cmpm[] = {
-    "<", "<=", "==", ">", ">=", "between?", "clamp", NULL };
-  static const char *const objm[] = {
-    "!", "!=", "!~", "<=>", "==", "===", "__id__", "__send__", "class", "clone",
-    "define_singleton_method", "display", "dup", "enum_for", "eql?", "equal?",
-    "extend", "freeze", "frozen?", "hash", "inspect", "instance_eval",
-    "instance_exec", "instance_of?", "instance_variable_defined?",
-    "instance_variable_get", "instance_variable_set", "instance_variables",
-    "is_a?", "itself", "kind_of?", "method", "methods", "nil?", "object_id",
-    "private_methods", "protected_methods", "public_method", "public_methods",
-    "public_send", "remove_instance_variable", "respond_to?", "send",
-    "singleton_class", "singleton_method", "singleton_methods", "tap", "then",
-    "to_enum", "to_s", "yield_self", NULL };
   int sk = class_struct_kind(c, cid);
-  const char *const *core[4] = {
-    sk == 1 ? structm : sk == 2 ? datam : NULL,
-    sk == 1 || class_mixes_in(c, cid, elab_module_named(c, "Enumerable"), 0) ? enumm : NULL,
-    class_is_comparable(c, cid) ? cmpm : NULL,
-    objm };
-  for (int t = 0; t < 4; t++)
-    for (int i = 0; core[t] && core[t][i]; i++) refl_note_row(r, core[t][i], pub);
+  ReflCoreCtx x = { r, pub };
+  if (sk == 1) core_own_methods_each("Struct", 6, refl_note_core_public, &x);
+  else if (sk == 2) core_own_methods_each("Data", 4, refl_note_core_public, &x);
+  if (sk == 1 || class_mixes_in(c, cid, elab_module_named(c, "Enumerable"), 0))
+    core_own_methods_each("Enumerable", 10, refl_note_core_public, &x);
+  if (class_is_comparable(c, cid))
+    core_own_methods_each("Comparable", 10, refl_note_core_public, &x);
+  for (int i = 0; respond_universal[i]; i++) refl_note_row(r, respond_universal[i], pub);
   mtab_build_leave(c);
 }
 
@@ -21026,6 +20989,7 @@ static const char *respond_to_builtin_class(TyKind rt) {
   switch (core) {
   case CORE_INTEGER: case CORE_FLOAT: case CORE_STRING: case CORE_SYMBOL: case CORE_TIME:
   case CORE_ARRAY: case CORE_HASH: case CORE_RANGE: case CORE_ENUMERATOR: case CORE_NILCLASS:
+  case CORE_PROC:
     return core_class_name(core);
   default: return NULL;
   }
@@ -21084,7 +21048,7 @@ static int rt_probe_unfounded(Compiler *c, int id, TyKind rt, const char *qm) {
      the probe's answer for Enumerable's names (chain, to_set). Any other
      name is not Enumerable's: `length` is Array's and Hash's, so a Range
      or an Enumerator does not answer it. */
-  if (core_ancestry_contains(anc, "Enumerable") && enumerable_method_name(qm)) return 0;
+  if (core_ancestry_contains(anc, "Enumerable") && core_method_vis("Enumerable", qm, 0, NULL) == 1) return 0;
   /* The program's reopenings of the value's ancestors keep the probe's
      answer when they could add the name some other way: a
      respond_to_missing? (only a run-time call could tell), an alias of a
@@ -36173,10 +36137,9 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
      method name, on ANY builtin type (Integer, Range, Symbol, ... -- not
      just Array/Hash, which the first K-028 fix covered), overrides every
      answer path below: the universal Object-method table (`uni[]`, every
-     name in it assumed public), and each per-type hardcoded surface list
-     or early "leave unresolved" return later in this function (Symbol's
-     `symm[]`, Proc's `procm[]`, Time's `timem[]`, Range's early `return -1`)
-     all predate builtin-reopening visibility tracking and don't consult it.
+     name in it assumed public), the per-type core-table checks (Symbol,
+     Proc, Time), and Range's early `return -1` all predate builtin-reopening
+     visibility tracking and don't consult it.
      Checked here, first, so a reopened name wins over all of them (K-028
      follow-up, kilau docs/CATALOG.md). */
   if (!resolved && recv >= 0 && builtin_reopen_vis_class(c, -1, rt, qm) >= 0) {
@@ -36309,15 +36272,10 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
     return -1;
   }
   /* value-type receivers: their builtin surface is not in any class
-     table; answer the well-known names directly (the probe below only
+     table; answer from CRuby's generated core table (the probe below only
      reports methods spinel can dispatch, a subset of CRuby's answer) */
-  if (!resolved && recv >= 0 && rt == TY_SYMBOL) {
-    static const char *const symm[] = {
-      "to_proc", "to_sym", "id2name", "name", "length", "size",
-      "succ", "next", "upcase", "downcase", "capitalize", "swapcase",
-      "empty?", "start_with?", "end_with?", "<=>", "[]", NULL };
-    for (int u = 0; symm[u]; u++) if (sp_streq(qm, symm[u])) { yes = resolved = 1; break; }
-  }
+  if (!resolved && recv >= 0 && rt == TY_SYMBOL && core_method_vis("Symbol", qm, 1, NULL) == 1)
+    yes = resolved = 1;
   /* the Range value types answer from the same builtin surface a boxed
      range does; the probe below has no reading for them (#3619) */
   if (!resolved && recv >= 0 &&
@@ -36326,26 +36284,16 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
      without next, peek, next_values, peek_values and feed: the site reads
      which one it holds (emit_respond_to's Enumerator arm) */
   if (!resolved && recv >= 0 && rt == TY_ENUMERATOR && is_enum_cursor_name(qm)) return -1;
-  if (!resolved && recv >= 0 && rt == TY_PROC) {
-    static const char *const procm[] = {
-      "call", "()", "[]", "yield", "arity", "lambda?", "curry",
-      "to_proc", "parameters", "<<", ">>", NULL };
-    for (int u = 0; procm[u]; u++) if (sp_streq(qm, procm[u])) { yes = resolved = 1; break; }
-  }
+  if (!resolved && recv >= 0 && rt == TY_PROC && core_method_vis("Proc", qm, 1, NULL) == 1)
+    yes = resolved = 1;
   /* Time: a fixed builtin surface. Unknown names answer false (CRuby),
      which is what the report needs -- previously an unresolved TY_TIME
      receiver fell through to a true-ish default. */
   if (!resolved && recv >= 0 && rt == TY_TIME) {
-    static const char *const timem[] = {
-      "strftime", "year", "month", "mon", "day", "mday", "hour", "min",
-      "sec", "wday", "yday", "to_i", "to_f", "to_r", "usec", "nsec",
-      "tv_sec", "tv_usec", "tv_nsec", "subsec", "utc", "gmtime", "getutc",
-      "localtime", "getlocal", "utc?", "gmt?", "dst?", "isdst", "zone",
-      "asctime", "ctime", "iso8601", "to_a", "to_time",
-      "sunday?", "monday?", "tuesday?", "wednesday?", "thursday?",
-      "friday?", "saturday?", "+", "-", "<=>", "<", ">", "<=", ">=",
-      "between?", "clamp", NULL };
-    for (int u = 0; timem[u]; u++) if (sp_streq(qm, timem[u])) { yes = 1; break; }
+    int vis = core_method_vis("Time", qm, 1, NULL);
+    if (vis > 1 && !foldable) return -1;
+    yes = vis == 1 || (vis > 1 && include_all) ||
+          (vis == 0 && sp_feature_required("time") && builtin_method_answers("Time", qm, 0, 0));
     resolved = 1;
   }
   if (!resolved) {
@@ -37111,45 +37059,6 @@ static int emit_anon_struct_value(Compiler *c, int id, Buf *b) {
   return 0;
 }
 
-/* Does evaluating `n` run none of the program's code and store nothing? A
-   pure read, a global, a String literal, and an Array, a Hash or a Range
-   made of those. A call among them is a pure read whose name the program
-   has not given the builtin (`[]` on an Array may be its own), and an
-   operator is one of Integers and Floats, for `5 == o` runs o's ==; a Hash
-   key is a String, a Symbol or an Integer, for any other key's hash may be
-   the program's. A whitelist, as subtree_is_pure_read is. */
-static int sn_arg_runs_nothing(Compiler *c, int n) {
-  const NodeTable *nt = c->nt;
-  if (n < 0) return 1;
-  switch (nt_kind(nt, n)) {
-    case NK_GlobalVariableReadNode: case NK_StringNode: return 1;
-    case NK_CallNode: {
-      int r = nt_ref(nt, n, "receiver");
-      const char *nm = nt_str(nt, n, "name");
-      if (!subtree_is_pure_read(c, n) ||
-          (r >= 0 && nm && comp_builtin_kind_reopen_mi(c, n, comp_ntype(c, r), nm) >= 0)) return 0;
-      if (call_is_scalar_op(c, n) && !scalar_op_over_numbers(c, n)) return 0;
-      break;
-    }
-    case NK_AssocNode: {
-      TyKind kt = comp_ntype(c, nt_ref(nt, n, "key"));
-      if (kt != TY_STRING && kt != TY_SYMBOL && kt != TY_INT) return 0;
-      break;
-    }
-    case NK_ParenthesesNode: case NK_StatementsNode: case NK_ArrayNode: case NK_HashNode:
-    case NK_KeywordHashNode: case NK_RangeNode: case NK_ArgumentsNode: break;
-    default:
-      return subtree_is_pure_read(c, n);
-  }
-  int nr = nt_num_refs(nt, n), na = nt_num_arrs(nt, n);
-  for (int i = 0; i < nr; i++) if (!sn_arg_runs_nothing(c, nt_ref_at(nt, n, i))) return 0;
-  for (int i = 0; i < na; i++) {
-    int k = 0;
-    const int *ids = nt_arr_at(nt, n, i, &k);
-    for (int j = 0; j < k; j++) if (!sn_arg_runs_nothing(c, ids[j])) return 0;
-  }
-  return 1;
-}
 /* The program's own method `mi` on a builtin class takes call `id` ahead of
    the builtin arms. What stands ahead of the plain call there: an IO
    reopening has an emitter of its own, and a `&.` on a String, an Integer
@@ -37168,7 +37077,7 @@ static int sn_arg_runs_nothing(Compiler *c, int n) {
    program's code (`ys[0]` against its own Array#[]) is not read again.
    Any other String receiver runs once, into a temp, and is guarded only
    where no argument and no default the call leaves out can run the
-   program's code (sn_arg_runs_nothing); it is rooted there unless nothing
+   program's code (arg_runs_nothing); it is rooted there unless nothing
    can run between the temp and the call (no hoist, and each parameter
    given a pure read of its own type). A method that keeps self as a
    handle (--share-strings) takes the receiver's handle, which the temp is
@@ -37184,15 +37093,15 @@ static int emit_reopen_call_first(Compiler *c, int id, int recv, TyKind rt, cons
   int an = nt_ref(c->nt, id, "arguments"), argc = 0;
   const int *argv = an >= 0 ? nt_arr(c->nt, an, "arguments", &argc) : NULL;
   Scope *m = &c->scopes[mi];
-  int reread = rt == TY_STRING && ((subtree_is_pure_read(c, recv) && sn_arg_runs_nothing(c, recv)) ||
+  int reread = rt == TY_STRING && ((subtree_is_pure_read(c, recv) && arg_runs_nothing(c, recv)) ||
                                    nt_kind(c->nt, nt_paren_single(c->nt, recv)) == NK_GlobalVariableReadNode);
   if (rt == TY_STRING && !reread) {
     int given = argc - (nt_argv_kwh(c->nt, argv, argc) >= 0);
-    for (int i = 0; i < argc; i++) if (!sn_arg_runs_nothing(c, argv[i])) return 0;
+    for (int i = 0; i < argc; i++) if (!arg_runs_nothing(c, argv[i])) return 0;
     for (int i = 0; m->pdefault && i < m->nparams; i++) {
       int d = m->pdefault[i];
       if (d < 0 || (!callee_param_is_declared_kwarg(c, m, m->pnames[i]) && arg_slot_for_param(c, m, i, given) >= 0)) continue;
-      if (!sn_arg_runs_nothing(c, d)) return 0;
+      if (!arg_runs_nothing(c, d)) return 0;
     }
   }
   int t = ++g_tmp, box = rr.kind == RK_BOXED && nat != TY_POLY && nat != TY_UNKNOWN && nat != TY_VOID;

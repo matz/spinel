@@ -564,17 +564,6 @@ static void lower_span_collect(NodeTable *nt, LowerSpan *s) {
   qsort(s->nodes, (size_t)s->nnodes, sizeof(int), int_cmp);
 }
 
-int *lower_span_ids(const LowerCtx *lc, int *n) {
-  const LowerSpan *s = lc->span;
-  int m = s->nnodes + (lc->n0 > s->count0 ? lc->n0 - s->count0 : 0);
-  int *ids = malloc(sizeof(int) * (size_t)(m > 0 ? m : 1));
-  if (!ids) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  memcpy(ids, s->nodes, sizeof(int) * (size_t)s->nnodes);
-  for (int id = s->count0; id < lc->n0; id++) ids[s->nnodes + id - s->count0] = id;
-  *n = m;
-  return ids;
-}
-
 /* A row that visits a span's owner, in a span of the walk's: left to
    lower_settle, which visits each owner once for all the spans of its body
    (the walk splices one call at a time, and the visit takes the whole

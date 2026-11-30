@@ -943,11 +943,6 @@ const OpSlot *op_slot_of(const Compiler *c, int owner, int node) {
   int s = f->slot_at[node];
   return s >= r->first && s < r->first + r->n ? &f->slot[s] : NULL;
 }
-int op_held_across(const Compiler *c, int node) {
-  const OrderFacts *f = c->order;
-  if (!f || node < 0 || node >= f->n || f->slot_at[node] < 0) return 0;
-  return (f->slot[f->slot_at[node]].flags & OPF_ACROSS) != 0;
-}
 
 /* ---- --dump-order ---- */
 

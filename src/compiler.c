@@ -645,11 +645,8 @@ void comp_free(Compiler *c) {
   c->vs_kind = NULL;
   c->vs_count = c->vs_cap = 0;
   c->vs_built = 0;
-  free(c->cg_parent);
   free(c->hdr_cp);
-  c->cg_parent = NULL;
   c->hdr_cp = NULL; c->hdr_cp_n = 0;
-  c->cg_parent_n = 0;
   free(c->lazy_hoist);
   c->lazy_hoist = NULL;
   c->lazy_hoist_n = 0;
@@ -4936,8 +4933,8 @@ static void cv_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   int nk = c->nclasses, nn = nt->count;
   unsigned char *v = calloc((size_t)nk + 1, 1), *nonval = calloc((size_t)nn + 1, 1);
-  int *par = an_parent_map(nt);
-  if (!v || !nonval || !par) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  const int *par = comp_parent_map(c);
+  if (!v || !nonval) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   cv_leaf_build(c);
   int all = 0, rel = 0, cls_call = 0, owner = 0, methods = 0;
   for (int k = 0; k < nk; k++) {
@@ -5075,7 +5072,6 @@ static void cv_build(Compiler *c) {
   }
   g_cvl.on = 0;
   free(nonval);
-  free(par);
   free(c->cls_value);
   c->cls_value = v;
   c->cls_value_n = nk;
@@ -5531,85 +5527,6 @@ int comp_ret_first(Compiler *c, int scope_idx) {
 }
 int comp_ret_next(const Compiler *c, int u) {
   return (u >= 0 && u < c->ret_count) ? c->ret_next[u] : -1;
-}
-
-/* Every ivar read handed to a call as an argument, chained by the ivar's
-   name: one entry per (CallNode, argument) pair. Asking whether an ivar is
-   lent to a callee walked every CallNode of the program once per question,
-   and a machine-generated program asks it for nearly every method. Chains
-   carry hash collisions: callers keep their name/owner filters. Rebuilt when
-   the table has changed since: its version, or its edits (an argument array
-   rewritten in place, nt_node_set_arr, leaves the version alone). Only the
-   calls are walked, through their kind chain. */
-static void ivarg_build(Compiler *c) {
-  free(c->ivarg_head); free(c->ivarg_next); free(c->ivarg_call); free(c->ivarg_arg);
-  c->ivarg_call = c->ivarg_arg = NULL;
-  const NodeTable *nt = c->nt;
-  int np = 0, ncalls = 0;
-  for (int u = comp_kind_first(c, NK_CallNode); u >= 0; u = comp_kind_next(c, u)) ncalls++;
-  int *calls = malloc(sizeof(int) * (size_t)(ncalls > 0 ? ncalls : 1));
-  if (!calls) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  ncalls = 0;
-  for (int u = comp_kind_first(c, NK_CallNode); u >= 0; u = comp_kind_next(c, u)) calls[ncalls++] = u;
-  for (int q = 0; q < ncalls; q++) {
-    int u = calls[q];
-    if (nt_kind(nt, u) != NK_CallNode) continue;
-    int a = nt_ref(nt, u, "arguments"), ac = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
-    for (int k = 0; k < ac; k++)
-      if (nt_kind(nt, av[k]) == NK_InstanceVariableReadNode && nt_str(nt, av[k], "name")) np++;
-  }
-  int nb = 16;
-  while (nb < np && nb < (1 << 22)) nb <<= 1;
-  if (!comp_chain_alloc(&c->ivarg_head, &c->ivarg_next, nb, np, &c->ivarg_built)) { free(calls); return; }
-  c->ivarg_call = malloc((size_t)(np > 0 ? np : 1) * sizeof(int));
-  c->ivarg_arg = malloc((size_t)(np > 0 ? np : 1) * sizeof(int));
-  if (!c->ivarg_call || !c->ivarg_arg) {
-    free(c->ivarg_head); free(c->ivarg_next); free(c->ivarg_call); free(c->ivarg_arg);
-    c->ivarg_head = c->ivarg_next = c->ivarg_call = c->ivarg_arg = NULL;
-    c->ivarg_built = 0;
-    free(calls);
-    return;
-  }
-  c->ivarg_nbuckets = nb;
-  c->ivarg_count = np;
-  for (int b = 0; b < nb; b++) c->ivarg_head[b] = -1;
-  int e = np;
-  for (int q = ncalls - 1; q >= 0; q--) {   /* reverse: chains run in node order */
-    int u = calls[q];
-    if (nt_kind(nt, u) != NK_CallNode) continue;
-    int a = nt_ref(nt, u, "arguments"), ac = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
-    for (int k = ac - 1; k >= 0; k--) {
-      if (nt_kind(nt, av[k]) != NK_InstanceVariableReadNode) continue;
-      const char *an = nt_str(nt, av[k], "name");
-      if (!an) continue;
-      unsigned b = sp_strhash(an) & (unsigned)(nb - 1);
-      e--;
-      c->ivarg_call[e] = u;
-      c->ivarg_arg[e] = av[k];
-      c->ivarg_next[e] = c->ivarg_head[b];
-      c->ivarg_head[b] = e;
-    }
-  }
-  free(calls);
-  c->ivarg_stamp = nt->edits + nt->version;
-  c->ivarg_built = 1;
-}
-int comp_ivarg_first(Compiler *c, const char *name) {
-  if (!c->ivarg_built || c->ivarg_stamp != c->nt->edits + c->nt->version) ivarg_build(c);
-  if (!c->ivarg_built || !name) return -1;
-  return c->ivarg_head[sp_strhash(name) & (unsigned)(c->ivarg_nbuckets - 1)];
-}
-void comp_ivarg_invalidate(Compiler *c) { c->ivarg_built = 0; }
-int comp_ivarg_next(const Compiler *c, int e) {
-  return (e >= 0 && e < c->ivarg_count) ? c->ivarg_next[e] : -1;
-}
-int comp_ivarg_call(const Compiler *c, int e) {
-  return (e >= 0 && e < c->ivarg_count) ? c->ivarg_call[e] : -1;
-}
-int comp_ivarg_arg(const Compiler *c, int e) {
-  return (e >= 0 && e < c->ivarg_count) ? c->ivarg_arg[e] : -1;
 }
 
 /* The PRES_* facts of ivar name `ivn` (c->pres_names); comp_pres_note adds

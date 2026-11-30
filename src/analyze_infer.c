@@ -1985,8 +1985,7 @@ static int ivar_array_elems_all_int_array_impl(Compiler *c, int cid, const char 
      handed on as a value (a `def t = @t` reader, `t = @t`, an argument,
      `@t.itself`, `@t.tap { }`, `@t.push(r).push(r2)`) could be appended to
      where this scan does not look. */
-  int *parent = an_parent_map(nt);
-  if (!parent) return 0;
+  const int *parent = comp_parent_map(c);
   for (int ri = 0; ri < nrd && saw; ri++) {
     int id = rdv[ri];
     NodeKind k = nt_kind(nt, id);
@@ -2024,7 +2023,6 @@ static int ivar_array_elems_all_int_array_impl(Compiler *c, int cid, const char 
     /* the answer is the table: it must be dropped */
     if (!an_value_dropped(c, parent, call)) saw = 0;
   }
-  free(parent);
   return saw;
 }
 
@@ -2642,9 +2640,6 @@ static int class_method_list_listable(Compiler *c, int cid, const char *name) {
   }
   return 1;
 }
-int an_class_singleton_methods_listable(Compiler *c, int cid) {
-  return class_method_list_listable(c, cid, "singleton_methods");
-}
 
 /* The list `name` of the class constant `recv` names: a builtin's, unless a
    reopening defines a class method of the name; a program class's where
@@ -2654,9 +2649,6 @@ static int const_method_list_foldable(Compiler *c, int recv, const char *name) {
   int ci = const_node_class_index(c, recv);
   if (builtin_class_id(cn)) return ci < 0 || comp_name_responder(c, ci, name, CT_CMETHOD) < 0;
   return class_method_list_listable(c, ci, name);
-}
-int an_singleton_methods_foldable(Compiler *c, int recv) {
-  return const_method_list_foldable(c, recv, "singleton_methods");
 }
 
 /* Klass.singleton_methods (with `all` or not), and a class's methods(false)
@@ -8108,9 +8100,8 @@ static int infer_indexed_each_terminal(Compiler *c, int id, const NodeTable *nt,
 /* An argument that runs no code of the program: a literal or a plain read.
    The object-array fallback copies the receiver before the call runs its
    arguments, so an argument that could change the receiver (`a.last((a.clear;
-   1))`) keeps the refusal. Stated alike in analyze_infer.c and
-   codegen_call_recv.c (oa_args_plain). */
-static int oa_args_plain(const NodeTable *nt, int id) {
+   1))`) keeps the refusal. Shared with codegen_call_recv.c. */
+int oa_args_plain(const NodeTable *nt, int id) {
   int a = nt_ref(nt, id, "arguments"), n = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &n) : NULL;
   for (int i = 0; i < n; i++) {

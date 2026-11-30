@@ -476,7 +476,7 @@ void refuse_readonly_global_write(Compiler *c) {
    build. */
 void refuse_super_init_value(Compiler *c) {
   const NodeTable *nt = c->nt;
-  int *par = NULL;
+  const int *par = NULL;
   static const NodeKind kinds[] = { NK_SuperNode, NK_ForwardingSuperNode };
   /* (the pass only reads: each super's lookups up its chain, and the
      top-level defs a super that reaches Object asks about, share one walk of
@@ -491,19 +491,7 @@ void refuse_super_init_value(Compiler *c) {
       const Scope *s = s0 ? comp_super_site(c, s0) : NULL;
       if (!s || s->is_cmethod || s->class_id < 0 || !s->name || !sp_streq(s->name, "initialize")) continue;
       if (cplan_super_target(c, v, s0, NULL) < 0) continue;
-      if (!par) {   /* each node's parent, built once a candidate turns up */
-        par = malloc(sizeof(int) * (size_t)(nt->count > 0 ? nt->count : 1));
-        for (int n = 0; n < nt->count; n++) par[n] = -1;
-        for (int p = 0; p < nt->count; p++) {
-          int nr = nt_num_refs(nt, p), na = nt_num_arrs(nt, p);
-          for (int r = 0; r < nr + na; r++) {
-            int n = 1, one = r < nr ? nt_ref_at(nt, p, r) : -1;
-            const int *kids = r < nr ? &one : nt_arr_at(nt, p, r - nr, &n);
-            for (int j = 0; kids && j < n; j++)
-              if (kids[j] >= 0 && kids[j] < nt->count) par[kids[j]] = p;
-          }
-        }
-      }
+      if (!par) par = comp_parent_map(c);
       if (!node_value_used_in_body(nt, par, v)) continue;
       comp_scope_batch_end();   /* (a refusal does not come back here) */
       unsupported_feature(c, v, "unsupported value of `super` in initialize: initialize is compiled to "
@@ -512,7 +500,6 @@ void refuse_super_init_value(Compiler *c) {
     }
   }
   comp_scope_batch_end();
-  free(par);
 }
 
 /* `super(...)` in a Struct or Data initialize reaches the built-in one that
@@ -1481,12 +1468,13 @@ int an_user_method_kinds(Compiler *c, const char *name) {
   for (int i = 0; i < c->nuser_methods; i++)
     if (sp_streq(c->user_methods[i].name, name)) return c->user_methods[i].kinds;
   const NodeTable *nt = c->nt;
-  int kinds = 0, *par = NULL;
+  int kinds = 0;
+  const int *par = NULL;
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");
     if (!dn || !sp_streq(dn, name)) continue;
     if (nt_ref(nt, d, "receiver") >= 0) { kinds |= UDM_CLASS_SELF; continue; }
-    if (!par) par = an_parent_map(nt);
+    if (!par) par = comp_parent_map(c);
     kinds |= udm_body_kind(c, nt, par, d);
   }
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
@@ -1506,11 +1494,10 @@ int an_user_method_kinds(Compiler *c, const char *name) {
       const char *a = vis_arg_name(nt, av[i]);
       if (!a || !sp_streq(a, name)) continue;
       if (used || nt_ref(nt, k, "receiver") >= 0) { kinds |= UDM_ANY_SELF; continue; }
-      if (!par) par = an_parent_map(nt);
+      if (!par) par = comp_parent_map(c);
       kinds |= udm_body_kind(c, nt, par, k);
     }
   }
-  free(par);
   struct UserMethodKinds *m = &c->user_methods[c->nuser_methods];
   if (c->nuser_methods < (int)(sizeof c->user_methods / sizeof c->user_methods[0]) && strlen(name) < sizeof m->name) {
     snprintf(m->name, sizeof m->name, "%s", name);
@@ -2973,8 +2960,7 @@ static const char *resolve_member_symbol(Compiler *c, int node) {
   if (!vn) return NULL;
   Scope *scp = comp_scope_of(c, node);
   const char *found = NULL;
-  for (int w = 0; w < nt->count; w++) {
-    if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
     const char *wn = nt_str(nt, w, "name");
     if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != scp) continue;
     int wv = nt_ref(nt, w, "value");
@@ -3777,8 +3763,7 @@ static int sg_initialize_yields_self(Compiler *c, int id, int ci) {
 static int sg_block_param_new(Compiler *c, int id, const char *name, int *out_ci) {
   const NodeTable *nt = c->nt;
   int blk = -1;
-  for (int b = 0; b < nt->count; b++) {
-    if (nt_kind(nt, b) != NK_BlockNode) continue;
+  NT_FOREACH_KIND(nt, NK_BlockNode, b) {
     int pn = nt_ref(nt, b, "parameters");
     int inner = pn >= 0 ? nt_ref(nt, pn, "parameters") : -1;
     int pnode = inner >= 0 ? inner : pn;
@@ -4646,12 +4631,6 @@ void register_singleton_defs(Compiler *c) {
 }
 
 /* Is record call VAL the value of a constant path write (`A::B = Struct.new(:a)`)? */
-static int rs_path_write_value(const NodeTable *nt, int val) {
-  for (int p = 0; p < nt->count; p++)
-    if (nt_kind(nt, p) == NK_ConstantPathWriteNode && nt_ref(nt, p, "value") == val) return 1;
-  return 0;
-}
-
 /* The members of the record classes (`Const = Struct.new(:a, :b)`, `k =
    Data.define(:a)`), which the walk made at their writes (record_write_class):
    one ivar, reader and (Struct) writer per member, onto the class the node ->
@@ -4659,6 +4638,7 @@ static int rs_path_write_value(const NodeTable *nt, int val) {
    header, already made a Struct or Data keeps the members it has. */
 void register_structs(Compiler *c) {
   const NodeTable *nt = c->nt;
+  const int *par = NULL;
   for (int id = 0; id < nt->count; id++) {
     const char *ty = nt_type(nt, id);
     NodeKind ty_k = nt_kind(nt, id);
@@ -4679,23 +4659,20 @@ void register_structs(Compiler *c) {
          with none registered the call reported `Struct.new` as undefined
          (#4031). Only a call some name already holds is skipped -- the
          constant and local arms above register those, keyed by the write. */
-      int is_recv = 0, is_write_value = 0;
-      for (int p = 0; p < nt->count && !is_recv; p++)
-        if (nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id) is_recv = 1;
-      for (int p = 0; p < nt->count && !is_write_value; p++) {
-        NodeKind pk = nt_kind(nt, p);
-        if ((pk == NK_ConstantWriteNode || pk == NK_LocalVariableWriteNode ||
-             class_def_is_class(nt, p)) &&
-            (nt_ref(nt, p, "value") == id || class_def_super(nt, p) == id))
-          is_write_value = 1;
-      }
+      if (!par) par = comp_parent_map(c);
+      int p = par[id];
+      NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_ProgramNode;
+      int is_recv = p >= 0 && pk == NK_CallNode && nt_ref(nt, p, "receiver") == id;
+      int is_write_value = p >= 0 &&
+          (pk == NK_ConstantWriteNode || pk == NK_LocalVariableWriteNode || class_def_is_class(nt, p)) &&
+          (nt_ref(nt, p, "value") == id || class_def_super(nt, p) == id);
       if (is_recv || !is_write_value) {
         char an[48];
         snprintf(an, sizeof an, "StructAnon_%s", comp_node_tag(c, id));
         /* `Ns::S = Struct.new(:a)`: the path write names the class when it
            runs (emit_const_target_class_name), as `S = Struct.new(:a)`
            names it, so the class takes a name once written */
-        if (!is_recv && rs_path_write_value(nt, id))
+        if (!is_recv && p >= 0 && pk == NK_ConstantPathWriteNode && nt_ref(nt, p, "value") == id)
           nt_node_set_int((NodeTable *)nt, id, "class_new_anonymous", 2);
         ClassInfo *cls = comp_class_new(c, an, id);
         cls->is_anon_struct = 1;
@@ -7800,8 +7777,7 @@ static void check_blk_param_writes_in(Compiler *c, int node, const char *bp,
 
 static void check_blk_param_writes(Compiler *c) {
   const NodeTable *nt = c->nt;
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_DefNode) continue;
+  NT_FOREACH_KIND(nt, NK_DefNode, id) {
     int pn = nt_ref(nt, id, "parameters");
     if (pn < 0) continue;
     int bpn = nt_ref(nt, pn, "block");
@@ -9745,8 +9721,7 @@ static void unbound_module_methods_away(Compiler *c) {
   }
   for (int i = 0; i < c->ntoplevel_includes; i++)
     if (c->toplevel_includes[i] >= 0 && c->toplevel_includes[i] < c->nclasses) bound[c->toplevel_includes[i]] = 1;
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
     int recv = nt_ref(nt, id, "receiver");

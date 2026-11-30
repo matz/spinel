@@ -1113,11 +1113,6 @@ void an_raise_facts(Compiler *c) {
   rf_free(&f);
 }
 
-int an_scope_may_raise(const Compiler *c, int si) {
-  if (!c || !c->scope_may_raise || si < 0 || si >= c->scope_may_raise_n) return 1;
-  return c->scope_may_raise[si] != 0;
-}
-
 int an_begin_elides_setjmp(const Compiler *c, int id) {
   if (!c || !c->node_elide_setjmp || id < 0 || id >= c->node_elide_setjmp_n) return 0;
   return nt_kind(c->nt, id) == NK_BeginNode && c->node_elide_setjmp[id] != 0;
@@ -1151,8 +1146,4 @@ int an_expr_may_raise(Compiler *c, int id) {
   int mr = rf_node(&f, -1, id, rf_node_in_block(c->nt, f.par, id), 0);
   rf_free(&f);
   return mr;
-}
-
-int an_stmt_may_raise(Compiler *c, int id) {
-  return an_expr_may_raise(c, id);
 }

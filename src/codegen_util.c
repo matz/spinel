@@ -945,9 +945,6 @@ int subtree_ivar_writes(Compiler *c, int id, int cls, int depth, IvarWriteFn add
 static int ivar_write_is(void *iv, const char *wn) {
   return sp_streq(wn, (const char *)iv);
 }
-int node_may_write_ivar(Compiler *c, int id, const char *iv, int cls, int depth) {
-  return node_ivar_writes(c, id, cls, depth, ivar_write_is, (void *)iv);
-}
 int subtree_may_write_ivar(Compiler *c, int id, const char *iv, int cls, int depth) {
   return subtree_ivar_writes(c, id, cls, depth, ivar_write_is, (void *)iv);
 }
@@ -2291,8 +2288,8 @@ void emit_local_ref(Compiler *c, int scope_node, const char *name, Buf *b) {
    --share-strings) gives its shadow copy of a String. A Ruby local cannot
    start with an uppercase letter, so `lv_Sh<T>` is no program local's C
    name, where `lv__sh1`, the old spelling, was the C name of a program
-   local `_sh1`. A shadow read is known by its view (VR_STR_SHADOW 2,
-   sb_held_shadow), not by its name. */
+   local `_sh1`. A shadow read is known by its view (VR_STR_SHADOW 2),
+   not by its name. */
 ShimShadow sb_held_shadow_cname(int tH) {
   ShimShadow n;
   snprintf(n.s, sizeof n.s, "lv_Sh%d", tH);
@@ -3563,27 +3560,9 @@ const char *ivar_write_mark(Compiler *c, int w, char *buf, size_t cap) {
   if (side != IVS_INST || !g_self) return NULL;
   return ivar_set_mark(c, cid, nm, g_self, g_self_deref, buf, cap);
 }
-int *an_parent_map(const NodeTable *nt);
-/* The parent map of the program being emitted, kept on the Compiler. A
-   strict ask rebuilds it when the node table changed; a loose one (for a
-   node the program had before emission, whose parent no temporary node
-   changes) only when the node is newer than the map. */
-static const int *codegen_parents(Compiler *c, int node, int strict) {
-  const NodeTable *nt = c->nt;
-  if (!c->cg_parent || (strict && (c->cg_parent_n != nt->count || c->cg_parent_ver != nt->version)) ||
-      (!strict && node >= c->cg_parent_n)) {
-    free(c->cg_parent);
-    c->cg_parent = an_parent_map(nt);
-    if (!c->cg_parent) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    c->cg_parent_n = nt->count; c->cg_parent_ver = nt->version;
-  }
-  return c->cg_parent;
-}
-/* The parent map for asking about node (a node the program had before
-   emission; one emission added has no entry), or NULL when node is not one. */
+/* The parent map for asking about node, or NULL when node is out of range. */
 const int *codegen_node_parents(Compiler *c, int node) {
-  const NodeTable *nt = c->nt;
-  return node >= 0 && node < nt->count ? codegen_parents(c, node, 0) : NULL;
+  return node >= 0 && node < c->nt->count ? comp_parent_map(c) : NULL;
 }
 /* Is `node` a statement of a block's body, its tail among them? An emitter
    that inlines the block renders it inside the call that holds its operands
@@ -3826,12 +3805,6 @@ int str_mut_var_recv(Compiler *c, int recv) {
    may rebind it as they would a local. */
 int sb_shadowed_reader(const Compiler *c, int node) {
   return node >= 0 && repr_of(c, node).str_shadow != 0;
-}
-/* --share-strings: the shadow a held chain's shim reads its receiver as
-   (VR_STR_SHADOW 2, emit_held_self_answer_shim), which every value arm
-   writes its answer back to */
-int sb_held_shadow(const Compiler *c, int node) {
-  return node >= 0 && repr_of(c, node).str_shadow == 2;
 }
 /* The arguments of the String mutator `id` that a shim re-runs on its
    shadow copy, run ahead of the copy into rooted temps the arm reads
@@ -5853,9 +5826,6 @@ void emit_sentinel_bind(Compiler *c, TyKind t, int node, char *ref, size_t cap, 
    element's nil bit is set it boxes as the nil it is; an array a computed
    index wrote past the end holds one analyze cannot see, so the static mark
    no longer decides. */
-const char *typed_elem_box_fn(TyKind t) {
-  return t == TY_INT_ARRAY ? "sp_box_int_nf" : "sp_box_float_nf";
-}
 /* The store an Integer or Float array (`k`, "Int" / "Float") takes the value
    `node` with: "_nilable" where a nil can land -- a literal nil, a boxed
    value (whose nil converts to the element's nil bit), an element a builtin

@@ -1933,6 +1933,11 @@ int cplan_bare_reaches_object(Compiler *c, int id);
    row or method_missing answers any of them (BA_RAISE, a public_send's
    private-method raise among them where the raise renders it)? */
 int cplan_bare_misses(Compiler *c, int id);
+/* ...and no core class
+   of CRuby's has a method of its name, so the miss is no builtin the
+   compiler lacks, nor a call the compiler made
+   (is_compiler_call_name)? */
+int cplan_bare_raises(Compiler *c, int id);
 /* Bare call id, which an emitter takes as a miss: does the owner give every
    self the tree lists the raise (BA_RAISE)? 0 where it cannot list them or a
    def runs late (BA_HELD); a self another arm answers is a disagreement,

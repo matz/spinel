@@ -6847,7 +6847,7 @@ int desugar_binding_lvget(Compiler *c) {
     /* The `binding` receiver is now orphaned; rename it to a sentinel no pass
        matches so the binding reject (which scans all nodes, including
        unreferenced ones) does not fire on it. */
-    nt_node_set_str(nt, recv, "name", "__orphaned__");
+    nt_node_set_str(nt, recv, "name", ORPHANED_CALL_NAME);
     comp_stamp_new_scope(c, base, sc);
     changed = 1;
   }
@@ -14675,7 +14675,7 @@ int desugar_value_callable_forwards(Compiler *c) {
         nt_node_set_ref(nt, j, "block", nt_clone_subtree(nt, sp_streq(nt_str(nt, j, "name"), name) ? blocknode : blk));
     /* a named `&blk` forward that became a yield: its read is orphaned, and
        must not count as a use of the parameter */
-    if (anon && ex >= 0) nt_node_set_str(nt, ex, "name", "__orphaned__");
+    if (anon && ex >= 0) nt_node_set_str(nt, ex, "name", ORPHANED_CALL_NAME);
 
     comp_stamp_new_scope(c, base, encl);
 
@@ -18364,9 +18364,10 @@ int disp_cell_test(NodeTable *nt, const char *sel, int val, int then, int els) {
   return iff;
 }
 /* ...and `super(<args>)`, the same arguments passed on to the method the
-   ancestors answer; `method_missing(:name, <args>)` */
+   ancestors answer (the call that built them is left out of the tree);
+   `method_missing(:name, <args>)` */
 int disp_super_call(NodeTable *nt, int ar, int blk) {
-  int call = disp_forward_call(nt, "super", ar, blk), sup = nt_new_node(nt, "SuperNode");
+  int call = disp_forward_call(nt, ORPHANED_CALL_NAME, ar, blk), sup = nt_new_node(nt, "SuperNode");
   nt_node_set_ref(nt, sup, "arguments", nt_ref(nt, call, "arguments"));
   nt_node_set_ref(nt, sup, "block", nt_ref(nt, call, "block"));
   return sup;

@@ -26301,8 +26301,10 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
          raise unless e.name == :gem
        end
      and a Spinel program has no RubyGems, as under --disable-gems. Without
-     that rescue the call stays refused: there it is more likely a builtin the
-     compiler has no arm for than a method the program expects to miss.
+     that rescue the call stays refused where it is more likely a builtin the
+     compiler has no arm for than a method the program expects to miss; it
+     raises where the bare-call owner says every self misses it and CRuby has
+     no method of the name (cplan_bare_raises).
      A `send(:name, ...)` (`public_send` too) names its method at run time,
      as such a probe does: the call it was rewritten to (send_blind,
      vis_enforce) raises the NoMethodError CRuby does when it runs, and a body
@@ -26322,7 +26324,8 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
   if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && g_gate_raise && !nt_vcall(nt, id) &&
       nt_ref(nt, id, "block") < 0 && (!an_user_defines_method(c, name) || (g_ie_class_id < 0 && cplan_bare_misses(c, id))) && !attr_named &&
       !builtin_object_method_known(name) && !cplan_module_call_on_class(c, id) &&
-      (call_rescued_as_missing(nt, id) || nt_str(nt, id, "send_blind") || nt_str(nt, id, "vis_enforce"))) {
+      (call_rescued_as_missing(nt, id) || nt_str(nt, id, "send_blind") || nt_str(nt, id, "vis_enforce") ||
+       cplan_bare_raises(c, id))) {
     int plain = !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK);
     if (plain && emit_bare_self_raise(c, id, CM_NOMETHOD_SELF, b)) return 1;
     if (plain) {

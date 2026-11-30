@@ -178,6 +178,9 @@ int is_builtin_helper_name(const char *n) {
   size_t l = n ? strlen(n) : 0;
   return l > 2 && n[0] == '_' && n[1] == '_' && !(n[l - 1] == '_' && n[l - 2] == '_');
 }
+/* A call the compiler made, not the program: one a desugar makes for its own
+   lowering (`__enum_chain_of`, a helper's name), or leaves out of the tree */
+int is_compiler_call_name(const char *n) { return is_builtin_helper_name(n) || (n && sp_streq(n, ORPHANED_CALL_NAME)); }
 
 /* A call that can run code the analysis does not see, or capture a String:
    send and its siblings, call, new, lambda/proc, freeze, eval, and the
@@ -3098,6 +3101,7 @@ int is_alias_method_name(const char *n) { return n && sp_streq(n, "alias_method"
 const char EXTEND_NAME[] = "extend";
 const char DEFINE_METHOD_NAME[] = "define_method";
 const char RT_BODY_METHOD_NAME[] = "__spinel_rt_body";
+const char ORPHANED_CALL_NAME[] = "__orphaned__";
 int is_define_method_name(const char *n) {
   return n && sp_streq(n, DEFINE_METHOD_NAME);
 }

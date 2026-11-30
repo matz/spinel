@@ -9684,6 +9684,11 @@ int cplan_bare_all_raise(Compiler *c, int id) { return bare_all_raise(c, id, 1);
 /* See call_plan.h. */
 int cplan_bare_misses(Compiler *c, int id) { return cplan_bare_site(c, id) && bare_all_raise(c, id, 0); }
 /* See call_plan.h. */
+int cplan_bare_raises(Compiler *c, int id) {
+  const char *nm = nt_str(c->nt, id, "name");
+  return nm && !core_method_name_any(nm) && !is_compiler_call_name(nm) && cplan_bare_misses(c, id);
+}
+/* See call_plan.h. */
 int cplan_subtree_missing(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0) return 0;

@@ -23223,6 +23223,11 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
     int ek = ret_empty ? ret_empty[s] : 0;
     if (r == TY_UNKNOWN && !g_infer_optimistic && !tk && (ek == 1 || ek == 2))
       r = ek == 1 ? TY_POLY_ARRAY : TY_POLY_POLY_HASH;
+    /* ...and beside nil (`return [] if c; nil`) the value is that container
+       or nil, which its slot holds as NULL: typed nil, the method answered
+       nil for the literal */
+    if (r == TY_NIL && !tk && (ek == 1 || ek == 2))
+      r = ek == 1 ? TY_POLY_ARRAY : TY_POLY_POLY_HASH;
   }
   if (has_ret && has_ret[s] && ret_empty && ret_empty[s] &&
       (an_empty_container_disagrees(ret_empty[s] & 1, r) ||

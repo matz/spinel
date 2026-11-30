@@ -9610,8 +9610,14 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
         emit_pm_deconstruct_keys_call_arg(c, dm, pat, &kab2);
         buf_printf(b, " _t%d = ", arm_t);
         emit_obj_deconstruct_open(c, pt, rrt, t, b);
-        if (isv) buf_printf(b, "sp_%s_deconstruct_keys(_t%d, %s)", dcn, t, kab2.p ? kab2.p : "sp_box_nil()");
-        else     buf_printf(b, "sp_%s_deconstruct_keys((sp_%s *)_t%d, %s)", dcn, dcn, t, kab2.p ? kab2.p : "sp_box_nil()");
+        /* a method that may answer nil beside its Hash answers boxed
+           (repr_of_ret): the Hash is read out of the box */
+        Buf dkc; memset(&dkc, 0, sizeof dkc);
+        if (isv) buf_printf(&dkc, "sp_%s_deconstruct_keys(_t%d, %s)", dcn, t, kab2.p ? kab2.p : "sp_box_nil()");
+        else     buf_printf(&dkc, "sp_%s_deconstruct_keys((sp_%s *)_t%d, %s)", dcn, dcn, t, kab2.p ? kab2.p : "sp_box_nil()");
+        if (repr_of_ret(c, &c->scopes[dm]).as_ty == TY_POLY && drt != TY_POLY) emit_unbox_text(c, drt, dkc.p, b);
+        else buf_puts(b, dkc.p);
+        free(dkc.p);
         emit_obj_deconstruct_close(c, pt, rrt, b);
         buf_puts(b, ";\n");
         free(kab2.p);

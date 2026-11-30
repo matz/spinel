@@ -10095,7 +10095,7 @@ sp_Enumerator *sp_Enumerator_new_from_rev(sp_RbVal arr) {
 
 sp_PolyArray *sp_Enumerator_to_a_yielded(sp_Enumerator *e, sp_bool as_args) {
   int pair = e ? e->yields_pair : 0;
-  sp_PolyArray *items = sp_Enumerator_to_a(e);
+  sp_PolyArray *items = sp_enum_to_a(e, TRUE);
   SP_GC_ROOT(items);
   if (!pair && !as_args) return items;
   for (sp_int i = 0; i < items->len; i++) {

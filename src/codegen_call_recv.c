@@ -6060,6 +6060,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
     if (fbn >= 1) {
       int keep_truthy = !pf_rej;  /* select/filter/find_all keep truthy */
       int trecv = ++g_tmp, ti = ++g_tmp, tres = ++g_tmp, tbox = ++g_tmp;
+      int gather = block_binds_gathered(c, fblock), thash = 0;
       Buf rb = expr_buf(c, recv);
       /* Keep the receiver boxed as well as coerced: Hash#select answers a
          Hash, Array#select an Array, and only the runtime value says which
@@ -6086,7 +6087,6 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
          values (find_all yields the pair whole, as Hash#each does): a lone
          `|k|` takes the key, and a block of any other shape than plain
          requireds binds the step's values by the proc distribution. */
-      int gather = block_binds_gathered(c, fblock), thash = 0;
       int lone = !gather && bp && !block_param_name(c, fblock, 1) && !block_rest_marker(c, fblock) &&
                  !block_param_is_multi(c, fblock, 0);
       if ((gather || lone) && !pf_fa) {
@@ -6095,21 +6095,39 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
         buf_printf(g_pre, "int _t%d = _t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id);\n",
                    thash, tbox, tbox);
       }
+      int tpair = 0;
+      if (gather) {
+        tpair = ++g_tmp;
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "int _t%d = sp_poly_yields_pair(_t%d);\n", tpair, tbox);
+      }
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < (_t%d.tag != SP_TAG_NIL ? sp_poly_arr_len_ex(_t%d) : _t%d->len); _t%d++) {\n",
                  ti, ti, twalk, twalk, trecv, ti);
-      char es[160];
-      snprintf(es, sizeof es, "(_t%d.tag != SP_TAG_NIL ? sp_enum_walk_at(_t%d, _t%d) : sp_PolyArray_get(_t%d, _t%d))",
-               twalk, twalk, ti, trecv, ti);
+      int item = ++g_tmp;
+      char es[128];
+      snprintf(es, sizeof es, "(_t%d.tag != SP_TAG_NIL ? _t%d : sp_PolyArray_get(_t%d, _t%d))", twalk, item, trecv, ti);
       int splat = 0;
       if (gather) {
-        char vals[256];
-        if (thash) snprintf(vals, sizeof vals, "sp_yielded_args(_t%d, %s)", thash, es);
-        else snprintf(vals, sizeof vals, "sp_yielded_args(0, %s)", es);
+        int raw = ++g_tmp;
+        emit_indent(g_pre, g_indent + 1);
+        buf_printf(g_pre, "sp_RbVal _t%d = _t%d.tag != SP_TAG_NIL ? sp_enum_walk_step(_t%d, _t%d) : sp_PolyArray_get(_t%d, _t%d);\n",
+                   raw, twalk, twalk, ti, trecv, ti);
+        emit_indent(g_pre, g_indent + 1);
+        buf_printf(g_pre, "sp_RbVal _t%d = sp_enum_step_item(_t%d, _t%d); SP_GC_ROOT_RBVAL(_t%d);\n",
+                   item, tpair, raw, item);
+        char vals[128];
+        if (thash) snprintf(vals, sizeof vals, "sp_yielded_item_args(_t%d, _t%d, _t%d)", thash, raw, item);
+        else snprintf(vals, sizeof vals, "sp_yielded_item_args(0, _t%d, _t%d)", raw, item);
         emit_boxed_step_binds(c, fblock, vals, g_pre, g_indent + 1, 0);
         splat = 1;
       }
-      else splat = emit_iter_autosplat(c, fblock, TY_POLY_ARRAY, es, g_indent + 1);
+      else {
+        emit_indent(g_pre, g_indent + 1);
+        buf_printf(g_pre, "sp_RbVal _t%d = _t%d.tag != SP_TAG_NIL ? sp_enum_walk_at(_t%d, _t%d) : sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n",
+                   item, twalk, twalk, ti, item);
+        splat = emit_iter_autosplat(c, fblock, TY_POLY_ARRAY, es, g_indent + 1);
+      }
       if (!splat && bp && thash) {
         emit_indent(g_pre, g_indent + 1);
         buf_printf(g_pre, "sp_RbVal lv_%s = sp_yielded_first(_t%d, %s);\n", bp, thash, es);

@@ -16159,14 +16159,14 @@ static int desugar_yielder_block_arg(Compiler *c) {
           nt_node_set_ref(nt, ba, "expression", trecv);
           changed = 1;
         }
-      /* `y.to_proc.call(v)` / `.()` / `[v]` -> `y << v` */
+      /* A direct Proc call uses the yielder's yield arguments and returns
+         the value fed to the suspended fiber. */
       for (int cl = 0; cl < n0; cl++) {
         if (nt_kind(nt, cl) != NK_CallNode || nt_ref(nt, cl, "receiver") != id) continue;
         const char *cnm = nt_str(nt, cl, "name");
         if (!cnm || !is_call_or_yield(cnm)) continue;
-        nt_node_set_str(nt, cl, "name", "<<");
+        nt_node_set_str(nt, cl, "name", "yield");
         nt_node_set_ref(nt, cl, "receiver", trecv);
-        nt_node_set_int(nt, cl, "yielder_push", 1);
         changed = 1;
       }
     }

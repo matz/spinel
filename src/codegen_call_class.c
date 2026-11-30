@@ -1243,7 +1243,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         if (argc >= 2 && !order_operand_inert(c, id, argv[1], 0)) {
           buf_printf(b, "; SP_GC_ROOT(_t%d); (void)(", tv); emit_expr_for_effect(c, argv[1], b); buf_puts(b, ")");
         }
-        buf_printf(b, "; (sp_bool)(_t%d && !_t%d->is_chain && !_t%d->is_product); })", tv, tv, tv);
+        buf_printf(b, "; sp_enum_has_external_cursor(_t%d); })", tv);
         if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, ")");
         return 1;
       }

@@ -34,6 +34,17 @@ static inline sp_bool sp_poly_is_empty_step(sp_RbVal v) {
   return v.tag == SP_TAG_NIL && v.cls_id == 1;
 }
 
+/* A Ruby item made from a packed step owns its Array. A singleton re-yield
+   can then forward that ordinary Array with its identity intact. */
+sp_RbVal sp_yield_pack_item(sp_RbVal v);
+static inline sp_RbVal sp_yield_one(sp_RbVal v) {
+  if (SP_UNLIKELY(sp_poly_is_empty_step(v))) return sp_box_nil();
+  return SP_UNLIKELY(sp_poly_is_pack(v)) ? sp_yield_pack_item(v) : v;
+}
+static inline sp_RbVal sp_enum_step_item(int pair, sp_RbVal v) {
+  return pair == SP_PAIR_PACKED ? sp_yield_one(v) : v;
+}
+
 typedef struct {
   sp_PolyArray *items; sp_int cursor;   /* materialized mode (items != NULL) */
   void (*gen)(sp_Fiber *);                /* generator body (fiber mode, gen != NULL) */
@@ -160,6 +171,11 @@ static inline sp_EnumRunStep sp_enum_run_pull(sp_Enumerator *source, sp_Fiber **
   }
   *out = items->data[(*cursor)++];
   return SP_ENUM_RUN_YIELD;
+}
+
+/* Chain and Product implement Enumerable without external cursor methods. */
+static inline sp_bool sp_enum_has_external_cursor(const sp_Enumerator *e) {
+  return e && !e->is_chain && !e->is_product;
 }
 
 /* An Enumerator a String handle backs, or one built on it, or a walk copy of

@@ -4861,7 +4861,8 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "if (sp_enum_run_pull(_t%d, &_t%d, &_t%d, sp_box_nil(), &_t%d) != SP_ENUM_RUN_YIELD) break;\n",
                te, tf, tidx, tv);
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", tv);
+    buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d); _t%d = sp_enum_step_item(_t%d->yields_pair, _t%d);\n",
+               tv, tv, te, tv);
   }
   free(source_limit.p);
   free(lo_b.p);
@@ -6112,6 +6113,14 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
   }
   if (recv < 0 && sp_streq(name, "__enum_pairs") && argc == 1) {
     buf_puts(b, "sp_enum_pairs_new("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+    return 1;
+  }
+  if (argc == 2 && an_builtin_enum_item_call(nt, id)) {
+    buf_puts(b, "sp_enum_step_item(sp_poly_yields_pair(");
+    emit_boxed(c, argv[0], b);
+    buf_puts(b, "), ");
+    emit_boxed(c, argv[1], b);
+    buf_puts(b, ")");
     return 1;
   }
   /* Enumerable count arguments use the same strict conversion as native counts. */
@@ -24160,7 +24169,8 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     int te = ++g_tmp;
     buf_printf(b, "({ sp_Enumerator *_t%d = sp_poly_blockless_enum(", te);
     emit_boxed(c, recv, b);
-    buf_printf(b, ", \"%s\"); _t%d->meth = SPL(\"%s\"); _t%d; })", name, te, name, te);
+    buf_printf(b, ", \"%s\", %d); _t%d->meth = SPL(\"%s\"); _t%d; })",
+               name, is_select_reject(name), te, name, te);
     return 1;
   }
   if (recv >= 0 && argc <= sp_streq(name, "find") && nt_ref(nt, id, "block") < 0 &&
@@ -24361,8 +24371,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
        /* blockless Enumerable methods yield an external Enumerator over the
           [key, value] pairs (the block-consuming chain is a later feature) */
        sp_streq(name, "map") || sp_streq(name, "collect") ||
-       sp_streq(name, "select") || sp_streq(name, "filter") ||
-       sp_streq(name, "reject") || sp_streq(name, "find") ||
+       is_select_reject(name) || sp_streq(name, "find") ||
        sp_streq(name, "detect") || sp_streq(name, "find_all") ||
        sp_streq(name, "flat_map") || sp_streq(name, "filter_map") ||
        sp_streq(name, "sort_by") || sp_streq(name, "min_by") ||
@@ -24382,8 +24391,10 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
          stored `h.select` answered the whole Hash from `.with_index { }` */
       int ts = ++g_tmp;
       buf_printf(&eb, "({ sp_RbVal _t%d = ", ts); emit_boxed(c, recv, &eb);
-      buf_printf(&eb, "; SP_GC_ROOT_RBVAL(_t%d); sp_enum_with_src(sp_Enumerator_new_from(_t%d), _t%d, SPL(\"%s\")); })",
-                 ts, ts, ts, name);
+      /* Hash's filters yield two arguments. Enumerable's traversal of the
+         same Hash gets each entry as one Array. */
+      buf_printf(&eb, "; SP_GC_ROOT_RBVAL(_t%d); sp_enum_with_src(%s(_t%d), _t%d, SPL(\"%s\")); })",
+                 ts, is_select_reject(name) ? "sp_enum_pairs_new" : "sp_Enumerator_new_from", ts, ts, name);
     }
     /* ...unless the dispatch's Hash face is emitting it and boxes the
        call's value itself (g_pp_hash_boxes) */

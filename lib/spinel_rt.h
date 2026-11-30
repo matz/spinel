@@ -7325,6 +7325,7 @@ static sp_StrArray *sp_StrArray_from_elems(sp_RbVal v) {
   for (sp_int i = 0; i < p->len; i++) sp_StrArray_push_e(r, sp_poly_elem_e(p->data[i]));
   return r;
 }
+static inline sp_RbVal sp_yield_one(sp_RbVal v);
 static sp_RbVal sp_poly_shl(sp_RbVal a, sp_RbVal b) {
   /* Proc#<< composes the other way round: `f << g` calls g then f (#2880) */
   if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_PROC &&
@@ -7335,7 +7336,7 @@ static sp_RbVal sp_poly_shl(sp_RbVal a, sp_RbVal b) {
   if (sp_poly_is_user_obj(a)) return sp_poly_binop_bad("<<", a, b);
   /* a generator's yielder captured by a proc: Fiber.yield on the generator's
      own fiber, which is the one the proc runs on */
-  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_YIELDER) { sp_Fiber_yield(b); return a; }
+  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_YIELDER) { sp_Fiber_yield(sp_yield_one(b)); return a; }
   /* Dispatch by recv cls_id: an IntArray / PolyArray / etc. boxed
      into a poly slot still wants Array#<< (push), not Integer#<<
      (bit-shift). Falls through to bit-shift only when the recv is
@@ -15776,12 +15777,14 @@ static sp_Enumerator *sp_poly_enum_for_each(sp_RbVal v) {
    a String, Symbol, number, nil or boolean has none of them, CRuby's
    NoMethodError naming the method as written; an object is enumerated as
    sp_Enumerator_new_from enumerates it. */
-static sp_Enumerator *sp_poly_blockless_enum(sp_RbVal v, const char *m) {
+static sp_Enumerator *sp_enum_pairs_new(sp_RbVal arr);
+static sp_Enumerator *sp_poly_blockless_enum(sp_RbVal v, const char *m, sp_bool hash_filter) {
   if (v.tag != SP_TAG_OBJ || !v.v.p || v.cls_id == SP_BUILTIN_STRBUF)
     sp_raise_cls("NoMethodError", sp_nomethod_msg(m, v));
   /* a user object with no #each answers the NoMethodError of the call (it
      enumerated as an empty one); one with an #each is walked once, here */
   if (v.cls_id >= 0) return sp_Enumerator_new_from(sp_box_poly_array(sp_poly_to_a_arr_as(v, m, 0)));
+  if (hash_filter && sp_poly_is_hash_kind(v.cls_id)) return sp_enum_pairs_new(v);
   return sp_Enumerator_new_from(v);
 }
 /* Integer#times / #upto / #downto without a block: an Enumerator over the
@@ -15993,7 +15996,7 @@ static sp_PolyArray *sp_yielded_args(int pair, sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);
   sp_PolyArray *r = sp_PolyArray_new();
   SP_GC_ROOT(r);
-  if (sp_poly_is_empty_step(v)) return r;
+  if (pair == SP_PAIR_PACKED && sp_poly_is_empty_step(v)) return r;
   if (sp_yielded_packed(pair, v)) {
     sp_int n = sp_poly_length(v);
     for (sp_int i = 0; i < n; i++) sp_PolyArray_push(r, sp_poly_arr_get(v, i));
@@ -16011,6 +16014,7 @@ static int sp_poly_yields_pair(sp_RbVal v) {
 }
 /* sp_Enumerator_to_a with each item as such a block binds it: `as_args`
    for a lone `|*r|`, else a lone `|x|`. */
+sp_PolyArray *sp_enum_to_a(sp_Enumerator *e, sp_bool steps);
 sp_PolyArray *sp_Enumerator_to_a(sp_Enumerator *e);
 sp_PolyArray *sp_Enumerator_to_a_yielded(sp_Enumerator *e, sp_bool as_args);
 /* __enum_pairs(arr): an Enumerator over [element, memo] pairs, each step
@@ -16020,21 +16024,6 @@ static sp_Enumerator *sp_enum_pairs_new(sp_RbVal arr) {
   sp_Enumerator *e = sp_Enumerator_new_from(arr);
   e->yields_pair = TRUE;
   return e;
-}
-/* What a generator step `y << v` / `y.yield(v)` yields: v, as one value.
-   A pack another generator's step made can reach here as an item it
-   handed out (`g.to_a[0]`), and yielded as it is it would read as a step
-   of several values: it goes on as a plain Array of the same values. */
-static SP_NOINLINE sp_RbVal sp_yield_one_unpack(sp_RbVal v) {
-  SP_GC_ROOT_RBVAL(v);
-  sp_PolyArray *src = (sp_PolyArray *)v.v.p;
-  sp_PolyArray *r = sp_PolyArray_new();
-  SP_GC_ROOT(r);
-  for (sp_int i = 0; i < src->len; i++) sp_PolyArray_push(r, src->data[i]);
-  return sp_box_poly_array(r);
-}
-static inline sp_RbVal sp_yield_one(sp_RbVal v) {
-  return SP_UNLIKELY(sp_poly_is_pack(v)) ? sp_yield_one_unpack(v) : v;
 }
 /* What a generator step `y.yield(*xs)` yields: one value for a one-element
    xs, an empty step for an empty one, a pack of xs's values for more, and a value
@@ -16051,9 +16040,6 @@ static sp_RbVal sp_yield_splat_pack(sp_RbVal a) {
   for (sp_int i = 0; i < n; i++) sp_PolyArray_push(r, sp_poly_arr_get(a, i));
   return sp_box_poly_array(r);
 }
-/* An Enumerator.new generator whose body yields several values in a step
-   (`y.yield(a, b)`): the fiber packs each such step as an Array made by
-   sp_PolyArray_new_pack, and a step that yields one value leaves it as is. */
 /* What `e.each { }` answers once a walk of a materialized Enumerator ends:
    the collection it was made from, else its items. A generator answers its
    body's value, which the walk reads off the fiber's last resume. */
@@ -16096,6 +16082,7 @@ static sp_RbVal sp_poly_each_walk_answer(sp_RbVal v, sp_RbVal walk) {
   }
   return sp_poly_each_answer(v);
 }
+/* A Ruby Yielder packs multi-argument steps, including through its Proc. */
 static sp_Enumerator *sp_enum_mark_pair(sp_Enumerator *e) SP_UNUSED;
 static sp_Enumerator *sp_enum_mark_pair(sp_Enumerator *e) {
   e->yields_pair = SP_PAIR_PACKED;
@@ -16535,14 +16522,48 @@ static void sp_enum_product_kw_check(sp_RbVal kw) {
   for (sp_int i = 0; i < ks->len; i++) sp_kwargs_list_add(list, &n, &cnt, sp_poly_inspect(ks->data[i]));
   sp_raise_kw_error("unknown", cnt, list);
 }
-sp_RbVal sp_Enumerator_next(sp_Enumerator *e);
-sp_RbVal sp_Enumerator_peek(sp_Enumerator *e);
-/* #next_values / #peek_values return the yielded value(s) as an array. A yield of
-   several values (already a poly array element) is returned as-is; a single value
-   is wrapped in a one-element array. (#2482) */
-sp_PolyArray *sp_enum_values_wrap(sp_RbVal v);
-sp_PolyArray *sp_Enumerator_next_values(sp_Enumerator *e);
-sp_PolyArray *sp_Enumerator_peek_values(sp_Enumerator *e);
+sp_RbVal sp_enum_next_item(sp_Enumerator *e);
+sp_RbVal sp_enum_peek_item(sp_Enumerator *e);
+sp_RbVal sp_enum_feed_value(sp_Enumerator *e, sp_RbVal v);
+
+/* Check method availability before a Ruby call enters the external cursor.
+   Internal walks can use the same items on Chain and Product. */
+static inline sp_Enumerator *sp_enum_cursor_receiver(sp_Enumerator *e, const char *method,
+                                                    sp_int argc, sp_RbVal *argv) {
+  if (SP_UNLIKELY(!sp_enum_has_external_cursor(e))) {
+    sp_RbVal recv = sp_box_nullable_obj(e, SP_BUILTIN_ENUMERATOR);
+    SP_GC_ROOT_RBVAL(recv);
+    sp_raise_nomethod(sp_nomethod_msg_args(method, recv, argc, argv));
+  }
+  return e;
+}
+static sp_RbVal sp_Enumerator_next(sp_Enumerator *e) {
+  SP_GC_ROOT(e);
+  sp_RbVal v = sp_enum_next_item(sp_enum_cursor_receiver(e, "next", 0, NULL));
+  return sp_enum_step_item(e->yields_pair, v);
+}
+static sp_RbVal sp_Enumerator_peek(sp_Enumerator *e) {
+  SP_GC_ROOT(e);
+  sp_RbVal v = sp_enum_peek_item(sp_enum_cursor_receiver(e, "peek", 0, NULL));
+  return sp_enum_step_item(e->yields_pair, v);
+}
+/* Values readers use the same yield arity as a splat block. The returned
+   argument Array belongs to the reader, including for a cached peek. */
+static sp_PolyArray *sp_Enumerator_next_values(sp_Enumerator *e) {
+  SP_GC_ROOT(e);
+  sp_RbVal v = sp_enum_next_item(sp_enum_cursor_receiver(e, "next_values", 0, NULL));
+  return sp_yielded_args(e->yields_pair, v);
+}
+static sp_PolyArray *sp_Enumerator_peek_values(sp_Enumerator *e) {
+  SP_GC_ROOT(e);
+  sp_RbVal v = sp_enum_peek_item(sp_enum_cursor_receiver(e, "peek_values", 0, NULL));
+  return sp_yielded_args(e->yields_pair, v);
+}
+static sp_RbVal sp_Enumerator_feed(sp_Enumerator *e, sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(v);
+  return sp_enum_feed_value(sp_enum_cursor_receiver(e, "feed", 1, &v), v);
+}
+
 sp_Enumerator *sp_Enumerator_rewind(sp_Enumerator *e);
 /* Enumerator#size, defined after sp_proc_call so a callable size can be driven
    through the boxed-return channel. */
@@ -16550,7 +16571,6 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e);
 /* Enumerator#feed(v): sets the value the generator's next Fiber.yield returns
    (inside `y.yield`). Raises TypeError if a feed value is already pending, per
    CRuby; consumed by the next #next. Returns nil. */
-sp_RbVal sp_Enumerator_feed(sp_Enumerator *e, sp_RbVal v);
 /* Enumerator#take(n) / #first(n): collect up to n values from a fresh run of the
    source (independent of the #next cursor), matching CRuby. */
 sp_PolyArray *sp_Enumerator_take(sp_Enumerator *e, sp_int n);
@@ -16599,6 +16619,10 @@ static sp_RbVal sp_zip_block_row(sp_RbVal recv, sp_PolyArray *ops, sp_int i, sp_
 static sp_PolyArray *sp_enum_to_a_boxed(sp_RbVal v) {
   return sp_Enumerator_to_a((sp_Enumerator *)v.v.p);
 }
+static sp_PolyArray *sp_yielded_item_args(int pair, sp_RbVal step, sp_RbVal item) {
+  if (sp_poly_is_empty_step(step)) return sp_PolyArray_new();
+  return sp_yielded_args(pair, item);
+}
 /* A fresh run of `e`: the same source with a fiber and cursor of its own,
    so a method that walks it one item at a time leaves e's #next position
    where it was, as CRuby's internal iteration does. */
@@ -16634,10 +16658,20 @@ static sp_PolyArray *sp_enum_finite_items(sp_RbVal v) {
 /* The walk's length so far: one past the index it reads next while the
    source still has that item, pulling it now if it has not been. */
 SP_COLD sp_int sp_enum_walk_len(sp_RbVal v);
-static SP_COLD SP_NOINLINE sp_RbVal sp_enum_walk_at(sp_RbVal v, sp_int i) {
+static sp_RbVal sp_enum_walk_step(sp_RbVal v, sp_int i) {
   sp_Enumerator *w = (sp_Enumerator *)v.v.p;
   if (i >= w->walk_next) w->walk_next = i + 1;
   return (i >= 0 && i < w->walk_buf->len) ? w->walk_buf->data[i] : sp_box_nil();
+}
+static sp_RbVal sp_enum_walk_at(sp_RbVal v, sp_int i) {
+  return sp_enum_step_item(sp_poly_yields_pair(v), sp_enum_walk_step(v, i));
+}
+/* A block that binds yield arity reads the encoded step from a walker.
+   Ordinary receivers keep the item accessor chosen by the caller. */
+static inline sp_RbVal sp_poly_yield_step(sp_RbVal a, sp_int i, int pair,
+                                         sp_RbVal (*item_at)(sp_RbVal, sp_int)) {
+  if (pair == SP_PAIR_PACKED && sp_enum_is_walker(a)) return sp_enum_walk_step(a, i);
+  return item_at(a, i);
 }
 /* Enumerator#find_index(v), and include? by way of it: a run of its own
    pulls one item at a time and keeps none it has passed, so an endless one
@@ -17651,12 +17685,13 @@ static sp_RbVal sp_poly_enum_proc(sp_RbVal recv, int op, sp_Proc *blk) {
          op == SP_PENUM_NONE)) {
       SP_GC_ROOT_RBVAL(walk);
       for (sp_int i = 0; i < sp_poly_arr_len_ex(walk); i++) {
-        sp_RbVal e = sp_poly_each_elem(walk, i);
-        sp_RbVal a = first_of_pair ? sp_yielded_first(pair, e) : e;
+        sp_RbVal e = sp_enum_walk_step(walk, i);
+        sp_RbVal a = first_of_pair ? sp_yielded_first(pair, e) : sp_enum_step_item(pair, e);
+        SP_GC_ROOT_RBVAL(a);
         switch (op) {
           case SP_PENUM_EACH: sp_penum_call1(blk, a); break;
           case SP_PENUM_EACH_WITH_INDEX: sp_penum_call2(blk, a, sp_box_int(i)); break;
-          case SP_PENUM_FIND: if (sp_poly_truthy(sp_penum_call1(blk, a))) return e; break;
+          case SP_PENUM_FIND: if (sp_poly_truthy(sp_penum_call1(blk, a))) return a; break;
           case SP_PENUM_FIND_INDEX: if (sp_poly_truthy(sp_penum_call1(blk, a))) return sp_box_int(i); break;
           case SP_PENUM_ANY: if (sp_poly_truthy(sp_penum_call1(blk, a))) return sp_box_bool(TRUE); break;
           case SP_PENUM_ALL: if (!sp_poly_truthy(sp_penum_call1(blk, a))) return sp_box_bool(FALSE); break;
@@ -17691,7 +17726,10 @@ static sp_RbVal sp_poly_enum_proc(sp_RbVal recv, int op, sp_Proc *blk) {
   /* a walker's length is only what it has pulled so far, so it is read
      again at each step until the source runs out */
   if (!live && sp_enum_is_walker(walk)) {
-    for (sp_int i = 0; i < sp_poly_arr_len_ex(walk); i++) sp_PolyArray_push(src, sp_poly_each_elem(walk, i));
+    for (sp_int i = 0; i < sp_poly_arr_len_ex(walk); i++) {
+      sp_RbVal e = sp_enum_walk_step(walk, i);
+      sp_PolyArray_push(src, first_of_pair || spread_pair ? e : sp_enum_step_item(pair, e));
+    }
     n = src->len;
   }
   else

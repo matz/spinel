@@ -2306,21 +2306,15 @@ static int mf_uses_callee(const NodeTable *nt, int node) {
   return 0;
 }
 
-/* Does every branch of the chain at `node`, else included, define an arm
-   of `base`, none using __callee__? Then one of them always runs. */
-static int mf_chain_covers(const NodeTable *nt, int node, const char *base, int len) {
+/* Does no arm of `base` in the chain at `node` use __callee__? */
+static int mf_chain_ok(const NodeTable *nt, int node, const char *base, int len) {
   for (; node >= 0; node = mf_next_branch(nt, node)) {
-    int st = nt_ref(nt, node, "statements"), n = 0, hit = 0;
+    int st = nt_ref(nt, node, "statements"), n = 0;
     const int *b = st >= 0 ? nt_arr(nt, st, "body", &n) : NULL;
-    for (int i = 0; i < n; i++) {
-      if (!mf_arm_of(nt, b[i], base, len)) continue;
-      if (mf_uses_callee(nt, b[i])) return 0;
-      hit = 1;
-    }
-    if (!hit) return 0;
-    if (nt_kind(nt, node) == NK_ElseNode) return 1;
+    for (int i = 0; i < n; i++)
+      if (mf_arm_of(nt, b[i], base, len) && mf_uses_callee(nt, b[i])) return 0;
   }
-  return 0;
+  return 1;
 }
 
 /* The module ModuleNode `dn` opens, or -1. */
@@ -2393,7 +2387,9 @@ static void mf_mark_cond_arms(Compiler *c, int ci, int node, const char *only) {
     int len = mf_arm_base_len(nm);
     if (len < 0 || !mf_arm_of(nt, b[i], nm, len)) continue;
     if (only && ((int)strlen(only) != len || strncmp(nm, only, (size_t)len))) continue;
-    if (!mf_chain_covers(nt, node, nm, len) || mf_module_blocks(c, ci, nm, len)) continue;
+    /* (a chain with no else, or a branch with no arm, may run none: the
+       dispatcher's NoMethodError then names the module it ran on) */
+    if (!mf_chain_ok(nt, node, nm, len) || mf_module_blocks(c, ci, nm, len)) continue;
     for (int br = node; br >= 0; br = mf_next_branch(nt, br)) {
       int bs = nt_ref(nt, br, "statements"), bn = 0;
       const int *bb = bs >= 0 ? nt_arr(nt, bs, "body", &bn) : NULL;

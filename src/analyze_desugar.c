@@ -12414,6 +12414,7 @@ static int splat_feeds_user_method(Compiler *c, int sp) {
 
 static int cdef_local(NodeTable *nt, const char *ty, const char *nm);
 static int cdef_stmts(NodeTable *nt, int st);
+static int module_answers_own_defs(const NodeTable *nt, int mod);
 static int mm_user(Compiler *c, int id, int k);
 /* `t.<name>(:to_a[, true])`: the gate's ask of respond_to? or respond_to_missing? */
 static int splat_ask_call(Compiler *c, const char *tn, const char *name, int nargs) {
@@ -18719,6 +18720,24 @@ int desugar_conditional_defs(Compiler *c) {
     /* a class's or module's hook (included, inherited, method_added and
        the like) left undefined is the core's, a no-op: super reaches it */
     int els = g[0].cm && is_module_hook_name(base) ? disp_super_call(nt, ar, blk) : disp_raise_no_method(c, base, msg, ar, 0);
+    /* a module that answers its own defs (module_function, extend self):
+       the dispatcher runs on the module or on an includer's object, and
+       CRuby's NoMethodError names the one it ran on */
+    if (!g[0].cm && cn && class_def_is_module(nt, g[0].cls) && module_answers_own_defs(nt, g[0].cls)) {
+      char hm[600], hi[600];
+      snprintf(hm, sizeof hm, "undefined method '%s' for module ", base);
+      snprintf(hi, sizeof hi, "undefined method '%s' for an instance of ", base);
+      int mc = nt_new_node(nt, "ConstantReadNode");
+      nt_node_set_str(nt, mc, "name", "Module");
+      int pr = fwd_new_call(nt, nt_new_node(nt, "SelfNode"), "is_a?", mc);
+      nt_mark_builtin_call(nt, pr);
+      int ifn = nt_new_node(nt, "IfNode"), el = nt_new_node(nt, "ElseNode");
+      nt_node_set_ref(nt, ifn, "predicate", pr);
+      nt_node_set_ref(nt, ifn, "statements", cdef_stmts(nt, disp_raise_no_method_self(c, base, hm, 0, ar, 0)));
+      nt_node_set_ref(nt, el, "statements", cdef_stmts(nt, disp_raise_no_method_self(c, base, hi, 1, ar, 0)));
+      nt_node_set_ref(nt, ifn, "subsequent", el);
+      els = ifn;
+    }
     int def = disp_def_build(nt, g[ng - 1].def, base, nt_ref(nt, g[ng - 1].def, "receiver") >= 0, ar, blk,
                              arm, ng, els);
     free(arm);

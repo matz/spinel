@@ -1,6 +1,5 @@
-# spinel: reject-subclass: CallNode `m#__cond
-# Two ifs with no else: maybe no arm runs, and CRuby's NoMethodError then
-# names the module, where the dispatcher's raise names an instance.
+# Two ifs with no else under module_function: maybe no arm runs, and the
+# NoMethodError then names the module the call ran on, as CRuby's does.
 module M
   module_function
 

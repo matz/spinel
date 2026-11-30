@@ -1565,9 +1565,20 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
        identity shortcut would alias the original and o.dup == o would
        misreport true */
     if (argc0 == 0 && is_dup_clone && recv_tr.kind == RK_BOXED) {
+      /* (a Data's copy is frozen, as CRuby's: the program's Data classes by
+         their class ids) */
+      int nd = 0;
+      for (int k = 0; k < c->nclasses; k++) nd += c->classes[k].is_data;
+      int td = nd ? ++g_tmp : -1;
+      if (nd) buf_printf(b, "({ sp_RbVal _t%d = ", td);
       buf_printf(b, "sp_poly_dup(");
       emit_expr(c, recv, b);
       buf_printf(b, ", %d)", sp_streq(name, "clone") ? 1 : 0);
+      if (nd) {
+        buf_printf(b, "; if (_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (0", td, td);
+        for (int k = 0; k < c->nclasses; k++) if (c->classes[k].is_data) buf_printf(b, " || _t%d.cls_id == %d", td, k);
+        buf_printf(b, ")) sp_gc_freeze(_t%d.v.p); _t%d; })", td, td);
+      }
       return 1;
     }
     /* clone(freeze: <literal>) on a poly receiver: the immutability of the

@@ -9493,8 +9493,8 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
     int pat = nt_ref(nt, conds[w], "pattern");
     int stmts = nt_ref(nt, conds[w], "statements");
     if (pat < 0) continue;
-    const char *pty = nt_type(nt, pat);
-    if (!pty) continue;
+    NodeKind pk = nt_kind(nt, pat);
+    if (pk == NK_NONE) continue;
 
     /* `in PATTERN if GUARD` (or `unless GUARD`) is parsed as an If/UnlessNode
        wrapping the real pattern. Unwrap it so the pattern flows through the
@@ -9502,8 +9502,8 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
        scope (a guard can reference them). */
     int arm_guard = -1, arm_guard_negate = 0;
     pat = pm_unwrap_guard(nt, pat, &arm_guard, &arm_guard_negate);
-    pty = nt_type(nt, pat);
-    if (!pty) continue;
+    pk = nt_kind(nt, pat);
+    if (pk == NK_NONE) continue;
 
     emit_indent(b, indent); buf_puts(b, "{\n");
 
@@ -9523,21 +9523,21 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
        `in Sub(x:)` whenever its fields did. */
     Buf qual_buf = {NULL, 0, 0};
     g_pm_qual = NULL;
-    if (ty_is_object(pt) && (sp_streq(pty, "ArrayPatternNode") || sp_streq(pty, "HashPatternNode"))) {
+    if (ty_is_object(pt) && (pk == NK_ArrayPatternNode || pk == NK_HashPatternNode)) {
       int qn = nt_ref(nt, pat, "constant");
       if (qn >= 0 && emit_pm_cond(c, qn, t, pt, &qual_buf) && qual_buf.p) {
         if (sp_streq(qual_buf.p, "1")) { free(qual_buf.p); qual_buf.p = NULL; }
         else g_pm_qual = qual_buf.p;   /* "0" too: the arm then never deconstructs or matches */
       }
     }
-    if (pt == TY_MATCHDATA && sp_streq(pty, "HashPatternNode")) {
+    if (pt == TY_MATCHDATA && pk == NK_HashPatternNode) {
       char md[24]; snprintf(md, sizeof md, "_t%d", t);
       arm_t = emit_md_deconstruct_keys(b, indent + 1, md);
       arm_pt = TY_SYM_POLY_HASH;
       live_subject = t;   /* a no-match MatchData is NULL: nil, which no pattern deconstructs */
     }
     /* a hash pattern asks a Time for #deconstruct_keys: its fields (#3702) */
-    else if (pt == TY_TIME && sp_streq(pty, "HashPatternNode")) {
+    else if (pt == TY_TIME && pk == NK_HashPatternNode) {
       arm_t = ++g_tmp;
       emit_indent(b, indent + 1);
       buf_printf(b, "sp_SymPolyHash *_t%d = sp_time_deconstruct_all(_t%d); SP_GC_ROOT(_t%d);\n",
@@ -9545,7 +9545,7 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
       arm_pt = TY_SYM_POLY_HASH;
     }
     /* an array pattern asks a MatchData for #deconstruct: its captures (#3675) */
-    else if (pt == TY_MATCHDATA && sp_streq(pty, "ArrayPatternNode")) {
+    else if (pt == TY_MATCHDATA && pk == NK_ArrayPatternNode) {
       arm_t = ++g_tmp;
       emit_indent(b, indent + 1);
       buf_printf(b, "sp_PolyArray *_t%d = sp_MatchData_captures(_t%d); SP_GC_ROOT(_t%d);\n",
@@ -9558,7 +9558,7 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
        into a temp and match/bind against that (mirrors the MatchData path). A
        value-type object is passed to #deconstruct by value; a heap object by
        pointer. */
-    else if (ty_is_object(pt) && sp_streq(pty, "ArrayPatternNode")) {
+    else if (ty_is_object(pt) && pk == NK_ArrayPatternNode) {
       int isv = c->classes[ty_object_class(pt)].is_value_type;
       int ddef = -1;
       int dm = comp_deconstruct_method(c, pat, ty_object_class(pt), &ddef);
@@ -9639,7 +9639,7 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
         arm_pt = TY_POLY_ARRAY;
       }
     }
-    else if (ty_is_object(pt) && sp_streq(pty, "HashPatternNode")) {
+    else if (ty_is_object(pt) && pk == NK_HashPatternNode) {
       int isv = c->classes[ty_object_class(pt)].is_value_type;
       int ddef = -1;
       int dm = comp_deconstruct_keys_method(c, pat, ty_object_class(pt), &ddef);
@@ -9704,7 +9704,7 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
        constant is dropped and the arm is compiled as a bare array/hash pattern
        -- an is-Array check that a Struct instance never satisfies (#3179/#3180). */
     else if (pt == TY_POLY &&
-             (sp_streq(pty, "ArrayPatternNode") || sp_streq(pty, "HashPatternNode"))) {
+             (pk == NK_ArrayPatternNode || pk == NK_HashPatternNode)) {
       int cnode = nt_ref(nt, pat, "constant");
       int ccid = -1;
       if (cnode >= 0 && nt_type(nt, cnode) &&
@@ -9723,7 +9723,7 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
         if (!emit_poly_class_when(c, cnode, subj, &gb)) buf_puts(&gb, "0");
         buf_puts(b, gb.p ? gb.p : "0"); free(gb.p);
         buf_puts(b, ");\n");
-        int is_hash = sp_streq(pty, "HashPatternNode");
+        int is_hash = pk == NK_HashPatternNode;
         arm_t = ++g_tmp;
         emit_indent(b, indent + 1);
         if (is_hash) buf_printf(b, "sp_SymPolyHash *_t%d = sp_SymPolyHash_new(); SP_GC_ROOT(_t%d);\n", arm_t, arm_t);
@@ -9750,7 +9750,7 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
        #deconstruct, or a scalar) can never match -- fail the arm closed rather
        than emit `->len` / array accessors on a non-array pointer. (A hash
        pattern already fails closed below via a null hash cname.) */
-    if (sp_streq(pty, "ArrayPatternNode") && !ty_is_array(arm_pt) && arm_pt != TY_POLY)
+    if (pk == NK_ArrayPatternNode && !ty_is_array(arm_pt) && arm_pt != TY_POLY)
       reject_arm = 1;
 
     /* the qualifier guards this arm's own deconstruct only: a nested object
@@ -9767,14 +9767,14 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
        position temp (-1 if none). The arm matches when that position >= 0. */
     int find_pat = -1, find_pos = -1, find_arr = t;
     const char *find_k = NULL;
-    if (sp_streq(pty, "FindPatternNode") && !ty_is_array(pt) && pt != TY_POLY) {
+    if (pk == NK_FindPatternNode && !ty_is_array(pt) && pt != TY_POLY) {
       /* A statically non-array, non-poly scrutinee (a scalar or object) can never
          match a find pattern; fail closed rather than emit a coercion of a
          non-sp_RbVal value (which would not compile). */
       buf_puts(&cond_buf, "0");
       has_cond = 1;
     }
-    else if (sp_streq(pty, "FindPatternNode")) {
+    else if (pk == NK_FindPatternNode) {
       find_pat = pat;
       find_arr = t;
       TyKind elem_t;
@@ -9822,7 +9822,7 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
       buf_printf(&cond_buf, "_t%d >= 0", find_pos);
       has_cond = 1;
     }
-    else if (sp_streq(pty, "HashPatternNode")) {
+    else if (pk == NK_HashPatternNode) {
       /* hash pattern `in {k: subpat, ...}`: matches when the scrutinee is a hash
          that has every key and each value matches its sub-pattern. Compute the
          result into a bool temp (like the find pattern), then bind below. */
@@ -9934,7 +9934,7 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
       g_pm_hash_sink_indent = saved_sink_indent;
     }
     /* For IfNode the pattern is always a binding (LV), guard is separate */
-    if (sp_streq(pty, "IfNode")) has_cond = 0;
+    if (pk == NK_IfNode) has_cond = 0;
 
     int body_indent = indent + 1;
     if (poly_class_guard >= 0) {
@@ -9970,11 +9970,11 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
     int guard = arm_guard;
     int array_pat = -1;
 
-    if (sp_streq(pty, "LocalVariableTargetNode")) {
+    if (pk == NK_LocalVariableTargetNode) {
       const char *lnm = nt_str(nt, pat, "name");
       emit_pattern_bind(c, id, pred, lnm, pt, t, body_indent, b);
     }
-    else if (sp_streq(pty, "IfNode")) {
+    else if (pk == NK_IfNode) {
       guard = nt_ref(nt, pat, "predicate");
       int bs = nt_ref(nt, pat, "statements");
       if (bs >= 0 && nt_kind(nt, bs) == NK_StatementsNode) {
@@ -9989,7 +9989,7 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
         }
       }
     }
-    else if (sp_streq(pty, "CapturePatternNode")) {
+    else if (pk == NK_CapturePatternNode) {
       int tgt = nt_ref(nt, pat, "target");
       if (tgt >= 0 &&
           nt_kind(nt, tgt) == NK_LocalVariableTargetNode) {
@@ -10000,10 +10000,10 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
       if (val >= 0 && nt_kind(nt, val) == NK_ArrayPatternNode)
         array_pat = val;
     }
-    else if (sp_streq(pty, "ArrayPatternNode")) {
+    else if (pk == NK_ArrayPatternNode) {
       array_pat = pat;
     }
-    else if (sp_streq(pty, "HashPatternNode")) {
+    else if (pk == NK_HashPatternNode) {
       /* bind each value target from the hash: `{k:}` (shorthand) and `{k: v}`
          bind the value to a local; `{k: Class => v}` binds the capture target.
          The value is assigned through the local's declared C type. */
@@ -12484,8 +12484,8 @@ static int hc_node_ok(Compiler *c, int id, int stmt, HcRegion *r) {
       break;
     }
     default: {
-      int local = strncmp(ty, "LocalVariable", 13) == 0, ivar = strncmp(ty, "InstanceVariable", 16) == 0;
-      if ((local || ivar) && strstr(ty, "WriteNode")) {
+      int local = nt_is_lvar_only_write_kind(k), ivar = nt_is_ivar_write_kind(k);
+      if (local || ivar) {
         const char *wn = nt_str(nt, id, "name");
         if (!wn) return 0;
         /* an operator write calls its operator, which for a variable that
@@ -19428,9 +19428,9 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
      serves array-literal splices) -- override so the destructure path
      below runs; emit_expr's SplatNode arm already yields a normalized
      sp_PolyArray*. */
-  if (vty && sp_streq(vty, "SplatNode")) st = TY_POLY_ARRAY;
-  int multi_src = vty && (sp_streq(vty, "CallNode") || sp_streq(vty, "SuperNode") ||
-                          sp_streq(vty, "ForwardingSuperNode") || sp_streq(vty, "YieldNode"));
+  NodeKind vk = vty ? nt_kind(nt, value) : NK_NONE;
+  if (vk == NK_SplatNode) st = TY_POLY_ARRAY;
+  int multi_src = nt_is_multi_src_kind(vk);
   /* a value the assignment takes apart (cplan_masgn_takes_apart: a TY_POLY
      value may hold an array at runtime, as doom's `lump_name, mirrored =
      @sprite_index[key]` read through a local does, and an object the plan
@@ -26513,8 +26513,7 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
      receiver to the transformed value (value-semantics mutation, like <<). */
   #define STRBUF_LOCAL_OF(recv_, out_) do { \
     (out_) = NULL; \
-    const char *_rty = nt_type(nt, (recv_)); \
-    if (_rty && sp_streq(_rty, "LocalVariableReadNode")) { \
+    if (nt_kind(nt, (recv_)) == NK_LocalVariableReadNode) { \
       const char *_rn = nt_str(nt, (recv_), "name"); \
       Scope *_rs = _rn ? comp_scope_of(c, (recv_)) : NULL; \
       LocalVar *_rl = _rs ? scope_local(_rs, _rn) : NULL; \

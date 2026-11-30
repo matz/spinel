@@ -278,9 +278,9 @@ void comp_node_pbases(Compiler *c) {
   while (sp > 0) {
     int base = stack[--sp], k = stack[--sp];
     if (k < 0 || k >= n || c->node_pbase[k] != -2) continue;
-    const char *ty = nt_type(nt, k);
-    int is_def = ty && !strcmp(ty, "DefNode");
-    int is_cls = ty && (!strcmp(ty, "ClassNode") || !strcmp(ty, "ModuleNode") || !strcmp(ty, "SingletonClassNode"));
+    NodeKind kk = nt_kind(nt, k);
+    int is_def = kk == NK_DefNode;
+    int is_cls = kk == NK_ClassNode || kk == NK_ModuleNode || kk == NK_SingletonClassNode;
     if ((is_def || is_cls) && nt_int(nt, k, "node_bi", 0) == 0) {
       /* the base's key, `_`, then the name after its length in the source
          (5Cloud_3sum, 2ax3f for a?): a name holds `_` and `x` too, no name
@@ -294,11 +294,11 @@ void comp_node_pbases(Compiler *c) {
         nm = nt_str(nt, k, "name");
         if (nt_ref(nt, k, "receiver") >= 0) key[o++] = 's';
       }
-      else if (ty[0] == 'S') nm = "sclass";
+      else if (kk == NK_SingletonClassNode) nm = "sclass";
       else {
         nm = class_def_key(c, k);
       }
-      const char *nw = nm && *nm ? nm : ty;
+      const char *nw = nm && *nm ? nm : nt_type(nt, k);
       char sp[64];
       /* cut at 60, the spelling can lose all that tells two names apart */
       int cut = key_spell(sp, 60, 0, nw) > 60;

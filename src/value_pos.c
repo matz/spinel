@@ -175,9 +175,7 @@ static VpStep vp_write(VpWalk *w, VpItem *cur) {
 static VpStep vp_logical_write(VpWalk *w, VpItem *cur) {
   if (!(w->flags & VP_WRITES)) return VPSTEP_LEAF;
   vp_push(w, nt_ref(w->nt, cur->node, "value"), cur->node, 0, cur->depth, 0);
-  const char *t = nt_type(w->nt, cur->node);
-  size_t tl = strlen(t);
-  cur->reach |= tl >= 12 && strcmp(t + tl - 12, "AndWriteNode") == 0 ? VPR_FALSY : VPR_TRUTHY;
+  cur->reach |= nt_is_and_write_kind(nt_kind(w->nt, cur->node)) ? VPR_FALSY : VPR_TRUTHY;
   return VPSTEP_LEAF_THEN_EXPANDED;
 }
 

@@ -8349,8 +8349,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
       /* Bare call inside a class/module body: analyze may not have resolved the
          type. Look it up now. */
       if (at == TY_UNKNOWN && emit_self_class_body(c, provided) >= 0) {
-        const char *ptn = nt_type(c->nt, provided);
-        if (ptn && sp_streq(ptn, "CallNode") && nt_ref(c->nt, provided, "receiver") < 0) {
+        if (nt_kind(c->nt, provided) == NK_CallNode && nt_ref(c->nt, provided, "receiver") < 0) {
           const char *bn = nt_str(c->nt, provided, "name");
           int bsmi = bn ? call_target(c, provided, g_class_body_id, bn, CT_CMETHOD, NULL) : -1;
           if (bsmi >= 0) at = (TyKind)c->scopes[bsmi].ret;
@@ -8911,8 +8910,7 @@ int emit_rest_pack_kwh(Compiler *c, int from, int pos_argc, const int *argv, int
   const NodeTable *nt = c->nt;
   /* Optimize: single pure-splat → direct conversion */
   if (kwh < 0 && pos_argc == from + 1) {
-    const char *aty = argv ? nt_type(nt, argv[from]) : NULL;
-    if (aty && sp_streq(aty, "SplatNode")) {
+    if (argv && nt_kind(nt, argv[from]) == NK_SplatNode) {
       int inner = nt_ref(nt, argv[from], "expression");
       Repr ar = repr_of(c, inner);
       if (ar.elem == TY_INT) {
@@ -8953,8 +8951,7 @@ int emit_rest_pack_kwh(Compiler *c, int from, int pos_argc, const int *argv, int
   buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", t);
   buf_printf(b, "({ _t%d = sp_PolyArray_new();", t);
   for (int i = from; i < pos_argc; i++) {
-    const char *aty = nt_type(nt, argv[i]);
-    if (aty && sp_streq(aty, "SplatNode")) {
+    if (nt_kind(nt, argv[i]) == NK_SplatNode) {
       int inner = nt_ref(nt, argv[i], "expression");
       Buf arr; memset(&arr, 0, sizeof arr);
       Repr ar = repr_of(c, inner);
@@ -9083,8 +9080,7 @@ void emit_rest_from_splat_and_argv(int tmp, TyKind at, int from_idx,
   }
   /* then suffix args after the splat */
   for (int j = argv_from; j < pos_argc; j++) {
-    const char *jty = argv ? nt_type(c->nt, argv[j]) : NULL;
-    if (jty && sp_streq(jty, "SplatNode")) {
+    if (argv && nt_kind(c->nt, argv[j]) == NK_SplatNode) {
       int inner2 = nt_ref(c->nt, argv[j], "expression");
       Repr ar2 = repr_of(c, inner2);
       TyKind at2 = ar2.as_ty;

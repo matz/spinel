@@ -803,12 +803,20 @@ static const char *cr_live_read_name(Compiler *c, int node) {
 /* Does a node write a slot that outlives the method: an instance, class or
    global variable, or a constant? */
 static int cr_live_slot_write(const NodeTable *nt, int id) {
-  const char *ty = nt_type(nt, id);
-  if (!ty) return 0;
-  size_t tl = strlen(ty);
-  if (tl < 9 || strcmp(ty + tl - 9, "WriteNode") != 0) return 0;
-  return strncmp(ty, "InstanceVariable", 16) == 0 || strncmp(ty, "ClassVariable", 13) == 0 ||
-         strncmp(ty, "GlobalVariable", 14) == 0 || strncmp(ty, "Constant", 8) == 0;
+  switch (nt_kind(nt, id)) {
+  case NK_InstanceVariableWriteNode: case NK_InstanceVariableOrWriteNode:
+  case NK_InstanceVariableAndWriteNode: case NK_InstanceVariableOperatorWriteNode:
+  case NK_ClassVariableWriteNode: case NK_ClassVariableOrWriteNode:
+  case NK_ClassVariableAndWriteNode: case NK_ClassVariableOperatorWriteNode:
+  case NK_GlobalVariableWriteNode: case NK_GlobalVariableOrWriteNode:
+  case NK_GlobalVariableAndWriteNode: case NK_GlobalVariableOperatorWriteNode:
+  case NK_ConstantWriteNode: case NK_ConstantOrWriteNode:
+  case NK_ConstantAndWriteNode: case NK_ConstantOperatorWriteNode:
+  case NK_ConstantPathWriteNode: case NK_ConstantPathOrWriteNode:
+  case NK_ConstantPathAndWriteNode: case NK_ConstantPathOperatorWriteNode:
+    return 1;
+  default: return 0;
+  }
 }
 
 /* Is the receiver at `r` a slot that outlives the method: an instance,
@@ -22449,13 +22457,13 @@ static void mark_empty_literal_tails(Compiler *c) {
     int bn_ = 0; const int *bb_ = nt_arr(nt, (stmts), "body", &bn_); \
     if (bn_ > 0) { \
       int last_ = nt_paren_single(nt, bb_[bn_ - 1]); \
-      const char *lty_ = (last_ >= 0 && last_ < c->node_cap) ? nt_type(nt, last_) : NULL; \
+      NodeKind lk_ = (last_ >= 0 && last_ < c->node_cap) ? nt_kind(nt, last_) : NK_NONE; \
       int en_ = 0; \
-      if (lty_ && sp_streq(lty_, "ArrayNode")) { \
+      if (lk_ == NK_ArrayNode) { \
         nt_arr(nt, last_, "elements", &en_); \
         if (en_ == 0) comp_set_empty_arr_recv(c, last_, 1); \
       } \
-      else if (lty_ && (sp_streq(lty_, "HashNode") || sp_streq(lty_, "KeywordHashNode"))) { \
+      else if (nt_is_hash_kind(lk_)) { \
         nt_arr(nt, last_, "elements", &en_); \
         if (en_ == 0) { if (wide_hash) comp_set_empty_hash_arg(c, last_, 1); else comp_set_empty_hash_recv(c, last_, 1); } \
       } \
@@ -42042,11 +42050,9 @@ int *du_parent_map(const NodeTable *nt) {
    one. */
 static int du_param_binds(const NodeTable *nt, int n, const char *nm, int depth) {
   if (n < 0 || depth > 32) return 0;
-  const char *ty = nt_type(nt, n);
   NodeKind ty_k = nt_kind(nt, n);
   if (ty_k == NK_BlockLocalVariableNode) return 0;
-  size_t tl = ty ? strlen(ty) : 0;
-  if (tl > 13 && sp_streq(ty + tl - 13, "ParameterNode")) {
+  if (nt_is_param_kind(ty_k)) {
     const char *pn = nt_str(nt, n, "name");
     if (pn && sp_streq(pn, nm)) return 1;
   }
@@ -56807,18 +56813,17 @@ static void an_phase_reconcile_check(Compiler *c) {
     if (!is_lv && !is_iv) continue;
     int v = nt_ref(c->nt, id, "value");
     if (v < 0) continue;
-    const char *vty = nt_type(c->nt, v);
+    NodeKind vk = nt_kind(c->nt, v);
     /* `x ||= expr || {}`: the literal hides one level down in an or/and
        arm; align that arm instead (doom's `@gfx_weapons ||= ...weapons
        || {}`, whose {} otherwise defaulted to StrPolyHash against a
        Sym-keyed slot). */
-    if (vty && (sp_streq(vty, "OrNode") || sp_streq(vty, "AndNode"))) {
+    if (vk == NK_OrNode || vk == NK_AndNode) {
       int alt = nt_ref(c->nt, v, "right");
-      const char *aty = alt >= 0 ? nt_type(c->nt, alt) : NULL;
       NodeKind ak = nt_kind(c->nt, alt);
-      if (nt_is_hash_kind(ak)) { v = alt; vty = aty; }
+      if (nt_is_hash_kind(ak)) { v = alt; vk = ak; }
     }
-    if (!vty || (!sp_streq(vty, "HashNode") && !sp_streq(vty, "KeywordHashNode"))) continue;
+    if (!nt_is_hash_kind(vk)) continue;
     TyKind litt = comp_ntype(c, v);
     /* an EMPTY literal often has no inferred type at all (TY_UNKNOWN) --
        `@near_linedefs ||= {}` -- and can adopt any variant, so let it

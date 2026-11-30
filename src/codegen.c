@@ -20578,8 +20578,7 @@ static void each_widened_slot(Compiler *c, void (*fn)(Compiler *, const WidenedS
            that carries the name */
         for (int pid = 0; pid < nt->count && pid < c->node_cap; pid++) {
           if (c->nscope[pid] != si) continue;
-          const char *pty = nt_type(nt, pid);
-          if (!pty || !strstr(pty, "ParameterNode")) continue;
+          if (!nt_is_param_kind(nt_kind(nt, pid))) continue;
           const char *pn = nt_str(nt, pid, "name");
           if (pn && sp_streq(pn, w.param) && nt_int(nt, pid, "node_line", 0) > 0) { at = pid; break; }
         }
@@ -21020,8 +21019,7 @@ static char *build_types_json(Compiler *c) {
        prints for it: untyped for a widened slot, so the parameter's own
        record says what the warning on it says (#4557). */
     const LocalVar *param_slot = NULL;
-    { const char *pk = nt_type(nt, id);
-      const char *pn = pk && strstr(pk, "ParameterNode") ? nt_str(nt, id, "name") : NULL;
+    { const char *pn = nt_is_param_kind(nt_kind(nt, id)) ? nt_str(nt, id, "name") : NULL;
       if (pn && *pn && c->nscope && c->nscope[id] >= 0 && c->nscope[id] < c->nscopes) {
         LocalVar *pl = scope_local(&c->scopes[c->nscope[id]], pn);
         t = (pl && pl->type != TY_UNKNOWN) ? pl->type : TY_POLY;

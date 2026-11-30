@@ -7573,8 +7573,7 @@ int infer_multiwrite_const_types(Compiler *c) {
     int ln = 0;
     const int *lefts = nt_arr(nt, id, "lefts", &ln);
     for (int i = 0; i < ln; i++) {
-      const char *lty = nt_type(nt, lefts[i]) ? nt_type(nt, lefts[i]) : "";
-      if (!sp_streq(lty, "ConstantTargetNode") && !sp_streq(lty, "ConstantPathTargetNode")) continue;
+      if (!nt_is_const_target_kind(nt_kind(nt, lefts[i]))) continue;
       LocalVar *cv = comp_const_at(c, lefts[i]);
       if (!cv || cv->type == elem) continue;
       lv_set_type(cv, elem); changed = 1;
@@ -7582,8 +7581,7 @@ int infer_multiwrite_const_types(Compiler *c) {
     int rn = 0;
     const int *rights = nt_arr(nt, id, "rights", &rn);
     for (int j = 0; j < rn; j++) {
-      const char *rty2 = nt_type(nt, rights[j]) ? nt_type(nt, rights[j]) : "";
-      if (!sp_streq(rty2, "ConstantTargetNode") && !sp_streq(rty2, "ConstantPathTargetNode")) continue;
+      if (!nt_is_const_target_kind(nt_kind(nt, rights[j]))) continue;
       LocalVar *cv = comp_const_at(c, rights[j]);
       if (!cv || cv->type == elem) continue;
       lv_set_type(cv, elem); changed = 1;
@@ -12999,20 +12997,8 @@ static int pivs_proc_param(Compiler *c, int lit, const char *pn, char *set, int 
    "CallOperatorWriteNode", ...)? Asked of every node per local the walk
    reaches, so a known kind answers from a table its name fills once. */
 static int pivs_write_kind(const NodeTable *nt, int w, NodeKind wk) {
-  static char is_write[NK__COUNT];
-  static int ready;
-  if (!ready) {
-    static const char *const names[] = { "",
-#define X(n) #n,
-      SP_NODE_KINDS(X)
-#undef X
-    };
-    for (int k = 0; k < NK__COUNT; k++) is_write[k] = strstr(names[k], "WriteNode") != NULL;
-    ready = 1;
-  }
-  if (wk != NK_NONE) return is_write[wk];
-  const char *ty = nt_type(nt, w);
-  return ty && strstr(ty, "WriteNode") != NULL;
+  (void)nt; (void)w;
+  return nt_is_write_kind(wk);
 }
 
 /* The names of the locals whose reads appear where they are handed on: an
@@ -14088,10 +14074,10 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
     if (ivsn && sp_streq(ivsn, "instance_variable_set")) {
       int sargs = nt_ref(nt, id, "arguments"); int san = 0;
       const int *sav = sargs >= 0 ? nt_arr(nt, sargs, "arguments", &san) : NULL;
-      const char *a0ty = (san == 2 && sav) ? nt_type(nt, sav[0]) : NULL;
+      NodeKind a0k = (san == 2 && sav) ? nt_kind(nt, sav[0]) : NK_NONE;
       const char *sym = NULL;
-      if (a0ty && sp_streq(a0ty, "SymbolNode")) sym = nt_str(nt, sav[0], "value");
-      else if (a0ty && sp_streq(a0ty, "StringNode")) sym = nt_str(nt, sav[0], "content");
+      if (a0k == NK_SymbolNode) sym = nt_str(nt, sav[0], "value");
+      else if (a0k == NK_StringNode) sym = nt_str(nt, sav[0], "content");
       if (sym && sym[0] == '@') {
         int ivrecv = nt_ref(nt, id, "receiver");
         Scope *owner = comp_scope_of(c, id);
@@ -14178,7 +14164,7 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
          stays typed and one that may take another widens to a box. The
          classes are marked, for the by-name store and the reflection over
          the object-keyed table, where a name no class declares lives. */
-      else if (san == 2 && sav && !(a0ty && (sp_streq(a0ty, "SymbolNode") || sp_streq(a0ty, "StringNode")))) {
+      else if (san == 2 && sav && a0k != NK_SymbolNode && a0k != NK_StringNode) {
         int ivrecv = nt_ref(nt, id, "receiver");
         TyKind rt = ivrecv >= 0 ? comp_ntype(c, ivrecv) : TY_UNKNOWN;
         int explicit_self = ivrecv >= 0 && nt_kind(nt, ivrecv) == NK_SelfNode;

@@ -22427,7 +22427,7 @@ static int gets_receiver_sets_lastline(Compiler *c, int id, int rv, const char *
   if (rk == TY_ARGF || rk == TY_POLY) return 1;
   if (rk == TY_IO) return io_reopen_class(c, id, name) < 0;
   if (!ty_is_object(rk) || ty_object_class(rk) < 0) return 0;
-  if (comp_method_in_chain(c, ty_object_class(rk), name, NULL) >= 0) return 0;
+  if (call_target(c, id, ty_object_class(rk), name, CT_METHODS, NULL) >= 0) return 0;
   for (int k = ty_object_class(rk); k >= 0; k = c->classes[k].parent)
     if (c->classes[k].c_name && sp_streq(c->classes[k].c_name, "StringIO")) return 1;
   return 0;

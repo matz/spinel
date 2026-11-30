@@ -2654,6 +2654,23 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           buf_printf(b, ", %d); })", sp_streq(name, "pretty_generate"));
           return 1;
         }
+        /* a call with another count of arguments than the binding takes is
+           CRuby's ArgumentError where it runs, the arguments evaluated
+           first: fewer left the C call short, which did not build, and more
+           were dropped. JSON's parse and generators take an options Hash
+           besides (1..2, above). */
+        if (argc != nf->nargs) {
+          int json_opt = sp_streq(nvmod, "JSON") && nf->nargs == 1 &&
+                         (sp_streq(name, "parse") || sp_streq(name, "generate") || sp_streq(name, "pretty_generate"));
+          char want[24];
+          if (json_opt) snprintf(want, sizeof want, "1..2");
+          else snprintf(want, sizeof want, "%d", nf->nargs);
+          buf_puts(b, "({ ");
+          for (int ai = 0; ai < argc; ai++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[ai], b); buf_puts(b, "); "); }
+          buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected %s)\"); %s; })",
+                     argc, want, raise_tail_value_c(c, comp_ntype(c, id)));
+          return 1;
+        }
         if (bytes) buf_puts(b, "sp_strbuf_read(");
         if (nv_cstr_ret) buf_puts(b, "sp_String_from_cstr(");
         /* Sequence the call before the sp_ffi_bin_len read: C leaves argument

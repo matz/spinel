@@ -6049,15 +6049,14 @@ static const char *sp_poly_recv_s_mut(sp_RbVal v, const char *meth) {
 }
 
 /* Encoding#ascii_compatible? / Encoding#dummy? on a boxed Encoding (the
-   SP_TAG_ENCODING box carries the name): every encoding this runtime hands
-   out (UTF-8, US-ASCII, ASCII-8BIT) is ASCII-compatible, the UTF-16/UTF-32
-   family is not, and none is a dummy. cgi's pure-Ruby escapeHTML asks the
-   first of its String's encoding. Anything but an Encoding is NoMethodError. */
+   SP_TAG_ENCODING box carries the canonical name): CRuby's answers by name
+   (sp_enc_ascii_compat, sp_enc_dummy, lib/sp_cold.c). cgi's pure-Ruby
+   escapeHTML asks the first of its String's encoding. Anything but an
+   Encoding is NoMethodError. */
 static sp_bool sp_poly_enc_pred(sp_RbVal v, const char *meth) {
   if (v.tag != SP_TAG_ENCODING) { sp_raise_nomethod(sp_nomethod_msg(meth, v)); return FALSE; }
-  if (meth[0] == 'd') return FALSE;
   const char *n = v.v.s ? v.v.s : "";
-  return !(strncmp(n, "UTF-16", 6) == 0 || strncmp(n, "UTF-32", 6) == 0);
+  return meth[0] == 'd' ? sp_enc_dummy(n) != 0 : sp_enc_ascii_compat(n) != 0;
 }
 static sp_RbVal sp_re_encoding_box(void *pat) {
   int k = sp_re_encoding_kind(pat);
@@ -6090,9 +6089,23 @@ static sp_RbVal sp_poly_encoding(sp_RbVal v) {
    encoding here is ASCII-compatible. The String operand is read first for
    its coderange whichever side it is on, while each encoding keeps its
    side, as CRuby's does. */
+/* The encoding of a Symbol's whole name: US-ASCII when every byte is ASCII,
+   UTF-8 otherwise. The name is read by its length, so a NUL inside it ends
+   nothing (`:"a\0é"` is UTF-8). */
+static const char *sp_sym_name_encoding(sp_sym id) {
+  const char *s = sp_sym_to_s(id);
+  size_t n = sp_str_byte_len(s);
+  for (size_t i = 0; i < n; i++) if ((unsigned char)s[i] >= 0x80) return sp_encoding_utf8().name;
+  return sp_encoding_us_ascii().name;
+}
+/* An encoding that is not ASCII-compatible (the UTF-16 and UTF-32 families,
+   UTF-7, the ISO-2022-JP family, CP50220/1, IBM037: Encoding.find hands them
+   all out) concatenates with no other encoding's operand */
+static int sp_enc_name_ascii_compat(const char *n) { return sp_enc_ascii_compat(n); }
 static const char *sp_enc_compat_name(sp_RbVal v, int *isstr) {
   *isstr = 0;
   if (v.tag == SP_TAG_ENCODING) return v.v.s;
+  if (v.tag == SP_TAG_SYM) return sp_sym_name_encoding((sp_sym)v.v.i);
   if (sp_rbval_is_string(v)) { *isstr = 1; const char *s = sp_rbval_string_bytes(v); return sp_str_is_binary(s ? s : sp_str_empty) ? sp_encoding_binary().name : sp_encoding_utf8().name; }
   if (v.tag == SP_TAG_SYM || (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p)) {
     sp_RbVal e = sp_poly_encoding(v);
@@ -6112,6 +6125,7 @@ static SP_UNUSED sp_RbVal sp_encoding_compatible(sp_RbVal o1, sp_RbVal o2) {
   if (s2 == NULL) s2 = sp_str_empty;
   if (isstr2 && sp_str_byte_len(s2) == 0) return r1;
   if (isstr1 && isstr2 && sp_str_byte_len(s1) == 0) return sp_str_ascii_only(s2) ? r1 : r2;
+  if (!sp_enc_name_ascii_compat(e1) || !sp_enc_name_ascii_compat(e2)) return sp_box_nil();
   if (!isstr2 && strcmp(e2, sp_encoding_us_ascii().name) == 0) return r1;
   if (!isstr1 && strcmp(e1, sp_encoding_us_ascii().name) == 0) return r2;
   if (!isstr1) { const char *t = s1; s1 = s2; s2 = t; int ti = isstr1; isstr1 = isstr2; isstr2 = ti; }

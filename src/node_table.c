@@ -418,10 +418,6 @@ static SpNode *node_put(NodeTable *nt, int id) {
   return &nt->nodes[id];
 }
 
-void nt_put_type(NodeTable *nt, int id, const char *type) {
-  SpNode *nd = node_put(nt, id);
-  if (nd) nd->kind = (unsigned char)sp_kind_from_name(type);
-}
 void nt_put_kind(NodeTable *nt, int id, NodeKind kind) {
   SpNode *nd = node_put(nt, id);
   if (nd) nd->kind = (unsigned char)kind;

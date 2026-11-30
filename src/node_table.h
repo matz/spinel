@@ -377,7 +377,6 @@ static inline int nt_kind_iter_next(NtKindIter *it) {
    order, a second field of the same key is appended after the first (which
    the accessors answer), and a second type or content replaces the first. */
 NodeTable *nt_new_table(void);
-void nt_put_type(NodeTable *nt, int id, const char *type);
 void nt_put_kind(NodeTable *nt, int id, NodeKind kind);
 void nt_put_str(NodeTable *nt, int id, const char *key, const char *val, size_t len);  /* copied */
 void nt_put_int(NodeTable *nt, int id, const char *key, long long val);

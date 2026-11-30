@@ -65,13 +65,21 @@ module Wake
     }
     int wake_started(void) { return atomic_load(&wake_started_flag); }
     int wake_release(void) { atomic_store(&wake_released_flag, 1); return 1; }
+    /* The pipes among the low descriptors, found once (again while there are none) and again every 1,000
+       looks, so that a look after each call costs a few ioctls. */
+    static int wake_fifos[64], wake_nfifos, wake_looks;
     int wake_pipes_holding_bytes(void) {
+      if (wake_nfifos == 0 || wake_looks++ % 1000 == 0) {
+        wake_nfifos = 0;
+        for (int fd = 3; fd < 64; fd++) {
+          struct stat st;
+          if (fstat(fd, &st) == 0 && S_ISFIFO(st.st_mode)) wake_fifos[wake_nfifos++] = fd;
+        }
+      }
       int n = 0;
-      for (int fd = 3; fd < 64; fd++) {
-        struct stat st;
+      for (int i = 0; i < wake_nfifos; i++) {
         int avail = 0;
-        if (fstat(fd, &st) != 0 || !S_ISFIFO(st.st_mode)) continue;
-        if (ioctl(fd, FIONREAD, &avail) == 0 && avail > 0) n++;
+        if (ioctl(wake_fifos[i], FIONREAD, &avail) == 0 && avail > 0) n++;
       }
       return n;
     }
@@ -85,11 +93,11 @@ module Wake
   ffi_func :wake_pipes_holding_bytes, [], :int
 end
 
-# Instant calls until a byte is left (a left byte stays), looked for every
-# 10 calls.
+# Instant calls until a byte is left, looked for after each call: the next
+# call can read a left byte together with its own and empty the pipe again.
 Wake.wake_holds(1)
 calls = 0
-while calls < 30_000 && (calls % 10 != 0 || Wake.wake_pipes_holding_bytes == 0)
+while calls < 10_000 && Wake.wake_pipes_holding_bytes == 0
   Wake.wake_arm
   Wake.wake_nap(0)
   calls += 1

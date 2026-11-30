@@ -180,7 +180,7 @@ int view_bind_park(Compiler *c, const Scope *m, int call) {
   for (int i = 0; i < g_n_argov; i++) {
     int node = g_argov_node[i], in = 0;
     const int *par = node >= 0 ? codegen_node_parents(c, node) : NULL;
-    for (int p = node; par && p >= 0 && p < c->cg_parent_n && p != call && !in; p = par[p])
+    for (int p = node; par && p >= 0 && p < c->nt->count && p != call && !in; p = par[p])
       in = p == m->def_node || p == m->body;
     if (!in) continue;
     view_open_mark(VK_BIND_PARKED, i, node, NULL);

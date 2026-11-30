@@ -7121,8 +7121,7 @@ static int emit_hash_compare_by_identity(Compiler *c, int id, int recv, TyKind r
   /* `x = Hash.new(...).compare_by_identity`: the fresh hash is the one
      x holds, so it takes x's variant -- the key writes type x, not the
      `Hash.new` in front of the call */
-  int cp = -1;
-  { int *par = an_parent_map(nt); if (par) { cp = par[id]; free(par); } }
+  int cp = id >= 0 && id < nt->count ? comp_parent_map(c)[id] : -1;
   TyKind ht = cp >= 0 ? comp_ntype(c, cp) : TY_UNKNOWN;
   int fresh = nt_kind(nt, recv) == NK_CallNode && sp_streq(nt_str(nt, recv, "name"), "new") &&
               nt_kind(nt, nt_ref(nt, recv, "receiver")) == NK_ConstantReadNode &&
@@ -19360,8 +19359,7 @@ static const char *cbi_use_ok(Compiler *c, int use, const int *par) {
 static const char *cbi_identity_refusal(Compiler *c, int id, int recv, TyKind rt) {
   const NodeTable *nt = c->nt;
   if (rt != TY_POLY_POLY_HASH && rt != TY_SYM_POLY_HASH) return "its keys are Strings, Integers or Floats";
-  int *par = an_parent_map(nt);
-  if (!par) return "out of memory";
+  const int *par = comp_parent_map(c);
   /* the holder: `x = <hash>.compare_by_identity`, `@x = ...`, `@x ||= ...`,
      or `x.compare_by_identity` on the holder itself */
   int holder_kind = -1; const char *hname = NULL; int hcls = -1; Scope *hsc = NULL;
@@ -19414,7 +19412,6 @@ static const char *cbi_identity_refusal(Compiler *c, int id, int recv, TyKind rt
     if (v >= 0 && nt_kind(nt, v) == NK_HashNode) continue;   /* (its keys of any kind) */
     why = "the variable holding it is also given another value";
   }
-  free(par);
   return why;
 }
 

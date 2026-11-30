@@ -1991,16 +1991,15 @@ void compute_reachable(Compiler *c, int typed) {
    receiver the types cannot name hold it. */
 static int marshal_read_as_value(Compiler *c) {
   const NodeTable *nt = c->nt;
-  int *par = an_parent_map(nt), ans = 0;
-  for (int id = 0; id < nt->count && !ans; id++) {
-    if (nt_kind(nt, id) != NK_ConstantReadNode) continue;
+  const int *par = comp_parent_map(c);
+  int ans = 0;
+  NT_FOREACH_KIND(nt, NK_ConstantReadNode, id) {
     const char *nm = key_name(c, id);
     if (!is_marshal_const(nm)) continue;
-    int p = par ? par[id] : -1;
+    int p = par[id];
     const char *meth = p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id ? nt_str(nt, p, "name") : NULL;
-    if (!meth || !(is_marshal_dump(nm, meth) || is_object_loader(nm, meth, 1))) ans = 1;
+    if (!meth || !(is_marshal_dump(nm, meth) || is_object_loader(nm, meth, 1))) { ans = 1; break; }
   }
-  free(par);
   return ans;
 }
 
@@ -12189,8 +12188,7 @@ static int bam_use_calls(const NodeTable *nt, const int *par, int v) {
 }
 static int bam_value_only_called(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  int *par = an_parent_map(nt);
-  if (!par) return 0;
+  const int *par = comp_parent_map(c);
   int ok = 0, p = par[id];
   if (bam_use_calls(nt, par, id)) ok = 1;
   else if (p >= 0 && nt_kind(nt, p) == NK_LocalVariableWriteNode && nt_ref(nt, p, "value") == id) {
@@ -12207,7 +12205,6 @@ static int bam_value_only_called(Compiler *c, int id) {
       if (vn && sp_streq(nt_str(nt, w, "name"), vn) && c->nscope[w] == c->nscope[p]) writes++;
     ok = reads > 0 && !other && writes == 1;
   }
-  free(par);
   return ok;
 }
 static int bam_program_prepends(const NodeTable *nt) {
@@ -16571,15 +16568,15 @@ static int thread_start_def_on_thread(Compiler *c, const int *par, int def) {
 }
 int desugar_thread_start_gate(Compiler *c, LowerCtx *lc) {
   const NodeTable *nt = c->nt;
-  int *par = NULL, own = 0;
+  const int *par = NULL;
+  int own = 0;
   for (int id = 0; id < lc->n0 && !own; id++) {
     if (nt_kind(nt, id) != NK_DefNode) continue;
     const char *dn = nt_str(nt, id, "name");
     if (!dn || (!sp_streq(dn, "start") && !sp_streq(dn, "fork"))) continue;
-    if (!par && !(par = an_parent_map(nt))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    if (!par) par = comp_parent_map(c);
     own = thread_start_def_on_thread(c, par, id);
   }
-  free(par);
   return !own;
 }
 int desugar_thread_start_left(Compiler *c, LowerCtx *lc, int id) {
@@ -18431,7 +18428,8 @@ static int narrow_int_table_ivars(Compiler *c, int in_round) {
      ivar node of every name. And for a read, the first call it is the
      receiver of -- the only one the check below looks at -- which it found by
      walking the whole table again, per read. */
-  int *ivl = NULL, nivl = 0, *ivl_next = NULL, *first_call = NULL, *parent_of = NULL;
+  int *ivl = NULL, nivl = 0, *ivl_next = NULL, *first_call = NULL;
+  const int *parent_of = NULL;
   const char **ivl_name = NULL;
   int ivl_buckets = 0, *ivl_head = NULL;
   for (int ci = 0; ci < c->nclasses; ci++) {
@@ -18591,8 +18589,8 @@ static int narrow_int_table_ivars(Compiler *c, int in_round) {
             /* an append answers the table: dropped, or it is another
                reference to it that this scan does not follow */
             if (!sp_streq(un, "[]=")) {
-              if (!parent_of) parent_of = an_parent_map(nt);
-              if (!parent_of || !an_value_dropped(c, parent_of, u)) break;
+              if (!parent_of) parent_of = comp_parent_map(c);
+              if (!an_value_dropped(c, parent_of, u)) break;
             }
           }
           used = 1; break;
@@ -18613,7 +18611,7 @@ static int narrow_int_table_ivars(Compiler *c, int in_round) {
       }
     }
   }
-  free(ivl); free(ivl_head); free(ivl_next); free(ivl_name); free(first_call); free(parent_of);
+  free(ivl); free(ivl_head); free(ivl_next); free(ivl_name); free(first_call);
   return narrowed;
 }
 
@@ -19510,13 +19508,13 @@ static char *oa_walk_disc(Compiler *c, int nc) {
      attr_accessor declares defines the reader, it reads nothing: counted
      as a read of the name, `attr_reader :amount` kept a class method
      `Fn.amount` read, and the Array its tail walked boxed, #10700) */
-  int *par = an_parent_map(nt);
+  const int *par = comp_parent_map(c);
   for (int id = 0; id < nt->count && id < nc && !all; id++) {
     NodeKind k = nt_kind(nt, id);
     const char *mn = NULL;
     if (k == NK_SymbolNode) {
       mn = nt_str(nt, id, "value");
-      int pa = par && id < nt->count ? par[id] : -1;
+      int pa = id < nt->count ? par[id] : -1;
       int call = pa >= 0 && nt_kind(nt, pa) == NK_ArgumentsNode && par[pa] >= 0 ? par[pa] : -1;
       const char *cn = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
       if (cn && nt_ref(nt, call, "receiver") < 0 && (is_attr_decl_reader(cn) || is_attr_decl_writer(cn))) mn = NULL;
@@ -19602,7 +19600,6 @@ static char *oa_walk_disc(Compiler *c, int nc) {
     }
   }
   anh_free(&read);
-  free(par);
   free(named); free(m_read); free(tail_read); free(is_tail); free(tail);
   return walk_disc;
 }
@@ -49259,8 +49256,7 @@ static int self_rebound_at(Compiler *c, int id) {
   static const char *const rebinders[] = { "instance_eval", "instance_exec", "class_eval", "class_exec",
     "module_eval", "module_exec", "define_singleton_method", NULL };
   const NodeTable *nt = c->nt;
-  int *par = an_parent_map(nt);
-  if (!par) return 1;
+  const int *par = comp_parent_map(c);
   int hit = 0;
   for (int n = id, d = 0; n >= 0 && d < 4096 && nt_kind(nt, n) != NK_DefNode; n = par[n], d++) {
     int p = par[n];
@@ -49268,7 +49264,6 @@ static int self_rebound_at(Compiler *c, int id) {
     const char *nm = nt_str(nt, p, "name");
     if (nm && str_in(nm, rebinders)) { hit = 1; break; }
   }
-  free(par);
   return hit;
 }
 
@@ -52812,7 +52807,7 @@ int an_def_value_used(const NodeTable *nt, const int *par, int v) {
 
 /* Ahead of the fixpoint: intern the symbol literals and Proc#parameters names, apply the --rbs seeds, freeze the method-lookup index, compute the reachable and instantiated classes (analyze_program's steps, in their order) */
 static void an_phase_pre_fixpoint(Compiler *c) {
-  int *par = an_parent_map(c->nt);
+  const int *par = comp_parent_map(c);
   /* intern every symbol literal so codegen can emit the id table */
   for (int id = 0; id < c->nt->count; id++) {
     NodeKind ty_k = nt_kind(c->nt, id);
@@ -52855,7 +52850,6 @@ static void an_phase_pre_fixpoint(Compiler *c) {
       }
     }
   }
-  free(par);
   for (int id = 0; id < c->nt->count; id++)
     if (is_proc_create(c, id)) proc_param_syms_intern(c, id);
   /* and a block a call hands on, which a method can take as its &block and

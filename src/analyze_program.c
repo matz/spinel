@@ -859,8 +859,7 @@ void prog_refuse_loads(Compiler *c) {
       if ((class_def_is_class(nt, id) || class_def_is_module(nt, id)) && prog_header_scope_autoloaded(c, id))
         unsupported_feature(c, id, "load model: a class header whose scope an autoload defines, for now");
   }
-  int *parent = an_parent_map(nt);
-  if (!parent) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  const int *parent = comp_parent_map(c);
   NodeKind kinds[] = { NK_LoadNode, NK_ReturnNode };
   for (int ki = 0; ki < 2; ki++) NT_FOREACH_KIND(nt, kinds[ki], id) {
     NodeKind k = kinds[ki];
@@ -892,7 +891,6 @@ void prog_refuse_loads(Compiler *c) {
         }
     }
   }
-  free(parent);
 }
 
 /* A nested block may be emitted as its own callable, with no return path
@@ -1791,8 +1789,9 @@ static int prog_load_in_unmade_class(const NodeTable *nt, const int *parent, int
 static void prog_unplace_candidates(Compiler *c, const unsigned char *seen, const unsigned char *live) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n = nt_nroots(nt);
-  int *parent = an_parent_map(nt), *pos = malloc(sizeof(int) * ((size_t)nt->count + 1));
-  if (!parent || !pos) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  const int *parent = comp_parent_map(c);
+  int *pos = malloc(sizeof(int) * ((size_t)nt->count + 1));
+  if (!pos) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   for (int again = 1; again; ) {
     int sn = 0, *seq = prog_top_seq(c, &sn, NULL);
     for (int i = 0; i < nt->count; i++) pos[i] = -1;
@@ -1821,7 +1820,7 @@ static void prog_unplace_candidates(Compiler *c, const unsigned char *seen, cons
       }
     }
   }
-  free(parent); free(pos);
+  free(pos);
 }
 
 /* See analyze.h. */

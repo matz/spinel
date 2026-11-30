@@ -3560,27 +3560,9 @@ const char *ivar_write_mark(Compiler *c, int w, char *buf, size_t cap) {
   if (side != IVS_INST || !g_self) return NULL;
   return ivar_set_mark(c, cid, nm, g_self, g_self_deref, buf, cap);
 }
-int *an_parent_map(const NodeTable *nt);
-/* The parent map of the program being emitted, kept on the Compiler. A
-   strict ask rebuilds it when the node table changed; a loose one (for a
-   node the program had before emission, whose parent no temporary node
-   changes) only when the node is newer than the map. */
-static const int *codegen_parents(Compiler *c, int node, int strict) {
-  const NodeTable *nt = c->nt;
-  if (!c->cg_parent || (strict && (c->cg_parent_n != nt->count || c->cg_parent_ver != nt->version)) ||
-      (!strict && node >= c->cg_parent_n)) {
-    free(c->cg_parent);
-    c->cg_parent = an_parent_map(nt);
-    if (!c->cg_parent) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    c->cg_parent_n = nt->count; c->cg_parent_ver = nt->version;
-  }
-  return c->cg_parent;
-}
-/* The parent map for asking about node (a node the program had before
-   emission; one emission added has no entry), or NULL when node is not one. */
+/* The parent map for asking about node, or NULL when node is out of range. */
 const int *codegen_node_parents(Compiler *c, int node) {
-  const NodeTable *nt = c->nt;
-  return node >= 0 && node < nt->count ? codegen_parents(c, node, 0) : NULL;
+  return node >= 0 && node < c->nt->count ? comp_parent_map(c) : NULL;
 }
 /* Is `node` a statement of a block's body, its tail among them? An emitter
    that inlines the block renders it inside the call that holds its operands

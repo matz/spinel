@@ -1874,12 +1874,6 @@ typedef struct {
   /* every String slot is the shared handle (#6765, --share-strings is
      still accepted); the share classes (share.h) are rebuilt as the
      analysis goes for the questions still asked of them. */
-  /* the program's parent map, for the emitter's questions about where a node
-     sits (codegen_util.c's codegen_parents); rebuilt when the node table
-     changed, freed with the Compiler */
-  int *cg_parent;
-  int cg_parent_n;
-  unsigned cg_parent_ver;
   /* the constant_path of every class and module header, sorted (const_node_names_header), and the table it was read from */
   int *hdr_cp, hdr_cp_n, hdr_cp_count;
   unsigned hdr_cp_ver;

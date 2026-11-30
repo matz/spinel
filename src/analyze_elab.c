@@ -17263,7 +17263,7 @@ const char *key_name(const Compiler *c, int n) {
      opened, as the load record holds it (the name the class was given) */
   if (c->lrec && n >= 0 && nt_str(nt, n, "qc_name")) {
     const int *par = comp_parent_map((Compiler *)c);
-    int h = n < c->cg_parent_n ? par[n] : -1;
+    int h = n < nt->count ? par[n] : -1;
     NodeKind hk = h >= 0 ? nt_kind(nt, h) : NK_ProgramNode;
     if ((hk == NK_ClassNode || hk == NK_ModuleNode) && nt_ref(nt, h, "constant_path") == n) {
       int ci = elab_header_class(c, h, NULL, NULL);

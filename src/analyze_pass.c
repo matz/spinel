@@ -20833,8 +20833,7 @@ static int rows_const_reached(const NodeTable *nt, const char *cname) {
 static int const_rows_elem_reads_only(Compiler *c, const char *cname) {
   const NodeTable *nt = c->nt;
   if (rows_const_reached(nt, cname)) return 0;
-  int *par = an_parent_map(nt);
-  if (!par) return 0;
+  const int *par = comp_parent_map(c);
   const char *seen[4];
   const NodeKind rd[] = { NK_ConstantReadNode, NK_ConstantPathNode };
   int ok = 1;
@@ -20852,7 +20851,6 @@ static int const_rows_elem_reads_only(Compiler *c, const char *cname) {
           rows_slot_elem_reads(nt, c, par, q)) continue;
       ok = 0;
     }
-  free(par);
   return ok;
 }
 

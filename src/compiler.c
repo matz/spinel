@@ -645,11 +645,8 @@ void comp_free(Compiler *c) {
   c->vs_kind = NULL;
   c->vs_count = c->vs_cap = 0;
   c->vs_built = 0;
-  free(c->cg_parent);
   free(c->hdr_cp);
-  c->cg_parent = NULL;
   c->hdr_cp = NULL; c->hdr_cp_n = 0;
-  c->cg_parent_n = 0;
   free(c->lazy_hoist);
   c->lazy_hoist = NULL;
   c->lazy_hoist_n = 0;
@@ -4936,8 +4933,8 @@ static void cv_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   int nk = c->nclasses, nn = nt->count;
   unsigned char *v = calloc((size_t)nk + 1, 1), *nonval = calloc((size_t)nn + 1, 1);
-  int *par = an_parent_map(nt);
-  if (!v || !nonval || !par) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  const int *par = comp_parent_map(c);
+  if (!v || !nonval) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   cv_leaf_build(c);
   int all = 0, rel = 0, cls_call = 0, owner = 0, methods = 0;
   for (int k = 0; k < nk; k++) {
@@ -5075,7 +5072,6 @@ static void cv_build(Compiler *c) {
   }
   g_cvl.on = 0;
   free(nonval);
-  free(par);
   free(c->cls_value);
   c->cls_value = v;
   c->cls_value_n = nk;

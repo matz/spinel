@@ -1985,8 +1985,7 @@ static int ivar_array_elems_all_int_array_impl(Compiler *c, int cid, const char 
      handed on as a value (a `def t = @t` reader, `t = @t`, an argument,
      `@t.itself`, `@t.tap { }`, `@t.push(r).push(r2)`) could be appended to
      where this scan does not look. */
-  int *parent = an_parent_map(nt);
-  if (!parent) return 0;
+  const int *parent = comp_parent_map(c);
   for (int ri = 0; ri < nrd && saw; ri++) {
     int id = rdv[ri];
     NodeKind k = nt_kind(nt, id);
@@ -2024,7 +2023,6 @@ static int ivar_array_elems_all_int_array_impl(Compiler *c, int cid, const char 
     /* the answer is the table: it must be dropped */
     if (!an_value_dropped(c, parent, call)) saw = 0;
   }
-  free(parent);
   return saw;
 }
 

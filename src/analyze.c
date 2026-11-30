@@ -19983,6 +19983,7 @@ static char *oa_defining_symbols(Compiler *c, int nc) {
     }
     if (ty_k != NK_CallNode) continue;
     const char *cn = nt_str(nt, id, "name");
+    if (!cn || !(is_struct_constructor(cn) || is_data_class_builder("Data", cn) || is_attr_name(cn))) continue;
     int recv = nt_ref(nt, id, "receiver");
     int aa = nt_ref(nt, id, "arguments"); int aan = 0;
     const int *aav = aa >= 0 ? nt_arr(nt, aa, "arguments", &aan) : NULL;
@@ -20364,6 +20365,61 @@ static void an_program_slots_settle(Compiler *c, AnProgramSlots *ps) {
   }
   free(ps->consts); free(ps->gvars);
 }
+static void oa_build_call_names(Compiler *c, const OAS *sl, int n, const OaByName *oa_bn, ANameHash *out) {
+  memset(out, 0, sizeof *out);
+  anh_add(out, "new");
+  anh_add(out, "[]");
+  for (int i = 0; i < oa_bn->names.n; i++)
+    if (!anh_has(out, oa_bn->names.key[i])) anh_add(out, oa_bn->names.key[i]);
+  for (int i = 0; i < n; i++)
+    if (sl[i].sidx >= 0 && c->scopes[sl[i].sidx].shadow_user &&
+        !anh_has(out, c->scopes[sl[i].sidx].shadow_user))
+      anh_add(out, c->scopes[sl[i].sidx].shadow_user);
+  for (int k = 0; k < c->nclasses; k++)
+    for (int a = 0; a < c->classes[k].naliases; a++)
+      if (c->classes[k].alias_new[a] && !anh_has(out, c->classes[k].alias_new[a]))
+        anh_add(out, c->classes[k].alias_new[a]);
+}
+static void oa_build_slot_syms(Compiler *c, const OAS *sl, int n, ANameHash *out) {
+  memset(out, 0, sizeof *out);
+  for (int i = 0; i < n; i++) {
+    if (sl[i].ici >= 0) {
+      const char *ivn = c->classes[sl[i].ici].ivars[sl[i].iiv];
+      if (!anh_has(out, ivn)) anh_add(out, ivn);
+      if (!anh_has(out, ivn + 1)) anh_add(out, ivn + 1);
+    }
+    else if (sl[i].sidx == OA_CONST) {
+      if (!anh_has(out, sl[i].lv->name)) anh_add(out, sl[i].lv->name);
+    }
+    else if (!sl[i].lv && c->scopes[sl[i].sidx].name) {
+      if (!anh_has(out, c->scopes[sl[i].sidx].name)) anh_add(out, c->scopes[sl[i].sidx].name);
+    }
+  }
+}
+static void oa_collect_spelled(Compiler *c, const OAS *sl, int n, int nc, ANameHash *spelled, char **attr_sym_out) {
+  const NodeTable *nt = c->nt;
+  ANameHash slot_syms;
+  oa_build_slot_syms(c, sl, n, &slot_syms);
+  char *attr_sym = slot_syms.n ? oa_defining_symbols(c, nc) : NULL;
+  memset(spelled, 0, sizeof *spelled);
+  for (int id = 0; slot_syms.n && id < nt->count; id++) {
+    NodeKind ty_k = nt_kind(nt, id);
+    const char *mn = NULL;
+    if (ty_k == NK_SymbolNode) {
+      mn = nt_str(nt, id, "value");
+      if (!mn || !anh_has(&slot_syms, mn) || (attr_sym && attr_sym[id])) continue;
+    }
+    else if (nt_is_super_kind(ty_k)) {
+      Scope *ssc = comp_scope_of(c, id);
+      mn = ssc ? ssc->name : NULL;
+      if (!mn || !anh_has(&slot_syms, mn)) continue;
+    }
+    else continue;
+    if (!anh_has(spelled, mn)) anh_add(spelled, mn);
+  }
+  anh_free(&slot_syms);
+  *attr_sym_out = attr_sym;
+}
 static int narrow_object_arrays(Compiler *c);
 static int narrow_object_arrays_framed(Compiler *c) {
   AnProgramSlots ps;
@@ -20569,10 +20625,13 @@ static int narrow_object_arrays(Compiler *c) {
      own class rather than a scan of every slot: the scan was O(nodes x
      slots) per round and took a 100k-line program from seconds to minutes. */
   int **ivslot = (int **)calloc((size_t)(c->nclasses ? c->nclasses : 1), sizeof(int *));
+  ANameHash ivnames; memset(&ivnames, 0, sizeof ivnames);
   for (int i = 0; i < n; i++) {
     if (sl[i].ici < 0) continue;
     if (!ivslot[sl[i].ici]) ivslot[sl[i].ici] = (int *)calloc((size_t)c->classes[sl[i].ici].nivars, sizeof(int));
     ivslot[sl[i].ici][sl[i].iiv] = i + 1;
+    const char *bare = c->classes[sl[i].ici].ivars[sl[i].iiv] + 1;
+    if (!anh_has(&ivnames, bare)) anh_add(&ivnames, bare);
   }
   /* An ivar slot's answer to oa_class_may_answer, asked by its reader's name
      -- the name both rules below ask it for -- once per pass: -1 until
@@ -20690,11 +20749,13 @@ static int narrow_object_arrays(Compiler *c) {
       continue;
     }
     if (ty_k == NK_CallNode) {
+      if (!ivnames.n) continue;
       const char *nm = nt_str(nt, id, "name");
+      if (!nm || !anh_has(&ivnames, nm)) continue;
       int recv = nt_ref(nt, id, "receiver");
       int args = nt_ref(nt, id, "arguments"); int an = 0;
       if (args >= 0) nt_arr(nt, args, "arguments", &an);
-      if (!nm || an != 0 || nt_ref(nt, id, "block") >= 0) continue;
+      if (an != 0 || nt_ref(nt, id, "block") >= 0) continue;
       char ivn[300];
       if (strlen(nm) >= sizeof ivn - 1) continue;
       ivn[0] = '@'; strcpy(ivn + 1, nm);
@@ -20792,10 +20853,8 @@ static int narrow_object_arrays(Compiler *c) {
          not thousands. Each name is kept with its receiver's class (-1 when
          unresolved), so a pair is distinct by both. */
   int nwn = 0, cwn = 0; char **wn = NULL; int *wcls = NULL;
-  for (int id = 0; id < nt->count; id++) {
-    const char *ty = nt_type(nt, id);
+  for (int id = 0; ivnames.n && id < nt->count; id++) {
     NodeKind ty_k = nt_kind(nt, id);
-    if (!ty) continue;
     int trim;   /* the node names the SETTER (trim the `=`) or the attribute */
     if (ty_k == NK_CallNode || ty_k == NK_CallTargetNode ||
         ty_k == NK_SymbolNode) trim = 1;
@@ -20812,6 +20871,7 @@ static int narrow_object_arrays(Compiler *c) {
       if (strlen(nm) >= sizeof attr) continue;
       strcpy(attr, nm);
     }
+    if (!anh_has(&ivnames, attr)) continue;
     int rcls = -1;
     if (ty_k != NK_SymbolNode) {
       int recv = nt_ref(nt, id, "receiver");
@@ -20847,6 +20907,8 @@ static int narrow_object_arrays(Compiler *c) {
   free(wn); free(wcls);
 
   OaByName oa_bn = oa_byname_build(c, sl, n);
+  ANameHash oa_call_names;
+  oa_build_call_names(c, sl, n, &oa_bn, &oa_call_names);
   /* A dynamic receiver may dispatch to ANY same-named instance method at
      runtime (the poly dispatch arms), passing boxed values and expecting a
      boxed one back; neither a param slot nor a return slot reachable that
@@ -20884,6 +20946,10 @@ static int narrow_object_arrays(Compiler *c) {
     int argc = 0; const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
     if (recv >= 0 && read_slot[recv] >= 0)
       oa_recv_use(c, sl, read_slot[recv], id, recv, read_slot, claimed, call_ret, value_ok, walk_disc, par, nc);
+    int any_slot_arg = 0;
+    for (int k = 0; k < argc; k++)
+      if (argv[k] >= 0 && argv[k] < nc && read_slot[argv[k]] >= 0) { any_slot_arg = 1; break; }
+    if (!any_slot_arg && (!name || !anh_has(&oa_call_names, name))) continue;
     /* Resolve the call target the way emission will: the enclosing self's
        ancestry first and a free function only as the fallback, then an
        explicit receiver -- a constant names a class, so the target is that
@@ -21057,25 +21123,9 @@ static int narrow_object_arrays(Compiler *c) {
          anywhere names it for `send`/`method`/`define_method`/`&:m`, and
          `super` reaches it with no call node at all. Retyping its C return
          under either would hand back something the caller cannot read. */
-  char *attr_sym = oa_defining_symbols(c, nc);
-  /* The names the program's Symbols and supers spell, as a set: each
-     Symbol was compared with every slot (tens of thousands of Symbols by
-     thousands of slots on a Rails program, every round), and a slot dies
-     on any match, so asking the set per slot answers the same. */
-  ANameHash spelled; memset(&spelled, 0, sizeof spelled);
-  for (int id = 0; id < nt->count; id++) {
-    const char *ty = nt_type(nt, id);
-    NodeKind ty_k = nt_kind(nt, id);
-    if (!ty) continue;
-    const char *mn = NULL;
-    if (ty_k == NK_SymbolNode) { if (attr_sym[id]) continue; mn = nt_str(nt, id, "value"); }
-    else if (nt_is_super_kind(ty_k)) {
-      Scope *ssc = comp_scope_of(c, id);
-      mn = ssc ? ssc->name : NULL;
-    }
-    if (!mn || anh_has(&spelled, mn)) continue;
-    anh_add(&spelled, mn);
-  }
+  char *attr_sym = NULL;
+  ANameHash spelled;
+  oa_collect_spelled(c, sl, n, nc, &spelled, &attr_sym);
   if (spelled.n)
     for (int i = 0; i < n; i++) {
       if (sl[i].ici >= 0) {
@@ -21396,6 +21446,8 @@ static int narrow_object_arrays(Compiler *c) {
   free(oa_ans);
   free(pend); free(wlv);
   oa_byname_free(&oa_bn);
+  anh_free(&oa_call_names);
+  anh_free(&ivnames);
   #undef OA_DYN_KILL
   #undef OA_MAY_ANSWER
   for (int k = 0; k < c->nclasses; k++) free(ivslot[k]);

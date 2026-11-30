@@ -1983,7 +1983,15 @@ static int strbuf_route_yield(Compiler *c, int v) {
   int body = nt_ref(nt, g_block_id, "body");
   int n = 0;
   const int *bb = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
-  return strbuf_stmts_tail_plain(c, body) || (n > 0 && nt_kind(nt, bb[n - 1]) == NK_NextNode) ||
+  /* (a `next` of a String: one of another kind, `next 2`, is no route, and
+     the call's `to_s` converts it) */
+  int nxs = 0;
+  if (n > 0 && nt_kind(nt, bb[n - 1]) == NK_NextNode) {
+    int nac; const int *nav = nt_call_args(nt, bb[n - 1], &nac);
+    TyKind nt0 = nac == 1 ? comp_ntype(c, nav[0]) : TY_NIL;
+    nxs = nt0 == TY_STRING || nt0 == TY_STRBUF;
+  }
+  return strbuf_stmts_tail_plain(c, body) || nxs ||
          /* (a tail that is itself a yield, whose block out answers a held
             String: the splice hands that block's handle on) */
          (n > 0 && nt_kind(nt, nt_paren_single(c->nt, bb[n - 1])) == NK_YieldNode && strbuf_yield_tail_held(c));

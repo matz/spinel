@@ -9452,7 +9452,8 @@ int bare_self_of_class(int k) { return BARE_SELF_CLASS0 - k; }
 int bare_self_class_side(int self) { return self <= BARE_SELF_CLASS0 ? BARE_SELF_CLASS0 - self : -1; }
 int cplan_bare_site(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  if (id < 0 || nt_kind(nt, id) != NK_CallNode || !nt_str(nt, id, "name")) return 0;
+  /* (a call the compiler made for a builtin, builtin_only, reaches no method of self's: Kernel's row takes it) */
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode || !nt_str(nt, id, "name") || cplan_builtin_call(c, id)) return 0;
   int r = nt_ref(nt, id, "receiver");
   return r < 0 || nt_kind(nt, r) == NK_SelfNode;
 }
@@ -9567,7 +9568,9 @@ static BareArm bare_arm_lookup(Compiler *c, int id, int self) {
                                                 is_kernel_module_function(nm) || kernel_private_method(nm));
   if (row && (!pub || (a.priv = (unsigned char)bare_pub_vis(c, id, ci, cs >= 0, nm, -1, 0)) == SP_VIS_PUBLIC)) {
     a.priv = 0;
-    a.kind = self >= 0 && mm_builtin_above_answers(c, id, self, nm) ? BA_BUILTIN : BA_ROW;
+    /* (the builtin above self's chain by a method of its own, ahead of Object: a Kernel function a Hash subclass
+       reaches is Kernel's row) */
+    a.kind = self >= 0 && mm_builtin_above_answers(c, self, nm, 1) ? BA_BUILTIN : BA_ROW;
     return a;
   }
   if (a.priv) a.priv = a.priv == SP_VIS_PRIVATE ? 1 : 2;

@@ -2039,7 +2039,8 @@ int cplan_top_self_held(Compiler *c, int id);
    NotImplementedError where it runs for any other self (emit_top_self_gap)? */
 int cplan_top_self_raises(Compiler *c, int id);
 /* Is id such a bare call: receiverless, on literal self, or retargeted
-   onto self by the send desugar? */
+   onto self by the send desugar? Not a call the compiler made for a
+   builtin (cplan_builtin_call), which reaches no method of self's. */
 int cplan_bare_site(Compiler *c, int id);
 /* Is every program def of call id's name, and of method_missing, that
    self's chain may hold (any self's for BARE_SELF_ANY, every def for a

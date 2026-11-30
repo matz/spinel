@@ -173,8 +173,9 @@ int object_instance_method_name(const char *n);        /* analyze_desugar.c: one
 int mm_answers(Compiler *c, int id, int k, const char *nm);
 /* ...the part of it every object has: a top-level def, Object's or Kernel's method */
 int mm_object_answers(Compiler *c, int id, const char *nm, int reaches);
-/* ...the part of it a builtin class above k's chain answers (String#length for a String subclass) */
-int mm_builtin_above_answers(Compiler *c, int id, int k, const char *nm);
+/* ...the part of it a builtin class above k's chain answers (String#length for a String subclass); own: only by a
+   method of the builtin's own, ahead of Object (not Kernel's Array, which every object has) */
+int mm_builtin_above_answers(Compiler *c, int k, const char *nm, int own);
 /* the program's method_missing class k falls to that the split can call, or -1 */
 int mm_user(Compiler *c, int id, int k);
 int class_inherits_builtin_exception(Compiler *c, int ci);

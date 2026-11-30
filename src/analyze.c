@@ -2280,16 +2280,6 @@ void aname_add(ANameSet *s, const char *nm) {
   if (s->n >= s->cap) { s->cap = s->cap ? s->cap * 2 : 8; s->v = realloc(s->v, sizeof(char *) * (size_t)s->cap); }
   s->v[s->n++] = nm;
 }
-int a_is_local_node(const char *ty) {
-  return ty && (sp_streq(ty, "LocalVariableReadNode") || sp_streq(ty, "LocalVariableWriteNode") ||
-                sp_streq(ty, "LocalVariableTargetNode") || sp_streq(ty, "LocalVariableOperatorWriteNode") ||
-                sp_streq(ty, "LocalVariableOrWriteNode") || sp_streq(ty, "LocalVariableAndWriteNode"));
-}
-int a_is_write_node(const char *ty) {
-  return ty && (sp_streq(ty, "LocalVariableWriteNode") || sp_streq(ty, "LocalVariableTargetNode") ||
-                sp_streq(ty, "LocalVariableOperatorWriteNode") || sp_streq(ty, "LocalVariableOrWriteNode") ||
-                sp_streq(ty, "LocalVariableAndWriteNode"));
-}
 /* Mark every node id in the subtree (crossing nested blocks: a node inside an
    inner block is still "inside a proc"). */
 void a_mark_subtree(Compiler *c, int id, char *inproc) {
@@ -2330,10 +2320,9 @@ static void a_stamp_subtree(Compiler *c, int id, int *owner_of, int owner, int d
    captures, so they are harmless. */
 void a_collect_used(Compiler *c, int id, ANameSet *out) {
   if (id < 0) return;
-  const char *ty = nt_type(c->nt, id);
   NodeKind ty_k = nt_kind(c->nt, id);
-  if (!ty) return;
-  if (a_is_local_node(ty)) aname_add(out, nt_str(c->nt, id, "name"));
+  if (ty_k == NK_NONE) return;
+  if (nt_is_lvar_kind(ty_k)) aname_add(out, nt_str(c->nt, id, "name"));
   /* Yield and block_given? read the forwarded block without a local read,
      so a lifted body needs an explicit capture of that parameter. */
   if (ty_k == NK_YieldNode ||
@@ -3320,7 +3309,7 @@ void mark_proc_captures(Compiler *c) {
   int nwl = 0, nql = 0;
   if (wl && ql && qproc)
     for (int q = 0; q < nt->count; q++) {
-      if (a_is_write_node(nt_type(nt, q))) wl[nwl++] = q;
+      if (nt_is_lvar_write_kind(nt_kind(nt, q))) wl[nwl++] = q;
       int qp = is_proc_create(c, q);
       int qb = 0;
       if (!qp && nt_kind(nt, q) == NK_CallNode) {
@@ -9711,12 +9700,11 @@ static int iter_elem_block_method(const char *n) {
 static int blkp_name_written(Compiler *c, int node, const char *nm) {
   if (node < 0) return 0;
   const NodeTable *nt = c->nt;
-  const char *ty = nt_type(nt, node);
   NodeKind ty_k = nt_kind(nt, node);
-  if (!ty) return 0;
+  if (ty_k == NK_NONE) return 0;
   if (ty_k == NK_DefNode || ty_k == NK_ClassNode || ty_k == NK_ModuleNode) return 0;
   if ((nt_is_block_kind(ty_k)) && blkp_binds_param(c, node, nm)) return 0;
-  if (a_is_write_node(ty)) {
+  if (nt_is_lvar_write_kind(ty_k)) {
     const char *n = nt_str(nt, node, "name");
     if (n && sp_streq(n, nm)) return 1;
   }
@@ -49543,7 +49531,7 @@ static int scan_local_fresh_writes(Compiler *c, int node, const ScanChain *ch) {
   if (node < 0) return 1;
   NodeKind k = nt_kind(nt, node);
   if (nt_is_scope_owner_kind(k)) return 1;
-  if (a_is_write_node(nt_type(nt, node))) {
+  if (nt_is_lvar_write_kind(k)) {
     const char *wn = nt_str(nt, node, "name");
     ScanNamed nm = {{0}, 0};
     if (wn && sp_streq(wn, ch->name) &&
@@ -49577,7 +49565,7 @@ static int scan_local_named_fresh(Compiler *c, int l, const ScanChain *up) {
 /* Does the subtree at n write local `name`? */
 static int scan_local_written(const NodeTable *nt, int n, const char *name) {
   if (n < 0) return 0;
-  if (a_is_write_node(nt_type(nt, n)) && sp_streq(nt_str(nt, n, "name"), name)) return 1;
+  if (nt_is_lvar_write_kind(nt_kind(nt, n)) && sp_streq(nt_str(nt, n, "name"), name)) return 1;
   for (int i = 0; i < nt_num_refs(nt, n); i++)
     if (scan_local_written(nt, nt_ref_at(nt, n, i), name)) return 1;
   for (int i = 0; i < nt_num_arrs(nt, n); i++) {

@@ -15347,9 +15347,7 @@ int emit_struct_new_early(Compiler *c, int ci, int argc, const int *argv, int kw
          as CRuby checks the missing ones first; a Struct has no missing
          member. Known here when every key is a Symbol literal. */
       Buf miss; memset(&miss, 0, sizeof miss);
-      int nmiss = 0, sym_keys = 1;
-      for (int e2 = 0; e2 < nke; e2++)
-        if (nt_kind(nt, nt_ref(nt, elke[e2], "key")) != NK_SymbolNode) sym_keys = 0;
+      int nmiss = 0, sym_keys = nt_kwh_symbol_keys(nt, kwh);
       for (int a = 0; cls->is_data && sym_keys && a < cls->nmembers; a++)
         if (struct_kwarg_value(c, kwh, cls->ivars[a] + 1) < 0)
           buf_printf(&miss, "%s:%s", nmiss++ ? ", " : "", cls->ivars[a] + 1);

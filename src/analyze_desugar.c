@@ -6782,7 +6782,7 @@ int desugar_binding_lvget(Compiler *c) {
       const char *sl = nt_scope_slot_of(nt, up, vn);
       /* the program's own locals are on no list: a local node it declares names it */
       for (int q = 0; !sl && uk == NK_ProgramNode && q < nt->count; q++)
-        if (a_is_local_node(nt_type(nt, q)) && nt_int(nt, q, "decl", -1) == up &&
+        if (nt_is_lvar_kind(nt_kind(nt, q)) && nt_int(nt, q, "decl", -1) == up &&
             nt_str(nt, q, "name") && sp_streq(nt_wname(nt, q), vn)) sl = nt_str(nt, q, "name");
       if (sl) { slot = strdup(sl); dscope = up; break; }   /* copy before nt_new_node may realloc */
       if (!nt_is_block_kind(uk)) break;
@@ -15165,9 +15165,6 @@ int desugar_enumerable_via_to_a(Compiler *c) {
    left out with nil where the callee has a default, and carries no block.
    `*` / `**` follow the callee's params, and `&` is added when the callee
    takes a block or a caller passes one. */
-static int fwd_node_is(const NodeTable *nt, int id, const char *ty) {
-  return id >= 0 && nt_type(nt, id) && sp_streq(nt_type(nt, id), ty);
-}
 /* highest node id under `id`; ids are pre-order, so [id, max] is the subtree */
 static int fwd_subtree_max(const NodeTable *nt, int id) {
   if (id < 0 || id >= nt->count) return -1;
@@ -15184,8 +15181,8 @@ static int fwd_subtree_max(const NodeTable *nt, int id) {
    would make it look block-taking). */
 static int fwd_subtree_yields(const NodeTable *nt, int id) {
   if (id < 0 || id >= nt->count) return 0;
-  if (fwd_node_is(nt, id, "YieldNode")) return 1;
-  if (fwd_node_is(nt, id, "CallNode")) {
+  if (nt_kind(nt, id) == NK_YieldNode) return 1;
+  if (nt_kind(nt, id) == NK_CallNode) {
     const char *nm = nt_str(nt, id, "name");
     if (nm && sp_streq(nm, "block_given?")) return 1;
   }
@@ -15202,7 +15199,7 @@ static int fwd_subtree_uses_yield_or_block(const NodeTable *nt, int def) {
 }
 static int fwd_any_def_yields(const NodeTable *nt, const char *name) {
   for (int id = 0; id < nt->count; id++)
-    if (fwd_node_is(nt, id, "DefNode") && nt_str(nt, id, "name") &&
+    if (nt_kind(nt, id) == NK_DefNode && nt_str(nt, id, "name") &&
         sp_streq(nt_str(nt, id, "name"), name) && fwd_subtree_yields(nt, id)) return 1;
   return 0;
 }
@@ -15213,7 +15210,7 @@ static int fwd_any_def_yields(const NodeTable *nt, const char *name) {
    its own target has. */
 static int def_shape(const NodeTable *nt, int id) {
   int pn = nt_ref(nt, id, "parameters");
-  if (pn >= 0 && fwd_node_is(nt, nt_ref(nt, pn, "keyword_rest"), "ForwardingParameterNode")) return -1;
+  if (pn >= 0 && nt_kind(nt, nt_ref(nt, pn, "keyword_rest")) == NK_ForwardingParameterNode) return -1;
   int sh = 0;
   if (pn >= 0) {
     int rn = 0; nt_arr(nt, pn, "requireds", &rn);
@@ -15222,15 +15219,15 @@ static int def_shape(const NodeTable *nt, int id) {
     int kn = 0; nt_arr(nt, pn, "keywords", &kn);
     if (rn > 0 || on > 0 || postn > 0) sh |= 1;
     if (kn > 0) sh |= 2;
-    if (fwd_node_is(nt, nt_ref(nt, pn, "rest"), "RestParameterNode")) sh |= 1;
-    if (fwd_node_is(nt, nt_ref(nt, pn, "keyword_rest"), "KeywordRestParameterNode")) sh |= 2;
+    if (nt_kind(nt, nt_ref(nt, pn, "rest")) == NK_RestParameterNode) sh |= 1;
+    if (nt_kind(nt, nt_ref(nt, pn, "keyword_rest")) == NK_KeywordRestParameterNode) sh |= 2;
     /* A `**nil` method takes no keyword, but it has to see the keywords a
        forward passes to refuse them: without the `**` channel `...` carried
        them into the rest as a positional Hash, so `def w(...) = m(...)`
        into `def m(a, **nil)` raised a wrong count for `w(1, z: 3)`, and
        bound the Hash into an optional where m had one, instead of CRuby's
        "no keywords accepted". An empty `**` passes nothing to refuse. */
-    if (fwd_node_is(nt, nt_ref(nt, pn, "keyword_rest"), "NoKeywordsParameterNode")) sh |= 2;
+    if (nt_kind(nt, nt_ref(nt, pn, "keyword_rest")) == NK_NoKeywordsParameterNode) sh |= 2;
   }
   if (fwd_subtree_uses_yield_or_block(nt, id)) sh |= 4;
   return sh;
@@ -15308,7 +15305,7 @@ static void fwd_key_add(char *key, size_t cap, const char *seg) {
   if (n < cap) snprintf(key + n, cap - n, "%s::", seg ? seg : "");
 }
 static void fwd_path_key(const NodeTable *nt, int path, char *key, size_t cap) {
-  if (!fwd_node_is(nt, path, "ConstantPathNode")) return;
+  if (nt_kind(nt, path) != NK_ConstantPathNode) return;
   int par = nt_ref(nt, path, "parent");
   fwd_path_key(nt, par, key, cap);
   fwd_key_add(key, cap, par >= 0 ? nt_str(nt, par, "name") : NULL);
@@ -15317,12 +15314,12 @@ static void fwd_path_key(const NodeTable *nt, int path, char *key, size_t cap) {
    one argument of a receiverless `private def m ...` (also protected, public
    and module_function), which declares the same method. -1 otherwise. */
 static int fwd_body_def(const NodeTable *nt, int st) {
-  if (fwd_node_is(nt, st, "DefNode")) return st;
-  if (!fwd_node_is(nt, st, "CallNode") || nt_ref(nt, st, "receiver") >= 0) return -1;
+  if (nt_kind(nt, st) == NK_DefNode) return st;
+  if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0) return -1;
   const char *nm = nt_str(nt, st, "name");
   if (!nm || !visibility_of_name(nm)) return -1;
   int an = 0; const int *av = nt_call_args(nt, st, &an);
-  return an == 1 && fwd_node_is(nt, av[0], "DefNode") ? av[0] : -1;
+  return an == 1 && nt_kind(nt, av[0]) == NK_DefNode ? av[0] : -1;
 }
 /* Does the body of class or module `ct` hold `id` as one of its statements,
    or as a def a visibility call wraps? */
@@ -15429,8 +15426,8 @@ static int fwd_resolve_const(const NodeTable *nt, const char *ctx, int ref, cons
   const NodeKind *dk = class_def_kinds(&ndk);
   const char *cls = ref >= 0 ? nt_str(nt, ref, "name") : refname;
   if (!cls) return 0;
-  if (ref >= 0 && !fwd_node_is(nt, ref, "ConstantReadNode") &&
-      !fwd_node_is(nt, ref, "ConstantPathNode")) return 0;
+  if (ref >= 0 && nt_kind(nt, ref) != NK_ConstantReadNode &&
+      nt_kind(nt, ref) != NK_ConstantPathNode) return 0;
   char qual[512] = "", prefix[512], cand[1024], key[512];
   fwd_path_key(nt, ref, qual, sizeof qual);
   snprintf(prefix, sizeof prefix, "%s", ctx);
@@ -16103,7 +16100,7 @@ static int fwd_class_value_new_shape(const FwdCtx *fx) {
   if (!(shape & 2)) return shape;
   for (int id = 0; id < nt->count; id++) {
     const char *nm = nt_str(nt, id, "name");
-    if (!fwd_node_is(nt, id, "CallNode") || !nm || !(sp_streq(nm, "define") || sp_streq(nm, "new")))
+    if (nt_kind(nt, id) != NK_CallNode || !nm || !(sp_streq(nm, "define") || sp_streq(nm, "new")))
       continue;
     const char *rn = nt_str(nt, nt_ref(nt, id, "receiver"), "name");
     if (rn && (sp_streq(rn, "Struct") || sp_streq(rn, "Data"))) return -2;
@@ -16130,8 +16127,8 @@ static int fwd_call_names(const NodeTable *nt, int id, const char *name, int *sk
   if (!sp_streq(nm, "send") && !sp_streq(nm, "__send__") && !sp_streq(nm, "public_send")) return 0;
   int ac = 0; const int *av = nt_call_args(nt, id, &ac);
   if (ac < 1 || !av) return 0;
-  const char *lit = fwd_node_is(nt, av[0], "SymbolNode") ? nt_str(nt, av[0], "value")
-                  : fwd_node_is(nt, av[0], "StringNode") ? nt_str(nt, av[0], "content") : NULL;
+  const char *lit = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value")
+                  : nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
   if (!lit || !sp_streq(lit, name)) return 0;
   *skip = 1;
   return 1;
@@ -16188,7 +16185,7 @@ static int fwd_identity_forward(const NodeTable *nt, int id, const int *av, int 
 int fwd_call_counts(const NodeTable *nt, const char *name, int kw_one, int *lo, int *hi) {
   *lo = INT_MAX; *hi = -1;
   for (int id = 0; id < nt->count; id++) {
-    if (!fwd_node_is(nt, id, "CallNode")) continue;
+    if (nt_kind(nt, id) != NK_CallNode) continue;
     int skip;
     if (!fwd_call_names(nt, id, name, &skip)) continue;
     int ac = 0; const int *av = nt_call_args(nt, id, &ac);
@@ -16226,8 +16223,8 @@ static int fwd_sclass_owner(const NodeTable *nt, int def) {
     if (!class_def_is_class(nt, id)) continue;
     int bn = 0; const int *bv = nt_arr(nt, class_def_body(nt, id), "body", &bn);
     for (int k = 0; k < bn; k++) {
-      if (!fwd_node_is(nt, bv[k], "SingletonClassNode") ||
-          !fwd_node_is(nt, nt_ref(nt, bv[k], "expression"), "SelfNode")) continue;
+      if (nt_kind(nt, bv[k]) != NK_SingletonClassNode ||
+          nt_kind(nt, nt_ref(nt, bv[k], "expression")) != NK_SelfNode) continue;
       int sn = 0; const int *sv = nt_arr(nt, nt_ref(nt, bv[k], "body"), "body", &sn);
       for (int j = 0; j < sn; j++) if (fwd_body_def(nt, sv[j]) == def) return id;
     }
@@ -16247,8 +16244,8 @@ static int fwd_class_new_shape_of(const NodeTable *nt, const char *cname) {
       for (int k = 0; k < bn; k++) {
         int cand[64]; int nc = 0;
         int dk = fwd_body_def(nt, bv[k]);
-        if (dk >= 0 && fwd_node_is(nt, nt_ref(nt, dk, "receiver"), "SelfNode")) cand[nc++] = dk;
-        else if (fwd_node_is(nt, bv[k], "SingletonClassNode")) {
+        if (dk >= 0 && nt_kind(nt, nt_ref(nt, dk, "receiver")) == NK_SelfNode) cand[nc++] = dk;
+        else if (nt_kind(nt, bv[k]) == NK_SingletonClassNode) {
           int sn = 0; const int *sv = nt_arr(nt, nt_ref(nt, bv[k], "body"), "body", &sn);
           for (int j = 0; j < sn && nc < 64; j++) {
             int sd = fwd_body_def(nt, sv[j]);
@@ -16276,13 +16273,13 @@ static int fwd_record_class_named(const NodeTable *nt, const char *name) {
   if (!name) return 0;
   for (int id = 0; id < nt->count; id++) {
     int v = -1;
-    if (fwd_node_is(nt, id, "ConstantWriteNode") && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), name))
+    if (nt_kind(nt, id) == NK_ConstantWriteNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), name))
       v = nt_ref(nt, id, "value");
     else if (class_def_is_class(nt, id)) {
       const char *cn = class_def_name(nt, id);
       if (cn && sp_streq(cn, name)) v = class_def_super(nt, id);
     }
-    if (v < 0 || !fwd_node_is(nt, v, "CallNode")) continue;
+    if (v < 0 || nt_kind(nt, v) != NK_CallNode) continue;
     if (is_record_class_builder(nt_str(nt, nt_ref(nt, v, "receiver"), "name"), nt_str(nt, v, "name"))) return 1;
   }
   return 0;
@@ -16344,7 +16341,7 @@ static int fwd_module_super_shape(FwdCtx *fx, int holder, const char *name) {
 static int fwd_same_name_builtin(const FwdCtx *fx, int def, int call, const char *name) {
   const NodeTable *nt = fx->nt;
   int recv = nt_ref(nt, call, "receiver");
-  if (!sp_streq(nt_str(nt, def, "name"), name) || recv < 0 || fwd_node_is(nt, recv, "SelfNode")) return 0;
+  if (!sp_streq(nt_str(nt, def, "name"), name) || recv < 0 || nt_kind(nt, recv) == NK_SelfNode) return 0;
   int lo, hi;
   fwd_named_range(fx, name, &lo, &hi);
   for (int k = lo; k < hi; k++) {
@@ -16373,7 +16370,7 @@ static int fwd_target_shape(FwdCtx *fx, int def, int call, int is_super) {
   int cls = fwd_enclosing_class(nt, def);
   /* a `new` the class defines itself takes the arguments (#5405, #5410);
      a forwarder in `class << self` belongs to the class around that body */
-  if (!is_super && (recv < 0 || fwd_node_is(nt, recv, "SelfNode"))) {
+  if (!is_super && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode)) {
     int owner = nt_ref(nt, def, "receiver") >= 0 ? cls : fwd_sclass_owner(nt, def);
     if (owner >= 0) {
       int us = fwd_class_new_shape_of(nt, class_def_name(nt, owner));
@@ -16381,7 +16378,7 @@ static int fwd_target_shape(FwdCtx *fx, int def, int call, int is_super) {
     }
   }
   if (!is_super && recv >= 0 &&
-      (fwd_node_is(nt, recv, "ConstantReadNode") || fwd_node_is(nt, recv, "ConstantPathNode"))) {
+      (nt_kind(nt, recv) == NK_ConstantReadNode || nt_kind(nt, recv) == NK_ConstantPathNode)) {
     int us = fwd_class_new_shape_of(nt, key_name(fx->c, recv));
     if (us != -1) return us;
   }
@@ -16394,11 +16391,11 @@ static int fwd_target_shape(FwdCtx *fx, int def, int call, int is_super) {
     }
     return fwd_class_method_shape(fx, elab_header_class(fx->c, cls, NULL, NULL), 0, name);
   }
-  if (recv < 0 || fwd_node_is(nt, recv, "SelfNode")) {
+  if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
     if (nt_ref(nt, def, "receiver") < 0 || cls < 0) return -1;
     return fwd_class_method_shape(fx, elab_header_class(fx->c, cls, NULL, NULL), 1, "initialize");
   }
-  if (fwd_node_is(nt, recv, "ConstantReadNode") || fwd_node_is(nt, recv, "ConstantPathNode")) {
+  if (nt_kind(nt, recv) == NK_ConstantReadNode || nt_kind(nt, recv) == NK_ConstantPathNode) {
     int sh = fwd_class_method_shape(fx, elab_class_ref_at(fx->c, recv, NULL), 1, "initialize");
     /* a Struct or Data class with no initialize of its own takes both
        channels; left to the __fwd_N model, `Pair.new(...)` was refused */
@@ -16432,7 +16429,7 @@ static int def_exists_by_name(const NodeTable *nt, const char *name) {
 }
 static int any_call_passes_block(const NodeTable *nt, const char *name) {
   for (int id = 0; id < nt->count; id++) {
-    if (!fwd_node_is(nt, id, "CallNode")) continue;
+    if (nt_kind(nt, id) != NK_CallNode) continue;
     int skip;
     if (fwd_call_names(nt, id, name, &skip) && nt_ref(nt, id, "block") >= 0) return 1;
   }
@@ -17307,10 +17304,10 @@ int desugar_define_method_keywords_at(Compiler *c, LowerCtx *lc, int stmt) {
 
 /* The anonymous parameters a parameter list may have: the field, the node
    kind, the name the desugar gives one, and what CRuby reports for it */
-static const struct { const char *field, *kind, *name, *written; } anon_params[] = {
-  { "block", "BlockParameterNode", "__anon_block", "&" },
-  { "rest", "RestParameterNode", "__anon_rest", "*" },
-  { "keyword_rest", "KeywordRestParameterNode", "__anon_kwrest", "**" },
+static const struct { const char *field; NodeKind kind; const char *name, *written; } anon_params[] = {
+  { "block", NK_BlockParameterNode, "__anon_block", "&" },
+  { "rest", NK_RestParameterNode, "__anon_rest", "*" },
+  { "keyword_rest", NK_KeywordRestParameterNode, "__anon_kwrest", "**" },
 };
 /* What parameter node p reports as its name (Method#parameters,
    Proc#parameters), from the mark the desugar sets on a parameter it names
@@ -17322,9 +17319,11 @@ static const struct { const char *field, *kind, *name, *written; } anon_params[]
 int desugared_param_name(const NodeTable *nt, int p, const char **written) {
   *written = NULL;
   int how = p >= 0 ? (int)nt_int(nt, p, "desugared_param", DPN_OWN) : DPN_OWN;
-  if (how == DPN_WRITTEN)
+  if (how == DPN_WRITTEN) {
+    NodeKind pk = nt_kind(nt, p);
     for (unsigned a = 0; a < 3; a++)
-      if (sp_streq(nt_type(nt, p), anon_params[a].kind)) *written = anon_params[a].written;
+      if (pk == anon_params[a].kind) *written = anon_params[a].written;
+  }
   return how;
 }
 /* The anonymous parameters of parameter list pn (bit 0 the block, 1 the
@@ -17333,9 +17332,8 @@ static unsigned anon_params_of(NodeTable *nt, int pn, int name) {
   unsigned anon = 0;
   for (unsigned a = 0; a < 3; a++) {
     int p = nt_ref(nt, pn, anon_params[a].field);
-    const char *pty = p >= 0 ? nt_type(nt, p) : NULL;
     const char *bn = p >= 0 ? nt_str(nt, p, "name") : NULL;
-    if (!pty || !sp_streq(pty, anon_params[a].kind) || (bn && bn[0])) continue;
+    if (nt_kind(nt, p) != anon_params[a].kind || (bn && bn[0])) continue;
     if (name) {
       nt_node_set_str(nt, p, "name", anon_params[a].name);
       nt_node_set_int(nt, p, "desugared_param", DPN_WRITTEN);
@@ -17362,29 +17360,29 @@ int desugar_anon_block_param_at(Compiler *c, LowerCtx *lc, int id) {
 /* does any call of `name` pass keywords (a trailing `k: v` / `**h`)? */
 static int any_call_passes_keywords(const NodeTable *nt, const char *name) {
   for (int id = 0; id < nt->count; id++) {
-    if (!fwd_node_is(nt, id, "CallNode")) continue;
+    if (nt_kind(nt, id) != NK_CallNode) continue;
     int skip;
     if (!fwd_call_names(nt, id, name, &skip)) continue;
     int ac; const int *av = nt_call_args(nt, id, &ac);
-    if (ac >= 1 + skip && av && fwd_node_is(nt, av[ac - 1], "KeywordHashNode")) return 1;
+    if (ac >= 1 + skip && av && nt_kind(nt, av[ac - 1]) == NK_KeywordHashNode) return 1;
   }
   return 0;
 }
 /* Does a def of `name` other than `self` still take `...`? */
 static int fwd_def_still_forwards(const NodeTable *nt, const char *name, int self) {
   for (int id = 0; id < nt->count; id++) {
-    if (id == self || !fwd_node_is(nt, id, "DefNode")) continue;
+    if (id == self || nt_kind(nt, id) != NK_DefNode) continue;
     const char *nm = nt_str(nt, id, "name");
     int pn = nt_ref(nt, id, "parameters");
     if (nm && sp_streq(nm, name) && pn >= 0 &&
-        fwd_node_is(nt, nt_ref(nt, pn, "keyword_rest"), "ForwardingParameterNode")) return 1;
+        nt_kind(nt, nt_ref(nt, pn, "keyword_rest")) == NK_ForwardingParameterNode) return 1;
   }
   return 0;
 }
 /* Is there a def of `name` other than `self`? */
 static int fwd_other_def_named(const NodeTable *nt, const char *name, int self) {
   for (int id = 0; id < nt->count; id++) {
-    if (id == self || !fwd_node_is(nt, id, "DefNode")) continue;
+    if (id == self || nt_kind(nt, id) != NK_DefNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (nm && sp_streq(nm, name)) return 1;
   }
@@ -17396,7 +17394,7 @@ static int fwd_other_def_named(const NodeTable *nt, const char *name, int self) 
    method, whose shape is refused while that still takes `...`. */
 static int fwd_waits_on_forwarder(const NodeTable *nt, int def, int hi) {
   for (int id = def + 1; id < hi; id++) {
-    if (!fwd_node_is(nt, id, "CallNode")) continue;
+    if (nt_kind(nt, id) != NK_CallNode) continue;
     int ac = 0; const int *av = nt_call_args(nt, id, &ac);
     const char *cn = nt_str(nt, id, "name");
     if (ac < 1 || !av || !cn || nt_kind(nt, av[ac - 1]) != NK_ForwardingArgumentsNode) continue;
@@ -17436,9 +17434,9 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
      buffer serves every forwarder, allocated at the first. */
   int *calls = NULL;
   for (int def = 0; def < n0; def++) {
-    if (!fwd_node_is(nt, def, "DefNode")) continue;
+    if (nt_kind(nt, def) != NK_DefNode) continue;
     int pn = nt_ref(nt, def, "parameters");
-    if (pn < 0 || !fwd_node_is(nt, nt_ref(nt, pn, "keyword_rest"), "ForwardingParameterNode")) continue;
+    if (pn < 0 || nt_kind(nt, nt_ref(nt, pn, "keyword_rest")) != NK_ForwardingParameterNode) continue;
     const char *dname = nt_str(nt, def, "name");
     if (!dname) continue;
     if (wait && fwd_waits_on_forwarder(nt, def, fwd_subtree_max(nt, def) + 1)) continue;
@@ -17452,12 +17450,12 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
     int nopt = 0; const int *opts = nt_arr(nt, pn, "optionals", &nopt);
     int nlead = nreq + nopt;
     for (int i = 0; i < nreq; i++)
-      if (!fwd_node_is(nt, reqs[i], "RequiredParameterNode")) nlead = -1;
+      if (nt_kind(nt, reqs[i]) != NK_RequiredParameterNode) nlead = -1;
     int leads[nlead + 1 > 0 ? nlead + 1 : 1];
     for (int i = 0; i < nlead; i++) leads[i] = i < nreq ? reqs[i] : opts[i - nreq];
     for (int id = def + 1; id < hi && id < n0; id++) {
       /* a bare `super` forwards everything, as `super(...)` does */
-      int is_zsuper = fwd_node_is(nt, id, "ForwardingSuperNode");
+      int is_zsuper = nt_kind(nt, id) == NK_ForwardingSuperNode;
       /* ...but one from a method_missing no other def answers reaches
          Object's, which raises NoMethodError: it hands the arguments
          nowhere, so it leaves the shape to the calls beside it. Counted, it
@@ -17466,8 +17464,8 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
          template collector's method_missing(symbol, ...)). */
       if (is_zsuper && sp_streq(dname, "method_missing") && !fwd_other_def_named(nt, dname, def)) continue;
       if (is_zsuper || nt_kind(nt, id) == NK_ForwardingArgumentsNode) nfwd_args++;
-      int is_super = is_zsuper || fwd_node_is(nt, id, "SuperNode");
-      if (!is_super && !fwd_node_is(nt, id, "CallNode")) continue;
+      int is_super = is_zsuper || nt_kind(nt, id) == NK_SuperNode;
+      if (!is_super && nt_kind(nt, id) != NK_CallNode) continue;
       int args = nt_ref(nt, id, "arguments");
       int ac = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
       if (!is_zsuper && (ac < 1 || !av || nt_kind(nt, av[ac - 1]) != NK_ForwardingArgumentsNode)) continue;
@@ -17524,8 +17522,8 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
          method holding it, and the forward is rewritten with both channels
          meanwhile. Refused here, it stopped the build of a program that
          never runs the line (activerecord's Relation.create). */
-      if (is_new && sh == -2 && recv >= 0 && !fwd_node_is(nt, recv, "SelfNode") &&
-          !fwd_node_is(nt, recv, "ConstantReadNode") && !fwd_node_is(nt, recv, "ConstantPathNode")) {
+      if (is_new && sh == -2 && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode &&
+          nt_kind(nt, recv) != NK_ConstantReadNode && nt_kind(nt, recv) != NK_ConstantPathNode) {
         nt_node_set_int(nt, id, "fwd_new_class_value", 1);
         sh = 3 | (any_call_passes_block(nt, dname) ? 4 : 0);
       }
@@ -17535,8 +17533,8 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
       int lead = is_zsuper ? nlead : ac - 1;
       /* A Class value's `new` builds a yielding initialize through its proc
          form, which takes the block as the `&` this rewrite passes. */
-      int dyn_new = is_new && recv >= 0 && !fwd_node_is(nt, recv, "SelfNode") &&
-                    !fwd_node_is(nt, recv, "ConstantReadNode") && !fwd_node_is(nt, recv, "ConstantPathNode");
+      int dyn_new = is_new && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode &&
+                    nt_kind(nt, recv) != NK_ConstantReadNode && nt_kind(nt, recv) != NK_ConstantPathNode;
       if ((is_new || (is_super && !lead)) && !dyn_new && sh >= 0 && (sh & 4) && fwd_any_def_yields(nt, cn)) {
         ok = 0; break;
       }
@@ -17624,7 +17622,7 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
     /* callee(x, ...) -> callee(x, *, **, &) */
     for (int k = 0; k < ncalls; k++) {
       int call = calls[k], cbase = nt->count;
-      if (fwd_node_is(nt, call, "ForwardingSuperNode")) {
+      if (nt_kind(nt, call) == NK_ForwardingSuperNode) {
         int line = (int)nt_int(nt, call, "node_line", 0);
         int file = (int)nt_int(nt, call, "node_file", 0);
         int col = (int)nt_int(nt, call, "node_col", 0);
@@ -22610,11 +22608,11 @@ static void rd_collect_aliases(const NodeTable *nt, LowerCtx *lc) {
   int cap = 0;
   for (int id = 0; id < nt->count; id++) {
     const char *nn = NULL, *on = NULL;
-    if (fwd_node_is(nt, id, "AliasMethodNode")) {
+    if (nt_kind(nt, id) == NK_AliasMethodNode) {
       nn = nt_str(nt, nt_ref(nt, id, "new_name"), "value");
       on = nt_str(nt, nt_ref(nt, id, "old_name"), "value");
     }
-    else if (fwd_node_is(nt, id, "CallNode") && nt_str(nt, id, "name") &&
+    else if (nt_kind(nt, id) == NK_CallNode && nt_str(nt, id, "name") &&
                sp_streq(nt_str(nt, id, "name"), "alias_method")) {
       int an = 0; const int *av = nt_call_args(nt, id, &an);
       if (an == 2) { nn = nt_str(nt, av[0], "value"); on = nt_str(nt, av[1], "value"); }
@@ -22677,7 +22675,7 @@ static int rd_new_reaches(const NodeTable *nt, const char *x, const char *cls, i
     int id = rd_classes[q].id;
     int bn = 0; const int *bv = nt_arr(nt, class_def_body(nt, id), "body", &bn);
     for (int k = 0; k < bn; k++)
-      if (fwd_node_is(nt, bv[k], "DefNode") && nt_ref(nt, bv[k], "receiver") < 0 &&
+      if (nt_kind(nt, bv[k]) == NK_DefNode && nt_ref(nt, bv[k], "receiver") < 0 &&
           nt_str(nt, bv[k], "name") && sp_streq(nt_str(nt, bv[k], "name"), "initialize"))
         return 0;
     const char *sup = nt_str(nt, class_def_super(nt, id), "name");
@@ -22703,12 +22701,12 @@ static int rd_call_reaches(const LowerCtx *lc, const NodeTable *nt, int call, co
   if (!nm || !wn) return 0;
   int init = sp_streq(wn, "initialize") && !want->singleton;
   int r = nt_ref(nt, call, "receiver");
-  if (r < 0 || fwd_node_is(nt, r, "SelfNode")) {
+  if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
     if (sp_streq(nm, "new"))
       return init && from->singleton && from->cls && want->cls && sp_streq(from->cls, want->cls);
     return rd_call_name_is(lc, nm, wn);
   }
-  if (!fwd_node_is(nt, r, "ConstantReadNode") && !fwd_node_is(nt, r, "ConstantPathNode")) return 0;
+  if (nt_kind(nt, r) != NK_ConstantReadNode && nt_kind(nt, r) != NK_ConstantPathNode) return 0;
   const char *cn = nt_str(nt, r, "name");
   if (sp_streq(nm, "new")) return init && rd_new_reaches(nt, cn, want->cls, 0);
   return want->singleton && cn && want->cls && sp_streq(cn, want->cls) && rd_call_name_is(lc, nm, wn);
@@ -22746,7 +22744,7 @@ static void rd_subtree_calls(const NodeTable *nt, int id, int *bad, RdCalls *cal
 
 static int rd_subtree_reads(const NodeTable *nt, int id, const char *name) {
   if (id < 0 || id >= nt->count) return 0;
-  if (fwd_node_is(nt, id, "LocalVariableReadNode")) {
+  if (nt_kind(nt, id) == NK_LocalVariableReadNode) {
     const char *nm = nt_str(nt, id, "name");
     if (nm && sp_streq(nm, name)) return 1;
   }
@@ -22788,11 +22786,11 @@ int desugar_recursive_param_defaults_at(Compiler *c, LowerCtx *lc, int id) {
   RdDefault *ds = NULL;
   RdCalls calls = { NULL, 0, 0 };
   for (int def = 0; def < n0; def++) {
-    if (!fwd_node_is(nt, def, "DefNode") || !nt_str(nt, def, "name")) continue;
+    if (nt_kind(nt, def) != NK_DefNode || !nt_str(nt, def, "name")) continue;
     int ps[256]; int np = rd_params(nt, def, ps, 256);
     for (int i = 0; i < np; i++) {
-      if (!fwd_node_is(nt, ps[i], "OptionalParameterNode") &&
-          !fwd_node_is(nt, ps[i], "OptionalKeywordParameterNode")) continue;
+      if (nt_kind(nt, ps[i]) != NK_OptionalParameterNode &&
+          nt_kind(nt, ps[i]) != NK_OptionalKeywordParameterNode) continue;
       int v = nt_ref(nt, ps[i], "value");
       if (v < 0) continue;
       if (nd >= cap) {
@@ -22812,9 +22810,9 @@ int desugar_recursive_param_defaults_at(Compiler *c, LowerCtx *lc, int id) {
   const int *parent = lower_parents(c, lc);
   for (int i = 0; i < nd; i++) {
     ds[i].cls = NULL;
-    ds[i].singleton = fwd_node_is(nt, nt_ref(nt, ds[i].def, "receiver"), "SelfNode");
+    ds[i].singleton = nt_kind(nt, nt_ref(nt, ds[i].def, "receiver")) == NK_SelfNode;
     for (int p = parent[ds[i].def]; p >= 0; p = parent[p]) {
-      if (fwd_node_is(nt, p, "SingletonClassNode")) ds[i].singleton = 1;
+      if (nt_kind(nt, p) == NK_SingletonClassNode) ds[i].singleton = 1;
       if (class_def_opens_frame(nt, p)) {
         ds[i].cls = class_def_key(c, p);
         break;
@@ -22879,7 +22877,7 @@ int desugar_recursive_param_defaults_at(Compiler *c, LowerCtx *lc, int id) {
     }
     if (later_read) continue;
     int stmt = def, stmts = parent[def];
-    while (stmts >= 0 && !fwd_node_is(nt, stmts, "StatementsNode")) { stmt = stmts; stmts = parent[stmts]; }
+    while (stmts >= 0 && nt_kind(nt, stmts) != NK_StatementsNode) { stmt = stmts; stmts = parent[stmts]; }
     if (stmts < 0) continue;
 
     char hname[256];
@@ -22894,7 +22892,7 @@ int desugar_recursive_param_defaults_at(Compiler *c, LowerCtx *lc, int id) {
         snprintf(hname + o, sizeof hname - (size_t)o, "_%s_%d", pname, n);
         int taken = 0;
         for (int id = 0; id < nt->count && !taken; id++)
-          taken = fwd_node_is(nt, id, "DefNode") && nt_str(nt, id, "name") &&
+          taken = nt_kind(nt, id) == NK_DefNode && nt_str(nt, id, "name") &&
                   sp_streq(nt_str(nt, id, "name"), hname);
         if (!taken) break;
       } }
@@ -23268,7 +23266,7 @@ static int bs_strip_keywords(Compiler *c, int blk, int bp, int pn) {
   int pro[20]; int np = 0;
   char names[512]; int missing = 0, mo = 0;
   for (int i = 0; i < kn; i++) {
-    if (!fwd_node_is(nt, kws[i], "RequiredKeywordParameterNode")) continue;
+    if (nt_kind(nt, kws[i]) != NK_RequiredKeywordParameterNode) continue;
     const char *kname = nt_str(nt, kws[i], "name");
     if (!kname) return 0;
     mo += snprintf(names + mo, sizeof names - (size_t)mo, "%s:%s", missing ? ", " : "", nt_wname(nt, kws[i]));
@@ -23284,7 +23282,7 @@ static int bs_strip_keywords(Compiler *c, int blk, int bp, int pn) {
     pro[np++] = bs_call(&b, -1, "raise", ea, 2);
   }
   for (int i = 0; i < kn; i++)
-    if (fwd_node_is(nt, kws[i], "OptionalKeywordParameterNode"))
+    if (nt_kind(nt, kws[i]) == NK_OptionalKeywordParameterNode)
       pro[np++] = bs_write_of(&b, kws[i], nt_ref(nt, kws[i], "value"));
   const char *krn = kr >= 0 && nt_kind(nt, kr) == NK_KeywordRestParameterNode ? nt_str(nt, kr, "name") : NULL;
   if (krn && *krn) {
@@ -25314,12 +25312,12 @@ static int ext_const_copy(NodeTable *nt, int like, int src) {
    before it has already (ext_emit_method_tables). */
 static int ext_body_uses_block(const NodeTable *nt, int id) {
   if (id < 0 || id >= nt->count) return 0;
-  if (fwd_node_is(nt, id, "DefNode") || fwd_node_is(nt, id, "ClassNode") || fwd_node_is(nt, id, "ModuleNode") ||
-      fwd_node_is(nt, id, "SingletonClassNode"))
+  if (nt_kind(nt, id) == NK_DefNode || nt_kind(nt, id) == NK_ClassNode || nt_kind(nt, id) == NK_ModuleNode ||
+      nt_kind(nt, id) == NK_SingletonClassNode)
     return 0;
-  if (fwd_node_is(nt, id, "YieldNode") || fwd_node_is(nt, id, "SuperNode") || fwd_node_is(nt, id, "ForwardingSuperNode"))
+  if (nt_kind(nt, id) == NK_YieldNode || nt_kind(nt, id) == NK_SuperNode || nt_kind(nt, id) == NK_ForwardingSuperNode)
     return 1;
-  if (fwd_node_is(nt, id, "CallNode")) {
+  if (nt_kind(nt, id) == NK_CallNode) {
     const char *nm = nt_str(nt, id, "name");
     if (nm && sp_streq(nm, "block_given?")) return 1;
   }
@@ -34341,8 +34339,8 @@ int desugar_param_default_assigns_local_at(Compiler *c, LowerCtx *lc, int id) {
   int ps[256]; int np = rd_params(nt, def, ps, 256);
   int pro[64]; int npro = 0;
   for (int i = 0; i < np && npro < 60; i++) {
-    if (!fwd_node_is(nt, ps[i], "OptionalParameterNode") &&
-        !fwd_node_is(nt, ps[i], "OptionalKeywordParameterNode")) continue;
+    if (nt_kind(nt, ps[i]) != NK_OptionalParameterNode &&
+        nt_kind(nt, ps[i]) != NK_OptionalKeywordParameterNode) continue;
     int v = nt_ref(nt, ps[i], "value");
     const char *pname = nt_str(nt, ps[i], "name");
     if (v < 0 || !pname) continue;

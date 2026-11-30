@@ -20283,7 +20283,7 @@ static void masgn_hoist_targets(Compiler *c, int id, MasgnTmps *mt) {
   }
 }
 /* A MultiWriteNode statement (a, b = ...) (emit_stmt_inner's arms, in their order) */
-static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, const char *ty) {
+static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt) {
   g_masgn_notmps = 0;   /* the oint temps are this assignment's (temp numbers restart per function) */
   int ln = 0;
   const int *lefts = nt_arr(nt, id, "lefts", &ln);
@@ -21026,11 +21026,11 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
 }
 /* An assignment nested in another's values (`a, *r = x, (b, c = 1, 2; y)`)
    starts with temps of its own and leaves the outer one's registered */
-static int emit_multi_write_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, const char *ty) {
-  if (!(sp_streq(ty, "MultiWriteNode"))) return 0;
+static int emit_multi_write_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, NodeKind ty_k) {
+  if (ty_k != NK_MultiWriteNode) return 0;
   int saved_n = g_masgn_notmps, saved[64];
   memcpy(saved, g_masgn_otmps, (size_t)saved_n * sizeof saved[0]);
-  int r = emit_multi_write_stmt_body(c, id, b, indent, nt, ty);
+  int r = emit_multi_write_stmt_body(c, id, b, indent, nt);
   g_masgn_notmps = saved_n;
   memcpy(g_masgn_otmps, saved, (size_t)saved_n * sizeof saved[0]);
   return r;
@@ -21109,9 +21109,9 @@ static int emit_alias_absent(Compiler *c, int id, Buf *b, int indent) {
 }
 
 /* A CallNode statement: the statement-level fast paths ahead of emit_expr (emit_stmt_inner's arms, in their order) */
-static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, const char *ty) {
+static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, NodeKind ty_k) {
   refuse_prepass_at_emit(c, id);
-  if (!(sp_streq(ty, "CallNode"))) return 0;
+  if (ty_k != NK_CallNode) return 0;
   /* `include M` that runs the class's own `def self.include` (the load
      record marks it, with the definition it finds there): a method that
      may reach a builtin mixin itself (a super, another mixin call, a bound
@@ -21639,8 +21639,8 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
 }
 
 /* Instance- and class-variable writes: =, the class-variable operator and or/and writes, the instance-variable operator write (emit_stmt_inner's arms, in their order) */
-static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, const char *ty) {
-  if (sp_streq(ty, "InstanceVariableWriteNode")) {
+static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, NodeKind ty_k) {
+  if (ty_k == NK_InstanceVariableWriteNode) {
     const char *nm = nt_str(nt, id, "name");
     int v = nt_ref(nt, id, "value");
     /* `@a = @b = nil`: emit the inner writes as their own statements (each
@@ -21858,7 +21858,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     buf_puts(b, ";\n");
     return 1;
   }
-  if (sp_streq(ty, "ClassVariableWriteNode")) {
+  if (ty_k == NK_ClassVariableWriteNode) {
     const char *nm = nt_str(nt, id, "name");  /* "@@x" */
     int v = nt_ref(nt, id, "value");
     HolderRef h;
@@ -21898,7 +21898,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     buf_puts(b, "\n");
     return 1;
   }
-  if (sp_streq(ty, "ClassVariableOperatorWriteNode")) {
+  if (ty_k == NK_ClassVariableOperatorWriteNode) {
     const char *op = nt_str(nt, id, "binary_operator");
     int v = nt_ref(nt, id, "value");
     HolderRef h;
@@ -21929,8 +21929,8 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     free(ref.p);
     return 1;
   }
-  if (sp_streq(ty, "ClassVariableOrWriteNode") || sp_streq(ty, "ClassVariableAndWriteNode")) {
-    int is_or = sp_streq(ty, "ClassVariableOrWriteNode");
+  if (ty_k == NK_ClassVariableOrWriteNode || ty_k == NK_ClassVariableAndWriteNode) {
+    int is_or = ty_k == NK_ClassVariableOrWriteNode;
     const char *nm = nt_str(nt, id, "name");
     int v = nt_ref(nt, id, "value");
     HolderRef h;
@@ -21972,7 +21972,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     buf_puts(b, "}\n");
     return 1;
   }
-  if (sp_streq(ty, "InstanceVariableOperatorWriteNode")) {
+  if (ty_k == NK_InstanceVariableOperatorWriteNode) {
     const char *nm = nt_str(nt, id, "name");
     const char *op = nt_str(nt, id, "binary_operator");
     /* inside `obj.instance_eval { }` the slot is obj's, at the type its class
@@ -22658,8 +22658,8 @@ static int emit_named_slot_container(Compiler *c, int v, LocalVar *lv, Buf *b) {
   return 1;
 }
 
-static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, const char *ty) {
-  if (sp_streq(ty, "CallOperatorWriteNode")) {
+static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, NodeKind ty_k) {
+  if (ty_k == NK_CallOperatorWriteNode) {
     /* `recv.attr op= value` (e.g. doom's `sector.ceiling_height -=
        speed`) has neither a statement-level handler here nor an
        expression-level one, so it falls all the way through emit_expr's
@@ -23012,7 +23012,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
   }
   /* `$0 = name` / `$PROGRAM_NAME = name`: the slot the reads of both return
      (sp_program_name, marked by the collector), as CRuby has them one value */
-  if (sp_streq(ty, "GlobalVariableWriteNode") && nt_str(nt, id, "name") &&
+  if (ty_k == NK_GlobalVariableWriteNode && nt_str(nt, id, "name") &&
       is_program_name_global(nt_str(nt, id, "name"))) {
     int v = nt_ref(nt, id, "value");
     emit_indent(b, indent);
@@ -23021,9 +23021,9 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     buf_puts(b, ");\n");
     return 1;
   }
-  if (sp_streq(ty, "GlobalVariableWriteNode") || sp_streq(ty, "ConstantWriteNode")) {
+  if (ty_k == NK_GlobalVariableWriteNode || ty_k == NK_ConstantWriteNode) {
     const char *nm = key_name(c, id);
-    int isg = ty[0] == 'G';
+    int isg = ty_k == NK_GlobalVariableWriteNode;
     const char *pfx = isg ? "gv" : "cst";
     const char *raw_key = isg ? nm + 1 : const_key_at(c, id);
     const char *key = isg ? comp_resolve_gvar(c, raw_key) : raw_key;
@@ -23148,7 +23148,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     if (!isg) emit_const_write_last_value(lv, key, b, indent);
     return 1;
   }
-  if (sp_streq(ty, "ConstantPathWriteNode")) {
+  if (ty_k == NK_ConstantPathWriteNode) {
     /* `Mod::X = v`: resolve the constant on the path target and assign. The
        constant must already be typed (registered by analysis), like the
        operator/or/and path-write forms. */
@@ -23192,8 +23192,8 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     emit_const_flag_set(cv, nm, b, indent);
     return 1;
   }
-  if (sp_streq(ty, "ConstantPathOperatorWriteNode") || sp_streq(ty, "ConstantOperatorWriteNode")) {
-    int path = sp_streq(ty, "ConstantPathOperatorWriteNode");
+  if (ty_k == NK_ConstantPathOperatorWriteNode || ty_k == NK_ConstantOperatorWriteNode) {
+    int path = ty_k == NK_ConstantPathOperatorWriteNode;
     int tgt = path ? nt_ref(nt, id, "target") : id;
     const char *nm = tgt >= 0 ? const_key_at(c, tgt) : NULL;
     LocalVar *cv = nm ? comp_const(c, nm) : NULL;
@@ -23261,8 +23261,8 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     emit_const_flag_set(cv, nm, b, indent);
     return 1;
   }
-  if (sp_streq(ty, "ConstantOrWriteNode") || sp_streq(ty, "ConstantAndWriteNode")) {
-    int is_or = sp_streq(ty, "ConstantOrWriteNode");
+  if (ty_k == NK_ConstantOrWriteNode || ty_k == NK_ConstantAndWriteNode) {
+    int is_or = ty_k == NK_ConstantOrWriteNode;
     const char *nm = const_key_at(c, id);
     LocalVar *cv = nm ? comp_const(c, nm) : NULL;
     if (!cv) return 1;
@@ -23293,7 +23293,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     emit_const_flag_set(cv, nm, b, indent);
     return 1;
   }
-  if (sp_streq(ty, "GlobalVariableOperatorWriteNode")) {
+  if (ty_k == NK_GlobalVariableOperatorWriteNode) {
     const char *nm = nt_str(nt, id, "name");
     const char *rn = nm ? comp_resolve_gvar(c, nm + 1) : NULL;
     LocalVar *lv = rn ? comp_gvar(c, rn) : NULL;
@@ -23314,8 +23314,8 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     }
     return 1;
   }
-  if (sp_streq(ty, "GlobalVariableOrWriteNode") || sp_streq(ty, "GlobalVariableAndWriteNode")) {
-    int is_or = sp_streq(ty, "GlobalVariableOrWriteNode");
+  if (ty_k == NK_GlobalVariableOrWriteNode || ty_k == NK_GlobalVariableAndWriteNode) {
+    int is_or = ty_k == NK_GlobalVariableOrWriteNode;
     const char *nm = nt_str(nt, id, "name");
     const char *rn = nm ? comp_resolve_gvar(c, nm + 1) : NULL;
     LocalVar *lv = rn ? comp_gvar(c, rn) : NULL;
@@ -23413,9 +23413,8 @@ void emit_stmt_inner(Compiler *c, int id, Buf *b, int indent) {
 }
 static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
-  const char *ty = nt_type(nt, id);
   NodeKind ty_k = nt_kind(nt, id);
-  if (!ty) unsupported(c, id, "statement (no type)");
+  if (ty_k == NK_NONE) unsupported(c, id, "statement (no type)");
 
   /* A statement in parentheses whose last statement jumps (`(return v) if
      c`, `(break) if i == 3`, a ternary's `(return v)` arm): nothing reads
@@ -23586,7 +23585,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     return;
   }
 
-  if (emit_call_stmt(c, id, b, indent, nt, ty)) return;
+  if (emit_call_stmt(c, id, b, indent, nt, ty_k)) return;
   if (ty_k == NK_LocalVariableWriteNode) {
     emit_assign(c, id, b, indent);
     /* `k = Struct.new(...) do ... end`: the block's statements run too */
@@ -23853,9 +23852,9 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     buf_puts(b, "(void)"); emit_attr_orw_value(c, class_id, iidx, tn, apfx, ivt, iidx >= 0 && repr_of_ivar(c, class_id, iidx).elems_handle, lhs, v, is_or, m, b); buf_puts(b, "; }\n");
     return;
   }
-  if (emit_ivar_cvar_write_stmt(c, id, b, indent, nt, ty)) return;
-  if (emit_attr_global_const_write_stmt(c, id, b, indent, nt, ty)) return;
-  if (emit_multi_write_stmt(c, id, b, indent, nt, ty)) return;
+  if (emit_ivar_cvar_write_stmt(c, id, b, indent, nt, ty_k)) return;
+  if (emit_attr_global_const_write_stmt(c, id, b, indent, nt, ty_k)) return;
+  if (emit_multi_write_stmt(c, id, b, indent, nt, ty_k)) return;
   if (ty_k == NK_SingletonClassNode) {
     /* `class << self` / `class << Const`: the inner `def`s were registered as
        class methods during scope analysis and are emitted from the method

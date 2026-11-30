@@ -8755,31 +8755,24 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
    read of any other name is a captured/free variable. (NameSet + helpers are
    defined near the top, shared with the cell-capture machinery.) */
 
-/* True if `id` starts a nested block/lambda whose locals belong to it, not to
-   the proc we're walking -- recursion stops there. */
-int is_nested_block(const char *ty) {
-  return ty && (sp_streq(ty, "BlockNode") || sp_streq(ty, "LambdaNode"));
-}
-
 /* Collect the local names WRITTEN in the proc body subtree (the proc's own
    locals), not descending into nested blocks. */
 void proc_collect_locals(Compiler *c, int id, NameSet *locals) {
   if (id < 0) return;
-  const char *ty = nt_type(c->nt, id);
   NodeKind ty_k = nt_kind(c->nt, id);
-  if (!ty) return;
+  if (ty_k == NK_NONE) return;
   if (nt_is_lvar_write_kind(ty_k))
     nameset_add(locals, nt_str(c->nt, id, "name"));
   int nr = nt_num_refs(c->nt, id);
   for (int i = 0; i < nr; i++) {
     int ch = nt_ref_at(c->nt, id, i);
-    if (ch >= 0 && !is_nested_block(nt_type(c->nt, ch))) proc_collect_locals(c, ch, locals);
+    if (ch >= 0 && !nt_is_block_kind(nt_kind(c->nt, ch))) proc_collect_locals(c, ch, locals);
   }
   int na = nt_num_arrs(c->nt, id);
   for (int i = 0; i < na; i++) {
     int n = 0; const int *ids = nt_arr_at(c->nt, id, i, &n);
     for (int k = 0; k < n; k++)
-      if (ids[k] >= 0 && !is_nested_block(nt_type(c->nt, ids[k]))) proc_collect_locals(c, ids[k], locals);
+      if (ids[k] >= 0 && !nt_is_block_kind(nt_kind(c->nt, ids[k]))) proc_collect_locals(c, ids[k], locals);
   }
 }
 
@@ -8844,9 +8837,8 @@ static void collect_block_param_names(Compiler *c, int blk, NameSet *out) {
    proc_collect_locals this descends through nested blocks. */
 static void collect_locals_deep(Compiler *c, int id, NameSet *out) {
   if (id < 0) return;
-  const char *ty = nt_type(c->nt, id);
   NodeKind ty_k = nt_kind(c->nt, id);
-  if (!ty) return;
+  if (ty_k == NK_NONE) return;
   if (nt_is_lvar_write_kind(ty_k))
     nameset_add(out, nt_str(c->nt, id, "name"));
   {
@@ -8870,7 +8862,7 @@ static void collect_locals_deep(Compiler *c, int id, NameSet *out) {
       }
     }
   }
-  if (is_nested_block(ty)) collect_block_param_names(c, id, out);
+  if (nt_is_block_kind(ty_k)) collect_block_param_names(c, id, out);
   int nr = nt_num_refs(c->nt, id);
   for (int i = 0; i < nr; i++) { int ch = nt_ref_at(c->nt, id, i); if (ch >= 0) collect_locals_deep(c, ch, out); }
   int na = nt_num_arrs(c->nt, id);

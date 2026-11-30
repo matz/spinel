@@ -13279,12 +13279,16 @@ PolyPlan cplan_poly_cls_values(Compiler *c, int id) {
    nor a block: 1. */
 int cplan_nil_scalar_form_ok(Compiler *c, int id, const char *name) {
   const NodeTable *nt = c->nt;
-  int argc = 0, nsplat = 0;
-  const int *argv = call_args(nt, id, &argc);
-  for (int i = 0; i < argc; i++) nsplat += nt_kind(nt, argv[i]) == NK_SplatNode;
-  if (!nsplat && nt_ref(nt, id, "block") < 0) return 1;
+  int args = nt_ref(nt, id, "arguments");
+  int has_splat = args >= 0 && nt_args_has_splat(nt, args);
+  if (!has_splat && nt_ref(nt, id, "block") < 0) return 1;
   if (builtin_object_method_known(name) || builtin_instance_name_known(name)) return 0;
-  if (nsplat > POLY_OBJ_SPREAD_MAX) return 0;
+  int argc = 0, nsplat = 0;
+  const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+  if (has_splat) {
+    for (int i = 0; i < argc; i++) nsplat += nt_kind(nt, argv[i]) == NK_SplatNode;
+    if (nsplat > POLY_OBJ_SPREAD_MAX) return 0;
+  }
   for (int i = 0; i < argc; i++)
     if (nt_kind(nt, argv[i]) != NK_SplatNode && subtree_has_side_effect(c, argv[i])) return 0;
   return 1;

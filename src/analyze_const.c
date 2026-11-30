@@ -332,11 +332,9 @@ static int cw_cref_at(ConstWalk *w, int id) {
     for (int i = 0; i < w->ncrefs; i++) if (sp_streq(w->crefs[i], buf)) return i + 1;
     if (w->ncrefs == w->ccrefs) {
       w->ccrefs = w->ccrefs ? w->ccrefs * 2 : 16;
-      w->crefs = realloc(w->crefs, sizeof(char *) * (size_t)w->ccrefs);
-      if (!w->crefs) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      w->crefs = sp_xrealloc(w->crefs, sizeof(char *) * (size_t)w->ccrefs);
     }
-    w->crefs[w->ncrefs] = strdup(buf);
-    if (!w->crefs[w->ncrefs]) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    w->crefs[w->ncrefs] = sp_xstrdup(buf);
     return ++w->ncrefs;
   }
   return 0;
@@ -421,8 +419,7 @@ void an_const_presence(Compiler *c) {
     }
   }
   prog_top_stmts(c, cw_top_stmt, &w);   /* the files' top levels, in load order */
-  char *first_settled = calloc(nc, 1), *early_reads = calloc(nc, 1);
-  if (!first_settled || !early_reads) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  char *first_settled = sp_xcalloc(nc, 1), *early_reads = sp_xcalloc(nc, 1);
   for (int i = 0; i < c->nconsts; i++) {
     int early, first = elab_const_first_write(c, c->consts[i].name, &early);
     first_settled[i] = first >= 0 && w.settled[first];
@@ -478,9 +475,8 @@ void an_const_presence(Compiler *c) {
      level. Each mark is a string (nt_node_set_str); every mark is found
      first and set after the last read of w.par (comp_parent_map, which the
      edits nt_parents names replace), below the presence marks. */
-  int *cref = calloc(nn, sizeof(int));   /* per node: 1 + its cw_cref_at, 0 for no flagged read */
-  char *own = calloc(nn, 1);             /* per node: a read that asks its own class's flag */
-  if (!cref || !own) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *cref = sp_xcalloc(nn, sizeof(int));
+  char *own = sp_xcalloc(nn, 1);
   for (int id = 0; id < nt->count; id++) {
     LocalVar *lv = nt_kind(nt, id) == NK_ConstantReadNode ? comp_const_at(c, id) : NULL;
     if (lv && lv->const_early && cw_placed(&w, id)) cref[id] = 1 + cw_cref_at(&w, id);
@@ -605,9 +601,8 @@ static void plain_headers_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   int n = c->nclasses, nb = 0;
   free(plain_first);
-  plain_first = calloc((size_t)(n ? n : 1), sizeof *plain_first);
-  int *by = malloc(sizeof(int) * (size_t)(n ? n : 1));
-  if (!plain_first || !by) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  plain_first = sp_xcalloc((size_t)(n ? n : 1), sizeof *plain_first);
+  int *by = sp_xmalloc(sizeof(int) * (size_t)(n ? n : 1));
   plain_nclasses = n;
   for (int ci = 0; ci < n; ci++) {
     const char *full = c->classes[ci].name;

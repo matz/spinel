@@ -5,15 +5,14 @@
 #include <string.h>
 
 #include "ct_value.h"
+#include "types.h"
 
 static void *mv_alloc(void *p, size_t n) {
-  void *r = realloc(p, n);
-  if (!r) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  void *r = sp_xrealloc(p, n);
   return r;
 }
 static void *mv_calloc(size_t n, size_t size) {
-  void *r = calloc(n, size);
-  if (!r) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  void *r = sp_xcalloc(n, size);
   return r;
 }
 

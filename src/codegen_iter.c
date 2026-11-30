@@ -223,9 +223,8 @@ BlockRetHome block_ret_home_enter(int block, int saved_block) {
   if (block < 0 || block == saved_block) return none;   /* a forwarded block keeps its own */
   if (block >= g_blk_ret_cap) {
     int nc = block + 64;
-    BlockRetHome *nh = realloc(g_blk_ret_home, sizeof(BlockRetHome) * (size_t)nc);
-    if (!nh) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    g_blk_ret_home = nh;
+    g_blk_ret_home = sp_xrealloc(g_blk_ret_home,
+                                 sizeof(BlockRetHome) * (size_t)nc);
     memset(g_blk_ret_home + g_blk_ret_cap, 0, sizeof(BlockRetHome) * (size_t)(nc - g_blk_ret_cap));
     g_blk_ret_cap = nc;
   }
@@ -2309,8 +2308,7 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
   if (autosplat && yc == 1 && yargs && nt_kind(nt, yargs[0]) != NK_SplatNode) {
     Repr yr = repr_of(c, yargs[0]);
     if (yr.kind != RK_BOXED && cplan_to_ary_class_of(c, yr.as_ty) >= 0) {
-      int *ks = malloc(sizeof(int) * (size_t)(c->nclasses + 1));
-      if (!ks) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      int *ks = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
       int nk = cplan_boxed_to_ary_classes(c, nt_ref(nt, blk, "parameters"), NTI_YIELDED, ks, NULL, c->nclasses + 1);
       for (int q = 0; q < nk; q++) yobj_to_ary |= cplan_to_ary_takes(c, ks[q], yr.as_ty);
       free(ks);
@@ -4132,8 +4130,7 @@ int next_is_block_value(Compiler *c, int next) {
   const NodeTable *nt = c->nt;
   if (!mark || mark_nt != nt || mark_n != nt->count || mark_ver != nt->version) {
     free(mark);
-    mark = calloc((size_t)nt->count + 1, 1);
-    if (!mark) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    mark = sp_xcalloc((size_t)nt->count + 1, 1);
     NT_FOREACH_KIND(nt, NK_BlockNode, blk) mark_value_nexts(nt, nt_ref(nt, blk, "body"), mark);
     NT_FOREACH_KIND(nt, NK_LambdaNode, lam) mark_value_nexts(nt, nt_ref(nt, lam, "body"), mark);
     mark_nt = nt; mark_n = nt->count; mark_ver = nt->version;

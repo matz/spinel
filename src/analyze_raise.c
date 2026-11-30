@@ -47,8 +47,7 @@ typedef struct {
 } RF;
 
 static void *rf_xrealloc(void *p, size_t sz) {
-  void *r = realloc(p, sz);
-  if (!r) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  void *r = sp_xrealloc(p, sz);
   return r;
 }
 
@@ -822,12 +821,11 @@ static void rf_tarjan_dfs(RF *f, Tarjan *t, int u) {
 static void rf_mark_cycles_and_propagate(RF *f) {
   int ns = f->ns;
   Tarjan t;
-  t.idx = (int *)calloc((size_t)ns + 1, sizeof(int));
-  t.low = (int *)calloc((size_t)ns + 1, sizeof(int));
-  t.stk = (int *)malloc(sizeof(int) * ((size_t)ns + 1));
-  t.onstk = (unsigned char *)calloc((size_t)ns + 1, 1);
+  t.idx = sp_xcalloc((size_t)ns + 1, sizeof(int));
+  t.low = sp_xcalloc((size_t)ns + 1, sizeof(int));
+  t.stk = sp_xmalloc(sizeof(int) * ((size_t)ns + 1));
+  t.onstk = sp_xcalloc((size_t)ns + 1, 1);
   t.timer = 0; t.sp = 0;
-  if (!t.idx || !t.low || !t.stk || !t.onstk) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   for (int s = 0; s < ns; s++)
     if (!t.idx[s]) rf_tarjan_dfs(f, &t, s);
   free(t.idx); free(t.low); free(t.stk); free(t.onstk);
@@ -1143,9 +1141,8 @@ int an_expr_may_raise(Compiler *c, int id) {
   f.par = comp_parent_map(c);
   f.scope_mr = c->scope_may_raise;
   f.ns = c->scope_may_raise_n;
-  f.yield_unk = (unsigned char *)calloc((size_t)f.ns + 1, 1);
-  f.nyblk = (int *)calloc((size_t)f.ns + 1, sizeof(int));
-  if (!f.yield_unk || !f.nyblk) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  f.yield_unk = sp_xcalloc((size_t)f.ns + 1, 1);
+  f.nyblk = sp_xcalloc((size_t)f.ns + 1, sizeof(int));
   memset(f.yield_unk, 1, (size_t)f.ns);
   rf_collect_env(&f);
   int mr = rf_node(&f, -1, id, rf_node_in_block(c->nt, f.par, id), 0);

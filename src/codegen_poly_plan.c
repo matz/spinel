@@ -304,8 +304,8 @@ static const char *struct_layout_prefix(Compiler *c, int k, const char *f) {
   if (slp_n * 2 >= slp_cap) {
     int ocap = slp_cap; char **ok = slp_key, **ov = slp_val;
     slp_cap = ocap ? ocap * 2 : 64;
-    slp_key = calloc((size_t)slp_cap, sizeof *slp_key); slp_val = calloc((size_t)slp_cap, sizeof *slp_val);
-    if (!slp_key || !slp_val) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    slp_key = sp_xcalloc((size_t)slp_cap, sizeof *slp_key);
+    slp_val = sp_xcalloc((size_t)slp_cap, sizeof *slp_val);
     for (int i = 0; i < ocap; i++) {
       if (!ok[i]) continue;
       unsigned j = sp_strhash(ok[i]) & (unsigned)(slp_cap - 1);
@@ -328,8 +328,7 @@ static const char *struct_layout_prefix(Compiler *c, int k, const char *f) {
   const char *body = sb.p ? strchr(sb.p, '\n') : NULL, *at = body ? strstr(body, line) : NULL;
   char *v = at ? strndup(body, (size_t)(at + strlen(line) - body)) : NULL;
   free(sb.p);
-  slp_key[j] = strdup(key); slp_val[j] = v; slp_n++;
-  if (!slp_key[j]) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  slp_key[j] = sp_xstrdup(key); slp_val[j] = v; slp_n++;
   return v;
 }
 /* The class whose struct a reader arm reads ivar @rn of class `def`
@@ -727,8 +726,7 @@ static const char *arm_text_body(const ArmText *a) {
 ArmText *arm_text_next(ArmText *a, int *n, int *cap, int k) {
   if (*n == *cap) {
     *cap = *cap ? *cap * 2 : 8;
-    a = realloc(a, sizeof *a * (size_t)*cap);
-    if (!a) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    a = sp_xrealloc(a, sizeof *a * (size_t)*cap);
   }
   memset(&a[*n], 0, sizeof a[*n]);
   a[*n].k = k;
@@ -741,12 +739,11 @@ ArmText *arm_text_next(ArmText *a, int *n, int *cap, int k) {
    pair (a dispatch over many classes was quadratic in them, scale-test). */
 void arm_texts_flush(ArmText *a, int n, Buf *b) {
   if (n <= 0) return;
-  const char **body = malloc(sizeof *body * (size_t)n);
-  size_t *len = malloc(sizeof *len * (size_t)n);
-  int *lead = malloc(sizeof *lead * (size_t)n), *next = malloc(sizeof *next * (size_t)n), *tail = malloc(sizeof *tail * (size_t)n);
+  const char **body = sp_xmalloc(sizeof *body * (size_t)n);
+  size_t *len = sp_xmalloc(sizeof *len * (size_t)n);
+  int *lead = sp_xmalloc(sizeof *lead * (size_t)n), *next = sp_xmalloc(sizeof *next * (size_t)n), *tail = sp_xmalloc(sizeof *tail * (size_t)n);
   int cap = 16; while (cap < 2 * n) cap <<= 1;
-  int *tab = malloc(sizeof *tab * (size_t)cap);
-  if (!body || !len || !lead || !next || !tail || !tab) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *tab = sp_xmalloc(sizeof *tab * (size_t)cap);
   for (int q = 0; q < cap; q++) tab[q] = -1;
   for (int i = 0; i < n; i++) {
     next[i] = -1; tail[i] = i; lead[i] = i;
@@ -1299,8 +1296,7 @@ static int poly_user_arm_n_decide(Compiler *c, int id, const char *name, const P
      expressions. emit_poly_temp_as reads a held handle into a String
      parameter; compare the binding's representation after that read. */
   int n = U->pos_argc;
-  TyKind *bound = malloc((size_t)(n > 0 ? n : 1) * sizeof *bound);
-  if (!bound) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  TyKind *bound = sp_xmalloc((size_t)(n > 0 ? n : 1) * sizeof *bound);
   if (n > 0) memcpy(bound, U->atmp_ty, (size_t)n * sizeof *bound);
   for (int p = 0; p < ks->nparams; p++) {
     if (L.from[p] != ARG_NODE || L.arg[p] >= n) continue;

@@ -58,8 +58,7 @@ int prog_is_top_scope(const Compiler *c, const Scope *s) {
 /* A required file's top-level scope, after main's (scope 0). */
 void prog_file_scopes(Compiler *c) {
   int n = nt_nroots(c->nt);
-  c->file_scope = calloc((size_t)n, sizeof(int));
-  if (!c->file_scope) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  c->file_scope = sp_xcalloc((size_t)n, sizeof(int));
   for (int i = 1; i < n; i++) {
     Scope *s = comp_scope_new(c, NULL, -1);
     { s->body = prog_root_stmts(c, i); comp_touch_scope(s->idx); }
@@ -224,8 +223,7 @@ static void prog_top_from(const Compiler *c, ProgStmtFn fn, void *ud) {
   for (int f = 1; f < nt_nroots(c->nt); f++)
     if (nt_root(c->nt, f) >= 0 && nt_int(c->nt, nt_root(c->nt, f), "load_stmt", -1) >= 0) pl.n++;
   if (pl.n) {
-    pl.f = malloc(sizeof(int) * (size_t)pl.n);
-    if (!pl.f) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    pl.f = sp_xmalloc(sizeof(int) * (size_t)pl.n);
     int m = 0;
     for (int f = 1; f < nt_nroots(c->nt); f++)
       if (nt_root(c->nt, f) >= 0 && nt_int(c->nt, nt_root(c->nt, f), "load_stmt", -1) >= 0) {
@@ -254,9 +252,8 @@ static void prog_seq_add(void *ud, int stmt, int file) {
   ProgSeq *q = ud;
   if (q->n == q->cap) {
     q->cap = q->cap ? q->cap * 2 : 16;
-    q->stmt = realloc(q->stmt, sizeof(int) * (size_t)q->cap);
-    q->file = realloc(q->file, sizeof(int) * (size_t)q->cap);
-    if (!q->stmt || !q->file) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    q->stmt = sp_xrealloc(q->stmt, sizeof(int) * (size_t)q->cap);
+    q->file = sp_xrealloc(q->file, sizeof(int) * (size_t)q->cap);
   }
   q->stmt[q->n] = stmt; q->file[q->n++] = file;
 }
@@ -277,8 +274,7 @@ int *prog_top_seq(const Compiler *c, int *n, int **file) {
 void prog_visit_files(const Compiler *c, void (*fn)(void *ud, int node, int file), void *ud) {
   int n = nt_nroots(c->nt), sn = 0, *file = NULL;
   int *seq = prog_top_seq(c, &sn, &file);
-  unsigned char *seen = calloc((size_t)(n > 0 ? n : 1), 1);
-  if (!seen) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  unsigned char *seen = sp_xcalloc((size_t)(n > 0 ? n : 1), 1);
   for (int k = 0; k < sn; k++) { seen[file[k]] = 1; fn(ud, seq[k], file[k]); }
   for (int f = 0; f < n; f++)
     if (!seen[f] && nt_root(c->nt, f) >= 0) fn(ud, nt_root(c->nt, f), f);
@@ -329,9 +325,8 @@ int prog_order(Compiler *c, int a, int b) { return prog_order_for(c, a, b, "prog
 
 /* v[0..n) sorted by key[], stably (a merge sort): key[i] is v[i]'s */
 static void prog_sort_keyed(int *v, long long *key, int n) {
-  long long *tkey = malloc(sizeof(long long) * (size_t)n);
-  int *tmp = malloc(sizeof(int) * (size_t)n);
-  if (!tkey || !tmp) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  long long *tkey = sp_xmalloc(sizeof(long long) * (size_t)n);
+  int *tmp = sp_xmalloc(sizeof(int) * (size_t)n);
   for (int w = 1; w < n; w *= 2) {
     for (int lo = 0; lo < n; lo += 2 * w) {
       int mid = lo + w < n ? lo + w : n, hi = lo + 2 * w < n ? lo + 2 * w : n, i = lo, j = mid, k = lo;
@@ -472,8 +467,7 @@ static void prog_reach_push(const NodeTable *nt, unsigned char *seen, int *stack
 static void prog_reach(const Compiler *c, unsigned char *seen, unsigned char *live) {
   const NodeTable *nt = c->nt;
   int n = nt_nroots(nt), top = 0;
-  int *stack = malloc(sizeof(int) * (2 * (size_t)nt->count + 1));   /* (a node is pushed at most twice) */
-  if (!stack) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *stack = sp_xmalloc(sizeof(int) * (2 * (size_t)nt->count + 1));
   int open = 0;   /* an open require may load any file another require names */
   NT_FOREACH_KIND(nt, NK_LoadNode, id) open |= prog_load_open(nt, id);
   live[0] = 1;
@@ -548,8 +542,7 @@ static void prog_tops_scan(Compiler *c, unsigned char *has, const unsigned char 
 void prog_file_tops(Compiler *c, unsigned char *has, void (*native)(void *ud, int load), void *ud) {
   const NodeTable *nt = c->nt;
   int n = nt_nroots(nt);
-  unsigned char *seen = calloc((size_t)nt->count + 1, 1), *live = calloc((size_t)n, 1);
-  if (!seen || !live) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  unsigned char *seen = sp_xcalloc((size_t)nt->count + 1, 1), *live = sp_xcalloc((size_t)n, 1);
   prog_reach(c, seen, live);
   prog_tops_scan(c, has, seen, live, native, ud);
   if (native)
@@ -579,9 +572,8 @@ int prog_load_sets_flag(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (!c->load_sets_flag) {
     int n = nt_nroots(nt), open = 0, nfeat = 0, capfeat = 0;
-    unsigned char *flags = calloc((size_t)nt->count + 1, 1), *has = calloc((size_t)n + 1, 1),
-                  *seen = calloc((size_t)nt->count + 1, 1), *live = calloc((size_t)n + 1, 1);
-    if (!flags || !has || !seen || !live) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    unsigned char *flags = sp_xcalloc((size_t)nt->count + 1, 1), *has = sp_xcalloc((size_t)n + 1, 1),
+                  *seen = sp_xcalloc((size_t)nt->count + 1, 1), *live = sp_xcalloc((size_t)n + 1, 1);
     prog_reach(c, seen, live);
     prog_tops_scan(c, has, seen, live, NULL, NULL);
     /* the native features a load that is a value reads the flag of, each
@@ -599,8 +591,7 @@ int prog_load_sets_flag(Compiler *c, int id) {
       if (k < nfeat) continue;
       if (nfeat == capfeat) {
         capfeat = capfeat ? capfeat * 2 : 8;
-        feat = realloc(feat, sizeof *feat * (size_t)capfeat);
-        if (!feat) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+        feat = sp_xrealloc(feat, sizeof *feat * (size_t)capfeat);
       }
       feat[nfeat++] = path;
     }
@@ -991,9 +982,8 @@ static void prog_site_note(void *ud, int load, int in_place) {
   if (load == q->stmt && m && (sp_streq(m, "require") || sp_streq(m, "require_relative"))) {
     if (q->ntop == q->captop) {
       q->captop = q->captop ? q->captop * 2 : 8;
-      q->top_file = realloc(q->top_file, sizeof(int) * (size_t)q->captop);
-      q->top_load = realloc(q->top_load, sizeof(int) * (size_t)q->captop);
-      if (!q->top_file || !q->top_load) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      q->top_file = sp_xrealloc(q->top_file, sizeof(int) * (size_t)q->captop);
+      q->top_load = sp_xrealloc(q->top_load, sizeof(int) * (size_t)q->captop);
     }
     q->top_file[q->ntop] = t; q->top_load[q->ntop++] = load;
     return;
@@ -1002,9 +992,8 @@ static void prog_site_note(void *ud, int load, int in_place) {
   q->nest_sure[t] = (unsigned char)((in_place & 1) && (in_place & ELAB_SITE_SURE));
   if (q->nnf == q->capnf) {
     q->capnf = q->capnf ? q->capnf * 2 : 8;
-    q->nf_file = realloc(q->nf_file, sizeof(int) * (size_t)q->capnf);
-    q->nf_at = realloc(q->nf_at, sizeof(int) * (size_t)q->capnf);
-    if (!q->nf_file || !q->nf_at) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    q->nf_file = sp_xrealloc(q->nf_file, sizeof(int) * (size_t)q->capnf);
+    q->nf_at = sp_xrealloc(q->nf_at, sizeof(int) * (size_t)q->capnf);
   }
   q->nf_file[q->nnf] = t; q->nf_at[q->nnf++] = q->stmt;
 }
@@ -1853,15 +1842,13 @@ void prog_settle_files(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n = nt_nroots(nt);
   prog_note_rescues(c);
-  unsigned char *seen = calloc((size_t)nt->count + 1, 1), *live = calloc((size_t)n, 1), *ok = calloc((size_t)n, 1);
-  int *nsite = calloc((size_t)n, sizeof(int)), *site = calloc((size_t)n, sizeof(int)), *at = calloc((size_t)n, sizeof(int));
-  if (!seen || !live || !ok || !nsite || !site || !at) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  unsigned char *seen = sp_xcalloc((size_t)nt->count + 1, 1), *live = sp_xcalloc((size_t)n, 1), *ok = sp_xcalloc((size_t)n, 1);
+  int *nsite = sp_xcalloc((size_t)n, sizeof(int)), *site = sp_xcalloc((size_t)n, sizeof(int)), *at = sp_xcalloc((size_t)n, sizeof(int));
   prog_reach(c, seen, live);
   prog_warn_missing(c, seen);
   if (n < 2) { free(seen); free(live); free(ok); free(nsite); free(site); free(at); return; }
-  int *nnest = calloc((size_t)n, sizeof(int)), *nest_site = calloc((size_t)n, sizeof(int)), *nest_at = calloc((size_t)n, sizeof(int));
-  unsigned char *nest_sure = calloc((size_t)n, 1), *spoil = calloc((size_t)n, 1);
-  if (!nnest || !nest_site || !nest_at || !nest_sure || !spoil) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *nnest = sp_xcalloc((size_t)n, sizeof(int)), *nest_site = sp_xcalloc((size_t)n, sizeof(int)), *nest_at = sp_xcalloc((size_t)n, sizeof(int));
+  unsigned char *nest_sure = sp_xcalloc((size_t)n, 1), *spoil = sp_xcalloc((size_t)n, 1);
   ProgSites q = { c, -1, n, 0, nsite, site, at, ok, nnest, nest_site, nest_at, nest_sure, spoil, NULL, NULL, 0, 0, NULL, NULL, 0, 0 };
   for (int f = 0; f < n; f++) {
     int st = prog_root_stmts(c, f), m = 0;
@@ -1876,8 +1863,7 @@ void prog_settle_files(Compiler *c) {
   prog_unplace_candidates(c, seen, live);
   int sn = 0, *seq = q.ntop ? prog_top_seq(c, &sn, NULL) : NULL, *pos = NULL;
   if (seq) {
-    pos = malloc(sizeof(int) * ((size_t)nt->count + 1));
-    if (!pos) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    pos = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
     for (int i = 0; i < nt->count; i++) pos[i] = -1;
     for (int k = 0; k < sn; k++) pos[seq[k]] = k;
   }
@@ -1938,8 +1924,7 @@ void prog_settle_files(Compiler *c) {
   free(seq); free(pos);
   free(nnest); free(nest_site); free(nest_at); free(nest_sure); free(spoil); free(q.top_file); free(q.top_load);
   free(q.nf_file); free(q.nf_at);
-  unsigned char *state = calloc((size_t)n, 1);
-  if (!state) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  unsigned char *state = sp_xcalloc((size_t)n, 1);
   for (int f = 1; f < n; f++) prog_stamp_deferred(c, f, state);
   free(state);
   free(seen); free(live); free(ok); free(nsite); free(site); free(at);

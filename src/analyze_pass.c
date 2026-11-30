@@ -933,8 +933,8 @@ void rewrite_never_set_ivar_reads(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int kn = 0; const int *ids = nt_nodes_of_kind(nt, NK_InstanceVariableReadNode, &kn);
   if (kn <= 0) return;
-  int *hit = malloc(sizeof(int) * (size_t)kn), nh = 0;
-  if (!hit) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int nh = 0;
+  int *hit = sp_xmalloc(sizeof(int) * (size_t)kn);
   const int *par = nt_parents(nt);
   for (int j = 0; j < kn; j++) {
     int id = ids[j];
@@ -2186,9 +2186,7 @@ void attr_call_index_free(Compiler *c) {
 static void ac_push(ACEntry **v, int *n, int *cap, int cls, int ord, int call) {
   if (*n == *cap) {
     *cap = *cap ? 2 * *cap : 8;
-    ACEntry *g = realloc(*v, sizeof **v * (size_t)*cap);
-    if (!g) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    *v = g;
+    *v = sp_xrealloc(*v, sizeof **v * (size_t)*cap);
   }
   (*v)[(*n)++] = (ACEntry){ cls, ord, call };
 }
@@ -2220,14 +2218,11 @@ static ACName *attr_call_index(Compiler *c, const char *name) {
   if (f >= 0) return &x->nm[f];
   if (x->n == x->cap) {
     x->cap = x->cap ? 2 * x->cap : 16;
-    ACName *g = realloc(x->nm, sizeof *g * (size_t)x->cap);
-    if (!g) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    x->nm = g;
+    x->nm = sp_xrealloc(x->nm, sizeof *x->nm * (size_t)x->cap);
   }
   ACName *e = &x->nm[x->n];
   memset(e, 0, sizeof *e);
-  e->name = strdup(name);
-  if (!e->name) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  e->name = sp_xstrdup(name);
   int ord = 0;
   for (int k = an_calls_named_first(c, name); k >= 0; k = an_calls_named_next(k), ord++) {
     int r = nt_ref(c->nt, k, "receiver");
@@ -2273,8 +2268,8 @@ static int attr_writer_call_list(Compiler *c, int cls, const char *setter, int *
   }
   else
     for (int k = an_calls_named_first(c, setter), ord = 0; k >= 0; k = an_calls_named_next(k), ord++) ac_push(&v, &nv, &cv, 0, ord, k);
-  int *out = malloc(sizeof(int) * (size_t)(nv + 1)), n = 0;
-  if (!out) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int n = 0;
+  int *out = sp_xmalloc(sizeof(int) * (size_t)(nv + 1));
   for (int i = 0; i < nv; i++)
     if (i == 0 || v[i].ord != v[i - 1].ord) out[n++] = v[i].call;
   free(v);
@@ -2455,12 +2450,11 @@ static int join_container_alias_groups(Compiler *c) {
      group joined on one keeps the kinds it gave its sites) */
   if (g_infer_optimistic) return 0;
   int n = c->nctr_site, ns = c->nscopes;
-  int *par = malloc(sizeof(int) * (size_t)n);
+  int *par = sp_xmalloc(sizeof(int) * (size_t)n);
   /* per group root: 0 none seen, 1 arrays, 2 hashes, 3 give up; the joined parts */
-  unsigned char *fam = calloc((size_t)n, 1);
-  TyKind *ea = malloc(sizeof(TyKind) * (size_t)n), *ka = malloc(sizeof(TyKind) * (size_t)n),
-         *va = malloc(sizeof(TyKind) * (size_t)n), *aa = malloc(sizeof(TyKind) * (size_t)n);
-  if (!par || !fam || !ea || !ka || !va || !aa) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  unsigned char *fam = sp_xcalloc((size_t)n, 1);
+  TyKind *ea = sp_xmalloc(sizeof(TyKind) * (size_t)n), *ka = sp_xmalloc(sizeof(TyKind) * (size_t)n),
+         *va = sp_xmalloc(sizeof(TyKind) * (size_t)n), *aa = sp_xmalloc(sizeof(TyKind) * (size_t)n);
   for (int i = 0; i < n; i++) par[i] = i;
 /* (a local an --rbs seed types keeps the seed's kind, and the call
    converts into it, as the seed asks: it joins no group, and a site it may
@@ -2470,8 +2464,7 @@ static int join_container_alias_groups(Compiler *c) {
    iterator's receiver, zip's other operand) and would join tables with
    their rows: it joins no group) */
 #define CTR_JOINS_LV(lv) (!(lv)->rbs_seeded && !(lv)->is_block_param && (ty_is_array((lv)->type) || ty_is_hash((lv)->type)))
-  unsigned char *excl = calloc((size_t)n, 1);
-  if (!excl) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  unsigned char *excl = sp_xcalloc((size_t)n, 1);
   for (int s = 0; s < ns; s++)
     for (int i = 0; i < c->scopes[s].nlocals; i++) {
       LocalVar *lv = &c->scopes[s].locals[i];
@@ -2628,8 +2621,7 @@ static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
             !alias_side(c, v, &r) || d.slot == r.slot) continue;
         if (n == cap) {
           cap = cap ? cap * 2 : 16;
-          ev = (AliasSide *)realloc(ev, sizeof(AliasSide) * 2 * (size_t)cap);
-          if (!ev) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+          ev = sp_xrealloc(ev, sizeof(AliasSide) * 2 * (size_t)cap);
         }
         ev[2 * n] = d; ev[2 * n + 1] = r; n++;
       }
@@ -3463,8 +3455,7 @@ static int *fiber_new_blocks(Compiler *c, int *out_n) {
     if (!rn || (!sp_streq(rn, "Thread") && !sp_streq(rn, "Fiber"))) continue;
     if (n == cap) {
       cap = cap ? cap * 2 : 8;
-      v = (int *)realloc(v, sizeof(int) * (size_t)cap);
-      if (!v) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      v = sp_xrealloc(v, sizeof(int) * (size_t)cap);
     }
     v[n++] = blk;
   }
@@ -5338,8 +5329,7 @@ int join_local_proc_rets(Compiler *c) {
     if (pr == TY_UNKNOWN) continue;
     if (n == cap) {
       cap = cap ? cap * 2 : 16;
-      ws = (ProcRetWrite *)realloc(ws, sizeof(ProcRetWrite) * (size_t)cap);
-      if (!ws) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      ws = sp_xrealloc(ws, sizeof(ProcRetWrite) * (size_t)cap);
     }
     ws[n].lv = lv; ws[n].pr = (int)pr; ws[n].seq = n; n++;
   }
@@ -5839,8 +5829,7 @@ typedef struct {
 /* Every scope's locals in one index: scope s's local i is base[s] + i, and
    base[c->nscopes] is the count. */
 static int *all_locals_base(Compiler *c) {
-  int *base = malloc(sizeof(int) * ((size_t)c->nscopes + 1));
-  if (!base) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *base = sp_xmalloc(sizeof(int) * ((size_t)c->nscopes + 1));
   base[0] = 0;
   for (int s = 0; s < c->nscopes; s++) base[s + 1] = base[s] + c->scopes[s].nlocals;
   return base;
@@ -5892,9 +5881,9 @@ static void pin_shadow_take(Compiler *c, PinShadow *ps, LocalVar *lv, TyKind t, 
     if (!held) return;
     if (ps->n == ps->cap) {
       ps->cap = ps->cap ? 2 * ps->cap : 16;
-      ps->lv = realloc(ps->lv, sizeof *ps->lv * (size_t)ps->cap);
-      ps->derived = realloc(ps->derived, sizeof *ps->derived * (size_t)ps->cap);
-      if (!ps->lv || !ps->derived) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      ps->lv = sp_xrealloc(ps->lv, sizeof *ps->lv * (size_t)ps->cap);
+      ps->derived = sp_xrealloc(ps->derived,
+                                sizeof *ps->derived * (size_t)ps->cap);
     }
     ps->lv[ps->n++] = lv;
   }
@@ -5942,10 +5931,9 @@ static void infer_write_reads_widened(Compiler *c, const NodeTable *nt, PinShado
   if (nw == 0) return;
   int *base = all_locals_base(c);
   int nl = base[c->nscopes];
-  int *head = malloc(sizeof(int) * (size_t)(nl > 0 ? nl : 1));
-  int *queue = malloc(sizeof(int) * (size_t)nw);
-  ReadWrite *rw = malloc(sizeof *rw * (size_t)nw);
-  if (!head || !queue || !rw) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *head = sp_xmalloc(sizeof(int) * (size_t)(nl > 0 ? nl : 1));
+  int *queue = sp_xmalloc(sizeof(int) * (size_t)nw);
+  ReadWrite *rw = sp_xmalloc(sizeof *rw * (size_t)nw);
   for (int i = 0; i < nl; i++) head[i] = -1;
   int nrw = 0, nq = 0;
   for (int j = 0; j < nw; j++) {
@@ -6190,8 +6178,7 @@ static int infer_write_multi_assign_pinned(Compiler *c, const NodeTable *nt, con
       if (!ty_is_ptr_array(lv->oa_pin) || lv->type != TY_POLY_ARRAY) continue;
       if (n == cap) {
         cap = cap ? cap * 2 : 16;
-        pinned = (LocalVar **)realloc(pinned, sizeof *pinned * (size_t)cap);
-        if (!pinned) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+        pinned = sp_xrealloc(pinned, sizeof *pinned * (size_t)cap);
       }
       pinned[n++] = lv;
       lv_set_type(lv, lv->oa_pin);
@@ -6262,10 +6249,9 @@ int infer_write_types(Compiler *c) {
   unsigned long iwt_p0 = comp_ty_edits;
   int iwt_ns = c->nscopes, iwt_nl = 0;
   for (int s = 0; s < iwt_ns; s++) iwt_nl += c->scopes[s].nlocals;
-  unsigned long *iwt_v0 = malloc(sizeof(unsigned long) * (size_t)(iwt_ns + 1));
-  int *iwt_tc = calloc((size_t)iwt_ns + 1, sizeof(int)), *iwt_lc = calloc((size_t)iwt_ns + 1, sizeof(int));
-  int *iwt_ty = malloc(sizeof(int) * (size_t)(2 * iwt_nl + 1));
-  if (!iwt_v0 || !iwt_tc || !iwt_lc || !iwt_ty) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  unsigned long *iwt_v0 = sp_xmalloc(sizeof(unsigned long) * (size_t)(iwt_ns + 1));
+  int *iwt_tc = sp_xcalloc((size_t)iwt_ns + 1, sizeof(int)), *iwt_lc = sp_xcalloc((size_t)iwt_ns + 1, sizeof(int));
+  int *iwt_ty = sp_xmalloc(sizeof(int) * (size_t)(2 * iwt_nl + 1));
   for (int s = 0, k = 0; s < iwt_ns; s++) {
     iwt_v0[s] = s < comp_scope_ver_cap ? comp_scope_ver[s] : 0;
     for (int i = 0; i < c->scopes[s].nlocals; i++, k += 2) {
@@ -6478,8 +6464,7 @@ int infer_write_types(Compiler *c) {
   /* each local's type before the container fold, for the readers of the
      containers it widens (below) */
   int fold_ns0 = c->nscopes, *fold_base0 = all_locals_base(c);
-  TyKind *fold_ty0 = malloc(sizeof *fold_ty0 * (size_t)(fold_base0[fold_ns0] + 1));
-  if (!fold_ty0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  TyKind *fold_ty0 = sp_xmalloc(sizeof *fold_ty0 * (size_t)(fold_base0[fold_ns0] + 1));
   for (int s = 0; s < fold_ns0; s++)
     for (int i = 0; i < c->scopes[s].nlocals; i++) fold_ty0[fold_base0[s] + i] = c->scopes[s].locals[i].type;
 
@@ -6503,16 +6488,14 @@ int infer_write_types(Compiler *c) {
     /* indexed as the locals are now, which infer_write_reads_widened reads
        it by; a local the fold added has no type before it to compare */
     int *fold_base = all_locals_base(c), nseed = 0;
-    unsigned char *seed = calloc((size_t)fold_base[c->nscopes] + 1, 1);
-    if (!seed) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    unsigned char *seed = sp_xcalloc((size_t)fold_base[c->nscopes] + 1, 1);
     for (int s = 0; s < c->nscopes && s < fold_ns0; s++)
       for (int i = 0; i < c->scopes[s].nlocals && i < fold_base0[s + 1] - fold_base0[s]; i++)
         if (!ty_degraded(fold_ty0[fold_base0[s] + i]) && ty_degraded(c->scopes[s].locals[i].type)) {
           seed[fold_base[s] + i] = 1; nseed++;
         }
     if (nseed) {
-      unsigned char *mw_sel = calloc((size_t)nt->count + 1, 1);
-      if (!mw_sel) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      unsigned char *mw_sel = sp_xcalloc((size_t)nt->count + 1, 1);
       int nsel = 0;
       NT_FOREACH_KIND(nt, NK_MultiWriteNode, mw) {
         Scope *rs = NULL;
@@ -6637,9 +6620,7 @@ static void rejoin_one(Compiler *c, Rejoin *rj, int id, LocalVar *lv, TyKind v, 
   if (lv->type != TY_POLY) return;
   if (rj->nboxed == rj->cboxed) {
     rj->cboxed = rj->cboxed ? rj->cboxed * 2 : 8;
-    LocalVar **nb = (LocalVar **)realloc(rj->boxed, sizeof *nb * (size_t)rj->cboxed);
-    if (!nb) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    rj->boxed = nb;
+    rj->boxed = sp_xrealloc(rj->boxed, sizeof *rj->boxed * (size_t)rj->cboxed);
   }
   rj->boxed[rj->nboxed++] = lv;
 }
@@ -6737,8 +6718,7 @@ static int mcb_local_use(const char *nm) {
 }
 static char *method_caps_boxed(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  char *out = calloc((size_t)(nt->count > 0 ? nt->count : 1), 1);
-  if (!out) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  char *out = sp_xcalloc((size_t)(nt->count > 0 ? nt->count : 1), 1);
   const int *par = nt_parents(nt);
   NT_FOREACH_KIND(nt, NK_CallNode, mn) {
     if (!is_method_obj_call(c, mn)) continue;
@@ -7644,8 +7624,7 @@ static int cla_layout_arg(Compiler *c, int call, int si, Scope *sc, const int *a
   }
   if (cla_n * 2 >= cla_cap) {
     int ncap = cla_cap ? cla_cap * 2 : 4096;
-    ClaEntry *nv = calloc((size_t)ncap, sizeof *nv);
-    if (!nv) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    ClaEntry *nv = sp_xcalloc((size_t)ncap, sizeof *nv);
     for (int i = 0; i < cla_cap; i++) {
       if (!cla_tab[i].call) continue;
       unsigned h = ((unsigned)cla_tab[i].call * 2654435761u ^ (unsigned)cla_tab[i].si * 40503u ^ (unsigned)cla_tab[i].pi * 97u) & (unsigned)(ncap - 1);
@@ -7707,8 +7686,7 @@ static ClpEntry *clp_entry(Compiler *c, int si, Scope *sc, int pi) {
   }
   if (clp_n * 2 >= clp_cap) {
     int ncap = clp_cap ? clp_cap * 2 : 1024;
-    ClpEntry *nv = calloc((size_t)ncap, sizeof *nv);
-    if (!nv) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    ClpEntry *nv = sp_xcalloc((size_t)ncap, sizeof *nv);
     for (int i = 0; i < clp_cap; i++) {
       if (!clp_tab[i].cap) continue;
       unsigned h = ((unsigned)clp_tab[i].si * 2654435761u ^ (unsigned)clp_tab[i].pi * 97u) & (unsigned)(ncap - 1);
@@ -7724,9 +7702,8 @@ static ClpEntry *clp_entry(Compiler *c, int si, Scope *sc, int pi) {
   }
   ClpEntry *e = &clp_tab[h];
   e->si = si; e->pi = pi; e->n = 0; e->cap = 4;
-  e->call = malloc(sizeof(int) * (size_t)e->cap);
-  e->arg = malloc(sizeof(int) * (size_t)e->cap);
-  if (!e->call || !e->arg) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  e->call = sp_xmalloc(sizeof(int) * (size_t)e->cap);
+  e->arg = sp_xmalloc(sizeof(int) * (size_t)e->cap);
   e->next = an_calls_named_first(c, sc->name);
   clp_n++;
   return e;
@@ -7755,9 +7732,8 @@ static int clp_extend(Compiler *c, int si, Scope *sc, int pi, unsigned ep) {
   if (from < 0 || from >= an) return 1;
   if (e->n == e->cap) {
     e->cap *= 2;
-    e->call = realloc(e->call, sizeof(int) * (size_t)e->cap);
-    e->arg = realloc(e->arg, sizeof(int) * (size_t)e->cap);
-    if (!e->call || !e->arg) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    e->call = sp_xrealloc(e->call, sizeof(int) * (size_t)e->cap);
+    e->arg = sp_xrealloc(e->arg, sizeof(int) * (size_t)e->cap);
   }
   e->call[e->n] = call; e->arg[e->n++] = av[from];
   return 1;
@@ -7770,8 +7746,7 @@ static void add_container_literal(ContainerLiterals *out, int n, int nodes) {
     out->capacity = (int)(sizeof out->small / sizeof *out->small);
   } else if (out->count == out->capacity) {
     int capacity = out->capacity <= nodes / 2 ? out->capacity * 2 : nodes;
-    int *larger = malloc(sizeof *larger * (size_t)capacity);
-    if (!larger) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    int *larger = sp_xmalloc(sizeof *larger * (size_t)capacity);
     memcpy(larger, out->items, sizeof *larger * (size_t)out->count);
     if (out->items != out->small) free(out->items);
     out->items = larger;
@@ -7805,8 +7780,7 @@ static int container_local_seen(ContainerLiterals *out, int scope, const char *n
     out->local_capacity = (int)(sizeof out->small_locals / sizeof *out->small_locals);
   } else if (out->nlocals == out->local_capacity) {
     int capacity = out->local_capacity * 2;
-    ContainerLocalVisit *larger = malloc(sizeof *larger * (size_t)capacity);
-    if (!larger) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    ContainerLocalVisit *larger = sp_xmalloc(sizeof *larger * (size_t)capacity);
     memcpy(larger, out->locals, sizeof *larger * (size_t)out->nlocals);
     if (out->locals != out->small_locals) free(out->locals);
     out->locals = larger;
@@ -8590,8 +8564,8 @@ static int class_at_or_above(Compiler *c, int a, int k) {
 static int recv_fact_attr_classes(Compiler *c, int r, const char *nm, unsigned fl, IvarSlots *sl) {
   const ClsSet *s = cls_fact_node(c, r);
   if (!s || s->all || s->n == 0 || s->os || ((s->bv || cls_bk_any(s)) && bop_any_answers(nm))) return 0;
-  int *out = malloc(sizeof(int) * (size_t)s->n), n = 0;
-  if (!out) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int n = 0;
+  int *out = sp_xmalloc(sizeof(int) * (size_t)s->n);
   sl->cls = out;
   for (int m = cls_set_next(s, -1); m >= 0; m = cls_set_next(s, m)) {
     if (m >= c->cls_fact_ncls || !cls_fact_bounded(c, m)) return 0;
@@ -9114,9 +9088,9 @@ static int slot_write_first(Compiler *c, int fam, const char *key) {
         anh_add(&x->names[f], wn); k = x->names[f].n - 1;
         if (k >= x->cap[f]) {
           x->cap[f] = x->cap[f] ? x->cap[f] * 2 : 64;
-          x->first[f] = realloc(x->first[f], sizeof(int) * (size_t)x->cap[f]);
-          last[f] = realloc(last[f], sizeof(int) * (size_t)x->cap[f]);
-          if (!x->first[f] || !last[f]) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+          x->first[f] = sp_xrealloc(x->first[f],
+                                    sizeof(int) * (size_t)x->cap[f]);
+          last[f] = sp_xrealloc(last[f], sizeof(int) * (size_t)x->cap[f]);
         }
         x->first[f][k] = last[f][k] = w;
       }
@@ -9205,8 +9179,7 @@ static IvWalkEntry *ivar_walk_memo_at(Compiler *c, int cls, int ivi) {
   int n = c->classes[cls].nivars;
   if (r->nivars != n) {
     free(r->e);
-    r->e = calloc((size_t)n + 1, sizeof *r->e);
-    if (!r->e) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    r->e = sp_xcalloc((size_t)n + 1, sizeof *r->e);
     r->nivars = n;
   }
   return &r->e[ivi];
@@ -9583,13 +9556,9 @@ static void bp_ix_add(int holder, int idx, int pos, int sc, const char *name) {
     size_t z = (size_t)bp_ix.nalloc;
     int **iv[5] = { &bp_ix.next, &bp_ix.call, &bp_ix.idx, &bp_ix.pos, &bp_ix.scope };
     for (int i = 0; i < 5; i++) {
-      int *nv = realloc(*iv[i], sizeof(int) * z);
-      if (!nv) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-      *iv[i] = nv;
+      *iv[i] = sp_xrealloc(*iv[i], sizeof(int) * z);
     }
-    const char **nn = realloc(bp_ix.name, sizeof(char *) * z);
-    if (!nn) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    bp_ix.name = nn;
+    bp_ix.name = sp_xrealloc(bp_ix.name, sizeof(char *) * z);
   }
   int k = bp_ix.n++;
   bp_ix.call[k] = holder; bp_ix.idx[k] = idx; bp_ix.pos[k] = pos;
@@ -9638,8 +9607,7 @@ static int bp_ix_first(Compiler *c, const char *name, int scope) {
     int cap = 16;
     while (cap < bp_ix.n * 2) cap <<= 1;
     bp_ix.cap = cap;
-    bp_ix.head = malloc(sizeof(int) * (size_t)cap);
-    if (!bp_ix.head) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    bp_ix.head = sp_xmalloc(sizeof(int) * (size_t)cap);
     for (int i = 0; i < cap; i++) bp_ix.head[i] = -1;
     for (int k = 0; k < bp_ix.n; k++) {
       unsigned h = bp_ix_hash(bp_ix.name[k], bp_ix.scope[k]) & (unsigned)(cap - 1);
@@ -9793,8 +9761,7 @@ static signed char *pcs_isp;           /* per node: is_proc_create, -1 unasked *
 static void pcs_push(int v) {
   if (pcs_pn == pcs_pcap) {
     pcs_pcap = pcs_pcap ? pcs_pcap * 2 : 1024;
-    pcs_pool = realloc(pcs_pool, sizeof(int) * (size_t)pcs_pcap);
-    if (!pcs_pool) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    pcs_pool = sp_xrealloc(pcs_pool, sizeof(int) * (size_t)pcs_pcap);
   }
   pcs_pool[pcs_pn++] = v;
 }
@@ -9810,8 +9777,7 @@ static void pcs_note(Compiler *c, int lit, int u, int u2, int slot, unsigned dg,
   pcs_mark[lit] = g;
   if (pcs_nrec + PCS_REC > pcs_rcap) {
     pcs_rcap = pcs_rcap ? pcs_rcap * 2 : 4096;
-    pcs_rec = realloc(pcs_rec, sizeof(int) * (size_t)pcs_rcap);
-    if (!pcs_rec) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    pcs_rec = sp_xrealloc(pcs_rec, sizeof(int) * (size_t)pcs_rcap);
   }
   pcs_rec[pcs_nrec++] = lit; pcs_rec[pcs_nrec++] = u; pcs_rec[pcs_nrec++] = u2; pcs_rec[pcs_nrec++] = slot;
 }
@@ -9835,10 +9801,9 @@ static void pcs_build(Compiler *c) {
   int n = nt->count;
   if (pcs_cap < n) {
     pcs_cap = n * 2;
-    pcs_off = realloc(pcs_off, sizeof(int) * (size_t)pcs_cap);
-    pcs_mark = realloc(pcs_mark, sizeof(unsigned) * (size_t)pcs_cap);
-    pcs_isp = realloc(pcs_isp, (size_t)pcs_cap);
-    if (!pcs_off || !pcs_mark || !pcs_isp) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    pcs_off = sp_xrealloc(pcs_off, sizeof(int) * (size_t)pcs_cap);
+    pcs_mark = sp_xrealloc(pcs_mark, sizeof(unsigned) * (size_t)pcs_cap);
+    pcs_isp = sp_xrealloc(pcs_isp, (size_t)pcs_cap);
   }
   memset(pcs_mark, 0, sizeof(unsigned) * (size_t)n);
   memset(pcs_isp, -1, (size_t)n);
@@ -9861,8 +9826,8 @@ static void pcs_build(Compiler *c) {
     if (pj < 0) continue;
     if (pcs_nslot == pcs_scap) {
       pcs_scap = pcs_scap ? pcs_scap * 2 : 256;
-      pcs_ms = realloc(pcs_ms, sizeof(int) * (size_t)pcs_scap); pcs_pj = realloc(pcs_pj, sizeof(int) * (size_t)pcs_scap);
-      if (!pcs_ms || !pcs_pj) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      pcs_ms = sp_xrealloc(pcs_ms, sizeof(int) * (size_t)pcs_scap);
+      pcs_pj = sp_xrealloc(pcs_pj, sizeof(int) * (size_t)pcs_scap);
     }
     int slot = pcs_nslot++;
     pcs_ms[slot] = (int)(ms - c->scopes); pcs_pj[slot] = pj;
@@ -9884,8 +9849,7 @@ static void pcs_build(Compiler *c) {
   /* the records in literal order, stably: a count per literal, each
      literal's start, then the records dealt in their own order */
   int nr = pcs_nrec / PCS_REC;
-  int *ord = malloc(sizeof(int) * (size_t)(nr > 0 ? nr : 1));
-  if (!ord) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *ord = sp_xmalloc(sizeof(int) * (size_t)(nr > 0 ? nr : 1));
   memset(pcs_off, 0, sizeof(int) * (size_t)n);
   for (int k = 0; k < pcs_nrec; k += PCS_REC) pcs_off[pcs_rec[k]]++;
   for (int lit = 0, s = 0; lit < n; lit++) { int cnt = pcs_off[lit]; pcs_off[lit] = s; s += cnt; }
@@ -9932,15 +9896,13 @@ static int *proc_call_sites(Compiler *c, int lit, int *n) {
     pcs_build(c);
   int *cp;
   if (pcs_off[lit] < 0) {
-    cp = malloc(sizeof(int));
-    if (!cp) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    cp = sp_xmalloc(sizeof(int));
     return cp;
   }
   int at = pcs_off[lit], end = at + 1;
   for (int r = 0; r < pcs_pool[at]; r++) end += 4 + pcs_pool[end + 3];
   *n = end - at - 1;
-  cp = malloc(sizeof(int) * (size_t)(*n > 0 ? *n : 1));
-  if (!cp) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  cp = sp_xmalloc(sizeof(int) * (size_t)(*n > 0 ? *n : 1));
   memcpy(cp, pcs_pool + at + 1, sizeof(int) * (size_t)*n);
   return cp;
 }
@@ -9999,8 +9961,8 @@ static void wbas_note(Compiler *c, int f, int v, TyKind elem, int depth, unsigne
   if (v >= wbas_memo.cap) {
     int cap = c->nt->count > v ? c->nt->count : v + 1;
     for (int k = 0; k < 2; k++) {
-      wbas_memo.rec[k] = (WbasRec *)realloc(wbas_memo.rec[k], sizeof(WbasRec) * (size_t)cap);
-      if (!wbas_memo.rec[k]) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      wbas_memo.rec[k] = sp_xrealloc(wbas_memo.rec[k],
+                                     sizeof(WbasRec) * (size_t)cap);
       memset(wbas_memo.rec[k] + wbas_memo.cap, 0, sizeof(WbasRec) * (size_t)(cap - wbas_memo.cap));
     }
     wbas_memo.cap = cap;
@@ -10031,9 +9993,8 @@ static void wbas_local_note(const LocalVar *lv, TyKind elem, int depth, unsigned
     int cap = ocap ? ocap : 256;
     while (4 * (live + 1) > cap) cap *= 2;
     wbas_lmemo.cap = cap; wbas_lmemo.used = 0;
-    wbas_lmemo.key = (const LocalVar **)calloc((size_t)cap, sizeof(LocalVar *));
-    wbas_lmemo.rec = (WbasRec *)calloc((size_t)cap, sizeof(WbasRec));
-    if (!wbas_lmemo.key || !wbas_lmemo.rec) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    wbas_lmemo.key = sp_xcalloc((size_t)cap, sizeof(LocalVar *));
+    wbas_lmemo.rec = sp_xcalloc((size_t)cap, sizeof(WbasRec));
     for (int i = 0; i < ocap; i++) {
       if (orec[i].gen != wbas_gen) continue;
       int h = wbas_local_slot(okey[i]);
@@ -10128,16 +10089,13 @@ static int widen_iter_param_elems(Compiler *c, Scope *sc, const char *nm, TyKind
 static int block_param_index_values(Compiler *c, Scope *sc, const char *nm, int rest, int rix,
                                     BlockValueVisit fn, void *ctx) {
   int si = (int)(sc - c->scopes), ch = 0, n = 0, cap = 8;
-  int *hv = malloc(sizeof(int) * 2 * (size_t)cap);
-  if (!hv) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *hv = sp_xmalloc(sizeof(int) * 2 * (size_t)cap);
   /* (copied out first: a walk fn starts may rebuild the index) */
   for (int e = bp_ix_first(c, nm, si); e >= 0; e = bp_ix.next[e]) {
     if (bp_ix.scope[e] != si || (bp_ix.pos[e] == BLOCK_REST) != rest || !sp_streq(bp_ix.name[e], nm)) continue;
     if (n == cap) {
       cap *= 2;
-      int *nv = realloc(hv, sizeof(int) * 2 * (size_t)cap);
-      if (!nv) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-      hv = nv;
+      hv = sp_xrealloc(hv, sizeof(int) * 2 * (size_t)cap);
     }
     hv[2 * n] = bp_ix.call[e]; hv[2 * n + 1] = bp_ix.pos[e]; n++;
   }
@@ -11044,14 +11002,11 @@ static void cext_walk_grow(Compiler *c, CextWalk *seen) {
   if (c->nt->count <= seen->capacity) return;
   int old = seen->capacity;
   seen->capacity = c->nt->count * 2;
-  unsigned char *nodes = realloc(seen->nodes, (size_t)seen->capacity);
-  if (!nodes) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  seen->nodes = nodes;
-  memset(nodes + old, 0, (size_t)(seen->capacity - old));
+  seen->nodes = sp_xrealloc(seen->nodes, (size_t)seen->capacity);
+  memset(seen->nodes + old, 0, (size_t)(seen->capacity - old));
 }
 static int *cext_walk_values(Compiler *c) {
-  int *values = malloc(sizeof(int) * ((size_t)c->nt->count + 1));
-  if (!values) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *values = sp_xmalloc(sizeof(int) * ((size_t)c->nt->count + 1));
   return values;
 }
 static int cext_pin_array_producer(Compiler *c, int v);
@@ -11114,9 +11069,8 @@ static void cwc_index_build(Compiler *c) {
       if (dup || s < 0 || s >= ns) continue;
       if (n == cap) {
         cap = cap ? cap * 2 : 1024;
-        ps = (int *)realloc(ps, sizeof(int) * (size_t)cap);
-        pc = (int *)realloc(pc, sizeof(int) * (size_t)cap);
-        if (!ps || !pc) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+        ps = sp_xrealloc(ps, sizeof(int) * (size_t)cap);
+        pc = sp_xrealloc(pc, sizeof(int) * (size_t)cap);
       }
       ps[n] = s; pc[n] = call; n++;
     }
@@ -11135,8 +11089,7 @@ static void cwc_index_build(Compiler *c) {
   memset(cwc_idx.off, 0, sizeof(int) * (size_t)(ns + 1));
   for (int i = 0; i < n; i++) cwc_idx.off[ps[i] + 1]++;
   for (int s = 0; s < ns; s++) cwc_idx.off[s + 1] += cwc_idx.off[s];
-  int *cur = (int *)malloc(sizeof(int) * (size_t)(ns ? ns : 1));
-  if (!cur) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *cur = sp_xmalloc(sizeof(int) * (size_t)(ns ? ns : 1));
   memcpy(cur, cwc_idx.off, sizeof(int) * (size_t)ns);
   for (int i = 0; i < n; i++) cwc_idx.calls[cur[ps[i]]++] = pc[i];
   free(cur); free(ps); free(pc);
@@ -11201,8 +11154,7 @@ static int cext_widen_containers(Compiler *c, int v, CextWalk *seen) {
       /* (the list is copied: a walk below may end the generation and
          rebuild the index) */
       int cnt = cwc_idx.off[si + 1] - cwc_idx.off[si], ncalls = cwc_idx.ncalls;
-      int *list = (int *)malloc(sizeof(int) * (size_t)(cnt ? cnt : 1));
-      if (!list) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      int *list = sp_xmalloc(sizeof(int) * (size_t)(cnt ? cnt : 1));
       memcpy(list, cwc_idx.calls + cwc_idx.off[si], sizeof(int) * (size_t)cnt);
       for (int i = 0; i < cnt; i++) changed |= cext_widen_param_args(c, list[i], scope, pi, seen);
       free(list);
@@ -13947,8 +13899,7 @@ static void ipt_work_end(IptWork *w) {
 
 void node_types_take(Compiler *c, NodeTypes *s) {
   s->n = c->nt->count;
-  s->ty = malloc(sizeof(TyKind) * (size_t)(s->n > 0 ? s->n : 1));
-  if (!s->ty) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  s->ty = sp_xmalloc(sizeof(TyKind) * (size_t)(s->n > 0 ? s->n : 1));
   for (int id = 0; id < s->n; id++) s->ty[id] = infer_type(c, id);
 }
 static int binding_type_widened(Compiler *c, int id, const NodeTypes *before) {
@@ -14162,9 +14113,8 @@ static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ct
       if (!is_method_obj_call(c, mn)) continue;
       if (*ncaps == cap) {
         cap = cap ? cap * 2 : 8;
-        *caps = realloc(*caps, sizeof **caps * (size_t)cap);
-        *ctmi = realloc(*ctmi, sizeof **ctmi * (size_t)cap);
-        if (!*caps || !*ctmi) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+        *caps = sp_xrealloc(*caps, sizeof **caps * (size_t)cap);
+        *ctmi = sp_xrealloc(*ctmi, sizeof **ctmi * (size_t)cap);
       }
       (*ctmi)[*ncaps] = CAP_UNASKED;
       (*caps)[(*ncaps)++] = mn;
@@ -15842,11 +15792,10 @@ static void bsi_key_save(Compiler *c) {
   free(k->roots); free(k->nscope); free(k->def); free(k->blk);
   memset(k, 0, sizeof *k);
   int n = nt->count, ns = c->nscopes, nr = nt_nroots(nt);
-  k->roots = malloc(sizeof(int) * (size_t)(nr > 0 ? nr : 1));
-  k->nscope = malloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
-  k->def = malloc(sizeof(int) * (size_t)(ns > 0 ? ns : 1));
-  k->blk = calloc((size_t)(ns > 0 ? ns : 1), sizeof *k->blk);
-  if (!k->roots || !k->nscope || !k->def || !k->blk) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  k->roots = sp_xmalloc(sizeof(int) * (size_t)(nr > 0 ? nr : 1));
+  k->nscope = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+  k->def = sp_xmalloc(sizeof(int) * (size_t)(ns > 0 ? ns : 1));
+  k->blk = sp_xcalloc((size_t)(ns > 0 ? ns : 1), sizeof *k->blk);
   for (int r = 0; r < nr; r++) k->roots[r] = nt_root(nt, r);
   if (n > 0) memcpy(k->nscope, c->nscope, sizeof(int) * (size_t)n);
   for (int s = 0; s < ns; s++) {
@@ -17462,9 +17411,8 @@ typedef struct { int *v; int *op; int n; int built; } KeyCmps;
 static void key_cmps_build(Compiler *c, KeyCmps *K) {
   K->built = 1;
   size_t cap = (size_t)(c->nscopes > 0 ? c->nscopes : 1);
-  K->v = malloc(sizeof *K->v * cap);
-  K->op = malloc(sizeof *K->op * cap);
-  if (!K->v || !K->op) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  K->v = sp_xmalloc(sizeof *K->v * cap);
+  K->op = sp_xmalloc(sizeof *K->op * cap);
   for (int mi = 0; mi < c->nscopes; mi++) {
     Scope *m = &c->scopes[mi];
     if (!is_spaceship_name(m->name) || m->class_id < 0 || m->is_cmethod || m->nparams < 1) continue;
@@ -19442,9 +19390,7 @@ static int ple_leaf(const VpLeaf *leaf, void *ud) {
       !(nt_kind(p->c->nt, leaf->node) == NK_LambdaNode || is_proc_create(p->c, leaf->node))) return 0;
   if (p->nlit == p->cap) {
     p->cap = p->cap ? p->cap * 2 : 4;
-    int *grown = realloc(p->lit, sizeof(int) * (size_t)p->cap);
-    if (!grown) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    p->lit = grown;
+    p->lit = sp_xrealloc(p->lit, sizeof(int) * (size_t)p->cap);
   }
   p->lit[p->nlit++] = leaf->node;
   return 0;
@@ -19495,9 +19441,7 @@ static void ple_build(Compiler *c) {
         if (kind < 0 || (!sc && kind != 1)) continue;
         if (ple_npw >= cap) {
           cap = cap ? cap * 2 : 64;
-          int *np = realloc(ple_pw, sizeof(int) * 4 * (size_t)cap);
-          if (!np) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-          ple_pw = np;
+          ple_pw = sp_xrealloc(ple_pw, sizeof(int) * 4 * (size_t)cap);
         }
         ple_pw[ple_npw * 4] = kind;
         ple_pw[ple_npw * 4 + 1] = kind == 0 ? (int)(sc - c->scopes)
@@ -19847,9 +19791,8 @@ static int block_bind_plan(Compiler *c, int id, int block, int mi, int ym, int y
   const NodeTable *nt = c->nt;
   block_sig(c, nt_ref(nt, block, "parameters"), 0, s);
   int np = s->P + s->O + s->Q;
-  *pos = calloc((size_t)(np + s->nk + 1), sizeof(TyKind));
-  *absent = calloc((size_t)np + 1, 1);
-  if (!*pos || !*absent) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  *pos = sp_xcalloc((size_t)(np + s->nk + 1), sizeof(TyKind));
+  *absent = sp_xcalloc((size_t)np + 1, 1);
   BsTypeCtx tx = { s, *pos, *absent };
   block_own_sites(c, id, mi, ym, yields, bs_type_site, &tx);
   /* the method may also hand the block on, or keep it: those bind it
@@ -19918,8 +19861,7 @@ int block_param_values(Compiler *c, int holder, int at, int rix, BlockValueVisit
   block_sig(c, nt_ref(nt, blk, "parameters"), 0, &x.s);
   int targets[CPT_MAX], n = cplan_entries(c, holder, targets, CPT_MAX);
   if (n == CPT_UNKNOWN) return 0;
-  char *seen = calloc((size_t)c->nscopes + 1, 1);
-  if (!seen) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  char *seen = sp_xcalloc((size_t)c->nscopes + 1, 1);
   for (int i = 0; i < n; i++) {
     int arms[VER_MAX_ARMS + 1];
     int na = c->scopes[targets[i]].entry ? ver_entry_targets(c, targets[i], arms, NULL) : (arms[0] = targets[i], 1);
@@ -19942,10 +19884,7 @@ static int *bsn_v, bsn_n, bsn_cap;
 static void bsn_note(int id, int block, int mi, int ym) {
   if (bsn_n + 4 > bsn_cap) {
     bsn_cap = bsn_cap ? bsn_cap * 2 : 64;
-    int *nv = realloc(bsn_v, sizeof(int) * (size_t)bsn_cap);
-    /* a lost note would leave a block unbound; a NULL table, a crash */
-    if (!nv) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    bsn_v = nv;
+    bsn_v = sp_xrealloc(bsn_v, sizeof(int) * (size_t)bsn_cap);
   }
   bsn_v[bsn_n++] = id; bsn_v[bsn_n++] = block; bsn_v[bsn_n++] = mi; bsn_v[bsn_n++] = ym;
 }
@@ -19970,11 +19909,10 @@ int narrow_site_boxed_block_params(Compiler *c) {
   if (g_promote_mode || bsn_n == 0) return 0;
   block_sites_index(c);
   int cap = 16, nc = 0;
-  LocalVar **cl = malloc(sizeof(LocalVar *) * (size_t)cap);
-  TyKind *ct = malloc(sizeof(TyKind) * (size_t)cap);
-  char *cn = malloc((size_t)cap), *cbad = malloc((size_t)cap);
-  int *cbind = malloc(sizeof(int) * (size_t)cap), *csc = malloc(sizeof(int) * (size_t)cap);
-  if (!cl || !ct || !cn || !cbad || !cbind || !csc) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  LocalVar **cl = sp_xmalloc(sizeof(LocalVar *) * (size_t)cap);
+  TyKind *ct = sp_xmalloc(sizeof(TyKind) * (size_t)cap);
+  char *cn = sp_xmalloc((size_t)cap), *cbad = sp_xmalloc((size_t)cap);
+  int *cbind = sp_xmalloc(sizeof(int) * (size_t)cap), *csc = sp_xmalloc(sizeof(int) * (size_t)cap);
   for (int r = 0; r < bsn_n; r += 4) {
     int id = bsn_v[r], block = bsn_v[r + 1], mi = bsn_v[r + 2], ym = bsn_v[r + 3];
     BlockSig s;
@@ -20002,10 +19940,9 @@ int narrow_site_boxed_block_params(Compiler *c) {
       if (k == nc) {
         if (nc == cap) {
           cap *= 2;
-          cl = realloc(cl, sizeof(LocalVar *) * (size_t)cap); ct = realloc(ct, sizeof(TyKind) * (size_t)cap);
-          cn = realloc(cn, (size_t)cap); cbad = realloc(cbad, (size_t)cap);
-          cbind = realloc(cbind, sizeof(int) * (size_t)cap); csc = realloc(csc, sizeof(int) * (size_t)cap);
-          if (!cl || !ct || !cn || !cbad || !cbind || !csc) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+          cl = sp_xrealloc(cl, sizeof(LocalVar *) * (size_t)cap); ct = sp_xrealloc(ct, sizeof(TyKind) * (size_t)cap);
+          cn = sp_xrealloc(cn, (size_t)cap); cbad = sp_xrealloc(cbad, (size_t)cap);
+          cbind = sp_xrealloc(cbind, sizeof(int) * (size_t)cap); csc = sp_xrealloc(csc, sizeof(int) * (size_t)cap);
         }
         cl[nc] = lv; ct[nc] = at; cn[nc] = 0; cbad[nc] = 0; cbind[nc] = 0;
         csc[nc] = (int)(bs - c->scopes); nc++;
@@ -20083,9 +20020,8 @@ static int block_params_box(Compiler *c, int block) {
   BlockSig s;
   block_sig(c, nt_ref(c->nt, block, "parameters"), 0, &s);
   size_t nw = (size_t)(s.P + s.O + s.Q + s.nk) + 1;
-  TyKind *tf = (TyKind *)calloc(nw, sizeof *tf);
-  char *ab = (char *)calloc(nw, 1);
-  if (!tf || !ab) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  TyKind *tf = sp_xcalloc(nw, sizeof *tf);
+  char *ab = sp_xcalloc(nw, 1);
   int changed = block_params_widen(c, block, &s, 1, tf, ab, tf + s.P + s.O + s.Q);
   free(tf); free(ab);
   return changed;
@@ -20253,10 +20189,8 @@ static int node_used_up(Compiler *c, int n) {
   static int kcnt, *cnt;
   const NodeTable *nt = c->nt;
   if (knt != nt || kver != nt->version || kcnt != nt->count) {
-    int *nv = realloc(cnt, sizeof(int) * (size_t)(nt->count > 0 ? nt->count : 1));
-    /* a lost count would unbox a key into a slot something else reads */
-    if (!nv) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    cnt = nv;
+    cnt = sp_xrealloc(cnt,
+                      sizeof(int) * (size_t)(nt->count > 0 ? nt->count : 1));
     memset(cnt, 0, sizeof(int) * (size_t)nt->count);
     for (int u = 0; u < nt->count; u++) {
       NodeKind k = nt_kind(nt, u);
@@ -20362,10 +20296,7 @@ static void fetch_blocks_list(Compiler *c) {
     if (lit && fetch_key_boxes(nt, fav[0], kt)) continue;
     if (fblk_n >= fblk_cap) {
       fblk_cap = fblk_cap ? fblk_cap * 2 : 16;
-      FetchBlk *nv = realloc(fblk_v, sizeof(FetchBlk) * (size_t)fblk_cap);
-      /* a lost row would box a parameter beside a block left behind */
-      if (!nv) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-      fblk_v = nv;
+      fblk_v = sp_xrealloc(fblk_v, sizeof(FetchBlk) * (size_t)fblk_cap);
     }
     FetchBlk *f = &fblk_v[fblk_n++];
     f->key = fav[0]; f->blk = blk; f->kt = kt; f->p0 = p0;
@@ -23345,13 +23276,12 @@ static int irt_settle_callers(Compiler *c, IrtCtx *x) {
   int ncall = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) ncall++;
   int nb = ncall > 0 ? ncall : 1;
-  int *bhead = malloc(sizeof(int) * (size_t)nb);          /* bucket -> group */
-  const char **gname = malloc(sizeof(char *) * (size_t)nb);
-  int *gnext = malloc(sizeof(int) * (size_t)nb);          /* group chain in its bucket */
-  int *gfirst = malloc(sizeof(int) * (size_t)nb);         /* group -> its first member */
-  int *mscope = malloc(sizeof(int) * (size_t)nb), *mnext = malloc(sizeof(int) * (size_t)nb);
-  int *last = malloc(sizeof(int) * (size_t)nb);           /* group -> its last member's scope */
-  if (!bhead || !gname || !gnext || !gfirst || !mscope || !mnext || !last) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *bhead = sp_xmalloc(sizeof(int) * (size_t)nb);          /* bucket -> group */
+  const char **gname = sp_xmalloc(sizeof(char *) * (size_t)nb);
+  int *gnext = sp_xmalloc(sizeof(int) * (size_t)nb);          /* group chain in its bucket */
+  int *gfirst = sp_xmalloc(sizeof(int) * (size_t)nb);         /* group -> its first member */
+  int *mscope = sp_xmalloc(sizeof(int) * (size_t)nb), *mnext = sp_xmalloc(sizeof(int) * (size_t)nb);
+  int *last = sp_xmalloc(sizeof(int) * (size_t)nb);           /* group -> its last member's scope */
   for (int b = 0; b < nb; b++) bhead[b] = -1;
   int ng = 0, nm = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
@@ -23367,8 +23297,7 @@ static int irt_settle_callers(Compiler *c, IrtCtx *x) {
     mscope[nm] = caller; mnext[nm] = gfirst[g]; gfirst[g] = nm; nm++;
   }
   /* a scope's group, through its name */
-  int *sgroup = malloc(sizeof(int) * (size_t)ns);
-  if (!sgroup) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *sgroup = sp_xmalloc(sizeof(int) * (size_t)ns);
   for (int s = 0; s < ns; s++) {
     sgroup[s] = -1;
     const char *sn = c->scopes[s].name;
@@ -23379,9 +23308,8 @@ static int irt_settle_callers(Compiler *c, IrtCtx *x) {
   }
   /* two worklists: the name groups a moved method queued, and the scopes
      their callers are; a scope or a group is queued at most once at a time */
-  int *wl = malloc(sizeof(int) * (size_t)ns), *gl = malloc(sizeof(int) * (size_t)(ng > 0 ? ng : 1));
-  char *queued = calloc((size_t)ns, 1), *gqueued = calloc((size_t)(ng > 0 ? ng : 1), 1);
-  if (!wl || !gl || !queued || !gqueued) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *wl = sp_xmalloc(sizeof(int) * (size_t)ns), *gl = sp_xmalloc(sizeof(int) * (size_t)(ng > 0 ? ng : 1));
+  char *queued = sp_xcalloc((size_t)ns, 1), *gqueued = sp_xcalloc((size_t)(ng > 0 ? ng : 1), 1);
   int wn = 0, gn = 0;
   for (int s = 1; s < ns; s++)
     if (x->moved[s] && sgroup[s] >= 0 && !gqueued[sgroup[s]]) { gqueued[sgroup[s]] = 1; gl[gn++] = sgroup[s]; }
@@ -23550,8 +23478,7 @@ int infer_return_types(Compiler *c) {
     free(noblk);
   }
   /* implicit return: the body's value */
-  char *moved = calloc((size_t)(ns > 0 ? ns : 1), 1);
-  if (!moved) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  char *moved = sp_xcalloc((size_t)(ns > 0 ? ns : 1), 1);
   IrtCtx x = { ret_acc, has_ret, ret_empty, ret_head, ret_next, ret_narrow, moved };
   for (int s = 1; s < c->nscopes; s++) {
     TyKind before = c->scopes[s].ret;
@@ -23862,9 +23789,9 @@ void cr_literal_locals_build(Compiler *c) {
     if (i < 0) {
       if (g_cr_lit.n == g_cr_lit_cap) {
         g_cr_lit_cap = g_cr_lit_cap ? g_cr_lit_cap * 2 : 64;
-        g_cr_lit_keys = realloc(g_cr_lit_keys, sizeof(char *) * (size_t)g_cr_lit_cap);
-        g_cr_lit_state = realloc(g_cr_lit_state, (size_t)g_cr_lit_cap);
-        if (!g_cr_lit_keys || !g_cr_lit_state) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+        g_cr_lit_keys = sp_xrealloc(g_cr_lit_keys,
+                                    sizeof(char *) * (size_t)g_cr_lit_cap);
+        g_cr_lit_state = sp_xrealloc(g_cr_lit_state, (size_t)g_cr_lit_cap);
       }
       i = g_cr_lit.n;
       if (!(g_cr_lit_keys[i] = strdup(kb))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
@@ -24034,8 +23961,7 @@ static void cr_collect_implied(Compiler *c, const NodeTable *nt, int id, char **
     return;
   }
   if (k > 64) {
-    calls = malloc(sizeof *calls * (size_t)k);
-    if (!calls) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    calls = sp_xmalloc(sizeof *calls * (size_t)k);
     ic_node_calls(c, id, calls, k);
   }
   /* a name asked through rb_check_funcall is asked of an object handed over in some other role */
@@ -24575,8 +24501,8 @@ static void bi_promote(Compiler *c, int write_id, const char *lname) {
   if (bi_memo.recording) {
     if (bi_memo.n == bi_memo.cap) {
       bi_memo.cap = bi_memo.cap ? bi_memo.cap * 2 : 64;
-      bi_memo.node = realloc(bi_memo.node, sizeof(int) * (size_t)bi_memo.cap);
-      if (!bi_memo.node) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      bi_memo.node = sp_xrealloc(bi_memo.node,
+                                 sizeof(int) * (size_t)bi_memo.cap);
     }
     bi_memo.node[bi_memo.n++] = write_id;
   }
@@ -24715,8 +24641,7 @@ static struct {
 } bi_rw;
 /* `p` resized to `cap` elements of `elt` bytes; stops on out of memory */
 static void *bi_resize(void *p, int cap, size_t elt) {
-  void *q = realloc(p, elt * (size_t)cap);
-  if (!q) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  void *q = sp_xrealloc(p, elt * (size_t)cap);
   return q;
 }
 /* the next capacity at least `need`, doubling from `cap` */

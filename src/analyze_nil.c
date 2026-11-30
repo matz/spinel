@@ -118,8 +118,7 @@ static unsigned nf_ivar_hash(int cls, const char *name) {
 static NFIvar *nf_ivar_slot(NF *f, int cls, const char *name) {
   if (f->iv_n * 2 >= f->iv_cap) {
     int ncap = f->iv_cap ? f->iv_cap * 2 : 256;
-    NFIvar *nv = calloc((size_t)ncap, sizeof *nv);
-    if (!nv) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    NFIvar *nv = sp_xcalloc((size_t)ncap, sizeof *nv);
     for (int k = 0; k < f->iv_cap; k++) {
       if (!f->iv[k].name) continue;
       unsigned j = nf_ivar_hash(f->iv[k].cls, f->iv[k].name) & (unsigned)(ncap - 1);
@@ -135,8 +134,7 @@ static NFIvar *nf_ivar_slot(NF *f, int cls, const char *name) {
   }
   /* The table lives for the whole pass, and some callers build the name in a
      stack buffer (an attr reader's or writer's "@name"): keep a copy. */
-  char *own = strdup(name);
-  if (!own) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  char *own = sp_xstrdup(name);
   f->iv[j].cls = cls; f->iv[j].name = own; f->iv[j].wr = 0; f->iv[j].init = 0;
   f->iv[j].val = 0; f->iv[j].val_round = -1; f->iv[j].ewr = 0;
   f->iv_n++;
@@ -489,8 +487,7 @@ static int nf_writes_local(const NodeTable *nt, int n, const char *nm, int depth
 static int nf_region_writes(NF *f, int region, const char *nm) {
   if (f->rg_n * 2 >= f->rg_cap) {
     int ncap = f->rg_cap ? f->rg_cap * 2 : 256;
-    NFRegion *nv = calloc((size_t)ncap, sizeof *nv);
-    if (!nv) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    NFRegion *nv = sp_xcalloc((size_t)ncap, sizeof *nv);
     for (int k = 0; k < f->rg_cap; k++) {
       if (!f->rg[k].name) continue;
       unsigned j = (sp_strhash(f->rg[k].name) * 31u + (unsigned)f->rg[k].region) & (unsigned)(ncap - 1);
@@ -1988,10 +1985,9 @@ static int nf_owner_method(NF *f, int n) {
 /* collect, per method scope, the nodes of kind k that belong to it */
 static void nf_collect(NF *f, NodeKind k, int ***out, int **nout) {
   Compiler *c = f->c;
-  int **v = calloc((size_t)c->nscopes + 1, sizeof *v);
-  int *n = calloc((size_t)c->nscopes + 1, sizeof *n);
-  int *cap = calloc((size_t)c->nscopes + 1, sizeof *cap);
-  if (!v || !n || !cap) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int **v = sp_xcalloc((size_t)c->nscopes + 1, sizeof *v);
+  int *n = sp_xcalloc((size_t)c->nscopes + 1, sizeof *n);
+  int *cap = sp_xcalloc((size_t)c->nscopes + 1, sizeof *cap);
   NT_FOREACH_KIND(f->nt, k, id) {
     int mi = nf_owner_method(f, id);
     if (mi < 0 || mi >= c->nscopes) continue;
@@ -2107,9 +2103,8 @@ void an_nil_facts(Compiler *c) {
   {
     static const NodeKind rk[] = { NK_LocalVariableReadNode, NK_LocalVariableAndWriteNode,
                                    NK_LocalVariableOperatorWriteNode };
-    f.dp.pos = malloc(sizeof(int) * ((size_t)nt->count + 1));
-    f.dp.done = calloc((size_t)nt->count + 1, 1);
-    if (!f.dp.pos || !f.dp.done) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    f.dp.pos = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
+    f.dp.done = sp_xcalloc((size_t)nt->count + 1, 1);
     for (int k = 0; k < nt->count; k++) f.dp.pos[k] = -1;
     for (int q = 0; q < 3; q++)
       NT_FOREACH_KIND(nt, rk[q], r) {
@@ -2153,8 +2148,7 @@ void an_nil_facts(Compiler *c) {
   for (int id = 0; id < nt->count; id++) (void)nf_expr(&f, id);
   /* the element facts, from the same settled slots */
   free(c->nil_elem_fact);
-  c->nil_elem_fact = calloc((size_t)nt->count + 1, 1);
-  if (!c->nil_elem_fact) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  c->nil_elem_fact = sp_xcalloc((size_t)nt->count + 1, 1);
   for (int id = 0; id < nt->count; id++)
     if (nf_elem_tracked(comp_ntype(c, id))) c->nil_elem_fact[id] = (unsigned char)(nf_elem(&f, id, 0) != 0);
   free(c->nil_fact);
@@ -2165,9 +2159,8 @@ void an_nil_facts(Compiler *c) {
     ClassInfo *ci = &c->classes[k];
     free(ci->ivar_obj_may_nil);
     free(ci->ivar_elem_may_nil);
-    ci->ivar_obj_may_nil = calloc((size_t)ci->nivars + 1, 1);
-    ci->ivar_elem_may_nil = calloc((size_t)ci->nivars + 1, 1);
-    if (!ci->ivar_obj_may_nil || !ci->ivar_elem_may_nil) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    ci->ivar_obj_may_nil = sp_xcalloc((size_t)ci->nivars + 1, 1);
+    ci->ivar_elem_may_nil = sp_xcalloc((size_t)ci->nivars + 1, 1);
     ci->n_ivar_obj_may_nil = ci->nivars;
     for (int i = 0; i < ci->nivars; i++)
       ci->ivar_obj_may_nil[i] = (unsigned char)(nf_tracked(c, ci->ivar_types[i]) && nf_ivar(&f, k, ci->ivars[i]) != NFW_NONE);

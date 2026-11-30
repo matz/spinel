@@ -456,8 +456,7 @@ static char *emit_hash_block_eval(Compiler *c, int block, Repr hr, const char *h
       emit_hash_p0_rhs(c, hr, hn, trecv, ti, !p1_orig && p0_solo_is_value == 2, p0_is_key, 0);
       for (int ri = 0; ri < g_nren; ri++) {
         if (sp_streq(g_ren_from[ri].p, p0_orig)) {
-          sri0 = ri; sro0 = strdup(g_ren_to[ri].p);
-          if (!sro0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+          sri0 = ri; sro0 = sp_xstrdup(g_ren_to[ri].p);
           buf_setf(&g_ren_to[ri], "_bp%d", st0); break;
         }
       }
@@ -491,8 +490,7 @@ static char *emit_hash_block_eval(Compiler *c, int block, Repr hr, const char *h
         buf_printf(g_pre, " lv__bp%d = sp_%sHash_get(_t%d, _t%d->order[_t%d]);\n", st1, hn, trecv, trecv, ti);
       for (int ri = 0; ri < g_nren; ri++) {
         if (sp_streq(g_ren_from[ri].p, p1_orig)) {
-          sri1 = ri; sro1 = strdup(g_ren_to[ri].p);
-          if (!sro1) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+          sri1 = ri; sro1 = sp_xstrdup(g_ren_to[ri].p);
           buf_setf(&g_ren_to[ri], "_bp%d", st1); break;
         }
       }
@@ -9668,9 +9666,8 @@ static void ran_first_bind_o(int v, int t, int th, int to) {
   if (th >= 0) {
     if (g_n_ran_hnd == g_cap_ran_hnd) {
       g_cap_ran_hnd = g_cap_ran_hnd ? g_cap_ran_hnd * 2 : 16;
-      RanHandle *nr = realloc(g_ran_hnd, sizeof *g_ran_hnd * (size_t)g_cap_ran_hnd);
-      if (!nr) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-      g_ran_hnd = nr;
+      g_ran_hnd = sp_xrealloc(g_ran_hnd,
+                              sizeof *g_ran_hnd * (size_t)g_cap_ran_hnd);
     }
     g_ran_hnd[g_n_ran_hnd++] = (RanHandle){ g_n_argov, v, t, th, 0 };
   }
@@ -10268,9 +10265,8 @@ void arg_layout_param_map(Compiler *c, Scope *m, const int *argv, int argc, int 
    when none does. The caller frees it. */
 static char *arg_handle_params(Compiler *c, Scope *m, const int *argv, int argc, const int *vals, int nv) {
   if (!m || m->nparams <= 0 || nv <= 0) return NULL;
-  int *out = malloc(sizeof *out * (size_t)m->nparams);
-  char *hand = calloc((size_t)nv, 1);
-  if (!out || !hand) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *out = sp_xmalloc(sizeof *out * (size_t)m->nparams);
+  char *hand = sp_xcalloc((size_t)nv, 1);
   arg_layout_param_map(c, m, argv, argc, out);
   int any = 0;
   for (int j = 0; j < m->nparams; j++) {

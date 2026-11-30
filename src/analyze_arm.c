@@ -41,8 +41,7 @@ static void arm_collect(const NodeTable *nt, int n, int **out, int *len, int *ca
   if (n < 0 || depth > 4096) return;
   if (*len >= *cap) {
     *cap = *cap ? *cap * 2 : 64;
-    *out = realloc(*out, sizeof **out * (size_t)*cap);
-    if (!*out) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    *out = sp_xrealloc(*out, sizeof **out * (size_t)*cap);
   }
   (*out)[(*len)++] = n;
   if (nt_kind(nt, n) == NK_DefNode) return;
@@ -76,12 +75,10 @@ static void arm_record_x(Compiler *c, int block, LocalVar *lv, TyKind kind, int 
     for (int j = 0; j < bn; j++) arm_collect(nt, bb[j], &bnodes, &blen, &bcap, 0);
   }
   else for (int j = 0; j < bn; j++) arm_collect(nt, bb[j], &nodes, &len, &cap, 0);
-  TyKind *bsaved = malloc(sizeof *bsaved * (size_t)(blen ? blen : 1));
-  if (!bsaved) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  TyKind *bsaved = sp_xmalloc(sizeof *bsaved * (size_t)(blen ? blen : 1));
   for (int i = 0; i < blen; i++) bsaved[i] = comp_ntype_settled(c, bnodes[i]);
-  TyKind *saved = malloc(sizeof *saved * (size_t)(len ? len : 1));
-  TyKind *types = malloc(sizeof *types * (size_t)(len ? len : 1));
-  if (!saved || !types) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  TyKind *saved = sp_xmalloc(sizeof *saved * (size_t)(len ? len : 1));
+  TyKind *types = sp_xmalloc(sizeof *types * (size_t)(len ? len : 1));
   for (int i = 0; i < len; i++) saved[i] = comp_ntype_settled(c, nodes[i]);
   /* a block whose first parameter is no plain one (`|*r|`): the sites
      retype the body with no slot set, and so does this */
@@ -96,8 +93,7 @@ static void arm_record_x(Compiler *c, int block, LocalVar *lv, TyKind kind, int 
     if (n < c->node_cap) usaved[i] = c->ucall_inf[n];
   }
   /* ...and so do the rows they were answered from (--plan-check's bop_inf) */
-  const struct BuiltinOp **rsaved = malloc(sizeof *rsaved * (size_t)(len + blen + 1));
-  if (!rsaved) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  const struct BuiltinOp **rsaved = sp_xmalloc(sizeof *rsaved * (size_t)(len + blen + 1));
   for (int i = 0; i < len + blen; i++) {
     int n = i < len ? nodes[i] : bnodes[i - len];
     rsaved[i] = n < c->node_cap ? c->bop_inf[n] : NULL;
@@ -122,8 +118,8 @@ static void arm_record_x(Compiler *c, int block, LocalVar *lv, TyKind kind, int 
   free(saved); free(bsaved); free(bnodes);
   if (c->narm_facts >= c->carm_facts) {
     c->carm_facts = c->carm_facts ? c->carm_facts * 2 : 16;
-    c->arm_facts = realloc(c->arm_facts, sizeof *c->arm_facts * (size_t)c->carm_facts);
-    if (!c->arm_facts) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    c->arm_facts = sp_xrealloc(c->arm_facts,
+                               sizeof *c->arm_facts * (size_t)c->carm_facts);
   }
   c->arm_facts[c->narm_facts++] = (ArmFact){ key, kind, len, nodes, types };
 }

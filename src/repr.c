@@ -696,8 +696,7 @@ static int repr_class_facts(const Compiler *c, TyKind t, int *exc) {
     if (inh_n != c->nclasses || inh_shape != comp_class_shape_gen()) {
       free(inherited);
       inh_n = c->nclasses; inh_shape = comp_class_shape_gen();
-      inherited = calloc((size_t)(inh_n > 0 ? inh_n : 1), 1);
-      if (!inherited) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      inherited = sp_xcalloc((size_t)(inh_n > 0 ? inh_n : 1), 1);
       for (int k = 0; k < inh_n; k++) {
         int p = c->classes[k].parent;
         if (p >= 0 && p < inh_n && p != k) inherited[p] = 1;

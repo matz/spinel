@@ -51,8 +51,7 @@ typedef struct { const char *kind, *name; size_t len; } MethodParam;
 static void method_param_add_n(MethodParam **v, int *n, int *cap, const char *kind, const char *name, size_t len) {
   if (*n == *cap) {
     *cap = *cap ? *cap * 2 : 8;
-    *v = realloc(*v, sizeof(MethodParam) * (size_t)*cap);
-    if (!*v) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    *v = sp_xrealloc(*v, sizeof(MethodParam) * (size_t)*cap);
   }
   (*v)[(*n)++] = (MethodParam){ kind, name, len };
 }

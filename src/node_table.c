@@ -1,4 +1,5 @@
 #include "node_table.h"
+#include "types.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -947,8 +948,7 @@ void nt_replace_child(NodeTable *nt, int parent, int old, int with) {
     int n = nd->a[j].n, hit = 0;
     for (int e = 0; e < n; e++) hit |= nd->a[j].ids[e] == old;
     if (!hit) continue;
-    int *ids = malloc(sizeof(int) * (size_t)n);
-    if (!ids) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    int *ids = sp_xmalloc(sizeof(int) * (size_t)n);
     for (int e = 0; e < n; e++) ids[e] = nd->a[j].ids[e] == old ? with : nd->a[j].ids[e];
     nt_node_set_arr(nt, parent, nd->a[j].key, ids, n);
     free(ids);
@@ -958,8 +958,8 @@ void nt_replace_child(NodeTable *nt, int parent, int old, int with) {
 void nt_add_autoload(NodeTable *nt, int node, int file, const char *name, const char *path) {
   if (nt->nautoloads == nt->cautoloads) {
     nt->cautoloads = nt->cautoloads ? 2 * nt->cautoloads : 8;
-    nt->autoloads = realloc(nt->autoloads, sizeof *nt->autoloads * (size_t)nt->cautoloads);
-    if (!nt->autoloads) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    nt->autoloads = sp_xrealloc(nt->autoloads,
+                                sizeof *nt->autoloads * (size_t)nt->cautoloads);
   }
   nt->autoloads[nt->nautoloads++] = (AutoloadRegistration){ node, file, 0, 0, dup_n(name, strlen(name)), path ? dup_n(path, strlen(path)) : NULL };
 }
@@ -1021,8 +1021,7 @@ void nt_free(NodeTable *nt) {
 void nt_put_file_defers(NodeTable *nt, int fid) {
   if (fid < 0) return;
   if (fid >= nt->nfile_defers) {
-    unsigned char *grown = realloc(nt->file_defers, (size_t)fid + 1);
-    if (!grown) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    unsigned char *grown = sp_xrealloc(nt->file_defers, (size_t)fid + 1);
     for (int k = nt->nfile_defers; k <= fid; k++) grown[k] = 0;
     nt->file_defers = grown;
     nt->nfile_defers = fid + 1;
@@ -1035,8 +1034,7 @@ int nt_file_defers(const NodeTable *nt, int fid) {
 void nt_put_file_tier(NodeTable *nt, int fid, int tier) {
   if (fid < 0) return;
   if (fid >= nt->nfile_tier) {
-    unsigned char *grown = realloc(nt->file_tier, (size_t)fid + 1);
-    if (!grown) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    unsigned char *grown = sp_xrealloc(nt->file_tier, (size_t)fid + 1);
     for (int k = nt->nfile_tier; k <= fid; k++) grown[k] = SP_LIB_NONE;
     nt->file_tier = grown;
     nt->nfile_tier = fid + 1;

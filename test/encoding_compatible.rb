@@ -46,3 +46,11 @@ c(Encoding.find("UTF-32BE"), "a")
 c(Encoding.find("UTF-16LE"), Encoding.find("UTF-16LE"))
 c(:"a\0é", Encoding::BINARY)
 c(:"a\0b", "x".b)
+
+# ...every encoding Encoding#ascii_compatible? answers false for, not only the
+# UTF-16 and UTF-32 families; and that predicate itself knows them
+c("a", Encoding.find("ISO-2022-JP"))
+c("a", Encoding.find("UTF-7"))
+p Encoding.compatible?(Encoding.find("ISO-2022-JP"), Encoding.find("ISO-2022-JP"))&.name
+p Encoding.find("ISO-2022-JP").ascii_compatible?, Encoding.find("UTF-7").ascii_compatible?, Encoding.find("UTF-16LE").ascii_compatible?, Encoding::UTF_8.ascii_compatible?
+p Encoding.find("ISO-2022-JP").dummy?, Encoding.find("UTF-16").dummy?, Encoding.find("UTF-16LE").dummy?, Encoding.find("IBM037").dummy?, Encoding::UTF_8.dummy?

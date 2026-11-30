@@ -6031,15 +6031,14 @@ static const char *sp_poly_recv_s_mut(sp_RbVal v, const char *meth) {
 }
 
 /* Encoding#ascii_compatible? / Encoding#dummy? on a boxed Encoding (the
-   SP_TAG_ENCODING box carries the name): every encoding this runtime hands
-   out (UTF-8, US-ASCII, ASCII-8BIT) is ASCII-compatible, the UTF-16/UTF-32
-   family is not, and none is a dummy. cgi's pure-Ruby escapeHTML asks the
-   first of its String's encoding. Anything but an Encoding is NoMethodError. */
+   SP_TAG_ENCODING box carries the canonical name): CRuby's answers by name
+   (sp_enc_ascii_compat, sp_enc_dummy, lib/sp_cold.c). cgi's pure-Ruby
+   escapeHTML asks the first of its String's encoding. Anything but an
+   Encoding is NoMethodError. */
 static sp_bool sp_poly_enc_pred(sp_RbVal v, const char *meth) {
   if (v.tag != SP_TAG_ENCODING) { sp_raise_nomethod(sp_nomethod_msg(meth, v)); return FALSE; }
-  if (meth[0] == 'd') return FALSE;
   const char *n = v.v.s ? v.v.s : "";
-  return !(strncmp(n, "UTF-16", 6) == 0 || strncmp(n, "UTF-32", 6) == 0);
+  return meth[0] == 'd' ? sp_enc_dummy(n) != 0 : sp_enc_ascii_compat(n) != 0;
 }
 static sp_RbVal sp_re_encoding_box(void *pat) {
   int k = sp_re_encoding_kind(pat);
@@ -6081,12 +6080,10 @@ static const char *sp_sym_name_encoding(sp_sym id) {
   for (size_t i = 0; i < n; i++) if ((unsigned char)s[i] >= 0x80) return sp_encoding_utf8().name;
   return sp_encoding_us_ascii().name;
 }
-/* The UTF-16 and UTF-32 families are not ASCII-compatible: an operand of
-   theirs concatenates with no other encoding's (Encoding.find hands them
-   out) */
-static int sp_enc_name_ascii_compat(const char *n) {
-  return !(strncmp(n, "UTF-16", 6) == 0 || strncmp(n, "UTF-32", 6) == 0);
-}
+/* An encoding that is not ASCII-compatible (the UTF-16 and UTF-32 families,
+   UTF-7, the ISO-2022-JP family, CP50220/1, IBM037: Encoding.find hands them
+   all out) concatenates with no other encoding's operand */
+static int sp_enc_name_ascii_compat(const char *n) { return sp_enc_ascii_compat(n); }
 static const char *sp_enc_compat_name(sp_RbVal v, int *isstr) {
   *isstr = 0;
   if (v.tag == SP_TAG_ENCODING) return v.v.s;

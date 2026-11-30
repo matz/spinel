@@ -7816,13 +7816,23 @@ static int sp_enc_kind(const char *n) {   /* 1 UTF-8, 2 binary, 3 US-ASCII, 0 an
   if (!strcmp(n, "US-ASCII")) return 3;
   return 0;
 }
-/* CRuby's Encoding#ascii_compatible?, for the encodings it answers false */
-static int sp_enc_ascii_compat(const char *n) {
+/* CRuby's Encoding#ascii_compatible?, for the encodings it answers false,
+   by canonical name (sp_encoding_find's); Encoding.compatible? and the
+   boxed Encoding's predicate ask it too (spinel_rt.h) */
+int sp_enc_ascii_compat(const char *n) {
   static const char *const NOT[] = { "UTF-16", "UTF-16BE", "UTF-16LE", "UTF-32", "UTF-32BE", "UTF-32LE",
                                      "UTF-7", "IBM037", "ISO-2022-JP", "ISO-2022-JP-2", "ISO-2022-JP-KDDI",
                                      "CP50220", "CP50221", NULL };
   for (int i = 0; NOT[i]; i++) if (!strcmp(n, NOT[i])) return 0;
   return 1;
+}
+/* CRuby's Encoding#dummy?: the stateful and the byte-order-less ones -- the
+   encodings above but the UTF-16 and UTF-32 variants with an order */
+int sp_enc_dummy(const char *n) {
+  static const char *const DUMMY[] = { "UTF-16", "UTF-32", "UTF-7", "IBM037", "ISO-2022-JP", "ISO-2022-JP-2",
+                                       "ISO-2022-JP-KDDI", "CP50220", "CP50221", NULL };
+  for (int i = 0; DUMMY[i]; i++) if (!strcmp(n, DUMMY[i])) return 1;
+  return 0;
 }
 static int sp_enc_kw_replace(sp_RbVal v) {   /* `invalid: :replace` / `undef: :replace` */
   return v.tag == SP_TAG_SYM && sp_sym_name_fn && sp_sym_name_fn((sp_sym)v.v.i) &&

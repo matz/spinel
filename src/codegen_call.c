@@ -19623,6 +19623,16 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
          the gate above (int_arith_fn has no shifts) and take emit_call's
          dedicated bignum-shift arm, which converts the count (emit_int_expr)
          and roots the receiver across its evaluation. */
+      /* (each operand rooted across the evaluation of the other) */
+      if (sp_streq(name, "**") && comp_ntype(c, argv[0]) == TY_BIGINT) {
+        int tr = ++g_tmp, te = ++g_tmp;
+        buf_printf(b, "({ sp_Bigint *_t%d = ", tr);
+        emit_bigint_operand(c, recv, b);
+        buf_printf(b, "; SP_GC_ROOT(_t%d); sp_Bigint *_t%d = ", tr, te);
+        emit_bigint_operand(c, argv[0], b);
+        buf_printf(b, "; SP_GC_ROOT(_t%d); sp_bigint_pow_big(_t%d, _t%d); })", te, tr, te);
+        return 1;
+      }
       if (sp_streq(name, "**")) {
         buf_puts(b, "sp_bigint_pow(");
         emit_bigint_operand(c, recv, b);

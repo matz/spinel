@@ -1,0 +1,53 @@
+1
+1
+1
+1
+1
+1
+1
+-1
+1
+-1
+-1
+-1
+[ZeroDivisionError, "divided by 0"]
+[ZeroDivisionError, "divided by 0"]
+0
+0
+[ZeroDivisionError, "divided by 0"]
+[ZeroDivisionError, "divided by 0"]
+[ArgumentError, "exponent is too large"]
+[ArgumentError, "exponent is too large"]
+[ArgumentError, "exponent is too large"]
+[ArgumentError, "exponent is too large"]
+[ArgumentError, "exponent is too large"]
+[ArgumentError, "exponent is too large"]
+[ArgumentError, "exponent is too large"]
+[ArgumentError, "exponent is too large"]
+[ArgumentError, "exponent is too large"]
+[ArgumentError, "exponent is too large"]
+[ArgumentError, "exponent is too large"]
+[ArgumentError, "exponent is too large"]
+-1
+1
+-1
+1
+[ArgumentError, "exponent is too large"]
+1
+-1
+[ZeroDivisionError, "divided by 0"]
+[ArgumentError, "exponent is too large"]
+[ArgumentError, "exponent is too large"]
+1
+-1
+[ArgumentError, "exponent is too large"]
+81
+[ArgumentError, "exponent is too large"]
+[ArgumentError, "exponent is too large"]
+1
+[ArgumentError, "exponent is too large"]
+1
+[ZeroDivisionError, "divided by 0"]
+[ArgumentError, "exponent is too large"]
+1
+[ArgumentError, "exponent is too large"]

@@ -9963,7 +9963,7 @@ static int int_arms_clamp_pow(Compiler *c, int id, Buf *b, const NodeTable *nt, 
      sp_rational_new(1, 0) answered (1/0) */
   else if (sp_streq(name, "pow") && argc == 1 &&
            nt_kind(nt, argv[0]) == NK_IntegerNode &&
-           nt_int(nt, argv[0], "value", 0) < 0) {
+           !nt_str(nt, argv[0], "bigval") && nt_int(nt, argv[0], "value", 0) < 0) {
     long long ex = (long long)nt_int(nt, argv[0], "value", 0);
     int ub = an_unit_int_literal(nt, recv);
     /* a base of 1 or -1 is an Integer: 1, or -1 for an odd exponent */
@@ -9977,6 +9977,9 @@ static int int_arms_clamp_pow(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   /* a constant pair the analysis found past the word (`2.pow(70)`) */
   else if (sp_streq(name, "pow") && argc == 1 && comp_ntype(c, id) == TY_BIGINT) {
     buf_printf(b, "sp_bigint_pow(sp_bigint_new_int(%s), (int64_t)(", r); emit_int_expr(c, argv[0], b); buf_puts(b, "))");
+  }
+  else if (sp_streq(name, "pow") && argc == 1 && comp_ntype(c, argv[0]) == TY_BIGINT) {
+    buf_printf(b, "sp_int_pow_big(%s, ", r); emit_bigint_operand(c, argv[0], b); buf_puts(b, ")");
   }
   else if (sp_streq(name, "pow") && argc == 1) { buf_printf(b, "sp_int_pow(%s, ", r); emit_int_expr(c, argv[0], b); buf_puts(b, ")"); }
   else if (sp_streq(name, "coerce") && argc == 1) {

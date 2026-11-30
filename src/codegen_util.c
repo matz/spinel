@@ -716,7 +716,11 @@ int subtree_allocates(Compiler *c, int id) {
      evaluation when unfrozen, or once to fill a call-site cache when frozen).
      Either path can trigger a GC, so it must count as an allocating sibling
      so the operand-rooting logic protects a fresh operand next to it. A plain
-     (NUL-free) literal is rodata and never allocates. */
+     (NUL-free) literal is rodata: a frozen one's handle is its static object,
+     and an unfrozen one read as bytes allocates nothing. An unfrozen literal
+     read as a handle does allocate a new String at each evaluation, which
+     this answer, asked without the slot that reads it, does not see; the
+     compiler's own literals that are operands are frozen for that reason. */
   if (k == NK_StringNode) {
     const char *sc = nt_str(nt, id, "content");
     if (sc && nt_str_len(nt, id, "content") > strlen(sc)) return 1;
@@ -2304,7 +2308,7 @@ int typed_elem_hold_may_make(Compiler *c, int node, TyKind rt) {
   NodeKind k = nt_kind(c->nt, node);
   if (k == NK_NilNode) return 0;
   /* a frozen literal is held as its own static object (strbuf_new_of_text) */
-  if (k == NK_StringNode && nt_int(c->nt, node, "fzl", 0)) return 0;
+  if (k == NK_StringNode && repr_frozen_literal(c, node)) return 0;
   int var = repr_var_read_kind(k);
   return !(var && repr_of(c, node).handle);
 }

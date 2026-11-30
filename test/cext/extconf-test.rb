@@ -40,12 +40,13 @@ Dir.mktmpdir('spinel-extconf-test-') do |dir|
   separated = CextExtconf.recipe(makefile)
   raise "host CRuby's library linked from CFLAGS or a separated -l" if separated.fetch('libs').include?('-lruby.4.0')
   File.write(makefile, File.read(makefile).sub('-Wall -lruby.4.0', '-Wall').sub('-l ruby.4.0', '$(LIBRUBYARG_SHARED)'))
-  # mkmf names x86.c for an x86.o that $objs lists; make builds it from x86.S (bcrypt).
+  # $objs (bcrypt): make links OBJS, building x86.o from x86.S, while SRCS names x86.c and every .c in the directory.
   File.write(File.join(dir, 'x86.S'), "\t.text\n")
-  File.write(makefile, File.read(makefile).sub('SRCS = sample.c', 'SRCS = sample.c x86.c'))
+  File.write(File.join(dir, 'unlisted.c'), 'int unlisted(void) { return 0; }')
+  File.write(makefile, File.read(makefile).sub('SRCS = sample.c', "SRCS = sample.c unlisted.c sample.c x86.c\nOBJS = sample.o x86.o"))
   assembled = CextExtconf.recipe(makefile)
-  raise 'an assembly source was not found' unless assembled.fetch('sources') == [File.join(dir, 'sample.c'), File.join(dir, 'x86.S')]
-  File.write(makefile, File.read(makefile).sub('SRCS = sample.c x86.c', 'SRCS = sample.c'))
+  raise "OBJS's sources were not taken" unless assembled.fetch('sources') == [File.join(dir, 'sample.c'), File.join(dir, 'x86.S')]
+  File.write(makefile, File.read(makefile).sub("SRCS = sample.c unlisted.c sample.c x86.c\nOBJS = sample.o x86.o", 'SRCS = sample.c'))
   CextRecord.validate_flags(recipe.fetch('cflags'))
   File.write(makefile, File.read(makefile).sub('-Wall', '-include custom.h'))
   begin

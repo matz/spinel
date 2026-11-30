@@ -639,6 +639,7 @@ static void cplan_root_reopen(Compiler *c, int call, const char *name, const cha
 }
 
 static int ct_runs_on_main(Compiler *c, int id);
+static int ct_self_never_main(Compiler *c, int id);
 /* See call_plan.h. */
 int cplan_object_method_named(Compiler *c, const char *name) {
   for (int si = 1; si < c->nscopes; si++) {
@@ -6507,6 +6508,16 @@ static int ct_runs_on_main(Compiler *c, int id) {
 }
 int cplan_runs_on_main(Compiler *c, int id) { return ct_runs_on_main(c, id); }
 int cplan_block_self_call(Compiler *c, int id) { return ct_block_self_call(c, id); }
+/* Is call id's self never main: it is written in a method of a program
+   class (a class's own, or a module's copy for an includer), outside any
+   block whose self another object may be? A module's own method may run on
+   main (Object includes it, main extends it), and a top-level def on
+   whatever object calls it. */
+static int ct_self_never_main(Compiler *c, int id) {
+  const Scope *s = comp_scope_of(c, id);
+  if (!s || s->class_id < 0 || s->class_id >= c->nclasses || comp_class_is_module(c, &c->classes[s->class_id])) return 0;
+  return ct_block_self_call(c, id) < 0 && ie_block_self_class_of(c, id) == -1;
+}
 /* What main's singleton answers for `name` at call id's point
    (elab_main_singleton_at): 1, main's own method (or the record cannot
    tell, or the point is no load point); 0, none, so Object's chain
@@ -6902,6 +6913,12 @@ static int ct_lookup(Compiler *c, int id, int cls, const char *name, unsigned *f
      removed or not yet defined, does not take it: Object's chain answers,
      as with none) */
   if (!own && mi >= 0 && c->scopes[mi].is_cmethod && c->scopes[mi].class_id < 0) return -1;
+  /* (nor one in a program class's method: its self is never main, and main's singleton method is main's alone.
+     Where a def of the name may be made after the call first runs, the lookup stays, as the bare-call owner holds
+     it, BA_HELD: the dispatch that would answer instead takes a class's def whenever it runs) */
+  if (own < 0 && id >= 0 && mi >= 0 && c->scopes[mi].is_cmethod && c->scopes[mi].class_id < 0 && ct_self_never_main(c, id) &&
+      cplan_bare_settled(c, id, BARE_SELF_ANY))
+    return -1;
   if ((*flags & CT_TOP) && mi >= 0 && c->scopes[mi].is_cmethod) *flags |= CT_CMETHOD;
   return mi;
 }

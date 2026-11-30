@@ -8250,12 +8250,29 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
       int at = ++g_tmp;
       Buf *as = g_pm_hash_sink ? g_pm_hash_sink : g_pre;
       int ai = g_pm_hash_sink ? g_pm_hash_sink_indent : g_indent;
+      Buf dc; memset(&dc, 0, sizeof dc);
+      if (aisv) buf_printf(&dc, "%s(_t%d)", mc_method(c, &c->scopes[am]), t);
+      else      buf_printf(&dc, "%s((sp_%s *)_t%d)", mc_method(c, &c->scopes[am]), acn, t);
+      /* an answer that may be no Array (nil beside one, boxed by
+         repr_of_ret, or none at all) is checked where the pattern asks it:
+         CRuby's TypeError for anything but an Array */
+      int aboxed = repr_of_ret(c, &c->scopes[am]).as_ty == TY_POLY;
+      int achk = aboxed || !ty_is_array(art);
+      TyKind ast = achk ? TY_POLY_ARRAY : art;
       emit_indent(as, ai);
-      emit_ctype(c, art, as);
+      emit_ctype(c, ast, as);
       buf_printf(as, " _t%d = ", at);
-      emit_obj_deconstruct_open(c, pt, art, t, as);
-      if (aisv) buf_printf(as, "%s(_t%d)", mc_method(c, &c->scopes[am]), t);
-      else      buf_printf(as, "%s((sp_%s *)_t%d)", mc_method(c, &c->scopes[am]), acn, t);
+      emit_obj_deconstruct_open(c, pt, ast, t, as);
+      if (!achk) buf_puts(as, dc.p);
+      else {
+        buf_puts(as, "sp_pm_deconstruct_arr(");
+        if (aboxed) buf_puts(as, dc.p);
+        else if (art == TY_NIL || art == TY_VOID) buf_printf(as, "(%s, sp_box_nil())", dc.p);
+        else emit_boxed_text(c, art, dc.p, as);
+        buf_puts(as, ")");
+      }
+      free(dc.p);
+      art = ast;
       emit_obj_deconstruct_close(c, pt, art, as);
       buf_puts(as, ";\n");
       if (needs_root(art)) { emit_indent(as, ai); emit_gc_root_tmp(c, art, at, as); buf_puts(as, "\n"); }
@@ -9401,7 +9418,7 @@ static int emit_pm_array_cache(Compiler *c, TyKind pt, const int *conds, int cn,
   }
   if (arrays < 2) return -1;
   int dm = comp_deconstruct_method(c, first, ty_object_class(pt), NULL);   /* the method the arms call */
-  if (dm < 0 || !ty_is_array(c->scopes[dm].ret)) return -1;
+  if (dm < 0 || !ty_is_array(c->scopes[dm].ret) || repr_of_ret(c, &c->scopes[dm]).as_ty == TY_POLY) return -1;
   int t = ++g_tmp;
   emit_indent(b, indent); emit_ctype(c, c->scopes[dm].ret, b);
   buf_printf(b, " _t%d = NULL; ", t);
@@ -9539,7 +9556,12 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
       int dm = comp_deconstruct_method(c, pat, ty_object_class(pt), &ddef);
       if (dm >= 0) {
         TyKind rrt = (TyKind)c->scopes[dm].ret;
-        TyKind drt = ty_is_array(rrt) ? rrt : TY_POLY_ARRAY;
+        /* an answer that may be no Array (nil beside one, boxed by
+           repr_of_ret, or none at all) is checked: CRuby's TypeError for
+           anything but an Array (sp_pm_deconstruct_arr) */
+        int dboxed = repr_of_ret(c, &c->scopes[dm]).as_ty == TY_POLY;
+        int dchk = dboxed || !ty_is_array(rrt);
+        TyKind drt = dchk ? TY_POLY_ARRAY : rrt;
         const char *dcn = c->classes[ddef].c_name;
         arm_t = array_cache >= 0 ? array_cache : ++g_tmp;
         emit_indent(b, indent + 1);
@@ -9554,8 +9576,18 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
         else { emit_ctype(c, drt, b); buf_puts(b, " "); }
         buf_printf(b, "_t%d = ", arm_t);
         if (array_cache < 0) emit_obj_deconstruct_open(c, pt, rrt, t, b);
-        if (isv) buf_printf(b, "%s(_t%d)", mc_method(c, &c->scopes[dm]), t);
-        else     buf_printf(b, "%s((sp_%s *)_t%d)", mc_method(c, &c->scopes[dm]), dcn, t);
+        Buf dc; memset(&dc, 0, sizeof dc);
+        if (isv) buf_printf(&dc, "%s(_t%d)", mc_method(c, &c->scopes[dm]), t);
+        else     buf_printf(&dc, "%s((sp_%s *)_t%d)", mc_method(c, &c->scopes[dm]), dcn, t);
+        if (!dchk) buf_puts(b, dc.p);
+        else {
+          buf_puts(b, "sp_pm_deconstruct_arr(");
+          if (dboxed) buf_puts(b, dc.p);
+          else if (rrt == TY_NIL || rrt == TY_VOID) buf_printf(b, "(%s, sp_box_nil())", dc.p);
+          else emit_boxed_text(c, rrt, dc.p, b);
+          buf_puts(b, ")");
+        }
+        free(dc.p);
         if (array_cache < 0) emit_obj_deconstruct_close(c, pt, rrt, b);
         if (array_cache >= 0) buf_printf(b, "; _pm_array_ready%d = 1; }\n", array_cache);
         else {

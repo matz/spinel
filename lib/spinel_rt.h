@@ -16192,6 +16192,13 @@ static sp_PolyArray *sp_poly_to_a_yielded(sp_RbVal v, sp_bool as_args) {
 /* to_a / to_ary on a boxed value, answered boxed: an Array of any
    representation is itself, as CRuby's Array#to_a is; to_a on anything
    else materializes as sp_poly_to_a_call does, and to_ary is Array's alone. */
+/* The Array an array pattern matches, out of a #deconstruct answer that may
+   be none: CRuby's TypeError for anything but an Array */
+static sp_PolyArray *sp_pm_deconstruct_arr(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_array_kind(v.cls_id)) return sp_poly_to_poly_array(v);
+  sp_raise_cls("TypeError", "deconstruct must return Array");
+  return NULL;
+}
 static sp_RbVal sp_poly_to_a_self(const char *m, sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) return v;
   if (!strcmp(m, "deconstruct")) return sp_box_poly_array(sp_poly_deconstruct_call(v));

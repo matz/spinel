@@ -1,0 +1,4 @@
+nil
+["instance-variable", true]
+["instance-variable!", false]
+["super", true, User]

@@ -16535,6 +16535,29 @@ static int fwd_new_node_like(NodeTable *nt, int like, const char *ty) {
   fwd_copy_loc(nt, id, like);
   return id;
 }
+/* a String literal node shaped like `like` */
+static int str_node_like(NodeTable *nt, int like, const char *s) {
+  int n = fwd_new_node_like(nt, like, "StringNode");
+  if (n < 0) return -1;
+  nt_node_set_str(nt, n, "unescaped", s);
+  nt_node_set_str(nt, n, "content", s);
+  return n;
+}
+/* Marks a lowering's String literal `n` frozen, as the parser makes every
+   literal of the program's: one the lowering's own code reads and never
+   hands out (a table key, a bound, an operand of a comparison, a part or
+   the head of a message it builds), or an answer CRuby freezes (defined?'s).
+   Its handle is the literal's static object; an unfrozen one is a new
+   String at each evaluation, allocated where it is read as a handle. A
+   literal that becomes a value of the program's where CRuby's is a new
+   String (an error's message) stays unfrozen. */
+static int str_node_freeze(NodeTable *nt, int n) {
+  if (n >= 0) nt_node_set_int(nt, n, "fzl", 1);
+  return n;
+}
+static int frozen_str_node_like(NodeTable *nt, int like, const char *s) {
+  return str_node_freeze(nt, str_node_like(nt, like, s));
+}
 /* is there a def of `name` at all? def_shape_by_name answers -1 both for
    none and for a `...` forwarder's own def (which takes its target's
    shape), and only the first is a callee no def describes */
@@ -18245,6 +18268,7 @@ int disp_raise_no_method_self(Compiler *c, const char *name, const char *head, i
   if (inst) nt_mark_builtin_call(nt, who);   /* (the class the object is: a blank slate has no method `class`, and a program's own `class` does not name it) */
   nt_node_set_str(nt, hd, "unescaped", head);
   nt_node_set_str(nt, hd, "content", head);
+  str_node_freeze(nt, hd);
   nt_node_set_ref(nt, es, "statements", cdef_stmts(nt, who));
   int parts[2] = { hd, es };
   nt_node_set_arr(nt, em, "parts", parts, 2);
@@ -18376,6 +18400,8 @@ int disp_when_fixed_arity(Compiler *c, int call, int arity, int builtin_keywords
   snprintf(expected, sizeof expected, ", expected %d)", arity);
   nt_node_set_str(nt, tl, "unescaped", expected);
   nt_node_set_str(nt, tl, "content", expected);
+  str_node_freeze(nt, hd);
+  str_node_freeze(nt, tl);
   nt_node_set_ref(nt, es, "statements", cdef_stmts(nt, given));
   int parts[3] = { hd, es, tl };
   nt_node_set_arr(nt, msg, "parts", parts, 3);
@@ -18533,6 +18559,7 @@ int disp_send_behind_body(NodeTable *nt, int sup) {
     int sym = nt_new_node(nt, "SymbolNode"), str = nt_new_node(nt, "StringNode"), test = nt_new_node(nt, "OrNode");
     nt_node_set_str(nt, sym, "value", nm);
     nt_node_set_str(nt, str, "content", nm);
+    str_node_freeze(nt, str);
     int lr[2] = { sym, str };
     for (int k = 0; k < 2; k++) {
       int first = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__bipr"), "[]", nt_new_int(nt, 0));
@@ -20658,7 +20685,7 @@ static int spl_has_yield(const NodeTable *nt, int n) {
 static int spl_str(NodeTable *nt, const char *s) {
   int n = nt_new_node(nt, "StringNode");
   if (n >= 0) { nt_node_set_str(nt, n, "unescaped", s); nt_node_set_str(nt, n, "content", s); }
-  return n;
+  return str_node_freeze(nt, n);   /* (the operands of the message `+` builds) */
 }
 static int spl_call(NodeTable *nt, int recv, const char *name, const int *args, int argc, int blk) {
   int call = nt_new_node(nt, "CallNode");
@@ -23559,6 +23586,8 @@ int desugar_reduce_splat_args(Compiler *c) {
     int head = bs_new(&b, "StringNode"), tail = bs_new(&b, "StringNode");
     if (head >= 0) nt_node_set_str(nt, head, "content", "wrong number of arguments (given ");
     if (tail >= 0) nt_node_set_str(nt, tail, "content", blk >= 0 ? ", expected 0..2)" : ", expected 1..2)");
+    str_node_freeze(nt, head);
+    str_node_freeze(nt, tail);
     int ns = bs_bcall(&b, len[3], "to_s", NULL, 0);
     int m1 = bs_bcall(&b, head, "+", &ns, 1);
     int msg = bs_bcall(&b, m1, "+", &tail, 1);
@@ -23669,6 +23698,8 @@ int desugar_iter_splat_args(Compiler *c) {
     int head = bs_new(&b, "StringNode"), tail = bs_new(&b, "StringNode");
     if (head >= 0) nt_node_set_str(nt, head, "content", "wrong number of arguments (given ");
     if (tail >= 0) nt_node_set_str(nt, tail, "content", ", expected 0)");
+    str_node_freeze(nt, head);
+    str_node_freeze(nt, tail);
     int len = bs_call(&b, bs_read(&b, sn), "length", NULL, 0);
     int ns = bs_call(&b, len, "to_s", NULL, 0);
     int m1 = bs_call(&b, head, "+", &ns, 1);
@@ -26287,24 +26318,6 @@ int desugar_reassigned_block_params_at(Compiler *c, LowerCtx *lc, int id) {
  * the call raises NotImplementedError when reached, and its methods no longer
  * leak into the enclosing class (they used to replace that class's own,
  * `initialize` included). */
-/* a String literal node shaped like `like` */
-static int str_node_like(NodeTable *nt, int like, const char *s) {
-  int n = fwd_new_node_like(nt, like, "StringNode");
-  if (n < 0) return -1;
-  nt_node_set_str(nt, n, "unescaped", s);
-  nt_node_set_str(nt, n, "content", s);
-  return n;
-}
-/* ...frozen, as the parser makes every literal of the program's: one the
-   lowering's own code reads and never hands out (a table key, a bound, the
-   head of a message `+` builds), or an answer CRuby freezes. Its handle is
-   the literal's static object; an unfrozen one is a new String at each
-   evaluation, allocated where it is read as a handle. */
-static int frozen_str_node_like(NodeTable *nt, int like, const char *s) {
-  int n = str_node_like(nt, like, s);
-  if (n >= 0) nt_node_set_int(nt, n, "fzl", 1);
-  return n;
-}
 
 /* Turns node `id` into a bare CallNode (a reset drops its position, which a
    refusal naming the construct prints as FILE:LINE). */
@@ -28084,6 +28097,7 @@ void incl_subst(const Compiler *c, NodeTable *nt, int node, const InclSubst *is,
   if (self_mod && (nt_is_super_kind(dv))) {
     nt_node_reset(nt, node, "StringNode");
     nt_node_set_str(nt, node, "content", "super");
+    str_node_freeze(nt, node);   /* (defined?'s answers are frozen) */
     return;
   }
   if (self_mod && (k == NK_SuperNode || k == NK_ForwardingSuperNode) && nt_ref(nt, node, "block") < 0) {
@@ -29196,7 +29210,7 @@ static void scg_add_def_body(NodeTable *nt, int cls, const char *cname, int like
     nt_set_ignore_visibility(nt, nm, 1);
     nt_node_set_arr(nt, est, "body", &nm, 1);
     nt_node_set_ref(nt, es, "statements", est);
-    int parts[3] = { str_node_like(nt, like, "uninitialized constant "), es, str_node_like(nt, like, tail) };
+    int parts[3] = { frozen_str_node_like(nt, like, "uninitialized constant "), es, frozen_str_node_like(nt, like, tail) };
     nt_node_set_arr(nt, msg, "parts", parts, 3);
     int av[2] = { ne, msg };
     nt_node_set_arr(nt, ra, "arguments", av, 2);
@@ -30462,13 +30476,6 @@ static int mms_plain_arg(const NodeTable *nt, int a) {
   NodeKind k = nt_kind(nt, a);
   return k != NK_KeywordHashNode && k != NK_BlockArgumentNode && k != NK_ForwardingArgumentsNode;
 }
-/* A literal of the message's text */
-static int mms_text(NodeTable *nt, int like, const char *text) {
-  int t = fwd_new_node_like(nt, like, "StringNode");
-  nt_node_set_str(nt, t, "unescaped", text);
-  nt_node_set_str(nt, t, "content", text);
-  return t;
-}
 /* `<obj>.class.to_s`, the name of the class obj is as an error's message
    writes it: Module's own to_s, as CRuby names the class without calling
    a method of the program's (a class's `def self.to_s`). Kernel#class
@@ -30496,7 +30503,7 @@ static int mms_message(NodeTable *nt, int like, int head, int name, const char *
   int e1 = fwd_new_node_like(nt, like, "EmbeddedStatementsNode"), e2 = fwd_new_node_like(nt, like, "EmbeddedStatementsNode");
   nt_node_set_ref(nt, e1, "statements", cdef_stmts(nt, name));
   nt_node_set_ref(nt, e2, "statements", cdef_stmts(nt, mms_class_text(nt, fwd_new_node_like(nt, like, "SelfNode"), kc)));
-  int parts[4] = { e0, e1, mms_text(nt, like, mid), e2 };
+  int parts[4] = { e0, e1, frozen_str_node_like(nt, like, mid), e2 };
   nt_node_set_arr(nt, em, "parts", parts, 4);
   return em;
 }
@@ -30551,11 +30558,8 @@ static int mms_symbol_guard(Compiler *c, NodeTable *nt, int like, int raise, int
   nt_node_set_str(nt, ae, "name", "ArgumentError");
   nt_node_set_ref(nt, ae, "parent", -1);
   int em = fwd_new_node_like(nt, like, "InterpolatedStringNode");
-  int h1 = fwd_new_node_like(nt, like, "StringNode"), h2 = fwd_new_node_like(nt, like, "StringNode");
-  nt_node_set_str(nt, h1, "unescaped", "method name must be a Symbol but ");
-  nt_node_set_str(nt, h1, "content", "method name must be a Symbol but ");
-  nt_node_set_str(nt, h2, "unescaped", " is given");
-  nt_node_set_str(nt, h2, "content", " is given");
+  int h1 = frozen_str_node_like(nt, like, "method name must be a Symbol but ");
+  int h2 = frozen_str_node_like(nt, like, " is given");
   int e1 = fwd_new_node_like(nt, like, "EmbeddedStatementsNode");
   nt_node_set_ref(nt, e1, "statements", cdef_stmts(nt, mms_class_text(nt, nt_clone_subtree(nt, name), 1)));
   int parts[3] = { h1, e1, h2 };
@@ -30712,14 +30716,14 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
     /* (held before the message is made, which may run a method of the program's that runs a method_missing and
        sets the reason again: the message and the error read the reason one call left) */
     int kc = blank || own_class, why = -1, whold = mms_hold(c, nt, sp, "w", mms_why_read(nt), &why);
-    int head = mms_why_is(nt, sp, why, MM_WHY_VCALL, mms_text(nt, sp, "undefined local variable or method '"),
-                          mms_why_is(nt, sp, why, MM_WHY_SUPER, mms_text(nt, sp, "super: no superclass method '"),
-                                     mms_text(nt, sp, "undefined method '")));
+    int head = mms_why_is(nt, sp, why, MM_WHY_VCALL, frozen_str_node_like(nt, sp, "undefined local variable or method '"),
+                          mms_why_is(nt, sp, why, MM_WHY_SUPER, frozen_str_node_like(nt, sp, "super: no superclass method '"),
+                                     frozen_str_node_like(nt, sp, "undefined method '")));
     int em = mms_message(nt, sp, head, nt_clone_subtree(nt, nmsg), "' for an instance of ", kc);
     if (recv_nm) {
       /* (for another call only: a variable-like call or a super calls a private or protected method, so its
          miss is never one of those) */
-      int plain = mms_message(nt, sp, mms_text(nt, sp, "undefined method '"), nt_clone_subtree(nt, nmsg), "' for an instance of ", kc);
+      int plain = mms_message(nt, sp, frozen_str_node_like(nt, sp, "undefined method '"), nt_clone_subtree(nt, nmsg), "' for an instance of ", kc);
       const char *vis[2][2] = { { "protected_method_defined?", "protected method '" }, { "private_method_defined?", "private method '" } };
       for (int v = 0; v < 2; v++) {
         int k = fwd_new_call(nt, fwd_new_node_like(nt, sp, "SelfNode"), "class", -1);
@@ -30730,7 +30734,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
         nt_mark_builtin_call(nt, q);
         nt_node_set_int(nt, q, "mm_vis_query", 1);
         nt_node_set_ref(nt, ifn, "predicate", q);
-        nt_node_set_ref(nt, ifn, "statements", cdef_stmts(nt, mms_message(nt, sp, mms_text(nt, sp, vis[v][1]), nt_clone_subtree(nt, nmsg), "' called for an instance of ", kc)));
+        nt_node_set_ref(nt, ifn, "statements", cdef_stmts(nt, mms_message(nt, sp, frozen_str_node_like(nt, sp, vis[v][1]), nt_clone_subtree(nt, nmsg), "' called for an instance of ", kc)));
         nt_node_set_ref(nt, el, "statements", cdef_stmts(nt, plain));
         nt_node_set_ref(nt, ifn, "subsequent", el);
         plain = ifn;
@@ -33760,7 +33764,7 @@ static void biv_rewrite(Compiler *c, NodeTable *nt, int node, int mode) {
       biv_self_call(nt, v, mode == BIV_OBJECT ? "instance_variable_defined?" : "__bivar_defined", ivb, -1);
       if (mode == BIV_OBJECT) nt_mark_builtin_call(nt, v);
       int st = fwd_new_node_like(nt, node, "StatementsNode");
-      int lit = str_node_like(nt, node, "instance-variable");
+      int lit = frozen_str_node_like(nt, node, "instance-variable");   /* (defined?'s answers are frozen) */
       nt_node_set_arr(nt, st, "body", &lit, 1);
       int els = fwd_new_node_like(nt, node, "ElseNode");
       int est = fwd_new_node_like(nt, node, "StatementsNode");

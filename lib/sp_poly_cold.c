@@ -4801,23 +4801,17 @@ SP_COLD sp_int sp_enum_walk_len(sp_RbVal v) {
   sp_Enumerator *w = (sp_Enumerator *)v.v.p;
   SP_GC_ROOT(w);
   while (!w->walk_done && w->walk_buf->len <= w->walk_next) {
-    sp_RbVal it;
-    if (w->gen) {
-      if (!w->fib) {
-        w->fib = sp_Enumerator_new_fiber(w);
-        sp_gc_wb(w);
-      }
-      if (!sp_Fiber_alive(w->fib)) { w->walk_done = TRUE; break; }
-      it = sp_Fiber_resume(w->fib, sp_box_nil());
-      /* the body ended: what it answered is the walk's answer (gen_result,
-         as #next keeps it for StopIteration#result) */
-      if (!sp_Fiber_alive(w->fib)) { sp_gc_wb((void *)w); w->gen_result = it; w->walk_done = TRUE; break; }
+    if (w->gen && !w->fib) {
+      sp_Fiber *fiber = sp_Enumerator_new_fiber(w);
+      sp_gc_wb(w);
+      w->fib = fiber;
     }
-    else {
-      sp_int n = w->items ? w->items->len : 0;
-      if (n == 0 || (!w->endless && w->cursor >= n)) { w->walk_done = TRUE; break; }
-      it = w->items->data[w->cursor % n];
-      w->cursor++;
+    sp_RbVal it;
+    sp_EnumRunStep step = sp_enum_run_pull(w, &w->fib, &w->cursor, sp_box_nil(), &it);
+    if (step != SP_ENUM_RUN_YIELD) {
+      if (step == SP_ENUM_RUN_RETURN) { sp_gc_wb(w); w->gen_result = it; }
+      w->walk_done = TRUE;
+      break;
     }
     sp_PolyArray_push(w->walk_buf, it);
   }
@@ -8047,9 +8041,8 @@ sp_oint sp_enum_find_index_val(sp_RbVal recv, sp_RbVal x) {
     sp_Fiber *f = sp_Enumerator_new_fiber(e);
     SP_GC_ROOT(f);
     for (sp_int i = 0; ; i++) {
-      if (!sp_Fiber_alive(f)) break;
-      sp_RbVal v = sp_Fiber_resume(f, sp_box_nil());
-      if (!sp_Fiber_alive(f)) break;
+      sp_RbVal v;
+      if (sp_enum_run_resume(e, &f, sp_box_nil(), &v) != SP_ENUM_RUN_YIELD) break;
       if (sp_poly_rb_equal(v, x)) return sp_oint_of(i);
     }
     return sp_oint_nil();

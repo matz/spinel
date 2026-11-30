@@ -104,6 +104,8 @@ static VALUE lookup(const char *name) {
  * recorder did: from the extension's own definitions and the builtins it
  * knows, never from the program's Ruby state. */
 static char **init_paths;
+static long *init_slots;
+static sp_cext_extension **init_owners;
 static size_t init_path_count;
 static char *qualified(VALUE outer, const char *name) {
     const char *parent = class_name(outer);
@@ -113,14 +115,21 @@ static char *qualified(VALUE outer, const char *name) {
     else snprintf(full, len, "%s::%s", parent, name);
     return full;
 }
-static void init_path(const char *path) {
+static void init_path(const char *path, long slot) {
     if (!binding) return;
-    char **next = realloc(init_paths, (init_path_count + 1) * sizeof(*next));
     char *copy = strdup(path);
-    if (!next || !copy) rb_raise(rb_eNoMemError, "C extension Init path allocation failed");
-    init_paths = next; init_paths[init_path_count++] = copy;
+    if (!copy) rb_raise(rb_eNoMemError, "C extension Init path allocation failed");
+    /* Not raised between realloc and the assignment: the Init unwinder walks init_paths. */
+    char **next = realloc(init_paths, (init_path_count + 1) * sizeof(*next));
+    if (next) init_paths = next;
+    long *slots = next ? realloc(init_slots, (init_path_count + 1) * sizeof(*slots)) : NULL;
+    if (slots) init_slots = slots;
+    sp_cext_extension **owners = slots ? realloc(init_owners, (init_path_count + 1) * sizeof(*owners)) : NULL;
+    if (owners) init_owners = owners;
+    if (!next || !slots || !owners) { free(copy); rb_raise(rb_eNoMemError, "C extension Init path allocation failed"); }
+    init_slots[init_path_count] = slot; init_owners[init_path_count] = binding; init_paths[init_path_count++] = copy;
 }
-static VALUE define_path(const char *full) { init_path(full); return lookup(full); }
+static VALUE define_path(const char *full) { init_path(full, -1); return lookup(full); }
 static VALUE define_under(VALUE outer, const char *name) {
     char *full = qualified(outer, name);
     VALUE v = define_path(full); free(full); return v;
@@ -167,8 +176,8 @@ int rb_const_defined(VALUE outer,ID id) {
     free(full);return found;
 }
 void rb_define_const(VALUE o,const char *n,VALUE v) {
-    (void)o;(void)n;
     if(!binding || next_constant>=binding->constant_count)sp_raise_cls("RuntimeError","C constant definitions outside Init are unsupported");
+    char *full=qualified(o,n);init_path(full,(long)next_constant);free(full);
     binding->constants[next_constant]=v;
     VALUE *address=&binding->constants[next_constant++];
     if(sp_cext_register_address(address))init_roots->addresses[init_roots->count++]=address;
@@ -952,7 +961,17 @@ VALUE rb_ivar_defined(VALUE receiver, ID id) {
         rb_raise(rb_eNotImpError, "rb_ivar_defined of a Ruby instance variable (%s) is not supported", name ? name : "?");
     return sp_cext_hidden_defined(sp_cext_rbval(receiver), (sp_sym)id) ? Qtrue : Qfalse;
 }
-VALUE rb_const_get(VALUE receiver, ID id) { (void)class_name(receiver); return dispatch(3, rb_id2name(id), receiver, 0, NULL, NULL); }
+VALUE rb_const_get(VALUE receiver, ID id) {
+    (void)class_name(receiver);
+    /* Not dispatched for a constant this extension's Init defined: the recorder answers it from its binding, so no stub exists. */
+    if (binding) {
+        char *full = qualified(receiver, rb_id2name(id)); long slot = -1;
+        for (size_t i = init_path_count; i-- > 0 && slot < 0;) if (!strcmp(init_paths[i], full)) slot = init_slots[i] >= 0 && init_owners[i] == binding ? init_slots[i] : -2;
+        free(full);
+        if (slot >= 0) return binding->constants[slot];
+    }
+    return dispatch(3, rb_id2name(id), receiver, 0, NULL, NULL);
+}
 VALUE rb_const_get_at(VALUE receiver, ID id) { return rb_const_get(receiver, id); }
 VALUE rb_eval_string(const char *code) { return dispatch(4, code, Qnil, 0, NULL, NULL); }
 ID rb_intern2(const char *s, long len) {

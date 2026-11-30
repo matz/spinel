@@ -13,6 +13,9 @@ char *sp_w32_strerror(int e);
 /* MinGW-w64 before v14 (RubyInstaller's Devkit among them) has no strndup */
 char *sp_w32_strndup(const char *s, size_t n);
 #define strndup(s, n) sp_w32_strndup(s, n)
+/* MinGW-w64 has no memmem */
+void *sp_w32_memmem(const void *h, size_t hlen, const void *n, size_t nlen);
+#define memmem(h, hlen, n, nlen) sp_w32_memmem(h, hlen, n, nlen)
 #ifdef __cplusplus
 }
 #endif

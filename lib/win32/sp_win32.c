@@ -113,6 +113,19 @@ char *sp_w32_strndup(const char *s, size_t n) {
   return r;
 }
 
+void *sp_w32_memmem(const void *h, size_t hlen, const void *n, size_t nlen) {
+  const unsigned char *p = h, *last;
+  if (nlen == 0) return (void *)h;
+  if (hlen < nlen) return NULL;
+  last = p + (hlen - nlen);
+  for (; p <= last; p++) {
+    p = memchr(p, *(const unsigned char *)n, (size_t)(last - p) + 1);
+    if (!p) return NULL;
+    if (memcmp(p, n, nlen) == 0) return (void *)p;
+  }
+  return NULL;
+}
+
 /* glibc's strerror texts */
 char *sp_w32_strerror(int e) {
   switch (e) {

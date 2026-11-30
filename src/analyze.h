@@ -1737,6 +1737,16 @@ int method_recv_owner_unknown(Compiler *c, int recv);     /* may a Method expr h
 int bam_owner(Compiler *c, int mi, const char **name);     /* the owner a builtin's or accessor's wrapper stands for */
 int bam_main_singleton(Compiler *c, int mi);   /* does the wrapper stand for a method of main's singleton? */
 int bam_struct_member(Compiler *c, int mi);                 /* is it a Struct member's accessor wrapper */
+/* The kind of a builtin's Method wrapper, scope mi (`method(:name)` retargeted at a synthesized
+   `__bam_N`): the one its maker stamped on the def, BAM_KIND_NONE for every other scope, so a program's
+   own `__bam_x` method, or a parameter of that name, is no wrapper. */
+enum { BAM_KIND_NONE = 0, BAM_KIND_RECV, BAM_KIND_POLY, BAM_KIND_KERNEL };
+int bam_is_wrapper(const Compiler *c, int mi);       /* any kind */
+int bam_recv_wrapper(const Compiler *c, int mi);     /* binds a typed receiver in its first parameter */
+int bam_poly_wrapper(const Compiler *c, int mi);     /* binds a boxed receiver, read back as __bam_r[0] */
+int bam_kernel_wrapper(const Compiler *c, int mi);   /* a Kernel function's: its first parameter is an argument */
+int bam_binop_wrapper(const Compiler *c, int mi);    /* a fixed operand parameter follows its first */
+int bam_wrapper_symbol(const NodeTable *nt, int node);   /* does the literal name a wrapper the maker retargeted */
 int method_expr_is_unbound(Compiler *c, int recv);    /* instance_method with no #bind crossed */
 int proc_to_proc_method_nodes(Compiler *c, int recv, int **out); /* the method(:sym) nodes behind <method>.to_proc */
 int method_call_param_shift(Compiler *c, int mn, int mi); /* 1 when self carries param[0] (__bam wrapper) */

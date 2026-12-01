@@ -26949,10 +26949,34 @@ if (recv >= 0 && nm && (grt == TY_RATIONAL || grt == TY_COMPLEX)) {
       if (nm && sp_streq(nm, "lazy") && recv >= 0 && nt_ref(nt, id, "block") < 0 &&
           nt_ref(nt, id, "arguments") < 0 && !diag_user_defines(c, id, "lazy") &&
           (ty_is_array(grt) || ty_is_hash(grt) || grt == TY_RANGE || grt == TY_FLOAT_RANGE ||
-           grt == TY_STR_RANGE || grt == TY_ENUMERATOR))
+           grt == TY_STR_RANGE || grt == TY_ENUMERATOR)) {
+        /* (a chain written in place whose each_slice or each_cons has a
+           stage after it: those fuse only right ahead of the terminal, and
+           over a finite source desugar_lazy_stateful_stage makes the chain
+           eager; a source that may not end keeps it lazy) */
+        for (int up = id, d = 0; d < 16; d++) {
+          int nx = -1;
+          for (int k = 0; k < nt->count && nx < 0; k++)
+            if (nt_kind(nt, k) == NK_CallNode && nt_ref(nt, k, "receiver") == up) nx = k;
+          if (nx < 0) break;
+          const char *xn = nt_str(nt, nx, "name");
+          if (xn && (sp_streq(xn, "each_slice") || sp_streq(xn, "each_cons"))) {
+            int nn = -1;
+            for (int k = 0; k < nt->count && nn < 0; k++)
+              if (nt_kind(nt, k) == NK_CallNode && nt_ref(nt, k, "receiver") == nx) nn = k;
+            if (nn >= 0 && !an_lazy_terminal_fuses(nt, nn))
+              unsupported(c, nx, "a lazy stage after each_slice or each_cons over a source that may not "
+                                 "end (an endless Range, an Enumerator) is not supported yet: put the "
+                                 "stage ahead of each_slice, or take a finite part of the source first "
+                                 "(see docs/limitations.md)");
+            break;
+          }
+          up = nx;
+        }
         unsupported(c, id, "a lazy chain held in an instance, class or global variable or a "
                            "constant (an Enumerator::Lazy is fused into the call that forces it; "
                            "keep the chain in a local or force it where it is built)");
+      }
       if (emit_unrouted_gap(c, id, b)) return 1;
       if (g_gate_raise) {
         /* Scalar slot: the comma-expr yields a typed default the surrounding C

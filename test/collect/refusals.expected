@@ -1440,6 +1440,12 @@ spinel: 1 refusal, nothing written
 == test/reject/lazy_chain_in_ivar.rb [promote] rc=1
 spinel: test/reject/lazy_chain_in_ivar.rb:8: unsupported a lazy chain held in an instance, class or global variable or a constant (an Enumerator::Lazy is fused into the call that forces it; keep the chain in a local or force it where it is built): node N (CallNode `lazy`) recv=ArrayNode/ty19 argc=0
 spinel: 1 refusal, nothing written
+== test/reject/lazy_each_slice_then_stage_endless.rb [default] rc=1
+spinel: test/reject/lazy_each_slice_then_stage_endless.rb:4: unsupported a lazy stage after each_slice or each_cons over a source that may not end (an endless Range, an Enumerator) is not supported yet: put the stage ahead of each_slice, or take a finite part of the source first (see docs/limitations.md): node N (CallNode `each_slice`) recv=CallNode/ty0 argc=1 arg0ty3
+spinel: 1 refusal, nothing written
+== test/reject/lazy_each_slice_then_stage_endless.rb [promote] rc=1
+spinel: test/reject/lazy_each_slice_then_stage_endless.rb:4: unsupported a lazy stage after each_slice or each_cons over a source that may not end (an endless Range, an Enumerator) is not supported yet: put the stage ahead of each_slice, or take a finite part of the source first (see docs/limitations.md): node N (CallNode `each_slice`) recv=CallNode/ty0 argc=1 arg0ty3
+spinel: 1 refusal, nothing written
 == test/reject/load_path_alias.rb [default] rc=1
 spinel: test/reject/load_path_alias.rb:4: unsupported alias of `$LOAD_PATH` to another global: it names the runtime's own Array here
 == test/reject/load_path_alias.rb [promote] rc=1

@@ -13348,6 +13348,15 @@ static int desugar_lazy_stateful_stage(Compiler *c) {
       const char *cn = nt_str(nt, call, "name");
       if (!cn) break;
       for (int i = 0; stateful[i]; i++) if (sp_streq(cn, stateful[i])) { hit = 1; break; }
+      /* each_slice and each_cons fuse only right ahead of the terminal
+         (emit_lazy_pipeline_expr): with another stage after them the chain
+         is unfused, and over a finite source the eager forms agree */
+      if (!hit && (sp_streq(cn, "each_slice") || sp_streq(cn, "each_cons")) && nt_ref(nt, call, "block") < 0) {
+        int next = -1;
+        for (int k = 0; k < nt->count && next < 0; k++)
+          if (nt_kind(nt, k) == NK_CallNode && nt_ref(nt, k, "receiver") == call) next = k;
+        if (next >= 0 && !an_lazy_terminal_fuses(nt, next)) hit = 1;
+      }
       /* with_index attaches to an enumerator, not to the bare array */
       if (hit && sp_streq(cn, "with_index")) hit = 2;
       node = call;

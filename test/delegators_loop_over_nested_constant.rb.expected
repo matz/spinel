@@ -1,0 +1,7 @@
+"$ "
+["A"]
+"$ ls"
+[:completion_proc, :prompt]
+true
+true
+false

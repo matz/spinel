@@ -1420,8 +1420,207 @@ static int fx_inject_sym(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   return 1;
 }
 
+/* ---- a Range of objects ----
+
+   A Range whose ends are no Integer, Float, String or Symbol is the
+   sp_ObjRange of the runtime: the two ends as boxed values, nil for an end
+   that is not there (fx_range_make, walk.c). The table has the methods
+   that read the ends (begin, end, first, last, min, max, inspect, to_s,
+   hash, dup). The methods here ask the ends, as CRuby does: <=> to compare
+   (cover?, ===), succ to walk (each, and with it the methods of
+   Enumerable), and + for step. */
+
+static int fx_is_orange(sp_RbVal r) {
+  return r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_OBJ_RANGE && r.v.p;
+}
+
+/* a <=> b as -1, 0 or 1, or 2 when they do not compare */
+static int fx_orange_cmp(sp_RbVal a, sp_RbVal b) {
+  sp_RbVal c = fx_send(a, "<=>", 1, &b);
+  if (c.tag != SP_TAG_INT) return 2;
+  return c.v.i < 0 ? -1 : c.v.i > 0;
+}
+
+/* Whether the Range covers v by <=>, as CRuby's r_cover_p: an end that
+   does not compare with v does not cover it. */
+static int fx_orange_covers(sp_RbVal r, sp_RbVal v) {
+  const sp_ObjRange *g = (const sp_ObjRange *)r.v.p;
+  if (g->first.tag != SP_TAG_NIL) {
+    int c = fx_orange_cmp(g->first, v);
+    if (c == 2 || c > 0) return 0;
+    g = (const sp_ObjRange *)r.v.p;
+  }
+  if (g->last.tag != SP_TAG_NIL) {
+    int c = fx_orange_cmp(v, g->last);
+    if (c == 2 || c > 0 || (c == 0 && g->excl)) return 0;
+  }
+  return 1;
+}
+
+/* The Range walks from its begin with succ: TypeError for a Range with no
+   begin, and for a begin with no succ. */
+static void fx_orange_walks(sp_RbVal r) {
+  sp_RbVal first = ((const sp_ObjRange *)r.v.p)->first;
+  if (first.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "can't iterate from NilClass");
+  if (!sp_poly_truthy(fx_respond_to(first, sp_box_sym(sp_sym_intern("succ")), sp_box_bool(0))))
+    sp_raise_cls("TypeError", sp_sprintf("can't iterate from %s", fx_class_of(first)->name));
+}
+
+/* The walk of the Range, as CRuby's range_each_func: each element goes to
+   the block, or into acc, at most limit of them (-1: all). step is the
+   value that + adds for Range#step, or nil for succ. Answers 0 when the
+   block stopped the walk (a break, a throw). */
+static int fx_orange_walk(sp_RbVal r, const FxBlock *blk, sp_PolyArray *acc, sp_int limit, sp_RbVal step) {
+  SP_GC_SAVE();
+  SP_GC_ROOT_RBVAL(r);
+  SP_GC_ROOT(acc);
+  SP_GC_ROOT_RBVAL(step);
+  sp_RbVal v = ((const sp_ObjRange *)r.v.p)->first, last = ((const sp_ObjRange *)r.v.p)->last;
+  SP_GC_ROOT_RBVAL(v);
+  SP_GC_ROOT_RBVAL(last);
+  const int excl = ((const sp_ObjRange *)r.v.p)->excl != 0;
+  for (sp_int n = 0; limit < 0 || n < limit; n++) {
+    int c = -1;
+    if (last.tag != SP_TAG_NIL) {
+      c = fx_orange_cmp(v, last);
+      if (c == 2 || c > 0 || (c == 0 && excl)) break;
+    }
+    if (acc) sp_PolyArray_push(acc, v);
+    if (blk) {
+      fx_y1(blk, v);
+      if (L.ctl != FX_CTL_NONE) return 0;
+    }
+    if (c == 0) break;
+    v = step.tag == SP_TAG_NIL ? fx_send(v, "succ", 0, NULL) : fx_send(v, "+", 1, &step);
+  }
+  return 1;
+}
+
+/* The elements of the Range, as CRuby's to_a: RangeError for a Range with
+   no end. */
+static sp_PolyArray *fx_orange_array(sp_RbVal r) {
+  SP_GC_ROOT_RBVAL(r);
+  fx_orange_walks(r);
+  if (((const sp_ObjRange *)r.v.p)->last.tag == SP_TAG_NIL)
+    sp_raise_cls("RangeError", "cannot convert endless range to an array");
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  fx_orange_walk(r, NULL, a, -1, sp_box_nil());
+  return a;
+}
+
+/* The methods of Enumerable that the Array of the elements answers. */
+static int fx_orange_enumerable(const char *name) {
+  static const char *const names[] = {
+    "to_a", "entries", "map", "collect", "flat_map", "collect_concat", "select", "filter", "filter_map", "reject",
+    "each_with_index", "each_with_object", "each_slice", "each_cons", "each_entry", "take_while", "drop",
+    "drop_while", "count", "find", "detect", "find_index", "find_all", "any?", "all?", "none?", "one?", "minmax",
+    "min_by", "max_by", "minmax_by", "reduce", "inject", "sum", "sort", "sort_by", "zip", "group_by", "partition",
+    "chunk_while", "slice_when", "tally", "uniq", "to_h", "to_set", "include?", "member?", "reverse_each", "cycle",
+    "lazy", NULL
+  };
+  for (int i = 0; names[i]; i++)
+    if (FX_IS(names[i])) return 1;
+  return 0;
+}
+
+static int fx_orange_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                          sp_RbVal *out) {
+  if (!fx_is_orange(r)) return 0;
+  SP_GC_ROOT_RBVAL(r);
+  const sp_ObjRange *g = (const sp_ObjRange *)r.v.p;
+  if (argc == 1 && (FX_IS("cover?") || FX_IS("==="))) {
+    *out = sp_box_bool(fx_orange_covers(r, argv[0]));
+    return 1;
+  }
+  /* ==: a Range of the same ends by ==, and eql? by eql? */
+  if (argc == 1 && (FX_IS("==") || FX_IS("eql?"))) {
+    sp_RbVal o = argv[0];
+    int same = fx_is_orange(o) && (((const sp_ObjRange *)o.v.p)->excl != 0) == (g->excl != 0);
+    if (same) {
+      sp_RbVal a = g->first, b = g->last;
+      SP_GC_ROOT_RBVAL(a);
+      SP_GC_ROOT_RBVAL(b);
+      sp_RbVal oa = ((const sp_ObjRange *)o.v.p)->first, ob = ((const sp_ObjRange *)o.v.p)->last;
+      SP_GC_ROOT_RBVAL(oa);
+      SP_GC_ROOT_RBVAL(ob);
+      same = sp_poly_truthy(fx_send(a, name, 1, &oa)) && sp_poly_truthy(fx_send(b, name, 1, &ob));
+    }
+    *out = sp_box_bool(same);
+    return 1;
+  }
+  /* each: the walk, or an Enumerator of it with no block */
+  if (argc == 0 && FX_IS("each")) {
+    if (!blk) {
+      sp_RbVal m = sp_box_sym(sp_sym_intern("each"));
+      *out = fx_to_enum(r, 1, &m);
+      return 1;
+    }
+    fx_orange_walks(r);
+    *out = fx_orange_walk(r, blk, NULL, -1, sp_box_nil()) ? r : sp_box_nil();
+    return 1;
+  }
+  /* step(n) and %: the walk by +, as CRuby adds the step to an end that
+     is no number and no String; with no block, the values it reaches */
+  if (argc == 1 && (FX_IS("step") || FX_IS("%"))) {
+    if (g->first.tag == SP_TAG_NIL) sp_raise_cls("ArgumentError", "#step iteration for beginless ranges is meaningless");
+    if (blk) {
+      *out = fx_orange_walk(r, blk, NULL, -1, argv[0]) ? r : sp_box_nil();
+      return 1;
+    }
+    sp_PolyArray *a = sp_PolyArray_new();
+    SP_GC_ROOT(a);
+    fx_orange_walk(r, NULL, a, -1, argv[0]);
+    sp_RbVal av = sp_box_poly_array(a);
+    SP_GC_ROOT_RBVAL(av);
+    *out = fx_send(av, "each", 0, NULL);
+    return 1;
+  }
+  /* size: nil for a Range that walks, as CRuby counts only numbers */
+  if (argc == 0 && FX_IS("size")) {
+    fx_orange_walks(r);
+    *out = sp_box_nil();
+    return 1;
+  }
+  /* first with no argument is the begin, and the table has it; a Range
+     with no begin has none */
+  if (argc == 0 && FX_IS("first") && g->first.tag == SP_TAG_NIL)
+    sp_raise_cls("RangeError", "cannot get the first element of beginless range");
+  /* first(n) and take(n): n elements of the walk, also of a Range with
+     no end */
+  if (argc == 1 && (FX_IS("first") || FX_IS("take"))) {
+    sp_int n = sp_poly_arg_int_chk(argv[0]);
+    if (n < 0) sp_raise_cls("ArgumentError", FX_IS("take") ? "attempt to take negative size" : "negative array size (or size too big)");
+    fx_orange_walks(r);
+    sp_PolyArray *a = sp_PolyArray_new();
+    SP_GC_ROOT(a);
+    fx_orange_walk(r, NULL, a, n, sp_box_nil());
+    *out = sp_box_poly_array(a);
+    return 1;
+  }
+  /* the methods of Enumerable, and last(n), min and max with an argument
+     or a block: the same call on the Array of the elements */
+  int listed = fx_orange_enumerable(name) || (argc == 1 && FX_IS("last")) ||
+               ((FX_IS("min") || FX_IS("max")) && (argc > 0 || blk)) ||
+               /* max of a Range that leaves its end out: the last element of the walk */
+               (FX_IS("max") && g->excl && g->last.tag != SP_TAG_NIL);
+  if (!listed) return 0;
+  sp_RbVal av = sp_box_poly_array(fx_orange_array(r));
+  SP_GC_ROOT_RBVAL(av);
+  /* to_a and entries: the table has rows for them, which find succ only
+     in a class of the runtime and raise TypeError for an end of a class
+     of the walker (tools/shadowed_known.txt) */
+  if (argc == 0 && !blk && (FX_IS("to_a") || FX_IS("entries"))) {
+    *out = av;
+    return 1;
+  }
+  *out = fx_send_b(av, name, argc, argv, blk);
+  return 1;
+}
+
 /* The builtin methods that take a block, and inject with a Symbol. */
 static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  if (fx_orange_core(r, name, argc, argv, blk, out)) return 1;
   /* each { } of an Enumerator of to_enum calls the method it names */
   if (blk && argc == 0 && FX_IS("each") && fx_toenum_each(r, blk, out)) return 1;
   /* then with no block: an Enumerator over the receiver, #<Enumerator: 1:then> */

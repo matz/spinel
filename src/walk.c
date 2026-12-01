@@ -2786,10 +2786,11 @@ static sp_String *fx_range_text(sp_RbVal v) {
    - an Integer begin and a Float end: sp_Range with the Float end
    - other Float ends (an Integer or nil on one side): sp_FloatRange
    - String or Symbol ends: sp_StrRange
+   - other ends that compare by <=>: sp_ObjRange
 
    lit says both ends are String literals, whose Range CRuby makes once,
-   with frozen ends. Other ends are unsupported at the literal `at`, and
-   ArgumentError from Range.new (at NULL), as CRuby raises. */
+   with frozen ends. Ends that do not compare are ArgumentError, as CRuby
+   raises. */
 static sp_RbVal fx_range_make(sp_RbVal lo, sp_RbVal hi, int excl, int lit, const pm_node_t *at) {
   SP_GC_SAVE();
   SP_GC_ROOT_RBVAL(lo);
@@ -2829,15 +2830,16 @@ static sp_RbVal fx_range_make(sp_RbVal lo, sp_RbVal hi, int excl, int lit, const
     }
     return sp_box_srange(sp_srange_new(a, b, excl));
   }
-  if (at) fx_unsupported(at, "Range of values other than Integer, Float, String and Symbol");
-  /* Range.new: a pair that does not compare is CRuby's ArgumentError; one
-     that does is a Range in CRuby, of a kind Fluxpinel does not hold, so
-     it stops as the literal does rather than raise */
+  /* Other ends (objects of the program, a Time): the Range of objects of
+     the runtime, which keeps the two values. A pair that does not compare
+     by <=> is CRuby's ArgumentError; a Range with one end takes any value.
+     The methods are in iter.c (fx_orange_core). */
+  (void)at;
   if (lt != SP_TAG_NIL && ht != SP_TAG_NIL) {
     sp_RbVal c = fx_send(lo, "<=>", 1, &hi);
     if (c.tag == SP_TAG_NIL) sp_raise_cls("ArgumentError", "bad value for range");
   }
-  fx_gap("Range of values other than Integer, Float, String and Symbol");
+  return sp_box_orange(sp_orange_new(lo, hi, excl));
 }
 
 /* A Range literal: its ends, then fx_range_make. */

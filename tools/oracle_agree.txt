@@ -1,5 +1,5 @@
 # The spinel tests that Fluxpinel answers right, for make regress.
-# make oracle writes this file. spinel: f6b62cff6b17
+# make oracle writes this file. spinel: 92f85a63408c
 absolute_class_reopen_inside_module
 abstract_raise_override_return
 accessor_def_history_both_sides
@@ -76,6 +76,8 @@ allocate_through_self
 amp_sym_in_string_literals
 an_value_dropped_logic
 an_value_dropped_rescue_mod
+ancestors_basic_object_include
+ancestors_basic_object_kernel
 and_arm_returns_nil
 and_kept_left_time_boxed
 and_nullable_container_poly
@@ -117,6 +119,7 @@ argf_class_no_args
 argf_gets_chomp
 argf_line_with_nul
 argf_reads_whole_lines
+arith_on_no_arith_kind
 arity_error_arm_args_unconverted
 arity_error_call_unbinds_args
 arity_keyword_argument_errors
@@ -193,6 +196,7 @@ array_fetch_recv_root
 array_fetch_root_reopened_index
 array_fetch_root_slot
 array_fetch_values_block_literals
+array_fill_bignum_offset
 array_fill_block_form
 array_fill_block_poly_value_setup
 array_fill_block_start_hoists
@@ -414,6 +418,7 @@ array_unshift_return
 array_values_at_float_index
 array_values_at_open_range
 array_zip_empty_hash_arg
+array_zip_forwarded_block
 array_zip_no_args
 arysub_array_new_copy
 arysub_concat_arg_local
@@ -511,8 +516,18 @@ bang_result_through_shared_handle
 bare_arg_in_module_body
 bare_begin_no_handler
 bare_call_class_before_toplevel
+bare_call_instance_eval_vcall
+bare_call_main_singleton_object_method
+bare_call_main_singleton_object_mm
+bare_call_main_singleton_other_self
 bare_call_prefers_self_over_toplevel
+bare_call_program_kernel_name
+bare_call_public_send_kernel_function
+bare_call_raise_names_self
+bare_call_self_safe_nav
 bare_call_subclass_reader_over_inherited_def
+bare_call_top_def_reads_self
+bare_call_top_include_self
 bare_call_toplevel_def_in_block
 bare_call_toplevel_def_subclass_override
 bare_const_alias_reopen
@@ -555,6 +570,7 @@ begin_rescue_else_clause
 begin_rescue_value_builtin_new
 begin_unknown_const_tail
 begin_value_body_local
+begin_value_in_rescue_method
 begin_while_locals_not_volatile
 beginless_range_iterate
 between_ivar_widened_by_module_write
@@ -866,14 +882,18 @@ box_pointer_to_poly
 box_random_argf
 box_rescue_modifier_tail
 box_unbox_local_assign_cond
+boxed_anon_struct_name_nil
 boxed_arg_int_parameter
 boxed_arity_nomethod_names_receiver
 boxed_array_fetch_index
 boxed_array_index_symbol
 boxed_array_methods
 boxed_array_named_set_ops
+boxed_array_only_count_conversion
 boxed_array_prepend_concat_with_block
+boxed_array_slice_start_out_of_range
 boxed_array_source_logic_arms
+boxed_array_to_a_identity
 boxed_attr_op_assign_reader_first
 boxed_attr_op_assign_reader_missing
 boxed_attr_op_assign_reader_operand
@@ -881,6 +901,7 @@ boxed_attr_op_assign_shapes
 boxed_attr_op_assign_writer_declared_later
 boxed_begin_optional_result
 boxed_bignum_integer_class
+boxed_bignum_to_r
 boxed_bignum_upto
 boxed_block_call_beside_class_method
 boxed_block_sub_user_method
@@ -930,10 +951,12 @@ boxed_float_array_empty_sum
 boxed_float_next_prev
 boxed_float_range_block_walks
 boxed_handle_face_args
+boxed_hash_filter_pair_params
 boxed_hash_foreign_key_default
 boxed_hash_local_walk_params
 boxed_hash_own_reduce_name
 boxed_hash_replace_default
+boxed_hash_subset_compare
 boxed_index_argument_handle
 boxed_index_elements_passed_strict
 boxed_index_nil_key
@@ -953,6 +976,7 @@ boxed_map_live_length
 boxed_match_user_method
 boxed_matchdata_readers
 boxed_matchdata_string
+boxed_matchdata_values_at_range
 boxed_merge_forwarded_block
 boxed_merge_forwarded_proc
 boxed_merge_receiver_checked
@@ -960,6 +984,7 @@ boxed_method_capture_mixed_receivers
 boxed_method_missing_name_error
 boxed_method_receiver
 boxed_module_class_name
+boxed_name_of_send_reached_error
 boxed_native_setter_beside_user_writer
 boxed_native_setter_value
 boxed_new_non_class_receiver
@@ -967,6 +992,7 @@ boxed_nil_into_typed_slot
 boxed_nil_string_identity
 boxed_num_array_cross_kind
 boxed_numeric_polar
+boxed_obj_own_method_defined
 boxed_object_inspect_returns_boxed
 boxed_openstruct_to_s
 boxed_param_push_each_value
@@ -974,6 +1000,9 @@ boxed_param_value_into_typed_hash_slot
 boxed_positional_string_slice_handles
 boxed_pow_integer_only
 boxed_predicate_mutation
+boxed_private_method_args_first
+boxed_private_method_block_pass
+boxed_proc_call_empty_array
 boxed_proc_class_side_call
 boxed_proc_curry_count_rooted
 boxed_proc_index_no_args_user
@@ -1019,6 +1048,7 @@ boxed_self_rooted
 boxed_set_join
 boxed_setter_nilable_number
 boxed_setter_scalar_kinds
+boxed_signal_exception_signo
 boxed_slice_receiver_checked
 boxed_split_map_block_shares_element
 boxed_split_regexp_limit
@@ -1032,6 +1062,7 @@ boxed_store_shared_string_unrelated_struct
 boxed_strbuf_comparable
 boxed_strbuf_string_class
 boxed_string_arm_object_method_oint
+boxed_string_block_split_chars
 boxed_string_casecmp_to_str_mutates
 boxed_string_conditional_prepend_load_history
 boxed_string_conditional_reopen
@@ -1072,6 +1103,7 @@ boxed_struct_kw_new
 boxed_struct_size
 boxed_struct_to_h_block
 boxed_struct_values_at_no_args
+boxed_sub_hash_replacement
 boxed_sym_proc_user_map
 boxed_symbol_encoding
 boxed_symbol_id2name
@@ -1096,8 +1128,10 @@ boxed_user_exception_accessors
 boxed_values_at_hoisted_index
 boxed_writer_arm_nilable_int_param
 boxed_writer_dispatch_forwarding_setter
+boxed_writer_receiver_rooted_across_value
 boxed_writer_regexp_value
 boxed_writer_subclass_value
+boxed_writer_value_private_undef
 boxed_writer_void_call_value
 boxed_writes_into_typed_param_containers
 boxed_yield_throw_ensure
@@ -1217,6 +1251,7 @@ builtins_filter_map
 builtins_flat_map
 builtins_grep
 builtins_integer_bit_length
+builtins_integer_ceildiv
 builtins_integer_digits
 builtins_integer_digits_reopen
 builtins_integer_fdiv
@@ -1353,6 +1388,7 @@ call_or_write_nilable_int_writer
 call_or_write_poly_receiver
 call_or_write_through_writer
 call_or_write_undefined_attr
+call_or_write_undefined_value
 call_or_write_writer_boxes_value
 call_plan_break_target
 call_plan_builtin_object
@@ -1383,7 +1419,9 @@ call_receiver_root
 call_splat_positional
 call_window_pushed_begin
 call_with_def_in_operand
+called_equal_p
 caller_locations
+capture_absent_subclass_receiver
 capture_wrap_block_param_kind
 capture_wrap_keeps_byref
 capture_wrap_walk_narrows
@@ -1411,6 +1449,7 @@ case_in_bool_class_reassigned
 case_in_deconstruct
 case_in_deconstruct_absent
 case_in_deconstruct_keys
+case_in_deconstruct_keys_maybe_nil
 case_in_diverging_else_safe_nav_arg
 case_in_empty_arm_value
 case_in_empty_literal_subject
@@ -1543,6 +1582,7 @@ class_body_public_instance_methods
 class_body_self_call_private_attr
 class_body_self_call_private_or_namespaced
 class_body_self_inherited_class_method
+class_body_send_constants_at_point
 class_body_singleton_class_of_const
 class_body_undefined_call
 class_body_value
@@ -1638,12 +1678,14 @@ class_level_ivar_string
 class_level_ivar_string_alias
 class_local_copy_receiver
 class_lt_builtin_parent
+class_macro_after_a_deep_call_chain
 class_macro_after_a_method_named_a
 class_macro_after_alias_name_call
 class_macro_after_attr_form_reader_call
 class_macro_after_call_of_a_def_further_down
 class_macro_after_call_of_a_method_calling_super
 class_macro_after_call_of_a_method_yielding_its_block
+class_macro_after_call_of_an_alias_of_a_core_name
 class_macro_after_computed_send_passing_nothing
 class_macro_after_computed_send_passing_one_argument
 class_macro_after_send_and_recursive_methods
@@ -1784,6 +1826,7 @@ class_value_chained_cmethod
 class_value_class_eval_calls
 class_value_class_eval_ivars
 class_value_class_eval_module_hook
+class_value_class_variables
 class_value_cmethod_block
 class_value_cmethod_kwargs_instance_clash
 class_value_cmethod_raise_only_value
@@ -1795,6 +1838,7 @@ class_value_dispatch_arity
 class_value_dispatch_keywords
 class_value_dispatch_mixed_arity
 class_value_dispatch_unreferenced_subclass
+class_value_equal_boxed
 class_value_exception_new_splat
 class_value_forwarding_cmethod_builtin_name
 class_value_hash_key
@@ -2069,6 +2113,8 @@ concurrency_handle_nil
 concurrency_logical_operands
 cond_and_or_unboxed
 cond_def_in_builtin_reopen
+cond_def_module_function_lone_if
+cond_def_module_function_no_else
 cond_def_twin_string_subclass
 cond_on_raising_method
 cond_poly_truthy
@@ -2223,6 +2269,7 @@ const_value_class_method_arms_keep_their_versions
 const_value_class_method_beside_exception_reopen_with_block
 const_value_class_method_beside_file_reopen_with_block
 const_value_class_method_with_block_keeps_no_other_arm
+const_write_missing_method_raises
 constant_multi_assign
 constant_path
 constant_path_missing_new_field
@@ -2326,6 +2373,7 @@ cvar_in_reopened_module
 cvar_method_first_assign
 cvar_nil_init_typed_later
 cvar_or_write_typed
+cvar_read_after_raising_operand
 cvar_reopen_body
 cvar_unassigned_condition
 cvar_undeclared_typed_store
@@ -2571,6 +2619,7 @@ dup_in_base_method_subclass
 dup_in_proc_declares_pool
 dup_in_proc_subclass
 dup_site_before_conditional_initialize_copy
+dup_underscore_keyword_param
 dup_untyped_index_write_shape
 duplicate_underscore_params
 dyn_proc_boxed_local_string_shared
@@ -2788,6 +2837,7 @@ enum_for_guard_value_rescue_mod
 enum_for_keyword_args
 enum_for_method_args
 enum_for_method_with_args
+enum_hop_nil_recv_raises
 enum_index_reduce
 enum_instance_eval_receiver
 enum_label_alias_and_hash_walks
@@ -2884,6 +2934,7 @@ eq_string_vs_int
 eql_on_chain_result
 equal_p_boxed_argument
 errno_class_values
+errno_elast
 errno_leaf_program_class
 errno_number
 errno_shared_number
@@ -3110,6 +3161,7 @@ ffi_gem_compat
 ffi_int_arg_bigint
 ffi_int_arg_poly_value
 ffi_libc_libm_basic
+ffi_prefixed_user_method_args
 ffi_ptr_array
 ffi_ptr_int_literal
 ffi_ptr_nil
@@ -3165,6 +3217,7 @@ fiber_transfer_root
 fiber_wide_router
 field_from_unpassed_nil_param
 fifo_open_does_not_pin_worker
+fifo_open_kill_closes
 fifo_open_wait_parks
 fifo_read_open_waits
 file_basename_extname_rooted
@@ -3180,6 +3233,7 @@ file_expand_path_user
 file_fnmatch_flags
 file_foreach_arg_exprs
 file_foreach_long_nul_lines
+file_instance_stat_reads_descriptor
 file_io_foreach_break_result
 file_join_path_snapshot
 file_join_poly_component
@@ -3187,6 +3241,7 @@ file_join_splat_unknown_length
 file_mtime
 file_null_constant
 file_open_block_next
+file_open_encoding_cvar_unset
 file_open_flag_constants
 file_open_param_captured_by_proc
 file_open_poly_mode
@@ -3207,6 +3262,7 @@ file_stat_device_real
 file_stat_mode_and_truncate
 file_stat_raises_errno
 file_string_consts_frozen
+file_unlink_rename
 file_utime_nanoseconds
 file_write_at_tail_position
 file_write_perm
@@ -3224,6 +3280,7 @@ find_index_miss_own_def
 find_index_value_block_own
 find_pattern_match
 find_pattern_poly_scrutinee
+find_pattern_rest_boxed_local
 find_shared_boxed_block_param
 find_shared_boxed_block_param_answer
 flat_map_identity
@@ -3248,6 +3305,7 @@ float_divmod_flodivmod
 float_divmod_zerodiv
 float_elem_binary_nil
 float_elem_cmp_nil
+float_from_int_local_clamp
 float_hex_encoding_isa_bool_wave10
 float_ivar_unset_by_ctor_reads_nil
 float_limit_constants
@@ -3354,6 +3412,7 @@ format_raise_dollarbang_symproc
 format_s_and_nonfinite
 format_splat_array_variable
 format_splat_fresh_coercion
+format_star_numbered
 format_strbuf_arg
 format_string_rooting
 format_string_width_chars
@@ -4263,7 +4322,9 @@ instance_method_self_in_class_method
 instance_methods_false
 instance_methods_false_chain
 instance_methods_false_class_method
+instance_methods_own_behind_prepend_cond
 instance_methods_own_behind_reopened_mixin
+instance_methods_own_cond_module_def
 instance_methods_prepended_own
 instance_of_in_inherited_method
 instance_variable_by_name_in_class_method
@@ -4342,6 +4403,7 @@ int_overflow_promote
 int_pow_integer_reopen
 int_pow_modulus_argument_errors
 int_pow_modulus_int_min
+int_pow_negative_bignum
 int_pow_nonneg_relation
 int_round_large_precision
 int_sentinel_class_nilclass
@@ -4360,6 +4422,7 @@ integer_argument_error
 integer_bignum_batch2
 integer_bit_index_clamped
 integer_bit_read_never_nil
+integer_ceildiv_coerce
 integer_chr_char_table
 integer_chr_encoding
 integer_clamp_float_bound
@@ -4423,6 +4486,7 @@ io_boxed_byte_mode_half_close
 io_class_method_before_def
 io_close_cancels_waiting_accept
 io_close_handler_watermark
+io_close_standard_streams
 io_close_under_inflight_read
 io_close_wakes_parked_reader
 io_close_wakes_polled_waiter
@@ -4436,6 +4500,7 @@ io_each_block_param_typed
 io_each_forward_poly_respond_to
 io_each_line_splat_args
 io_external_encoding
+io_external_encoding_modes
 io_frozen_bare_output
 io_getbyte_after_eof_grows
 io_getc_binary_handle
@@ -4472,6 +4537,7 @@ io_pwrite_binary_seek_errno
 io_read_checks_readable
 io_read_directory
 io_read_n_is_binary
+io_read_nil_length_boxed
 io_read_outbuf_binary_nul
 io_read_short_read_rooted
 io_reader_forwards
@@ -4499,7 +4565,22 @@ io_select_user_to_io
 io_set_encoding
 io_set_encoding_unknown_name_reopen_mode
 io_stat_from_fd
+io_stderr_dup_pipe_later_nonblock
+io_stderr_reopen_nonblock_dup_syswrite
+io_stderr_reopen_nonblock_pipe
+io_stderr_reopen_pipe_later_nonblock
+io_stderr_sync
+io_stderr_sync_reopen
+io_stderr_sync_reopen_file
 io_stdin_lines_chomp_paragraph
+io_stdout_fcntl_clear_nonblock
+io_stdout_fcntl_nonblock_bare_print
+io_stdout_fcntl_nonblock_full_pipe
+io_stdout_nonblock_file_seek
+io_stdout_reopen_nonblock_bare_print_order
+io_stdout_reopen_pipe_bare_print_full
+io_stdout_reopen_pipe_print_order
+io_stdout_reopen_pipe_print_order_full
 io_stdout_tty_chain
 io_sync_assign_value
 io_sync_ungetbyte_readpartial
@@ -5052,6 +5133,7 @@ joint_guard_nil_addend
 joint_guard_nil_element
 joint_guard_pair
 joint_guard_past_end
+json_parse_object_keys
 json_parse_ostruct_member_names
 json_parse_temp_source
 kept_block_index_write_non_string
@@ -5092,6 +5174,7 @@ kernel_printf_beside_own_format
 kernel_proc_lambda_class_fact
 kernel_puts_nul
 kernel_puts_reassigned_stdout
+kernel_raise_initialize_versions
 kernel_rational_strict
 kernel_rational_string_zerodenom
 kernel_recv_beside_own_method
@@ -5102,6 +5185,7 @@ kernel_reopen_in_engine_branch
 kernel_reopen_methods
 kernel_reopen_private_by_name
 kernel_reopen_public_receiver
+kernel_reopen_worded_def
 kernel_reopened_proc_lambda_class_fact
 kernel_require_qualified
 kernel_respond_to_missing_blank_slate
@@ -5229,12 +5313,14 @@ late_reached_method_param_boxed
 late_ret_through_local_chain
 late_widened_method_local
 later_block_checks_version
+later_def_call_count_misfit
 lazy_blockless_take_drop
 lazy_boxed_source
 lazy_chain_forced_after_chain_on
 lazy_crosses_variable_and_method
 lazy_drop_while_each_slice
 lazy_drop_while_parameters
+lazy_each_slice_then_stage
 lazy_endless_take_while
 lazy_first_no_stage
 lazy_method_block_local
@@ -5244,6 +5330,9 @@ lazy_range_method
 lazy_size
 lazy_stage_block_param_boxed
 lazy_stage_gathered_params
+lazy_stage_string_mutation
+lazy_stage_string_mutation_stages
+lazy_stage_string_mutation_with_index
 lazy_to_a_beside_user_to_a
 lazy_unfused_terminal
 leading_optional_params
@@ -5293,6 +5382,7 @@ loop_bounded_index_polls
 loop_bounded_index_read
 loop_break_keyword_values
 loop_break_runs_ensure
+loop_break_splat_value
 loop_break_value
 loop_chunked_polls
 loop_chunked_polls_trap
@@ -5399,6 +5489,7 @@ marshal_unset_ivar
 masgn_array_kind_mixed_local
 masgn_array_literal_untracked_local
 masgn_attr_const_array
+masgn_attr_long_value
 masgn_boxed_attr_nil_receiver_calls
 masgn_boxed_attr_receivers_once
 masgn_boxed_attr_struct_order
@@ -5509,6 +5600,7 @@ math_boxed_bignum_arg
 math_domain_error
 math_fn_nil_typeerror
 math_ldexp_bignum_typed_exponent
+math_lgamma_exact
 math_log1p_domain
 math_poly_arg_unbox
 max_by_count_tie_order
@@ -5617,6 +5709,7 @@ method_kernel_output_any_args
 method_level_rescue_return
 method_level_rescue_return_string
 method_list_beside_conditional_defs
+method_local_self_write
 method_missing_builtin_subclass_reopened_root
 method_missing_call_expression_receiver
 method_missing_explicit
@@ -5624,10 +5717,13 @@ method_missing_forward_unreached_super
 method_missing_held_receiver
 method_missing_inherited_writer
 method_missing_method_cond
+method_missing_module_copy_super
+method_missing_op_assign
 method_missing_public_send_visibility
 method_missing_split_unloaded_class
 method_missing_static_receiver
 method_missing_store_unbounded_receiver
+method_missing_super_operands
 method_missing_super_visibility_message
 method_missing_writer
 method_name_behind_shadow
@@ -5722,15 +5818,37 @@ mixin_after_call_ahead_of_class
 mixin_after_dynamic_send_arm
 mixin_cell_kernel_reopening_def
 mixin_class_under_condition
+mixin_cond_bare_call_other_class
+mixin_cond_builtin_behind_params
+mixin_cond_def_before_later_module_def
+mixin_cond_include_extend_rtm
+mixin_cond_include_guard_count
+mixin_cond_include_missing_call
+mixin_cond_include_mm_defined_later
+mixin_cond_include_mm_module_super
+mixin_cond_include_order_rows
+mixin_cond_include_respond_to_mm
+mixin_cond_include_respond_to_runtime_name
+mixin_cond_include_then_plain
+mixin_cond_send_of_send
 mixin_constant_defined_further_down
 mixin_copy_call_before_class_method_raises
 mixin_copy_calls_version_live_when_it_runs
 mixin_forms_from_load_record
+mixin_guarded_presence_nothing_behind
 mixin_later_constant_bare_statement
+mixin_lone_def_reflected
+mixin_may_def_before_later_class_def
+mixin_may_def_before_later_class_def_mm
+mixin_may_def_object_else_routes
+mixin_may_own_list_class_value
+mixin_may_own_list_class_value_settled
 mixin_method_rescue_binding
+mixin_methods_without_each_reflected
 mixin_reached_by_super_or_pattern
 mixin_reopen_after_call
 mixin_reopen_method_body
+mixin_super_keep_site_only
 mixin_to_s_inspect
 mixin_undefined_constant_no_hook
 mixin_undefined_path_segment_no_hook
@@ -5920,6 +6038,7 @@ name_reach_arity
 name_reach_arity_object_default
 name_reach_arity_send_fallback
 name_reader_two_types
+named_capture_boxed_local
 named_capture_writes_block_param_beside_outer_local
 named_captures_in_yield_inlined_method
 named_captures_symbolize
@@ -5948,6 +6067,7 @@ nested_array_pattern_binding
 nested_array_pattern_deconstruct
 nested_block_captures_outer_param
 nested_body_in_value_forms
+nested_body_in_value_frame
 nested_body_in_value_held
 nested_body_in_value_hook
 nested_body_in_value_hook_held
@@ -6034,9 +6154,11 @@ nil_default_param_unsupplied
 nil_default_param_via_method_object
 nil_default_param_widens_to_poly
 nil_default_range_param
+nil_default_time_param
 nil_eq_before_later_object_eq
 nil_fact_guard_loop_narrowing
 nil_free_method_version
+nil_from_int_container_arithmetic
 nil_global_joins_local
 nil_guard_narrows_int_or_nil
 nil_guard_param_narrow
@@ -6159,6 +6281,7 @@ nullable_scalar_carriers
 nullable_scalar_join
 nullable_scalar_nil_reads
 nullable_string_identity
+num_eq_object_answer_truth
 numbered_param_arity
 numbered_param_per_block
 numeric_coerce
@@ -6209,6 +6332,8 @@ obj_array_zip_narrows
 obj_class_cmethod_descendant_yields
 obj_class_dispatch
 obj_class_poly_yielding_cmethod
+obj_range_each
+obj_range_inclusive_end
 object_alias_before_main_def
 object_array_computed_send_reader
 object_array_constant
@@ -6379,6 +6504,7 @@ own_mixin_class_method
 own_universal_predicate_return
 p_as_expression
 p_bignum
+p_lone_empty_array_literal
 p_object_inspect_poly
 p_of_boxed_object_inspect_with_nul
 p_self_inherited_subclass_layouts
@@ -6438,6 +6564,7 @@ parenthesised_jump_statement
 parity_poly_user_class
 parser_long_ast_record
 partition_boxed_predicate
+path_call_args_rooted
 pathname_glob_flags
 pathname_glob_receiver_prefix
 pathname_mkdir_mode
@@ -6475,6 +6602,7 @@ pipe_from_child_read_while_allocating
 pipe_read_end_given_to_child
 pipe_read_partial_while_allocating
 pm_deconstruct_keys_rest_param
+pm_deconstruct_non_array
 pointer_type_miscompiles
 poll_dynamic_call_reacher
 poly
@@ -6605,6 +6733,7 @@ poly_class_writer_value
 poly_cmp_fresh_recv_root
 poly_cmp_typed_len_in_place
 poly_cmp_typed_len_overridden
+poly_cold_bivar_user_obj
 poly_compare_recv_before_operand
 poly_complex_float_edges
 poly_concat_chain_rooted
@@ -7080,6 +7209,7 @@ poly_user_exception_methods
 poly_user_include_value
 poly_user_join_dispatch
 poly_user_nil_predicate
+poly_user_operator_nested_arg
 poly_user_pack_unpack
 poly_user_relop_no_coerce
 poly_user_relop_object_result
@@ -7263,6 +7393,7 @@ proc_next_value_nil_tail
 proc_nonlocal_return
 proc_numbered_params
 proc_of_block_param_without_block
+proc_of_boxed_block_arg
 proc_optional_params
 proc_param_container_input
 proc_param_default_and_kwarg_escape
@@ -7383,6 +7514,7 @@ promote_typed_sinks_more
 promote_xorshift_mask
 promote_yield_operator_diverging_block_types
 protected_call_in_module_block
+protected_later_module_behind_cond_def
 prune_unnamed_hook_by_name
 prune_unnamed_keyword_alias
 prune_unnamed_listing_symbol
@@ -7409,6 +7541,7 @@ public_method
 public_send
 public_send_computed_name_empty_part
 public_send_computed_name_shape
+public_send_dynamic_private_method_missing
 public_send_private_arm_block_param
 public_send_private_attr_writer_beside_def
 public_send_visibility
@@ -7495,8 +7628,11 @@ random_urandom_entropy
 range
 range_and_array_range_args
 range_begin_end_polyarr_include_delete_bang
+range_beginless_each_no_param
 range_blockless_sort_by_enumerator
 range_box_temps_rooted
+range_boxed_bignum_bound
+range_boxed_int64_min_bound
 range_boxed_minmax
 range_boxed_open_inspect
 range_bsearch
@@ -7551,6 +7687,7 @@ range_overlap_array_flatten_depth
 range_overlap_empty_boxed
 range_poly_elem_ends
 range_predicate_typed_argument
+range_rational_end_walk
 range_rational_membership
 range_respond_to_empty
 range_select_with_index
@@ -7564,6 +7701,7 @@ range_step_float
 range_step_header_cache
 range_step_negative
 range_step_no_argument_prepended
+range_step_noarg_boxed
 range_step_paren_empty_stride
 range_string_cover
 range_sum_empty_float_seed
@@ -7779,7 +7917,9 @@ regexp_unknown_group_name
 regexp_vm_state_first_search
 reinit_bound_subclass_not_reached
 reinit_follows_class_initialize
+remove_class_variable
 remove_ivar_nil_bit_field
+remove_method_class_body
 renarrow_resets_return
 reopen_alias_call_name
 reopen_block_begin_body
@@ -7887,6 +8027,7 @@ rescued_missing_method
 rescued_user_exception_class_chain
 respond_to_and_call_reopened_builtin_visibility
 respond_to_asks_respond_to_missing
+respond_to_boxed_core_tables
 respond_to_boxed_regexp
 respond_to_boxed_struct
 respond_to_builtin_alias
@@ -7965,6 +8106,7 @@ respond_to_static_enum_methods
 respond_to_static_to_set
 respond_to_struct_data
 respond_to_super_runtime_names
+respond_to_time_require_time
 respond_to_toplevel_def_include_all
 respond_to_toplevel_root_class_value_after
 respond_to_user_definition
@@ -7976,6 +8118,7 @@ rest_param_reassigned
 rest_param_write_def_first
 rest_store_splat_relay
 retry_beside_ensure
+return_empty_literal_beside_nil
 return_empty_literal_recursive_tail
 return_from_block_in_spliced_yielder
 return_in_begin_value_poly_method
@@ -8073,6 +8216,7 @@ safe_nav_poly_builtin_surface
 safe_nav_poly_dispatch
 safe_nav_predicate
 safe_nav_push_nil_array
+safe_nav_range_literal_index_ends_once
 safe_nav_reopened_builtin
 safe_nav_specialized_miss
 safe_nav_step_skips_args_on_nil
@@ -8375,6 +8519,7 @@ share_strings_transform_argument_order
 share_stub_raise_target_handle
 share_uplus_literal_call_copies
 shareable_constant
+shared_copy_beside_alloc_arg
 shared_handle_arg_keeps_object
 shared_handle_nonunique_callee
 shared_handle_poly_args
@@ -8384,6 +8529,7 @@ shellwords_split_replaced_later
 shift_op_assign_checked
 signal_default_interrupt
 signal_default_unreached_thread
+signal_emt
 signal_info
 signal_module_surface
 signal_trap_mutex_lock
@@ -8439,8 +8585,13 @@ size_boxed_in_lifted_block
 size_nil_by_receiver
 size_nil_receivers
 sized_poly_array_nil_n
+sized_queue_boxed_max_writer_attr
+sized_queue_boxed_max_writer_def
 sized_queue_max_writer
 sized_queue_max_writer_gc
+sized_queue_max_writer_receiver_to_int
+sized_queue_max_writer_splat_to_int
+sized_queue_max_writer_value
 sleep_poly_arg
 sleep_return_value
 sleep_under_signal_flood
@@ -8448,6 +8599,7 @@ slice_bang_boxed_index_range
 slice_bang_boxed_recv_boxed_range
 slice_before_after_block
 slice_when_first_class
+slice_when_lazy_take
 slow_pass_safepoint
 socket_addr_boxed_handle
 socket_address_string_identity
@@ -8826,6 +8978,14 @@ string_conformance_batch3
 string_conformance_batch4
 string_conformance_wave2
 string_container_store_unaffected
+string_copy_boundary_block
+string_copy_boundary_capwrap
+string_copy_boundary_define_method
+string_copy_boundary_instance_exec
+string_copy_boundary_kwargs
+string_copy_boundary_splat
+string_copy_boundary_super
+string_copy_boundary_yield
 string_crypt
 string_crypt_nul_and_binary
 string_cvar_boxed_param
@@ -9022,6 +9182,8 @@ string_match_p_poly_pattern_beside_user_match_p
 string_match_reopened_string_after_other
 string_match_string_class_method
 string_match_user_operand
+string_method_object_mutator
+string_method_object_mutator_user_method
 string_method_tail_answers_recv
 string_method_unread_value_linear
 string_minus_dispatch
@@ -9322,12 +9484,14 @@ struct_string_member_handle
 struct_subclass
 struct_super_member_nil_default
 struct_super_splat_kwsplat
+struct_super_unknown_keyword
 struct_to_a_values
 struct_to_h
 struct_to_h_block
 struct_to_h_block_composite
 struct_to_h_block_key
 struct_to_h_block_key_rooted
+struct_to_h_block_pair_value
 struct_to_s_owned_inspect
 struct_value_equality
 struct_values_fresh_receiver_root
@@ -9537,6 +9701,7 @@ then_block_always_breaks
 then_forwarded_beside_own_then
 then_literal_and_user_blocks
 then_next_arm_array_kinds
+then_next_scalar_beside_array_tail
 then_tap_nil_receiver
 then_without_block
 thread_alloc_heavy_workers
@@ -9545,6 +9710,7 @@ thread_anon_class_display_text
 thread_basic
 thread_block_param_array_index
 thread_block_params_typed
+thread_block_write_kinds
 thread_body_block_param_condition
 thread_body_local_cell
 thread_boxed_alive_status
@@ -9561,6 +9727,7 @@ thread_exit_beside_main_raise
 thread_exit_does_not_wait_for_blocked
 thread_exit_raises_in_main
 thread_fiber_current_override
+thread_fiber_optional_param_string
 thread_fiber_param_push
 thread_file_gets
 thread_gc_loop_callee
@@ -9623,8 +9790,10 @@ thread_value_through_container
 thread_wake_preempt
 thread_yield_handle_and_ensure
 three_level_array_outer_index
+throw_as_value
 throw_boxed_symbol_tag
 throw_method_block_value
+time_add_rational_exact
 time_asctime
 time_at_in_offset
 time_at_kinds_string_ctor
@@ -9683,6 +9852,7 @@ time_parser_symbol_arg
 time_parser_symbol_then_string_error
 time_plus_rational
 time_predicates_getgm
+time_rational_operator_assignment
 time_reopen_boxed_cmp
 time_reopen_boxed_operator
 time_require_alone_stays_native
@@ -9808,6 +9978,7 @@ transform_values_block_argument
 transpose_string_input_class
 trap_before_first_thread
 trap_no_reentry
+trap_pipe_at_write
 trap_previous_handler
 trap_raise_main_running_threaded
 trap_raise_pending
@@ -9845,6 +10016,7 @@ typed_array_nil_lo_rises
 typed_array_param_source_follow
 typed_array_read_asks_the_receiver_class
 typed_array_return_widen
+typed_elem_store_slot_read_ran_first
 typed_find_nilable_slot
 typed_float_array_nil_pop_shift_min_max
 typed_hash_caller_no_body_widen
@@ -9860,13 +10032,16 @@ unassigned_global_in_and_or
 unassigned_ivar_reads_nil
 unbound_method_bind_call
 unbound_method_identity
+uncalled_equal_p
 uncaught_exception_message
 uncaught_message_lines
+uncaught_signal_exception_dies_quietly
 undef_cells_live_before_undef
 undef_cells_private_before_undef
 undef_cells_runtime_visibility
 undef_const_scalar_position
 undef_forms_from_load_record
+undef_method_from_where_it_runs
 undef_method_literal_in_class_body
 undef_method_raises
 undef_respond_to
@@ -10028,6 +10203,7 @@ warn_render
 warn_stderr_reassigned_io
 warn_through_stderr_object_write
 warn_unresolved_call_context
+warning_categories
 wasm_rescuing_yielder_block_forms
 wasm_setjmp_callee_noinline
 wb_after_allocation
@@ -10173,6 +10349,7 @@ yield_tail_void_block_keeps_early_return
 yield_through_forwarded_block_no_append
 yield_through_forwarded_proc_context
 yield_through_uncalled_forwarder
+yield_to_s_next_value
 yield_typed_hash_block_local
 yield_untyped_call_tail_typed_slot
 yield_value_block_ends_in_loop

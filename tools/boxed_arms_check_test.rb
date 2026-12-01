@@ -89,7 +89,26 @@ Dir.mktmpdir("boxed-arms-test") do |dir|
   th.raise(Interrupt)
   check.("an interrupt reaches run_lines", th.join(5)&.value == :interrupted)
   check.("an interrupt kills the group", gone.(pf))
+  zombie = Process.spawn("sh", "-c", "exit 0", pgroup: true)
+  exited = 50.times.any? { `ps -o stat= -p #{zombie}`.start_with?("Z") || (sleep 0.1; false) }
+  killed = begin BoxedArmsCheck.kill_group(zombie); true; rescue SystemCallError; false; end
+  Process.wait(zombie)
+  check.("the group's member has exited, unreaped", exited)
+  check.("a group of exited, unreaped members is already dead", killed)
   check.("the timeouts take seconds", Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0 < 15)
+end
+
+# the answer macOS gives for such a group, on every platform
+eperm = lambda do |_sig, _pid|
+  raise Errno::EPERM
+end
+kill = Process.method(:kill)
+Process.define_singleton_method(:kill, &eperm)
+begin
+  check.("kill_group takes EPERM as a dead group",
+         (begin BoxedArmsCheck.kill_group(1); true; rescue SystemCallError; false; end))
+ensure
+  Process.define_singleton_method(:kill, kill)
 end
 
 with_ref = lambda do |val|

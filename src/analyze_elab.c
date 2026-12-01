@@ -990,8 +990,7 @@ static void elab_points_walk(Compiler *c, int reg) {
   /* a node the walk placed at its first visit is placed again by the
      climb, as a rebuild places it; check mode compares the two */
   int *was = reg && r->check ? malloc(sizeof(int) * (size_t)(n ? n : 1)) : NULL;
-  unsigned char *wbits = was ? malloc((size_t)(n ? n : 1)) : NULL;
-  if (was && !wbits) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  unsigned char *wbits = was ? sp_xmalloc((size_t)(n ? n : 1)) : NULL;
   if (was) { memcpy(was, r->at, sizeof(int) * (size_t)n); memcpy(wbits, r->bits, (size_t)n); }
   for (int id = 0; reg && id < n; id++)
     if (r->at[id] < 0 || r->st[r->at[id]].node != id) { r->at[id] = -2; r->bits[id] = 0; }
@@ -1062,7 +1061,7 @@ static const int *lr_par(Compiler *c, int tree) {
   if (r->plan_depth) return r->plan_par;
   if (r->up && r->nup < r->n) {
     const int *par = comp_parent_map(c);
-    if (!(r->up = realloc(r->up, sizeof(int) * (size_t)r->n))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    r->up = sp_xrealloc(r->up, sizeof(int) * (size_t)r->n);
     for (int id = r->nup; id < r->n; id++) r->up[id] = par[id];
     r->nup = r->n;
   }
@@ -1267,9 +1266,7 @@ static int lr_plan_place(Compiler *c, int id, int depth) {
   if (o < 0 || !lr_plan_place(c, o, depth + 1)) return 0;
   int cap = r->ncap, n0 = r->n;
   lr_fit(r, id + 1);
-  if (r->ncap != cap && !(r->plan_par = realloc(r->plan_par, sizeof(int) * (size_t)r->ncap))) {
-    fprintf(stderr, "spinel: out of memory\n"); exit(1);
-  }
+  if (r->ncap != cap) r->plan_par = sp_xrealloc(r->plan_par, sizeof(int) * (size_t)r->ncap);
   for (int i = n0; i < r->n; i++) r->plan_par[i] = -1;
   if (how == 'c') {   /* a clone stands where the node it copies stands */
     r->at[id] = r->at[o]; r->bits[id] = r->bits[o]; r->plan_par[id] = r->plan_par[o];
@@ -1549,7 +1546,7 @@ static unsigned lr_hash(int a, int b, const char *name) {
    chain of about one, whatever the program's size */
 static void lr_hist_heads(LoadRecord *r, int n, int relink) {
   free(r->hhead);
-  if (!(r->hhead = malloc(sizeof(int) * (size_t)n))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  r->hhead = sp_xmalloc(sizeof(int) * (size_t)n);
   r->nhbuckets = n;
   for (int k = 0; k < n; k++) r->hhead[k] = -1;
   unsigned mask = (unsigned)(n - 1);
@@ -1588,7 +1585,7 @@ static void lr_entries_changed(LoadRecord *r) {
 static void lr_version(LoadRecord *r, int a, int b, const char *name, LrDef d) {
   LrHist *x = lr_hist(r, a, b, name, 1);
   if (!x) return;
-  if (d.target && !(d.target = strdup(d.target))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  if (d.target) d.target = sp_xstrdup(d.target);
   x->v = lr_grow(x->v, &x->cap, x->n, sizeof *x->v);
   x->v[x->n++] = d;
   if ((r->anon_busy || r->ndask) && lr_key_memo(a)) {   /* (lr_anon_defines' and lr_body_defines' journal) */
@@ -1612,7 +1609,7 @@ static struct LrNbody *lr_nbody(LoadRecord *r, int node, int make) {
   if (!make) return NULL;
   if (node >= r->nnb_of) {
     int n = node + 1 > r->n ? node + 1 : r->n;
-    if (!(r->nb_of = realloc(r->nb_of, sizeof(int) * (size_t)n))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    r->nb_of = sp_xrealloc(r->nb_of, sizeof(int) * (size_t)n);
     memset(r->nb_of + r->nnb_of, 0, sizeof(int) * (size_t)(n - r->nnb_of));
     r->nnb_of = n;
   }
@@ -1652,7 +1649,7 @@ static void lr_node_desc(Compiler *c, int id, char *buf, size_t sz);
 static LrHeader *lr_header(LoadRecord *r, int node, int make) {
   if (!r->hdr_head) {
     if (!make) return NULL;
-    if (!(r->hdr_head = malloc(sizeof(int) * LR_BUCKETS))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    r->hdr_head = sp_xmalloc(sizeof(int) * LR_BUCKETS);
     for (int b = 0; b < LR_BUCKETS; b++) r->hdr_head[b] = -1;
   }
   unsigned h = (unsigned)node % LR_BUCKETS;
@@ -1898,7 +1895,7 @@ static int *lr_cref_memo(Compiler *c) {
       r->cref_of.nver != nt->version || r->cref_of.nedits != nt->edits || r->cref_of.count != nt->count) {
     free(r->cref);
     r->ncref = nt->count;
-    if (!(r->cref = calloc(2 * (size_t)r->ncref + 2, sizeof(int)))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    r->cref = sp_xcalloc(2 * (size_t)r->ncref + 2, sizeof(int));
     r->cref_of.hgen = r->hgen; r->cref_of.shape = comp_class_shape_gen(); r->cref_of.nclasses = c->nclasses;
     r->cref_of.nver = nt->version; r->cref_of.nedits = nt->edits; r->cref_of.count = nt->count;
   }
@@ -1934,10 +1931,7 @@ typedef struct { Compiler *c; int *v; int n, cap, bad; } LrClassSet;
 static void lr_cls_add(LrClassSet *s, int ci) {
   if (ci < LR_MAIN) { s->bad = 1; return; }
   for (int i = 0; i < s->n; i++) if (s->v[i] == ci) return;
-  if (s->n == s->cap && !(s->v = realloc(s->v, sizeof(int) * (size_t)(s->cap = s->cap ? 2 * s->cap : 4)))) {
-    fprintf(stderr, "spinel: out of memory\n");
-    exit(1);
-  }
+  if (s->n == s->cap) s->v = sp_xrealloc(s->v, sizeof(int) * (size_t)(s->cap = s->cap ? 2 * s->cap : 4));
   s->v[s->n++] = ci;
 }
 /* a value position of a written value: a constant read naming a class is a
@@ -2800,7 +2794,7 @@ static void lr_reopens_take(Compiler *c) {
       if (!nm || !(is_builtin_class_name(nm) || is_builtin_module_const_name(nm))) continue;
       if (pass < 2 && lr_header_nested(nt, par, n)) continue;
       r->reopens = lr_grow(r->reopens, &r->creopens, r->nreopens, sizeof *r->reopens);
-      if (!(r->reopens[r->nreopens++] = strdup(nm))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      r->reopens[r->nreopens++] = sp_xstrdup(nm);
     }
   if (r->nreopens > 1) qsort(r->reopens, (size_t)r->nreopens, sizeof *r->reopens, lr_name_cmp);
 }
@@ -2833,7 +2827,7 @@ static void lr_reopens_take(Compiler *c) {
 enum { LR_REFL_TABLE, LR_REFL_MAKER, LR_REFL_CELL, LR_REFL_CAPT };
 static void lr_refl_list(LoadRecord *r, char ***l, int *n, int *cap, const char *name) {
   *l = lr_grow(*l, cap, *n, sizeof **l);
-  if (!((*l)[(*n)++] = strdup(name))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  (*l)[(*n)++] = sp_xstrdup(name);
 }
 static void lr_refl_add(LoadRecord *r, const char *name, int kind, int sides, int pres) {
   if (!name) { r->refl_any = 1; return; }
@@ -3814,10 +3808,7 @@ static int lr_bform_cmp(const void *a, const void *b) {
 }
 static void lr_bform_add(LoadRecord *r, int *cap, const char *name, int node, int attr, int hdr, const char *via) {
   if (!name) return;
-  if (r->nbform == *cap && !(r->bform = realloc(r->bform, sizeof *r->bform * (size_t)(*cap = *cap ? 2 * *cap : 64)))) {
-    fprintf(stderr, "spinel: out of memory\n");
-    exit(1);
-  }
+  if (r->nbform == *cap) r->bform = sp_xrealloc(r->bform, sizeof *r->bform * (size_t)(*cap = *cap ? 2 * *cap : 64));
   r->bform[r->nbform++] = (struct LrBodyForm){ name, via, node, hdr, (unsigned char)attr, 0 };
 }
 /* ...the first entry of the name spelled by name's first len bytes, NULL for none */
@@ -4216,7 +4207,7 @@ static void lr_body_names_read(Compiler *c, const int *par, int n, LrBodyNames *
     NtImplied rb[16], *rows = rb;
     int nr = nt_implied_calls(nt, id, rb, 16);
     if (nr > 16) {
-      if (!(rows = malloc(sizeof *rows * (size_t)nr))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      rows = sp_xmalloc(sizeof *rows * (size_t)nr);
       nt_implied_calls(nt, id, rows, nr);
     }
     for (int i = 0; i < nr; i++)
@@ -4498,10 +4489,7 @@ static void lr_body_forms(Compiler *c, const int *par, int n) {
     /* (the top level's other entries are versions at their points, where public; not a send's) */
     if (!vis && !main && !used && lr_body_around(nt, par, n, id) < 0 && lr_body_def_public(c, par, n, id, 1)) {
       if (k == NK_AliasMethodNode || (nm && is_alias_method_name(nm))) {
-        if (nal == cal && !(al = realloc(al, sizeof *al * (size_t)(cal = cal ? 2 * cal : 16)))) {
-          fprintf(stderr, "spinel: out of memory\n");
-          exit(1);
-        }
+        if (nal == cal) al = sp_xrealloc(al, sizeof *al * (size_t)(cal = cal ? 2 * cal : 16));
         al[nal++] = id;
       }
       continue;
@@ -5597,7 +5585,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
   if (mfr == LR_MF_INERT) return;
   if ((bvis || cvis) && (mfr != INT_MAX || (bvis && !sg)) && !lr_word_is_mf(nt, node) && !(cvis && sg)) {   /* (a name past the reach the word has not changed, or one whose presence the run's cells decide, which a method's body makes: asked again, lr_words_refine) */
     LoadRecord *r = x->r;
-    if (r->npword == r->cpword && !(r->pword = realloc(r->pword, sizeof *r->pword * (size_t)(r->cpword = r->cpword ? 2 * r->cpword : 8)))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    if (r->npword == r->cpword) r->pword = sp_xrealloc(r->pword, sizeof *r->pword * (size_t)(r->cpword = r->cpword ? 2 * r->cpword : 8));
     r->pword[r->npword++] = (struct LrPWord){ node, cls, sg, bvis ? sg : 1, bvis ? bvis : cvis, mfr, !bvis };
   }
   if (!mfc) bvis = BVIS_PRIVATE;
@@ -6672,7 +6660,7 @@ static int lr_between_redefines(Compiler *c, const char *name, const int *stmts,
   size_t n = strlen(name) + 3;
   int may = 0;
   for (int k = 0; k < 2; k++) {
-    if (!(r->watch_key[k] = malloc(n))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    r->watch_key[k] = sp_xmalloc(n);
     snprintf(r->watch_key[k], n, "%s%s", k ? "d:" : "w:", name);
   }
   r->watch = name;
@@ -7100,7 +7088,7 @@ static int lr_is_version(const LrDef *v) { return v->kind <= LR_REMOVE && !v->un
 
 static void lr_vers_index(LoadRecord *r) {
   if (r->vers_head && r->indexed == r->nentries) return;
-  if (!r->vers_head && !(r->vers_head = malloc(sizeof(int) * LR_BUCKETS))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  if (!r->vers_head) r->vers_head = sp_xmalloc(sizeof(int) * LR_BUCKETS);
   for (int b = 0; b < LR_BUCKETS; b++) r->vers_head[b] = -1;
   r->nvers = 0;
   for (int i = 0; i < r->nhist; i++) {
@@ -7675,9 +7663,7 @@ void elab_mark_versions(Compiler *c) {
     const char *dn = nt_kind(c->nt, sc->def_node) == NK_CallNode ? nt_str(c->nt, sc->def_node, "name") : NULL;
     int def = nt_kind(c->nt, sc->def_node) == NK_DefNode || is_define_method_name(dn) || is_define_singleton_method_name(dn);
     if (!x->replaced || (sc->class_id < 0 && !def)) continue;
-    if (!(nk & (nk - 1)) && !(keys = realloc(keys, sizeof *keys * (size_t)(nk ? 2 * nk : 1)))) {
-      fprintf(stderr, "spinel: out of memory\n"); exit(1);
-    }
+    if (!(nk & (nk - 1))) keys = sp_xrealloc(keys, sizeof *keys * (size_t)(nk ? 2 * nk : 1));
     keys[nk++] = (LrScopeKey){ name, sc->class_id < 0 ? -1 : sc->class_id, sc->class_id < 0 ? 0 : sc->is_cmethod, def ? s : -1 - s };
   }
   if (nk > 1) qsort(keys, (size_t)nk, sizeof *keys, lr_scope_key_cmp);
@@ -7745,7 +7731,7 @@ static LrExt *lr_ext_make(Compiler *c, int node, int body) {
   if (node >= r->cextix) {
     int cap = r->cextix ? r->cextix : 256;
     while (cap <= node) cap *= 2;
-    if (!(r->extix = realloc(r->extix, sizeof(int) * (size_t)cap))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    r->extix = sp_xrealloc(r->extix, sizeof(int) * (size_t)cap);
     memset(r->extix + r->cextix, 0, sizeof(int) * (size_t)(cap - r->cextix));
     r->cextix = cap;
   }
@@ -7758,7 +7744,7 @@ static LrExt *lr_ext_make(Compiler *c, int node, int body) {
   }
   if (r->next == r->cext) {
     r->cext = r->cext ? r->cext * 2 : 64;
-    if (!(r->ext = realloc(r->ext, sizeof *r->ext * (size_t)r->cext))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    r->ext = sp_xrealloc(r->ext, sizeof *r->ext * (size_t)r->cext);
   }
   r->ext[r->next] = fresh;
   r->extix[node] = ++r->next;
@@ -9730,7 +9716,7 @@ static const int *lr_mixed(Compiler *c, int *n) {
   LoadRecord *r = c->lrec;
   if (!r->mixed || r->mixed_of.nhist != r->nhist || r->mixed_of.ncls != r->ncls || r->mixed_of.recorded != r->recorded || r->mixed_of.ver != r->ver) {
     free(r->mixed);
-    if (!(r->mixed = malloc(sizeof(int) * ((size_t)r->ncls + 1)))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    r->mixed = sp_xmalloc(sizeof(int) * ((size_t)r->ncls + 1));
     r->nmixed = 0;
     for (int k = LR_MAIN; k + 1 < r->ncls; k++) {
       const LrClass *kc = lr_class(r, k);
@@ -10025,7 +10011,7 @@ static const unsigned char *lr_class_object_modules(Compiler *c, int *all) {
   LoadRecord *r = c->lrec;
   if (!r->clsmod || r->clsmod_of.nhist != r->nhist || r->clsmod_of.ncls != r->ncls || r->clsmod_of.recorded != r->recorded || r->clsmod_of.ver != r->ver) {
     free(r->clsmod);
-    if (!(r->clsmod = calloc((size_t)r->ncls + 2, 1))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    r->clsmod = sp_xcalloc((size_t)r->ncls + 2, 1);
     r->clsmod_all = 0;
     const char *chain = core_class_ancestors("Class");
     for (int again = 1; again;) {
@@ -10804,7 +10790,7 @@ static int lr_rta_name_cmp(const void *a, const void *b) {
 static void lr_rta_names(LrRta *t) {
   const NodeTable *nt = t->c->nt;
   int n = 0, m = 0;
-  if (!(t->cname = malloc(sizeof *t->cname * (size_t)t->n + 1))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  t->cname = sp_xmalloc(sizeof *t->cname * (size_t)t->n + 1);
   for (int id = 0; id < t->n; id++) {
     NodeKind k = nt_kind(nt, id);
     const char *cn = k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
@@ -11091,7 +11077,7 @@ static void lr_run_points(Compiler *c) {
     for (int j = 0; kc && j < kc->nmix && !global; j++)
       global = k == LR_MAIN || c->classes[k].is_builtin_const || elab_mix_on_singleton(kc->mix[j].kind);
   }
-  if (!(r->rend = realloc(r->rend, sizeof(int) * (size_t)r->nregion))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  r->rend = sp_xrealloc(r->rend, sizeof(int) * (size_t)r->nregion);
   r->defs_computed = 0;
   NT_FOREACH_KIND(c->nt, NK_CallNode, b) {
     const char *bn = nt_str(c->nt, b, "name");
@@ -11275,11 +11261,11 @@ static void lr_const_reads(Compiler *c, const int *par, int n) {
   LoadRecord *r = c->lrec;
   if (r->cread) return;
   int cap = 64, opens;
-  if (!(r->cread = malloc(sizeof *r->cread * (size_t)cap))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  r->cread = sp_xmalloc(sizeof *r->cread * (size_t)cap);
   for (int x = 0; x < n; x++) {
     const char *nm = lr_const_read(c->nt, par, n, x, &opens);
     if (!nm) continue;
-    if (r->ncread == cap && !(r->cread = realloc(r->cread, sizeof *r->cread * (size_t)(cap *= 2)))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    if (r->ncread == cap) r->cread = sp_xrealloc(r->cread, sizeof *r->cread * (size_t)(cap *= 2));
     r->cread[r->ncread++] = (struct LrCRead){ nm, x, (unsigned char)opens };
   }
   qsort(r->cread, (size_t)r->ncread, sizeof *r->cread, lr_cread_cmp);
@@ -11514,7 +11500,7 @@ static void lr_calls_scan(Compiler *c, LoadRecord *r) {
       if (st < 0) { cs->poison = 1; continue; }
       if (cs->n == cs->cap) {
         cs->cap = cs->cap ? 2 * cs->cap : 4;
-        if (!(cs->st = realloc(cs->st, sizeof(int) * (size_t)cs->cap))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+        cs->st = sp_xrealloc(cs->st, sizeof(int) * (size_t)cs->cap);
       }
       cs->st[cs->n++] = st;
     }
@@ -11965,7 +11951,7 @@ static void lr_span_take(Compiler *c, const LrHist *h, int cls, int sg, LoadPoin
     if (!lr_is_version(v) || (v->body ? after : !lr_inside(c, v->node, p0, p1))) continue;
     LoadPoint q = elab_point_of(c, v->node);
     if (v->may || elab_cmp(p0, q) != PROG_BEFORE || elab_cmp(q, p1) != PROG_BEFORE) { s->any = 1; continue; }
-    if (!(s->m & (s->m - 1)) && !(s->cp = realloc(s->cp, sizeof(int) * (size_t)(s->m ? 2 * s->m : 1)))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    if (!(s->m & (s->m - 1))) s->cp = sp_xrealloc(s->cp, sizeof(int) * (size_t)(s->m ? 2 * s->m : 1));
     int k = s->m++;
     while (k > 0 && s->cp[k - 1] > q.seq) { s->cp[k] = s->cp[k - 1]; k--; }
     s->cp[k] = q.seq;
@@ -12315,7 +12301,7 @@ static void lr_readers(Compiler *c, LoadRecord *r) {
       return;
     }
   }
-  if (!r->rdr_head && !(r->rdr_head = malloc(sizeof(int) * LR_BUCKETS))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  if (!r->rdr_head) r->rdr_head = sp_xmalloc(sizeof(int) * LR_BUCKETS);
   for (int b = 0; b < LR_BUCKETS; b++) r->rdr_head[b] = -1;
   r->nrdr = 0;
   r->rdr_of.n = r->n; r->rdr_of.ver = r->ver;
@@ -12666,7 +12652,7 @@ static int *lr_rclass_memo(Compiler *c) {
   if (!r->rclass || r->rclass_of.hgen != r->hgen || r->rclass_of.shape != comp_class_shape_gen() || r->rclass_of.nclasses != c->nclasses ||
       r->rclass_of.nver != c->nt->version || r->rclass_of.nedits != c->nt->edits) {
     free(r->rclass);
-    if (!(r->rclass = calloc((size_t)c->nclasses + 1, sizeof(int)))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    r->rclass = sp_xcalloc((size_t)c->nclasses + 1, sizeof(int));
     r->rclass_of.hgen = r->hgen; r->rclass_of.shape = comp_class_shape_gen(); r->rclass_of.nclasses = c->nclasses;
     r->rclass_of.nver = c->nt->version; r->rclass_of.nedits = c->nt->edits;
   }
@@ -13075,9 +13061,9 @@ static void lr_sg_makers(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   r->nsgm = 0;
   r->sgm_of.recorded = r->recorded; r->sgm_of.ver = r->ver; r->sgm_of.nclasses = c->nclasses;
-  if (!r->sgm && !(r->sgm = malloc(sizeof *r->sgm * (size_t)(r->csgm = 16)))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  if (!r->sgm) r->sgm = sp_xmalloc(sizeof *r->sgm * (size_t)(r->csgm = 16));
   free(r->sgchain);
-  if (!(r->sgchain = calloc((size_t)c->nclasses + 1, 1))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  r->sgchain = sp_xcalloc((size_t)c->nclasses + 1, 1);
   r->sgchain_any = 0;
   for (int k = 0; k < c->nclasses; k++) r->sgchain[k] = (unsigned char)lr_sg_core_host(c, k);
   for (int k = LR_MAIN; k + 1 < r->ncls; k++) {
@@ -13393,7 +13379,7 @@ static LrSlot *lr_slot(LoadRecord *r, const char *name, int make) {
 static void lr_slot_index(Compiler *c) {
   LoadRecord *r = elab_fresh(c);
   if (r->slot_head && r->slot_builds == r->builds && r->slot_entries == r->nentries) return;
-  if (!r->slot_head && !(r->slot_head = malloc(sizeof(int) * LR_BUCKETS))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  if (!r->slot_head) r->slot_head = sp_xmalloc(sizeof(int) * LR_BUCKETS);
   for (int b = 0; b < LR_BUCKETS; b++) r->slot_head[b] = -1;
   r->nslot = r->nslotp = 0;
   for (int i = 0; i < r->nhist; i++) {
@@ -13719,7 +13705,7 @@ int elab_header_entity(Compiler *c, int node, const ElabPos *pos) {
   NodeKind k = nt_kind(nt, cp);
   int par = k == NK_ConstantPathNode ? nt_ref(nt, cp, "parent") : -1;
   free(h->leaf);
-  if (!(h->leaf = strdup(lr_written_name(nt, cp)))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  h->leaf = sp_xstrdup(lr_written_name(nt, cp));
   h->owner = k == NK_ConstantReadNode ? lr_cref(c, r->at[node]) : par < 0 ? LR_MAIN : lr_class_ref_at(c, par, NULL);
   /* (a path through a builtin the program does not reopen, `module
      Comparable::Ext::Group`: the class of the program its Ruby name names) */
@@ -13777,7 +13763,7 @@ void elab_builder_entity(Compiler *c, int node, const ElabPos *pos) {
   const char *leaf = t >= 0 ? lr_written_name(nt, t) : NULL;
   if (!leaf) return;
   free(h->leaf);
-  if (!(h->leaf = strdup(leaf))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  h->leaf = sp_xstrdup(leaf);
   const LrDef *d = NULL;
   h->verdict = lr_entity_own_at(c, h->owner, h->leaf, elab_point_of(c, node), &d);
   h->found = d ? d->node : -1;
@@ -15176,7 +15162,7 @@ static void lr_final_index(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (r->fin_head && r->fin_of.builds == r->builds && r->fin_of.entries == r->nentries && r->fin_of.nst == r->nst &&
       r->fin_of.at == r->at && r->fin_of.ver == nt->version && r->fin_of.edits == nt->edits) return;
-  if (!r->fin_head && !(r->fin_head = malloc(sizeof(int) * LR_BUCKETS))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  if (!r->fin_head) r->fin_head = sp_xmalloc(sizeof(int) * LR_BUCKETS);
   for (int b = 0; b < LR_BUCKETS; b++) r->fin_head[b] = -1;
   r->nfin = 0;
   r->fin_calls = 0;
@@ -16710,7 +16696,7 @@ static int lr_kw_enter(void *ud, int mod, int depth) {
   LrKernelWalk *x = ud;
   (void)depth;
   if (mod < LR_MAIN || mod + 1 >= x->c->lrec->ncls) return 0;   /* (the walk ends at it: no record class) */
-  if (!x->seen && !(x->seen = calloc((size_t)x->c->lrec->ncls, 1))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  if (!x->seen) x->seen = sp_xcalloc((size_t)x->c->lrec->ncls, 1);
   if (x->seen[mod + 1]) return 1;
   x->seen[mod + 1] = 1;
   return 0;
@@ -16852,7 +16838,7 @@ static int lr_brings_kernel(Compiler *c, int ref, int certain) {
   if (!k || m + 1 >= r->ncls) return 0;
   if (!r->brings || r->brings_gen != r->hgen || r->brings_n != r->ncls) {
     free(r->brings);
-    if (!(r->brings = calloc(2 * ((size_t)r->ncls + 1), 1))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    r->brings = sp_xcalloc(2 * ((size_t)r->ncls + 1), 1);
     r->brings_gen = r->hgen;
     r->brings_n = r->ncls;
   }
@@ -17461,7 +17447,7 @@ static void lr_mixed_by(Compiler *c) {
     for (int m = 0; m < n; m++) r->mby_at[m + 1] = r->mby_at[m] + cnt[m];
     total = r->mby_at[n];
     memcpy(cur, r->mby_at, sizeof(int) * ((size_t)n + 1));
-    if (!(r->mby = malloc(sizeof(int) * (size_t)(total ? total : 1)))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    r->mby = sp_xmalloc(sizeof(int) * (size_t)(total ? total : 1));
   }
   free(cnt); free(cur);
   r->mby_of.nhist = r->nhist; r->mby_of.ncls = r->ncls; r->mby_of.recorded = r->recorded; r->mby_of.ver = r->ver;

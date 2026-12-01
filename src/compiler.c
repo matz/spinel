@@ -881,7 +881,7 @@ LocalVar *comp_gvar_intern(Compiler *c, const char *name) {
   if (c->ngvars * 2 > c->gvar_ix_cap) {   /* the index grows with the table: rebuilt over every slot */
     int cap = c->gvar_ix_cap ? c->gvar_ix_cap * 2 : 64;
     free(c->gvar_ix);
-    if (!(c->gvar_ix = malloc(sizeof(int) * (size_t)cap))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    c->gvar_ix = sp_xmalloc(sizeof(int) * (size_t)cap);
     for (int i = 0; i < cap; i++) c->gvar_ix[i] = -1;
     c->gvar_ix_cap = cap;
     for (int i = 0; i < c->ngvars; i++) {
@@ -4620,16 +4620,16 @@ static void name_owner_add(struct NameOwners *m, const char *name, int cls) {
   int ix = anh_find(&m->names, name);
   if (ix < 0) {
     ix = m->names.n;
-    if (!(m->key = realloc(m->key, sizeof *m->key * (size_t)(ix + 1))) || !(m->head = realloc(m->head, sizeof(int) * (size_t)(ix + 1))) ||
-        !(m->key[ix] = strdup(name))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    m->key = sp_xrealloc(m->key, sizeof *m->key * (size_t)(ix + 1));
+    m->head = sp_xrealloc(m->head, sizeof(int) * (size_t)(ix + 1));
+    m->key[ix] = sp_xstrdup(name);
     anh_add(&m->names, m->key[ix]);
     m->head[ix] = -1;
   }
   if (m->nent == m->cent) {
     m->cent = m->cent ? 2 * m->cent : 256;
-    if (!(m->ent_cls = realloc(m->ent_cls, sizeof(int) * (size_t)m->cent)) || !(m->ent_next = realloc(m->ent_next, sizeof(int) * (size_t)m->cent))) {
-      fprintf(stderr, "spinel: out of memory\n"); exit(1);
-    }
+    m->ent_cls = sp_xrealloc(m->ent_cls, sizeof(int) * (size_t)m->cent);
+    m->ent_next = sp_xrealloc(m->ent_next, sizeof(int) * (size_t)m->cent);
   }
   m->ent_cls[m->nent] = cls; m->ent_next[m->nent] = m->head[ix]; m->head[ix] = m->nent++;
 }
@@ -4640,7 +4640,7 @@ static struct NameOwners *name_owners(Compiler *c) {
     name_owners_free(c); m = NULL;
   }
   if (m) return m;
-  if (!(m = c->name_owners = calloc(1, sizeof *m))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  m = c->name_owners = sp_xcalloc(1, sizeof *m);
   m->gen = sm_gen; m->tgen = comp_table_gen; m->shape = cmc_shape; m->nscopes = c->nscopes; m->nclasses = c->nclasses;
   m->sc_head = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
   m->sc_next = sp_xmalloc(sizeof(int) * (size_t)(c->nscopes + 1));
@@ -4787,8 +4787,7 @@ const PolyCand *comp_poly_candidates_at(Compiler *c, int id, const char *name, i
     e = sp_xcalloc(1, sizeof *e);
     e->next = pc_retired; pc_retired = e;
   }
-  e->cands = npc ? malloc(sizeof *e->cands * (size_t)npc) : NULL;
-  if (npc && !e->cands) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  e->cands = npc ? sp_xmalloc(sizeof *e->cands * (size_t)npc) : NULL;
   e->n = 0;
   for (int i = 0; i < npc; i++)
     if (!cls_fact_excludes(c, recv, p[i].cls)) e->cands[e->n++] = p[i];

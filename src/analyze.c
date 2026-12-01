@@ -24416,7 +24416,7 @@ static void an_sbn_extend(Compiler *c, struct ScopesByName *t, int from) {
 static struct ScopesByName *an_sbn(Compiler *c) {
   struct ScopesByName *t = c->scopes_by_name;
   if (!t) {
-    if (!(t = c->scopes_by_name = calloc(1, sizeof *t))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    t = c->scopes_by_name = sp_xcalloc(1, sizeof *t);
     t->stamp_n = -1;
   }
   if (t->stamp_n == c->nscopes && t->stamp_gen == comp_scope_index_gen()) return t;
@@ -28666,8 +28666,8 @@ static ShareHolder *slot_holders(Compiler *c, int *out_n) {
   int cap = 64, n = 0;
   ShareHolder *hs = sp_xmalloc(sizeof *hs * (size_t)cap);
 #define SLOT_PUSH(k, s_, l_, cid_, nm_) do { \
-    if (n == cap) { cap *= 2; hs = realloc(hs, sizeof *hs * (size_t)cap); \
-                    if (!hs) { fprintf(stderr, "spinel: out of memory\n"); exit(1); } } \
+    if (n == cap) { cap *= 2; hs = sp_xrealloc(hs, sizeof *hs * (size_t)cap); \
+ } \
     hs[n].kind = (unsigned char)(k); hs[n].scope = (s_); hs[n].local = (l_); \
     hs[n].cid = (cid_); hs[n].name = (nm_); n++; } while (0)
   for (int s = 0; s < c->nscopes; s++) {
@@ -29505,8 +29505,7 @@ static void strbuf_arg_index_call(Compiler *c, SbArgIndex *x, int u, int mi) {
   int *map = NULL;
   if (!s && m->nparams > 0) {
     int ac; const int *av = nt_call_args(c->nt, u, &ac);
-    map = malloc(sizeof *map * (size_t)m->nparams);
-    if (!map) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    map = sp_xmalloc(sizeof *map * (size_t)m->nparams);
     arg_layout_param_map(c, m, av, ac, map);
   }
   for (int j = 0; j < m->nparams; j++) {
@@ -44185,7 +44184,7 @@ static void mark_nullable_int_locals(Compiler *c) {
             if (!c->scopes[s].is_cmethod || sk < 0 || sk >= c->nclasses) continue;
             if (nk == cm_cap) {
               cm_cap = cm_cap ? 2 * cm_cap : 16;
-              if (!(cm_cls = realloc(cm_cls, sizeof(int) * (size_t)cm_cap))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+              cm_cls = sp_xrealloc(cm_cls, sizeof(int) * (size_t)cm_cap);
             }
             cm_cls[nk++] = sk;
           }
@@ -46509,8 +46508,7 @@ static void refuse_mixin_after_calls(Compiler *c) {
      answers a value -- a literal, a constant, as a require a build step
      dropped leaves `false` -- runs none. */
   int n = 0, *st = nev ? prog_top_seq(c, &n, NULL) : NULL, nrun = 0;
-  int *run = n ? malloc(sizeof(int) * (size_t)n) : NULL;
-  if (n && !run) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *run = n ? sp_xmalloc(sizeof(int) * (size_t)n) : NULL;
   for (int q = 0; q < n; q++) {
     NodeKind qk = nt_kind(nt, st[q]);
     if (qk == NK_ClassNode || qk == NK_ModuleNode || qk == NK_DefNode || qk == NK_LoadNode) continue;
@@ -57388,7 +57386,7 @@ static int desugar_env_call_recv_hold(Compiler *c) {
     int r = nt_ref(nt, id, "receiver");
     if (r < 0 || infer_type(c, r) != TY_ENV || env_value_recv(c, r, TY_ENV)) continue;
     if (!par || par[id] < 0) continue;
-    if (n == cap && !(ids = realloc(ids, sizeof(int) * (size_t)(cap = cap ? 2 * cap : 8)))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    if (n == cap) ids = sp_xrealloc(ids, sizeof(int) * (size_t)(cap = cap ? 2 * cap : 8));
     ids[n++] = id;
   }
   for (int i = 0; i < n; i++) {

@@ -2578,8 +2578,7 @@ static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
       /* -1 is also a full buffer: a `case` of more arms takes one as large
          as the program, so no arm is left without its alias */
       if (na < 0) {
-        if (!big) big = (int *)malloc(sizeof(int) * (size_t)(nt->count + 1));
-        if (!big) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+        if (!big) big = (int *)sp_xmalloc(sizeof(int) * (size_t)(nt->count + 1));
         arms = big;
         na = value_leaves_ex(c, nt_ref(nt, id, "value"), arms, 0, nt->count + 1, VL_NIL);
       }
@@ -23991,7 +23990,7 @@ void cr_literal_locals_build(Compiler *c) {
         g_cr_lit_state = sp_xrealloc(g_cr_lit_state, (size_t)g_cr_lit_cap);
       }
       i = g_cr_lit.n;
-      if (!(g_cr_lit_keys[i] = strdup(kb))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      g_cr_lit_keys[i] = sp_xstrdup(kb);
       anh_add(&g_cr_lit, g_cr_lit_keys[i]);
       g_cr_lit_state[i] = 1;
     }

@@ -142,7 +142,7 @@ static void path_const_write(const Compiler *c, const NodeTable *nt, int node, A
 }
 static const ANameHash *const_pairs_of(Compiler *c) {
   const NodeTable *nt = c->nt;
-  if (!c->const_pairs && !(c->const_pairs = calloc(1, sizeof *c->const_pairs))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  if (!c->const_pairs) c->const_pairs = sp_xcalloc(1, sizeof *c->const_pairs);
   struct ConstPairs *p = c->const_pairs;
   if (p->nt == nt && p->ver == nt->version && p->edits == nt->edits && p->count == nt->count) return &p->keys;
   const_pairs_clear(p);
@@ -943,9 +943,7 @@ static void cw_add(struct ConstWrites *cw, int list, const char *nm, int node) {
 /* The index, rebuilt when the tree or the keys changed */
 static struct ConstWrites *const_writes_of(Compiler *c) {
   const NodeTable *nt = c->nt;
-  if (!c->const_writes && !(c->const_writes = calloc(1, sizeof *c->const_writes))) {
-    fprintf(stderr, "spinel: out of memory\n"); exit(1);
-  }
+  if (!c->const_writes) c->const_writes = sp_xcalloc(1, sizeof *c->const_writes);
   struct ConstWrites *cw = c->const_writes;
   if (cw->nt != nt || cw->ver != nt->version || cw->count != nt->count || cw->gen != elab_const_keys_gen(c)) {
     anh_free(&cw->names); memset(&cw->names, 0, sizeof cw->names);

@@ -14214,8 +14214,7 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
   int pd_ren_base = g_nren, pd_uid = 0;
   int pd_active = pm && (splat_tmp_d < 0 || L.gather) && default_refs_earlier_param(c, pm);
   if (pd_active) pd_uid = ++g_tmp;
-  char *pd_alias = np ? calloc((size_t)np, 1) : NULL;   /* the parameters that have an alias */
-  if (np && !pd_alias) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  char *pd_alias = np ? sp_xcalloc((size_t)np, 1) : NULL;   /* the parameters that have an alias */
   /* a strict parameter's argument that can be nil (param_strict): held as
      its oint here, checked once every argument has run (below) */
   int pmi = pm ? (int)(pm - c->scopes) : -1;

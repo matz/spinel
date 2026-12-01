@@ -11897,7 +11897,7 @@ void gvar_writes_free(Compiler *c) {
 int gvar_has_write(Compiler *c, const char *name) {
   const NodeTable *nt = c->nt;
   if (!name) return 1;
-  if (!c->gvar_writes && !(c->gvar_writes = calloc(1, sizeof *c->gvar_writes))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  if (!c->gvar_writes) c->gvar_writes = sp_xcalloc(1, sizeof *c->gvar_writes);
   struct GvarWrites *g = c->gvar_writes;
   if (g->nt != nt || g->count != nt->count) {
     gvar_writes_clear(g);

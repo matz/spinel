@@ -517,7 +517,8 @@ int desugar_copy_hook_supers(Compiler *c) {
    options never gets, and with the call on its own entry its answer is the
    C core's tree alone: JSON's core values, as when JSON.parse was a
    native_func (#10303). A splat, a non-literal options Hash or a block keeps
-   JSON.parse. */
+   JSON.parse, and so does every call where the program defines JSON.parse
+   itself. */
 static int json_parse_core_opts(const NodeTable *nt, int h) {
   static const char *const loader_keys[] = {
     "object_class", "array_class", "create_additions", "on_load", "decimal_class", "match_string", NULL };
@@ -533,9 +534,38 @@ static int json_parse_core_opts(const NodeTable *nt, int h) {
   }
   return 1;
 }
+/* whether a file of the program's (not json.rb) defines JSON.parse itself:
+   `def self.parse` in `module JSON`, or `def JSON.parse`. Its calls are
+   that method's, not the package's. */
+static int json_program_defines_parse(Compiler *c, const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    int r = nt_ref(nt, d, "receiver");
+    if (!dn || !sp_streq(dn, "parse") || r < 0) continue;
+    const char *path = nt_file_path(nt, (int)nt_int(nt, d, "node_file", 0));
+    size_t pl = path ? strlen(path) : 0;
+    if (pl >= 12 && sp_streq(path + pl - 12, "json/json.rb")) continue;
+    NodeKind rk = nt_kind(nt, r);
+    if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) {
+      const char *rn = nt_str(nt, r, "name");
+      if (rn && sp_streq(rn, "JSON")) return 1;
+      continue;
+    }
+    if (rk != NK_SelfNode) continue;
+    /* the nearest class or module around the def */
+    const int *par = comp_parent_map(c);
+    int q = par[d];
+    while (q >= 0 && nt_kind(nt, q) != NK_ModuleNode && nt_kind(nt, q) != NK_ClassNode) q = par[q];
+    int cp = q >= 0 && nt_kind(nt, q) == NK_ModuleNode ? nt_ref(nt, q, "constant_path") : -1;
+    const char *mn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+    if (mn && sp_streq(mn, "JSON")) return 1;
+  }
+  return 0;
+}
 int desugar_json_parse_core(Compiler *c) {
   if (!sp_feature_required("json")) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
+  if (json_program_defines_parse(c, nt)) return 0;
   int changed = 0;
   static const char *const calls_of[] = { "parse", NULL };
   int *calls, ncalls = an_calls_named_any(c, calls_of, nt->count, &calls);

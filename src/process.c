@@ -572,8 +572,14 @@ static sp_RbVal fx_detach_step(void *ctx, int argc, sp_RbVal *argv) {
    signal of a SignalException nothing rescued: the child dies of it, as
    CRuby's does (rb_ec_cleanup raises it again), so the parent reads
    signaled? and termsig, as a shell does for a killed job. */
-static __attribute__((noreturn)) void fx_child_exit(int status, int sig) {
+static __attribute__((noreturn)) void fx_child_exit(int status, int sig, const char *cls, const char *msg, sp_StrArray *bt) {
+  SP_GC_ROOT(bt);
   int rc = sp_at_exit_run(status);
+  /* an exception nothing rescued is reported after the hooks, as the runtime
+     reports the main program's (lib/sp_exc.c) and as CRuby does: a hook reads
+     it as `$!`, and one that ends the child (rubish's dies of the Interrupt's
+     signal) leaves nothing printed */
+  if (cls) sp_exc_print_uncaught(cls, msg, bt);
   fx_lock_set_depth(0);
   fx_sched_end();
   if (sig) {
@@ -639,22 +645,25 @@ static sp_RbVal fx_fork(const FxBlock *blk) {
     const char *cls = c.cls ? c.cls : "RuntimeError";
     sp_Exception *e = fx_caught_obj(&c);
     SP_GC_ROOT(e);
+    const char *report = NULL;   /* the class of an exception to report after the hooks */
     if (sp_exc_cls_matches(cls, "SystemExit")) {
       st = sp_exc_exit_status(e);
     } else if (sp_exc_cls_matches(cls, "SignalException")) {
       sig = fx_signal_of(e, cls, c.msg);
-      if (!sig || strcmp(cls, "SignalException")) sp_exc_print_uncaught(cls, c.msg, e->backtrace);
+      if (!sig || strcmp(cls, "SignalException")) report = cls;
       st = 1;
     } else {
-      sp_exc_print_uncaught(cls, c.msg, e->backtrace);
+      report = cls;
       st = 1;
     }
     /* the hooks read it as `$!`, as after an uncaught raise of the main program */
     sp_at_exit_errinfo = sp_exc_ending_obj(cls, c.msg, e, sp_pending_cause);
     sp_pending_cause = NULL;
+    L.ctl = FX_CTL_NONE;
+    fx_child_exit(st, sig, report, c.msg, e->backtrace);
   }
   L.ctl = FX_CTL_NONE;
-  fx_child_exit(st, sig);
+  fx_child_exit(st, sig, NULL, NULL, NULL);
 }
 
 /* The descriptor a redirection names by its number or by an IO on it, or

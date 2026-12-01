@@ -13777,6 +13777,12 @@ PolyPlan cplan_each_split(Compiler *c, int id) {
   if (!poly_block_call_needs_dispatch(c, id)) return cpoly_keep(c, sp);
   int cap = 0;
   cpoly_family(&sp, &cap, PB_ENUM_INLINE);
+  /* the default arm's walk writes a Class value's class-side arms ahead of it
+     (iter_ewi_zip_poly_arms), where a class method of the name exists */
+  if (comp_ntype(c, recv) == TY_POLY) {
+    PolyArgs none = { NULL, 0, NULL, NULL, NULL, NULL };
+    cpoly_cls_value_arms(c, id, name, 0, &none, TY_POLY, 1, &sp, &cap);
+  }
   return cpoly_keep(c, sp);
 }
 

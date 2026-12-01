@@ -1823,9 +1823,13 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
   int nmi = comp_builtin_class_named(c, "Numeric");
   if (nmi >= 0 && !(class_is_prim_reopen(c, nmi) &&
                     (!pick_name || call_target(c, -1, nmi, pick_name, CT_METHODS, NULL) >= 0))) nmi = -1;
+  /* (but not for a name Integer or Float defines itself: builtins/numeric.rb's
+     Numeric#round answers to_f.round, and a Numeric subclass anywhere in the
+     program sent `1.round(1)` there, giving 1.0) */
   for (unsigned i = 0; i < sizeof P / sizeof P[0]; i++) {
     int idx = comp_core_class(c, P[i].cls);
     if (nmi >= 0 && (P[i].cls == CORE_INTEGER || P[i].cls == CORE_FLOAT) &&
+        !(pick_name && builtin_method_known(P[i].cls == CORE_INTEGER ? "Integer" : "Float", pick_name)) &&
         (idx < 0 || (pick_name && call_target(c, -1, idx, pick_name, CT_METHODS, NULL) < 0))) idx = nmi;
     if (idx >= 0) buf_printf(b, " : _t%d.tag == %s ? %d", tv, P[i].tag, idx);
   }

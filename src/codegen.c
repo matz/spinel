@@ -14352,7 +14352,9 @@ static int obj_to_json_method(Compiler *c, int cid, int *defc) {
        and obj_root_display_scope note): with no #to_json along it, its
        instances take Object's, as CRuby's lookup reaches it. (A reopened
        builtin's values take it through the dispatch's tag and default arms.) */
-    if (bi || (mi = obj_to_json_root(c)) < 0) return -1;
+    /* (not a blank-slate class: CRuby's respond_to? finds no Object method
+       below BasicObject, and the generator writes the object's #to_s) */
+    if (bi || class_is_blank_slate(c, cid) || (mi = obj_to_json_root(c)) < 0) return -1;
     if (defc) *defc = c->scopes[mi].class_id;
     return mi;
   }
@@ -14423,7 +14425,8 @@ static void emit_obj_to_json_call(Compiler *c, int mi, const char *self, Buf *b)
   Buf call = {0};
   buf_printf(&call, "%s(%s%s)", mc_method(c, m), self, m->nparams == 1 ? obj_to_json_arg(c, mi) : "");
   if (scope_ret_is_void(c, mi)) buf_printf(b, "%s; return NULL;", call.p);
-  else if (m->ret == TY_STRING) buf_printf(b, "return sp_strbuf_read(%s);", call.p);
+  else if (m->ret == TY_STRING)   /* (a nil a String slot holds is CRuby's TypeError, not a missing answer) */
+    buf_printf(b, "{ sp_String *_s = %s; return _s ? sp_strbuf_read(_s) : sp_json_user_answer(sp_box_nil()); }", call.p);
   else {
     buf_puts(b, "{ sp_RbVal r = ");
     emit_boxed_ret_call(c, m, call.p, b);
@@ -14494,8 +14497,17 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
         /* (a class whose chain has a #to_json the dispatch cannot call, or
            CRuby's json would not -- private -- keeps the reflection arm
            ahead of the default arm's Object method) */
-        if (pass == 1 && root >= 0 && !bi && c->classes[i].instantiated && comp_method_in_chain(c, i, "to_json", NULL) >= 0)
+        if (pass == 1 && root >= 0 && !bi && c->classes[i].instantiated &&
+            (comp_method_in_chain(c, i, "to_json", NULL) >= 0 || class_is_blank_slate(c, i)))
           buf_printf(b, "    case %d: return NULL;\n", i);
+        /* (a reopened Symbol's, Time's or Range's #to_json the dispatch cannot
+           call, or CRuby's json would not -- private -- stands ahead of
+           Object's the same way: the value is written as the walk writes it) */
+        if (bi && root >= 0 && comp_method_in_chain(c, i, "to_json", NULL) >= 0) {
+          if (pass == 0) { buf_puts(b, "  if (v.tag == SP_TAG_SYM) return NULL;\n"); sym_arm = 1; }
+          else if (sp_streq(bn, "Time") || sp_streq(bn, "Range"))
+            buf_printf(b, "    case %s: return NULL;\n", sp_streq(bn, "Time") ? "SP_BUILTIN_TIME" : "SP_BUILTIN_RANGE");
+        }
         continue;
       }
       if (pass == 0) sym_arm = 1;

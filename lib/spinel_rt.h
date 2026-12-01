@@ -7022,6 +7022,34 @@ static SP_UNUSED sp_RbVal sp_poly_pow_recv(sp_RbVal a, sp_RbVal b) {
     return sp_poly_pow(a, b);
   return sp_poly_binop_bad("**", a, b);
 }
+/* Integer#round, ceil, floor and truncate (op 'r', 'c', 'f', 't') with
+   ndigits nd, as CRuby answers them: a negative nd rounds to a multiple of
+   10**-nd, which may pass the 64-bit range (1.ceil(-20) is 10**20) and is
+   then a Bignum. The multiple is q, q + 1 or q - 1 times 10**-nd, q the
+   truncated quotient. */
+static SP_UNUSED sp_RbVal sp_int_round_digits_v(int op, sp_int v, sp_int nd) {
+  if (op == 'r') sp_int_round_check_ndigits(nd);
+  if (nd >= 0) return sp_box_int(v);
+  /* (the largest power of ten an sp_int holds: 10**18, or 10**9 on a 32-bit word) */
+  const sp_int lim = (sp_int)(sizeof(sp_int) >= 8 ? 19 : 10);
+  sp_int p = -nd, q = 0, r = v, f = 0, k;
+  if (p < lim) { f = sp_ipow10(p); q = v / f; r = v % f; }
+  if (op == 'c') k = r != 0 && v > 0 ? q + 1 : q;
+  else if (op == 'f') k = r != 0 && v < 0 ? q - 1 : q;
+  else if (op == 't') k = q;
+  else if (p < lim) k = v >= 0 ? (r >= f / 2 ? q + 1 : q) : (-r >= f / 2 ? q - 1 : q);
+  else {
+    /* (10**p / 2 is past every sp_int for p > lim; at p == lim it is 5 * 10**(lim - 1)) */
+    sp_int g = sp_ipow10(lim - 1);
+    k = p == lim && v / g >= 5 ? 1 : p == lim && v / g <= -5 ? -1 : 0;
+  }
+  if (k == 0) return sp_box_int(0);
+  sp_int m;
+  if (p < lim && !__builtin_mul_overflow(k, f, &m)) return sp_box_int(m);
+  sp_Bigint *pw = sp_bigint_pow(sp_bigint_new_int(10), (int64_t)p); SP_GC_ROOT(pw);
+  sp_Bigint *kb = sp_bigint_new_int(k); SP_GC_ROOT(kb);
+  return sp_box_bigint(sp_bigint_mul(kb, pw));
+}
 /* sp_poly_shl is defined after sp_PolyArray_push (below) so the
    push-dispatch path can call it directly. The Integer-bit-shift
    semantics fall through when the recv isn't an array. */

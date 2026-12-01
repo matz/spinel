@@ -10102,7 +10102,12 @@ static int int_arms_round_divide(Compiler *c, int id, Buf *b, const NodeTable *n
     }
   }
   else if (is_round_family(name) && argc == 1) {
-    buf_printf(b, "sp_int_%s(%s, ", name, r); emit_int_expr(c, argv[0], b); buf_puts(b, ")");
+    /* (a count that may be negative: the boxed answer, which may be a Bignum) */
+    if (comp_ntype(c, id) == TY_POLY) {
+      buf_printf(b, "sp_int_round_digits_v('%c', %s, ", sp_streq(name, "truncate") ? 't' : name[0], r);
+      emit_int_expr(c, argv[0], b); buf_puts(b, ")");
+    }
+    else { buf_printf(b, "sp_int_%s(%s, ", name, r); emit_int_expr(c, argv[0], b); buf_puts(b, ")"); }
   }
   else if (sp_streq(name, "chr") && argc == 1) {
     /* Integer#chr(Encoding::X): the encoding argument is resolved at

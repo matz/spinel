@@ -6178,6 +6178,14 @@ static int infer_int_float_recv_call(Compiler *c, int id, const NodeTable *nt, c
   }
   /* integer receiver methods */
   if (recv >= 0 && rt == TY_INT) {
+    /* round, ceil, floor and truncate with a digit count that may be
+       negative round to a multiple of a power of ten, which may pass the
+       word (1.ceil(-20) is 10**20): a boxed value, an Integer or a Bignum
+       (sp_int_round_digits_v). A count that is a literal 0 or more answers
+       the receiver. */
+    if (is_round_family(name) && argc == 1 && nt_argv_kwh(nt, argv, argc) < 0 &&
+        !(nt_kind(nt, argv[0]) == NK_IntegerNode && nt_int(nt, argv[0], "value", 0) >= 0))
+      { *out = TY_POLY; return 1; }
     /* pow(exp, mod) with a Bignum modulus stays in bigint; lcm with a Bignum
        argument is at least that large (#3006) */
     if (sp_streq(name, "pow") && argc == 2 && infer_type(c, argv[1]) == TY_BIGINT)

@@ -1,0 +1,8 @@
+[:each_pair, "undefined method 'each_pair' for an instance of File"]
+[:each_key, "undefined method 'each_key' for an instance of File"]
+[:each_value, "undefined method 'each_value' for an instance of File"]
+[:each_pair_proc, "undefined method 'each_pair' for an instance of File"]
+[:each_key_proc, "undefined method 'each_key' for an instance of File"]
+[:each_value_proc, "undefined method 'each_value' for an instance of File"]
+[:pipe, "undefined method 'each_pair' for an instance of IO"]
+"open\n"

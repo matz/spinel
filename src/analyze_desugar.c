@@ -11318,6 +11318,34 @@ int desugar_gets_sets_lastline(Compiler *c) {
   return changed;
 }
 
+static int mm_user(Compiler *c, int id, int k);
+/* Can `recv.attr op= v` (or `||=`, `&&=`) at id reach a method_missing: a
+   class the receiver can be (its typed class and those below, or any class
+   for a boxed receiver) has one of the program's and no reader or no writer
+   of attr? The op-assign is then the two calls, which
+   desugar_missing_method_calls splits. */
+static int cow_reaches_mm(Compiler *c, int id, int recv, const char *attr, const char *wname) {
+  /* (the classes the receiver can hold, by the class facts, which the
+     fixpoint's early rounds have before the receiver's type) */
+  const ClsSet *set = cls_fact_node(c, recv);
+  TyKind rt = set && !set->all ? TY_UNKNOWN : infer_type(c, recv);
+  int cls = ty_is_object(rt) ? ty_object_class(rt) : -1;
+  if (!(set && !set->all) && cls < 0 && rt != TY_POLY) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (set && !set->all ? !cls_set_has(set, k) : cls >= 0 && k != cls && !is_descendant(c, k, cls)) continue;
+    if (comp_class_is_module(c, &c->classes[k]) || mm_user(c, id, k) < 0) continue;
+    MethodLookup rl = { .def_class = -1 }, wl = { .def_class = -1 };
+    int rm = call_target(c, id, k, attr, 0, &rl), wm = call_target(c, id, k, wname, 0, &wl);
+    if ((rm < 0 && rl.kind != ML_ATTR) || (wm < 0 && wl.kind != ML_ATTR)) return 1;
+  }
+  return 0;
+}
+/* A receiver node an op-assign's lowering made (a read of its temp, a copy):
+   the class facts are the original receiver's (desugar_missing_method_calls) */
+static void cow_fact_like(NodeTable *nt, int node, int recv) {
+  if (node >= 0 && recv >= 0) nt_node_set_int(nt, node, "fact_like", recv + 1);
+}
+
 /* `recv.attr op= value` where the writer is a hand-written `def attr=`.
    Ruby desugars this into a reader call and a writer call; the emitter's own
    lowering goes straight to the backing ivar, which is right for an
@@ -11357,6 +11385,14 @@ int desugar_call_op_write(Compiler *c) {
       if (call_target(c, id, k, wname, 0, NULL) >= 0 || call_target(c, id, k, attr, 0, NULL) >= 0) has_def_writer = 1;
     free(aname);
     aname = name_dup(attr);
+    int via_mm = cow_reaches_mm(c, id, recv, attr, wname);
+    if (via_mm) {
+      /* (under defined? the op-assign stays as written: "assignment") */
+      int under_defined = 0;
+      NT_FOREACH_KIND(nt, NK_DefinedNode, d) if (nt_ref(nt, d, "value") == id) under_defined = 1;
+      if (under_defined) continue;
+      has_def_writer = 1;
+    }
     /* attr_writer: keep the store, unless something reads the op-assign's
        value (a method's tail, `x = (w.n += 1)`, a block's last statement,
        also in the block of a user `each`), which the writer call carries
@@ -11387,7 +11423,9 @@ int desugar_call_op_write(Compiler *c) {
       }
     }
     char opname[64]; snprintf(opname, sizeof opname, "%s", op);
-    if (!simple) {
+    /* (a method_missing's: the reader's value is held first, so splitting the
+       writer by the receiver's class copies no call) */
+    if (!simple || via_mm) {
       /* (__cow_N = recv; __cow_N.attr = __cow_N.attr op value) */
       char tname[48]; snprintf(tname, sizeof tname, "__cow_%s", comp_node_tag(c, id));
       int first = nt->count;
@@ -11407,9 +11445,22 @@ int desugar_call_op_write(Compiler *c) {
       nt_node_set_str(nt, tr1, "name", tname);
       nt_node_set_str(nt, tr2, "name", tname);
       nt_node_set_ref(nt, rd, "receiver", tr1);
+      cow_fact_like(nt, tr1, recv); cow_fact_like(nt, tr2, recv);
+      /* (a literal self keeps its permission to call a private reader or writer) */
+      if (rk == NK_SelfNode || nt_ignore_visibility(nt, id)) { nt_set_ignore_visibility(nt, rd, 1); nt_set_ignore_visibility(nt, wc, 1); }
       nt_node_set_str(nt, rd, "name", aname);
       { int one[1]; one[0] = val; nt_node_set_arr(nt, binargs, "arguments", one, 1); }
-      nt_node_set_ref(nt, bin, "receiver", rd);
+      int held = -1;
+      char rname[48]; snprintf(rname, sizeof rname, "__cowr_%s", comp_node_tag(c, id));
+      if (via_mm) {
+        held = nt_new_node(nt, "LocalVariableWriteNode");
+        int hr = nt_new_node(nt, "LocalVariableReadNode");
+        nt_node_set_str(nt, held, "name", rname); nt_node_set_int(nt, held, "depth", 0);
+        nt_node_set_ref(nt, held, "value", rd);
+        nt_node_set_str(nt, hr, "name", rname); nt_node_set_int(nt, hr, "depth", 0);
+        nt_node_set_ref(nt, bin, "receiver", hr);
+      }
+      else nt_node_set_ref(nt, bin, "receiver", rd);
       nt_node_set_str(nt, bin, "name", opname);
       nt_node_set_ref(nt, bin, "arguments", binargs);
       { int one[1]; one[0] = bin; nt_node_set_arr(nt, wargs, "arguments", one, 1); }
@@ -11417,7 +11468,8 @@ int desugar_call_op_write(Compiler *c) {
       nt_node_set_str(nt, wc, "name", wname);
       nt_set_attr_write(nt, wc, 1);
       nt_node_set_ref(nt, wc, "arguments", wargs);
-      { int two[2]; two[0] = tw; two[1] = wc; nt_node_set_arr(nt, stmts, "body", two, 2); }
+      if (held >= 0) { int three[3]; three[0] = tw; three[1] = held; three[2] = wc; nt_node_set_arr(nt, stmts, "body", three, 3); }
+      else { int two[2]; two[0] = tw; two[1] = wc; nt_node_set_arr(nt, stmts, "body", two, 2); }
       nt_node_set_type(nt, id, "ParenthesesNode");
       nt_node_set_ref(nt, id, "body", stmts);
       nt_node_set_ref(nt, id, "receiver", -1);
@@ -11425,11 +11477,13 @@ int desugar_call_op_write(Compiler *c) {
       comp_stamp_scope_from(c, first, id);
       /* locals were collected before the fixpoint; this one is new */
       scope_local_intern(comp_scope_of(c, tw), tname);
+      if (held >= 0) scope_local_intern(comp_scope_of(c, tw), rname);
       changed = 1;
       continue;
     }
     int recv2 = nt_clone_subtree(nt, recv);
     if (recv2 < 0) continue;
+    cow_fact_like(nt, recv2, recv);
     int base = nt->count;
     int rd = nt_new_node(nt, "CallNode");
     int binargs = nt_new_node(nt, "ArgumentsNode");
@@ -11504,7 +11558,14 @@ int desugar_call_or_write_reopen(Compiler *c) {
       int rm = nk >= 0 ? comp_native_method_find(c, nk, attr, 0, 0) : -1;
       int wm = nk >= 0 ? comp_native_method_find(c, nk, wname, 1, 0) : -1;
       native_pair = rm >= 0 && wm >= 0 && (c->native_methods[wm].share & NSH_KEEPS);
-      if (!native_pair) continue;
+      /* (or a class with a method_missing that misses a half: the two calls reach it) */
+      if (!native_pair && !cow_reaches_mm(c, id, recv, attr, wname)) continue;
+      if (!native_pair) {
+        int under_defined = 0;
+        NT_FOREACH_KIND(nt, NK_DefinedNode, d) if (nt_ref(nt, d, "value") == id) under_defined = 1;
+        if (under_defined) continue;
+        native_pair = 2;
+      }
     }
     /* both halves defined by a reopening of a builtin, or a receiver that
        may be one of several kinds (`known.is_alias_for ||= x`, `known` read
@@ -11533,8 +11594,11 @@ int desugar_call_or_write_reopen(Compiler *c) {
     if (tw < 0 || tr1 < 0 || tr2 < 0 || rd < 0 || wargs < 0 || wc < 0 || join < 0 || stmts < 0) continue;
     long long line = nt_int(nt, id, "node_line", 0);
     cow_bind_temp(nt, tw, tr1, tr2, tname, recv);
-    nt_set_ignore_visibility(nt, rd, nt_ignore_visibility(nt, id));
-    nt_set_ignore_visibility(nt, wc, nt_ignore_visibility(nt, id));
+    cow_fact_like(nt, tr1, recv); cow_fact_like(nt, tr2, recv);
+    /* (a literal self, on the method_missing path, keeps its permission to call a private half) */
+    int perm = nt_ignore_visibility(nt, id) || (native_pair == 2 && nt_kind(nt, recv) == NK_SelfNode);
+    nt_set_ignore_visibility(nt, rd, perm);
+    nt_set_ignore_visibility(nt, wc, perm);
     nt_node_set_ref(nt, rd, "receiver", tr1); nt_node_set_str(nt, rd, "name", attr);
     nt_node_set_ref(nt, rd, "arguments", -1); nt_node_set_ref(nt, rd, "block", -1);
     nt_node_set_int(nt, rd, "node_line", line);
@@ -31133,7 +31197,8 @@ int desugar_missing_method_calls(Compiler *c) {
       }
       if (object_answers && !str_arm) continue;
       if (!ty_is_object(rt) && rt != TY_POLY && !str_arm) continue;
-      const ClsSet *set = cls_fact_node(c, r);
+      int fr = nt_int(nt, r, "fact_like", 0) ? (int)nt_int(nt, r, "fact_like", 0) - 1 : r;
+      const ClsSet *set = cls_fact_node(c, fr);
       if (!object_answers && set && !set->all) {
         for (int k = cls_set_next(set, -1); k >= 0; k = cls_set_next(set, k)) {
           if (str_arm && k == str_class) continue;

@@ -1,0 +1,33 @@
+P request []
+P request= [14]
+P count []
+P count= [7]
+P request []
+P count []
+P count= [4]
+P count []
+P count= [4]
+4
+P request []
+P request= [9]
+9
+P request []
+P request= [13]
+P count []
+P count= [7]
+[13, 3]
+P count []
+P count= [6]
+P count []
+B count= 6
+P count []
+P count= [8]
+mk
+P count []
+P count= [6]
+"assignment"
+"assignment"
+V count
+V count= 6
+U slot
+U slot= 3

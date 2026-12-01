@@ -84,7 +84,7 @@ static int view_sp;
 static int view_nodes;   /* the entries that view a node (all but VK_ARM) */
 static unsigned view_epoch_n;
 
-ArmCtx g_arm = { -1, -1, 0, -1, -1, -1, -1, NULL, NULL, NULL, 0 };
+ArmCtx g_arm = { -1, -1, 0, -1, -1, -1, -1, NULL, NULL, NULL, 0, NULL, NULL, -1 };
 
 /* Argument-hoist overrides: emit_args_filled pre-evaluates GC-hazardous
    call arguments into rooted temps; emit_expr then substitutes the temp
@@ -321,6 +321,12 @@ int view_push_rt_switch(struct SwitchRtId *s) {
 int view_push_masgn_back(const MasgnBack *mb) {
   int tok = view_save_arm();
   g_arm.masgn_back = mb;
+  return tok;
+}
+
+int view_push_root_arm(int cid) {
+  int tok = view_save_arm();
+  g_arm.root_arm = cid;
   return tok;
 }
 

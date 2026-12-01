@@ -13077,7 +13077,7 @@ static void lr_sg_makers(Compiler *c) {
       if ((is_include_name(nm) || is_prepend_name(nm)) && rk != NK_ConstantReadNode && rk != NK_ConstantPathNode && rk != NK_SelfNode)
         r->sgchain_any = 1;
       if (id >= r->n) continue;   /* (appended since the map: a desugar's, not the program's) */
-      const char *ln = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "unescaped") : NULL;
+      const char *ln = an > 0 ? an_literal_name(nt, av[0]) : NULL;
       int lit = nt_is_str_or_sym_kind(ak), sure = 1;
       if (is_code_eval_name(nm) && an > 0) { lr_sgm_add(c, id, LR_SG_ANY, 0); continue; }
       int who = lr_sg_who(c, id, recv);
@@ -14027,8 +14027,7 @@ static int lr_defines_const_missing(const NodeTable *nt, int id) {
   if (!is_define_singleton_method_name(nm) && !is_define_method_name(nm)) return 0;
   int ac; const int *av = nt_call_args(nt, id, &ac);
   if (ac < 1) return 0;
-  NodeKind ak = nt_kind(nt, av[0]);
-  const char *dn = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "unescaped") : NULL;
+  const char *dn = an_literal_name(nt, av[0]);
   return dn && is_const_missing_name(dn);
 }
 /* Is constant read n (`Missing`, `Missing::Thing`) one whose first name
@@ -14058,8 +14057,7 @@ static void lr_const_cache_scan(const NodeTable *nt, int from, int to) {
       if (cn && (sp_streq(cn, "const_set") || sp_streq(cn, "autoload"))) {
         int ac; const int *av = nt_call_args(nt, id, &ac);
         if (ac < 1) { g_lrc_open = 1; continue; }
-        NodeKind ak = nt_kind(nt, av[0]);
-        in = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "unescaped") : NULL;
+        in = an_literal_name(nt, av[0]);
         if (!in) { g_lrc_open = 1; continue; }
       }
     }
@@ -14112,8 +14110,7 @@ static int lr_const_root_undefined(const NodeTable *nt, int n) {
       if (cn && (sp_streq(cn, "const_set") || sp_streq(cn, "autoload"))) {
         int ac; const int *av = nt_call_args(nt, id, &ac);
         if (ac < 1) return 0;
-        NodeKind ak = nt_kind(nt, av[0]);
-        in = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "unescaped") : NULL;
+        in = an_literal_name(nt, av[0]);
         if (!in) return 0;   /* a computed name may be any */
       }
     }
@@ -14129,8 +14126,7 @@ static int lr_const_set_names(const NodeTable *nt, const char *nm) {
     if (!cn || !(sp_streq(cn, "const_set") || sp_streq(cn, "autoload"))) continue;
     int ac; const int *av = nt_call_args(nt, id, &ac);
     if (ac < 1) continue;
-    NodeKind ak = nt_kind(nt, av[0]);
-    const char *in = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "unescaped") : NULL;
+    const char *in = an_literal_name(nt, av[0]);
     if (in && sp_streq(in, nm)) return 1;
   }
   return 0;

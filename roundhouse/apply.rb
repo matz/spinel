@@ -75,16 +75,17 @@ def anchor(lines, text)
 end
 
 boot = anchor(lines, 'require_relative "boot"')
-start = anchor(lines, 'port = (ENV["PORT"] || "3000").to_i')
-name = anchor(lines, "Tep::APP.name = Rails.application.global_id_app")
-abort "apply: the last line of main.rb is not `end`" unless lines.last.chomp == "end"
+start = anchor(lines, "  def self.start(argv)")
+name = anchor(lines, "    Tep::APP.name = Rails.application.global_id_app")
 abort "apply: the anchors of main.rb are not in order" unless boot < start && start < name
 
-# The server starts in an entry, Main.start, so the host build calls it
-# after the top level of the kernel. Insert from the bottom up, so each
+# The server starts in Main.start of Roundhouse, which the host build
+# calls as an entry after the top level of the kernel. The console starts
+# in that method, before the server. Insert from the bottom up, so each
 # index stays right.
-lines.push("nil\n", "end\n", "end\n")
-lines.insert(name + 1, <<~RUBY)
+lines.insert(name + 1, <<~RUBY.gsub(/^(?=.)/, "    "))
+  # Fluxpinel demo: FLUXPINEL_CONSOLE=PORT opens the console on
+  # 127.0.0.1:PORT.
   console_port = ENV["FLUXPINEL_CONSOLE"].to_s.to_i
   if console_port > 0
     Thread.new do
@@ -92,15 +93,7 @@ lines.insert(name + 1, <<~RUBY)
     end
   end
 RUBY
-lines.insert(start, <<~RUBY)
-  #
-  # Fluxpinel demo: the server starts in an entry, Main.start, so that a
-  # host build can run Fluxpinel beside it. FLUXPINEL_CONSOLE=PORT opens
-  # the console on 127.0.0.1:PORT.
-  module Main
-  #: (Array[String]) -> nil
-  def self.start(argv)
-RUBY
+lines.insert(start, "  #: (Array[String]) -> untyped\n")
 lines.insert(boot + 1, "require_relative \"console\"\n")
 
 File.write(main, lines.join)

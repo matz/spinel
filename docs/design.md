@@ -1891,13 +1891,13 @@ For the update of the pin, see [development.md](development.md).
 
 ### 5.4.2 Changes to the output of Roundhouse
 
-The output of Roundhouse runs the server at its top level. `apply.rb`
-changes four things:
+The output of Roundhouse starts the server in a method, `Main.start`.
+Fluxpinel starts after the top level of the kernel, so the host build
+calls this method as an entry. `apply.rb` changes four things:
 
-- It moves the start of the server in `main.rb` into an entry,
-  `Main.start`. Fluxpinel starts after the top level of the kernel, so the
-  host build calls this entry. With `FLUXPINEL_CONSOLE=PORT`, `Main.start`
-  also starts the console.
+- It adds the start of the console to `Main.start` in `main.rb`, for
+  `FLUXPINEL_CONSOLE=PORT`. It also gives the method a signature, which
+  an entry needs.
 - It writes `console.rb`. This file accepts the connections of the console
   and gives each line to `Fluxpinel.feed`. It also has the entries
   `Console.count`, `Console.find` and `Console.create`. Each entry has a

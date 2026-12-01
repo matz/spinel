@@ -1946,6 +1946,8 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB)
 	fi; \
 	$(SPINEL) test/object_array_sort_by.rb -c --no-line-map -o "$$tmp/oas.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile object_array_sort_by)"; ok=0; }; \
 	awk '/^struct sp_Store_s \{/,/^\}/' "$$tmp/oas.c" | grep -Fq 'sp_PtrArray * iv_items;' || { echo "infer-test: FAIL (a sort_by or a sort with a comparator kept an Array of one class boxed)"; ok=0; }; \
+	$(SPINEL) test/bignum_bit_length_direct.rb -c --no-line-map -o "$$tmp/bbl.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (bignum_bit_length_direct: -c)"; ok=0; }; \
+	grep -q 'sp_bigint_bit_length(' "$$tmp/bbl.c" && ! grep -q '__int_bit_length__[0-9]*(sp_Bigint \*' "$$tmp/bbl.c" || { echo "infer-test: FAIL (bit_length of a Bignum shifts the receiver in builtins/integer.rb's loop)"; ok=0; }; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "infer-test: pass (2 of 2)"; else exit 1; fi
 

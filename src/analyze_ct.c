@@ -1474,16 +1474,13 @@ static const char *ct_promoted(const CtBind *b, int frame, const char *nm) {
 }
 
 /* Does node id read a local named nm, anywhere under it? */
+static NtWalkAction ct_reads_name_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  return (nt_kind(nt, id) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, id, "name"), (const char *)ud))
+         ? NT_WALK_STOP : NT_WALK_CONTINUE;
+}
 static int ct_reads_name(const NodeTable *nt, int id, const char *nm) {
-  if (id < 0) return 0;
-  if (nt_kind(nt, id) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, id, "name"), nm)) return 1;
-  for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++) if (ct_reads_name(nt, nt_ref_at(nt, id, i), nm)) return 1;
-  for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++) {
-    int n = 0;
-    const int *v = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) if (ct_reads_name(nt, v[j], nm)) return 1;
-  }
-  return 0;
+  return nt_walk_preorder(nt, id, ct_reads_name_cb, (void *)nm);
 }
 /* A residual hands a String local on to code that runs where it stands,
    which may change it (`keep(fk)`, a method of the program's that appends
@@ -2058,71 +2055,63 @@ static int ct_ivs_quiet_def(Compiler *c, struct CtMacroFacts *f, int call) {
   return !ct_def_touches_self(nt, nt_ref(nt, d->node, "body"));
 }
 /* does code id write an instance variable, or call a method on self */
-static int ct_def_touches_self(const NodeTable *nt, int id) {
-  if (id < 0) return 0;
+static NtWalkAction ct_def_touches_self_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth; (void)ud;
   switch (nt_kind(nt, id)) {
-  case NK_DefNode: case NK_ClassNode: case NK_ModuleNode: case NK_SingletonClassNode: return 0;
+  case NK_DefNode: case NK_ClassNode: case NK_ModuleNode: case NK_SingletonClassNode: return NT_WALK_SKIP;
   case NK_InstanceVariableWriteNode: case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableOrWriteNode:
   case NK_InstanceVariableAndWriteNode: case NK_InstanceVariableTargetNode: case NK_YieldNode: case NK_SuperNode:
-  case NK_ForwardingSuperNode: return 1;
+  case NK_ForwardingSuperNode: return NT_WALK_STOP;
   case NK_CallNode: {
     int rv = nt_ref(nt, id, "receiver");
-    if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) return 1;
+    if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) return NT_WALK_STOP;
     break;
   }
   default: break;
   }
-  for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++) if (ct_def_touches_self(nt, nt_ref_at(nt, id, i))) return 1;
-  for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++) {
-    int n = 0;
-    const int *v = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) if (ct_def_touches_self(nt, v[j])) return 1;
-  }
-  return 0;
+  return NT_WALK_CONTINUE;
 }
-static int ct_ivs_may_write_in(Compiler *c, struct CtMacroFacts *f, int id, int deep);
-static int ct_ivs_may_write(Compiler *c, struct CtMacroFacts *f, int id) { return ct_ivs_may_write_in(c, f, id, 0); }
-/* deep: class and module bodies too (code between two of the class's
-   bodies, where a nested header may reopen it: `class Object; class Calc`) */
-static int ct_ivs_may_write_in(Compiler *c, struct CtMacroFacts *f, int id, int deep) {
-  const NodeTable *nt = c->nt;
-  if (id < 0) return 0;
+static int ct_def_touches_self(const NodeTable *nt, int id) {
+  return nt_walk_preorder(nt, id, ct_def_touches_self_cb, NULL);
+}
+typedef struct { Compiler *c; struct CtMacroFacts *f; int deep; } CtIvsWriteCtx;
+static NtWalkAction ct_ivs_may_write_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  CtIvsWriteCtx *u = (CtIvsWriteCtx *)ud;
   switch (nt_kind(nt, id)) {
-  case NK_DefNode: return 0;
-  case NK_ClassNode: case NK_ModuleNode: case NK_SingletonClassNode: if (!deep) return 0; break;
+  case NK_DefNode: return NT_WALK_SKIP;
+  case NK_ClassNode: case NK_ModuleNode: case NK_SingletonClassNode: if (!u->deep) return NT_WALK_SKIP; break;
   case NK_InstanceVariableWriteNode: case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableOrWriteNode:
-  case NK_InstanceVariableAndWriteNode: case NK_InstanceVariableTargetNode: return 1;
+  case NK_InstanceVariableAndWriteNode: case NK_InstanceVariableTargetNode: return NT_WALK_STOP;
   case NK_CallNode: {
     /* on self, any but a quiet one; on another receiver (a local, a block
        parameter, the class by name), one that may reach a method of the
        class's singleton (a macro), or set or read its state by name */
     int rv = nt_ref(nt, id, "receiver");
     const char *nm = nt_str(nt, id, "name");
-    if ((rv < 0 || nt_kind(nt, rv) == NK_SelfNode) ? !ct_ivs_quiet_call(nm) && !ct_ivs_quiet_def(c, f, id) :
+    if ((rv < 0 || nt_kind(nt, rv) == NK_SelfNode) ? !ct_ivs_quiet_call(nm) && !ct_ivs_quiet_def(u->c, u->f, id) :
         !nm || is_send_family(nm) || is_ivar_set_name(nm) || is_eval_exec_family(nm) ||
-        (f && f->s_cls >= 0 && elab_method_at(c, f->s_cls, nm, 1, f->s_p, NULL) != ELAB_NO)) return 1;
+        (u->f && u->f->s_cls >= 0 && elab_method_at(u->c, u->f->s_cls, nm, 1, u->f->s_p, NULL) != ELAB_NO))
+      return NT_WALK_STOP;
     break;
   }
   default: break;
   }
-  for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++) if (ct_ivs_may_write_in(c, f, nt_ref_at(nt, id, i), deep)) return 1;
-  for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++) {
-    int n = 0;
-    const int *v = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) if (ct_ivs_may_write_in(c, f, v[j], deep)) return 1;
-  }
-  return 0;
+  return NT_WALK_CONTINUE;
+}
+/* deep: class and module bodies too (code between two of the class's
+   bodies, where a nested header may reopen it: `class Object; class Calc`) */
+static int ct_ivs_may_write_in(Compiler *c, struct CtMacroFacts *f, int id, int deep) {
+  CtIvsWriteCtx u = { c, f, deep };
+  return nt_walk_preorder(c->nt, id, ct_ivs_may_write_cb, &u);
+}
+static int ct_ivs_may_write(Compiler *c, struct CtMacroFacts *f, int id) { return ct_ivs_may_write_in(c, f, id, 0); }
+static NtWalkAction ct_contains_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)nt; (void)depth;
+  return id == *(const int *)ud ? NT_WALK_STOP : NT_WALK_CONTINUE;
 }
 static int ct_contains(const NodeTable *nt, int root, int x) {
-  if (root < 0) return 0;
-  if (root == x) return 1;
-  for (int i = 0, nr = nt_num_refs(nt, root); i < nr; i++) if (ct_contains(nt, nt_ref_at(nt, root, i), x)) return 1;
-  for (int i = 0, na = nt_num_arrs(nt, root); i < na; i++) {
-    int n = 0;
-    const int *v = nt_arr_at(nt, root, i, &n);
-    for (int j = 0; j < n; j++) if (ct_contains(nt, v[j], x)) return 1;
-  }
-  return 0;
+  return nt_walk_preorder(nt, root, ct_contains_cb, &x);
 }
 
 static int ct_ivs_list(Compiler *c, struct CtMacroFacts *f, int list, int stop, CtIvs *st);
@@ -2394,16 +2383,13 @@ static int ct_ffi_decl_note(Compiler *c, HostStep *h, int call, int cls, LoadPoi
 
 /* Does tree `id` hold a define_method of a computed name that the scope
    walk made a refusal (define_method_name 1)? */
+static NtWalkAction ct_holds_dm_refusal_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth; (void)ud;
+  return (nt_kind(nt, id) == NK_CallNode && nt_int(nt, id, "define_method_name", 0) == 1)
+         ? NT_WALK_STOP : NT_WALK_CONTINUE;
+}
 static int ct_holds_dm_refusal(const NodeTable *nt, int id) {
-  if (id < 0) return 0;
-  if (nt_kind(nt, id) == NK_CallNode && nt_int(nt, id, "define_method_name", 0) == 1) return 1;
-  for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++) if (ct_holds_dm_refusal(nt, nt_ref_at(nt, id, i))) return 1;
-  for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++) {
-    int n = 0;
-    const int *v = nt_arr_at(nt, id, i, &n);
-    for (int k = 0; k < n; k++) if (ct_holds_dm_refusal(nt, v[k])) return 1;
-  }
-  return 0;
+  return nt_walk_preorder(nt, id, ct_holds_dm_refusal_cb, NULL);
 }
 
 /* A run that defined nothing (a macro that returned early, `return if

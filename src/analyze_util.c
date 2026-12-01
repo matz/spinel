@@ -2431,28 +2431,20 @@ int lazy_alias_chain(Compiler *c, int var_read) {
    Restricted to a self-independent chain -- no self, ivar, or local read --
    because the chain is re-emitted at the CALL SITE, where the callee's
    receiver and locals are not in scope. */
-static int lazy_chain_self_free(Compiler *c, int node, int depth) {
-  const NodeTable *nt = c->nt;
-  if (node < 0 || depth > 32) return 0;
-  NodeKind k = nt_kind(nt, node);
+static NtWalkAction lazy_chain_self_free_cb(const NodeTable *nt, int id, int d, void *ud) {
+  int base = *(const int *)ud;
+  NodeKind k = nt_kind(nt, id);
+  /* a block body binds its own params, so its reads are its own */
+  if (d > 0 && k == NK_BlockNode) return NT_WALK_SKIP;
+  if (base + d > 32) return NT_WALK_STOP;
   if (k == NK_SelfNode || k == NK_InstanceVariableReadNode ||
       k == NK_LocalVariableReadNode || k == NK_ClassVariableReadNode)
-    return 0;
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) {
-    int ch = nt_ref_at(nt, node, i);
-    /* a block body binds its own params, so its reads are its own */
-    if (ch >= 0 && nt_kind(nt, ch) == NK_BlockNode) continue;
-    if (ch >= 0 && !lazy_chain_self_free(c, ch, depth + 1)) return 0;
-  }
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, node, i, &n);
-    for (int j = 0; j < n; j++)
-      if (ids[j] >= 0 && nt_kind(nt, ids[j]) != NK_BlockNode &&
-          !lazy_chain_self_free(c, ids[j], depth + 1)) return 0;
-  }
-  return 1;
+    return NT_WALK_STOP;
+  return NT_WALK_CONTINUE;
+}
+static int lazy_chain_self_free(Compiler *c, int node, int depth) {
+  if (node < 0 || depth > 32) return 0;
+  return !nt_walk_preorder(c->nt, node, lazy_chain_self_free_cb, &depth);
 }
 int lazy_method_chain(Compiler *c, int call) {
   const NodeTable *nt = c->nt;
@@ -3444,22 +3436,16 @@ int return_in_lambda(Compiler *c, int rid) {
    none), carry a ReturnNode? A def, class or module is a boundary, its
    return leaves it; a block or a lambda is not. Used to reject a method with
    more than one return shape, and a block body a `return` may decide. */
+static NtWalkAction subtree_has_return_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  if (id == *(const int *)ud) return NT_WALK_SKIP;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_ReturnNode) return NT_WALK_STOP;
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return NT_WALK_SKIP;
+  return NT_WALK_CONTINUE;
+}
 int subtree_has_return(const NodeTable *nt, int root, int skip) {
-  if (root < 0 || root == skip) return 0;
-  NodeKind k = nt_kind(nt, root);
-  if (k == NK_ReturnNode) return 1;
-  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return 0;
-  int nr = nt_num_refs(nt, root);
-  for (int i = 0; i < nr; i++)
-    if (subtree_has_return(nt, nt_ref_at(nt, root, i), skip)) return 1;
-  int na = nt_num_arrs(nt, root);
-  for (int i = 0; i < na; i++) {
-    int n = 0;
-    const int *ids = nt_arr_at(nt, root, i, &n);
-    for (int j = 0; j < n; j++)
-      if (subtree_has_return(nt, ids[j], skip)) return 1;
-  }
-  return 0;
+  return nt_walk_preorder(nt, root, subtree_has_return_cb, &skip);
 }
 /* Is node `a` written before node `b`? By the place the parser stamped on
    them (a line and a column of one file), which the nodes a desugar clones
@@ -3509,38 +3495,33 @@ int g_yvt_depth = 0;
    (rather than take the first concrete one) for divergence detection */
 int g_yvt_unify_all = 0;
 int an_ie_class_id = -1;
+typedef struct { Compiler *c; int base_depth; TyKind result; } ScanBreakCtx;
+static NtWalkAction scan_break_type_cb(const NodeTable *nt, int id, int d, void *ud) {
+  ScanBreakCtx *u = (ScanBreakCtx *)ud;
+  int depth = u->base_depth + d;
+  if (depth > 32 || !nt_type(nt, id)) return NT_WALK_SKIP;
+  NodeKind ty_k = nt_kind(nt, id);
+  if (ty_k == NK_DefNode) return NT_WALK_SKIP;
+  if (ty_k == NK_BlockNode && depth > 0) return NT_WALK_SKIP; /* inner block's breaks don't escape */
+  if (ty_k == NK_BreakNode) {
+    TyKind t = TY_NIL;
+    int v = nt_ref(nt, id, "arguments");
+    if (v >= 0) {
+      int vargc = 0; const int *vargs = nt_arr(nt, v, "arguments", &vargc);
+      /* `break a, b` and `break *x` leave with the Array they build */
+      if (vargc > 1 || (vargc == 1 && nt_kind(nt, vargs[0]) == NK_SplatNode)) t = TY_POLY_ARRAY;
+      else if (vargc > 0) t = infer_type(u->c, vargs[0]);
+    }
+    if (t != TY_UNKNOWN) u->result = ty_unify(u->result, t);
+    return NT_WALK_SKIP;
+  }
+  return NT_WALK_CONTINUE;
+}
 TyKind scan_break_type(Compiler *c, int id, int depth) {
   if (id < 0 || depth > 32) return TY_UNKNOWN;
-  const NodeTable *nt = c->nt;
-  const char *ty = nt_type(nt, id);
-  NodeKind ty_k = nt_kind(nt, id);
-  if (!ty) return TY_UNKNOWN;
-  if (ty_k == NK_DefNode) return TY_UNKNOWN;
-  if (ty_k == NK_BlockNode && depth > 0) return TY_UNKNOWN; /* inner block's breaks don't escape */
-  if (ty_k == NK_BreakNode) {
-    int v = nt_ref(nt, id, "arguments");
-    if (v < 0) return TY_NIL;
-    int vargc = 0; const int *vargs = nt_arr(nt, v, "arguments", &vargc);
-    /* `break a, b` and `break *x` leave with the Array they build */
-    if (vargc > 1 || (vargc == 1 && nt_kind(nt, vargs[0]) == NK_SplatNode)) return TY_POLY_ARRAY;
-    if (vargc > 0) return infer_type(c, vargs[0]);
-    return TY_NIL;
-  }
-  TyKind result = TY_UNKNOWN;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) {
-    TyKind t = scan_break_type(c, nt_ref_at(nt, id, i), depth + 1);
-    if (t != TY_UNKNOWN) result = ty_unify(result, t);
-  }
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int k = 0; k < n; k++) {
-      TyKind t = scan_break_type(c, ids[k], depth + 1);
-      if (t != TY_UNKNOWN) result = ty_unify(result, t);
-    }
-  }
-  return result;
+  ScanBreakCtx u = { c, depth, TY_UNKNOWN };
+  nt_walk_preorder(c->nt, id, scan_break_type_cb, &u);
+  return u.result;
 }
 TyKind scan_throw_type(Compiler *c, const char *tag) {
   /* Program-wide: a throw can reach its catch through any number of method
@@ -4029,41 +4010,37 @@ static void bsv_arms(Compiler *c, int v, BsvArms *a, int depth);
    The mutable compiler is passed as infer for a live type lookup, or NULL
    to read settled types. A block store gathers individual value arms,
    since joining types may hide one of them. */
-static TyKind block_next_value_type(const Compiler *c, int node, Compiler *infer, BsvArms *arms) {
-  const NodeTable *nt = c->nt;
-  if (node < 0) return TY_UNKNOWN;
+typedef struct { const Compiler *c; Compiler *infer; BsvArms *arms; TyKind r; } BlockNextCtx;
+static NtWalkAction block_next_value_cb(const NodeTable *nt, int node, int depth, void *ud) {
+  (void)depth;
+  BlockNextCtx *u = (BlockNextCtx *)ud;
   NodeKind k = nt_kind(nt, node);
   if (k == NK_NextNode) {
     int a = nt_ref(nt, node, "arguments"); int an = 0;
     const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
     if (an == 1 && nt_kind(nt, av[0]) != NK_SplatNode) {
-      if (!arms) return infer ? infer_type(infer, av[0]) : comp_ntype_settled(c, av[0]);
-      bsv_arms(infer, av[0], arms, 0);
+      if (!u->arms) {
+        TyKind t = u->infer ? infer_type(u->infer, av[0]) : comp_ntype_settled(u->c, av[0]);
+        if (t != TY_UNKNOWN) u->r = (u->r == TY_UNKNOWN) ? t : ty_unify(u->r, t);
+      } else {
+        bsv_arms(u->infer, av[0], u->arms, 0);
+      }
     } else {
       TyKind t = an == 0 ? TY_NIL : TY_POLY_ARRAY;
-      if (!arms) return t;
-      bsv_leaf(arms, t);
+      if (!u->arms) u->r = (u->r == TY_UNKNOWN) ? t : ty_unify(u->r, t);
+      else bsv_leaf(u->arms, t);
     }
-    return TY_UNKNOWN;
+    return NT_WALK_SKIP;
   }
   if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode || k == NK_BlockNode ||
       k == NK_LambdaNode || k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode)
-    return TY_UNKNOWN;
-  TyKind r = TY_UNKNOWN;
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) {
-    TyKind t = block_next_value_type(c, nt_ref_at(nt, node, i), infer, arms);
-    if (t != TY_UNKNOWN) r = (r == TY_UNKNOWN) ? t : ty_unify(r, t);
-  }
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, node, i, &n);
-    for (int j = 0; j < n; j++) {
-      TyKind t = block_next_value_type(c, ids[j], infer, arms);
-      if (t != TY_UNKNOWN) r = (r == TY_UNKNOWN) ? t : ty_unify(r, t);
-    }
-  }
-  return r;
+    return NT_WALK_SKIP;
+  return NT_WALK_CONTINUE;
+}
+static TyKind block_next_value_type(const Compiler *c, int node, Compiler *infer, BsvArms *arms) {
+  BlockNextCtx u = { c, infer, arms, TY_UNKNOWN };
+  nt_walk_preorder(c->nt, node, block_next_value_cb, &u);
+  return u.r;
 }
 
 TyKind block_next_value_ty(Compiler *c, int node) {
@@ -4400,29 +4377,33 @@ TyKind yield_value_type(Compiler *c, int mi) {
    nil question asks for them (nullable_int_value). Set to 2, its `break`s
    too, for a block spliced where the break leaves with the value (instance_exec). */
 int yield_block_tails_next = 0;
-static int ybt_cut;   /* the walk below stopped at its depth cap */
-static int ybt_collect_next(const NodeTable *nt, int id, int *out, int max, int depth) {
-  if (depth > 200) ybt_cut = 1;
-  if (id < 0 || max <= 0 || depth > 200) return 0;
+typedef struct { int *out; int n, max, cut; } YbtNextCtx;
+static NtWalkAction ybt_collect_next_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  YbtNextCtx *u = (YbtNextCtx *)ud;
+  if (depth > 200) { u->cut = 1; return NT_WALK_SKIP; }
   NodeKind k = nt_kind(nt, id);
-  if (k == NK_NextNode || (k == NK_BreakNode && yield_block_tails_next > 1)) { out[0] = id; return 1; }
-  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_WhileNode ||
-      k == NK_UntilNode || k == NK_LambdaNode || k == NK_ForNode || k == NK_BlockNode) return 0;
-  int n = 0;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr && n < max; i++) n += ybt_collect_next(nt, nt_ref_at(nt, id, i), out + n, max - n, depth + 1);
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na && n < max; i++) {
-    int an = 0; const int *ids = nt_arr_at(nt, id, i, &an);
-    for (int j = 0; j < an && n < max; j++) n += ybt_collect_next(nt, ids[j], out + n, max - n, depth + 1);
+  if (k == NK_NextNode || (k == NK_BreakNode && yield_block_tails_next > 1)) {
+    u->out[u->n++] = id;
+    return u->n >= u->max ? NT_WALK_STOP : NT_WALK_SKIP;
   }
-  return n;
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_WhileNode ||
+      k == NK_UntilNode || k == NK_LambdaNode || k == NK_ForNode || k == NK_BlockNode)
+    return NT_WALK_SKIP;
+  return NT_WALK_CONTINUE;
+}
+
+static int ybt_collect_next(const NodeTable *nt, int body, int *out, int max, int *cut) {
+  if (max <= 0) return 0;
+  YbtNextCtx u = { out, 0, max, 0 };
+  nt_walk_preorder(nt, body, ybt_collect_next_cb, &u);
+  if (cut) *cut = u.cut;
+  return u.n;
 }
 
 int an_block_nexts(const NodeTable *nt, int body, int *out, int max) {
-  ybt_cut = 0;
-  int n = ybt_collect_next(nt, body, out, max, 0);
-  return ybt_cut ? -1 : n;
+  int cut = 0;
+  int n = ybt_collect_next(nt, body, out, max, &cut);
+  return cut ? -1 : n;
 }
 
 int yield_block_tails(Compiler *c, int mi, int *out, int max) {
@@ -4450,7 +4431,7 @@ int yield_block_tails(Compiler *c, int mi, int *out, int max) {
         int pbody = yvt_proc_arg_body(c, blk);
         int pn = 0; const int *pd = pbody >= 0 ? nt_arr(nt, pbody, "body", &pn) : NULL;
         if (pd && pn > 0) out[n++] = pd[pn - 1];
-        if (yield_block_tails_next && pd && n < max) n += ybt_collect_next(nt, pbody, out + n, max - n, 0);
+        if (yield_block_tails_next && pd && n < max) n += ybt_collect_next(nt, pbody, out + n, max - n, NULL);
         continue;
       }
       Scope *encl = comp_scope_of(c, cid);
@@ -4461,7 +4442,7 @@ int yield_block_tails(Compiler *c, int mi, int *out, int max) {
     int bb = nt_ref(nt, blk, "body");
     int bn = 0; const int *bd = bb >= 0 ? nt_arr(nt, bb, "body", &bn) : NULL;
     if (bd && bn > 0) out[n++] = bd[bn - 1];
-    if (yield_block_tails_next && bb >= 0 && n < max) n += ybt_collect_next(nt, bb, out + n, max - n, 0);
+    if (yield_block_tails_next && bb >= 0 && n < max) n += ybt_collect_next(nt, bb, out + n, max - n, NULL);
   }
   g_yvt_depth--;
   return n;
@@ -5252,17 +5233,17 @@ static int is_hash_new_block(const NodeTable *nt, int id) {
          nt_kind(nt, recv) == NK_ConstantReadNode &&
          nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Hash");
 }
-static int hash_new_body_needs_frame(Compiler *c, int id, const char *hp, const char *kp) {
-  const NodeTable *nt = c->nt;
-  if (id < 0) return 0;
-  const char *ty = nt_type(nt, id);
+typedef struct { Compiler *c; const char *hp, *kp; } HashNewFrameCtx;
+static NtWalkAction hash_new_body_needs_frame_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  HashNewFrameCtx *u = (HashNewFrameCtx *)ud;
+  if (!nt_type(nt, id)) return NT_WALK_SKIP;
   NodeKind ty_k = nt_kind(nt, id);
-  if (!ty) return 0;
   if (nt_is_lvar_kind(ty_k)) {
     const char *nm = nt_str(nt, id, "name");
-    if (!nm || !((hp && sp_streq(nm, hp)) || (kp && sp_streq(nm, kp)))) return 1;
+    if (!nm || !((u->hp && sp_streq(nm, u->hp)) || (u->kp && sp_streq(nm, u->kp)))) return NT_WALK_STOP;
   }
-  if (ty_k == NK_LambdaNode) return 1;
+  if (ty_k == NK_LambdaNode) return NT_WALK_STOP;
   /* self, or a bare call on it, in a class method: the receiving class the
      method runs for (`_sp_cls`, where subclasses call it too) is a parameter
      of the method's function, which the bare function never had -- it took the
@@ -5270,44 +5251,47 @@ static int hash_new_body_needs_frame(Compiler *c, int id, const char *hp, const 
      the instance (ActiveRecord::Base._load_from_sql's `Hash.new do |h, type|
      h[type] = discriminate_class_for_record(inheritance_column => type) end`) */
   if (ty_k == NK_SelfNode || (ty_k == NK_CallNode && nt_ref(nt, id, "receiver") < 0)) {
-    Scope *es = comp_scope_of(c, id);
-    if (es && es->is_cmethod) return 1;
+    Scope *es = comp_scope_of(u->c, id);
+    if (es && es->is_cmethod) return NT_WALK_STOP;
   }
   /* a nested default block that stays bare is a function of its own, its
      parameters its own; one that does not is a proc made here */
-  if (is_hash_new_block(nt, id)) return hash_new_block_is_proc(c, id);
-  if (ty_k == NK_CallNode && a_proc_create_or_lifted(c, id)) return 1;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++)
-    if (hash_new_body_needs_frame(c, nt_ref_at(nt, id, i), hp, kp)) return 1;
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int k = 0; k < n; k++) if (hash_new_body_needs_frame(c, ids[k], hp, kp)) return 1;
-  }
-  return 0;
+  if (is_hash_new_block(nt, id))
+    return hash_new_block_is_proc(u->c, id) ? NT_WALK_STOP : NT_WALK_SKIP;
+  if (ty_k == NK_CallNode && a_proc_create_or_lifted(u->c, id)) return NT_WALK_STOP;
+  return NT_WALK_CONTINUE;
+}
+static int hash_new_body_needs_frame(Compiler *c, int id, const char *hp, const char *kp) {
+  HashNewFrameCtx u = { c, hp, kp };
+  return nt_walk_preorder(c->nt, id, hash_new_body_needs_frame_cb, &u);
 }
 /* A `return` of the default block itself: not one of a def, a lambda, a proc
    or another default block written in it. */
-static int hash_new_body_returns(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  if (id < 0) return 0;
+static NtWalkAction hash_new_body_returns_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  Compiler *c = (Compiler *)ud;
   NodeKind k = nt_kind(nt, id);
-  if (k == NK_ReturnNode) return 1;
-  if (k == NK_DefNode || k == NK_LambdaNode || is_proc_literal(c, id) || is_hash_new_block(nt, id)) return 0;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (hash_new_body_returns(c, _ch)) return 1; }
-  return 0;
+  if (k == NK_ReturnNode) return NT_WALK_STOP;
+  if (k == NK_DefNode || k == NK_LambdaNode || is_proc_literal(c, id) || is_hash_new_block(nt, id))
+    return NT_WALK_SKIP;
+  return NT_WALK_CONTINUE;
+}
+static int hash_new_body_returns(Compiler *c, int id) {
+  return nt_walk_preorder(c->nt, id, hash_new_body_returns_cb, c);
 }
 /* Marks the Hash.new calls written in a def's own statements, with no block,
    lambda or class body between: there the frame that makes the hash is the
    method's. */
-static void mark_hash_new_in_def(const NodeTable *nt, int id, char *in_def) {
-  if (id < 0 || id >= nt->count) return;
+static NtWalkAction mark_hash_new_in_def_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
   NodeKind k = nt_kind(nt, id);
   if (k == NK_DefNode || k == NK_LambdaNode || k == NK_BlockNode || k == NK_ClassNode || k == NK_ModuleNode ||
-      k == NK_SingletonClassNode) return;
-  if (is_hash_new_block(nt, id)) in_def[id] = 1;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) mark_hash_new_in_def(nt, _ch, in_def); }
+      k == NK_SingletonClassNode) return NT_WALK_SKIP;
+  if (is_hash_new_block(nt, id)) ((char *)ud)[id] = 1;
+  return NT_WALK_CONTINUE;
+}
+static void mark_hash_new_in_def(const NodeTable *nt, int id, char *in_def) {
+  nt_walk_preorder(nt, id, mark_hash_new_in_def_cb, in_def);
 }
 static int hash_new_in_def(Compiler *c, int id) {
   static const Compiler *memo_c; static char *in_def; static int memo_n;

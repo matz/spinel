@@ -1793,19 +1793,60 @@ const char *nt_content(const NodeTable *nt, int id) {
 }
 
 /* Does any node under root have kind k? Descends every ref and array field (the walk is bounded: a tree deeper than 200 has none). */
-static int nt_subtree_has_kind_at(const NodeTable *nt, int root, NodeKind k, int depth) {
-  if (root < 0 || root >= nt->count || depth > 200) return 0;
-  if (nt_kind(nt, root) == k) return 1;
-  const SpNode *nd = &nt->nodes[root];
-  for (int i = 0; i < nd->nr; i++)
-    if (nt_subtree_has_kind_at(nt, nd->r[i].ref, k, depth + 1)) return 1;
-  for (int i = 0; i < nd->na; i++)
-    for (int j = 0; j < nd->a[i].n; j++)
-      if (nt_subtree_has_kind_at(nt, nd->a[i].ids[j], k, depth + 1)) return 1;
-  return 0;
+typedef struct { int id, depth; } NtWalkItem;
+
+int nt_walk_preorder(const NodeTable *nt, int root, NtWalkFn fn, void *ud) {
+  if (!nt || root < 0 || root >= nt->count) return 0;
+  NtWalkItem sbuf[64];
+  NtWalkItem *stk = sbuf;
+  int top = 0, cap = 64;
+  stk[top++] = (NtWalkItem){ root, 0 };
+  int stopped = 0;
+  while (top > 0) {
+    NtWalkItem cur = stk[--top];
+    if (cur.id < 0 || cur.id >= nt->count) continue;
+    NtWalkAction act = fn(nt, cur.id, cur.depth, ud);
+    if (act == NT_WALK_STOP) { stopped = 1; break; }
+    if (act == NT_WALK_SKIP) continue;
+    const SpNode *nd = &nt->nodes[cur.id];
+    int need = nd->nr;
+    for (int i = 0; i < nd->na; i++) need += nd->a[i].n;
+    if (need == 0) continue;
+    if (top + need > cap) {
+      int ncap = cap;
+      while (ncap < top + need) ncap *= 2;
+      if (stk == sbuf) {
+        stk = nt_alloc((size_t)ncap * sizeof *stk);
+        memcpy(stk, sbuf, (size_t)top * sizeof *stk);
+      } else {
+        NtWalkItem *np = realloc(stk, (size_t)ncap * sizeof *stk);
+        if (!np) nt_oom();
+        stk = np;
+      }
+      cap = ncap;
+    }
+    int ndepth = cur.depth + 1;
+    for (int i = nd->na - 1; i >= 0; i--) {
+      const int *ids = nd->a[i].ids;
+      for (int j = nd->a[i].n - 1; j >= 0; j--) {
+        if (ids[j] >= 0) stk[top++] = (NtWalkItem){ ids[j], ndepth };
+      }
+    }
+    for (int i = nd->nr - 1; i >= 0; i--) {
+      int ch = nd->r[i].ref;
+      if (ch >= 0) stk[top++] = (NtWalkItem){ ch, ndepth };
+    }
+  }
+  if (stk != sbuf) free(stk);
+  return stopped;
+}
+
+static NtWalkAction nt_has_kind_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  if (depth > 200) return NT_WALK_SKIP;
+  return nt_kind(nt, id) == *(const NodeKind *)ud ? NT_WALK_STOP : NT_WALK_CONTINUE;
 }
 int nt_subtree_has_kind(const NodeTable *nt, int root, NodeKind k) {
-  return nt_subtree_has_kind_at(nt, root, k, 0);
+  return nt_walk_preorder(nt, root, nt_has_kind_cb, &k);
 }
 int nt_num_refs(const NodeTable *nt, int id) {
   const SpNode *nd = node_at(nt, id);
@@ -1980,19 +2021,15 @@ static int nt_names_a_binding(NodeKind k) {
   }
 }
 
-int nt_param_binds(const NodeTable *nt, int id, const char *name) {
-  if (id < 0) return 0;
+static NtWalkAction nt_param_binds_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
   if (nt_names_a_binding(nt_kind(nt, id))) {
     const char *pn = nt_str(nt, id, "name");
-    if (pn && sp_streq(pn, name)) return 1;
+    if (pn && sp_streq(pn, (const char *)ud)) return NT_WALK_STOP;
   }
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++)
-    if (nt_param_binds(nt, nt_ref_at(nt, id, i), name)) return 1;
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) if (nt_param_binds(nt, ids[j], name)) return 1;
-  }
-  return 0;
+  return NT_WALK_CONTINUE;
+}
+
+int nt_param_binds(const NodeTable *nt, int id, const char *name) {
+  return nt_walk_preorder(nt, id, nt_param_binds_cb, (void *)name);
 }

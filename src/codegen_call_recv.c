@@ -17712,7 +17712,14 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
       /* (a handle the dispatch around this builtin arm holds: its temp) */
       int rh = !nil_rhs ? ran_first_handle(argv[0]) : -1;
       buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, 0, tv, 1, " ", b);
-      if (nil_rhs) buf_printf(b, "sp_RbVal _t%d = sp_box_nil();", tval);
+      if (nil_rhs) {
+        /* (a nil value's own side effects run, before the precheck can raise) */
+        buf_printf(b, "sp_RbVal _t%d = ", tval);
+        if (nt_kind(nt, argv[0]) != NK_NilNode) {
+          buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), sp_box_nil());");
+        }
+        else buf_puts(b, "sp_box_nil();");
+      }
       else if (unk_rhs) { buf_printf(b, "sp_RbVal _t%d = ", tval); emit_boxed(c, argv[0], b); buf_puts(b, ";"); }
       else if (rh >= 0) {
         at = at_eff = TY_STRBUF;
@@ -17742,7 +17749,12 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
         buf_puts(b, ";");
       }
       else { emit_ctype(c, at, b); buf_printf(b, " _t%d = ", tval); emit_one_arg(c, argv[0], 0, b); buf_puts(b, ";"); }
-      buf_puts(b, " switch ("); emit_obj_switch_key(c, tv, b); buf_puts(b, ") {");
+      /* a private or protected writer, or one an `undef_method` removed,
+         raises before the switch, as the statement's does (the dispatch's
+         builtin default re-entering this call ran its own: g_pd_skip) */
+      buf_puts(b, " ");
+      if (g_pd_skip != id) emit_poly_vis_precheck(c, id, tv, b);
+      buf_puts(b, "switch ("); emit_obj_switch_key(c, tv, b); buf_puts(b, ") {");
       char src[32]; snprintf(src, sizeof src, "_t%d", tval);
       char objp[32]; snprintf(objp, sizeof objp, "_t%d.v.p", tv);
       emit_boxed_writer_arms(c, base, name, objp, src, at_eff, argv[0], tv, tval,

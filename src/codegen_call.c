@@ -25345,7 +25345,13 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b) {
          send's writer arms store through: emit_boxed_writer_arms) */
       char wbase[256];
       if (name_is_plain_setter(vnm) && setter_base_name(vnm, wbase, sizeof wbase)) {
-        if (!call_attr_target(c, id, k, wbase, CT_ATTR | CT_WRITER, NULL)) continue;
+        /* (a writer an `undef_method` removed is no target, and the switch
+           still has its arm: the scan below finds the `undef`) */
+        if (!call_attr_target(c, id, k, wbase, CT_ATTR | CT_WRITER, NULL)) {
+          int declared = 0;
+          for (int u = k; u >= 0 && !declared; u = c->classes[u].parent) declared = comp_is_writer(&c->classes[u], wbase);
+          if (!declared) continue;
+        }
       }
       else if (!call_attr_target(c, id, k, vnm, CT_ATTR, NULL)) continue;
       /* undefined unless a class below the `undef` declares the reader

@@ -39,8 +39,8 @@ else
 endif
 
 PRISM_INC    = $(PRISM_DIR)/include
-PRISM_FLAGS  = -DPRISM_EXCLUDE_SERIALIZATION -DPRISM_EXCLUDE_JSON -DPRISM_EXCLUDE_PACK -DPRISM_EXCLUDE_PRETTYPRINT
-PRISM_EXCL   = $(addprefix $(PRISM_DIR)/src/,serialize.c prettyprint.c pack.c)
+PRISM_FLAGS  = -DPRISM_EXCLUDE_SERIALIZATION -DPRISM_EXCLUDE_JSON -DPRISM_EXCLUDE_PRETTYPRINT
+PRISM_EXCL   = $(addprefix $(PRISM_DIR)/src/,serialize.c prettyprint.c)
 PRISM_SRC    = $(filter-out $(PRISM_EXCL),$(wildcard $(PRISM_DIR)/src/*.c)) $(wildcard $(PRISM_DIR)/src/util/*.c)
 PRISM_OBJ    = $(patsubst $(PRISM_DIR)/src/%.c,build/prism/%.o,$(PRISM_SRC))
 PRISM_LIB    = build/libprism.a

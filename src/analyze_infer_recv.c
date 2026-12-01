@@ -800,7 +800,7 @@ static int res_value_dropped(Compiler *c, int n, int top) {
       continue;
     }
     if (uk == NK_ElseNode || uk == NK_ParenthesesNode) continue;
-    if (uk == NK_WhileNode || uk == NK_UntilNode) return 1;
+    if (nt_is_while_or_until_kind(uk)) return 1;
     if (uk == NK_BlockNode) {
       if (up == top) return 0;
       int call = par[up];
@@ -1635,7 +1635,7 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
          sp_streq(name, "remove_instance_variable")) && argc >= 1 &&
         !comp_call_reaches_own(c, id, cid, name)) {
       NodeKind a0k = nt_kind(nt, argv[0]);
-      if (a0k == NK_SymbolNode || a0k == NK_StringNode) {
+      if (nt_is_str_or_sym_kind(a0k)) {
         const char *sym = a0k == NK_SymbolNode
                             ? nt_str(nt, argv[0], "value") : nt_str(nt, argv[0], "content");
         /* A name in the layout yields its declared type; an undefined-but-valid

@@ -443,7 +443,7 @@ int emit_call_synchronize_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
          a call) is held by this temp alone: the body and the exception it
          raises allocate */
       { NodeKind rk = nt_kind(c->nt, recv);
-        if (rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode &&
+        if (!nt_is_lvar_or_ivar_read_kind(rk) &&
             rk != NK_ConstantReadNode && rk != NK_ConstantPathNode && rk != NK_GlobalVariableReadNode &&
             rk != NK_ClassVariableReadNode)
           buf_printf(b, "SP_GC_ROOT(_t%d); ", mtmp); }

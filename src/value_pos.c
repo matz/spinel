@@ -461,7 +461,7 @@ int vp_up_def(const NodeTable *nt, const VpUp *up) {
 int vp_up_loop(const NodeTable *nt, const VpUp *up) {
   if (up->kind != VPU_ENDED) return -1;
   NodeKind k = nt_kind(nt, up->parent);
-  return (k == NK_WhileNode || k == NK_UntilNode) && nt_ref(nt, up->parent, "statements") == up->node ? up->parent : -1;
+  return (nt_is_while_or_until_kind(k)) && nt_ref(nt, up->parent, "statements") == up->node ? up->parent : -1;
 }
 
 int vp_up_block_call(const NodeTable *nt, const int *par, const VpUp *up) {
@@ -627,7 +627,7 @@ void value_pos_dump(const NodeTable *nt, FILE *out) {
   vp_dump_scope(nt, par, out, ord, NULL, 1, nt_ref(nt, nt->root_id, "statements"));
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
-    if ((k != NK_DefNode && k != NK_BlockNode && k != NK_LambdaNode) || nt_int(nt, id, "node_file", 0) != 0) continue;
+    if ((!nt_is_callable_kind(k)) || nt_int(nt, id, "node_file", 0) != 0) continue;
     const char *name = nt_str(nt, id, "name");
     char title[256];
     if (k == NK_DefNode) snprintf(title, sizeof title, "def %s", name ? name : "?");

@@ -1682,7 +1682,7 @@ static int mutator0_block_droppable(Compiler *c, int id) {
   if (ex < 0) return 0;
   NodeKind ek = nt_kind(nt, ex);
   if (ek == NK_NilNode || ek == NK_LambdaNode) return 1;
-  if (ek != NK_LocalVariableReadNode && ek != NK_InstanceVariableReadNode) return 0;
+  if (!nt_is_lvar_or_ivar_read_kind(ek)) return 0;
   TyKind et = comp_ntype(c, ex);
   return et == TY_PROC || et == TY_NIL;
 }

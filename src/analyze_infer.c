@@ -880,7 +880,7 @@ static void hv_build(Compiler *c) {
     int r = nt_ref(nt, id, "receiver");
     if (r < 0) continue;
     NodeKind rk = nt_kind(nt, r);
-    if (rk != NK_InstanceVariableReadNode && rk != NK_LocalVariableReadNode) continue;
+    if (!nt_is_lvar_or_ivar_read_kind(rk)) continue;
     int op = hv_op_ok(nt, id);
     if (!op) continue;
     ok[r] = 1;
@@ -904,7 +904,7 @@ static void hv_build(Compiler *c) {
      outside an instance method poisons the name */
   for (int id = 0; id < n; id++) {
     NodeKind k = nt_kind(nt, id);
-    int is_read = (k == NK_InstanceVariableReadNode || k == NK_LocalVariableReadNode);
+    int is_read = (nt_is_lvar_or_ivar_read_kind(k));
     int is_ivw = (k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode ||
                   k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableOperatorWriteNode ||
                   k == NK_InstanceVariableTargetNode);
@@ -944,7 +944,7 @@ static void hv_build(Compiler *c) {
 int hv_value_class(Compiler *c, int recv) {
   if (recv < 0 || g_hv_building) return -1;
   NodeKind rk = nt_kind(c->nt, recv);
-  if (rk != NK_InstanceVariableReadNode && rk != NK_LocalVariableReadNode) return -1;
+  if (!nt_is_lvar_or_ivar_read_kind(rk)) return -1;
   if (g_hv_gen != g_narrow_gen || g_hv_nt != c->nt) hv_build(c);
   int kind, owner, outside; const char *name;
   if (!hv_slot_key(c, recv, &kind, &owner, &name, &outside)) return -1;
@@ -1005,9 +1005,9 @@ TyKind ie_block_break_next_ty(Compiler *c, int node) {
        so does a bare `break`, which leaves a lambda with nil (#8277) */
     return TY_NIL;
   }
-  if (ty_k == NK_WhileNode || ty_k == NK_UntilNode || ty_k == NK_ForNode ||
-      ty_k == NK_BlockNode || ty_k == NK_LambdaNode || ty_k == NK_DefNode ||
-      ty_k == NK_ClassNode || ty_k == NK_ModuleNode) return TY_UNKNOWN;
+  if (nt_is_loop_kind(ty_k) ||
+      nt_is_callable_kind(ty_k) ||
+      nt_is_class_or_mod_kind(ty_k)) return TY_UNKNOWN;
   TyKind r = TY_UNKNOWN;
   int ch;
   for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) {
@@ -1044,9 +1044,9 @@ static TyKind then_next_array_ty(Compiler *c, int node) {
     TyKind t = infer_type(c, av[0]);
     return then_array_kind_joins(t) ? t : TY_UNKNOWN;
   }
-  if (ty_k == NK_WhileNode || ty_k == NK_UntilNode || ty_k == NK_ForNode ||
-      ty_k == NK_BlockNode || ty_k == NK_LambdaNode || ty_k == NK_DefNode ||
-      ty_k == NK_ClassNode || ty_k == NK_ModuleNode) return TY_UNKNOWN;
+  if (nt_is_loop_kind(ty_k) ||
+      nt_is_callable_kind(ty_k) ||
+      nt_is_class_or_mod_kind(ty_k)) return TY_UNKNOWN;
   TyKind r = TY_UNKNOWN;
   int ch;
   for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) {
@@ -1085,9 +1085,9 @@ static int then_next_other_scalar_ex(Compiler *c, int node, TyKind tail, int nil
     if (nil_fits && t == TY_NIL) return 0;
     return ty_unify(t, tail) != tail || (t == TY_NIL && tail != TY_NIL && tail != TY_POLY);
   }
-  if (ty_k == NK_WhileNode || ty_k == NK_UntilNode || ty_k == NK_ForNode ||
-      ty_k == NK_BlockNode || ty_k == NK_LambdaNode || ty_k == NK_DefNode ||
-      ty_k == NK_ClassNode || ty_k == NK_ModuleNode) return 0;
+  if (nt_is_loop_kind(ty_k) ||
+      nt_is_callable_kind(ty_k) ||
+      nt_is_class_or_mod_kind(ty_k)) return 0;
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (then_next_other_scalar_ex(c, _ch, tail, nil_fits)) return 1; }
   return 0;
 }
@@ -1117,9 +1117,9 @@ int block_has_top_break(Compiler *c, int node) {
   NodeKind k = nt_kind(nt, node);
   if (k == NK_NONE) return 0;
   if (k == NK_BreakNode) return 1;
-  if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode ||
+  if (nt_is_loop_kind(k) ||
       k == NK_LambdaNode || k == NK_DefNode ||
-      k == NK_ClassNode || k == NK_ModuleNode) return 0;
+      nt_is_class_or_mod_kind(k)) return 0;
   if (k == NK_CallNode && nt_ref(nt, node, "block") >= 0) return 0;
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (block_has_top_break(c, _ch)) return 1; }
   return 0;
@@ -1134,7 +1134,7 @@ int block_has_top_break(Compiler *c, int node) {
 int loop_never_completes(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   NodeKind k = node >= 0 ? nt_kind(nt, node) : NK_NONE;
-  if (k != NK_WhileNode && k != NK_UntilNode) return 0;
+  if (!nt_is_while_or_until_kind(k)) return 0;
   int pred = nt_ref(nt, node, "predicate");
   NodeKind pk = pred >= 0 ? nt_kind(nt, pred) : NK_NONE;
   if (pk != (k == NK_WhileNode ? NK_TrueNode : NK_FalseNode)) return 0;
@@ -1762,7 +1762,7 @@ static int an_untyped_read_leaf(const VpLeaf *leaf, void *ud) {
   const NodeTable *nt = u->c->nt;
   for (int n = leaf->node, d = 0; n >= 0; d++) {
     NodeKind k = nt_kind(nt, n);
-    if (k == NK_InstanceVariableReadNode || k == NK_LocalVariableReadNode) {
+    if (nt_is_lvar_or_ivar_read_kind(k)) {
       u->hit = infer_type(u->c, n) == TY_UNKNOWN;
       return u->hit;
     }
@@ -3349,7 +3349,7 @@ TyKind infer_call(Compiler *c, int id) {
     NodeKind wrk = wr >= 0 ? nt_kind(c->nt, nt_paren_single(c->nt, wr)) : NK_NONE;
     int wac = 0; call_args(c->nt, id, &wac);
     if (wn && wb >= 0 && nt_kind(c->nt, wb) == NK_BlockNode && poly_enum_op_for(wn) && wac == 0 && !nt_safe_nav(c->nt, id) &&
-        (wrk == NK_LocalVariableReadNode || wrk == NK_InstanceVariableReadNode) && comp_ntype(c, wr) == TY_POLY)
+        (nt_is_lvar_or_ivar_read_kind(wrk)) && comp_ntype(c, wr) == TY_POLY)
       return TY_POLY;
   }
   return t;
@@ -7723,8 +7723,8 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
        beside the layout's read, so the call is boxed */
     if (poly_recv_defines(c, id, name)) { *out = TY_POLY; return 1; }
     /* a computed name: whichever field it names when it runs, boxed (#8219) */
-    if (argc == 1 && !(a0k == NK_SymbolNode || a0k == NK_StringNode)) { *out = TY_POLY; return 1; }
-    if (a0k == NK_SymbolNode || a0k == NK_StringNode) {
+    if (argc == 1 && !nt_is_str_or_sym_kind(a0k)) { *out = TY_POLY; return 1; }
+    if (nt_is_str_or_sym_kind(a0k)) {
       const char *sym = a0k == NK_SymbolNode
                           ? nt_str(nt, argv[0], "value") : nt_str(nt, argv[0], "content");
       if (sym && sym[0] == '@') {
@@ -12453,7 +12453,7 @@ TyKind infer_uncached(Compiler *c, int id) {
   if (nk == NK_NilNode)                 return TY_NIL;
   /* A while/until loop in value position evaluates to nil (a valued `break`
      is a separate gap); type it as poly so the slot holds a boxed nil. */
-  if (nk == NK_WhileNode || nk == NK_UntilNode || nk == NK_ForNode) return TY_POLY;
+  if (nt_is_loop_kind(nk)) return TY_POLY;
   if (nk == NK_RangeNode) {
     /* infer the bounds so codegen can tell an int range from a string range */
     int lo = nt_ref(nt, id, "left"), hi = nt_ref(nt, id, "right");
@@ -13094,7 +13094,7 @@ TyKind infer_uncached(Compiler *c, int id) {
          whole hash to UNKNOWN (which would reject `{ "k" => [] }`). */
       if (vt_elem == TY_UNKNOWN) {
         NodeKind vnode_k = nt_kind(nt, vnode);
-        if ((vnode_k == NK_HashNode || vnode_k == NK_KeywordHashNode ||
+        if ((nt_is_hash_kind(vnode_k) ||
                          vnode_k == NK_ArrayNode))
           vt_elem = TY_POLY;
       }
@@ -13153,7 +13153,7 @@ TyKind infer_uncached(Compiler *c, int id) {
   }
   { TyKind r; if (infer_yield_node(c, id, nt, nk, &r)) return r; }
   if (nt_is_super_kind(nk)) return infer_super(c, id);
-  if (nk == NK_AndNode || nk == NK_OrNode) {
+  if (nt_is_logical_op_kind(nk)) {
     int lnd = nt_ref(nt, id, "left"), rnd = nt_ref(nt, id, "right");
     TyKind lt = infer_type(c, lnd);
     TyKind rt = infer_type(c, rnd);
@@ -13690,7 +13690,7 @@ static int an_rat_value_d(Compiler *c, int n, int depth) {
   if (g_promote_mode && an_rat_boxed(n)) return 1;
   if (an_rat_arith(c, n, depth)) return 1;
   NodeKind k = nt_kind(c->nt, n);
-  if (k != NK_LocalVariableReadNode && k != NK_InstanceVariableReadNode) return 0;
+  if (!nt_is_lvar_or_ivar_read_kind(k)) return 0;
   HolderRef h;
   if (!holder_of_node(c, n, &h) || !h.name) return 0;
   int key = -1;
@@ -13989,7 +13989,7 @@ void infer_subtree(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   NodeKind ty_k = nt_kind(nt, id);
   if (ty_k == NK_NONE) return;
-  if (ty_k == NK_DefNode || ty_k == NK_ClassNode || ty_k == NK_ModuleNode) return;
+  if (nt_is_class_mod_def_kind(ty_k)) return;
   { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) infer_subtree(c, _ch); }
   infer_type(c, id);
 }

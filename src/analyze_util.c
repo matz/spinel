@@ -127,7 +127,7 @@ static void const_pair_add(ANameHash *out, const char *pn, const char *nm) {
 static void body_const_writes(const Compiler *c, const NodeTable *nt, int n, const char *pn, ANameHash *out) {
   if (n < 0) return;
   NodeKind k = nt_kind(nt, n);
-  if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_DefNode) return;
+  if (nt_is_scope_owner_kind(k)) return;
   /* (a multiple assignment's target too: `P, Q = ...`) */
   if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
       k == NK_ConstantOperatorWriteNode || k == NK_ConstantTargetNode)
@@ -1609,7 +1609,7 @@ int an_calls_named_next(int id) { return (id >= 0 && id < g_cn_cnt) ? g_cn_next[
 /* A Symbol or String argument's text, or NULL. */
 const char *an_literal_name(const NodeTable *nt, int node) {
   NodeKind k = node >= 0 ? nt_kind(nt, node) : NK_NONE;
-  if (k != NK_SymbolNode && k != NK_StringNode) return NULL;
+  if (!nt_is_str_or_sym_kind(k)) return NULL;
   const char *v = nt_str(nt, node, "value");
   if (!v) v = nt_str(nt, node, "unescaped");
   /* (a String literal as the parser gives it holds its text as content) */
@@ -3204,7 +3204,7 @@ static int cwtv_scan(Compiler *c, const char *nm) {
     if (!cn || !sp_streq(cn, "const_set")) continue;
     int r = nt_ref(nt, call, "receiver");
     NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NilNode;
-    if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) continue;
+    if (nt_is_const_ref_kind(rk)) continue;
     int an; const int *av = nt_call_args(nt, call, &an);
     const char *sn = an >= 1 && nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") : NULL;
     if (!sn || sp_streq(sn, nm)) return 1;
@@ -3349,7 +3349,7 @@ int struct_member_idx(Compiler *c, ClassInfo *sc, int keynode) {
   const NodeTable *nt = c->nt;
   NodeKind kk = nt_kind(nt, keynode);
   if (kk == NK_NONE) return -1;
-  if (kk == NK_SymbolNode || kk == NK_StringNode) {
+  if (nt_is_str_or_sym_kind(kk)) {
     const char *kn = kk == NK_SymbolNode ? nt_str(nt, keynode, "value")
                                                  : nt_str(nt, keynode, "content");
     if (!kn) return -1;
@@ -3449,7 +3449,7 @@ static NtWalkAction subtree_has_return_cb(const NodeTable *nt, int id, int depth
   if (id == *(const int *)ud) return NT_WALK_SKIP;
   NodeKind k = nt_kind(nt, id);
   if (k == NK_ReturnNode) return NT_WALK_STOP;
-  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return NT_WALK_SKIP;
+  if (nt_is_class_mod_def_kind(k)) return NT_WALK_SKIP;
   return NT_WALK_CONTINUE;
 }
 int subtree_has_return(const NodeTable *nt, int root, int skip) {
@@ -3993,7 +3993,7 @@ static int yvt_reaches(Compiler *c, int cid, int mi) {
   int crecv = nt_ref(nt, cid, "receiver");
   if (!cn || !sp_streq(cn, "new") || crecv < 0 || nt_ref(nt, cid, "block") < 0) return 0;
   NodeKind rk = nt_kind(nt, crecv);
-  if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) return 0;
+  if (nt_is_const_ref_kind(rk)) return 0;
   TyKind rt = infer_type(c, crecv);
   if (rt != TY_POLY && !(rt == TY_CLASS && class_var_static_ci(c, crecv) < 0)) return 0;
   int an; const int *av = nt_call_args(nt, cid, &an);
@@ -4118,7 +4118,7 @@ static void bsv_arms(Compiler *c, int v, BsvArms *a, int depth) {
     for (int w = 0; w < nw; w++) bsv_arms(c, nt_ref(nt, whens[w], "statements"), a, depth + 1);
     bsv_arms(c, nt_ref(nt, v, "else_clause"), a, depth + 1);
   }
-  else if (k == NK_AndNode || k == NK_OrNode) {
+  else if (nt_is_logical_op_kind(k)) {
     bsv_arms(c, nt_ref(nt, v, "left"), a, depth + 1);
     bsv_arms(c, nt_ref(nt, v, "right"), a, depth + 1);
   }
@@ -6514,7 +6514,7 @@ int local_sole_range_node(Compiler *c, int recv) {
     if (ep < 0) continue;
     NodeKind ek = nt_kind(nt, ep);
     if (ek != NK_IntegerNode && ek != NK_FloatNode && ek != NK_NilNode &&
-        ek != NK_ConstantReadNode && ek != NK_ConstantPathNode)
+        !nt_is_const_ref_kind(ek))
       return -1;
   }
   return val;
@@ -6544,8 +6544,8 @@ static int node_is_container_read(const NodeTable *nt, int n) {
   return en && (sp_streq(en, "[]") || sp_streq(en, "first") || sp_streq(en, "last") ||
                 sp_streq(en, "fetch") || sp_streq(en, "at") || sp_streq(en, "dig") ||
                 sp_streq(en, "sample")) &&
-         (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode ||
-          rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode);
+         (nt_is_const_ref_kind(rk) ||
+          nt_is_lvar_or_ivar_read_kind(rk));
 }
 
 /* A dynamic-send name is genuinely runtime-computed -- and so cannot be covered
@@ -6692,7 +6692,7 @@ static int param_handed_computed_name(Compiler *c, int arg, const char *vn, int 
     }
     NodeKind xk = nt_kind(nt, x);
     if (nt_is_nonpos_arg_kind(xk)) continue;
-    if (value_is_computed_name(c, x) || ((xk == NK_LocalVariableReadNode || xk == NK_InstanceVariableReadNode) && send_name_is_computed(c, x, mm_hop ? depth : depth + 1))) res = 1;
+    if (value_is_computed_name(c, x) || ((nt_is_lvar_or_ivar_read_kind(xk)) && send_name_is_computed(c, x, mm_hop ? depth : depth + 1))) res = 1;
   }
   /* the memo may have been rebuilt by a deeper call: write only into the live one */
   if (key >= 0 && c->send_param_memo && c->send_param_memo_nodes == nt->count && key < c->send_param_memo_n)
@@ -6718,7 +6718,7 @@ static int send_name_is_computed(Compiler *c, int arg, int depth) {
       int wv = nt_ref(nt, ws[i], "value");
       NodeKind wk = nt_kind(nt, wv);
       if (value_is_computed_name(c, wv) ||
-          ((wk == NK_LocalVariableReadNode || wk == NK_InstanceVariableReadNode) && send_name_is_computed(c, wv, depth + 1)))
+          ((nt_is_lvar_or_ivar_read_kind(wk)) && send_name_is_computed(c, wv, depth + 1)))
         return 1;
     }
     return 0;
@@ -7051,7 +7051,7 @@ int an_super_backtick_shape(Compiler *c, int id, const Scope *s, int *arg) {
     int an; const int *av = nt_call_args(nt, id, &an);
     if (an != 1 || nt_ref(nt, id, "block") >= 0) return 0;
     NodeKind ak = nt_kind(nt, av[0]);
-    if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) return 0;
+    if (nt_is_nonpos_arg_kind(ak)) return 0;
     *arg = av[0];
     return 1;
   }
@@ -7228,7 +7228,7 @@ static int si_raise_may_stop(Compiler *c, int id) {
   if (ak == NK_CallNode && nt_ref(nt, a, "receiver") >= 0 && nt_str(nt, a, "name") &&
       (sp_streq(nt_str(nt, a, "name"), "new") || sp_streq(nt_str(nt, a, "name"), "exception")))
     a = nt_ref(nt, a, "receiver"), ak = nt_kind(nt, a);
-  if (ak != NK_ConstantReadNode && ak != NK_ConstantPathNode) return 1;
+  if (!nt_is_const_ref_kind(ak)) return 1;
   return si_class_may_stop(c, a, 0);
 }
 
@@ -7409,7 +7409,7 @@ static void si_facts(Compiler *c) {
     if (c->classes[k].name && c->classes[k].def_node >= 0 && is_builtin_class_name(c->classes[k].name)) f->reopen[f->nreopen++] = k;
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
-    const char *nm = (k == NK_ConstantReadNode || k == NK_ConstantPathNode) ? key_name(c, id) : NULL;
+    const char *nm = (nt_is_const_ref_kind(k)) ? key_name(c, id) : NULL;
     if (nm && (sp_streq(nm, "Queue") || sp_streq(nm, "SizedQueue") || sp_streq(nm, "ClosedQueueError"))) f->queues = 1;
     if (k == NK_CallNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "lazy")) f->lazy = 1;
   }

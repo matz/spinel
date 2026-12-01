@@ -963,9 +963,9 @@ int loop_has_valued_break(Compiler *c, int root) {
       if (a >= 0) nt_arr(nt, a, "arguments", &an);
       return an > 0;
     }
-    if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode ||
-        k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode ||
-        k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode)
+    if (nt_is_loop_kind(k) ||
+        nt_is_callable_kind(k) ||
+        nt_is_module_body_kind(k))
       return 0;
   }
   { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) if (loop_has_valued_break(c, _ch)) return 1; }
@@ -1115,7 +1115,7 @@ static int idx_opw_node_is_cheap(const NodeTable *nt, int node) {
   return (k == NK_LocalVariableReadNode ||
                k == NK_InstanceVariableReadNode ||
                k == NK_IntegerNode || k == NK_FloatNode ||
-               k == NK_StringNode || k == NK_SymbolNode);
+               nt_is_str_or_sym_kind(k));
 }
 
 /* Emit a read of recv[key] for the receiver shapes emit_index_op_write
@@ -2104,7 +2104,7 @@ void emit_expr(Compiler *c, int id, Buf *b) {
   NodeKind ok = nt_kind(c->nt, id);
   int leaf_o = !bound && want_o && !is_o && (ok == NK_NilNode || opr.kind == RK_OPT);
   g_oint_read = (is_o || leaf_o) &&
-                (ok == NK_LocalVariableReadNode || ok == NK_InstanceVariableReadNode ||
+                (nt_is_lvar_or_ivar_read_kind(ok) ||
                  ok == NK_ClassVariableReadNode || ok == NK_GlobalVariableReadNode);
   int wrap_arg = is_o && !want_o, wrap_of = want_o && !is_o && !leaf_o;
   /* a wrapper pending: the node is rendered aside first, since a text that
@@ -4548,9 +4548,9 @@ static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       res = "nil";
     /* A composite expression answers "expression" even when its OPERANDS
        are undefined -- defined? never evaluates its argument. */
-    else if (vk == NK_AndNode || vk == NK_OrNode ||
+    else if (nt_is_logical_op_kind(vk) ||
              vk == NK_RangeNode ||
-             vk == NK_HashNode || vk == NK_KeywordHashNode ||
+             nt_is_hash_kind(vk) ||
              vk == NK_InterpolatedStringNode ||
              vk == NK_RegularExpressionNode ||
              vk == NK_LambdaNode || vk == NK_IfNode ||
@@ -4560,7 +4560,7 @@ static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, 
              vk == NK_InterpolatedRegularExpressionNode ||
              vk == NK_SourceFileNode || vk == NK_SourceLineNode ||
              vk == NK_SourceEncodingNode || vk == NK_ForNode ||
-             vk == NK_WhileNode || vk == NK_UntilNode)
+             nt_is_while_or_until_kind(vk))
       res = "expression";
   }
   /* a CONTAINER literal builds its elements, so an unresolvable constant
@@ -5014,7 +5014,7 @@ else {
     buf_printf(b, "_t%d", t);
     return 1;
   }
-  if (ty_k == NK_HashNode || ty_k == NK_KeywordHashNode) {
+  if (nt_is_hash_kind(ty_k)) {
     Repr hr = repr_of(c, id);
     TyKind ht = hr.as_ty;
     const char *hn = ty_hash_cname(ht);
@@ -5563,7 +5563,7 @@ static int emit_if_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKi
 int logic_value_handle(Compiler *c, int v) {
   int u = nt_paren_single(c->nt, v);
   NodeKind k = u >= 0 ? nt_kind(c->nt, u) : NK_NONE;
-  if (k != NK_OrNode && k != NK_AndNode) return 0;
+  if (!nt_is_logical_op_kind(k)) return 0;
   int left = nt_ref(c->nt, u, "left");
   Repr lr = repr_of(c, left);
   return ((lr.as_ty == TY_STRING && lr.strbuf_src == RS_HANDLE) || lr.as_ty == TY_STRBUF) &&
@@ -5655,7 +5655,7 @@ static int emit_rescue_modifier_elided(Compiler *c, int id, int e, Buf *b) {
 }
 
 static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {
-  if (ty_k == NK_AndNode || ty_k == NK_OrNode) {
+  if (nt_is_logical_op_kind(ty_k)) {
     int is_and = ty_k == NK_AndNode;
     int left = nt_ref(nt, id, "left"), right = nt_ref(nt, id, "right");
     TyKind lt = repr_of(c, left).as_ty, res = repr_of(c, id).as_ty;
@@ -6785,7 +6785,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
   }
   if (emit_range_expr(c, id, b, nt, ty_k)) return;
   if (emit_local_ivar_write_expr(c, id, b, nt, ty_k)) return;
-  if (ty_k == NK_WhileNode || ty_k == NK_UntilNode) {
+  if (nt_is_while_or_until_kind(ty_k)) {
     /* A loop in value position evaluates to nil, unless a valued `break`
        supplies a value. When it can, declare a poly result temp defaulting to
        nil, point the break-value target at it while emitting the loop, and yield

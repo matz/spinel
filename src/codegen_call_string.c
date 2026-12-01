@@ -337,7 +337,7 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
     int tbox = ++g_tmp;
     NodeKind rk = nt_kind(nt, recv);
     buf_printf(b, ")); SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", ten, tbox);
-    if (rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode) emit_boxed(c, recv, b);
+    if (nt_is_lvar_or_ivar_read_kind(rk)) emit_boxed(c, recv, b);
     else buf_printf(b, "sp_box_str_new(_t%d)", tsg);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); "
                   "sp_enum_with_gsub(_t%d, _t%d, _t%d, "
@@ -1013,7 +1013,7 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
        read through the integer slot, where the pointer became a wild index
        (#3653) */
     TyKind lmat = comp_ntype(c, argv[0]);
-    if (ak == NK_StringNode || ak == NK_SymbolNode) {
+    if (nt_is_str_or_sym_kind(ak)) {
       buf_puts(b, "sp_re_named_capture(sp_re_last_pat, ");
       if (ak == NK_SymbolNode) emit_str_literal(b, nt_str(nt, argv[0], "value"));
       else emit_expr(c, argv[0], b);

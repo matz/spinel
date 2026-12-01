@@ -4375,7 +4375,7 @@ static int ct_raise_class(Compiler *c, int id, int *val) {
   if (!cplan_kernel_raise(c, id)) return -1;
   int ac; const int *av = nt_call_args(nt, id, &ac);
   NodeKind k = ac > 0 ? nt_kind(nt, av[0]) : NK_NONE;
-  if (k != NK_ConstantReadNode && k != NK_ConstantPathNode) {
+  if (!nt_is_const_ref_kind(k)) {
     *val = ac > 0 && class_recv_may_be_dynamic(c, av[0]);
     return -1;
   }
@@ -11364,7 +11364,7 @@ static int cplan_module_args(Compiler *c, int id) {
   if (n < 1 || !av) return 0;
   for (int i = 0; i < n; i++) {
     NodeKind k = nt_kind(nt, av[i]);
-    int ci = k == NK_ConstantReadNode || k == NK_ConstantPathNode ? const_node_class_index(c, av[i]) : -1;
+    int ci = nt_is_const_ref_kind(k) ? const_node_class_index(c, av[i]) : -1;
     if (ci < 0 || !comp_class_is_module(c, &c->classes[ci])) return 0;
   }
   return 1;
@@ -11540,7 +11540,7 @@ static int ver_list_held(Compiler *c, int id) {
   int r = nt_ref(nt, id, "receiver"), sg = !is_instance_method_list(name);
   if (!c->nver_refl && !c->nver_refl_priv && !c->ncond_disp) return 0;
   NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
-  if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) {
+  if (nt_is_const_ref_kind(rk)) {
     int k = cplan_const_recv_class(c, id, r, NULL);
     /* a read a pass rewrote from a local has no place in the record: its
        name, as the list builtin resolves it */
@@ -11874,7 +11874,7 @@ static const char *cplan_runtime_send_what(Compiler *c, int id) {
   NodeKind a0_k = nt_kind(nt, av[0]);
   /* a literal name should have been rewritten already; only a runtime name
      (a variable, a method result, an interpolated string, ...) reaches here */
-  if (a0_k == NK_SymbolNode || a0_k == NK_StringNode) return NULL;
+  if (nt_is_str_or_sym_kind(a0_k)) return NULL;
   /* lowered to a static name-dispatch (desugar_dynamic_send) over the
      program's literals AND the methods it defines: a computed name (an
      interpolated `"#{name}="`, a concatenation) resolves there too, and a
@@ -11899,7 +11899,7 @@ static const char *cplan_runtime_const_get_what(Compiler *c, int id) {
   int an; const int *av = nt_call_args(nt, id, &an);
   if (an < 1 || !av) return NULL;
   NodeKind k = nt_kind(nt, av[0]);
-  if (k == NK_SymbolNode || k == NK_StringNode) return NULL;
+  if (nt_is_str_or_sym_kind(k)) return NULL;
   { int dn = 0; nt_arr(nt, id, "dyn_cget_arms", &dn); if (dn > 0) return NULL; }
   if (!cplan_reachable(c, id)) return NULL;
   if (cplan_user_names(c, "const_get")) return NULL;   /* user-defined: normal dispatch */
@@ -16673,7 +16673,7 @@ static int ver_in_unrun_body(const Compiler *c, const int *par, int n) {
   for (int a = par[n]; a >= 0 && par[a] >= 0; a = par[a]) {
     NodeKind k = nt_kind(c->nt, a), pk = nt_kind(c->nt, par[a]);
     if (k == NK_DefNode) return 0;
-    if (k == NK_BeginNode && (pk == NK_ClassNode || pk == NK_ModuleNode || pk == NK_SingletonClassNode)) return 1;
+    if (k == NK_BeginNode && (nt_is_module_body_kind(pk))) return 1;
   }
   return 0;
 }
@@ -17661,7 +17661,7 @@ static void ver_named_facts(Compiler *c, VerNamedAsks *q, int demand) {
   unsigned char *sup = sp_xcalloc((size_t)c->nscopes + 1, 1);
   for (int id = 0, n0 = nt->count; id < n0; id++) {   /* (the methods a super reaches, asked once a super) */
     NodeKind k = nt_kind(nt, id);
-    Scope *s = (k == NK_SuperNode || k == NK_ForwardingSuperNode) ? comp_scope_of(c, id) : NULL;
+    Scope *s = (nt_is_super_kind(k)) ? comp_scope_of(c, id) : NULL;
     int t = s && s->class_id >= 0 && s->name ? cplan_super_target(c, id, s, NULL) : -1;
     if (t >= 0 && t < c->nscopes) sup[t] = 1;
   }

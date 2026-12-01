@@ -1272,7 +1272,7 @@ int emit_marshal_value_call(Compiler *c, int id, Buf *b) {
   int dump = sp_streq(name, "dump");
   if (!dump && !sp_streq(name, "load") && !sp_streq(name, "restore")) return 0;
   NodeKind rk = nt_kind(nt, recv);
-  if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) return 0;
+  if (nt_is_const_ref_kind(rk)) return 0;
   TyKind rt = comp_ntype(c, recv);
   if ((rt != TY_POLY && rt != TY_CLASS) || nt_kind(nt, argv[0]) == NK_SplatNode) return 0;
   if (repr_of(c, id).kind != RK_BOXED || recv_user_defines(c, name)) return 0;

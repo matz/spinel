@@ -1019,7 +1019,7 @@ static void nf_next_mark_back(NF *f, int n, int depth) {
   const NodeTable *nt = f->nt;
   if (n < 0 || depth > 512) return;
   NodeKind k = nt_kind(nt, n);
-  if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode) return;
+  if (nt_is_callable_kind(k)) return;
   if (k == NK_NextNode) {
     int an; const int *av = nt_call_args(nt, n, &an);
     if (an == 1 && nt_kind(nt, av[0]) != NK_SplatNode)
@@ -1776,7 +1776,7 @@ static int nf_next_nil(NF *f, int n, int depth) {
   const NodeTable *nt = f->nt;
   if (n < 0 || depth > 512) return 0;
   NodeKind k = nt_kind(nt, n);
-  if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode) return 0;
+  if (nt_is_callable_kind(k)) return 0;
   if (k == NK_NextNode) {
     int an; const int *av = nt_call_args(nt, n, &an);
     return an == 0 ? NFW_NIL : an == 1 ? nf_expr(f, av[0]) : NFW_NONE;
@@ -1793,7 +1793,7 @@ static int nf_next_elem(NF *f, int n, int depth, int edepth) {
   const NodeTable *nt = f->nt;
   if (n < 0 || depth > 512) return 0;
   NodeKind k = nt_kind(nt, n);
-  if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode) return 0;
+  if (nt_is_callable_kind(k)) return 0;
   if (k == NK_NextNode) {
     int an; const int *av = nt_call_args(nt, n, &an);
     if (an == 0) return NFW_ELEM_NIL;
@@ -2040,7 +2040,7 @@ void an_nil_facts(Compiler *c) {
     const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
     for (int i = 0; i < an; i++) {
       NodeKind ak = nt_kind(nt, av[i]);
-      const char *s = ak == NK_SymbolNode || ak == NK_StringNode ? nt_str(nt, av[i], ak == NK_SymbolNode ? "value" : "content") : NULL;
+      const char *s = nt_is_str_or_sym_kind(ak) ? nt_str(nt, av[i], ak == NK_SymbolNode ? "value" : "content") : NULL;
       if (!s) continue;
       if (!anh_has(&f.dyn, s)) anh_add(&f.dyn, s);
     }

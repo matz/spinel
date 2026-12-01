@@ -297,7 +297,7 @@ void comp_node_pbases(Compiler *c) {
     if (k < 0 || k >= n || c->ntag.pbase[k] != -2) continue;
     NodeKind kk = nt_kind(nt, k);
     int is_def = kk == NK_DefNode;
-    int is_cls = kk == NK_ClassNode || kk == NK_ModuleNode || kk == NK_SingletonClassNode;
+    int is_cls = nt_is_module_body_kind(kk);
     if ((is_def || is_cls) && nt_int(nt, k, "node_bi", 0) == 0) {
       /* the base's key, `_`, then the name after its length in the source
          (5Cloud_3sum, 2ax3f for a?): a name holds `_` and `x` too, no name
@@ -477,7 +477,7 @@ void comp_name_locals(Compiler *c, int from) {
     if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_ClassNode || k == NK_ModuleNode) {
       int n = 0;
       const char *const *ls = nt_scope_locals(nt, id, &n);
-      char *tag = n > 0 || k == NK_BlockNode || k == NK_LambdaNode ? strdup(comp_node_tag(c, id)) : NULL;
+      char *tag = n > 0 || nt_is_block_kind(k) ? strdup(comp_node_tag(c, id)) : NULL;
       if (n > 0) {   /* each entry on its own: a list may hold slots (an import's) beside written names */
         const char **out = sp_xmalloc((size_t)n * sizeof *out);
         for (int i = 0; i < n; i++) out[i] = nt_slot_written(nt, ls[i]) ? ls[i] : nt_slot_name(nt, ls[i], tag);
@@ -3352,7 +3352,7 @@ int comp_sg_const_candidates(Compiler *c, int class_id, const char *base, int *o
     int an; const int *av = nt_call_args(nt, id, &an);
     if (an != 1) return -1;
     NodeKind vk = nt_kind(nt, av[0]);
-    if (vk != NK_ConstantReadNode && vk != NK_ConstantPathNode) return -1;
+    if (!nt_is_const_ref_kind(vk)) return -1;
     int rci = const_node_class_index(c, av[0]);
     if (rci < 0) return -1;
     int seen = 0;
@@ -6722,7 +6722,7 @@ int comp_super_blockarg_effect(const NodeTable *nt, int id) {
   /* a variable's read has no effect, and a block parameter of the
      method is not in scope where the fold is emitted */
   NodeKind ek = e >= 0 ? nt_kind(nt, e) : NK_NilNode;
-  if (e < 0 || ek == NK_LocalVariableReadNode || ek == NK_InstanceVariableReadNode ||
+  if (e < 0 || nt_is_lvar_or_ivar_read_kind(ek) ||
       ek == NK_GlobalVariableReadNode || ek == NK_NilNode || ek == NK_SymbolNode)
     return -1;
   return e;
@@ -7226,14 +7226,14 @@ int class_recv_may_be_dynamic(Compiler *c, int recv) {
   const char *rty = recv >= 0 ? nt_type(nt, recv) : NULL;
   NodeKind rk = nt_kind(nt, recv);
   if (!rty) return 0;
-  if (rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode)
+  if (nt_is_lvar_or_ivar_read_kind(rk))
     return 1;
   /* A global or class variable, or a conditional picking the class
      (`(bare ? A : B).new(x)`), carries it only at run time as well; with
      arguments they had no emitter and the call was refused. */
   if (rk == NK_GlobalVariableReadNode || rk == NK_ClassVariableReadNode ||
       rk == NK_IfNode || rk == NK_UnlessNode || rk == NK_CaseNode ||
-      rk == NK_AndNode || rk == NK_OrNode)
+      nt_is_logical_op_kind(rk))
     return 1;
   /* A constant assigned a class value (`K = make`) names no class it knows */
   if (nt_is_const_ref_kind(rk)) return const_writes_may_hold_class(c, recv);

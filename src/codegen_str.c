@@ -43,7 +43,7 @@ static int str_handle_slot(Compiler *c, int v, Buf *b) {
    the existing payload owner or materialize the new String it answers. */
 static void str_handle_value(Compiler *c, int v, unsigned dest, Buf *b) {
   NodeKind k = nt_kind(c->nt, v);
-  int own = (dest & SFD_OWN) && k != NK_LocalVariableReadNode && k != NK_InstanceVariableReadNode;
+  int own = (dest & SFD_OWN) && !nt_is_lvar_or_ivar_read_kind(k);
   if (!arg_ran_first(v, 0) && (dest & SFD_OWN) && str_uplus_literal(c, v)) {
     buf_puts(b, "sp_String_new_unfrozen(");
     emit_expr(c, nt_ref(c->nt, v, "receiver"), b);

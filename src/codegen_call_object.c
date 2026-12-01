@@ -1935,7 +1935,7 @@ static int sn_runs_no_code(Compiler *c, int n, NodeKind rk, const char *nm, int 
       if (!sn_runs_no_code(c, recv, rk, nm, wrote)) return 0;
       for (int i = 0; i < ac; i++) {
         NodeKind ak = nt_kind(nt, av[i]);
-        if (!plain && (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode ||
+        if (!plain && (nt_is_nonpos_arg_kind(ak) ||
                        !ty_runs_no_code(comp_ntype(c, av[i]))))
           return 0;
         if (!sn_runs_no_code(c, av[i], rk, nm, wrote)) return 0;

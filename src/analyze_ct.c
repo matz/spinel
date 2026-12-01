@@ -351,7 +351,7 @@ static int ct_owner(const NodeTable *nt, const int *parent, int node) {
   int a = node;
   for (; parent[a] >= 0; a = parent[a]) {
     NodeKind k = nt_kind(nt, parent[a]);
-    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return parent[a];
+    if (nt_is_module_body_kind(k)) return parent[a];
   }
   return nt_kind(nt, a) == NK_ProgramNode ? -1 : -2;
 }

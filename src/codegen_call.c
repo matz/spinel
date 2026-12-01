@@ -819,9 +819,9 @@ int ie_body_has_break_next(Compiler *c, int node) {
   if (ty_k == NK_NONE) return 0;
   if (ty_k == NK_BreakNode || ty_k == NK_NextNode) return 1;
   /* constructs that bind their own break/next */
-  if (ty_k == NK_WhileNode || ty_k == NK_UntilNode || ty_k == NK_ForNode ||
-      ty_k == NK_BlockNode || ty_k == NK_LambdaNode || ty_k == NK_DefNode ||
-      ty_k == NK_ClassNode || ty_k == NK_ModuleNode) return 0;
+  if (nt_is_loop_kind(ty_k) ||
+      nt_is_callable_kind(ty_k) ||
+      nt_is_class_or_mod_kind(ty_k)) return 0;
   int nr = nt_num_refs(nt, node);
   for (int i = 0; i < nr; i++) if (ie_body_has_break_next(c, nt_ref_at(nt, node, i))) return 1;
   int na = nt_num_arrs(nt, node);
@@ -847,12 +847,12 @@ static int brk_recv_is_pure(Compiler *c, int recv) {
   if (recv < 0) return 0;
   NodeKind k = nt_kind(c->nt, recv);
   if (k == NK_NONE) return 0;
-  return k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode ||
+  return nt_is_lvar_or_ivar_read_kind(k) ||
   k == NK_ClassVariableReadNode || k == NK_GlobalVariableReadNode ||
-  k == NK_ConstantReadNode || k == NK_ConstantPathNode ||
+  nt_is_const_ref_kind(k) ||
   k == NK_SelfNode || k == NK_ArrayNode || k == NK_HashNode ||
   k == NK_RangeNode || k == NK_IntegerNode || k == NK_FloatNode ||
-  k == NK_StringNode || k == NK_SymbolNode;
+  nt_is_str_or_sym_kind(k);
 }
 
 /* Unify the value type of every splice-bound break/next in `node` (same
@@ -870,9 +870,9 @@ TyKind ie_splice_value_ty(Compiler *c, int node) {
     if (an > 0) return repr_of(c, av[0]).as_ty;
     return ty_k == NK_NextNode ? TY_NIL : TY_UNKNOWN;   /* keep in step with ie_block_break_next_ty */
   }
-  if (ty_k == NK_WhileNode || ty_k == NK_UntilNode || ty_k == NK_ForNode ||
-      ty_k == NK_BlockNode || ty_k == NK_LambdaNode || ty_k == NK_DefNode ||
-      ty_k == NK_ClassNode || ty_k == NK_ModuleNode) return TY_UNKNOWN;
+  if (nt_is_loop_kind(ty_k) ||
+      nt_is_callable_kind(ty_k) ||
+      nt_is_class_or_mod_kind(ty_k)) return TY_UNKNOWN;
   TyKind r = TY_UNKNOWN;
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) { TyKind s = ie_splice_value_ty(c, _ch); if (s != TY_UNKNOWN) r = (r == TY_UNKNOWN) ? s : ty_unify(r, s); } }
   return r;
@@ -3039,7 +3039,7 @@ static int class_module_refs(Compiler *c, int ci, const char *kw, int *out, int 
       int ac; const int *av = nt_call_args(nt, stmts[k], &ac);
       for (int j = 0; j < ac && n < max; j++) {
         NodeKind ak = nt_kind(nt, av[j]);
-        const char *mn = (ak == NK_ConstantReadNode || ak == NK_ConstantPathNode)
+        const char *mn = (nt_is_const_ref_kind(ak))
                          ? nt_str(nt, av[j], "name") : NULL;
         int mi = mn ? const_node_class_index(c, av[j]) : -1;
         if (mi >= 0) out[n++] = mi;
@@ -3989,7 +3989,7 @@ int poly_shl_root_slot(Compiler *c, int recv) {
     slot = nt_ref(nt, slot, "receiver");
   }
   int kind = nt_kind(nt, slot);
-  if (kind != NK_LocalVariableReadNode && kind != NK_InstanceVariableReadNode) return -1;
+  if (!nt_is_lvar_or_ivar_read_kind(kind)) return -1;
   return repr_of(c, slot).kind == RK_BOXED ? slot : -1;
 }
 
@@ -4069,7 +4069,7 @@ static int str_encoding_recv(Compiler *c, int node) {
   int r = nt_ref(nt, node, "receiver");
   if (argc != 0 || r < 0 || comp_ntype(c, r) != TY_STRING || string_reopen_defines(c, node, "encoding")) return -1;
   int rk = nt_kind(nt, r);
-  return rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode ? r : -1;
+  return nt_is_lvar_or_ivar_read_kind(rk) ? r : -1;
 }
 /* `str.encoding == Encoding::BINARY` (UTF_8, either order, or !=) on a typed
    String is its binary tag, as String#encoding reads it: no Encoding boxed
@@ -7777,7 +7777,7 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
      fresh empty string back, as `insert` does (#3445). */
   if (sp_streq(name, "clear") && argc == 0) {
     NodeKind rvtc_k = nt_kind(nt, recv);
-    int wb = (rvtc_k == NK_LocalVariableReadNode || rvtc_k == NK_InstanceVariableReadNode);
+    int wb = (nt_is_lvar_or_ivar_read_kind(rvtc_k));
     if (wb) { buf_puts(b, "("); emit_expr(c, recv, b); buf_puts(b, " = "); }
     buf_puts(b, "sp_poly_clear("); emit_expr(c, recv, b); buf_puts(b, ")");
     if (wb) buf_puts(b, ")");
@@ -10645,7 +10645,7 @@ static int emit_poly_shared_arg(Compiler *c, const PolyArgs *A, int k, Buf *pa) 
   NodeKind ak = nt_kind(c->nt, an);
   Buf sref; memset(&sref, 0, sizeof sref);
   int quiet = !poly_other_arg_runs(c, A->argv, A->pos_argc, A->kw ? A->kw->kwh : -1, k);
-  if (quiet && (ak == NK_LocalVariableReadNode || ak == NK_InstanceVariableReadNode) &&
+  if (quiet && (nt_is_lvar_or_ivar_read_kind(ak)) &&
       strbuf_slot_text(c, an, &sref)) {
     buf_puts(pa, sref.p);
     free(sref.p);
@@ -11655,7 +11655,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
             Buf ksref; memset(&ksref, 0, sizeof ksref);
             NodeKind vk = nt_kind(nt, val);
             int kwneeds = at == TY_STRING && (takes_handle >= 0 ? takes_handle : (takes_handle = poly_name_takes_handle(c, name)));
-            if (kwneeds && (vk == NK_LocalVariableReadNode || vk == NK_InstanceVariableReadNode) &&
+            if (kwneeds && (nt_is_lvar_or_ivar_read_kind(vk)) &&
                 strbuf_slot_text(c, val, &ksref)) {
               kwhtmp[e] = ++g_tmp;
               buf_printf(b, "sp_String *_t%d = SP_STR_HDL(%s); ", kwhtmp[e], ksref.p);
@@ -25510,7 +25510,7 @@ int hoist_dispatch_args(Compiler *c, int argsN, int **sv, int **vw) {
        left in place, `o.m(@v, f(2))` read what f left in @v (read_rebound_by) */
     int rebound = 0;
     for (int j = a + 1; j < nhn && !rebound; j++) rebound = read_rebound_by(c, hn[a], hn[j]);
-    int plain = (!rebound && (ak == NK_LocalVariableReadNode || ak == NK_InstanceVariableReadNode)) ||
+    int plain = (!rebound && (nt_is_lvar_or_ivar_read_kind(ak))) ||
                 ak == NK_SelfNode || ak == NK_IntegerNode ||
                 ak == NK_FloatNode || ak == NK_StringNode ||
                 ak == NK_SymbolNode || ak == NK_NilNode ||
@@ -25548,7 +25548,7 @@ static int in_subtree_as_run(const NodeTable *nt, int root, int id) {
   if (root < 0) return 0;
   if (root == id) return 1;
   NodeKind k = nt_kind(nt, root);
-  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode ||
+  if (nt_is_scope_owner_kind(k) ||
       k == NK_LambdaNode) return 0;
   int nr = nt_num_refs(nt, root);
   for (int i = 0; i < nr; i++) if (in_subtree_as_run(nt, nt_ref_at(nt, root, i), id)) return 1;
@@ -28489,7 +28489,7 @@ static int push_arg_is_plain(Compiler *c, int n) {
   if (k == NK_ConstantReadNode) return subtree_code_is_pure_read(c, n);
   return k == NK_IntegerNode || k == NK_FloatNode || k == NK_StringNode || k == NK_SymbolNode ||
          k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode || k == NK_SelfNode ||
-         k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode ||
+         nt_is_lvar_or_ivar_read_kind(k) ||
          k == NK_GlobalVariableReadNode;
 }
 /* Is call id a push or an append of several arguments, or an insert of
@@ -29673,7 +29673,7 @@ static int nil_target_bindable(NodeKind k, int boxed) {
 static int nil_target_read_rebound(Compiler *c, int v, int a) {
   v = nt_paren_single(c->nt, v);
   NodeKind k = nt_kind(c->nt, v);
-  if (a < 0 || (k != NK_LocalVariableReadNode && k != NK_InstanceVariableReadNode &&
+  if (a < 0 || (!nt_is_lvar_or_ivar_read_kind(k) &&
                 k != NK_GlobalVariableReadNode && k != NK_ClassVariableReadNode))
     return 0;
   int an = 0;
@@ -30203,7 +30203,7 @@ static int nil_target_runs_in_call(Compiler *c, int id) {
   int n = o.n, vars = 0;
   for (int i = 0; i < n; i++) {
     NodeKind k = nt_kind(c->nt, o.node[i]);
-    if (k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode ||
+    if (nt_is_lvar_or_ivar_read_kind(k) ||
         k == NK_GlobalVariableReadNode || k == NK_ClassVariableReadNode) vars = 1;
   }
   nil_operands_free(&o);
@@ -31290,7 +31290,7 @@ static int operand_spells_string_change(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
   if (n < 0) return 0;
   NodeKind k = nt_kind(nt, n);
-  if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode) return 0;
+  if (nt_is_callable_kind(k)) return 0;
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, n, "name");
     int rv = nt_ref(nt, n, "receiver");
@@ -33217,7 +33217,7 @@ static int push_arg_keeps_slot(Compiler *c, int id, TyKind art) {
   if (k == NK_NONE) return 0;
   if (repr_of(c, id).kind == RK_BOXED && art != TY_POLY_ARRAY) return 0;
   if (k == NK_IntegerNode || k == NK_FloatNode ||
-      k == NK_StringNode || k == NK_SymbolNode ||
+      nt_is_str_or_sym_kind(k) ||
       k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode ||
       k == NK_SelfNode || push_arg_var_read(nt, id))
     return 1;

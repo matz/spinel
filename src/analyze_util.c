@@ -8049,3 +8049,44 @@ int ext_scope_host_callable(Compiler *c, int si) {
   const char *cn = elab_class_walk_name(c, sc->class_id);
   return cn && ext_listed_descendant(c, cn);
 }
+
+void analyze_util_caches_free(const Compiler *c) {
+  if (!c) return;
+  if (g_cn_nt == c->nt) {
+    anh_free(&g_cn_names); memset(&g_cn_names, 0, sizeof g_cn_names);
+    free(g_cn_first); free(g_cn_next); free(g_cn_last);
+    g_cn_first = g_cn_next = g_cn_last = NULL;
+    g_cn_cap = 0; g_cn_nt = NULL; g_cn_ver = 0; g_cn_cnt = -1;
+  }
+  if (g_ba_nt == c->nt) {
+    free(g_ba_ids); g_ba_ids = NULL;
+    g_ba_n = 0; g_ba_cnt = -1; g_ba_ver = 0; g_ba_nt = NULL;
+  }
+  if (g_lw_nt == c->nt) {
+    anh_free(&g_lw_names); memset(&g_lw_names, 0, sizeof g_lw_names);
+    free(g_lw_first); free(g_lw_next);
+    g_lw_first = g_lw_next = NULL;
+    g_lw_cap = 0; g_lw_nt = NULL; g_lw_ver = 0; g_lw_cnt = -1;
+  }
+  if (g_lzw_nt == c->nt) {
+    anh_free(&g_lzw_names); memset(&g_lzw_names, 0, sizeof g_lzw_names);
+    g_lzw_nt = NULL; g_lzw_ver = 0; g_lzw_cnt = -1;
+  }
+  if (g_cgl_c == c) const_get_leaves_end();
+  if (g_cwtv_nt == c->nt) {
+    for (int i = 0; i < g_cwtv_memo.n; i++) free((char *)g_cwtv_memo.key[i]);
+    anh_free(&g_cwtv_memo); memset(&g_cwtv_memo, 0, sizeof g_cwtv_memo);
+    free(g_cwtv_ans); g_cwtv_ans = NULL;
+    g_cwtv_nt = NULL; g_cwtv_ver = 0; g_cwtv_edits = 0; g_cwtv_cnt = -1;
+  }
+  if (g_cvt_nt == c->nt) {
+    for (int i = 0; i < g_cvt_memo.n; i++) free((char *)g_cvt_memo.key[i]);
+    anh_free(&g_cvt_memo); memset(&g_cvt_memo, 0, sizeof g_cvt_memo);
+    free(g_cvt_ans); g_cvt_ans = NULL;
+    g_cvt_nt = NULL; g_cvt_ver = 0; g_cvt_edits = 0; g_cvt_cnt = g_cvt_nconsts = -1;
+  }
+  if (iofc_c == c) {
+    free(iofc_ids); iofc_ids = NULL;
+    iofc_n = 0; iofc_nclasses = -1; iofc_shape = 0; iofc_c = NULL;
+  }
+}

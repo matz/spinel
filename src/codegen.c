@@ -26692,3 +26692,33 @@ char *codegen_program(const NodeTable *nt) {
   if (types_out && !g_opt_emit_types_keep_c) return strdup("");
   return b.p;
 }
+
+void codegen_caches_free(const Compiler *c) {
+  if (!c) return;
+  if (g_fi_nt == c->nt) {
+    free(g_fi_state); g_fi_state = NULL;
+    g_fi_nscopes = 0; g_fi_nt = NULL;
+  }
+  if (g_fi_nm_scopes == c->scopes) {
+    free(g_fi_nm_head); free(g_fi_nm_next); free(g_fi_nm_tail);
+    g_fi_nm_head = g_fi_nm_next = g_fi_nm_tail = NULL;
+    g_fi_nm_nb = 0; g_fi_nm_nscopes = -1; g_fi_nm_scopes = NULL;
+  }
+  if (g_sjn_nt == c->nt) {
+    free(g_sjn_state); g_sjn_state = NULL;
+    g_sjn_nscopes = 0; g_sjn_nt = NULL;
+  }
+  if (g_breopen_c == c) {
+    free(g_breopen); g_breopen = NULL;
+    g_breopen_n = -1; g_breopen_gen = 0; g_breopen_c = NULL;
+  }
+  if (g_excsub_c == c) {
+    free(g_excsub); g_excsub = NULL;
+    g_excsub_n = -1; g_excsub_gen = 0; g_excsub_c = NULL;
+  }
+  if (g_excf_c == c) {
+    free(g_excf); free(g_excf_reopen);
+    g_excf = NULL; g_excf_reopen = NULL;
+    g_excf_n = -1; g_excf_any = 0; g_excf_nreopen = 0; g_excf_c = NULL;
+  }
+}

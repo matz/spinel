@@ -5467,3 +5467,18 @@ int poly_redispatch_kind(Compiler *c, int id, const char *name, int argc) {
                    sp_streq(name, "repeated_combination") || sp_streq(name, "repeated_permutation")));
   return ret_recv ? 2 : 1;
 }
+
+void codegen_poly_plan_caches_free(const Compiler *c) {
+  if (!c) return;
+  if (slp_c == c) {
+    for (int i = 0; i < slp_cap; i++) { free(slp_key ? slp_key[i] : NULL); free(slp_val ? slp_val[i] : NULL); }
+    free(slp_key); free(slp_val); slp_key = slp_val = NULL;
+    slp_cap = slp_n = 0; slp_nclasses = -1; slp_c = NULL;
+  }
+  if (sp0_of.c == c) {
+    for (int b = 0; b < SP0_BUCKETS; b++)
+      for (struct sp0_entry *e = sp0_tab[b], *nx; e; e = nx) { nx = e->next; free(e->name); free(e); }
+    memset(sp0_tab, 0, sizeof sp0_tab);
+    memset(&sp0_of, 0, sizeof sp0_of);
+  }
+}

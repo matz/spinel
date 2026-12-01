@@ -1,0 +1,7 @@
+(Infinity+0.0i)
+(0.0+Infinity*i)
+(0.0+Infinity*i)
+(-0.0-Infinity*i)
+(NaN+NaN*i)
+(-5+10i)
+(0.0+3.0i)

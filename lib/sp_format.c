@@ -124,7 +124,25 @@ sp_Complex sp_complex_polar(sp_float m, sp_float a, int m_is_f) {
   return c;
 }
 sp_Complex sp_complex_add(sp_Complex a, sp_Complex b) { sp_Complex c; c.re = a.re + b.re; c.im = a.im + b.im; c.fl = a.fl | b.fl; return c; }
-sp_Complex sp_complex_mul(sp_Complex a, sp_Complex b) { sp_Complex c; c.re = (a.re * b.re) - (a.im * b.im); c.im = (a.re * b.im) + (a.im * b.re); c.fl = (a.fl | b.fl) ? (SP_CPLX_RE_F | SP_CPLX_IM_F) : 0; return c; }
+/* One product of Complex#*'s formula as CRuby's safe_mul takes it: a part
+   times a zero, where the part is a Float other than NaN, is that zero
+   signed by the part (the part read as 1.0 or -1.0), so an infinite part
+   times a zero is no NaN. af, bf: the part is a Float. */
+static double sp_complex_safe_mul(double a, int af, double b, int bf) {
+  int az = a == 0, bz = b == 0;
+  if (!az && bz && af && !isnan(a)) a = signbit(a) ? -1.0 : 1.0;
+  if (!bz && az && bf && !isnan(b)) b = signbit(b) ? -1.0 : 1.0;
+  return a * b;
+}
+sp_Complex sp_complex_mul(sp_Complex a, sp_Complex b) {
+  sp_Complex c;
+  int arf = (a.fl & SP_CPLX_RE_F) != 0, aif = (a.fl & SP_CPLX_IM_F) != 0;
+  int brf = (b.fl & SP_CPLX_RE_F) != 0, bif = (b.fl & SP_CPLX_IM_F) != 0;
+  c.re = sp_complex_safe_mul(a.re, arf, b.re, brf) - sp_complex_safe_mul(a.im, aif, b.im, bif);
+  c.im = sp_complex_safe_mul(a.re, arf, b.im, bif) + sp_complex_safe_mul(a.im, aif, b.re, brf);
+  c.fl = (a.fl | b.fl) ? (SP_CPLX_RE_F | SP_CPLX_IM_F) : 0;
+  return c;
+}
 /* Complex * a real number (Integer, Float or Rational): each part times the
    real, as CRuby's Complex#* does for a real argument, so each part keeps
    its own kind: Complex(1.0, 2) * 3 is (3.0+6i). The Complex * Complex

@@ -1,0 +1,5 @@
+[:SIZE]
+[:A, :SIZE]
+[:NM, :SIZE]
+[:A, :NM, :SIZE]
+[:A, :B, :LATE, :NM, :SIZE]

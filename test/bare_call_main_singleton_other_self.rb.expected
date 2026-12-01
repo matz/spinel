@@ -1,0 +1,4 @@
+[:main_s, 1]
+[NoMethodError, "undefined method 'zz' for an instance of P"]
+:a_zz
+[NameError, "undefined local variable or method 'zz' for class P"]

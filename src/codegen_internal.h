@@ -994,7 +994,6 @@ void emit_into_pre_line(Compiler *c, void (*fn)(Compiler *, int, Buf *), int nod
 int emit_self_class_body(Compiler *c, int id);
 /* Class id of the scope currently being emitted (-1 if none). Used to resolve
    implicit self calls in included-module methods to the including class. */
-int self_scope_runs_only_inherited(Compiler *c, int e);
 extern int g_scopes_settled;   /* analysis done: scope_is_shadowed caches (codegen_util.c) */
 /* While emitting a compile-time-unrolled define_method body: the loop-var
    name to substitute and the literal node to emit in its place (-1 = none). */
@@ -3772,7 +3771,12 @@ __attribute__((noreturn)) void refuse_nil_store(Compiler *c, int node, TyKind t,
 int node_may_be_nil(Compiler *c, int node);
 int call_names_only_void_methods(Compiler *c, int node);   /* codegen_stmt.c */
 int call_misses_self_method(Compiler *c, int id);   /* codegen_call.c: a self-call NoMethodError raises */
+/* Self of program class cid, held as selfptr, boxed: a user exception as
+   the sp_Exception it is, another object with the class its header carries
+   (codegen_fold.c) */
+void emit_obj_self_box(Compiler *c, int cid, const char *selfptr, Buf *b);
 void emit_call_self_boxed(Compiler *c, int id, Buf *b);   /* codegen_call_class.c: the self call id runs on, boxed */
+int ie_arm_self_is_object(Compiler *c);   /* codegen_call_class.c */
 /* node as a plain scalar through its oint form: `sp_oint_val(<oint>, op)`
    when the node may be nil (cmp_operand_may_be_nil), else emit_expr */
 void emit_oint_unwrap_ck(Compiler *c, int node, TyKind t, const char *op, Buf *b);

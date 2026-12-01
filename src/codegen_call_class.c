@@ -6201,10 +6201,18 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
   return 0;
 }
 
-/* The self of the call id runs in, boxed: the class a class body's or a class method's self is, main at the top
-   level (and in a top-level def, which runs on main here), else the instance of the method's class, as the
-   method holds it (a builtin's reopening included: emit_reopen_self_boxed) */
+/* The self of the call id runs in, boxed: an instance_eval arm's receiver, of a program class (through its type's
+   box where its class is a value type, which the box copies to the heap, or a builtin's subclass, which is boxed as
+   that builtin, arysub_box_id); the class a class body's or a class method's self is, main at the top level (and in
+   a top-level def, which runs on main here), else the instance of the method's class, as the method holds it (a
+   builtin's reopening included: emit_reopen_self_boxed) */
 void emit_call_self_boxed(Compiler *c, int id, Buf *b) {
+  if (g_ie_class_id >= 0 && g_self && ie_arm_self_is_object(c)) {
+    TyKind t = ty_object(g_ie_class_id);
+    if (comp_ty_value_obj(c, t) || c->classes[g_ie_class_id].ary_root > 0) emit_boxed_text(c, t, g_self, b);
+    else emit_obj_self_box(c, g_ie_class_id, g_self, b);
+    return;
+  }
   const Scope *s = comp_scope_of(c, id);
   char cb[48];
   int body = self_class_body(c, id);
@@ -6215,6 +6223,13 @@ void emit_call_self_boxed(Compiler *c, int id, Buf *b) {
   else buf_puts(b, "sp_main_self()");
 }
 
+/* Is the instance_eval arm being made (g_ie_class_id) one of a program
+   class's objects, which self holds as their pointer: no builtin class's,
+   nor a reopening's? */
+int ie_arm_self_is_object(Compiler *c) {
+  const char *n = g_ie_class_id >= 0 && g_ie_class_id < c->nclasses ? c->classes[g_ie_class_id].name : NULL;
+  return n && !comp_class_is_module(c, &c->classes[g_ie_class_id]) && !is_builtin_reopen(n) && builtin_class_id(n) == 0;
+}
 /* Does the receiver an instance_eval / instance_exec block runs on answer
    the bare call id of name? The block's self is that receiver, so the
    class method the block is written in does not answer it with a sibling
@@ -6574,16 +6589,13 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   }
   /* bare call to a module_function method made available via top-level include */
   if (recv < 0) {
-    /* Inside a class that includes the same module, the receiverless call is
-       that class's own transplanted copy -- with its own self and its own
-       inferred types. Taking the top-level copy here compiled `fill("=")` in
-       an instance method into the module's null-receiver function, whose
-       return type the class copy does not share (#3795). */
-    { Scope *iencl = comp_scope_of(c, id);
-      if (iencl && iencl->class_id >= 0 && !iencl->is_cmethod &&
-          call_target(c, id, iencl->class_id, name, 0, NULL) >= 0)
-        goto skip_toplevel_include;
-    }
+    /* Where a self other than main has the name on its own chain (a class
+       that includes the same module holds its own transplanted copy, with its
+       own self and types; an instance_eval receiver's class its own method),
+       that answers ahead of Object's include: the owner's answer (#3795).
+       (Main's own chain is the mixins this arm binds.) */
+    { int bself = cplan_bare_self_at(c, id, g_ie_class_id, g_emitting_class_id);
+      if (bself != BARE_SELF_MAIN && cplan_bare_owned(c, id, bself)) goto skip_toplevel_include; }
     int imi = call_target(c, id, -1, name, CT_INCLUDED, NULL);
     if (imi >= 0) {
       Scope *ms = &c->scopes[imi];
@@ -7147,99 +7159,6 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
   return 0;
 }
 
-/* Can instance method e run only with a self whose class looks its name up
-   to e itself? So when e is a class's own def, no other method of its name
-   calls super (an override's super reaches e with the subclass's self), no
-   alias names it, and no alias_method, remove_method (which uncovers it
-   again) or instance_method (whose UnboundMethod a bind runs) names it or
-   a name computed at run time. A descendant whose own lookup of the name is
-   another method is then no self inside e: `Date#marshal_load`'s
-   `initialize(jd, sg, nil, ...)` is never run by a DateTime, whose
-   marshal_load is its own. */
-/* What self_scope_runs_only_inherited reads of the whole program, gathered
-   once: the names a method calling super has (twice when two do), the names
-   an alias, alias_method, remove_method or instance_method gives, and
-   whether one of those names a method at run time. Sorted for bsearch. */
-typedef struct {
-  const NodeTable *nt; int nscopes;
-  const char **sup; int nsup;     /* a name per super-calling method */
-  const char **named; int nnamed;
-  int dynamic;
-} SelfOnlyFacts;
-static int sof_cmp(const void *a, const void *b) {
-  return strcmp(*(const char *const *)a, *(const char *const *)b);
-}
-static int sof_count(const char **v, int n, const char *nm) {
-  const char **at = n ? bsearch(&nm, v, (size_t)n, sizeof *v, sof_cmp) : NULL;
-  if (!at) return 0;
-  const char **lo = at, **hi = at;
-  while (lo > v && strcmp(lo[-1], nm) == 0) lo--;
-  while (hi + 1 < v + n && strcmp(hi[1], nm) == 0) hi++;
-  return (int)(hi - lo) + 1;
-}
-static void sof_push(const char ***v, int *n, int *cap, const char *nm) {
-  if (*n == *cap) {
-    *cap = *cap ? *cap * 2 : 16;
-    *v = sp_xrealloc(*v, sizeof **v * (size_t)*cap);
-  }
-  (*v)[(*n)++] = nm;
-}
-static const SelfOnlyFacts *self_only_facts(Compiler *c) {
-  static SelfOnlyFacts f;
-  const NodeTable *nt = c->nt;
-  if (f.nt == nt && f.nscopes == c->nscopes) return &f;
-  free(f.sup); free(f.named);
-  memset(&f, 0, sizeof f);
-  f.nt = nt; f.nscopes = c->nscopes;
-  int csup = 0, cnamed = 0;
-  for (int s = 0; s < c->nscopes; s++)
-    if (c->scopes[s].name && scope_calls_super(c, s)) sof_push(&f.sup, &f.nsup, &csup, c->scopes[s].name);
-  int n = 0;
-  const int *ids = nt_nodes_of_kind(nt, NK_AliasMethodNode, &n);
-  for (int i = 0; i < n; i++) {
-    int on = nt_ref(nt, ids[i], "old_name");
-    const char *an = on >= 0 ? nt_str(nt, on, "value") : NULL;
-    if (an) sof_push(&f.named, &f.nnamed, &cnamed, an);
-    else f.dynamic = 1;
-  }
-  static const char *const W[] = { "alias_method", "remove_method", "instance_method",
-    "public_instance_method", NULL };
-  ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
-  for (int i = 0; i < n; i++) {
-    const char *nm = nt_str(nt, ids[i], "name");
-    int w = 0;
-    for (int k = 0; nm && W[k]; k++) if (sp_streq(nm, W[k])) { w = 1; break; }
-    if (!w) continue;
-    int ac; const int *av = nt_call_args(nt, ids[i], &ac);
-    for (int j = 0; j < ac; j++) {
-      NodeKind ak = nt_kind(nt, av[j]);
-      const char *v = ak == NK_SymbolNode ? nt_str(nt, av[j], "value")
-                    : ak == NK_StringNode ? nt_str(nt, av[j], "content") : NULL;
-      if (v) sof_push(&f.named, &f.nnamed, &cnamed, v);
-      else f.dynamic = 1;
-    }
-  }
-  if (f.nsup) qsort(f.sup, (size_t)f.nsup, sizeof *f.sup, sof_cmp);
-  if (f.nnamed) qsort(f.named, (size_t)f.nnamed, sizeof *f.named, sof_cmp);
-  return &f;
-}
-
-int self_scope_runs_only_inherited(Compiler *c, int e) {
-  const NodeTable *nt = c->nt;
-  if (e < 0 || e >= c->nscopes) return 0;
-  const Scope *es = &c->scopes[e];
-  const char *en = es->name;
-  if (!en || es->is_cmethod || es->is_module_function || es->class_id < 0 ||
-      es->def_node < 0 || nt_kind(nt, es->def_node) != NK_DefNode ||
-      comp_class_is_module(c, &c->classes[es->class_id]))
-    return 0;
-  const SelfOnlyFacts *f = self_only_facts(c);
-  if (f->dynamic || sof_count(f->named, f->nnamed, en)) return 0;
-  /* another method of the name calling super: e's own super is not one */
-  int sup = sof_count(f->sup, f->nsup, en);
-  return sup - (sup && scope_calls_super(c, e)) == 0;
-}
-
 /* an implicit-self call inside an instance method (or an instance_eval block): a member read,
    a dispatch on self's class (a reopen's own method, a descendant's override), or an Object
    reopening's method */
@@ -7282,8 +7201,9 @@ int emit_call_implicit_self_arms(Compiler *c, int id, Buf *b, const NodeTable *n
          DateAndTime::Zones#in_time_zone, copied into Date and Time -- reaches
          it with self as the receiver, boxed the way the explicit `obj.m`
          fallback boxes its receiver. Only inlining served it before; the
-         method body itself raised NoMethodError. */
-      if (mi < 0 && !self->is_cmethod && nt_ref(nt, id, "block") < 0 && g_self) {
+         method body itself raised NoMethodError. (Not a self whose chain
+         does not reach Object, a blank slate's: cplan_self_reaches_object.) */
+      if (mi < 0 && !self->is_cmethod && nt_ref(nt, id, "block") < 0 && g_self && cplan_self_reaches_object(c, dispatch_cid)) {
         int oc = comp_core_class(c, CORE_OBJECT);
         int omi = oc >= 0 && oc != dispatch_cid ? call_target(c, id, oc, name, 0, NULL) : -1;
         if (omi >= 0) {

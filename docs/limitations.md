@@ -1866,6 +1866,15 @@ builtin Kernel functions do; activesupport's `silence_warnings { ... }` is
 the shape. With an explicit object receiver (`obj.twice(2)`, legal in
 CRuby since Kernel's methods are public) such a method is not reached: the
 call compiles and raises `NoMethodError` at run time.
+A top-level `def` named like a Kernel function (`loop`, `open`, `eval`,
+`format`) whose body reads `self` runs with main as self. A bare call of it
+from code whose self may be another object than main (a class's method,
+a block) runs Kernel's function or the def with main as self, except a
+`loop` with a block in a top-level `instance_eval` or `instance_exec`
+block where a class of the program has (or later gains) its own `loop`:
+that call runs the class's method where the receiver is known to be of
+that class once the method is defined, and raises `NotImplementedError`
+for any other receiver.
 
 #### String-named `Struct` (the `Struct::Name` form)
 

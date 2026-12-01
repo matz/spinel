@@ -1,0 +1,46 @@
+Object
+A
+[A, 1]
+A
+true
+[A, 1, 2]
+[A, 3]
+[[[A, 1]], [[A, 2]]]
+A
+A
+B
+C
+Class
+Class
+B
+D
+E
+E
+E
+:missing
+F
+A
+D
+Integer
+A
+:own
+[:own, 1]
+A
+:own
+A
+[:own_a, A]
+A
+:own
+Integer
+[:mm, :who]
+[:mm, :who]
+[:mm, :who]
+NameError
+NameError
+:subs
+SubS
+1
+"qx"
+:subh
+SubH
+1

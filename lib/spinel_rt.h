@@ -5092,11 +5092,12 @@ static int sp_nomethod_kernel_private(const char *m) {
 #undef X
   return 0;
 }
-/* How a NoMethodError's text names its receiver v: nil, true, false, "class
-   X" / "module X", or "an instance of X". */
+/* How a NoMethodError's text names its receiver v: nil, true, false, main,
+   "class X" / "module X", or "an instance of X". */
 SP_COLD static const char *sp_nomethod_recv_desc(sp_RbVal v) {
   return (v.tag == SP_TAG_NIL) ? "nil"
        : (v.tag == SP_TAG_BOOL) ? (v.v.i ? "true" : "false")
+       : (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJECT && v.v.p && v.v.p == sp_main_obj) ? "main"
        : (v.tag == SP_TAG_CLASS)
          ? sp_sprintf("%s %s", strcmp(sp_poly_class_name(v), "Module") ? "class" : "module",
                       sp_class_val_name(v))

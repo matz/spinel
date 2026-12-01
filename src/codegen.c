@@ -3767,12 +3767,7 @@ void declare_local_named(Compiler *c, Buf *b, LocalVar *lv, const char *name, in
    and read after must survive the longjmp. One whose body cannot raise
    StopIteration emits none (loop_may_stop). */
 static int is_stopiter_loop(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  NodeKind k = nt_kind(nt, id);
-  if (k != NK_CallNode) return 0;
-  if (nt_ref(nt, id, "receiver") >= 0) return 0;
-  const char *nm = nt_str(nt, id, "name");
-  return nm && sp_streq(nm, "loop") && nt_ref(nt, id, "block") >= 0 && loop_may_stop(c, id);
+  return cplan_kernel_loop(c, id) && loop_may_stop(c, id);
 }
 
 /* A break-carrying block call whose break cannot be delivered by a

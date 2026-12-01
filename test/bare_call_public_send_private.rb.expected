@@ -1,0 +1,18 @@
+"private method 'helper' called for an instance of P"
+"private method 'sleep' called for an instance of P"
+"private method 'secret' called for an instance of P"
+[:top, 2]
+"private method 'helper' called for an instance of A"
+"private method 'sleep' called for an instance of A"
+"private method 'secret' called for an instance of A"
+[:top, 2]
+"private method 'helper' called for an instance of B"
+"private method 'helper' called for an instance of C"
+"private method 'respond_to_missing?' called for an instance of A"
+"private method 'respond_to_missing?' called for an instance of B"
+:kpriv
+"private method 'kpriv' called for class K"
+"private method '%' called for an instance of Op"
+"private method 'a_method_name_long_enough_to_pass_the_ninety_six_bytes_of_a_buffer' called for an instance of Op"
+NoMethodError
+"ok"

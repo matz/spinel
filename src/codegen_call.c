@@ -25895,7 +25895,8 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const char *self, i
   const char *name = nt_str(nt, m, "name");
   int recv = nt_ref(nt, m, "receiver");
   int argc = 0; const int *argv = call_args(nt, m, &argc);
-  int staged = (kind == CM_NOMETHOD || kind == CM_NOMETHOD_SELF) &&
+  int vis = kind == CM_PRIVATE_SELF || kind == CM_PROTECTED_SELF;
+  int staged = (kind == CM_NOMETHOD || kind == CM_NOMETHOD_SELF || vis) &&
                !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING);
   int t0 = g_tmp + 1;
   g_tmp += argc;
@@ -25910,16 +25911,27 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const char *self, i
   free(ops.p);
   snprintf(head, sizeof head, "%s '%s' for %s ", kind == CM_NAMEERROR ? "undefined local variable or method" : "undefined method",
            name, anon >= 0 && comp_class_is_module(c, &c->classes[anon]) ? "module" : "class");
-  /* (an object self, CM_NOMETHOD_SELF: the run time describes it, in a heap String rooted while the staging
-     allocates) */
+  /* (an object self, CM_NOMETHOD_SELF, a visibility raise or a NameError with no self text: the run time
+     describes it, in a heap String rooted while the staging allocates) */
   int ts = -1, tm = -1;
-  if (kind == CM_NOMETHOD_SELF) {
+  if (kind == CM_NOMETHOD_SELF || vis || (kind == CM_NAMEERROR && !self)) {
     ts = ++g_tmp; tm = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", ts);
     if (recv >= 0) emit_boxed(c, recv, b);
     else emit_call_self_boxed(c, m, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); const char *_t%d = sp_nomethod_msg(\"%s\", _t%d); SP_GC_ROOT_STR(_t%d); ",
-               ts, tm, name, ts, tm);
+    if (kind == CM_NAMEERROR || vis) {
+      int td = ++g_tmp;
+      const char *what = kind == CM_NAMEERROR ? "undefined local variable or method '%s' for"
+                       : kind == CM_PRIVATE_SELF ? "private method '%s' called for" : "protected method '%s' called for";
+      /* (the name is the format's argument, not its text: a `%` in it, `private def %`, is no conversion) */
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); const char *_t%d = sp_nomethod_recv_desc(_t%d); SP_GC_ROOT_STR(_t%d); "
+                    "const char *_t%d = sp_sprintf(\"%s %%s\", \"", ts, td, ts, td, tm, what);
+      emit_c_escaped(b, name);
+      buf_printf(b, "\", _t%d); SP_GC_ROOT_STR(_t%d); ", td, tm);
+    }
+    else
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); const char *_t%d = sp_nomethod_msg(\"%s\", _t%d); SP_GC_ROOT_STR(_t%d); ",
+                 ts, tm, name, ts, tm);
   }
   buf_puts(b, staged ? "sp_stage_recv_args_msg(" : "sp_stage_recv_msg(");
   if (tm >= 0) buf_printf(b, "_t%d", tm);
@@ -25941,6 +25953,64 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const char *self, i
   buf_puts(b, ts >= 0 ? "); })" : ")");
   buf_puts(b, body ? "; }))" : ")");
   emit_raise_placeholder(c, holder, b);
+}
+/* A bare call no method answers for its self: CRuby's NameError (kind
+   CM_NAMEERROR) or NoMethodError, naming self as it runs. A superclass's
+   method or a module's copy runs with an instance of another class, which a
+   text fixed at compile time misnames. Where the owner gives every self the
+   raise (cplan_bare_all_raise); 0 where the static text stays: an
+   instance_eval arm's builtin self, an anonymous class's instance, selves
+   the owner cannot list or answers otherwise. */
+static int emit_bare_self_raise(Compiler *c, int id, int kind, Buf *b) {
+  if (g_emitting_class_id >= 0 && comp_class_anonymous(c, g_emitting_class_id)) return 0;
+  /* (an instance_eval arm's self is its receiver, a program object's where the text can name it; in another block
+     that may run with another self, main's or the method's self is not the one it runs on) */
+  if (g_ie_class_id >= 0 ? !ie_arm_self_is_object(c) : cplan_block_self_call(c, id) >= 0 && !cplan_runs_on_main(c, id))
+    return 0;
+  const Scope *s = comp_scope_of(c, id);
+  if (s && s->class_id >= 0 && comp_class_anonymous(c, s->class_id)) return 0;
+  if (!cplan_bare_all_raise(c, id)) return 0;
+  emit_missing_raise(c, id, kind, NULL, -1, NULL, id, b);
+  return 1;
+}
+/* A public_send retargeted onto self that every self it runs on refuses
+   for the method's visibility (cplan_bare_vis_raise): CRuby's
+   NoMethodError for a private (a top-level def, Kernel's function, a
+   class's private method) or protected method, naming self as it runs; 0
+   where the owner gives none (an instance_eval arm's builtin self too) and
+   the call keeps its arms' answer. */
+static int emit_bare_vis_raise(Compiler *c, int id, Buf *b) {
+  if (g_ie_class_id >= 0 && !ie_arm_self_is_object(c)) return 0;
+  int k = cplan_bare_vis_raise(c, id, g_ie_class_id);
+  if (!k) return 0;
+  emit_missing_raise(c, id, k == 1 ? CM_PRIVATE_SELF : CM_PROTECTED_SELF, NULL, -1, NULL, id, b);
+  return 1;
+}
+/* A held bare call the gap answers (cplan_top_self_raises): a top-level def
+   that reads self answers it, but the def's lowering passes no self yet
+   (#12845 is to give it the caller's), so for the self this code is made
+   for, unless it is main or has a method of its own of the name (which the
+   call's arms take), the call raises NotImplementedError where it runs,
+   after its arguments as CRuby runs them (emit_raise_operands), instead of
+   answering with main's self. */
+static int emit_top_self_gap(Compiler *c, int id, Buf *b) {
+  if (!cplan_top_self_raises(c, id)) return 0;
+  const char *nm = nt_str(c->nt, id, "name");
+  int self = cplan_bare_one_self(c, id, g_ie_class_id);
+  if (g_ie_class_id >= 0 && !ie_arm_self_is_object(c)) {
+    if (core_method_name_any(nm)) return 0;
+  }
+  else if (self == BARE_SELF_MAIN || (self != BARE_SELF_ANY && cplan_bare_lookup(c, id, self).kind != BA_TOP))
+    return 0;
+  Buf ops; memset(&ops, 0, sizeof ops);
+  emit_raise_operands(c, id, 0, 0, &ops);
+  buf_puts(b, "(sp_raise_cls(\"NotImplementedError\", ");
+  if (ops.len > 0) { buf_puts(b, "({ "); buf_puts(b, ops.p); }
+  free(ops.p);
+  buf_printf(b, "\"%s: a top-level def that reads self, called with another self than main, is not supported\"", nm);
+  buf_puts(b, ops.len > 0 ? "; }))" : ")");
+  emit_raise_placeholder(c, id, b);
+  return 1;
 }
 /* A call that finds no method where it runs (cplan_missing): its raise
    (emit_missing_raise) */
@@ -26178,6 +26248,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       g_gate_raise) {
     int vac = 0; call_args(nt, id, &vac);
     if (vac == 0) {
+      if (emit_bare_self_raise(c, id, CM_NAMEERROR, b)) return 1;
       const char *vnm = nt_str(nt, id, "name");
       char head[200], self[160];
       const char *st = cplan_self_text(c, id, g_emitting_class_id, self, sizeof self);
@@ -26224,6 +26295,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
      failing loudly. The zero-argument spelling of the same thing is the vcall
      arm above, and both ride the same gate switch. */
   if (call_misses_self_method(c, id)) {
+    if (emit_bare_self_raise(c, id, CM_NOMETHOD_SELF, b)) return 1;
     char self[160];
     const char *st = cplan_self_text(c, id, g_emitting_class_id, self, sizeof self);
     TyKind uret = repr_of(c, id).as_ty;
@@ -26249,8 +26321,10 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
          raise unless e.name == :gem
        end
      and a Spinel program has no RubyGems, as under --disable-gems. Without
-     that rescue the call stays refused: there it is more likely a builtin the
-     compiler has no arm for than a method the program expects to miss.
+     that rescue the call stays refused where it is more likely a builtin the
+     compiler has no arm for than a method the program expects to miss; it
+     raises where the bare-call owner says every self misses it and CRuby has
+     no method of the name (cplan_bare_raises).
      A `send(:name, ...)` (`public_send` too) names its method at run time,
      as such a probe does: the call it was rewritten to (send_blind,
      vis_enforce) raises the NoMethodError CRuby does when it runs, and a body
@@ -26260,24 +26334,32 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
   /* (a reader a class below the one being emitted declares is the program's
      too: a send from a base class's method reaches a subclass's attr_reader.
      One an unrelated class declares, or a call with arguments, has no route
-     to it and keeps the raise) */
+     to it and keeps the raise; a name the program defines only for other
+     selves raises where the bare-call owner misses it on every self it
+     lists, cplan_bare_misses, outside an instance_eval arm, whose raise
+     the arms below name) */
   int attr_named = 0;
   for (int k = 0; name && argc == 0 && g_emitting_class_id >= 0 && !attr_named && k < c->nclasses; k++)
     attr_named = is_descendant(c, k, g_emitting_class_id) && comp_is_reader(&c->classes[k], name);
   if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && g_gate_raise && !nt_vcall(nt, id) &&
-      nt_ref(nt, id, "block") < 0 && !an_user_defines_method(c, name) && !attr_named &&
+      nt_ref(nt, id, "block") < 0 && (!an_user_defines_method(c, name) || (g_ie_class_id < 0 && cplan_bare_misses(c, id))) && !attr_named &&
       !builtin_object_method_known(name) && !cplan_module_call_on_class(c, id) &&
-      (call_rescued_as_missing(nt, id) || nt_str(nt, id, "send_blind") || nt_str(nt, id, "vis_enforce"))) {
+      (call_rescued_as_missing(nt, id) || nt_str(nt, id, "send_blind") || nt_str(nt, id, "vis_enforce") ||
+       cplan_bare_raises(c, id))) {
     int plain = !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK);
+    if (plain && emit_bare_self_raise(c, id, CM_NOMETHOD_SELF, b)) return 1;
     if (plain) {
+      /* (a raise the owner gives in an instance_eval arm names the arm's class, not the method's) */
       char self[160];
-      const char *st = cplan_self_text(c, id, g_emitting_class_id, self, sizeof self);
+      int lifted = !call_rescued_as_missing(nt, id) && !nt_str(nt, id, "send_blind") && !nt_str(nt, id, "vis_enforce");
+      int ie = lifted && g_ie_class_id >= 0, sci = ie ? g_ie_class_id : g_emitting_class_id;
+      const char *st = cplan_self_text(c, ie ? -1 : id, sci, self, sizeof self);
       TyKind uret = repr_of(c, id).as_ty;
       buf_puts(b, "(");
       for (int k = 0; k < argc; k++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[k], b); buf_puts(b, "), "); }
       char head[200]; snprintf(head, sizeof head, "undefined method '%s' for an instance of ", name);
       buf_puts(b, "sp_raise_cls(\"NoMethodError\", ");
-      if (!st && anon_class_text(c, g_emitting_class_id, g_self, head, b)) buf_puts(b, ")");
+      if (!st && anon_class_text(c, sci, g_self, head, b)) buf_puts(b, ")");
       else buf_printf(b, "(&(\"\\xff\" \"undefined method '%s' for %s\")[1]))", name, st ? st : "main");
       buf_printf(b, ", %s)", (is_scalar_ret(uret) && uret != TY_UNKNOWN) ? default_value_from_compiler(c, uret) : "sp_box_nil()");
       return 1;
@@ -31819,27 +31901,7 @@ static void emit_call_held(Compiler *c, int id, Buf *b) {
    they are reached by position. The top-level table is asked ahead of the arms
    (see emit_call_body's head); this is the other half of the same ancestry. */
 int bare_call_class_owned(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  if (nt_ref(nt, id, "receiver") >= 0) return 0;
-  if (cplan_builtin_call(c, id)) return 0;
-  const char *name = nt_str(nt, id, "name");
-  if (!name) return 0;
-  Scope *sc = comp_scope_of(c, id);
-  if (!sc) return 0;
-  /* in a class or module body self is the class: its class methods */
-  int bk = g_ie_class_id < 0 && !sc->name ? self_class_body(c, id) : -1;
-  if (bk >= 0 && bk < c->nclasses) return call_target(c, id, bk, name, CT_CMETHOD, NULL) >= 0;
-  int cid = (g_ie_class_id >= 0) ? g_ie_class_id
-          : (g_emitting_class_id >= 0) ? g_emitting_class_id : sc->class_id;
-  /* (on main's chain, a module main extends or Object prepends or includes, where the call meets it: the main-chain
-     fact) */
-  if (g_ie_class_id < 0 && !sc->is_cmethod) {
-    int st = cplan_main_chain_step(c, id, name);
-    if (st > EMC_CORE && st != EMC_OWN && st != EMC_KERNEL) return 1;
-  }
-  if (cid < 0 || cid >= c->nclasses) return 0;
-  if (sc->is_cmethod) return call_target(c, id, cid, name, CT_CMETHOD, NULL) >= 0;
-  return call_answers(c, id, cid, name, 0, NULL);
+  return cplan_bare_owned(c, id, cplan_bare_self_at(c, id, g_ie_class_id, g_emitting_class_id));
 }
 
 /* A receiverless call to a builtin reopen's OWN method (`def present? =
@@ -34979,8 +35041,12 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
         yes = cplan_class_responds(c, ci, qm, id);
         /* A reopening retains the builtin methods its own table does not list. */
         if (!yes && (is_builtin_class_name(rcn) || is_builtin_module_const_name(rcn)) &&
-            !(comp_class_is_module(c, &c->classes[ci]) && class_only_method(qm)))
-          rt_probe_answer(c, id, &yes);
+            !(comp_class_is_module(c, &c->classes[ci]) && class_only_method(qm)) && rt_probe_answer(c, id, &yes) &&
+            yes && cplan_class_value_root_vis(c, id, ci, rcn, qm) > SP_VIS_PUBLIC) {
+          /* (Object's private or protected method the probe typed answers only to include_all) */
+          if (!foldable) return -1;
+          yes = include_all;
+        }
         /* a private/protected class method answers only to include_all */
         if (yes && foldable && cplan_method_vis(c, id, ci, qm, CPV_CMETHOD, NULL) != SP_VIS_PUBLIC)
           yes = include_all;
@@ -35004,7 +35070,14 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
       else if (rcn && ci < 0 && builtin_class_id(rcn) != 0 && (bop_flags(TY_CLASS, qm) & BOPF_PRIVATE)) {
         if (foldable) { resolved = 1; yes = 0; }
       }
-      else if (rt_probe_answer(c, id, &yes)) resolved = 1;
+      else if (rt_probe_answer(c, id, &yes)) {
+        resolved = 1;
+        /* (as for a reopening's entry above) */
+        if (yes && rcn && ci < 0 && cplan_class_value_root_vis(c, id, -1, rcn, qm) > SP_VIS_PUBLIC) {
+          if (!foldable) return -1;
+          yes = include_all;
+        }
+      }
     }
     /* self in a class or module body is that class, as a constant naming
        it is */
@@ -35994,6 +36067,12 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
      is Object's private instance method -- reachable this way and no other.
      The receiver's own class answers first when it defines the name. */
   if (emit_send_blind(c, id, b)) return;
+  /* A public_send onto self of a method no self it runs on may call
+     publicly: the visibility's raise, ahead of the top-level def and the
+     Kernel arms below, which answer by the name (the call form's visibility
+     is the bare-call owner's) */
+  if (nt_str(c->nt, id, "vis_enforce") && nt_ref(c->nt, id, "receiver") < 0 && emit_bare_vis_raise(c, id, b)) return;
+  if (emit_top_self_gap(c, id, b)) return;
 
   /* A bare call resolves the way CRuby's ancestry does: the enclosing class's
      own chain, then Object -- where a top-level `def` lands -- and only then a
@@ -36015,12 +36094,9 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
         !(bmi0 < c->nscopes && c->scopes[bmi0].yields)) {
       Scope *esc0 = comp_scope_of(c, id);
       int ecls0 = g_ie_class_id >= 0 ? g_ie_class_id : esc0 ? esc0->class_id : -1;   /* #7213 */
-      int shad0 = ecls0 >= 0 && ecls0 < c->nclasses &&
-                  ((g_ie_class_id < 0 && esc0->is_cmethod) ? call_target(c, id, ecls0, bn0, CT_CMETHOD, NULL) >= 0
-                                    : (call_target(c, id, ecls0, bn0, 0, NULL) >= 0 ||
-                                       comp_is_reader(&c->classes[ecls0], bn0)));
-      /* (so does a class or module body's own class method, comp_cbody_call_mi) */
-      if (!shad0 && g_ie_class_id < 0 && ecls0 < 0 && comp_cbody_call_mi(c, id, bn0) >= 0) shad0 = 1;
+      /* (self's chain owns the name ahead of Object: a method or reader of an instance_eval arm's class, of the
+         class a copy is made for, or of the scope's; a class or module body's own class method) */
+      int shad0 = bare_call_class_owned(c, id);
       /* a descendant of self's class overrides the def: the dispatch on
          self's class below, the def its default (cplan_self_root_override) */
       if (!shad0 && g_ie_class_id < 0 && (g_emitting_class_id < 0 || g_emitting_class_id == ecls0) &&

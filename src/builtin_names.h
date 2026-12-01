@@ -75,6 +75,7 @@ int is_method_name_reflection(const char *n); /* send family, method public_meth
 int is_code_eval_name(const char *n);  /* eval class_eval module_eval instance_eval: given its code as a String */
 int is_symbol_conversion(const char *n); /* to_sym intern: a Symbol made of a value */
 int is_builtin_helper_name(const char *n); /* __x but not __x__: a builtins/ file's own helper */
+int is_compiler_call_name(const char *n);  /* a desugar's own call: a helper's name or ORPHANED_CALL_NAME */
 int is_opaque_reaching_call(const char *n); /* send family, call, new, lambda/proc, freeze, eval, instance_/class_/module_*, *method* */
 int is_async_code_entry(const char *recv, const char *n); /* Thread.new/start/fork, Fiber.new, trap, Signal.trap */
 int is_at_exit_name(const char *n);   /* at_exit: its block runs once the load phase is over, when the program exits */
@@ -268,6 +269,8 @@ int is_range_end_reader(const char *n); /* end last */
 int is_raise_alias(const char *n); /* fail raise */
 int is_unary_plus(const char *n); /* +@ */
 int is_loop_name(const char *n); /* loop */
+int is_kernel_open_name(const char *n); /* open */
+int is_kernel_eval_name(const char *n); /* eval */
 int is_first_or_take(const char *n); /* first take */
 int is_lazy_force(const char *n); /* force to_a */
 int is_lazy_first(const char *n); /* first */
@@ -366,6 +369,7 @@ int is_ancestry_list_name(const char *n);     /* ancestors included_modules: the
 int is_class_query(const char *n); /* class */
 int is_method_owner_query(const char *n); /* owner */
 int is_instance_method_name(const char *n); /* instance_method public_instance_method */
+int is_method_relocating_call(const char *n); /* alias_method remove_method instance_method public_instance_method */
 int is_public_method_lookup(const char *n); /* public_instance_method public_method */
 int is_method_object_maker(const char *n); /* method public_method singleton_method instance_method public_instance_method */
 int is_bound_method_maker(const char *n);  /* method public_method: a Method of the receiver's own method */
@@ -678,6 +682,8 @@ int is_define_method_name(const char *n); /* define_method */
 extern const char EXTEND_NAME[];   /* "extend", the name a lookup of an object's mixin asks */
 extern const char DEFINE_METHOD_NAME[];   /* "define_method", the name a lookup of Module's definer asks */
 extern const char RT_BODY_METHOD_NAME[];  /* the class method a run-time site's block statements move to (cn_rt_body) */
+extern const char ORPHANED_CALL_NAME[];   /* the name a desugar gives a call node it leaves out of the tree: one no pass
+                                            matches (is_compiler_call_name) */
 int is_define_singleton_method_name(const char *n); /* define_singleton_method */
 int is_singleton_class_name(const char *n); /* singleton_class */
 int is_reopen_self_name(const char *n);       /* __self: the receiver of a method a builtin's reopening defines */

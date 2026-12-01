@@ -195,6 +195,11 @@ void ucall_observe(Compiler *c, int id, int mi, int owner_ci, int add) {
     g_ucobs_cap = ncap;
   }
   UcallObs *o = &g_ucobs[id];
+  /* (a bare call the owner says misses on every self it lists runs no method there: cplan_bare_misses; an arm of a
+     switch over the runtime self runs only on the class it names, cplan_bare_self_runs) */
+  if (!o->seen && cplan_bare_misses(c, id) && (!add || cplan_bare_self_runs(c, id, mi)))
+    fprintf(stderr, "plan-check: cplan-conflict: bare-arm node %d %s: codegen %s where every self raises\n", id,
+            nt_str(c->nt, id, "name"), c->scopes[mi].name ? c->scopes[mi].name : "?");
   if (!o->seen) { o->seen = 1; o->mi = mi; o->owner = (short)owner_ci; }
   if (add) o->flags |= UO_ARM;
   /* the resolver: its method, an arm of the switch it plans, or the

@@ -178,6 +178,9 @@ int is_builtin_helper_name(const char *n) {
   size_t l = n ? strlen(n) : 0;
   return l > 2 && n[0] == '_' && n[1] == '_' && !(n[l - 1] == '_' && n[l - 2] == '_');
 }
+/* A call the compiler made, not the program: one a desugar makes for its own
+   lowering (`__enum_chain_of`, a helper's name), or leaves out of the tree */
+int is_compiler_call_name(const char *n) { return is_builtin_helper_name(n) || (n && sp_streq(n, ORPHANED_CALL_NAME)); }
 
 /* A call that can run code the analysis does not see, or capture a String:
    send and its siblings, call, new, lambda/proc, freeze, eval, and the
@@ -929,6 +932,9 @@ int is_method_owner_query(const char *n) {
 }
 
 int is_instance_method_name(const char *n) { return n && (sp_streq(n, "instance_method") || sp_streq(n, "public_instance_method")); }
+/* alias_method remove_method instance_method public_instance_method: a call whose arguments name methods
+   that can run, or stop running, off the class whose body they are written in */
+int is_method_relocating_call(const char *n) { return is_alias_method_name(n) || is_remove_method_name(n) || is_instance_method_name(n); }
 /* public_instance_method, public_method: the lookups that take public methods only */
 const char PUBLIC_METHOD_NAME[] = "public_method";
 int is_public_method_lookup(const char *n) { return n && (sp_streq(n, "public_instance_method") || sp_streq(n, PUBLIC_METHOD_NAME)); }
@@ -1420,6 +1426,14 @@ int is_unary_plus(const char *n) {
 /* Kernel#loop, whose value is what a break gives it */
 int is_loop_name(const char *n) {
   return sp_streq(n, "loop");
+}
+/* Kernel#open, File.open's spelling without a receiver */
+int is_kernel_open_name(const char *n) {
+  return sp_streq(n, "open");
+}
+/* Kernel#eval, which runs a String as code */
+int is_kernel_eval_name(const char *n) {
+  return sp_streq(n, "eval");
 }
 
 int is_size_or_count(const char *n) {
@@ -3099,6 +3113,7 @@ int is_alias_method_name(const char *n) { return n && sp_streq(n, "alias_method"
 const char EXTEND_NAME[] = "extend";
 const char DEFINE_METHOD_NAME[] = "define_method";
 const char RT_BODY_METHOD_NAME[] = "__spinel_rt_body";
+const char ORPHANED_CALL_NAME[] = "__orphaned__";
 int is_define_method_name(const char *n) {
   return n && sp_streq(n, DEFINE_METHOD_NAME);
 }

@@ -1,0 +1,12 @@
+[NoMethodError, "private method 'rand' called for an instance of A", A]
+[NoMethodError, "private method 'rand' called for an instance of A", A]
+[NoMethodError, "private method 'format' called for an instance of A", A]
+[NoMethodError, "private method 'Integer' called for an instance of A", A]
+[:b_rand, 1]
+[:b_rand, nil]
+[NoMethodError, "private method 'format' called for an instance of B", B]
+[NoMethodError, "private method 'Integer' called for an instance of B", B]
+"private method 'rand' called for an instance of C"
+0
+0
+0

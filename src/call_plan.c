@@ -1039,8 +1039,7 @@ static int cplan_super_top_def_unproven(Compiler *c, const Scope *s, const char 
   if (class_is_blank_slate(c, top) || c->classes[top].core_slot == CORE_BASIC_OBJECT) return 0;
   const char *root = comp_super_builtin_root(c, s->class_id, NULL);
   if (!root || builtin_answers_ahead_of(root, name, "Object") || comp_chain_core_answers(c, s->class_id, name)) return 0;
-  for (int t = an_scopes_named_first(c, name); t >= 0; t = an_scopes_named_next(c, name, t))
-    if (cplan_is_top_def_scope(c, t)) return 1;
+  if (an_scopes_named_top_def(c, name) >= 0) return 1;
   int tm = call_target(c, -1, -1, name, CT_TOP, NULL);   /* (an alias names a def under another name) */
   return tm >= 0 && cplan_is_top_def_scope(c, tm);
 }

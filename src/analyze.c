@@ -24620,6 +24620,53 @@ int an_scopes_named_next(Compiler *c, const char *nm, int s) {
   return -1;
 }
 
+/* The first top-level def of name nm (an instance method of no class, not a
+   version entry), -1 for none, noting each scope ahead of it as the walk of
+   an_scopes_named_first/next does: asked by every super whose chain misses,
+   the walk over a common name (initialize) was (supers x scopes) a round. */
+static int an_top_def_scope(const Scope *sc) { return sc->class_id < 0 && !sc->is_cmethod && sc->entry == ENTRY_NONE; }
+int an_scopes_named_top_def(Compiler *c, const char *nm) {
+  if (!nm) return -1;
+  if (comp_scope_index_is_frozen()) {
+    static ANameHash names; static int *top = NULL, *seen = NULL; static int ntop, cap, stamp_n = -1;
+    static unsigned stamp_gen, stamp_edit;
+    if (stamp_n != c->nscopes || stamp_gen != comp_scope_index_gen() || stamp_edit != c->scope_edit_gen) {
+      anh_free(&names); memset(&names, 0, sizeof names);
+      ntop = 0;
+      for (int i = 1; i < c->nscopes; i++) {
+        const char *sn = c->scopes[i].name;
+        if (!sn) continue;
+        int k = anh_find(&names, sn);
+        if (k < 0) {
+          if (ntop == cap) { cap = cap ? cap * 2 : 256; top = sp_xrealloc(top, sizeof(int) * (size_t)cap); seen = sp_xrealloc(seen, sizeof(int) * (size_t)cap); }
+          k = ntop++; top[k] = -1; seen[k] = 0;
+          anh_add(&names, sn);
+        }
+        if (top[k] >= 0) continue;
+        seen[k]++;
+        if (an_top_def_scope(&c->scopes[i])) top[k] = i;
+      }
+      stamp_n = c->nscopes; stamp_gen = comp_scope_index_gen(); stamp_edit = c->scope_edit_gen;
+    }
+    int k = anh_find(&names, nm);
+    if (k < 0) return -1;
+    /* more scopes than a memo keeps leave it program-wide, as noting each would */
+    if (seen[k] <= IMEMO_DEPS_MAX && imemo_dep_on) {
+      for (int t = an_scopes_named_first(c, nm); t >= 0; t = an_scopes_named_next(c, nm, t))
+        if (an_top_def_scope(&c->scopes[t])) return t;
+      return -1;
+    }
+    if (top[k] < 0 || an_top_def_scope(&c->scopes[top[k]])) {
+      if (seen[k] > IMEMO_DEPS_MAX) IMEMO_DEP_GLOBAL();
+      return top[k];
+    }
+    stamp_n = -1;   /* (an entry made of the def since: the walk below answers) */
+  }
+  for (int t = an_scopes_named_first(c, nm); t >= 0; t = an_scopes_named_next(c, nm, t))
+    if (an_top_def_scope(&c->scopes[t])) return t;
+  return -1;
+}
+
 /* Unique method scope index by name across the program, or -1 (absent or
    defined more than once). Scope 0 is the top level (name NULL). */
 static int an_unique_scope_by_name(Compiler *c, const char *nm) {

@@ -38,3 +38,8 @@ nil
 [1, "s"]
 #<data H payload={1 => 2}>
 {1 => 2}
+#<data V v=[2]>
+#<data V v=[2]>
+"s"
+nil
+3

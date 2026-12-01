@@ -2690,7 +2690,7 @@ int        dynamic_new_initialize(Compiler *c, int call_id, int k);
    positionals, and nothing else, of a `new` on a Class value for class k's
    own initialize imi, or -1: k is no Data class, imi is no def or takes
    `...`, it takes no keyword, where the keywords are one positional Hash,
-   or it takes a positional parameter. */
+   or it takes a positional parameter or a rest. */
 int        data_new_kw_class(Compiler *c, int k, int imi, int npos);
 /* The argument that is keyword `name` among the `argc` positionals the
    members of Data class d name so, or -1. */

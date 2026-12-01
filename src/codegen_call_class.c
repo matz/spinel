@@ -3491,6 +3491,13 @@ static void emit_ctor_dyn_arm_body(Compiler *c, int id, int ci, int initm, int n
     const char *pn = is->pnames ? is->pnames[j] : NULL;
     int a = pn && callee_param_is_declared_kwarg(c, is, pn) ? data_member_arg(&c->classes[dk], pn, argc) : -1;
     if (a >= 0) { L.from[j] = ARG_NODE; L.arg[j] = a; }
+    /* (the arm of a boxed `[]`, whose arguments the binding does not give
+       this initialize: a boxed one may be of another class than a typed
+       keyword holds, and the unbox would misread it. The class has no
+       arm, as for an argument of another type, ctor_arm_incompat) */
+    LocalVar *kp = a >= 0 && g_poly_new_only && argv ? scope_local(is, pn) : NULL;
+    TyKind kt = kp ? repr_of_slot(c, kp).as_ty : TY_POLY, at = kp ? repr_of(c, argv[a]).as_ty : TY_POLY;
+    if (kt != TY_POLY && kt != TY_UNKNOWN && (at == TY_POLY || at == TY_UNKNOWN)) { arg_layout_free(&L); return; }
   }
   if (ctor_arm_incompat(c, is, &L, argv)) { arg_layout_free(&L); return; }
   int pd_uid = is && default_refs_earlier_param(c, is) ? ++g_tmp : 0, pd_base = g_nren;

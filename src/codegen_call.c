@@ -13682,7 +13682,7 @@ void emit_ctor_arm_data_kwrest(Compiler *c, const ClassInfo *d, Scope *is, int a
   int any = pt == TY_POLY_POLY_HASH, th = ++g_tmp;
   const char *hk = any ? "PolyPoly" : "SymPoly";
   buf_printf(pdpre, "sp_%sHash *_t%d = sp_%sHash_new(); SP_GC_ROOT(_t%d); ", hk, th, hk, th);
-  for (int a = 0; a < argc; a++) {
+  for (int a = 0; a < argc && a < d->nmembers; a++) {
     const char *mn = d->ivars[a] + 1;
     if (callee_param_is_declared_kwarg(c, is, mn)) continue;
     buf_printf(pdpre, any ? "sp_PolyPolyHash_set(_t%d, sp_box_sym((sp_sym)%d), _t%d); "
@@ -14635,7 +14635,7 @@ int ctor_arity_error(Compiler *c, int ci, int initm, int argc, char *msg, size_t
   if (d && c->scopes[initm].kwrest_idx < 0) {
     char names[512] = "";
     int nu = 0;
-    for (int a = 0; a < argc; a++) {
+    for (int a = 0; a < argc && a < d->nmembers; a++) {
       if (callee_param_is_declared_kwarg(c, &c->scopes[initm], d->ivars[a] + 1)) continue;
       char iv[300]; snprintf(iv, sizeof iv, ":%s", d->ivars[a] + 1);
       kw_names_add(names, sizeof names, &nu, iv);

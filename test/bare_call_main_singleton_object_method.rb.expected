@@ -1,0 +1,19 @@
+[:h_paren, :main, NoMethodError, NoMethodError]
+[:h_vcall, :main, NameError, NameError]
+[:h_own, :main, :obj, :obj]
+[:h_kernel, :main, "1", "1"]
+[:h_typed, 8, NameError, NameError]
+[:h_arr, [:main, 1], NoMethodError, NoMethodError]
+[:h_blk, [:main, 5], NoMethodError, NoMethodError]
+[:h_block, [[:main, 1], [:main, 2]], NoMethodError, NoMethodError]
+[:h_deep, :main, NameError, NameError]
+[:h_send, :main, NoMethodError, NoMethodError]
+[:h_two, [[:main, 1], 7], NoMethodError, NoMethodError]
+[:h_rescue, :main, :rescued, :rescued]
+9
+:main
+NameError
+:main
+NoMethodError
+NoMethodError
+NoMethodError

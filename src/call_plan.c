@@ -6500,6 +6500,8 @@ static int ct_runs_on_main(Compiler *c, int id) {
   if (nt_kind(c->nt, id) != NK_CallNode) return 0;
   int recv = nt_ref(c->nt, id, "receiver");
   if (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode) return 0;
+  /* (the main arm of a split on self, cplan_main_split: it runs where self is main) */
+  if (nt_int(c->nt, id, "main_split", 0) == MSPLIT_MAIN) return 1;
   int ie = ct_block_self_call(c, id);
   const char *ien = ie >= 0 && nt_kind(c->nt, ie) == NK_CallNode ? nt_str(c->nt, ie, "name") : NULL;
   if (ie >= 0) return ien && is_instance_eval_family(ien) && ct_runs_on_main(c, ie) && ct_main_builtin_call(c, ie, ien);
@@ -6508,15 +6510,40 @@ static int ct_runs_on_main(Compiler *c, int id) {
 }
 int cplan_runs_on_main(Compiler *c, int id) { return ct_runs_on_main(c, id); }
 int cplan_block_self_call(Compiler *c, int id) { return ct_block_self_call(c, id); }
-/* Is call id's self never main: it is written in a method of a program
-   class (a class's own, or a module's copy for an includer), outside any
-   block whose self another object may be? A module's own method may run on
-   main (Object includes it, main extends it), and a top-level def on
-   whatever object calls it. */
-static int ct_self_never_main(Compiler *c, int id) {
-  const Scope *s = comp_scope_of(c, id);
+/* Is call id written in an instance method of a class, outside any block whose self another object may be: its self
+   is an instance of the class or of one below it? */
+static int ct_self_of_method(Compiler *c, int id, const Scope *s) {
   if (!s || s->class_id < 0 || s->class_id >= c->nclasses || comp_class_is_module(c, &c->classes[s->class_id])) return 0;
   return ct_block_self_call(c, id) < 0 && ie_block_self_class_of(c, id) == -1;
+}
+/* Is k Object, main's class, whose reopening's instance methods run on main too? (BasicObject's reopening's, which
+   main's chain holds as well, do not reach main yet: its calls stay never main.) */
+static int ct_main_chain_class(Compiler *c, int k) {
+  return k >= 0 && k == comp_core_class(c, CORE_OBJECT);
+}
+/* Is call id's self never main: it is written in a method of a program
+   class (a class's own, or a module's copy for an includer) that main is no
+   instance of, outside any block whose self another object may be, or it is
+   the other arm of a split on self (cplan_main_split)? A module's own
+   method may run on main (Object includes it, main extends it), an Object
+   method on main too, and a top-level def on whatever object calls it. */
+static int ct_self_never_main(Compiler *c, int id) {
+  if (nt_int(c->nt, id, "main_split", 0) == MSPLIT_OTHER) return 1;
+  const Scope *s = comp_scope_of(c, id);
+  return ct_self_of_method(c, id, s) && (s->is_cmethod || !ct_main_chain_class(c, s->class_id));
+}
+static int ct_main_own(Compiler *c, int id, const char *name);
+/* See call_plan.h. */
+int cplan_main_split(Compiler *c, int id) {
+  const char *nm = nt_kind(c->nt, id) == NK_CallNode ? nt_str(c->nt, id, "name") : NULL;
+  const Scope *s = nm ? comp_scope_of(c, id) : NULL;
+  if (!s || nt_int(c->nt, id, "main_split", 0) || !cplan_bare_site(c, id) || !ct_self_of_method(c, id, s) || s->is_cmethod ||
+      !ct_main_chain_class(c, s->class_id))
+    return -1;
+  mtab_enter(c);   /* (the plan's own read: main's singleton method of the name, which the main arm takes) */
+  int si = comp_main_method(c, nm);
+  mtab_leave(c);
+  return si >= 0 && ct_main_own(c, id, nm) == 1 && cplan_bare_settled(c, id, BARE_SELF_MAIN) ? si : -1;
 }
 /* What main's singleton answers for `name` at call id's point
    (elab_main_singleton_at): 1, main's own method (or the record cannot
@@ -6906,6 +6933,11 @@ static int ct_lookup(Compiler *c, int id, int cls, const char *name, unsigned *f
   }
   int si = (*flags & CT_TOP) && id >= 0 ? comp_main_method(c, name) : -1;
   int own = si >= 0 && ct_runs_on_main(c, id) ? ct_main_own(c, id, name) : -1;
+  /* (main's singleton comes first on main, ahead of Object's own method of the name: the main arm of a split on self
+     finds none on its class, so the top-level ask that follows answers it) */
+  if (!(*flags & (CT_TOP | CT_CMETHOD)) && id >= 0 && nt_int(c->nt, id, "main_split", 0) == MSPLIT_MAIN &&
+      comp_main_method(c, name) >= 0 && ct_main_own(c, id, name) == 1)
+    return -1;
   int attr = 0;
   int mi = own == 1 ? si : ct_table(c, cls, name, *flags, ml ? &ml->def_class : NULL, &attr);
   if (attr && ml) ml->kind = ML_ATTR;

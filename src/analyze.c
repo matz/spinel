@@ -6248,6 +6248,8 @@ int self_is_main(Compiler *c, int node) {
   return !nt_int(c->nt, node, "ie_rself", 0) && self_is_main_raw(c, node);
 }
 int self_is_main_raw(Compiler *c, int node) {
+  /* (a split on self names main itself: desugar_bare_main_split) */
+  if (nt_int(c->nt, node, "main_self", 0)) return 1;
   Scope *s = comp_scope_of(c, node);
   return s && s->class_id < 0 && an_ie_class_id < 0 && ie_class_of(c, node) == -1 &&
          self_class_body(c, node) < 0;
@@ -52902,6 +52904,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_method_missing_super", desugar_method_missing_super(c));   /* super in the one method_missing -> raise NoMethodError naming the call */
     ch |= AN_PASS("desugar_super_method_missing", desugar_super_method_missing(c));   /* super no method above answers -> method_missing(:name, args, &blk) */
     ch |= AN_PASS("desugar_self_kernel_call", desugar_self_kernel_call(c));         /* self.puts(a) Kernel answers on every self -> puts(a) */
+    ch |= AN_PASS("desugar_bare_main_split", desugar_bare_main_split(c));           /* m(a) in Object's method -> (self.equal?(main) ? m(a) : m(a)) */
     ch |= AN_PASS("desugar_missing_method_calls", desugar_missing_method_calls(c));   /* proxy.m(a) no method answers -> proxy.method_missing(:m, a) */
     ch |= AN_PASS("desugar_dynamic_send", desugar_dynamic_send(c));             /* recv.send(var, a) -> static name dispatch */
     ch |= AN_PASS("desugar_dynamic_method", desugar_dynamic_method(c));

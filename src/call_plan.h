@@ -1943,6 +1943,19 @@ int cplan_bare_self_at(Compiler *c, int id, int iec, int emc);
    in a block an instance_eval, a define_method or a class builder runs, or
    a lambda, outside an arm. */
 int cplan_bare_one_self(Compiler *c, int id, int iec);
+/* Main's singleton method (`def self.m` at the top level) that bare call id
+   answers where its self is main, when the call is written in an instance
+   method of Object (a reopening's), whose self may be main or any other
+   object: CRuby's lookup on main meets main's singleton first, and
+   on another self Object's chain answers, or the raise. -1 where the call is
+   no such site, main's singleton holds no method of its name at the call, a
+   def may be made after the call first runs, or the call is an arm of a split
+   already. The desugar splits the call on self (desugar_bare_main_split):
+   `(self.equal?(main) ? m(a) : m(a))`, the first arm marked main_split
+   MSPLIT_MAIN, which runs on main (call_target looks on main's chain), the
+   other MSPLIT_OTHER, whose self is never main. */
+enum { MSPLIT_MAIN = 1, MSPLIT_OTHER = 2 };
+int cplan_main_split(Compiler *c, int id);
 /* Does self's chain own receiverless call id (cplan_bare_lookup's own), so
    that a Kernel arm, below the chain in CRuby's order, stands down? 0 for a
    call with a receiver or one the compiler made (cplan_builtin_call). */

@@ -30997,6 +30997,53 @@ int desugar_self_kernel_call(Compiler *c) {
   free(guard);
   return changed;
 }
+/* m(a) -> (self.equal?(main) ? m(a) : m(a)): a bare call in an Object method, whose self may be main,
+   where main's singleton method answers it on main and Object's chain, or the raise, on any other self
+   (cplan_main_split). The first arm looks on main's chain, the other never meets main's singleton; the If joins
+   their types. `main` is a SelfNode marked main_self, top-level self. */
+static void bare_main_split(Compiler *c, NodeTable *nt, int id) {
+  int base = nt->count;
+  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+  int on = nt_clone_subtree(nt, id), off = nt_clone_subtree(nt, id);
+  nt_node_set_int(nt, on, "main_split", MSPLIT_MAIN);
+  nt_node_set_int(nt, off, "main_split", MSPLIT_OTHER);
+  int mn = fwd_new_node_like(nt, id, "SelfNode");
+  nt_node_set_int(nt, mn, "main_self", 1);
+  int test = fwd_new_call(nt, fwd_new_node_like(nt, id, "SelfNode"), "equal?", mn);
+  nt_mark_builtin_call(nt, test);   /* (the compiler's identity test: a program's own `equal?` does not answer it) */
+  int ys = fwd_new_node_like(nt, id, "StatementsNode"), ns = fwd_new_node_like(nt, id, "StatementsNode");
+  int el = fwd_new_node_like(nt, id, "ElseNode"), ifn = fwd_new_node_like(nt, id, "IfNode");
+  int body = fwd_new_node_like(nt, id, "StatementsNode");
+  nt_node_set_arr(nt, ys, "body", &on, 1);
+  nt_node_set_arr(nt, ns, "body", &off, 1);
+  nt_node_set_ref(nt, el, "statements", ns);
+  nt_node_set_ref(nt, ifn, "predicate", test);
+  nt_node_set_ref(nt, ifn, "statements", ys);
+  nt_node_set_ref(nt, ifn, "subsequent", el);
+  nt_node_set_arr(nt, body, "body", &ifn, 1);
+  nt_reset_keeping_arm(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", body);
+  nt_node_set_int(nt, id, "node_line", line);
+  nt_node_set_int(nt, id, "node_file", file);
+  comp_stamp_nodes_from(c, base, id);
+  /* (each arm runs where the call stood, in its frame, once: node_in_place says so to the load record) */
+  for (int j = base; j < nt->count; j++) nt_node_set_int(nt, j, "node_in_place", 1);
+}
+int desugar_bare_main_split(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n = 0, ns = 0;
+  const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  int *split = NULL;
+  for (int i = 0; i < n; i++) {
+    if (cplan_main_split(c, ids[i]) < 0) continue;
+    split = sp_xrealloc(split, sizeof *split * (size_t)(ns + 1));
+    split[ns++] = ids[i];
+  }
+  /* (once the walk is done: they add nodes) */
+  for (int i = 0; i < ns; i++) bare_main_split(c, nt, split[i]);
+  free(split);
+  return ns > 0;
+}
 /* Does every object call id can run on reach Object (cplan_self_reaches_object): a bare call's selves
    (cplan_bare_reaches_object), else each class its receiver can be, where the facts bound them */
 static int mm_site_reaches_object(Compiler *c, int id) {

@@ -421,6 +421,9 @@ module JSON
   Fragment = Struct.new(:json) do
     def initialize(json)
       string = String.try_convert(json)
+      # (ruby/json spelled this message with a leading blank through 3.0.1 and
+      # dropped it in 3.1.0; the package follows the fixed spelling, the one a
+      # current ruby raises)
       raise TypeError, "no implicit conversion of #{json.class} into String" unless string
       super(string)
     end

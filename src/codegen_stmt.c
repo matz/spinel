@@ -2068,12 +2068,7 @@ static int strbuf_next_held(Compiler *c, int n) {
     int argc = 0; const int *argv = call_args(nt, n, &argc);
     if (argc == 1 && nt_paren_single(nt, argv[0]) >= 0) return 1;
   }
-  for (int i = 0; i < nt_num_refs(nt, n); i++)
-    if (strbuf_next_held(c, nt_ref_at(nt, n, i))) return 1;
-  for (int i = 0; i < nt_num_arrs(nt, n); i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) if (strbuf_next_held(c, ids[j])) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (strbuf_next_held(c, _ch)) return 1; }
   return 0;
 }
 /* --share-strings: is a value of the literal block spliced here (its
@@ -2137,12 +2132,7 @@ static int strbuf_has_return(const NodeTable *nt, int n) {
   NodeKind k = nt_kind(nt, n);
   if (k == NK_ReturnNode) return 1;
   if (k == NK_DefNode) return 0;
-  for (int i = 0; i < nt_num_refs(nt, n); i++)
-    if (strbuf_has_return(nt, nt_ref_at(nt, n, i))) return 1;
-  for (int i = 0; i < nt_num_arrs(nt, n); i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) if (strbuf_has_return(nt, ids[j])) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (strbuf_has_return(nt, _ch)) return 1; }
   return 0;
 }
 int strbuf_inline_mi(Compiler *c, int v) {
@@ -2235,12 +2225,7 @@ static int strbuf_inline_returns_ok(Compiler *c, int mi, int n) {
     int an; const int *av = nt_call_args(nt, n, &an);
     return an == 0 || (an == 1 && strbuf_inline_tail_ok(c, mi, av[0], 1));
   }
-  for (int i = 0; i < nt_num_refs(nt, n); i++)
-    if (!strbuf_inline_returns_ok(c, mi, nt_ref_at(nt, n, i))) return 0;
-  for (int i = 0; i < nt_num_arrs(nt, n); i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) if (!strbuf_inline_returns_ok(c, mi, ids[j])) return 0;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (!strbuf_inline_returns_ok(c, mi, _ch)) return 0; }
   return 1;
 }
 /* --share-strings: a call of a yielding method spliced in here with its
@@ -11895,13 +11880,7 @@ static int find_hoistable_strlen(Compiler *c, int root) {
         nt_str(nt, recv, "name") && comp_ntype(c, recv) == TY_STRING)
       return recv;
   }
-  int nr = nt_num_refs(nt, root);
-  for (int i = 0; i < nr; i++) { int r = find_hoistable_strlen(c, nt_ref_at(nt, root, i)); if (r >= 0) return r; }
-  int na = nt_num_arrs(nt, root);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *el = nt_arr_at(nt, root, i, &n);
-    for (int j = 0; j < n; j++) { int r = find_hoistable_strlen(c, el[j]); if (r >= 0) return r; }
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) { int r = find_hoistable_strlen(c, _ch); if (r >= 0) return r; } }
   return -1;
 }
 
@@ -13268,13 +13247,7 @@ static int hc_find_local_read(const NodeTable *nt, int n, const char *nm) {
   NodeKind k = nt_kind(nt, n);
   if (k == NK_DefNode) return -1;
   if (k == NK_LocalVariableReadNode && nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), nm)) return n;
-  int nr = nt_num_refs(nt, n);
-  for (int i = 0; i < nr; i++) { int r = hc_find_local_read(nt, nt_ref_at(nt, n, i), nm); if (r >= 0) return r; }
-  int na = nt_num_arrs(nt, n);
-  for (int i = 0; i < na; i++) {
-    int an = 0; const int *av = nt_arr_at(nt, n, i, &an);
-    for (int j = 0; j < an; j++) { int r = hc_find_local_read(nt, av[j], nm); if (r >= 0) return r; }
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) { int r = hc_find_local_read(nt, _ch, nm); if (r >= 0) return r; } }
   return -1;
 }
 /* A counter that is a block loop's index: `i = 0` the statement just ahead
@@ -25881,13 +25854,7 @@ static int subtree_only_computes(Compiler *c, int id) {
     default:
       return 0;
   }
-  for (int i = 0; i < nt_num_refs(nt, id); i++)
-    if (!subtree_only_computes(c, nt_ref_at(nt, id, i))) return 0;
-  for (int i = 0; i < nt_num_arrs(nt, id); i++) {
-    int n = 0;
-    const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) if (!subtree_only_computes(c, ids[j])) return 0;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (!subtree_only_computes(c, _ch)) return 0; }
   return 1;
 }
 

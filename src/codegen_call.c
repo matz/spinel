@@ -874,19 +874,7 @@ TyKind ie_splice_value_ty(Compiler *c, int node) {
       ty_k == NK_BlockNode || ty_k == NK_LambdaNode || ty_k == NK_DefNode ||
       ty_k == NK_ClassNode || ty_k == NK_ModuleNode) return TY_UNKNOWN;
   TyKind r = TY_UNKNOWN;
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) {
-    TyKind s = ie_splice_value_ty(c, nt_ref_at(nt, node, i));
-    if (s != TY_UNKNOWN) r = (r == TY_UNKNOWN) ? s : ty_unify(r, s);
-  }
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, node, i, &n);
-    for (int k = 0; k < n; k++) {
-      TyKind s = ie_splice_value_ty(c, ids[k]);
-      if (s != TY_UNKNOWN) r = (r == TY_UNKNOWN) ? s : ty_unify(r, s);
-    }
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) { TyKind s = ie_splice_value_ty(c, _ch); if (s != TY_UNKNOWN) r = (r == TY_UNKNOWN) ? s : ty_unify(r, s); } }
   return r;
 }
 
@@ -28083,12 +28071,7 @@ int subtree_may_run_proc(Compiler *c, int id) {
     default:
       break;
   }
-  for (int i = 0; i < nt_num_refs(nt, id); i++)
-    if (subtree_may_run_proc(c, nt_ref_at(nt, id, i))) return 1;
-  for (int i = 0; i < nt_num_arrs(nt, id); i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) if (subtree_may_run_proc(c, ids[j])) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (subtree_may_run_proc(c, _ch)) return 1; }
   return 0;
 }
 
@@ -28102,12 +28085,7 @@ static int operand_local_rebound_by(Compiler *c, int x, int after) {
   NodeKind k = nt_kind(nt, x);
   if (k == NK_LocalVariableReadNode) return read_rebound_by(c, x, after);
   if (nt_is_block_kind(k)) return 0;
-  for (int i = 0; i < nt_num_refs(nt, x); i++)
-    if (operand_local_rebound_by(c, nt_ref_at(nt, x, i), after)) return 1;
-  for (int i = 0; i < nt_num_arrs(nt, x); i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, x, i, &n);
-    for (int j = 0; j < n; j++) if (operand_local_rebound_by(c, ids[j], after)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, x); nt_child_next(nt, &_ci, &_ch); ) if (operand_local_rebound_by(c, _ch, after)) return 1; }
   return 0;
 }
 
@@ -31319,12 +31297,7 @@ static int operand_spells_string_change(Compiler *c, int n) {
     if (nm && rv >= 0 && (sp_str_mutator(nm, 0) || bop_name_mutates(nm, 0)) &&
         (comp_ntype(c, rv) == TY_STRING || comp_ntype(c, rv) == TY_STRBUF)) return 1;
   }
-  for (int i = 0; i < nt_num_refs(nt, n); i++)
-    if (operand_spells_string_change(c, nt_ref_at(nt, n, i))) return 1;
-  for (int i = 0; i < nt_num_arrs(nt, n); i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) if (operand_spells_string_change(c, ids[j])) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (operand_spells_string_change(c, _ch)) return 1; }
   return 0;
 }
 static int emit_call_recv_held_first(Compiler *c, int id, Buf *b) {

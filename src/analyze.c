@@ -2270,20 +2270,14 @@ void a_mark_subtree(Compiler *c, int id, char *inproc) {
 static void a_count_subtree(Compiler *c, int id, int *cnt, int depth) {
   if (id < 0 || depth > 400) return;
   cnt[id]++;
-  int nr = nt_num_refs(c->nt, id);
-  for (int i = 0; i < nr; i++) { int ch = nt_ref_at(c->nt, id, i); if (ch >= 0) a_count_subtree(c, ch, cnt, depth + 1); }
-  int na = nt_num_arrs(c->nt, id);
-  for (int i = 0; i < na; i++) { int n = 0; const int *ids = nt_arr_at(c->nt, id, i, &n); for (int k = 0; k < n; k++) if (ids[k] >= 0) a_count_subtree(c, ids[k], cnt, depth + 1); }
+  { int _ch; for (NtChildIter _ci = nt_children(c->nt, id); nt_child_next(c->nt, &_ci, &_ch); ) a_count_subtree(c, _ch, cnt, depth + 1); }
 }
 
 /* Stamp every node in the subtree with `owner` (a proc-create node id). */
 static void a_stamp_subtree(Compiler *c, int id, int *owner_of, int owner, int depth) {
   if (id < 0 || depth > 400) return;
   owner_of[id] = owner;
-  int nr = nt_num_refs(c->nt, id);
-  for (int i = 0; i < nr; i++) { int ch = nt_ref_at(c->nt, id, i); if (ch >= 0) a_stamp_subtree(c, ch, owner_of, owner, depth + 1); }
-  int na = nt_num_arrs(c->nt, id);
-  for (int i = 0; i < na; i++) { int n = 0; const int *ids = nt_arr_at(c->nt, id, i, &n); for (int k = 0; k < n; k++) if (ids[k] >= 0) a_stamp_subtree(c, ids[k], owner_of, owner, depth + 1); }
+  { int _ch; for (NtChildIter _ci = nt_children(c->nt, id); nt_child_next(c->nt, &_ci, &_ch); ) a_stamp_subtree(c, _ch, owner_of, owner, depth + 1); }
 }
 
 /* Names used (read or written) anywhere in the proc/fiber body, INCLUDING
@@ -2312,10 +2306,7 @@ void a_collect_used(Compiler *c, int id, ANameSet *out) {
   Scope *fs = zs || ty_k == NK_SuperNode ? comp_scope_of(c, id) : NULL;
   for (int i = 0; zs && fs && i < fs->nparams; i++) aname_add(out, fs->pnames[i]);
   if (fs && fs->blk_param && fs->blk_param[0]) aname_add(out, fs->blk_param);
-  int nr = nt_num_refs(c->nt, id);
-  for (int i = 0; i < nr; i++) { int ch = nt_ref_at(c->nt, id, i); if (ch >= 0) a_collect_used(c, ch, out); }
-  int na = nt_num_arrs(c->nt, id);
-  for (int i = 0; i < na; i++) { int n = 0; const int *ids = nt_arr_at(c->nt, id, i, &n); for (int k = 0; k < n; k++) if (ids[k] >= 0) a_collect_used(c, ids[k], out); }
+  { int _ch; for (NtChildIter _ci = nt_children(c->nt, id); nt_child_next(c->nt, &_ci, &_ch); ) a_collect_used(c, _ch, out); }
 }
 /* The names parameter list `pn` binds as slots of its own: its requireds,
    and with `all` its optionals, rest, posts, keywords and keyword rest too
@@ -11113,12 +11104,7 @@ static int hash_cmethod_brackets_under(const NodeTable *nt, int root, int in_has
     in_hash = cn && sp_streq(cn, "Hash");
   }
   else if (k == NK_ModuleNode) in_hash = 0;
-  for (int j = 0; j < nt_num_refs(nt, root); j++)
-    if (hash_cmethod_brackets_under(nt, nt_ref_at(nt, root, j), in_hash)) return 1;
-  for (int j = 0; j < nt_num_arrs(nt, root); j++) {
-    int an = 0; const int *ids = nt_arr_at(nt, root, j, &an);
-    for (int i = 0; i < an; i++) if (hash_cmethod_brackets_under(nt, ids[i], in_hash)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) if (hash_cmethod_brackets_under(nt, _ch, in_hash)) return 1; }
   return 0;
 }
 
@@ -39949,13 +39935,7 @@ static void nn_replay(NNF *f, int mark, int ctx) {
 static void nn_visit_children_generic(Compiler *c, int id, NNF *f, int ctx) {
   const NodeTable *nt = c->nt;
   int mark = nn_nlog;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) { NNF e; memset(&e, 0, sizeof e); nn_visit(c, nt_ref_at(nt, id, i), &e, ctx); }
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *a = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) { NNF e; memset(&e, 0, sizeof e); nn_visit(c, a[j], &e, ctx); }
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) { NNF e; memset(&e, 0, sizeof e); nn_visit(c, _ch, &e, ctx); } }
   nn_replay(f, mark, ctx);
 }
 
@@ -42048,12 +42028,7 @@ static int du_pattern_binds(const NodeTable *nt, int n, const char *nm, int dept
     const char *tn = nt_str(nt, n, "name");
     return tn && sp_streq(tn, nm);
   }
-  for (int i = 0; i < nt_num_refs(nt, n); i++)
-    if (du_pattern_binds(nt, nt_ref_at(nt, n, i), nm, depth + 1)) return 1;
-  for (int i = 0; i < nt_num_arrs(nt, n); i++) {
-    int an = 0; const int *av = nt_arr_at(nt, n, i, &an);
-    for (int k = 0; k < an; k++) if (du_pattern_binds(nt, av[k], nm, depth + 1)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (du_pattern_binds(nt, _ch, nm, depth + 1)) return 1; }
   return 0;
 }
 /* Does evaluating node `n` write local `nm` on every path through it? */
@@ -42233,12 +42208,7 @@ static int du_param_binds(const NodeTable *nt, int n, const char *nm, int depth)
     const char *pn = nt_str(nt, n, "name");
     if (pn && sp_streq(pn, nm)) return 1;
   }
-  for (int i = 0; i < nt_num_refs(nt, n); i++)
-    if (du_param_binds(nt, nt_ref_at(nt, n, i), nm, depth + 1)) return 1;
-  for (int i = 0; i < nt_num_arrs(nt, n); i++) {
-    int an = 0; const int *av = nt_arr_at(nt, n, i, &an);
-    for (int k = 0; k < an; k++) if (du_param_binds(nt, av[k], nm, depth + 1)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (du_param_binds(nt, _ch, nm, depth + 1)) return 1; }
   return 0;
 }
 /* Where each statement sits in the list it belongs to (its parent in `par`),
@@ -49773,13 +49743,7 @@ static int scan_local_named_fresh(Compiler *c, int l, const ScanChain *up) {
 static int scan_local_written(const NodeTable *nt, int n, const char *name) {
   if (n < 0) return 0;
   if (nt_is_lvar_write_kind(nt_kind(nt, n)) && sp_streq(nt_str(nt, n, "name"), name)) return 1;
-  for (int i = 0; i < nt_num_refs(nt, n); i++)
-    if (scan_local_written(nt, nt_ref_at(nt, n, i), name)) return 1;
-  for (int i = 0; i < nt_num_arrs(nt, n); i++) {
-    int m = 0; const int *a = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++)
-      if (scan_local_written(nt, a[j], name)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (scan_local_written(nt, _ch, name)) return 1; }
   return 0;
 }
 static int scan_block_changes(Compiler *c, int blk, int node, const char *subj, int *grow, int *clear);

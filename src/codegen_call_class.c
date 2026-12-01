@@ -2478,12 +2478,7 @@ static int subtree_changes_local(const NodeTable *nt, int n, const char *name, i
         (is_string_rebind_mutator(nm) || bop_name_mutates(nm, 0)) && subtree_reads_local(nt, r, name))
       return 1;
   }
-  for (int i = 0; i < nt_num_refs(nt, n); i++)
-    if (subtree_changes_local(nt, nt_ref_at(nt, n, i), name, share)) return 1;
-  for (int i = 0; i < nt_num_arrs(nt, n); i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) if (subtree_changes_local(nt, ids[j], name, share)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (subtree_changes_local(nt, _ch, name, share)) return 1; }
   return 0;
 }
 

@@ -18121,7 +18121,20 @@ static void masgn_guard_line(Buf *fb, Buf *b, int indent) {
 /* The literal multi-assign's element temps whose value can be nil: `_tN`
    holds the value and `_tNo` the oint beside it (emit_multi_write_stmt);
    masgn_conv_o takes the oint for such a temp. */
-static int g_masgn_otmps[64], g_masgn_notmps;
+static int *g_masgn_otmps, g_masgn_notmps, g_masgn_otcap;
+static void masgn_otmp_add(int tv) {
+  if (g_masgn_notmps == g_masgn_otcap) {
+    g_masgn_otcap = g_masgn_otcap ? g_masgn_otcap * 2 : 64;
+    g_masgn_otmps = sp_xrealloc(g_masgn_otmps, (size_t)g_masgn_otcap * sizeof g_masgn_otmps[0]);
+  }
+  g_masgn_otmps[g_masgn_notmps++] = tv;
+}
+/* (comp_free) the list lives for the compile: a refusal's longjmp may leave
+   an assignment without restoring it */
+void codegen_stmt_caches_free(void) {
+  free(g_masgn_otmps); g_masgn_otmps = NULL;
+  g_masgn_notmps = g_masgn_otcap = 0;
+}
 static int masgn_oint_temp(const char *val) {
   int n = -1, len = 0;
   if (!val || sscanf(val, "_t%d%n", &n, &len) != 1 || val[len] != '\0') return -1;
@@ -18237,7 +18250,7 @@ static int masgn_poly_attr_target(Compiler *c, int tgt) {
    answers its number, or answers 0 for an element that holds no nil. */
 static int masgn_elem_temp(Compiler *c, int id, int tgt, TyKind st, TyKind elem, const char *k, int arr, const char *ix,
                            int indent, Buf *b, char *out, size_t on, int in_range) {
-  if (!oint_kind(elem) || st == TY_POLY_ARRAY || g_masgn_notmps >= 64 || !masgn_target_takes_nil(c, id, tgt)) return 0;
+  if (!oint_kind(elem) || st == TY_POLY_ARRAY || !masgn_target_takes_nil(c, id, tgt)) return 0;
   /* a boxed receiver takes the nil whatever its writers are, but an element
      the constant Array has needs no oint beside it */
   if (in_range && masgn_poly_attr_target(c, tgt)) return 0;
@@ -18245,7 +18258,7 @@ static int masgn_elem_temp(Compiler *c, int id, int tgt, TyKind st, TyKind elem,
   emit_indent(b, indent);
   buf_printf(b, "%s _t%do = sp_%sArray_oget(_t%d, %s); %s _t%d = _t%do.v;\n",
              oint_ctype(elem), tv, k, arr, ix, c_type_name(elem), tv, tv);
-  g_masgn_otmps[g_masgn_notmps++] = tv;
+  masgn_otmp_add(tv);
   snprintf(out, on, "_t%d", tv);
   return tv;
 }
@@ -20621,12 +20634,12 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
     else if (boxed_el) emit_boxed(c, els[i], b);
     /* a number that can be nil: its oint `_tNo` beside the value, which the
        targets that hold a nil take (masgn_conv_o) and the others read */
-    else if (oint_kind(elt) && node_has_oint_form(c, els[i]) && g_masgn_notmps < 64) {
+    else if (oint_kind(elt) && node_has_oint_form(c, els[i])) {
       Buf vb; memset(&vb, 0, sizeof vb); emit_oint_expr(c, els[i], elt, &vb);
       /* the declaration above reads `<ctype> _tN = `: finish it from the oint */
       buf_printf(b, "0; %s _t%do = %s; _t%d = _t%do.v", oint_ctype(elt), tmps[i], vb.p ? vb.p : oint_nil(elt), tmps[i], tmps[i]);
       free(vb.p);
-      g_masgn_otmps[g_masgn_notmps++] = tmps[i];
+      masgn_otmp_add(tmps[i]);
     }
     else {
       /* (one representation: the value's text may be of either face; the
@@ -21114,11 +21127,13 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
    starts with temps of its own and leaves the outer one's registered */
 static int emit_multi_write_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, NodeKind ty_k) {
   if (ty_k != NK_MultiWriteNode) return 0;
-  int saved_n = g_masgn_notmps, saved[64];
-  memcpy(saved, g_masgn_otmps, (size_t)saved_n * sizeof saved[0]);
+  int saved_n = g_masgn_notmps, small[64];
+  int *saved = saved_n > 64 ? sp_xmalloc((size_t)saved_n * sizeof saved[0]) : small;
+  if (saved_n) memcpy(saved, g_masgn_otmps, (size_t)saved_n * sizeof saved[0]);
   int r = emit_multi_write_stmt_body(c, id, b, indent, nt);
   g_masgn_notmps = saved_n;
-  memcpy(g_masgn_otmps, saved, (size_t)saved_n * sizeof saved[0]);
+  if (saved_n) memcpy(g_masgn_otmps, saved, (size_t)saved_n * sizeof saved[0]);
+  if (saved != small) free(saved);
   return r;
 }
 

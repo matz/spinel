@@ -602,6 +602,7 @@ void comp_free(Compiler *c) {
   codegen_poly_plan_caches_free(c);
   analyze_cls_caches_free(c);
   analyze_util_caches_free(c);
+  codegen_stmt_caches_free();
   ysa_free();
   for (int i = 0; i < 8; i++) free(c->mc_ring[i]);
   free_str_vec(c->rsc_names, c->n_rsc_names);

@@ -2252,14 +2252,10 @@ void compute_instantiated(Compiler *c, int early) {
    mutable storage. Mark those enclosing locals is_cell. */
 /* ANameSet: moved to analyze_internal.h */
 int aname_has(ANameSet *s, const char *nm) {
-  if (!nm) return 1;
-  for (int i = 0; i < s->n; i++) if (sp_streq(s->v[i], nm)) return 1;
-  return 0;
+  return !nm || sp_namelist_has(s, nm);
 }
 void aname_add(ANameSet *s, const char *nm) {
-  if (aname_has(s, nm)) return;
-  if (s->n >= s->cap) { s->cap = s->cap ? s->cap * 2 : 8; s->v = realloc(s->v, sizeof(char *) * (size_t)s->cap); }
-  s->v[s->n++] = nm;
+  sp_namelist_add(s, nm, 8);
 }
 /* Mark every node id in the subtree (crossing nested blocks: a node inside an
    inner block is still "inside a proc"). */

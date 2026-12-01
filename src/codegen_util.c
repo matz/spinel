@@ -2095,14 +2095,10 @@ int emit_regex_pat_to_buf(Compiler *c, int nid, Buf *b) {
   return 0;
 }
 int nameset_has(NameSet *s, const char *nm) {
-  if (!nm) return 0;
-  for (int i = 0; i < s->n; i++) if (sp_streq(s->v[i], nm)) return 1;
-  return 0;
+  return sp_namelist_has(s, nm);
 }
 void nameset_add(NameSet *s, const char *nm) {
-  if (!nm || nameset_has(s, nm)) return;
-  if (s->n >= s->cap) { s->cap = s->cap ? s->cap * 2 : 8; s->v = realloc(s->v, sizeof(char *) * (size_t)s->cap); }
-  s->v[s->n++] = nm;
+  sp_namelist_add(s, nm, 8);
 }
 /* The distinct out-of-int64 integer LITERALS of this TU. Each was emitted as
    its own sp_bigint_new_str(...) at every use, so one `0xFFFFFFFF00000000`

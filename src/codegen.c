@@ -7583,11 +7583,9 @@ static int wb_holder_class(Compiler *c, const char *p, size_t st, size_t fn_off,
    own allocation: `sp_cell_scan_ptr` and `sp_cell_scan_rbval` mark a GC object,
    `sp_cell_scan_str` marks the owner through a byte view. All three need the
    write barrier when an old holder can acquire a young reference. */
-typedef struct { char **v; int n, cap; } WbCells;
-static int wb_cells_has(WbCells *cs, const char *nm, size_t n) {
-  for (int k = 0; k < cs->n; k++)
-    if (strlen(cs->v[k]) == n && !strncmp(cs->v[k], nm, n)) return 1;
-  return 0;
+typedef SpOwnedStrList WbCells;
+static int wb_cells_has(const WbCells *cs, const char *nm, size_t n) {
+  return sp_owned_strlist_has_n(cs, nm, n);
 }
 static void wb_cells_collect(WbCells *cs, const char *p, size_t len) {
   for (size_t i = 0; i + 6 < len; i++) {
@@ -7602,11 +7600,8 @@ static void wb_cells_collect(WbCells *cs, const char *p, size_t len) {
     int ref = 0;
     for (; q + 13 < stop; q++)
       if (!strncmp(p + q, "sp_cell_scan_", 13)) { ref = 1; break; }
-    if (!ref || wb_cells_has(cs, p + s, e - s)) continue;
-    if (cs->n == cs->cap) { cs->cap = cs->cap ? cs->cap * 2 : 16;
-                            cs->v = (char **)realloc(cs->v, sizeof(char *) * cs->cap); }
-    cs->v[cs->n] = (char *)malloc(e - s + 1);
-    memcpy(cs->v[cs->n], p + s, e - s); cs->v[cs->n][e - s] = '\0'; cs->n++;
+    if (!ref) continue;
+    sp_owned_strlist_add_copy_n(cs, p + s, e - s, 16);
   }
 }
 /* Whether the line at `bol` is a function definition's header: it starts in
@@ -7671,8 +7666,7 @@ static int wb_header_has_param(const Buf *b, size_t h, const char *nm, size_t nn
 typedef struct { size_t h; WbCells names; } WbLazyCells;
 static int wb_fn_lazy_cell(const Buf *b, size_t h, size_t at, WbLazyCells *lz, const char *nm, size_t nn) {
   if (lz->h != h) {
-    for (int k = 0; k < lz->names.n; k++) free(lz->names.v[k]);
-    lz->names.n = 0;
+    sp_owned_strlist_clear(&lz->names);
     lz->h = h;
     for (size_t k = h; k + 8 < at; k++) {
       if (b->p[k] != '*' || strncmp(b->p + k + 1, "_cellh_", 7)) continue;
@@ -7680,12 +7674,7 @@ static int wb_fn_lazy_cell(const Buf *b, size_t h, size_t at, WbLazyCells *lz, c
       while (e < b->len && (isalnum((unsigned char)b->p[e]) || b->p[e] == '_')) e++;
       size_t tl = 8 + strlen(CDEFER_TAG);
       if (e == s || e + tl > b->len || strncmp(b->p + e, " = NULL;", 8) || strncmp(b->p + e + 8, CDEFER_TAG, tl - 8)) continue;
-      if (wb_cells_has(&lz->names, b->p + s, e - s)) continue;
-      WbCells *cs = &lz->names;
-      if (cs->n == cs->cap) { cs->cap = cs->cap ? cs->cap * 2 : 8;
-                              cs->v = (char **)realloc(cs->v, sizeof(char *) * cs->cap); }
-      cs->v[cs->n] = (char *)malloc(e - s + 1);
-      memcpy(cs->v[cs->n], b->p + s, e - s); cs->v[cs->n][e - s] = '\0'; cs->n++;
+      sp_owned_strlist_add_copy_n(&lz->names, b->p + s, e - s, 8);
     }
   }
   return wb_cells_has(&lz->names, nm, nn);
@@ -8003,10 +7992,8 @@ static void gc_wb_cells(Compiler *c, Buf *b) {
     i = is + ins.len;
     free(ins.p);
   }
-  for (int k = 0; k < cs.n; k++) free(cs.v[k]);
-  free(cs.v);
-  for (int k = 0; k < lz.names.n; k++) free(lz.names.v[k]);
-  free(lz.names.v);
+  sp_owned_strlist_free(&cs);
+  sp_owned_strlist_free(&lz.names);
   (void)c;
 }
 

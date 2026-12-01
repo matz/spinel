@@ -6,6 +6,7 @@
 #include "value_pos.h"
 #include "holder.h"
 #include "method_table_check.h"
+#include "sp_strtab.h"
 #include <stdint.h>
 #include <ctype.h>
 #include <stdio.h>
@@ -15029,33 +15030,11 @@ int infer_changed_store_types(Compiler *c, const NodeTypes *before) {
    was rather than guess. Names defined at the top level, and the builtins',
    are never touched: Object is always in the lookup. */
 
-typedef struct { char **k; unsigned cap; int n; } BcSet;
+typedef SpStrSet BcSet;
 
-static unsigned bc_slot(const BcSet *s, const char *k) {
-  unsigned m = s->cap - 1, i = sp_strhash(k) & m;
-  while (s->k[i] && !sp_streq(s->k[i], k)) i = (i + 1) & m;
-  return i;
-}
-static int bc_has(const BcSet *s, const char *k) {
-  return s->cap && k && s->k[bc_slot(s, k)] != NULL;
-}
-static void bc_add(BcSet *s, const char *k) {
-  if (!k) return;
-  if ((unsigned)(s->n + 1) * 2 > s->cap) {
-    BcSet o = *s;
-    s->cap = o.cap ? o.cap * 2 : 64;
-    s->k = sp_xcalloc(s->cap, sizeof(char *));
-    s->n = 0;
-    for (unsigned i = 0; i < o.cap; i++) if (o.k[i]) { s->k[bc_slot(s, o.k[i])] = o.k[i]; s->n++; }
-    free(o.k);
-  }
-  unsigned i = bc_slot(s, k);
-  if (!s->k[i]) { s->k[i] = sp_xstrdup(k); s->n++; }
-}
-static void bc_set_free(BcSet *s) {
-  for (unsigned i = 0; i < s->cap; i++) free(s->k[i]);
-  free(s->k);
-}
+static int bc_has(const BcSet *s, const char *k) { return sp_strset_has(s, k); }
+static void bc_add(BcSet *s, const char *k) { sp_strset_add_copy(s, k, 64); }
+static void bc_set_free(BcSet *s) { sp_strset_free_owned(s); }
 
 typedef struct {
   char *name;
@@ -15248,10 +15227,10 @@ static int bc_lookup(Bc *b, const char *n, char **hit) {
   if (r == BC_FOUND) return r;
   if (b->global_unknown || bc_has(&b->unknown_set, n)) return BC_UNSURE;
   /* a module the program includes somewhere it cannot name may bring it */
-  for (unsigned i = 0; i < b->unknown_inc.cap; i++) {
-    if (!b->unknown_inc.k[i]) continue;
+  for (int i = 0; i < b->unknown_inc.cap; i++) {
+    if (!b->unknown_inc.slots[i]) continue;
     BcSet s2 = {0}; char *h2 = NULL;
-    int r2 = bc_anc(b, b->unknown_inc.k[i], n, &s2, &h2, 1);
+    int r2 = bc_anc(b, b->unknown_inc.slots[i], n, &s2, &h2, 1);
     bc_set_free(&s2); free(h2);
     if (r2 != 0) return BC_UNSURE;
   }
@@ -15457,8 +15436,8 @@ static void bc_check(Bc *b, int id, int in_defined) {
   }
   /* the program's own definitions of the name, for the message */
   char where[512]; where[0] = 0;
-  for (unsigned i = 0; i < b->defs.cap; i++) {
-    const char *d = b->defs.k[i];
+  for (int i = 0; i < b->defs.cap; i++) {
+    const char *d = b->defs.slots[i];
     if (!d) continue;
     const char *leaf = strrchr(d, ':');
     if (!leaf || !sp_streq(leaf + 1, n)) continue;
@@ -15492,10 +15471,10 @@ static int bc_scoped_lookup(Bc *b, const char *p, const char *n) {
   if (m && m->is_module != 1) r = bc_merge(r, bc_anc_object(b, n, &seen, &hit, 0));
   bc_set_free(&seen); free(hit);
   if (r != 0) return r;
-  for (unsigned i = 0; i < b->unknown_inc.cap; i++) {
-    if (!b->unknown_inc.k[i]) continue;
+  for (int i = 0; i < b->unknown_inc.cap; i++) {
+    if (!b->unknown_inc.slots[i]) continue;
     BcSet s2 = {0}; char *h2 = NULL;
-    int r2 = bc_anc(b, b->unknown_inc.k[i], n, &s2, &h2, 1);
+    int r2 = bc_anc(b, b->unknown_inc.slots[i], n, &s2, &h2, 1);
     bc_set_free(&s2); free(h2);
     if (r2 != 0) return BC_UNSURE;
   }

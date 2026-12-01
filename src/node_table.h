@@ -115,6 +115,12 @@ typedef struct {
   /* Bumped only when a local-variable write/target node is created, cloned,
      retyped to/from, renamed, swapped, or truncated. */
   unsigned lvw_ver;
+  /* Bumped only when a constant-write or class/module header node is created,
+     cloned, retyped, renamed, modified, swapped, or truncated, or when an
+     existing ConstantReadNode/ConstantPathNode is edited or retyped. Pure
+     appends of non-constant/non-class nodes (e.g. desugar splits) leave it
+     unchanged. */
+  unsigned const_ver;
   /* The parts of version that a local variable read appended by
      nt_new_local_read and a call renamed by nt_node_swap_str or
      nt_node_restore_str bumped (nt_stamp_holds). */

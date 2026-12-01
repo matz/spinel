@@ -1898,6 +1898,11 @@ typedef struct {
   unsigned scope_ret_kgen;
   unsigned scope_ret_sgen;
   int scope_ret_built;
+  /* Per-class cache for class_builtin_superclass (codegen.c): 0 unasked,
+     non-zero cached negative builtin class id. Keyed on nt->const_ver (so
+     non-constant desugar splits do not flush it), elab_const_keys_gen,
+     nclasses, nconsts, comp_class_shape_gen, and comp_table_gen. */
+  struct { int *ans, ncls, nconsts, ckey_gen; unsigned const_ver, tgen, shape; } cbs_memo;
   /* the last eight method C names mc_method spelled, and the next to reuse:
      each grown to its name (mc_ring_setf), which no length bounds */
   char *mc_ring[8]; size_t mc_ring_cap[8]; int mc_ring_next;

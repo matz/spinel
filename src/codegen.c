@@ -21152,6 +21152,23 @@ int write_text_file(const char *path, const char *text) {
    row the generated sp_class_superclass table carries for the class, so the
    runtime's is_a? walk and the compile-time case arm read one answer. */
 int class_builtin_superclass(Compiler *c, int i) {
+  if (i >= 0 && i < c->nclasses) {
+    unsigned cver = c->nt->const_ver, tgen = comp_table_gen, shape = comp_class_shape_gen();
+    int ckey = elab_const_keys_gen(c);
+    if (!c->cbs_memo.ans || c->cbs_memo.ncls != c->nclasses || c->cbs_memo.nconsts != c->nconsts ||
+        c->cbs_memo.const_ver != cver || c->cbs_memo.tgen != tgen || c->cbs_memo.shape != shape ||
+        c->cbs_memo.ckey_gen != ckey) {
+      free(c->cbs_memo.ans);
+      c->cbs_memo.ans = sp_xcalloc((size_t)c->nclasses, sizeof(int));
+      c->cbs_memo.ncls = c->nclasses;
+      c->cbs_memo.nconsts = c->nconsts;
+      c->cbs_memo.const_ver = cver;
+      c->cbs_memo.tgen = tgen;
+      c->cbs_memo.shape = shape;
+      c->cbs_memo.ckey_gen = ckey;
+    }
+    if (c->cbs_memo.ans[i]) return c->cbs_memo.ans[i];
+  }
   int builtin_par = c->classes[i].is_struct ? (c->classes[i].is_data ? -146 : -145)
                                             : -116;  /* Object */
   int sc_node = class_def_super(c->nt, c->classes[i].def_node);
@@ -21179,6 +21196,7 @@ int class_builtin_superclass(Compiler *c, int i) {
     }
     if (sc_nm) { int bid = builtin_class_id(sc_nm); if (bid != 0) builtin_par = bid; }
   }
+  if (i >= 0 && i < c->nclasses) c->cbs_memo.ans[i] = builtin_par;
   return builtin_par;
 }
 

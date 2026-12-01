@@ -22484,10 +22484,7 @@ int missing_call_in_order(Compiler *c, int v, OrderRun *run) {
     if (op < 0) continue;
     if (cplan_missing_in_order(c, op) >= 0) return missing_call_in_order(c, op, run);
     if (order_operand_inert(c, v, op, i < 0)) continue;
-    if (run->n == run->cap) {
-      run->cap = run->cap ? run->cap * 2 : 8;
-      run->ids = sp_xrealloc(run->ids, sizeof(int) * (size_t)run->cap);
-    }
+    SP_VEC_ENSURE(run->ids, run->cap, run->n + 1, 8);
     run->ids[run->n++] = op;
   }
   return m;

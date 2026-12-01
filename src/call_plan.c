@@ -51,10 +51,7 @@ static struct CplanMemo *cplan_memo(Compiler *c) {
 /* p, kept until the Compiler is freed */
 static void *cplan_keep(Compiler *c, void *p) {
   struct CplanMemo *m = cplan_memo(c);
-  if (m->nkept == m->ckept) {
-    m->ckept = m->ckept ? m->ckept * 2 : 64;
-    m->kept = sp_xrealloc(m->kept, (size_t)m->ckept * sizeof *m->kept);
-  }
+  SP_VEC_ENSURE(m->kept, m->ckept, m->nkept + 1, 64);
   return m->kept[m->nkept++] = p;
 }
 /* t's entry for node id: plan p, resolved under name nm */
@@ -983,10 +980,7 @@ static const struct RootAhead *cplan_root_ahead(Compiler *c, int id, const char 
   unsigned shape = comp_class_shape_gen();
   if (e && e->nclasses == c->nclasses && e->shape == shape && e->mixin == c->mixin_gen && e->tgen == comp_table_gen) return e;
   if (!e) {
-    if (c->nroot_ahead == c->croot_ahead) {
-      c->croot_ahead = c->croot_ahead ? c->croot_ahead * 2 : 16;
-      c->root_ahead = sp_xrealloc(c->root_ahead, sizeof *c->root_ahead * (size_t)c->croot_ahead);
-    }
+    SP_VEC_ENSURE(c->root_ahead, c->croot_ahead, c->nroot_ahead + 1, 16);
     e = &c->root_ahead[c->nroot_ahead++];
     memset(e, 0, sizeof *e);
     e->name = sp_xstrdup(name);
@@ -8184,10 +8178,7 @@ typedef struct { Compiler *c; char **v; int n, cap; } ModNames;
 static void module_name_add(ModNames *a, const char *nm) {
   if (name_is_synth_method(a->c, nm)) return;   /* (the compiler's synthesized helpers are no method of the module's: candidates and visibility lines alike) */
   for (int i = 0; i < a->n; i++) if (sp_streq(a->v[i], nm)) return;
-  if (a->n >= a->cap) {
-    a->cap = a->cap ? a->cap * 2 : 32;
-    a->v = sp_xrealloc(a->v, sizeof(char *) * (size_t)a->cap);
-  }
+  SP_VEC_ENSURE(a->v, a->cap, a->n + 1, 32);
   a->v[a->n++] = sp_xstrdup(nm);
 }
 /* See call_plan.h. */
@@ -13735,11 +13726,7 @@ static PolyPlan cpoly_keep(Compiler *c, PolyPlan p) {
 struct SendOwners { char *name; int n; const char **cls; int *slot; };
 static int cplan_send_owners(Compiler *c, const char *name) {
   for (int i = 0; i < c->nsend_owners; i++) if (!strcmp(c->send_owners[i].name, name)) return i;
-  if (c->nsend_owners == c->csend_owners) {
-    c->csend_owners = c->csend_owners ? c->csend_owners * 2 : 16;
-    c->send_owners = sp_xrealloc(c->send_owners,
-                                 sizeof *c->send_owners * (size_t)c->csend_owners);
-  }
+  SP_VEC_ENSURE(c->send_owners, c->csend_owners, c->nsend_owners + 1, 16);
   struct SendOwners *e = &c->send_owners[c->nsend_owners];
   memset(e, 0, sizeof *e);
   e->name = sp_xstrdup(name);

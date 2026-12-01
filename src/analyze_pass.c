@@ -2187,10 +2187,7 @@ static ACName *attr_call_index(Compiler *c, const char *name) {
   }
   int f = anh_find(&x->names, name);
   if (f >= 0) return &x->nm[f];
-  if (x->n == x->cap) {
-    x->cap = x->cap ? 2 * x->cap : 16;
-    x->nm = sp_xrealloc(x->nm, sizeof *x->nm * (size_t)x->cap);
-  }
+  SP_VEC_ENSURE(x->nm, x->cap, x->n + 1, 16);
   ACName *e = &x->nm[x->n];
   memset(e, 0, sizeof *e);
   e->name = sp_xstrdup(name);
@@ -3424,10 +3421,7 @@ static int *fiber_new_blocks(Compiler *c, int *out_n) {
     if (nt_kind(nt, recv) != NK_ConstantReadNode && nt_kind(nt, recv) != NK_ConstantPathNode) continue;
     const char *rn = nt_str(nt, recv, "name");
     if (!rn || (!sp_streq(rn, "Thread") && !sp_streq(rn, "Fiber"))) continue;
-    if (n == cap) {
-      cap = cap ? cap * 2 : 8;
-      v = sp_xrealloc(v, sizeof(int) * (size_t)cap);
-    }
+    SP_VEC_ENSURE(v, cap, n + 1, 8);
     v[n++] = blk;
   }
   *out_n = n;
@@ -4277,10 +4271,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
           keep = 1;
       }
       if (!keep) continue;
-      if (iwcu_cache.n == iwcu_cache.cap) {
-        iwcu_cache.cap = iwcu_cache.cap ? iwcu_cache.cap * 2 : 256;
-        iwcu_cache.ids = sp_xrealloc(iwcu_cache.ids, (size_t)iwcu_cache.cap * sizeof(int));
-      }
+      SP_VEC_ENSURE(iwcu_cache.ids, iwcu_cache.cap, iwcu_cache.n + 1, 256);
       iwcu_cache.ids[iwcu_cache.n++] = id;
     }
     iwcu_cache.nt = nt;
@@ -5339,10 +5330,7 @@ int join_local_proc_rets(Compiler *c) {
     int vnode = nt_ref(nt, id, "value");
     TyKind pr = vnode >= 0 ? proc_ret_of(c, vnode) : TY_UNKNOWN;
     if (pr == TY_UNKNOWN) continue;
-    if (n == cap) {
-      cap = cap ? cap * 2 : 16;
-      ws = sp_xrealloc(ws, sizeof(ProcRetWrite) * (size_t)cap);
-    }
+    SP_VEC_ENSURE(ws, cap, n + 1, 16);
     ws[n].lv = lv; ws[n].pr = (int)pr; ws[n].seq = n; n++;
   }
   if (n > 1) qsort(ws, (size_t)n, sizeof(ProcRetWrite), proc_ret_write_cmp);
@@ -6184,10 +6172,7 @@ static int infer_write_multi_assign_pinned(Compiler *c, const NodeTable *nt, con
     for (int i = 0; i < c->scopes[s].nlocals; i++) {
       LocalVar *lv = &c->scopes[s].locals[i];
       if (!ty_is_ptr_array(lv->oa_pin) || lv->type != TY_POLY_ARRAY) continue;
-      if (n == cap) {
-        cap = cap ? cap * 2 : 16;
-        pinned = sp_xrealloc(pinned, sizeof *pinned * (size_t)cap);
-      }
+      SP_VEC_ENSURE(pinned, cap, n + 1, 16);
       pinned[n++] = lv;
       lv_set_type(lv, lv->oa_pin);
     }
@@ -6326,10 +6311,7 @@ int infer_write_types(Compiler *c) {
       if (k != NK_MatchWriteNode && k != NK_LocalVariableWriteNode &&
           k != NK_LocalVariableOperatorWriteNode && k != NK_LocalVariableOrWriteNode &&
           k != NK_LocalVariableAndWriteNode) continue;
-      if (iwt_cache.n == iwt_cache.cap) {
-        iwt_cache.cap = iwt_cache.cap ? iwt_cache.cap * 2 : 256;
-        iwt_cache.ids = sp_xrealloc(iwt_cache.ids, (size_t)iwt_cache.cap * sizeof(int));
-      }
+      SP_VEC_ENSURE(iwt_cache.ids, iwt_cache.cap, iwt_cache.n + 1, 256);
       iwt_cache.ids[iwt_cache.n++] = id;
     }
     iwt_cache.nt = nt;
@@ -6342,10 +6324,7 @@ int infer_write_types(Compiler *c) {
       if (k != NK_MatchWriteNode && k != NK_LocalVariableWriteNode &&
           k != NK_LocalVariableOperatorWriteNode && k != NK_LocalVariableOrWriteNode &&
           k != NK_LocalVariableAndWriteNode) continue;
-      if (iwt_cache.n == iwt_cache.cap) {
-        iwt_cache.cap = iwt_cache.cap ? iwt_cache.cap * 2 : 256;
-        iwt_cache.ids = sp_xrealloc(iwt_cache.ids, (size_t)iwt_cache.cap * sizeof(int));
-      }
+      SP_VEC_ENSURE(iwt_cache.ids, iwt_cache.cap, iwt_cache.n + 1, 256);
       iwt_cache.ids[iwt_cache.n++] = id;
     }
     iwt_cache.st = nt_stamp(nt);
@@ -6434,10 +6413,7 @@ int infer_write_types(Compiler *c) {
         }
       }
       if (!keep) continue;
-      if (iwt2_cache.n == iwt2_cache.cap) {
-        iwt2_cache.cap = iwt2_cache.cap ? iwt2_cache.cap * 2 : 64;
-        iwt2_cache.ids = sp_xrealloc(iwt2_cache.ids, (size_t)iwt2_cache.cap * sizeof(int));
-      }
+      SP_VEC_ENSURE(iwt2_cache.ids, iwt2_cache.cap, iwt2_cache.n + 1, 64);
       iwt2_cache.ids[iwt2_cache.n++] = id;
     }
     iwt2_cache.nt = nt;
@@ -6549,10 +6525,7 @@ int infer_write_types(Compiler *c) {
           if (nt_kind(nt, conds[j]) == NK_LambdaNode) { has_lam = 1; break; }
       }
       if (!has_lam) continue;
-      if (iwt_lcase.n == iwt_lcase.cap) {
-        iwt_lcase.cap = iwt_lcase.cap ? iwt_lcase.cap * 2 : 16;
-        iwt_lcase.ids = sp_xrealloc(iwt_lcase.ids, (size_t)iwt_lcase.cap * sizeof(int));
-      }
+      SP_VEC_ENSURE(iwt_lcase.ids, iwt_lcase.cap, iwt_lcase.n + 1, 16);
       iwt_lcase.ids[iwt_lcase.n++] = id;
     }
     iwt_lcase.nt = nt;
@@ -6747,10 +6720,7 @@ static void rejoin_one(Compiler *c, Rejoin *rj, int id, LocalVar *lv, TyKind v, 
   if (lv->type == was) return;
   rj->changed = 1;
   if (lv->type != TY_POLY) return;
-  if (rj->nboxed == rj->cboxed) {
-    rj->cboxed = rj->cboxed ? rj->cboxed * 2 : 8;
-    rj->boxed = sp_xrealloc(rj->boxed, sizeof *rj->boxed * (size_t)rj->cboxed);
-  }
+  SP_VEC_ENSURE(rj->boxed, rj->cboxed, rj->nboxed + 1, 8);
   rj->boxed[rj->nboxed++] = lv;
 }
 static void rejoin_masgn_target(Compiler *c, int mw, int tgt, LocalVar *lv, TyKind v, void *ud) {
@@ -9881,10 +9851,7 @@ static int *pcs_ms, *pcs_pj, pcs_nslot, pcs_scap;   /* the slots: method scope a
 static unsigned *pcs_mark, pcs_mgen;   /* per node: the carrier list that last took it, so each takes a literal once */
 static signed char *pcs_isp;           /* per node: is_proc_create, -1 unasked */
 static void pcs_push(int v) {
-  if (pcs_pn == pcs_pcap) {
-    pcs_pcap = pcs_pcap ? pcs_pcap * 2 : 1024;
-    pcs_pool = sp_xrealloc(pcs_pool, sizeof(int) * (size_t)pcs_pcap);
-  }
+  SP_VEC_ENSURE(pcs_pool, pcs_pcap, pcs_pn + 1, 1024);
   pcs_pool[pcs_pn++] = v;
 }
 /* the record (lit, u, u2, slot), unless `lit` is no literal, or the list
@@ -14276,10 +14243,7 @@ static int fb_scalar_idx_bucket(FbScalarIdx *idx, const char *nm) {
   int ix = anh_find(&idx->names, nm);
   if (ix >= 0) return ix;
   ix = idx->names.n;
-  if (ix == idx->hcap) {
-    idx->hcap = idx->hcap ? idx->hcap * 2 : 64;
-    idx->head = sp_xrealloc(idx->head, (size_t)idx->hcap * sizeof(int));
-  }
+  SP_VEC_ENSURE(idx->head, idx->hcap, ix + 1, 64);
   anh_add(&idx->names, nm);
   idx->head[ix] = -1;
   return ix;
@@ -14393,10 +14357,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
       if (k != NK_CallNode && !nt_is_super_kind(k) &&
           k != NK_LocalVariableOperatorWriteNode && k != NK_InstanceVariableOperatorWriteNode &&
           k != NK_CallOrWriteNode && k != NK_CallAndWriteNode) continue;
-      if (ipt_cache.n == ipt_cache.cap) {
-        ipt_cache.cap = ipt_cache.cap ? ipt_cache.cap * 2 : 256;
-        ipt_cache.ids = sp_xrealloc(ipt_cache.ids, (size_t)ipt_cache.cap * sizeof(int));
-      }
+      SP_VEC_ENSURE(ipt_cache.ids, ipt_cache.cap, ipt_cache.n + 1, 256);
       ipt_cache.ids[ipt_cache.n++] = id;
     }
     ipt_cache.nt = nt;
@@ -14409,10 +14370,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
       if (k != NK_CallNode && !nt_is_super_kind(k) &&
           k != NK_LocalVariableOperatorWriteNode && k != NK_InstanceVariableOperatorWriteNode &&
           k != NK_CallOrWriteNode && k != NK_CallAndWriteNode) continue;
-      if (ipt_cache.n == ipt_cache.cap) {
-        ipt_cache.cap = ipt_cache.cap ? ipt_cache.cap * 2 : 256;
-        ipt_cache.ids = sp_xrealloc(ipt_cache.ids, (size_t)ipt_cache.cap * sizeof(int));
-      }
+      SP_VEC_ENSURE(ipt_cache.ids, ipt_cache.cap, ipt_cache.n + 1, 256);
       ipt_cache.ids[ipt_cache.n++] = id;
     }
     ipt_cache.st = nt_stamp(nt);
@@ -19566,10 +19524,7 @@ static int ple_leaf(const VpLeaf *leaf, void *ud) {
     ple_mark_escaped(p->c, leaf->node);
   if (leaf->kind != VPK_EXPR ||
       !(nt_kind(p->c->nt, leaf->node) == NK_LambdaNode || is_proc_create(p->c, leaf->node))) return 0;
-  if (p->nlit == p->cap) {
-    p->cap = p->cap ? p->cap * 2 : 4;
-    p->lit = sp_xrealloc(p->lit, sizeof(int) * (size_t)p->cap);
-  }
+  SP_VEC_ENSURE(p->lit, p->cap, p->nlit + 1, 4);
   p->lit[p->nlit++] = leaf->node;
   return 0;
 }
@@ -20464,10 +20419,7 @@ static void fetch_blocks_list(Compiler *c) {
               kk == NK_NilNode || kk == NK_TrueNode || kk == NK_FalseNode;
     TyKind kt = lit ? infer_type(c, fav[0]) : TY_UNKNOWN;
     if (lit && fetch_key_boxes(nt, fav[0], kt)) continue;
-    if (fblk_n >= fblk_cap) {
-      fblk_cap = fblk_cap ? fblk_cap * 2 : 16;
-      fblk_v = sp_xrealloc(fblk_v, sizeof(FetchBlk) * (size_t)fblk_cap);
-    }
+    SP_VEC_ENSURE(fblk_v, fblk_cap, fblk_n + 1, 16);
     FetchBlk *f = &fblk_v[fblk_n++];
     f->key = fav[0]; f->blk = blk; f->kt = kt; f->p0 = p0;
   }
@@ -21966,10 +21918,7 @@ int infer_block_params(Compiler *c) {
     ibp_bcalls.n = 0;
     NT_FOREACH_KIND(nt, NK_CallNode, id) {
       if (nt_ref(nt, id, "block") < 0) continue;
-      if (ibp_bcalls.n == ibp_bcalls.cap) {
-        ibp_bcalls.cap = ibp_bcalls.cap ? ibp_bcalls.cap * 2 : 128;
-        ibp_bcalls.ids = sp_xrealloc(ibp_bcalls.ids, (size_t)ibp_bcalls.cap * sizeof(int));
-      }
+      SP_VEC_ENSURE(ibp_bcalls.ids, ibp_bcalls.cap, ibp_bcalls.n + 1, 128);
       ibp_bcalls.ids[ibp_bcalls.n++] = id;
     }
     ibp_bcalls.nt = nt;
@@ -24711,11 +24660,7 @@ static int bi_local_no_integer(Compiler *c, Scope *s, const char *lname, BiKindW
 
 static void bi_promote(Compiler *c, int write_id, const char *lname) {
   if (bi_memo.recording) {
-    if (bi_memo.n == bi_memo.cap) {
-      bi_memo.cap = bi_memo.cap ? bi_memo.cap * 2 : 64;
-      bi_memo.node = sp_xrealloc(bi_memo.node,
-                                 sizeof(int) * (size_t)bi_memo.cap);
-    }
+    SP_VEC_ENSURE(bi_memo.node, bi_memo.cap, bi_memo.n + 1, 64);
     bi_memo.node[bi_memo.n++] = write_id;
   }
   Scope *s = comp_scope_of(c, write_id);

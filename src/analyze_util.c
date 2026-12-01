@@ -316,10 +316,7 @@ static int class_may_have_const(Compiler *c, int k, const char *nm, int *sub, in
 typedef struct { int any; int n, cap; const char **names; } DynConsts;
 static void dyn_consts_add(DynConsts *d, const char *nm) {
   if (!nm) { d->any = 1; return; }
-  if (d->n == d->cap) {
-    d->cap = d->cap ? d->cap * 2 : 16;
-    d->names = realloc(d->names, (size_t)d->cap * sizeof *d->names);
-  }
+  SP_VEC_ENSURE(d->names, d->cap, d->n + 1, 16);
   d->names[d->n++] = nm;
 }
 static void places_consts_dynamically(Compiler *c, DynConsts *d) {
@@ -1325,10 +1322,7 @@ const char *superclass_builtin_exc_name(const Compiler *c, const NodeTable *nt, 
            below, and "ENOENT" alone names no exception */
         static char **interned; static int ninterned, cap;
         for (int i = 0; i < ninterned; i++) if (sp_streq(interned[i], q)) return interned[i];
-        if (ninterned == cap) {
-          cap = cap ? cap * 2 : 16;
-          interned = realloc(interned, sizeof *interned * (size_t)cap);
-        }
+        SP_VEC_ENSURE(interned, cap, ninterned + 1, 16);
         return interned[ninterned++] = strdup(q);
       }
     }
@@ -3569,11 +3563,7 @@ static void yvt_tg_build(Compiler *c);
    when the alias settles (settle_mixin_aliases), and a node's when a
    desugar renames it, neither of which rebuilds this index */
 static const char *yvt_tg_own(YvtIndex *y, const char *s) {
-  if (y->tg_nowned == y->tg_ocap) {
-    y->tg_ocap = y->tg_ocap ? y->tg_ocap * 2 : 64;
-    y->tg_owned = sp_xrealloc(y->tg_owned,
-                              sizeof(char *) * (size_t)y->tg_ocap);
-  }
+  SP_VEC_ENSURE(y->tg_owned, y->tg_ocap, y->tg_nowned + 1, 64);
   char *cp = sp_xstrdup(s);
   y->tg_owned[y->tg_nowned++] = cp;
   return cp;
@@ -3751,8 +3741,7 @@ static void yvt_tg_build(Compiler *c) {
           int t = anh_find(&yv->tg_names, eold[j]);
           if (t < 0) { const char *own = yvt_tg_own(yv, eold[j]); anh_add(&yv->tg_names, own); t = anh_find(&yv->tg_names, own); }
           if (t >= yv->tg_nn) yv->tg_nn = t + 1;
-          if (tn == tcap) { tcap = tcap ? tcap * 2 : 64; tpool = sp_xrealloc(tpool,
-                                                                             sizeof(int) * (size_t)tcap); }
+          SP_VEC_ENSURE(tpool, tcap, tn + 1, 64);
           tpool[tn++] = t; ylen[y]++;
         }
       }
@@ -4288,10 +4277,7 @@ TyKind yield_value_type(Compiler *c, int mi) {
       if (yvt_poly_recv_may_reach(c, cid, mi)) poly_site = 1;
       continue;
     }
-    if (nsite == csite) {
-      csite = csite ? csite * 2 : 16;
-      site = sp_xrealloc(site, sizeof(int) * (size_t)csite);
-    }
+    SP_VEC_ENSURE(site, csite, nsite + 1, 16);
     site[nsite++] = ii;
   }
   g_yvt_mi_init = saved_init; g_yvt_mi_init_mi = saved_init_mi;
@@ -7246,10 +7232,7 @@ static void si_target(SiFacts *f, int from, int mi, int *hit) {
   /* (probing: a target that captures the block as `&blk`) */
   if (f->probe) { const char *bp = g_si.c->scopes[mi].blk_param; if ((bp && bp[0]) || f->capt[mi]) *hit = 1; return; }
   if (from < 0) { if (f->raises[mi]) *hit = 1; return; }
-  if (f->ntg[from] == f->ctg[from]) {
-    f->ctg[from] = f->ctg[from] ? f->ctg[from] * 2 : 8;
-    f->tg[from] = sp_xrealloc(f->tg[from], sizeof(int) * (size_t)f->ctg[from]);
-  }
+  SP_VEC_ENSURE(f->tg[from], f->ctg[from], f->ntg[from] + 1, 8);
   f->tg[from][f->ntg[from]++] = mi;
 }
 static void si_by_name(SiFacts *f, int from, const char *nm, int *hit) {
@@ -7888,10 +7871,7 @@ static int ext_mixin_taken_by(Compiler *c, ExtMixinSeen *seen, int d) {
   if (key && ext_class_def_wanted(c, key)) return 1;
   if (nt_kind(c->nt, d) != NK_ModuleNode) return 0;
   for (int i = 0; i < seen->n; i++) if (seen->defs[i] == d) return 0;
-  if (seen->n == seen->cap) {
-    seen->cap = seen->cap ? seen->cap * 2 : 8;
-    seen->defs = realloc(seen->defs, sizeof(int) * (size_t)seen->cap);
-  }
+  SP_VEC_ENSURE(seen->defs, seen->cap, seen->n + 1, 8);
   seen->defs[seen->n++] = d;
   return 0;
 }

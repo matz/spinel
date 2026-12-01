@@ -872,10 +872,7 @@ static void cf_unite_at(CF *f, int a, int b, int line) {
   if (f->usz) {
     int lo = f->usz[a] < f->usz[b] ? f->usz[a] : f->usz[b];
     f->usz[a] += f->usz[b];
-    if (f->nuev == f->cuev) {
-      f->cuev = f->cuev ? f->cuev * 2 : 4096;
-      f->uev = sp_xrealloc(f->uev, sizeof *f->uev * (size_t)f->cuev);
-    }
+    SP_VEC_ENSURE(f->uev, f->cuev, f->nuev + 1, 4096);
     f->uev[f->nuev][0] = line; f->uev[f->nuev][1] = a; f->uev[f->nuev][2] = lo; f->nuev++;
   }
   int sa = f->set[a], sb = f->set[b];
@@ -1288,10 +1285,7 @@ static int cf_dyn_by_send(CF *f, const char *name) {
 }
 static void cf_dyn_add(CF *f, const char *name) {
   if (!name) return;
-  if (f->ndyn == f->cdyn) {
-    f->cdyn = f->cdyn ? f->cdyn * 2 : 16;
-    f->dyn = sp_xrealloc(f->dyn, sizeof *f->dyn * (size_t)f->cdyn);
-  }
+  SP_VEC_ENSURE(f->dyn, f->cdyn, f->ndyn + 1, 16);
   f->dyn[f->ndyn++] = name;
 }
 
@@ -3032,10 +3026,7 @@ static int cf_site(CF *f, int v, int recv_el, const char *nm, const int *argv, i
     if (e->v == v && e->recv_el == recv_el && e->argc == argc && e->blk == blk && sp_streq(e->nm, nm) &&
         (argc == 0 || !memcmp(e->argv, argv, sizeof(int) * (size_t)argc))) return f->site_h[j];
   }
-  if (f->site_n == f->site_cap) {
-    f->site_cap = f->site_cap ? f->site_cap * 2 : 1024;
-    f->site = sp_xrealloc(f->site, sizeof *f->site * (size_t)f->site_cap);
-  }
+  SP_VEC_ENSURE(f->site, f->site_cap, f->site_n + 1, 1024);
   CFSite *e = &f->site[f->site_n];
   e->v = v; e->recv_el = recv_el; e->argc = argc; e->blk = blk;
   e->nm = sp_xstrdup(nm); e->argv = argc > 0 ? sp_xmalloc(sizeof(int) * (size_t)argc) : NULL;

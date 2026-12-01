@@ -1444,10 +1444,7 @@ int comp_class_in_namespace(const Compiler *c, int k) {
 }
 
 ClassInfo *comp_class_new(Compiler *c, const char *name, int def_node) {
-  if (c->nclasses >= c->cclasses) {
-    c->cclasses = c->cclasses ? c->cclasses * 2 : 8;
-    c->classes = realloc(c->classes, sizeof(ClassInfo) * (size_t)c->cclasses);
-  }
+  SP_VEC_ENSURE(c->classes, c->cclasses, c->nclasses + 1, 8);
   ClassInfo *ci = &c->classes[c->nclasses++];
   c->anon_struct_ids_valid = 0;
   memset(ci, 0, sizeof(*ci));
@@ -1996,10 +1993,7 @@ static void smx_reset(void) {
   memset(&smx, 0, sizeof smx);
 }
 static void smx_put(unsigned h, int s) {
-  if (smx.n >= smx.cap) {
-    smx.cap = smx.cap ? 2 * smx.cap : 1024;
-    smx.e = sp_xrealloc(smx.e, sizeof(SmxEnt) * (size_t)smx.cap);
-  }
+  SP_VEC_ENSURE(smx.e, smx.cap, smx.n + 1, 1024);
   if (2 * (smx.n + 1) > smx.nb) {   /* (rehash over twice the entries) */
     int nb = smx.nb ? 2 * smx.nb : 2048;
     int *hd = sp_xmalloc(sizeof(int) * (size_t)nb);
@@ -2123,10 +2117,7 @@ static int sm_batch_lookup(Compiler *c, int class_id, const char *name, int side
   if (i < 0) {
     i = smb.n;
     smb.slot[h] = i;
-    if (smb.n == smb.cap) {
-      smb.cap = smb.cap ? 2 * smb.cap : 8;
-      smb.e = sp_xrealloc(smb.e, sizeof(SmbEntry) * (size_t)smb.cap);
-    }
+    SP_VEC_ENSURE(smb.e, smb.cap, smb.n + 1, 8);
     char *nm = sp_xstrdup(name);
     int r = smb_scan_named(c, scan_cls, name, side);   /* (the first ask scans, the name's scopes) */
     smb.e[i].name = nm; smb.e[i].side = side; smb.e[i].n = 0; smb.e[i].built = 0; smb.e[i].ans = NULL;
@@ -2961,10 +2952,7 @@ const int *comp_strsub_own_classes(Compiler *c, const char *name, StrOwnVis vis,
     if (!((comp_method_in_chain(c, k, name, &dc) >= 0 && (ro < 0 || dc != ro)) ||
           comp_reader_in_chain(c, k, name, NULL))) continue;
     if (vis == STROWN_PUBLIC && comp_method_vis_in_chain(c, k, name) != SP_VIS_PUBLIC) continue;
-    if (cnt == cap) {
-      cap = cap ? cap * 2 : 8;
-      ks = sp_xrealloc(ks, sizeof(int) * (size_t)cap);
-    }
+    SP_VEC_ENSURE(ks, cap, cnt + 1, 8);
     ks[cnt++] = k;
   }
   mtab_leave(c);
@@ -3762,10 +3750,7 @@ int comp_any_class_accessor(Compiler *c, const char *name) {
         char **v = pass ? ci->writers : ci->readers;
         for (int j = 0; j < cnt; j++) {
           if (!v[j]) continue;
-          if (n == cap) {
-            cap = cap ? cap * 2 : 64;
-            list = sp_xrealloc(list, sizeof(char *) * (size_t)cap);
-          }
+          SP_VEC_ENSURE(list, cap, n + 1, 64);
           list[n++] = v[j];
         }
       }
@@ -3880,10 +3865,7 @@ void comp_add_sg_civ(ClassInfo *ci, const char *name) {
 int comp_is_sg_civ(ClassInfo *ci, const char *name) { return name_list_has(ci->sg_civ, ci->nsg_civ, name); }
 void comp_add_sg_inh(ClassInfo *ci, const char *name) {
   if (name_list_has(ci->sg_inh, ci->nsg_inh, name)) return;
-  if (ci->nsg_inh >= ci->csg_inh) {
-    ci->csg_inh = ci->csg_inh ? ci->csg_inh * 2 : 4;
-    ci->sg_inh = realloc(ci->sg_inh, sizeof(char *) * (size_t)ci->csg_inh);
-  }
+  SP_VEC_ENSURE(ci->sg_inh, ci->csg_inh, ci->nsg_inh + 1, 4);
   ci->sg_inh[ci->nsg_inh++] = strdup(name);
 }
 int comp_is_sg_reader(ClassInfo *ci, const char *name) { return name_list_has(ci->sg_readers, ci->nsg_readers, name); }
@@ -4719,7 +4701,7 @@ static void pc_build(Compiler *c, const char *name, PolyCand **out, int *n_out) 
       pc.mi = -1; pc.rdcls = rdc;
     }
     if (!pc.native && pc.mi < 0 && pc.rdcls < 0) continue;
-    if (n == cap) { cap = cap ? cap * 2 : 8; v = realloc(v, sizeof *v * (size_t)cap); }
+    SP_VEC_ENSURE(v, cap, n + 1, 8);
     v[n++] = pc;
   }
   free(ks);
@@ -5187,7 +5169,7 @@ static void cc_build(Compiler *c, const char *name, PolyCand **out, int *n_out) 
   for (int k = 0; k < c->nclasses; k++) {
     int mi = comp_cmethod_in_chain(c, k, name, NULL);
     if (mi < 0) continue;
-    if (n == cap) { cap = cap ? cap * 2 : 8; v = realloc(v, sizeof *v * (size_t)cap); }
+    SP_VEC_ENSURE(v, cap, n + 1, 8);
     v[n].cls = k; v[n].mi = mi; v[n].rdcls = -1; v[n].native = 0; n++;
   }
   *out = v; *n_out = n;
@@ -5290,12 +5272,12 @@ const int *comp_descendants(Compiler *c, int cid, int *n) {
   if (!desc_lists[cid]) {
     int *v = NULL, cnt = 0, cap = 0;
     for (int k = desc_kid_first[cid]; k >= 0; k = desc_kid_next[k]) {
-      if (cnt == cap) { cap = cap ? cap * 2 : 8; v = realloc(v, sizeof *v * (size_t)cap); }
+      SP_VEC_ENSURE(v, cap, cnt + 1, 8);
       v[cnt++] = k;
     }
     for (int i = 0; i < cnt && cnt <= c->nclasses; i++)
       for (int k = desc_kid_first[v[i]]; k >= 0; k = desc_kid_next[k]) {
-        if (cnt == cap) { cap = cap ? cap * 2 : 8; v = realloc(v, sizeof *v * (size_t)cap); }
+        SP_VEC_ENSURE(v, cap, cnt + 1, 8);
         v[cnt++] = k;
       }
     if (cnt > 1) qsort(v, (size_t)cnt, sizeof *v, desc_int_cmp);
@@ -6446,8 +6428,7 @@ void local_names_check(Compiler *c) {
     }
     int fr = d;
     while (fr >= 0 && !decl_is_frame_root(nt, fr)) fr = par[fr];
-    if (n == cap) { cap = cap ? 2 * cap : 256; e = sp_xrealloc(e,
-                                                               (size_t)cap * sizeof *e); }
+    SP_VEC_ENSURE(e, cap, n + 1, 256);
     e[n++] = (LnEntry){ nm, w, fr, (int)nt_int(nt, d, "clone_of", d), id };
   }
   qsort(e, (size_t)n, sizeof *e, ln_by_slot);
@@ -6476,10 +6457,7 @@ LocalVar *scope_local_intern(Scope *s, const char *name) {
   if (host) return scope_local_intern(host, name);
   LocalVar *lv = scope_local(s, name);
   if (lv) return lv;
-  if (s->nlocals >= s->clocals) {
-    s->clocals = s->clocals ? s->clocals * 2 : 8;
-    s->locals = realloc(s->locals, sizeof(LocalVar) * (size_t)s->clocals);
-  }
+  SP_VEC_ENSURE(s->locals, s->clocals, s->nlocals + 1, 8);
   g_locals_gen++;
   lv = &s->locals[s->nlocals++];
   memset(lv, 0, sizeof *lv);
@@ -6842,11 +6820,7 @@ void comp_scope_set_shadow(Compiler *c, int si, int kind, const char *user) {
   comp_scope_note_name(c, si);
   for (int i = 0; i < c->nshadow_copies; i++)
     if (c->shadow_copies[i] == si) return;
-  if (c->nshadow_copies >= c->cshadow_copies) {
-    c->cshadow_copies = c->cshadow_copies ? c->cshadow_copies * 2 : 4;
-    c->shadow_copies = sp_xrealloc(c->shadow_copies,
-                                   sizeof(int) * (size_t)c->cshadow_copies);
-  }
+  SP_VEC_ENSURE(c->shadow_copies, c->cshadow_copies, c->nshadow_copies + 1, 4);
   c->shadow_copies[c->nshadow_copies++] = si;
 }
 

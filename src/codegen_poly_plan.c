@@ -65,10 +65,7 @@ void pa_box_text(TyKind ty) {
 void pa_observe(int kind, int key, int mi, TyKind vty, int conv) {
   if (g_pa_n <= 0) return;
   PaFrame *f = &g_pa[g_pa_n - 1];
-  if (f->n == f->cap) {
-    f->cap = f->cap ? f->cap * 2 : 8;
-    f->arm = realloc(f->arm, (size_t)f->cap * sizeof *f->arm);
-  }
+  SP_VEC_ENSURE(f->arm, f->cap, f->n + 1, 8);
   if (conv == PC_BOX && vty == TY_STRING && f->box_ty == TY_STRBUF) conv = PC_BOX_HANDLE;
   f->box_ty = TY_UNKNOWN;
   PolyArm *a = &f->arm[f->n++];

@@ -247,10 +247,7 @@ void anh_copy(ANameHash *dst, const ANameHash *src) {
   memcpy(dst->next, src->next, sizeof(int) * (size_t)dst->n);
 }
 void ani_add(ANameIndex *x, const char *name, int v) {
-  if (x->n == x->cap) {
-    x->cap = x->cap ? x->cap * 2 : 64;
-    x->e = sp_xrealloc(x->e, sizeof *x->e * (size_t)x->cap);
-  }
+  SP_VEC_ENSURE(x->e, x->cap, x->n + 1, 64);
   x->e[x->n] = (ANameInt){ name, v, x->n };
   x->n++;
 }
@@ -755,11 +752,7 @@ static void cr_live_add(CrLive *lv, int s, int kind, const char *nm, const char 
     free(lv->rh_s); free(lv->rh_i);
     lv->rh_s = ns; lv->rh_i = ni; lv->rh_cap = cap;
   }
-  if (lv->nreads[s] >= lv->creads[s]) {
-    lv->creads[s] = lv->creads[s] ? lv->creads[s] * 2 : 8;
-    lv->reads[s] = sp_xrealloc(lv->reads[s],
-                               sizeof(CrRead) * (size_t)lv->creads[s]);
-  }
+  SP_VEC_ENSURE(lv->reads[s], lv->creads[s], lv->nreads[s] + 1, 8);
   unsigned j = h & (unsigned)(lv->rh_cap - 1);
   while (lv->rh_s[j] >= 0) j = (j + 1) & (unsigned)(lv->rh_cap - 1);
   lv->rh_s[j] = s; lv->rh_i[j] = lv->nreads[s]; lv->rh_n++;
@@ -1575,7 +1568,7 @@ void compute_reachable(Compiler *c, int typed) {
   /* A name already called is fully marked: reachability never clears, so a
      second MARK_NAME of it found nothing to do. */
   #define CN_ADD(NM) do { const char *_n=(NM); if(_n && !anh_has(&cn_set,_n)){ \
-    if(cn_n>=cn_cap){cn_cap=cn_cap?cn_cap*2:32;called_names=realloc(called_names,sizeof(char*)*cn_cap);} \
+    SP_VEC_ENSURE(called_names, cn_cap, cn_n + 1, 32); \
     called_names[cn_n++]=strdup(_n); anh_add(&cn_set,called_names[cn_n-1]);} } while(0)
 
   /* Helper: mark a name reachable -- all scopes with that name join the BFS.
@@ -3166,7 +3159,7 @@ static void mp_add(MpIx *ix, const char *k, int sc, int id) {
   while (e && !(e->sc == sc && sp_streq(e->key, k))) e = e->next;
   if (!e) { e = calloc(1, sizeof *e); e->key = k; e->sc = sc; e->next = ix->tab[b]; ix->tab[b] = e; }
   if (e->n && e->ids[e->n - 1] == id) return;   /* a proc naming a param twice */
-  if (e->n == e->cap) { e->cap = e->cap ? e->cap * 2 : 4; e->ids = realloc(e->ids, sizeof(int) * (size_t)e->cap); }
+  SP_VEC_ENSURE(e->ids, e->cap, e->n + 1, 4);
   e->ids[e->n++] = id;
 }
 static const int *mp_get(const MpIx *ix, const char *k, int sc, int *n) {
@@ -3764,10 +3757,7 @@ typedef struct AliasRename { int node; char *name; int held; } AliasRename;
 typedef struct AliasRenames { AliasRename *v; int n, cap; } AliasRenames;
 
 static void alias_rename_add(AliasRenames *q, int node, const char *name, int held) {
-  if (q->n == q->cap) {
-    q->cap = q->cap ? q->cap * 2 : 64;
-    q->v = sp_xrealloc(q->v, sizeof *q->v * (size_t)q->cap);
-  }
+  SP_VEC_ENSURE(q->v, q->cap, q->n + 1, 64);
   q->v[q->n].node = node;
   q->v[q->n].name = strdup(name);
   q->v[q->n].held = held;
@@ -6087,10 +6077,7 @@ void build_ie_map(Compiler *c) {
     if (blk < 0) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || (!is_instance_eval_family(nm) && !ie_name_may_forward(c, nm))) continue;
-    if (ncands == ccands) {
-      ccands = ccands ? ccands * 2 : 32;
-      cands = sp_xrealloc(cands, sizeof(int) * (size_t)ccands);
-    }
+    SP_VEC_ENSURE(cands, ccands, ncands + 1, 32);
     cands[ncands++] = id;
   }
   for (int pass = 0; pass < 2; pass++)
@@ -6737,11 +6724,7 @@ static int qc_alias_chain(const QCScope *sc, int nsc, char (*in)[64], int n,
   return len <= QC_MAXDEPTH ? len : 0;
 }
 static QCAlias *qc_alias_new(void) {
-  if (qc_naliases == qc_caliases) {
-    qc_caliases = qc_caliases ? qc_caliases * 2 : 16;
-    qc_aliases = sp_xrealloc(qc_aliases,
-                             sizeof(QCAlias) * (size_t)qc_caliases);
-  }
+  SP_VEC_ENSURE(qc_aliases, qc_caliases, qc_naliases + 1, 16);
   QCAlias *al = &qc_aliases[qc_naliases++];
   memset(al, 0, sizeof *al);
   return al;
@@ -6782,11 +6765,7 @@ static void qc_note_alias(const NodeTable *nt, int w, char (*path)[64], int dept
   al->tl = n;
   al->sd = class_def_is_record_call(nt, val);
   for (int i = 0; i < n; i++) snprintf(al->target[i], 64, "%s", out[i]);
-  if (qc_nalias_ws == qc_calias_ws) {
-    qc_calias_ws = qc_calias_ws ? qc_calias_ws * 2 : 16;
-    qc_alias_ws = sp_xrealloc(qc_alias_ws,
-                              sizeof(QCWrite) * (size_t)qc_calias_ws);
-  }
+  SP_VEC_ENSURE(qc_alias_ws, qc_calias_ws, qc_nalias_ws + 1, 16);
   QCWrite *aw = &qc_alias_ws[qc_nalias_ws++];
   aw->node = qc_naliases - 1; aw->depth = depth; aw->salt = 0; aw->head[0] = 0;
   for (int i = 0; i < depth; i++) snprintf(aw->path[i], 64, "%s", path[i]);
@@ -6813,11 +6792,7 @@ typedef struct { int node, alias, away; } QCHolderHdr;
 static QCHolderHdr *qc_holder_hdrs = NULL;
 static int qc_nholder_hdrs = 0, qc_cholder_hdrs = 0;
 static void qc_note_holder_header(int node, int alias, char (*path)[64], int depth) {
-  if (qc_nholder_hdrs == qc_cholder_hdrs) {
-    qc_cholder_hdrs = qc_cholder_hdrs ? qc_cholder_hdrs * 2 : 8;
-    qc_holder_hdrs = sp_xrealloc(qc_holder_hdrs,
-                                 sizeof(QCHolderHdr) * (size_t)qc_cholder_hdrs);
-  }
+  SP_VEC_ENSURE(qc_holder_hdrs, qc_cholder_hdrs, qc_nholder_hdrs + 1, 8);
   QCHolderHdr *h = &qc_holder_hdrs[qc_nholder_hdrs++];
   h->node = node; h->alias = alias;
   h->away = qc_aliases[alias].depth != depth;
@@ -6836,10 +6811,7 @@ static void qc_note_builtin_header(const NodeTable *nt, int cp, char (*path)[64]
   int abs_anchor = 0;
   int n = qc_read_chain(nt, cp, chain, &abs_anchor);
   if (n < 2 || !(is_builtin_class_name(chain[0]) || is_builtin_module_name(chain[0]))) return;
-  if (qc_nbhdrs == qc_cbhdrs) {
-    qc_cbhdrs = qc_cbhdrs ? qc_cbhdrs * 2 : 8;
-    qc_bhdrs = sp_xrealloc(qc_bhdrs, sizeof(QCBuiltinHdr) * (size_t)qc_cbhdrs);
-  }
+  SP_VEC_ENSURE(qc_bhdrs, qc_cbhdrs, qc_nbhdrs + 1, 8);
   QCBuiltinHdr *h = &qc_bhdrs[qc_nbhdrs++];
   h->n = n; h->depth = depth;
   for (int i = 0; i < n; i++) snprintf(h->chain[i], 64, "%s", chain[i]);
@@ -6904,10 +6876,7 @@ static void qc_resolve_walk(const NodeTable *nt, int node, char (*path)[64], int
     if (mn) {
       depth = qc_push_header(nt, node, &path, depth, lex, &own);
       if (builtin_hdr) qc_note_builtin_header(nt, cp, path, depth);
-      if (qc_ndefs == qc_cdefs) {
-        qc_cdefs = qc_cdefs ? qc_cdefs * 2 : 32;
-        qc_defs = sp_xrealloc(qc_defs, sizeof(QCDef) * (size_t)qc_cdefs);
-      }
+      SP_VEC_ENSURE(qc_defs, qc_cdefs, qc_ndefs + 1, 32);
       QCDef *d = &qc_defs[qc_ndefs++];
       d->node = node; d->depth = depth;
       for (int i = 0; i < depth; i++) snprintf(d->path[i], 64, "%s", path[i]);
@@ -8671,11 +8640,7 @@ int ret_seed_holds(Scope *s, TyKind r) {
 
 void class_pin_ivar(ClassInfo *ci, const char *name) {
   if (class_ivar_pinned(ci, name)) return;
-  if (ci->n_rbs_pin_ivars >= ci->c_rbs_pin_ivars) {
-    int nc = ci->c_rbs_pin_ivars ? ci->c_rbs_pin_ivars * 2 : 4;
-    ci->rbs_pin_ivars = realloc(ci->rbs_pin_ivars, sizeof(char *) * (size_t)nc);
-    ci->c_rbs_pin_ivars = nc;
-  }
+  SP_VEC_ENSURE(ci->rbs_pin_ivars, ci->c_rbs_pin_ivars, ci->n_rbs_pin_ivars + 1, 4);
   ci->rbs_pin_ivars[ci->n_rbs_pin_ivars++] = strdup(name);
 }
 
@@ -12821,7 +12786,7 @@ static int expand_literal_splat_args(Compiler *c) {
     if (an < 0 || nt_kind(nt, an) != NK_ArgumentsNode) continue;
     int cl = an < nt->count ? par[an] : -1;
     if (cl < 0 || nt_kind(nt, cl) != NK_CallNode || nt_ref(nt, cl, "arguments") != an) continue;
-    if (nc == cap) { cap = cap ? cap * 2 : 16; cands = sp_xrealloc(cands, sizeof(int) * (size_t)cap); }
+    SP_VEC_ENSURE(cands, cap, nc + 1, 16);
     cands[nc++] = cl;
   }
   if (!nc) { free(cands); return 0; }
@@ -15869,10 +15834,7 @@ static int *demr_candidates(Compiler *c, NodeTable *nt, ANameHash **eun_out, int
           if (srecv >= 0 && nt_kind(nt, srecv) == NK_SelfNode) match = 1;
         }
         if (!match) continue;
-        if (cache.n == cache.cap) {
-          cache.cap = cache.cap ? cache.cap * 2 : 256;
-          cache.ids = sp_xrealloc(cache.ids, sizeof(int) * (size_t)cache.cap);
-        }
+        SP_VEC_ENSURE(cache.ids, cache.cap, cache.n + 1, 256);
         cache.ids[cache.n++] = id;
       }
       cache.count = nt->count;
@@ -15891,10 +15853,7 @@ static int *demr_candidates(Compiler *c, NodeTable *nt, ANameHash **eun_out, int
       if (srecv >= 0 && nt_kind(nt, srecv) == NK_SelfNode) match = 1;
     }
     if (!match) continue;
-    if (cache.n == cache.cap) {
-      cache.cap = cache.cap ? cache.cap * 2 : 256;
-      cache.ids = sp_xrealloc(cache.ids, sizeof(int) * (size_t)cache.cap);
-    }
+    SP_VEC_ENSURE(cache.ids, cache.cap, cache.n + 1, 256);
     cache.ids[cache.n++] = id;
   }
   cache.c = c; cache.nt = nt;
@@ -16272,7 +16231,7 @@ static int desugar_yielder_block_arg(Compiler *c) {
     if (!ecn || !sp_streq(ecn, "Enumerator")) continue;
     int eblk = nt_ref(nt, en, "block");
     if (eblk < 0 || nt_kind(nt, eblk) != NK_BlockNode) continue;
-    if (ngens == gcap) { gcap = gcap ? gcap * 2 : 8; gens = sp_xrealloc(gens, sizeof(int) * (size_t)gcap); }
+    SP_VEC_ENSURE(gens, gcap, ngens + 1, 8);
     gens[ngens++] = en;
   }
   if (!ngens) { free(gens); return 0; }
@@ -19883,10 +19842,7 @@ static void oa_dyn_init_build(Compiler *c, OAS *sl, int n, OaDynInit *di) {
     for (int j = 0; !keep && j < ni; j++)
       if (inits[j] >= 0 && inits[j] < c->nscopes && has_param[inits[j]]) keep = 1;
     if (!keep) continue;
-    if (di->ncands == cap) {
-      cap = cap ? cap * 2 : 16;
-      di->cands = (int *)sp_xrealloc(di->cands, sizeof(int) * (size_t)cap);
-    }
+    SP_VEC_ENSURE(di->cands, cap, di->ncands + 1, 16);
     di->cands[di->ncands++] = k;
   }
   free(ve_init_cls);
@@ -20039,10 +19995,7 @@ static LocalVar **oa_written_locals(Compiler *c, int *nout) {
         const char *nm = nt_str(nt, id, "name");
         LocalVar *lv = nm ? scope_local(&c->scopes[c->nscope[id]], nm) : NULL;
         if (!lv) continue;
-        if (cache.n == cache.cap) {
-          cache.cap = cache.cap ? cache.cap * 2 : 64;
-          cache.out = (LocalVar **)sp_xrealloc(cache.out, sizeof *cache.out * (size_t)cache.cap);
-        }
+        SP_VEC_ENSURE(cache.out, cache.cap, cache.n + 1, 64);
         cache.out[cache.n++] = lv;
       }
     if (cache.n) {
@@ -21115,7 +21068,7 @@ static int narrow_object_arrays(Compiler *c) {
     int _nid = (nid), _si = (sl_idx); \
     if (_si >= 0) { \
       if (read_slot[_nid] < 0) { \
-        if (nrnodes == crnodes) { crnodes = crnodes ? crnodes * 2 : 128; rnodes = (int *)sp_xrealloc(rnodes, sizeof(int) * (size_t)crnodes); } \
+        SP_VEC_ENSURE(rnodes, crnodes, nrnodes + 1, 128); \
         rnodes[nrnodes++] = _nid; \
       } \
       read_slot[_nid] = _si; \
@@ -21296,14 +21249,14 @@ static int narrow_object_arrays(Compiler *c) {
       if (p < 0 || p >= nc) continue;
       NodeKind pk = nt_kind(nt, p);
       if (pk == NK_CallNode) {
-        if (noa_cids == coa_cids) { coa_cids = coa_cids ? coa_cids * 2 : 128; oa_cids = (int *)sp_xrealloc(oa_cids, sizeof(int) * (size_t)coa_cids); }
+        SP_VEC_ENSURE(oa_cids, coa_cids, noa_cids + 1, 128);
         oa_cids[noa_cids++] = p;
       }
       else if (pk == NK_ArgumentsNode) {
         if (nt->par_nref && p < nt->par_cap && nt->par_nref[p] > 1) { use_cids = 0; break; }
         int gp = par[p];
         if (gp >= 0 && gp < nc && nt_kind(nt, gp) == NK_CallNode) {
-          if (noa_cids == coa_cids) { coa_cids = coa_cids ? coa_cids * 2 : 128; oa_cids = (int *)sp_xrealloc(oa_cids, sizeof(int) * (size_t)coa_cids); }
+          SP_VEC_ENSURE(oa_cids, coa_cids, noa_cids + 1, 128);
           oa_cids[noa_cids++] = gp;
         }
       }
@@ -21314,7 +21267,7 @@ static int narrow_object_arrays(Compiler *c) {
         if (!cnm) continue;
         for (int cid = an_calls_named_first(c, cnm); cid >= 0; cid = an_calls_named_next(cid)) {
           if (nt_kind(nt, cid) != NK_CallNode) continue;
-          if (noa_cids == coa_cids) { coa_cids = coa_cids ? coa_cids * 2 : 128; oa_cids = (int *)sp_xrealloc(oa_cids, sizeof(int) * (size_t)coa_cids); }
+          SP_VEC_ENSURE(oa_cids, coa_cids, noa_cids + 1, 128);
           oa_cids[noa_cids++] = cid;
         }
       }
@@ -23535,10 +23488,7 @@ static const EkhCall *ekh_calls_named(Compiler *c, const char *nm, int *n) {
       if (block < 0 || nt_kind(nt, block) != NK_BlockNode) continue;
       const char *pn = block_param_name(c, block, 0);
       if (!pn) continue;
-      if (ekh_ix_n == cap) {
-        cap = cap ? 2 * cap : 256;
-        ekh_ix = sp_xrealloc(ekh_ix, sizeof *ekh_ix * (size_t)cap);
-      }
+      SP_VEC_ENSURE(ekh_ix, cap, ekh_ix_n + 1, 256);
       ekh_ix[ekh_ix_n++] = (EkhCall){ pn, id };
     }
     if (ekh_ix_n > 1) qsort(ekh_ix, (size_t)ekh_ix_n, sizeof *ekh_ix, ekh_call_cmp);
@@ -23639,10 +23589,7 @@ static int mark_empty_hash_key_ctx(Compiler *c) {
   int added_iw = 0;
   for (int ki = 0; ki < 4; ki++) {
     NT_FOREACH_KIND(nt, iwk[ki], wid) {
-      if (ncands == ccands) {
-        ccands = ccands ? ccands * 2 : 32;
-        cands = sp_xrealloc(cands, sizeof(int) * (size_t)ccands);
-      }
+      SP_VEC_ENSURE(cands, ccands, ncands + 1, 32);
       cands[ncands++] = wid;
       added_iw = 1;
     }
@@ -24520,7 +24467,7 @@ static int an_unique_scope_by_name(Compiler *c, const char *nm) {
         if (!sn) continue;
         int k = anh_find(&names, sn);
         if (k >= 0) { uniq[k] = -1; continue; }
-        if (nuniq == cap) { cap = cap ? cap * 2 : 256; uniq = realloc(uniq, sizeof(int) * (size_t)cap); }
+        SP_VEC_ENSURE(uniq, cap, nuniq + 1, 256);
         uniq[nuniq++] = i;
         anh_add(&names, sn);
       }
@@ -25691,10 +25638,7 @@ static int strbuf_map_block_tail(Compiler *c, int val) {
    `push` or an Array literal of 70 Strings). */
 typedef struct { int *v; int n, cap; } StoreVals;
 static void store_vals_add(StoreVals *sv, int node) {
-  if (sv->n == sv->cap) {
-    sv->cap = sv->cap ? sv->cap * 2 : 16;
-    sv->v = sp_xrealloc(sv->v, sizeof(int) * (size_t)sv->cap);
-  }
+  SP_VEC_ENSURE(sv->v, sv->cap, sv->n + 1, 16);
   sv->v[sv->n++] = node;
 }
 /* The values Array call w (`<<`, push, unshift, `[]=`, prepend and insert,
@@ -26179,7 +26123,7 @@ static void sb_store_add(const char *nm, Scope *sc, int id) {
     e = calloc(1, sizeof *e); e->name = nm; e->sc = sc;
     e->next = sb_store_tab[b]; sb_store_tab[b] = e;
   }
-  if (e->n == e->cap) { e->cap = e->cap ? e->cap * 2 : 4; e->ids = realloc(e->ids, sizeof(int) * (size_t)e->cap); }
+  SP_VEC_ENSURE(e->ids, e->cap, e->n + 1, 4);
   e->ids[e->n++] = id;
 }
 static const int *sb_store_nodes(Compiler *c, const char *nm, Scope *sc, int *n) {
@@ -26627,11 +26571,7 @@ static int sb_param_seen_check(int mi, int pj, int mode, int depth) {
     s->depth = depth;
     return 0;
   }
-  if (sb_param_seen_n == sb_param_seen_cap) {
-    sb_param_seen_cap = sb_param_seen_cap ? sb_param_seen_cap * 2 : 64;
-    sb_param_seen = sp_xrealloc(sb_param_seen,
-                                sizeof *sb_param_seen * (size_t)sb_param_seen_cap);
-  }
+  SP_VEC_ENSURE(sb_param_seen, sb_param_seen_cap, sb_param_seen_n + 1, 64);
   sb_param_seen[sb_param_seen_n++] = (SbParamSeen){ mi, pj, mode, depth };
   return 0;
 }
@@ -27020,10 +26960,7 @@ static int *rcm_calls(Compiler *c, const char *vn, Scope *vs, int *n) {
     int off = rcm_ids_n;
     for (int u = comp_scall_first(c, sidx); u >= 0; u = comp_scall_next(c, u)) {
       if (nt_kind(nt, u) != NK_CallNode || !call_passes_local(nt, u, vn)) continue;
-      if (rcm_ids_n == rcm_ids_cap) {
-        rcm_ids_cap = rcm_ids_cap ? rcm_ids_cap * 2 : 1024;
-        rcm_ids = sp_xrealloc(rcm_ids, sizeof(int) * (size_t)rcm_ids_cap);
-      }
+      SP_VEC_ENSURE(rcm_ids, rcm_ids_cap, rcm_ids_n + 1, 1024);
       rcm_ids[rcm_ids_n++] = u;
     }
     e->sidx = sidx; e->name = vn; e->off = off; e->n = rcm_ids_n - off; rcm_n++;
@@ -28563,10 +28500,7 @@ static int share_box_ivar_family(Compiler *c, int cid, const char *nm, int hash)
 typedef struct { const char **n; int cnt, cap, all, locals; } StrhReflect;
 static void strh_reflect_add(StrhReflect *r, const char *nm) {
   if (!nm) { r->all = 1; return; }
-  if (r->cnt == r->cap) {
-    r->cap = r->cap ? r->cap * 2 : 16;
-    r->n = sp_xrealloc(r->n, sizeof(char *) * (size_t)r->cap);
-  }
+  SP_VEC_ENSURE(r->n, r->cap, r->cnt + 1, 16);
   r->n[r->cnt++] = nm;
 }
 /* the name a literal Symbol or String argument spells, or NULL */
@@ -29186,10 +29120,7 @@ static void act_add(ACallTargets *t, int mi) {
     act_mark[mi] = act_stamp;
   }
   else for (int k = 0; k < t->n; k++) if (t->v[k] == mi) return;
-  if (t->n == t->cap) {
-    int ncap = t->cap ? t->cap * 2 : 8;
-    t->v = sp_xrealloc(t->v, sizeof(int) * (size_t)ncap); t->cap = ncap;
-  }
+  SP_VEC_ENSURE(t->v, t->cap, t->n + 1, 8);
   t->v[t->n++] = mi;
 }
 
@@ -32850,11 +32781,7 @@ static void dyn_callable_index(Compiler *c) {
     if (h < 0) {
       anh_add(&g_dyn.cnames, nm);
       h = g_dyn.cnames.n - 1;
-      if (h >= g_dyn.ccap) {
-        g_dyn.ccap = g_dyn.ccap ? g_dyn.ccap * 2 : 256;
-        g_dyn.chead = sp_xrealloc(g_dyn.chead,
-                                  sizeof(int) * (size_t)g_dyn.ccap);
-      }
+      SP_VEC_ENSURE(g_dyn.chead, g_dyn.ccap, h + 1, 256);
       g_dyn.chead[h] = -1;
     }
     g_dyn.cnext[n] = g_dyn.chead[h];
@@ -39316,10 +39243,7 @@ static int nn_var(LocalVar *lv) {
     if (nn_vars[nn_vhash[h]].lv == lv) return nn_vhash[h];
     h = (h + 1) & (unsigned)(nn_vhcap - 1);
   }
-  if (nn_nvars == nn_cvars) {
-    nn_cvars = nn_cvars ? nn_cvars * 2 : 128;
-    nn_vars = realloc(nn_vars, sizeof(NNVar) * (size_t)nn_cvars);
-  }
+  SP_VEC_ENSURE(nn_vars, nn_cvars, nn_nvars + 1, 128);
   NNVar *v = &nn_vars[nn_nvars];
   memset(v, 0, sizeof *v);
   v->lv = lv; v->owner = -1; v->cache_ctx = -3; v->allw_ctx = -2;
@@ -39347,10 +39271,7 @@ static int nn_ivar(const char *name) {
     h = (h + 1) & (unsigned)(nn_ihcap - 1);
   }
   nn_ihash[h] = nn_nivars;
-  if (nn_nivars == nn_civars) {
-    nn_civars = nn_civars ? nn_civars * 2 : 32;
-    nn_ivars = realloc(nn_ivars, sizeof(NNIvar) * (size_t)nn_civars);
-  }
+  SP_VEC_ENSURE(nn_ivars, nn_civars, nn_nivars + 1, 32);
   memset(&nn_ivars[nn_nivars], 0, sizeof(NNIvar));
   nn_ivars[nn_nivars].name = name;
   return nn_nivars++;
@@ -39565,10 +39486,7 @@ typedef struct { int kind; LocalVar *lv; int slot; int incr; } NNLog;
 static NNLog *nn_log; static int nn_nlog, nn_clog;
 static int nn_dry;        /* a loop's dry walk: collect the kills, mark nothing */
 static void nn_logpush(int kind, LocalVar *lv, int slot, int incr) {
-  if (nn_nlog == nn_clog) {
-    nn_clog = nn_clog ? nn_clog * 2 : 256;
-    nn_log = realloc(nn_log, sizeof(NNLog) * (size_t)nn_clog);
-  }
+  SP_VEC_ENSURE(nn_log, nn_clog, nn_nlog + 1, 256);
   nn_log[nn_nlog].kind = kind; nn_log[nn_nlog].lv = lv;
   nn_log[nn_nlog].slot = slot; nn_log[nn_nlog].incr = incr;
   nn_nlog++;
@@ -40399,10 +40317,7 @@ static void nn_corr(Compiler *c) {
       }
       if (!good) continue;
       fv = &nn_vars[k];
-      if (fv->ncorr == fv->ccorr) {
-        fv->ccorr = fv->ccorr ? fv->ccorr * 2 : 4;
-        fv->corr = realloc(fv->corr, sizeof(LocalVar *) * (size_t)fv->ccorr);
-      }
+      SP_VEC_ENSURE(fv->corr, fv->ccorr, fv->ncorr + 1, 4);
       fv->corr[fv->ncorr++] = cand[i];
     }
   }
@@ -40577,10 +40492,7 @@ static void nn_structure(Compiler *c) {
       int ca = nt_ref(nt, a, "arguments"); int na = 0;
       const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &na) : NULL;
       for (int i = 0; i < na; i++) {
-        if (nn_nattrs == nn_cattrs) {
-          nn_cattrs = nn_cattrs ? nn_cattrs * 2 : 16;
-          nn_attrs = realloc(nn_attrs, sizeof(const char *) * (size_t)nn_cattrs);
-        }
+        SP_VEC_ENSURE(nn_attrs, nn_cattrs, nn_nattrs + 1, 16);
         /* a name not spelled as a symbol could be any */
         nn_attrs[nn_nattrs++] = nt_kind(nt, av[i]) == NK_SymbolNode ? nt_str(nt, av[i], "value") : NULL;
       }
@@ -42307,10 +42219,7 @@ static int named_method_first(const NamedMethod *v, int n, const char *name) {
 static int *wnh_bodies, wnh_n, wnh_cap;
 static void wnh_note(int body) {
   for (int i = 0; i < wnh_n; i++) if (wnh_bodies[i] == body) return;
-  if (wnh_n == wnh_cap) {
-    wnh_cap = wnh_cap ? wnh_cap * 2 : 256;
-    wnh_bodies = realloc(wnh_bodies, sizeof(int) * (size_t)wnh_cap);
-  }
+  SP_VEC_ENSURE(wnh_bodies, wnh_cap, wnh_n + 1, 256);
   wnh_bodies[wnh_n++] = body;
 }
 /* Does a read of local `name` in scope sc hand the hash on whole -- a
@@ -42406,10 +42315,7 @@ static WnhSlot *wnh_slot_find(const WnhSlots *s, const Scope *sc, const char *na
   return bsearch(&key, s->v, (size_t)s->n, sizeof(WnhSlot), wnh_slot_cmp);
 }
 static void wnh_slots_add(WnhSlots *s, Scope *sc, const char *name) {
-  if (s->n == s->cap) {
-    s->cap = s->cap ? s->cap * 2 : 16;
-    s->v = sp_xrealloc(s->v, sizeof(WnhSlot) * (size_t)s->cap);
-  }
+  SP_VEC_ENSURE(s->v, s->cap, s->n + 1, 16);
   s->v[s->n++] = (WnhSlot){ sc, name, 0, 0, 0 };
 }
 /* sorts the slots and drops the repeats */
@@ -46494,10 +46400,7 @@ static void refuse_mixin_after_calls(Compiler *c) {
       int own = 0;
       for (int q = 0; q < bn && !own; q++) own = bv[q] == mx[i].node;
       if (own || elab_mix_on_singleton(mx[i].kind) || mx[i].mod < 0 || elab_mixin_may(c, &mx[i])) continue;
-      if (nev == cev) {
-        cev = cev ? cev * 2 : 16;
-        ev = sp_xrealloc(ev, sizeof *ev * (size_t)cev);
-      }
+      SP_VEC_ENSURE(ev, cev, nev + 1, 16);
       ev[nev++] = (MixinEvent){ cid, mx[i].mod, mx[i].kind == LR_PREPEND, mx[i].node, i, elab_sort_key(c, mx[i].node) };
     }
   }
@@ -46978,10 +46881,7 @@ static void mrr_note_writes(const NodeTable *nt, int n, int encl) {
     int seen = 0;
     for (int i = 0; i < g_mrr_n && !seen; i++) seen = g_mrr_w[i].encl == encl && sp_streq(g_mrr_w[i].name, nm);
     if (!seen) {
-      if (g_mrr_n == g_mrr_cap) {
-        int nc = g_mrr_cap ? 2 * g_mrr_cap : 16;
-        g_mrr_w = sp_xrealloc(g_mrr_w, sizeof *g_mrr_w * (size_t)nc); g_mrr_cap = nc;
-      }
+      SP_VEC_ENSURE(g_mrr_w, g_mrr_cap, g_mrr_n + 1, 16);
       g_mrr_w[g_mrr_n].encl = encl; g_mrr_w[g_mrr_n].name = nm; g_mrr_n++;
     }
   }
@@ -47280,10 +47180,7 @@ static void psb_iter_params(Compiler *c) {
     int ps = bp >= 0 ? nt_ref(nt, bp, "parameters") : -1;
     int rn = 0; const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
     if (rn < 1 || !nt_str(nt, rq[0], "name")) continue;
-    if (g_pip_n == g_pip_cap) {
-      g_pip_cap = g_pip_cap ? g_pip_cap * 2 : 256;
-      g_pip = sp_xrealloc(g_pip, sizeof *g_pip * (size_t)g_pip_cap);
-    }
+    SP_VEC_ENSURE(g_pip, g_pip_cap, g_pip_n + 1, 256);
     g_pip[g_pip_n].scope = c->nscope[rq[0]];
     g_pip[g_pip_n].name = nt_str(nt, rq[0], "name");
     g_pip[g_pip_n].recv = recv;
@@ -51591,7 +51488,7 @@ static void type_rescue_bindings(Compiler *c) {
       if (!nm) continue;
       Scope *vsc = comp_scope_of(c, ref);
       scope_local_intern(vsc, nm);   /* ensure the LocalVar exists for every arm first */
-      if (rn >= cap) { cap = cap ? cap * 2 : 16; arms = realloc(arms, sizeof(*arms) * (size_t)cap); }
+      SP_VEC_ENSURE(arms, cap, rn + 1, 16);
       arms[rn].id = id; arms[rn].nm = nm; arms[rn].vsc = vsc;
       arms[rn].spec = rescue_arm_spec_cid(c, id);
       if (arms[rn].spec < 0) arms[rn].spec = bare_rescue_spec_cid(c, id);
@@ -52617,10 +52514,7 @@ static void an_round_cap_step(Compiler *c, AnRoundCap *rc, int iter) {
   uint64_t st = an_type_state(c);
   for (int i = 0; i < rc->nseen; i++)
     if (rc->seen[i] == st) return;
-  if (rc->nseen == rc->cseen) {
-    rc->cseen = rc->cseen ? rc->cseen * 2 : 64;
-    rc->seen = realloc(rc->seen, (size_t)rc->cseen * sizeof *rc->seen);
-  }
+  SP_VEC_ENSURE(rc->seen, rc->cseen, rc->nseen + 1, 64);
   rc->seen[rc->nseen++] = st;
   if (!grew && iter + 1 == rc->cap && rc->cap < 128 + 4 * an_type_slots(c)) rc->cap++;
 }

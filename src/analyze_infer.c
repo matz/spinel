@@ -465,10 +465,7 @@ int an_yield_site_builtin_answer(Compiler *c, int id, TyKind kind, TyKind *out) 
     }
   }
   if (at < 0) {
-    if (ysa_n == ysa_cap) {
-      ysa_cap = ysa_cap ? ysa_cap * 2 : 16;
-      ysa_tab = realloc(ysa_tab, sizeof *ysa_tab * ysa_cap);
-    }
+    SP_VEC_ENSURE(ysa_tab, ysa_cap, ysa_n + 1, 16);
     at = ysa_n++;
     ysa_tab[at].node = id; ysa_tab[at].kind = kind;
   }
@@ -831,10 +828,7 @@ static HvSlot *hv_find(int kind, int owner, const char *name, int create) {
     }
   }
   if (!create) return NULL;
-  if (g_hv_n == g_hv_cap) {
-    g_hv_cap = g_hv_cap ? g_hv_cap * 2 : 64;
-    g_hv = sp_xrealloc(g_hv, sizeof(HvSlot) * (size_t)g_hv_cap);
-  }
+  SP_VEC_ENSURE(g_hv, g_hv_cap, g_hv_n + 1, 64);
   if (2 * (g_hv_n + 1) > g_hv_tab_cap) {
     g_hv_tab_cap = g_hv_tab_cap ? 2 * g_hv_tab_cap : 256;
     free(g_hv_tab);
@@ -11911,7 +11905,7 @@ int gvar_has_write(Compiler *c, const char *name) {
         if (!wn || wn[0] != '$') continue;
         const char *rn = comp_resolve_gvar(c, wn + 1);
         if (!rn) continue;
-        if (g->nnames == cap) { cap = cap ? cap * 2 : 16; g->names = realloc(g->names, sizeof(char *) * (size_t)cap); }
+        SP_VEC_ENSURE(g->names, cap, g->nnames + 1, 16);
         g->names[g->nnames++] = strdup(rn);
         anh_add(&g->set, g->names[g->nnames - 1]);
       }
@@ -13677,10 +13671,7 @@ static int an_rat_slot_rewritten(Compiler *c, int local, const char *name, int k
         HolderRef hw;
         if (holder_of_node(c, w, &hw))
           wk = wl ? (hw.lv ? an_rat_local_key(c, hw.lv, w) : -1) : hw.cid;
-        if (nn == cap) {
-          cap = cap ? cap * 2 : 16;
-          rw = sp_xrealloc(rw, (size_t)cap * sizeof *rw);
-        }
+        SP_VEC_ENSURE(rw, cap, nn + 1, 16);
         rw[nn++] = (AnRatRewrite){ wn, wl, wk };
       }
   }

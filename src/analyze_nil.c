@@ -1958,10 +1958,7 @@ static void nf_collect(NF *f, NodeKind k, int ***out, int **nout) {
   NT_FOREACH_KIND(f->nt, k, id) {
     int mi = nf_owner_method(f, id);
     if (mi < 0 || mi >= c->nscopes) continue;
-    if (n[mi] >= cap[mi]) {
-      cap[mi] = cap[mi] ? cap[mi] * 2 : 4;
-      v[mi] = sp_xrealloc(v[mi], sizeof(int) * (size_t)cap[mi]);
-    }
+    SP_VEC_ENSURE(v[mi], cap[mi], n[mi] + 1, 4);
     v[mi][n[mi]++] = id;
   }
   free(cap);

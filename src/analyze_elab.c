@@ -359,10 +359,7 @@ static int lr_named(Compiler *c, const char *name);
 static int lr_add(ElabWalk *w, int node, ElabPos *pos) {
   LoadRecord *r = w->r;
   if (w->reg) lr_record_upto(r, r->nst);
-  if (r->nst == r->cst) {
-    r->cst = r->cst ? r->cst * 2 : 256;
-    r->st = sp_xrealloc(r->st, sizeof *r->st * (size_t)r->cst);
-  }
+  SP_VEC_ENSURE(r->st, r->cst, r->nst + 1, 256);
   int k = r->nst++;
   r->st[k] = (LrStmt){ node, pos->file, w->region, pos->top < 0 ? k : pos->top, -1, pos->depth, pos->frame, w->reg ? INT_MAX : k, pos->rep, pos->may, pos->partial, pos->fmay, pos->fpartial, pos->kept, pos->list, pos->e };
   r->st[k].bmay = pos->bmay; r->st[k].blk = pos->blk; r->st[k].skip = pos->skip; r->st[k].unsure = pos->unsure;
@@ -2060,11 +2057,7 @@ static void lr_walk_classes(Compiler *c) {
     const char *rn = class_ruby_name(c, k);
     if (!rn) continue;
     char *own = sp_xstrdup(rn);
-    if (r->cn_n == r->cn_cap) {
-      r->cn_cap = r->cn_cap ? r->cn_cap * 2 : 64;
-      r->cn_cls = sp_xrealloc(r->cn_cls,
-                              sizeof *r->cn_cls * (size_t)r->cn_cap);
-    }
+    SP_VEC_ENSURE(r->cn_cls, r->cn_cap, r->cn_n + 1, 64);
     r->cn_cls[r->cn_n++] = k;
     anh_add(&r->cn_name, own);
     anh_add(&r->cn_leaf, lr_ruby_leaf(own));
@@ -13034,10 +13027,7 @@ static int lr_civ_setter_call(Compiler *c, int who, const char *name) {
 static void lr_sgm_add(Compiler *c, int node, int who, int sure) {
   LoadRecord *r = c->lrec;
   if (who < LR_SG_ANY || (who >= 0 && !comp_class_is_module(c, &c->classes[who]))) return;
-  if (r->nsgm == r->csgm) {
-    r->csgm = r->csgm ? 2 * r->csgm : 16;
-    r->sgm = sp_xrealloc(r->sgm, sizeof *r->sgm * (size_t)r->csgm);
-  }
+  SP_VEC_ENSURE(r->sgm, r->csgm, r->nsgm + 1, 16);
   r->sgm[r->nsgm++] = (struct LrSgMaker){ node, who, (unsigned char)sure };
 }
 /* The forms of the program that may make a module's singleton class, but
@@ -15009,10 +14999,7 @@ void elab_note_const_writes(Compiler *c) {
     for (int i = 0; i < n; i++) {
       const char *nm = lr_const_written(nt, v[i]);
       if (!nm) continue;
-      if (r->nsrcw == cap) {
-        cap = cap ? cap * 2 : 64;
-        r->srcw = sp_xrealloc(r->srcw, sizeof *r->srcw * (size_t)cap);
-      }
+      SP_VEC_ENSURE(r->srcw, cap, r->nsrcw + 1, 64);
       r->srcw[r->nsrcw].node = v[i];
       r->srcw[r->nsrcw].name = sp_xstrdup(nm);
       r->nsrcw++;

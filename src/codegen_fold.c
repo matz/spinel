@@ -9627,11 +9627,7 @@ static void ran_first_bind_o(int v, int t, int th, int to) {
      at their slots, after the ones that follow them */
   argov_reserve();
   if (th >= 0) {
-    if (g_n_ran_hnd == g_cap_ran_hnd) {
-      g_cap_ran_hnd = g_cap_ran_hnd ? g_cap_ran_hnd * 2 : 16;
-      g_ran_hnd = sp_xrealloc(g_ran_hnd,
-                              sizeof *g_ran_hnd * (size_t)g_cap_ran_hnd);
-    }
+    SP_VEC_ENSURE(g_ran_hnd, g_cap_ran_hnd, g_n_ran_hnd + 1, 16);
     g_ran_hnd[g_n_ran_hnd++] = (RanHandle){ g_n_argov, v, t, th, 0 };
   }
   if (to) view_bind_temp_o(v, t); else view_bind_temp(v, t);

@@ -3030,6 +3030,14 @@ int comp_arysub_call(Compiler *c, int id, TyKind rt, TyKind *kind) {
   int builtin = (cplan_builtin_call(c, id) && !is_itself_name(n)) || comp_arysub_name_is_array(c, id, cid, n);
   mtab_pop(c, mt_was);
   if (!builtin) return 0;
+  /* an undef_method of the name on the subclass's chain that has run where
+     the call runs takes the builtin's method away: the call is the
+     instance's, which raises NoMethodError (where the record cannot tell,
+     the table's undef stands) */
+  if (!cplan_builtin_call(c, id) && cplan_undefined(c, cid, 0, n)) {
+    int u = cplan_undef_at(c, id, cid, n);
+    if (u > 0 || (u < 0 && cplan_undef_stops(c, id, cid, n))) return 0;
+  }
   *kind = comp_ary_kind(c, cid);
   /* Inherited line methods can return or yield the instance itself. */
   if (comp_ary_is_str(c, cid)) {

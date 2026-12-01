@@ -1,0 +1,5 @@
+"ax"
+"undefined method 'concat' for an instance of Parent"
+1
+"undefined method 'f' for an instance of B"
+"undefined method 'upcase' for an instance of Q"

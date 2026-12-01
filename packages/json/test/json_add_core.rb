@@ -14,7 +14,9 @@ puts s
 puts JSON.pretty_generate(doc[0, 4])
 puts doc.map(&:to_json).join(" ")
 back = JSON.parse(s, create_additions: true)
-back.each { |v| puts "#{v.class}: #{v.inspect}" unless v.is_a?(Exception) }
+# (a Time read back is in the local zone: shown in UTC, so the test does not
+# depend on where it runs)
+back.each { |v| puts "#{v.class}: #{(v.is_a?(Time) ? v.utc : v).inspect}" unless v.is_a?(Exception) }
 e = back[6]
 puts "#{e.class}: #{e.message}"
 p JSON.parse(s).first

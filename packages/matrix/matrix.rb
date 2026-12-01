@@ -124,7 +124,8 @@ class Matrix
     row_count = CoercionHelper.coerce_to_int(row_count)
     column_count = CoercionHelper.coerce_to_int(column_count)
     raise ArgumentError if row_count < 0 || column_count < 0
-    return to_enum :build, row_count, column_count unless block_given?
+    # spinel: Enumerator.new where 0.4.3 has `to_enum :build, row_count, column_count` (refused: to_enum with arguments)
+    return Enumerator.new { |y| Matrix.build(row_count, column_count) { |i, j| y.yield(i, j) } } unless block_given?
     rows = Array.new(row_count) do |i|
       Array.new(column_count) do |j|
         yield i, j
@@ -171,9 +172,13 @@ class Matrix
   def Matrix.identity(n)
     scalar(n, 1)
   end
-  class << Matrix
-    alias_method :unit, :identity
-    alias_method :I, :identity
+  # spinel: class methods where 0.4.3 has `alias_method :unit, :identity` and
+  # `:I` in `class << Matrix` (the aliases were not found as class methods)
+  def Matrix.unit(n)
+    identity(n)
+  end
+  def Matrix.I(n)
+    identity(n)
   end
 
   #
@@ -286,7 +291,8 @@ class Matrix
   #   Matrix.combine(x, y) {|a, b| a - b} # => Matrix[[5, 4], [1, 0]]
   #
   def Matrix.combine(*matrices)
-    return to_enum(__method__, *matrices) unless block_given?
+    # spinel: Enumerator.new where 0.4.3 has `to_enum(__method__, *matrices)` (refused: to_enum with arguments)
+    return Enumerator.new { |y| Matrix.combine(*matrices) { |*es| y.yield(*es) } } unless block_given?
 
     return Matrix.empty if matrices.empty?
     matrices.map!(&CoercionHelper.method(:coerce_to_matrix))
@@ -679,7 +685,8 @@ class Matrix
   def index(*args)
     raise ArgumentError, "wrong number of arguments(#{args.size} for 0-2)" if args.size > 2
     which = (args.size == 2 || SELECTORS.include?(args.last)) ? args.pop : :all
-    return to_enum :find_index, which, *args unless block_given? || args.size == 1
+    # spinel: Enumerator.new where 0.4.3 has `to_enum :find_index, which, *args` (refused: to_enum with arguments)
+    return Enumerator.new { |y| index(which, *args) { |e| y.yield(e) } } unless block_given? || args.size == 1
     if args.size == 1
       value = args.first
       each_with_index(which) do |e, row_index, col_index|
@@ -1397,7 +1404,8 @@ class Matrix
   # deprecated; use Matrix#determinant
   #
   def determinant_e
-    warn "Matrix#determinant_e is deprecated; use #determinant", uplevel: 1
+    # spinel: no `uplevel: 1` (refused: no caller locations at run time)
+    warn "Matrix#determinant_e is deprecated; use #determinant"
     determinant
   end
   alias_method :det_e, :determinant_e
@@ -1455,7 +1463,8 @@ class Matrix
   # deprecated; use Matrix#rank
   #
   def rank_e
-    warn "Matrix#rank_e is deprecated; use #rank", uplevel: 1
+    # spinel: no `uplevel: 1` (refused: no caller locations at run time)
+    warn "Matrix#rank_e is deprecated; use #rank"
     rank
   end
 
@@ -1692,7 +1701,8 @@ class Matrix
   #
   # Use <code>map(&:to_f)</code>
   def elements_to_f
-    warn "Matrix#elements_to_f is deprecated, use map(&:to_f)", uplevel: 1
+    # spinel: no `uplevel: 1` (refused: no caller locations at run time)
+    warn "Matrix#elements_to_f is deprecated, use map(&:to_f)"
     map(&:to_f)
   end
 
@@ -1700,7 +1710,8 @@ class Matrix
   #
   # Use <code>map(&:to_i)</code>
   def elements_to_i
-    warn "Matrix#elements_to_i is deprecated, use map(&:to_i)", uplevel: 1
+    # spinel: no `uplevel: 1` (refused: no caller locations at run time)
+    warn "Matrix#elements_to_i is deprecated, use map(&:to_i)"
     map(&:to_i)
   end
 
@@ -1708,7 +1719,8 @@ class Matrix
   #
   # Use <code>map(&:to_r)</code>
   def elements_to_r
-    warn "Matrix#elements_to_r is deprecated, use map(&:to_r)", uplevel: 1
+    # spinel: no `uplevel: 1` (refused: no caller locations at run time)
+    warn "Matrix#elements_to_r is deprecated, use map(&:to_r)"
     map(&:to_r)
   end
 
@@ -2445,17 +2457,20 @@ class Vector
   end
 
   def elements_to_f
-    warn "Vector#elements_to_f is deprecated", uplevel: 1
+    # spinel: no `uplevel: 1` (refused: no caller locations at run time)
+    warn "Vector#elements_to_f is deprecated"
     map(&:to_f)
   end
 
   def elements_to_i
-    warn "Vector#elements_to_i is deprecated", uplevel: 1
+    # spinel: no `uplevel: 1` (refused: no caller locations at run time)
+    warn "Vector#elements_to_i is deprecated"
     map(&:to_i)
   end
 
   def elements_to_r
-    warn "Vector#elements_to_r is deprecated", uplevel: 1
+    # spinel: no `uplevel: 1` (refused: no caller locations at run time)
+    warn "Vector#elements_to_r is deprecated"
     map(&:to_r)
   end
 

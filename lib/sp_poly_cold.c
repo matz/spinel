@@ -2267,7 +2267,7 @@ else if (conv == 'f' || conv == 'e' || conv == 'E' || conv == 'g' || conv == 'G'
            Inf and NaN, `-` pads on the right, a width pads with spaces (the 0
            flag pads with spaces too) */
         int plus = 0, space = 0, left = 0, width = 0;
-        const char *q = fmt_use ? strchr(fmt_use, '%') : NULL;
+        const char *q = strchr(fmt_use, '%');
         if (q) {
           q++;
           for (; *q == '+' || *q == '-' || *q == ' ' || *q == '0' || *q == '#'; q++) {

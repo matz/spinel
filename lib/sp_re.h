@@ -3,7 +3,7 @@
 /* sp_re.h -- regexp wrappers + MatchData, compiled once in lib/sp_re.c.
  *
  * The regexp ENGINE (re_compile / spinel_re_exec / re_free) is the separate
- * build/regexp/*.o library; this layer is spinel's Ruby-facing surface
+ * build/regexp/ library; this layer is spinel's Ruby-facing surface
  * (Regexp#match, gsub/sub/scan/split, the $~/$1.. match registers, and
  * MatchData). The match-register globals are per-process singletons: the
  * generated TU reads them directly for $&/$1.. (codegen_expr.c) and marks
@@ -28,7 +28,7 @@
 #define SP_RE_F_ENC_EUCJP     64
 #define SP_RE_F_ENC_SJIS      128
 
-/* ---- regexp engine ABI (implemented in build/regexp/*.o) ---- */
+/* ---- regexp engine ABI (implemented in build/regexp/) ---- */
 typedef struct mrb_regexp_pattern mrb_regexp_pattern;
 mrb_regexp_pattern* re_compile(const char *pattern, int64_t len, uint32_t flags);
 void re_free(mrb_regexp_pattern *pat);

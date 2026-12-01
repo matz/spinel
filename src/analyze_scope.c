@@ -534,12 +534,10 @@ void expand_struct_forwarding_super(Compiler *c) {
     for (int p = nreq + nopt; p < s->nparams; p++) {
       const char *nm = s->pnames[p];
       if (!nm || p == s->rest_idx || p == s->kwrest_idx) continue;
-      int lr = nt_new_node(nt, "LocalVariableReadNode");
-      nt_node_set_str(nt, lr, "name", nm);
+      int lr = ast_lvar_read(nt, nm);
       nt_node_set_int(nt, lr, "depth", 0);
       if (strncmp(nm, "__fwd_", 6) == 0) { na[nn++] = lr; continue; }
-      int sy = nt_new_node(nt, "SymbolNode");
-      nt_node_set_str(nt, sy, "value", nm);
+      int sy = ast_sym(nt, nm);
       int as = nt_new_node(nt, "AssocNode");
       nt_node_set_ref(nt, as, "key", sy);
       nt_node_set_ref(nt, as, "value", lr);
@@ -10549,8 +10547,7 @@ void desugar_module_prepends(Compiler *c) {
         /* the prepended module, named as a constant the include's own
            scope reads */
         int base = nt->count;
-        int cr = nt_new_node(nt, "ConstantReadNode");
-        nt_node_set_str(nt, cr, "name", c->classes[pre[q]].name);
+        int cr = ast_const_read(nt, c->classes[pre[q]].name);
         nt_node_set_int(nt, cr, "node_line", nt_int(nt, a, "node_line", 0));
         nt_node_set_int(nt, cr, "node_file", nt_int(nt, a, "node_file", 0));
         nt_node_set_int(nt, cr, "node_col", nt_int(nt, a, "node_col", 0));

@@ -752,6 +752,7 @@ static int pk_fmt_utf8(const char *fmt) {
   int u = 0;
   for (const char *q = fmt; q && *q; q++) {
     char d = *q;
+    if (d == '#') { while (q[1] && q[1] != '\n') q++; continue; }   /* (a comment's letters are no directive) */
     if (d == ' ' || d == '\t' || d == '\n' || d == '*' || d == '_' || d == '!' ||
         d == '<' || d == '>' || (d >= '0' && d <= '9')) continue;
     if (d == 'U') u = 1;
@@ -771,7 +772,8 @@ const char *sp_IntArray_pack(sp_IntArray *arr, const char *fmt) {SP_GC_ROOT(arr)
   while (*p) {
     char spec = *p++;
     spec = pk_native_spec(spec, p);
-    if (spec == ' ' || spec == '\t' || spec == '\n') continue;
+    if (spec == ' ' || spec == '\t' || spec == '\n' || spec == '\v' || spec == '\f' || spec == '\r') continue;
+    if (spec == '#') { while (*p && *p != '\n') p++; continue; }   /* a comment, to the end of the line */
     int big = 0;
     int64_t count = pk_parse_count_mods(spec, &p, &big, buf);
     if (pk_cursor_directive(spec, count, &buf, &len, &cap)) continue;
@@ -838,7 +840,8 @@ const char *sp_FloatArray_pack(sp_FloatArray *arr, const char *fmt) {
   while (*p) {
     char spec = *p++;
     spec = pk_native_spec(spec, p);
-    if (spec == ' ' || spec == '\t' || spec == '\n') continue;
+    if (spec == ' ' || spec == '\t' || spec == '\n' || spec == '\v' || spec == '\f' || spec == '\r') continue;
+    if (spec == '#') { while (*p && *p != '\n') p++; continue; }   /* a comment, to the end of the line */
     int big = 0;
     int64_t count = pk_parse_count_mods(spec, &p, &big, buf);
     if (pk_cursor_directive(spec, count, &buf, &len, &cap)) continue;
@@ -916,7 +919,8 @@ const char *sp_PolyArray_pack(sp_PolyArray *arr, const char *fmt) {SP_GC_ROOT(ar
   while (*p) {
     char spec = *p++;
     spec = pk_native_spec(spec, p);
-    if (spec == ' ' || spec == '\t' || spec == '\n') continue;
+    if (spec == ' ' || spec == '\t' || spec == '\n' || spec == '\v' || spec == '\f' || spec == '\r') continue;
+    if (spec == '#') { while (*p && *p != '\n') p++; continue; }   /* a comment, to the end of the line */
     int big = 0;
     int64_t count = pk_parse_count_mods(spec, &p, &big, buf);
     if (pk_cursor_directive(spec, count, &buf, &len, &cap)) continue;
@@ -988,7 +992,8 @@ const char *sp_PolyArray_pack_buffer(sp_PolyArray *arr, const char *fmt, const c
   while (*p) {
     char spec = *p++;
     spec = pk_native_spec(spec, p);
-    if (spec == ' ' || spec == '\t' || spec == '\n') continue;
+    if (spec == ' ' || spec == '\t' || spec == '\n' || spec == '\v' || spec == '\f' || spec == '\r') continue;
+    if (spec == '#') { while (*p && *p != '\n') p++; continue; }   /* a comment, to the end of the line */
     int big = 0;
     int64_t count = pk_parse_count_mods(spec, &p, &big, buf);
     if (pk_cursor_directive(spec, count, &buf, &len, &cap)) continue;
@@ -1063,7 +1068,8 @@ const char *sp_StrArray_pack(sp_StrArray *arr, const char *fmt) {
   while (*p) {
     char spec = *p++;
     spec = pk_native_spec(spec, p);
-    if (spec == ' ' || spec == '\t' || spec == '\n') continue;
+    if (spec == ' ' || spec == '\t' || spec == '\n' || spec == '\v' || spec == '\f' || spec == '\r') continue;
+    if (spec == '#') { while (*p && *p != '\n') p++; continue; }   /* a comment, to the end of the line */
     int big = 0;
     int64_t count = pk_parse_count_mods(spec, &p, &big, buf);
     if (pk_cursor_directive(spec, count, &buf, &len, &cap)) continue;

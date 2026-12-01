@@ -2053,7 +2053,8 @@ int cplan_bare_owned(Compiler *c, int id, int self);
    module's, its
    includers' (each class whose chain includes it) and their descendants';
    a class method's, the class and its descendants themselves; main's at
-   the top level. -1 where the tree cannot list them (an instance_eval
+   the top level, and in a `module Kernel` reopening's def hoisted to the
+   top level, whose calls bind its copy in Object's reopening. -1 where the tree cannot list them (an instance_eval
    block, a top-level def, a block whose self the record cannot place, more
    than cap). Readers narrow the set (a copy emitted per includer, a typed
    receiver), never widen it. */

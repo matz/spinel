@@ -10233,20 +10233,22 @@ int cplan_bare_self_at(Compiler *c, int id, int iec, int emc) {
      scope onto it) */
   return sc->is_cmethod && iec < 0 ? bare_self_of_class(cid) : cid;
 }
-/* See call_plan.h. */
-int cplan_bare_one_self(Compiler *c, int id, int iec) {
+/* (does call id run with the self of the code around it: in no block an instance_eval, a define_method or a class
+   builder runs, nor a lambda, outside an instance_eval arm, whose self is the receiver's, which this code does not
+   name) */
+static int bare_block_keeps_self(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  const Scope *sc = comp_scope_of(c, id);
-  if (iec >= 0 || (sc && !sc->name && self_class_body(c, id) >= 0)) return cplan_bare_self_at(c, id, iec, -1);
-  if (!sc || sc->name || sc->class_id >= 0) return BARE_SELF_ANY;
-  /* (a block an instance_eval, a define_method or a class builder runs, or a lambda, outside an instance_eval arm:
-     its self is the receiver's, which this code does not name) */
   int bs = ct_runs_on_main(c, id) ? -1 : ct_block_self_call(c, id);
   int rv = bs >= 0 && nt_kind(nt, bs) == NK_CallNode ? nt_ref(nt, bs, "receiver") : -1;
   const char *bn = bs >= 0 && nt_kind(nt, bs) == NK_CallNode ? call_sent_name(nt, bs, NULL) : NULL;
-  if (bs >= 0 && (!bn || is_block_self_call(rv >= 0 && nt_kind(nt, rv) == NK_ConstantReadNode ? nt_str(nt, rv, "name") : NULL, bn)))
-    return BARE_SELF_ANY;
-  return BARE_SELF_MAIN;
+  return bs < 0 || (bn && !is_block_self_call(rv >= 0 && nt_kind(nt, rv) == NK_ConstantReadNode ? nt_str(nt, rv, "name") : NULL, bn));
+}
+/* See call_plan.h. */
+int cplan_bare_one_self(Compiler *c, int id, int iec) {
+  const Scope *sc = comp_scope_of(c, id);
+  if (iec >= 0 || (sc && !sc->name && self_class_body(c, id) >= 0)) return cplan_bare_self_at(c, id, iec, -1);
+  if (!sc || sc->name || sc->class_id >= 0) return BARE_SELF_ANY;
+  return bare_block_keeps_self(c, id) ? BARE_SELF_MAIN : BARE_SELF_ANY;
 }
 /* See call_plan.h. */
 int cplan_bare_owned(Compiler *c, int id, int self) {
@@ -10360,6 +10362,14 @@ int cplan_bare_selves(Compiler *c, int id, int *out, int cap) {
   if (ieb != -1) return -1;
   if (!s->name || prog_is_top_scope(c, s)) {
     if (!cplan_runs_on_main(c, id) || cap < 1) return -1;
+    out[0] = BARE_SELF_MAIN;
+    return 1;
+  }
+  /* (a Kernel reopening's def hoisted to the top level, desugar_kernel_reopen: every call of its name binds its copy
+     in Object's reopening, whose calls the owner asks for each self, so its own lowering runs with main's self alone,
+     in a block too, as top-level code's does, unless the block may run with another, bare_block_keeps_self) */
+  if (s->class_id < 0 && !s->is_cmethod && s->def_node >= 0 && nt_int(c->nt, s->def_node, "kernel_def", 0)) {
+    if (!bare_block_keeps_self(c, id) || cap < 1) return -1;
     out[0] = BARE_SELF_MAIN;
     return 1;
   }

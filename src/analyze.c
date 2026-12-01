@@ -19994,27 +19994,53 @@ static int oa_lv_cmp(const void *a, const void *b) {
 /* The locals a write node assigns, sorted (bsearch with oa_lv_cmp). */
 static LocalVar **oa_written_locals(Compiler *c, int *nout) {
   const NodeTable *nt = c->nt;
-  int n = 0, cap = 0;
-  LocalVar **out = NULL;
-  const NodeKind wk[5] = {
-    NK_LocalVariableWriteNode, NK_LocalVariableTargetNode,
-    NK_LocalVariableOperatorWriteNode, NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode
-  };
-  for (int ki = 0; ki < 5; ki++)
-    NT_FOREACH_KIND(nt, wk[ki], id) {
-      const char *nm = nt_str(nt, id, "name");
-      LocalVar *lv = nm ? scope_local(&c->scopes[c->nscope[id]], nm) : NULL;
-      if (!lv) continue;
-      if (n == cap) {
-        cap = cap ? cap * 2 : 64;
-        out = (LocalVar **)realloc(out, sizeof *out * (size_t)cap);
-        if (!out) { fprintf(stderr, "oom\n"); exit(1); }
+  static struct {
+    const Compiler *c;
+    const NodeTable *nt;
+    NtStamp st;
+    int count, nscopes;
+    unsigned long edits;
+    unsigned sc_edit, lgen;
+    LocalVar **out;
+    int n, cap;
+  } cache;
+  unsigned lgen = comp_locals_gen();
+  if (cache.c != c || cache.nt != nt || cache.nscopes != c->nscopes ||
+      cache.sc_edit != c->scope_edit_gen || cache.lgen != lgen ||
+      !nt_stamp_holds(nt, cache.st, 0) || nt->count < cache.count ||
+      (nt->edits - cache.edits) != 2u * (unsigned)(nt->count - cache.count)) {
+    cache.n = 0;
+    const NodeKind wk[5] = {
+      NK_LocalVariableWriteNode, NK_LocalVariableTargetNode,
+      NK_LocalVariableOperatorWriteNode, NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode
+    };
+    for (int ki = 0; ki < 5; ki++)
+      NT_FOREACH_KIND(nt, wk[ki], id) {
+        const char *nm = nt_str(nt, id, "name");
+        LocalVar *lv = nm ? scope_local(&c->scopes[c->nscope[id]], nm) : NULL;
+        if (!lv) continue;
+        if (cache.n == cache.cap) {
+          cache.cap = cache.cap ? cache.cap * 2 : 64;
+          cache.out = (LocalVar **)sp_xrealloc(cache.out, sizeof *cache.out * (size_t)cache.cap);
+        }
+        cache.out[cache.n++] = lv;
       }
-      out[n++] = lv;
+    if (cache.n) {
+      qsort(cache.out, (size_t)cache.n, sizeof *cache.out, oa_lv_cmp);
+      int u = 1;
+      for (int i = 1; i < cache.n; i++)
+        if (cache.out[i] != cache.out[u - 1]) cache.out[u++] = cache.out[i];
+      cache.n = u;
     }
-  if (n) qsort(out, (size_t)n, sizeof *out, oa_lv_cmp);
-  *nout = n;
-  return out;
+    cache.c = c; cache.nt = nt; cache.st = nt_stamp(nt);
+    cache.count = nt->count; cache.edits = nt->edits;
+    cache.nscopes = c->nscopes; cache.sc_edit = c->scope_edit_gen; cache.lgen = lgen;
+  }
+  else if (nt->count > cache.count) {
+    cache.st = nt_stamp(nt); cache.count = nt->count; cache.edits = nt->edits;
+  }
+  *nout = cache.n;
+  return cache.out;
 }
 
 /* The constant slot read id (a ConstantReadNode or ConstantPathNode)
@@ -21063,6 +21089,17 @@ static int narrow_object_arrays(Compiler *c) {
         (a subclass, a module method, a singleton method) is a use this pass
         does not vet and kills the slot. */
   memset(read_slot, -1, sizeof(int) * (size_t)nc);
+  int *rnodes = NULL, nrnodes = 0, crnodes = 0;
+  #define OA_SET_READ_SLOT(nid, sl_idx) do { \
+    int _nid = (nid), _si = (sl_idx); \
+    if (_si >= 0) { \
+      if (read_slot[_nid] < 0) { \
+        if (nrnodes == crnodes) { crnodes = crnodes ? crnodes * 2 : 128; rnodes = (int *)sp_xrealloc(rnodes, sizeof(int) * (size_t)crnodes); } \
+        rnodes[nrnodes++] = _nid; \
+      } \
+      read_slot[_nid] = _si; \
+    } \
+  } while (0)
   if (has_any_lv) {
     NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, id) {
       if (dead && dead[id]) continue;
@@ -21070,7 +21107,7 @@ static int narrow_object_arrays(Compiler *c) {
       if (sidx < 0 || sidx >= c->nscopes || !has_lv_slot[sidx]) continue;
       const char *nm = nt_str(nt, id, "name");
       LocalVar *lv = nm ? scope_local(&c->scopes[sidx], nm) : NULL;
-      if (lv) read_slot[id] = oa_find(sl, n, sidx, lv);
+      if (lv) OA_SET_READ_SLOT(id, oa_find(sl, n, sidx, lv));
     }
   }
   if (has_const_slot) {
@@ -21079,7 +21116,7 @@ static int narrow_object_arrays(Compiler *c) {
       NT_FOREACH_KIND(nt, cr_kinds[ki], id) {
         if (dead && dead[id]) continue;
         int dyn = 0, i = oa_const_slot(c, sl, n, id, &dyn);
-        if (i >= 0) { if (dyn) sl[i].alive = 0; else read_slot[id] = i; }
+        if (i >= 0) { if (dyn) sl[i].alive = 0; else OA_SET_READ_SLOT(id, i); }
       }
   }
   if (ivnames.n) {
@@ -21090,7 +21127,7 @@ static int narrow_object_arrays(Compiler *c) {
       int i = OA_IVSLOT(sc->class_id, nm);
       if (i < 0) continue;
       if (sc->is_cmethod) sl[i].alive = 0;
-      else read_slot[id] = i;
+      else OA_SET_READ_SLOT(id, i);
     }
     for (int ni = 0; ni < ivnames.n; ni++) {
       const char *nm = ivnames.key[ni];
@@ -21109,17 +21146,47 @@ static int narrow_object_arrays(Compiler *c) {
         else { Scope *sc = comp_scope_of(c, id); if (sc && !sc->is_cmethod) rci = sc->class_id; }
         if (rci < 0 || !call_attr_target(c, -1, rci, nm, 0, &ml)) continue;
         int i = OA_IVSLOT(rci, ivn);
-        if (i >= 0 && call_target(c, id, rci, nm, 0, NULL) < 0) read_slot[id] = i;
+        if (i >= 0 && call_target(c, id, rci, nm, 0, NULL) < 0) OA_SET_READ_SLOT(id, i);
       }
     }
   }
+  #undef OA_SET_READ_SLOT
 
   const int *par = comp_parent_map(c);
   /* 3. op-assign / multi-target write forms on a slot are unmodeled -> kill. */
   if (ivnames.n) {
-    unsigned char *in_blk = (unsigned char *)calloc((size_t)nc, 1);
-    NT_FOREACH_KIND(nt, NK_BlockNode, id) oa_mark_subtree(nt, id, in_blk);
-    NT_FOREACH_KIND(nt, NK_LambdaNode, id) oa_mark_subtree(nt, id, in_blk);
+    static struct {
+      const NodeTable *nt;
+      NtStamp st;
+      int count, cap;
+      unsigned long edits;
+      unsigned char *in_blk;
+    } ib_cache;
+    if (ib_cache.nt != nt || !nt_stamp_holds(nt, ib_cache.st, 0) ||
+        nt->count < ib_cache.count ||
+        (nt->edits - ib_cache.edits) != 2u * (unsigned)(nt->count - ib_cache.count)) {
+      if (nc > ib_cache.cap) {
+        free(ib_cache.in_blk);
+        ib_cache.cap = ib_cache.cap ? ib_cache.cap * 2 : 1024;
+        while (ib_cache.cap < nc) ib_cache.cap *= 2;
+        ib_cache.in_blk = (unsigned char *)sp_xmalloc((size_t)ib_cache.cap);
+      }
+      memset(ib_cache.in_blk, 0, (size_t)nc);
+      NT_FOREACH_KIND(nt, NK_BlockNode, id) oa_mark_subtree(nt, id, ib_cache.in_blk);
+      NT_FOREACH_KIND(nt, NK_LambdaNode, id) oa_mark_subtree(nt, id, ib_cache.in_blk);
+      ib_cache.nt = nt; ib_cache.st = nt_stamp(nt); ib_cache.count = nt->count; ib_cache.edits = nt->edits;
+    }
+    else if (nt->count > ib_cache.count) {
+      if (nc > ib_cache.cap) {
+        int ncap = ib_cache.cap ? ib_cache.cap * 2 : 1024;
+        while (ncap < nc) ncap *= 2;
+        ib_cache.in_blk = (unsigned char *)sp_xrealloc(ib_cache.in_blk, (size_t)ncap);
+        ib_cache.cap = ncap;
+      }
+      memset(ib_cache.in_blk + ib_cache.count, 0, (size_t)(nc - ib_cache.count));
+      ib_cache.st = nt_stamp(nt); ib_cache.count = nt->count; ib_cache.edits = nt->edits;
+    }
+    const unsigned char *in_blk = ib_cache.in_blk;
     ANameHash ivw; memset(&ivw, 0, sizeof ivw);
     const NodeKind ivw_kinds[4] = {
       NK_InstanceVariableOperatorWriteNode, NK_InstanceVariableTargetNode,
@@ -21144,7 +21211,6 @@ static int narrow_object_arrays(Compiler *c) {
       for (int i = 0; i < n; i++)
         if (sl[i].ici >= 0 && anh_has(&ivw, c->classes[sl[i].ici].ivars[sl[i].iiv])) sl[i].alive = 0;
     anh_free(&ivw);
-    free(in_blk);
   }
   if (has_any_lv) {
     const NodeKind lvw_kinds[4] = {
@@ -21196,8 +21262,57 @@ static int narrow_object_arrays(Compiler *c) {
   /* the calls on an element of a slot, decided in step 5d */
   OaPend *pend = NULL; int npend = 0, cpend = 0;
   /* 4. CallNodes: classify slot-as-receiver (supported op + element evidence)
-        and slot-as-arg (positional into a resolvable free method -> edge). */
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+        and slot-as-arg (positional into a resolvable free method -> edge).
+        Only CallNodes whose receiver/arg is a slot read or whose name is in
+        oa_call_names can match; collect those via parent-map + call-name index
+        when every slot-read node has a single parent. */
+  int *oa_cids = NULL, noa_cids = 0, coa_cids = 0, use_cids = (par != NULL);
+  if (use_cids) {
+    for (int ri = 0; ri < nrnodes; ri++) {
+      int r = rnodes[ri];
+      if (nt->par_nref && r < nt->par_cap && nt->par_nref[r] > 1) { use_cids = 0; break; }
+      int p = r < nc ? par[r] : -1;
+      if (p < 0 || p >= nc) continue;
+      NodeKind pk = nt_kind(nt, p);
+      if (pk == NK_CallNode) {
+        if (noa_cids == coa_cids) { coa_cids = coa_cids ? coa_cids * 2 : 128; oa_cids = (int *)sp_xrealloc(oa_cids, sizeof(int) * (size_t)coa_cids); }
+        oa_cids[noa_cids++] = p;
+      }
+      else if (pk == NK_ArgumentsNode) {
+        if (nt->par_nref && p < nt->par_cap && nt->par_nref[p] > 1) { use_cids = 0; break; }
+        int gp = par[p];
+        if (gp >= 0 && gp < nc && nt_kind(nt, gp) == NK_CallNode) {
+          if (noa_cids == coa_cids) { coa_cids = coa_cids ? coa_cids * 2 : 128; oa_cids = (int *)sp_xrealloc(oa_cids, sizeof(int) * (size_t)coa_cids); }
+          oa_cids[noa_cids++] = gp;
+        }
+      }
+    }
+    if (use_cids) {
+      for (int ni = 0; ni < oa_call_names.n; ni++) {
+        const char *cnm = oa_call_names.key[ni];
+        if (!cnm) continue;
+        for (int cid = an_calls_named_first(c, cnm); cid >= 0; cid = an_calls_named_next(cid)) {
+          if (nt_kind(nt, cid) != NK_CallNode) continue;
+          if (noa_cids == coa_cids) { coa_cids = coa_cids ? coa_cids * 2 : 128; oa_cids = (int *)sp_xrealloc(oa_cids, sizeof(int) * (size_t)coa_cids); }
+          oa_cids[noa_cids++] = cid;
+        }
+      }
+      if (noa_cids > 1) {
+        qsort(oa_cids, (size_t)noa_cids, sizeof(int), cmp_int_asc);
+        int u = 1;
+        for (int i = 1; i < noa_cids; i++)
+          if (oa_cids[i] != oa_cids[u - 1]) oa_cids[u++] = oa_cids[i];
+        noa_cids = u;
+      }
+    }
+  }
+  const int *all_calls = NULL;
+  int n_all_calls = 0;
+  if (!use_cids) all_calls = nt_nodes_of_kind(nt, NK_CallNode, &n_all_calls);
+  const int *step4_ids = use_cids ? oa_cids : all_calls;
+  int step4_n = use_cids ? noa_cids : n_all_calls;
+  for (int s4i = 0; s4i < step4_n; s4i++) {
+    int id = step4_ids[s4i];
     if (dead && dead[id]) continue;
     const char *name = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
@@ -21286,6 +21401,8 @@ static int narrow_object_arrays(Compiler *c) {
     }
     oa_call_edges(c, sl, n, id, oa_tmi, argv, argc, read_slot, claimed, call_ret, walk_disc, nc);
   }
+  free(oa_cids);
+  free(rnodes);
   /* 4b. a call on another call's value, and a parameter funded by one */
   oa_call_value_uses(c, sl, read_slot, claimed, call_ret, value_ok, walk_disc, par, dead, nc);
 
@@ -21673,7 +21790,7 @@ static int narrow_object_arrays(Compiler *c) {
   if (oa_want_dropped(c, cleared, n_cleared) || walked) changed = 1;
   free(cleared);
   free(oa_ans);
-  free(pend); free(wlv);
+  free(pend);
   oa_byname_free(&oa_bn);
   anh_free(&oa_call_names);
   anh_free(&ivnames);

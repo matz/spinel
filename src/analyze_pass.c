@@ -700,9 +700,7 @@ static void ivw_index_free(IvarWriteIndex *ix) {
 }
 
 static unsigned ivw_hash(const char *name) {
-  unsigned h = 2166136261u;
-  for (const char *p = name; p && *p; p++) { h ^= (unsigned char)*p; h *= 16777619u; }
-  return h;
+  return name ? sp_strhash(name) : 2166136261u;
 }
 
 static const NodeKind ivw_write_kinds[2] = {
@@ -3215,9 +3213,7 @@ static const NodeTable *ppl_nt = NULL; static int ppl_ntc = -1;
 /* The entry of (s, nm): made when `add`, else NULL when there is none. The
    build adds at most one entry per node, into a table twice that size. */
 static PplEnt *ppl_slot_at(const Scope *s, const char *nm, int add) {
-  unsigned h = 2166136261u;
-  for (const char *q = nm; *q; q++) h = (h ^ (unsigned char)*q) * 16777619u;
-  h ^= (unsigned)((uintptr_t)s >> 4);
+  unsigned h = sp_strhash(nm) ^ (unsigned)((uintptr_t)s >> 4);
   int j = (int)(h & (unsigned)(ppl_cap - 1));
   while (ppl_tab[j].nm && !(ppl_tab[j].s == s && sp_streq(ppl_tab[j].nm, nm))) j = (j + 1) & (ppl_cap - 1);
   if (!ppl_tab[j].nm) {
@@ -9725,9 +9721,7 @@ static void bp_ix_add_holder(Compiler *c, int holder, int params, int lambda, in
   for (int k = 0; k < s.nk; k++) bp_ix_add(holder, -1, np + k, sc, block_sig_kw_name(c, &s, k));
 }
 static unsigned bp_ix_hash(const char *name, int scope) {
-  unsigned h = 2166136261u ^ (unsigned)scope;
-  for (const char *p = name; p && *p; p++) { h ^= (unsigned char)*p; h *= 16777619u; }
-  return h;
+  return (name ? sp_strhash(name) : 2166136261u) ^ ((unsigned)scope * 2654435761u);
 }
 
 static int bp_ix_first(Compiler *c, const char *name, int scope) {

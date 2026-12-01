@@ -4016,9 +4016,7 @@ static int ver_chain_undef(Compiler *c, int cls, int sg, const char *name) {
 typedef struct { int cls; char *name; int ans; } CuMemo;
 static CuMemo *g_cu; static int g_cu_cap, g_cu_n, g_cu_on;
 static unsigned cu_hash(int cls, const char *name) {
-  unsigned h = 2166136261u ^ (unsigned)cls;
-  for (const char *p = name; *p; p++) h = (h ^ (unsigned char)*p) * 16777619u;
-  return h;
+  return sp_strhash(name) ^ ((unsigned)cls * 2654435761u);
 }
 static CuMemo *cu_slot(int cls, const char *name) {
   for (unsigned i = cu_hash(cls, name) & (unsigned)(g_cu_cap - 1);; i = (i + 1) & (unsigned)(g_cu_cap - 1))
@@ -15360,8 +15358,7 @@ static int ver_entry_emit(Compiler *c, int rcls, int sg, const char *name, int a
 static int *mcv_head, *mcv_next, mcv_nb, mcv_n = -1;
 static unsigned mcv_gen;
 static unsigned mcv_hash(int class_id, const char *name, int is_cm) {
-  unsigned h = 2166136261u;
-  for (const char *p = name; *p; p++) { h ^= (unsigned char)*p; h *= 16777619u; }
+  unsigned h = sp_strhash(name);
   h ^= (unsigned)class_id * 2654435761u;
   return h ^ (is_cm ? 0x9e3779b9u : 0);
 }

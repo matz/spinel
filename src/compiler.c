@@ -262,8 +262,7 @@ static int pbase_key_count(Compiler *c, const char *key) {
     int *nc = sp_xcalloc((size_t)ns, sizeof(int));
     for (int i = 0; i < c->pbase_key_slots; i++) {
       if (!c->pbase_keys[i]) continue;
-      unsigned h = 2166136261u;
-      for (const char *q = c->pbase_keys[i]; *q; q++) h = (h ^ (unsigned char)*q) * 16777619u;
+      unsigned h = sp_strhash(c->pbase_keys[i]);
       int j = (int)(h & (unsigned)(ns - 1));
       while (nk[j]) j = (j + 1) & (ns - 1);
       nk[j] = c->pbase_keys[i]; nc[j] = c->pbase_key_cnt[i];
@@ -271,8 +270,7 @@ static int pbase_key_count(Compiler *c, const char *key) {
     free(c->pbase_keys); free(c->pbase_key_cnt);
     c->pbase_keys = nk; c->pbase_key_cnt = nc; c->pbase_key_slots = ns;
   }
-  unsigned h = 2166136261u;
-  for (const char *q = key; *q; q++) h = (h ^ (unsigned char)*q) * 16777619u;
+  unsigned h = sp_strhash(key);
   int j = (int)(h & (unsigned)(c->pbase_key_slots - 1));
   while (c->pbase_keys[j]) {
     if (!strcmp(c->pbase_keys[j], key)) return c->pbase_key_cnt[j]++;
@@ -558,8 +556,7 @@ static const char *appended_tag(Compiler *c, int id, int depth) {
   else if (how == 'c') snprintf(t, sizeof t, "%sc%s%d", f, pid, k);
   else snprintf(t, sizeof t, "%s%c%dp%s%d", f, how, a, pid, k);
   if (strlen(t) > 32) {
-    unsigned h = 2166136261u;
-    for (const char *q = t; *q; q++) h = (h ^ (unsigned char)*q) * 16777619u;
+    unsigned h = sp_strhash(t);
     snprintf(t + 20, sizeof t - 20, "h%08x", h);
   }
   int dup = pbase_key_count(c, t);
@@ -1577,11 +1574,7 @@ int comp_builtin_class_named(Compiler *c, const char *name) {
   return k >= 0 ? comp_core_class(c, k) : comp_class_index(c, name);
 }
 
-static unsigned name_idx_hash(const char *s) {
-  unsigned h = 2166136261u;
-  for (; *s; s++) h = (h ^ (unsigned char)*s) * 16777619u;
-  return h;
-}
+static unsigned name_idx_hash(const char *s) { return sp_strhash(s); }
 
 /* The probe alone, over the entries already in the table */
 static int name_idx_find_in(const NameIdx *x, char *const *list, const char *name) {
@@ -1850,8 +1843,7 @@ static int sm_toplevel(const Compiler *c, int s) {
    definition wins" semantics as the reverse linear scan. Rebuilt when the scope
    count changes (no scopes are added during the fixpoint). */
 static unsigned sm_hash(int class_id, const char *name, int is_cm) {
-  unsigned h = 2166136261u;
-  for (const char *p = name; *p; p++) { h ^= (unsigned char)*p; h *= 16777619u; }
+  unsigned h = sp_strhash(name);
   h ^= (unsigned)class_id * 2654435761u;
   h ^= (unsigned)(is_cm ? 0x9e3779b9u : 0);
   return h;

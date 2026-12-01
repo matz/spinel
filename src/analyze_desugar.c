@@ -81,11 +81,7 @@ static int fwd_callable_arity(Compiler *c, int ex, FwdShape *shape) {
    `k = Array; k.new(3, 0)` rides every Array.new arm (#2715). User classes
    already resolve through class_var_static_ci at the dispatch sites. */
 static unsigned bcv_key_hash(const char *name, const Scope *sc) {
-  unsigned h = 5381;
-  for (const char *p = name; *p; p++) h = h * 33u + (unsigned char)*p;
-  size_t s = (size_t)(const void *)sc;
-  for (unsigned b = 0; b < sizeof s; b++) h = h * 33u + (unsigned char)(s >> (b * 8));
-  return h;
+  return sp_strhash(name) ^ (unsigned)((uintptr_t)sc >> 4);
 }
 
 /* The pass's locals, one per (name, scope), each with the class its writes

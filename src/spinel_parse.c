@@ -3510,11 +3510,7 @@ static char **sp_grow_strs(char **a, int n, int *cap, int init) {
    program requires (#11722). */
 static int *sp_req_slots = NULL;
 static int sp_req_nslots = 0;
-static unsigned sp_req_hash(const char *s) {
-  unsigned h = 2166136261u;
-  for (; *s; s++) h = (h ^ (unsigned char)*s) * 16777619u;
-  return h;
-}
+static unsigned sp_req_hash(const char *s) { return sp_strhash(s); }
 static int sp_req_find(const char *name) {
   if (!sp_req_nslots) return -1;
   for (unsigned i = sp_req_hash(name) & (unsigned)(sp_req_nslots - 1);; i = (i + 1) & (unsigned)(sp_req_nslots - 1)) {

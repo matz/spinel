@@ -1268,7 +1268,7 @@ struct CtConstIdx {
   const char **name; int **ids; int *nid, *cid; int cap, used;
   int *unsp; int nunsp, cunsp;
 };
-static unsigned ct_idx_hash(const char *s) { unsigned h = 2166136261u; for (; *s; s++) h = (h ^ (unsigned char)*s) * 16777619u; return h; }
+static unsigned ct_idx_hash(const char *s) { return sp_strhash(s); }
 static int ct_idx_slot(CtConstIdx *x, const char *leaf, int add) {
   unsigned m = (unsigned)x->cap - 1;
   for (unsigned i = ct_idx_hash(leaf) & m;; i = (i + 1) & m) {

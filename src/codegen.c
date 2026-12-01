@@ -6846,9 +6846,7 @@ static size_t frame_temp_len(const char *p, size_t end) {
   return k;
 }
 static unsigned frame_temp_hash(const char *nm, size_t n) {
-  unsigned h = 2166136261u;
-  for (size_t i = 0; i < n; i++) h = (h ^ (unsigned char)nm[i]) * 16777619u;
-  return h;
+  return sp_strnhash(nm, (unsigned)n);
 }
 /* The temporary named nm[0..n), created when asked. Every mention of a
    temporary in a function's text is looked up here, twice over; walking the
@@ -7379,9 +7377,7 @@ static int main_body_split(Compiler *c, Buf *body, size_t open, size_t *frame_in
    Only reference fields: a barrier on every ivar store, scalars included,
    costs 14% on optcarrot where the reference-only one costs 0.5%. */
 static unsigned wb_hash_n(const char *s, size_t n) {
-  unsigned h = 2166136261u;
-  for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 16777619u; }
-  return h;
+  return sp_strnhash(s, (unsigned)n);
 }
 /* The class whose struct is named `sp_<name>`, or -1: the lowest index of
    the name. From a hash of the C names kept per class table: the barrier
@@ -24242,8 +24238,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       unsigned short *slot = calloc(nslots, sizeof *slot);
       for (int r = 0; r < nrows; r++) {
         /* sp_exc_name_hash (lib/sp_exc.h): the runtime looks with it */
-        unsigned h = 2166136261u;
-        for (const char *q = rkey[r]; *q; q++) h = (h ^ (unsigned char)*q) * 16777619u;
+        unsigned h = sp_strhash(rkey[r]);
         h &= nslots - 1;
         while (slot[h]) h = (h + 1) & (nslots - 1);
         slot[h] = (unsigned short)(r + 1);
@@ -24602,8 +24597,7 @@ static void emit_anon_class_select(Compiler *c, Buf *b, const char *miss) {
    the same function; the static table is laid out with this one, so the two
    must stay identical. */
 static uint32_t sym_hash_n(const char *s, size_t n) {
-  uint32_t h = 2166136261u;
-  for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 16777619u; }
+  uint32_t h = (uint32_t)sp_strnhash(s, (unsigned)n);
   h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15;
   return h;
 }

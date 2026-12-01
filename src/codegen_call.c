@@ -9593,8 +9593,7 @@ static void pd_name_set(int fn, const char *nm_key, unsigned body_h) {
     pd_nhash = realloc(pd_nhash, sizeof *pd_nhash * (size_t)nc);
     pd_name_cap = nc;
   }
-  unsigned h = 2166136261u;
-  for (const char *q = nm_key; *q; q++) h = (h ^ (unsigned char)*q) * 16777619u;
+  unsigned h = sp_strhash(nm_key);
   pd_nhash[fn] = h;
   int dup = 0;
   for (int k = 0; k < fn && !dup; k++) if (pd_nhash[k] == h) dup = 1;
@@ -9654,16 +9653,14 @@ static int pd_lookup_or_add(const char *key, const char *nm_key, int *is_new) {
     PdEntry *nt = calloc((size_t)ncap, sizeof *nt);
     for (int i = 0; i < pd_cap; i++) {
       if (!pd_tab[i].key) continue;
-      unsigned h = 2166136261u;
-      for (const char *q = pd_tab[i].key; *q; q++) h = (h ^ (unsigned char)*q) * 16777619u;
+      unsigned h = sp_strhash(pd_tab[i].key);
       int j = (int)(h & (unsigned)(ncap - 1));
       while (nt[j].key) j = (j + 1) & (ncap - 1);
       nt[j] = pd_tab[i];
     }
     free(pd_tab); pd_tab = nt; pd_cap = ncap;
   }
-  unsigned h = 2166136261u;
-  for (const char *q = key; *q; q++) h = (h ^ (unsigned char)*q) * 16777619u;
+  unsigned h = sp_strhash(key);
   int j = (int)(h & (unsigned)(pd_cap - 1));
   while (pd_tab[j].key) {
     if (strcmp(pd_tab[j].key, key) == 0) { *is_new = 0; return pd_tab[j].fn; }

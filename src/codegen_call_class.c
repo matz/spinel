@@ -601,9 +601,7 @@ static unsigned core_mname_mask = 0;
 static int core_tables_ready = 0;
 
 static inline unsigned core_hash_n(const char *s, size_t n) {
-  unsigned h = 2166136261u;
-  for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 16777619u; }
-  return h;
+  return sp_strnhash(s, (unsigned)n);
 }
 
 static void core_tables_init(void) {

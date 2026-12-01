@@ -4069,7 +4069,7 @@ static int scope_clone_method(Compiler *c, int src_idx, int dst_ci,
     walk_scope(c, nb, dst_idx, dst_ci);
     src = &c->scopes[src_idx];
     dst = &c->scopes[dst_idx];
-    if (flags & SCM_MARK_INC_CLONE) g_inc_did_clone = 1;
+    if (flags & SCM_MARK_INC_CLONE) c->an.inc_did_clone = 1;
   } else {
     dst->body = src->body;
     dst->class_id = dst_ci;
@@ -4092,7 +4092,7 @@ static int scope_clone_method(Compiler *c, int src_idx, int dst_ci,
       if (sp_lv && dp && dp->type == TY_UNKNOWN) lv_set_type(dp, sp_lv->type);
     }
   }
-  if (scope_own_defaults(c, dst_idx) && (flags & SCM_MARK_INC_CLONE)) g_inc_did_clone = 1;
+  if (scope_own_defaults(c, dst_idx) && (flags & SCM_MARK_INC_CLONE)) c->an.inc_did_clone = 1;
   return dst_idx;
 }
 
@@ -5349,7 +5349,7 @@ static const char *alias_body_copy(Compiler *c, int k, int want, const char *od)
   Scope *src = &c->scopes[si], *dst = &c->scopes[di];
   dst->is_include_copy = src->is_include_copy;
   { dst->origin_module_ci = src->origin_module_ci; comp_touch_scope(dst->idx); }
-  g_inc_did_clone = 1;
+  c->an.inc_did_clone = 1;
   return c->scopes[di].name;
 }
 
@@ -8638,7 +8638,6 @@ static void intern_scope_ivars(Compiler *c, int ms, int ci) {
 /* Process include calls in a single class body, creating scope copies for each
    included module method. We copy (not mutate) so multiple classes can include
    the same module independently. */
-int g_inc_did_clone = 0;
 /* Does module `mod` alias its method `m` (`alias_method :a, :m`)? */
 static int module_aliases_name(const ClassInfo *mod, const char *m) {
   for (int a = 0; a < mod->naliases; a++)
@@ -8750,7 +8749,7 @@ static int mixin_method_behind(Compiler *c, int ci, const char *name, int like, 
   { c->scopes[e].class_id = ci; comp_touch_scope_shape(c, c->scopes[e].idx); }
   { c->scopes[e].reachable = 1; comp_touch_scope(c->scopes[e].idx); }
   c->scopes[e].super_behind = builtin_arity < 0;
-  g_inc_did_clone = 1;
+  c->an.inc_did_clone = 1;
   return e;
 }
 
@@ -9787,7 +9786,7 @@ void register_includes(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   g_list_has_c = c;
   cell_writes_defer(c);
-  g_inc_did_clone = 0;
+  c->an.inc_did_clone = 0;
   /* Every class body that can carry an `include`: the definition first, then
      each reopening in source order. A body is processed only once every
      module it includes has had ALL of its own bodies processed, because the
@@ -9866,7 +9865,7 @@ void register_includes(Compiler *c) {
       }
   }
   unbound_module_methods_away(c);
-  if (g_inc_did_clone) register_locals(c);
+  if (c->an.inc_did_clone) register_locals(c);
   mtab_leave(c);
 }
 
@@ -11754,12 +11753,12 @@ void register_prepends(Compiler *c) {
   g_list_has_c = c;
   cell_writes_defer(c);
   ElabBody *bo = elab_all_bodies(c, &nb);
-  g_inc_did_clone = 0;
+  c->an.inc_did_clone = 0;
   for (int b = 0; b < nb; b++) process_prepend_body(c, bo[b].cls, bo[b].body);
   free(bo);
   cell_writes_flush(c);
   /* the cloned bodies introduced new local nodes, as the include clone's do */
-  if (g_inc_did_clone) register_locals(c);
+  if (c->an.inc_did_clone) register_locals(c);
   mtab_leave(c);
 }
 

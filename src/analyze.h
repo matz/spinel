@@ -1337,7 +1337,6 @@ int nil_fact_tracked(TyKind t);
 
 /* One post-convergence bind pass fills UNKNOWN params from empty
    array-literal args (fst([]) with def fst(a) = a.first). */
-extern int g_final_bind_pass;
 /* The pass that decides container seeds a box reached mid-fixpoint (param_seed_holds, ret_seed_holds, class_ivar_pin_holds). */
 extern int g_seed_box_settled;
 
@@ -1482,7 +1481,6 @@ int nullable_int_value(Compiler *c, int id);
 /* The call node nullable_int_value is asked of for its builtin answer
    alone (a poly dispatch's builtin arm re-entering it): the program's
    methods and readers of the name are no targets there. -1 when none. */
-extern int g_nn_builtin_call;
 /* 1: the typed Integer-valued Hash `node` evaluates to (TY_STR_INT_HASH /
    TY_INT_INT_HASH) may hold a nil VALUE; 0 for every other kind and for
    node < 0 (DESIGN.md D3b-ii) */
@@ -1568,8 +1566,6 @@ int call_user_yield_mi(Compiler *c, int id);
 int scope_has_return(Compiler *c, int scope_idx);
 /* When set, the call_breaks override in infer_call is suppressed so the
    wrapper can compute the call's normal (no-break) result type. */
-extern int g_infer_ignore_brk;
-extern int g_ret_no_new_poly;
 /* Recompute a node's type without consulting the cache (used by the break
    wrapper with g_infer_ignore_brk set to recover the normal result type). */
 TyKind infer_uncached(Compiler *c, int id);

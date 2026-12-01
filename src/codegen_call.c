@@ -20226,9 +20226,9 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
     wrecv = nt_ref(nt, wrecv, "receiver");
     enum_walk = repr_of(c, id).kind == RK_BOXED;
   }
-  int sv_ig = g_infer_ignore_brk; g_infer_ignore_brk = 1;
+  int sv_ig = c->an.infer_ignore_brk; c->an.infer_ignore_brk = 1;
   TyKind normal_ty = self_ret ? comp_ntype(c, wrecv) : cg_natural_type(c, id);
-  g_infer_ignore_brk = sv_ig;
+  c->an.infer_ignore_brk = sv_ig;
   if (normal_ty == TY_STRBUF) normal_ty = TY_STRING;
   int tR = ++g_tmp, tG = ++g_tmp, tS = ++g_tmp;
   emit_indent(g_pre, g_indent);

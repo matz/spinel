@@ -1096,11 +1096,9 @@ TyKind then_block_value_ty(Compiler *c, int body, TyKind tail) {
   return TY_POLY_ARRAY;
 }
 
-int g_infer_ignore_brk = 0;
 
 /* Post-backstop return re-derivation must not newly widen a return to poly
    (see infer_return_types); set only around analyze_program's post-pass. */
-int g_ret_no_new_poly = 0;
 
 /* Top-level `break` detector: a BreakNode binding to the enclosing block,
    stopping at nested loops and nested block-bearing calls (which capture their
@@ -3449,10 +3447,10 @@ int sclass_value_call(Compiler *c, int id) {
    method given a block answers what its proc form does, a boxed value
    (#5779). A block that breaks makes the call answer the union of the
    method's result and the break value, poly, as the break check types any
-   call (the wrapper asks for the method's own type under g_infer_ignore_brk). */
+   call (the wrapper asks for the method's own type under c->an.infer_ignore_brk). */
 static TyKind an_root_reopen_call(Compiler *c, int id, const CallPlan *p) {
   an_user_call_record(c, id, p->mi, UC_REOPEN, p->owner_ci);
-  if (!g_infer_ignore_brk && call_breaks(c, id)) return TY_POLY;
+  if (!c->an.infer_ignore_brk && call_breaks(c, id)) return TY_POLY;
   return (c->scopes[p->mi].class_id < 0 || p->owner_ci == comp_core_class(c, CORE_OBJECT)) && c->scopes[p->mi].yields && nt_ref(c->nt, id, "block") >= 0
          ? TY_POLY : an_user_call(c, id, p->mi, UC_REOPEN, p->owner_ci);
 }
@@ -10134,7 +10132,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   if (recv >= 0 && (infer_type(c, recv) == TY_TIME_RANGE || infer_type(c, recv) == TY_OBJ_RANGE)) {
     const BuiltinOp *op = an_bop_find_arg(c, id, infer_type(c, recv), name, argc, argv, nt_ref(nt, id, "block") >= 0);
     if (op && op->result != TY_UNKNOWN)
-      return !g_infer_ignore_brk && call_breaks(c, id) ? an_planned_call_ret(c, id, TY_POLY) : bop_result(op, op->recv);
+      return !c->an.infer_ignore_brk && call_breaks(c, id) ? an_planned_call_ret(c, id, TY_POLY) : bop_result(op, op->recv);
   }
   { TyKind kr; if (infer_kernel_row(c, id, name, argc, argv, &kr)) return kr; }
   { TyKind ar; if (infer_arysub_call(c, id, &ar)) return ar; }   /* Array's, on an Array subclass (#7449) */
@@ -10378,9 +10376,9 @@ static TyKind infer_call_inner(Compiler *c, int id) {
 
   /* A block with a top-level `break <v>` makes this call return <v>, so its
      result is the union of the normal result and the break value -- poly. The
-     break wrapper suppresses this (g_infer_ignore_brk) to recover the normal
+     break wrapper suppresses this (c->an.infer_ignore_brk) to recover the normal
      result type for the inner emission. */
-  if (!g_infer_ignore_brk && call_breaks(c, id)) return an_planned_call_ret(c, id, TY_POLY);
+  if (!c->an.infer_ignore_brk && call_breaks(c, id)) return an_planned_call_ret(c, id, TY_POLY);
 
   TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
   if (g_plan_check) an_user_union_record(c, id, recv, rt);
@@ -10725,10 +10723,10 @@ static TyKind infer_call_inner(Compiler *c, int id) {
          an sp_RbVal cast to a pointer. When the sites disagree the value is
          only known at run time (#3793). */
       TyKind bfirst = yield_value_type(c, emi);
-      { int sv_ua = g_yvt_unify_all;
-        g_yvt_unify_all = 1;
+      { int sv_ua = c->an.yvt_unify_all;
+        c->an.yvt_unify_all = 1;
         TyKind ball = yield_value_type(c, emi);
-        g_yvt_unify_all = sv_ua;
+        c->an.yvt_unify_all = sv_ua;
         if (ball != bfirst && ball != TY_UNKNOWN) return TY_POLY; }
       /* No call site could say what the block answers -- a method that
          declares `&blk` and calls it without ever yielding has none of the
@@ -12759,7 +12757,7 @@ TyKind infer_uncached(Compiler *c, int id) {
          widened it again, every other round to the cap. */
       if (lt == TY_UNKNOWN && g_infer_write_round && !lv->is_param &&
           !lv->is_block_param && (TyKind)lv->gc_root != TY_UNKNOWN &&
-          ((TyKind)lv->gc_root != TY_POLY || lv == g_infer_self_write))
+          ((TyKind)lv->gc_root != TY_POLY || lv == c->an.infer_self_write))
         return (TyKind)lv->gc_root;
       return lt;
     }

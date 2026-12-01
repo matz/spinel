@@ -32058,7 +32058,7 @@ int desugar_missing_method_calls(Compiler *c) {
   unsigned long long work = nt_work_now();
   int n0 = nt->count, changed = 0, *parent = NULL;
   cplan_chain_undef_hold(1);
-  g_ivn_entries_hold = 1;
+  c->an.ivn_entries_hold = 1;
   /* (and the load record: a split adds nodes but moves no statement, so
      each point answers as it did at the pass's start; a new node takes its
      parent's, lr_par. Without the hold the first question after each
@@ -32408,7 +32408,7 @@ int desugar_missing_method_calls(Compiler *c) {
     changed = 1;
   }
   cplan_chain_undef_hold(0);
-  g_ivn_entries_hold = 0;
+  c->an.ivn_entries_hold = 0;
   elab_hold(c, 0);
   free(g_mm_sends.n);
   g_mm_sends = (MmSends){ 0 };

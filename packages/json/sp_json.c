@@ -779,6 +779,10 @@ typedef struct {
   int in_array;                 /* arrays open around the read */
   int nkeys; jkey keys[JP_KEYS];   /* by length, then bytes */
   sp_RbVal *held;               /* the cached keys, kept alive for the parse */
+  /* decimal_class: a float is answered as its text, a String also pushed
+     here (a PolyArray the parse roots), so JSON::Parser can tell it from a
+     JSON string by identity; NULL otherwise */
+  sp_RbVal *dec;
 } jrd;
 
 /* A parse error says what json 2.18.0's parser (the gate's reference, Ruby
@@ -1071,6 +1075,15 @@ static sp_RbVal jp_number(jrd *j) {
     ee = j->p;
   }
   size_t n = (size_t)(j->p - start);
+  if (is_float && j->dec) {
+    char *t = sp_str_alloc(n);
+    memcpy(t, start, n);
+    sp_str_set_len(t, n);
+    sp_RbVal str = sp_box_str_new(t);
+    SP_GC_ROOT_RBVAL(str);
+    sp_PolyArray_push((sp_PolyArray *)j->dec->v.p, str);
+    return str;
+  }
   /* an Integer of at most 18 digits cannot pass int64: its value is read
      straight off the input, with no copy for strtoll */
   if (!is_float && n - (*start == '-') <= 18) {
@@ -1201,8 +1214,14 @@ static sp_RbVal jp_value(jrd *j, int depth) {
   jp_raise(j, j->p, "unexpected character: ", 1);
 }
 
+static sp_RbVal jp_parse(const char *s, sp_int max_nesting, int allow_duplicate_key,
+                         int allow_nan, int allow_trailing_comma, int allow_control_characters, sp_RbVal *dec);
 sp_RbVal sp_json_parse_with(const char *s, sp_int max_nesting, int allow_duplicate_key,
                             int allow_nan, int allow_trailing_comma, int allow_control_characters) {
+  return jp_parse(s, max_nesting, allow_duplicate_key, allow_nan, allow_trailing_comma, allow_control_characters, NULL);
+}
+static sp_RbVal jp_parse(const char *s, sp_int max_nesting, int allow_duplicate_key,
+                         int allow_nan, int allow_trailing_comma, int allow_control_characters, sp_RbVal *dec) {
   /* The reader walks `s` in place while the parse allocates every container
      and string it builds, so the input has to stay rooted for the whole walk:
      a caller passing it straight in (`JSON.parse File.read path`) holds it in
@@ -1218,7 +1237,7 @@ sp_RbVal sp_json_parse_with(const char *s, sp_int max_nesting, int allow_duplica
   j.allow_nan = allow_nan;
   j.allow_trailing_comma = allow_trailing_comma;
   j.allow_control_characters = allow_control_characters;
-  j.in_array = 0; j.nkeys = 0; j.held = &held;
+  j.in_array = 0; j.nkeys = 0; j.held = &held; j.dec = dec;
   j.p = s ? s : "";
   j.start = j.p;
   j.end = j.p + (s ? sp_str_byte_len(s) : 0);
@@ -1232,3 +1251,48 @@ sp_RbVal sp_json_parse_limit(const char *s, sp_int max_nesting) {
 }
 
 sp_RbVal sp_json_parse(const char *s) { return sp_json_parse_limit(s, SP_JSON_MAX_NESTING); }
+
+/* JSON::Parser#parse (json.rb): the options read in Ruby, passed down as the
+   flags the C parser acts on by itself. Everything that calls the program's
+   code (on_load, object_class, array_class, create_additions) stays in Ruby,
+   which walks this answer afterwards. */
+#define SP_JSON_PF_DUPLICATES 1
+#define SP_JSON_PF_NAN        2
+#define SP_JSON_PF_TRAILING   4
+#define SP_JSON_PF_CONTROL    8
+#define SP_JSON_PF_SYMBOLIZE 16
+#define SP_JSON_PF_DECIMAL   32
+/* With SP_JSON_PF_DECIMAL the answer is [tree, floats]: each float of the
+   document is its text, a String in the tree that is also in `floats`. */
+sp_RbVal sp_json_parse_flags(const char *s, sp_int max_nesting, sp_int flags) {
+  sp_RbVal dec = sp_box_nil();
+  SP_GC_ROOT_RBVAL(dec);
+  if (flags & SP_JSON_PF_DECIMAL) dec = sp_box_poly_array(sp_PolyArray_new());
+  sp_RbVal v = jp_parse(s, max_nesting, (flags & SP_JSON_PF_DUPLICATES) != 0, (flags & SP_JSON_PF_NAN) != 0,
+                        (flags & SP_JSON_PF_TRAILING) != 0, (flags & SP_JSON_PF_CONTROL) != 0,
+                        (flags & SP_JSON_PF_DECIMAL) ? &dec : NULL);
+  SP_GC_ROOT_RBVAL(v);
+  if ((flags & SP_JSON_PF_SYMBOLIZE) && sp_json_symbolize_fn) v = sp_json_symbolize_fn(v);
+  if (!(flags & SP_JSON_PF_DECIMAL)) return v;
+  sp_RbVal pair = sp_box_poly_array(sp_PolyArray_new());
+  SP_GC_ROOT_RBVAL(pair);
+  sp_PolyArray_push((sp_PolyArray *)pair.v.p, v);
+  sp_PolyArray_push((sp_PolyArray *)pair.v.p, dec);
+  return pair;
+}
+
+/* JSON::State's Ruby walk (json.rb) hands its leaves here: a String as a
+   JSON string, under the State's ascii_only / script_safe (JB_ESC_* bits),
+   checked as UTF-8 as the C walk checks it; a Float as json writes it, or
+   NaN / Infinity only with allow_nan. */
+const char *sp_json_escape(const char *s, sp_int esc) {
+  SP_GC_ROOT_STR(s);
+  char stk[JB_STACK_N]; jbuf b; JB_ON_STACK(b, stk);
+  b.esc = (int)esc;
+  jb_rstr(&b, s ? s : "");
+  return jb_finish(&b);
+}
+const char *sp_json_float_text(double d, sp_int allow_nan) {
+  return sp_json_scalar_o(sp_box_float(d), allow_nan != 0);
+}
+

@@ -14386,7 +14386,7 @@ static int scope_ret_is_void(Compiler *c, int mi) {
    arm. */
 static int obj_to_json_builtin(Compiler *c, int cid) {
   const char *n = c->classes[cid].name;
-  return sp_streq(n, "Time") || sp_streq(n, "Range") || sp_streq(n, "Symbol");
+  return sp_streq(n, "Time") || sp_streq(n, "Range") || sp_streq(n, "Symbol") || sp_streq(n, "Exception");
 }
 static int obj_to_json_method(Compiler *c, int cid, int *defc) {
   ClassInfo *ci = &c->classes[cid];
@@ -14415,13 +14415,28 @@ static int obj_to_json_method(Compiler *c, int cid, int *defc) {
     if (cplan_method_vis(c, -1, cid, "to_json", 0, NULL) != SP_VIS_PUBLIC) return -1;
   }
   if (!scope_has_callable_symbol(c, mi)) return -1;
-  if (m->nparams > 1 || (m->nparams == 1 && m->rest_idx != 0)) return -1;
+  if (m->nparams > 1) return -1;
   if (m->nparams == 1) {
     LocalVar *lv = scope_local(m, m->pnames[0]);
-    if (!lv || lv->type != TY_POLY_ARRAY) return -1;
+    if (!lv) return -1;
+    /* `def to_json(*a)`: an empty rest array. One plain parameter (a
+       `def to_json(...)` forwarder, or `def to_json(state = nil)`) is the
+       State json's generate passes; the option-free C walk passes nil
+       (obj_to_json_arg), as a call with no State would. */
+    if (m->rest_idx == 0 ? lv->type != TY_POLY_ARRAY : m->rest_idx >= 0) return -1;
   }
   if (defc) *defc = dc;
   return mi;
+}
+/* The argument the dispatch below passes a one-parameter #to_json: an empty
+   rest array, or nil of the parameter's type. */
+static const char *obj_to_json_arg(Compiler *c, int mi) {
+  Scope *m = &c->scopes[mi];
+  if (m->rest_idx == 0) return ", sp_PolyArray_new()";
+  LocalVar *lv = scope_local(m, m->pnames[0]);
+  static char buf[128];
+  snprintf(buf, sizeof buf, ", %s", default_value_from_compiler(c, lv ? lv->type : TY_POLY));
+  return buf;
 }
 
 /* A reopened Rational or Complex is the guard form (mo_guard_class): its
@@ -14456,13 +14471,16 @@ static int obj_to_json_guarded(Compiler *c, const char *cn) {
   return -1;
 }
 static const char *const obj_to_json_guard_cls[][2] = {
-  { "Rational", "SP_BUILTIN_RATIONAL" }, { "Complex", "SP_BUILTIN_COMPLEX" } };
+  { "Rational", "SP_BUILTIN_RATIONAL" }, { "Complex", "SP_BUILTIN_COMPLEX" },
+  /* json/add/regexp */
+  { "Regexp", "SP_BUILTIN_REGEX" } };
+#define OBJ_TO_JSON_NGUARD ((int)(sizeof obj_to_json_guard_cls / sizeof obj_to_json_guard_cls[0]))
 
 static int obj_to_json_any(Compiler *c) {
   if (!c->native_obj_reflect) return 0;
   for (int i = 0; i < c->nclasses; i++)
     if (obj_to_json_method(c, i, NULL) >= 0) return 1;
-  for (int g = 0; g < 2; g++)
+  for (int g = 0; g < OBJ_TO_JSON_NGUARD; g++)
     if (obj_to_json_guarded(c, obj_to_json_guard_cls[g][0]) >= 0) return 1;
   return 0;
 }
@@ -14479,11 +14497,21 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
     if (pass == 1) {
       buf_puts(b, "  if (v.tag != SP_TAG_OBJ) return NULL;\n");
       /* (a guarded Rational or Complex: Object's method, on the boxed value) */
-      for (int g = 0; g < 2; g++) {
+      for (int g = 0; g < OBJ_TO_JSON_NGUARD; g++) {
         int gm = obj_to_json_guarded(c, obj_to_json_guard_cls[g][0]);
         if (gm >= 0)
           buf_printf(b, "  if (v.cls_id == %s) return sp_strbuf_read(%s(v%s));\n", obj_to_json_guard_cls[g][1],
                      mc_method(c, &c->scopes[gm]), c->scopes[gm].nparams == 1 ? ", sp_PolyArray_new()" : "");
+      }
+      /* (a reopened Exception, json/add/exception: every exception class's
+         values, by their builtin or subclass id, ahead of the switch) */
+      for (int i = 0; i < c->nclasses; i++) {
+        if (!class_is_builtin_reopen(c, i) || !sp_streq(c->classes[i].name, "Exception")) continue;
+        int mi = obj_to_json_method(c, i, NULL);
+        if (mi < 0 || scope_ret_is_void(c, mi)) continue;
+        buf_printf(b, "  if (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id)) "
+                      "return sp_strbuf_read(%s((sp_Exception *)v.v.p%s));\n",
+                   mc_method(c, &c->scopes[mi]), c->scopes[mi].nparams == 1 ? obj_to_json_arg(c, mi) : "");
       }
       buf_puts(b, "  switch (v.cls_id) {\n");
     }
@@ -14492,6 +14520,7 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
       int bi = class_is_builtin_reopen(c, i);
       const char *bn = c->classes[i].name;
       if ((pass == 0) != (bi && sp_streq(bn, "Symbol"))) continue;
+      if (bi && sp_streq(bn, "Exception")) continue;   /* (its arm is ahead of the switch) */
       int defc = -1;
       int mi = obj_to_json_method(c, i, &defc);
       if (mi < 0) continue;
@@ -14508,7 +14537,7 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
       if (pass == 0 && novalue) buf_puts(b, "{ ");
       buf_printf(b, "%s%s(%s%s)", novalue ? "" : "return sp_strbuf_read(",
                  mc_method(c, &c->scopes[mi]), self,
-                 c->scopes[mi].nparams == 1 ? ", sp_PolyArray_new()" : "");
+                 c->scopes[mi].nparams == 1 ? obj_to_json_arg(c, mi) : "");
       buf_puts(b, novalue ? (pass == 0 ? "; return NULL; }\n" : "; return NULL;\n") : ");\n");
     }
   }

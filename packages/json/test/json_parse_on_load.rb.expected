@@ -1,0 +1,7 @@
+[1, {"n" => 2, "s" => "x"}, nil, true, 1.5]
+["Integer", "String", "Integer", "String", "String", "Hash", "NilClass", "TrueClass", "Float", "Array"]
+[10, [20, [30]]]
+1
+[]
+{"x" => 2}
+no floats

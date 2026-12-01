@@ -274,6 +274,51 @@ int desugar_bare_spawn(Compiler *c) {
   return changed;
 }
 
+/* `x.to_json(state)` (or `x.to_json(*args)`) with json required:
+   JSON.__to_json(x, state), packages/json/json.rb. json defines #to_json on
+   every core class to continue the State's walk from the State's depth, so
+   that a program's own `def to_json(*a) = to_h.to_json(*a)` nests inside a
+   pretty_generate with the right indent. That walk is the package's Ruby
+   (JSON::State#__emit), which calls a program object's own #to_json as json
+   does; the package's file is left alone, where `obj.to_json(self)` is that
+   call. A call with no argument keeps the C path (json_to_json_is_builtin). */
+int desugar_json_state_to_json(Compiler *c) {
+  if (!sp_feature_required("json")) return 0;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  static const char *const calls_of[] = { "to_json", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, nt->count, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || id >= c->node_cap) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !sp_streq(nm, "to_json")) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode || nt_ref(nt, id, "block") >= 0) continue;
+    int an = 0, args = nt_ref(nt, id, "arguments");
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    if (an != 1) continue;
+    const char *path = nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0));
+    size_t pl = path ? strlen(path) : 0;
+    if (pl >= 12 && sp_streq(path + pl - 12, "json/json.rb")) continue;
+    int cr = nt_new_node(nt, "ConstantReadNode");
+    int nargs = nt_new_node(nt, "ArgumentsNode");
+    if (cr < 0 || nargs < 0) continue;
+    nt_node_set_str(nt, cr, "name", "JSON");
+    int na[2] = { recv, av[0] };
+    nt_node_set_arr(nt, nargs, "arguments", na, 2);
+    comp_grow_node_arrays(c);
+    c->nscope[cr] = c->nscope[id];
+    c->nscope[nargs] = c->nscope[id];
+    nt_node_set_ref(nt, id, "receiver", cr);
+    nt_node_set_ref(nt, id, "arguments", nargs);
+    nt_node_set_str(nt, id, "name", "__to_json");
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
+
 /* A bare `new(...)` in a class body (`MAP = { 0 => new(0) }`, `ONE = new(1)`)
    is a call on the class itself, which is the implicit self there. Nothing
    resolved it: the constant it initialised typed unknown and was dropped,
@@ -32298,6 +32343,107 @@ int desugar_builtin_reopen_const_reads(Compiler *c) {
     for (int a = 0; a < nanc; a++) free(anc[a].u.v);
   }
   free(top.v); free(tb); free(tfile);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
+/* A bare constant read that the program defines nowhere, where a builtin of
+   that name sits in the read's lexical scope or in a module its class
+   includes: `ParserError` inside `module JSON`, or in a class that does
+   `include JSON` (ruby/json's own tests). CRuby looks through the cref,
+   then the class's ancestors, then Object's, and finds JSON::ParserError;
+   the read becomes that path. A name the program writes anywhere is left
+   to the ordinary lookup. */
+typedef struct BqScope { const char *name; const char *inc[8]; int ninc; } BqScope;
+
+static const char *bq_leaf(const NodeTable *nt, int cp) {
+  if (cp < 0) return NULL;
+  NodeKind k = nt_kind(nt, cp);
+  return k == NK_ConstantReadNode || k == NK_ConstantPathNode ? nt_str(nt, cp, "name") : NULL;
+}
+/* the modules a body's own `include M` statements name */
+static void bq_includes(const NodeTable *nt, const int *bs, int bn, BqScope *s) {
+  s->ninc = 0;
+  for (int q = 0; q < bn; q++) {
+    int st = bs[q];
+    if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0) continue;
+    const char *nm = nt_str(nt, st, "name");
+    if (!nm || !sp_streq(nm, "include")) continue;
+    int an = 0; const int *av = nt_call_args(nt, st, &an);
+    for (int a = 0; a < an && s->ninc < 8; a++) {
+      const char *m = bq_leaf(nt, av[a]);
+      if (m) s->inc[s->ninc++] = m;
+    }
+  }
+}
+static int bq_builtin(const char *q) {
+  return builtin_class_id(q) != 0 || is_builtin_exception_name(q) || is_builtin_class_name(q) || is_builtin_module_name(q);
+}
+/* whether the program writes the constant nm anywhere (a class, a module,
+   a constant assignment) */
+static int bq_program_writes(const NodeTable *nt, const char *nm) {
+  for (int i = 0; i < nt->count; i++) {
+    NodeKind k = nt_kind(nt, i);
+    const char *w = NULL;
+    if (k == NK_ClassNode || k == NK_ModuleNode) w = bq_leaf(nt, nt_ref(nt, i, "constant_path"));
+    else if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantPathWriteNode) w = nt_str(nt, i, "name");
+    if (w && sp_streq(w, nm)) return 1;
+  }
+  return 0;
+}
+static const char *bq_try(const char *holder, const char *nm, char *buf, size_t cap) {
+  if (!holder) return NULL;
+  snprintf(buf, cap, "%s::%s", holder, nm);
+  return bq_builtin(buf) ? holder : NULL;
+}
+static void bq_walk(NodeTable *nt, int n, BqScope *st, int depth, int *changed) {
+  if (n < 0) return;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_ClassNode || k == NK_ModuleNode) {
+    if (k == NK_ClassNode) bq_walk(nt, nt_ref(nt, n, "superclass"), st, depth, changed);
+    const char *nm = bq_leaf(nt, nt_ref(nt, n, "constant_path"));
+    if (!nm || depth >= 16) return;
+    int b = class_def_body(nt, n), bn = 0;
+    const int *bs = b >= 0 ? nt_arr(nt, b, "body", &bn) : NULL;
+    st[depth].name = nm;
+    bq_includes(nt, bs, bn, &st[depth]);
+    bq_walk(nt, b, st, depth + 1, changed);
+    return;
+  }
+  if (k == NK_ConstantReadNode) {
+    const char *nm = nt_str(nt, n, "name");
+    if (!nm || bq_builtin(nm)) return;
+    char q[256];
+    const char *holder = NULL;
+    for (int d = depth - 1; d >= 1 && !holder; d--) holder = bq_try(st[d].name, nm, q, sizeof q);
+    if (depth >= 2) for (int i = 0; i < st[depth - 1].ninc && !holder; i++) holder = bq_try(st[depth - 1].inc[i], nm, q, sizeof q);
+    for (int i = 0; i < st[0].ninc && !holder; i++) holder = bq_try(st[0].inc[i], nm, q, sizeof q);
+    if (!holder || bq_program_writes(nt, nm)) return;
+    int par = fwd_new_node_like(nt, n, "ConstantReadNode");
+    if (par < 0) return;
+    nt_node_set_str(nt, par, "name", holder);
+    nt_node_set_type(nt, n, "ConstantPathNode");
+    nt_node_set_ref(nt, n, "parent", par);
+    *changed = 1;
+    return;
+  }
+  int nr = nt_num_refs(nt, n);
+  for (int i = 0; i < nr; i++) bq_walk(nt, nt_ref_at(nt, n, i), st, depth, changed);
+  int na = nt_num_arrs(nt, n);
+  for (int i = 0; i < na; i++) {
+    int an = 0; const int *av = nt_arr_at(nt, n, i, &an);
+    for (int j = 0; j < an; j++) { bq_walk(nt, av[j], st, depth, changed); av = nt_arr_at(nt, n, i, &an); }
+  }
+}
+int desugar_builtin_qualified_const_reads(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  int tn = 0, *tfile = NULL, *tb = prog_top_seq(c, &tn, &tfile);
+  BqScope st[16];
+  st[0].name = NULL;
+  bq_includes(nt, tb, tn, &st[0]);
+  for (int i = 0; i < tn; i++) bq_walk(nt, tb[i], st, 1, &changed);
+  free(tb); free(tfile);
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }

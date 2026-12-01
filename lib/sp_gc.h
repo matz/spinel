@@ -701,6 +701,9 @@ extern sp_RbVal (*sp_json_mk_hash_fn)(void);
 extern sp_sym (*sp_json_sym_intern_fn)(const char *);  /* symbolize_names key interner (TU-installed) */
 extern sp_sym (*sp_sym_intern_n_fn)(const char *, size_t);  /* counted symbol interner (TU-installed) */
 extern void (*sp_json_hash_set_fn)(sp_RbVal, const char *, sp_RbVal);
+/* symbolize_names: the parsed tree with every Hash re-keyed by Symbol
+   (the generated TU owns the Symbol-keyed hash type). */
+extern sp_RbVal (*sp_json_symbolize_fn)(sp_RbVal);
 /* Recursive #inspect of a boxed value, for lib/sp_inspect.c's container walker
    (set to sp_poly_inspect; same idiom as the JSON hooks). */
 extern const char *(*sp_poly_inspect_fn)(sp_RbVal);

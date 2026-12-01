@@ -7731,30 +7731,6 @@ sp_RbVal sp_json_symbolize(sp_RbVal v) {
   return v;
 }
 
-sp_RbVal sp_json_ostruct_walk(sp_RbVal v) {
-  if (v.tag != SP_TAG_OBJ) return v;
-  if (v.cls_id == SP_BUILTIN_SYM_POLY_HASH) {
-    sp_SymPolyHash *h = (sp_SymPolyHash *)v.v.p;
-    SP_GC_ROOT(h);
-    if (h) for (sp_int i = 0; i < h->len; i++) {
-      sp_sym k = h->order[i];
-      sp_RbVal mv = sp_json_ostruct_walk(sp_SymPolyHash_get(h, k));
-      SP_GC_ROOT_RBVAL(mv);
-      sp_SymPolyHash_set(h, k, mv);
-    }
-    return sp_box_openstruct(sp_OpenStruct_new_from(h));
-  }
-  if (v.cls_id == SP_BUILTIN_POLY_ARRAY) {
-    sp_PolyArray *a = (sp_PolyArray *)v.v.p;
-    SP_GC_ROOT(a);
-    /* the barrier after each recursion, which allocates (as above) */
-    if (a)
-      for (sp_int i = 0; i < a->len; i++) { sp_RbVal nv = sp_json_ostruct_walk(a->data[i]); sp_gc_wb((void *)a); a->data[i] = nv; }
-    return v;
-  }
-  return v;
-}
-
 sp_PolyArray *sp_proc_parameters_of(sp_Proc *p, int mode, sp_sym req_id, sp_sym opt_id) {
   if (!p || p->cap_scan != sp_method_proc_scan) return sp_proc_parameters_ids(p, mode, req_id, opt_id);
   SP_GC_ROOT(p);

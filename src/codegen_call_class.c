@@ -2655,31 +2655,6 @@ int emit_cmethod_setter_assign(Compiler *c, int id, Buf *b) {
   return emit_setter_assign_value(c, id, argv, b);
 }
 
-/* JSON.parse's options hash `kwh` asks for `object_class: OpenStruct`, with
-   ostruct required: every object of the document is then an OpenStruct,
-   deep, as CRuby's parser makes it (sp_json_ostructify). Other non-default
-   object_class values are refused. The class facts take the answer from here too
-   (analyze_cls.c). */
-int json_parse_ostruct_opts(Compiler *c, int kwh) {
-  const NodeTable *nt = c->nt;
-  if (kwh < 0 || (!nt_is_hash_kind(nt_kind(nt, kwh)))) return 0;
-  int ocv = kwh_lookup(nt, kwh, "object_class");
-  return ocv >= 0 && nt_kind(nt, ocv) == NK_ConstantReadNode && nt_str(nt, ocv, "name") &&
-         sp_streq(nt_str(nt, ocv, "name"), "OpenStruct") && sp_feature_required("ostruct");
-}
-
-static void emit_json_parse_call(Compiler *c, const NativeFunc *nf, int argc, const int *argv, Buf *b) {
-  if (argc == 1) {
-    buf_printf(b, "%s(", nf->csym); emit_str_expr(c, argv[0], b); buf_puts(b, ")");
-  } else {
-    g_conv_emitted++; /* max_nesting may run a user conversion */
-    int t = ++g_tmp;
-    buf_printf(b, "({ const char *_t%d = ", t); emit_str_expr(c, argv[0], b);
-    buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_json_parse_options(_t%d, ", t, t); emit_boxed(c, argv[1], b);
-    buf_printf(b, ", %d); })", json_parse_ostruct_opts(c, argv[1]));
-  }
-}
-
 /* a call on a module or a class: native and FFI functions, singleton accessors, a writer in an instance_eval block, class methods */
 int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   /* native binding dispatch (Path B): Module.func(...) where Module declared
@@ -2702,40 +2677,15 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         int nv_bin_ret = sp_streq(nf->ret, "cbinstr");
         int bytes = (nv_cstr_ret || nv_bin_ret) && repr_of(c, id).as_ty != TY_STRBUF;
         int nv_bin_tmp = nv_bin_ret ? ++g_tmp : 0;
-        /* Evaluate JSON's options once, including max_nesting and dynamic
-           symbolize_names. OpenStruct still needs its known class here. */
-        if (sp_streq(nvmod, "JSON") && sp_streq(name, "parse") && argc >= 1 && argc <= 2) {
-          int ostruct = argc == 2 && json_parse_ostruct_opts(c, argv[1]);
-          if (ostruct) buf_puts(b, "sp_json_ostructify(");
-          emit_json_parse_call(c, nf, argc, argv, b);
-          if (ostruct) buf_puts(b, ")");
-          return 1;
-        }
-        /* JSON.generate and JSON.pretty_generate take runtime options. */
-        if (sp_streq(nvmod, "JSON") && (sp_streq(name, "generate") || sp_streq(name, "pretty_generate")) &&
-            argc == 2) {
-          g_conv_emitted++;
-          int t = ++g_tmp;
-          buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_boxed(c, argv[0], b);
-          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_json_generate_options(_t%d, ", t, t); emit_boxed(c, argv[1], b);
-          buf_printf(b, ", %d); })", sp_streq(name, "pretty_generate"));
-          return 1;
-        }
         /* a call with another count of arguments than the binding takes is
            CRuby's ArgumentError where it runs, the arguments evaluated
            first: fewer left the C call short, which did not build, and more
-           were dropped. JSON's parse and generators take an options Hash
-           besides (1..2, above). */
+           were dropped. */
         if (argc != nf->nargs) {
-          int json_opt = sp_streq(nvmod, "JSON") && nf->nargs == 1 &&
-                         (sp_streq(name, "parse") || sp_streq(name, "generate") || sp_streq(name, "pretty_generate"));
-          char want[24];
-          if (json_opt) snprintf(want, sizeof want, "1..2");
-          else snprintf(want, sizeof want, "%d", nf->nargs);
           buf_puts(b, "({ ");
           for (int ai = 0; ai < argc; ai++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[ai], b); buf_puts(b, "); "); }
-          buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected %s)\"); %s; })",
-                     argc, want, raise_tail_value_c(c, comp_ntype(c, id)));
+          buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected %d)\"); %s; })",
+                     argc, nf->nargs, raise_tail_value_c(c, comp_ntype(c, id)));
           return 1;
         }
         if (bytes) buf_puts(b, "sp_strbuf_read(");

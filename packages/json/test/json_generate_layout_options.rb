@@ -1,10 +1,6 @@
-# spinel: not-cruby -- Result-changing unsupported options raise by name; CRuby lays out, converts or checks instead.
+# JSON.generate, pretty_generate and a core value's #to_json(opts) take every
+# State option: layout, strict, as_json, depth, allow_duplicate_key.
 require "json"
-# JSON.generate, pretty_generate and a builtin's #to_json refuse an option
-# Spinel would otherwise ignore while the answer of Ruby 4.0's bundled json
-# (2.18) changes, by name, as JSON.parse does. A layout option set to what
-# the call writes anyway, a false strict or as_json, and a true
-# allow_duplicate_key still work.
 
 def gen(label)
   puts "#{label}: #{yield}"

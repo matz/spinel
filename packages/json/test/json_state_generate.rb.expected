@@ -1,0 +1,54 @@
+{"a":[1,2.5,null,true,"é\"q/"],"b":{"x":1,"y":[2]},"c":"plain","3":{},"e":[]}
+{"a":[1,2.5,null,true,"\u00e9\"q/"],"b":{"x":1,"y":[2]},"c":"plain","3":{},"e":[]}
+{
+  "a": [
+    1,
+    2.5,
+    null,
+    true,
+    "é\"q/"
+  ],
+  "b": {
+    "x": 1,
+    "y": [
+      2
+    ]
+  },
+  "c": "plain",
+  "3": {},
+  "e": []
+}
+{
+	"a" : [
+		1,
+		2.5,
+		null,
+		true,
+		"é\"q/"
+	],
+	"b" : {
+		"x" : 1,
+		"y" : [
+			2
+		]
+	},
+	"c" : "plain",
+	"3" : {},
+	"e" : []
+}
+{
+  "a":[    1,    2.5,    null,    true,    "é\"q/"],
+  "b":{
+    "x":1,
+    "y":[      2]
+  },
+  "c":"plain",
+  "3":{},
+  "e":[]
+}
+[Infinity]
+nesting of 2 is too deep. Did you try to serialize objects with circular references?
+NaN not allowed in JSON
+"  "
+"  "
+false

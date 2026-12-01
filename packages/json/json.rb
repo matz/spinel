@@ -13,23 +13,747 @@ module JSON
   native_lib "json"
   native_obj "packages/json/sp_json.o"   # carried C, linked only when required
   native_obj_reflect                     # gates the generated #to_json bridge (sp_obj_to_json_fn)
-  native_func :generate, [:any], :string, "sp_json_val"
+  native_func :__generate, [:any], :string, "sp_json_val"
+  native_func :__escape, [:string, :int], :string, "sp_json_escape"
+  native_func :__float, [:float, :int], :string, "sp_json_float_text"
   native_func :__dump,   [:any, :int], :string, "sp_json_dump"
-  native_func :parse,    [:string], :any,  "sp_json_parse"
-  native_func :pretty_generate, [:any], :string, "sp_json_pretty"
+  native_func :__parse,  [:string, :int, :int], :any, "sp_json_parse_flags"
+  native_func :__pretty_generate, [:any], :string, "sp_json_pretty"
 
   # JSON.dump(obj[, io][, limit]), as CRuby's: an Integer second argument is
   # the nesting limit (past it, ArgumentError "exceed depth limit"), an IO
   # one gets the text written and is the answer; there is no 100-level cap
   # but that limit, and NaN / Infinity are written out (dump's allow_nan).
-  def self.dump(obj, io = nil, limit = nil)
-    if limit.nil? && io.is_a?(Integer)
-      limit = io
-      io = nil
+  def self.dump(obj, io = nil, limit = nil, kwargs = nil)
+    if kwargs.nil?
+      if limit.nil?
+        if io.is_a?(Hash)
+          kwargs = io
+          io = nil
+        end
+      elsif limit.is_a?(Hash)
+        kwargs = limit
+        limit = nil
+      end
     end
-    text = __dump(obj, limit || 0)
+    unless io.nil?
+      if io.respond_to?(:to_io)
+        io = io.to_io
+      elsif limit.nil? && !io.respond_to?(:write)
+        limit = io
+        io = nil
+      end
+    end
+    if kwargs
+      # options given: the State walk, with dump's defaults under them
+      opts = { max_nesting: false, allow_nan: true }
+      opts[:max_nesting] = limit if limit
+      kwargs.each { |k, v| opts[k] = v }
+      begin
+        return State.generate(obj, opts, io)
+      rescue ::JSON::NestingError
+        raise ArgumentError, "exceed depth limit"
+      end
+    end
+    text = __dump(obj, limit ? limit.to_int : 0)
     return text if io.nil?
     io.write(text)
     io
+  end
+
+  # ---- parsing -------------------------------------------------------
+  # See DESIGN.md. The C parser takes the options it can act on by itself
+  # as flags; whatever calls the program's code (on_load, object_class,
+  # array_class, create_additions) is applied here, by walking the parsed
+  # tree innermost-first, the order in which json's own parser calls on_load.
+
+  # parse flags, as sp_json.c reads them (SP_JSON_PF_*)
+  PARSE_DUPLICATES = 1 # :nodoc:
+  PARSE_NAN = 2 # :nodoc:
+  PARSE_TRAILING = 4 # :nodoc:
+  PARSE_CONTROL = 8 # :nodoc:
+  PARSE_SYMBOLIZE = 16 # :nodoc:
+  PARSE_DECIMAL = 32 # :nodoc:
+
+  def self.parse(source, opts = nil)
+    Parser.new(source, opts).parse
+  end
+
+  def self.parse!(source, opts = nil)
+    o = { max_nesting: false, allow_nan: true }
+    opts.each { |k, v| o[k] = v } if opts
+    Parser.new(source, o).parse
+  end
+
+  def self.load_file(path, opts = nil)
+    parse(File.read(path), opts)
+  end
+
+  def self.load_file!(path, opts = nil)
+    parse!(File.read(path), opts)
+  end
+
+  class Parser
+    def self.parse(source, opts = nil)
+      new(source, opts).parse
+    end
+
+    def initialize(source, opts = nil)
+      @source = __string(source)
+      @max_nesting = 100
+      @flags = PARSE_DUPLICATES
+      @loader = nil
+      @decimal = false
+      __configure(opts) if opts
+    end
+
+    def source
+      @source.dup
+    end
+
+    def parse
+      tree = JSON.__parse(@source, @max_nesting, @flags)
+      loader = @loader
+      return tree if loader.nil?
+      if @decimal
+        # [tree, floats]: each float is its text, also listed in floats
+        loader.decimals = tree[1]
+        tree = tree[0]
+      end
+      loader.walk(tree)
+    end
+
+    private
+
+    def __configure(opts)
+      @max_nesting = __nesting(opts[:max_nesting]) if opts.key?(:max_nesting)
+      __flag(PARSE_DUPLICATES, opts[:allow_duplicate_key]) if opts.key?(:allow_duplicate_key)
+      __flag(PARSE_NAN, opts[:allow_nan])
+      __flag(PARSE_TRAILING, opts[:allow_trailing_comma])
+      __flag(PARSE_CONTROL, opts[:allow_control_characters])
+      __flag(PARSE_SYMBOLIZE, opts[:symbolize_names])
+      dc = opts[:decimal_class]
+      dc = nil if dc == Float
+      @decimal = dc ? true : false
+      __flag(PARSE_DECIMAL, @decimal)
+      object_class = opts[:object_class]
+      object_class = nil if object_class == Hash
+      array_class = opts[:array_class]
+      array_class = nil if array_class == Array
+      # json's ParserOptions: anything but false (nil too: JSON.load's
+      # default, which json 2.18 only warns about) turns additions on
+      additions = opts.key?(:create_additions) && opts[:create_additions] != false
+      if additions && opts[:symbolize_names]
+        raise ArgumentError, "options :symbolize_names and :create_additions cannot be  used in conjunction"
+      end
+      on_load = opts[:on_load]
+      if object_class || array_class || additions || on_load || dc
+        @loader = Loader.new(object_class, array_class, additions, opts[:match_string], on_load)
+        @loader.decimal_class = dc if dc
+      end
+    end
+
+    # the source as StringValue reads it
+    def __string(v)
+      return v if v.is_a?(String)
+      return v.to_str if v.respond_to?(:to_str)
+      what = v.nil? ? "nil" : v == true ? "true" : v == false ? "false" : v.class.to_s
+      raise TypeError, "no implicit conversion of #{what} into String"
+    end
+
+    # max_nesting as json's parser reads it: false or nil turns the check
+    # off, anything else converts as a C int does (rb_num2int).
+    def __nesting(v)
+      return 0 unless v
+      unless v.is_a?(Integer)
+        unless v.respond_to?(:to_int)
+          what = v == true ? "true" : v.class.to_s
+          raise TypeError, "no implicit conversion of #{what} into Integer"
+        end
+        v = v.to_int
+      end
+      if v > 2147483647 || v < -2147483648
+        raise RangeError, "integer #{v} too #{v < 0 ? "small" : "big"} to convert to 'int'"
+      end
+      v
+    end
+
+    def __flag(bit, on)
+      @flags = on ? (@flags | bit) : (@flags & ~bit)
+    end
+  end
+
+  # What json's ParserOptions.prepare folds into one on_load proc, as an
+  # object: spinel types a class with fixed fields better than a chain of
+  # closures, and the order of the steps is the gem's.
+  class Loader # :nodoc:
+    def initialize(object_class, array_class, additions, match_string, on_load)
+      @object_class = object_class
+      @array_class = array_class
+      @additions = additions
+      @match_string = match_string
+      @on_load = on_load
+    end
+
+    def walk(v)
+      if v.is_a?(Hash)
+        if @on_load
+          # json's parser passes each key through on_load too, ahead of
+          # its value, and builds the object from what comes back
+          h = {}
+          v.each do |k, x|
+            nk = __call_on_load(k)
+            h[nk] = walk(x)
+          end
+          v = h
+        else
+          v.each { |k, x| v[k] = walk(x) }
+        end
+      elsif v.is_a?(Array)
+        i = 0
+        while i < v.size
+          v[i] = walk(v[i])
+          i += 1
+        end
+      end
+      call(v)
+    end
+
+    attr_writer :decimals, :decimal_class
+
+    def call(v)
+      v = __decimal(v) if @decimal_class && v.is_a?(String)
+      oc = @object_class
+      if oc && v.is_a?(Hash)
+        v = __object(oc, v)
+      end
+      ac = @array_class
+      if ac && v.is_a?(Array)
+        a = ac.new
+        v.each { |x| a << x }
+        v = a
+      end
+      v = __addition(v) if @additions
+      __call_on_load(v)
+    end
+
+    private
+
+    # decimal_class: a float's text (one of @decimals, by identity) as json's
+    # parser converts it: try_convert, else new, else the Kernel method of
+    # the class's name (BigDecimal(text))
+    def __decimal(v)
+      ds = @decimals
+      return v unless ds && ds.any? { |d| d.equal?(v) }
+      dc = @decimal_class
+      return dc.try_convert(v) if dc.respond_to?(:try_convert)
+      # BigDecimal has no new: Kernel#BigDecimal, as json resolves it by name
+      return BigDecimal(v) if defined?(BigDecimal) && dc == BigDecimal
+      # (respond_to?(:new) on a class held in a variable answers false in
+      # spinel, so new is the remaining case rather than a test)
+      dc.new(v)
+    end
+
+    def __call_on_load(v)
+      cb = @on_load
+      cb ? cb.call(v) : v
+    end
+
+    def __object(oc, h)
+      # spinel's OpenStruct is built in, and `klass.new` on a class held in
+      # a variable does not reach it; OpenStruct.new(h) is the same object
+      # json's `o = object_class.new; o[k] = v` builds.
+      return OpenStruct.new(h) if defined?(OpenStruct) && oc == OpenStruct
+      o = oc.new
+      h.each { |k, x| o[k] = x }
+      o
+    end
+
+    def __addition(v)
+      if v.is_a?(String)
+        ms = @match_string
+        if ms
+          ms.each do |pattern, klass|
+            return klass.json_create(v) if pattern.match(v)
+          end
+        end
+        return v
+      end
+      return v unless v.is_a?(@object_class || Hash)
+      path = v[JSON.create_id]
+      return v unless path
+      ex = __core_exception(path, v)
+      return ex if ex
+      klass = begin
+        Object.const_get(path)
+      rescue NameError => e
+        raise ArgumentError, "can't get const #{path}: #{e}"
+      end
+      return klass.json_create(v) if klass.respond_to?(:json_create)
+      # json/add/struct's Struct.json_create, which a class Struct.new
+      # makes does not inherit in spinel: the same `new(*v)` by its class
+      if klass < Struct && Struct.respond_to?(:json_create)
+        return klass.new(*v["v"])
+      end
+      v
+    end
+
+    # json/add/exception for a core exception class: spinel's core classes
+    # are not in Object.const_get's table, so the names json/add/exception
+    # would find are looked up here (Exception.json_create's own steps).
+    def __core_exception(path, v)
+      return nil unless Exception.respond_to?(:json_create)
+      e = case path
+          when "Exception" then Exception.new(v["m"])
+          when "StandardError" then StandardError.new(v["m"])
+          when "RuntimeError" then RuntimeError.new(v["m"])
+          when "ArgumentError" then ArgumentError.new(v["m"])
+          when "TypeError" then TypeError.new(v["m"])
+          when "NameError" then NameError.new(v["m"])
+          when "NoMethodError" then NoMethodError.new(v["m"])
+          when "KeyError" then KeyError.new(v["m"])
+          when "IndexError" then IndexError.new(v["m"])
+          when "RangeError" then RangeError.new(v["m"])
+          when "ZeroDivisionError" then ZeroDivisionError.new(v["m"])
+          when "IOError" then IOError.new(v["m"])
+          when "NotImplementedError" then NotImplementedError.new(v["m"])
+          end
+      return nil unless e
+      e.set_backtrace(v["b"]) if v["b"]
+      e
+    end
+  end
+
+  def self.create_id
+    "json_class"
+  end
+
+  # ---- generating ----------------------------------------------------
+  # See DESIGN.md. With no options the C walk does the whole document; a
+  # State (or options, which make one) walks it here, calling #to_json(state)
+  # on the program's objects as json's generator does, with C writing the
+  # Strings and Floats.
+
+  def self.generate(obj, opts = nil)
+    return __generate(obj) if opts.nil?
+    State.generate(obj, opts, nil)
+  end
+
+  def self.fast_generate(obj, opts = nil)
+    generate(obj, opts)
+  end
+
+  PRETTY_OPTIONS = { indent: "  ", space: " ", object_nl: "\n", array_nl: "\n" }.freeze # :nodoc:
+
+  # Always the State walk: it lays out a program's own #to_json the way
+  # json does, where the C pretty printer re-reads it (and misses some).
+  def self.pretty_generate(obj, opts = nil)
+    state = State.new(PRETTY_OPTIONS)
+    state.configure(opts) if opts
+    state.generate(obj, nil)
+  end
+
+  # `x.to_json(state)` anywhere outside this file comes here (the compiler's
+  # desugar_json_state_to_json): a core value's #to_json(state) is the State's
+  # walk from the State's depth, as json's Hash#to_json(state) is.
+  def self.__to_json(obj, state = nil)
+    # a program object's own #to_json takes the argument as it was given
+    unless obj.instance_of?(Hash) || obj.instance_of?(Array) || obj.instance_of?(String) || obj.is_a?(Integer) ||
+           obj.is_a?(Float) || obj.nil? || obj == true || obj == false || obj.is_a?(Symbol) || obj.is_a?(Regexp)
+      return obj.to_json(state).to_s if obj.respond_to?(:to_json)
+    end
+    st = State.from_state(state)
+    out = +""
+    st.__emit(obj, out)
+    out
+  end
+
+  class State
+    def self.generate(obj, opts = nil, io = nil)
+      new(opts).generate(obj, io)
+    end
+
+    def self.from_state(opts)
+      return opts if opts.is_a?(State)
+      return new(opts.to_hash) if opts.respond_to?(:to_hash)
+      return new(opts.to_h) if opts.respond_to?(:to_h)
+      new
+    end
+
+    attr_accessor :indent, :space, :space_before, :object_nl, :array_nl, :as_json,
+                  :max_nesting, :script_safe, :strict, :depth
+    attr_reader :buffer_initial_length
+
+    def initialize(opts = nil)
+      @indent = ""
+      @space = ""
+      @space_before = ""
+      @object_nl = ""
+      @array_nl = ""
+      @allow_nan = false
+      @ascii_only = false
+      @as_json = nil
+      @depth = 0
+      @buffer_initial_length = 1024
+      @script_safe = false
+      @strict = false
+      @max_nesting = 100
+      @allow_duplicate_key = nil
+      configure(opts) if opts
+    end
+
+    def buffer_initial_length=(length)
+      @buffer_initial_length = length if length > 0
+    end
+
+    def allow_nan? = @allow_nan
+    def ascii_only? = @ascii_only
+    def script_safe? = @script_safe
+    alias escape_slash? script_safe?
+    def strict? = @strict
+    def check_circular? = @max_nesting != 0
+    def allow_duplicate_key? = @allow_duplicate_key # :nodoc:
+
+    def escape_slash = @script_safe
+    def escape_slash=(v)
+      @script_safe = v ? true : false
+    end
+
+    def allow_nan=(v)
+      @allow_nan = v ? true : false
+    end
+
+    def ascii_only=(v)
+      @ascii_only = v ? true : false
+    end
+
+    def configure(opts)
+      unless opts.is_a?(Hash)
+        if opts.respond_to?(:to_hash)
+          opts = opts.to_hash
+        elsif opts.respond_to?(:to_h)
+          opts = opts.to_h
+        else
+          raise TypeError, "wrong argument type #{opts.class} (expected Hash)"
+        end
+      end
+      @indent = __layout(opts[:indent]) if opts.key?(:indent)
+      @space = __layout(opts[:space]) if opts.key?(:space)
+      @space_before = __layout(opts[:space_before]) if opts.key?(:space_before)
+      @object_nl = __layout(opts[:object_nl]) if opts.key?(:object_nl)
+      @array_nl = __layout(opts[:array_nl]) if opts.key?(:array_nl)
+      @allow_nan = opts[:allow_nan] ? true : false if opts.key?(:allow_nan)
+      @ascii_only = opts[:ascii_only] ? true : false if opts.key?(:ascii_only)
+      aj = opts[:as_json]
+      @as_json = aj ? aj.to_proc : nil if opts.key?(:as_json)
+      d = opts[:depth]
+      @depth = d ? d.to_int : 0 if opts.key?(:depth)
+      bl = opts[:buffer_initial_length]
+      @buffer_initial_length = bl if bl.is_a?(Integer) && bl > 0
+      if opts.key?(:script_safe)
+        @script_safe = opts[:script_safe] ? true : false
+      elsif opts.key?(:escape_slash)
+        @script_safe = opts[:escape_slash] ? true : false
+      end
+      if opts.key?(:allow_duplicate_key)
+        @allow_duplicate_key = opts[:allow_duplicate_key] ? true : false
+      end
+      @strict = opts[:strict] ? true : false if opts.key?(:strict)
+      if opts.key?(:max_nesting)
+        mn = opts[:max_nesting]
+        @max_nesting = mn ? mn.to_int : 0
+      end
+      self
+    end
+    alias merge configure
+
+    def to_h
+      h = {
+        indent: @indent, space: @space, space_before: @space_before,
+        object_nl: @object_nl, array_nl: @array_nl, as_json: @as_json || false,
+        allow_nan: @allow_nan, ascii_only: @ascii_only, max_nesting: @max_nesting,
+        script_safe: @script_safe, strict: @strict, depth: @depth,
+        buffer_initial_length: @buffer_initial_length
+      }
+      h[:allow_duplicate_key] = @allow_duplicate_key unless @allow_duplicate_key.nil?
+      h
+    end
+    alias to_hash to_h
+
+    def [](name)
+      to_h[name.to_sym]
+    end
+
+    def generate(obj, io = nil)
+      depth = @depth
+      out = +""
+      begin
+        __emit(obj, out)
+      ensure
+        @depth = depth
+      end
+      return out if io.nil?
+      io.write(out)
+      io
+    end
+
+    # The walk: one value appended to `out`, from the State's depth. Public
+    # for JSON.__to_json; not part of the API.
+    def __emit(obj, out) # :nodoc:
+      if obj.is_a?(Hash)
+        __hash(obj, out)
+      elsif obj.is_a?(Array)
+        __array(obj, out)
+      elsif obj.is_a?(String)
+        out << JSON.__escape(obj, __esc)
+      elsif obj.is_a?(Integer)
+        out << obj.to_s
+      elsif obj.is_a?(Float)
+        out << JSON.__float(obj, @allow_nan ? 1 : 0)
+      elsif obj.nil?
+        out << "null"
+      elsif obj == true
+        out << "true"
+      elsif obj == false
+        out << "false"
+      elsif obj.is_a?(Symbol)
+        # json/add/symbol writes {"json_class":"Symbol",...} unless strict
+        if !@strict && obj.respond_to?(:as_json)
+          __emit(obj.as_json, out)
+        else
+          out << JSON.__escape(obj.to_s, __esc)
+        end
+      elsif obj.is_a?(Regexp) && obj.respond_to?(:as_json)
+        # json/add/regexp's to_json is as_json.to_json(state); a reopened
+        # Regexp's #to_json called on a known Regexp is the compiler's
+        # builtin, which drops the State, so its as_json is walked here
+        __emit(obj.as_json, out)
+      else
+        __object(obj, out)
+      end
+      out
+    end
+
+    private
+
+    def __layout(v)
+      return "" if v.nil? || v == false
+      raise TypeError, "wrong argument type #{v.class} (expected String)" unless v.is_a?(String)
+      v
+    end
+
+    def __esc
+      (@ascii_only ? 1 : 0) | (@script_safe ? 2 : 0)
+    end
+
+    def __object(obj, out)
+      if @strict
+        aj = @as_json
+        raise ::JSON::GeneratorError, "#{obj.class} not allowed in JSON" unless aj
+        v = aj.call(obj, false)
+        unless v.is_a?(Hash) || v.is_a?(Array) || v.is_a?(String) || v.is_a?(Integer) ||
+               v.is_a?(Float) || v.nil? || v == true || v == false || v.is_a?(Symbol)
+          raise ::JSON::GeneratorError, "#{v.class} returned by #{aj} not allowed in JSON"
+        end
+        __emit(v, out)
+      elsif obj.respond_to?(:to_json)
+        depth = @depth
+        out << obj.to_json(self)
+        @depth = depth
+      else
+        out << JSON.__escape(obj.to_s, __esc)
+      end
+    end
+
+    # Layout as json's C generator writes it (generate_json_object): each
+    # pair after object_nl and the indent; the closing brace on its own line
+    # only when object_nl is set.
+    def __hash(h, out)
+      depth = __enter
+      if h.empty?
+        @depth = depth - 1
+        out << "{}"
+        return
+      end
+      onl = @object_nl
+      ind = @indent
+      out << "{"
+      first = true
+      h.each do |k, v|
+        out << "," unless first
+        first = false
+        out << onl unless onl.empty?
+        out << ind * depth unless ind.empty?
+        __key(k, out)
+        out << @space_before << ":" << @space
+        __emit(v, out)
+        @depth = depth
+      end
+      @depth = depth - 1
+      unless onl.empty?
+        out << onl
+        out << ind * (depth - 1) unless ind.empty?
+      end
+      out << "}"
+    end
+
+    # depth + 1, checked against max_nesting as json's increase_depth does
+    def __enter
+      depth = @depth + 1
+      mn = @max_nesting
+      if mn != 0 && depth > mn
+        raise ::JSON::NestingError, "nesting of #{depth - 1} is too deep. Did you try to serialize objects with circular references?"
+      end
+      @depth = depth
+      depth
+    end
+
+    def __key(k, out)
+      if k.is_a?(String)
+        out << JSON.__escape(k, __esc)
+      elsif k.is_a?(Symbol)
+        out << JSON.__escape(k.to_s, __esc)
+      else
+        if @strict
+          raise ::JSON::GeneratorError, "#{k.class} not allowed as object key in JSON" unless @as_json
+          k = @as_json.call(k, true)
+          raise ::JSON::GeneratorError, "#{k.class} not allowed as object key in JSON" unless k.is_a?(String) || k.is_a?(Symbol)
+        end
+        ks = k.to_s
+        unless ks.is_a?(String)
+          raise TypeError, "#{k.class}#to_s returns an instance of #{ks.class}, expected a String"
+        end
+        out << JSON.__escape(ks, __esc)
+      end
+    end
+
+    # generate_json_array: every element indented when indent is set, the
+    # closing bracket on its own line only when array_nl is.
+    def __array(a, out)
+      depth = __enter
+      if a.empty?
+        @depth = depth - 1
+        out << "[]"
+        return
+      end
+      anl = @array_nl
+      ind = @indent
+      out << "["
+      out << anl unless anl.empty?
+      first = true
+      a.each do |v|
+        unless first
+          out << ","
+          out << anl unless anl.empty?
+        end
+        first = false
+        out << ind * depth unless ind.empty?
+        __emit(v, out)
+        @depth = depth
+      end
+      @depth = depth - 1
+      unless anl.empty?
+        out << anl
+        out << ind * (depth - 1) unless ind.empty?
+      end
+      out << "]"
+    end
+  end
+
+  # ---- load, dump, Coder ----------------------------------------------
+
+  def self.load_default_options = { allow_nan: true, allow_blank: true, create_additions: nil }
+  def self.unsafe_load_default_options = { max_nesting: false, allow_nan: true, allow_blank: true, create_additions: true }
+
+  def self.load(source, proc = nil, options = nil)
+    if proc && options.nil? && proc.is_a?(Hash)
+      options = proc
+      proc = nil
+    end
+    __load(source, proc, load_default_options, options)
+  end
+
+  def self.unsafe_load(source, proc = nil, options = nil)
+    if proc && options.nil? && proc.is_a?(Hash)
+      options = proc
+      proc = nil
+    end
+    __load(source, proc, unsafe_load_default_options, options)
+  end
+
+  def self.__load(source, proc, defaults, options) # :nodoc:
+    opts = defaults
+    options.each { |k, v| opts[k] = v } if options
+    unless source.is_a?(String)
+      if source.respond_to?(:to_str)
+        source = source.to_str
+      elsif source.respond_to?(:to_io)
+        source = source.to_io.read
+      elsif source.respond_to?(:read)
+        source = source.read
+      end
+    end
+    source = "null" if opts[:allow_blank] && (source.nil? || source.empty?)
+    opts[:on_load] = proc.to_proc if proc
+    parse(source, opts)
+  end
+
+  def self.[](object, opts = nil)
+    if object.is_a?(String)
+      return parse(object, opts)
+    elsif object.respond_to?(:to_str)
+      str = object.to_str
+      return parse(str, opts) if str.is_a?(String)
+    end
+    generate(object, opts)
+  end
+
+  # json's module functions: JSON.parse and the rest are also private
+  # methods of whatever includes JSON (ruby/json's tests `include JSON` and
+  # call a bare parse). Each forwards to the module method, whose body calls
+  # the package's own helpers on JSON.
+  def dump(obj, io = nil, limit = nil, kwargs = nil) = JSON.dump(obj, io, limit, kwargs)
+  def parse(source, opts = nil) = JSON.parse(source, opts)
+  def parse!(source, opts = nil) = JSON.parse!(source, opts)
+  def load_file(path, opts = nil) = JSON.load_file(path, opts)
+  def load_file!(path, opts = nil) = JSON.load_file!(path, opts)
+  def generate(obj, opts = nil) = JSON.generate(obj, opts)
+  def fast_generate(obj, opts = nil) = JSON.fast_generate(obj, opts)
+  def pretty_generate(obj, opts = nil) = JSON.pretty_generate(obj, opts)
+  def load(source, proc = nil, options = nil) = JSON.load(source, proc, options)
+  def unsafe_load(source, proc = nil, options = nil) = JSON.unsafe_load(source, proc, options)
+  private :dump, :parse, :parse!, :load_file, :load_file!, :generate, :fast_generate, :pretty_generate, :load, :unsafe_load
+
+  class Coder
+    def initialize(options = nil, &as_json)
+      opts = { strict: true }
+      options.each { |k, v| opts[k] = v } if options
+      opts[:strict] = true
+      opts[:as_json] = as_json if as_json
+      @options = opts
+      @state = State.new(opts)
+    end
+
+    def dump(object, io = nil)
+      @state.generate(object, io)
+    end
+    alias generate dump
+
+    def load(source)
+      Parser.new(source, @options).parse
+    end
+    alias parse load
+
+    def load_file(path)
+      load(File.read(path))
+    end
+  end
+end
+
+module Kernel
+  private
+
+  def JSON(object, opts = nil)
+    JSON[object, opts]
   end
 end

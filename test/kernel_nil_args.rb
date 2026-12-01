@@ -59,7 +59,11 @@ n = ARGV.size > 100 ? 5 : nil
 fl = ARGV.size > 100 ? 0.5 : nil
 [-> { sleep(n) }, -> { sleep(fl) }, -> { sleep(nil) }, -> { Holder.new(nil).nap }].each do |nap|
   t = Thread.new { begin; nap.call; puts "woke"; rescue Exception => e; puts e.class; end }
-  sleep 0.2
+  i = 0
+  while t.status == "run" && i < 500   # until the worker sleeps (or ends), at most 5 s
+    sleep 0.01
+    i += 1
+  end
   puts t.status
   t.run
   t.join

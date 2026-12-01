@@ -9637,6 +9637,9 @@ static int bare_pub_vis(Compiler *c, int id, int ci, int cmethod, const char *nm
 /* See call_plan.h. */
 int cplan_bare_settled(Compiler *c, int id, int self) {
   const char *names[2] = { nt_str(c->nt, id, "name"), METHOD_MISSING_NAME };
+  /* (the call's window, taken once for every def of the names) */
+  ElabWindow w;
+  int win = -1;
   for (int k = 0; k < 2; k++) {
     if (!names[k]) continue;
     if (elab_method_late(c, names[k])) return 0;
@@ -9646,7 +9649,9 @@ int cplan_bare_settled(Compiler *c, int id, int self) {
       if (self >= 0 && j >= 0 && j != self && !is_descendant(c, self, j) && !class_mixes_in(c, self, j, 0) &&
           j != comp_core_class(c, CORE_OBJECT))
         continue;
-      if (d >= 0 && nt_kind(c->nt, d) == NK_DefNode && !elab_def_before_call(c, id, d)) return 0;
+      if (d < 0 || nt_kind(c->nt, d) != NK_DefNode) continue;
+      if (win < 0) win = elab_call_window(c, id, &w) == ELAB_YES;
+      if (!win || !elab_def_before_window(c, &w, d)) return 0;
     }
   }
   return 1;

@@ -11577,9 +11577,14 @@ int elab_call_window(Compiler *c, int id, ElabWindow *w) {
 int elab_def_before_call(Compiler *c, int id, int def) {
   ElabWindow w;
   if (def < 0 || elab_call_window(c, id, &w) != ELAB_YES) return 0;
+  return elab_def_before_window(c, &w, def);
+}
+/* See analyze.h. */
+int elab_def_before_window(Compiler *c, const ElabWindow *w, int def) {
+  if (def < 0) return 0;
   LoadPoint d = elab_point_of(c, def);
   /* (and made for sure: not under a condition or in a block that may not run) */
-  return d.region >= 0 && !elab_point_may(c, def) && !elab_point_partial(c, def) && elab_cmp(d, w.from) == PROG_BEFORE;
+  return d.region >= 0 && !elab_point_may(c, def) && !elab_point_partial(c, def) && elab_cmp(d, w->from) == PROG_BEFORE;
 }
 
 /* ...in a block the record takes to run at once, one whose typed call

@@ -9856,6 +9856,27 @@ sp_RbVal sp_poly_queue_push_timeout(sp_RbVal v, const char *name, sp_RbVal x, in
   return sp_Queue_push_timeout(q, x, sp_queue_timeout_f(timeout)) ? v : sp_box_nil();
 }
 
+sp_RbVal sp_queue_pop_kw(sp_queue *q, int has_nb, sp_RbVal nb, sp_RbVal kw) {
+  sp_RbVal timeout = sp_kwargs_one_key(kw, "timeout");
+  int nbt = has_nb && sp_poly_truthy(nb);
+  if (nbt && sp_poly_truthy(timeout)) sp_raise_cls("ArgumentError", "can't set a timeout if non_block is enabled");
+  if (timeout.tag == SP_TAG_NIL) return nbt ? sp_Queue_pop_nb(q) : sp_Queue_pop(q);
+  return sp_Queue_pop_timeout(q, sp_queue_timeout_f(timeout));
+}
+
+sp_queue *sp_queue_push_kw(sp_queue *q, sp_RbVal x, int has_nb, sp_RbVal nb, sp_RbVal kw) {
+  /* a Queue's push takes one argument: a Hash with a key is one more */
+  sp_Queue_push_options_check(q, has_nb, sp_poly_length(kw) > 0);
+  sp_RbVal timeout = sp_kwargs_one_key(kw, "timeout");
+  int nbt = has_nb && sp_poly_truthy(nb);
+  if (nbt && sp_poly_truthy(timeout)) sp_raise_cls("ArgumentError", "can't set a timeout if non_block is enabled");
+  if (timeout.tag == SP_TAG_NIL) {
+    if (nbt) sp_Queue_push_nb(q, x); else sp_Queue_push(q, x);
+    return q;
+  }
+  return sp_Queue_push_timeout(q, x, sp_queue_timeout_f(timeout)) ? q : NULL;
+}
+
 sp_PolyArray *sp_poly_keys(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ) switch (v.cls_id) {
     case SP_BUILTIN_STR_INT_HASH:  { sp_StrIntHash *h = (sp_StrIntHash*)v.v.p; return sp_poly_str_keys(h, h->order, h->len); }

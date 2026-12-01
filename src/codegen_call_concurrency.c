@@ -189,6 +189,29 @@ void emit_queue_new(Compiler *c, int argc, const int *argv, Buf *b) {
              ta, tq, tq, ti, ti, ta, ti, tq, ta, ti, tq);
 }
 
+/* The value node of a Queue call's keyword hash written as `timeout: x`
+   alone, or -1: a hash of another shape (another key, a second key, a `**`
+   source) is read at run time (sp_queue_pop_kw, sp_queue_push_kw) */
+static int queue_kw_timeout_only(Compiler *c, int kwh) {
+  int n = 0;
+  (void)nt_arr(c->nt, kwh, "elements", &n);
+  return n == 1 ? struct_kwarg_value(c, kwh, "timeout") : -1;
+}
+
+/* fn(queue, [object,] has_non_block, non_block, keyword Hash) for a keyword
+   hash of another shape: the receiver, the arguments and the Hash are held
+   in source order (the Hash's values run in statements before the call) */
+static int emit_queue_kw_call(Compiler *c, const char *fn, int recv, const int *argv, int pos_argc, int nobj, int kwh, Buf *b) {
+  int tq = hold_operand_pre(c, recv, TY_QUEUE, 0, ++g_tmp, 1), ta[2] = { -1, -1 };
+  for (int k = 0; k < pos_argc; k++) ta[k] = hold_operand_pre(c, argv[k], TY_POLY, 1, ++g_tmp, 1);
+  int tk = hold_operand_pre(c, kwh, TY_POLY, 1, ++g_tmp, 1);
+  buf_printf(b, "%s(_t%d, ", fn, tq);
+  if (nobj) buf_printf(b, "_t%d, ", ta[0]);
+  if (pos_argc > nobj) buf_printf(b, "1, _t%d, ", ta[nobj]); else buf_puts(b, "0, sp_box_nil(), ");
+  buf_printf(b, "_t%d)", tk);
+  return 1;
+}
+
 /* Queue#push / << / enq (value, non_block = false, timeout: nil). The
    row's arity counts the keyword hash; one or two positional arguments are
    taken. */
@@ -199,9 +222,10 @@ int emit_op_queue_push(Compiler *c, const BopCtx *x, Buf *b) {
   const int *argv = call_args(nt, x->id, &argc);
   int kwh = nt_argv_kwh(nt, argv, argc);
   int pos_argc = kwh >= 0 ? argc - 1 : argc;
-  int timeout_arg = kwh >= 0 ? struct_kwarg_value(c, kwh, "timeout") : -1;
+  int timeout_arg = kwh >= 0 ? queue_kw_timeout_only(c, kwh) : -1;
   if (pos_argc >= 1 && pos_argc <= 2) {
     int timed = timeout_arg >= 0;
+    if (kwh >= 0 && !timed) return emit_queue_kw_call(c, "sp_queue_push_kw", recv, argv, pos_argc, 1, kwh, b);
     int t = ++g_tmp;
     /* a timed push returns the queue, or nil when the wait times out: boxed
        where inference typed the call TY_POLY (an_queue_timeout_arg) */
@@ -252,9 +276,10 @@ int emit_op_queue_pop(Compiler *c, const BopCtx *x, Buf *b) {
   const int *argv = call_args(nt, x->id, &argc);
   int kwh = nt_argv_kwh(nt, argv, argc);
   int pos_argc = kwh >= 0 ? argc - 1 : argc;
-  int timeout_arg = kwh >= 0 ? struct_kwarg_value(c, kwh, "timeout") : -1;
+  int timeout_arg = kwh >= 0 ? queue_kw_timeout_only(c, kwh) : -1;
   if (pos_argc <= 1) {
     int timed = timeout_arg >= 0;
+    if (kwh >= 0 && !timed) return emit_queue_kw_call(c, "sp_queue_pop_kw", recv, argv, pos_argc, 0, kwh, b);
     if (!timed && pos_argc == 0) {
       buf_puts(b, "sp_Queue_pop("); emit_expr(c, recv, b); buf_puts(b, ")"); return 1;
     }

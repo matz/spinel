@@ -1787,6 +1787,7 @@ void kw_names_add(char *list, size_t n, int *count, const char *inspected);
 /* A literal Symbol (is_sym) or String key as #inspect writes it, and whether
    a Symbol's shows bare. */
 void kw_key_inspect(const char *kn, int is_sym, char *out, size_t n);
+void kw_key_inspect_n(const char *kn, size_t len, int is_sym, char *out, size_t n);
 int sym_name_plain(const char *s);
 /* True when `m`'s `**kwrest` takes a key of any class (TY_POLY_POLY_HASH):
    some call may bring it one that is no Symbol (bind_call_params). */

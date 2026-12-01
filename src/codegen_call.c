@@ -15222,24 +15222,33 @@ int emit_struct_new_early(Compiler *c, int ci, int argc, const int *argv, int kw
     Buf unk; memset(&unk, 0, sizeof unk);
     int plain = 1;
     const char **unames = sp_xmalloc(sizeof(char *) * (size_t)(nke > 0 ? nke : 1));
+    size_t *ulens = sp_xmalloc(sizeof(size_t) * (size_t)(nke > 0 ? nke : 1));
+    int cut = 0;
     for (int e = 0; e < nke; e++) {
       if (nt_kind(nt, elke[e]) != NK_AssocNode) continue;
       int key = nt_ref(nt, elke[e], "key");
       NodeKind kty_k = nt_kind(nt, key);
       const char *kn = (kty_k == NK_SymbolNode) ? nt_str(nt, key, "value") : NULL;
       if (!kn) { nonsym = 1; continue; }
+      /* (a key with a NUL byte, `"a\0": 1`, is no member's name) */
+      size_t klen = nt_str_len(nt, key, "value");
+      int nul = strlen(kn) != klen;
       char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", kn);
-      if (comp_member_index(cls, ivn) >= 0) continue;
+      if (!nul && comp_member_index(cls, ivn) >= 0) continue;
       int seen = 0;
       for (int e2 = e + 1; e2 < nke && !seen; e2++) {
         int k2 = nt_ref(nt, elke[e2], "key");
         seen = k2 >= 0 && nt_kind(nt, k2) == NK_SymbolNode &&
-               sp_streq(nt_str(nt, k2, "value"), kn);
+               nt_str_len(nt, k2, "value") == klen && !memcmp(nt_str(nt, k2, "value"), kn, klen);
       }
       if (seen) continue;
-      if (data_words && !sym_name_plain(kn)) plain = 0;
+      if (data_words && (nul || !sym_name_plain(kn))) plain = 0;
       unames[nunk] = kn;
-      buf_printf(&unk, "%s%s%s", nunk++ ? ", " : "", data_words ? ":" : "", kn);
+      ulens[nunk] = klen;
+      /* (a Struct's message is a C string in CRuby: it ends at the NUL) */
+      if (!cut) buf_printf(&unk, "%s%s%s", nunk ? ", " : "", data_words ? ":" : "", kn);
+      if (nul) cut = 1;
+      nunk++;
     }
     if (nunk && !kw_splat && !nonsym) {
       buf_puts(b, "({ ");
@@ -15281,6 +15290,11 @@ int emit_struct_new_early(Compiler *c, int ci, int argc, const int *argv, int kw
         for (int u = 0; u < nunk; u++) buf_puts(b, u ? ", %s" : "%s");
         buf_puts(b, "\"");
         for (int u = 0; u < nunk; u++) {
+          if (strlen(unames[u]) != ulens[u]) {
+            char iv[300]; kw_key_inspect_n(unames[u], ulens[u], 1, iv, sizeof iv);
+            buf_puts(b, ", "); emit_str_literal(b, iv);
+            continue;
+          }
           buf_puts(b, ", sp_sym_inspect_name(");
           emit_str_literal(b, unames[u]);
           buf_puts(b, ")");
@@ -15288,10 +15302,10 @@ int emit_struct_new_early(Compiler *c, int ci, int argc, const int *argv, int kw
         buf_puts(b, ")");
       }
       buf_printf(b, "); (sp_%s *)0; })", cls->c_name);
-      free(unk.p); free(unames); free(miss.p);
+      free(unk.p); free(unames); free(ulens); free(miss.p);
       return 1;
     }
-    free(unk.p); free(unames);
+    free(unk.p); free(unames); free(ulens);
   }
   int late = kwh >= 0 && cls->kw_init != -1 && struct_kw_binds_late(c, cls, kwh);
   /* `X.new(*arr)`: a sole positional splat spreads the array across the

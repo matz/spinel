@@ -14404,31 +14404,27 @@ static int obj_to_json_builtin(Compiler *c, int cid) {
   const char *n = c->classes[cid].name;
   return sp_streq(n, "Time") || sp_streq(n, "Range") || sp_streq(n, "Symbol") || sp_streq(n, "Exception");
 }
-static int obj_to_json_method(Compiler *c, int cid, int *defc) {
-  ClassInfo *ci = &c->classes[cid];
-  if (ci->is_native_class) return -1;
-  /* (a reopened builtin has no struct of its own, and its values carry no
-     user class id: only the arms obj_to_json_builtin keys) */
-  if (class_is_builtin_reopen(c, cid)) {
-    if (!obj_to_json_builtin(c, cid)) return -1;
-  }
-  else if (!ci->instantiated) return -1;
-  int dc = cid;
-  /* (the dispatcher's arm for every class: no call's point, the final tables' answer) */
-  MethodLookup jml = { .def_class = -1 };
-  int mi = call_target(c, -1, cid, "to_json", CT_METHODS | CT_SHARED, &jml);
-  if (mi < 0) return -1;
-  if (jml.def_class >= 0) dc = jml.def_class;
+static const char *const obj_to_json_guard_cls[][2] = {
+  { "Rational", "SP_BUILTIN_RATIONAL" }, { "Complex", "SP_BUILTIN_COMPLEX" },
+  /* json/add/regexp */
+  { "Regexp", "SP_BUILTIN_REGEX" } };
+#define OBJ_TO_JSON_NGUARD ((int)(sizeof obj_to_json_guard_cls / sizeof obj_to_json_guard_cls[0]))
+
+/* Is method mi, which cid's lookup of #to_json answers, one the dispatch
+   below can call as CRuby's json would call it: -1 for a shape it cannot. */
+static int obj_to_json_shape(Compiler *c, int cid, int mi) {
   Scope *m = &c->scopes[mi];
   if (m->is_cmethod) return -1;
+  /* A private or protected #to_json is one CRuby never reaches (its
+     generator asks respond_to?), so it serializes the object instead:
+     the reflection arm. */
+  if (cplan_method_vis(c, -1, cid, "to_json", 0, NULL) != SP_VIS_PUBLIC) return -1;
   if (m->ret != TY_STRING) {
     /* The no-value arm takes only a shape the dispatch below can call and
        CRuby's json would call: an `&block` parameter is one the emitted call
-       does not pass, and a private or protected #to_json is one CRuby never
-       reaches, so it serializes the object instead. Both fell through to the
-       reflection arm before this arm existed, and still do. */
+       does not pass. It fell through to the reflection arm before this arm
+       existed, and still does. */
     if (!scope_ret_is_void(c, mi) || m->blk_param) return -1;
-    if (cplan_method_vis(c, -1, cid, "to_json", 0, NULL) != SP_VIS_PUBLIC) return -1;
   }
   if (!scope_has_callable_symbol(c, mi)) return -1;
   if (m->nparams > 1) return -1;
@@ -14441,6 +14437,52 @@ static int obj_to_json_method(Compiler *c, int cid, int *defc) {
        (obj_to_json_arg), as a call with no State would. */
     if (m->rest_idx == 0 ? lv->type != TY_POLY_ARRAY : m->rest_idx >= 0) return -1;
   }
+  return mi;
+}
+static int obj_to_json_guarded(Compiler *c, const char *cn);
+/* Object's own #to_json -- reopened there, or a module's included into
+   Object -- which CRuby's json calls on every value it does not write
+   itself and whose class has none nearer: a plain class's instance, a
+   Symbol, a Range, a Time. The method takes self boxed (repr_self_boxed).
+   -1 where Object has none the dispatch can call, or where its method is
+   the guard form of a reopened Rational, Complex or Regexp
+   (obj_to_json_guarded): that form's else arm is not Object's own. */
+static int obj_to_json_root(Compiler *c) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  if (oc < 0 || !c->native_obj_reflect) return -1;
+  MethodLookup jml = { .def_class = -1 };
+  int mi = call_target(c, -1, oc, "to_json", CT_METHODS | CT_SHARED, &jml);
+  if (mi < 0 || c->scopes[mi].class_id != oc || !repr_self_boxed(c, mi)) return -1;
+  if (obj_to_json_shape(c, oc, mi) < 0) return -1;
+  for (int g = 0; g < OBJ_TO_JSON_NGUARD; g++)
+    if (obj_to_json_guarded(c, obj_to_json_guard_cls[g][0]) >= 0) return -1;
+  return mi;
+}
+static int obj_to_json_method(Compiler *c, int cid, int *defc) {
+  ClassInfo *ci = &c->classes[cid];
+  if (ci->is_native_class) return -1;
+  /* (a reopened builtin has no struct of its own, and its values carry no
+     user class id: only the arms obj_to_json_builtin keys) */
+  int bi = class_is_builtin_reopen(c, cid);
+  if (bi) {
+    if (!obj_to_json_builtin(c, cid)) return -1;
+  }
+  else if (!ci->instantiated) return -1;
+  int dc = cid;
+  /* (the dispatcher's arm for every class: no call's point, the final tables' answer) */
+  MethodLookup jml = { .def_class = -1 };
+  int mi = call_target(c, -1, cid, "to_json", CT_METHODS | CT_SHARED, &jml);
+  if (mi < 0) {
+    /* A plain class's chain does not name Object (as iter_each_proc_form
+       and obj_root_display_scope note): with no #to_json along it, its
+       instances take Object's, as CRuby's lookup reaches it. (A reopened
+       builtin's values take it through the dispatch's tag and default arms.) */
+    if (bi || (mi = obj_to_json_root(c)) < 0) return -1;
+    if (defc) *defc = c->scopes[mi].class_id;
+    return mi;
+  }
+  if (jml.def_class >= 0) dc = jml.def_class;
+  if (obj_to_json_shape(c, cid, mi) < 0) return -1;
   if (defc) *defc = dc;
   return mi;
 }
@@ -14486,11 +14528,6 @@ static int obj_to_json_guarded(Compiler *c, const char *cn) {
   }
   return -1;
 }
-static const char *const obj_to_json_guard_cls[][2] = {
-  { "Rational", "SP_BUILTIN_RATIONAL" }, { "Complex", "SP_BUILTIN_COMPLEX" },
-  /* json/add/regexp */
-  { "Regexp", "SP_BUILTIN_REGEX" } };
-#define OBJ_TO_JSON_NGUARD ((int)(sizeof obj_to_json_guard_cls / sizeof obj_to_json_guard_cls[0]))
 
 static int obj_to_json_any(Compiler *c) {
   if (!c->native_obj_reflect) return 0;
@@ -14498,11 +14535,19 @@ static int obj_to_json_any(Compiler *c) {
     if (obj_to_json_method(c, i, NULL) >= 0) return 1;
   for (int g = 0; g < OBJ_TO_JSON_NGUARD; g++)
     if (obj_to_json_guarded(c, obj_to_json_guard_cls[g][0]) >= 0) return 1;
-  return 0;
+  return obj_to_json_root(c) >= 0;
 }
 
+/* The call of Object's #to_json (obj_to_json_root) on the boxed value v,
+   as a statement: its answer returned, or NULL after a no-value method */
+static void emit_obj_to_json_root_call(Compiler *c, int root, Buf *b) {
+  int novalue = scope_ret_is_void(c, root);
+  buf_printf(b, "%s%s(v%s)%s", novalue ? "" : "return sp_strbuf_read(", mc_method(c, &c->scopes[root]),
+             c->scopes[root].nparams == 1 ? obj_to_json_arg(c, root) : "", novalue ? "; return NULL;" : ");");
+}
 static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
   if (!g_gen_obj_to_json) return;
+  int root = obj_to_json_root(c), sym_arm = 0;
   buf_puts(b, "static const char *sp_obj_to_json(sp_RbVal v) {\n");
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
   /* A reopened builtin's arm takes self as the reopen's method does: a
@@ -14511,6 +14556,13 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
      keyed by its class id below. */
   for (int pass = 0; pass < 2; pass++) {
     if (pass == 1) {
+      /* (a Symbol no reopened Symbol's arm answers: Object's method, as
+         CRuby's json calls it on one) */
+      if (root >= 0 && !sym_arm) {
+        buf_puts(b, "  if (v.tag == SP_TAG_SYM) { ");
+        emit_obj_to_json_root_call(c, root, b);
+        buf_puts(b, " }\n");
+      }
       buf_puts(b, "  if (v.tag != SP_TAG_OBJ) return NULL;\n");
       /* (a guarded Rational or Complex: Object's method, on the boxed value) */
       for (int g = 0; g < OBJ_TO_JSON_NGUARD; g++) {
@@ -14548,7 +14600,15 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
       if (bi && sp_streq(bn, "Exception")) continue;   /* (its arm is ahead of the switch) */
       int defc = -1;
       int mi = obj_to_json_method(c, i, &defc);
-      if (mi < 0) continue;
+      if (mi < 0) {
+        /* (a class whose chain has a #to_json the dispatch cannot call, or
+           CRuby's json would not -- private -- keeps the reflection arm
+           ahead of the default arm's Object method) */
+        if (pass == 1 && root >= 0 && !bi && c->classes[i].instantiated && comp_method_in_chain(c, i, "to_json", NULL) >= 0)
+          buf_printf(b, "    case %d: return NULL;\n", i);
+        continue;
+      }
+      if (pass == 0) sym_arm = 1;
       int novalue = scope_ret_is_void(c, mi);
       char self[64];
       if (bi && sp_streq(bn, "Symbol")) snprintf(self, sizeof self, "(sp_sym)v.v.i");
@@ -14571,7 +14631,16 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
       buf_puts(b, novalue ? (pass == 0 ? "; return NULL; }\n" : "; return NULL;\n") : ");\n");
     }
   }
-  buf_puts(b, "    default: return NULL;\n  }\n}\n");
+  /* (every other object -- a Range, a Time, a Proc, a Struct, an instance
+     of a class no case names -- is one CRuby's json calls Object's #to_json
+     on; a plain String held as its handle it writes itself, as the walk
+     does where the hook answers none) */
+  if (root >= 0) {
+    buf_puts(b, "    default: if (v.cls_id == SP_BUILTIN_STRBUF) return NULL; ");
+    emit_obj_to_json_root_call(c, root, b);
+    buf_puts(b, "\n  }\n}\n");
+  }
+  else buf_puts(b, "    default: return NULL;\n  }\n}\n");
 }
 
 /* A user-defined #deconstruct_keys on a plain class. The hash-pattern path

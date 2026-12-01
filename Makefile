@@ -1840,6 +1840,15 @@ forwarding-large-ast-test: $(SPINEL)
 
 test-run: forwarding-large-ast-test
 
+# ied_walk walks an elsif ladder with its own stack: the 260-arm ladders
+# of test/elsif_ladder_flat_deep.rb compile under a 3 MiB stack.
+# One of test-run's legs.
+.PHONY: elsif-ladder-stack-test
+elsif-ladder-stack-test: $(SPINEL)
+	@SPINEL="$(SPINEL)" sh tools/elsif_ladder_stack_test.sh
+
+test-run: elsif-ladder-stack-test
+
 test: lib/spinel_rt_responds_generated.h $(SPINEL_TIMEOUT) cext-header-test cext-gc-test cext-exceptions-test cext-recorder-test cext-compiler-test cext-threads-test concat-repr-test
 	@if [ -z "$(TIMEOUT_BIN)" ]; then \
 	  echo "WARNING: no 'timeout'/'gtimeout' on PATH -- tests run with NO time limit."; \

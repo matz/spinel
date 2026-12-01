@@ -3972,9 +3972,18 @@ static int share_str_value_leaves(Compiler *c, int n) {
   if (lv != small) free(lv);
   return found;
 }
+/* Is class `up` class `k` or one of its superclasses? */
+static int ivar_class_line(Compiler *c, int k, int up) {
+  for (int n = 0; k >= 0 && n < 256; n++, k = c->classes[k].parent)
+    if (k == up) return 1;
+  return 0;
+}
 /* A boxed ivar (its writes join an Array with a nil or another kind) holds
    its arrays the way a boxed local does: a value of another kind pushed
-   widens the arrays it is written (`@a = c ? [1, 2] : nil`). */
+   widens the arrays it is written (`@a = c ? [1, 2] : nil`). The writes
+   are those of the pushing method's class and of the classes above and
+   below it, whose methods share an object's ivar: a parent's initialize
+   writes `@c = [1]` and a subclass's method pushes onto it. */
 static int widen_boxed_ivar_array_sources(Compiler *c, const IvarWriteIndex *ivw, int cls, const char *inm, TyKind elem) {
   const NodeTable *nt = c->nt;
   int changed = 0;
@@ -3982,8 +3991,9 @@ static int widen_boxed_ivar_array_sources(Compiler *c, const IvarWriteIndex *ivw
     int wi = ivw->node[r];
     const char *wnm = nt_str(nt, wi, "name");
     Scope *ws = comp_scope_of(c, wi);
+    int wc = ws && ws->class_id >= 0 ? ws->class_id : cls;
     if (!wnm || !sp_streq(wnm, inm) || nt_kind(nt, wi) != NK_InstanceVariableWriteNode ||
-        !ws || (ws->class_id >= 0 ? ws->class_id : cls) != cls) continue;
+        !ws || !(ivar_class_line(c, cls, wc) || ivar_class_line(c, wc, cls))) continue;
     changed |= widen_boxed_array_sources(c, nt_ref(nt, wi, "value"), elem, 0);
   }
   return changed;

@@ -2275,6 +2275,13 @@ typedef struct {
   } bvi;
   /* std_stream_io_frozen at emit: 0 before the first ask, 1 for no, 2 for yes */
   unsigned char io_frozen_emit;
+  /* scope_is_shadowed memo (codegen_util.c, G30): one backward pass over
+     scopes[0..n-1], kept until scope count or index generation moves */
+  struct {
+    unsigned char *tab;
+    int built, n, raw;
+    unsigned gen;
+  } shadow;
 } Compiler;
 /* A scope's shape moved: its name, its class, is_cmethod, its entry kind or the flags that say what copy it is and what it
    guards (mixin_guarded, guard_behind, mixin_unversioned, mixin_conditional, shadow, is_include_copy, is_extend_copy,

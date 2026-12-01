@@ -4016,45 +4016,94 @@ void scope_copy_method_shape(Scope *dst, Scope *src) {
   }
 }
 
+typedef enum {
+  SCM_NONE             = 0,
+  SCM_FAIL_ON_CLONE    = 1 << 0, /* return -1 without creating scope if body clone fails */
+  SCM_COPY_SHADOW      = 1 << 1, /* comp_scope_copy_shadow(c, dst_idx, src_idx, NULL) */
+  SCM_DESUGAR_BUILTIN  = 1 << 2, /* desugar_included_self_class/bare_builtin before walk_scope */
+  SCM_MARK_INC_CLONE   = 1 << 3, /* set g_inc_did_clone = 1 when body or defaults are cloned */
+  SCM_COPY_REACHABLE   = 1 << 4, /* dst->reachable = src->reachable */
+  SCM_SET_REACHABLE    = 1 << 5, /* dst->reachable = 1 */
+  SCM_COPY_PARAM_TYPES = 1 << 6, /* seed dst param locals with src param types */
+} ScopeCloneFlags;
+
+/* Clone method scope `src_idx` into class `dst_ci` under `dst_name` (instance
+   or class method per `is_cmethod`): allocate the new scope, clone and re-walk
+   its body under `dst_ci`, copy its parameter/method shape, and clone its
+   default expressions into the new scope. Returns the new scope index, or -1
+   when SCM_FAIL_ON_CLONE is set and body cloning fails. */
+static int scope_clone_method(Compiler *c, int src_idx, int dst_ci,
+                              const char *dst_name, int is_cmethod,
+                              unsigned flags) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int src_body = c->scopes[src_idx].body;
+  int nb = -1;
+  if (flags & SCM_FAIL_ON_CLONE) {
+    if (src_body >= 0) {
+      nb = nt_clone_subtree(nt, src_body);
+      if (nb < 0) return -1;
+    }
+    comp_grow_node_arrays(c);
+  }
+  Scope *dst = comp_scope_new(c, dst_name, c->scopes[src_idx].def_node);
+  int dst_idx = (int)(dst - c->scopes);
+  Scope *src = &c->scopes[src_idx];   /* comp_scope_new may realloc */
+  if (flags & SCM_COPY_SHADOW) comp_scope_copy_shadow(c, dst_idx, src_idx, NULL);
+  if (!(flags & SCM_FAIL_ON_CLONE) && src->body >= 0) {
+    nb = nt_clone_subtree(nt, src->body);
+    if (nb >= 0) {
+      comp_grow_node_arrays(c);
+      src = &c->scopes[src_idx];
+      dst = &c->scopes[dst_idx];
+    }
+  }
+  if (nb >= 0) {
+    dst->body = nb;
+    dst->class_id = dst_ci;
+    dst->is_cmethod = is_cmethod;
+    comp_touch_scope_shape(c, dst->idx);
+    if ((flags & SCM_DESUGAR_BUILTIN) && is_builtin_reopen(c->classes[dst_ci].name)) {
+      desugar_included_self_class(c, nb, c->classes[dst_ci].name);
+      desugar_included_bare_builtin(c, nb, c->classes[dst_ci].name);
+    }
+    walk_scope(c, nb, dst_idx, dst_ci);
+    src = &c->scopes[src_idx];
+    dst = &c->scopes[dst_idx];
+    if (flags & SCM_MARK_INC_CLONE) g_inc_did_clone = 1;
+  } else {
+    dst->body = src->body;
+    dst->class_id = dst_ci;
+    dst->is_cmethod = is_cmethod;
+    comp_touch_scope_shape(c, dst->idx);
+  }
+  if (flags & SCM_COPY_REACHABLE) { dst->reachable = src->reachable; comp_touch_scope(dst->idx); }
+  else if (flags & SCM_SET_REACHABLE) { dst->reachable = 1; comp_touch_scope(dst->idx); }
+  scope_copy_method_shape(dst, src);
+  if (flags & SCM_COPY_PARAM_TYPES) {
+    /* The copy's parameter locals carry the original's types. A method
+       that just hands its parameter to `super` reads none of them
+       (`def render(text) = "[#{super}]"`), so nothing in the cloned body
+       types them; the caller then passed the argument's own type, which the
+       emitted signature, typed poly, did not accept (#3951). */
+    for (int p = 0; p < dst->nparams; p++) {
+      if (!dst->pnames[p]) continue;
+      LocalVar *sp_lv = scope_local(src, dst->pnames[p]);
+      LocalVar *dp = scope_local(dst, dst->pnames[p]);
+      if (sp_lv && dp && dp->type == TY_UNKNOWN) lv_set_type(dp, sp_lv->type);
+    }
+  }
+  if (scope_own_defaults(c, dst_idx) && (flags & SCM_MARK_INC_CLONE)) g_inc_did_clone = 1;
+  return dst_idx;
+}
+
 /* A copy of instance method scope ms in class newci under the name nm: its
    body cloned and walked under newci, so implicit-self calls (and ivar
    reads) re-attribute to it, not to the class the method is in (a shared
    body would resolve `name` against that one), with the original's shape
    and defaults. The new scope's index. */
 static int scope_copy_to_class(Compiler *c, int ms, int newci, const char *nm, int sg) {
-  const NodeTable *nt = c->nt;
-  Scope *src = &c->scopes[ms];
-  Scope *dst = comp_scope_new(c, nm, src->def_node);
-  int dst_idx = (int)(dst - c->scopes);
-  src = &c->scopes[ms];   /* comp_scope_new may realloc */
-  comp_scope_copy_shadow(c, dst_idx, ms, NULL);
-  if (src->body >= 0) {
-    int nb = nt_clone_subtree((NodeTable *)nt, src->body);
-    if (nb >= 0) {
-      comp_grow_node_arrays(c);
-      src = &c->scopes[ms]; dst = &c->scopes[dst_idx];
-      { dst->body = nb; dst->is_cmethod = sg; comp_touch_scope_shape(c, dst->idx); }
-      walk_scope(c, nb, dst_idx, newci);
-    }
-    else { dst->body = src->body; comp_touch_scope(dst->idx); }
-  }
-  { dst->class_id = newci; comp_touch_scope_shape(c, dst->idx); }
-  { dst->is_cmethod = sg; comp_touch_scope_shape(c, dst->idx); }
-  { dst->reachable = src->reachable; comp_touch_scope(dst->idx); }
-  scope_copy_method_shape(dst, src);
-  /* The copy's parameter locals carry the original's types. A method
-     that just hands its parameter to `super` reads none of them
-     (`def render(text) = "[#{super}]"`), so nothing in the cloned body
-     types them; the caller then passed the argument's own type, which the
-     emitted signature, typed poly, did not accept (#3951). */
-  for (int p = 0; p < dst->nparams; p++) {
-    if (!dst->pnames[p]) continue;
-    LocalVar *sp_lv = scope_local(src, dst->pnames[p]);
-    LocalVar *dp = scope_local(dst, dst->pnames[p]);
-    if (sp_lv && dp && dp->type == TY_UNKNOWN) lv_set_type(dp, sp_lv->type);
-  }
-  scope_own_defaults(c, dst_idx);
-  return dst_idx;
+  return scope_clone_method(c, ms, newci, nm, sg,
+                            SCM_COPY_SHADOW | SCM_COPY_REACHABLE | SCM_COPY_PARAM_TYPES);
 }
 
 /* Copy module `mod_ci`'s instance methods onto subclass `newci` (obj.extend). */
@@ -5295,28 +5344,11 @@ static const char *alias_body_copy(Compiler *c, int k, int want, const char *od)
   if (si < 0) return NULL;
   char nm[256];
   snprintf(nm, sizeof nm, "__inc %d %s", c->classes[k].prep_shadow_count++, od);
-  comp_scope_new(c, nm, want);
-  int di = c->nscopes - 1;
+  int di = scope_clone_method(c, si, k, nm, 0, SCM_SET_REACHABLE);
   comp_scope_set_shadow(c, di, SHADOW_INC, od);
   Scope *src = &c->scopes[si], *dst = &c->scopes[di];
-  { dst->body = src->body; comp_touch_scope(dst->idx); }
-  if (src->body >= 0) {
-    int nb = nt_clone_subtree((NodeTable *)c->nt, src->body);
-    if (nb >= 0) {
-      comp_grow_node_arrays(c);
-      src = &c->scopes[si]; dst = &c->scopes[di];
-      { dst->body = nb; comp_touch_scope(dst->idx); }
-      walk_scope(c, nb, di, k);
-      src = &c->scopes[si]; dst = &c->scopes[di];
-    }
-  }
-  { dst->class_id = k; comp_touch_scope_shape(c, dst->idx); }
-  { dst->is_cmethod = 0; comp_touch_scope_shape(c, dst->idx); }
   dst->is_include_copy = src->is_include_copy;
   { dst->origin_module_ci = src->origin_module_ci; comp_touch_scope(dst->idx); }
-  { dst->reachable = 1; comp_touch_scope(dst->idx); }
-  scope_copy_method_shape(dst, src);
-  scope_own_defaults(c, di);
   g_inc_did_clone = 1;
   return c->scopes[di].name;
 }
@@ -5328,15 +5360,7 @@ static const char *alias_body_copy(Compiler *c, int k, int want, const char *od)
    does. The body is cloned and walked under the module as a class-level
    scope. */
 static void mf_copy_scope(Compiler *c, int cls, int si, const char *name) {
-  comp_scope_new(c, name, c->scopes[si].def_node);
-  int di = c->nscopes - 1;
-  { c->scopes[di].class_id = cls; c->scopes[di].is_cmethod = 1; comp_touch_scope_shape(c, c->scopes[di].idx); }
-  int body = c->scopes[si].body, nb = body >= 0 ? nt_clone_subtree((NodeTable *)c->nt, body) : -1;
-  if (nb >= 0) comp_grow_node_arrays(c);
-  { c->scopes[di].body = nb >= 0 ? nb : body; comp_touch_scope(c->scopes[di].idx); }
-  if (nb >= 0) walk_scope(c, nb, di, cls);
-  scope_copy_method_shape(&c->scopes[di], &c->scopes[si]);
-  scope_own_defaults(c, di);
+  (void)scope_clone_method(c, si, cls, name, 1, SCM_NONE);
 }
 
 /* The arms of the conditional def whose dispatcher, scope disp, module
@@ -9136,67 +9160,18 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
       }
       dst_name = inc_shadow;
     }
-    /* Create a new scope sharing the same AST nodes but owned by ci. */
-    Scope *dst = comp_scope_new(c, dst_name, src->def_node);
-    int dst_idx = c->nscopes - 1;
-    /* comp_scope_new may realloc c->scopes; re-derive src pointer. */
+    /* Clone UNCONDITIONALLY into class ci: a shared body carries ONE node-type
+       cache and ONE scope attribution across every includer, so divergent
+       includer call sites produce C signature/body mismatches (#2008). */
+    int dst_idx = scope_clone_method(c, ms, ci, dst_name, 0,
+                                     SCM_DESUGAR_BUILTIN | SCM_MARK_INC_CLONE | SCM_COPY_REACHABLE);
     src = &c->scopes[ms];
+    Scope *dst = &c->scopes[dst_idx];
     if (vguard >= 0) comp_scope_copy_shadow(c, dst_idx, vguard, NULL);
     else if (dst_name == inc_shadow) comp_scope_set_shadow(c, dst_idx, src->shadow ? src->shadow : SHADOW_INC, comp_scope_user_name(src));
     else comp_scope_copy_shadow(c, dst_idx, ms, NULL);
-    /* Clone the body and re-attribute it to the target when either:
-       (a) the target is a built-in class, where `self` has a different
-       (scalar) type than the module's object self -- otherwise the shared
-       SelfNode resolves to the module and e.g. `self.to_s` mis-dispatches; or
-       (b) the copied method itself calls `super` (a multi-module chain), so
-       its super node resolves to this shadow scope (and thus the class's prep
-       chain) rather than to the source module, where the chain isn't set; or
-       (c) the body has a receiverless instance_exec/eval, whose block rebinds
-       self to the includer -- a shared body would resolve that self to the
-       module and mis-splice; or
-       (d) the body touches an ivar, which must type against the includer's
-       slot rather than a divergent module-owned slot; or
-       (e) the method takes a &block param. A block-taking module method must be
-       inlinable per includer so a forwarded block literal threads through the
-       call chain and can be spliced (a collector builder `col(&b) = build(tag,
-       &b)` forwarding into a self-rebinding instance_exec); shared, it emits as
-       a real function that lifts the block to a proc and breaks the chain. */
-    /* Clone UNCONDITIONALLY: a shared body carries ONE node-type cache
-       and ONE scope attribution across every includer, so when two
-       includers' call sites settle the params differently (an --rbs
-       StrStr pin in one test class, symbol-keyed fixtures in another)
-       the signature is emitted from the emitting includer's scope while
-       the body reads the LAST-walked includer's types -- a hard C
-       mismatch (#2008). Per-includer cloning is how CRuby's iclass
-       semantics resolve self/ivars/blocks anyway (the previous
-       conditions); divergent inference makes it necessary for every
-       method. */
-    if (src->body >= 0) {
-      int nb = nt_clone_subtree((NodeTable *)nt, src->body);
-      if (nb >= 0) {
-        comp_grow_node_arrays(c);
-        src = &c->scopes[ms]; dst = &c->scopes[dst_idx];
-        { dst->body = nb; comp_touch_scope(dst->idx); }
-        /* in a reopened Time or Integer, `self.class` is that builtin,
-           as in a method the reopening writes itself, and a bare `strip` is
-           the builtin method on self */
-        if (is_builtin_reopen(c->classes[ci].name)) {
-          desugar_included_self_class(c, nb, c->classes[ci].name);
-          desugar_included_bare_builtin(c, nb, c->classes[ci].name);
-        }
-        walk_scope(c, nb, dst_idx, ci);
-        g_inc_did_clone = 1;
-      }
-      else { dst->body = src->body; comp_touch_scope(dst->idx); }
-    }
-else {
-      { dst->body = src->body; comp_touch_scope(dst->idx); }
-    }
     { dst->origin_module_ci = src->class_id + 1; comp_touch_scope(dst->idx); }  /* #owner names it (#3662) */
-    { dst->class_id = ci; comp_touch_scope_shape(c, dst->idx); }
-    { dst->is_cmethod = 0; comp_touch_scope_shape(c, dst->idx); }
     dst->is_include_copy = 1;
-    { dst->reachable = src->reachable; comp_touch_scope(dst->idx); }
     /* ...but a module_function original keeps its module-side spelling:
        `Rt.peek` is a real call whoever also includes Rt, so the source is
        not copied AWAY, only copied FROM. */
@@ -9205,8 +9180,6 @@ else {
        includer declares the name's visibility itself */
     else if (!class_declares_vis(&c->classes[ci], dst_name))
       comp_method_vis_set(&c->classes[ci], dst_name, SP_VIS_PRIVATE);
-    scope_copy_method_shape(dst, src);
-    if (scope_own_defaults(c, dst_idx)) g_inc_did_clone = 1;
     src = &c->scopes[ms]; dst = &c->scopes[dst_idx];
     /* a copy a later include makes: a call reaches the method behind it
        until the include's statement has run (Scope.mixin_guarded), and the
@@ -10893,19 +10866,10 @@ static void cmethod_copy_into(Compiler *c, int mi, const char *as, int def_cls, 
   NodeTable *nt = (NodeTable *)c->nt;
   int has_new = 0;
   (void)cmethod_needs_specialization(c, mi, ci, def_cls, &has_new);
-  int src_body = c->scopes[mi].body;
-  int new_body = src_body >= 0 ? nt_clone_subtree(nt, src_body) : -1;
-  if (src_body >= 0 && new_body < 0) return;  /* clone failed: skip */
-  comp_grow_node_arrays(c);
-  Scope *src = &c->scopes[mi];
-  Scope *dst = comp_scope_new(c, as, src->def_node);
-  src = &c->scopes[mi];  /* realloc-safe */
-  int dst_idx = c->nscopes - 1;
-  comp_scope_copy_shadow(c, dst_idx, mi, NULL);
-  { dst->body = new_body; comp_touch_scope(dst->idx); }
-  if (new_body >= 0) walk_scope(c, new_body, dst_idx, ci);
-  { dst->class_id = ci; comp_touch_scope_shape(c, dst->idx); }
-  { dst->is_cmethod = 1; comp_touch_scope_shape(c, dst->idx); }
+  int dst_idx = scope_clone_method(c, mi, ci, as, 1, SCM_FAIL_ON_CLONE | SCM_COPY_SHADOW);
+  if (dst_idx < 0) return;  /* clone failed: skip */
+  Scope *src = &c->scopes[mi], *dst = &c->scopes[dst_idx];
+  int new_body = dst->body;
   { dst->is_cmethod_copy = 1; comp_touch_scope(dst->idx); }
   /* an extended module's method, as an include's copy: #owner names the
      module (#3662) */
@@ -10923,9 +10887,6 @@ static void cmethod_copy_into(Compiler *c, int mi, const char *as, int def_cls, 
     scope_set_ret(dst, ty_object(ci));
     dst->ret_specialized = 1;
   }
-  scope_copy_method_shape(dst, src);
-  scope_own_defaults(c, dst_idx);
-  src = &c->scopes[mi]; dst = &c->scopes[dst_idx];
   /* Recurse into the inherited intermediates this body reaches. Scan the
      ORIGINAL mi body (cloned nodes are attributed to dst, not mi); a sub-clone
      reallocs c->scopes/c->nscope, so use indices and refetch. */
@@ -11741,27 +11702,11 @@ static void process_prepend_body(Compiler *c, int ci, int body) {
            the same need. */
         {
           int ms_i = ms;
-          Scope *dst = comp_scope_new(c, method_name, sc->def_node);
-          int dst_i = c->nscopes - 1;
-          sc = &c->scopes[ms_i];               /* comp_scope_new may realloc */
+          int dst_i = scope_clone_method(c, ms_i, ci, method_name, 0,
+                                         SCM_DESUGAR_BUILTIN | SCM_MARK_INC_CLONE | SCM_COPY_REACHABLE);
           comp_scope_copy_shadow(c, dst_i, vguard >= 0 ? vguard : ms_i, NULL);
-          if (sc->body >= 0) {
-            int nb = nt_clone_subtree((NodeTable *)nt, sc->body);
-            comp_grow_node_arrays(c);
-            if (nb >= 0) g_inc_did_clone = 1;   /* (its locals, interned in register_prepends) */
-            sc = &c->scopes[ms_i]; dst = &c->scopes[dst_i];
-            if (nb >= 0 && is_builtin_reopen(c->classes[ci].name)) {
-              /* as the include path does for a reopened builtin */
-              desugar_included_self_class(c, nb, c->classes[ci].name);
-              desugar_included_bare_builtin(c, nb, c->classes[ci].name);
-            }
-            if (nb >= 0) { { dst->body = nb; comp_touch_scope(dst->idx); } walk_scope(c, nb, dst_i, ci); }
-            else { dst->body = sc->body; comp_touch_scope(dst->idx); }
-          }
-          else { dst->body = sc->body; comp_touch_scope(dst->idx); }
-          sc = &c->scopes[ms_i]; dst = &c->scopes[dst_i];
-          { dst->class_id = ci; comp_touch_scope_shape(c, dst->idx); }
-          { dst->is_cmethod = 0; comp_touch_scope_shape(c, dst->idx); }
+          sc = &c->scopes[ms_i];
+          Scope *dst = &c->scopes[dst_i];
           dst->is_include_copy = 1;
           dst->is_prepend_copy = 1;
           /* a call reaches the method behind it until the reopening's
@@ -11773,15 +11718,7 @@ static void process_prepend_body(Compiler *c, int ci, int body) {
           dst->mixin_plain_late = stmt_here && !layered && !dst->mixin_guarded;
           dst->mixin_unversioned = stmt_here && !here;
           { dst->origin_module_ci = mod_id + 1; comp_touch_scope(dst->idx); }   /* #owner names the module */
-          { dst->reachable = sc->reachable; comp_touch_scope(dst->idx); }
           scope_set_ret(dst, sc->ret);
-          /* register_locals has already run, so the method shape has to be
-             copied across and its locals re-interned, as the include clone
-             does (without the parameters the clone came out with no
-             signature at all). */
-          scope_copy_method_shape(dst, sc);
-          scope_own_defaults(c, dst_i);
-          sc = &c->scopes[ms_i]; dst = &c->scopes[dst_i];
           /* the module body's ivars belong to the prepending class's layout */
           intern_scope_ivars(c, ms_i, ci);
           sc = &c->scopes[ms_i];

@@ -8684,6 +8684,9 @@ static void sp_splat_p(sp_RbVal a) {
    (lib/sp_poly_cold.c: a few hundred lines a generated unit compiled for any
    format call with boxed arguments) */
 const char *sp_str_format_polyarr(const char *fmt, sp_PolyArray *a);
+/* the same where the format is a literal with no float conversion
+   (lib/sp_format_nf.c): no float parser or printer in the link */
+const char *sp_str_format_polyarr_nf(const char *fmt, sp_PolyArray *a);
 /* `fmt % args` where the format arrived boxed (a Fiber#resume value, a
    container read): the same format the typed String path runs. A non-Array
    operand is the one-element list, per String#%. Without this the String fell

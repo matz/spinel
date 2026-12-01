@@ -29263,6 +29263,34 @@ int str_format_left_alone(Compiler *c, int recv, int arg) {
          !format_arg_is_inert(c, arg, 0);
 }
 /* See codegen_call_arms.h. */
+const char *str_format_fn_lit(const char *f) {
+  if (!f) return "sp_str_format_polyarr";
+  for (const char *p = f; *p; p++) {
+    if (*p != '%') continue;
+    p++;
+    if (*p == '%') continue;
+    if (*p == '{') {   /* %{name}: the value's to_s, no conversion */
+      while (*p && *p != '}') p++;
+      if (!*p) return "sp_str_format_polyarr";
+      continue;
+    }
+    for (;;) {   /* flags, width, precision, N$, <name> */
+      if (*p && strchr(" #+-0123456789.*$", *p)) { p++; continue; }
+      if (*p == '<') { while (*p && *p != '>') p++; if (!*p) return "sp_str_format_polyarr"; p++; continue; }
+      break;
+    }
+    if (!*p || strchr("feEgGaA", *p)) return "sp_str_format_polyarr";
+  }
+  return "sp_str_format_polyarr_nf";
+}
+/* See codegen_call_arms.h. */
+const char *str_format_fn(Compiler *c, int recv) {
+  int r = recv >= 0 ? nt_paren_single(c->nt, recv) : -1;
+  if (r < 0) r = recv;
+  if (r < 0 || nt_kind(c->nt, r) != NK_StringNode) return "sp_str_format_polyarr";
+  return str_format_fn_lit(nt_str(c->nt, r, "content"));
+}
+/* See codegen_call_arms.h. */
 const char *emit_str_format_held(Compiler *c, int recv, int arg, int fck, Buf *b) {
   int r = nt_paren_single(c->nt, recv);
   if (r < 0 || format_ran_first(recv, r) || format_is_held(c, r) || str_format_left_alone(c, recv, arg)) return NULL;
@@ -29272,7 +29300,7 @@ const char *emit_str_format_held(Compiler *c, int recv, int arg, int fck, Buf *b
   emit_expr(c, recv, b);
   buf_puts(b, ")");
   if (fck >= 0) buf_printf(b, "; if (!_t%d) sp_nil_recv(\"%%\")", t);
-  buf_printf(b, "; SP_GC_ROOT(_t%d); sp_str_format_polyarr(SP_STR_B(_t%d)", t, t);
+  buf_printf(b, "; SP_GC_ROOT(_t%d); %s(SP_STR_B(_t%d)", t, str_format_fn(c, recv), t);
   return "); })";
 }
 /* String#% whose operand has no type yet: `[]` and a bare `Array.new`. Only
@@ -29295,11 +29323,11 @@ int emit_str_format_untyped_array(Compiler *c, int recv, int a0n, int fck, Buf *
   const char *fend = emit_str_format_held(c, recv, a0n, fck, b);
   if (fend) {}
   else if (fck >= 0) {
-    buf_printf(b, "sp_str_format_polyarr(({ const char *_t%d = ", fck);
+    buf_printf(b, "%s(({ const char *_t%d = ", str_format_fn(c, recv), fck);
     emit_expr(c, recv, b);
     buf_printf(b, "; if (!_t%d) sp_nil_recv(\"%%\"); _t%d; })", fck, fck);
   }
-  else { buf_puts(b, "sp_str_format_polyarr("); emit_expr(c, recv, b); }
+  else { buf_printf(b, "%s(", str_format_fn(c, recv)); emit_expr(c, recv, b); }
   buf_puts(b, ", sp_format_args("); emit_boxed(c, a0n, b); buf_printf(b, ")%s", fend ? fend : ")");
   return 1;
 }

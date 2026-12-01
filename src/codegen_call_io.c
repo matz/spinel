@@ -2100,7 +2100,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
       free(ffb.p);
       emit_pre_format_args(c, argv, argc, tfa);
       /* the formatted value is a spinel String, so it sizes by its header */
-      buf_printf(b, "({ sp_File_write_bin(%s, sp_str_format_polyarr(_t%d, _t%d)); sp_box_nil(); })", r, tfp, tfa);
+      buf_printf(b, "({ sp_File_write_bin(%s, %s(_t%d, _t%d)); sp_box_nil(); })", r, str_format_fn(c, argv[0]), tfp, tfa);
       free(rb.p); return 1;
     }
     /* each_char, each_byte, each_codepoint, each_line and each without a

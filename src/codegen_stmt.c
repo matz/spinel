@@ -1079,7 +1079,7 @@ else {
           free(ab.p);
         }
         emit_indent(b, indent);
-        buf_puts(b, io_frozen ? "  { const char *_s = sp_str_format_polyarr(" : "  fputs(sp_str_format_polyarr(");
+        buf_printf(b, io_frozen ? "  { const char *_s = %s(" : "  fputs(%s(", str_format_fn(c, argv[0]));
         emit_str_expr(c, argv[0], b);
         if (io_frozen) buf_printf(b, ", _t%d); if (sp_str_byte_len(_s)) sp_io_stdout_check_frozen(); fputs(_s, stdout); } }\n", tpa);
         else buf_printf(b, ", _t%d), stdout); }\n", tpa);

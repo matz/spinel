@@ -11,7 +11,7 @@ the changes below.
   copied from the gem
 
 Changes from 0.4.3, each marked `# spinel:` in the source and giving CRuby's
-answer. Against ruby/spec `library/matrix`, 319 of its 340 examples pass.
+answer. Against ruby/spec `library/matrix`, 327 of its 340 examples pass.
 
 - **`#to_a` copies each row element by element** where 0.4.3 dups it. A row
   holding one kind of element (`Matrix[[1, 2], [3, 4]]`'s Integers) is a
@@ -33,15 +33,12 @@ answer. Against ruby/spec `library/matrix`, 319 of its 340 examples pass.
   the rest) are `warn` without `uplevel: 1`, so they carry no caller
   location.
 
-Known gaps (the 21 failing ruby/spec examples):
+Known gaps (the 13 failing ruby/spec examples):
 
 - `Matrix::EigenvalueDecomposition` on most inputs raises TypeError ("cannot
   store Float into an Array[Integer]"): some of its working arrays start out
   as Integer arrays.
-- `#lower_triangular?`, `#upper_triangular?` and `#diagonal?` on some
-  matrices, and `Matrix::LUPDecomposition#l` / `#u`, raise NoMethodError
-  (`[]` for Integer). `LUPDecomposition#solve` with a Rational result raises
-  TypeError.
+- `Matrix::LUPDecomposition#solve` with a Rational result raises TypeError.
 - `Matrix#**` with a non-integer exponent (computed through the eigenvalue
   decomposition) raises NoMethodError.
 - `Matrix.new` is not private, and `Matrix.I` / `Matrix.unit` are not the

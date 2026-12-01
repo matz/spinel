@@ -16134,6 +16134,25 @@ static TyKind emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, 
     free(cb.p);
     return slot;
   }
+  /* A raise guard (such as emit_wrong_count / emit_builtin_arity_guard)
+     emits its dead trailing value in the outer call's slot type rather than
+     the face's natural type `nat`: return `slot` directly so the caller does
+     not box or convert a pointer/struct default as `nat`. */
+  if (strncmp(call, "({ ", 3) == 0 && strstr(call, "sp_raise_cls(") != NULL) {
+    TyKind slot = repr_of(c, id).as_ty;
+    const char *dv = oint_kind(slot) && node_is_oint(c, id) ? oint_nil(slot)
+                   : slot == TY_NIL ? "NULL" : default_value_from_compiler(c, slot);
+    if (dv && *dv) {
+      char tail[64];
+      int tl = snprintf(tail, sizeof tail, "; %s; })", dv);
+      if (tl > 0 && (size_t)tl < sizeof tail && cl > (size_t)tl &&
+          strcmp(call + cl - (size_t)tl, tail) == 0) {
+        buf_puts(val, call);
+        free(cb.p);
+        return slot == TY_UNKNOWN || slot == TY_VOID ? TY_POLY : slot;
+      }
+    }
+  }
   /* A mutator worked on the unboxed representation -- the poly copy a typed
      array was normalized to, the text a string box stands for -- and the
      original has to take the result back once the value is taken. */

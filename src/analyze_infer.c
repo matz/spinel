@@ -3460,7 +3460,7 @@ static TyKind an_root_reopen_call(Compiler *c, int id, const CallPlan *p) {
    Enumerator, or on a root class (an_root_reopen_call). 0 for any other. */
 static int an_reopen_head_call(Compiler *c, int id, int recv, TyKind *out) {
   TyKind hrt = infer_type(c, recv);
-  if (ty_is_untyped(hrt) || cplan_builtin_call(c, id)) return 0;
+  if (an_builtin_only || ty_is_untyped(hrt) || cplan_builtin_call(c, id)) return 0;
   const CallPlan p = cplan_user_fresh(c, id);
   /* (every answer below is a method the plan binds: with none, the closed
      ask is not made, the walk of the receiver's roots it takes for each
@@ -3483,7 +3483,7 @@ static int an_reopen_head_call(Compiler *c, int id, int recv, TyKind *out) {
    builtin's names there, so does this reader). */
 static int object_reopen_answers(Compiler *c, int call_id, TyKind *out) {
   const char *name = nt_str(c->nt, call_id, "name");
-  if (!name || builtin_object_method_known(name)) return 0;
+  if (!name || builtin_object_method_known(name) || builtin_instance_name_known(name)) return 0;
   int oci = comp_core_class(c, CORE_OBJECT);
   int omi = oci >= 0 ? call_target(c, call_id, oci, name, 0, NULL) : -1;
   if (omi < 0) {
@@ -8064,8 +8064,8 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
      value) */
   if (recv >= 0 && rt == TY_POLY) {
     TyKind ort;
-    if (object_reopen_answers(c, id, &ort)) { *out = ort; return 1; }
     if (an_root_default_answers(c, id, &ort)) { *out = ort; return 1; }
+    if (object_reopen_answers(c, id, &ort)) { *out = ort; return 1; }
   }
   size_t nl = strlen(name);
   if (nl > 0 && name[nl - 1] == '?') { *out = TY_BOOL; return 1; }
@@ -8965,8 +8965,11 @@ static int infer_last_resort_call(Compiler *c, int id, const NodeTable *nt, cons
   }
 
   /* Builtin class reopening: look up user-defined methods on Array/Numeric/Object
-     receivers where no builtin method matched. */
-  if (recv >= 0) {
+     receivers where no builtin method matched. When deriving the builtin-only
+     answer for a known builtin method name, skip user reopen fallbacks so the
+     face table below derives the builtin surface instead of echoing Object's
+     override back as the builtin answer. */
+  if (recv >= 0 && !(an_builtin_only && (builtin_instance_name_known(name) || builtin_object_method_known(name)))) {
     /* Array reopening: any array-typed receiver */
     if (ty_is_array(rt)) {
       int oc_mi = cplan_core_method(c, id, CORE_ARRAY, name);
@@ -9017,11 +9020,12 @@ static int infer_last_resort_call(Compiler *c, int id, const NodeTable *nt, cons
       /* ...or a `class << self` accessor of one: its per-class arms answer
          the slot boxed (emit_cls_value_sg_accessor_of) */
       if (cls_value_sg_accessor_any(c, name, argc)) { *out = TY_POLY; return 1; }
-      /* Thread.current / Fiber.current through a class held in a poly slot:
-         a boxed handle (the codegen's gate answers it) */
-      if (argc == 0 && sp_streq(name, "current") && !an_user_defines_method(c, name)) { *out = TY_POLY; return 1; }
     }
   }
+  /* Thread.current / Fiber.current through a class held in a poly slot:
+     a boxed handle (the codegen's gate answers it) */
+  if (recv >= 0 && rt == TY_POLY && name && argc == 0 && sp_streq(name, "current") && !an_user_defines_method(c, name))
+    { *out = TY_POLY; return 1; }
 
   /* A boxed HANDLE answering one of its own exclusive names: type the call as
      if the receiver were that handle. Codegen unboxes it back to exactly that

@@ -1,0 +1,5 @@
+["dup"]
+["clone"]
+["copy", "dup"]
+["copy"]
+:copied

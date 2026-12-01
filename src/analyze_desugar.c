@@ -360,6 +360,58 @@ int desugar_json_state_to_json(Compiler *c) {
   return changed;
 }
 
+/* `super` in a program's initialize_dup or initialize_clone reaches
+   Object's, which calls initialize_copy with the original, as CRuby's does:
+   the program's initialize_copy on the class's chain, or nothing. dup and
+   clone call the program's initialize_dup and initialize_clone ahead of
+   initialize_copy (emit_object_dup_call); a super that reaches no def of
+   the name of the program's is that call. (One in a block keeps its form.) */
+int desugar_copy_hook_supers(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  const int *par = NULL;
+  for (int mi = 1; mi < c->nscopes; mi++) {
+    Scope *s = &c->scopes[mi];
+    if (!s->name || s->def_node < 0 || s->class_id < 0 || s->is_cmethod || s->nparams < 1 || !s->pnames[0]) continue;
+    if (!sp_streq(s->name, "initialize_dup") && !sp_streq(s->name, "initialize_clone")) continue;
+    int k = s->class_id, p = c->classes[k].parent;
+    if (p >= 0 && call_target(c, -1, p, s->name, 0, NULL) >= 0) continue;
+    int copy = call_target(c, -1, k, "initialize_copy", 0, NULL) >= 0;
+    if (!par) par = comp_parent_map(c);
+    int lo = s->def_node, hi = nt->count;
+    for (int id = lo + 1; id < hi; id++) {
+      NodeKind nk = nt_kind(nt, id);
+      if (nk != NK_SuperNode && nk != NK_ForwardingSuperNode) continue;
+      /* (one of this def's own: its enclosing def is this one, and no block or other scope lies between) */
+      int q = par[id], own = 0;
+      for (; q >= 0; q = par[q]) {
+        NodeKind qk = nt_kind(nt, q);
+        if (q == s->def_node) { own = 1; break; }
+        if (nt_is_scope_owner_kind(qk) || qk == NK_BlockNode || qk == NK_LambdaNode) break;
+      }
+      if (!own) continue;
+      if (!copy) { nt_node_reset(nt, id, "NilNode"); changed = 1; continue; }
+      int rd = nt_new_node(nt, "LocalVariableReadNode");
+      int args = nt_new_node(nt, "ArgumentsNode");
+      if (rd < 0 || args < 0) continue;
+      nt_node_set_str(nt, rd, "name", s->pnames[0]);
+      nt_node_set_int(nt, rd, "depth", 0);
+      nt_node_set_arr(nt, args, "arguments", &rd, 1);
+      comp_grow_node_arrays(c);
+      c->nscope[rd] = c->nscope[id];
+      c->nscope[args] = c->nscope[id];
+      nt_node_reset(nt, id, "CallNode");
+      nt_node_set_str(nt, id, "name", "initialize_copy");
+      nt_node_set_ref(nt, id, "receiver", -1);
+      nt_node_set_ref(nt, id, "arguments", args);
+      nt_node_set_ref(nt, id, "block", -1);
+      nt_set_ignore_visibility(nt, id, 1);
+      changed = 1;
+    }
+  }
+  return changed;
+}
+
 /* A bare `new(...)` in a class body (`MAP = { 0 => new(0) }`, `ONE = new(1)`)
    is a call on the class itself, which is the implicit self there. Nothing
    resolved it: the constant it initialised typed unknown and was dropped,

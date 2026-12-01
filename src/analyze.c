@@ -159,7 +159,7 @@ int method_name_implicitly_invoked(const char *nm) {
                     the generated dispatch behind sp_user_to_io_hook, so nothing
                     in the program names it (#4105-adjacent, the TLS socket
                     shape) */
-    "initialize_copy",
+    "initialize_copy", "initialize_dup", "initialize_clone",
     "succ",      /* Range#each over the program's objects steps by it, through
                     the generated dispatch behind sp_obj_succ_hook */
     /* the materializer synthesized for a class that includes Enumerable: the
@@ -53254,6 +53254,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_reopen_implicit_self", desugar_reopen_implicit_self(c));     /* `last` in `class Range; def m` -> self.last */
     ch |= AN_PASS("desugar_include_math", desugar_include_math(c));             /* include Math: sqrt(x) -> Math.sqrt(x) */
     ch |= AN_PASS("desugar_json_state_to_json", desugar_json_state_to_json(c));   /* x.to_json(st) -> JSON.__to_json(x, st) */
+    ch |= AN_PASS("desugar_copy_hook_supers", desugar_copy_hook_supers(c));     /* super in initialize_dup -> initialize_copy(o) */
     ch |= AN_PASS("desugar_bare_spawn", desugar_bare_spawn(c));               /* spawn(...) -> Process.spawn(...) */
     ch |= AN_PASS("desugar_kernel_recv", desugar_kernel_recv(c));              /* Kernel.puts x -> puts x */
     ch |= AN_PASS("desugar_builtin_alias_calls", desugar_builtin_alias_calls(c)); /* Params#to_params_hash -> to_h */

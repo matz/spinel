@@ -1416,7 +1416,11 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         const char *cn = dci->c_name;
         int defcls = -1;
         MethodLookup icm;
-        int ic = cplan_hook_target(c, id, dup_cls, "initialize_copy", &icm);
+        /* dup calls initialize_dup and clone initialize_clone, whose Object
+           form calls initialize_copy: the program's own of the copy's name
+           first (desugar_copy_hook_supers), then its initialize_copy */
+        int ic = cplan_hook_target(c, id, dup_cls, sp_streq(name, "dup") ? "initialize_dup" : "initialize_clone", &icm);
+        if (ic < 0) ic = cplan_hook_target(c, id, dup_cls, "initialize_copy", &icm);
         if (ic >= 0) defcls = icm.def_class;
         LocalVar *icp = (ic >= 0 && c->scopes[ic].nparams >= 1)
           ? scope_local(&c->scopes[ic], c->scopes[ic].pnames[0]) : NULL;

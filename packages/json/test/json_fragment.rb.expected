@@ -11,4 +11,4 @@
 " 42"
 " 42"
 true
-" no implicit conversion of Integer into String"
+"no implicit conversion of Integer into String"

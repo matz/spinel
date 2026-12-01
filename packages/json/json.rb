@@ -69,6 +69,11 @@ module JSON
   # tree innermost-first, the order in which json's own parser calls on_load.
 
   # parse flags, as sp_json.c reads them (SP_JSON_PF_*)
+  # The ruby/json release whose behavior this package follows (its parser's
+  # messages and defaults are 2.18.0's; its Coder's block takes `is_key`,
+  # 2.15.2's), for the libraries that read it to choose a code path.
+  VERSION = "2.18.0"
+
   PARSE_DUPLICATES = 1 # :nodoc:
   PARSE_NAN = 2 # :nodoc:
   PARSE_TRAILING = 4 # :nodoc:
@@ -416,7 +421,7 @@ module JSON
   Fragment = Struct.new(:json) do
     def initialize(json)
       string = String.try_convert(json)
-      raise TypeError, " no implicit conversion of #{json.class} into String" unless string
+      raise TypeError, "no implicit conversion of #{json.class} into String" unless string
       super(string)
     end
 

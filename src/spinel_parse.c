@@ -1442,126 +1442,119 @@ static bool sp_pre_pm_op_visit(const pm_node_t *node, void *data) {
   return true;
 }
 
-static int sp_pre_pm_eval(const pm_parser_t *p, const pm_node_t *node, const SpPreFileCtx *ctx,
-                          int allow_bare, SpPreVal *out, int *used_const, int depth) {
-  if (!node || !ctx || depth > 64) return 0;
-  switch (PM_NODE_TYPE(node)) {
-    case PM_TRUE_NODE: *out = (SpPreVal){ .kind = SP_PRE_BOOL, .b = 1 }; return 1;
-    case PM_FALSE_NODE: *out = (SpPreVal){ .kind = SP_PRE_BOOL, .b = 0 }; return 1;
-    case PM_NIL_NODE: *out = (SpPreVal){ .kind = SP_PRE_NIL }; return 1;
-    case PM_INTEGER_NODE: {
-      pm_integer_t *iv = &((pm_integer_node_t *)node)->value;
-      if (pm_int_overflows(iv)) return 0;
-      *out = (SpPreVal){ .kind = SP_PRE_INT, .i = pm_int_value(iv) };
-      return 1;
-    }
-    case PM_STRING_NODE: {
-      const pm_string_t *u = &((const pm_string_node_t *)node)->unescaped;
-      *out = (SpPreVal){ .kind = SP_PRE_STR, .s = (const char *)pm_string_source(u), .slen = pm_string_length(u) };
-      return 1;
-    }
-    case PM_PARENTHESES_NODE: {
-      const pm_node_t *body = ((const pm_parentheses_node_t *)node)->body;
-      if (!body) { *out = (SpPreVal){ .kind = SP_PRE_NIL }; return 1; }
-      return sp_pre_pm_eval(p, body, ctx, allow_bare, out, used_const, depth + 1);
-    }
-    case PM_STATEMENTS_NODE: {
-      const pm_node_list_t *b = &((const pm_statements_node_t *)node)->body;
-      return b->size == 1 ? sp_pre_pm_eval(p, b->nodes[0], ctx, allow_bare, out, used_const, depth + 1) : 0;
-    }
-    case PM_CONSTANT_READ_NODE: case PM_CONSTANT_PATH_NODE: {
-      const char *nm = NULL; size_t len = 0;
-      if (sp_pre_pm_const_name(p, node, &nm, &len, allow_bare) &&
-          sp_pre_lookup_const(nm, len, ctx->allow_engine, ctx->allow_platform,
-                              ctx->allow_version, ctx->def_shadowed, out)) {
-        *used_const = 1;
-        return 1;
-      }
-      return 0;
-    }
-    case PM_DEFINED_NODE: {
-      const char *nm = NULL; size_t len = 0;
-      if (sp_pre_pm_const_name(p, ((const pm_defined_node_t *)node)->value, &nm, &len, allow_bare) &&
-          (!ctx->cli_defined_only || sp_pre_define_index(nm, len) >= 0) &&
-          sp_pre_defined_const_fixed(nm, len, ctx->has_remove_const) == 1) {
-        *used_const = 1;
-        *out = (SpPreVal){ .kind = SP_PRE_STR, .s = "constant", .slen = 8 };
-        return 1;
-      }
-      return 0;
-    }
-    case PM_AND_NODE: case PM_OR_NODE: {
-      int is_and = PM_NODE_TYPE(node) == PM_AND_NODE;
-      const pm_node_t *l = is_and ? ((const pm_and_node_t *)node)->left : ((const pm_or_node_t *)node)->left;
-      const pm_node_t *r = is_and ? ((const pm_and_node_t *)node)->right : ((const pm_or_node_t *)node)->right;
-      int lc = 0; SpPreVal lv;
-      if (!sp_pre_pm_eval(p, l, ctx, allow_bare, &lv, &lc, depth + 1)) return 0;
-      int lt = sp_pre_val_truthy(&lv);
-      if ((is_and && !lt) || (!is_and && lt)) {
-        *used_const |= lc;
-        *out = lv;
-        return 1;
-      }
-      int rc = 0; SpPreVal rv;
-      if (!sp_pre_pm_eval(p, r, ctx, allow_bare, &rv, &rc, depth + 1)) return 0;
-      *used_const |= (lc | rc);
-      *out = rv;
-      return 1;
-    }
-    case PM_CALL_NODE: {
-      const pm_call_node_t *c = (const pm_call_node_t *)node;
-      if (c->block || !c->receiver || ctx->core_ops_reopened) return 0;
-      int snav = PM_NODE_FLAG_P(node, PM_CALL_NODE_FLAGS_SAFE_NAVIGATION);
-      const pm_constant_t *nm = pm_constant_pool_id_to_constant(&p->constant_pool, c->name);
-      char op[32];
-      if (nm->length >= sizeof op) return 0;
-      memcpy(op, nm->start, nm->length);
-      op[nm->length] = '\0';
-      size_t ac = c->arguments ? c->arguments->arguments.size : 0;
-      pm_node_t **av = c->arguments ? c->arguments->arguments.nodes : NULL;
-      if (!snav && ctx->allow_object && strcmp(op, "const_defined?") == 0 && ac == 1) {
-        const char *rn = NULL; size_t rl = 0;
-        const pm_string_t *arg_s = PM_NODE_TYPE(av[0]) == PM_SYMBOL_NODE ? &((const pm_symbol_node_t *)av[0])->unescaped :
-                                   PM_NODE_TYPE(av[0]) == PM_STRING_NODE ? &((const pm_string_node_t *)av[0])->unescaped : NULL;
-        if (arg_s && sp_pre_pm_const_name(p, c->receiver, &rn, &rl, allow_bare) && rl == 6 && memcmp(rn, "Object", 6) == 0 &&
-            (!ctx->cli_defined_only || sp_pre_define_index((const char *)pm_string_source(arg_s), pm_string_length(arg_s)) >= 0) &&
-            sp_pre_defined_const_fixed((const char *)pm_string_source(arg_s), pm_string_length(arg_s), ctx->has_remove_const) == 1) {
-          *used_const = 1;
-          *out = (SpPreVal){ .kind = SP_PRE_BOOL, .b = 1 };
-          return 1;
-        }
-        return 0;
-      }
-      int rc = 0; SpPreVal rv;
-      if (!sp_pre_pm_eval(p, c->receiver, ctx, allow_bare, &rv, &rc, depth + 1)) return 0;
-      if (snav && rv.kind == SP_PRE_NIL) return 0;
-      if (ac == 0) {
-        if (!sp_pre_eval_unary(&rv, op, out)) return 0;
-        *used_const |= rc;
-        return 1;
-      }
-      if (strcmp(op, "start_with?") == 0 || strcmp(op, "end_with?") == 0) {
-        if (ac > 16) return 0;
-        SpPreVal avals[16];
-        int auc = rc;
-        for (size_t i = 0; i < ac; i++)
-          if (!sp_pre_pm_eval(p, av[i], ctx, allow_bare, &avals[i], &auc, depth + 1)) return 0;
-        if (!sp_pre_eval_str_affix(&rv, strcmp(op, "start_with?") == 0, avals, (int)ac, out)) return 0;
-        *used_const |= auc;
-        return 1;
-      }
-      if (ac == 1) {
-        int rrc = 0; SpPreVal av0;
-        if (!sp_pre_pm_eval(p, av[0], ctx, allow_bare, &av0, &rrc, depth + 1)) return 0;
-        if (!sp_pre_eval_binary(&rv, op, &av0, out)) return 0;
-        *used_const |= (rc | rrc);
-        return 1;
-      }
-      return 0;
-    }
-    default: return 0;
+typedef struct {
+  const pm_parser_t *p;
+  const SpPreFileCtx *ctx;
+  int allow_bare;
+  int used_const;
+} SpPrePev;
+
+static Mv sp_pre_to_mv(const SpPreVal *v) {
+  Mv m = mv_nil();
+  switch (v->kind) {
+    case SP_PRE_BOOL: m.k = v->b ? MV_TRUE : MV_FALSE; break;
+    case SP_PRE_NIL:  m.k = MV_NIL; break;
+    case SP_PRE_INT:  m.k = MV_INT; m.i = v->i; break;
+    case SP_PRE_STR:  m.k = MV_STR; m.s = (char *)v->s; m.slen = v->slen; break;
+    default:          m.k = MV_UNDEF; break;
+  }
+  return m;
+}
+
+static int sp_pre_from_mv(const Mv *m, SpPreVal *out) {
+  switch (m->k) {
+    case MV_TRUE:  *out = (SpPreVal){ .kind = SP_PRE_BOOL, .b = 1 }; return 1;
+    case MV_FALSE: *out = (SpPreVal){ .kind = SP_PRE_BOOL, .b = 0 }; return 1;
+    case MV_NIL:   *out = (SpPreVal){ .kind = SP_PRE_NIL }; return 1;
+    case MV_INT:   *out = (SpPreVal){ .kind = SP_PRE_INT, .i = m->i }; return 1;
+    case MV_STR:   *out = (SpPreVal){ .kind = SP_PRE_STR, .s = m->s, .slen = m->slen }; return 1;
+    default:       return 0;
   }
 }
+
+static int sp_pre_pev_node(PevCtx *ev, pm_node_t *node, Mv *out) {
+  SpPrePev *st = ev->user;
+  pm_node_type_t t = PM_NODE_TYPE(node);
+  const char *nm = NULL; size_t len = 0;
+  if (t == PM_CONSTANT_READ_NODE || t == PM_CONSTANT_PATH_NODE) {
+    SpPreVal pv;
+    if (sp_pre_pm_const_name(st->p, node, &nm, &len, st->allow_bare) &&
+        sp_pre_lookup_const(nm, len, st->ctx->allow_engine, st->ctx->allow_platform,
+                            st->ctx->allow_version, st->ctx->def_shadowed, &pv)) {
+      st->used_const = 1;
+      *out = sp_pre_to_mv(&pv);
+      return 1;
+    }
+    return 0;
+  }
+  if (t == PM_DEFINED_NODE) {
+    if (sp_pre_pm_const_name(st->p, ((const pm_defined_node_t *)node)->value, &nm, &len, st->allow_bare) &&
+        (!st->ctx->cli_defined_only || sp_pre_define_index(nm, len) >= 0) &&
+        sp_pre_defined_const_fixed(nm, len, st->ctx->has_remove_const) == 1) {
+      st->used_const = 1;
+      SpPreVal pv = { .kind = SP_PRE_STR, .s = "constant", .slen = 8 };
+      *out = sp_pre_to_mv(&pv);
+      return 1;
+    }
+    return 0;
+  }
+  return 0;
+}
+
+static int sp_pre_pev_call(PevCtx *ev, pm_call_node_t *c, Mv *out) {
+  SpPrePev *st = ev->user;
+  if (c->block || !c->receiver || st->ctx->core_ops_reopened) return 0;
+  int snav = PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_SAFE_NAVIGATION);
+  const pm_constant_t *nm = pm_constant_pool_id_to_constant(&st->p->constant_pool, c->name);
+  char op[32];
+  if (nm->length >= sizeof op) return 0;
+  memcpy(op, nm->start, nm->length);
+  op[nm->length] = '\0';
+  size_t ac = c->arguments ? c->arguments->arguments.size : 0;
+  pm_node_t **av = c->arguments ? c->arguments->arguments.nodes : NULL;
+  if (!snav && st->ctx->allow_object && strcmp(op, "const_defined?") == 0 && ac == 1) {
+    const char *rn = NULL; size_t rl = 0;
+    const pm_string_t *arg_s = PM_NODE_TYPE(av[0]) == PM_SYMBOL_NODE ? &((const pm_symbol_node_t *)av[0])->unescaped :
+                               PM_NODE_TYPE(av[0]) == PM_STRING_NODE ? &((const pm_string_node_t *)av[0])->unescaped : NULL;
+    if (arg_s && sp_pre_pm_const_name(st->p, c->receiver, &rn, &rl, st->allow_bare) && rl == 6 && memcmp(rn, "Object", 6) == 0 &&
+        (!st->ctx->cli_defined_only || sp_pre_define_index((const char *)pm_string_source(arg_s), pm_string_length(arg_s)) >= 0) &&
+        sp_pre_defined_const_fixed((const char *)pm_string_source(arg_s), pm_string_length(arg_s), st->ctx->has_remove_const) == 1) {
+      st->used_const = 1;
+      *out = mv_nil(); out->k = MV_TRUE;
+      return 1;
+    }
+    return 0;
+  }
+  Mv rm; SpPreVal rv, res;
+  if (!pev_eval(ev, c->receiver, &rm) || !sp_pre_from_mv(&rm, &rv)) return 0;
+  if (snav && rv.kind == SP_PRE_NIL) return 0;
+  if (ac == 0) {
+    if (!sp_pre_eval_unary(&rv, op, &res)) return 0;
+    *out = sp_pre_to_mv(&res);
+    return 1;
+  }
+  if (strcmp(op, "start_with?") == 0 || strcmp(op, "end_with?") == 0) {
+    if (ac > 16) return 0;
+    SpPreVal avals[16];
+    for (size_t i = 0; i < ac; i++) {
+      Mv am;
+      if (!pev_eval(ev, av[i], &am) || !sp_pre_from_mv(&am, &avals[i])) return 0;
+    }
+    if (!sp_pre_eval_str_affix(&rv, strcmp(op, "start_with?") == 0, avals, (int)ac, &res)) return 0;
+    *out = sp_pre_to_mv(&res);
+    return 1;
+  }
+  if (ac == 1) {
+    Mv am; SpPreVal av0;
+    if (!pev_eval(ev, av[0], &am) || !sp_pre_from_mv(&am, &av0)) return 0;
+    if (!sp_pre_eval_binary(&rv, op, &av0, &res)) return 0;
+    *out = sp_pre_to_mv(&res);
+    return 1;
+  }
+  return 0;
+}
+
+static const PevHooks sp_pre_pev_hooks = { NULL, sp_pre_pev_node, sp_pre_pev_call };
 
 /* 1 if provably truthy, 0 if provably falsy, -1 otherwise.
  * When allow_pure_lit == 0, only predicates that depend on a provably fixed
@@ -1569,10 +1562,18 @@ static int sp_pre_pm_eval(const pm_parser_t *p, const pm_node_t *node, const SpP
  * or target-fixed defined?) are folded. */
 static int sp_pre_pm_truth(const pm_parser_t *p, const pm_node_t *node, const SpPreFileCtx *ctx,
                            int allow_bare, int allow_pure_lit) {
-  int used = 0; SpPreVal v;
-  if (!sp_pre_pm_eval(p, node, ctx, allow_bare, &v, &used, 0)) return -1;
-  if (!allow_pure_lit && !used) return -1;
-  return sp_pre_val_truthy(&v) ? 1 : 0;
+  if (!node || !ctx) return -1;
+  SpPrePev st = { p, ctx, allow_bare, 0 };
+  PevCtx ev;
+  memset(&ev, 0, sizeof ev);
+  ev.hooks = &sp_pre_pev_hooks;
+  ev.user = &st;
+  ev.borrow_str = 1;
+  ev.pre_mode = 1;
+  Mv v;
+  if (!pev_eval(&ev, (pm_node_t *)node, &v)) return -1;
+  if (!allow_pure_lit && !st.used_const) return -1;
+  return mv_truthy(v) ? 1 : 0;
 }
 
 /* `pre` is the file's constant-guard facts (sp_pre_pm_truth): an alias in a
@@ -5819,8 +5820,11 @@ static int sp_req_bind(const SpReqCtx *x, PevCtx *ev, const pm_local_variable_re
    Open when a local it reads is no known value or the evaluator does not
    know the rest. */
 static void sp_req_paths(const SpReqCtx *x, const pm_node_t *arg, SpPaths *out) {
+  PevVar loc_buf[64];
   PevCtx ev;
   memset(&ev, 0, sizeof ev);
+  ev.loc = loc_buf;
+  ev.loc_cap = 64;
   ev.dir = x->dir;
   SpReads rs = { { NULL }, 0, 0 };
   pm_visit_node(arg, sp_reads_visit, &rs);

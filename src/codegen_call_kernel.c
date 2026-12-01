@@ -541,7 +541,7 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
          sp_int is a Bignum), and the guard boxes its answer the same way. */
       Repr result = repr_of(c, id);
       TyKind rt9 = result.as_ty;
-      if ((at == TY_INT || at == TY_FLOAT) && (rt9 == TY_INT || result.kind == RK_BOXED) &&
+      if ((ty_is_int_or_float(at)) && (rt9 == TY_INT || result.kind == RK_BOXED) &&
           call_returns_nullable_int(c, av[0])) {
         char ref[24];
         buf_puts(b, "({ "); emit_sentinel_bind(c, at, av[0], ref, sizeof ref, b);
@@ -554,13 +554,13 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       /* (a String the share rule holds as a handle reads as its bytes: it
          fell to the TypeError below, `Integer($&)` held in a local under
          --int-overflow=promote) */
-      else if ((at == TY_STRING || at == TY_STRBUF) && repr_of(c, id).kind == RK_BOXED) {   /* promote mode: a Bignum past sp_int */
+      else if ((ty_is_string(at)) && repr_of(c, id).kind == RK_BOXED) {   /* promote mode: a Bignum past sp_int */
         buf_puts(b, "sp_str_to_i_promote(");
         if (at == TY_STRBUF) { buf_puts(b, "SP_STR_B("); emit_expr(c, av[0], b); buf_puts(b, ")"); }
         else emit_expr(c, av[0], b);
         buf_puts(b, ", 0, 1)");
       }
-      else if (at == TY_STRING || at == TY_STRBUF) {
+      else if (ty_is_string(at)) {
         buf_puts(b, "sp_str_to_i_strict(");
         if (at == TY_STRBUF) { buf_puts(b, "SP_STR_B("); emit_expr(c, av[0], b); buf_puts(b, ")"); }
         else emit_expr(c, av[0], b);
@@ -631,7 +631,7 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
         if (at == TY_UNKNOWN && (ek == NK_HashNode || ek == NK_KeywordHashNode || ek == NK_ArrayNode))
           at = TY_POLY_ARRAY; }
       /* the Float twin of Integer's nullable arm above */
-      if ((at == TY_INT || at == TY_FLOAT) && call_returns_nullable_int(c, av[0])) {
+      if ((ty_is_int_or_float(at)) && call_returns_nullable_int(c, av[0])) {
         char ref[24];
         buf_puts(b, "({ "); emit_sentinel_bind(c, at, av[0], ref, sizeof ref, b);
         buf_puts(b, "if (!"); emit_slot_truthy(at, ref, b);
@@ -814,7 +814,7 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
        took the whole statement with it */
     if (is_format_alias(name) && ac == 0) {
       TyKind ft = comp_ntype(c, id);
-      if (ft == TY_UNKNOWN || ft == TY_VOID) ft = TY_STRING;
+      if (ty_is_unknown_or_void(ft)) ft = TY_STRING;
       buf_printf(b, "(sp_raise_cls(\"ArgumentError\", \"too few arguments\"), %s)", default_value_from_compiler(c, ft));
       return 1;
     }
@@ -991,7 +991,7 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       return 1;
     }
     buf_puts(b, "((void)sp_sleep(");
-    if (sr.kind == RK_OPT && (st == TY_INT || st == TY_FLOAT)) {   /* a nullable number: its nil sleeps until #wakeup, as a literal nil does */
+    if (sr.kind == RK_OPT && (ty_is_int_or_float(st))) {   /* a nullable number: its nil sleeps until #wakeup, as a literal nil does */
       int tn = ++g_tmp;
       buf_printf(b, "({ %s _t%d = ", st == TY_INT ? "sp_oint" : "sp_ofloat", tn); emit_oint_expr(c, argv[0], st, b);
       buf_printf(b, "; _t%d.nil ? (sp_sleep_forever(), 0.0) : (sp_float)_t%d.v; })", tn, tn);
@@ -1185,7 +1185,7 @@ void emit_env_store_value(Compiler *c, int id, const int *argv, TyKind face, Buf
   if (face == TY_STRBUF) buf_puts(b, "sp_strface_h_box(");
   else if (face == TY_STRING) buf_puts(b, "sp_strface_b_box(");
   buf_printf(b, "sp_env_aset(_t%d, _t%d, %d)%s; })", key, value, nt_attr_write(c->nt, id),
-             face == TY_STRBUF || face == TY_STRING ? ")" : "");
+             ty_is_string(face) ? ")" : "");
 }
 /* The value ENV.delete(k)'s literal block answers when k is unset: its
    last statement (codegen_internal.h; repr_call_returns_handle asks it) */
@@ -1351,7 +1351,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     if (blk >= 0) {
       TyKind bt = repr_of(c, id).as_ty;
       /* NIL: a body whose tail is a break-less loop; ride the int slot (0). */
-      int was_nil_typed = bt == TY_UNKNOWN || bt == TY_VOID || bt == TY_NIL;
+      int was_nil_typed = ty_is_nil_void_or_unknown(bt);
       if (was_nil_typed) bt = TY_INT;
       int ptr = proc_slot_is_ptr(bt);
       int t = ++g_tmp;
@@ -1454,7 +1454,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         TyKind lt = lr.as_ty;
         /* TY_NIL includes a tail `loop { throw ... }` (a break-less loop
            infers nil): it produces no value to store, only effects. */
-        if (last_throw || lt == TY_VOID || lt == TY_UNKNOWN || lt == TY_NIL) {
+        if (last_throw || ty_is_nil_void_or_unknown(lt)) {
           emit_stmt(c, last, g_pre, g_indent + 1);
         }
         else {
@@ -1524,7 +1524,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     if (argc >= 2) emit_boxed(c, argv[1], b);
     else buf_puts(b, "sp_box_nil()");
     buf_puts(b, ")");
-    buf_printf(b, "; %s; })", vt == TY_VOID || vt == TY_UNKNOWN || vt == TY_NIL ? "sp_box_nil()" : raise_tail_value_c(c, vt));
+    buf_printf(b, "; %s; })", ty_is_nil_void_or_unknown(vt) ? "sp_box_nil()" : raise_tail_value_c(c, vt));
     return 1;
   }
 

@@ -751,7 +751,7 @@ void emit_rationalize_eps_raise(Compiler *c, int arg, Buf *b) {
 void emit_rationalize_eps_float(Compiler *c, int arg, TyKind et, Buf *b) {
   if (et == TY_RATIONAL) { buf_puts(b, "sp_rational_to_f("); emit_expr(c, arg, b); buf_puts(b, ")"); }
   else if (et == TY_COMPLEX) { buf_puts(b, "sp_complex_abs("); emit_expr(c, arg, b); buf_puts(b, ")"); }
-  else if (et == TY_POLY || et == TY_UNKNOWN) {
+  else if (ty_is_untyped(et)) {
     int t = ++g_tmp;
     buf_puts(b, "({ "); t = hold_operand(c, arg, TY_POLY, 1, t, 1, " ", b);
     buf_printf(b, "sp_poly_to_f_with_rational(sp_poly_abs(_t%d)); })", t);

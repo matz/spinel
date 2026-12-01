@@ -749,7 +749,7 @@ int emit_builtin_op_arm_boxed(Compiler *c, int id, int recv, TyKind rt, const ch
   BopArgs a = { c, argv };
   TyKind res = bop_native_result_args(op, rt, argc, bop_arg_ntype, &a, an_bop_facts(c, op, id));
   const TyTraits *tr = ty_traits_of(res);
-  if (res == TY_UNKNOWN || res == TY_VOID) return 0;   /* a kind inference types in a rule of its own */
+  if (ty_is_unknown_or_void(res)) return 0;   /* a kind inference types in a rule of its own */
   if (res != TY_POLY && res != TY_STRING && !(tr && tr->box_text)) return 0;
   Buf ab; memset(&ab, 0, sizeof ab);
   BopCtx x = { id, recv, argc, rt, name, op, NULL, 0 };

@@ -33,7 +33,7 @@ static int reader_ivar_has_nilbit(Compiler *c, int cid, const char *nm) {
    attr reader, whose own answer is its field's (reader_ivar_has_nilbit). */
 static int dispatch_answers_nil(Compiler *c, int call, int cid, const char *nm, int mi) {
   if (mi >= 0 && method_ret_is_oint(&c->scopes[mi])) return 1;
-  int any_nil = mi >= 0 && (c->scopes[mi].ret == TY_NIL || c->scopes[mi].ret == TY_VOID), overridden = 0;
+  int any_nil = mi >= 0 && (ty_is_nil_or_void(c->scopes[mi].ret)), overridden = 0;
   int nd = 0; const int *ds = comp_descendants(c, cid, &nd);
   for (int k = 0; k < nd; k++) {
     MethodLookup ml = { .def_class = -1 };
@@ -41,7 +41,7 @@ static int dispatch_answers_nil(Compiler *c, int call, int cid, const char *nm, 
     if (omi < 0 || omi == mi || ml.def_class != ds[k]) continue;
     overridden = 1;
     if (method_ret_is_oint(&c->scopes[omi])) return 1;
-    if (c->scopes[omi].ret == TY_NIL || c->scopes[omi].ret == TY_VOID) any_nil = 1;
+    if (ty_is_nil_or_void(c->scopes[omi].ret)) any_nil = 1;
   }
   return overridden && any_nil;
 }
@@ -168,7 +168,7 @@ static int node_is_oint_asked(Compiler *c, int node) {
       if (v >= 0 && (nt_kind(nt, v) == NK_NilNode || node_has_oint_form(c, v))) return 1;
     }
     /* a reader that only answers nil: `&&=` never assigns, and answers its nil */
-    if (rmi >= 0 && k == NK_CallAndWriteNode && (c->scopes[rmi].ret == TY_NIL || c->scopes[rmi].ret == TY_VOID)) return 1;
+    if (rmi >= 0 && k == NK_CallAndWriteNode && (ty_is_nil_or_void(c->scopes[rmi].ret))) return 1;
     if (rmi >= 0) return method_ret_is_oint(&c->scopes[rmi]);
     /* an attr's `||=` stores a nil field's replacement and answers it: nil
        only where the value can be */
@@ -340,7 +340,7 @@ static int node_is_oint_asked(Compiler *c, int node) {
     else if (rt == TY_CLASS && nullable_int_value(c, node)) return 1;
     /* a builtin value's method the program reopened its class with
        (`class Symbol; def mark = ...`) */
-    if (mi < 0 && !io_bi && r >= 0 && rt != TY_POLY && rt != TY_UNKNOWN && !ty_is_object(rt))
+    if (mi < 0 && !io_bi && r >= 0 && !ty_is_untyped(rt) && !ty_is_object(rt))
       mi = comp_builtin_kind_reopen_mi(c, node, rt, nm);
     /* ... or the one the plan binds to the call (a root class's, a poly
        receiver's included): its return form is the call's */
@@ -348,7 +348,7 @@ static int node_is_oint_asked(Compiler *c, int node) {
       mi = cplan_reopen_target(c, cplan_user(c, node));
     /* a method whose return widened past the call's (a yielding method
        answering its block, typed per call site): the call's own analysis */
-    if (mi >= 0 && (c->scopes[mi].ret == TY_POLY || c->scopes[mi].ret == TY_UNKNOWN)) return nullable_int_value(c, node);
+    if (mi >= 0 && (ty_is_untyped(c->scopes[mi].ret))) return nullable_int_value(c, node);
     /* the dispatch to a subclass's override, on an object receiver or on
        an instance method's self */
     if (mi >= 0 && oint_kind(comp_ntype(c, node))) {
@@ -377,7 +377,7 @@ static int node_is_oint_asked(Compiler *c, int node) {
       TyKind at = a1a && a1n == 1 ? comp_ntype(c, a1a[0]) : TY_UNKNOWN;
       /* a builtin receiver with no `<=>` of its own (a Regexp, a Proc, a
          Queue, an exception) takes a reopened Object's: its answer's form */
-      if (r >= 0 && rt != TY_POLY && rt != TY_UNKNOWN && !ty_is_object(rt) && !oint_kind(rt) &&
+      if (r >= 0 && !ty_is_untyped(rt) && !ty_is_object(rt) && !oint_kind(rt) &&
           rt != TY_BIGINT && rt != TY_RATIONAL && rt != TY_STRING && rt != TY_SYMBOL && rt != TY_TIME &&
           !ty_is_array(rt)) {
         int oc = comp_core_class(c, CORE_OBJECT);
@@ -534,7 +534,7 @@ static int node_is_oint_asked(Compiler *c, int node) {
     if (r >= 0 && md_recv && (sp_streq(nm, "bytebegin") || sp_streq(nm, "byteend"))) return 1;
     if (is_range_bound_reader(nm) && r >= 0 &&
         (md_recv || rt == TY_RANGE || rt == TY_FLOAT_RANGE)) return 1;
-    if (r >= 0 && (rt == TY_INT_ARRAY || rt == TY_FLOAT_ARRAY)) {
+    if (r >= 0 && (ty_is_num_array(rt))) {
       /* an Integer / Float array's element answers: nil when empty or missing */
       if (an2 == 0 && blk < 0 &&
           (sp_streq(nm, "first") || sp_streq(nm, "last") || sp_streq(nm, "sample"))) return 1;
@@ -551,7 +551,7 @@ static int node_is_oint_asked(Compiler *c, int node) {
         (sp_streq(nm, "min") || sp_streq(nm, "max"))) return 1;
     /* a typed Array's sum(seed) with a seed that may be nil answers it over
        no elements (emit_poly_sum_seed, unboxed into the oint) */
-    if (r >= 0 && (rt == TY_INT_ARRAY || rt == TY_FLOAT_ARRAY) && an2 == 1 && blk < 0 && sp_streq(nm, "sum")) {
+    if (r >= 0 && (ty_is_num_array(rt)) && an2 == 1 && blk < 0 && sp_streq(nm, "sum")) {
       int sn; const int *sav = nt_call_args(nt, node, &sn);
       if (sav && sn == 1 && oint_kind(comp_ntype(c, sav[0])) && nullable_int_value(c, sav[0])) return 1;
     }
@@ -656,7 +656,7 @@ static void repr_slot_storage(Repr *r, const LocalVar *lv) {
    mark (`marked`, nullable_int_elem), a pointer one's the nil fact's
    (`pmarked`, obj_elem_may_nil: a nil stored, or a gap left). */
 static int repr_elem_nil(TyKind elem, int marked, int pmarked) {
-  if (elem == TY_INT || elem == TY_FLOAT) return marked != 0;
+  if (ty_is_int_or_float(elem)) return marked != 0;
   return nil_fact_tracked(elem) && pmarked;
 }
 
@@ -752,7 +752,7 @@ static int repr_nil_scalar_form(const Compiler *c, int node, TyKind t, int *prod
   Compiler *mc = (Compiler *)c;
   int r = 0;
   an_pure_read_begin();
-  if (node >= 0 && (t == TY_INT || t == TY_FLOAT)) {
+  if (node >= 0 && (ty_is_int_or_float(t))) {
     int p = node_is_oint(mc, node);
     if (producer) *producer = p;
     r = p || repr_leaf_slot_is_opt(mc, node);
@@ -943,7 +943,7 @@ int repr_string_iterator_handle(Compiler *c, int node) {
   int recv = nt_ref(nt, node, "receiver"), block = nt_ref(nt, node, "block");
   if (recv < 0 || nt_kind(nt, block) != NK_BlockNode) return 0;
   TyKind rt = comp_ntype(c, recv);
-  if (rt != TY_STRING && rt != TY_STRBUF) return 0;
+  if (!ty_is_string(rt)) return 0;
   const IterRow *row = iter_row_of(rt, view_call_name(c, node), 0);
   return row && row->runs == IR_ONCE && row->answer == IA_RECV &&
          row->nyield == 1 && row->yield[0] == YS_RECV &&
@@ -978,7 +978,7 @@ int repr_native_call_handle(Compiler *c, int v) {
   NodeKind k = nt_kind(nt, v);
   if (k != NK_CallNode && k != NK_SuperNode && k != NK_ForwardingSuperNode) return 0;
   TyKind t = comp_ntype_settled(c, v);
-  if (t != TY_STRING && t != TY_STRBUF) return 0;
+  if (!ty_is_string(t)) return 0;
   if (k == NK_CallNode) {
     if (cplan_builtin_handle_row(c, v)) return 1;
     if (repr_env_string_handle(c, v) || strbuf_io_outbuf(c, v) >= 0) return 1;
@@ -1146,7 +1146,7 @@ int repr_env_store_operand(Compiler *c, int v) {
   if (recv < 0 || !name || !is_store_alias(name) || argc != 2 ||
       !env_value_recv(c, recv, comp_ntype(c, recv))) return -1;
   TyKind ty = comp_ntype_settled(c, argv[1]);
-  return ty == TY_STRING || ty == TY_STRBUF ? argv[1] : -1;
+  return ty_is_string(ty) ? argv[1] : -1;
 }
 /* Does string conversion `node` hand on a handle: the operand it ends in,
    through further conversions, is a boxed value or a route that carries
@@ -1170,7 +1170,7 @@ static int repr_strbuf_src(const Compiler *c, int node, TyKind t) {
      as any String of either face is: an argument held ahead of its call
      as its handle is bound as that handle, and a consumer of bytes without
      a face of its own (eql?, casecmp?) reads the bound text as it is */
-  if ((t == TY_STRING || t == TY_STRBUF) && k == NK_CallNode && one_str_elem_call(mc, node, TY_UNKNOWN)) return RS_HANDLE;
+  if ((ty_is_string(t)) && k == NK_CallNode && one_str_elem_call(mc, node, TY_UNKNOWN)) return RS_HANDLE;
   if (t == TY_STRING) {
     /* a global holding the handle (--share-strings): its read boxes it */
     if (repr_static_read_kind(k)) return repr_static_share(c, node) ? RS_HANDLE : RS_NONE;
@@ -1312,7 +1312,7 @@ int repr_box_nullable_arg(Compiler *c, int v) {
     ClassInfo *ci = &c->classes[cid];
     const char *ivn = nt_str(nt, v, "name");
     int iv = comp_ivar_index(ci, ivn);
-    if (iv < 0 || (ci->ivar_types[iv] != TY_INT && ci->ivar_types[iv] != TY_FLOAT)) return 0;
+    if (iv < 0 || (!ty_is_int_or_float(ci->ivar_types[iv]))) return 0;
     return !ivar_assigned_in_initialize(c, cid, ivn);
   }
   if (nt_kind(nt, v) == NK_LocalVariableReadNode) {
@@ -1389,7 +1389,7 @@ Repr repr_of(const Compiler *c, int node) {
     r.may_nil = 1;
   /* an Integer or Float Array the analysis marked (nullable_int_elem_array
      asks the node's source, as a pure read) */
-  if (r.elem == TY_INT || r.elem == TY_FLOAT) {
+  if (ty_is_int_or_float(r.elem)) {
     an_pure_read_begin();
     r.elem_nil_marked = (unsigned)repr_elem_nil(r.elem, nullable_int_elem_array((Compiler *)c, node), 0);
     r.elem_nil_reach = (unsigned)(r.elem_nil_marked || elem_nil_reach_expr((Compiler *)c, node));
@@ -1572,7 +1572,7 @@ int repr_store_nil_fits(Compiler *c, int node, TyKind slot, int how) {
 }
 
 int repr_store_fits(Compiler *c, TyKind from, TyKind to) {
-  if (from == to || to == TY_UNKNOWN || to == TY_VOID || from == TY_UNKNOWN) return 1;
+  if (from == to || ty_is_unknown_or_void(to) || from == TY_UNKNOWN) return 1;
   /* Under the one-String mode a String slot of either face takes the
      handle: a typed container's element is the handle (sp_strelem), and a
      bytes slot reads it through SP_STR_B, which the C compiler holds the
@@ -1646,7 +1646,7 @@ static int repr_hash_widen_ok(Compiler *c, int node, TyKind from, TyKind slot) {
    provably fresh (unaliased) Array values may convert here. */
 static int repr_array_widen_ok(Compiler *c, int node, TyKind from, TyKind slot) {
   if (slot != TY_POLY_ARRAY ||
-      !(from == TY_INT_ARRAY || from == TY_FLOAT_ARRAY || from == TY_STR_ARRAY))
+      !ty_is_prim_array(from))
     return 0;
   return an_is_fresh_array_value(c, node);
 }
@@ -1663,7 +1663,7 @@ int repr_coerce_text_form(Compiler *c, int node, TyKind from, TyKind slot, int h
   if (repr_store_fits(c, from, slot) || (from == TY_NIL && repr_store_nil_fits(c, node, slot, how)))
     return CF_FIT;
   if (slot == TY_POLY) return CF_BOX;
-  if (from == TY_VOID || from == TY_NIL) return CF_NIL_SENT;
+  if (ty_is_nil_or_void(from)) return CF_NIL_SENT;
   if (slot == TY_BIGINT && from == TY_INT) return CF_INT2BIG;
   if (slot == TY_EXCEPTION && ty_is_object(from)) {
     int cid = ty_object_class(from);

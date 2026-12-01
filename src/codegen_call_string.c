@@ -167,7 +167,7 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
    leaves the prelude as it was (#11506). */
 int emit_call_regexp_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, TyKind a0) {
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
-  int first = g_pre && recv >= 0 && argc >= 1 && is_match_family(name) && rt != TY_UNKNOWN && rt != TY_VOID &&
+  int first = g_pre && recv >= 0 && argc >= 1 && is_match_family(name) && !ty_is_unknown_or_void(rt) &&
               rk != NK_SelfNode && rk != NK_StringNode && rk != NK_SymbolNode && rk != NK_NilNode &&
               rk != NK_RegularExpressionNode && nt_kind(nt, argv[0]) != NK_RegularExpressionNode &&
               subtree_has_side_effect(c, argv[0]) && g_n_argov < MAX_ARG_OVERRIDE;
@@ -353,10 +353,10 @@ no_gsub_enum:
     int are = re_lit_index(c, argv[0]);
     /* a receiver of no known type (a bare name that resolves to nothing and
        raises NameError) is boxed: the tag checks below take it */
-    int rpoly = rt == TY_POLY || rt == TY_UNKNOWN;
+    int rpoly = ty_is_untyped(rt);
     /* a numeric receiver has no =~/!~/match?/match (Object#=~ was removed):
        raise NoMethodError rather than matching the number as a string. */
-    if ((rt == TY_INT || rt == TY_FLOAT || rt == TY_BIGINT) &&
+    if ((ty_is_numeric(rt)) &&
         (is_match_family(name))) {
       const char *tn9 = rt == TY_FLOAT ? "Float" : "Integer";
       const char *dv9 = default_value_from_compiler(c, repr_of(c, id).as_ty);
@@ -490,7 +490,7 @@ no_gsub_enum:
     /* String#match?/#match with a String pattern argument: CRuby treats the
        string as a regexp source (Regexp.new(str)). Compile it at run time.
        (=~ / !~ with a String argument raise TypeError, so are excluded.) */
-    if (are < 0 && (rt == TY_STRING || rt == TY_STRBUF) && argc == 1 &&
+    if (are < 0 && (ty_is_string(rt)) && argc == 1 &&
         comp_ntype(c, argv[0]) == TY_STRING &&
         (sp_streq(name, "match?") || sp_streq(name, "match"))) {
       int ts = ++g_tmp;
@@ -617,7 +617,7 @@ no_gsub_enum:
              so a numeric receiver has no =~/!~/match?/match -- raise
              NoMethodError instead of matching the number as a string (which
              would pass a numeric into sp_re_match_p's const char* slot). */
-          if ((rt == TY_INT || rt == TY_FLOAT || rt == TY_BIGINT) &&
+          if ((ty_is_numeric(rt)) &&
               (is_match_family(name))) {
             const char *tn9 = rt == TY_FLOAT ? "Float" : "Integer";
             const char *dv9 = default_value_from_compiler(c, repr_of(c, id).as_ty);
@@ -934,7 +934,7 @@ no_gsub_enum:
                  operand_may_allocate(c, argv[0]) && !subtree_is_pure_read(c, argv[0]);
       /* a number needs no holding: its value is taken ahead of the list
          (`"%5d|" % sq(i)`) and boxed there by the call emit_boxed wrote */
-      if (runs && (at == TY_INT || at == TY_FLOAT)) {
+      if (runs && (ty_is_int_or_float(at))) {
         Buf vb; memset(&vb, 0, sizeof vb);
         emit_boxed(c, argv[0], &vb);
         char *val = NULL;
@@ -1480,7 +1480,7 @@ int emit_str_append_chain_handle(Compiler *c, int id, Buf *b) {
   if (args >= 0) nt_arr(nt, args, "arguments", &argc);
   if (recv < 0 || argc < 1 || nt_ref(nt, id, "block") >= 0) return 0;
   TyKind rt = comp_ntype(c, recv);
-  if (rt != TY_STRING && rt != TY_STRBUF) return 0;
+  if (!ty_is_string(rt)) return 0;
   int first = nt_paren_single(c->nt, recv);
   Repr rp = repr_of(c, first);
   if (rp.handle && rp.kind == RK_STRBUF) return 0;
@@ -2030,7 +2030,7 @@ static void str_mut_value_answer(Compiler *c, const BopCtx *x, const StrMutOp *o
   if (o->t >= 0 && o->boxed) {
     char tn[24];
     snprintf(tn, sizeof tn, "_t%d", o->t);
-    if (wbox || w.as_ty == TY_UNKNOWN || w.as_ty == TY_VOID) buf_puts(b, tn);
+    if (wbox || ty_is_unknown_or_void(w.as_ty)) buf_puts(b, tn);
     else emit_unbox_text(c, w.as_ty, tn, b);
   }
   else if (wbox) emit_boxed(c, o->node, b);

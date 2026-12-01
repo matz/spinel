@@ -820,7 +820,7 @@ static int nf_call(NF *f, int v) {
     return nf_recv_elem_nil(f, r, rt, res_t) ? NFW_ELEM_NIL : NFW_NONE;
   case BOPN_MAY_NIL:
     if (nf_recv_elem_nil(f, r, rt, res_t)) return NFW_ELEM_NIL;
-    return r >= 0 && (nf_container(rt) || rt == TY_STRING || rt == TY_STRBUF) ? NFW_ELEM : NFW_NIL;
+    return r >= 0 && (nf_container(rt) || ty_is_string(rt)) ? NFW_ELEM : NFW_NIL;
   case BOPN_NONE:
     return NFW_NONE;
   case BOPN_UNKNOWN:

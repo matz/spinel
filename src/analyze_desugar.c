@@ -4499,7 +4499,7 @@ static int masgn_to_ary_kept(Compiler *c, NodeTable *nt, int id, int value, int 
    converts in turn? A nested target would destructure it, and the
    desugar converts only what it can name, so such a value is left whole. */
 static int masgn_element_may_convert(Compiler *c, int id, TyKind e) {
-  return e == TY_UNKNOWN || e == TY_POLY ||
+  return ty_is_untyped(e) ||
          (ty_is_object(e) && comp_implicit_to_ary_mi(c, id, -1, ty_object_class(e)) >= 0);
 }
 /* ...and the elements of a literal value a nested target destructures
@@ -5212,7 +5212,7 @@ int desugar_curry_arity_to_int(Compiler *c) {
        later-nil method in to_int. */
     TyKind a0t = infer_type(c, a0);
     if (nt_kind(nt, a0) == NK_NilNode || a0t == TY_INT || a0t == TY_NIL ||
-        a0t == TY_POLY || a0t == TY_UNKNOWN) continue;
+        ty_is_untyped(a0t)) continue;
     const char *anm = nt_kind(nt, a0) == NK_CallNode ? nt_str(nt, a0, "name") : NULL;
     if (anm && sp_streq(anm, "to_int")) continue;
     int base = nt->count;
@@ -5770,7 +5770,7 @@ int desugar_user_match_operand(Compiler *c) {
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
     if (recv < 0 || n != 1 || !match_operand_pure(nt, recv) || !match_operand_pure(nt, av[0])) continue;
     TyKind rt = infer_type(c, recv), at = infer_type(c, av[0]);
-    if (rt != TY_STRING && rt != TY_STRBUF) continue;
+    if (!ty_is_string(rt)) continue;
     if (at == TY_REGEX || at == TY_STRING || at == TY_STRBUF || at == TY_NIL || nt_kind(nt, av[0]) == NK_RegularExpressionNode) continue;
     int arg = av[0];
     nt_node_set_arr(nt, args, "arguments", &recv, 1);
@@ -6312,7 +6312,7 @@ static int send_family_user_answers(Compiler *c, int id, int recv, const char *n
     int ci = class_recv_static_ci(c, recv);
     return ci >= 0 && send_own_in_chain(c, id, ci, name, 1);
   }
-  if (rt == TY_POLY || rt == TY_UNKNOWN) return send_poly_user_answers(c, id, recv, name);
+  if (ty_is_untyped(rt)) return send_poly_user_answers(c, id, recv, name);
   /* a builtin receiver: the program's only through a reopening of its class */
   int bcls = builtin_class_of_type(rt) ? core_of_type(rt) : -1;
   int bci = bcls >= 0 ? comp_core_class(c, bcls) : -1;
@@ -6470,7 +6470,7 @@ static int send_split_by_owner(Compiler *c, int id, const char *nm) {
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || nt_ref(nt, id, "block") >= 0 || send_top_answers(c, id, nm)) return 0;
   TyKind rt = infer_type(c, recv);
-  if (rt != TY_POLY && rt != TY_UNKNOWN) return 0;
+  if (!ty_is_untyped(rt)) return 0;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
   if (argc < 1 || argc > 65) return 0;
   NodeKind a0k = nt_kind(nt, argv[0]);
@@ -10020,7 +10020,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
         for (int k = 0; k < nrn; k++) { if (!anh_has(&answers, rn[k])) anh_add(&answers, rn[k]); else free(rn[k]); }
         free(rn);
       }
-      else if ((rt == TY_POLY || rt == TY_UNKNOWN) && !dsn_all_names(c, &all, &nall, &all_seen, &all_any))
+      else if ((ty_is_untyped(rt)) && !dsn_all_names(c, &all, &nall, &all_seen, &all_any))
         for (int d = 0; d < c->nclasses; d++) {
           if (comp_class_is_module(c, &c->classes[d])) continue;
           char **rn = NULL; int nrn = dsend_receiver_names(c, d, 0, &rn);
@@ -10048,7 +10048,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
          `pick("A").public_send(name)` raised NoMethodError on A. */
       if ((rt == TY_UNKNOWN || rt == TY_NIL) && g_infer_optimistic) continue;
       if (ty_is_object(rt)) { obj_recv = ty_object_class(rt); nown = dsend_receiver_names(c, obj_recv, 1, &own); }
-      else if (rt == TY_POLY || rt == TY_UNKNOWN) {
+      else if (ty_is_untyped(rt)) {
         int cap = 0; ANameHash seen; memset(&seen, 0, sizeof seen);
         /* the methods of the classes the receiver can be an instance of
            (cls_fact_excludes): on `Object.const_get(x).new(req)` those
@@ -11079,7 +11079,7 @@ int desugar_respond_to_probe(Compiler *c) {
                    rk == NK_FloatNode || rk == NK_RangeNode || rk == NK_RegularExpressionNode;
     if (user_rto && !lit_recv) {
       TyKind rt = infer_type(c, recv);
-      if (rt == TY_POLY || rt == TY_UNKNOWN) continue;
+      if (ty_is_untyped(rt)) continue;
       if (ty_is_object(rt) && call_target(c, id, ty_object_class(rt), RESPOND_TO_NAME, CT_METHODS, NULL) >= 0) continue;
     }
     { int pn = 0; nt_arr(nt, id, "rt_probes", &pn); if (pn > 0) continue; }  /* already probed */
@@ -11485,7 +11485,7 @@ int desugar_interp_elided_to_s(Compiler *c) {
     NodeKind lk = last >= 0 ? nt_kind(nt, last) : NK_NONE;
     if (lk == NK_YieldNode || lk == NK_StringNode || lk == NK_InterpolatedStringNode) continue;
     TyKind t = infer_type(c, body[bn - 1]);
-    if (t != TY_STRING && t != TY_STRBUF) continue;
+    if (!ty_is_string(t)) continue;
     int recv = body[bn - 1];
     if (bn > 1) {
       recv = nt_new_node(nt, "ParenthesesNode");
@@ -12012,7 +12012,7 @@ int desugar_call_or_write_reopen(Compiler *c) {
     /* (under defined? nothing runs: the operator write stays, "assignment") */
     if (recv < 0 || !attr || val < 0 || defined_operand(nt, id)) continue;
     TyKind rt = infer_type(c, recv);
-    if (rt == TY_UNKNOWN || rt == TY_VOID || rt == TY_NIL) continue;
+    if (ty_is_nil_void_or_unknown(rt)) continue;
     free(wname);
     wname = setter_name_of(attr);
     /* an object of a native class (or a subclass's) that binds both halves,
@@ -12331,7 +12331,7 @@ int desugar_index_op_write_user(Compiler *c) {
     if (!user && !lit && ci >= 0) {
       int str = 0;
       for (int m = 0; m < c->classes[ci].nmembers; m++)
-        str |= c->classes[ci].ivar_types[m] == TY_STRING || c->classes[ci].ivar_types[m] == TY_STRBUF;
+        str |= ty_is_string(c->classes[ci].ivar_types[m]);
       if (str) continue;
     }
     const char *op = k == NK_IndexOperatorWriteNode ? nt_str(nt, id, "binary_operator") : NULL;
@@ -13690,7 +13690,7 @@ static int fwd_method_called_blockless(Compiler *c, Scope *ms) {
     int ur = nt_ref(nt, u, "receiver");
     if (ur < 0 || ms->is_cmethod) return 1;
     TyKind ut = infer_type(c, ur);
-    if (ut == TY_UNKNOWN || ut == TY_POLY) return 1;
+    if (ty_is_untyped(ut)) return 1;
     if (ty_is_object(ut) && ms->class_id >= 0 &&
         (ty_object_class(ut) == ms->class_id || is_descendant(c, ty_object_class(ut), ms->class_id)))
       return 1;
@@ -22762,7 +22762,7 @@ int desugar_builtin_scalar_defs(Compiler *c) {
 static int bx_recv_concrete(int bx, TyKind rt) {
   if (bx == SP_BX_INTEGER) return rt == TY_INT || rt == TY_BIGINT;
   if (bx == SP_BX_FLOAT) return rt == TY_FLOAT;
-  if (bx == SP_BX_COMPARABLE) return rt == TY_INT || rt == TY_BIGINT || rt == TY_FLOAT;
+  if (bx == SP_BX_COMPARABLE) return ty_is_numeric(rt);
   if (bx == SP_BX_MONITOR) return rt == TY_MUTEX;
   return 0;
 }
@@ -23060,7 +23060,7 @@ static const char *bx_cmp_own_class(Compiler *c, int id, int bx, int copy, TyKin
   const NodeTable *nt = c->nt;
   if (bx != SP_BX_COMPARABLE || copy < 0 || !name) return NULL;
   if (!nt_int(nt, (int)nt_int(nt, copy, "bx_def", -1), "bx_own", 0)) return NULL;
-  const char *cls = rt == TY_STRING || rt == TY_STRBUF ? "String" : rt == TY_SYMBOL ? "Symbol"
+  const char *cls = ty_is_string(rt) ? "String" : rt == TY_SYMBOL ? "Symbol"
                   : rt == TY_TIME ? "Time" : rt == TY_RATIONAL ? "Rational" : rt == TY_COMPLEX ? "Complex" : NULL;
   if (!cls || core_method_vis(cls, name, 0, NULL) > 0) return NULL;
   /* A Complex undefines many Comparable and Numeric methods (`round`,
@@ -24386,7 +24386,7 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
        Hash reaches it): a scalar element read off that type would bind the
        block's parameters for good as one value that never spreads, where a
        Hash's pair does. Such an element is left to the run time. */
-    if (!via_enum && !hash_pair && elem != TY_UNKNOWN && elem != TY_POLY && !ty_is_array(elem) &&
+    if (!via_enum && !hash_pair && !ty_is_untyped(elem) && !ty_is_array(elem) &&
         nt_kind(nt, recv) == NK_LocalVariableReadNode && nt_int(nt, recv, "depth", 0) == 0) {
       LocalVar *rlv = scope_local(comp_scope_of(c, id), nt_str(nt, recv, "name"));
       if (rlv && rlv->is_param) elem = TY_POLY;
@@ -24412,7 +24412,7 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
     int plain = s.O == 0 && s.Q == 0 && s.rest < 0;
     /* past the values that do not spread, a required the body reads is
        bound nil (bs_extras_read) */
-    int nospread = m >= 2 || hash_pair || (elem != TY_UNKNOWN && elem != TY_POLY && !ty_is_array(elem));
+    int nospread = m >= 2 || hash_pair || (!ty_is_untyped(elem) && !ty_is_array(elem));
     const char *pnames[12];
     for (int i = 0; i < s.P && i < 12; i++)
       pnames[i] = numbered ? numbered_param_name(c, bp, i) : nt_str(nt, s.pre[i], "name");
@@ -31707,7 +31707,7 @@ static void mm_hold_written_value(Compiler *c, NodeTable *nt, int id, int a, int
 static int self_may_be_nil(Compiler *c, int id, int r) {
   TyKind st = infer_type(c, r);
   if (st == TY_NIL) return 1;
-  if (st != TY_POLY && st != TY_UNKNOWN) return 0;
+  if (!ty_is_untyped(st)) return 0;
   return cplan_block_self_call(c, id) >= 0 || ie_block_self_class_of(c, id) != -1 ||
          cplan_bare_self_at(c, id, -1, -1) != BARE_SELF_MAIN;
 }

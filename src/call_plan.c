@@ -440,7 +440,7 @@ int cplan_class_value_answers(Compiler *c, int id, int recv, const char *name) {
    carries a program class id. Exceptions instead carry their class by name. */
 int cplan_class_reader_overridden(Compiler *c, TyKind type, const char *name) {
   int own = type == TY_POLY || (ty_is_object(type) && !class_is_exc_subclass(c, ty_object_class(type))) ||
-            ((type == TY_STRING || type == TY_STRBUF) && program_has_strsub(c));
+            ((ty_is_string(type)) && program_has_strsub(c));
   int count = 0;
   if (own) comp_cmethod_candidates(c, name, &count);
   return count != 0;
@@ -4648,7 +4648,7 @@ static int cplan_to_ary_string_class(Compiler *c) {
 /* See call_plan.h. */
 int cplan_to_ary_class_of(Compiler *c, TyKind t) {
   if (ty_is_object(t)) return ty_object_class(t);
-  return t == TY_STRING || t == TY_STRBUF ? cplan_to_ary_string_class(c) : -1;
+  return ty_is_string(t) ? cplan_to_ary_string_class(c) : -1;
 }
 /* See call_plan.h. */
 int cplan_to_ary_takes(Compiler *c, int k, TyKind t) {
@@ -4789,7 +4789,7 @@ int cplan_typed_to_ary(Compiler *c, TyKind t, int at, int op, int *boxed) {
 }
 /* See call_plan.h. */
 int cplan_masgn_takes_apart(Compiler *c, int mw, int value, TyKind t) {
-  if (ty_is_array(t) || ty_is_obj_array(t) || t == TY_UNKNOWN || t == TY_POLY) return 1;
+  if (ty_is_array(t) || ty_is_obj_array(t) || ty_is_untyped(t)) return 1;
   int boxed = 0;
   return cplan_typed_to_ary(c, t, mw, value, &boxed) >= 0 || boxed;
 }
@@ -4819,7 +4819,7 @@ static int cps_key_callbacks_run_code(Compiler *c, int tgt, TyKind rt, const int
     for (int j = 0; j < n; j++) {
       TyKind kt = comp_ntype(c, keys[j]);
       if (ty_is_object(kt) && call_target(c, tgt, ty_object_class(kt), cb[i].name, 0, NULL) >= 0) return 1;
-      if (kt != TY_POLY && kt != TY_UNKNOWN) continue;
+      if (!ty_is_untyped(kt)) continue;
       int np = 0;
       const PolyCand *pc = comp_poly_candidates(c, cb[i].name, &np);
       for (int q = 0; q < np; q++) if (!pc[q].native) return 1;
@@ -4853,7 +4853,7 @@ unsigned cplan_target_store_effect(Compiler *c, int tgt) {
   int r = k == NK_CallTargetNode || k == NK_IndexTargetNode ? nt_ref(nt, tgt, "receiver") : -1;
   if (r < 0) return 0;
   TyKind rt = comp_ntype(c, r);
-  int open = rt == TY_POLY || rt == TY_UNKNOWN, cls = ty_is_object(rt) ? ty_object_class(rt) : -1;
+  int open = ty_is_untyped(rt), cls = ty_is_object(rt) ? ty_object_class(rt) : -1;
   if (k == NK_CallTargetNode) {
     const char *nm = nt_str(nt, tgt, "name");
     MethodLookup ml = { .def_class = -1 };
@@ -6402,7 +6402,7 @@ int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {
     for (int k = one >= 0 ? one : 0; k < (one >= 0 ? one + 1 : c->nclasses); k++)
       if (presence_at(c, id, k, side, qm, &pr) == PR_CELLS && cplan_list_cells(c, id, k, side, qm, mask, &cs)) presence_arm(c, out, k, &cs, -1);
   }
-  else if (recv >= 0 && (rt == TY_POLY || rt == TY_UNKNOWN)) {
+  else if (recv >= 0 && (ty_is_untyped(rt))) {
     /* a boxed receiver: the classes whose cells answer */
     out->form = PRL_BOXED;
     for (int k = 0; k < c->nclasses; k++)
@@ -7647,7 +7647,7 @@ static int pr_in_untyped_block(Compiler *c, int id) {
     if (k != NK_BlockNode || nt_kind(c->nt, call) != NK_CallNode || nt_ref(c->nt, call, "block") != a ||
         (rv = nt_ref(c->nt, call, "receiver")) < 0) continue;
     TyKind t = comp_ntype(c, rv);
-    if (t == TY_POLY || t == TY_UNKNOWN) return 1;
+    if (ty_is_untyped(t)) return 1;
     for (int s = call; s >= 0 && nt_kind(c->nt, s) == NK_CallNode; s = nt_ref(c->nt, s, "receiver"))
       if (nt_int(c->nt, s, "lazy_stage", 0)) return 1;
   }
@@ -8743,7 +8743,7 @@ const BuiltinOp *cplan_builtin_op_row(Compiler *c, int id, TyKind rt, const char
   if (op && op->result == TY_STRBUF && (op->flags & BOPF_SELF_CLASS)) {
     int recv = nt_ref(c->nt, id, "receiver");
     TyKind receiver_type = comp_ntype(c, recv);
-    if ((receiver_type != TY_STRING && receiver_type != TY_STRBUF) || face_of(recv) != TY_UNKNOWN) return NULL;
+    if ((!ty_is_string(receiver_type)) || face_of(recv) != TY_UNKNOWN) return NULL;
   }
   return op;
 }
@@ -11665,7 +11665,7 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
     int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
     TyKind rt = recv >= 0 ? comp_ntype(c, recv) : TY_UNKNOWN;
     /* A callable block has no inline body or returned-String identity fact. */
-    if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode && (rt == TY_STRING || rt == TY_STRBUF)) {
+    if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode && (ty_is_string(rt))) {
       *lx = LX_BINDING;
       return "String#then / #yield_self with a callable block is not supported; "
              "use a literal block to preserve its result identity (see docs/limitations.md)";
@@ -13020,7 +13020,7 @@ static void cpoly_user_arms0(Compiler *c, int id, const char *name, TyKind ret, 
       else {
         TyKind slotty = is_scalar_ret(ret) ? ret : TY_INT;
         conv = cpoly_conv(ret, cret);
-        if (conv == PC_SAME && cret == TY_BIGINT && (slotty == TY_INT || slotty == TY_FLOAT)) conv = PC_NUM;
+        if (conv == PC_SAME && cret == TY_BIGINT && (ty_is_int_or_float(slotty))) conv = PC_NUM;
         /* a String's handle into a plain String slot is read, as a reader's is */
         else if (conv == PC_SAME && cret == TY_STRBUF && ret == TY_STRING) conv = PC_COPY;
       }
@@ -13072,7 +13072,7 @@ int cplan_arm_args_fit(Compiler *c, Scope *ks, const ArgLayout *L, int pos_argc,
     LocalVar *pv0 = (ks->pnames && ks->pnames[a]) ? scope_local(ks, ks->pnames[a]) : NULL;
     TyKind pt0 = pv0 ? pv0->type : TY_UNKNOWN;
     TyKind at0 = atmp_ty[L->arg[a]];
-    if (pt0 == TY_STRBUF && pv0->str_shared && (at0 == TY_STRING || at0 == TY_STRBUF)) continue;
+    if (pt0 == TY_STRBUF && pv0->str_shared && (ty_is_string(at0))) continue;
     /* --share-strings: a handle into a String parameter passes its bytes
        (emit_poly_temp_as reads the held handle) */
     if (pt0 == TY_STRING && at0 == TY_STRBUF) continue;
@@ -13154,7 +13154,7 @@ static void cpoly_cases_n(Compiler *c, int id, const char *name, int argc, const
   TyKind kt = aref ? comp_ntype(c, argv[0]) : TY_UNKNOWN;
   if (aref && kt == TY_STRING) cpoly_family(p, cap, PB_AREF_STR);
   if (aref && kt == TY_SYMBOL) cpoly_family(p, cap, PB_AREF_SYM);
-  if (aref && (kt == TY_POLY || kt == TY_UNKNOWN)) cpoly_family(p, cap, PB_AREF_POLY);
+  if (aref && (ty_is_untyped(kt))) cpoly_family(p, cap, PB_AREF_POLY);
   if (ps->pred) cpoly_family(p, cap, PB_PRED_N);
   /* the `default:` arm (emit_poly_defaults_n) */
   int is_aref = sp_streq(name, "[]") && argc == 1 && splat_a < 0;
@@ -13280,7 +13280,7 @@ static void cpoly_prearms_n(Compiler *c, int id, const char *name, int argc, con
     for (int e = 0; e < kwn; e++) {
       int val = nt_ref(nt, kwels[e], "value");
       TyKind at = val >= 0 ? repr_of(c, val).as_ty : TY_NIL;
-      kwty[e] = at == TY_NIL || at == TY_VOID || at == TY_UNKNOWN ? TY_POLY : at;
+      kwty[e] = ty_is_nil_void_or_unknown(at) ? TY_POLY : at;
     }
   }
   PolyKw kw = { kwh, kwn, ps.kw_ds ? 0 : -1, kwels, NULL, kwty, kwall_any };
@@ -13358,7 +13358,7 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
   for (int a = 0; a < pos_argc; a++) {
     if (nt_kind(nt, argv[a]) == NK_SplatNode) { atmp_ty[a] = TY_POLY_ARRAY; continue; }
     TyKind at = cplan_poly_arg_storage(c, argv[a]);
-    atmp_ty[a] = at == TY_NIL || at == TY_VOID || at == TY_UNKNOWN ? TY_POLY : at;
+    atmp_ty[a] = ty_is_nil_void_or_unknown(at) ? TY_POLY : at;
   }
   int kwall_any = kw_ds && (kw_strkey || poly_kw_any_key(c, kwh));
   if (kw_ds) atmp_ty[pos_argc] = kwall_any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH;
@@ -13438,7 +13438,7 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
     arg_layout_free(&L);
     if (!fits) continue;
     TyKind mret = repr_method_ret_storage(ks);
-    int conv = is_setter_val || mret == TY_VOID || mret == TY_NIL || method_is_void(ks) ? PC_VOID
+    int conv = is_setter_val || ty_is_nil_or_void(mret) || method_is_void(ks) ? PC_VOID
              : mret == TY_STRBUF && ret == TY_STRING ? PC_COPY
              : cpoly_conv(ret, mret);
     cpoly_add(p, &cap, pfi >= 0 ? PA_PROC_FORM : PA_USER, k, mi, mret, conv);
@@ -13651,7 +13651,7 @@ static void cpoly_flags0(Compiler *c, int id, const char *name, PolyPlan *p, Pol
   PolySpecials0 ps;
   poly_specials0(c, id, name, &ps);
   *out = ps;
-  if (ps.ostruct && (p->ret == TY_UNKNOWN || p->ret == TY_VOID || p->ret == TY_NIL)) p->ret = TY_POLY;
+  if (ps.ostruct && (ty_is_nil_void_or_unknown(p->ret))) p->ret = TY_POLY;
   int root = ps.ncall_arm > 0 || ps.lengthlike || ps.empty || ps.pred || ps.class_named ||
              ps.class_reflect || ps.ostruct || ps.io_rewind || ps.poly_to_a || ps.poly_to_h ||
              (nt_ref(c->nt, id, "block") >= 0 && (poly_blk_prearm_name(name) || is_call_or_yield(name)));
@@ -14321,7 +14321,7 @@ int cplan_nil_scalar_reach(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver");
   if (!name || recv < 0 || !cplan_nil_scalar_form_ok(c, id, name)) return 0;
   TyKind rt = comp_ntype(c, recv);
-  int core = rt == TY_STRING || rt == TY_STRBUF ? CORE_STRING
+  int core = ty_is_string(rt) ? CORE_STRING
            : rt == TY_INT ? CORE_INTEGER : rt == TY_FLOAT ? CORE_FLOAT : -1;
   if (core < 0) return 0;
   if (core == CORE_STRING ? !repr_of(c, recv).may_nil : !nullable_int_value(c, recv)) return 0;
@@ -14364,8 +14364,8 @@ int cplan_nil_scalar_boxed(Compiler *c, int id, const char *name, int recv, TyKi
      Float answers boxed before the analysis settles whether it may be nil:
      an Array the answer is pushed into is built boxed from the start, not
      typed by Object's method alone */
-  int beside_obj = (rt == TY_INT || rt == TY_FLOAT) && omi >= 0 && cplan_method_vis(c, id, oc, name, 0, NULL) == SP_VIS_PUBLIC;
-  return rt == TY_STRING || rt == TY_STRBUF || beside_obj || ((rt == TY_INT || rt == TY_FLOAT) && nullable_int_value(c, recv));
+  int beside_obj = (ty_is_int_or_float(rt)) && omi >= 0 && cplan_method_vis(c, id, oc, name, 0, NULL) == SP_VIS_PUBLIC;
+  return ty_is_string(rt) || beside_obj || ((ty_is_int_or_float(rt)) && nullable_int_value(c, recv));
 }
 
 PolyPlan cplan_poly_sub(Compiler *c, int id) {

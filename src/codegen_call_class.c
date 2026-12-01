@@ -157,7 +157,7 @@ static void emit_attr_writer_converted(Compiler *c, int arg, TyKind ivt, int tmp
   /* A nil-valued argument has no C type for a temporary. Keep its
      effects, store the slot's nil, and answer nil as the writer
      does rather than reading the slot as an ordinary number. */
-  if (avk == TY_NIL || avk == TY_VOID) {
+  if (ty_is_nil_or_void(avk)) {
     buf_printf(b, "_t%d->iv_%s = ", tmp, iv_c(name));
     emit_coerce(c, arg, ivt, CO_HOLD, "an attribute writer", b);
     buf_printf(b, "; %s%s0; })", mark ? mark : "", mark ? " " : "");
@@ -345,8 +345,8 @@ static char **rtr_omitted(Compiler *c, int id, int *n) {
 static int respond_to_guard_class(Compiler *c, TyKind rt, int cls) {
   int str = comp_core_class(c, CORE_STRING);
   if (str < 0 || !is_descendant(c, cls, str)) return 0;
-  if (rt == TY_STRING || rt == TY_STRBUF) return cls == str;
-  return rt == TY_POLY || rt == TY_UNKNOWN ||
+  if (ty_is_string(rt)) return cls == str;
+  return ty_is_untyped(rt) ||
          (ty_is_object(rt) && is_descendant(c, cls, ty_object_class(rt)));
 }
 int respond_to_guard_reaches(Compiler *c, TyKind rt, const char *name) {
@@ -835,7 +835,7 @@ static int obj_defines_own(Compiler *c, int id, int recv, const char *name) {
   TyKind t = repr_of(c, recv).as_ty;
   /* a boxed receiver that may be an instance of a class defining the name
      takes the dispatch, whose builtin arm (a class value's) re-enters here */
-  if ((t == TY_POLY || t == TY_UNKNOWN) && !g_poly_builtin_arm && an_user_defines_method(c, name)) return 1;
+  if ((ty_is_untyped(t)) && !g_poly_builtin_arm && an_user_defines_method(c, name)) return 1;
   return ty_is_object(t) && call_target(c, id, ty_object_class(t), name, 0, NULL) >= 0;
 }
 
@@ -1052,7 +1052,7 @@ static int emit_respond_to_flag_split(Compiler *c, int id, int recv, TyKind rt, 
   g_rto_force_ia = -1;
   g_rto_nil_obj = s_nil; g_rto_by_cls = s_cls; g_rto_exc = s_exc;
   if (!ok) return 0;
-  int num = (rt == TY_INT || rt == TY_FLOAT) && call_returns_nullable_int(c, recv), str = 0;
+  int num = (ty_is_int_or_float(rt)) && call_returns_nullable_int(c, recv), str = 0;
   if (!num) {
     Repr rr = repr_of(c, recv);
     /* (a pointer whose NULL is its nil; any other nil form is left alone) */
@@ -1225,7 +1225,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       int nil_prog, nil_too = nil_responds_static(c, id, qm, argc, argv, &nil_prog);
       /* (a String slot that may hold nil holds it as NULL, as an object's) */
       int nil_str = ans >= 0 && !g_rto_nil_obj && recv >= 0 && nil_prog &&
-                    (rt == TY_STRING || rt == TY_STRBUF) && repr_of(c, recv).may_nil;
+                    (ty_is_string(rt)) && repr_of(c, recv).may_nil;
       if (ans >= 0 && (g_rto_nil_obj || nil_str)) {
         /* (nil's answer is the include_all, read after the receiver) */
         if (nil_too == 2) {
@@ -1247,7 +1247,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       }
       /* the answer is the slot kind's; a nullable Integer or Float whose
          nil flag is set is nil, which answers its own, smaller surface */
-      if (ans >= 0 && recv >= 0 && (rt == TY_INT || rt == TY_FLOAT) &&
+      if (ans >= 0 && recv >= 0 && (ty_is_int_or_float(rt)) &&
           call_returns_nullable_int(c, recv)) {
         char ref[24];
         buf_puts(b, "({ "); emit_sentinel_bind(c, rt, recv, ref, sizeof ref, b);
@@ -1344,7 +1344,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         int cv = -1;
         /* a public top-level def is Object's public method: every value a boxed receiver may hold
            answers it (no class of the program has one of the name) */
-        if ((rt == TY_POLY || rt == TY_UNKNOWN) && !any_class_responds(c, qm) &&
+        if ((ty_is_untyped(rt)) && !any_class_responds(c, qm) &&
                  cplan_top_def_vis(c, id, qm) == SP_VIS_PUBLIC) {
           int boxed = repr_of(c, id).kind == RK_BOXED;
           buf_puts(b, boxed ? "sp_box_bool(((void)(" : "(((void)(");
@@ -1355,7 +1355,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           return 1;
         }
         else if ((rt == TY_CLASS && class_value_arms(c, id, qm, &cvl, &cv)) ||
-                 ((rt == TY_POLY || rt == TY_UNKNOWN) && !any_class_responds(c, qm))) {
+                 ((ty_is_untyped(rt)) && !any_class_responds(c, qm))) {
           /* a nil the poly value holds answers by the program's NilClass
              (Object, Kernel) where it defines, undefines or hides the name */
           int nil_prog = 0, nil_ans = rt == TY_CLASS ? 0 : nil_responds_static(c, id, qm, argc, argv, &nil_prog);
@@ -1369,7 +1369,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           /* (a boxed value's classes that all answer no leave it the builtin's answer, as with none) */
           if (cls_arm && rt != TY_CLASS && !class_value_arms_yes(&cvl)) cplan_presence_list_free(&cvl), cls_arm = 0;
           int tv = cls_arm || nil_arm ? ++g_tmp : 0;
-          if (!tv && argc == 1 && (rt == TY_POLY || rt == TY_UNKNOWN) &&
+          if (!tv && argc == 1 && (ty_is_untyped(rt)) &&
               emit_boxed_responds_builtin_absent(c, recv, qm, b)) return 1;
           if (tv) {
             buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b); buf_puts(b, "; ");
@@ -1389,7 +1389,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           if (cls_arm) cplan_presence_list_free(&cvl);
           return 1;
         }
-        else if ((rt == TY_POLY || rt == TY_UNKNOWN) && any_class_responds(c, qm)) {
+        else if ((ty_is_untyped(rt)) && any_class_responds(c, qm)) {
           /* poly receiver + a user protocol method (some user class defines qm):
              the analyze probe answers "SOME union member responds", which
              mis-decides per value -- a String member of String|UserClass would
@@ -2341,7 +2341,7 @@ int attr_assign_slot(Compiler *c, int id, int *cid, int *iv) {
   /* --share-strings: a boxed receiver is dispatched on its class
      (emit_boxed_writer_arms); where one class has the writer, an attr
      writer or a Struct member, the slot is that class's */
-  if ((rt == TY_POLY || rt == TY_UNKNOWN)) {
+  if ((ty_is_untyped(rt))) {
     int wmi, wcls;
     if (boxed_writer_defs(c, id, name, base, &wmi, &wcls) != 1 || wmi >= 0) return 0;
     snprintf(ivn, sizeof ivn, "@%s", base);
@@ -2407,7 +2407,7 @@ int user_assign_handle(Compiler *c, int id) {
      handle the call was given (a safe-navigation link answers nil for a nil
      receiver) */
   TyKind rty = repr_of(c, recv).as_ty;
-  if (rty == TY_POLY || rty == TY_UNKNOWN) {
+  if (ty_is_untyped(rty)) {
     /* ...when user classes have the writer, through a safe-navigation
        link or a plain one: each arm stores the handle the call holds (an
        explicit writer's parameter takes it, or its bytes; an attr writer's
@@ -2559,7 +2559,7 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
   }
   if (shr) at = TY_STRBUF;
   /* (not a nil, whose C type is void: no temporary holds it) */
-  if (at != TY_UNKNOWN && at != TY_VOID && at != TY_NIL) {
+  if (!ty_is_nil_void_or_unknown(at)) {
     Scope *esc = comp_scope_of(c, id);
     int saved0_arg = argv[0];
     if (esc) {
@@ -2570,7 +2570,7 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
       /* the temporary holds the argument's value, nil included: an
          Integer one that can be nil (`r.x = h[k]&.to_i`) keeps the
          slot's nil, or the setter's -2^63 check reads it as -2^63 */
-      lv->nullable_int = (at == TY_INT || at == TY_FLOAT) && nullable_int_value(c, saved0_arg);
+      lv->nullable_int = (ty_is_int_or_float(at)) && nullable_int_value(c, saved0_arg);
       int rd = nt_new_local_read((NodeTable *)nt, svn);
       comp_grow_node_arrays(c);
       c->nscope[rd] = c->nscope[id];
@@ -3268,7 +3268,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
              slot takes it unboxed, and the assignment's value is still the
              right-hand side, boxed as it came. Stored raw, an sp_RbVal went
              into an sp_int and the C did not compile (#4856). */
-          if (argc >= 1 && _aivt != TY_POLY && _aivt != TY_UNKNOWN &&
+          if (argc >= 1 && !ty_is_untyped(_aivt) &&
               repr_of(c, argv[0]).kind == RK_BOXED) {
             int _tvv = ++g_tmp;
             char _tvn[32]; snprintf(_tvn, sizeof _tvn, "_t%d", _tvv);
@@ -3309,7 +3309,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           /* a value of another C type than the slot (an Integer into a slot
              widened to Bignum) converts into it, through a temp: the
              assignment's value is still the right-hand side as it came */
-          if (argc >= 1 && _aivt != TY_POLY && _aivt != TY_UNKNOWN &&
+          if (argc >= 1 && !ty_is_untyped(_aivt) &&
               !repr_of(c, argv[0]).untyped &&
               !store_fits(c, store_value_kind(c, argv[0]), _aivt)) {
             emit_attr_writer_converted(c, argv[0], _aivt, _atmp, _abase, _am, b);
@@ -3370,7 +3370,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       if (valid > 0) {
         Repr rr = repr_of(c, id);
         TyKind res = repr_call_result_storage(rr.as_ty);
-        int void_res = (res == TY_VOID || res == TY_UNKNOWN);
+        int void_res = (ty_is_unknown_or_void(res));
         /* A literal block at the call site is lowered to one sp_Proc * temp
            shared by every candidate branch (lowering it per-branch would
            emit the proc function once per candidate). */
@@ -3531,7 +3531,7 @@ int boxed_arg_wants_root(Compiler *c, int node) {
   if (t == TY_INT || t == TY_FLOAT || t == TY_BOOL || t == TY_NIL || t == TY_SYMBOL || t == TY_CLASS)
     return 0;
   if (comp_ty_value_obj(c, t) || ty_is_struct_valued(t)) return 1;
-  if ((t == TY_STRING || t == TY_STRBUF)) return 1;
+  if ((ty_is_string(t))) return 1;
   return !((tr.kind == RK_BOXED || needs_root(t)) && !arg_wants_root(c, t, node));
 }
 
@@ -3867,7 +3867,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
         for (int mq = 0; mq < nmem; mq++) {
           if (mq) buf_puts(b, ", ");
           TyKind mt = c->classes[ci].ivar_types[mq];
-          buf_puts(b, (mt == TY_POLY || mt == TY_UNKNOWN) ? "sp_box_nil()" : default_value_from_compiler(c, mt));
+          buf_puts(b, (ty_is_untyped(mt)) ? "sp_box_nil()" : default_value_from_compiler(c, mt));
         }
         buf_printf(b, "); %s_t%d=sp_box_obj(_s,%d); } break;", fills.p ? fills.p : "", rt2, ci);
         free(fills.p);
@@ -4459,7 +4459,7 @@ static void sg_slot_boxed(Compiler *c, int k, const char *base, Buf *b) {
   int ivi = comp_ivar_index(cls, ivn);
   TyKind t = ivi >= 0 ? cls->ivar_types[ivi] : TY_POLY;
   if (ivi >= 0 && civ_is_oint(c, k, ivi)) buf_printf(b, "sp_box_oint(%s)", ref);
-  else if (t == TY_POLY || t == TY_UNKNOWN) buf_puts(b, ref);
+  else if (ty_is_untyped(t)) buf_puts(b, ref);
   else emit_boxed_text(c, t, ref, b);
 }
 
@@ -4900,14 +4900,14 @@ static int cls_value_row_default(Compiler *c, int id, int recv, const char *name
   const BuiltinOp *op = bop_find(TY_CLASS, name, argc, nt_ref(c->nt, id, "block") >= 0);
   if (!op) return 0;
   TyKind res = bop_native_result(op, TY_CLASS);
-  if (res == TY_UNKNOWN || res == TY_VOID || (slot != TY_POLY && slot != res)) return 0;
+  if (ty_is_unknown_or_void(res) || (slot != TY_POLY && slot != res)) return 0;
   char rt[32];
   snprintf(rt, sizeof rt, "_t%d", tk);
   /* the dispatch holds each argument boxed: the row reads it as the kind it
      had, as its own call would have */
   int slots[4], vws[4], n = 0;
   for (int i = 0; i < argc && i < 4; i++) {
-    if (argt[i] == TY_POLY || argt[i] == TY_UNKNOWN || comp_ntype(c, argv[i]) != TY_POLY) continue;
+    if (ty_is_untyped(argt[i]) || comp_ntype(c, argv[i]) != TY_POLY) continue;
     Buf held; memset(&held, 0, sizeof held);
     emit_expr(c, argv[i], &held);
     Buf ub; memset(&ub, 0, sizeof ub);
@@ -5092,7 +5092,7 @@ static int emit_recv_class_value(Compiler *c, int id, Buf *b, const NodeTable *n
       buf_puts(b, " : "); emit_builtin_class_value(c, "NilClass", b); buf_puts(b, "; })");
       return 1;
     }
-    if ((rt == TY_STRING || rt == TY_STRBUF) && program_has_strsub(c)) {
+    if ((ty_is_string(rt)) && program_has_strsub(c)) {
       buf_puts(b, "sp_poly_class_val(");
       emit_boxed(c, recv, b);
       buf_puts(b, ")");
@@ -5243,7 +5243,7 @@ static int emit_recv_class_value(Compiler *c, int id, Buf *b, const NodeTable *n
       buf_printf(b, " : %d})", _nilcls);
       return 1;
     }
-    if (cn && (rt == TY_INT || rt == TY_FLOAT)) {
+    if (cn && (ty_is_int_or_float(rt))) {
       /* a nullable Integer / Float slot (a nil-returning <=>, a missing key)
          reports NilClass when it holds nil, matching how p prints it; a plain
          one is never nil */
@@ -6006,7 +6006,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           }
         }
         if (simple9) {
-          TyKind slot9 = is_scalar_ret(uret9) && uret9 != TY_VOID && uret9 != TY_UNKNOWN
+          TyKind slot9 = is_scalar_ret(uret9) && !ty_is_unknown_or_void(uret9)
                          ? uret9 : (ty_is_object(uret9) ? uret9 : TY_POLY);
           slot9 = repr_call_result_storage(slot9);
           /* a class answering by its `class << self` accessor answers boxed,
@@ -6735,18 +6735,18 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           Repr wr = repr_of(c, id);
           TyKind want = wr.as_ty;
           const char *dc = dcb.p ? dcb.p : "";
-          if (method_is_void(&c->scopes[defmi]) && want != TY_VOID && want != TY_UNKNOWN && !comp_value_dropped(c, id)) {
+          if (method_is_void(&c->scopes[defmi]) && !ty_is_unknown_or_void(want) && !comp_value_dropped(c, id)) {
             /* the one implementation answers nothing (a raise-only body): the
                call runs for its effect and reads as nil in the slot the
                inference gave it (#8645) */
             buf_printf(b, "((void)(%s), %s)", dc,
                        wr.kind == RK_BOXED ? "sp_box_nil()" : nil_value(want) ? nil_value(want) : default_value_from_compiler(c, want));
           }
-          else if (wr.kind == RK_BOXED && cret != TY_POLY && cret != TY_UNKNOWN &&
-              cret != TY_VOID && cret != TY_NIL)
+          else if (wr.kind == RK_BOXED && !ty_is_untyped(cret) &&
+              !ty_is_nil_or_void(cret))
             emit_boxed_ret_call(c, &c->scopes[defmi], dc, b);
           else if (cret == TY_POLY && wr.kind != RK_BOXED && want != TY_UNKNOWN &&
-                   is_scalar_ret(want) && want != TY_VOID && want != TY_NIL)
+                   is_scalar_ret(want) && !ty_is_nil_or_void(want))
             emit_unbox_text(c, want, dc, b);
           else buf_puts(b, dc);
           free(dcb.p);
@@ -6762,7 +6762,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             if (kr != unified) { unified = TY_POLY; break; }
           }
           /* arms that all answer nothing: nil, boxed */
-          if (unified == TY_VOID || unified == TY_UNKNOWN || unified == TY_NIL) unified = TY_POLY;
+          if (ty_is_nil_void_or_unknown(unified)) unified = TY_POLY;
           unified = repr_call_result_storage(unified);
           int rtmp = ++g_tmp;
           /* an arm that can answer nil makes the switch an sp_oint, the
@@ -6975,7 +6975,7 @@ static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTa
      site's slot wants one: nil in that slot's type */
   Repr want_repr = repr_of(c, id);
   TyKind want3 = repr_native_call_handle(c, id) ? repr_call_result_storage(want_repr.as_ty) : want_repr.as_ty;
-  int void3 = method_is_void(&c->scopes[mi]) && want3 != TY_VOID && want3 != TY_UNKNOWN && want3 != TY_NIL;
+  int void3 = method_is_void(&c->scopes[mi]) && !ty_is_nil_void_or_unknown(want3);
   if (void3) buf_puts(b, "(");
   Buf call = {0};
   if (top) {

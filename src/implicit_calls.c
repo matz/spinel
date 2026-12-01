@@ -332,7 +332,7 @@ static int ic_builtin_only(Compiler *c, TyKind t, const char *name) {
   if (!c->ic || !anh_has(&c->ic->class_only, name)) return 0;
   if (t == TY_POLY) return 0;
   int nown = 0;
-  if ((t == TY_STRING || t == TY_STRBUF) && c->has_arysub && (comp_strsub_own_classes(c, name, STROWN_ANY, &nown), nown > 0)) return 0;
+  if ((ty_is_string(t)) && c->has_arysub && (comp_strsub_own_classes(c, name, STROWN_ANY, &nown), nown > 0)) return 0;
   return cr_ty_builtin_value(c, t);
 }
 

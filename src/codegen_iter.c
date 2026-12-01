@@ -1327,12 +1327,12 @@ void emit_yield_proc_call(Compiler *c, int site, TyKind result_ty, Buf *b, int i
     buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n",
                yt, cb.p ? cb.p : "sp_box_nil()", yt);
     char tref[24]; snprintf(tref, sizeof tref, "_t%d", yt);
-    if (result_ty == TY_POLY || result_ty == TY_UNKNOWN) buf_puts(b, tref);
+    if (ty_is_untyped(result_ty)) buf_puts(b, tref);
     else emit_unbox_text(c, result_ty, tref, b);
     free(cb.p);
     return;
   }
-  if (result_ty == TY_POLY || result_ty == TY_UNKNOWN) buf_puts(b, cb.p ? cb.p : "");
+  if (ty_is_untyped(result_ty)) buf_puts(b, cb.p ? cb.p : "");
   else emit_unbox_text(c, result_ty, cb.p ? cb.p : "", b);
   free(cb.p);
 }
@@ -1392,14 +1392,14 @@ static void emit_block_arg_coerced(Compiler *c, int node, TyKind ot, Buf *b) {
      before it binds anything) or a void one (a call that raises, as a
      pruned method's body does) into a typed parameter: the raise, and the
      slot's own value after it, as any typed store takes it */
-  else if ((at == TY_UNKNOWN || at == TY_VOID) && !empty_lit && ot != TY_POLY && ot != TY_UNKNOWN && ot != TY_VOID)
+  else if ((ty_is_unknown_or_void(at)) && !empty_lit && ot != TY_POLY && ot != TY_UNKNOWN && ot != TY_VOID)
     emit_unresolved_coerced(c, node, ot, b);
   /* and so is a boxed nil: under --int-overflow=promote an Integer slot
      that can hold nil (an ivar, a local, a method's parameter) is widened
      to the box, while a block parameter it feeds keeps its Integer type,
      and `.v.i` read the 0 under the nil tag, so `y(@u) { |a| a }` bound
      0 for a nil @u */
-  else if (ar.kind == RK_BOXED && ot != TY_POLY && ot != TY_UNKNOWN) {
+  else if (ar.kind == RK_BOXED && !ty_is_untyped(ot)) {
     Buf t; memset(&t, 0, sizeof t); emit_expr(c, node, &t);
     /* a parameter slot holding its nil took the oint above
        (emit_block_arg_coerced_lv); this one is plain: the value, a nil
@@ -1498,7 +1498,7 @@ static int block_tail_needs_value_form(Compiler *c, int id) {
   if ((sp_streq(nm, "concat") || sp_streq(nm, "replace") || sp_streq(nm, "insert") ||
        sp_streq(nm, "prepend")) && nt_ref(nt, id, "receiver") >= 0) {
     TyKind rt = comp_ntype(c, nt_ref(nt, id, "receiver"));
-    if (rt == TY_STRING || rt == TY_STRBUF) return 1;
+    if (ty_is_string(rt)) return 1;
   }
   /* a call desugar_builtin_enum_calls made of an Enumerable name (`v.minmax`
      on a boxed v is `__enum_minmax(v)`) is spliced, and its statement form
@@ -1708,7 +1708,7 @@ void emit_block_kw_binds(Compiler *c, int blk, int ykw, Scope *bsc, Buf *b, int 
     if (kwh_tmp >= 0) {
       buf_printf(b, "({ sp_bool _f = 0; sp_RbVal _v = sp_poly_hash_get_pair_val(_t%d, "
                     "sp_box_sym(sp_sym_intern(\"%s\")), &_f); _f ? ", kwh_tmp, kn);
-      if (kt == TY_POLY || kt == TY_UNKNOWN) buf_puts(b, "_v");
+      if (ty_is_untyped(kt)) buf_puts(b, "_v");
       else if (ko) buf_printf(b, "%s(_v)", oint_unbox(kt));
       else emit_unbox_text(c, kt, "_v", b);
       buf_puts(b, " : ");
@@ -1899,15 +1899,15 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
       emit_array_elem_at(at, t, k, &eb);
       buf_printf(b, "(%d < (_t%d ? _t%d->len : 0) ? ", k, t, t);
     }
-    if (bt == TY_POLY && et != TY_POLY && et != TY_UNKNOWN)
+    if (bt == TY_POLY && !ty_is_untyped(et))
       emit_boxed_text(c, et, eb.p ? eb.p : "0", b);
     /* a nil element (`yield(*[1, nil])`) into a nullable Integer or
        Float is its nil flag, where `.v.i` / `.v.f` read the 0 under the
        nil tag. Such a parameter holds no other kind: an Integer and a
        Float element box it (ty_unify). */
-    else if (et == TY_POLY && bt != TY_POLY && bt != TY_UNKNOWN && slot_is_oint(bl))
+    else if (et == TY_POLY && !ty_is_untyped(bt) && slot_is_oint(bl))
       emit_unbox_nilable_text(c, bt, eb.p ? eb.p : "", b);
-    else if (et == TY_POLY && bt != TY_POLY && bt != TY_UNKNOWN)
+    else if (et == TY_POLY && !ty_is_untyped(bt))
       emit_unbox_text(c, bt, eb.p ? eb.p : "", b);
     /* a plain element into a parameter that holds its nil: wrapped */
     else if (oint_kind(et) && slot_is_oint(bl))
@@ -1949,10 +1949,10 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
     Buf eb; memset(&eb, 0, sizeof eb);
     emit_array_elem_at(at, t, P + oi, &eb);
     buf_printf(b, "(%d < _t%d ? ", oi, t_ot);
-    if (ot == TY_POLY && et != TY_POLY && et != TY_UNKNOWN) emit_boxed_text(c, et, eb.p ? eb.p : "0", b);
-    else if (et == TY_POLY && ot != TY_POLY && ot != TY_UNKNOWN && slot_is_oint(ol))
+    if (ot == TY_POLY && !ty_is_untyped(et)) emit_boxed_text(c, et, eb.p ? eb.p : "0", b);
+    else if (et == TY_POLY && !ty_is_untyped(ot) && slot_is_oint(ol))
       emit_unbox_nilable_text(c, ot, eb.p ? eb.p : "", b);
-    else if (et == TY_POLY && ot != TY_POLY && ot != TY_UNKNOWN) emit_unbox_text(c, ot, eb.p ? eb.p : "", b);
+    else if (et == TY_POLY && !ty_is_untyped(ot)) emit_unbox_text(c, ot, eb.p ? eb.p : "", b);
     else if (oint_kind(et) && slot_is_oint(ol)) buf_printf(b, "%s(%s)", oint_of(ot), eb.p ? eb.p : "0");
     else buf_puts(b, eb.p ? eb.p : "");
     buf_puts(b, " : ");
@@ -2014,11 +2014,11 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
     else if (qo && array_kind(at) && oint_kind(et))
       buf_printf(b, "sp_%sArray_oget(_t%d, _t%d)", array_kind(at), t, te);
     else if (qo) buf_printf(b, "%s(%s)", oint_of(qt), acc);
-    else if (qt == TY_POLY && et != TY_POLY && et != TY_UNKNOWN) {
+    else if (qt == TY_POLY && !ty_is_untyped(et)) {
       Buf bx; memset(&bx, 0, sizeof bx); emit_boxed_text(c, et, acc, &bx);
       buf_puts(b, bx.p ? bx.p : acc); free(bx.p);
     }
-    else if (et == TY_POLY && qt != TY_POLY && qt != TY_UNKNOWN)
+    else if (et == TY_POLY && !ty_is_untyped(qt))
       emit_unbox_text(c, qt, acc, b);
     else buf_puts(b, acc);
     buf_printf(b, " : %s); })", qo ? oint_nil(qt) : qdflt);
@@ -2364,7 +2364,7 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
       else
         snprintf(psrc, sizeof psrc, "(_fs%d ? sp_poly_index_poly(_t%d, sp_box_int(%d)) : sp_box_nil())",
                  poly_splat_tmp, poly_splat_tmp, k);
-      if (bt == TY_POLY || bt == TY_UNKNOWN) buf_puts(b, psrc);
+      if (ty_is_untyped(bt)) buf_puts(b, psrc);
       else emit_unbox_text(c, bt, psrc, b);
     }
     else if (k < yc) {
@@ -2511,7 +2511,7 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
    defined nowhere (a Class placeholder, which no other slot takes, a boxed
    one included)? */
 static int block_tail_raises_untyped(Compiler *c, int tail, TyKind want_ty) {
-  if (want_ty == TY_UNKNOWN || want_ty == TY_VOID || want_ty == TY_NIL) return 0;
+  if (ty_is_nil_void_or_unknown(want_ty)) return 0;
   if (const_read_raises(c, tail)) return 1;
   if (nt_kind(c->nt, tail) != NK_CallNode || comp_ntype(c, tail) != TY_UNKNOWN) return 0;
   /* a boxed slot takes the gate's raise as it is, but not a call that
@@ -2697,7 +2697,7 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
       /* the block's value is its tail OR a `next v`: a nil tail with an
          Integer next is the nullable Integer, not nil */
       { TyKind nxv = block_next_value_ntype(c, bbody);
-        if (nxv != TY_UNKNOWN && nxv != TY_VOID) nx_bt = ty_unify(nx_bt, nxv); }
+        if (!ty_is_unknown_or_void(nxv)) nx_bt = ty_unify(nx_bt, nxv); }
       /* a yield read as the shared handle (emit_strbuf_route): the carrier
          is the handle, which each `next` and the tail hand on */
       if (want_ty == TY_STRBUF) nx_bt = TY_STRBUF;
@@ -2715,7 +2715,7 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
       /* (and so is any carrier of a body that diverges: its tail types no
          site, the boxed slot reads the splice as it is, and the carrier is
          the splice's value) */
-      int string_result = nx_bt == TY_STRING || nx_bt == TY_STRBUF;
+      int string_result = ty_is_string(nx_bt);
       g_ie_res_poly = nx_bt == TY_POLY || (want_poly && (string_result || ty_is_object(nx_bt) ||
                                                        oint_kind(nx_bt) || stmts_diverge(c, bbody)));
       /* a `next nil` into an Integer or Float slot is the slot's nil, and
@@ -2797,7 +2797,7 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
        `{ next 5 if c; obj.missing }`, and the C did not compile. */
     int tl3 = bd3[bn3 - 1];
     TyKind tlt3 = comp_ntype(c, tl3);
-    int void_tail = (tlt3 == TY_UNKNOWN || tlt3 == TY_VOID) &&
+    int void_tail = (ty_is_unknown_or_void(tlt3)) &&
                     nt_kind(nt, tl3) == NK_CallNode && nt_ref(nt, tl3, "receiver") >= 0;
     /* nor does a tail whose value, like every `next`'s, is nil: the carrier
        is opaque, and an inlined method's own result slot (sp_RbVal when its
@@ -3074,11 +3074,11 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
          expression without a value: give it the slot's nil, never reached,
          or the expression was void where the yield's value was read (#8215) */
       if (rr4 < 0 && bd4 && bn4 > 0 && nt_is_jump(c->nt, bd4[bn4 - 1])) {
-        if (want_poly || want_ty == TY_POLY || want_ty == TY_UNKNOWN) buf_puts(b, "sp_box_nil(); ");
+        if (want_poly || ty_is_untyped(want_ty)) buf_puts(b, "sp_box_nil(); ");
         else if (ywo) buf_printf(b, "%s; ", oint_nil(want_ty));
         else if (want_ty != TY_VOID) buf_printf(b, "%s; ", default_value_from_compiler(c, want_ty));
       }
-      else if (bd4 && bn4 > 0 && (want_poly || (want_ty != TY_UNKNOWN && want_ty != TY_VOID && want_ty != TY_NIL)) &&
+      else if (bd4 && bn4 > 0 && (want_poly || (!ty_is_nil_void_or_unknown(want_ty))) &&
                block_tail_lacks_value(c, nt_paren_single(c->nt, bd4[bn4 - 1]), want_poly))
         buf_printf(b, "%s; ", want_poly ? "sp_box_nil()" : default_value_from_compiler(c, want_ty));
     }
@@ -3118,12 +3118,12 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
       /* Only a `return` carries a value whose type can stand in; a raise's
          argument is its MESSAGE, and taking that put a String where an int
          slot was wanted. */
-      if ((ft == TY_UNKNOWN || ft == TY_VOID || ft == TY_NIL) && tail_ret) {
+      if ((ty_is_nil_void_or_unknown(ft)) && tail_ret) {
         int rn; const int *rv = nt_call_args(nt, bd2[bn2 - 1], &rn);
         TyKind rt2 = rn > 0 ? repr_of(c, rv[0]).as_ty : TY_INT;
         ft = is_scalar_ret(rt2) ? rt2 : TY_INT;
       }
-      if (ft == TY_UNKNOWN || ft == TY_VOID || ft == TY_NIL) ft = TY_INT;
+      if (ty_is_nil_void_or_unknown(ft)) ft = TY_INT;
       /* a yield wanted as its oint (an Integer or a Float beside a nil) takes
          the oint's nil: the bare 0 did not fit it (`m { 1 }` then
          `m { raise "x" }`, the second read by `p`) */
@@ -3661,7 +3661,7 @@ static int emit_inline_expr_held(Compiler *c, int id, Buf *b) {
        block has none to fall back to either: a method whose only value is
        its `return nil unless block_given?` called a symbol never emitted
        (#5097). */
-    if ((rt == TY_VOID || rt == TY_UNKNOWN || rt == TY_NIL) &&
+    if ((ty_is_nil_void_or_unknown(rt)) &&
         call_targets_yielding_method(c, id)) {
       int v = view_push(c, id, TY_POLY);
       int ok = emit_inline_call_x(c, id, b, g_indent + 1, 1);
@@ -4106,7 +4106,7 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
        slot is dead on that path, so a boxed one keeps the C valid. */
     /* TY_NIL joins them: `then { }` desugars to `then { nil }`, whose result
        type has no C slot either -- emit_ctype spells it `void` (#4028). */
-    if (rett == TY_VOID || rett == TY_UNKNOWN || rett == TY_NIL) rett = TY_POLY;
+    if (ty_is_nil_void_or_unknown(rett)) rett = TY_POLY;
     tres = ++g_tmp;
     /* a number the block can answer nil for (a `next`, a nil tail): the
        slot is its oint, the substrate stores that form (g_oint.bv_dest_oint) */
@@ -4887,7 +4887,7 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
   if (flv && !one_h && !boxed_cell) {
     /* a widened parameter shadowed at a numeric element type still holds
        the element's nil */
-    if (fsaved == TY_POLY && (et == TY_INT || et == TY_FLOAT)) flv->nullable_int = 1;
+    if (fsaved == TY_POLY && (ty_is_int_or_float(et))) flv->nullable_int = 1;
     lv_set_storage_type(flv, held_h ? TY_STRBUF : et); for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
   }
   int t = ++g_tmp, ti = ++g_tmp, to = ++g_tmp, tw = ++g_tmp, tk = ++g_tmp, tnv = ++g_tmp, te = ++g_tmp;
@@ -4998,7 +4998,7 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
   /* --share-strings: the elements of a PolyArray of handles (a fresh String
      Array's, emit_array_filter_loop_handles) are Strings, not tuples to
      spread, bound to a parameter the scope holds as the handle */
-  int handle_param = et == TY_POLY && (fsaved == TY_STRBUF || fsaved == TY_STRING);
+  int handle_param = et == TY_POLY && (ty_is_string(fsaved));
   if (block_binds_gathered(c, block)) {
     Buf eb; memset(&eb, 0, sizeof eb);
     if (et == TY_POLY) buf_puts(&eb, es);
@@ -5145,7 +5145,7 @@ void emit_zip_block_param(Compiler *c, TyKind slot, TyKind src_ty,
   /* a String element into a param held as a String handle (one the block
      stores or mutates), as the each walk binds it */
   else if (slot == TY_STRBUF && src_ty == TY_STRING) buf_printf(b, "sp_String_new_shared(%s)", src);
-  else if (src_ty == TY_POLY && slot != TY_POLY && slot != TY_UNKNOWN)
+  else if (src_ty == TY_POLY && !ty_is_untyped(slot))
     emit_unbox_nilable_text(c, slot, src, b);
   else buf_puts(b, src);
 }
@@ -5331,17 +5331,17 @@ int emit_iteration_stmt(Compiler *c, int id, Buf *b, int indent) {
 static void row_param_value(Compiler *c, LocalVar *lv, TyKind pt, const char *k, TyKind rt, int ta, int ti,
                             int pj, Buf *out) {
   char get[200];
-  if (rt == TY_POLY_ARRAY && (pt == TY_INT || pt == TY_FLOAT))
+  if (rt == TY_POLY_ARRAY && (ty_is_int_or_float(pt)))
     snprintf(get, sizeof get, "%s(sp_PolyArray_get(_t%d, _t%d + %d))",
              slot_is_oint(lv) ? oint_unbox(pt) : pt == TY_INT ? "sp_poly_to_i" : "sp_poly_to_f", ta, ti, pj);
   /* an Integer / Float row read with its nil (a short final slice, a nil
      element) into an oint slot or a box */
-  else if ((rt == TY_INT_ARRAY || rt == TY_FLOAT_ARRAY) && (pt == TY_POLY || (oint_kind(pt) && slot_is_oint(lv))))
+  else if ((ty_is_num_array(rt)) && (pt == TY_POLY || (oint_kind(pt) && slot_is_oint(lv))))
     snprintf(get, sizeof get, "sp_%sArray_oget(_t%d, _t%d + %d)", k, ta, ti, pj);
   else typed_elem_getf(get, sizeof get, rt, k, "_t%d, _t%d + %d", ta, ti, pj);
   /* A typed row can feed a boxed parameter. Keep missed reads nil when
      boxing the element, including the short final slice. */
-  if (pt == TY_POLY && (rt == TY_INT_ARRAY || rt == TY_FLOAT_ARRAY))
+  if (pt == TY_POLY && (ty_is_num_array(rt)))
     buf_printf(out, "%s(%s)", oint_box(ty_array_elem(rt)), get);
   else if (pt == TY_POLY && rt != TY_POLY_ARRAY)
     emit_boxed_text(c, ty_array_elem(rt), get, out);
@@ -5357,7 +5357,7 @@ static void emit_row_param_bind(Compiler *c, int block, int pj, const char *k, T
   TyKind pt = lv ? lv->type : TY_UNKNOWN;
   Buf val; memset(&val, 0, sizeof val);
   /* (one representation: a String element into the parameter's face, SP_STR_TO) */
-  if (k && sp_streq(k, "Str") && (pt == TY_STRING || pt == TY_STRBUF))
+  if (k && sp_streq(k, "Str") && (ty_is_string(pt)))
     buf_printf(&val, "SP_STR_TO(lv_%s, sp_StrArray_get_e(_t%d, _t%d + %d))", rpn, ta, ti, pj);
   else
   row_param_value(c, lv, pt, k, rt, ta, ti, pj, &val);
@@ -5445,7 +5445,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
        with no value (nil, or void: a method answering nothing usable, or
        one that always raises) may be a void C call: it is run as a
        statement, and the block gets nil. */
-    int no_value = et == TY_NIL || et == TY_VOID;
+    int no_value = ty_is_nil_or_void(et);
     if (et == TY_UNKNOWN || no_value) et = TY_POLY;
     Scope *tsc = p0_orig ? comp_scope_of(c, block) : NULL;
     LocalVar *tlv0 = (tsc && p0_orig) ? scope_local(tsc, p0_orig) : NULL;
@@ -6079,7 +6079,7 @@ static int iter_combination_cons_arms(Compiler *c, int id, Buf *b, int indent, c
       LocalVar *clv = cbsc ? scope_local(cbsc, block_param_name(c, block, 0)) : NULL;
       TyKind cpt = clv ? clv->type : TY_UNKNOWN;
       emit_indent(b, indent + 2);
-      if (cpt == TY_POLY || cpt == TY_UNKNOWN)
+      if (ty_is_untyped(cpt))
         buf_printf(b, "lv_%s = sp_box_obj((sp_IntArray *)_t%d->data[_t%d], SP_BUILTIN_INT_ARRAY);\n", p0, tc, ti);
       else
         buf_printf(b, "lv_%s = (sp_IntArray *)_t%d->data[_t%d];\n", p0, tc, ti);
@@ -6337,7 +6337,7 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
          never a typed inner array, so reading them as an sp_<K>Array would
          misinterpret the memory (#2622). Route those through the poly auto-splat
          below, which unboxes each sub-element. */
-      if (npp >= 2 && bp0_tp != TY_POLY && bp0_tp != TY_UNKNOWN && rt != TY_ENUMERATOR) {
+      if (npp >= 2 && !ty_is_untyped(bp0_tp) && rt != TY_ENUMERATOR) {
         const char *inner_kk = array_kind(ty_array_of(bp0_tp));
         if (inner_kk) {
           int tsub = ++g_tmp;
@@ -6441,7 +6441,7 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
        length is read where the header holds it. */
     char hd[48] = "", hl[48], hw[48], hr[48];
     int hp = 0;
-    if (!rev && (rt == TY_INT_ARRAY || rt == TY_FLOAT_ARRAY) &&
+    if (!rev && (ty_is_num_array(rt)) &&
         hc_array(c, recv, rt == TY_FLOAT_ARRAY, hd, hl, hw, sizeof hd))
       hc_read_len(hd, hr, sizeof hr);
     else if (!rev && hc_ptr_array(c, recv, hd, hl, sizeof hd)) hp = 1;
@@ -6480,7 +6480,7 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
         free(row.p);
         if (bound) goto each_body;
       }
-      if (np >= 2 && sp_streq(k, "Poly") && bp0_type != TY_POLY && bp0_type != TY_UNKNOWN) {
+      if (np >= 2 && sp_streq(k, "Poly") && !ty_is_untyped(bp0_type)) {
         /* Get the inner array kind from the first param's element type */
         const char *inner_k = array_kind(ty_array_of(bp0_type));
         if (inner_k) {
@@ -7357,7 +7357,7 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
       if (box0) emit_boxed_text(c, want0, src0, b);
       /* a boxed key into a typed parameter: unboxed, with its nil where the
          parameter holds one */
-      else if (want0 == TY_POLY && pv0 && pv0->type != TY_POLY && pv0->type != TY_UNKNOWN) {
+      else if (want0 == TY_POLY && pv0 && !ty_is_untyped(pv0->type)) {
         if (slot_is_oint(pv0) && oint_kind(pv0->type)) buf_printf(b, "%s(%s)", oint_unbox(pv0->type), src0);
         else emit_unbox_text(c, pv0->type, src0, b);
       }
@@ -7389,7 +7389,7 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
         else buf_printf(b, "%s(%s)", oint_of(pv1->type), src1);
       }
       /* a boxed value into a typed parameter: unboxed to its type */
-      else if (want1 == TY_POLY && pv1 && pv1->type != TY_POLY && pv1->type != TY_UNKNOWN && !box1)
+      else if (want1 == TY_POLY && pv1 && !ty_is_untyped(pv1->type) && !box1)
         emit_unbox_text(c, pv1->type, src1, b);
       else if (box1) emit_held_boxed_text(c, want1, src1, b); else emit_strbuf_param_bind(c, pv1, want1, src1, b);
       buf_puts(b, ";\n");
@@ -7768,7 +7768,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
         else snprintf(vx, sizeof vx, "_t%d", tv);
         emit_indent(b, indent + 2);
         buf_printf(b, "lv_%s = ", rename_local(qs[k]));
-        if (lvq->type == TY_POLY || lvq->type == TY_UNKNOWN) buf_puts(b, vx);
+        if (ty_is_untyped(lvq->type)) buf_puts(b, vx);
         else emit_unbox_text(c, lvq->type, vx, b);
         buf_puts(b, ";\n");
       }
@@ -8253,7 +8253,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
   /* num.step(limit[, step]) { [|i|] ... } -- stepping loop. A float receiver
      or a float limit/step makes it a float walk (yielding floats), computed
      by iteration count to avoid floating-point drift (CRuby semantics). */
-  if (sp_streq(name, "step") && (rt == TY_INT || rt == TY_FLOAT)) {
+  if (sp_streq(name, "step") && (ty_is_int_or_float(rt))) {
     int sargc; const int *sargv = nt_call_args(nt, id, &sargc);
     /* no limit (or an explicit nil limit): Integer#step iterates unboundedly
        until the block breaks (#2582). Integer receiver + integer step only. */

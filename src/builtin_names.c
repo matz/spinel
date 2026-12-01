@@ -3476,7 +3476,7 @@ int core_reopen_calls_proc_form(int core) {
 int core_of_type(TyKind t) {
   if (t == TY_INT || t == TY_BIGINT) return CORE_INTEGER;
   if (t == TY_FLOAT) return CORE_FLOAT;
-  if (t == TY_STRING || t == TY_STRBUF) return CORE_STRING;
+  if (ty_is_string(t)) return CORE_STRING;
   if (t == TY_SYMBOL) return CORE_SYMBOL;
   if (t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE || t == TY_TIME_RANGE || t == TY_OBJ_RANGE) return CORE_RANGE;
   if (t == TY_TIME) return CORE_TIME;

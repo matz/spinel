@@ -102,7 +102,7 @@ static int rf_may_nil(const Compiler *c, int id, Repr r) {
 static int rf_store_may_raise(Compiler *c, Repr dst, Repr src, int src_node) {
   int src_nil = rf_may_nil(c, src_node, src);
   if (dst.kind == RK_NONE)
-    return !(dst.as_ty == TY_VOID || dst.as_ty == TY_NIL);
+    return !ty_is_nil_or_void(dst.as_ty);
   if (src.kind == RK_NONE) return 1;
   if (dst.kind == RK_BOXED) return 0;
   if (src.kind == RK_BOXED) return 1;
@@ -120,8 +120,8 @@ static int rf_store_may_raise(Compiler *c, Repr dst, Repr src, int src_node) {
   }
   if (dst.kind == RK_PTR || dst.kind == RK_STRBUF) {
     if (src.as_ty == TY_NIL) return 0;
-    if ((dst.as_ty == TY_STRING || dst.as_ty == TY_STRBUF) &&
-        (src.as_ty == TY_STRING || src.as_ty == TY_STRBUF))
+    if ((ty_is_string(dst.as_ty)) &&
+        (ty_is_string(src.as_ty)))
       return 0;
     if (dst.as_ty == src.as_ty) return 0;
     if (ty_is_object(dst.as_ty) && ty_is_object(src.as_ty) &&
@@ -284,7 +284,7 @@ static int rf_builtin_call_may_raise(RF *f, int id, const char *nm, int recv, in
         return 0;
       return 1;
     }
-    if ((rt == TY_STRING || rt == TY_STRBUF) &&
+    if ((ty_is_string(rt)) &&
         nt_kind(nt, recv) == NK_StringNode &&
         (is_len_alias(nm) || sp_streq(nm, "bytesize") || sp_streq(nm, "empty?")))
       return 0;
@@ -307,7 +307,7 @@ static int rf_builtin_call_may_raise(RF *f, int id, const char *nm, int recv, in
     if (rf_may_nil(c, recv, rr) || rf_may_nil(c, argv[0], ar)) return 1;
     if (rt == TY_INT && at == TY_INT)
       return rf_int_binop_may_raise(nt, nm, recv, argv[0]);
-    if ((rt == TY_FLOAT || rt == TY_INT) && (at == TY_FLOAT || at == TY_INT))
+    if ((ty_is_int_or_float(rt)) && (ty_is_int_or_float(at)))
       return rf_float_binop_may_raise(nt, nm, argv[0]);
     return 1;
   }
@@ -572,7 +572,7 @@ static int rf_local_op_write(RF *f, int from_scope, int id, int in_block, int de
   if (vr.kind != RK_SCALAR || vr.may_nil || vr.big) return 1;
   if (lr.as_ty == TY_INT && vr.as_ty == TY_INT)
     return rf_int_binop_may_raise(nt, op, -1, val);
-  if (lr.as_ty == TY_FLOAT && (vr.as_ty == TY_FLOAT || vr.as_ty == TY_INT))
+  if (lr.as_ty == TY_FLOAT && (ty_is_int_or_float(vr.as_ty)))
     return rf_float_binop_may_raise(nt, op, val);
   return 1;
 }
@@ -692,12 +692,12 @@ static int rf_node(RF *f, int from_scope, int id, int in_block, int depth) {
       for (int i = 0; i < ne; i++) {
         if (nt_kind(nt, els[i]) == NK_SplatNode) return 1;
         if (rf_node(f, from_scope, els[i], in_block, depth + 1)) return 1;
-        if (ar.elem != TY_UNKNOWN && ar.elem != TY_POLY) {
+        if (!ty_is_untyped(ar.elem)) {
           Repr er = repr_of(c, els[i]);
           if (er.kind == RK_NONE || er.kind == RK_BOXED) return 1;
           if (er.as_ty != ar.elem && er.as_ty != TY_NIL &&
-              !((ar.elem == TY_STRING || ar.elem == TY_STRBUF) &&
-                (er.as_ty == TY_STRING || er.as_ty == TY_STRBUF)) &&
+              !((ty_is_string(ar.elem)) &&
+                (ty_is_string(er.as_ty))) &&
               !(ty_is_object(ar.elem) && ty_is_object(er.as_ty) &&
                 is_descendant(c, ty_object_class(er.as_ty), ty_object_class(ar.elem))))
             return 1;
@@ -738,10 +738,10 @@ static int rf_node(RF *f, int from_scope, int id, int in_block, int depth) {
       if (na == 1 && sc->ret != TY_POLY && sc->ret != TY_VOID && sc->ret != TY_NIL) {
         Repr sr = repr_of(c, av[0]);
         if (sr.kind == RK_NONE || sr.kind == RK_BOXED) return 1;
-        if ((sc->ret == TY_INT || sc->ret == TY_FLOAT) && !sc->ret_nullable_int && sr.may_nil) return 1;
+        if ((ty_is_int_or_float(sc->ret)) && !sc->ret_nullable_int && sr.may_nil) return 1;
         if (sr.as_ty != sc->ret && !(sc->ret == TY_FLOAT && sr.as_ty == TY_INT) &&
-            !((sc->ret == TY_STRING || sc->ret == TY_STRBUF) &&
-              (sr.as_ty == TY_STRING || sr.as_ty == TY_STRBUF)))
+            !((ty_is_string(sc->ret)) &&
+              (ty_is_string(sr.as_ty))))
           return 1;
       }
       return 0;
@@ -1092,7 +1092,7 @@ void an_raise_facts(Compiler *c) {
     if (sc->ret_rbs_seeded && sc->ret != TY_POLY && sc->ret != TY_VOID && sc->ret != TY_NIL) {
       Repr br = repr_of(c, sc->body);
       if (br.kind == RK_NONE || br.kind == RK_BOXED || br.as_ty != sc->ret ||
-          ((sc->ret == TY_INT || sc->ret == TY_FLOAT) && !sc->ret_nullable_int && br.may_nil)) {
+          ((ty_is_int_or_float(sc->ret)) && !sc->ret_nullable_int && br.may_nil)) {
         f.scope_mr[s] = 1;
         continue;
       }

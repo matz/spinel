@@ -344,7 +344,7 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
          converts it: after the offset and after the file is opened */
       TyKind lt = comp_ntype(c, argv[1]);
       const char *lbad = conv_wrong_cls_name(lt);
-      if (lt == TY_BOOL || (lbad && lt != TY_INT && lt != TY_BIGINT && lt != TY_FLOAT)) {
+      if (lt == TY_BOOL || (lbad && !ty_is_numeric(lt))) {
         /* read converts and checks the offset, then opens; binread opens,
            then converts the offset and seeks to it (EINVAL for a negative
            one); both convert the length last */
@@ -354,7 +354,7 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         if (argc == 3) {
           buf_printf(b, "sp_int _t%d = ", to);
           TyKind ot = comp_ntype(c, argv[2]);
-          if (bin_m && (ot == TY_STRING || ot == TY_STRBUF)) {
+          if (bin_m && (ty_is_string(ot))) {
             buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[2], b);
             buf_puts(b, "); sp_raise_cls(\"TypeError\", \"no implicit conversion from string\"); (sp_int)0; })");
           }
@@ -793,7 +793,7 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       Repr rr = repr_of(c, id);
       TyKind res = rr.as_ty;
       int rv = ++g_tmp, tf = ++g_tmp;
-      int scalar = is_scalar_ret(res) && res != TY_VOID && res != TY_NIL && res != TY_UNKNOWN;
+      int scalar = is_scalar_ret(res) && !ty_is_nil_void_or_unknown(res);
       buf_puts(b, "({ ");
       buf_printf(b, "sp_File *_t%d = ", tf);
       emit_file_open_enc(c, &fo, b);
@@ -834,7 +834,7 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         /* Emit last stmt as expression when it has a usable non-void value.
            For void/nil/unknown side-effecting calls (e.g. f.print), emit_stmt
            handles g_pre correctly; then synthesize a return value. */
-        int can_expr = (lty != TY_VOID && lty != TY_UNKNOWN &&
+        int can_expr = (!ty_is_unknown_or_void(lty) &&
                         (lty != TY_NIL ||
                          (nt_kind(nt, bb[bn-1]) == NK_NilNode)));
         if (scalar && can_expr) {
@@ -914,7 +914,7 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       int dbn = 0; const int *dbb = dbody >= 0 ? nt_arr(nt, dbody, "body", &dbn) : NULL;
       Repr dresr = repr_of(c, id);
       TyKind dres = dresr.as_ty;
-      int dscalar = is_scalar_ret(dres) && dres != TY_VOID && dres != TY_NIL && dres != TY_UNKNOWN;
+      int dscalar = is_scalar_ret(dres) && !ty_is_nil_void_or_unknown(dres);
       int td = ++g_tmp, tdv = ++g_tmp;
       buf_puts(b, "({ ");
       buf_printf(b, "sp_Dir *_t%d = sp_Dir_new(", td); emit_path_expr(c, argv[0], b); buf_puts(b, "); ");
@@ -2205,8 +2205,8 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
       /* signame takes an Integer; a statically non-Integer argument is a
          TypeError, not a bogus name or a compile abort (#3075, #3076) */
       TyKind sa0 = repr_of(c, argv[0]).as_ty;
-      if (sa0 != TY_INT && sa0 != TY_BIGINT && sa0 != TY_FLOAT &&
-          sa0 != TY_POLY && sa0 != TY_UNKNOWN) {
+      if (!ty_is_numeric(sa0) &&
+          !ty_is_untyped(sa0)) {
         buf_puts(b, "((void)("); emit_boxed(c, argv[0], b);
         buf_puts(b, "), (sp_raise_cls(\"TypeError\", \"no implicit conversion to integer\"), (const char *)0))");
         return 1;
@@ -2257,7 +2257,7 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
       if (extra >= 1 && nt_kind(nt, argv[argc - 1]) != NK_SplatNode) {
         TyKind ltk = repr_of(c, argv[argc - 1]).as_ty;
         /* (a Hash of any typing: `7 => w.fileno` is one of Integers) */
-        if (ty_is_hash(ltk) || ltk == TY_UNKNOWN || ltk == TY_POLY) {
+        if (ty_is_hash(ltk) || ty_is_untyped(ltk)) {
           last_is_opts = 1;
         }
       }
@@ -2311,7 +2311,7 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
          time, so the test is made there */
       int tenv = 0;
       TyKind tfirst = nt_kind(nt, argv[0]) == NK_SplatNode ? TY_POLY : repr_of(c, argv[0]).as_ty;
-      if (ty_is_hash(tfirst) || tfirst == TY_POLY || tfirst == TY_UNKNOWN) {
+      if (ty_is_hash(tfirst) || ty_is_untyped(tfirst)) {
         tenv = ++g_tmp;
         buf_printf(b, " sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);", tenv, tenv);
         buf_printf(b, " if (sp_json_kind(_t%d) == 2) { if (_t%d->len == 0) sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 0, expected 1+)\");"

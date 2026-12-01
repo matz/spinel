@@ -3942,9 +3942,7 @@ static int dyn_parent_copy(NodeTable *nt, int par) {
     if (!nm || !sp_streq(nm, "class") || r < 0 || nt_ref(nt, par, "arguments") >= 0 || nt_ref(nt, par, "block") >= 0) return -1;
     int rc = dyn_parent_copy(nt, r);
     if (rc < 0 || nt_kind(nt, r) == NK_CallNode) return -1;
-    int n = nt_new_node(nt, "CallNode");
-    nt_node_set_str(nt, n, "name", "class");
-    nt_node_set_ref(nt, n, "receiver", rc);
+    int n = ast_call(nt, rc, "class", -1);
     return n;
   }
   return -1;
@@ -4355,8 +4353,7 @@ static void desugar_dyn_parent_class_leaf(Compiler *c) {
     nt_node_set_ref(nt, mif, "predicate", te_call(nt, dyn_parent_copy(nt, par), "is_a?", te_args1(nt, te_const(nt, "Module")), -1));
     /* (Object::Foo's message names Foo alone) */
     char onm[300]; snprintf(onm, sizeof onm, "uninitialized constant %s", nm);
-    int omsg = nt_new_node(nt, "StringNode");
-    nt_node_set_str(nt, omsg, "content", onm);
+    int omsg = ast_str(nt, onm);
     nt_node_set_str(nt, omsg, "unescaped", onm);
     int oargs = nt_new_node(nt, "ArgumentsNode");
     { int oa[2] = { te_const(nt, "NameError"), omsg }; nt_node_set_arr(nt, oargs, "arguments", oa, 2); }
@@ -9853,13 +9850,13 @@ static int to_enum_target(Compiler *c, int id, char *buf, int buflen,
 
 /* Small synthetic-AST constructors for the to_enum generator helper. */
 static int te_lvread(NodeTable *nt, const char *name) {
-  int n = nt_new_node(nt, "LocalVariableReadNode"); nt_node_set_str(nt, n, "name", name); return n;
+  int n = ast_lvar_read(nt, name); return n;
 }
 static int te_const(NodeTable *nt, const char *name) {
-  int n = nt_new_node(nt, "ConstantReadNode"); nt_node_set_str(nt, n, "name", name); return n;
+  int n = ast_const_read(nt, name); return n;
 }
 static int te_args1(NodeTable *nt, int a) {
-  int n = nt_new_node(nt, "ArgumentsNode"); nt_node_set_arr(nt, n, "arguments", &a, 1); return n;
+  int n = ast_args(nt, &a, 1); return n;
 }
 static int te_call(NodeTable *nt, int recv, const char *name, int argsnode, int block) {
   int n = nt_new_node(nt, "CallNode"); nt_node_set_str(nt, n, "name", name);
@@ -9898,12 +9895,10 @@ static const int *te_required_only_params(const NodeTable *nt, int def, int *n) 
   return reqs;
 }
 static int te_stmts1(NodeTable *nt, int s) {
-  int n = nt_new_node(nt, "StatementsNode"); nt_node_set_arr(nt, n, "body", &s, 1); return n;
+  int n = ast_stmts(nt, &s, 1); return n;
 }
 static int te_lvwrite(NodeTable *nt, const char *name, int value) {
-  int n = nt_new_node(nt, "LocalVariableWriteNode");
-  nt_node_set_str(nt, n, "name", name);
-  nt_node_set_ref(nt, n, "value", value);
+  int n = ast_lvar_write(nt, name, value);
   return n;
 }
 
@@ -9964,12 +9959,12 @@ int desugar_enumerator_produce_at(Compiler *c, LowerCtx *lc, int id) {
   int beginn = nt_new_node(nt, "BeginNode"); nt_node_set_ref(nt, beginn, "statements", bbody);
   int pv_w2 = te_lvwrite(nt, "__pv", beginn);
   loopbodyarr[nlb++] = pv_w2;
-  int loopbody = nt_new_node(nt, "StatementsNode"); nt_node_set_arr(nt, loopbody, "body", loopbodyarr, nlb);
+  int loopbody = ast_stmts(nt, loopbodyarr, nlb);
   int loopblk = nt_new_node(nt, "BlockNode"); nt_node_set_ref(nt, loopblk, "body", loopbody);
   int loopcall = te_call(nt, -1, "loop", -1, loopblk);
   /* generator block: |__py| __pv=...; loop {...} */
   int genarr[2] = { pv_w, loopcall };
-  int genbody = nt_new_node(nt, "StatementsNode"); nt_node_set_arr(nt, genbody, "body", genarr, 2);
+  int genbody = ast_stmts(nt, genarr, 2);
   int pyreq = nt_new_node(nt, "RequiredParameterNode"); nt_node_set_str(nt, pyreq, "name", "__py");
   int genparams = nt_new_node(nt, "ParametersNode"); nt_node_set_arr(nt, genparams, "requireds", &pyreq, 1);
   int genbp = nt_new_node(nt, "BlockParametersNode"); nt_node_set_ref(nt, genbp, "parameters", genparams);
@@ -10287,8 +10282,7 @@ static void desugar_data_positional_new(Compiler *c) {
     int first = nt->count;
     int kwh = nt_new_node(nt, "KeywordHashNode");
     for (int a = 0; a < an; a++) {
-      int sy = nt_new_node(nt, "SymbolNode");
-      nt_node_set_str(nt, sy, "value", dcls->ivars[a] + 1);
+      int sy = ast_sym(nt, dcls->ivars[a] + 1);
       int as = nt_new_node(nt, "AssocNode");
       nt_node_set_ref(nt, as, "key", sy);
       nt_node_set_ref(nt, as, "value", av[a]);
@@ -10324,17 +10318,14 @@ static void synth_struct_each(Compiler *c) {
     if (!struct_has_member(cls, "each")) {
     int stmts[65]; int nst = 0;
     for (int j = 0; j < cls->nmembers && nst < 64; j++) {
-      int ivr = nt_new_node(nt, "InstanceVariableReadNode");
-      nt_node_set_str(nt, ivr, "name", cls->ivars[j]);
-      int yargs = nt_new_node(nt, "ArgumentsNode");
-      nt_node_set_arr(nt, yargs, "arguments", &ivr, 1);
+      int ivr = ast_ivar_read(nt, cls->ivars[j]);
+      int yargs = ast_args(nt, &ivr, 1);
       int yn = nt_new_node(nt, "YieldNode");
       nt_node_set_ref(nt, yn, "arguments", yargs);
       stmts[nst++] = yn;
     }
     stmts[nst++] = nt_new_node(nt, "SelfNode");
-    int body = nt_new_node(nt, "StatementsNode");
-    nt_node_set_arr(nt, body, "body", stmts, nst);
+    int body = ast_stmts(nt, stmts, nst);
     int def = nt_new_node(nt, "DefNode");
     nt_node_set_str(nt, def, "name", "each");
     /* marked for the boxed-receiver dispatch, which answers a blockless call
@@ -10354,26 +10345,21 @@ static void synth_struct_each(Compiler *c) {
     if (call_target(c, -1, ci, "each_pair", CT_OWN | CT_SHARED, NULL) < 0 && !struct_has_member(cls, "each_pair")) {
       int pst[65]; int pn = 0;
       for (int j = 0; j < cls->nmembers && pn < 64; j++) {
-        int sy = nt_new_node(nt, "SymbolNode");
-        nt_node_set_str(nt, sy, "value", cls->ivars[j] + 1);
-        int ivr = nt_new_node(nt, "InstanceVariableReadNode");
-        nt_node_set_str(nt, ivr, "name", cls->ivars[j]);
+        int sy = ast_sym(nt, cls->ivars[j] + 1);
+        int ivr = ast_ivar_read(nt, cls->ivars[j]);
         /* ONE argument, the [name, value] pair: CRuby's each_pair yields the
            pair, so a single-parameter block sees it whole and a two-parameter
            one destructures it. Yielding two values gave the 1-param form only
            the name. */
         int ya[2] = { sy, ivr };
-        int pair = nt_new_node(nt, "ArrayNode");
-        nt_node_set_arr(nt, pair, "elements", ya, 2);
-        int yargs = nt_new_node(nt, "ArgumentsNode");
-        nt_node_set_arr(nt, yargs, "arguments", &pair, 1);
+        int pair = ast_array(nt, ya, 2);
+        int yargs = ast_args(nt, &pair, 1);
         int yn = nt_new_node(nt, "YieldNode");
         nt_node_set_ref(nt, yn, "arguments", yargs);
         pst[pn++] = yn;
       }
       pst[pn++] = nt_new_node(nt, "SelfNode");
-      int pbody = nt_new_node(nt, "StatementsNode");
-      nt_node_set_arr(nt, pbody, "body", pst, pn);
+      int pbody = ast_stmts(nt, pst, pn);
       int pdef = nt_new_node(nt, "DefNode");
       nt_node_set_str(nt, pdef, "name", "each_pair");
       nt_node_set_str(nt, pdef, "synth", "struct");
@@ -10391,20 +10377,17 @@ static void synth_struct_each(Compiler *c) {
     if (call_target(c, -1, ci, "each_with_index", CT_OWN | CT_SHARED, NULL) < 0 && !struct_has_member(cls, "each_with_index")) {
       int wst[65]; int wn = 0;
       for (int j = 0; j < cls->nmembers && wn < 64; j++) {
-        int ivr = nt_new_node(nt, "InstanceVariableReadNode");
-        nt_node_set_str(nt, ivr, "name", cls->ivars[j]);
+        int ivr = ast_ivar_read(nt, cls->ivars[j]);
         int ixn = nt_new_node(nt, "IntegerNode");
         nt_node_set_int(nt, ixn, "value", j);
         int ya[2] = { ivr, ixn };
-        int yargs = nt_new_node(nt, "ArgumentsNode");
-        nt_node_set_arr(nt, yargs, "arguments", ya, 2);
+        int yargs = ast_args(nt, ya, 2);
         int yn = nt_new_node(nt, "YieldNode");
         nt_node_set_ref(nt, yn, "arguments", yargs);
         wst[wn++] = yn;
       }
       wst[wn++] = nt_new_node(nt, "SelfNode");
-      int wbody = nt_new_node(nt, "StatementsNode");
-      nt_node_set_arr(nt, wbody, "body", wst, wn);
+      int wbody = ast_stmts(nt, wst, wn);
       int wdef = nt_new_node(nt, "DefNode");
       nt_node_set_str(nt, wdef, "name", "each_with_index");
       nt_node_set_str(nt, wdef, "synth", "struct");
@@ -10598,11 +10581,8 @@ static void synth_enum_to_a(Compiler *c) {
     /* a packed class also gets the values as yielded, for the methods that
        hand them to their block as yielded (map, flat_map, `for`) */
     for (int raw = 0; raw <= packed; raw++) {
-      int arr = nt_new_node(nt, "ArrayNode");
-      nt_node_set_arr(nt, arr, "elements", NULL, 0);
-      int accw = nt_new_node(nt, "LocalVariableWriteNode");
-      nt_node_set_str(nt, accw, "name", "__enum_acc");
-      nt_node_set_ref(nt, accw, "value", arr);
+      int arr = ast_array(nt, NULL, 0);
+      int accw = ast_lvar_write(nt, "__enum_acc", arr);
       char enames[8][16];
       int eps[8];
       for (int q = 0; q < yarity; q++) {
@@ -10612,8 +10592,7 @@ static void synth_enum_to_a(Compiler *c) {
         nt_node_set_str(nt, eps[q], "name", enames[q]);
       }
       int params = nt_new_node(nt, "ParametersNode");
-      int accr1 = nt_new_node(nt, "LocalVariableReadNode");
-      nt_node_set_str(nt, accr1, "name", "__enum_acc");
+      int accr1 = ast_lvar_read(nt, "__enum_acc");
       int eread;
       if (packed) {
         /* |*__enum_e|, pushed as __enum_e.length <= 1 ? __enum_e[0] : __enum_e:
@@ -10650,22 +10629,16 @@ static void synth_enum_to_a(Compiler *c) {
       }
       int bparams = nt_new_node(nt, "BlockParametersNode");
       nt_node_set_ref(nt, bparams, "parameters", params);
-      int pushargs = nt_new_node(nt, "ArgumentsNode");
-      nt_node_set_arr(nt, pushargs, "arguments", &eread, 1);
-      int push = nt_new_node(nt, "CallNode");
-      nt_node_set_str(nt, push, "name", "<<");
-      nt_node_set_ref(nt, push, "receiver", accr1);
-      nt_node_set_ref(nt, push, "arguments", pushargs);
-      int blkbody = nt_new_node(nt, "StatementsNode");
-      nt_node_set_arr(nt, blkbody, "body", &push, 1);
+      int pushargs = ast_args(nt, &eread, 1);
+      int push = ast_call(nt, accr1, "<<", pushargs);
+      int blkbody = ast_stmts(nt, &push, 1);
       int blk = nt_new_node(nt, "BlockNode");
       nt_node_set_ref(nt, blk, "parameters", bparams);
       nt_node_set_ref(nt, blk, "body", blkbody);
       int eachcall = nt_new_node(nt, "CallNode");
       nt_node_set_str(nt, eachcall, "name", "each");
       nt_node_set_ref(nt, eachcall, "block", blk);
-      int accr2 = nt_new_node(nt, "LocalVariableReadNode");
-      nt_node_set_str(nt, accr2, "name", "__enum_acc");
+      int accr2 = ast_lvar_read(nt, "__enum_acc");
       int body = nt_new_node(nt, "StatementsNode");
       int stmts[3] = { accw, eachcall, accr2 };
       nt_node_set_arr(nt, body, "body", stmts, 3);
@@ -11445,10 +11418,8 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
       nt_node_set_arr(nt, params, "requireds", &kp, 1);
       int bparams = nt_new_node(nt, "BlockParametersNode");
       nt_node_set_ref(nt, bparams, "parameters", params);
-      int kr1 = nt_new_node(nt, "LocalVariableReadNode");
-      nt_node_set_str(nt, kr1, "name", pname);
-      int kr2 = nt_new_node(nt, "LocalVariableReadNode");
-      nt_node_set_str(nt, kr2, "name", pname);
+      int kr1 = ast_lvar_read(nt, pname);
+      int kr2 = ast_lvar_read(nt, pname);
       int fargs = nt_new_node(nt, "ArgumentsNode");
       if (origblk >= 0) {
         /* a block alongside the mapping handles the unmapped keys:
@@ -11460,13 +11431,9 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
         int fa[2] = { kr1, kr2 };
         nt_node_set_arr(nt, fargs, "arguments", fa, 2);
       }
-      int fetch = nt_new_node(nt, "CallNode");
-      nt_node_set_str(nt, fetch, "name", "fetch");
-      nt_node_set_ref(nt, fetch, "receiver", mnode);
-      nt_node_set_ref(nt, fetch, "arguments", fargs);
+      int fetch = ast_call(nt, mnode, "fetch", fargs);
       if (origblk >= 0) nt_node_set_ref(nt, fetch, "block", origblk);
-      int blkbody = nt_new_node(nt, "StatementsNode");
-      nt_node_set_arr(nt, blkbody, "body", &fetch, 1);
+      int blkbody = ast_stmts(nt, &fetch, 1);
       int blk = nt_new_node(nt, "BlockNode");
       nt_node_set_ref(nt, blk, "parameters", bparams);
       nt_node_set_ref(nt, blk, "body", blkbody);
@@ -11668,20 +11635,14 @@ static void sym_proc_lambda(Compiler *c, int id, const char *name, int name_arg)
   nt_node_set_ref(nt, params, "rest", rp);
   int bparams = nt_new_node(nt, "BlockParametersNode");
   nt_node_set_ref(nt, bparams, "parameters", params);
-  int ra = nt_new_node(nt, "LocalVariableReadNode");
-  nt_node_set_str(nt, ra, "name", pa);
-  int rr = nt_new_node(nt, "LocalVariableReadNode");
-  nt_node_set_str(nt, rr, "name", rn);
+  int ra = ast_lvar_read(nt, pa);
+  int rr = ast_lvar_read(nt, rn);
   int sa[2], nsa = 0;
   if (name_arg >= 0) sa[nsa++] = name_arg;
   sa[nsa] = nt_new_node(nt, "SplatNode");
   nt_node_set_ref(nt, sa[nsa++], "expression", rr);
-  int args = nt_new_node(nt, "ArgumentsNode");
-  nt_node_set_arr(nt, args, "arguments", sa, nsa);
-  int call = nt_new_node(nt, "CallNode");
-  nt_node_set_str(nt, call, "name", name);
-  nt_node_set_ref(nt, call, "receiver", ra);
-  nt_node_set_ref(nt, call, "arguments", args);
+  int args = ast_args(nt, sa, nsa);
+  int call = ast_call(nt, ra, name, args);
   if (name_arg < 0) {
     /* (a literal's call is its name's, made after desugar_builtins) */
     sym_proc_call_stamp(nt, call, name);
@@ -11694,8 +11655,7 @@ static void sym_proc_lambda(Compiler *c, int id, const char *name, int name_arg)
     if (!is_binary_operator(name) && !is_match_operator(name))
       nt_node_set_int(nt, id, "stp_block_arity", 1);
   }
-  int body = nt_new_node(nt, "StatementsNode");
-  nt_node_set_arr(nt, body, "body", &call, 1);
+  int body = ast_stmts(nt, &call, 1);
   int blk = nt_new_node(nt, "BlockNode");
   nt_node_set_ref(nt, blk, "parameters", bparams);
   nt_node_set_ref(nt, blk, "body", body);
@@ -11863,8 +11823,7 @@ static void bam_wrapper_params(NodeTable *nt, const char *recv_param, int nfwd, 
     int rp = nt_new_node(nt, "RestParameterNode");
     nt_node_set_str(nt, rp, "name", rest);
     nt_node_set_ref(nt, params, "rest", rp);
-    int rd = nt_new_node(nt, "LocalVariableReadNode");
-    nt_node_set_str(nt, rd, "name", rest);
+    int rd = ast_lvar_read(nt, rest);
     areads[nargs] = nt_new_node(nt, "SplatNode");
     nt_node_set_ref(nt, areads[nargs++], "expression", rd);
   }
@@ -12005,33 +11964,22 @@ static int bam_split_user_method(Compiler *c, int id, int recv, const char *sym)
                      nt_node_set_int(nt, bsu_t, "depth", nt_int(nt, recv, "depth", 0)), bsu_t))
   int bsu_t, cond = -1;
   for (int i = 0; i < nown; i++) {
-    int kc = nt_new_node(nt, "ConstantReadNode");
-    nt_node_set_str(nt, kc, "name", c->classes[own[i]].name);
-    int ka = nt_new_node(nt, "ArgumentsNode");
-    nt_node_set_arr(nt, ka, "arguments", &kc, 1);
-    int isa = nt_new_node(nt, "CallNode");
-    nt_node_set_str(nt, isa, "name", "is_a?");
-    nt_node_set_ref(nt, isa, "receiver", BSU_RECV());
-    nt_node_set_ref(nt, isa, "arguments", ka);
+    int kc = ast_const_read(nt, c->classes[own[i]].name);
+    int ka = ast_args(nt, &kc, 1);
+    int isa = ast_call(nt, BSU_RECV(), "is_a?", ka);
     if (cond < 0) cond = isa;
     else { int o = nt_new_node(nt, "OrNode"); nt_node_set_ref(nt, o, "left", cond); nt_node_set_ref(nt, o, "right", isa); cond = o; }
   }
   int arm[2];
   for (int j = 0; j < 2; j++) {
-    int sy = nt_new_node(nt, "SymbolNode");
-    nt_node_set_str(nt, sy, "value", sym);
+    int sy = ast_sym(nt, sym);
     nt_node_set_str(nt, sy, "unescaped", sym);
     if (dyn_sym) nt_node_set_int(nt, sy, "dyn_sym", 1);
-    int sa = nt_new_node(nt, "ArgumentsNode");
-    nt_node_set_arr(nt, sa, "arguments", &sy, 1);
-    int call = nt_new_node(nt, "CallNode");
-    nt_node_set_str(nt, call, "name", "method");
-    nt_node_set_ref(nt, call, "receiver", BSU_RECV());
-    nt_node_set_ref(nt, call, "arguments", sa);
+    int sa = ast_args(nt, &sy, 1);
+    int call = ast_call(nt, BSU_RECV(), "method", sa);
     if (j == 0) nt_node_set_int(nt, call, "user_method_call", 1);
     else nt_mark_builtin_call(nt, call);
-    int st = nt_new_node(nt, "StatementsNode");
-    nt_node_set_arr(nt, st, "body", &call, 1);
+    int st = ast_stmts(nt, &call, 1);
     arm[j] = st;
   }
 #undef BSU_RECV
@@ -12041,8 +11989,7 @@ static int bam_split_user_method(Compiler *c, int id, int recv, const char *sym)
   nt_node_set_ref(nt, ifn, "predicate", cond);
   nt_node_set_ref(nt, ifn, "statements", arm[0]);
   nt_node_set_ref(nt, ifn, "subsequent", els);
-  int body = nt_new_node(nt, "StatementsNode");
-  nt_node_set_arr(nt, body, "body", &ifn, 1);
+  int body = ast_stmts(nt, &ifn, 1);
   nt_node_reset(nt, id, "ParenthesesNode");
   nt_node_set_ref(nt, id, "body", body);
   comp_stamp_scope_from(c, base, id);
@@ -12231,11 +12178,9 @@ static int desugar_builtin_super_method(Compiler *c) {
       nt_node_set_str(nt, xr, "name", "receiver");
       nt_node_set_ref(nt, xr, "receiver", x);
     }
-    int sy = nt_new_node(nt, "SymbolNode");
-    nt_node_set_str(nt, sy, "value", sym);
+    int sy = ast_sym(nt, sym);
     nt_node_set_str(nt, sy, "unescaped", sym);
-    int args = nt_new_node(nt, "ArgumentsNode");
-    nt_node_set_arr(nt, args, "arguments", &sy, 1);
+    int args = ast_args(nt, &sy, 1);
     nt_node_set_str(nt, id, "name", "method");
     nt_node_set_ref(nt, id, "receiver", xr);
     nt_node_set_ref(nt, id, "arguments", args);
@@ -12334,20 +12279,16 @@ static int desugar_builtin_method_obj(Compiler *c) {
         knf = BAM_VARIADIC;
       int kparams, kargs;
       bam_wrapper_params(nt, NULL, knf, &kparams, &kargs);
-      int kcall = nt_new_node(nt, "CallNode");
-      nt_node_set_str(nt, kcall, "name", ksym);
-      nt_node_set_ref(nt, kcall, "arguments", kargs);
+      int kcall = ast_call(nt, -1, ksym, kargs);
       /* (a class method's capture of Module's const_get is the builtin's, whatever the class defines afterwards; a Kernel
          function's wrapper calls Kernel's own, not a singleton method of the program's on Kernel) */
       if (kcls >= 0 || kern) {
         nt_mark_builtin_call(nt, kcall);
-        int krecv = nt_new_node(nt, "ConstantReadNode");
-        nt_node_set_str(nt, krecv, "name", kcls >= 0 ? c->classes[kcls].name : "Kernel");
+        int krecv = ast_const_read(nt, kcls >= 0 ? c->classes[kcls].name : "Kernel");
         if (kcls >= 0) nt_node_set_int(nt, krecv, "made_class", kcls + 1);
         nt_node_set_ref(nt, kcall, "receiver", krecv);
       }
-      int kbody = nt_new_node(nt, "StatementsNode");
-      nt_node_set_arr(nt, kbody, "body", &kcall, 1);
+      int kbody = ast_stmts(nt, &kcall, 1);
       int kdef = nt_new_node(nt, "DefNode");
       nt_node_set_str(nt, kdef, "name", kwname);
       nt_node_set_ref(nt, kdef, "parameters", kparams);
@@ -12483,12 +12424,9 @@ static int desugar_builtin_method_obj(Compiler *c) {
         int tail = nt_new_node(nt, "ElseNode");
         nt_node_set_ref(nt, tail, "statements", te_stmts1(nt, fb));
         for (int i = nvk - 1; i >= 0; i--) {
-          int rd = nt_new_node(nt, "LocalVariableReadNode");
-          nt_node_set_str(nt, rd, "name", rn);
-          int rd2 = nt_new_node(nt, "LocalVariableReadNode");
-          nt_node_set_str(nt, rd2, "name", rn);
-          int sy = nt_new_node(nt, "SymbolNode");
-          nt_node_set_str(nt, sy, "value", sym);
+          int rd = ast_lvar_read(nt, rn);
+          int rd2 = ast_lvar_read(nt, rn);
+          int sy = ast_sym(nt, sym);
           nt_node_set_str(nt, sy, "unescaped", sym);
           int arm = te_call(nt, rd2, "method", te_args1(nt, sy), -1);
           nt_node_set_int(nt, arm, "bam_typed_arm", 1);
@@ -12616,17 +12554,12 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (nfwd != BAM_VARIADIC && nfwd < 0) nfwd = 0;
     int params, cargs;
     bam_wrapper_params(nt, "__bam_r", nfwd, &params, &cargs);
-    int rread = nt_new_node(nt, "LocalVariableReadNode");
-    nt_node_set_str(nt, rread, "name", "__bam_r");
+    int rread = ast_lvar_read(nt, "__bam_r");
     if (poly_self) {
       int zero = nt_new_node(nt, "IntegerNode");
       nt_node_set_int(nt, zero, "value", 0);
-      int zargs = nt_new_node(nt, "ArgumentsNode");
-      nt_node_set_arr(nt, zargs, "arguments", &zero, 1);
-      int elem = nt_new_node(nt, "CallNode");
-      nt_node_set_str(nt, elem, "name", "[]");
-      nt_node_set_ref(nt, elem, "receiver", rread);
-      nt_node_set_ref(nt, elem, "arguments", zargs);
+      int zargs = ast_args(nt, &zero, 1);
+      int elem = ast_call(nt, rread, "[]", zargs);
       rread = elem;
     }
     int call = nt_new_node(nt, "CallNode");
@@ -12644,8 +12577,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (main_sg || bsm) nt_mark_builtin_call(nt, call);   /* the builtin's, whatever Object's (or the class's) table holds */
     if (nt_int(nt, id, "dyn_of", -1) >= 0) nt_node_set_int(nt, call, "dyn_arm", 1);
     if (cargs >= 0) nt_node_set_ref(nt, call, "arguments", cargs);
-    int body = nt_new_node(nt, "StatementsNode");
-    nt_node_set_arr(nt, body, "body", &call, 1);
+    int body = ast_stmts(nt, &call, 1);
     int def = nt_new_node(nt, "DefNode");
     nt_node_set_str(nt, def, "name", wname);
     nt_node_set_ref(nt, def, "parameters", params);
@@ -13017,8 +12949,7 @@ static int srange_pure_copy(NodeTable *nt, int n) {
   n = nt_paren_single(nt, n);
   if (n < 0) return -1;
   if (nt_kind(nt, n) == NK_InstanceVariableReadNode) {
-    int m = nt_new_node(nt, "InstanceVariableReadNode");
-    nt_node_set_str(nt, m, "name", nt_str(nt, n, "name"));
+    int m = ast_ivar_read(nt, nt_str(nt, n, "name"));
     return m;
   }
   if (nt_kind(nt, n) == NK_CallNode) return -1;
@@ -13044,8 +12975,7 @@ static int srange_endless_guard(Compiler *c, int id, int recv) {
     test = te_call(nt, te_call(nt, rc, "end", -1, -1), "nil?", -1, -1);
   }
   nt_node_set_int(nt, id, "srange_endless_checked", 1);
-  int msg = nt_new_node(nt, "StringNode");
-  nt_node_set_str(nt, msg, "content", "cannot convert endless range to a set");
+  int msg = ast_str(nt, "cannot convert endless range to a set");
   nt_node_set_str(nt, msg, "unescaped", "cannot convert endless range to a set");
   int rargs = nt_new_node(nt, "ArgumentsNode");
   { int ra[2] = { te_const(nt, "RangeError"), msg }; nt_node_set_arr(nt, rargs, "arguments", ra, 2); }
@@ -13057,8 +12987,7 @@ static int srange_endless_guard(Compiler *c, int id, int recv) {
   }
   int body = nt_new_node(nt, "StatementsNode");
   { int bs[2] = { first, recv }; nt_node_set_arr(nt, body, "body", bs, 2); }
-  int par = nt_new_node(nt, "ParenthesesNode");
-  nt_node_set_ref(nt, par, "body", body);
+  int par = ast_paren(nt, body);
   nt_node_set_ref(nt, id, "receiver", par);
   comp_stamp_scope_from(c, base0, id);
   return 1;
@@ -13300,18 +13229,11 @@ static int desugar_reduce_method_symbol(Compiler *c) {
     nt_node_set_arr(nt, params, "requireds", preq, 2);
     int bparams = nt_new_node(nt, "BlockParametersNode");
     nt_node_set_ref(nt, bparams, "parameters", params);
-    int ra = nt_new_node(nt, "LocalVariableReadNode");
-    nt_node_set_str(nt, ra, "name", pa);
-    int rb2 = nt_new_node(nt, "LocalVariableReadNode");
-    nt_node_set_str(nt, rb2, "name", pb);
-    int cargs = nt_new_node(nt, "ArgumentsNode");
-    nt_node_set_arr(nt, cargs, "arguments", &rb2, 1);
-    int call = nt_new_node(nt, "CallNode");
-    nt_node_set_str(nt, call, "name", sym);
-    nt_node_set_ref(nt, call, "receiver", ra);
-    nt_node_set_ref(nt, call, "arguments", cargs);
-    int blkbody = nt_new_node(nt, "StatementsNode");
-    nt_node_set_arr(nt, blkbody, "body", &call, 1);
+    int ra = ast_lvar_read(nt, pa);
+    int rb2 = ast_lvar_read(nt, pb);
+    int cargs = ast_args(nt, &rb2, 1);
+    int call = ast_call(nt, ra, sym, cargs);
+    int blkbody = ast_stmts(nt, &call, 1);
     int blk = nt_new_node(nt, "BlockNode");
     nt_node_set_ref(nt, blk, "parameters", bparams);
     nt_node_set_ref(nt, blk, "body", blkbody);
@@ -13501,16 +13423,13 @@ static void wrap_one_param_block(Compiler *c, int id, const char *prefix, int re
   nt_node_set_arr(nt, params, "requireds", &kpa, 1);
   int bparams = nt_new_node(nt, "BlockParametersNode");
   nt_node_set_ref(nt, bparams, "parameters", params);
-  int ra = nt_new_node(nt, "LocalVariableReadNode");
-  nt_node_set_str(nt, ra, "name", pn);
-  int sargs = nt_new_node(nt, "ArgumentsNode");
-  nt_node_set_arr(nt, sargs, "arguments", &ra, 1);
+  int ra = ast_lvar_read(nt, pn);
+  int sargs = ast_args(nt, &ra, 1);
   int call = nt_new_node(nt, "CallNode");
   nt_node_set_str(nt, call, "name", meth);
   if (recv >= 0) nt_node_set_ref(nt, call, "receiver", recv);
   nt_node_set_ref(nt, call, "arguments", sargs);
-  int blkbody = nt_new_node(nt, "StatementsNode");
-  nt_node_set_arr(nt, blkbody, "body", &call, 1);
+  int blkbody = ast_stmts(nt, &call, 1);
   int blk2 = nt_new_node(nt, "BlockNode");
   nt_node_set_ref(nt, blk2, "parameters", bparams);
   nt_node_set_ref(nt, blk2, "body", blkbody);
@@ -13933,23 +13852,20 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
       nt_node_set_arr(nt, params, "requireds", preq, npar);
       int bparams = nt_new_node(nt, "BlockParametersNode");
       nt_node_set_ref(nt, bparams, "parameters", params);
-      int ra = nt_new_node(nt, "LocalVariableReadNode");
-      nt_node_set_str(nt, ra, "name", pn[0]);
+      int ra = ast_lvar_read(nt, pn[0]);
       sa[0] = sym;
       for (int k = 1; k < npar; k++) {
         sa[k] = nt_new_node(nt, "LocalVariableReadNode");
         nt_node_set_str(nt, sa[k], "name", pn[k]);
       }
-      int sargs = nt_new_node(nt, "ArgumentsNode");
-      nt_node_set_arr(nt, sargs, "arguments", sa, npar);
+      int sargs = ast_args(nt, sa, npar);
       int call = nt_new_node(nt, "CallNode");
       /* a Symbol's proc sends as public_send does, given as a block too: a
          private or protected method is refused */
       nt_node_set_str(nt, call, "name", "public_send");
       nt_node_set_ref(nt, call, "receiver", ra);
       nt_node_set_ref(nt, call, "arguments", sargs);
-      int blkbody = nt_new_node(nt, "StatementsNode");
-      nt_node_set_arr(nt, blkbody, "body", &call, 1);
+      int blkbody = ast_stmts(nt, &call, 1);
       int blk2 = nt_new_node(nt, "BlockNode");
       nt_node_set_ref(nt, blk2, "parameters", bparams);
       nt_node_set_ref(nt, blk2, "body", blkbody);
@@ -14753,8 +14669,7 @@ static int ctor_hold(Compiler *c, Scope *sc, int id, int k, int x, int *pre, int
   nt_node_set_int(nt, w, "depth", 0);
   nt_node_set_ref(nt, w, "value", x);
   pre[(*npre)++] = w;
-  int r = nt_new_node(nt, "LocalVariableReadNode");
-  nt_node_set_str(nt, r, "name", tn);
+  int r = ast_lvar_read(nt, tn);
   nt_node_set_int(nt, r, "depth", 0);
   return r;
 }
@@ -14805,24 +14720,17 @@ static int desugar_class_literal_ctors(Compiler *c) {
       int base = nt->count;
       char msg[80];
       snprintf(msg, sizeof msg, "wrong number of arguments (given %d, expected 2..3)", argc);
-      int ecn = nt_new_node(nt, "ConstantReadNode");
-      nt_node_set_str(nt, ecn, "name", "ArgumentError");
-      int emn = nt_new_node(nt, "StringNode");
-      nt_node_set_str(nt, emn, "content", msg);
+      int ecn = ast_const_read(nt, "ArgumentError");
+      int emn = ast_str(nt, msg);
       int ea[2] = { ecn, emn };
-      int eargs = nt_new_node(nt, "ArgumentsNode");
-      nt_node_set_arr(nt, eargs, "arguments", ea, 2);
-      int rz = nt_new_node(nt, "CallNode");
-      nt_node_set_str(nt, rz, "name", "raise");
-      nt_node_set_ref(nt, rz, "receiver", -1);
-      nt_node_set_ref(nt, rz, "arguments", eargs);
+      int eargs = ast_args(nt, ea, 2);
+      int rz = ast_call(nt, -1, "raise", eargs);
       nt_node_set_ref(nt, rz, "block", -1);
       nt_node_set_int(nt, rz, "node_line", line);
       nt_node_set_int(nt, rz, "node_file", file);
       nt_node_set_int(nt, rz, "node_col", col);
       body[argc] = rz;
-      int stmts = nt_new_node(nt, "StatementsNode");
-      nt_node_set_arr(nt, stmts, "body", body, argc + 1);
+      int stmts = ast_stmts(nt, body, argc + 1);
       nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
       nt_node_set_ref(nt, id, "body", stmts);
       comp_stamp_nodes_from(c, base, id);
@@ -14866,15 +14774,10 @@ static int desugar_class_literal_ctors(Compiler *c) {
           int ri = nt_new_node(nt, "RangeNode");
           nt_node_set_ref(nt, ri, "left", ri_ep[0]);
           nt_node_set_ref(nt, ri, "right", ri_ep[1]);
-          int ts = nt_new_node(nt, "StatementsNode");
-          nt_node_set_arr(nt, ts, "body", kws ? &ri : &rx, 1);
-          int es = nt_new_node(nt, "StatementsNode");
-          nt_node_set_arr(nt, es, "body", kws ? &rx : &ri, 1);
+          int ts = ast_stmts(nt, kws ? &ri : &rx, 1);
+          int es = ast_stmts(nt, kws ? &rx : &ri, 1);
           if (kws) {
-            int em = nt_new_node(nt, "CallNode");
-            nt_node_set_str(nt, em, "name", "empty?");
-            nt_node_set_ref(nt, em, "receiver", e);
-            nt_node_set_ref(nt, em, "arguments", -1);
+            int em = ast_call(nt, e, "empty?", -1);
             nt_node_set_ref(nt, em, "block", -1);
             e = em;
           }
@@ -14883,8 +14786,7 @@ static int desugar_class_literal_ctors(Compiler *c) {
           int ifn = npre ? nt_new_node(nt, "IfNode") : id;
           if (npre) {
             pre[npre++] = ifn;
-            int stmts = nt_new_node(nt, "StatementsNode");
-            nt_node_set_arr(nt, stmts, "body", pre, npre);
+            int stmts = ast_stmts(nt, pre, npre);
             nt_node_reset(nt, id, "ParenthesesNode");
             nt_node_set_ref(nt, id, "body", stmts);
           }
@@ -16160,13 +16062,11 @@ static int desugar_enum_method_recv(Compiler *c) {
         if (fac == 0 && rt == TY_ENUMERATOR) {
           int one = nt_new_node(nt, "IntegerNode");
           nt_node_set_int(nt, one, "value", 1);
-          int targs = nt_new_node(nt, "ArgumentsNode");
-          nt_node_set_arr(nt, targs, "arguments", &one, 1);
+          int targs = ast_args(nt, &one, 1);
           if (an_interpose_recv_call(c, id, "take", targs) < 0) continue;
           int zero = nt_new_node(nt, "IntegerNode");
           nt_node_set_int(nt, zero, "value", 0);
-          int zargs = nt_new_node(nt, "ArgumentsNode");
-          nt_node_set_arr(nt, zargs, "arguments", &zero, 1);
+          int zargs = ast_args(nt, &zero, 1);
           nt_node_set_str(nt, id, "name", "[]");
           nt_node_set_ref(nt, id, "arguments", zargs);
           comp_grow_node_arrays(c);
@@ -16492,22 +16392,15 @@ static int desugar_yielder_block_arg(Compiler *c) {
       nt_node_set_arr(nt, params, "requireds", &preq, 1);
       int bparams = nt_new_node(nt, "BlockParametersNode");
       nt_node_set_ref(nt, bparams, "parameters", params);
-      int yread = nt_new_node(nt, "LocalVariableReadNode");
-      nt_node_set_str(nt, yread, "name", yname);
-      int pread = nt_new_node(nt, "LocalVariableReadNode");
-      nt_node_set_str(nt, pread, "name", pnm);
-      int pargs = nt_new_node(nt, "ArgumentsNode");
-      nt_node_set_arr(nt, pargs, "arguments", &pread, 1);
-      int push = nt_new_node(nt, "CallNode");
-      nt_node_set_str(nt, push, "name", "<<");
-      nt_node_set_ref(nt, push, "receiver", yread);
-      nt_node_set_ref(nt, push, "arguments", pargs);
+      int yread = ast_lvar_read(nt, yname);
+      int pread = ast_lvar_read(nt, pnm);
+      int pargs = ast_args(nt, &pread, 1);
+      int push = ast_call(nt, yread, "<<", pargs);
       nt_node_set_ref(nt, push, "block", -1);
       /* the push is a Fiber.yield, not an array append: its value is whatever
          the consumer feeds back, so type it boxed rather than as a container */
       nt_node_set_int(nt, push, "yielder_push", 1);
-      int pbody = nt_new_node(nt, "StatementsNode");
-      nt_node_set_arr(nt, pbody, "body", &push, 1);
+      int pbody = ast_stmts(nt, &push, 1);
       int nb = nt_new_node(nt, "BlockNode");
       if (nb < 0) continue;
       nt_node_set_ref(nt, nb, "parameters", bparams);
@@ -16556,17 +16449,11 @@ static int desugar_curry_block_arg(Compiler *c) {
     nt_node_set_arr(nt, params, "requireds", &preq, 1);
     int bparams = nt_new_node(nt, "BlockParametersNode");
     nt_node_set_ref(nt, bparams, "parameters", params);
-    int pread = nt_new_node(nt, "LocalVariableReadNode");
-    nt_node_set_str(nt, pread, "name", pnm);
-    int cargs = nt_new_node(nt, "ArgumentsNode");
-    nt_node_set_arr(nt, cargs, "arguments", &pread, 1);
-    int capply = nt_new_node(nt, "CallNode");
-    nt_node_set_str(nt, capply, "name", "[]");
-    nt_node_set_ref(nt, capply, "receiver", e);
-    nt_node_set_ref(nt, capply, "arguments", cargs);
+    int pread = ast_lvar_read(nt, pnm);
+    int cargs = ast_args(nt, &pread, 1);
+    int capply = ast_call(nt, e, "[]", cargs);
     nt_node_set_ref(nt, capply, "block", -1);
-    int body = nt_new_node(nt, "StatementsNode");
-    nt_node_set_arr(nt, body, "body", &capply, 1);
+    int body = ast_stmts(nt, &capply, 1);
     int bn = nt_new_node(nt, "BlockNode");
     if (bn < 0) continue;
     nt_node_set_ref(nt, bn, "parameters", bparams);
@@ -17031,9 +16918,7 @@ static int desugar_for_enumerable(Compiler *c) {
       changed = 1;
       continue;
     }
-    int wrap = nt_new_node(nt, "CallNode");
-    nt_node_set_str(nt, wrap, "name", "__enum_to_a");
-    nt_node_set_ref(nt, wrap, "receiver", coll);
+    int wrap = ast_call(nt, coll, "__enum_to_a", -1);
     nt_node_set_ref(nt, id, "collection", wrap);
     /* `for` binds only as many values as it has index variables, while the
        collector packs a multi-value yield into one array element. One index
@@ -17387,8 +17272,7 @@ static int desugar_scan_enum_consumer(Compiler *c, int te) {
     nt_node_set_ref(nt, blk, "body", pbody);
     int scan = te_call(nt, recv, "scan", sargs, blk);
     int seq[3] = { w, scan, te_lvread(nt, an) };
-    int stmts = nt_new_node(nt, "StatementsNode");
-    nt_node_set_arr(nt, stmts, "body", seq, 3);
+    int stmts = ast_stmts(nt, seq, 3);
     nt_node_reset(nt, par, "ParenthesesNode");
     nt_node_set_ref(nt, par, "body", stmts);
     comp_grow_node_arrays(c);
@@ -17470,8 +17354,7 @@ static int desugar_to_enum(Compiler *c) {
       for (int k = 0; k < c->nclasses && !any_helper; k++)
         if (call_target(c, id, k, "__to_enum_each", CT_OWN, NULL) >= 0) any_helper = 1;
       nt_node_set_str(nt, id, "name", any_helper ? "__to_enum_each" : "__poly_enum_for");
-      int empty = nt_new_node(nt, "ArgumentsNode");
-      nt_node_set_arr(nt, empty, "arguments", NULL, 0);
+      int empty = ast_args(nt, NULL, 0);
       nt_node_set_ref(nt, id, "arguments", empty);
       if (has_block) nt_node_set_ref(nt, id, "block", -1);
       comp_grow_node_arrays(c);
@@ -17578,8 +17461,7 @@ static int desugar_to_enum(Compiler *c) {
         for (int j = 1; j < ac; j++) rest[j - 1] = av[j];   /* snapshot before realloc */
       }
       nt_node_set_str(nt, id, "name", m);
-      int newargs = nt_new_node(nt, "ArgumentsNode");
-      nt_node_set_arr(nt, newargs, "arguments", rest, ac > 1 ? ac - 1 : 0);
+      int newargs = ast_args(nt, rest, ac > 1 ? ac - 1 : 0);
       nt_node_set_ref(nt, id, "arguments", newargs);
       if (has_block) nt_node_set_ref(nt, id, "block", -1);
       comp_grow_node_arrays(c);
@@ -44973,10 +44855,7 @@ static int sd_call(NodeTable *nt, const char *name, int recv, const int *args, i
     an = nt_new_node(nt, "ArgumentsNode");
     nt_node_set_arr(nt, an, "arguments", args, n);
   }
-  int cl = nt_new_node(nt, "CallNode");
-  nt_node_set_str(nt, cl, "name", name);
-  nt_node_set_ref(nt, cl, "receiver", recv);
-  nt_node_set_ref(nt, cl, "arguments", an);
+  int cl = ast_call(nt, recv, name, an);
   nt_node_set_ref(nt, cl, "block", -1);
   return cl;
 }
@@ -44993,10 +44872,8 @@ static int sd_bcall(NodeTable *nt, const char *name, int recv, const int *args, 
   return cl;
 }
 static int sd_if_n(NodeTable *nt, int pred, const int *then_, int nthen, const int *else_, int nelse) {
-  int ts = nt_new_node(nt, "StatementsNode");
-  nt_node_set_arr(nt, ts, "body", then_, nthen);
-  int es = nt_new_node(nt, "StatementsNode");
-  nt_node_set_arr(nt, es, "body", else_, nelse);
+  int ts = ast_stmts(nt, then_, nthen);
+  int es = ast_stmts(nt, else_, nelse);
   int en = nt_new_node(nt, "ElseNode");
   nt_node_set_ref(nt, en, "statements", es);
   int ifn = nt_new_node(nt, "IfNode");
@@ -45010,8 +44887,7 @@ static int sd_if(NodeTable *nt, int pred, int then_, int else_) {
 }
 /* `recv.is_a?(String)`, over a copy of the receiver (a leaf or its temp) */
 static int sd_is_string(NodeTable *nt, int recv) {
-  int k = nt_new_node(nt, "ConstantReadNode");
-  nt_node_set_str(nt, k, "name", "String");
+  int k = ast_const_read(nt, "String");
   return sd_call(nt, "is_a?", nt_clone_subtree(nt, recv), &k, 1);
 }
 
@@ -45177,15 +45053,12 @@ int sd_hold_call_all(Compiler *c, int id, int **prep) {
   return np + 1;
 }
 static int kwb_const(NodeTable *nt, const char *name) {
-  int k = nt_new_node(nt, "ConstantReadNode");
-  nt_node_set_str(nt, k, "name", name);
+  int k = ast_const_read(nt, name);
   return k;
 }
 static int kwb_seq(NodeTable *nt, const int *st, int n) {
-  int s = nt_new_node(nt, "StatementsNode");
-  nt_node_set_arr(nt, s, "body", st, n);
-  int p = nt_new_node(nt, "ParenthesesNode");
-  nt_node_set_ref(nt, p, "body", s);
+  int s = ast_stmts(nt, st, n);
+  int p = ast_paren(nt, s);
   return p;
 }
 static int kwb_conv(NodeTable *nt, Scope *sc, const char *hn) {
@@ -45221,8 +45094,7 @@ static int kwb_explicit(NodeTable *nt, const char *kname, const char *dflt, int 
   snprintf(vn, sizeof vn, "__kwbv%d", nt->count);
   snprintf(xn, sizeof xn, "__kwbx%d", nt->count);
   snprintf(kn, sizeof kn, "__kwbk%d", nt->count);
-  int key = nt_new_node(nt, "SymbolNode");
-  nt_node_set_str(nt, key, "value", kname);
+  int key = ast_sym(nt, kname);
   int conv = kwb_conv(nt, sc, hn);
   int ka = nt_new_node(nt, "ArrayNode"), kc = nt_clone_subtree(nt, key);
   nt_node_set_arr(nt, ka, "elements", &kc, 1);
@@ -45336,8 +45208,7 @@ static int kwo_row(const char *name) {
   return -1;
 }
 static int kwo_sym(NodeTable *nt, const char *s) {
-  int k = nt_new_node(nt, "SymbolNode");
-  nt_node_set_str(nt, k, "value", s);
+  int k = ast_sym(nt, s);
   return k;
 }
 static int kwo_tree(NodeTable *nt, int call, int row, int i, int mask, const char *vn, Scope *sc) {
@@ -45382,8 +45253,7 @@ static int kwb_optional_split(Compiler *c, int call, int row, Scope *sc) {
   }
   int ks[2], nk = 0;
   for (int i = 1; i < 3 && kwo_rows[row][i]; i++) ks[nk++] = kwo_sym(nt, kwo_rows[row][i]);
-  int ka = nt_new_node(nt, "ArrayNode");
-  nt_node_set_arr(nt, ka, "elements", ks, nk);
+  int ka = ast_array(nt, ks, nk);
   int st[5] = { kwb_lv(nt, sc, hn, nt_clone_subtree(nt, h)), kwb_lv(nt, sc, vn, kwb_conv(nt, sc, hn)),
                 kwb_lv(nt, sc, xn, sd_call(nt, "-", sd_call(nt, "keys", kwb_lv(nt, sc, vn, -1), NULL, 0), &ka, 1)),
                 kwb_reject(nt, sc, xn), kwo_tree(nt, call, row, 0, 0, vn, sc) };
@@ -45458,8 +45328,7 @@ static void desugar_begin_args(Compiler *c) {
       if (nt_kind(nt, av[i]) != NK_BeginNode || (i == 0 && nt_ref(nt, id, "receiver") < 0)) continue;
       int s = nt_new_node(nt, "StatementsNode"), one[1] = { av[i] };
       nt_node_set_arr(nt, s, "body", one, 1);
-      int p = nt_new_node(nt, "ParenthesesNode");
-      nt_node_set_ref(nt, p, "body", s);
+      int p = ast_paren(nt, s);
       comp_grow_node_arrays(c);
       c->nscope[s] = c->nscope[p] = c->nscope[av[i]];
       int *args = malloc(sizeof(int) * (size_t)n);
@@ -45494,8 +45363,7 @@ static void desugar_diverging_args(Compiler *c) {
     /* (one after it that holds a def, `def m`, `(def m; end)`, is never made, as a def written after a raise: kept as the dead
        statement it is, so the method it would make stays one that no call finds defined) */
     for (int i = k + 1; i < n; i++) if (nt_subtree_has_kind(nt, av[i], NK_DefNode)) st[ns++] = av[i];
-    int s = nt_new_node(nt, "StatementsNode");
-    nt_node_set_arr(nt, s, "body", st, ns);
+    int s = ast_stmts(nt, st, ns);
     free(st);
     nt_node_set_type(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", s);
@@ -45513,8 +45381,7 @@ static void desugar_diverging_args(Compiler *c) {
    length read raised NoMethodError for a boxed Integer
    (`{5 => 1}.fetch(*s)`). A typed Array reads as it did. */
 static int splat_operand_read(Compiler *c, NodeTable *nt, const char *anm, long long depth, int view) {
-  int rd = nt_new_node(nt, "LocalVariableReadNode");
-  nt_node_set_str(nt, rd, "name", anm);
+  int rd = ast_lvar_read(nt, anm);
   nt_node_set_int(nt, rd, "depth", depth);
   if (view) {
     nt_node_set_int(nt, rd, "splat_view", 1);
@@ -45774,8 +45641,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     if (k == sp_at && (!ex_local || held)) {
       snprintf(snm, sizeof snm, "__spls%s", comp_node_tag(c, id));
       scope_local_intern(comp_scope_of(c, id), snm);
-      int arr = nt_new_node(nt, "ArrayNode");
-      nt_node_set_arr(nt, arr, "elements", &argv[k], 1);
+      int arr = ast_array(nt, &argv[k], 1);
       int w = nt_new_node(nt, "LocalVariableWriteNode");
       nt_node_set_str(nt, w, "name", snm);
       nt_node_set_int(nt, w, "depth", 0);
@@ -45840,8 +45706,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     snprintf(msg, sizeof msg, ", expected %d)", lo);
   else
     snprintf(msg, sizeof msg, ", expected %d..%d)", lo, mhi >= 0 ? mhi : hi);
-  int ecn = nt_new_node(nt, "ConstantReadNode");
-  nt_node_set_str(nt, ecn, "name", variadic ? "NotImplementedError" : "ArgumentError");
+  int ecn = ast_const_read(nt, variadic ? "NotImplementedError" : "ArgumentError");
   /* (past a count, the tail of the message `+` builds below: read, never
      handed out) */
   int emn = nt_new_str_like(nt, -1, msg);
@@ -45862,18 +45727,14 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     /* CRuby's message counts what was given:
        "wrong number of arguments (given " + (a.length + fixed).to_s + msg */
     int ard = splat_operand_read(c, nt, anm, adepth, aview);
-    int alen = nt_new_node(nt, "CallNode");
-    nt_node_set_str(nt, alen, "name", "length");
-    nt_node_set_ref(nt, alen, "receiver", ard);
-    nt_node_set_ref(nt, alen, "arguments", -1);
+    int alen = ast_call(nt, ard, "length", -1);
     nt_node_set_ref(nt, alen, "block", -1);
     sd_builtin(nt, alen);
     int given = alen;
     if (fixed > 0) {
       int fl = nt_new_node(nt, "IntegerNode");
       nt_node_set_int(nt, fl, "value", fixed);
-      int fa = nt_new_node(nt, "ArgumentsNode");
-      nt_node_set_arr(nt, fa, "arguments", &fl, 1);
+      int fa = ast_args(nt, &fl, 1);
       given = nt_new_node(nt, "CallNode");
       nt_node_set_str(nt, given, "name", "+");
       nt_node_set_ref(nt, given, "receiver", alen);
@@ -45881,27 +45742,16 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
       nt_node_set_ref(nt, given, "block", -1);
       sd_builtin(nt, given);
     }
-    int ts = nt_new_node(nt, "CallNode");
-    nt_node_set_str(nt, ts, "name", "to_s");
-    nt_node_set_ref(nt, ts, "receiver", given);
-    nt_node_set_ref(nt, ts, "arguments", -1);
+    int ts = ast_call(nt, given, "to_s", -1);
     nt_node_set_ref(nt, ts, "block", -1);
     sd_builtin(nt, ts);
     int head = nt_new_frozen_str_like(nt, -1, "wrong number of arguments (given ");   /* (read by the `+`, never handed out) */
-    int pa = nt_new_node(nt, "ArgumentsNode");
-    nt_node_set_arr(nt, pa, "arguments", &ts, 1);
-    int p1 = nt_new_node(nt, "CallNode");
-    nt_node_set_str(nt, p1, "name", "+");
-    nt_node_set_ref(nt, p1, "receiver", head);
-    nt_node_set_ref(nt, p1, "arguments", pa);
+    int pa = ast_args(nt, &ts, 1);
+    int p1 = ast_call(nt, head, "+", pa);
     nt_node_set_ref(nt, p1, "block", -1);
     sd_builtin(nt, p1);
-    int pb = nt_new_node(nt, "ArgumentsNode");
-    nt_node_set_arr(nt, pb, "arguments", &emn, 1);
-    int p2 = nt_new_node(nt, "CallNode");
-    nt_node_set_str(nt, p2, "name", "+");
-    nt_node_set_ref(nt, p2, "receiver", p1);
-    nt_node_set_ref(nt, p2, "arguments", pb);
+    int pb = ast_args(nt, &emn, 1);
+    int p2 = ast_call(nt, p1, "+", pb);
     nt_node_set_ref(nt, p2, "block", -1);
     sd_builtin(nt, p2);
     emn = p2;
@@ -45920,26 +45770,20 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
       nt_node_set_int(nt, cap, "value", hi - fixed);
       over[k] = sd_bcall(nt, ">", sd_bcall(nt, "length", ard, NULL, 0), &cap, 1);
     }
-    int ncn = nt_new_node(nt, "ConstantReadNode");
-    nt_node_set_str(nt, ncn, "name", "NotImplementedError");
+    int ncn = ast_const_read(nt, "NotImplementedError");
     ecn = sd_if(nt, over[0], ncn, ecn);
     emn = sd_if(nt, over[1], nt_new_str_like(nt, -1, cmsg), emn);
   }
   int ea[2] = { ecn, emn };
-  int eargs = nt_new_node(nt, "ArgumentsNode");
-  nt_node_set_arr(nt, eargs, "arguments", ea, 2);
-  int arm = nt_new_node(nt, "CallNode");
-  nt_node_set_str(nt, arm, "name", "raise");
-  nt_node_set_ref(nt, arm, "receiver", -1);
-  nt_node_set_ref(nt, arm, "arguments", eargs);
+  int eargs = ast_args(nt, ea, 2);
+  int arm = ast_call(nt, -1, "raise", eargs);
   nt_node_set_ref(nt, arm, "block", -1);
   if (variadic == 2) {
     /* any other count keeps the splat call (see splat_builtin_range) */
     int args[32];
     for (int k = 0; k < argc; k++) {
       if (k != sp_at) { args[k] = nt_clone_subtree(nt, fargs[k]); continue; }
-      int rd = nt_new_node(nt, "LocalVariableReadNode");
-      nt_node_set_str(nt, rd, "name", anm);
+      int rd = ast_lvar_read(nt, anm);
       nt_node_set_int(nt, rd, "depth", adepth);
       int spn = nt_new_node(nt, "SplatNode");
       nt_node_set_ref(nt, spn, "expression", rd);
@@ -45950,8 +45794,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
       }
       args[k] = spn;
     }
-    int an = nt_new_node(nt, "ArgumentsNode");
-    nt_node_set_arr(nt, an, "arguments", args, argc);
+    int an = ast_args(nt, args, argc);
     arm = nt_new_node(nt, "CallNode");
     nt_node_set_str(nt, arm, "name", cnm);
     if (nt_str(nt, id, "send_blind")) nt_node_set_str(nt, arm, "send_blind", "1");
@@ -45975,12 +45818,8 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
         int rd = splat_operand_read(c, nt, anm, adepth, aview);
         int ix = nt_new_node(nt, "IntegerNode");
         nt_node_set_int(nt, ix, "value", i);
-        int ia = nt_new_node(nt, "ArgumentsNode");
-        nt_node_set_arr(nt, ia, "arguments", &ix, 1);
-        int el = nt_new_node(nt, "CallNode");
-        nt_node_set_str(nt, el, "name", "[]");
-        nt_node_set_ref(nt, el, "receiver", rd);
-        nt_node_set_ref(nt, el, "arguments", ia);
+        int ia = ast_args(nt, &ix, 1);
+        int el = ast_call(nt, rd, "[]", ia);
         nt_node_set_ref(nt, el, "block", -1);
         sd_builtin(nt, el);
         args[m++] = el;
@@ -46027,39 +45866,28 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
       /* a falsy `&b` is nil or false, and false raises TypeError */
       if (bx >= 0) {
         int isn = sd_bcall(nt, "nil?", nt_clone_subtree(nt, bx), NULL, 0);
-        int te = nt_new_node(nt, "ConstantReadNode");
-        nt_node_set_str(nt, te, "name", "TypeError");
+        int te = ast_const_read(nt, "TypeError");
         int rargs[2] = { te, nt_new_str_like(nt, -1, "no implicit conversion of FalseClass into Proc") };
         int chk = sd_if(nt, isn, nt_new_node(nt, "NilNode"), sd_call(nt, "raise", -1, rargs, 2));
         int body[2] = { chk, bare };
-        int st = nt_new_node(nt, "StatementsNode");
-        nt_node_set_arr(nt, st, "body", body, 2);
+        int st = ast_stmts(nt, body, 2);
         bare = nt_new_node(nt, "ParenthesesNode");
         nt_node_set_ref(nt, bare, "body", st);
       }
       cl = sd_if(nt, test, cl, bare);
     }
     int ard = splat_operand_read(c, nt, anm, adepth, aview);
-    int alen = nt_new_node(nt, "CallNode");
-    nt_node_set_str(nt, alen, "name", "length");
-    nt_node_set_ref(nt, alen, "receiver", ard);
-    nt_node_set_ref(nt, alen, "arguments", -1);
+    int alen = ast_call(nt, ard, "length", -1);
     nt_node_set_ref(nt, alen, "block", -1);
     sd_builtin(nt, alen);
     int lit = nt_new_node(nt, "IntegerNode");
     nt_node_set_int(nt, lit, "value", len);
-    int la = nt_new_node(nt, "ArgumentsNode");
-    nt_node_set_arr(nt, la, "arguments", &lit, 1);
-    int pred = nt_new_node(nt, "CallNode");
-    nt_node_set_str(nt, pred, "name", "==");
-    nt_node_set_ref(nt, pred, "receiver", alen);
-    nt_node_set_ref(nt, pred, "arguments", la);
+    int la = ast_args(nt, &lit, 1);
+    int pred = ast_call(nt, alen, "==", la);
     nt_node_set_ref(nt, pred, "block", -1);
     sd_builtin(nt, pred);
-    int ts = nt_new_node(nt, "StatementsNode");
-    nt_node_set_arr(nt, ts, "body", &cl, 1);
-    int es = nt_new_node(nt, "StatementsNode");
-    nt_node_set_arr(nt, es, "body", &arm, 1);
+    int ts = ast_stmts(nt, &cl, 1);
+    int es = ast_stmts(nt, &arm, 1);
     int en = nt_new_node(nt, "ElseNode");
     nt_node_set_ref(nt, en, "statements", es);
     int ifn = nt_new_node(nt, "IfNode");
@@ -46069,10 +45897,8 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     arm = ifn;
   }
   pre[npre++] = arm;
-  int stmts = nt_new_node(nt, "StatementsNode");
-  nt_node_set_arr(nt, stmts, "body", pre, npre);
-  int paren = nt_new_node(nt, "ParenthesesNode");
-  nt_node_set_ref(nt, paren, "body", stmts);
+  int stmts = ast_stmts(nt, pre, npre);
+  int paren = ast_paren(nt, stmts);
   /* the call becomes a transparent alias of the dispatch's value */
   nt_set_itself_call(nt, id);
   nt_node_set_ref(nt, id, "receiver", paren);
@@ -46241,16 +46067,11 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
       if (is_lit) { nargs[m++] = lit_el[i]; continue; }
       /* a fresh read per element: the original node is shared by the write
          detection above, and each synthesized node needs its own scope entry */
-      int rd = nt_new_node(nt, "LocalVariableReadNode");
-      nt_node_set_str(nt, rd, "name", lnm);
+      int rd = ast_lvar_read(nt, lnm);
       int ix = nt_new_node(nt, "IntegerNode");
       nt_node_set_int(nt, ix, "value", i);
-      int ia = nt_new_node(nt, "ArgumentsNode");
-      nt_node_set_arr(nt, ia, "arguments", &ix, 1);
-      int cl = nt_new_node(nt, "CallNode");
-      nt_node_set_str(nt, cl, "name", "[]");
-      nt_node_set_ref(nt, cl, "receiver", rd);
-      nt_node_set_ref(nt, cl, "arguments", ia);
+      int ia = ast_args(nt, &ix, 1);
+      int cl = ast_call(nt, rd, "[]", ia);
       comp_grow_node_arrays(c);
       c->nscope[rd] = c->nscope[id];
       c->nscope[ix] = c->nscope[id];
@@ -46261,8 +46082,7 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     for (int k = sp_at + 1; k < argc; k++) nargs[m++] = argv[k];
     /* a FRESH ArgumentsNode: the existing one's id array came from the parser
        and is not ours to free, which nt_node_set_arr on it would try to do */
-    int na = nt_new_node(nt, "ArgumentsNode");
-    nt_node_set_arr(nt, na, "arguments", nargs, m);
+    int na = ast_args(nt, nargs, m);
     nt_node_set_ref(nt, id, "arguments", na);
     comp_grow_node_arrays(c);
     c->nscope[na] = c->nscope[id];
@@ -46637,8 +46457,7 @@ static void split_kwsplat_calls(Compiler *c, int from) {
       free(nb);
       continue;
     }
-    int stmts = nt_new_node(nt, "StatementsNode");
-    nt_node_set_arr(nt, stmts, "body", pre, npre);
+    int stmts = ast_stmts(nt, pre, npre);
     nt_node_set_ref(nt, id, "body", stmts);
     if (line > 0) { nt_node_set_int(nt, id, "node_line", line); nt_node_set_int(nt, id, "node_file", file); }
     if (col >= 0) nt_node_set_int(nt, id, "node_col", col);
@@ -47183,8 +47002,7 @@ static void desugar_block_arg_order(Compiler *c) {
       h.stm[nhead] = sd_if_n(nt, test, &nil, 1, h.stm + nhead, h.ns - nhead);
       h.ns = nhead + 1;
     }
-    int stmts = nt_new_node(nt, "StatementsNode");
-    nt_node_set_arr(nt, stmts, "body", h.stm, h.ns);
+    int stmts = ast_stmts(nt, h.stm, h.ns);
     free(h.stm);
     /* the node keeps its id, line and file: the parentheses */
     nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
@@ -47443,8 +47261,7 @@ static int desugar_mutator_recv_rebind(Compiler *c) {
     nt_node_set_int(nt, vr, "node_col", bc);
     scope_local_intern(sc, tn);
     int stm[2] = { w, nc };
-    int stmts = nt_new_node(nt, "StatementsNode");
-    nt_node_set_arr(nt, stmts, "body", stm, 2);
+    int stmts = ast_stmts(nt, stm, 2);
     nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", stmts);
     comp_stamp_scope_from(c, first, id);
@@ -47666,12 +47483,8 @@ static int psb_symbol_proc(Compiler *c, Scope *sc, const char *name, int nv, con
     args = nt_new_node(nt, "ArgumentsNode");
     nt_node_set_arr(nt, args, "arguments", ys + 1, nv - 1);
   }
-  int send = nt_new_node(nt, "CallNode");
-  nt_node_set_str(nt, send, "name", name);
-  nt_node_set_ref(nt, send, "receiver", psb_local(nt, "LocalVariableReadNode", pn[0]));
-  nt_node_set_ref(nt, send, "arguments", args);
-  int body = nt_new_node(nt, "StatementsNode");
-  nt_node_set_arr(nt, body, "body", &send, 1);
+  int send = ast_call(nt, psb_local(nt, "LocalVariableReadNode", pn[0]), name, args);
+  int body = ast_stmts(nt, &send, 1);
   int blk = nt_new_node(nt, "BlockNode");
   nt_node_set_ref(nt, blk, "parameters", bparams);
   nt_node_set_ref(nt, blk, "body", body);
@@ -47750,9 +47563,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
       /* a Symbol made at run time: `__psym_N.is_a?(Symbol) ?
          lambda { |r, *a| r.public_send(__psym_N, *a) } : __psym_N` */
       if (syms.dyn) {
-        int lam = nt_new_node(nt, "CallNode");
-        nt_node_set_str(nt, lam, "name", "to_proc");
-        nt_node_set_ref(nt, lam, "receiver", psb_local(nt, "LocalVariableReadNode", vn));
+        int lam = ast_call(nt, psb_local(nt, "LocalVariableReadNode", vn), "to_proc", -1);
         long long ln = nt_int(nt, id, "node_line", 0);
         if (ln) nt_node_set_int(nt, lam, "node_line", ln);
         comp_stamp_scope_from(c, first, id);
@@ -47772,8 +47583,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
         nt_node_set_ref(nt, di, "subsequent", es);
         tail = di;
       }
-      int tst = nt_new_node(nt, "StatementsNode");
-      nt_node_set_arr(nt, tst, "body", &tail, 1);
+      int tst = ast_stmts(nt, &tail, 1);
       int arm = nt_new_node(nt, "ElseNode");
       nt_node_set_ref(nt, arm, "statements", tst);
       for (int j = syms.n - 1; j >= 0; j--) {
@@ -47781,17 +47591,11 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
         snprintf(pfx, sizeof pfx, "__psym_%s_%d", comp_node_tag(c, id), j);
         int pr = psb_symbol_proc(c, sc, syms.v[j], nv, pfx);
         /* :name == __psym_N */
-        int sy = nt_new_node(nt, "SymbolNode");
-        nt_node_set_str(nt, sy, "value", syms.v[j]);
+        int sy = ast_sym(nt, syms.v[j]);
         int rv = psb_local(nt, "LocalVariableReadNode", vn);
-        int eqa = nt_new_node(nt, "ArgumentsNode");
-        nt_node_set_arr(nt, eqa, "arguments", &rv, 1);
-        int eq = nt_new_node(nt, "CallNode");
-        nt_node_set_str(nt, eq, "name", "==");
-        nt_node_set_ref(nt, eq, "receiver", sy);
-        nt_node_set_ref(nt, eq, "arguments", eqa);
-        int ast = nt_new_node(nt, "StatementsNode");
-        nt_node_set_arr(nt, ast, "body", &pr, 1);
+        int eqa = ast_args(nt, &rv, 1);
+        int eq = ast_call(nt, sy, "==", eqa);
+        int ast = ast_stmts(nt, &pr, 1);
         int ifn = nt_new_node(nt, "IfNode");
         nt_node_set_ref(nt, ifn, "predicate", eq);
         nt_node_set_ref(nt, ifn, "statements", ast);
@@ -47809,8 +47613,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     int nc = bo_shallow_copy(nt, id);
     if (nc < 0) continue;
     stm[ns++] = nc;
-    int stmts = nt_new_node(nt, "StatementsNode");
-    nt_node_set_arr(nt, stmts, "body", stm, ns);
+    int stmts = ast_stmts(nt, stm, ns);
     /* the node keeps its id, line and file: the parentheses */
     nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", stmts);

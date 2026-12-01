@@ -6,6 +6,7 @@
 #include "analyze.h"
 #include "value_pos.h"
 #include "ffi_spec.h"
+#include "ast_build.h"
 
 #include <stdio.h>
 #include <stdlib.h>

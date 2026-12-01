@@ -11396,16 +11396,15 @@ static int cext_pin_array_producer(Compiler *c, int v) {
   lv_set_type(local, TY_POLY_ARRAY);local->poly_array_pin = 1;local->rbs_seeded = 1;
   int base = nt->count;
   nt_node_set_int(nt, v, "cext_producer_pinned", 1);
-  int write = nt_new_node(nt, "LocalVariableWriteNode");
-  nt_node_set_str(nt, write, "name", name);nt_node_set_ref(nt, write, "value", v);
-  int read = nt_new_node(nt, "LocalVariableReadNode");nt_node_set_str(nt, read, "name", name);
+  int write = ast_lvar_write(nt, name, v);
+  int read = ast_lvar_read(nt, name);
   int share = nt_new_node(nt, "CallNode");nt_node_set_str(nt, share, "name", "__cext_share_new_array");
   nt_node_set_int(nt, share, "cext_synthetic", 1);
-  int sa = nt_new_node(nt, "ArgumentsNode");nt_node_set_arr(nt, sa, "arguments", &read, 1);
+  int sa = ast_args(nt, &read, 1);
   nt_node_set_ref(nt, share, "arguments", sa);
-  int result = nt_new_node(nt, "LocalVariableReadNode");nt_node_set_str(nt, result, "name", name);
+  int result = ast_lvar_read(nt, name);
   int body = nt_new_node(nt, "StatementsNode");int statements[3] = {write, share, result};nt_node_set_arr(nt, body, "body", statements, 3);
-  int parens = nt_new_node(nt, "ParenthesesNode");nt_node_set_ref(nt, parens, "body", body);
+  int parens = ast_paren(nt, body);
   /* The storage conversion preserves the producer's elements. Sharing walks
    * follow that provenance without spending their depth on synthetic nodes. */
   nt_node_set_int(nt, parens, "cext_producer", v);
@@ -25192,11 +25191,9 @@ int desugar_io_console_modes(Compiler *c) {
     lv_set_type(slv, TY_INT);
     int base = nt->count;
     /* __io = recv */
-    int wio = nt_new_node(nt, "LocalVariableWriteNode");
-    nt_node_set_str(nt, wio, "name", ion);
-    nt_node_set_ref(nt, wio, "value", recv);
+    int wio = ast_lvar_write(nt, ion, recv);
     /* __sav = __io.__sp_tty_mode(kind) */
-    int rio1 = nt_new_node(nt, "LocalVariableReadNode"); nt_node_set_str(nt, rio1, "name", ion);
+    int rio1 = ast_lvar_read(nt, ion);
     int kn = nt_new_node(nt, "IntegerNode"); nt_node_set_int(nt, kn, "value", kind);
     int ma = nt_new_node(nt, "ArgumentsNode");
     if (bang || intr_lit >= 0 || kmin >= 0 || ktime >= 0) {
@@ -25210,23 +25207,18 @@ int desugar_io_console_modes(Compiler *c) {
       nt_node_set_arr(nt, ma, "arguments", four, 4);
     }
     else nt_node_set_arr(nt, ma, "arguments", &kn, 1);
-    int mode = nt_new_node(nt, "CallNode");
-    nt_node_set_str(nt, mode, "name", "__sp_tty_mode");
-    nt_node_set_ref(nt, mode, "receiver", rio1);
-    nt_node_set_ref(nt, mode, "arguments", ma);
+    int mode = ast_call(nt, rio1, "__sp_tty_mode", ma);
     nt_node_set_ref(nt, mode, "block", -1);
-    int wsav = nt_new_node(nt, "LocalVariableWriteNode");
-    nt_node_set_str(nt, wsav, "name", savn);
-    nt_node_set_ref(nt, wsav, "value", mode);
+    int wsav = ast_lvar_write(nt, savn, mode);
     if (bang) {
       /* raw!: (__io = recv; __io.__sp_tty_set(...); __io), the mode kept, no
          settings saved (sp_File_tty_set) */
       if (owned) continue;
       nt_node_set_str(nt, mode, "name", "__sp_tty_set");
-      int rio6 = nt_new_node(nt, "LocalVariableReadNode"); nt_node_set_str(nt, rio6, "name", ion);
+      int rio6 = ast_lvar_read(nt, ion);
       int all[3] = { wio, mode, rio6 };
-      int ost = nt_new_node(nt, "StatementsNode"); nt_node_set_arr(nt, ost, "body", all, 3);
-      int opar = nt_new_node(nt, "ParenthesesNode"); nt_node_set_ref(nt, opar, "body", ost);
+      int ost = ast_stmts(nt, all, 3);
+      int opar = ast_paren(nt, ost);
       nt_set_itself_call(nt, id);
       nt_node_set_ref(nt, id, "receiver", opar);
       nt_node_set_ref(nt, id, "arguments", -1);
@@ -25238,7 +25230,7 @@ int desugar_io_console_modes(Compiler *c) {
     /* __val = (x = __io; body) */
     int items[64]; int ni = 0;
     if (bp0) {
-      int rio2 = nt_new_node(nt, "LocalVariableReadNode"); nt_node_set_str(nt, rio2, "name", ion);
+      int rio2 = ast_lvar_read(nt, ion);
       int wp = nt_new_node(nt, "LocalVariableWriteNode");
       nt_node_set_str(nt, wp, "name", bp0);
       nt_decl_in(nt, wp, blk);   /* the block's parameter, a local of the block */
@@ -25248,66 +25240,55 @@ int desugar_io_console_modes(Compiler *c) {
     for (int k = 0; k < bn; k++) items[ni++] = bb[k];
     if (symblk) {
       /* `&:getbyte`: the io's method of the name */
-      int rio7 = nt_new_node(nt, "LocalVariableReadNode"); nt_node_set_str(nt, rio7, "name", ion);
-      int sc = nt_new_node(nt, "CallNode");
-      nt_node_set_str(nt, sc, "name", symblk);
-      nt_node_set_ref(nt, sc, "receiver", rio7);
-      nt_node_set_ref(nt, sc, "arguments", -1);
+      int rio7 = ast_lvar_read(nt, ion);
+      int sc = ast_call(nt, rio7, symblk, -1);
       nt_node_set_ref(nt, sc, "block", -1);
       items[ni++] = sc;
     }
     if (ni == 0) { items[ni++] = nt_new_node(nt, "NilNode"); }
-    int pst = nt_new_node(nt, "StatementsNode"); nt_node_set_arr(nt, pst, "body", items, ni);
-    int par = nt_new_node(nt, "ParenthesesNode"); nt_node_set_ref(nt, par, "body", pst);
-    int wval = nt_new_node(nt, "LocalVariableWriteNode");
-    nt_node_set_str(nt, wval, "name", valn);
-    nt_node_set_ref(nt, wval, "value", par);
+    int pst = ast_stmts(nt, items, ni);
+    int par = ast_paren(nt, pst);
+    int wval = ast_lvar_write(nt, valn, par);
     /* ensure __io.__sp_tty_restore(__sav) */
-    int rio3 = nt_new_node(nt, "LocalVariableReadNode"); nt_node_set_str(nt, rio3, "name", ion);
-    int rsav = nt_new_node(nt, "LocalVariableReadNode"); nt_node_set_str(nt, rsav, "name", savn);
-    int ra = nt_new_node(nt, "ArgumentsNode"); nt_node_set_arr(nt, ra, "arguments", &rsav, 1);
-    int rest = nt_new_node(nt, "CallNode");
-    nt_node_set_str(nt, rest, "name", "__sp_tty_restore");
-    nt_node_set_ref(nt, rest, "receiver", rio3);
-    nt_node_set_ref(nt, rest, "arguments", ra);
+    int rio3 = ast_lvar_read(nt, ion);
+    int rsav = ast_lvar_read(nt, savn);
+    int ra = ast_args(nt, &rsav, 1);
+    int rest = ast_call(nt, rio3, "__sp_tty_restore", ra);
     nt_node_set_ref(nt, rest, "block", -1);
-    int bst = nt_new_node(nt, "StatementsNode"); nt_node_set_arr(nt, bst, "body", &wval, 1);
-    int est = nt_new_node(nt, "StatementsNode"); nt_node_set_arr(nt, est, "body", &rest, 1);
+    int bst = ast_stmts(nt, &wval, 1);
+    int est = ast_stmts(nt, &rest, 1);
     int ens = nt_new_node(nt, "EnsureNode"); nt_node_set_ref(nt, ens, "statements", est);
     int beg = nt_new_node(nt, "BeginNode");
     nt_node_set_ref(nt, beg, "statements", bst);
     nt_node_set_ref(nt, beg, "rescue_clause", -1);
     nt_node_set_ref(nt, beg, "else_clause", -1);
     nt_node_set_ref(nt, beg, "ensure_clause", ens);
-    int rval = nt_new_node(nt, "LocalVariableReadNode"); nt_node_set_str(nt, rval, "name", valn);
+    int rval = ast_lvar_read(nt, valn);
     int opar;
     if (!owned) {
       int all[4] = { wio, wsav, beg, rval };
-      int ost = nt_new_node(nt, "StatementsNode"); nt_node_set_arr(nt, ost, "body", all, 4);
+      int ost = ast_stmts(nt, all, 4);
       opar = nt_new_node(nt, "ParenthesesNode"); nt_node_set_ref(nt, opar, "body", ost);
     } else {
       /* (__io = recv; __io.is_a?(IO) ? (io/console's form) : __io.raw { body }) */
       int con[3] = { wsav, beg, rval };
-      int cst = nt_new_node(nt, "StatementsNode"); nt_node_set_arr(nt, cst, "body", con, 3);
-      int rio4 = nt_new_node(nt, "LocalVariableReadNode"); nt_node_set_str(nt, rio4, "name", ion);
+      int cst = ast_stmts(nt, con, 3);
+      int rio4 = ast_lvar_read(nt, ion);
       nt_node_set_ref(nt, keep, "receiver", rio4);
       nt_node_set_int(nt, keep, "ioc_kept", 1);
-      int kst = nt_new_node(nt, "StatementsNode"); nt_node_set_arr(nt, kst, "body", &keep, 1);
+      int kst = ast_stmts(nt, &keep, 1);
       int kel = nt_new_node(nt, "ElseNode"); nt_node_set_ref(nt, kel, "statements", kst);
-      int rio5 = nt_new_node(nt, "LocalVariableReadNode"); nt_node_set_str(nt, rio5, "name", ion);
-      int ioc = nt_new_node(nt, "ConstantReadNode"); nt_node_set_str(nt, ioc, "name", "IO");
-      int iaa = nt_new_node(nt, "ArgumentsNode"); nt_node_set_arr(nt, iaa, "arguments", &ioc, 1);
-      int isa = nt_new_node(nt, "CallNode");
-      nt_node_set_str(nt, isa, "name", "is_a?");
-      nt_node_set_ref(nt, isa, "receiver", rio5);
-      nt_node_set_ref(nt, isa, "arguments", iaa);
+      int rio5 = ast_lvar_read(nt, ion);
+      int ioc = ast_const_read(nt, "IO");
+      int iaa = ast_args(nt, &ioc, 1);
+      int isa = ast_call(nt, rio5, "is_a?", iaa);
       nt_node_set_ref(nt, isa, "block", -1);
       int ifn = nt_new_node(nt, "IfNode");
       nt_node_set_ref(nt, ifn, "predicate", isa);
       nt_node_set_ref(nt, ifn, "statements", cst);
       nt_node_set_ref(nt, ifn, "subsequent", kel);
       int all[2] = { wio, ifn };
-      int ost = nt_new_node(nt, "StatementsNode"); nt_node_set_arr(nt, ost, "body", all, 2);
+      int ost = ast_stmts(nt, all, 2);
       opar = nt_new_node(nt, "ParenthesesNode"); nt_node_set_ref(nt, opar, "body", ost);
     }
     nt_set_itself_call(nt, id);

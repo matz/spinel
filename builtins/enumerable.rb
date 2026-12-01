@@ -90,7 +90,7 @@ module Enumerable
     if block_given?
       yes = []
       no = []
-      each { |x| (yield(x) ? yes : no) << x }
+      each { |x| (yield(x) ? yes : no) << __enum_item(self, x) }
       [yes, no]
     else
       __enum_named(each)
@@ -100,7 +100,7 @@ module Enumerable
   def group_by
     if block_given?
       groups = {}
-      each { |x| (groups[yield(x)] ||= []) << x }
+      each { |x| (groups[yield(x)] ||= []) << __enum_item(self, x) }
       groups
     else
       __enum_named(each)
@@ -127,11 +127,11 @@ module Enumerable
             c = key <=> best_key
             raise ArgumentError, "comparison of #{key.class} with #{(best_key.nil? || best_key == true || best_key == false || best_key.is_a?(Numeric) || best_key.is_a?(Symbol)) ? best_key.inspect : best_key.class} failed" if c.nil?
             if c < 0
-              best = x
+              best = __enum_item(self, x)
               best_key = key
             end
           else
-            best = x
+            best = __enum_item(self, x)
             best_key = key
             found = true
           end
@@ -163,11 +163,11 @@ module Enumerable
             c = key <=> best_key
             raise ArgumentError, "comparison of #{key.class} with #{(best_key.nil? || best_key == true || best_key == false || best_key.is_a?(Numeric) || best_key.is_a?(Symbol)) ? best_key.inspect : best_key.class} failed" if c.nil?
             if c > 0
-              best = x
+              best = __enum_item(self, x)
               best_key = key
             end
           else
-            best = x
+            best = __enum_item(self, x)
             best_key = key
             found = true
           end
@@ -192,18 +192,18 @@ module Enumerable
           c = key <=> min_key
           raise ArgumentError, "comparison of #{key.class} with #{(min_key.nil? || min_key == true || min_key == false || min_key.is_a?(Numeric) || min_key.is_a?(Symbol)) ? min_key.inspect : min_key.class} failed" if c.nil?
           if c < 0
-            min = x
+            min = __enum_item(self, x)
             min_key = key
           end
           c = key <=> max_key
           raise ArgumentError, "comparison of #{key.class} with #{(max_key.nil? || max_key == true || max_key == false || max_key.is_a?(Numeric) || max_key.is_a?(Symbol)) ? max_key.inspect : max_key.class} failed" if c.nil?
           if c > 0
-            max = x
+            max = __enum_item(self, x)
             max_key = key
           end
         else
-          min = x
-          max = x
+          min = __enum_item(self, x)
+          max = __enum_item(self, x)
           min_key = key
           max_key = key
           found = true
@@ -423,7 +423,7 @@ module Enumerable
       hit = false
       each do |x|
         if yield(x)
-          found = x
+          found = __enum_item(self, x)
           hit = true
           break
         end
@@ -551,7 +551,7 @@ module Enumerable
       dropping = true
       each do |x|
         dropping = false if dropping && !yield(x)
-        out << x unless dropping
+        out << __enum_item(self, x) unless dropping
       end
       out
     else

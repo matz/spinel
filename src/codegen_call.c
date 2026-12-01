@@ -6460,6 +6460,11 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
     return 1;
   }
   if (argc == 2 && an_builtin_enum_item_call(nt, id)) {
+    Repr sr = repr_of(c, argv[0]);
+    if (sr.kind != RK_BOXED && sr.as_ty != TY_ENUMERATOR) {
+      emit_expr(c, argv[1], b);
+      return 1;
+    }
     buf_puts(b, "sp_enum_step_item(sp_poly_yields_pair(");
     emit_boxed(c, argv[0], b);
     buf_puts(b, "), ");

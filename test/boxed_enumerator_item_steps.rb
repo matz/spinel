@@ -1,0 +1,56 @@
+# Boxed Enumerators with zero-arg (y.yield) and multi-arg (y.yield(1, 2)) steps
+# passed to item-yielding Enumerable methods (drop_while, find, partition,
+# group_by, min_by, max_by, minmax_by) must preserve empty-step arity for block
+# parameters while projecting returned/stored items (nil for empty step, fresh
+# Array for multi-arg step).
+
+source = Enumerator.new do |y|
+  y.yield
+  y.yield(nil)
+  y.yield(1, 2)
+end
+boxed = [source, :other]
+
+s1 = []
+p [:dw_rest, boxed[0].drop_while { |*a| s1 << a; !a.empty? }, s1]
+s2 = []
+p [:dw_all, boxed[0].drop_while { |*a| s2 << a; true }, s2]
+s3 = []
+p [:dw_opt, boxed[0].drop_while { |a = :def| s3 << a; true }, s3]
+s4 = []
+p [:dw_one, boxed[0].drop_while { |x| s4 << x; true }, s4]
+s5 = []
+p [:dw_two, boxed[0].drop_while { |a, b| s5 << [a, b]; true }, s5]
+
+s6 = []
+p [:find_empty, boxed[0].find { |*a| s6 << a; a.empty? }, s6]
+s7 = []
+p [:find_multi, boxed[0].find { |*a| s7 << a; a.size == 1 && a[0].is_a?(Array) }, s7]
+s8 = []
+p [:part, boxed[0].partition { |*a| s8 << a; a.empty? }, s8]
+s9 = []
+p [:group_by, boxed[0].group_by { |*a| s9 << a; a.size }, s9]
+s10 = []
+p [:min_by, boxed[0].min_by { |*a| s10 << a; a.size }, s10]
+s11 = []
+p [:max_by, boxed[0].max_by { |*a| s11 << a; a.size == 1 && a[0].is_a?(Array) ? 2 : a.size }, s11]
+s12 = []
+p [:minmax_by, boxed[0].minmax_by { |*a| s12 << a; a.size == 1 && a[0].is_a?(Array) ? 2 : a.size }, s12]
+
+# Boxed Hash and boxed each_with_index still yield each pair as one Array item
+boxed_hash = [{ a: 1, b: 2 }, :other]
+sh = []
+p [:hash_dw, boxed_hash[0].drop_while { |*a| sh << a; false }, sh]
+sh2 = []
+p [:hash_dw2, boxed_hash[0].drop_while { |k, v| sh2 << [k, v]; k == :a }, sh2]
+
+boxed_ewi = [[:x, :y].each_with_index, :other]
+se = []
+p [:ewi_dw, boxed_ewi[0].drop_while { |*a| se << a; false }, se]
+se2 = []
+p [:ewi_dw2, boxed_ewi[0].drop_while { |v, i| se2 << [v, i]; i == 0 }, se2]
+
+# Typed Array receivers stay unboxed and unchanged
+p [:int_dw, [1, 2, 3, 4].drop_while { |n| n < 3 }]
+p [:int_part, [1, 2, 3, 4].partition(&:even?)]
+p [:int_minby, [3, 1, 2].min_by { |n| n }]

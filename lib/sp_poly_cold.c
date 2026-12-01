@@ -12,6 +12,9 @@
    and class-name tables are generated per program; they are reached through the
    hooks the generated unit installs (sp_sym_name_fn, sp_class_name_fn,
    sp_json_sym_intern_fn, sp_sym_intern_n_fn). */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE   /* memmem on glibc / musl */
+#endif
 #define SPINEL_EXT_HOST 1
 #include "sp_compat.h"
 #undef SP_CONSTRUCTOR

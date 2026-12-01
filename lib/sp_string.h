@@ -353,7 +353,6 @@ static SP_NOINLINE sp_String*sp_String_new_shared_make(const char*s){
      only for an UNMARKED string, which this constructor is never given. */
   int bin=sp_str_is_binary(s);
   int frozen=sp_str_is_frozen_val(s);
-  int mk=((const unsigned char*)s)[-1];
   int64_t len=(int64_t)sp_str_byte_len(s);
   /* one representation: every String a slot takes becomes a handle, so the
      payload is laid out inside the object when it fits (no malloc, no
@@ -388,7 +387,6 @@ static inline sp_String*sp_String_new_fresh(const char*s){
   if(((const unsigned char*)s)[-1]==0xfe)return sp_String_new_shared(s);
   int bin=sp_str_is_binary(s);
   int frozen=sp_str_is_frozen_val(s);
-  int mk=((const unsigned char*)s)[-1];
   /* (one representation: a literal's bytes are the literal's own handle) */
   sp_String *lh = sp_String_of_literal(s);
   if (lh) return lh;

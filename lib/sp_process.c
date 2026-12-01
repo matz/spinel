@@ -608,9 +608,6 @@ sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
   sp_spawn_opts o;
   spawn_opts_read(opts_box, &o, owned);
   int in_fd = o.in_fd, out_fd = o.out_fd, err_fd = o.err_fd;
-  int pgroup = o.pgroup;
-  int rlimit_cpu_set = o.rlimit_cpu_set, rlimit_as_set = o.rlimit_as_set;
-  rlim_t rlimit_cpu_val = o.rlimit_cpu_val, rlimit_as_val = o.rlimit_as_val;
   const char *chdir_to = o.chdir_to;
   sp_RbVal env = o.env;
   int unsetenv_others = o.unsetenv_others;
@@ -717,7 +714,6 @@ sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
   {
     posix_spawn_file_actions_t fa;
     posix_spawnattr_t at;
-    (void)rlimit_cpu_set; (void)rlimit_cpu_val; (void)rlimit_as_set; (void)rlimit_as_val;
     /* (CreateProcess hands a child the three standard handles only) */
     if (o.nx > 0) {
       free(argv);
@@ -753,9 +749,9 @@ sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
         for (int j = 0; j < i; j++) if (srcs[j] == srcs[i]) dup = 1;
         if (!dup) posix_spawn_file_actions_addclose(&fa, srcs[i]);
       } }
-    if (pgroup) {
+    if (o.pgroup) {
       posix_spawnattr_setflags(&at, POSIX_SPAWN_SETPGROUP);
-      posix_spawnattr_setpgroup(&at, pgroup == 1 ? 0 : (pid_t)pgroup);
+      posix_spawnattr_setpgroup(&at, o.pgroup == 1 ? 0 : (pid_t)o.pgroup);
     }
     fflush(NULL);
     pid_t pid = 0;

@@ -31098,11 +31098,12 @@ static int self_may_be_nil(Compiler *c, int id, int r) {
   return cplan_block_self_call(c, id) >= 0 || ie_block_self_class_of(c, id) != -1 ||
          cplan_bare_self_at(c, id, -1, -1) != BARE_SELF_MAIN;
 }
-/* (the bare call id in `(self.nil? ? nil : id)`, where `self&.` held it) */
+/* (the bare call id in `(self.nil? ? nil : id)`, where `self&.` held it: the compiler's nil test, fwd_nil_test, as
+   `&.` tests self without a call, which a program's nil? does not answer) */
 static void self_kfn_nil_guard(Compiler *c, NodeTable *nt, int id) {
   int up = nt_parents(nt)[id], base = nt->count;
   if (up < 0) return;
-  int q = fwd_new_call(nt, fwd_new_node_like(nt, id, "SelfNode"), "nil?", -1), niln = fwd_new_node_like(nt, id, "NilNode");
+  int q = fwd_nil_test(nt, fwd_new_node_like(nt, id, "SelfNode")), niln = fwd_new_node_like(nt, id, "NilNode");
   int th = fwd_new_node_like(nt, id, "StatementsNode"), es = fwd_new_node_like(nt, id, "StatementsNode");
   int el = fwd_new_node_like(nt, id, "ElseNode"), ifn = fwd_new_node_like(nt, id, "IfNode");
   int st = fwd_new_node_like(nt, id, "StatementsNode"), par = fwd_new_node_like(nt, id, "ParenthesesNode");
@@ -31131,7 +31132,8 @@ static void self_kfn_nil_guard(Compiler *c, NodeTable *nt, int id) {
    Kernel's function (cplan_self_may_lack_kernel). A `self&.` call where self
    may be nil (an instance_eval block on nil, a NilClass method, a self of
    several types: self_may_be_nil) keeps the guard its `&.` was:
-   `(self.nil? ? nil : kfn(a))`, as the safe-navigation desugars test nil. */
+   `(self.nil? ? nil : kfn(a))`, whose nil? is the compiler's own test
+   (fwd_nil_test), as `&.` makes no call to test nil. */
 int desugar_self_kernel_call(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n = 0, changed = 0, ng = 0;

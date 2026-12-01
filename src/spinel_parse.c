@@ -5558,6 +5558,17 @@ static int sp_names_word(const uint8_t *b, size_t n) {
   return 1;
 }
 
+/* A superclass written as a constant (`< Numeric`, `< ::Numeric`): named
+   with a u: fact beside its read, for a library whose methods only a
+   subclass reaches (builtins/numeric.rb, sp_entry_visit) */
+static void sp_names_subclassed(SpNamesWalk *w, const pm_node_t *sup) {
+  char path[256];
+  if (!sup || (PM_NODE_TYPE(sup) != PM_CONSTANT_READ_NODE && PM_NODE_TYPE(sup) != PM_CONSTANT_PATH_NODE)) return;
+  if (!sp_names_path(w->p, sup, path, sizeof path)) return;
+  const char *nm = !strncmp(path, "::", 2) ? path + 2 : path;
+  sp_names_add(w->s, "u:", nm, strlen(nm));
+}
+
 static bool sp_names_visit(const pm_node_t *n, void *data) {
   SpNamesWalk *w = data;
   switch (PM_NODE_TYPE(n)) {
@@ -5587,7 +5598,19 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
       }
       break;
     }
-    case PM_CALL_NODE: sp_names_call(w, (const pm_call_node_t *)n); break;
+    case PM_CALL_NODE: {
+      /* `Class.new(Numeric)` subclasses as `class X < Numeric` does */
+      const pm_call_node_t *cn = (const pm_call_node_t *)n;
+      const pm_constant_t *nm = pm_constant_pool_id_to_constant(&w->p->constant_pool, cn->name);
+      if (cn->receiver && PM_NODE_TYPE(cn->receiver) == PM_CONSTANT_READ_NODE && cn->arguments &&
+          cn->arguments->arguments.size >= 1 && nm->length == 3 && !memcmp(nm->start, "new", 3)) {
+        const pm_constant_t *rc = pm_constant_pool_id_to_constant(&w->p->constant_pool,
+                                    ((const pm_constant_read_node_t *)cn->receiver)->name);
+        if (rc->length == 5 && !memcmp(rc->start, "Class", 5)) sp_names_subclassed(w, cn->arguments->arguments.nodes[0]);
+      }
+      sp_names_call(w, cn);
+      break;
+    }
     case PM_DEFINED_NODE: w->defined = ((const pm_defined_node_t *)n)->value; break;
     case PM_SYMBOL_NODE: {
       /* `:name` or a `%i[]` word (a hash key's `name:` names no method) */
@@ -5629,8 +5652,11 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
       const pm_node_t *cpath = is_class ? ((const pm_class_node_t *)n)->constant_path
                                         : ((const pm_module_node_t *)n)->constant_path;
       if (!(w->nested && PM_NODE_TYPE(cpath) == PM_CONSTANT_READ_NODE)) pm_visit_node(cpath, sp_names_visit, w);
-      if (is_class && ((const pm_class_node_t *)n)->superclass)
-        pm_visit_node(((const pm_class_node_t *)n)->superclass, sp_names_visit, w);
+      if (is_class && ((const pm_class_node_t *)n)->superclass) {
+        const pm_node_t *sup = ((const pm_class_node_t *)n)->superclass;
+        pm_visit_node(sup, sp_names_visit, w);
+        sp_names_subclassed(w, sup);
+      }
       const pm_node_t *body = is_class ? ((const pm_class_node_t *)n)->body : ((const pm_module_node_t *)n)->body;
       int was = w->nested;
       int is_bo = is_class && sp_pre_pm_is_basic_object(w->p, ((const pm_class_node_t *)n)->superclass);
@@ -5695,6 +5721,15 @@ static bool sp_entry_visit(const pm_node_t *n, void *data) {
       snprintf(full, sizeof full, "%s%s%s", w->ns, w->ns[0] ? "::" : "", own);
       if (!is_native_class_name(full)) {
         sp_names_add(w->s, "c:", full, strlen(full));   /* created: reached by its constant */
+        return false;
+      }
+      /* The methods a library adds to Numeric are reached only through a
+         program's own subclass of it (`class Money < Numeric`): Integer and
+         Float answer every one of them with their own, and a boxed
+         Rational or Complex its own. The library loads when the program
+         subclasses Numeric (a u: fact, sp_names_subclassed). */
+      if (is_class && !strcmp(full, "Numeric")) {
+        sp_names_add(w->s, "u:", full, strlen(full));
         return false;
       }
       SpEntryWalk in = *w;

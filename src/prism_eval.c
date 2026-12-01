@@ -15,8 +15,8 @@
  * Answers 0 where the value is not known for certain. */
 #include "ct_value.h"
 
-static long long pm_int_value(pm_integer_t *integer);
-static int pm_int_overflows(pm_integer_t *integer);
+static long long pm_int_value(const pm_integer_t *integer);
+static int pm_int_overflows(const pm_integer_t *integer);
 
 typedef struct { char *name; Mv v; } PevVar;
 typedef struct PevCtx PevCtx;

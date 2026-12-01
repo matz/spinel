@@ -4255,7 +4255,54 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
      its element / key+value type from how it is filled. `a << x` /
      `a.push(x)` / `a[i] = x` (int key) -> array; `h[k] = v` / `h[k] op= v`
      (string key) -> hash. Part of the recompute frame so it survives reset. */
-  for (int id = 0; id < nt->count; id++, wbas_share_step(&changed, &any)) {
+  static struct {
+    const NodeTable *nt;
+    NtStamp st;
+    int count, has_arysub;
+    unsigned long edits;
+    int *ids;
+    int n, cap;
+  } iwcu_cache;
+  if (iwcu_cache.nt != nt || iwcu_cache.has_arysub != c->has_arysub ||
+      !nt_stamp_holds(nt, iwcu_cache.st, 0) || nt->count < iwcu_cache.count ||
+      (nt->edits - iwcu_cache.edits) != 2u * (unsigned)(nt->count - iwcu_cache.count)) {
+    iwcu_cache.n = 0;
+    for (int id = 0; id < nt->count; id++) {
+      NodeKind k = nt_kind(nt, id);
+      if (k == NK_NONE || nt_int(nt, id, "dyn_arm", 0)) continue;
+      int keep = (k == NK_IndexOperatorWriteNode || k == NK_IndexOrWriteNode || k == NK_IndexAndWriteNode);
+      if (!keep && k == NK_CallNode) {
+        const char *nm = nt_str(nt, id, "name");
+        if (nm && (sp_streq(nm, "push") || sp_streq(nm, "append") || sp_streq(nm, "<<") ||
+                   is_prepend_alias(nm) || sp_streq(nm, "insert") || sp_streq(nm, "concat") ||
+                   sp_streq(nm, "replace") || sp_streq(nm, "default_proc=") ||
+                   sp_streq(nm, "[]=") || sp_streq(nm, "store") || is_hash_default_setter(nm) ||
+                   is_hash_merge_bang(nm) || sp_streq(nm, "fill") || is_map_bang_alias(nm) ||
+                   sp_streq(nm, "fetch") || sp_streq(nm, "[]") ||
+                   map_bang_with_index_array(nt, id) >= 0 ||
+                   (c->has_arysub && (comp_arysub_answer(c, id, 1) & BOPF_COPY_CLASS))))
+          keep = 1;
+      }
+      if (!keep) continue;
+      if (iwcu_cache.n == iwcu_cache.cap) {
+        iwcu_cache.cap = iwcu_cache.cap ? iwcu_cache.cap * 2 : 256;
+        iwcu_cache.ids = sp_xrealloc(iwcu_cache.ids, (size_t)iwcu_cache.cap * sizeof(int));
+      }
+      iwcu_cache.ids[iwcu_cache.n++] = id;
+    }
+    iwcu_cache.nt = nt;
+    iwcu_cache.st = nt_stamp(nt);
+    iwcu_cache.count = nt->count;
+    iwcu_cache.edits = nt->edits;
+    iwcu_cache.has_arysub = c->has_arysub;
+  }
+  else if (nt->count > iwcu_cache.count) {
+    iwcu_cache.st = nt_stamp(nt);
+    iwcu_cache.count = nt->count;
+    iwcu_cache.edits = nt->edits;
+  }
+  for (int ci = 0; ci < iwcu_cache.n; ci++, wbas_share_step(&changed, &any)) {
+    int id = iwcu_cache.ids[ci];
     const char *ty = nt_type(nt, id);
     NodeKind ty_k = nt_kind(nt, id);
     if (!ty || nt_int(nt, id, "dyn_arm", 0)) continue;
@@ -6362,7 +6409,62 @@ int infer_write_types(Compiler *c) {
      may read a block-body local defined at a higher node id than this write.
      Those locals were just typed by the main loop above, so recompute here so
      `x` is not stranded at UNKNOWN by within-pass node ordering. */
-  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, id) {
+  int has_any_tramp = 0;
+  if (an_calls_named_first(c, "instance_eval") >= 0 || an_calls_named_first(c, "instance_exec") >= 0) {
+    for (int si = 0; si < c->nscopes; si++) {
+      if (c->scopes[si].blk_param && c->scopes[si].blk_param[0] && comp_trampoline_kind(c, si)) {
+        has_any_tramp = 1; break;
+      }
+    }
+  }
+  static struct {
+    const NodeTable *nt;
+    NtStamp st;
+    int count, has_tramp;
+    unsigned long edits;
+    int *ids;
+    int n, cap;
+  } iwt2_cache;
+  if (iwt2_cache.nt != nt || iwt2_cache.has_tramp != has_any_tramp ||
+      !nt_stamp_holds(nt, iwt2_cache.st, 0) || nt->count < iwt2_cache.count ||
+      (nt->edits - iwt2_cache.edits) != 2u * (unsigned)(nt->count - iwt2_cache.count)) {
+    iwt2_cache.n = 0;
+    NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, id) {
+      int val_id = nt_ref(nt, id, "value");
+      if (val_id < 0) continue;
+      NodeKind vk = nt_kind(nt, val_id);
+      int keep = 0;
+      if (vk == NK_ParenthesesNode || vk == NK_BeginNode || vk == NK_IfNode ||
+          vk == NK_UnlessNode || vk == NK_CaseNode) {
+        keep = subtree_writes_any_local(nt, val_id);
+      }
+      else if (vk == NK_CallNode) {
+        int blk = nt_ref(nt, val_id, "block");
+        const char *vnm = blk >= 0 ? nt_str(nt, val_id, "name") : NULL;
+        if (blk >= 0 && vnm && nt_ref(nt, val_id, "receiver") >= 0) {
+          keep = has_any_tramp || is_instance_eval_family(vnm) || subtree_writes_any_local(nt, blk);
+        }
+      }
+      if (!keep) continue;
+      if (iwt2_cache.n == iwt2_cache.cap) {
+        iwt2_cache.cap = iwt2_cache.cap ? iwt2_cache.cap * 2 : 64;
+        iwt2_cache.ids = sp_xrealloc(iwt2_cache.ids, (size_t)iwt2_cache.cap * sizeof(int));
+      }
+      iwt2_cache.ids[iwt2_cache.n++] = id;
+    }
+    iwt2_cache.nt = nt;
+    iwt2_cache.st = nt_stamp(nt);
+    iwt2_cache.count = nt->count;
+    iwt2_cache.edits = nt->edits;
+    iwt2_cache.has_tramp = has_any_tramp;
+  }
+  else if (nt->count > iwt2_cache.count) {
+    iwt2_cache.st = nt_stamp(nt);
+    iwt2_cache.count = nt->count;
+    iwt2_cache.edits = nt->edits;
+  }
+  for (int i2 = 0; i2 < iwt2_cache.n; i2++) {
+    int id = iwt2_cache.ids[i2];
     int val_id = nt_ref(nt, id, "value");
     if (val_id < 0) continue;
     /* A desugar that spells a node as a sequence of temp writes (an index
@@ -6370,7 +6472,7 @@ int infer_write_types(Compiler *c) {
        those writes at higher node ids too, so the main loop read its temps
        still reset. Typed from the reset temp on one round and the settled
        one on the next, `x` alternated and the fixpoint ran to its cap. */
-    if (nt_kind(nt, val_id) == NK_ParenthesesNode && subtree_writes_any_local(nt, val_id)) {
+    if (nt_kind(nt, val_id) == NK_ParenthesesNode) {
       const char *pnm = nt_str(nt, id, "name");
       LocalVar *plv = pnm ? scope_local(comp_scope_of(c, id), pnm) : NULL;
       if (plv && !plv->is_param && !plv->is_block_param) {
@@ -6397,8 +6499,7 @@ int infer_write_types(Compiler *c) {
        reset and left `x` UNKNOWN on every round, so a pass that decides on
        the type of `x` as a receiver never saw it. */
     NodeKind vk = nt_kind(nt, val_id);
-    if ((vk == NK_BeginNode || vk == NK_IfNode || vk == NK_UnlessNode || vk == NK_CaseNode) &&
-        subtree_writes_any_local(nt, val_id)) {
+    if (vk == NK_BeginNode || vk == NK_IfNode || vk == NK_UnlessNode || vk == NK_CaseNode) {
       const char *snm = nt_str(nt, id, "name");
       LocalVar *slv = snm ? scope_local(comp_scope_of(c, id), snm) : NULL;
       if (slv && !slv->is_param && !slv->is_block_param) {
@@ -6407,22 +6508,16 @@ int infer_write_types(Compiler *c) {
       }
       continue;
     }
-    if (nt_kind(nt, val_id) != NK_CallNode) continue;
+    if (vk != NK_CallNode) continue;
     if (nt_ref(nt, val_id, "block") < 0) continue;
     const char *vnm = nt_str(nt, val_id, "name");
     int vrecv = nt_ref(nt, val_id, "receiver");
     if (!vnm || vrecv < 0) continue;
     int is_ie = is_instance_eval_family(vnm);
-    if (!is_ie) {
+    if (!is_ie && has_any_tramp) {
       TyKind vrt = infer_type(c, vrecv);
       int tramp = ty_is_object(vrt) &&
                   comp_trampoline_kind(c, call_target(c, val_id, ty_object_class(vrt), vnm, 0, NULL));
-      /* An iterator block that assigns a local has the same shape: the block
-         body's locals sit at higher node ids than this write, so the main loop
-         derived the element type with them still reset to UNKNOWN and the slot
-         came out narrower than the value the block actually yields
-         (`r = [0].map { |i| w = ...; w ? w[0] : 9 }` -> an Integer array
-         holding boxed values) (#3463). */
       if (!tramp && !subtree_writes_any_local(nt, nt_ref(nt, val_id, "block"))) continue;
     }
     const char *nm = nt_str(nt, id, "name");
@@ -6444,9 +6539,46 @@ int infer_write_types(Compiler *c) {
   /* case/when with a lambda predicate: Ruby dispatches `pattern === x` and
      Proc#=== calls the lambda with the scrutinee, so the lambda's parameter
      takes the predicate's type (#2439). */
-  for (int id = 0; id < nt->count; id++) {
-    NodeKind cty9_k = nt_kind(nt, id);
-    if (cty9_k != NK_CaseNode) continue;
+  static struct {
+    const NodeTable *nt;
+    NtStamp st;
+    int count;
+    unsigned long edits;
+    int *ids;
+    int n, cap;
+  } iwt_lcase;
+  if (iwt_lcase.nt != nt || !nt_stamp_holds(nt, iwt_lcase.st, 1) ||
+      nt->count < iwt_lcase.count ||
+      (nt->edits - iwt_lcase.edits) != 2u * (unsigned)(nt->count - iwt_lcase.count)) {
+    iwt_lcase.n = 0;
+    NT_FOREACH_KIND(nt, NK_CaseNode, id) {
+      if (nt_ref(nt, id, "predicate") < 0) continue;
+      int cnw = 0; const int *cwhens = nt_arr(nt, id, "conditions", &cnw);
+      int has_lam = 0;
+      for (int w = 0; w < cnw && !has_lam; w++) {
+        int wc = 0; const int *conds = nt_arr(nt, cwhens[w], "conditions", &wc);
+        for (int j = 0; j < wc; j++)
+          if (nt_kind(nt, conds[j]) == NK_LambdaNode) { has_lam = 1; break; }
+      }
+      if (!has_lam) continue;
+      if (iwt_lcase.n == iwt_lcase.cap) {
+        iwt_lcase.cap = iwt_lcase.cap ? iwt_lcase.cap * 2 : 16;
+        iwt_lcase.ids = sp_xrealloc(iwt_lcase.ids, (size_t)iwt_lcase.cap * sizeof(int));
+      }
+      iwt_lcase.ids[iwt_lcase.n++] = id;
+    }
+    iwt_lcase.nt = nt;
+    iwt_lcase.st = nt_stamp(nt);
+    iwt_lcase.count = nt->count;
+    iwt_lcase.edits = nt->edits;
+  }
+  else if (nt->count > iwt_lcase.count) {
+    iwt_lcase.st = nt_stamp(nt);
+    iwt_lcase.count = nt->count;
+    iwt_lcase.edits = nt->edits;
+  }
+  for (int li = 0; li < iwt_lcase.n; li++) {
+    int id = iwt_lcase.ids[li];
     int cpred = nt_ref(nt, id, "predicate");
     if (cpred < 0) continue;
     TyKind cpt = infer_type(c, cpred);

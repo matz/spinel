@@ -822,12 +822,13 @@ the member:
   is rejected at compile time rather than raising at run time as CRuby does.
   A `<=>` whose result is only `poly`/unknown statically keeps the CRuby
   runtime behavior (an incomparable pair raises `ArgumentError`).
-- **`remove_method` / `undef_method` / `remove_class_variable`** -- rejected at
-  compile time. Methods are resolved statically and compiled to direct C calls,
-  and class variables to static storage, so there is no runtime table for these
-  to mutate; a construct would remove nothing. The call is reported rather than
-  silently ignored. (A class that defines its own method by one of these names
-  keeps it.)
+- **`remove_method` / `remove_class_variable`** -- rejected at compile time,
+  and so is an `undef_method` on a class held in a variable
+  (`k.send(:undef_method, :m)`). The call is reported rather than silently
+  ignored. (A class that defines its own method by one of these names keeps
+  it.) `undef_method` and `undef` in a class body are supported: the method is
+  gone from where the undef runs, a call before it still answers, and a
+  builtin's method a builtin subclass inherits is taken away too.
 - **`String#then` / `#yield_self` with a callable block** -- a non-literal
   `&proc` is refused in both builds: the builtin emitter cannot invoke it while
   preserving its returned String's identity. Use a literal block. Literal blocks,

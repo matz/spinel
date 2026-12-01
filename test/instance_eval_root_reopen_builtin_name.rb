@@ -28,3 +28,8 @@ end
 r = [nil, 5, Object.new].map { |o| o.print("v") }
 $stdout.write(r.inspect, "\n")
 [nil, "ab", 5, Object.new].each { |o| $stdout.write(o.center(4).inspect, "\n") }
+
+# An included Enumerable answers min ahead of Object's: a Bag reaches it.
+class Bag; include Enumerable; def each; yield 3; yield 1; end; end
+class Object; def min(*a) = :objmin; end
+[Bag.new, nil, 7].each { |o| $stdout.write(o.min(1).inspect, "\n") }

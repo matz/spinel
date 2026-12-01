@@ -4960,8 +4960,9 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
         if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_ND_GENERIC, -1, TY_UNKNOWN, PC_SAME);
     buf_puts(b, " default:");
     size_t dl_pos = b->len;   /* the builtin fallback below reads it */
-    /* (the program's root method for the values no builtin class answers ahead: cplan_root_default) */
-    emit_poly_root_default(c, id, recv, name, argc, argv, atmp, atmp_ty, ret, tv, is_setter_val ? -1 : tr, b);
+    /* (the program's root method for the values no class answers ahead, the whole default where none does:
+       cplan_root_default) */
+    int root_whole = emit_poly_root_default(c, id, recv, name, argc, argv, atmp, atmp_ty, ret, tv, is_setter_val ? -1 : tr, b) == 2;
     /* `replace` reaches this dispatch only because a user class owns the
        name; a String, Array or Hash receiver still has to be replaced
        rather than told it has no such method. Same shape as the to_i /
@@ -5204,7 +5205,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
         if (v >= 0) view_bind_temp(v, kw->kwtmp[e]);
       }
     }
-    if (!obj_arity && !sum_done && (!dl_open ||
+    if (!obj_arity && !sum_done && !root_whole && (!dl_open ||
         (!(answer = emit_poly_aset_default(c, name, argc, atmp, atmp_ty, ret, tv, tr, b) ? 2 : 0) &&
          !(answer = emit_poly_builtin_default(c, id, recv, name, argc, argv, atmp, atmp_ty,
                                               ret, tv, is_setter_val ? -1 : tr, 0, b) ? 3 : 0))))

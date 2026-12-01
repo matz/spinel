@@ -9530,20 +9530,19 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
   return 1;
 }
 
-/* The root default of a boxed receiver's dispatch with arguments
-   (cplan_root_default): the program's root method, re-entered with the
-   receiver and the arguments the dispatch holds, for every value but those
-   of the builtin classes that answer the name ahead of Object, which go on
-   to the builtin default after it. Written after the default label:
-   `if (!(<is_a? each>)) { ...; break; }`, unguarded where no builtin class
-   answers ahead. 1 when written; 0 holds the builtin default alone (a
-   splatted argument, a writer's value, an emission that refuses). */
+/* The root default of a boxed receiver's dispatch with arguments, as the
+   plan decides it (cplan_root_default): the program's root method,
+   re-entered with the receiver and the arguments the dispatch holds, for
+   every value but those of the classes that answer the name ahead of
+   Object, which go on to the builtin default after it. Written after the
+   default label: `if (!(<is_a? each>)) { ...; break; }`, 1; where no class
+   answers ahead it is the whole default, `{ ... } break;`, 2. 0 where the
+   plan has none, or the re-entered emission refuses. */
 int emit_poly_root_default(Compiler *c, int id, int recv, const char *name, int argc, const int *argv,
                            const int *atmp, const TyKind *atmp_ty, TyKind ret, int tv, int tr, Buf *b) {
   const char *ahead[16];
-  int nahead = 0, mi = cplan_root_default(c, id, ahead, 16, &nahead);
-  if (mi < 0 || recv < 0 || tr < 0 || (argc > 0 && (!atmp || !atmp_ty))) return 0;
-  for (int a = 0; a < argc; a++) if (nt_kind(c->nt, argv[a]) == NK_SplatNode) return 0;
+  int nahead = 0, mi = tr < 0 ? -1 : cplan_root_default(c, id, ahead, 16, &nahead);
+  if (mi < 0) return 0;
   Buf *nb = calloc(1, sizeof *nb);
   char *arm_pre = NULL;
   int box_o = 0;
@@ -9559,14 +9558,16 @@ int emit_poly_root_default(Compiler *c, int id, int recv, const char *name, int 
     buf_puts(b, i ? " || " : "if (!(");
     emit_poly_isa_test(c, ahead[i], v, 0, b);
   }
-  buf_printf(b, "%s{ %s _t%d = %s; break; }", nahead ? ")) " : "", arm_pre ? arm_pre : "", tr, nb->p);
+  if (nahead) buf_printf(b, ")) { %s _t%d = %s; break; }", arm_pre ? arm_pre : "", tr, nb->p);
+  else if (arm_pre) buf_printf(b, "{ %s _t%d = %s; } break;", arm_pre, tr, nb->p);
+  else buf_printf(b, "_t%d = %s; break;", tr, nb->p);
   Scope *ms = &c->scopes[mi];
   TyKind rs = repr_method_ret_storage(ms);
   int conv = method_is_void(ms) ? PC_VOID : ret == TY_POLY && rs != TY_POLY ? PC_BOX
            : ret != TY_POLY && rs == TY_POLY ? PC_UNBOX : PC_SAME;
   if (g_plan_check) pa_observe(PA_USER, PA_KEY_DEFAULT, mi, rs, conv);
   free(nb->p); free(nb); free(arm_pre);
-  return 1;
+  return nahead ? 1 : 2;
 }
 
 /* `x[k] = v` where a user class owns `[]=`: a receiver that is really an

@@ -190,12 +190,16 @@ int cplan_root_reopen_call(Compiler *c, int id, const CallPlan *p);
 int cplan_arm_object_target(Compiler *c, int call, const char *cls);
 /* The program's root method (cplan_root_reopen on Object, live at the call
    by the record) that boxed receiver call id reaches for a value no arm of
-   its dispatch takes, where a builtin class below Object also answers the
-   name (an IO's puts beside a Kernel reopening's): its poly dispatch's
-   default arm runs it for every value but those of the builtin classes
-   that answer ahead, whose names (the topmost of each subtree, at most cap)
-   go to ahead. -1 where the owner cannot tell: a blank slate the default
-   would reach, a visibility that refuses the call or that only the run
+   its dispatch takes, where a builtin also answers the name (an IO's puts
+   beside a Kernel reopening's): its poly dispatch's default arm runs it for
+   every value but those of the classes a builtin answers it for ahead of
+   Object, whose names (the topmost of each subtree, at most cap) go to
+   ahead: the builtin classes (CRuby's tables over the class rows), and the
+   program's classes that reach the root method with a builtin module or
+   superclass ahead of it (an included Enumerable, the bare-call owner's
+   fact). With none, the arm is the whole default. -1 where the owner
+   cannot tell: a blank slate the default would reach, a splatted argument
+   or a block, a top-level def (no class's table holds it), a visibility that refuses the call or that only the run
    tells, or a def the record does not place before the call. */
 int cplan_root_default(Compiler *c, int id, const char **ahead, int cap, int *nahead);
 /* The method of the program's that p binds directly to a call on a builtin

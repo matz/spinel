@@ -1,0 +1,6 @@
+[:random_rand_2args, [:arg_err, 7, "wrong number of arguments (given 2, expected 0..1)"]]
+[:nil_rand_2args, [10, 3], 20]
+[:random_rand_1arg, true]
+[:random_bytes_2args, [:bytes_err, "wrong number of arguments (given 2, expected 1)"]]
+[:nil_bytes_2args, "3:4"]
+[:random_bytes_1arg, 4]

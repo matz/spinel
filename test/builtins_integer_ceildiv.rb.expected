@@ -11,13 +11,13 @@
 -2
 -2
 [ZeroDivisionError, "divided by 0"]
-[TypeError, "not an integer"]
-[TypeError, "not an integer"]
-[TypeError, "not an integer"]
-[TypeError, "not an integer"]
-[TypeError, "not an integer"]
-[TypeError, "not an integer"]
-[TypeError, "not an integer"]
+[TypeError, "Array can't be coerced into Integer"]
+[TypeError, "Hash can't be coerced into Integer"]
+[TypeError, ":sym can't be coerced into Integer"]
+[TypeError, "nil can't be coerced into Integer"]
+[TypeError, "String can't be coerced into Integer"]
+[TypeError, "true can't be coerced into Integer"]
+[TypeError, "false can't be coerced into Integer"]
 393530540239137101142
 2
 -393530540239137101141

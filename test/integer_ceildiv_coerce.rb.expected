@@ -1,0 +1,13 @@
+4
+3
+4
+5
+[TypeError, "Array can't be coerced into Integer"]
+[TypeError, "nil can't be coerced into Integer"]
+[TypeError, ":s can't be coerced into Integer"]
+[TypeError, "String can't be coerced into Integer"]
+4
+-3
+-3
+393530540239137101142
+1

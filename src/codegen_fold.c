@@ -123,8 +123,7 @@ static int bv_next_boxed(Compiler *c, int block, TyKind t) {
 static int g_oint_slots[32], g_oint_slot_n = 0;
 static void oint_slot_mark(int slot) { g_oint_slots[g_oint_slot_n++ % 32] = slot; }
 static int oint_slot_is(int slot) { for (int i = 0; i < 32; i++) if (g_oint_slots[i] == slot && slot) return 1; return 0; }
-int emit_iter_step_tail_o(Compiler *c, const IterStep *st, TyKind t, Buf *vb);
-TyKind iter_step_tail_ty(Compiler *c, const IterStep *st);
+static TyKind iter_step_tail_ty(Compiler *c, const IterStep *st);
 /* The value a collecting fold pushes is a plain C value (a temp, or a tail
    rendered plain): where nil_store_sfx chose the _nilable store (the tail
    can be nil), that store takes the value as its oint, never nil here (a
@@ -725,7 +724,7 @@ static void emit_hash_pair_at(Compiler *c, Repr hr, const char *hn,
 /* hash.min_by / max_by / find / detect { |k, v| ... } -> the winning [k, v]
    pair, or nil when no entry qualifies. Emitted as prelude statements that
    produce a result temp, like the collect walk. */
-int emit_hash_reduce_search_expr(Compiler *c, int id, Buf *b) {
+static int emit_hash_reduce_search_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int block = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
   if (block < 0) return 0;
@@ -816,7 +815,7 @@ static int sort_key_may_fail(Compiler *c, TyKind kt, int tail) {
 
 /* hash.sort_by { |k, v| ... } -> the [k, v] pairs ordered by the block's value.
    Builds [sort_key, pair] tuples in the prelude, then sorts and projects them. */
-int emit_hash_sort_by_expr(Compiler *c, int id, Buf *b) {
+static int emit_hash_sort_by_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int block = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
   if (block < 0) return 0;
@@ -869,7 +868,7 @@ int emit_hash_sort_by_expr(Compiler *c, int id, Buf *b) {
 /* hash.sum(init) / count / all? / any? { |k, v| ... } -> a scalar reduction.
    sum folds the block values as Enumerable#sum does (sp_sum_step); count tallies truthy
    results; all?/any? short-circuit to a boolean. */
-int emit_hash_reduce_scalar_expr(Compiler *c, int id, Buf *b) {
+static int emit_hash_reduce_scalar_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int block = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
   if (block < 0) return 0;
@@ -4537,7 +4536,7 @@ static TyKind emit_iter_step_tail_body(Compiler *c, const IterStep *st, Buf *vb)
 }
 
 /* The kind of the step's answer, as emit_iter_step_tail would give it */
-TyKind iter_step_tail_ty(Compiler *c, const IterStep *st) {
+static TyKind iter_step_tail_ty(Compiler *c, const IterStep *st) {
   if (st->slot) return st->slot_ty;
   int body = nt_ref(c->nt, st->block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(c->nt, body, "body", &bn) : NULL;

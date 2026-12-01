@@ -7052,7 +7052,6 @@ static struct { char *esc; int n, count, round; } cve_cache = { NULL, -1, -1, -1
 
 int class_value_escapes(Compiler *c, int cid) {
   const NodeTable *nt = c->nt;
-  extern int g_fixpoint_rounds;
   if (cid < 0 || cid >= c->nclasses) return 1;
   /* recomputed once per fixpoint round: the receiver types the `.class`
      narrowing below reads settle as the rounds go */
@@ -16074,7 +16073,6 @@ static TyKind bs_value(Compiler *c, int v) {
    ? nil : i`, a missed element read) records BS_NIL beside its type: it is
    emitted as the slot's nil (the oint's flag) when it is nil, which the
    binders hand through as they do a literal's. */
-int promote_boxed_var_read(Compiler *c, int v);   /* analyze.c */
 static TyKind bs_join_val(Compiler *c, TyKind a, int v, char *flags) {
   if (v >= 0 && nt_kind(c->nt, v) == NK_NilNode) { *flags |= BS_NIL; return a; }
   TyKind t = bs_value(c, v);

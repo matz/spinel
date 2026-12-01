@@ -1540,4 +1540,8 @@ int elab_class_super_owner(Compiler *c, int cls, int own, const char *name, int 
 /* A `...` def's method scope takes its parameters after the forwarding lowering (analyze_scope.c) */
 int def_takes_forwarding(const NodeTable *nt, int def);   /* analyze_util.c */
 void scope_forwarding_params(Compiler *c);
+extern const ANameHash *g_cr_typed, *g_cr_untyped;
+extern int g_enum_late;
+int promote_boxed_var_read(Compiler *c, int v);
+void cr_literal_locals_build(Compiler *c);
 #endif

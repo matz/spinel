@@ -106,9 +106,7 @@ static void emit_int_array_delete(Compiler *c, const char *arr, int arg, int nil
 }
 #include "analyze.h"
 /* codegen_fold.c: a step tail in its oint form, when it can be nil */
-int emit_iter_step_tail_o(Compiler *c, const IterStep *st, TyKind t, Buf *vb);
 /* codegen_fold.c: the call whose oint answer an arm keeps (bsearch) */
-extern int g_face_oint_id, g_face_oint_got;   /* got: the kept oint's kind */
 
 static void emit_str_encode_call(Compiler *c, const char *recv_txt, int recv, const int *argv, int argc, Buf *b);
 static void emit_str_encode_bang(Compiler *c, const char *recv_txt, const int *argv, int argc, Buf *b);
@@ -14240,7 +14238,6 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
     /* a Time subclass instance read as its Time: a frozen one raises
        FrozenError before an in-place conversion, as CRuby's time_modify
        does (utc on one already in UTC changes nothing, and does not) */
-    extern int g_timesub_view_recv, g_timesub_view_cls;
     int frz = g_timesub_view_recv == recv && g_timesub_view_cls >= 0 &&
               (sp_streq(name, "utc") || sp_streq(name, "gmtime") || sp_streq(name, "localtime"));
     if (frz) {

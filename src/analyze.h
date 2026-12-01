@@ -1879,5 +1879,8 @@ int std_stream_io_frozen(Compiler *c);   /* the program calls freeze on an IO */
 int strh_call_op(Compiler *c, int call, TyKind rt);
 int strh_var_read(const NodeTable *nt, int n);   /* a variable's read, whatever its kind of variable */
 int oa_args_plain(const NodeTable *nt, int id);
+int ie_trace_bodies(Compiler *c, int x, int *out, int cap, int depth);
+int file_stat_nil_call(Compiler *c, int v);
+int init_accepts_kw_call(Compiler *c, int initm, const int *argv, int argc);
 
 #endif

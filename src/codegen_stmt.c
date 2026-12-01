@@ -5938,7 +5938,7 @@ int emit_scalar_op_assign(Compiler *c, const char *lval, TyKind t, const char *o
 /* Arm emit_scalar_op_assign for ivar iv of class cid through receiver
    prefix `obj` when the field has a nil bit; answers whether it did (the
    call's lhs_nil is then 0), else whether the slot is an oint static. */
-int opa_arm_ivar(Compiler *c, int cid, int iv, const char *obj, char *nt, size_t ncap, char *cl, size_t ccap) {
+static int opa_arm_ivar(Compiler *c, int cid, int iv, const char *obj, char *nt, size_t ncap, char *cl, size_t ccap) {
   static char dummy;
   (void)dummy;
   if (cid < 0 || iv < 0) return 0;
@@ -6718,7 +6718,7 @@ int static_nil_ivar_cond(Compiler *c, int pred) {
    call really is a getter. This resolves through the backing ivar rather than
    the inferred return type, which can mis-widen a nil-pinned ivar. Returns 0
    for always-false, -1 otherwise. */
-int static_nil_reader_cond(Compiler *c, int pred) {
+static int static_nil_reader_cond(Compiler *c, int pred) {
   const NodeTable *nt = c->nt;
   if (pred < 0 || nt_kind(nt, pred) != NK_CallNode) return -1;
   const char *cn = nt_str(nt, pred, "name");
@@ -14473,7 +14473,6 @@ static int hv_expr(HvCtx *x, int id, HvVal *v, Buf *out, int depth) {
    `count`: answers 1 with the C locals the `for` starts from and counts to in
    start and bound, or 0 with nothing emitted. */
 int hv_emit(Compiler *c, int id, const char *count, Buf *b, int indent, char *start, char *bound, size_t cap) {
-  extern int sp_target_int_bits;
   const NodeTable *nt = c->nt;
   int blk = nt_ref(nt, id, "block");
   if (!g_hc || sp_target_int_bits != 64 || !count || blk < 0 || nt_kind(nt, blk) != NK_BlockNode ||

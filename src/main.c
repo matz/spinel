@@ -49,28 +49,6 @@
 #include <spawn.h>
 #include "timing.h"
 
-extern int g_no_root_elision;
-extern int g_no_root_frame;
-extern int g_opt_level;
-extern int g_strict_require_cli;
-extern int g_dump_load_graph;
-extern int sp_parse_reported;
-/* RUBY_DESCRIPTION for the compiled program, in the `ruby -v` shape:
-   "spinel <RUBY_VERSION> (<release> revision <rev>)" (codegen appends the
-   platform). The version word is the one RUBY_VERSION and
-   RUBY_ENGINE_VERSION report, so a script that reads the version out of the
-   description gets the same answer; release and revision tell builds apart. */
-extern const char *g_ruby_description;
-extern int g_inline_hot;
-extern int g_no_write_barrier;
-extern const char *g_ext_init_name;
-extern const char *g_ext_entries;
-extern const char *g_ext_classes;
-extern const char *g_ext_target;
-extern const char *g_ext_feature;
-extern char *g_ext_header_text;
-extern char *g_ext_shim_text;
-void unit_incremental_set(int on);   /* codegen_util.c: --incremental's unit pragmas */
 /* Native Windows builds its programs differently, over the lib/win32 shim,
    and says how in a header of its own (SPINEL_PLATFORM_CFLAGS / _LIBS go on
    every program's command line, "@LIB@" in them spelled as the runtime's lib
@@ -1118,7 +1096,6 @@ int main(int argc, char **argv) {
   const char *int_overflow = "raise";
   int no_bigint = 0;
   const char *rbs_dir = NULL;
-  extern int sp_inline_rbs_enabled, sp_inline_rbs_failed;
   int c_only = 0, stdout_mode = 0, run_mode = 0, dump_ast = 0;
   int print_build = 0;   /* --print-build: emit the build ingredients, run nothing */
   int cc_jobs = 0;       /* --jobs=N: compile the C as N units in parallel (#4847); 0 = auto */
@@ -1478,7 +1455,6 @@ int main(int argc, char **argv) {
   /* The target's integer width is the pointer width of the C compiler that
      builds the program: this binary's own unless --cc named another (a
      32-bit build on a 64-bit host, `--cc='cc -m32'`), which is asked. */
-  extern int sp_target_int_bits;
   int target_i386 = 0;
   /* wasm32-wasi: the C compiler is the wasi-sdk's clang unless --cc named
      one, found through $WASI_SDK (or WASI_SDK_PATH, the sdk's own name for

@@ -1828,7 +1828,6 @@ static const char *cf_ivar_lit(CF *f, int call);
 static int cf_exec_runner(const char *pn) {
   return pn && (sp_streq(pn, "instance_eval") || sp_streq(pn, "instance_exec"));
 }
-int ie_trace_bodies(Compiler *c, int x, int *out, int cap, int depth);   /* analyze.c */
 /* The body of the block a local read x holds, when its scope writes it
    once with a literal `proc { }`, `lambda { }` or `Proc.new { }` and reads
    it only as the `&x` of an instance_exec or instance_eval: 1 with it in

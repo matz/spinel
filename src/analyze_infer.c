@@ -8493,6 +8493,10 @@ static int infer_runtime_value_call(Compiler *c, int id, const NodeTable *nt, co
   if (recv >= 0 && (rt == TY_THREAD || rt == TY_QUEUE || rt == TY_MUTEX ||
                     rt == TY_CONDVAR)) {
     const BuiltinOp *op = an_bop_find(c, id, rt, name, argc, nt_ref(nt, id, "block") >= 0);
+    /* a timed push returns the queue, or nil when the wait times out: typed
+       as a boxed value, as on a boxed receiver below (an_queue_timeout_arg) */
+    if (op && op->result != TY_UNKNOWN && rt == TY_QUEUE && an_queue_timeout_arg(nt, id) >= 0)
+      { *out = TY_POLY; return 1; }
     if (op && op->result != TY_UNKNOWN) { *out = an_bop_result(c, op, rt, id, argc, argv); return 1; }
   }
 

@@ -1,0 +1,11 @@
+nil
+true
+false
+"undefined method 'size' for nil"
+nil
+NilClass
+true
+1
+3
+1
+nil

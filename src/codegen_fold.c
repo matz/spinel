@@ -11036,9 +11036,8 @@ int emit_kwrest_collect(Compiler *c, Scope *m, int kwh, int ds_hash_tmp,
 /* True if the subtree at `id` reads a local variable named `name`. */
 int subtree_reads_local(const NodeTable *nt, int id, const char *name) {
   if (id < 0 || !name) return 0;
-  const char *ty = nt_type(nt, id);
   NodeKind k = nt_kind(nt, id);
-  if (!ty) return 0;
+  if (k == NK_NONE) return 0;
   if (k == NK_LocalVariableReadNode) {
     const char *n = nt_str(nt, id, "name");
     if (n && sp_streq(n, name)) return 1;
@@ -14648,9 +14647,8 @@ else {
    or as a root-anchored absolute path `::name` (ConstantPathNode, no parent). */
 int recv_is_const(const Compiler *c, const NodeTable *nt, int recv, const char *name) {
   if (recv < 0) return 0;
-  const char *rty = nt_type(nt, recv);
   NodeKind rk = nt_kind(nt, recv);
-  if (!rty) return 0;
+  if (rk == NK_NONE) return 0;
   if (rk == NK_ConstantReadNode ||
       (rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0)) {
     const char *n = key_name(c, recv);
@@ -14661,9 +14659,8 @@ int recv_is_const(const Compiler *c, const NodeTable *nt, int recv, const char *
 
 int sp_is_fiber_storage_recv(const NodeTable *nt, int recv) {
   if (recv < 0) return 0;
-  const char *rty = nt_type(nt, recv);
   NodeKind rk = nt_kind(nt, recv);
-  if (!rty) return 0;
+  if (rk == NK_NONE) return 0;
   if (rk == NK_ConstantReadNode ||
       (rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0)) {
     const char *rn = nt_str(nt, recv, "name");

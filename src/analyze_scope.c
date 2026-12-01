@@ -120,9 +120,8 @@ void collect_def_params(Compiler *c, int def_id, Scope *s) {
   int kn = 0;
   const int *kws = nt_arr(c->nt, pn, "keywords", &kn);
   for (int i = 0; i < kn; i++) {
-    const char *pty = nt_type(c->nt, kws[i]);
     NodeKind pk = nt_kind(c->nt, kws[i]);
-    if (!pty) continue;
+    if (pk == NK_NONE) continue;
     const char *pname = nt_str(c->nt, kws[i], "name");
     int dv = pk == NK_OptionalKeywordParameterNode ? nt_ref(c->nt, kws[i], "value") : -1;
     if (pname) scope_add_param(s, pname, nt_wname(c->nt, kws[i]), dv);
@@ -2514,9 +2513,8 @@ void register_module_functions(Compiler *c) {
 
 /* Method name carried by a `private`/`public`/`protected` symbol/string arg. */
 const char *vis_arg_name(const NodeTable *nt, int arg) {
-  const char *aty = nt_type(nt, arg);
   NodeKind ak = nt_kind(nt, arg);
-  if (!aty) return NULL;
+  if (ak == NK_NONE) return NULL;
   if (ak == NK_SymbolNode) return nt_str(nt, arg, "value");
   if (ak == NK_StringNode) {
     const char *s = nt_str(nt, arg, "content");
@@ -2559,9 +2557,8 @@ void register_locals(Compiler *c) {
   const unsigned char *rb = ie_rebound_marks(c);
   int any_dead_locals = 0;
   for (int id = 0; id < nt->count; id++) {
-    const char *ty = nt_type(nt, id);
     NodeKind k = nt_kind(nt, id);
-    if (!ty) continue;
+    if (k == NK_NONE) continue;
     if (nt_is_lvar_kind(k)) {
       const char *nm = nt_str(nt, id, "name");
       if (nm) {
@@ -2968,7 +2965,7 @@ int class_def_opens_cref(const NodeTable *nt, int def_node) {
    with any non-symbol / conflicting write is unresolvable -> NULL. */
 static const char *resolve_member_symbol(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
-  if (node < 0 || !nt_type(nt, node)) return NULL;
+  if (node < 0 || nt_kind(nt, node) == NK_NONE) return NULL;
   if (nt_kind(nt, node) == NK_SymbolNode) return nt_str(nt, node, "value");
   if (nt_kind(nt, node) != NK_LocalVariableReadNode) return NULL;
   const char *vn = nt_str(nt, node, "name");
@@ -3294,9 +3291,8 @@ static int rsl_hash_literal(Compiler *c, int node, int depth, int values) {
 int resolve_symbol_list(Compiler *c, int node, const char **out, int cap, int depth) {
   const NodeTable *nt = c->nt;
   if (node < 0 || depth > 8) return -1;
-  const char *ty = nt_type(nt, node);
   NodeKind ty_k = nt_kind(nt, node);
-  if (!ty) return -1;
+  if (ty_k == NK_NONE) return -1;
   if (ty_k == NK_ArrayNode) {
     int en = 0; const int *els = nt_arr(nt, node, "elements", &en);
     if (en > cap) return -1;
@@ -4620,9 +4616,8 @@ void register_structs(Compiler *c) {
   const NodeTable *nt = c->nt;
   const int *par = NULL;
   for (int id = 0; id < nt->count; id++) {
-    const char *ty = nt_type(nt, id);
     NodeKind ty_k = nt_kind(nt, id);
-    if (!ty) continue;
+    if (ty_k == NK_NONE) continue;
     if (ty_k == NK_ConstantWriteNode || ty_k == NK_LocalVariableWriteNode) {
       int val = class_def_record(nt, id), ci = val >= 0 ? elab_header_class(c, id, NULL, NULL) : -1;
       if (ci < 0) continue;
@@ -5939,9 +5934,8 @@ void register_globals_consts(Compiler *c) {
   comp_add_gvar_alias(c, "-d", "DEBUG");
   /* Pass 2: intern all other globals (skipping alias names). */
   for (int id = 0; id < nt->count; id++) {
-    const char *ty = nt_type(nt, id);
     NodeKind k = nt_kind(nt, id);
-    if (!ty) continue;
+    if (k == NK_NONE) continue;
     if (k == NK_GlobalVariableWriteNode || k == NK_GlobalVariableReadNode ||
         k == NK_GlobalVariableOperatorWriteNode || k == NK_GlobalVariableTargetNode ||
         k == NK_GlobalVariableOrWriteNode || k == NK_GlobalVariableAndWriteNode) {
@@ -6086,9 +6080,8 @@ static int ffi_lib_flag(const char *name, char *out, size_t cap, int found) {
 
 const char *ffi_arg_str(const NodeTable *nt, int nid) {
   if (nid < 0) return NULL;
-  const char *ty = nt_type(nt, nid);
   NodeKind k = nt_kind(nt, nid);
-  if (!ty) return NULL;
+  if (k == NK_NONE) return NULL;
   if (k == NK_SymbolNode) return nt_str(nt, nid, "value");
   if (k == NK_StringNode) return nt_str(nt, nid, "content");
   return NULL;
@@ -6103,9 +6096,8 @@ static int ffi_type_array_node(Compiler *c, int nid, int *out_repeat, int depth)
   const NodeTable *nt = c->nt;
   *out_repeat = 1;
   if (nid < 0 || depth > 8) return -1;
-  const char *ty = nt_type(nt, nid);
   NodeKind k = nt_kind(nt, nid);
-  if (!ty) return -1;
+  if (k == NK_NONE) return -1;
   if (k == NK_ArrayNode) return nid;
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, nid, "name");
@@ -6141,9 +6133,8 @@ static int ffi_type_array_node(Compiler *c, int nid, int *out_repeat, int depth)
 /* Extract an integer literal value, or -1. */
 int ffi_arg_int(const NodeTable *nt, int nid) {
   if (nid < 0) return -1;
-  const char *ty = nt_type(nt, nid);
   NodeKind k = nt_kind(nt, nid);
-  if (!ty) return -1;
+  if (k == NK_NONE) return -1;
   if (k == NK_IntegerNode) return (int)nt_int(nt, nid, "value", 0);
   return -1;
 }
@@ -8634,9 +8625,8 @@ static void intern_scope_ivars(Compiler *c, int ms, int ci) {
   const unsigned char *rb = ie_rebound_marks(c);   /* (as register_locals) */
   for (int id2 = 0; id2 < nt->count; id2++) {
     if (c->nscope[id2] != ms) continue;
-    const char *bty = nt_type(nt, id2);
     NodeKind bk = nt_kind(nt, id2);
-    if (!bty) continue;
+    if (bk == NK_NONE) continue;
     if (bk == NK_InstanceVariableWriteNode ||
         bk == NK_InstanceVariableReadNode ||
         bk == NK_InstanceVariableOperatorWriteNode ||
@@ -15675,7 +15665,7 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
     bc_walk_kids(b, id, self, mode);
     return;
   }
-  if (strncmp(ty, "ConstantPath", 12) == 0 && k != NK_ConstantPathNode) {
+  if (nt_is_const_path_kind(k) && k != NK_ConstantPathNode) {
     /* A::X = v / A::X ||= v / a ConstantPathTargetNode */
     int tg = k == NK_ConstantPathTargetNode ? id : nt_ref(nt, id, "target");
     if (mode != 2 && tg >= 0) {

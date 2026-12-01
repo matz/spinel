@@ -3171,9 +3171,8 @@ int poly_block_dispatch_cands(Compiler *c, int id, int *cand, int max) {
      its own direct / Stage-2 dispatch), must not be preempted by this runtime
      cls_id switch (#2448). */
   {
-    const char *rvty = nt_type(nt, recv);
     NodeKind rvk = nt_kind(nt, recv);
-    if (!rvty) return 0;
+    if (rvk == NK_NONE) return 0;
     if (rvk == NK_LocalVariableReadNode || rvk == NK_InstanceVariableReadNode) {
       /* ok: a plain variable holding a poly value */
     }
@@ -3792,9 +3791,8 @@ int emit_iter_bind_rest(Compiler *c, int block, int np, TyKind elem_t,
    `redo` >= 0, that particular RedoNode. */
 static int subtree_has_own_redo_ex(const NodeTable *nt, int id, int redo) {
   if (id < 0) return 0;
-  const char *ty = nt_type(nt, id);
   NodeKind ty_k = nt_kind(nt, id);
-  if (!ty) return 0;
+  if (ty_k == NK_NONE) return 0;
   if (ty_k == NK_RedoNode) return redo < 0 || id == redo;
   /* a `redo` in a block a yield here splices belongs to that splice, which
      carries its own label (emit_block_invoke), not to this loop */
@@ -3823,9 +3821,8 @@ int subtree_owns_redo(const NodeTable *nt, int body, int redo) {
    statements out of a block that has one. */
 static int subtree_has_own_next_ex(const NodeTable *nt, int id, int next) {
   if (id < 0) return 0;
-  const char *ty = nt_type(nt, id);
   NodeKind ty_k = nt_kind(nt, id);
-  if (!ty) return 0;
+  if (ty_k == NK_NONE) return 0;
   if (ty_k == NK_NextNode) return next < 0 || id == next;
   if (ty_k == NK_DefNode || ty_k == NK_ClassNode || ty_k == NK_ModuleNode ||
       ty_k == NK_WhileNode || ty_k == NK_UntilNode || ty_k == NK_LambdaNode)

@@ -387,6 +387,30 @@ static inline int nt_is_ivar_write_kind(NodeKind k) {
   default: return 0;
   }
 }
+static inline int nt_is_ivar_assign_kind(NodeKind k) {
+  return nt_is_ivar_write_kind(k) || k == NK_InstanceVariableTargetNode;
+}
+static inline int nt_is_ivar_kind(NodeKind k) {
+  return k == NK_InstanceVariableReadNode || nt_is_ivar_assign_kind(k);
+}
+static inline int nt_is_cvar_kind(NodeKind k) {
+  switch (k) {
+  case NK_ClassVariableReadNode: case NK_ClassVariableWriteNode:
+  case NK_ClassVariableOrWriteNode: case NK_ClassVariableAndWriteNode:
+  case NK_ClassVariableOperatorWriteNode: case NK_ClassVariableTargetNode:
+    return 1;
+  default: return 0;
+  }
+}
+static inline int nt_is_const_path_kind(NodeKind k) {
+  switch (k) {
+  case NK_ConstantPathNode: case NK_ConstantPathWriteNode:
+  case NK_ConstantPathOrWriteNode: case NK_ConstantPathAndWriteNode:
+  case NK_ConstantPathOperatorWriteNode: case NK_ConstantPathTargetNode:
+    return 1;
+  default: return 0;
+  }
+}
 static inline int nt_is_var_write_kind(NodeKind k) {
   switch (k) {
   case NK_LocalVariableWriteNode: case NK_LocalVariableOrWriteNode:

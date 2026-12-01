@@ -6731,9 +6731,8 @@ static int static_nil_reader_cond(Compiler *c, int pred) {
   if (nt_ref(nt, pred, "block") >= 0) return -1;
   int recv = nt_ref(nt, pred, "receiver");
   if (recv < 0) return -1;
-  const char *rty = nt_type(nt, recv);
   NodeKind rk = nt_kind(nt, recv);
-  if (!rty) return -1;
+  if (rk == NK_NONE) return -1;
   if (rk != NK_InstanceVariableReadNode &&
       rk != NK_LocalVariableReadNode &&
       rk != NK_SelfNode) return -1;
@@ -7426,9 +7425,8 @@ static void emit_pm_find_cond_poly(Compiler *c, int pat, const char *aexpr, Buf 
 static int emit_pm_subcond_expr(Compiler *c, int spat, const char *elem, Buf *b) {
   const NodeTable *nt = c->nt;
   if (spat < 0) return 0;
-  const char *pty = nt_type(nt, spat);
   NodeKind pk = nt_kind(nt, spat);
-  if (!pty) return 0;
+  if (pk == NK_NONE) return 0;
   if (pk == NK_LocalVariableTargetNode || pk == NK_ImplicitNode ||
       pk == NK_SplatNode || pk == NK_ImplicitRestNode)
     return 0;
@@ -7470,7 +7468,7 @@ static const char *pm_class_name(Compiler *c, int n) {
 }
 static int pm_hash_value_class(Compiler *c, int vpat) {
   const NodeTable *nt = c->nt;
-  if (vpat < 0 || !nt_type(nt, vpat)) return -1;
+  if (vpat < 0 || nt_kind(nt, vpat) == NK_NONE) return -1;
   NodeKind vk = nt_kind(nt, vpat);
   if (pm_class_const_read(c, vpat)) return vpat;
   if (vk == NK_ImplicitNode || vk == NK_LocalVariableTargetNode) return -1;
@@ -7999,9 +7997,8 @@ static void emit_pm_value_const(Compiler *c, int pat, int t, TyKind pt, Buf *b) 
 }
 static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, Buf *b) {
   const NodeTable *nt = c->nt;
-  const char *pty = nt_type(nt, pat);
   NodeKind pk = nt_kind(nt, pat);
-  if (!pty) return 0;
+  if (pk == NK_NONE) return 0;
   /* literal value patterns: scrutinee == literal */
   if (pk == NK_IntegerNode || pk == NK_FloatNode ||
       pk == NK_StringNode || pk == NK_SymbolNode) {
@@ -8296,9 +8293,8 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
     const int *posts = nt_arr(nt, pat, "posts", &npost);
     /* likewise a nested-array post can never sit inside a typed array. */
     for (int i = 0; i < npost && !has_nested; i++) {
-      const char *rty = nt_type(nt, posts[i]);
       NodeKind rk = nt_kind(nt, posts[i]);
-      if (!rty) continue;
+      if (rk == NK_NONE) continue;
       if (rk == NK_ArrayPatternNode) has_nested = 1;
       else if (rk == NK_CapturePatternNode) {
         int val = nt_ref(nt, posts[i], "value");
@@ -8783,9 +8779,8 @@ static void emit_pm_bind_poly(Compiler *c, int pat, const char *arr0, int may_md
   }
   /* posts bind from the tail: post j is at index len - (npost - j). */
   for (int j = 0; j < npost; j++) {
-    const char *rty = nt_type(nt, posts[j]);
     NodeKind rk = nt_kind(nt, posts[j]);
-    if (!rty) continue;
+    if (rk == NK_NONE) continue;
     Buf src; memset(&src, 0, sizeof src);
     buf_printf(&src, "sp_poly_index_poly(%s, sp_box_int(sp_poly_length(%s) - %lldLL))",
                arr, arr, (long long)(npost - j));
@@ -8882,9 +8877,8 @@ static void emit_pm_bind_find_poly(Compiler *c, int pat, const char *aexpr, int 
     free(ss.p);
   }
   for (int j = 0; j < rn; j++) {
-    const char *rty = nt_type(nt, reqs[j]);
     NodeKind rk = nt_kind(nt, reqs[j]);
-    if (!rty) continue;
+    if (rk == NK_NONE) continue;
     Buf ge; memset(&ge, 0, sizeof ge);
     buf_printf(&ge, "sp_poly_arr_get(_t%d, _t%d + %dLL)", ta, tp, j);
     if (rk == NK_LocalVariableTargetNode) {
@@ -10220,9 +10214,8 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
       /* window targets = the matched elements; a `lit => x` capture binds its
          target (the literal was already checked in the window scan). */
       for (int j = 0; j < rn; j++) {
-        const char *lty2 = nt_type(nt, reqs[j]);
         NodeKind lty2_k = nt_kind(nt, reqs[j]);
-        if (!lty2) continue;
+        if (lty2_k == NK_NONE) continue;
         char gx[80]; typed_elem_getf(gx, sizeof gx, pt, find_k, "_t%d, _t%d + %dLL", find_arr, find_pos, j);
         const char *lnm = pm_target_name(nt, reqs[j]);
         if (lnm) {
@@ -12391,9 +12384,8 @@ static int hc_block_loop_ok(Compiler *c, int id, HcRegion *r) {
 static int hc_node_ok(Compiler *c, int id, int stmt, HcRegion *r) {
   const NodeTable *nt = c->nt;
   if (id < 0) return 1;
-  const char *ty = nt_type(nt, id);
   NodeKind k = nt_kind(nt, id);
-  if (!ty) return 0;
+  if (k == NK_NONE) return 0;
   int kids_stmt = 0;
   switch (nt_kind(nt, id)) {
     case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode: case NK_IntegerNode:
@@ -15962,9 +15954,8 @@ void emit_retry_unwind(Buf *b) {
 /* Return 1 if the subtree at id contains a RetryNode (not crossing DefNode). */
 int subtree_has_retry(const NodeTable *nt, int id) {
   if (id < 0) return 0;
-  const char *ty = nt_type(nt, id);
   NodeKind ty_k = nt_kind(nt, id);
-  if (!ty) return 0;
+  if (ty_k == NK_NONE) return 0;
   if (ty_k == NK_DefNode) return 0;
   if (ty_k == NK_RetryNode) return 1;
   int nr = nt_num_refs(nt, id);
@@ -19065,9 +19056,8 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
 static void emit_massign_poly_target(Compiler *c, int id, const MasgnTmps *mt, int tgt, const char *val, TyKind vt,
                                      int src, int indent, Buf *b) {
   const NodeTable *nt = c->nt;
-  const char *ty = nt_type(nt, tgt);
   NodeKind k = nt_kind(nt, tgt);
-  if (!ty) return;
+  if (k == NK_NONE) return;
   if (k == NK_LocalVariableTargetNode) {
     const char *lnm = nt_str(nt, tgt, "name");
     if (!lnm) return;
@@ -19319,9 +19309,8 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
   int n = 0;
   const int *stmts = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
   for (int k = 0; k < n; k++) {
-    const char *sty = nt_type(nt, stmts[k]);
     NodeKind sk = nt_kind(nt, stmts[k]);
-    if (!sty) continue;
+    if (sk == NK_NONE) continue;
     /* a `def VALUE.m` / `class << VALUE` on an object the body holds is
        where that object's singleton methods start, as at top level */
     if (sk == NK_DefNode) {
@@ -19632,9 +19621,8 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
        right takes it when no leading target consumed it (ln == 0) and every
        other right is nil (`*a, b, c = 1` -> a=[], b=1, c=nil). */
     for (int j = 0; j < rn; j++) {
-      const char *rty2 = nt_type(nt, rights[j]);
       NodeKind rty2_k = nt_kind(nt, rights[j]);
-      if (!rty2) continue;
+      if (rty2_k == NK_NONE) continue;
       if (rty2_k != NK_LocalVariableTargetNode) {
         Buf vb; memset(&vb, 0, sizeof vb);
         if (j == 0 && ln == 0) emit_expr(c, value, &vb);
@@ -20082,9 +20070,8 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
         }
       }
       for (int j = 0; j < rn; j++) {
-        const char *lty = nt_type(nt, rights[j]);
         NodeKind lk = nt_kind(nt, rights[j]);
-        if (!lty) continue;
+        if (lk == NK_NONE) continue;
         const char *rlvn = nt_str(nt, rights[j], "name");
         if (lk == NK_LocalVariableTargetNode && !rlvn) continue;
         /* CRuby fills post-splat targets from the back; on underflow assign
@@ -21066,9 +21053,8 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
   for (int j = 0; j < rn; j++) {
     int ridx = right_start + j;
     if (ridx >= en) ridx = -1;
-    const char *lty = nt_type(nt, rights[j]);
     NodeKind lk = nt_kind(nt, rights[j]);
-    if (!lty) continue;
+    if (lk == NK_NONE) continue;
     const char *rnm_j = nt_str(nt, rights[j], "name");
     if (lk == NK_LocalVariableTargetNode) {
       emit_indent(b, indent);
@@ -24535,9 +24521,8 @@ int stmts_diverge(Compiler *c, int stmts) {
   int n = 0; const int *bb = nt_arr(nt, stmts, "body", &n);
   if (!bb || n == 0) return 0;
   int last = nt_paren_single(c->nt, bb[n - 1]);
-  const char *lt = nt_type(nt, last);
   NodeKind lk = nt_kind(nt, last);
-  if (!lt) return 0;
+  if (lk == NK_NONE) return 0;
   if (lk == NK_ReturnNode) return 1;
   if (lk == NK_ParenthesesNode) return stmts_diverge(c, nt_ref(nt, last, "body"));
   if (lk == NK_CallNode && nt_ref(nt, last, "receiver") < 0 &&
@@ -24613,9 +24598,8 @@ static void emit_tail_slot(Compiler *c, TyKind slot, const char *ref, Buf *b, in
 
 void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
-  const char *ty = nt_type(nt, id);
   NodeKind k = nt_kind(nt, id);
-  if (!ty) unsupported(c, id, "tail statement (no type)");
+  if (k == NK_NONE) unsupported(c, id, "tail statement (no type)");
 
   /* Parentheses keep their last statement in tail position. In a mixed
      String return its conditional leaves must publish or clear too. */

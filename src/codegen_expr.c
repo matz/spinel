@@ -20,9 +20,8 @@ int ivar_slot_below(Compiler *c, int k, const char *nm) {
    (CRuby checks every reference without evaluating). */
 static int subtree_has_unresolved_const(Compiler *c, int id) {
   if (id < 0) return 0;
-  const char *ty = nt_type(c->nt, id);
   NodeKind ty_k = nt_kind(c->nt, id);
-  if (!ty) return 0;
+  if (ty_k == NK_NONE) return 0;
   if (ty_k == NK_ConstantReadNode) {
     const char *cn = nt_str(c->nt, id, "name");
     if (!cn) return 0;
@@ -858,9 +857,8 @@ static int fold_int_const_name(Compiler *c, const char *name, long long *out, in
 static int fold_int_node(Compiler *c, int id, long long *out, int depth) {
   if (id < 0 || depth > 16) return 0;
   const NodeTable *nt = c->nt;
-  const char *ty = nt_type(nt, id);
   NodeKind k = nt_kind(nt, id);
-  if (!ty) return 0;
+  if (k == NK_NONE) return 0;
   if (k == NK_IntegerNode) {
     if (nt_str(nt, id, "bigval")) return 0;  /* out-of-int64 literal: not a foldable int */
     *out = nt_int(nt, id, "value", 0); return 1;

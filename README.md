@@ -121,7 +121,14 @@ from the same `spin.toml`. The result is a binary of spinel alone.
   from the earlier builds of the project.
 
 `on_stale` in `[fluxpinel]` changes the second rule: `"interpret"` (the
-default), `"build"` (wait for the build) or `"ask"`.
+default), `"build"` (wait for the build) or `"ask"`. `notice = "off"`
+stops the line.
+
+A project with a package that has C always waits for the build: the
+interpreter alone does not have that C.
+
+`xpin run` runs `bin/NAME.rb`, as `spin run` does. The name can be absent
+when `bin` has one program. Arguments of the program follow `--`.
 
 ## Install
 
@@ -154,7 +161,7 @@ The version has four commands. They are one binary:
 | `xpin init` | Write a `spin.toml` for the project. |
 | `xpin add NAME` | Add a package to the project. |
 | `xpin build` | Build the native part that the settings name. |
-| `xpin run [ARGS]` | Run the program the fastest way that is ready. |
+| `xpin run [NAME] [-- ARGS]` | Run the program `bin/NAME.rb` the fastest way that is ready. |
 | `xpin check` | Show the step of the project and what stops the next one. |
 | `xpin status` | Show the progress of a build in the background. |
 | `xpin console` | Open IRB with the native part loaded. |

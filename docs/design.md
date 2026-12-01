@@ -798,7 +798,7 @@ The binary has four names. The last part of `argv[0]` picks the behavior
 - The table `fx_xpin_cmds` holds the subcommands. A row with no function
   keeps the name of a subcommand that Fluxpinel does not have: it prints
   one line on stderr and exits with status 2. A row with `fx_xpin_ruby`
-  is a Ruby program (section 3.3.15).
+  is a Ruby program (sections 3.3.15 and 3.3.16).
 - A host build with `KERNEL_MAIN` reads no name and no subcommand: all
   its arguments go to the entry.
 - `make` makes `build/ruby`, `build/irb` and `build/xpin` as links to
@@ -975,7 +975,8 @@ a project. The settings are in the section `[fluxpinel]` of `spin.toml`:
 |---|---|
 | `aot` | The Ruby file that spinel compiles, with each file that it requires. |
 | `main` | A method such as `App.main`. The binary starts there, and takes no script. |
-| `on_stale` | `interpret`, `build` or `ask`, for `xpin run`. |
+| `on_stale` | `interpret`, `build` or `ask`, for `xpin run` (section 3.3.16). |
+| `notice` | `on` or `off`, for `xpin run`. |
 
 - **A Ruby program.** `src/xpin.c` gives the interpreter the command line
   `lib/fluxpinel/xpin.rb PROG KIT_CONF build`. A row of `fx_xpin_cmds`
@@ -1016,7 +1017,7 @@ a project. The settings are in the section `[fluxpinel]` of `spin.toml`:
 |---|---|
 | `build/xpin/fluxpinel` | the binary |
 | `build/xpin/build.log` | the commands of the last build and their output |
-| `build/xpin/built` | the stamp of the kit, the settings, the line of `spin flags`, and each source file of the kernel |
+| `build/xpin/built` | the stamp of the kit, the settings, the line of `spin flags`, the start and the time of the build, and each source file of the kernel |
 | `build/xpin/work` | the files of the steps |
 
 - **A file of the native part does not load again.** A program requires
@@ -1037,11 +1038,63 @@ a project. The settings are in the section `[fluxpinel]` of `spin.toml`:
   build completes.
 - **The time.** A build takes about 35 seconds for a small native part.
   The C compiler takes most of it: Fluxpinel and the kernel are one TU.
+  A build of a project with a record prints the time of the last build
+  first.
 - **The check.** `make test-xpin` runs `test/xpin.rb` on the projects of
   `test/xpin`, with no `ruby` on `PATH`. It compares the output of the
   binary with the output of CRuby. The projects `deps` and `depaot` use
   the package `test/xpin/pkg/gauge`, which has C code. `make test-install`, `make test-dist`
   and `make test-rbenv` run the same checks with the kit of an install.
+
+### 3.3.16 xpin run
+
+`xpin run [NAME] [-- ARG...]` runs the program of the project the
+fastest way that is ready (`lib/fluxpinel/xpin/run.rb`).
+
+- **The program.** It is `bin/NAME.rb`, as in `spin run`. `NAME` can be
+  absent when `bin` has one program. A project with `main` takes no
+  `NAME`: its program starts at that method.
+- **The check of the binary.** `lib/fluxpinel/xpin/record.rb` reads
+  `build/xpin/built`. The binary is up to date when all of these hold:
+  - the stamp of the kit is the one of the record,
+  - `aot` and `main` are those of the record,
+  - each source file of the record is there, and is not newer than the
+    start of the build,
+  - `spin.lock` is not newer than the end of the build.
+- **The cost of the check.** It runs no command and reads one file. A
+  run with a binary that is up to date starts in about 10 milliseconds.
+- **The stamp.** The stamp is the version of Fluxpinel and the revision
+  of spinel. A new build of the same version of Fluxpinel has the same
+  stamp, so the check does not see it.
+
+| State of the project | What `xpin run` does |
+|---|---|
+| The binary is up to date. | It runs the binary. |
+| The binary is old or absent, `on_stale` is `interpret`. | It runs the program in the interpreter. |
+| The binary is old or absent, `on_stale` is `build`. | It builds, then it runs the binary. |
+| The binary is old or absent, `on_stale` is `ask`. | It asks on a terminal. With no terminal, it does as `interpret`. |
+| The binary is old or absent, and a package has C code. | It builds, then it runs the binary. |
+| The project has no `aot` and no package with C code. | It runs the program in the interpreter. |
+
+- **A package with C code.** The interpreter alone does not have the C
+  code of a package, so the program cannot run there. `xpin run` builds
+  first for each value of `on_stale`.
+- **The packages of a run in the interpreter.** The interpreter gets
+  the `-I` directories of `spin flags`. `xpin run` calls spin only for a
+  project with a line in `[dependencies]`, and only when `spin.toml` or
+  `spin.lock` is newer than the line of the last call
+  (`build/xpin/work/spin.flags`).
+- **The notice.** One line on stderr tells why the binary does not run
+  and what runs. `notice = "off"` stops the line.
+- **A native program in the interpreter.** For a project with `main`,
+  the interpreter requires the file of `aot` and calls the method with
+  `ARGV`, as the binary does. `lib/fluxpinel.rb` gives the interpreter
+  `Fluxpinel.load`, `Fluxpinel.eval` and `Fluxpinel.call`, which the
+  binary has as C functions (section 5). `Fluxpinel.session` and
+  `Fluxpinel.feed` need a binary.
+- **The start.** `xpin run` calls `exec`, so the process of `xpin`
+  becomes the program. The exit status and the signals are those of the
+  program.
 
 ### 3.4 User classes
 

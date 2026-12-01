@@ -33,6 +33,7 @@ module Fluxpinel
     class Build
       OUT = "build/xpin"
       ALLOW = "--allow-native-build"
+      FLAGS = "spin.flags"
 
       def initialize(prog, kit, root)
         @prog = prog
@@ -51,11 +52,11 @@ module Fluxpinel
         source = aot && File.expand_path(aot, @root)
         raise Failure, "#{settings.path}: aot names #{aot}, which is not a file" if aot && !File.file?(source)
 
-        FileUtils.mkdir_p(@work)
-        File.write(@log, "")
+        last = Record.read(@root)
+        say "the last build took #{seconds(last.seconds)}" if last && last.seconds > 0
+        started = Time.now.to_f
         start = now
-        step("spin reads the packages") { spin_flags(args.include?(ALLOW)) }
-        flags = Flags.new(File.read(File.join(@work, "spin.flags")), threads?)
+        flags = packages(args.include?(ALLOW))
         if aot.nil? && flags.links.empty?
           raise Failure, "#{settings.path}: [fluxpinel] has no aot and no package has C code, " \
                          "so the project has no native part"
@@ -79,8 +80,33 @@ module Fluxpinel
         end
         binary = File.join(@out, "fluxpinel")
         File.rename(File.join(@work, "fluxpinel"), binary)
-        File.write(File.join(@out, "built"), record(settings, sources, flags))
-        say "built #{OUT}/fluxpinel in #{seconds(now - start)}"
+        took = now - start
+        File.write(File.join(@out, "built"),
+                   Record.text(stamp: @kit.stamp, aot: settings.aot, main: settings.main, flags: flags.text,
+                               started: started, seconds: format("%.1f", took),
+                               sources: [File.realpath(settings.path), *sources]))
+        say "built #{OUT}/fluxpinel in #{seconds(took)}"
+      end
+
+      # The flags of the project (flags.rb), from `spin flags`. It starts
+      # the log of a build. `xpin run` calls it with no message, for a run
+      # that can go on with no build.
+      def packages(allow, quiet: false)
+        FileUtils.mkdir_p(@work)
+        File.write(@log, "")
+        step("spin reads the packages", quiet: quiet) { spin_flags(allow) }
+        Flags.new(File.read(File.join(@work, FLAGS)), threads?)
+      end
+
+      # The flags of the last call of `spin flags`, or nil when spin.toml
+      # or spin.lock is newer than them.
+      def packages_of_last
+        file = File.join(@work, FLAGS)
+        return nil unless File.file?(file)
+        at = File.mtime(file)
+        inputs = %w[spin.toml spin.lock].map { |f| File.join(@root, f) }.select { |f| File.file?(f) }
+        return nil if inputs.any? { |f| File.mtime(f) > at }
+        Flags.new(File.read(file), threads?)
       end
 
       private
@@ -97,8 +123,8 @@ module Fluxpinel
         $stderr.puts "#{@prog}: #{text}"
       end
 
-      def step(what)
-        say what
+      def step(what, quiet: false)
+        say what unless quiet
         start = now
         yield
         File.write(@log, "# #{what}: #{seconds(now - start)}\n", mode: "a")
@@ -118,7 +144,7 @@ module Fluxpinel
       # with a build step of its own needs the consent of the user (ALLOW);
       # spin has no terminal here, so it asks no question.
       def spin_flags(allow)
-        out = File.join(@work, "spin.flags")
+        out = File.join(@work, FLAGS)
         sh([@kit.spin, "flags", *(allow ? [ALLOW] : [])].shelljoin + " > #{out.shellescape} < /dev/null")
       end
 
@@ -190,11 +216,6 @@ module Fluxpinel
         rows = sources.select { |f| inside.any? { |d| f.start_with?(d) } }.map { |f| "  #{f.inspect},\n" }
         path = flags.dirs.empty? ? "" : "#define FX_XPIN_LOAD_PATH #{flags.dirs.join(':').inspect}\n"
         "#define FX_KERNEL_SOURCES 1\n#{path}static const char *const fx_kernel_sources[] = {\n#{rows.join}  0\n};\n"
-      end
-
-      def record(settings, sources, flags)
-        ["stamp=#{@kit.stamp}", "aot=#{settings.aot}", "main=#{settings.main}", "flags=#{flags.text}",
-         "source=#{settings.path}", *sources.map { |f| "source=#{f}" }].join("\n") + "\n"
       end
     end
   end

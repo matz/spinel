@@ -11,7 +11,9 @@
 require_relative "xpin/kit"
 require_relative "xpin/settings"
 require_relative "xpin/flags"
+require_relative "xpin/record"
 require_relative "xpin/build"
+require_relative "xpin/run"
 
 module Fluxpinel
   module Xpin
@@ -23,6 +25,7 @@ module Fluxpinel
       prog, kit_conf, name, *args = argv
       case name
       when "build" then Build.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)
+      when "run" then Run.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)
       else raise Failure, "the command #{name} is not available yet"
       end
       0

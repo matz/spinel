@@ -1,4 +1,4 @@
-# xpin.rb -- check `xpin build` on the projects of test/xpin.
+# xpin.rb -- check `xpin build` and `xpin run` on the projects of test/xpin.
 #
 # Usage: ruby test/xpin.rb BIN [PREFIX SOURCE...]
 #
@@ -58,9 +58,26 @@ Dir.mktmpdir do |root|
   want, = Open3.capture2("ruby", "bin/app.rb", "x", "y", chdir: dir)
   out, err, st = run(RUBY, "bin/app.rb", "x", "y", dir: dir)
   checks << ["aot: the interpreter gives the output of CRuby", st.success? && out == want, out + err]
+  no_build = "xpin: the project has no build yet: the interpreter runs the program (xpin build makes the native part)\n"
+  out, err, st = run(XPIN, "run", "--", "x", "y", dir: dir)
+  checks << ["aot: xpin run with no build runs the interpreter", st.success? && out == want && err == no_build, out + err]
   out, err, st = run(XPIN, "build", dir: dir)
   checks << ["aot: xpin build", st.success? && out.empty? && err.include?("built build/xpin/fluxpinel in "), out + err]
   built = File.join(dir, "build/xpin/fluxpinel")
+  out, err, st = run(XPIN, "run", "app", "--", "x", "y", dir: dir)
+  checks << ["aot: xpin run runs the binary", st.success? && out == want && err.empty?, out + err]
+  later = Time.now + 5
+  File.utime(later, later, File.join(dir, "lib/tally.rb"))
+  out, err, st = run(XPIN, "run", "--", "x", "y", dir: dir)
+  checks << ["aot: xpin run sees a newer file",
+             st.success? && out == want && err.start_with?("xpin: lib/tally.rb is newer than the last build: the interpreter runs"), out + err]
+  File.write(File.join(dir, "bin/other.rb"), "puts :other\n")
+  out, err, st = run(XPIN, "run", dir: dir)
+  checks << ["failure: two programs and no name",
+             st.exitstatus == 1 && err == "xpin: bin has more than one program (app, other): xpin run NAME\n", out + err]
+  out, err, st = run(XPIN, "run", "nope", dir: dir)
+  checks << ["failure: a name that is no program", st.exitstatus == 1 && err == "xpin: bin/nope.rb is not a file\n", out + err]
+  File.delete(File.join(dir, "bin/other.rb"))
   out, err, st = run(built, "bin/app.rb", "x", "y", dir: dir)
   checks << ["aot: the binary gives the output of CRuby", st.success? && out == want, out + err]
   probe = 'p require_relative("lib/tally"), Tally.instance_method(:total).source_location'
@@ -77,11 +94,26 @@ Dir.mktmpdir do |root|
 
   # step 4: a native program
   dir = project(root, "main")
-  out, err, st = run(XPIN, "build", dir: dir)
-  checks << ["main: xpin build", st.success? && out.empty?, out + err]
-  out, err, st = run(File.join(dir, "build/xpin/fluxpinel"), "1 + 2", "App.twice(21)", "2**64", dir: dir)
+  args = ["1 + 2", "App.twice(21)", "2**64"]
   want = "native main: 3\n1 + 2 => 3\nApp.twice(21) => 42\n2**64 => 18446744073709551616\n"
-  checks << ["main: the binary starts at App.main", st.success? && out == want, out + err]
+  out, err, st = run(XPIN, "run", "--", *args, dir: dir)
+  checks << ["main: xpin run with no build starts at App.main in the interpreter",
+             st.success? && out == want && err == no_build, out + err]
+  out, err, st = run(XPIN, "run", "app", dir: dir)
+  checks << ["failure: a name for a native program",
+             st.exitstatus == 1 && err == "xpin: the program starts at App.main and takes no name: xpin run -- ARG...\n", out + err]
+  # on_stale = "build": the run builds first, and notice = "off" stops
+  # the line that tells so
+  File.write(File.join(dir, "spin.toml"), "on_stale = \"build\"\nnotice = \"off\"\n", mode: "a")
+  out, err, st = run(XPIN, "run", "--", *args, dir: dir)
+  checks << ["main: xpin run builds first with on_stale = build",
+             st.success? && out == want && err.include?("built build/xpin/fluxpinel in ") && !err.include?("the build runs first"),
+             out + err]
+  out, err, st = run(XPIN, "run", "--", *args, dir: dir)
+  checks << ["main: xpin run starts the binary", st.success? && out == want && err.empty?, out + err]
+  out, err, st = run(File.join(dir, "build/xpin/fluxpinel"), 'require "fluxpinel"; Fluxpinel.eval("6 * 7")', dir: dir)
+  checks << ["main: a require of fluxpinel in the binary keeps the native functions",
+             st.success? && out.end_with?(" => 42\n"), out + err]
 
   # step 1: a package with C code and no native part of the project. The
   # projects name the package as ../pkg/gauge.
@@ -104,11 +136,12 @@ Dir.mktmpdir do |root|
   # a native part that uses the package: the class of the package is
   # native code too, and the require of it in the program runs nothing
   dir = project(root, "depaot")
-  out, err, st = run(XPIN, "build", dir: dir)
-  checks << ["depaot: xpin build", st.success? && out.empty?, out + err]
-  out, err, st = run(File.join(dir, "build/xpin/fluxpinel"), "bin/app.rb", dir: dir)
-  checks << ["depaot: the native part and the program use the package",
-             st.success? && out == "meter=15\napp=11\ntrue\ntrue\n", out + err]
+  # xpin run builds first: the interpreter alone does not have the C code
+  out, err, st = run(XPIN, "run", dir: dir)
+  first = "xpin: the project has no build yet: the build runs first " \
+          "(a package has C code, which the interpreter alone does not have)\n"
+  checks << ["depaot: xpin run builds first, and the native part and the program use the package",
+             st.success? && out == "meter=15\napp=11\ntrue\ntrue\n" && err.start_with?(first), out + err]
 
   # the failures: status 1, one message, no binary
   toml = "[package]\nname = \"t\"\n\n[fluxpinel]\n"
@@ -116,7 +149,7 @@ Dir.mktmpdir do |root|
     ["no spin.toml", { "spin.toml" => nil }, /\Axpin: no spin\.toml in /],
     ["no aot", { "spin.toml" => toml }, /spin\.toml: \[fluxpinel\] has no aot/],
     ["a setting that is not one", { "spin.toml" => toml + "aot = \"lib/aot.rb\"\nkernel = \"x\"\n" },
-     /spin\.toml:6: \[fluxpinel\] has no setting kernel \(the settings: aot, main, on_stale\)/],
+     /spin\.toml:6: \[fluxpinel\] has no setting kernel \(the settings: aot, main, on_stale, notice\)/],
     ["a value that is not a string", { "spin.toml" => toml + "aot = [\"lib/aot.rb\"]\n" },
      /spin\.toml:5: the value of aot is not a string/],
     ["an aot that is not a file", { "spin.toml" => toml + "aot = \"lib/nope.rb\"\n" }, /aot names lib\/nope\.rb, which is not a file/],

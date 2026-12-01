@@ -1,0 +1,34 @@
+A g [:go, [1], {q: 2}, 5]
+A g0 [:go, [], {}, nil]
+A f NoMethodError undefined method 'foo' for an instance of A [1, {q: 2}] :foo
+A fb NoMethodError undefined method 'foo' for an instance of A [] :foo
+A r true
+A put NoMethodError private method 'putc' called for an instance of A [65] :putc
+A fmt NoMethodError private method 'format' called for an instance of A ["%d", 1] :format
+A ps NoMethodError private method 'format' called for an instance of A ["%d", 1] :format
+A s [:gq, [1], {}, nil]
+H g [:go, [2], {}, nil]
+H f NoMethodError undefined method 'foo' for an instance of H [{x: 1}] :foo
+B hi 2
+B f NoMethodError undefined method 'foo' for an instance of B [1, {a: 1}] :foo
+B f0 NoMethodError undefined method 'foo' for an instance of B [] :foo
+C f NoMethodError undefined method 'foo' for an instance of C [1, {z: 9}] :foo
+C hi 1
+D hi [4, {e: 1}]
+D f NoMethodError undefined method 'foo' for an instance of D [1, {e: 1}] :foo
+D f2 NoMethodError undefined method 'foo' for an instance of D [1] :foo
+E hi 2
+E f NoMethodError undefined method 'foo' for an instance of E [{r: 1}] :foo
+G wk NoMethodError undefined method 'wk' for an instance of G [1, {w: 1}] :wk
+G sec NoMethodError private method 'sec' called for an instance of G [] :sec
+G f NoMethodError undefined method 'foo' for an instance of G [{k: 1}] :foo
+nil g [:go, [1], {}, nil]
+two "undefined method 'foo' for an instance of A"
+tail NoMethodError undefined method 'foo' for an instance of A [{k: 1}] :foo
+box NoMethodError undefined method 'foo' for an instance of B [1, {a: 2}] :foo
+N hi [[1], 2, {z: 3}]
+N f NoMethodError undefined method 'foo' for an instance of N [1, {z: 3, y: 1}] :foo
+N f0 NoMethodError undefined method 'foo' for an instance of N [{y: 1}] :foo
+N fmt NoMethodError private method 'format' called for an instance of N ["%d", 1, {y: 1}] :format
+N2 hi 5
+N2 f NoMethodError undefined method 'foo' for an instance of N2 [{y: 6}] :foo

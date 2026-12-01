@@ -31540,12 +31540,14 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
   const int *req = pn >= 0 ? nt_arr(nt, pn, "requireds", &rn) : NULL;
   const int *opt = pn >= 0 ? nt_arr(nt, pn, "optionals", &on) : NULL;
   const int *post = pn >= 0 ? nt_arr(nt, pn, "posts", &qn) : NULL;
-  if (pn >= 0) nt_arr(nt, pn, "keywords", &kn);
+  const int *kw = pn >= 0 ? nt_arr(nt, pn, "keywords", &kn) : NULL;
   int rest = pn >= 0 ? nt_ref(nt, pn, "rest") : -1, kwrest = pn >= 0 ? nt_ref(nt, pn, "keyword_rest") : -1;
   /* (a bare super hands on every parameter, which the error's list holds) */
-  if (rn + on + qn + (rest >= 0) > 64) return 0;
-  /* (a hook with keywords is left as it was, whichever super it writes) */
-  if (kn > 0 || kwrest >= 0) return 0;
+  if (rn + on + qn + (rest >= 0) + (kwrest >= 0 || kn > 0) > 64 || kn > 64) return 0;
+  /* (the keywords a bare super hands on as the list's last element, a Hash where it is not empty: a named `**k`,
+     then each named keyword) */
+  for (int j = 0; j < kn; j++) if (!nt_str(nt, kw[j], "name")) return 0;
+  if (kwrest >= 0 && (nt_kind(nt, kwrest) != NK_KeywordRestParameterNode || !nt_str(nt, kwrest, "name"))) return 0;
   int sup[64], dep[64], ns = 0;
   if (dry) {
     /* (the supers mm_scope_supers keeps: mm_chain asks for every call site, the rewrite runs once) */
@@ -31574,7 +31576,11 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
     const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
     /* (the name read twice, for the message and the error: a variable or a Symbol) */
     if (an < 1 || an > 65 || (nt_kind(nt, av[0]) != NK_LocalVariableReadNode && nt_kind(nt, av[0]) != NK_SymbolNode)) return 0;
-    for (int j = 0; j < an; j++) if (!mms_plain_arg(nt, av[j]) || (j == 0 && nt_kind(nt, av[j]) == NK_SplatNode)) return 0;
+    /* (keywords last, `super(n, *a, **k)`: the list's last element, as a bare super's) */
+    for (int j = 0; j < an; j++)
+      if ((!mms_plain_arg(nt, av[j]) && !(j > 0 && j == an - 1 && nt_kind(nt, av[j]) == NK_KeywordHashNode)) ||
+          (j == 0 && nt_kind(nt, av[j]) == NK_SplatNode))
+        return 0;
     /* (a super among the arguments: `super(:a, super(:b))`, whose inner raise comes first) */
     if (mm_has_super(nt, a)) return 0;
   }
@@ -31639,6 +31645,26 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
         elems[ne++] = sn;
       }
       for (int j = 0; j < qn; j++) elems[ne++] = mms_local(nt, sp, nt_str(nt, post[j], "name"), dep[i]);
+      if (kn > 0 || kwrest >= 0) {
+        /* (CRuby's order: the `**k` it was handed, then each named keyword) */
+        int kh = fwd_new_node_like(nt, sp, "KeywordHashNode"), ke[65], nke = 0;
+        if (kwrest >= 0) {
+          int as = fwd_new_node_like(nt, sp, "AssocSplatNode");
+          nt_node_set_ref(nt, as, "value", mms_local(nt, sp, nt_str(nt, kwrest, "name"), dep[i]));
+          ke[nke++] = as;
+        }
+        for (int j = 0; j < kn; j++) {
+          const char *kwn = nt_str(nt, kw[j], "name");
+          int as = fwd_new_node_like(nt, sp, "AssocNode"), key = fwd_new_node_like(nt, sp, "SymbolNode");
+          nt_node_set_str(nt, key, "value", kwn);
+          comp_sym_intern(c, kwn);
+          nt_node_set_ref(nt, as, "key", key);
+          nt_node_set_ref(nt, as, "value", mms_local(nt, sp, kwn, dep[i]));
+          ke[nke++] = as;
+        }
+        nt_node_set_arr(nt, kh, "elements", ke, nke);
+        elems[ne++] = kh;
+      }
     } else {
       int an = 0;
       const int *av = nt_call_args(nt, sp, &an);

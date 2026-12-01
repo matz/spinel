@@ -228,7 +228,7 @@ endif
 # The runtime of spinel holds a String as its handle (SP_ONE_STRING).
 BASE_CFLAGS = -O2 -g -std=gnu11 -ffp-contract=off -DSP_ONE_STRING $(RT_CFLAGS) \
          $(LIB_DIR_FLAGS) -DFX_FFI=$(FFI) \
-         -DFX_VERSION='"$(FX_VERSION)"' -DFX_SPINEL_REV='"$(FX_SPINEL_REV)"' $(FX_ENGINE_FLAGS) $(FX_HOOK_LIB) \
+         -DFX_VERSION='"$(FX_VERSION)"' -DFX_SPINEL_REV='"$(FX_SPINEL_REV)"' $(FX_ENGINE_FLAGS) $(FX_HOOK_LIB) $(FX_EXT_KW) \
          -Isrc -I$(BUILD) -I$(SPINEL)/lib -I$(SPINEL)/lib/regexp -I$(SPINEL)/vendor/prism/include
 CFLAGS = $(BASE_CFLAGS) -DSP_INT_OVERFLOW_MODE_$(INT_OVERFLOW)
 # spinel 268fb1885 moved the coerce and <=> hooks into the runtime library
@@ -237,6 +237,13 @@ CFLAGS = $(BASE_CFLAGS) -DSP_INT_OVERFLOW_MODE_$(INT_OVERFLOW)
 # src/array.c); one from before has only the unit's. Read off the header.
 # The flag is in BASE_CFLAGS, so the host build has it too (HOST_CFLAGS).
 FX_HOOK_LIB := $(if $(shell grep -l sp_user_coerce_hook_lib $(SPINEL)/lib/spinel_rt.h 2>/dev/null),-DFX_HOOK_LIB)
+# A spinel whose table of --ext-class has the rows of the methods with
+# keyword parameters, and the entry sp_ext_send_kw for them (the compiler
+# writes the entry into each kernel). With it, the walker gives the
+# keywords of a call to the kernel (src/host.c), and the fill leaves such
+# a method to its row (src/walk.c). The flag is in BASE_CFLAGS, so the
+# host build and the build kit have it. Read off the source of the compiler.
+FX_EXT_KW := $(if $(shell grep -l sp_ext_send_kw $(SPINEL)/src/codegen.c 2>/dev/null),-DFX_EXT_KW)
 HOST_CFLAGS = $(BASE_CFLAGS) -DSP_INT_OVERFLOW_MODE_$(HOST_INT_OVERFLOW)
 # macOS: crypt(3) is in libSystem, with no libcrypt to name, and Homebrew
 # keeps libffi and OpenSSL out of the default paths (keg-only). Their

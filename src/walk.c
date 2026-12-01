@@ -2051,7 +2051,7 @@ static int fx_fill_native(FxClass *k, sp_sym name, int single) {
 }
 
 /* Whether the def has a keyword parameter (k:, k: 1 or **rest). */
-static int fx_fill_keywords(const pm_def_node_t *d) {
+static __attribute__((unused)) int fx_fill_keywords(const pm_def_node_t *d) {
   const pm_parameters_node_t *p = d->parameters;
   if (!p) return 0;
   return p->keywords.size > 0 || (p->keyword_rest && PM_NODE_TYPE_P(p->keyword_rest, PM_KEYWORD_REST_PARAMETER_NODE));
@@ -2074,8 +2074,14 @@ static int fx_fill_wants(FxFrame *f, const pm_def_node_t *d) {
   sp_sym name = fx_sym(d->name);
   /* A method with a keyword parameter has no row, or a row that takes
      the keywords as one positional Hash (a method whose keywords are all
-     required). The fill defines it in both cases. */
+     required). The fill defines it in both cases. A kernel of a spinel
+     with the rows of the keywords (FX_EXT_KW, Makefile) has a row that
+     works, also for `new`, and the fill leaves the method to it. */
+#ifdef FX_EXT_KW
+  int kw = 0;
+#else
   int kw = fx_fill_keywords(d);
+#endif
   /* initialize runs in `new` of the kernel. With a keyword parameter,
      `new` has no row that works, the walker cannot make the object, and
      a def of initialize does not change that. */

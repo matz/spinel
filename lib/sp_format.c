@@ -517,7 +517,10 @@ sp_Rational sp_str_to_r_strict(const char *s) { return sp_str_to_r_strict_ex(s, 
    a big Rational (sp_str_to_r_strict_v) */
 sp_Rational sp_str_to_r_strict_ex(const char *s, int *ovf_out) {SP_GC_ROOT_STR(s);
   const char *p = s;
-  if (!p) sp_raise_cls("TypeError", "can't convert nil into Rational");
+  if (!p) {
+    if (sp_convert_soft) { sp_convert_failed = 1; return sp_rational_new(0, 1); }
+    sp_raise_cls("TypeError", "can't convert nil into Rational");
+  }
   while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '\f' || *p == '\v') p++;
   sp_int sign = 1;
   if (*p == '+') p++;
@@ -560,12 +563,21 @@ sp_Rational sp_str_to_r_strict_ex(const char *s, int *ovf_out) {SP_GC_ROOT_STR(s
       if (*p != '_') { ovf |= !ovf && sp_rstrict_mul_add(&d2, 10, *p - '0'); z &= *p == '0'; anyd = 1; }
       p++;
     }
-    if (!anyd) sp_raise_cls("ArgumentError", sp_sprintf("invalid value for Rational(): \"%s\"", s));
-    if (z) sp_raise_cls("ZeroDivisionError", "divided by 0");
+    if (!anyd) {
+      if (sp_convert_soft) { sp_convert_failed = 1; return sp_rational_new(0, 1); }
+      sp_raise_cls("ArgumentError", sp_sprintf("invalid value for Rational(): \"%s\"", s));
+    }
+    if (z) {
+      if (sp_convert_soft) { sp_convert_failed = 1; return sp_rational_new(0, 1); }
+      sp_raise_cls("ZeroDivisionError", "divided by 0");
+    }
     if (!ovf && sp_rstrict_mul_add(&den, d2, 0)) ovf = 1;
   }
   while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '\f' || *p == '\v') p++;
-  if (*p) sp_raise_cls("ArgumentError", sp_sprintf("invalid value for Rational(): \"%s\"", s));
+  if (*p) {
+    if (sp_convert_soft) { sp_convert_failed = 1; return sp_rational_new(0, 1); }
+    sp_raise_cls("ArgumentError", sp_sprintf("invalid value for Rational(): \"%s\"", s));
+  }
   if (ovf && ovf_out) { *ovf_out = 1; return sp_rational_new(0, 1); }
   if (ovf) return sp_str_to_r_strict_wide(s);
   return sp_rational_new(sign * num, den);

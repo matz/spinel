@@ -1123,8 +1123,8 @@ class Reline::LineEditor
     new_indent = @auto_indent_proc.(@buffer_of_lines.take(line_index + 1).push(''), line_index, byte_pointer, add_newline)
     return unless new_indent
 
-    new_line = ' ' * new_indent + line.lstrip
-    @buffer_of_lines[line_index] = new_line
+    @buffer_of_lines[line_index] = ' ' * new_indent + line.lstrip
+    new_line = @buffer_of_lines[line_index]
     if @line_index == line_index
       indent_diff = new_line.bytesize - line.bytesize
       @byte_pointer = [@byte_pointer + indent_diff, 0].max

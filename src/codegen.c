@@ -590,7 +590,7 @@ int poll_pure_iter(Compiler *c, int id) {
    <name>__pure, its calls of pure methods call their __pure functions, and
    <name> is a wrapper that marks the region around the call (#9222). */
 static int poll_is_ident(char ch) { return ch == '_' || (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z'); }
-void poll_pure_split(Compiler *c, int si, Buf *body, size_t at) {
+static void poll_pure_split(Compiler *c, int si, Buf *body, size_t at) {
   Scope *s = &c->scopes[si];
   char nb[600]; snprintf(nb, sizeof nb, "%s", mc_method(c, s));
   const char *text = body->p + at;
@@ -640,7 +640,7 @@ void poll_pure_split(Compiler *c, int si, Buf *body, size_t at) {
   free(out.p); free(w.p);
 }
 /* The prototype of pure method si's __pure function */
-void poll_pure_proto(Compiler *c, int si, Buf *b) {
+static void poll_pure_proto(Compiler *c, int si, Buf *b) {
   Scope *s = &c->scopes[si];
   Buf sg; memset(&sg, 0, sizeof sg); emit_method_signature(c, s, &sg);
   const char *nb = mc_method(c, s);
@@ -13018,7 +13018,7 @@ void emit_arysub_machinery(Compiler *c, Buf *b) {
   if (program_has_timesub(c)) buf_puts(b, "SP_UNUSED static sp_Time *sp_timesub_copy(int k, sp_Time *t);\n");
 }
 /* ...its body, once the subclasses' allocators are written */
-void emit_timesub_copy(Compiler *c, Buf *b) {
+static void emit_timesub_copy(Compiler *c, Buf *b) {
   if (!program_has_timesub(c)) return;
   buf_puts(b, "SP_UNUSED static sp_Time *sp_timesub_copy(int k, sp_Time *t){\n  sp_Time *d = NULL;\n  SP_GC_ROOT(t);\n  switch(k){\n");
   for (int k = 0; k < c->nclasses; k++)
@@ -15624,7 +15624,7 @@ int obj_arm_calls_own_inspect(Compiler *c, int cid) {
    not count: one in a method that is not written out (iter_scope_emitted),
    or a respond_to? probe (rt_probe, the analysis' stand-in for a name asked
    after, such as an alias of inspect no call reaches). */
-int obj_kernel_inspect_used(Compiler *c) {
+static int obj_kernel_inspect_used(Compiler *c) {
   for (int q = 0; q < 2; q++)
     NT_FOREACH_KIND(c->nt, q ? NK_ForwardingSuperNode : NK_SuperNode, sn) {
       Scope *ss = comp_scope_of(c, sn);
@@ -21853,7 +21853,6 @@ static void scan_prologue_features(Compiler *c) {
    same case, and restoring the pre-unit value needs no judgement about what
    each global's "between units" value ought to be. Scalars are left alone:
    a stale int is wrong, not undefined, and the next unit assigns its own. */
-extern int g_ctor_blk_tmp;   /* codegen_call.c */
 typedef struct EmitUnitState {
   CgEmitState cg;
   Buf *pre;
@@ -21884,7 +21883,7 @@ typedef struct EmitUnitState {
   int ie_depth;
 } EmitUnitState;
 
-void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
+static void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
   s->mt = mtab_mark(c);
   hc_state_save(&s->hc);
   s->move_depth = comp_scope_move_depth();
@@ -21900,7 +21899,7 @@ void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
   s->orw_store_guard = g_orw_store_guard;
 }
 
-void emit_unit_state_restore(Compiler *c, const EmitUnitState *s) {
+static void emit_unit_state_restore(Compiler *c, const EmitUnitState *s) {
   mtab_unwind(c, s->mt);
   hc_state_restore(&s->hc);
   comp_scope_move_unwind(s->move_depth);

@@ -909,7 +909,6 @@ void emit_ie_param_default(Compiler *c, TyKind t, Buf *b) {
   buf_puts(b, default_value_from_compiler(c, t));
 }
 
-int ie_trace_bodies(Compiler *c, int x, int *out, int cap, int depth);
 int emit_ie_proc(Compiler *c, int id, int recv, int self_cls, int blk, int tramp, Buf *b) {
   const NodeTable *nt = c->nt;
   Repr tr = repr_of(c, id);
@@ -9633,7 +9632,7 @@ static char **pd_proto, **pd_def; static int pd_def_cap;
    another calls; two keys with one hash
    are told apart by `_<n>`. pd_name[fn] is the text after `sp_pd_`. */
 static char (*pd_name)[24]; static unsigned *pd_nhash; static int pd_name_cap;
-const char *pd_fn_name(int fn) { return fn >= 0 && fn < pd_fns ? pd_name[fn] : "none"; }
+static const char *pd_fn_name(int fn) { return fn >= 0 && fn < pd_fns ? pd_name[fn] : "none"; }
 /* The name is the hash of what the function dispatches (the method's name
    and its C signature), not of its arms: an arm that changes its type
    changes the function's body, and its callers keep calling it by the same
@@ -22283,7 +22282,7 @@ int builtin_method_plain_params(const char *owner, const char *m, int *req, int 
   return 1;
 }
 /* Does any builtin class or module have a class method `m` (Integer.sqrt)? */
-int builtin_cmethod_name_known(const char *m) {
+static int builtin_cmethod_name_known(const char *m) {
   for (int i = 0; m && sp_builtin_cmeth_arity_spec_tbl[i].cls; i++)
     if (sp_builtin_cmeth_arity_spec_tbl[i].m && sp_streq(sp_builtin_cmeth_arity_spec_tbl[i].m, m)) return 1;
   return 0;

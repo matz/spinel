@@ -377,7 +377,7 @@ static int super_modifier_in_expression(const NodeTable *nt, const int *par, int
    iterator that ignores its block's value throw it away, and so does a
    defined? or a respond_to? probe that asks about it without running it: a method's own last
    value is not followed to its callers. */
-int node_value_used_in_body(const NodeTable *nt, const int *par, int v) {
+static int node_value_used_in_body(const NodeTable *nt, const int *par, int v) {
   VpUp up;
   VpUpKind ended = vp_climb(nt, par, v, SUPER_CLIMB, &up);
   if (super_modifier_in_expression(nt, par, v, up.node, ended)) return 1;
@@ -958,7 +958,7 @@ const char *resolve_class_alias_chain(Compiler *c, const char *cname) {
    and auto-synthesize init/dump/set methods.
    The CRuby shim that would define these via define_method is dead code under
    RUBY_ENGINE != "ruby"; spinel recognizes the macros natively here. */
-const char *cs_macro_kind(const char *nm) {
+static const char *cs_macro_kind(const char *nm) {
   if (!nm) return NULL;
   if (sp_streq(nm, "compiler_state_int")) return "int";
   if (sp_streq(nm, "compiler_state_str")) return "str";
@@ -991,7 +991,7 @@ static void cs_synth_method(Compiler *c, int class_id, int def_node, const char 
     if (lv) lv_set_type(lv, ptypes[i]);
   }
 }
-void collect_compiler_state(Compiler *c, int id, int class_id) {
+static void collect_compiler_state(Compiler *c, int id, int class_id) {
   const NodeTable *nt = c->nt;
   const char *kind = cs_macro_kind(nt_str(nt, id, "name"));
   if (!kind || class_id < 0) return;
@@ -5292,7 +5292,6 @@ void settle_object_builtin_aliases(Compiler *c) {
    effect instead (an include or prepend keeps one under a shadow name). It
    is refused when the class has no copy, and where a subclass's own include
    or prepend still answers the alias with another method. */
-extern int g_inc_did_clone;
 
 /* The copy in class k, under a shadow name (`__inc <n> od`), of k's own
    method whose def is `want`, or NULL. CRuby's alias keeps the body in

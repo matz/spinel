@@ -5817,7 +5817,6 @@ int desugar_env_enum(Compiler *c) {
        TY_ENV before a caller's Hash reaches it, and the snapshot's marks (env_key's NUL check) would then apply to
        that Hash. Its read is dropped, which runs no code; an_env_value_recv_check refuses the call should the type
        still widen after. */
-    extern int g_enum_late;
     int lit = nt_kind(nt, recv) == NK_ConstantReadNode && key_name(c, recv) && sp_streq(key_name(c, recv), "ENV");
     if (lit ? g_enum_late : (!g_enum_late || nt_kind(nt, recv) == NK_ConstantReadNode ||
                              !env_value_recv(c, recv, infer_type(c, recv)))) continue;
@@ -5936,7 +5935,6 @@ static int obj_range_stop_walk(const NodeTable *nt, int id) {
   int blk = nt_ref(nt, id, "block");
   if (!nm || !is_stop_walk(nm) || an != 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
   /* after the fixpoint a `&:m` block takes no copy: it keeps the to_a path */
-  extern int g_enum_late;
   return !(g_enum_late && enum_sym_proc_block(nt, blk));
 }
 
@@ -19517,8 +19515,6 @@ int desugar_conditional_defs(Compiler *c) {
    does for any yielding method the program wrote. The calls are rewritten
    onto these functions inside the fixpoint (desugar_builtin_enum_calls),
    once the receiver's type is known. */
-extern char **sp_builtin_enum_names;
-extern int sp_builtin_enum_names_n;
 
 int builtin_enum_name_index(const char *name) {
   if (!name) return -1;
@@ -22063,7 +22059,7 @@ int desugar_builtin_enum_calls(Compiler *c) {
        wrote, or none: one given by `&` (`&blk`, or `&:m`, which the parser
        writes as `{ |_spx| _spx.m }`) is typed by passes that do not run
        again there, and such a call keeps its route as before */
-    { extern int g_enum_late;
+    {
       int lb = nt_ref(nt, id, "block");
       if (g_enum_late && lb >= 0 && (nt_kind(nt, lb) != NK_BlockNode || enum_sym_proc_block(nt, lb))) continue; }
     int copy = (int)nt_int(nt, id, "enum_copy", -1);
@@ -22448,8 +22444,6 @@ static int bx_of_name(const char *mn) {
   return -1;
 }
 
-extern int sp_builtin_extra_names_n(int idx);
-extern int sp_builtin_extra_name_index(int idx, const char *name);
 
 int desugar_builtin_scalar_defs(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;

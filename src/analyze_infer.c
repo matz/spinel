@@ -1396,7 +1396,6 @@ static TyKind an_unpack1_lit_type(const NodeTable *nt, int arg) {
    boxed there, where the runtime makes a larger value a Bignum.
    Any other format keeps the boxed Array. */
 static TyKind an_unpack_lit_type(const NodeTable *nt, int arg) {
-  extern int sp_target_int_bits;
   if (nt_kind(nt, arg) != NK_StringNode) return TY_POLY_ARRAY;
   const char *p = nt_str(nt, arg, "content");
   /* a NUL in the format is an unknown directive */
@@ -2210,7 +2209,6 @@ int an_unit_int_literal(const NodeTable *nt, int id) {
 /* Whether v is outside the target's Integer word (sp_int: 32 bits on
    wasm32-wasi and other 32-bit targets, else 64). */
 static int infer_int_past_word(long long v) {
-  extern int sp_target_int_bits;
   return sp_target_int_bits == 32 && (v > INT32_MAX || v < INT32_MIN);
 }
 
@@ -2254,7 +2252,6 @@ TyKind infer_int_pow_type(Compiler *c, int id, int recv, int exp) {
 /* Whether base << amount does not fit the target's word (a Bignum in CRuby --
    `1 << 64` is 2**64, not a wrapped/UB C shift). */
 static int infer_int_shl_overflows(long long base, long long amount) {
-  extern int sp_target_int_bits;
   if (base == 0 || amount <= 0) return 0;
   int top = sp_target_int_bits == 32 ? 31 : 63;
   long long r = base;

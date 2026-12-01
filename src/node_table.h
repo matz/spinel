@@ -1321,4 +1321,16 @@ static inline const char *nt_key_name(const NodeTable *nt, int n) {
   const char *q = nt_str(nt, n, "qc_name");
   return q ? q : nt_str(nt, n, "name");
 }
+
+/* Parser globals and builtin-name tables (spinel_parse.c) */
+extern int sp_target_int_bits;
+extern int g_strict_require_cli;
+extern int g_dump_load_graph;
+extern int sp_parse_reported;
+extern int sp_inline_rbs_enabled;
+extern int sp_inline_rbs_failed;
+extern char **sp_builtin_enum_names;
+extern int sp_builtin_enum_names_n;
+int sp_builtin_extra_names_n(int idx);
+int sp_builtin_extra_name_index(int idx, const char *name);
 #endif

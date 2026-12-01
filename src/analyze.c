@@ -620,8 +620,6 @@ static int an_sum_needs_coerce(Compiler *c, int id, int typed) {
   return et == TY_UNKNOWN || et == TY_POLY || ty_is_object(et);
 }
 
-extern const ANameHash *g_cr_typed, *g_cr_untyped;
-void cr_literal_locals_build(Compiler *c);
 void cr_class_only_names(Compiler *c, ANameHash *out);
 /* Can the receiver of the `%` call `id` be a format String? A String
    literal can; once types are known (typed), a receiver typed String can.
@@ -3722,7 +3720,7 @@ static void mark_ie_flag(Compiler *c, unsigned char *flag, int node) {
     for (int j = 0; j < n; j++) if (!ie_nested_own_block(c, ids[j])) mark_ie_flag(c, flag, ids[j]);
   }
 }
-int ie_nonobj_node(Compiler *c, int node) {
+static int ie_nonobj_node(Compiler *c, int node) {
   return c->ie_map.nonobj && node >= 0 && node < c->ie_map.cap && c->ie_map.nonobj[node];
 }
 /* Does a node run on a self other than its scope's (IE_RB_IN of
@@ -6401,7 +6399,7 @@ int attr_decl_call(Compiler *c, int id) {
    (and any read of it fails to resolve). Runs in the fixpoint right after
    build_ie_map; returns 1 when it adds a new slot so the fixpoint re-runs and
    infers the new ivar's type from its assignment. */
-int register_ie_block_ivars(Compiler *c) {
+static int register_ie_block_ivars(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (!c->ie_map.cls) return 0;
   int changed = 0;
@@ -11104,7 +11102,7 @@ static int class_takes_merge_argc(Compiler *c, int id, int k, const char *nm, in
    receiver is typed, a Hash or an object of a class with no method of the
    name that takes every argument in one call folds as it would have
    before. Any other receiver (a class, a String, ...) keeps the call. */
-int desugar_hash_merge_fold(Compiler *c) {
+static int desugar_hash_merge_fold(Compiler *c) {
   /* the fold cannot be taken back: a block parameter typed a Hash in an
      optimistic round may hold the program's own object after */
   if (g_infer_optimistic) return 0;
@@ -14401,7 +14399,7 @@ static int pin_arg_position_hash_new(Compiler *c) {
    Drop the receiver and let the bare-call machinery handle it. Skipped when the
    program defines its own Kernel, where the name means whatever it says.
    A reopening now skips only the singleton methods it actually replaces. */
-int desugar_kernel_recv(Compiler *c) {
+static int desugar_kernel_recv(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
@@ -14916,7 +14914,7 @@ static int desugar_class_literal_ctors(Compiler *c) {
   return changed;
 }
 
-int desugar_include_math(Compiler *c) {
+static int desugar_include_math(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
   int has_include = 0;
@@ -16050,7 +16048,7 @@ static int *demr_candidates(Compiler *c, NodeTable *nt, ANameHash **eun_out, int
   return cache.ids;
 }
 
-int desugar_enum_method_recv(Compiler *c) {
+static int desugar_enum_method_recv(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
@@ -31463,7 +31461,7 @@ static int lift_poly_alias_reads(Compiler *c, const HandleArgTab *hat) {
   return changed;
 }
 
-int spread_string_reads(Compiler *c, Scope *m, int call, int pj, int *out, int *direct, int cap);
+static int spread_string_reads(Compiler *c, Scope *m, int call, int pj, int *out, int *direct, int cap);
 static int dyn_pull_arg(Compiler *c, int a, int mark_read);
 static int fwd_poly_param_handed_on(Compiler *c, int mi, int pj, int depth);
 /* Plain local `vn` of scope `vs` handed to a parameter that is the shared
@@ -34674,7 +34672,7 @@ static int rest_elems_mutated(Compiler *c, int mi) {
    for an element of a local Array, which the container rule turns into the
    handle (promote_shared_stored_strings). Answers the count. */
 int gather_lead_placed(Compiler *c, Scope *m, const int *argv, int argc, int i);
-int spread_string_reads(Compiler *c, Scope *m, int call, int pj, int *out, int *direct, int cap) {
+static int spread_string_reads(Compiler *c, Scope *m, int call, int pj, int *out, int *direct, int cap) {
   const NodeTable *nt = c->nt;
   int a = nt_ref(nt, call, "arguments"), ac = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;

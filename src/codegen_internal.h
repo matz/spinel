@@ -35,12 +35,7 @@ void buf_putn(Buf *b, const char *s, size_t n);
 void buf_puts(Buf *b, const char *s);
 void buf_erase(Buf *b, size_t off, size_t n);
 void buf_insert_at(Buf *b, size_t at, const char *text);   /* text into b at byte offset at */
-extern int g_no_root_elision;
 extern const char *g_orw_store_guard;
-extern int g_no_root_frame;
-extern int g_inline_hot;
-extern int g_no_write_barrier;
-extern const char *g_ruby_description;
 void buf_printf(Buf *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 void buf_setf(Buf *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 void buf_vsetf(Buf *b, const char *fmt, va_list ap);
@@ -2526,6 +2521,7 @@ typedef struct { int block, want_poly, slot; TyKind slot_ty; } IterStep;
 void emit_iter_step_open(Compiler *c, int block, int want_poly, int indent, IterStep *st);
 TyKind emit_iter_step_tail(Compiler *c, const IterStep *st, Buf *vb);
 void emit_iter_step_cond(Compiler *c, const IterStep *st, int raw, Buf *cb);
+int emit_iter_step_tail_o(Compiler *c, const IterStep *st, TyKind t, Buf *vb);
 int emit_collect_expr(Compiler *c, int id, Buf *b);
 int emit_with_index_expr(Compiler *c, int id, Buf *b);
 /* For `X.each.with_index(off) { }` -- id the with_index call, its receiver a
@@ -3476,9 +3472,6 @@ void emit_synth_line_marker(Buf *b);
    when g_ext_init_name is set, codegen emits `void <name>(void)` in place of
    main, entries go non-static, and g_ext_header_text carries the generated
    header for main.c to write beside the C. */
-extern const char *g_ext_init_name;
-extern const char *g_ext_entries;
-extern char *g_ext_header_text;
 void emit_interp(Compiler *c, int id, Buf *b);
 void emit_puts_one(Compiler *c, int arg, Buf *b, int indent);
 void emit_print_one(Compiler *c, int arg, Buf *b, int indent);
@@ -3892,4 +3885,7 @@ void emit_boxed_ret_call(Compiler *c, const Scope *s, const char *call, Buf *b);
 int emit_ptr_array_build(Compiler *c, int v, TyKind want, Buf *b);
 
 void emit_cext_dispatch(Compiler *c, Buf *b);
+extern int g_ctor_blk_tmp;
+extern int g_face_oint_id, g_face_oint_got;
+extern int g_timesub_view_recv, g_timesub_view_cls;
 #endif

@@ -56,7 +56,6 @@ Repr repr_array_operand(Compiler *c, int node) {
   return r;
 }
 
-int file_stat_nil_call(Compiler *c, int v);   /* analyze.c */
 static int node_is_oint_asked(Compiler *c, int node);
 
 /* Codegen asks this while a view overrides a node's type (a re-entered

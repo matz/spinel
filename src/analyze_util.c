@@ -3959,7 +3959,6 @@ static int yvt_callee_index_scan(Compiler *c, int cid) {
   return rmi;
 }
 
-int init_accepts_kw_call(Compiler *c, int initm, const int *argv, int argc);
 
 /* A block-passing call whose receiver is poly, named like instance method
    `mi`: yvt_callee_index cannot resolve it, yet codegen dispatches it on the

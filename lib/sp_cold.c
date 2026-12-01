@@ -4258,7 +4258,8 @@ sp_PolyArray *sp_Enumerator_take(sp_Enumerator *e, sp_int n);
 sp_PolyArray *sp_Enumerator_to_a(sp_Enumerator *e);
 void sp_sig_c_handler(int no);
 void sp_sig_thread_dispatch(void);   /* the generated TU (spinel_rt.h) */
-void sp_exc_resignal(const char *cls, const char *msg);
+int sp_exc_signal_of(const char *cls, const char *msg, void *ending);
+void sp_exc_resignal(int no);
 void sp_sig_exit_dispatch(void);
 sp_RbVal sp_signal_trap(sp_RbVal sig, sp_RbVal handler);
 sp_int sp_process_kill1(sp_RbVal sig, sp_int pid);
@@ -7813,11 +7814,32 @@ sp_Exception *sp_signal_exc_new_m(sp_RbVal sig, const char *msg) {SP_GC_ROOT_RBV
 sp_Exception *sp_signal_exc_new(sp_RbVal sig) {SP_GC_ROOT_RBVAL(sig);
   return sp_signal_exc_new_m(sig, NULL);
 }
+/* The signal of an exception nothing rescued, or 0 for one that is no
+   signal's: a SignalException's or an Interrupt's number, kept beside it
+   however it was made (sp_signal_exc_new_m, sp_exc_new), else the name its
+   message carries, with or without SIG, or a number, for an object the
+   program made another way. */
+int sp_exc_signal_of(const char *cls, const char *msg, void *ending) {
+  if (strcmp(cls, "SignalException") && strcmp(cls, "Interrupt")) return 0;
+  sp_Exception *e = (sp_Exception *)ending;
+  if (e && e->xkey.tag == SP_TAG_INT && sp_signal_signame(e->xkey.v.i)) return (int)e->xkey.v.i;
+  if (!strcmp(cls, "Interrupt")) return SIGINT;
+  if (!msg || !msg[0]) return 0;
+  const char *nm = msg;
+  if (!strncmp(nm, "SIG", 3)) nm += 3;
+  for (int no = 1; no < NSIG; no++) {
+    const char *s = sp_signal_signame(no);
+    if (s && !strcmp(s, nm)) return no;
+  }
+  char *end;
+  long no = strtol(msg, &end, 10);
+  return end != msg && !*end && no > 0 && no < NSIG && sp_signal_signame((sp_int)no) ? (int)no : 0;
+}
 /* An exception nothing rescued that is a signal's: the process ends by that
-   signal, as CRuby's does, so its parent reads 130 for an Interrupt. */
-void sp_exc_resignal(const char *cls, const char *msg) {
-  int no = !strcmp(cls, "Interrupt") ? SIGINT
-         : (!strcmp(cls, "SignalException") && msg && !strcmp(msg, "SIGTERM")) ? SIGTERM : 0;
+   signal, as CRuby's does, so its parent reads 130 for an Interrupt and 143
+   for a SIGTERM, whichever signal the exception names (it ended with status
+   1 for any but SIGINT and SIGTERM). */
+void sp_exc_resignal(int no) {
   if (!no) return;
   fflush(NULL);   /* the buffered output exit() would have written */
   signal(no, SIG_DFL);

@@ -1838,7 +1838,8 @@ void sp_exc_ctx_load(void *p) {            /* ctx -> current globals */
 #include <string.h>
 #include "sp_bt.h"      /* the --debug backtrace a raise snapshots */
 #include "sp_array.h"
-void sp_exc_resignal(const char *cls, const char *msg);   /* lib/sp_cold.c */
+int sp_exc_signal_of(const char *cls, const char *msg, void *ending);   /* lib/sp_cold.c */
+void sp_exc_resignal(int no);   /* lib/sp_cold.c */
 int (*sp_at_exit_run_fn)(int) = NULL;
 /* the program's at_exit drain, which answers the status to exit with */
 static int sp_exc_at_exit(int status) { return sp_at_exit_run_fn ? sp_at_exit_run_fn(status) : status; }
@@ -2298,13 +2299,18 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
   void *ending = sp_pending_exc_obj; SP_GC_ROOT(ending);
   { int status = sp_exc_at_exit(1);
     msg = sp_exc_msg_resolve(msg, ending); SP_GC_ROOT_STR(msg);
+    /* No message when exiting by a signal, as CRuby's error_handle prints
+       none for a SignalException itself; an Interrupt, a class of its own,
+       and a SIGSEGV keep theirs. The process then ends by the signal. */
+    int signo = sp_exc_signal_of(cls, msg, ending);
+    int quiet = signo && signo != SIGSEGV && !strcmp(cls, "SignalException");
 #if SP_BT_AVAILABLE
     if (_bt_keep_n > 0) { memcpy(sp_bt_buf, _bt_keep, sizeof(void *) * (size_t)_bt_keep_n); sp_bt_n = _bt_keep_n; }
-    sp_exc_write_uncaught(cls, msg, _bt_obj, report_failed);
+    if (!quiet) sp_exc_write_uncaught(cls, msg, _bt_obj, report_failed);
 #else
-    sp_exc_write_uncaught(cls, msg, NULL, report_failed);
+    if (!quiet) sp_exc_write_uncaught(cls, msg, NULL, report_failed);
 #endif
-    sp_exc_resignal(cls, msg);
+    sp_exc_resignal(signo);
 #ifdef SP_EXC_ABORT
     (void)status;
     sp_exc_abort_trap();   /* --exceptions=abort: the host's failure (sp_setjmp.h) */

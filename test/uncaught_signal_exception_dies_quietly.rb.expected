@@ -1,0 +1,8 @@
+[:quiet, "TERM", nil]
+[:quiet, "TERM", nil]
+[:quiet, "HUP", nil]
+[:quiet, "USR1", nil]
+[:quiet, "INT", nil]
+[:interrupt_line, "INT", nil]
+[:quiet, "TERM", nil]
+[:quiet, "TERM", nil]

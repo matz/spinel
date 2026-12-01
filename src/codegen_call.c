@@ -815,9 +815,8 @@ static int emit_strchar_cmp(Compiler *c, int recv, int arg, int eq, Buf *b) {
 int ie_body_has_break_next(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   if (node < 0) return 0;
-  const char *ty = nt_type(nt, node);
   NodeKind ty_k = nt_kind(nt, node);
-  if (!ty) return 0;
+  if (ty_k == NK_NONE) return 0;
   if (ty_k == NK_BreakNode || ty_k == NK_NextNode) return 1;
   /* constructs that bind their own break/next */
   if (ty_k == NK_WhileNode || ty_k == NK_UntilNode || ty_k == NK_ForNode ||
@@ -846,9 +845,8 @@ static int brk_iter_returns_self(const char *name) {
    anything else falls through, so a side-effecting receiver is not duplicated. */
 static int brk_recv_is_pure(Compiler *c, int recv) {
   if (recv < 0) return 0;
-  const char *t = nt_type(c->nt, recv);
   NodeKind k = nt_kind(c->nt, recv);
-  if (!t) return 0;
+  if (k == NK_NONE) return 0;
   return k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode ||
   k == NK_ClassVariableReadNode || k == NK_GlobalVariableReadNode ||
   k == NK_ConstantReadNode || k == NK_ConstantPathNode ||
@@ -864,9 +862,8 @@ static int brk_recv_is_pure(Compiler *c, int recv) {
 TyKind ie_splice_value_ty(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   if (node < 0) return TY_UNKNOWN;
-  const char *ty = nt_type(nt, node);
   NodeKind ty_k = nt_kind(nt, node);
-  if (!ty) return TY_UNKNOWN;
+  if (ty_k == NK_NONE) return TY_UNKNOWN;
   if (ty_k == NK_BreakNode || ty_k == NK_NextNode) {
     int a = nt_ref(nt, node, "arguments"); int an = 0;
     const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
@@ -12455,9 +12452,8 @@ static int emit_new_arity_check(Compiler *c, int initm, int argc,
 static int ctor_default_reads_self(Compiler *c, Scope *m, int node, int depth) {
   if (node < 0 || depth > 60) return 0;
   const NodeTable *nt = c->nt;
-  const char *ty = nt_type(nt, node);
   NodeKind k = nt_kind(nt, node);
-  if (!ty) return 0;
+  if (k == NK_NONE) return 0;
   if (k == NK_SelfNode || k == NK_InstanceVariableReadNode) return 1;
   if (k == NK_CallNode && nt_ref(nt, node, "receiver") < 0 && m->class_id >= 0) {
     const char *cn = nt_str(nt, node, "name");
@@ -13689,8 +13685,8 @@ static int subtree_sees_block(const NodeTable *nt, int node, const char *bname) 
       break;
     }
     default: {
-      const char *ty = nt_type(nt, node), *nm = nt_str(nt, node, "name");
-      if (ty && !strncmp(ty, "LocalVariable", 13) && nm && sp_streq(nm, bname)) return 1;
+      const char *nm = nt_str(nt, node, "name");
+      if (nt_is_lvar_kind(nt_kind(nt, node)) && nm && sp_streq(nm, bname)) return 1;
     }
   }
   int nr = nt_num_refs(nt, node);
@@ -22664,9 +22660,8 @@ static int singleton_def_of(Compiler *c, const char *cn, const char *name) {
       int nk = 0; const int *ids = nt_nodes_of_kind(nt, kinds[ki], &nk);
       for (int ni = 0; ni < nk; ni++) {
         int id = ids[ni];
-        const char *ty = nt_type(nt, id);
         NodeKind k = nt_kind(nt, id);
-        if (!ty) continue;
+        if (k == NK_NONE) continue;
         if (k == NK_DefNode) {
           int dr = nt_ref(nt, id, "receiver");
           NodeKind rk = nt_kind(nt, dr);
@@ -29325,9 +29320,8 @@ static int format_arg_is_inert(Compiler *c, int a, int depth) {
   const NodeTable *nt = c->nt;
   a = nt_paren_single(c->nt, a);
   if (a < 0 || depth > 8) return 0;
-  const char *ty = nt_type(nt, a);
   NodeKind k = nt_kind(nt, a);
-  if (!ty) return 0;
+  if (k == NK_NONE) return 0;
   if (k == NK_StringNode || k == NK_GlobalVariableReadNode) return 1;
   if (k == NK_ArrayNode) {
     int n = 0; const int *el = nt_arr(nt, a, "elements", &n);
@@ -33216,9 +33210,8 @@ static int push_arg_var_read(const NodeTable *nt, int id) {
 static int push_arg_keeps_slot(Compiler *c, int id, TyKind art) {
   const NodeTable *nt = c->nt;
   if (id < 0) return 0;
-  const char *ty = nt_type(nt, id);
   NodeKind k = nt_kind(nt, id);
-  if (!ty) return 0;
+  if (k == NK_NONE) return 0;
   if (repr_of(c, id).kind == RK_BOXED && art != TY_POLY_ARRAY) return 0;
   if (k == NK_IntegerNode || k == NK_FloatNode ||
       k == NK_StringNode || k == NK_SymbolNode ||
@@ -33232,9 +33225,8 @@ static int push_arg_keeps_slot(Compiler *c, int id, TyKind art) {
   if (!push_arg_var_read(nt, rv) || !ty_is_array(comp_ntype(c, rv))) return 0;
   int n = 0; const int *av = call_args(nt, id, &n);
   if (n != 1 || !av) return 0;
-  const char *ity = nt_type(nt, av[0]);
   NodeKind ik = nt_kind(nt, av[0]);
-  if (!ity) return 0;
+  if (ik == NK_NONE) return 0;
   if (ik == NK_IntegerNode) return 1;
   return push_arg_var_read(nt, av[0]) && comp_ntype(c, av[0]) == TY_INT;
 }

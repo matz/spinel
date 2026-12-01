@@ -1048,10 +1048,9 @@ int subtree_has_side_effect(Compiler *c, int id) {
    any. */
 int node_ivar_writes(Compiler *c, int id, int cls, int depth, IvarWriteFn add, void *ctx) {
   const NodeTable *nt = c->nt;
-  const char *ty = nt_type(nt, id);
   NodeKind k = nt_kind(nt, id);
-  if (!ty) return 0;
-  if (!strncmp(ty, "InstanceVariable", 16) && (strstr(ty, "Write") || strstr(ty, "Target"))) {
+  if (k == NK_NONE) return 0;
+  if (nt_is_ivar_assign_kind(k)) {
     const char *wn = nt_str(nt, id, "name");
     if (!wn || add(ctx, wn)) return 1;
   }
@@ -1477,9 +1476,8 @@ int sp_yield_site_type(const Compiler *c, int id, TyKind *out) {
     case VP1_MANY: return 0;
     }
   }
-  const char *ty = nt_type(c->nt, id);
   NodeKind ty_k = nt_kind(c->nt, id);
-  if (!ty) return 0;
+  if (ty_k == NK_NONE) return 0;
   /* an open type view on the yield (a redispatched receiver) is its type */
   if (ty_k == NK_YieldNode) { TyKind vt; if (view_type_top(id, &vt)) { *out = vt; return 1; } }
   if (ty_k == NK_CallNode && yield_operator_site_type(c, id, out)) return 1;
@@ -2002,9 +2000,8 @@ static int re_lit_write_node(Compiler *c, int id) {
 int re_lit_node(Compiler *c, int nid) {
   if (nid < 0) return -1;
   const NodeTable *nt = c->nt;
-  const char *ty = nt_type(nt, nid);
   NodeKind ty_k = nt_kind(nt, nid);
-  if (!ty) return -1;
+  if (ty_k == NK_NONE) return -1;
   if (ty_k == NK_RegularExpressionNode) return nid;
   int want_const = nt_kind_is_constant(ty_k);
   int want_local = ty_k == NK_LocalVariableReadNode && comp_ntype(c, nid) == TY_REGEX;
@@ -2473,9 +2470,8 @@ int cvar_defined_probed(Compiler *c, const char *nm) {
   const NodeTable *nt = c->nt;
   if (!nm) return 0;
   for (int k = 0; k < nt->count; k++) {
-    const char *kt = nt_type(nt, k);
     NodeKind kk = nt_kind(nt, k);
-    if (!kt) continue;
+    if (kk == NK_NONE) continue;
     if (kk == NK_DefinedNode) {
       int v = nt_ref(nt, k, "value");
       NodeKind vk = nt_kind(nt, v);
@@ -3090,8 +3086,7 @@ int stored_value_may_be_nil(Compiler *c, int v) {
 static int ivs_subtree_writes(const NodeTable *nt, int n, const char *ivn, int depth) {
   if (n < 0) return 0;
   if (depth > 200) return 1;
-  const char *t = nt_type(nt, n);
-  if (t && strncmp(t, "InstanceVariable", 16) == 0 && !strstr(t, "Read") && sp_streq(nt_str(nt, n, "name"), ivn))
+  if (nt_is_ivar_assign_kind(nt_kind(nt, n)) && sp_streq(nt_str(nt, n, "name"), ivn))
     return 1;
   { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (ivs_subtree_writes(nt, _ch, ivn, depth + 1)) return 1; }
   return 0;
@@ -3675,9 +3670,8 @@ int node_is_block_stmt(Compiler *c, int node) {
 int emit_empty_container_for_slot(Compiler *c, int v, TyKind slot, Buf *b) {
   const NodeTable *nt = c->nt;
   if (v < 0) return 0;
-  const char *vty = nt_type(nt, v);
   NodeKind vk = nt_kind(nt, v);
-  if (!vty) return 0;
+  if (vk == NK_NONE) return 0;
   int n = 0;
   if (vk == NK_ArrayNode) {
     nt_arr(nt, v, "elements", &n);

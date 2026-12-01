@@ -49,9 +49,8 @@ int comp_nil_chain_bottom(const NodeTable *nt, int v) {
      have their own value semantics. Returns the terminal NilNode, or -1. */
   int depth = 0;
   while (v >= 0 && depth < 64) {
-    const char *t = nt_type(nt, v);
     NodeKind k = nt_kind(nt, v);
-    if (!t) return -1;
+    if (k == NK_NONE) return -1;
     if (k == NK_NilNode) return depth > 0 ? v : -1;
     if (k != NK_LocalVariableWriteNode &&
         k != NK_InstanceVariableWriteNode) return -1;
@@ -72,9 +71,8 @@ int comp_nil_chain_bottom(const NodeTable *nt, int v) {
 int comp_scalar_literal_chain_bottom(const NodeTable *nt, int v) {
   int depth = 0;
   while (v >= 0 && depth < 64) {
-    const char *t = nt_type(nt, v);
     NodeKind k = nt_kind(nt, v);
-    if (!t) return -1;
+    if (k == NK_NONE) return -1;
     if (k == NK_IntegerNode || k == NK_FloatNode ||
         k == NK_SymbolNode || k == NK_NilNode ||
         k == NK_TrueNode || k == NK_FalseNode)
@@ -453,7 +451,7 @@ void comp_name_locals(Compiler *c, int from) {
   NodeTable *nt = (NodeTable *)c->nt;
   for (int id = from; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
-    if (!nt_type(nt, id)) continue;
+    if (nt_kind(nt, id) == NK_NONE) continue;
     if (comp_is_local_node(k)) {
       int d = (int)nt_int(nt, id, "decl", -1);
       const char *w = nt_str(nt, id, "name");
@@ -3433,7 +3431,7 @@ int comp_sg_reader_candidates(Compiler *c, int call_id, int *out, int max) {
    entry. Walks the AST: a Class/Module/ConstantWrite of that name counts
    only when not enclosed by another class/module body. Builtins count. */
 static void const_top_level_walk(const NodeTable *nt, int node, ANameHash *out, int depth) {
-  if (node < 0 || !nt_type(nt, node)) return;
+  if (node < 0 || nt_kind(nt, node) == NK_NONE) return;
   NodeKind ty_k = nt_kind(nt, node);
   int is_mod = nt_is_class_or_mod_kind(ty_k);
   if (depth == 0 && (is_mod || ty_k == NK_ConstantWriteNode)) {
@@ -3534,9 +3532,8 @@ static int defined_path_registered(Compiler *c, int v) {
 int comp_defined_guard_false(Compiler *c, int pred) {
   const NodeTable *nt = c->nt;
   if (pred < 0) return 0;
-  const char *pt = nt_type(nt, pred);
   NodeKind pk = nt_kind(nt, pred);
-  if (!pt) return 0;
+  if (pk == NK_NONE) return 0;
   /* `defined?(X) && rest`: falseness of the left arm decides the whole
      predicate (recurses to cover chained `&&`s, which nest leftward). */
   if (pk == NK_AndNode)
@@ -6071,9 +6068,8 @@ int comp_sret_next(const Compiler *c, int r) {
    the table grows. */
 static int bare_gets_scan(const Compiler *c, const NodeTable *nt) {
   for (int i = 0; i < nt->count; i++) {
-    const char *ty = nt_type(nt, i);
     NodeKind ty_k = nt_kind(nt, i);
-    if (!ty) continue;
+    if (ty_k == NK_NONE) continue;
     const char *v = NULL;
     if (ty_k == NK_DefNode) v = nt_str(nt, i, "name");
     else if (ty_k == NK_SymbolNode) {
@@ -6458,7 +6454,7 @@ void local_names_check(Compiler *c) {
   LnEntry *e = NULL; int n = 0, cap = 0;
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
-    if (!nt_type(nt, id)) continue;
+    if (nt_kind(nt, id) == NK_NONE) continue;
     if (!comp_is_local_node(k)) continue;
     const char *nm = nt_str(nt, id, "name");
     int d = (int)nt_int(nt, id, "decl", -1);

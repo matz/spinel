@@ -63,9 +63,8 @@ static void wrn_build(Compiler *c) {
   if (!wrn_next || !wrn_head || !wrc_next || !wrc_head) { wrn_buckets = 0; return; }
   for (int i = 0; i < wrn_buckets; i++) wrn_head[i] = wrc_head[i] = -1;
   for (int id = 0; id < n; id++) {
-    const char *ty = nt_type(nt, id);
     NodeKind k = nt_kind(nt, id);
-    if (!ty) continue;
+    if (k == NK_NONE) continue;
     int is_local = k == NK_LocalVariableWriteNode;
     if (!is_local && k != NK_InstanceVariableWriteNode) continue;
     const char *nm = nt_str(nt, id, "name");
@@ -342,9 +341,8 @@ static int aw_first(Compiler *c, const char *rnm, int is_ivar, int owner) {
    the second means wait. */
 TyKind aset_value_type_ex(Compiler *c, int recv, int *nwrites) {
   const NodeTable *nt = c->nt;
-  const char *rty = nt_type(nt, recv);
   NodeKind rk = nt_kind(nt, recv);
-  if (!rty) return TY_UNKNOWN;
+  if (rk == NK_NONE) return TY_UNKNOWN;
   int is_ivar = rk == NK_InstanceVariableReadNode;
   int is_local = rk == NK_LocalVariableReadNode;
   if (!is_ivar && !is_local) return TY_UNKNOWN;
@@ -1145,9 +1143,8 @@ static int pm_seed_locals_poly(Compiler *c, Scope *ms, int pat) {
   const NodeTable *nt = c->nt;
   int changed = 0;
   if (pat < 0) return 0;
-  const char *pty = nt_type(nt, pat);
   NodeKind pk = nt_kind(nt, pat);
-  if (!pty) return 0;
+  if (pk == NK_NONE) return 0;
   if (pk == NK_LocalVariableTargetNode) {
     const char *lnm = nt_str(nt, pat, "name");
     LocalVar *lv = lnm ? scope_local(ms, lnm) : NULL;
@@ -1303,9 +1300,8 @@ static int infer_case_pattern_locals(Compiler *c) {
         }
         continue;
       }
-      const char *pty = nt_type(nt, pat);
       NodeKind pk = nt_kind(nt, pat);
-      if (!pty) continue;
+      if (pk == NK_NONE) continue;
       int bind_lv_node = -1;
       int array_pat = -1;
       TyKind array_scrutinee = TY_UNKNOWN;
@@ -1343,7 +1339,7 @@ static int infer_case_pattern_locals(Compiler *c) {
           NodeKind ek = nt_kind(nt, pelms[k]);
           if (ek != NK_AssocNode) continue;
           int ptgt = nt_ref(nt, pelms[k], "value");
-          if (ptgt < 0 || !nt_type(nt, ptgt)) continue;
+          if (ptgt < 0 || nt_kind(nt, ptgt) == NK_NONE) continue;
           /* a nested container value ({a: {b:}}, {data: [*, y, *]}) delivers
              its inner bindings boxed */
           if (pm_is_container_pat(nt, ptgt)) {
@@ -1355,7 +1351,7 @@ static int infer_case_pattern_locals(Compiler *c) {
             int cv = nt_ref(nt, ptgt, "value");
             if (pm_is_container_pat(nt, cv)) changed |= pm_seed_locals_poly(c, ms, cv);
             btgt = nt_ref(nt, ptgt, "target");
-            if (btgt < 0 || !nt_type(nt, btgt)) continue;
+            if (btgt < 0 || nt_kind(nt, btgt) == NK_NONE) continue;
           }
           if (nt_kind(nt, btgt) != NK_LocalVariableTargetNode) continue;
           const char *lnm = nt_str(nt, btgt, "name");
@@ -1394,7 +1390,7 @@ static int infer_case_pattern_locals(Compiler *c) {
           /* a `lit => x` window capture binds its target to an element */
           if (lty2_k == NK_CapturePatternNode) {
             tgt = nt_ref(nt, reqs[k], "target");
-            if (tgt < 0 || !nt_type(nt, tgt)) continue;
+            if (tgt < 0 || nt_kind(nt, tgt) == NK_NONE) continue;
           }
           if (nt_kind(nt, tgt) != NK_LocalVariableTargetNode) continue;
           const char *lnm = nt_str(nt, tgt, "name");
@@ -1425,9 +1421,8 @@ static int infer_case_pattern_locals(Compiler *c) {
         int apn = 0;
         const int *reqs = nt_arr(nt, array_pat, "requireds", &apn);
         for (int k = 0; k < apn; k++) {
-          const char *lty2 = nt_type(nt, reqs[k]);
           NodeKind lty2_k = nt_kind(nt, reqs[k]);
-          if (!lty2) continue;
+          if (lty2_k == NK_NONE) continue;
           /* Nested Arrays use the same boxed binder. Seed their leaves
              before a use such as `t << s` can guess that t is an Array. */
           int p = nt_kind(nt, reqs[k]) == NK_CapturePatternNode ? nt_ref(nt, reqs[k], "value") : reqs[k];
@@ -1953,9 +1948,8 @@ int infer_container_flow(Compiler *c) {
   const NodeTable *nt = c->nt;
   int changed = 0;
   for (int id = 0; id < nt->count; id++) {
-    const char *ty = nt_type(nt, id);
     NodeKind k = nt_kind(nt, id);
-    if (!ty) continue;
+    if (k == NK_NONE) continue;
     if (k == NK_LocalVariableWriteNode) {
       const char *nm = nt_str(nt, id, "name");
       LocalVar *lv = nm ? scope_local(comp_scope_of(c, id), nm) : NULL;
@@ -5770,9 +5764,8 @@ static int infer_write_multi_assign(Compiler *c, const NodeTable *nt, const unsi
     int blen_r = en - ln - rn; if (blen_r < 0) blen_r = 0;
     for (int j = 0; j < rn; j++) {
       int ridx = ln + blen_r + j;
-      const char *rty3 = nt_type(nt, rights[j]);
       NodeKind rty3_k = nt_kind(nt, rights[j]);
-      if (!rty3) continue;
+      if (rty3_k == NK_NONE) continue;
       TyKind et;
       if (ridx >= en) {
         /* Underflow (`a, *b, c = [1]`): this post-splat target lands nil, so
@@ -6368,9 +6361,8 @@ int infer_write_types(Compiler *c) {
 
   for (int wi = 0; wi < iwt_cache.n; wi++) {
     int id = iwt_cache.ids[wi];
-    const char *ty = nt_type(nt, id);
     NodeKind ty_k = nt_kind(nt, id);
-    if (!ty) continue;
+    if (ty_k == NK_NONE) continue;
     if (ty_k == NK_MatchWriteNode) {
       /* `/(?<n>..)/ =~ str` binds each named group to a local: a String when
          the group participated, nil otherwise (NULL-encoded), so type each
@@ -12718,9 +12710,8 @@ int infer_hash_params(Compiler *c) {
     "delete","transform_values","transform_keys","to_h","each_with_object",NULL
   };
   for (int id = 0; id < nt->count; id++) {
-    const char *ty = nt_type(nt, id);
     NodeKind ty_k = nt_kind(nt, id);
-    if (!ty) continue;
+    if (ty_k == NK_NONE) continue;
     /* Index-or-write on an unknown param hash (h[k] ||= v / &&= / op=): infer the
        variant from the key + value types, mirroring the []= case below. These are
        not CallNodes, so the CallNode path never reaches them; without this a hash
@@ -14443,9 +14434,8 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
   for (int k = 0; k < nids; k++, wbas_share_step(&changed, &any)) {
     mtab_pop(c, mt_pass);
     int id = ids ? ids[k] : k;
-    const char *ty = nt_type(nt, id);
     NodeKind ty_k = nt_kind(nt, id);
-    if (!ty) continue;
+    if (ty_k == NK_NONE) continue;
     /* Rebind only widened inputs after backstops have boxed unbound params. */
     if (before && ty_k == NK_CallNode && !binding_inputs_changed(c, id, before)) continue;
     if (nt_is_super_kind(ty_k)) {
@@ -18583,9 +18573,8 @@ int desugar_dir_surface(Compiler *c) {
    resolution but exposes the body so a caller can inspect how a param is used. */
 static int fwd_callable_def(Compiler *c, int ref, int *out_body, int *out_pn) {
   NodeTable *nt = (NodeTable *)c->nt;
-  const char *ty = nt_type(nt, ref);
   NodeKind k = nt_kind(nt, ref);
-  if (!ty) return 0;
+  if (k == NK_NONE) return 0;
   if (k == NK_CallNode && nt_str(nt, ref, "name") &&
       sp_streq(nt_str(nt, ref, "name"), "method")) {
     int mi = method_obj_target_mi(c, ref);
@@ -18989,9 +18978,8 @@ static int curry_proc_base(Compiler *c, int recv, int *arity, TyKind *ret) {
 static int curry_chain(Compiler *c, int node, int *applied, int *arity, TyKind *ret, int depth) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (depth > 64) return 0;  /* guard against cyclic var assignments (a=b; b=a) */
-  const char *ty = nt_type(nt, node);
   NodeKind k = nt_kind(nt, node);
-  if (!ty) return 0;
+  if (k == NK_NONE) return 0;
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, node, "name");
     int recv = nt_ref(nt, node, "receiver");
@@ -19074,9 +19062,8 @@ static int bdp_fill_targets(NodeTable *nt, int src, int dst);
    Returns the new node id, or -1 on node-table OOM. */
 static int bdp_convert_target(NodeTable *nt, int node) {
   if (node < 0) return node;
-  const char *ty = nt_type(nt, node);
   NodeKind k = nt_kind(nt, node);
-  if (!ty) return node;
+  if (k == NK_NONE) return node;
   if (k == NK_RequiredParameterNode) {
     const char *nm = nt_str(nt, node, "name");
     char *nmbuf = NULL;  /* copy: nt_new_node may realloc nm's storage */
@@ -19139,9 +19126,8 @@ static int bdp_fill_targets(NodeTable *nt, int src, int dst) {
    worth prepending). A purely anonymous splat (`(*)`) binds nothing. */
 static int bdp_has_name(NodeTable *nt, int node) {
   if (node < 0) return 0;
-  const char *ty = nt_type(nt, node);
   NodeKind k = nt_kind(nt, node);
-  if (!ty) return 0;
+  if (k == NK_NONE) return 0;
   if (k == NK_RequiredParameterNode || k == NK_LocalVariableTargetNode)
     return nt_str(nt, node, "name") != NULL;
   if (k == NK_SplatNode) return bdp_has_name(nt, nt_ref(nt, node, "expression"));
@@ -19317,9 +19303,8 @@ static int dfi_single_write(NodeTable *nt, int tgt, int rd) {
 /* Whether a `for` index binds only plain locals, which the loop assigns
    itself: one local, or a flat list of them. */
 static int dfi_local_index(NodeTable *nt, int idx) {
-  const char *ty = nt_type(nt, idx);
   NodeKind k = nt_kind(nt, idx);
-  if (!ty) return 1;
+  if (k == NK_NONE) return 1;
   if (k == NK_LocalVariableTargetNode) return 1;
   if (k != NK_MultiTargetNode) return 0;
   if (nt_ref(nt, idx, "rest") >= 0) return 0;
@@ -19549,9 +19534,8 @@ static void ple_mark_escaped(Compiler *c, int x) {
   int n = ple_ntc;
   if (x < 0 || x >= n || !ple_escaped) return;
   ple_escaped[x] = 1;
-  const char *xty = nt_type(nt, x);
   NodeKind xk = nt_kind(nt, x);
-  if (!xty) return;
+  if (xk == NK_NONE) return;
   /* a join (`run(f && lambda { })`, `[f ? pr : nil]`): each value it can be escapes */
   switch (nt_kind(nt, x)) {
     case NK_ParenthesesNode: case NK_AndNode: case NK_OrNode: case NK_IfNode: case NK_UnlessNode:
@@ -19642,7 +19626,7 @@ static void ple_build(Compiler *c) {
       else if (wk == NK_GlobalVariableWriteNode || wk == NK_ClassVariableWriteNode) kind = -1;
       else continue;
       int val = nt_ref(nt, w, "value");
-      if (val < 0 || val >= n || !nt_type(nt, val)) continue;
+      if (val < 0 || val >= n || nt_kind(nt, val) == NK_NONE) continue;
       PleLeaves pl = { c, NULL, 0, 0, 0 };
       for_each_value_position(nt, val, VP_AND_LEFT | VPS_ALL, ple_leaf, &pl);
       Scope *sc = comp_scope_of(c, w);
@@ -21785,9 +21769,8 @@ static int cs_proc_arm(const VpLeaf *leaf, void *ud) {
 static int cs_type_proc_name(Compiler *c, int recv, const int *argv, int argc, int depth) {
   const NodeTable *nt = c->nt;
   int changed = 0;
-  const char *rty = nt_type(nt, recv);
   NodeKind rk = nt_kind(nt, recv);
-  if (!rty) return 0;
+  if (rk == NK_NONE) return 0;
   /* The receiver is itself a proc/lambda literal -- e.g. a desugared inline
      `&->(x){...}` clone, whose params no var write would let us find -- so type
      its own params directly from the call args. */
@@ -22170,7 +22153,7 @@ int infer_block_params(Compiler *c) {
   for (int id = an_calls_named_first(c, "new"); id >= 0; id = an_calls_named_next(id)) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0 || !nt_type(nt, recv)) continue;
+    if (recv < 0 || nt_kind(nt, recv) == NK_NONE) continue;
     NodeKind rrk = nt_kind(nt, recv);
     int is_const = rrk == NK_ConstantReadNode ||
                    (rrk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0);
@@ -24336,9 +24319,8 @@ static const char *cr_count_name(Compiler *c, const NodeTable *nt, int id, const
 void cr_collect_calls(Compiler *c, const NodeTable *nt, int id,
                               char ***out, int *n, int *cap, int instance_self) {
   if (id < 0) return;
-  const char *ty = nt_type(nt, id);
   NodeKind ty_k = nt_kind(nt, id);
-  if (!ty) return;
+  if (ty_k == NK_NONE) return;
   if (ty_k == NK_DefNode) return;          /* don't enter nested methods */
   /* An entry reaches exactly the pinned arms that calls and captures emit,
      including a replaced copy whose hidden name has no version history. */
@@ -24838,9 +24820,8 @@ static void bi_scan_loop_body(Compiler *c, int body) {
    block-loop bigint widening, which is why the default path stays
    `while`-only. */
 static int bi_loop_body(const NodeTable *nt, int id) {
-  const char *ty = nt_type(nt, id);
   NodeKind k = nt_kind(nt, id);
-  if (!ty) return -1;
+  if (k == NK_NONE) return -1;
   if (k == NK_WhileNode) return nt_ref(nt, id, "statements");
   if (g_promote_mode && k == NK_CallNode) {
     const char *mname = nt_str(nt, id, "name");

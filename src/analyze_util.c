@@ -1405,9 +1405,8 @@ int an_regex_local_lit(Compiler *c, int read) {
 const char *an_regex_lit_src(Compiler *c, int nid) {
   const NodeTable *nt = c->nt;
   if (nid < 0) return NULL;
-  const char *ty = nt_type(nt, nid);
   NodeKind ty_k = nt_kind(nt, nid);
-  if (!ty) return NULL;
+  if (ty_k == NK_NONE) return NULL;
   if (ty_k == NK_RegularExpressionNode) return nt_str(nt, nid, "unescaped");
   int want_const = nt_is_const_ref_kind(ty_k);
   int want_local = ty_k == NK_LocalVariableReadNode && infer_type(c, nid) == TY_REGEX;
@@ -1419,9 +1418,8 @@ const char *an_regex_lit_src(Compiler *c, int nid) {
     return lit >= 0 ? nt_str(nt, lit, "unescaped") : NULL;
   }
   for (int k = 0; k < nt->count; k++) {
-    const char *kt = nt_type(nt, k);
     NodeKind kk = nt_kind(nt, k);
-    if (!kt) continue;
+    if (kk == NK_NONE) continue;
     if (kk != NK_ConstantWriteNode && kk != NK_ConstantPathWriteNode) continue;
     const char *kn = nt_str(nt, k, "name");
     if (!kn || !sp_streq(kn, nm)) continue;
@@ -2581,7 +2579,7 @@ int hash_new_default_arg(Compiler *c, int recv) {
 
 static int hash_new_default_arg_compute(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
-  if (recv < 0 || !nt_type(nt, recv)) return -1;
+  if (recv < 0 || nt_kind(nt, recv) == NK_NONE) return -1;
   /* a local whose every same-scope write is the same Hash.new(d) shape
      resolves like the literal (`a = Hash.new(7); a.default`) */
   if (nt_kind(nt, recv) == NK_LocalVariableReadNode) {
@@ -3318,7 +3316,7 @@ int const_defined_from(Compiler *c, int rk, const char *cgn) {
    writes the way hash_new_default_arg does (#3568). */
 int hash_new_blockless(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
-  if (recv < 0 || !nt_type(nt, recv)) return 0;
+  if (recv < 0 || nt_kind(nt, recv) == NK_NONE) return 0;
   NodeKind k = nt_kind(nt, recv);
   if (nt_is_hash_kind(k)) return 1;
   if (k == NK_LocalVariableReadNode) {
@@ -3346,9 +3344,8 @@ int hash_new_blockless(Compiler *c, int recv) {
 
 int struct_member_idx(Compiler *c, ClassInfo *sc, int keynode) {
   const NodeTable *nt = c->nt;
-  const char *kty = nt_type(nt, keynode);
   NodeKind kk = nt_kind(nt, keynode);
-  if (!kty) return -1;
+  if (kk == NK_NONE) return -1;
   if (kk == NK_SymbolNode || kk == NK_StringNode) {
     const char *kn = kk == NK_SymbolNode ? nt_str(nt, keynode, "value")
                                                  : nt_str(nt, keynode, "content");
@@ -3642,9 +3639,8 @@ static void yvt_build(Compiler *c) {
   y->nt = nt; y->ntc = n;
   if (!y->ids || !y->sup_ids) return;
   for (int cid = 0; cid < n; cid++) {
-    const char *cty = nt_type(nt, cid);
     NodeKind ck = nt_kind(nt, cid);
-    if (!cty) continue;
+    if (ck == NK_NONE) continue;
     /* a `super` reaching a yielding parent is a call site of that parent: the
        block that arrives is the child's own */
     if (nt_is_super_kind(ck)) {
@@ -5220,9 +5216,8 @@ TyKind method_call_ret(Compiler *c, int mi, int call_id) {
 }
 int is_proc_constant(const NodeTable *nt, int n) {
   if (n < 0) return 0;
-  const char *ty = nt_type(nt, n);
   NodeKind k = nt_kind(nt, n);
-  if (!ty) return 0;
+  if (k == NK_NONE) return 0;
   if (nt_is_const_ref_kind(k)) {
     const char *nm = nt_str(nt, n, "name");
     return nm && sp_streq(nm, "Proc");
@@ -5386,9 +5381,8 @@ int is_lambda_create(Compiler *c, int create) {
    boxed return slot instead of trusting one path's scalar type. */
 static TyKind proc_interior_return_ty(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
-  const char *ty = nt_type(nt, node);
   NodeKind ty_k = nt_kind(nt, node);
-  if (!ty) return TY_UNKNOWN;
+  if (ty_k == NK_NONE) return TY_UNKNOWN;
   if (ty_k == NK_ReturnNode) return return_node_type(c, node);
   /* A nested def/class/module/lambda owns its own returns; stop there. A plain
      block is return-transparent -- a `return` lexically inside a `do..end`
@@ -5458,9 +5452,8 @@ TyKind proc_node_ret(Compiler *c, int create) {
 }
 TyKind proc_ret_of(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
-  const char *ty = nt_type(nt, node);
   NodeKind k = nt_kind(nt, node);
-  if (!ty) return TY_UNKNOWN;
+  if (k == NK_NONE) return TY_UNKNOWN;
   /* unwrap `(expr)` so `(f << g).call` sees the composition node */
   if (k == NK_ParenthesesNode) {
     int body = nt_ref(nt, node, "body");

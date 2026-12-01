@@ -991,9 +991,8 @@ static void narrow_memo_put(long key, int val) {
 TyKind ie_block_break_next_ty(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   if (node < 0) return TY_UNKNOWN;
-  const char *ty = nt_type(nt, node);
   NodeKind ty_k = nt_kind(nt, node);
-  if (!ty) return TY_UNKNOWN;
+  if (ty_k == NK_NONE) return TY_UNKNOWN;
   if (ty_k == NK_BreakNode || ty_k == NK_NextNode) {
     int a = nt_ref(nt, node, "arguments"); int an = 0;
     const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
@@ -1040,9 +1039,8 @@ static int then_array_kind_joins(TyKind t) {
 static TyKind then_next_array_ty(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   if (node < 0) return TY_UNKNOWN;
-  const char *ty = nt_type(nt, node);
   NodeKind ty_k = nt_kind(nt, node);
-  if (!ty) return TY_UNKNOWN;
+  if (ty_k == NK_NONE) return TY_UNKNOWN;
   if (ty_k == NK_NextNode) {
     int a = nt_ref(nt, node, "arguments"); int an = 0;
     const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
@@ -1095,9 +1093,8 @@ static int then_next_other_scalar(Compiler *c, int node, TyKind tail) {
 static int then_next_other_scalar_ex(Compiler *c, int node, TyKind tail, int nil_fits) {
   const NodeTable *nt = c->nt;
   if (node < 0) return 0;
-  const char *ty = nt_type(nt, node);
   NodeKind ty_k = nt_kind(nt, node);
-  if (!ty) return 0;
+  if (ty_k == NK_NONE) return 0;
   if (ty_k == NK_NextNode) {
     int a = nt_ref(nt, node, "arguments"); int an = 0;
     const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
@@ -1135,9 +1132,8 @@ int g_ret_no_new_poly = 0;
 int block_has_top_break(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   if (node < 0) return 0;
-  const char *ty = nt_type(nt, node);
   NodeKind k = nt_kind(nt, node);
-  if (!ty) return 0;
+  if (k == NK_NONE) return 0;
   if (k == NK_BreakNode) return 1;
   if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode ||
       k == NK_LambdaNode || k == NK_DefNode ||
@@ -1447,9 +1443,8 @@ static int ivar_array_elems_int_returning_impl(Compiler *c, int cid, const char 
   const NodeTable *nt = c->nt;
   int saw = 0;
   for (int id = 0; id < nt->count; id++) {
-    const char *ty = nt_type(nt, id);
     NodeKind ty_k = nt_kind(nt, id);
-    if (!ty) continue;
+    if (ty_k == NK_NONE) continue;
     /* element write `@ivar[i] = v` */
     if (ty_k == NK_CallNode) {
       const char *nm = nt_str(nt, id, "name");
@@ -2533,9 +2528,8 @@ int hash_enum_redispatch(Compiler *c, int id) {
 int reduce_tail_from_acc(Compiler *c, int tail, const char *accp) {
   const NodeTable *nt = c->nt;
   if (tail < 0 || !accp) return 0;
-  const char *ty = nt_type(nt, tail);
   NodeKind ty_k = nt_kind(nt, tail);
-  if (!ty) return 0;
+  if (ty_k == NK_NONE) return 0;
   if (ty_k == NK_LocalVariableReadNode)
     return nt_str(nt, tail, "name") && sp_streq(nt_str(nt, tail, "name"), accp);
   if (ty_k == NK_CallNode) {
@@ -8693,7 +8687,7 @@ static int infer_runtime_value_call(Compiler *c, int id, const NodeTable *nt, co
    literal has no Hash kind to look the row up by, so the family's row
    states the answer and records it. */
 static int infer_literal_hash_default(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, TyKind *out) {
-  if (recv < 0 || !sp_streq(name, "default") || argc > 1 || !nt_type(nt, recv) ||
+  if (recv < 0 || !sp_streq(name, "default") || argc > 1 || nt_kind(nt, recv) == NK_NONE ||
       !(nt_is_hash_kind(nt_kind(nt, recv))))
     return 0;
   const BuiltinOp *op = an_bop_find(c, id, BOP_ANY_HASH, name, argc, nt_ref(nt, id, "block") >= 0);
@@ -13996,9 +13990,8 @@ TyKind infer_type(Compiler *c, int id) {
 void infer_subtree(Compiler *c, int id) {
   if (id < 0 || id >= c->nt->count) return;
   const NodeTable *nt = c->nt;
-  const char *ty = nt_type(nt, id);
   NodeKind ty_k = nt_kind(nt, id);
-  if (!ty) return;
+  if (ty_k == NK_NONE) return;
   if (ty_k == NK_DefNode || ty_k == NK_ClassNode || ty_k == NK_ModuleNode) return;
   { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) infer_subtree(c, _ch); }
   infer_type(c, id);

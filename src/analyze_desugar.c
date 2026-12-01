@@ -36,9 +36,8 @@ static int params_arity(const NodeTable *nt, int pn) {
 }
 static int fwd_callable_arity(Compiler *c, int ex, FwdShape *shape) {
   NodeTable *nt = (NodeTable *)c->nt;
-  const char *exty = nt_type(nt, ex);
   NodeKind exk = nt_kind(nt, ex);
-  if (!exty) return -1;
+  if (exk == NK_NONE) return -1;
   /* `method(:m)`: a Method is as strict as the def it names */
   if (shape && exk == NK_CallNode && nt_str(nt, ex, "name") &&
       sp_streq(nt_str(nt, ex, "name"), "method")) {
@@ -2543,9 +2542,8 @@ static int erm_args_modules(const NodeTable *nt, const int *av, int first, int a
 static int erm_body_has(const NodeTable *nt, int node, int what) {
   if (node < 0) return 0;
   NodeKind k = nt_kind(nt, node);
-  const char *ty = what == 2 ? nt_type(nt, node) : NULL;
   if (what == 0 ? k == NK_YieldNode
-      : what == 2 ? ty && strncmp(ty, "InstanceVariable", 16) == 0
+      : what == 2 ? nt_is_ivar_kind(k)
                 : k == NK_CallNode && nt_ref(nt, node, "receiver") < 0 && nt_str(nt, node, "name") &&
                   sp_streq(nt_str(nt, node, "name"), "module_function")) return 1;
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (erm_body_has(nt, _ch, what)) return 1; }
@@ -11866,9 +11864,8 @@ int desugar_call_op_write(Compiler *c) {
     const char *op = nt_str(nt, id, "binary_operator");
     int val = nt_ref(nt, id, "value");
     if (recv < 0 || !attr || !op || val < 0) continue;
-    const char *rty = nt_type(nt, recv);
     NodeKind rk = nt_kind(nt, recv);
-    if (!rty) continue;
+    if (rk == NK_NONE) continue;
     int simple = rk == NK_LocalVariableReadNode || rk == NK_SelfNode ||
                  rk == NK_InstanceVariableReadNode || rk == NK_ConstantReadNode;
     free(wname);
@@ -14903,9 +14900,8 @@ int desugar_value_callable_forwards(Compiler *c) {
       if (ms->blk_param[0] && ex < 0) continue;
     }
     else {
-    const char *exty = nt_type(nt, ex);
     NodeKind exk = nt_kind(nt, ex);
-    if (!exty) continue;
+    if (exk == NK_NONE) continue;
     /* a constant read is as deterministic and side-effect-free as a local one,
        so `&SOME_LAMBDA` forwards the same way (#3689) */
     int simple_ref = exk == NK_LocalVariableReadNode ||
@@ -15490,9 +15486,8 @@ int desugar_root_scoped_constants(Compiler *c) {
   if (!skip) return 0;
   /* a write target keeps its node type */
   for (int id = 0; id < n0; id++) {
-    const char *ty = nt_type(nt, id);
     NodeKind ty_k = nt_kind(nt, id);
-    if (!ty || strncmp(ty, "ConstantPath", 12) != 0) continue;
+    if (!nt_is_const_path_kind(ty_k)) continue;
     if (ty_k == NK_ConstantPathNode || ty_k == NK_ConstantPathTargetNode) continue;
     int t = nt_ref(nt, id, "target");
     if (t >= 0 && t < n0) skip[t] = 1;
@@ -28759,8 +28754,7 @@ static void incl_unwrap_depths(NodeTable *nt, int node, int level) {
   if (node < 0) return;
   NodeKind k = nt_kind(nt, node);
   if (k == NK_DefNode || class_def_opens_frame(nt, node) || k == NK_SingletonClassNode) return;
-  const char *ty = nt_type(nt, node);
-  if (ty && !strncmp(ty, "LocalVariable", 13)) {
+  if (nt_is_lvar_kind(k)) {
     long long d = nt_int(nt, node, "depth", -1);
     if (d > level) nt_node_set_int(nt, node, "depth", d - 1);
   }

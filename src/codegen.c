@@ -8900,9 +8900,8 @@ static void proc_collect_body_locals(Compiler *c, int body, NameSet *used, NameS
    scope never touches outside the block is the block's own. */
 static int name_used_outside(Compiler *c, int id, int skip, const char *name) {
   if (id < 0 || id == skip || !name) return 0;
-  const char *ty = nt_type(c->nt, id);
   NodeKind ty_k = nt_kind(c->nt, id);
-  if (!ty) return 0;
+  if (ty_k == NK_NONE) return 0;
   if (nt_is_lvar_kind(ty_k)) {
     const char *n = nt_str(c->nt, id, "name");
     if (n && sp_streq(n, name)) return 1;
@@ -8990,9 +8989,8 @@ static int scope_body_is_ivar_read(Compiler *c, int s) {
 int conv_reads_shared_storage(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   if (node < 0) return 0;
-  const char *ty = nt_type(nt, node);
   NodeKind k = nt_kind(nt, node);
-  if (!ty) return 0;
+  if (k == NK_NONE) return 0;
   if (k == NK_InstanceVariableReadNode) return 1;
   if (k != NK_CallNode) return 0;
   { int ca = nt_ref(nt, node, "arguments");
@@ -9041,9 +9039,8 @@ int emit_array_into_poly_slot(Compiler *c, TyKind slot, int v, Buf *b) {
 
 void proc_collect_used(Compiler *c, int id, NameSet *out) {
   if (id < 0) return;
-  const char *ty = nt_type(c->nt, id);
   NodeKind ty_k = nt_kind(c->nt, id);
-  if (!ty) return;
+  if (ty_k == NK_NONE) return;
   if (nt_is_lvar_kind(ty_k))
     nameset_add(out, nt_str(c->nt, id, "name"));
   /* yield and block_given? need the forwarded block even without a local read */
@@ -9320,9 +9317,8 @@ void emit_cell_elem_type(Compiler *c, LocalVar *lv, Buf *b) {
 /* True if the AST subtree at `id` has a YieldNode, not crossing DefNode. */
 int proc_body_has_yield(Compiler *c, int id) {
   if (id < 0) return 0;
-  const char *ty = nt_type(c->nt, id);
   NodeKind ty_k = nt_kind(c->nt, id);
-  if (!ty) return 0;
+  if (ty_k == NK_NONE) return 0;
   if (ty_k == NK_YieldNode) return 1;
   if (ty_k == NK_DefNode) return 0;
   int nr = nt_num_refs(c->nt, id);
@@ -9356,9 +9352,8 @@ int proc_body_calls_block(Compiler *c, int id) {
    skip the block when the owner is a proc/lambda literal. LambdaNode/DefNode
    children are stopped by proc_body_has_return's own type checks. */
 static int proc_return_descend(Compiler *c, int id, int ch) {
-  const char *t = nt_type(c->nt, ch);
   NodeKind k = nt_kind(c->nt, ch);
-  if (!t) return 0;
+  if (k == NK_NONE) return 0;
   if (k == NK_BlockNode) return !is_proc_literal(c, id);
   return 1;
 }
@@ -9369,9 +9364,8 @@ static int proc_return_descend(Compiler *c, int id, int ch) {
    literal or a def, whose returns are their own. */
 int proc_body_has_return(Compiler *c, int id) {
   if (id < 0) return 0;
-  const char *ty = nt_type(c->nt, id);
   NodeKind ty_k = nt_kind(c->nt, id);
-  if (!ty) return 0;
+  if (ty_k == NK_NONE) return 0;
   if (ty_k == NK_ReturnNode) return 1;
   if (ty_k == NK_DefNode || ty_k == NK_LambdaNode) return 0;
   int nr = nt_num_refs(c->nt, id);
@@ -9460,9 +9454,8 @@ int fiber_cap_needs_root(TyKind t) {
    implicit self-dispatch calls) without crossing into nested blocks/lambdas. */
 int fiber_body_uses_self(Compiler *c, int id) {
   if (id < 0) return 0;
-  const char *ty = nt_type(c->nt, id);
   NodeKind ty_k = nt_kind(c->nt, id);
-  if (!ty) return 0;
+  if (ty_k == NK_NONE) return 0;
   if (ty_k == NK_InstanceVariableReadNode || ty_k == NK_InstanceVariableWriteNode ||
       ty_k == NK_InstanceVariableOperatorWriteNode ||
       ty_k == NK_InstanceVariableOrWriteNode || ty_k == NK_InstanceVariableAndWriteNode ||
@@ -10391,11 +10384,10 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
    `(void)self;`. */
 static int proc_body_uses_self(Compiler *c, int id, int class_id) {
   if (id < 0) return 0;
-  const char *ty = nt_type(c->nt, id);
   NodeKind ty_k = nt_kind(c->nt, id);
-  if (!ty) return 0;
+  if (ty_k == NK_NONE) return 0;
   if (ty_k == NK_SelfNode) return 1;
-  if (!strncmp(ty, "InstanceVariable", 16)) return 1;
+  if (nt_is_ivar_kind(ty_k)) return 1;
   if (nt_is_super_kind(ty_k)) return 1;
   if (ty_k == NK_CallNode && nt_ref(c->nt, id, "receiver") < 0) {
     const char *nm = nt_str(c->nt, id, "name");
@@ -10440,9 +10432,8 @@ static int proc_body_uses_self(Compiler *c, int id, int class_id) {
    proc keeps its concrete return type tracked, so it is not forced.) */
 static int block_stored_in_ivar(Compiler *c, int id, const char *bp) {
   if (id < 0) return 0;
-  const char *ty = nt_type(c->nt, id);
   NodeKind ty_k = nt_kind(c->nt, id);
-  if (!ty) return 0;
+  if (ty_k == NK_NONE) return 0;
   if (ty_k == NK_InstanceVariableWriteNode || ty_k == NK_InstanceVariableOrWriteNode) {
     int v = nt_ref(c->nt, id, "value");
     if (v >= 0) {
@@ -10468,9 +10459,8 @@ static int block_stored_in_ivar(Compiler *c, int id, const char *bp) {
    Used to widen the lambda's C return type so an early boxed return does not
    disagree with a scalar-typed fall-through tail (#3241). */
 static TyKind lambda_nonlocal_return_ty(Compiler *c, int id) {
-  const char *ty = nt_type(c->nt, id);
   NodeKind ty_k = nt_kind(c->nt, id);
-  if (!ty) return TY_UNKNOWN;
+  if (ty_k == NK_NONE) return TY_UNKNOWN;
   if (ty_k == NK_ReturnNode) {
     int a = nt_ref(c->nt, id, "arguments"); int an = 0;
     const int *av = a >= 0 ? nt_arr(c->nt, a, "arguments", &an) : NULL;
@@ -21524,9 +21514,8 @@ static void scan_prologue_features(Compiler *c) {
      type for the analysis; no code holds it */
   unsigned char *dsl_args = scan_dsl_arg_nodes(c);
   for (int i = 0; i < nt->count; i++) {
-    const char *ty = nt_type(nt, i);
     NodeKind ty_k = nt_kind(nt, i);
-    if (!ty) continue;
+    if (ty_k == NK_NONE) continue;
     if (ty_k == NK_BackReferenceReadNode || ty_k == NK_NumberedReferenceReadNode)
       g_reads_match_regs = 1;
     /* An exception is in flight (sp_inflight_cause) only while the body of

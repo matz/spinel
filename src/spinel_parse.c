@@ -608,11 +608,12 @@ static const pm_node_t *g_body_owner_path;   /* (below: the class or module whos
 static void flat_def(int id, const pm_def_node_t *n) {
   emit_const_name(id, "name", n->name);
   decl_push(id);
-  emit_ref(id, "parameters", (pm_node_t *)n->parameters);
-  /* (in the method's body `self` is the receiver the method runs on, a
-     subclass's too, not the class whose body holds it: no owner there) */
+  /* (in the method's body, and its parameters' defaults, `self` is the
+     receiver the method runs on, a subclass's too, not the class whose body
+     holds it: no owner there) */
   const pm_node_t *saved_owner = g_body_owner_path;
   g_body_owner_path = NULL;
+  emit_ref(id, "parameters", (pm_node_t *)n->parameters);
   emit_ref(id, "body", (pm_node_t *)n->body);
   g_body_owner_path = saved_owner;
   decl_pop();
@@ -1344,20 +1345,30 @@ static int sp_body_const_names(const pm_node_list_t *list, const char *name, con
   }
 }
 /* the statements of the body list `list` has for the class or module named
-   `name` (a statement of it); NULL for none */
+   `name` by a bare constant (`class Core`, not `class Other::Core`, which
+   is another class's), the one statement of the list that declares it (two
+   would each hold a table); NULL for none or two */
 static const pm_node_list_t *sp_body_class_list(const pm_node_list_t *list, const char *name) {
+  const pm_node_list_t *found = NULL;
   for (size_t i = 0; list && i < list->size; i++) {
     const pm_node_t *s = list->nodes[i];
-    pm_constant_id_t id; const pm_node_t *body;
-    if (PM_NODE_TYPE(s) == PM_CLASS_NODE) { id = ((const pm_class_node_t *)s)->name; body = ((const pm_class_node_t *)s)->body; }
-    else if (PM_NODE_TYPE(s) == PM_MODULE_NODE) { id = ((const pm_module_node_t *)s)->name; body = ((const pm_module_node_t *)s)->body; }
+    pm_constant_id_t id; const pm_node_t *body, *path;
+    if (PM_NODE_TYPE(s) == PM_CLASS_NODE) {
+      id = ((const pm_class_node_t *)s)->name; body = ((const pm_class_node_t *)s)->body; path = ((const pm_class_node_t *)s)->constant_path;
+    }
+    else if (PM_NODE_TYPE(s) == PM_MODULE_NODE) {
+      id = ((const pm_module_node_t *)s)->name; body = ((const pm_module_node_t *)s)->body; path = ((const pm_module_node_t *)s)->constant_path;
+    }
     else continue;
     char *cn = cstr(id);
     int hit = !strcmp(cn, name);
     free(cn);
-    if (hit) return body && PM_NODE_TYPE(body) == PM_STATEMENTS_NODE ? &((const pm_statements_node_t *)body)->body : NULL;
+    if (!hit || !path || PM_NODE_TYPE(path) != PM_CONSTANT_READ_NODE) continue;
+    if (found) return NULL;
+    found = body && PM_NODE_TYPE(body) == PM_STATEMENTS_NODE ? &((const pm_statements_node_t *)body)->body : NULL;
+    if (!found) return NULL;
   }
-  return NULL;
+  return found;
 }
 static const pm_node_list_t *g_lower_list = NULL;   /* the body sp_lower_body is lowering */
 /* `(Core::ATTR_READER_NAMES).each { |name| def_single_delegators :core,

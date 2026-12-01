@@ -1228,6 +1228,10 @@ spinel: test/reject/delegators_loop_table_changed.rb:13: def_instance_delegators
 spinel: test/reject/delegators_loop_table_each_block.rb:13: def_instance_delegators with arguments other than a literal symbol list is not supported (write the names as symbols: `def_instance_delegators :@target, :name, ...`)
 == test/reject/delegators_loop_table_each_block.rb [promote] rc=1
 spinel: test/reject/delegators_loop_table_each_block.rb:13: def_instance_delegators with arguments other than a literal symbol list is not supported (write the names as symbols: `def_instance_delegators :@target, :name, ...`)
+== test/reject/delegators_loop_table_owner_qualified.rb [default] rc=1
+spinel: test/reject/delegators_loop_table_owner_qualified.rb:19: def_instance_delegators with arguments other than a literal symbol list is not supported (write the names as symbols: `def_instance_delegators :@target, :name, ...`)
+== test/reject/delegators_loop_table_owner_qualified.rb [promote] rc=1
+spinel: test/reject/delegators_loop_table_owner_qualified.rb:19: def_instance_delegators with arguments other than a literal symbol list is not supported (write the names as symbols: `def_instance_delegators :@target, :name, ...`)
 == test/reject/delegators_loop_table_rewritten.rb [default] rc=1
 spinel: test/reject/delegators_loop_table_rewritten.rb:13: def_instance_delegators with arguments other than a literal symbol list is not supported (write the names as symbols: `def_instance_delegators :@target, :name, ...`)
 == test/reject/delegators_loop_table_rewritten.rb [promote] rc=1

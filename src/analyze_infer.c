@@ -3515,6 +3515,21 @@ int object_reopen_answers(Compiler *c, int call_id, TyKind *out) {
   return 1;
 }
 
+/* A boxed receiver's call of a name a builtin class below Object answers
+   too, where the program's root method answers the other values: the poly
+   dispatch's default arm (cplan_root_default). The call answers the
+   method's answer, joined with the builtin's where a builtin class answers
+   ahead. */
+static int an_root_default_answers(Compiler *c, int call_id, TyKind *out) {
+  const char *ahead[CPLAN_ROOT_AHEAD];
+  int nahead = 0, mi = an_builtin_only ? -1 : cplan_root_default(c, call_id, ahead, CPLAN_ROOT_AHEAD, &nahead);
+  if (mi < 0) return 0;
+  const CallPlan p = { .mi = mi, .owner_ci = (short)comp_core_class(c, CORE_OBJECT), .via = UC_REOPEN };
+  TyKind t = an_root_reopen_call(c, call_id, &p);
+  *out = nahead && t != an_builtin_answer(c, call_id) ? TY_POLY : t;
+  return 1;
+}
+
 const BuiltinOp *poly_scalar_row(TyKind k, const char *name, int argc, int has_block) {
   int mn, mx;
   const char *lo, *hi;
@@ -8047,6 +8062,7 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
   if (recv >= 0 && rt == TY_POLY) {
     TyKind ort;
     if (object_reopen_answers(c, id, &ort)) { *out = ort; return 1; }
+    if (an_root_default_answers(c, id, &ort)) { *out = ort; return 1; }
   }
   size_t nl = strlen(name);
   if (nl > 0 && name[nl - 1] == '?') { *out = TY_BOOL; return 1; }

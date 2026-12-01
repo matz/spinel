@@ -962,6 +962,106 @@ int cplan_arm_object_target(Compiler *c, int call, const char *cls) {
   return p.mi;
 }
 
+static int bare_builtin_ahead(Compiler *c, int id, int self, const char *nm);
+/* See call_plan.h. */
+/* What cplan_root_default asks of the program and the tables alone, once per name: the builtin classes whose own
+   method a value of theirs reaches first (the topmost row of each such subtree), whether a builtin below Object
+   answers the name at all, whether the program has a blank slate, and the program's non-module classes a builtin
+   answers the name for ahead of Object (bare_builtin_ahead, which asks a class's chain and includes, not the call:
+   an included Enumerable or Comparable, a builtin superclass), with which of them the default may list (neither
+   Object nor a reopened builtin, which the rows stand for). Kept while the classes, their chains, their
+   includes and their tables (an undef_method the superclass answer reads, comp_table_gen) stay as they were. */
+struct RootAhead {
+  char *name;
+  int nclasses, nbi, ncls, blank, any_below;
+  unsigned shape, mixin, tgen;
+  const char **bi;
+  int *cls;
+  unsigned char *listed;
+};
+static const struct RootAhead *cplan_root_ahead(Compiler *c, int id, const char *name) {
+  struct RootAhead *e = NULL;
+  for (int i = 0; i < c->nroot_ahead && !e; i++) if (!strcmp(c->root_ahead[i].name, name)) e = &c->root_ahead[i];
+  unsigned shape = comp_class_shape_gen();
+  if (e && e->nclasses == c->nclasses && e->shape == shape && e->mixin == c->mixin_gen && e->tgen == comp_table_gen) return e;
+  if (!e) {
+    if (c->nroot_ahead == c->croot_ahead) {
+      c->croot_ahead = c->croot_ahead ? c->croot_ahead * 2 : 16;
+      c->root_ahead = sp_xrealloc(c->root_ahead, sizeof *c->root_ahead * (size_t)c->croot_ahead);
+    }
+    e = &c->root_ahead[c->nroot_ahead++];
+    memset(e, 0, sizeof *e);
+    if (!(e->name = strdup(name))) cplan_oom();
+  }
+  const char *obj = core_class_name(CORE_OBJECT);
+  e->nclasses = c->nclasses; e->shape = shape; e->mixin = c->mixin_gen; e->tgen = comp_table_gen;
+  e->nbi = e->ncls = e->blank = 0;
+  e->any_below = builtin_answers_ahead_of(obj, name, NULL);
+  const BuiltinClass *r;
+  for (int i = 0; (r = builtin_class_at(i)); i++)
+    if ((r->flags & BC_CLASS) && builtin_answers_first_ahead_of(r->name, name, obj)) {
+      e->bi = sp_xrealloc(e->bi, sizeof *e->bi * (size_t)(e->nbi + 1));
+      e->bi[e->nbi++] = r->name;
+    }
+  e->cls = sp_xrealloc(e->cls, sizeof *e->cls * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
+  e->listed = sp_xrealloc(e->listed, (size_t)(c->nclasses > 0 ? c->nclasses : 1));
+  int oc = comp_core_class(c, CORE_OBJECT);
+  for (int k = 0; k < c->nclasses; k++) {
+    e->blank |= class_is_blank_slate(c, k);
+    if (comp_class_is_module(c, &c->classes[k]) || !bare_builtin_ahead(c, id, k, name)) continue;
+    e->listed[e->ncls] = k != oc && !is_builtin_reopen(c->classes[k].name);
+    e->cls[e->ncls++] = k;
+  }
+  return e;
+}
+void cplan_root_ahead_free(Compiler *c) {
+  for (int i = 0; i < c->nroot_ahead; i++) {
+    free(c->root_ahead[i].name); free(c->root_ahead[i].bi); free(c->root_ahead[i].cls); free(c->root_ahead[i].listed);
+  }
+  free(c->root_ahead); c->root_ahead = NULL; c->nroot_ahead = c->croot_ahead = 0;
+}
+/* See call_plan.h. */
+int cplan_root_default(Compiler *c, int id, const char **ahead, int cap, int *nahead) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name"), *obj = core_class_name(CORE_OBJECT);
+  int argc = 0;
+  const int *argv = call_args(nt, id, &argc);
+  *nahead = 0;
+  if (!name || nt_ref(nt, id, "receiver") < 0 || cplan_builtin_call(c, id)) return -1;
+  /* (a splatted argument or a block: the root method's binder takes them in forms the default's temps do not
+     hold, and the block is typed for the dispatch's builtin arms) */
+  if (nt_ref(nt, id, "block") >= 0) return -1;
+  for (int a = 0; a < argc; a++) if (nt_kind(nt, argv[a]) == NK_SplatNode) return -1;
+  CallPlan p;
+  cplan_set(&p, -1, -1, UC_NONE, CP_NONE);
+  cplan_root_reopen(c, id, name, obj, CORE_OBJECT, &p);
+  /* (a top-level def is in no class's method table: a boxed call of its name gets a dispatch of the program's
+     classes only where one of them defines the name too, and elsewhere the builtin's arm, so it is held) */
+  if (p.mi < 0 || p.vis_cell || c->scopes[p.mi].class_id < 0 || !cplan_root_reopen_call(c, id, &p)) return -1;
+  const struct RootAhead *e = cplan_root_ahead(c, id, name);
+  /* (a blank slate's instance reaches no Object method: its raise is the dispatch's) */
+  if (e->blank) return -1;
+  if (e->nbi > cap) return -1;
+  for (int i = 0; i < e->nbi; i++) ahead[(*nahead)++] = e->bi[i];
+  /* (a program class of those that reaches the root method, the topmost of each such subtree: the call's own
+     lookup, from its point, as the dispatch's arms are) */
+  int *t = sp_xcalloc((size_t)(e->ncls > 0 ? e->ncls : 1), sizeof *t);
+  for (int i = 0; i < e->ncls; i++) t[i] = call_target(c, id, e->cls[i], name, 0, NULL);
+  for (int i = 0; i < e->ncls; i++) {
+    if (!e->listed[i] || (t[i] >= 0 && t[i] != p.mi)) continue;
+    int covered = 0;
+    for (int j = 0; j < e->ncls && !covered; j++)
+      covered = j != i && t[j] == t[i] && is_descendant(c, e->cls[i], e->cls[j]);
+    if (covered) continue;
+    if (*nahead >= cap) { free(t); return -1; }
+    ahead[(*nahead)++] = c->classes[e->cls[i]].name;
+  }
+  free(t);
+  /* (a name nothing answers ahead of Object's own method is the dispatch's own default's: the builtin trial lands on it) */
+  if (!*nahead && !e->any_below) return -1;
+  return p.mi;
+}
+
 /* See call_plan.h. */
 int cplan_reopen_binding(CallPlan p) {
   return p.mi >= 0 && p.via == UC_REOPEN && p.dispatch == CP_DIRECT ? p.mi : -1;
@@ -1899,9 +1999,12 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p) {
     }
     int imi = call_target(c, id, -1, name, CT_INCLUDED, NULL);
     if (imi >= 0) { cplan_set(p, imi, c->scopes[imi].class_id, UC_INCLUDED, CP_DIRECT); return; }
-    /* outside a class method, self reaches a program's own Object method */
+    /* outside a class method, self reaches a program's own Object method (an instance_eval block's self, a blank
+       slate, none: cplan_self_reaches_object) */
     Scope *self = comp_scope_of(c, id);
-    if (!(self && self->is_cmethod)) cplan_root_reopen(c, id, name, self && self->class_id >= 0 ? cplan_builtin_name_of(c, self->class_id) : "Object", CORE_OBJECT, p);
+    if (!(self && self->is_cmethod) && cplan_self_reaches_object(c, ie_class_of(c, id)))
+      cplan_root_reopen(c, id, name, self && self->class_id >= 0 ? cplan_builtin_name_of(c, self->class_id) : "Object",
+                        CORE_OBJECT, p);
     /* ...unless a descendant of self's class overrides it: a switch on
        self's class, Object's method its default */
     if (p->mi >= 0 && p->via == UC_REOPEN && self && cplan_self_root_override(c, id, self->class_id, p->mi)) {
@@ -9837,7 +9940,8 @@ BareArm cplan_bare_arm(Compiler *c, int id, int self) {
 /* Does a builtin answer name for self ahead of Object's methods, a top-level def among them: the builtin
    superclass above an instance's chain, a builtin module its class includes (Enumerable's, Comparable's), or, for
    a class or module itself, the Module and Class methods (bop_class_answers, the arity tables')? The ranking the owner's row arm
-   makes (bare_arm_lookup), asked of the program's def. */
+   makes (bare_arm_lookup), asked of the program's def, and of a program class a boxed call's root default must leave to
+   the builtin (cplan_root_default). */
 static int bare_builtin_ahead(Compiler *c, int id, int self, const char *nm) {
   int cs = bare_self_class_side(self), argc = 0;
   call_args(c->nt, id, &argc);
@@ -13148,6 +13252,20 @@ static int cpoly_obj_default_n(Compiler *c, int id, const char *name, int kwh, i
   return 1;
 }
 
+/* The root default emit_poly_root_default writes first in the generic
+   `default:` tail: the program's root method (cplan_root_default) for the
+   values no class answers ahead, the builtin default after it; 1 where no
+   class answers ahead, and it is the whole default. */
+static int cpoly_root_default_n(Compiler *c, int id, TyKind ret, int is_setter_val, PolyPlan *p, int *cap) {
+  const char *ahead[CPLAN_ROOT_AHEAD];
+  int nahead = 0, mi = is_setter_val ? -1 : cplan_root_default(c, id, ahead, CPLAN_ROOT_AHEAD, &nahead);
+  if (mi < 0) return 0;
+  Scope *ms = &c->scopes[mi];
+  TyKind rs = repr_method_ret_storage(ms);
+  cpoly_add(p, cap, PA_USER, PA_KEY_DEFAULT, mi, rs, method_is_void(ms) ? PC_VOID : cpoly_conv(ret, rs));
+  return !nahead;
+}
+
 static void cpoly_prearms_n(Compiler *c, int id, const char *name, int argc, const int *argv, TyKind ret,
                             const TyKind *atmp_ty, int kwall_any, int is_setter_val, PolyPlan *p, int *cap) {
   const NodeTable *nt = c->nt;
@@ -13201,7 +13319,9 @@ static void cpoly_prearms_n(Compiler *c, int id, const char *name, int argc, con
       cpoly_str_trial(c, id, name, argc, argv, atmp_ty, ret, p))
     cpoly_trial(p, cap, PT_STR);
   cpoly_cases_n(c, id, name, argc, argv, ret, atmp_ty, &ps, splat_a, p, cap);
-  if (cplan_poly_has_family(p, PB_ND_GENERIC) && !cplan_poly_has_family(p, PB_ND_REPLACE) &&
+  /* (a root default no class answers ahead of is the whole default: no tail after it) */
+  int root_whole = cplan_poly_has_family(p, PB_ND_GENERIC) && cpoly_root_default_n(c, id, ret, is_setter_val, p, cap);
+  if (cplan_poly_has_family(p, PB_ND_GENERIC) && !root_whole && !cplan_poly_has_family(p, PB_ND_REPLACE) &&
       !cplan_poly_has_family(p, PB_ND_UPTO) &&
       !cplan_poly_has_family(p, PB_ND_ROUND) && !cplan_poly_has_family(p, PB_ND_NUM) &&
       !cpoly_obj_default_n(c, id, name, kwh, pos_argc, splat_a, p, cap))

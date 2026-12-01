@@ -834,6 +834,56 @@ static int cbody_class_side_answers(Compiler *c, int id, int body, const char *n
   return comp_cbody_call_mi(c, id, nm) >= 0 ||
          builtin_answers_ahead_of(comp_class_is_module(c, &c->classes[body]) ? "Module" : "Class", nm, "Object");
 }
+/* The instance_eval or instance_exec call whose literal block holds node
+   id, the innermost, or -1: none up to the def, class, module or lambda
+   around it (a `&` proc's body is the proc's literal's, not the call's). */
+static int ie_literal_block_call(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents((NodeTable *)nt);
+  for (int n = id, p; n >= 0 && (p = par[n]) >= 0; n = p) {
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_scope_owner_kind(k) || k == NK_LambdaNode) return -1;
+    if (k == NK_CallNode && nt_kind(nt, n) == NK_BlockNode && nt_ref(nt, p, "block") == n &&
+        is_instance_eval_family(nt_str(nt, p, "name"))) return p;
+  }
+  return -1;
+}
+/* Does bare call id of name nm, a method the program adds to Object, take
+   self (desugar_bare_object_reopen_calls)? In an instance_eval block self
+   is the receiver: in a literal block the record runs at once on it
+   (elab_ie_runs_block_now), an instance of a program class, whose own
+   chain is asked first (a blank slate's has no Object method); in any
+   other, the call is left as it is. Elsewhere self is the class or main
+   the code runs on. */
+static int bare_object_reopen_takes_self(Compiler *c, int id, const char *nm, int obj) {
+  int iec = ie_class_of(c, id);
+  if (iec >= 0) {
+    int q = ie_literal_block_call(c, id);
+    return q >= 0 && elab_ie_runs_block_now(c, nt_str(c->nt, q, "name")) && !class_is_blank_slate(c, iec) &&
+           call_target(c, id, iec, nm, 0, NULL) < 0;
+  }
+  Scope *sc = comp_scope_of(c, id);
+  int body = (!sc || !sc->name) ? c->node_cbody[id] : -1, cls = sc ? sc->class_id : -1;
+  if (body >= 0 && cbody_class_side_answers(c, id, body, nm)) return 0;
+  if (sc && sc->is_cmethod) return 0;
+  if (cls >= 0) {
+    if (cls == obj || comp_class_is_module(c, &c->classes[cls])) return 0;
+    if (call_target(c, id, cls, nm, 0, NULL) >= 0) return 0;
+  }
+  /* at the top level self is main, an Object; there and in a class
+     body, a top-level `def` of the name is the one the bare call means,
+     and in top-level code so is a module main extends (main's singleton
+     class, asked ahead of Object) */
+  else {
+    /* (on main's chain at the call, Object's own entry is met only past main's singleton and its extends, and
+       from the point its include or def runs: the main-chain fact) */
+    int st = cplan_main_chain_step(c, id, nm);
+    if (st >= 0 && st != EMC_OWN && st != EMC_PREPEND && st != EMC_INCLUDE) return 0;
+    if (st < 0 ? (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0 || comp_main_extend_defines(c, id, nm))
+               : (st == EMC_OWN && call_target(c, id, -1, nm, CT_TOP, NULL) >= 0)) return 0;
+  }
+  return 1;
+}
 /* A method the program adds to Object (`class Object; def helper ...`) is
    every object's, so a receiverless `helper` in another class's instance
    method is `self.helper` (#5779). A class's chain stops short of Object, so
@@ -842,8 +892,9 @@ static int cbody_class_side_answers(Compiler *c, int id, int body, const char *n
    Object's method. Give it self, at the top level too, where self is main,
    and in a class or module body, where self is the class (when neither its
    class methods nor Class's or Module's own answer the name, which CRuby's
-   lookup meets first). A module's method runs on its includer and an
-   instance_eval block on its receiver; both are left as they were. */
+   lookup meets first), and in an instance_eval block on a program class's
+   instance whose chain lacks it. A module's method runs on its includer,
+   and is left as it was. */
 int desugar_bare_object_reopen_calls(Compiler *c) {
   int obj = comp_core_class(c, CORE_OBJECT);
   if (obj < 0) return 0;
@@ -853,28 +904,7 @@ int desugar_bare_object_reopen_calls(Compiler *c) {
     if (nt_ref(nt, id, "receiver") >= 0 || id >= c->node_cap) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || call_target(c, id, obj, nm, CT_OWN, NULL) < 0) continue;
-    /* (in an instance_eval block self is the receiver) */
-    Scope *sc = comp_scope_of(c, id);
-    if (ie_class_of(c, id) >= 0) continue;
-    int body = (!sc || !sc->name) ? c->node_cbody[id] : -1, cls = sc ? sc->class_id : -1;
-    if (body >= 0 && cbody_class_side_answers(c, id, body, nm)) continue;
-    if (sc && sc->is_cmethod) continue;
-    if (cls >= 0) {
-      if (cls == obj || comp_class_is_module(c, &c->classes[cls])) continue;
-      if (call_target(c, id, cls, nm, 0, NULL) >= 0) continue;
-    }
-    /* at the top level self is main, an Object; there and in a class
-       body, a top-level `def` of the name is the one the bare call means,
-       and in top-level code so is a module main extends (main's singleton
-       class, asked ahead of Object) */
-    else {
-      /* (on main's chain at the call, Object's own entry is met only past main's singleton and its extends, and
-         from the point its include or def runs: the main-chain fact) */
-      int st = cplan_main_chain_step(c, id, nm);
-      if (st >= 0 && st != EMC_OWN && st != EMC_PREPEND && st != EMC_INCLUDE) continue;
-      if (st < 0 ? (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0 || comp_main_extend_defines(c, id, nm))
-                 : (st == EMC_OWN && call_target(c, id, -1, nm, CT_TOP, NULL) >= 0)) continue;
-    }
+    if (!bare_object_reopen_takes_self(c, id, nm, obj)) continue;
     int sn = nt_new_node(nt, "SelfNode");
     if (sn < 0) continue;
     comp_grow_node_arrays(c);

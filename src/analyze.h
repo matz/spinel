@@ -694,6 +694,11 @@ int elab_runs_before(Compiler *c, int node, int at);
    one it defines by that name anywhere (elab_names_method), or a
    method_missing? (NULL: not known, so it may.) */
 int elab_program_may_take(Compiler *c, const char *nm);
+/* does an instance_eval or instance_exec named nm run its literal block once,
+   on its receiver, before it answers: no method of the program's may take
+   the call (elab_program_may_take)? The record places such a block at its
+   call, and a bare call in it may take the receiver as self. */
+int elab_ie_runs_block_now(Compiler *c, const char *nm);
 /* the scope walk made method scope `scope` of def or define_method node
    `node`: the record's version of it holds it (LrDef.scope) */
 void elab_def_scope(Compiler *c, int node, int scope);

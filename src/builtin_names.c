@@ -2813,6 +2813,19 @@ int builtin_answers_ahead_of(const char *cls, const char *m, const char *root) {
   for (int i = 0; !below && i < t->nanc; i++) below = !strcmp(t->ancestors[i], root);
   return below && bmt_ancestors_have(t, m, 0, must, 0, root, NULL) != 0;
 }
+/* See builtin_names.h. */
+int builtin_answers_first_ahead_of(const char *cls, const char *m, const char *root) {
+  if (!builtin_answers_ahead_of(cls, m, root)) return 0;
+  /* (a superclass with a class row of its own that answers too lists the subtree; one with none, Random's
+     Random::Base, leaves it to cls) */
+  const BuiltinMethodTable *t = bmt_find(cls);
+  for (int i = 1; t && i < t->nanc; i++) {
+    const BuiltinMethodTable *a = bmt_find(t->ancestors[i]);
+    int slot = a && !a->module ? builtin_core_class_slot(a->name) : -1;
+    if (slot >= 0 && (builtin_class_at(slot)->flags & BC_CLASS) && builtin_answers_ahead_of(a->name, m, root)) return 0;
+  }
+  return 1;
+}
 /* The class or module of CRuby's tables whose instance method m a `super` reaches from a program class under
    builtin class root: the first ancestor of root's table with m (any visibility, in a library the program has),
    by its table name; NULL for none, and where an ancestor with no table of its own lies ahead (StringIO's

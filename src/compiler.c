@@ -2702,7 +2702,7 @@ int comp_name_reader_any(Compiler *c, const char *name) {
 /* See compiler.h. */
 int comp_poly_arm_reader_any(Compiler *c, const char *name, int argc) {
   /* (a candidate scan: does any class of the program, at any point, give the name an arm; no call's point is asked, and
-     an accessor with versions is an `accessor` table answer. poly_name_user_claimed keeps its answer per name where
+     an accessor with versions is an `accessor` table answer. cplan_boxed_own_arm keeps its answer per name where
      the scope index is frozen; the analysis's and the emitters' other callers ask it directly) */
   int nm = -1;
   const int *resp = comp_name_responders_nodep(c, name, 0, &nm);

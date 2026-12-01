@@ -1,0 +1,31 @@
+deliver/1: need/0: mixed/1: mixed/-3: parts/0: parts/1: parts/0&: parts/1&: .local/0: plain/1 strict/0: strict/1: .new/0:
+new -> a ExtKw::Mailer
+deliver -> "h:25 msg x3"
+deliver -> "h:25 msg x3"
+deliver -> "h:25 msg x1"
+deliver raised ArgumentError: unknown keyword: :nope
+deliver raised TypeError: no implicit conversion of String into Hash
+deliver raised ArgumentError: wrong number of arguments (given 0, expected 1)
+need -> "f->t"
+need raised ArgumentError: missing keyword: :from
+need raised ArgumentError: missing keywords: :to, :from
+mixed -> "a=msg b=1 r=0 k=5 o=2 rest="
+mixed -> "a=msg b=7 r=2 k=5 o=2 rest=z"
+parts -> "10+11"
+parts -> "10-11-12-13-14-15-16"
+plain -> "a,b"
+plain raised ArgumentError: wrong number of arguments (given 0, expected 1)
+strict -> ""
+strict -> "a,b"
+strict raised ArgumentError: no keywords accepted
+no method secret
+local -> a ExtKw::Mailer
+deliver -> "localhost:26 msg x3"
+new -> a ExtKw::Mailer
+deliver -> "made:9 msg x3"
+new raised ArgumentError: missing keyword: :host
+new raised ArgumentError: unknown keyword: :nope
+need/0: mixed/1: mixed/-3: parts/0: parts/1: parts/0&: parts/1&: plain/1 strict/0: strict/1: deliver/1: .new/0: .local/0:
+new -> a ExtKw::Bulk
+deliver -> "[t] b:25 msg x1"
+check -> "localhost:2525 in x3 | b->a | a=s b=1 r=0 k=2 o=2 rest= | 0+2 | [t] b:1 x x1"

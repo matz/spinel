@@ -19,7 +19,7 @@ static void news(const char *what, sp_RbVal k) {
   const sp_ext_method *m = sp_ext_methods((int)k.cls_id);
   printf("%s:", what);
   for (; m && m->name; m++)
-    if (m->singleton && !strcmp(m->name, "new")) printf(" new/%d%s", m->argc, m->block ? "&" : "");
+    if (m->singleton && !strcmp(m->name, "new")) printf(" new/%d%s%s", m->argc, m->block ? "&" : "", m->kw ? ":" : "");
   puts("");
 }
 
@@ -117,8 +117,9 @@ int main(void) {
   /* an initialize under a visibility call */
   news("Priv", k[13]);
   make(k[13], 1, a, "x");
-  /* no row: a class under StandardError, a keyword parameter, the
-     initialize of a module, a constant of the class's own name */
+  /* no row: a class under StandardError, the initialize of a module, a
+     constant of the class's own name. A keyword parameter: a row that
+     takes keywords (`:`; methods_kw_host.c has the calls) */
   news("Oops", oops);
   news("Kw", k[11]);
   news("Mixed", k[12]);

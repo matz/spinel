@@ -70,8 +70,9 @@ int main(void) {
   /* a module of the leaf name of an included one, which the class does
      not include */
   call(r, "alt", 0, NULL);
-  /* not in the table: private, a keyword parameter */
+  /* not in the table: private */
   call(r, "hid", 0, NULL);
+  /* a keyword parameter: a call with no keyword takes the default */
   call(r, "kw", 0, NULL);
   return 0;
 }

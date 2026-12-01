@@ -18992,3 +18992,160 @@ int ver_entries_demand(Compiler *c) {
     ver_memo_drop(c);   /* (the versions kept before the entries and the writes are asked again) */
   return any || late || new_guard;
 }
+
+/* The class whose instance is self in scope s when s is a top-level copy
+   of an Integer, Float or Comparable reopening's method (`__int_cmp__0`,
+   self its `__self` parameter, desugar_builtin_scalar_defs), else -1. */
+static int scalar_copy_self_class(Compiler *c, const Scope *s) {
+  if (!s || !s->name || s->class_id >= 0 || !s->pnames || s->nparams < 1 || !s->pnames[0] ||
+      !sp_streq(s->pnames[0], "__self")) return -1;
+  if (!strncmp(s->name, "__int_", 6)) return comp_core_class(c, CORE_INTEGER);
+  if (!strncmp(s->name, "__flt_", 6)) return comp_core_class(c, CORE_FLOAT);
+  if (!strncmp(s->name, "__cmp_", 6)) return comp_core_class(c, CORE_COMPARABLE);
+  return -1;
+}
+
+/* The visibility vcid's method vnm has for an explicit-receiver call at
+   node id: the declared one, except that a protected method is public to a
+   caller whose self is an instance of the declaring class. */
+int method_vis_for_caller(Compiler *c, int id, int vcid, const char *vnm) {
+  int owner = -1;
+  int vis = cplan_method_vis(c, id, vcid, vnm, 0, &owner);
+  /* A self receiver is the caller, including inside a rebound block. */
+  if (vis == SP_VIS_PROTECTED && nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) == NK_SelfNode &&
+      !nt_str(c->nt, id, "vis_enforce")) return SP_VIS_PUBLIC;
+  if (vis == SP_VIS_PROTECTED) {
+    /* the caller's self must be an instance of the declaring class: that
+       class itself or a descendant; in a block that may run with another
+       self, that self (cplan_protected_caller). Where nothing tells, the
+       visibility is the plan's at no point, the declared one, read with the
+       scope's self, as where the record holds no body versions */
+    Scope *cs = comp_scope_of(c, id);
+    int scope = (cs && !cs->is_cmethod) ? cs->class_id : -1;
+    if (scope < 0 && cs && !cs->is_cmethod) scope = scalar_copy_self_class(c, cs);
+    int caller = cplan_protected_caller(c, id, scope);
+    if (caller == CPLAN_SELF_UNKNOWN) {
+      caller = scope;
+      vis = cplan_method_vis(c, -1, vcid, vnm, 0, &owner);
+    }
+    int singleton = caller == scope && cs && cs->is_cmethod;
+    if (cplan_protected_owner_open(c, singleton ? cs->class_id : caller, singleton, owner))
+      vis = SP_VIS_PUBLIC;
+    /* a call in a module's own method (or a block in it): self there is an
+       instance of a class that includes the module, so the module's
+       protected method is callable on a receiver whose class includes it
+       too (`ch.visit(&block)` inside the module's `visit`) */
+    if (vis == SP_VIS_PROTECTED && caller >= 0 && comp_class_is_module(c, &c->classes[caller])) {
+      int rmi = call_target(c, id, vcid, vnm, 0, NULL);
+      int from_caller = owner == caller ||
+                        (rmi >= 0 && rmi < c->nscopes && c->scopes[rmi].origin_module_ci == caller + 1);
+      if (from_caller && (vcid == caller || cplan_caller_includes_module(c, vcid, caller))) vis = SP_VIS_PUBLIC;
+    }
+  }
+  return vis;
+}
+
+/* The class index a builtin-typed receiver's OWN class reopening declares
+   name's visibility at, when the program reopened it with an explicit
+   `private`/`protected` (or inherited one from a module it included) --
+   -1 when the type has no builtin class, the class was never reopened, or
+   the reopening never touched this name. */
+int cplan_builtin_reopen_vis_class(Compiler *c, int id, TyKind rt, const char *name) {
+  if (!name || ty_is_object(rt)) return -1;
+  int bcls = builtin_class_of_type(rt) ? core_of_type(rt) : -1;
+  int bci = bcls >= 0 ? comp_core_class(c, bcls) : -1;
+  if (bci < 0) return -1;
+  int vis = cplan_method_vis(c, id, bci, name, 0, NULL);
+  return vis == SP_VIS_PUBLIC ? -1 : bci;
+}
+
+static void cplan_resolve_cmethod_vis_refusal(Compiler *c, int id, int vrecv, const char *vnm, CplanVisRefusal *out) {
+  int cid = class_recv_static_ci(c, vrecv);
+  if (cid < 0) cid = self_class_static_ci(c, vrecv);
+  if (cid < 0 || cid >= c->nclasses || cplan_cmethod_visible(c, id, cid, vnm)) {
+    out->kind = CVR_NONE;
+    return;
+  }
+  out->kind = CVR_CMETHOD;
+  out->vcid = cid;
+  out->vis = cplan_method_vis(c, id, cid, vnm, CPV_CMETHOD, NULL);
+}
+
+int cplan_vis_refusal_begin(Compiler *c, int id, CplanVisRefusal *out) {
+  memset(out, 0, sizeof *out);
+  out->vcid = -1;
+  out->vrecv = -1;
+  out->vrt = TY_UNKNOWN;
+  const NodeTable *nt = c->nt;
+  int vrecv = nt_ref(nt, id, "receiver");
+  int stamped = nt_str(nt, id, "vis_enforce") != NULL;
+  int plain = !stamped && vrecv >= 0 && !nt_str(nt, id, "send_blind") &&
+              !nt_int(nt, id, "dyn_arm", 0) && !nt_ignore_visibility(nt, id);
+  if (!stamped && !plain) return 0;
+  /* (a public_send onto self that the bare-call owner gives no self the raise:
+     the visibility is the owner's, which emit_bare_vis_raise renders where
+     every self takes it) */
+  if (stamped && cplan_bare_may_raise(c, id) == 0) return 0;
+  const char *vnm = nt_str(nt, id, "name");
+  out->stamped = stamped;
+  out->plain = plain;
+  out->vrecv = vrecv;
+  out->vnm = vnm;
+  int vcid = -1;
+  if (vrecv >= 0) {
+    TyKind vrt = comp_ntype(c, vrecv);
+    out->vrt = vrt;
+    if (ty_is_object(vrt)) vcid = ty_object_class(vrt);
+    else vcid = cplan_builtin_reopen_vis_class(c, id, vrt, vnm);
+    if (plain && nt_kind(nt, vrecv) == NK_SelfNode) {
+      /* a class body's self is that class: its class methods' visibility
+         (literal `self.` is let through there, nt_ignore_visibility) */
+      if (vcid < 0 && class_body_self_ci(c, vrecv) >= 0) {
+        cplan_resolve_cmethod_vis_refusal(c, id, vrecv, vnm, out);
+        return 0;
+      }
+      if (!self_is_main(c, id)) {
+        vcid = cplan_visibility_class(c, id, vcid);
+        if (vcid < 0) return 0;
+      }
+    }
+    /* public_send refuses Object's private method on any receiver, self too */
+    out->try_object_reopen = ((plain && nt_kind(nt, vrecv) != NK_SelfNode && !nt_int(nt, id, "self_call", 0)) || stamped);
+  }
+  else {
+    Scope *vs = comp_scope_of(c, id);
+    if (vs && vs->class_id >= 0 && !vs->is_cmethod) vcid = vs->class_id;
+  }
+  out->vcid = vcid;
+  return 1;
+}
+
+void cplan_vis_refusal_finish(Compiler *c, int id, CplanVisRefusal *out) {
+  const NodeTable *nt = c->nt;
+  int vrecv = out->vrecv, stamped = out->stamped, plain = out->plain, vcid = out->vcid;
+  const char *vnm = out->vnm;
+  if (plain && nt_kind(nt, vrecv) == NK_SelfNode && cplan_has_method_missing(c, id, vcid, 0)) return;
+  int top_priv = (stamped || (plain && self_is_main(c, id) && nt_kind(nt, vrecv) == NK_SelfNode)) && vnm &&
+                 call_target(c, id, -1, vnm, CT_TOP, NULL) >= 0 && !name_is_synth_method(c, vnm) &&
+                 strncmp(vnm, "__enum_", 7) != 0 &&
+                 (vrecv < 0 ? self_is_main(c, id) : !send_blind_recv_owns(c, id, vrecv, comp_ntype(c, vrecv), vnm));
+  int at_main = top_priv && (vrecv < 0 || plain);
+  if (vnm && vcid < 0 && vrecv >= 0 && !at_main) {
+    cplan_resolve_cmethod_vis_refusal(c, id, vrecv, vnm, out);
+    return;
+  }
+  if (!vnm || (vcid < 0 && !at_main)) return;
+  /* (main's def is private until a word makes it open, as the root lookup has
+     it at the call; where it cannot tell, private) */
+  int top_vis = -1;
+  if (top_priv) cplan_root_method(c, id, core_class_name(CORE_OBJECT), vnm, &top_vis);
+  int vis = top_priv ? (top_vis >= 0 ? top_vis : SP_VIS_PRIVATE)
+          : plain ? method_vis_for_caller(c, id, vcid, vnm)
+                  : cplan_method_vis(c, id, vcid, vnm, 0, NULL);
+  if (vis == SP_VIS_PUBLIC) return;
+  if (!at_main && cplan_guarded_call_visibility(c, id, vcid, vnm)) return;
+  out->kind = CVR_INSTANCE;
+  out->vis = vis;
+  out->vcid = vcid;
+  out->at_main = at_main;
+}

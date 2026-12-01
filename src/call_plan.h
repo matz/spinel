@@ -2611,4 +2611,39 @@ int cplan_reopen_runs_builtin(Compiler *c, int id, int mi);
    run later)? */
 int cplan_runs_before_def_node(Compiler *c, int id, int dn);
 
+/* Visibility decision helpers owned by call_plan (formerly in codegen_call.c). */
+int method_vis_for_caller(Compiler *c, int id, int vcid, const char *vnm);
+int cplan_builtin_reopen_vis_class(Compiler *c, int id, TyKind rt, const char *name);
+
+typedef enum {
+  CVR_NONE = 0,
+  CVR_INSTANCE, /* refuse instance or top-level main call: vis, vcid, at_main */
+  CVR_CMETHOD,  /* refuse class-method call: vis, vcid */
+} CplanVisRefusalKind;
+
+typedef struct {
+  CplanVisRefusalKind kind;
+  int         vis;
+  int         vcid;
+  int         at_main;
+  int         stamped;
+  int         plain;
+  int         vrecv;
+  int         try_object_reopen;
+  TyKind      vrt;
+  const char *vnm;
+} CplanVisRefusal;
+
+/* Phase 1 of call visibility refusal decision: checks call eligibility,
+   resolves receiver visibility class, handles self class-body calls, and
+   sets out->try_object_reopen when Object-reopening refusal applies.
+   Returns 1 if the caller should proceed (checking Object-reopening if
+   requested, then calling cplan_vis_refusal_finish), or 0 if out->kind
+   is already final (CVR_NONE or CVR_CMETHOD). */
+int  cplan_vis_refusal_begin(Compiler *c, int id, CplanVisRefusal *out);
+/* Phase 2 of call visibility refusal decision (after Object-reopening did
+   not refuse): fills out->kind (CVR_NONE, CVR_CMETHOD, or CVR_INSTANCE),
+   out->vis, out->vcid, and out->at_main. */
+void cplan_vis_refusal_finish(Compiler *c, int id, CplanVisRefusal *out);
+
 #endif

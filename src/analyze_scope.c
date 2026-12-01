@@ -1195,8 +1195,6 @@ static void class_reopen_stmt(Compiler *c, int s, int depth) {
     return;
   }
   int bbody = nt_ref(nt, blk, "body");
-  long long line = nt_int(nt, s, "node_line", 0), file = nt_int(nt, s, "node_file", 0),
-            col = nt_int(nt, s, "node_col", 0);
   nt_node_set_ref(nt, blk, "body", -1);
   nt_node_reset_keep_loc(nt, s, "ModuleNode");
   nt_node_set_ref(nt, s, "constant_path", recv);
@@ -1764,8 +1762,7 @@ static int class_superclass_missing(Compiler *c, int id) {
     fprintf(stderr, "spinel: %swarning: the superclass %s names no constant where the class header stands "
                     "(raises NameError when reached)\n", at, msg + strlen("uninitialized constant "));
   }
-  long long ln = nt_int(nt, id, "node_line", 0), fl = nt_int(nt, id, "node_file", 0),
-            col = nt_int(nt, id, "node_col", 0);
+  long long ln = nt_int(nt, id, "node_line", 0), fl = nt_int(nt, id, "node_file", 0);
   if (class_def_builder(nt, id) >= 0)   /* (its call, with the superclass and block) */
     nt_subtree_blank(nt, nt_ref(nt, id, "value"));
   else {
@@ -2140,7 +2137,7 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
        a class constant receiver, `self` in a class body, or no receiver (the
        enclosing class). An arbitrary-instance singleton has no compile-time
        class, so it is not registered (the later call rejects). */
-    int dm_cmethod = dm_is_dm && w.dm_sclass, dm_cls = class_id, dm_ok = dm_is_dm, dm_defer = 0;
+    int dm_cmethod = dm_is_dm && w.dm_sclass, dm_cls = class_id, dm_ok = dm_is_dm;
     if (dm_is_dsm) {
       dm_cmethod = 1;
       NodeKind dsm_rk = nt_kind(c->nt, dm_recv);
@@ -2168,7 +2165,7 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
           (dsm_rk == NK_ConstantReadNode || dsm_rk == NK_LocalVariableReadNode ||
            dsm_rk == NK_InstanceVariableReadNode || dsm_rk == NK_ClassVariableReadNode ||
            dsm_rk == NK_GlobalVariableReadNode)) {
-        dm_ok = 1; dm_defer = 1; dm_cmethod = 0; dm_cls = -1;
+        dm_ok = 1; dm_cmethod = 0; dm_cls = -1;
       }
     }
     /* A define_method in a method's body defines its method when that method
@@ -3850,7 +3847,6 @@ static int sg_chain_link(Compiler *c, SgMap *m, int wnode, int parent_ci) {
   int orig = parent_ci;
   while (orig >= 0 && orig < c->nclasses && c->classes[orig].is_singleton_of)
     orig = c->classes[orig].is_singleton_of - 1;
-  const NodeTable *nt = c->nt;
   char snm[128];
   snprintf(snm, sizeof snm, "%s__sg_%s_%d",
            c->classes[orig].name ? c->classes[orig].name : "Obj", comp_node_tag(c, wnode), m->seq++);
@@ -3874,7 +3870,6 @@ static int sg_chain_link(Compiler *c, SgMap *m, int wnode, int parent_ci) {
 static int sg_get_or_make(Compiler *c, SgMap *m, int wnode, int parent_ci) {
   int cur = sg_map_last(m, wnode);
   if (cur >= 0) return cur;
-  const NodeTable *nt = c->nt;
   char snm[128];
   snprintf(snm, sizeof snm, "%s__sg_%s", c->classes[parent_ci].name ? c->classes[parent_ci].name : "Obj", comp_node_tag(c, wnode));
   ClassInfo *sc = comp_class_new(c, snm, wnode);
@@ -9868,7 +9863,6 @@ static void unbound_module_methods_away(Compiler *c) {
 
 void register_includes(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
-  const NodeTable *nt = c->nt;
   g_list_has_c = c;
   cell_writes_defer(c);
   g_inc_did_clone = 0;

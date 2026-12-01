@@ -23,8 +23,6 @@ static const char *cbi_identity_refusal(Compiler *c, int id, int recv, TyKind rt
    oint producer, applied here because this emitter decides the form. */
 /* A plain answer where the call's consumer wants its oint form (the
    analysis marks the call nullable): wrapped as never nil. */
-static void oint_lift_open(Compiler *c, int id, TyKind t, Buf *b) { if (node_is_oint(c, id)) buf_printf(b, "%s(", oint_of(t)); }
-static void oint_lift_close(Compiler *c, int id, Buf *b) { if (node_is_oint(c, id)) buf_puts(b, ")"); }
 /* The value a raising arm yields in the slot of kind t: nil beside the value
    where the call's consumer takes the oint, raise_tail_value_c's otherwise */
 static const char *raise_tail_c(Compiler *c, int id, TyKind t) { return oint_kind(t) && node_is_oint(c, id) ? oint_nil(t) : raise_tail_value_c(c, t); }
@@ -738,7 +736,7 @@ static int emit_array_block_index(Compiler *c, int id, int recv, TyKind rt, cons
   const NodeTable *nt = c->nt;
   const char *bpo = block_param_name(c, block, 0), *bp = bpo ? rename_local(bpo) : NULL;
   int body = nt_ref(nt, block, "body");
-  int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+  int bn = 0; if (body >= 0) nt_arr(nt, body, "body", &bn);
   if (bn >= 1) {
     int trecv = ++g_tmp, ti = ++g_tmp, tres = ++g_tmp;
     Buf rfi = expr_buf(c, recv);
@@ -1912,7 +1910,7 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
     int blk = nt_ref(nt, id, "block");
     const char *bp = block_param_name(c, blk, 0); if (bp) bp = rename_local(bp);
     int body = nt_ref(nt, blk, "body");
-    int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+    int bn = 0; if (body >= 0) nt_arr(nt, body, "body", &bn);
     if (bn >= 1) {
       int trecv = ++g_tmp, ti = ++g_tmp;
       Buf rb = expr_buf(c, recv);
@@ -2131,7 +2129,7 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
   if ((is_find_alias(name)) && block >= 0 && argc == 0) {
     const char *bp = block_param_name(c, block, 0); if (bp) bp = rename_local(bp);
     int body = nt_ref(nt, block, "body");
-    int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+    int bn = 0; if (body >= 0) nt_arr(nt, body, "body", &bn);
     if (bn >= 1) {
       TyKind et = ty_array_elem(rt);
       int trecv = ++g_tmp, ti = ++g_tmp, tres = ++g_tmp;
@@ -2235,7 +2233,6 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
       int sv = g_indent; g_indent++;
       Buf vb; memset(&vb, 0, sizeof vb); emit_iter_step_tail(c, &st, &vb); g_indent = sv;
       { const char *msfx = nil_store_sfx(c, k, bb[bn - 1]);
-        size_t store_at = g_pre->len;
         /* the value first: what it hoists lands in g_pre ahead of the store */
         Buf sv2; memset(&sv2, 0, sizeof sv2);
         /* the _nilable store takes the block value with its nil */
@@ -3117,7 +3114,7 @@ else {
     at = emit_product_operand(c, argv[0], at, &rb2);
     const char *kb = (at == TY_POLY_ARRAY) ? "Poly" : (array_kind(at) ? array_kind(at) : "Poly");
     int bbody = nt_ref(nt, blk, "body");
-    int bn = 0; const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
+    int bn = 0; if (bbody >= 0) nt_arr(nt, bbody, "body", &bn);
     const char *fp0 = block_param_name(c, blk, 0);
     int ta = ++g_tmp, tb = ++g_tmp, ti = ++g_tmp, tj = ++g_tmp, tpair = ++g_tmp;
     buf_printf(b, "({ sp_%sArray *_t%d = %s; SP_GC_ROOT(_t%d); sp_%sArray *_t%d = %s; SP_GC_ROOT(_t%d);",
@@ -3782,7 +3779,7 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
       nt_ref(nt, id, "block") >= 0) {
     int blk = nt_ref(nt, id, "block");
     int bbody = nt_ref(nt, blk, "body");
-    int bn = 0; const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
+    int bn = 0; if (bbody >= 0) nt_arr(nt, bbody, "body", &bn);
     const char *fp0 = block_param_name(c, blk, 0);
     int nn = argc + 1;
     int *ids = (int *)malloc(sizeof(int) * nn);
@@ -4005,7 +4002,6 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
     int fbody = nt_ref(nt, fblk, "body");
     int fbn = 0; const int *fbb = fbody >= 0 ? nt_arr(nt, fbody, "body", &fbn) : NULL;
     if (fk && fbn > 0) {
-      TyKind et = ty_array_elem(frt);
       int trecv = ++g_tmp, tn = ++g_tmp, ts = ++g_tmp, te = ++g_tmp, ti = ++g_tmp;
       /* (the scope knows the parameter by its own name, not the name an
          inlined body renames it to) */
@@ -4515,7 +4511,7 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
     if (sp_streq(name, "bsearch") && block >= 0) {
       const char *bp = block_param_name(c, block, 0); if (bp) bp = rename_local(bp);
       int body = nt_ref(nt, block, "body");
-      int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+      int bn = 0; if (body >= 0) nt_arr(nt, body, "body", &bn);
       if (bn >= 1) {
         TyKind et = ty_array_elem(rt);
         const char *k = (rt == TY_POLY_ARRAY) ? "Poly" : array_kind(rt);
@@ -5043,7 +5039,6 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
           int late = 0;
           for (int a = 0; a < argc && hb == b && !late; a++) late = order_runs_code(c, argv[a]);
           buf_puts(b, "({ ");
-          size_t hat = hb->len;
           if (hb != b) emit_indent(hb, g_indent);
           buf_printf(hb, "sp_String *_t%d = SP_STR_HDL(%s);", tsb, lbB.p ? lbB.p : srefB.p);
           free(lbB.p); free(srefB.p);
@@ -5139,7 +5134,6 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
         free(hb.p);
         hbind = view_bind_temp(recv, th);
       }
-      size_t recv_at = b->len;
       buf_printf(b, "({ const char *_t%d = ", to); emit_expr(c, recv, b); buf_puts(b, "; (void)_t"); buf_printf(b, "%d; ", to);
       /* a chained bang that changed nothing answers nil, on which this one
          is NoMethodError for its own name, not the FrozenError the
@@ -6211,7 +6205,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
     int mblock = nt_ref(nt, id, "block");
     const char *bp = block_param_name(c, mblock, 0); if (bp) bp = rename_local(bp);
     int mbody = nt_ref(nt, mblock, "body");
-    int mbn = 0; const int *mbb = mbody >= 0 ? nt_arr(nt, mbody, "body", &mbn) : NULL;
+    int mbn = 0; if (mbody >= 0) nt_arr(nt, mbody, "body", &mbn);
     if (mbn >= 1) {
       /* the loop runs on the Array itself (sp_poly_arr_live_recv): what the
          block does to the receiver is what the next step reads, and stays */
@@ -7459,7 +7453,7 @@ int emit_hash_call(Compiler *c, int id, Buf *b) {
                value for each MISSING key instead of raising */
             const char *fp0 = block_param_name(c, fv_blk, 0);
             int fvb = nt_ref(nt, fv_blk, "body");
-            int fvn = 0; const int *fvv = fvb >= 0 ? nt_arr(nt, fvb, "body", &fvn) : NULL;
+            int fvn = 0; if (fvb >= 0) nt_arr(nt, fvb, "body", &fvn);
             buf_puts(b, " else {");
             if (fp0) {
               char keytmp[32]; snprintf(keytmp, sizeof keytmp, "_t%d", tk);
@@ -7882,7 +7876,7 @@ else {
         if (at != rt && (!ty_is_object(at) || obj_container_conv(c, argv[0], at, "to_hash", &mdef) != rt)) return 0;
         /* values that may be nil are read and stored with their nil (D3b-ii) */
         int mvn = oint_kind(vt) && hash_vals_nullable(c, recv);
-        const char *mset = mvn ? "oset" : "set", *mget = mvn ? "vget" : "get";
+        const char *mget = mvn ? "vget" : "get";
         int tr = ++g_tmp, to = ++g_tmp, ti = ++g_tmp, tk = ++g_tmp;
         buf_printf(b, "({ %s _t%d = ", c_type_name(rt), tr); emit_expr(c, recv, b); buf_puts(b, ";");
         int tob = at != rt ? ++g_tmp : 0, byv = repr_of(c, argv[0]).kind == RK_VOBJ;
@@ -8251,7 +8245,7 @@ else {
            rt == TY_INT_INT_HASH || rt == TY_INT_STR_HASH)) {
         /* returns the deleted value (or nil on a miss), then removes the key */
         TyKind vt = ty_hash_val(rt);
-        int th = ++g_tmp, tk = ++g_tmp, tv = ++g_tmp;
+        int th = ++g_tmp, tk = ++g_tmp; (void)++g_tmp;
         if (nt_ref(nt, id, "block") >= 0 && hash_key_foreign(c, argv[0], ty_hash_key(rt))) {
           /* the block receives the missing key, typed as the table's key kind */
           unsupported_feature(c, id, "Hash#delete with a block and a key of another class than the hash's keys");
@@ -9704,10 +9698,6 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         buf_puts(g_pre, ";\n");
       }
       else {
-        /* --share-strings: a parameter that is the shared handle takes the
-           match, a fresh String, as a handle of its own */
-        Scope *sc = comp_scope_of(c, blk);
-        LocalVar *lv = sc ? scope_local(sc, block_param_name(c, blk, 0)) : NULL;
         const char *value = sc_m;
         /* (one representation: the match, an element, into the parameter's face) */
         buf_printf(g_pre, "lv_%s = SP_STR_TO(lv_%s, %s);\n", p0r, p0r, value);
@@ -15590,7 +15580,7 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
 }
 
 /* If `recv` is an index expression `outer[oidx]` (a `[]` CallNode with a single
-   int argument), set *outer/*oidx and return 1. Lets a `[]=`/splice on such a
+   int argument), set *outer and *oidx and return 1. Lets a `[]=`/splice on such a
    receiver write a promoted array back into outer's slot instead of dropping the
    write-back (which would lose a typed->poly promotion for a computed receiver). */
 static int splice_recv_index_slot(Compiler *c, int recv, int *outer, int *oidx) {
@@ -17394,7 +17384,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     const char *ebp = block_param_name(c, eblk, 0);
     const char *ebpn = ebp ? rename_local(ebp) : NULL;
     int ebody = nt_ref(nt, eblk, "body");
-    int ebn = 0; const int *ebb = ebody >= 0 ? nt_arr(nt, ebody, "body", &ebn) : NULL;
+    int ebn = 0; if (ebody >= 0) nt_arr(nt, ebody, "body", &ebn);
     int ts = ++g_tmp, ta = ++g_tmp, ti = ++g_tmp;
     if (an_program_makes_io(c)) {
       /* a boxed IO is read a char per step (sp_poly_each_io), a String
@@ -17441,7 +17431,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     const char *ebp = block_param_name(c, eblk, 0);
     const char *ebpn = ebp ? rename_local(ebp) : NULL;
     int ebody = nt_ref(nt, eblk, "body");
-    int ebn = 0; const int *ebb = ebody >= 0 ? nt_arr(nt, ebody, "body", &ebn) : NULL;
+    int ebn = 0; if (ebody >= 0) nt_arr(nt, ebody, "body", &ebn);
     const char *fn = sp_streq(name, "each_byte") ? "sp_str_bytes" : "sp_str_codepoints";
     int ts = ++g_tmp, ta = ++g_tmp, ti = ++g_tmp;
     if (an_program_makes_io(c)) {
@@ -19154,7 +19144,7 @@ static int emit_poly_scan_block(Compiler *c, int id, Buf *b, const NodeTable *nt
     const char *sp0 = block_param_name(c, sblk, 0);
     const char *sp0r = sp0 ? rename_local(sp0) : NULL;
     int sbody = nt_ref(nt, sblk, "body");
-    int sbn = 0; const int *sbb = sbody >= 0 ? nt_arr(nt, sbody, "body", &sbn) : NULL;
+    int sbn = 0; if (sbody >= 0) nt_arr(nt, sbody, "body", &sbn);
     int re_i = re_lit_index(c, argv[0]);
     TyKind pat_t = comp_ntype(c, argv[0]);
     /* Capturing patterns use the typed String emitter's row binding.

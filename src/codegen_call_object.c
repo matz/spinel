@@ -2025,7 +2025,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
           buf_printf(b, "({ sp_RbVal _sn_%d = ", tsn); emit_expr(c, recv, b);
           buf_printf(b, "; _sn_%d.tag == SP_TAG_NIL ? sp_box_nil() : ", tsn);
           if (g_n_argov < MAX_ARG_OVERRIDE) {
-            int slot3 = view_bind(recv, "_sn_%d", tsn);
+            view_bind(recv, "_sn_%d", tsn);
             int sv_skip3 = g_sn_skip; g_sn_skip = id;
             /* Re-enter with the call's NATURAL type in place of the widened
                poly one: a dispatch that reads it (`poly.include?` declares its
@@ -2124,7 +2124,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         b = &vb2;
         g_pre = &preb;
         if (g_n_argov < MAX_ARG_OVERRIDE) {
-          int slot2 = view_bind(recv, "_sn%d", tsn);
+          view_bind(recv, "_sn%d", tsn);
           int sv_skip = g_sn_skip; g_sn_skip = id;
           /* The call is typed poly but its natural answer may render as a C
              pointer (a poly-hash face answering an array): box the text under
@@ -2328,7 +2328,6 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         if (g_n_argov < MAX_ARG_OVERRIDE) {
           /* the guard proved the scalar non-nil: the re-entry reads its plain
              value (a view-bound node takes no oint wrapper either way) */
-          int slot2 = g_n_argov;
           /* the arguments that run code run first, into their temps, and
              the receiver is read after them: a variable again, a held
              handle as its String */
@@ -2338,7 +2337,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
           if (sn_late == 2) ran_first_bind_read(recv, tsh);
           else if (sn_late) {}
           else if (sn_hold) ran_first_bind(recv, tsb, tsh);
-          else slot2 = sn_scalar ? view_bind(recv, "_snv%d", tsn2) : view_bind(recv, "_sn%d", tsn2);
+          else (void)(sn_scalar ? view_bind(recv, "_snv%d", tsn2) : view_bind(recv, "_sn%d", tsn2));
           int sv_skip = g_sn_skip; g_sn_skip = id;
           /* infer_type widened a C bool answer to poly so the nil arm has
              somewhere to live; the value arm still renders the bool. Emit it

@@ -322,9 +322,9 @@ void emit_inline_bind_params(Compiler *c, Scope *m, int args, const int *argv, i
   if (nt_argv_only_forwarding(nt, argv, argc))
     fwd_encl = comp_scope_of(c, argv[0]);
   /* A trailing keyword-hash arg binds by param name, not positionally. */
-  int kwh = -1, pos_argc = argc;
+  int kwh = -1;
   if (nt_argv_kwh(nt, argv, argc) >= 0) {
-    kwh = argv[argc - 1]; pos_argc = argc - 1;
+    kwh = argv[argc - 1];
   }
   /* The `**` operands, the positionals evaluated ahead of them and a splat
      spread below are call-site code, like each argument the loop binds:
@@ -2440,7 +2440,6 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
     bi_block_side(bi);
     buf_setf(&rest_lv, "%s", rename_local(brest));
     bi_method_side(bi);
-    const char *brestr = rest_lv.p;
     /* Build into a fresh temp, assign the rest param LAST: a yielded arg can
        reference the same (renamed) C slot the rest param occupies -- e.g. a
        sole-rest block whose name collides with the inlined method's own
@@ -3568,7 +3567,7 @@ int emit_poly_recv_block_value(Compiler *c, int id, Buf *b) {
   Buf rb; memset(&rb, 0, sizeof rb);
   emit_boxed(c, recv, &rb);
   Buf sb; memset(&sb, 0, sizeof sb);
-  int slot = view_bind_temp(recv, tr);
+  view_bind_temp(recv, tr);
   int ok = emit_poly_recv_block_dispatch_x(c, id, &sb, 1, tr);
   view_unbind(g_n_argov - 1);
   if (ok && sb.p)

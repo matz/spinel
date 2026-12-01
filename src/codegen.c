@@ -3529,10 +3529,8 @@ static int emit_boxed_self_chain(Compiler *c, int node, Buf *b) {
      box and the freeze take that temp, never the variable read after the
      block ran. */
   int th = -1, mark = g_n_argov, sv_h = -1, bound = 0;
-  size_t pre_at = g_pre ? g_pre->len : 0, b_at = b->len;
   if (g_pre && strbuf_chain_has_block(c, node)) {
     th = ++g_tmp;
-    size_t at = g_pre->len;
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n", th, sb.p ? sb.p : "NULL", th);
     /* (the base's read held ahead of the statement is its handle, as
@@ -3888,7 +3886,7 @@ static int lv_is_write_or_target(NodeKind k) {
    qualifier this replaces was sound but pessimized hot loops that merely sit in
    the same method as an unrelated begin).
 
-   Returns the list of such names via *out/*nout (names borrow the node table's
+   Returns the list of such names via *out and *nout (names borrow the node table's
    storage; the array is the caller's to free). Sets *all = 1 when a bare
    (method-level) RescueNode -- one not nested in any BeginNode -- protects the
    whole body, in which case every local needs volatile and *out stays NULL. */
@@ -6707,7 +6705,6 @@ static const char *gc_temp_arr_or_nil_ivar(Compiler *c, Scope *s, const char *fn
                                            const char *rootline, const char *tname) {
   if (s->class_id < 0 || s->class_id >= c->nclasses) return 0;
   /* the declaration sits just before the root: `sp_RbVal _tN = <init>;` */
-  size_t off = (size_t)(rootline - fn);
   char decl[320];
   snprintf(decl, sizeof decl, "sp_RbVal %s = ", tname);
   /* the last one before the root, found walking back from it: a scan from
@@ -8165,9 +8162,6 @@ static void gc_wb_insert_seg(Compiler *c, Buf *b, size_t fn_off) {
        statement expression the general form needs (8% vs noise on optcarrot).
        Anything else, and any store inside a larger expression, takes the
        wrapper, which evaluates the object exactly once. */
-    int simple = 1;
-    for (size_t k = st; k < i; k++)
-      if (!isalnum((unsigned char)b->p[k]) && b->p[k] != '_') { simple = 0; break; }
     size_t bol = st;
     while (bol > fn_off && b->p[bol-1] != '\n' && b->p[bol-1] != ';' && b->p[bol-1] != '{') bol--;
     int at_stmt = 1;
@@ -9193,19 +9187,6 @@ const char *proc_post_name(Compiler *c, int create, int idx) {
    with no parameters node at all, so the classifier must derive them from the
    used-name set. Returns the highest _N used (0 when none). Only meaningful
    when the proc declares no explicit parameters (Ruby forbids mixing). */
-/* The names the proc's OWN body reads, leaving out nested blocks and
-   lambdas: a `_1` in `-> { xs.map { _1 } }` is the inner block's parameter,
-   and counting it made the lambda demand an argument it does not take. */
-static void proc_collect_used_shallow(Compiler *c, int id, NameSet *out) {
-  if (id < 0) return;
-  NodeKind k = nt_kind(c->nt, id);
-  if (nt_is_block_kind(k)) return;
-  if (k == NK_LocalVariableReadNode) nameset_add(out, nt_str(c->nt, id, "name"));
-  int nr = nt_num_refs(c->nt, id);
-  for (int i = 0; i < nr; i++) { int ch = nt_ref_at(c->nt, id, i); if (ch >= 0) proc_collect_used_shallow(c, ch, out); }
-  int na = nt_num_arrs(c->nt, id);
-  for (int i = 0; i < na; i++) { int n = 0; const int *ids = nt_arr_at(c->nt, id, i, &n); for (int j = 0; j < n; j++) if (ids[j] >= 0) proc_collect_used_shallow(c, ids[j], out); }
-}
 int proc_opt_count(Compiler *c, int create) {
   int pn = proc_params_node(c, create);
   if (pn < 0) return 0;
@@ -14760,9 +14741,7 @@ static void emit_obj_to_h_dispatch(Compiler *c, Buf *b) {
     buf_printf(b, "      sp_%s *o = (sp_%s *)v.v.p; (void)o;\n", ci->c_name, ci->c_name);
     buf_puts(b, "      sp_SymPolyHash *h = sp_SymPolyHash_new(); SP_GC_ROOT(h);\n");
     for (int j = 0; j < ci->nmembers; j++) {
-      TyKind mt = ci->ivar_types[j];
       const char *iv = ci->ivars[j] + 1;  /* member name, sans @ (sym key) */
-      const char *ivf = iv_c(iv);          /* C field id (mangled member) */
       buf_printf(b, "      sp_SymPolyHash_set(h, sp_sym_intern(\"%s\"), ", iv);
       emit_member_boxed(c, i, j, b);
       buf_puts(b, ");\n");
@@ -14819,8 +14798,6 @@ static void emit_obj_struct_values_dispatch(Compiler *c, Buf *b) {
     buf_printf(b, "      sp_%s *o = (sp_%s *)v.v.p; (void)o;\n", ci->c_name, ci->c_name);
     buf_puts(b, "      sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);\n");
     for (int j = 0; j < ci->nmembers; j++) {
-      TyKind mt = ci->ivar_types[j];
-      const char *ivf = iv_c(ci->ivars[j] + 1);
       buf_puts(b, "      sp_PolyArray_push(a, ");
       emit_member_boxed(c, i, j, b);
       buf_puts(b, ");\n");
@@ -26518,7 +26495,6 @@ char *codegen_program(const NodeTable *nt) {
         NodeKind sk = nt_kind(c->nt, tbody[k]);
         if (sk != NK_PreExecutionNode) continue;
         int stmts = nt_ref(c->nt, tbody[k], "statements");
-        size_t begin_at = body->len;
         EMIT_COLLECT_UNIT(emit_stmts(c, stmts, body, 1));
    /* (before main_body_split) */
       }

@@ -999,11 +999,9 @@ int emit_op_method_bind(Compiler *c, const BopCtx *x, Buf *b) {
    return ABI a later `.call` reads back. Falls back to the generic runtime
    trampoline when the target is unresolved. */
 int emit_op_method_to_proc(Compiler *c, const BopCtx *x, Buf *b) {
-  const NodeTable *nt = c->nt;
   int recv = x->recv;
   CallPlan plan = cplan_method_call(c, x->id);
   int mn = plan.method_node, target = plan.mi;
-  int target_recvless = (mn >= 0 && nt_ref(nt, mn, "receiver") < 0);
   if (plan.dispatch == CP_DIRECT) {
     Scope *tm = &c->scopes[target];
     int np = tm->nparams;
@@ -2302,7 +2300,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d);\n", tq, rq.p ? rq.p : "NULL", tq);
       free(rq.p);
-      int slot = view_bind_temp(recv, tq);
+      view_bind_temp(recv, tq);
       int sv = g_sn_proc_node; g_sn_proc_node = id;
       Buf cb; memset(&cb, 0, sizeof cb);
       /* an Integer / Float answer is an sp_oint: nil for the skipped call,
@@ -3797,7 +3795,8 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         int pass = pi == 0 ? 2 : pi == 1 ? 0 : 1;   /* nil (void), int, poly */
         const char *rty = pass == 2 ? "void" : (pass == 0) ? "sp_int" : "sp_RbVal";
         const char *bo = (pass == 0) ? boxopen : "";
-        buf_printf(b, pass == 2 ? "(((sp_BoundMethod *)_t%d.v.p)->legacy_ret == SP_BM_RET_NIL ? (" : pass == 0 ? "(((sp_BoundMethod *)_t%d.v.p)->legacy_ret != SP_BM_RET_POLY ? " : "", t);
+        if (pass != 1)
+          buf_printf(b, pass == 2 ? "(((sp_BoundMethod *)_t%d.v.p)->legacy_ret == SP_BM_RET_NIL ? (" : "(((sp_BoundMethod *)_t%d.v.p)->legacy_ret != SP_BM_RET_POLY ? ", t);
         buf_printf(b, "%s((%s (*)(void *", bo, rty);
         for (int k = 0; k < argc; k++) buf_printf(b, ", %s", aty);
         buf_printf(b, "))(uintptr_t)((sp_BoundMethod *)_t%d.v.p)->fn)((void *)((sp_BoundMethod *)_t%d.v.p)->self", t, t);
@@ -3814,7 +3813,8 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         int pass = pi == 0 ? 2 : pi == 1 ? 0 : 1;   /* nil (void), int, poly */
         const char *rty = pass == 2 ? "void" : (pass == 0) ? "sp_int" : "sp_RbVal";
         const char *bo = (pass == 0) ? boxopen : "";
-        buf_printf(b, pass == 2 ? "(((sp_BoundMethod *)_t%d.v.p)->legacy_ret == SP_BM_RET_NIL ? (" : pass == 0 ? "(((sp_BoundMethod *)_t%d.v.p)->legacy_ret != SP_BM_RET_POLY ? " : "", t);
+        if (pass != 1)
+          buf_printf(b, pass == 2 ? "(((sp_BoundMethod *)_t%d.v.p)->legacy_ret == SP_BM_RET_NIL ? (" : "(((sp_BoundMethod *)_t%d.v.p)->legacy_ret != SP_BM_RET_POLY ? ", t);
         buf_printf(b, "%s((%s (*)(", bo, rty);
         for (int k = 0; k < argc; k++) buf_printf(b, "%s%s", k ? ", " : "", aty);
         if (argc == 0) buf_puts(b, "void");

@@ -4797,7 +4797,6 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     /* fold into a local's type or an ivar's type (an empty `@buf=[]` filled by
        `@buf << x` infers its element type the same way a local does) */
     TyRef slot = NULL;
-    LocalVar *slot_lv = NULL;   /* the local whose type slot is, if one */
     int slot_reset = 0;  /* slot is a plain local, reset+recomputed per iteration:
                             net change is the stash compare's job, not this site's */
     const char *watch_nm = NULL;  /* the ivar's name, NULL for a local */
@@ -5014,7 +5013,6 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         if (table_row_alias(c, rnm, lsc, 0)) continue;
       }
       slot = &lv->type;
-      slot_lv = lv;
       slot_reset = !lv->is_param && !lv->is_block_param && !lv->rbs_seeded;
     }
     else if (rk == NK_InstanceVariableReadNode) {
@@ -16039,7 +16037,6 @@ static TyKind bs_join(TyKind a, TyKind b) {
    never arrives (void: a call that raises before the block runs, a pruned
    method's body) binds nothing, so it says nothing of the parameter. */
 static TyKind bs_value(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
   TyKind t = v >= 0 ? infer_type(c, v) : TY_NIL;
   if (t == TY_UNKNOWN && node_is_empty_container(c, v)) t = TY_POLY;
   if (t == TY_VOID) t = TY_UNKNOWN;
@@ -18920,10 +18917,6 @@ int curry_apply_info(Compiler *c, int node, int *out_complete, TyKind *out_ret) 
 }
 
 
-/* Locate the innermost same-scope StatementsNode and the index of the top-level
-   statement whose subtree contains `id`. Returns 1 with *out_st
-
-
 /* ---- Destructuring block parameters -----------------------------------
  * A parenthesized block parameter (`|a, (b, c), d|`, `|a, (*), b|`) is parsed
  * as a MultiTargetNode in the requireds list. The per-iterator binding sites
@@ -21441,7 +21434,6 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
       int recv_is_const = nt_type(nt, recv) &&
                           (nt_is_const_ref_kind(nt_kind(nt, recv)));
       if (mi < 0 && sp_streq(name, "new") && recv_is_const) {
-        const char *cname = nt_str(nt, recv, "name");
         int cid = const_node_class_index(c, recv);
         if (cid >= 0) mi = cplan_hook_target(c, id, cid, "initialize", NULL);
       }
@@ -22723,7 +22715,6 @@ int backprop_call_target(Compiler *c, int call_id) {
   }
   NodeKind rk = nt_kind(nt, recv);
   if (nt_is_const_ref_kind(rk)) {
-    const char *cn = key_name(c, recv);   /* NULL for a non-flat path */
     int ci = const_node_class_index(c, recv);
     return ci >= 0 ? call_target(c, call_id, ci, name, CT_CMETHOD, NULL) : -1;
   }

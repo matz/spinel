@@ -2646,11 +2646,11 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
        a later write had made a poly array */
     if (ivcls2 < 0) ivcls2 = c->toplevel_class;
     TyKind ivt2 = TY_UNKNOWN;
-    int ivnull2 = 0, iveh2 = 0;
+    int iveh2 = 0;
     if (ivcls2 >= 0) {
       int iv2 = comp_ivar_index(&c->classes[ivcls2], nm);
       if (iv2 >= 0) {
-        ivt2 = c->classes[ivcls2].ivar_types[iv2]; ivnull2 = c->classes[ivcls2].ivar_nullable_int[iv2];
+        ivt2 = c->classes[ivcls2].ivar_types[iv2];
         iveh2 = repr_of_ivar(c, ivcls2, iv2).elems_handle;
       }
     }
@@ -3001,7 +3001,6 @@ void emit_cvar_undeclared_raise(Compiler *c, int id, const HolderRef *h, Buf *b)
 static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {
   if (ty_k == NK_InstanceVariableReadNode) {
     const char *nm = nt_str(nt, id, "name");  /* "@x" */
-    Scope *cs = comp_scope_of(c, id);
     Repr rp = repr_of(c, id);
     /* A POLY ivar handed to a parameter the callee appends to in place: a
        plain String it holds becomes the shared handle and is stored back

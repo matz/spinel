@@ -2555,7 +2555,6 @@ int subtree_has_param_named_pub(const Compiler *c, int id, const char *nm) {
 static int subtree_has_param_named(const Compiler *c, int id, const char *nm) {
   const NodeTable *nt = c->nt;
   if (id < 0) return 0;
-  const char *ty = nt_type(nt, id);
   NodeKind k = nt_kind(nt, id);
 
   /* numbered params (_1.._9): the NumberedParametersNode carries no child
@@ -4105,25 +4104,6 @@ static int strbuf_bang_self_local_at(const Compiler *c, int v) {
          (rr < 0 || rrk == NK_SelfNode || rrk == NK_LocalVariableReadNode || rrk == NK_InstanceVariableReadNode) &&
          strbuf_call_reads_handle((Compiler *)c, r);
 }
-/* Is recv a demand-marked reader call typed as the handle, whose emitted
-   read is the sp_String * itself (strbuf_slot_text's call arm)? */
-/* --share-strings: is call n an attr reader whose field is a box (an ivar
-   that also holds nil or another class), so its read is an sp_RbVal that
-   holds the handle? */
-static int strbuf_reader_field_boxed(Compiler *c, int n) {
-  int recv = nt_ref(c->nt, n, "receiver"), cid;
-  MethodLookup ml = { .def_class = -1 };
-  const char *name = nt_str(c->nt, n, "name");
-  if (recv < 0 || !name || nt_ref(c->nt, n, "arguments") >= 0) return 0;
-  TyKind rt = comp_ntype(c, recv);
-  if (!ty_is_object(rt) || !call_attr_target(c, -1, (cid = ty_object_class(rt)), name, 0, &ml)) return 0;
-  int defc = ml.def_class;
-  char ivn[300];
-  snprintf(ivn, sizeof ivn, "@%s", comp_resolve_alias(c, cid, name));
-  ClassInfo *ci = &c->classes[defc >= 0 ? defc : cid];
-  int iv = comp_ivar_index(ci, ivn);
-  return iv >= 0 && ci->ivar_types[iv] == TY_POLY;
-}
 /* --share-strings: is call n `instance_variable_get(:@x)` (a literal name)
    on a boxed receiver, which an Object or Kernel method's `@x` reads as
    (its self is any class)? Its read is a box holding the handle where the
@@ -4394,15 +4374,6 @@ static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
     Buf *pre = g_pre;
     size_t pre_mark = pre ? pre->len : 0;
     emit_expr(c, recv, &rb2);
-    /* A container ELEMENT read comes back BOXED (a poly array element, a hash
-       value), so the handle has to come out of the box; a reader call already
-       emits the sp_String * itself (#3941). */
-    int erecv = nt_ref(c->nt, recv, "receiver");
-    const char *cnm = nt_str(c->nt, recv, "name");
-    Repr er = repr_of(c, erecv);
-    int boxed = (is_aref_name(cnm) &&
-                 (er.kind == RK_BOXED || er.elem == TY_POLY || er.key != TY_UNKNOWN)) ||
-                strbuf_reader_field_boxed(c, recv);
     int fit = rb2.p != NULL;
     /* (one representation: the read can be of any face, the box's, the
        bytes' or the handle's) */
@@ -7438,7 +7409,7 @@ static void mc_rename(const char *name, int n) {
   mc_ren_n++;
 }
 void mc_resolve_clashes(Compiler *c) {
-  int a, b;
+  int a = -1, b = -1;
   /* each round renames one method or class; the bound only guards a loop */
   for (int round = 0, n = 2; round < 4096 && mc_find_clash(c, &a, &b); round++, n++) {
     if (a == -2) {
@@ -7971,7 +7942,7 @@ static int tmc_prog_module_in_builtin(Compiler *c, const char *self_cls, const c
   if (sp_streq(self_cls, "Array") || sp_streq(self_cls, "Hash") || sp_streq(self_cls, "Range") ||
       sp_streq(self_cls, "Enumerator")) chain[n++] = "Enumerable";
   if (sp_streq(self_cls, "String") || sp_streq(self_cls, "Symbol") || sp_streq(self_cls, "Time") ||
-      n > 1 && sp_streq(chain[1], "Numeric")) chain[n++] = "Comparable";
+      (n > 1 && sp_streq(chain[1], "Numeric"))) chain[n++] = "Comparable";
   chain[n++] = "Object";
   chain[n++] = "Kernel";
   for (int i = 0; i < n; i++) {

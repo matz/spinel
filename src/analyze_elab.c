@@ -5485,7 +5485,6 @@ static int lr_written_in(Compiler *c, int node, int f) {
   }
   return 0;
 }
-static int lr_sg_chain_runs(Compiler *c, int cls, const char *name, LoadPoint p, const LrDef **out);
 static int lr_sg_chain_find(Compiler *c, int cls, const char *name, LoadPoint p, const LrDef **out, int *found);
 static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int fnode, int may, int nested) {
   const NodeTable *nt = x->c->nt;
@@ -7711,7 +7710,6 @@ static LrExt *lr_ext_make(Compiler *c, int node, int body) {
   return &r->ext[r->next - 1];
 }
 static LrExt *lr_ext_of(Compiler *c, const int *par, int n, int node) {
-  LoadRecord *r = c->lrec;
   NodeKind k = node >= 0 && node < n ? nt_kind(c->nt, node) : NK_NilNode;
   int body = k == NK_DefNode ? LR_B_DEF : k == NK_LambdaNode ? LR_B_LAMBDA : k == NK_PostExecutionNode ? LR_B_END : k == NK_BlockNode ? LR_B_BLOCK : -1;
   if (body < 0) return NULL;
@@ -8778,9 +8776,6 @@ static int lr_sg_chain_find(Compiler *c, int cls, const char *name, LoadPoint p,
     cls = sup;
   }
   return ELAB_UNKNOWN;
-}
-static int lr_sg_chain_runs(Compiler *c, int cls, const char *name, LoadPoint p, const LrDef **out) {
-  return lr_sg_chain_find(c, cls, name, p, out, NULL);
 }
 /* The chain of a class (its singleton's when sg), in lookup order, one walk for every reader of it (lr_search's
    order): on each class, its prepends', its own, its includes' or extends' (a module's own list in turn); then its

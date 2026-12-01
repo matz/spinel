@@ -576,15 +576,6 @@ static void cf_ptop_set_at(CF *f, int x, int line) {
   for (int i = 0; i < f->nst[x]; i++) cf_escape(f, f->st[x][i]);
   cf_wl_push(f, x);
 }
-/* (by the sorted list: a bitset per element, as wide as the objects,
-   grew with the elements times the objects, 320 MB of a 2,000-method
-   program's 590) */
-static int cf_pts_has(CF *f, int x, int o) {
-  int lo = 0, hi = f->npts[x];
-  const int *p = f->pts[x];
-  while (lo < hi) { int m = (lo + hi) / 2; if (p[m] < o) lo = m + 1; else hi = m; }
-  return lo < f->npts[x] && p[lo] == o;
-}
 static void cf_edge(CF *f, int src, int dst);
 static void cf_obj_edge(CF *f, int x, int o, int out);
 /* x holds object o */
@@ -834,10 +825,6 @@ static void cf_drain(CF *f) {
     free(dl);
   }
   f->draining = 0;
-}
-static void cf_kick(CF *f, int src) {
-  if (f->set[src] != CF_EMPTY || f->ptop[src]) cf_wl_push(f, src);
-  cf_drain(f);
 }
 /* an edge src -> dst, once */
 static void cf_edge(CF *f, int src, int dst) {
@@ -1093,7 +1080,7 @@ static int cf_entry_has(CF *f, int cls, const char *name) {
 #define CF_K_CONST (-4)
 #define CF_K_CONSTW (-5)   /* a constant the program writes (by its last segment) */
 
-/* a method the compiler supplies (builtins/*.rb, spliced in and marked
+/* a method the compiler supplies (builtins/ .rb files, spliced in and marked
    node_bi; a desugar's synthesized def): calls the desugars make reach it
    after this pass, so its parameters and its self take anything, and a
    call that resolves to it is answered as the builtin it implements */

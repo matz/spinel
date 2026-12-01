@@ -1443,7 +1443,6 @@ static int *g_cn_first, *g_cn_next, *g_cn_last, g_cn_cap;
 static const NodeTable *g_cn_nt;
 static unsigned g_cn_ver;
 static int g_cn_cnt = -1;
-static int g_cn_empty = -1;
 /* call `id` onto its name's chain, at the end: the chains are ascending */
 static void cn_add(const NodeTable *nt, int id) {
   const char *nm = nt_str(nt, id, "name");

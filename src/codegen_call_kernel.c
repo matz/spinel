@@ -67,7 +67,6 @@ static const char *p_inspect_fn(Compiler *c, const char *name) {
   return pp_leaves_own_inspect(c, name) ? "sp_pp_inspect" : "sp_poly_inspect";
 }
 static int emit_p_splat_value(Compiler *c, const char *name, int argc, const int *argv, Buf *b) {
-  const NodeTable *nt = c->nt;
   int t = ++g_tmp;
   buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", t, t);
   for (int k = 0; k < argc; k++) {

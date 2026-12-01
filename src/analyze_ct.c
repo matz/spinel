@@ -1126,7 +1126,7 @@ static int ct_try_loop(NodeTable *nt, int **parent, int *pcount, const int *befo
   Mv *keys = NULL, *vals = NULL;
   CtEnv e; memset(&e, 0, sizeof e);
   int ok = ct_table(nt, &e, hv, &keys, &vals, &en);
-  const int *el = nt_arr(nt, hv, "elements", &en);
+  nt_arr(nt, hv, "elements", &en);
   ct_env_ran(&e, "Hash", meth);
   for (int k = 0; k < en && ok; k++) {
     ct_env_new_call(&e);

@@ -13739,7 +13739,7 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
   if (!sc) return 0;
   char vn[48];
   snprintf(vn, sizeof vn, "__svq_%s", comp_node_tag(c, id));
-  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+  long long line = nt_int(nt, id, "node_line", 0);
   int base = nt->count;
   int rds[4];
   for (int k = 0; k < 4; k++) {
@@ -14009,8 +14009,6 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
     int stmts = nt_new_node(nt, "StatementsNode");
     int stm[2] = { bind, nc };
     nt_node_set_arr(nt, stmts, "body", stm, 2);
-    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0),
-              col = nt_int(nt, id, "node_col", 0);
     nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", stmts);
     comp_stamp_scope_from(c, base, id);
@@ -14712,8 +14710,6 @@ static int desugar_std_stream_bare_warn(Compiler *c) {
     if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS) || id >= c->node_cap) continue;
     if (std_stream_bare_call_own(c, id, nm)) continue;
     int first = nt->count;
-    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0),
-              col = nt_int(nt, id, "node_col", 0);
     Scope *sc = comp_scope_of(c, id);
     if (!sc) continue;
     /* the messages are rendered, and so evaluated, before $stderr is read
@@ -23580,7 +23576,6 @@ static int empty_hash_write_lit(Compiler *c, int v) {
     return en == 0 ? v : -1;
   }
   if (nt_kind(nt, v) == NK_CallNode && nt_ref(nt, v, "receiver") >= 0 && nt_ref(nt, v, "block") < 0) {
-    const char *nm = nt_str(nt, v, "name");
     int an; const int *av = nt_call_args(nt, v, &an);
     if (call_is_setter_assign(nt, v) && an == 1 && av)
       return empty_hash_write_lit(c, av[0]);
@@ -25515,23 +25510,6 @@ static int an_strbuf_alias_leaves(Compiler *c, int v, int *out, int cap) {
    LocalVariableTargetNode among its `lefts`): `t, u = s, 1` makes t another
    name for s, element for target, when the value is an Array literal with no
    splat. -1 for anything else. */
-static int an_masgn_alias_in(Compiler *c, int lhs, int value, int t, int depth) {
-  const NodeTable *nt = c->nt;
-  if (value < 0 || nt_kind(nt, value) != NK_ArrayNode || depth > 8) return -1;
-  int ln = 0; const int *lefts = nt_arr(nt, lhs, "lefts", &ln);
-  int en = 0; const int *els = nt_arr(nt, value, "elements", &en);
-  for (int i = 0; i < en; i++) if (nt_kind(nt, els[i]) == NK_SplatNode) return -1;
-  for (int i = 0; i < ln && i < en; i++) {
-    if (lefts[i] == t) return an_strbuf_alias_source(c, els[i]);
-    /* `(t, u), v = [s, 1], 2`: a nested target list takes an element that
-       is an Array literal the same way */
-    if (nt_kind(nt, lefts[i]) == NK_MultiTargetNode) {
-      int r = an_masgn_alias_in(c, lefts[i], els[i], t, depth + 1);
-      if (r >= 0) return r;
-    }
-  }
-  return -1;
-}
 static int an_masgn_alias_source(Compiler *c, int mw, int t) {
   const NodeTable *nt = c->nt;
   int ln = 0; const int *lefts = nt_arr(nt, mw, "lefts", &ln);
@@ -26472,10 +26450,6 @@ static int strbuf_poly_call_fresh(Compiler *c, int n) {
   return 1;
 }
 static int lift_poly_read_store(Compiler *c, int a);
-/* The demanded stores of a String's own conversion strbuf_demand_store_leaf
-   took, checked once the types settle (sa_check_conversion_stores) */
-static int *sa_conv, sa_nconv, sa_cconv;
-static const NodeTable *sa_conv_nt;
 /* The local a String's own conversion reads (`s.to_s`, `s.to_str`,
    `s.itself`, no program method of the name reaching it), whose value is
    that local's String; -1 for any other node. */
@@ -30507,10 +30481,9 @@ static int param_borrow_attr_read(Compiler *c, int n) {
   int recv = nt_ref(nt, n, "receiver");
   const char *name = nt_str(nt, n, "name");
   if (argc != 0 || recv < 0 || !name || !ty_is_object(comp_ntype(c, recv))) return 0;
-  int cid = ty_object_class(comp_ntype(c, recv)), defc = cid;
+  int cid = ty_object_class(comp_ntype(c, recv));
   MethodLookup ml = { .def_class = -1 };
   if (cid < 0 || cid >= c->nclasses || !call_attr_target(c, n, cid, name, 0, &ml)) return 0;
-  defc = ml.def_class;
   int nd = 0; const int *ds = comp_descendants(c, cid, &nd);
   for (int d = 0; d < nd && ds; d++)
     if (call_target(c, n, ds[d], name, CT_OWN, NULL) >= 0) return 0;
@@ -32587,7 +32560,6 @@ static int dyn_method_prints(Compiler *c, int mn, int mi) {
 }
 
 static void dyn_reach_method_node(Compiler *c, int mn, int k, DynReach *r) {
-  const NodeTable *nt = c->nt;
   /* an UnboundMethod (`instance_method(:m)`, bound later with `bind` or
      called with `bind_call`) names its method as a Method does */
   int mi = method_obj_target_mi(c, mn);
@@ -33138,7 +33110,6 @@ static int dyn_param_walk(Compiler *c, Scope *m, int j, int depth) {
      and a few protocol names that take an argument */
   static const char *const implicit[] = {
     "eql?", "coerce", "each", "method_missing", "respond_to_missing?", NULL };
-  size_t ml = strlen(m->name);
   if (!(isalpha((unsigned char)m->name[0]) || m->name[0] == '_') || name_is_plain_setter(m->name)) return 1;
   for (int i = 0; implicit[i]; i++) if (sp_streq(m->name, implicit[i])) return 1;
   if (g_dyn.open_names || anh_find(&g_dyn.lnames, m->name) >= 0) return 1;
@@ -47134,8 +47105,6 @@ static void desugar_block_arg_order(Compiler *c) {
     nt_node_set_arr(nt, stmts, "body", h.stm, h.ns);
     free(h.stm);
     /* the node keeps its id, line and file: the parentheses */
-    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0),
-              col = nt_int(nt, id, "node_col", 0);
     nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", stmts);
     comp_stamp_nodes_from(c, first, id);
@@ -47393,8 +47362,6 @@ static int desugar_mutator_recv_rebind(Compiler *c) {
     int stm[2] = { w, nc };
     int stmts = nt_new_node(nt, "StatementsNode");
     nt_node_set_arr(nt, stmts, "body", stm, 2);
-    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0),
-              col = nt_int(nt, id, "node_col", 0);
     nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", stmts);
     comp_stamp_scope_from(c, first, id);
@@ -47761,8 +47728,6 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     int stmts = nt_new_node(nt, "StatementsNode");
     nt_node_set_arr(nt, stmts, "body", stm, ns);
     /* the node keeps its id, line and file: the parentheses */
-    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0),
-              col = nt_int(nt, id, "node_col", 0);
     nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", stmts);
     comp_stamp_scope_from(c, first, id);
@@ -48529,7 +48494,6 @@ static int arysub_node(Compiler *c, const char *type, int at) {
    recv.name(args) { blk }; args is an ArgumentsNode or -1. */
 static void arysub_set_call(Compiler *c, int id, int recv, const char *name, int args, int blk) {
   NodeTable *nt = (NodeTable *)c->nt;
-  long long ln = nt_int(nt, id, "node_line", 0), fl = nt_int(nt, id, "node_file", 0);
   /* (where the value is read as an Array stays with the node: `[*X.new(a)]`) */
   long long op = nt_int(nt, id, "ary_operand", 0);
   /* (and a call the program wrote stays one, an_written_call) */
@@ -49769,7 +49733,6 @@ static void rewrite_array_subclass_calls(Compiler *c) {
 
 void an_rewrite_array_subclass_new(Compiler *c, int id) { rewrite_array_subclass_new(c, id); }
 
-static int hp_hash_node = -1;   /* the Hash the last hp_hash_walk answered yes for */
 
 /* A String bang method that answers its receiver (`strip!`, `sub!`): the
    receiver, or -1. (The four calls without a bang that answer their
@@ -50999,7 +50962,6 @@ int desugar_itself_receiver_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int r = itself_base(nt, id);
   if (r < 0) return 0;
-  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
   NodeKind rk = nt_kind(nt, r);
   const char *vn = nt_str(nt, r, "name");
   long long depth = nt_int(nt, r, "depth", 0);

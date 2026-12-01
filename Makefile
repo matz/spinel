@@ -303,11 +303,18 @@ AR_DET = ZERO_AR_DATE=1
 
 # ---- Prism static library ----
 
-build/libprism.a: $(PRISM_OBJ)
-	@mkdir -p build
-	$(AR_DET) ar rcs $@ $^
+build/prism/.flags: FORCE
+	@mkdir -p build/prism
+	@t=$@.tmp.$$$$; \
+	printf '%s\n%s\n' '$(PRISM_FLAGS)' '$(PRISM_OBJ)' > $$t; \
+	if cmp -s $$t $@; then rm -f $$t; else mv $$t $@; fi
 
-build/prism/%.o: $(PRISM_DIR)/src/%.c
+build/libprism.a: $(PRISM_OBJ) build/prism/.flags
+	@mkdir -p build
+	@rm -f $@
+	$(AR_DET) ar rcs $@ $(PRISM_OBJ)
+
+build/prism/%.o: $(PRISM_DIR)/src/%.c build/prism/.flags
 	@mkdir -p $(dir $@)
 	$(CC) -c $(COPT) $(PRISM_FLAGS) -I$(PRISM_INC) -I$(PRISM_DIR)/src $< -o $@
 

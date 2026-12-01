@@ -1762,6 +1762,8 @@ typedef struct {
                           name, #class, instance_of?: visible_cls_id). */
   int has_arysub;      /* some class is an Array or Hash subclass (ClassInfo.ary_root, #7449) */
   int has_record;      /* some class is a Struct or Data class (register_struct_members) */
+  unsigned bo_ref_ver; /* nt->version when bo_ref was computed (+1; 0 = uncached) */
+  signed char bo_ref;  /* cached program_has_basic_object answer */
   /* the nodes infer_type answered as an Array subclass instance's Array
      (ary_operand, an_ary_viewed_mark), indexed by node; NULL until one is */
   unsigned char *ary_viewed;

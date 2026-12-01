@@ -31148,7 +31148,17 @@ static int emit_boxed_blank_slate_guard(Compiler *c, int id, Buf *b) {
     }
     any_miss = 1;
   }
-  if (!any_miss) { free(mm_cls); return 0; }
+  int bo_miss = 0;
+  if (program_has_basic_object(c)) {
+    int bk = comp_core_class(c, CORE_BASIC_OBJECT);
+    if (bk < 0) bo_miss = 1;
+    else if (cplan_class_kernel(c, bk) == KERN_LACKS &&
+             call_target(c, id, bk, name, 0, NULL) < 0 &&
+             !call_attr_target(c, -1, bk, name, CT_ATTR, NULL) &&
+             !cplan_has_method_missing(c, id, bk, 0))
+      bo_miss = 1;
+  }
+  if (!any_miss && !bo_miss) { free(mm_cls); return 0; }
   int sv_bs = g_arm.blank_slate_id;
   g_arm.blank_slate_id = id;
   Buf gpre = {0}, raise_ops = {0}, inner_pre = {0}, inner_val = {0};
@@ -31172,11 +31182,18 @@ static int emit_boxed_blank_slate_guard(Compiler *c, int id, Buf *b) {
   }
   if (vr >= 0) view_unbind(vr);
   g_arm.blank_slate_id = sv_bs;
-  buf_printf(b, "({ %sif (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0 && sp_blank_slate_rt(_t%d.cls_id, \"",
-             gpre.p ? gpre.p : "", tr, tr, tr);
-  emit_c_escaped(b, name);
-  buf_puts(b, "\")");
-  for (int m = 0; m < nmm; m++) buf_printf(b, " && _t%d.cls_id != %d", tr, mm_cls[m]);
+  if (!any_miss) {
+    buf_printf(b, "({ %sif (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_BASIC_OBJECT",
+               gpre.p ? gpre.p : "", tr, tr);
+  } else {
+    buf_printf(b, "({ %sif (_t%d.tag == SP_TAG_OBJ && ", gpre.p ? gpre.p : "", tr);
+    if (bo_miss) buf_printf(b, "(_t%d.cls_id >= 0 || _t%d.cls_id == SP_BUILTIN_BASIC_OBJECT)", tr, tr);
+    else buf_printf(b, "_t%d.cls_id >= 0", tr);
+    buf_printf(b, " && sp_blank_slate_rt(_t%d.cls_id, \"", tr);
+    emit_c_escaped(b, name);
+    buf_puts(b, "\")");
+    for (int m = 0; m < nmm; m++) buf_printf(b, " && _t%d.cls_id != %d", tr, mm_cls[m]);
+  }
   buf_printf(b, ") { %ssp_raise_nomethod(sp_nomethod_msg(\"", raise_ops.p ? raise_ops.p : "");
   emit_c_escaped(b, name);
   buf_printf(b, "\", _t%d)); } %s%s; })", tr, inner_pre.p ? inner_pre.p : "", inner_val.p ? inner_val.p : "");
@@ -34829,6 +34846,13 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
   if (!resolved && (ty_is_untyped(rt)) && !basicobject_own_method(qm) && program_has_blank_slate(c)) {
     int in_uni = 0;
     for (int u = 0; uni[u] && !in_uni; u++) in_uni = sp_streq(qm, uni[u]);
+    if (in_uni && program_has_basic_object(c)) {
+      int bk = comp_core_class(c, CORE_BASIC_OBJECT);
+      if (bk < 0 || (cplan_class_kernel(c, bk) == KERN_LACKS &&
+                     call_target(c, -1, bk, qm, 0, NULL) < 0 &&
+                     !call_attr_target(c, -1, bk, qm, CT_ATTR, NULL)))
+        return -1;
+    }
     for (int k = 0; in_uni && k < c->nclasses; k++)
       if (class_is_blank_slate(c, k) && !comp_class_is_module(c, &c->classes[k]) &&
           call_target(c, -1, k, qm, 0, NULL) < 0 && !call_attr_target(c, -1, k, qm, CT_ATTR, NULL)) return -1;

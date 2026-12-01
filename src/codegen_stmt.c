@@ -3738,7 +3738,7 @@ int strbuf_poly_to_s(Compiler *c, int v) {
   int targets[CPT_MAX];
   /* The call plan also sees overrides when several classes define to_s. */
   return r >= 0 && cplan_implied_target(c, v, r, -1, "to_s", CT_TOP | CIT_TABLE, NULL) < 0 && cplan_targets(c, v, targets, CPT_MAX) == 0 &&
-         (repr_of(c, r).kind == RK_BOXED || strbuf_var_handle(c, r, NULL));
+         ((repr_of(c, r).kind == RK_BOXED && !program_has_blank_slate(c)) || strbuf_var_handle(c, r, NULL));
 }
 
 /* The operand of conversion v, a call that answers its operand's String

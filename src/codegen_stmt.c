@@ -9693,7 +9693,6 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
       }
       if (ccid >= 0 && c->classes[ccid].is_struct) {
         ClassInfo *sc = &c->classes[ccid];
-        int isv = sc->is_value_type;
         char subj[24]; snprintf(subj, sizeof subj, "_t%d", t);
         poly_class_guard = ++g_tmp;
         emit_indent(b, indent + 1);
@@ -9711,8 +9710,7 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
         buf_printf(b, "if (_t%d) {\n", poly_class_guard);
         for (int i = 0; i < sc->nmembers; i++) {
           char fb[320];
-          if (isv) snprintf(fb, sizeof fb, "((sp_%s *)_t%d.v.p)->iv_%s", sc->c_name, t, iv_c(sc->ivars[i] + 1));
-          else     snprintf(fb, sizeof fb, "((sp_%s *)_t%d.v.p)->iv_%s", sc->c_name, t, iv_c(sc->ivars[i] + 1));
+          snprintf(fb, sizeof fb, "((sp_%s *)_t%d.v.p)->iv_%s", sc->c_name, t, iv_c(sc->ivars[i] + 1));
           emit_indent(b, indent + 2);
           if (is_hash) buf_printf(b, "sp_SymPolyHash_set(_t%d, (sp_sym)%d, ", arm_t, comp_sym_intern(c, sc->ivars[i] + 1));
           else         buf_printf(b, "sp_PolyArray_push(_t%d, ", arm_t);

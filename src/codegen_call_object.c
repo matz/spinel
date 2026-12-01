@@ -3666,7 +3666,7 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
         char objp[48]; snprintf(objp, sizeof objp, "_t%d%s", tg, acc);
         char bit[400]; ivar_nilbit_test(c, cid, iv9, objp, bit, sizeof bit);
         Repr rg = repr_of(c, id);
-        buf_printf(b, "({ sp_%s %s_t%d = %s(", c->classes[cid].c_name, is_val ? "" : "*", tg, is_val ? "" : "");
+        buf_printf(b, "({ sp_%s %s_t%d = (", c->classes[cid].c_name, is_val ? "" : "*", tg);
         emit_expr(c, recv, b);
         buf_printf(b, "); %s _o%d = { %siv_%s, (%s) != 0 }; ", oint_ctype(mt), tg, objp, iv_c(sym + 1), bit);
         if (rg.kind == RK_BOXED) buf_printf(b, "%s(_o%d); })", oint_box(mt), tg);

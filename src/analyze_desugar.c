@@ -12483,6 +12483,33 @@ static int tp_enclosing_stmt(Compiler *c, int id, int *out_st, int *out_idx) {
    hoisted local, so the value-callable desugar below forwards the once-computed
    proc (mirroring Ruby's `&obj` => `obj.to_proc` model, evaluated once). Declines
    -- leaving a loud reject -- when the enclosing statement can't be located. */
+static int hoist_block_arg_temp(Compiler *c, int id, int blk, const char *prefix, int val_node, int base) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int st = -1, idx = -1;
+  if (!tp_enclosing_stmt(c, id, &st, &idx)) return 0;
+  int encl = c->nscope[id];
+  int wnode = nt_new_node(nt, "LocalVariableWriteNode");
+  int rd = nt_new_node(nt, "LocalVariableReadNode");
+  if (wnode < 0 || rd < 0) return 0;
+  char name[48];
+  snprintf(name, sizeof name, "%s_%s", prefix, comp_node_tag(c, id));
+  nt_node_set_str(nt, wnode, "name", name);
+  nt_node_set_ref(nt, wnode, "value", val_node);
+  nt_node_set_str(nt, rd, "name", name);
+  nt_node_set_ref(nt, blk, "expression", rd);
+  int bn = 0; const int *body = nt_arr(nt, st, "body", &bn);
+  int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+  for (int k = 0; k < idx; k++) nb[k] = body[k];
+  nb[idx] = wnode;
+  for (int k = idx; k < bn; k++) nb[k + 1] = body[k];
+  nt_node_set_arr(nt, st, "body", nb, bn + 1);
+  free(nb);
+  comp_stamp_new_scope(c, base, encl);
+  LocalVar *lv = scope_local_intern(comp_scope_of(c, id), name);
+  lv_set_type(lv, TY_PROC);
+  return 1;
+}
+
 int desugar_to_proc_block_arg(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -12505,35 +12532,15 @@ int desugar_to_proc_block_arg(Compiler *c) {
     if (cid < 0 || call_target(c, id, cid, "to_proc", CT_METHODS, NULL) < 0) continue;
     int st = -1, idx = -1;
     if (!tp_enclosing_stmt(c, id, &st, &idx)) continue;  /* can't hoist -> leave (reject) */
-    int encl = c->nscope[id];
     int base = nt->count;
     int exclone = nt_clone_subtree(nt, ex);
     int tpcall = nt_new_node(nt, "CallNode");
-    int wnode = nt_new_node(nt, "LocalVariableWriteNode");
-    int rd = nt_new_node(nt, "LocalVariableReadNode");
-    if (exclone < 0 || tpcall < 0 || wnode < 0 || rd < 0) continue;
-    char tpname[48];
-    snprintf(tpname, sizeof tpname, "__tproc_%s", comp_node_tag(c, id));
+    if (exclone < 0 || tpcall < 0) continue;
     nt_node_set_ref(nt, tpcall, "receiver", exclone);
     nt_node_set_str(nt, tpcall, "name", "to_proc");
     nt_node_set_ref(nt, tpcall, "arguments", -1);
     nt_node_set_ref(nt, tpcall, "block", -1);
-    nt_node_set_str(nt, wnode, "name", tpname);
-    nt_node_set_ref(nt, wnode, "value", tpcall);
-    nt_node_set_str(nt, rd, "name", tpname);
-    nt_node_set_ref(nt, blk, "expression", rd);  /* block arg now &__tproc_N */
-    /* insert `wnode` before body[idx] in the enclosing StatementsNode */
-    int bn = 0; const int *body = nt_arr(nt, st, "body", &bn);
-    int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
-    for (int k = 0; k < idx; k++) nb[k] = body[k];
-    nb[idx] = wnode;
-    for (int k = idx; k < bn; k++) nb[k + 1] = body[k];
-    nt_node_set_arr(nt, st, "body", nb, bn + 1);
-    free(nb);
-    comp_stamp_new_scope(c, base, encl);
-    LocalVar *lv = scope_local_intern(comp_scope_of(c, id), tpname);
-    lv_set_type(lv, TY_PROC);
-    changed = 1;
+    if (hoist_block_arg_temp(c, id, blk, "__tproc", tpcall, base)) changed = 1;
   }
   free(calls);
   return changed;
@@ -12563,30 +12570,7 @@ int desugar_proc_expr_block_arg(Compiler *c) {
     const char *exn = nt_str(nt, ex, "name");
     if (!exn || (!sp_streq(exn, ">>") && !sp_streq(exn, "<<"))) continue;
     if (infer_type(c, ex) != TY_PROC) continue;
-    int st = -1, idx = -1;
-    if (!tp_enclosing_stmt(c, id, &st, &idx)) continue;
-    int encl = c->nscope[id];
-    int base = nt->count;
-    int wnode = nt_new_node(nt, "LocalVariableWriteNode");
-    int rd = nt_new_node(nt, "LocalVariableReadNode");
-    if (wnode < 0 || rd < 0) continue;
-    char bname[48];
-    snprintf(bname, sizeof bname, "__blkexpr_%s", comp_node_tag(c, id));
-    nt_node_set_str(nt, wnode, "name", bname);
-    nt_node_set_ref(nt, wnode, "value", ex);
-    nt_node_set_str(nt, rd, "name", bname);
-    nt_node_set_ref(nt, blk, "expression", rd);
-    int bn = 0; const int *body = nt_arr(nt, st, "body", &bn);
-    int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
-    for (int k = 0; k < idx; k++) nb[k] = body[k];
-    nb[idx] = wnode;
-    for (int k = idx; k < bn; k++) nb[k + 1] = body[k];
-    nt_node_set_arr(nt, st, "body", nb, bn + 1);
-    free(nb);
-    comp_stamp_new_scope(c, base, encl);
-    LocalVar *lv = scope_local_intern(comp_scope_of(c, id), bname);
-    lv_set_type(lv, TY_PROC);
-    changed = 1;
+    if (hoist_block_arg_temp(c, id, blk, "__blkexpr", ex, nt->count)) changed = 1;
   }
   free(calls);
   return changed;

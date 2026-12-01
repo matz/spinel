@@ -12499,7 +12499,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
           nt_node_set_str(nt, sy, "unescaped", sym);
           int arm = te_call(nt, rd2, "method", te_args1(nt, sy), -1);
           nt_node_set_int(nt, arm, "bam_typed_arm", 1);
-          int ifn = nt_new_node(nt, i == 0 ? "IfNode" : "IfNode");
+          int ifn = nt_new_node(nt, "IfNode");
           nt_node_set_ref(nt, ifn, "predicate", te_call(nt, rd, "is_a?", te_args1(nt, te_const(nt, c->classes[vk[i]].name)), -1));
           nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, arm));
           nt_node_set_ref(nt, ifn, "subsequent", tail);
@@ -13497,6 +13497,39 @@ static int desugar_symbol_string_methods(Compiler *c) {
    the Method-object route has no C target for a builtin, so rewrite the block
    argument into an explicit one-parameter block calling the builtin:
    m { |__bmk_N| Integer(__bmk_N) }. User-defined names keep the Method path. */
+static void wrap_one_param_block(Compiler *c, int id, const char *prefix, int recv, const char *meth) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  char pn[64];
+  snprintf(pn, sizeof pn, "%s_%s", prefix, comp_node_tag(c, id));
+  int base = nt->count;
+  int kpa = nt_new_node(nt, "RequiredParameterNode");
+  nt_node_set_str(nt, kpa, "name", pn);
+  int params = nt_new_node(nt, "ParametersNode");
+  nt_node_set_arr(nt, params, "requireds", &kpa, 1);
+  int bparams = nt_new_node(nt, "BlockParametersNode");
+  nt_node_set_ref(nt, bparams, "parameters", params);
+  int ra = nt_new_node(nt, "LocalVariableReadNode");
+  nt_node_set_str(nt, ra, "name", pn);
+  int sargs = nt_new_node(nt, "ArgumentsNode");
+  nt_node_set_arr(nt, sargs, "arguments", &ra, 1);
+  int call = nt_new_node(nt, "CallNode");
+  nt_node_set_str(nt, call, "name", meth);
+  if (recv >= 0) nt_node_set_ref(nt, call, "receiver", recv);
+  nt_node_set_ref(nt, call, "arguments", sargs);
+  int blkbody = nt_new_node(nt, "StatementsNode");
+  nt_node_set_arr(nt, blkbody, "body", &call, 1);
+  int blk2 = nt_new_node(nt, "BlockNode");
+  nt_node_set_ref(nt, blk2, "parameters", bparams);
+  nt_node_set_ref(nt, blk2, "body", blkbody);
+  comp_stamp_scope_from(c, base, id);
+  Scope *sc2 = comp_scope_of(c, id);
+  if (sc2) {
+    LocalVar *lva = scope_local_intern(sc2, pn);
+    if (lva) lva->is_block_param = 1;
+  }
+  nt_node_set_ref(nt, id, "block", blk2);
+}
+
 static int desugar_kernel_method_block_arg(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -13533,35 +13566,7 @@ static int desugar_kernel_method_block_arg(Compiler *c) {
     for (int k = 0; KFN[k]; k++) if (sp_streq(sym, KFN[k])) { known = 1; break; }
     if (!known) continue;
     if (comp_method_index(c, sym) >= 0) continue;       /* a user def wins */
-    char pn[64];
-    snprintf(pn, sizeof pn, "__bmk_%s", comp_node_tag(c, id));
-    int kpa = nt_new_node(nt, "RequiredParameterNode");
-    nt_node_set_str(nt, kpa, "name", pn);
-    int params = nt_new_node(nt, "ParametersNode");
-    nt_node_set_arr(nt, params, "requireds", &kpa, 1);
-    int bparams = nt_new_node(nt, "BlockParametersNode");
-    nt_node_set_ref(nt, bparams, "parameters", params);
-    int ra = nt_new_node(nt, "LocalVariableReadNode");
-    nt_node_set_str(nt, ra, "name", pn);
-    int sargs = nt_new_node(nt, "ArgumentsNode");
-    nt_node_set_arr(nt, sargs, "arguments", &ra, 1);
-    int call = nt_new_node(nt, "CallNode");
-    nt_node_set_str(nt, call, "name", sym);
-    nt_node_set_ref(nt, call, "arguments", sargs);
-    int blkbody = nt_new_node(nt, "StatementsNode");
-    nt_node_set_arr(nt, blkbody, "body", &call, 1);
-    int blk2 = nt_new_node(nt, "BlockNode");
-    nt_node_set_ref(nt, blk2, "parameters", bparams);
-    nt_node_set_ref(nt, blk2, "body", blkbody);
-    comp_grow_node_arrays(c);
-    int ns2[8] = { kpa, params, bparams, ra, sargs, call, blkbody, blk2 };
-    for (int j = 0; j < 8; j++) c->nscope[ns2[j]] = c->nscope[id];
-    Scope *sc2 = comp_scope_of(c, id);
-    if (sc2) {
-      LocalVar *lva = scope_local_intern(sc2, pn);
-      if (lva) lva->is_block_param = 1;
-    }
-    nt_node_set_ref(nt, id, "block", blk2);
+    wrap_one_param_block(c, id, "__bmk", -1, sym);
     changed = 1;
   }
   free(calls);
@@ -13632,37 +13637,7 @@ static int desugar_hash_block_arg(Compiler *c) {
     int ex_is_lit = nt_is_hash_kind(exk);
     if (!ex_is_lit &&
         !(exk == NK_LocalVariableReadNode && ty_is_hash(infer_type(c, ex)))) continue;
-    char pn[64];
-    snprintf(pn, sizeof pn, "__bhp_%s", comp_node_tag(c, id));
-    int kpa = nt_new_node(nt, "RequiredParameterNode");
-    nt_node_set_str(nt, kpa, "name", pn);
-    int params = nt_new_node(nt, "ParametersNode");
-    nt_node_set_arr(nt, params, "requireds", &kpa, 1);
-    int bparams = nt_new_node(nt, "BlockParametersNode");
-    nt_node_set_ref(nt, bparams, "parameters", params);
-    int ra = nt_new_node(nt, "LocalVariableReadNode");
-    nt_node_set_str(nt, ra, "name", pn);
-    int sargs = nt_new_node(nt, "ArgumentsNode");
-    nt_node_set_arr(nt, sargs, "arguments", &ra, 1);
-    int call = nt_new_node(nt, "CallNode");
-    nt_node_set_str(nt, call, "name", "[]");
-    nt_node_set_ref(nt, call, "receiver", ex);
-    nt_node_set_ref(nt, call, "arguments", sargs);
-    int blkbody = nt_new_node(nt, "StatementsNode");
-    nt_node_set_arr(nt, blkbody, "body", &call, 1);
-    int blk2 = nt_new_node(nt, "BlockNode");
-    nt_node_set_ref(nt, blk2, "parameters", bparams);
-    nt_node_set_ref(nt, blk2, "body", blkbody);
-    comp_grow_node_arrays(c);
-    int ns2[7] = { kpa, params, bparams, ra, sargs, call, blkbody };
-    for (int j = 0; j < 7; j++) c->nscope[ns2[j]] = c->nscope[id];
-    c->nscope[blk2] = c->nscope[id];
-    Scope *sc2 = comp_scope_of(c, id);
-    if (sc2) {
-      LocalVar *lva = scope_local_intern(sc2, pn);
-      if (lva) lva->is_block_param = 1;
-    }
-    nt_node_set_ref(nt, id, "block", blk2);
+    wrap_one_param_block(c, id, "__bhp", ex, "[]");
     changed = 1;
   }
   free(calls);
@@ -33389,11 +33364,6 @@ int dyn_yield_live(Compiler *c, int mi, int k) {
    stale whenever a pass may change them. */
 static void dyn_memo_stale(void) { g_dyn.fresh = 0; }
 
-int dyn_block_appends(Compiler *c, int blk, int k) {
-  if (!g_dyn.fresh) dyn_memo_reset(c);
-  if (blk < 0 || k < 0 || k >= DYN_ARGS) return 0;
-  return (dyn_lit_bits(c, blk) >> k) & 1u;
-}
 void dyn_value_reach(Compiler *c, int v, int k, DynReach *r) {
   memset(r, 0, sizeof *r);
   if (!g_dyn.fresh) dyn_memo_reset(c);

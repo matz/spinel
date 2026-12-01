@@ -20519,7 +20519,7 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
     buf_puts(b, "sp_poly_join_timeout("); emit_expr(c, recv, b);
     buf_puts(b, ", "); emit_float_expr(c, argv[0], b);
     { TyKind at0 = comp_ntype(c, argv[0]);
-      buf_printf(b, ", \"%s\"", at0 == TY_FLOAT ? "Float" : at0 == TY_BIGINT ? "Integer" : "Integer"); }
+      buf_printf(b, ", \"%s\"", at0 == TY_FLOAT ? "Float" : "Integer"); }
     buf_puts(b, ")"); return 1;
   }
   if (recv >= 0 && rt == TY_POLY && sp_streq(name, "join") &&

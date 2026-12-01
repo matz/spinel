@@ -1813,7 +1813,6 @@ const char *proc_post_name(Compiler *c, int create, int idx);
 int proc_opt_count(Compiler *c, int create);
 const char *proc_opt_name(Compiler *c, int create, int idx);
 int proc_opt_value(Compiler *c, int create, int idx);
-int proc_numbered_max(const NameSet *used);
 int proc_has_rest(Compiler *c, int create);
 void emit_hash_pairs_expr(Compiler *c, int recv, TyKind rt, const char *hn, Buf *b);
 void emit_hash_val_box_text(Compiler *c, TyKind rt, const char *h, const char *k, Buf *b);
@@ -3075,9 +3074,6 @@ int view_push_const_slot(Compiler *c, int id, int temp);
 enum { VR_STRBUF_BOX, VR_HANDLE_DEMAND, VR_POLY_LIFT, VR_NILNARROW, VR_NIL_TESTED, VR_HEAD_HELD, VR_DISCARDED,
        VR_STR_SHADOW };
 int view_push_repr(Compiler *c, int id, int flag, int v);
-/* bumped by every view push, pop and unwind: a per-node memo of a decision
-   that reads the flags or the type keys on it */
-unsigned view_epoch(void);
 void view_unwind(int mark);   /* back to a view_mark(): views, arm contexts and bindings */
 int emit_op_ivar_reflection(Compiler *c, const BopCtx *x, Buf *b);
 /* CRuby's NameError for `sym`, a literal name that is no instance variable

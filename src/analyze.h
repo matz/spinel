@@ -1428,9 +1428,6 @@ int dyn_open_site(Compiler *c, int n, int *shift);
    to the bottom */
 int an_subtree_may_lend_local(Compiler *c, int node, const char *vn);
 int refl_im_params_call(Compiler *c, int id);
-/* Does literal block blk append to its parameter k, in place or by handing
-   it on to one that does? */
-int dyn_block_appends(Compiler *c, int blk, int k);
 /* `new` and `raise C, s` into an initialize that appends to a String
    parameter (#6179): the initialize methods a call reaches, the argument
    one binds to a parameter, and whether the initialize appends to it. */

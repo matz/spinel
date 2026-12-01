@@ -7123,8 +7123,11 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
     }
   }
   for (int f = 0; f < g.nfile && ok; f++) {
-    if (!(*sp_load_flags(&g, f) & SP_FILE_BUILTIN))
+    if (!(*sp_load_flags(&g, f) & SP_FILE_BUILTIN)) {
       sp_load_sites_note(&g.gf[f]->src.parser, g.gf[f]->src.root, 1, &g.pre_inherit);
+      if (g.gf[f]->has_data_src)
+        sp_load_sites_note(&g.gf[f]->data_src.parser, g.gf[f]->data_src.root, 1, &g.pre_inherit);
+    }
   }
   sp_names_free(&facts);
   if (ok) sp_load_order_build(&g);

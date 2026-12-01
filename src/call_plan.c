@@ -10530,6 +10530,10 @@ int cplan_bare_raise_names_self(Compiler *c, int id) {
   return rs.self == BARE_SELF_ANY || cplan_bare_arm(c, id, rs.self).kind == BA_RAISE;
 }
 /* See call_plan.h. */
+int cplan_raise_names_self(Compiler *c, int id) {
+  return cplan_pinned_vis(c, id) != 0 || cplan_bare_raise_names_self(c, id);
+}
+/* See call_plan.h. */
 int cplan_bare_self_runs(Compiler *c, int id, int mi) {
   const char *nm = nt_str(c->nt, id, "name");
   int sel[64], n = cplan_bare_selves(c, id, sel, 64);

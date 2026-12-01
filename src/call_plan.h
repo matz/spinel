@@ -2103,6 +2103,13 @@ BareRaiseSelf cplan_bare_raise_self(Compiler *c, int id);
    misses it or is one the owner cannot name? A proc holding it captures
    self (proc_body_uses_self). */
 int cplan_bare_raise_names_self(Compiler *c, int id);
+/* Can call id raise a NameError or NoMethodError that names the self it
+   runs on as its receiver: a bare call (cplan_bare_raise_names_self), or a
+   face entry's arm that raises for its version's visibility
+   (cplan_pinned_vis)? The exception holds that object, so self escapes
+   there (detect the value types, from the class cplan_bare_raise_self
+   names). */
+int cplan_raise_names_self(Compiler *c, int id);
 /* Does method mi answer bare call id's name on a self the tree lists for it, by that self's lookup: a call
    the emitter makes of mi there runs where the owner says the call misses (an arm of a switch over the
    runtime self that names another class runs on none of them)? */

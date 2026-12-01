@@ -5658,10 +5658,12 @@ int send_blind_recv_owns(Compiler *c, int call, int recv, TyKind srt, const char
       if (call_answers(c, call, k, name, 0, &ml)) return 1;
     return 0;
   }
-  const char *bc = srt == TY_INT ? "Integer" : srt == TY_FLOAT ? "Float"
-                 : (ty_is_string(srt)) ? "String" : srt == TY_SYMBOL ? "Symbol"
-                 : ty_is_array(srt) ? "Array" : ty_is_hash(srt) ? "Hash"
-                 : srt == TY_RANGE ? "Range" : srt == TY_PROC ? "Proc" : srt == TY_TIME ? "Time" : NULL;
+  if (srt == TY_BOOL)
+    return builtin_answers_ahead_of("TrueClass", name, "Object") ||
+           builtin_answers_ahead_of("FalseClass", name, "Object");
+  if (srt == TY_CLASS) return 0;
+  int core = core_of_type(srt);
+  const char *bc = srt == TY_IO ? "IO" : core >= 0 ? core_class_name(core) : NULL;
   return bc && builtin_answers_ahead_of(bc, name, "Object");
 }
 

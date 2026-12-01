@@ -7989,10 +7989,27 @@ static void container_local_literals(Compiler *c, Scope *sc, const char *nm, Con
    few; the supers are scanned only past that). */
 static void container_super_literals(Compiler *c, int si, Scope *sc, int pi, ContainerLiterals *out, int depth) {
   const NodeTable *nt = c->nt;
+  /* the scopes with a super of either kind, kept while the tree and the scopes stand (a walk below re-enters this
+     one): a common name (initialize) has thousands of scopes, and asking each one's super target per parameter read
+     was most of this walk's time on a large program */
+  static unsigned char *has_super = NULL; static int cap = 0, stamp_n = -1;
+  static unsigned long stamp_edits; static unsigned stamp_ver, stamp_edit;
+  if (stamp_n != c->nscopes || stamp_ver != c->nt->version || stamp_edits != c->nt->edits || stamp_edit != c->scope_edit_gen) {
+    if (cap < c->nscopes) { cap = c->nscopes + 256; has_super = sp_xrealloc(has_super, (size_t)cap); }
+    memset(has_super, 0, (size_t)cap);
+    const NodeKind sk[2] = { NK_SuperNode, NK_ForwardingSuperNode };
+    for (int k = 0; k < 2; k++)
+      for (int q = comp_kind_first(c, sk[k]); q >= 0; q = comp_kind_next(c, q)) {
+        if (nt_kind(nt, q) != sk[k]) continue;
+        const Scope *qs = comp_scope_of(c, q);
+        if (qs) has_super[qs - c->scopes] = 1;
+      }
+    stamp_n = c->nscopes; stamp_ver = c->nt->version; stamp_edits = c->nt->edits; stamp_edit = c->scope_edit_gen;
+  }
   for (int t = an_scopes_named_first(c, sc->name); t >= 1; t = an_scopes_named_next(c, sc->name, t)) {
     Scope *ms = &c->scopes[t];
     if (t == si || ms->class_id < 0 || ms->is_cmethod != sc->is_cmethod || ms->is_proc_form ||
-        cplan_super_target(c, -1, ms, NULL) != si) continue;
+        !has_super[t] || cplan_super_target(c, -1, ms, NULL) != si) continue;
     const NodeKind sk[2] = { NK_SuperNode, NK_ForwardingSuperNode };
     for (int k = 0; k < 2; k++)
       for (int q = comp_kind_first(c, sk[k]); q >= 0; q = comp_kind_next(c, q)) {

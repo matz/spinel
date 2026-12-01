@@ -1,13 +1,18 @@
-# spinel: not-cruby -- a Float#to_r whose exact denominator is past sp_int is the closest Rational that fits
+# spinel: int64 -- assumes a 64-bit Integer (values or arithmetic past 2^31); not run on a 32-bit target
+# spinel: not-cruby -- CRuby answers a Bignum Rational; outside --int-overflow=promote spinel's small Rational does not promote and raises RangeError, as its other operations past the word do
 # A Float's exact rational value where its terms fit, as CRuby answers; a
-# fraction finer than the denominator can hold (past 2^63, past 2^31 on a
-# 32-bit build) is the closest rational whose terms fit, rather than a
-# RangeError: spinel's Rational is a pair of machine Integers outside
-# --int-overflow=promote. What holds on any build is checked here.
-p 0.5.to_r, 0.375.to_r, -0.75.to_r, 3.0.to_r
-r = 1e-30.to_r
-p r == 0, r.denominator > 0
-[2.5e-10, -1e-5, 1e-12, 0.1, 1.0 / 3].each do |x|
-  q = x.to_r
-  p [(q - x).abs <= x.abs * 1e-6 || (q - x).abs < 1e-9, q.denominator > 0]
+# Float#to_r whose exact denominator does not fit 64 bits raises RangeError
+# instead of answering a nearby fraction (1.0e-23 read 0). Under
+# --int-overflow=promote it is a Bignum's Rational
+# (test/promote_float_to_r_exact.rb).
+def t
+  yield
+rescue RangeError => e
+  "RangeError: #{e.message}"
 end
+p 0.5.to_r, 0.375.to_r, -0.75.to_r, 3.0.to_r
+p t { 1.0e-23.to_r }
+p t { 1.0e-5.to_r }
+p 0.1.to_r, 1.5.to_r
+x = [1.0e-23, 0.5][1]
+p x.to_r

@@ -1900,7 +1900,13 @@ CRuby does:
 
 ```ruby
 Rational(10**18, 1) * Rational(10**18, 1)   # RangeError (CRuby: a Bigint Rational)
+1.0e-23.to_r                                # RangeError (CRuby: 6805647338418769/2**129)
 ```
+
+`Float#to_r` follows the same rule: a Float whose exact denominator does not
+fit `sp_int` raises `RangeError`. Under `--int-overflow=promote` both answer
+CRuby's Bignum Rational. A Rational made from a Bignum (`Rational(1, 2**70)`)
+is a Bignum Rational in every mode.
 
 `Complex` stores its components as `sp_float` plus a per-component class tag,
 so `#real` / `#imaginary` / `#abs2` and display report `Integer` components like

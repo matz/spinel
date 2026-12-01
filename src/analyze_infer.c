@@ -6268,6 +6268,8 @@ static int infer_int_float_recv_call(Compiler *c, int id, const NodeTable *nt, c
   }
   /* float receiver methods */
   if (recv >= 0 && rt == TY_FLOAT) {
+    /* --int-overflow=promote: to_r may be a Bignum's Rational (sp_float_to_r_v) */
+    if (g_promote_mode && sp_streq(name, "to_r") && argc == 0 && !nullable_int_value(c, recv)) { *out = TY_POLY; return 1; }
     /* promote mode promises that an integer result too wide for a machine
        word widens instead of failing, and a Float conversion asks the same
        question: (2.0**70).floor is a Bignum in CRuby, where raise mode

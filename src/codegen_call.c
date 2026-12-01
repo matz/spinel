@@ -6917,6 +6917,12 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
        rationalize takes an epsilon of any kind and ignores it, so the
        argument is only evaluated there, and converted where the Float's own
        rationalize reads it; each branch runs its setup after the receiver. */
+    /* --int-overflow=promote: Float#to_r is exact, a Bignum's Rational where a small one's terms do not fit */
+    if (crt == TY_FLOAT && sp_streq(name, "to_r") && argc == 0 && g_promote_mode && comp_ntype(c, id) == TY_POLY &&
+        !nullable_int_value(c, recv)) {
+      buf_puts(b, "sp_float_to_r_v("); emit_expr(c, recv, b); buf_puts(b, ")");
+      return 1;
+    }
     if (crt == TY_FLOAT && ((sp_streq(name, "to_r") && argc == 0) ||
         (sp_streq(name, "rationalize") && argc <= 1)) && nullable_int_value(c, recv)) {
       int t = ++g_tmp;

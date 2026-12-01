@@ -2,10 +2,8 @@
 (3/8)
 (-3/4)
 (3/1)
-true
-true
-[true, true]
-[true, true]
-[true, true]
-[true, true]
-[true, true]
+"RangeError: Rational out of sp_int range"
+"RangeError: Rational out of sp_int range"
+(3602879701896397/36028797018963968)
+(3/2)
+(1/2)

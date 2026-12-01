@@ -7688,8 +7688,29 @@ const char *sp_brat_to_s(sp_BigRational *r) {SP_GC_ROOT(r);
 const char *sp_brat_inspect(sp_BigRational *r) {SP_GC_ROOT(r);
   return sp_str_concat(sp_str_concat(SPL("("), sp_brat_to_s(r)), SPL(")"));
 }
+/* The nearest Float to num/den, as CRuby's Rational#to_f answers it: each
+   term made a Float first and then divided rounded twice
+   (Rational(1, 10**23).to_f read 1.0000000000000001e-23). The quotient is
+   taken in Bignums with about 62 bits, a nonzero remainder kept in its low
+   bit, and the one rounding is the conversion of that to a double. */
+sp_Bigint *sp_bigint_pow(sp_Bigint *base, int64_t exp);
 sp_float sp_brat_to_f(sp_BigRational *r) {SP_GC_ROOT(r);
-  return sp_bigint_to_double(r->num) / sp_bigint_to_double(r->den);
+  int sn = sp_bigint_sign(r->num), sd = sp_bigint_sign(r->den);
+  if (sn == 0 || sd == 0) return sp_bigint_to_double(r->num) / sp_bigint_to_double(r->den);
+  sp_Bigint *zero = sp_bigint_new_int(0); SP_GC_ROOT(zero);
+  sp_Bigint *n = sn < 0 ? sp_bigint_sub(zero, r->num) : r->num; SP_GC_ROOT(n);
+  sp_Bigint *d = sd < 0 ? sp_bigint_sub(zero, r->den) : r->den; SP_GC_ROOT(d);
+  intptr_t s = 62 - (sp_bigint_bit_length(n) - sp_bigint_bit_length(d));
+  sp_Bigint *two = sp_bigint_new_int(2); SP_GC_ROOT(two);
+  sp_Bigint *sc = sp_bigint_pow(two, (int64_t)(s < 0 ? -s : s)); SP_GC_ROOT(sc);
+  if (s > 0) n = sp_bigint_mul(n, sc); else if (s < 0) d = sp_bigint_mul(d, sc);
+  SP_GC_ROOT(n); SP_GC_ROOT(d);
+  sp_Bigint *q = sp_bigint_div(n, d); SP_GC_ROOT(q);
+  sp_Bigint *qd = sp_bigint_mul(q, d); SP_GC_ROOT(qd);
+  int64_t qi = sp_bigint_to_int(q);
+  if (sp_bigint_cmp(qd, n) != 0) qi |= 1;
+  double v = ldexp((double)qi, (int)-s);
+  return (sn < 0) != (sd < 0) ? -v : v;
 }
 
 /* ---- Marshal.dump/load helpers -- relocated from spinel_rt.h. 0 optcarrot

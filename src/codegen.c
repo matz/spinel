@@ -9807,6 +9807,9 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
      params of a lazy chain the body forces through a local, which is fused
      into the body (proc_collect_body_locals). */
   NameSet fib_decls = {0};
+  /* the params of a lazy chain a default forces through a local: declared
+     ahead of the binds that evaluate the defaults (emit_fiber_full_bind) */
+  NameSet fib_dlocals = {0};
 
   /* Compute captures: names used in the body that belong to the enclosing scope
      but are NOT defined by the fiber body itself and NOT the block param. */
@@ -9821,7 +9824,10 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
     int fdn = 0; const int *fdv = nt_arr(nt, fbp.pn, l ? "keywords" : "optionals", &fdn);
     for (int k = 0; k < fdn; k++) {
       int dv = nt_ref(nt, fdv[k], "value");
-      if (dv >= 0) proc_collect_used(c, dv, &fib_used);
+      if (dv >= 0) {
+        proc_collect_used(c, dv, &fib_used);
+        proc_collect_body_locals(c, dv, &fib_used, &fib_dlocals);
+      }
     }
   }
 
@@ -9898,7 +9904,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
     int fdn = 0; const int *fdv = nt_arr(nt, fbp.pn, l ? "keywords" : "optionals", &fdn);
     for (int k = 0; k < fdn && !uses_self; k++) {
       int dv = nt_ref(nt, fdv[k], "value");
-      if (dv >= 0) uses_self = fiber_body_uses_self(c, dv);
+      if (dv >= 0) uses_self = fiber_body_uses_self(c, dv) || alias_chain_uses_self(c, dv, 0, fiber_chain_uses_self, 0);
     }
   }
   if (encl && encl->class_id >= 0 && !encl->is_cmethod && uses_self) {
@@ -10077,6 +10083,11 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
   }
 
   /* Block param: first resume value (or nil on initial resume) */
+  for (int i = 0; encl && i < fib_dlocals.n; i++) {
+    LocalVar *lv = scope_local(encl, fib_dlocals.v[i]);
+    if (nameset_has(&fbp.names, fib_dlocals.v[i]) || nameset_has(&caps, fib_dlocals.v[i])) continue;
+    if (lv && lv->type != TY_UNKNOWN && !lv->is_cell) declare_local(c, pb, lv, proc_local_needs_volatile(c, blk, lv));
+  }
   if (full_bind) emit_fiber_full_bind(c, &fbp, encl, &caps, pb);
   else if (multi_bind) {
     /* the args were packed into a poly array; bind each param to an element
@@ -10148,6 +10159,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
         if (is_bp) continue; }   /* block params declared above */
       if (nameset_has(&caps, lv->name)) continue;
       if (!nameset_has(&fib_locals, lv->name) && !nameset_has(&fib_decls, lv->name)) continue;
+      if (nameset_has(&fib_dlocals, lv->name)) continue;
       if (lv->type == TY_UNKNOWN) continue;
       /* A celled local that is NOT in caps is the body's own (see the capture
          rule above): allocate its cell here, once per fiber, rather than
@@ -10158,6 +10170,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
   }
   free(fib_locals.v);
   free(fib_decls.v);
+  free(fib_dlocals.v);
 
   /* Emit body: all-but-last as side-effect statements, last sets yielded_value.
      For void/nil last statements emit as stmt first then set yielded=nil. A
@@ -11261,7 +11274,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      nested block in the proc is classified as body-local, not flagged as an
      uncaptured outer variable. */
   proc_collect_body_locals(c, body, &used, &locals);
-  collect_locals_deep(c, proc_params_node(c, create), &locals);
+  proc_collect_body_locals(c, proc_params_node(c, create), &used, &locals);
   for (int u = 0; u < used.n; u++) {
     const char *nm = used.v[u];
     if (nameset_has(&params, nm)) continue;
@@ -11527,7 +11540,8 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   int cap_self = ie_cls < 0 && scls >= 0 &&
                  (proc_body_uses_self(c, body, scls) ||
                   alias_chain_uses_self(c, body, 0, proc_body_uses_self, scls) ||
-                  proc_body_uses_self(c, proc_params_node(c, create), scls));
+                  proc_body_uses_self(c, proc_params_node(c, create), scls) ||
+                  alias_chain_uses_self(c, proc_params_node(c, create), 0, proc_body_uses_self, scls));
   int ie_fb = ie_cls >= 0 && scls >= 0 && is_descendant(c, scls, ie_cls) &&
               !c->classes[scls].is_value_type && !is_boxed_self_class_name(c->classes[scls].name);
   /* A class method that takes the receiving class as a leading parameter has
@@ -11974,8 +11988,9 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      `.call(1, "s", :t)` into `|a = 5, b|` bound b = :t. */
   /* A local a default binds (a block param in `x = a.map { |i| i }`) is
      declared ahead of the optional and keyword slots that evaluate it. */
-  NameSet dlocals = {0};
-  collect_locals_deep(c, proc_params_node(c, create), &dlocals);
+  NameSet dlocals = {0}, dused = {0};
+  proc_collect_body_locals(c, proc_params_node(c, create), &dused, &dlocals);
+  free(dused.v);
   for (int i = 0; i < dlocals.n; i++) {
     LocalVar *lv = scope_local(bs, dlocals.v[i]);
     if (nameset_has(&params, dlocals.v[i])) continue;

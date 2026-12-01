@@ -33435,6 +33435,8 @@ int emit_ie_poly(Compiler *c, int id, Buf *b) {
     int fb_o = node_is_oint(c, id);
     TyKind vty = bn > 0 ? repr_of(c, bb[bn - 1]).as_ty : TY_NIL;
     if (ret == TY_STRBUF && vty == TY_STRING) vty = TY_STRBUF;
+    TyKind bnt = ie_splice_value_ty(c, body);
+    if (bnt != TY_UNKNOWN) vty = (vty == TY_NIL || vty == TY_UNKNOWN) ? bnt : ty_unify(vty, bnt);
     c->ie_map.poly_else = sv_pe;
     infer_memo_boundary();
     ie_body_restore(c, fsnap);

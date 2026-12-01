@@ -10,3 +10,9 @@
 [:exec, Other, "ok:z"]
 [:top_inner, "inner:%s,ok"]
 [:top_nil, "ok"]
+[:p_override, Printer, "printed:123"]
+123
+[:p_override, NilClass, 123]
+[:next_fallback, HasX, 7]
+[:next_fallback, NilClass, 7]
+[:break_rebound, 21]

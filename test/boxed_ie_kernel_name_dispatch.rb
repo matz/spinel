@@ -47,3 +47,38 @@ v1 = [Inner.new, nil].first
 v2 = [Inner.new, nil].last
 p [:top_inner, v1.instance_eval { format("%s", "ok") }]
 p [:top_nil, v2.instance_eval { format("%s", "ok") }]
+
+# Kernel#p override returning String beside Kernel#p returning its Integer arg
+class Printer
+  def p(x) = "printed:#{x}"
+end
+[Printer.new, nil].each do |v|
+  res = v.instance_eval { p(123) }
+  p [:p_override, v.class, res]
+end
+
+# Fallback arm returning a `next <value>` ahead of a nil-typed trailing ivar
+class HasX
+  def initialize(x) = @x = x
+end
+[HasX.new(5), nil].each do |v|
+  p [:next_fallback, v.class, v.instance_eval { next 7 if true; @x }]
+end
+
+# Rebound receiverless call with `break <value>` when lexical class defines the same method
+class YieldHost
+  def each_item
+    yield 10
+    :host_end
+  end
+  def run(v)
+    v.instance_eval { each_item { |x| break x + 1 } }
+  end
+end
+class YieldTarget
+  def each_item
+    yield 20
+    :target_end
+  end
+end
+p [:break_rebound, YieldHost.new.run([YieldTarget.new, YieldHost.new].first)]

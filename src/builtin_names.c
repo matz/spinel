@@ -2816,11 +2816,13 @@ int builtin_answers_ahead_of(const char *cls, const char *m, const char *root) {
 /* See builtin_names.h. */
 int builtin_answers_first_ahead_of(const char *cls, const char *m, const char *root) {
   if (!builtin_answers_ahead_of(cls, m, root)) return 0;
-  /* (its superclass: the first class past itself among its ancestors) */
+  /* (a superclass with a class row of its own that answers too lists the subtree; one with none, Random's
+     Random::Base, leaves it to cls) */
   const BuiltinMethodTable *t = bmt_find(cls);
   for (int i = 1; t && i < t->nanc; i++) {
     const BuiltinMethodTable *a = bmt_find(t->ancestors[i]);
-    if (a && !a->module) return !builtin_answers_ahead_of(a->name, m, root);
+    int slot = a && !a->module ? builtin_core_class_slot(a->name) : -1;
+    if (slot >= 0 && (builtin_class_at(slot)->flags & BC_CLASS) && builtin_answers_ahead_of(a->name, m, root)) return 0;
   }
   return 1;
 }

@@ -2911,10 +2911,6 @@ static TyKind an_user_read_ty(Compiler *c, int id, const char *name, int argc) {
   return found ? r : TY_UNKNOWN;
 }
 
-/* The analyze twin of codegen's bare_call_class_owned: a receiverless call the
-   enclosing class's own chain answers. The class sits ABOVE Kernel, so the
-   builtin arms below must stand down for it, or the two halves of the compiler
-   name different methods for the same call. */
 /* 1 when a user class defines `name` as an instance method whose return is not
    `want`. The poly dispatch emits that class's arm beside the builtin ones and
    accumulates them all in one C temp, so the call's type has to be one both can
@@ -3124,10 +3120,6 @@ TyKind an_class_concrete(Compiler *c, int id, const char *name, TyKind t) {
     return TY_POLY;
   }
   return j;
-}
-
-int an_bare_call_class_owned(Compiler *c, int id) {
-  return cplan_bare_owned(c, id, cplan_bare_self_at(c, id, -1, -1));
 }
 
 static TyKind infer_call_inner(Compiler *c, int id);
@@ -7043,7 +7035,7 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
      `if require(backend)` (metrics' Config#require_backend) is a condition */
   if (recv < 0 && argc == 1 && sp_streq(name, "require") && nt_kind(c->nt, argv[0]) != NK_StringNode &&
       nt_kind(c->nt, argv[0]) != NK_SplatNode && call_target(c, id, -1, name, CT_TOP, NULL) < 0 &&
-      !an_bare_call_class_owned(c, id))
+      !cplan_kernel_owned(c, id, -1, -1))
     { *out = TY_BOOL; return 1; }
 
   /* x.class -> a first-class Class value for every known receiver kind
@@ -7528,7 +7520,7 @@ static int infer_receiverless_call(Compiler *c, int id, const NodeTable *nt, con
     if (sp_streq(name, "srand")) { *out = TY_INT; return 1; }
     /* Kernel#select answers ready descriptor arrays, or nil on timeout. */
     if (sp_streq(name, "select") && argc >= 1 && argc <= 4 &&
-        !an_bare_call_class_owned(c, id)) { *out = TY_POLY; return 1; }
+        !cplan_kernel_owned(c, id, -1, -1)) { *out = TY_POLY; return 1; }
     if (sp_streq(name, "sleep") && argc <= 1) { *out = TY_INT; return 1; }
     /* ARGF's next line, or nil; readline's raises EOFError at the end */
     if (is_line_read(name) && argc == 0 && comp_bare_gets_is_argf(c))
@@ -8110,7 +8102,7 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
   if (sp_streq(name, "to_sym")) { *out = TY_SYMBOL; return 1; }
 
   { const BuiltinOp *vr = bop_kernel_fn_named(name);
-    if (vr && vr->result == TY_VOID && recv < 0 && !an_bare_call_class_owned(c, id)) { *out = TY_VOID; return 1; } }
+    if (vr && vr->result == TY_VOID && recv < 0 && !cplan_kernel_owned(c, id, -1, -1)) { *out = TY_VOID; return 1; } }
 
   /* $stdout/$stderr.puts/print/write return nil (so a value-position use --
      an if/else arm or assignment -- unifies and boxes as nil). */
@@ -8882,7 +8874,7 @@ static int infer_block_kernel_call(Compiler *c, int id, const NodeTable *nt, con
   /* catch(:tag) { ... } -> unify the block's last value with every throw
      value that can target the tag, across method boundaries (the throw need
      not be syntactically inside the body). */
-  if (recv < 0 && !an_bare_call_class_owned(c, id) && is_catch_name(name)) {
+  if (recv < 0 && !cplan_kernel_owned(c, id, -1, -1) && is_catch_name(name)) {
     int blk = nt_ref(nt, id, "block");
     TyKind result = TY_UNKNOWN;
     if (blk >= 0) {
@@ -9992,13 +9984,13 @@ static int an_bare_type(Compiler *c, int id, const char *name, TyKind *out) {
       return *out = an_user_call(c, id, bmi, bvia, bvia == UC_TOP ? -1 : c->scopes[bmi].class_id), 1;
   }
   /* ...and the first part of that sentence, which only the per-arm
-     `!an_bare_call_class_owned` guards said, one name at a time: the
+     `!cplan_kernel_owned` guards said, one name at a time: the
      enclosing chain's OWN method answers before any Kernel builtin, with
      no top-level def of the name anywhere. A module's sibling call is the
      shape that has none -- `module_function; def trap(m) = raise(...)`
      beside a `def div` that calls `trap(...)` -- and the Kernel arms below
      claimed it (#4592). Same ownership test the codegen twin makes. */
-  if (bmi < 0 && ie_class_of(c, id) < 0 && an_bare_call_class_owned(c, id)) {
+  if (bmi < 0 && ie_class_of(c, id) < 0 && cplan_kernel_owned(c, id, -1, -1)) {
     Scope *osc = comp_scope_of(c, id);
     int ocls = osc ? osc->class_id : -1;
     int omi = call_target(c, id, ocls, name, osc && osc->is_cmethod ? CT_CMETHOD : 0, NULL);
@@ -10702,12 +10694,12 @@ static TyKind infer_call_inner(Compiler *c, int id) {
 
   /* Kernel#caller -> the call stack as strings (empty in release builds) */
   if (recv < 0 && sp_streq(name, "caller") && argc <= 2 &&
-      !an_bare_call_class_owned(c, id)) return TY_STR_ARRAY;
+      !cplan_kernel_owned(c, id, -1, -1)) return TY_STR_ARRAY;
   /* caller_locations -> an array of Backtrace::Location objects. AOT builds keep
      no runtime frame stack (like `caller`, which is empty in release), so this is
      an empty array. Returning a poly array (not nil) keeps `&.first&.label`,
      `.each`, `.map`, and `.is_a?(Array)` well-typed and nil-safe. */
-  if (recv < 0 && !an_bare_call_class_owned(c, id) && sp_streq(name, "caller_locations") && argc <= 2) return TY_POLY_ARRAY;
+  if (recv < 0 && !cplan_kernel_owned(c, id, -1, -1) && sp_streq(name, "caller_locations") && argc <= 2) return TY_POLY_ARRAY;
 
   /* bare `name` inside a class method body -> the class name string */
   if (recv < 0 && sp_streq(name, "name") && argc == 0) {
@@ -10758,7 +10750,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* Kernel#p returns its argument (one arg; several return the array), so it
      composes as an expression: x = p(y), f(p(y)). Statement-position p keeps
      its own emitter; this types the value form. */
-  if (recv < 0 && !an_bare_call_class_owned(c, id) && (is_inspect_print(name)) && nt_ref(nt, id, "block") < 0 && argc >= 1) {
+  if (recv < 0 && !cplan_kernel_owned(c, id, -1, -1) && (is_inspect_print(name)) && nt_ref(nt, id, "block") < 0 && argc >= 1) {
     /* a splat among them leaves their count to run time: nil, the one, or the array */
     if (nt_argv_has_splat(nt, argv, argc)) return TY_POLY;
     return argc >= 2 ? TY_POLY_ARRAY : infer_type(c, argv[0]);   /* p(a, b, ...) returns the array of its arguments */
@@ -10770,7 +10762,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   if (infer_methods_listed(c, id, recv, rt, name, argc, argv)) return TY_POLY_ARRAY;
 
   /* Kernel#puts / #print return nil; typed so the value form composes. */
-  if (recv < 0 && !an_bare_call_class_owned(c, id) && (is_text_print(name)) &&
+  if (recv < 0 && !cplan_kernel_owned(c, id, -1, -1) && (is_text_print(name)) &&
       nt_ref(nt, id, "block") < 0) {
     const CallPlan p = cplan_user_fresh(c, id);
     return p.mi >= 0 ? an_user_call(c, id, p.mi, p.via, p.owner_ci) : TY_NIL;
@@ -10779,12 +10771,12 @@ static TyKind infer_call_inner(Compiler *c, int id) {
      (desugar_std_stream_bare_warn) */
   if (recv < 0 && sp_streq(name, "warn") && nt_int(nt, id, "warn_text", 0)) return TY_STRING;
   /* Kernel#warn / #printf / p() (no args) return nil in value position. */
-  if (recv < 0 && !an_bare_call_class_owned(c, id) && (sp_streq(name, "warn") || is_printf_name(name) ||
+  if (recv < 0 && !cplan_kernel_owned(c, id, -1, -1) && (sp_streq(name, "warn") || is_printf_name(name) ||
                    ((is_inspect_print(name)) && argc == 0)) &&
       nt_ref(nt, id, "block") < 0)
     return TY_NIL;
   /* Kernel#putc returns its argument. */
-  if (recv < 0 && !an_bare_call_class_owned(c, id) && sp_streq(name, "putc") && argc == 1 && nt_ref(nt, id, "block") < 0)
+  if (recv < 0 && !cplan_kernel_owned(c, id, -1, -1) && sp_streq(name, "putc") && argc == 1 && nt_ref(nt, id, "block") < 0)
     return infer_type(c, argv[0]);
 
   { TyKind r; if (infer_handle_call(c, id, nt, name, recv, argc, argv, rt, &r)) return r; }
@@ -11009,7 +11001,7 @@ int an_call_diverges(Compiler *c, int id) {
   const char *nm = nt_str(nt, last, "name");
   if (!nm || !is_diverging_call(nm)) return 0;
   MtabMark mt_was = mtab_push_in(c, last);   /* (the call's question, asked under its parent's frame) */
-  int diverges = !an_bare_call_class_owned(c, last) && call_target(c, last, -1, nm, CT_TOP, NULL) < 0;
+  int diverges = !cplan_kernel_shadowed(c, last, nm, -1, -1);
   mtab_pop(c, mt_was);
   return diverges;
 }

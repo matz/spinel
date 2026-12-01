@@ -878,7 +878,7 @@ int emit_call_raise_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const
 static int emit_call_raise_arms_in(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv) {
   /* raise */
   /* `fail` is an exact alias of `Kernel#raise`. */
-  if (recv < 0 && !bare_call_class_owned(c, id) && (is_raise_alias(name))) {
+  if (recv < 0 && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id) && (is_raise_alias(name))) {
     int args = nt_ref(nt, id, "arguments");
     int ac = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
     /* Resolve a raise target's runtime class name: a ConstantPathNode naming a

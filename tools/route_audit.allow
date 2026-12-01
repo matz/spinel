@@ -118,7 +118,6 @@ src/codegen.c emit_obj_conv_call_inline the conversion protocol's names
 src/codegen.c emit_user_exc_dispatch message / to_s
 src/codegen.c obj_container_conv the conversion protocol's names
 src/codegen.c obj_conv_method the conversion protocol's names
-src/codegen_call_kernel.c emit_call_kernel_arms =anm the conversion protocol's names
 src/codegen_call_kernel.c emit_kconv_obj_nil the conversion protocol's names
 src/codegen_call_recv.c emit_obj_conv_call the conversion protocol's names
 src/codegen_call_recv.c obj_may_answer whether any value of the class can answer the name

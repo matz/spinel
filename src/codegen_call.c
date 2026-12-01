@@ -31501,7 +31501,7 @@ int require_is_computed(const NodeTable *nt, int id) {
 /* ...and does the program have one, in a reachable scope? */
 static int require_is_computed_any(Compiler *c) {
   NT_FOREACH_KIND(c->nt, NK_CallNode, id)
-    if (require_is_computed(c->nt, id) && !bare_call_class_owned(c, id)) {
+    if (require_is_computed(c->nt, id) && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
       Scope *s = comp_scope_of(c, id);
       if (!s || s->reachable) return 1;
     }
@@ -31948,16 +31948,6 @@ static void emit_call_held(Compiler *c, int id, Buf *b) {
     g_conv_hold = saved;
   }
   free(hold.b.p); free(hold.tmp); free(ob.p);
-}
-
-/* A receiverless call whose name the enclosing class's own chain answers. The
-   class sits ABOVE Kernel in the ancestry, so its member wins and the Kernel
-   arm must stand down -- `class K; def puts(v); def run = puts(1)` ran
-   Kernel#puts, because the implicit-self resolution sits below those arms and
-   they are reached by position. The top-level table is asked ahead of the arms
-   (see emit_call_body's head); this is the other half of the same ancestry. */
-int bare_call_class_owned(Compiler *c, int id) {
-  return cplan_bare_owned(c, id, cplan_bare_self_at(c, id, g_ie_class_id, g_emitting_class_id));
 }
 
 /* A receiverless call to a builtin reopen's OWN method (`def present? =
@@ -36140,7 +36130,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
       int ecls0 = g_ie_class_id >= 0 ? g_ie_class_id : esc0 ? esc0->class_id : -1;   /* #7213 */
       /* (self's chain owns the name ahead of Object: a method or reader of an instance_eval arm's class, of the
          class a copy is made for, or of the scope's; a class or module body's own class method) */
-      int shad0 = bare_call_class_owned(c, id);
+      int shad0 = cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id);
       /* a descendant of self's class overrides the def: the dispatch on
          self's class below, the def its default (cplan_self_root_override) */
       if (!shad0 && g_ie_class_id < 0 && (g_emitting_class_id < 0 || g_emitting_class_id == ecls0) &&
@@ -36275,7 +36265,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   {
     int rcv = nt_ref(nt, id, "receiver");
     const char *cn = nt_str(nt, id, "name");
-    if (rcv < 0 && cn && !bare_call_class_owned(c, id) &&
+    if (rcv < 0 && cn && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id) &&
         (sp_streq(cn, "require") || sp_streq(cn, "require_relative"))) {
       /* a path known only at run time: a file the program was compiled
          with is already loaded, any other is CRuby's LoadError (the

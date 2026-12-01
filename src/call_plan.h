@@ -2086,10 +2086,36 @@ int cplan_scope_runs_on(Compiler *c, int e, int k);
    where it cannot list them (or holds the name), no top-level def of the
    name and no method of the enclosing class's chain answers it. */
 int cplan_bare_kernel(Compiler *c, int id);
-/* Does the owner list the selves of bare call id and answer Kernel's row on
-   none of them (each has a method of the program's, or the raise)? 0 where
-   it cannot list them or holds the name. */
-int cplan_bare_kernel_none(Compiler *c, int id);
+/* What Kernel's function of bare call id's name answers for the code being
+   made (name: the one the emission calls it by, which a view may retarget).
+   The kconv guard of emit_call_kernel_arms asks it; cplan_bare_kernel,
+   cplan_kernel_row and the eval refusal read the walk over the selves alone
+   (kernel_reach, KF_MISS to KF_HELD), which does not depend on the emission:
+     KF_NONE  the enclosing chain of the self the code names (cplan_bare_self_at
+              of iec and emc) owns the name: a method of the program's answers,
+              and Kernel's arms stand down (cplan_kernel_owned)
+     KF_TOP   a top-level def of the name answers
+     KF_MISS  the owner lists the selves and answers Kernel's row on none of
+              them (each has a method of the program's, a builtin or the raise)
+     KF_ALL   the owner answers Kernel's row on every self it lists
+     KF_SOME  on some of them and not on the others (a descendant overrides the
+              name); master lowers the call by the class being emitted
+     KF_HELD  the owner cannot list them, or holds the name (a def that runs
+              late, a class self, a raise no emitter renders): each emitter's own
+              lowering decides
+   A caller switches on the answer. */
+typedef enum { KF_NONE, KF_TOP, KF_MISS, KF_ALL, KF_SOME, KF_HELD } KernelFn;
+KernelFn cplan_kernel_fn(Compiler *c, int id, const char *name, int iec, int emc);
+/* Does the self the code names own receiverless call id (cplan_bare_owned of
+   cplan_bare_self_at), a method of the program's on its chain? That chain sits
+   ABOVE Kernel in the ancestry, so its member wins and Kernel's arm must stand
+   down (`class K; def puts(v); def run = puts(1)` ran Kernel#puts); the
+   top-level table is asked ahead of the arms (emit_call_body's head). The half
+   of cplan_kernel_fn that each Kernel arm asks alone, without the walk over the
+   selves. iec and emc as cplan_bare_self_at; inference passes -1 and -1. */
+int cplan_kernel_owned(Compiler *c, int id, int iec, int emc);
+/* ...or does a top-level def of the name (cplan_kernel_fn's KF_NONE or KF_TOP)? */
+int cplan_kernel_shadowed(Compiler *c, int id, const char *name, int iec, int emc);
 /* May an object of the program lack Kernel's function nm, where a self.nm
    whose selves the owner cannot list runs it: an instance of a blank slate
    or of BasicObject itself (the program names it), or of a class whose

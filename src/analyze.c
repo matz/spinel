@@ -14467,7 +14467,7 @@ static int sbo_call(NodeTable *nt, int recv, const char *name, const int *argv, 
    than Kernel's: the enclosing class's, a top-level def, one on Kernel or
    Object, or one on an instance_eval block's receiver? */
 int std_stream_bare_call_own(Compiler *c, int id, const char *nm) {
-  if (an_bare_call_class_owned(c, id) || call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) return 1;
+  if (cplan_kernel_shadowed(c, id, nm, -1, -1)) return 1;
   static const int roots[] = { CORE_KERNEL, CORE_OBJECT, CORE_BASIC_OBJECT };
   for (int r = 0; r < 3; r++) {
     int rc = comp_core_class(c, roots[r]);

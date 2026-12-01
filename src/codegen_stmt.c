@@ -940,7 +940,7 @@ void refuse_unredirected_output(Compiler *c, int id) {
   const BuiltinOp *kr = bop_kernel_fn_named(name);
   int prints = kr && (kr->flags & BOPF_STDOUT) && (is_text_print(name) || argc > 0);
   if (!prints || !std_stream_assigned(c, "$stdout")) return;
-  if (bare_call_class_owned(c, id) || std_stream_bare_call_own(c, id, name)) return;
+  if (cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id) || std_stream_bare_call_own(c, id, name)) return;
   char msg[200];
   if (is_text_print(name) && std_stream_foreign_writer(c, name))
     snprintf(msg, sizeof msg, "%s while $stdout can hold an object whose class has a write but no %s", name, name);
@@ -967,7 +967,7 @@ int emit_output_call(Compiler *c, int id, Buf *b, int indent) {
   refuse_prepass_at_emit(c, id);
   /* a user method shadows the builtin: the enclosing class's own chain first
      (it sits above Kernel), then the top-level table (Object) */
-  if (bare_call_class_owned(c, id)) return 0;
+  if (cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) return 0;
   if (call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return 0;
   /* (a module main extends, or Object includes or prepends, answers it at the call: the main-chain fact) */
   if (!cplan_builtin_call(c, id)) {
@@ -1773,7 +1773,7 @@ static int strbuf_route_operand(Compiler *c, int v) {
   /* Kernel#String, as its arm takes it: no method of the program's own */
   int x = is_unary_plus(nm) && argc == 0 && blk < 0 ? recv
         : is_string_class_name(nm) && recv < 0 && argc == 1 && blk < 0 && call_target(c, v, -1, nm, CT_TOP, NULL) < 0 &&
-          !bare_call_class_owned(c, v) ? argv[0] : -1;
+          !cplan_kernel_owned(c, v, g_ie_class_id, g_emitting_class_id) ? argv[0] : -1;
   TyKind xt = x >= 0 ? comp_ntype(c, x) : TY_UNKNOWN;
   /* String's BSH_ARGS route keeps a String held in a box too. Other
      values still take Kernel#String's ordinary conversion below. */
@@ -1800,7 +1800,7 @@ int strbuf_self_route_slot(Compiler *c, int v, int *uplus, Buf *out) {
   int x = strbuf_uplus_operand(c, v);
   *uplus = x >= 0;
   if (x < 0 && nm && is_string_class_name(nm) && nt_ref(nt, v, "receiver") < 0 && argc == 1 &&
-      nt_ref(nt, v, "block") < 0 && call_target(c, v, -1, nm, CT_TOP, NULL) < 0 && !bare_call_class_owned(c, v))
+      nt_ref(nt, v, "block") < 0 && !cplan_kernel_shadowed(c, v, nm, g_ie_class_id, g_emitting_class_id))
     x = argv[0];
   /* A receiver-returning conversion or freeze keeps the existing handle
      too. Ask the builtin's return fact before accepting a freeze-family
@@ -1920,7 +1920,7 @@ int strbuf_tail_plain(Compiler *c, int v) {
   NodeKind k = nt_kind(c->nt, v);
   const char *nm = k == NK_CallNode ? nt_str(c->nt, v, "name") : NULL;
   if (nm && is_raise_alias(nm) && nt_ref(c->nt, v, "receiver") < 0 &&
-      !bare_call_class_owned(c, v) && call_target(c, v, -1, nm, CT_TOP, NULL) < 0)
+      !cplan_kernel_shadowed(c, v, nm, g_ie_class_id, g_emitting_class_id))
     return 1;
   /* a String mutator that answers its receiver hands on that receiver's
      handle (strbuf_tail_self_mutator) */
@@ -2331,7 +2331,7 @@ static int strbuf_route_proc_call(Compiler *c, int v) {
   TyKind vt = comp_ntype(c, v);
   return (vt == TY_STRING || vt == TY_STRBUF) && nt_ref(nt, v, "receiver") < 0 &&
          is_catch_name(nt_str(nt, v, "name")) && call_plain_argc(c, v) <= 1 && nt_ref(nt, v, "block") >= 0 &&
-         !bare_call_class_owned(c, v) && cplan_user_fresh(c, v).mi < 0;
+         !cplan_kernel_owned(c, v, g_ie_class_id, g_emitting_class_id) && cplan_user_fresh(c, v).mi < 0;
 }
 /* A reflective ivar read is a value route too. Its emitter knows the
    backing slot's representation and answers a handle under the demand. */
@@ -24525,7 +24525,7 @@ int stmts_diverge(Compiler *c, int stmts) {
   if (lk == NK_ReturnNode) return 1;
   if (lk == NK_ParenthesesNode) return stmts_diverge(c, nt_ref(nt, last, "body"));
   if (lk == NK_CallNode && nt_ref(nt, last, "receiver") < 0 &&
-      !bare_call_class_owned(c, last)) {
+      !cplan_kernel_owned(c, last, g_ie_class_id, g_emitting_class_id)) {
     const char *nm = nt_str(nt, last, "name");
     if (nm && is_diverging_call(nm) && cplan_user_fresh(c, last).mi < 0) return 1;
   }
@@ -24627,7 +24627,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
      (throw unwinds to its catch, so it never falls through with a value; #3087).
      A resolved user method with that name can return normally. */
   if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 &&
-      nt_str(nt, id, "name") && !bare_call_class_owned(c, id) &&
+      nt_str(nt, id, "name") && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id) &&
       (sp_streq(nt_str(nt, id, "name"), "raise") || sp_streq(nt_str(nt, id, "name"), "fail") ||
        sp_streq(nt_str(nt, id, "name"), "throw")) && cplan_user_fresh(c, id).mi < 0) {
     emit_indent(b, indent); emit_expr(c, id, b); buf_puts(b, ";\n");

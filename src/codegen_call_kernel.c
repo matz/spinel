@@ -199,7 +199,7 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
   /* Kernel's private select is IO.select, after user methods (Kernel.select
      reaches here bare: desugar_kernel_recv drops the receiver). */
   if (recv < 0 && sp_streq(name, "select") && argc >= 1 && argc <= 4 &&
-      !bare_call_class_owned(c, id))
+      !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id))
     return emit_io_select(c, argc, argv, b);
 
   /* __dir__ -> the source file's directory (compile-time literal, mirroring
@@ -214,7 +214,7 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
 
   /* fork { ... }: the block runs in the child, as the proc it is
      (sp_kernel_fork_blk); the parent's value is the child's pid */
-  if (recv < 0 && sp_streq(name, "fork") && argc == 0 && nt_ref(nt, id, "block") >= 0 && !bare_call_class_owned(c, id)) {
+  if (recv < 0 && sp_streq(name, "fork") && argc == 0 && nt_ref(nt, id, "block") >= 0 && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
     buf_puts(b, "sp_kernel_fork_blk(");
     if (!emit_forwarded_proc_arg(c, nt_ref(nt, id, "block"), b)) emit_proc_literal(c, id, b);
     buf_puts(b, ")");
@@ -229,7 +229,7 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
      the program defines, and registers its block the first time it runs
      only, as CRuby does */
   int end_once = nt_int(nt, id, "end_once", 0);
-  if (recv < 0 && is_at_exit_name(name) && nt_ref(nt, id, "block") >= 0 && (end_once || !bare_call_class_owned(c, id))) {
+  if (recv < 0 && is_at_exit_name(name) && nt_ref(nt, id, "block") >= 0 && (end_once || !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id))) {
     g_needs_at_exit = 1;
     int to = end_once ? ++g_tmp : 0;
     /* END's value is nil: the registering expression is run for its effect.
@@ -436,8 +436,13 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
      a private function raises). Where Kernel's answers some of them, the
      dispatch on self has no Kernel arm for these hand-lowered functions, so
      the class this emits decides. */
-  int kconv = recv < 0 && call_target(c, id, -1, name, CT_TOP, NULL) < 0 && !bare_call_class_owned(c, id) &&
-              !cplan_bare_kernel_none(c, id);
+  int kconv = 0;
+  if (recv < 0) {
+    switch (cplan_kernel_fn(c, id, name, g_ie_class_id, g_emitting_class_id)) {
+    case KF_ALL: case KF_SOME: case KF_HELD: kconv = 1; break;
+    case KF_NONE: case KF_TOP: case KF_MISS: break;
+    }
+  }
   if (!kconv && recv >= 0) {
     TyKind krt = comp_ntype(c, recv);
     NodeKind krk = nt_kind(nt, recv);
@@ -974,7 +979,7 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
 
   /* exit / abort as expressions (noreturn, emit as C statement-expression) */
   /* sleep(seconds) / Kernel.sleep(seconds) / ::Kernel.sleep(seconds) */
-  if (sp_streq(name, "sleep") && argc <= 1 && !bare_call_class_owned(c, id) &&
+  if (sp_streq(name, "sleep") && argc <= 1 && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id) &&
       (recv < 0 ||
        (nt_type(nt, recv) &&
         (nt_is_const_ref_kind(nt_kind(nt, recv))) &&
@@ -1027,7 +1032,7 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
   /* A bare `exit` inside a class that defines its own `exit` reader/method is
      that member, not Kernel#exit (Ruby's implicit-self dispatch prefers the
      defined method) -- fall through to the normal resolution (#3207). */
-  if (recv < 0 && is_exit_name(name) && !bare_call_class_owned(c, id)) {
+  if (recv < 0 && is_exit_name(name) && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
     Scope *xsc = comp_scope_of(c, id);
     int xcls = xsc ? xsc->class_id : -1;
     if (xcls >= 0 && call_answers(c, id, xcls, name, 0, NULL)) {
@@ -1048,7 +1053,7 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     return 1;
     }
   }
-  if (recv < 0 && sp_streq(name, "abort") && !bare_call_class_owned(c, id)) {
+  if (recv < 0 && sp_streq(name, "abort") && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
     /* abort raises a rescuable SystemExit(1) after writing the message to
        stderr (#3077) */
     if (argc >= 1) {
@@ -1065,7 +1070,7 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
   if (recv < 0 && nt_ref(nt, id, "block") < 0) refuse_unredirected_output(c, id);
   /* Kernel#puts / #print as an expression: run the statement emitters inside
      a statement-expression and yield nil (their Ruby value). */
-  if (recv < 0 && !bare_call_class_owned(c, id) && (is_text_print(name)) &&
+  if (recv < 0 && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id) && (is_text_print(name)) &&
       nt_ref(nt, id, "block") < 0) {
     buf_puts(b, "({ ");
     if (argc == 0 && sp_streq(name, "puts"))
@@ -1084,11 +1089,11 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
      argument as the value (statement position has its own emitter). The
      value is boxed once, printed through the poly inspect (which consults
      the user-object hook), and unboxed back to the static type. */
-  if (recv < 0 && !bare_call_class_owned(c, id) && (is_inspect_print(name)) && nt_ref(nt, id, "block") < 0 &&
+  if (recv < 0 && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id) && (is_inspect_print(name)) && nt_ref(nt, id, "block") < 0 &&
       nt_argv_has_splat(nt, argv, argc)) return emit_p_splat_value(c, name, argc, argv, b);
   /* p(a, b, ...) as a value: prints each argument's inspect, returns the
      argument array. */
-  if (recv < 0 && !bare_call_class_owned(c, id) && (is_inspect_print(name)) && argc >= 2 && nt_ref(nt, id, "block") < 0) {
+  if (recv < 0 && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id) && (is_inspect_print(name)) && argc >= 2 && nt_ref(nt, id, "block") < 0) {
     int t = ++g_tmp;
     buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", t, t);
     for (int k = 0; k < argc; k++) {
@@ -1109,7 +1114,7 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
                t, t, t, t, p_inspect_fn(c, name), t, t, sp_streq(name, "p") ? "fflush(stdout); " : "", t);
     return 1;
   }
-  if (recv < 0 && !bare_call_class_owned(c, id) && (is_inspect_print(name)) && argc == 1 && nt_ref(nt, id, "block") < 0) {
+  if (recv < 0 && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id) && (is_inspect_print(name)) && argc == 1 && nt_ref(nt, id, "block") < 0) {
     TyKind at = repr_of(c, argv[0]).as_ty;
     int t = ++g_tmp;
     buf_puts(b, "({ "); t = hold_operand(c, argv[0], TY_POLY, 1, t, 1, " ", b);
@@ -1147,7 +1152,7 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
   /* Kernel#warn / #printf / #putc / p() as an expression: run the statement
      emitter inside a statement-expression and yield the Ruby value (nil for
      warn/printf/p(), the argument for putc). */
-  if (recv < 0 && !bare_call_class_owned(c, id) && (sp_streq(name, "warn") || is_printf_name(name) ||
+  if (recv < 0 && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id) && (sp_streq(name, "warn") || is_printf_name(name) ||
                    (sp_streq(name, "putc") && argc == 1) ||
                    ((is_inspect_print(name)) && argc == 0)) &&
       nt_ref(nt, id, "block") < 0) {
@@ -1207,7 +1212,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
      (method-granularity, via sp_caller_now). Bare `caller` is `caller(1)`.
      Also accepts caller(0..n) / caller(0...n) -- a Range literal with
      integer endpoints -- and rewrites it to the (start, len) form. */
-  if (recv < 0 && sp_streq(name, "caller") && argc <= 2 && !bare_call_class_owned(c, id)) {
+  if (recv < 0 && sp_streq(name, "caller") && argc <= 2 && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
     /* Range literal: caller(lo..hi) or caller(lo...hi) -> caller(lo, len). */
     if (argc == 1 &&
         nt_kind(c->nt, argv[0]) == NK_RangeNode) {
@@ -1265,7 +1270,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
      length) arguments are still evaluated for their side effects, as CRuby
      evaluates them before the call; the `(void)` casts keep a literal arg from
      tripping -Wunused-value. */
-  if (recv < 0 && sp_streq(name, "caller_locations") && argc <= 2 && !bare_call_class_owned(c, id)) {
+  if (recv < 0 && sp_streq(name, "caller_locations") && argc <= 2 && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
     buf_puts(b, "(");
     for (int ai = 0; ai < argc; ai++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[ai], b); buf_puts(b, "), "); }
     buf_puts(b, "sp_PolyArray_new())");
@@ -1343,7 +1348,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
 
   /* catch(:tag) { ... [throw :tag, val] ... } as expression: a setjmp scope
      whose value is the block's last expression, or the thrown value. */
-  if (recv < 0 && is_catch_name(name) && argc <= 1 && !bare_call_class_owned(c, id)) {
+  if (recv < 0 && is_catch_name(name) && argc <= 1 && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
     int blk = nt_ref(nt, id, "block");
     if (blk >= 0) {
       TyKind bt = repr_of(c, id).as_ty;
@@ -1506,7 +1511,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
   }
 
   /* throw :tag[, val] -> non-local jump to the matching catch scope. */
-  if (recv < 0 && is_throw_name(name) && !bare_call_class_owned(c, id)) {
+  if (recv < 0 && is_throw_name(name) && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
     int tag_kind = 0;
     Buf tb; memset(&tb, 0, sizeof tb);
     if (argc >= 1) tag_kind = emit_catch_tag(c, argv[0], &tb);
@@ -1531,7 +1536,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
      Kernel.`("cmd"), and self's in a poly self dispatch's builtin default */
   if (sp_streq(name, "`") && argc == 1 && nt_ref(nt, id, "block") < 0 && nt_kind(nt, argv[0]) != NK_SplatNode &&
       (infer_type(c, argv[0]) == TY_STRING || infer_type(c, argv[0]) == TY_STRBUF) &&
-      (recv < 0 ? !bare_call_class_owned(c, id) && call_target(c, id, -1, name, CT_INCLUDED, NULL) < 0
+      (recv < 0 ? !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id) && call_target(c, id, -1, name, CT_INCLUDED, NULL) < 0
                 : an_kernel_backtick_recv(c, id, recv, 0, g_poly_builtin_arm && g_pd_skip == id))) {
     /* self in the default can be a BasicObject subclass's instance, which
        has no Kernel#`: it raises, as CRuby does */
@@ -1557,7 +1562,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
   }
 
   /* system(cmd, ...) expr: run, and answer true, false or nil */
-  if (recv < 0 && sp_streq(name, "system") && argc >= 1 && !bare_call_class_owned(c, id)) {
+  if (recv < 0 && sp_streq(name, "system") && argc >= 1 && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
     emit_system_call(c, id, argv, argc, b);
     return 1;
   }
@@ -1565,7 +1570,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
      proc/block), validate the designator, and return the previous handler
      (#2736, #2737, #2749). */
   {
-    int is_trap = (recv < 0 && sp_streq(name, "trap") && !bare_call_class_owned(c, id));
+    int is_trap = (recv < 0 && sp_streq(name, "trap") && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id));
     if (!is_trap && recv >= 0 && sp_streq(name, "trap") && argc >= 1) {
       NodeKind rty2_k = nt_kind(nt, recv);
       if (nt_is_const_ref_kind(rty2_k)) {

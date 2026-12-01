@@ -3792,7 +3792,7 @@ static int is_catch_call(Compiler *c, int id) {
   const char *nm = nt_str(nt, id, "name");
   int args = nt_ref(nt, id, "arguments"), argc = 0;
   if (args >= 0) nt_arr(nt, args, "arguments", &argc);
-  return nm && is_catch_name(nm) && argc <= 1 && !bare_call_class_owned(c, id);
+  return nm && is_catch_name(nm) && argc <= 1 && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id);
 }
 
 /* A node that emits a setjmp around its own subtree: a begin, an

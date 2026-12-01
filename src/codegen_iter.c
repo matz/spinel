@@ -1510,7 +1510,7 @@ static int block_tail_needs_value_form(Compiler *c, int id) {
      which a predicate iterator reads as the block's truthiness
      (`h.any? { |pa| p pa }` did not build). */
   if (nt_ref(nt, id, "receiver") < 0 && (is_inspect_print(nm)) &&
-      nt_ref(nt, id, "block") < 0 && !bare_call_class_owned(c, id)) {
+      nt_ref(nt, id, "block") < 0 && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
     int pa = nt_ref(nt, id, "arguments"), pn = 0;
     if (pa >= 0) nt_arr(nt, pa, "arguments", &pn);
     return pn >= 1;

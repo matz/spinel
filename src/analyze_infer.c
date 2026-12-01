@@ -322,6 +322,7 @@ int an_read_only_inference(void) { return an_builtin_only || an_pure_reads; }
    receiver that is itself a poly call (`newest(subs).attributes`) lost its
    user answers and left the builtin one unknown (#5116). */
 static int an_bo_recv = -1;
+int an_builtin_reading(int recv) { return an_builtin_only && recv >= 0 && recv == an_bo_recv; }
 /* The Array / Hash / String reads that leave a block they are given unused,
    so the call answers as it would without one. */
 int builtin_read_ignores_block(const char *nm) {
@@ -3630,7 +3631,7 @@ static int an_bop_records(Compiler *c, int id) {
   if (!g_plan_check || an_pure_reads || id < 0 || id >= c->node_cap) return 0;
   if (!an_builtin_only) return 1;
   int recv = nt_ref(c->nt, id, "receiver");
-  return recv >= 0 && recv == an_bo_recv && nt_pass_flag(c->nt, id, NT_PF_DESUGAR_BUILTIN);
+  return an_builtin_reading(recv) && nt_pass_flag(c->nt, id, NT_PF_DESUGAR_BUILTIN);
 }
 
 const BuiltinOp *an_bop_find(Compiler *c, int id, TyKind rt, const char *name,
@@ -7264,7 +7265,7 @@ static int infer_kernel_conv_recv(Compiler *c, int id, const NodeTable *nt, cons
   /* Kernel.`("cmd"), or self's Kernel#` in a poly dispatch's builtin
      default: the command's output */
   if (recv >= 0 && sp_streq(name, "`") && argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode &&
-      an_kernel_backtick_recv(c, id, recv, 1, an_builtin_only && an_bo_recv == recv)) { *out = bop_kernel_fn_named(name)->result; return 1; }
+      an_kernel_backtick_recv(c, id, recv, 1, an_builtin_reading(recv))) { *out = bop_kernel_fn_named(name)->result; return 1; }
   return 0;
 }
 
@@ -7686,7 +7687,7 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
     /* true and false: each value's own class's method, or the builtin's
        where its class has none; one answer where they agree, else boxed */
     int tmi, fmi;
-    if (rt == TY_BOOL && !(an_builtin_only && an_bo_recv == recv) && cplan_bool_sides(c, id, &tmi, &fmi)) {
+    if (rt == TY_BOOL && !an_builtin_reading(recv) && cplan_bool_sides(c, id, &tmi, &fmi)) {
       int mi = tmi >= 0 ? tmi : fmi;
       TyKind t = an_user_call(c, id, mi, UC_REOPEN, c->scopes[mi].class_id);
       int other = tmi >= 0 ? fmi : tmi;

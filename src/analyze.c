@@ -50170,6 +50170,18 @@ static void share_struct_aset_handles(Compiler *c) {
     /* a boxed receiver the plain facts do not bound: the walk through the
        methods and attr readers it reaches (a Hash an attr holds is no Struct) */
     if (how == 2 && !ks) ks = poly_recv_classes_followed(c, u, &nk);
+    /* a box neither walk bounds may be no Struct's at all (an Array's, a
+       Hash's), so the store typed only a member of an immediate kind, which
+       it boxed, or a String one (infer_struct_aset_call); a member of
+       another fixed type kept it, and a String stored into it, were the box
+       to hold the Struct, meets the TypeError every value that does not fit
+       a member meets where the store runs (emit_struct_member_value), as
+       any other value stored through such a box does: no copy is made, so
+       nothing is lost, and the store is not refused for it. Only a member
+       whose kind that store tests by its tag (a number, a Symbol, true or
+       false, an object of a class): a container or a Range member is
+       unboxed untested there, so the refusal stays for it. */
+    int unbounded = how == 2 && !ks;
     for (int i = 0; i < (ks ? nk : c->nclasses); i++) {
       int k = ks ? ks[i] : i, lo, hi;
       if (how == 2 && cls_fact_excludes(c, nt_ref(nt, u, "receiver"), k)) continue;
@@ -50178,6 +50190,9 @@ static void share_struct_aset_handles(Compiler *c) {
         ClassInfo *ci = &c->classes[k];
         /* a boxed member holds the handle, and so does a shared String one */
         if (ci->ivar_types[m] == TY_POLY || (ci->ivar_types[m] == TY_STRBUF && ci->ivar_str_shared[m])) continue;
+        TyKind mt = ci->ivar_types[m];
+        if (unbounded && (mt == TY_INT || mt == TY_FLOAT || mt == TY_SYMBOL || mt == TY_BOOL ||
+                          (ty_is_object(mt) && !c->classes[ty_object_class(mt)].is_value_type))) continue;
         unsupported_feature(c, u, "a String stored into a Struct member by `[]=` through a boxed receiver, "
                             "or by a key that is no literal, is mutated in place, and the member holds a copy "
                             "(a String is not yet shared by reference through a Struct's `[]=` into a member "

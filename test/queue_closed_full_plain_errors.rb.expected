@@ -1,0 +1,67 @@
+"queue empty"
+"queue empty"
+"queue empty"
+nil
+nil
+nil
+"queue empty"
+"queue empty"
+"queue empty"
+nil
+nil
+nil
+:left
+"queue empty"
+"queue empty"
+nil
+ThreadError
+"queue full"
+nil
+nil
+ClosedQueueError
+"queue closed"
+ClosedQueueError
+"queue closed"
+ClosedQueueError
+"queue closed"
+1
+ClosedQueueError
+"queue closed"
+ClosedQueueError
+"queue closed"
+ThreadError
+"queue full"
+nil
+nil
+ClosedQueueError
+"queue closed"
+ClosedQueueError
+"queue closed"
+ClosedQueueError
+"queue closed"
+1
+ClosedQueueError
+"queue closed"
+ClosedQueueError
+"queue closed"
+ThreadError
+"queue full"
+nil
+nil
+ClosedQueueError
+"queue closed"
+"undefined method 'max' for an instance of Thread::Queue"
+true
+:max
+[]
+"undefined method 'max' for an instance of Thread::Queue"
+true
+:max
+[]
+9
+"undefined method 'max' for an instance of Thread::Queue"
+4
+3
+5
+3
+6

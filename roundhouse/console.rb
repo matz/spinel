@@ -22,7 +22,11 @@ module Console
     end
   end
 
-  # nil from Fluxpinel.feed: an exit closed the session
+  # nil from Fluxpinel.feed: an exit closed the session. The signature
+  # gives spinel the class of sock: in the whole application it does not
+  # infer it from the one call in the block of Thread.new, and refuses
+  # sock.gets.
+  #: (TCPSocket) -> void
   def self.serve(sock)
     session = Fluxpinel.session
     sock.write("fx> ")

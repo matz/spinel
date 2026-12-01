@@ -33,9 +33,8 @@ class Tally
     tally
   end
 
-  # The methods below have a keyword parameter or are private. The binary
-  # has no native entry for them that the interpreter can call, so its
-  # interpreter runs them from this source on the native object.
+  # The methods below have a keyword parameter. The interpreter of the
+  # binary gives the keywords of its call to the native method.
   def scaled(by: 2)
     total * by
   end
@@ -48,27 +47,33 @@ class Tally
     new(name)
   end
 
-  # a write of an instance variable: the interpreter of the binary cannot
-  # do it on a native object
+  # a native method writes an instance variable
   def rename(to:)
     @name = to
     self
   end
 
-  # native code makes a Label, whose initialize has a keyword parameter
+  # a Label, whose initialize has a keyword parameter
   def label
     Label.new(text: name).text
   end
 
   private
 
+  # The private methods have no native entry that the interpreter can
+  # call: the interpreter of the binary runs them from this source on the
+  # native object, where it reads an instance variable and cannot write
+  # one.
   def words
     @counts.keys.sort
   end
+
+  def relabel(text)
+    @name = text
+  end
 end
 
-# The interpreter of the binary cannot make a Label: `new` has no native
-# entry for an initialize with a keyword parameter.
+# A class whose initialize has a keyword parameter.
 class Label
   def initialize(text:)
     @text = text

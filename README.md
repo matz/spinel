@@ -105,13 +105,12 @@ from the same `spin.toml`. The result is a binary of spinel alone.
   runs in the interpreter. The settings name the native part, and the
   source does not.
 - **A step up does not break a call.** The interpreter calls each public
-  method of a compiled class. When spinel does not export a method (a
-  method with a keyword parameter is one example), the interpreter runs
-  that method from its source on the compiled object. `xpin build`
-  prints the count of such methods, and `xpin check` lists them. There
-  are two limits. Such a method cannot write an instance variable. The
-  interpreter cannot make an object of a class whose `initialize` has a
-  keyword parameter.
+  method of a compiled class, with its keywords and its block. When
+  spinel does not export a method (a private method is one example), the
+  interpreter runs that method from its source on the compiled object.
+  `xpin build` prints the count of such methods, and `xpin check` lists
+  them. There is one limit. Such a method cannot write an instance
+  variable.
 - **`xpin check` shows the next step.** It prints the step of the project,
   the files of the native part, each line that spinel cannot compile, and
   the count of the parameters and returns that have no type.

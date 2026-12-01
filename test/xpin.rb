@@ -128,28 +128,28 @@ def section_aot(checks, root, prefix, sources)
   checks << ["aot: Tally is native code in the binary", st.success? && out == "false\nnil\n", out + err]
   out, err, st = run(RUBY, "-e", probe, dir: dir)
   checks << ["aot: Tally is Ruby in the interpreter", st.success? && out.start_with?("true\n[\""), out + err]
-  # the fill: the interpreter of the binary runs the methods that the
-  # table of the kernel does not have
-  checks << ["fill: xpin build tells the count",
-             build_err.include?("xpin: 5 methods of the native part run in the interpreter (xpin check lists them)\n"), build_err]
-  probe = 'p Tally.instance_method(:scaled).source_location&.last, Tally.instance_method(:total).source_location'
+  # A method with a keyword parameter is native code: the interpreter of
+  # the binary gives the keywords of the call to the kernel.
+  probe = 'p Tally.instance_method(:scaled).source_location; t = Tally.new("a"); p t.scaled(by: 3), t.rename(to: "b").name; ' \
+          'p Label.new(text: "x").text; begin; t.scaled(nope: 1); rescue ArgumentError => e; puts e.message; end'
   out, err, st = run(built, "-e", probe, dir: dir)
-  checks << ["fill: a method with a keyword parameter is Ruby in the binary", st.success? && out == "39\nnil\n", out + err]
-  rename = 't = Tally.new("a"); begin; t.rename(to: "b"); rescue NotImplementedError => e; puts e.message; end; p t.name'
-  out, err, st = run(built, "-e", rename, dir: dir)
+  checks << ["keywords: a native method takes the keywords of the interpreter",
+             st.success? && out == "nil\n0\n\"b\"\n\"<x>\"\nunknown keyword: :nope\n", out + err]
+  # the fill: the interpreter of the binary runs the methods that the
+  # table of the kernel does not have, which are the private ones
+  checks << ["fill: xpin build tells the count",
+             build_err.include?("xpin: 2 methods of the native part run in the interpreter (xpin check lists them)\n"), build_err]
+  probe = 'p Tally.instance_method(:words).source_location&.last, Tally.instance_method(:total).source_location'
+  out, err, st = run(built, "-e", probe, dir: dir)
+  checks << ["fill: a private method is Ruby in the binary", st.success? && out == "67\nnil\n", out + err]
+  relabel = 't = Tally.new("a"); begin; t.send(:relabel, "b"); rescue NotImplementedError => e; puts e.message; end; p t.name'
+  out, err, st = run(built, "-e", relabel, dir: dir)
   checks << ["fill: a write of an instance variable raises",
              st.success? && out == "the interpreter does not write @name of a native Tally\n\"a\"\n", out + err]
   out, err, st = run(XPIN, "check", dir: dir)
-  list = "5 methods of the native part run in the interpreter:\n  Tally#scaled (lib/tally.rb:39)\n" \
-         "  Tally#listing (lib/tally.rb:43)\n  Tally.named (lib/tally.rb:47)\n" \
-         "  Tally#rename (lib/tally.rb:53): it writes an instance variable, so a call raises NotImplementedError\n" \
-         "  Tally#words (lib/tally.rb:65)\n" \
-         "  Label.new (lib/tally.rb:73): initialize has a keyword parameter, so the interpreter cannot make a Label\n"
+  list = "2 methods of the native part run in the interpreter:\n  Tally#words (lib/tally.rb:67)\n" \
+         "  Tally#relabel (lib/tally.rb:71): it writes an instance variable, so a call raises NotImplementedError\n"
   checks << ["fill: xpin check lists the methods", st.success? && out.include?(list), out + err]
-  label = 'begin; Label.new(text: "x"); rescue NotImplementedError => e; puts e.message; end'
-  out, err, st = run(built, "-e", label, dir: dir)
-  checks << ["fill: new of a class whose initialize has a keyword parameter raises",
-             st.success? && out == "the interpreter does not have Label.new of the native class\n", out + err]
   record = File.read(File.join(dir, "build/xpin/built"))
   checks << ["aot: the record names the source files",
              %w[spin.toml lib/aot.rb lib/tally.rb].all? { |f| record.include?("source=#{dir}/#{f}\n") }, record]

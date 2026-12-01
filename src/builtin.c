@@ -1854,7 +1854,14 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
       SP_GC_ROOT_RBVAL(so);
       for (int i = 0; i < argc; i++) fx_p_to(so, argv[i]);
     } else {
-      for (int i = 0; i < argc; i++) sp_puts_str_line(sp_poly_inspect(argv[i]));
+      /* the write of a line can wait (a full pipe), so it runs with no
+         walker lock; the text is rooted, as a lock on its way back can
+         collect */
+      for (int i = 0; i < argc; i++) {
+        const char *s = sp_poly_inspect(argv[i]);
+        SP_GC_ROOT_STR(s);
+        FX_UNLOCKED(sp_puts_str_line(s));
+      }
     }
     if (argc == 0) *out = sp_box_nil();
     else if (argc == 1) *out = argv[0];

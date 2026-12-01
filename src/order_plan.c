@@ -480,18 +480,9 @@ static void order_tree_mark(const Compiler *c, OrderFacts *f) {
       int p = stack[--sp];
       NodeKind pk = nt_kind(nt, p);
       unsigned char blk = nt_is_block_kind(pk) ? 1 : pk == NK_DefNode ? 0 : f->inblk[p];
-      int nr = nt_num_refs(nt, p);
-      for (int i = 0; i < nr; i++) {
-        int ch = nt_ref_at(nt, p, i);
-        if (ch >= 0 && ch < n && f->par[ch] == -2) { f->par[ch] = p; f->inblk[ch] = blk; stack[sp++] = ch; }
-      }
-      int na = nt_num_arrs(nt, p);
-      for (int i = 0; i < na; i++) {
-        int k = 0;
-        const int *ids = nt_arr_at(nt, p, i, &k);
-        for (int j = 0; j < k; j++)
-          if (ids[j] >= 0 && ids[j] < n && f->par[ids[j]] == -2) { f->par[ids[j]] = p; f->inblk[ids[j]] = blk; stack[sp++] = ids[j]; }
-      }
+      int ch;
+      for (NtChildIter ci = nt_children(nt, p); nt_child_next(nt, &ci, &ch); )
+        if (ch < n && f->par[ch] == -2) { f->par[ch] = p; f->inblk[ch] = blk; stack[sp++] = ch; }
     }
   }
   free(stack);
@@ -593,13 +584,10 @@ static unsigned order_sum(Compiler *c, OrderFacts *f, int id) {
     if (own[b] > 0) r |= OS_REASSIGN << b;
     else if (own[b] < 0) ask |= OS_REASSIGN << b;
   }
-  int nr = ask ? nt_num_refs(nt, id) : 0;
-  for (int i = 0; i < nr; i++) r |= order_sum(c, f, nt_ref_at(nt, id, i)) & ask;
-  int na = ask ? nt_num_arrs(nt, id) : 0;
-  for (int i = 0; i < na; i++) {
-    int n = 0;
-    const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) r |= order_sum(c, f, ids[j]) & ask;
+  if (ask) {
+    int ch;
+    for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
+      r |= order_sum(c, f, ch) & ask;
   }
   if (m) f->sum[id] = (unsigned char)r;
   return r;

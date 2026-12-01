@@ -609,12 +609,9 @@ static int prog_evals_text_in(const NodeTable *nt, int id, int depth) {
     if (nm && (sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval") || sp_streq(nm, "instance_eval")) &&
         nt_ref(nt, id, "block") < 0 && nt_ref(nt, id, "arguments") >= 0) return 1;
   }
-  for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++) if (prog_evals_text_in(nt, nt_ref_at(nt, id, i), depth + 1)) return 1;
-  for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++) {
-    int n = 0;
-    const int *v = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) if (prog_evals_text_in(nt, v[j], depth + 1)) return 1;
-  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
+    if (prog_evals_text_in(nt, ch, depth + 1)) return 1;
   return 0;
 }
 static int prog_body_evals_text(const NodeTable *nt, int def) {
@@ -629,13 +626,9 @@ static int prog_unread_definer_in(const NodeTable *nt, int n, int depth) {
   if (n < 0 || depth > 64) return 0;
   if (nt_kind(nt, n) == NK_DefNode || nt_kind(nt, n) == NK_ClassNode || nt_kind(nt, n) == NK_ModuleNode) return 0;
   if (nt_kind(nt, n) == NK_CallNode && nt_str(nt, n, "dm_name")) return 1;
-  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++)
-    if (prog_unread_definer_in(nt, nt_ref_at(nt, n, i), depth + 1)) return 1;
-  for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
-    int k = 0;
-    const int *v = nt_arr_at(nt, n, i, &k);
-    for (int j = 0; j < k; j++) if (prog_unread_definer_in(nt, v[j], depth + 1)) return 1;
-  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (prog_unread_definer_in(nt, ch, depth + 1)) return 1;
   return 0;
 }
 static int prog_body_unread_definer(const NodeTable *nt, int def) {
@@ -1074,12 +1067,9 @@ typedef struct { Compiler *c; unsigned char *file; int jumps, le; unsigned char 
 static int prog_load_src(LoadSrc *s, int n);
 static int prog_load_src_kids(LoadSrc *s, int n) {
   const NodeTable *nt = s->c->nt;
-  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) if (prog_load_src(s, nt_ref_at(nt, n, i))) return 1;
-  for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
-    int m = 0;
-    const int *v = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) if (prog_load_src(s, v[j])) return 1;
-  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (prog_load_src(s, ch)) return 1;
   return 0;
 }
 /* ...the statements of root r, the file a require loads (its own jumps
@@ -1398,12 +1388,9 @@ static void prog_rescue_mark_in(LoadSrc *s, int load, int n) {
     prog_rescue_mark(s, load, v, m);
     return;
   }
-  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) prog_rescue_mark_in(s, load, nt_ref_at(nt, n, i));
-  for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
-    int m = 0;
-    const int *v = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) prog_rescue_mark_in(s, load, v[j]);
-  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    prog_rescue_mark_in(s, load, ch);
 }
 
 /* Whether each rescue clause runs (`rescue_runs`, prog_rescue_runs), from
@@ -1659,11 +1646,9 @@ static int prog_exits_early(const NodeTable *nt, int n) {
   if (n < 0) return 0;
   NodeKind k = nt_kind(nt, n);
   if (k == NK_ReturnNode || k == NK_BreakNode || k == NK_NextNode || k == NK_RetryNode) return 1;
-  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) if (prog_exits_early(nt, nt_ref_at(nt, n, i))) return 1;
-  for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) if (prog_exits_early(nt, ids[j])) return 1;
-  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (prog_exits_early(nt, ch)) return 1;
   return 0;
 }
 static int prog_never_completes(const NodeTable *nt, int n) {
@@ -1703,11 +1688,9 @@ static int prog_calls_on_self(const NodeTable *nt, int n) {
     const char *nm = nt_str(nt, n, "name");
     if ((r < 0 && !(nm && (is_raise_alias(nm)))) || (r >= 0 && nt_kind(nt, r) == NK_SelfNode)) return 1;
   }
-  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) if (prog_calls_on_self(nt, nt_ref_at(nt, n, i))) return 1;
-  for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) if (prog_calls_on_self(nt, ids[j])) return 1;
-  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (prog_calls_on_self(nt, ch)) return 1;
   return 0;
 }
 /* Is load in an instance method of a class no object of which is ever made,

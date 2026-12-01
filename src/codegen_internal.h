@@ -3015,12 +3015,14 @@ int view_mark(void);
    masgn_back names, for multiple assignment mw read for its value, the
    boxed temp _t<tv[i]> (0 for none) the value answers element i from:
    the writer dispatch of that element's store sets it to what it stored
-   (masgn_el_back_kind). */
+   (masgn_el_back_kind). root_arm names the class of the dispatch whose default arm is being written when that
+   arm runs a top-level def or Object's method (cplan_self_root_override), else -1: such a method takes no self,
+   or self boxed; the arm's arguments are written with it cleared (emit_dispatch_arm_text). */
 typedef struct DsendFrame { int id, depth; const struct DsendFrame *up; } DsendFrame;
 typedef struct MasgnBack { int mw, n; const int *tv; } MasgnBack;
 struct SwitchRtId;
 typedef struct { int pd_skip, prbd_skip, builtin_arm, send_split, each_inline, each_dispatch, gap_watch; int *gap_hit; const char *arm_cls;
-                 const DsendFrame *dsend; int count_arm; struct SwitchRtId *rt_switch; const MasgnBack *masgn_back; } ArmCtx;
+                 const DsendFrame *dsend; int count_arm; struct SwitchRtId *rt_switch; const MasgnBack *masgn_back; int root_arm; } ArmCtx;
 extern ArmCtx g_arm;
 #define g_pd_skip (g_arm.pd_skip)
 #define g_prbd_skip (g_arm.prbd_skip)
@@ -3034,6 +3036,8 @@ int view_push_dsend(const DsendFrame *f);
 int view_push_rt_switch(struct SwitchRtId *s);
 /* the arm context with b the assignment's boxed element temps (ArmCtx.masgn_back), popped by view_pop */
 int view_push_masgn_back(const MasgnBack *mb);
+/* the arm context with cid the class of the dispatch whose root arm is being written (ArmCtx.root_arm; -1 for none), popped by view_pop */
+int view_push_root_arm(int cid);
 /* A node pinned to one face kind for the inference asked under it,
    pushed and popped like a view (view_pop) and put back by view_unwind
    (face_of, analyze.h). */

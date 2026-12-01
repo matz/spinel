@@ -30539,12 +30539,13 @@ int desugar_user_send_others(Compiler *c) {
 int object_instance_method_name(const char *n);
 int builtin_object_method_known(const char *m);
 /* Does every object answer nm without method_missing: a top-level def
-   (Object's, answered ahead of method_missing) or a module the top level
+   (Object's, answered ahead of method_missing, unless it is private to the call: an explicit receiver does not
+   find it, cplan_top_def_closed) or a module the top level
    includes, where reaches says the objects asked about have Object on their
    chain (cplan_self_reaches_object), else Object's or Kernel's method? The
    part of mm_answers that asks nothing else of the class. */
 int mm_object_answers(Compiler *c, int id, const char *nm, int reaches) {
-  if (reaches && (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0 || cplan_object_include_method(c, nm) >= 0)) return 1;
+  if (reaches && ((call_target(c, id, -1, nm, CT_TOP, NULL) >= 0 && !cplan_top_def_closed(c, id, nm)) || cplan_object_include_method(c, nm) >= 0)) return 1;
   for (int i = 0; object_methods[i]; i++) if (sp_streq(nm, object_methods[i])) return 1;
   return object_instance_method_name(nm) || builtin_object_method_known(nm) || is_kernel_module_function(nm);
 }
@@ -30829,6 +30830,50 @@ static int mms_symbol_guard(Compiler *c, NodeTable *nt, int like, int raise, int
   nt_node_set_ref(nt, ifn, "subsequent", els);
   return ifn;
 }
+/* Does super node sp, the whole body of a method_missing (parameters pn), hand on what it was given
+   unchanged: a bare `super`, or `super(n, *a)` for `(n, *a)` (with the block parameter's `&b` or none)? */
+/* Can binding a hook's parameters have no effect and not fail, whatever it is called with: at most the name
+   required, the rest of the arguments taken (`*a`, `*`, `...`), any optional's default a literal, no keyword to
+   require or reject (`**kw` takes any)? A hook whose parameters run code or may raise is called for them. */
+static int mms_binding_inert(const NodeTable *nt, int pn) {
+  if (pn < 0) return 0;
+  int rn = 0, on = 0, qn = 0, kn = 0;
+  nt_arr(nt, pn, "requireds", &rn);
+  const int *opt = nt_arr(nt, pn, "optionals", &on);
+  nt_arr(nt, pn, "posts", &qn);
+  nt_arr(nt, pn, "keywords", &kn);
+  int rest = nt_ref(nt, pn, "rest"), kr = nt_ref(nt, pn, "keyword_rest");
+  int fwd = kr >= 0 && nt_kind(nt, kr) == NK_ForwardingParameterNode;
+  if (qn || kn || rn > 1 || (rest < 0 && !fwd)) return 0;
+  if (kr >= 0 && !fwd && nt_kind(nt, kr) != NK_KeywordRestParameterNode) return 0;
+  for (int i = 0; i < on; i++) {
+    int d = nt_ref(nt, opt[i], "value");
+    NodeKind dk = d >= 0 ? nt_kind(nt, d) : NK_NONE;
+    if (dk != NK_IntegerNode && dk != NK_FloatNode && dk != NK_SymbolNode && dk != NK_StringNode && dk != NK_NilNode &&
+        dk != NK_TrueNode && dk != NK_FalseNode) return 0;
+  }
+  return 1;
+}
+static int mms_super_passes_through(const NodeTable *nt, int sp, int pn) {
+  if (!mms_binding_inert(nt, pn)) return 0;
+  if (nt_kind(nt, sp) == NK_ForwardingSuperNode) return 1;
+  int rn = 0, on = 0, qn = 0, kn = 0;
+  const int *req = pn >= 0 ? nt_arr(nt, pn, "requireds", &rn) : NULL;
+  if (pn >= 0) { nt_arr(nt, pn, "optionals", &on); nt_arr(nt, pn, "posts", &qn); nt_arr(nt, pn, "keywords", &kn); }
+  int rest = pn >= 0 ? nt_ref(nt, pn, "rest") : -1, blkp = pn >= 0 ? nt_ref(nt, pn, "block") : -1;
+  if (nt_kind(nt, sp) != NK_SuperNode || rn != 1 || on || qn || kn || rest < 0 || nt_ref(nt, pn, "keyword_rest") >= 0) return 0;
+  const char *np = nt_str(nt, req[0], "name"), *rp = nt_str(nt, rest, "name");
+  int a = nt_ref(nt, sp, "arguments"), an = 0;
+  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+  if (an != 2 || !np || !rp || nt_kind(nt, av[0]) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, av[0], "name"), np)) return 0;
+  int sx = nt_kind(nt, av[1]) == NK_SplatNode ? nt_ref(nt, av[1], "expression") : -1;
+  if (sx < 0 || nt_kind(nt, sx) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, sx, "name"), rp)) return 0;
+  int b = nt_ref(nt, sp, "block");
+  if (b < 0) return 1;
+  int be = nt_kind(nt, b) == NK_BlockArgumentNode ? nt_ref(nt, b, "expression") : -1;
+  const char *bn = blkp >= 0 ? nt_str(nt, blkp, "name") : NULL;
+  return be >= 0 && bn && nt_kind(nt, be) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, be, "name"), bn);
+}
 /* `super` in a method_missing of a class's instances that no method
    above it answers reaches BasicObject#method_missing, which raises the
    NoMethodError naming the call: `raise ::NoMethodError.new("undefined
@@ -30893,6 +30938,23 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
     for (int j = 0; j < an; j++) if (!mms_plain_arg(nt, av[j]) || (j == 0 && nt_kind(nt, av[j]) == NK_SplatNode)) return 0;
     /* (a super among the arguments: `super(:a, super(:b))`, whose inner raise comes first) */
     if (mm_has_super(nt, a)) return 0;
+  }
+  /* (a hook that is only its super: every name takes BasicObject's error, which a private top-level def's
+     explicit call is told by its status, as the plan's closed raise tells it: cplan_mm_is_default) */
+  int pure = 0;
+  if (ns == 1) {
+    int body = nt_ref(nt, def, "body"), bn = 0;
+    const int *bv = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    pure = (body == sup[0] || (bv && bn == 1 && bv[0] == sup[0])) && mms_super_passes_through(nt, sup[0], pn);
+  }
+  /* (every super hands on the name it was called with: the raise below names it as the call did) */
+  int names_kept = 1;
+  for (int i = 0; i < ns && names_kept; i++) {
+    int a = nt_kind(nt, sup[i]) == NK_SuperNode ? nt_ref(nt, sup[i], "arguments") : -1, an = 0;
+    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+    if (nt_kind(nt, sup[i]) == NK_SuperNode)
+      names_kept = an > 0 && rn > 0 && nt_kind(nt, av[0]) == NK_LocalVariableReadNode &&
+                   sp_streq(nt_str(nt, av[0], "name"), nt_str(nt, req[0], "name"));
   }
   if (dry) return 1;
   int blank = 0, own_class = program_defines_name(nt, nt->count, "class");
@@ -31007,6 +31069,8 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
   if (!changed) return 0;
   nt_node_set_int(nt, body, "mm_super_raise", 1);
   c->mm_why_read = 1;
+  if (pure) nt_node_set_int(nt, body, "mm_pure_super", 1);
+  if (names_kept) nt_node_set_int(nt, body, "mm_super_names", 1);
   comp_grow_node_arrays(c);
   for (int j = mark; j < nt->count; j++) {
     c->nscope[j] = c->nscope[sup[0]];
@@ -31326,7 +31390,8 @@ static void self_kfn_nil_guard(Compiler *c, NodeTable *nt, int id) {
   comp_stamp_nodes_from(c, base, id);
 }
 /* self.kfn(a) -> kfn(a): one of Kernel's module functions (private, as
-   Kernel makes them) called on `self.`. CRuby lets a private method be
+   Kernel makes them), or a top-level def of the program (Object's private method, which the bare-call owner
+   answers as BA_TOP), called on `self.`. CRuby lets a private method be
    called on `self.`, and on any self that call runs the method the bare one
    does (it is no variable-like call, which the bare node is not marked
    either); the bare call is the form the Kernel arms render. A send or
@@ -31349,12 +31414,26 @@ int desugar_self_kernel_call(Compiler *c) {
   for (int i = 0; i < n; i++) {
     int id = ids[i], r = nt_ref(nt, id, "receiver");
     const char *nm = nt_str(nt, id, "name");
-    if (r < 0 || nt_kind(nt, r) != NK_SelfNode || !nm || !is_kernel_module_function(nm) || is_frame_reading_function(nm) ||
+    if (r < 0 || nt_kind(nt, r) != NK_SelfNode || !nm || is_frame_reading_function(nm) ||
         nt_self_receiver_made(nt, id) || nt_int(nt, id, "self_kfn", 0) || nt_str(nt, id, "vis_enforce") ||
         nt_str(nt, id, "send_blind")) continue;
+    /* (a Kernel function, or a top-level def of the program: Object's private methods, which a bare call and a
+       `self.` call reach alike; not a setter or an operator, whose form is its own; only the written `self.`, which the parser marks to
+       ignore visibility: `(self).m` is a call on another receiver) */
+    int kfn = is_kernel_module_function(nm), top = !kfn && is_identifier_method_name(nm) && nt_ignore_visibility(nt, id) &&
+              call_target(c, id, -1, nm, CT_TOP, NULL) >= 0;
+    if (!kfn && !top) continue;
     int sel[64], ns = cplan_bare_selves(c, id, sel, 64), keep = 0;
-    if (ns < 0) keep = an_user_defines_method(c, nm) || cplan_self_may_lack_kernel(c, nm);
-    for (int j = 0; j < ns && !keep; j++) keep = cplan_bare_arm(c, id, sel[j]).kind != BA_ROW;
+    if (top) {
+      /* (the bare form renders every self the call lists, or the one self the code runs with: the owner's fact) */
+      if (ns < 0) { sel[0] = cplan_bare_self_at(c, id, -1, -1); ns = sel[0] == BARE_SELF_ANY ? -1 : 1; }
+      keep = ns < 0;
+      for (int j = 0; j < ns && !keep; j++) keep = !cplan_bare_renders(c, id, sel[j]);
+    }
+    else {
+      if (ns < 0) keep = an_user_defines_method(c, nm) || cplan_self_may_lack_kernel(c, nm);
+      for (int j = 0; j < ns && !keep; j++) keep = cplan_bare_arm(c, id, sel[j]).kind != BA_ROW;
+    }
     if (keep) continue;
     if (nt_safe_nav(nt, id)) {
       if (self_may_be_nil(c, id, r)) {
@@ -31431,6 +31510,12 @@ static int mm_site_reaches_object(Compiler *c, int id) {
     if (!cplan_self_reaches_object(c, k)) return 0;
   return 1;
 }
+/* Does method_missing scope mi raise BasicObject's error for a super that names another method than the call's
+   (mms_rewrite's names_kept)? Its raise would not be the private-method error the closed call has. */
+static int mm_super_renames(Compiler *c, int mi) {
+  int d = mi >= 0 && mi < c->nscopes ? c->scopes[mi].body : -1;
+  return d >= 0 && nt_int(c->nt, d, "mm_super_raise", 0) && !nt_int(c->nt, d, "mm_super_names", 0);
+}
 int desugar_missing_method_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!c->cls_fact) return 0;
@@ -31478,11 +31563,13 @@ int desugar_missing_method_calls(Compiler *c) {
     if (object_answers && (nt_str(nt, id, "vis_enforce") || (r >= 0 && nt_kind(nt, r) != NK_SelfNode)) &&
         elab_method_may_be_hidden(c, nm))
       object_answers = 0;
+    int top_closed = !object_answers && cplan_top_def_closed(c, id, nm);
     if (object_answers && !str_missing) continue;
     int mark = nt->count;
     /* (a dynamic send's arm: a name no class defines is the switch's default arm, method_missing already) */
     int dyn = nt_int(nt, id, "dyn_arm", 0);
     int miss[16], nmiss = 0, others = 0, reread = 0, str_mi = -1;
+    int own_vis = 0;
     int str_arm = 0, str_guard = -1, hook_guard = -1;
     int a = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block");
     /* (`self.m` in a block the map runs on one class asks that class, as a bare `m` there does: its self is typed boxed) */
@@ -31540,7 +31627,12 @@ int desugar_missing_method_calls(Compiler *c) {
           if (str_arm && k == str_class) continue;
           if (k >= c->nclasses) { others = 1; continue; }
           if (mm_answers(c, id, k, nm)) { others = 1; continue; }
-          if (mm_user(c, id, k) < 0) { others = 1; continue; }
+          if (top_closed && cplan_class_name_entry(c, id, k, nm) != -1) {
+            /* (a public entry: k answers, not its hook; a private or protected one is the visibility rules' split, whole) */
+            if (cplan_class_name_entry(c, id, k, nm) == SP_VIS_PUBLIC) { others = 1; continue; }
+            own_vis = 1;
+          }
+          if (mm_user(c, id, k) < 0 || (top_closed && (cplan_mm_is_default(c, mm_user(c, id, k)) || mm_super_renames(c, mm_user(c, id, k))))) { others = 1; continue; }
           if (dyn && !mm_defines(c, id, k, nm)) { others = 1; continue; }
           if (nmiss >= 16) { nmiss = -1; break; }
           miss[nmiss++] = k;
@@ -31554,6 +31646,19 @@ int desugar_missing_method_calls(Compiler *c) {
       else str_arm = 0;
     }
     if (nmiss <= 0) continue;
+    if (own_vis) top_closed = 0;   /* (as the visibility rules split it) */
+    if (top_closed) {
+      /* (a singleton's, an extended instance's or an anonymous class's own method_missing: its instances are
+         told by no class test, `instance_of?` names the class they masquerade as, so the call is rewritten
+         whole where every value it may hold misses, and left as it was where some does not) */
+      int hidden = 0;
+      for (int i = 0; i < nmiss; i++) hidden |= c->classes[miss[i]].is_singleton_of || comp_class_anonymous(c, miss[i]);
+      if (hidden && others) continue;
+      if (!hidden) {
+        if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) continue;
+        others = 1;
+      }
+    }
     /* an assignment (`s.port = v`, `s[:a] = v`) answers the value it assigns, not what method_missing
        answers: the value is held where it is evaluated and read after the call. A send of a writer's
        name is a method call and answers method_missing's value. */
@@ -31705,6 +31810,7 @@ int desugar_missing_method_calls(Compiler *c) {
       if (r >= 0) clones[ncl++] = mr;
       int mm = mm_call(c, nt, id, mr, nm, a >= 0 ? nt_clone_subtree(nt, a) : -1, blk >= 0 ? nt_clone_subtree(nt, blk) : -1, why);
       replacement = mm_if_call(nt, id, pred, mm, replacement, &es);
+      if (top_closed) nt_node_set_int(nt, replacement, "mm_if", 1);   /* (typed boxed where its arms only raise: infer_if_unless) */
     }
     if (str_pred >= 0) {
       int dispatch = -1;
@@ -39002,7 +39108,7 @@ static int bib_walk(Compiler *c, int n, const char *cn) {
       nt_node_set_int(nt, self, "node_line", nt_int(nt, n, "node_line", 0));
       nt_node_set_int(nt, self, "node_file", nt_int(nt, n, "node_file", 0));
       nt_node_set_int(nt, self, "node_col", nt_int(nt, n, "node_col", 0));
-      nt_node_set_ref(nt, n, "receiver", self);
+      nt_set_self_receiver(nt, n, self);   /* (a bare call it spells with its self, no written `self.`) */
       changed = 1;
     }
   }

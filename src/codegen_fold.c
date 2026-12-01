@@ -13419,16 +13419,18 @@ static void emit_disp_arm_assign(Compiler *c, const Scope *s, const char *call, 
    setup into apre and the call itself into call. */
 /* The class of the dispatch whose default arm is being written when that
    arm runs a top-level def or Object's method (cplan_self_root_override),
-   else -1: such a method takes no self, or self boxed. */
-static int g_root_arm_cid = -1;
+   else -1 (ArmCtx.root_arm): such a method takes no self, or self boxed. */
 static void emit_dispatch_arm_text(Compiler *c, int kd, int kmi, const char *selfptr,
                                    int argsNode, int blk_tmp, Buf *apre, Buf *call) {
   Scope *s = &c->scopes[kmi];
-  if (g_root_arm_cid >= 0) {
+  if (g_arm.root_arm >= 0) {
     CgPre sv_pre = cg_pre_enter(apre, 0);
     buf_printf(call, "%s(", mc_method(c, s));
-    if (s->class_id >= 0) emit_obj_self_box(c, g_root_arm_cid, selfptr, call);
+    if (s->class_id >= 0) emit_obj_self_box(c, g_arm.root_arm, selfptr, call);
+    /* (the arguments are no root arm's: a dispatch inside one writes its own arms on its own self) */
+    int va = view_push_root_arm(-1);
     emit_args_filled(c, kmi, argsNode, s->class_id >= 0 ? ", " : "", call);
+    view_pop(c, va);
     cg_pre_leave(sv_pre);
     if (arm_takes_blk(s)) {
       if (blk_tmp >= 0) buf_printf(call, "%s_t%d", s->class_id >= 0 || s->nparams ? ", " : "", blk_tmp);
@@ -13670,9 +13672,9 @@ static void emit_dispatch_per_arm(Compiler *c, int cid, int miss_id, const char 
   int root = dmi >= 0 && cid != oci && (c->scopes[dmi].class_id < 0 || c->scopes[dmi].class_id == oci);
   if (root) {
     nd_callee(c, g_nd_call_id, dmi, c->scopes[dmi].class_id, 1);
-    g_root_arm_cid = cid;
+    int vr = view_push_root_arm(cid);
     emit_dispatch_arm_call(c, defcls, dmi, selfptr, argsNode, blk_tmp, ret, disp_ret, rtmp, b);
-    g_root_arm_cid = -1;
+    view_pop(c, vr);
   }
   else if (dmi >= 0)
     emit_dispatch_arm_call(c, defcls, dmi, selfptr, argsNode, blk_tmp, ret, disp_ret, rtmp, b);

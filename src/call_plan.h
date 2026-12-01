@@ -1698,6 +1698,19 @@ int cplan_nil_program_responds(Compiler *c, int call, const char *name, int incl
    such def, or the record cannot tell. The question of the reflection readers
    (respond_to?). */
 int cplan_top_def_vis(Compiler *c, int call, const char *name);
+/* Is main's def `name`, Object's private method, closed to call `call`: a call with an
+   explicit receiver that is not self, which reaches no private method, where the record
+   has the def private at it? Such a call does not find the def: the receiver's
+   method_missing answers it, or the private-method raise does. */
+int cplan_top_def_closed(Compiler *c, int call, const char *name);
+/* Is method_missing scope mi only a super that reaches BasicObject's (desugar_method_missing_super marks it)?
+   Then it adds nothing to the lookup's own raise: a call closed to its receiver raises its private-method
+   error whether or not the class has it. */
+int cplan_mm_is_default(Compiler *c, int mi);
+/* The visibility class k's own entry gives `name` (`public :pv`, `private :pv` in k or an ancestor below Object), -1
+   for none. A public one makes k answer a call of it, which its method_missing does not; another leaves the call
+   to the visibility rules that split it as they did. */
+int cplan_class_name_entry(Compiler *c, int call, int k, const char *name);
 /* Does the record prove the top-level def of `name`, which the tables hold, has not run where call `call` runs (as a call
    of the name there raises)? 0 where it has, where the record cannot tell, and where there is no such def. */
 int cplan_top_def_absent(Compiler *c, int call, const char *name);
@@ -1938,6 +1951,11 @@ enum { BARE_SELF_ANY = -1, BARE_SELF_MAIN = -2, BARE_SELF_CLASS0 = -16 };
 int bare_self_of_class(int k);
 int bare_self_class_side(int self);
 BareArm cplan_bare_arm(Compiler *c, int id, int self);
+/* Does the bare form of call id render self right: by a method of the program's the call's name finds
+   (BA_TOP, or BA_CLASS with a method scope), no accessor (the dispatch arms none), no builtin above self's chain
+   that answers ahead of Object (an Array subclass's size), no undef of the name on self's chain? A `self.` call
+   is rewritten to its bare form only where this says yes. */
+int cplan_bare_renders(Compiler *c, int id, int self);
 /* The same lookup with no BA_HELD: the answer the tables give as they
    stand, held (a def runs late) or not; own is 1 where self's chain answers
    by a method or accessor of the program's (main's: a module main extends,

@@ -1,0 +1,60 @@
+[:mm, :pv, []]
+[:mm, :pv, [1, 2]]
+[:mm, :pv, [3, 4]]
+private method 'pv' called for an instance of I
+[:jmm, :pv]
+[:mod, :pv]
+[:mod, :pv]
+private method 'pv' called for an instance of P
+[:smm, :pv]
+:q
+:top
+:top
+:top
+[:mm, :pv, [5]]
+private method 'pv' called for an instance of I
+[:mm, :pv, []]
+private method 'pv' called for an instance of I
+[:jmm, :pv]
+private method 'pv' called for an instance of P
+[:smm, :pv]
+[:mm, :pv, []]
+private method 'pv' called for an instance of I
+private method 'pv' called for an instance of I
+[:mm, :pv, []]
+private method 'pv' called for an instance of I
+private method 'pv' called for nil
+private method 'pv' called for nil
+private method 'pv' called for an instance of I
+[:mm, :pv, []]
+private method 'pv' called for an instance of Integer
+private method 'pv' called for an instance of Float
+private method 'pv' called for an instance of String
+private method 'pv' called for an instance of Symbol
+private method 'pv' called for an instance of Array
+private method 'pv' called for an instance of Hash
+private method 'pv' called for nil
+private method 'pv' called for true
+private method 'pv' called for an instance of Range
+private method 'pv' called for an instance of Object
+private method 'pv' called for an instance of Integer
+private method 'pv' called for an instance of R
+private method 'pv' called for an instance of R
+:pub
+:pub
+:pub
+private method 'pv' called for an instance of SU
+[1]
+private method 'pv' called for an instance of SU
+undefined method 'pw' for nil
+[:mm, :pw, []]
+[:single, :pv]
+[:ext, :pv]
+[:mm, :pv]
+[:anon, :pv]
+[:mm, :pq]
+[:mm, :pq]
+NoMethodError: private method 'pz' called for an instance of Hb1
+ArgumentError: wrong number of arguments (given 1, expected 2)
+ArgumentError: wrong number of arguments (given 1, expected 2+)
+ArgumentError: wrong number of arguments (given 1, expected 2+)

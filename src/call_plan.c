@@ -9831,6 +9831,25 @@ BareArm cplan_bare_arm(Compiler *c, int id, int self) {
   if (a.held) a.kind = BA_HELD;
   return a;
 }
+/* Does a builtin answer name for self ahead of Object's methods, a top-level def among them: the builtin
+   superclass above an instance's chain, a builtin module its class includes (Enumerable's, Comparable's), or, for
+   a class or module itself, the Module and Class methods (bop_class_answers, the arity tables')? The ranking the owner's row arm
+   makes (bare_arm_lookup), asked of the program's def. */
+static int bare_builtin_ahead(Compiler *c, int id, int self, const char *nm) {
+  int cs = bare_self_class_side(self), argc = 0;
+  call_args(c->nt, id, &argc);
+  if (self >= 0) return mm_builtin_above_answers(c, self, nm, 1) || cplan_mixin_name(c, self, nm);
+  return cs >= 0 && (bop_class_answers(nm, argc, nt_ref(c->nt, id, "block") >= 0) || core_class_value_answers("Class#", nm) ||
+                     core_class_value_answers("Module#", nm));
+}
+/* See call_plan.h. */
+int cplan_bare_renders(Compiler *c, int id, int self) {
+  const char *nm = nt_str(c->nt, id, "name");
+  BareArm a = cplan_bare_arm(c, id, self);
+  if (!nm || (a.kind != BA_TOP && a.kind != BA_CLASS) || a.mi < 0) return 0;   /* (an accessor is no dispatch arm) */
+  /* (a builtin ahead of Object answers first; an undef hides the name) */
+  return !bare_builtin_ahead(c, id, self, nm) && !(self >= 0 && cplan_undefined(c, self, 0, nm));
+}
 /* See call_plan.h. */
 BareArm cplan_bare_lookup(Compiler *c, int id, int self) {
   if (!g_scopes_settled) {
@@ -14499,12 +14518,40 @@ int cplan_nil_closed_method(Compiler *c, int call, const char *name, int *vis) {
   const NodeTable *nt = c->nt;
   if (nt_ignore_visibility(nt, call) || nt_str(nt, call, "send_blind") ||
       (nt_int(nt, call, "dyn_arm", 0) && !nt_str(nt, call, "vis_enforce"))) return -1;
-  /* (a method_missing nil reaches answers the call instead) */
-  if (elab_method_versions(c, "method_missing")) return -1;
+  /* (a method_missing nil reaches answers the call instead: NilClass's, Object's or the top level's) */
+  if (cplan_mm_method(c, call, comp_core_class(c, CORE_NILCLASS), 0) >= 0) return -1;
   int v = SP_VIS_PUBLIC, mi = cplan_root_method(c, call, core_class_name(CORE_NILCLASS), name, &v);
   if (mi < 0 || (v != SP_VIS_PRIVATE && v != SP_VIS_PROTECTED)) return -1;
+  /* (a def under a run-time condition may not have run where the call does: where the program has a method_missing
+     the call stays the dispatcher's, as it was before nil's chain was asked, whichever way the condition falls) */
+  { int dn = c->scopes[mi].def_node;
+    if (dn >= 0 && (nt_int(c->nt, dn, "cond_lone_disp", 0) || nt_int(c->nt, dn, "cond_dispatch", 0)) &&
+        elab_method_versions(c, "method_missing")) return -1; }
   if (vis) *vis = v;
   return mi;
+}
+/* See call_plan.h. */
+int cplan_mm_is_default(Compiler *c, int mi) {
+  return mi >= 0 && mi < c->nscopes && c->scopes[mi].body >= 0 && nt_int(c->nt, c->scopes[mi].body, "mm_pure_super", 0);
+}
+/* See call_plan.h. */
+int cplan_class_name_entry(Compiler *c, int call, int k, const char *name) {
+  int at = -1, oc = comp_core_class(c, CORE_OBJECT);
+  int vis = cplan_method_vis(c, call, k, name, 0, &at);
+  return at >= 0 && at != oc ? vis : -1;
+}
+/* May the method_missing of class k answer explicit-receiver call `call`, which a private method of Object
+   (a top-level def) does not reach? Where the receiver's class set is known, only for an instance of k it can
+   hold, and not where desugar_missing_method_calls split the call: its guard sent every such class to its own
+   method_missing, and what remains of the call is no class's that has one. */
+static int cplan_mm_may_answer(Compiler *c, int call, int k) {
+  if (!cplan_has_method_missing(c, call, k, 0)) return 0;
+  int mm = cplan_mm_method(c, call, k, 0);
+  if (mm >= 0 && cplan_mm_is_default(c, mm)) return 0;
+  int r = nt_kind(c->nt, call) == NK_CallNode ? nt_ref(c->nt, call, "receiver") : -1;
+  /* (a builtin class's reopening answers for values the set does not list) */
+  const ClsSet *s = r >= 0 && cplan_call_enforces_vis(c, call) && !class_is_builtin_reopen(c, k) ? cls_fact_node(c, r) : NULL;
+  return !s || (!nt_int(c->nt, call, "mm_split", 0) && cls_set_has(s, k));
 }
 /* See call_plan.h. */
 int cplan_class_answers_ahead_of_object(Compiler *c, int call, int k, const char *name) {
@@ -14518,7 +14565,7 @@ int cplan_class_answers_ahead_of_object(Compiler *c, int call, int k, const char
   char base[256];
   return call_attr_target(c, -1, k, name, CT_ATTR, NULL) ||
          (setter_base_name(name, base, sizeof base) && call_attr_target(c, -1, k, base, CT_ATTR | CT_WRITER, NULL)) ||
-         cplan_has_method_missing(c, call, k, 0);
+         cplan_mm_may_answer(c, call, k);
 }
 /* See call_plan.h. */
 int cplan_guard_closed(Compiler *c, int id, int *vis) {
@@ -14586,6 +14633,11 @@ int cplan_top_def_vis(Compiler *c, int call, const char *name) {
   if (!name || call_target(c, -1, -1, name, CT_TOP, NULL) < 0) return -1;
   int v = -1, mi = cplan_root_method(c, call, core_class_name(CORE_OBJECT), name, &v);
   return mi >= 0 && c->scopes[mi].class_id < 0 ? v : -1;
+}
+
+/* See call_plan.h. */
+int cplan_top_def_closed(Compiler *c, int call, const char *name) {
+  return call >= 0 && cplan_call_enforces_vis(c, call) && cplan_top_def_vis(c, call, name) == SP_VIS_PRIVATE;
 }
 
 /* See call_plan.h. */

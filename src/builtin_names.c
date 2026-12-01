@@ -1,6 +1,7 @@
 /* builtin_names.c -- the families of builtin method names (builtin_names.h).
    Each family is spelled once here; the order is the order its compares run
    in, the one most of the replaced chains used. */
+#include <ctype.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -770,6 +771,18 @@ int is_printf_name(const char *n) {
 
 int is_match_operator(const char *n) {
   return sp_streq(n, "=~") || sp_streq(n, "!~");
+}
+
+/* A method name written as an identifier: a letter or `_` (or a non-ASCII byte) then letters, digits and `_`,
+   with a `?` or `!` last: no setter (`x=`), no operator, no `[]`. */
+int is_identifier_method_name(const char *n) {
+  if (!n || !(isalpha((unsigned char)n[0]) || n[0] == '_' || (unsigned char)n[0] >= 0x80)) return 0;
+  size_t ln = strlen(n);
+  for (size_t i = 1; i < ln; i++) {
+    unsigned char ch = (unsigned char)n[i];
+    if (!(isalnum(ch) || ch == '_' || ch >= 0x80 || (i == ln - 1 && (ch == '?' || ch == '!')))) return 0;
+  }
+  return 1;
 }
 
 /* The operators taking one operand: the comparisons, equalities, matches,

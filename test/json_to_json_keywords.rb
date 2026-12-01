@@ -20,4 +20,5 @@ puts Map.new.to_json(resolver: "r")
 puts Map.new.to_json
 puts Plain.new.to_json(indent: "  ")
 puts({ "a" => 1 }.to_json)
+puts({ "a" => [1] }.to_json(space: " "))
 puts JSON.generate([1, "b"])

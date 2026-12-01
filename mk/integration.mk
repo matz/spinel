@@ -1,0 +1,158 @@
+# ---- ruby/spec coverage harness (tools/rubyspec/) ----
+# Measures CRuby-compatibility coverage: extracts ruby/spec into one program
+# per example, classifies each as PASS/FAIL/REJECT/ERROR against spinel, and
+# ranks the reject diagnostics -- the "what to implement next" list. Not part
+# of the gate (it measures the frontier, it does not defend it).
+RUBYSPEC_DIR := build/rubyspec
+# Pinned ruby/spec revision: the expectations manifest is only meaningful
+# against this exact tree. Bumping it is a deliberate act: re-run the full
+# measurement, review the manifest diff, and commit both together.
+RUBYSPEC_REV := 79e2dee
+
+$(RUBYSPEC_DIR)/.pinned:
+	@if [ ! -d $(RUBYSPEC_DIR) ]; then \
+	  git clone https://github.com/ruby/spec $(RUBYSPEC_DIR); \
+	fi
+	@git -C $(RUBYSPEC_DIR) rev-parse -q --verify $(RUBYSPEC_REV) >/dev/null 2>&1 || \
+	  git -C $(RUBYSPEC_DIR) fetch -q origin
+	@git -C $(RUBYSPEC_DIR) checkout -q $(RUBYSPEC_REV)
+	@touch $@
+
+# Opted-in spec suites: each <dir> maps to expectations/<dir with / -> ->.tsv.
+# Add a directory here + generate its manifest (gen_manifest.rb) to enroll it.
+# (core/comparable is not enrolled: its specs build fixture classes through
+# Module.new/def_method patterns the extractor can't project -- 53 of 54
+# extract as HARNESS-SKEW, leaving nothing to defend.)
+RUBYSPEC_SUITES := language core/array core/string core/hash core/integer core/range core/symbol core/float core/matchdata core/set core/math core/rational core/nil core/true core/false core/time core/proc core/regexp core/exception core/struct core/complex core/random
+
+rubyspec: $(SPINEL) $(RUBYSPEC_DIR)/.pinned | $(SPINEL_TIMEOUT)
+	@for d in $(RUBYSPEC_SUITES); do \
+	  nm=$$(echo $$d | tr / -); \
+	  echo "=== ruby/spec $$d ==="; \
+	  rm -rf build/rubyspec-ex-$$nm && ruby tools/rubyspec/extract.rb $(RUBYSPEC_DIR)/$$d build/rubyspec-ex-$$nm || exit 1; \
+	  REF_RUBY="$(REF_RUBY)" bash tools/rubyspec/run.sh build/rubyspec-ex-$$nm build/rubyspec-results-$$nm.tsv; \
+	  ruby tools/rubyspec/manifest_diff.rb tools/rubyspec/expectations/$$nm.tsv build/rubyspec-results-$$nm.tsv || true; \
+	done
+
+# Retention gate: re-run only the examples the manifests expect to PASS and
+# fail on any regression. Improvements (non-PASS -> PASS) never fail this
+# target -- they surface in `make rubyspec`'s manifest diff instead, and are
+# promoted by regenerating the manifest deliberately.
+# A failed extraction or run fails the suite, as does a results file with fewer
+# rows than the list: an example that never ran is not one that still passes.
+# Unchecked, an extractor crash left most examples unextracted, run.sh bailed
+# out, and the missing results file counted as zero regressions.
+#
+# RUBYSPEC_SHARD=k/n: keep only every n-th expected-PASS example per suite
+# (0-indexed offset k-1), so a CI fork can split the slowest suite (language)
+# across parallel jobs while every shard still runs its own "every listed
+# example ran" and "no regression" check. Running k=1..n covers the full
+# list exactly once, so the shards' combined result is the same gate the
+# unsharded target runs. Unset (the default), the whole list runs, byte-for-byte
+# as before.
+rubyspec-gate: $(SPINEL) $(RUBYSPEC_DIR)/.pinned | $(SPINEL_TIMEOUT)
+	@ok=1; for d in $(RUBYSPEC_SUITES); do \
+	  nm=$$(echo $$d | tr / -); \
+	  rm -rf build/rubyspec-ex-$$nm build/rubyspec-gate-$$nm.tsv; \
+	  if ! ruby tools/rubyspec/extract.rb $(RUBYSPEC_DIR)/$$d build/rubyspec-ex-$$nm; then \
+	    echo "rubyspec-gate[$$d]: extraction failed"; ok=0; continue; \
+	  fi; \
+	  awk -F'\t' '$$2=="PASS"{print $$1}' tools/rubyspec/expectations/$$nm.tsv > build/rubyspec-gate-$$nm.list; \
+	  if [ -n "$(RUBYSPEC_SHARD)" ]; then \
+	    case "$(RUBYSPEC_SHARD)" in \
+	      [1-9]*/[1-9]*) ;; \
+	      *) echo "rubyspec-gate: RUBYSPEC_SHARD must be k/n with positive integers, got '$(RUBYSPEC_SHARD)'" >&2; exit 1;; \
+	    esac; \
+	    k=$$(echo $(RUBYSPEC_SHARD) | cut -d/ -f1); n=$$(echo $(RUBYSPEC_SHARD) | cut -d/ -f2); \
+	    case "$$k" in *[!0-9]*) echo "rubyspec-gate: RUBYSPEC_SHARD's k must be a plain integer, got '$$k'" >&2; exit 1;; esac; \
+	    case "$$n" in *[!0-9]*) echo "rubyspec-gate: RUBYSPEC_SHARD's n must be a plain integer, got '$$n'" >&2; exit 1;; esac; \
+	    if [ "$$k" -lt 1 ] || [ "$$n" -lt 1 ] || [ "$$k" -gt "$$n" ]; then \
+	      echo "rubyspec-gate: RUBYSPEC_SHARD=$$k/$$n must have 1 <= k <= n" >&2; exit 1; \
+	    fi; \
+	    awk -v k="$$k" -v n="$$n" '(NR-1)%n==k-1' build/rubyspec-gate-$$nm.list > build/rubyspec-gate-$$nm.list.shard; \
+	    mv build/rubyspec-gate-$$nm.list.shard build/rubyspec-gate-$$nm.list; \
+	  fi; \
+	  if ! RUBYSPEC_ONLY=build/rubyspec-gate-$$nm.list RUBYSPEC_GATE=1 \
+	    REF_RUBY="$(REF_RUBY)" bash tools/rubyspec/run.sh build/rubyspec-ex-$$nm build/rubyspec-gate-$$nm.tsv >/dev/null; then \
+	    echo "rubyspec-gate[$$d]: run.sh failed"; ok=0; continue; \
+	  fi; \
+	  want=$$(wc -l < build/rubyspec-gate-$$nm.list); \
+	  ran=$$(wc -l < build/rubyspec-gate-$$nm.tsv); \
+	  bad=$$(awk -F'\t' '$$2!="PASS"' build/rubyspec-gate-$$nm.tsv | wc -l); \
+	  if [ $$ran -ne $$want ]; then \
+	    echo "rubyspec-gate[$$d]: ran $$ran of $$want expected-PASS examples"; ok=0; \
+	  elif [ $$bad -ne 0 ]; then \
+	    echo "rubyspec-gate[$$d]: $$bad regression(s):"; \
+	    awk -F'\t' '$$2!="PASS"' build/rubyspec-gate-$$nm.tsv; ok=0; \
+	  else \
+	    echo "rubyspec-gate[$$d]: all $$(wc -l < build/rubyspec-gate-$$nm.list) expected-PASS examples still pass"; \
+	  fi; \
+	done; [ $$ok -eq 1 ]
+
+# ---- Optcarrot integration test ----
+# Forcing the small leaf methods inline is the default now; keep the knob so a
+# before-and-after can measure the plain build, which is what an inference
+# change wants when the question is whether the emitted code changed rather
+# than how the inliner reacted: `make optcarrot OPTCARROT_FLAGS=--no-inline-hot`.
+# The Integer overflow mode is wrap unless OPTCARROT_INT_OVERFLOW names another
+# (raise, wrap or promote): `make optcarrot OPTCARROT_INT_OVERFLOW=raise`.
+# spinel emits the C for it and the separate cc step gets the matching define
+# (docs/int-overflow.md).
+OPTCARROT_FLAGS ?=
+OPTCARROT_INT_OVERFLOW ?= wrap
+OPTCARROT_INT_OVERFLOW_DEFINE = $(if $(filter raise,$(OPTCARROT_INT_OVERFLOW)),RAISE,$(if $(filter wrap,$(OPTCARROT_INT_OVERFLOW)),WRAP,$(if $(filter promote,$(OPTCARROT_INT_OVERFLOW)),PROMOTE)))
+OPTCARROT_DIR  := build/optcarrot
+OPTCARROT_REPO := https://github.com/mame/optcarrot.git
+OPTCARROT_BRANCH := experiment/spinel
+
+optcarrot: $(SPINEL) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
+	@if [ -z "$(OPTCARROT_INT_OVERFLOW_DEFINE)" ]; then \
+	  echo "optcarrot: OPTCARROT_INT_OVERFLOW must be raise, wrap or promote, not '$(OPTCARROT_INT_OVERFLOW)'" >&2; exit 1; \
+	fi
+	@if [ ! -d $(OPTCARROT_DIR) ]; then \
+	  git clone --depth=1 --branch=$(OPTCARROT_BRANCH) $(OPTCARROT_REPO) $(OPTCARROT_DIR); \
+	fi
+	@ruby $(OPTCARROT_DIR)/tools/pack-for-spinel.rb > build/optcarrot-single.rb
+	@$(SPINEL) $(OPTCARROT_FLAGS) --int-overflow=$(OPTCARROT_INT_OVERFLOW) build/optcarrot-single.rb -c --no-line-map -o build/optcarrot-single.c
+	@$(CC) $(CFLAGS) -DSP_INT_OVERFLOW_MODE_$(OPTCARROT_INT_OVERFLOW_DEFINE) -Ilib build/optcarrot-single.c $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm $(GC_FLAGS) -o build/optcarrot-single
+	@n=$${OPTCARROT_RUNS:-5}; fps=""; out=""; \
+	for i in $$(seq 1 $$n); do \
+	  out=$$($(TIMEOUT60) ./build/optcarrot-single 2>&1); \
+	  f=$$(echo "$$out" | sed -n 's/^fps: \([0-9.]*\)$$/\1/p'); \
+	  [ -n "$$f" ] && fps="$$fps $$f"; \
+	done; \
+	echo "$$out" | grep -v '^fps:'; \
+	echo "$$fps" | tr ' ' '\n' | grep -v '^$$' | sort -g | \
+	  awk -v n="$$n" '{v[NR]=$$1} END { \
+	    if (NR==0) exit; \
+	    m=(NR%2)?v[(NR+1)/2]:(v[NR/2]+v[NR/2+1])/2; \
+	    printf "fps: %.1f  (median of %d; %.1f-%.1f, spread %.1f%%)\n", m, NR, v[1], v[NR], (v[NR]-v[1])/m*100 }'; \
+	if echo "$$out" | grep -q "^checksum: 59662$$" && [ -n "$$fps" ]; then \
+	  echo "Optcarrot: OK"; \
+	else \
+	  echo "Optcarrot: FAIL -- expected 'fps: <num>' and 'checksum: 59662'"; \
+	  exit 1; \
+	fi
+
+# ---- Rubyboy integration test ----
+# Rubyboy is a Game Boy emulator. Its headless benchmark prints the checksum of
+# the final frame, which CRuby prints too for the same number of frames.
+RUBYBOY_DIR  := build/rubyboy
+RUBYBOY_REPO := https://github.com/sacckey/rubyboy.git
+RUBYBOY_TAG  := v1.7.1
+RUBYBOY_CHECKSUM := 661048662
+
+rubyboy: $(SPINEL) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
+	@if [ ! -d $(RUBYBOY_DIR) ]; then \
+	  git clone --depth=1 --branch=$(RUBYBOY_TAG) $(RUBYBOY_REPO) $(RUBYBOY_DIR); \
+	fi
+	@$(SPINEL) -I $(RUBYBOY_DIR)/lib $(RUBYBOY_DIR)/exe/rubyboy-bench -o build/rubyboy-bench
+	@out=$$($(TIMEOUT60) ./build/rubyboy-bench --frames 600 --count 3 2>&1); \
+	echo "$$out"; \
+	if echo "$$out" | grep -q "^Checksum: $(RUBYBOY_CHECKSUM)$$"; then \
+	  echo "Rubyboy: OK"; \
+	else \
+	  echo "Rubyboy: FAIL -- expected 'Checksum: $(RUBYBOY_CHECKSUM)'"; \
+	  exit 1; \
+	fi
+

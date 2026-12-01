@@ -3482,7 +3482,16 @@ static void emit_ctor_dyn_arm_body(Compiler *c, int id, int ci, int initm, int n
                                    int kw_ctor, int gen_ctor, Buf *b) {
   Scope *is = initm >= 0 ? &c->scopes[initm] : NULL;
   ArgLayout L;
-  arg_layout(c, is, NULL, argc, -1, 0, &L);
+  /* a Data's own initialize takes the arguments as keywords named by the
+     members (data_new_kw_class): no positional, and each keyword parameter
+     the argument of its name */
+  int dk = data_new_kw_class(c, ci, initm, argc), npos = dk >= 0 ? 0 : argc;
+  arg_layout(c, is, NULL, npos, -1, 0, &L);
+  for (int j = 0; dk >= 0 && j < is->nparams; j++) {
+    const char *pn = is->pnames ? is->pnames[j] : NULL;
+    int a = pn && callee_param_is_declared_kwarg(c, is, pn) ? data_member_arg(&c->classes[dk], pn, argc) : -1;
+    if (a >= 0) { L.from[j] = ARG_NODE; L.arg[j] = a; }
+  }
   if (ctor_arm_incompat(c, is, &L, argv)) { arg_layout_free(&L); return; }
   int pd_uid = is && default_refs_earlier_param(c, is) ? ++g_tmp : 0, pd_base = g_nren;
   Buf pdpre = {0}, ab = {0};
@@ -3492,7 +3501,7 @@ static void emit_ctor_dyn_arm_body(Compiler *c, int id, int ci, int initm, int n
   const char *sv_cs = g_ctor_self, *sv_csd = g_ctor_self_deref;
   char *selftxt = NULL;
   int self_t = -1;
-  if (ctor_needs_self_defaults(c, initm, argc)) {
+  if (ctor_needs_self_defaults(c, initm, npos)) {
     self_t = ctor_alloc_decl(c, ci, rtid, &pdpre);
     selftxt = ctor_self_text(c, ci, initm, self_t);
     g_ctor_self = selftxt;
@@ -3506,7 +3515,8 @@ static void emit_ctor_dyn_arm_body(Compiler *c, int id, int ci, int initm, int n
     if (j) buf_puts(&ab, ", ");
     if (is) {
       Buf ub; memset(&ub, 0, sizeof ub);
-      emit_ctor_arm_param(c, is, j, &L, atmp, &pdpre, &ub);
+      if (dk >= 0 && j == is->kwrest_idx) emit_ctor_arm_data_kwrest(c, &c->classes[dk], is, argc, atmp, &pdpre, &ub);
+      else emit_ctor_arm_param(c, is, j, &L, atmp, &pdpre, &ub);
       ctor_arm_arg(c, is, j, ub.p ? ub.p : "", pd_uid, &pdpre, &ab); free(ub.p);
       continue;
     }
@@ -3628,7 +3638,7 @@ static void emit_cv_positional_new_arm(Compiler *c, int id, int ci, int argc, co
       if (argc != np || nreq != np) return;
     }
     else {
-      if (!ctor_arm_takes(c, &c->scopes[initm], argc)) return;
+      if (data_new_kw_class(c, ci, initm, argc) < 0 && !ctor_arm_takes(c, &c->scopes[initm], argc)) return;
     }
   }
   /* the arguments' places by the call's layout, and no class whose
@@ -3985,7 +3995,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       }
       if (initm < 0) { if (!nil_fill && (argc != np || nreq != np)) continue; }
       else {
-        if (!ctor_arm_takes(c, &c->scopes[initm], argc)) continue;
+        if (data_new_kw_class(c, ci, initm, argc) < 0 && !ctor_arm_takes(c, &c->scopes[initm], argc)) continue;
       }
       /* as in the Class-valued form above */
       emit_ctor_dyn_arm_body(c, id, ci, initm, np, argc, argv, atmp, rt2, rtid, 0, gen_ctor, b);

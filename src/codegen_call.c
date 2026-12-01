@@ -13670,6 +13670,29 @@ void emit_ctor_arm_param(Compiler *c, Scope *is, int j, const ArgLayout *L, cons
   else emit_unbox_text_h(c, pt, pt_h, at, out);
 }
 
+/* The `**` rest of initialize `is` in an arm whose `argc` arguments are
+   keywords named by the members of Data class d (data_new_kw_class): the
+   Hash of those no keyword parameter takes, from the boxed temps `atmp`,
+   made in `pdpre` as emit_ctor_arm_param makes the empty one. */
+void emit_ctor_arm_data_kwrest(Compiler *c, const ClassInfo *d, Scope *is, int argc, const int *atmp,
+                               Buf *pdpre, Buf *out) {
+  const char *rn = is->pnames ? is->pnames[is->kwrest_idx] : NULL;
+  LocalVar *pp = rn ? scope_local(is, rn) : NULL;
+  TyKind pt = pp && pp->type != TY_UNKNOWN ? pp->type : TY_POLY;
+  int any = pt == TY_POLY_POLY_HASH, th = ++g_tmp;
+  const char *hk = any ? "PolyPoly" : "SymPoly";
+  buf_printf(pdpre, "sp_%sHash *_t%d = sp_%sHash_new(); SP_GC_ROOT(_t%d); ", hk, th, hk, th);
+  for (int a = 0; a < argc; a++) {
+    const char *mn = d->ivars[a] + 1;
+    if (callee_param_is_declared_kwarg(c, is, mn)) continue;
+    buf_printf(pdpre, any ? "sp_PolyPolyHash_set(_t%d, sp_box_sym((sp_sym)%d), _t%d); "
+                          : "sp_SymPolyHash_set(_t%d, (sp_sym)%d, _t%d); ", th, comp_sym_intern(c, mn), atmp[a]);
+  }
+  char ht[24]; snprintf(ht, sizeof ht, "_t%d", th);
+  if (pt == TY_POLY) emit_boxed_text(c, TY_SYM_POLY_HASH, ht, out);
+  else buf_puts(out, ht);
+}
+
 /* Is some parameter of `is` concretely typed and its argument concretely
    typed otherwise? The unbox would read the argument's bits as the
    parameter's type: `initialize(a = 1, b = 2)` types `a` Int, so `k.new("x")`
@@ -14517,6 +14540,15 @@ static void arity_names(char *out, size_t n, const char *pre, const char *const 
   }
 }
 
+/* The argument that is keyword `name` where the `argc` positionals of a
+   `new` are keywords named by the members of Data class d
+   (data_new_kw_class), or -1. */
+int data_member_arg(const ClassInfo *d, const char *name, int argc) {
+  for (int a = 0; a < argc && a < d->nmembers; a++)
+    if (sp_streq(d->ivars[a] + 1, name)) return a;
+  return -1;
+}
+
 /* The ArgumentError CRuby raises when class ci's constructor is given `argc`
    positional arguments and nothing else, written into `msg`; 0 when that
    call constructs, or when the constructor is not one whose arity the
@@ -14565,6 +14597,17 @@ int ctor_arity_error(Compiler *c, int ci, int initm, int argc, char *msg, size_t
   }
   int dn = c->scopes[initm].def_node;
   if (dn < 0 || nt_kind(nt, dn) != NK_DefNode) return 0;
+  /* a Data's own initialize takes the arguments as keywords named by the
+     members (data_new_kw_class), and no positional: more of them than
+     members is Data's count, a required keyword none of them names is
+     missing, and then a member no keyword takes is unknown */
+  int dk = data_new_kw_class(c, ci, initm, argc);
+  const ClassInfo *d = dk >= 0 ? &c->classes[dk] : NULL;
+  if (d && argc > d->nmembers) {
+    arity_message(msg, n, argc, 0, d->nmembers, NULL);
+    return 1;
+  }
+  int npos = d ? 0 : argc;
   int pn = nt_ref(nt, dn, "parameters");
   int req = 0, opt = 0, rest = 0, nkw = 0;
   const char *kws[32];
@@ -14582,13 +14625,14 @@ int ctor_arity_error(Compiler *c, int ci, int initm, int argc, char *msg, size_t
       if (nt_kind(nt, kwn[i]) != NK_RequiredKeywordParameterNode) continue;
       const char *kn = nt_str(nt, kwn[i], "name");
       if (!kn || nkw == (int)(sizeof kws / sizeof kws[0])) return 0;
+      if (d && data_member_arg(d, kn, argc) >= 0) continue;
       kws[nkw++] = kn;
     }
   }
-  if (argc < req || (!rest && argc > req + opt)) {
+  if (npos < req || (!rest && npos > req + opt)) {
     char kw[256];
     arity_kw_suffix(c, pn, kw, sizeof kw);
-    arity_message(msg, n, argc, req, rest ? -1 : req + opt, kw);
+    arity_message(msg, n, npos, req, rest ? -1 : req + opt, kw);
     return 1;
   }
   if (nkw) {
@@ -14596,6 +14640,19 @@ int ctor_arity_error(Compiler *c, int ci, int initm, int argc, char *msg, size_t
     arity_names(names, sizeof names, ":", kws, nkw);
     kw_error_message(msg, n, "missing", nkw, names);
     return 1;
+  }
+  if (d && c->scopes[initm].kwrest_idx < 0) {
+    char names[512] = "";
+    int nu = 0;
+    for (int a = 0; a < argc; a++) {
+      if (callee_param_is_declared_kwarg(c, &c->scopes[initm], d->ivars[a] + 1)) continue;
+      char iv[300]; snprintf(iv, sizeof iv, ":%s", d->ivars[a] + 1);
+      kw_names_add(names, sizeof names, &nu, iv);
+    }
+    if (nu) {
+      kw_error_message(msg, n, "unknown", nu, names);
+      return 1;
+    }
   }
   return 0;
 }

@@ -1,0 +1,29 @@
+#<data P a=2>
+#<data P a=3>
+#<struct S a=2>
+#<struct S a=3>
+#<data Q a=2, b=8>
+#<data Q a=2, b=3>
+20
+[20, 30]
+#<data Q a=6, b=8>
+#<data Q a=6, b=5>
+#<data R a=1, b={b: 2}>
+#<data R a=1, b={}>
+#<data P a=5>
+#<data Q a=8, b=6>
+#<data P a=6>
+#<data Q a=10, b=8>
+#<data P2 a=11>
+#<data P2 a=21>
+#<data P3 a=2>
+#<data P3 a=3>
+#<data V v=[1]>
+#<data V v=["s"]>
+#<data V v=[:t]>
+#<data U a=1, b=0>
+[ArgumentError, "wrong number of arguments (given 3, expected 0..2)"]
+[ArgumentError, "unknown keyword: :b"]
+[ArgumentError, "wrong number of arguments (given 2, expected 0..1)"]
+#<data a=1, b=2>
+[ArgumentError, "missing keyword: :b"]

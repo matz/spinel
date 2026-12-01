@@ -192,7 +192,15 @@ class Integer
       end
     else
       r = self % other
-      (r != 0 && (r < 0) != (self < 0)) ? r - other : r
+      return r unless r != 0 && (r < 0) != (self < 0)
+      # (an infinite Float divisor of the other sign: `%` answered it, and
+      # CRuby's num_remainder answers the receiver itself, not r - other; a
+      # Bignum's remainder by a Float is the Float fmod, the receiver as a Float)
+      if other.is_a?(Float) && (other == Float::INFINITY || other == -Float::INFINITY)
+        return self if self < 4611686018427387904 && self >= -4611686018427387904
+        return to_f
+      end
+      r - other
     end
   end
 

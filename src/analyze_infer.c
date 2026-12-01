@@ -7034,7 +7034,8 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
         !(ty_object_class(rt) >= 0 && call_attr_target(c, id, ty_object_class(rt), name, CT_ATTR, NULL)))
       { *out = TY_CLASS; return 1; }
     if (ty_is_numeric(rt) || rt == TY_STRING || rt == TY_SYMBOL || rt == TY_BOOL ||
-        rt == TY_RANGE || rt == TY_TIME || rt == TY_NIL || rt == TY_POLY ||
+        rt == TY_RANGE || rt == TY_TIME || rt == TY_NIL ||
+        (rt == TY_POLY && (cplan_builtin_call(c, id) || !an_user_defines_or_reads(c, "class"))) ||
         rt == TY_METHOD || rt == TY_PROC || rt == TY_IO || rt == TY_ARGF ||
         rt == TY_MATCHDATA || rt == TY_REGEX ||
         rt == TY_COMPLEX || rt == TY_RATIONAL || rt == TY_CURRY ||
@@ -7044,7 +7045,7 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
   }
 
   /* X.class.name / .to_s -> the class-name string (X.class is already that) */
-  if (recv >= 0 && argc == 0 && (sp_streq(name, "name") || sp_streq(name, "to_s")) &&
+  if (recv >= 0 && argc == 0 && rt == TY_CLASS && (sp_streq(name, "name") || sp_streq(name, "to_s")) &&
       nt_kind(nt, recv) == NK_CallNode &&
       nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "class"))
     { *out = TY_STRING; return 1; }

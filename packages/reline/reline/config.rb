@@ -22,9 +22,18 @@ class Reline::Config
     isearch-terminators
   }
   VARIABLE_NAME_SYMBOLS = VARIABLE_NAMES.map { |v| :"#{v.tr(?-, ?_)}" }
-  VARIABLE_NAME_SYMBOLS.each do |v|
-    attr_accessor v
-  end
+  attr_accessor :completion_ignore_case
+  attr_accessor :convert_meta
+  attr_accessor :disable_completion
+  attr_accessor :history_size
+  attr_accessor :keyseq_timeout
+  attr_accessor :show_all_if_ambiguous
+  attr_accessor :show_mode_in_prompt
+  attr_accessor :vi_cmd_mode_string
+  attr_accessor :vi_ins_mode_string
+  attr_accessor :emacs_mode_string
+  attr_accessor :enable_bracketed_paste
+  attr_accessor :isearch_terminators
 
   attr_accessor :autocompletion
 

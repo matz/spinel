@@ -588,11 +588,18 @@ static void out_scope_locals(int id, const pm_constant_id_list_t *locals) {
 }
 
 /* A def's fields: its name, parameters, body and receiver, and its locals */
+static const pm_node_t *g_body_owner_path;   /* (below: the class or module whose body is being flattened) */
 static void flat_def(int id, const pm_def_node_t *n) {
   emit_const_name(id, "name", n->name);
   decl_push(id);
+  /* (in the method's body, and its parameters' defaults, `self` is the
+     receiver the method runs on, a subclass's too, not the class whose body
+     holds it: no owner there) */
+  const pm_node_t *saved_owner = g_body_owner_path;
+  g_body_owner_path = NULL;
   emit_ref(id, "parameters", (pm_node_t *)n->parameters);
   emit_ref(id, "body", (pm_node_t *)n->body);
+  g_body_owner_path = saved_owner;
   decl_pop();
   emit_ref(id, "receiver", (pm_node_t *)n->receiver);
   out_scope_locals(id, &n->locals);
@@ -1100,10 +1107,14 @@ static int sp_lower_delegators_subst(pm_node_t *stmt, pm_node_list_t *out, const
   if (!single && !(bl == 13 && !memcmp(nm, "def_delegator", 13)) &&
       !(bl == 22 && !memcmp(nm, "def_instance_delegator", 22))) return 0;
   const uint8_t *src = g_parser->start, *p = stmt->location.start, *q = stmt->location.end;
-  while (p > src && (p[-1] == ' ' || p[-1] == '\t')) p--;
-  if (p > src && p[-1] != '\n' && p[-1] != ';') return 0;
-  while (q < g_parser->end && (*q == ' ' || *q == '\t' || *q == '\r')) q++;
-  if (q < g_parser->end && *q != '\n' && *q != '#') return 0;
+  /* (a statement of a loop's block is one by the block's statements, whatever
+     stands beside it on the line: `{ |name| def_delegators ... }`) */
+  if (!var) {
+    while (p > src && (p[-1] == ' ' || p[-1] == '\t')) p--;
+    if (p > src && p[-1] != '\n' && p[-1] != ';') return 0;
+    while (q < g_parser->end && (*q == ' ' || *q == '\t' || *q == '\r')) q++;
+    if (q < g_parser->end && *q != '\n' && *q != '#') return 0;
+  }
   pm_node_list_t *args = &c->arguments->arguments;
   const char *r;
   size_t rl = sp_plain_sym(args->nodes[0], &r);
@@ -1201,9 +1212,25 @@ static const pm_array_node_t *sp_names_array(const pm_node_t *v) {
     if (PM_NODE_TYPE(v) == PM_CALL_NODE) {
       const pm_call_node_t *c = (const pm_call_node_t *)v;
       char *m = cstr(c->name);
-      int keeps = !strcmp(m, "freeze") || !strcmp(m, "each");
+      int freeze = !strcmp(m, "freeze"), each = !strcmp(m, "each");
       free(m);
-      if (!keeps || !c->receiver || c->arguments) return NULL;
+      if (!c->receiver || c->arguments) return NULL;
+      /* (`each` answers its receiver only through a method's block,
+         `&method(:attr_reader)`: a block of its own may `break` another
+         value; `freeze` takes no block) */
+      if (freeze && c->block) return NULL;
+      if (each) {
+        if (!c->block || PM_NODE_TYPE(c->block) != PM_BLOCK_ARGUMENT_NODE) return NULL;
+        const pm_node_t *e = ((const pm_block_argument_node_t *)c->block)->expression;
+        if (!e || PM_NODE_TYPE(e) != PM_CALL_NODE) return NULL;
+        const pm_call_node_t *mc = (const pm_call_node_t *)e;
+        char *mm = cstr(mc->name);
+        int is_method = !strcmp(mm, "method");
+        free(mm);
+        if (!is_method || mc->receiver || mc->block || !mc->arguments || mc->arguments->arguments.size != 1 ||
+            PM_NODE_TYPE(mc->arguments->arguments.nodes[0]) != PM_SYMBOL_NODE) return NULL;
+      }
+      else if (!freeze) return NULL;
       v = c->receiver;
       continue;
     }
@@ -1211,17 +1238,61 @@ static const pm_array_node_t *sp_names_array(const pm_node_t *v) {
   }
   return NULL;
 }
+/* Does the tree under `node` name the constant `name` (a bare read, a
+   path's last name, or a write of it)? */
+typedef struct { const char *name; int hit; } SpNamesConst;
+static bool sp_names_const_visit(const pm_node_t *node, void *data) {
+  SpNamesConst *w = data;
+  if (w->hit) return false;
+  pm_constant_id_t id = 0;
+  switch (PM_NODE_TYPE(node)) {
+    case PM_CONSTANT_READ_NODE: id = ((const pm_constant_read_node_t *)node)->name; break;
+    case PM_CONSTANT_PATH_NODE: id = ((const pm_constant_path_node_t *)node)->name; break;
+    case PM_CONSTANT_WRITE_NODE: id = ((const pm_constant_write_node_t *)node)->name; break;
+    case PM_CONSTANT_PATH_WRITE_NODE: {
+      const pm_node_t *t = (const pm_node_t *)((const pm_constant_path_write_node_t *)node)->target;
+      if (t && PM_NODE_TYPE(t) == PM_CONSTANT_PATH_NODE) id = ((const pm_constant_path_node_t *)t)->name;
+      break;
+    }
+    case PM_CONSTANT_OR_WRITE_NODE: id = ((const pm_constant_or_write_node_t *)node)->name; break;
+    case PM_CONSTANT_AND_WRITE_NODE: id = ((const pm_constant_and_write_node_t *)node)->name; break;
+    case PM_CONSTANT_OPERATOR_WRITE_NODE: id = ((const pm_constant_operator_write_node_t *)node)->name; break;
+    case PM_CONSTANT_TARGET_NODE: id = ((const pm_constant_target_node_t *)node)->name; break;
+    default: return true;
+  }
+  if (id) {
+    char *cn = cstr(id);
+    if (!strcmp(cn, w->name)) w->hit = 1;
+    free(cn);
+  }
+  return !w->hit;
+}
 /* The constant `name`'s literal Array of names in the body `list` (its
    `NAME = %i(...)` statement, or the value `.each(&method(:attr_reader))`
-   leaves it), as texts into out; -1 for none or another value. */
-static int sp_body_const_names(const pm_node_list_t *list, const char *name, char ***out) {
+   leaves it), as texts into out; -1 for none or another value. The write
+   must be the one statement of the body that names the constant besides
+   the loop (statement `loop` of the list, or none, for a body a class of
+   the body holds whole) and stand ahead of it: a second write, or a
+   statement that may change the table (`NAMES << :b`), leaves the loop
+   as written. */
+static int sp_body_const_names(const pm_node_list_t *list, const char *name, const pm_node_t *loop, char ***out) {
+  size_t w = (size_t)-1, at = list ? list->size : 0;
   for (size_t i = 0; list && i < list->size; i++) {
     const pm_node_t *s = list->nodes[i];
-    if (PM_NODE_TYPE(s) != PM_CONSTANT_WRITE_NODE) continue;
+    if (s == loop) { at = i; continue; }
+    SpNamesConst v = { name, 0 };
+    pm_visit_node(s, sp_names_const_visit, &v);
+    if (!v.hit) continue;
+    if (w != (size_t)-1 || PM_NODE_TYPE(s) != PM_CONSTANT_WRITE_NODE) return -1;
     char *cn = cstr(((const pm_constant_write_node_t *)s)->name);
     int hit = !strcmp(cn, name);
     free(cn);
-    if (!hit) continue;
+    if (!hit) return -1;
+    w = i;
+  }
+  if (w == (size_t)-1 || w >= at) return -1;
+  {
+    const pm_node_t *s = list->nodes[w];
     const pm_array_node_t *arr = sp_names_array(((const pm_constant_write_node_t *)s)->value);
     if (!arr) return -1;
     char **names = malloc(sizeof *names * (arr->elements.size ? arr->elements.size : 1));
@@ -1237,23 +1308,34 @@ static int sp_body_const_names(const pm_node_list_t *list, const char *name, cha
     *out = names;
     return n;
   }
-  return -1;
 }
 /* the statements of the body list `list` has for the class or module named
-   `name` (a statement of it); NULL for none */
-static const pm_node_list_t *sp_body_class_list(const pm_node_list_t *list, const char *name) {
+   `name` by a bare constant (`class Core`, not `class Other::Core`, which
+   is another class's), the one statement of the list that declares it (two
+   would each hold a table), ahead of statement `loop` (one declared after
+   the loop is not the Core the loop's position names); NULL for none or two */
+static const pm_node_list_t *sp_body_class_list(const pm_node_list_t *list, const char *name, const pm_node_t *loop) {
+  const pm_node_list_t *found = NULL;
   for (size_t i = 0; list && i < list->size; i++) {
     const pm_node_t *s = list->nodes[i];
-    pm_constant_id_t id; const pm_node_t *body;
-    if (PM_NODE_TYPE(s) == PM_CLASS_NODE) { id = ((const pm_class_node_t *)s)->name; body = ((const pm_class_node_t *)s)->body; }
-    else if (PM_NODE_TYPE(s) == PM_MODULE_NODE) { id = ((const pm_module_node_t *)s)->name; body = ((const pm_module_node_t *)s)->body; }
+    if (s == loop) break;
+    pm_constant_id_t id; const pm_node_t *body, *path;
+    if (PM_NODE_TYPE(s) == PM_CLASS_NODE) {
+      id = ((const pm_class_node_t *)s)->name; body = ((const pm_class_node_t *)s)->body; path = ((const pm_class_node_t *)s)->constant_path;
+    }
+    else if (PM_NODE_TYPE(s) == PM_MODULE_NODE) {
+      id = ((const pm_module_node_t *)s)->name; body = ((const pm_module_node_t *)s)->body; path = ((const pm_module_node_t *)s)->constant_path;
+    }
     else continue;
     char *cn = cstr(id);
     int hit = !strcmp(cn, name);
     free(cn);
-    if (hit) return body && PM_NODE_TYPE(body) == PM_STATEMENTS_NODE ? &((const pm_statements_node_t *)body)->body : NULL;
+    if (!hit || !path || PM_NODE_TYPE(path) != PM_CONSTANT_READ_NODE) continue;
+    if (found) return NULL;
+    found = body && PM_NODE_TYPE(body) == PM_STATEMENTS_NODE ? &((const pm_statements_node_t *)body)->body : NULL;
+    if (!found) return NULL;
   }
-  return NULL;
+  return found;
 }
 static const pm_node_list_t *g_lower_list = NULL;   /* the body sp_lower_body is lowering */
 /* `(Core::ATTR_READER_NAMES).each { |name| def_single_delegators :core,
@@ -1288,15 +1370,24 @@ static int sp_lower_delegator_loop(pm_node_t *stmt, pm_node_list_t *out) {
   char **names = NULL; int n = -1;
   if (PM_NODE_TYPE(tbl) == PM_CONSTANT_READ_NODE) {
     char *cn = cstr(((const pm_constant_read_node_t *)tbl)->name);
-    n = sp_body_const_names(g_lower_list, cn, &names);
+    n = sp_body_const_names(g_lower_list, cn, stmt, &names);
     free(cn);
   }
   else if (PM_NODE_TYPE(tbl) == PM_CONSTANT_PATH_NODE) {
     const pm_constant_path_node_t *pth = (const pm_constant_path_node_t *)tbl;
     if (!pth->parent || PM_NODE_TYPE(pth->parent) != PM_CONSTANT_READ_NODE) return 0;
     char *owner = cstr(((const pm_constant_read_node_t *)pth->parent)->name), *cn = cstr(pth->name);
-    const pm_node_list_t *inner = sp_body_class_list(g_lower_list, owner);
-    if (inner) n = sp_body_const_names(inner, cn, &names);
+    const pm_node_list_t *inner = sp_body_class_list(g_lower_list, owner, stmt);
+    /* (the class's body runs whole ahead of the loop; the loop's own body
+       must not name the table elsewhere either, `Core::NAMES << :b`) */
+    if (inner) n = sp_body_const_names(inner, cn, NULL, &names);
+    for (size_t i = 0; n >= 0 && i < g_lower_list->size; i++) {
+      const pm_node_t *s = g_lower_list->nodes[i];
+      if (s == stmt || PM_NODE_TYPE(s) == PM_CLASS_NODE || PM_NODE_TYPE(s) == PM_MODULE_NODE) continue;
+      SpNamesConst v = { cn, 0 };
+      pm_visit_node(s, sp_names_const_visit, &v);
+      if (v.hit) { for (int k = 0; k < n; k++) free(names[k]); free(names); n = -1; }
+    }
     free(owner); free(cn);
   }
   if (n < 0) return 0;
@@ -2379,7 +2470,10 @@ static int flatten_node(pm_node_t *node) {
     pm_singleton_class_node_t *n = (pm_singleton_class_node_t *)node;
     N(SingletonClassNode);
     R("expression", n->expression);
-    flat_scoped(id, "body", n->body);
+    { const pm_node_t *saved_owner = g_body_owner_path;   /* (its `self` is the singleton class, no module's name) */
+      g_body_owner_path = NULL;
+      flat_scoped(id, "body", n->body);
+      g_body_owner_path = saved_owner; }
     break;
   }
   case PM_DEF_NODE:

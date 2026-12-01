@@ -481,7 +481,7 @@ unsigned nt_kind_gen(const NodeTable *nt, NodeKind k);
      NT_FOREACH_KIND(nt, NK_CallNode, id) { ... use id ... }
    Replaces `for (int id=0; id<nt->count; id++) { if (kind!=K) continue; ... }`.
    The inner one-shot loop scopes IDV; nesting/multiple uses don't collide. */
-typedef struct { const NodeTable *nt; const int *ids; int n, i, id; } NtKindIter;
+typedef struct { const NodeTable *nt; const int *ids; int n, i, id, broke; } NtKindIter;
 /* A loop body may append or retype nodes (a desugar pass does) and, through
    anything that asks for a kind's ids again, replace the array the iterator
    is reading. The table keeps a count of its live iterators and retires a
@@ -491,7 +491,7 @@ typedef struct { const NodeTable *nt; const int *ids; int n, i, id; } NtKindIter
 void nt_kind_iter_open(const NodeTable *nt);
 void nt_kind_iter_close(NtKindIter *it);
 static inline NtKindIter nt_kind_iter_begin(const NodeTable *nt, NodeKind k) {
-  NtKindIter it; it.nt = nt; it.ids = nt_nodes_of_kind(nt, k, &it.n); it.i = 0; it.id = -1;
+  NtKindIter it; it.nt = nt; it.ids = nt_nodes_of_kind(nt, k, &it.n); it.i = 0; it.id = -1; it.broke = 0;
   nt_kind_iter_open(nt);
   return it;
 }
@@ -501,9 +501,12 @@ static inline int nt_kind_iter_next(NtKindIter *it) {
   it->id = it->ids[it->i++];
   return 1;
 }
+/* `broke` stays 1 if the body exits the inner loop via `break`, exiting the
+   outer loop too; direct while (nt_kind_iter_next(&it)) callers are unaffected. */
 #define NT_FOREACH_KIND(NT, KIND, IDV) \
-  for (NtKindIter _it_##IDV __attribute__((cleanup(nt_kind_iter_close))) = nt_kind_iter_begin((NT), (KIND)); nt_kind_iter_next(&_it_##IDV); ) \
-    for (int IDV = _it_##IDV.id, _once_##IDV = 1; _once_##IDV; _once_##IDV = 0)
+  for (NtKindIter _it_##IDV __attribute__((cleanup(nt_kind_iter_close))) = nt_kind_iter_begin((NT), (KIND)); \
+       !_it_##IDV.broke && nt_kind_iter_next(&_it_##IDV); ) \
+    for (int IDV = _it_##IDV.id, _once_##IDV = (_it_##IDV.broke = 1); _once_##IDV; _once_##IDV = _it_##IDV.broke = 0)
 
 /* ---- filling a table from the parser ----
    The parser's walk numbers the nodes as it reaches them and hands each

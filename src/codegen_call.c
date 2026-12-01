@@ -4161,8 +4161,7 @@ static int lazy_alias_write_suppressible_d(Compiler *c, int write, int depth) {
     if (wn && sp_streq(wn, vn) && comp_scope_of(c, w) == sc) return 0;
   }
   /* every read must be the receiver of a fusion-capable forcing terminal */
-  for (int r = 0; r < nt->count; r++) {
-    if (nt_kind(nt, r) != NK_LocalVariableReadNode) continue;
+  NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
     const char *rn = nt_str(nt, r, "name");
     if (!rn || !sp_streq(rn, vn) || comp_scope_of(c, r) != sc) continue;
     /* Walk outward from the read: further lazy transforms keep the chain
@@ -27928,8 +27927,8 @@ int prog_has_hash_default_block(Compiler *c) {
   if (memo_c == c) return memo;
   memo_c = c; memo = 0;
   const NodeTable *nt = c->nt;
-  for (int id = 0; id < nt->count && !memo; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (memo) break;
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
     if (sp_streq(nm, "default_proc=")) { memo = 1; break; }

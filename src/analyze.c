@@ -1706,8 +1706,7 @@ void compute_reachable(Compiler *c, int typed) {
      method with no OTHER call site was affected, which is what made it look
      like an operator problem rather than a reachability one. */
   {
-    for (int id = 0; id < c->nt->count; id++) {
-      if (nt_kind(c->nt, id) != NK_CallNode) continue;
+    NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
       const char *nm = nt_str(c->nt, id, "name");
       if (!nm) continue;
       if (!sp_streq(nm, "reduce") && !sp_streq(nm, "inject")) continue;
@@ -1737,8 +1736,7 @@ void compute_reachable(Compiler *c, int typed) {
        cannot compile, which turned a program that built into one that does
        not. A local, an ivar, a constant or a call such as `Money.new(0)`
        marks, which is the same reach `reduce(seed, :+)` already has. */
-    for (int id = 0; id < c->nt->count; id++) {
-      if (nt_kind(c->nt, id) != NK_CallNode) continue;
+    NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
       { const char *nm = nt_str(c->nt, id, "name");
         if (!nm || !sp_streq(nm, "sum")) continue; }
       /* `"abc".sum(16)` is String's checksum width, not a fold seed */
@@ -1787,8 +1785,7 @@ void compute_reachable(Compiler *c, int typed) {
      and a String's % keep that conversion and its bridge. */
   {
     int has_kint = 0, has_kflt = 0, has_hmerge = 0, has_kcap = 0;
-    for (int id = 0; id < c->nt->count; id++) {
-      if (nt_kind(c->nt, id) != NK_CallNode) continue;
+    NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
       const char *nm = nt_str(c->nt, id, "name");
       if (!nm) continue;
       has_kcap |= new_call_passes_capacity(c->nt, id);
@@ -19594,8 +19591,7 @@ static char *oa_walk_disc(Compiler *c, int nc) {
     for (int i = 0; i + 1 < bn; i++) if (bl[i] >= 0 && bl[i] < nc) walk_disc[bl[i]] = 1;
   }
   { int root = nt->count > 0 ? nt->count - 1 : -1;
-    for (int id = 0; id < nt->count; id++)
-      if (nt_kind(nt, id) == NK_ProgramNode) { root = id; break; }
+    NT_FOREACH_KIND(nt, NK_ProgramNode, id) { root = id; break; }
     int ps = root >= 0 ? nt_ref(nt, root, "statements") : -1;
     int bn = 0; const int *bl = ps >= 0 ? nt_arr(nt, ps, "body", &bn) : NULL;
     for (int i = 0; i < bn; i++) if (bl[i] >= 0 && bl[i] < nc) walk_disc[bl[i]] = 1; }
@@ -23088,8 +23084,7 @@ static void mark_empty_literal_args(Compiler *c) {
       }
     }
   }
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
     /* Resolve to a user method. Two shapes need the widest hash for an empty
@@ -23528,8 +23523,7 @@ static void mark_mixed_key_hash_locals(Compiler *c) {
     nu++;
   }
   if (!nu) { g_hkb_wix = NULL; free(uses); mp_free(&uix); mp_free(&wix); return; }
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_LocalVariableWriteNode) continue;
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, id) {
     int val = nt_ref(nt, id, "value");
     { int fb = an_or_empty_hash_fallback(c, val); if (fb >= 0) val = fb; }
     const char *vt = val >= 0 ? nt_type(nt, val) : NULL;
@@ -29924,8 +29918,7 @@ static void handle_arg_tab_init(Compiler *c, HandleArgTab *t) {
   t->ok = 1;
   int ne = 0;
   ACallTargets tg = { NULL, 0, 0, -1, 0, 1 };   /* (only a parameter's chain is read: params_only) */
-  for (int u = 0; u < nt->count; u++) {
-    if (nt_kind(nt, u) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, u) {
     an_call_targets_of(c, u, &tg);
     /* (a poly receiver's call names the same argument for each of its targets: each is asked once) */
     int seen_a[16], seen_h[16], nseen = 0;
@@ -30100,8 +30093,7 @@ static int an_class_dynamic_new_risk(Compiler *c, int cid) {
         (size_t)(c->nclasses > 0 ? c->nclasses : 1), sizeof(unsigned long long));
     unsigned char *selfany = (unsigned char *)calloc(
         (size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
-    for (int u = 0; u < nt->count; u++) {
-      if (nt_kind(nt, u) != NK_CallNode) continue;
+    NT_FOREACH_KIND(nt, NK_CallNode, u) {
       const char *un = nt_str(nt, u, "name");
       if (!un || !sp_streq(un, "new")) continue;
       int rc = nt_ref(nt, u, "receiver");
@@ -30290,8 +30282,7 @@ static int narrow_params_from_arrays(Compiler *c) {
       if (sp_streq(c->scopes[hs[k]].name, sn)) { hv[k] = -1; break; }
     }
   }
-  for (int u = 0; u < nt->count; u++) {
-    if (nt_kind(nt, u) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, u) {
     int tgt[2], ntg = 0;
     { const char *un = nt_str(nt, u, "name");
       int byname = -1;
@@ -37002,8 +36993,7 @@ static void strict_rbs_check_calls(Compiler *c) {
   const NodeTable *nt = c->nt;
   char _sn1[192], _sn2[192];
   unsigned char *param_reported = calloc((size_t)(c->nscopes > 0 ? c->nscopes : 1) * 64, 1);
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     if (nt_int(nt, id, "rt_probe", 0)) continue;
     const char *name = nt_str(nt, id, "name");
     if (!name) continue;
@@ -37137,8 +37127,7 @@ static void check_seed_contradictions(Compiler *c) {
   char _sn1[192], _sn2[192];
   SeedIvarReport *reported = NULL;
   int nreported = 0;
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_InstanceVariableWriteNode) continue;
+  NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, id) {
     const char *nm = nt_str(nt, id, "name");
     int v = nt_ref(nt, id, "value");
     if (!nm || v < 0) continue;
@@ -37357,8 +37346,7 @@ static void check_seed_contradictions(Compiler *c) {
      plain positional shape is judged -- a rest/keyword param, a splat
      argument, or a call whose target cannot be resolved statically leaves the
      mapping in doubt, and a false error breaks a working build. */
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *name = nt_str(nt, id, "name");
     if (!name) continue;
     /* not every call: one in a method codegen drops as dead is never emitted, and its arguments carry only what no caller bound */
@@ -42859,10 +42847,10 @@ static int wnh_ret_widenable(Compiler *c, int mi, const WnhSlots *facts) {
     if (rp >= 0) { if (wnh_call_target(c, rp) >= 0) return 0; continue; }
     /* an argument of a builtin call */
     int found = 0, owner = -1;
-    for (int pc = 0; pc < nt->count && !found; pc++) {
-      if (nt_kind(nt, pc) != NK_CallNode) continue;
+    NT_FOREACH_KIND(nt, NK_CallNode, pc) {
       int an; const int *av = nt_call_args(nt, pc, &an);
       for (int i = 0; i < an && !found; i++) if (nt_paren_single(nt, av[i]) == call) { found = 1; owner = pc; }
+      if (found) break;
     }
     if (found && wnh_call_target(c, owner) >= 0) return 0;
     if (!found) return 0;
@@ -52001,8 +51989,7 @@ static void an_phase_class_structure(Compiler *c) {
   /* `iterator?` is the deprecated alias of `block_given?`; rename it up front
      (implicit/self receiver) so the block-aware marking and codegen below serve
      it identically (#3251). */
-  for (int id = 0; id < c->nt->count; id++) {
-    if (nt_kind(c->nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
     const char *nm = nt_str(c->nt, id, "name");
     if (!nm || !sp_streq(nm, "iterator?")) continue;
     int r = nt_ref(c->nt, id, "receiver");
@@ -52455,8 +52442,7 @@ static void an_phase_block_inline(Compiler *c) {
      (sp_Fiber_new_callable), which reads it as a value: that forward is an
      escape, so the method keeps a real &blk rather than being yield-inlined
      with no slot for it. */
-  for (int p = 0; p < c->nt->count; p++) {
-    if (nt_kind(c->nt, p) != NK_CallNode) continue;
+  NT_FOREACH_KIND(c->nt, NK_CallNode, p) {
     const char *cn = nt_str(c->nt, p, "name");
     int r = nt_ref(c->nt, p, "receiver"), bk = nt_ref(c->nt, p, "block");
     if (!cn || !sp_streq(cn, "new") || r < 0 || bk < 0) continue;
@@ -52474,8 +52460,7 @@ static void an_phase_block_inline(Compiler *c) {
   int *blk_fwd_callee = (int *)malloc(sizeof(int) * (size_t)(c->nt->count > 0 ? c->nt->count : 1));
   if (blk_fwd_callee) {
     for (int p = 0; p < c->nt->count; p++) blk_fwd_callee[p] = -1;
-    for (int p = 0; p < c->nt->count; p++) {
-      if (nt_kind(c->nt, p) != NK_CallNode) continue;
+    NT_FOREACH_KIND(c->nt, NK_CallNode, p) {
       int fb = nt_call_block_arg(c->nt, p);
       if (fb < 0) continue;
       int fe = nt_ref(c->nt, fb, "expression");
@@ -54105,12 +54090,11 @@ static void an_phase_post_fixpoint(Compiler *c) {
          "no type" and the array backstop claimed the slot for arrays, so the
          hash literal was built into an array-shaped slot. */
       int has_hash_write = 0;
-      for (int w = 0; w < c->nt->count && !has_hash_write; w++) {
-        if (nt_kind(c->nt, w) != NK_LocalVariableWriteNode) continue;
+      NT_FOREACH_KIND(c->nt, NK_LocalVariableWriteNode, w) {
         const char *wn = nt_str(c->nt, w, "name");
         if (!wn || !nm || !sp_streq(wn, nm) || comp_scope_of(c, w) != s) continue;
         int wv = nt_ref(c->nt, w, "value");
-        if (wv >= 0 && nt_kind(c->nt, wv) == NK_HashNode) has_hash_write = 1;
+        if (wv >= 0 && nt_kind(c->nt, wv) == NK_HashNode) { has_hash_write = 1; break; }
       }
       lv_set_type(lv, has_hash_write ? TY_POLY : TY_POLY_ARRAY);
     }
@@ -54834,8 +54818,7 @@ static void an_phase_method_backstops(Compiler *c) {
     AnMethodHolders mholders = {0};
     an_method_holders_build(c, &mholders);
     int meth_procs = an_program_makes_method_procs(c, &mholders);
-    for (int id = 0; id < c->nt->count; id++) {
-      if (nt_kind(c->nt, id) != NK_CallNode) continue;
+    NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
       const char *nm = nt_str(c->nt, id, "name");
       if (!nm || (!sp_streq(nm, "call") && !sp_streq(nm, "()") && !sp_streq(nm, "[]") &&
                   !sp_streq(nm, "==="))) continue;
@@ -57493,8 +57476,7 @@ static void an_phase_reconcile_check(Compiler *c) {
      the slot at the kind it had settled on, and the assignment did not compile
      (#4009). Widen the slot to match; the reverse never happens, since a poly
      array is the widest kind. */
-  for (int id = 0; id < c->nt->count; id++) {
-    if (nt_kind(c->nt, id) != NK_LocalVariableWriteNode) continue;
+  NT_FOREACH_KIND(c->nt, NK_LocalVariableWriteNode, id) {
     const char *wn = nt_str(c->nt, id, "name");
     int v = nt_ref(c->nt, id, "value");
     if (!wn || v < 0) continue;
@@ -57830,9 +57812,9 @@ static void refuse_end_beside_own_at_exit(Compiler *c) {
    aside for the whole program (attr_synonyms_set). */
 static void note_program_attribute_methods(Compiler *c) {
   int on = 1;
-  for (int id = 0; id < c->nt->count && on; id++) {
-    const char *nm = nt_kind(c->nt, id) == NK_DefNode ? nt_str(c->nt, id, "name") : NULL;
-    if (nm && (sp_streq(nm, "attribute") || sp_streq(nm, "attributes"))) on = 0;
+  NT_FOREACH_KIND(c->nt, NK_DefNode, id) {
+    const char *nm = nt_str(c->nt, id, "name");
+    if (nm && (sp_streq(nm, "attribute") || sp_streq(nm, "attributes"))) { on = 0; break; }
   }
   attr_synonyms_set(on);
 }

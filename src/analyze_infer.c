@@ -2685,11 +2685,10 @@ int an_program_builds_methods(Compiler *c) {
   static const NodeTable *memo_nt = NULL; static int memo = 0;
   if (memo_nt == c->nt) return memo;
   memo_nt = c->nt; memo = 0;
-  for (int id = 0; id < c->nt->count && !memo; id++) {
-    if (nt_kind(c->nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
     const char *n = nt_str(c->nt, id, "name");
     if (n && (sp_streq(n, "method") || sp_streq(n, "instance_method") ||
-              sp_streq(n, "unbind"))) memo = 1;
+              sp_streq(n, "unbind"))) { memo = 1; break; }
   }
   return memo;
 }

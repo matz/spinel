@@ -11415,8 +11415,8 @@ void specialize_inherited_cls_new(Compiler *c) {
        cloned for the specialized copies (past node_count) count too: a
        superclass method's copy made for the source's class calls the source
        by name, and is emitted against it. */
-    for (int id = 0; id < nt->count && !called_direct; id++) {
-      if (nt_kind(nt, id) != NK_CallNode) continue;
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      if (called_direct) break;
       int r2 = nt_ref(nt, id, "receiver");
       if (r2 >= 0 && nt_kind(nt, r2) != NK_SelfNode) continue;
       const char *nm2 = cls_call_name(c, id);

@@ -1208,7 +1208,6 @@ void unit_pragma_reset(Buf *dst);
    path relative to the main file's directory, so the key does not change
    with how the main file was spelled on the command line. */
 void unit_file_key(const NodeTable *nt, int node, char *out, size_t sz);
-extern int g_needs_proc_poly_argslot; /* any proc takes a TY_POLY arg via _sp_proc_poly_args */
 
 /* Static regex-literal table: each distinct (source, flags) pair compiles once
    to an sp_re_pat_<i> global initialized in sp_tu_init(). */
@@ -1221,21 +1220,6 @@ extern int g_re_count, g_re_cap;
 /* While emitting a capturing proc's body: the cap struct's C type name and the
    set of captured names, so a read/write of a captured var routes to the cell
    held in `_cap` instead of a (non-existent) local. NULL outside such a body. */
-/* set when the program registers an at_exit hook; main()'s tail then calls
-   sp_at_exit_run(), which runs them in reverse registration order (the
-   runtime calls the same helper on the exit / abort / uncaught-raise paths). */
-extern int g_needs_at_exit;
-/* set when the program may use class-introspection machinery (user classes, or
-   .class / is_a? / kind_of? / instance_of? / ancestors / superclass / === on
-   builtins, or a builtin class constant used as a value). When clear, the
-   sp_class_* / sp_poly_is_a / sp_user_exc_parent helper bank is not emitted --
-   a minimal program like `p 42` carries none of it. */
-extern int g_needs_class_machinery;
-/* Set when sp_mark_user_globals marks at least one heap-typed user
-   global/constant/class-ivar. When 0 the generated marker is identical to the
-   runtime default (sp_re_mark_globals, installed by a constructor before main),
-   so it -- and the sp_tu_init hook override -- are skipped. */
-extern int g_has_user_global_marks;
 /* Does this statement list leave the function at its tail -- a `return`, or a
    bare `raise` / `throw`? A splice of it into a value position has to supply a
    value of its own, because the C statement expression is then void. */
@@ -1256,25 +1240,68 @@ void bigl_int_text(Compiler *c, int lit, char out[32]);
 /* The decimal of literal shift `v << n` when it is past sp_int, into out
    (cap bytes); 0 when it is not one, or too long to keep as a literal */
 int bigl_shift_text(Compiler *c, int call, char *out, size_t cap);
-/* Whole-program feature presence, computed once before main is emitted, so the
-   main() prologue can skip setup a trivial program never needs:
-   g_emit_sym_rt -> sp_tu_init sets sp_sym_name_fn; g_uses_regex -> sp_tu_init
-   wires the regex error handler; g_uses_argv -> the sp_argv copy loop runs.
-   g_re_init_needed is the OR of the
-   conditions that give sp_tu_init a body (symbols/regex/class-machinery/user
-   global marks); when 0, neither sp_tu_init nor its call is emitted. */
-extern int g_uses_symbols;
-extern int g_uses_marshal;
-extern int g_emit_sym_rt;      /* emit sp_dyn_syms / sp_sym_to_s / sp_sym_intern */
-extern int g_tu_poly_values;   /* some poly, Array or Hash type: else SP_TU_NO_POLY_VALUES */
-extern int g_emit_class_names; /* emit sp_class_to_s (the class-name table) */
-extern int g_emit_obj_dispatch;/* emit sp_obj_inspect_sw / sp_obj_to_s_sw (user classes exist) */
-extern int g_uses_program_name;/* $0 / $PROGRAM_NAME read somewhere */
-/* `$~`, `$1`..`$9`, `$&`, `` $` ``, `$'`, `$+` or Regexp.last_match read
-   somewhere. Only such a program has gsub / sub / scan record their last
-   match (sp_re_track_last), which costs a copy of the match and its groups
-   per call; one that never reads them keeps the plain scans. */
-extern int g_reads_match_regs;
+
+/* Per-program feature and emission flags, reset once at the start of
+   codegen_program() via cg_prog_flags_reset(). Keeps minimal programs free of
+   unused runtime machinery (symbol table, class names, object dispatch, regex,
+   Marshal, threading, finalizers, signal traps, sp_tu_init). */
+typedef struct {
+  int uses_symbols, uses_marshal, uses_program_name, uses_regex, uses_argv;
+  int uses_threads, uses_thread_current, uses_finalizers, uses_traps, uses_ensure;
+  int reads_match_regs;
+  int emit_sym_rt, tu_poly_values, emit_class_names, emit_obj_dispatch;
+  int needs_proc_poly_argslot, needs_at_exit, needs_class_machinery;
+  int has_user_global_marks, has_user_cmp, has_user_binop, has_user_aset;
+  int has_user_coerce, has_user_to_io, has_user_init_copy, has_user_succ;
+  int has_dyn_syms, obj_range_used, iter_collect_emitted;
+  int gen_obj_hash, gen_obj_to_json, gen_obj_to_h, gen_obj_struct_values;
+  int gen_cls_answers, gen_obj_with, gen_obj_hashkey, gen_obj_valeq;
+  int re_init_needed;
+} CgProgFlags;
+extern CgProgFlags g_cgp;
+static inline void cg_prog_flags_reset(void) {
+  memset(&g_cgp, 0, sizeof g_cgp);
+  g_cgp.tu_poly_values = 1;
+}
+#define g_uses_symbols            (g_cgp.uses_symbols)
+#define g_uses_marshal            (g_cgp.uses_marshal)
+#define g_uses_program_name       (g_cgp.uses_program_name)
+#define g_uses_regex              (g_cgp.uses_regex)
+#define g_uses_argv               (g_cgp.uses_argv)
+#define g_uses_threads            (g_cgp.uses_threads)
+#define g_uses_thread_current     (g_cgp.uses_thread_current)
+#define g_uses_finalizers         (g_cgp.uses_finalizers)
+#define g_uses_traps              (g_cgp.uses_traps)
+#define g_uses_ensure             (g_cgp.uses_ensure)
+#define g_reads_match_regs        (g_cgp.reads_match_regs)
+#define g_emit_sym_rt             (g_cgp.emit_sym_rt)
+#define g_tu_poly_values          (g_cgp.tu_poly_values)
+#define g_emit_class_names        (g_cgp.emit_class_names)
+#define g_emit_obj_dispatch       (g_cgp.emit_obj_dispatch)
+#define g_needs_proc_poly_argslot (g_cgp.needs_proc_poly_argslot)
+#define g_needs_at_exit           (g_cgp.needs_at_exit)
+#define g_needs_class_machinery   (g_cgp.needs_class_machinery)
+#define g_has_user_global_marks   (g_cgp.has_user_global_marks)
+#define g_has_user_cmp            (g_cgp.has_user_cmp)
+#define g_has_user_binop          (g_cgp.has_user_binop)
+#define g_has_user_aset           (g_cgp.has_user_aset)
+#define g_has_user_coerce         (g_cgp.has_user_coerce)
+#define g_has_user_to_io          (g_cgp.has_user_to_io)
+#define g_has_user_init_copy      (g_cgp.has_user_init_copy)
+#define g_has_user_succ           (g_cgp.has_user_succ)
+#define g_has_dyn_syms            (g_cgp.has_dyn_syms)
+#define g_obj_range_used          (g_cgp.obj_range_used)
+#define g_iter_collect_emitted    (g_cgp.iter_collect_emitted)
+#define g_gen_obj_hash            (g_cgp.gen_obj_hash)
+#define g_gen_obj_to_json         (g_cgp.gen_obj_to_json)
+#define g_gen_obj_to_h            (g_cgp.gen_obj_to_h)
+#define g_gen_obj_struct_values   (g_cgp.gen_obj_struct_values)
+#define g_gen_cls_answers         (g_cgp.gen_cls_answers)
+#define g_gen_obj_with            (g_cgp.gen_obj_with)
+#define g_gen_obj_hashkey         (g_cgp.gen_obj_hashkey)
+#define g_gen_obj_valeq           (g_cgp.gen_obj_valeq)
+#define g_re_init_needed          (g_cgp.re_init_needed)
+
 /* A sub! / gsub! beside which, or in whose receiver, argument or block, a
    sub of another call may run (sub_bang_reenters): the bang arm names its
    call here. Its plain form enters the runtime through the `_own` wrapper,
@@ -1282,18 +1309,6 @@ extern int g_reads_match_regs;
    says whether its loop found a match. */
 extern int g_sub_bang_id, g_sub_bang_tm;
 extern int g_stmt_cur;         /* codegen_stmt.c: the statement being emitted */
-extern int g_gen_obj_hash;
-extern int g_gen_obj_to_json;  /* a package wants obj reflection + >=1 user #to_json */  /* a package wants obj reflection + >=1 struct: emit+install sp_obj_to_hash */
-extern int g_gen_obj_struct_values;  /* >=1 instantiated Struct (not Data): emit+install sp_obj_struct_values (poly member array) */
-extern int g_gen_obj_to_h;  /* >=1 instantiated Struct/Data: emit+install sym-keyed sp_obj_to_h (poly #to_h) */
-extern int g_gen_cls_answers;  /* a class-side name called on a boxed receiver: emit the sp_cls_* answers */
-extern int g_gen_obj_with;  /* >=1 instantiated Data: emit+install sp_obj_with (poly Data#with) */
-extern int g_uses_regex;
-extern int g_uses_argv;
-extern int g_uses_threads;
-extern int g_uses_thread_current;
-extern int g_uses_finalizers;
-extern int g_uses_traps;
 /* #9222: the program polls for a delivered signal at its safe points (a
    method on a call cycle, a loop that may not end or that no loop of its
    function encloses): one that sets a trap runs the trap's proc there
@@ -1326,11 +1341,6 @@ extern int g_loop_uncounted, g_poll_loop_nest;
 /* the loop being emitted polls for a delivered signal at its latch: the end
    of its body, and each jump to its next pass (next, redo) */
 void emit_loop_latch_poll(Buf *b, const char *end);
-extern int g_uses_ensure;   /* the program holds an ensure clause: only then is an exception ever in flight (sp_inflight_cause) */
-extern int g_has_user_cmp;
-extern int g_has_user_binop;
-extern int g_has_user_aset;
-extern int g_has_user_coerce;
 /* 1 if class k defines a #coerce this TU emits and can call: one parameter,
    no rest, an array return -- the [other, self] pair, poly or homogeneously
    typed. See analyze_util.c. */
@@ -1338,10 +1348,6 @@ int class_coerce_emittable(Compiler *c, int k);
 int class_has_coerce_shape(Compiler *c, int site, int op, int k);
 int class_has_to_str_shape(Compiler *c, int site, int op, int k);
 int is_numeric_coerce_op(const char *op);
-extern int g_has_user_to_io;
-extern int g_gen_obj_hashkey; /* >=1 instantiated class defines #hash + #eql?: emit + install the obj hash/eql key hooks */
-extern int g_gen_obj_valeq;   /* >=1 instantiated Struct/Data class: emit + install the value-== hook so containers compare them by value */
-extern int g_re_init_needed;
 
 const char *rename_local(const char *nm);
 

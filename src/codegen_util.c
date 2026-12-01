@@ -1874,7 +1874,6 @@ Buf g_procs;
 Buf g_proc_protos;
 Buf g_pd_protos;
 Buf g_pd_defs;
-int g_needs_proc_poly_argslot = 0; /* any proc takes a TY_POLY arg via _sp_proc_poly_args */
 char **g_re_src; int *g_re_flg; int g_re_count, g_re_cap;
 int re_engine_flags(int pf) {
   int f = 0;
@@ -2153,9 +2152,6 @@ void nameset_add(NameSet *s, const char *nm) {
   if (s->n >= s->cap) { s->cap = s->cap ? s->cap * 2 : 8; s->v = realloc(s->v, sizeof(char *) * (size_t)s->cap); }
   s->v[s->n++] = nm;
 }
-int g_needs_at_exit = 0;
-int g_needs_class_machinery = 0;
-int g_has_user_global_marks = 0;
 /* The distinct out-of-int64 integer LITERALS of this TU. Each was emitted as
    its own sp_bigint_new_str(...) at every use, so one `0xFFFFFFFF00000000`
    written in forty places parsed a decimal string and allocated a Bignum
@@ -2209,36 +2205,8 @@ int bigl_shift_text(Compiler *c, int call, char *out, size_t cap) {
   out[o] = 0;
   return 1;
 }
-int g_uses_symbols = 0;
-int g_uses_marshal = 0;
-int g_emit_sym_rt = 0;
-int g_tu_poly_values = 1;
-int g_emit_class_names = 0;
-int g_emit_obj_dispatch = 0;
-int g_uses_program_name = 0;
-int g_reads_match_regs = 0;
+CgProgFlags g_cgp = { .tu_poly_values = 1 };
 int g_sub_bang_id = -1, g_sub_bang_tm = 0;
-int g_gen_obj_hash = 0;
-int g_gen_obj_to_json = 0;
-int g_gen_obj_to_h = 0;
-int g_gen_obj_struct_values = 0;
-int g_gen_cls_answers = 0;
-int g_gen_obj_with = 0;
-int g_uses_regex = 0;
-int g_uses_argv = 0;
-int g_uses_threads = 0;
-int g_uses_thread_current = 0;   /* Thread.current read or written, and no other use of threads (#10210) */
-int g_uses_finalizers = 0;   /* ObjectSpace.define_finalizer: SP_FIN_POLL at safe points */
-int g_uses_traps = 0;   /* Signal.trap: a delivered trap runs at the same safe points */
-int g_uses_ensure = 0;       /* an ensure clause: the landings that give sp_inflight_cause back */
-int g_has_user_cmp = 0;
-int g_has_user_binop = 0;
-int g_has_user_aset = 0;
-int g_has_user_coerce = 0;
-int g_has_user_to_io = 0;
-int g_gen_obj_hashkey = 0;
-int g_gen_obj_valeq = 0;
-int g_re_init_needed = 0;
 /* A value written into a TYPED array's element slot. A value decided at
    run time (poly) goes through the element check, which stores its own kind
    and refuses a foreign one with TypeError rather than coercing it (#4481);

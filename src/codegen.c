@@ -4687,7 +4687,6 @@ const char *proc_arg_ref(int k, char *out, size_t n) {
   snprintf(out, n, k < SP_PROC_ARG_SLOTS ? "_sp_proc_poly_args[%d]" : "sp_proc_arg(%d)", k);
   return out;
 }
-static int g_iter_collect_emitted = 0;
 static void emit_iter_collect_proc(void) {
   if (g_iter_collect_emitted) return;
   g_iter_collect_emitted = 1;
@@ -6609,7 +6608,6 @@ int g_opt_level = 2;
 /* Escape hatch: `--no-write-barrier` emits the stores bare, so a suspected
    miscompile can be bisected against the same binary. */
 int g_no_write_barrier = 0;
-static int g_has_dyn_syms = 0;   /* the dynamic intern pool was emitted */
 
 /* ---- GC root elision (M1') ----
 
@@ -19011,7 +19009,6 @@ static void emit_user_aset_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "    default: break;\n  }\n}\n");
 }
 
-static int g_has_user_init_copy = 0;
 static int user_init_copy_scope(Compiler *c, int k, int *defcls) {
   MethodLookup ml = { .def_class = -1 };
   int mi = c->classes[k].instantiated ? cplan_hook_target(c, -1, k, "initialize_copy", &ml) : -1;
@@ -19329,7 +19326,6 @@ static int class_succ_dispatched(Compiler *c, int k) {
 /* Range#include?'s classification (sp_obj_succ_dispatch's probes 2 and 3):
    1 for a Numeric of the program's own, 2 for a class with a to_int, which
    probe 3 calls, as CRuby's rb_check_to_integer does */
-static int g_obj_range_used = 0;   /* only a Range of objects asks (sp_orange_include) */
 static int class_range_linear(Compiler *c, int k) {
   if (!g_obj_range_used) return 0;
   if (k < 0 || k >= c->nclasses || !c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name)) return 0;
@@ -19348,7 +19344,6 @@ static int class_range_linear(Compiler *c, int k) {
   if (scope_is_shadowed(c, mi) || m->is_transplanted_source) return 0;
   return 2;
 }
-static int g_has_user_succ = 0;
 
 static void emit_obj_succ_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "static sp_RbVal sp_obj_succ_dispatch(sp_RbVal v, int probe, sp_bool *ok) {\n");
@@ -21447,12 +21442,6 @@ static int cstr_ptr_cmp(const void *a, const void *b) {
 
 static void scan_prologue_features(Compiler *c) {
   const NodeTable *nt = c->nt;
-  g_uses_symbols = 0;   /* the symbol table counts after the scan (below) */
-  g_uses_marshal = 0;
-  g_uses_regex = 0; g_uses_argv = 0; g_uses_threads = 0; g_uses_thread_current = 0; g_uses_finalizers = 0; g_uses_traps = 0;
-  g_uses_ensure = 0;
-  g_uses_program_name = 0;
-  g_reads_match_regs = 0;
   int *cpar = NULL;
   /* a Symbol in an FFI directive (`ffi_func :f, [:int], :int`) names a C
      type for the analysis; no code holds it */
@@ -21612,20 +21601,17 @@ static void scan_prologue_features(Compiler *c) {
      object->hash reflection (native_obj_reflect, e.g. json) and the program
      defines any Struct, emit + install sp_obj_to_hash. No feature is named
      here -- the package's require is the declaration. */
-  g_gen_obj_hash = 0;
   if (c->native_obj_reflect) {
     for (int i = 0; i < c->nclasses; i++)
       if (c->classes[i].is_struct) { g_gen_obj_hash = 1; break; }
   }
   g_gen_obj_to_json = obj_to_json_any(c);
   /* Any instantiated Struct/Data gets the symbol-keyed to_h dispatch, so a
-     Struct/Data read out of a poly container answers #to_h (#2906). */
-  g_gen_obj_to_h = 0;
-  /* and any instantiated Struct (not a Data) the member-array dispatch, so a
-     Struct read out of a poly container answers values, values_at and a
-     blockless each from its members, not from a #to_a the program wrote,
-     and dig tells a Struct receiver from another program object */
-  g_gen_obj_struct_values = 0;
+     Struct/Data read out of a poly container answers #to_h (#2906), and any
+     instantiated Struct (not a Data) the member-array dispatch, so a Struct
+     read out of a poly container answers values, values_at and a blockless
+     each from its members, not from a #to_a the program wrote, and dig tells
+     a Struct receiver from another program object. */
   for (int i = 0; i < c->nclasses; i++)
     if (c->classes[i].instantiated && c->classes[i].is_struct && !c->classes[i].is_data) { g_gen_obj_struct_values = 1; break; }
   /* only where a call of one of those names has a boxed receiver: the
@@ -21662,7 +21648,6 @@ static void scan_prologue_features(Compiler *c) {
   }
   /* A class-side name called on a boxed receiver: the sp_cls_* answers are
      generated for that program only, so every other program's C is as it was. */
-  g_gen_cls_answers = 0;
   for (int nid = 0; nid < c->nt->count && !g_gen_cls_answers; nid++) {
     NodeKind nk = nt_kind(c->nt, nid);
     if (nk != NK_CallNode) continue;
@@ -21681,7 +21666,6 @@ static void scan_prologue_features(Compiler *c) {
   }
   /* A plain (no custom initialize) instantiated Data gets the poly Data#with
      dispatch; a custom-init Data is skipped there, so don't count it (#2890). */
-  g_gen_obj_with = 0;
   for (int i = 0; i < c->nclasses; i++) {
     if (!c->classes[i].is_data || !c->classes[i].instantiated) continue;
     int sc = cplan_hook_target(c, -1, i, "initialize", NULL);
@@ -25500,7 +25484,6 @@ static void prepare_obj_cmp_dispatch(Compiler *c) {
      (no-block sort/min/max/clamp and the checked object comparisons). The
      chain walk matters: a subclass may inherit `<=>` from a base class that
      is itself never instantiated. */
-  g_has_user_cmp = 0;
   c->gen_comparable = 0;
   for (int k = 0; k < c->nclasses; k++) {
     /* a reopened Time or Range is instantiated by the runtime itself */
@@ -25806,6 +25789,7 @@ char *codegen_program(const NodeTable *nt) {
   /* Feature flags must be computed BEFORE the preamble emit below: the
      symbol runtime, class-name table, inspect dispatch, and Marshal stub
      emissions are gated on them (a `puts "hello"` program gets none). */
+  cg_prog_flags_reset();
   intern_super_respond_names(c);   /* names the symbol table must list */
   g_needs_class_machinery = program_needs_class_machinery(c);
   scan_prologue_features(c);
@@ -25868,7 +25852,6 @@ char *codegen_program(const NodeTable *nt) {
   memset(&g_proc_protos, 0, sizeof g_proc_protos);
   if (g_pool_fwd) memset(g_pool_fwd, 0, (size_t)g_pool_fwd_n);
   unit_reset();
-  g_needs_at_exit = 0;
   g_re_count = 0;
   buf_puts(&b, "/* Generated by Spinel AOT compiler */\n");
   /* ext mode: the program-hook family (sp_sym_to_s, sp_class_to_s, ...) gets
@@ -26245,16 +26228,13 @@ char *codegen_program(const NodeTable *nt) {
     free(mk.p);
   }
   prepare_obj_cmp_dispatch(c);
-  g_has_user_binop = 0;
   for (int k = 0; k < c->nclasses && !g_has_user_binop; k++) g_has_user_binop = class_has_user_binop(c, k);
-  g_has_user_aset = 0;
   for (int k = 0; k < c->nclasses && !g_has_user_aset; k++)
     if (c->classes[k].instantiated && user_aset_scope(c, k, NULL) >= 0) g_has_user_aset = 1;
   /* (and to raise for a class with none, where a store has a boxed receiver) */
   if (!g_has_user_aset && program_has_poly_aset(c))
     for (int k = 0; k < c->nclasses && !g_has_user_aset; k++)
       if (user_aset_absent(c, k)) g_has_user_aset = 1;
-  g_has_user_init_copy = 0;
   for (int id = 0, r, dc; id < c->nt->count && !g_has_user_init_copy; id++) {
     const char *dn = nt_kind(c->nt, id) == NK_CallNode ? nt_str(c->nt, id, "name") : NULL;
     if (dn && is_object_copy(dn) &&
@@ -26262,26 +26242,20 @@ char *codegen_program(const NodeTable *nt) {
       for (int k = 0; k < c->nclasses && !g_has_user_init_copy; k++)
         if (user_init_copy_scope(c, k, &dc) >= 0) g_has_user_init_copy = 1;
   }
-  g_has_user_coerce = 0;
   for (int k = 0; k < c->nclasses; k++) {
     if (!c->classes[k].instantiated) continue;
     if (class_coerce_emittable(c, k)) { g_has_user_coerce = 1; break; }
   }
-  g_has_user_to_io = 0;
   for (int k = 0; k < c->nclasses && !g_has_user_to_io; k++) g_has_user_to_io = class_to_io_dispatched(c, -1, -1, k);
   g_exc_reinit_hook = exc_has_reopen_initialize(c);
-  g_has_user_succ = 0;
-  g_obj_range_used = 0;
   /* a Range with boxed ends (sp_range_new_box) may turn out a Range of objects */
   for (int i = 0; i < c->nt->count && !g_obj_range_used; i++)
     if (comp_ntype(c, i) == TY_OBJ_RANGE ||
         (nt_kind(c->nt, i) == NK_RangeNode && repr_of(c, i).kind == RK_BOXED)) g_obj_range_used = 1;
   for (int k = 0; k < c->nclasses; k++)
     if (class_succ_dispatched(c, k) || class_range_linear(c, k)) { g_has_user_succ = 1; break; }
-  g_gen_obj_hashkey = 0;
   for (int k = 0; k < c->nclasses; k++)
     if (class_is_hashkey(c, k) || class_is_hashonly_key(c, k) || class_is_valuekey(c, k)) { g_gen_obj_hashkey = 1; break; }
-  g_gen_obj_valeq = 0;
   for (int k = 0; k < c->nclasses && !g_gen_obj_valeq; k++) g_gen_obj_valeq = class_gen_valeq(c, k);
 
   /* sp_tu_init is worth emitting only if it would set at least one hook. */
@@ -26673,7 +26647,6 @@ char *codegen_program(const NodeTable *nt) {
   memset(&g_procs, 0, sizeof g_procs);
   memset(&g_proc_protos, 0, sizeof g_proc_protos);
   if (g_pool_fwd) memset(g_pool_fwd, 0, (size_t)g_pool_fwd_n);
-  g_needs_proc_poly_argslot = 0;
 
   if (g_ext_init_name) {
     ext_refuse_param_mutation(c);

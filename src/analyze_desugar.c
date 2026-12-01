@@ -31166,6 +31166,22 @@ int desugar_missing_method_calls(Compiler *c) {
     }
     /* (a split reads a variable or self again, and holds other receivers) */
     if (r < 0 || ie_self) reread = 1;
+    /* a multiple assignment's detached store (desugar_masgn_store_evidence) on a receiver typed as a class that
+       misses nm: the store emits this call for that class alone, so it is method_missing's */
+    if (others && r >= 0 && parent[id] < 0 && nt_int(nt, id, "attr_write", 0)) {
+      TyKind et = infer_type(c, r);
+      for (int i = 0; i < nmiss && others; i++) others = !(ty_is_object(et) && ty_object_class(et) == miss[i]);
+      /* (a boxed receiver: the store's arm for each class that misses nm calls this method_missing, mm_ev) */
+      if (others && !nt_int(nt, id, "mm_ev", 0)) {
+        int mmc = mm_call(c, nt, id, r, nm, a, -1, why);
+        nt_node_set_int(nt, id, "mm_ev", mmc + 1);
+        for (int i = 0; i < nmiss; i++) mm_relower_sends(c, nt, mm_user(c, id, miss[i]), nm);
+        comp_grow_node_arrays(c);
+        comp_stamp_scope_from(c, mark, id);
+        changed = 1;
+        continue;
+      }
+    }
     if (!others) {
       if (hold_value) mm_hold_written_value(c, nt, id, a, parent, n0);
       /* (a public_send's call is replaced: its vis_enforce would hold the method_missing call to a public one) */

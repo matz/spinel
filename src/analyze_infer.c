@@ -6972,6 +6972,9 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
          Not for the builtin's own call (builtin_only: a super's), as the
          emission has it */
       !(!cplan_builtin_call(c, id) && ty_is_object(rt) && call_answers(c, -1, ty_object_class(rt), name, 0, NULL)) &&
+      !(!cplan_builtin_call(c, id) && rt == TY_CLASS && nt_is_const_ref_kind(nt_kind(nt, recv)) &&
+        const_node_class_index(c, recv) >= 0 &&
+        call_target(c, id, const_node_class_index(c, recv), name, CT_CMETHOD, NULL) >= 0) &&
       !(!cplan_builtin_call(c, id) && rt == TY_POLY && an_user_defines_method(c, name)) &&
       /* (nor where TrueClass or FalseClass defines it: the reopen rule below
          types each value's side, cplan_bool_sides) */
@@ -10258,6 +10261,12 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     TyKind crt = infer_type(c, recv);
     if (ty_is_object(crt)) return crt;
   }
+  /* A compiler-synthesized identity wrapper (`nt_set_itself_call`) or alias
+     capturing `Object#itself` is always the receiver itself, regardless of
+     any user-defined `itself` method or accessor. */
+  if ((bonly || cplan_builtin_call(c, id)) && recv >= 0 && argc == 0 &&
+      is_itself_name(name) && nt_ref(nt, id, "block") < 0)
+    return infer_type(c, recv);
 
   /* a method the program defines on Enumerator, or on a class every receiver of
      the type reaches (Object, and Numeric or NilClass ahead of it), answers
@@ -10502,7 +10511,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   TyKind a0 = argc >= 1 ? infer_type(c, argv[0]) : TY_UNKNOWN;
   /* Object#itself is the receiver, whatever its type -- the scattered per-type
      arms below predate this and remain harmless. */
-  if (recv >= 0 && argc == 0 && sp_streq(name, "itself") &&
+  if (recv >= 0 && argc == 0 && is_itself_name(name) &&
       nt_ref(nt, id, "block") < 0 && !an_user_defines_or_reads(c, "itself"))
     return infer_type(c, recv);
 

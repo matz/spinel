@@ -13,7 +13,7 @@
 #include "value_pos.h"
 #include <ctype.h>
 /* the `&.` proc call currently being emitted inside its own nil guard */
-int g_sn_proc_node = -1;
+/* g_sn_proc_node lives in g_cg.arm (codegen_internal.h) */
 
 /* The call whose poly-hash face is being re-emitted, so the arm that installs
    the face does not fire again on its own substituted receiver. */
@@ -1331,7 +1331,7 @@ int sn_guard_pending(Compiler *c, int id) {
 /* Neither class is the other, nor an ancestor of the other. Such a pair has no
    conversion: their structs share no prefix by construction. */
 static int g_subdispatch_id = -1;   /* the call currently re-entered as poly (#4023) */
-int g_cls_value_recv = -1;   /* a Class-typed receiver boxed for the class-tag dispatch */
+/* g_cls_value_recv lives in g_cg.arm (codegen_internal.h) */
 int obj_class_unrelated(Compiler *c, int a, int b) {
   if (a < 0 || b < 0 || a == b) return 0;
   for (int k = c->classes[a].parent; k >= 0; k = c->classes[k].parent) if (k == b) return 0;
@@ -29174,7 +29174,7 @@ static void emit_call_held(Compiler *c, int id, Buf *b);
 /* nonzero while a setter call is re-entered for its own emission, its value
    already arranged (the `def x=` value-position arm); the emission may go
    through a copy of the node, so a depth rather than the node id */
-int g_setter_value_inner = 0;
+/* g_setter_value_inner lives in g_cg.arm (codegen_internal.h) */
 
 /* Every String a call's operands convert to is declared in a rooted temp in
    front of the call, inside one statement expression, so a #to_path that
@@ -33093,7 +33093,7 @@ static int ie_body_bare_call(Compiler *c, int node, const int *cand, int nc) {
   return 0;
 }
 
-int g_ie_poly_node = -1;
+/* g_ie_poly_node lives in g_cg.arm (codegen_internal.h) */
 int emit_ie_poly(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
@@ -34336,19 +34336,7 @@ void emit_super_respond_to(Compiler *c, int id, Scope *s, Buf *b) {
    chain and the receiver is a heap object slot, which may hold nil (NULL) --
    nil answers only its own surface, so such an answer is the value's
    non-nilness rather than a constant */
-int g_rto_nil_obj = 0;
-/* set by respond_to_static_answer when the receiver's class and the
-   subclasses its instances may have answer differently: the class whose
-   instances the call must then ask by their own class id */
-int g_rto_by_cls = -1;
-/* set by respond_to_static_answer when a receiver typed as the base
-   exception is asked for a name only some of the program's exception
-   classes define: the exception's own class answers at run time
-   (emit_respond_to_exc_cls) */
-int g_rto_exc = 0;
-/* 0 or 1: respond_to_static_answer reads a non-literal include_all as this
-   value (emit_respond_to_flag_split asks both); -1: as the call writes it */
-int g_rto_force_ia = -1;
+/* g_rto_nil_obj, g_rto_by_cls, g_rto_exc, g_rto_force_ia live in g_cg.arm (codegen_internal.h) */
 static int rto_exact_class_answer(Compiler *c, int cid, const char *qm,
                                   int include_all, int foldable, int id);
 /* Does an exception class of the program define qm, public or not, which

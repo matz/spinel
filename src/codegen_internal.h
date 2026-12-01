@@ -234,7 +234,7 @@ void emit_native_string_handle(Compiler *c, int id, Buf *b);
 int strbuf_self_reader_slot(Compiler *c, int id);
 int strbuf_self_reader_handle(Compiler *c, int id);
 int strbuf_poly_ivar_get(Compiler *c, int n);
-extern int g_ivg_box_node;   /* an instance_variable_get emitted as its box (codegen_call_recv.c) */
+#define g_ivg_box_node (g_cg.arm.ivg_box_node)   /* an instance_variable_get emitted as its box (codegen_call_recv.c) */
 int strbuf_poly_ivar_mutated(Compiler *c, int n);
 int strbuf_call_reads_handle(Compiler *c, int recv);
 int strbuf_route_reader(Compiler *c, int v);
@@ -464,7 +464,7 @@ TyKind one_elem_decl_type(const char *k, TyKind et);
    "%ssp_StrArray_get%s(" with these two. */
 #define ONE_SA_BOXO ("SP_SEBOX(")
 #define ONE_SA_GE ("_e")
-extern int g_one_elem_raw;   /* the element read emit_expr renders as the handle itself (strh_elem_handle_text) */
+#define g_one_elem_raw (g_cg.arm.one_elem_raw)   /* the element read emit_expr renders as the handle itself (strh_elem_handle_text) */
 void one_face_mark(int t, int node);   /* temp t holds node's String by face (__auto_type): its bound reads are SP_STR_B */
 int one_face_is(int t, int node);
 int one_str_to_open(Buf *b, TyKind st, const char *fmt, ...);   /* SP_STR_TO(dst, around a String slot write under the mode; close with ")" */
@@ -617,13 +617,37 @@ typedef struct {
 } CgFnState;
 
 typedef struct {
-  CgFnState    fn;
-  CgSelfState  self;
-  CgLoopState  loop;
-  CgYieldState yield;
+  int ie_poly_node;
+  int rto_nil_obj;
+  int rto_by_cls;
+  int rto_exc;
+  int rto_force_ia;
+  int setter_value_inner;
+  int cls_value_recv;
+  int sn_proc_node;
+  int ivg_box_node;
+  int sn_skip;
+  int one_elem_raw;
+} CgCallArmState;
+
+typedef struct {
+  CgFnState      fn;
+  CgSelfState    self;
+  CgLoopState    loop;
+  CgYieldState   yield;
+  CgCallArmState arm;
 } CgEmitState;
 
 extern CgEmitState g_cg;
+
+#define g_ie_poly_node                     (g_cg.arm.ie_poly_node)
+#define g_rto_nil_obj                      (g_cg.arm.rto_nil_obj)
+#define g_rto_by_cls                       (g_cg.arm.rto_by_cls)
+#define g_rto_exc                          (g_cg.arm.rto_exc)
+#define g_rto_force_ia                     (g_cg.arm.rto_force_ia)
+#define g_setter_value_inner               (g_cg.arm.setter_value_inner)
+#define g_cls_value_recv                   (g_cg.arm.cls_value_recv)
+#define g_sn_proc_node                     (g_cg.arm.sn_proc_node)
 
 #define g_loop_exc_base                    (g_cg.loop.exc_base)
 #define g_loop_rescue_base                 (g_cg.loop.rescue_base)
@@ -808,7 +832,7 @@ void argov_reserve(void);
 /* The setter call (`obj.x = v`) emit_stmt is lowering: nothing reads its value,
    so emit_object_call leaves the value temp out (see setter_value_open). */
 #define g_setter_stmt_id (g_cg.fn.setter_stmt_id)
-extern int  g_sn_skip;   /* safe-nav re-entry marker (see codegen_util.c) */
+#define g_sn_skip (g_cg.arm.sn_skip)   /* safe-nav re-entry marker (see codegen_util.c) */
 #define g_cls_tag_skip (g_cg.fn.cls_tag_skip)   /* poly-dispatch builtin-arm re-entry marker */
 /* Ask subtree_may_allocate before leaving something unrooted across `id`:
    its "no" is a keyed decision (src/decide.c). subtree_allocates is the

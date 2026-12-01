@@ -788,7 +788,7 @@ void buf_printf(Buf *b, const char *fmt, ...) {
 int  g_indent = 0;
 /* Node id whose safe-nav (&.) guard is already emitted; the re-entrant
    emit_call skips the guard block for exactly this node. */
-int  g_sn_skip = -1;
+/* g_sn_skip lives in g_cg.arm (codegen_internal.h) */
 /* poly-dispatch builtin-arm re-entry marker: the call node whose dispatch is
    currently emitting its builtin-container arm, so the re-entered emission
    does not build the same dispatch again (#3459). */
@@ -1517,6 +1517,16 @@ CgEmitState g_cg = {
     .slot_ty = TY_UNKNOWN,
     .slot_ty_fallback = TY_UNKNOWN,
     .slot_ty_fallback2 = TY_UNKNOWN,
+  },
+  .arm = {
+    .ie_poly_node = -1,
+    .rto_by_cls = -1,
+    .rto_force_ia = -1,
+    .cls_value_recv = -1,
+    .sn_proc_node = -1,
+    .ivg_box_node = -1,
+    .sn_skip = -1,
+    .one_elem_raw = -1,
   },
 };
 
@@ -4142,7 +4152,7 @@ void typed_elem_getf(char *out, size_t n, TyKind rt, const char *k, const char *
    Array (sp_StrArray holds handles under the mode), or a read of a String
    Hash's value, which the runtime answers as the handle the container
    keeps? The handle element emitters then render v as the call it is. */
-int g_one_elem_raw = -1;
+/* g_one_elem_raw lives in g_cg.arm (codegen_internal.h) */
 /* One representation: the temps held by face (__auto_type, a handle or
    bytes), which view_bind reads through SP_STR_B wherever the node held is
    bound to one: the binder writes `_t<n>` and the consumer takes bytes.

@@ -6,7 +6,7 @@
 #include "order_plan.h"
 #include "implicit_calls.h"
 
-int g_ivg_box_node = -1;
+/* g_ivg_box_node lives in g_cg.arm (codegen_internal.h) */
 #include "call_plan.h"
 #include "repr.h"
 #include "holder.h"

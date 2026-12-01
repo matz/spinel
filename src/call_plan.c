@@ -8091,8 +8091,8 @@ static int module_listable(Compiler *c, int m, const char *name) {
   int mods[64], n = 0;
   int ok = module_tree(c, m, mods, &n, 64);
   /* an include or prepend anywhere but a body's own statement list */
-  for (int id = 0; ok && id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  if (ok) NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!ok) break;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !(is_include_name(nm) || is_prepend_name(nm))) continue;
     int rcv = nt_ref(nt, id, "receiver");

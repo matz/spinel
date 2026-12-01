@@ -5448,8 +5448,7 @@ static int infer_write_multi_assign(Compiler *c, const NodeTable *nt, const unsi
   /* Multiple assignment `a, b = e0, e1`: each target gets its element's
      type (the RHS ArrayNode is a tuple here, not an array value). `only`,
      when given, names the assignments (by node) to type. */
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_MultiWriteNode) continue;
+  NT_FOREACH_KIND(nt, NK_MultiWriteNode, id) {
     if (only && !only[id]) continue;
     int ln = 0;
     const int *lefts = nt_arr(nt, id, "lefts", &ln);
@@ -16656,8 +16655,7 @@ void check_block_rest_support(Compiler *c) {
     "collect!", "select!", "reject!", "keep_if", "delete_if", "bsearch",
     NULL };
   const NodeTable *nt = c->nt;
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int blk = nt_ref(nt, id, "block");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     const char *rn = block_rest_name(c, blk);
@@ -19029,8 +19027,7 @@ static int curry_chain(Compiler *c, int node, int *applied, int *arity, TyKind *
   if (k == NK_LocalVariableReadNode) {
     const char *vn = nt_str(nt, node, "name");
     Scope *sc = vn ? comp_scope_of(c, node) : NULL;
-    for (int w = 0; vn && w < nt->count; w++) {
-      if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
+    if (vn) NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
       const char *wn = nt_str(nt, w, "name");
       if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != sc) continue;
       int val = nt_ref(nt, w, "value");
@@ -23779,8 +23776,7 @@ int infer_return_types(Compiler *c) {
       if (!stmt_pos) {
         stmt_pos = (char *)calloc((size_t)c->nt->count, 1);
         if (!stmt_pos) break;
-        for (int n = 0; n < c->nt->count; n++) {
-          if (nt_kind(c->nt, n) != NK_StatementsNode) continue;
+        NT_FOREACH_KIND(c->nt, NK_StatementsNode, n) {
           int bn2 = 0; const int *bb2 = nt_arr(c->nt, n, "body", &bn2);
           for (int k = 0; k < bn2; k++) if (bb2[k] >= 0) stmt_pos[bb2[k]] = 1;
         }

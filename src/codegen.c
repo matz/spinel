@@ -19013,8 +19013,8 @@ static int user_aset_absent(Compiler *c, int k) {
    type is poly, the stores that reach the runtime's boxed store helpers */
 static int program_has_poly_aset(Compiler *c) {
   const NodeTable *nt = c->nt;
-  for (int id = 0; id < nt->count && id < c->node_cap; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= c->node_cap) break;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !(sp_streq(nm, "[]=") || sp_streq(nm, "store"))) continue;
     int r = nt_ref(nt, id, "receiver");
@@ -26315,8 +26315,10 @@ char *codegen_program(const NodeTable *nt) {
   if (!g_has_user_aset && program_has_poly_aset(c))
     for (int k = 0; k < c->nclasses && !g_has_user_aset; k++)
       if (user_aset_absent(c, k)) g_has_user_aset = 1;
-  for (int id = 0, r, dc; id < c->nt->count && !g_has_user_init_copy; id++) {
-    const char *dn = nt_kind(c->nt, id) == NK_CallNode ? nt_str(c->nt, id, "name") : NULL;
+  NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
+    if (g_has_user_init_copy) break;
+    int r, dc;
+    const char *dn = nt_str(c->nt, id, "name");
     if (dn && is_object_copy(dn) &&
         (r = nt_ref(c->nt, id, "receiver")) >= 0 && repr_of(c, r).kind == RK_BOXED)
       for (int k = 0; k < c->nclasses && !g_has_user_init_copy; k++)

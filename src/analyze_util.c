@@ -7444,8 +7444,8 @@ static void si_facts(Compiler *c) {
      chain, and every block a method the call may reach keeps: one it
      captures as `&blk`, or one a block it keeps yields to (whose yield then
      runs that block later), until no more methods keep theirs. */
-  for (int id = 0; id < nt->count; id++) {
-    const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
     if (nm && str_in(nm, si_callable_names)) { f->all = 1; return; }
   }
   for (int grew = 1; grew; ) {

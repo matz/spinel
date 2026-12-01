@@ -3550,7 +3550,6 @@ static void emit_cv_positional_new_arm(Compiler *c, int id, int ci, int argc, co
   emit_ctor_dyn_arm_body(c, id, ci, initm, np, argc, argv, atmp, rt2, rtid, kw_ctor, 0, b);
 }
 
-const unsigned char *g_poly_new_only = NULL;
 
 /* new and allocate on a Class value, a poly receiver, self's class or a constant */
 int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {

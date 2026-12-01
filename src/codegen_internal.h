@@ -35,7 +35,7 @@ void buf_putn(Buf *b, const char *s, size_t n);
 void buf_puts(Buf *b, const char *s);
 void buf_erase(Buf *b, size_t off, size_t n);
 void buf_insert_at(Buf *b, size_t at, const char *text);   /* text into b at byte offset at */
-extern const char *g_orw_store_guard;
+#define g_orw_store_guard (g_cg.fn.orw_store_guard)
 void buf_printf(Buf *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 void buf_setf(Buf *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 void buf_vsetf(Buf *b, const char *fmt, va_list ap);
@@ -116,15 +116,15 @@ static inline void buf_drain_to(Buf *src, Buf *dst) {
 }
 extern int  g_tmp;
 /* a raise's explicit cause temp (codegen_call_exception.c) */
-extern int  g_raise_cz;
+#define g_raise_cz (g_cg.fn.raise_cz)
 /* the program reopens a builtin exception with an initialize, so the runtime builds its own errors through it (sp_user_exc_reinit) */
-extern int  g_exc_reinit_hook;
+#define g_exc_reinit_hook (g_cgp.exc_reinit_hook)
 const char *raise_fn(const char *fn);
 /* one representation: the String operands now being rendered are held across
    a block the program runs (emit_call sets it for a call with a block,
    emit_stmt_inner clears it for the statements inside), so a handle's read
    face is a copy (SP_STR_BC, sp_strbuf_read_own), not the live bytes */
-extern int  g_one_held;
+#define g_one_held (g_cg.fn.one_held)
 
 /* Inlining a yielding method: method-local names are renamed (to avoid
    clashing with the call site's locals), and yield emits the active
@@ -472,7 +472,7 @@ void one_elem_bind_slot(LocalVar *lv, TyKind bt);
 /* When set, the arms of a boxed `new` (emit_call_new_arms) are only the
    classes it marks: a caller that has already tested the receiver's cls_id
    (emit_boxed_class_aref) keeps the switch to the classes that test admits. */
-extern const unsigned char *g_poly_new_only;
+#define g_poly_new_only (g_cg.fn.poly_new_only)
 /* A set of local names (borrowed pointers into the node table). */
 #include "sp_strlist.h"
 typedef SpNameList NameSet;
@@ -535,6 +535,7 @@ typedef struct {
   TyKind      slot_ty_fallback;
   const char *proc_ref_fallback2;
   TyKind      slot_ty_fallback2;
+  unsigned    live_mask;
 } CgYieldState;
 
 typedef struct {
@@ -592,6 +593,27 @@ typedef struct {
   const char   *hoist_len_recv;
   const char   *iow_recv_ref;
   const char   *iow_key_ref;
+  const char   *orw_store_guard;
+  int           raise_cz;
+  int           one_held;
+  const unsigned char *poly_new_only;
+  int           setter_stmt_id;
+  int           cls_tag_skip;
+  int           hc_cob_off;
+  int           expr_depth;
+  int           in_file_top;
+  int           yblk_celled;
+  int           stmt_cur;
+  int           stmt_prev;
+  int           writer_arms_attr_only;
+  const unsigned char *poly_user_arm_skip;
+  int           open_defaults;
+  int           ivar_nil_guarded_id;
+  int           hash_cap_inner;
+  int           value_discarded;
+  const char   *arm_member_fills;
+  const char   *native_into;
+  int           ctor_blk_tmp;
 } CgFnState;
 
 typedef struct {
@@ -785,9 +807,9 @@ int view_bind_o(int node, const char *fmt, ...) __attribute__((format(printf, 2,
 void argov_reserve(void);
 /* The setter call (`obj.x = v`) emit_stmt is lowering: nothing reads its value,
    so emit_object_call leaves the value temp out (see setter_value_open). */
-extern int  g_setter_stmt_id;
+#define g_setter_stmt_id (g_cg.fn.setter_stmt_id)
 extern int  g_sn_skip;   /* safe-nav re-entry marker (see codegen_util.c) */
-extern int  g_cls_tag_skip;   /* poly-dispatch builtin-arm re-entry marker */
+#define g_cls_tag_skip (g_cg.fn.cls_tag_skip)   /* poly-dispatch builtin-arm re-entry marker */
 /* Ask subtree_may_allocate before leaving something unrooted across `id`:
    its "no" is a keyed decision (src/decide.c). subtree_allocates is the
    bare fact, for a caller whose answer licenses no such omission. */
@@ -899,7 +921,7 @@ int hc_cob_entry_of(Compiler *c, int recv, char *d, size_t cap);
    block's parameter, or an instance variable it does not write? */
 int hcv_node_stable(Compiler *c, int body, int blk, int n);
 void hc_cob_mark(Buf *b, int part);
-extern int g_hc_cob_off;
+#define g_hc_cob_off (g_cg.fn.hc_cob_off)
 /* ...and that state, saved and put back around a unit a refusal may abandon
    (EmitUnitState, codegen.c) */
 typedef struct { void *hc, *hcv; int cob_off, loop_quiet, nalias; } HcState;
@@ -1088,7 +1110,7 @@ int ctor_needs_self_defaults_argv(Compiler *c, int initm, const int *argv, int a
 void emit_ctor_alloc_init_argv(Compiler *c, int cid, int initm, const int *argv, int argc, int argsNode,
                                const char *rtid, Buf *b);
 void emit_super_class_new(Compiler *c, int id, Buf *b); /* super in `self.new` */
-extern int g_expr_depth;
+#define g_expr_depth (g_cg.fn.expr_depth)
 typedef struct { const char *self; const Scope *scope; int depth; } ArmDflt;
 extern ArmDflt g_arm_dflt;
 #define g_arm_self  (g_arm_dflt.self)
@@ -1116,12 +1138,12 @@ static inline InlDflt inl_dflt_enter(const Scope *m, int nren, const char *self,
 static inline void inl_dflt_leave(InlDflt sv) { g_inl_dflt = sv; }
 /* emitting a required file's top level (emit_file_tops): a return there ends the file's load, and main's exit,
    with the `_sp_main_rc` main's body declares, is not in reach */
-extern int g_in_file_top;
+#define g_in_file_top (g_cg.fn.in_file_top)
 const char *proc_ret_slot(void);
 /* Set while emitting a self-recursive yield method (is_lowered_yield=1).
    Persists into inner proc literal bodies so { yield } forwards the block
    param (g_lowered_blk_name, or the synthetic __yblk__). */
-extern int g_yblk_celled;
+#define g_yblk_celled (g_cg.fn.yblk_celled)
 /* the enclosing inline's forwarded proc block (g_yield_proc_ref) and its
    slot type, parked for the spliced caller block the same way */
 /* the forwarded proc one level further out still, the same pairing
@@ -1298,7 +1320,7 @@ typedef struct {
   int has_dyn_syms, obj_range_used, iter_collect_emitted;
   int gen_obj_hash, gen_obj_to_json, gen_obj_to_h, gen_obj_struct_values;
   int gen_cls_answers, gen_obj_with, gen_obj_hashkey, gen_obj_valeq;
-  int re_init_needed;
+  int re_init_needed, exc_reinit_hook;
 } CgProgFlags;
 extern CgProgFlags g_cgp;
 static inline void cg_prog_flags_reset(void) {
@@ -1353,7 +1375,8 @@ typedef struct { int id, tm; } CgSubBang;
 extern CgSubBang g_sub_bang;
 #define g_sub_bang_id (g_sub_bang.id)
 #define g_sub_bang_tm (g_sub_bang.tm)
-extern int g_stmt_cur;         /* codegen_stmt.c: the statement being emitted */
+#define g_stmt_cur (g_cg.fn.stmt_cur)
+#define g_stmt_prev (g_cg.fn.stmt_prev)         /* codegen_stmt.c: the statement being emitted */
 /* #9222: the program polls for a delivered signal at its safe points (a
    method on a call cycle, a loop that may not end or that no loop of its
    function encloses): one that sets a trap runs the trap's proc there
@@ -1577,7 +1600,7 @@ void emit_vis_raise_boxed(int vis, const char *vnm, int tv, Buf *b);
    (masgn_el_fresh_array), which an arm whose parameter or field is the
    general Array takes lifted to one; such an arm sets the boxed temp
    _t<back_tv> (-1 for none) to what it stored. */
-extern int g_writer_arms_attr_only;
+#define g_writer_arms_attr_only (g_cg.fn.writer_arms_attr_only)
 /* Does class k's writer `base=` resolve to an attr writer, the field write
    emit_boxed_writer_arms gives it an arm for (codegen_stmt.c)? */
 int boxed_writer_attr_wins(Compiler *c, int k, const char *base);
@@ -1592,7 +1615,7 @@ int poly_writer_attr_arms(Compiler *c, int id, const char *name, int argc, int p
                           int splat_a, TyKind ret, TyKind val_ty, int is_setter_val, char *wbase, size_t cap);
 /* The classes (by id, 1 = skip) emit_poly_user_arms_n emits no user arm
    for while set: another arm of the same switch takes them. */
-extern const unsigned char *g_poly_user_arm_skip;
+#define g_poly_user_arm_skip (g_cg.fn.poly_user_arm_skip)
 void emit_boxed_writer_arms(Compiler *c, const char *base, const char *nm,
                             const char *objp, const char *src, TyKind at, int vnode,
                             int box_tv, int src_tv, int native_answer, int fresh, int back_tv, Buf *b);
@@ -1705,7 +1728,7 @@ void emit_gathered_param(Compiler *c, Scope *m, int i, int ct, Buf *out);
 int zsuper_param_source(Compiler *c, Scope *s, Scope *pm, int j);
 int gathered_param_index(Compiler *c, Scope *m, int i, const char *len, char *idx, size_t cap,
                          int *npost_out);
-extern unsigned g_yield_live_mask;   /* emit_proc_yield: positions whose targets take live bytes */
+#define g_yield_live_mask (g_cg.yield.live_mask)   /* emit_proc_yield: positions whose targets take live bytes */
 int emit_handle_var_ref(Compiler *c, int a, Buf *b);
 void emit_inline_bind_params(Compiler *c, Scope *m, int args, const int *argv, int argc,
                              const ArgLayout *L, int tag, int saved_nren,
@@ -2088,7 +2111,7 @@ int time_parse_refusal(Compiler *c, int id, char *msg, size_t cap);
    that method as its body (codegen.c), or NULL */
 const char *define_method_param_body_refusal(Compiler *c, int id);
 int emit_stmt_or_defer(Compiler *c, int st, Buf *b, int indent);
-extern int g_open_defaults;        /* parameter defaults being emitted, innermost last */
+#define g_open_defaults (g_cg.fn.open_defaults)        /* parameter defaults being emitted, innermost last */
 /* The compiled conversion method a statically-typed user object reaches at a
    typed slot (CRuby's implicit conversion protocol), or -1: `conv` is "to_str"
    or "to_int" and `want` the slot's type, which the method's declared return
@@ -2278,7 +2301,7 @@ void emit_cvar_set_flag_after(Compiler *c, int cid, const char *nm, Buf *b);
 void emit_cvar_name_error(Compiler *c, int cid, const char *nm, Buf *b);
 int cvar_removed_somewhere(Compiler *c, const char *nm);
 void emit_cvar_undeclared_raise(Compiler *c, int id, const HolderRef *h, Buf *b);   /* NameError for a read of an undeclared class variable, valued as the read's dead tail */
-extern int g_ivar_nil_guarded_id;
+#define g_ivar_nil_guarded_id (g_cg.fn.ivar_nil_guarded_id)
 int ivar_nil_recv_guard(Compiler *c, int id, int *recv_out);
 /* the same for any receiver the call guards: an ivar as above, or a param or
    local that can hold nil (codegen_call.c) */
@@ -3322,7 +3345,7 @@ int emit_builtin_arity_guard(Compiler *c, int id, Buf *b);
 int emit_hash_new_arg_guard(Compiler *c, int id, Buf *b);
 int emit_hash_new_capacity_wrap(Compiler *c, int id, Buf *b, int boxed);
 void emit_hash_new_capacity_check(Compiler *c, int cap, Buf *b);
-extern int g_hash_cap_inner;
+#define g_hash_cap_inner (g_cg.fn.hash_cap_inner)
 int emit_blockless_enumerator(Compiler *c, int id, Buf *b);
 int emit_string_line_operands(Compiler *c, int recv, int argc, const int *argv,
                              int *receiver, int *separator, int *keywords, int *count, Buf *b);
@@ -3739,7 +3762,7 @@ int ivar_read_slot_is_oint(Compiler *c, int node);
 /* an Integer literal as a C constant (INT64_MIN spelled as an expression) */
 void emit_int_lit(Buf *b, long long v);
 /* a value emitted only for its effects: a nil read there is no unwrap (codegen_util.c) */
-extern int g_value_discarded;
+#define g_value_discarded (g_cg.fn.value_discarded)
 /* the caller declared emit_block_value_into's `dest` as its oint (codegen_fold.c) */
 /* can a `next` of this block body (not a nested block's) hand the slot a
    nil: a bare `next`, `next nil`, a value that can be nil (codegen_call.c) */
@@ -3750,10 +3773,10 @@ int block_break_may_be_nil(Compiler *c, int id);
 int emit_struct_new_call(Compiler *c, int id, int ci, int argc, const int *argv, Buf *b);
 typedef struct { int node; const char *type; } CgNsubCast;
 extern CgNsubCast g_nsub_cast;
-extern const char *g_arm_member_fills;
+#define g_arm_member_fills (g_cg.fn.arm_member_fills)
 void emit_native_super_call(Compiler *c, int id, int nm, int argc, const int *argv, Buf *b);
 void emit_native_super_keeps_handle(Compiler *c, int id, Buf *b); /* the handle form of a keeps binding a super reaches (#9258) */
-extern const char *g_native_into;
+#define g_native_into (g_cg.fn.native_into)
 /* member i of class ci read as `expr` through `objprefix` ("_t3->"), boxed
    with its nil: an Integer / Float member by its nil bit (codegen.c) */
 void emit_member_boxed_text(Compiler *c, ClassInfo *ci, int i, const char *objprefix, const char *expr, Buf *b);
@@ -3872,7 +3895,7 @@ void emit_boxed_ret_call(Compiler *c, const Scope *s, const char *call, Buf *b);
 int emit_ptr_array_build(Compiler *c, int v, TyKind want, Buf *b);
 
 void emit_cext_dispatch(Compiler *c, Buf *b);
-extern int g_ctor_blk_tmp;
+#define g_ctor_blk_tmp (g_cg.fn.ctor_blk_tmp)
 typedef struct { int id, got; } CgFaceOint;
 extern CgFaceOint g_face_oint;
 #define g_face_oint_id  (g_face_oint.id)

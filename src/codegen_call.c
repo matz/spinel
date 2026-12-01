@@ -3389,7 +3389,6 @@ void emit_proc_ret_unbox(Compiler *c, TyKind rty, Buf *b) {
    side-channel, so every argument -- including a concrete-typed one -- must be
    boxed and published, not just the statically-poly ones. (A `yield` knows its
    block's parameter types, so it passes force_poly=0 and keeps the lean ABI.) */
-unsigned g_yield_live_mask = 0;
 
 /* A by-value struct (a Range, a Time, a Rational, a Complex, a value-type
    object) handed to a Proc is boxed for the side channel alone, and the
@@ -11975,7 +11974,6 @@ void emit_native_rest_args(Compiler *c, const NativeMethod *m, int argc, const i
 /* A subclass's construction (#9269): the native class's constructor runs
    as its in-place twin (`_new` read `_init`) on this object, an expression
    of the subclass's type, which keeps the class it was given */
-const char *g_native_into = NULL;
 static void emit_native_ctor_head(Compiler *c, const char *csym, int ci, Buf *b) {
   const char *nw = g_native_into ? strstr(csym, "_new") : NULL;
   if (!nw) { buf_printf(b, "%s(%d", csym, ci); return; }
@@ -13020,7 +13018,6 @@ int ctor_new_runs(Compiler *c, int cid, int initm) {
    (emit_ctor_rt_arg). */
 /* The nil bytes a Struct arm sets for the arguments it was given that turn
    out nil (`k.new("x", nil)`), statements on `_s` (emit_ctor_arm_case) */
-const char *g_arm_member_fills = NULL;
 void emit_ctor_arm_case(Compiler *c, int ci, int initm, int rt2, int self_t, const char *pre,
                                const char *args, int given, const char *rtid, Buf *b) {
   const char *cn = c->classes[ci].c_name;
@@ -13563,7 +13560,6 @@ void emit_ctor_block_slot(Compiler *c, int id, int initm, const char *lead, Buf 
    `new` wrote its own subset of this: the Class-value dispatches passed NULL
    whatever the call carried, and bare `new(&h)` in a class method left the
    slot out, so the C did not compile. */
-int g_ctor_blk_tmp = -1;
 static void emit_ctor_block_value(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   if (g_ctor_blk_tmp >= 0) { buf_printf(b, "_t%d", g_ctor_blk_tmp); return; }
@@ -23513,7 +23509,6 @@ static int emit_srange_enum_wrap(Compiler *c, int id, Buf *b) {
    is emitted as without it, then `e` runs (after the default, as in CRuby)
    and must convert to an Integer (CRuby's TypeError otherwise), and the
    Hash is the answer. `boxed` is the emit_boxed form. */
-int g_hash_cap_inner = -1;
 void emit_hash_new_capacity_check(Compiler *c, int cap, Buf *b) {
   TyKind cty = comp_ntype(c, cap);
   if (ty_is_int_or_float(cty)) { buf_puts(b, "(void)("); emit_expr_for_effect(c, cap, b); buf_puts(b, "); "); }
@@ -29269,7 +29264,6 @@ static int ivar_only_memo_written(Compiler *c, const char *ivn) {
    An ivar only other writes fill is left unguarded in a release build: the
    test would sit in front of every hot call through it. A debug build
    guards them all. 0 when the call needs no guard. */
-int g_ivar_nil_guarded_id = -1;
 int ivar_nil_recv_guard(Compiler *c, int id, int *recv_out) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");

@@ -1,0 +1,9 @@
+:kclass
+:kclass
+:kclass
+"attr_class"
+Plain
+String
+Integer
+NilClass
+"undefined method 'nope' for an instance of WithMM"

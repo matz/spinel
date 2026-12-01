@@ -5094,6 +5094,7 @@ static int emit_recv_class_value(Compiler *c, int id, Buf *b, const NodeTable *n
       return 1;
     }
     if (rt == TY_POLY) {
+      if (!g_poly_builtin_arm && !cplan_builtin_call(c, id) && user_defines_or_reads(c, "class")) return 0;
       /* a rescued exception boxes under SP_BUILTIN_EXCEPTION: one of a
          class of the program answers that class's own id, as the typed
          receiver does (sp_user_exc_class), so #ancestors and #include? walk

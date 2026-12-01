@@ -273,12 +273,14 @@ class Set
   end
   alias collect map
 
-  # In-place block methods. map!/collect! replace the elements (re-deduplicating);
+  # In-place block methods (each answers an Enumerator over itself without a
+  # block, as CRuby's does). map!/collect! replace the elements (re-deduplicating);
   # keep_if/delete_if always return self; select!/reject! return self when
   # anything changed and nil otherwise (CRuby's Set contract). map! builds a
   # new plain Set and takes it over, so an identity Set compares by eql?
   # afterwards, as CRuby's does.
   def map!
+    return enum_for(:map!) unless block_given?
     check_frozen
     r = []
     _i = 0
@@ -298,6 +300,7 @@ class Set
   alias collect! map!
 
   def keep_if
+    return enum_for(:keep_if) unless block_given?
     check_frozen
     r = []
     _i = 0
@@ -311,6 +314,7 @@ class Set
   end
 
   def delete_if
+    return enum_for(:delete_if) unless block_given?
     check_frozen
     r = []
     _i = 0
@@ -324,6 +328,7 @@ class Set
   end
 
   def select!
+    return enum_for(:select!) unless block_given?
     check_frozen
     n = @data.size
     r = []
@@ -339,6 +344,7 @@ class Set
   alias filter! select!
 
   def reject!
+    return enum_for(:reject!) unless block_given?
     check_frozen
     n = @data.size
     r = []
@@ -581,6 +587,7 @@ class Set
   # classify { |x| key } -> { key => Set of members }, each of the
   # receiver's class (a subclass's, as divide's groups are)
   def classify
+    return enum_for(:classify) unless block_given?
     # The nil pre-write pins k to a boxed (poly) key; see divide.
     h = {}
     @data.each do |x|

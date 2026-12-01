@@ -1,0 +1,12 @@
+Enumerator
+Set[1, 3]
+Set[1, 3]
+Set[1, 3]
+Set[1, 3]
+Set[10, 20]
+Set[10, 20]
+Set[1, 3]
+Set[2]
+Enumerator
+Enumerator
+{true => Set[1, 3], false => Set[2]}

@@ -1,0 +1,20 @@
+mine a
+mine b,c
+9
+mine d
+mine e
+P[xy]
+P[z]
+mine f
+mine g
+NoMethodError
+NoMethodError
+mine r
+7
+p[3]
+p[nil]
+7
+p[[:ptap, :ptap]]
+p[:ptap]
+p[:ptap]
+p[:ptap]

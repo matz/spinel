@@ -15,7 +15,7 @@
 #include "method_table_check.h"
 
 static int cplan_is_root_class(Compiler *c, int ci);
-static int cplan_in_closure(Compiler *c, int id);
+static int cplan_in_closure(Compiler *c, int id, int placed);
 
 /* The plans kept per node where the node is read as itself
    (Compiler.cplan_memo), and the storage the plans handed out point into.
@@ -667,11 +667,13 @@ static int cplan_root_top_def(Compiler *c, int call, const char *name, const cha
    lookup reaches the reopening first. */
 static void cplan_root_reopen(Compiler *c, int call, const char *name, const char *cls, int root, CallPlan *p) {
   if (!cls || builtin_answers_ahead_of(cls, name, core_class_name(root))) return;
-  /* A call in a closure has no place in the load: before the program's def
-     it reaches the builtin's method, which only a name the builtin owns
-     (Kernel's tap, frozen?) could tell apart, so that call keeps the
-     builtin's, as before the def. */
-  if (builtin_answers_ahead_of(cls, name, NULL) && cplan_in_closure(c, call)) return;
+  /* A call in a closure the record does not place has no place in the
+     load: before the program's def it reaches the builtin's method, which
+     only a name the builtin owns (Kernel's tap, frozen?) could tell apart,
+     so that call keeps the builtin's, as before the def. One in a block the
+     record runs at once (`[1].map { |o| o.tap }`) has its statement's
+     point, where the record answers below. */
+  if (builtin_answers_ahead_of(cls, name, NULL) && cplan_in_closure(c, call, 1)) return;
   int rci = comp_core_class(c, root);
   int mi = rci >= 0 ? call_target(c, call, rci, name, 0, NULL) : -1;
   /* Where the builtin has the name, the program's def answers only if the
@@ -878,9 +880,11 @@ int cplan_root_reopen_call(Compiler *c, int id, const CallPlan *p) {
      arms, which see the receiver's class (an exception's arms refuse it
      themselves), so every reader leaves it to them where a call of the name
      would otherwise reach a builtin's method: Kernel's tap, dup, frozen?.
-     One no builtin has is typed by the program's method, as before. */
+     One no builtin has is typed by the program's method, as before, and so
+     is one a call that enforces no visibility reaches (`self.puts`, a bare
+     call the analysis gave self, a send): it runs whatever the visibility. */
   if (mc < 0) return top && cplan_root_closed(c, id, NULL) < 0;
-  if (exc || builtin_answers_ahead_of("Object", name, NULL)) {
+  if ((exc || builtin_answers_ahead_of("Object", name, NULL)) && cplan_call_enforces_vis(c, id)) {
     /* (the visibility at the call, which a later `public` or `private` does not change) */
     if (cplan_method_vis(c, id, mc, name, CPV_ROOT, NULL) != SP_VIS_PUBLIC) return 0;
   }
@@ -1665,14 +1669,18 @@ int cplan_core_hook(Compiler *c, int id) {
   return s && s->is_cmethod && cplan_user(c, id).bowner;
 }
 
-/* Is node id inside a block, a lambda or a method body (it may run later)? */
-static int cplan_in_closure(Compiler *c, int id) {
+/* Is node id inside a block, a lambda or a method body (it may run later)?
+   With placed, a block the record runs at once, at its call's point, is
+   none (elab_in_unplaced_block answers no for it) */
+static int cplan_in_closure(Compiler *c, int id, int placed) {
   const int *par = comp_parent_map(c);
+  int blk = 0;
   for (int a = par[id]; a >= 0; a = par[a]) {
     NodeKind k = nt_kind(c->nt, a);
-    if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode) return 1;
+    if (k == NK_LambdaNode || k == NK_DefNode) return 1;
+    blk |= k == NK_BlockNode;
   }
-  return 0;
+  return blk && !(placed && !elab_in_unplaced_block(c, id));
 }
 /* Does call `id`, outside any block, lambda or method body, run ahead of
    the statement that defines method mi, in the order the load phase runs
@@ -1682,7 +1690,7 @@ static int cplan_called_before_def(Compiler *c, int id, int mi) {
 }
 /* See call_plan.h. */
 int cplan_runs_before_def_node(Compiler *c, int id, int dn) {
-  return dn >= 0 && !cplan_in_closure(c, id) && elab_cmp(elab_point_of(c, id), elab_point_of(c, dn)) == PROG_BEFORE;
+  return dn >= 0 && !cplan_in_closure(c, id, 0) && elab_cmp(elab_point_of(c, id), elab_point_of(c, dn)) == PROG_BEFORE;
 }
 /* --share-strings: does call `id`, with a literal block, still reach the
    builtin rather than String reopening mi's yielding method of its name,

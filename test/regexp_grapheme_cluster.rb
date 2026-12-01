@@ -11,3 +11,7 @@ p "éX".gsub(/\X/) { |c| c.size.to_s }
 p "x🇯🇵y".split(/(\X)/).reject(&:empty?).size
 p "ab".match?(/\X\X/), "áb".match(/(\X)(\X)/)[1].codepoints
 p "é".b.scan(/\X/).size   # a binary string: one byte each
+# under /i the cluster's marks are not case-folded: an iota (which U+0345, a
+# mark, folds to) stands alone as its own cluster, as CRuby reads it
+p "a\u03B9b".scan(/\X/i), "a\u0345b".scan(/\X/i).map { |c| c.codepoints.size }
+p "AbC".scan(/\X/i), "ab" =~ /\XB/i

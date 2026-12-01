@@ -19807,21 +19807,25 @@ static void oa_dyn_init_build(Compiler *c, OAS *sl, int n, OaDynInit *di) {
     }
   }
   if (!any_param) { free(has_param); return; }
+  unsigned char *ve_init_cls = NULL;
+  if (c->nver_entries > 0) {
+    ve_init_cls = (unsigned char *)calloc((size_t)c->nclasses, 1);
+    if (!ve_init_cls) { fprintf(stderr, "oom\n"); exit(1); }
+    for (int i = 0; i < c->nver_entries; i++) {
+      const struct VerEntry *e = &c->ver_entries[i];
+      if (e->cls >= 0 && e->cls < c->nclasses && !e->sg && !e->guard &&
+          e->scope >= 0 && e->scope < c->nscopes && has_param[e->scope] &&
+          is_initialize_name(e->name))
+        ve_init_cls[e->cls] = 1;
+    }
+  }
   int cap = 0;
   for (int k = 0; k < c->nclasses; k++) {
     int inits[VER_MAX_ARMS], whole = 0;
     int ni = cplan_new_initializers(c, k, inits, VER_MAX_ARMS, &whole);
-    int keep = !whole;
+    int keep = !whole || (ve_init_cls && ve_init_cls[k]);
     for (int j = 0; !keep && j < ni; j++)
       if (inits[j] >= 0 && inits[j] < c->nscopes && has_param[inits[j]]) keep = 1;
-    if (!keep && c->nver_entries > 0) {
-      for (int i = 0; !keep && i < c->nver_entries; i++) {
-        const struct VerEntry *e = &c->ver_entries[i];
-        if (e->cls == k && !e->sg && !e->guard && e->scope >= 0 && e->scope < c->nscopes &&
-            has_param[e->scope] && is_initialize_name(e->name))
-          keep = 1;
-      }
-    }
     if (!keep) continue;
     if (di->ncands == cap) {
       cap = cap ? cap * 2 : 16;
@@ -19829,6 +19833,7 @@ static void oa_dyn_init_build(Compiler *c, OAS *sl, int n, OaDynInit *di) {
     }
     di->cands[di->ncands++] = k;
   }
+  free(ve_init_cls);
   free(has_param);
 }
 static void oa_dynamic_new_kill(Compiler *c, OAS *sl, int n, int id, OaDynInit *di) {

@@ -10512,7 +10512,10 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* Object#itself is the receiver, whatever its type -- the scattered per-type
      arms below predate this and remain harmless. */
   if (recv >= 0 && argc == 0 && is_itself_name(name) &&
-      nt_ref(nt, id, "block") < 0 && !an_user_defines_or_reads(c, "itself"))
+      nt_ref(nt, id, "block") < 0 && !an_user_defines_or_reads(c, "itself") &&
+      !(!cplan_builtin_call(c, id) && nt_is_const_ref_kind(nt_kind(nt, recv)) &&
+        const_node_class_index(c, recv) >= 0 &&
+        call_target(c, id, const_node_class_index(c, recv), name, CT_CMETHOD, NULL) >= 0))
     return infer_type(c, recv);
 
   /* A literal integer power whose result exceeds int64 (`10 ** 30`, `2 ** 70`)

@@ -7592,13 +7592,17 @@ int respond_to_missing_defined(Compiler *c) {
     int ans = 1 + !an_name_maker_free(c, RESPOND_TO_MISSING_NAME, 0);
     c->rtm_memo.ans = ans; c->rtm_memo.count = nt->count; c->rtm_memo.ncls = c->nclasses; c->rtm_memo.version = nt->version;
     c->rtm_memo.tgen = tgen; c->rtm_memo.shape = shape; c->rtm_memo.edits = nt->edits;
+    c->rtm_memo.nodefs = -1;   /* (respond_to_missing_reaches' scan, asked when it is first needed) */
   }
   return c->rtm_memo.ans == 2;
 }
 /* See analyze_internal.h. */
 int respond_to_missing_reaches(Compiler *c, int cls) {
   if (!respond_to_missing_defined(c)) return 0;
-  if (cls < 0 || cls >= c->nclasses || !an_name_maker_free(c, RESPOND_TO_MISSING_NAME, NB_NO_DEFS)) return 1;
+  /* (the scan for a maker of the name other than a def, once for each state the memo above keys: a presence
+     reader asks for each class it may land on, and the scan walks the whole program) */
+  if (c->rtm_memo.nodefs < 0) c->rtm_memo.nodefs = an_name_maker_free(c, RESPOND_TO_MISSING_NAME, NB_NO_DEFS);
+  if (cls < 0 || cls >= c->nclasses || !c->rtm_memo.nodefs) return 1;
   for (int s = an_scopes_named_first(c, RESPOND_TO_MISSING_NAME); s >= 0; s = an_scopes_named_next(c, RESPOND_TO_MISSING_NAME, s)) {
     const Scope *m = &c->scopes[s];
     const ClassInfo *k = m->class_id >= 0 ? &c->classes[m->class_id] : NULL;

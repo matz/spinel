@@ -37754,6 +37754,7 @@ static int sce_map_shape(const NodeTable *nt, int v, const char **pv_out, int *e
   if (tr_out) *tr_out = tr_used;
   return 1;
 }
+static int core_method_redefined(const NodeTable *nt, const char *cls, const char *name);
 static void sce_consts_catch_up(const NodeTable *nt, SceConsts *x) {
   for (int id = x->upto; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
@@ -37780,10 +37781,10 @@ static void sce_consts_catch_up(const NodeTable *nt, SceConsts *x) {
     const char *cn = nt_str(nt, r, "name"), *m = nt_str(nt, id, "name");
     if (!cn || !m) continue;
     int i = sce_consts_slot(x, cn);
-    /* (a reader that leaves the Array as it is: `map` is one, and what a
-       block does to the elements is nothing here, every literal String being
-       frozen; what it does to the Array itself, `map!`, is no reader) */
-    x->ro[i] += bop_name_has_reader(m, BOP_READ_ARRAY_INTACT);
+    /* (a reader that leaves the Array as it is, the builtin's: one a
+       reopened Array gives of its own may change it; what a block does to
+       the elements is nothing here, every literal String being frozen) */
+    x->ro[i] += bop_name_has_reader(m, BOP_READ_ARRAY_INTACT) && !core_method_redefined(nt, "Array", m);
     x->to_a[i] += is_to_a_name(m);
   }
   x->upto = nt->count;

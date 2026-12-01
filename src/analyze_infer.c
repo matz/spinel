@@ -10043,11 +10043,10 @@ static TyKind infer_env_store_result(Compiler *c, int argc, const int *argv) {
 static int an_bare_type(Compiler *c, int id, const char *name, TyKind *out) {
   const NodeTable *nt = c->nt;
   if (nt_ref(nt, id, "receiver") >= 0) return 0;
-  /* (a call the owner raises for, a public_send's privacy raise on the self the code runs with or a miss on every
-     self, stands for the raise's placeholder: nil boxed, emit_raise_placeholder's for a call with no type) */
+  /* (a call the owner raises for, cplan_bare_raises_at, stands for the raise's placeholder: nil boxed,
+     emit_raise_placeholder's for a call with no type) */
+  if (cplan_bare_raises_at(c, id, ie_class_of(c, id))) return *out = TY_POLY, 1;
   int vis = nt_str(nt, id, "vis_enforce") != NULL;
-  if (vis ? cplan_bare_vis_raise(c, id, ie_class_of(c, id)) != 0 : nt_ref(nt, id, "block") < 0 && cplan_bare_raises(c, id))
-    return *out = TY_POLY, 1;
   if (vis || nt_ref(nt, id, "block") >= 0) return 0;
   int bmi = call_target(c, id, -1, name, CT_TOP | CT_INCLUDED, NULL);
   int bvia = bmi >= 0 && c->scopes[bmi].class_id >= 0 && !c->scopes[bmi].is_cmethod ? UC_INCLUDED : UC_TOP;
@@ -11146,12 +11145,14 @@ int an_call_diverges(Compiler *c, int id) {
   mtab_pop(c, mt_was);
   return diverges;
 }
-/* ...and a bare raise or fail that reaches Kernel's: what raises into a
-   rescue (a throw is caught by a caller that goes on, an exit is not
-   rescued by a plain rescue) */
+/* ...and a bare raise or fail that reaches Kernel's, or a bare call the
+   owner raises for (cplan_bare_raises_at): what raises into a rescue (a throw is
+   caught by a caller that goes on, an exit is not rescued by a plain
+   rescue) */
 int an_call_raises(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  return an_call_diverges(c, id) && is_raise_alias(nt_str(nt, nt_paren_single(nt, id), "name"));
+  int last = nt_paren_single(nt, id);
+  return (an_call_diverges(c, id) && is_raise_alias(nt_str(nt, last, "name"))) || cplan_bare_raises_at(c, last, ie_class_of(c, last));
 }
 /* Does begin id's body end in a call that raises (an_call_raises)? Its
    else clause never runs then: the begin's value is its rescue clauses'

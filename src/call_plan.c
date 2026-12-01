@@ -10550,6 +10550,13 @@ int cplan_bare_raises(Compiler *c, int id) {
   return nm && !core_method_name_any(nm) && !is_compiler_call_name(nm) && cplan_bare_misses(c, id);
 }
 /* See call_plan.h. */
+int cplan_bare_raises_at(Compiler *c, int id, int iec) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) return 0;
+  return nt_str(nt, id, "vis_enforce") ? cplan_bare_vis_raise(c, id, iec) != 0
+                                       : nt_ref(nt, id, "block") < 0 && cplan_bare_raises(c, id);
+}
+/* See call_plan.h. */
 static int cplan_subtree_missing(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0) return 0;

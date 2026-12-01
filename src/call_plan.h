@@ -2119,6 +2119,11 @@ int cplan_bare_self_runs(Compiler *c, int id, int mi);
    compiler lacks, nor a call the compiler made
    (is_compiler_call_name)? */
 int cplan_bare_raises(Compiler *c, int id);
+/* Does bare call id raise where it runs, so it gives no value: a
+   public_send's privacy raise on the self the code runs with
+   (cplan_bare_vis_raise, iec the instance_eval arm's class or -1), or a
+   block-less call that misses on every self (cplan_bare_raises)? */
+int cplan_bare_raises_at(Compiler *c, int id, int iec);
 /* Bare call id, which an emitter takes as a miss: does the owner give every
    self the tree lists the raise (BA_RAISE)? 0 where it cannot list them or a
    def runs late (BA_HELD); a self another arm answers is a disagreement,

@@ -25299,9 +25299,11 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
      parameter took a boxed value from another path to the yield (a proc
      form's), and the slot this site's call was typed for takes it. (A block
      with a concrete value splices it as that type, and a forwarded proc's
-     yield answers the slot's type already.) */
+     yield answers the slot's type already.) Not a bare call that raises
+     where it runs (cplan_bare_raises_at): it has no value, and takes the
+     diverging tail's arm below. */
   else if (g_result_var && !g_result_poly && !is_subst && vtyr.kind == RK_BOXED &&
-           (k != NK_YieldNode || yield_block_value_boxed(c)) &&
+           (k != NK_YieldNode || yield_block_value_boxed(c)) && !cplan_bare_raises_at(c, id, g_ie_class_id) &&
            g_result_ty != TY_UNKNOWN &&
            !ty_is_nil_or_void(g_result_ty))
     emit_unbox_node(c, g_result_ty, id, b);

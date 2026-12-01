@@ -639,7 +639,12 @@ static int fx_hook_conv(int cls_id, void *p, int which, sp_RbVal *out) {
 
 static void fx_array_init(void) {
   sp_obj_conv_fn = fx_hook_conv;
+  /* the <=> hook has a library twin from spinel 268fb1885 on (FX_HOOK_LIB, Makefile) */
+#ifdef FX_HOOK_LIB
+  SP_INSTALL_HOOK(sp_obj_cmp_hook, fx_hook_cmp);
+#else
   sp_obj_cmp_hook = fx_hook_cmp;
+#endif
   sp_obj_to_ary_fn = fx_hook_to_ary;
   sp_obj_to_a_fn = fx_hook_to_a;
   sp_obj_to_int_fn = fx_hook_to_int;

@@ -1,0 +1,6 @@
+[:io_index, NoMethodError, "undefined method 'index' for an instance of File"]
+[:io_index_proc, NoMethodError, "undefined method 'index' for an instance of File"]
+[:io_find_index, 1]
+[:array_index, 1]
+[:integer_index, NoMethodError, "undefined method 'index' for an instance of Integer"]
+[:string_index, ArgumentError, "wrong number of arguments (given 0, expected 1..2)"]

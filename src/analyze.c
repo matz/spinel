@@ -40295,6 +40295,28 @@ static int mark_int_pow_signed(Compiler *c) {
   return ch;
 }
 
+/* An if (or unless) and the elsif chain under it, walked arm by arm in
+   one frame, since a ladder nests one IfNode per arm. Each arm's facts are
+   met into acc as they come, which equals the nested meet, as nn_meet is an
+   intersection. Out of line, so nn_visit's own frame stays as small. */
+__attribute__((noinline)) static void nn_visit_if_chain(Compiler *c, int id, NNF *f, int ctx) {
+  const NodeTable *nt = c->nt;
+  NNF t, e, acc, in = *f;
+  memset(&acc, 0, sizeof acc); acc.bot = 1;
+  for (int cur = id;;) {
+    NodeKind ck = nt_kind(nt, cur);
+    nn_cond(c, nt_ref(nt, cur, "predicate"), &in, &t, &e, ctx);
+    if (ck == NK_UnlessNode) { NNF x = t; t = e; e = x; }
+    nn_visit(c, nt_ref(nt, cur, "statements"), &t, ctx);
+    nn_meet(&acc, &t);
+    int sub = nt_ref(nt, cur, ck == NK_IfNode ? "subsequent" : "else_clause");
+    if (ck == NK_IfNode && sub >= 0 && sub < nn_cap && nt_kind(nt, sub) == NK_IfNode) { in = e; cur = sub; continue; }
+    nn_visit(c, sub, &e, ctx);
+    nn_meet(&acc, &e);
+    break;
+  }
+  *f = acc;
+}
 static void nn_visit(Compiler *c, int id, NNF *f, int ctx) {
   const NodeTable *nt = c->nt;
   if (id < 0 || id >= nn_cap) return;
@@ -40387,15 +40409,9 @@ static void nn_visit(Compiler *c, int id, NNF *f, int ctx) {
   case NK_ParenthesesNode:
     nn_visit(c, nt_ref(nt, id, "body"), f, ctx);
     return;
-  case NK_IfNode: case NK_UnlessNode: {
-    NNF t, e;
-    nn_cond(c, nt_ref(nt, id, "predicate"), f, &t, &e, ctx);
-    if (k == NK_UnlessNode) { NNF x = t; t = e; e = x; }
-    nn_visit(c, nt_ref(nt, id, "statements"), &t, ctx);
-    nn_visit(c, nt_ref(nt, id, k == NK_IfNode ? "subsequent" : "else_clause"), &e, ctx);
-    *f = t; nn_meet(f, &e);
+  case NK_IfNode: case NK_UnlessNode:
+    nn_visit_if_chain(c, id, f, ctx);
     return;
-  }
   case NK_ElseNode:
     nn_visit(c, nt_ref(nt, id, "statements"), f, ctx);
     return;

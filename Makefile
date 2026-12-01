@@ -1758,6 +1758,14 @@ elsif-ladder-stack-test: $(SPINEL)
 
 test-run: elsif-ladder-stack-test
 
+# The nullable-int analysis walks an elsif chain in one frame: a 2500-arm
+# ladder in a method compiles under an 8 MiB stack. One of test-run's legs.
+.PHONY: nn-ladder-stack-test
+nn-ladder-stack-test: $(SPINEL)
+	@SPINEL="$(SPINEL)" sh tools/nn_ladder_stack_test.sh
+
+test-run: nn-ladder-stack-test
+
 test: lib/spinel_rt_responds_generated.h $(SPINEL_TIMEOUT) cext-header-test cext-gc-test cext-exceptions-test cext-recorder-test cext-compiler-test cext-threads-test concat-repr-test
 	@if [ -z "$(TIMEOUT_BIN)" ]; then \
 	  echo "WARNING: no 'timeout'/'gtimeout' on PATH -- tests run with NO time limit."; \

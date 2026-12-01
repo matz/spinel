@@ -23,3 +23,6 @@ class MyMatrix < Matrix; end
 p MyMatrix[[1, 2]].class
 p MyMatrix.diagonal(1, 2).class
 p MyMatrix.identity(2).class
+# the blockless class-side enumerators build the receiver's class too
+p MyMatrix.build(1, 2).each { |i, j| i + j }.class
+p MyMatrix.combine(Matrix[[1]], Matrix[[2]]).each { |a, b| a + b }.class

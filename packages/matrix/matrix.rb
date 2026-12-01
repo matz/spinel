@@ -125,7 +125,7 @@ class Matrix
     column_count = CoercionHelper.coerce_to_int(column_count)
     raise ArgumentError if row_count < 0 || column_count < 0
     # spinel: Enumerator.new where 0.4.3 has `to_enum :build, row_count, column_count` (refused: to_enum with arguments)
-    return Enumerator.new { |y| Matrix.build(row_count, column_count) { |i, j| y.yield(i, j) } } unless block_given?
+    return Enumerator.new { |y| build(row_count, column_count) { |i, j| y.yield(i, j) } } unless block_given?
     rows = Array.new(row_count) do |i|
       Array.new(column_count) do |j|
         yield i, j
@@ -292,7 +292,7 @@ class Matrix
   #
   def Matrix.combine(*matrices)
     # spinel: Enumerator.new where 0.4.3 has `to_enum(__method__, *matrices)` (refused: to_enum with arguments)
-    return Enumerator.new { |y| Matrix.combine(*matrices) { |*es| y.yield(*es) } } unless block_given?
+    return Enumerator.new { |y| combine(*matrices) { |*es| y.yield(*es) } } unless block_given?
 
     return Matrix.empty if matrices.empty?
     matrices.map!(&CoercionHelper.method(:coerce_to_matrix))

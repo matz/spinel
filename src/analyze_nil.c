@@ -69,11 +69,16 @@ typedef struct { int cls; const char *name; unsigned char wr, init, val; int val
 /* a guarded region's writes of a name, memoized: a long branch read many
    times is scanned once per name */
 typedef struct { int region; const char *name; unsigned char w; } NFRegion;
+/* forward-pass guard state per (StatementsNode, local name): guarded[i] is 1
+   iff an earlier statement b[0..i-1] guards `name` with no intervening write
+   of `name` (G52: makes nf_local_guarded O(N) instead of O(N^2)) */
+typedef struct { int stmts; const char *name; unsigned char *guarded; int n; } NFStmtGuard;
 
 typedef struct {
   Compiler *c;
   const NodeTable *nt;
   int *par;               /* du_parent_map */
+  int *stmt_pos;          /* child node id -> index in parent StatementsNode, or -1 */
   DUPos dp;
   unsigned char *memo;    /* per node, this round: nf_code(), NF_BUSY while computed */
   unsigned char *ememo;   /* per node, this round: nf_elem's answer + 1, NF_BUSY while
@@ -81,6 +86,7 @@ typedef struct {
   int *def_mi;            /* DefNode id -> its method scope, or -1 */
   NFIvar *iv; int iv_cap, iv_n;
   NFRegion *rg; int rg_cap, rg_n;
+  NFStmtGuard *sg; int sg_cap, sg_n;
   int guarded;            /* the read just computed is not nil by a guard */
   int *pl_mi;             /* per call node: its plan's method (-2: not asked) */
   short *pl_owner;
@@ -636,6 +642,45 @@ static int nf_exit_guard(Compiler *c, int s, const char *nm) {
   return k == NK_IfNode ? nf_falsy_implies(c, p, nm) : nf_truthy_implies(c, p, nm);
 }
 
+/* Forward-pass guard state for (StatementsNode p, local nm): guarded[i] is 1
+   iff an earlier statement b[0..i-1] establishes a non-nil guard on nm with
+   no intervening write of nm. Computed once per (p, nm) in O(bn) and reused
+   in O(1) across all reads of nm in p (G52). */
+static const unsigned char *nf_stmt_guard_vec(NF *f, int p, const int *b, int bn, const char *nm) {
+  if (f->sg_n * 2 >= f->sg_cap) {
+    int ncap = f->sg_cap ? f->sg_cap * 2 : 128;
+    NFStmtGuard *ns = sp_xcalloc((size_t)ncap, sizeof *ns);
+    for (int k = 0; k < f->sg_cap; k++) {
+      if (!f->sg[k].name) continue;
+      unsigned j = nf_ivar_hash(f->sg[k].stmts, f->sg[k].name) & (unsigned)(ncap - 1);
+      while (ns[j].name) j = (j + 1) & (unsigned)(ncap - 1);
+      ns[j] = f->sg[k];
+    }
+    free(f->sg); f->sg = ns; f->sg_cap = ncap;
+  }
+  unsigned j = nf_ivar_hash(p, nm) & (unsigned)(f->sg_cap - 1);
+  while (f->sg[j].name) {
+    if (f->sg[j].stmts == p && sp_streq(f->sg[j].name, nm)) return f->sg[j].guarded;
+    j = (j + 1) & (unsigned)(f->sg_cap - 1);
+  }
+  unsigned char *gv = sp_xmalloc((size_t)bn);
+  unsigned char g = 0;
+  Compiler *c = f->c;
+  for (int i = 0; i < bn; i++) {
+    gv[i] = g;
+    int eg = nf_exit_guard(c, b[i], nm);
+    if (eg) g = 1;
+    else if (nf_region_writes(f, b[i], nm)) g = 0;
+    else if (nf_derefs(c, b[i], nm, 0)) g = 1;
+  }
+  f->sg[j].stmts = p;
+  f->sg[j].name = nm;
+  f->sg[j].guarded = gv;
+  f->sg[j].n = bn;
+  f->sg_n++;
+  return gv;
+}
+
 /* Is the read rd of local nm (slot lv) under a guard that proves it is not
    nil, with no write of nm between the guard and the read
    (nf_region_writes_before: a write after the read in the guarded region is
@@ -682,17 +727,28 @@ static int nf_local_guarded(NF *f, int rd, const char *nm, const LocalVar *lv) {
     }
     else if (pk == NK_StatementsNode) {
       int bn = 0; const int *b = nt_arr(nt, p, "body", &bn);
-      int at = -1;
-      for (int i = 0; i < bn; i++) if (b[i] == cur) { at = i; break; }
-      for (int i = at - 1; i >= 0; i--) {
-        int exit_guard = nf_exit_guard(c, b[i], nm);
-        if (!exit_guard && nf_region_writes(f, b[i], nm)) break;
-        if (exit_guard || nf_derefs(c, b[i], nm, 0)) {
-          int clean = 1;
-          for (int j = i + 1; j <= at && clean; j++)
-            clean = j == at ? !nf_region_writes_before(f, b[j], nm, rd) : !nf_region_writes(f, b[j], nm);
-          if (clean) return 1;
-          break;
+      int at = cur >= 0 && cur < nt->count ? f->stmt_pos[cur] : -1;
+      if (at < 0 || at >= bn || b[at] != cur) {
+        at = -1;
+        for (int i = 0; i < bn; i++) if (b[i] == cur) { at = i; break; }
+      }
+      if (at > 0) {
+        if (bn >= 4) {
+          const unsigned char *gv = nf_stmt_guard_vec(f, p, b, bn, nm);
+          if (gv[at] && !nf_region_writes_before(f, b[at], nm, rd)) return 1;
+        }
+        else {
+          for (int i = at - 1; i >= 0; i--) {
+            int exit_guard = nf_exit_guard(c, b[i], nm);
+            if (!exit_guard && nf_region_writes(f, b[i], nm)) break;
+            if (exit_guard || nf_derefs(c, b[i], nm, 0)) {
+              int clean = 1;
+              for (int j = i + 1; j <= at && clean; j++)
+                clean = j == at ? !nf_region_writes_before(f, b[j], nm, rd) : !nf_region_writes(f, b[j], nm);
+              if (clean) return 1;
+              break;
+            }
+          }
         }
       }
     }
@@ -1979,6 +2035,13 @@ void an_nil_facts(Compiler *c) {
   memset(&f, 0, sizeof f);
   f.c = c; f.nt = nt;
   f.par = du_parent_map(nt);
+  f.stmt_pos = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
+  for (int k = 0; k < nt->count; k++) f.stmt_pos[k] = -1;
+  NT_FOREACH_KIND(nt, NK_StatementsNode, sn) {
+    int bn = 0; const int *b = nt_arr(nt, sn, "body", &bn);
+    for (int i = 0; i < bn; i++)
+      if (b[i] >= 0 && b[i] < nt->count) f.stmt_pos[b[i]] = i;
+  }
   f.memo = sp_xcalloc((size_t)nt->count + 1, 1);
   f.ememo = sp_xcalloc((size_t)nt->count + 1, 1);
   f.def_mi = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
@@ -2139,8 +2202,9 @@ void an_nil_facts(Compiler *c) {
   nf_free_lists(c, yields, nyields);
   nf_free_lists(c, rets, nrets);
   for (int k = 0; k < f.iv_cap; k++) free((char *)f.iv[k].name);
+  for (int k = 0; k < f.sg_cap; k++) free(f.sg[k].guarded);
   free(f.ememo);
-  free(f.par); free(f.dp.pos); free(f.dp.done); free(f.def_mi); free(f.iv); anh_free(&f.dyn); free(f.rg);
+  free(f.par); free(f.stmt_pos); free(f.dp.pos); free(f.dp.done); free(f.def_mi); free(f.iv); anh_free(&f.dyn); free(f.rg); free(f.sg);
   free(f.pl_mi); free(f.pl_owner); free(f.pl_disp); free(f.yield_nil); free(f.byname);
   free(f.kid_head); free(f.kid_next); free(f.kid_to); free(f.dfs); free(f.seen); free(f.mod);
 }

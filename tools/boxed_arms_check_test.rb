@@ -92,4 +92,16 @@ Dir.mktmpdir("boxed-arms-test") do |dir|
   check.("the timeouts take seconds", Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0 < 15)
 end
 
+with_ref = lambda do |val|
+  old = ENV["REF_RUBY"]
+  val ? ENV["REF_RUBY"] = val : ENV.delete("REF_RUBY")
+  BoxedArmsCheck.ref_ruby
+ensure
+  ENV["REF_RUBY"] = old
+end
+check.("REF_RUBY unset is this Ruby", with_ref.(nil) == [RbConfig.ruby])
+check.("REF_RUBY's arguments are split off", with_ref.("ruby -W0") == ["ruby", "-W0"])
+check.("a relative REF_RUBY resolves against the caller's directory",
+       with_ref.("../bin/ruby --disable-gems") == [File.expand_path("../bin/ruby"), "--disable-gems"])
+
 puts "boxed_arms_check_test: #{checks} checks passed"

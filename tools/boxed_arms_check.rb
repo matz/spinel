@@ -20,6 +20,7 @@
 # Exit status: 0 no gap, 1 a gap, 4 the tool's own error.
 Encoding.default_external = Encoding::UTF_8
 require "open3"
+require "shellwords"
 require "tmpdir"
 require_relative "boxed_methods_check"
 
@@ -162,6 +163,16 @@ module BoxedArmsCheck
     end
   end
 
+  # $REF_RUBY may carry arguments ("ruby -W0"); a program path with a
+  # slash resolves against the caller's directory, since run_lines runs it
+  # in the temporary directory, and a bare name is looked up in PATH
+  def ref_ruby
+    return [RbConfig.ruby] unless ENV.key?("REF_RUBY")
+    exe, *args = Shellwords.split(ENV["REF_RUBY"])
+    raise "REF_RUBY is empty" unless exe
+    [exe.include?("/") ? File.expand_path(exe) : exe, *args]
+  end
+
   def kill_group(pid)
     Process.kill(:KILL, -pid)
   rescue Errno::ESRCH
@@ -174,7 +185,7 @@ module BoxedArmsCheck
     found = Dir.mktmpdir("boxed-arms") do |dir|
       src = File.join(dir, "probe.rb")
       File.write(src, program(probes(rt), dir))
-      ruby_lines = run_lines([ENV.fetch("REF_RUBY", RbConfig.ruby), src], dir)
+      ruby_lines = run_lines([*ref_ruby, src], dir)
       run_lines([spinel, "-O", "0", src, "-o", File.join(dir, "probe")], dir)
       problems(run_lines([File.join(dir, "probe")], dir), ruby_lines)
     end

@@ -2285,11 +2285,22 @@ nothing for the third name to distinguish. The 7-bit fact itself is not lost --
 spinel keeps it as a bit in the string header, where it makes indexing O(1)
 rather than naming anything.
 
-#### No `Encoding::CompatibilityError`
+#### No `Encoding::CompatibilityError` from search methods
 
-CRuby raises `Encoding::CompatibilityError` when a two-string operation
-(`include?`, `index`, `+`, `sub`, `start_with?`, ...) is handed operands whose
-encodings are incompatible and whose bytes are not all ASCII:
+CRuby raises `Encoding::CompatibilityError` when a join or a search (`<<`,
+`+`, `include?`, `index`, ...) is handed operands whose encodings are
+incompatible and whose bytes are not all ASCII. Spinel raises it for the
+operations that join the two strings: `<<`, `concat`, `prepend`, `+` and
+interpolation.
+
+```ruby
+s = +"é"
+s << "\xFF".b            # CRuby and Spinel: Encoding::CompatibilityError
+"é" + "\xFF".b           # CRuby and Spinel: Encoding::CompatibilityError
+```
+
+The search and replace methods (`include?`, `index`, `start_with?`, `sub`,
+...) return a byte result:
 
 ```ruby
 "café".include?("é".b)   # CRuby: Encoding::CompatibilityError
@@ -2301,8 +2312,11 @@ a real hazard when the two operands are, say, Shift_JIS and UTF-8: the same
 bytes mean different characters. Spinel has two encodings, UTF-8 and
 ASCII-8BIT, and they share one byte representation -- ASCII-8BIT is bytes with
 no character interpretation at all, so there is no second interpretation for
-the first one to disagree with. The failure the error exists to prevent cannot
-happen here, so Spinel answers the byte question instead of refusing it.
+the first one to disagree with. So the search methods return a byte result
+where CRuby raises. Please note one case: a byte search can match a byte inside
+a UTF-8 character: `"é".include?("\xA9".b)` returns true and
+`"é".index("\xA9".b)` returns 1; CRuby raises `Encoding::CompatibilityError`
+for both.
 
 `String#concat` and `#prepend` given a splat, and `concat` given an Integer
 after a String that is not an ASCII-only literal, stage their operands as

@@ -9628,8 +9628,12 @@ int cplan_bare_site(Compiler *c, int id) {
    says of the name (an accessor's, which has no method scope, mi -1; a
    `public :format` that opens Kernel's function), a top-level def's
    (private until a word opens it, as the root lookup has it at the call), a
-   Kernel function's (private); public for anything else */
+   Kernel function's (private); main's singleton method's, as the record
+   has it at the call (elab_method_vis_at on main's singleton side), -1
+   where it cannot tell; public for anything else */
 static int bare_pub_vis(Compiler *c, int id, int ci, int cmethod, const char *nm, int mi, int top) {
+  if (mi >= 0 && !top && c->scopes[mi].is_cmethod && c->scopes[mi].class_id < 0)
+    return elab_method_vis_at(c, -1 /* main */, nm, 1, elab_point_of(c, id));
   if (ci >= 0 && !top) {
     int at = -1, v = cplan_method_vis(c, id, ci, nm, cmethod ? CPV_CMETHOD : 0, &at);
     if (mi >= 0 || at >= 0) return v;
@@ -9721,7 +9725,10 @@ static BareArm bare_arm_lookup(Compiler *c, int id, int self) {
   }
   /* (then a module Object includes, which every object's chain has: main's own chain asks it above) */
   if (!answers && !blank && self != BARE_SELF_MAIN && (mi = cplan_object_include_method(c, nm)) >= 0) answers = 1, top = 1;
-  if (answers && (!pub || (a.priv = (unsigned char)bare_pub_vis(c, id, ci, cs >= 0, nm, mi, top)) == SP_VIS_PUBLIC)) {
+  int vis = answers && pub ? bare_pub_vis(c, id, ci, cs >= 0, nm, mi, top) : SP_VIS_PUBLIC;
+  /* (a visibility the record cannot tell at the call: the emitters' own answer) */
+  if (vis < 0) a.held = 1, vis = SP_VIS_PUBLIC;
+  if (answers && (a.priv = (unsigned char)vis) == SP_VIS_PUBLIC) {
     a.priv = 0;
     a.kind = top ? BA_TOP : BA_CLASS;
     a.mi = mi;

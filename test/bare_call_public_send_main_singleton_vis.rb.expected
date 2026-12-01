@@ -1,0 +1,13 @@
+:r
+:rp
+[:open, 2]
+:s
+:pr
+[NoMethodError, :secret, true]
+:ens
+:rb
+:tail
+[1, 2]
+:s
+:miss
+:rw

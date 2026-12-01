@@ -25042,6 +25042,9 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard) {
   int plain = !stamped && vrecv >= 0 && !nt_str(nt, id, "send_blind") &&
               !nt_int(nt, id, "dyn_arm", 0) && !nt_ignore_visibility(nt, id);  /* the class-body desugar keeps permission when it gives the call its class */
   if (!stamped && !plain) return 0;
+  /* (a public_send onto self that the bare-call owner gives no self the raise: the visibility is the owner's, which
+     emit_bare_vis_raise renders where every self takes it) */
+  if (stamped && cplan_bare_may_raise(c, id) == 0) return 0;
   const char *vnm = nt_str(nt, id, "name");
   int vcid = -1;
   if (vrecv >= 0) {

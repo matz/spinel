@@ -368,6 +368,9 @@ static int rf_check_user_target(RF *f, int from_scope, int id, int mi,
     return 1;
   int check_vis = (nt_str(f->nt, id, "vis_enforce") != NULL) ||
                   (recv >= 0 && !nt_ignore_visibility(f->nt, id));
+  /* (a bare call whose visibility the bare-call owner holds for some self, where the record cannot tell the word
+     at the call, or leaves to method_missing: that answer may raise) */
+  if (check_vis && cplan_bare_site(c, id) && cplan_bare_may_raise(c, id) < 0) return 1;
   if (!m->is_cmethod && (m->class_id < 0 || m->class_id == c->toplevel_class)) {
     if (check_vis && cplan_top_def_vis(c, id, m->name) != SP_VIS_PUBLIC) return 1;
     if (m->class_id >= 0 && cplan_undefined(c, m->class_id, 0, m->name)) return 1;

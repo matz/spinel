@@ -15,13 +15,18 @@
  * Answers 0 where the value is not known for certain. */
 #include "ct_value.h"
 
+static long long pm_int_value(pm_integer_t *integer);
+static int pm_int_overflows(pm_integer_t *integer);
+
 typedef struct { char *name; Mv v; } PevVar;
 typedef struct PevCtx PevCtx;
 typedef struct {
   /* a call on no receiver (or self), named `name`: its value, 1 when known */
   int (*self_call)(PevCtx *c, pm_call_node_t *n, const char *name, Mv *out);
-  /* an instance variable read, or `defined?` of one */
+  /* caller-specific nodes: instance variables, constants, `defined?` */
   int (*node)(PevCtx *c, pm_node_t *n, Mv *out);
+  /* optional full call override (NULL: use pev_eval_call) */
+  int (*call)(PevCtx *c, pm_call_node_t *n, Mv *out);
 } PevHooks;
 struct PevCtx {
   PevVar loc[64]; int nloc;
@@ -31,6 +36,10 @@ struct PevCtx {
      path it builds: `__dir__`, `File.dirname(__FILE__)`, `File.join`,
      `File.expand_path` and `freeze` are known only then (NULL: they are not) */
   const char *dir;
+  void *user;             /* caller state for hooks */
+  int depth;              /* recursion guard (max 64) */
+  int borrow_str;         /* borrow PM_STRING_NODE bytes (s + slen) without malloc */
+  int pre_mode;           /* restrict evaluation to constant-guard node subset */
 };
 
 static int pev_eval(PevCtx *c, pm_node_t *n, Mv *out);
@@ -197,37 +206,51 @@ done:
   return ok;
 }
 
-static int pev_eval(PevCtx *c, pm_node_t *n, Mv *out) {
+static int pev_eval_node(PevCtx *c, pm_node_t *n, Mv *out) {
   if (!n) { *out = mv_nil(); return 1; }
   switch (PM_NODE_TYPE(n)) {
   case PM_NIL_NODE: *out = mv_nil(); return 1;
   case PM_TRUE_NODE: *out = mv_nil(); out->k = MV_TRUE; return 1;
   case PM_FALSE_NODE: *out = mv_nil(); out->k = MV_FALSE; return 1;
   case PM_INTEGER_NODE: {
-    pm_integer_node_t *in = (pm_integer_node_t *)n;
+    pm_integer_t *iv = &((pm_integer_node_t *)n)->value;
+    if (c->pre_mode) {
+      if (pm_int_overflows(iv)) return 0;
+      *out = mv_nil(); out->k = MV_INT;
+      out->i = pm_int_value(iv);
+      return 1;
+    }
     unsigned long long uv;
-    if (in->value.values) {
-      if (in->value.length > 2) return 0;
-      uv = (unsigned long long)in->value.values[0] |
-           (in->value.length > 1 ? (unsigned long long)in->value.values[1] << 32 : 0);
+    if (iv->values) {
+      if (iv->length > 2) return 0;
+      uv = (unsigned long long)iv->values[0] |
+           (iv->length > 1 ? (unsigned long long)iv->values[1] << 32 : 0);
       if (uv > 0x7fffffffffffffffULL) return 0;
     }
-    else uv = in->value.value;
+    else uv = iv->value;
     *out = mv_nil(); out->k = MV_INT;
-    out->i = in->value.negative ? -(long long)uv : (long long)uv;
+    out->i = iv->negative ? -(long long)uv : (long long)uv;
     return 1;
   }
   case PM_STRING_NODE: {
     pm_string_node_t *s = (pm_string_node_t *)n;
+    if (c->borrow_str) {
+      *out = mv_nil(); out->k = MV_STR;
+      out->s = (char *)pm_string_source(&s->unescaped);
+      out->slen = pm_string_length(&s->unescaped);
+      return 1;
+    }
     *out = mv_str((const char *)pm_string_source(&s->unescaped), pm_string_length(&s->unescaped), MV_STR);
     return 1;
   }
   case PM_SYMBOL_NODE: {
+    if (c->pre_mode) return 0;
     pm_symbol_node_t *s = (pm_symbol_node_t *)n;
     *out = mv_str((const char *)pm_string_source(&s->unescaped), pm_string_length(&s->unescaped), MV_SYM);
     return 1;
   }
   case PM_INTERPOLATED_STRING_NODE: case PM_INTERPOLATED_SYMBOL_NODE: {
+    if (c->pre_mode) return 0;
     pm_node_list_t *parts = PM_NODE_TYPE(n) == PM_INTERPOLATED_STRING_NODE
       ? &((pm_interpolated_string_node_t *)n)->parts : &((pm_interpolated_symbol_node_t *)n)->parts;
     MvBuf b = {0};
@@ -236,17 +259,19 @@ static int pev_eval(PevCtx *c, pm_node_t *n, Mv *out) {
     free(b.p);
     return 1;
   }
-  case PM_ARRAY_NODE: return pev_eval_list(c, &((pm_array_node_t *)n)->elements, out);
+  case PM_ARRAY_NODE: return c->pre_mode ? 0 : pev_eval_list(c, &((pm_array_node_t *)n)->elements, out);
   case PM_LOCAL_VARIABLE_READ_NODE: {
+    if (c->pre_mode) return 0;
     char *nm = cstr(((pm_local_variable_read_node_t *)n)->name);
     Mv *v = pev_lookup(c->loc, c->nloc, nm);
     free(nm);
     if (!v) return 0;
     *out = *v; return 1;
   }
-  /* the instance variables a macro keeps: the context's owner answers */
+  /* caller-specific reads: ivars, constants, `defined?` */
   case PM_INSTANCE_VARIABLE_READ_NODE: case PM_DEFINED_NODE:
-    return c->hooks && c->hooks->node(c, n, out);
+  case PM_CONSTANT_READ_NODE: case PM_CONSTANT_PATH_NODE:
+    return c->hooks && c->hooks->node && c->hooks->node(c, n, out);
   case PM_PARENTHESES_NODE: {
     pm_node_t *b = ((pm_parentheses_node_t *)n)->body;
     if (b && PM_NODE_TYPE(b) == PM_STATEMENTS_NODE) {
@@ -255,6 +280,10 @@ static int pev_eval(PevCtx *c, pm_node_t *n, Mv *out) {
       b = s->body.nodes[0];
     }
     return pev_eval(c, b, out);
+  }
+  case PM_STATEMENTS_NODE: {
+    pm_statements_node_t *s = (pm_statements_node_t *)n;
+    return s->body.size == 1 ? pev_eval(c, s->body.nodes[0], out) : 0;
   }
   case PM_AND_NODE: case PM_OR_NODE: {
     pm_node_t *l = PM_NODE_TYPE(n) == PM_AND_NODE ? ((pm_and_node_t *)n)->left : ((pm_or_node_t *)n)->left;
@@ -266,8 +295,12 @@ static int pev_eval(PevCtx *c, pm_node_t *n, Mv *out) {
   }
   /* __LINE__ / __FILE__ are the macro source's: kept as written */
   case PM_SOURCE_LINE_NODE: case PM_SOURCE_FILE_NODE: return 0;
-  case PM_CALL_NODE: return pev_eval_call(c, (pm_call_node_t *)n, out);
+  case PM_CALL_NODE:
+    return (c->hooks && c->hooks->call)
+      ? c->hooks->call(c, (pm_call_node_t *)n, out)
+      : pev_eval_call(c, (pm_call_node_t *)n, out);
   case PM_IF_NODE: {
+    if (c->pre_mode) return 0;
     /* `c ? a : b`, and an if whose arms are one expression each */
     pm_if_node_t *in = (pm_if_node_t *)n;
     Mv pv;
@@ -285,5 +318,13 @@ static int pev_eval(PevCtx *c, pm_node_t *n, Mv *out) {
   }
   default: return 0;
   }
+}
+
+static int pev_eval(PevCtx *c, pm_node_t *n, Mv *out) {
+  if (c->depth > 64) return 0;
+  c->depth++;
+  int ok = pev_eval_node(c, n, out);
+  c->depth--;
+  return ok;
 }
 

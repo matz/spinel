@@ -23,7 +23,7 @@ typedef enum { MV_UNDEF = 0, MV_NIL, MV_TRUE, MV_FALSE, MV_INT, MV_STR, MV_SYM, 
    new object, unfrozen and not a literal's; one that answers an object it
    holds (String#to_s, Array#first) answers that object. An Array's identity
    is its storage (a); each Array literal run makes a new one. */
-typedef struct Mv { MvKind k; long long i; char *s; struct Mv *a; int n; int frozen, lit; } Mv;
+typedef struct Mv { MvKind k; long long i; char *s; size_t slen; struct Mv *a; int n; int frozen, lit; } Mv;
 
 /* a growing NUL-terminated text */
 typedef struct MvBuf { char *p; size_t len, cap; } MvBuf;

@@ -33,6 +33,7 @@ Mv mv_nil(void) { Mv v; memset(&v, 0, sizeof v); v.k = MV_NIL; return v; }
 Mv mv_str(const char *s, size_t n, MvKind k) {
   Mv v; memset(&v, 0, sizeof v); v.k = k;
   v.s = mv_alloc(NULL, n + 1); memcpy(v.s, s, n); v.s[n] = 0;
+  v.slen = n;
   return v;
 }
 

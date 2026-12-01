@@ -18,6 +18,8 @@ require_relative "xpin/build"
 require_relative "xpin/run"
 require_relative "xpin/status"
 require_relative "xpin/check"
+require_relative "xpin/console"
+require_relative "xpin/spin"
 
 module Fluxpinel
   module Xpin
@@ -32,6 +34,9 @@ module Fluxpinel
       when "run" then Run.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)
       when "status" then return Status.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)
       when "check" then return Check.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)
+      when "console" then Console.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)
+      when "init" then return Spin.new(prog, Kit.read(kit_conf), Dir.pwd).init(args)
+      when "add" then return Spin.new(prog, Kit.read(kit_conf), Dir.pwd).add(args)
       else raise Failure, "the command #{name} is not available yet"
       end
       0

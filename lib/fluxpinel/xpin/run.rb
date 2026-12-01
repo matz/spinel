@@ -73,7 +73,7 @@ module Fluxpinel
           build.run([])
           binary(script, rest)
         end
-        does = "the interpreter runs the program"
+        does = "the interpreter runs #{subject}"
         if running
           notice "#{reason}: #{does}, and a build runs now (#{@prog} status shows it)"
         elsif failed_and_same?(state)
@@ -110,6 +110,11 @@ module Fluxpinel
 
       def notice(text)
         $stderr.puts "#{@prog}: #{text}" if @settings.notice?
+      end
+
+      # what runs, for the notice (`xpin console` runs IRB, console.rb)
+      def subject
+        "the program"
       end
 
       # bin/NAME.rb of the project, or nil for a project with `main`

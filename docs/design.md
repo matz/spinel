@@ -798,7 +798,7 @@ The binary has four names. The last part of `argv[0]` picks the behavior
 - The table `fx_xpin_cmds` holds the subcommands. A row with no function
   keeps the name of a subcommand that Fluxpinel does not have: it prints
   one line on stderr and exits with status 2. A row with `fx_xpin_ruby`
-  is a Ruby program (sections 3.3.15 to 3.3.19).
+  is a Ruby program (sections 3.3.15 to 3.3.20).
 - A host build with `KERNEL_MAIN` reads no name and no subcommand: all
   its arguments go to the entry.
 - `make` makes `build/ruby`, `build/irb` and `build/xpin` as links to
@@ -1235,6 +1235,30 @@ such method from the source, and runs it on the native object.
   small files.
 - **`make host`.** A host build of the Makefile has no
   `fx_kernel_sources`, and no fill.
+
+### 3.3.20 xpin init, xpin add and xpin console
+
+- **`xpin init` and `xpin add`.** The spin of the build kit does the
+  work (`lib/fluxpinel/xpin/spin.rb`), so `spin.toml` and `spin.lock`
+  are those of spin, and the messages of spin show as they are.
+  - `xpin init` runs `spin init`, which writes `spin.toml`. It then adds
+    the settings of `[fluxpinel]` as comments. A project with no setting
+    is at step 0, so no setting is active.
+  - `xpin add NAME` runs `spin add NAME` with the same options
+    (`--version`, `--git`, `--ref`, `--path`, `--features`). A package
+    of the index needs the network.
+- **`xpin console [-- ARG...]`.** It starts IRB in place of the program
+  (`lib/fluxpinel/xpin/console.rb`, a subclass of the class of
+  `xpin run`). The decision is the one of `xpin run` (section 3.3.16):
+  the same check of the binary, the same `on_stale`, the same notice and
+  the same build in the background.
+  - With a binary that is up to date, IRB runs in the binary (`--irb`),
+    and the classes of the native part are native code.
+  - In the interpreter, the file of `aot` loads first (`-r`), so the
+    same classes are there as Ruby.
+  - `ARG` is an option of IRB.
+- **The check.** `test/xpin.rb` runs the three commands. A session of
+  IRB reads its lines from stdin there.
 
 ### 3.4 User classes
 

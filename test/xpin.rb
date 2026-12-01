@@ -1,4 +1,4 @@
-# xpin.rb -- check `xpin build` and `xpin run` on the projects of test/xpin.
+# xpin.rb -- check the subcommands of xpin on the projects of test/xpin.
 #
 # Usage: ruby test/xpin.rb BIN [PREFIX SOURCE...]
 #
@@ -27,9 +27,13 @@ at_exit { FileUtils.rm_rf(CACHE) }
 ENV_OF_RUN = { "RUBYLIB" => nil, "RUBYOPT" => nil, "XDG_CACHE_HOME" => CACHE,
                "PATH" => "#{File.join(HERE, 'noruby')}:#{ENV['PATH']}" }.freeze
 
-def run(*cmd, dir:)
-  Open3.capture3(ENV_OF_RUN, *cmd, chdir: dir)
+def run(*cmd, dir:, input: "")
+  Open3.capture3(ENV_OF_RUN, *cmd, chdir: dir, stdin_data: input)
 end
+
+# the options of IRB for a session on stdin: no file of the user, and the
+# plain prompt
+IRB_OPTIONS = %w[-- -f --nocolorize --nomultiline --nosingleline --simple-prompt].freeze
 
 # Runs `xpin status` in dir until the block accepts its output and status,
 # for limit seconds at most. It answers the last output, stderr and status.
@@ -108,6 +112,8 @@ def section_aot(checks, root, prefix, sources)
   built = File.join(dir, "build/xpin/fluxpinel")
   out, err, st = run(XPIN, "run", "app", "--", "x", "y", dir: dir)
   checks << ["aot: xpin run runs the binary", st.success? && out == want && err.empty?, out + err]
+  out, err, st = run(XPIN, "console", *IRB_OPTIONS, dir: dir, input: "Tally.instance_method(:total).source_location\n")
+  checks << ["console: IRB runs in the binary, with the native class", st.success? && out.include?("=> nil\n") && err.empty?, out + err]
   File.write(File.join(dir, "bin/other.rb"), "puts :other\n")
   out, err, st = run(XPIN, "run", dir: dir)
   checks << ["failure: two programs and no name",
@@ -230,6 +236,11 @@ def section_background(checks, root, _prefix, _sources)
   out, err, st = run(XPIN, "run", "--", "x", "y", dir: dir)
   checks << ["background: xpin run starts no second build",
              st.success? && out == want && err.end_with?("and a build runs now (xpin status shows it)\n"), out + err]
+  # IRB in the interpreter, after the file of aot: the class is Ruby there
+  out, err, st = run(XPIN, "console", *IRB_OPTIONS, dir: dir, input: "Tally.instance_method(:total).source_location.nil?\n")
+  checks << ["console: IRB runs in the interpreter while a build runs",
+             st.success? && out.include?("=> false\n") &&
+             err.end_with?("the interpreter runs IRB, and a build runs now (xpin status shows it)\n"), out + err]
   out, = status_until(dir, 180) { |o, _| !o.start_with?("a build runs now: ") }
   checks << ["background: the build completes", out.start_with?("the native part is up to date (the last build: "), out]
   out, err, st = run(XPIN, "run", "--", "x", "y", dir: dir)
@@ -298,10 +309,48 @@ def section_failures(checks, root, _prefix, _sources)
   checks << ["failure: an argument", st.exitstatus == 1 && err == "xpin: build takes --allow-native-build and no other argument\n", out + err]
 end
 
+# xpin init and xpin add, which the spin of the kit does, and IRB for a
+# project with no setting. No build runs here.
+def section_commands(checks, root, _prefix, _sources)
+  top = File.join(root, "commands")
+  dir = File.join(top, "project")
+  FileUtils.mkdir_p(dir)
+  FileUtils.cp_r(File.join(HERE, "xpin", "pkg"), File.join(top, "pkg"))
+  out, err, st = run(XPIN, "add", "gauge", dir: dir)
+  checks << ["failure: xpin add with no spin.toml",
+             st.exitstatus == 1 && err == "xpin: no spin.toml in #{dir} (xpin init writes one)\n", out + err]
+  out, err, st = run(XPIN, "init", dir: dir)
+  toml = File.file?(File.join(dir, "spin.toml")) ? File.read(File.join(dir, "spin.toml")) : ""
+  checks << ["init: xpin init writes spin.toml with the settings as comments",
+             st.success? && out == "wrote spin.toml\n" && toml.include?("\n# [fluxpinel]\n# aot = \"lib/aot.rb\""), out + err + toml]
+  out, err, st = run(XPIN, "init", dir: dir)
+  checks << ["failure: xpin init with a spin.toml", st.exitstatus == 1 && err == "xpin: #{dir}/spin.toml is there already\n", out + err]
+  out, err, st = run(XPIN, "check", dir: dir)
+  checks << ["init: the project has no setting", st.success? && out.start_with?("step 0: the project has no setting"), out + err]
+  out, err, st = run(XPIN, "console", *IRB_OPTIONS, dir: dir, input: "1 + 2\n")
+  checks << ["console: IRB of a project with no setting", st.success? && out.include?("=> 3\n") && err.empty?, out + err]
+  out, err, st = run(XPIN, "console", "x", dir: dir)
+  checks << ["failure: a name for xpin console",
+             st.exitstatus == 1 && err == "xpin: console takes no name: xpin console [-- ARG...]\n", out + err]
+  out, err, st = run(XPIN, "add", dir: dir)
+  checks << ["failure: xpin add with no name",
+             st.exitstatus == 1 && err == "xpin: add takes the name of a package: xpin add NAME [OPTION...]\n", out + err]
+  out, err, st = run(XPIN, "add", "gauge", "--path", "../pkg/gauge", dir: dir)
+  toml = File.read(File.join(dir, "spin.toml"))
+  checks << ["add: xpin add puts the package in [dependencies]",
+             st.success? && out.include?("added gauge\n") && toml.include?("\n[dependencies]\ngauge = { path = \"../pkg/gauge\" }\n"),
+             out + err + toml]
+  out, err, st = run(XPIN, "check", dir: dir)
+  checks << ["add: the project has a package with C code",
+             st.success? && out.start_with?("step 1: the project has packages, and no native part of its own\n" \
+                                            "a package has C code: "), out + err]
+end
+
 # The sections in threads, and their checks in the order of the list.
 # XPIN_TEST_SERIAL in the environment runs them one after another, to read
 # the load of one section alone.
-SECTIONS = %i[section_aot section_main section_packages section_background section_failed section_failures].freeze
+SECTIONS = %i[section_aot section_main section_packages section_background section_failed section_failures
+              section_commands].freeze
 checks = []
 Dir.mktmpdir do |root|
   root = File.realpath(root)

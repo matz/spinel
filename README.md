@@ -127,8 +127,8 @@ from the same `spin.toml`. The result is a binary of spinel alone.
   program in the interpreter immediately and builds the native part in the
   background. It prints one line that tells you so. `xpin status` shows the
   progress of the build.
-- `xpin build` prints an estimate of the build time before a long build,
-  from the earlier builds of the project.
+- `xpin build` prints the time of the last build of the project first, so
+  you know how long the build takes.
 
 `on_stale` in `[fluxpinel]` changes the second rule: `"interpret"` (the
 default), `"build"` (wait for the build) or `"ask"`. `notice = "off"`
@@ -168,13 +168,13 @@ The version has four commands. They are one binary:
 
 | Subcommand | Function |
 |---|---|
-| `xpin init` | Write a `spin.toml` for the project. |
-| `xpin add NAME` | Add a package to the project. |
+| `xpin init` | Write a `spin.toml` for the project, with the settings as comments. |
+| `xpin add NAME` | Add a package to the project (`--path DIR`, `--git URL`, `--version C`). |
 | `xpin build` | Build the native part that the settings name. |
 | `xpin run [NAME] [-- ARGS]` | Run the program `bin/NAME.rb` the fastest way that is ready. |
 | `xpin check` | Show the step of the project and what stops the next one. |
 | `xpin status` | Show the progress of a build in the background. |
-| `xpin console` | Open IRB with the native part loaded. |
+| `xpin console [-- ARGS]` | Open IRB with the native part loaded. `ARGS` are options of IRB. |
 | `xpin doctor` | Check the C compiler and the files that a build needs. |
 
 Fluxpinel has no RubyGems and no Bundler. A library comes as a package of

@@ -10722,12 +10722,20 @@ int emit_class_cmethod_eqq(Compiler *c, int ci, const char *subj, TyKind pt, int
 static int emit_when_class_cmethod_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
   char sref[24]; snprintf(sref, sizeof sref, "_t%d", t);
   int ci = const_node_class_index(c, cond);
+  size_t mark = b->len;
+  int effect = !view_const_read_done(c, cond) ? emit_const_read_prefix(c, cond, b) : 0;
+  int view = effect ? view_push_const_read(c, cond) : -1;
   /* (a constant of a site's family may hold a class made at run time: its
      value is the receiving class) */
   Buf cv; memset(&cv, 0, sizeof cv);
   if (ci >= 0 && cplan_rt_family(c, ci)) emit_expr(c, cond, &cv);
   int r = emit_class_cmethod_eqq(c, ci, sref, pt, cond, 0, cv.p, b);
   free(cv.p);
+  if (effect) {
+    view_pop(c, view);
+    if (r) buf_puts(b, ")");
+    else buf_erase(b, mark, b->len - mark);
+  }
   return r;
 }
 

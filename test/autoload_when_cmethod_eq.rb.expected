@@ -1,0 +1,7 @@
+stmt: matched
+expr: matched
+short: matched
+pat: matched
+nested: matched
+[:matcher1, :matcher2, :matcher4, :matcher5]
+[[:m1, :hit1], [:m2, :hit2], [:m4, :pat4], [:m5, :hit5]]

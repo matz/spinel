@@ -5,9 +5,7 @@
 require "json"
 require "csv"
 
-# (the json package's C parser itself, a native_func: JSON.parse is the
-# package's Ruby, whose loader may make an object of any class)
-SETTINGS = JSON.__parse('{"retries": 3}', 100, 0)
+SETTINGS = JSON.parse('{"retries": 3}')
 
 def setting(name)
   value = SETTINGS[name]

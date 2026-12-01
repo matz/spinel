@@ -4,9 +4,7 @@
 # to_i has no Money#to_i arm (#10303).
 require "json"
 
-# (the json package's C parser itself, a native_func: JSON.parse is the
-# package's Ruby, whose loader may make an object of any class)
-SETTINGS = JSON.__parse('{"retries": 3}', 100, 0)
+SETTINGS = JSON.parse('{"retries": 3}')
 
 def setting(name)
   value = SETTINGS[name]
@@ -30,7 +28,7 @@ class Export < Task
 end
 
 class Import < Task
-  def call = JSON.__parse(Export.new.call, 100, 0)
+  def call = JSON.parse(Export.new.call)
 end
 
 p Import.new.call

@@ -491,5 +491,13 @@ void *sp_xmalloc(size_t n);
 void *sp_xcalloc(size_t n, size_t sz);
 void *sp_xrealloc(void *ptr, size_t n);
 char *sp_xstrdup(const char *s);
+void *sp_vec_grow(void *ptr, int *cap, int need, int init, size_t elem_sz);
+
+/* Ensure dynamic array `arr` (capacity `cap`) has room for `need` elements,
+   doubling from `init` via sp_xrealloc. */
+#define SP_VEC_ENSURE(arr, cap, need, init) do { \
+  int _sp_need = (need); \
+  if (_sp_need > (cap)) (arr) = sp_vec_grow((arr), &(cap), _sp_need, (init), sizeof(*(arr))); \
+} while (0)
 
 #endif

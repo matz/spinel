@@ -175,7 +175,6 @@ typedef struct CF {
 /* the class walk of the closed world (#8837): the directed walk */
 #define CF_CLOSED(f) ((f)->closed)
 
-static void cf_oom(void) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
 static void cf_load_at(CF *f, int c, int v, int line);
 
 /* ---- the pool of sets ---- */
@@ -202,8 +201,7 @@ static int cf_set_eq(const ClsSet *a, const ClsSet *b) {
 /* s's words, copied into one block of their own (w first, wi after it) */
 static void cf_words_own(ClsSet *s) {
   size_t nw = (size_t)s->nw;
-  unsigned long long *b = malloc(nw ? nw * (sizeof *b + sizeof *s->wi) : 1);
-  if (!b) cf_oom();
+  unsigned long long *b = sp_xmalloc(nw ? nw * (sizeof *b + sizeof *s->wi) : 1);
   if (nw) { memcpy(b, s->w, nw * sizeof *b); memcpy(b + nw, s->wi, nw * sizeof *s->wi); }
   s->w = b; s->wi = (int *)(b + nw);
 }
@@ -252,8 +250,7 @@ static int cf_pool(CF *f, ClsSet *s) {
   if (!f->directed && n > CF_UNIFIED_MAX) return CF_ALL;
   if (f->npool * 3 >= f->phcap) {
     int ncap = f->phcap ? f->phcap * 2 : 1024;
-    int *nh = malloc(sizeof *nh * (size_t)ncap);
-    if (!nh) cf_oom();
+    int *nh = sp_xmalloc(sizeof *nh * (size_t)ncap);
     for (int i = 0; i < ncap; i++) nh[i] = -1;
     unsigned nmask = (unsigned)(ncap - 1);
     for (int i = 0; i < f->npool; i++) {
@@ -273,9 +270,8 @@ static int cf_pool(CF *f, ClsSet *s) {
   }
   if (f->npool == f->cpool) {
     f->cpool = f->cpool ? f->cpool * 2 : 256;
-    f->pool = realloc(f->pool, sizeof *f->pool * (size_t)f->cpool);
-    f->pool_hash = realloc(f->pool_hash, sizeof *f->pool_hash * (size_t)f->cpool);
-    if (!f->pool || !f->pool_hash) cf_oom();
+    f->pool = sp_xrealloc(f->pool, sizeof *f->pool * (size_t)f->cpool);
+    f->pool_hash = sp_xrealloc(f->pool_hash, sizeof *f->pool_hash * (size_t)f->cpool);
   }
   f->pool[f->npool] = *s;
   cf_words_own(&f->pool[f->npool]);
@@ -300,7 +296,7 @@ static int cf_union(CF *f, int a, int b) {
   if (a > b) { int t = a; a = b; b = t; }
   /* the walk asks the same two sets again along many edges and rounds:
      the pool's sets are interned, so their union is remembered */
-  if (!f->umemo && !(f->umemo = calloc(CF_UMEMO, sizeof *f->umemo))) cf_oom();
+  if (!f->umemo) f->umemo = sp_xcalloc(CF_UMEMO, sizeof *f->umemo);
   unsigned h = (unsigned)a * 2654435761u ^ (unsigned)b * 2246822519u;
   h = (h ^ (h >> 16)) & (CF_UMEMO - 1);
   if (f->umemo[h][2] && f->umemo[h][0] == a && f->umemo[h][1] == b) return f->umemo[h][2] - 1;
@@ -422,7 +418,10 @@ static int cf_os_set(CF *f) {
    it, and the classes the core table lacks, which may be below it: made on
    first ask, kept for the compile */
 static const unsigned long long *cls_bk_subtree(Compiler *c, int core) {
-  if (!c->cls_bk_sub && (!(c->cls_bk_sub = calloc(CORE_N, sizeof *c->cls_bk_sub)) || !(c->cls_bk_sub_ok = calloc(CORE_N, 1)))) cf_oom();
+  if (!c->cls_bk_sub) {
+    c->cls_bk_sub = sp_xcalloc(CORE_N, sizeof *c->cls_bk_sub);
+    c->cls_bk_sub_ok = sp_xcalloc(CORE_N, 1);
+  }
   if (!c->cls_bk_sub_ok[core]) {
     for (int j = 0; j < CORE_N; j++) if (builtin_core_is_a(j, core)) cf_bk_bit(c->cls_bk_sub[core], j);
     cf_bk_bit(c->cls_bk_sub[core], CLS_BK_OTHER);
@@ -454,12 +453,11 @@ static void cf_grow_directed(CF *f);
 static int cf_new_el(CF *f) {
   if (f->nel == f->cel) {
     f->cel = f->cel ? f->cel * 2 : 1024;
-    f->uf = realloc(f->uf, sizeof *f->uf * (size_t)f->cel);
-    f->set = realloc(f->set, sizeof *f->set * (size_t)f->cel);
-    if (!f->uf || !f->set) cf_oom();
-    if (f->why && !(f->why = realloc(f->why, sizeof *f->why * (size_t)f->cel))) cf_oom();
-    if (f->usz && !(f->usz = realloc(f->usz, sizeof *f->usz * (size_t)f->cel))) cf_oom();
-    if (f->why_el && !(f->why_el = realloc(f->why_el, sizeof *f->why_el * (size_t)f->cel))) cf_oom();
+    f->uf = sp_xrealloc(f->uf, sizeof *f->uf * (size_t)f->cel);
+    f->set = sp_xrealloc(f->set, sizeof *f->set * (size_t)f->cel);
+    if (f->why) f->why = sp_xrealloc(f->why, sizeof *f->why * (size_t)f->cel);
+    if (f->usz) f->usz = sp_xrealloc(f->usz, sizeof *f->usz * (size_t)f->cel);
+    if (f->why_el) f->why_el = sp_xrealloc(f->why_el, sizeof *f->why_el * (size_t)f->cel);
   }
   if (f->directed && f->nel >= f->dcap) cf_grow_directed(f);
   f->uf[f->nel] = f->nel; f->set[f->nel] = CF_EMPTY;
@@ -483,7 +481,7 @@ static int cf_new_el(CF *f) {
 static void cf_grow_directed(CF *f) {
   int ncap = f->dcap ? f->dcap * 2 : (f->cel > 1024 ? f->cel : 1024);
   while (ncap <= f->nel) ncap *= 2;
-#define CF_GROW(p) do { if (!((p) = realloc((p), sizeof *(p) * (size_t)ncap))) cf_oom(); } while (0)
+#define CF_GROW(p) do { (p) = sp_xrealloc((p), sizeof *(p) * (size_t)ncap); } while (0)
   CF_GROW(f->succ); CF_GROW(f->nsucc); CF_GROW(f->csucc);
   CF_GROW(f->psucc); CF_GROW(f->npsucc); CF_GROW(f->cpsucc);
   CF_GROW(f->inwl); CF_GROW(f->orig);
@@ -509,10 +507,7 @@ static void cf_grow_directed(CF *f) {
 }
 static void cf_wl_push(CF *f, int x) {
   if (f->inwl[x]) return;
-  if (f->nwl == f->cwl) {
-    f->cwl = f->cwl ? f->cwl * 2 : 1024;
-    if (!(f->wl = realloc(f->wl, sizeof *f->wl * (size_t)f->cwl))) cf_oom();
-  }
+  SP_VEC_ENSURE(f->wl, f->cwl, f->nwl + 1, 1024);
   f->inwl[x] = 1; f->wl[f->nwl++] = x;
 }
 /* a key not seen before: 1 (an edge, a pts edge, a load or a store) */
@@ -524,8 +519,7 @@ static inline unsigned cf_eh_hash(unsigned long long key, unsigned mask) {
 static int cf_mark(CF *f, unsigned long long key) {
   if ((size_t)f->ehn * 3 >= (size_t)f->ehcap) {
     int ncap = f->ehcap ? f->ehcap * 2 : 1 << 16;
-    unsigned long long *nh = calloc((size_t)ncap, sizeof *nh);
-    if (!nh) cf_oom();
+    unsigned long long *nh = sp_xcalloc((size_t)ncap, sizeof *nh);
     unsigned nmask = (unsigned)(ncap - 1);
     for (int i = 0; i < f->ehcap; i++)
       if (f->eh[i]) {
@@ -558,7 +552,7 @@ static inline int cf_mark_adj(CF *f, int a, int b, int kind, const int *list, in
   return cf_mark(f, CF_KEY(a, b, kind));
 }
 static void cf_push_int(int **v, int *n, int *cap, int x) {
-  if (*n == *cap) { *cap = *cap ? *cap * 2 : 4; if (!(*v = realloc(*v, sizeof(int) * (size_t)*cap))) cf_oom(); }
+  SP_VEC_ENSURE(*v, *cap, *n + 1, 4);
   (*v)[(*n)++] = x;
 }
 static void cf_drain(CF *f);
@@ -650,9 +644,9 @@ static int cf_new_obj(CF *f) {
   int k = cf_new_el(f);
   if (f->nobj == f->cobj) {
     f->cobj = f->cobj ? f->cobj * 2 : 1024;
-    if (!(f->obj_cont = realloc(f->obj_cont, sizeof(int) * (size_t)f->cobj))) cf_oom();
-    if (!(f->obj_str = realloc(f->obj_str, (size_t)f->cobj))) cf_oom();
-    if (!(f->obj_gsum = realloc(f->obj_gsum, (size_t)f->cobj))) cf_oom();
+    f->obj_cont = sp_xrealloc(f->obj_cont, sizeof(int) * (size_t)f->cobj);
+    f->obj_str = sp_xrealloc(f->obj_str, (size_t)f->cobj);
+    f->obj_gsum = sp_xrealloc(f->obj_gsum, (size_t)f->cobj);
   }
   int o = f->nobj++;
   f->obj_cont[o] = k;
@@ -705,8 +699,7 @@ static int cf_obj_by_kind(CF *f, int x) {
   else snprintf(key, sizeof key, "slot");
   if (f->okey_n * 2 >= f->okey_cap) {
     int ncap = f->okey_cap ? f->okey_cap * 2 : 1024;
-    char **nk = calloc((size_t)ncap, sizeof *nk); int *no = calloc((size_t)ncap, sizeof *no);
-    if (!nk || !no) cf_oom();
+    char **nk = sp_xcalloc((size_t)ncap, sizeof *nk); int *no = sp_xcalloc((size_t)ncap, sizeof *no);
     for (int i = 0; i < f->okey_cap; i++) {
       if (!f->okey_k[i]) continue;
       unsigned h = sp_strhash(f->okey_k[i]) & (unsigned)(ncap - 1);
@@ -721,8 +714,7 @@ static int cf_obj_by_kind(CF *f, int x) {
     h = (h + 1) & (unsigned)(f->okey_cap - 1);
   }
   int o = cf_new_obj(f);
-  f->okey_k[h] = strdup(key);
-  if (!f->okey_k[h]) cf_oom();
+  f->okey_k[h] = sp_xstrdup(key);
   f->okey_o[h] = o; f->okey_n++;
   return o;
 }
@@ -896,7 +888,7 @@ static void cf_unite_at(CF *f, int a, int b, int line) {
     f->usz[a] += f->usz[b];
     if (f->nuev == f->cuev) {
       f->cuev = f->cuev ? f->cuev * 2 : 4096;
-      if (!(f->uev = realloc(f->uev, sizeof *f->uev * (size_t)f->cuev))) cf_oom();
+      f->uev = sp_xrealloc(f->uev, sizeof *f->uev * (size_t)f->cuev);
     }
     f->uev[f->nuev][0] = line; f->uev[f->nuev][1] = a; f->uev[f->nuev][2] = lo; f->nuev++;
   }
@@ -1012,8 +1004,7 @@ static int cf_lv(CF *f, int v, const char *nm) {
   int idx = (int)(lv - s->locals);
   if (idx < 0 || idx >= f->nlv[si]) return -1;
   if (!f->lv_el[si]) {
-    f->lv_el[si] = malloc(sizeof(int) * (size_t)(f->nlv[si] + 1));
-    if (!f->lv_el[si]) cf_oom();
+    f->lv_el[si] = sp_xmalloc(sizeof(int) * (size_t)(f->nlv[si] + 1));
     for (int k = 0; k < f->nlv[si]; k++) f->lv_el[si][k] = -1;
   }
   if (f->lv_el[si][idx] < 0) f->lv_el[si][idx] = cf_new_el(f);
@@ -1027,8 +1018,7 @@ static int cf_lv_in(CF *f, int si, const char *nm) {
   int idx = (int)(lv - s->locals);
   if (idx < 0 || idx >= f->nlv[si]) return -1;
   if (!f->lv_el[si]) {
-    f->lv_el[si] = malloc(sizeof(int) * (size_t)(f->nlv[si] + 1));
-    if (!f->lv_el[si]) cf_oom();
+    f->lv_el[si] = sp_xmalloc(sizeof(int) * (size_t)(f->nlv[si] + 1));
     for (int k = 0; k < f->nlv[si]; k++) f->lv_el[si][k] = -1;
   }
   if (f->lv_el[si][idx] < 0) f->lv_el[si][idx] = cf_new_el(f);
@@ -1043,8 +1033,7 @@ static int cf_entry(CF *f, int cls, const char *name) {
   if (!name) return -1;
   if (f->ent_n * 2 >= f->ent_cap) {
     int ncap = f->ent_cap ? f->ent_cap * 2 : 256;
-    CFEntry *nv = calloc((size_t)ncap, sizeof *nv);
-    if (!nv) cf_oom();
+    CFEntry *nv = sp_xcalloc((size_t)ncap, sizeof *nv);
     for (int k = 0; k < f->ent_cap; k++) {
       if (!f->ent[k].name) continue;
       unsigned j = cf_ent_hash(f->ent[k].cls, f->ent[k].name) & (unsigned)(ncap - 1);
@@ -1058,8 +1047,7 @@ static int cf_entry(CF *f, int cls, const char *name) {
     if (f->ent[j].cls == cls && sp_streq(f->ent[j].name, name)) return f->ent[j].el;
     j = (j + 1) & (unsigned)(f->ent_cap - 1);
   }
-  char *own = strdup(name);
-  if (!own) cf_oom();
+  char *own = sp_xstrdup(name);
   f->ent[j].cls = cls; f->ent[j].name = own; f->ent[j].el = cf_new_el(f);
   f->ent_n++;
   return f->ent[j].el;
@@ -1095,8 +1083,7 @@ static int cf_prelude_scope(CF *f, int mi) {
 static int cf_class_has_natives(CF *f, int k) {
   if (k < 0 || k >= f->c->nclasses) return 0;
   if (!f->has_native) {
-    f->has_native = calloc((size_t)f->c->nclasses + 1, 1);
-    if (!f->has_native) cf_oom();
+    f->has_native = sp_xcalloc((size_t)f->c->nclasses + 1, 1);
     for (int i = 0; i < f->c->n_native_methods; i++) {
       int ck = f->c->native_methods[i].class_id;
       if (ck >= 0 && ck < f->c->nclasses) f->has_native[ck] = 1;
@@ -1216,8 +1203,7 @@ static CFByName *cf_byname(CF *f, const char *name) {
   Compiler *c = f->c;
   if (f->bn_n * 2 >= f->bn_cap) {
     int ncap = f->bn_cap ? f->bn_cap * 2 : 512;
-    CFByName *nv = calloc((size_t)ncap, sizeof *nv);
-    if (!nv) cf_oom();
+    CFByName *nv = sp_xcalloc((size_t)ncap, sizeof *nv);
     for (int k = 0; k < f->bn_cap; k++) {
       if (!f->bn[k].name) continue;
       unsigned j = sp_strhash(f->bn[k].name) & (unsigned)(ncap - 1);
@@ -1232,13 +1218,11 @@ static CFByName *cf_byname(CF *f, const char *name) {
     j = (j + 1) & (unsigned)(f->bn_cap - 1);
   }
   CFByName *e = &f->bn[j];
-  e->name = strdup(name);
-  if (!e->name) cf_oom();
+  e->name = sp_xstrdup(name);
   f->bn_n++;
   int cap = 8, ccap = 4, rcap = 4, wcap = 4;
-  e->mi = malloc(sizeof(int) * (size_t)cap); e->cmi = malloc(sizeof(int) * (size_t)ccap);
-  e->rd = malloc(sizeof(int) * (size_t)rcap); e->wr = malloc(sizeof(int) * (size_t)wcap);
-  if (!e->mi || !e->cmi || !e->rd || !e->wr) cf_oom();
+  e->mi = sp_xmalloc(sizeof(int) * (size_t)cap); e->cmi = sp_xmalloc(sizeof(int) * (size_t)ccap);
+  e->rd = sp_xmalloc(sizeof(int) * (size_t)rcap); e->wr = sp_xmalloc(sizeof(int) * (size_t)wcap);
   char base[256];
   int is_w = setter_base_name(name, base, sizeof base);
   for (int k = 0; k < c->nclasses; k++) {
@@ -1247,7 +1231,7 @@ static CFByName *cf_byname(CF *f, const char *name) {
       int seen = 0;
       for (int i = 0; i < e->n; i++) if (e->mi[i] == mi) { seen = 1; break; }
       if (!seen) {
-        if (e->n == cap) { cap *= 2; e->mi = realloc(e->mi, sizeof(int) * (size_t)cap); if (!e->mi) cf_oom(); }
+        SP_VEC_ENSURE(e->mi, cap, e->n + 1, 8);
         e->mi[e->n++] = mi;
       }
     }
@@ -1256,16 +1240,16 @@ static CFByName *cf_byname(CF *f, const char *name) {
       int seen = 0;
       for (int i = 0; i < e->ncm; i++) if (e->cmi[i] == cm) { seen = 1; break; }
       if (!seen) {
-        if (e->ncm == ccap) { ccap *= 2; e->cmi = realloc(e->cmi, sizeof(int) * (size_t)ccap); if (!e->cmi) cf_oom(); }
+        SP_VEC_ENSURE(e->cmi, ccap, e->ncm + 1, 8);
         e->cmi[e->ncm++] = cm;
       }
     }
     if (comp_reader_in_chain(c, k, name, NULL)) {
-      if (e->nrd == rcap) { rcap *= 2; e->rd = realloc(e->rd, sizeof(int) * (size_t)rcap); if (!e->rd) cf_oom(); }
+      SP_VEC_ENSURE(e->rd, rcap, e->nrd + 1, 4);
       e->rd[e->nrd++] = k;
     }
     if (is_w && comp_writer_in_chain(c, k, base, NULL)) {
-      if (e->nwr == wcap) { wcap *= 2; e->wr = realloc(e->wr, sizeof(int) * (size_t)wcap); if (!e->wr) cf_oom(); }
+      SP_VEC_ENSURE(e->wr, wcap, e->nwr + 1, 4);
       e->wr[e->nwr++] = k;
     }
   }
@@ -1274,7 +1258,7 @@ static CFByName *cf_byname(CF *f, const char *name) {
     int seen = 0;
     for (int i = 0; i < e->n; i++) if (e->mi[i] == tl) { seen = 1; break; }
     if (!seen) {
-      if (e->n == cap) { cap *= 2; e->mi = realloc(e->mi, sizeof(int) * (size_t)cap); if (!e->mi) cf_oom(); }
+      SP_VEC_ENSURE(e->mi, cap, e->n + 1, 8);
       e->mi[e->n++] = tl;
     }
   }
@@ -1320,8 +1304,7 @@ static void cf_dyn_add(CF *f, const char *name) {
   if (!name) return;
   if (f->ndyn == f->cdyn) {
     f->cdyn = f->cdyn ? f->cdyn * 2 : 16;
-    f->dyn = realloc(f->dyn, sizeof *f->dyn * (size_t)f->cdyn);
-    if (!f->dyn) cf_oom();
+    f->dyn = sp_xrealloc(f->dyn, sizeof *f->dyn * (size_t)f->cdyn);
   }
   f->dyn[f->ndyn++] = name;
 }
@@ -1877,8 +1860,7 @@ static int cf_exec_self_recv(CF *f, int v) {
      with another receiver takes it */
   if (q < 0 || nt_kind(nt, q) != NK_BlockNode) return -1;
   if (!f->xself) {
-    f->xself = malloc(sizeof(int) * ((size_t)f->nnodes + 1));
-    if (!f->xself) cf_oom();
+    f->xself = sp_xmalloc(sizeof(int) * ((size_t)f->nnodes + 1));
     for (int i = 0; i < f->nnodes; i++) f->xself[i] = -1;
     NT_FOREACH_KIND(nt, NK_CallNode, id) {
       if (id >= f->nnodes || !cf_exec_runner(nt_str(nt, id, "name"))) continue;
@@ -1920,9 +1902,8 @@ static CFParams *cf_params(CF *f, int mi) {
   Scope *m = &f->c->scopes[mi];
   const NodeTable *nt = f->nt;
   int n = m->nparams > 0 ? m->nparams : 0;
-  p->kw = calloc((size_t)n + 1, 1);
-  p->el = malloc(sizeof(int) * ((size_t)n + 1));
-  if (!p->kw || !p->el) cf_oom();
+  p->kw = sp_xcalloc((size_t)n + 1, 1);
+  p->el = sp_xmalloc(sizeof(int) * ((size_t)n + 1));
   for (int i = 0; i <= n; i++) p->el[i] = -2;
   int pn = m->def_node >= 0 ? nt_ref(nt, m->def_node, "parameters") : -1;
   int kn = 0; const int *kws = pn >= 0 ? nt_arr(nt, pn, "keywords", &kn) : NULL;
@@ -1958,7 +1939,7 @@ static void cf_all_params_at(CF *f, int mi, int line) {
    Hash, whatever else initialize takes, as exc_ctor_spell_new spells it */
 static void cf_exc_ctor_kw(CF *f, const int *argv, int argc) {
   if (argc == 0 || nt_kind(f->nt, argv[argc - 1]) != NK_KeywordHashNode) return;
-  if (!f->exc_kw && !(f->exc_kw = calloc((size_t)f->nnodes + 1, 1))) cf_oom();
+  if (!f->exc_kw) f->exc_kw = sp_xcalloc((size_t)f->nnodes + 1, 1);
   f->exc_kw[argv[argc - 1]] = 1;
 }
 /* the call's arguments to method mi's parameters */
@@ -2155,8 +2136,7 @@ static const char *const cf_proto_ret_names[] = { "to_ary", "to_a", "to_h", "to_
 static void cf_proto_ret_build(CF *f) {
   Compiler *c = f->c;
   f->pr_built = 1;
-  int *by = malloc(sizeof(int) * ((size_t)c->nclasses + 1));
-  if (!by) cf_oom();
+  int *by = sp_xmalloc(sizeof(int) * ((size_t)c->nclasses + 1));
   for (int q = 0; q < CF_PRN; q++) {
     f->pr_n[q] = 0; f->pr_mi[q] = NULL; f->pr_disp[q] = NULL;
     for (int k = 0; k < c->nclasses; k++) {
@@ -2171,9 +2151,8 @@ static void cf_proto_ret_build(CF *f) {
       if (seen) continue;
       int b = cf_tb(f, 3);
       for (int j = k; j < c->nclasses; j++) if (by[j] == mi) cf_tb_bit(f, b, j);
-      f->pr_mi[q] = realloc(f->pr_mi[q], sizeof(int) * (size_t)(f->pr_n[q] + 1));
-      f->pr_disp[q] = realloc(f->pr_disp[q], sizeof(int) * (size_t)(f->pr_n[q] + 1));
-      if (!f->pr_mi[q] || !f->pr_disp[q]) cf_oom();
+      f->pr_mi[q] = sp_xrealloc(f->pr_mi[q], sizeof(int) * (size_t)(f->pr_n[q] + 1));
+      f->pr_disp[q] = sp_xrealloc(f->pr_disp[q], sizeof(int) * (size_t)(f->pr_n[q] + 1));
       f->pr_mi[q][f->pr_n[q]] = mi; f->pr_disp[q][f->pr_n[q]] = cf_pool_tb(f, b, 0, 0); f->pr_n[q]++;
     }
   }
@@ -3051,8 +3030,7 @@ static unsigned cf_site_hash(int v, int recv_el, const char *nm, const int *argv
 static int cf_site(CF *f, int v, int recv_el, const char *nm, const int *argv, int argc, int blk) {
   if (f->site_n * 2 >= f->site_hcap) {
     int ncap = f->site_hcap ? f->site_hcap * 2 : 1 << 12;
-    int *nh = malloc(sizeof *nh * (size_t)ncap);
-    if (!nh) cf_oom();
+    int *nh = sp_xmalloc(sizeof *nh * (size_t)ncap);
     for (int i = 0; i < ncap; i++) nh[i] = -1;
     for (int i = 0; i < f->site_hcap; i++)
       if (f->site_h[i] >= 0) {
@@ -3071,12 +3049,11 @@ static int cf_site(CF *f, int v, int recv_el, const char *nm, const int *argv, i
   }
   if (f->site_n == f->site_cap) {
     f->site_cap = f->site_cap ? f->site_cap * 2 : 1024;
-    if (!(f->site = realloc(f->site, sizeof *f->site * (size_t)f->site_cap))) cf_oom();
+    f->site = sp_xrealloc(f->site, sizeof *f->site * (size_t)f->site_cap);
   }
   CFSite *e = &f->site[f->site_n];
   e->v = v; e->recv_el = recv_el; e->argc = argc; e->blk = blk;
-  e->nm = strdup(nm); e->argv = argc > 0 ? malloc(sizeof(int) * (size_t)argc) : NULL;
-  if (!e->nm || (argc > 0 && !e->argv)) cf_oom();
+  e->nm = sp_xstrdup(nm); e->argv = argc > 0 ? sp_xmalloc(sizeof(int) * (size_t)argc) : NULL;
   if (argc > 0) memcpy(e->argv, argv, sizeof(int) * (size_t)argc);
   e->pidx = CF_EMPTY; e->builtin = 0; e->stale = 0;
   f->site_h[j] = f->site_n;
@@ -3120,7 +3097,7 @@ static void cf_call_known(CF *f, int v, int pidx, int recv_el, const char *nm, c
   f->cur_site = si;
   int nnew = 0, nbuf[256], *knew = nbuf;
   if (!same) {
-    if (s->n > (int)(sizeof nbuf / sizeof *nbuf) && !(knew = malloc(sizeof(int) * (size_t)s->n))) cf_oom();
+    if (s->n > (int)(sizeof nbuf / sizeof *nbuf)) knew = sp_xmalloc(sizeof(int) * (size_t)s->n);
     const ClsSet *o = &f->pool[last];
     for (int i = 0, j = 0; i < s->nw; i++) {
       while (j < o->nw && o->wi[j] < s->wi[i]) j++;
@@ -3473,9 +3450,8 @@ static int cf_enum_copy_bind(CF *f, int mi);
 static void cf_scal_build(CF *f) {
   Compiler *c = f->c;
   static const char *const pre[] = { "__int_", "__flt_", "__cmp_" };
-  f->scal_mi = calloc((size_t)c->nscopes + 1, 1);
-  f->scal = malloc(sizeof *f->scal * (size_t)(c->nscopes + 1));
-  if (!f->scal_mi || !f->scal) cf_oom();
+  f->scal_mi = sp_xcalloc((size_t)c->nscopes + 1, 1);
+  f->scal = sp_xmalloc(sizeof *f->scal * (size_t)(c->nscopes + 1));
   for (int mi = 1; mi < c->nscopes; mi++) {
     const char *nm = c->scopes[mi].name;
     if (!nm || c->scopes[mi].is_cmethod || c->scopes[mi].class_id >= 0 || !cf_prelude_scope(f, mi)) continue;
@@ -3488,8 +3464,7 @@ static void cf_scal_build(CF *f) {
       for (const char *q2 = b + 1; *q2; q2++) if (q2[0] == '_' && q2[1] == '_') u = q2;
       if (u) { const char *d = u + 2; while (*d >= '0' && *d <= '9') d++; if (!*d && d > u + 2) e = u; }
       if (e > b) {
-        char *base = malloc((size_t)(e - b) + 1);
-        if (!base) cf_oom();
+        char *base = sp_xmalloc((size_t)(e - b) + 1);
         memcpy(base, b, (size_t)(e - b)); base[e - b] = 0;
         f->scal[f->nscal].base = base; f->scal[f->nscal].mi = mi; f->nscal++;
         f->scal_mi[mi] = 1;
@@ -3502,8 +3477,7 @@ static void cf_scal_build(CF *f) {
     /* the base name: past the prefix, less a clone's `__<n>` */
     const char *b = nm + 6, *e = b + strlen(b), *u = strstr(b, "__");
     if (u && u > b) { const char *d = u + 2; while (*d >= '0' && *d <= '9') d++; if (!*d && d > u + 2) e = u; }
-    char *base = malloc((size_t)(e - b) + 1);
-    if (!base) cf_oom();
+    char *base = sp_xmalloc((size_t)(e - b) + 1);
     memcpy(base, b, (size_t)(e - b)); base[e - b] = 0;
     f->scal[f->nscal].base = base; f->scal[f->nscal].mi = mi; f->nscal++;
     f->scal_mi[mi] = 1;
@@ -3523,10 +3497,8 @@ static void cf_scal_build(CF *f) {
   for (size_t i = 0; CF_CLOSED(f) && i < sizeof enumw / sizeof enumw[0]; i++) {
     int mi = comp_method_index(c, enumw[i][0]);
     if (mi <= 0 || !cf_prelude_scope(f, mi)) continue;
-    f->scal = realloc(f->scal, sizeof *f->scal * (size_t)(f->nscal + 1));
-    if (!f->scal) cf_oom();
-    f->scal[f->nscal].base = strdup(enumw[i][1]); f->scal[f->nscal].mi = mi; f->nscal++;
-    if (!f->scal[f->nscal - 1].base) cf_oom();
+    f->scal = sp_xrealloc(f->scal, sizeof *f->scal * (size_t)(f->nscal + 1));
+    f->scal[f->nscal].base = sp_xstrdup(enumw[i][1]); f->scal[f->nscal].mi = mi; f->nscal++;
     f->scal_mi[mi] = 1;
   }
   qsort(f->scal, (size_t)f->nscal, sizeof *f->scal, cf_scal_cmp);
@@ -3599,8 +3571,7 @@ static int cf_proto_wake(CF *f) {
 static int cf_dsend_wake(CF *f) {
   Compiler *c = f->c;
   int woke = 0, keep = 0, all = 0;
-  int *rs = malloc(sizeof(int) * ((size_t)f->ndsend + 1));
-  if (!rs) cf_oom();
+  int *rs = sp_xmalloc(sizeof(int) * ((size_t)f->ndsend + 1));
   for (int i = 0; i < f->ndsend; i++) {
     int v = f->dsend[i], r = nt_ref(f->nt, v, "receiver");
     /* (a class method's self is its Class object, which no self element holds) */
@@ -3652,8 +3623,7 @@ static void cf_modfn_bind(CF *f, int v, const char *nm, const int *argv, int arg
   if (!nm || !f->modfn_any) return;
   /* (only the names such a method has: building a name's list asks every class) */
   if (!f->bn_names) {
-    f->bn_names = malloc(sizeof(char *) * ((size_t)c->nscopes + 1));
-    if (!f->bn_names) cf_oom();
+    f->bn_names = sp_xmalloc(sizeof(char *) * ((size_t)c->nscopes + 1));
     for (int mi = 1; mi < c->nscopes; mi++)
       if (c->scopes[mi].name && (c->scopes[mi].is_module_function || f->byname[mi])) f->bn_names[f->nbn_names++] = c->scopes[mi].name;
     qsort(f->bn_names, (size_t)f->nbn_names, sizeof *f->bn_names, cf_bn_cmp);
@@ -5157,8 +5127,7 @@ static int cf_blk_call_name(const char *cn) {
 static void cf_collect_blk_local(CF *f) {
   Compiler *c = f->c;
   const NodeTable *nt = f->nt;
-  f->blk_local = calloc((size_t)c->nscopes + 1, 1);
-  if (!f->blk_local) cf_oom();
+  f->blk_local = sp_xcalloc((size_t)c->nscopes + 1, 1);
   for (int mi = 1; mi < c->nscopes; mi++)
     f->blk_local[mi] = c->scopes[mi].blk_param && c->scopes[mi].blk_param[0] && !f->exec_esc[mi];
   NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, id) {
@@ -5274,9 +5243,8 @@ static int cf_seed_key_cmp(const void *a, const void *b) {
 static int cf_seed_count_cmp(const void *a, const void *b) { return ((const int *)b)[2] - ((const int *)a)[2]; }
 static void cf_why_report(CF *f) {
   const NodeTable *nt = f->nt;
-  int maxl = 4096, *byline = calloc((size_t)maxl + 2, sizeof *byline);
-  int *size = calloc((size_t)f->nel, sizeof *size), *recv_any = calloc((size_t)f->nel, sizeof *recv_any);
-  if (!byline || !size || !recv_any) cf_oom();
+  int maxl = 4096, *byline = sp_xcalloc((size_t)maxl + 2, sizeof *byline);
+  int *size = sp_xcalloc((size_t)f->nel, sizeof *size), *recv_any = sp_xcalloc((size_t)f->nel, sizeof *recv_any);
   int total = 0;
   for (int v = 0; v < f->nnodes; v++) size[cf_find(f, v)]++;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
@@ -5290,8 +5258,7 @@ static void cf_why_report(CF *f) {
   fprintf(stderr, "cls-fact-why: %d receivers with no fact\n", total);
   for (int l = 0; l <= maxl + 1; l++)
     if (byline[l]) fprintf(stderr, "cls-fact-why: %6d %s%d\n", byline[l], l == maxl + 1 ? "cap " : l ? "analyze_cls.c:" : "unknown ", l == maxl + 1 ? 0 : l);
-  int nr = 0, (*roots)[2] = malloc(sizeof *roots * (size_t)f->nel);
-  if (!roots) cf_oom();
+  int nr = 0, (*roots)[2] = sp_xmalloc(sizeof *roots * (size_t)f->nel);
   for (int x = 0; x < f->nel; x++) if (recv_any[x]) { roots[nr][0] = x; roots[nr][1] = recv_any[x]; nr++; }
   qsort(roots, (size_t)nr, sizeof *roots, cf_why_cmp);
   for (int i = 0; i < nr && i < 10; i++) {
@@ -5317,8 +5284,7 @@ static void cf_why_report(CF *f) {
      rule and the node (or element) it named */
   {
     int cap = f->nnodes + 1, nall = 0, ns = 0;
-    int (*seed)[3] = calloc((size_t)cap, sizeof *seed);   /* line, element, count */
-    if (!seed) cf_oom();
+    int (*seed)[3] = sp_xcalloc((size_t)cap, sizeof *seed);   /* line, element, count */
     NT_FOREACH_KIND(nt, NK_CallNode, id) {
       int r = nt_ref(nt, id, "receiver");
       if (r < 0 || cf_set_of(f, r) != CF_ALL) continue;
@@ -5368,9 +5334,8 @@ static void cf_why_report(CF *f) {
      smaller side (what each union brought in) */
   if (nr > 0) {
     int big = roots[0][0];
-    long *w = calloc((size_t)maxl + 1, sizeof *w);
-    int *cnt = calloc((size_t)maxl + 1, sizeof *cnt);
-    if (!w || !cnt) cf_oom();
+    long *w = sp_xcalloc((size_t)maxl + 1, sizeof *w);
+    int *cnt = sp_xcalloc((size_t)maxl + 1, sizeof *cnt);
     for (int i = 0; i < f->nuev; i++) {
       if (cf_find(f, f->uev[i][1]) != big) continue;
       int l = f->uev[i][0] > 0 && f->uev[i][0] <= maxl ? f->uev[i][0] : 0;
@@ -5486,9 +5451,8 @@ static int cf_alias_local_el(CF *f, int s, int i) {
 static void cf_alias_groups(CF *f) {
   Compiler *c = f->c;
   int ns = c->nscopes;
-  int *osite = malloc(sizeof(int) * ((size_t)f->nobj + 1)), *nhold = calloc((size_t)f->nobj + 1, sizeof(int)),
-      *oidx = malloc(sizeof(int) * ((size_t)f->nobj + 1));
-  if (!osite || !nhold || !oidx) cf_oom();
+  int *osite = sp_xmalloc(sizeof(int) * ((size_t)f->nobj + 1)), *nhold = sp_xcalloc((size_t)f->nobj + 1, sizeof(int)),
+      *oidx = sp_xmalloc(sizeof(int) * ((size_t)f->nobj + 1));
   for (int o = 0; o < f->nobj; o++) { osite[o] = -1; oidx[o] = -1; }
   for (int x = 0; x < f->nnodes && x < f->nel; x++)
     if (f->elobj[x] >= 0 && f->elobj[x] < f->nobj && cf_container_site(f, x)) osite[f->elobj[x]] = x;
@@ -5503,11 +5467,10 @@ static void cf_alias_groups(CF *f) {
   free(c->ctr_site_node); free(c->ctr_site_kind); free(c->ctr_site_kind_of);
   c->nctr_site = 0;
   for (int o = 0; o < f->nobj; o++) if (nhold[o] > 1) oidx[o] = c->nctr_site++;
-  c->ctr_site_node = malloc(sizeof(int) * ((size_t)c->nctr_site + 1));
-  c->ctr_site_kind = calloc((size_t)c->nctr_site + 1, sizeof(TyKind));
+  c->ctr_site_node = sp_xmalloc(sizeof(int) * ((size_t)c->nctr_site + 1));
+  c->ctr_site_kind = sp_xcalloc((size_t)c->nctr_site + 1, sizeof(TyKind));
   c->ctr_site_cap = f->nnodes;
-  c->ctr_site_kind_of = calloc((size_t)f->nnodes + 1, sizeof(TyKind));
-  if (!c->ctr_site_node || !c->ctr_site_kind || !c->ctr_site_kind_of) cf_oom();
+  c->ctr_site_kind_of = sp_xcalloc((size_t)f->nnodes + 1, sizeof(TyKind));
   for (int o = 0; o < f->nobj; o++) if (oidx[o] >= 0) c->ctr_site_node[oidx[o]] = osite[o];
   for (int s = 0; s < ns; s++)
     for (int i = 0; i < c->scopes[s].nlocals; i++) {
@@ -5524,8 +5487,7 @@ static void cf_alias_groups(CF *f) {
       }
       for (int j = 0; e >= 0 && j < f->npts[e]; j++) { int o = f->pts[e][j]; if (o >= 0 && o < f->nobj && oidx[o] >= 0) n++; }
       if (!n) continue;
-      lv->ctr_sites = malloc(sizeof(int) * (size_t)n);
-      if (!lv->ctr_sites) cf_oom();
+      lv->ctr_sites = sp_xmalloc(sizeof(int) * (size_t)n);
       for (int j = 0; j < f->npts[e]; j++) { int o = f->pts[e][j]; if (o >= 0 && o < f->nobj && oidx[o] >= 0) lv->ctr_sites[lv->nctr_sites++] = oidx[o]; }
     }
   /* An --rbs-pinned ivar keeps the pin's kind, and a store converts into it
@@ -5533,8 +5495,7 @@ static void cf_alias_groups(CF *f) {
      group holds that site (join_container_alias_groups), as for a seeded
      local. A local that reads the ivar holds the copy, not the site. */
   free(c->ctr_site_excl);
-  c->ctr_site_excl = calloc((size_t)c->nctr_site + 1, 1);
-  if (!c->ctr_site_excl) cf_oom();
+  c->ctr_site_excl = sp_xcalloc((size_t)c->nctr_site + 1, 1);
   for (int i = 0; i < f->ent_cap; i++) {
     const CFEntry *en = &f->ent[i];
     if (!en->name || en->cls < 0 || en->cls >= c->nclasses || en->name[0] != '@' || en->name[1] == '@') continue;
@@ -5573,25 +5534,21 @@ static void cf_solve(Compiler *c, int directed, int dump_facts) {
      that read past the struct and a hash that could alias a real set. */
   f.nwu = (2 * c->nclasses + 63) / 64 + 1;
   for (int i = 0; i < 4; i++) {
-    f.tb[i].d = calloc((size_t)f.nwu, sizeof *f.tb[i].d);
-    f.tb[i].t = malloc(sizeof *f.tb[i].t * (size_t)f.nwu);
-    if (!f.tb[i].d || !f.tb[i].t) cf_oom();
+    f.tb[i].d = sp_xcalloc((size_t)f.nwu, sizeof *f.tb[i].d);
+    f.tb[i].t = sp_xmalloc(sizeof *f.tb[i].t * (size_t)f.nwu);
   }
-  f.sw = malloc(sizeof *f.sw * (size_t)f.nwu); f.swi = malloc(sizeof *f.swi * (size_t)f.nwu);
-  if (!f.sw || !f.swi) cf_oom();
+  f.sw = sp_xmalloc(sizeof *f.sw * (size_t)f.nwu); f.swi = sp_xmalloc(sizeof *f.swi * (size_t)f.nwu);
   f.cpool = 256;
-  f.pool = malloc(sizeof *f.pool * (size_t)f.cpool);
-  f.pool_hash = malloc(sizeof *f.pool_hash * (size_t)f.cpool);
-  if (!f.pool || !f.pool_hash) cf_oom();
+  f.pool = sp_xmalloc(sizeof *f.pool * (size_t)f.cpool);
+  f.pool_hash = sp_xmalloc(sizeof *f.pool_hash * (size_t)f.cpool);
   memset(&f.pool[0], 0, sizeof f.pool[0] * 2);
   f.pool[CF_ALL].all = 1;
   for (int i = 0; i < 2; i++) { cf_words_own(&f.pool[i]); f.pool_hash[i] = cf_set_hash(&f.pool[i]); }
   f.npool = 2;
   /* the elements: the nodes first */
   f.cel = nt->count + 1024;
-  f.uf = malloc(sizeof *f.uf * (size_t)f.cel);
-  f.set = malloc(sizeof *f.set * (size_t)f.cel);
-  if (!f.uf || !f.set) cf_oom();
+  f.uf = sp_xmalloc(sizeof *f.uf * (size_t)f.cel);
+  f.set = sp_xmalloc(sizeof *f.set * (size_t)f.cel);
   for (int i = 0; i < nt->count; i++) { f.uf[i] = i; f.set[i] = CF_EMPTY; }
   f.nel = nt->count;
   if (directed) {
@@ -5602,41 +5559,36 @@ static void cf_solve(Compiler *c, int directed, int dump_facts) {
   }
   const char *dump = getenv("SPINEL_CLS_FACTS");
   if (dump && sp_streq(dump, "why") && !directed) {
-    f.why = calloc((size_t)f.cel, sizeof *f.why);
-    f.why_el = malloc(sizeof *f.why_el * (size_t)f.cel);
-    f.usz = malloc(sizeof *f.usz * (size_t)f.cel);
-    if (!f.why || !f.why_el || !f.usz) cf_oom();
+    f.why = sp_xcalloc((size_t)f.cel, sizeof *f.why);
+    f.why_el = sp_xmalloc(sizeof *f.why_el * (size_t)f.cel);
+    f.usz = sp_xmalloc(sizeof *f.usz * (size_t)f.cel);
     for (int i = 0; i < f.cel; i++) { f.why_el[i] = -1; f.usz[i] = 1; }
   }
-  f.lv_el = calloc((size_t)c->nscopes + 1, sizeof *f.lv_el);
-  f.pm = calloc((size_t)c->nscopes + 1, sizeof *f.pm);
-  if (!f.pm) cf_oom();
-  f.nlv = malloc(sizeof(int) * ((size_t)c->nscopes + 1));
-  f.ret_el = malloc(sizeof(int) * ((size_t)c->nscopes + 1));
-  f.yval_el = malloc(sizeof(int) * ((size_t)c->nscopes + 1));
-  f.yarg_el = malloc(sizeof *f.yarg_el * ((size_t)c->nscopes + 1));
-  f.has_super = calloc((size_t)c->nscopes + 1, 1);
-  f.protocol = calloc((size_t)c->nscopes + 1, 1);
-  f.dead = calloc((size_t)c->nscopes + 1, 1);
-  f.def_mi = malloc(sizeof(int) * ((size_t)nt->count + 1));
-  f.self_el = malloc(sizeof(int) * ((size_t)c->nclasses + 1));
-  f.own = malloc(sizeof(int) * ((size_t)c->nclasses + 1));
-  f.desc = malloc(sizeof(int) * ((size_t)c->nclasses + 1));
-  f.fam = malloc(sizeof(int) * ((size_t)c->nclasses + 1));
-  f.mod = calloc((size_t)c->nclasses + 1, 1);
-  f.open = malloc(sizeof(int) * ((size_t)c->nclasses + 1));
-  f.exec_esc = calloc((size_t)c->nscopes + 1, 1);
-  f.exec_blk = calloc((size_t)nt->count + 1, 1);
-  if (!f.lv_el || !f.nlv || !f.ret_el || !f.yval_el || !f.yarg_el || !f.has_super || !f.protocol || !f.def_mi ||
-      !f.self_el || !f.own || !f.desc || !f.fam || !f.mod || !f.open || !f.exec_esc || !f.exec_blk || !f.par) cf_oom();
+  f.lv_el = sp_xcalloc((size_t)c->nscopes + 1, sizeof *f.lv_el);
+  f.pm = sp_xcalloc((size_t)c->nscopes + 1, sizeof *f.pm);
+  f.nlv = sp_xmalloc(sizeof(int) * ((size_t)c->nscopes + 1));
+  f.ret_el = sp_xmalloc(sizeof(int) * ((size_t)c->nscopes + 1));
+  f.yval_el = sp_xmalloc(sizeof(int) * ((size_t)c->nscopes + 1));
+  f.yarg_el = sp_xmalloc(sizeof *f.yarg_el * ((size_t)c->nscopes + 1));
+  f.has_super = sp_xcalloc((size_t)c->nscopes + 1, 1);
+  f.protocol = sp_xcalloc((size_t)c->nscopes + 1, 1);
+  f.dead = sp_xcalloc((size_t)c->nscopes + 1, 1);
+  f.def_mi = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
+  f.self_el = sp_xmalloc(sizeof(int) * ((size_t)c->nclasses + 1));
+  f.own = sp_xmalloc(sizeof(int) * ((size_t)c->nclasses + 1));
+  f.desc = sp_xmalloc(sizeof(int) * ((size_t)c->nclasses + 1));
+  f.fam = sp_xmalloc(sizeof(int) * ((size_t)c->nclasses + 1));
+  f.mod = sp_xcalloc((size_t)c->nclasses + 1, 1);
+  f.open = sp_xmalloc(sizeof(int) * ((size_t)c->nclasses + 1));
+  f.exec_esc = sp_xcalloc((size_t)c->nscopes + 1, 1);
+  f.exec_blk = sp_xcalloc((size_t)nt->count + 1, 1);
   for (int k = 0; k < nt->count; k++) f.def_mi[k] = -1;
   for (int mi = 0; mi < c->nscopes; mi++) {
     Scope *s = &c->scopes[mi];
     f.nlv[mi] = s->nlocals;
     f.ret_el[mi] = cf_new_el(&f);
     f.yval_el[mi] = cf_new_el(&f);
-    f.yarg_el[mi] = malloc(sizeof(int) * CF_YARGS);
-    if (!f.yarg_el[mi]) cf_oom();
+    f.yarg_el[mi] = sp_xmalloc(sizeof(int) * CF_YARGS);
     for (int y = 0; y < CF_YARGS; y++) f.yarg_el[mi][y] = cf_new_el(&f);
     if (s->def_node >= 0 && s->def_node < nt->count && f.def_mi[s->def_node] < 0) f.def_mi[s->def_node] = mi;
   }
@@ -5661,14 +5613,13 @@ static void cf_solve(Compiler *c, int directed, int dump_facts) {
      asked every class: a class's subclasses (its parent links), the
      classes that include a module, a class's singleton classes. */
   int ncl = c->nclasses;
-  int *kid_first = malloc(sizeof(int) * ((size_t)ncl + 1)), *kid_next = malloc(sizeof(int) * ((size_t)ncl + 1));
-  int *sg_first = malloc(sizeof(int) * ((size_t)ncl + 1)), *sg_next = malloc(sizeof(int) * ((size_t)ncl + 1));
+  int *kid_first = sp_xmalloc(sizeof(int) * ((size_t)ncl + 1)), *kid_next = sp_xmalloc(sizeof(int) * ((size_t)ncl + 1));
+  int *sg_first = sp_xmalloc(sizeof(int) * ((size_t)ncl + 1)), *sg_next = sp_xmalloc(sizeof(int) * ((size_t)ncl + 1));
   int ninc = 0;
   for (int x = 0; x < ncl; x++) ninc += c->classes[x].nincluded_mods;
-  int *inc_first = malloc(sizeof(int) * ((size_t)ncl + 1)), *inc_cls = malloc(sizeof(int) * ((size_t)ninc + 1)),
-      *inc_next = malloc(sizeof(int) * ((size_t)ninc + 1));
-  int *walk = malloc(sizeof(int) * (2 * (size_t)ncl + 2)), *seen = calloc((size_t)ncl + 1, sizeof(int));
-  if (!kid_first || !kid_next || !sg_first || !sg_next || !inc_first || !inc_cls || !inc_next || !walk || !seen) cf_oom();
+  int *inc_first = sp_xmalloc(sizeof(int) * ((size_t)ncl + 1)), *inc_cls = sp_xmalloc(sizeof(int) * ((size_t)ninc + 1)),
+      *inc_next = sp_xmalloc(sizeof(int) * ((size_t)ninc + 1));
+  int *walk = sp_xmalloc(sizeof(int) * (2 * (size_t)ncl + 2)), *seen = sp_xcalloc((size_t)ncl + 1, sizeof(int));
   for (int k = 0; k < ncl; k++) kid_first[k] = sg_first[k] = inc_first[k] = -1;
   for (int j = ncl - 1; j >= 0; j--) {
     int p = c->classes[j].parent;
@@ -5765,11 +5716,10 @@ static void cf_solve(Compiler *c, int directed, int dump_facts) {
   f.fiber_ch = cf_new_el(&f);
   /* a yield whose value is read: not one in statement position ahead of
      another statement */
-  f.yval_used = calloc((size_t)c->nscopes + 1, 1);
-  f.ysite = calloc((size_t)c->nscopes + 1, sizeof *f.ysite);
-  f.nysite = calloc((size_t)c->nscopes + 1, sizeof *f.nysite);
-  f.cysite = calloc((size_t)c->nscopes + 1, sizeof *f.cysite);
-  if (!f.yval_used || !f.ysite || !f.nysite || !f.cysite) cf_oom();
+  f.yval_used = sp_xcalloc((size_t)c->nscopes + 1, 1);
+  f.ysite = sp_xcalloc((size_t)c->nscopes + 1, sizeof *f.ysite);
+  f.nysite = sp_xcalloc((size_t)c->nscopes + 1, sizeof *f.nysite);
+  f.cysite = sp_xcalloc((size_t)c->nscopes + 1, sizeof *f.cysite);
   f.cur_site = -1;
   NT_FOREACH_KIND(nt, NK_YieldNode, id) {
     int mi = cf_owner_def(&f, id, 0, NULL);
@@ -5793,8 +5743,7 @@ static void cf_solve(Compiler *c, int directed, int dump_facts) {
   for (int k = 0; k < c->nclasses && !f.has_mm; k++)
     if (comp_method_in_chain(c, k, "method_missing", NULL) >= 0) f.has_mm = 1;
   /* the parameters a call the analysis cannot see binds: anything */
-  f.byname = calloc((size_t)c->nscopes + 1, 1);
-  if (!f.byname) cf_oom();
+  f.byname = sp_xcalloc((size_t)c->nscopes + 1, 1);
   cf_scal_build(&f);
   for (int mi = 1; CF_CLOSED(&f) && mi < c->nscopes && !f.modfn_any; mi++) f.modfn_any = c->scopes[mi].is_module_function;
   for (int k = 0; k < c->nclasses; k++) f.nanon += c->classes[k].is_anon_struct != 0;
@@ -5921,8 +5870,7 @@ static void cf_solve(Compiler *c, int directed, int dump_facts) {
   {
     /* the node facts */
     free(c->cls_fact); cls_pool_free(c->cls_pool, c->ncls_pool);
-    c->cls_fact = malloc(sizeof(int) * ((size_t)nt->count + 1));
-    if (!c->cls_fact) cf_oom();
+    c->cls_fact = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
     for (int v = 0; v < nt->count; v++) c->cls_fact[v] = cf_set_of(&f, v);
     c->cls_fact_n = nt->count;
     c->cls_pool = f.pool; c->ncls_pool = f.npool;
@@ -5957,7 +5905,7 @@ static void cf_solve(Compiler *c, int directed, int dump_facts) {
   free(f.bn);
   if (directed && getenv("SPINEL_CLS_FLOW")) fprintf(stderr, "cls-flow-stats: elements %d objects %d edges %ld pts-adds %ld drain-visits %ld rounds %d\n", f.nel, f.nobj, f.st_edges, f.st_pts, f.st_drain, f.round + 1);
   if (directed && getenv("SPINEL_CLS_FLOW") && sp_streq(getenv("SPINEL_CLS_FLOW"), "why")) {
-    int cap = 100000; int *cnt = calloc((size_t)cap * 2, sizeof(int));   /* (the seeding's 9000x lines too) */
+    int cap = 100000; int *cnt = sp_xcalloc((size_t)cap * 2, sizeof(int));   /* (the seeding's 9000x lines too) */
     NT_FOREACH_KIND(nt, NK_CallNode, id) {
       int r = nt_ref(nt, id, "receiver");
       if (r < 0 || f.set[r] != CF_ALL) continue;
@@ -6008,7 +5956,7 @@ static void cf_flow_compare(Compiler *c, const int *df, const ClsSet *dp, int dn
   long ucalls = 0, arms_u = 0, arms_d = 0, mono_u = 0, mono_d = 0;
   /* the same, the program's own files only (not builtins/) */
   long pcalls = 0, pany_d = 0, pucalls = 0, parms_d = 0, pmono_d = 0, parms_all = 0;
-  struct { const char *nm; int n; } *amemo = calloc(8192, sizeof *amemo);
+  struct { const char *nm; int n; } *amemo = sp_xcalloc(8192, sizeof *amemo);
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int r = nt_ref(nt, id, "receiver");
     if (r < 0 || r >= dn || r >= c->cls_fact_n) continue;
@@ -6072,13 +6020,11 @@ static void cf_flow_compare(Compiler *c, const int *df, const ClsSet *dp, int dn
 static void cf_meet(Compiler *c, const int *df, const ClsSet *dp, int dn, int **mf, ClsSet **mp, int *mn, int *mnp) {
   int n = c->cls_fact_n < dn ? c->cls_fact_n : dn;
   int cap = 256, np = 2, hcap = 1024;
-  ClsSet *pool = malloc(sizeof *pool * (size_t)cap);
-  int *ht = malloc(sizeof(int) * (size_t)hcap), *fact = malloc(sizeof(int) * ((size_t)n + 1));
-  if (!pool || !ht || !fact) cf_oom();
+  ClsSet *pool = sp_xmalloc(sizeof *pool * (size_t)cap);
+  int *ht = sp_xmalloc(sizeof(int) * (size_t)hcap), *fact = sp_xmalloc(sizeof(int) * ((size_t)n + 1));
   int nwu = (2 * c->nclasses + 63) / 64 + 1;
-  unsigned long long *mw = malloc(sizeof *mw * (size_t)nwu);
-  int *mwi = malloc(sizeof *mwi * (size_t)nwu);
-  if (!mw || !mwi) cf_oom();
+  unsigned long long *mw = sp_xmalloc(sizeof *mw * (size_t)nwu);
+  int *mwi = sp_xmalloc(sizeof *mwi * (size_t)nwu);
   memset(pool, 0, sizeof *pool * 2);
   pool[CF_ALL].all = 1;
   for (int i = 0; i < 2; i++) cf_words_own(&pool[i]);
@@ -6113,11 +6059,11 @@ static void cf_meet(Compiler *c, const int *df, const ClsSet *dp, int dn, int **
     unsigned h = cf_set_hash(&m) & (unsigned)(hcap - 1);
     while (ht[h] >= 0 && !cf_set_eq(&pool[ht[h]], &m)) h = (h + 1) & (unsigned)(hcap - 1);
     if (ht[h] >= 0) { fact[v] = ht[h]; continue; }
-    if (np == cap) { cap *= 2; if (!(pool = realloc(pool, sizeof *pool * (size_t)cap))) cf_oom(); }
+    if (np == cap) { cap *= 2; pool = sp_xrealloc(pool, sizeof *pool * (size_t)cap); }
     pool[np] = m; cf_words_own(&pool[np]); ht[h] = np; fact[v] = np++;
     if (np * 2 > hcap) {
       hcap *= 2;
-      if (!(ht = realloc(ht, sizeof(int) * (size_t)hcap))) cf_oom();
+      ht = sp_xrealloc(ht, sizeof(int) * (size_t)hcap);
       for (int i = 0; i < hcap; i++) ht[i] = -1;
       for (int k = 2; k < np; k++) {
         unsigned g = cf_set_hash(&pool[k]) & (unsigned)(hcap - 1);
@@ -6158,11 +6104,9 @@ void an_cls_facts(Compiler *c) {
   c->cls_fact = NULL; c->cls_pool = NULL; c->cls_fact_n = 0; c->ncls_pool = 0;
   int *cf_keep = NULL, cn_keep = 0, cnp_keep = 0; ClsSet *cp_keep = NULL;
   if (flow) {   /* (a copy of the closed walk's, for the comparison) */
-    cf_keep = malloc(sizeof(int) * ((size_t)dn + 1));
-    if (!cf_keep) cf_oom();
+    cf_keep = sp_xmalloc(sizeof(int) * ((size_t)dn + 1));
     memcpy(cf_keep, df, sizeof(int) * (size_t)dn); cn_keep = dn;
-    cp_keep = malloc(sizeof *cp_keep * (size_t)(dnp + 1));
-    if (!cp_keep) cf_oom();
+    cp_keep = sp_xmalloc(sizeof *cp_keep * (size_t)(dnp + 1));
     for (int i = 0; i < dnp; i++) { cp_keep[i] = dp[i]; cf_words_own(&cp_keep[i]); }
     cnp_keep = dnp;
   }
@@ -6222,8 +6166,7 @@ static const Compiler *cfb_c; static signed char *cfb; static int cfb_n;
 int cls_fact_bounded(Compiler *c, int k) {
   if (k < 0 || k >= c->nclasses) return 0;
   if (cfb_c != c || cfb_n != c->nclasses) {
-    free(cfb); cfb = malloc((size_t)c->nclasses + 1);
-    if (!cfb) cf_oom();
+    free(cfb); cfb = sp_xmalloc((size_t)c->nclasses + 1);
     memset(cfb, -1, (size_t)c->nclasses + 1);
     cfb_c = c; cfb_n = c->nclasses;
   }
@@ -6300,8 +6243,7 @@ int cls_fact_idx(Compiler *c, int node) {
    (every class), as they had none before. */
 void cls_fact_same(Compiler *c, int node, int as) {
   if (!c->cls_fact || as < 0 || as >= c->cls_fact_n || node < c->cls_fact_n) return;
-  int *g = realloc(c->cls_fact, sizeof(int) * ((size_t)node + 1));
-  if (!g) cf_oom();
+  int *g = sp_xrealloc(c->cls_fact, sizeof(int) * ((size_t)node + 1));
   for (int v = c->cls_fact_n; v < node; v++) g[v] = CF_ALL;
   g[node] = g[as];
   c->cls_fact = g; c->cls_fact_n = node + 1;
@@ -6321,8 +6263,7 @@ int cls_fact_unbounded(Compiler *c, int node) {
   if (cfu_c != c || cfu_n != n) {
     free(cfu_req);
     cfu_nw = (2 * n + 63) / 64;
-    cfu_req = calloc((size_t)cfu_nw + 1, sizeof *cfu_req);
-    if (!cfu_req) cf_oom();
+    cfu_req = sp_xcalloc((size_t)cfu_nw + 1, sizeof *cfu_req);
     for (int k = 0; k < n; k++) {
       if (!comp_class_is_module(c, &c->classes[k])) cfu_req[k >> 6] |= 1ULL << (k & 63);
       cfu_req[(k + n) >> 6] |= 1ULL << ((k + n) & 63);

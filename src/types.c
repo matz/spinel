@@ -1,7 +1,9 @@
 #include "types.h"
 #include "builtin_ops.h"
 #include "builtin_names.h"
+#include <limits.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1213,5 +1215,17 @@ char *sp_xstrdup(const char *s) {
   char *p = malloc(len);
   if (!p) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   memcpy(p, s, len);
+  return p;
+}
+
+void *sp_vec_grow(void *ptr, int *cap, int need, int init, size_t elem_sz) {
+  int nc = *cap > 0 ? *cap : (init > 0 ? init : 8);
+  while (nc < need) nc = nc <= INT_MAX / 2 ? nc * 2 : need;
+  if (elem_sz > 0 && (size_t)nc > SIZE_MAX / elem_sz) {
+    fprintf(stderr, "spinel: out of memory\n");
+    exit(1);
+  }
+  void *p = sp_xrealloc(ptr, (size_t)nc * elem_sz);
+  *cap = nc;
   return p;
 }

@@ -1034,7 +1034,6 @@ char *nt_node_swap_str(NodeTable *nt, int id, const char *key, const char *val) 
   if (!nd) return NULL;
   nt->version++;
   if (nt_is_lvw_kind(nt_kind(nt, id))) nt->lvw_ver++;
-  nt_low_touch(nt, id);
   if (nt_kind(nt, id) == NK_CallNode && sp_streq(key, "name")) {
     nt_rename_note(nt, nt_str(nt, id, "name"), val);
     nt->rename_version++;
@@ -1042,14 +1041,29 @@ char *nt_node_swap_str(NodeTable *nt, int id, const char *key, const char *val) 
   size_t vlen = strlen(val);
   unsigned char pooled = 0;
   char *nv = nt_val_alloc(nt, val, vlen, &pooled);
+  char *held = NULL;
+  const char *skey = NULL, *snew = NULL;
+  int found = 0;
   for (int j = 0; j < nd->ns; j++)
     if (sp_streq(nd->s[j].key, key)) {
-      char *held = nd->s[j].val;
+      held = nd->s[j].val;
       nd->s[j].val = nv; nd->s[j].val_len = vlen; nd->s[j].pooled = pooled;
-      return held;
+      skey = nd->s[j].key; snew = nd->s[j].val;
+      found = 1;
+      break;
     }
-  node_add_str(nt, nd, key, strlen(key), nv, vlen, pooled);
-  return NULL;
+  if (!found) {
+    node_add_str(nt, nd, key, strlen(key), nv, vlen, pooled);
+    skey = nd->s[nd->ns - 1].key; snew = nd->s[nd->ns - 1].val;
+  }
+  if (nt->nstr_swaps < NT_STR_SWAPS_MAX) {
+    nt->str_swaps[nt->nstr_swaps++] = (NtStrSwap){ id, skey, held, snew };
+    nt->str_swap_ver++;
+  }
+  else {
+    nt_low_touch(nt, id);
+  }
+  return held;
 }
 
 void nt_node_restore_str(NodeTable *nt, int id, const char *key, char *held) {
@@ -1060,11 +1074,21 @@ void nt_node_restore_str(NodeTable *nt, int id, const char *key, char *held) {
   }
   nt->version++;
   if (nt_is_lvw_kind(nt_kind(nt, id))) nt->lvw_ver++;
-  nt_low_touch(nt, id);
   if (nt_kind(nt, id) == NK_CallNode && sp_streq(key, "name")) {
     nt_rename_note(nt, nt_str(nt, id, "name"), held);
     nt->rename_version++;
   }
+  int matched = 0;
+  for (int i = nt->nstr_swaps - 1; i >= 0; i--) {
+    if (nt->str_swaps[i].id == id && sp_streq(nt->str_swaps[i].key, key)) {
+      for (int k = i; k + 1 < nt->nstr_swaps; k++) nt->str_swaps[k] = nt->str_swaps[k + 1];
+      nt->nstr_swaps--;
+      nt->str_swap_ver++;
+      matched = 1;
+      break;
+    }
+  }
+  if (!matched) nt_low_touch(nt, id);
   for (int j = 0; j < nd->ns; j++)
     if (sp_streq(nd->s[j].key, key)) {
       if (!nd->s[j].pooled) nt_retire(nt, nd->s[j].val);

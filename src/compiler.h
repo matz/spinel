@@ -1703,15 +1703,16 @@ typedef struct {
 
   /* variable-site chains by (kind, variable); see comp_vsite_first */
   int *vs_head;         /* [vs_nbuckets] first entry of each (kind, variable) bucket */
+  int *vs_tail;         /* [vs_nbuckets] last entry of each bucket for O(1) tail append */
   int *vs_site;         /* [vs_count] an entry's site node */
   int *vs_var;          /* [vs_count] the read or write naming its variable */
   int *vs_next;         /* [vs_count] the next entry sharing the bucket */
   unsigned char *vs_kind; /* [vs_count] an entry's site kind (VsKind) */
   int *vs_rparent;      /* [vs_nodes] the call whose receiver a node is, or -1 */
   int *vs_whead, *vs_wnext; /* [vs_nodes] the local writes whose value a node is, in node order */
-  int vs_nbuckets, vs_count, vs_cap, vs_nodes, vs_toplevel;
-  unsigned vs_version, vs_gen;
-  int vs_built;
+  int vs_nbuckets, vs_count, vs_cap, vs_nodes, vs_node_cap, vs_toplevel;
+  unsigned vs_version, vs_base_ver, vs_gen;
+  int vs_built, vs_built_clean;
 
   char **symbols;   /* interned symbol names; index = sp_sym id */
   size_t *symbol_lens;  /* each name's BYTE length: a name may hold a NUL, and

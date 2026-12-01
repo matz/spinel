@@ -48,6 +48,12 @@ NT_INLINE int nt_key_eq(const char *a, const char *b) {
    replaced and the one it set, or cut when either did not fit. */
 typedef struct { char from[32], to[32]; unsigned char cut; } NtRename;
 #define NT_RENAME_LOG 64
+/* An open temporary string swap made by nt_node_swap_str, popped by
+   nt_node_restore_str. Indices that track (version - str_swap_ver) can skip
+   full rebuilds once nstr_swaps returns to 0, or inspect only the open swaps
+   while one is active. */
+typedef struct { int id; const char *key; const char *old_val; const char *new_val; } NtStrSwap;
+#define NT_STR_SWAPS_MAX 16
 typedef struct { const char *key; unsigned disc; unsigned char pooled; char *val; size_t val_len; } SpStrField;
 typedef struct { const char *key; unsigned disc; long long val; }    SpIntField;
 typedef struct { const char *key; unsigned disc; int ref; }          SpRefField;
@@ -134,6 +140,11 @@ typedef struct {
   /* The last NT_RENAME_LOG of the renames rename_version counts, by that
      count: the name each replaced and the one it set (nt_renames_spare). */
   NtRename rename_log[NT_RENAME_LOG];
+  /* Active nt_node_swap_str / nt_node_restore_str stack and tracked swap
+     version bumps. (version - str_swap_ver) is invariant across paired swaps. */
+  NtStrSwap str_swaps[NT_STR_SWAPS_MAX];
+  int nstr_swaps;
+  unsigned str_swap_ver;
   /* Bumped by every edit of a node, an int, ref or array field's included,
      which version leaves out. infer_type keeps an earlier query's answers
      only while neither it nor version has moved (#8852). */

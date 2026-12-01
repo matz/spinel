@@ -22636,14 +22636,37 @@ static void sdefs_scan(const Compiler *c, const NodeTable *nt, int id, const cha
   }
   /* a class, module or def of its own is another scope */
 }
+static unsigned g_sdefs_base_ver;
+static int g_sdefs_built_clean;
+static int sdefs_swaps_harmless(const NodeTable *nt) {
+  for (int i = 0; i < nt->nstr_swaps; i++) {
+    const NtStrSwap *s = &nt->str_swaps[i];
+    if (nt_kind(nt, s->id) != NK_CallNode) return 0;
+    if (!sp_streq(s->key, "name")) continue;
+    if ((s->old_val && (sp_streq(s->old_val, "extend") || sp_streq(s->old_val, "define_method"))) ||
+        (s->new_val && (sp_streq(s->new_val, "extend") || sp_streq(s->new_val, "define_method"))))
+      return 0;
+  }
+  return 1;
+}
 static int singleton_def_of(Compiler *c, const char *cn, const char *name) {
   const NodeTable *nt = c->nt;
   /* the version as well as the count: a rename pass rewrites a name in
      place without growing the table */
+  if (g_sdefs_nt == nt && (g_sdefs_count != nt->count || g_sdefs_version != nt->version) &&
+      g_sdefs_built_clean && nt->count >= g_sdefs_count &&
+      (nt->version - nt->read_version - nt->str_swap_ver) == g_sdefs_base_ver &&
+      sdefs_swaps_harmless(nt)) {
+    g_sdefs_count = nt->count;
+    g_sdefs_version = nt->version;
+    return sdefs_has(cn, name);
+  }
   if (g_sdefs_nt != nt || g_sdefs_count != nt->count || g_sdefs_version != nt->version) {
     for (int i = 0; i < g_nsdefs; i++) { free(g_sdefs[i].cn); free(g_sdefs[i].name); }
     for (int i = 0; i < g_sdefs_nb; i++) g_sdefs_head[i] = -1;
     g_nsdefs = 0; g_sdefs_nt = nt; g_sdefs_count = nt->count; g_sdefs_version = nt->version;
+    g_sdefs_base_ver = nt->version - nt->read_version - nt->str_swap_ver;
+    g_sdefs_built_clean = nt->nstr_swaps == 0;
     /* Only declaration roots can contribute; their recursive scans keep the
        same branch/block/singleton and extend-self rules. Membership is a set,
        so grouping roots by kind cannot change an answer. The kind lists are
@@ -29425,33 +29448,53 @@ static int nil_answers_call(const char *nm) {
    it with `@x ||= v` and in no other way, so it is nil until the first
    memoizing read. One walk of the node table answers every name. */
 static int ivar_only_memo_written(Compiler *c, const char *ivn) {
-  static const char **memo = NULL, **other = NULL;
-  static int nmemo = 0, nother = 0, built_for = -1, any_ivset = 0;
+  static ANameHash memo, other;
+  static const NodeTable *built_nt = NULL;
+  static int built_for = -1, any_ivset = 0;
+  static unsigned built_base_ver = 0;
   const NodeTable *nt = c->nt;
-  if (built_for != nt->count) {
-    free(memo); free(other);
-    memo = calloc((size_t)nt->count + 1, sizeof *memo);
-    other = calloc((size_t)nt->count + 1, sizeof *other);
-    nmemo = nother = any_ivset = 0;
-    built_for = nt->count;
-    for (int id = 0; id < nt->count; id++) {
+  unsigned cur_base = nt->version - nt->read_version - nt->str_swap_ver;
+  int start = 0;
+  if (built_nt == nt && built_for >= 0 && nt->count >= built_for && built_base_ver == cur_base) {
+    start = built_for;
+  }
+  else {
+    anh_free(&memo); memset(&memo, 0, sizeof memo);
+    anh_free(&other); memset(&other, 0, sizeof other);
+    any_ivset = 0;
+    built_nt = nt;
+    built_base_ver = cur_base;
+    start = 0;
+  }
+  if (start < nt->count) {
+    for (int id = start; id < nt->count; id++) {
       NodeKind k = nt_kind(nt, id);
       if (k == NK_CallNode) {
         const char *cn = nt_str(nt, id, "name");
         if (cn && sp_streq(cn, "instance_variable_set")) any_ivset = 1;
         continue;
       }
-      if (k == NK_InstanceVariableOrWriteNode) { const char *n = nt_str(nt, id, "name"); if (n && memo) memo[nmemo++] = n; }
+      if (k == NK_InstanceVariableOrWriteNode) {
+        const char *n = nt_str(nt, id, "name");
+        if (n && !anh_has(&memo, n)) anh_add(&memo, n);
+      }
       else if (k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOperatorWriteNode ||
                k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableTargetNode) {
-        const char *n = nt_str(nt, id, "name"); if (n && other) other[nother++] = n;
+        const char *n = nt_str(nt, id, "name");
+        if (n && !anh_has(&other, n)) anh_add(&other, n);
       }
     }
+    built_for = nt->count;
   }
-  if (any_ivset || !memo || !other) return 0;
-  for (int i = 0; i < nother; i++) if (sp_streq(other[i], ivn)) return 0;
-  for (int i = 0; i < nmemo; i++) if (sp_streq(memo[i], ivn)) return 1;
-  return 0;
+  if (any_ivset) return 0;
+  for (int i = 0; i < nt->nstr_swaps; i++) {
+    const NtStrSwap *s = &nt->str_swaps[i];
+    if (nt_kind(nt, s->id) == NK_CallNode && sp_streq(s->key, "name") &&
+        s->new_val && sp_streq(s->new_val, "instance_variable_set"))
+      return 0;
+  }
+  if (anh_has(&other, ivn)) return 0;
+  return anh_has(&memo, ivn);
 }
 
 /* A call on an Array, Hash or String ivar that the program only ever fills by

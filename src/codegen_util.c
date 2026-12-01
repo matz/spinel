@@ -1904,33 +1904,67 @@ int re_engine_flags(int pf) {
    setting the new node's scope right away) and otherwise only renames call
    names in place, so the indexes are keyed on the table and its counts. */
 static const NodeTable *sn_nt; static int sn_count = -1, sn_nscopes = -1;
-static int *sn_off, *sn_ids;
-/* A caller may be walking a list when a query from inside its loop meets a
-   grown table and rebuilds: the previous arrays stay alive one more build. */
-static int *sn_off_prev, *sn_ids_prev;
+static int **sn_lists, *sn_len, *sn_cap;
+static int **sn_ret, sn_nret, sn_cret;
+static int sn_empty_dummy;
+static void sn_retire_arr(int *arr) {
+  if (!arr) return;
+  if (sn_nret == sn_cret) {
+    sn_cret = sn_cret ? sn_cret * 2 : 64;
+    sn_ret = sp_xrealloc(sn_ret, sizeof(int *) * (size_t)sn_cret);
+  }
+  sn_ret[sn_nret++] = arr;
+}
+static void sn_push(int si, int id) {
+  if (sn_len[si] == sn_cap[si]) {
+    int nc = sn_cap[si] ? sn_cap[si] * 2 : 8;
+    int *nw = sp_xmalloc(sizeof(int) * (size_t)nc);
+    if (sn_len[si]) memcpy(nw, sn_lists[si], sizeof(int) * (size_t)sn_len[si]);
+    sn_retire_arr(sn_lists[si]);
+    sn_lists[si] = nw;
+    sn_cap[si] = nc;
+  }
+  sn_lists[si][sn_len[si]++] = id;
+}
 static void sn_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   int ns = c->nscopes, n = nt->count;
-  free(sn_off_prev); free(sn_ids_prev);
-  sn_off_prev = sn_off; sn_ids_prev = sn_ids;
-  sn_off = calloc((size_t)ns + 2, sizeof(int));
-  sn_ids = malloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
-  for (int id = 0; id < n; id++) {
-    int si = c->nscope[id];
-    if (si >= 0 && si < ns) sn_off[si + 2]++;
+  if (sn_nt == nt && sn_nscopes == ns && sn_count >= 0 && n >= sn_count) {
+    for (int id = sn_count; id < n; id++) {
+      int si = id < c->node_cap ? c->nscope[id] : -1;
+      if (si >= 0 && si < ns) sn_push(si, id);
+    }
+    sn_count = n;
+    return;
   }
-  for (int si = 0; si < ns; si++) sn_off[si + 2] += sn_off[si + 1];
+  for (int i = 0; i < sn_nret; i++) free(sn_ret[i]);
+  sn_nret = 0;
+  if (sn_lists) {
+    for (int si = 0; si < sn_nscopes; si++) sn_retire_arr(sn_lists[si]);
+    free(sn_lists); free(sn_len); free(sn_cap);
+  }
+  int nalloc = ns > 0 ? ns : 1;
+  sn_lists = calloc((size_t)nalloc, sizeof(int *));
+  sn_len = calloc((size_t)nalloc, sizeof(int));
+  sn_cap = calloc((size_t)nalloc, sizeof(int));
+  if (!sn_lists || !sn_len || !sn_cap) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   for (int id = 0; id < n; id++) {
-    int si = c->nscope[id];
-    if (si >= 0 && si < ns) sn_ids[sn_off[si + 1]++] = id;
+    int si = id < c->node_cap ? c->nscope[id] : -1;
+    if (si >= 0 && si < ns) sn_cap[si]++;
+  }
+  for (int si = 0; si < ns; si++)
+    if (sn_cap[si] > 0) sn_lists[si] = sp_xmalloc(sizeof(int) * (size_t)sn_cap[si]);
+  for (int id = 0; id < n; id++) {
+    int si = id < c->node_cap ? c->nscope[id] : -1;
+    if (si >= 0 && si < ns) sn_lists[si][sn_len[si]++] = id;
   }
   sn_nt = nt; sn_count = n; sn_nscopes = ns;
 }
 const int *cg_scope_nodes(Compiler *c, int si, int *n) {
   if (sn_nt != c->nt || sn_count != c->nt->count || sn_nscopes != c->nscopes) sn_build(c);
-  if (si < 0 || si >= sn_nscopes) { *n = 0; return sn_ids; }
-  *n = sn_off[si + 1] - sn_off[si];
-  return sn_ids + sn_off[si];
+  if (si < 0 || si >= sn_nscopes || !sn_lists[si]) { *n = 0; return &sn_empty_dummy; }
+  *n = sn_len[si];
+  return sn_lists[si];
 }
 
 static const NodeTable *bo_nt; static int bo_count = -1;

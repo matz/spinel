@@ -10616,21 +10616,18 @@ int emit_inlined_param_target(Compiler *c, Scope *m, const char *pname,
    method sits under the same setjmp, so it needs it as much: a yield-inlined
    `begin ... ensure` read back `saved = true` as false at -O2 (#6552). */
 int inlined_local_needs_volatile(Compiler *c, LocalVar *lv) {
-  for (int si = 0; si < c->nscopes; si++) {
-    Scope *s = &c->scopes[si];
-    int owns = 0;
-    for (int k = 0; k < s->nlocals; k++)
-      if (lv == &s->locals[k]) { owns = 1; break; }
-    if (!owns) continue;
-    if (!scope_has_begin(c, si)) return 0;
-    char **names = NULL; int nn = 0, all = 0;
-    begin_volatile_names(c, si, &names, &nn, &all);
-    int hit = all;
-    for (int k = 0; k < nn && !hit; k++) if (names[k] && lv->name && sp_streq(names[k], lv->name)) hit = 1;
-    free(names);
-    return hit;
-  }
-  return 0;
+  if (!lv) return 0;
+  int si = lv->owner;
+  if (si < 0 || si >= c->nscopes) return 0;
+  Scope *s = &c->scopes[si];
+  if (lv < s->locals || lv >= s->locals + s->nlocals) return 0;
+  if (!scope_has_begin(c, si)) return 0;
+  char **names = NULL; int nn = 0, all = 0;
+  begin_volatile_names(c, si, &names, &nn, &all);
+  int hit = all;
+  for (int k = 0; k < nn && !hit; k++) if (names[k] && lv->name && sp_streq(names[k], lv->name)) hit = 1;
+  free(names);
+  return hit;
 }
 
 /* The C type of a local declared outside emit_scope_decls (an inlined
@@ -26269,6 +26266,10 @@ char *codegen_program(const NodeTable *nt) {
   int cg_prev_s = -1, cg_methods = 0;
   double cg_prev_t = 0;
   for (int i = 0; i < CG_SLOW_N; i++) cg_slow_s[i] = -1;
+  /* Codegen adds temporary nodes and swaps refs/names to reuse emitters, but
+     never moves a program statement: hold the load record across cg_methods
+     (newly appended nodes still climb their parent incrementally in elab_fresh). */
+  elab_hold(c, 1);
   for (int s = 1; s < c->nscopes; s++) {
     /* (each scope's span ends where the next one's begins, a skipped
        scope's being next to nothing) */
@@ -26330,6 +26331,7 @@ char *codegen_program(const NodeTable *nt) {
       }
     }
   }
+  elab_hold(c, 0);
   free(loop_callees);
   if (sp_timing_on()) {
     if (cg_prev_s >= 0) cg_slow_note(cg_prev_s, sp_timing_now() - cg_prev_t);

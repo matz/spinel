@@ -160,7 +160,8 @@ struct LoadRecord {
   struct ElabWalk *walk;     /* the registration's walk, while it runs (elab_walk_enter) */
   ANameHash cfirst; struct LrCallSt *cfirst_cs; int cfirst_done;   /* the statements of region 0 that call each name outside a method body, and whether a call is elsewhere (elab_accessor_first), of the nodes below cfirst_done (lr_calls_scan) */
   ANameHash cn_name, cn_leaf; int *cn_cls, cn_n, cn_cap, cn_done;   /* the classes registered so far, each by its Ruby name and by the last segment of it, in class order (lr_walk_class_by_name) */
-  unsigned ver;              /* the node table the map is of */
+  unsigned ver, base_ver;    /* the node table the map is of; version minus str_swap_ver */
+  unsigned char built_str_clean; /* 1 when built with nt->nstr_swaps == 0 */
   int check, shown;
   LrCheck fam[LR_CHECK_MAX];
   double ms; int builds;
@@ -976,6 +977,8 @@ static void elab_points_walk(Compiler *c, int reg) {
   if (reg) t0 = sp_timing_now();   /* the walk is the registration's; the map's own cost from here */
   lr_fit(r, nt->count);
   r->ver = nt->version;
+  r->base_ver = nt->version - nt->str_swap_ver;
+  r->built_str_clean = nt->nstr_swaps == 0;
   const int *par = comp_parent_map(c);
   int n = r->n;
   /* a node the walk placed at its first visit is placed again by the
@@ -1071,13 +1074,16 @@ static const int *lr_par(Compiler *c, int tree) {
 static int lr_points_extend(Compiler *c, LoadRecord *r) {
   const NodeTable *nt = c->nt;
   int m = nt->elab_mark, n = nt->count;
-  if (!r->at || !r->up || !r->kd || r->nup < m || r->n < m || n < m || nt->elab_touched || nt->elab_adopted) return 0;
+  if (!r->at || !r->up || !r->kd || !r->built_str_clean || nt->nstr_swaps > 0 ||
+      r->nup < m || r->n < m || n < m || nt->elab_touched || nt->elab_adopted) return 0;
   /* (nor one a root of which is appended, or whose roots changed: the walk starts from them) */
   if (nt_nroots(nt) != r->kd_roots) return 0;
   for (int f = 0; f < nt_nroots(nt); f++) if (nt_root(nt, f) != r->kd_root_ids[f]) return 0;
   double t0 = sp_timing_now();
   lr_fit(r, n);
   r->ver = nt->version;
+  r->base_ver = nt->version - nt->str_swap_ver;
+  r->built_str_clean = nt->nstr_swaps == 0;
   const int *par = comp_parent_map(c);
   int *up = sp_xrealloc(r->up, sizeof(int) * (size_t)(n ? n : 1));
   unsigned char *kd = sp_xrealloc(r->kd, (size_t)(n ? n : 1));
@@ -1103,11 +1109,54 @@ static int lr_points_extend(Compiler *c, LoadRecord *r) {
   return 1;
 }
 
+static int elab_swaps_harmless(const NodeTable *nt, const LoadRecord *r) {
+  for (int i = 0; i < nt->nstr_swaps; i++) {
+    const NtStrSwap *s = &nt->str_swaps[i];
+    if (s->id < 0 || s->id >= r->n || nt_kind(nt, s->id) != NK_CallNode || !sp_streq(s->key, "name")) return 0;
+    /* Inside a method body (LR_BODY), elab_walk never enters and the climb's
+       elab_child only inspects a CallNode's name when it carries a block. */
+    if (!(r->bits[s->id] & LR_BODY) || nt_ref(nt, s->id, "block") >= 0) return 0;
+  }
+  return 1;
+}
 /* The record as of the table's current nodes: rebuilt when they changed,
    except while the registration's walk makes it */
 static LoadRecord *elab_fresh(Compiler *c) {
   LoadRecord *r = lr_get(c);
-  if (!r->walk && !r->plan_depth && r->hold != 2 && (!r->at || r->n != c->nt->count || r->ver != c->nt->version)) {
+  const NodeTable *nt = c->nt;
+  if (!r->walk && !r->plan_depth && r->hold == 2 && r->at && r->up && r->kd && nt->count > r->n) {
+    /* Held (e.g. during codegen emission): existing statements do not move, so
+       only place newly appended nodes by climbing their parents. */
+    int m = r->n, n = nt->count;
+    lr_fit(r, n);
+    const int *par = comp_parent_map(c);
+    int *up = sp_xrealloc(r->up, sizeof(int) * (size_t)n);
+    unsigned char *kd = sp_xrealloc(r->kd, (size_t)n);
+    int *stack = sp_xmalloc(sizeof(int) * (size_t)(n - m + 1));
+    for (int id = m; id < n; id++) { r->at[id] = -2; r->bits[id] = 0; up[id] = par[id]; kd[id] = (unsigned char)(EP_NODE << 1); }
+    for (int id = m; id < n; id++) {
+      int s = 0, a = id;
+      while (r->at[a] == -2 && up[a] >= 0) { stack[s++] = a; a = up[a]; }
+      if (r->at[a] == -2) r->at[a] = -1;
+      while (s > 0) {
+        int b = stack[--s], p = up[b];
+        r->at[b] = r->at[p];
+        ElabPos pos = { .e = r->at[p], .kind = kd[p] >> 1, .defer = kd[p] & 1, .bits = r->bits[p] };
+        pos = elab_child(c, p, b, &pos);
+        kd[b] = (unsigned char)((pos.kind << 1) | pos.defer);
+        r->bits[b] = (unsigned char)pos.bits;
+      }
+    }
+    free(stack);
+    r->n = n; r->up = up; r->kd = kd; r->nup = n;
+    return r;
+  }
+  if (!r->walk && !r->plan_depth && r->hold != 2 && (!r->at || r->n != nt->count || r->ver != nt->version)) {
+    if (r->at && r->n == nt->count && r->built_str_clean && !nt->elab_touched && !nt->elab_adopted &&
+        (nt->version - nt->str_swap_ver) == r->base_ver && elab_swaps_harmless(nt, r)) {
+      r->ver = nt->version;
+      return r;
+    }
     if (!lr_points_extend(c, r)) elab_points_walk(c, 0);
     else if (r->check) {
       /* (SPINEL_ELAB_CHECK: the build the extension stands for, compared) */
@@ -13909,11 +13958,70 @@ static int lr_defines_const_missing(const NodeTable *nt, int id) {
    write, no const_set or autoload naming it, no const_missing to answer
    it -- and no builtin has? Reading it raises NameError, so a mixin of it
    mixes nothing in (#11132). */
+/* Cached program-wide root constant definitions and open-constant flag,
+   used by lr_const_root_undefined / lr_const_names_open (called on every
+   rescue clause during codegen). Rebuilt only when non-read, non-swap edits
+   change the table; pure appends extend over [cnt .. nt->count). */
+static const NodeTable *g_lrc_nt;
+static unsigned g_lrc_base_ver;
+static int g_lrc_cnt = -1, g_lrc_open;
+static ANameHash g_lrc_roots;
+static void lr_const_cache_scan(const NodeTable *nt, int from, int to) {
+  for (int id = from; id < to; id++) {
+    NodeKind ik = nt_kind(nt, id);
+    const char *in = NULL;
+    if (lr_defines_const_missing(nt, id)) { g_lrc_open = 1; continue; }
+    if (ik == NK_ClassNode || ik == NK_ModuleNode) in = class_def_name(nt, id);
+    else if (ik == NK_ConstantWriteNode || ik == NK_ConstantOrWriteNode ||
+             ik == NK_ConstantTargetNode || ik == NK_ConstantPathTargetNode)
+      in = nt_str(nt, id, "name");
+    else if (ik == NK_CallNode) {
+      const char *cn = nt_str(nt, id, "name");
+      if (cn && (sp_streq(cn, "const_set") || sp_streq(cn, "autoload"))) {
+        int ac; const int *av = nt_call_args(nt, id, &ac);
+        if (ac < 1) { g_lrc_open = 1; continue; }
+        NodeKind ak = nt_kind(nt, av[0]);
+        in = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "unescaped") : NULL;
+        if (!in) { g_lrc_open = 1; continue; }
+      }
+    }
+    if (in && !anh_has(&g_lrc_roots, in)) anh_add(&g_lrc_roots, in);
+  }
+}
+static int lr_const_swaps_harmless(const NodeTable *nt) {
+  for (int i = 0; i < nt->nstr_swaps; i++) {
+    const NtStrSwap *s = &nt->str_swaps[i];
+    if (nt_kind(nt, s->id) != NK_CallNode) return 0;
+    if (!sp_streq(s->key, "name")) continue;
+    const char *a = s->old_val, *b = s->new_val;
+    if ((a && (sp_streq(a, "const_set") || sp_streq(a, "autoload") || is_define_method_name(a) || is_define_singleton_method_name(a))) ||
+        (b && (sp_streq(b, "const_set") || sp_streq(b, "autoload") || is_define_method_name(b) || is_define_singleton_method_name(b))))
+      return 0;
+  }
+  return 1;
+}
+static int lr_const_cache_sync(const NodeTable *nt) {
+  if (!lr_const_swaps_harmless(nt)) return 0;
+  unsigned cur_base = nt->version - nt->read_version - nt->str_swap_ver;
+  if (g_lrc_nt == nt && g_lrc_cnt >= 0 && nt->count >= g_lrc_cnt && g_lrc_base_ver == cur_base) {
+    if (nt->count > g_lrc_cnt) {
+      lr_const_cache_scan(nt, g_lrc_cnt, nt->count);
+      g_lrc_cnt = nt->count;
+    }
+    return 1;
+  }
+  anh_free(&g_lrc_roots); memset(&g_lrc_roots, 0, sizeof g_lrc_roots);
+  g_lrc_open = 0;
+  lr_const_cache_scan(nt, 0, nt->count);
+  g_lrc_nt = nt; g_lrc_base_ver = cur_base; g_lrc_cnt = nt->count;
+  return 1;
+}
 static int lr_const_root_undefined(const NodeTable *nt, int n) {
   while (n >= 0 && nt_kind(nt, n) == NK_ConstantPathNode && nt_ref(nt, n, "parent") >= 0) n = nt_ref(nt, n, "parent");
   NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NONE;
   const char *nm = nt_is_const_ref_kind(k) ? nt_str(nt, n, "name") : NULL;
   if (!nm || is_builtin_class_name(nm) || is_builtin_module_const_name(nm)) return 0;
+  if (lr_const_cache_sync(nt)) return !g_lrc_open && !anh_has(&g_lrc_roots, nm);
   for (int id = 0; id < nt->count; id++) {
     NodeKind ik = nt_kind(nt, id);
     const char *in = NULL;
@@ -13952,6 +14060,7 @@ static int lr_const_set_names(const NodeTable *nt, const char *nm) {
 /* Can a constant the program does not write by a literal name come to be,
    from a const_missing or from a const_set or autoload of a computed name? */
 static int lr_const_names_open(const NodeTable *nt) {
+  if (lr_const_cache_sync(nt)) return g_lrc_open;
   for (int id = 0; id < nt->count; id++) {
     NodeKind ik = nt_kind(nt, id);
     const char *nm = ik == NK_DefNode || ik == NK_CallNode ? nt_str(nt, id, "name") : NULL;

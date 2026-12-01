@@ -59,13 +59,12 @@ module Enumerable
       end
       if self.is_a?(Array)
         # an Array is walked again each round, as Array#cycle does (a
-        # change to it between rounds shows)
-        unless empty?
-          r = 0
-          while forever || r < rounds
-            each { |x| yield x }
-            r += 1
-          end
+        # change to it between rounds shows), while it is not empty: a
+        # block that empties it ends the walk
+        r = 0
+        while !empty? && (forever || r < rounds)
+          each { |x| yield x }
+          r += 1
         end
       elsif forever || rounds > 0
         seen = []

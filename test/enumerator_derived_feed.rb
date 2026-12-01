@@ -68,3 +68,45 @@ e8 = [1, 2, 3].each_cons(1)
 e8.feed(:a)
 p [:pk3_p, e8.peek]
 p [:pk3_f2, (begin; e8.feed(:b); :ok; rescue TypeError; :type_error; end)]
+
+# 8. Completed materialized run preserves feed on subsequent exhausted pulls
+e9 = [1].each_cons(1)
+p [:ex_n1, e9.next]
+begin; e9.peek; rescue StopIteration; end
+e9.feed(:a)
+begin; e9.peek; rescue StopIteration; end
+p [:ex_f2, (begin; e9.feed(:b); :ok; rescue TypeError; :type_error; end)]
+
+e10 = [].each_cons(1)
+e10.feed(:a)
+begin; e10.next; rescue StopIteration; end
+p [:em_f1, (begin; e10.feed(:b); :ok; rescue TypeError; :type_error; end)]
+begin; e10.next; rescue StopIteration; end
+p [:em_f2, (begin; e10.feed(:c); :ok; rescue TypeError; :type_error; end)]
+
+# 9. Mutable String#each_byte and #each_char lookahead and feed (live string enumerators)
+s11 = +"ab"
+e11 = s11.each_byte
+p [:eb_p1, e11.peek, e11.peek, e11.next]
+e11.feed(:a)
+p [:eb_p2, e11.peek, e11.peek]
+e11.feed(:b)
+p [:eb_n2, e11.next]
+p [:eb_f3, (begin; e11.feed(:c); :ok; rescue TypeError; :type_error; end)]
+begin; e11.next; rescue StopIteration; end
+e11.feed(:d)
+begin; e11.next; rescue StopIteration; end
+p [:eb_f4, (begin; e11.feed(:e); :ok; rescue TypeError; :type_error; end)]
+
+s12 = +"ab"
+e12 = s12.each_char
+p [:ec_p1, e12.peek, e12.peek, e12.next]
+e12.feed(:a)
+p [:ec_p2, e12.peek, e12.peek]
+e12.feed(:b)
+p [:ec_n2, e12.next]
+p [:ec_f3, (begin; e12.feed(:c); :ok; rescue TypeError; :type_error; end)]
+begin; e12.next; rescue StopIteration; end
+e12.feed(:d)
+begin; e12.next; rescue StopIteration; end
+p [:ec_f4, (begin; e12.feed(:e); :ok; rescue TypeError; :type_error; end)]

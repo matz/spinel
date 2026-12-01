@@ -4926,14 +4926,18 @@ sp_RbVal sp_enum_next_item(sp_Enumerator *e) {SP_GC_ROOT(e);
     return sp_enum_gen_pull(e);
   }
   if (e->peeked) {
+    if (SP_UNLIKELY(e->live && !e->items)) return sp_enum_live_step(e, FALSE);
     e->peeked = FALSE;
     return e->items->data[e->cursor++];
   }
+  if (e->gen_finished) sp_raise_stop_iteration(sp_enum_each_value(e));
   if (e->cursor > 0 && e->has_feed) { e->has_feed = FALSE; e->feed = sp_box_nil(); }
   if (e->endless && e->items && e->items->len > 0 && e->cursor >= e->items->len) e->cursor = 0;
   if (!e->items || e->cursor >= e->items->len) {
     /* (a live Enumerator keeps no items of its own: its run is its own) */
     if (SP_UNLIKELY(e->live)) return sp_enum_live_next(e);
+    if (e->has_feed) { e->has_feed = FALSE; e->feed = sp_box_nil(); }
+    e->gen_finished = TRUE;
     sp_raise_stop_iteration(sp_enum_each_value(e));
   }
   return e->items->data[e->cursor++];
@@ -4952,14 +4956,19 @@ sp_RbVal sp_enum_peek_item(sp_Enumerator *e) {SP_GC_ROOT(e); sp_gc_wb((void*)e);
     if (!e->peeked) { e->peek_val = sp_enum_gen_pull(e); sp_gc_wb((void*)e); e->peeked = TRUE; }
     return e->peek_val;
   }
-  if (e->peeked) return e->items->data[e->cursor];
+  if (e->peeked) {
+    if (SP_UNLIKELY(e->live && !e->items)) return sp_enum_live_step(e, TRUE);
+    return e->items->data[e->cursor];
+  }
+  if (e->gen_finished) sp_raise_stop_iteration(sp_enum_each_value(e));
+  if (e->cursor > 0 && e->has_feed) { e->has_feed = FALSE; e->feed = sp_box_nil(); }
   if (e->endless && e->items && e->items->len > 0 && e->cursor >= e->items->len) { sp_gc_wb((void*)e); e->cursor = 0; }
   if (!e->items || e->cursor >= e->items->len) {
     if (SP_UNLIKELY(e->live)) return sp_enum_live_step(e, TRUE);
-    if (e->cursor > 0 && e->has_feed) { e->has_feed = FALSE; e->feed = sp_box_nil(); }
+    if (e->has_feed) { e->has_feed = FALSE; e->feed = sp_box_nil(); }
+    e->gen_finished = TRUE;
     sp_raise_stop_iteration(sp_enum_each_value(e));
   }
-  if (e->cursor > 0 && e->has_feed) { e->has_feed = FALSE; e->feed = sp_box_nil(); }
   e->peeked = TRUE;
   return e->items->data[e->cursor];
 }
@@ -4967,7 +4976,7 @@ sp_Enumerator *sp_Enumerator_rewind(sp_Enumerator *e) { sp_gc_wb((void*)e);
   if (!e) return NULL;
   if (e->gen == sp_io_codepoint_gen) sp_io_codepoint_rewind(e);
   if (e->gen) { e->fib = NULL; e->gen_finished = FALSE; e->peeked = FALSE; e->gen_result = sp_box_nil(); }
-  else { e->cursor = 0; e->peeked = FALSE; if (SP_UNLIKELY(e->live)) sp_enum_live_rewind(e); }
+  else { e->cursor = 0; e->gen_finished = FALSE; e->peeked = FALSE; if (SP_UNLIKELY(e->live)) sp_enum_live_rewind(e); }
   if (e->is_bsearch) { e->bsearch_lo = 0; e->bsearch_hi = e->items ? e->items->len - 1 : -1; e->bsearch_mid = -1; e->bsearch_waiting = FALSE; e->bsearch_result = sp_box_nil(); e->peeked = FALSE; }
   e->feed = sp_box_nil(); e->has_feed = FALSE;
   return e;

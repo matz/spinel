@@ -20330,8 +20330,11 @@ int desugar_builtins(Compiler *c) {
       nt_node_set_int(nt, copy, "enum_bi", bi);
       nt_node_set_int(nt, copy, "enum_in_copy", -1);
       if (bi >= nbuiltin) nt_node_set_int(nt, copy, "enum_own_def", 1);   /* a reopening's method (desugar_builtin_enum_calls) */
-      for (int j = cbase; j < nt->count; j++)
+      for (int j = cbase; j < nt->count; j++) {
         if (j != copy && nt_kind(nt, j) == NK_CallNode) nt_node_set_int(nt, j, "enum_in_copy", copy);
+        if (nt_kind(nt, j) == NK_CallNode && nt_str(nt, j, "name") && sp_streq(nt_str(nt, j, "name"), "__enum_named"))
+          nt_node_set_str(nt, j, "enum_label", sp_builtin_enum_names[bi]);
+      }
       if (nbn >= cap) { cap *= 2; int *g = (int *)realloc(nb, sizeof(int) * (size_t)cap); if (!g) break; nb = g; }
       nb[nbn++] = copy;
       g_enum_send_copy[bi] = copy;

@@ -14687,9 +14687,18 @@ static int cplan_mm_may_answer(Compiler *c, int call, int k) {
   int mm = cplan_mm_method(c, call, k, 0);
   if (mm >= 0 && cplan_mm_is_default(c, mm)) return 0;
   int r = nt_kind(c->nt, call) == NK_CallNode ? nt_ref(c->nt, call, "receiver") : -1;
-  /* (a builtin class's reopening answers for values the set does not list) */
-  const ClsSet *s = r >= 0 && cplan_call_enforces_vis(c, call) && !class_is_builtin_reopen(c, k) ? cls_fact_node(c, r) : NULL;
-  return !s || (!nt_int(c->nt, call, "mm_split", 0) && cls_set_has(s, k));
+  if (r >= 0 && cplan_call_enforces_vis(c, call)) {
+    if (class_is_builtin_reopen(c, k)) {
+      int cs = c->classes[k].core_slot;
+      if (cs >= 0 && cs != CORE_OBJECT && cs != CORE_BASIC_OBJECT)
+        return !nt_int(c->nt, call, "mm_split", 0) && cls_fact_may_hold_builtin(c, r, cs);
+    }
+    else {
+      const ClsSet *s = cls_fact_node(c, r);
+      if (s) return !nt_int(c->nt, call, "mm_split", 0) && cls_set_has(s, k);
+    }
+  }
+  return 1;
 }
 /* See call_plan.h. */
 int cplan_class_answers_ahead_of_object(Compiler *c, int call, int k, const char *name) {

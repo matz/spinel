@@ -7395,6 +7395,25 @@ static int dynamic_new_fits_initialize(Compiler *c, int imi, int npos, int kwh) 
   return n >= e->nreq && (e->rest || n <= e->nreq + e->nopt);
 }
 /* See compiler.h. */
+int data_new_kw_class(Compiler *c, int k, int imi, int npos) {
+  if (imi < 0 || npos <= 0) return -1;
+  Scope *m = &c->scopes[imi];
+  if (m->def_node < 0 || nt_kind(c->nt, m->def_node) != NK_DefNode) return -1;
+  int kws = callee_declares_kwargs(c, m) || m->kwrest_idx >= 0;
+  if (!kws || m->ps_fwd) return -1;
+  int dk = k;
+  for (int g = 0; dk >= 0 && !c->classes[dk].is_data && g < 64; g++) dk = c->classes[dk].parent;
+  return dk >= 0 && c->classes[dk].is_data ? dk : -1;
+}
+/* The class of data_new_kw_class for such a call's own arguments, which
+   are positionals only. */
+static int dynamic_new_kw_class(Compiler *c, int call_id, int k, int imi) {
+  int argc; const int *av = nt_call_args(c->nt, call_id, &argc);
+  if (nt_argv_has(c->nt, av, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return -1;
+  return data_new_kw_class(c, k, imi, argc);
+}
+static int bind_data_new_keywords(Compiler *c, int call_id, int imi, int dk);
+/* See compiler.h. */
 int dynamic_new_initialize(Compiler *c, int call_id, int k) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, call_id, "receiver");
@@ -7404,6 +7423,7 @@ int dynamic_new_initialize(Compiler *c, int call_id, int k) {
   int argc; const int *av = nt_call_args(nt, call_id, &argc);
   /* (a splat fills what the initialize takes) */
   if (nt_argv_has_splat(nt, av, argc)) return imi;
+  if (dynamic_new_kw_class(c, call_id, k, imi) >= 0) return imi;
   int npos, kwh;
   dynamic_new_arg_counts(c, call_id, &npos, &kwh);
   return dynamic_new_fits_initialize(c, imi, npos, kwh) ? imi : -1;
@@ -7450,6 +7470,8 @@ static int bind_dynamic_new_initializers(Compiler *c, int call_id) {
     }
     if (imi < 0 || imi >= c->nscopes || seen[imi]) continue;
     seen[imi] = 1;
+    int dk = dynamic_new_kw_class(c, call_id, k, imi);
+    if (dk >= 0) { changed |= bind_data_new_keywords(c, call_id, imi, dk); continue; }
     if (!dynamic_new_fits_initialize(c, imi, npos, kwh)) continue;
     changed |= bind_call_params(c, call_id, imi);
   }
@@ -11993,6 +12015,26 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
   }
   wbas_share_step(&changed, &any_changed);
   return any_changed;
+}
+
+/* Each argument types the keyword of initialize imi that its member of
+   Data class dk names, as a keyword of the call does (bind_args_params). */
+static int bind_data_new_keywords(Compiler *c, int call_id, int imi, int dk) {
+  Scope *m = &c->scopes[imi];
+  const ClassInfo *d = &c->classes[dk];
+  int argc; const int *av = nt_call_args(c->nt, call_id, &argc);
+  int changed = 0;
+  for (int a = 0; a < argc && a < d->nmembers; a++) {
+    const char *mn = d->ivars[a] + 1;
+    if (!callee_has_kwarg(c, m, mn)) continue;
+    LocalVar *p = scope_local(m, mn);
+    if (!p) continue;
+    TyKind at = infer_type(c, av[a]);
+    if (at == TY_VOID) at = TY_POLY;
+    if (!param_seed_holds_arg(c, p, av[a], at)) changed |= slot_take(c, p, at, av[a]);
+    changed |= bind_empty_hash_arg(c, p->type, av[a]);
+  }
+  return changed;
 }
 
 static int bind_zsuper_params(Compiler *c, int id, Scope *s, Scope *pm);

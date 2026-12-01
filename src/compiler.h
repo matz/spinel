@@ -2581,6 +2581,14 @@ int        dynamic_new_may_reach(Compiler *c, int call_id, int cid);  /* k.new c
    the call's arm for k runs, where the call can reach k and the initialize
    takes that many arguments. -1 where there is none. */
 int        dynamic_new_initialize(Compiler *c, int call_id, int k);
+/* Data's `new` hands its positional arguments to initialize as keywords
+   named by the members in order, which desugar_data_positional_new writes
+   out for a constant receiver. The Data class whose members name the `npos`
+   positionals, and nothing else, of a `new` on a Class value for class k's
+   own initialize imi, or -1: k is no Data class, imi is no def or takes
+   `...`, or it takes no keyword, where the keywords are one positional
+   Hash. */
+int        data_new_kw_class(Compiler *c, int k, int imi, int npos);
 int        anon_struct_ci_for_value(Compiler *c, int val);  /* k = Struct.new(...) value node */
 const char *struct_call_dup_member(Compiler *c, int callnode);  /* first duplicate member sym name, or NULL */
 const char *sym_static_value(Compiler *c, int node);  /* SymbolNode or sole-symbol local */

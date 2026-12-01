@@ -21,7 +21,7 @@ unchanged except for these hunks, each in its own commit with the reason:
 | `Reline` module | `def_instance_delegators self, :readline`, and the same for `eof?` and `readmultiline` | `def readline(*args, &block) = Reline.readline(*args, &block)`, and the same for the two | the module itself is no accessor the form takes |
 | `Reline::Core`, the readers | `ATTR_READER_NAMES = %i(...).each(&method(:attr_reader))` | the constant, then thirteen `attr_reader` lines | a bound method given as a block is left to run time, where `attr_reader` is not Object's (NoMethodError) |
 | `Reline::Config` | `VARIABLE_NAME_SYMBOLS.each { \|v\| attr_accessor v }` | the twelve `attr_accessor` lines, in the table's order | a loop over a table made by `map` and `tr` is left to run time, so the readers did not exist |
-| `Reline::Unicode::WIDTH_SCANNER`, `Unicode.safe_encode` | `\X` | `[\s\S]` and `/./m` | the regexp engine has no extended grapheme cluster, by design (docs/limitations.md); a combining sequence is measured and repaired per code point, so a line of combining characters may be laid out a column wide |
+| `Reline::Unicode::WIDTH_SCANNER`, `Unicode.calculate_width`, `Unicode.safe_encode` | `\X`, `grapheme_clusters` | `GRAPHEME_LIKE`: a character with the marks, joiner sequences and variation selectors that follow it, or a pair of regional indicators | the regexp engine has no extended grapheme cluster, by design (docs/limitations.md), and the runtime's `grapheme_clusters` answers the characters; the approximation measures and crops what a line editor meets as the gem does (combining marks, emoji sequences, flags), and conjoining Hangul jamo per code point |
 | `Reline::IO.decide_io_gate` | the `case RbConfig::CONFIG['host_os']` with the Windows branch | `Reline::ANSI.new` | see above |
 | `LineEditor#process_auto_indent` | `new_line = ' ' * n + line.lstrip; @buffer_of_lines[line_index] = new_line` | the String stored first, `new_line` read back from the buffer | a String the method goes on using, stored by a computed index through an Array the analysis cannot bound, is refused where a Struct member could take it (`DialogRenderInfo`'s first); the element and the local are one object either way |
 
@@ -30,8 +30,9 @@ Everything else the gem's documentation shows works as in CRuby:
 position query, bracketed paste) and on a pipe, the editing keys, the
 history, `completion_proc`, `pre_input_hook`, the other documented
 accessors, `Reline::Face`, and a module prepended into `LineEditor`.
-`Reline::Unicode.get_mbchar_width` counts a combining character as a
-character of its own (see the `\X` hunk).
+Cursor motion and deletion step over a combining sequence per code point
+where the gem steps per cluster: the editor's other `grapheme_clusters`
+calls are the runtime's, which answer the characters (docs/limitations.md).
 
 To update, replace these files with a newer release's `lib/` (without
 `reline/io/windows.rb`), carry the hunks above over (the commits that made

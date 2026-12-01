@@ -39,7 +39,12 @@ class Reline::Unicode
   NON_PRINTING_END = "\2"
   CSI_REGEXP = /\e\[[\x30-\x3f]*[\x20-\x2f]*[a-zA-Z]/
   OSC_REGEXP = /\e\]\d+(?:;[^;\a\e]+)*(?:\a|\e\\)/
-  WIDTH_SCANNER = /\G(?:(#{NON_PRINTING_START})|(#{NON_PRINTING_END})|(#{CSI_REGEXP})|(#{OSC_REGEXP})|([\s\S]))/o
+  # A character with the marks, joiner sequences and variation selectors that
+  # follow it: what \X, the extended grapheme cluster, would take in the texts
+  # a line editor meets, a pair of regional indicators (a flag) too; the
+  # regexp engine has no \X. Conjoining Hangul jamo count per code point.
+  GRAPHEME_LIKE = /(?:[\u{1F1E6}-\u{1F1FF}]{2}|[\s\S])(?:\p{M}|\u200D[\s\S]|\uFE0F)*/
+  WIDTH_SCANNER = /\G(?:(#{NON_PRINTING_START})|(#{NON_PRINTING_END})|(#{CSI_REGEXP})|(#{OSC_REGEXP})|(#{GRAPHEME_LIKE}))/o
 
   def self.escape_for_print(str)
     str.chars.map! { |gr|
@@ -62,7 +67,7 @@ class Reline::Unicode
     # This code is essentially doing the same thing as
     # `str.encode(utf8, **replace_options).encode(encoding, **replace_options)`
     # but also avoids unnecessary irreversible encoding conversion.
-    converted.gsub(/./m) do |c|
+    converted.gsub(GRAPHEME_LIKE) do |c|
       c.encode(Encoding::UTF_8)
       c
     rescue Encoding::UndefinedConversionError
@@ -121,7 +126,7 @@ class Reline::Unicode
       end
       width
     else
-      str.encode(Encoding::UTF_8).grapheme_clusters.inject(0) { |w, gc|
+      str.encode(Encoding::UTF_8).scan(GRAPHEME_LIKE).inject(0) { |w, gc|
         w + get_mbchar_width(gc)
       }
     end

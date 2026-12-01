@@ -3,6 +3,7 @@
 # keys edit the line as they would on a terminal, and the rendering goes to
 # a pipe that is drained and dropped.
 ENV["TERM"] = "xterm"
+ENV["INPUTRC"] = File::NULL
 require "reline"
 in_r, in_w = IO.pipe
 out_r, out_w = IO.pipe

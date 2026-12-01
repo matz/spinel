@@ -1,4 +1,3 @@
-true
 nil
 12
 false
@@ -11,6 +10,7 @@ false
 1
 "two"
 line_buffer="x" point=1
+patched rerender
 "xtyped"
 2
 0

@@ -1,18 +1,20 @@
 # The documented API around readline, as a shell built on Reline uses it:
 # the delegated accessors and their defaults, the hooks, the history, the
-# editing mode, Face configuration and a module prepended into LineEditor.
+# editing mode, Face configuration and a module prepended into LineEditor,
+# whose override of rerender runs (once reported) as Reline renders.
 ENV["TERM"] = "dumb"
+ENV["INPUTRC"] = File::NULL   # the user's inputrc must not set the history size or the editing mode
 require "reline"
 Reline.output = File.open(File::NULL, "w")
 
 module PromptPrefixRedraw
-  def rerender_all
-    $stdout.puts "patched rerender_all"
+  def rerender
+    $stdout.puts "patched rerender" unless @patched_rerender_seen
+    @patched_rerender_seen = true
     super
   end
 end
 Reline::LineEditor.prepend(PromptPrefixRedraw)
-p Reline::LineEditor.method_defined?(:rerender_all)
 
 Reline::Face.config(:completion_dialog) do |conf|
   conf.define :default, foreground: :white, background: :blue

@@ -249,6 +249,7 @@ int ctor_block_splices(Compiler *c, int id);
 void emit_builtin_new_arms(Compiler *c, int argc, const int *atmp, int rt2, int kt, int boxed, Buf *b);
 int emit_class_new_call(Compiler *c, int id, Buf *b);
 void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b);
+int emit_new_vis_arm(Compiler *c, int id, int ci, int eval_args, Buf *b);
 /* The head of a Class-value `new` switch on `_t<kt>` (an sp_Class, or a
    boxed value when `boxed`), its result `_t<rt2>` seeded nil. A box's
    cls_id selects a constructor only when it holds a Class: an Integer's, a

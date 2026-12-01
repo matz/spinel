@@ -9886,7 +9886,10 @@ static BareArm bare_arm_lookup(Compiler *c, int id, int self) {
   if (undef && !cplan_undef_before(c, id, self, nm)) a.held = 1;
   int row = !answers && !undef && (kern == KERN_LACKS ? basicobject_own_method(nm)
                          : self >= 0        ? mm_answers(c, id, self, nm) || cplan_mixin_name(c, self, nm)
-                         : cs >= 0          ? bop_class_answers(nm, argc, blk) || mm_object_answers(c, id, nm, 1)
+                         : cs >= 0          ? bop_class_answers(nm, argc, blk) ||
+                                                (!comp_class_is_module(c, &c->classes[cs]) && core_class_value_answers("Class#", nm)) ||
+                                                core_class_value_answers("Module#", nm) ||
+                                                mm_object_answers(c, id, nm, 1)
                                             : bop_find(BOP_KERNEL, nm, argc, blk) != NULL || builtin_object_method_known(nm) ||
                                                 is_kernel_module_function(nm) || kernel_private_method(nm));
   if (row && (!pub || (a.priv = (unsigned char)bare_pub_vis(c, id, ci, cs >= 0, nm, -1, 0)) == SP_VIS_PUBLIC)) {
@@ -19085,8 +19088,22 @@ int cplan_builtin_reopen_vis_class(Compiler *c, int id, TyKind rt, const char *n
 }
 
 static void cplan_resolve_cmethod_vis_refusal(Compiler *c, int id, int vrecv, const char *vnm, CplanVisRefusal *out) {
-  int cid = class_recv_static_ci(c, vrecv);
-  if (cid < 0) cid = self_class_static_ci(c, vrecv);
+  int cid = vrecv >= 0 ? class_recv_static_ci(c, vrecv) : -1;
+  if (cid < 0 && vrecv >= 0) cid = self_class_static_ci(c, vrecv);
+  if (cid < 0 && (vrecv < 0 || (nt_kind(c->nt, vrecv) == NK_SelfNode && !nt_pass_flag(c->nt, vrecv, NT_PF_SCLASS_VALUE))) &&
+      ie_class_of(c, id) < 0 && nt_str(c->nt, id, "vis_enforce")) {
+    Scope *s = comp_scope_of(c, id);
+    if (s && s->is_cmethod && s->class_id >= 0 && s->class_id < c->nclasses) {
+      int k = s->class_id, opened = 0;
+      if (!comp_class_is_module(c, &c->classes[k])) {
+        int nd = 0;
+        const int *ds = comp_descendants(c, k, &nd);
+        for (int i = 0; i < nd; i++)
+          if (ds[i] != k && cplan_cmethod_visible(c, id, ds[i], vnm)) { opened = 1; break; }
+      }
+      if (!opened) cid = k;
+    }
+  }
   if (cid < 0 || cid >= c->nclasses || cplan_cmethod_visible(c, id, cid, vnm)) {
     out->kind = CVR_NONE;
     return;
@@ -19155,7 +19172,7 @@ void cplan_vis_refusal_finish(Compiler *c, int id, CplanVisRefusal *out) {
                  strncmp(vnm, "__enum_", 7) != 0 &&
                  (vrecv < 0 ? self_is_main(c, id) : !send_blind_recv_owns(c, id, vrecv, comp_ntype(c, vrecv), vnm));
   int at_main = top_priv && (vrecv < 0 || plain);
-  if (vnm && vcid < 0 && vrecv >= 0 && !at_main) {
+  if (vnm && vcid < 0 && (vrecv >= 0 || stamped) && !at_main) {
     cplan_resolve_cmethod_vis_refusal(c, id, vrecv, vnm, out);
     return;
   }

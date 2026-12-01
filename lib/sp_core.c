@@ -258,7 +258,8 @@ sp_int sp_str_to_i_base(const char *s, sp_int base) {SP_GC_ROOT_STR(s);
    leading/trailing whitespace, requires at least one valid digit,
    rejects trailing junk. Accepts an optional leading `+` / `-`. */
 sp_int sp_str_to_i_strict(const char *s) {SP_GC_ROOT_STR(s);
-  if (!s) sp_raise_cls("ArgumentError", "invalid value for Integer(): nil");
+  /* nil does not convert: CRuby's TypeError, not a parse failure */
+  if (!s) sp_raise_cls("TypeError", "can't convert nil into Integer");
   /* an embedded NUL makes the Ruby string longer than its C prefix: CRuby
      rejects it, a C-string scan would silently parse the prefix. */
   if (strlen(s) != sp_str_byte_len(s))
@@ -276,7 +277,10 @@ sp_int sp_str_to_i_strict(const char *s) {SP_GC_ROOT_STR(s);
    rejection answers nil instead of raising (#3718); `*none` says so. */
 static sp_int sp_str_to_i_base_impl(const char *s, sp_int base, int lenient, int *none) {SP_GC_ROOT_STR(s);
 #define SP_INT_REJECT(cls, msg) do { if (lenient) { *none = 1; return 0; } sp_raise_cls(cls, msg); } while (0)
-  if (!s) SP_INT_REJECT("ArgumentError", "invalid value for Integer(): nil");
+  /* nil is the bare form's TypeError (sp_str_to_i_strict), and base 0 is no
+     base; with a base CRuby rejects a non-String as such */
+  if (!s && base == 0) SP_INT_REJECT("TypeError", "can't convert nil into Integer");
+  if (!s) SP_INT_REJECT("ArgumentError", "base specified for non string value");
   /* an embedded NUL makes the Ruby string longer than its C prefix: CRuby
      rejects it, a C-string scan would silently parse the prefix. */
   if (strlen(s) != sp_str_byte_len(s))

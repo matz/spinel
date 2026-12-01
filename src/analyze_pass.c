@@ -18751,11 +18751,7 @@ static void ewo_scan_pushes(Compiler *c, int id, const char *memo, TyKind *acc) 
       for (int k = 0; k < an; k++) *acc = ty_unify(*acc, infer_type(c, argv[k]));
     }
   }
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) { int ch = nt_ref_at(nt, id, i); if (ch >= 0) ewo_scan_pushes(c, ch, memo, acc); }
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) { int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int k = 0; k < n; k++) if (ids[k] >= 0) ewo_scan_pushes(c, ids[k], memo, acc); }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) ewo_scan_pushes(c, _ch, memo, acc); }
 }
 
 /* An empty `[]` passed to a yielding user method takes the element kind the
@@ -18790,11 +18786,7 @@ static void yarg_scan_pushes(Compiler *c, int id, const char *memo, TyKind *acc,
       }
     }
   }
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) { int ch = nt_ref_at(nt, id, i); if (ch >= 0) yarg_scan_pushes(c, ch, memo, acc, open); }
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) { int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int k = 0; k < n; k++) if (ids[k] >= 0) yarg_scan_pushes(c, ids[k], memo, acc, open); }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) yarg_scan_pushes(c, _ch, memo, acc, open); }
 }
 
 /* the kinds narrow_empty_array_args_by_yield stamps an empty literal with */
@@ -24583,10 +24575,7 @@ void cr_collect_calls(Compiler *c, const NodeTable *nt, int id,
   if (g_cr_typed && (nt_is_super_kind(ty_k))) cr_add_targets(c, id, 1, out, n, cap);
   if (k0 == NK_CallNode || nt_implied_possible(nt, id)) cr_collect_implied(c, nt, id, out, n, cap);
   int inner_self = instance_self && !nt_is_block_kind(k0);
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) { int ch = nt_ref_at(nt, id, i); if (ch >= 0) cr_collect_calls(c, nt, ch, out, n, cap, inner_self); }
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) { int nn = 0; const int *ids = nt_arr_at(nt, id, i, &nn); for (int k = 0; k < nn; k++) if (ids[k] >= 0) cr_collect_calls(c, nt, ids[k], out, n, cap, inner_self); }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) cr_collect_calls(c, nt, _ch, out, n, cap, inner_self); }
 }
 
 /* Mark each method scope reachable via transitive call-graph BFS.
@@ -24998,14 +24987,7 @@ static int bi_round(Compiler *c) {
   bi_rw.limit = n > (INT_MAX - 1024) / 4 ? INT_MAX : 4 * n + 1024;
   for (int id = 0; id < n; id++) {
     bi_rw.pos[id] = -1;
-    int nr = nt_num_refs(nt, id);
-    for (int i = 0; i < nr; i++) { int ch = nt_ref_at(nt, id, i); if (ch >= 0 && ch < n) bi_rw.ref[ch] = 1; }
-    int na = nt_num_arrs(nt, id);
-    for (int i = 0; i < na; i++) {
-      int m = 0;
-      const int *ids = nt_arr_at(nt, id, i, &m);
-      for (int j = 0; j < m; j++) if (ids[j] >= 0 && ids[j] < n) bi_rw.ref[ids[j]] = 1;
-    }
+    { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (_ch >= 0 && _ch < n) bi_rw.ref[_ch] = 1; }
   }
   bi_rw.n = 0; bi_rw.npe = 0; bi_rw.nce = 0;
   for (int id = 0; id < n; id++)
@@ -25074,13 +25056,7 @@ static TyKind bigint_node_type(Compiler *c, int id) {
 }
 static int bigint_child_typed(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) { int ch = nt_ref_at(nt, id, i); if (ch >= 0 && bigint_node_type(c, ch) == TY_BIGINT) return 1; }
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, id, i, &m);
-    for (int j = 0; j < m; j++) if (ids[j] >= 0 && bigint_node_type(c, ids[j]) == TY_BIGINT) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (_ch >= 0 && bigint_node_type(c, _ch) == TY_BIGINT) return 1; }
   return 0;
 }
 

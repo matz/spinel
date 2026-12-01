@@ -26569,13 +26569,7 @@ static int *an_build_parent_index(const NodeTable *nt, int n0) {
   if (!parent) return NULL;
   for (int i = 0; i < n0; i++) parent[i] = -1;
   for (int p = 0; p < n0; p++) {
-    int nr = nt_num_refs(nt, p);
-    for (int i = 0; i < nr; i++) { int ch = nt_ref_at(nt, p, i); if (ch >= 0 && ch < n0) parent[ch] = p; }
-    int na = nt_num_arrs(nt, p);
-    for (int i = 0; i < na; i++) {
-      int cnt = 0; const int *ids = nt_arr_at(nt, p, i, &cnt);
-      for (int j = 0; j < cnt; j++) if (ids[j] >= 0 && ids[j] < n0) parent[ids[j]] = p;
-    }
+    { int _ch; for (NtChildIter _ci = nt_children(nt, p); nt_child_next(nt, &_ci, &_ch); ) if (_ch >= 0 && _ch < n0) parent[_ch] = p; }
   }
   return parent;
 }
@@ -31192,12 +31186,7 @@ static int mms_hold(Compiler *c, NodeTable *nt, int sp, const char *tag, int val
 static int mms_proc_writes(Compiler *c, const NodeTable *nt, int id, const char *nm) {
   if (id < 0) return 0;
   if (nt_is_block_kind(nt_kind(nt, id))) return subtree_writes_var(c, id, nm, VW_LOCAL);
-  for (int i = 0; i < nt_num_refs(nt, id); i++)
-    if (mms_proc_writes(c, nt, nt_ref_at(nt, id, i), nm)) return 1;
-  for (int i = 0; i < nt_num_arrs(nt, id); i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) if (mms_proc_writes(c, nt, ids[j], nm)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (mms_proc_writes(c, nt, _ch, nm)) return 1; }
   return 0;
 }
 /* `__mm_why`, the reason the last call of a method_missing for a call that
@@ -33567,12 +33556,7 @@ static int cbi_hands_block_to_ie(const NodeTable *nt, int n, const char *bp, int
       if (e < 0 ? !bp : (en && bp && sp_streq(en, bp))) return 1;
     }
   }
-  for (int i = 0; i < nt_num_refs(nt, n); i++)
-    if (cbi_hands_block_to_ie(nt, nt_ref_at(nt, n, i), bp, any_self, depth + 1)) return 1;
-  for (int i = 0; i < nt_num_arrs(nt, n); i++) {
-    int an = 0; const int *av = nt_arr_at(nt, n, i, &an);
-    for (int j = 0; j < an; j++) if (cbi_hands_block_to_ie(nt, av[j], bp, any_self, depth + 1)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (cbi_hands_block_to_ie(nt, _ch, bp, any_self, depth + 1)) return 1; }
   return 0;
 }
 
@@ -34320,12 +34304,7 @@ static int cev_block_shares_ivar(const NodeTable *nt, int n, const int *hits, in
       if (cbi_access_kind(nt, hits[h], &hv) >= 0 && hv && sp_streq(hv, iv)) return 1;
     }
   }
-  for (int i = 0; i < nt_num_refs(nt, n); i++)
-    if (cev_block_shares_ivar(nt, nt_ref_at(nt, n, i), hits, nhits)) return 1;
-  for (int i = 0; i < nt_num_arrs(nt, n); i++) {
-    int an = 0; const int *av = nt_arr_at(nt, n, i, &an);
-    for (int j = 0; j < an; j++) if (cev_block_shares_ivar(nt, av[j], hits, nhits)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (cev_block_shares_ivar(nt, _ch, hits, nhits)) return 1; }
   return 0;
 }
 
@@ -38379,12 +38358,7 @@ static int dmu_blocked(const NodeTable *nt, int node, const char *const *names, 
      block's, which only declines the loop) */
   if ((nt_is_lvar_write_kind(k)) && dmu_is_name(nt_str(nt, node, "name"), names, nn)) return 1;
   int d = depth + (nt_is_block_kind(k));
-  for (int j = 0; j < nt_num_refs(nt, node); j++)
-    if (dmu_blocked(nt, nt_ref_at(nt, node, j), names, nn, d)) return 1;
-  for (int j = 0; j < nt_num_arrs(nt, node); j++) {
-    int an = 0; const int *ids = nt_arr_at(nt, node, j, &an);
-    for (int m = 0; m < an; m++) if (dmu_blocked(nt, ids[m], names, nn, d)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (dmu_blocked(nt, _ch, names, nn, d)) return 1; }
   return 0;
 }
 /* How many define_methods node calls (outside a method of the body), each

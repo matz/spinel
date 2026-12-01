@@ -1945,12 +1945,7 @@ static int sn_runs_no_code(Compiler *c, int n, NodeKind rk, const char *nm, int 
     default:
       return 0;
   }
-  for (int i = 0; i < nt_num_refs(nt, n); i++)
-    if (!sn_runs_no_code(c, nt_ref_at(nt, n, i), rk, nm, wrote)) return 0;
-  for (int i = 0; i < nt_num_arrs(nt, n); i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) if (!sn_runs_no_code(c, ids[j], rk, nm, wrote)) return 0;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (!sn_runs_no_code(c, _ch, rk, nm, wrote)) return 0; }
   return 1;
 }
 

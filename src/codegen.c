@@ -315,13 +315,7 @@ static int poll_local_on_heap(Compiler *c, int n) {
 }
 static int poll_pure_kids(Compiler *c, int n, int ret_ok, int stores) {
   const NodeTable *nt = c->nt;
-  int nr = nt_num_refs(nt, n);
-  for (int i = 0; i < nr; i++) { int ch = nt_ref_at(nt, n, i); if (ch >= 0 && !poll_pure_node(c, ch, ret_ok, stores)) return 0; }
-  int na = nt_num_arrs(nt, n);
-  for (int i = 0; i < na; i++) {
-    int an = 0; const int *av = nt_arr_at(nt, n, i, &an);
-    for (int j = 0; j < an; j++) if (av[j] >= 0 && !poll_pure_node(c, av[j], ret_ok, stores)) return 0;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (_ch >= 0 && !poll_pure_node(c, _ch, ret_ok, stores)) return 0; }
   return 1;
 }
 /* Is a call of nm reaching only pure methods (every method of the name)? */
@@ -3419,12 +3413,7 @@ int operand_may_change_string(Compiler *c, int n) {
     const CallPlan p = cplan_user(c, n);
     if (!nm || sp_str_mutator(nm, 0) || bop_name_mutates(nm, 0) || p.mi >= 0 || p.dispatch != CP_NONE) return 1;
   }
-  for (int i = 0; i < nt_num_refs(nt, n); i++)
-    if (operand_may_change_string(c, nt_ref_at(nt, n, i))) return 1;
-  for (int i = 0; i < nt_num_arrs(nt, n); i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) if (operand_may_change_string(c, ids[j])) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (operand_may_change_string(c, _ch)) return 1; }
   return 0;
 }
 
@@ -8756,17 +8745,7 @@ void proc_collect_locals(Compiler *c, int id, NameSet *locals) {
   if (ty_k == NK_NONE) return;
   if (nt_is_lvar_write_kind(ty_k))
     nameset_add(locals, nt_str(c->nt, id, "name"));
-  int nr = nt_num_refs(c->nt, id);
-  for (int i = 0; i < nr; i++) {
-    int ch = nt_ref_at(c->nt, id, i);
-    if (ch >= 0 && !nt_is_block_kind(nt_kind(c->nt, ch))) proc_collect_locals(c, ch, locals);
-  }
-  int na = nt_num_arrs(c->nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(c->nt, id, i, &n);
-    for (int k = 0; k < n; k++)
-      if (ids[k] >= 0 && !nt_is_block_kind(nt_kind(c->nt, ids[k]))) proc_collect_locals(c, ids[k], locals);
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(c->nt, id); nt_child_next(c->nt, &_ci, &_ch); ) if (_ch >= 0 && !nt_is_block_kind(nt_kind(c->nt, _ch))) proc_collect_locals(c, _ch, locals); }
 }
 
 /* Collect the parameter names declared by a block/lambda node (requireds,
@@ -8783,10 +8762,7 @@ static void collect_numbered_reads(Compiler *c, int id, NameSet *out) {
     const char *nm = nt_str(c->nt, id, "name");
     if (nm) nameset_add(out, nm);
   }
-  int nr = nt_num_refs(c->nt, id);
-  for (int i = 0; i < nr; i++) { int ch = nt_ref_at(c->nt, id, i); if (ch >= 0) collect_numbered_reads(c, ch, out); }
-  int na = nt_num_arrs(c->nt, id);
-  for (int i = 0; i < na; i++) { int n = 0; const int *ids = nt_arr_at(c->nt, id, i, &n); for (int j = 0; j < n; j++) if (ids[j] >= 0) collect_numbered_reads(c, ids[j], out); }
+  { int _ch; for (NtChildIter _ci = nt_children(c->nt, id); nt_child_next(c->nt, &_ci, &_ch); ) collect_numbered_reads(c, _ch, out); }
 }
 static void collect_block_param_names(Compiler *c, int blk, NameSet *out) {
   const NodeTable *nt = c->nt;
@@ -8856,10 +8832,7 @@ static void collect_locals_deep(Compiler *c, int id, NameSet *out) {
     }
   }
   if (nt_is_block_kind(ty_k)) collect_block_param_names(c, id, out);
-  int nr = nt_num_refs(c->nt, id);
-  for (int i = 0; i < nr; i++) { int ch = nt_ref_at(c->nt, id, i); if (ch >= 0) collect_locals_deep(c, ch, out); }
-  int na = nt_num_arrs(c->nt, id);
-  for (int i = 0; i < na; i++) { int n = 0; const int *ids = nt_arr_at(c->nt, id, i, &n); for (int k = 0; k < n; k++) if (ids[k] >= 0) collect_locals_deep(c, ids[k], out); }
+  { int _ch; for (NtChildIter _ci = nt_children(c->nt, id); nt_child_next(c->nt, &_ci, &_ch); ) collect_locals_deep(c, _ch, out); }
 }
 
 /* The names a proc body reads and binds through a lazy chain held in a
@@ -9064,10 +9037,7 @@ void proc_collect_used(Compiler *c, int id, NameSet *out) {
   Scope *fs = zs || ty_k == NK_SuperNode ? comp_scope_of(c, id) : NULL;
   for (int i = 0; zs && fs && i < fs->nparams; i++) nameset_add(out, fs->pnames[i]);
   if (fs && fs->blk_param && fs->blk_param[0]) nameset_add(out, fs->blk_param);
-  int nr = nt_num_refs(c->nt, id);
-  for (int i = 0; i < nr; i++) { int ch = nt_ref_at(c->nt, id, i); if (ch >= 0) proc_collect_used(c, ch, out); }
-  int na = nt_num_arrs(c->nt, id);
-  for (int i = 0; i < na; i++) { int n = 0; const int *ids = nt_arr_at(c->nt, id, i, &n); for (int k = 0; k < n; k++) if (ids[k] >= 0) proc_collect_used(c, ids[k], out); }
+  { int _ch; for (NtChildIter _ci = nt_children(c->nt, id); nt_child_next(c->nt, &_ci, &_ch); ) proc_collect_used(c, _ch, out); }
 }
 
 /* The ParametersNode of a proc-creating node. A `->{}` LambdaNode carries it
@@ -9473,17 +9443,7 @@ int fiber_body_uses_self(Compiler *c, int id) {
      here. Stopping at the block left the outer fiber without self and the
      inner's `_t->self_ptr = self` naming a variable the outer never had
      (#4620). proc_body_uses_self has always walked through. */
-  int nr = nt_num_refs(c->nt, id);
-  for (int i = 0; i < nr; i++) {
-    int ch = nt_ref_at(c->nt, id, i);
-    if (ch >= 0 && fiber_body_uses_self(c, ch)) return 1;
-  }
-  int na = nt_num_arrs(c->nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(c->nt, id, i, &n);
-    for (int k = 0; k < n; k++)
-      if (ids[k] >= 0 && fiber_body_uses_self(c, ids[k])) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(c->nt, id); nt_child_next(c->nt, &_ci, &_ch); ) if (_ch >= 0 && fiber_body_uses_self(c, _ch)) return 1; }
   return 0;
 }
 

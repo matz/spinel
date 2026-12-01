@@ -5308,6 +5308,14 @@ static int emit_recv_class_value(Compiler *c, int id, Buf *b, const NodeTable *n
   return 0;
 }
 
+/* A class value's name reader renders its C name; where the call is read as
+   a handle (a `.to_s` on it under --share-strings), the handle of that name */
+static int cls_reader_handle_open(Compiler *c, int id, const char *name, Buf *b) {
+  if (repr_of(c, id).as_ty != TY_STRBUF) return 0;
+  buf_puts(b, is_class_name_name(name) ? "SP_STR_HDL(sp_str_frozen_name(" : "SP_STR_HDL((");
+  return 1;
+}
+
 int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   /* SomeClass.superclass -> the parent class as sp_Class value */
   if (recv >= 0 && argc == 0 && sp_streq(name, "superclass") &&
@@ -5429,9 +5437,11 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           return 1;
         }
       }
+      int hdl = cls_reader_handle_open(c, id, name, b);
       buf_printf(b, "({ sp_Class _cl%d = ", _clt); emit_expr(c, recv, b);
       buf_printf(b, "; %s(_cl%d); })",
                  comp_class_reader_fn(c, name, 0), _clt);
+      if (hdl) buf_puts(b, "))");
       return 1;
     }
     if (sp_streq(name, "nil?")) {
@@ -6631,20 +6641,24 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
          (emit_exc_cls_name_pick); Module#name for any other class */
       if (!bi && exc_recv && is_class_name_name(name) && exc_cls_name_definers(c, id, name, 1)) {
         int tk = ++g_tmp, tr = ++g_tmp;
+        int hdl = cls_reader_handle_open(c, id, name, b);
         buf_printf(b, "({ sp_Class _t%d = ", tk); emit_expr(c, recv, b);
         buf_printf(b, "; const char *_t%d = NULL; do { ", tr);
         emit_exc_cls_name_pick(c, id, name, tk, tr, TY_STRING, 0, 1, b);
         buf_printf(b, "_t%d = %s(_t%d); } while (0); _t%d; })", tr, comp_class_reader_fn(c, name, 0), tk, tr);
+        if (hdl) buf_puts(b, "))");
         return 1;
       }
       /* every .class now yields an sp_Class (the poly path included, via
          sp_poly_class_val): stringify uniformly. */
       int _clt = ++g_tmp;
+      int hdl = cls_reader_handle_open(c, id, name, b);
       buf_printf(b, "({ sp_Class _cl%d = ", _clt); emit_expr(c, recv, b);
       /* inspect carries a keyword-init Struct class's suffix; to_s stays the
          bare name (#3947), and name is nil for an anonymous class (#4031) */
       buf_printf(b, "; %s(_cl%d); })",
                  comp_class_reader_fn(c, name, bi), _clt);
+      if (hdl) buf_puts(b, "))");
     }
     else if (class_recv.as_ty == TY_STRING && class_recv.kind == RK_PTR) emit_expr(c, recv, b);
     else return 0;

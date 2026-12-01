@@ -16705,19 +16705,45 @@ int elab_class_kernel(Compiler *c, int cls) {
 int elab_is_recorded(const Compiler *c) {
   return c && c->lrec && c->lrec->recorded;
 }
-int elab_class_is_basic_root(Compiler *c, int cls) {
+void elab_fill_basic_roots(Compiler *c, signed char *out) {
+  int n = c->nclasses;
+  if (n <= 0) return;
   LoadRecord *r = c->lrec;
-  if (!r || !r->recorded || cls < 0 || cls >= c->nclasses) return ELAB_UNKNOWN;
-  if (cls == comp_core_class(c, CORE_BASIC_OBJECT)) return ELAB_NO;
-  int ref, core = -1, root = lr_chain_root(c, cls, NULL, NULL, &ref);
-  if (root == LR_ROOT_BASIC) return ELAB_YES;
-  if (root == LR_ROOT_OBJECT || root == LR_ROOT_MODULE) return ELAB_NO;
-  if (root == LR_ROOT_NAMED) {
-    int t = elab_class_ref_at(c, ref, &core);
-    if (core == CORE_BASIC_OBJECT) return ELAB_YES;
-    if (core >= 0 || t >= 0) return ELAB_NO;
+  if (!r || !r->recorded) { memset(out, -1, (size_t)n); return; }
+  memset(out, -2, (size_t)n);
+  int bo = comp_core_class(c, CORE_BASIC_OBJECT);
+  int *path = sp_xmalloc((size_t)n * sizeof(int));
+  for (int cls = 0; cls < n; cls++) {
+    if (out[cls] != -2) continue;
+    if (cls == bo) { out[cls] = 0; continue; }
+    int len = 0;
+    signed char res = -1;
+    for (int a = cls; ; ) {
+      if (a == LR_MAIN) { res = 0; break; }
+      if (a < 0 || a >= n) { res = -1; break; }
+      if (a == bo) { res = 1; break; }
+      if (out[a] != -2) { res = out[a] == -3 ? -1 : out[a]; break; }
+      out[a] = -3;
+      path[len++] = a;
+      int dn = c->classes[a].def_node;
+      if (dn >= 0 ? class_def_is_module(c->nt, dn) : is_builtin_module_name(c->classes[a].name)) { res = 0; break; }
+      if (a == cls && c->classes[a].is_builtin_const) { res = -1; break; }
+      LrClass *k = lr_class(r, a);
+      /* Deferred/unplaced classes writing a superclass have no recorded sup:
+         leave unknown (-1) so class_is_blank_slate keeps its written-name fallback. */
+      if (class_def_super(c->nt, dn) >= 0 && (!k || !k->has_sup)) { res = -1; break; }
+      if (k && k->has_sup && lr_later(c, &k->sup, k->sup_ref) < 0) {
+        int core = -1, t = elab_class_ref_at(c, k->sup_ref, &core);
+        if (core == CORE_BASIC_OBJECT) res = 1;
+        else if (core >= 0 || t >= 0) res = 0;
+        else res = -1;
+        break;
+      }
+      a = lr_super(c, a);
+    }
+    for (int i = 0; i < len; i++) out[path[i]] = res;
   }
-  return ELAB_UNKNOWN;
+  free(path);
 }
 /* Does a mixin of class cls's, at node in the body whose header is open, run in a reopening of cls (a body that is
    not the statement that made the class) that may run once an object of cls, or of a class below it, exists? A

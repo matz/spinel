@@ -2,12 +2,15 @@
 1: equal?=true obj=false basic=true
 2: equal?=true obj=false basic=true
 3: equal?=true obj=false basic=true
-superclasses: BasicObject, X, BasicObject, BasicObject
+superclasses: BasicObject, X, BasicObject, BasicObject, BasicObject
 [Y, BasicObject]
+[Q, BasicObject]
 X.to_s NME
 Z.frozen? NME
 Y.nil? NME
+Q.to_s NME
 C.object_id NME
 Y.class NME
+[:def_ok, true, false]
 shadow: shadow obj=true nil=false frozen=false
-[:hi, :hi, :ok, :dyn]
+[:hi, :hi, :ok, :qok, :dyn]

@@ -4241,6 +4241,10 @@ static int defined_value_parent(const NodeTable *nt, int par) {
   }
   return 0;
 }
+/* CRuby freezes every defined? answer string (G476). */
+static void emit_defined_label(Buf *b, const char *s) {
+  emit_str_literal_n(b, s, strlen(s), 1);
+}
 /* (see the ConstantPathNode arm of emit_defined_expr) */
 static int defined_value_path(Compiler *c, int v, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -4279,12 +4283,18 @@ static int defined_value_path(Compiler *c, int v, Buf *b) {
   for (int k = 0; k < c->nclasses; k++) {
     if (k == obj_k) continue;
     int ci2 = const_path_value_const(c, k, nm, cands, ncands);
-    if (ci2 >= 0 && const_has_flag(&c->consts[ci2]))
-      buf_printf(b, " case %d: if (cst_%s__set) _t%d_r = SPL(\"constant\"); break;", k, c->consts[ci2].name, tk);
-    else if (ci2 >= 0 && DVP_PTR(ci2) && !an_const_read_finds(c, v, c->consts[ci2].name))
-      buf_printf(b, " case %d: if (cst_%s) _t%d_r = SPL(\"constant\"); break;", k, c->consts[ci2].name, tk);
-    else if (ci2 >= 0 || const_path_value_class(c, k, nm) >= 0)
-      buf_printf(b, " case %d: _t%d_r = SPL(\"constant\"); break;", k, tk);
+    if (ci2 >= 0 && const_has_flag(&c->consts[ci2])) {
+      buf_printf(b, " case %d: if (cst_%s__set) _t%d_r = ", k, c->consts[ci2].name, tk);
+      emit_defined_label(b, "constant"); buf_puts(b, "; break;");
+    }
+    else if (ci2 >= 0 && DVP_PTR(ci2) && !an_const_read_finds(c, v, c->consts[ci2].name)) {
+      buf_printf(b, " case %d: if (cst_%s) _t%d_r = ", k, c->consts[ci2].name, tk);
+      emit_defined_label(b, "constant"); buf_puts(b, "; break;");
+    }
+    else if (ci2 >= 0 || const_path_value_class(c, k, nm) >= 0) {
+      buf_printf(b, " case %d: _t%d_r = ", k, tk);
+      emit_defined_label(b, "constant"); buf_puts(b, "; break;");
+    }
   }
   free(cands);
   /* (Object: a top-level constant or class) */
@@ -4293,8 +4303,14 @@ static int defined_value_path(Compiler *c, int v, Buf *b) {
     int ob = builtin_class_id("Object");
     buf_printf(b, " case %d:", ob);
     if (obj_k >= 0 && obj_k != ob) buf_printf(b, " case %d:", obj_k);
-    if (topc && const_has_flag(topc)) buf_printf(b, " if (cst_%s__set) _t%d_r = SPL(\"constant\"); break;", topc->name, tk);
-    else buf_printf(b, " _t%d_r = SPL(\"constant\"); break;", tk);
+    if (topc && const_has_flag(topc)) {
+      buf_printf(b, " if (cst_%s__set) _t%d_r = ", topc->name, tk);
+      emit_defined_label(b, "constant"); buf_puts(b, "; break;");
+    }
+    else {
+      buf_printf(b, " _t%d_r = ", tk);
+      emit_defined_label(b, "constant"); buf_puts(b, "; break;");
+    }
   }
   buf_printf(b, " default: break; } _t%d_r; })", tk);
   return 1;
@@ -4356,7 +4372,8 @@ static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       int gcid;
       if (holder_ivar_side(c, v, &gcid) != IVS_CLASS) gcid = -1;
       if (gcid >= 0 && inm && comp_class_ivar_index(&c->classes[gcid], inm) >= 0 && civ_defined_probed(c, inm)) {
-        buf_printf(b, "(civ_%s_%s__set ? SPL(\"instance-variable\") : NULL)", c->classes[gcid].name, iv_c(inm + 1));
+        buf_printf(b, "(civ_%s_%s__set ? ", c->classes[gcid].name, iv_c(inm + 1));
+        emit_defined_label(b, "instance-variable"); buf_puts(b, " : NULL)");
         return 1;
       }
       /* in an instance method, a slot nothing has set yet is not defined
@@ -4368,7 +4385,8 @@ static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, 
            poly_ivar_unset_marked(c, dcid, comp_inst_ivar_index(&c->classes[dcid], inm)))) {
         char ex[200], tb[300];
         snprintf(ex, sizeof ex, "%s%siv_%s", g_self, g_self_deref, iv_c(inm + 1));
-        buf_printf(b, "(%s ? SPL(\"instance-variable\") : NULL)", ivar_set_test(c, dcid, inm, ex, tb, sizeof tb));
+        buf_printf(b, "(%s ? ", ivar_set_test(c, dcid, inm, ex, tb, sizeof tb));
+        emit_defined_label(b, "instance-variable"); buf_puts(b, " : NULL)");
         return 1;
       }
     }
@@ -4376,8 +4394,10 @@ static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       /* set or not is a run-time question: the cvar's __set flag */
       HolderRef h;
       Buf ref; memset(&ref, 0, sizeof ref);
-      if (holder_of_node_in(c, v, g_class_body_id, &h) && h.idx >= 0 && holder_slot_buf(c, &h, &ref))
-        buf_printf(b, "(%s__set ? SPL(\"class variable\") : NULL)", ref.p);
+      if (holder_of_node_in(c, v, g_class_body_id, &h) && h.idx >= 0 && holder_slot_buf(c, &h, &ref)) {
+        buf_printf(b, "(%s__set ? ", ref.p);
+        emit_defined_label(b, "class variable"); buf_puts(b, " : NULL)");
+      }
       else buf_puts(b, "NULL");
       free(ref.p);
       return 1;
@@ -4422,14 +4442,15 @@ static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         emit_defined_seg_test(c, reads[k], b);
       }
       if (n < 1) buf_puts(b, "0");
-      buf_puts(b, " ? SPL(\"constant\") : NULL)");
+      buf_puts(b, " ? "); emit_defined_label(b, "constant"); buf_puts(b, " : NULL)");
       return 1;
     }
     else if (vk == NK_ConstantReadNode) {
       const char *cn = const_key_at(c, v);
       /* a constant not assigned yet is not defined: asked at run time */
       if (cn && const_has_flag(comp_const(c, cn))) {
-        buf_printf(b, "(cst_%s__set ? SPL(\"constant\") : NULL)", cn);
+        buf_printf(b, "(cst_%s__set ? ", cn);
+        emit_defined_label(b, "constant"); buf_puts(b, " : NULL)");
         return 1;
       }
       if (cn) {
@@ -4446,7 +4467,8 @@ static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     else if (vk == NK_ConstantPathNode && nt_kind(nt, nt_ref(nt, v, "parent")) == NK_ConstantReadNode &&
              sp_streq(nt_str(nt, nt_ref(nt, v, "parent"), "name"), "Socket") && sp_feature_required("socket")) {
       /* Socket's constants are the system's: the run time asks its table */
-      buf_printf(b, "(sp_sock_const(\"%s\") >= 0 ? SPL(\"constant\") : NULL)", nt_str(nt, v, "name"));
+      buf_printf(b, "(sp_sock_const(\"%s\") >= 0 ? ", nt_str(nt, v, "name"));
+      emit_defined_label(b, "constant"); buf_puts(b, " : NULL)");
       return 1;
     }
     else if (vk == NK_ConstantPathNode && process_platform_path(c, v)) {
@@ -4454,13 +4476,14 @@ static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, 
          its sys/resource.h which RLIMIT_* and RLIM_SAVED_* */
       const char *pn = nt_str(nt, v, "name");
       switch (process_platform_path(c, v)) {
-        case SP_PPATH_CLOCK: buf_printf(b, "(sp_process_clock_defined(\"%s\") ? SPL(\"constant\") : NULL)", pn + 6); break;
-        case SP_PPATH_RLIMIT: buf_printf(b, "(sp_process_rlimit_defined(\"%s\") ? SPL(\"constant\") : NULL)", pn + 7); break;
+        case SP_PPATH_CLOCK: buf_printf(b, "(sp_process_clock_defined(\"%s\") ? ", pn + 6); break;
+        case SP_PPATH_RLIMIT: buf_printf(b, "(sp_process_rlimit_defined(\"%s\") ? ", pn + 7); break;
         default:
-          buf_printf(b, "(sp_process_rlim_defined(%d) ? SPL(\"constant\") : NULL)",
+          buf_printf(b, "(sp_process_rlim_defined(%d) ? ",
                      process_platform_path(c, v) == SP_PPATH_RLIM_SAVED_MAX ? 1 : 2);
           break;
       }
+      emit_defined_label(b, "constant"); buf_puts(b, " : NULL)");
       return 1;
     }
     /* `defined?(m::Foo)` with m a class value: "constant" when m's own
@@ -4479,7 +4502,7 @@ static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         buf_puts(b, "(");
         for (int k = 0; k < ne; k++)
           if (const_has_flag(comp_const(c, early[k]))) buf_printf(b, "cst_%s__set && ", early[k]);
-        buf_puts(b, "1 ? SPL(\"constant\") : NULL)");
+        buf_puts(b, "1 ? "); emit_defined_label(b, "constant"); buf_puts(b, " : NULL)");
         return 1;
       }
       if (ne >= 0) res = "constant";
@@ -4507,7 +4530,7 @@ static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       }
       buf_printf(b, "(%s(", g.p ? g.p : "");
       emit_cond(c, nt_ref(nt, id, "method_cond"), b);
-      buf_puts(b, ") ? SPL(\"method\") : NULL)");
+      buf_puts(b, ") ? "); emit_defined_label(b, "method"); buf_puts(b, " : NULL)");
       free(g.p);
       return 1;
     }
@@ -4518,7 +4541,7 @@ static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       if (cplan_presence_list(c, id, TY_UNKNOWN, &pl)) {
         buf_puts(b, "(");
         emit_presence_object(c, &pl, -1, b);
-        buf_puts(b, " ? SPL(\"method\") : NULL)");
+        buf_puts(b, " ? "); emit_defined_label(b, "method"); buf_puts(b, " : NULL)");
         cplan_presence_list_free(&pl);
         return 1;
       }
@@ -4575,14 +4598,15 @@ static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   if (!res && vk == NK_BackReferenceReadNode) {
     /* $& / $~ / $` / $' / $+ are defined only after a successful match;
        the backing slot is NULL before one. */
-    buf_puts(b, "(sp_re_match_str ? SPL(\"global-variable\") : NULL)");
+    buf_puts(b, "(sp_re_match_str ? "); emit_defined_label(b, "global-variable"); buf_puts(b, " : NULL)");
     return 1;
   }
   if (!res && vk == NK_NumberedReferenceReadNode) {
     int refn = (int)nt_int(nt, v, "number", 0);
     if (refn >= 1 && refn <= 9) {
       /* value reads use sp_re_captures[n] directly ($N = captures[N]) */
-      buf_printf(b, "(sp_re_captures[%d] ? SPL(\"global-variable\") : NULL)", refn);
+      buf_printf(b, "(sp_re_captures[%d] ? ", refn);
+      emit_defined_label(b, "global-variable"); buf_puts(b, " : NULL)");
       return 1;
     }
   }
@@ -4597,11 +4621,16 @@ static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       buf_puts(b, "(");
       for (int i = 0; i < n; i++) {
         const int *t = &tests[2 * i];
-        const char *ans = to[i] == CPLAN_ARM_NONE ? "NULL" : "SPL(\"super\")";
-        if (t[0] < 0 && t[1] < 0) { buf_puts(b, ans); n = -1; break; }
+        int is_none = to[i] == CPLAN_ARM_NONE;
+        if (t[0] < 0 && t[1] < 0) {
+          if (is_none) buf_puts(b, "NULL"); else emit_defined_label(b, "super");
+          n = -1; break;
+        }
         buf_puts(b, "(");
         emit_arm_cells_test(c, t, b);
-        buf_printf(b, ") ? %s : ", ans);
+        buf_puts(b, ") ? ");
+        if (is_none) buf_puts(b, "NULL"); else emit_defined_label(b, "super");
+        buf_puts(b, " : ");
       }
       if (n >= 0) buf_puts(b, "NULL");
       buf_puts(b, ")");
@@ -4609,21 +4638,21 @@ static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     }
     int r = defined_super_reaches(c, v);
     if (r < 0) unsupported(c, id, "defined?(super) where the method super reaches is not known at compile time");
-    buf_puts(b, r > 0 ? "SPL(\"super\")" : "NULL");
+    if (r > 0) emit_defined_label(b, "super"); else buf_puts(b, "NULL");
     return 1;
   }
   if (!res && vk == NK_YieldNode) {
-    if (g_block_id >= 0) { buf_puts(b, "SPL(\"yield\")"); return 1; }
+    if (g_block_id >= 0) { emit_defined_label(b, "yield"); return 1; }
     if (g_current_scope_is_lowered) {
       buf_puts(b, "(");
       emit_yblk_ref(b);
-      buf_puts(b, " != NULL ? SPL(\"yield\") : NULL)");
+      buf_puts(b, " != NULL ? "); emit_defined_label(b, "yield"); buf_puts(b, " : NULL)");
       return 1;
     }
     buf_puts(b, "NULL");
     return 1;
   }
-  if (res) buf_printf(b, "SPL(\"%s\")", res);
+  if (res) emit_defined_label(b, res);
   else buf_puts(b, "NULL");
   return 1;
   return 0;

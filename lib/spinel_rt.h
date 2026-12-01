@@ -9520,15 +9520,16 @@ static sp_StrPolyHash*sp_StrPolyHash_from_str_str_hash(sp_StrStrHash*h){SP_GC_RO
    non-participating named group maps to nil, so the value side is poly. Lives
    here (not sp_re.c) because the typed-hash machinery is TU-coupled. */
 sp_StrPolyHash *sp_md_named_captures(sp_MatchData *m);
-/* MatchData#match_length(n): the byte length of group n's match, or nil when
-   the group did not participate (#2501). */
+/* MatchData#match_length(n): the length of group n's match in characters
+   (of a binary String, bytes), or nil when the group did not participate. */
 static sp_RbVal sp_MatchData_match_length(sp_MatchData *m, sp_int i) {
   if (!m) return sp_box_nil();
   /* a negative n or one past the groups is CRuby's IndexError */
   if (i < 0 || i >= m->ncap)
     sp_raise_cls("IndexError", sp_sprintf("index %lld out of matches", (long long)i));
   if (m->caps[i * 2] < 0) return sp_box_nil();
-  return sp_box_int(m->caps[i * 2 + 1] - m->caps[i * 2]);
+  sp_oint e = sp_md_char_off(m, m->caps[i * 2 + 1]), b = sp_md_char_off(m, m->caps[i * 2]);
+  return sp_box_int(e.v - b.v);
 }
 /* #match / #match_length given a group NAME: resolve it through the pattern
    rather than reading the symbol's id as an index (#3630). */

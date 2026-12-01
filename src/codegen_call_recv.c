@@ -19827,7 +19827,8 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
        whose Range arm materializes and cannot fill an endless one; any other
        receiver takes the face as before. The argument is read in either
        branch, so only one without effects. */
-    if (kinds && (kinds & (kinds - 1)) && sp_streq(name, "step") && argc == 1 && !has_blk &&
+    /* (`r % n` is Range#step(n) by another name) */
+    if (kinds && (kinds & (kinds - 1)) && (sp_streq(name, "step") || sp_streq(name, "%")) && argc == 1 && !has_blk &&
         g_endless_step_node != id && !subtree_has_side_effect(c, argv[0]) &&
         repr_of(c, id).kind == RK_BOXED) {
       int tv = ++g_tmp, tr = ++g_tmp;

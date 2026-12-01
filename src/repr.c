@@ -953,19 +953,13 @@ int repr_string_iterator_handle(Compiler *c, int node) {
 
 /* A boxed receiver's call whose planned target is a class nothing constructs: the dispatch builds no
    class arm for it (compute_instantiated), so the builtin row answers alone and its String is the builtin's.
-   (cplan_poly_arms lists the class arms only: none at all is that case too. The root default's arm of a
-   call with arguments, the program's root method of a builtin name (cplan_root_default), is no class arm
-   either: only the full plan lists it, which the arms' memo holds or not by what was asked first, and the
-   call's readers and its dispatch must read one face.) */
+   cplan_poly_arms returns only the class arms (kept in its own memo slot apart from cplan_poly, G481). */
 static int repr_boxed_call_no_user_arm(Compiler *c, int v) {
   int r = nt_ref(c->nt, v, "receiver");
   if (r < 0 || comp_ntype(c, r) != TY_POLY) return 0;
-  int argc = 0;
-  (void)call_args(c->nt, v, &argc);
   const PolyPlan p = cplan_poly_arms(c, v);
   for (int i = 0; i < p.n; i++)
-    if (p.arm[i].kind != PA_BUILTIN && p.arm[i].kind != PA_TRIAL &&
-        !(argc > 0 && p.arm[i].kind == PA_USER && p.arm[i].key == PA_KEY_DEFAULT)) return 0;
+    if (p.arm[i].kind != PA_BUILTIN && p.arm[i].kind != PA_TRIAL) return 0;
   return 1;
 }
 

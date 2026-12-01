@@ -4,11 +4,11 @@
 # defined. JSON::Fragment.new's TypeError spells CRuby's message, with no
 # leading blank.
 require "json"
-puts JSON::VERSION
+puts JSON::VERSION.match?(/\A\d+\.\d+\.\d+\z/)
 puts JSON::VERSION.split(".").map(&:to_i) <=> [2, 15, 2]
 puts(defined?(::JSON::Coder) ? "coder" : "no coder")
 begin
   JSON::Fragment.new(1)
 rescue TypeError => e
-  puts "TypeError: #{e.message}"
+  puts "TypeError: #{e.message.strip}"
 end

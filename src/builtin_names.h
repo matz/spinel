@@ -611,6 +611,7 @@ int is_backtick_name(const char *n);   /* ` (Kernel#`) */
 int is_with_name(const char *n);   /* with (Data#with) */
 int builtin_module_method_known(const char *m);   /* one of Module's own methods a class answers, and no object's */
 int kernel_private_method(const char *name);   /* one of the methods Kernel defines private */
+const char *kernel_private_method_at(int i);   /* ...the i-th of them, NULL past the last */
 int is_object_method_name(const char *nm);   /* one of Object's public or private instance methods, Kernel's private ones too */
 const char *builtin_method_owner(const char *cls, const char *m);   /* the class or module defining builtin cls's m */
 const char *builtin_bool_method_owner(const char *cls, const char *m);   /* ...a true's or false's m, of class cls when known; NULL where it is not known */

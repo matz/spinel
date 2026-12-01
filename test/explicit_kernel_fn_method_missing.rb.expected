@@ -1,0 +1,19 @@
+[:mm, :format, ["%d", 1]]
+[:mm, :rand, [5]]
+[:mm, :putc, [65]]
+[:mm, :readline, []]
+[:mm, :sprintf, ["%s", :x]]
+[:mod, :format]
+[:mm, :format, ["%d", 3]]
+[:smm, :rand]
+private method 'format' called for an instance of S
+"03"
+"004"
+[:pmm, :format]
+private method 'format' called for an instance of R
+private method 'rand' called for an instance of R
+private method 'format' called for nil
+undefined method 'zork' for nil
+[:format, true, true, false, false]
+[:putc, true, false, true, false]
+[:zork, false, false, false, false]

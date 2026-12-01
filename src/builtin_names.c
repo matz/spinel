@@ -3900,6 +3900,16 @@ int kernel_private_method(const char *name) {
 #undef X
   return 0;
 }
+/* ...the i-th of them, NULL past the last */
+const char *kernel_private_method_at(int i) {
+  static const char *const names[] = {
+#define X(n) n,
+    SP_KERNEL_PRIVATE(X)
+#undef X
+    NULL
+  };
+  return i >= 0 && i < (int)(sizeof names / sizeof *names) ? names[i] : NULL;
+}
 
 int is_block_value_dropped_iter(const char *n) {
   return is_block_loop_method(n) || is_each_walk(n) || is_each_window(n) || is_str_each_iter(n) ||

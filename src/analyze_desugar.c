@@ -31809,6 +31809,8 @@ static int mm_call(Compiler *c, NodeTable *nt, int id, int r, const char *nm, in
   nt_node_set_arr(nt, na, "arguments", nv, an + 1);
   free(nv);
   nt_node_set_str(nt, call, "name", "method_missing");
+  /* (a nil receiver answers the name the program called, cplan_call_name: nil has no method_missing of its own) */
+  nt_node_set_str(nt, call, "written_name", nm);
   nt_node_set_ref(nt, call, "receiver", r);
   nt_node_set_ref(nt, call, "arguments", na);
   nt_node_set_ref(nt, call, "block", blk);
@@ -32197,6 +32199,11 @@ static int mm_bk_has_hook(Compiler *c, int id, const ClsSet *set, const char *nm
   }
   return 0;
 }
+/* Does class k answer call id's nm only by Kernel's function, which is closed to the call (cplan_kernel_fn_closed):
+   no method of its chain or of the builtin above it has the name? Then method_missing takes the call. */
+static int mm_kernel_closed(Compiler *c, int id, int k, const char *nm) {
+  return cplan_kernel_fn_closed(c, id, k, nm) && !mm_defines(c, id, k, nm) && !mm_builtin_above_answers(c, k, nm, 0);
+}
 int desugar_missing_method_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!c->cls_fact) return 0;
@@ -32250,7 +32257,7 @@ int desugar_missing_method_calls(Compiler *c) {
     /* (unless a class may make the name private or protected and the call is a public_send or on another receiver:
        method_missing takes such a call) */
     if (object_answers && (nt_str(nt, id, "vis_enforce") || (r >= 0 && nt_kind(nt, r) != NK_SelfNode)) &&
-        elab_method_may_be_hidden(c, nm))
+        (elab_method_may_be_hidden(c, nm) || cplan_kernel_fn_closed(c, id, -1, nm)))
       object_answers = 0;
     int top_closed = !object_answers && cplan_top_def_closed(c, id, nm);
     if (object_answers && !str_missing) continue;
@@ -32284,7 +32291,7 @@ int desugar_missing_method_calls(Compiler *c) {
       for (int k = 0; k < c->nclasses && nmiss >= 0; k++) {
         if (k != base && !is_descendant(c, k, base)) continue;
         if (comp_class_is_module(c, &c->classes[k])) continue;
-        int mu = mm_answers(c, id, k, nm) ? -1 : mm_user(c, id, k);
+        int mu = mm_answers(c, id, k, nm) && !mm_kernel_closed(c, id, k, nm) ? -1 : mm_user(c, id, k);
         /* (nor a hook a reopening makes past where a bare call may first run: the call's own NameError, as the call
            plan's arms have it, mm_made_after_a_call) */
         if (mu < 0 || (vcall_site && mm_made_after_a_call(c, nm, mu, k))) { others = 1; continue; }
@@ -32315,7 +32322,7 @@ int desugar_missing_method_calls(Compiler *c) {
         for (int k = cls_set_next(set, -1); k >= 0; k = cls_set_next(set, k)) {
           if (str_arm && k == str_class) continue;
           if (k >= c->nclasses) { others = 1; continue; }
-          if (mm_answers(c, id, k, nm)) { others = 1; continue; }
+          if (mm_answers(c, id, k, nm) && !mm_kernel_closed(c, id, k, nm)) { others = 1; continue; }
           if (top_closed && cplan_class_name_entry(c, id, k, nm) != -1) {
             /* (a public entry: k answers, not its hook; a private or protected one is the visibility rules' split, whole) */
             if (cplan_class_name_entry(c, id, k, nm) == SP_VIS_PUBLIC) { others = 1; continue; }
@@ -32423,6 +32430,8 @@ int desugar_missing_method_calls(Compiler *c) {
       nt_node_set_arr(nt, a, "arguments", nv, an + 1);
       free(nv);
       nt_node_set_str(nt, id, "name", "method_missing");
+      /* (as mm_call's: a nil receiver answers the name the program called) */
+      if (!nt_str(nt, id, "written_name")) nt_node_set_str(nt, id, "written_name", nm);
       nt_set_ignore_visibility(nt, id, 1);
       mm_why_mark(nt, id, why);
       for (int i = 0; i < nmiss; i++) mm_relower_sends(c, nt, mm_user(c, id, miss[i]), nm);

@@ -31725,9 +31725,10 @@ static int emit_at_without_array(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   /* first and last were rewritten to [] reads too (desugar_array_first_last):
      a boxed receiver that is nil raises under the name as written, which the
-     index read behind them cannot say */
+     index read behind them cannot say (a method_missing call the name was
+     written for is not such a read) */
   const char *fl = nt_str(nt, id, "written_name");
-  if (fl && !is_endpoint_query(fl)) fl = NULL;
+  if (fl && (!is_endpoint_query(fl) || !is_aref_name(nt_str(nt, id, "name")))) fl = NULL;
   if (!nt_int(nt, id, "was_at", 0) && !fl) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;

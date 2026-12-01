@@ -1716,6 +1716,11 @@ int cplan_top_def_vis(Compiler *c, int call, const char *name);
    has the def private at it? Such a call does not find the def: the receiver's
    method_missing answers it, or the private-method raise does. */
 int cplan_top_def_closed(Compiler *c, int call, const char *name);
+/* Is Kernel's function `name`, a private method of every object, closed to call `call` on an instance of class k
+   (-1: of any class): a public_send, or a call with an explicit receiver that is not self, unless a word on k's
+   chain makes it public (`public :putc`)? CRuby's lookup finds it and refuses it, so the receiver's
+   method_missing answers the call, or BasicObject's raises the private-method error. */
+int cplan_kernel_fn_closed(Compiler *c, int call, int k, const char *name);
 /* Is method_missing scope mi only a super that reaches BasicObject's (desugar_method_missing_super marks it)?
    Then it adds nothing to the lookup's own raise: a call closed to its receiver raises its private-method
    error whether or not the class has it. */

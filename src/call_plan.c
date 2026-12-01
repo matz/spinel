@@ -14779,6 +14779,14 @@ int cplan_top_def_closed(Compiler *c, int call, const char *name) {
 }
 
 /* See call_plan.h. */
+int cplan_kernel_fn_closed(Compiler *c, int call, int k, const char *name) {
+  if (call < 0 || !kernel_private_method(name) || !cplan_call_enforces_vis(c, call)) return 0;
+  /* (a word on k's chain, `public :putc`, opens it: the visibility it declares) */
+  int at = -1, v = k >= 0 ? cplan_method_vis(c, call, k, name, 0, &at) : SP_VIS_PRIVATE;
+  return at < 0 || v != SP_VIS_PUBLIC;
+}
+
+/* See call_plan.h. */
 int cplan_top_def_absent(Compiler *c, int call, const char *name) {
   int tm = call >= 0 && name ? call_target(c, -1, -1, name, CT_TOP, NULL) : -1;
   return tm >= 0 && ct_undefined_at(c, call, -1, name, CT_TOP, tm);

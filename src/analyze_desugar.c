@@ -31975,7 +31975,8 @@ int desugar_self_kernel_call(Compiler *c) {
     /* (a Kernel function, or a top-level def of the program: Object's private methods, which a bare call and a
        `self.` call reach alike; not a setter or an operator, whose form is its own; only the written `self.`, which the parser marks to
        ignore visibility: `(self).m` is a call on another receiver) */
-    int kfn = is_kernel_module_function(nm), top = !kfn && is_identifier_method_name(nm) && nt_ignore_visibility(nt, id) &&
+    int kfn = is_kernel_module_function(nm);
+    int top = is_identifier_method_name(nm) && nt_ignore_visibility(nt, id) &&
               call_target(c, id, -1, nm, CT_TOP, NULL) >= 0;
     if (!kfn && !top) continue;
     int sel[64], ns = cplan_bare_selves(c, id, sel, 64), keep = 0;
@@ -31985,7 +31986,9 @@ int desugar_self_kernel_call(Compiler *c) {
       keep = ns < 0;
       for (int j = 0; j < ns && !keep; j++) keep = !cplan_bare_renders(c, id, sel[j]);
     }
-    else {
+    if ((!top || keep) && kfn) {
+      keep = 0;
+      ns = cplan_bare_selves(c, id, sel, 64);
       if (ns < 0) keep = an_user_defines_method(c, nm) || cplan_self_may_lack_kernel(c, nm);
       for (int j = 0; j < ns && !keep; j++) keep = cplan_bare_arm(c, id, sel[j]).kind != BA_ROW;
     }

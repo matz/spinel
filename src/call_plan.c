@@ -10438,7 +10438,17 @@ int cplan_kernel_owned_in_tree(Compiler *c, int id) {
 }
 /* See call_plan.h. */
 int cplan_kernel_conv_reaches(Compiler *c, int id, TyKind rt, const char *name) {
-  if (ty_is_object(rt)) return call_target(c, id, ty_object_class(rt), name, 0, NULL) < 0;
+  if (ty_is_object(rt)) {
+    int ci = ty_object_class(rt);
+    if (class_is_blank_slate(c, ci)) return 0;
+    if (call_target(c, id, ci, name, 0, NULL) >= 0) return 0;
+    int tmi = call_target(c, id, -1, name, CT_TOP, NULL);
+    if (tmi >= 0 && !(c->scopes[tmi].is_cmethod && c->scopes[tmi].class_id < 0)) return 0;
+    int oci = comp_core_class(c, CORE_OBJECT);
+    if (oci >= 0 && call_target(c, id, oci, name, 0, NULL) >= 0) return 0;
+    if (cplan_object_include_method(c, name) >= 0) return 0;
+    return 1;
+  }
   if (rt != TY_NIL && rt != TY_POLY && rt != TY_UNKNOWN) return 0;
   /* (a nil, boxed or untyped receiver may hold an instance of any class. A call that enforces visibility,
      `v.Float(x)`, reaches Kernel's private function on none of them, so it answers where no class of the

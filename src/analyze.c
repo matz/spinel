@@ -14247,9 +14247,14 @@ static int desugar_kernel_recv(Compiler *c) {
     NodeKind rk = nt_kind(nt, recv);
     if (rk != NK_ConstantReadNode) continue;
     const char *rn = key_name(c, recv);
-    if (!rn || !sp_streq(rn, "Kernel")) continue;
+    if (!rn) continue;
     const char *mn = nt_str(nt, id, "name");
-    if (!mn || !is_kernel_module_function(mn) || cplan_const_user(c, id, recv, 1).mi >= 0) continue;
+    if (!mn) continue;
+    /* `Process.fork` is the same function as `Kernel#fork` (CRuby defines
+       both from rb_f_fork), so it is Kernel's bare call too */
+    int kernel_fn = sp_streq(rn, "Kernel") && is_kernel_module_function(mn);
+    int process_fork = sp_streq(rn, "Process") && sp_streq(mn, "fork");
+    if ((!kernel_fn && !process_fork) || cplan_const_user(c, id, recv, 1).mi >= 0) continue;
     nt_node_set_ref(nt, id, "receiver", -1);
     /* the constant leaves the program with it: orphaned but still a
        ConstantReadNode, it read as a use of Kernel as a value, and a boxed

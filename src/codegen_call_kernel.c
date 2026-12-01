@@ -759,10 +759,16 @@ int emit_op_kernel_process(Compiler *c, const BopCtx *x, Buf *b) {
   const int *argv = call_args(nt, id, &argc);
   /* fork { ... }: the block runs in the child, as the proc it is
      (sp_kernel_fork_blk); the parent's value is the child's pid */
-  if (recv < 0 && sp_streq(name, "fork") && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
+  if (recv < 0 && sp_streq(name, "fork") && nt_ref(nt, id, "block") >= 0 && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
     buf_puts(b, "sp_kernel_fork_blk(");
     if (!emit_forwarded_proc_arg(c, nt_ref(nt, id, "block"), b)) emit_proc_literal(c, id, b);
     buf_puts(b, ")");
+    return 1;
+  }
+  /* fork with no block: both processes go on from the call; the parent
+     is handed the child's pid, the child nil (sp_kernel_fork_plain) */
+  if (recv < 0 && sp_streq(name, "fork") && argc == 0 && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
+    buf_puts(b, "sp_kernel_fork_plain()");
     return 1;
   }
 

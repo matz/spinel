@@ -2266,7 +2266,7 @@ int is_kernel_module_function(const char *m) {
     "raise", "fail", "exit", "exit!", "abort", "at_exit",
     "rand", "srand", "sleep", "gets", "loop", "lambda", "proc",
     "block_given?", "catch", "throw", "caller", "binding", "__method__",
-    "require", "require_relative", "load", "warn", "system", "exec", "spawn",
+    "require", "require_relative", "load", "warn", "system", "exec", "spawn", "fork",
     "select",
     "Integer", "Float", "String", "Array", "Hash", "Rational", "Complex",
     NULL

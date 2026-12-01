@@ -1,0 +1,10 @@
+Process.fork child
+Process.fork parent: true 2
+Kernel.fork child
+Kernel.fork parent: true 0
+blockless child
+blockless parent: true 4
+blockless Process.fork child
+blockless Process.fork parent: true 6
+in a method: m
+done

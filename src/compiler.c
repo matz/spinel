@@ -137,6 +137,60 @@ AutoloadRegistration *comp_autoloads(const Compiler *c, int node, int *count) {
   return c->autoloads + first;
 }
 
+/* Single source of truth for Compiler's per-node zero-initialized parallel
+   arrays (TY_UNKNOWN == 0). Shared by comp_resize_node_arrays() and
+   comp_free_node_arrays() so allocation, growth, and teardown cannot drift. */
+#define COMP_NODE_ZERO_ARRAYS(X) \
+  X(ntype,                TyKind) \
+  X(nilnarrow,            TyKind) \
+  X(strbuf_box,           unsigned char) \
+  X(strbuf_handle_demand, unsigned char) \
+  X(strbuf_read_raw,      unsigned char) \
+  X(poly_strbuf_lift,     unsigned char) \
+  X(nil_tested,           unsigned char) \
+  X(head_held,            unsigned char) \
+  X(value_discarded,      unsigned char) \
+  X(str_shadow,           unsigned char) \
+  X(nscope,               int) \
+  X(empty_arr_recv,       char) \
+  X(empty_hash_recv,      char) \
+  X(empty_hash_arg,       char) \
+  X(pow_signed,           char) \
+  X(store_misfit_arg,     char) \
+  X(ivar_widen_src,       char) \
+  X(box_lift_arr,         char) \
+  X(hash_want,            TyKind) \
+  X(arr_want,             TyKind) \
+  X(poly_builtin_ty,      TyKind) \
+  X(lw_joined,            TyKind) \
+  X(bop_inf,              const struct BuiltinOp *) \
+  X(ucall_inf,            UCallInf)
+
+static void comp_resize_node_arrays(Compiler *c, int n) {
+  int old = c->node_cap;
+  if (n <= old) return;
+  (void)sizeof(char[TY_UNKNOWN == 0 ? 1 : -1]);
+#define GROW_ZERO(f, T) do { \
+    T *_p = sp_xrealloc((T *)c->f, sizeof(T) * (size_t)n); \
+    memset(_p + old, 0, sizeof(T) * (size_t)(n - old)); \
+    c->f = _p; \
+  } while (0);
+  COMP_NODE_ZERO_ARRAYS(GROW_ZERO)
+#undef GROW_ZERO
+  c->norigin = sp_xrealloc(c->norigin, sizeof(int) * (size_t)n);
+  c->node_cbody = sp_xrealloc(c->node_cbody, sizeof(int) * (size_t)n);
+  for (int i = old; i < n; i++) { c->norigin[i] = -1; c->node_cbody[i] = -1; }
+  c->node_cap = n;
+}
+
+static void comp_free_node_arrays(Compiler *c) {
+#define FREE_ARR(f, T) free((T *)c->f);
+  COMP_NODE_ZERO_ARRAYS(FREE_ARR)
+#undef FREE_ARR
+  free(c->norigin);
+  free(c->node_cbody);
+}
+
 Compiler *comp_new(const NodeTable *nt) {
   Compiler *c = calloc(1, sizeof(Compiler));
   if (!c) return NULL;
@@ -150,35 +204,7 @@ Compiler *comp_new(const NodeTable *nt) {
     memcpy(c->autoloads, nt->autoloads, (size_t)c->nautoloads * sizeof *c->autoloads);
     for (int i = c->nautoloads - 1; i >= 0; i--) c->auto_at[c->autoloads[i].node] = i + 1;
   }
-  c->ntype = calloc((size_t)n, sizeof(TyKind));
-  c->norigin = malloc((size_t)n * sizeof(int));
-  for (int i = 0; i < n; i++) c->norigin[i] = -1;
-  c->nilnarrow = calloc((size_t)n, sizeof(TyKind));
-  c->strbuf_box = calloc((size_t)n, 1);
-  c->strbuf_handle_demand = calloc((size_t)n, 1);
-  c->strbuf_read_raw = calloc((size_t)n, 1);
-  c->poly_strbuf_lift = calloc((size_t)n, 1);
-  c->nil_tested = calloc((size_t)n, 1);
-  c->head_held = sp_xcalloc((size_t)n, 1);
-  c->value_discarded = sp_xcalloc((size_t)n, 1);
-  c->str_shadow = sp_xcalloc((size_t)n, 1);
-  c->nscope = calloc((size_t)n, sizeof(int));   /* default scope 0 */
-  c->node_cbody = malloc((size_t)n * sizeof(int));   /* enclosing class-body, -1 = none */
-  for (int i = 0; i < n; i++) c->node_cbody[i] = -1;
-  c->empty_arr_recv = calloc((size_t)n, 1);
-  c->empty_hash_recv = calloc((size_t)n, 1);
-  c->empty_hash_arg = calloc((size_t)n, 1);
-  c->pow_signed = sp_xcalloc((size_t)n, 1);
-  c->store_misfit_arg = calloc((size_t)n, 1);
-  c->ivar_widen_src = calloc((size_t)n, 1);
-  c->box_lift_arr = calloc((size_t)n, 1);
-  c->hash_want = calloc((size_t)n, sizeof(TyKind));
-  c->arr_want = calloc((size_t)n, sizeof(TyKind));
-  c->poly_builtin_ty = calloc((size_t)n, sizeof(TyKind));
-  c->lw_joined = sp_xcalloc((size_t)n, sizeof(TyKind));
-  c->bop_inf = calloc((size_t)n, sizeof *c->bop_inf);
-  c->ucall_inf = calloc((size_t)n, sizeof *c->ucall_inf);
-  c->node_cap = n;
+  comp_resize_node_arrays(c, n);
   for (int k = 0; k < CORE_N; k++) c->core_cls[k] = -1;
   comp_node_pbases(c);
   comp_node_ords(c);   /* the parsed nodes, before any rewrite */
@@ -555,39 +581,7 @@ const char *comp_node_tag(Compiler *c, int id) {
 /* Resize the per-node arrays after the node table grew (e.g. an AST subtree
    was cloned). New entries default to TY_UNKNOWN / scope 0. */
 void comp_grow_node_arrays(Compiler *c) {
-  int n = c->nt->count;
-  if (n <= c->node_cap) return;
-  c->ntype = realloc((TyKind *)c->ntype, sizeof(TyKind) * (size_t)n);
-  c->norigin = realloc(c->norigin, sizeof(int) * (size_t)n);
-  c->nilnarrow = realloc((TyKind *)c->nilnarrow, sizeof(TyKind) * (size_t)n);
-  c->strbuf_box = realloc((unsigned char *)c->strbuf_box, (size_t)n);
-  c->strbuf_handle_demand = realloc((unsigned char *)c->strbuf_handle_demand, (size_t)n);
-  c->strbuf_read_raw = realloc(c->strbuf_read_raw, (size_t)n);
-  c->poly_strbuf_lift = realloc((unsigned char *)c->poly_strbuf_lift, (size_t)n);
-  c->nil_tested = realloc((unsigned char *)c->nil_tested, (size_t)n);
-  c->head_held = sp_xrealloc((unsigned char *)c->head_held, (size_t)n);
-  c->value_discarded = sp_xrealloc((unsigned char *)c->value_discarded,
-                                   (size_t)n);
-  c->str_shadow = sp_xrealloc((unsigned char *)c->str_shadow, (size_t)n);
-  c->nscope = realloc(c->nscope, sizeof(int) * (size_t)n);
-  c->node_cbody = realloc(c->node_cbody, sizeof(int) * (size_t)n);
-  c->empty_arr_recv = realloc((char *)c->empty_arr_recv, (size_t)n);
-  c->empty_hash_recv = realloc((char *)c->empty_hash_recv, (size_t)n);
-  c->empty_hash_arg = realloc((char *)c->empty_hash_arg, (size_t)n);
-  c->pow_signed = sp_xrealloc((char *)c->pow_signed, (size_t)n);
-  c->store_misfit_arg = realloc(c->store_misfit_arg, (size_t)n);
-  c->ivar_widen_src = realloc(c->ivar_widen_src, (size_t)n);
-  c->box_lift_arr = realloc(c->box_lift_arr, (size_t)n);
-  c->hash_want = realloc((TyKind *)c->hash_want, sizeof(TyKind) * (size_t)n);
-  c->arr_want = realloc((TyKind *)c->arr_want, sizeof(TyKind) * (size_t)n);
-  c->poly_builtin_ty = realloc((TyKind *)c->poly_builtin_ty, sizeof(TyKind) * (size_t)n);
-  c->lw_joined = sp_xrealloc(c->lw_joined, sizeof(TyKind) * (size_t)n);
-  c->bop_inf = realloc(c->bop_inf, sizeof *c->bop_inf * (size_t)n);
-  for (int i = c->node_cap; i < n; i++) c->bop_inf[i] = NULL;
-  c->ucall_inf = realloc(c->ucall_inf, sizeof *c->ucall_inf * (size_t)n);
-  memset(c->ucall_inf + c->node_cap, 0, sizeof *c->ucall_inf * (size_t)(n - c->node_cap));
-  for (int i = c->node_cap; i < n; i++) { ((TyKind *)c->ntype)[i] = TY_UNKNOWN; c->norigin[i] = -1; ((TyKind *)c->nilnarrow)[i] = TY_UNKNOWN; c->nscope[i] = 0; c->node_cbody[i] = -1; ((char *)c->empty_arr_recv)[i] = 0; ((char *)c->empty_hash_recv)[i] = 0; ((char *)c->empty_hash_arg)[i] = 0; ((char *)c->pow_signed)[i] = 0; c->store_misfit_arg[i] = 0; c->ivar_widen_src[i] = 0; c->box_lift_arr[i] = 0; ((TyKind *)c->hash_want)[i] = TY_UNKNOWN; ((TyKind *)c->arr_want)[i] = TY_UNKNOWN; ((TyKind *)c->poly_builtin_ty)[i] = TY_UNKNOWN; c->lw_joined[i] = TY_UNKNOWN; ((unsigned char *)c->strbuf_box)[i] = 0; ((unsigned char *)c->strbuf_handle_demand)[i] = 0; c->strbuf_read_raw[i] = 0; ((unsigned char *)c->poly_strbuf_lift)[i] = 0; ((unsigned char *)c->nil_tested)[i] = 0; ((unsigned char *)c->head_held)[i] = 0; ((unsigned char *)c->value_discarded)[i] = 0; ((unsigned char *)c->str_shadow)[i] = 0; }
-  c->node_cap = n;
+  comp_resize_node_arrays(c, c->nt->count);
 }
 
 static void free_str_vec(char **v, int n) {
@@ -775,34 +769,18 @@ void comp_free(Compiler *c) {
     free(c->ffi_sources[i].val);
   }
   free(c->ffi_sources);
-  free(c->nscope);
   free(c->scope_ret_has);
   c->scope_ret_has = NULL;
   c->scope_ret_nscopes = 0;
   c->scope_ret_built = 0;
-  free((unsigned char *)c->str_shadow);
   if (c->stmt_wr_names)
     for (int i = 0; i < c->stmt_wr_cap; i++) free(c->stmt_wr_names[i]);
   free(c->stmt_wr_names); free(c->stmt_wr_state); free(c->stmt_wr_mark);
-  free((TyKind *)c->ntype);
-  free(c->norigin);
-  free(c->node_cbody);
+  comp_free_node_arrays(c);
   free(c->autoloads); free(c->auto_at);
-  free((char *)c->empty_arr_recv);
-  free((char *)c->empty_hash_recv);
-  free((char *)c->pow_signed);
-  free(c->store_misfit_arg);
-  free(c->ivar_widen_src);
-  free(c->box_lift_arr);
-  free((TyKind *)c->hash_want);
   free(c->ctr_site_node); free(c->ctr_site_kind); free(c->ctr_site_kind_of);
-  free((TyKind *)c->arr_want);
   free(c->oa_walked_node);
   free(c->oa_walked_kind);
-  free(c->lw_joined);
-  free((TyKind *)c->poly_builtin_ty);
-  free(c->bop_inf);
-  free(c->ucall_inf);
   free(c->lvw_head); free(c->lvw_next);
   free(c->lvws_head); free(c->lvws_next);
   free(c->kind_head); free(c->kind_tail); free(c->kind_next);

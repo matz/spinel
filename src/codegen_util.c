@@ -6272,7 +6272,7 @@ void emit_c_escaped(Buf *b, const char *s) {
    A site emits a reference; the definitions are kept here, keyed by the
    escaped text (emit_c_escaped_n and the interpolation fold escape the same
    way), and fzl_emit_defs writes the ones the finished unit still names. */
-typedef struct { char *esc; size_t esc_len, raw_len; unsigned hash; char name[24]; } FzlLit;
+typedef struct { char *esc; size_t esc_len, raw_len; unsigned hash; uint64_t str_hash; int ascii7; char name[24]; } FzlLit;
 static FzlLit *g_fzl;
 static int g_fzl_n, g_fzl_cap;
 static int *g_fzl_slot;            /* open addressing over g_fzl, -1 empty */
@@ -6317,43 +6317,21 @@ static void fzl_rehash(void) {
     g_fzl_slot[i] = k;
   }
 }
-static int fzl_esc_ascii7(const char *e, size_t n) {
-  for (size_t i = 0; i < n; i++)
-    if (e[i] == '\\') { i++; if (i < n && (e[i] == '2' || e[i] == '3')) return 0; }
-  return 1;
-}
-/* The hash the runtime keeps in a String's header (sp_str_hash: FNV-1a over
-   the bytes, 0 kept as 1), of the bytes the escaped text spells in the form
-   emit_c_escaped_n writes. A literal's header is read-only, so its hash is
-   written here rather than cached at the first lookup; a literal is never
-   BINARY, so the BINARY fold does not apply. 0 if the text is in some other
-   form or does not decode to raw_len bytes: that literal stays writable. No
-   literal reaches this today; a future escape the decoder does not know
-   keeps the literal writable and unhashed rather than wrong. */
-static int fzl_str_hash(const char *e, size_t n, size_t raw_len, uint64_t *out) {
-  uint64_t h = 14695981039346656037ULL;
-  size_t len = 0;
-  for (size_t i = 0; i < n; i++, len++) {
-    unsigned char ch = (unsigned char)e[i];
-    if (ch == '\\') {
-      if (++i >= n) return 0;
-      ch = (unsigned char)e[i];
-      if (ch >= '0' && ch <= '3' && i + 2 < n && e[i + 1] >= '0' && e[i + 1] <= '7' &&
-          e[i + 2] >= '0' && e[i + 2] <= '7') {
-        ch = (unsigned char)(((ch - '0') << 6) | ((e[i + 1] - '0') << 3) | (e[i + 2] - '0'));
-        i += 2;
-      } else if (ch == 'n') ch = '\n';
-      else if (ch == 't') ch = '\t';
-      else if (ch == 'r') ch = '\r';
-      else if (ch != '\\' && ch != '"') return 0;
-    }
-    h ^= ch; h *= 1099511628211ULL;
+/* Update the runtime's 64-bit FNV-1a String hash and 7-bit ASCII flag over
+   raw unescaped bytes directly (no reverse-decoding of C escape sequences). */
+void fzl_raw_hash_step(uint64_t *h, int *ascii7, const char *raw, size_t raw_len) {
+  uint64_t hv = *h;
+  int a7 = *ascii7;
+  for (size_t i = 0; i < raw_len; i++) {
+    unsigned char ch = (unsigned char)raw[i];
+    if (ch >= 0x80) a7 = 0;
+    hv ^= ch;
+    hv *= 1099511628211ULL;
   }
-  if (len != raw_len) return 0;
-  *out = h ? h : 1;
-  return 1;
+  *h = hv;
+  *ascii7 = a7;
 }
-void emit_frozen_literal(Buf *b, const char *esc, size_t esc_len, size_t raw_len) {
+void emit_frozen_literal(Buf *b, const char *esc, size_t esc_len, size_t raw_len, uint64_t str_hash, int ascii7) {
   if (!esc) esc = "";
   unsigned h = fzl_hash(esc, esc_len);
   if ((g_fzl_n + 1) * 2 > g_fzl_slots) fzl_rehash();
@@ -6377,6 +6355,8 @@ void emit_frozen_literal(Buf *b, const char *esc, size_t esc_len, size_t raw_len
     memcpy(g_fzl[id].esc, esc, esc_len);
     g_fzl[id].esc[esc_len] = 0;
     g_fzl[id].esc_len = esc_len; g_fzl[id].raw_len = raw_len; g_fzl[id].hash = h;
+    g_fzl[id].str_hash = str_hash ? str_hash : 1;
+    g_fzl[id].ascii7 = ascii7;
     fzl_name(&g_fzl[id], dup);
     g_fzl_slot[i] = id;
   }
@@ -6458,15 +6438,13 @@ void fzl_emit_defs(const char *t, Buf *out) {
     FzlLit *f = &g_fzl[k];
     if (!used[k]) continue;
     nlit++;
-    uint64_t h;
-    int known = fzl_str_hash(f->esc, f->esc_len, f->raw_len, &h);
     buf_printf(out, "static sp_StringLiteral _fzl_%s_o;\n"
-                    "static %sstruct { sp_str_hdr h; unsigned char m; char d[%zu]; } _fzl_%s = "
+                    "static const struct { sp_str_hdr h; unsigned char m; char d[%zu]; } _fzl_%s = "
                     "{ { (sp_str_hdr *)((char *)&_fzl_%s_o.s + 1), %zu%s, %zu, 0x%llxULL }, 0xf1, \"%s\" };\n"
                     "static sp_StringLiteral _fzl_%s_o = SP_STRING_LITERAL_INIT(_fzl_%s_o, _fzl_%s.d, %zu);\n",
-               f->name, known ? "const " : "", f->raw_len + 1, f->name, f->name, f->raw_len + 1,
-               fzl_esc_ascii7(f->esc, f->esc_len) ? " | SP_STR_SIZE_ASCII7" : "",
-               f->raw_len, known ? (unsigned long long)h : 0ULL, f->esc, f->name, f->name, f->name, f->raw_len);
+               f->name, f->raw_len + 1, f->name, f->name, f->raw_len + 1,
+               f->ascii7 ? " | SP_STR_SIZE_ASCII7" : "",
+               f->raw_len, (unsigned long long)f->str_hash, f->esc, f->name, f->name, f->name, f->raw_len);
   }
   if (dedups && nlit) {
     buf_puts(out, "static const char *const sp_fzl_all[] = {");
@@ -6594,7 +6572,10 @@ void emit_str_literal_n(Buf *b, const char *content, size_t len, int frozen) {
   if (frozen) {
     Buf e; memset(&e, 0, sizeof e);
     if (content && len) emit_c_escaped_n(&e, content, len);
-    emit_frozen_literal(b, e.p, e.len, content ? len : 0);
+    uint64_t sh = 14695981039346656037ULL;
+    int ascii7 = 1;
+    if (content && len) fzl_raw_hash_step(&sh, &ascii7, content, len);
+    emit_frozen_literal(b, e.p, e.len, content ? len : 0, sh, ascii7);
     free(e.p);
     return;
   }

@@ -7,7 +7,7 @@
 #include "holder.h"
 #include "share.h"
 #include "builtin_names.h"
-#include "value_pos.h"
+#include <prism/pack.h>
 #include <stdint.h>
 #include <limits.h>
 
@@ -1360,31 +1360,83 @@ int call_breaks(Compiler *c, int id) {
   return block_has_top_break(c, nt_ref(nt, block, "body"));
 }
 
+/* CRuby (and lib/sp_pack.c) allows '<' / '>' endian modifiers only after
+   sSiIlLqQjJ. Prism's pm_pack_parse already rejects invalid '!' / '_',
+   double endianness, unknown directives, and overflowing repeat counts. */
+static int an_pack_endian_mod_ok(char d, const char *start, const char *end) {
+  if (strchr("sSiIlLqQjJ", d)) return 1;
+  for (const char *q = start + 1; q < end; q++)
+    if (*q == '<' || *q == '>') return 0;
+  return 1;
+}
+
 /* str.unpack1(fmt) with a literal single-directive numeric format: the
    directive fixes the extracted value's type, so the result does not need
    to stay poly (`data[4, 4].unpack1('V')` reading a WAD header count in
-   doom). Count/endian suffixes ("V2", "l<", "q>*") keep the first value's
+   doom). Count/endian suffixes ("V2", "l<", "s>*") keep the first value's
    type. Only the numeric directives sp_str_unpack decodes qualify --
    integers to TY_INT, the float/double directives to TY_FLOAT;
    multi-directive, interpolated, and other formats stay TY_POLY. */
 static TyKind an_unpack1_lit_type(const NodeTable *nt, int arg) {
-  NodeKind ak = nt_kind(nt, arg);
-  if (ak != NK_StringNode) return TY_POLY;
+  if (nt_kind(nt, arg) != NK_StringNode) return TY_POLY;
   const char *f = nt_str(nt, arg, "content");
-  if (!f || !f[0]) return TY_POLY;
-  char d = f[0];
-  const char *p = f + 1;
-  while (*p == '<' || *p == '>' || *p == '!' || *p == '_') p++;
-  while (*p >= '0' && *p <= '9') p++;
-  if (*p == '*') p++;
-  if (*p) return TY_POLY;  /* further directives: not this one's type */
-  /* `Q` above 2**63-1 is a Bignum, which an sp_int slot cannot hold, so it
-     keeps the boxed answer the runtime hands back (#4588). So does `q`:
-     INT64_MIN is no nil any more, but a 32-bit target's sp_int holds
-     neither end of its range, and the C is the same for every target. */
-  if (strchr("cCsSlLnNvV", d)) return TY_INT;
-  if (strchr("dDfFeEgG", d)) return TY_FLOAT;
+  size_t flen = f ? nt_str_len(nt, arg, "content") : 0;
+  if (!f || !flen || strlen(f) != flen) return TY_POLY;
+  const char *p = f, *end = f + flen;
+  pm_pack_type type;
+  pm_pack_signed signed_type;
+  pm_pack_endian endian;
+  pm_pack_size size;
+  pm_pack_length_type length_type;
+  uint64_t length;
+  pm_pack_encoding encoding = PM_PACK_ENCODING_START;
+  if (pm_pack_parse(PM_PACK_VARIANT_UNPACK, &p, end, &type, &signed_type,
+                    &endian, &size, &length_type, &length, &encoding) != PM_PACK_OK)
+    return TY_POLY;
+  if (p != end || !an_pack_endian_mod_ok(f[0], f, p)) return TY_POLY;
+  /* `Q`/`q`/`j`/`J`, `i`/`I`, and `l!`/`L!` can exceed 32-bit or signed 64-bit
+     sp_int bounds (#4588), so keep them boxed as TY_POLY. */
+  if (type == PM_PACK_INTEGER &&
+      (size == PM_PACK_SIZE_8 || size == PM_PACK_SIZE_16 ||
+       size == PM_PACK_SIZE_SHORT || size == PM_PACK_SIZE_32))
+    return TY_INT;
+  if (type == PM_PACK_FLOAT) return TY_FLOAT;
   return TY_POLY;
+}
+
+static int an_unpack_lit_analyze(const NodeTable *nt, int arg, int target_int_bits, int *may_pad) {
+  if (may_pad) *may_pad = 0;
+  if (nt_kind(nt, arg) != NK_StringNode) return 0;
+  const char *p = nt_str(nt, arg, "content");
+  size_t flen = p ? nt_str_len(nt, arg, "content") : 0;
+  /* a NUL in the format is an unknown directive */
+  if (!p || !flen || strlen(p) != flen) return 0;
+  const char *end = p + flen;
+  pm_pack_encoding encoding = PM_PACK_ENCODING_START;
+  while (p < end) {
+    const char *start = p;
+    pm_pack_type type;
+    pm_pack_signed signed_type;
+    pm_pack_endian endian;
+    pm_pack_size size;
+    pm_pack_length_type length_type;
+    uint64_t length;
+    if (pm_pack_parse(PM_PACK_VARIANT_UNPACK, &p, end, &type, &signed_type,
+                      &endian, &size, &length_type, &length, &encoding) != PM_PACK_OK)
+      return 0;
+    if (!an_pack_endian_mod_ok(start[0], start, p)) return 0;
+    if (type == PM_PACK_UTF8) continue;
+    if (type != PM_PACK_INTEGER) return 0;
+    if (size != PM_PACK_SIZE_8 && size != PM_PACK_SIZE_16 &&
+        size != PM_PACK_SIZE_SHORT && size != PM_PACK_SIZE_INT &&
+        size != PM_PACK_SIZE_32)
+      return 0;
+    if (target_int_bits == 32 && signed_type == PM_PACK_UNSIGNED &&
+        (size == PM_PACK_SIZE_32 || size == PM_PACK_SIZE_INT))
+      return 0;
+    if (length_type != PM_PACK_LENGTH_MAX && may_pad) *may_pad = 1;
+  }
+  return 1;
 }
 
 /* str.unpack(fmt) with a literal format of integer directives whose values
@@ -1398,33 +1450,13 @@ static TyKind an_unpack1_lit_type(const NodeTable *nt, int arg) {
 static TyKind an_unpack_lit_type(const NodeTable *nt, int arg) {
   if (nt_kind(nt, arg) != NK_StringNode) return TY_POLY_ARRAY;
   const char *p = nt_str(nt, arg, "content");
-  /* a NUL in the format is an unknown directive */
-  if (!p || !p[0] || strlen(p) != nt_str_len(nt, arg, "content")) return TY_POLY_ARRAY;
-  while (*p) {
-    char d = *p++;
-    if (!strchr("cCsSlLnNvViIU", d)) return TY_POLY_ARRAY;
-    if (sp_target_int_bits == 32 && strchr("LNVI", d)) return TY_POLY_ARRAY;
-    for (; *p == '<' || *p == '>' || *p == '!' || *p == '_'; p++)
-      if (!strchr("sSiIlL", d) || ((d == 'l' || d == 'L') && (*p == '!' || *p == '_'))) return TY_POLY_ARRAY;
-    if (*p == '*') p++;
-    else while (*p >= '0' && *p <= '9') p++;
-  }
-  return TY_INT_ARRAY;
+  return p && an_unpack_lit_analyze(nt, arg, sp_target_int_bits, NULL) ? TY_INT_ARRAY : TY_POLY_ARRAY;
 }
 
-/* Can the Integer Array an_unpack_lit_type types hold a nil? A directive
-   other than U with a count of its own pads with nil past the end of the
-   String; `*` and U stop there. */
 int an_unpack_lit_may_pad(const NodeTable *nt, int arg) {
-  if (an_unpack_lit_type(nt, arg) != TY_INT_ARRAY) return 0;
-  for (const char *p = nt_str(nt, arg, "content"); *p; ) {
-    char d = *p++;
-    while (*p == '<' || *p == '>' || *p == '!' || *p == '_') p++;
-    if (*p == '*') { p++; continue; }
-    if (d != 'U') return 1;
-    while (*p >= '0' && *p <= '9') p++;
-  }
-  return 0;
+  extern int sp_target_int_bits;
+  int pad = 0;
+  return an_unpack_lit_analyze(nt, arg, sp_target_int_bits, &pad) ? pad : 0;
 }
 
 /* Whether every element written into the poly-array ivar `@<ivname>` of class

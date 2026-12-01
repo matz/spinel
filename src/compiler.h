@@ -2696,7 +2696,6 @@ const LocalVar *const_value_path_top(Compiler *c, const char *nm); /* the top-le
 int        const_path_value_class(Compiler *c, int k, const char *nm); /* the class nested as NM in K's chain, -1 for none */
 int        const_written_through_value(Compiler *c, const char *nm); /* `m::NM = v` / const_set with m a value: no chain can be read for NM */
 int        qc_leaf_qualified(Compiler *c, const char *leaf);
-void       qc_const_names_free(Compiler *c);   /* analyze.c */
 const char *time_strict_parser_call(Compiler *c, int id);
 /* Class index of a `class_eval`/`module_eval { defs }` reopen, else -1.
    enclosing_class resolves bare/`self.` receivers (the class whose body we are
@@ -2805,7 +2804,6 @@ int        comp_shadowed_body(Compiler *c, int class_id, int is_cm, int def_node
    third of a Rails program's re-narrow round (1,299 classes). */
 const int *comp_name_responders(Compiler *c, const char *name, int is_cm, int *n);
 const int *comp_name_responders_nodep(Compiler *c, const char *name, int is_cm, int *n);
-void scopes_by_name_free(Compiler *c);
 /* The scopes class cls owns (the top-level ones for -1), in scope order, malloc'd, *n of them. The walks that asked
    every scope of the program for each class read the class's own list while the scope index is frozen. */
 int *comp_class_scopes(Compiler *c, int cls, int *n);
@@ -3404,6 +3402,7 @@ int allocate_on_own_class(Compiler *c, int id);    /* allocate on the method's o
    it to decide where a seed assertion belongs (#3412). */
 int class_ivar_pinned(ClassInfo *ci, const char *name);
 
+void analyze_caches_free(Compiler *c);              /* analyze.c */
 void analyze_infer_caches_free(const Compiler *c);    /* analyze_infer.c */
 void analyze_scope_caches_free(const Compiler *c);    /* analyze_scope.c */
 void analyze_desugar_caches_free(const Compiler *c);  /* analyze_desugar.c */

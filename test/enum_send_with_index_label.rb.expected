@@ -1,0 +1,18 @@
+"#<Enumerator: [3, 1, 2]:find>"
+3
+"#<Enumerator: [3, 1, 2]:min_by>"
+1
+"#<Enumerator: [3, 1, 2]:filter_map>"
+[3, 2, 4]
+"#<Enumerator: [3, 1, 2]:flat_map>"
+[3, 0, 1, 1, 2, 2]
+"#<Enumerator: [3, 1, 2]:partition>"
+[[3, 1, 2], []]
+"#<Enumerator: [3, 1, 2]:group_by>"
+{3 => [3], 2 => [1], 4 => [2]}
+"#<Enumerator: [3, 1, 2]:min_by>"
+1
+"#<Enumerator: [3, 1, 2]:max_by>"
+2
+"#<Enumerator: {a: 1, b: 2}:max_by>"
+[:a, 1]

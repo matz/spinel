@@ -18233,13 +18233,10 @@ int disp_raise_no_method(Compiler *c, const char *name, const char *msg, int ar,
 }
 int disp_raise_no_method_self(Compiler *c, const char *name, const char *head, int inst, int ar, int vcall) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int em = nt_new_node(nt, "InterpolatedStringNode"), hd = nt_new_node(nt, "StringNode");
+  int em = nt_new_node(nt, "InterpolatedStringNode"), hd = nt_new_frozen_str_like(nt, -1, head);
   int es = nt_new_node(nt, "EmbeddedStatementsNode"), self = nt_new_node(nt, "SelfNode");
   int who = inst ? fwd_new_call(nt, self, "class", -1) : self;
   if (inst) nt_mark_builtin_call(nt, who);   /* (the class the object is: a blank slate has no method `class`, and a program's own `class` does not name it) */
-  nt_node_set_str(nt, hd, "unescaped", head);
-  nt_node_set_str(nt, hd, "content", head);
-  nt_str_freeze(nt, hd);
   nt_node_set_ref(nt, es, "statements", cdef_stmts(nt, who));
   int parts[2] = { hd, es };
   nt_node_set_arr(nt, em, "parts", parts, 2);
@@ -18364,15 +18361,10 @@ int disp_when_fixed_arity(Compiler *c, int call, int arity, int builtin_keywords
     nt_node_set_arr(nt, nt_ref(nt, call, "arguments"), "arguments", values, count);
     condition = fwd_new_call(nt, nt_clone_subtree(nt, given), "==", nt_new_int(nt, arity));
   }
-  int msg = nt_new_node(nt, "InterpolatedStringNode"), hd = nt_new_node(nt, "StringNode"), es = nt_new_node(nt, "EmbeddedStatementsNode"), tl = nt_new_node(nt, "StringNode");
-  nt_node_set_str(nt, hd, "unescaped", "wrong number of arguments (given ");
-  nt_node_set_str(nt, hd, "content", "wrong number of arguments (given ");
   char expected[32];
   snprintf(expected, sizeof expected, ", expected %d)", arity);
-  nt_node_set_str(nt, tl, "unescaped", expected);
-  nt_node_set_str(nt, tl, "content", expected);
-  nt_str_freeze(nt, hd);
-  nt_str_freeze(nt, tl);
+  int msg = nt_new_node(nt, "InterpolatedStringNode"), hd = nt_new_frozen_str_like(nt, -1, "wrong number of arguments (given ");
+  int es = nt_new_node(nt, "EmbeddedStatementsNode"), tl = nt_new_frozen_str_like(nt, -1, expected);
   nt_node_set_ref(nt, es, "statements", cdef_stmts(nt, given));
   int parts[3] = { hd, es, tl };
   nt_node_set_arr(nt, msg, "parts", parts, 3);
@@ -18527,10 +18519,8 @@ int disp_send_behind_body(NodeTable *nt, int sup) {
   while (send_family_names[n]) n++;
   for (int i = n - 1; i >= 0; i--) {
     const char *nm = send_family_names[i];
-    int sym = nt_new_node(nt, "SymbolNode"), str = nt_new_node(nt, "StringNode"), test = nt_new_node(nt, "OrNode");
+    int sym = nt_new_node(nt, "SymbolNode"), str = nt_new_frozen_str_like(nt, -1, nm), test = nt_new_node(nt, "OrNode");
     nt_node_set_str(nt, sym, "value", nm);
-    nt_node_set_str(nt, str, "content", nm);
-    nt_str_freeze(nt, str);
     int lr[2] = { sym, str };
     for (int k = 0; k < 2; k++) {
       int first = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__bipr"), "[]", nt_new_int(nt, 0));
@@ -20653,11 +20643,6 @@ static int spl_has_yield(const NodeTable *nt, int n) {
   { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (spl_has_yield(nt, _ch)) return 1; }
   return 0;
 }
-static int spl_str(NodeTable *nt, const char *s) {
-  int n = nt_new_node(nt, "StringNode");
-  if (n >= 0) { nt_node_set_str(nt, n, "unescaped", s); nt_node_set_str(nt, n, "content", s); }
-  return nt_str_freeze(nt, n);   /* (the operands of the message `+` builds) */
-}
 static int spl_call(NodeTable *nt, int recv, const char *name, const int *args, int argc, int blk) {
   int call = nt_new_node(nt, "CallNode");
   nt_node_set_ref(nt, call, "receiver", recv);
@@ -20757,9 +20742,9 @@ int desugar_builtin_splat_forward(Compiler *c) {
       char msg[96]; snprintf(msg, sizeof msg, ", expected %s)", exp);
       int sz = spl_call(nt, hwi_lread(nt, rest), "size", NULL, 0, -1);
       int tos = spl_call(nt, sz, "to_s", NULL, 0, -1);
-      int pre = spl_str(nt, "wrong number of arguments (given ");
+      int pre = nt_new_frozen_str_like(nt, -1, "wrong number of arguments (given ");   /* (the operands of the message `+` builds) */
       int cat1 = spl_call(nt, pre, "+", &tos, 1, -1);
-      int post = spl_str(nt, msg);
+      int post = nt_new_frozen_str_like(nt, -1, msg);
       int cat2 = spl_call(nt, cat1, "+", &post, 1, -1);
       int ae = nt_new_node(nt, "ConstantReadNode"); nt_node_set_str(nt, ae, "name", "ArgumentError");
       int rargs[2] = { ae, cat2 };
@@ -23554,11 +23539,9 @@ int desugar_reduce_splat_args(Compiler *c) {
     int eq1 = bs_bcall(&b, len[2], "==", &lit1, 1);
     /* "wrong number of arguments (given N, expected 0..2)", 1..2 for a call
        without a block, as Enumerable#inject words it */
-    int head = bs_new(&b, "StringNode"), tail = bs_new(&b, "StringNode");
-    if (head >= 0) nt_node_set_str(nt, head, "content", "wrong number of arguments (given ");
-    if (tail >= 0) nt_node_set_str(nt, tail, "content", blk >= 0 ? ", expected 0..2)" : ", expected 1..2)");
-    nt_str_freeze(nt, head);
-    nt_str_freeze(nt, tail);
+    int head = nt_new_frozen_str_like(nt, -1, "wrong number of arguments (given ");
+    int tail = nt_new_frozen_str_like(nt, -1, blk >= 0 ? ", expected 0..2)" : ", expected 1..2)");
+    if (head < 0 || tail < 0) b.ok = 0;
     int ns = bs_bcall(&b, len[3], "to_s", NULL, 0);
     int m1 = bs_bcall(&b, head, "+", &ns, 1);
     int msg = bs_bcall(&b, m1, "+", &tail, 1);
@@ -23666,11 +23649,9 @@ int desugar_iter_splat_args(Compiler *c) {
     int ary = bs_new(&b, "ArrayNode");
     if (ary >= 0) nt_node_set_arr(nt, ary, "elements", av, argc);
     int wr = bs_write(&b, rn, recv), ws = bs_write(&b, sn, ary);
-    int head = bs_new(&b, "StringNode"), tail = bs_new(&b, "StringNode");
-    if (head >= 0) nt_node_set_str(nt, head, "content", "wrong number of arguments (given ");
-    if (tail >= 0) nt_node_set_str(nt, tail, "content", ", expected 0)");
-    nt_str_freeze(nt, head);
-    nt_str_freeze(nt, tail);
+    int head = nt_new_frozen_str_like(nt, -1, "wrong number of arguments (given ");
+    int tail = nt_new_frozen_str_like(nt, -1, ", expected 0)");
+    if (head < 0 || tail < 0) b.ok = 0;
     int len = bs_call(&b, bs_read(&b, sn), "length", NULL, 0);
     int ns = bs_call(&b, len, "to_s", NULL, 0);
     int m1 = bs_call(&b, head, "+", &ns, 1);

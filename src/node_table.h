@@ -618,7 +618,7 @@ int  nt_new_int(NodeTable *nt, long long v);                     /* a new Intege
 /* Gives node id the source position (line, file, column) of node like,
    as a node a rewrite makes in like's place. */
 void nt_copy_loc(NodeTable *nt, int id, int like);
-/* A new StringNode of text s, positioned like `like`. */
+/* A new StringNode of text s, positioned like `like` (none for -1). */
 int  nt_new_str_like(NodeTable *nt, int like, const char *s);
 /* Marks a String literal a rewrite made (`n`, answered) frozen, as the
    parser makes every literal of the program's: one the rewrite's own code

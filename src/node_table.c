@@ -876,7 +876,7 @@ void nt_copy_loc(NodeTable *nt, int id, int like) {
 int nt_new_str_like(NodeTable *nt, int like, const char *s) {
   int n = nt_new_node(nt, "StringNode");
   if (n < 0) return -1;
-  nt_copy_loc(nt, n, like);
+  if (like >= 0) nt_copy_loc(nt, n, like);
   nt_node_set_str(nt, n, "unescaped", s);
   nt_node_set_str(nt, n, "content", s);
   return n;

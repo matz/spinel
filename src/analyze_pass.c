@@ -16951,9 +16951,7 @@ static int struct_to_h_with_block(Compiler *c, int id) {
 static int once_new_call_like(NodeTable *nt, int like) {
   int id = nt_new_node(nt, "CallNode");
   if (id < 0) return -1;
-  nt_node_set_int(nt, id, "node_line", nt_int(nt, like, "node_line", 0));
-  nt_node_set_int(nt, id, "node_file", nt_int(nt, like, "node_file", 0));
-  nt_node_set_int(nt, id, "node_col", nt_int(nt, like, "node_col", 0));
+  nt_copy_loc(nt, id, like);
   return id;
 }
 

@@ -14309,6 +14309,7 @@ static int desugar_kernel_recv(Compiler *c) {
     const char *mn = nt_str(nt, id, "name");
     if (!mn || !is_kernel_module_function(mn) || cplan_const_user(c, id, recv, 1).mi >= 0) continue;
     nt_node_set_ref(nt, id, "receiver", -1);
+    nt_node_set_int(nt, id, "kernel_mod_call", 1);
     /* the constant leaves the program with it: orphaned but still a
        ConstantReadNode, it read as a use of Kernel as a value, and a boxed
        receiver's `io.gets` got an arm for `Kernel.gets`

@@ -9783,7 +9783,14 @@ static int bare_pub_vis(Compiler *c, int id, int ci, int cmethod, const char *nm
     cplan_root_method(c, id, core_class_name(CORE_OBJECT), nm, &v);
     return v >= 0 ? v : SP_VIS_PRIVATE;
   }
-  return kernel_private_method(nm) ? SP_VIS_PRIVATE : SP_VIS_PUBLIC;
+  if (kernel_private_method(nm)) {
+    int oc = comp_core_class(c, CORE_OBJECT), kc = comp_core_class(c, CORE_KERNEL);
+    int at = -1, v;
+    if (oc >= 0 && ((v = cplan_method_vis(c, id, oc, nm, 0, &at)), at >= 0)) return v;
+    if (kc >= 0 && ((v = cplan_method_vis(c, id, kc, nm, 0, &at)), at >= 0)) return v;
+    return SP_VIS_PRIVATE;
+  }
+  return SP_VIS_PUBLIC;
 }
 /* The lookup for one self, unmemoised (cplan_bare_arm) */
 /* See call_plan.h. */
@@ -10296,7 +10303,8 @@ static int bare_all_raise(Compiler *c, int id, int report) {
 int cplan_bare_all_raise(Compiler *c, int id) { return bare_all_raise(c, id, 1); }
 /* See call_plan.h. */
 int cplan_bare_vis_raise(Compiler *c, int id, int iec) {
-  if (!cplan_bare_site(c, id) || !nt_str(c->nt, id, "vis_enforce") || bare_refusal_kept(c, id)) return 0;
+  if (!cplan_bare_site(c, id) || !nt_str(c->nt, id, "vis_enforce") ||
+      nt_int(c->nt, id, "kernel_mod_call", 0) || bare_refusal_kept(c, id)) return 0;
   int self = cplan_bare_one_self(c, id, iec);
   if (self == BARE_SELF_ANY && ct_block_self_call(c, id) >= 0 && !ct_runs_on_main(c, id)) return 0;
   int sel[64], n = self != BARE_SELF_ANY ? 1 : cplan_bare_selves(c, id, sel, 64), p = 0;
@@ -10549,6 +10557,11 @@ int cplan_kernel_row(Compiler *c, int id, const char *name) {
      answers every one of them */
   KernelFn reach = own ? kernel_reach(c, id, 1) : KF_HELD;
   if (reach == KF_ALL || reach == KF_MISS) return reach == KF_ALL;
+  if (own && nt_str(nt, id, "vis_enforce") && !nt_int(nt, id, "kernel_mod_call", 0) &&
+      kernel_private_method(name) && self_is_main(c, id)) {
+    BareArm ba = cplan_bare_arm(c, id, BARE_SELF_MAIN);
+    if (ba.kind == BA_RAISE && ba.priv == 1) return 0;
+  }
   if (!cplan_dispatch_row(c, id) || (self >= 0 && own && call_target(c, id, self, name, 0, NULL) >= 0)) return 0;
   /* ...and no method of the program's answers the call by the plan (a descendant's override) */
   const CallPlan p = cplan_user_fresh(c, id);
@@ -19120,7 +19133,7 @@ int cplan_vis_refusal_begin(Compiler *c, int id, CplanVisRefusal *out) {
   out->vrt = TY_UNKNOWN;
   const NodeTable *nt = c->nt;
   int vrecv = nt_ref(nt, id, "receiver");
-  int stamped = nt_str(nt, id, "vis_enforce") != NULL;
+  int stamped = nt_str(nt, id, "vis_enforce") != NULL && !nt_int(nt, id, "kernel_mod_call", 0);
   int plain = !stamped && vrecv >= 0 && !nt_str(nt, id, "send_blind") &&
               !nt_int(nt, id, "dyn_arm", 0) && !nt_ignore_visibility(nt, id);
   if (!stamped && !plain) return 0;
@@ -19171,7 +19184,13 @@ void cplan_vis_refusal_finish(Compiler *c, int id, CplanVisRefusal *out) {
                  call_target(c, id, -1, vnm, CT_TOP, NULL) >= 0 && !name_is_synth_method(c, vnm) &&
                  strncmp(vnm, "__enum_", 7) != 0 &&
                  (vrecv < 0 ? self_is_main(c, id) : !send_blind_recv_owns(c, id, vrecv, comp_ntype(c, vrecv), vnm));
-  int at_main = top_priv && (vrecv < 0 || plain);
+  int kern_priv = 0;
+  if (stamped && !top_priv && vnm && kernel_private_method(vnm) &&
+      (vrecv < 0 || nt_kind(nt, vrecv) == NK_SelfNode) && self_is_main(c, id)) {
+    BareArm ba = cplan_bare_arm(c, id, BARE_SELF_MAIN);
+    if (ba.kind == BA_RAISE && ba.priv == 1) kern_priv = 1;
+  }
+  int at_main = (top_priv && (vrecv < 0 || plain)) || kern_priv;
   if (vnm && vcid < 0 && (vrecv >= 0 || stamped) && !at_main) {
     cplan_resolve_cmethod_vis_refusal(c, id, vrecv, vnm, out);
     return;
@@ -19182,6 +19201,7 @@ void cplan_vis_refusal_finish(Compiler *c, int id, CplanVisRefusal *out) {
   int top_vis = -1;
   if (top_priv) cplan_root_method(c, id, core_class_name(CORE_OBJECT), vnm, &top_vis);
   int vis = top_priv ? (top_vis >= 0 ? top_vis : SP_VIS_PRIVATE)
+          : kern_priv ? SP_VIS_PRIVATE
           : plain ? method_vis_for_caller(c, id, vcid, vnm)
                   : cplan_method_vis(c, id, vcid, vnm, 0, NULL);
   if (vis == SP_VIS_PUBLIC) return;

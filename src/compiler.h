@@ -2586,9 +2586,12 @@ int        dynamic_new_initialize(Compiler *c, int call_id, int k);
    out for a constant receiver. The Data class whose members name the `npos`
    positionals, and nothing else, of a `new` on a Class value for class k's
    own initialize imi, or -1: k is no Data class, imi is no def or takes
-   `...`, or it takes no keyword, where the keywords are one positional
-   Hash. */
+   `...`, it takes no keyword, where the keywords are one positional Hash,
+   or it takes a positional parameter. */
 int        data_new_kw_class(Compiler *c, int k, int imi, int npos);
+/* The argument that is keyword `name` among the `argc` positionals the
+   members of Data class d name so, or -1. */
+int        data_member_arg(const ClassInfo *d, const char *name, int argc);
 int        anon_struct_ci_for_value(Compiler *c, int val);  /* k = Struct.new(...) value node */
 const char *struct_call_dup_member(Compiler *c, int callnode);  /* first duplicate member sym name, or NULL */
 const char *sym_static_value(Compiler *c, int node);  /* SymbolNode or sole-symbol local */

@@ -13874,15 +13874,6 @@ static void arity_names(char *out, size_t n, const char *pre, const char *const 
   }
 }
 
-/* The argument that is keyword `name` where the `argc` positionals of a
-   `new` are keywords named by the members of Data class d
-   (data_new_kw_class), or -1. */
-int data_member_arg(const ClassInfo *d, const char *name, int argc) {
-  for (int a = 0; a < argc && a < d->nmembers; a++)
-    if (sp_streq(d->ivars[a] + 1, name)) return a;
-  return -1;
-}
-
 /* The ArgumentError CRuby raises when class ci's constructor is given `argc`
    positional arguments and nothing else, written into `msg`; 0 when that
    call constructs, or when the constructor is not one whose arity the

@@ -7401,9 +7401,20 @@ int data_new_kw_class(Compiler *c, int k, int imi, int npos) {
   if (m->def_node < 0 || nt_kind(c->nt, m->def_node) != NK_DefNode) return -1;
   int kws = callee_declares_kwargs(c, m) || m->kwrest_idx >= 0;
   if (!kws || m->ps_fwd) return -1;
+  int pn = nt_ref(c->nt, m->def_node, "parameters"), nreq = 0, nopt = 0, npost = 0;
+  nt_arr(c->nt, pn, "requireds", &nreq);
+  nt_arr(c->nt, pn, "optionals", &nopt);
+  nt_arr(c->nt, pn, "posts", &npost);
+  if (nreq || nopt || npost || nt_ref(c->nt, pn, "rest") >= 0) return -1;
   int dk = k;
   for (int g = 0; dk >= 0 && !c->classes[dk].is_data && g < 64; g++) dk = c->classes[dk].parent;
   return dk >= 0 && c->classes[dk].is_data ? dk : -1;
+}
+/* See compiler.h. */
+int data_member_arg(const ClassInfo *d, const char *name, int argc) {
+  for (int a = 0; a < argc && a < d->nmembers; a++)
+    if (sp_streq(d->ivars[a] + 1, name)) return a;
+  return -1;
 }
 /* The class of data_new_kw_class for such a call's own arguments, which
    are positionals only. */
@@ -7412,7 +7423,7 @@ static int dynamic_new_kw_class(Compiler *c, int call_id, int k, int imi) {
   if (nt_argv_has(c->nt, av, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return -1;
   return data_new_kw_class(c, k, imi, argc);
 }
-static int bind_data_new_keywords(Compiler *c, int call_id, int imi, int dk);
+static int bind_data_new_kwrest(Compiler *c, int call_id, int imi, int dk);
 /* See compiler.h. */
 int dynamic_new_initialize(Compiler *c, int call_id, int k) {
   const NodeTable *nt = c->nt;
@@ -7471,9 +7482,9 @@ static int bind_dynamic_new_initializers(Compiler *c, int call_id) {
     if (imi < 0 || imi >= c->nscopes || seen[imi]) continue;
     seen[imi] = 1;
     int dk = dynamic_new_kw_class(c, call_id, k, imi);
-    if (dk >= 0) { changed |= bind_data_new_keywords(c, call_id, imi, dk); continue; }
-    if (!dynamic_new_fits_initialize(c, imi, npos, kwh)) continue;
+    if (dk < 0 && !dynamic_new_fits_initialize(c, imi, npos, kwh)) continue;
     changed |= bind_call_params(c, call_id, imi);
+    if (dk >= 0) changed |= bind_data_new_kwrest(c, call_id, imi, dk);
   }
   free(seen);
   return changed;
@@ -12017,22 +12028,21 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
   return any_changed;
 }
 
-/* Each argument types the keyword of initialize imi that its member of
-   Data class dk names, as a keyword of the call does (bind_args_params). */
-static int bind_data_new_keywords(Compiler *c, int call_id, int imi, int dk) {
+/* An argument whose member of Data class dk no keyword of initialize imi
+   names goes into the `**` rest, as a key of the call no keyword names does
+   (bind_args_params): an empty `{}` it holds is filled by what the callee
+   hands it on to. The keywords themselves take their arguments by the
+   call's layout (arg_layout). */
+static int bind_data_new_kwrest(Compiler *c, int call_id, int imi, int dk) {
   Scope *m = &c->scopes[imi];
   const ClassInfo *d = &c->classes[dk];
   int argc; const int *av = nt_call_args(c->nt, call_id, &argc);
   int changed = 0;
-  for (int a = 0; a < argc && a < d->nmembers; a++) {
+  for (int a = 0; m->kwrest_idx >= 0 && a < argc && a < d->nmembers; a++) {
     const char *mn = d->ivars[a] + 1;
-    if (!callee_has_kwarg(c, m, mn)) continue;
-    LocalVar *p = scope_local(m, mn);
-    if (!p) continue;
-    TyKind at = infer_type(c, av[a]);
-    if (at == TY_VOID) at = TY_POLY;
-    if (!param_seed_holds_arg(c, p, av[a], at)) changed |= slot_take(c, p, at, av[a]);
-    changed |= bind_empty_hash_arg(c, p->type, av[a]);
+    if (callee_has_kwarg(c, m, mn) || nt_kind(c->nt, av[a]) != NK_LocalVariableReadNode) continue;
+    TyKind ft = kwrest_forward_hash_type(c, m, mn);
+    changed |= bind_empty_hash_arg(c, ty_is_hash(ft) ? ft : TY_POLY, av[a]);
   }
   return changed;
 }
@@ -12154,7 +12164,9 @@ static int psa_call_supplies(Compiler *c, Scope *sc, int pi, int is_init, int is
       return 0;
     }
   }
-  if (!sp_streq(nm, sc->name) && !(is_init && sp_streq(nm, "new"))) return 0;
+  /* (a Data's `[]` hands a keyword of its initialize a positional, as its `new` does) */
+  int aref = is_init && is_kw && is_aref_name(nm);
+  if (!sp_streq(nm, sc->name) && !(is_init && sp_streq(nm, "new")) && !aref) return 0;
   /* `K.new(...)` reaches this initialize only from K or a class under it;
      a `new` on a constant naming another class is that class's. A `new`
      on anything but a written constant could be anyone's: unsure. */
@@ -12190,11 +12202,12 @@ static int psa_call_supplies(Compiler *c, Scope *sc, int pi, int is_init, int is
     }
   }
   /* a positional one takes what the call's layout funds it from, a
-     braceless hash no keyword parameter claims among them (#4436) */
-  if (!is_kw) {
+     braceless hash no keyword parameter claims among them (#4436); a
+     keyword of a Data's initialize, the positional the layout hands it */
+  {
     ArgLayout L;
     call_layout(c, sc, av, n, &L);
-    int supplied = L.from[pi] != ARG_DEFAULT;
+    int supplied = is_kw ? L.from[pi] == ARG_NODE : L.from[pi] != ARG_DEFAULT;
     arg_layout_free(&L);
     if (supplied) return 1;
   }
@@ -12207,7 +12220,7 @@ static int param_supplied_anywhere(Compiler *c, Scope *sc, int pi) {
   int is_kw = param_is_keyword(c, sc, pi);
   /* Not every call of the program: only one of these names can supply it,
    and each ask walked them all, once per parameter per memo rebuild. */
-  const char *names[] = { sc->name, is_init ? "new" : NULL, "send", "__send__", "public_send", "method", "instance_method", "define_method" };
+  const char *names[] = { sc->name, is_init ? "new" : NULL, is_init && is_kw ? "[]" : NULL, "send", "__send__", "public_send", "method", "instance_method", "define_method" };
   for (int k = 0; k < (int)(sizeof names / sizeof *names); k++) {
   if (!names[k]) continue;
   for (int id = an_calls_named_first(c, names[k]); id >= 0; id = an_calls_named_next(id))
@@ -12284,14 +12297,14 @@ static int nil_param_never_supplied(Compiler *c, int s, int i) {
       sp_streq(sc->name, "respond_to_missing?") || sp_streq(sc->name, "===")) return 0;
   int is_init = sp_streq(sc->name, "initialize");
   int is_kw = param_is_keyword(c, sc, i);
-  const char *names[] = { sc->name, is_init ? "new" : NULL, "send", "__send__", "public_send", "method", "instance_method", "define_method" };
+  const char *names[] = { sc->name, is_init ? "new" : NULL, is_init && is_kw ? "[]" : NULL, "send", "__send__", "public_send", "method", "instance_method", "define_method" };
   for (int k = 0; k < (int)(sizeof names / sizeof *names); k++) {
     if (!names[k]) continue;
     for (int id = an_calls_named_first(c, names[k]); id >= 0; id = an_calls_named_next(id)) {
       /* a dynamic reference (send, method, ...) of a builtin's: it can
          reach the method only by naming it, or `new` for an initialize,
          and a name it does not spell out could be anything */
-      if (k >= 2 && !an_user_defines_method(c, names[k])) {
+      if (k >= 3 && !an_user_defines_method(c, names[k])) {
         int dn; const int *dav = nt_call_args(nt, id, &dn);
         const char *lit = dn > 0 ? an_literal_name(nt, dav[0]) : NULL;
         if (!lit || sp_streq(lit, sc->name)) return 0;

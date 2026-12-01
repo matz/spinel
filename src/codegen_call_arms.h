@@ -249,7 +249,6 @@ int ctor_arity_error(Compiler *c, int ci, int initm, int argc, char *msg, size_t
 void ctor_arm_arg(Compiler *c, Scope *is, int j, const char *val, int pd_uid, Buf *pdpre, Buf *args);
 int ctor_arm_incompat(Compiler *c, Scope *is, const ArgLayout *L, const int *argv);
 int ctor_arm_takes(Compiler *c, Scope *is, int argc);
-int data_member_arg(const ClassInfo *d, const char *name, int argc);
 void emit_ctor_arm_data_kwrest(Compiler *c, const ClassInfo *d, Scope *is, int argc, const int *atmp, Buf *pdpre, Buf *out);
 const char *ctor_blk_lead(const Buf *b);
 int ctor_block_dispatchable(Compiler *c, int id);

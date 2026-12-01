@@ -11827,6 +11827,7 @@ void inherit_members(Compiler *c) {
     if (pc->is_struct && !ci->is_struct && !ci->is_data) {
       ci->is_struct = 1;
       ci->is_data = pc->is_data;
+      ci->kw_init = pc->kw_init;
     }
 
     char **old = ci->ivars; TyKind *oldt = (TyKind *)ci->ivar_types; int oldn = ci->nivars;

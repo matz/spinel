@@ -33,8 +33,9 @@
  *     sp_poly_arg_string  (retain a String or the result of its #to_str)
  *
  *   Float digits (sp_dtoa.h):
- *     sp_float_shortest  (the shortest round-trip digits and exponent, for a
- *                         package with a layout of its own, as JSON's)
+ *     sp_float_shortest  (the shortest round-trip digits and exponent, as
+ *                         Float#to_s's, for a package with a layout of its
+ *                         own; JSON's are Grisu2's, not these)
  *
  *   Errors:
  *     sp_raise_cls   (raise a named exception class)

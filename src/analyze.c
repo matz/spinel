@@ -53468,9 +53468,7 @@ static int nil_default_maybe_taken(Compiler *c, Scope *sc, int i) {
       int args = nt_ref(nt, u, "arguments"), an = 0;
       const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
       if (an != 1) continue;
-      NodeKind ak = nt_kind(nt, av[0]);
-      const char *sv = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") :
-                       ak == NK_StringNode ? nt_str(nt, av[0], "unescaped") : NULL;
+      const char *sv = an_literal_name(nt, av[0]);
       if (!sv || nd_alias_reaches(c, sc->name, sv)) return 1;
     }
   int nc = 0, taken = 0;

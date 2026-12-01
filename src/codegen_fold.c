@@ -36,7 +36,7 @@ void one_elem_bind_slot(LocalVar *lv, TyKind bt) {
    as it is. */
 /* The call a boxed receiver's arm re-enters (emit_face_arm) takes the
    answer as it is too: the arm boxes a nil as nil. */
-int g_face_oint_id = -1, g_face_oint_got = 0;   /* got: the oint's kind */
+CgFaceOint g_face_oint = { -1, 0 };   /* got: the oint's kind */
 /* A block's value that cannot go back into a numeric seed's slot (#3220,
    #3308): a boxed value, a Rational, a Complex or an object. The fold accumulates boxed.
    (A Bignum is numeric: the slot widens to it, ty_promote_numeric.) Asked by

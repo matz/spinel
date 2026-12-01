@@ -481,18 +481,16 @@ void nd_callee(Compiler *c, int id, int mi, int owner_ci, int add) {
   g_ndtarget[id] = strdup(ent);
 }
 /* Every refusal of this run, for --emit-types and the count at the end. */
-SpDiag *g_diags = NULL;
-int g_ndiags = 0;
-static int g_diags_cap = 0;
+CgDiagList g_diag;
 static void diag_record(const char *file, int line, const char *msg) {
-  if (g_ndiags == g_diags_cap) {
-    g_diags_cap = g_diags_cap ? g_diags_cap * 2 : 16;
-    g_diags = realloc(g_diags, (size_t)g_diags_cap * sizeof *g_diags);
+  if (g_diag.n == g_diag.cap) {
+    g_diag.cap = g_diag.cap ? g_diag.cap * 2 : 16;
+    g_diag.items = realloc(g_diag.items, (size_t)g_diag.cap * sizeof *g_diag.items);
   }
-  g_diags[g_ndiags].file = file ? strdup(file) : NULL;
-  g_diags[g_ndiags].line = line;
-  g_diags[g_ndiags].msg = strdup(msg);
-  g_ndiags++;
+  g_diag.items[g_diag.n].file = file ? strdup(file) : NULL;
+  g_diag.items[g_diag.n].line = line;
+  g_diag.items[g_diag.n].msg = strdup(msg);
+  g_diag.n++;
 }
 /* Report one refusal and leave: back to the driver's recovery point when one
    is armed (the unit is abandoned), else out of the process. */
@@ -1229,9 +1227,7 @@ void unit_file_key(const NodeTable *nt, int node, char *out, size_t sz) {
 /* A rename-table slot keeps its Buf when the table is cut back below it,
    and the next entry there rewrites it (buf_setf), so a name of any length
    fits and no site that cuts g_nren back has anything to free. */
-Buf g_ren_from[MAX_RENAME];
-Buf g_ren_to[MAX_RENAME];
-int  g_nren = 0;
+CgRenames g_ren;
 
 /* Push the entry renaming `from` to the formatted name; returns that name. */
 const char *ren_push(const char *from, const char *to_fmt, ...) {
@@ -1796,8 +1792,7 @@ int g_yblk_celled = 0;
    context), so a value-position yield unboxes its result to this. */
 /* One level further out still, paired with g_yield_self_fallback2: see
    codegen_internal.h. */
-EnsureCtx g_ensure_stack[MAX_ENSURE_DEPTH];
-RescueSave g_rescue_save_stack[MAX_ENSURE_DEPTH];
+CgEnsureStacks g_eh;
 
 /* rescue bodies crossed by an exit to frame-depth pop_base: those entered at or
    deeper than pop_base (their exc_base >= pop_base). */
@@ -1832,10 +1827,7 @@ int emit_frame_unwind(Buf *b, int pop_base, const char *guard) {
   if (guard) buf_puts(b, "}");
   return 1;
 }
-Buf g_procs;
-Buf g_proc_protos;
-Buf g_pd_protos;
-Buf g_pd_defs;
+CgProcBufs g_pbuf;
 CgRegexTable g_re;
 int re_engine_flags(int pf) {
   int f = 0;
@@ -2145,17 +2137,16 @@ void nameset_add(NameSet *s, const char *nm) {
    value can be built once per distinct literal and shared: these hold the
    strings, the emitter names slot i, and the slot is filled on first use and
    marked with the other TU globals. */
-char **g_bigl_val = NULL;
-int g_bigl_n = 0, g_bigl_cap = 0;
+CgBiglTable g_bigl;
 int bigl_intern(const char *v) {
   if (!v) return -1;
-  for (int i = 0; i < g_bigl_n; i++) if (sp_streq(g_bigl_val[i], v)) return i;
-  if (g_bigl_n >= g_bigl_cap) {
-    g_bigl_cap = g_bigl_cap ? g_bigl_cap * 2 : 16;
-    g_bigl_val = (char **)realloc(g_bigl_val, sizeof(char *) * (size_t)g_bigl_cap);
+  for (int i = 0; i < g_bigl.n; i++) if (sp_streq(g_bigl.val[i], v)) return i;
+  if (g_bigl.n >= g_bigl.cap) {
+    g_bigl.cap = g_bigl.cap ? g_bigl.cap * 2 : 16;
+    g_bigl.val = (char **)realloc(g_bigl.val, sizeof(char *) * (size_t)g_bigl.cap);
   }
-  g_bigl_val[g_bigl_n] = strdup(v);
-  return g_bigl_n++;
+  g_bigl.val[g_bigl.n] = strdup(v);
+  return g_bigl.n++;
 }
 int bigl_lookup(const char *v) {
   if (!v) return -1;

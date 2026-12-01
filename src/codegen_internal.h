@@ -131,8 +131,15 @@ extern int  g_one_held;
    block's body. g_block_id is the current BlockNode for yield (-1 if
    none). The rename map holds only the inlined method's locals. */
 #define MAX_RENAME 128
-extern Buf g_ren_from[MAX_RENAME];
-extern Buf g_ren_to[MAX_RENAME];
+typedef struct {
+  Buf from[MAX_RENAME];
+  Buf to[MAX_RENAME];
+  int n;
+} CgRenames;
+extern CgRenames g_ren;
+#define g_ren_from (g_ren.from)
+#define g_ren_to   (g_ren.to)
+#define g_nren     (g_ren.n)
 const char *ren_push(const char *from, const char *to_fmt, ...) __attribute__((format(printf, 2, 3)));
 /* Entries copied aside while the table is cut back below them. */
 typedef struct { char **f, **t; int n; } RenCopy;
@@ -728,7 +735,6 @@ static inline void cg_self_unbind(CgSelfBind s) {
 #define g_iow_recv_ref                     (g_cg.fn.iow_recv_ref)
 #define g_iow_key_ref                      (g_cg.fn.iow_key_ref)
 
-extern int  g_nren;
 /* hide the renames from base up and put them back (codegen_util.c) */
 typedef struct { int base, top; RenCopy k; } RenHide;
 void ren_hide(RenHide *h, int base);
@@ -1174,7 +1180,6 @@ typedef struct { int lid; int has_retval; int exc_base; TyKind retv_ty; int resc
                     ensure, through the funnel it was written under (#9511) */
                  int pr_track; const char *pr_label;
                  int oret; const char *oret_label, *oret_var; TyKind oret_ty; int oret_exc, oret_ens, oret_rsc; } EnsureCtx;
-extern EnsureCtx g_ensure_stack[MAX_ENSURE_DEPTH];
 void emit_redo_region_open(Buf *b, int label, int indent);
 void emit_redo_region_close(Buf *b, const EnsureCtx *region, int indent);
 
@@ -1183,7 +1188,13 @@ void emit_redo_region_close(Buf *b, const EnsureCtx *region, int indent);
    rescue bodies it crosses (those with exc_base >= the exit's frame base) and
    pop their sp_exc_handling entries (sp_rescue_sp). */
 typedef struct { int exc_base; } RescueSave;
-extern RescueSave g_rescue_save_stack[MAX_ENSURE_DEPTH];
+typedef struct {
+  EnsureCtx  ensure[MAX_ENSURE_DEPTH];
+  RescueSave rescue_save[MAX_ENSURE_DEPTH];
+} CgEnsureStacks;
+extern CgEnsureStacks g_eh;
+#define g_ensure_stack      (g_eh.ensure)
+#define g_rescue_save_stack (g_eh.rescue_save)
 /* Emit the pop that leaves the exception frames above pop_base AND pops the
    sp_rescue_sp handler for each rescue body crossed. Replaces the bare
    `sp_exc_top -= N;` emission at every non-local-exit site. When guard != NULL
@@ -1201,17 +1212,21 @@ void emit_loop_unwind(Buf *b);
 int emit_frame_unwind(Buf *b, int pop_base, const char *guard);
 int rescues_crossed(int pop_base);
 
-/* First-class Proc support: each `proc {}` / `lambda {}` / `->{}` literal
-   lowers to a standalone `static sp_int _proc_N(void *cap, sp_int *args)`
-   function (the ABI sp_proc_call expects). Definitions accumulate in g_procs
-   and prototypes in g_proc_protos during the main emission pass, then are
-   flushed ahead of the method/main bodies that reference them. */
-extern Buf g_procs;
-extern Buf g_proc_protos;
-/* Out-of-line poly dispatch functions (see pd_hoist in codegen_call.c):
-   their prototypes beside the procs', their bodies after the procs. */
-extern Buf g_pd_protos;
-extern Buf g_pd_defs;
+/* First-class Proc support and out-of-line poly dispatch functions:
+   definitions accumulate in g_pbuf.procs / g_pbuf.pd_defs and prototypes in
+   g_pbuf.proc_protos / g_pbuf.pd_protos during the main emission pass, then
+   are flushed ahead of the method/main bodies that reference them. */
+typedef struct {
+  Buf procs;
+  Buf proc_protos;
+  Buf pd_protos;
+  Buf pd_defs;
+} CgProcBufs;
+extern CgProcBufs g_pbuf;
+#define g_procs       (g_pbuf.procs)
+#define g_proc_protos (g_pbuf.proc_protos)
+#define g_pd_protos   (g_pbuf.pd_protos)
+#define g_pd_defs     (g_pbuf.pd_defs)
 void pd_emit_used(const char *const *texts, int ntexts, Buf *protos, Buf *defs);
 /* The unit a function being emitted belongs to: its temps restart at _t1
    (unit_begin resets g_tmp), and a file-scope symbol a method makes while it
@@ -1263,8 +1278,10 @@ extern CgRegexTable g_re;
    value of its own, because the C statement expression is then void. */
 int stmts_diverge(Compiler *c, int stmts);
 /* Distinct out-of-int64 integer literals, shared per TU (see codegen_util.c). */
-extern char **g_bigl_val;
-extern int g_bigl_n;
+typedef struct { char **val; int n, cap; } CgBiglTable;
+extern CgBiglTable g_bigl;
+#define g_bigl_val (g_bigl.val)
+#define g_bigl_n   (g_bigl.n)
 int bigl_intern(const char *v);
 /* the slot of a literal already interned, -1 when none (an emitter asks this
    after the table is written, so it never adds one) */
@@ -2071,8 +2088,10 @@ int inline_splice_depth(void);
 void inline_splice_depth_reset(int d);
 /* One refusal: where and what. Recorded in order for --emit-types. */
 typedef struct { const char *file; int line; const char *msg; } SpDiag;
-extern SpDiag *g_diags;
-extern int g_ndiags;
+typedef struct { SpDiag *items; int n, cap; } CgDiagList;
+extern CgDiagList g_diag;
+#define g_diags  (g_diag.items)
+#define g_ndiags (g_diag.n)
 typedef struct {
   jmp_buf recover;     /* per-unit recovery point, armed by the driver */
   int armed;           /* nonzero while a recovery point is live */
@@ -3589,7 +3608,13 @@ void emit_to_s_expr(Compiler *c, int node, Buf *b);
    raises its NoMethodError -- CRuby never asks #to_str for a call that
    does not dispatch. */
 typedef struct { Buf b; int *tmp; int n, cap; int guarded; } ConvHold;
-extern ConvHold *g_conv_hold;
+typedef struct {
+  ConvHold *hold;
+  unsigned emitted;  /* implicit conversions emitted so far; read as a delta */
+} CgConvState;
+extern CgConvState g_conv;
+#define g_conv_hold    (g_conv.hold)
+#define g_conv_emitted (g_conv.emitted)
 /* What a refusal deferred under --defer-refusals rolls back: the text
    written since defer_mark, g_pre's, the conversion hold, the unit state.
    The caller arms g_unsup_recover with its own setjmp in between. */
@@ -3602,7 +3627,6 @@ typedef struct { jmp_buf jb; Buf *pre; int probe, open_defaults, moves, views; C
 void arm_probe_begin(Compiler *c, ArmProbe *p, Buf *pre);
 void arm_probe_dropped(ArmProbe *p);
 void arm_probe_end(Compiler *c, ArmProbe *p, int ok);
-extern unsigned g_conv_emitted;  /* implicit conversions emitted so far; read as a delta */
 Buf *conv_hold_begin(Buf *b, int *tmp);
 void conv_hold_end(int tmp);
 /* nil-accepting slots ("x".split(nil), StringIO#read(nil)): no strict
@@ -3891,6 +3915,12 @@ int emit_ptr_array_build(Compiler *c, int v, TyKind want, Buf *b);
 
 void emit_cext_dispatch(Compiler *c, Buf *b);
 extern int g_ctor_blk_tmp;
-extern int g_face_oint_id, g_face_oint_got;
-extern int g_timesub_view_recv, g_timesub_view_cls;
+typedef struct { int id, got; } CgFaceOint;
+extern CgFaceOint g_face_oint;
+#define g_face_oint_id  (g_face_oint.id)
+#define g_face_oint_got (g_face_oint.got)
+typedef struct { int recv, cls; } CgTimesubView;
+extern CgTimesubView g_timesub_view;
+#define g_timesub_view_recv (g_timesub_view.recv)
+#define g_timesub_view_cls  (g_timesub_view.cls)
 #endif

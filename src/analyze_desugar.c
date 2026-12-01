@@ -1534,7 +1534,7 @@ static void sce_pending_add(int stmt, const char *name) {
                              sizeof *g_sce_pend * (size_t)g_sce_cpend);
   }
   g_sce_pend[g_sce_npend].stmt = stmt;
-  if (!(g_sce_pend[g_sce_npend++].name = strdup(name))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  g_sce_pend[g_sce_npend++].name = sp_xstrdup(name);
 }
 void sce_pending_clear(void) {
   for (int i = 0; i < g_sce_npend; i++) free(g_sce_pend[i].name);
@@ -15574,7 +15574,7 @@ int desugar_root_scoped_constants(Compiler *c) {
   free(c->rsc_names);
   c->rsc_names = sp_xmalloc(sizeof(char *) * (size_t)(nn ? nn : 1));
   for (int k = 0; k < nn; k++)
-    if (!(c->rsc_names[k] = strdup(names[k]))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    c->rsc_names[k] = sp_xstrdup(names[k]);
   c->n_rsc_names = nn;
   int changed = 0;
   for (int id = n0 - 1; id >= 0; id--) {
@@ -15991,7 +15991,7 @@ static void fwd_ctx_init(FwdCtx *fx, Compiler *c) {
     if (!nm) continue;
     if (fx->nnamed == cap) {
       cap = cap ? cap * 2 : 64;
-      if (!(fx->named = realloc(fx->named, sizeof *fx->named * (size_t)cap))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      fx->named = sp_xrealloc(fx->named, sizeof *fx->named * (size_t)cap);
     }
     fx->named[fx->nnamed++] = (FwdNamed){ nm, d };
   }
@@ -17028,7 +17028,7 @@ static const FwdSuper *fwd_super_owners(FwdCtx *fx, int holder, const char *name
     if (fx->sup[i].holder == holder && !strcmp(fx->sup[i].name, name)) return &fx->sup[i];
   if (fx->nsup == fx->csup) {
     fx->csup = fx->csup ? fx->csup * 2 : 32;
-    if (!(fx->sup = realloc(fx->sup, sizeof *fx->sup * (size_t)fx->csup))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    fx->sup = sp_xrealloc(fx->sup, sizeof *fx->sup * (size_t)fx->csup);
   }
   FwdSuper *m = &fx->sup[fx->nsup++];
   *m = (FwdSuper){ holder, name, 0, 0, 0, 0, NULL };
@@ -17920,8 +17920,7 @@ int desugar_define_method_captures_at(Compiler *c, LowerCtx *lc, int id) {
        grafted from a class_eval text captures a local written ahead of it),
        and the record takes the write then */
     int bn0 = 0; const int *bb0 = nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn0) : NULL;
-    int *was = bn0 ? malloc(sizeof(int) * (size_t)(2 * bn0)) : NULL;
-    if (bn0 && !was) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    int *was = bn0 ? sp_xmalloc(sizeof(int) * (size_t)(2 * bn0)) : NULL;
     for (int q = 0; q < bn0; q++) { was[2 * q] = bb0[q]; was[2 * q + 1] = (int)nt_kind(nt, bb0[q]); }
     dmc_walk(nt, body, 0, 0, ctag, &s, 1);
     int bn1 = 0; const int *bb1 = nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn1) : NULL;
@@ -34729,9 +34728,7 @@ static int biv_names_has(const BivNames *s, const char *n) {
 }
 static void biv_names_add(BivNames *s, const char *n) {
   if (!n || biv_names_has(s, n)) return;
-  if (!(s->n & (s->n - 1)) && !(s->v = realloc(s->v, sizeof *s->v * (size_t)(s->n ? 2 * s->n : 1)))) {
-    fprintf(stderr, "spinel: out of memory\n"); exit(1);
-  }
+  if (!(s->n & (s->n - 1))) s->v = sp_xrealloc(s->v, sizeof *s->v * (size_t)(s->n ? 2 * s->n : 1));
   s->v[s->n++] = strdup(n);
 }
 /* (a name the rewrite reaches: recorded for a reopening's family; for a
@@ -36857,8 +36854,7 @@ int desugar_native_func_defs(Compiler *c) {
       (void)nt_arr(nt, av[1], "elements", &np);
       int def = native_twin_def(nt, s, mn, elab_header_class(c, m, NULL, NULL), fname, np);
       if (def < 0) continue;
-      if (!out) out = malloc(sizeof(int) * (size_t)(n + 1));
-      if (!out) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      if (!out) out = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
       out[no++] = def;
     }
     if (no == 0) continue;

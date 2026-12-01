@@ -14073,8 +14073,7 @@ void emit_own_class_alloc(Compiler *c, int id, int base, Buf *b) {
     free(sb.p);
   }
   size_t rn = cls.p ? strlen(cls.p) + 16 : 0;
-  char *rid = rn ? malloc(rn) : NULL;
-  if (rn && !rid) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  char *rid = rn ? sp_xmalloc(rn) : NULL;
   const char *cv = rid ? ctor_rt_id(cls.p, rid, rn) : NULL;
   int nsub = 0;
   for (int k = 0; sel.p && k < c->nclasses; k++)
@@ -20409,8 +20408,7 @@ static void rbs_class_methods(Compiler *c, Buf *b, int ci, int cmeth, char *done
    class with its ivars and instance/singleton methods. */
 static char *build_rbs_text(Compiler *c) {
   Buf b; memset(&b, 0, sizeof b);
-  char *done = calloc((size_t)c->nscopes + 1, 1);
-  if (!done) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  char *done = sp_xcalloc((size_t)c->nscopes + 1, 1);
   int has_top = 0;
   for (int si = 1; si < c->nscopes; si++) {
     Scope *s = &c->scopes[si];

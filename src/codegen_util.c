@@ -7194,9 +7194,7 @@ static int mc_def_named(Compiler *c, McDefNames *dn, const char *to) {
     NT_FOREACH_KIND(c->nt, NK_DefNode, d) {
       const char *nm = nt_str(c->nt, d, "name");
       if (!nm) continue;
-      if (!(dn->n & (dn->n - 1)) && !(dn->v = realloc(dn->v, sizeof *dn->v * (size_t)(dn->n ? 2 * dn->n : 1)))) {
-        fprintf(stderr, "spinel: out of memory\n"); exit(1);
-      }
+      if (!(dn->n & (dn->n - 1))) dn->v = sp_xrealloc(dn->v, sizeof *dn->v * (size_t)(dn->n ? 2 * dn->n : 1));
       dn->v[dn->n++] = (char *)nm;
     }
   }

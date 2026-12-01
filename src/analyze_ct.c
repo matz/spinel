@@ -1455,7 +1455,7 @@ static int ct_promote(CtBind *b, const CtLocal *l, const char *nm) {
   for (int k = 1; !as || ct_local_taken(b, as); k++) {
     free(as);
     size_t n = strlen(nm) + 24;
-    if (!(as = malloc(n))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    as = sp_xmalloc(n);
     if (other) snprintf(as, n, "%s_%d", nm, k);
     else snprintf(as, n, "%s", nm);
     if (!other) break;
@@ -1735,7 +1735,7 @@ static int ct_name_made(void *arg, const char *name) {
     mf->cmade = mf->cmade * 2 + 8;
     mf->made = sp_xrealloc(mf->made, sizeof(char *) * (size_t)mf->cmade);
   }
-  if (!(mf->made[mf->nmade++] = strdup(name))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  mf->made[mf->nmade++] = sp_xstrdup(name);
   return 1;
 }
 

@@ -302,7 +302,7 @@ static const CplanRtrLists *rtr_undef(Compiler *c, int k) {
   const char *const *op = object_private_method_names();
   int n = 0;
   while (op[n]) n++;
-  if (n && !(e->undef_priv = calloc((size_t)n, sizeof *e->undef_priv))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  if (n) e->undef_priv = sp_xcalloc((size_t)n, sizeof *e->undef_priv);
   for (int u = 0; u < n; u++)
     if (cplan_undefined(c, k, 0, op[u])) e->undef_priv[e->nundef_priv++] = op[u];
   e->undef_built = 1;
@@ -316,7 +316,7 @@ static const CplanRtrLists *rtr_held(Compiler *c) {
   const char *const *op = object_private_method_names();
   int n = 0;
   while (op[n]) n++;
-  if (n && !(e->held_priv = calloc((size_t)n, sizeof *e->held_priv))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  if (n) e->held_priv = sp_xcalloc((size_t)n, sizeof *e->held_priv);
   for (int u = 0; u < n; u++)
     if (root_reopen_holds(c, op[u])) e->held_priv[e->nheld_priv++] = op[u];
   e->held_built = 1;
@@ -337,8 +337,8 @@ static char **rtr_omitted(Compiler *c, int id, int *n) {
   if (!cplan_runs_once(c, id)) return NULL;
   for (int i = 0; i < nc; i++) {
     if (!cplan_omit_absent(c, id, &cand[i])) continue;
-    if (*n == cap && !(v = realloc(v, sizeof *v * (size_t)(cap = cap ? cap * 2 : 8)))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    if (!(v[(*n)++] = strdup(cand[i].name))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    if (*n == cap) v = sp_xrealloc(v, sizeof *v * (size_t)(cap = cap ? cap * 2 : 8));
+    v[(*n)++] = sp_xstrdup(cand[i].name);
   }
   return v;
 }

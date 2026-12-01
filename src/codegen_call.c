@@ -8430,8 +8430,8 @@ const char *emit_method_thunk(Compiler *c, int mi, int recv_bound, int self_cls,
     struct BmtCls *t = NULL;
     for (int i = 0; i < c->nbmt_cls && !t; i++) if (c->bmt_cls[i].mi == mi && c->bmt_cls[i].cls == self_cls) t = &c->bmt_cls[i];
     if (!t) {
-      if (!(c->nbmt_cls & (c->nbmt_cls - 1)) &&
-          !(c->bmt_cls = realloc(c->bmt_cls, sizeof *c->bmt_cls * (size_t)(c->nbmt_cls ? 2 * c->nbmt_cls : 1)))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      if (!(c->nbmt_cls & (c->nbmt_cls - 1)))
+        c->bmt_cls = sp_xrealloc(c->bmt_cls, sizeof *c->bmt_cls * (size_t)(c->nbmt_cls ? 2 * c->nbmt_cls : 1));
       t = &c->bmt_cls[c->nbmt_cls++];
       *t = (struct BmtCls){ mi, self_cls, 0, 0, 0, name_dup(nm) };
       int ok, tmin = 0, tmax = 0, ix = (int)(t - c->bmt_cls);

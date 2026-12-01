@@ -743,6 +743,11 @@ int elab_version_held_row(const LrDef *v, const char *name, int cside);   /* a v
    cplan_class_kernel). */
 enum { KERN_HAS, KERN_LACKS, KERN_CELL };
 int elab_class_kernel(Compiler *c, int cls);
+int elab_is_recorded(const Compiler *c);
+/* Does class cls's resolved superclass chain end at BasicObject (not BasicObject
+   itself), resolving constant aliases and qualified paths through the load
+   record? ELAB_YES / ELAB_NO / ELAB_UNKNOWN (when unrecorded or unknown). */
+int elab_class_is_basic_root(Compiler *c, int cls);
 /* Does the module a mixin call's argument node names bring Kernel into the class that mixes it in: 1 for the core
    Kernel and for a module of the program that includes it, 0 for a module that does not, -1 for one the record cannot
    name (a parameter, an expression) */

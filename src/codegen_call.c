@@ -28550,16 +28550,21 @@ int push_args_read_before_pushes(Compiler *c, int id) {
    grew with each level of nesting (`((a * b + c) - d) * e ...` on poly
    values, which ruby/matrix is full of: #13249). A decline is the call's own
    (an arm that hoists an operand's hold into g_pre, a binding no arm reads),
-   so it is not attempted again. Kept per node table. */
+   so it is not attempted again. Kept per node table, and only for the
+   node as the analysis typed it: under a view (a poly call's arm re-entering
+   with its receiver as one kind) the same call may order its operands where
+   the plain emission declined, and a decline recorded outside one stopped
+   the arm from holding an allocating operand the GC then collected. */
 static const NodeTable *g_ooo_nt;
 static unsigned char *g_ooo_declined;
 static int g_ooo_n;
 static int ooo_declined_before(Compiler *c, int id) {
-  return g_ooo_nt == c->nt && id >= 0 && id < g_ooo_n && g_ooo_declined[id];
+  return view_depth() == 0 && !face_active() &&
+         g_ooo_nt == c->nt && id >= 0 && id < g_ooo_n && g_ooo_declined[id];
 }
 static void ooo_mark_declined(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  if (id < 0) return;
+  if (id < 0 || view_depth() > 0 || face_active()) return;
   if (g_ooo_nt != nt) { free(g_ooo_declined); g_ooo_declined = NULL; g_ooo_n = 0; g_ooo_nt = nt; }
   if (id >= g_ooo_n) {
     int n = nt->count > id ? nt->count : id + 1;

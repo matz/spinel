@@ -93,7 +93,7 @@ r0 #88 f0 ClassNode DM line 109
   r0 #91 f0 CallNode define_method line 112
 r0 #92 f0 CallNode p line 114
 r0 #93 f0 CallNode p line 115
-r0 #94 f0 DefNode __enum_each_with_index__0 line 506
+r0 #94 f0 DefNode __enum_each_with_index__0 line 505
 r1 #95 f1 ProgramNode line 1
 r1 #96 f1 DefNode lib_m line 1
 block times line 28: now
@@ -118,9 +118,9 @@ block proc line 101: later
 block define_singleton_method line 110: later
 block define_singleton_method line 111: later
 block define_method line 112: later
-block each line 509: assumed
-block new line 526: later
-block each line 528: assumed
+block each line 508: assumed
+block new line 525: later
+block each line 527: assumed
 class K: body#5
 class G: body#27
 class H: body#54
@@ -215,7 +215,7 @@ extent block define_singleton_method line 111: from=never sure=never count=zero 
 extent block define_method line 112: from=#93 sure=never count=many kept=yes
 extent region line 1: from=#11 sure=#11 count=once kept=no
 extent def lib_m line 1: from=never sure=never count=zero kept=no
-extent def __enum_each_with_index__0 line 506: from=never sure=never count=zero kept=no
-extent block each line 509: from=never sure=never count=zero kept=no
-extent block new line 526: from=never sure=never count=zero kept=yes
-extent block each line 528: from=never sure=never count=zero kept=no
+extent def __enum_each_with_index__0 line 505: from=never sure=never count=zero kept=no
+extent block each line 508: from=never sure=never count=zero kept=no
+extent block new line 525: from=never sure=never count=zero kept=yes
+extent block each line 527: from=never sure=never count=zero kept=no

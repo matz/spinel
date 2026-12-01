@@ -31113,7 +31113,11 @@ int mm_answers(Compiler *c, int id, int k, const char *nm) {
   /* (an Object method the class makes private or protected, `private :to_s`, answers no public_send or call on
      another receiver: method_missing does) */
   if (vis != SP_VIS_PUBLIC) return 0;
-  return mm_object_answers(c, id, nm, cplan_self_reaches_object(c, k));
+  if (!cplan_self_reaches_object(c, k)) {
+    if (cplan_class_kernel(c, k) != KERN_LACKS) return mm_object_answers(c, id, nm, 0);
+    return basicobject_own_method(nm);
+  }
+  return mm_object_answers(c, id, nm, 1);
 }
 int mm_builtin_above_answers(Compiler *c, int k, const char *nm, int own) {
   int bp = k >= 0 ? mm_builtin_above(c, k) : -116;
@@ -32063,7 +32067,11 @@ static int mm_site_reaches_object(Compiler *c, int id) {
   int r = nt_ref(c->nt, id, "receiver");
   if (r < 0 || nt_kind(c->nt, r) == NK_SelfNode) return cplan_bare_reaches_object(c, id);
   const ClsSet *set = cls_fact_node(c, r);
-  if (!set || set->all) return 1;
+  if (!set || set->all) {
+    for (int k = 0; k < c->nclasses; k++)
+      if (!cplan_self_reaches_object(c, k)) return 0;
+    return 1;
+  }
   for (int k = cls_set_next(set, -1); k >= 0; k = cls_set_next(set, k))
     if (!cplan_self_reaches_object(c, k)) return 0;
   return 1;
@@ -32095,6 +32103,8 @@ int desugar_missing_method_calls(Compiler *c) {
     /* (a dynamic send's arm keeps its name; a public_send's arm whose method is private or protected
        is split as the literal public_send is, to method_missing) */
     if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "mm_split", 0) ||
+        cplan_builtin_call(c, id) || nt_int(nt, id, "defined_ask", 0) ||
+        nt_int(nt, id, "kernel_recv", 0) ||
         (nt_int(nt, id, "dyn_arm", 0) && !nt_str(nt, id, "vis_enforce"))) continue;
     const char *nm = nt_str(nt, id, "name");
     int r = nt_ref(nt, id, "receiver");
@@ -32115,7 +32125,8 @@ int desugar_missing_method_calls(Compiler *c) {
        of a large application's fixpoint in call_target. */
     /* (Object's methods count where every self the call can run on, or every class its receiver can be, has Object on
        its chain: else the classes are asked one by one below) */
-    int object_answers = mm_object_answers(c, id, nm, mm_site_reaches_object(c, id));
+    int reaches_obj = mm_site_reaches_object(c, id);
+    int object_answers = reaches_obj ? mm_object_answers(c, id, nm, 1) : basicobject_own_method(nm);
     /* (unless a class may make the name private or protected and the call is a public_send or on another receiver:
        method_missing takes such a call) */
     if (object_answers && (nt_str(nt, id, "vis_enforce") || (r >= 0 && nt_kind(nt, r) != NK_SelfNode)) &&

@@ -31106,6 +31106,81 @@ static int emit_call_fetch_default_first(Compiler *c, int id, Buf *b) {
   view_unbind(sv);
   return 1;
 }
+/* A call to an Object/Kernel method on a boxed (TY_POLY) receiver in a program
+   with a blank-slate (BasicObject) subclass: the builtin Object/Kernel arms
+   assume every boxed object inherits Object, so a Blank.new in a boxed slot
+   silently got Object's default (object_id, hash, nil?, class, to_s, inspect,
+   is_a?, respond_to?, dup, freeze, ...). Guard with the generated
+   sp_blank_slate_rt table so blank-slate instances without that method (and
+   without Kernel or method_missing) raise NoMethodError, while every other
+   value proceeds unchanged through normal dispatch. */
+static int emit_boxed_blank_slate_guard(Compiler *c, int id, Buf *b) {
+  if (!program_has_blank_slate(c) || g_arm.blank_slate_id == id || g_arm.builtin_arm) return 0;
+  if (id != g_brk_skip_id && call_breaks(c, id)) return 0;
+  if (sn_guard_pending(c, id)) return 0;
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  const char *name = nt_str(nt, id, "name");
+  if (recv < 0 || !name || repr_of(c, recv).kind != RK_BOXED || cplan_builtin_call(c, id) ||
+      nt_int(nt, id, "defined_ask", 0)) return 0;
+  if (is_itself_name(name) && nt_ignore_visibility(nt, id)) return 0;
+  if (basicobject_own_method(name)) return 0;
+  int is_obj_m = 0;
+  for (int u = 0; respond_universal_all[u]; u++)
+    if (sp_streq(respond_universal_all[u], name)) { is_obj_m = 1; break; }
+  if (!is_obj_m) return 0;
+  int any_miss = 0, *mm_cls = NULL, nmm = 0, cmm = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!class_is_blank_slate(c, k) || comp_class_is_module(c, &c->classes[k]) ||
+        cplan_class_kernel(c, k) != KERN_LACKS) continue;
+    if (call_target(c, id, k, name, 0, NULL) >= 0 || call_attr_target(c, -1, k, name, CT_ATTR, NULL)) continue;
+    if (cplan_has_method_missing(c, id, k, 0)) {
+      if (nmm == cmm) {
+        cmm = cmm ? cmm * 2 : 8;
+        mm_cls = sp_xrealloc(mm_cls, sizeof(int) * (size_t)cmm);
+      }
+      mm_cls[nmm++] = k;
+      continue;
+    }
+    any_miss = 1;
+  }
+  if (!any_miss) { free(mm_cls); return 0; }
+  int sv_bs = g_arm.blank_slate_id;
+  g_arm.blank_slate_id = id;
+  Buf gpre = {0}, raise_ops = {0}, inner_pre = {0}, inner_val = {0};
+  int tr = ++g_tmp;
+  int vr = -1;
+  {
+    CgPre sv_pre = cg_pre_enter(&gpre, 0);
+    tr = hold_operand(c, recv, TY_POLY, 1, tr, 1, " ", &gpre);
+    vr = view_bind_temp(recv, tr);
+    cg_pre_leave(sv_pre);
+  }
+  {
+    CgPre sv_pre = cg_pre_enter(&raise_ops, 0);
+    emit_raise_operands(c, id, 0, 0, &raise_ops);
+    cg_pre_leave(sv_pre);
+  }
+  {
+    CgPre sv_pre = cg_pre_enter(&inner_pre, 0);
+    emit_call(c, id, &inner_val);
+    cg_pre_leave(sv_pre);
+  }
+  if (vr >= 0) view_unbind(vr);
+  g_arm.blank_slate_id = sv_bs;
+  buf_printf(b, "({ %sif (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0 && sp_blank_slate_rt(_t%d.cls_id, \"",
+             gpre.p ? gpre.p : "", tr, tr, tr);
+  emit_c_escaped(b, name);
+  buf_puts(b, "\")");
+  for (int m = 0; m < nmm; m++) buf_printf(b, " && _t%d.cls_id != %d", tr, mm_cls[m]);
+  buf_printf(b, ") { %ssp_raise_nomethod(sp_nomethod_msg(\"", raise_ops.p ? raise_ops.p : "");
+  emit_c_escaped(b, name);
+  buf_printf(b, "\", _t%d)); } %s%s; })", tr, inner_pre.p ? inner_pre.p : "", inner_val.p ? inner_val.p : "");
+  free(mm_cls);
+  free(gpre.p); free(raise_ops.p); free(inner_pre.p); free(inner_val.p);
+  return 1;
+}
+
 void emit_call(Compiler *c, int id, Buf *b) {
   if (emit_call_fetch_default_first(c, id, b)) return;
   if (emit_call_env_box_read(c, id, b)) return;
@@ -36002,6 +36077,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   }
   const NodeTable *nt = c->nt;
   if (emit_const_user_call(c, id, b)) return;
+  if (emit_boxed_blank_slate_guard(c, id, b)) return;
   /* A provably wrong argument count raises before any type guard, as CRuby
      checks arity at dispatch (defined above). */
   if (emit_or_take_back(c, id, b, emit_builtin_arity_guard)) return;

@@ -6476,6 +6476,10 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   /* not a keyword hash: its `**h` the boxed dispatch already counts as the run time's arguments */
   if (argc > 16 || nt_argv_has_splat(nt, argv, argc) || nt_argv_kwh(nt, argv, argc) >= 0 || bop_class_answers(nm, argc, 0)) return 0;
   for (int a = 0; a < argc; a++) if (nt_kind(nt, argv[a]) == NK_BlockArgumentNode) return 0;
+  /* not spawn or exec with no argument: Kernel's and Process's take one at least, so the arm is CRuby's
+     ArgumentError, and a Kernel arm loses its receiver (desugar_kernel_recv) to a bare call no pass gives
+     one again (desugar_bare_spawn) -- a program's own `rel.spawn` was refused */
+  if (argc == 0 && (sp_streq(nm, "spawn") || sp_streq(nm, "exec"))) return 0;
   const char *arms[64];
   int na = 0, time_arm = 0;
   for (int i = 0; i < nb && na < 64; i++) {

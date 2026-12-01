@@ -72,3 +72,25 @@ p [1, 2, 3, 4, 5].slice_before(EvenClassPat).to_a
 p [1, 2, 3, 4, 5].slice_after(EvenClassPat).to_a
 p [1, 2, 3, 2, 4].slice_before(EqPat.new(2)).to_a
 p [1, 2, 3, 2, 4].slice_after(EqPat.new(2)).to_a
+
+# 6. nil, :_separator, and :_alone keys split groups without invoking prev == key
+class StrictKey
+  def initialize(v)
+    @v = v
+  end
+
+  attr_reader :v
+
+  def ==(other)
+    raise "unexpected nil" if other.nil?
+    other.is_a?(StrictKey) && @v == other.v
+  end
+
+  def inspect
+    "T(#{@v})"
+  end
+end
+
+p [1, 2, 3, 4].chunk { |i| i == 2 ? nil : StrictKey.new(1) }.to_a
+p [1, 2, 3, 4].chunk { |i| i == 2 ? :_separator : StrictKey.new(1) }.to_a
+p [1, 2, 3, 4].chunk { |i| i == 2 ? :_alone : StrictKey.new(1) }.to_a

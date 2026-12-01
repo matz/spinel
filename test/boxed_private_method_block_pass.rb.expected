@@ -1,0 +1,7 @@
+side 1
+[:pb, true]
+side 2
+[:py, true]
+side 3
+40
+[:secret, true]

@@ -1,4 +1,4 @@
-/* lib/sp_bigint_none.c: the bigint runtime's entry points for a program
+/* lib/nobigint/sp_bigint_none.c: the bigint runtime's entry points for a program
    built with --no-bigint, linked ahead of libspinel_rt.a in place of
    sp_bigint.o (src/main.c). No value of such a program is a Bignum: a
    value that can only be one is refused at compile time, and an Integer

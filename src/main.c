@@ -1932,7 +1932,7 @@ int main(int argc, char **argv) {
   }
   /* --no-bigint: the bigint entry points, each raising, ahead of the archive,
      so its sp_bigint.o (the arbitrary-precision code the runtime's Bignum
-     branches name) stays out of the link (lib/sp_bigint_none.c) */
+     branches name) stays out of the link (lib/nobigint/sp_bigint_none.c) */
   if (g_no_bigint && !target_wasi) {
     char nb[4096];
     snprintf(nb, sizeof nb, "%s%csp_bigint_none.o", lib_dir, PATH_SEP);

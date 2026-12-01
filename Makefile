@@ -772,11 +772,14 @@ cext-exceptions-test: lib/libspinel_cext_rt.a build/cext/host.c
 $(SP_RT_LIB): $(RE_OBJ) $(addprefix build/,$(addsuffix .o,$(RT_MEMBERS))) $(PLATFORM_OBJ)
 	$(AR_DET) ar rcs $@ $^
 
-# --no-bigint links lib/sp_bigint_none.o ahead of the archive (src/main.c):
+# --no-bigint links lib/sp_bigint_none.o ahead of the archive (src/main.c).
+# Its source sits under lib/nobigint/, out of the lib/*.c globs that build
+# the whole runtime from source (ext-cruby-test, spin pack), where it would
+# collide with sp_bigint.c:
 # the bigint entry points the runtime's Bignum branches name, each raising,
 # so sp_bigint.o and its arbitrary-precision code stay out of the binary.
 SP_BIGINT_NONE_OBJ = lib/sp_bigint_none.o
-$(SP_BIGINT_NONE_OBJ): lib/sp_bigint_none.c
+$(SP_BIGINT_NONE_OBJ): lib/nobigint/sp_bigint_none.c
 	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(RT_WERROR) $< -o $@
 
 # Generate compile + archive rules for a runtime archive variant:
@@ -7193,6 +7196,7 @@ install: all bin/spin
 	  echo "note: spinel_rbs_extract not built (RBS parser absent via 'make deps'); --rbs seeds will be unavailable in this install"; \
 	fi
 	install -m 644 lib/libspinel_rt.a    $(SPNLDIR)/lib/
+	install -m 644 lib/sp_bigint_none.o $(SPNLDIR)/lib/
 	install -m 644 lib/libspinel_rt_mt.a $(SPNLDIR)/lib/
 	install -m 644 lib/libspinel_rt_nogc.a lib/libspinel_rt_mt_nogc.a $(SPNLDIR)/lib/
 	install -m 644 lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a $(SPNLDIR)/lib/

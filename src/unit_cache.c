@@ -40,6 +40,7 @@
 #include <sys/utsname.h>
 #endif
 #include "unit_cache.h"
+#include "types.h"
 #include "csplit.h"
 #include "sha256.h"
 #include "timing.h"
@@ -74,9 +75,9 @@ static char *inc_prior_manifest(const char *manifest) {
   FILE *f = fopen(manifest, "rb");
   if (!f) return NULL;
   size_t cap = 4096, n = 0, r;
-  char *t = malloc(cap);
+  char *t = sp_xmalloc(cap);
   while ((r = fread(t + n, 1, cap - n - 1, f)) > 0)
-    if ((n += r) == cap - 1) t = realloc(t, cap *= 2);
+    if ((n += r) == cap - 1) t = sp_xrealloc(t, cap *= 2);
   fclose(f);
   t[n] = 0;
   return t;
@@ -122,7 +123,7 @@ static int inc_presplit(const char *flags, const char *c_path, const char *dir, 
   char pre[4200];
   snprintf(pre, sizeof pre, "%s/pre.i", dir);
   size_t cl = strlen(flags) + strlen(c_path) + strlen(pre) + 64;
-  char *c1 = malloc(cl);
+  char *c1 = sp_xmalloc(cl);
   /* -E keeps the line markers: the split finds the runtime region by them
      and replays them, so a unit still says which lines are the .rb's. */
   snprintf(c1, cl, "%s -E " SP_SHQ "%s" SP_SHQ " -o " SP_SHQ "%s" SP_SHQ, flags, c_path, pre);
@@ -232,7 +233,7 @@ static const char *inc_ccid(const char *cc_cmd) {
   const char *fmt[3] = { "%s --version 2>/dev/null", "%s -dumpmachine 2>/dev/null", "%s -v 2>&1" };
   for (int k = 0; k < 3; k++) {
     size_t l = strlen(cc_cmd) + 40;
-    char *c = malloc(l);
+    char *c = sp_xmalloc(l);
     snprintf(c, l, fmt[k], cc_cmd);
     inc_hash_probe(&s, c);
     free(c);
@@ -269,7 +270,7 @@ static void inc_key(const IncBuild *b, const CSplitUnit *u, char out[65]) {
   char cwd[4096] = "";
   if (b->o->want_g && !getcwd(cwd, sizeof cwd)) cwd[0] = 0;
   size_t l = strlen(ccid) + strlen(b->flags) + strlen(cwd) + 4 * 65 + 64;
-  char *rec = malloc(l);
+  char *rec = sp_xmalloc(l);
   int n = snprintf(rec, l, "spinel-unit-1\n%s\n%s\n%s\n", ccid, b->flags, b->res.rt_hash);
   if (!u->is_rt) n += snprintf(rec + n, l - (size_t)n, "%s\n", b->res.program_hash);
   n += snprintf(rec + n, l - (size_t)n, "%s\n", u->hash);
@@ -318,7 +319,7 @@ static int inc_lookup(const IncBuild *b, const char *key, const char *obj) {
    first command that failed, or -1. */
 static int inc_pool_run(char **cmds, int n, int jobs) {
   extern char **environ;
-  pid_t *pid = calloc((size_t)(n > 0 ? n : 1), sizeof *pid);
+  pid_t *pid = sp_xcalloc((size_t)(n > 0 ? n : 1), sizeof *pid);
   int next = 0, running = 0, failed = -1;
   while (running > 0 || (next < n && failed < 0)) {
     while (running < jobs && next < n && failed < 0) {
@@ -407,7 +408,7 @@ static int inc_store(const IncBuild *b, const char *key, const char *obj) {
    build that hit links the same inputs as one that compiled them all. */
 static int inc_link(const IncBuild *b, const char *cmd, size_t src_end) {
   size_t ll = strlen(cmd) + (size_t)b->res.n * 4200 + 16;
-  char *lk = malloc(ll);
+  char *lk = sp_xmalloc(ll);
   char *lf = c_link_flags(b->flags);
   size_t w = (size_t)snprintf(lk, ll, "%s", lf);
   free(lf);
@@ -554,7 +555,7 @@ static int inc_miss_cmp(const void *a, const void *b) {
    of the first unit that failed, or NULL. */
 static const char *inc_compile(IncBuild *b, int jobs) {
   int nmiss = b->res.n - b->nhit, m = 0;
-  IncMiss *miss = malloc(sizeof(IncMiss) * (size_t)(nmiss > 0 ? nmiss : 1));
+  IncMiss *miss = sp_xmalloc(sizeof(IncMiss) * (size_t)(nmiss > 0 ? nmiss : 1));
   for (int k = 0; k < b->res.n; k++) {
     if (b->hit[k]) continue;
     miss[m].bytes = b->res.units[k].bytes;
@@ -564,8 +565,8 @@ static const char *inc_compile(IncBuild *b, int jobs) {
   /* Start the largest units first so a heavy unit near the end of units.txt
      does not run alone at the tail of the parallel build. */
   if (m > 1 && jobs > 1) qsort(miss, (size_t)m, sizeof *miss, inc_miss_cmp);
-  char **cmds = malloc(sizeof(char *) * (size_t)(m > 0 ? m : 1));
-  int *which = malloc(sizeof(int) * (size_t)(m > 0 ? m : 1));
+  char **cmds = sp_xmalloc(sizeof(char *) * (size_t)(m > 0 ? m : 1));
+  int *which = sp_xmalloc(sizeof(int) * (size_t)(m > 0 ? m : 1));
   for (int i = 0; i < m; i++) {
     int k = miss[i].idx;
     const CSplitUnit *u = &b->res.units[k];
@@ -573,7 +574,7 @@ static const char *inc_compile(IncBuild *b, int jobs) {
     inc_unit_obj(u, obj, sizeof obj);
     if (b->o->want_g) snprintf(map, sizeof map, " " SP_SHQ "-fdebug-prefix-map=%s=spinel-units" SP_SHQ, b->work);
     size_t l = strlen(b->flags) + strlen(map) + 2 * strlen(u->path) + 256;
-    cmds[i] = malloc(l);
+    cmds[i] = sp_xmalloc(l);
     snprintf(cmds[i], l, "%s -Werror=implicit-function-declaration -Werror=implicit-int -frandom-seed=%s%s -c " SP_SHQ "%s" SP_SHQ " -o " SP_SHQ "%s" SP_SHQ,
              b->flags, u->hash, map, u->path, obj);
     which[i] = k;
@@ -642,8 +643,8 @@ static int inc_build(IncBuild *b, const char *cmd, size_t src_end, const char *c
     if (rc != 0) snprintf(why, sizeof why, "%s", w);
     else {
       int n = b->res.n > 0 ? b->res.n : 1;
-      b->key = calloc((size_t)n, sizeof *b->key);
-      b->hit = calloc((size_t)n, 1);
+      b->key = sp_xcalloc((size_t)n, sizeof *b->key);
+      b->hit = sp_xcalloc((size_t)n, 1);
       if (getenv("SPINEL_NO_CACHE")) b->off_why = "SPINEL_NO_CACHE";
       else if (inc_cache_dir(b->cache, sizeof b->cache) != 0) b->off_why = "no cache directory";
       if (b->off_why) b->cache[0] = 0;
@@ -666,7 +667,7 @@ static int inc_build(IncBuild *b, const char *cmd, size_t src_end, const char *c
 int cc_incremental_build(const char *cmd, size_t src_at, size_t src_end, const char *c_path, int jobs, const IncrementalOpts *o) {
   /* the flags before the source, however long: an ffi program's cflags
      have no bound */
-  char *flags = malloc(src_at + 1);
+  char *flags = sp_xmalloc(src_at + 1);
   memcpy(flags, cmd, src_at);
   flags[src_at] = 0;
   int rc;

@@ -107,7 +107,7 @@ int decide_fn_keyed(const char *kind, const char *site, const char *name) {
   static char *key = NULL; static size_t cap = 0;
   int named = name && *name;
   size_t need = strlen(kind) + strlen(site) + (named ? strlen(name) : 0) + 3;
-  if (need > cap) { cap = need * 2; key = realloc(key, cap); }
+  if (need > cap) { cap = need * 2; key = sp_xrealloc(key, cap); }
   if (named) snprintf(key, cap, "%s@%s:%s", kind, site, name);
   else snprintf(key, cap, "%s@%s", kind, site);
   return decide_key(key);
@@ -125,7 +125,7 @@ const char *decide_node_site(const NodeTable *nt, int id) {
   if (!file || !*file) file = "source.rb";
   /* the parser's column counts from 0; a position a person reads counts from 1 */
   size_t need = strlen(file) + 32;
-  if (need > cap) { cap = need * 2; site = realloc(site, cap); }
+  if (need > cap) { cap = need * 2; site = sp_xrealloc(site, cap); }
   snprintf(site, cap, "%s:%d:%d", file, line, (int)nt_int(nt, id, "node_col", 0) + 1);
   return site;
 }

@@ -2106,7 +2106,7 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
      caller restores g_n_argov). A value no later one can change stays
      where it is. */
   int nk = 0; while (block_keyword_name(c, blk, nk)) nk++;
-  int *dfl = malloc(sizeof(int) * (size_t)(O + nk + 1)), nd = 0;
+  int *dfl = sp_xmalloc(sizeof(int) * (size_t)(O + nk + 1)), nd = 0;
   for (int oi = 0; oi < O; oi++) dfl[nd++] = block_opt_default(c, blk, oi);
   for (int ki = 0; ki < nk; ki++) dfl[nd++] = block_keyword_default(c, blk, ki);
   if (ykw >= 0 && !nt_hash_has_splat(nt, ykw) && ykw_out_of_order(c, blk, ykw))
@@ -3478,7 +3478,7 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
      spliced into this arm as it is into the user arms; only one arm runs. */
   if (!emitted_default && g_prbd_skip != id && g_n_argov + 1 <= MAX_ARG_OVERRIDE) {
     /* on the heap: the probe may longjmp back after the emitter wrote to it */
-    Buf *ab = calloc(1, sizeof *ab);
+    Buf *ab = sp_xcalloc(1, sizeof *ab);
     int slot = view_bind_temp(recv, trecv);
     int va = view_push_arm(g_pd_skip, id, 1);
     /* this call's gap (emit_unrouted_gap) is the builtin declining too: it

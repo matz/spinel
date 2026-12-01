@@ -11757,7 +11757,7 @@ static void emit_data_with_in_order(Compiler *c, int id, ClassInfo *sc, int t, i
   int scid = (int)(sc - c->classes);
   int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
   int *et = (int *)calloc((size_t)(en > 0 ? en : 1), sizeof(int));
-  int *onil = (int *)calloc((size_t)(sc->nmembers > 0 ? sc->nmembers : 1), sizeof(int));
+  int *onil = (int *)sp_xcalloc((size_t)(sc->nmembers > 0 ? sc->nmembers : 1), sizeof(int));
   if (!et || !onil) { perror("calloc"); exit(1); }
   for (int e = 0; e < en; e++) {
     int v = nt_ref(nt, els[e], "value");
@@ -12274,7 +12274,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
        value's nil, read once into a temp ahead of the constructor, or the
        receiver's for a member the call leaves as it was; the constructor
        clears every nil byte, so they are set after it */
-    int *onil = (int *)calloc((size_t)(sc->nmembers > 0 ? sc->nmembers : 1), sizeof(int));
+    int *onil = (int *)sp_xcalloc((size_t)(sc->nmembers > 0 ? sc->nmembers : 1), sizeof(int));
     for (int i = 0; i < sc->nmembers; i++) {
       if (!ivar_has_nilbit(c, scid, i)) continue;
       int val = wkwh >= 0 ? kwh_lookup(nt, wkwh, sc->ivars[i] + 1) : -1;
@@ -14247,7 +14247,7 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
                     "sp_str_concat((&(\"\\xff\" \"can't modify frozen %s: \")[1]), sp_Time_inspect(_t%d))); ",
                  ft, r, ft, utc_ck, rn ? rn : "Time", ft);
       char rr[32]; snprintf(rr, sizeof rr, "_t%d", ft);
-      free(rs.p); rs.p = strdup(rr); r = rs.p;
+      free(rs.p); rs.p = sp_xstrdup(rr); r = rs.p;
     }
     if (sp_streq(name, "utc") || sp_streq(name, "gmtime")) buf_printf(b, "sp_time_utc_bang(%s)", r);
     else if (sp_streq(name, "getutc")) buf_printf(b, "sp_time_utc(%s)", r);
@@ -16788,7 +16788,7 @@ int emit_boxed_class_aref(Compiler *c, int id, Buf *b) {
     }
     int ncls = 0, tsv = 0;
     Buf ids; memset(&ids, 0, sizeof ids);
-    unsigned char *only = calloc((size_t)c->nclasses, 1);
+    unsigned char *only = sp_xcalloc((size_t)c->nclasses, 1);
     for (int ci = 0; ci < c->nclasses; ci++) {
       if (!cplan_aref_builds(c, id, ci)) continue;
       if (aref_arg_mistyped(c, ci, argv, argc)) continue;
@@ -18668,7 +18668,7 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
         char val[48]; snprintf(val, sizeof val, "_ivs%d", tv);
         buf_printf(b, " case %d: ", k);
         size_t obn = strlen(c->classes[k].c_name) + 32;
-        char *obj = (char *)malloc(obn);
+        char *obj = (char *)sp_xmalloc(obn);
         snprintf(obj, obn, "((sp_%s *)_t%d.v.p)", c->classes[k].c_name, tv);
         emit_frozen_obj_guard(c, k, obj, b);
         if (oint_kind(t) && ivar_has_nilbit(c, k, iv)) {

@@ -32125,8 +32125,13 @@ int desugar_missing_method_calls(Compiler *c) {
        of a large application's fixpoint in call_target. */
     /* (Object's methods count where every self the call can run on, or every class its receiver can be, has Object on
        its chain: else the classes are asked one by one below) */
+    /* a receiver written out that may be a blank slate answers only
+       BasicObject's own methods; a bare call keeps Kernel's (the raise and
+       new the lowerings write inside a blank slate's methods are Kernel's,
+       and taking them for missing split them again each round) */
     int reaches_obj = mm_site_reaches_object(c, id);
-    int object_answers = reaches_obj ? mm_object_answers(c, id, nm, 1) : basicobject_own_method(nm);
+    int bare = r < 0 || nt_kind(nt, r) == NK_SelfNode;
+    int object_answers = reaches_obj || bare ? mm_object_answers(c, id, nm, reaches_obj) : basicobject_own_method(nm);
     /* (unless a class may make the name private or protected and the call is a public_send or on another receiver:
        method_missing takes such a call) */
     if (object_answers && (nt_str(nt, id, "vis_enforce") || (r >= 0 && nt_kind(nt, r) != NK_SelfNode)) &&

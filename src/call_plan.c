@@ -26,9 +26,14 @@ static int cplan_in_closure(Compiler *c, int id, int placed);
 struct CplanTable { CallPlan *plan; unsigned char *have; char **name; int cap; };
 struct CplanMemo {
   struct CplanTable user, refuse;   /* cplan_user's, cplan_refuse's */
-  PolyPlan *poly;                   /* cplan_poly_level's, where poly_name[id]: */
-  char **poly_name;                 /* kept while its ntype and edits are the node's */
-  int poly_cap;
+  /* cplan_poly_level's memos, split by level: poly[0] for cplan_poly_arms
+     (class arms only), poly[1] for cplan_poly (full plan); kept while
+     ntype and edits match the node (G481) */
+  struct {
+    PolyPlan *p;
+    char **name;
+    int cap;
+  } poly[2];
   /* the arm arrays and refusal messages the plans handed out point into,
      freed with the Compiler: no ask frees or reuses one an answer holds */
   void **kept;
@@ -131,8 +136,10 @@ void cplan_memo_free(Compiler *c) {
   cplan_rtr_free(&m->loose);
   cplan_table_free(&m->user);
   cplan_table_free(&m->refuse);
-  for (int i = 0; i < m->poly_cap; i++) free(m->poly_name[i]);
-  free(m->poly); free(m->poly_name);
+  for (int s = 0; s < 2; s++) {
+    for (int i = 0; i < m->poly[s].cap; i++) free(m->poly[s].name[i]);
+    free(m->poly[s].p); free(m->poly[s].name);
+  }
   for (int i = 0; i < m->nkept; i++) free(m->kept[i]);
   free(m->kept);
   free(m);
@@ -13788,10 +13795,11 @@ static PolyPlan cplan_poly_level(Compiler *c, int id, int full) {
   if (id < 0 || id >= c->node_cap) return (PolyPlan){0};
   const char *nm = nt_str(c->nt, id, "name");
   int plain = cplan_plain_ctx();
+  int slot = full ? 1 : 0;
   const struct CplanMemo *k = c->cplan_memo;
-  if (plain && k && id < k->poly_cap && k->poly_name[id] && nm && sp_streq(k->poly_name[id], nm) &&
-      k->poly[id].ntype == comp_ntype(c, id) && k->poly[id].edits == comp_ty_edits && (k->poly[id].full || !full))
-    return k->poly[id];
+  if (plain && k && id < k->poly[slot].cap && k->poly[slot].name[id] && nm && sp_streq(k->poly[slot].name[id], nm) &&
+      k->poly[slot].p[id].ntype == comp_ntype(c, id) && k->poly[slot].p[id].edits == comp_ty_edits)
+    return k->poly[slot].p[id];
 #ifndef NDEBUG
   int tmp0 = g_tmp;
 #endif
@@ -13806,18 +13814,18 @@ static PolyPlan cplan_poly_level(Compiler *c, int id, int full) {
      an argument's representation reading its reader arms
      (repr_boxed_reader_handle), which make and grow it) */
   struct CplanMemo *m = cplan_memo(c);
-  if (id >= m->poly_cap) {
-    int ncap = m->poly_cap ? m->poly_cap : 1024;
+  if (id >= m->poly[slot].cap) {
+    int ncap = m->poly[slot].cap ? m->poly[slot].cap : 1024;
     while (ncap <= id) ncap *= 2;
-    m->poly = sp_xrealloc(m->poly, (size_t)ncap * sizeof *m->poly);
-    m->poly_name = sp_xrealloc(m->poly_name, (size_t)ncap * sizeof *m->poly_name);
-    memset(m->poly + m->poly_cap, 0, (size_t)(ncap - m->poly_cap) * sizeof *m->poly);
-    memset(m->poly_name + m->poly_cap, 0, (size_t)(ncap - m->poly_cap) * sizeof *m->poly_name);
-    m->poly_cap = ncap;
+    m->poly[slot].p = sp_xrealloc(m->poly[slot].p, (size_t)ncap * sizeof *m->poly[slot].p);
+    m->poly[slot].name = sp_xrealloc(m->poly[slot].name, (size_t)ncap * sizeof *m->poly[slot].name);
+    memset(m->poly[slot].p + m->poly[slot].cap, 0, (size_t)(ncap - m->poly[slot].cap) * sizeof *m->poly[slot].p);
+    memset(m->poly[slot].name + m->poly[slot].cap, 0, (size_t)(ncap - m->poly[slot].cap) * sizeof *m->poly[slot].name);
+    m->poly[slot].cap = ncap;
   }
-  m->poly[id] = r;
-  free(m->poly_name[id]);
-  m->poly_name[id] = nm ? sp_xstrdup(nm) : NULL;
+  m->poly[slot].p[id] = r;
+  free(m->poly[slot].name[id]);
+  m->poly[slot].name[id] = nm ? sp_xstrdup(nm) : NULL;
   return r;
 }
 
@@ -18836,7 +18844,8 @@ void ver_memo_drop(Compiler *c) {
   if (m) {
     cplan_table_free(&m->user);
     m->user = (struct CplanTable){0};
-    for (int i = 0; i < m->poly_cap; i++) { free(m->poly_name[i]); m->poly_name[i] = NULL; }
+    for (int s = 0; s < 2; s++)
+      for (int i = 0; i < m->poly[s].cap; i++) { free(m->poly[s].name[i]); m->poly[s].name[i] = NULL; }
   }
   for (int i = 0; i < c->ver_memo_cap; i++) free(c->ver_memo[i].name);
   free(c->ver_memo);

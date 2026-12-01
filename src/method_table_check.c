@@ -135,10 +135,7 @@ static void mtab_note(Compiler *c, MtSite s) {
   unsigned j = site_hash(&s) & (unsigned)(m->ixcap - 1);
   for (; m->ix[j]; j = (j + 1) & (unsigned)(m->ixcap - 1))
     if (site_same(&m->site[m->ix[j] - 1], &s)) return;
-  if (m->n == m->cap) {
-    m->cap = m->cap ? 2 * m->cap : 1024;
-    m->site = sp_xrealloc(m->site, sizeof *m->site * (size_t)m->cap);
-  }
+  SP_VEC_ENSURE(m->site, m->cap, m->n + 1, 1024);
   const char *fname = s.fname, *ftgt = s.ftgt;
   s.name = sp_xstrdup(s.name);
   s.phase = sp_xstrdup(s.phase);

@@ -394,10 +394,7 @@ static void refuse_at(Compiler *c, int id) {
 }
 static void refuse_observe(const char *msg) {
   if (!g_rfc || g_rf_node < 0) return;
-  if (g_nrfobs == g_rfobs_cap) {
-    g_rfobs_cap = g_rfobs_cap ? g_rfobs_cap * 2 : 16;
-    g_rfobs = realloc(g_rfobs, (size_t)g_rfobs_cap * sizeof *g_rfobs);
-  }
+  SP_VEC_ENSURE(g_rfobs, g_rfobs_cap, g_nrfobs + 1, 16);
   g_rfobs[g_nrfobs].id = g_rf_node;
   g_rfobs[g_nrfobs++].msg = strdup(msg);
   g_rf_node = -1;
@@ -483,10 +480,7 @@ void nd_callee(Compiler *c, int id, int mi, int owner_ci, int add) {
 /* Every refusal of this run, for --emit-types and the count at the end. */
 CgDiagList g_diag;
 static void diag_record(const char *file, int line, const char *msg) {
-  if (g_diag.n == g_diag.cap) {
-    g_diag.cap = g_diag.cap ? g_diag.cap * 2 : 16;
-    g_diag.items = realloc(g_diag.items, (size_t)g_diag.cap * sizeof *g_diag.items);
-  }
+  SP_VEC_ENSURE(g_diag.items, g_diag.cap, g_diag.n + 1, 16);
   g_diag.items[g_diag.n].file = file ? strdup(file) : NULL;
   g_diag.items[g_diag.n].line = line;
   g_diag.items[g_diag.n].msg = strdup(msg);
@@ -1099,10 +1093,7 @@ static void unit_tag_add(const char *t) {
       unit_tag_slot[i] = k;
     }
   }
-  if (unit_tags_n == unit_tags_cap) {
-    unit_tags_cap = unit_tags_cap ? unit_tags_cap * 2 : 256;
-    unit_tags = realloc(unit_tags, sizeof(char *) * (size_t)unit_tags_cap);
-  }
+  SP_VEC_ENSURE(unit_tags, unit_tags_cap, unit_tags_n + 1, 256);
   unit_tags[unit_tags_n] = strdup(t);
   int i = (int)(unit_fnv(t) & (unsigned)(unit_tag_slots - 1));
   while (unit_tag_slot[i] >= 0) i = (i + 1) & (unit_tag_slots - 1);
@@ -1140,10 +1131,7 @@ void unit_begin(const char *tag) {
 const char *uid_new(void) {
   char nm[UNIT_TAG_MAX + 16];
   snprintf(nm, sizeof nm, "%s_%d", g_unit_tag, ++unit_local);
-  if (uid_n == uid_cap) {
-    uid_cap = uid_cap ? uid_cap * 2 : 256;
-    uid_names = realloc(uid_names, sizeof(char *) * (size_t)uid_cap);
-  }
+  SP_VEC_ENSURE(uid_names, uid_cap, uid_n + 1, 256);
   uid_names[uid_n] = strdup(nm);
   return uid_names[uid_n++];
 }
@@ -1836,10 +1824,7 @@ static int **sn_ret, sn_nret, sn_cret;
 static int sn_empty_dummy;
 static void sn_retire_arr(int *arr) {
   if (!arr) return;
-  if (sn_nret == sn_cret) {
-    sn_cret = sn_cret ? sn_cret * 2 : 64;
-    sn_ret = sp_xrealloc(sn_ret, sizeof(int *) * (size_t)sn_cret);
-  }
+  SP_VEC_ENSURE(sn_ret, sn_cret, sn_nret + 1, 64);
   sn_ret[sn_nret++] = arr;
 }
 static void sn_push(int si, int id) {
@@ -2108,10 +2093,7 @@ CgBiglTable g_bigl;
 int bigl_intern(const char *v) {
   if (!v) return -1;
   for (int i = 0; i < g_bigl.n; i++) if (sp_streq(g_bigl.val[i], v)) return i;
-  if (g_bigl.n >= g_bigl.cap) {
-    g_bigl.cap = g_bigl.cap ? g_bigl.cap * 2 : 16;
-    g_bigl.val = (char **)realloc(g_bigl.val, sizeof(char *) * (size_t)g_bigl.cap);
-  }
+  SP_VEC_ENSURE(g_bigl.val, g_bigl.cap, g_bigl.n + 1, 16);
   g_bigl.val[g_bigl.n] = strdup(v);
   return g_bigl.n++;
 }
@@ -3096,7 +3078,7 @@ static void kn_add(KnIdx *x, const char *name, int node) {
       *h = i + 1;
     }
   }
-  if (x->n == x->ecap) { x->ecap = x->ecap ? x->ecap * 2 : 1024; x->e = realloc(x->e, sizeof(KnEnt) * (size_t)x->ecap); }
+  SP_VEC_ENSURE(x->e, x->ecap, x->n + 1, 1024);
   int *h = kn_slot(x, name);
   x->e[x->n] = (KnEnt){ name, node, *h ? *h - 1 : -1 };
   *h = ++x->n;
@@ -3546,10 +3528,7 @@ int civ_defined_probed(Compiler *c, const char *nm) {
       int dup = 0;
       for (int i = 0; i < nnames && !dup; i++) dup = sp_streq(names[i], vn);
       if (dup) continue;
-      if (nnames == cap) {
-        cap = cap ? cap * 2 : 8;
-        names = sp_xrealloc(names, sizeof(char *) * (size_t)cap);
-      }
+      SP_VEC_ENSURE(names, cap, nnames + 1, 8);
       names[nnames++] = strdup(vn);
     }
     seen_nt = nt; seen_count = nt->count;
@@ -5683,7 +5662,7 @@ static void plain_writes_build(Compiler *c) {
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
     if (!nt_is_lvar_write_kind(k)) continue;
-    if (pw_n == pw_cap) { pw_cap = pw_cap ? pw_cap * 2 : 1024; pw_list = realloc(pw_list, sizeof *pw_list * (size_t)pw_cap); }
+    SP_VEC_ENSURE(pw_list, pw_cap, pw_n + 1, 1024);
     pw_list[pw_n++].node = id;
   }
   pw_nt = nt; pw_count = nt->count;
@@ -6293,10 +6272,7 @@ void emit_frozen_literal(Buf *b, const char *esc, size_t esc_len, size_t raw_len
     int dup = 0;
     for (int j = (int)(h & (unsigned)(g_fzl_slots - 1)); g_fzl_slot[j] >= 0; j = (j + 1) & (g_fzl_slots - 1))
       if (g_fzl[g_fzl_slot[j]].hash == h) dup++;
-    if (g_fzl_n == g_fzl_cap) {
-      g_fzl_cap = g_fzl_cap ? g_fzl_cap * 2 : 256;
-      g_fzl = realloc(g_fzl, sizeof *g_fzl * (size_t)g_fzl_cap);
-    }
+    SP_VEC_ENSURE(g_fzl, g_fzl_cap, g_fzl_n + 1, 256);
     id = g_fzl_n++;
     g_fzl[id].esc = malloc(esc_len + 1);
     memcpy(g_fzl[id].esc, esc, esc_len);

@@ -2017,10 +2017,7 @@ static void repr_dump_line(const Compiler *c, ReprLines *ls, const char *where, 
            r.handle ? " handle" : "", r.may_nil ? " may_nil" : "", r.dyn_cls ? " dyn_cls" : "",
            r.elem_nil_marked ? " elem_nil" : "", r.arr_or_nil ? " arr_or_nil" : "",
            repr_cell_name(r.cell));
-  if (ls->n == ls->cap) {
-    ls->cap = ls->cap ? ls->cap * 2 : 64;
-    ls->v = realloc(ls->v, (size_t)ls->cap * sizeof *ls->v);
-  }
+  SP_VEC_ENSURE(ls->v, ls->cap, ls->n + 1, 64);
   ls->v[ls->n++] = strdup(line);
 }
 

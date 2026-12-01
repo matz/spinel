@@ -112,11 +112,7 @@ static void arm_record_x(Compiler *c, int block, LocalVar *lv, TyKind kind, int 
   free(rsaved);
   free(usaved);
   free(saved); free(bsaved); free(bnodes);
-  if (c->narm_facts >= c->carm_facts) {
-    c->carm_facts = c->carm_facts ? c->carm_facts * 2 : 16;
-    c->arm_facts = sp_xrealloc(c->arm_facts,
-                               sizeof *c->arm_facts * (size_t)c->carm_facts);
-  }
+  SP_VEC_ENSURE(c->arm_facts, c->carm_facts, c->narm_facts + 1, 16);
   c->arm_facts[c->narm_facts++] = (ArmFact){ key, kind, len, nodes, types };
 }
 static void arm_record(Compiler *c, int block, LocalVar *lv, TyKind kind) {

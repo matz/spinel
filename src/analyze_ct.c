@@ -1987,10 +1987,7 @@ static CtIv *ct_ivs_at(CtIvs *s, const char *nm) {
 static void ct_ivs_put(CtIvs *s, const char *nm, Mv v, int known) {
   CtIv *x = ct_ivs_at(s, nm);
   if (!x) {
-    if (s->n == s->cap) {
-      s->cap = s->cap ? s->cap * 2 : 8;
-      s->iv = sp_xrealloc(s->iv, sizeof *s->iv * (size_t)s->cap);
-    }
+    SP_VEC_ENSURE(s->iv, s->cap, s->n + 1, 8);
     x = &s->iv[s->n++];
     x->name = strdup(nm);
   }

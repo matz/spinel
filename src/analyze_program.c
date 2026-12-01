@@ -575,10 +575,7 @@ int prog_load_sets_flag(Compiler *c, int id) {
       int k = 0;
       while (k < nfeat && !prog_same_feature(feat[k], path)) k++;
       if (k < nfeat) continue;
-      if (nfeat == capfeat) {
-        capfeat = capfeat ? capfeat * 2 : 8;
-        feat = sp_xrealloc(feat, sizeof *feat * (size_t)capfeat);
-      }
+      SP_VEC_ENSURE(feat, capfeat, nfeat + 1, 8);
       feat[nfeat++] = path;
     }
     NT_FOREACH_KIND(nt, NK_LoadNode, v) {

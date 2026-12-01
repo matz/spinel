@@ -3905,11 +3905,7 @@ static void class_note_included_mod(Compiler *c, int ci, int mod_ci) {
   ClassInfo *cif = &c->classes[ci];
   for (int m = 0; m < cif->nincluded_mods; m++)
     if (cif->included_mods[m] == mod_ci) return;
-  if (cif->nincluded_mods >= cif->cincluded_mods) {
-    cif->cincluded_mods = cif->cincluded_mods ? cif->cincluded_mods * 2 : 4;
-    cif->included_mods = sp_xrealloc(cif->included_mods,
-                                     sizeof(int) * (size_t)cif->cincluded_mods);
-  }
+  SP_VEC_ENSURE(cif->included_mods, cif->cincluded_mods, cif->nincluded_mods + 1, 4);
   cif->included_mods[cif->nincluded_mods++] = mod_ci;
   c->mixin_gen++;
 }
@@ -3917,11 +3913,7 @@ static void class_note_prepended_mod(Compiler *c, int ci, int mod_ci) {
   ClassInfo *cif = &c->classes[ci];
   for (int m = 0; m < cif->nprepended_mods; m++)
     if (cif->prepended_mods[m] == mod_ci) return;
-  if (cif->nprepended_mods >= cif->cprepended_mods) {
-    cif->cprepended_mods = cif->cprepended_mods ? cif->cprepended_mods * 2 : 4;
-    cif->prepended_mods = sp_xrealloc(cif->prepended_mods,
-                                      sizeof(int) * (size_t)cif->cprepended_mods);
-  }
+  SP_VEC_ENSURE(cif->prepended_mods, cif->cprepended_mods, cif->nprepended_mods + 1, 4);
   cif->prepended_mods[cif->nprepended_mods++] = mod_ci;
   c->mixin_gen++;
 }
@@ -7435,10 +7427,7 @@ int infer_global_const_types(Compiler *c) {
         }
       }
       if (!keep) continue;
-      if (igct_cache.n == igct_cache.cap) {
-        igct_cache.cap = igct_cache.cap ? igct_cache.cap * 2 : 128;
-        igct_cache.ids = sp_xrealloc(igct_cache.ids, (size_t)igct_cache.cap * sizeof(int));
-      }
+      SP_VEC_ENSURE(igct_cache.ids, igct_cache.cap, igct_cache.n + 1, 128);
       igct_cache.ids[igct_cache.n++] = id;
     }
     igct_cache.nt = nt;
@@ -7816,7 +7805,7 @@ static void check_class_redeclarations(Compiler *c) {
       int di = anh_find(&decl_names, nm);
       if (di >= 0) first_prev = decl_first[di];
       else {
-        if (ndecl == capdecl) { capdecl = capdecl ? capdecl * 2 : 64; decl_first = sp_xrealloc(decl_first, sizeof(int) * (size_t)capdecl); }
+        SP_VEC_ENSURE(decl_first, capdecl, ndecl + 1, 64);
         decl_first[ndecl++] = id;
         anh_add(&decl_names, nm);
       }
@@ -8538,10 +8527,7 @@ static int scope_body_has_super(Compiler *c, int scope_idx) {
   for (; sbs_scanned < nt->count; sbs_scanned++) {
     NodeKind k = nt_kind(nt, sbs_scanned);
     if (!nt_is_super_kind(k)) continue;
-    if (sbs_n == sbs_cap) {
-      sbs_cap = sbs_cap ? sbs_cap * 2 : 64;
-      sbs_ids = sp_xrealloc(sbs_ids, sizeof(int) * (size_t)sbs_cap);
-    }
+    SP_VEC_ENSURE(sbs_ids, sbs_cap, sbs_n + 1, 64);
     sbs_ids[sbs_n++] = sbs_scanned;
   }
   int ans = 0;
@@ -9596,11 +9582,7 @@ static int mixin_layers_call_super(Compiler *c, int ci, int mod, int late, int s
 static void class_note_mod_name(ClassInfo *ci, const char *name) {
   for (int m = 0; m < ci->nincluded_mod_names; m++)
     if (sp_streq(ci->included_mod_names[m], name)) return;
-  if (ci->nincluded_mod_names >= ci->cincluded_mod_names) {
-    ci->cincluded_mod_names = ci->cincluded_mod_names ? ci->cincluded_mod_names * 2 : 4;
-    ci->included_mod_names = sp_xrealloc(ci->included_mod_names,
-                                         sizeof(char *) * (size_t)ci->cincluded_mod_names);
-  }
+  SP_VEC_ENSURE(ci->included_mod_names, ci->cincluded_mod_names, ci->nincluded_mod_names + 1, 4);
   ci->included_mod_names[ci->nincluded_mod_names++] = sp_xstrdup(name);
 }
 /* class_note_mod_name for the module path `arg` (leaf mname), by its
@@ -10620,11 +10602,7 @@ void register_extends(Compiler *c) {
         }
         seen[nseen++] = mod_id;
         { ClassInfo *xc = &c->classes[ci];
-          if (xc->nextended_mods == xc->cextended_mods) {
-            xc->cextended_mods = xc->cextended_mods ? xc->cextended_mods * 2 : 4;
-            xc->extended_mods = sp_xrealloc(xc->extended_mods,
-                                            sizeof(int) * (size_t)xc->cextended_mods);
-          }
+          SP_VEC_ENSURE(xc->extended_mods, xc->cextended_mods, xc->nextended_mods + 1, 4);
           xc->extended_mods[xc->nextended_mods++] = mod_id; }
         int inherited = 0;
         for (int p = c->classes[ci].parent; p >= 0 && !inherited; p = c->classes[p].parent)
@@ -11540,10 +11518,7 @@ static int prepend_cell(Compiler *c, int *cell) {
 static void cell_write_note(Compiler *c, int stmt) {
   struct CellWrites *cw = &c->cell_writes;
   if (!cw->defer) { elab_record_write(c, stmt); return; }
-  if (cw->n == cw->cap) {
-    cw->cap = cw->cap ? cw->cap * 2 : 16;
-    cw->w = sp_xrealloc(cw->w, sizeof(int) * (size_t)cw->cap);
-  }
+  SP_VEC_ENSURE(cw->w, cw->cap, cw->n + 1, 16);
   cw->w[cw->n++] = stmt;
 }
 /* (and the passes ask the record of the program's own statements only --
@@ -13753,10 +13728,7 @@ static void pivs_memo_ensure_cap(PivsFacts *f, int need) {
 }
 static void pivs_memo_at_set(PivsFacts *f, size_t slot, int val) {
   if (!f->memo_at[slot]) {
-    if (f->ndirty_slots == f->cdirty_slots) {
-      f->cdirty_slots = f->cdirty_slots ? f->cdirty_slots * 2 : 64;
-      f->dirty_slots = sp_xrealloc(f->dirty_slots, sizeof *f->dirty_slots * (size_t)f->cdirty_slots);
-    }
+    SP_VEC_ENSURE(f->dirty_slots, f->cdirty_slots, f->ndirty_slots + 1, 64);
     f->dirty_slots[f->ndirty_slots++] = slot;
   }
   f->memo_at[slot] = val;
@@ -13820,18 +13792,11 @@ static const char *pivs_call_set(Compiler *c, int call, const int **cls, int *n,
     }
   }
   if (m < 0) {
-    if (f->nmemo == f->cmemo) {
-      f->cmemo = f->cmemo ? f->cmemo * 2 : 16;
-      f->memo = sp_xrealloc(f->memo, sizeof *f->memo * (size_t)f->cmemo);
-    }
+    SP_VEC_ENSURE(f->memo, f->cmemo, f->nmemo + 1, 16);
     m = f->nmemo++;
     pivs_memo_at_set(f, (size_t)call * 4 + hashes, m + 1);
     if (share_owner >= 0) {
-      if (f->nshared == f->cshared) {
-        f->cshared = f->cshared ? f->cshared * 2 : 16;
-        f->shared = sp_xrealloc(f->shared,
-                                sizeof *f->shared * (size_t)f->cshared);
-      }
+      SP_VEC_ENSURE(f->shared, f->cshared, f->nshared + 1, 16);
       f->shared[f->nshared].owner = share_owner; f->shared[f->nshared].name = share_name; f->shared[f->nshared].m = m; f->nshared++;
     }
     memset(&f->memo[m], 0, sizeof f->memo[m]);
@@ -14424,10 +14389,7 @@ static void struct_aset_ix_build(Compiler *c, StructAsetIx *x) {
       int seen = 0;
       for (int i = 0; i < x->nmty && !seen; i++) seen = x->mty[i] == ci->ivar_types[m];
       if (seen) continue;
-      if (x->nmty == x->cmty) {
-        x->cmty = x->cmty ? x->cmty * 2 : 16;
-        x->mty = sp_xrealloc(x->mty, sizeof *x->mty * (size_t)x->cmty);
-      }
+      SP_VEC_ENSURE(x->mty, x->cmty, x->nmty + 1, 16);
       x->mty[x->nmty++] = ci->ivar_types[m];
     }
   }
@@ -14612,10 +14574,7 @@ int infer_ivar_types(Compiler *c) {
         }
       }
       if (!keep) continue;
-      if (iiv_cache.n == iiv_cache.cap) {
-        iiv_cache.cap = iiv_cache.cap ? iiv_cache.cap * 2 : 256;
-        iiv_cache.ids = sp_xrealloc(iiv_cache.ids, (size_t)iiv_cache.cap * sizeof(int));
-      }
+      SP_VEC_ENSURE(iiv_cache.ids, iiv_cache.cap, iiv_cache.n + 1, 256);
       iiv_cache.ids[iiv_cache.n++] = id;
     }
     iiv_cache.nt = nt;
@@ -15108,10 +15067,7 @@ static BcMod *bc_mod(Bc *b, const char *name, int create) {
 }
 
 static char *bc_own(Bc *b, char *s) {
-  if (b->nstrs >= b->cstrs) {
-    b->cstrs = b->cstrs ? b->cstrs * 2 : 256;
-    b->strs = sp_xrealloc(b->strs, sizeof(char *) * (size_t)b->cstrs);
-  }
+  SP_VEC_ENSURE(b->strs, b->cstrs, b->nstrs + 1, 256);
   b->strs[b->nstrs++] = s;
   return s;
 }

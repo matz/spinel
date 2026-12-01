@@ -5486,11 +5486,7 @@ static void cg_armfn_add(int arm0, int narm, int def, const char *miss, const ch
   const char *f = strstr(site, "= sp_pd_");
   const char *e = f ? strchr(f, '(') : NULL;
   if (!f || !e) return;
-  if (g_cg_narmfn == g_cg_carmfn) {
-    g_cg_carmfn = g_cg_carmfn ? g_cg_carmfn * 2 : 8;
-    g_cg_armfn = sp_xrealloc(g_cg_armfn,
-                             sizeof(CgArmFn) * (size_t)g_cg_carmfn);
-  }
+  SP_VEC_ENSURE(g_cg_armfn, g_cg_carmfn, g_cg_narmfn + 1, 8);
   g_cg_armfn[g_cg_narmfn++] = (CgArmFn){ arm0, narm, def, strdup(miss), strndup(f + 2, (size_t)(e - f - 2)) };
 }
 
@@ -10109,7 +10105,7 @@ static int bi_generic_fn(Compiler *c, int id, const char *name) {
     pd_proto[fn] = pb.p; pd_def[fn] = db.p;
   }
   free(arms.p);
-  if (bi_n == bi_cap) { bi_cap = bi_cap ? bi_cap * 2 : 16; bi_tab = realloc(bi_tab, sizeof *bi_tab * (size_t)bi_cap); }
+  SP_VEC_ENSURE(bi_tab, bi_cap, bi_n + 1, 16);
   bi_tab[bi_n].name = strdup(name); bi_tab[bi_n].fn = fn; bi_n++;
   return fn;
 }
@@ -22533,10 +22529,7 @@ static int sdefs_has(const char *cn, const char *name) {
 }
 static void sdefs_add(const char *cn, const char *name) {
   if (sdefs_has(cn, name)) return;
-  if (g_nsdefs >= g_csdefs) {
-    int cap = g_csdefs ? g_csdefs * 2 : 16;
-    g_sdefs = sp_xrealloc(g_sdefs, sizeof *g_sdefs * (size_t)cap); g_csdefs = cap;
-  }
+  SP_VEC_ENSURE(g_sdefs, g_csdefs, g_nsdefs + 1, 16);
   if (!g_sdefs_nb || g_nsdefs >= g_sdefs_nb) {
     g_sdefs_nb = g_sdefs_nb ? g_sdefs_nb * 2 : 32;
     free(g_sdefs_head);

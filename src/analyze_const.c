@@ -331,10 +331,7 @@ static int cw_cref_at(ConstWalk *w, int id) {
       snprintf(buf, sizeof buf, "%s", q);
     }
     for (int i = 0; i < w->ncrefs; i++) if (sp_streq(w->crefs[i], buf)) return i + 1;
-    if (w->ncrefs == w->ccrefs) {
-      w->ccrefs = w->ccrefs ? w->ccrefs * 2 : 16;
-      w->crefs = sp_xrealloc(w->crefs, sizeof(char *) * (size_t)w->ccrefs);
-    }
+    SP_VEC_ENSURE(w->crefs, w->ccrefs, w->ncrefs + 1, 16);
     w->crefs[w->ncrefs] = sp_xstrdup(buf);
     return ++w->ncrefs;
   }

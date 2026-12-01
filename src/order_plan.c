@@ -138,10 +138,7 @@ static int pure_walk_node(Compiler *c, int id, const OrderWalk *w) {
 
 static void oplist_push(OpList *l, int node) {
   if (node < 0) return;
-  if (l->n == l->cap) {
-    l->cap = l->cap ? l->cap * 2 : 8;
-    l->node = sp_xrealloc(l->node, sizeof *l->node * (size_t)l->cap);
-  }
+  SP_VEC_ENSURE(l->node, l->cap, l->n + 1, 8);
   l->node[l->n++] = node;
 }
 /* the keys and values of a Hash literal's or a keyword hash's elements, in

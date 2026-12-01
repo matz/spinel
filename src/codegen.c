@@ -3883,7 +3883,7 @@ static void begin_volatile_names(Compiler *c, int si, char ***out, int *nout, in
     int dup = 0;
     for (int j = 0; j < n; j++) if (sp_streq(names[j], nm)) { dup = 1; break; }
     if (dup) continue;
-    if (n == cap) { cap = cap ? cap * 2 : 8; names = (char **)realloc(names, sizeof(char *) * cap); }
+    SP_VEC_ENSURE(names, cap, n + 1, 8);
     names[n++] = (char *)nm;
   }
   *out = names; *nout = n;
@@ -4213,10 +4213,7 @@ static void emit_cell_decl_deferred(Compiler *c, Scope *s, LocalVar *lv, Buf *b)
      A slot the collector reads is emptied once its value is in the cell. */
   if (scanned)
     buf_printf(&al, " _cellv_%s = %s;", nm, lv->type == TY_POLY ? "sp_box_nil()" : "NULL");
-  if (g_cdefer_n == g_cdefer_cap) {
-    g_cdefer_cap = g_cdefer_cap ? g_cdefer_cap * 2 : 8;
-    g_cdefer_v = (CDeferCell *)realloc(g_cdefer_v, sizeof *g_cdefer_v * (size_t)g_cdefer_cap);
-  }
+  SP_VEC_ENSURE(g_cdefer_v, g_cdefer_cap, g_cdefer_n + 1, 8);
   g_cdefer_v[g_cdefer_n].name = strdup(nm);
   g_cdefer_v[g_cdefer_n].alloc = al.p;
   g_cdefer_n++;
@@ -4312,7 +4309,7 @@ static void cdefer_finish(Buf *b, size_t from) {
         while (p > from && b->p[p-1] == ' ') p--;
         if (decl_end && shd < 0 && p > from && strchr(";{}\n", b->p[p-1]) &&
             !strncmp(b->p + at + tn, " = (", 4)) {
-          if (nrea == caprea) { caprea = caprea ? caprea * 2 : 4; rea = (size_t *)realloc(rea, sizeof *rea * (size_t)caprea); }
+          SP_VEC_ENSURE(rea, caprea, nrea + 1, 4);
           rea[nrea++] = at;
         }
         if (at + tn < b->len && b->p[at+tn] == ';' && p > from && b->p[p-1] == '=') {
@@ -4328,7 +4325,7 @@ static void cdefer_finish(Buf *b, size_t from) {
         if (!pd) stmt++;   /* (its `;`, skipped with it; one inside parentheses counts none) */
         i = at + tn;
       }
-      if (nuse == capuse) { capuse = capuse ? capuse * 2 : 8; use = (Use *)realloc(use, sizeof *use * (size_t)capuse); }
+      SP_VEC_ENSURE(use, capuse, nuse + 1, 8);
       use[nuse++] = u;
     }
     for (int f = 0; !bad && f < nuse; f++) {
@@ -6221,7 +6218,7 @@ static void bt_block_table(Buf *b) {
         for (const char *q = q2; q && q + 9 <= l + len; q++)
           if (strncmp(q, "/* block ", 9) == 0) { bk = q; break; }
         if (fn[0] && bk) {
-          if (n == cap) { cap = cap ? cap * 2 : 64; v = (BtLine *)realloc(v, sizeof(BtLine) * (size_t)cap); }
+          SP_VEC_ENSURE(v, cap, n + 1, 64);
           v[n].fn = strdup(fn);
           v[n].file = strndup(q1 + 1, (size_t)(q2 - q1 - 1));
           v[n].line = atoi(l + 6);
@@ -6474,10 +6471,7 @@ static void inherit_transplant_locals(Compiler *c, Scope *s) {
     cache.n = 0;
     for (int i = 0; i < c->nscopes; i++) {
       if (!c->scopes[i].is_transplanted_source) continue;
-      if (cache.n == cache.cap) {
-        cache.cap = cache.cap ? cache.cap * 2 : 32;
-        cache.srcs = sp_xrealloc(cache.srcs, sizeof(int) * (size_t)cache.cap);
-      }
+      SP_VEC_ENSURE(cache.srcs, cache.cap, cache.n + 1, 32);
       cache.srcs[cache.n++] = i;
     }
     cache.c = c; cache.nscopes = c->nscopes; cache.sidx_gen = sgen;
@@ -6821,10 +6815,7 @@ static FrameTemp *frame_temp(FrameTemps *ts, const char *nm, size_t n, int creat
       if (strlen(e->name) == n && !strncmp(e->name, nm, n)) return e;
     }
   if (!create) return NULL;
-  if (ts->n == ts->cap) {
-    ts->cap = ts->cap ? ts->cap * 2 : 64;
-    ts->v = sp_xrealloc(ts->v, sizeof *ts->v * (size_t)ts->cap);
-  }
+  SP_VEC_ENSURE(ts->v, ts->cap, ts->n + 1, 64);
   if ((ts->n + 1) * 2 > ts->hcap) {   /* keep the table at most half full */
     int ncap = ts->hcap ? ts->hcap * 2 : 128;
     int *nh = sp_xmalloc(sizeof *nh * (size_t)ncap);
@@ -15474,10 +15465,7 @@ typedef struct {
 } MarRows;
 static int marshal_kind_index(MarRows *R, TyKind t) {
   for (int k = 0; k < R->nk; k++) if (R->kinds[k] == t) return k;
-  if (R->nk == R->ck) {
-    R->ck = R->ck ? R->ck * 2 : 16;
-    R->kinds = sp_xrealloc(R->kinds, sizeof *R->kinds * (size_t)R->ck);
-  }
+  SP_VEC_ENSURE(R->kinds, R->ck, R->nk + 1, 16);
   if (R->nk == 255) { fprintf(stderr, "spinel: too many ivar kinds for the Marshal table\n"); exit(1); }
   R->kinds[R->nk] = t;
   return R->nk++;
@@ -21565,7 +21553,7 @@ static void scan_prologue_features(Compiler *c) {
       if (!dsl_args[i]) { dsl_only = 0; break; }
       const char *v = nt_str(nt, i, "value");
       if (!v) continue;
-      if (nv == cap) { cap = cap ? cap * 2 : 16; vals = sp_xrealloc(vals, sizeof *vals * (size_t)cap); }
+      SP_VEC_ENSURE(vals, cap, nv + 1, 16);
       vals[nv++] = v;
     }
     if (dsl_only && nv) qsort(vals, (size_t)nv, sizeof *vals, cstr_ptr_cmp);
@@ -22952,7 +22940,7 @@ static void ext_emit_method_tables(Compiler *c, Buf *b) {
       buf_printf(&rows, ", %d, %d, %d, sp_extm_%d_%d, %d, %d },\n", argc,
                  def < 0 ? ci : def, sc->is_cmethod ? 1 : 0, ci, s, fw_blk ? 1 : 0, fw_kw);
       if (sc->is_cmethod) continue;   /* an attr shares no name with an instance method */
-      if (nn == cap) { cap = cap ? cap * 2 : 16; names = realloc(names, sizeof *names * (size_t)cap); }
+      SP_VEC_ENSURE(names, cap, nn + 1, 16);
       names[nn++] = strdup(rname);
     }
     if (!comp_class_is_module(c, &c->classes[ci])) ext_emit_attr_rows(c, ci, &names, &nn, &cap, b, &rows);

@@ -544,6 +544,15 @@ int is_unpack_name(const char *n) {
 int is_catch_name(const char *n) { return sp_streq(n, "catch"); }
 int is_throw_name(const char *n) { return sp_streq(n, "throw"); }
 int is_exit_name(const char *n) { return sp_streq(n, "exit") || sp_streq(n, "exit!"); }
+int is_abort_name(const char *n) { return sp_streq(n, "abort"); }
+int is_fork_name(const char *n) { return sp_streq(n, "fork"); }
+int is_sleep_name(const char *n) { return sp_streq(n, "sleep"); }
+int is_select_name(const char *n) { return sp_streq(n, "select"); }
+int is_warn_name(const char *n) { return sp_streq(n, "warn"); }
+int is_caller_name(const char *n) { return sp_streq(n, "caller"); }
+int is_caller_locations_name(const char *n) { return sp_streq(n, "caller_locations"); }
+int is_system_name(const char *n) { return sp_streq(n, "system"); }
+int is_trap_name(const char *n) { return sp_streq(n, "trap"); }
 int is_kernel_conversion_name(const char *n) {
   return sp_streq(n, "Integer") || sp_streq(n, "Float") || sp_streq(n, "String") || sp_streq(n, "Array") ||
          sp_streq(n, "Hash") || sp_streq(n, "Rational") || sp_streq(n, "Complex");

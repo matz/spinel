@@ -691,6 +691,10 @@ int emit_kernel_fn(Compiler *c, int id, int recv, const char *name, int stage, B
   int argc;
   call_args(c->nt, id, &argc);
   const BuiltinOp *op = bop_kernel_fn(name, argc, nt_ref(c->nt, id, "block") >= 0, stage);
+  /* a receiverless call a method on the self's chain owns is that method's (cplan_kernel_fn's KF_NONE), but for
+     the parser's END, Kernel's whatever the program defines: the one ownership check of Kernel's emitters */
+  if (recv < 0 && !nt_int(c->nt, id, "end_once", 0) && cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id))
+    return 0;
   BopCtx x = { id, recv, argc, BOP_KERNEL, name, op, NULL, 0 };
   return emit_selected_op(c, &x, 0, b);
 }

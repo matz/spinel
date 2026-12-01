@@ -10467,7 +10467,8 @@ int cplan_kernel_shadowed(Compiler *c, int id, const char *name, int iec, int em
 /* See call_plan.h. */
 KernelFn cplan_kernel_fn(Compiler *c, int id, const char *name, int iec, int emc) {
   if (cplan_kernel_owned(c, id, iec, emc)) return KF_NONE;
-  if (cplan_kernel_shadowed(c, id, name, iec, emc)) return KF_TOP;
+  /* (cplan_kernel_shadowed's other half: the owner was asked above) */
+  if (name && call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return KF_TOP;
   return kernel_reach(c, id, 1);
 }
 /* See call_plan.h. */

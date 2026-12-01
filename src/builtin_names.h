@@ -143,6 +143,15 @@ int is_unpack_name(const char *n); /* unpack: a String decoded into values, whic
 int is_catch_name(const char *n); /* catch: a tagged non-local jump target */
 int is_throw_name(const char *n); /* throw: a tagged non-local jump */
 int is_exit_name(const char *n); /* exit exit!: ends the program, by a SystemExit or at once */
+int is_abort_name(const char *n); /* abort: ends the program with a message, by a SystemExit */
+int is_fork_name(const char *n); /* fork: a child process */
+int is_sleep_name(const char *n); /* sleep: Kernel's pause, a Kernel module function */
+int is_select_name(const char *n); /* select: Kernel's private IO.select */
+int is_warn_name(const char *n); /* warn: a message to $stderr */
+int is_caller_name(const char *n); /* caller: the call stack as Strings */
+int is_caller_locations_name(const char *n); /* caller_locations: the call stack as locations */
+int is_system_name(const char *n); /* system: a command in a subshell */
+int is_trap_name(const char *n); /* trap: a signal handler */
 int is_kernel_conversion_name(const char *n); /* Integer Float String Array Hash Rational Complex: Kernel's conversion functions */
 int is_diverging_call(const char *n); /* raise fail throw exit exit! abort: a Kernel call that never returns */
 int is_block_loop_method(const char *n); /* times each upto downto step loop each_with_index: a block run an unbounded number of times */

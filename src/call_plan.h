@@ -2089,7 +2089,7 @@ int cplan_scope_runs_on(Compiler *c, int e, int k);
 int cplan_bare_kernel(Compiler *c, int id);
 /* What Kernel's function of bare call id's name answers for the code being
    made (name: the one the emission calls it by, which a view may retarget).
-   The kconv guard of emit_call_kernel_arms asks it; cplan_bare_kernel,
+   Kernel's emitters ask it (kernel_fn_reaches, emit_kernel_fn); cplan_bare_kernel,
    cplan_kernel_row and the eval refusal read the walk over the selves alone
    (kernel_reach, KF_MISS to KF_HELD), which does not depend on the emission:
      KF_NONE  the enclosing chain of the self the code names (cplan_bare_self_at

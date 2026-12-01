@@ -1139,142 +1139,18 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
   return 0;
 }
 
-int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
-  /* a receiverless builtin the rows name (BOP_KERNEL): the desugared ENV snapshot */
-  if (cplan_kernel_row(c, id, name)) {
-    /* (a send's explicit receiver runs first, for its effect) */
-    int ext = recv >= 0 && nt_kind(nt, recv) != NK_SelfNode;
-    if (ext) { buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), "); }
-    if (emit_builtin_op(c, id, -1, BOP_KERNEL, name, b)) {
-      if (ext) buf_puts(b, ")");
-      return 1;
-    }
-  }
-  if (emit_kernel_fn(c, id, recv, name, 0, b)) return 1;
-  /* `x = private def m ... end` in a class body: the visibility was recorded
-     at analysis time and the def is emitted with the class; the value is the
-     name, the Array of names, or nil for the bare form (the class itself for
-     private_class_method). */
-  /* (a word inside an expression, `c && public(:m)`, writes its
-     visibility cell as it runs, cplan_vis_cell_after: ahead of its value,
-     which reads nothing) */
-  {
-    int vk = vis_decl_call(c, id), cw = 0, vskip = 0;
-    if (vk) {
-      vis_word_call(nt, id, &vskip);   /* (a sent word's names past the name it sends) */
-      argv += vskip, argc -= vskip;
-      /* (one that names a method the class has none of raises NameError where it runs, as its statement does) */
-      Buf wb; memset(&wb, 0, sizeof wb);
-      if ((cw = emit_vis_word_absent(c, id, 0, &wb)) || (cw = emit_vis_cell_write(c, id, &wb))) buf_printf(b, "(%s, ", wb.p);
-      free(wb.p);
-    }
-    if (vk == VIS_DECL_NIL) buf_puts(b, "0");
-    else if (vk == VIS_DECL_SELF) buf_printf(b, "((sp_Class){%d})", vis_decl_class(c, id));
-    else if (vk == VIS_DECL_STR) emit_expr(c, argv[0], b);
-    else if (vk == VIS_DECL_SYM) {
-      const char *vn = nt_kind(nt, argv[0]) == NK_DefNode ? nt_str(nt, argv[0], "name")
-                                                          : nt_str(nt, argv[0], "value");
-      buf_printf(b, "((sp_sym)%d)", comp_sym_intern(c, vn ? vn : ""));
-    }
-    else if (vk == VIS_DECL_ARRAY) {
-      int en = argc; const int *ev = argv;
-      if (argc == 1 && nt_kind(nt, argv[0]) == NK_ArrayNode) ev = nt_arr(nt, argv[0], "elements", &en);
-      int ta = ++g_tmp;
-      buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new();", ta);
-      for (int i = 0; i < en; i++) {
-        const char *vn = nt_kind(nt, ev[i]) == NK_DefNode ? nt_str(nt, ev[i], "name")
-                                                          : nt_str(nt, ev[i], "value");
-        if (nt_kind(nt, ev[i]) == NK_StringNode) {
-          buf_printf(b, " sp_PolyArray_push(_t%d, ", ta);
-          emit_boxed(c, ev[i], b);
-          buf_puts(b, ");");
-        }
-        else
-          buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym((sp_sym)%d));", ta, comp_sym_intern(c, vn ? vn : ""));
-      }
-      buf_printf(b, " _t%d; })", ta);
-    }
-    if (cw) buf_puts(b, ")");
-    if (vk) return 1;
-  }
-
-  /* `r = attr_accessor :a` in a class body: the definitions were made at
-     analysis time; the value is the Array of the method names, readers
-     before writers per name ([:a, :a=]). A writer's name is a symbol the
-     program did not spell, so it is interned at run time. */
-  if (attr_decl_call(c, id)) {
-    int acc = sp_streq(name, "attr_accessor"), wr = sp_streq(name, "attr_writer");
-    int ta = ++g_tmp;
-    buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new();", ta);
-    for (int i = 0; i < argc; i++) {
-      const char *an = nt_str(nt, argv[i], "value");
-      if (!an) an = "";
-      if (!wr)
-        buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym((sp_sym)%d));", ta, comp_sym_intern(c, an));
-      if (wr || acc) {
-        size_t wl = strlen(an) + 2;
-        char *wn = sp_xmalloc(wl);
-        snprintf(wn, wl, "%s=", an);
-        buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
-        emit_str_literal(b, wn);
-        buf_puts(b, ")));");
-        free(wn);
-      }
-    }
-    buf_printf(b, " _t%d; })", ta);
-    return 1;
-  }
-
-  return 0;
-}
-
-/* Does ENV name or value node v need CRuby's run-time check for an
-   embedded NUL? A String literal without one, or nil, does not. */
-static int env_str_checked(const Compiler *c, int v) {
-  if (nt_kind(c->nt, v) == NK_NilNode) return 0;
-  const char *s = nt_kind(c->nt, v) == NK_StringNode ? nt_str(c->nt, v, "content") : NULL;
-  return !s || strlen(s) != nt_str_len(c->nt, v, "content");
-}
-/* ENV name or value (value != 0) node v as a C string, checked */
-static void emit_env_str(Compiler *c, int v, int value, Buf *b) {
-  if (env_str_checked(c, v)) buf_puts(b, "sp_env_chk(");
-  emit_str_expr(c, v, b);
-  if (env_str_checked(c, v)) buf_printf(b, ", %d)", value);
-}
-/* The ordinary operand holders keep both Ruby objects through the write. */
-void emit_env_store_value(Compiler *c, int id, const int *argv, TyKind face, Buf *b) {
-  buf_puts(b, "({ ");
-  int key = hold_operand(c, argv[0], TY_POLY, 1, ++g_tmp, 1, " ", b);
-  int value = hold_operand(c, argv[1], TY_POLY, 1, ++g_tmp, 1, " ", b);
-  if (face == TY_STRBUF) buf_puts(b, "sp_strface_h_box(");
-  else if (face == TY_STRING) buf_puts(b, "sp_strface_b_box(");
-  buf_printf(b, "sp_env_aset(_t%d, _t%d, %d)%s; })", key, value, nt_attr_write(c->nt, id),
-             face == TY_STRBUF || face == TY_STRING ? ")" : "");
-}
-/* The value ENV.delete(k)'s literal block answers when k is unset: its
-   last statement (codegen_internal.h; repr_call_returns_handle asks it) */
-int env_delete_block_value(Compiler *c, int v) {
+/* Kernel#caller, #caller_locations, #loop, #catch, #throw, `, #system and #trap (BOPE_KERNEL_FLOW, stage 1) */
+int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
   const NodeTable *nt = c->nt;
-  const char *nm = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
-  int recv = is_delete_name(nm) ? nt_ref(nt, v, "receiver") : -1;
-  int blk = recv >= 0 ? nt_ref(nt, v, "block") : -1, argc = 0;
-  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !env_value_recv(c, recv, comp_ntype(c, recv)))
-    return -1;
-  call_args(nt, v, &argc);
-  if (argc != 1) return -1;
-  int body = nt_ref(nt, blk, "body"), n = 0;
-  const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
-  return n > 0 ? bb[n - 1] : -1;
-}
-
-/* control flow and the process: caller, eval, caller_locations, loop, catch / throw, system, trap, Fiber storage reads, and ENV */
-int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
+  int id = x->id, recv = x->recv, argc = x->argc;
+  const char *name = x->name;
+  const int *argv = call_args(nt, id, &argc);
   /* loop { break val } as expression: emit pre-statement for-loop, result via break var */
   /* Kernel#caller / caller(start) / caller(start, len) -> the current stack
      (method-granularity, via sp_caller_now). Bare `caller` is `caller(1)`.
      Also accepts caller(0..n) / caller(0...n) -- a Range literal with
      integer endpoints -- and rewrites it to the (start, len) form. */
-  if (recv < 0 && sp_streq(name, "caller") && argc <= 2 && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
+  if (recv < 0 && sp_streq(name, "caller") && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
     /* Range literal: caller(lo..hi) or caller(lo...hi) -> caller(lo, len). */
     if (argc == 1 &&
         nt_kind(c->nt, argv[0]) == NK_RangeNode) {
@@ -1325,21 +1201,19 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     buf_puts(b, ")");
     return 1;
   }
-  /* eval(string) / Kernel.eval(string): a hard AOT boundary (see helper). */
-  if (diagnose_eval_call(c, id)) return 1;
   /* caller_locations: no runtime frame stack in AOT builds (as with `caller`),
      so this is an empty array of locations -- an Array, never nil. The (start,
      length) arguments are still evaluated for their side effects, as CRuby
      evaluates them before the call; the `(void)` casts keep a literal arg from
      tripping -Wunused-value. */
-  if (recv < 0 && sp_streq(name, "caller_locations") && argc <= 2 && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
+  if (recv < 0 && sp_streq(name, "caller_locations") && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
     buf_puts(b, "(");
     for (int ai = 0; ai < argc; ai++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[ai], b); buf_puts(b, "), "); }
     buf_puts(b, "sp_PolyArray_new())");
     return 1;
   }
   /* (Kernel#loop with or without a block: cplan_kernel_loop is the block form) */
-  if (recv < 0 && argc == 0 && is_loop_name(name) && cplan_bare_kernel(c, id)) {
+  if (recv < 0 && is_loop_name(name) && cplan_bare_kernel(c, id)) {
     int blk = nt_ref(nt, id, "block");
     if (blk >= 0) {
       TyKind bt = repr_of(c, id).as_ty;
@@ -1410,7 +1284,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
 
   /* catch(:tag) { ... [throw :tag, val] ... } as expression: a setjmp scope
      whose value is the block's last expression, or the thrown value. */
-  if (recv < 0 && is_catch_name(name) && argc <= 1 && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
+  if (recv < 0 && is_catch_name(name) && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
     int blk = nt_ref(nt, id, "block");
     if (blk >= 0) {
       TyKind bt = repr_of(c, id).as_ty;
@@ -1596,7 +1470,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
      ` (desugar_user_backtick), where self does not reach that def (nor a
      module the top level includes or main extends, as inference asks), and
      Kernel.`("cmd"), and self's in a poly self dispatch's builtin default */
-  if (sp_streq(name, "`") && argc == 1 && nt_ref(nt, id, "block") < 0 && nt_kind(nt, argv[0]) != NK_SplatNode &&
+  if (sp_streq(name, "`") && nt_kind(nt, argv[0]) != NK_SplatNode &&
       (infer_type(c, argv[0]) == TY_STRING || infer_type(c, argv[0]) == TY_STRBUF) &&
       (recv < 0 ? !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id) && call_target(c, id, -1, name, CT_INCLUDED, NULL) < 0
                 : an_kernel_backtick_recv(c, id, recv, 0, g_poly_builtin_arm && g_pd_skip == id))) {
@@ -1624,7 +1498,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
   }
 
   /* system(cmd, ...) expr: run, and answer true, false or nil */
-  if (recv < 0 && sp_streq(name, "system") && argc >= 1 && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
+  if (recv < 0 && sp_streq(name, "system") && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
     emit_system_call(c, id, argv, argc, b);
     return 1;
   }
@@ -1657,6 +1531,142 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     }
   }
 
+  return 0;
+}
+
+int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
+  /* a receiverless builtin the rows name (BOP_KERNEL): the desugared ENV snapshot */
+  if (cplan_kernel_row(c, id, name)) {
+    /* (a send's explicit receiver runs first, for its effect) */
+    int ext = recv >= 0 && nt_kind(nt, recv) != NK_SelfNode;
+    if (ext) { buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), "); }
+    if (emit_builtin_op(c, id, -1, BOP_KERNEL, name, b)) {
+      if (ext) buf_puts(b, ")");
+      return 1;
+    }
+  }
+  if (emit_kernel_fn(c, id, recv, name, 0, b)) return 1;
+  /* `x = private def m ... end` in a class body: the visibility was recorded
+     at analysis time and the def is emitted with the class; the value is the
+     name, the Array of names, or nil for the bare form (the class itself for
+     private_class_method). */
+  /* (a word inside an expression, `c && public(:m)`, writes its
+     visibility cell as it runs, cplan_vis_cell_after: ahead of its value,
+     which reads nothing) */
+  {
+    int vk = vis_decl_call(c, id), cw = 0, vskip = 0;
+    if (vk) {
+      vis_word_call(nt, id, &vskip);   /* (a sent word's names past the name it sends) */
+      argv += vskip, argc -= vskip;
+      /* (one that names a method the class has none of raises NameError where it runs, as its statement does) */
+      Buf wb; memset(&wb, 0, sizeof wb);
+      if ((cw = emit_vis_word_absent(c, id, 0, &wb)) || (cw = emit_vis_cell_write(c, id, &wb))) buf_printf(b, "(%s, ", wb.p);
+      free(wb.p);
+    }
+    if (vk == VIS_DECL_NIL) buf_puts(b, "0");
+    else if (vk == VIS_DECL_SELF) buf_printf(b, "((sp_Class){%d})", vis_decl_class(c, id));
+    else if (vk == VIS_DECL_STR) emit_expr(c, argv[0], b);
+    else if (vk == VIS_DECL_SYM) {
+      const char *vn = nt_kind(nt, argv[0]) == NK_DefNode ? nt_str(nt, argv[0], "name")
+                                                          : nt_str(nt, argv[0], "value");
+      buf_printf(b, "((sp_sym)%d)", comp_sym_intern(c, vn ? vn : ""));
+    }
+    else if (vk == VIS_DECL_ARRAY) {
+      int en = argc; const int *ev = argv;
+      if (argc == 1 && nt_kind(nt, argv[0]) == NK_ArrayNode) ev = nt_arr(nt, argv[0], "elements", &en);
+      int ta = ++g_tmp;
+      buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new();", ta);
+      for (int i = 0; i < en; i++) {
+        const char *vn = nt_kind(nt, ev[i]) == NK_DefNode ? nt_str(nt, ev[i], "name")
+                                                          : nt_str(nt, ev[i], "value");
+        if (nt_kind(nt, ev[i]) == NK_StringNode) {
+          buf_printf(b, " sp_PolyArray_push(_t%d, ", ta);
+          emit_boxed(c, ev[i], b);
+          buf_puts(b, ");");
+        }
+        else
+          buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym((sp_sym)%d));", ta, comp_sym_intern(c, vn ? vn : ""));
+      }
+      buf_printf(b, " _t%d; })", ta);
+    }
+    if (cw) buf_puts(b, ")");
+    if (vk) return 1;
+  }
+
+  /* `r = attr_accessor :a` in a class body: the definitions were made at
+     analysis time; the value is the Array of the method names, readers
+     before writers per name ([:a, :a=]). A writer's name is a symbol the
+     program did not spell, so it is interned at run time. */
+  if (attr_decl_call(c, id)) {
+    int acc = sp_streq(name, "attr_accessor"), wr = sp_streq(name, "attr_writer");
+    int ta = ++g_tmp;
+    buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new();", ta);
+    for (int i = 0; i < argc; i++) {
+      const char *an = nt_str(nt, argv[i], "value");
+      if (!an) an = "";
+      if (!wr)
+        buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym((sp_sym)%d));", ta, comp_sym_intern(c, an));
+      if (wr || acc) {
+        size_t wl = strlen(an) + 2;
+        char *wn = sp_xmalloc(wl);
+        snprintf(wn, wl, "%s=", an);
+        buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
+        emit_str_literal(b, wn);
+        buf_puts(b, ")));");
+        free(wn);
+      }
+    }
+    buf_printf(b, " _t%d; })", ta);
+    return 1;
+  }
+
+  return 0;
+}
+
+/* Does ENV name or value node v need CRuby's run-time check for an
+   embedded NUL? A String literal without one, or nil, does not. */
+static int env_str_checked(const Compiler *c, int v) {
+  if (nt_kind(c->nt, v) == NK_NilNode) return 0;
+  const char *s = nt_kind(c->nt, v) == NK_StringNode ? nt_str(c->nt, v, "content") : NULL;
+  return !s || strlen(s) != nt_str_len(c->nt, v, "content");
+}
+/* ENV name or value (value != 0) node v as a C string, checked */
+static void emit_env_str(Compiler *c, int v, int value, Buf *b) {
+  if (env_str_checked(c, v)) buf_puts(b, "sp_env_chk(");
+  emit_str_expr(c, v, b);
+  if (env_str_checked(c, v)) buf_printf(b, ", %d)", value);
+}
+/* The ordinary operand holders keep both Ruby objects through the write. */
+void emit_env_store_value(Compiler *c, int id, const int *argv, TyKind face, Buf *b) {
+  buf_puts(b, "({ ");
+  int key = hold_operand(c, argv[0], TY_POLY, 1, ++g_tmp, 1, " ", b);
+  int value = hold_operand(c, argv[1], TY_POLY, 1, ++g_tmp, 1, " ", b);
+  if (face == TY_STRBUF) buf_puts(b, "sp_strface_h_box(");
+  else if (face == TY_STRING) buf_puts(b, "sp_strface_b_box(");
+  buf_printf(b, "sp_env_aset(_t%d, _t%d, %d)%s; })", key, value, nt_attr_write(c->nt, id),
+             face == TY_STRBUF || face == TY_STRING ? ")" : "");
+}
+/* The value ENV.delete(k)'s literal block answers when k is unset: its
+   last statement (codegen_internal.h; repr_call_returns_handle asks it) */
+int env_delete_block_value(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  const char *nm = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
+  int recv = is_delete_name(nm) ? nt_ref(nt, v, "receiver") : -1;
+  int blk = recv >= 0 ? nt_ref(nt, v, "block") : -1, argc = 0;
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !env_value_recv(c, recv, comp_ntype(c, recv)))
+    return -1;
+  call_args(nt, v, &argc);
+  if (argc != 1) return -1;
+  int body = nt_ref(nt, blk, "body"), n = 0;
+  const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  return n > 0 ? bb[n - 1] : -1;
+}
+
+/* control flow and the process: caller, eval, caller_locations, loop, catch / throw, system, trap, Fiber storage reads, and ENV */
+int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
+  if (emit_kernel_fn(c, id, recv, name, 1, b)) return 1;
+  /* eval(string) / Kernel.eval(string): a hard AOT boundary (see helper). */
+  if (diagnose_eval_call(c, id)) return 1;
   /* Fiber[:k] / Fiber.current[:k] -> sp_Fiber_storage_get */
   if (recv >= 0 && sp_streq(name, "[]") && argc == 1) {
     if (fiber_storage_recv(c, nt, recv)) {

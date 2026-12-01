@@ -4902,23 +4902,23 @@ static int mih_reaches_builtin(Compiler *c, int id) {
 static void mih_count_call(Compiler *c, int id) {
   const char *nm = nt_str(c->nt, id, "name");
   if (!nm || mih_reaches_builtin(c, id)) return;
-  unsigned h = sp_strhash(nm) & (unsigned)(c->mih_cap - 1);
-  while (c->mih_head[h] >= 0 && !sp_streq(c->scopes[c->mih_head[h]].name, nm))
-    h = (h + 1) & (unsigned)(c->mih_cap - 1);
-  if (c->mih_head[h] >= 0) c->mih_calls[c->mih_head[h]]++;
+  unsigned h = sp_strhash(nm) & (unsigned)(c->mih.cap - 1);
+  while (c->mih.head[h] >= 0 && !sp_streq(c->scopes[c->mih.head[h]].name, nm))
+    h = (h + 1) & (unsigned)(c->mih.cap - 1);
+  if (c->mih.head[h] >= 0) c->mih.calls[c->mih.head[h]]++;
 }
 static void mih_count_calls(Compiler *c) {
   const NodeTable *nt = c->nt;
   int ns = c->nscopes;
-  free(c->mih_calls);
-  c->mih_calls = (int *)calloc((size_t)(ns > 0 ? ns : 1), sizeof(int));
-  if (!c->mih_calls) return;
+  free(c->mih.calls);
+  c->mih.calls = (int *)calloc((size_t)(ns > 0 ? ns : 1), sizeof(int));
+  if (!c->mih.calls) return;
   int cap = 1; while (cap < ns * 2 + 8) cap <<= 1;
-  free(c->mih_head); free(c->mih_first);
-  int *head = c->mih_head = (int *)malloc(sizeof(int) * (size_t)cap);
-  int *first = c->mih_first = (int *)malloc(sizeof(int) * (size_t)(ns > 0 ? ns : 1));
-  c->mih_cap = cap;
-  if (!head || !first) { free(c->mih_calls); c->mih_calls = NULL; return; }
+  free(c->mih.head); free(c->mih.first);
+  int *head = c->mih.head = (int *)malloc(sizeof(int) * (size_t)cap);
+  int *first = c->mih.first = (int *)malloc(sizeof(int) * (size_t)(ns > 0 ? ns : 1));
+  c->mih.cap = cap;
+  if (!head || !first) { free(c->mih.calls); c->mih.calls = NULL; return; }
   for (int i = 0; i < cap; i++) head[i] = -1;
   for (int si = 0; si < ns; si++) {
     first[si] = -1;
@@ -4941,37 +4941,37 @@ static int method_inline_hint(Compiler *c, Scope *s) {
      both counts from the whole table: 349 rebuilds of ~277K nodes on
      lobsters. Nodes are only ever appended, so counting the new ones gives
      the same numbers. */
-  if (c->mih_nt == nt && c->mih_nscopes == c->nscopes && c->mih_nodes && c->mih_calls &&
-      c->mih_ntcount < nt->count) {
-    for (int id = c->mih_ntcount; id < nt->count; id++) {
+  if (c->mih.nt == nt && c->mih.nscopes == c->nscopes && c->mih.nodes && c->mih.calls &&
+      c->mih.ntcount < nt->count) {
+    for (int id = c->mih.ntcount; id < nt->count; id++) {
       int sc = c->nscope[id];
-      if (sc >= 0 && sc < c->nscopes) c->mih_nodes[sc]++;
+      if (sc >= 0 && sc < c->nscopes) c->mih.nodes[sc]++;
       if (nt_kind(nt, id) == NK_CallNode) mih_count_call(c, id);
     }
-    c->mih_ntcount = nt->count;
+    c->mih.ntcount = nt->count;
   }
-  if (c->mih_nt != nt || c->mih_ntcount != nt->count || c->mih_nscopes != c->nscopes) {
-    free(c->mih_nodes);
-    c->mih_nodes = (int *)calloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), sizeof(int));
-    c->mih_nscopes = c->nscopes; c->mih_nt = nt; c->mih_ntcount = nt->count;
-    if (!c->mih_nodes) return 0;
+  if (c->mih.nt != nt || c->mih.ntcount != nt->count || c->mih.nscopes != c->nscopes) {
+    free(c->mih.nodes);
+    c->mih.nodes = (int *)calloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), sizeof(int));
+    c->mih.nscopes = c->nscopes; c->mih.nt = nt; c->mih.ntcount = nt->count;
+    if (!c->mih.nodes) return 0;
     for (int id = 0; id < nt->count; id++) {
       int sc = c->nscope[id];
-      if (sc >= 0 && sc < c->nscopes) c->mih_nodes[sc]++;
+      if (sc >= 0 && sc < c->nscopes) c->mih.nodes[sc]++;
     }
     mih_count_calls(c);
   }
-  if (!c->mih_nodes || !c->mih_calls) return 0;
+  if (!c->mih.nodes || !c->mih.calls) return 0;
   int si = (int)(s - c->scopes);
-  if (si < 0 || si >= c->mih_nscopes) return 0;
+  if (si < 0 || si >= c->mih.nscopes) return 0;
   int limit = 90;
   if (g_mih_limit_override > 0) limit = g_mih_limit_override;
   if (limit <= 0) return 0;
-  if (c->mih_nodes[si] > limit) return 0;
+  if (c->mih.nodes[si] > limit) return 0;
   /* few enough call sites that expanding it cannot multiply the program */
   int callmax = 12;
   if (g_mih_callers_override > 0) callmax = g_mih_callers_override;
-  int calls = c->mih_first[si] >= 0 ? c->mih_calls[c->mih_first[si]] : 0;
+  int calls = c->mih.first[si] >= 0 ? c->mih.calls[c->mih.first[si]] : 0;
   if (calls > callmax) return 0;
   return calls > 0;
 }

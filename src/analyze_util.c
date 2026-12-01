@@ -6435,8 +6435,8 @@ int scope_has_return(Compiler *c, int scope_idx) {
     return scope_has_return_scan(c, scope_idx);
   unsigned kgen = nt_kind_gen(c->nt, NK_ReturnNode);
   unsigned sgen = comp_scope_index_gen();
-  if (!c->scope_ret_built || c->scope_ret_kgen != kgen ||
-      c->scope_ret_nscopes != c->nscopes || c->scope_ret_sgen != sgen) {
+  if (!c->scope_ret.built || c->scope_ret.kgen != kgen ||
+      c->scope_ret.nscopes != c->nscopes || c->scope_ret.sgen != sgen) {
     int ns = c->nscopes;
     unsigned char *has = (unsigned char *)calloc((size_t)(ns > 0 ? ns : 1), 1);
     if (!has) return scope_has_return_scan(c, scope_idx);
@@ -6444,14 +6444,14 @@ int scope_has_return(Compiler *c, int scope_idx) {
       int si = c->nscope[id];
       if (si >= 0 && si < ns) has[si] = 1;
     }
-    free(c->scope_ret_has);
-    c->scope_ret_has = has;
-    c->scope_ret_nscopes = ns;
-    c->scope_ret_kgen = kgen;
-    c->scope_ret_sgen = sgen;
-    c->scope_ret_built = 1;
+    free(c->scope_ret.has);
+    c->scope_ret.has = has;
+    c->scope_ret.nscopes = ns;
+    c->scope_ret.kgen = kgen;
+    c->scope_ret.sgen = sgen;
+    c->scope_ret.built = 1;
   }
-  return c->scope_ret_has[scope_idx] ? 1 : 0;
+  return c->scope_ret.has[scope_idx] ? 1 : 0;
 }
 
 /* Resolve a block-bearing CallNode to an INLINE-ABLE yielding user method:

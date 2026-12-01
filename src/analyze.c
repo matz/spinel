@@ -56621,7 +56621,7 @@ static void an_presence_class(Compiler *c, int site, int k, int how, int depth) 
     /* `super` in the program's inspect runs the default one (depth -1) */
     if (how == OBS_INSPECT && depth >= 0 && cplan_implied_target(c, site, -1, d, "inspect", 0, NULL) >= 0) continue;
     ci->presence_observed |= OBS_SEEN;
-    c->pres_seen = 1;
+    c->pres.seen = 1;
     if (!how || (ci->presence_observed & how)) continue;
     ci->presence_observed |= how;
     for (int j = 0; j < ci->nivars; j++) {
@@ -56729,15 +56729,15 @@ static void an_presence_writes(Compiler *c, int id) {
     { int rr = nt_ref(nt, id, "receiver");
       if (is_allocate_name(nm) ||
           (rr >= 0 && nt_kind(nt, rr) == NK_ConstantReadNode && is_marshal_load(key_name(c, rr), nm)))
-        c->pres_noinit = 1; }
+        c->pres.noinit = 1; }
     if (is_ivar_set_name(nm) && k0 != NK_SymbolNode && k0 != NK_StringNode) {
-      c->pres_any = 1;
-      if (c->npres_dyn == c->cpres_dyn) {
-        c->cpres_dyn = c->cpres_dyn ? c->cpres_dyn * 2 : 8;
-        c->pres_dyn = sp_xrealloc(c->pres_dyn,
-                                  sizeof(int) * (size_t)c->cpres_dyn);
+      c->pres.any = 1;
+      if (c->pres.ndyn == c->pres.cdyn) {
+        c->pres.cdyn = c->pres.cdyn ? c->pres.cdyn * 2 : 8;
+        c->pres.dyn = sp_xrealloc(c->pres.dyn,
+                                  sizeof(int) * (size_t)c->pres.cdyn);
       }
-      c->pres_dyn[c->npres_dyn++] = id;
+      c->pres.dyn[c->pres.ndyn++] = id;
     }
     else if (is_ivar_remove_name(nm) && (k0 == NK_SymbolNode || k0 == NK_StringNode))
       comp_pres_note(c, nt_str(nt, av[0], k0 == NK_SymbolNode ? "value" : "content"), PRES_REMOVED);

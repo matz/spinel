@@ -1944,6 +1944,40 @@ int emitted_no_method(const char *txt) {
   return emitted_nomethod_token(txt) || (txt && strncmp(txt, "sp_raise_unrouted(", 18) == 0);
 }
 
+/* Does the first or the last statement of a statement expression, from p past its `{`, diverge? The
+   last is its value, as for the raise behind a method_missing call's held operands and reason row
+   (`({ <held> = x; <reason>; sp_raise_..; })`, desugar_method_missing_why). */
+static int stmt_expr_diverges(const char *p) {
+  const char *first = NULL, *last = NULL;
+  for (;;) {
+    /* past the spaces, newlines and `#line` directives the line map puts
+       before a statement: the answer is the same with and without it
+       (line-map-check) */
+    for (;;) {
+      while (*p == ' ' || *p == '\n') p++;
+      if (strncmp(p, "#line", 5) == 0) { while (*p && *p != '\n') p++; continue; }
+      break;
+    }
+    if (*p == '}' || !*p) break;
+    if (!first) first = p;
+    last = p;
+    /* to the `;` that ends the statement at its own depth, or the `}` that ends the expression */
+    int d = 0;
+    for (; *p && (*p != ';' || d > 0); p++) {
+      if (*p == '"' || *p == '\'') {
+        char q = *p++;
+        while (*p && *p != q) p += p[0] == '\\' && p[1] ? 2 : 1;
+        if (!*p) return 0;
+      }
+      else if (*p == '(' || *p == '{' || *p == '[') d++;
+      else if (*p == ')' || *p == '}' || *p == ']') { if (d == 0) break; d--; }
+    }
+    if (*p != ';') break;
+    p++;
+  }
+  return first && (text_diverges(first) || (last != first && text_diverges(last)));
+}
+
 /* Does an emitted expression diverge: lead with one of the SP_NORETURN
    sp_raise_ helpers, or Kernel#abort / #exit's (sp_abort_raise,
    sp_exit_raise), bare or as the voided first operand of a comma (the
@@ -1953,22 +1987,10 @@ int emitted_no_method(const char *txt) {
 void emit_member_boxed_text(Compiler *c, ClassInfo *ci, int i, const char *objprefix, const char *expr, Buf *b);
 int text_diverges(const char *txt) {
   const char *p = past_open_parens(txt);
-  /* a statement expression whose first statement raises: `({ sp_raise_..` */
+  /* a statement expression whose first or last statement raises: `({ sp_raise_..` */
   for (int k = 0; k < 8; k++) {
     if (strncmp(p, "void)", 5) == 0) { p = past_open_parens(p + 5); continue; }
-    if (*p == '{') {
-      p++;
-      /* past the spaces, newlines and `#line` directives the line map puts
-         before the first statement: the answer is the same with and without
-         it (line-map-check) */
-      for (;;) {
-        while (*p == ' ' || *p == '\n') p++;
-        if (strncmp(p, "#line", 5) == 0) { while (*p && *p != '\n') p++; continue; }
-        break;
-      }
-      p = past_open_parens(p);
-      continue;
-    }
+    if (*p == '{') return stmt_expr_diverges(p + 1);
     break;
   }
   return strncmp(p, "sp_raise_", 9) == 0 || strncmp(p, "sp_raise(", 9) == 0 ||   /* Kernel#raise with a message */

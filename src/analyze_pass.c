@@ -14252,12 +14252,120 @@ static int method_recv_all_named(Compiler *c, int recv, int nmn) {
   return nmn == 0 && !local_takes_unwritten_value(c, sc, vn);
 }
 
+/* Index of scopes that currently hold at least one non-rbs_seeded machine-scalar
+   parameter, grouped by method name (including aliases and shadow user names).
+   Used by the post-convergence boxed-dispatch scalar-widening backstop in
+   infer_param_types_ex so calls whose target name has no scalar-typed parameter
+   skip the O(nclasses) scan in O(1), and widened scopes drop out immediately. */
+typedef struct {
+  ANameHash names;
+  int *head, hcap;
+  int *ent_sc, *ent_next, nent, cent;
+  int *sc_cnt, nscopes;
+  unsigned long ty_edits;
+  int built;
+} FbScalarIdx;
+
+static int fb_is_scalar_ty(TyKind t) {
+  return t == TY_INT || t == TY_FLOAT || t == TY_BOOL || t == TY_SYMBOL;
+}
+
+static void fb_scalar_idx_free(FbScalarIdx *idx) {
+  anh_free(&idx->names);
+  free(idx->head);
+  free(idx->ent_sc);
+  free(idx->ent_next);
+  free(idx->sc_cnt);
+  memset(idx, 0, sizeof *idx);
+}
+
+static int fb_scalar_idx_bucket(FbScalarIdx *idx, const char *nm) {
+  int ix = anh_find(&idx->names, nm);
+  if (ix >= 0) return ix;
+  ix = idx->names.n;
+  if (ix == idx->hcap) {
+    idx->hcap = idx->hcap ? idx->hcap * 2 : 64;
+    idx->head = sp_xrealloc(idx->head, (size_t)idx->hcap * sizeof(int));
+  }
+  anh_add(&idx->names, nm);
+  idx->head[ix] = -1;
+  return ix;
+}
+
+static void fb_scalar_idx_push(FbScalarIdx *idx, int ix, int si) {
+  if (idx->nent == idx->cent) {
+    idx->cent = idx->cent ? idx->cent * 2 : 128;
+    idx->ent_sc = sp_xrealloc(idx->ent_sc, (size_t)idx->cent * sizeof(int));
+    idx->ent_next = sp_xrealloc(idx->ent_next, (size_t)idx->cent * sizeof(int));
+  }
+  idx->ent_sc[idx->nent] = si;
+  idx->ent_next[idx->nent] = idx->head[ix];
+  idx->head[ix] = idx->nent++;
+}
+
+static void fb_scalar_idx_build(Compiler *c, FbScalarIdx *idx) {
+  fb_scalar_idx_free(idx);
+  idx->nscopes = c->nscopes;
+  idx->ty_edits = comp_ty_edits;
+  idx->built = 1;
+  if (c->nscopes <= 0) return;
+  idx->sc_cnt = sp_xcalloc((size_t)c->nscopes, sizeof(int));
+  for (int si = 0; si < c->nscopes; si++) {
+    Scope *s = &c->scopes[si];
+    if (!s->name || s->nparams <= 0) continue;
+    int cnt = 0;
+    for (int p = 0; p < s->nparams; p++) {
+      if (!s->pnames[p]) continue;
+      LocalVar *up = scope_local(s, s->pnames[p]);
+      if (up && !up->rbs_seeded && fb_is_scalar_ty(up->type)) cnt++;
+    }
+    if (!cnt) continue;
+    idx->sc_cnt[si] = cnt;
+    fb_scalar_idx_push(idx, fb_scalar_idx_bucket(idx, s->name), si);
+    const char *un = comp_scope_user_name(s);
+    if (un && !sp_streq(un, s->name))
+      fb_scalar_idx_push(idx, fb_scalar_idx_bucket(idx, un), si);
+  }
+  if (idx->nent == 0) return;
+  /* Propagate buckets across class aliases (including chained aliases). */
+  int any_alias = 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if (c->classes[k].naliases > 0) { any_alias = 1; break; }
+  if (!any_alias) return;
+  int *mark = sp_xcalloc((size_t)c->nscopes, sizeof(int));
+  int tick = 0, more = 1;
+  while (more) {
+    more = 0;
+    for (int k = 0; k < c->nclasses; k++) {
+      const ClassInfo *ci = &c->classes[k];
+      for (int a = 0; a < ci->naliases; a++) {
+        const char *old_nm = ci->alias_old[a], *new_nm = ci->alias_new[a];
+        if (!old_nm || !new_nm || sp_streq(old_nm, new_nm)) continue;
+        int oix = anh_find(&idx->names, old_nm);
+        if (oix < 0 || idx->head[oix] < 0) continue;
+        int nix = fb_scalar_idx_bucket(idx, new_nm);
+        tick++;
+        for (int e = idx->head[nix]; e >= 0; e = idx->ent_next[e]) mark[idx->ent_sc[e]] = tick;
+        for (int e = idx->head[oix]; e >= 0; e = idx->ent_next[e]) {
+          int si = idx->ent_sc[e];
+          if (mark[si] == tick) continue;
+          mark[si] = tick;
+          fb_scalar_idx_push(idx, nix, si);
+          more = 1;
+        }
+      }
+    }
+  }
+  free(mark);
+}
+
 int infer_param_types(Compiler *c) { return infer_param_types_ex(c, 0, NULL); }
 int infer_param_types_settle(Compiler *c) { return infer_param_types_ex(c, 1, NULL); }
 int infer_changed_param_types(Compiler *c, const NodeTypes *before) { return infer_param_types_ex(c, 1, before); }
 static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before) {
   const NodeTable *nt = c->nt;
   int changed = 0, any = 0;
+  FbScalarIdx fb_idx = {0};
   /* the walks the bindings start share what they found unchanged, until a
      binding reports a change (widen_boxed_array_sources); so do the
      share-strings walks back from a parameter, each method's callers
@@ -14971,34 +15079,57 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
        carries it through the re-narrow reset, which clears poly parameters. */
     if (g_final_bind_pass && (rt == TY_UNKNOWN || rt == TY_POLY) && name &&
         !call_in_inactive_scope(c, id)) {
-      int uac; const int *uav = nt_call_args(nt, id, &uac);
-      for (int a4 = 0; a4 < uac; a4++) {
-        TyKind uat = infer_type(c, uav[a4]);
-        if (uat != TY_UNKNOWN && uat != TY_POLY) continue;
-        for (int k4 = 0; k4 < c->nclasses; k4++) {
-          if (cls_fact_excludes(c, nt_ref(nt, id, "receiver"), k4)) continue;   /* (#8530) */
-          int umi = call_target(c, id, k4, name, 0, NULL);
-          if (umi < 0) continue;
-          Scope *um = &c->scopes[umi];
-          if (!method_takes_call_args(c, um, id)) continue;
-          /* the parameter the call's layout hands the argument */
-          ArgLayout L;
-          call_layout(c, um, uav, uac, &L);
-          int p4 = 0;
-          while (p4 < um->nparams && layout_plain_arg(c, um, uav, &L, p4) != uav[a4]) p4++;
-          arg_layout_free(&L);
-          LocalVar *up = p4 < um->nparams && um->pnames[p4] ? scope_local(um, um->pnames[p4]) : NULL;
-          if (!up || up->rbs_seeded) continue;
-          /* Only a MACHINE SCALAR parameter. Unboxing into one is a hard type
-             pun -- the payload word read as a number -- and nothing downstream
-             can recover. A pointer-typed parameter is left alone on purpose:
-             widening every one of them turned out to widen a parameter from
-             an argument that is unsettled only because it is the very
-             parameter under derivation (an mspec matcher's `o` in
-             `@v.include?(o)`), and the rule then fed itself. */
-          if (up->type != TY_INT && up->type != TY_FLOAT &&
-              up->type != TY_BOOL && up->type != TY_SYMBOL) continue;
-          lv_set_type(up, TY_POLY); up->poly_dispatch_widened = 1; changed = 1;
+      if (!fb_idx.built || fb_idx.ty_edits != comp_ty_edits || fb_idx.nscopes != c->nscopes)
+        fb_scalar_idx_build(c, &fb_idx);
+      int fb_ix = fb_idx.nent > 0 ? anh_find(&fb_idx.names, name) : -1;
+      if (fb_ix >= 0 && fb_idx.head[fb_ix] >= 0) {
+        int uac; const int *uav = nt_call_args(nt, id, &uac);
+        int recv_id = nt_ref(nt, id, "receiver");
+        for (int a4 = 0; a4 < uac && fb_idx.head[fb_ix] >= 0; a4++) {
+          TyKind uat = infer_type(c, uav[a4]);
+          if (uat != TY_UNKNOWN && uat != TY_POLY) continue;
+          int *ep = &fb_idx.head[fb_ix];
+          while (*ep >= 0) {
+            int e = *ep;
+            int umi = fb_idx.ent_sc[e];
+            if (fb_idx.sc_cnt[umi] <= 0) { *ep = fb_idx.ent_next[e]; continue; }
+            Scope *um = &c->scopes[umi];
+            if (!method_takes_call_args(c, um, id)) { ep = &fb_idx.ent_next[e]; continue; }
+            /* the parameter the call's layout hands the argument */
+            ArgLayout L;
+            call_layout(c, um, uav, uac, &L);
+            int p4 = 0;
+            while (p4 < um->nparams && layout_plain_arg(c, um, uav, &L, p4) != uav[a4]) p4++;
+            arg_layout_free(&L);
+            LocalVar *up = p4 < um->nparams && um->pnames[p4] ? scope_local(um, um->pnames[p4]) : NULL;
+            /* Only a MACHINE SCALAR parameter. Unboxing into one is a hard type
+               pun -- the payload word read as a number -- and nothing downstream
+               can recover. A pointer-typed parameter is left alone on purpose:
+               widening every one of them turned out to widen a parameter from
+               an argument that is unsettled only because it is the very
+               parameter under derivation (an mspec matcher's `o` in
+               `@v.include?(o)`), and the rule then fed itself. */
+            if (!up || up->rbs_seeded || !fb_is_scalar_ty(up->type)) { ep = &fb_idx.ent_next[e]; continue; }
+            int hit = 0;
+            int fast_k = um->class_id >= 0 && um->class_id < c->nclasses
+                         ? um->class_id : comp_core_class(c, CORE_OBJECT);
+            if (fast_k >= 0 && !cls_fact_excludes(c, recv_id, fast_k) &&
+                call_target(c, id, fast_k, name, 0, NULL) == umi) {
+              hit = 1;
+            } else {
+              for (int k4 = 0; k4 < c->nclasses; k4++) {
+                if (k4 == fast_k) continue;
+                if (cls_fact_excludes(c, recv_id, k4)) continue;   /* (#8530) */
+                if (call_target(c, id, k4, name, 0, NULL) == umi) { hit = 1; break; }
+              }
+            }
+            if (hit) {
+              lv_set_type(up, TY_POLY); up->poly_dispatch_widened = 1; changed = 1;
+              fb_idx.ty_edits = comp_ty_edits;
+              if (--fb_idx.sc_cnt[umi] <= 0) { *ep = fb_idx.ent_next[e]; continue; }
+            }
+            ep = &fb_idx.ent_next[e];
+          }
         }
       }
     }
@@ -15214,6 +15345,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
   mtab_pop(c, mt_pass);
   if (!settle || !ipt_work_next(c, &w, &ids, &nids)) break;
   }
+  fb_scalar_idx_free(&fb_idx);
   ipt_work_end(&w);
   free(caps); free(ctmi);
   sb_targets_share_end();

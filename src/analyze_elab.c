@@ -8713,6 +8713,21 @@ static int lr_alias_copies_program(Compiler *c, int an, const char *made, const 
   return d->kind == LR_DEF || d->kind == LR_DEFINE_METHOD || d->kind == LR_READER || d->kind == LR_WRITER || d->kind == LR_ALIAS;
 }
 
+static int lr_builtin_mod_id(int id) {
+  if (id >= LR_MAIN) return 0;
+  for (int k = 0; builtin_class_at(k); k++)
+    if (builtin_class_at(k)->id == id) return 1;
+  return 0;
+}
+
+static int lr_is_unreopened_builtin_mod_ref(Compiler *c, int ref) {
+  NodeKind k = ref >= 0 ? nt_kind(c->nt, ref) : NK_NilNode;
+  if (!nt_is_const_ref_kind(k)) return 0;
+  int mod = elab_module_named(c, key_name(c, ref));
+  if (const_path_builtin_other(c, ref, mod)) return 0;
+  return lr_builtin_mod_id(mod);
+}
+
 /* One mixin k->mix[i] of cls's search (lr_search_one's step per mixin): its module's part of the search, ELAB_YES or
    LR_STOP where the mixin has run and answers, else ELAB_NO with *unsure raised where it may have run */
 static int lr_search_mix(Compiler *c, int cls, int sg, LrClass *k, int i, const char *name, int mod, LoadPoint p, int late, int vis, const LrDef **out, int depth, int *unsure, unsigned how) {
@@ -8726,7 +8741,11 @@ static int lr_search_mix(Compiler *c, int cls, int sg, LrClass *k, int i, const 
   if (dup == ELAB_UNKNOWN && !*unsure) *unsure = 1;
   /* (a module's search is its own step, as it has no superclass; with
      LR_MIXIN_STOPS it keeps an undef's stop, which lr_search's end drops) */
-  int o = lr_mixin_class(c, m) < 0 ? ELAB_UNKNOWN : !name && m->mod == mod ? ELAB_YES
+  int mc = lr_mixin_class(c, m);
+  /* an unreopened builtin module (Comparable, Enumerable, Kernel, Math) cannot
+     be or include a program module */
+  int o = mc < 0 ? (!name && mod >= 0 && lr_builtin_mod_id(mc) ? ELAB_NO : ELAB_UNKNOWN)
+        : !name && m->mod == mod ? ELAB_YES
         : !(how & LR_MIXIN_STOPS) ? lr_search(c, m->mod, 0, name, mod, p, late, vis, out, depth + 1)
         : depth >= lr_chain_bound(c) ? ELAB_UNKNOWN
         : lr_search_one(c, m->mod, 0, name, mod, p, late, vis, out, depth + 1, unsure, LR_MIXIN_STOPS);
@@ -9724,7 +9743,7 @@ static const int *lr_mixed(Compiler *c, int *n) {
    along many paths (modules that include each other's includers) is walked
    once per depth it is reached at, not once per path, and a cycle, whose
    every lap starts deeper, still walks until the bound ends it. */
-typedef struct { struct LrAnc *a; LoadRecord *r; } LrAncWalk;
+typedef struct { Compiler *c; struct LrAnc *a; LoadRecord *r; } LrAncWalk;
 static int lr_anc_own(void *ud, int cls, int sg) {
   LrAncWalk *x = ud;
   (void)sg;
@@ -9735,6 +9754,12 @@ static int lr_anc_own(void *ud, int cls, int sg) {
 static int lr_anc_stop(void *ud, int cls, int ref) {
   (void)ud; (void)cls; (void)ref;
   return 1;
+}
+static int lr_anc_mixin(void *ud, int cls, int ref) {
+  LrAncWalk *x = ud;
+  (void)cls;
+  /* an unreopened builtin module has no recorded class or program mixins */
+  return lr_is_unreopened_builtin_mod_ref(x->c, ref) ? 0 : 1;
 }
 static int lr_anc_enter(void *ud, int mod, int depth) {
   LrAncWalk *x = ud;
@@ -9749,8 +9774,8 @@ static int lr_anc_enter(void *ud, int mod, int depth) {
 static int lr_chain_reach_make(Compiler *c, int cls, int sg, const int *mk, int nk) {
   LoadRecord *r = c->lrec;
   struct LrAnc *a = &r->anc;
-  LrAncWalk x = { a, r };
-  LrWalker w = { lr_anc_own, lr_anc_stop, NULL, NULL, NULL, lr_anc_stop, lr_sg_tail_end(NULL), lr_anc_enter };
+  LrAncWalk x = { c, a, r };
+  LrWalker w = { lr_anc_own, lr_anc_mixin, NULL, NULL, NULL, lr_anc_stop, lr_sg_tail_end(NULL), lr_anc_enter };
   const LrClass *km = lr_class(r, LR_MAIN);
   int tail[LR_TAIL_N], last = cls, sup;
   /* (the tail's Object step takes main's includes, not a prepend of main's,
@@ -11655,6 +11680,24 @@ void elab_window_open(Compiler *c, ElabWindow *w) {
    that may define (not one that only writes) run on one of them, or more
    owners than fit. A module's (mod) is itself and
    Object, whose constants its lookup reaches, and their mixins. */
+static int lr_opaque_defines_nonbuiltin(Compiler *c, int k) {
+  const LrHist *op = lr_hist(c->lrec, LR_KEY_OPAQUE, lr_const_owner(k), "", 0);
+  for (int j = 0; op && j < op->n; j++) {
+    if (op->v[j].vis != LR_OPAQUE_DEFINES) continue;
+    int node = op->v[j].node;
+    const char *nm = node >= 0 && nt_kind(c->nt, node) == NK_CallNode ? nt_str(c->nt, node, "name") : NULL;
+    if (nm && is_mixin_call(nm)) {
+      int ac; const int *av = nt_call_args(c->nt, node, &ac);
+      int ok = ac > 0;
+      for (int q = 0; q < ac && ok; q++)
+        ok = lr_is_unreopened_builtin_mod_ref(c, av[q]) || lr_class_ref_at(c, av[q], NULL) >= 0;
+      if (ok) continue;
+    }
+    return 1;
+  }
+  return 0;
+}
+
 static int lr_ancestry_owners(Compiler *c, int cls, int *out, int cap, int mod) {
   LoadRecord *r = c->lrec;
   int n = 0, a = cls;
@@ -11665,14 +11708,12 @@ static int lr_ancestry_owners(Compiler *c, int cls, int *out, int cap, int mod) 
   if (mod && n == 1 && a == LR_UNKNOWN_CLASS && n < cap) out[n++] = LR_MAIN;
   if (a != LR_UNKNOWN_CLASS || out[n - 1] != LR_MAIN) return -1;
   for (int i = 0; i < n; i++) {
-    if (lr_opaque_defines(r, out[i])) return -1;
+    if (lr_opaque_defines_nonbuiltin(c, out[i])) return -1;
     const LrClass *kc = lr_class(r, out[i]);
     for (int j = 0; kc && j < kc->nmix; j++) {
       int mod = lr_mixin_class(c, &kc->mix[j]), have = 0;
       if (mod < LR_MAIN) {   /* a builtin module has a history only if the program reopens it, which no name chain holds */
-        int builtin = 0;
-        for (int k = 0; !builtin && builtin_class_at(k); k++) builtin = builtin_class_at(k)->id == mod;
-        if (!builtin) return -1;
+        if (!lr_builtin_mod_id(mod)) return -1;
         continue;
       }
       for (int k = 0; k < n && !have; k++) have = out[k] == mod;

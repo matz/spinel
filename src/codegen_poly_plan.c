@@ -33,7 +33,7 @@ void emit_penum_kind_test(Buf *b, int tv) {
 int pa_begin(int id) {
   if (g_pa_n == g_pa_cap) {
     int ncap = g_pa_cap ? g_pa_cap * 2 : 8;
-    g_pa = realloc(g_pa, (size_t)ncap * sizeof *g_pa);
+    g_pa = sp_xrealloc(g_pa, (size_t)ncap * sizeof *g_pa);
     memset(g_pa + g_pa_cap, 0, (size_t)(ncap - g_pa_cap) * sizeof *g_pa);
     g_pa_cap = ncap;
   }
@@ -151,7 +151,7 @@ void pa_end(Compiler *c, int frame, PolyPlan p) {
   }
   /* both lists by key: the switch writes its tag pre-arms and builtin cases
      around the class arms */
-  PolyArm *pl = p.n ? malloc((size_t)p.n * sizeof *pl) : NULL;
+  PolyArm *pl = p.n ? sp_xmalloc((size_t)p.n * sizeof *pl) : NULL;
   if (p.n) memcpy(pl, p.arm, (size_t)p.n * sizeof *pl);
   qsort(pl, (size_t)p.n, sizeof *pl, pa_key_cmp);
   qsort(f->arm, (size_t)f->n, sizeof *f->arm, pa_key_cmp);
@@ -770,12 +770,12 @@ void arm_texts_flush(ArmText *a, int n, Buf *b) {
 void emit_poly_user_arms0(Compiler *c, int id, const char *name, int argc, TyKind ret, int tv, int tr,
                           int blk_tmp0, const PolyPlan *p, Buf *b) {
   /* the class arms, copied: an arm's emission may resolve another plan */
-  PolyArm *arms = malloc(sizeof *arms * (size_t)(p->n > 0 ? p->n : 1));
+  PolyArm *arms = sp_xmalloc(sizeof *arms * (size_t)(p->n > 0 ? p->n : 1));
   int n = 0;
   for (int i = 0; i < p->n; i++)
     if (p->arm[i].key >= 0 && p->arm[i].key < c->nclasses) arms[n++] = p->arm[i];
   if (g_plan_check) cplan_served("poly-user0");
-  ArmText *at = calloc((size_t)(n > 0 ? n : 1), sizeof *at);
+  ArmText *at = sp_xcalloc((size_t)(n > 0 ? n : 1), sizeof *at);
   int so = n > 0 && plan_slot_oint(c, id, ret);
   for (int i = 0; i < n; i++) {
     if (at) at[i].k = arms[i].key;
@@ -1505,7 +1505,7 @@ static int sp0_lookup(const Compiler *c, const char *name, int blk, int *ncand, 
 static void sp0_store(const Compiler *c, const char *name, int blk, int ncand, int ncall_arm) {
   sp0_stamp(c);
   struct sp0_entry *e = malloc(sizeof *e);
-  if (!e || !(e->name = strdup(name))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  if (!e || !(e->name = sp_xstrdup(name))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   unsigned b = (sp_strhash(name) * 2u + (unsigned)blk) % SP0_BUCKETS;
   e->blk = blk; e->ncand = ncand; e->ncall_arm = ncall_arm; e->next = sp0_tab[b]; sp0_tab[b] = e;
 }

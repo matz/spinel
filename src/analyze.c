@@ -208,13 +208,13 @@ int anh_has(const ANameHash *st, const char *nm) { return anh_find(st, nm) >= 0;
 void anh_add(ANameHash *st, const char *nm) {
   if (!st->nb) {
     st->nb = 4096;
-    st->head = malloc(sizeof(int) * (size_t)st->nb);
+    st->head = sp_xmalloc(sizeof(int) * (size_t)st->nb);
     for (int b = 0; b < st->nb; b++) st->head[b] = -1;
   }
   if (st->n == st->cap) {
     st->cap = st->cap ? st->cap * 2 : 64;
-    st->key = realloc(st->key, sizeof(char *) * (size_t)st->cap);
-    st->next = realloc(st->next, sizeof(int) * (size_t)st->cap);
+    st->key = sp_xrealloc(st->key, sizeof(char *) * (size_t)st->cap);
+    st->next = sp_xrealloc(st->next, sizeof(int) * (size_t)st->cap);
   }
   /* the buckets grow with the names: a fixed count let a program's every
      method name (tens of thousands) chain behind each bucket, and every ask
@@ -222,7 +222,7 @@ void anh_add(ANameHash *st, const char *nm) {
      most recent add first. */
   if (st->n >= st->nb * 2) {
     st->nb *= 4;
-    st->head = realloc(st->head, sizeof(int) * (size_t)st->nb);
+    st->head = sp_xrealloc(st->head, sizeof(int) * (size_t)st->nb);
     for (int b = 0; b < st->nb; b++) st->head[b] = -1;
     for (int i = 0; i < st->n; i++) {
       unsigned b = sp_strhash(st->key[i]) % (unsigned)st->nb;
@@ -327,7 +327,7 @@ static const struct { const char *nm; int how; } an_by_name[] = {
 static ANameHash g_written, g_written_twice, g_by_name_words, g_symbol_names;
 static int g_written_by_value, g_meta_by_value;
 static void an_written_add(ANameHash *st, const char *nm) {
-  if (nm && !anh_has(st, nm)) anh_add(st, strdup(nm));
+  if (nm && !anh_has(st, nm)) anh_add(st, sp_xstrdup(nm));
 }
 static int an_by_name_how(const char *nm) {
   if (!nm || !anh_has(&g_by_name_words, nm)) return 0;
@@ -1078,7 +1078,7 @@ static void cr_live_call(CrLive *lv, int k, const char *nm) {
     char key[512];
     snprintf(key, sizeof key, "%d:%s", k, nm);
     if (anh_has(lv->adm, key)) continue;
-    anh_add(lv->adm, strdup(key));   /* the table keeps the pointer */
+    anh_add(lv->adm, sp_xstrdup(key));   /* the table keeps the pointer */
     cr_live_retry(lv, &lv->pend_c[k]);
   }
 }
@@ -1134,7 +1134,7 @@ static void cr_live_event(CrLive *lv, const CrRead *r) {
   }
   if (r->kind == CR_DYN_CALL) {
     if (!r->call[0] || anh_has(lv->dyn, r->call)) return;
-    anh_add(lv->dyn, strdup(r->call));
+    anh_add(lv->dyn, sp_xstrdup(r->call));
     for (int k = 0; k < c->nclasses; k++) if (!lv->held_c[k] && lv->pend_c[k] >= 0) cr_live_retry(lv, &lv->pend_c[k]);
     return;
   }
@@ -1227,13 +1227,13 @@ static void cr_live_begin(CrLive *lv, Compiler *c, int *queue, int *qtail) {
   }
   lv->dyn = &g_cr_live_dyn; lv->adm = &g_cr_live_adm;
   int nc = c->nclasses ? c->nclasses : 1, ns = c->nscopes ? c->nscopes : 1;
-  lv->held_c = calloc((size_t)nc, 1);
-  lv->held_i = calloc((size_t)nc, 1);
-  lv->builds = calloc((size_t)nc, 1);
-  lv->kid_first = malloc(sizeof(int) * (size_t)nc);
-  lv->kid_next = malloc(sizeof(int) * (size_t)nc);
-  lv->desc = malloc(sizeof(int) * (size_t)nc);
-  lv->desc_seen = calloc((size_t)nc, sizeof(int));
+  lv->held_c = sp_xcalloc((size_t)nc, 1);
+  lv->held_i = sp_xcalloc((size_t)nc, 1);
+  lv->builds = sp_xcalloc((size_t)nc, 1);
+  lv->kid_first = sp_xmalloc(sizeof(int) * (size_t)nc);
+  lv->kid_next = sp_xmalloc(sizeof(int) * (size_t)nc);
+  lv->desc = sp_xmalloc(sizeof(int) * (size_t)nc);
+  lv->desc_seen = sp_xcalloc((size_t)nc, sizeof(int));
   if (lv->kid_first && lv->kid_next && lv->desc && lv->desc_seen) {
     for (int k = 0; k < c->nclasses; k++) lv->kid_first[k] = lv->kid_next[k] = -1;
     for (int k = c->nclasses - 1; k >= 0; k--) {
@@ -1243,18 +1243,18 @@ static void cr_live_begin(CrLive *lv, Compiler *c, int *queue, int *qtail) {
     lv->kid_n = c->nclasses;
   }
   else lv->kid_n = -1;
-  lv->pend_c = malloc(sizeof(int) * (size_t)nc);
-  lv->pend_i = malloc(sizeof(int) * (size_t)nc);
-  lv->seg_next = malloc(sizeof(int) * (size_t)nc);
-  lv->pend_next = malloc(sizeof(int) * (size_t)ns);
-  lv->pend_mark = calloc((size_t)ns, 1);
-  lv->reads = calloc((size_t)ns, sizeof(CrRead *));
-  lv->nreads = calloc((size_t)ns, sizeof(int));
-  lv->creads = calloc((size_t)ns, sizeof(int));
-  lv->open_next = malloc(sizeof(int) * (size_t)nc);
-  lv->cls_first = malloc(sizeof(int) * (size_t)nc);
-  lv->cls_next = malloc(sizeof(int) * (size_t)ns);
-  lv->weak_done = calloc((size_t)ns, 1);
+  lv->pend_c = sp_xmalloc(sizeof(int) * (size_t)nc);
+  lv->pend_i = sp_xmalloc(sizeof(int) * (size_t)nc);
+  lv->seg_next = sp_xmalloc(sizeof(int) * (size_t)nc);
+  lv->pend_next = sp_xmalloc(sizeof(int) * (size_t)ns);
+  lv->pend_mark = sp_xcalloc((size_t)ns, 1);
+  lv->reads = sp_xcalloc((size_t)ns, sizeof(CrRead *));
+  lv->nreads = sp_xcalloc((size_t)ns, sizeof(int));
+  lv->creads = sp_xcalloc((size_t)ns, sizeof(int));
+  lv->open_next = sp_xmalloc(sizeof(int) * (size_t)nc);
+  lv->cls_first = sp_xmalloc(sizeof(int) * (size_t)nc);
+  lv->cls_next = sp_xmalloc(sizeof(int) * (size_t)ns);
+  lv->weak_done = sp_xcalloc((size_t)ns, 1);
   for (int k = 0; k < c->nclasses; k++) lv->pend_c[k] = lv->pend_i[k] = lv->seg_next[k] = lv->cls_first[k] = -1;
   for (int s = c->nscopes - 1; s >= 0; s--) {
     int k = c->scopes[s].class_id;
@@ -1279,7 +1279,7 @@ static void cr_live_begin(CrLive *lv, Compiler *c, int *queue, int *qtail) {
     int i = anh_find(&lv->seg, sg);
     if (i < 0) {
       anh_add(&lv->seg, sg); i = lv->seg.n - 1;
-      lv->seg_first = realloc(lv->seg_first, sizeof(int) * (size_t)lv->seg.cap);
+      lv->seg_first = sp_xrealloc(lv->seg_first, sizeof(int) * (size_t)lv->seg.cap);
       lv->seg_first[i] = -1;
     }
     lv->seg_next[k] = lv->seg_first[i]; lv->seg_first[i] = k;
@@ -1408,7 +1408,7 @@ void ext_entries_each(void (*f)(const char *cls, const char *meth, void *ud), vo
   /* a copy as long as the list: a fixed buffer cut a long one short, and
      the cut piece read as a method name (or the entries after it were
      dropped without a word) */
-  char *list = strdup(g_ext_entries);
+  char *list = sp_xstrdup(g_ext_entries);
   for (char *tok = strtok(list, ","); tok; tok = strtok(NULL, ",")) {
     char *dot = strrchr(tok, '.');
     if (!dot) {
@@ -1436,11 +1436,11 @@ static void mark_ext_entry(const char *cls, const char *meth, void *ud) {
 void compute_reachable(Compiler *c, int typed) {
   mtab_enter(c);   /* (a scan of every call's name) */
   /* Build per-scope call sets (CallNode names, not entering nested DefNodes). */
-  char ***scope_calls = calloc((size_t)c->nscopes, sizeof(char **));
-  int   *sc_n        = calloc((size_t)c->nscopes, sizeof(int));
-  int   *sc_cap      = calloc((size_t)c->nscopes, sizeof(int));
+  char ***scope_calls = sp_xcalloc((size_t)c->nscopes, sizeof(char **));
+  int   *sc_n        = sp_xcalloc((size_t)c->nscopes, sizeof(int));
+  int   *sc_cap      = sp_xcalloc((size_t)c->nscopes, sizeof(int));
   /* BFS queue (scope indices). */
-  int *queue = malloc((size_t)(c->nscopes ? c->nscopes : 1) * sizeof(int));
+  int *queue = sp_xmalloc((size_t)(c->nscopes ? c->nscopes : 1) * sizeof(int));
   int qhead = 0, qtail = 0;
   /* --ext-entry designations join the graph as roots: an entry has no
      compiled call site, so without this it would be unreachable and DCE'd
@@ -1452,7 +1452,7 @@ void compute_reachable(Compiler *c, int typed) {
      graph as roots too, for the method table the library exports */
   if (g_ext_classes && *g_ext_classes) {
     if (!sp_streq(g_ext_classes, "all")) {
-      char *list = strdup(g_ext_classes);   /* as long as the list, as above */
+      char *list = sp_xstrdup(g_ext_classes);   /* as long as the list, as above */
       for (char *tok = strtok(list, ","); tok; tok = strtok(NULL, ",")) {
         /* a path (`A::B`) names one class; a name alone names each class
            of that leaf, and two of them (A::Base, B::Base) leave the
@@ -1484,7 +1484,7 @@ void compute_reachable(Compiler *c, int typed) {
   if (typed == 2) { g_cr_typed = &c->ic->class_only; cplan_targets_drop(); }
   else { g_cr_untyped = &c->ic->class_only; cr_literal_locals_build(c); }
   /* by def: does an extend run a copy of it as a class method? */
-  unsigned char *ext_copied = calloc((size_t)c->nt->count + 1, 1);
+  unsigned char *ext_copied = sp_xcalloc((size_t)c->nt->count + 1, 1);
   for (int s = 0; s < c->nscopes; s++)
     if (c->scopes[s].is_extend_copy && c->scopes[s].is_cmethod && c->scopes[s].def_node >= 0)
       ext_copied[c->scopes[s].def_node] = 1;
@@ -1540,7 +1540,7 @@ void compute_reachable(Compiler *c, int typed) {
   ANameHash cn_set; memset(&cn_set, 0, sizeof cn_set);
   /* name -> its scopes, ascending: scope names are fixed for this pass */
   ANameHash sn_set; memset(&sn_set, 0, sizeof sn_set);
-  int *sn_first = NULL, *sn_link = malloc(sizeof(int) * (size_t)(c->nscopes + 1));
+  int *sn_first = NULL, *sn_link = sp_xmalloc(sizeof(int) * (size_t)(c->nscopes + 1));
   for (int t = 0; t < c->nscopes; t++) {
     sn_link[t] = -1;
     const char *tn = c->scopes[t].name;
@@ -1553,7 +1553,7 @@ void compute_reachable(Compiler *c, int typed) {
         if (sp_streq(sn_set.key[i], tn)) { k = i; break; }
     if (k < 0) {
       anh_add(&sn_set, tn); k = sn_set.n - 1;
-      sn_first = realloc(sn_first, sizeof(int) * (size_t)sn_set.cap);
+      sn_first = sp_xrealloc(sn_first, sizeof(int) * (size_t)sn_set.cap);
       sn_first[k] = t;
     }
     else {
@@ -1569,7 +1569,7 @@ void compute_reachable(Compiler *c, int typed) {
      second MARK_NAME of it found nothing to do. */
   #define CN_ADD(NM) do { const char *_n=(NM); if(_n && !anh_has(&cn_set,_n)){ \
     SP_VEC_ENSURE(called_names, cn_cap, cn_n + 1, 32); \
-    called_names[cn_n++]=strdup(_n); anh_add(&cn_set,called_names[cn_n-1]);} } while(0)
+    called_names[cn_n++]=sp_xstrdup(_n); anh_add(&cn_set,called_names[cn_n-1]);} } while(0)
 
   /* Helper: mark a name reachable -- all scopes with that name join the BFS.
      "\x01<scope>" marks one resolved scope. "\x02<name>" is a runtime-name
@@ -1995,7 +1995,7 @@ void compute_instantiated(Compiler *c, int early) {
   /* The early pass writes ctor_reachable and leaves `instantiated` as the
      fixpoint has always seen it (unset); the late pass writes both. */
   int *keep = NULL;
-  if (early) { keep = (int *)malloc(sizeof(int) * (size_t)(c->nclasses ? c->nclasses : 1)); for (int k = 0; k < c->nclasses; k++) keep[k] = c->classes[k].instantiated; }
+  if (early) { keep = (int *)sp_xmalloc(sizeof(int) * (size_t)(c->nclasses ? c->nclasses : 1)); for (int k = 0; k < c->nclasses; k++) keep[k] = c->classes[k].instantiated; }
   for (int k = 0; k < c->nclasses; k++) c->classes[k].instantiated = 0;
   /* Struct classes: conservatively live (their instances flow as poly). A
      native (C-backed) class too: its instances can be minted on the C side
@@ -3153,11 +3153,11 @@ static unsigned mp_hash(const char *k, int sc) {
   return sp_strhash(k) ^ ((unsigned)sc * 2654435761u);
 }
 static void mp_add(MpIx *ix, const char *k, int sc, int id) {
-  if (!ix->tab) { ix->nb = 4096; ix->tab = calloc((size_t)ix->nb, sizeof(MpEnt *)); }
+  if (!ix->tab) { ix->nb = 4096; ix->tab = sp_xcalloc((size_t)ix->nb, sizeof(MpEnt *)); }
   unsigned b = mp_hash(k, sc) % (unsigned)ix->nb;
   MpEnt *e = ix->tab[b];
   while (e && !(e->sc == sc && sp_streq(e->key, k))) e = e->next;
-  if (!e) { e = calloc(1, sizeof *e); e->key = k; e->sc = sc; e->next = ix->tab[b]; ix->tab[b] = e; }
+  if (!e) { e = sp_xcalloc(1, sizeof *e); e->key = k; e->sc = sc; e->next = ix->tab[b]; ix->tab[b] = e; }
   if (e->n && e->ids[e->n - 1] == id) return;   /* a proc naming a param twice */
   SP_VEC_ENSURE(e->ids, e->cap, e->n + 1, 4);
   e->ids[e->n++] = id;
@@ -3262,8 +3262,8 @@ void mark_proc_captures(Compiler *c) {
      a lambda capturing a block local alongside the block parameter was
      rejected (#3912). Stamping outer procs first lets each inner one overwrite
      its own region. */
-  int *procof = (int *)malloc(sizeof(int) * (size_t)nt->count);
-  int *pdepth = (int *)calloc((size_t)nt->count, sizeof(int));
+  int *procof = (int *)sp_xmalloc(sizeof(int) * (size_t)nt->count);
+  int *pdepth = (int *)sp_xcalloc((size_t)nt->count, sizeof(int));
   if (procof && pdepth) {
     for (int id = 0; id < nt->count; id++) procof[id] = -1;
     /* nesting depth of each proc = how many proc bodies cover it, counted by
@@ -3291,9 +3291,9 @@ void mark_proc_captures(Compiler *c) {
   /* The two walks per captured name below read only two kinds of node: the
      writes, and the procs and block calls that may bind the name. Listed
      once, in node order, they were whole-table walks per name per proc. */
-  int *wl = malloc(sizeof(int) * (size_t)(nt->count + 1));
-  int *ql = malloc(sizeof(int) * (size_t)(nt->count + 1));
-  char *qproc = calloc((size_t)nt->count + 1, 1);
+  int *wl = sp_xmalloc(sizeof(int) * (size_t)(nt->count + 1));
+  int *ql = sp_xmalloc(sizeof(int) * (size_t)(nt->count + 1));
+  char *qproc = sp_xcalloc((size_t)nt->count + 1, 1);
   int nwl = 0, nql = 0;
   if (wl && ql && qproc)
     for (int q = 0; q < nt->count; q++) {
@@ -3546,7 +3546,7 @@ static void bigint_scan_body(const NodeTable *nt, int id, char ***names, int *n,
       const char *nm = nt_str(nt, id, "name");
       if (nm) {
         for (int k = 0; k < *n; k++) if (sp_streq((*names)[k], nm)) goto skip_mul;
-        if (*n >= *cap) { *cap = (*cap * 2) + 4; *names = (char **)realloc(*names, (size_t)*cap * sizeof(char *)); }
+        if (*n >= *cap) { *cap = (*cap * 2) + 4; *names = (char **)sp_xrealloc(*names, (size_t)*cap * sizeof(char *)); }
         (*names)[(*n)++] = (char *)nm;
         skip_mul:;
       }
@@ -3563,7 +3563,7 @@ static void bigint_scan_body(const NodeTable *nt, int id, char ***names, int *n,
           nt_kind(nt, recv2) == NK_LocalVariableReadNode &&
           sp_streq(nt_str(nt, recv2, "name") ? nt_str(nt, recv2, "name") : "", nm)) {
         for (int k = 0; k < *n; k++) if (sp_streq((*names)[k], nm)) goto skip_lv;
-        if (*n >= *cap) { *cap = (*cap * 2) + 4; *names = (char **)realloc(*names, (size_t)*cap * sizeof(char *)); }
+        if (*n >= *cap) { *cap = (*cap * 2) + 4; *names = (char **)sp_xrealloc(*names, (size_t)*cap * sizeof(char *)); }
         (*names)[(*n)++] = (char *)nm;
         skip_lv:;
       }
@@ -3759,7 +3759,7 @@ typedef struct AliasRenames { AliasRename *v; int n, cap; } AliasRenames;
 static void alias_rename_add(AliasRenames *q, int node, const char *name, int held) {
   SP_VEC_ENSURE(q->v, q->cap, q->n + 1, 64);
   q->v[q->n].node = node;
-  q->v[q->n].name = strdup(name);
+  q->v[q->n].name = sp_xstrdup(name);
   q->v[q->n].held = held;
   q->n++;
 }
@@ -5608,7 +5608,7 @@ static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int b
   for (int side = 0; listed && cls >= -1 && side < 2; side++) {
     int n = 0; const int *rs = comp_name_responders(c, nm, side, &n);
     if (n < 0) { listed = 0; break; }
-    int *ks = n > 0 ? malloc(sizeof(int) * (size_t)n) : NULL;
+    int *ks = n > 0 ? sp_xmalloc(sizeof(int) * (size_t)n) : NULL;
     if (n > 0 && !ks) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
     for (int i = 0; i < n; i++) ks[i] = rs[2 * i];
     for (int i = 0; i < n && cls >= -1; i++) {
@@ -5850,7 +5850,7 @@ static void ie_rself_ivars(Compiler *c, int n) {
   if (k != NK_InstanceVariableReadNode && k != NK_InstanceVariableWriteNode) return;
   const char *iv = nt_str(nt, n, "name");
   if (!iv) return;
-  char *name = strdup(iv);
+  char *name = sp_xstrdup(iv);
   int value = k == NK_InstanceVariableWriteNode ? nt_ref(nt, n, "value") : -1;
   int sn = ie_rself_new_self(c, n);
   int sym = nt_new_node(nt, "SymbolNode");
@@ -5953,11 +5953,11 @@ static void ie_map_fit(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (c->ie_map.cap >= nt->count) return;
   int *gc = realloc(c->ie_map.cls, sizeof(int) * (size_t)nt->count);
-  unsigned char *gn = gc ? realloc(c->ie_map.nonobj, (size_t)nt->count) : NULL;
-  int *go = gn ? realloc(c->ie_map.own, sizeof(int) * (size_t)nt->count) : NULL;
-  unsigned char *gp = go ? realloc(c->ie_map.pending, (size_t)nt->count) : NULL;
-  unsigned char *gr = gp ? realloc(c->ie_map.rb, (size_t)nt->count) : NULL;
-  int *gq = gr ? realloc(c->ie_map.prm, sizeof(int) * (size_t)nt->count) : NULL;
+  unsigned char *gn = gc ? sp_xrealloc(c->ie_map.nonobj, (size_t)nt->count) : NULL;
+  int *go = gn ? sp_xrealloc(c->ie_map.own, sizeof(int) * (size_t)nt->count) : NULL;
+  unsigned char *gp = go ? sp_xrealloc(c->ie_map.pending, (size_t)nt->count) : NULL;
+  unsigned char *gr = gp ? sp_xrealloc(c->ie_map.rb, (size_t)nt->count) : NULL;
+  int *gq = gr ? sp_xrealloc(c->ie_map.prm, sizeof(int) * (size_t)nt->count) : NULL;
   if (!gq) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   for (int i = c->ie_map.cap; i < nt->count; i++) { gc[i] = -1; gn[i] = 0; go[i] = -1; gp[i] = 0; gr[i] = 0; gq[i] = -1; }
   c->ie_map.prm = gq;
@@ -7073,7 +7073,7 @@ static void qc_note_path_write(Compiler *c, int tgt, QCWrite **ws, int *n, int *
   for (int i = 0; i < md; i++)
     if (!qc_program_defines_class(c->nt, mods[i]) && !qc_program_defines_struct_or_data(c->nt, mods[i])) return;
   if (!qc_program_defines_class(c->nt, mods[md - 1]) && holder_subclass_defines(c->nt, mods[md - 1], chain[cn - 1])) return;
-  if (*n >= *cap) { *cap = *cap ? *cap * 2 : 16; *ws = realloc(*ws, sizeof(QCWrite) * (size_t)*cap); }
+  if (*n >= *cap) { *cap = *cap ? *cap * 2 : 16; *ws = sp_xrealloc(*ws, sizeof(QCWrite) * (size_t)*cap); }
   if (!*ws) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   QCWrite *w = &(*ws)[(*n)++];
   w->node = tgt; w->depth = md; w->salt = 0; w->head[0] = 0; w->is_class = 0;
@@ -7092,7 +7092,7 @@ void qc_collect_writes(Compiler *c, int node, char (*path)[64], int depth,
   else if (ty_k == NK_ConstantWriteNode) {
     const char *nm = nt_str(nt, node, "name");
     if (nm) {
-      if (*n >= *cap) { *cap = *cap ? *cap * 2 : 16; *ws = realloc(*ws, sizeof(QCWrite) * (size_t)*cap); }
+      if (*n >= *cap) { *cap = *cap ? *cap * 2 : 16; *ws = sp_xrealloc(*ws, sizeof(QCWrite) * (size_t)*cap); }
       QCWrite *w = &(*ws)[(*n)++];
       w->node = node; w->depth = depth; w->salt = 0; w->head[0] = 0; w->is_class = 0;
       for (int i = 0; i < depth; i++) snprintf(w->path[i], 64, "%s", path[i]);
@@ -7520,7 +7520,7 @@ void qc_collect_class_writes(Compiler *c, int node, char (*path)[64], int depth,
          (#8369). ws[i].node is the constant_path node whose name the
          write-rewrite pass will qualify. */
       depth = qc_push_header(nt, node, &path, depth, NULL, &own);
-      if (*n >= *cap) { *cap = *cap ? *cap * 2 : 16; *ws = realloc(*ws, sizeof(QCWrite) * (size_t)*cap); }
+      if (*n >= *cap) { *cap = *cap ? *cap * 2 : 16; *ws = sp_xrealloc(*ws, sizeof(QCWrite) * (size_t)*cap); }
       QCWrite *w = &(*ws)[(*n)++];
       w->node = cp; w->depth = depth - 1; w->salt = 0; w->head[0] = 0;
       w->is_class = ty_k == NK_ClassNode;
@@ -7543,7 +7543,7 @@ void qc_collect_class_writes(Compiler *c, int node, char (*path)[64], int depth,
     const char *cn = nt_str(nt, node, "name");
     int bld = class_def_builder(nt, node) >= 0;
     if (cn && (class_def_is_record_call(nt, nt_ref(nt, node, "value")) || bld)) {
-      if (*n >= *cap) { *cap = *cap ? *cap * 2 : 16; *ws = realloc(*ws, sizeof(QCWrite) * (size_t)*cap); }
+      if (*n >= *cap) { *cap = *cap ? *cap * 2 : 16; *ws = sp_xrealloc(*ws, sizeof(QCWrite) * (size_t)*cap); }
       QCWrite *w = &(*ws)[(*n)++];
       w->node = node; w->depth = depth; w->salt = 0; w->head[0] = 0; w->is_class = bld ? !class_def_is_module(nt, node) : 1;
       for (int i = 0; i < depth; i++) snprintf(w->path[i], 64, "%s", path[i]);
@@ -7561,7 +7561,7 @@ void qc_collect_class_writes(Compiler *c, int node, char (*path)[64], int depth,
     QCScope top = { chain, 0 };
     int via, md = cn >= 2 && cn <= QC_MAXDEPTH ? qc_alias_chain(&top, 1, chain, cn - 1, mods, &via) : 0;
     if (md >= 1) {
-      if (*n >= *cap) { *cap = *cap ? *cap * 2 : 16; *ws = realloc(*ws, sizeof(QCWrite) * (size_t)*cap); }
+      if (*n >= *cap) { *cap = *cap ? *cap * 2 : 16; *ws = sp_xrealloc(*ws, sizeof(QCWrite) * (size_t)*cap); }
       QCWrite *w = &(*ws)[(*n)++];
       w->node = tgt; w->depth = md; w->salt = 0; w->head[0] = 0;
       w->is_class = class_def_builder(nt, node) < 0 || !class_def_is_module(nt, node);
@@ -7827,7 +7827,7 @@ void qc_rule_prepare(Compiler *c, char **keys) {
   const NodeTable *nt = c->nt;
   memset(&qcr, 0, sizeof qcr);
   qcr.keys = keys;
-  qcr.lcls = malloc(sizeof(int) * (size_t)(c->nclasses + 1));
+  qcr.lcls = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
   for (int j = 0; j < c->nclasses; j++)
     if (!class_ruby_name(c, j)) continue;
     else if (!c->classes[j].is_builtin_const) { qcr.lcls[qcr.ncls++] = j; anh_add(&qcr.leaves, qcr_leaf(c, j)); }
@@ -7843,8 +7843,8 @@ void qc_rule_prepare(Compiler *c, char **keys) {
       else if (nt_kind(nt, a) == NK_SingletonClassNode) { wo = -3; break; }
     if (qcr.nw == cap) {
       cap = cap ? cap * 2 : 64;
-      qcr.wnode = realloc(qcr.wnode, sizeof(int) * (size_t)cap);
-      qcr.wown = realloc(qcr.wown, sizeof(int) * (size_t)cap);
+      qcr.wnode = sp_xrealloc(qcr.wnode, sizeof(int) * (size_t)cap);
+      qcr.wown = sp_xrealloc(qcr.wown, sizeof(int) * (size_t)cap);
     }
     qcr.wnode[qcr.nw] = w; qcr.wown[qcr.nw++] = wo;
     anh_add(&qcr.wnames, wn);
@@ -8641,7 +8641,7 @@ int ret_seed_holds(Scope *s, TyKind r) {
 void class_pin_ivar(ClassInfo *ci, const char *name) {
   if (class_ivar_pinned(ci, name)) return;
   SP_VEC_ENSURE(ci->rbs_pin_ivars, ci->c_rbs_pin_ivars, ci->n_rbs_pin_ivars + 1, 4);
-  ci->rbs_pin_ivars[ci->n_rbs_pin_ivars++] = strdup(name);
+  ci->rbs_pin_ivars[ci->n_rbs_pin_ivars++] = sp_xstrdup(name);
 }
 
 /* Record an ivar's original RBS-declared type on `ci` so --strict-rbs can
@@ -8656,11 +8656,11 @@ static void class_record_rbs_ivar(ClassInfo *ci, const char *name, TyKind t) {
   }
   if (ci->n_rbs_orig_ivars >= ci->c_rbs_orig_ivars) {
     int nc = ci->c_rbs_orig_ivars ? ci->c_rbs_orig_ivars * 2 : 4;
-    ci->rbs_orig_ivars = realloc(ci->rbs_orig_ivars, sizeof(char *) * (size_t)nc);
-    ci->rbs_orig_ivar_types = realloc(ci->rbs_orig_ivar_types, sizeof(TyKind) * (size_t)nc);
+    ci->rbs_orig_ivars = sp_xrealloc(ci->rbs_orig_ivars, sizeof(char *) * (size_t)nc);
+    ci->rbs_orig_ivar_types = sp_xrealloc(ci->rbs_orig_ivar_types, sizeof(TyKind) * (size_t)nc);
     ci->c_rbs_orig_ivars = nc;
   }
-  ci->rbs_orig_ivars[ci->n_rbs_orig_ivars] = strdup(name);
+  ci->rbs_orig_ivars[ci->n_rbs_orig_ivars] = sp_xstrdup(name);
   ci->rbs_orig_ivar_types[ci->n_rbs_orig_ivars++] = t;
 }
 
@@ -8968,9 +8968,9 @@ static void seed_declared_method(Compiler *c, Scope *s, const char *ret, char *p
     g_seed_family_returns = sp_xcalloc((size_t)c->nscopes, sizeof(*g_seed_family_returns));
   SeedFamilyReturn *p = &g_seed_family_returns[s->idx];
   if (p->ret) return;  /* duplicate declarations have already been checked */
-  p->ret = strdup(ret);
+  p->ret = sp_xstrdup(ret);
   p->where = strdup(where ? where : "");
-  p->head = head ? strdup(head) : NULL;
+  p->head = head ? sp_xstrdup(head) : NULL;
   p->from_rbs = from_rbs;
 }
 
@@ -9065,8 +9065,8 @@ static void seed_decl_note(SeedDecl **tab, int *n, int *cap, ANameHash *index, c
     }
     return;
   }
-  if (*n == *cap) { *cap = *cap ? *cap * 2 : 16; *tab = (SeedDecl *)realloc(*tab, sizeof(SeedDecl) * (size_t)*cap); }
-  (*tab)[*n].key = strdup(key); (*tab)[*n].sig = strdup(sig);
+  if (*n == *cap) { *cap = *cap ? *cap * 2 : 16; *tab = (SeedDecl *)sp_xrealloc(*tab, sizeof(SeedDecl) * (size_t)*cap); }
+  (*tab)[*n].key = sp_xstrdup(key); (*tab)[*n].sig = sp_xstrdup(sig);
   anh_add(index, (*tab)[*n].key); (*n)++;
 }
 
@@ -9128,7 +9128,7 @@ static void seed_module_function_copies(Compiler *c, const Scope *ms, const char
   for (int si = 1; si < c->nscopes; si++) {
     Scope *s = &c->scopes[si];
     if (s == ms || !s->is_include_copy || s->def_node != ms->def_node) continue;
-    char *pcopy = params ? strdup(params) : NULL;
+    char *pcopy = params ? sp_xstrdup(params) : NULL;
     seed_method(c, s, method_in_override_family(c, s->class_id, comp_scope_user_name(s), 0) ? NULL : ret,
                 pcopy, where, head, from_rbs, 0);
     free(pcopy);
@@ -9163,13 +9163,13 @@ static int g_inline_rbs_bad = 0;
 
 static void inline_pin_record(Scope *s, int ci, const char *ivar, const char *ret,
                               const char *params, const char *where, const char *head) {
-  g_inline_pins = realloc(g_inline_pins, sizeof(InlinePin) * (size_t)(g_n_inline_pins + 1));
+  g_inline_pins = sp_xrealloc(g_inline_pins, sizeof(InlinePin) * (size_t)(g_n_inline_pins + 1));
   InlinePin *p = &g_inline_pins[g_n_inline_pins++];
   p->s = s; p->ci = ci;
   p->def_node = s ? s->def_node : -1;
-  p->ivar = ivar ? strdup(ivar) : NULL;
-  p->ret = ret ? strdup(ret) : NULL;
-  p->params = params ? strdup(params) : NULL;
+  p->ivar = ivar ? sp_xstrdup(ivar) : NULL;
+  p->ret = ret ? sp_xstrdup(ret) : NULL;
+  p->params = params ? sp_xstrdup(params) : NULL;
   snprintf(p->where, sizeof p->where, "%s", where);
   snprintf(p->head, sizeof p->head, "%s", head);
 }
@@ -9433,8 +9433,8 @@ static const char *inline_user_name(const char *name, char *buf, size_t n) {
    its annotation on every copy: one verdict per comment is enough. */
 static int inline_warned_before(char ***seen, int *n, const char *head) {
   for (int i = 0; i < *n; i++) if (sp_streq((*seen)[i], head)) return 1;
-  *seen = realloc(*seen, sizeof(char *) * (size_t)(*n + 1));
-  (*seen)[(*n)++] = strdup(head);
+  *seen = sp_xrealloc(*seen, sizeof(char *) * (size_t)(*n + 1));
+  (*seen)[(*n)++] = sp_xstrdup(head);
   return 0;
 }
 
@@ -9502,7 +9502,7 @@ static void apply_inline_rbs(Compiler *c) {
         /* A replaced definition participates in signature agreement, but its
            body must not pin a backing ivar that the live definition never reads. */
         if (rep < 0) {
-          char *pcopy = params ? strdup(params) : NULL;
+          char *pcopy = params ? sp_xstrdup(params) : NULL;
           seed_declared_method(c, ms, ret, pcopy, where, head, 0);
           free(pcopy);
           seed_module_function_copies(c, ms, ret, params, where, head, 0);
@@ -9510,7 +9510,7 @@ static void apply_inline_rbs(Compiler *c) {
           for (int si = 1; si < c->nscopes; si++) {
             Scope *s = &c->scopes[si];
             if (s == ms || s->def_node != id || s->class_id != ms->class_id) continue;
-            pcopy = params ? strdup(params) : NULL;
+            pcopy = params ? sp_xstrdup(params) : NULL;
             seed_method(c, s, method_in_override_family(c, ms->class_id, ms->name, ms->is_cmethod) ? NULL : ret,
                         pcopy, where, head, 0, 0);
             free(pcopy);
@@ -9550,7 +9550,7 @@ static void apply_inline_rbs(Compiler *c) {
     }
     if (nt_str(nt, id, "rbs_ivars")) {
       int ci = (nt_is_class_or_mod_kind(k)) ? elab_header_class(c, id, NULL, NULL) : c->node_cbody[id];
-      char *list = strdup(nt_str(nt, id, "rbs_ivars"));
+      char *list = sp_xstrdup(nt_str(nt, id, "rbs_ivars"));
       for (char *e = strtok(list, ","); e; e = strtok(NULL, ",")) {
         /* @x=<tag>@<line>@<file>@<col> */
         char *eq = strchr(e, '='), *at1 = eq ? strchr(eq, '@') : NULL, *at2 = at1 ? strchr(at1 + 1, '@') : NULL;
@@ -10638,7 +10638,7 @@ static void synth_to_enum_generators(Compiler *c) {
     if (sp_streq(cn, "first") || sp_streq(cn, "take") || sp_streq(cn, "find") ||
         sp_streq(cn, "detect") || sp_streq(cn, "take_while") || sp_streq(cn, "lazy") ||
         sp_streq(cn, "include?") || sp_streq(cn, "member?"))
-      names[nnames++] = strdup("each");
+      names[nnames++] = sp_xstrdup("each");
   }
   for (int id = 0; id < n0; id++) {
     char buf[128];
@@ -10650,7 +10650,7 @@ static void synth_to_enum_generators(Compiler *c) {
       cnames *= 2;
       names = sp_xrealloc(names, sizeof(char *) * (size_t)cnames);
     }
-    names[nnames++] = strdup(buf);
+    names[nnames++] = sp_xstrdup(buf);
   }
   if (nnames == 0) { free(names); return; }
 
@@ -10679,7 +10679,7 @@ static void synth_to_enum_generators(Compiler *c) {
     for (int k = 0; k < ntr; k++)
       if (tc[k] == m->class_id && sp_streq(tm[k], m->name)) { dup = 1; break; }
     if (dup) continue;
-    tc[ntr] = m->class_id; tdef[ntr] = m->def_node; tm[ntr] = strdup(m->name); ntr++;
+    tc[ntr] = m->class_id; tdef[ntr] = m->def_node; tm[ntr] = sp_xstrdup(m->name); ntr++;
   }
 
   for (int k = 0; k < ntr; k++) {
@@ -10702,7 +10702,7 @@ static void synth_to_enum_generators(Compiler *c) {
     if (nreq > 0) {
       char **pn = sp_xmalloc(sizeof(char *) * (size_t)nreq);
       int *reads = sp_xmalloc(sizeof(int) * (size_t)nreq);
-      for (int i = 0; i < nreq; i++) pn[i] = strdup(nt_str(nt, reqs[i], "name"));
+      for (int i = 0; i < nreq; i++) pn[i] = sp_xstrdup(nt_str(nt, reqs[i], "name"));
       for (int i = 0; i < nreq; i++) reads[i] = te_lvread(nt, pn[i]);
       margs = nt_new_node(nt, "ArgumentsNode"); nt_node_set_arr(nt, margs, "arguments", reads, nreq);
       for (int i = 0; i < nreq; i++) free(pn[i]);
@@ -15017,7 +15017,7 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
         nt_kind(nt, ppar) == NK_ConstantReadNode && nt_str(nt, ppar, "name") &&
         sp_streq(nt_str(nt, ppar, "name"), "Enumerator") && nt_ref(nt, id, "block") < 0) {
       int cn; const int *cv = nt_call_args(nt, id, &cn);
-      int *els = cn > 0 ? malloc(sizeof(int) * cn) : NULL;
+      int *els = cn > 0 ? sp_xmalloc(sizeof(int) * cn) : NULL;
       if (cn > 0 && !els) return 0;   /* out of memory: leave the call alone */
       for (int k = 0; k < cn; k++) els[k] = cv[k];   /* copy before the node table grows */
       int srcs = nt_new_node(nt, "ArrayNode");
@@ -16236,8 +16236,8 @@ static int desugar_yielder_block_arg(Compiler *c) {
   }
   if (!ngens) { free(gens); return 0; }
   if (ngens > 1) qsort(gens, (size_t)ngens, sizeof(int), cmp_int_asc);
-  tp_ids = malloc(sizeof(int) * (size_t)(n0 > 0 ? n0 : 1));
-  ba_ids = malloc(sizeof(int) * (size_t)(n0 > 0 ? n0 : 1));
+  tp_ids = sp_xmalloc(sizeof(int) * (size_t)(n0 > 0 ? n0 : 1));
+  ba_ids = sp_xmalloc(sizeof(int) * (size_t)(n0 > 0 ? n0 : 1));
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     if (id >= n0) continue;
     const char *nm = nt_str(nt, id, "name");
@@ -17432,7 +17432,7 @@ static unsigned oa_hash(int sidx, const LocalVar *lv) {
 static int oa_find(OAS *sl, int n, int sidx, LocalVar *lv) {
   if (g_oa_ix.sl != sl || g_oa_ix.n != n) {
     int cap = 16; while (cap < 2 * n) cap <<= 1;
-    if (cap > g_oa_ix.cap) { free(g_oa_ix.tab); g_oa_ix.tab = (int *)malloc(sizeof(int) * cap); g_oa_ix.cap = cap; }
+    if (cap > g_oa_ix.cap) { free(g_oa_ix.tab); g_oa_ix.tab = (int *)sp_xmalloc(sizeof(int) * cap); g_oa_ix.cap = cap; }
     for (int i = 0; i < g_oa_ix.cap; i++) g_oa_ix.tab[i] = -1;
     unsigned mask = (unsigned)g_oa_ix.cap - 1;
     for (int i = 0; i < n; i++) {
@@ -17602,7 +17602,7 @@ static void oa_note_src(int S, int node) {
   if (g_oa_src_n >= g_oa_src_cap) {
     g_oa_src_cap = g_oa_src_cap ? g_oa_src_cap * 2 : 64;
     g_oa_src_slot = (int *)realloc(g_oa_src_slot, sizeof(int) * (size_t)g_oa_src_cap);
-    g_oa_src_node = (int *)realloc(g_oa_src_node, sizeof(int) * (size_t)g_oa_src_cap);
+    g_oa_src_node = (int *)sp_xrealloc(g_oa_src_node, sizeof(int) * (size_t)g_oa_src_cap);
     if (!g_oa_src_slot || !g_oa_src_node) { fprintf(stderr, "oom\n"); exit(1); }
   }
   g_oa_src_slot[g_oa_src_n] = S; g_oa_src_node[g_oa_src_n] = node; g_oa_src_n++;
@@ -17615,7 +17615,7 @@ static void oa_note_call_arg(int T, int a) {
   if (g_oa_carg_n >= g_oa_carg_cap) {
     g_oa_carg_cap = g_oa_carg_cap ? g_oa_carg_cap * 2 : 16;
     g_oa_carg_slot = (int *)realloc(g_oa_carg_slot, sizeof(int) * (size_t)g_oa_carg_cap);
-    g_oa_carg_node = (int *)realloc(g_oa_carg_node, sizeof(int) * (size_t)g_oa_carg_cap);
+    g_oa_carg_node = (int *)sp_xrealloc(g_oa_carg_node, sizeof(int) * (size_t)g_oa_carg_cap);
     if (!g_oa_carg_slot || !g_oa_carg_node) { fprintf(stderr, "oom\n"); exit(1); }
   }
   g_oa_carg_slot[g_oa_carg_n] = T; g_oa_carg_node[g_oa_carg_n] = a; g_oa_carg_n++;
@@ -17644,9 +17644,9 @@ static int *g_oa_efrom_tgt, *g_oa_efrom_src, *g_oa_efrom_cls, g_oa_efrom_n, g_oa
 static void oa_note_elem_from(int T, int A, int K) {
   if (g_oa_efrom_n >= g_oa_efrom_cap) {
     g_oa_efrom_cap = g_oa_efrom_cap ? g_oa_efrom_cap * 2 : 32;
-    g_oa_efrom_tgt = (int *)realloc(g_oa_efrom_tgt, sizeof(int) * (size_t)g_oa_efrom_cap);
-    g_oa_efrom_src = (int *)realloc(g_oa_efrom_src, sizeof(int) * (size_t)g_oa_efrom_cap);
-    g_oa_efrom_cls = (int *)realloc(g_oa_efrom_cls, sizeof(int) * (size_t)g_oa_efrom_cap);
+    g_oa_efrom_tgt = (int *)sp_xrealloc(g_oa_efrom_tgt, sizeof(int) * (size_t)g_oa_efrom_cap);
+    g_oa_efrom_src = (int *)sp_xrealloc(g_oa_efrom_src, sizeof(int) * (size_t)g_oa_efrom_cap);
+    g_oa_efrom_cls = (int *)sp_xrealloc(g_oa_efrom_cls, sizeof(int) * (size_t)g_oa_efrom_cap);
     if (!g_oa_efrom_tgt || !g_oa_efrom_src || !g_oa_efrom_cls) { fprintf(stderr, "oom\n"); exit(1); }
   }
   g_oa_efrom_tgt[g_oa_efrom_n] = T; g_oa_efrom_src[g_oa_efrom_n] = A; g_oa_efrom_cls[g_oa_efrom_n] = K; g_oa_efrom_n++;
@@ -17656,7 +17656,7 @@ static void oa_note_empty(Compiler *c, int S, int node) {
   if (g_oa_empt_n >= g_oa_empt_cap) {
     g_oa_empt_cap = g_oa_empt_cap ? g_oa_empt_cap * 2 : 64;
     g_oa_empt_slot = (int *)realloc(g_oa_empt_slot, sizeof(int) * (size_t)g_oa_empt_cap);
-    g_oa_empt_node = (int *)realloc(g_oa_empt_node, sizeof(int) * (size_t)g_oa_empt_cap);
+    g_oa_empt_node = (int *)sp_xrealloc(g_oa_empt_node, sizeof(int) * (size_t)g_oa_empt_cap);
     if (!g_oa_empt_slot || !g_oa_empt_node) { fprintf(stderr, "oom\n"); exit(1); }
   }
   g_oa_empt_slot[g_oa_empt_n] = S; g_oa_empt_node[g_oa_empt_n] = node; g_oa_empt_n++;
@@ -19276,7 +19276,7 @@ int an_call_may_reach_instance(Compiler *c, int call, int k) {
 typedef struct { ANameHash names; int *first, *next; int cap; } OaByName;
 static OaByName oa_byname_build(Compiler *c, const OAS *sl, int n) {
   OaByName b; memset(&b, 0, sizeof b);
-  b.next = malloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+  b.next = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
   if (!b.next) { fprintf(stderr, "oom\n"); exit(1); }
   for (int pi = 0; pi < n; pi++) {
     const char *key = sl[pi].ici >= 0 ? c->classes[sl[pi].ici].ivars[sl[pi].iiv] + 1 :
@@ -19288,7 +19288,7 @@ static OaByName oa_byname_build(Compiler *c, const OAS *sl, int n) {
       anh_add(&b.names, key); e = anh_find(&b.names, key);
       if (e >= b.cap) {
         b.cap = e + 64;
-        b.first = realloc(b.first, sizeof(int) * (size_t)b.cap);
+        b.first = sp_xrealloc(b.first, sizeof(int) * (size_t)b.cap);
         if (!b.first) { fprintf(stderr, "oom\n"); exit(1); }
       }
       b.first[e] = -1;
@@ -19383,7 +19383,7 @@ static int oa_value_dropped(Compiler *c, int id) {
    walk_disc. */
 static char *oa_walk_disc(Compiler *c, int nc) {
   const NodeTable *nt = c->nt;
-  char *walk_disc = (char *)calloc(nc, 1);
+  char *walk_disc = (char *)sp_xcalloc(nc, 1);
   for (int id = 0; id < nt->count; id++) {
     NodeKind ty_k = nt_kind(nt, id);
     if (ty_k != NK_StatementsNode) continue;
@@ -19432,8 +19432,8 @@ static char *oa_walk_disc(Compiler *c, int nc) {
   }
   /* tail[s]: the last statement of method s, or -1 */
   int ns = c->nscopes ? c->nscopes : 1;
-  int *tail = (int *)malloc(sizeof(int) * (size_t)ns);
-  char *is_tail = (char *)calloc((size_t)nc, 1);
+  int *tail = (int *)sp_xmalloc(sizeof(int) * (size_t)ns);
+  char *is_tail = (char *)sp_xcalloc((size_t)nc, 1);
   for (int s = 0; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
     tail[s] = -1;
@@ -19490,7 +19490,7 @@ static char *oa_walk_disc(Compiler *c, int nc) {
   }
   /* a method answers to its own name, and to the name of its def: a copy
      (an include's shadow, a proc-form clone) has a name no call spells */
-  OaNamed *named = (OaNamed *)malloc(sizeof(OaNamed) * (size_t)ns * 2);
+  OaNamed *named = (OaNamed *)sp_xmalloc(sizeof(OaNamed) * (size_t)ns * 2);
   int nnamed = 0;
   for (int s = 0; s < c->nscopes; s++) {
     if (tail[s] < 0) continue;
@@ -19517,7 +19517,7 @@ static char *oa_walk_disc(Compiler *c, int nc) {
   }
   #undef OA_READ_METHOD
   /* a tail node two methods share is read when either method is read */
-  char *tail_read = (char *)calloc((size_t)nc, 1);
+  char *tail_read = (char *)sp_xcalloc((size_t)nc, 1);
   for (int s = 0; s < c->nscopes; s++) if (tail[s] >= 0 && m_read[s]) tail_read[tail[s]] = 1;
   for (int s = 0; s < c->nscopes; s++)
     if (tail[s] >= 0 && !tail_read[tail[s]]) walk_disc[tail[s]] = 1;
@@ -20332,7 +20332,7 @@ static void oa_call_value_uses(Compiler *c, OAS *sl, const int *read_slot, char 
                                char *value_ok, const char *walk_disc, const int *par,
                                const unsigned char *dead, int nc) {
   const NodeTable *nt = c->nt;
-  char *seen = (char *)calloc((size_t)nt->count, 1);
+  char *seen = (char *)sp_xcalloc((size_t)nt->count, 1);
   for (int more = 1; more; ) {
     more = 0;
     for (int k = 0; k < g_oa_carg_n; k++) {
@@ -20441,7 +20441,7 @@ static int oa_target_slot(Compiler *c, OAS *sl, int n, int t) {
 static void oa_tuple_targets(Compiler *c, OAS *sl, int n, const int *read_slot, const int *call_ret,
                              char *claimed, const int *par, const unsigned char *dead, int nc) {
   const NodeTable *nt = c->nt;
-  int *tup_en = (int *)calloc((size_t)(n > 0 ? n : 1), sizeof(int));
+  int *tup_en = (int *)sp_xcalloc((size_t)(n > 0 ? n : 1), sizeof(int));
   ANameHash tup_names; memset(&tup_names, 0, sizeof tup_names);
   NT_FOREACH_KIND(nt, NK_MultiWriteNode, mw) {
     if (mw >= nc) break;
@@ -20459,8 +20459,8 @@ static void oa_tuple_targets(Compiler *c, OAS *sl, int n, const int *read_slot, 
   /* the candidates of each name, chained (tup_head by the name's index in
      tup_names), so a node of the name visits only its own */
   if (tup_names.n) {
-    int *tup_head = (int *)malloc(sizeof(int) * (size_t)tup_names.n);
-    int *tup_next = (int *)malloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+    int *tup_head = (int *)sp_xmalloc(sizeof(int) * (size_t)tup_names.n);
+    int *tup_next = (int *)sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
     for (int k = 0; k < tup_names.n; k++) tup_head[k] = -1;
     for (int R = 0; R < n; R++) {
       if (tup_en[R] <= 0) continue;
@@ -20707,11 +20707,11 @@ static void oa_kill_iv_writers(Compiler *c, OAS *sl, int n, const ANameHash *ivn
       if (nwn >= cwn) {
         cwn = cwn ? cwn * 2 : 16;
         wn = (char **)realloc(wn, sizeof(char *) * (size_t)cwn);
-        wcls = (int *)realloc(wcls, sizeof(int) * (size_t)cwn);
+        wcls = (int *)sp_xrealloc(wcls, sizeof(int) * (size_t)cwn);
         if (!wn || !wcls) { fprintf(stderr, "oom\n"); exit(1); }
       }
       wcls[nwn] = rcls;
-      wn[nwn++] = strdup(attr);
+      wn[nwn++] = sp_xstrdup(attr);
     }
   }
   for (int i = 0; nwn && i < n; i++) {
@@ -20803,7 +20803,7 @@ static int narrow_object_arrays(Compiler *c) {
     if (ty_is_ptr_array(c->consts[i].oa_pin)) lv_set_type(&c->consts[i], TY_POLY_ARRAY);
   /* 1. candidate slots: POLY_ARRAY locals/params (skip block params + rbs). */
   int cap = 16, n = 0;
-  OAS *sl = (OAS *)malloc(sizeof(OAS) * cap);
+  OAS *sl = (OAS *)sp_xmalloc(sizeof(OAS) * cap);
   oa_index_reset();
   g_oa_empt_n = 0;
   g_oa_src_n = 0;
@@ -20963,14 +20963,14 @@ static int narrow_object_arrays(Compiler *c) {
   /* (class, ivar) -> slot + 1, so a read costs one ivar-name lookup in its
      own class rather than a scan of every slot: the scan was O(nodes x
      slots) per round and took a 100k-line program from seconds to minutes. */
-  int **ivslot = (int **)calloc((size_t)(c->nclasses ? c->nclasses : 1), sizeof(int *));
+  int **ivslot = (int **)sp_xcalloc((size_t)(c->nclasses ? c->nclasses : 1), sizeof(int *));
   ANameHash ivnames; memset(&ivnames, 0, sizeof ivnames);
-  unsigned char *has_lv_slot = (unsigned char *)calloc((size_t)(c->nscopes ? c->nscopes : 1), 1);
-  unsigned char *has_ret_slot = (unsigned char *)calloc((size_t)(c->nscopes ? c->nscopes : 1), 1);
+  unsigned char *has_lv_slot = (unsigned char *)sp_xcalloc((size_t)(c->nscopes ? c->nscopes : 1), 1);
+  unsigned char *has_ret_slot = (unsigned char *)sp_xcalloc((size_t)(c->nscopes ? c->nscopes : 1), 1);
   int has_any_lv = 0, has_any_ret = 0, has_const_slot = 0;
   for (int i = 0; i < n; i++) {
     if (sl[i].ici >= 0) {
-      if (!ivslot[sl[i].ici]) ivslot[sl[i].ici] = (int *)calloc((size_t)c->classes[sl[i].ici].nivars, sizeof(int));
+      if (!ivslot[sl[i].ici]) ivslot[sl[i].ici] = (int *)sp_xcalloc((size_t)c->classes[sl[i].ici].nivars, sizeof(int));
       ivslot[sl[i].ici][sl[i].iiv] = i + 1;
       const char *bare = c->classes[sl[i].ici].ivars[sl[i].iiv] + 1;
       if (!anh_has(&ivnames, bare)) anh_add(&ivnames, bare);
@@ -21015,15 +21015,15 @@ static int narrow_object_arrays(Compiler *c) {
     _h; })
   int nc = nt->count ? nt->count : 1;
   unsigned char *dead = oa_dead_block_given_arms(c, nc);
-  int *read_slot = (int *)malloc(sizeof(int) * nc);
+  int *read_slot = (int *)sp_xmalloc(sizeof(int) * nc);
   /* call_ret[id]: the return slot this CallNode's value comes from, or -1. */
-  int *call_ret = (int *)malloc(sizeof(int) * nc);
+  int *call_ret = (int *)sp_xmalloc(sizeof(int) * nc);
   for (int id = 0; id < nc; id++) call_ret[id] = -1;
-  char *claimed = (char *)calloc(nc, 1);
+  char *claimed = (char *)sp_xcalloc(nc, 1);
   /* value_ok[id]: node id sits in statement position (a StatementsNode body
      entry) -- one modeled consumer for a `sort`/`sort!` result. The other
      (slot-alias RHS) is recognized in step 5. */
-  char *value_ok = (char *)calloc(nc, 1);
+  char *value_ok = (char *)sp_xcalloc(nc, 1);
   NT_FOREACH_KIND(nt, NK_StatementsNode, id) {
     int bn = 0; const int *bl = nt_arr(nt, id, "body", &bn);
     for (int i = 0; i < bn; i++) if (bl[i] >= 0 && bl[i] < nc) value_ok[bl[i]] = 1;
@@ -21521,7 +21521,7 @@ static int narrow_object_arrays(Compiler *c) {
          narrow so; any other is the dynamic call it is today. */
   if (npend) {
     int *rcls = (int *)malloc(sizeof(int) * (size_t)n);
-    char *rdead = (char *)calloc((size_t)n, 1);
+    char *rdead = (char *)sp_xcalloc((size_t)n, 1);
     if (!rcls || !rdead) { fprintf(stderr, "oom\n"); exit(1); }
     for (int i = 0; i < n; i++) rcls[i] = -1;
     for (int i = 0; i < n; i++) {
@@ -21807,17 +21807,17 @@ static int npi_is_int_op(const char *nm) {
 static void narrow_poly_int_locals(Compiler *c) {
   const NodeTable *nt = c->nt;
   int nc = nt->count ? nt->count : 1;
-  char *is_read = (char *)malloc(nc);
-  char *claimed = (char *)malloc(nc);
+  char *is_read = (char *)sp_xmalloc(nc);
+  char *claimed = (char *)sp_xmalloc(nc);
   /* Every check below only cares about nodes in the candidate local's own
      scope (a read's consumer in receiver/argument position shares the read's
      scope -- only a block opens a new one, and blocks are separate refs).
      Bucket node ids by scope once, so each candidate walks its scope's nodes
      instead of the whole table: the old shape was O(poly-locals * nodes) and
      a dominant post-fixpoint cost on large trees. */
-  int *sc_cnt = (int *)calloc((size_t)(c->nscopes + 1), sizeof(int));
-  int *sc_off = (int *)malloc(sizeof(int) * (size_t)(c->nscopes + 1));
-  int *sc_nodes = (int *)malloc(sizeof(int) * (size_t)nc);
+  int *sc_cnt = (int *)sp_xcalloc((size_t)(c->nscopes + 1), sizeof(int));
+  int *sc_off = (int *)sp_xmalloc(sizeof(int) * (size_t)(c->nscopes + 1));
+  int *sc_nodes = (int *)sp_xmalloc(sizeof(int) * (size_t)nc);
   if (!is_read || !claimed || !sc_cnt || !sc_off || !sc_nodes) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   memset(is_read, 0, (size_t)nc);
   memset(claimed, 0, (size_t)nc);
@@ -24805,14 +24805,14 @@ static void cw_build(Compiler *c) {
                                 NK_InstanceVariableTargetNode };
   int ns = c->nscopes > 0 ? c->nscopes : 1;
   free(cw_off); free(cw_names);
-  cw_off = calloc((size_t)ns + 1, sizeof(int));
+  cw_off = sp_xcalloc((size_t)ns + 1, sizeof(int));
   int total = 0;
   for (int pass = 0; pass < 2; pass++) {
     if (pass == 1) {
       for (int s = 0, acc = 0; s <= ns; s++) { int k = cw_off[s]; cw_off[s] = acc; acc += k; }
-      cw_names = malloc(sizeof(char *) * (size_t)(total + 1));
+      cw_names = sp_xmalloc(sizeof(char *) * (size_t)(total + 1));
     }
-    int *fill = pass == 1 ? calloc((size_t)ns + 1, sizeof(int)) : NULL;
+    int *fill = pass == 1 ? sp_xcalloc((size_t)ns + 1, sizeof(int)) : NULL;
     for (int q = 0; q < 5; q++)
       NT_FOREACH_KIND(nt, K[q], id) {
         int s = id < c->node_cap ? c->nscope[id] : -1;
@@ -24902,11 +24902,11 @@ static void sb_mut_tab_init(SbMutTab *t, int n) {
   int cap = 16;
   while (cap < n * 2) cap <<= 1;
   t->cap = cap; t->n = 0; t->ncap = n > 0 ? n : 1;
-  t->name = (const char **)malloc(sizeof(const char *) * t->ncap);
-  t->key = (int *)malloc(sizeof(int) * t->ncap);
-  t->val = (signed char *)malloc(sizeof(signed char) * t->ncap);
-  t->next = (int *)malloc(sizeof(int) * t->ncap);
-  t->head = (int *)malloc(sizeof(int) * cap);
+  t->name = (const char **)sp_xmalloc(sizeof(const char *) * t->ncap);
+  t->key = (int *)sp_xmalloc(sizeof(int) * t->ncap);
+  t->val = (signed char *)sp_xmalloc(sizeof(signed char) * t->ncap);
+  t->next = (int *)sp_xmalloc(sizeof(int) * t->ncap);
+  t->head = (int *)sp_xmalloc(sizeof(int) * cap);
   for (int i = 0; i < cap; i++) t->head[i] = -1;
 }
 
@@ -25389,8 +25389,8 @@ static void an_local_aliases_add(ALocalAliases *t, int *cap, int si, const char 
   if (t->n == *cap) {
     *cap = *cap ? *cap * 2 : 64;
     int *nn = (int *)realloc(t->next, sizeof(int) * (size_t)*cap);
-    const char **nw = nn ? (const char **)realloc(t->wn, sizeof(char *) * (size_t)*cap) : NULL;
-    const char **nr = nw ? (const char **)realloc(t->rn, sizeof(char *) * (size_t)*cap) : NULL;
+    const char **nw = nn ? (const char **)sp_xrealloc(t->wn, sizeof(char *) * (size_t)*cap) : NULL;
+    const char **nr = nw ? (const char **)sp_xrealloc(t->rn, sizeof(char *) * (size_t)*cap) : NULL;
     if (!nn || !nw || !nr) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
     t->next = nn; t->wn = nw; t->rn = nr;
   }
@@ -25843,14 +25843,14 @@ static void cst_ready(Compiler *c) {
     anh_free(&g_cst_names); memset(&g_cst_names, 0, sizeof g_cst_names);
     free(g_cst_first); free(g_cst_next); free(g_cst_sc_head); free(g_cst_sc_next);
     g_cst_cap = 64;
-    g_cst_first = malloc(sizeof(int) * (size_t)g_cst_cap);
-    int *last = malloc(sizeof(int) * (size_t)g_cst_cap);
-    g_cst_next = malloc(sizeof(int) * (size_t)(nt->count > 0 ? nt->count : 1));
+    g_cst_first = sp_xmalloc(sizeof(int) * (size_t)g_cst_cap);
+    int *last = sp_xmalloc(sizeof(int) * (size_t)g_cst_cap);
+    g_cst_next = sp_xmalloc(sizeof(int) * (size_t)(nt->count > 0 ? nt->count : 1));
     g_cst_sc_nb = 16;
     while (g_cst_sc_nb < nt->count && g_cst_sc_nb < (1 << 22)) g_cst_sc_nb <<= 1;
-    g_cst_sc_head = malloc(sizeof(int) * (size_t)g_cst_sc_nb);
-    int *sc_last = malloc(sizeof(int) * (size_t)g_cst_sc_nb);
-    g_cst_sc_next = malloc(sizeof(int) * (size_t)(nt->count > 0 ? nt->count : 1));
+    g_cst_sc_head = sp_xmalloc(sizeof(int) * (size_t)g_cst_sc_nb);
+    int *sc_last = sp_xmalloc(sizeof(int) * (size_t)g_cst_sc_nb);
+    g_cst_sc_next = sp_xmalloc(sizeof(int) * (size_t)(nt->count > 0 ? nt->count : 1));
     if (!g_cst_first || !last || !g_cst_next || !g_cst_sc_head || !sc_last || !g_cst_sc_next) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
     for (int b = 0; b < g_cst_sc_nb; b++) g_cst_sc_head[b] = -1;
     for (int w = 0; w < nt->count; w++) {
@@ -26120,7 +26120,7 @@ static void sb_store_add(const char *nm, Scope *sc, int id) {
   SbStoreEnt *e = sb_store_tab[b];
   while (e && !(e->sc == sc && sp_streq(e->name, nm))) e = e->next;
   if (!e) {
-    e = calloc(1, sizeof *e); e->name = nm; e->sc = sc;
+    e = sp_xcalloc(1, sizeof *e); e->name = nm; e->sc = sc;
     e->next = sb_store_tab[b]; sb_store_tab[b] = e;
   }
   SP_VEC_ENSURE(e->ids, e->cap, e->n + 1, 4);
@@ -26621,7 +26621,7 @@ int *an_scope_call_candidates(Compiler *c, Scope *m, int *n) {
   for (int i = 0; i < 2; i++)
     if (names[i] && !anh_has(&seen, names[i])) {
       anh_add(&seen, names[i]);
-      all = realloc(all, sizeof *all * (size_t)(nnames + 1)); all[nnames++] = names[i];
+      all = sp_xrealloc(all, sizeof *all * (size_t)(nnames + 1)); all[nnames++] = names[i];
     }
   /* ... and the alias names that lead to one of them: an alias resolves by
      name, from its new name to its old (comp_resolve_alias_ex), so only a
@@ -26637,7 +26637,7 @@ int *an_scope_call_candidates(Compiler *c, Scope *m, int *n) {
       const char *an = ao_new[e];
       if (anh_has(&seen, an)) continue;
       anh_add(&seen, an);
-      all = realloc(all, sizeof *all * (size_t)(nnames + 1)); all[nnames++] = an;
+      all = sp_xrealloc(all, sizeof *all * (size_t)(nnames + 1)); all[nnames++] = an;
     }
   /* each name's chain is ascending (an_calls_named_first), so v is one
      ascending run per name: the runs are merged, not sorted. qsort of a
@@ -29037,9 +29037,9 @@ static int an_same_name_next(Compiler *c, int i) {
     if (asn_stamp_n != c->nscopes || asn_stamp_gen != comp_scope_index_gen()) {
       free(asn_next); free(asn_nextp);
       size_t cnt = (size_t)(c->nscopes > 0 ? c->nscopes : 1);
-      int *next = asn_next = (int *)malloc(sizeof(int) * cnt);
-      int *nextp = asn_nextp = (int *)malloc(sizeof(int) * cnt);
-      int *last = (int *)malloc(sizeof(int) * cnt);
+      int *next = asn_next = (int *)sp_xmalloc(sizeof(int) * cnt);
+      int *nextp = asn_nextp = (int *)sp_xmalloc(sizeof(int) * cnt);
+      int *last = (int *)sp_xmalloc(sizeof(int) * cnt);
       ANameHash names; memset(&names, 0, sizeof names);
       /* -1 is the group's end: a missing table would cut every group short */
       if (!next || !nextp || !last) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
@@ -29171,8 +29171,8 @@ static int an_alias_first(Compiler *c, const char *nm) {
         if (h >= 0 && al_cls[al_last[h]] == k) continue;   /* this class has it */
         if (ne == cap) {
           cap = cap ? cap * 2 : 64;
-          al_first = realloc(al_first, sizeof(int) * (size_t)cap); al_last = realloc(al_last, sizeof(int) * (size_t)cap);
-          al_cls = realloc(al_cls, sizeof(int) * (size_t)cap); al_next = realloc(al_next, sizeof(int) * (size_t)cap);
+          al_first = sp_xrealloc(al_first, sizeof(int) * (size_t)cap); al_last = sp_xrealloc(al_last, sizeof(int) * (size_t)cap);
+          al_cls = sp_xrealloc(al_cls, sizeof(int) * (size_t)cap); al_next = sp_xrealloc(al_next, sizeof(int) * (size_t)cap);
         }
         al_cls[ne] = k; al_next[ne] = -1;
         if (h >= 0) { al_next[al_last[h]] = ne; al_last[h] = ne; }
@@ -29557,7 +29557,7 @@ static void strbuf_arg_index_method_call(Compiler *c, SbArgIndex *x, int u, int 
       }
       (*all)[(*nall)++] = tmi;
     }
-    if (!*all) *all = malloc(sizeof **all);
+    if (!*all) *all = sp_xmalloc(sizeof **all);
   }
   for (int i = 0; i < *nall; i++) strbuf_arg_index_args(c, x, u, (*all)[i], bind ? 1 : 0, 1);
 }
@@ -29673,7 +29673,7 @@ static void handle_arg_tab_init(Compiler *c, HandleArgTab *t) {
     if (np <= 0) { t->off[i] = -1; continue; }
     t->off[i] = total; total += np;
   }
-  t->bit = total > 0 ? (unsigned char *)calloc((size_t)total, 1) : NULL;
+  t->bit = total > 0 ? (unsigned char *)sp_xcalloc((size_t)total, 1) : NULL;
   if (total > 0 && !t->bit) {
     free(t->off); free(t->head); free(t->enext); free(t->enode);
     t->off = NULL; t->head = NULL; t->enext = NULL; t->enode = NULL; return;
@@ -29696,7 +29696,7 @@ static void handle_arg_tab_init(Compiler *c, HandleArgTab *t) {
         size_t nmax = maxe * 2;
         int *nn = (int *)realloc(t->enext, sizeof(int) * nmax);
         if (nn) t->enext = nn;
-        int *nd = nn ? (int *)realloc(t->enode, sizeof(int) * nmax) : NULL;
+        int *nd = nn ? (int *)sp_xrealloc(t->enode, sizeof(int) * nmax) : NULL;
         if (nd) t->enode = nd;
         if (!nn || !nd) { t->ok = 0; free(tg.v); return; }
         maxe = nmax;
@@ -29852,9 +29852,9 @@ static int an_class_dynamic_new_risk(Compiler *c, int cid) {
        String that class retained was then copied at the call, so the caller's
        later writes never reached it. Held per owner and folded into that
        owner's subtree below. */
-    unsigned long long *selfseen = (unsigned long long *)calloc(
+    unsigned long long *selfseen = (unsigned long long *)sp_xcalloc(
         (size_t)(c->nclasses > 0 ? c->nclasses : 1), sizeof(unsigned long long));
-    unsigned char *selfany = (unsigned char *)calloc(
+    unsigned char *selfany = (unsigned char *)sp_xcalloc(
         (size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
     NT_FOREACH_KIND(nt, NK_CallNode, u) {
       const char *un = nt_str(nt, u, "name");
@@ -30565,9 +30565,9 @@ static int mark_param_read_only_operands(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (an_ruby_runs_unseen(c)) return 0;
   int ns = c->nscopes;
-  unsigned char *loud = calloc((size_t)(ns > 0 ? ns : 1), 1);
-  int **other = calloc((size_t)(ns > 0 ? ns : 1), sizeof(int *));
-  unsigned char **safe = calloc((size_t)(ns > 0 ? ns : 1), sizeof(unsigned char *));
+  unsigned char *loud = sp_xcalloc((size_t)(ns > 0 ? ns : 1), 1);
+  int **other = sp_xcalloc((size_t)(ns > 0 ? ns : 1), sizeof(int *));
+  unsigned char **safe = sp_xcalloc((size_t)(ns > 0 ? ns : 1), sizeof(unsigned char *));
   int marked = 0;
   /* the call graph's edges (caller scope, callee scope), and the hand-offs
      (scope, local, call, argument) */
@@ -30575,8 +30575,8 @@ static int mark_param_read_only_operands(Compiler *c) {
   int nh = 0, chh = 0, *hs = NULL, *hl = NULL, *hn = NULL, *ha = NULL;
   for (int s = 0; s < ns; s++)
     if (c->scopes[s].def_node >= 0) {
-      other[s] = calloc((size_t)(c->scopes[s].nlocals + 1), sizeof(int));
-      safe[s] = calloc((size_t)(c->scopes[s].nlocals + 1), 1);
+      other[s] = sp_xcalloc((size_t)(c->scopes[s].nlocals + 1), sizeof(int));
+      safe[s] = sp_xcalloc((size_t)(c->scopes[s].nlocals + 1), 1);
     }
   /* one pass: which methods are loud by themselves and whom they call, and
      how many uses of each local are anything but an accessor's receiver or
@@ -30591,7 +30591,7 @@ static int mark_param_read_only_operands(Compiler *c) {
         for (int t = 0; t < ntg; t++) {
           if (ne == ce) {
             ce = ce ? ce * 2 : 64;
-            ef = realloc(ef, (size_t)ce * sizeof(int)); et = realloc(et, (size_t)ce * sizeof(int));
+            ef = sp_xrealloc(ef, (size_t)ce * sizeof(int)); et = sp_xrealloc(et, (size_t)ce * sizeof(int));
           }
           ef[ne] = si; et[ne] = tg[t]; ne++;
         }
@@ -30618,8 +30618,8 @@ static int mark_param_read_only_operands(Compiler *c) {
           if (!a || !a->is_param || a->owner != si) continue;
           if (nh == chh) {
             chh = chh ? chh * 2 : 64;
-            hs = realloc(hs, (size_t)chh * sizeof(int)); hl = realloc(hl, (size_t)chh * sizeof(int));
-            hn = realloc(hn, (size_t)chh * sizeof(int)); ha = realloc(ha, (size_t)chh * sizeof(int));
+            hs = sp_xrealloc(hs, (size_t)chh * sizeof(int)); hl = sp_xrealloc(hl, (size_t)chh * sizeof(int));
+            hn = sp_xrealloc(hn, (size_t)chh * sizeof(int)); ha = sp_xrealloc(ha, (size_t)chh * sizeof(int));
           }
           int li = (int)(a - c->scopes[si].locals);
           hs[nh] = si; hl[nh] = li; hn[nh] = n; ha[nh] = argv[i]; nh++;
@@ -30863,8 +30863,8 @@ static void poly_store_app_add(PolyStoreApp *t, const char *nm, int place) {
   for (int i = 0; i < t->n; i++) if (t->place[i] == place && sp_streq(t->nm[i], nm)) return;
   if (t->n == t->cap) {
     t->cap = t->cap ? t->cap * 2 : 8;
-    t->nm = realloc(t->nm, sizeof(char *) * (size_t)t->cap);
-    t->place = realloc(t->place, sizeof(int) * (size_t)t->cap);
+    t->nm = sp_xrealloc(t->nm, sizeof(char *) * (size_t)t->cap);
+    t->place = sp_xrealloc(t->place, sizeof(int) * (size_t)t->cap);
   }
   t->nm[t->n] = nm; t->place[t->n] = place; t->n++;
 }
@@ -31515,16 +31515,16 @@ static void dyn_memo_reset(Compiler *c) {
   memset(&g_dyn, 0, sizeof g_dyn);
   g_dyn.nlit = c->nt->count;
   g_dyn.nscope = c->nscopes;
-  g_dyn.lit = (unsigned *)calloc((size_t)g_dyn.nlit + 1, sizeof(unsigned));
-  g_dyn.meth = (unsigned *)calloc((size_t)g_dyn.nscope + 1, sizeof(unsigned));
-  g_dyn.blk = (unsigned *)calloc((size_t)g_dyn.nscope + 1, sizeof(unsigned));
-  g_dyn.ctor = (unsigned *)calloc((size_t)g_dyn.nscope + 1, sizeof(unsigned));
-  g_dyn.callable = (unsigned char *)calloc((size_t)g_dyn.nlit + 1, 1);
-  g_dyn.pcall = (unsigned char *)calloc(((size_t)g_dyn.nscope + 1) * DYN_ARGS, 1);
-  g_dyn.papp = (unsigned char *)calloc(((size_t)g_dyn.nscope + 1) * DYN_ARGS, 1);
-  g_dyn.rcall = (unsigned char *)calloc((size_t)g_dyn.nscope + 1, 1);
-  g_dyn.litpost = (unsigned char *)calloc((size_t)g_dyn.nlit + 1, 1);
-  g_dyn.blkpost = (unsigned char *)calloc((size_t)g_dyn.nscope + 1, 1);
+  g_dyn.lit = (unsigned *)sp_xcalloc((size_t)g_dyn.nlit + 1, sizeof(unsigned));
+  g_dyn.meth = (unsigned *)sp_xcalloc((size_t)g_dyn.nscope + 1, sizeof(unsigned));
+  g_dyn.blk = (unsigned *)sp_xcalloc((size_t)g_dyn.nscope + 1, sizeof(unsigned));
+  g_dyn.ctor = (unsigned *)sp_xcalloc((size_t)g_dyn.nscope + 1, sizeof(unsigned));
+  g_dyn.callable = (unsigned char *)sp_xcalloc((size_t)g_dyn.nlit + 1, 1);
+  g_dyn.pcall = (unsigned char *)sp_xcalloc(((size_t)g_dyn.nscope + 1) * DYN_ARGS, 1);
+  g_dyn.papp = (unsigned char *)sp_xcalloc(((size_t)g_dyn.nscope + 1) * DYN_ARGS, 1);
+  g_dyn.rcall = (unsigned char *)sp_xcalloc((size_t)g_dyn.nscope + 1, 1);
+  g_dyn.litpost = (unsigned char *)sp_xcalloc((size_t)g_dyn.nlit + 1, 1);
+  g_dyn.blkpost = (unsigned char *)sp_xcalloc((size_t)g_dyn.nscope + 1, 1);
   if (!g_dyn.lit || !g_dyn.meth || !g_dyn.blk || !g_dyn.ctor || !g_dyn.callable || !g_dyn.pcall || !g_dyn.papp || !g_dyn.rcall ||
       !g_dyn.litpost || !g_dyn.blkpost) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   g_dyn.any = -1;
@@ -35809,8 +35809,8 @@ int make_yield_proc_forms(Compiler *c) {
        a nil proc call, silently answering the slot default. Only a method with
        no declared block param needs a name invented for it. */
     free(dst->blk_param);
-    dst->blk_param = (src->blk_param && src->blk_param[0]) ? strdup(src->blk_param)
-                                                           : strdup("__pf_blk");
+    dst->blk_param = (src->blk_param && src->blk_param[0]) ? sp_xstrdup(src->blk_param)
+                                                           : sp_xstrdup("__pf_blk");
     dst->is_proc_form = 1;
     dst->pf_source = s + 1;
     src->pf_clone = di + 1;
@@ -36422,7 +36422,7 @@ typedef struct { int cid; const char *nm; } StrictIvarMark;
 static void strict_ivar_mark_add(StrictIvarMark **marks, int *nmarks, int cid, const char *nm) {
   for (int i = 0; i < *nmarks; i++)
     if ((*marks)[i].cid == cid && sp_streq((*marks)[i].nm, nm)) return;
-  *marks = realloc(*marks, sizeof **marks * (size_t)(*nmarks + 1));
+  *marks = sp_xrealloc(*marks, sizeof **marks * (size_t)(*nmarks + 1));
   (*marks)[(*nmarks)++] = (StrictIvarMark){ cid, nm };
 }
 
@@ -36445,7 +36445,7 @@ static void strict_rbs_report_ivar_write(Compiler *c, int loc_node, int cid, int
     for (int k = 0; k < *nreported; k++)
       if ((*reported)[k].fid == fid && (*reported)[k].ln == ln && sp_streq((*reported)[k].nm, nm))
         return;
-    *reported = realloc(*reported, sizeof **reported * (size_t)(*nreported + 1));
+    *reported = sp_xrealloc(*reported, sizeof **reported * (size_t)(*nreported + 1));
     (*reported)[(*nreported)++] = (SeedIvarReport){ fid, ln, nm };
   }
   strict_ivar_mark_add(marks, nmarks, cid, nm);
@@ -36742,7 +36742,7 @@ static void strict_rbs_check_returns(Compiler *c) {
 static void strict_rbs_check_calls(Compiler *c) {
   const NodeTable *nt = c->nt;
   char _sn1[192], _sn2[192];
-  unsigned char *param_reported = calloc((size_t)(c->nscopes > 0 ? c->nscopes : 1) * 64, 1);
+  unsigned char *param_reported = sp_xcalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1) * 64, 1);
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     if (nt_int(nt, id, "rt_probe", 0)) continue;
     const char *name = nt_str(nt, id, "name");
@@ -36925,7 +36925,7 @@ static void check_seed_contradictions(Compiler *c) {
       for (int k = 0; k < nreported && !seen; k++)
         seen = reported[k].fid == fid && reported[k].ln == ln && sp_streq(reported[k].nm, nm);
       if (seen) continue;
-      reported = realloc(reported, sizeof *reported * (size_t)(nreported + 1));
+      reported = sp_xrealloc(reported, sizeof *reported * (size_t)(nreported + 1));
       reported[nreported++] = (SeedIvarReport){ fid, ln, nm };
     }
     if (by)
@@ -39229,7 +39229,7 @@ static int nn_var(LocalVar *lv) {
   if (!lv) return -1;
   if (nn_nvars * 2 >= nn_vhcap) {
     int ncap = nn_vhcap ? nn_vhcap * 2 : 256;
-    int *nh = malloc(sizeof(int) * (size_t)ncap);
+    int *nh = sp_xmalloc(sizeof(int) * (size_t)ncap);
     for (int k = 0; k < ncap; k++) nh[k] = -1;
     for (int k = 0; k < nn_nvars; k++) {
       unsigned h = (unsigned)(((uintptr_t)nn_vars[k].lv >> 4) * 2654435761u) & (unsigned)(ncap - 1);
@@ -39256,7 +39256,7 @@ static int nn_ivar(const char *name) {
   if (!name) return -1;
   if (nn_nivars * 2 >= nn_ihcap) {
     int ncap = nn_ihcap ? nn_ihcap * 2 : 64;
-    int *nh = malloc(sizeof(int) * (size_t)ncap);
+    int *nh = sp_xmalloc(sizeof(int) * (size_t)ncap);
     for (int k = 0; k < ncap; k++) nh[k] = -1;
     for (int k = 0; k < nn_nivars; k++) {
       unsigned h = nn_strhash(nn_ivars[k].name) & (unsigned)(ncap - 1);
@@ -39278,7 +39278,7 @@ static int nn_ivar(const char *name) {
 }
 
 static void nn_push(int **a, int *n, int *cap, int x) {
-  if (*n == *cap) { *cap = *cap ? *cap * 2 : 4; *a = realloc(*a, sizeof(int) * (size_t)*cap); }
+  if (*n == *cap) { *cap = *cap ? *cap * 2 : 4; *a = sp_xrealloc(*a, sizeof(int) * (size_t)*cap); }
   (*a)[(*n)++] = x;
 }
 
@@ -39873,7 +39873,7 @@ static void nn_loop_entry(Compiler *c, int id, NNF *f, int ctx) {
   nn_dry = sv;
   /* the locals some write in the loop does not increment, gathered once:
      asked again for every write, a long loop body cost its writes squared */
-  LocalVar **plain = (LocalVar **)malloc(sizeof(LocalVar *) * (size_t)(nn_nlog - mark + 1));
+  LocalVar **plain = (LocalVar **)sp_xmalloc(sizeof(LocalVar *) * (size_t)(nn_nlog - mark + 1));
   int np = 0;
   for (int j = mark; j < nn_nlog; j++)
     if (nn_log[j].kind == NN_LOG_VAR && !nn_log[j].incr) plain[np++] = nn_log[j].lv;
@@ -40392,12 +40392,12 @@ static void nn_alloc(int cap) {
   free(nn_seq); free(nn_send); free(nn_ctxpar); free(nn_ctxdep); free(nn_stlist); free(nn_stidx);
   free(nn_loopout); free(nn_retry); free(nn_jump); free(nn_defbody); free(nn_frame);
   size_t n = (size_t)ncap + 1;
-  nn_flags = malloc(n); nn_retry = malloc(n);
-  nn_jump = malloc(n); nn_defbody = malloc(n); nn_frame = malloc(sizeof(int) * n);
-  nn_cand = malloc(sizeof(int) * n); nn_par = malloc(sizeof(int) * n); nn_ctx = malloc(sizeof(int) * n);
-  nn_seq = malloc(sizeof(int) * n); nn_send = malloc(sizeof(int) * n); nn_ctxpar = malloc(sizeof(int) * n);
-  nn_ctxdep = malloc(sizeof(int) * n); nn_stlist = malloc(sizeof(int) * n);
-  nn_stidx = malloc(sizeof(int) * n); nn_loopout = malloc(sizeof(int) * n);
+  nn_flags = sp_xmalloc(n); nn_retry = sp_xmalloc(n);
+  nn_jump = sp_xmalloc(n); nn_defbody = sp_xmalloc(n); nn_frame = sp_xmalloc(sizeof(int) * n);
+  nn_cand = sp_xmalloc(sizeof(int) * n); nn_par = sp_xmalloc(sizeof(int) * n); nn_ctx = sp_xmalloc(sizeof(int) * n);
+  nn_seq = sp_xmalloc(sizeof(int) * n); nn_send = sp_xmalloc(sizeof(int) * n); nn_ctxpar = sp_xmalloc(sizeof(int) * n);
+  nn_ctxdep = sp_xmalloc(sizeof(int) * n); nn_stlist = sp_xmalloc(sizeof(int) * n);
+  nn_stidx = sp_xmalloc(sizeof(int) * n); nn_loopout = sp_xmalloc(sizeof(int) * n);
 }
 
 /* The program's shape, which the facts' rounds share: parents, contexts,
@@ -40423,7 +40423,7 @@ static void nn_structure(Compiler *c) {
   nn_reset();
   nn_seqc = 0;
   /* frames: every program body, class body and method body, once each */
-  unsigned char *done = calloc(n, 1);
+  unsigned char *done = sp_xcalloc(n, 1);
   nn_nroots = 0;
 #define NN_ROOT(b) do { int _b = (b); if (_b >= 0 && _b < nn_cap && !done[_b]) { done[_b] = 1; \
     nn_push(&nn_roots, &nn_nroots, &nn_croots, _b); } } while (0)
@@ -40769,7 +40769,7 @@ int nullable_int_value(Compiler *c, int v) {
        reaches edits the tree.) */
     int nw = 0;
     for (int w = const_writes_head(c, cn); w >= 0; w = const_writes_next(c, w)) nw += nt_kind(nt, w) == NK_ConstantWriteNode;
-    int wb[16], *ws = nw <= 16 ? wb : malloc(sizeof(int) * (size_t)nw);
+    int wb[16], *ws = nw <= 16 ? wb : sp_xmalloc(sizeof(int) * (size_t)nw);
     if (!ws) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
     int at = nw;
     for (int w = const_writes_head(c, cn); w >= 0; w = const_writes_next(c, w))
@@ -42047,7 +42047,7 @@ static int du_first_write(Compiler *c, int stmts, const char *nm) {
   unsigned h = sp_strhash(nm) ^ ((unsigned)stmts * 2654435761u);
   if (du_memo_n * 2 >= du_memo_cap) {
     int ncap = du_memo_cap ? du_memo_cap * 2 : 1024;
-    DUMemo *nm2 = calloc((size_t)ncap, sizeof *nm2);
+    DUMemo *nm2 = sp_xcalloc((size_t)ncap, sizeof *nm2);
     for (int k = 0; k < ncap; k++) nm2[k].stmts = -1;
     for (int k = 0; k < du_memo_cap; k++) {
       if (du_memo[k].stmts < 0) continue;
@@ -42187,7 +42187,7 @@ static int named_method_cmp(const void *a, const void *b) {
 }
 
 static NamedMethod *instance_methods_by_name(Compiler *c, int *count) {
-  NamedMethod *v = malloc(sizeof *v * (size_t)(c->nscopes + 1));
+  NamedMethod *v = sp_xmalloc(sizeof *v * (size_t)(c->nscopes + 1));
   int n = 0;
   for (int k = 1; v && k < c->nscopes; k++)
     if (c->scopes[k].name && !c->scopes[k].is_cmethod && c->scopes[k].class_id >= 0) {
@@ -44150,7 +44150,7 @@ static void mark_nullable_int_locals(Compiler *c) {
           int a = nt_ref(nt, sites[k], "arguments"); int an = 0;
           const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
           if (!av || !site_args_may_be_nil(c, av, an)) continue;
-          if (!hot) hot = calloc((size_t)c->nscopes, 1);
+          if (!hot) hot = sp_xcalloc((size_t)c->nscopes, 1);
           hot[si] = 1;
           break;
         }
@@ -44168,8 +44168,8 @@ static void mark_nullable_int_locals(Compiler *c) {
         block_sig(c, nt_ref(nt, blk, "parameters"), 0, &bsig);
         int np = bsig.P + bsig.O + bsig.Q;
         if (!bs || (np == 0 && bsig.nk == 0)) continue;
-        TyKind *pos = calloc((size_t)(np + bsig.nk + 1), sizeof(TyKind));
-        char *absent = calloc((size_t)np + 1, 1);
+        TyKind *pos = sp_xcalloc((size_t)(np + bsig.nk + 1), sizeof(TyKind));
+        char *absent = sp_xcalloc((size_t)np + 1, 1);
         if (iex) block_site_types(c, &bsig, iav, ian, pos, absent, pos + np);
         else for (int si = 1; si < c->nscopes; si++) {
           if (!hot[si] || !an_call_targets_scope(c, u, si, &c->scopes[si])) continue;
@@ -46635,7 +46635,7 @@ typedef struct {
    expression), the block's sequence and the call itself; 0 when out of
    memory */
 static int bo_hoist_init(BoHoist *h, Compiler *c, Scope *sc, int id, int seq, int lread, int nops) {
-  *h = (BoHoist){ c, sc, id, seq, lread, 0, 0, malloc(sizeof(int) * (size_t)nops) };
+  *h = (BoHoist){ c, sc, id, seq, lread, 0, 0, sp_xmalloc(sizeof(int) * (size_t)nops) };
   return h->stm != NULL;
 }
 /* One `__bo_<id>_<k> = e` statement of h; answers the read that replaces e, or
@@ -46761,7 +46761,7 @@ static void desugar_block_arg_order(Compiler *c) {
     if (!plain || (!ahead && !seq && !rebound)) continue;
     Scope *sc = comp_scope_of(c, id);
     if (!sc) continue;
-    int *av = an > 0 ? malloc(sizeof(int) * (size_t)an) : NULL;
+    int *av = an > 0 ? sp_xmalloc(sizeof(int) * (size_t)an) : NULL;
     if (an > 0 && !av) continue;
     for (int k = 0; k < an; k++) av[k] = av0[k];
     int first = nt->count, nops = 3 + an + pn;
@@ -46783,7 +46783,7 @@ static void desugar_block_arg_order(Compiler *c) {
       }
       else if (ak == NK_KeywordHashNode) {
         int en = 0; const int *el0 = nt_arr(nt, av[k], "elements", &en);
-        int *el = malloc(sizeof(int) * (size_t)(en > 0 ? en : 1));
+        int *el = sp_xmalloc(sizeof(int) * (size_t)(en > 0 ? en : 1));
         for (int e = 0; e < en; e++) el[e] = el0[e];
         for (int e = 0; e < en; e++) {
           bo_hold_ref(&h, el[e], "key");
@@ -47970,7 +47970,7 @@ static void rewrite_ivar_reflection_supers(Compiler *c) {
       args = super_zsuper_args(c, id, s, NULL, 0);
       if (args < 0) continue;
     }
-    char *mname = strdup(s->name);
+    char *mname = sp_xstrdup(s->name);
     int self = nt_new_node(nt, "SelfNode");
     comp_grow_node_arrays(c);
     c->nscope[self] = si;
@@ -48161,7 +48161,7 @@ static void rewrite_builtin_alias_self_calls(Compiler *c, int settled) {
        module that defined the name before it: those calls are spelled in a
        second run after that, the rest in the first. */
     if (!bi || (bi == 3) != settled || !rn) continue;
-    char *target = strdup(rn);
+    char *target = sp_xstrdup(rn);
     int self = nt_new_node(nt, "SelfNode");
     comp_grow_node_arrays(c);
     c->nscope[self] = c->nscope[id];
@@ -48198,7 +48198,7 @@ static void arysub_set_call(Compiler *c, int id, int recv, const char *name, int
   long long op = nt_int(nt, id, "ary_operand", 0);
   /* (and a call the program wrote stays one, an_written_call) */
   long long sw = nt_int(nt, id, "stands_written", 0);
-  char *nm = strdup(name);
+  char *nm = sp_xstrdup(name);
   int may_private = nt_ignore_visibility(nt, id) || recv < 0;
   nt_node_reset_keep_loc(nt, id, "CallNode");
   if (op) nt_node_set_int(nt, id, "ary_operand", op);
@@ -48364,7 +48364,7 @@ static void arysub_super_into(Compiler *c, int at, int n, const char *mname, int
   if (args >= 0) nt_arr(c->nt, args, "arguments", &an);
   int self = arysub_node(c, "SelfNode", at);
   if (self < 0) return;
-  char *mn = strdup(mname);
+  char *mn = sp_xstrdup(mname);
   if (init == 2 && an == 0 && blk < 0) { arysub_set_call(c, n, self, "allocate", -1, -1); free(mn); return; }
   if (init == 2 && (self = arysub_new_call(c, at, self, "allocate", -1, -1)) < 0) { free(mn); return; }
   /* A `capacity:` keyword only sizes the table, so a value with nothing to
@@ -48563,7 +48563,7 @@ static void lower_super_call(Compiler *c, int id, Scope *s, const char *mname, i
      to hold it, as a bare super into a parent's `&blk` does
      (an_phase_class_structure). */
   if (!s->blk_param && !scope_has_yield_node(c, s)) {
-    s->blk_param = strdup("__sblk__");
+    s->blk_param = sp_xstrdup("__sblk__");
     LocalVar *sblk = scope_local_intern(s, s->blk_param);
     if (sblk) { lv_set_type(sblk, TY_PROC); sblk->is_param = 1; }
   }
@@ -48724,7 +48724,7 @@ static void lower_builtin_supers(Compiler *c) {
                                    "parameters are not known is not supported yet; pass the arguments explicitly");
       continue;
     }
-    char *mn = strdup(mname);
+    char *mn = sp_xstrdup(mname);
     /* (a spread whose length the run gives into a builtin of bounded counts, whose splat call the call layer does
        not take, is a switch on that length over the counts the plan gives, cplan_super_gathered) */
     int range[2], spread = path == BSP_OBJECT && (sh & SAS_SPLAT) && cplan_super_gathered(c, id, &range[0], &range[1]);
@@ -48946,7 +48946,7 @@ static void arysub_builtin_alias_recv_call(Compiler *c, int id) {
     int bi = 0;
     const char *rn = k >= 0 && comp_ary_root(c, k) >= 0 ? comp_resolve_alias_ex(c, k, nm, NULL, &bi) : NULL;
     if (!bi || !rn) return;
-    char *target = strdup(rn);
+    char *target = sp_xstrdup(rn);
     nt_node_set_str(nt, id, "name", target);
     nt_mark_builtin_call(nt, id);
     free(target);
@@ -50211,8 +50211,8 @@ int desugar_bind_attr_helpers_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int nn = bind_attr_missing(c, lc, id, NULL);
   if (!nn) return 0;
-  char (*nms)[300] = malloc(sizeof *nms * (size_t)nn);
-  int *defs = malloc(sizeof(int) * (size_t)nn);
+  char (*nms)[300] = sp_xmalloc(sizeof *nms * (size_t)nn);
+  int *defs = sp_xmalloc(sizeof(int) * (size_t)nn);
   if (!nms || !defs) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   bind_attr_missing(c, lc, id, nms);
   for (int i = 0; i < nn; i++) defs[i] = bind_helper_def(nt, nms[i], id);
@@ -50302,7 +50302,7 @@ int desugar_bind_member_helpers_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int nn = bind_member_missing(c, lc, id, NULL);
   if (!nn) return 0;
-  char (*nms)[300] = malloc(sizeof *nms * (size_t)nn);
+  char (*nms)[300] = sp_xmalloc(sizeof *nms * (size_t)nn);
   if (!nms) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   bind_member_missing(c, lc, id, nms);
   int call = -1, body = bind_member_body(nt, id, &call, 1), bn = 0;
@@ -50379,7 +50379,7 @@ int desugar_explicit_initialize_calls_at(Compiler *c, LowerCtx *lc, int id) {
       if (nt_kind(nt, bb[k]) == NK_DefNode && bb[k] != init)
         h += reinit_rename_calls(nt, nt_ref(nt, bb[k], "body"), "__spinel_reinit", 0);
     const char *cn = reinit_leaf(nt, nt_ref(nt, cls, "constant_path"));
-    if (h && cn && !anh_has(&near, cn)) anh_add(&near, strdup(cn));
+    if (h && cn && !anh_has(&near, cn)) anh_add(&near, sp_xstrdup(cn));
     hits += h;
   }
   /* the copies go where such a call may find an initialize: the class, its
@@ -50393,7 +50393,7 @@ int desugar_explicit_initialize_calls_at(Compiler *c, LowerCtx *lc, int id) {
       const char *cn = reinit_leaf(nt, nt_ref(nt, cls, "constant_path"));
       const char *sn = reinit_leaf(nt, nt_ref(nt, cls, "superclass"));
       if (!cn || anh_has(&near, cn) || !sn || !anh_has(&near, sn)) continue;
-      anh_add(&near, strdup(cn));
+      anh_add(&near, sp_xstrdup(cn));
       grew = 1;
     }
   }
@@ -50409,7 +50409,7 @@ int desugar_explicit_initialize_calls_at(Compiler *c, LowerCtx *lc, int id) {
       int an = 0; const int *av = nt_arr(nt, nt_ref(nt, bb[k], "arguments"), "arguments", &an);
       for (int a = 0; a < an; a++) {
         const char *mn = reinit_leaf(nt, av[a]);
-        if (mn && !anh_has(&near, mn)) anh_add(&near, strdup(mn));
+        if (mn && !anh_has(&near, mn)) anh_add(&near, sp_xstrdup(mn));
       }
     }
   }
@@ -51494,7 +51494,7 @@ static void type_rescue_bindings(Compiler *c) {
       if (arms[rn].spec < 0) arms[rn].spec = bare_rescue_spec_cid(c, id);
       rn++;
     }
-    int *rescue_ids = malloc(sizeof(int) * (size_t)(rn ? rn : 1));
+    int *rescue_ids = sp_xmalloc(sizeof(int) * (size_t)(rn ? rn : 1));
     for (int i = 0; i < rn; i++) rescue_ids[i] = arms[i].id;
     for (int i = 0; i < rn; i++) {
       /* unanimity across every same-name rescue arm in the same scope */
@@ -51637,14 +51637,14 @@ static void an_phase_class_structure(Compiler *c) {
       if (!built) {
         built = 1;
         par = an_parent_map(nt);
-        sc_at = calloc((size_t)c->nscopes + 1, sizeof(int));
+        sc_at = sp_xcalloc((size_t)c->nscopes + 1, sizeof(int));
         int nloc = 0;
         for (int pass = 0; pass < 2 && sc_at; pass++) {
           if (pass == 1) {
             for (int s = 0; s < c->nscopes; s++) sc_at[s + 1] += sc_at[s];
             sc_ids = sp_xmalloc(sizeof(int) * (size_t)(nloc > 0 ? nloc : 1));
           }
-          int *fill = pass == 1 ? calloc((size_t)c->nscopes, sizeof(int)) : NULL;
+          int *fill = pass == 1 ? sp_xcalloc((size_t)c->nscopes, sizeof(int)) : NULL;
           if (pass == 1 && !fill) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
           for (int id = 0; id < n0; id++) {
             NodeKind k = nt_kind(nt, id);
@@ -51794,7 +51794,7 @@ static void an_phase_class_structure(Compiler *c) {
               keeps |= pm && pm->blk_param && pm->blk_param[0] && !pm->yields;
             }
             if (!(n ? keeps : super_new_init_any(c, s, 1))) continue;
-            s->blk_param = strdup("__sblk__");
+            s->blk_param = sp_xstrdup("__sblk__");
             LocalVar *sblk = scope_local_intern(s, s->blk_param);
             if (sblk) { lv_set_type(sblk, TY_PROC); sblk->is_param = 1; }
             changed = 1;
@@ -51906,8 +51906,8 @@ static void desugar_ivar_reflection_self_recv(Compiler *c) {
     int sid = nt_new_node(ntm, "SelfNode");
     nt_set_self_receiver(ntm, id, sid);
     if (npend == cap) { cap = cap ? cap * 2 : 8;
-      self_ids = realloc(self_ids, (size_t)cap * sizeof(int));
-      self_scopes = realloc(self_scopes, (size_t)cap * sizeof(int)); }
+      self_ids = sp_xrealloc(self_ids, (size_t)cap * sizeof(int));
+      self_scopes = sp_xrealloc(self_scopes, (size_t)cap * sizeof(int)); }
     self_ids[npend] = sid; self_scopes[npend] = c->nscope[id]; npend++;
   }
   if (ntm->count != nend) comp_grow_node_arrays(c);
@@ -51955,8 +51955,8 @@ static void desugar_struct_builtin_self_recv(Compiler *c) {
     int sid = nt_new_node(ntm, "SelfNode");
     nt_set_self_receiver(ntm, id, sid);
     if (npend == cap) { cap = cap ? cap * 2 : 8;
-      self_ids = realloc(self_ids, (size_t)cap * sizeof(int));
-      self_scopes = realloc(self_scopes, (size_t)cap * sizeof(int)); }
+      self_ids = sp_xrealloc(self_ids, (size_t)cap * sizeof(int));
+      self_scopes = sp_xrealloc(self_scopes, (size_t)cap * sizeof(int)); }
     self_ids[npend] = sid; self_scopes[npend] = c->nscope[id]; npend++;
   }
   if (ntm->count != nend) comp_grow_node_arrays(c);
@@ -51967,8 +51967,8 @@ static void desugar_struct_builtin_self_recv(Compiler *c) {
 static void fwd_edge_add(int **from, int **to, int *n, int *cap, int f, int t) {
   if (*n == *cap) {
     *cap *= 2;
-    *from = (int *)realloc(*from, sizeof(int) * (size_t)*cap);
-    *to = (int *)realloc(*to, sizeof(int) * (size_t)*cap);
+    *from = (int *)sp_xrealloc(*from, sizeof(int) * (size_t)*cap);
+    *to = (int *)sp_xrealloc(*to, sizeof(int) * (size_t)*cap);
     if (!*from || !*to) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   }
   (*from)[*n] = f; (*to)[*n] = t; (*n)++;
@@ -51993,8 +51993,8 @@ static void an_phase_block_inline(Compiler *c) {
      receiver == id; blk_arg_expr[id] -- a `&arg` forwards id. They answer the
      per-read "approved use?" test below in O(1) instead of an inner whole-table
      scan (which made the escape analysis O(methods * reads * nodes)). */
-  char *blk_call_recv = (char *)calloc((size_t)c->nt->count, 1);
-  char *blk_arg_expr = (char *)calloc((size_t)c->nt->count, 1);
+  char *blk_call_recv = (char *)sp_xcalloc((size_t)c->nt->count, 1);
+  char *blk_arg_expr = (char *)sp_xcalloc((size_t)c->nt->count, 1);
   /* blk_cond_pred[id] -- id is the condition of an if/unless/while/until.
      A bare `blk` there asks only "was a block given?", which emit_cond answers
      at the inline site without naming the slot. It is not an approved use (the
@@ -52006,7 +52006,7 @@ static void an_phase_block_inline(Compiler *c) {
      block's value like any other read. Naming the boolean contexts also makes
      the failure direction the safe one -- a node type left out is read as a
      value use, which lowers a method that need not have been. */
-  char *blk_cond_pred = (char *)calloc((size_t)c->nt->count, 1);
+  char *blk_cond_pred = (char *)sp_xcalloc((size_t)c->nt->count, 1);
   for (int p = 0; blk_cond_pred && p < c->nt->count; p++) {
     const char *cty = nt_type(c->nt, p);
     NodeKind ck = nt_kind(c->nt, p);
@@ -52123,10 +52123,10 @@ static void an_phase_block_inline(Compiler *c) {
      reverse scan, and the name-keyed memo in an_user_defines_or_reads -- which
      stands down while the index is unfrozen -- is live for them. */
   comp_scope_index_set_frozen(1);
-  char *inline_cand = (char *)calloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), 1);
+  char *inline_cand = (char *)sp_xcalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), 1);
   int cfwd = 64, nfwd = 0;
-  int *fwd_from = (int *)malloc(sizeof(int) * (size_t)cfwd);
-  int *fwd_to = (int *)malloc(sizeof(int) * (size_t)cfwd);
+  int *fwd_from = (int *)sp_xmalloc(sizeof(int) * (size_t)cfwd);
+  int *fwd_to = (int *)sp_xmalloc(sizeof(int) * (size_t)cfwd);
   for (int mi = 0; mi < c->nscopes; mi++) {
     Scope *m = &c->scopes[mi];
     /* (a define_method block's method with an environment runs its prologue, which loads it: never spliced) */
@@ -52554,7 +52554,7 @@ static int an_settle_seed_boxes(Compiler *c) {
   }
   for (int k = 0; k < c->nclasses; k++) held |= c->classes[k].ivar_box_held;
   if (!held) return 0;
-  int *pins = (int *)malloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
+  int *pins = (int *)sp_xmalloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
   for (int k = 0; k < c->nclasses; k++) pins[k] = c->classes[k].n_rbs_pin_ivars;
   int nclasses = c->nclasses;
   g_seed_box_settled = 1;
@@ -53089,7 +53089,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
        int anchors dominate it settles to int; a genuinely heterogeneous ivar
        re-widens and stays poly. Bounded narrowing over the lattice. */
     int rcap = 16, nrec = 0;
-    int *recCi = (int *)malloc(sizeof(int) * rcap), *recIv = (int *)malloc(sizeof(int) * rcap);
+    int *recCi = (int *)sp_xmalloc(sizeof(int) * rcap), *recIv = (int *)sp_xmalloc(sizeof(int) * rcap);
     int *nsoff = (int *)malloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
     char *nsbad = nsoff ? an_ivar_nonscalar_table(c, nsoff) : NULL;
     for (int ci = 0; ci < c->nclasses; ci++)
@@ -53109,7 +53109,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
             (!c->classes[ci].ivars[iv] ||
              !class_ivar_pinned(&c->classes[ci], c->classes[ci].ivars[iv]))) {
           ivar_set_type(&c->classes[ci], iv, TY_UNKNOWN); any = 1;
-          if (nrec >= rcap) { rcap *= 2; recCi = realloc(recCi, sizeof(int) * rcap); recIv = realloc(recIv, sizeof(int) * rcap); }
+          if (nrec >= rcap) { rcap *= 2; recCi = sp_xrealloc(recCi, sizeof(int) * rcap); recIv = sp_xrealloc(recIv, sizeof(int) * rcap); }
           recCi[nrec] = ci; recIv[nrec] = iv; nrec++;
         }
     for (int s = 0; s < c->nscopes; s++) {
@@ -53125,14 +53125,14 @@ static void an_phase_infer_fixpoint(Compiler *c) {
        poly and re-poisons the ivars this loop just re-narrowed. Reset and
        re-clear them per iteration exactly like the ivars. */
     int lcap = 16, nlrec = 0;
-    int *recLs = (int *)malloc(sizeof(int) * lcap), *recLi = (int *)malloc(sizeof(int) * lcap);
+    int *recLs = (int *)sp_xmalloc(sizeof(int) * lcap), *recLi = (int *)sp_xmalloc(sizeof(int) * lcap);
     for (int s = 0; s < c->nscopes; s++) {
       Scope *sc = &c->scopes[s];
       for (int i = 0; i < sc->nlocals; i++) {
         LocalVar *lv = &sc->locals[i];
         if (lv->type != TY_POLY || lv->is_param || lv->is_block_param) continue;
         lv_set_type(lv, TY_UNKNOWN); why_reset(&lv->why); any = 1;
-        if (nlrec >= lcap) { lcap *= 2; recLs = realloc(recLs, sizeof(int) * lcap); recLi = realloc(recLi, sizeof(int) * lcap); }
+        if (nlrec >= lcap) { lcap *= 2; recLs = sp_xrealloc(recLs, sizeof(int) * lcap); recLi = sp_xrealloc(recLi, sizeof(int) * lcap); }
         recLs[nlrec] = s; recLi[nlrec] = i; nlrec++;
       }
     }
@@ -53154,7 +53154,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
        not inferred, and stay put either way. */
     int rrcap = 16, nrrec = 0;
     ACallTargets rtg = { NULL, 0, 0, -1, 0 };
-    int *recRs = (int *)malloc(sizeof(int) * rrcap);
+    int *recRs = (int *)sp_xmalloc(sizeof(int) * rrcap);
     const NodeTable *rnt = c->nt;
     NT_FOREACH_KIND(rnt, NK_InstanceVariableWriteNode, w) {
       int wv = nt_ref(rnt, w, "value");
@@ -53182,19 +53182,19 @@ static void an_phase_infer_fixpoint(Compiler *c) {
         for (int q = 0; q < nrrec && !seen; q++) if (recRs[q] == mi) seen = 1;
         if (seen) continue;
         scope_set_ret(sc, TY_UNKNOWN); any = 1;
-        if (nrrec >= rrcap) { rrcap *= 2; recRs = (int *)realloc(recRs, sizeof(int) * rrcap); }
+        if (nrrec >= rrcap) { rrcap *= 2; recRs = (int *)sp_xrealloc(recRs, sizeof(int) * rrcap); }
         recRs[nrrec++] = mi;
       }
     }
     free(rtg.v);
     if (AN_PASS("reset_locked_iter_block_params", reset_locked_iter_block_params(c))) any = 1;
     if (any) {
-      TyKind *prev = (TyKind *)malloc(sizeof(TyKind) * (nrec > 0 ? nrec : 1));
-      TyKind *lprev = (TyKind *)malloc(sizeof(TyKind) * (nlrec > 0 ? nlrec : 1));
+      TyKind *prev = (TyKind *)sp_xmalloc(sizeof(TyKind) * (nrec > 0 ? nrec : 1));
+      TyKind *lprev = (TyKind *)sp_xmalloc(sizeof(TyKind) * (nlrec > 0 ? nlrec : 1));
       /* post-derive snapshots of the previous iteration, for the fixed-cycle
          exit below */
-      TyKind *prevd = (TyKind *)malloc(sizeof(TyKind) * (nrec > 0 ? nrec : 1));
-      TyKind *lprevd = (TyKind *)malloc(sizeof(TyKind) * (nlrec > 0 ? nlrec : 1));
+      TyKind *prevd = (TyKind *)sp_xmalloc(sizeof(TyKind) * (nrec > 0 ? nrec : 1));
+      TyKind *lprevd = (TyKind *)sp_xmalloc(sizeof(TyKind) * (nlrec > 0 ? nlrec : 1));
       int have_prevd = 0;
       /* Every class's ivar slots, flagged where this loop re-clears them, and
          a snapshot of their types: infer_inherited_ivars below re-fills an
@@ -53202,19 +53202,19 @@ static void an_phase_infer_fixpoint(Compiler *c) {
          ivar) every round, the way the re-derive pair does, and only a
          change to a slot NOT re-cleared counts toward the fixed-cycle exit. */
       int ivncls = c->nclasses;
-      int *ivoff = (int *)malloc(sizeof(int) * (size_t)(ivncls + 1));
+      int *ivoff = (int *)sp_xmalloc(sizeof(int) * (size_t)(ivncls + 1));
       ivoff[0] = 0;
       for (int ci = 0; ci < ivncls; ci++) ivoff[ci + 1] = ivoff[ci] + c->classes[ci].nivars;
-      char *ivrec = (char *)calloc((size_t)ivoff[ivncls] + 1, 1);
-      TyKind *ivsnap = (TyKind *)malloc(sizeof(TyKind) * (size_t)(ivoff[ivncls] + 1));
+      char *ivrec = (char *)sp_xcalloc((size_t)ivoff[ivncls] + 1, 1);
+      TyKind *ivsnap = (TyKind *)sp_xmalloc(sizeof(TyKind) * (size_t)(ivoff[ivncls] + 1));
       for (int k = 0; k < nrec; k++) ivrec[ivoff[recCi[k]] + recIv[k]] = 1;
       /* The same for returns: infer_return_types re-fills a return the loop
          reset every round, so only a change to one it did not reset counts,
          and the reset ones join the fixed-cycle test. */
       int rsn = c->nscopes;
-      char *rsrec = (char *)calloc((size_t)rsn + 1, 1);
-      TyKind *rssnap = (TyKind *)malloc(sizeof(TyKind) * (size_t)(rsn + 1));
-      TyKind *rprevd = (TyKind *)malloc(sizeof(TyKind) * (nrrec > 0 ? nrrec : 1));
+      char *rsrec = (char *)sp_xcalloc((size_t)rsn + 1, 1);
+      TyKind *rssnap = (TyKind *)sp_xmalloc(sizeof(TyKind) * (size_t)(rsn + 1));
+      TyKind *rprevd = (TyKind *)sp_xmalloc(sizeof(TyKind) * (nrrec > 0 ? nrrec : 1));
       int have_rprevd = 0;
       for (int k = 0; k < nrrec; k++) rsrec[recRs[k]] = 1;
       AnRoundCap rc = { 128, 0, 0, NULL, 0 };
@@ -54175,7 +54175,7 @@ static int an_lower_yielders(Compiler *c) {
          and it is what "the block answered something only the call site
          knows" has meant everywhere else. */
       scope_set_ret(m, m->lowered_carries_block_value ? TY_POLY : TY_INT);
-    if (!m->blk_param) m->blk_param = strdup("__yblk__");
+    if (!m->blk_param) m->blk_param = sp_xstrdup("__yblk__");
     LocalVar *yblk = scope_local_intern(m, m->blk_param);
     if (yblk) {
       lv_set_type(yblk, TY_PROC);
@@ -54228,7 +54228,7 @@ static void an_phase_procs(Compiler *c) {
        poly so any tail coerces (the __enum_to_a driver discards it either way). */
     int is_struct = m->class_id >= 0 && c->classes[m->class_id].is_struct;
     scope_set_ret(m, is_struct ? ty_object(m->class_id) : TY_POLY);
-    m->blk_param = strdup("__yblk__");
+    m->blk_param = sp_xstrdup("__yblk__");
     LocalVar *yblk = scope_local_intern(m, "__yblk__");
     if (yblk) { lv_set_type(yblk, TY_PROC); yblk->is_param = 1; { yblk->is_cell = 1; comp_touch_scope(yblk->owner); } }
   }
@@ -55129,14 +55129,14 @@ static void prci_build(Compiler *c, PRCallIdx *x) {
   int cap = 1;
   for (int u = comp_kind_first(c, NK_CallNode); u >= 0; u = comp_kind_next(c, u)) cap++;
   x->nc = x->nb = x->nal = x->nsc = 0;
-  x->calls = (int *)malloc(sizeof(int) * (size_t)cap);
-  x->cname = (const char **)malloc(sizeof(char *) * (size_t)cap);
-  x->byname = (int *)malloc(sizeof(int) * (size_t)cap);
-  x->aliased = (int *)malloc(sizeof(int) * (size_t)cap);
-  x->buf = (int *)malloc(sizeof(int) * (size_t)cap * 3);
-  x->scopes = (int *)malloc(sizeof(int) * (size_t)(c->nscopes + 1));
-  x->sname = (const char **)malloc(sizeof(char *) * (size_t)(c->nscopes + 1));
-  x->sbuf = (int *)malloc(sizeof(int) * (size_t)(c->nscopes + 1) * 2);
+  x->calls = (int *)sp_xmalloc(sizeof(int) * (size_t)cap);
+  x->cname = (const char **)sp_xmalloc(sizeof(char *) * (size_t)cap);
+  x->byname = (int *)sp_xmalloc(sizeof(int) * (size_t)cap);
+  x->aliased = (int *)sp_xmalloc(sizeof(int) * (size_t)cap);
+  x->buf = (int *)sp_xmalloc(sizeof(int) * (size_t)cap * 3);
+  x->scopes = (int *)sp_xmalloc(sizeof(int) * (size_t)(c->nscopes + 1));
+  x->sname = (const char **)sp_xmalloc(sizeof(char *) * (size_t)(c->nscopes + 1));
+  x->sbuf = (int *)sp_xmalloc(sizeof(int) * (size_t)(c->nscopes + 1) * 2);
   for (int u = comp_kind_first(c, NK_CallNode); u >= 0; u = comp_kind_next(c, u)) {
     if (nt_kind(nt, u) != NK_CallNode) continue;
     const char *un = nt_str(nt, u, "name");
@@ -55674,8 +55674,8 @@ static void an_phase_proc_returns(Compiler *c) {
           block_sig(c, nt_ref(nt, blk, "parameters"), 0, &bsig);
           int np = bsig.P + bsig.O + bsig.Q, nb = np + bsig.nk;
           if (!bs || nb == 0) continue;
-          TyKind *pos = calloc((size_t)nb, sizeof(TyKind));
-          char *absent = calloc((size_t)np + 1, 1);
+          TyKind *pos = sp_xcalloc((size_t)nb, sizeof(TyKind));
+          char *absent = sp_xcalloc((size_t)np + 1, 1);
           const char *un = nt_str(nt, u, "name");
           if (un && sp_streq(un, "instance_exec")) {
             int a = nt_ref(nt, u, "arguments"); int an = 0;
@@ -56972,7 +56972,7 @@ static void an_phase_reconcile_check(Compiler *c) {
      these calls answers the widened type too, and so does its own caller. One
      pass left `def m = self.class.key` declared sp_sym while the dispatch it
      returns had become sp_RbVal, which does not compile (#4053). */
-  char *wnode = calloc((size_t)c->nt->count, 1);
+  char *wnode = sp_xcalloc((size_t)c->nt->count, 1);
   for (int wround = 0; wround < 8; wround++) {
   int wdid = 0;
   for (int s = 0; s < c->nscopes; s++) {
@@ -57475,7 +57475,7 @@ void analyze_program(Compiler *c) {
      constructor the C left out (#10643). */
   {
     int nk = c->nclasses;
-    unsigned char *was = malloc((size_t)(nk ? nk : 1) * 3);
+    unsigned char *was = sp_xmalloc((size_t)(nk ? nk : 1) * 3);
     for (int k = 0; k < nk; k++) {
       was[3 * k] = (unsigned char)c->classes[k].instantiated;
       was[3 * k + 1] = (unsigned char)c->classes[k].ctor_site;

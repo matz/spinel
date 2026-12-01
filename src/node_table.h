@@ -1318,10 +1318,28 @@ NodeTable *sp_parse_snippet_in(const char *src, const SnipFrame *f);
 /* What the driver's flags ask of the parse, the analysis and codegen:
    src/main.c sets them, spinel_parse.c defines them. A string is a path to
    write, or NULL. */
-extern int g_opt_debug, g_opt_line_map, g_opt_positions, g_opt_warn_widen, g_opt_check_stores,
-           g_opt_defer_refusals, g_opt_emit_types_keep_c, g_opt_strict_rbs, g_opt_warn_verbose;
-extern const char *g_opt_emit_types, *g_opt_emit_rbs, *g_opt_emit_symbol_map, *g_opt_profile_symbol_map,
-                  *g_opt_rbs_seed, *g_opt_eval_path;
+typedef struct {
+  int debug, line_map, positions, warn_widen, check_stores,
+      defer_refusals, emit_types_keep_c, strict_rbs, warn_verbose;
+  const char *emit_types, *emit_rbs, *emit_symbol_map, *profile_symbol_map,
+             *rbs_seed, *eval_path;
+} SpCliOpts;
+extern SpCliOpts g_opt;
+#define g_opt_debug              (g_opt.debug)
+#define g_opt_line_map           (g_opt.line_map)
+#define g_opt_positions          (g_opt.positions)
+#define g_opt_warn_widen         (g_opt.warn_widen)
+#define g_opt_check_stores       (g_opt.check_stores)
+#define g_opt_defer_refusals     (g_opt.defer_refusals)
+#define g_opt_emit_types_keep_c  (g_opt.emit_types_keep_c)
+#define g_opt_strict_rbs         (g_opt.strict_rbs)
+#define g_opt_warn_verbose       (g_opt.warn_verbose)
+#define g_opt_emit_types         (g_opt.emit_types)
+#define g_opt_emit_rbs           (g_opt.emit_rbs)
+#define g_opt_emit_symbol_map    (g_opt.emit_symbol_map)
+#define g_opt_profile_symbol_map (g_opt.profile_symbol_map)
+#define g_opt_rbs_seed           (g_opt.rbs_seed)
+#define g_opt_eval_path          (g_opt.eval_path)
 
 
 /* ---- a scope's local names ----

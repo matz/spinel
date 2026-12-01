@@ -20,16 +20,8 @@
 static int narrow_int_table_ivars(Compiler *c, int in_round);  /* declared early: the fixpoint calls it */
 int callee_param_is_declared_kwarg(Compiler *c, Scope *m, const char *name);
 
-/* --int-overflow=promote flag; see analyze.h. Default off. */
-int g_promote_mode = 0;
-int g_wrap_mode = 0;
-int g_no_bigint = 0;
-/* --exceptions=abort (src/main.c): the constructs that need a frame to catch an exception are refused */
-int g_exc_abort = 0;
-int g_target_wasi = 0;
-int g_gc_none = 0;
-int g_plan_check = 0;
-int g_arm_check = 0;
+/* Build-mode and verification flags; see analyze.h. Default all off. */
+SpBuildModes g_mode;
 
 /* Post-convergence bind pass: lets an empty array-literal argument fill a
    parameter that stayed UNKNOWN through the fixpoint (see bind_call_params);

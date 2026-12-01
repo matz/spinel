@@ -85,14 +85,8 @@ int comp_scalar_literal_chain_bottom(const NodeTable *nt, int v) {
   return -1;
 }
 
-/* see compiler.h: every change of a table infer_type reads */
-unsigned long comp_ty_edits;
-unsigned long comp_global_moves, comp_slot_global_moves;
-/* the owners' versions (compiler.h): per scope, per class, and the program's */
-unsigned long *comp_scope_ver, *comp_class_ver, comp_global_ver;
-int *comp_touch_count, *comp_lv_touch_count;
-int comp_scope_ver_cap, comp_class_ver_cap;
-int *comp_touch_log;
+/* see compiler.h: slot-owner versions and table generation counters */
+CompVerState g_cver;
 int comp_ref_owner(Compiler *c, TyRef r) {
   uintptr_t p = (uintptr_t)r;
   for (int k = 0; k < c->nclasses; k++) {
@@ -3175,7 +3169,6 @@ static void vis_table_set(char ***names, int **kinds, int *n, int *cap, const ch
   (*n)++;
 }
 
-unsigned comp_vis_gen = 0;   /* bumped when a visibility or an undef table changes (the respond_to? lists' memo stamp) */
 void comp_method_vis_set(ClassInfo *ci, const char *name, int kind) {
   comp_vis_gen++;
   vis_table_set(&ci->vis_names, &ci->vis_kinds, &ci->nvis, &ci->cvis, name, kind);
@@ -3737,8 +3730,6 @@ static void name_append(char ***list, int *n, int *cap, const char *name) {
 void comp_def_asked_add(Compiler *c, const char *name) {
   if (name) name_add(&c->def_asked, &c->ndef_asked, &c->cdef_asked, name);
 }
-unsigned comp_instantiated_gen = 0;
-unsigned comp_table_gen = 0;   /* bumped when a reader, writer or alias table grows or a class-variable table changes (poly-candidate memo stamp) */
 void comp_add_reader(ClassInfo *ci, const char *name) {
   comp_table_gen++;
   name_add_ix(&ci->readers, &ci->nreaders, &ci->creaders, &ci->readers_ix, name);

@@ -79,44 +79,37 @@ int pivs_callables(Compiler *c, int call, int *out, int cap);
 /* Frees the facts poly_ivar_set_reaches keeps on the compiler (c->pivs). */
 void pivs_facts_free(Compiler *c);
 
-/* Set by main.c from --int-overflow=promote. In promote mode the analyzer is
-   free to widen accumulating int locals to bigint more aggressively (e.g. block
-   iteration loops, not just `while`), since the overflow-raising int macros are
-   exactly what promote mode is asking us to avoid. Off (0) for raise/wrap, so
-   the default gates and optcarrot (which pins wrap) see no behavior change. */
-extern int g_promote_mode;
-/* --int-overflow=wrap: an Integer stays a machine integer, wrapping; no
-   local is widened to Bignum by the loop-growth detectors */
-extern int g_wrap_mode;
-/* --no-bigint: no value may be a Bignum. The loop-growth detectors leave
-   accumulating locals at Integer (their overflow raises, as anywhere else in
-   raise mode), and a value that could only be a Bignum -- a literal past
-   sp_int, a constant power that overflows -- is refused at compile time
-   (refuse_bigint_values). For targets where the bigint runtime does not fit. */
-extern int g_no_bigint;
+/* Build-mode and verification flags set by src/main.c (defined in analyze.c):
+   --int-overflow=promote/wrap, --no-bigint, --exceptions=abort,
+   --target=wasm32-wasi, --gc=none, --plan-check (#7100), --arm-check (#7483). */
+typedef struct {
+  int promote_mode;
+  int wrap_mode;
+  int no_bigint;
+  int exc_abort;
+  int target_wasi;
+  int gc_none;
+  int plan_check;
+  int arm_check;
+} SpBuildModes;
+extern SpBuildModes g_mode;
+#define g_promote_mode (g_mode.promote_mode)
+#define g_wrap_mode    (g_mode.wrap_mode)
+#define g_no_bigint    (g_mode.no_bigint)
+#define g_exc_abort    (g_mode.exc_abort)
+#define g_target_wasi  (g_mode.target_wasi)
+#define g_gc_none      (g_mode.gc_none)
+#define g_plan_check   (g_mode.plan_check)
+#define g_arm_check    (g_mode.arm_check)
 void an_rat_boxed_mark(int id);
 int an_rat_boxed(int id);
 int an_rat_value(Compiler *c, int n);
 int an_rat_operand(Compiler *c, int n, int infer);
 int an_step_rat_bound(Compiler *c, int id, int infer);
 int an_range_step_rat(Compiler *c, int id, int infer);
-extern int g_exc_abort;   /* --exceptions=abort (src/main.c) */
-extern int g_target_wasi; /* --target=wasm32-wasi (src/main.c) */
-extern int g_gc_none;     /* --gc=none (src/main.c) */
 /* is a def's value (the Symbol it names) used? par: an_parent_map */
 int an_def_value_used(const NodeTable *nt, const int *par, int v);
 int *an_parent_map(const NodeTable *nt);
-
-/* Set by main.c from --plan-check (#7100): inference records, per call node,
-   the builtin-op row it answered the call with (c->bop_inf), and codegen
-   reports on stderr every call it emitted through a row inference did not
-   choose. Off in every normal build. */
-extern int g_plan_check;
-/* --arm-check (#7483): each per-arm re-typing codegen runs (arm_body_infer)
-   is held against the fact the analysis recorded for it (an_arm_facts);
-   a missing fact or a type that differs is reported on stderr. Off in
-   every normal build; the C is the same either way. */
-extern int g_arm_check;
 /* the per-arm facts (analyze_arm.c, #7483) */
 typedef struct ArmFact { int block; TyKind kind; int n; int *nodes; TyKind *types; } ArmFact;
 void an_arm_facts(Compiler *c);

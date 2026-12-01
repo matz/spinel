@@ -7499,10 +7499,7 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   return nt;
 }
 
-int g_opt_debug, g_opt_line_map, g_opt_positions, g_opt_warn_widen, g_opt_check_stores,
-    g_opt_defer_refusals, g_opt_emit_types_keep_c, g_opt_strict_rbs, g_opt_warn_verbose;
-const char *g_opt_emit_types, *g_opt_emit_rbs, *g_opt_emit_symbol_map, *g_opt_profile_symbol_map,
-           *g_opt_rbs_seed, *g_opt_eval_path;
+SpCliOpts g_opt;
 
 /* Whether flatten stamps each node's position (node_line / node_file /
    node_col, and its end where a report reads it), as the debug and report

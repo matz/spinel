@@ -360,6 +360,49 @@ int desugar_json_state_to_json(Compiler *c) {
   return changed;
 }
 
+/* A bare `super` in a Data's or keyword_init Struct's `initialize(**kw)`
+   passes the keywords on, as CRuby's zsuper does: `super(**kw)`. The
+   member constructor reads keywords there, and the bare form handed it
+   nothing, so every member was nil. */
+int desugar_kw_init_zsuper(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  const int *par = NULL;
+  for (int mi = 1; mi < c->nscopes; mi++) {
+    Scope *s = &c->scopes[mi];
+    if (!s->name || !sp_streq(s->name, "initialize") || s->def_node < 0 || s->class_id < 0 || s->is_cmethod) continue;
+    ClassInfo *ci = &c->classes[s->class_id];
+    if (!ci->is_data && !(ci->is_struct && comp_class_kw_init(c, s->class_id))) continue;
+    if (s->kwrest_idx < 0 || s->nparams != 1 || !s->pnames[0] || s->pnames[0][0] == '*') continue;
+    if (!par) par = comp_parent_map(c);
+    for (int id = s->def_node + 1; id < nt->count; id++) {
+      if (nt_kind(nt, id) != NK_ForwardingSuperNode || nt_ref(nt, id, "block") >= 0) continue;
+      int q = par[id], own = 0;
+      for (; q >= 0; q = par[q]) {
+        if (q == s->def_node) { own = 1; break; }
+        NodeKind qk = nt_kind(nt, q);
+        if (nt_is_scope_owner_kind(qk) || qk == NK_BlockNode || qk == NK_LambdaNode) break;
+      }
+      if (!own) continue;
+      int rd = nt_new_node(nt, "LocalVariableReadNode"), as = nt_new_node(nt, "AssocSplatNode");
+      int kh = nt_new_node(nt, "KeywordHashNode"), args = nt_new_node(nt, "ArgumentsNode");
+      if (rd < 0 || as < 0 || kh < 0 || args < 0) continue;
+      nt_node_set_str(nt, rd, "name", s->pnames[0]);
+      nt_node_set_int(nt, rd, "depth", 0);
+      nt_node_set_ref(nt, as, "value", rd);
+      nt_node_set_arr(nt, kh, "elements", &as, 1);
+      nt_node_set_arr(nt, args, "arguments", &kh, 1);
+      comp_grow_node_arrays(c);
+      c->nscope[rd] = c->nscope[as] = c->nscope[kh] = c->nscope[args] = c->nscope[id];
+      nt_node_reset(nt, id, "SuperNode");
+      nt_node_set_ref(nt, id, "arguments", args);
+      nt_node_set_ref(nt, id, "block", -1);
+      changed = 1;
+    }
+  }
+  return changed;
+}
+
 /* `super` in a program's initialize_dup or initialize_clone reaches
    Object's, which calls initialize_copy with the original, as CRuby's does:
    the program's initialize_copy on the class's chain, or nothing. dup and

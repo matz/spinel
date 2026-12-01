@@ -567,17 +567,78 @@ typedef struct {
         InboundQuota, ReadDataAvailable, OutboundQuota, WriteQuotaAvailable,
         NamedPipeState, NamedPipeEnd;
 } sp_w32_pipe_info;
+typedef struct { ULONG ReadMode, CompletionMode; } sp_w32_pipe_mode;
 typedef struct { union { LONG Status; PVOID Pointer; } u; ULONG_PTR Information; } sp_w32_iosb;
-typedef LONG (NTAPI *sp_w32_nqif_fn)(HANDLE, sp_w32_iosb *, PVOID, ULONG, int);
-static long sp_w32_pipe_room(HANDLE h, int *closing) {
-  static sp_w32_nqif_fn nqif;
-  static int looked;
-  if (!looked) { nqif = (sp_w32_nqif_fn)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationFile"); looked = 1; }
+typedef LONG (NTAPI *sp_w32_ntinfo_fn)(HANDLE, sp_w32_iosb *, PVOID, ULONG, int);
+static SRWLOCK sp_w32_pipe_lock = SRWLOCK_INIT;
+static long sp_w32_pipe_room(HANDLE h, int *closing, long *quota_out, int optimistic) {
+  static sp_w32_ntinfo_fn nqif, nsif;
+  static volatile LONG looked;
+  if (quota_out) *quota_out = 0;
+  if (!InterlockedCompareExchange(&looked, 0, 0)) {
+    AcquireSRWLockExclusive(&sp_w32_pipe_lock);
+    if (!looked) {
+      HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+      if (nt) {
+        nqif = (sp_w32_ntinfo_fn)(void *)GetProcAddress(nt, "NtQueryInformationFile");
+        nsif = (sp_w32_ntinfo_fn)(void *)GetProcAddress(nt, "NtSetInformationFile");
+      }
+      InterlockedExchange(&looked, 1);
+    }
+    ReleaseSRWLockExclusive(&sp_w32_pipe_lock);
+  }
   if (!nqif) return -1;
   sp_w32_iosb io; sp_w32_pipe_info pi;
+  memset(&io, 0, sizeof io);
   memset(&pi, 0, sizeof pi);
-  if (nqif(h, &io, &pi, sizeof pi, 24 /* FilePipeLocalInformation */) < 0) return -1;
+  LONG st = nqif(h, &io, &pi, sizeof pi, 24 /* FilePipeLocalInformation */);
+  if (st < 0 || st == 0x00000103L /* STATUS_PENDING */) return -1;
   *closing = pi.NamedPipeState == 4;   /* FILE_PIPE_CLOSING_STATE: the other end is gone */
+  /* The quota backing writes from this end: InboundQuota on the client end
+     (FILE_PIPE_CLIENT_END == 0), OutboundQuota on the server end. A pipe
+     created with zero quota reports nothing we can poll against. */
+  ULONG quota = pi.NamedPipeEnd == 0 ? pi.InboundQuota : pi.OutboundQuota;
+  if (quota_out) *quota_out = (long)quota;
+  if (*closing) return 0;
+  if (quota == 0) return -1;
+  /* Windows npfs.sys subtracts pending ReadFile requests on the peer end
+     from WriteQuotaAvailable: when a parent (such as CRuby's Open3.capture3)
+     has a pending read >= the pipe buffer, WriteQuotaAvailable drops to 0
+     even though the pipe is empty and waiting for our write. Distinguish an
+     empty pipe with a pending read from one holding unread bytes the way
+     Cygwin does: toggling FilePipeInformation.CompletionMode fails with
+     STATUS_PIPE_BUSY when unread bytes sit in the pipe and succeeds when the
+     pipe is empty. */
+  if (pi.WriteQuotaAvailable < quota) {
+    long fallback = optimistic ? -1 : (long)pi.WriteQuotaAvailable;
+    if (!nsif) return fallback;
+    AcquireSRWLockExclusive(&sp_w32_pipe_lock);
+    sp_w32_pipe_mode cur, alt;
+    memset(&io, 0, sizeof io);
+    memset(&cur, 0, sizeof cur);
+    LONG qm = nqif(h, &io, &cur, sizeof cur, 23 /* FilePipeInformation */);
+    if (qm < 0 || qm == 0x00000103L) {
+      ReleaseSRWLockExclusive(&sp_w32_pipe_lock);
+      return fallback;
+    }
+    alt = cur;
+    alt.CompletionMode = cur.CompletionMode ? 0 : 1;
+    memset(&io, 0, sizeof io);
+    LONG sm = nsif(h, &io, &alt, sizeof alt, 23 /* FilePipeInformation */);
+    if (sm >= 0 && sm != 0x00000103L) {
+      memset(&io, 0, sizeof io);
+      (void)nsif(h, &io, &cur, sizeof cur, 23 /* FilePipeInformation */);
+      ReleaseSRWLockExclusive(&sp_w32_pipe_lock);
+      return (long)quota;
+    }
+    ReleaseSRWLockExclusive(&sp_w32_pipe_lock);
+    if (sm == (LONG)0xC00000AE /* STATUS_PIPE_BUSY */) return (long)pi.WriteQuotaAvailable;
+    /* Cannot determine (e.g. handle lacks FILE_WRITE_ATTRIBUTES): poll assumes
+       writable rather than deadlocking against a waiting reader, whereas a
+       non-blocking write keeps the queried WriteQuotaAvailable budget so it
+       returns EAGAIN instead of blocking in WriteFile. */
+    return fallback;
+  }
   return (long)pi.WriteQuotaAvailable;
 }
 
@@ -621,7 +682,7 @@ long long sp_w32_write(int fd, const void *buf, size_t n) {
     HANDLE h = (HANDLE)_get_osfhandle(fd);
     if (GetFileType(h) == FILE_TYPE_PIPE) {
       int closing = 0;
-      long room = sp_w32_pipe_room(h, &closing);
+      long room = sp_w32_pipe_room(h, &closing, NULL, 0);
       if (closing) { errno = EPIPE; return -1; }
       if (room == 0) { errno = EAGAIN; return -1; }
       if (room > 0 && (long)k > room) k = (unsigned int)room;
@@ -900,11 +961,14 @@ static short sp_w32_poll_one(int fd, short ev) {
     case FILE_TYPE_PIPE: {
       DWORD avail = 0;
       if (ev & SP_POLLOUT) {
-        /* writable: PIPE_BUF bytes of room, as POSIX has it */
+        /* writable: PIPE_BUF bytes of room (or the full pipe buffer when it
+           is smaller than 4096), as POSIX has it */
         int closing = 0;
-        long room = sp_w32_pipe_room(h, &closing);
+        long quota = 0;
+        long room = sp_w32_pipe_room(h, &closing, &quota, 1);
+        long need = (quota > 0 && quota < 4096) ? quota : 4096;
         if (closing) re |= POLLERR;
-        else if (room < 0 || room >= 4096) re |= SP_POLLOUT;
+        else if (room < 0 || room >= need) re |= SP_POLLOUT;
       }
       if (PeekNamedPipe(h, NULL, 0, NULL, &avail, NULL)) {
         if ((ev & SP_POLLIN) && avail > 0) re |= ev & SP_POLLIN;

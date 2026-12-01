@@ -136,14 +136,27 @@ Dir.mktmpdir do |d|
 end
 r.close
 
-# :close: the child has no descriptor 3
+# whether a child holds each write end: the parent closes its own and looks
+# for EOF on the read end while the child sleeps
+def child_holds(pipes, opts)
+  pid = spawn("sleep", "10", opts)
+  held = pipes.map do |r, w|
+    w.close
+    IO.select([r], nil, nil, 2).nil?
+  end
+  Process.kill(:TERM, pid)
+  Process.wait(pid)
+  pipes.each { |r, _| r.close }
+  held
+end
+
+# the control: the child keeps the descriptor
 r, w = IO.pipe
-pid = spawn("sh", "-c", "echo x >/dev/fd/#{w.fileno}", w.fileno => :close, err: File::NULL)
-Process.wait(pid)
-p $?.success?
-w.close
-p r.read
-r.close
+p child_holds([[r, w]], w.fileno => w)
+
+# :close: the child has no such descriptor
+r, w = IO.pipe
+p child_holds([[r, w]], w.fileno => :close)
 
 # the parent keeps its descriptor
 r, w = IO.pipe
@@ -180,13 +193,7 @@ p t.value
 # each member of a group that is closed is closed
 r, w = IO.pipe
 r3, w3 = IO.pipe
-pid = spawn("sh", "-c", "echo a >/dev/fd/#{w.fileno}; echo b >/dev/fd/#{w3.fileno}", [w.fileno, w3.fileno] => :close, err: File::NULL)
-Process.wait(pid)
-w.close
-w3.close
-p r.read, r3.read
-r.close
-r3.close
+p child_holds([[r, w], [r3, w3]], [w.fileno, w3.fileno] => :close)
 
 # a source that is not open raises
 closed = IO.pipe.then { |a, b| n = a.fileno; a.close; b.close; n }

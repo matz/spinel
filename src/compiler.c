@@ -682,13 +682,13 @@ void comp_free(Compiler *c) {
   free(c->bsl.gen);
   free(c->bsl.val);
   pivs_facts_free(c);
-  free(c->vs_head); free(c->vs_tail); free(c->vs_site); free(c->vs_var); free(c->vs_next); free(c->vs_kind);
-  free(c->vs_rparent); free(c->vs_whead); free(c->vs_wnext);
-  c->vs_head = c->vs_tail = c->vs_site = c->vs_var = c->vs_next = c->vs_rparent = NULL;
-  c->vs_whead = c->vs_wnext = NULL;
-  c->vs_kind = NULL;
-  c->vs_count = c->vs_cap = 0;
-  c->vs_built = 0;
+  free(c->vs.head); free(c->vs.tail); free(c->vs.site); free(c->vs.var); free(c->vs.next); free(c->vs.kind);
+  free(c->vs.rparent); free(c->vs.whead); free(c->vs.wnext);
+  c->vs.head = c->vs.tail = c->vs.site = c->vs.var = c->vs.next = c->vs.rparent = NULL;
+  c->vs.whead = c->vs.wnext = NULL;
+  c->vs.kind = NULL;
+  c->vs.count = c->vs.cap = 0;
+  c->vs.built = 0;
   free(c->hdr_cp);
   c->hdr_cp = NULL; c->hdr_cp_n = 0;
   free(c->cbs_memo.ans);
@@ -826,13 +826,13 @@ void comp_free(Compiler *c) {
   free(c->ctr_site_node); free(c->ctr_site_kind); free(c->ctr_site_kind_of);
   free(c->oa_walked_node);
   free(c->oa_walked_kind);
-  free(c->lvw_head); free(c->lvw_next);
-  free(c->lvws_head); free(c->lvws_next);
-  free(c->kind_head); free(c->kind_tail); free(c->kind_next);
-  free(c->sret_head); free(c->sret_next);
-  free(c->scall_head); free(c->scall_next);
-  free(c->bcall_head); free(c->bcall_next);
-  free(c->ret_head); free(c->ret_next);
+  free(c->lvw.head); free(c->lvw.next);
+  free(c->lvws.head); free(c->lvws.next);
+  free(c->kind_ix.head); free(c->kind_ix.tail); free(c->kind_ix.next);
+  free(c->sret.head); free(c->sret.next);
+  free(c->scall.head); free(c->scall.next);
+  free(c->bcall.head); free(c->bcall.next);
+  free(c->ret_ix.head); free(c->ret_ix.next);
   free(c->cell_writes.w); free(c->cell_writes.seed);
   analyze_caches_free(c);
   analyze_infer_caches_free(c);
@@ -5406,9 +5406,9 @@ static void lvw_build_common(Compiler *c, int by_scope) {
   int n = nt->count;
   int nb = 16;
   while (nb < total * 2 && nb < (1 << 22)) nb <<= 1;
-  int **headp = by_scope ? &c->lvws_head : &c->lvw_head;
-  int **nextp = by_scope ? &c->lvws_next : &c->lvw_next;
-  int *builtp = by_scope ? &c->lvws_built : &c->lvw_built;
+  int **headp = by_scope ? &c->lvws.head : &c->lvw.head;
+  int **nextp = by_scope ? &c->lvws.next : &c->lvw.next;
+  int *builtp = by_scope ? &c->lvws.built : &c->lvw.built;
   free(*headp); free(*nextp);
   if (!comp_chain_alloc(headp, nextp, nb, n, builtp)) return;
   int *head = *headp, *next = *nextp;
@@ -5431,26 +5431,26 @@ static void lvw_build_common(Compiler *c, int by_scope) {
     head[b] = w;
   }
   if (by_scope) {
-    c->lvws_nbuckets = nb;
-    c->lvws_count = n;
-    c->lvws_version = nt->lvw_ver;
-    c->lvws_rewrites = c->nscope_rewrites;
-    c->lvws_built = 1;
+    c->lvws.nbuckets = nb;
+    c->lvws.count = n;
+    c->lvws.version = nt->lvw_ver;
+    c->lvws.rewrites = c->nscope_rewrites;
+    c->lvws.built = 1;
   } else {
-    c->lvw_nbuckets = nb;
-    c->lvw_count = n;
-    c->lvw_version = nt->lvw_ver;
-    c->lvw_built = 1;
+    c->lvw.nbuckets = nb;
+    c->lvw.count = n;
+    c->lvw.version = nt->lvw_ver;
+    c->lvw.built = 1;
   }
 }
 static void lvw_build(Compiler *c) { lvw_build_common(c, 0); }
 int comp_lvw_first(Compiler *c, const char *name) {
-  if (!c->lvw_built || c->lvw_version != c->nt->lvw_ver) lvw_build(c);
-  if (!c->lvw_built) return -1;
-  return c->lvw_head[sp_strhash(name) & (unsigned)(c->lvw_nbuckets - 1)];
+  if (!c->lvw.built || c->lvw.version != c->nt->lvw_ver) lvw_build(c);
+  if (!c->lvw.built) return -1;
+  return c->lvw.head[sp_strhash(name) & (unsigned)(c->lvw.nbuckets - 1)];
 }
 int comp_lvw_next(const Compiler *c, int w) {
-  return (w >= 0 && w < c->lvw_count) ? c->lvw_next[w] : -1;
+  return (w >= 0 && w < c->lvw.count) ? c->lvw.next[w] : -1;
 }
 
 /* The (scope, name)-keyed sibling of the index above. Machine-generated
@@ -5461,13 +5461,13 @@ int comp_lvw_next(const Compiler *c, int w) {
    name/scope filters. */
 static void lvws_build(Compiler *c) { lvw_build_common(c, 1); }
 int comp_lvw_first_sc(Compiler *c, int scope_idx, const char *name) {
-  if (!c->lvws_built || c->lvws_version != c->nt->lvw_ver || c->lvws_rewrites != c->nscope_rewrites) lvws_build(c);
-  if (!c->lvws_built) return -1;
-  unsigned b = (sp_strhash(name) ^ ((unsigned)scope_idx * 2654435761u)) & (unsigned)(c->lvws_nbuckets - 1);
-  return c->lvws_head[b];
+  if (!c->lvws.built || c->lvws.version != c->nt->lvw_ver || c->lvws.rewrites != c->nscope_rewrites) lvws_build(c);
+  if (!c->lvws.built) return -1;
+  unsigned b = (sp_strhash(name) ^ ((unsigned)scope_idx * 2654435761u)) & (unsigned)(c->lvws.nbuckets - 1);
+  return c->lvws.head[b];
 }
 int comp_lvw_next_sc(const Compiler *c, int w) {
-  return (w >= 0 && w < c->lvws_count) ? c->lvws_next[w] : -1;
+  return (w >= 0 && w < c->lvws.count) ? c->lvws.next[w] : -1;
 }
 /* The writes of `name` in scope `scope_idx` that carry a value: the plain,
    `||=`, `&&=` and operator writes, one iterator over comp_lvw_first_sc's
@@ -5539,36 +5539,36 @@ int comp_collect_array_lits(Compiler *c, int x, int *out, int cap, int mode, int
    whole node table per candidate local to find the calls of one scope; this
    walks them once. */
 static void scall_build(Compiler *c) {
-  free(c->scall_head); free(c->scall_next);
+  free(c->scall.head); free(c->scall.next);
   int n = c->nt->count;
   int ns = c->nscopes > 0 ? c->nscopes : 1;
-  if (!comp_chain_alloc(&c->scall_head, &c->scall_next, ns, n, &c->scall_built)) return;
-  c->scall_nscopes = ns;
-  c->scall_count = n;
-  memset(c->scall_head, -1, sizeof(int) * (size_t)ns);
-  memset(c->scall_next, -1, sizeof(int) * (size_t)(n > 0 ? n : 1));
+  if (!comp_chain_alloc(&c->scall.head, &c->scall.next, ns, n, &c->scall.built)) return;
+  c->scall.nscopes = ns;
+  c->scall.count = n;
+  memset(c->scall.head, -1, sizeof(int) * (size_t)ns);
+  memset(c->scall.next, -1, sizeof(int) * (size_t)(n > 0 ? n : 1));
   int nc = 0;
   const int *calls = nt_nodes_of_kind(c->nt, NK_CallNode, &nc);
   for (int i = nc - 1; i >= 0; i--) {   /* reverse: chains run in node order */
     int u = calls[i];
     int si = c->nscope ? c->nscope[u] : 0;
     if (si < 0 || si >= ns) si = 0;
-    c->scall_next[u] = c->scall_head[si];
-    c->scall_head[si] = u;
+    c->scall.next[u] = c->scall.head[si];
+    c->scall.head[si] = u;
   }
-  c->scall_version = nt_kind_gen(c->nt, NK_CallNode);
-  c->scall_rewrites = c->nscope_rewrites;
-  c->scall_built = 1;
+  c->scall.version = nt_kind_gen(c->nt, NK_CallNode);
+  c->scall.rewrites = c->nscope_rewrites;
+  c->scall.built = 1;
 }
 int comp_scall_first(Compiler *c, int scope_idx) {
   unsigned kg = nt_kind_gen(c->nt, NK_CallNode);
-  if (!c->scall_built || c->scall_version != kg || c->scall_rewrites != c->nscope_rewrites ||
-      c->scall_nscopes < c->nscopes) scall_build(c);
-  if (!c->scall_built || scope_idx < 0 || scope_idx >= c->scall_nscopes) return -1;
-  return c->scall_head[scope_idx];
+  if (!c->scall.built || c->scall.version != kg || c->scall.rewrites != c->nscope_rewrites ||
+      c->scall.nscopes < c->nscopes) scall_build(c);
+  if (!c->scall.built || scope_idx < 0 || scope_idx >= c->scall.nscopes) return -1;
+  return c->scall.head[scope_idx];
 }
 int comp_scall_next(const Compiler *c, int u) {
-  return (u >= 0 && u < c->scall_count) ? c->scall_next[u] : -1;
+  return (u >= 0 && u < c->scall.count) ? c->scall.next[u] : -1;
 }
 
 /* Every CallNode with a literal block, chained by the scope its block's
@@ -5576,15 +5576,15 @@ int comp_scall_next(const Compiler *c, int u) {
    source walk looked at every CallNode of the program per parameter; this
    walks them once. */
 static void bcall_build(Compiler *c) {
-  free(c->bcall_head); free(c->bcall_next);
+  free(c->bcall.head); free(c->bcall.next);
   const NodeTable *nt = c->nt;
   int n = nt->count;
   int ns = c->nscopes > 0 ? c->nscopes : 1;
-  if (!comp_chain_alloc(&c->bcall_head, &c->bcall_next, ns, n, &c->bcall_built)) return;
-  c->bcall_nscopes = ns;
-  c->bcall_count = n;
-  memset(c->bcall_head, -1, sizeof(int) * (size_t)ns);
-  memset(c->bcall_next, -1, sizeof(int) * (size_t)(n > 0 ? n : 1));
+  if (!comp_chain_alloc(&c->bcall.head, &c->bcall.next, ns, n, &c->bcall.built)) return;
+  c->bcall.nscopes = ns;
+  c->bcall.count = n;
+  memset(c->bcall.head, -1, sizeof(int) * (size_t)ns);
+  memset(c->bcall.next, -1, sizeof(int) * (size_t)(n > 0 ? n : 1));
   int nc = 0;
   const int *calls = nt_nodes_of_kind(nt, NK_CallNode, &nc);
   for (int i = nc - 1; i >= 0; i--) {   /* reverse: chains run in node order */
@@ -5593,35 +5593,35 @@ static void bcall_build(Compiler *c) {
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     int si = (int)(comp_scope_of(c, blk) - c->scopes);
     if (si < 0 || si >= ns) continue;
-    c->bcall_next[u] = c->bcall_head[si];
-    c->bcall_head[si] = u;
+    c->bcall.next[u] = c->bcall.head[si];
+    c->bcall.head[si] = u;
   }
-  c->bcall_version = nt->version;
-  c->bcall_built = 1;
+  c->bcall.version = nt->version;
+  c->bcall.built = 1;
 }
 int comp_bcall_first(Compiler *c, int scope_idx) {
-  if (!c->bcall_built || c->bcall_version != c->nt->version || c->bcall_count != c->nt->count ||
-      c->bcall_nscopes < c->nscopes) bcall_build(c);
-  if (!c->bcall_built || scope_idx < 0 || scope_idx >= c->bcall_nscopes) return -1;
-  return c->bcall_head[scope_idx];
+  if (!c->bcall.built || c->bcall.version != c->nt->version || c->bcall.count != c->nt->count ||
+      c->bcall.nscopes < c->nscopes) bcall_build(c);
+  if (!c->bcall.built || scope_idx < 0 || scope_idx >= c->bcall.nscopes) return -1;
+  return c->bcall.head[scope_idx];
 }
 int comp_bcall_next(const Compiler *c, int u) {
-  return (u >= 0 && u < c->bcall_count) ? c->bcall_next[u] : -1;
+  return (u >= 0 && u < c->bcall.count) ? c->bcall.next[u] : -1;
 }
 
 /* Every ReturnNode, chained by the scope it is in (comp_scope_of), in node
    order. The values a method answers through `return` were found by a
    walk over every ReturnNode of the program per method asked about. */
 static void ret_build(Compiler *c) {
-  free(c->ret_head); free(c->ret_next);
+  free(c->ret_ix.head); free(c->ret_ix.next);
   const NodeTable *nt = c->nt;
   int n = nt->count;
   int ns = c->nscopes > 0 ? c->nscopes : 1;
-  if (!comp_chain_alloc(&c->ret_head, &c->ret_next, ns, n, &c->ret_built)) return;
-  c->ret_nscopes = ns;
-  c->ret_count = n;
-  memset(c->ret_head, -1, sizeof(int) * (size_t)ns);
-  memset(c->ret_next, -1, sizeof(int) * (size_t)(n > 0 ? n : 1));
+  if (!comp_chain_alloc(&c->ret_ix.head, &c->ret_ix.next, ns, n, &c->ret_ix.built)) return;
+  c->ret_ix.nscopes = ns;
+  c->ret_ix.count = n;
+  memset(c->ret_ix.head, -1, sizeof(int) * (size_t)ns);
+  memset(c->ret_ix.next, -1, sizeof(int) * (size_t)(n > 0 ? n : 1));
   int nr = 0;
   const int *rets = nt_nodes_of_kind(nt, NK_ReturnNode, &nr);
   for (int i = nr - 1; i >= 0; i--) {   /* reverse: chains run in node order */
@@ -5629,22 +5629,22 @@ static void ret_build(Compiler *c) {
     Scope *sc = comp_scope_of(c, u);
     int si = sc ? (int)(sc - c->scopes) : -1;
     if (si < 0 || si >= ns) continue;
-    c->ret_next[u] = c->ret_head[si];
-    c->ret_head[si] = u;
+    c->ret_ix.next[u] = c->ret_ix.head[si];
+    c->ret_ix.head[si] = u;
   }
-  c->ret_version = nt_kind_gen(nt, NK_ReturnNode);
-  c->ret_rewrites = c->nscope_rewrites;
-  c->ret_built = 1;
+  c->ret_ix.version = nt_kind_gen(nt, NK_ReturnNode);
+  c->ret_ix.rewrites = c->nscope_rewrites;
+  c->ret_ix.built = 1;
 }
 int comp_ret_first(Compiler *c, int scope_idx) {
   unsigned kg = nt_kind_gen(c->nt, NK_ReturnNode);
-  if (!c->ret_built || c->ret_version != kg || c->ret_rewrites != c->nscope_rewrites ||
-      c->ret_nscopes < c->nscopes) ret_build(c);
-  if (!c->ret_built || scope_idx < 0 || scope_idx >= c->ret_nscopes) return -1;
-  return c->ret_head[scope_idx];
+  if (!c->ret_ix.built || c->ret_ix.version != kg || c->ret_ix.rewrites != c->nscope_rewrites ||
+      c->ret_ix.nscopes < c->nscopes) ret_build(c);
+  if (!c->ret_ix.built || scope_idx < 0 || scope_idx >= c->ret_ix.nscopes) return -1;
+  return c->ret_ix.head[scope_idx];
 }
 int comp_ret_next(const Compiler *c, int u) {
-  return (u >= 0 && u < c->ret_count) ? c->ret_next[u] : -1;
+  return (u >= 0 && u < c->ret_ix.count) ? c->ret_ix.next[u] : -1;
 }
 
 /* The PRES_* facts of ivar name `ivn` (c->pres.names); comp_pres_note adds
@@ -5745,41 +5745,41 @@ static int vsite_is_read(const NodeTable *nt, int n) {
 static void vsite_add(Compiler *c, VsKind k, int site, int var) {
   NodeKind vk; const char *vn; int key;
   if (!vsite_key(c, var, &vk, &vn, &key)) return;
-  if (c->vs_count == c->vs_cap) {
-    c->vs_cap = c->vs_cap ? c->vs_cap * 2 : 256;
-    c->vs_site = sp_xrealloc(c->vs_site, sizeof(int) * (size_t)c->vs_cap);
-    c->vs_var = sp_xrealloc(c->vs_var, sizeof(int) * (size_t)c->vs_cap);
-    c->vs_next = sp_xrealloc(c->vs_next, sizeof(int) * (size_t)c->vs_cap);
-    c->vs_kind = sp_xrealloc(c->vs_kind, (size_t)c->vs_cap);
+  if (c->vs.count == c->vs.cap) {
+    c->vs.cap = c->vs.cap ? c->vs.cap * 2 : 256;
+    c->vs.site = sp_xrealloc(c->vs.site, sizeof(int) * (size_t)c->vs.cap);
+    c->vs.var = sp_xrealloc(c->vs.var, sizeof(int) * (size_t)c->vs.cap);
+    c->vs.next = sp_xrealloc(c->vs.next, sizeof(int) * (size_t)c->vs.cap);
+    c->vs.kind = sp_xrealloc(c->vs.kind, (size_t)c->vs.cap);
   }
-  int e = c->vs_count++;
-  unsigned b = vsite_hash(k, vk, vn, key) & (unsigned)(c->vs_nbuckets - 1);
-  c->vs_kind[e] = (unsigned char)k;
-  c->vs_site[e] = site;
-  c->vs_var[e] = var;
-  c->vs_next[e] = c->vs_head[b];
-  c->vs_head[b] = e;
-  if (c->vs_tail[b] < 0) c->vs_tail[b] = e;
+  int e = c->vs.count++;
+  unsigned b = vsite_hash(k, vk, vn, key) & (unsigned)(c->vs.nbuckets - 1);
+  c->vs.kind[e] = (unsigned char)k;
+  c->vs.site[e] = site;
+  c->vs.var[e] = var;
+  c->vs.next[e] = c->vs.head[b];
+  c->vs.head[b] = e;
+  if (c->vs.tail[b] < 0) c->vs.tail[b] = e;
 }
 static void vsite_add_tail(Compiler *c, VsKind k, int site, int var) {
   NodeKind vk; const char *vn; int key;
   if (!vsite_key(c, var, &vk, &vn, &key)) return;
-  if (c->vs_count == c->vs_cap) {
-    c->vs_cap = c->vs_cap ? c->vs_cap * 2 : 256;
-    c->vs_site = sp_xrealloc(c->vs_site, sizeof(int) * (size_t)c->vs_cap);
-    c->vs_var = sp_xrealloc(c->vs_var, sizeof(int) * (size_t)c->vs_cap);
-    c->vs_next = sp_xrealloc(c->vs_next, sizeof(int) * (size_t)c->vs_cap);
-    c->vs_kind = sp_xrealloc(c->vs_kind, (size_t)c->vs_cap);
+  if (c->vs.count == c->vs.cap) {
+    c->vs.cap = c->vs.cap ? c->vs.cap * 2 : 256;
+    c->vs.site = sp_xrealloc(c->vs.site, sizeof(int) * (size_t)c->vs.cap);
+    c->vs.var = sp_xrealloc(c->vs.var, sizeof(int) * (size_t)c->vs.cap);
+    c->vs.next = sp_xrealloc(c->vs.next, sizeof(int) * (size_t)c->vs.cap);
+    c->vs.kind = sp_xrealloc(c->vs.kind, (size_t)c->vs.cap);
   }
-  int e = c->vs_count++;
-  unsigned b = vsite_hash(k, vk, vn, key) & (unsigned)(c->vs_nbuckets - 1);
-  c->vs_kind[e] = (unsigned char)k;
-  c->vs_site[e] = site;
-  c->vs_var[e] = var;
-  c->vs_next[e] = -1;
-  if (c->vs_tail[b] >= 0) c->vs_next[c->vs_tail[b]] = e;
-  else c->vs_head[b] = e;
-  c->vs_tail[b] = e;
+  int e = c->vs.count++;
+  unsigned b = vsite_hash(k, vk, vn, key) & (unsigned)(c->vs.nbuckets - 1);
+  c->vs.kind[e] = (unsigned char)k;
+  c->vs.site[e] = site;
+  c->vs.var[e] = var;
+  c->vs.next[e] = -1;
+  if (c->vs.tail[b] >= 0) c->vs.next[c->vs.tail[b]] = e;
+  else c->vs.head[b] = e;
+  c->vs.tail[b] = e;
 }
 static void vsite_build(Compiler *c, int toplevel) {
   const NodeTable *nt = c->nt;
@@ -5788,22 +5788,22 @@ static void vsite_build(Compiler *c, int toplevel) {
   while (nb < n && nb < (1 << 22)) nb <<= 1;
   int ncap = n > 0 ? n : 1;
   size_t sz = (size_t)ncap;
-  free(c->vs_head); free(c->vs_tail); free(c->vs_rparent); free(c->vs_whead); free(c->vs_wnext);
-  c->vs_head = malloc(sizeof(int) * (size_t)nb);
-  c->vs_tail = malloc(sizeof(int) * (size_t)nb);
-  c->vs_rparent = malloc(sz * sizeof(int));
-  c->vs_whead = malloc(sz * sizeof(int));
-  c->vs_wnext = malloc(sz * sizeof(int));
-  if (!c->vs_head || !c->vs_tail || !c->vs_rparent || !c->vs_whead || !c->vs_wnext) {
+  free(c->vs.head); free(c->vs.tail); free(c->vs.rparent); free(c->vs.whead); free(c->vs.wnext);
+  c->vs.head = malloc(sizeof(int) * (size_t)nb);
+  c->vs.tail = malloc(sizeof(int) * (size_t)nb);
+  c->vs.rparent = malloc(sz * sizeof(int));
+  c->vs.whead = malloc(sz * sizeof(int));
+  c->vs.wnext = malloc(sz * sizeof(int));
+  if (!c->vs.head || !c->vs.tail || !c->vs.rparent || !c->vs.whead || !c->vs.wnext) {
     fprintf(stderr, "spinel: out of memory\n");
     exit(1);
   }
-  c->vs_nbuckets = nb;
-  c->vs_count = 0;
-  c->vs_nodes = n;
-  c->vs_node_cap = ncap;
-  for (int b = 0; b < nb; b++) c->vs_head[b] = c->vs_tail[b] = -1;
-  for (int i = 0; i < n; i++) c->vs_rparent[i] = c->vs_whead[i] = c->vs_wnext[i] = -1;
+  c->vs.nbuckets = nb;
+  c->vs.count = 0;
+  c->vs.nodes = n;
+  c->vs.node_cap = ncap;
+  for (int b = 0; b < nb; b++) c->vs.head[b] = c->vs.tail[b] = -1;
+  for (int i = 0; i < n; i++) c->vs.rparent[i] = c->vs.whead[i] = c->vs.wnext[i] = -1;
   for (int u = n - 1; u >= 0; u--) {   /* reverse: chains run in node order */
     NodeKind k = nt_kind(nt, u);
     /* every store into a variable, its `||=` and `&&=` and a class
@@ -5811,7 +5811,7 @@ static void vsite_build(Compiler *c, int toplevel) {
     if (vsite_is_store(k)) vsite_add(c, VS_STORE, u, u);
     if (k == NK_LocalVariableWriteNode) {
       int v = nt_ref(nt, u, "value");
-      if (v >= 0 && v < n) { c->vs_wnext[u] = c->vs_whead[v]; c->vs_whead[v] = u; }
+      if (v >= 0 && v < n) { c->vs.wnext[u] = c->vs.whead[v]; c->vs.whead[v] = u; }
     }
     if (vsite_is_read(nt, u)) vsite_add(c, VS_READ, u, u);
     else if (k == NK_LocalVariableWriteNode || k == NK_InstanceVariableWriteNode || k == NK_GlobalVariableWriteNode)
@@ -5819,7 +5819,7 @@ static void vsite_build(Compiler *c, int toplevel) {
     else if (k == NK_CallNode && nt_ref(nt, u, "receiver") >= 0) {
       int r = nt_ref(nt, u, "receiver"), ru = nt_paren_single(nt, r);
       const char *un = nt_str(nt, u, "name");
-      if (ru >= 0 && ru < n) c->vs_rparent[ru] = u;
+      if (ru >= 0 && ru < n) c->vs.rparent[ru] = u;
       /* a constant or a class variable is a receiver here too: the share
          rule's stores into its container (strbuf_static_store_walk) */
       if (vsite_is_read(nt, ru) || nt_kind(nt, ru) == NK_ConstantReadNode ||
@@ -5832,12 +5832,12 @@ static void vsite_build(Compiler *c, int toplevel) {
       }
     }
   }
-  c->vs_version = nt->version;
-  c->vs_base_ver = nt->version - nt->read_version - nt->str_swap_ver;
-  c->vs_built_clean = nt->nstr_swaps == 0;
-  c->vs_gen = comp_scope_index_gen();
-  c->vs_toplevel = toplevel;
-  c->vs_built = 1;
+  c->vs.version = nt->version;
+  c->vs.base_ver = nt->version - nt->read_version - nt->str_swap_ver;
+  c->vs.built_clean = nt->nstr_swaps == 0;
+  c->vs.gen = comp_scope_index_gen();
+  c->vs.toplevel = toplevel;
+  c->vs.built = 1;
 }
 static int vsite_self_call_name(const char *nm) {
   if (!nm) return 0;
@@ -5868,29 +5868,29 @@ static int vsite_swaps_harmless(const NodeTable *nt) {
 static void vsite_sync(Compiler *c) {
   int toplevel = c->toplevel_class;
   const NodeTable *nt = c->nt;
-  if (c->vs_built && comp_scope_index_is_frozen() &&
-      c->vs_gen == comp_scope_index_gen() && c->vs_toplevel == toplevel) {
-    if (c->vs_nodes == nt->count && c->vs_version == nt->version) return;
-    if (c->vs_built_clean && nt->count >= c->vs_nodes &&
-        (nt->version - nt->read_version - nt->str_swap_ver) == c->vs_base_ver &&
+  if (c->vs.built && comp_scope_index_is_frozen() &&
+      c->vs.gen == comp_scope_index_gen() && c->vs.toplevel == toplevel) {
+    if (c->vs.nodes == nt->count && c->vs.version == nt->version) return;
+    if (c->vs.built_clean && nt->count >= c->vs.nodes &&
+        (nt->version - nt->read_version - nt->str_swap_ver) == c->vs.base_ver &&
         vsite_swaps_harmless(nt)) {
-      if (nt->count > c->vs_nodes) {
+      if (nt->count > c->vs.nodes) {
         int n = nt->count;
-        if (n > c->vs_node_cap) {
-          int ncap = c->vs_node_cap ? c->vs_node_cap * 2 : 16;
+        if (n > c->vs.node_cap) {
+          int ncap = c->vs.node_cap ? c->vs.node_cap * 2 : 16;
           while (ncap < n) ncap *= 2;
-          c->vs_rparent = sp_xrealloc(c->vs_rparent, (size_t)ncap * sizeof(int));
-          c->vs_whead = sp_xrealloc(c->vs_whead, (size_t)ncap * sizeof(int));
-          c->vs_wnext = sp_xrealloc(c->vs_wnext, (size_t)ncap * sizeof(int));
-          c->vs_node_cap = ncap;
+          c->vs.rparent = sp_xrealloc(c->vs.rparent, (size_t)ncap * sizeof(int));
+          c->vs.whead = sp_xrealloc(c->vs.whead, (size_t)ncap * sizeof(int));
+          c->vs.wnext = sp_xrealloc(c->vs.wnext, (size_t)ncap * sizeof(int));
+          c->vs.node_cap = ncap;
         }
-        for (int u = c->vs_nodes; u < n; u++) {
-          c->vs_rparent[u] = c->vs_whead[u] = c->vs_wnext[u] = -1;
+        for (int u = c->vs.nodes; u < n; u++) {
+          c->vs.rparent[u] = c->vs.whead[u] = c->vs.wnext[u] = -1;
           if (vsite_is_read(nt, u)) vsite_add_tail(c, VS_READ, u, u);
         }
-        c->vs_nodes = n;
+        c->vs.nodes = n;
       }
-      c->vs_version = nt->version;
+      c->vs.version = nt->version;
       return;
     }
   }
@@ -5898,34 +5898,34 @@ static void vsite_sync(Compiler *c) {
 }
 /* the entry e or the first after it of e's own kind */
 static int vsite_same_kind(const Compiler *c, int e, int k) {
-  while (e >= 0 && c->vs_kind[e] != k) e = c->vs_next[e];
+  while (e >= 0 && c->vs.kind[e] != k) e = c->vs.next[e];
   return e;
 }
 int comp_vsite_first(Compiler *c, VsKind k, NodeKind kind, const char *name, int key) {
   vsite_sync(c);
   if (!name) return -1;
-  return vsite_same_kind(c, c->vs_head[vsite_hash(k, kind, name, key) & (unsigned)(c->vs_nbuckets - 1)], k);
+  return vsite_same_kind(c, c->vs.head[vsite_hash(k, kind, name, key) & (unsigned)(c->vs.nbuckets - 1)], k);
 }
 int comp_vsite_next(const Compiler *c, int e) {
-  return (e >= 0 && e < c->vs_count) ? vsite_same_kind(c, c->vs_next[e], c->vs_kind[e]) : -1;
+  return (e >= 0 && e < c->vs.count) ? vsite_same_kind(c, c->vs.next[e], c->vs.kind[e]) : -1;
 }
 int comp_vsite_node(const Compiler *c, int e) {
-  return (e >= 0 && e < c->vs_count) ? c->vs_site[e] : -1;
+  return (e >= 0 && e < c->vs.count) ? c->vs.site[e] : -1;
 }
 int comp_vsite_var(const Compiler *c, int e) {
-  return (e >= 0 && e < c->vs_count) ? c->vs_var[e] : -1;
+  return (e >= 0 && e < c->vs.count) ? c->vs.var[e] : -1;
 }
 int comp_recv_parent(Compiler *c, int n) {
   vsite_sync(c);
   n = nt_paren_single(c->nt, n);
-  return n >= 0 && n < c->vs_nodes ? c->vs_rparent[n] : -1;
+  return n >= 0 && n < c->vs.nodes ? c->vs.rparent[n] : -1;
 }
 int comp_lwrite_of_value(Compiler *c, int n) {
   vsite_sync(c);
-  return n >= 0 && n < c->vs_nodes ? c->vs_whead[n] : -1;
+  return n >= 0 && n < c->vs.nodes ? c->vs.whead[n] : -1;
 }
 int comp_lwrite_next(const Compiler *c, int w) {
-  return w >= 0 && w < c->vs_nodes ? c->vs_wnext[w] : -1;
+  return w >= 0 && w < c->vs.nodes ? c->vs.wnext[w] : -1;
 }
 
 /* Every node of one kind, chained in node order. The string-promotion passes
@@ -5934,65 +5934,65 @@ int comp_lwrite_next(const Compiler *c, int w) {
 static void kind_build(Compiler *c) {
   int n = c->nt->count;
   int nk = NK__COUNT;
-  if (!c->kind_head) {
-    c->kind_head = malloc((size_t)nk * sizeof(int));
-    c->kind_tail = malloc((size_t)nk * sizeof(int));
-    if (!c->kind_head || !c->kind_tail) {
-      free(c->kind_head); free(c->kind_tail); c->kind_head = c->kind_tail = NULL;
-      c->kind_built = 0; return;
+  if (!c->kind_ix.head) {
+    c->kind_ix.head = malloc((size_t)nk * sizeof(int));
+    c->kind_ix.tail = malloc((size_t)nk * sizeof(int));
+    if (!c->kind_ix.head || !c->kind_ix.tail) {
+      free(c->kind_ix.head); free(c->kind_ix.tail); c->kind_ix.head = c->kind_ix.tail = NULL;
+      c->kind_ix.built = 0; return;
     }
-    c->kind_nkinds = nk;
+    c->kind_ix.nkinds = nk;
   }
-  if (n > c->kind_cap) {
-    int ncap = c->kind_cap ? c->kind_cap : 256;
+  if (n > c->kind_ix.cap) {
+    int ncap = c->kind_ix.cap ? c->kind_ix.cap : 256;
     while (ncap < n) ncap *= 2;
-    int *nn = realloc(c->kind_next, (size_t)ncap * sizeof(int));
-    if (!nn) { c->kind_built = 0; return; }
-    c->kind_next = nn;
-    c->kind_cap = ncap;
+    int *nn = realloc(c->kind_ix.next, (size_t)ncap * sizeof(int));
+    if (!nn) { c->kind_ix.built = 0; return; }
+    c->kind_ix.next = nn;
+    c->kind_ix.cap = ncap;
   }
-  memset(c->kind_head, -1, (size_t)nk * sizeof(int));
-  memset(c->kind_tail, -1, (size_t)nk * sizeof(int));
+  memset(c->kind_ix.head, -1, (size_t)nk * sizeof(int));
+  memset(c->kind_ix.tail, -1, (size_t)nk * sizeof(int));
   for (int i = 0; i < n; i++) {
     int k = (int)nt_kind(c->nt, i);
-    c->kind_next[i] = -1;
-    if (c->kind_tail[k] >= 0) c->kind_next[c->kind_tail[k]] = i;
-    else c->kind_head[k] = i;
-    c->kind_tail[k] = i;
+    c->kind_ix.next[i] = -1;
+    if (c->kind_ix.tail[k] >= 0) c->kind_ix.next[c->kind_ix.tail[k]] = i;
+    else c->kind_ix.head[k] = i;
+    c->kind_ix.tail[k] = i;
   }
-  c->kind_count = n;
-  c->kind_version = c->nt->kind_retype_ver;
-  c->kind_built = 1;
+  c->kind_ix.count = n;
+  c->kind_ix.version = c->nt->kind_retype_ver;
+  c->kind_ix.built = 1;
 }
 static void kind_extend(Compiler *c) {
   int n = c->nt->count;
-  if (n > c->kind_cap) {
-    int ncap = c->kind_cap ? c->kind_cap : 256;
+  if (n > c->kind_ix.cap) {
+    int ncap = c->kind_ix.cap ? c->kind_ix.cap : 256;
     while (ncap < n) ncap *= 2;
-    int *nn = realloc(c->kind_next, (size_t)ncap * sizeof(int));
-    if (!nn) { c->kind_built = 0; return; }
-    c->kind_next = nn;
-    c->kind_cap = ncap;
+    int *nn = realloc(c->kind_ix.next, (size_t)ncap * sizeof(int));
+    if (!nn) { c->kind_ix.built = 0; return; }
+    c->kind_ix.next = nn;
+    c->kind_ix.cap = ncap;
   }
-  for (int i = c->kind_count; i < n; i++) {
+  for (int i = c->kind_ix.count; i < n; i++) {
     int k = (int)nt_kind(c->nt, i);
-    c->kind_next[i] = -1;
-    if (c->kind_tail[k] >= 0) c->kind_next[c->kind_tail[k]] = i;
-    else c->kind_head[k] = i;
-    c->kind_tail[k] = i;
+    c->kind_ix.next[i] = -1;
+    if (c->kind_ix.tail[k] >= 0) c->kind_ix.next[c->kind_ix.tail[k]] = i;
+    else c->kind_ix.head[k] = i;
+    c->kind_ix.tail[k] = i;
   }
-  c->kind_count = n;
+  c->kind_ix.count = n;
 }
 int comp_kind_first(Compiler *c, int kind) {
-  if (!c->kind_built || c->kind_version != c->nt->kind_retype_ver || c->nt->count < c->kind_count)
+  if (!c->kind_ix.built || c->kind_ix.version != c->nt->kind_retype_ver || c->nt->count < c->kind_ix.count)
     kind_build(c);
-  else if (c->nt->count > c->kind_count)
+  else if (c->nt->count > c->kind_ix.count)
     kind_extend(c);
-  if (!c->kind_built || kind < 0 || kind >= c->kind_nkinds) return -1;
-  return c->kind_head[kind];
+  if (!c->kind_ix.built || kind < 0 || kind >= c->kind_ix.nkinds) return -1;
+  return c->kind_ix.head[kind];
 }
 int comp_kind_next(const Compiler *c, int id) {
-  return (id >= 0 && id < c->kind_count) ? c->kind_next[id] : -1;
+  return (id >= 0 && id < c->kind_ix.count) ? c->kind_ix.next[id] : -1;
 }
 
 /* Every ReturnNode in a scope, chained in node order. A method's values are
@@ -6001,36 +6001,36 @@ int comp_kind_next(const Compiler *c, int id) {
    its callee ask once per call they follow. The same shape as the CallNode
    chain above, which a scope's own returns could share one day. */
 static void sret_build(Compiler *c) {
-  free(c->sret_head); free(c->sret_next);
+  free(c->sret.head); free(c->sret.next);
   int n = c->nt->count;
   int ns = c->nscopes > 0 ? c->nscopes : 1;
-  if (!comp_chain_alloc(&c->sret_head, &c->sret_next, ns, n, &c->sret_built)) return;
-  c->sret_nscopes = ns;
-  c->sret_count = n;
-  memset(c->sret_head, -1, sizeof(int) * (size_t)ns);
-  memset(c->sret_next, -1, sizeof(int) * (size_t)(n > 0 ? n : 1));
+  if (!comp_chain_alloc(&c->sret.head, &c->sret.next, ns, n, &c->sret.built)) return;
+  c->sret.nscopes = ns;
+  c->sret.count = n;
+  memset(c->sret.head, -1, sizeof(int) * (size_t)ns);
+  memset(c->sret.next, -1, sizeof(int) * (size_t)(n > 0 ? n : 1));
   int nr = 0;
   const int *rets = nt_nodes_of_kind(c->nt, NK_ReturnNode, &nr);
   for (int i = nr - 1; i >= 0; i--) {   /* reverse: chains run in node order */
     int r = rets[i];
     int si = c->nscope ? c->nscope[r] : 0;
     if (si < 0 || si >= ns) si = 0;
-    c->sret_next[r] = c->sret_head[si];
-    c->sret_head[si] = r;
+    c->sret.next[r] = c->sret.head[si];
+    c->sret.head[si] = r;
   }
-  c->sret_version = nt_kind_gen(c->nt, NK_ReturnNode);
-  c->sret_rewrites = c->nscope_rewrites;
-  c->sret_built = 1;
+  c->sret.version = nt_kind_gen(c->nt, NK_ReturnNode);
+  c->sret.rewrites = c->nscope_rewrites;
+  c->sret.built = 1;
 }
 int comp_sret_first(Compiler *c, int scope_idx) {
   unsigned kg = nt_kind_gen(c->nt, NK_ReturnNode);
-  if (!c->sret_built || c->sret_version != kg || c->sret_rewrites != c->nscope_rewrites ||
-      c->sret_nscopes < c->nscopes) sret_build(c);
-  if (!c->sret_built || scope_idx < 0 || scope_idx >= c->sret_nscopes) return -1;
-  return c->sret_head[scope_idx];
+  if (!c->sret.built || c->sret.version != kg || c->sret.rewrites != c->nscope_rewrites ||
+      c->sret.nscopes < c->nscopes) sret_build(c);
+  if (!c->sret.built || scope_idx < 0 || scope_idx >= c->sret.nscopes) return -1;
+  return c->sret.head[scope_idx];
 }
 int comp_sret_next(const Compiler *c, int r) {
-  return (r >= 0 && r < c->sret_count) ? c->sret_next[r] : -1;
+  return (r >= 0 && r < c->sret.count) ? c->sret.next[r] : -1;
 }
 
 /* Whether a bare `gets` may answer ARGF's next line, as `ARGF.gets` does.

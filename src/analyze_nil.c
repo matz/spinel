@@ -71,8 +71,8 @@ typedef struct { int cls; const char *name; unsigned char wr, init, val; int val
 typedef struct { int region; const char *name; unsigned char w; } NFRegion;
 /* forward-pass guard state per (StatementsNode, local name): guarded[i] is 1
    iff an earlier statement b[0..i-1] guards `name` with no intervening write
-   of `name` (G52: makes nf_local_guarded O(N) instead of O(N^2)) */
-typedef struct { int stmts; const char *name; unsigned char *guarded; int n; } NFStmtGuard;
+   of `name`, extended lazily through the queried statement index. */
+typedef struct { int stmts; const char *name; unsigned char *guarded; int n, cap; } NFStmtGuard;
 
 typedef struct {
   Compiler *c;
@@ -642,11 +642,12 @@ static int nf_exit_guard(Compiler *c, int s, const char *nm) {
   return k == NK_IfNode ? nf_falsy_implies(c, p, nm) : nf_truthy_implies(c, p, nm);
 }
 
-/* Forward-pass guard state for (StatementsNode p, local nm): guarded[i] is 1
-   iff an earlier statement b[0..i-1] establishes a non-nil guard on nm with
-   no intervening write of nm. Computed once per (p, nm) in O(bn) and reused
-   in O(1) across all reads of nm in p (G52). */
-static const unsigned char *nf_stmt_guard_vec(NF *f, int p, const int *b, int bn, const char *nm) {
+/* Forward-pass guard state for (StatementsNode p, local nm) at statement index
+   `at` (0 < at < bn): returns 1 iff an earlier statement b[0..at-1] establishes
+   a non-nil guard on nm with no intervening write of nm. Each (p, nm) prefix is
+   extended lazily only through the largest `at` queried so reads near the start
+   of a long block never classify or cache writes for its unused suffix. */
+static int nf_stmt_guarded_at(NF *f, int p, const int *b, int bn, const char *nm, int at) {
   if (f->sg_n * 2 >= f->sg_cap) {
     int ncap = f->sg_cap ? f->sg_cap * 2 : 128;
     NFStmtGuard *ns = sp_xcalloc((size_t)ncap, sizeof *ns);
@@ -660,25 +661,39 @@ static const unsigned char *nf_stmt_guard_vec(NF *f, int p, const int *b, int bn
   }
   unsigned j = nf_ivar_hash(p, nm) & (unsigned)(f->sg_cap - 1);
   while (f->sg[j].name) {
-    if (f->sg[j].stmts == p && sp_streq(f->sg[j].name, nm)) return f->sg[j].guarded;
+    if (f->sg[j].stmts == p && sp_streq(f->sg[j].name, nm)) break;
     j = (j + 1) & (unsigned)(f->sg_cap - 1);
   }
-  unsigned char *gv = sp_xmalloc((size_t)bn);
-  unsigned char g = 0;
+  NFStmtGuard *e = &f->sg[j];
+  if (!e->name) {
+    int cap = at + 1 < 16 ? 16 : at + 1;
+    if (cap > bn) cap = bn;
+    e->stmts = p;
+    e->name = nm;
+    e->guarded = sp_xmalloc((size_t)cap);
+    e->guarded[0] = 0;
+    e->n = 1;
+    e->cap = cap;
+    f->sg_n++;
+  }
+  if (at >= e->cap) {
+    int ncap = e->cap ? e->cap : 16;
+    while (ncap <= at) ncap *= 2;
+    if (ncap > bn) ncap = bn;
+    e->guarded = sp_xrealloc(e->guarded, (size_t)ncap);
+    e->cap = ncap;
+  }
   Compiler *c = f->c;
-  for (int i = 0; i < bn; i++) {
-    gv[i] = g;
+  while (e->n <= at) {
+    int i = e->n - 1;
+    unsigned char g = e->guarded[i];
     int eg = nf_exit_guard(c, b[i], nm);
     if (eg) g = 1;
     else if (nf_region_writes(f, b[i], nm)) g = 0;
     else if (nf_derefs(c, b[i], nm, 0)) g = 1;
+    e->guarded[e->n++] = g;
   }
-  f->sg[j].stmts = p;
-  f->sg[j].name = nm;
-  f->sg[j].guarded = gv;
-  f->sg[j].n = bn;
-  f->sg_n++;
-  return gv;
+  return e->guarded[at];
 }
 
 /* Is the read rd of local nm (slot lv) under a guard that proves it is not
@@ -734,8 +749,7 @@ static int nf_local_guarded(NF *f, int rd, const char *nm, const LocalVar *lv) {
       }
       if (at > 0) {
         if (bn >= 4) {
-          const unsigned char *gv = nf_stmt_guard_vec(f, p, b, bn, nm);
-          if (gv[at] && !nf_region_writes_before(f, b[at], nm, rd)) return 1;
+          if (nf_stmt_guarded_at(f, p, b, bn, nm, at) && !nf_region_writes_before(f, b[at], nm, rd)) return 1;
         }
         else {
           for (int i = at - 1; i >= 0; i--) {

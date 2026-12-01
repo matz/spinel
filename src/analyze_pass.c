@@ -15085,6 +15085,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
       if (fb_ix >= 0 && fb_idx.head[fb_ix] >= 0) {
         int uac; const int *uav = nt_call_args(nt, id, &uac);
         int recv_id = nt_ref(nt, id, "receiver");
+        int *perm_cls = NULL, nperm = -1;
         for (int a4 = 0; a4 < uac && fb_idx.head[fb_ix] >= 0; a4++) {
           TyKind uat = infer_type(c, uav[a4]);
           if (uat != TY_UNKNOWN && uat != TY_POLY) continue;
@@ -15117,9 +15118,18 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
                 call_target(c, id, fast_k, name, 0, NULL) == umi) {
               hit = 1;
             } else {
-              for (int k4 = 0; k4 < c->nclasses; k4++) {
+              /* Lazily build the list of classes the receiver's class facts
+                 permit once per call so excluded candidates do not re-scan
+                 all c->nclasses entries. */
+              if (nperm < 0) {
+                perm_cls = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
+                nperm = 0;
+                for (int k4 = 0; k4 < c->nclasses; k4++)
+                  if (!cls_fact_excludes(c, recv_id, k4)) perm_cls[nperm++] = k4;   /* (#8530) */
+              }
+              for (int pi4 = 0; pi4 < nperm; pi4++) {
+                int k4 = perm_cls[pi4];
                 if (k4 == fast_k) continue;
-                if (cls_fact_excludes(c, recv_id, k4)) continue;   /* (#8530) */
                 if (call_target(c, id, k4, name, 0, NULL) == umi) { hit = 1; break; }
               }
             }
@@ -15131,6 +15141,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
             ep = &fb_idx.ent_next[e];
           }
         }
+        free(perm_cls);
       }
     }
     /* A builtin-typed receiver (an Integer, a Symbol, a String, ...) calling

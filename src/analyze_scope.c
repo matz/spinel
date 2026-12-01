@@ -10883,7 +10883,11 @@ static void cmethod_copy_into(Compiler *c, int mi, const char *as, int def_cls, 
      way to some other value (`w = new(p); w.finish`), and every other
      specialization, lets normal return inference compute the type from the
      cloned, ci-attributed body. */
-  if (has_new && body_tail_is_bare_new(nt, new_body)) {
+  /* (a body with an explicit return answers that too -- `return Base.empty
+     if n == 0` ahead of the `new` -- so ordinary inference joins the two;
+     pinned, the copy answered its subclass's pointer type for the base
+     instance, which the C compiler rejected: ruby/matrix's Matrix.diagonal) */
+  if (has_new && body_tail_is_bare_new(nt, new_body) && !nt_subtree_has_kind(nt, new_body, NK_ReturnNode)) {
     scope_set_ret(dst, ty_object(ci));
     dst->ret_specialized = 1;
   }

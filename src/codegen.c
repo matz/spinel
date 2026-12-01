@@ -21045,7 +21045,7 @@ int write_text_file(const char *path, const char *text) {
 int class_builtin_superclass(Compiler *c, int i) {
   if (i >= 0 && i < c->nclasses) {
     unsigned cver = c->nt->const_ver, tgen = comp_table_gen, shape = comp_class_shape_gen();
-    int ckey = elab_const_keys_gen(c);
+    int ckey = (elab_const_keys_gen(c) << 1) | (elab_is_recorded(c) != 0);
     if (!c->cbs_memo.ans || c->cbs_memo.ncls != c->nclasses || c->cbs_memo.nconsts != c->nconsts ||
         c->cbs_memo.const_ver != cver || c->cbs_memo.tgen != tgen || c->cbs_memo.shape != shape ||
         c->cbs_memo.ckey_gen != ckey) {
@@ -21086,6 +21086,14 @@ int class_builtin_superclass(Compiler *c, int i) {
       }
     }
     if (sc_nm) { int bid = builtin_class_id(sc_nm); if (bid != 0) builtin_par = bid; }
+    if (builtin_par == -116 && elab_is_recorded(c)) {
+      int core = -1;
+      (void)elab_class_ref_at(c, sc_node, &core);
+      if (core >= 0) {
+        int bid = builtin_class_id(core_class_name(core));
+        if (bid != 0) builtin_par = bid;
+      }
+    }
   }
   if (i >= 0 && i < c->nclasses) c->cbs_memo.ans[i] = builtin_par;
   return builtin_par;

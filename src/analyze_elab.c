@@ -16702,6 +16702,23 @@ int elab_class_kernel(Compiler *c, int cls) {
   if (root == LR_ROOT_NAMED) (void)elab_class_ref_at(c, ref, &core);
   return root == LR_ROOT_BASIC || core == CORE_BASIC_OBJECT ? KERN_LACKS : KERN_HAS;
 }
+int elab_is_recorded(const Compiler *c) {
+  return c && c->lrec && c->lrec->recorded;
+}
+int elab_class_is_basic_root(Compiler *c, int cls) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || cls < 0 || cls >= c->nclasses) return ELAB_UNKNOWN;
+  if (cls == comp_core_class(c, CORE_BASIC_OBJECT)) return ELAB_NO;
+  int ref, core = -1, root = lr_chain_root(c, cls, NULL, NULL, &ref);
+  if (root == LR_ROOT_BASIC) return ELAB_YES;
+  if (root == LR_ROOT_OBJECT || root == LR_ROOT_MODULE) return ELAB_NO;
+  if (root == LR_ROOT_NAMED) {
+    int t = elab_class_ref_at(c, ref, &core);
+    if (core == CORE_BASIC_OBJECT) return ELAB_YES;
+    if (core >= 0 || t >= 0) return ELAB_NO;
+  }
+  return ELAB_UNKNOWN;
+}
 /* Does a mixin of class cls's, at node in the body whose header is open, run in a reopening of cls (a body that is
    not the statement that made the class) that may run once an object of cls, or of a class below it, exists? A
    module's objects are its includers', which this does not follow: one may exist. */

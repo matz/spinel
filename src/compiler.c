@@ -6176,15 +6176,20 @@ static int bs_nclasses = -1, bs_cap = 0, bs_any;
 static signed char *bs_val;
 int class_is_blank_slate(Compiler *c, int ci) {
   if (ci < 0 || ci >= c->nclasses) return 0;
-  if (bs_c != c || bs_shape != cmc_shape || bs_ver != c->nt->version || bs_nclasses != c->nclasses) {
+  int rec = elab_is_recorded(c);
+  unsigned shape = (cmc_shape << 1) | (unsigned)(rec != 0);
+  if (bs_c != c || bs_shape != shape || bs_ver != c->nt->version || bs_nclasses != c->nclasses) {
     if (c->nclasses > bs_cap) {
       bs_cap = c->nclasses;
       bs_val = sp_xrealloc(bs_val, (size_t)(bs_cap > 0 ? bs_cap : 1));
     }
-    bs_c = c; bs_shape = cmc_shape; bs_ver = c->nt->version; bs_nclasses = c->nclasses;
+    bs_c = c; bs_shape = shape; bs_ver = c->nt->version; bs_nclasses = c->nclasses;
     bs_any = 0;
     /* Pre-check direct BasicObject roots once per shape/version epoch. */
     for (int k = 0; k < c->nclasses; k++) {
+      int r = rec ? elab_class_is_basic_root(c, k) : ELAB_UNKNOWN;
+      if (r == ELAB_YES) { bs_val[k] = 1; bs_any = 1; continue; }
+      if (r == ELAB_NO) { bs_val[k] = 0; continue; }
       int sc = class_def_super(c->nt, c->classes[k].def_node);
       const char *sn = sc >= 0 ? key_name(c, sc) : NULL;
       if (sn && is_basic_object_name(sn)) { bs_val[k] = 1; bs_any = 1; }

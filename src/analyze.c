@@ -12132,6 +12132,92 @@ static int bam_program_prepends(const NodeTable *nt) {
   return 0;
 }
 
+/* Object, Kernel or BasicObject: a class whose methods come after every
+   builtin class's own in a lookup */
+static int bsm_root_name(const char *n) {
+  return n && (sp_streq(n, "Object") || sp_streq(n, "Kernel") || sp_streq(n, "BasicObject"));
+}
+/* `m.super_method` where the method behind m's is a builtin's (a String
+   subclass's `concat` over String#concat, a class's `to_s` over Kernel#to_s):
+   CRuby answers the builtin's Method, bound to m's receiver. The capture m is
+   a `recv.method(:sym)` here (or a local holding that capture alone), and the
+   call becomes that capture again with its receiver, marked (bsm_owner) so desugar_builtin_method_obj below makes
+   the builtin's wrapper whose call binds the builtin's own method, whatever
+   the program defines in front of it. A Method of an entry over late layers
+   and a class method's are left as they were. */
+static int desugar_builtin_super_method(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const names[] = { "super_method", NULL };
+  int *calls, ncalls = an_calls_named_any(c, names, nt->count, &calls);
+  int changed = 0;
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
+    int an = 0; nt_call_args(nt, id, &an);
+    int x = nt_ref(nt, id, "receiver");
+    if (an || x < 0) continue;
+    /* the capture itself, or a local that holds that one capture alone */
+    int mn = method_recv_node(c, x);
+    if (mn < 0 || (mn != x && nt_kind(nt, x) != NK_LocalVariableReadNode)) continue;
+    const char *xn = nt_str(nt, mn, "name");
+    if (!xn || !sp_streq(xn, "method")) continue;
+    /* (a capture this pass made is the builtin's Method: its super_method is the builtin's own, below) */
+    if (nt_str(nt, mn, "bsm_owner")) continue;
+    int mi = method_obj_target_mi(c, mn);
+    if (mi < 0 || mi >= c->nscopes) continue;
+    const Scope *m = &c->scopes[mi];
+    if (m->is_cmethod || m->class_id < 0 || m->entry != ENTRY_NONE) continue;
+    const char *sym = comp_scope_user_name(m);
+    const char *bo = sym ? comp_super_bowner(c, m, sym) : NULL;
+    if (!bo) continue;
+    /* a method of the program behind it is the super_method's, unless it is
+       an Object, Kernel or BasicObject reopening's and the builtin answers
+       ahead of those (String#concat before an Object#concat), as the super
+       call's own lookup takes it */
+    int t = cplan_super_target(c, -1, m, NULL);
+    if (t < 0) t = cplan_super_method_target(c, mi);
+    if (t >= 0) {
+      int tk = c->scopes[t].class_id;
+      const char *tn = tk >= 0 ? c->classes[tk].name : "Object";
+      if (!bsm_root_name(tn) || bsm_root_name(bo)) continue;
+    }
+    /* an undef_method of the name in a class between them that has run
+       where the super_method is asked stops the lookup: none, nil (one above
+       the builtin's class is behind it, and does not) */
+    int par = c->classes[m->class_id].parent;
+    if (par >= 0 && c->classes[par].name && !builtin_table_known(c->classes[par].name)) {
+      int u = cplan_undef_at(c, id, par, sym);   /* (the record's answer at the call, else the table's) */
+      if (u > 0 || (u < 0 && cplan_undef_stops(c, id, par, sym))) continue;
+    }
+    /* id becomes `recv.method(:sym)`: the capture's receiver (self where it
+       has none), or a local's Method's own (`m.receiver`), which the local
+       is read once for */
+    int base = nt->count, xr;
+    if (mn == x) {
+      xr = nt_ref(nt, x, "receiver");
+      if (xr < 0) xr = nt_new_node(nt, "SelfNode");
+    }
+    else {
+      xr = nt_new_node(nt, "CallNode");
+      nt_node_set_str(nt, xr, "name", "receiver");
+      nt_node_set_ref(nt, xr, "receiver", x);
+    }
+    int sy = nt_new_node(nt, "SymbolNode");
+    nt_node_set_str(nt, sy, "value", sym);
+    nt_node_set_str(nt, sy, "unescaped", sym);
+    int args = nt_new_node(nt, "ArgumentsNode");
+    nt_node_set_arr(nt, args, "arguments", &sy, 1);
+    nt_node_set_str(nt, id, "name", "method");
+    nt_node_set_ref(nt, id, "receiver", xr);
+    nt_node_set_ref(nt, id, "arguments", args);
+    nt_node_set_str(nt, id, "bsm_owner", bo);
+    comp_stamp_scope_from(c, base, id);
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
+
 static int desugar_builtin_method_obj(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -12260,8 +12346,10 @@ static int desugar_builtin_method_obj(Compiler *c) {
     }
     const char *sym = method_sym_arg(c, id);
     if (!sym || !sym[0] || sym[0] == '_') continue;   /* already rewritten / internal */
-    if (nt_int(nt, id, "user_method_call", 0)) continue;   /* the program's own method: no wrapper */
-    if (bam_split_user_method(c, id, recv, sym)) { changed = 1; continue; }
+    /* the builtin's method behind a program method (desugar_builtin_super_method) */
+    const char *bsm = nt_str(nt, id, "bsm_owner");
+    if (!bsm && nt_int(nt, id, "user_method_call", 0)) continue;   /* the program's own method: no wrapper */
+    if (!bsm && bam_split_user_method(c, id, recv, sym)) { changed = 1; continue; }
     /* a binary operator method (5.method(:+)) gets a 2-param wrapper below,
        a unary one (5.method(:-@)) the 1-param wrapper of a method that takes
        no argument; other non-letter syms have no wrapper shape */
@@ -12304,7 +12392,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
          builtin's own method where its chain defines none of the name: the
          wrapper below, whose body call dispatches on the receiver as a direct
          call does, with the builtin's owner and arity */
-      if (!obj_accessor && ocid >= 0 && call_target(c, -1, ocid, sym, 0, NULL) < 0) {
+      if (bsm) obj_accessor = 0, sub_bcls = bsm;
+      else if (!obj_accessor && ocid >= 0 && call_target(c, -1, ocid, sym, 0, NULL) < 0) {
         int bp = class_builtin_parent(c, ocid);
         for (int i = 0; bp != -116 && builtin_class_at(i); i++)
           if (builtin_class_at(i)->id == bp && builtin_id_has_instance_method(bp, sym)) { sub_bcls = builtin_class_at(i)->name; break; }
@@ -12425,8 +12514,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
       /* the Method captured on a receiver is the receiver's class's own where its builtin has the name; a top-level def
          of the name is Object's private method, behind it (`5.method(:succ)` beside a `def succ`), and wins only where
          nothing in front answers */
-      bown = bcls && !bool_op && (builtin_method_known(bcls, sym) || builtin_comparable_owns(bcls, sym) ||
-             builtin_numeric_owns(bcls, sym) || builtin_enumerable_owns(bcls, sym) || builtin_object_method_known(sym));
+      bown = bsm || (bcls && !bool_op && (builtin_method_known(bcls, sym) || builtin_comparable_owns(bcls, sym) ||
+             builtin_numeric_owns(bcls, sym) || builtin_enumerable_owns(bcls, sym) || builtin_object_method_known(sym)));
       MethodLookup rml = { .def_class = -1 };
       if (!main_sg && !bown && (call_target(c, id, -1, sym, CT_TOP | CT_CAPTURE, &rml) >= 0 || rml.kind == ML_OBJECT)) continue;
       /* Comparable's methods (between?, clamp) and Numeric's (abs2, quo,
@@ -12439,7 +12528,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
       }
       cmp_only = bcls && !builtin_method_known(bcls, sym) && builtin_comparable_owns(bcls, sym);
       num_only = bcls && !builtin_method_known(bcls, sym) && builtin_numeric_owns(bcls, sym);
-      owner_name = rt == TY_BOOL ? builtin_bool_method_owner(bool_cls, sym) : builtin_method_owner(bcls, sym);
+      owner_name = bsm ? bsm : rt == TY_BOOL ? builtin_bool_method_owner(bool_cls, sym) : builtin_method_owner(bcls, sym);
       if (bcls && builtin_method_arity(bcls, sym, &sym_arity)) have_arity = 1;
       else if (cmp_only) { sym_arity = builtin_comparable_arity(sym); have_arity = 1; }
       else if (num_only && builtin_numeric_arity(sym, &sym_arity)) have_arity = 1;
@@ -12523,7 +12612,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (name_is_plain_setter(sym)) nt_set_attr_write(nt, call, 1);   /* `__bam_r.attr = __bam_a` */
     /* a Method calls its method whatever its visibility, as send does */
     nt_set_ignore_visibility(nt, call, 1);
-    if (main_sg) nt_mark_builtin_call(nt, call);   /* the builtin's, whatever Object's table holds */
+    if (main_sg || bsm) nt_mark_builtin_call(nt, call);   /* the builtin's, whatever Object's (or the class's) table holds */
     if (nt_int(nt, id, "dyn_of", -1) >= 0) nt_node_set_int(nt, call, "dyn_arm", 1);
     if (cargs >= 0) nt_node_set_ref(nt, call, "arguments", cargs);
     int body = nt_new_node(nt, "StatementsNode");
@@ -12534,6 +12623,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
     nt_node_set_ref(nt, def, "body", body);
     nt_node_set_int(nt, def, "bam_kind", poly_self ? BAM_KIND_POLY : BAM_KIND_RECV);
     if (main_sg) nt_node_set_int(nt, def, "bam_main_sg", 1);   /* (bam_main_singleton) */
+    /* a super_method's: CRuby renders it with its owner alone (bam_super) */
+    if (bsm) nt_node_set_int(nt, def, "bam_super", 1);
     /* a boxed value's class may lack sym: the bind asks it (codegen) */
     if (poly_self && rt == TY_POLY && bam_poly_may_lack(c, sym)) nt_node_set_int(nt, def, "bam_may_lack", 1);
     /* ...and where no object has it (an_name_never_made), a plain Object
@@ -52822,6 +52913,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_builtin_new_init_args", desugar_builtin_new_init_args(c));   /* an empty initialize on a builtin: its `new` is the empty value */
     ch |= AN_PASS("pin_arg_position_hash_new", pin_arg_position_hash_new(c));        /* f(Hash.new(d)) -> PolyPoly variant */
     ch |= AN_PASS("pad_unsupplied_params", pad_unsupplied_params(c));            /* under-supplied call: placeholder param type */
+    ch |= AN_PASS("desugar_builtin_super_method", desugar_builtin_super_method(c));  /* m.super_method behind a builtin -> its capture */
     ch |= AN_PASS("desugar_builtin_method_obj", desugar_builtin_method_obj(c));       /* builtin recv.method(:sym) -> wrapper def */
     ch |= AN_PASS("desugar_missing_method_obj", desugar_missing_method_obj(c));       /* respond_to_missing? recv.method(:sym) -> method_missing wrapper */
     ch |= AN_PASS("desugar_class_body_bare_new", desugar_class_body_bare_new(c));      /* class body `new(x)` -> `Klass.new(x)` */

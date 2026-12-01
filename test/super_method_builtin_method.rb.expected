@@ -1,0 +1,16 @@
+<p>xY
+String
+:concat
+-1
+[[:rest]]
+true
+nil
+<p>xYz
+<p>xYzw
+"#<Method: String#concat(*)>"
+Kernel
+:to_s
+0
+true
+Kernel
+String

@@ -45453,6 +45453,15 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   int last_run = -1;
   for (int k = 0; k < argc; k++)
     if (k == sp_at ? !ex_local : !splat_leaf_node(nt, argv[k])) last_run = k;
+  /* A `&expr` other than a local, nil or a Symbol runs code: CRuby evaluates
+     it once, after every argument and before the count is checked, so it is
+     held after them (below) and each arm reads the hold. The error arm then
+     runs it too, and the operands ahead of it are held as its code may
+     change them. */
+  int bxh = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  NodeKind bxk = bxh >= 0 ? nt_kind(nt, bxh) : NK_NilNode;
+  if (bxk == NK_LocalVariableReadNode || bxk == NK_NilNode || bxk == NK_SymbolNode) bxh = -1;
+  if (bxh >= 0) last_run = argc;
   NodeKind rk = nt_kind(nt, recv);
   if (!splat_leaf_node(nt, recv) ||
       (last_run >= 0 && (nt_is_lvar_or_ivar_read_kind(rk)))) {
@@ -45492,6 +45501,10 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
       }
     }
     fargs[k] = sd_hold(c, nt, comp_scope_of(c, id), id, "spla", k, argv[k], pre, &npre);
+  }
+  if (bxh >= 0) {
+    blk = nt_new_node(nt, "BlockArgumentNode");
+    nt_node_set_ref(nt, blk, "expression", sd_hold(c, nt, comp_scope_of(c, id), id, "splb", -1, bxh, pre, &npre));
   }
   char knm[64];
   if (!ukw && (nuser > 0 || (ctor != 1 && !builtin_name_takes_keywords(cnm))) && argc > 1 &&
@@ -45628,7 +45641,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     nt_node_set_int(nt, arm, "dyn_arm", nt_int(nt, id, "dyn_arm", 0));
     nt_node_set_ref(nt, arm, "receiver", nt_clone_subtree(nt, recv));
     nt_node_set_ref(nt, arm, "arguments", an);
-    nt_node_set_ref(nt, arm, "block", odyn ? blk : -1);
+    nt_node_set_ref(nt, arm, "block", odyn ? (bxh >= 0 ? nt_clone_subtree(nt, blk) : blk) : -1);
   }
   /* built from the longest count down, each arm the else of the next */
   int first_len = lo - fixed < 0 ? 0 : lo - fixed;
@@ -45659,7 +45672,8 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     nt_node_set_ref(nt, cl, "receiver", nt_clone_subtree(nt, recv));
     nt_node_set_ref(nt, cl, "block", fwd_blk ? nt_clone_subtree(nt, blk) :
                                      vob ? (m == 0 ? blk : vob_test && bxl ? nt_clone_subtree(nt, blk) : -1) :
-                                     blk >= 0 && (m == 1 || odyn || ctor >= 0) ? blk : -1);
+                                     blk >= 0 && (m == 1 || odyn || ctor >= 0) ?
+                                     (bxh >= 0 ? nt_clone_subtree(nt, blk) : blk) : -1);
     int an = -1;
     if (m > 0) {
       an = nt_new_node(nt, "ArgumentsNode");

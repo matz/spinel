@@ -17085,12 +17085,23 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       { *out = 1; return 1; }
     }
     if (cn && sp_streq(cn, "Regexp") && argc >= 1) { emit_regexp_new(c, argc, argv, b); *out = 1; return 1; }
-    if (cn && sp_streq(cn, "Array") && argc == 0 && nt_ref(nt, id, "block") < 0) {
+    /* Array.new's `&b` checked where the call runs (emit_call_non_proc_block)
+       is nil when it gets here: a Proc or a Method value became a block of
+       its own (desugar_value_callable_forwards), and the check raised
+       TypeError for a value with no to_proc. Nil passes no block, so
+       Array.new(2, &b) is Array.new(2), where the block's arm below, with
+       no body to run, filled nothing. */
+    int anblk = nt_ref(nt, id, "block");
+    const char *ancn;
+    if (cn && sp_streq(cn, "Array") && anblk >= 0 && nt_kind(nt, anblk) == NK_BlockArgumentNode &&
+        nt_ref(nt, anblk, "expression") >= 0 && cplan_block_arg(c, id, &ancn) == CB_CHECK)
+      anblk = -1;
+    if (cn && sp_streq(cn, "Array") && argc == 0 && anblk < 0) {
       buf_puts(b, "sp_PolyArray_new()"); { *out = 1; return 1; }
     }
-    if (cn && sp_streq(cn, "Array") && argc == 1 && nt_ref(nt, id, "block") < 0 &&
+    if (cn && sp_streq(cn, "Array") && argc == 1 && anblk < 0 &&
         emit_array_new_from_value(c, argv[0], b)) { *out = 1; return 1; }
-    if (cn && sp_streq(cn, "Array") && argc == 1 && nt_ref(nt, id, "block") < 0) {
+    if (cn && sp_streq(cn, "Array") && argc == 1 && anblk < 0) {
       /* Array.new(n) -> PolyArray of n nils */
       int tn = ++g_tmp, tr = ++g_tmp, ti = ++g_tmp;
       Buf nb; memset(&nb, 0, sizeof nb); emit_int_expr(c, argv[0], &nb);  /* poly size -> int (spinel-dev#24) */
@@ -17107,7 +17118,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       free(nb.p);
       buf_printf(b, "_t%d", tr); { *out = 1; return 1; }
     }
-    if (cn && sp_streq(cn, "Array") && nt_ref(nt, id, "block") >= 0) {
+    if (cn && sp_streq(cn, "Array") && anblk >= 0) {
       /* Array.new(n) { |i| body } / Array.new(0) { body } */
       int blk = nt_ref(nt, id, "block");
       Repr ar = repr_of(c, id);

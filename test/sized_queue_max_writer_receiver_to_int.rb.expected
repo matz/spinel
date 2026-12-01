@@ -1,0 +1,6 @@
+[:typed, "undefined method 'max=' for an instance of Thread::Queue", true, [2], :max=]
+[:typed_obj, true, [Three]]
+[:boxed, true, [2]]
+[:typed_to_int, 3]
+[:boxed_to_int, 3]
+[:no_to_int, "no implicit conversion of Object into Integer"]

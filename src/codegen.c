@@ -5528,8 +5528,8 @@ static void fi_build(Compiler *c) {
      thousands of small methods that is not worth the compile time, and the
      hint alone still applies. */
   if (ncand > 0 && ncand <= 2048) {
-    unsigned char *seen = (unsigned char *)sp_xmalloc((size_t)c->nscopes);
-    g_fi_dseen = (unsigned char *)sp_xmalloc((size_t)c->nscopes);
+    unsigned char *seen = (unsigned char *)malloc((size_t)c->nscopes);
+    g_fi_dseen = (unsigned char *)malloc((size_t)c->nscopes);
     for (int si = 0; si < c->nscopes && seen && g_fi_dseen; si++) {
       if (!cand[si]) continue;
       memset(seen, 0, (size_t)c->nscopes);

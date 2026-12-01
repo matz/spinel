@@ -6408,7 +6408,6 @@ static TyKind emit_paren_tail(Compiler *c, int paren, int tail, Buf *b) {
   else emit_expr(c, tail, b);
   return tt;
 }
-int g_ie_rself_on;
 static int g_ie_rself_raw;
 static void emit_self_expr(Compiler *c, int id, Buf *b) {
   if (!g_ie_rself_raw && nt_int(c->nt, id, "ie_rself", 0)) {

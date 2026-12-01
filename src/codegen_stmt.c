@@ -27344,8 +27344,6 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
    the write and the read-back that follows it; re-emitting the nodes would
    evaluate a method-call key twice, which is why that form used to decline
    anything but a variable or a literal (#3417). NULL when nothing hoisted. */
-const char *g_iow_recv_ref = NULL;
-const char *g_iow_key_ref = NULL;
 static char g_iow_recv_buf[32], g_iow_key_buf[32];
 
 enum { IOW_KEY_HASH, IOW_KEY_INT, IOW_KEY_RAW, IOW_KEY_BOXED };

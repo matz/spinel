@@ -5780,19 +5780,13 @@ static void emit_block_value_into_inner(Compiler *c, int block, const char *dest
   const NodeTable *nt = c->nt;
   int body = nt_ref(nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-  const char *sv_nx = g_ie_next_var; int sv_poly = g_ie_res_poly;
-  TyKind sv_nty = g_ie_next_ty;
-  int sv_lexc = g_loop_exc_base, sv_lexc_rb = g_loop_rescue_base; g_loop_exc_base = g_exc_frame_depth; g_loop_rescue_base = g_rescue_save_depth;
+  CgLoopState sv_loop = g_cg.loop;
+  g_loop_exc_base = g_exc_frame_depth; g_loop_rescue_base = g_rescue_save_depth;
+  g_loop_ensure_base = g_ensure_depth;
   g_ie_next_var = dest; g_ie_res_poly = want_poly;
-  /* The destination holds whatever the block answers, and the TAIL is what the
-     inference typed for that -- so an empty `[]` reached through `next` is
-     built at the same kind rather than its own untyped default (#3978). */
-  /* A `then` whose value joined a `next` arm of another array kind names the
-     slot's kind itself: the poly array, which the tail converts to below
-     (#4747). */
   TyKind dest_ty = g_bv_dest_ty; g_bv_dest_ty = TY_UNKNOWN;
   int dest_oint = g_bv_dest_oint; g_bv_dest_oint = 0;
-  int sv_noint = g_ie_next_oint; g_ie_next_oint = 0;
+  g_ie_next_oint = 0;
   g_ie_next_ty = TY_UNKNOWN;
   if (!want_poly && bn > 0) {
     TyKind dt = dest_ty != TY_UNKNOWN ? dest_ty : repr_of(c, bb[bn - 1]).as_ty;
@@ -5804,7 +5798,6 @@ static void emit_block_value_into_inner(Compiler *c, int block, const char *dest
        oint where the caller declared the slot as one (dest_oint) */
     else if (dt == TY_INT || dt == TY_FLOAT) { g_ie_next_ty = dt; g_ie_next_oint = dest_oint; }
   }
-  int sv_lensd = g_loop_ensure_base; g_loop_ensure_base = g_ensure_depth;
   g_c_loop_depth++;   /* the do{}while(0) wrapper makes `continue` valid */
   int sd = g_indent;
   /* Wrap the body in do{}while(0): an interior or tail `next <v>` assigns
@@ -5829,8 +5822,6 @@ static void emit_block_value_into_inner(Compiler *c, int block, const char *dest
       /* Emit the value into its own buffer so the tail's own preludes (e.g. a
          nested map's loop) flow to g_pre ahead of the assignment line rather
          than splicing into it. */
-      /* --debug: the tail's own line, so a frame in it is the block's
-         (`block in X`) */
       if (g_debug) emit_line_directive(c, tail, g_pre);
       Repr tr = repr_of(c, tail);
       TyKind tt = tr.as_ty;
@@ -5846,7 +5837,6 @@ static void emit_block_value_into_inner(Compiler *c, int block, const char *dest
         emit_strbuf_handle_of(c, tail, &vb);
         buf_puts(&vb, ")");
       }
-      else if (dest_ty == TY_STRBUF) emit_strbuf_handle_of(c, tail, &vb);
       /* (one representation: a bytes slot takes the tail's String of either face as its bytes) */
       else if (g_ie_next_ty == TY_STRING) { buf_puts(&vb, "SP_STR_B("); emit_expr(c, tail, &vb); buf_puts(&vb, ")"); }
       else if (apf) { buf_printf(&vb, "%s(", apf); emit_expr(c, tail, &vb); buf_puts(&vb, ")"); }
@@ -5860,10 +5850,7 @@ static void emit_block_value_into_inner(Compiler *c, int block, const char *dest
   if (rd_lbl) g_redo_depth--;
   g_indent = sd;
   emit_indent(g_pre, indent); buf_puts(g_pre, "} while (0);\n");
-  g_c_loop_depth--;
-  g_ie_next_var = sv_nx; g_ie_res_poly = sv_poly; g_loop_exc_base = sv_lexc; g_loop_rescue_base = sv_lexc_rb;
-  g_loop_ensure_base = sv_lensd;
-  g_ie_next_ty = sv_nty; g_ie_next_oint = sv_noint;
+  g_cg.loop = sv_loop;
 }
 
 /* Element off of the row at _t<ti> of a fused each_slice / each_cons

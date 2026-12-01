@@ -8417,8 +8417,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
     unsupported(c, s->def_node, "instance variable in an IO reopening");
   /* A proc form holds its block in a real parameter, so its `yield`s are calls
      on that proc rather than an inline splice (#3399). */
-  const char *sv_ypr9 = g_yield_proc_ref;
-  TyKind sv_yst9 = g_yield_slot_ty;
+  CgEmitState sv_cg = g_cg;
   /* (the parameter's C name is as long as its Ruby name: a fixed buffer cut
      it, into a name nothing declares) */
   Buf ypr9; memset(&ypr9, 0, sizeof ypr9);
@@ -8430,7 +8429,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
 
   if (s->cs_synth) {
     emit_compiler_state_method(c, s, b);
-    g_yield_proc_ref = sv_ypr9; g_yield_slot_ty = sv_yst9; free(ypr9.p);
+    g_cg = sv_cg; free(ypr9.p);
     return;
   }
   /* a `def recv.m` on a receiver that is not one traced object: refused at
@@ -8455,7 +8454,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
       buf_puts(b, method_ret_zero(c, s));
       buf_puts(b, ";\n}\n");
     }
-    g_yield_proc_ref = sv_ypr9; g_yield_slot_ty = sv_yst9; free(ypr9.p);
+    g_cg = sv_cg; free(ypr9.p);
     return;
   }
   inherit_transplant_locals(c, s);
@@ -8573,7 +8572,6 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
   if (repr_self_handle(c, (int)(s - c->scopes))) buf_puts(b, "    SP_GC_ROOT(self);\n");
   else if (method_self_root(c, s)) buf_printf(b, "    %s(self);\n", method_self_root(c, s));
   /* a define_method block's locals of its definer are cells it reads through the environment loaded here */
-  const char *sv_envst = g_cap_struct; NameSet *sv_envn = g_cap_names;
   NameSet env_names = {0};
   char env_st[32];
   if (s->env_host) {
@@ -8592,33 +8590,29 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
   /* and for a delivered Signal.trap */
   if (sig_polls() && poll_scope_on_cycle(c, (int)(s - c->scopes)) && !poll_pure_method(c, (int)(s - c->scopes)))
     buf_printf(b, "    %s;\n", sig_poll_stmt());
-  TyKind saved_rt = g_ret_type;
-  int saved_ed = g_ensure_depth; g_ensure_depth = 0;
   /* the body's own ensure regions reuse the stack from index 0: keep the
      enclosing function's entries, which a later break or next there reads */
-  EnsureCtx saved_estk[MAX_ENSURE_DEPTH]; memcpy(saved_estk, g_ensure_stack, sizeof saved_estk);
-  int saved_emcls = g_emitting_class_id; g_emitting_class_id = s->class_id;
-  const char *saved_dmn = g_dm_subst_name; int saved_dmnode = g_dm_subst_node;
+  EnsureCtx saved_estk[MAX_ENSURE_DEPTH];
+  if (g_ensure_depth > 0) memcpy(saved_estk, g_ensure_stack, sizeof(EnsureCtx) * (size_t)g_ensure_depth);
+  g_ensure_depth = 0;
+  g_emitting_class_id = s->class_id;
   g_dm_subst_name = s->dm_subst_name; g_dm_subst_node = s->dm_subst_node;
   /* A proc form holds its block as a real parameter and lowers `yield` to a
      call on it, exactly as a lowered yield method does -- so a nested lifted
      proc containing a `yield` has to capture that parameter the same way. */
   int scope_blk_is_param = s->is_lowered_yield || s->is_proc_form;
-  int saved_rseed = g_ret_seeded; g_ret_seeded = s->ret_rbs_seeded;
-  int saved_lowered = g_current_scope_is_lowered; g_current_scope_is_lowered = scope_blk_is_param;
-  const char *saved_lbn = g_lowered_blk_name;
+  g_ret_seeded = s->ret_rbs_seeded;
+  g_current_scope_is_lowered = scope_blk_is_param;
   g_lowered_blk_name = scope_blk_is_param ? s->blk_param : NULL;
   /* a method body is a fresh break context: a stray enclosing serial must
      not leak into it (its own wrapped iterators re-establish scopes) */
-  const char *saved_bser = g_brk_ser_var; g_brk_ser_var = NULL;
-  int saved_bskip = g_brk_skip_id; g_brk_skip_id = -1;
+  g_brk_ser_var = NULL;
+  g_brk_skip_id = -1;
   /* value-type reader methods receive self by value, so ivar access uses `.` */
-  const char *saved_deref = g_self_deref;
   g_self_deref = (s->class_id >= 0 && !s->is_cmethod && c->classes[s->class_id].is_value_type &&
                   s->name && !sp_streq(s->name, "initialize")) ? "." : "->";
   /* inside a class method, bare `self` is the Class object -- there is no
      `self` C parameter to name (#2443) */
-  const char *saved_self9 = g_self;
   char cm_self9[32];
   if (s->class_id >= 0 && s->is_cmethod) {
     if (cmethod_takes_self_cls(c, s))
@@ -8628,7 +8622,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
     g_self = cm_self9;
   }
   g_ret_type = method_is_void(s) ? TY_VOID : repr_method_ret_storage(s);
-  int saved_ro = g_ret_oint; g_ret_oint = method_ret_is_oint(s);
+  g_ret_oint = method_ret_is_oint(s);
   g_exc_frame_depth = 0; g_method_pr_exc_depth = 0; g_rescue_save_depth = 0;
   /* real-function funnel mirror: no proc-return frame yet (set below when
      one exists); block bodies spliced by yield-inlines restore from these. */
@@ -8688,8 +8682,6 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
     g_method_pr_ensure_depth = 0;
     g_fn_pr_label = g_method_pr_label; g_fn_pr_var = g_method_pr_var;
   }
-  const char *sv_rv2 = g_result_var; int sv_rp2 = g_result_poly;
-  TyKind sv_rty2 = g_result_ty; int sv_ro2 = g_result_oint;
   /* the slot is the method's return: its oint where the method answers one */
   if (pr_frame && !is_void) {
     g_result_var = "_prret"; g_result_poly = (s->ret == TY_POLY);
@@ -8702,7 +8694,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
   }
   else if (pr_frame) {
     emit_stmts_tail(c, s->body, b, 1);
-    g_result_var = sv_rv2; g_result_poly = sv_rp2; g_result_ty = sv_rty2; g_result_oint = sv_ro2;
+    g_cg.fn.res = sv_cg.fn.res;
     buf_puts(b, "    }\n  _pr_done: ;\n  sp_proc_ret_head = _h.prev;\n");
     buf_puts(b, "  return _prret;\n");
   }
@@ -8711,21 +8703,10 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
     buf_puts(b, "  return ");
     buf_printf(b, "%s;\n", method_ret_zero(c, s));
   }
-  g_result_var = sv_rv2; g_result_poly = sv_rp2; g_result_ty = sv_rty2; g_result_oint = sv_ro2;
-  g_method_pr_label = NULL; g_method_pr_var = NULL;
-  g_fn_pr_label = NULL; g_fn_pr_var = NULL; g_fn_ret_type = TY_UNKNOWN; g_fn_ret_oint = 0;
-  g_self_deref = saved_deref;
-  g_self = saved_self9;
-  g_ret_type = saved_rt; g_ret_oint = saved_ro; g_ensure_depth = saved_ed;
-  memcpy(g_ensure_stack, saved_estk, sizeof saved_estk);
-  g_emitting_class_id = saved_emcls;
-  g_dm_subst_name = saved_dmn; g_dm_subst_node = saved_dmnode;
-  g_current_scope_is_lowered = saved_lowered;
-  g_ret_seeded = saved_rseed;
-  g_lowered_blk_name = saved_lbn;
-  g_brk_ser_var = saved_bser; g_brk_skip_id = saved_bskip;
-  g_yield_proc_ref = sv_ypr9; g_yield_slot_ty = sv_yst9; free(ypr9.p);
-  g_cap_struct = sv_envst; g_cap_names = sv_envn; free(env_names.v);
+  g_cg = sv_cg;
+  if (g_ensure_depth > 0) memcpy(g_ensure_stack, saved_estk, sizeof(EnsureCtx) * (size_t)g_ensure_depth);
+  free(ypr9.p);
+  free(env_names.v);
   buf_puts(b, "}\n");
   cdefer_finish(b, gc_save_off);
   cdefer_clear();
@@ -9973,12 +9954,12 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
   size_t fib_frame_ins = pb->len;
 
   /* Save global emission state */
-  Buf *sv_pre = g_pre; int sv_indent = g_indent, sv_nren = g_nren, sv_block = g_block_id;
-  int sv_bnren = g_block_nren;
-  const char *sv_bpn = g_block_param_name, *sv_self = g_self, *sv_rv = g_result_var;
-  const char *sv_yld = g_yielder_name;
-  TyKind sv_rt = g_ret_type; int sv_rp = g_result_poly; int sv_rto = g_ret_oint;
-  int sv_cv = g_c_ret_void; g_c_ret_void = 1;   /* the C function is `static void` */
+  Buf *sv_pre = g_pre; int sv_indent = g_indent;
+  CgEmitState sv_cg = g_cg;
+  EnsureCtx sv_fib_estk[MAX_ENSURE_DEPTH];
+  if (g_ensure_depth > 0) memcpy(sv_fib_estk, g_ensure_stack, sizeof(EnsureCtx) * (size_t)g_ensure_depth);
+  const char *sv_self = sv_cg.self.self;
+  g_c_ret_void = 1;   /* the C function is `static void` */
   /* A `return` written in a fiber/thread body cannot reach its home method:
      the body runs on its own stack, and CRuby answers the same shape with
      LocalJumpError whether the home is still on the stack or not, at the top
@@ -9986,7 +9967,6 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
      carry (ids come from sp_proc_home_seq, which starts at 0), so it takes
      that function's not-found tail: LocalJumpError, with the returned value
      staged as #exit_value, exactly as a proc outliving its home does. */
-  const char *sv_prh_fb = g_proc_return_home; int sv_ptr_fb = g_proc_toplevel_return;
   g_proc_return_home = "-1"; g_proc_toplevel_return = 0;
   RenPark ren_sv = ren_park(0);   /* as a proc body: park the caller's renames */
   g_pre = NULL; g_indent = 1; g_block_id = blk; g_block_nren = 0;
@@ -9998,26 +9978,21 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
      { |ab| ab[1] - ab[0] }` answered a nonsense difference). Only the
      Enumerator generator's yielder rides this name (`y << v` / `y.yield v`
      lower to Fiber.yield through g_yielder_name). */
-  g_block_param_name = as_gen ? bp0 : NULL; g_self = sv_self;
+  g_block_param_name = as_gen ? bp0 : NULL;
   g_yielder_name = as_gen ? bp0 : NULL;   /* `y << v` -> Fiber.yield in the body */
   g_ret_type = TY_POLY; g_ret_oint = 0; g_result_poly = 0; g_result_var = NULL;
   /* Value-type self is captured by value (sp_X self), so ivar access in the
-     body uses `.`; a pointer self uses `->`. Override the global for the body
-     (restored below). */
-  const char *sv_fbderef = g_self_deref;
+     body uses `.`; a pointer self uses `->`. */
   g_self_deref = (cap_self && self_is_value) ? "." : "->";
-  const char *sv_fn_prl2 = g_fn_pr_label, *sv_fn_prv2 = g_fn_pr_var; TyKind sv_fn_rt2 = g_fn_ret_type; int sv_fn_ro2 = g_fn_ret_oint;
   g_fn_pr_label = NULL; g_fn_pr_var = NULL; g_fn_ret_type = TY_POLY; g_fn_ret_oint = 0;
   /* The funnel itself is parked with its mirror, as the proc emitter parks
      it: `_pr_done` and `_prret` belong to the method's C function, and an
      `ensure` in the body ended in a `goto` to them from this one. */
-  const char *sv_fbprl = g_method_pr_label, *sv_fbprv = g_method_pr_var;
   g_method_pr_label = NULL; g_method_pr_var = NULL;
-  const char *sv_fbser = g_brk_ser_var; g_brk_ser_var = NULL;   /* fresh function context */
+  g_brk_ser_var = NULL;   /* fresh function context */
   /* the body reads its captures from its own _fc, never from an enclosing
      proc's _cap: a fiber made inside a lifted block read `pr` through a
      `_cap` its C function doesn't have */
-  const char *sv_fbcap = g_cap_struct; NameSet *sv_fbcapn = g_cap_names;
   g_cap_struct = NULL; g_cap_names = NULL;
   /* A `break` written directly in a fiber/thread body -- not inside a block
      or a C loop within it -- has nothing to deliver to and cannot reach one
@@ -10027,12 +10002,11 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
      scope; where neither holds it throws a serial no live scope carries
      (sp_brk_seq starts at 1), taking sp_brk_throw's not-found tail: CRuby's
      LocalJumpError "break from proc-closure", value staged as #exit_value. */
-  int sv_fbcld = g_c_loop_depth; g_c_loop_depth = 0;
-  int sv_fbbody = g_fiber_body; g_fiber_body = body;
-  int sv_fbskip = g_brk_skip_id; g_brk_skip_id = -1;
-  int sv_fbexcd = g_exc_frame_depth, sv_fbprexcd = g_method_pr_exc_depth;
-  int sv_fbrsd = g_rescue_save_depth;
+  g_c_loop_depth = 0;
+  g_fiber_body = body;
+  g_brk_skip_id = -1;
   g_exc_frame_depth = 0; g_method_pr_exc_depth = 0; g_rescue_save_depth = 0;
+  g_ensure_depth = 0; g_loop_ensure_base = 0;
 
   /* Unpack capture struct */
   if (ncap > 0 || cap_self || cap_cls) {
@@ -10167,21 +10141,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
      terminating resume, which sp_enum_gen_pull surfaces as StopIteration#result. */
   /* A yield in this body reaches the lowered method's block through the cell
      the frame carries, not a local (#3355). */
-  /* This body becomes its own C function, so an enclosing C loop is not in
-     scope for it. Left counted, an `ensure` inside the body emitted the
-     deferred-`next` propagation as a `continue` -- outside any loop, which no
-     C compiler accepts (#3949). The proc-literal emitter resets it for the
-     same reason. */
-  int sv_fib_loopd = g_c_loop_depth;
   g_c_loop_depth = 0;
-  /* The enclosing body's ensure regions are not in scope either: an
-     `ensure` in THIS body chained its deferred return / next / exception to
-     the enclosing region's `_ensureN` label and `_retvN` / `_nxtfN` flags,
-     which live in the enclosing function -- `Thread.new do ... ensure end`
-     inside another such body did not compile (#4547). The proc-literal
-     emitter starts its body at depth 0 for the same reason. */
-  int sv_fib_ensd = g_ensure_depth, sv_fib_lensb = g_loop_ensure_base;
-  EnsureCtx sv_fib_estk[MAX_ENSURE_DEPTH]; memcpy(sv_fib_estk, g_ensure_stack, sizeof sv_fib_estk);
   g_ensure_depth = 0; g_loop_ensure_base = 0;
   int sv_yblkc = g_yblk_celled;
   {
@@ -10288,9 +10248,6 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
 
   buf_puts(pb, "}\n");
   if (!g_no_root_frame) gc_frame_build(c, pb, fib_frame_ins, decide_node_site(c->nt, id));
-  g_c_loop_depth = sv_fib_loopd;
-  g_ensure_depth = sv_fib_ensd; g_loop_ensure_base = sv_fib_lensb;
-  memcpy(g_ensure_stack, sv_fib_estk, sizeof sv_fib_estk);
 
   /* Append the completed body to g_procs. Any nested fiber bodies emitted
      while building body_buf already appended themselves to g_procs, so they
@@ -10301,18 +10258,9 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
 
   /* Restore emission state */
   ren_unpark(&ren_sv);
-  g_pre = sv_pre; g_indent = sv_indent; g_block_id = sv_block; g_block_nren = sv_bnren;
-  g_block_param_name = sv_bpn; g_self = sv_self; g_ret_type = sv_rt; g_c_ret_void = sv_cv; g_ret_oint = sv_rto;
-  g_proc_return_home = sv_prh_fb; g_proc_toplevel_return = sv_ptr_fb;
-  g_self_deref = sv_fbderef;
-  g_result_poly = sv_rp; g_result_var = sv_rv; g_yielder_name = sv_yld;
-  g_fn_pr_label = sv_fn_prl2; g_fn_pr_var = sv_fn_prv2; g_fn_ret_type = sv_fn_rt2; g_fn_ret_oint = sv_fn_ro2;
-  g_method_pr_label = sv_fbprl; g_method_pr_var = sv_fbprv;
-  g_brk_ser_var = sv_fbser; g_brk_skip_id = sv_fbskip;
-  g_cap_struct = sv_fbcap; g_cap_names = sv_fbcapn;
-  g_c_loop_depth = sv_fbcld; g_fiber_body = sv_fbbody;
-  g_exc_frame_depth = sv_fbexcd; g_method_pr_exc_depth = sv_fbprexcd;
-  g_rescue_save_depth = sv_fbrsd;
+  g_pre = sv_pre; g_indent = sv_indent;
+  g_cg = sv_cg;
+  if (g_ensure_depth > 0) memcpy(g_ensure_stack, sv_fib_estk, sizeof(EnsureCtx) * (size_t)g_ensure_depth);
 
   /* Emit creation expression:
      If there are captures, allocate a GC-managed capture struct, fill it,
@@ -11712,29 +11660,23 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   buf_printf(&g_proc_protos, "static sp_int _proc_%s(void *_cap, sp_int argc, sp_int *args);\n", pid);
 
   /* Save every emission global: the proc body is a fresh function context. */
-  Buf *sv_pre = g_pre; int sv_indent = g_indent, sv_nren = g_nren, sv_block = g_block_id;
-  int sv_bnren = g_block_nren;
-  const char *sv_bpn = g_block_param_name, *sv_self = g_self, *sv_rv = g_result_var;
-  TyKind sv_rt = g_ret_type; int sv_rp = g_result_poly; int sv_rto = g_ret_oint;
-  const char *sv_cap_struct = g_cap_struct; NameSet *sv_cap_names = g_cap_names;
-  int sv_ensure_depth = g_ensure_depth;
-  EnsureCtx sv_estk[MAX_ENSURE_DEPTH]; memcpy(sv_estk, g_ensure_stack, sizeof sv_estk);
+  Buf *sv_pre = g_pre; int sv_indent = g_indent;
+  CgEmitState sv_cg = g_cg;
+  const char *sv_self = sv_cg.self.self;
+  int sv_block = sv_cg.yield.block_id;
+  EnsureCtx sv_estk[MAX_ENSURE_DEPTH];
+  if (g_ensure_depth > 0) memcpy(sv_estk, g_ensure_stack, sizeof(EnsureCtx) * (size_t)g_ensure_depth);
   /* The proc body is a fresh function: the method's proc-return funnel does not
      apply, but a non-local `return` longjmps to the home frame read from the
-     capture. Save/clear the method funnel and set the proc-return home accessor. */
-  const char *sv_pr_label = g_method_pr_label, *sv_pr_var = g_method_pr_var, *sv_prh = g_proc_return_home;
+     capture. Clear the method funnel and set the proc-return home accessor. */
   g_method_pr_label = NULL; g_method_pr_var = NULL;
-  int sv_excd = g_exc_frame_depth, sv_prexcd = g_method_pr_exc_depth;
-  int sv_rsd = g_rescue_save_depth;
   g_exc_frame_depth = 0; g_method_pr_exc_depth = 0; g_rescue_save_depth = 0;
-  const char *sv_fn_prl = g_fn_pr_label, *sv_fn_prv = g_fn_pr_var; TyKind sv_fn_rt = g_fn_ret_type; int sv_fn_ro = g_fn_ret_oint;
   g_fn_pr_label = NULL; g_fn_pr_var = NULL; g_fn_ret_type = ret; g_fn_ret_oint = 0;
   char home_acc[UNIT_TAG_MAX + 48] = "";
   if (ret_proc) { snprintf(home_acc, sizeof home_acc, "((_proc_cap_%s *)_cap)->_home", pid); g_proc_return_home = home_acc; }
   else g_proc_return_home = NULL;
   /* a non-lambda proc written at TOP LEVEL: its `return` is a top-level
      return, which ends the script rather than just leaving the proc (#3663) */
-  int sv_ptr = g_proc_toplevel_return;
   g_proc_toplevel_return = (!is_lambda && !is_block_node && !ret_proc &&
                             comp_scope_of(c, create) == &c->scopes[0]);
   /* the body's inlines push their renames from slot 0, over the enclosing
@@ -11746,7 +11688,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      collected when the block met it (#8525) */
   ConvHold *sv_conv_hold = g_conv_hold; g_conv_hold = NULL;
   g_self = "self"; g_result_var = NULL; g_ret_type = ret; g_ret_oint = 0; g_ensure_depth = 0; g_result_poly = 0;
-  int sv_iec = g_ie_class_id, sv_bcls = bs ? bs->class_id : -1, sv_bcm = bs ? bs->is_cmethod : 0;
+  int sv_bcls = bs ? bs->class_id : -1, sv_bcm = bs ? bs->is_cmethod : 0;
   /* a block written in a class method reads `self` as the class object, as
      the method's own body does: the proc function has no `self` (#7166) */
   char cm_self_p[32];
@@ -11759,17 +11701,13 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   if (bs_moved) { comp_scope_move_begin(c, (int)(bs - c->scopes)); { bs->class_id = ie_cls; comp_touch_scope_shape(c, bs->idx); } { bs->is_cmethod = 0; comp_touch_scope_shape(c, bs->idx); } }
   /* The proc body reads its captured self by value for a value-type class
      (sp_X self) but by pointer otherwise (sp_X *self); ivar access inside the
-     body must match. g_self_deref is global, so override it for the body and
-     restore below -- before the capture code reads the enclosing method's
-     deref to decide whether to dereference self at the store site. */
-  const char *sv_deref = g_self_deref;
+     body must match. */
   g_self_deref = (cap_self && self_is_value) ? "." : "->";
   /* the proc body is a fresh function: an enclosing break serial is out of
      scope inside it; a break here is a lambda-local return (kind 1) or a
      throw to the captured home serial (kind 2) */
-  const char *sv_bser = g_brk_ser_var; g_brk_ser_var = NULL;
-  int sv_bskip = g_brk_skip_id; g_brk_skip_id = -1;
-  int sv_pbk = g_proc_body_kind; const char *sv_pbh = g_proc_brk_home;
+  g_brk_ser_var = NULL;
+  g_brk_skip_id = -1;
   g_proc_body_kind = is_lambda ? 1 : ((brk_proc || brk_blk) ? 2 : 0);
   /* serial -1 never matches a live scope: sp_brk_throw raises the CRuby
      LocalJumpError after evaluating the break value */
@@ -11786,7 +11724,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      the middle of ours (invalid C). Same shape as emit_fiber_new's nested-
      Fiber fix: the inner body appends itself first, we follow -- both at file
      scope, and the prototypes in g_proc_protos keep call order irrelevant. */
-  int sv_loopd = g_c_loop_depth, sv_inproc = g_in_proc_body, sv_cv = g_c_ret_void, sv_lost_yield = proc_lost_yield_enter(c, sv_block, bs);
+  (void)proc_lost_yield_enter(c, sv_block, bs);
   g_c_loop_depth = 0; g_in_proc_body = 1;   /* fresh fn: outer loops don't count */
   g_c_ret_void = 0;   /* returns sp_int, whatever the enclosing body returns */
   Buf proc_body_buf; memset(&proc_body_buf, 0, sizeof proc_body_buf);
@@ -12313,26 +12251,15 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   if (!g_no_root_frame) gc_frame_build(c, pb, proc_frame_ins, decide_node_site(c->nt, create));
   buf_puts(&g_procs, proc_body_buf.p ? proc_body_buf.p : "");
   free(proc_body_buf.p);
-  g_c_loop_depth = sv_loopd; g_in_proc_body = sv_inproc; g_c_ret_void = sv_cv; g_proc_lost_yield_scope = sv_lost_yield;
 
   ren_unpark(&ren_sv);
-  g_pre = sv_pre; g_indent = sv_indent; g_block_id = sv_block; g_block_nren = sv_bnren;
-  g_block_param_name = sv_bpn; g_self = sv_self; g_result_var = sv_rv; g_ret_type = sv_rt; g_ret_oint = sv_rto;
+  g_pre = sv_pre; g_indent = sv_indent;
   g_conv_hold = sv_conv_hold;
-  g_self_deref = sv_deref;
-  g_ie_class_id = sv_iec; g_ie_rself_on = sv_rself_on;
+  g_cg = sv_cg;
+  g_ie_rself_on = sv_rself_on;
+  if (g_ensure_depth > 0) memcpy(g_ensure_stack, sv_estk, sizeof(EnsureCtx) * (size_t)g_ensure_depth);
   if (bs) { { bs->class_id = sv_bcls; comp_touch_scope_shape(c, bs->idx); } { bs->is_cmethod = sv_bcm; comp_touch_scope_shape(c, bs->idx); } }
   if (bs_moved) comp_scope_move_end();
-  g_cap_struct = sv_cap_struct; g_cap_names = sv_cap_names; g_ensure_depth = sv_ensure_depth;
-  memcpy(g_ensure_stack, sv_estk, sizeof sv_estk);
-  g_brk_ser_var = sv_bser; g_brk_skip_id = sv_bskip;
-  g_proc_body_kind = sv_pbk; g_proc_brk_home = sv_pbh;
-  g_result_poly = sv_rp;
-  g_method_pr_label = sv_pr_label; g_method_pr_var = sv_pr_var; g_proc_return_home = sv_prh;
-  g_proc_toplevel_return = sv_ptr;
-  g_exc_frame_depth = sv_excd; g_method_pr_exc_depth = sv_prexcd;
-  g_rescue_save_depth = sv_rsd;
-  g_fn_pr_label = sv_fn_prl; g_fn_pr_var = sv_fn_prv; g_fn_ret_type = sv_fn_rt; g_fn_ret_oint = sv_fn_ro;
 
   if (ie_mark >= 0 || rself) buf_puts(b, "({ sp_Proc *_pie = ");
   if (ncap == 0 && !cap_self && !rself_boxed && !ie_fb && !cap_cls && !ret_proc && !brk_blk) {
@@ -12378,7 +12305,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
       }
       if (rself_boxed) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->__rself_dflt = %s;\n", pid, rself_src.p); }
       if (ret_proc) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->_home = %s;\n", pid, in_home_proc ? g_proc_return_home : "_h.id"); }
-      if (brk_blk) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->_brkhome = %s;\n", pid, sv_bser); }
+      if (brk_blk) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->_brkhome = %s;\n", pid, sv_cg.loop.brk_ser_var); }
     }
     buf_printf(b, "sp_proc_new_meta((void *)_proc_%s, _capv_%s, _proc_cap_scan_%s, %d, %s, %d, %s)",
                pid, pid, pid, meta_arity, is_lambda ? "TRUE" : "FALSE", meta_count, meta_args);
@@ -17189,43 +17116,32 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   int tag = ++g_tmp;
   /* this copy's own nodes start unbound (view_bind_park) */
   int parked = view_bind_park(c, m, id);
-  int saved_nren = g_nren, saved_block = g_block_id;
-  int saved_bnren = g_block_nren, saved_yfbn = g_yield_block_fallback_nren;
-  const char *saved_bpn = g_block_param_name;
-  const char *saved_bown = g_block_owner_param_name, *saved_yfbpn = g_yield_block_fallback_param_name;
-  int saved_yfb = g_yield_block_fallback;
-  const char *saved_bbv = g_block_brk_var, *saved_yfbv = g_yield_blk_brk_fallback;
-  const char *saved_ser = g_brk_ser_var;
-  int saved_bbe = g_block_brk_ebase, saved_yfbe = g_yield_blk_brk_efallback;
-  int saved_bbexc = g_block_brk_exc_base, saved_bexc = g_brk_exc_base;
-  int saved_bbres = g_block_brk_rescue_base, saved_bres = g_brk_rescue_base;
-  int saved_ebase = g_brk_ensure_base;
+  int saved_nren = g_nren;
+  CgYieldState sv_yield = g_cg.yield;
+  CgLoopState sv_loop = g_cg.loop;
 
-  g_yield_block_fallback = saved_block;
-  g_yield_block_fallback_nren = saved_bnren;
+  g_yield_block_fallback = sv_yield.block_id;
+  g_yield_block_fallback_nren = sv_yield.block_nren;
   /* the &block names, as emit_inline_call_x keeps them: the super's literal
      block is the overriding method's own code, so a `b.call(..)` in it, b
      that method's &block, still expands as a yield to the block one level
      out. Unset, it read an undeclared C local (`def e(&b) = super { |v|
      b.call(v) }`). */
-  g_yield_block_fallback_param_name = saved_bown;
-  g_block_owner_param_name = (block == saved_block) ? saved_yfbpn : saved_bpn;
-  g_yield_blk_brk_fallback = saved_bbv;
-  g_yield_blk_brk_efallback = saved_bbe;
+  g_yield_block_fallback_param_name = sv_yield.block_owner_param_name;
+  g_block_owner_param_name = (block == sv_yield.block_id) ? sv_yield.fallback_param_name : sv_yield.block_param_name;
+  g_yield_blk_brk_fallback = sv_yield.block_brk_var;
+  g_yield_blk_brk_efallback = sv_yield.block_brk_ebase;
   /* the super's literal block yields to the block current here, as an
      inlined call's does: without the entry, a block that yields on from a
      super two levels down (`super { |v| yield v }` in C over the same in B)
      found no block when spliced and raised LocalJumpError */
   int saved_ytgt_cur = yield_target_cur();
-  int pushed_ytgt = yield_target_push(block, saved_block, saved_bpn, saved_nren, saved_ser, saved_ebase);
+  int pushed_ytgt = yield_target_push(block, sv_yield.block_id, sv_yield.block_param_name, saved_nren,
+                                      sv_loop.brk_ser_var, sv_loop.brk_ensure_base);
   g_block_id = block;
-  g_block_nren = (block == saved_block) ? saved_bnren : saved_nren;
-  inline_block_brk_bind(block == saved_block);
+  g_block_nren = (block == sv_yield.block_id) ? sv_yield.block_nren : saved_nren;
+  inline_block_brk_bind(block == sv_yield.block_id);
   g_block_param_name = m->blk_param;
-  const char *saved_ypr = g_yield_proc_ref;
-  TyKind saved_yslot = g_yield_slot_ty;
-  const char *saved_ypr_fb = g_yield_proc_ref_fallback, *saved_ypr_fb2 = g_yield_proc_ref_fallback2;
-  TyKind saved_yslot_fb = g_yield_slot_ty_fallback, saved_yslot_fb2 = g_yield_slot_ty_fallback2;
   /* an explicit `&proc` or `&nil` replaces a lowered caller's own block */
   int saved_low = g_current_scope_is_lowered;
   if (explicit_block_arg) g_current_scope_is_lowered = 0;
@@ -17238,9 +17154,9 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
      yields, the overriding method's, run the proc, as an inlined call with a
      literal block hands it over. Left set, the parent's yields called the
      proc and skipped the block (`super { |v| yield v + 1 }` yielded 1). */
-  else if (block >= 0 && block != saved_block) {
-    g_yield_proc_ref_fallback2 = saved_ypr_fb; g_yield_slot_ty_fallback2 = saved_yslot_fb;
-    g_yield_proc_ref_fallback = saved_ypr; g_yield_slot_ty_fallback = saved_yslot;
+  else if (block >= 0 && block != sv_yield.block_id) {
+    g_yield_proc_ref_fallback2 = sv_yield.proc_ref_fallback; g_yield_slot_ty_fallback2 = sv_yield.slot_ty_fallback;
+    g_yield_proc_ref_fallback = sv_yield.proc_ref; g_yield_slot_ty_fallback = sv_yield.slot_ty;
     g_yield_proc_ref = NULL;
   }
 
@@ -17364,22 +17280,9 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   else { emit_indent(b, indent); buf_puts(b, "}\n"); }
 
   g_nren = saved_nren;
-  g_block_id = saved_block;
-  g_block_nren = saved_bnren;
-  g_yield_block_fallback_nren = saved_yfbn;
-  g_block_param_name = saved_bpn;
-  g_yield_block_fallback = saved_yfb;
   yield_target_pop(pushed_ytgt, saved_ytgt_cur);
-  g_block_owner_param_name = saved_bown;
-  g_yield_block_fallback_param_name = saved_yfbpn;
-  g_block_brk_var = saved_bbv; g_yield_blk_brk_fallback = saved_yfbv;
-  g_block_brk_ebase = saved_bbe; g_yield_blk_brk_efallback = saved_yfbe;
-  g_block_brk_exc_base = saved_bbexc; g_brk_exc_base = saved_bexc;
-  g_block_brk_rescue_base = saved_bbres; g_brk_rescue_base = saved_bres;
-  g_brk_ser_var = saved_ser; g_brk_ensure_base = saved_ebase;
-  g_yield_proc_ref = saved_ypr; g_yield_slot_ty = saved_yslot;
-  g_yield_proc_ref_fallback = saved_ypr_fb; g_yield_slot_ty_fallback = saved_yslot_fb;
-  g_yield_proc_ref_fallback2 = saved_ypr_fb2; g_yield_slot_ty_fallback2 = saved_yslot_fb2;
+  g_cg.yield = sv_yield;
+  g_cg.loop = sv_loop;
   g_current_scope_is_lowered = saved_low;
   view_bind_unpark(c, parked);
   free(fwd_pb.p);
@@ -21876,56 +21779,9 @@ static void scan_prologue_features(Compiler *c) {
    a stale int is wrong, not undefined, and the next unit assigns its own. */
 extern int g_ctor_blk_tmp;   /* codegen_call.c */
 typedef struct EmitUnitState {
+  CgEmitState cg;
   Buf *pre;
-  const char *yield_self_fallback;
-  const char *yield_self_fallback2, *yield_self_deref_fallback2; int yield_emitting_class_fallback2;
-  const char *yield_self_deref_fallback;
-  const char *block_param_name;
-  const char *yielder_name;
-  const char *ie_next_var;
-  const char *self;
-  const char *self_deref;
-  const char *inline_recv_expr;
-  const char *dm_subst_name;
-  const char *rescue_cls;
-  const char *rescue_msg;
-  const char *retry_label;
-  const char *loop_break_var;
-  const char *brk_ser_var;
-  const char *block_brk_var;
-  const char *yield_blk_brk_fallback;
-  const char *proc_brk_home;
-  const char *hoist_len_var;
-  const char *hoist_len_recv;
-  const char *result_var;
-  const char *method_pr_label;
-  const char *method_pr_var;
-  const char *proc_return_home;
-  const char *ctor_self;
-  const char *ctor_self_deref;
-  const char *fn_pr_label;
-  const char *fn_pr_var;
-  const char *lowered_blk_name;
-  const char *yield_lowered_blk_fallback;
-  const char *yield_proc_ref;
-  const char *cap_struct;
-  NameSet *cap_names;
-  const char *iow_recv_ref;
-  const char *iow_key_ref;
-  /* The scalars that shape a unit's return and nesting conventions. A
-     nested emitter (a fiber body, a proc body, an inlined call) saves them
-     in its own frame and restores them when it returns; a longjmp out of it
-     skips the restore, and the unit after the abandoned one -- main, most
-     often, which sets none of them -- inherits the nested body's: main's
-     `return` came out bare under a fiber body's g_c_ret_void, which -Werror
-     refuses. Restored here to their value before the unit, which is the
-     between-units value. */
-  TyKind ret_type, fn_ret_type, result_ty;
-  int fn_ret_oint;
-  int c_ret_void, in_proc_body, proc_lost_yield_scope, result_poly, proc_body_kind, proc_toplevel_return;
-  int indent, nren, block_nren, block_id, c_loop_depth, ensure_depth;
-  int fiber_body;      /* g_fiber_body: a refusal inside a Thread body skips its restore */
-  int emitting_class_id, inline_recv_class, ie_class_id, dm_subst_node, exc_frame_depth;
+  int indent, nren;
   int open_defaults;
   /* the hoisted block of `k.new(args) { }` (g_ctor_blk_tmp): a refused
      argument drops the statement and its declaration, and a constructor
@@ -21936,10 +21792,6 @@ typedef struct EmitUnitState {
      and a global's `||=` emitted after it took the guard, naming a `self`
      the top level has none of */
   const char *orw_store_guard;
-  int loop_exc_base, loop_rescue_base, loop_ensure_base, redo_depth;
-  /* whether the unit's block is a lowered method's proc parameter */
-  int current_scope_is_lowered, yield_lowered_fallback;
-  TyKind ie_next_ty;
   int move_depth;   /* instance_exec scope moves (comp_scope_move_unwind) */
   int view_depth;   /* codegen views (view_unwind) */
   MtabMark mt;      /* --method-table-check's frame and brackets (mtab_unwind) */
@@ -21958,58 +21810,13 @@ void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
   s->move_depth = comp_scope_move_depth();
   s->view_depth = view_mark();
   s->inline_depth = inline_splice_depth();
-  s->ret_type = g_ret_type; s->fn_ret_type = g_fn_ret_type; s->fn_ret_oint = g_fn_ret_oint; s->result_ty = g_result_ty;
-  s->c_ret_void = g_c_ret_void; s->in_proc_body = g_in_proc_body; s->result_poly = g_result_poly;
-  s->proc_lost_yield_scope = g_proc_lost_yield_scope;
-  s->proc_body_kind = g_proc_body_kind; s->proc_toplevel_return = g_proc_toplevel_return;
-  s->indent = g_indent; s->nren = g_nren; s->block_nren = g_block_nren; s->block_id = g_block_id;
-  s->c_loop_depth = g_c_loop_depth; s->ensure_depth = g_ensure_depth;
-  s->fiber_body = g_fiber_body;
-  s->emitting_class_id = g_emitting_class_id; s->inline_recv_class = g_inline_recv_class;
-  s->ie_class_id = g_ie_class_id; s->dm_subst_node = g_dm_subst_node; s->exc_frame_depth = g_exc_frame_depth;
-  s->loop_exc_base = g_loop_exc_base; s->loop_rescue_base = g_loop_rescue_base; s->loop_ensure_base = g_loop_ensure_base; s->redo_depth = g_redo_depth;
-  s->ie_next_ty = g_ie_next_ty;
+  s->cg = g_cg;
+  s->pre = g_pre;
+  s->indent = g_indent;
+  s->nren = g_nren;
   s->open_defaults = g_open_defaults;
   s->ctor_blk_tmp = g_ctor_blk_tmp;
   s->orw_store_guard = g_orw_store_guard;
-  s->pre = g_pre;
-  s->yield_self_fallback = g_yield_self_fallback;
-  s->yield_self_fallback2 = g_yield_self_fallback2; s->yield_self_deref_fallback2 = g_yield_self_deref_fallback2; s->yield_emitting_class_fallback2 = g_yield_emitting_class_fallback2;
-  s->yield_self_deref_fallback = g_yield_self_deref_fallback;
-  s->block_param_name = g_block_param_name;
-  s->yielder_name = g_yielder_name;
-  s->ie_next_var = g_ie_next_var;
-  s->self = g_self;
-  s->self_deref = g_self_deref;
-  s->inline_recv_expr = g_inline_recv_expr;
-  s->dm_subst_name = g_dm_subst_name;
-  s->rescue_cls = g_rescue_cls;
-  s->rescue_msg = g_rescue_msg;
-  s->retry_label = g_retry_label;
-  s->loop_break_var = g_loop_break_var;
-  s->brk_ser_var = g_brk_ser_var;
-  s->block_brk_var = g_block_brk_var;
-  s->yield_blk_brk_fallback = g_yield_blk_brk_fallback;
-  s->proc_brk_home = g_proc_brk_home;
-  s->hoist_len_var = g_hoist_len_var;
-  s->hoist_len_recv = g_hoist_len_recv;
-  s->result_var = g_result_var;
-  s->method_pr_label = g_method_pr_label;
-  s->method_pr_var = g_method_pr_var;
-  s->proc_return_home = g_proc_return_home;
-  s->ctor_self = g_ctor_self;
-  s->ctor_self_deref = g_ctor_self_deref;
-  s->fn_pr_label = g_fn_pr_label;
-  s->fn_pr_var = g_fn_pr_var;
-  s->lowered_blk_name = g_lowered_blk_name;
-  s->yield_lowered_blk_fallback = g_yield_lowered_blk_fallback;
-  s->yield_proc_ref = g_yield_proc_ref;
-  s->current_scope_is_lowered = g_current_scope_is_lowered;
-  s->yield_lowered_fallback = g_yield_lowered_fallback;
-  s->cap_struct = g_cap_struct;
-  s->cap_names = g_cap_names;
-  s->iow_recv_ref = g_iow_recv_ref;
-  s->iow_key_ref = g_iow_key_ref;
 }
 
 void emit_unit_state_restore(Compiler *c, const EmitUnitState *s) {
@@ -22018,58 +21825,13 @@ void emit_unit_state_restore(Compiler *c, const EmitUnitState *s) {
   comp_scope_move_unwind(s->move_depth);
   view_unwind(s->view_depth);
   inline_splice_depth_reset(s->inline_depth);
-  g_ret_type = s->ret_type; g_fn_ret_type = s->fn_ret_type; g_fn_ret_oint = s->fn_ret_oint; g_result_ty = s->result_ty;
-  g_c_ret_void = s->c_ret_void; g_in_proc_body = s->in_proc_body; g_result_poly = s->result_poly;
-  g_proc_lost_yield_scope = s->proc_lost_yield_scope;
-  g_proc_body_kind = s->proc_body_kind; g_proc_toplevel_return = s->proc_toplevel_return;
-  g_indent = s->indent; g_nren = s->nren; g_block_nren = s->block_nren; g_block_id = s->block_id;
-  g_c_loop_depth = s->c_loop_depth; g_ensure_depth = s->ensure_depth;
-  g_fiber_body = s->fiber_body;
-  g_emitting_class_id = s->emitting_class_id; g_inline_recv_class = s->inline_recv_class;
-  g_ie_class_id = s->ie_class_id; g_dm_subst_node = s->dm_subst_node; g_exc_frame_depth = s->exc_frame_depth;
-  g_loop_exc_base = s->loop_exc_base; g_loop_rescue_base = s->loop_rescue_base; g_loop_ensure_base = s->loop_ensure_base; g_redo_depth = s->redo_depth;
-  g_ie_next_ty = s->ie_next_ty;
+  g_cg = s->cg;
+  g_pre = s->pre;
+  g_indent = s->indent;
+  g_nren = s->nren;
   g_open_defaults = s->open_defaults;
   g_ctor_blk_tmp = s->ctor_blk_tmp;
   g_orw_store_guard = s->orw_store_guard;
-  g_pre = s->pre;
-  g_yield_self_fallback = s->yield_self_fallback;
-  g_yield_self_fallback2 = s->yield_self_fallback2; g_yield_self_deref_fallback2 = s->yield_self_deref_fallback2; g_yield_emitting_class_fallback2 = s->yield_emitting_class_fallback2;
-  g_yield_self_deref_fallback = s->yield_self_deref_fallback;
-  g_block_param_name = s->block_param_name;
-  g_yielder_name = s->yielder_name;
-  g_ie_next_var = s->ie_next_var;
-  g_self = s->self;
-  g_self_deref = s->self_deref;
-  g_inline_recv_expr = s->inline_recv_expr;
-  g_dm_subst_name = s->dm_subst_name;
-  g_rescue_cls = s->rescue_cls;
-  g_rescue_msg = s->rescue_msg;
-  g_retry_label = s->retry_label;
-  g_loop_break_var = s->loop_break_var;
-  g_brk_ser_var = s->brk_ser_var;
-  g_block_brk_var = s->block_brk_var;
-  g_yield_blk_brk_fallback = s->yield_blk_brk_fallback;
-  g_proc_brk_home = s->proc_brk_home;
-  g_hoist_len_var = s->hoist_len_var;
-  g_hoist_len_recv = s->hoist_len_recv;
-  g_result_var = s->result_var;
-  g_method_pr_label = s->method_pr_label;
-  g_method_pr_var = s->method_pr_var;
-  g_proc_return_home = s->proc_return_home;
-  g_ctor_self = s->ctor_self;
-  g_ctor_self_deref = s->ctor_self_deref;
-  g_fn_pr_label = s->fn_pr_label;
-  g_fn_pr_var = s->fn_pr_var;
-  g_lowered_blk_name = s->lowered_blk_name;
-  g_yield_lowered_blk_fallback = s->yield_lowered_blk_fallback;
-  g_yield_proc_ref = s->yield_proc_ref;
-  g_current_scope_is_lowered = s->current_scope_is_lowered;
-  g_yield_lowered_fallback = s->yield_lowered_fallback;
-  g_cap_struct = s->cap_struct;
-  g_cap_names = s->cap_names;
-  g_iow_recv_ref = s->iow_recv_ref;
-  g_iow_key_ref = s->iow_key_ref;
 }
 /* A probe's snapshot of the emitter state, for a probe that may be
    abandoned by a longjmp partway through a loop or a nested body. */

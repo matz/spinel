@@ -1191,6 +1191,9 @@ class Matrix
   private def inverse_from(src) # :nodoc:
     last = row_count - 1
     a = src.to_a
+    # spinel: the identity's rows are Integer Arrays, which take no Rational
+    # (see #to_a)
+    @rows = to_a
 
     0.upto(last) do |k|
       i = k
@@ -1694,7 +1697,11 @@ class Matrix
   # Returns an array of arrays that describe the rows of the matrix.
   #
   def to_a
-    @rows.collect(&:dup)
+    # spinel: each row copied element by element where 0.4.3 dups it. A row
+    # of one kind of element (`Matrix[[1, 2], [3, 4]]`'s Integers) is a typed
+    # Array here, and its dup too: the decompositions and #inverse store
+    # Rationals and Floats into the copy, which a typed Array refuses.
+    @rows.collect { |row| Array.new(row.size) { |j| row[j] } }
   end
 
   # Deprecated.

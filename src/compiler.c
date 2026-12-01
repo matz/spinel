@@ -4314,7 +4314,7 @@ int comp_reader_in_chain(Compiler *c, int class_id, const char *name, int *def_c
 /* Whether a strict subclass of class_id answers `name` with a method or a
    reader of its own chain: a slot typed class_id may hold that subclass,
    so a call there dispatches at run time (#4023). */
-int comp_subclass_answers(Compiler *c, int class_id, const char *name) {
+static int subclass_answers(Compiler *c, int class_id, const char *name, int built) {
   if (class_id < 0) return 0;
   /* the strict subclasses alone (comp_descendants), where every class and
      its parent chain was walked at every call asked */
@@ -4324,11 +4324,14 @@ int comp_subclass_answers(Compiler *c, int class_id, const char *name) {
   mtab_enter(c);
   for (int i = 0; i < nd && !ans; i++) {
     int k = ds[i];
+    if (built && !c->classes[k].ctor_reachable) continue;
     ans = comp_method_in_chain(c, k, name, NULL) >= 0 || comp_reader_in_chain(c, k, name, NULL);
   }
   mtab_leave(c);
   return ans;
 }
+int comp_subclass_answers(Compiler *c, int class_id, const char *name) { return subclass_answers(c, class_id, name, 0); }
+int comp_built_subclass_answers(Compiler *c, int class_id, const char *name) { return subclass_answers(c, class_id, name, 1); }
 int comp_writer_in_chain(Compiler *c, int class_id, const char *name, int *def_class) {
   if (g_method_table_check) mtab_read(c, MT_WRITER_IN_CHAIN, class_id, MTS_INST, name);
   return accessor_chain(c, class_id, name, def_class, 1);

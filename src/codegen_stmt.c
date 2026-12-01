@@ -964,10 +964,10 @@ int emit_io_frozen(Compiler *c) {
   return c->io_frozen_emit == 2;
 }
 
-int emit_output_call(Compiler *c, int id, Buf *b, int indent) {
+/* See codegen_internal.h. */
+int emit_output_call(Compiler *c, int id, int recv, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
-  int recv = nt_ref(nt, id, "receiver");
   if (!name || recv >= 0) return 0;
   /* (a tail output call, a proc's or a block's last statement, comes here and not through emit_call_stmt: under
      --defer-refusals its refusal stands at the call all the same) */
@@ -21371,7 +21371,7 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
     }
     return 1;
   }
-  if (emit_output_call(c, id, b, indent)) return 1;
+  if (emit_output_call(c, id, nt_ref(nt, id, "receiver"), b, indent)) return 1;
   if (emit_inline_call(c, id, b, indent)) return 1;
   if (emit_poly_recv_block_dispatch(c, id, b, indent)) return 1;
   /* emit_inline_call is the inliner for a user method that yields; if it
@@ -24928,7 +24928,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
           value is nil take it; `system` answers the command's success and
           `p` / `pp` their argument (#6553) */
        !tail_output_has_value(nt_str(nt, id, "name")) &&
-       emit_output_call(c, id, b, indent))) {
+       emit_output_call(c, id, -1, b, indent))) {
     if (k != NK_CallNode) emit_stmt(c, id, b, indent);
     return;
   }

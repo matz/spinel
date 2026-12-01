@@ -1,0 +1,47 @@
+int fmt "001"
+int spr "ff"
+str fmt "1-2"
+str int 12
+str float 1.5
+str rand 0
+arr own :afmt
+3
+arr p 3
+ap
+arr puts nil
+hp
+hash print nil
+hash fmt "4"
+flt rand 3
+sym spr "6"
+rng fmt "7"
+nil fmt "8"
+np
+nil puts nil
+true fmt "9"
+false spr "10"
+bool "11"
+int raise ArgumentError boom
+A
+int putc nil
+12
+int printf nil
+int sleep 0
+int top :top
+int zap :izap
+1 ns fmt "13"
+1 ns rand 0
+2 ns fmt "13"
+2 ns rand 0
+ps fmt NoMethodError private method 'format' called for an instance of Integer
+expl fmt NoMethodError private method 'format' called for an instance of Integer
+Erecv once "15"
+Aarg once "16"
+two ["1", "2"]
+ST
+stmt 1
+io
+io own nil
+rnd own 0
+str sub "x7"
+int val 19

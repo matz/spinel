@@ -7366,7 +7366,9 @@ static int infer_kernel_bare(Compiler *c, int id, const NodeTable *nt, const cha
 static int infer_receiverless_call(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind *out) {
   /* `Kernel.sleep(x)` with its receiver dropped (desugar_kernel_recv) is
      Kernel's: no method of self's answers it, as comp_self_call_mi says */
-  int kernel = nt_int(nt, id, "kernel_recv", 0);
+  int kernel = nt_int(nt, id, "kernel_recv", 0) || (recv >= 0 && cplan_send_kernel_fn(c, id));
+  /* (a send whose target is Kernel's function is the bare call, as `Kernel.name` is) */
+  if (kernel) recv = -1;
   /* implicit-self call inside an instance method */
   if (recv < 0 && !kernel) {
     Scope *self = comp_scope_of(c, id);
@@ -10048,7 +10050,10 @@ static int infer_kernel_stack(Compiler *c, int id, const char *name, int recv, i
 }
 
 /* Kernel#p, #pp, #puts, #print, #warn, #printf and #putc as a value, typed (infer_call_inner's) */
-static int infer_kernel_output(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind *out) {
+/* (send: a send whose target is Kernel's function, cplan_send_kernel_fn, typed as the bare call: no method owns it) */
+static int infer_kernel_output(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int send, int argc,
+                               const int *argv, TyKind *out) {
+  if (send) recv = -1;
   /* Kernel#p returns its argument (one arg; several return the array), so it
      composes as an expression: x = p(y), f(p(y)). Statement-position p keeps
      its own emitter; this types the value form. */
@@ -10061,8 +10066,10 @@ static int infer_kernel_output(Compiler *c, int id, const NodeTable *nt, const c
   /* Kernel#puts / #print return nil; typed so the value form composes. */
   if (recv < 0 && !cplan_kernel_owned_in_tree(c, id) && (is_text_print(name)) &&
       nt_ref(nt, id, "block") < 0) {
+    *out = TY_NIL;
+    if (send) return 1;
     const CallPlan p = cplan_user_fresh(c, id);
-    *out = p.mi >= 0 ? an_user_call(c, id, p.mi, p.via, p.owner_ci) : TY_NIL;
+    if (p.mi >= 0) *out = an_user_call(c, id, p.mi, p.via, p.owner_ci);
     return 1;
   }
   /* a warn's messages rendered as one String, for $stderr's own write
@@ -10817,14 +10824,17 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     return TY_POLY_ARRAY;
   if (infer_methods_listed(c, id, recv, rt, name, argc, argv)) return TY_POLY_ARRAY;
 
-  { TyKind r; if (infer_kernel_output(c, id, nt, name, recv, argc, argv, &r)) return r; }
-  { TyKind r; if (infer_handle_call(c, id, nt, name, recv, argc, argv, rt, &r)) return r; }
+  /* a send whose target is Kernel's function (cplan_send_kernel_fn) is typed as the bare call, below: not by its
+     receiver's methods (a boxed receiver's, in a dispatch's default arm, are the classes' its arms take) */
+  int ksend = recv >= 0 && cplan_send_kernel_fn(c, id);
+  { TyKind r; if (infer_kernel_output(c, id, nt, name, recv, ksend, argc, argv, &r)) return r; }
+  { TyKind r; if (!ksend && infer_handle_call(c, id, nt, name, recv, argc, argv, rt, &r)) return r; }
 
-  { TyKind r; if (infer_user_method_call(c, id, nt, name, recv, argc, argv, rt, bonly, &r)) return r; }
+  { TyKind r; if (!ksend && infer_user_method_call(c, id, nt, name, recv, argc, argv, rt, bonly, &r)) return r; }
 
   /* obj.method(...) -> the method's return type (walks the superclass chain) */
   /* Object receivers: the user-object face of infer_call (analyze_infer_recv.c). */
-  { TyKind rr; if (infer_object_call(c, id, rt, &rr)) return rr; }
+  { TyKind rr; if (!ksend && infer_object_call(c, id, rt, &rr)) return rr; }
 
   { TyKind r; if (infer_receiverless_call(c, id, nt, name, recv, argc, argv, &r)) return r; }
   { TyKind r; if (infer_kernel_sleep(nt, name, recv, argc, &r)) return r; }

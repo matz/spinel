@@ -695,8 +695,18 @@ int emit_kernel_fn(Compiler *c, int id, int recv, const char *name, int stage, B
      the parser's END, Kernel's whatever the program defines: the one ownership check of Kernel's emitters */
   if (recv < 0 && !nt_int(c->nt, id, "end_once", 0) && cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id))
     return 0;
-  BopCtx x = { id, recv, argc, BOP_KERNEL, name, op, NULL, 0 };
-  return emit_selected_op(c, &x, 0, b);
+  /* a send whose target is Kernel's function (cplan_send_kernel_fn) is the bare call, after its receiver, which runs
+     first where it runs something */
+  int send = recv >= 0 && cplan_send_kernel_fn(c, id);
+  BopCtx x = { id, send ? -1 : recv, argc, BOP_KERNEL, name, op, NULL, 0 };
+  if (!send || !subtree_has_side_effect(c, recv)) return emit_selected_op(c, &x, 0, b);
+  Buf call = {0};
+  if (!emit_selected_op(c, &x, 0, &call)) { free(call.p); return 0; }
+  buf_puts(b, "((void)(");
+  emit_expr_for_effect(c, recv, b);
+  buf_printf(b, "), %s)", call.p);
+  free(call.p);
+  return 1;
 }
 
 int emit_builtin_handle_call(Compiler *c, int id, Buf *b) {

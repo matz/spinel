@@ -1113,7 +1113,7 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
                    ((is_inspect_print(name)) && argc == 0)) &&
       nt_ref(nt, id, "block") < 0) {
     buf_puts(b, "({ ");
-    emit_output_call(c, id, b, 0);
+    emit_output_call(c, id, recv, b, 0);
     if (sp_streq(name, "putc") && argc == 1) emit_expr(c, argv[0], b);  /* putc returns its arg */
     else buf_puts(b, "sp_box_nil()");
     buf_puts(b, "; })");

@@ -51,7 +51,7 @@ src/compiler.c comp_native_answer_class which classes answer the name
 src/compiler.c comp_native_binding_class which classes answer the name
 src/compiler.c comp_poly_arm_defines which classes answer the name
 src/compiler.c comp_poly_arm_defines_n which classes answer the name
-src/compiler.c comp_subclass_answers which subclasses answer the name
+src/compiler.c subclass_answers which subclasses answer the name (comp_subclass_answers, comp_built_subclass_answers)
 src/compiler.c pc_build which classes answer the name
 
 # is a name defined (or listable) for a class, module or the program

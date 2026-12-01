@@ -1722,6 +1722,20 @@ int cplan_top_def_closed(Compiler *c, int call, const char *name);
    chain makes it public (`public :putc`)? CRuby's lookup finds it and refuses it, so the receiver's
    method_missing answers the call, or BasicObject's raises the private-method error. */
 int cplan_kernel_fn_closed(Compiler *c, int call, int k, const char *name);
+/* Is Kernel's function the target of call id, a send's retargeted call (`o.send(:format, ...)`, `o.__send__`):
+   o is an object of a program class with Kernel above it, and neither that class, a class below it that may have
+   instances (the classes the dispatch on o's class gives arms), nor a top-level def has a method of the name; or o
+   is of a builtin type (nil, an Integer, a String, ...) whose class's chain has none, by CRuby's tables and the
+   program's methods? Or, where a class below o's has one, is the call being read for the
+   default arm of the dispatch on o's class (the builtin reading: an_builtin_reading, the arm's g_poly_builtin_arm),
+   which takes the receivers without one? The send reaches the private function, which does not read its receiver
+   (not one that reads the calling frame): inference types it as the bare call, and Kernel's emitters render it so
+   (emit_kernel_fn), the receiver run first for its effect. */
+int cplan_send_kernel_fn(Compiler *c, int id);
+/* Does a nil receiver of send call id reach Kernel's function: the call's target is Kernel's, or the call re-enters
+   the dispatch over its receiver's subclasses, whose default arm, which a box of nil takes, is; and NilClass, by
+   CRuby's tables and the program, has no method of the name? Then the call needs no nil test (cplan_nil). */
+int cplan_send_kernel_nil(Compiler *c, int id);
 /* Is method_missing scope mi only a super that reaches BasicObject's (desugar_method_missing_super marks it)?
    Then it adds nothing to the lookup's own raise: a call closed to its receiver raises its private-method
    error whether or not the class has it. */

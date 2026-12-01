@@ -1942,6 +1942,11 @@ enum { BARE_SELF_ANY = -1, BARE_SELF_MAIN = -2, BARE_SELF_CLASS0 = -16 };
 int bare_self_of_class(int k);
 int bare_self_class_side(int self);
 BareArm cplan_bare_arm(Compiler *c, int id, int self);
+/* Does the bare form of call id render self right: by a method of the program's the call's name finds
+   (BA_TOP, or BA_CLASS with a method scope), no accessor (the dispatch arms none), no builtin above self's chain
+   that answers ahead of Object (an Array subclass's size), no undef of the name on self's chain? A `self.` call
+   is rewritten to its bare form only where this says yes. */
+int cplan_bare_renders(Compiler *c, int id, int self);
 /* The same lookup with no BA_HELD: the answer the tables give as they
    stand, held (a def runs late) or not; own is 1 where self's chain answers
    by a method or accessor of the program's (main's: a module main extends,

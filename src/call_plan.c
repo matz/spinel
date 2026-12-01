@@ -9761,6 +9761,25 @@ BareArm cplan_bare_arm(Compiler *c, int id, int self) {
   if (a.held) a.kind = BA_HELD;
   return a;
 }
+/* Does a builtin answer name for self ahead of Object's methods, a top-level def among them: the builtin
+   superclass above an instance's chain, a builtin module its class includes (Enumerable's, Comparable's), or, for
+   a class or module itself, the Module and Class methods (bop_class_answers, the arity tables')? The ranking the owner's row arm
+   makes (bare_arm_lookup), asked of the program's def. */
+static int bare_builtin_ahead(Compiler *c, int id, int self, const char *nm) {
+  int cs = bare_self_class_side(self), argc = 0;
+  call_args(c->nt, id, &argc);
+  if (self >= 0) return mm_builtin_above_answers(c, self, nm, 1) || cplan_mixin_name(c, self, nm);
+  return cs >= 0 && (bop_class_answers(nm, argc, nt_ref(c->nt, id, "block") >= 0) || core_class_value_answers("Class#", nm) ||
+                     core_class_value_answers("Module#", nm));
+}
+/* See call_plan.h. */
+int cplan_bare_renders(Compiler *c, int id, int self) {
+  const char *nm = nt_str(c->nt, id, "name");
+  BareArm a = cplan_bare_arm(c, id, self);
+  if (!nm || (a.kind != BA_TOP && a.kind != BA_CLASS) || a.mi < 0) return 0;   /* (an accessor is no dispatch arm) */
+  /* (a builtin ahead of Object answers first; an undef hides the name) */
+  return !bare_builtin_ahead(c, id, self, nm) && !(self >= 0 && cplan_undefined(c, self, 0, nm));
+}
 /* See call_plan.h. */
 BareArm cplan_bare_lookup(Compiler *c, int id, int self) {
   if (!g_scopes_settled) {

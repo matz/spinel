@@ -31152,7 +31152,8 @@ static void self_kfn_nil_guard(Compiler *c, NodeTable *nt, int id) {
   comp_stamp_nodes_from(c, base, id);
 }
 /* self.kfn(a) -> kfn(a): one of Kernel's module functions (private, as
-   Kernel makes them) called on `self.`. CRuby lets a private method be
+   Kernel makes them), or a top-level def of the program (Object's private method, which the bare-call owner
+   answers as BA_TOP), called on `self.`. CRuby lets a private method be
    called on `self.`, and on any self that call runs the method the bare one
    does (it is no variable-like call, which the bare node is not marked
    either); the bare call is the form the Kernel arms render. A send or
@@ -31174,12 +31175,26 @@ int desugar_self_kernel_call(Compiler *c) {
   for (int i = 0; i < n; i++) {
     int id = ids[i], r = nt_ref(nt, id, "receiver");
     const char *nm = nt_str(nt, id, "name");
-    if (r < 0 || nt_kind(nt, r) != NK_SelfNode || !nm || !is_kernel_module_function(nm) || is_frame_reading_function(nm) ||
+    if (r < 0 || nt_kind(nt, r) != NK_SelfNode || !nm || is_frame_reading_function(nm) ||
         nt_self_receiver_made(nt, id) || nt_int(nt, id, "self_kfn", 0) || nt_str(nt, id, "vis_enforce") ||
         nt_str(nt, id, "send_blind")) continue;
+    /* (a Kernel function, or a top-level def of the program: Object's private methods, which a bare call and a
+       `self.` call reach alike; not a setter or an operator, whose form is its own; only the written `self.`, which the parser marks to
+       ignore visibility: `(self).m` is a call on another receiver) */
+    int kfn = is_kernel_module_function(nm), top = !kfn && is_identifier_method_name(nm) && nt_ignore_visibility(nt, id) &&
+              call_target(c, id, -1, nm, CT_TOP, NULL) >= 0;
+    if (!kfn && !top) continue;
     int sel[64], ns = cplan_bare_selves(c, id, sel, 64), keep = 0;
-    if (ns < 0) keep = an_user_defines_method(c, nm) || cplan_self_may_lack_kernel(c, nm);
-    for (int j = 0; j < ns && !keep; j++) keep = cplan_bare_arm(c, id, sel[j]).kind != BA_ROW;
+    if (top) {
+      /* (the bare form renders every self the call lists, or the one self the code runs with: the owner's fact) */
+      if (ns < 0) { sel[0] = cplan_bare_self_at(c, id, -1, -1); ns = sel[0] == BARE_SELF_ANY ? -1 : 1; }
+      keep = ns < 0;
+      for (int j = 0; j < ns && !keep; j++) keep = !cplan_bare_renders(c, id, sel[j]);
+    }
+    else {
+      if (ns < 0) keep = an_user_defines_method(c, nm) || cplan_self_may_lack_kernel(c, nm);
+      for (int j = 0; j < ns && !keep; j++) keep = cplan_bare_arm(c, id, sel[j]).kind != BA_ROW;
+    }
     if (keep) continue;
     if (nt_safe_nav(nt, id)) {
       if (self_may_be_nil(c, id, r)) {
@@ -38753,7 +38768,7 @@ static int bib_walk(Compiler *c, int n, const char *cn) {
       nt_node_set_int(nt, self, "node_line", nt_int(nt, n, "node_line", 0));
       nt_node_set_int(nt, self, "node_file", nt_int(nt, n, "node_file", 0));
       nt_node_set_int(nt, self, "node_col", nt_int(nt, n, "node_col", 0));
-      nt_node_set_ref(nt, n, "receiver", self);
+      nt_set_self_receiver(nt, n, self);   /* (a bare call it spells with its self, no written `self.`) */
       changed = 1;
     }
   }

@@ -37710,9 +37710,8 @@ static int sce_consts_slot(SceConsts *x, const char *name) {
 /* Is `v` a `map` call with a block of one required parameter whose single
    statement is a Symbol or String interpolation of literal text, the
    parameter, and the parameter through `tr` of literal Strings (the shape
-   sce_fold_symbol_map folds)? Such a block reads the elements and changes
-   none. Answers the parameter's name, the interpolation node and whether
-   the block uses tr, where asked. */
+   sce_fold_symbol_map folds)? Answers the parameter's name, the
+   interpolation node and whether the block uses tr, where asked. */
 static int sce_map_shape(const NodeTable *nt, int v, const char **pv_out, int *ex_out, int *tr_out) {
   if (v < 0 || nt_kind(nt, v) != NK_CallNode || !sp_streq(nt_str(nt, v, "name"), "map") ||
       nt_ref(nt, v, "arguments") >= 0) return 0;
@@ -37781,8 +37780,10 @@ static void sce_consts_catch_up(const NodeTable *nt, SceConsts *x) {
     const char *cn = nt_str(nt, r, "name"), *m = nt_str(nt, id, "name");
     if (!cn || !m) continue;
     int i = sce_consts_slot(x, cn);
-    /* (a map leaves the Array as it is when its block only spells the names: another block may change the elements) */
-    x->ro[i] += bop_name_has_reader(m, BOP_READ_ARRAY_INTACT) || sce_map_shape(nt, id, NULL, NULL, NULL);
+    /* (a reader that leaves the Array as it is: `map` is one, and what a
+       block does to the elements is nothing here, every literal String being
+       frozen; what it does to the Array itself, `map!`, is no reader) */
+    x->ro[i] += bop_name_has_reader(m, BOP_READ_ARRAY_INTACT);
     x->to_a[i] += is_to_a_name(m);
   }
   x->upto = nt->count;

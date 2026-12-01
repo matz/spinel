@@ -236,12 +236,6 @@ spinel: 1 refusal, nothing written
 == test/reject/attr_table_aliased_write.rb [promote] rc=1
 spinel: test/reject/attr_table_aliased_write.rb:9: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
-== test/reject/attr_table_map_mutates_elements.rb [default] rc=1
-spinel: test/reject/attr_table_map_mutates_elements.rb:11: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/attr_table_map_mutates_elements.rb [promote] rc=1
-spinel: test/reject/attr_table_map_mutates_elements.rb:11: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
-spinel: 1 refusal, nothing written
 == test/reject/attr_table_string_tr_redefined.rb [default] rc=1
 spinel: test/reject/attr_table_string_tr_redefined.rb:10: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written

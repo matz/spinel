@@ -90,7 +90,10 @@ module Enumerable
     if block_given?
       yes = []
       no = []
-      each { |x| (yield(x) ? yes : no) << __enum_item(self, x) }
+      each do |x|
+        x = __enum_item(self, x, true)
+        (yield(x) ? yes : no) << __enum_item(self, x, false)
+      end
       [yes, no]
     else
       __enum_named(each)
@@ -100,7 +103,10 @@ module Enumerable
   def group_by
     if block_given?
       groups = {}
-      each { |x| (groups[yield(x)] ||= []) << __enum_item(self, x) }
+      each do |x|
+        x = __enum_item(self, x, true)
+        (groups[yield(x)] ||= []) << __enum_item(self, x, false)
+      end
       groups
     else
       __enum_named(each)
@@ -122,16 +128,17 @@ module Enumerable
         best_key = nil
         found = false
         each do |x|
+          x = __enum_item(self, x, true)
           key = yield x
           if found
             c = key <=> best_key
             raise ArgumentError, "comparison of #{key.class} with #{(best_key.nil? || best_key == true || best_key == false || best_key.is_a?(Numeric) || best_key.is_a?(Symbol)) ? best_key.inspect : best_key.class} failed" if c.nil?
             if c < 0
-              best = __enum_item(self, x)
+              best = __enum_item(self, x, false)
               best_key = key
             end
           else
-            best = __enum_item(self, x)
+            best = __enum_item(self, x, false)
             best_key = key
             found = true
           end
@@ -158,16 +165,17 @@ module Enumerable
         best_key = nil
         found = false
         each do |x|
+          x = __enum_item(self, x, true)
           key = yield x
           if found
             c = key <=> best_key
             raise ArgumentError, "comparison of #{key.class} with #{(best_key.nil? || best_key == true || best_key == false || best_key.is_a?(Numeric) || best_key.is_a?(Symbol)) ? best_key.inspect : best_key.class} failed" if c.nil?
             if c > 0
-              best = __enum_item(self, x)
+              best = __enum_item(self, x, false)
               best_key = key
             end
           else
-            best = __enum_item(self, x)
+            best = __enum_item(self, x, false)
             best_key = key
             found = true
           end
@@ -187,22 +195,23 @@ module Enumerable
       max_key = nil
       found = false
       each do |x|
+        x = __enum_item(self, x, true)
         key = yield x
         if found
           c = key <=> min_key
           raise ArgumentError, "comparison of #{key.class} with #{(min_key.nil? || min_key == true || min_key == false || min_key.is_a?(Numeric) || min_key.is_a?(Symbol)) ? min_key.inspect : min_key.class} failed" if c.nil?
           if c < 0
-            min = __enum_item(self, x)
+            min = __enum_item(self, x, false)
             min_key = key
           end
           c = key <=> max_key
           raise ArgumentError, "comparison of #{key.class} with #{(max_key.nil? || max_key == true || max_key == false || max_key.is_a?(Numeric) || max_key.is_a?(Symbol)) ? max_key.inspect : max_key.class} failed" if c.nil?
           if c > 0
-            max = __enum_item(self, x)
+            max = __enum_item(self, x, false)
             max_key = key
           end
         else
-          item = __enum_item(self, x)
+          item = __enum_item(self, x, false)
           min = item
           max = item
           min_key = key
@@ -423,8 +432,9 @@ module Enumerable
       found = nil
       hit = false
       each do |x|
+        x = __enum_item(self, x, true)
         if yield(x)
-          found = __enum_item(self, x)
+          found = __enum_item(self, x, false)
           hit = true
           break
         end
@@ -551,8 +561,9 @@ module Enumerable
       out = []
       dropping = true
       each do |x|
+        x = __enum_item(self, x, true)
         dropping = false if dropping && !yield(x)
-        out << __enum_item(self, x) unless dropping
+        out << __enum_item(self, x, false) unless dropping
       end
       out
     else
@@ -685,6 +696,7 @@ module Enumerable
       limit = nil
       limited = false
       each do |x|
+        x = __enum_item(self, x, true)
         k = yield x
         keep = true
         if limited
@@ -694,7 +706,7 @@ module Enumerable
         end
         if keep
           keys << k
-          elems << x
+          elems << __enum_item(self, x, false)
           # (full at 4n: the buffer grows by one, so its size reaches 4n
           # before any other size whose quarter is n, and no 4n is computed
           # that could overflow)

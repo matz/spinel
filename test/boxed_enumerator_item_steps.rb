@@ -76,3 +76,15 @@ found_pair = boxed_pair[0].find { |a = :empty, b = 9| sp1 << [a, b]; a == 10 }
 p [:pair_find, found_pair.class, sp1]
 sp2 = []
 p [:pair_tw, boxed_pair[0].take_while { |a = :empty, b = 9| sp2 << [a, b]; a == :empty }, sp2]
+
+# Projected multi-value item passed to the block is the same object retained in results
+mut_src = Enumerator.new { |y| y.yield(1, 2) }
+boxed_mut = [mut_src, :other]
+p [:mut_find, boxed_mut[0].find { |item| item << 3; true }]
+p [:mut_minmax, boxed_mut[0].minmax_by { |item| item << 4; 0 }]
+p [:mut_part, boxed_mut[0].partition { |item| item << 5; true }]
+p [:mut_group, boxed_mut[0].group_by { |item| item << 6; :k }]
+p [:mut_dw, boxed_mut[0].drop_while { |item| item << 7; false }]
+p [:mut_minby_n, boxed_mut[0].min_by(1) { |item| item << 8; 0 }]
+ewi_mut = [[:a].each_with_index, :other]
+p [:mut_ewi_minmax, ewi_mut[0].minmax_by { |item| item << :x; 0 }]

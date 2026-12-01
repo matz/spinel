@@ -9791,7 +9791,7 @@ int an_push_lifts_boxed(Compiler *c, int id) {
    and __enum_item projects a yielded step to a boxed Ruby item. */
 static int infer_enum_desugar_call(Compiler *c, const NodeTable *nt, int id, const char *name,
                                    int argc, const int *argv, TyKind *out) {
-  if (argc == 2 && an_builtin_enum_item_call(nt, id)) {
+  if ((argc == 2 || argc == 3) && an_builtin_enum_item_call(nt, id)) {
     TyKind st = infer_type(c, argv[0]);
     *out = (st == TY_POLY || st == TY_ENUMERATOR) ? TY_POLY : infer_type(c, argv[1]);
     return 1;

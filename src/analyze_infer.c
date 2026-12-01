@@ -1394,12 +1394,11 @@ static TyKind an_unpack1_lit_type(const NodeTable *nt, int arg) {
                     &endian, &size, &length_type, &length, &encoding) != PM_PACK_OK)
     return TY_POLY;
   if (p != end || !an_pack_endian_mod_ok(f[0], f, p)) return TY_POLY;
-  /* `Q`/`q`/`j`/`J` and `l!`/`L!` can exceed 32-bit or signed 64-bit sp_int
-     bounds (#4588), so keep them boxed as TY_POLY. */
+  /* `Q`/`q`/`j`/`J`, `i`/`I`, and `l!`/`L!` can exceed 32-bit or signed 64-bit
+     sp_int bounds (#4588), so keep them boxed as TY_POLY. */
   if (type == PM_PACK_INTEGER &&
       (size == PM_PACK_SIZE_8 || size == PM_PACK_SIZE_16 ||
-       size == PM_PACK_SIZE_SHORT || size == PM_PACK_SIZE_32 ||
-       size == PM_PACK_SIZE_INT))
+       size == PM_PACK_SIZE_SHORT || size == PM_PACK_SIZE_32))
     return TY_INT;
   if (type == PM_PACK_FLOAT) return TY_FLOAT;
   return TY_POLY;

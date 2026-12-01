@@ -258,6 +258,21 @@ int cplan_builtin_call(const Compiler *c, int id) {
 }
 
 /* See call_plan.h. */
+int cplan_boxed_own_arm(Compiler *c, const char *name, int argc) {
+  return !an_builtin_only_p() && poly_name_user_claimed(c, name, argc);
+}
+
+/* See call_plan.h. */
+int cplan_boxed_own_call(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
+  const char *name = recv >= 0 ? nt_str(nt, id, "name") : NULL;
+  int argc = 0;
+  if (name) call_args(nt, id, &argc);
+  return name && comp_ntype(c, recv) == TY_POLY && cplan_boxed_own_arm(c, name, argc);
+}
+
+/* See call_plan.h. */
 int cplan_main_text_call(const Compiler *c, int id) {
   return nt_int(c->nt, id, "main_sg", 0) != 0;
 }

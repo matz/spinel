@@ -3515,12 +3515,6 @@ int object_reopen_answers(Compiler *c, int call_id, TyKind *out) {
   return 1;
 }
 
-/* The analyze twin of codegen's poly_name_user_claimed, readers included: an
-   attr_reader is an arm of the dispatch like a def. */
-static int an_user_poly_arm(Compiler *c, const char *name, int argc) {
-  return !an_builtin_only && comp_poly_arm_reader_any(c, name, argc);
-}
-
 const BuiltinOp *poly_scalar_row(TyKind k, const char *name, int argc, int has_block) {
   int mn, mx;
   const char *lo, *hi;
@@ -3543,7 +3537,7 @@ static int poly_scalar_row_call(Compiler *c, int id) {
   int argc; const int *argv = call_args(nt, id, &argc);
   if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) return 0;
   int blk = nt_ref(nt, id, "block") >= 0;
-  return !an_user_defines_or_reads(c, name) && !an_user_poly_arm(c, name, argc) &&
+  return !an_user_defines_or_reads(c, name) && !cplan_boxed_own_arm(c, name, argc) &&
          (poly_scalar_row(TY_INT, name, argc, blk) || poly_scalar_row(TY_FLOAT, name, argc, blk));
 }
 
@@ -4079,7 +4073,7 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
          user lookup below. */
       if ((sp_streq(name, "keys") || sp_streq(name, "values") ||
            sp_streq(name, "to_a")) && argc == 0) {
-        if (!an_user_poly_arm(c, name, argc)) { *out = an_poly_concrete(c, id, name, TY_POLY_ARRAY); return 1; }
+        if (!cplan_boxed_own_arm(c, name, argc)) { *out = an_poly_concrete(c, id, name, TY_POLY_ARRAY); return 1; }
       }
       if (sp_streq(name, "clamp")) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }  /* boxed numeric clamp -> poly */
       /* a boxed Encoding value, as the concrete String arm answers. Without a
@@ -4090,13 +4084,13 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
       if (nt_ref(nt, id, "block") < 0 &&
           ((argc == 1 && (sp_streq(name, "thread_variable_get") || sp_streq(name, "thread_variable?"))) ||
            (argc == 2 && sp_streq(name, "thread_variable_set"))) &&
-          !an_user_poly_arm(c, name, argc)) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+          !cplan_boxed_own_arm(c, name, argc)) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
       /* nil-aware conversions (a nil local widens to poly): boxed results */
       if (nt_ref(nt, id, "block") < 0 &&
           ((argc == 0 && (sp_streq(name, "to_a") || sp_streq(name, "to_h") ||
                           sp_streq(name, "to_r"))) ||
            (argc <= 1 && sp_streq(name, "rationalize")))) {   /* an optional epsilon */
-        if (!an_user_poly_arm(c, name, argc)) {
+        if (!cplan_boxed_own_arm(c, name, argc)) {
           /* to_a matches the TY_NIL receiver arm, so a local settled on an
              early (pre-widening) pass stays consistent */
           if (sp_streq(name, "to_a")) { *out = an_poly_concrete(c, id, name, TY_POLY_ARRAY); return 1; }
@@ -4112,10 +4106,10 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
       }
       /* to_h with a block (a proc argument too): the pairs it answers, boxed */
       if (argc == 0 && sp_streq(name, "to_h") && nt_ref(nt, id, "block") >= 0 &&
-          !an_user_poly_arm(c, name, argc))
+          !cplan_boxed_own_arm(c, name, argc))
         { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
       if (argc == 1 && sp_streq(name, "===")) {
-        int has_user = an_user_poly_arm(c, name, argc);
+        int has_user = cplan_boxed_own_arm(c, name, argc);
         /* A boxed receiver can be a Proc, whose #=== answers the proc's
            return value rather than a boolean (#3818); a poly slot holds the
            booleans every other kind answers just as well. */
@@ -4709,17 +4703,17 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
       {
         const BuiltinOp *op = bop_find_stage(BOP_BOXED_FALLBACK, name, argc, nt_ref(nt, id, "block") >= 0,
                                              nt_argv_has_splat(nt, argv, argc), NULL, NULL, 0);
-        if (op && !an_user_poly_arm(c, name, argc)) {
+        if (op && !cplan_boxed_own_arm(c, name, argc)) {
           if (an_bop_records(c, id)) c->bop_inf[id] = op;
           *out = an_poly_concrete(c, id, name, bop_result(op, rt));
           return 1;
         }
       }
       if (argc == 1 && nt_ref(nt, id, "block") < 0 && sp_streq(name, "sample") &&
-          !an_user_poly_arm(c, name, argc))
+          !cplan_boxed_own_arm(c, name, argc))
         { *out = an_poly_concrete(c, id, name, TY_POLY_ARRAY); return 1; }
       if (argc >= 1 && sp_streq(name, "values_at") && nt_ref(nt, id, "block") < 0) {
-        if (!an_user_poly_arm(c, name, argc)) { *out = an_poly_concrete(c, id, name, TY_POLY_ARRAY); return 1; }
+        if (!cplan_boxed_own_arm(c, name, argc)) { *out = an_poly_concrete(c, id, name, TY_POLY_ARRAY); return 1; }
       }
       /* Array-reduction methods on a boxed array element (a run from
          chunk_while etc.): the concrete element type is erased to poly, so the
@@ -4742,7 +4736,7 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
         { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
       /* and the Mutex's, where no user class owns the name: lock and unlock
          answer the mutex, try_lock and locked? a truth */
-      if (argc == 0 && !an_user_poly_arm(c, name, argc)) {
+      if (argc == 0 && !cplan_boxed_own_arm(c, name, argc)) {
         if (sp_streq(name, "lock") || sp_streq(name, "unlock")) { *out = TY_POLY; return 1; }
         if (sp_streq(name, "signal") || sp_streq(name, "broadcast")) { *out = TY_POLY; return 1; }
         if (sp_streq(name, "try_lock") || sp_streq(name, "locked?")) { *out = TY_BOOL; return 1; }
@@ -4751,7 +4745,7 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
       }
       /* a boxed Mutex's sleep and a boxed ConditionVariable's wait: the runtime's answer */
       if (((sp_streq(name, "sleep") && argc <= 1) || (sp_streq(name, "wait") && (argc == 1 || argc == 2))) &&
-          !nt_argv_has_splat(nt, argv, argc) && !an_user_poly_arm(c, name, argc))
+          !nt_argv_has_splat(nt, argv, argc) && !cplan_boxed_own_arm(c, name, argc))
         { *out = TY_POLY; return 1; }
       if (sp_streq(name, "alive?") || sp_streq(name, "dead?") || sp_streq(name, "closed?") ||
           (sp_streq(name, "mon_owned?") && argc == 0) ||
@@ -7975,6 +7969,10 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
     if (ty_is_object(rt) &&
         call_attr_target(c, -1, ty_object_class(rt), name, 0, NULL))
       { /* fall through to the member-read rule below */ }
+    /* a boxed receiver that a class's own method of the name can answer is
+       typed by the dispatch's arms, not as the builtin's Integer */
+    else if (rt == TY_POLY && cplan_boxed_own_arm(c, name, 0))
+      { /* fall through to the dispatch's typing */ }
     else { *out = TY_INT; return 1; }
   }
   /* #hash on a primitive returns an Integer (CRuby's any_hash contract): the
@@ -10009,7 +10007,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   if (recv >= 0 && argc == 0 && (sp_streq(name, "to_a") || sp_streq(name, "to_ary") || sp_streq(name, "deconstruct")) &&
       nt_ref(nt, id, "block") < 0 && infer_type(c, recv) == TY_POLY &&
       an_to_a_result_mutated(c, id)) {
-    if (!an_user_poly_arm(c, name, argc)) return TY_POLY;
+    if (!cplan_boxed_own_arm(c, name, argc)) return TY_POLY;
   }
 
   /* `alias new old` / `alias_method :new, :old` in a reopened primitive
@@ -13630,7 +13628,7 @@ static int an_rat_conversion(Compiler *c, int n) {
   int args = nt_ref(nt, n, "arguments");
   int ac = 0; if (args >= 0) nt_arr(nt, args, "arguments", &ac);
   if (!nm || !((sp_streq(nm, "to_r") && ac == 0) || (sp_streq(nm, "rationalize") && ac <= 1))) return 0;
-  return infer_type(c, n) == TY_POLY && !an_user_poly_arm(c, nm, ac);
+  return infer_type(c, n) == TY_POLY && !cplan_boxed_own_arm(c, nm, ac);
 }
 static int an_rat_value_d(Compiler *c, int n, int depth) {
   if (n < 0 || depth > 8) return 0;

@@ -969,7 +969,12 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       return 1;
     }
     buf_puts(b, "((void)sp_sleep(");
-    if (st == TY_INT) { buf_puts(b, "(double)"); emit_expr(c, argv[0], b); }
+    if (sr.kind == RK_OPT && (st == TY_INT || st == TY_FLOAT)) {   /* a nullable number: its nil sleeps until #wakeup, as a literal nil does */
+      int tn = ++g_tmp;
+      buf_printf(b, "({ %s _t%d = ", st == TY_INT ? "sp_oint" : "sp_ofloat", tn); emit_oint_expr(c, argv[0], st, b);
+      buf_printf(b, "; _t%d.nil ? (sp_sleep_forever(), 0.0) : (sp_float)_t%d.v; })", tn, tn);
+    }
+    else if (st == TY_INT) { buf_puts(b, "(double)"); emit_expr(c, argv[0], b); }
     else if (sr.kind == RK_BOXED) {   /* a boxed nil sleeps until #wakeup, as a literal nil does */
       int tn = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = ", tn); emit_expr(c, argv[0], b);

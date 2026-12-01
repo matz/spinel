@@ -1,0 +1,12 @@
+[:yes, :yes, :child, :yes, :yes, 42, 1, :ext_ok, :ext_ok]
+hold_nope: NoMethodError | "undefined method 'nope' for class Hold" | name=:nope | args=[1, 2] | recv=Hold
+sub_nope: NoMethodError | "undefined method 'nope' for class Sub" | name=:nope | args=[] | recv=Sub
+child_nope: NoMethodError | "undefined method 'nope' for class Child" | name=:nope | args=[] | recv=Child
+mod_nope: NoMethodError | "undefined method 'nope' for module Mod" | name=:nope | args=[] | recv=Mod
+own_nope: NoMethodError | "undefined method 'b' for class Own" | name=:b | args=[] | recv=Own
+custom_nope: NoMethodError | "undefined method 'nope' for class CustomStr" | name=:nope | args=[] | recv=CustomStr
+exargs_nope: NoMethodError | "undefined method 'renamed' for class ExArgs" | name=:renamed | args=[7] | recv=ExArgs
+target_nope: NoMethodError | "undefined method 'nope' for class Target" | name=:nope | args=[] | recv=Target
+subtarget_nope: NoMethodError | "undefined method 'nope' for class SubTarget" | name=:nope | args=[] | recv=SubTarget
+blank_nope: NoMethodError | "undefined method 'nope' for class Blank" | name=:nope | args=[] | recv=Blank
+bad_sym: ArgumentError | "method name must be a Symbol but Integer is given" | name=- | args=- | recv=-

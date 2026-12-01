@@ -1528,7 +1528,10 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
          a reopened builtin's super does not reach the builtin method yet. */
       !(!cplan_builtin_call(c, id) && ty_is_object(comp_ntype(c, recv)) &&
         (call_answers(c, -1, ty_object_class(comp_ntype(c, recv)), name, 0, &ml))) &&
-      !(argc == 0 && repr_of(c, recv).kind == RK_BOXED && user_defines_or_reads(c, name) &&
+      !(!cplan_builtin_call(c, id) && repr_of(c, recv).as_ty == TY_CLASS && nt_is_const_ref_kind(nt_kind(nt, recv)) &&
+        const_node_class_index(c, recv) >= 0 &&
+        call_target(c, id, const_node_class_index(c, recv), name, CT_CMETHOD, NULL) >= 0) &&
+      !(!cplan_builtin_call(c, id) && argc == 0 && repr_of(c, recv).kind == RK_BOXED && user_defines_or_reads(c, name) &&
         (!is_itself_name(name) || !user_defines_calls_super(c, name))) &&
       /* main is an Object: a method Object's chain holds (a module
          `Object.include` gave it, `Mine#clone`) answers ahead of Kernel's */
@@ -2819,7 +2822,7 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
      arm); a user-defined #itself still dispatches normally. */
   {
     const char *nm0 = nt_str(nt, id, "name");
-    if (nm0 && sp_streq(nm0, "itself") && nt_ref(nt, id, "receiver") >= 0 &&
+    if (nm0 && is_itself_name(nm0) && nt_ref(nt, id, "receiver") >= 0 &&
         nt_ref(nt, id, "block") < 0) {
       int ac0 = 0; call_args(nt, id, &ac0);
       TyKind irt0 = comp_ntype(c, nt_ref(nt, id, "receiver"));
@@ -2831,10 +2834,11 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
         CallPlan kp = cplan_user(c, id);
         if (kp.mi < 0 && kp.dispatch == CP_NONE) { emit_oint_expr(c, nt_ref(nt, id, "receiver"), irt0, b); return 1; }
       }
-      if (ac0 == 0 && !diag_user_defines(c, id, "itself") &&
-          /* a generated READER of the name owns it, as in CRuby (#4190) */
-          !(ty_is_object(irt0) &&
-            call_attr_target(c, -1, ty_object_class(irt0), "itself", 0, NULL))) {
+      if (ac0 == 0 && (cplan_builtin_call(c, id) ||
+          (!diag_user_defines(c, id, "itself") &&
+           /* a generated READER of the name owns it, as in CRuby (#4190) */
+           !(ty_is_object(irt0) &&
+             call_attr_target(c, -1, ty_object_class(irt0), "itself", 0, NULL))))) {
         emit_expr_as_value_of(c, nt_ref(nt, id, "receiver"), id, b);
         return 1;
       }

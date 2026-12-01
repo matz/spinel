@@ -31368,6 +31368,10 @@ static void emit_call_inner(Compiler *c, int id, Buf *b) {
          dispatch has only the classes' own methods */
       int en; const int *ev = nt_call_args(c->nt, id, &en);
       const char *enm = nt_str(c->nt, id, "name");
+      if (enm && is_itself_name(enm) && en == 0 && nt_ref(c->nt, id, "block") < 0) {
+        emit_expr_as_value_of(c, br, id, b);
+        return;
+      }
       if (enm && sp_streq(enm, "equal?") && en == 1 && nt_ref(c->nt, id, "block") < 0 &&
           nt_kind(c->nt, ev[0]) != NK_SplatNode) {
         /* (the call keeps the type the program's own equal? gave it) */

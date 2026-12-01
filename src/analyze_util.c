@@ -1683,7 +1683,7 @@ int node_is_empty_container(Compiler *c, int node) {
   NodeKind k = nt_kind(nt, node);
   if (k == NK_ArrayNode || k == NK_HashNode || k == NK_KeywordHashNode) {
     int n = 0;
-    nt_arr(nt, node, k == NK_ArrayNode ? "elements" : "elements", &n);
+    nt_arr(nt, node, "elements", &n);
     return n == 0;
   }
   if (k != NK_CallNode || nt_ref(nt, node, "block") >= 0) return 0;

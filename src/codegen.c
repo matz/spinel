@@ -8311,17 +8311,9 @@ static void gc_wb_insert_seg(Compiler *c, Buf *b, size_t fn_off) {
         continue;
       }
     }
-    if (0) {
-      buf_puts(&ins, "sp_gc_wb((void *)");
-      buf_putn(&ins, b->p + st, i - st);
-      buf_puts(&ins, "); ");
-      buf_putn(&ins, b->p + st, i - st);
-    }
-    else {
-      buf_puts(&ins, "SP_WBO(");
-      buf_putn(&ins, b->p + st, i - st);
-      buf_puts(&ins, ")");
-    }
+    buf_puts(&ins, "SP_WBO(");
+    buf_putn(&ins, b->p + st, i - st);
+    buf_puts(&ins, ")");
     /* splice `ins` in place of the lvalue text: grow, shift the tail up, write */
     size_t grew = ins.len - (i - st);
     size_t tail = b->len - i;

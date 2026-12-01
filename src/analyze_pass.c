@@ -18165,7 +18165,7 @@ int desugar_dir_surface(Compiler *c) {
         nt_node_set_ref(nt, id, "receiver", ic);
       }
       nt_node_set_ref(nt, id, "arguments", -1);
-      nt_node_set_ref(nt, id, "block", fblk >= 0 && nt_kind(nt, fblk) == NK_BlockNode ? -1 : -1);
+      nt_node_set_ref(nt, id, "block", -1);
       comp_grow_node_arrays(c);
       { int encl3 = c->nscope[id];
         for (int j3 = ic; j3 < nt->count; j3++) c->nscope[j3] = encl3; }
@@ -21745,6 +21745,30 @@ static int reopen_tap_plan(Compiler *c, int id, const CallPlan *p) {
     return !c->scopes[p->mi].yields && c->scopes[p->mi].class_id == comp_core_class(c, CORE_IO);
   return 1;
 }
+static int seed_proc_params(Compiler *c, int create, int check_forwarded) {
+  const NodeTable *nt = c->nt;
+  int changed = register_proc_numbered(c, create);
+  int pn = a_proc_params_node(c, create);
+  if (pn < 0) return changed;
+  Scope *bs = comp_scope_of(c, create);
+  int r = nt_ref(nt, pn, "rest");
+  const char *rname = (r >= 0 && nt_kind(nt, r) == NK_RestParameterNode) ? nt_str(nt, r, "name") : NULL;
+  if (rname && rname[0]) {
+    LocalVar *lv = scope_local_intern(bs, rname);
+    lv->is_block_param = 1;
+    if (lv->type != TY_POLY_ARRAY) { lv_set_type(lv, TY_POLY_ARRAY); changed = 1; }
+  }
+  changed |= proc_params_poly(nt, bs, pn, "posts");
+  changed |= proc_params_poly(nt, bs, pn, "optionals");
+  if (check_forwarded && a_proc_forwarded_with_amp(c, create))
+    changed |= proc_params_poly(nt, bs, pn, "requireds");
+  /* Keyword params (`proc { |a:, b: 5| }`, `->(a:, b: 5) {}`): the call-site
+     kwargs arrive as a boxed hash on the proc ABI, so the param binds a boxed
+     value. */
+  changed |= proc_params_poly(nt, bs, pn, "keywords");
+  return changed;
+}
+
 int infer_block_params(Compiler *c) {
   nn_inference_round(c);
   const NodeTable *nt = c->nt;
@@ -21776,53 +21800,14 @@ int infer_block_params(Compiler *c) {
      rest binds as a PolyArray built from the boxed arg side-channel; posts
      bind as boxed values -- both permanently poly (the callee cannot see its
      call sites' element types through a first-class proc). */
-  NT_FOREACH_KIND(nt, NK_LambdaNode, id) {
-    if (1) {
-      int create = id;
-      changed |= register_proc_numbered(c, create);
-      int pn = a_proc_params_node(c, create);
-      if (pn >= 0) {
-        Scope *bs = comp_scope_of(c, create);
-        int r = nt_ref(nt, pn, "rest");
-        const char *rname = (r >= 0 && nt_kind(nt, r) == NK_RestParameterNode) ? nt_str(nt, r, "name") : NULL;
-        if (rname && rname[0]) {
-          LocalVar *lv = scope_local_intern(bs, rname);
-          lv->is_block_param = 1;
-          if (lv->type != TY_POLY_ARRAY) { lv_set_type(lv, TY_POLY_ARRAY); changed = 1; }
-        }
-        changed |= proc_params_poly(nt, bs, pn, "posts");
-        changed |= proc_params_poly(nt, bs, pn, "optionals");
-        /* keyword params bind out of the boxed kwargs hash, as the proc and
-           lambda-call forms' do below. Left untyped here they turned poly
-           only after the fixpoint, so what flowed from them (an ivar and the
-           calls on it) was still unknown when the enumerable rewrite ran,
-           and `@v.scan(re).filter_map { }` raised NoMethodError. */
-        changed |= proc_params_poly(nt, bs, pn, "keywords");
-      }
-    }
-  }
+  NT_FOREACH_KIND(nt, NK_LambdaNode, id)
+    changed |= seed_proc_params(c, id, 0);
   static const char *const proc_names[] = { "proc", "lambda", NULL };
   for (int pi = 0; proc_names[pi]; pi++) {
     for (int id = an_calls_named_first(c, proc_names[pi]); id >= 0; id = an_calls_named_next(id)) {
       if (nt_kind(nt, id) != NK_CallNode) continue;
       if (nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") < 0) continue;
-      changed |= register_proc_numbered(c, id);
-      int pn = a_proc_params_node(c, id);
-      if (pn < 0) continue;
-      Scope *bs = comp_scope_of(c, id);
-      int r = nt_ref(nt, pn, "rest");
-      const char *rname = (r >= 0 && nt_kind(nt, r) == NK_RestParameterNode) ? nt_str(nt, r, "name") : NULL;
-      if (rname && rname[0]) {
-        LocalVar *lv = scope_local_intern(bs, rname);
-        lv->is_block_param = 1;
-        if (lv->type != TY_POLY_ARRAY) { lv_set_type(lv, TY_POLY_ARRAY); changed = 1; }
-      }
-      changed |= proc_params_poly(nt, bs, pn, "posts");
-      changed |= proc_params_poly(nt, bs, pn, "optionals");
-      /* Keyword params (`proc { |a:, b: 5| }`): the call-site kwargs arrive as a
-         boxed hash on the proc ABI, so the param binds a boxed value. */
-      if (a_proc_forwarded_with_amp(c, id)) changed |= proc_params_poly(nt, bs, pn, "requireds");
-      changed |= proc_params_poly(nt, bs, pn, "keywords");
+      changed |= seed_proc_params(c, id, 1);
     }
   }
 

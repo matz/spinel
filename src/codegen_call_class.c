@@ -1336,10 +1336,9 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       if (recv >= 0) {
         CplanPresList cvl;
         int cv = -1;
-        if (0) { }
         /* a public top-level def is Object's public method: every value a boxed receiver may hold
            answers it (no class of the program has one of the name) */
-        else if ((rt == TY_POLY || rt == TY_UNKNOWN) && !any_class_responds(c, qm) &&
+        if ((rt == TY_POLY || rt == TY_UNKNOWN) && !any_class_responds(c, qm) &&
                  cplan_top_def_vis(c, id, qm) == SP_VIS_PUBLIC) {
           int boxed = repr_of(c, id).kind == RK_BOXED;
           buf_puts(b, boxed ? "sp_box_bool(((void)(" : "(((void)(");

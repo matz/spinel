@@ -82,7 +82,6 @@ static int view_face = -1;   /* the innermost face entry, or -1 */
 static int view_stmt = -1;   /* the innermost statement entry, or -1 */
 static int view_sp;
 static int view_nodes;   /* the entries that view a node (all but VK_ARM) */
-static unsigned view_epoch_n;
 
 ArmCtx g_arm = { -1, -1, 0, -1, -1, -1, -1, NULL, NULL, NULL, 0 };
 
@@ -218,7 +217,6 @@ void view_hold_handle(int slot) {
 }
 int view_held_handle(int node) { return view_held(node) && view_latest_has(node, ARGOV_HANDLE); }
 
-unsigned view_epoch(void) { return view_epoch_n; }
 
 /* the slot an entry of `kind` names for node `id` */
 static int view_read(Compiler *c, int kind, int id) {
@@ -273,7 +271,6 @@ static int view_open(Compiler *c, int id, int kind, int v) {
   view_stack[tok].val = v;
   view_write(c, kind, id, v);
   view_nodes++;
-  view_epoch_n++;
   return tok;
 }
 
@@ -397,7 +394,6 @@ int view_push_conversion(Compiler *c, int node, const void *plan) {
   int tok = view_open_mark(VK_CONVERSION, node, 0, plan);
   view_stack[tok].c = c;
   view_nodes++;
-  view_epoch_n++;
   return tok;
 }
 const void *view_conversion(Compiler *c, int *node) {
@@ -414,7 +410,6 @@ int view_push_target(Compiler *c, int node, const char *name) {
   int tok = view_open_mark(VK_TARGET, node, 0, name);
   view_stack[tok].c = c;
   view_nodes++;
-  view_epoch_n++;
   return tok;
 }
 const char *view_call_name(Compiler *c, int node) {
@@ -434,7 +429,6 @@ int view_push_class_is(Compiler *c, int node, int ci) {
   view_stack[tok].c = c;
   view_stack[tok].val = 0;
   view_nodes++;
-  view_epoch_n++;
   return tok;
 }
 int view_class_is(Compiler *c, int node, unsigned reads) {
@@ -453,7 +447,6 @@ int view_push_call_nil_tested(Compiler *c, int id) {
   int tok = view_open_mark(VK_CALL_NIL_TESTED, id, 0, NULL);
   view_stack[tok].c = c;
   view_nodes++;
-  view_epoch_n++;
   return tok;
 }
 
@@ -469,7 +462,6 @@ int view_push_range_tested(Compiler *c, int id, int tested) {
   int tok = view_open_mark(VK_RANGE_TESTED, id, tested | RANGE_TESTED_INDEX, NULL);
   view_stack[tok].c = c;
   view_nodes++;
-  view_epoch_n++;
   return tok;
 }
 int view_range_tested(Compiler *c, int id) {
@@ -502,7 +494,6 @@ static void view_close(int tok) {
       view_stack[tok].kind != VK_RANGE_TESTED)
     view_write(view_stack[tok].c, view_stack[tok].kind, view_stack[tok].id, view_stack[tok].saved);
   view_nodes--;
-  view_epoch_n++;
 }
 
 int view_push(Compiler *c, int id, TyKind t) { return view_open(c, id, VK_TYPE, (int)t); }
@@ -597,7 +588,6 @@ int view_push_const_slot(Compiler *c, int id, int temp) {
   int tok = view_open_mark(VK_CONST_READ, id, temp, NULL);
   view_stack[tok].c = c;
   view_nodes++;
-  view_epoch_n++;
   return tok;
 }
 

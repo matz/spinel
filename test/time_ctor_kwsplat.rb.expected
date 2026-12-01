@@ -13,6 +13,7 @@ true
 [ArgumentError, "unknown keyword: \"in\""]
 [ArgumentError, "\"+HH:MM\", \"-HH:MM\", \"UTC\" or \"A\"..\"I\",\"K\"..\"Z\" expected for utc_offset: bogus"]
 14400
+1
 2024
 32400
 7200
@@ -50,3 +51,14 @@ Time
 [1]
 32400
 [:clock, {in: "+09:00"}]
+32400
+[1, 2, 3]
+2000
+to_hash
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[ArgumentError, "wrong number of arguments (given 4, expected 1..3)"]
+[ArgumentError, "wrong number of arguments (given 0, expected 1..3)"]
+[ArgumentError, "unknown keyword: :bogus"]
+[ArgumentError, "wrong number of arguments (given 8, expected 0..7)"]
+[ArgumentError, "wrong number of arguments (given 8, expected 0..7)"]
+32400

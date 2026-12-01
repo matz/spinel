@@ -45054,7 +45054,8 @@ static int kwo_sym(NodeTable *nt, const char *s) {
 static int kwo_tree(NodeTable *nt, int call, const char *const *row, int i, int mask, const char *vn, Scope *sc) {
   if (i < 2 && row[i + 1]) {
     int k = kwo_sym(nt, row[i + 1]);
-    return sd_if(nt, sd_call(nt, "key?", kwb_lv(nt, sc, vn, -1), &k, 1),
+    /* (the builtin keys, whatever a reopened Hash#key? answers) */
+    return sd_if(nt, sd_bcall(nt, "include?", sd_bcall(nt, "keys", kwb_lv(nt, sc, vn, -1), NULL, 0), &k, 1),
                  kwo_tree(nt, call, row, i + 1, mask | 1 << i, vn, sc), kwo_tree(nt, call, row, i + 1, mask, vn, sc));
   }
   int cl = nt_clone_subtree(nt, call), an = nt_ref(nt, cl, "arguments"), n = 0, m = 0, ne = 0, args[16], el[2];
@@ -45065,15 +45066,38 @@ static int kwo_tree(NodeTable *nt, int call, const char *const *row, int i, int 
     int ix = kwo_sym(nt, row[j + 1]);
     el[ne] = nt_new_node(nt, "AssocNode");
     nt_node_set_ref(nt, el[ne], "key", kwo_sym(nt, row[j + 1]));
-    nt_node_set_ref(nt, el[ne++], "value", sd_call(nt, "[]", kwb_lv(nt, sc, vn, -1), &ix, 1));
+    nt_node_set_ref(nt, el[ne++], "value", sd_bcall(nt, "[]", kwb_lv(nt, sc, vn, -1), &ix, 1));
   }
   if (ne) { args[m] = nt_new_node(nt, "KeywordHashNode"); nt_node_set_arr(nt, args[m++], "elements", el, ne); }
   if (m) nt_node_set_arr(nt, an, "arguments", args, m);
   else nt_node_set_ref(nt, cl, "arguments", -1);
   return cl;
 }
-/* The same for `x.step(1, **h)` and the builtins that take `by:`, `to:` or `random:`. */
-static int kwb_optional_split(Compiler *c, int call, const char *const *row, Scope *sc) {
+/* The positional counts a split call takes, CRuby's message's spelling of
+   them included (`exp`), which it checks after converting the `**` operand
+   and before binding its keys. */
+typedef struct { int lo, hi; const char *exp; } KwArity;
+/* `raise ArgumentError, "wrong number of arguments (given <given>, expected <exp>)"`;
+   `given` is a node, or -1 with the count in `n`. */
+static int kwo_arity_raise(NodeTable *nt, int given, int n, const char *exp) {
+  char msg[96];
+  int text;
+  if (given < 0) {
+    snprintf(msg, sizeof msg, "wrong number of arguments (given %d, expected %s)", n, exp);
+    text = nt_new_frozen_str_like(nt, -1, msg);
+  }
+  else {
+    snprintf(msg, sizeof msg, ", expected %s)", exp);
+    int gs = sd_call(nt, "to_s", given, NULL, 0), tail = nt_new_frozen_str_like(nt, -1, msg);
+    text = sd_bcall(nt, "+", sd_bcall(nt, "+", nt_new_frozen_str_like(nt, -1, "wrong number of arguments (given "), &gs, 1),
+                    &tail, 1);
+  }
+  int ra[2] = { kwb_const(nt, "ArgumentError"), text };
+  return sd_call(nt, "raise", -1, ra, 2);
+}
+/* The same for `x.step(1, **h)` and the builtins that take `by:`, `to:` or
+   `random:`, and Time's keyword constructors (`ar`: their counts). */
+static int kwb_optional_split(Compiler *c, int call, const char *const *row, const KwArity *ar, Scope *sc) {
   NodeTable *nt = (NodeTable *)c->nt;
   int an = nt_ref(nt, call, "arguments"), n = 0, en = 0;
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
@@ -45093,12 +45117,13 @@ static int kwb_optional_split(Compiler *c, int call, const char *const *row, Sco
     rw = kwb_lv(nt, sc, rn, nt_clone_subtree(nt, nt_ref(nt, call, "receiver")));
     nt_node_set_ref(nt, call, "receiver", kwb_lv(nt, sc, rn, -1));
   }
-  /* A `**` operand that runs code may write a variable the receiver or a
-     positional reads (`Time.new(y, **(y = 1; {}))`): CRuby read them first,
-     so they are held ahead of it, and the arms read the holds. A splat of a
-     local is held as the copy CRuby spreads (`[*a]`). */
+  /* A `**` operand, or the to_hash its conversion calls, may write a
+     variable the receiver or a positional reads (`Time.new(y, **(y = 1;
+     {}))`): CRuby read them first, so they are held ahead of it, and the
+     arms read the holds. A splat of a local is held as the copy CRuby
+     spreads (`[*a]`). Only `**nil` runs nothing. */
   int st[24], ns = 0;
-  if (!splat_leaf_node(nt, h)) {
+  if (nt_kind(nt, h) != NK_NilNode) {
     int r = nt_ref(nt, call, "receiver");
     for (int i = -1; i + 1 < n; i++) {
       int x = i < 0 ? r : args[i];
@@ -45125,9 +45150,37 @@ static int kwb_optional_split(Compiler *c, int call, const char *const *row, Sco
   int ka = ast_array(nt, ks, nk);
   st[ns++] = kwb_lv(nt, sc, hn, nt_clone_subtree(nt, h));
   st[ns++] = kwb_lv(nt, sc, vn, kwb_conv(nt, sc, hn));
-  st[ns++] = kwb_lv(nt, sc, xn, sd_call(nt, "-", sd_call(nt, "keys", kwb_lv(nt, sc, vn, -1), NULL, 0), &ka, 1));
-  st[ns++] = kwb_reject(nt, sc, xn);
-  st[ns++] = kwo_tree(nt, call, row, 0, 0, vn, sc);
+  /* the count, after the conversion and ahead of the keys: a count known
+     here to be wrong raises at once, with no arm to call; one a splat
+     spreads is checked as it runs */
+  int nfix = 0, given = -1;
+  for (int i = 0; ar && i + 1 < n; i++) {
+    if (nt_kind(nt, args[i]) != NK_SplatNode) { nfix++; continue; }
+    int sz = sd_bcall(nt, "size", nt_clone_subtree(nt, nt_ref(nt, args[i], "expression")), NULL, 0);
+    if (given < 0) given = sz;
+    else given = sd_bcall(nt, "+", given, &sz, 1);
+  }
+  if (ar && given < 0 && (nfix < ar->lo || nfix > ar->hi)) {
+    st[ns++] = kwo_arity_raise(nt, -1, nfix, ar->exp);
+  }
+  else {
+    if (ar && given >= 0) {
+      char gn[32];
+      snprintf(gn, sizeof gn, "__kwog%d", nt->count);
+      if (nfix) { int fx = nt_new_node(nt, "IntegerNode"); nt_node_set_int(nt, fx, "value", nfix); given = sd_bcall(nt, "+", given, &fx, 1); }
+      st[ns++] = kwb_lv(nt, sc, gn, given);
+      int lo = nt_new_node(nt, "IntegerNode"), hi = nt_new_node(nt, "IntegerNode");
+      nt_node_set_int(nt, lo, "value", ar->lo);
+      nt_node_set_int(nt, hi, "value", ar->hi);
+      int out = nt_new_node(nt, "OrNode");
+      nt_node_set_ref(nt, out, "left", sd_bcall(nt, "<", kwb_lv(nt, sc, gn, -1), &lo, 1));
+      nt_node_set_ref(nt, out, "right", sd_bcall(nt, ">", kwb_lv(nt, sc, gn, -1), &hi, 1));
+      st[ns++] = sd_if(nt, out, kwo_arity_raise(nt, kwb_lv(nt, sc, gn, -1), 0, ar->exp), nt_new_node(nt, "NilNode"));
+    }
+    st[ns++] = kwb_lv(nt, sc, xn, sd_bcall(nt, "-", sd_bcall(nt, "keys", kwb_lv(nt, sc, vn, -1), NULL, 0), &ka, 1));
+    st[ns++] = kwb_reject(nt, sc, xn);
+    st[ns++] = kwo_tree(nt, call, row, 0, 0, vn, sc);
+  }
   int seq = kwb_seq(nt, st, ns);
   if (sn) {
     int g[2] = { rw, sd_if(nt, sd_call(nt, "nil?", kwb_lv(nt, sc, rn, -1), NULL, 0), nt_new_node(nt, "NilNode"), seq) };
@@ -45151,14 +45204,14 @@ static int kwo_leaves(NodeTable *nt, int call) {
    one more positional field. */
 static const char *const kwt_rows[][3] = {
   { "new", "in", "precision" }, { "at", "in", NULL }, { "now", "in", NULL }, { NULL, NULL, NULL } };
+static const KwArity kwt_arity[] = { { 0, 7, "0..7" }, { 1, 3, "1..3" }, { 0, 0, "0" } };
 /* Does a class or module of the program make a bare `Time` name something
    else than the core class somewhere: a `module Time`, a `class Foo::Time`,
    or a `class Time` inside another class or module? A top-level
    `class Time` reopens the core class and is no shadow. */
-static int kwt_time_shadowed(Compiler *c, LowerCtx *lc) {
+static int kwt_time_shadowed(Compiler *c, const int *par, int npar) {
   NodeTable *nt = (NodeTable *)c->nt;
-  const int *par = lower_parents(c, lc);
-  for (int id = 0; id < lc->parent_n; id++) {
+  for (int id = 0; id < npar; id++) {
     NodeKind k = nt_kind(nt, id);
     if (k != NK_ClassNode && k != NK_ModuleNode) continue;
     int cp = nt_ref(nt, id, "constant_path");
@@ -45174,8 +45227,8 @@ static int kwt_time_shadowed(Compiler *c, LowerCtx *lc) {
 }
 /* Are call `id`'s arguments a lone `**h` after positionals that are each a
    leaf or a splat of a local, which every arm of the split reads again?
-   (kwb_optional_split holds the variable reads ahead of a `**` operand
-   that runs code.) */
+   (kwb_optional_split holds the variable reads ahead of the `**` operand
+   and its conversion.) */
 static int kwt_leaf_args(NodeTable *nt, int id) {
   int an = nt_ref(nt, id, "arguments"), n = 0, en = 0;
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
@@ -45189,9 +45242,12 @@ static int kwt_leaf_args(NodeTable *nt, int id) {
   return 1;
 }
 /* Is def `d` a singleton method of Time: `def Time.m`, or `def self.m` or a
-   def under `class << self` in a `class Time` body, or under `class << Time`? */
+   def under `class << self` in a `class Time` (or `class ::Time`) body, or
+   under `class << Time`? */
 static int kwt_is_time_const(NodeTable *nt, int r) {
-  return r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && kwb_is(nt_str(nt, r, "name"), "Time");
+  NodeKind k = r >= 0 ? nt_kind(nt, r) : NK_NONE;
+  return (k == NK_ConstantReadNode || (k == NK_ConstantPathNode && nt_ref(nt, r, "parent") < 0)) &&
+         kwb_is(nt_str(nt, r, "name"), "Time");
 }
 static int kwt_time_singleton_def(Compiler *c, LowerCtx *lc, int d) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -45227,7 +45283,10 @@ static int kwt_row(Compiler *c, LowerCtx *lc, int id) {
   if (!kwt_leaf_args(nt, id)) return -1;
   for (int i = 0; i < lc->nids; i++)
     if (kwb_is(nt_str(nt, lc->ids[i], "name"), nm) && kwt_time_singleton_def(c, lc, lc->ids[i])) return -1;
-  if (lc->prog_memo[0] < 0) lc->prog_memo[0] = kwt_time_shadowed(c, lc);
+  if (lc->prog_memo[0] < 0) {
+    const int *par = lower_parents(c, lc);
+    lc->prog_memo[0] = kwt_time_shadowed(c, par, lc->parent_n);
+  }
   return lc->prog_memo[0] ? -1 : row;
 }
 /* The same row for an arm of the splat dispatch, `Time.public_send(:new,
@@ -45242,14 +45301,16 @@ static int kwt_arm_row(Compiler *c, int id, const char *cnm) {
   for (int i = 0; cnm && kwt_rows[i][0]; i++) if (sp_streq(cnm, kwt_rows[i][0])) row = i;
   if (row < 0) return -1;
   int core = comp_core_class(c, CORE_TIME);
-  if (sp_streq(cnm, "new")) return core < 0 || cplan_user_new(c, id, core) < 0 ? row : -1;
+  if (sp_streq(cnm, "new") && core >= 0 && cplan_user_new(c, id, core) >= 0) return -1;
   /* (only a singleton method of Time's own answers ahead of the builtin:
      another class's `def self.now` does not) */
   for (int si = 0; core >= 0 && si < c->nscopes; si++) {
     const Scope *s = &c->scopes[si];
     if (s->is_cmethod && s->class_id == core && s->name && sp_streq(s->name, cnm)) return -1;
   }
-  return row;
+  /* (and, as the lowering asks, no class or module of the program's makes
+     a bare `Time` something else somewhere) */
+  return kwt_time_shadowed(c, comp_parent_map(c), nt->count) ? -1 : row;
 }
 /* A `**h` call on the core Time class that a pass writes after the
    lowering ran (the fold of `Time.public_send(:new, *fields, **h)`, or of a
@@ -45264,7 +45325,7 @@ int an_time_kwsplat_split(Compiler *c, int call) {
   if (row < 0) return 0;
   int base = nt->count;
   long long line = nt_int(nt, call, "node_line", 0), file = nt_int(nt, call, "node_file", 0);
-  int orphan = kwb_optional_split(c, call, kwt_rows[row], comp_scope_of(c, call));
+  int orphan = kwb_optional_split(c, call, kwt_rows[row], &kwt_arity[row], comp_scope_of(c, call));
   if (orphan < 0) return 0;
   comp_grow_node_arrays(c);
   for (int j = base; j < nt->count; j++) {
@@ -45299,10 +45360,10 @@ int desugar_builtin_kwsplat_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int orow = nt_kind(nt, id) == NK_CallNode ? kwo_row(nt_str(nt, id, "name")) : -1;
   for (int i = 0; orow >= 0 && i < lc->nids; i++) if (kwb_is(nt_str(nt, lc->ids[i], "name"), kwo_rows[orow][0])) orow = -1;
-  if (orow >= 0 && kwo_leaves(nt, id)) kwb_drop_orphan(c, lc, kwb_optional_split(c, id, kwo_rows[orow], NULL));
+  if (orow >= 0 && kwo_leaves(nt, id)) kwb_drop_orphan(c, lc, kwb_optional_split(c, id, kwo_rows[orow], NULL, NULL));
   int trow = nt_kind(nt, id) == NK_CallNode ? kwt_row(c, lc, id) : -1;
   if (trow >= 0) {
-    kwb_drop_orphan(c, lc, kwb_optional_split(c, id, kwt_rows[trow], NULL));
+    kwb_drop_orphan(c, lc, kwb_optional_split(c, id, kwt_rows[trow], &kwt_arity[trow], NULL));
     return 1;
   }
   int row = nt_kind(nt, id) == NK_CallNode ? kwb_row(nt_str(nt, id, "name")) : -1;
@@ -45677,7 +45738,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     fargs[k] = sd_hold(c, nt, comp_scope_of(c, id), id, "spla", k, argv[k], pre, &npre);
   }
   char knm[64];
-  int trow = kwt_arm_row(c, id, cnm);
+  int trow = nt_argv_kwh(nt, argv, argc) >= 0 ? kwt_arm_row(c, id, cnm) : -1;
   if (!ukw && trow < 0 && (nuser > 0 || (ctor != 1 && !builtin_name_takes_keywords(cnm))) && argc > 1 &&
       nt_argv_kwh(nt, argv, argc) >= 0) {
     snprintf(knm, sizeof knm, "__splk%s", comp_node_tag(c, id));
@@ -45862,8 +45923,8 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
        Symbol's proc, `x.public_send(:tally, *r)`, found no tally */
     enum_send_copy_take(nt, cl);
     if (krow >= 0) kwb_clone_split(c, cl, comp_scope_of(c, id));
-    if (orow >= 0) kwb_optional_split(c, cl, kwo_rows[orow], comp_scope_of(c, id));
-    if (trow >= 0) kwb_optional_split(c, cl, kwt_rows[trow], comp_scope_of(c, id));
+    if (orow >= 0) kwb_optional_split(c, cl, kwo_rows[orow], NULL, comp_scope_of(c, id));
+    if (trow >= 0) kwb_optional_split(c, cl, kwt_rows[trow], &kwt_arity[trow], comp_scope_of(c, id));
     if (vob_test && m == 0) {
       int bx = nt_ref(nt, blk, "expression");
       int test = bx >= 0 ? nt_clone_subtree(nt, bx) : sd_call(nt, "block_given?", -1, NULL, 0);

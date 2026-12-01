@@ -200,6 +200,18 @@ spinel: 1 refusal, nothing written
 == test/reject/attr_accessor_local_in_singleton_class.rb [promote] rc=1
 spinel: test/reject/attr_accessor_local_in_singleton_class.rb:6: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/attr_loop_array_each_define_method_string.rb [default] rc=1
+spinel: test/reject/attr_loop_array_each_define_method_string.rb:10: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/attr_loop_array_each_define_method_string.rb [promote] rc=1
+spinel: test/reject/attr_loop_array_each_define_method_string.rb:10: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/attr_loop_array_map_redefined.rb [default] rc=1
+spinel: test/reject/attr_loop_array_map_redefined.rb:10: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/attr_loop_array_map_redefined.rb [promote] rc=1
+spinel: test/reject/attr_loop_array_map_redefined.rb:10: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/attr_loop_keyword_param.rb [default] rc=1
 spinel: test/reject/attr_loop_keyword_param.rb:4: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -217,6 +229,30 @@ spinel: test/reject/attr_splat_in_singleton_class.rb:5: attr_accessor with a spl
 spinel: 1 refusal, nothing written
 == test/reject/attr_splat_in_singleton_class.rb [promote] rc=1
 spinel: test/reject/attr_splat_in_singleton_class.rb:5: attr_accessor with a splat of anything but a constant Array literal of Symbols or Strings (written once, ahead of the call, and never changed) is not supported; name the attributes (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/attr_table_aliased_write.rb [default] rc=1
+spinel: test/reject/attr_table_aliased_write.rb:9: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/attr_table_aliased_write.rb [promote] rc=1
+spinel: test/reject/attr_table_aliased_write.rb:9: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/attr_table_map_mutates_elements.rb [default] rc=1
+spinel: test/reject/attr_table_map_mutates_elements.rb:11: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/attr_table_map_mutates_elements.rb [promote] rc=1
+spinel: test/reject/attr_table_map_mutates_elements.rb:11: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/attr_table_string_tr_redefined.rb [default] rc=1
+spinel: test/reject/attr_table_string_tr_redefined.rb:10: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/attr_table_string_tr_redefined.rb [promote] rc=1
+spinel: test/reject/attr_table_string_tr_redefined.rb:10: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/attr_table_tr_multibyte.rb [default] rc=1
+spinel: test/reject/attr_table_tr_multibyte.rb:8: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/attr_table_tr_multibyte.rb [promote] rc=1
+spinel: test/reject/attr_table_tr_multibyte.rb:8: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/bare_const_unreachable_const_missing.rb [default] rc=1
 spinel: test/reject/bare_const_unreachable_const_missing.rb:9: uninitialized constant B::X (NameError): the program defines it only as A::X, which CRuby's lookup from B (its lexical scope, then its ancestors) does not reach; CRuby then calls const_missing (or raises NameError), which spinel does not follow here

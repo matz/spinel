@@ -37707,6 +37707,54 @@ static int sce_consts_slot(SceConsts *x, const char *name) {
   x->reads[x->n] = x->paths[x->n] = x->ro[x->n] = x->to_a[x->n] = 0;
   return x->n++;
 }
+/* Is `v` a `map` call with a block of one required parameter whose single
+   statement is a Symbol or String interpolation of literal text, the
+   parameter, and the parameter through `tr` of literal Strings (the shape
+   sce_fold_symbol_map folds)? Such a block reads the elements and changes
+   none. Answers the parameter's name, the interpolation node and whether
+   the block uses tr, where asked. */
+static int sce_map_shape(const NodeTable *nt, int v, const char **pv_out, int *ex_out, int *tr_out) {
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode || !sp_streq(nt_str(nt, v, "name"), "map") ||
+      nt_ref(nt, v, "arguments") >= 0) return 0;
+  int blk = nt_ref(nt, v, "block");
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
+  int bp = nt_ref(nt, blk, "parameters"), ps = bp >= 0 ? nt_ref(nt, bp, "parameters") : -1, rn = 0;
+  const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
+  const char *pv = rn == 1 && nt_kind(nt, rq[0]) == NK_RequiredParameterNode ? nt_str(nt, rq[0], "name") : NULL;
+  static const char *const OTHER[] = { "optionals", "posts", "keywords", NULL };
+  for (int k = 0; pv && OTHER[k]; k++) { int n = 0; (void)nt_arr(nt, ps, OTHER[k], &n); if (n) pv = NULL; }
+  if (pv && (nt_ref(nt, ps, "rest") >= 0 || nt_ref(nt, ps, "keyword_rest") >= 0 || nt_ref(nt, ps, "block") >= 0)) pv = NULL;
+  int bb = nt_ref(nt, blk, "body"), sn = 0;
+  const int *ss = pv && bb >= 0 && nt_kind(nt, bb) == NK_StatementsNode ? nt_arr(nt, bb, "body", &sn) : NULL;
+  if (sn != 1) return 0;
+  int ex = ss[0];
+  NodeKind ek = nt_kind(nt, ex);
+  if (ek != NK_InterpolatedSymbolNode && ek != NK_InterpolatedStringNode) return 0;
+  int pn = 0; const int *parts = nt_arr(nt, ex, "parts", &pn);
+  if (pn < 1) return 0;
+  /* the parts: literal text, the variable, or the variable through tr */
+  int embedded = 0, tr_used = 0;
+  for (int p = 0; p < pn; p++) {
+    NodeKind pk = nt_kind(nt, parts[p]);
+    if (pk == NK_StringNode) continue;
+    if (pk != NK_EmbeddedStatementsNode) return 0;
+    int es = nt_ref(nt, parts[p], "statements"), en = 0;
+    const int *eb = es >= 0 ? nt_arr(nt, es, "body", &en) : NULL;
+    if (en != 1) return 0;
+    int e = eb[0];
+    if (nt_kind(nt, e) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, e, "name"), pv)) { embedded++; continue; }
+    if (nt_kind(nt, e) != NK_CallNode || !sp_streq(nt_str(nt, e, "name"), "tr") || nt_ref(nt, e, "block") >= 0) return 0;
+    int er = nt_ref(nt, e, "receiver"), an = 0; const int *av = nt_call_args(nt, e, &an);
+    if (er < 0 || nt_kind(nt, er) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, er, "name"), pv) ||
+        an != 2 || nt_kind(nt, av[0]) != NK_StringNode || nt_kind(nt, av[1]) != NK_StringNode) return 0;
+    embedded++; tr_used = 1;
+  }
+  if (!embedded) return 0;
+  if (pv_out) *pv_out = pv;
+  if (ex_out) *ex_out = ex;
+  if (tr_out) *tr_out = tr_used;
+  return 1;
+}
 static void sce_consts_catch_up(const NodeTable *nt, SceConsts *x) {
   for (int id = x->upto; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
@@ -37733,7 +37781,8 @@ static void sce_consts_catch_up(const NodeTable *nt, SceConsts *x) {
     const char *cn = nt_str(nt, r, "name"), *m = nt_str(nt, id, "name");
     if (!cn || !m) continue;
     int i = sce_consts_slot(x, cn);
-    x->ro[i] += bop_name_has_reader(m, BOP_READ_ARRAY_INTACT) || sp_streq(m, "map");
+    /* (a map leaves the Array as it is when its block only spells the names: another block may change the elements) */
+    x->ro[i] += bop_name_has_reader(m, BOP_READ_ARRAY_INTACT) || sce_map_shape(nt, id, NULL, NULL, NULL);
     x->to_a[i] += is_to_a_name(m);
   }
   x->upto = nt->count;
@@ -37779,7 +37828,17 @@ static int sce_array_elems(const NodeTable *nt, int v, const char ***out) {
    One written anywhere else could be shadowed by a superclass's or an
    enclosing scope's on the way, so only the body's own is read. -1 if not. */
 static int lsp_write_value(const NodeTable *nt, int st, const char *name);
-static int sce_const_elems(const NodeTable *nt, SceConsts *x, int body, int before, const char *name, int excused,
+/* Is the write's value another write (`A = B = %w[a]`), so the table has a
+   second name a change may come through? */
+static int sce_write_aliased(const NodeTable *nt, int w) {
+  int v = nt_ref(nt, w, "value");
+  if (v < 0) return 0;
+  NodeKind k = nt_kind(nt, v);
+  return k == NK_ConstantWriteNode || k == NK_LocalVariableWriteNode || k == NK_InstanceVariableWriteNode ||
+         k == NK_ClassVariableWriteNode || k == NK_GlobalVariableWriteNode || k == NK_ConstantPathWriteNode;
+}
+static int sce_const_elems(
+const NodeTable *nt, SceConsts *x, int body, int before, const char *name, int excused,
                               const char ***out) {
   int w = -1;
   int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
@@ -37789,7 +37848,7 @@ static int sce_const_elems(const NodeTable *nt, SceConsts *x, int body, int befo
       w = bb[i];
     }
   /* the attr splat (the only caller with excused reads) takes no alias */
-  if (w < 0 || !sce_const_unmutated(nt, x, name, excused, excused > 0)) return -1;
+  if (w < 0 || sce_write_aliased(nt, w) || !sce_const_unmutated(nt, x, name, excused, excused > 0)) return -1;
   return sce_array_elems(nt, lsp_write_value(nt, w, NULL), out);
 }
 /* the literal Array node the constant `name` is when statement `before` of
@@ -37802,7 +37861,7 @@ static int sce_const_array(const NodeTable *nt, SceConsts *x, int body, int befo
       if (w >= 0 || i >= before) return -1;
       w = bb[i];
     }
-  if (w < 0 || !sce_const_unmutated(nt, x, name, 0, 0)) return -1;
+  if (w < 0 || sce_write_aliased(nt, w) || !sce_const_unmutated(nt, x, name, 0, 0)) return -1;
   int v = lsp_write_value(nt, w, NULL);
   return v >= 0 && nt_kind(nt, v) == NK_ArrayNode ? v : -1;
 }
@@ -37813,6 +37872,9 @@ static int sce_const_array(const NodeTable *nt, SceConsts *x, int body, int befo
 static int sce_tr_text(const char *s, const char *from, const char *to, char *out, size_t cap) {
   size_t fl = strlen(from), tl = strlen(to), o = 0;
   if (!fl || !tl || from[0] == '^') return 0;
+  /* (tr translates characters: a multibyte one in either operand is not one byte) */
+  for (size_t k = 0; k < fl; k++) if ((unsigned char)from[k] >= 0x80) return 0;
+  for (size_t k = 0; k < tl; k++) if ((unsigned char)to[k] >= 0x80) return 0;
   for (size_t k = 1; k + 1 < fl; k++) if (from[k] == '-') return 0;
   for (size_t k = 1; k + 1 < tl; k++) if (to[k] == '-') return 0;
   for (size_t k = 0; s[k]; k++) {
@@ -37829,6 +37891,7 @@ static int sce_tr_text(const char *s, const char *from, const char *to, char *ou
    the write takes the literal Array the map answers, so a loop over TABLE2
    declares names (attr_each_expand) and the table reads as before. 0 when
    st is no such write. */
+static int core_method_redefined(const NodeTable *nt, const char *cls, const char *name);
 static int sce_fold_symbol_map(NodeTable *nt, SceConsts *x, int body, int i, int st) {
   if (nt_kind(nt, st) != NK_ConstantWriteNode) return 0;
   int v = nt_ref(nt, st, "value");
@@ -37836,41 +37899,14 @@ static int sce_fold_symbol_map(NodeTable *nt, SceConsts *x, int body, int i, int
       nt_ref(nt, v, "arguments") < 0 && nt_ref(nt, v, "block") < 0) v = nt_ref(nt, v, "receiver");
   if (v < 0 || nt_kind(nt, v) != NK_CallNode || !sp_streq(nt_str(nt, v, "name"), "map") ||
       nt_ref(nt, v, "arguments") >= 0) return 0;
-  int r = nt_ref(nt, v, "receiver"), blk = nt_ref(nt, v, "block");
-  if (r < 0 || nt_kind(nt, r) != NK_ConstantReadNode || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
-  int bp = nt_ref(nt, blk, "parameters"), ps = bp >= 0 ? nt_ref(nt, bp, "parameters") : -1, rn = 0;
-  const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
-  const char *pv = rn == 1 && nt_kind(nt, rq[0]) == NK_RequiredParameterNode ? nt_str(nt, rq[0], "name") : NULL;
-  static const char *const OTHER[] = { "optionals", "posts", "keywords", NULL };
-  for (int k = 0; pv && OTHER[k]; k++) { int n = 0; (void)nt_arr(nt, ps, OTHER[k], &n); if (n) pv = NULL; }
-  if (pv && (nt_ref(nt, ps, "rest") >= 0 || nt_ref(nt, ps, "keyword_rest") >= 0 || nt_ref(nt, ps, "block") >= 0)) pv = NULL;
-  int bb = nt_ref(nt, blk, "body"), sn = 0;
-  const int *ss = pv && bb >= 0 && nt_kind(nt, bb) == NK_StatementsNode ? nt_arr(nt, bb, "body", &sn) : NULL;
-  if (sn != 1) return 0;
-  int ex = ss[0];
-  NodeKind ek = nt_kind(nt, ex);
-  int symbol = ek == NK_InterpolatedSymbolNode;
-  if (!symbol && ek != NK_InterpolatedStringNode) return 0;
+  int r = nt_ref(nt, v, "receiver"), ex = -1, tr_used = 0;
+  const char *pv = NULL;
+  if (r < 0 || nt_kind(nt, r) != NK_ConstantReadNode || !sce_map_shape(nt, v, &pv, &ex, &tr_used)) return 0;
+  int symbol = nt_kind(nt, ex) == NK_InterpolatedSymbolNode;
   int pn = 0; const int *parts = nt_arr(nt, ex, "parts", &pn);
-  if (pn < 1) return 0;
-  /* the parts: literal text, the variable, or the variable through tr */
-  int embedded = 0;
-  for (int p = 0; p < pn; p++) {
-    NodeKind pk = nt_kind(nt, parts[p]);
-    if (pk == NK_StringNode) continue;
-    if (pk != NK_EmbeddedStatementsNode) return 0;
-    int es = nt_ref(nt, parts[p], "statements"), en = 0;
-    const int *eb = es >= 0 ? nt_arr(nt, es, "body", &en) : NULL;
-    if (en != 1) return 0;
-    int e = eb[0];
-    if (nt_kind(nt, e) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, e, "name"), pv)) { embedded++; continue; }
-    if (nt_kind(nt, e) != NK_CallNode || !sp_streq(nt_str(nt, e, "name"), "tr") || nt_ref(nt, e, "block") >= 0) return 0;
-    int er = nt_ref(nt, e, "receiver"), an = 0; const int *av = nt_call_args(nt, e, &an);
-    if (er < 0 || nt_kind(nt, er) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, er, "name"), pv) ||
-        an != 2 || nt_kind(nt, av[0]) != NK_StringNode || nt_kind(nt, av[1]) != NK_StringNode) return 0;
-    embedded++;
-  }
-  if (!embedded) return 0;
+  /* (the map, and the tr the block may use, must be the builtin's: a reopened
+     Array or String with its own answers something else) */
+  if (core_method_redefined(nt, "Array", "map") || (tr_used && core_method_redefined(nt, "String", "tr"))) return 0;
   const char **els = NULL;
   int en = sce_const_elems(nt, x, body, i, nt_str(nt, r, "name"), 0, &els);
   if (en < 0) return 0;
@@ -38615,30 +38651,39 @@ static int dmu_unroll_loops(Compiler *c, int want) {
 int desugar_table_loop_const_sets(Compiler *c) { return dmu_unroll_loops(c, DMU_CONST_SETS); }
 int desugar_table_loop_defines(Compiler *c) { return dmu_unroll_loops(c, DMU_DEFINES | DMU_CONST_SETS); }
 
-/* Does the program give Array an `each` of its own (`class Array; def each`,
-   an alias or a define_method of the name in a reopened Array)? The table
-   loop's receiver is a literal Array or a constant holding one, so only
-   Array's each can be anything but the builtin's; a program's own class
-   with an `each` (an Enumerable of its own) does not reach the loop. */
-static int array_each_redefined(const NodeTable *nt) {
+/* The name a Symbol or String literal spells (`:each`, "each"), else NULL. */
+static const char *sce_lit_name(const NodeTable *nt, int id) {
+  if (id < 0) return NULL;
+  NodeKind k = nt_kind(nt, id);
+  return k == NK_SymbolNode ? nt_str(nt, id, "value") : k == NK_StringNode ? nt_str(nt, id, "content") : NULL;
+}
+/* Does the program give core class cls a method `name` of its own (`class
+   Array; def each`, an alias, a define_method or an alias_method of the
+   name, Symbol or String spelled, in a reopened cls)? The table loop's
+   receiver is a literal Array or a constant holding one, and its names are
+   literal Strings, so only Array's each and map, and String's tr, can be
+   anything but the builtin's; a program's own class with an `each` (an
+   Enumerable of its own) does not reach the loop. */
+static int core_method_redefined(const NodeTable *nt, const char *cls, const char *name) {
   NT_FOREACH_KIND(nt, NK_ClassNode, k) {
     int cp = nt_ref(nt, k, "constant_path");
     const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
-    if (!cn || !sp_streq(cn, "Array") || (nt_kind(nt, cp) == NK_ConstantPathNode && nt_ref(nt, cp, "parent") >= 0)) continue;
+    if (!cn || !sp_streq(cn, cls) || (nt_kind(nt, cp) == NK_ConstantPathNode && nt_ref(nt, cp, "parent") >= 0)) continue;
     int body = nt_ref(nt, k, "body"), bn = 0;
     const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
     for (int i = 0; i < bn; i++) {
       int s = bb[i];
       NodeKind sk = nt_kind(nt, s);
-      if (sk == NK_DefNode && sp_streq(nt_str(nt, s, "name"), "each")) return 1;
+      if (sk == NK_DefNode && nt_ref(nt, s, "receiver") < 0 && sp_streq(nt_str(nt, s, "name"), name)) return 1;
       if (sk == NK_AliasMethodNode) {
-        int nn = nt_ref(nt, s, "new_name");
-        if (nn >= 0 && nt_kind(nt, nn) == NK_SymbolNode && sp_streq(nt_str(nt, nn, "value"), "each")) return 1;
+        const char *nn = sce_lit_name(nt, nt_ref(nt, s, "new_name"));
+        if (nn && sp_streq(nn, name)) return 1;
       }
       if (sk == NK_CallNode && nt_ref(nt, s, "receiver") < 0 &&
-          (sp_streq(nt_str(nt, s, "name"), "define_method") || sp_streq(nt_str(nt, s, "name"), "alias_method"))) {
+          (is_define_method_name(nt_str(nt, s, "name")) || sp_streq(nt_str(nt, s, "name"), "alias_method"))) {
         int an = 0; const int *av = nt_call_args(nt, s, &an);
-        if (an >= 1 && nt_kind(nt, av[0]) == NK_SymbolNode && sp_streq(nt_str(nt, av[0], "value"), "each")) return 1;
+        const char *mn = an >= 1 ? sce_lit_name(nt, av[0]) : NULL;
+        if (mn && sp_streq(mn, name)) return 1;
       }
     }
   }
@@ -38679,7 +38724,8 @@ static int attr_each_expand(NodeTable *nt, SceConsts *x, int body, int i, int st
         nt_ref(nt, mc, "block") >= 0 || man != 1 || nt_kind(nt, mav[0]) != NK_SymbolNode ||
         !attr_family(nt_str(nt, mav[0], "value"))) return 0;
     const char *an = nt_str(nt, mav[0], "value");
-    if (attr_name_defined(nt, an) || array_each_redefined(nt)) return 0;
+    /* (and `method` itself must be Object's: a class with a `method` of its own hands over something else) */
+    if (attr_name_defined(nt, an) || attr_name_defined(nt, "method") || core_method_redefined(nt, "Array", "each")) return 0;
     int call = nt_new_node(nt, "CallNode"), args = nt_new_node(nt, "ArgumentsNode");
     if (call < 0 || args < 0) return 0;
     nt_node_set_str(nt, call, "name", an);
@@ -38716,7 +38762,7 @@ static int attr_each_expand(NodeTable *nt, SceConsts *x, int body, int i, int st
   if (sn != 1 || nt_kind(nt, ss[0]) != NK_CallNode || !attr_family(nt_str(nt, ss[0], "name")) ||
       nt_ref(nt, ss[0], "receiver") >= 0 || nt_ref(nt, ss[0], "block") >= 0) return 0;
   /* (a method of the program's of the name takes each call as written) */
-  if (attr_name_defined(nt, nt_str(nt, ss[0], "name")) || array_each_redefined(nt)) return 0;
+  if (attr_name_defined(nt, nt_str(nt, ss[0], "name")) || core_method_redefined(nt, "Array", "each")) return 0;
   int call = ss[0], args = nt_ref(nt, call, "arguments"), an = 0;
   const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
   if (an != 1 || nt_kind(nt, av[0]) != NK_LocalVariableReadNode || !nt_str(nt, av[0], "name") ||

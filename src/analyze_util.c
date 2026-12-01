@@ -7590,7 +7590,7 @@ int respond_to_missing_defined(Compiler *c) {
   if (!c->rtm_memo.ans || c->rtm_memo.count != nt->count || c->rtm_memo.version != nt->version || c->rtm_memo.edits != nt->edits ||
       c->rtm_memo.tgen != tgen || c->rtm_memo.shape != shape || c->rtm_memo.ncls != c->nclasses) {
     int ans = 1 + !an_name_maker_free(c, RESPOND_TO_MISSING_NAME, 0);
-    c->rtm_memo.ans = ans; c->rtm_memo.count = nt->count; c->rtm_memo.ncls = c->nclasses; c->rtm_memo.version = nt->version;
+    c->rtm_memo.ans = ans; c->rtm_memo.no_defs = 0; c->rtm_memo.count = nt->count; c->rtm_memo.ncls = c->nclasses; c->rtm_memo.version = nt->version;
     c->rtm_memo.tgen = tgen; c->rtm_memo.shape = shape; c->rtm_memo.edits = nt->edits;
   }
   return c->rtm_memo.ans == 2;
@@ -7598,7 +7598,10 @@ int respond_to_missing_defined(Compiler *c) {
 /* See analyze_internal.h. */
 int respond_to_missing_reaches(Compiler *c, int cls) {
   if (!respond_to_missing_defined(c)) return 0;
-  if (cls < 0 || cls >= c->nclasses || !an_name_maker_free(c, RESPOND_TO_MISSING_NAME, NB_NO_DEFS)) return 1;
+  if (cls < 0 || cls >= c->nclasses) return 1;
+  if (!c->rtm_memo.no_defs)
+    c->rtm_memo.no_defs = 1 + !an_name_maker_free(c, RESPOND_TO_MISSING_NAME, NB_NO_DEFS);
+  if (c->rtm_memo.no_defs == 2) return 1;
   for (int s = an_scopes_named_first(c, RESPOND_TO_MISSING_NAME); s >= 0; s = an_scopes_named_next(c, RESPOND_TO_MISSING_NAME, s)) {
     const Scope *m = &c->scopes[s];
     const ClassInfo *k = m->class_id >= 0 ? &c->classes[m->class_id] : NULL;

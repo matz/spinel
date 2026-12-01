@@ -1884,9 +1884,11 @@ typedef struct {
   int *hdr_cp, hdr_cp_n, hdr_cp_count;
   unsigned hdr_cp_ver;
   unsigned long hdr_cp_edits;
-  /* respond_to_missing_defined's answer, 1 + it (0 unasked), and the state it read: the tree's (count, version,
-     edits) and the class tables' comp_name_reader_any keys on */
-  struct { int ans, count, ncls; unsigned version, tgen, shape; unsigned long edits; } rtm_memo;
+  /* respond_to_missing_defined's answer (ans) and respond_to_missing_reaches's
+     NB_NO_DEFS answer (no_defs), each 1 + it (0 unasked), and the state they
+     read: the tree's (count, version, edits) and the class tables'
+     comp_name_reader_any keys on */
+  struct { int ans, no_defs, count, ncls; unsigned version, tgen, shape; unsigned long edits; } rtm_memo;
   /* fi_fiber_stack_risk's answer (codegen.c), 1 + it (0 unasked), and the
      table/class state it read. */
   struct { int ans, count, ncls, has_lrec; unsigned version, shape; unsigned long edits; } fiber_risk_memo;

@@ -66,11 +66,11 @@ no `bundle exec`. Git does not track `Gemfile.lock`.
 |---|---|---|
 | `make test` | runs `test/m2` and `test/m3` under CRuby and Fluxpinel, and `test/console` through the console of both, plain and under GC stress, then the cases of the command line in `test/cli/cases.rb` and the sessions of IRB in `test/irb`, and IRB on a pseudo terminal (`test/irb_tty.rb`) | about 2 minutes |
 | `make test-host` | builds the host with `test/kernel/app.rb`, then runs the same tests and `test/host` on it; then builds a host with `test/kernel/bare.rb`, a kernel with no entry, and runs `test/host_bare` | about 2 minutes from a clean build |
-| `make test-xpin` | runs `xpin build`, `xpin run`, `xpin status` and `xpin check` on the projects of `test/xpin` with no `ruby` on `PATH`, compares the output of each binary with CRuby, builds with a package that has C code, and checks the failures (`test/xpin.rb`) | about 4 minutes |
-| `make test-install` | installs into `build/install/prefix`, runs the four commands there (`test/install.rb`), and runs `test/xpin.rb` with the build kit of the install | about 5 minutes |
+| `make test-xpin` | runs `xpin build`, `xpin run`, `xpin status` and `xpin check` on the projects of `test/xpin` with no `ruby` on `PATH`, compares the output of each binary with CRuby, builds with a package that has C code, and checks the failures (`test/xpin.rb`) | about 75 seconds |
+| `make test-install` | installs into `build/install/prefix`, runs the four commands there (`test/install.rb`), and runs `test/xpin.rb` with the build kit of the install | about 75 seconds after a first run, which also builds the install |
 | `make test-bootstrap` | builds in two stages with no `ruby` on `PATH` (`BOOTSTRAP=1`), compares the generated files with the ones of the plain build, and runs the cases of the command line | about 90 seconds from a clean build |
-| `make test-dist` | makes the source archive, installs from it with no `ruby`, `git` or `curl` on `PATH`, and runs `test/install.rb` and `test/xpin.rb` on the result | about 6 minutes |
-| `make test-rbenv` | makes the source archive and the definition for ruby-build, installs through ruby-build, and runs `test/install.rb` and `test/xpin.rb` on the result; a machine with no ruby-build skips it | about 6 minutes |
+| `make test-dist` | makes the source archive, installs from it with no `ruby`, `git` or `curl` on `PATH`, and runs `test/install.rb` and `test/xpin.rb` on the result | about 3 minutes |
+| `make test-rbenv` | makes the source archive and the definition for ruby-build, installs through ruby-build, and runs `test/install.rb` and `test/xpin.rb` on the result; a machine with no ruby-build skips it | about 3 minutes |
 | `make regress` | runs the spinel tests in `tools/oracle_agree.txt` under Fluxpinel | about 10 seconds |
 | `make test-valgrind` | runs one session of IRB (`VALGRIND_SESSION`) under valgrind and fails on a read or a write outside a block | about 30 seconds |
 | `make oracle` | runs all the spinel tests under CRuby, Fluxpinel and AOT | more than 10 minutes |
@@ -85,11 +85,27 @@ mode.
 
 ### CI
 
-`.github/workflows/ci.yml` has three jobs.
+`.github/workflows/ci.yml` has four jobs. The steps that each job needs
+first (the tools, the libraries, the pinned spinel and the build) are in
+`.github/actions/setup`.
 
-- `check` runs on a push and a pull request to master, on Linux and on
-  macOS. It runs `make test`, `make test-host` and `make regress` on the
-  pinned spinel. On Linux, it also runs `make test-valgrind`.
+- `spinel` runs on a push and a pull request to master, on Linux and on
+  macOS. It builds the pinned spinel and saves the build in the cache.
+  With the build in the cache, it only looks for it.
+- `check` starts after `spinel`, on Linux and on macOS. Each group of
+  checks is a job of its own, so the groups run at the same time:
+
+  | Group | Checks |
+  |---|---|
+  | `test` | `make test`, `make regress`, and `make test-valgrind` on Linux |
+  | `host` | `make test-host`, `make test-embed` |
+  | `xpin` | `make test-xpin` |
+  | `install` | `make test-install`, `make test-bootstrap` |
+  | `rbenv` | `make test-rbenv` |
+
+  Add a check to the group whose time it changes least, or make a group
+  for it. `test/xpin.rb` runs its sections in threads, one for each
+  project, as a build uses one processor.
 - `spinel-master` runs each week and on a manual start. It runs the same
   checks on the master of spinel with `SPINEL_PIN=0`. A failure tells that
   a change of spinel breaks Fluxpinel before the pin moves.
@@ -252,29 +268,52 @@ A release is a tag, a source archive and a definition for ruby-build. The
 file `VERSION` holds the version, one integer. The steps below are for
 version 1.
 
-1. Run `make test-rbenv` on the commit of the release.
-2. Make the tag `v1` and push it.
-3. Run `make dist`. The checkout and the spinel checkout must have no
-   change.
-4. Make the release `v1` on GitHub with the file
-   `build/dist/fluxpinel-1.tar.gz`.
-5. Run `make rbenv-def`. It writes `share/ruby-build/fluxpinel-1`, with
-   the SHA-256 of the archive.
-6. Commit `share/ruby-build/fluxpinel-1` and push.
+1. Make the tag `v1` on a commit of master and push it.
+2. Wait for the workflow `Release` (`.github/workflows/release.yml`).
+3. Publish the draft release `v1` on GitHub.
+4. Merge the pull request "The definition of fluxpinel-1 for ruby-build".
 
 ```sh
-make test-rbenv
 git tag v1
 git push origin v1
+```
+
+The workflow does these steps for the tag:
+
+- It stops when the tag is not `v` and the content of `VERSION`.
+- It runs `make dist` one time. A second run gives an archive with
+  another checksum, so each later step reads the same archive.
+- It installs from the archive through ruby-build and runs the checks of
+  `make test-rbenv` (`make test-rbenv-archive`).
+- It makes the release `v1` as a draft, with
+  `build/dist/fluxpinel-1.tar.gz`.
+- It runs `make rbenv-def`, which writes `share/ruby-build/fluxpinel-1`
+  with the SHA-256 of the archive, and opens a pull request with the
+  file.
+
+Publish the release before the merge: the definition names the URL of
+the archive of the release. `rbenv install fluxpinel-1` works after both.
+
+A manual start of the workflow makes no release and no pull request. The
+archive and the definition are artifacts of the run. Use it to try the
+steps before a tag.
+
+The pull request needs the setting "Allow GitHub Actions to create and
+approve pull requests" of the repository. With the setting off, take the
+definition from the artifact of the run and commit it.
+
+For the next release, add 1 to `VERSION` in a commit of its own before
+step 1.
+
+The same steps by hand, on a checkout with no change:
+
+```sh
 make dist
+make test-rbenv-archive
 gh release create v1 build/dist/fluxpinel-1.tar.gz
 make rbenv-def
 git add share/ruby-build/fluxpinel-1
 ```
-
-Do not run `make dist` again after step 5: a new archive has a new
-checksum. For the next release, add 1 to `VERSION` in a commit of its own
-before step 1.
 
 ## The host build
 

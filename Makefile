@@ -810,11 +810,16 @@ RBENV_TEST = $(BUILD)/rbenv-test
 RUBY_BUILD ?= $(firstword $(shell command -v ruby-build 2>/dev/null) \
                 $(wildcard $(HOME)/.rbenv/plugins/ruby-build/bin/ruby-build))
 ifeq ($(RUBY_BUILD),)
-test-rbenv:
-	@echo "make test-rbenv: no ruby-build on this machine: skipped"
+test-rbenv test-rbenv-archive:
+	@echo "make $@: no ruby-build on this machine: skipped"
 else
 test-rbenv:
 	$(MAKE) dist DIST_DIRTY=1
+	$(MAKE) test-rbenv-archive
+
+# The same check on the archive that is there, with no new make dist: a
+# release checks the archive that it publishes (.github/workflows/release.yml).
+test-rbenv-archive:
 	$(MAKE) rbenv-def RBENV_DEF_DIR=$(RBENV_TEST)/defs
 	rm -rf $(RBENV_TEST)/prefix
 	PATH="$(CURDIR)/test/noruby:$(CURDIR)/test/nonet:$$PATH" MAKEFLAGS= \
@@ -881,5 +886,5 @@ check-spinel-master:
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test park-audit host test-host test-embed test-valgrind oracle regress census gem-oracle optcarrot deps gems libs install test-install test-xpin pregen test-bootstrap dist test-dist rbenv-def test-rbenv upgrade_spinel \
+.PHONY: all test park-audit host test-host test-embed test-valgrind oracle regress census gem-oracle optcarrot deps gems libs install test-install test-xpin pregen test-bootstrap dist test-dist rbenv-def test-rbenv test-rbenv-archive upgrade_spinel \
         check-spinel-master clean FORCE

@@ -59,12 +59,19 @@ def outside(log, prefix, sources)
      .select { |path| sources.any? { |s| path.start_with?(s + "/") } }
 end
 
-checks = []
-Dir.mktmpdir do |root|
-  root = File.realpath(root)
+# what `xpin run` tells when it starts the first build of a project
+STARTS = "xpin: the project has no build yet: the interpreter runs the program, " \
+         "and a build runs in the background (xpin status shows it)\n"
 
-  # step 2: a class of native code, and a program that is the same in
-  # CRuby, in the interpreter and in the binary
+# Each method below is one section: the checks of one project, or of the
+# projects that share one thing. The sections run at the same time, each in
+# a thread, as a build takes most of the time and uses one processor. A
+# section adds its checks to `checks`: the name, whether it passed, and the
+# text to show when it did not.
+
+# step 2: a class of native code, and a program that is the same in
+# CRuby, in the interpreter and in the binary
+def section_aot(checks, root, prefix, sources)
   dir = project(root, "aot")
   want, = Open3.capture2("ruby", "bin/app.rb", "x", "y", chdir: dir)
   out, err, st = run(RUBY, "bin/app.rb", "x", "y", dir: dir)
@@ -143,8 +150,10 @@ Dir.mktmpdir do |root|
   log = File.read(File.join(dir, "build/xpin/build.log"))
   found = outside(log, prefix, sources)
   checks << ["aot: the build reads no file of the sources of the install", found.empty?, found.first(5).join("\n")]
+end
 
-  # step 4: a native program
+# step 4: a native program
+def section_main(checks, root, _prefix, _sources)
   dir = project(root, "main")
   args = ["1 + 2", "App.twice(21)", "2**64"]
   want = "native main: 3\n1 + 2 => 3\nApp.twice(21) => 42\n2**64 => 18446744073709551616\n"
@@ -154,11 +163,9 @@ Dir.mktmpdir do |root|
                                             "the native part has 1 file:\n  lib/aot.rb\n") &&
              out.include?("of Integer, which is a boxed value in a binary of xpin build:\n  lib/aot.rb:16:18: parameter `n` of `twice`\n") &&
              !out.include?("with no type"), out + err]
-  starts = "xpin: the project has no build yet: the interpreter runs the program, " \
-           "and a build runs in the background (xpin status shows it)\n"
   out, err, st = run(XPIN, "run", "--", *args, dir: dir)
   checks << ["main: xpin run with no build starts at App.main in the interpreter",
-             st.success? && out == want && err == starts, out + err]
+             st.success? && out == want && err == STARTS, out + err]
   out, err, st = run(XPIN, "run", "app", dir: dir)
   checks << ["failure: a name for a native program",
              st.exitstatus == 1 && err == "xpin: the program starts at App.main and takes no name: xpin run -- ARG...\n", out + err]
@@ -169,9 +176,13 @@ Dir.mktmpdir do |root|
   out, err, st = run(File.join(dir, "build/xpin/fluxpinel"), 'require "fluxpinel"; Fluxpinel.eval("6 * 7")', dir: dir)
   checks << ["main: a require of fluxpinel in the binary keeps the native functions",
              st.success? && out.end_with?(" => 42\n"), out + err]
+end
 
-  # step 1: a package with C code and no native part of the project. The
-  # projects name the package as ../pkg/gauge.
+# step 1: a package with C code and no native part of the project, then a
+# native part that uses the package. The two projects name the package as
+# ../pkg/gauge, and spin compiles its C code once in the cache, so they are
+# one section.
+def section_packages(checks, root, prefix, sources)
   FileUtils.cp_r(File.join(HERE, "xpin", "pkg"), File.join(root, "pkg"))
   dir = project(root, "deps")
   out, err, st = run(XPIN, "build", "--allow-native-build", dir: dir)
@@ -201,14 +212,16 @@ Dir.mktmpdir do |root|
           "(a package has C code, which the interpreter alone does not have)\n"
   checks << ["depaot: xpin run builds first, and the native part and the program use the package",
              st.success? && out == "meter=15\napp=11\ntrue\ntrue\n" && err.start_with?(first), out + err]
+end
 
-  # a build in the background: xpin run does not wait for it
+# a build in the background: xpin run does not wait for it
+def section_background(checks, root, _prefix, _sources)
   dir = project(root, "aot", "note.txt" => "a project of its own for the build in the background\n")
   want, = Open3.capture2("ruby", "bin/app.rb", "x", "y", chdir: dir)
   out, err, st = run(XPIN, "status", dir: dir)
   checks << ["background: xpin status with no build", st.success? && out == "the project has no build\n", out + err]
   out, err, st = run(XPIN, "run", "--", "x", "y", dir: dir)
-  checks << ["background: xpin run starts a build and runs the interpreter", st.success? && out == want && err == starts, out + err]
+  checks << ["background: xpin run starts a build and runs the interpreter", st.success? && out == want && err == STARTS, out + err]
   out, = status_until(dir, 10) { |o, _| o.start_with?("a build runs now: ") }
   checks << ["background: xpin status shows the build", out.match?(/\Aa build runs now: .+, \d+\.\d s\n\z/), out]
   out, err, st = run(XPIN, "build", dir: dir)
@@ -231,12 +244,14 @@ Dir.mktmpdir do |root|
   out, = status_until(dir, 180) { |o, _| !o.start_with?("a build runs now: ") }
   # the file is 5 seconds newer than the start of the build
   checks << ["background: the second build completes", out.start_with?("the native part is old: lib/tally.rb is newer "), out]
+end
 
-  # a build in the background that fails: no build again for the same files
+# a build in the background that fails: no build again for the same files
+def section_failed(checks, root, _prefix, _sources)
   good = File.read(File.join(HERE, "xpin/aot/lib/tally.rb"))
   dir = project(root, "aot", "lib/tally.rb" => "class Tally\n  def broken(\nend\n", "bin/app.rb" => "puts :ok\n")
   out, err, st = run(XPIN, "run", dir: dir)
-  checks << ["failed: xpin run starts the build", st.success? && out == "ok\n" && err == starts, out + err]
+  checks << ["failed: xpin run starts the build", st.success? && out == "ok\n" && err == STARTS, out + err]
   out, _, st = status_until(dir, 60) { |o, _| !o.start_with?("a build runs now: ") && o != "the project has no build\n" }
   checks << ["failed: xpin status shows the end of the log",
              st.exitstatus == 1 && out.start_with?("the last build failed. The end of build/xpin/build.log:\n") && out.include?("tally.rb"),
@@ -256,9 +271,11 @@ Dir.mktmpdir do |root|
              out + err]
   out, _, st = run(XPIN, "status", dir: dir)
   checks << ["failed: a build that completes clears the failure", st.success? && out.start_with?("the native part is "), out]
+end
 
-  # the failures: status 1, one message, no binary
-  toml = "[package]\nname = \"t\"\n\n[fluxpinel]\n"
+# the failures: status 1, one message, no binary
+def section_failures(checks, root, _prefix, _sources)
+  toml ="[package]\nname = \"t\"\n\n[fluxpinel]\n"
   [
     ["no spin.toml", { "spin.toml" => nil }, /\Axpin: no spin\.toml in /],
     ["no aot", { "spin.toml" => toml }, /spin\.toml: \[fluxpinel\] has no aot/],
@@ -279,6 +296,18 @@ Dir.mktmpdir do |root|
   end
   out, err, st = run(XPIN, "build", "x", dir: root)
   checks << ["failure: an argument", st.exitstatus == 1 && err == "xpin: build takes --allow-native-build and no other argument\n", out + err]
+end
+
+# The sections in threads, and their checks in the order of the list.
+# XPIN_TEST_SERIAL in the environment runs them one after another, to read
+# the load of one section alone.
+SECTIONS = %i[section_aot section_main section_packages section_background section_failed section_failures].freeze
+checks = []
+Dir.mktmpdir do |root|
+  root = File.realpath(root)
+  one = ->(name) { [].tap { |list| send(name, list, root, prefix, sources) } }
+  lists = ENV["XPIN_TEST_SERIAL"] ? SECTIONS.map(&one) : SECTIONS.map { |name| Thread.new { one.call(name) } }.map(&:value)
+  checks = lists.flatten(1)
 end
 
 failed = checks.reject { |_, ok, _| ok }

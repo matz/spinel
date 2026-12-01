@@ -2643,8 +2643,7 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         if (vpolyo) buf_puts(b, oint_ctype(vpt));
         else if (voset || vboxo) buf_puts(b, "sp_oint"); else emit_ctype(c, decl_type, b);
         buf_printf(b, " _t%d = ", tv);
-        if (value.p) buf_puts(b, value.p);
-        free(value.p);
+        buf_drain_to(&value, b);
         /* a key that is a shared String slot's read is a fresh copy, read
            in the set after the value: the value is held across it */
         if (tk < 0 && strbuf_read_copies(c, argv[0]) && (operand_may_allocate(c, argv[1]) || (vheld && typed_elem_hold_may_make(c, argv[1], rt)))) {

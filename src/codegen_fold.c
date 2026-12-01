@@ -1880,15 +1880,13 @@ static int emit_gsub_block_split(Compiler *c, int id, int recv, Buf *b) {
   Buf *sv_pre = g_pre;
   int sv_split = g_gsub_split_id, sv_disp = g_gsub_dispatch_id;
   /* the String's scan */
-  Buf spre; memset(&spre, 0, sizeof spre);
-  Buf sval; memset(&sval, 0, sizeof sval);
+  Buf spre = {0}, sval = {0};
   g_pre = &spre; g_indent++;
   g_gsub_split_id = id;
   int ok = emit_gsub_block_expr(c, id, &sval);
   g_gsub_split_id = sv_split;
   /* the dispatch, which reaches every class's own method */
-  Buf dpre; memset(&dpre, 0, sizeof dpre);
-  Buf dval; memset(&dval, 0, sizeof dval);
+  Buf dpre = {0}, dval = {0};
   g_pre = &dpre;
   g_gsub_dispatch_id = id;
   if (ok) emit_boxed(c, id, &dval);
@@ -2237,8 +2235,7 @@ int emit_sum_block_poly_expr(Compiler *c, int id, Buf *b) {
                     "lv_%s = sp_poly_massign_get(lv_%s, 0LL); ", p1r, p0r, p0r, p0r);
     } }
   {
-    Buf inner; memset(&inner, 0, sizeof inner);
-    Buf valb; memset(&valb, 0, sizeof valb);
+    Buf inner = {0}, valb = {0};
     Buf *saved_pre = g_pre; g_pre = &inner;
     /* the whole body: its leading statements ran nowhere */
     { int svlm = g_line_map; g_line_map = 0;
@@ -2246,9 +2243,9 @@ int emit_sum_block_poly_expr(Compiler *c, int id, Buf *b) {
       emit_iter_step_tail(c, &st, &valb);
       g_line_map = svlm; }
     g_pre = saved_pre;
-    if (inner.p) buf_puts(b, inner.p);
+    buf_drain_to(&inner, b);
     buf_printf(b, "sp_sum_step(&_t%dS, %s); }", tacc, valb.p ? valb.p : "sp_box_nil()");
-    free(inner.p); free(valb.p);
+    free(valb.p);
   }
   buf_printf(b, " sp_sum_result(&_t%dS); })", tacc);
   if (blv) lv_set_storage_type(blv, saved);
@@ -2378,8 +2375,7 @@ static int emit_sum_block_over(Compiler *c, int id, int recv, int block, Buf *b)
       else if (p0) emit_sum_elem_bind(c, block, p0, k, ta, ti, b);
     }
     {
-      Buf inner; memset(&inner, 0, sizeof inner);
-      Buf valb; memset(&valb, 0, sizeof valb);
+      Buf inner = {0}, valb = {0};
       Buf *saved_pre = g_pre; g_pre = &inner;
       { int svlm = g_line_map; g_line_map = 0;  /* a #line directive mid stmt-expr is a stray '#' */
         if (bn > 0) {
@@ -2389,9 +2385,9 @@ static int emit_sum_block_over(Compiler *c, int id, int recv, int block, Buf *b)
         else buf_puts(&valb, "sp_box_nil()");
         g_line_map = svlm; }
       g_pre = saved_pre;
-      if (inner.p) buf_puts(b, inner.p);
+      buf_drain_to(&inner, b);
       buf_printf(b, "sp_sum_step(&_t%dS, %s); }", tacc, valb.p ? valb.p : "sp_box_nil()");
-      free(inner.p); free(valb.p);
+      free(valb.p);
     }
     buf_printf(b, " _t%d = _t%d ? sp_sum_result(&_t%dS) : _t%d;", tacc, tn, tacc, tacc);
     /* The call's own type may be a scalar the inference settled on (an int
@@ -2491,8 +2487,7 @@ static int emit_sum_block_over(Compiler *c, int id, int recv, int block, Buf *b)
      a local buffer while emitting the value, then splice it into the loop
      body ahead of the accumulation. */
   {
-    Buf inner; memset(&inner, 0, sizeof inner);
-    Buf valb; memset(&valb, 0, sizeof valb);
+    Buf inner = {0}, valb = {0};
     Buf *saved_pre = g_pre; g_pre = &inner;
     { int svlm = g_line_map; g_line_map = 0;  /* a #line directive mid stmt-expr is a stray '#' */
       IterStep st; emit_iter_step_open(c, block, 0, 0, &st);
@@ -2968,10 +2963,9 @@ int emit_cycle_bounded_expr(Compiler *c, int id, Buf *b) {
   int boxed_out = comp_ntype(c, id) == TY_POLY_ARRAY && !sp_streq(k, "Poly");
   int ta = ++g_tmp, tn = ++g_tmp, tr = ++g_tmp, tlen = ++g_tmp, ti = ++g_tmp;
   Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, pr, &rb);
-  Buf nb; memset(&nb, 0, sizeof nb);
-  Buf npre; memset(&npre, 0, sizeof npre);
+  Buf nb = {0}, npre = {0};
   Buf *sv = g_pre; g_pre = &npre; emit_expr(c, av[0], &nb); g_pre = sv;
-  if (npre.p) buf_puts(g_pre, npre.p); free(npre.p);
+  buf_drain_to(&npre, g_pre);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "sp_%sArray *_t%d = %s; SP_GC_ROOT(_t%d);\n", k, ta, rb.p ? rb.p : "", ta); free(rb.p);
   emit_indent(g_pre, g_indent);
@@ -4792,11 +4786,11 @@ int emit_each_with_index_chain(Compiler *c, int id, Buf *b) {
     if (acc_ty == TY_POLY) emit_boxed(c, bb[bn - 1], &tb);
     else emit_expr(c, bb[bn - 1], &tb);
     g_pre = sv_pre;
-    if (inner.p) buf_puts(b, inner.p);
+    buf_drain_to(&inner, b);
     buf_printf(b, "_t%d = ", tacc);
     buf_puts(b, tb.p ? tb.p : "0");
     buf_puts(b, "; } } ");
-    free(tb.p); free(inner.p); }
+    free(tb.p); }
   buf_printf(b, "_t%d; })", tacc);
 
   if (lacc) lv_set_storage_type(lacc, sacc);
@@ -7945,8 +7939,7 @@ static void emit_inlined_default(Compiler *c, Scope *m, int idx, Buf *out) {
   if (g_inl_dflt_self) { g_self = g_inl_dflt_self; g_self_deref = g_inl_dflt_deref; }
   if (g_inl_dflt_class >= 0) g_emitting_class_id = g_inl_dflt_class;
   g_inl_dflt_scope = NULL;
-  Buf pre; memset(&pre, 0, sizeof pre);
-  Buf val; memset(&val, 0, sizeof val);
+  Buf pre = {0}, val = {0};
   g_pre = &pre; g_indent = 0;
   /* a class method inherited by the receiving class builds that class's
      object where the slot is typed with the defining class's */
@@ -8319,8 +8312,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
          the C did not build (#5147). */
       if ((pt == TY_INT_ARRAY || pt == TY_FLOAT_ARRAY || pt == TY_STR_ARRAY) &&
           (ar.elem == TY_POLY || ar.kind == RK_BOXED)) {
-        Buf ab; memset(&ab, 0, sizeof ab);
-        Buf bx; memset(&bx, 0, sizeof bx);
+        Buf ab = {0}, bx = {0};
         emit_expr(c, provided, &ab);
         if (ar.elem == TY_POLY) emit_boxed_text(c, TY_POLY_ARRAY, ab.p ? ab.p : "NULL", &bx);
         /* a box is asserted to be an Array before it is read as one: a
@@ -10773,8 +10765,7 @@ void emit_kwhash_verify(Compiler *c, Scope *m, int hash_tmp, TyKind hash_type, B
 /* Param i's default as one expression: the statements it hoists run inside
    it, so only where the default is taken. */
 static void emit_ds_default(Compiler *c, Scope *m, int i, Buf *out) {
-  Buf dp; memset(&dp, 0, sizeof dp);
-  Buf dv; memset(&dv, 0, sizeof dv);
+  Buf dp = {0}, dv = {0};
   Buf *sv_pre = g_pre; g_pre = &dp;
   emit_arg_or_default(c, m, i, -1, &dv);
   g_pre = sv_pre;
@@ -13436,12 +13427,11 @@ static void emit_dispatch_arm_text(Compiler *c, int kd, int kmi, const char *sel
                                    int argsNode, int blk_tmp, Buf *apre, Buf *call) {
   Scope *s = &c->scopes[kmi];
   if (g_root_arm_cid >= 0) {
-    Buf *sv_pre = g_pre; int sv_ind = g_indent;
-    g_pre = apre; g_indent = 0;
+    CgPre sv_pre = cg_pre_enter(apre, 0);
     buf_printf(call, "%s(", mc_method(c, s));
     if (s->class_id >= 0) emit_obj_self_box(c, g_root_arm_cid, selfptr, call);
     emit_args_filled(c, kmi, argsNode, s->class_id >= 0 ? ", " : "", call);
-    g_pre = sv_pre; g_indent = sv_ind;
+    cg_pre_leave(sv_pre);
     if (arm_takes_blk(s)) {
       if (blk_tmp >= 0) buf_printf(call, "%s_t%d", s->class_id >= 0 || s->nparams ? ", " : "", blk_tmp);
       else buf_puts(call, s->class_id >= 0 || s->nparams ? ", NULL" : "NULL");
@@ -13471,8 +13461,7 @@ static void emit_dispatch_arm_call(Compiler *c, int kd, int kmi, const char *sel
                                    int argsNode, int blk_tmp, TyKind ret, TyKind disp_ret,
                                    int rtmp, Buf *b) {
   Scope *s = &c->scopes[kmi];
-  Buf apre; memset(&apre, 0, sizeof apre);
-  Buf call; memset(&call, 0, sizeof call);
+  Buf apre = {0}, call = {0};
   emit_dispatch_arm_text(c, kd, kmi, selfptr, argsNode, blk_tmp, &apre, &call);
   buf_puts(b, "{ ");
   if (apre.p) buf_puts(b, apre.p);
@@ -13843,8 +13832,7 @@ int emit_reader_override_handle(Compiler *c, int id, int cid, const char *name, 
       if (kmi0 < 0 || kmi0 == base_mi) continue;
       int arm = dispatch_arm_scope(c, kmi0);
       nd_callee(c, g_nd_call_id, kmi0, ml.def_class, 1);
-      Buf apre; memset(&apre, 0, sizeof apre);
-      Buf call; memset(&call, 0, sizeof call);
+      Buf apre = {0}, call = {0};
       emit_dispatch_arm_text(c, ml.def_class, arm, selfptr, -1, -1, &apre, &call);
       buf_printf(b, " case %d: { %s_t%d = ", k, apre.p ? apre.p : "", rtmp);
       emit_boxed_ret_call(c, &c->scopes[arm], call.p, b);
@@ -13866,8 +13854,7 @@ int emit_reader_override_handle(Compiler *c, int id, int cid, const char *name, 
     if (kmi0 < 0 || kmi0 == base_mi) continue;
     int arm = dispatch_arm_scope(c, kmi0);
     nd_callee(c, g_nd_call_id, kmi0, ml.def_class, 1);
-    Buf apre; memset(&apre, 0, sizeof apre);
-    Buf call; memset(&call, 0, sizeof call);
+    Buf apre = {0}, call = {0};
     emit_dispatch_arm_text(c, ml.def_class, arm, selfptr, -1, -1, &apre, &call);
     buf_printf(b, " case %d: { %s_t%d = %s; break; }", k, apre.p ? apre.p : "", rtmp, call.p);
     free(apre.p); free(call.p);

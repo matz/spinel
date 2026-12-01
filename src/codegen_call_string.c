@@ -108,8 +108,7 @@ static void emit_string_match_p_at(Compiler *c, int recv, TyKind rt, const char 
    the last statement's value goes boxed into _t<tr>. */
 static void emit_match_block_body(Compiler *c, const int *body, int n, int tr, Buf *b) {
   for (int j = 0; j < n; j++) {
-    Buf spre; memset(&spre, 0, sizeof spre);
-    Buf sval; memset(&sval, 0, sizeof sval);
+    Buf spre = {0}, sval = {0};
     Buf *saved_pre = g_pre; g_pre = &spre;
     if (j + 1 < n) emit_stmt(c, body[j], &sval, 0);
     else {
@@ -118,9 +117,8 @@ static void emit_match_block_body(Compiler *c, const int *body, int n, int tr, B
       buf_puts(&sval, "; ");
     }
     g_pre = saved_pre;
-    if (spre.p) buf_puts(b, spre.p);
-    if (sval.p) buf_puts(b, sval.p);
-    free(spre.p); free(sval.p);
+    buf_drain_to(&spre, b);
+    buf_drain_to(&sval, b);
   }
 }
 
@@ -1892,8 +1890,7 @@ int emit_op_string_dedup(Compiler *c, const BopCtx *x, Buf *b) {
    str_mut_nil_check once the arguments ran. */
 static int str_mut_open(Compiler *c, const BopCtx *x, int *nilchk, Buf *b) {
   int t = ++g_tmp;
-  Buf hb; memset(&hb, 0, sizeof hb);
-  Buf lb; memset(&lb, 0, sizeof lb);
+  Buf hb = {0}, lb = {0};
   int held = !x->rtext && emit_held_chain_handle(c, x->recv, &hb);
   int hr = x->rtext || held ? 0 : strbuf_recv_handle_any(c, x->id, x->recv, &hb, &lb);
   buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(", t);
@@ -2081,8 +2078,7 @@ int emit_op_string_aset(Compiler *c, const BopCtx *x, Buf *b) {
     str_mut_hold(c, argv, argc, i, i == 1 || form == SA_INDEX || form == SA_SPAN || form == SA_BOX, &k[i], b);
   str_mut_hold(c, argv, argc, argc - 1, 0, &v, b);
   str_mut_nil_check(x, t, chk, b);
-  Buf sp; memset(&sp, 0, sizeof sp);
-  Buf cs; memset(&cs, 0, sizeof cs);
+  Buf sp = {0}, cs = {0};
   str_mut_bytes(&cs, t);
   int tn = ++g_tmp, ts;
   switch (form) {

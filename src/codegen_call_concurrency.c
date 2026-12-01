@@ -476,10 +476,9 @@ int emit_call_synchronize_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       int dv = rv;
       if (!scalar) { dv = ++g_tmp; buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); (void)_t%d; ", dv, dv); }
       snprintf(dest, sizeof dest, "_t%d", dv);
-      Buf *sv_pre = g_pre; int sv_ind = g_indent;
-      g_pre = b; g_indent = 0;
+      CgPre sv_pre = cg_pre_enter(b, 0);
       emit_block_value_into(c, blk, dest, !scalar || rr.kind == RK_BOXED, 0);
-      g_pre = sv_pre; g_indent = sv_ind;
+      cg_pre_leave(sv_pre);
     }
     for (int k = 0; !via_next && k < bbn - 1; k++) emit_stmt(c, bbb[k], b, 0);
     if (bbn > 0 && !via_next) {
@@ -497,18 +496,16 @@ int emit_call_synchronize_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
            the same thing written as two statements did not (#3387). Catch the
            prelude in a local buffer and flush it inside the critical section,
            where it belongs. */
-        Buf tpre; memset(&tpre, 0, sizeof tpre);
-        Buf tval; memset(&tval, 0, sizeof tval);
-        Buf *sv_pre = g_pre; int sv_ind = g_indent;
-        g_pre = &tpre; g_indent = 0;
+        Buf tpre = {0}, tval = {0};
+        CgPre sv_pre = cg_pre_enter(&tpre, 0);
         if (rr.kind == RK_BOXED && ltyr.kind != RK_BOXED) emit_boxed(c, bbb[bbn-1], &tval);
         else emit_expr(c, bbb[bbn-1], &tval);
-        g_pre = sv_pre; g_indent = sv_ind;
-        if (tpre.p) buf_puts(b, tpre.p);
+        cg_pre_leave(sv_pre);
+        buf_drain_to(&tpre, b);
         buf_printf(b, "_t%d = ", rv);
         buf_puts(b, tval.p ? tval.p : "0");
         buf_puts(b, "; ");
-        free(tpre.p); free(tval.p);
+        free(tval.p);
       }
       else {
         emit_stmt(c, bbb[bbn-1], b, 0);  /* scalar default already set at rv decl */

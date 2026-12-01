@@ -394,11 +394,10 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
     const char *svs = g_self, *svd = g_self_deref;
     g_self = saved_self; g_self_deref = saved_self_deref;
     Buf kb; memset(&kb, 0, sizeof kb);
-    Buf *sv_pre = g_pre; int sv_ind = g_indent;
-    g_pre = &kb; g_indent = din;
+    CgPre sv_pre = cg_pre_enter(&kb, din);
     if (!ran_first && kwh_runs_ahead(c, m, kwh)) emit_args_run(c, argv2, argc2);
     ds_tmp = emit_ds_hash_materialize(c, m, kwh, &ds_type);
-    g_pre = sv_pre; g_indent = sv_ind;
+    cg_pre_leave(sv_pre);
     buf_puts(b, kb.p ? kb.p : "");
     free(kb.p);
     g_self = svs; g_self_deref = svd;
@@ -425,10 +424,9 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
       const char *svs = g_self, *svd = g_self_deref;
       g_self = saved_self; g_self_deref = saved_self_deref;
       Buf kb; memset(&kb, 0, sizeof kb);
-      Buf *sv_pre = g_pre; int sv_ind = g_indent;
-      g_pre = &kb; g_indent = din;
+      CgPre sv_pre = cg_pre_enter(&kb, din);
       krhash = emit_kwrest_collect(c, m, kwh, ds_tmp, ds_type, args);
-      g_pre = sv_pre; g_indent = sv_ind;
+      cg_pre_leave(sv_pre);
       buf_puts(b, kb.p ? kb.p : "");
       free(kb.p);
       g_self = svs; g_self_deref = svd;
@@ -438,7 +436,7 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
        what a binding builds from them (a keyword hash taken whole) builds
        here too, not out at the statement ahead of the block where the
        values are not read yet. */
-    Buf lb, pb; memset(&lb, 0, sizeof lb); memset(&pb, 0, sizeof pb);
+    Buf lb = {0}, pb = {0};
     Buf *ob = b, *sv_bpre = g_pre; int sv_bind = g_indent;
     if (ran_first) { b = &lb; g_pre = &pb; g_indent = din; }
     emit_indent(b, din);
@@ -2439,8 +2437,7 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
     Buf ab; memset(&ab, 0, sizeof ab);
     Buf *ob = rarm8 ? b : &ab;
     TyKind kr = repr_method_ret_storage(ks);
-    Buf cb; memset(&cb, 0, sizeof cb);
-    Buf pre; memset(&pre, 0, sizeof pre);
+    Buf cb = {0}, pre = {0};
     buf_puts(&cb, mc_method(c, ks));
     buf_puts(&cb, "(");
     /* the receiving-class token, when the body reads it: the class this arm's
@@ -5331,10 +5328,9 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     g_pre = &rpre;
     emit_expr(c, recv, &eb);
     g_pre = outer_pre;
-    if (rpre.p) buf_puts(b, rpre.p);
+    buf_drain_to(&rpre, b);
     buf_printf(b, "(void)(%s); ", eb.p ? eb.p : "0");
     free(eb.p);
-    free(rpre.p);
     memset(&rpre, 0, sizeof rpre);
   }
   /* a socket write on a boxed receiver (sock_send, desugar_dynamic_send):
@@ -5344,14 +5340,13 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   Buf sockr; memset(&sockr, 0, sizeof sockr);
   if (nt_int(nt, id, "sock_send", 0) && rt == TY_POLY) {
     int tp = ++g_tmp;
-    Buf ppre, ph; memset(&ppre, 0, sizeof ppre); memset(&ph, 0, sizeof ph);
+    Buf ppre = {0}, ph = {0};
     int pstr = repr_of(c, sym).as_ty == TY_STRING;
     if (dsr) g_pre = &ppre;
     tp = hold_operand(c, sym, pstr ? TY_STRING : TY_POLY, !pstr, tp, 1, " ", &ph);
     g_pre = outer_pre;
-    if (ppre.p) buf_puts(b, ppre.p);
-    if (ph.p) buf_puts(b, ph.p);
-    free(ppre.p); free(ph.p);
+    buf_drain_to(&ppre, b);
+    buf_drain_to(&ph, b);
     view_bind_temp(sym, tp);
     /* the receiver as the arms read it: its temp, or the local a
        --share-strings receiver was evaluated into */
@@ -6910,8 +6905,7 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
          the argument is still evaluated, after the receiver */
       if (sp_streq(name, "rationalize") && argc == 1) {
         int t = ++g_tmp;
-        Buf ap; memset(&ap, 0, sizeof ap);
-        Buf av; memset(&av, 0, sizeof av);
+        Buf ap = {0}, av = {0};
         emit_split_pre(c, argv[0], emit_expr, &ap, &av);
         if (recv_may_be_sentinel(c, recv)) { buf_printf(b, "({ sp_oint _t%d = (", t); emit_oint_expr(c, recv, TY_INT, b); }
         else { buf_printf(b, "({ sp_int _t%d = (", t); emit_expr(c, recv, b); }
@@ -6939,10 +6933,8 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
       int t = ++g_tmp;
       buf_printf(b, "({ sp_ofloat _t%d = (", t); emit_oint_expr(c, recv, TY_FLOAT, b); buf_puts(b, "); ");
       if (argc == 1) {
-        Buf np; memset(&np, 0, sizeof np);
-        Buf nv; memset(&nv, 0, sizeof nv);
-        Buf fp; memset(&fp, 0, sizeof fp);
-        Buf fv; memset(&fv, 0, sizeof fv);
+        Buf np = {0}, nv = {0};
+        Buf fp = {0}, fv = {0};
         emit_split_pre(c, argv[0], emit_expr, &np, &nv);
         emit_split_pre(c, argv[0], emit_float_rationalize_epsilon, &fp, &fv);
         int tr = ++g_tmp;
@@ -8560,8 +8552,7 @@ int emit_poly_callable_prearm(Compiler *c, const char *name, int argc,
      front of the call. It is collected (not emitted as a standalone
      statement) because an argument that is itself a call clobbers the
      channel, and its callee's prologue then clears it (#4059, #4333). */
-  Buf pubs; memset(&pubs, 0, sizeof pubs);
-  Buf holds; memset(&holds, 0, sizeof holds);
+  Buf pubs = {0}, holds = {0};
   if (argc > 0) {
     g_needs_proc_poly_argslot = 1;
     /* (past the channel's slots, into the call's wide store, opened for it) */
@@ -9556,8 +9547,7 @@ int emit_poly_aset_default(Compiler *c, const char *name, int argc, const int *a
   char k0[24], v0[24];
   snprintf(k0, sizeof k0, "_t%d", atmp[0]);
   snprintf(v0, sizeof v0, "_t%d", atmp[1]);
-  Buf kb; memset(&kb, 0, sizeof kb);
-  Buf vb; memset(&vb, 0, sizeof vb);
+  Buf kb = {0}, vb = {0};
   emit_boxed_text(c, atmp_ty[0], k0, &kb);
   emit_boxed_text(c, atmp_ty[1], v0, &vb);
   buf_printf(b, " sp_poly_set_poly(_t%d, %s, %s); _t%d = ", tv, kb.p, vb.p, tr);
@@ -10145,17 +10135,16 @@ static int emit_poly_builtin_default_generic(Compiler *c, int id, int recv, cons
    and the argument's read of it into _t<tn>, as emit_poly_arg_temp
    declares the value the other arms take. */
 static void emit_poly_route_arg(Compiler *c, int node, TyKind ty, int th, int tn, int ran, Buf *b) {
-  Buf pre; memset(&pre, 0, sizeof pre);
-  Buf val; memset(&val, 0, sizeof val);
+  Buf pre = {0}, val = {0};
   Buf *sv_pre = g_pre;
   if (ran && subtree_has_side_effect(c, node)) g_pre = &pre;
   emit_strbuf_handle_of(c, node, &val);
   g_pre = sv_pre;
-  if (pre.p) buf_puts(b, pre.p);
+  buf_drain_to(&pre, b);
   buf_printf(b, "sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d); ", th, val.p ? val.p : "NULL", th);
   emit_ctype(c, ty, b);
   buf_printf(b, " _t%d = sp_strbuf_read(_t%d); ", tn, th);
-  free(pre.p); free(val.p);
+  free(val.p);
 }
 /* The box an `equal?` operand of a boxed receiver is held in
    (poly_identity_operand, operand_binds_identity_box): an exception's
@@ -10169,8 +10158,7 @@ static void emit_identity_operand_box(Compiler *c, int v, Buf *b) {
   else emit_boxed(c, v, b);
 }
 static int emit_poly_arg_temp(Compiler *c, int node, TyKind ty, int boxed, int tn, int ran, Buf *b) {
-  Buf pre; memset(&pre, 0, sizeof pre);
-  Buf val; memset(&val, 0, sizeof val);
+  Buf pre = {0}, val = {0};
   Buf *sv_pre = g_pre;
   if (ran && subtree_has_side_effect(c, node)) g_pre = &pre;
   /* a handle parameter filled by a node marked to hand out the handle whose
@@ -10198,13 +10186,13 @@ static int emit_poly_arg_temp(Compiler *c, int node, TyKind ty, int boxed, int t
   else emit_expr(c, node, &val);
   if (as_handle) buf_puts(&val, ")");
   g_pre = sv_pre;
-  if (pre.p) buf_puts(b, pre.p);
+  buf_drain_to(&pre, b);
   int held = head_held_read(c, node, val.p);
   if (held < 0) {
     if (boxed) buf_puts(b, "sp_RbVal"); else emit_ctype(c, ty, b);
     buf_printf(b, " _t%d = %s; ", tn, val.p ? val.p : "");
   }
-  free(pre.p); free(val.p);
+  free(val.p);
   return held >= 0 ? held : tn;
 }
 
@@ -10928,8 +10916,7 @@ static void poly_kw_held(Compiler *c, int node, int boxed, int ran, Buf *b, Buf 
   if (ran && subtree_has_side_effect(c, node)) g_pre = &pre;
   if (boxed) emit_boxed(c, node, val); else emit_expr(c, node, val);
   g_pre = sv_pre;
-  if (pre.p) buf_puts(b, pre.p);
-  free(pre.p);
+  buf_drain_to(&pre, b);
 }
 
 /* The call's keywords as one hash, in order, so a later key wins as it does
@@ -13179,20 +13166,18 @@ static void ctor_alloc_init(Compiler *c, int cid, int initm, int argsNode, const
   /* A default that has to hoist a statement (a rooted temp for an allocating
      expression) must hoist it INSIDE this statement expression: the enclosing
      prelude runs before the object exists. */
-  Buf apre; memset(&apre, 0, sizeof apre);
-  Buf args; memset(&args, 0, sizeof args);
-  Buf *sv_pre = g_pre; int sv_ind = g_indent;
-  g_pre = &apre; g_indent = 0;
+  Buf apre = {0}, args = {0};
+  CgPre sv_pre = cg_pre_enter(&apre, 0);
   if (initm >= 0 && argv) emit_args_filled_argv(c, initm, argv, argc, argsNode, ", ", &args);
   else if (initm >= 0) emit_args_filled(c, initm, argsNode, ", ", &args);
   /* its `&blk`: the call's block, or none for a construction with no call
      of its own (`raise Cls, msg`) */
   if (initm >= 0 && call_id >= 0) emit_ctor_block_slot(c, call_id, initm, ", ", &args);
   else if (ctor_init_takes_block(c, initm)) buf_puts(&args, ", NULL");
-  g_pre = sv_pre; g_indent = sv_ind;
-  if (apre.p) buf_puts(b, apre.p);
+  cg_pre_leave(sv_pre);
+  buf_drain_to(&apre, b);
   ctor_init_call(c, cid, initm, t, args.p ? args.p : "", b);
-  free(apre.p); free(args.p);
+  free(args.p);
   g_ctor_self = sv_cs; g_ctor_self_deref = sv_csd;
   free(selftxt);
   buf_printf(b, "_t%d; })", t);
@@ -13816,8 +13801,7 @@ int emit_ctor_splice_arm(Compiler *c, int id, int ci, int rt2, const char *rtid,
      forward passes) goes to the initialize's proc form, as at a static site */
   int by_proc = !ctor_block_spliceable(c, id);
   if (by_proc && !ctor_block_by_proc(c, id, ci)) return 0;
-  Buf apre; memset(&apre, 0, sizeof apre);
-  Buf yb; memset(&yb, 0, sizeof yb);
+  Buf apre = {0}, yb = {0};
   Buf *sv_pre = g_pre; g_pre = &apre;
   int ok = by_proc ? emit_ctor_new_with_proc(c, id, ci, rtid, &yb) : emit_ctor_yield_inline(c, id, ci, rtid, &yb);
   g_pre = sv_pre;
@@ -14018,15 +14002,13 @@ int emit_user_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp,
       return 1;
     }
   }
-  Buf cb; memset(&cb, 0, sizeof cb);
-  Buf apre; memset(&apre, 0, sizeof apre);
+  Buf cb = {0}, apre = {0};
   /* Every required keyword the call leaves out is named in one message, as
      CRuby names them, before any binds: with no keyword hash, all of them;
      with one, those it lacks when it runs. */
   if (hoisted) {
     char miss[512] = ""; int nmiss = 0;
-    Buf al; memset(&al, 0, sizeof al);
-    Buf rl; memset(&rl, 0, sizeof rl);
+    Buf al = {0}, rl = {0};
     for (int a = 0; a < ks->nparams; a++) {
       const char *pn = ks->pnames ? ks->pnames[a] : NULL;
       if (!pn || !callee_param_is_declared_kwarg(c, ks, pn)) continue;
@@ -14257,8 +14239,7 @@ void emit_raise_class_value(Compiler *c, int id, int kn, int mn, Buf *b) {
     if ((is->yields && ctor_init_proc_form(c, ci) < 0) || ctor_needs_self_defaults(c, initm, argc)) continue;
     if (!ctor_arm_takes(c, is, argc)) continue;
     int pd_uid = default_refs_earlier_param(c, is) ? ++g_tmp : 0, pd_base = g_nren;
-    Buf pdpre; memset(&pdpre, 0, sizeof pdpre);
-    Buf ab; memset(&ab, 0, sizeof ab);
+    Buf pdpre = {0}, ab = {0};
     Buf *sv_pre = g_pre;
     if (pd_uid) g_pre = &pdpre;
     ArgLayout L;
@@ -14387,8 +14368,7 @@ int emit_struct_new_call(Compiler *c, int id, int ci, int argc, const int *argv,
 /* Push argument arg, boxed and rooted, onto the arguments array _t<tsa>
    (tsa < 0: evaluate it only); its statements stay in b. */
 static void emit_ctor_arg_push(Compiler *c, int arg, int tsa, Buf *b) {
-  Buf vpre; memset(&vpre, 0, sizeof vpre);
-  Buf v; memset(&v, 0, sizeof v);
+  Buf vpre = {0}, v = {0};
   Buf *sv_pre = g_pre; g_pre = &vpre;
   emit_boxed(c, arg, &v);
   g_pre = sv_pre;
@@ -14451,8 +14431,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
                  (k->is_data || k->kw_init >= 0 ||
                   struct_member_slot_type(k, k->readers[0]) == TY_POLY));
       if (!ok) continue;
-      Buf apre; memset(&apre, 0, sizeof apre);
-      Buf val; memset(&val, 0, sizeof val);
+      Buf apre = {0}, val = {0};
       Buf *sv_pre = g_pre; g_pre = &apre;
       emit_struct_new_call(c, id, ci, argc, argv, &val);
       g_pre = sv_pre;
@@ -14465,8 +14444,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
     /* a class below KeyError and its like reads the keywords itself */
     if (initm < 0 && class_takes_exc_attrs(c, ci)) {
       if (cplan_user_new(c, id, ci) >= 0) continue;
-      Buf val; memset(&val, 0, sizeof val);
-      Buf apre; memset(&apre, 0, sizeof apre);
+      Buf val = {0}, apre = {0};
       Buf *sv_pre = g_pre; g_pre = &apre;
       emit_exc_attrs_new(c, id, ci, argc, argv, &val);
       g_pre = sv_pre;
@@ -14507,8 +14485,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
       if (exc) {
         if (lit || (spl < 0 && kn > 1)) continue;
         int tsa = ++g_tmp;
-        Buf spre; memset(&spre, 0, sizeof spre);
-        Buf sv; memset(&sv, 0, sizeof sv);
+        Buf spre = {0}, sv = {0};
         Buf *sv_pre = g_pre; g_pre = &spre;
         if (spl >= 0) emit_splat_operand_array(c, spl, &sv);
         g_pre = sv_pre;
@@ -14615,8 +14592,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
     /* the layout's own statements (a keyword check, a hoisted argument)
        belong to this arm: ahead of the switch every arm's check ran for
        every class, and one class's keywords were unknown to the next */
-    Buf apre; memset(&apre, 0, sizeof apre);
-    Buf aval; memset(&aval, 0, sizeof aval);
+    Buf apre = {0}, aval = {0};
     Buf *sv_pre = g_pre; g_pre = &apre;
     /* An initialize that takes no keywords, reached with `**h`: the layout
        drops the splat, which is right only when h is empty. A non-empty one
@@ -14679,8 +14655,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
   /* `k.new(*args)`: a builtin class takes the spread array's elements */
   if (spl >= 0 && splat_operand_ok(c, spl)) {
     int tsa = ++g_tmp;
-    Buf spre; memset(&spre, 0, sizeof spre);
-    Buf sv; memset(&sv, 0, sizeof sv);
+    Buf spre = {0}, sv = {0};
     Buf *sv_pre = g_pre; g_pre = &spre;
     emit_splat_operand_array(c, spl, &sv);
     g_pre = sv_pre;
@@ -14733,7 +14708,7 @@ static void emit_super_new_forward(Compiler *c, int id, int ci, Scope *s,
   const char *kwn = s->kwrest_idx >= 0 ? s->pnames[s->kwrest_idx] : NULL;
   /* The wrapper's own rest and keyword-rest, spelled before any of the
      renames below can shadow them. */
-  Buf rest_c, kw_c; memset(&rest_c, 0, sizeof rest_c); memset(&kw_c, 0, sizeof kw_c);
+  Buf rest_c = {0}, kw_c = {0};
   buf_setf(&rest_c, "%s", restn ? rename_local(restn) : "");
   buf_setf(&kw_c, "%s", kwn ? rename_local(kwn) : "");
   /* Each parameter is bound in order, as a call binds them, so a default
@@ -14967,11 +14942,10 @@ void emit_super_class_new(Compiler *c, int id, Buf *b) {
     int k = d < 0 ? own : ds[d];
     if (d >= 0 && !comp_new_receiver(c, k)) continue;
     /* (an argument's prelude runs in its arm alone: a splat's `shift` once) */
-    Buf cb, pb; memset(&cb, 0, sizeof cb); memset(&pb, 0, sizeof pb);
-    Buf *sv_pre = g_pre; int sv_ind = g_indent;
-    g_pre = &pb; g_indent = 0;
+    Buf cb = {0}, pb = {0};
+    CgPre sv_pre = cg_pre_enter(&pb, 0);
     emit_super_new_ctor(c, id, k, cls, &cb);
-    g_pre = sv_pre; g_indent = sv_ind;
+    cg_pre_leave(sv_pre);
     buf_printf(b, " case %d: { %s_t%d = ", k, pb.p ? pb.p : "", rt);
     if (!boxed) buf_printf(b, "(%s *)%s", class_ctype(c, own), cb.p ? cb.p : "NULL");
     else if (c->classes[k].is_value_type) buf_printf(b, "sp_box_vobj_%s(%s)", c->classes[k].c_name, cb.p ? cb.p : "");
@@ -16059,18 +16033,17 @@ void emit_exc_reopen_construct_as(Compiler *c, const char *cname, int initm, int
   g_ctor_self = selfb; g_ctor_self_deref = "->";
   Buf apre, abuf;
   memset(&apre, 0, sizeof apre); memset(&abuf, 0, sizeof abuf);
-  Buf *sv_pre = g_pre; int sv_ind = g_indent;
-  g_pre = &apre; g_indent = 0;
+  CgPre sv_pre = cg_pre_enter(&apre, 0);
   if (args >= 0) emit_args_filled(c, initm, args, ", ", &abuf);
   else emit_args_filled_argv(c, initm, argc ? &msg_node : NULL, argc, -1, ", ", &abuf);
   /* the call's own block goes to the initialize's `&blk`; a raise form has none */
   if (call_id >= 0) emit_ctor_block_slot(c, call_id, initm, ", ", &abuf);
   else if (ctor_init_takes_block(c, initm)) buf_puts(&abuf, ", NULL");
-  g_pre = sv_pre; g_indent = sv_ind;
+  cg_pre_leave(sv_pre);
   g_ctor_self = sv_cs; g_ctor_self_deref = sv_csd;
-  if (apre.p) buf_puts(b, apre.p);
+  buf_drain_to(&apre, b);
   buf_printf(b, "%s(_t%d%s); _t%d; })", mc_method(c, im), te, abuf.p ? abuf.p : "", te);
-  free(apre.p); free(abuf.p);
+  free(abuf.p);
 }
 
 /* Klass.try_convert(x) on a boxed x: whether x already is one of the
@@ -17149,14 +17122,12 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       for (int k = 0; k < bn - 1; k++) emit_stmt(c, bb[k], pb, 1);
       if (bn > 0) {
         int last = bb[bn - 1];
-        Buf vexpr; memset(&vexpr, 0, sizeof vexpr);
-        Buf vpre; memset(&vpre, 0, sizeof vpre);
+        Buf vexpr = {0}, vpre = {0};
         Buf *svp = g_pre; g_pre = &vpre;
         if (repr_of(c, last).kind == RK_BOXED) emit_expr(c, last, &vexpr);
         else emit_boxed(c, last, &vexpr);
         g_pre = svp;
-        if (vpre.p) buf_puts(pb, vpre.p);
-        free(vpre.p);
+        buf_drain_to(&vpre, pb);
         emit_indent(pb, 1);
         buf_printf(pb, "return %s;\n", vexpr.p ? vexpr.p : "sp_box_nil()");
         free(vexpr.p);
@@ -17164,8 +17135,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       ahead_body_leave(c);
       g_pre = sv_pre; g_indent = sv_ind; g_self = sv_self;
       buf_puts(pb, "}\n");
-      if (dproc_buf.p) buf_puts(&g_procs, dproc_buf.p);
-      free(dproc_buf.p);
+      buf_drain_to(&dproc_buf, &g_procs);
       if (dp_self) buf_printf(b, "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, (void *)self)", dn);
       else buf_printf(b, "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, NULL)", dn);
       { *out = 1; return 1; }
@@ -19863,8 +19833,7 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
         char lv[32], rv[32];
         snprintf(lv, sizeof lv, "_t%d", tm);
         snprintf(rv, sizeof rv, "_t%d_r", tm);
-        Buf ap; memset(&ap, 0, sizeof ap);
-        Buf av; memset(&av, 0, sizeof av);
+        Buf ap = {0}, av = {0};
         if (rin || rfn) {
           Buf ov; memset(&ov, 0, sizeof ov);
           Buf *svp = g_pre; g_pre = &ap;
@@ -19906,8 +19875,7 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
          nil-free in range and raises on a nil outside it (emit_nilfree_operand),
          as op-assign does: the up-front test of both operands cost a
          Float-array loop over 2x against `a[i] += x`. */
-      Buf lnf; memset(&lnf, 0, sizeof lnf);
-      Buf rnf; memset(&rnf, 0, sizeof rnf);
+      Buf lnf = {0}, rnf = {0};
       if (lfn && emit_nilfree_operand(c, recv, name, 1, NULL, &lnf)) lfn = 0;
       if (rfn && emit_nilfree_operand(c, argv[0], name, 0, NULL, &rnf)) rfn = 0;
       /* an operand that may be nil is unwrapped where it is read: the
@@ -20263,8 +20231,7 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
   int sv_bexc = g_brk_exc_base; g_brk_exc_base = g_exc_frame_depth;
   int sv_bres = g_brk_rescue_base; g_brk_rescue_base = g_rescue_save_depth;
   int sv_skip = g_brk_skip_id; g_brk_skip_id = id;
-  Buf inner; memset(&inner, 0, sizeof inner);
-  Buf body; memset(&body, 0, sizeof body);
+  Buf inner = {0}, body = {0};
   Buf *sv_pre = g_pre; g_pre = &body;
   g_indent++;
   /* A no-value normal type (a yield method ending in puts/nil) runs as a
@@ -25819,7 +25786,7 @@ static int emit_pinned_vis_raise(Compiler *c, int id, Buf *b) {
   int spread = nt_argv_has(nt, vav, vac, NT_ARG_SPLAT);
   int staged = !spread && !nt_argv_has(nt, vav, vac, NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING);
   int tv = ++g_tmp, ta = ++g_tmp;
-  Buf args, ops; memset(&args, 0, sizeof args); memset(&ops, 0, sizeof ops);
+  Buf args = {0}, ops = {0};
   if (staged) emit_staged_args(c, vac, vav, 0, -1, 0, &ops, &args);
   buf_printf(b, "(sp_raise_cls(\"NoMethodError\", ({ sp_RbVal _t%d = ", tv);
   emit_reopen_self_boxed(c, entry, b);
@@ -25845,7 +25812,7 @@ static int emit_pinned_vis_raise(Compiler *c, int id, Buf *b) {
    proves it holds no heap pointer (repr_box_holds_heap), for t > 0, else
    run for its effect */
 void emit_missing_operand(Compiler *c, int op, int t, Buf *b) {
-  Buf ap, ae; memset(&ap, 0, sizeof ap); memset(&ae, 0, sizeof ae);
+  Buf ap = {0}, ae = {0};
   Buf *sv = g_pre; g_pre = &ap;
   if (t > 0) emit_boxed(c, op, &ae); else emit_expr(c, op, &ae);
   g_pre = sv;
@@ -25862,7 +25829,7 @@ void emit_missing_operand(Compiler *c, int op, int t, Buf *b) {
    proc (a Symbol or a Method is one, anything else answers its TypeError) and
    run for its effect, the prelude of each in front. */
 static void emit_block_arg_operand(Compiler *c, int id, int fe, Buf *b) {
-  Buf ap, ae; memset(&ap, 0, sizeof ap); memset(&ae, 0, sizeof ae);
+  Buf ap = {0}, ae = {0};
   Buf *sv = g_pre; g_pre = &ap;
   const char *cn;
   int cb = cplan_block_arg(c, id, &cn);
@@ -25881,9 +25848,8 @@ static void emit_block_arg_operand(Compiler *c, int id, int fe, Buf *b) {
     free(pv.p);
   }
   g_pre = sv;
-  if (ap.p) buf_puts(b, ap.p);
-  if (ae.p) buf_puts(b, ae.p);
-  free(ap.p); free(ae.p);
+  buf_drain_to(&ap, b);
+  buf_drain_to(&ae, b);
 }
 /* The operands of call m that run ahead of its raise, after its receiver,
    in CRuby's order: its arguments (emit_missing_operand), into temps t0..
@@ -29628,8 +29594,7 @@ int emit_ivar_nil_guarded(Compiler *c, int id, Buf *b, int indent,
   int r = fn(c, id, &mb, indent);
   g_ivar_nil_guarded_id = sv;
   if (r) emit_ivar_nil_guard(c, id, grecv, b, indent);
-  if (mb.p) buf_puts(b, mb.p);
-  free(mb.p);
+  buf_drain_to(&mb, b);
   return r;
 }
 
@@ -29861,9 +29826,9 @@ static void emit_nil_target_rest(Compiler *c, int v, const int *node, int n, Buf
   /* (a String the store wraps in a handle of its own runs as the String it
      is: nothing here keeps its handle) */
   render_operand(c, v, operand_fresh_str(c, v), 0, 0, &ob, &op);
-  if (op.p) buf_puts(b, op.p);
+  buf_drain_to(&op, b);
   buf_printf(b, "(void)(%s); ", ob.p ? ob.p : "0");
-  free(ob.p); free(op.p);
+  free(ob.p);
 }
 
 /* A builtin on a boxed receiver dispatches on its tag, and an arm reads
@@ -30473,8 +30438,7 @@ static int emit_nil_program_call(Compiler *c, int id, Buf *b, int stmt) {
   char rtext[32] = "";
   emit_nil_target_head_r(c, id, &hb, "", 0, 0, &mark, &held, rtext, sizeof rtext);
   size_t pre0 = g_pre ? g_pre->len : 0;
-  Buf cb; memset(&cb, 0, sizeof cb);
-  Buf nb; memset(&nb, 0, sizeof nb);
+  Buf cb = {0}, nb = {0};
   int vt = view_push_repr(c, r, VR_NIL_TESTED, 1);
   /* the two are the arms of a choice on the receiver, as a dispatch
      switch's are: --plan-check stamps each as an arm (ucall_arm_push) */
@@ -31014,8 +30978,7 @@ static int emit_call_bool_sides(Compiler *c, int id, Buf *b) {
   int tb = ++g_tmp;
   Buf pre; memset(&pre, 0, sizeof pre);
   Buf *sv = g_pre; g_pre = &pre;
-  Buf tv; memset(&tv, 0, sizeof tv);
-  Buf fv; memset(&fv, 0, sizeof fv);
+  Buf tv = {0}, fv = {0};
   emit_bool_side(c, id, recv, tb, tmi, boxed, ow, &tv);
   Buf fpre; memset(&fpre, 0, sizeof fpre); g_pre = &fpre;
   emit_bool_side(c, id, recv, tb, fmi, boxed, ow, &fv);
@@ -31071,12 +31034,11 @@ static int env_box_keeps_name(const char *n) {
 static void env_box_arm(Compiler *c, int id, int rv, const char *bound, Buf *b) {
   Buf tpre, tval;
   memset(&tpre, 0, sizeof tpre); memset(&tval, 0, sizeof tval);
-  Buf *sv_pre = g_pre; int sv_ind = g_indent;
-  g_pre = &tpre; g_indent = 0;
+  CgPre sv_pre = cg_pre_enter(&tpre, 0);
   int mk = bound ? view_bind(rv, "%s", bound) : -1;
   emit_call(c, id, &tval);
   if (bound) view_unbind(mk);
-  g_pre = sv_pre; g_indent = sv_ind;
+  cg_pre_leave(sv_pre);
   /* (an arm with no prelude is its text as it stands: a raise the callers
      read by its text, emitted_nomethod_token, stays readable) */
   if (!tpre.p || !*tpre.p) buf_puts(b, tval.p ? tval.p : "0");
@@ -31721,14 +31683,13 @@ static int g_at_chk_id = -1;
    there, ahead of the statement, where the temps were not yet declared
    (`value.public_send(op, i)` taking the at arm in Duration::Scalar). */
 static void emit_at_call_held(Compiler *c, int id, Buf *b) {
-  Buf pre; memset(&pre, 0, sizeof pre);
-  Buf cb; memset(&cb, 0, sizeof cb);
+  Buf pre = {0}, cb = {0};
   Buf *sv_pre = g_pre; g_pre = &pre;
   emit_call_held(c, id, &cb);
   g_pre = sv_pre;
   if (pre.p && pre.p[0]) buf_puts(b, pre.p);
-  if (cb.p) buf_puts(b, cb.p);
-  free(pre.p); free(cb.p);
+  buf_drain_to(&cb, b);
+  free(pre.p);
 }
 static int emit_at_without_array(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -32996,8 +32957,7 @@ int emit_method_tramp_fn(Compiler *c, Scope *tm, int shift, const char *fname,
          `self` is the Method's receiver so an ivar/implicit-self default
          reads the right object. Earlier parameters are aliased to `_a%d`
          below, so a default reading one resolves. */
-      Buf dpre; memset(&dpre, 0, sizeof dpre);
-      Buf dexpr; memset(&dexpr, 0, sizeof dexpr);
+      Buf dpre = {0}, dexpr = {0};
       int hasdef = tm->pdefault && tm->pdefault[k] >= 0;
       if (hasdef) {
         Buf *sv_pre2 = g_pre;
@@ -33394,8 +33354,7 @@ int emit_ie_poly(Compiler *c, int id, Buf *b) {
     const char *cn = c->classes[k].c_name;
     int val = c->classes[k].is_value_type, ts = ++g_tmp;
     Buf ab; memset(&ab, 0, sizeof ab);
-    Buf *sv_pre = g_pre; int sv_ind = g_indent;
-    g_pre = &ab; g_indent = sv_ind + 1;
+    CgPre sv_pre = cg_pre_enter(&ab, g_indent + 1);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_%s %s_t%d = %s(sp_%s *)_t%d.v.p;\n", cn, val ? "" : "*", ts, val ? "*" : "", cn, tv);
     view_bind_temp(recv, ts);
@@ -33419,7 +33378,7 @@ int emit_ie_poly(Compiler *c, int id, Buf *b) {
     view_pop(c, fv);
     view_pop(c, vw);
     view_unbind(g_n_argov - 1);
-    g_pre = sv_pre; g_indent = sv_ind;
+    cg_pre_leave(sv_pre);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "%sif (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) {\n", arms ? "else " : "", tv, tv, k);
     buf_puts(g_pre, ab.p ? ab.p : "");
@@ -33458,8 +33417,7 @@ int emit_ie_poly(Compiler *c, int id, Buf *b) {
      answers to_s/inspect there, and one that lacks the method raises. */
   if (ie_body_ivar_write(nt, body) < 0 && (need == name || !ie_body_bare_call(c, body, cand, nc))) {
     Buf ab; memset(&ab, 0, sizeof ab);
-    Buf *sv_pre = g_pre; int sv_ind = g_indent;
-    g_pre = &ab; g_indent = sv_ind + 1;
+    CgPre sv_pre = cg_pre_enter(&ab, g_indent + 1);
     int sv_node = g_ie_poly_node; g_ie_poly_node = id;
     int sv_disc = g_ie_discard_value; g_ie_discard_value = !keep;
     int sv_nil = g_ie_nil_ivars; g_ie_nil_ivars = id + 1;
@@ -33478,7 +33436,7 @@ int emit_ie_poly(Compiler *c, int id, Buf *b) {
     g_ie_nil_ivars = sv_nil;
     g_ie_discard_value = sv_disc;
     g_ie_poly_node = sv_node;
-    g_pre = sv_pre; g_indent = sv_ind;
+    cg_pre_leave(sv_pre);
     emit_indent(g_pre, g_indent);
     buf_puts(g_pre, arms ? "else {\n" : "{\n");
     buf_puts(g_pre, ab.p ? ab.p : "");
@@ -34232,8 +34190,7 @@ void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *s
   Buf *sv_pre = g_pre; g_pre = &hp;
   int hn = hoist_dispatch_args(c, nt_ref(c->nt, id, "arguments"), &hsv, &hty);
   g_pre = sv_pre;
-  if (hp.p) buf_puts(b, hp.p);
-  free(hp.p);
+  buf_drain_to(&hp, b);
   Buf ob; memset(&ob, 0, sizeof ob);
   emit_boxed(c, argv[0], &ob);
   buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", to, ob.p ? ob.p : "sp_box_nil()", to);

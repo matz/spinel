@@ -2583,8 +2583,7 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
       Buf *decl = g_pre ? g_pre : b;
       /* the argument's own prelude (a block-taking call's loop) goes
          ahead of the declaration, not into the middle of it */
-      Buf apre; memset(&apre, 0, sizeof apre);
-      Buf aval; memset(&aval, 0, sizeof aval);
+      Buf apre = {0}, aval = {0};
       /* a temporary that can hold nil takes the argument's oint form */
       int sv_oint = slot_is_oint(lv);
       { Buf *sv_pre = g_pre; g_pre = &apre;
@@ -2593,11 +2592,11 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
         else emit_one_arg(c, saved0, 0, &aval);
         g_pre = sv_pre; }
       if (!g_pre) buf_puts(b, "({ ");
-      if (apre.p) buf_puts(decl, apre.p);
+      buf_drain_to(&apre, decl);
       if (g_pre) emit_indent(g_pre, g_indent);
       if (sv_oint) buf_puts(decl, oint_ctype(at)); else emit_ctype(c, at, decl);
       buf_printf(decl, " lv_%s = %s; ", svn, aval.p ? aval.p : "0");
-      free(apre.p); free(aval.p);
+      free(aval.p);
       /* a poly temporary is an sp_RbVal, and its root is the RbVal
          kind -- needs_root() answers yes for TY_POLY too, so that
          test has to come second, or the plain root reads the
@@ -2814,12 +2813,10 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
            the temp form, else a slot it is assigned to in its own place --
            and no argument moves: they run in the order they ran in. */
         int hold_strs = !root_strs && ffi_str_arg_beside_alloc(c, fi, argc, argv, fixed_argc, is_vararg);
-        Buf pre_buf; memset(&pre_buf, 0, sizeof pre_buf);
-        Buf base_buf; memset(&base_buf, 0, sizeof base_buf);
+        Buf pre_buf = {0}, base_buf = {0};
         /* blocking: the buffers are locked across the call (hold after every
            base is taken, since taking one may raise) and released after it */
-        Buf hold_buf; memset(&hold_buf, 0, sizeof hold_buf);
-        Buf rel_buf; memset(&rel_buf, 0, sizeof rel_buf);
+        Buf hold_buf = {0}, rel_buf = {0};
         int tb = use_temps || hold_strs ? ++g_tmp : 0;
         /* Build the raw C call */
         Buf call_buf; memset(&call_buf, 0, sizeof call_buf);
@@ -3594,8 +3591,7 @@ static void emit_ctor_dyn_arm_body(Compiler *c, int id, int ci, int initm, int n
   arg_layout(c, is, NULL, argc, -1, 0, &L);
   if (ctor_arm_incompat(c, is, &L, argv)) { arg_layout_free(&L); return; }
   int pd_uid = is && default_refs_earlier_param(c, is) ? ++g_tmp : 0, pd_base = g_nren;
-  Buf pdpre; memset(&pdpre, 0, sizeof pdpre);
-  Buf ab; memset(&ab, 0, sizeof ab);
+  Buf pdpre = {0}, ab = {0};
   Buf afill; memset(&afill, 0, sizeof afill);   /* nil bytes of given members (#9093) */
   /* a default reading the instance: allocate first, then run initialize
      on the object with self bound to it, as emit_ctor_alloc_init does */
@@ -4038,8 +4034,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       if (argc == 0 && nreq == 0 && np > 0) {
         /* what a default hoists belongs to this arm, as in the Class-valued
            form above */
-        Buf apre; memset(&apre, 0, sizeof apre);
-        Buf av; memset(&av, 0, sizeof av);
+        Buf apre = {0}, av = {0};
         Buf *sv_pre = g_pre; g_pre = &apre;
         if (!ctor_new_runs(c, ci, initm) || ctor_needs_self_defaults(c, initm, 0)) {
           buf_printf(&av, c->classes[ci].is_value_type ? "sp_box_vobj_%s(" : "sp_box_obj(",
@@ -6020,8 +6015,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           for (int i = 0; i < argc && i < 4; i++) argt9[i] = comp_ntype(c, argv[i]);
           int hn9 = hoist_dispatch_args(c, argsN9, &hsv9, &hty9);
           g_pre = sv_pre9;
-          if (hp9.p) buf_puts(b, hp9.p);
-          free(hp9.p);
+          buf_drain_to(&hp9, b);
           /* a call that can answer nil holds an Integer or Float with its
              nil (#8985) */
           int onil9 = oint_kind(slot9) && node_is_oint(c, id);
@@ -6408,8 +6402,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
                 Buf apre, acall;
                 memset(&apre, 0, sizeof apre);
                 memset(&acall, 0, sizeof acall);
-                Buf *sv_pre = g_pre; int sv_ind = g_indent;
-                g_pre = &apre; g_indent = 0;
+                CgPre sv_pre = cg_pre_enter(&apre, 0);
                 buf_printf(&acall, "sp_%s_new(", c->classes[k].c_name);
                 const char *klead = emit_ctor_rt_arg(c, k, scls, &acall);
                 if (ik >= 0) emit_args_filled(c, ik, nt_ref(nt, id, "arguments"), klead, &acall);
@@ -6417,7 +6410,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
                    each arm, as the static constructor below does) */
                 if (ik >= 0) emit_ctor_block_slot(c, id, ik, c->scopes[ik].nparams > 0 ? ", " : klead, &acall);
                 buf_puts(&acall, ")");
-                g_pre = sv_pre; g_indent = sv_ind;
+                cg_pre_leave(sv_pre);
                 if (apre.p && apre.len) buf_printf(b, "({ %s%s; })", apre.p, acall.p);
                 else buf_puts(b, acall.p);
                 free(apre.p); free(acall.p);
@@ -6434,14 +6427,13 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
               Buf apre, acall;
               memset(&apre, 0, sizeof apre);
               memset(&acall, 0, sizeof acall);
-              Buf *sv_pre = g_pre; int sv_ind = g_indent;
-              g_pre = &apre; g_indent = 0;
+              CgPre sv_pre = cg_pre_enter(&apre, 0);
               buf_printf(&acall, "sp_%s_new(", ncls->c_name);
               const char *nlead = emit_ctor_rt_arg(c, new_cls, scls, &acall);
               if (initm >= 0) emit_args_filled(c, initm, nt_ref(nt, id, "arguments"), nlead, &acall);
               if (initm >= 0) emit_ctor_block_slot(c, id, initm, c->scopes[initm].nparams > 0 ? ", " : nlead, &acall);
               buf_puts(&acall, ")");
-              g_pre = sv_pre; g_indent = sv_ind;
+              cg_pre_leave(sv_pre);
               if (apre.p && apre.len) buf_printf(b, "({ %s%s; }))", apre.p, acall.p);
               else buf_printf(b, "%s)", acall.p);
               free(apre.p); free(acall.p);

@@ -520,7 +520,7 @@ static int emit_io_socket_opt_call(Compiler *c, const NodeTable *nt, const char 
   if (sp_streq(name, "connect_nonblock")) {
     int kwh9 = nt_argv_kwh(nt, argv, argc);
     int pos9 = kwh9 >= 0 ? argc - 1 : argc;
-    Buf x, pre; memset(&x, 0, sizeof x); memset(&pre, 0, sizeof pre);
+    Buf x = {0}, pre = {0};
     char op[2][32];
     int no_exc = (pos9 == 1 || pos9 == 2) &&
                  emit_nonblock_exc(c, nt, name, argv, argc, pos9 == 1 ? "s" : "si", op, &pre, &x);
@@ -635,7 +635,7 @@ static void emit_io_socket_call(Compiler *c, const NodeTable *nt, const char *na
     buf_printf(b, "sp_sock_listen(%s, ", r); emit_int_expr(c, argv[0], b); buf_puts(b, ")");
   }
   else if (sp_streq(name, "recv_nonblock")) {
-    Buf x, pre; memset(&x, 0, sizeof x); memset(&pre, 0, sizeof pre);
+    Buf x = {0}, pre = {0};
     char op[1][32];
     if (emit_nonblock_exc(c, nt, name, argv, argc, "i", op, &pre, &x)) {
       /* NULL is nil at EOF (Ruby 3.3 and later) and would-block
@@ -1457,7 +1457,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
          (write) instead of raising, so those shapes are poly (#4236/#4237). */
       else if ((is_nonblock_io(name)) &&
                argc >= 1) {
-        Buf x9, pre9; memset(&x9, 0, sizeof x9); memset(&pre9, 0, sizeof pre9);
+        Buf x9 = {0}, pre9 = {0};
         char op9[1][32];
         int rd9 = sp_streq(name, "read_nonblock");
         int no_exc9 = emit_nonblock_exc(c, nt, name, argv, argc, rd9 ? "i" : "w", op9, &pre9, &x9);
@@ -2003,7 +2003,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
        false` answers nil instead of raising IO::*Wait* / EOFError. */
     if ((is_nonblock_io(name)) && argc >= 1) {
       int kwh8 = nt_argv_kwh(nt, argv, argc);
-      Buf x8, pre8; memset(&x8, 0, sizeof x8); memset(&pre8, 0, sizeof pre8);
+      Buf x8 = {0}, pre8 = {0};
       char op8[1][32];
       int rd8 = sp_streq(name, "read_nonblock");
       int no_exc8 = emit_nonblock_exc(c, nt, name, argv, argc, rd8 ? "i" : "w", op8, &pre8, &x8);

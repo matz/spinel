@@ -83,8 +83,7 @@ static void emit_guarded_cmp(Compiler *c, int recv, int arg, const char *name, T
                              int rawl, int rawr, int narl, int narr, Buf *b) {
   int tg = ++g_tmp;
   TyKind rht = (rt == TY_FLOAT || rt == TY_RATIONAL) ? TY_FLOAT : TY_INT;
-  Buf lnf; memset(&lnf, 0, sizeof lnf);
-  Buf rnf; memset(&rnf, 0, sizeof rnf);
+  Buf lnf = {0}, rnf = {0};
   int fl = 0, fr = 0;
   if (rt == TY_FLOAT && cat == TY_FLOAT) {
     if (rawl && !narl && cmp_operand_cannot_raise(c, arg) && emit_nilfree_cmp_operand(c, recv, name, 1, NULL, &lnf))
@@ -1148,8 +1147,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         char lv[32], rv[32];
         snprintf(lv, sizeof lv, "_t%d", tg);
         snprintf(rv, sizeof rv, "_t%d_r", tg);
-        Buf ap; memset(&ap, 0, sizeof ap);
-        Buf av; memset(&av, 0, sizeof av);
+        Buf ap = {0}, av = {0};
         emit_split_pre(c, argv[0], emit_expr, &ap, &av);
         /* a nil left side has no `<` (NoMethodError), a nil right side is
            Comparable's ArgumentError naming the left class */

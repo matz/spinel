@@ -847,19 +847,17 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
              ... }` line, so anything routed there runs BEFORE the file is
              opened. `h[k] += f.read.length` put its read-modify-write out
              there and read the file before it existed (same shape as #3387). */
-          Buf fpre; memset(&fpre, 0, sizeof fpre);
-          Buf fval; memset(&fval, 0, sizeof fval);
-          Buf *sv_fp = g_pre; int sv_fi = g_indent;
-          g_pre = &fpre; g_indent = 0;
+          Buf fpre = {0}, fval = {0};
+          CgPre sv_fp = cg_pre_enter(&fpre, 0);
           if (rr.kind == RK_BOXED && ltyr.kind != RK_BOXED) emit_boxed(c, bb[bn-1], &fval);
           else emit_expr(c, bb[bn-1], &fval);
-          g_pre = sv_fp; g_indent = sv_fi;
-          if (fpre.p) buf_puts(b, fpre.p);
+          cg_pre_leave(sv_fp);
+          buf_drain_to(&fpre, b);
           if (!wrap) emit_ctype(c, res, b);
           buf_printf(b, " _t%d = ", rv);
           buf_puts(b, fval.p ? fval.p : "0");
           buf_puts(b, "; ");
-          free(fpre.p); free(fval.p);
+          free(fval.p);
         }
         else {
           emit_stmt(c, bb[bn-1], b, 0);

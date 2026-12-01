@@ -109,6 +109,16 @@ static inline const char *isa_const_qualname(const NodeTable *nt, int arg, char 
    line. g_tmp hands out unique temp ids. */
 extern Buf *g_pre;
 extern int  g_indent;
+typedef struct { Buf *pre; int indent; } CgPre;
+static inline CgPre cg_pre_enter(Buf *pre, int indent) {
+  CgPre s = { g_pre, g_indent };
+  g_pre = pre; g_indent = indent;
+  return s;
+}
+static inline void cg_pre_leave(CgPre s) { g_pre = s.pre; g_indent = s.indent; }
+static inline void buf_drain_to(Buf *src, Buf *dst) {
+  if (src->p) { buf_puts(dst, src->p); free(src->p); src->p = NULL; src->len = src->cap = 0; }
+}
 extern int  g_tmp;
 /* a raise's explicit cause temp (codegen_call_exception.c) */
 extern int  g_raise_cz;

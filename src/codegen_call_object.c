@@ -38,12 +38,10 @@ static int emit_init_copy_rest_args(Compiler *c, int id, Scope *m, const char *c
     const char *sv_arm_self = g_arm_self; const Scope *sv_arm_scope = g_arm_scope;
     int sv_arm_depth = g_arm_depth;
     g_arm_self = copyself; g_arm_scope = m; g_arm_depth = g_expr_depth;
-    Buf pre; memset(&pre, 0, sizeof pre);
-    Buf val; memset(&val, 0, sizeof val);
-    Buf *sv_pre = g_pre; int sv_ind = g_indent;
-    g_pre = &pre; g_indent = 0;
+    Buf pre = {0}, val = {0};
+    CgPre sv_pre = cg_pre_enter(&pre, 0);
     emit_arg_or_default(c, m, k, -1, &val);
-    g_pre = sv_pre; g_indent = sv_ind;
+    cg_pre_leave(sv_pre);
     g_arm_self = sv_arm_self; g_arm_scope = sv_arm_scope; g_arm_depth = sv_arm_depth;
     buf_puts(b, ", ({ ");
     if (p0 && m->pnames[0]) {
@@ -51,9 +49,9 @@ static int emit_init_copy_rest_args(Compiler *c, int id, Scope *m, const char *c
       emit_ctype(c, p0->type, b);
       buf_printf(b, " lv_%s = %s; (void)lv_%s; ", ln, arg0, ln);
     }
-    if (pre.p) buf_puts(b, pre.p);
+    buf_drain_to(&pre, b);
     buf_printf(b, "%s; })", val.p ? val.p : "0");
-    free(pre.p); free(val.p);
+    free(val.p);
   }
   return 1;
 }
@@ -682,8 +680,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         /* into a side buffer: a value's own prelude drains into g_pre first */
         Buf bb; memset(&bb, 0, sizeof bb);
         emit_block_binds(c, nblk, niav, niac, &bb, g_indent, 0, NULL);
-        if (bb.p) buf_puts(g_pre, bb.p);
-        free(bb.p);
+        buf_drain_to(&bb, g_pre);
       }
       else for (int p = 0; p < nnp; p++) {
         const char *pn = nreqs ? nt_str(nt, nreqs[p], "name") : NULL;
@@ -916,8 +913,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
           int sv_nargov = g_n_argov;
           Buf bb; memset(&bb, 0, sizeof bb);   /* see the non-object receiver's */
           emit_block_binds(c, blk, iav, iac + (ie_kwhash >= 0), &bb, g_indent, 0, NULL);
-          if (bb.p) buf_puts(g_pre, bb.p);
-          free(bb.p);
+          buf_drain_to(&bb, g_pre);
           view_unbind(sv_nargov);
         }
         else if (bpk == NK_NumberedParametersNode) {
@@ -2096,8 +2092,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
            otherwise put them in front of the guard, where they run on the very
            nil the guard exists to stop. When that happens the guard becomes a
            statement `if` instead of a ternary. */
-        Buf nb; memset(&nb, 0, sizeof nb);
-        Buf vb2; memset(&vb2, 0, sizeof vb2);
+        Buf nb = {0}, vb2 = {0};
         Buf preb; memset(&preb, 0, sizeof preb);
         Buf *sv_pre = g_pre;
         Buf *b_sv = b;
@@ -2321,8 +2316,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
            above does: a lowering that hoists statements (`v&.then { }`
            inlines its block) would otherwise run them ahead of the guard, on
            the very nil it stops. When it hoists, the guard becomes an `if`. */
-        Buf vbs; memset(&vbs, 0, sizeof vbs);
-        Buf preb2; memset(&preb2, 0, sizeof preb2);
+        Buf vbs = {0}, preb2 = {0};
         Buf *sv_pre2 = g_pre;
         g_pre = &preb2;
         if (g_n_argov < MAX_ARG_OVERRIDE) {

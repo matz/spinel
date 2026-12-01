@@ -3956,10 +3956,9 @@ int sb_shim_args_first(Compiler *c, int id, Buf *pre, int indent) {
   int mark = g_n_argov;
   int argc; const int *argv = nt_call_args(c->nt, id, &argc);
   if (argc == 0) return mark;
-  Buf *sv_pre = g_pre; int sv_ind = g_indent;
-  g_pre = pre; g_indent = indent;
+  CgPre sv_pre = cg_pre_enter(pre, indent);
   emit_args_run(c, argv, argc);
-  g_pre = sv_pre; g_indent = sv_ind;
+  cg_pre_leave(sv_pre);
   return mark;
 }
 /* Does demand-marked call `v` render as a handle itself? A reader call, a
@@ -4947,8 +4946,7 @@ static int const_recv_hold(Compiler *c, int id, Buf *b, int *holds_slot, int stm
   int t = ++g_tmp;
   /* the receiver's own prelude (`l.class` holds l in a temp) goes ahead of
      the pointer; a statement has no prelude buffer of its own */
-  Buf slot; memset(&slot, 0, sizeof slot);
-  Buf own; memset(&own, 0, sizeof own);
+  Buf slot = {0}, own = {0};
   Buf *sv_pre = g_pre; int sv_ind = g_indent;
   if (!g_pre || local_pre) { g_pre = &own; g_indent = 0; }
   emit_constant_slot(c, r, &slot);
@@ -4992,8 +4990,8 @@ int emit_const_class_call_wrap(Compiler *c, int id, Buf *b, void (*emit)(Compile
   buf_puts(b, "({ "); buf_puts(b, pre.p); free(pre.p);
   Buf own = {0}, value = {0}; Buf *saved_pre = g_pre;
   g_pre = &own; emit(c, id, &value); g_pre = saved_pre;
-  if (own.p) buf_puts(b, own.p);
-  buf_puts(b, value.p ? value.p : "0"); free(own.p); free(value.p);
+  buf_drain_to(&own, b);
+  buf_puts(b, value.p ? value.p : "0"); free(value.p);
   view_pop(c, view);
   buf_puts(b, "; })");
   return 1;
@@ -8586,8 +8584,7 @@ static void pre_line_splice(Buf *pre, size_t ls, Buf *hoist, Buf *val) {
 void emit_into_pre_line(Compiler *c, void (*fn)(Compiler *, int, Buf *), int node) {
   Buf *pre = g_pre;
   size_t ls = pre_line_start(pre);
-  Buf val; memset(&val, 0, sizeof val);
-  Buf hoist; memset(&hoist, 0, sizeof hoist);
+  Buf val = {0}, hoist = {0};
   g_pre = &hoist;
   fn(c, node, &val);
   g_pre = pre;
@@ -9154,8 +9151,7 @@ void emit_oint_expr(Compiler *c, int node, TyKind t, Buf *b) {
     /* as emit_into_pre_line, with the kind threaded through */
     Buf *pre = g_pre;
     size_t ls = pre_line_start(pre);
-    Buf val; memset(&val, 0, sizeof val);
-    Buf hoist; memset(&hoist, 0, sizeof hoist);
+    Buf val = {0}, hoist = {0};
     g_pre = &hoist;
     emit_oint_expr(c, node, t, &val);
     g_pre = pre;

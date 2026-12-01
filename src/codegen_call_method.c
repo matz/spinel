@@ -2546,9 +2546,8 @@ static void emit_bound_call_in_block(Compiler *c, int id, Buf *b, const NodeTabl
   view_unbind(vr);
   g_pre = sv_pre;
   g_indent = sv_indent;
-  if (pre.p) buf_puts(b, pre.p);
-  if (call.p) buf_puts(b, call.p);
-  free(pre.p); free(call.p);
+  buf_drain_to(&pre, b);
+  buf_drain_to(&call, b);
 }
 
 /* What a Method keeps beside its self slot, around its constructor: a
@@ -3667,8 +3666,7 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
           aptmp[k] = ++g_tmp;
           /* the arg may spill setup into g_pre; emit into a private buffer
              first so it lands ahead of the temp declaration, not mid-line. */
-          Buf inner; memset(&inner, 0, sizeof inner);
-          Buf valb; memset(&valb, 0, sizeof valb);
+          Buf inner = {0}, valb = {0};
           Buf *saved_pre = g_pre; g_pre = &inner;
           emit_expr(c, argv[k], &valb);
           g_pre = saved_pre;
@@ -4035,12 +4033,12 @@ int emit_send_blind(Compiler *c, int id, Buf *b) {
         buf_puts(b, ") ? ({ ");
         int sv_split = view_push_arm(g_pd_skip, g_prbd_skip, g_poly_builtin_arm);
         g_arm.send_split = id;
-        Buf dp, dv; memset(&dp, 0, sizeof dp); memset(&dv, 0, sizeof dv);
+        Buf dp = {0}, dv = {0};
         emit_split_pre(c, id, emit_expr, &dp, &dv);
         view_pop(c, sv_split);
         buf_printf(b, "%sSP_BI_BOX(%s); }) : ({ ", dp.p ? dp.p : "", dv.p ? dv.p : "0");
         free(dp.p); free(dv.p);
-        Buf mp, mb; memset(&mp, 0, sizeof mp); memset(&mb, 0, sizeof mb);
+        Buf mp = {0}, mb = {0};
         emit_split_pre(c, id, emit_method_call, &mp, &mb);
         buf_puts(b, mp.p ? mp.p : "");
         emit_boxed_text(c, c->scopes[smi].ret, mb.p ? mb.p : "0", b);

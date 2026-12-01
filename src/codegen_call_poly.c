@@ -91,15 +91,14 @@ int emit_op_boxed_array_count(Compiler *c, const BopCtx *x, Buf *b) {
    with what it hoists placed here, after the receiver's temp, rather than
    ahead of the whole statement (emit_poly_arg_temp's capture) */
 static void poly_sync_arg_after_recv(Compiler *c, int node, int tn, Buf *mv) {
-  Buf pre; memset(&pre, 0, sizeof pre);
-  Buf val; memset(&val, 0, sizeof val);
+  Buf pre = {0}, val = {0};
   Buf *sv_pre = g_pre;
   if (subtree_has_side_effect(c, node)) g_pre = &pre;
   emit_boxed(c, node, &val);
   g_pre = sv_pre;
-  if (pre.p) buf_puts(mv, pre.p);
+  buf_drain_to(&pre, mv);
   buf_printf(mv, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", tn, val.p ? val.p : "sp_box_nil()", tn);
-  free(pre.p); free(val.p);
+  free(val.p);
 }
 
 int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {

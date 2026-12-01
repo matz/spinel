@@ -177,8 +177,7 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
   while (last_operand >= 0 && nt_kind(nt, parts[last_operand]) == NK_StringNode) last_operand--;
   WPart *wp = sp_xmalloc(sizeof(WPart) * (size_t)(n > 0 ? n : 1));
   int nwp = 0, ndyn_or_scalar = 0;
-  Buf lits; memset(&lits, 0, sizeof lits);
-  Buf decls; memset(&decls, 0, sizeof decls);
+  Buf lits = {0}, decls = {0};
   /* Borrow the current bytes of held parts when this literal joins them. */
   Buf late; memset(&late, 0, sizeof late);
   long fixed_cap = 0;
@@ -603,8 +602,7 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
       unsupported(c, pid, "interpolation part");
     }
   }
-  if (late.p) buf_puts(&decls, late.p);
-  free(late.p);
+  buf_drain_to(&late, &decls);
   g_pre = outer_pre;
   pl->wp = wp; pl->nwp = nwp; pl->ndyn_or_scalar = ndyn_or_scalar;
   pl->lits = lits; pl->decls = decls; pl->fixed_cap = fixed_cap; pl->flat = flat;
@@ -1367,8 +1365,7 @@ static void warn_undefined_constant_why(Compiler *c, int id, const char *nm, con
 void emit_orw_guard(Compiler *c, int v, TyKind slot, const char *cond, const char *lhs,
                     int value_form, int indent, Buf *b) {
   int boxed = slot == TY_POLY;
-  Buf vpre; memset(&vpre, 0, sizeof vpre);
-  Buf vval; memset(&vval, 0, sizeof vval);
+  Buf vpre = {0}, vval = {0};
   Buf *saved_pre = g_pre; g_pre = &vpre;
   if (boxed) emit_boxed(c, v, &vval);
   else emit_coerce(c, v, slot, CO_HOLD, "a local variable's `||=` or `&&=`", &vval);
@@ -1401,8 +1398,7 @@ void emit_conditional_slot_store(const char *ref, const char *value, const char 
 }
 
 void emit_strbuf_orw_guard(Compiler *c, const char *ref, int v, int is_or, const char *frozen, Buf *b) {
-  Buf vpre; memset(&vpre, 0, sizeof vpre);
-  Buf vval; memset(&vval, 0, sizeof vval);
+  Buf vpre = {0}, vval = {0};
   Buf *saved_pre = g_pre; g_pre = &vpre;
   if (strbuf_slot_text(c, v, &vval)) { }
   else if (emit_strbuf_write_handle(c, v, &vval)) { }
@@ -1410,10 +1406,10 @@ void emit_strbuf_orw_guard(Compiler *c, const char *ref, int v, int is_or, const
   else emit_str_form_handle(c, v, &vval);
   g_pre = saved_pre;
   buf_printf(b, "if (%s%s) { ", is_or ? "!" : "", ref);
-  if (vpre.p) buf_puts(b, vpre.p);
+  buf_drain_to(&vpre, b);
   emit_conditional_slot_store(ref, vval.p, frozen, b);
   buf_puts(b, " }");
-  free(vpre.p); free(vval.p);
+  free(vval.p);
 }
 
 /* A local bound to an ivar write on a shared-handle String slot
@@ -1507,8 +1503,7 @@ void emit_slot_orw_value_o(Compiler *c, TyKind t, int elems_handle, const char *
      second call where CRuby answered the memo (#4513). The setup is spliced
      inside the conditional, where it runs only when the assignment is
      taken. The poly arm did this already; every slot kind does now. */
-  Buf vpre; memset(&vpre, 0, sizeof vpre);
-  Buf vval; memset(&vval, 0, sizeof vval);
+  Buf vpre = {0}, vval = {0};
   const char *cond = NULL;
   char condb[400];
   int unconditional = 0;
@@ -1814,17 +1809,17 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     wpv = (ws->nparams > 0 && ws->pnames[0]) ? scope_local(ws, ws->pnames[0]) : NULL;
   }
   int vo = wpv && slot_is_oint(wpv) && wpv->type == vt && oint_kind(vt) && node_has_oint_form(c, v);
-  { Buf vpre, vval; memset(&vpre, 0, sizeof vpre); memset(&vval, 0, sizeof vval);
+  { Buf vpre = {0}, vval = {0};
     Buf *saved_pre = g_pre; g_pre = &vpre;
     if (vo) emit_oint_expr(c, v, vt, &vval);
     else if (vt == TY_POLY && repr_of(c, v).kind != RK_BOXED) emit_boxed(c, v, &vval);
     else if (vunk) emit_unresolved_coerced(c, v, vt, &vval);
     else emit_expr(c, v, &vval);
     g_pre = saved_pre;
-    if (vpre.p) buf_puts(b, vpre.p);
+    buf_drain_to(&vpre, b);
     if (vo) buf_puts(b, oint_ctype(vt)); else emit_ctype(c, vt, b);
     buf_printf(b, " _t%d = %s; ", tw, vval.p ? vval.p : "");
-    free(vpre.p); free(vval.p); }
+    free(vval.p); }
   if (vt == TY_POLY) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tw);
   else if (!is_scalar_ret(vt) && !comp_ty_value_obj(c, vt)) buf_printf(b, "SP_GC_ROOT(_t%d); ", tw);
   /* an attr writer is the ivar's store, `@x = v`: a frozen receiver refuses it */
@@ -2913,17 +2908,15 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
            the coercion the plain `x = v` does (nil, not 0) */
         Buf apre, abody;
         memset(&apre, 0, sizeof apre); memset(&abody, 0, sizeof abody);
-        Buf *sv_pre = g_pre; int sv_ind = g_indent;
-        g_pre = &apre; g_indent = 0;
+        CgPre sv_pre = cg_pre_enter(&apre, 0);
         emit_assign(c, id, &abody, 0);
-        g_pre = sv_pre; g_indent = sv_ind;
+        cg_pre_leave(sv_pre);
         buf_printf(b, "({ if (!(%s)) { ", nb.p);
-        if (apre.p) buf_puts(b, apre.p);
-        if (abody.p) buf_puts(b, abody.p);
+        buf_drain_to(&apre, b);
+        buf_drain_to(&abody, b);
         buf_puts(b, " } ");
         emit_local_orw_result(c, id, lv, lhs, b);
         buf_puts(b, "; })");
-        free(apre.p); free(abody.p);
       }
       else emit_orw_guard(c, v, t, NULL, lhs, 1, 0, b);
       free(nb.p);
@@ -2937,17 +2930,15 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
       if (rb.p && local_nil_test(c, lv, rb.p, &nb)) {
         Buf apre, abody;
         memset(&apre, 0, sizeof apre); memset(&abody, 0, sizeof abody);
-        Buf *sv_pre = g_pre; int sv_ind = g_indent;
-        g_pre = &apre; g_indent = 0;
+        CgPre sv_pre = cg_pre_enter(&apre, 0);
         emit_assign(c, id, &abody, 0);
-        g_pre = sv_pre; g_indent = sv_ind;
+        cg_pre_leave(sv_pre);
         buf_printf(b, "({ if (%s) { ", nb.p);
-        if (apre.p) buf_puts(b, apre.p);
-        if (abody.p) buf_puts(b, abody.p);
+        buf_drain_to(&apre, b);
+        buf_drain_to(&abody, b);
         buf_puts(b, " } ");
         emit_local_orw_result(c, id, lv, rb.p, b);
         buf_puts(b, "; })");
-        free(apre.p); free(abody.p);
       }
       else buf_puts(b, lhs);
       free(nb.p); free(rb.p);
@@ -5659,14 +5650,13 @@ static int emit_rescue_modifier_elided(Compiler *c, int id, int e, Buf *b) {
   emit_res_ctype(c, rt, res_o, b);
   buf_printf(b, " _t%d = %s;\n  ", t, res_o ? oint_nil(rt) : slot_zero(c, rt));
   Buf epre; memset(&epre, 0, sizeof epre);
-  Buf *sv_pre = g_pre; int sv_ind = g_indent;
-  g_pre = &epre; g_indent = 1;
+  CgPre sv_pre = cg_pre_enter(&epre, 1);
   Buf ev; memset(&ev, 0, sizeof ev);
   emit_expr_for_effect(c, e, &ev);
-  g_pre = sv_pre; g_indent = sv_ind;
-  if (epre.p) buf_puts(b, epre.p);
+  cg_pre_leave(sv_pre);
+  buf_drain_to(&epre, b);
   buf_printf(b, "%s; _t%d; })", ev.p ? ev.p : "", t);
-  free(epre.p); free(ev.p);
+  free(ev.p);
   return 1;
 }
 
@@ -5731,8 +5721,7 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
          (`a && b.c == x`) hoists a GC-rooted temp that must run inside the
          short-circuit, not above the whole chain (issue #1773). No prelude ->
          the flat C `&&`/`||`; otherwise a real branch scopes it. */
-      Buf rarm; memset(&rarm, 0, sizeof rarm);
-      Buf rpre; memset(&rpre, 0, sizeof rpre);
+      Buf rarm = {0}, rpre = {0};
       { Buf *sv_pre2 = g_pre; g_pre = &rpre; emit_expr(c, right, &rarm); g_pre = sv_pre2; }
       if (!(rpre.p && rpre.p[0])) {
         buf_puts(b, "(");
@@ -5859,8 +5848,7 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
        temp, which must be evaluated INSIDE the short-circuit -- after the left,
        and only when the left is truthy -- not lifted above the whole chain
        (issue #1773). The kept-left arm is pure temp/box and never hoists. */
-    Buf larm; memset(&larm, 0, sizeof larm);
-    Buf rarm; memset(&rarm, 0, sizeof rarm);
+    Buf larm = {0}, rarm = {0};
     Buf rpre; memset(&rpre, 0, sizeof rpre);
     #define EMIT_ARM(IS_RIGHT, TB) do { \
       if (IS_RIGHT) { \
@@ -5995,26 +5983,24 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
     g_exc_frame_depth++;
     if (e >= 0 && !e_diverges) {
       Buf epre; memset(&epre, 0, sizeof epre);
-      Buf *sv_pre0 = g_pre; int sv_ind0 = g_indent;
-      g_pre = &epre; g_indent = 1;
+      CgPre sv_pre0 = cg_pre_enter(&epre, 1);
       Buf ev; memset(&ev, 0, sizeof ev);
       emit_rescue_mod_expr_val(c, e, rt, er, res_o, hdem, e_nil, &ev);
-      g_pre = sv_pre0; g_indent = sv_ind0;
-      if (epre.p) buf_puts(b, epre.p);
+      cg_pre_leave(sv_pre0);
+      buf_drain_to(&epre, b);
       buf_printf(b, "_t%d = %s;", t, ev.p ? ev.p : "");
-      free(epre.p); free(ev.p);
+      free(ev.p);
     }
     else if (e >= 0) {
       /* diverging expression like raise: emit as stmt (no assignment) */
       Buf epre; memset(&epre, 0, sizeof epre);
-      Buf *sv_pre0 = g_pre; int sv_ind0 = g_indent;
-      g_pre = &epre; g_indent = 1;
+      CgPre sv_pre0 = cg_pre_enter(&epre, 1);
       Buf ev; memset(&ev, 0, sizeof ev);
       emit_expr_for_effect(c, e, &ev);
-      g_pre = sv_pre0; g_indent = sv_ind0;
-      if (epre.p) buf_puts(b, epre.p);
+      cg_pre_leave(sv_pre0);
+      buf_drain_to(&epre, b);
       buf_printf(b, "%s;", ev.p ? ev.p : "");
-      free(epre.p); free(ev.p);
+      free(ev.p);
     }
     g_exc_frame_depth--;
     /* restore the handled-exception depth too: a body that exits by raising
@@ -6044,8 +6030,7 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
        this else block, after the push -- swap g_pre to a local buffer. */
     if (r >= 0) {
       Buf rpre; memset(&rpre, 0, sizeof rpre);
-      Buf *sv_pre = g_pre; int sv_ind = g_indent;
-      g_pre = &rpre; g_indent = 1;
+      CgPre sv_pre = cg_pre_enter(&rpre, 1);
       Buf rv; memset(&rv, 0, sizeof rv);
       /* a return or retry out of the fallback pops the exception pushed
          above, as one out of a rescue clause does (#8273) */
@@ -6065,9 +6050,8 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
         emit_ternary_arm_o(c, r, rt, res_o, &rv);
       else emit_expr_slot(c, r, rt, &rv);
       g_rescue_save_depth--;
-      g_pre = sv_pre; g_indent = sv_ind;
-      if (rpre.p) buf_puts(b, rpre.p);
-      free(rpre.p);
+      cg_pre_leave(sv_pre);
+      buf_drain_to(&rpre, b);
       if (r_jumps) buf_printf(b, "(void)(%s);", rv.p ? rv.p : "0");
       else buf_printf(b, "_t%d = %s;", t, rv.p ? rv.p : "");
       free(rv.p);
@@ -6142,10 +6126,8 @@ static int emit_range_endpoint(Compiler *c, int end, Buf *b) {
   g_pre = &pre;
   t = hold_operand(c, end, TY_POLY, 1, t, 1, " ", &bind);
   g_pre = outer;
-  if (pre.p) buf_puts(b, pre.p);
-  if (bind.p) buf_puts(b, bind.p);
-  free(pre.p);
-  free(bind.p);
+  buf_drain_to(&pre, b);
+  buf_drain_to(&bind, b);
   return t;
 }
 
@@ -7248,8 +7230,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
        hoists, hoist the leading statements ahead of it too, preserving
        intra-paren order. */
     {
-      Buf cap; memset(&cap, 0, sizeof cap);
-      Buf vb; memset(&vb, 0, sizeof vb);
+      Buf cap = {0}, vb = {0};
       Buf *sv_pre = g_pre; g_pre = &cap;
       TyKind pvt = emit_paren_tail(c, id, bd[n - 1], &vb);
       g_pre = sv_pre;
@@ -7490,8 +7471,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
              the RHS's prelude and the statement separately, then splice them in
              prelude-first, as the no-g_pre branch below already does. */
           Buf *sv_pre = g_pre;
-          Buf pre; memset(&pre, 0, sizeof pre);
-          Buf stmt; memset(&stmt, 0, sizeof stmt);
+          Buf pre = {0}, stmt = {0};
           if (tv) {
             emit_indent(g_pre, g_indent);
             buf_printf(g_pre, "sp_RbVal %s = sp_box_nil(); SP_GC_ROOT_RBVAL(%s);\n", tvn, tvn);
@@ -7500,9 +7480,8 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
           g_pre = &pre;
           emit_index_op_write(c, id, &stmt, g_indent);
           g_pre = sv_pre;
-          if (pre.p) buf_puts(sv_pre, pre.p);
-          if (stmt.p) buf_puts(sv_pre, stmt.p);
-          free(pre.p); free(stmt.p);
+          buf_drain_to(&pre, sv_pre);
+          buf_drain_to(&stmt, sv_pre);
           /* the read-back runs after the mutation, so its own prelude (if any)
              belongs at the end of g_pre -- where it now lands naturally. */
           if (tv && emit_index_opw_value_taken()) buf_puts(b, tvn);
@@ -7516,8 +7495,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
            the mutation may itself need a prelude, so redirect g_pre into a
            local buffer and splice it in front, mirroring emit_with_prelude
            (writing into a NULL g_pre would crash the compiler). */
-        Buf pre; memset(&pre, 0, sizeof pre);
-        Buf stmt; memset(&stmt, 0, sizeof stmt);
+        Buf pre = {0}, stmt = {0};
         int sv_ind = g_indent;
         g_pre = &pre; g_indent = 0;
         int hoisted = cheap ? 0 : emit_index_opw_hoist(c, id, &pre, 0);

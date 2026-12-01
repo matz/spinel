@@ -1,0 +1,3 @@
+[:direct, :custom, Symbol]
+[:inherited, :custom, Symbol]
+[:class_eval, C, Class, Sub, Class]

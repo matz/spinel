@@ -620,7 +620,7 @@ static void walk_scope_from(Compiler *c, int id, const WalkCtx *w, ElabPos pos, 
 
 /* String form of an int/string/symbol literal node, for compile-time
    `define_method` name interpolation. Returns malloc'd, or NULL. */
-char *dm_lit_str(Compiler *c, int lit) {
+static char *dm_lit_str(Compiler *c, int lit) {
   const NodeTable *nt = c->nt;
   const char *ty = nt_type(nt, lit);
   NodeKind k = nt_kind(nt, lit);
@@ -681,7 +681,7 @@ char *dm_eval_name(Compiler *c, int node, const char *bv, int lit) {
 
 /* TyKind of an int/string/symbol literal node (for the unrolled method's
    subst-var type and return type). */
-TyKind dm_lit_type(Compiler *c, int lit) {
+static TyKind dm_lit_type(Compiler *c, int lit) {
   const char *ty = nt_type(c->nt, lit);
   NodeKind k = nt_kind(c->nt, lit);
   if (!ty) return TY_UNKNOWN;
@@ -6076,7 +6076,7 @@ static int ffi_lib_flag(const char *name, char *out, size_t cap, int found) {
   return 1;
 }
 
-const char *ffi_arg_str(const NodeTable *nt, int nid) {
+static const char *ffi_arg_str(const NodeTable *nt, int nid) {
   if (nid < 0) return NULL;
   NodeKind k = nt_kind(nt, nid);
   if (k == NK_NONE) return NULL;

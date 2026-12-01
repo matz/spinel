@@ -3800,7 +3800,7 @@ static void sp_req_place(int k) {
   sp_req_slots[i] = k;
 }
 
-void sp_feature_mark(const char *name) {
+static void sp_feature_mark(const char *name) {
   if (!name || sp_req_find(name) >= 0) return;
   sp_req_feats = sp_grow_strs(sp_req_feats, sp_req_feats_n, &sp_req_feats_cap, 64);
   sp_req_feats[sp_req_feats_n++] = strdup(name);

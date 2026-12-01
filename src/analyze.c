@@ -2249,7 +2249,7 @@ void compute_instantiated(Compiler *c, int early) {
    local must live in a heap cell so the closure and the enclosing scope share
    mutable storage. Mark those enclosing locals is_cell. */
 /* ANameSet: moved to analyze_internal.h */
-int aname_has(ANameSet *s, const char *nm) {
+static int aname_has(ANameSet *s, const char *nm) {
   return !nm || sp_namelist_has(s, nm);
 }
 void aname_add(ANameSet *s, const char *nm) {
@@ -2257,7 +2257,7 @@ void aname_add(ANameSet *s, const char *nm) {
 }
 /* Mark every node id in the subtree (crossing nested blocks: a node inside an
    inner block is still "inside a proc"). */
-void a_mark_subtree(Compiler *c, int id, char *inproc) {
+static void a_mark_subtree(Compiler *c, int id, char *inproc) {
   if (id < 0) return;
   inproc[id] = 1;
   int nr = nt_num_refs(c->nt, id);
@@ -3542,7 +3542,7 @@ void mark_proc_captures(Compiler *c) {
 /* Scan a while-loop body for `x = x * y` or `x *= y` patterns and collect
    the variable names in a heap-allocated array. Returns the count; caller
    must free the returned array. */
-void bigint_scan_body(const NodeTable *nt, int id, char ***names, int *n, int *cap) {
+static void bigint_scan_body(const NodeTable *nt, int id, char ***names, int *n, int *cap) {
   if (id < 0) return;
   NodeKind ty_k = nt_kind(nt, id);
   if (ty_k == NK_NONE) return;
@@ -3583,7 +3583,7 @@ void bigint_scan_body(const NodeTable *nt, int id, char ***names, int *n, int *c
   bigint_scan_body(nt, nt_ref(nt, id, "subsequent"), names, n, cap);
 }
 
-void detect_bigint_loop_vars(Compiler *c) {
+static void detect_bigint_loop_vars(Compiler *c) {
   if (g_wrap_mode || g_no_bigint) return;   /* (see infer_bigint_loop_locals) */
   const NodeTable *nt = c->nt;
   for (int id = 0; id < nt->count; id++) {
@@ -3623,7 +3623,7 @@ static int bigint_cascade_value_node(const NodeTable *nt, int id) {
 
 /* After detect_bigint_loop_vars promotes some locals to TY_BIGINT, cascade
    the promotion to variables assigned from bigint-typed expressions. */
-void propagate_bigint_cascade(Compiler *c) {
+static void propagate_bigint_cascade(Compiler *c) {
   const NodeTable *nt = c->nt;
   int changed = 1;
   while (changed) {
@@ -6407,7 +6407,7 @@ static int register_ie_block_ivars(Compiler *c) {
 
 /* The ParametersNode for a block (BlockParametersNode -> ParametersNode) or a
    lambda (ParametersNode directly). -1 if none / not a plain ParametersNode. */
-int blkp_params_node(Compiler *c, int create) {
+static int blkp_params_node(Compiler *c, int create) {
   const NodeTable *nt = c->nt;
   int pn = nt_ref(nt, create, "parameters");
   if (pn < 0) return -1;
@@ -7165,7 +7165,7 @@ int qc_read_chain(const NodeTable *nt, int node, char (*chain)[64], int *abs_anc
   return n;
 }
 
-void qc_qualified_name(char *out, size_t cap, const QCWrite *w) {
+static void qc_qualified_name(char *out, size_t cap, const QCWrite *w) {
   out[0] = 0;
   for (int i = 0; i < w->salt; i++) strncat(out, "_", cap - strlen(out) - 1);
   for (int i = 0; i < w->depth; i++) { strncat(out, w->path[i], cap - strlen(out) - 1); strncat(out, "__", cap - strlen(out) - 1); }
@@ -32780,7 +32780,7 @@ static void dyn_reach_kw(Compiler *c, int v, const char *key, int depth, DynReac
 }
 /* The keyword a KeywordHashNode element binds by name: its Symbol key, when
    its value is a plain local read; NULL for anything else. */
-const char *dyn_kw_elem_key(Compiler *c, int el, int *val) {
+static const char *dyn_kw_elem_key(Compiler *c, int el, int *val) {
   const NodeTable *nt = c->nt;
   *val = -1;
   if (nt_kind(nt, el) != NK_AssocNode) return NULL;
@@ -33121,7 +33121,7 @@ static int dyn_may_callable(Compiler *c, int v, int depth) {
   return r;
 }
 
-int dyn_open_site(Compiler *c, int n, int *shift) {
+static int dyn_open_site(Compiler *c, int n, int *shift) {
   const NodeTable *nt = c->nt;
   *shift = 0;
   if (n < 0 || nt_kind(nt, n) != NK_CallNode) return 0;
@@ -33198,7 +33198,7 @@ void dyn_blk_params(Compiler *c, int mi, int k, DynParams *out) {
   }
 }
 /* What the blocks such a yield reaches do with its argument at position k. */
-void dyn_yield_reach(Compiler *c, int y, int k, DynReach *r) {
+static void dyn_yield_reach(Compiler *c, int y, int k, DynReach *r) {
   memset(r, 0, sizeof *r);
   if (!g_dyn.fresh) dyn_memo_reset(c);
   int mi = dyn_yield_site(c, y);
@@ -33512,7 +33512,7 @@ int ctor_call_targets(Compiler *c, int u, int *first, int *boxed, int *out, int 
 
 /* The argument node call `u` binds parameter j of initialize `m` to, or -1:
    by the call's layout, or for `raise C, s` the one message argument. */
-int ctor_param_arg(Compiler *c, Scope *m, int u, int first, int j) {
+static int ctor_param_arg(Compiler *c, Scope *m, int u, int first, int j) {
   if (!first) return arg_layout_param_node(c, m, u, j, NULL);
   int ac; const int *av = nt_call_args(c->nt, u, &ac);
   if (ac != 2) return -1;
@@ -33524,7 +33524,7 @@ int ctor_param_arg(Compiler *c, Scope *m, int u, int first, int j) {
 }
 
 /* The splatted Array literal call `u` holds argument node `a` in, or -1. */
-int ctor_arg_in_splat(Compiler *c, int u, int a) {
+static int ctor_arg_in_splat(Compiler *c, int u, int a) {
   const NodeTable *nt = c->nt;
   int ac; const int *av = nt_call_args(nt, u, &ac);
   for (int k = 0; k < ac; k++) {
@@ -34284,14 +34284,14 @@ static int yield_block_handles(Compiler *c, int splat) {
    `Thread.new(a) { |x| }`, and a `resume` of a Fiber
    made with one, `Fiber.new { |x| }.resume(a)` or through a local only ever
    written so; -1 for another call. */
-int an_fiber_new_block(Compiler *c, int v) {
+static int an_fiber_new_block(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
   if (v < 0 || nt_kind(nt, v) != NK_CallNode || !sp_streq(nt_str(nt, v, "name"), "new")) return -1;
   int r = nt_ref(nt, v, "receiver"), b = nt_ref(nt, v, "block");
   if (r < 0 || nt_kind(nt, r) != NK_ConstantReadNode || !sp_streq(nt_str(nt, r, "name"), "Fiber")) return -1;
   return b >= 0 && nt_kind(nt, b) == NK_BlockNode ? b : -1;
 }
-int an_thread_arg_block(Compiler *c, int n) {
+static int an_thread_arg_block(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, n, "name");
   int r = nt_ref(nt, n, "receiver");
@@ -37698,7 +37698,7 @@ static int nullable_elem_ivar(Compiler *c, int at, ClassInfo **out) {
 /* An array method whose result elements are the receiver's own, so element
    nilability passes straight through it. `compact` is deliberately absent: it
    is what REMOVES the nils. */
-int elem_preserving_call(const char *nm) {
+static int elem_preserving_call(const char *nm) {
   static const char *const N[] = { "select", "filter", "reject", "sort", "sort_by",
                                    "uniq", "reverse", "rotate", "take", "drop",
                                    "take_while", "drop_while", "shuffle", "to_a",

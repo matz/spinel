@@ -1250,7 +1250,7 @@ int slot_take(Compiler *c, LocalVar *lv, TyKind t, int node) {
 }
 
 /* Is node a read of a local or parameter that a Range was written into? */
-int local_range_held(Compiler *c, int node) {
+static int local_range_held(Compiler *c, int node) {
   if (node < 0 || nt_kind(c->nt, node) != NK_LocalVariableReadNode) return 0;
   Scope *s = comp_scope_of(c, node);
   const char *nm = nt_str(c->nt, node, "name");
@@ -2874,7 +2874,7 @@ int comp_ty_is_timesub(Compiler *c, TyKind t) {
 }
 /* The builtin cid's chain embeds as the flag the comp_arysub_answer family
    takes: 0 Array, 1 Hash, 2 String */
-int comp_arysub_str_boxed(const char *n) {
+static int comp_arysub_str_boxed(const char *n) {
   return an_str_mutator_name(n) || sp_streq(n, "<<") || sp_streq(n, "concat") ||
          sp_streq(n, "replace") || sp_streq(n, "clear") || sp_streq(n, "prepend") ||
          sp_streq(n, "insert") || sp_streq(n, "[]=") || sp_streq(n, "freeze") ||
@@ -3128,7 +3128,7 @@ int comp_builtin_kind_reopen_mi(Compiler *c, int id, TyKind t, const char *name)
    (comp_builtin_kind_reopen_mi for some kind). A yield site typed per site
    needs every site's answer once one of them is a reopen's, which the
    per-site table (ty_recv_builtin_result) does not carry for most names. */
-int comp_builtin_name_reopened(Compiler *c, int id, const char *name) {
+static int comp_builtin_name_reopened(Compiler *c, int id, const char *name) {
   static const TyKind kinds[] = { TY_INT, TY_FLOAT, TY_STRING, TY_SYMBOL, TY_INT_ARRAY, TY_STR_INT_HASH };
   if (!name) return 0;
   for (size_t k = 0; k < sizeof(kinds) / sizeof(kinds[0]); k++)
@@ -3363,7 +3363,7 @@ int comp_sg_const_candidates(Compiler *c, int class_id, const char *base, int *o
 }
 
 /* Stage-1 fold: the accessor holds a single distinct constant program-wide. */
-int comp_sg_const_binding(Compiler *c, int class_id, const char *base) {
+static int comp_sg_const_binding(Compiler *c, int class_id, const char *base) {
   int cand[32];
   int n = comp_sg_const_candidates(c, class_id, base, cand, 32);
   return n == 1 ? cand[0] : -1;
@@ -4052,7 +4052,7 @@ int comp_name_is_sg_alias_only(Compiler *c, int class_id, const char *name) {
   return sg;
 }
 
-const char *comp_resolve_alias_at(Compiler *c, int class_id, const char *name, int *start_cls) {
+static const char *comp_resolve_alias_at(Compiler *c, int class_id, const char *name, int *start_cls) {
   return comp_resolve_alias_ex(c, class_id, name, start_cls, NULL);
 }
 

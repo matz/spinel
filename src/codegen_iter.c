@@ -265,7 +265,7 @@ int local_is_handle(Compiler *c, int a) {
   return repr_of_slot(c, lv).handle;
 }
 /* --share-strings: a read of an ivar whose slot is the rule's handle */
-int ivar_read_is_handle(Compiler *c, int a) {
+static int ivar_read_is_handle(Compiler *c, int a) {
   if (a < 0 || nt_kind(c->nt, a) != NK_InstanceVariableReadNode) return 0;
   HolderRef h;
   return holder_of_node_slot(c, a, &h) && h.idx >= 0 && repr_of_ivar(c, h.cid, h.idx).share;

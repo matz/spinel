@@ -32,7 +32,6 @@ int sp_pre_define_count(void);
 const char *sp_pre_define_name(int idx);
 const SpPreVal *sp_pre_define_val(int idx);
 int sp_pre_define_index(const char *name, size_t len);
-int sp_pre_is_builtin_ruby_const(const char *name, size_t len);
 
 /* Look up a provably fixed compile-time constant (RUBY_ENGINE, RUBY_PLATFORM,
  * RUBY_VERSION, or a non-shadowed -D constant). Returns 1 if resolved. */

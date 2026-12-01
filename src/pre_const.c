@@ -38,7 +38,7 @@ int sp_pre_target_platform_known(void) {
   return g_target_platform[0] != '\0' && strstr(g_target_platform, "unknown") == NULL;
 }
 
-int sp_pre_is_builtin_ruby_const(const char *name, size_t len) {
+static int sp_pre_is_builtin_ruby_const(const char *name, size_t len) {
   static const char *const k_consts[] = {
     "RUBY_ENGINE", "RUBY_PLATFORM", "RUBY_VERSION", "RUBY_ENGINE_VERSION",
     "RUBY_RELEASE_DATE", "RUBY_REVISION", "RUBY_PATCHLEVEL",

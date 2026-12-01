@@ -560,7 +560,7 @@ static void udc_build(Compiler *c) {
    the thread itself, not the arrays' joined String (#4466 gave the dispatch
    the arm; the call's type still said String, so the thread came back as
    "" and `t.join.value` had nothing to ask). Cached per node table. */
-int an_program_spawns_threads(Compiler *c) {
+static int an_program_spawns_threads(Compiler *c) {
   static const NodeTable *cached_nt = NULL;
   static int cached_count = -1, cached = 0;
   const NodeTable *nt = c->nt;
@@ -3489,7 +3489,7 @@ static int an_reopen_head_call(Compiler *c, int id, int recv, TyKind *out) {
 /* A boxed receiver's call of a name no builtin class owns that the program
    defines on Object: the poly dispatch's default arm (the plan keeps the
    builtin's names there, so does this reader). */
-int object_reopen_answers(Compiler *c, int call_id, TyKind *out) {
+static int object_reopen_answers(Compiler *c, int call_id, TyKind *out) {
   const char *name = nt_str(c->nt, call_id, "name");
   if (!name || builtin_object_method_known(name)) return 0;
   int oci = comp_core_class(c, CORE_OBJECT);
@@ -13526,7 +13526,7 @@ int an_ary_viewed(Compiler *c, int id) { return id >= 0 && id < c->ary_viewed_ca
    boxes those (sp_promote_rat_box). */
 static unsigned char *g_rat_boxed;
 static int g_rat_boxed_cap;
-void an_rat_boxed_mark(int id) {
+static void an_rat_boxed_mark(int id) {
   if (id >= g_rat_boxed_cap) {
     int cap = g_rat_boxed_cap ? g_rat_boxed_cap : 1024;
     while (cap <= id) cap *= 2;
@@ -13540,7 +13540,7 @@ int an_rat_boxed(int id) { return id >= 0 && id < g_rat_boxed_cap && g_rat_boxed
 /* Is node n a Rational: one typed so, or one --int-overflow=promote holds
    boxed (an_rat_value)? infer reads it through infer_type, codegen through
    its settled type. */
-int an_rat_operand(Compiler *c, int n, int infer) {
+static int an_rat_operand(Compiler *c, int n, int infer) {
   TyKind t = infer ? infer_type(c, n) : comp_ntype(c, n);
   return t == TY_RATIONAL || (t == TY_POLY && an_rat_value(c, n));
 }

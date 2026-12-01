@@ -22,7 +22,6 @@ typedef struct {
 
 void sbuf_init(sbuf_t *s);
 void sbuf_free(sbuf_t *s);
-void sbuf_grow(sbuf_t *s, size_t need);
 void sbuf_append(sbuf_t *s, const char *src, size_t n);
 void sbuf_append_cstr(sbuf_t *s, const char *src);
 void sbuf_set(sbuf_t *s, const char *src, size_t n);
@@ -30,7 +29,6 @@ void sbuf_set(sbuf_t *s, const char *src, size_t n);
 /* The qualified names ("_"-joined) of the classes and modules declared,
  * against which an unqualified type name is resolved (#656). */
 void known_names_add(const char *name, size_t n);
-bool known_names_has(const char *name);
 
 /* The type aliases declared (`type name = T`), by qualified name
  * ("_"-joined, as the classes are), each with the seed tag its type maps
@@ -38,8 +36,6 @@ bool known_names_has(const char *name);
  * and maps to the tag; a name not declared is out of the subset, and a
  * declared one with no tag yet is unresolved (the flag is set, and the
  * caller may try again later). alias_count is the aliases with a tag. */
-void alias_declare(const char *name);
-void alias_add(const char *name, const char *tag);
 const char *alias_find(const char *name);
 size_t alias_count(void);
 void alias_qualify_name(rbs_parser_t *p, rbs_type_name_t *tn, const char *scope, sbuf_t *out);

@@ -101,10 +101,8 @@ extern SpBuildModes g_mode;
 #define g_gc_none      (g_mode.gc_none)
 #define g_plan_check   (g_mode.plan_check)
 #define g_arm_check    (g_mode.arm_check)
-void an_rat_boxed_mark(int id);
 int an_rat_boxed(int id);
 int an_rat_value(Compiler *c, int n);
-int an_rat_operand(Compiler *c, int n, int infer);
 int an_step_rat_bound(Compiler *c, int id, int infer);
 int an_range_step_rat(Compiler *c, int id, int infer);
 /* is a def's value (the Symbol it names) used? par: an_parent_map */
@@ -791,7 +789,6 @@ void elab_check_visibility(Compiler *c);   /* SPINEL_ELAB_CHECK: after all scope
    point; ELAB_NO when none follows, so it stays to the end; ELAB_UNKNOWN
    when node is no version there or has no point, or the next version may
    not run or runs in another region */
-int elab_version_end(Compiler *c, int cls, const char *name, int sg, int node, LoadPoint *end);
 /* ...and is that version on cls's singleton (cls's history of `name` on its
    class side), not its instance side? */
 int elab_version_on_singleton(Compiler *c, int cls, const char *name, int node);
@@ -1359,7 +1356,6 @@ int lower_rows_check(const NodeTable *nt);   /* SPINEL_LOWER_ROWS_CHECK: the par
 int an_prog_never_gives(const char *nm, int defs);
 int an_prog_names_method(const char *nm);
 /* Kernel itself as call id's constant receiver (analyze_util.c) */
-int an_kernel_const_recv(Compiler *c, int id, int recv, int fresh);
 int an_kernel_backtick_recv(Compiler *c, int id, int recv, int fresh, int in_default);
 int *an_blank_slates_lacking(Compiler *c, const char *name, int *n);
 /* The argument shape of a `super` in a ` override (analyze_util.c) */
@@ -1413,16 +1409,13 @@ typedef struct {
   int argc1;             /* the call's count of plain positional arguments, plus one; 0 if not known */
 } DynReach;
 /* A keyword-hash element's Symbol key, and its value node in *val. */
-const char *dyn_kw_elem_key(Compiler *c, int el, int *val);
 int dyn_call_site(Compiler *c, int n);
 void dyn_call_reach(Compiler *c, int n, int k, DynReach *r);
 void dyn_value_reach(Compiler *c, int v, int k, DynReach *r);
 int dyn_yield_site(Compiler *c, int y);
-void dyn_yield_reach(Compiler *c, int y, int k, DynReach *r);
 int dyn_yield_live(Compiler *c, int mi, int k);
 typedef struct { int unknown, app, keeps, n; TyKind ty[4]; } DynParams;
 void dyn_blk_params(Compiler *c, int mi, int k, DynParams *out);
-int dyn_open_site(Compiler *c, int n, int *shift);
 /* The code under node may append to local vn in place, or hand it to a
    parameter that appends to it: 1 also for a subtree too deep to be walked
    to the bottom */
@@ -1432,9 +1425,7 @@ int refl_im_params_call(Compiler *c, int id);
    parameter (#6179): the initialize methods a call reaches, the argument
    one binds to a parameter, and whether the initialize appends to it. */
 int ctor_call_targets(Compiler *c, int u, int *first, int *boxed, int *out, int cap);
-int ctor_param_arg(Compiler *c, Scope *m, int u, int first, int j);
 int ctor_param_reads_only(Compiler *c, int mi, int j);
-int ctor_arg_in_splat(Compiler *c, int u, int a);
 int an_indexed_each_source(const NodeTable *nt, int recv);
 void an_node_dir(const NodeTable *nt, int id, char *dir, size_t cap);
 const char *an_memo_reader_ivar(Compiler *c, int mi);
@@ -1450,7 +1441,6 @@ TyKind infer_type(Compiler *c, int id);
    Used by rt_probe_answer (analyze_desugar.c) for a respond_to? probe on
    one of these names, which the one-shot rewrites that actually type
    them never reach (K-026 cause A). */
-int enum_builtin_responds(Compiler *c, int id, const char *name, TyKind rt);
 int rt_probe_answer(Compiler *c, int id, int *yes);   /* the respond_to? probes' answer: 1 when a probe types or a builtin receiver has the name (*yes); 0 where none was synthesized */
 int enum_unrename(NodeTable *nt, int id);
 /* empty infer_type's memo of earlier queries' answers: the start or end of
@@ -1515,7 +1505,6 @@ int nullable_int_elem_array(Compiler *c, int node);
 /* an Array literal with an element and no splat: it is never empty */
 int array_literal_filled(const NodeTable *nt, int v);
 int elem_nil_reach_expr(Compiler *c, int v);
-TyKind tuple_elem_read_type(Compiler *c, int node);
 TyKind tuple_elem_read_unboxed(Compiler *c, int node);
 
 /* Re-infer every node of the subtree at `id` (children first), refreshing the
@@ -1640,7 +1629,6 @@ const char *block_kwrest_name(Compiler *c, int block);
 int block_opt_default(Compiler *c, int block, int idx);
 const char *block_keyword_name(Compiler *c, int block, int idx);
 int block_keyword_node(Compiler *c, int block, int idx);
-int block_rest_node(Compiler *c, int block);
 int block_keyword_default(Compiler *c, int block, int idx);
 
 /* True if `id` is a `proc {}` / `lambda {}` / `Proc.new {}` literal (a CallNode
@@ -1693,7 +1681,6 @@ const char *an_value_methods_class(Compiler *c, int recv, TyKind rt, const char 
 const char *an_value_methods_class_at(Compiler *c, int id, int recv, TyKind rt, const char *name, int argc,
                                       const int *argv);
 int an_class_method_list_foldable(Compiler *c, const char *name, int recv, int argc, const int *argv);
-int ewo_memo_passed_to_callable_at(Compiler *c, int callid, int pidx);
 
 /* Class index when a receiverless instance_eval/exec resolves to self, else -1. */
 int ie_implicit_self_class(Compiler *c, int id);
@@ -1859,7 +1846,6 @@ int gather_reaches(Compiler *c, Scope *m, const int *argv, int pos_argc, int gat
    parameter, no `**kwrest`, no `**nil`) and `s` declares one: CRuby
    passes them as keywords, which such a method takes positionally. */
 int zsuper_kw_positional(Compiler *c, Scope *s, Scope *pm);
-int an_thread_arg_block(Compiler *c, int n);
 int std_stream_boxed(Compiler *c, const char *nm);   /* $stdout/$stderr may hold a non-IO */
 int gvar_has_write(Compiler *c, const char *name);   /* is global name (no `$`) assigned anywhere */
 int std_stream_assigned(Compiler *c, const char *nm);   /* ... or is assigned at all */

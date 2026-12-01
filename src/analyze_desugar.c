@@ -4402,7 +4402,7 @@ int desugar_array_op_to_ary(Compiler *c) {
 }
 
 /* (analyze_internal.h) */
-int masgn_nests(const NodeTable *nt, int id) {
+static int masgn_nests(const NodeTable *nt, int id) {
   static const char *const arrs[] = { "lefts", "rights" };
   for (int a = 0; a < 2; a++) {
     int n = 0;
@@ -21629,7 +21629,7 @@ int enum_unrename(NodeTable *nt, int id) {
    which is the question respond_to? actually asks -- does the TYPE have
    this method -- not whether this one analysis-only probe happens to
    have been rewritten. */
-int enum_builtin_responds(Compiler *c, int id, const char *name, TyKind rt) {
+static int enum_builtin_responds(Compiler *c, int id, const char *name, TyKind rt) {
   if (!name) return 0;
   if ((sp_streq(name, "transform_keys!") || sp_streq(name, "transform_values!")) && ty_is_hash(rt)) return 1;
   if (builtin_enum_name_index(name) < 0) return 0;
@@ -28731,7 +28731,7 @@ void incl_subst(const Compiler *c, NodeTable *nt, int node, const InclSubst *is,
 }
 
 /* fr, comma-joined names, with those of locals after them */
-char *incl_frame_add(char *fr, const char *locals) {
+static char *incl_frame_add(char *fr, const char *locals) {
   size_t l = strlen(fr);
   fr = sp_xrealloc(fr, l + strlen(locals) + 2);
   snprintf(fr + l, strlen(locals) + 2, "%s%s", l ? "," : "", locals);

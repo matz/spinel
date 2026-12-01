@@ -40,12 +40,10 @@ int ie_kernel_global(const char *n);
 extern int g_ivn_entries_hold;
 
 /* Forward declarations for FFI helpers defined later in this file. */
-const char *ffi_arg_str(const NodeTable *nt, int nid);
 int ffi_arg_int(const NodeTable *nt, int nid);
 TyKind ffi_spec_to_ty(const char *spec);
 int ffi_find_func(Compiler *c, const char *mod, const char *name);
 /* `Fiber.new { }`'s block, or -1 */
-int an_fiber_new_block(Compiler *c, int v);
 int ffi_find_buf(Compiler *c, const char *mod, const char *name);
 int ffi_find_reader(Compiler *c, const char *mod, const char *name);
 int ffi_find_writer(Compiler *c, const char *mod, const char *name);
@@ -212,7 +210,6 @@ const char *an_regex_lit_src(Compiler *c, int nid);
 int str_in(const char *s, const char *const *set);
 /* array element facts analyze.c's Integer/Float Array marks and the nil
    fact's pointer Array marks (analyze_nil.c) share */
-int elem_preserving_call(const char *nm);
 int slice_read_call(Compiler *c, int call);
 int mutated_array(Compiler *c, int recv);
 int array_mutation_stores(Compiler *c, int call, int strict, int *from, int *to, int *elems);
@@ -289,7 +286,6 @@ int an_arg_is_shared_handle(Compiler *c, int node);
 int an_range_index(Compiler *c, int n);
 /* Last statement of a scope's body, or -1. */
 int scope_body_last(Compiler *c, int mi);
-int scope_block_given_tail(Compiler *c, Scope *sc);
 int scope_block_given_else_last(Compiler *c, Scope *sc);
 /* ...or the begin a def's own rescue makes its body (analyze_util.c). */
 int scope_body_value(Compiler *c, int mi);
@@ -384,7 +380,6 @@ extern int g_yvt_unify_all;
 TyKind method_call_ret(Compiler *c, int mi, int call_id);
 /* A program's own Object method serving a call on a boxed receiver, for a
    name the builtin surface lacks (see analyze_infer.c). */
-int object_reopen_answers(Compiler *c, int call_id, TyKind *out);
 int sclass_value_call(Compiler *c, int id);   /* analyze_infer.c */
 /* is_proc_constant / is_proc_literal are declared in analyze.h (codegen needs them). */
 /* 1 if `id` is any proc-creating literal: a proc/lambda/Proc.new call (above)
@@ -440,9 +435,7 @@ void collect_def_params(Compiler *c, int def_id, Scope *s);
    the program) declares, a helper no call of the program names (the space
    in its name, name_is_synth_method), its scope walked, reached when run */
 int synth_def_scope(Compiler *c, int k, const char *name, int def, int run);
-char *dm_lit_str(Compiler *c, int lit);
 char *dm_eval_name(Compiler *c, int node, const char *bv, int lit);
-TyKind dm_lit_type(Compiler *c, int lit);
 const char *builtin_class_of_type(TyKind t);
 int object_fallback_class_of_type(TyKind t);
 /* Whether method `m` can take call `call_id`'s arguments (analyze_pass.c) */
@@ -539,7 +532,6 @@ void register_undefs(Compiler *c);
 void register_removes(Compiler *c);
 int is_c_ident(const char *s);
 void register_globals_consts(Compiler *c);
-const char *ffi_arg_str(const NodeTable *nt, int nid);
 int ffi_arg_int(const NodeTable *nt, int nid);
 TyKind ffi_spec_to_ty(const char *spec);
 void register_ffi_decls(Compiler *c);
@@ -765,9 +757,7 @@ void kw_key_inspect(const char *kn, int is_sym, char *out, size_t n);
 /* A range endpoint that is the infinite Float constant (analyze_infer.c). */
 int infer_end_is_float_inf(Compiler *c, int right);
 int propagate_prep_params(Compiler *c);
-int an_program_spawns_threads(Compiler *c);
 int infer_default_param_types(Compiler *c);
-int is_string_only_method(const char *m);
 int infer_params_from_ivar_hash_ops(Compiler *c);
 int infer_hash_params(Compiler *c);
 int infer_array_params(Compiler *c);
@@ -1140,7 +1130,6 @@ int desugar_masgn_to_ary(Compiler *c);
 int desugar_masgn_class_setters(Compiler *c);
 /* Does multiple assignment (or nested target list) id destructure into a
    nested target list? */
-int masgn_nests(const NodeTable *nt, int id);
 int widen_shared_cmp_params(Compiler *c);
 int widen_default_cmp_eq_params(Compiler *c);
 int widen_block_key_cmp_params(Compiler *c);
@@ -1335,7 +1324,6 @@ typedef struct {
 void incl_subst(const Compiler *c, NodeTable *nt, int node, const InclSubst *is, int self_mod);
 void incl_emit_stmt(const NodeTable *nt, int s, int **out, int *no, int *cap, char **frame);
 void incl_detach_shell(NodeTable *nt, int node, const int *out, int no);   /* an unwrapped container lets its statements go */
-char *incl_frame_add(char *fr, const char *locals);
 int incl_hook_called(const NodeTable *nt, int body, const char *param);
 int incl_hook_returns(const NodeTable *nt, int node);   /* a `return` that leaves the hook */
 int desugar_struct_block_anonymous(Compiler *c);
@@ -1362,7 +1350,6 @@ int cr_ty_builtin_value(Compiler *c, TyKind t);
 void compute_reachable(Compiler *c, int typed);
 void refuse_native_singleton_reopen(Compiler *c, Scope *s);
 void compute_instantiated(Compiler *c, int early);
-int aname_has(ANameSet *s, const char *nm);
 void aname_add(ANameSet *s, const char *nm);
 void a_collect_alias_used(Compiler *c, int id, ANameSet *out, int depth);   /* names a closure reads through a lazy chain local */
 /* (ANameHash: compiler.h) */
@@ -1433,7 +1420,6 @@ typedef struct YvtIndex YvtIndex;
 int an_scopes_named_first(Compiler *c, const char *nm);
 int an_scopes_named_next(Compiler *c, const char *nm, int s);
 int an_scopes_named_top_def(Compiler *c, const char *nm);
-void a_mark_subtree(Compiler *c, int id, char *inproc);
 void a_collect_used(Compiler *c, int id, ANameSet *out);
 int a_proc_params_node(Compiler *c, int create);
 int a_proc_body(Compiler *c, int create);
@@ -1444,9 +1430,6 @@ int scope_creates_returning_proc(Compiler *c, int si);
 int a_proc_create_or_lifted(Compiler *c, int id);
 int an_mark_kept_blocks(Compiler *c);
 void mark_proc_captures(Compiler *c);
-void bigint_scan_body(const NodeTable *nt, int id, char ***names, int *n, int *cap);
-void detect_bigint_loop_vars(Compiler *c);
-void propagate_bigint_cascade(Compiler *c);
 void mark_ie_subtree(Compiler *c, int node, int cls);
 void build_ie_map(Compiler *c);
 int ie_block_body(Compiler *c, int blk);
@@ -1468,11 +1451,9 @@ int ie_class_of(Compiler *c, int node);
 int ie_own_class_of(Compiler *c, int node);
 /* Is the node in an instance_eval/exec block whose receiver this round has not typed yet? */
 int ie_pending_node(Compiler *c, int node);
-int blkp_params_node(Compiler *c, int create);
 int blkp_binds_param(Compiler *c, int create, const char *name);
 void qc_collect_writes(Compiler *c, int node, char (*path)[64], int depth, QCWrite **ws, int *n, int *cap);
 int qc_read_chain(const NodeTable *nt, int node, char (*chain)[64], int *abs_anchor);
-void qc_qualified_name(char *out, size_t cap, const QCWrite *w);
 void qc_collect_class_writes(Compiler *c, int node, char (*path)[64], int depth, QCWrite **ws, int *n, int *cap);
 void qualify_colliding_classes(Compiler *c);
 void qualify_colliding_reads(Compiler *c);

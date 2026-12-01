@@ -730,7 +730,6 @@ int cplan_vis_cell_after(Compiler *c, int id, int k, const LocalVar **g, int *v,
    brings Kernel into it at run time (cplan_class_kernel: KERN_CELL), and whether the class method of scope index
    scope holds an include that writes the cells of several classes by the receiving class, which the method then
    takes (cmethod_takes_self_cls). */
-void cplan_kernel_cell_name(int cls, char out[32]);
 int cplan_kern_site_by_class(Compiler *c, int scope);
 /* elab_class_kernel with the cells: KERN_CELL for a class whose chain lacks Kernel and holds a class or module an
    include of the program may bring Kernel into at run time */
@@ -1542,7 +1541,6 @@ int cplan_string_may_undef(Compiler *c, const char *name);
 void cplan_chain_undef_hold(int on);
 /* Does this call's String arm reach the original builtin before a reopen,
    or after a guard has excluded the undef? */
-int cplan_string_builtin_fallback(Compiler *c, int id, const char *name);
 /* The pre-arm a boxed base String can take at this call. */
 typedef enum { CP_STR_NONE, CP_STR_BUILTIN, CP_STR_UNDEF } PolyStringArm;
 PolyStringArm cplan_poly_string_arm(Compiler *c, int id, const char *name);
@@ -1661,7 +1659,6 @@ PolyPlan cplan_poly_face(Compiler *c, int id);
    pa_resume(frame) drops frames a probe abandoned above it, before the
    switch observes again. */
 int  pa_begin(int id);
-int  pa_current(void);
 void pa_resume(int frame);
 void pa_drop(int frame);     /* a dispatch that declined after opening its frame */
 void pa_flags(unsigned flags);
@@ -1965,7 +1962,6 @@ typedef struct { BareKind kind; int mi; unsigned char vcall, priv, held, own; } 
 enum { BARE_SELF_ANY = -1, BARE_SELF_MAIN = -2, BARE_SELF_CLASS0 = -16 };
 /* the self that is program class k itself, and its class */
 int bare_self_of_class(int k);
-int bare_self_class_side(int self);
 BareArm cplan_bare_arm(Compiler *c, int id, int self);
 /* Does the bare form of call id render self right: by a method of the program's the call's name finds
    (BA_TOP, or BA_CLASS with a method scope), no accessor (the dispatch arms none), no builtin above self's chain
@@ -2151,7 +2147,6 @@ int cplan_bare_site(Compiler *c, int id);
 int cplan_bare_settled(Compiler *c, int id, int self);
 /* Does the subtree at id hold a call cplan_missing answers, in a block or
    an operand alike? */
-int cplan_subtree_missing(Compiler *c, int id);
 /* Does any call of the program find no method where it runs
    (cplan_missing)? Asked once, then remembered. */
 int cplan_program_missing(Compiler *c);
@@ -2392,7 +2387,6 @@ int cplan_slot_may_hold(Compiler *c, int k, int cid);
    (a `C.singleton_methods` on a constant, list_cells_shape; *own for the `(false)` form); -1 for any other. The
    survey asks each name it may list the entry a call there would take (cplan_presence_asks), so that
    cplan_list_cells gives its cells. */
-int cplan_list_class(Compiler *c, int id, int *own);
 /* The class self is at node id, as a site of the program's body of code: the class of the class method it is in (that
    method's scope in *cm), or the class whose body holds it where no block rebinds self (an instance_eval or class_eval
    block's self is its receiver, self_class_body); -1 for an instance method, a block the plan cannot prove keeps the
@@ -2414,7 +2408,6 @@ int cplan_self_list_class(Compiler *c, int id, int recv, const char *name, const
    class method). The survey asks each name of these classes (presence_asks), and the emitter lists each. */
 enum { CSL_CMETHOD = 1, CSL_DYN = 2, CSL_SPLICE = 4 };
 /* The CSL_* form of the class method *cm a list is in (0 for a class body or no method). */
-unsigned cplan_self_list_form(Compiler *c, const Scope *cm);
 int cplan_self_list_classes(Compiler *c, int id, int recv, const char *name, int *ks, int *ci, unsigned *form);
 /* The cells that answer whether list id lists method `name` of cls on side (CT_CMETHOD for a class-side list,
    CT_OWN for its own versions), or a method_defined? kin there finds it: the cells cplan_cmethod_presence

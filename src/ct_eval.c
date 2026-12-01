@@ -34,7 +34,7 @@ int ct_same_string(const CtVal *a, const CtVal *b) {
   return a->k == CT_VALUE && b->k == CT_VALUE && a->mv.k == MV_STR && b->mv.k == MV_STR && a->mv.s == b->mv.s;
 }
 
-void ct_env_relied(CtEnv *e, const char *meth) {
+static void ct_env_relied(CtEnv *e, const char *meth) {
   for (int i = 0; i < e->nrelied; i++)
     if (e->relied[i].after == e->nfx && strcmp(e->relied[i].name, meth) == 0) return;
   e->relied = ct_grow(e->relied, &e->crelied, e->nrelied + 1, sizeof *e->relied);

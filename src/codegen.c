@@ -487,7 +487,7 @@ static int poll_scope_short(Compiler *c, int t) {
    such a one is entered through the region-marking wrapper; a short one is
    left as it is (it never polled, and a wrapper per call costs more than it
    runs). */
-int poll_pure_wrapped(Compiler *c, int si) {
+static int poll_pure_wrapped(Compiler *c, int si) {
   return poll_pure_method(c, si) && (poll_scope_on_cycle(c, si) || poll_has_loop(c->nt, c->scopes[si].body));
 }
 /* Is a while / until loop pure: its condition and body (no return) */
@@ -3408,7 +3408,7 @@ int operand_may_change_string(Compiler *c, int n) {
 
 /* --share-strings: is v (parentheses aside) a call, not run yet, whose
    every target publishes the handle of a String the rule shares? */
-int call_publishes_shared_handle(Compiler *c, int v) {
+static int call_publishes_shared_handle(Compiler *c, int v) {
   int u = nt_paren_single(c->nt, v);
   return u >= 0 && nt_kind(c->nt, u) == NK_CallNode && !arg_ran_first(v, 0) &&
          !arg_ran_first(u, 0) && repr_of(c, u).strbuf_src == RS_NONE && repr_call_returns_handle(c, u);
@@ -3927,7 +3927,7 @@ static void setjmp_written_names_under(Compiler *c, int id, int in, char ***name
    after another, so the walk is made once a body and its answer kept. The
    list holds the nodes' own name strings, so it is kept for one version of
    the table: a rename rewrites a name in place. */
-int proc_local_needs_volatile(Compiler *c, int create, LocalVar *lv) {
+static int proc_local_needs_volatile(Compiler *c, int create, LocalVar *lv) {
   static const NodeTable *for_nt = NULL;
   static unsigned for_version = 0;
   static int for_blk = -1, n = 0, cap = 0, all = 0;
@@ -5882,7 +5882,7 @@ int visible_cls_id(Compiler *c, int k) {
 /* Whether a slot of user class `cid` can hold an object whose cls_id is not
    the class Ruby sees: `cid` is a singleton class or the Object stand-in, or
    one of its subclasses is a singleton class. */
-int cls_id_masquerades(Compiler *c, int cid) {
+static int cls_id_masquerades(Compiler *c, int cid) {
   if (cid < 0 || cid >= c->nclasses) return 0;
   for (int k = 0; k < c->nclasses; k++) {
     if (visible_cls_id(c, k) == k) continue;
@@ -8698,7 +8698,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
 
 /* Collect the local names WRITTEN in the proc body subtree (the proc's own
    locals), not descending into nested blocks. */
-void proc_collect_locals(Compiler *c, int id, NameSet *locals) {
+static void proc_collect_locals(Compiler *c, int id, NameSet *locals) {
   if (id < 0) return;
   NodeKind ty_k = nt_kind(c->nt, id);
   if (ty_k == NK_NONE) return;
@@ -9081,7 +9081,7 @@ int proc_post_count(Compiler *c, int create) {
   int n = 0; nt_arr(c->nt, pn, "posts", &n);
   return n;
 }
-const char *proc_post_name(Compiler *c, int create, int idx) {
+static const char *proc_post_name(Compiler *c, int create, int idx) {
   int pn = proc_params_node(c, create);
   if (pn < 0) return NULL;
   int n = 0; const int *posts = nt_arr(c->nt, pn, "posts", &n);
@@ -9098,13 +9098,13 @@ int proc_opt_count(Compiler *c, int create) {
   int n = 0; nt_arr(c->nt, pn, "optionals", &n);
   return n;
 }
-const char *proc_opt_name(Compiler *c, int create, int idx) {
+static const char *proc_opt_name(Compiler *c, int create, int idx) {
   int pn = proc_params_node(c, create);
   if (pn < 0) return NULL;
   int n = 0; const int *opts = nt_arr(c->nt, pn, "optionals", &n);
   return idx < n ? nt_str(c->nt, opts[idx], "name") : NULL;
 }
-int proc_opt_value(Compiler *c, int create, int idx) {
+static int proc_opt_value(Compiler *c, int create, int idx) {
   int pn = proc_params_node(c, create);
   if (pn < 0) return -1;
   int n = 0; const int *opts = nt_arr(c->nt, pn, "optionals", &n);
@@ -9307,7 +9307,7 @@ int proc_body_has_return(Compiler *c, int id) {
    that `return` must return from the method that created the proc, so the proc
    longjmps to the home method's proc-return frame instead of returning locally.
    Lambdas and bare blocks are excluded (their `return` is local / inlined). */
-int proc_does_nonlocal_return(Compiler *c, int create) {
+static int proc_does_nonlocal_return(Compiler *c, int create) {
   NodeKind ck = nt_kind(c->nt, create);
   /* The dispatch lift hands us the BlockNode itself; the lifted-ness is a
      property of the call that owns it. */
@@ -9366,7 +9366,7 @@ int scope_creates_returning_proc(Compiler *c, int si) {
    single exception of sp_StrRange, whose two endpoints nothing marks
    anywhere -- an ivar's scan does not either, so that gap is wider than this
    function and is not closed here. */
-int fiber_cap_needs_root(TyKind t) {
+static int fiber_cap_needs_root(TyKind t) {
   if (ty_is_struct_valued(t)) return 0;
   return t == TY_STRING || t == TY_BIGINT || ty_is_array(t) || ty_is_obj_array(t) || ty_is_hash(t) ||
          ty_is_object(t) || t == TY_POLY || t == TY_PROC || t == TY_FIBER || t == TY_THREAD || t == TY_QUEUE || t == TY_MUTEX || t == TY_CONDVAR ||
@@ -12411,7 +12411,7 @@ int exc_reopen_initialize_above(Compiler *c, const char *from, int inclusive, in
 /* The initialize a `super` from the initialize of exception class ci reaches
    among those reopenings: a reopening continues at the builtin above it, a
    class of the program at the builtin it descends from, inclusive. */
-int exc_super_reopen_initialize(Compiler *c, int ci) {
+static int exc_super_reopen_initialize(Compiler *c, int ci) {
   int reopen = class_is_exc_reopen(c, ci);
   return exc_reopen_initialize_above(c, reopen ? c->classes[ci].name : exc_builtin_parent(c, ci), !reopen, ci);
 }
@@ -12889,7 +12889,7 @@ void emit_str_kind_test(Compiler *c, const char *name, StrOwnVis vis, Buf *b, co
    Array), -1 for a plain Array or anything else. sp_bsub_unbox is the
    checked unbox into a slot typed as one, as sp_poly_unbox_cls is for any
    other class. */
-void emit_arysub_machinery(Compiler *c, Buf *b) {
+static void emit_arysub_machinery(Compiler *c, Buf *b) {
   if (!program_has_arysub(c)) return;
   for (int k = 0; k < c->nclasses; k++)
     if (c->classes[k].ary_root > 0) buf_printf(b, "static void sp_%s__gc_scan(void *p);\n", c->classes[k].c_name);
@@ -12950,7 +12950,7 @@ const char *arysub_array_ctype(Compiler *c, int cid) {
    element payload (a poly Array installs its own once it outgrows its inline
    elements); the Array starts as a fresh one of its kind does. */
 static void emit_ivar_nil_inits(Compiler *c, Buf *b, ClassInfo *ci, const char *lv, const char *lead, const char *term);
-void emit_arysub_alloc(Compiler *c, ClassInfo *ci, Buf *b) {
+static void emit_arysub_alloc(Compiler *c, ClassInfo *ci, Buf *b) {
   int cid = (int)(ci - c->classes);
   if (ci->ary_root <= 0 || cid < 0) return;
   const char *at = arysub_array_ctype(c, cid), *cn = ci->c_name;
@@ -13165,7 +13165,7 @@ int class_needs_scan(ClassInfo *ci) {
    Covers the same type set as needs_root: a heap reference reachable only
    through an unscanned ivar would be swept out from under the object
    (poly ivars holding tree children were the canonical case). */
-void emit_class_scan(Compiler *c, ClassInfo *ci, Buf *b) {
+static void emit_class_scan(Compiler *c, ClassInfo *ci, Buf *b) {
   if (ci->is_native_class) return;  /* the package owns the struct + its GC scan */
   int cid = (int)(ci - c->classes);
   int is_exc_iv = cid >= 0 && comp_inst_ivar_count(ci) > 0 && class_is_exc_subclass(c, cid);
@@ -19734,7 +19734,7 @@ int g_exc_reinit_hook = 0;
 /* Emit the static regex-literal globals and, when g_re_init_needed, the
    sp_tu_init() that installs the symbol/regex/class/global-mark hooks and
    compiles the literals at startup. */
-void emit_regex_section(Compiler *c, Buf *b) {
+static void emit_regex_section(Compiler *c, Buf *b) {
   for (int i = 0; i < g_re_count; i++) {
     buf_printf(b, "static mrb_regexp_pattern *sp_re_pat_%d;\n", i);
   }

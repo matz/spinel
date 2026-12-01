@@ -3853,7 +3853,7 @@ void emit_complex_coerce(Compiler *c, int node, Buf *b) {
    TypeError "not a real" otherwise, once both are evaluated. The float casts
    of the plain arms met the struct and the C did not build. Declines (0)
    when no argument is statically a Complex. */
-int emit_complex_real_args(Compiler *c, const int *argv, int argc, int polar, Buf *b) {
+static int emit_complex_real_args(Compiler *c, const int *argv, int argc, int polar, Buf *b) {
   int any = 0;
   for (int k = 0; k < argc && k < 2; k++) {
     TyKind t = comp_ntype(c, argv[k]);
@@ -4350,7 +4350,7 @@ static int lazy_src_hoist_write(Compiler *c, int src) {
    transform it (min / max(0,-)); any element-count-changing stage (select,
    reject, filter, filter_map, flat_map, take_while, drop_while) makes it nil. An
    endless source is Float::INFINITY unless a take bounds it. (#2485) */
-int emit_lazy_size_expr(Compiler *c, int id, Buf *b) {
+static int emit_lazy_size_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *tname = nt_str(nt, id, "name");
   if (!tname || !sp_streq(tname, "size") || nt_ref(nt, id, "block") >= 0) return 0;
@@ -4456,7 +4456,7 @@ int emit_lazy_size_expr(Compiler *c, int id, Buf *b) {
    Int-typed throughout (source and every stage stay sp_int). Returns 1 if it
    handled the call. */
 /* `<lazy chain>.class` -> Enumerator::Lazy, without forcing the chain. */
-int emit_lazy_class_expr(Compiler *c, int id, Buf *b) {
+static int emit_lazy_class_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   if (!nm || !sp_streq(nm, "class") || nt_ref(nt, id, "block") >= 0) return 0;
@@ -5797,7 +5797,7 @@ static int exc_attrs_family_name(const char *cn) {
    the program's class ci with no initialize of its own, or (ci < 0) on the
    builtin `builtin`. A builtin of the KeyError family built so recorded no
    key or receiver unless the keywords give one. */
-void emit_exc_new_runtime_args(Compiler *c, int id, int ci, const char *builtin, int argc, const int *argv, Buf *b) {
+static void emit_exc_new_runtime_args(Compiler *c, int id, int ci, const char *builtin, int argc, const int *argv, Buf *b) {
   int te = ++g_tmp, attrs;
   Buf alloc; memset(&alloc, 0, sizeof alloc);
   const char *dim = "sp_Exception";
@@ -5892,7 +5892,7 @@ const char *exc_gated_acc_fn(const char *name) {
 }
 /* `Cls.new(...)` / `Cls.exception(...)` on a builtin class `cn` of the
    SystemCallError family, or 0 off it */
-int emit_syserr_family_new(Compiler *c, int id, const char *cn, int argc, const int *argv, Buf *b) {
+static int emit_syserr_family_new(Compiler *c, int id, const char *cn, int argc, const int *argv, Buf *b) {
   if (!is_syserr_family_name(cn)) return 0;
   if (sp_streq(cn, "SystemCallError")) {
     emit_syserr_call(c, id, "sp_syserr_new_v", "", argc, argv, b);
@@ -14223,7 +14223,7 @@ int emit_exc_sub_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp,
 }
 /* The same arm for `k.new(*args)`: the elements of the spread array `_t<tsa>`
    are the arguments; `pre` makes that array. */
-int emit_exc_sub_new_arm_splat(Compiler *c, int id, int ci, int tsa, const char *pre, int rt2, Buf *b) {
+static int emit_exc_sub_new_arm_splat(Compiler *c, int id, int ci, int tsa, const char *pre, int rt2, Buf *b) {
   char an[32], av[32], a0[96];
   snprintf(an, sizeof an, "_t%d->len", tsa);
   snprintf(av, sizeof av, "_t%d->data", tsa);
@@ -15086,7 +15086,7 @@ int emit_struct_kw_hash(Compiler *c, int kwh) {
    CRuby checks it (sp_kw_splat_check), which leaves in `ht` the hash the
    members read. With `kwh`, a member one of its literal keys names is
    given; with -1 every key is in the hash. */
-void emit_struct_kw_check(Compiler *c, ClassInfo *cls, int ht, int kwh) {
+static void emit_struct_kw_check(Compiler *c, ClassInfo *cls, int ht, int kwh) {
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "_t%d = sp_kw_splat_check(_t%d, (const char *const[]){", ht, ht);
   for (int a = 0; a < cls->nmembers; a++) buf_printf(g_pre, "%s\"%s\"", a ? ", " : "", cls->ivars[a] + 1);
@@ -31473,7 +31473,7 @@ static void emit_call_inner(Compiler *c, int id, Buf *b) {
 
 /* `require path` with one argument that is no String literal: its path is
    known only at run time (sp_require_computed) */
-int require_is_computed(const NodeTable *nt, int id) {
+static int require_is_computed(const NodeTable *nt, int id) {
   const char *cn = nt_str(nt, id, "name");
   if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0 || !cn || !sp_streq(cn, "require")) return 0;
   int ac = 0; const int *av = call_args(nt, id, &ac);

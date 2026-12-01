@@ -9658,7 +9658,7 @@ int elab_version_on_singleton(Compiler *c, int cls, const char *name, int node) 
 /* Where the version recorded at node in cls's history of `name` (its
    singleton's when sg) stops being that history's live entry: the next
    version's point. */
-int elab_version_end(Compiler *c, int cls, const char *name, int sg, int node, LoadPoint *end) {
+static int elab_version_end(Compiler *c, int cls, const char *name, int sg, int node, LoadPoint *end) {
   *end = (LoadPoint){ -1, -1, -1 };
   LoadRecord *r = c->lrec;
   const LrHist *h = r && r->recorded ? lr_hist(r, cls, sg, name, 0) : NULL;

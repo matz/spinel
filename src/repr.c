@@ -718,7 +718,7 @@ static void repr_set_class_facts(const Compiler *c, Repr *r, TyKind t) {
 
 /* The slot a leaf read names, when that slot is an oint: the local, the
    instance ivar with a nil bit, the oint static. */
-int repr_leaf_slot_is_opt(Compiler *c, int node) {
+static int repr_leaf_slot_is_opt(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, node);
   if (k == NK_LocalVariableReadNode) {

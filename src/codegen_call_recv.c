@@ -8545,7 +8545,7 @@ int emit_op_str_set_n(Compiler *c, const BopCtx *x, Buf *b) {
 /* One candidate of a start_with? against the subject in C variable `subj`:
    a Regexp (written inline, held in a value, or boxed) matches at index 0,
    anything else is a String prefix. */
-void emit_start_with_arg(Compiler *c, int arg, const char *subj, Buf *b) {
+static void emit_start_with_arg(Compiler *c, int arg, const char *subj, Buf *b) {
   TyKind at = comp_ntype(c, arg);
   if (re_lit_index(c, arg) >= 0)
     buf_printf(b, "sp_re_start_with(sp_re_pat_%d, %s)", re_lit_index(c, arg), subj);
@@ -18189,7 +18189,7 @@ static void emit_ivar_switch_key(Compiler *c, int tv, Buf *b) {
 
 /* the name argument as an sp_sym: a Symbol value as itself, a String
    interned, a boxed value by its tag (as a computed send's name is) */
-void emit_ivar_name_sym(Compiler *c, int arg, Buf *b) {
+static void emit_ivar_name_sym(Compiler *c, int arg, Buf *b) {
   TyKind st = comp_ntype(c, arg);
   if (st == TY_SYMBOL) emit_expr(c, arg, b);
   else if (st == TY_STRING) { buf_puts(b, "sp_sym_intern("); emit_expr(c, arg, b); buf_puts(b, ")"); }
@@ -18203,7 +18203,7 @@ void emit_ivar_name_sym(Compiler *c, int arg, Buf *b) {
 
 /* NameError for a name without its leading `@`, as CRuby raises before it
    looks anything up */
-void emit_ivar_name_check(const char *syv, Buf *b) {
+static void emit_ivar_name_check(const char *syv, Buf *b) {
   buf_printf(b, "if (sp_sym_to_s(%s)[0] != '@') sp_raise_cls(\"NameError\", "
                 "sp_sprintf(\"'%%s' is not allowed as an instance variable name\", sp_sym_to_s(%s))); ", syv, syv);
 }

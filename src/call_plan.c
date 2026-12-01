@@ -2811,7 +2811,7 @@ static int ver_kernel_row_behind(Compiler *c, int cls, const char *name) {
   return cls >= 0 && bop_kernel_answers(name, -1, 0) && elab_class_kernel(c, cls) == KERN_HAS;
 }
 /* See call_plan.h. */
-void cplan_kernel_cell_name(int cls, char out[32]) {
+static void cplan_kernel_cell_name(int cls, char out[32]) {
   snprintf(out, 32, "$__spinel_kern_%d", cls);
 }
 /* class cls's Kernel cell, registered as the version cells are: an Integer global the call plan made (ver_cell, which
@@ -5696,7 +5696,7 @@ int cplan_presence_class(Compiler *c, int id) {
 }
 static int cplan_presence_asks(Compiler *c, int id, int cls, const char *name);
 /* See call_plan.h. */
-int cplan_list_class(Compiler *c, int id, int *own) {
+static int cplan_list_class(Compiler *c, int id, int *own) {
   const NodeTable *nt = c->nt;
   if (list_cells_shape(nt, id) != 1) return -1;
   int ac = 0;
@@ -5821,7 +5821,7 @@ int cplan_self_list_class(Compiler *c, int id, int recv, const char *name, const
   return ci >= 0 && call_target(c, id, ci, name, CT_CMETHOD, NULL) < 0 ? ci : -1;
 }
 /* See call_plan.h. */
-unsigned cplan_self_list_form(Compiler *c, const Scope *cm) {
+static unsigned cplan_self_list_form(Compiler *c, const Scope *cm) {
   return cm ? CSL_CMETHOD | (cm->yields ? CSL_SPLICE : 0) | (cmethod_takes_self_cls(c, cm) ? CSL_DYN : 0) : 0;
 }
 int cplan_self_list_classes(Compiler *c, int id, int recv, const char *name, int *ks, int *ci_out, unsigned *form) {
@@ -9757,7 +9757,7 @@ int cplan_bare_default_nameerror(Compiler *c, int id) {
 }
 /* See call_plan.h. */
 int bare_self_of_class(int k) { return BARE_SELF_CLASS0 - k; }
-int bare_self_class_side(int self) { return self <= BARE_SELF_CLASS0 ? BARE_SELF_CLASS0 - self : -1; }
+static int bare_self_class_side(int self) { return self <= BARE_SELF_CLASS0 ? BARE_SELF_CLASS0 - self : -1; }
 int cplan_bare_site(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   /* (a call the compiler made for a builtin, builtin_only, reaches no method of self's: Kernel's row takes it) */
@@ -10339,7 +10339,7 @@ int cplan_bare_raises(Compiler *c, int id) {
   return nm && !core_method_name_any(nm) && !is_compiler_call_name(nm) && cplan_bare_misses(c, id);
 }
 /* See call_plan.h. */
-int cplan_subtree_missing(Compiler *c, int id) {
+static int cplan_subtree_missing(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0) return 0;
   char self[160];
@@ -13982,7 +13982,7 @@ int cplan_string_missing(Compiler *c, int id, const char *name, int *hook, int *
   return 1;
 }
 
-int cplan_string_builtin_fallback(Compiler *c, int id, const char *name) {
+static int cplan_string_builtin_fallback(Compiler *c, int id, const char *name) {
   if (cplan_builtin_call(c, id) || nt_int(c->nt, id, "string_live_builtin", 0)) return 1;
   int cls = comp_core_class(c, CORE_STRING);
   if (cls < 0 || !elab_method_versions(c, name)) return 0;

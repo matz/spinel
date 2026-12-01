@@ -993,7 +993,7 @@ int call_unused_block(Compiler *c, int id) {
 }
 
 /* See codegen_internal.h. */
-int node_has_side_effect(Compiler *c, int id) {
+static int node_has_side_effect(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
   if (k == NK_NONE) return 0;
@@ -1803,7 +1803,7 @@ int emit_frame_unwind(Buf *b, int pop_base, const char *guard) {
 }
 CgProcBufs g_pbuf;
 CgRegexTable g_re;
-int re_engine_flags(int pf) {
+static int re_engine_flags(int pf) {
   int f = 0;
   if (pf & NT_RE_IGNORE_CASE) f |= 1;
   if (pf & NT_RE_EXTENDED) f |= 8;
@@ -2221,7 +2221,7 @@ TyKind array_kind_ty(const char *k) {
 /* The push entry's suffix for the Array kind rt (or element kind name k, where only the name is in hand)
    where nil_store_sfx chose sfx: the row's (typed_elem_store_sfx: `_e` for an Array that holds the handle)
    where the nil store chose none */
-const char *elem_push_sfx(TyKind rt, const char *sfx) {
+static const char *elem_push_sfx(TyKind rt, const char *sfx) {
   return sfx[0] ? sfx : typed_elem_store_sfx(rt);
 }
 const char *array_push_sfx(const char *k, const char *sfx) {
@@ -5208,7 +5208,7 @@ int store_fits(Compiler *c, TyKind from, TyKind to) { return repr_store_fits(c, 
    node's Ruby line, and as a comment in `b` where the value is about to be
    written. A silent emittability probe's output is thrown away, so it
    reports nothing. */
-void store_check_kind(Compiler *c, int node, TyKind from, TyKind slot, const char *what, Buf *b) {
+static void store_check_kind(Compiler *c, int node, TyKind from, TyKind slot, const char *what, Buf *b) {
   if (!g_check_stores || g_unsup_probe || store_fits(c, from, slot)) return;
   /* a nil literal is 0 as it is written: NULL, false or a carrier slot's
      zero, which no C compiler rejects; only another nil value is reported */
@@ -6266,7 +6266,7 @@ static void fzl_rehash(void) {
 }
 /* Update the runtime's 64-bit FNV-1a String hash and 7-bit ASCII flag over
    raw unescaped bytes directly (no reverse-decoding of C escape sequences). */
-void fzl_raw_hash_step(uint64_t *h, int *ascii7, const char *raw, size_t raw_len) {
+static void fzl_raw_hash_step(uint64_t *h, int *ascii7, const char *raw, size_t raw_len) {
   uint64_t hv = *h;
   int a7 = *ascii7;
   for (size_t i = 0; i < raw_len; i++) {
@@ -6701,7 +6701,7 @@ int hash_okey_miss(Compiler *c, int key, TyKind kt) {
   return kt == TY_INT && hash_key_misses(c, key, kt);
 }
 /* that key: evaluated for its effects, then the nil no entry matches */
-void emit_hash_okey(Compiler *c, int key, Buf *b) {
+static void emit_hash_okey(Compiler *c, int key, Buf *b) {
   buf_puts(b, "({ (void)("); emit_expr_for_effect(c, key, b); buf_puts(b, "); sp_oint_nil(); })");
 }
 
@@ -7769,7 +7769,7 @@ int scope_has_callable_symbol(Compiler *c, int s) {
    literal but false and nil), 0 for false or nil, -1 when only the run time
    knows. A flag such as `chomp:` was read as true for the TrueNode kind
    alone, so `chomp: 1` did not chomp. */
-int kw_flag_static(Compiler *c, int node) {
+static int kw_flag_static(Compiler *c, int node) {
   const char *t = node >= 0 ? nt_type(c->nt, node) : NULL;
   NodeKind k = nt_kind(c->nt, node);
   if (!t) return 0;

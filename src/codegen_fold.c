@@ -9395,7 +9395,7 @@ int kw_splat_user_may_convert(Compiler *c) {
 }
 
 /* See codegen_internal.h. */
-int kw_splat_user_to_hash(Compiler *c) {
+static int kw_splat_user_to_hash(Compiler *c) {
   return comp_name_answered(c, "to_hash", 0);
 }
 
@@ -9693,7 +9693,7 @@ static int arg_bang_on_handle(Compiler *c, int v) {
   return nm && nm[0] && nm[strlen(nm) - 1] == '!' && strbuf_bang_self_local(c, u);
 }
 /* See codegen_internal.h. */
-void emit_paren_lead(Compiler *c, int v, int tail, Buf *b, int indent) {
+static void emit_paren_lead(Compiler *c, int v, int tail, Buf *b, int indent) {
   for (int w = v; w != tail && nt_kind(c->nt, w) == NK_ParenthesesNode;) {
     int n = 0; const int *bd = nt_arr(c->nt, nt_ref(c->nt, w, "body"), "body", &n);
     for (int i = 0; i < n - 1; i++) emit_stmt(c, bd[i], b, indent);
@@ -11354,7 +11354,7 @@ static int method_is_sym_proc(Compiler *c, const Scope *m) {
    for the raise in emit_args_filled and for a dispatch that lists
    candidates by what the call's count allows, so a candidate the raise
    would refuse is never emitted as an arm (#3520). */
-int rest_shortfall_required(Compiler *c, Scope *m) {
+static int rest_shortfall_required(Compiler *c, Scope *m) {
   if (m->rest_idx < 0 || m->kwrest_idx >= 0 || m->cs_synth) return -1;
   int rs = arity_recv_slot(c, m), nreq = rs, sp = method_is_sym_proc(c, m);
   for (int i = rs; i < m->nparams; i++) {
@@ -11525,7 +11525,7 @@ void emit_unreached_splat_count(Compiler *c, Scope *m, const int *argv, int argc
 }
 
 /* See codegen_internal.h. */
-int arity_count_error(Compiler *c, Scope *m, int given, char *msg, size_t n) {
+static int arity_count_error(Compiler *c, Scope *m, int given, char *msg, size_t n) {
   if (arity_unjudged(c, m)) return 0;
   int nfixed = 0, nreq = 0;
   for (int i = 0; i < m->nparams; i++) {

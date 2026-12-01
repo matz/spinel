@@ -964,6 +964,63 @@ int cplan_arm_object_target(Compiler *c, int call, const char *cls) {
 
 static int bare_builtin_ahead(Compiler *c, int id, int self, const char *nm);
 /* See call_plan.h. */
+/* What cplan_root_default asks of the program and the tables alone, once per name: the builtin classes whose own
+   method a value of theirs reaches first (the topmost row of each such subtree), whether a builtin below Object
+   answers the name at all, whether the program has a blank slate, and the program's non-module classes a builtin
+   answers the name for ahead of Object (bare_builtin_ahead, which asks a class's chain and includes, not the call:
+   an included Enumerable or Comparable, a builtin superclass), with which of them the default may list (neither
+   Object nor a reopened builtin, which the rows stand for). Kept while the classes, their chains, their
+   includes and their tables (an undef_method the superclass answer reads, comp_table_gen) stay as they were. */
+struct RootAhead {
+  char *name;
+  int nclasses, nbi, ncls, blank, any_below;
+  unsigned shape, mixin, tgen;
+  const char **bi;
+  int *cls;
+  unsigned char *listed;
+};
+static const struct RootAhead *cplan_root_ahead(Compiler *c, int id, const char *name) {
+  struct RootAhead *e = NULL;
+  for (int i = 0; i < c->nroot_ahead && !e; i++) if (!strcmp(c->root_ahead[i].name, name)) e = &c->root_ahead[i];
+  unsigned shape = comp_class_shape_gen();
+  if (e && e->nclasses == c->nclasses && e->shape == shape && e->mixin == c->mixin_gen && e->tgen == comp_table_gen) return e;
+  if (!e) {
+    if (c->nroot_ahead == c->croot_ahead) {
+      c->croot_ahead = c->croot_ahead ? c->croot_ahead * 2 : 16;
+      c->root_ahead = sp_xrealloc(c->root_ahead, sizeof *c->root_ahead * (size_t)c->croot_ahead);
+    }
+    e = &c->root_ahead[c->nroot_ahead++];
+    memset(e, 0, sizeof *e);
+    if (!(e->name = strdup(name))) cplan_oom();
+  }
+  const char *obj = core_class_name(CORE_OBJECT);
+  e->nclasses = c->nclasses; e->shape = shape; e->mixin = c->mixin_gen; e->tgen = comp_table_gen;
+  e->nbi = e->ncls = e->blank = 0;
+  e->any_below = builtin_answers_ahead_of(obj, name, NULL);
+  const BuiltinClass *r;
+  for (int i = 0; (r = builtin_class_at(i)); i++)
+    if ((r->flags & BC_CLASS) && builtin_answers_first_ahead_of(r->name, name, obj)) {
+      e->bi = sp_xrealloc(e->bi, sizeof *e->bi * (size_t)(e->nbi + 1));
+      e->bi[e->nbi++] = r->name;
+    }
+  e->cls = sp_xrealloc(e->cls, sizeof *e->cls * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
+  e->listed = sp_xrealloc(e->listed, (size_t)(c->nclasses > 0 ? c->nclasses : 1));
+  int oc = comp_core_class(c, CORE_OBJECT);
+  for (int k = 0; k < c->nclasses; k++) {
+    e->blank |= class_is_blank_slate(c, k);
+    if (comp_class_is_module(c, &c->classes[k]) || !bare_builtin_ahead(c, id, k, name)) continue;
+    e->listed[e->ncls] = k != oc && !is_builtin_reopen(c->classes[k].name);
+    e->cls[e->ncls++] = k;
+  }
+  return e;
+}
+void cplan_root_ahead_free(Compiler *c) {
+  for (int i = 0; i < c->nroot_ahead; i++) {
+    free(c->root_ahead[i].name); free(c->root_ahead[i].bi); free(c->root_ahead[i].cls); free(c->root_ahead[i].listed);
+  }
+  free(c->root_ahead); c->root_ahead = NULL; c->nroot_ahead = c->croot_ahead = 0;
+}
+/* See call_plan.h. */
 int cplan_root_default(Compiler *c, int id, const char **ahead, int cap, int *nahead) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name"), *obj = core_class_name(CORE_OBJECT);
@@ -975,39 +1032,33 @@ int cplan_root_default(Compiler *c, int id, const char **ahead, int cap, int *na
      hold, and the block is typed for the dispatch's builtin arms) */
   if (nt_ref(nt, id, "block") >= 0) return -1;
   for (int a = 0; a < argc; a++) if (nt_kind(nt, argv[a]) == NK_SplatNode) return -1;
-  /* (a blank slate's instance reaches no Object method: its raise is the dispatch's) */
-  for (int k = 0; k < c->nclasses; k++)
-    if (class_is_blank_slate(c, k)) return -1;
   CallPlan p;
   cplan_set(&p, -1, -1, UC_NONE, CP_NONE);
   cplan_root_reopen(c, id, name, obj, CORE_OBJECT, &p);
   /* (a top-level def is in no class's method table: a boxed call of its name gets a dispatch of the program's
      classes only where one of them defines the name too, and elsewhere the builtin's arm, so it is held) */
   if (p.mi < 0 || p.vis_cell || c->scopes[p.mi].class_id < 0 || !cplan_root_reopen_call(c, id, &p)) return -1;
-  /* (the builtin classes whose own method a value of theirs reaches first: the topmost row of each such subtree) */
-  const BuiltinClass *r;
-  for (int i = 0; (r = builtin_class_at(i)); i++) {
-    if (!(r->flags & BC_CLASS) || !builtin_answers_first_ahead_of(r->name, name, obj)) continue;
-    if (*nahead >= cap) return -1;
-    ahead[(*nahead)++] = r->name;
-  }
-  /* (a program class that reaches the root method, where a builtin answers ahead of it, the bare-call owner's
-     fact: an included Enumerable or Comparable, a builtin superclass; the topmost of each such subtree) */
-  int oc = comp_core_class(c, CORE_OBJECT);
-  for (int k = 0; k < c->nclasses; k++) {
-    if (k == oc || comp_class_is_module(c, &c->classes[k]) || is_builtin_reopen(c->classes[k].name)) continue;
-    int t = call_target(c, id, k, name, 0, NULL);
-    if ((t >= 0 && t != p.mi) || !bare_builtin_ahead(c, id, k, name)) continue;
+  const struct RootAhead *e = cplan_root_ahead(c, id, name);
+  /* (a blank slate's instance reaches no Object method: its raise is the dispatch's) */
+  if (e->blank) return -1;
+  if (e->nbi > cap) return -1;
+  for (int i = 0; i < e->nbi; i++) ahead[(*nahead)++] = e->bi[i];
+  /* (a program class of those that reaches the root method, the topmost of each such subtree: the call's own
+     lookup, from its point, as the dispatch's arms are) */
+  int *t = sp_xcalloc((size_t)(e->ncls > 0 ? e->ncls : 1), sizeof *t);
+  for (int i = 0; i < e->ncls; i++) t[i] = call_target(c, id, e->cls[i], name, 0, NULL);
+  for (int i = 0; i < e->ncls; i++) {
+    if (!e->listed[i] || (t[i] >= 0 && t[i] != p.mi)) continue;
     int covered = 0;
-    for (int j = 0; j < c->nclasses && !covered; j++)
-      covered = j != k && is_descendant(c, k, j) && !comp_class_is_module(c, &c->classes[j]) &&
-                call_target(c, id, j, name, 0, NULL) == t && bare_builtin_ahead(c, id, j, name);
+    for (int j = 0; j < e->ncls && !covered; j++)
+      covered = j != i && t[j] == t[i] && is_descendant(c, e->cls[i], e->cls[j]);
     if (covered) continue;
-    if (*nahead >= cap) return -1;
-    ahead[(*nahead)++] = c->classes[k].name;
+    if (*nahead >= cap) { free(t); return -1; }
+    ahead[(*nahead)++] = c->classes[e->cls[i]].name;
   }
+  free(t);
   /* (a name nothing answers ahead of Object's own method is the dispatch's own default's: the builtin trial lands on it) */
-  if (!*nahead && !builtin_answers_ahead_of(obj, name, NULL)) return -1;
+  if (!*nahead && !e->any_below) return -1;
   return p.mi;
 }
 

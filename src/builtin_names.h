@@ -142,6 +142,8 @@ int is_str_string_yield(const char *n); /* each_char each_line upto chars lines 
 int is_unpack_name(const char *n); /* unpack: a String decoded into values, which a block takes one by one */
 int is_catch_name(const char *n); /* catch: a tagged non-local jump target */
 int is_throw_name(const char *n); /* throw: a tagged non-local jump */
+int is_exit_name(const char *n); /* exit exit!: ends the program, by a SystemExit or at once */
+int is_kernel_conversion_name(const char *n); /* Integer Float String Array Hash Rational Complex: Kernel's conversion functions */
 int is_diverging_call(const char *n); /* raise fail throw exit exit! abort: a Kernel call that never returns */
 int is_block_loop_method(const char *n); /* times each upto downto step loop each_with_index: a block run an unbounded number of times */
 int is_block_value_dropped_iter(const char *n); /* the above, each_entry reverse_each each_slice each_cons each_char each_line each_byte each_codepoint each_key each_value each_pair each_with_object: a builtin iterator that answers its receiver, a memo or nil, never its block's value */

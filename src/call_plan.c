@@ -10406,33 +10406,44 @@ int cplan_self_builtin(Compiler *c, int id) {
   return ci >= 0 && call_target(c, -1, ci, name, CT_CMETHOD, NULL) >= 0 &&
          call_target(c, id, ci, name, CT_CMETHOD, NULL) < 0 && is_kernel_module_function(name);
 }
-/* Does the Kernel row answer bare call id on every self the tree lists for
-   it (1), or on none of them (0)? With any, does it answer one of them? -1
-   where the owner cannot say: the selves are not listed, one is a class
-   (whose Module methods share names with Kernel's), or a def runs late;
-   and, without any, where it answers some selves and not others, since a
-   dispatch on self has no Kernel arm for the hand-lowered functions yet and
-   the tables' per-class lowering decides. A public_send's raise for a
-   private method is another answer where the raise renders it (priv);
-   without priv, or where the raise does not render it, -1, as for a miss
-   whose raise does not render (cplan_bare_raises). */
-static int bare_kernel_rows(Compiler *c, int id, int any, int priv) {
+/* The part of cplan_kernel_fn that walks the selves the tree lists for bare
+   call id: KF_ALL where the Kernel row answers every one of them, KF_MISS
+   where it answers none (priv: where a public_send's raise for a private
+   method is another answer where the raise renders it, bare_priv_renders),
+   KF_SOME where it answers some and not others, and KF_HELD where the owner
+   cannot say: the selves are not listed, one is a class (whose Module
+   methods share names with Kernel's), or a def runs late; and, without
+   priv, or where the raise does not render it, a public_send's raise for a
+   private method, as for a miss whose raise does not render
+   (cplan_bare_raises). */
+static KernelFn kernel_reach(Compiler *c, int id, int priv) {
   int sel[64], n = cplan_top_self_held(c, id) ? -1 : cplan_bare_selves(c, id, sel, 64), row = 0;
-  if (n <= 0) return -1;
+  if (n <= 0) return KF_HELD;
   for (int i = 0; i < n; i++) {
-    if (sel[i] < 0 && sel[i] != BARE_SELF_MAIN) return -1;
+    if (sel[i] < 0 && sel[i] != BARE_SELF_MAIN) return KF_HELD;
     BareArm a = cplan_bare_arm(c, id, sel[i]);
     if (a.kind == BA_HELD || (a.kind == BA_RAISE && a.priv && !(priv && bare_priv_renders(nt_str(c->nt, id, "name"), a))))
-      return -1;
+      return KF_HELD;
     /* (a miss no raise renders: a blank slate's or an undef's of a Kernel function, which keeps the tables' lowering) */
-    if (a.kind == BA_RAISE && !a.priv && !cplan_bare_raises(c, id)) return -1;
+    if (a.kind == BA_RAISE && !a.priv && !cplan_bare_raises(c, id)) return KF_HELD;
     row += a.kind == BA_ROW;
   }
-  if (!any && row > 0 && row < n) return -1;
-  return any ? row > 0 : row == n;
+  return row == 0 ? KF_MISS : row == n ? KF_ALL : KF_SOME;
 }
 /* See call_plan.h. */
-int cplan_bare_kernel_none(Compiler *c, int id) { return bare_kernel_rows(c, id, 1, 1) == 0; }
+int cplan_kernel_owned(Compiler *c, int id, int iec, int emc) {
+  return cplan_bare_owned(c, id, cplan_bare_self_at(c, id, iec, emc));
+}
+/* See call_plan.h. */
+int cplan_kernel_shadowed(Compiler *c, int id, const char *name, int iec, int emc) {
+  return cplan_kernel_owned(c, id, iec, emc) || (name && call_target(c, id, -1, name, CT_TOP, NULL) >= 0);
+}
+/* See call_plan.h. */
+KernelFn cplan_kernel_fn(Compiler *c, int id, const char *name, int iec, int emc) {
+  if (cplan_kernel_owned(c, id, iec, emc)) return KF_NONE;
+  if (cplan_kernel_shadowed(c, id, name, iec, emc)) return KF_TOP;
+  return kernel_reach(c, id, 1);
+}
 /* See call_plan.h. */
 int cplan_self_may_lack_kernel(Compiler *c, const char *nm) {
   for (int k = 0; k < c->nclasses; k++)
@@ -10445,14 +10456,14 @@ int cplan_self_may_lack_kernel(Compiler *c, const char *nm) {
 }
 /* See call_plan.h. */
 int cplan_bare_kernel(Compiler *c, int id) {
-  int rows = bare_kernel_rows(c, id, 0, 1);
-  if (rows >= 0) return rows;
+  KernelFn reach = kernel_reach(c, id, 1);
+  if (reach == KF_ALL || reach == KF_MISS) return reach == KF_ALL;
   /* (held: main's self, which the def's lowering gives, takes the def; a site the gap answers is an ordinary call;
      elsewhere Kernel's, as master lowers it) */
   if (cplan_top_self_held(c, id))
-    return cplan_bare_one_self(c, id, -1) != BARE_SELF_MAIN && !cplan_top_self_raises(c, id) && !an_bare_call_class_owned(c, id);
+    return cplan_bare_one_self(c, id, -1) != BARE_SELF_MAIN && !cplan_top_self_raises(c, id) && !cplan_kernel_owned(c, id, -1, -1);
   const char *nm = nt_str(c->nt, id, "name");
-  return nm && call_target(c, id, -1, nm, CT_TOP, NULL) < 0 && !an_bare_call_class_owned(c, id);
+  return nm && !cplan_kernel_shadowed(c, id, nm, -1, -1);
 }
 /* See call_plan.h. */
 int cplan_kernel_loop(Compiler *c, int id) {
@@ -10510,8 +10521,8 @@ int cplan_kernel_row(Compiler *c, int id, const char *name) {
   int own = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
   /* the selves the tree lists answer by the bare-call owner: the row when it
      answers every one of them */
-  int rows = own ? bare_kernel_rows(c, id, 0, 1) : -1;
-  if (rows >= 0) return rows;
+  KernelFn reach = own ? kernel_reach(c, id, 1) : KF_HELD;
+  if (reach == KF_ALL || reach == KF_MISS) return reach == KF_ALL;
   if (!cplan_dispatch_row(c, id) || (self >= 0 && own && call_target(c, id, self, name, 0, NULL) >= 0)) return 0;
   /* ...and no method of the program's answers the call by the plan (a descendant's override) */
   const CallPlan p = cplan_user_fresh(c, id);
@@ -11985,8 +11996,8 @@ static const char *cplan_eval_what(Compiler *c, int id) {
        method belongs to. The bare-call owner answers where it lists the
        selves (Kernel's eval on one of them is refused); elsewhere the
        tables do. */
-    int rows = bare_kernel_rows(c, id, 1, 0);
-    if (rows >= 0) return rows ? "eval of a runtime string is not supported by AOT compilation (define the code statically)" : NULL;
+    KernelFn reach = kernel_reach(c, id, 0);
+    if (reach != KF_HELD) return reach != KF_MISS ? "eval of a runtime string is not supported by AOT compilation (define the code statically)" : NULL;
     Scope *self = comp_scope_of(c, id);
     if (self && self->class_id >= 0 &&
         call_target(c, -1, self->class_id, name, CT_METHODS | CT_SHARED, NULL) >= 0) return NULL;

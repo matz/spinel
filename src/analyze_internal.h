@@ -262,10 +262,6 @@ int class_coerce_emittable(Compiler *c, int k);
 int class_has_coerce_shape(Compiler *c, int site, int op, int k);
 int class_has_to_str_shape(Compiler *c, int site, int op, int k);
 int is_eq_op(const char *op);
-int is_void_call(const char *name);
-/* The enclosing scope's own chain owns this receiverless call's name, so no
-   Kernel arm may claim it (the codegen twin is bare_call_class_owned). */
-int an_bare_call_class_owned(Compiler *c, int id);
 int an_call_raises(Compiler *c, int id);     /* ...of those, a raise or fail (analyze_infer.c) */
 int an_call_diverges(Compiler *c, int id);   /* a bare raise / throw / exit that reaches Kernel's (analyze_infer.c) */
 /* Resolve a struct member from a literal key node: a SymbolNode names a
@@ -652,7 +648,6 @@ int class_is_comparable(Compiler *c, int cid);                   /* codegen_call
 /* More codegen-side helpers the analyzer calls (declared here so no analyzer
    TU calls one undeclared, as with unsupported_feature above; codegen_internal.h
    declares the same). */
-int bare_call_class_owned(Compiler *c, int id);                  /* codegen_call.c */
 const int *call_args(const NodeTable *nt, int id, int *argc);    /* codegen_call.c */
 int recv_is_const(const Compiler *c, const NodeTable *nt, int recv, const char *name);  /* codegen_fold.c */
 int is_exc_name(const char *n);                                  /* codegen.c */

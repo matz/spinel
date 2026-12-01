@@ -3140,7 +3140,7 @@ static int rsl_read_keeps_list(Compiler *c, const int *par, int r) {
     if (an != 1 || !m || nt_ref(nt, k, "receiver") >= 0 || nt_ref(nt, k, "block") >= 0) return 0;
     if (rsl_name_written(nt, m) || !rsl_no_own_method(nt, "inspect") || !rsl_no_own_method(nt, "to_s")) return 0;
     if (sp_streq(m, "puts") || sp_streq(m, "print")) return 1;
-    return (sp_streq(m, "p") || sp_streq(m, "pp")) && (comp_value_dropped(c, k) || rsl_read_keeps_list(c, par, k));
+    return is_inspect_print(m) && (comp_value_dropped(c, k) || rsl_read_keeps_list(c, par, k));
   }
   return 0;
 }

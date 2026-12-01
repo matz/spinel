@@ -2878,10 +2878,6 @@ static TyKind an_user_read_ty(Compiler *c, int id, const char *name, int argc) {
   return found ? r : TY_UNKNOWN;
 }
 
-/* The analyze twin of codegen's bare_call_class_owned: a receiverless call the
-   enclosing class's own chain answers. The class sits ABOVE Kernel, so the
-   builtin arms below must stand down for it, or the two halves of the compiler
-   name different methods for the same call. */
 /* 1 when a user class defines `name` as an instance method whose return is not
    `want`. The poly dispatch emits that class's arm beside the builtin ones and
    accumulates them all in one C temp, so the call's type has to be one both can
@@ -3091,10 +3087,6 @@ TyKind an_class_concrete(Compiler *c, int id, const char *name, TyKind t) {
     return TY_POLY;
   }
   return j;
-}
-
-int an_bare_call_class_owned(Compiler *c, int id) {
-  return cplan_bare_owned(c, id, cplan_bare_self_at(c, id, -1, -1));
 }
 
 static TyKind infer_call_inner(Compiler *c, int id);
@@ -4953,7 +4945,7 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
       if (sp_streq(name, "puts") || sp_streq(name, "print") || sp_streq(name, "putc"))
         { *out = an_poly_concrete(c, id, name, TY_NIL); return 1; }
       /* printf answers the boxed nil the TY_IO arm answers */
-      if (sp_streq(name, "printf")) { *out = TY_POLY; return 1; }
+      if (is_printf_name(name)) { *out = TY_POLY; return 1; }
       if (sp_streq(name, "synchronize")) {
         int blk_id = nt_ref(nt, id, "block");
         if (blk_id >= 0) {
@@ -7009,7 +7001,7 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
      `if require(backend)` (metrics' Config#require_backend) is a condition */
   if (recv < 0 && argc == 1 && sp_streq(name, "require") && nt_kind(c->nt, argv[0]) != NK_StringNode &&
       nt_kind(c->nt, argv[0]) != NK_SplatNode && call_target(c, id, -1, name, CT_TOP, NULL) < 0 &&
-      !an_bare_call_class_owned(c, id))
+      !cplan_kernel_owned(c, id, -1, -1))
     { *out = TY_BOOL; return 1; }
 
   /* x.class -> a first-class Class value for every known receiver kind
@@ -7204,6 +7196,165 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
 }
 
 /* A call with no receiver (implicit self, a class body's, a free function) and a Kernel conversion sent to an explicit receiver (infer_call_inner's rules, in their order) */
+/* The positional count of a call whose last argument may be the keyword hash of exception: false */
+static int kernel_kw_argc(const NodeTable *nt, int argc, const int *argv) {
+  return argc > 0 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? argc - 1 : argc;
+}
+
+/* Kernel's conversions on a receiver, and the backtick's, typed (infer_receiverless_call's) */
+static int infer_kernel_conv_recv(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind *out) {
+  /* Kernel conversion with an explicit user-object receiver: obj.send(:Float, x)
+     desugars to obj.Float(x); the private Kernel method is available on every
+     object, so it types like the receiverless form when the receiver's chain
+     does not define the name (mirrors the codegen dispatch).
+     The NAME gate must come first: inferring the receiver for every 1/2-arg
+     call added an infer_call<->infer_type recursion edge that other arms
+     avoid structurally, and looped forever on whole-program shapes with
+     zero conversion calls (the tep regression). Only the six capitalized
+     conversion names ever pay the receiver inference. */
+  /* Kernel#Integer/#Float take `exception: false`; the keyword hash is not one
+     of the value arguments, so it must not shift the arity (#3718) */
+  int kw_argc = kernel_kw_argc(nt, argc, argv);
+  if (recv >= 0 && (kw_argc == 1 || kw_argc == 2) && name[0] >= 'A' && name[0] <= 'Z' &&
+      is_kernel_conversion_name(name)) {
+    TyKind krt = infer_type(c, recv);
+    int kdisp = (ty_is_object(krt) &&
+                 call_target(c, id, ty_object_class(krt), name, 0, NULL) < 0) ||
+                ((krt == TY_NIL || krt == TY_POLY || krt == TY_UNKNOWN) &&
+                 call_target(c, id, -1, name, CT_TOP, NULL) < 0);
+    if (kdisp) {
+      if (sp_streq(name, "Integer") && (kw_argc == 1 || kw_argc == 2)) {
+        /* a Float argument converts to an Integer that promote mode lets be a
+           Bignum, as Float#to_i does there (#4688) */
+        if (g_promote_mode && infer_type(c, argv[0]) == TY_FLOAT) { *out = TY_POLY; return 1; }
+        { *out = kconv_integer_kind(c, id, argv[0], kw_argc < argc && kconv_noraise_kw(c, argc, argv)); return 1; }
+      }
+      if (sp_streq(name, "Rational")) { *out = bop_kernel_fn_named(name)->result; return 1; }
+      if (sp_streq(name, "Complex"))  { *out = bop_kernel_fn_named(name)->result; return 1; }
+      if (kw_argc == 1) {
+        if (sp_streq(name, "Float"))    { *out = bop_kernel_fn_named(name)->result; return 1; }
+        if (sp_streq(name, "String"))   { *out = TY_STRING; return 1; }
+        /* the emitter takes Hash on such a receiver as Kernel's too
+           (codegen_call_kernel.c); left untyped, its value read as nil */
+        if (is_hash_const_name(name))   { *out = kconv_hash_kind(c, id, argv[0]); return 1; }
+        if (sp_streq(name, "Array")) {
+          TyKind kat = infer_type(c, argv[0]);
+          if (ty_is_array(kat)) { *out = kat; return 1; }
+          if (kat == TY_INT)    { *out = TY_INT_ARRAY; return 1; }
+          if (kat == TY_FLOAT)  { *out = TY_FLOAT_ARRAY; return 1; }
+          if (kat == TY_STRING) { *out = TY_STR_ARRAY; return 1; }
+          /* an object answers through its own to_ary/to_a (#3721) */
+          if (ty_is_object(kat)) {
+            int aci = ty_object_class(kat), ami = cplan_implied_target(c, id, argv[0], aci, "to_ary", CIT_TABLE, NULL);
+            if (ami < 0) ami = cplan_implied_target(c, id, argv[0], aci, "to_a", CIT_TABLE, NULL);
+            if (ami >= 0) { *out = (TyKind)c->scopes[ami].ret; return 1; }
+          }
+        }
+      }
+    }
+  }
+
+  /* Kernel.`("cmd"), or self's Kernel#` in a poly dispatch's builtin
+     default: the command's output */
+  if (recv >= 0 && sp_streq(name, "`") && argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode &&
+      an_kernel_backtick_recv(c, id, recv, 1, an_builtin_only && an_bo_recv == recv)) { *out = bop_kernel_fn_named(name)->result; return 1; }
+  return 0;
+}
+
+/* Kernel's conversions and functions with no receiver, typed once no method of the program's answers
+   (infer_receiverless_call's) */
+static int infer_kernel_bare(Compiler *c, int id, const NodeTable *nt, const char *name, int argc, const int *argv, TyKind *out) {
+  int kw_argc = kernel_kw_argc(nt, argc, argv);
+  /* Kernel conversions */
+  if (sp_streq(name, "Integer") && (kw_argc == 1 || kw_argc == 2)) {
+    if (g_promote_mode && infer_type(c, argv[0]) == TY_FLOAT) { *out = TY_POLY; return 1; }   /* see above (#4688) */
+    { *out = kconv_integer_kind(c, id, argv[0], kw_argc < argc && kconv_noraise_kw(c, argc, argv)); return 1; }
+  }
+  if (sp_streq(name, "Float") && kw_argc == 1) { *out = bop_kernel_fn_named(name)->result; return 1; }
+  if (sp_streq(name, "String") && argc == 1) { *out = TY_STRING; return 1; }
+  if (sp_streq(name, "Array") && argc == 1) {
+    TyKind at = infer_type(c, argv[0]);
+    if (ty_is_array(at)) { *out = at; return 1; }
+    /* an object answers through its own to_ary/to_a (#3721) */
+    if (ty_is_object(at)) {
+      int aci2 = ty_object_class(at), ami2 = cplan_implied_target(c, id, argv[0], aci2, "to_ary", CIT_TABLE, NULL);
+      if (ami2 < 0) ami2 = cplan_implied_target(c, id, argv[0], aci2, "to_a", CIT_TABLE, NULL);
+      if (ami2 >= 0) { *out = (TyKind)c->scopes[ami2].ret; return 1; }
+    }
+    if (at == TY_INT)    { *out = TY_INT_ARRAY; return 1; }    /* Array(int)   -> [int]   */
+    if (at == TY_FLOAT)  { *out = TY_FLOAT_ARRAY; return 1; }  /* Array(float) -> [float] */
+    /* The scalar String is one fill element, with Array.new's layout. */
+    if (at == TY_STRING) {
+      *out = infer_array_new_fill(c, argv[0]);
+      return 1;
+    }
+    if (at == TY_STRING) { *out = TY_STR_ARRAY; return 1; }    /* Array(str)   -> [str]   */
+    if (at == TY_RANGE)  { *out = TY_INT_ARRAY; return 1; }    /* Array(range) enumerates */
+    { *out = TY_POLY_ARRAY; return 1; }
+  }
+  if (is_hash_const_name(name) && argc == 1) { *out = kconv_hash_kind(c, id, argv[0]); return 1; }
+  if (sp_streq(name, "`") && argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode) { *out = bop_kernel_fn_named(name)->result; return 1; }  /* the command's output */
+  /* at_exit answers the Proc it registered, so the handler stays callable (#3727) */
+  if (sp_streq(name, "at_exit") && nt_ref(nt, id, "block") >= 0) {
+    /* `END { }` (end_once) is nil as a value */
+    *out = nt_int(nt, id, "end_once", 0) ? TY_NIL : TY_PROC;
+    return 1;
+  }
+  if (sp_streq(name, "rand")) {
+    if (argc == 0) { *out = TY_FLOAT; return 1; }
+    if (infer_type(c, argv[0]) == TY_FLOAT_RANGE) { *out = TY_POLY; return 1; }   /* Float, or nil if empty */
+    NodeKind atype_k = nt_kind(nt, argv[0]);
+    if (atype_k == NK_RangeNode) {
+      int lo = nt_ref(nt, argv[0], "left");
+      int hi = nt_ref(nt, argv[0], "right");
+      if (rand_lit_range_float(c, argv[0])) { *out = TY_POLY; return 1; }   /* Float, or nil if empty */
+      if (lo < 0 || hi < 0) { *out = TY_INT; return 1; }   /* open side raises Errno::EDOM */
+      /* a statically empty/reversed int range yields nil (#2519) */
+      if (nt_kind(nt, lo) == NK_IntegerNode &&
+          nt_kind(nt, hi) == NK_IntegerNode) {
+        long long lov = nt_int(nt, lo, "value", 0);
+        long long hiv = nt_int(nt, hi, "value", 0);
+        int excl = nt_range_excl(nt, argv[0]);
+        if (excl ? hiv <= lov : hiv < lov) { *out = TY_POLY; return 1; }   /* nil */
+        { *out = TY_INT; return 1; }
+      }
+      { *out = TY_POLY; return 1; }
+    }
+    /* rand(int range held in a variable): an Integer, or nil if the range is
+       empty at runtime -> a poly (#3221). (A Float range in a variable is
+       TY_FLOAT_RANGE, handled above.) */
+    if (infer_type(c, argv[0]) == TY_RANGE) { *out = TY_POLY; return 1; }
+    /* rand(literal 0) is a Float in [0,1) like rand(); nonzero -> Integer */
+    if (atype_k == NK_IntegerNode && nt_int(nt, argv[0], "value", 0) == 0)
+      { *out = TY_FLOAT; return 1; }
+    if (infer_type(c, argv[0]) == TY_BIGINT) { *out = TY_BIGINT; return 1; }   /* rand(Bignum bound) (#3058) */
+    /* rand(Float max): CRuby truncates a positive max to an Integer range and
+       returns an Integer, but max 0.0 falls back to a Float in [0,1) -- so a
+       Float argument is a runtime-chosen poly (#2549). */
+    if (infer_type(c, argv[0]) == TY_FLOAT) { *out = TY_POLY; return 1; }
+    /* a literal nonzero Integer is an Integer; a dynamic Integer could be 0
+       (Float) or nonzero (Integer), so its result is a runtime-chosen poly. */
+    if (atype_k == NK_IntegerNode) { *out = TY_INT; return 1; }
+    /* Any dynamic (non-literal) argument -- an Integer var, a poly value, a
+       destructured tuple element -- may be 0 (a Float [0,1)) or nonzero (an
+       Integer), so codegen boxes the result; type it poly to match rather
+       than the old TY_INT default, which left `rand(poly) == 0` comparing a
+       boxed value with an int (#2897). */
+    { *out = TY_POLY; return 1; }
+  }
+  /* the functions whose row fixes the result (format, system, fork, trap, srand, select, sleep, ...): the row's
+     count and block form decide, and none answers where the enclosing chain owns the name */
+  { const BuiltinOp *kr = bop_kernel_fn(name, argc, nt_ref(nt, id, "block") >= 0, -1);
+    /* (a count above the row's is the emitter's, as emission has it; below, the row states no result) */
+    if (kr && argc >= kr->argc_min && !(kr->flags & BOPF_INFERRED) && kr->result != TY_UNKNOWN && kr->result != TY_VOID &&
+        (int)kr->result >= 0 && !cplan_kernel_owned(c, id, -1, -1)) { *out = kr->result; return 1; } }
+  /* ARGF's next line, or nil; readline's raises EOFError at the end */
+  if (is_line_read(name) && argc == 0 && comp_bare_gets_is_argf(c))
+    { *out = TY_STRING; return 1; }
+  return 0;
+}
+
+
 static int infer_receiverless_call(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind *out) {
   /* `Kernel.sleep(x)` with its receiver dropped (desugar_kernel_recv) is
      Kernel's: no method of self's answers it, as comp_self_call_mi says */
@@ -7340,68 +7491,7 @@ static int infer_receiverless_call(Compiler *c, int id, const NodeTable *nt, con
     }
     if (pr != TY_UNKNOWN) { *out = pr; return 1; }
   }
-  /* Kernel conversion with an explicit user-object receiver: obj.send(:Float, x)
-     desugars to obj.Float(x); the private Kernel method is available on every
-     object, so it types like the receiverless form when the receiver's chain
-     does not define the name (mirrors the codegen dispatch).
-     The NAME gate must come first: inferring the receiver for every 1/2-arg
-     call added an infer_call<->infer_type recursion edge that other arms
-     avoid structurally, and looped forever on whole-program shapes with
-     zero conversion calls (the tep regression). Only the six capitalized
-     conversion names ever pay the receiver inference. */
-  /* Kernel#Integer/#Float take `exception: false`; the keyword hash is not one
-     of the value arguments, so it must not shift the arity (#3718) */
-  int kw_argc = argc;
-  if (argc > 0) {
-    NodeKind lkk = nt_kind(c->nt, argv[argc - 1]);
-    if (lkk == NK_KeywordHashNode) kw_argc--;
-  }
-  if (recv >= 0 && (kw_argc == 1 || kw_argc == 2) && name[0] >= 'A' && name[0] <= 'Z' &&
-      (sp_streq(name, "Integer") || sp_streq(name, "Float") ||
-       sp_streq(name, "String") || sp_streq(name, "Rational") ||
-       sp_streq(name, "Complex") || sp_streq(name, "Array") ||
-       sp_streq(name, "Hash"))) {
-    TyKind krt = infer_type(c, recv);
-    int kdisp = (ty_is_object(krt) &&
-                 call_target(c, id, ty_object_class(krt), name, 0, NULL) < 0) ||
-                ((krt == TY_NIL || krt == TY_POLY || krt == TY_UNKNOWN) &&
-                 call_target(c, id, -1, name, CT_TOP, NULL) < 0);
-    if (kdisp) {
-      if (sp_streq(name, "Integer") && (kw_argc == 1 || kw_argc == 2)) {
-        /* a Float argument converts to an Integer that promote mode lets be a
-           Bignum, as Float#to_i does there (#4688) */
-        if (g_promote_mode && infer_type(c, argv[0]) == TY_FLOAT) { *out = TY_POLY; return 1; }
-        { *out = kconv_integer_kind(c, id, argv[0], kw_argc < argc && kconv_noraise_kw(c, argc, argv)); return 1; }
-      }
-      if (sp_streq(name, "Rational")) { *out = TY_RATIONAL; return 1; }
-      if (sp_streq(name, "Complex"))  { *out = TY_COMPLEX; return 1; }
-      if (kw_argc == 1) {
-        if (sp_streq(name, "Float"))    { *out = TY_FLOAT; return 1; }
-        if (sp_streq(name, "String"))   { *out = TY_STRING; return 1; }
-        /* the emitter takes Hash on such a receiver as Kernel's too
-           (codegen_call_kernel.c); left untyped, its value read as nil */
-        if (is_hash_const_name(name))   { *out = kconv_hash_kind(c, id, argv[0]); return 1; }
-        if (sp_streq(name, "Array")) {
-          TyKind kat = infer_type(c, argv[0]);
-          if (ty_is_array(kat)) { *out = kat; return 1; }
-          if (kat == TY_INT)    { *out = TY_INT_ARRAY; return 1; }
-          if (kat == TY_FLOAT)  { *out = TY_FLOAT_ARRAY; return 1; }
-          if (kat == TY_STRING) { *out = TY_STR_ARRAY; return 1; }
-          /* an object answers through its own to_ary/to_a (#3721) */
-          if (ty_is_object(kat)) {
-            int aci = ty_object_class(kat), ami = cplan_implied_target(c, id, argv[0], aci, "to_ary", CIT_TABLE, NULL);
-            if (ami < 0) ami = cplan_implied_target(c, id, argv[0], aci, "to_a", CIT_TABLE, NULL);
-            if (ami >= 0) { *out = (TyKind)c->scopes[ami].ret; return 1; }
-          }
-        }
-      }
-    }
-  }
-
-  /* Kernel.`("cmd"), or self's Kernel#` in a poly dispatch's builtin
-     default: the command's output */
-  if (recv >= 0 && sp_streq(name, "`") && argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode &&
-      an_kernel_backtick_recv(c, id, recv, 1, an_builtin_only && an_bo_recv == recv)) { *out = TY_STRING; return 1; }
+  if (infer_kernel_conv_recv(c, id, nt, name, recv, argc, argv, out)) return 1;
 
   /* user-defined free-function call (no receiver) */
   if (recv < 0) {
@@ -7413,96 +7503,7 @@ static int infer_receiverless_call(Compiler *c, int id, const NodeTable *nt, con
       if (mi >= 0 && iec >= 0 && iec < c->nclasses && call_target(c, id, iec, name, 0, NULL) >= 0) mi = -1; }
     if (mi < 0) { mi = call_target(c, id, -1, name, CT_INCLUDED, NULL); fvia = UC_INCLUDED; }
     if (mi >= 0) { *out = an_user_call(c, id, mi, fvia, fvia == UC_TOP ? -1 : c->scopes[mi].class_id); return 1; }
-    /* Kernel conversions */
-    if (sp_streq(name, "Integer") && (kw_argc == 1 || kw_argc == 2)) {
-      if (g_promote_mode && infer_type(c, argv[0]) == TY_FLOAT) { *out = TY_POLY; return 1; }   /* see above (#4688) */
-      { *out = kconv_integer_kind(c, id, argv[0], kw_argc < argc && kconv_noraise_kw(c, argc, argv)); return 1; }
-    }
-    if (sp_streq(name, "Float") && kw_argc == 1) { *out = TY_FLOAT; return 1; }
-    if (sp_streq(name, "String") && argc == 1) { *out = TY_STRING; return 1; }
-    if (sp_streq(name, "Array") && argc == 1) {
-      TyKind at = infer_type(c, argv[0]);
-      if (ty_is_array(at)) { *out = at; return 1; }
-      /* an object answers through its own to_ary/to_a (#3721) */
-      if (ty_is_object(at)) {
-        int aci2 = ty_object_class(at), ami2 = cplan_implied_target(c, id, argv[0], aci2, "to_ary", CIT_TABLE, NULL);
-        if (ami2 < 0) ami2 = cplan_implied_target(c, id, argv[0], aci2, "to_a", CIT_TABLE, NULL);
-        if (ami2 >= 0) { *out = (TyKind)c->scopes[ami2].ret; return 1; }
-      }
-      if (at == TY_INT)    { *out = TY_INT_ARRAY; return 1; }    /* Array(int)   -> [int]   */
-      if (at == TY_FLOAT)  { *out = TY_FLOAT_ARRAY; return 1; }  /* Array(float) -> [float] */
-      /* The scalar String is one fill element, with Array.new's layout. */
-      if (at == TY_STRING) {
-        *out = infer_array_new_fill(c, argv[0]);
-        return 1;
-      }
-      if (at == TY_STRING) { *out = TY_STR_ARRAY; return 1; }    /* Array(str)   -> [str]   */
-      if (at == TY_RANGE)  { *out = TY_INT_ARRAY; return 1; }    /* Array(range) enumerates */
-      { *out = TY_POLY_ARRAY; return 1; }
-    }
-    if (is_hash_const_name(name) && argc == 1) { *out = kconv_hash_kind(c, id, argv[0]); return 1; }
-    if ((is_format_alias(name)) && argc >= 1) { *out = TY_STRING; return 1; }
-    if (sp_streq(name, "system") && argc >= 1) { *out = TY_POLY; return 1; }  /* true, false, or nil when the command cannot run */
-    if (sp_streq(name, "`") && argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode) { *out = TY_STRING; return 1; }  /* the command's output */
-    if (sp_streq(name, "fork") && argc == 0 && nt_ref(nt, id, "block") >= 0) { *out = TY_INT; return 1; }  /* the child's pid; the child does not return */
-    if (sp_streq(name, "trap") && argc >= 1) { *out = TY_POLY; return 1; }  /* the previous handler: a command string or a Proc */
-    /* at_exit answers the Proc it registered, so the handler stays callable (#3727) */
-    if (sp_streq(name, "at_exit") && nt_ref(nt, id, "block") >= 0) {
-      /* `END { }` (end_once) is nil as a value */
-      *out = nt_int(nt, id, "end_once", 0) ? TY_NIL : TY_PROC;
-      return 1;
-    }
-    if (sp_streq(name, "rand")) {
-      if (argc == 0) { *out = TY_FLOAT; return 1; }
-      if (infer_type(c, argv[0]) == TY_FLOAT_RANGE) { *out = TY_POLY; return 1; }   /* Float, or nil if empty */
-      NodeKind atype_k = nt_kind(nt, argv[0]);
-      if (atype_k == NK_RangeNode) {
-        int lo = nt_ref(nt, argv[0], "left");
-        int hi = nt_ref(nt, argv[0], "right");
-        if (rand_lit_range_float(c, argv[0])) { *out = TY_POLY; return 1; }   /* Float, or nil if empty */
-        if (lo < 0 || hi < 0) { *out = TY_INT; return 1; }   /* open side raises Errno::EDOM */
-        /* a statically empty/reversed int range yields nil (#2519) */
-        if (nt_kind(nt, lo) == NK_IntegerNode &&
-            nt_kind(nt, hi) == NK_IntegerNode) {
-          long long lov = nt_int(nt, lo, "value", 0);
-          long long hiv = nt_int(nt, hi, "value", 0);
-          int excl = nt_range_excl(nt, argv[0]);
-          if (excl ? hiv <= lov : hiv < lov) { *out = TY_POLY; return 1; }   /* nil */
-          { *out = TY_INT; return 1; }
-        }
-        { *out = TY_POLY; return 1; }
-      }
-      /* rand(int range held in a variable): an Integer, or nil if the range is
-         empty at runtime -> a poly (#3221). (A Float range in a variable is
-         TY_FLOAT_RANGE, handled above.) */
-      if (infer_type(c, argv[0]) == TY_RANGE) { *out = TY_POLY; return 1; }
-      /* rand(literal 0) is a Float in [0,1) like rand(); nonzero -> Integer */
-      if (atype_k == NK_IntegerNode && nt_int(nt, argv[0], "value", 0) == 0)
-        { *out = TY_FLOAT; return 1; }
-      if (infer_type(c, argv[0]) == TY_BIGINT) { *out = TY_BIGINT; return 1; }   /* rand(Bignum bound) (#3058) */
-      /* rand(Float max): CRuby truncates a positive max to an Integer range and
-         returns an Integer, but max 0.0 falls back to a Float in [0,1) -- so a
-         Float argument is a runtime-chosen poly (#2549). */
-      if (infer_type(c, argv[0]) == TY_FLOAT) { *out = TY_POLY; return 1; }
-      /* a literal nonzero Integer is an Integer; a dynamic Integer could be 0
-         (Float) or nonzero (Integer), so its result is a runtime-chosen poly. */
-      if (atype_k == NK_IntegerNode) { *out = TY_INT; return 1; }
-      /* Any dynamic (non-literal) argument -- an Integer var, a poly value, a
-         destructured tuple element -- may be 0 (a Float [0,1)) or nonzero (an
-         Integer), so codegen boxes the result; type it poly to match rather
-         than the old TY_INT default, which left `rand(poly) == 0` comparing a
-         boxed value with an int (#2897). */
-      { *out = TY_POLY; return 1; }
-    }
-    if (sp_streq(name, "srand")) { *out = TY_INT; return 1; }
-    /* Kernel#select answers ready descriptor arrays, or nil on timeout. */
-    if (sp_streq(name, "select") && argc >= 1 && argc <= 4 &&
-        !an_bare_call_class_owned(c, id)) { *out = TY_POLY; return 1; }
-    if (sp_streq(name, "sleep") && argc <= 1) { *out = TY_INT; return 1; }
-    if (sp_streq(name, "gets") && argc == 0 && comp_bare_gets_is_argf(c))
-      { *out = TY_STRING; return 1; }   /* ARGF's next line, or nil */
-    if (sp_streq(name, "readline") && argc == 0 && comp_bare_gets_is_argf(c))
-      { *out = TY_STRING; return 1; }   /* ARGF's next line; EOFError at its end */
+    if (infer_kernel_bare(c, id, nt, name, argc, argv, out)) return 1;
   }
   return 0;
 }
@@ -8079,7 +8080,8 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
   if (sp_streq(name, "to_f")) { *out = TY_FLOAT; return 1; }
   if (sp_streq(name, "to_sym")) { *out = TY_SYMBOL; return 1; }
 
-  if (is_void_call(name) && recv < 0 && !an_bare_call_class_owned(c, id)) { *out = TY_VOID; return 1; }
+  { const BuiltinOp *vr = bop_kernel_fn_named(name);
+    if (vr && vr->result == TY_VOID && recv < 0 && !cplan_kernel_owned(c, id, -1, -1)) { *out = TY_VOID; return 1; } }
 
   /* $stdout/$stderr.puts/print/write return nil (so a value-position use --
      an if/else arm or assignment -- unifies and boxes as nil). */
@@ -8851,7 +8853,7 @@ static int infer_block_kernel_call(Compiler *c, int id, const NodeTable *nt, con
   /* catch(:tag) { ... } -> unify the block's last value with every throw
      value that can target the tag, across method boundaries (the throw need
      not be syntactically inside the body). */
-  if (recv < 0 && !an_bare_call_class_owned(c, id) && sp_streq(name, "catch")) {
+  if (recv < 0 && !cplan_kernel_owned(c, id, -1, -1) && is_catch_name(name)) {
     int blk = nt_ref(nt, id, "block");
     TyKind result = TY_UNKNOWN;
     if (blk >= 0) {
@@ -9961,13 +9963,13 @@ static int an_bare_type(Compiler *c, int id, const char *name, TyKind *out) {
       return *out = an_user_call(c, id, bmi, bvia, bvia == UC_TOP ? -1 : c->scopes[bmi].class_id), 1;
   }
   /* ...and the first part of that sentence, which only the per-arm
-     `!an_bare_call_class_owned` guards said, one name at a time: the
+     `!cplan_kernel_owned` guards said, one name at a time: the
      enclosing chain's OWN method answers before any Kernel builtin, with
      no top-level def of the name anywhere. A module's sibling call is the
      shape that has none -- `module_function; def trap(m) = raise(...)`
      beside a `def div` that calls `trap(...)` -- and the Kernel arms below
      claimed it (#4592). Same ownership test the codegen twin makes. */
-  if (bmi < 0 && ie_class_of(c, id) < 0 && an_bare_call_class_owned(c, id)) {
+  if (bmi < 0 && ie_class_of(c, id) < 0 && cplan_kernel_owned(c, id, -1, -1)) {
     Scope *osc = comp_scope_of(c, id);
     int ocls = osc ? osc->class_id : -1;
     int omi = call_target(c, id, ocls, name, osc && osc->is_cmethod ? CT_CMETHOD : 0, NULL);
@@ -9987,6 +9989,102 @@ static int an_bare_type(Compiler *c, int id, const char *name, TyKind *out) {
 /* The type call node id answers, from its receiver, name and arguments:
    the rules below, in their order, the first that knows the call deciding
    it. */
+/* Kernel#Complex and #Rational, typed (infer_call_inner's) */
+static int infer_kernel_numeric(Compiler *c, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind *out) {
+  /* Exception-suppressed String or nullable conversion can answer nil, so it
+     cannot use the unboxed numeric value type (#3893). */
+  if (recv < 0 && (sp_streq(name, "Complex") || sp_streq(name, "Rational")) &&
+      argc == 2 && conv_arg_can_answer_nil(c, nt, name, argv) &&
+      nt_type(nt, argv[1]) &&
+      (nt_is_hash_kind(nt_kind(nt, argv[1])))) {
+    int kn9 = 0; const int *els9 = nt_arr(nt, argv[1], "elements", &kn9);
+    int only_exc9 = kn9 > 0;
+    for (int e = 0; e < kn9 && only_exc9; e++) {
+      int key9 = els9 ? nt_ref(nt, els9[e], "key") : -1;
+      NodeKind kt9_k = nt_kind(nt, key9);
+      const char *kn9s = (kt9_k == NK_SymbolNode) ? nt_str(nt, key9, "value") : NULL;
+      if (!kn9s || !sp_streq(kn9s, "exception")) only_exc9 = 0;
+    }
+    if (only_exc9) { *out = TY_POLY; return 1; }
+  }
+  if (recv < 0 && sp_streq(name, "Complex")) { *out = bop_kernel_fn_named(name)->result; return 1; }
+  if (recv < 0 && sp_streq(name, "Rational") && bop_kernel_fn(name, argc, 0, -1)) {
+    /* a bignum operand needs the big Rational, which is a boxed value */
+    if (infer_type(c, argv[0]) == TY_BIGINT ||
+        (argc == 2 && infer_type(c, argv[1]) == TY_BIGINT)) { *out = TY_POLY; return 1; }
+    *out = bop_kernel_fn_named(name)->result;
+    return 1;
+  }
+  return 0;
+}
+
+/* Kernel#__dir__, #caller and #caller_locations, typed (infer_call_inner's); ahead of the lookup of the
+   program's methods, so each by name */
+static int infer_kernel_stack(Compiler *c, int id, const char *name, int recv, int argc, TyKind *out) {
+  /* __dir__ -> the source directory (a string) */
+  if (recv < 0 && sp_streq(name, "__dir__") && bop_kernel_fn(name, argc, 0, -1)) { *out = bop_kernel_fn_named(name)->result; return 1; }
+
+  /* Kernel#caller -> the call stack as strings (empty in release builds) */
+  if (recv < 0 && sp_streq(name, "caller") && bop_kernel_fn(name, argc, 0, -1) &&
+      !cplan_kernel_owned(c, id, -1, -1)) { *out = bop_kernel_fn_named(name)->result; return 1; }
+  /* caller_locations -> an array of Backtrace::Location objects. AOT builds keep
+     no runtime frame stack (like `caller`, which is empty in release), so this is
+     an empty array. Returning a poly array (not nil) keeps `&.first&.label`,
+     `.each`, `.map`, and `.is_a?(Array)` well-typed and nil-safe. */
+  if (recv < 0 && !cplan_kernel_owned(c, id, -1, -1) && sp_streq(name, "caller_locations") && bop_kernel_fn(name, argc, 0, -1)) { *out = bop_kernel_fn_named(name)->result; return 1; }
+  return 0;
+}
+
+/* Kernel#p, #pp, #puts, #print, #warn, #printf and #putc as a value, typed (infer_call_inner's) */
+static int infer_kernel_output(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind *out) {
+  /* Kernel#p returns its argument (one arg; several return the array), so it
+     composes as an expression: x = p(y), f(p(y)). Statement-position p keeps
+     its own emitter; this types the value form. */
+  if (recv < 0 && !cplan_kernel_owned(c, id, -1, -1) && (is_inspect_print(name)) && nt_ref(nt, id, "block") < 0 && argc >= 1) {
+    /* a splat among them leaves their count to run time: nil, the one, or the array */
+    if (nt_argv_has_splat(nt, argv, argc)) { *out = TY_POLY; return 1; }
+    *out = argc >= 2 ? TY_POLY_ARRAY : infer_type(c, argv[0]);   /* p(a, b, ...) returns the array of its arguments */
+    return 1;
+  }
+  /* Kernel#puts / #print return nil; typed so the value form composes. */
+  if (recv < 0 && !cplan_kernel_owned(c, id, -1, -1) && (is_text_print(name)) &&
+      nt_ref(nt, id, "block") < 0) {
+    const CallPlan p = cplan_user_fresh(c, id);
+    *out = p.mi >= 0 ? an_user_call(c, id, p.mi, p.via, p.owner_ci) : TY_NIL;
+    return 1;
+  }
+  /* a warn's messages rendered as one String, for $stderr's own write
+     (desugar_std_stream_bare_warn) */
+  if (recv < 0 && sp_streq(name, "warn") && nt_int(nt, id, "warn_text", 0)) { *out = TY_STRING; return 1; }
+  /* Kernel#warn / #printf / p() (no args) return nil in value position. */
+  if (recv < 0 && !cplan_kernel_owned(c, id, -1, -1) && (sp_streq(name, "warn") || is_printf_name(name) ||
+                   ((is_inspect_print(name)) && argc == 0)) &&
+      nt_ref(nt, id, "block") < 0) {
+    *out = TY_NIL;
+    return 1;
+  }
+  /* Kernel#putc returns its argument. */
+  if (recv < 0 && !cplan_kernel_owned(c, id, -1, -1) && sp_streq(name, "putc") && argc == 1 && nt_ref(nt, id, "block") < 0) {
+    *out = infer_type(c, argv[0]);
+    return 1;
+  }
+  return 0;
+}
+
+/* Kernel.sleep(seconds) / ::Kernel.sleep, typed (infer_call_inner's) */
+static int infer_kernel_sleep(const NodeTable *nt, const char *name, int recv, int argc, TyKind *out) {
+  /* Kernel.sleep(seconds) / ::Kernel.sleep -> Integer seconds slept */
+  if (recv >= 0 && sp_streq(name, "sleep") && bop_kernel_fn(name, argc, 0, -1)) {
+    NodeKind rk = nt_kind(nt, recv);
+    if (nt_is_const_ref_kind(rk)) {
+      const char *rname = nt_str(nt, recv, "name");
+      if (rname && sp_streq(rname, "Kernel")) { *out = bop_kernel_fn_named(name)->result; return 1; }
+    }
+  }
+  return 0;
+}
+
+
 static TyKind infer_call_inner(Compiler *c, int id) {
   TyKind prelude = infer_call_prelude(c, id);
   if (prelude != TY_UNKNOWN) return prelude;
@@ -10508,29 +10606,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   }
   /* the class value a desugared `exception` is sent to */
   if (recv < 0 && sp_streq(name, "__exc_class") && argc == 1) return TY_CLASS;
-  /* Exception-suppressed String or nullable conversion can answer nil, so it
-     cannot use the unboxed numeric value type (#3893). */
-  if (recv < 0 && (sp_streq(name, "Complex") || sp_streq(name, "Rational")) &&
-      argc == 2 && conv_arg_can_answer_nil(c, nt, name, argv) &&
-      nt_type(nt, argv[1]) &&
-      (nt_is_hash_kind(nt_kind(nt, argv[1])))) {
-    int kn9 = 0; const int *els9 = nt_arr(nt, argv[1], "elements", &kn9);
-    int only_exc9 = kn9 > 0;
-    for (int e = 0; e < kn9 && only_exc9; e++) {
-      int key9 = els9 ? nt_ref(nt, els9[e], "key") : -1;
-      NodeKind kt9_k = nt_kind(nt, key9);
-      const char *kn9s = (kt9_k == NK_SymbolNode) ? nt_str(nt, key9, "value") : NULL;
-      if (!kn9s || !sp_streq(kn9s, "exception")) only_exc9 = 0;
-    }
-    if (only_exc9) return TY_POLY;
-  }
-  if (recv < 0 && sp_streq(name, "Complex")) return TY_COMPLEX;
-  if (recv < 0 && sp_streq(name, "Rational") && (argc == 1 || argc == 2)) {
-    /* a bignum operand needs the big Rational, which is a boxed value */
-    if (infer_type(c, argv[0]) == TY_BIGINT ||
-        (argc == 2 && infer_type(c, argv[1]) == TY_BIGINT)) return TY_POLY;
-    return TY_RATIONAL;
-  }
+  { TyKind r; if (infer_kernel_numeric(c, nt, name, recv, argc, argv, &r)) return r; }
   if (recv >= 0) {
     NodeKind rrk = nt_kind(nt, recv);
     if (rrk == NK_ConstantReadNode && key_name(c, recv) &&
@@ -10666,17 +10742,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     }
   }
 
-  /* __dir__ -> the source directory (a string) */
-  if (recv < 0 && sp_streq(name, "__dir__") && argc == 0) return TY_STRING;
-
-  /* Kernel#caller -> the call stack as strings (empty in release builds) */
-  if (recv < 0 && sp_streq(name, "caller") && argc <= 2 &&
-      !an_bare_call_class_owned(c, id)) return TY_STR_ARRAY;
-  /* caller_locations -> an array of Backtrace::Location objects. AOT builds keep
-     no runtime frame stack (like `caller`, which is empty in release), so this is
-     an empty array. Returning a poly array (not nil) keeps `&.first&.label`,
-     `.each`, `.map`, and `.is_a?(Array)` well-typed and nil-safe. */
-  if (recv < 0 && !an_bare_call_class_owned(c, id) && sp_streq(name, "caller_locations") && argc <= 2) return TY_POLY_ARRAY;
+  { TyKind r; if (infer_kernel_stack(c, id, name, recv, argc, &r)) return r; }
 
   /* bare `name` inside a class method body -> the class name string */
   if (recv < 0 && sp_streq(name, "name") && argc == 0) {
@@ -10724,38 +10790,13 @@ static TyKind infer_call_inner(Compiler *c, int id) {
 
   { TyKind r; if (infer_runtime_value_call(c, id, nt, name, recv, argc, argv, rt, &r)) return r; }
 
-  /* Kernel#p returns its argument (one arg; several return the array), so it
-     composes as an expression: x = p(y), f(p(y)). Statement-position p keeps
-     its own emitter; this types the value form. */
-  if (recv < 0 && !an_bare_call_class_owned(c, id) && (is_inspect_print(name)) && nt_ref(nt, id, "block") < 0 && argc >= 1) {
-    /* a splat among them leaves their count to run time: nil, the one, or the array */
-    if (nt_argv_has_splat(nt, argv, argc)) return TY_POLY;
-    return argc >= 2 ? TY_POLY_ARRAY : infer_type(c, argv[0]);   /* p(a, b, ...) returns the array of its arguments */
-  }
   /* Object#instance_variables: a static symbol list for a typed object */
   if (recv >= 0 && ty_is_object(rt) && argc == 0 &&
       sp_streq(name, "instance_variables"))
     return TY_POLY_ARRAY;
   if (infer_methods_listed(c, id, recv, rt, name, argc, argv)) return TY_POLY_ARRAY;
 
-  /* Kernel#puts / #print return nil; typed so the value form composes. */
-  if (recv < 0 && !an_bare_call_class_owned(c, id) && (is_text_print(name)) &&
-      nt_ref(nt, id, "block") < 0) {
-    const CallPlan p = cplan_user_fresh(c, id);
-    return p.mi >= 0 ? an_user_call(c, id, p.mi, p.via, p.owner_ci) : TY_NIL;
-  }
-  /* a warn's messages rendered as one String, for $stderr's own write
-     (desugar_std_stream_bare_warn) */
-  if (recv < 0 && sp_streq(name, "warn") && nt_int(nt, id, "warn_text", 0)) return TY_STRING;
-  /* Kernel#warn / #printf / p() (no args) return nil in value position. */
-  if (recv < 0 && !an_bare_call_class_owned(c, id) && (sp_streq(name, "warn") || sp_streq(name, "printf") ||
-                   ((is_inspect_print(name)) && argc == 0)) &&
-      nt_ref(nt, id, "block") < 0)
-    return TY_NIL;
-  /* Kernel#putc returns its argument. */
-  if (recv < 0 && !an_bare_call_class_owned(c, id) && sp_streq(name, "putc") && argc == 1 && nt_ref(nt, id, "block") < 0)
-    return infer_type(c, argv[0]);
-
+  { TyKind r; if (infer_kernel_output(c, id, nt, name, recv, argc, argv, &r)) return r; }
   { TyKind r; if (infer_handle_call(c, id, nt, name, recv, argc, argv, rt, &r)) return r; }
 
   { TyKind r; if (infer_user_method_call(c, id, nt, name, recv, argc, argv, rt, bonly, &r)) return r; }
@@ -10765,14 +10806,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   { TyKind rr; if (infer_object_call(c, id, rt, &rr)) return rr; }
 
   { TyKind r; if (infer_receiverless_call(c, id, nt, name, recv, argc, argv, &r)) return r; }
-  /* Kernel.sleep(seconds) / ::Kernel.sleep -> Integer seconds slept */
-  if (recv >= 0 && sp_streq(name, "sleep") && argc <= 1) {
-    NodeKind rk = nt_kind(nt, recv);
-    if (nt_is_const_ref_kind(rk)) {
-      const char *rname = nt_str(nt, recv, "name");
-      if (rname && sp_streq(rname, "Kernel")) return TY_INT;
-    }
-  }
+  { TyKind r; if (infer_kernel_sleep(nt, name, recv, argc, &r)) return r; }
   /* ENV's value, the constant or a variable holding it */
   if (env_value_recv(c, recv, rt)) {
       if (sp_streq(name, "class")) return TY_CLASS;
@@ -10978,7 +11012,7 @@ int an_call_diverges(Compiler *c, int id) {
   const char *nm = nt_str(nt, last, "name");
   if (!nm || !is_diverging_call(nm)) return 0;
   MtabMark mt_was = mtab_push_in(c, last);   /* (the call's question, asked under its parent's frame) */
-  int diverges = !an_bare_call_class_owned(c, last) && call_target(c, last, -1, nm, CT_TOP, NULL) < 0;
+  int diverges = !cplan_kernel_shadowed(c, last, nm, -1, -1);
   mtab_pop(c, mt_was);
   return diverges;
 }

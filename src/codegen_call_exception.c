@@ -867,18 +867,19 @@ const char *raise_fn(const char *fn) {
   else snprintf(o, sizeof bufs[0], "%s(", fn);
   return o;
 }
-static int emit_call_raise_arms_in(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv);
 int emit_call_raise_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv) {
   int sv = g_raise_cz;
   g_raise_cz = 0;
-  int r = emit_call_raise_arms_in(c, id, b, nt, name, recv);
+  int r = emit_kernel_fn(c, id, recv, name, 2, b);
   g_raise_cz = sv;
   return r;
 }
-static int emit_call_raise_arms_in(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv) {
-  /* raise */
+/* Kernel#raise and #fail (BOPE_KERNEL_RAISE, stage 2) */
+int emit_op_kernel_raise(Compiler *c, const BopCtx *x, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int id = x->id, recv = x->recv;
   /* `fail` is an exact alias of `Kernel#raise`. */
-  if (recv < 0 && !bare_call_class_owned(c, id) && (is_raise_alias(name))) {
+  if (recv < 0 && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
     int args = nt_ref(nt, id, "arguments");
     int ac = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
     /* Resolve a raise target's runtime class name: a ConstantPathNode naming a

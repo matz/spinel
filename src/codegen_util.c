@@ -6057,7 +6057,7 @@ static int body_is_call_on_raise(Compiler *c, int mi) {
     int r = nt_ref(nt, n, "receiver");
     if (r < 0) {
       const char *rn = nt_str(nt, n, "name");
-      return rn && is_raise_alias(rn) && !bare_call_class_owned(c, n);
+      return rn && is_raise_alias(rn) && !cplan_kernel_owned(c, n, g_ie_class_id, g_emitting_class_id);
     }
     n = nt_paren_single(nt, r);
   }

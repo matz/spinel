@@ -6135,72 +6135,12 @@ static int rational_conv_maybe(Compiler *c) {
   return 0;
 }
 
-static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
+/* Kernel#Complex and Kernel#Rational (BOPE_KERNEL_NUMERIC, stage 3) */
+int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
-  int recv = nt_ref(nt, id, "receiver");
-  int argc;
+  int id = x->id, recv = x->recv, argc = x->argc;
+  const char *name = x->name;
   const int *argv = call_args(nt, id, &argc);
-  /* __enum_chain(arr): the desugared Enumerable#chain / Enumerator#+. The arg is
-     already the concatenation of every source's #to_a, so the chain enumerator
-     just snapshots it. #2545 / #2548 / #2551 */
-  /* a class value a desugared `exception` is sent to */
-  if (recv < 0 && sp_streq(name, "__exc_class") && argc == 1) {
-    if (comp_ntype(c, argv[0]) == TY_CLASS) { buf_puts(b, "sp_exc_class("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
-    else { buf_puts(b, "sp_exc_class(sp_unbox_class("); emit_boxed(c, argv[0], b); buf_puts(b, "))"); }
-    return 1;
-  }
-  if (recv < 0 && sp_streq(name, "__enum_chain") && argc == 1) {
-    buf_puts(b, "sp_enum_chain_new("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
-    return 1;
-  }
-  /* __enum_chain_of([*sources]): the desugared Enumerator::Chain.new */
-  if (recv < 0 && sp_streq(name, "__enum_chain_of") && argc == 1) {
-    buf_puts(b, "sp_enum_chain_of("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
-    return 1;
-  }
-  if (recv < 0 && sp_streq(name, "__enum_pairs") && argc == 1) {
-    buf_puts(b, "sp_enum_pairs_new("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
-    return 1;
-  }
-  /* __enum_named(each): a blockless Enumerable method's Enumerator over its
-     receiver's each, labeled with the method the call names (enum_label,
-     which desugar_builtin_enum_calls sets in the method's copy for the
-     call), as CRuby's #inspect shows it and with_index answers by it */
-  if (recv < 0 && sp_streq(name, "__enum_named") && argc == 1) {
-    const char *lab = nt_str(nt, id, "enum_label");
-    /* (a receiver's own each, a user class's, answers what it answers) */
-    if (comp_ntype(c, argv[0]) != TY_ENUMERATOR || !lab) { emit_expr(c, argv[0], b); return 1; }
-    buf_puts(b, "sp_enum_named("); emit_expr(c, argv[0], b);
-    buf_printf(b, ", SPL(\"%s\"))", lab);
-    return 1;
-  }
-  /* __enum_pairs(pairs, receiver, memo): a blockless each_with_object's */
-  if (recv < 0 && sp_streq(name, "__enum_pairs") && argc == 3) {
-    int tp = ++g_tmp, ts = ++g_tmp, tm = ++g_tmp;
-    buf_printf(b, "({ sp_RbVal _t%d = ", tp); emit_boxed(c, argv[0], b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tp, ts); emit_boxed(c, argv[1], b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ts, tm); emit_boxed(c, argv[2], b);
-    buf_printf(b, "; sp_enum_pairs_ewo(_t%d, _t%d, _t%d); })", tp, ts, tm);
-    return 1;
-  }
-  if (argc == 2 && an_builtin_enum_item_call(nt, id)) {
-    buf_puts(b, "sp_enum_step_item(sp_poly_yields_pair(");
-    emit_boxed(c, argv[0], b);
-    buf_puts(b, "), ");
-    emit_boxed(c, argv[1], b);
-    buf_puts(b, ")");
-    return 1;
-  }
-  /* Enumerable count arguments use the same strict conversion as native counts. */
-  if (recv < 0 && sp_streq(name, "__enum_count_int") && argc == 1) {
-    int t = ++g_tmp;
-    buf_printf(b, "({ sp_RbVal _t%d = ", t);
-    emit_boxed(c, argv[0], b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_arg_int_chk(_t%d); })", t, t);
-    return 1;
-  }
-  /* ---- Complex / Rational value types ---- */
   /* Kernel#Complex(re[, im]): a Float argument marks its component
      Float-classed so rendering and abs/abs2 keep CRuby's classes. */
   /* Complex takes 1..2 arguments: 0 or >2 raises ArgumentError (#2576, #2574) */
@@ -6358,7 +6298,7 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
     buf_printf(b, "), %d})", fl);
     return 1;
   }
-  if (recv < 0 && sp_streq(name, "Rational") && (argc == 1 || argc == 2)) {
+  if (recv < 0 && sp_streq(name, "Rational")) {
     int soft_convert_r = 0, exception_node = -1;
     /* The exception keyword is not a denominator (#3869).
        String parsing and nullable conversion handle it below. */
@@ -6534,6 +6474,76 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
       return 1;
     }
   }
+  return 0;
+}
+
+static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  int argc;
+  const int *argv = call_args(nt, id, &argc);
+  /* __enum_chain(arr): the desugared Enumerable#chain / Enumerator#+. The arg is
+     already the concatenation of every source's #to_a, so the chain enumerator
+     just snapshots it. #2545 / #2548 / #2551 */
+  /* a class value a desugared `exception` is sent to */
+  if (recv < 0 && sp_streq(name, "__exc_class") && argc == 1) {
+    if (comp_ntype(c, argv[0]) == TY_CLASS) { buf_puts(b, "sp_exc_class("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
+    else { buf_puts(b, "sp_exc_class(sp_unbox_class("); emit_boxed(c, argv[0], b); buf_puts(b, "))"); }
+    return 1;
+  }
+  if (recv < 0 && sp_streq(name, "__enum_chain") && argc == 1) {
+    buf_puts(b, "sp_enum_chain_new("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+    return 1;
+  }
+  /* __enum_chain_of([*sources]): the desugared Enumerator::Chain.new */
+  if (recv < 0 && sp_streq(name, "__enum_chain_of") && argc == 1) {
+    buf_puts(b, "sp_enum_chain_of("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+    return 1;
+  }
+  if (recv < 0 && sp_streq(name, "__enum_pairs") && argc == 1) {
+    buf_puts(b, "sp_enum_pairs_new("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+    return 1;
+  }
+  /* __enum_named(each): a blockless Enumerable method's Enumerator over its
+     receiver's each, labeled with the method the call names (enum_label,
+     which desugar_builtin_enum_calls sets in the method's copy for the
+     call), as CRuby's #inspect shows it and with_index answers by it */
+  if (recv < 0 && sp_streq(name, "__enum_named") && argc == 1) {
+    const char *lab = nt_str(nt, id, "enum_label");
+    /* (a receiver's own each, a user class's, answers what it answers) */
+    if (comp_ntype(c, argv[0]) != TY_ENUMERATOR || !lab) { emit_expr(c, argv[0], b); return 1; }
+    buf_puts(b, "sp_enum_named("); emit_expr(c, argv[0], b);
+    buf_printf(b, ", SPL(\"%s\"))", lab);
+    return 1;
+  }
+  /* __enum_pairs(pairs, receiver, memo): a blockless each_with_object's */
+  if (recv < 0 && sp_streq(name, "__enum_pairs") && argc == 3) {
+    int tp = ++g_tmp, ts = ++g_tmp, tm = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", tp); emit_boxed(c, argv[0], b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tp, ts); emit_boxed(c, argv[1], b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ts, tm); emit_boxed(c, argv[2], b);
+    buf_printf(b, "; sp_enum_pairs_ewo(_t%d, _t%d, _t%d); })", tp, ts, tm);
+    return 1;
+  }
+  if (argc == 2 && an_builtin_enum_item_call(nt, id)) {
+    buf_puts(b, "sp_enum_step_item(sp_poly_yields_pair(");
+    emit_boxed(c, argv[0], b);
+    buf_puts(b, "), ");
+    emit_boxed(c, argv[1], b);
+    buf_puts(b, ")");
+    return 1;
+  }
+  /* Enumerable count arguments use the same strict conversion as native counts. */
+  if (recv < 0 && sp_streq(name, "__enum_count_int") && argc == 1) {
+    int t = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", t);
+    emit_boxed(c, argv[0], b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_arg_int_chk(_t%d); })", t, t);
+    return 1;
+  }
+  /* ---- Complex / Rational value types ---- */
+  if (emit_kernel_fn(c, id, recv, name, 3, b)) return 1;
   if (recv >= 0) {
     NodeKind rrk = nt_kind(nt, recv);
     /* Complex.polar(magnitude, angle) */
@@ -22467,6 +22477,12 @@ int builtin_ops_arity_check(void) {
     if (!cls) continue;
     bad += bop_row_outside(cls, "#", r, arity_spec_find(sp_builtin_arity_spec_tbl, cls, r->name, 1), kw_used, &checked);
   }
+  /* Kernel's functions (bop_kernel_fn_row), against Kernel's own counts */
+  for (int i = 0; bop_kernel_fn_row(i); i++) {
+    const BuiltinOp *r = bop_kernel_fn_row(i);
+    if (r->argc_max == BOP_ARGC_ANY) continue;
+    bad += bop_row_outside("Kernel", ".", r, arity_spec_find(sp_builtin_cmeth_arity_spec_tbl, "Kernel", r->name, 1), kw_used, &checked);
+  }
   /* the class-side rows, against their own class's class-method counts */
   for (int i = 0; i < bop_class_row_count(); i++) {
     const BuiltinClassOp *r = bop_class_row(i);
@@ -31466,7 +31482,7 @@ int require_is_computed(const NodeTable *nt, int id) {
 /* ...and does the program have one, in a reachable scope? */
 static int require_is_computed_any(Compiler *c) {
   NT_FOREACH_KIND(c->nt, NK_CallNode, id)
-    if (require_is_computed(c->nt, id) && !bare_call_class_owned(c, id)) {
+    if (require_is_computed(c->nt, id) && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
       Scope *s = comp_scope_of(c, id);
       if (!s || s->reachable) return 1;
     }
@@ -31913,16 +31929,6 @@ static void emit_call_held(Compiler *c, int id, Buf *b) {
     g_conv_hold = saved;
   }
   free(hold.b.p); free(hold.tmp); free(ob.p);
-}
-
-/* A receiverless call whose name the enclosing class's own chain answers. The
-   class sits ABOVE Kernel in the ancestry, so its member wins and the Kernel
-   arm must stand down -- `class K; def puts(v); def run = puts(1)` ran
-   Kernel#puts, because the implicit-self resolution sits below those arms and
-   they are reached by position. The top-level table is asked ahead of the arms
-   (see emit_call_body's head); this is the other half of the same ancestry. */
-int bare_call_class_owned(Compiler *c, int id) {
-  return cplan_bare_owned(c, id, cplan_bare_self_at(c, id, g_ie_class_id, g_emitting_class_id));
 }
 
 /* A receiverless call to a builtin reopen's OWN method (`def present? =
@@ -36097,7 +36103,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
       int ecls0 = g_ie_class_id >= 0 ? g_ie_class_id : esc0 ? esc0->class_id : -1;   /* #7213 */
       /* (self's chain owns the name ahead of Object: a method or reader of an instance_eval arm's class, of the
          class a copy is made for, or of the scope's; a class or module body's own class method) */
-      int shad0 = bare_call_class_owned(c, id);
+      int shad0 = cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id);
       /* a descendant of self's class overrides the def: the dispatch on
          self's class below, the def its default (cplan_self_root_override) */
       if (!shad0 && g_ie_class_id < 0 && (g_emitting_class_id < 0 || g_emitting_class_id == ecls0) &&
@@ -36224,32 +36230,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
       }
     }
   }
-  /* `require` / `require_relative` is a compile-time directive: top-level ones
-     are textually spliced away before codegen, and native libs are provided by
-     the runtime. One that still reaches codegen -- indented inside an `if`,
-     module, or method body -- is a runtime no-op (it would otherwise be an
-     unsupported CallNode). Returns nil in value position via emit_boxed. */
-  {
-    int rcv = nt_ref(nt, id, "receiver");
-    const char *cn = nt_str(nt, id, "name");
-    if (rcv < 0 && cn && !bare_call_class_owned(c, id) &&
-        (sp_streq(cn, "require") || sp_streq(cn, "require_relative"))) {
-      /* a path known only at run time: a file the program was compiled
-         with is already loaded, any other is CRuby's LoadError (the
-         features each require named, g_required_features) */
-      if (require_is_computed(nt, id)) {
-        int ac = 0; const int *av = call_args(nt, id, &ac);
-        TyKind pt = comp_ntype(c, av[0]);
-        buf_puts(b, "(sp_require_computed(");
-        if (pt == TY_STRING) emit_expr(c, av[0], b);
-        else { buf_puts(b, "sp_poly_to_s("); emit_boxed(c, av[0], b); buf_puts(b, ")"); }
-        buf_puts(b, ", sp_required_features, sp_nrequired_features), 0)");
-        return;
-      }
-      buf_puts(b, "0");
-      return;
-    }
-  }
+  if (emit_kernel_fn(c, id, nt_ref(nt, id, "receiver"), nt_str(nt, id, "name"), 4, b)) return;
   /* Valued `break` from a block: wrap the call in a serial-addressed setjmp
      scope so a top-level `break <v>` in the block sp_brk_throws back here and
      the call yields <v> (see emit_brk_wrapped_call). */

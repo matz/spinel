@@ -4732,12 +4732,6 @@ sp_int sp_io_lines_count(sp_File *io, int has_x, sp_RbVal x) {SP_GC_ROOT(io); SP
     if (!has_x || sp_poly_rb_equal(sp_box_str_new(line), x)) n++;
   return n;
 }
-sp_RbVal sp_io_lines_sum(sp_File *io, sp_RbVal acc) {SP_GC_ROOT(io); SP_GC_ROOT_RBVAL(acc);
-  const char *line = NULL; SP_GC_ROOT_STR(line);
-  while ((line = sp_File_gets_sep(io, SPL("\n"), 0, 0)) != NULL)
-    acc = sp_poly_add(acc, sp_box_str_new(line));
-  return acc;
-}
 
 sp_PolyArray *sp_enum_items_from(sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);   /* the hash arm allocates before reading v again */

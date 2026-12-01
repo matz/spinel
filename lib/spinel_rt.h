@@ -10388,7 +10388,14 @@ sp_PolyArray *sp_enum_items_from(sp_RbVal v);
 sp_RbVal sp_io_lines_enumerator(sp_File *io);
 extern SP_TLS sp_File *sp_io_seeded_walk;
 sp_int sp_io_lines_count(sp_File *io, int has_x, sp_RbVal x);
-sp_RbVal sp_io_lines_sum(sp_File *io, sp_RbVal acc);
+/* (here, not in sp_poly_cold.c: its `+` is the overflow-checked one, which
+   the program's overflow mode compiles) */
+static SP_UNUSED sp_RbVal sp_io_lines_sum(sp_File *io, sp_RbVal acc) {SP_GC_ROOT(io); SP_GC_ROOT_RBVAL(acc);
+  const char *line = NULL; SP_GC_ROOT_STR(line);
+  while ((line = sp_File_gets_sep(io, SPL("\n"), 0, 0)) != NULL)
+    acc = sp_poly_add(acc, sp_box_str_new(line));
+  return acc;
+}
 static SP_INLINE sp_bool sp_poly_io_lines_p(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO && v.v.p && !sp_poly_io_is_stat(v);
 }

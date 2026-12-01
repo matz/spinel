@@ -4773,6 +4773,7 @@ static int lr_name_runs_stored_block(const char *name) {
 }
 
 static int lr_body_defines_as(Compiler *c, int def, int direct, int depth, const char *key);
+static int lr_alias_copies_program(Compiler *c, int an, const char *made, const char *old);
 
 /* Is def node `def`, at point p, one the walk has not reached (no point
    yet, or one past the frontier) at the top of the load: a statement of a
@@ -4805,8 +4806,11 @@ static int lr_callee_defines(Compiler *c, const char *name, int direct, int dept
      form's, another alias's), or one of the name the program makes
      otherwise, or a builtin of the name (below). One whose old name the
      program does not make, or a core class's method has, may copy a
-     builtin method, which may run anything (`alias_method :s, :send`) */
+     builtin method, which may run anything (`alias_method :s, :send`),
+     but where every alias that adds it copies the program's method of it
+     (lr_alias_copies_program: core[k] stays 0) */
   const char *ns[32];
+  unsigned char core[32] = { 0 };
   int nns = 0;
   ns[nns++] = name;
   for (int k = 0; k < nns; k++) {
@@ -4816,7 +4820,7 @@ static int lr_callee_defines(Compiler *c, const char *name, int direct, int dept
     const LrSite *d = lr_name_range(r->defs, r->ndefs, sizeof *r->defs, nm, &nd);
     const LrSite *al = lr_name_range(r->als, r->nals, sizeof *r->als, nm, &nl);
     lr_name_range(r->accs, r->naccs, sizeof *r->accs, nm, &na);
-    if (k > 0 && (!nn || core_method_name_any(nm) || is_load_effect_call(nm))) return LR_OPAQUE_DEFINES;
+    if (k > 0 && (!nn || (core[k] && core_method_name_any(nm)) || is_load_effect_call(nm))) return LR_OPAQUE_DEFINES;
     /* (a method made another way than by a def, an attr form or an alias
        of a name the source spells, a define_method's, may run anything) */
     if (nd + na + nl < nn) return LR_OPAQUE_DEFINES;
@@ -4836,10 +4840,15 @@ static int lr_callee_defines(Compiler *c, const char *name, int direct, int dept
     if (na && nm[strlen(nm) - 1] == '=') o = lr_most(o, LR_OPAQUE_WRITES);
     for (int i = 0; i < nl; i++) {
       const char *old = lr_alias_old(c->nt, al[i].node);
-      int seen = 0;
-      for (int q = 0; q < nns && !seen; q++) seen = sp_streq(ns[q], old);
-      if (seen) continue;
+      int seen = -1, mine = old && core_method_name_any(old) && !lr_alias_copies_program(c, al[i].node, nm, old);
+      for (int q = 0; q < nns && seen < 0; q++) if (sp_streq(ns[q], old)) seen = q;
+      if (seen >= 0) {   /* (asked already, as copying no builtin: it may) */
+        if (mine && seen > 0 && seen <= k) return LR_OPAQUE_DEFINES;
+        if (mine && seen > 0) core[seen] = 1;
+        continue;
+      }
       if (nns == (int)(sizeof ns / sizeof *ns)) return LR_OPAQUE_DEFINES;
+      core[nns] = (unsigned char)mine;
       ns[nns++] = old;
     }
     for (int i = 0; i < nd; i++) {
@@ -8607,6 +8616,53 @@ static int lr_search_one(Compiler *c, int cls, int sg, const char *name, int mod
     }
   }
   return ELAB_NO;
+}
+
+static int lr_may_not_have_run(Compiler *c, const LrDef *v, LoadPoint p);
+static int lr_ready(Compiler *c, LoadPoint p);
+static int lr_opaque_may_define(Compiler *c, int k);
+/* Does alias node an, which makes `made` from `old`, copy a method of the
+   program's: one the walk has placed in a class body or at the top level
+   (its version, by its node: the class and side it ran on), where old's
+   lookup finds, in that class's own table, a def, a define_method, an
+   attr form's method or an alias of the program's that is sure to have
+   run there (or none at all: the alias raises and makes no method)? The
+   class's own table comes ahead of any builtin of old's in its ancestors,
+   so such an alias copies none, whatever core class has one; a call of
+   `made` runs what old's methods of the program's do. One found further
+   up the chain may stand behind a core class's builtin of the name
+   (`class Reg < Hash` with a top-level `def []`), and a prepended module
+   ahead of the table may be a core module that has it: neither is one. */
+static int lr_alias_copies_program(Compiler *c, int an, const char *made, const char *old) {
+  LoadRecord *r = c->lrec;
+  if (an < 0 || an >= c->node_cap || !made || !old) return 0;
+  int cls = c->node_cbody[an];
+  if (cls < LR_MAIN) return 0;
+  const LrDef *v = NULL;
+  int sg = -1;
+  for (int s = 0; s < 2; s++) {
+    const LrHist *h = lr_hist(r, cls, s, made, 0);
+    for (int j = 0; h && j < h->n; j++)
+      if (h->v[j].node == an && h->v[j].kind == LR_ALIAS) {
+        if (v) return 0;   /* (on both sides: not one place) */
+        v = &h->v[j]; sg = s;
+      }
+  }
+  if (!v || v->unplaced || v->body || !v->target || !sp_streq(v->target, old)) return 0;
+  if (v->absent) return 1;
+  LrClass *k = lr_class(r, cls);
+  if (!k) return 0;
+  for (int i = 0; i < k->nmix; i++)
+    if (k->mix[i].kind == (sg ? LR_SG_PREPEND : LR_PREPEND)) return 0;
+  LoadPoint ap = elab_point_of(c, an);
+  if (!lr_ready(c, ap)) return 0;
+  /* (code the record cannot follow, run on the class before the alias, may
+     have taken the def out: a removal makes no method another check sees) */
+  if (elab_opaque_before(c, cls, ap) != ELAB_NO && lr_opaque_may_define(c, cls)) return 0;
+  const LrDef *d = NULL;
+  int unsure = 0, o = lr_search_one(c, cls, sg, old, -1, ap, ap.region < 0, 0, &d, 0, &unsure, LR_SHADOW);
+  if (unsure || o != ELAB_YES || !d || lr_may_not_have_run(c, d, ap)) return 0;
+  return d->kind == LR_DEF || d->kind == LR_DEFINE_METHOD || d->kind == LR_READER || d->kind == LR_WRITER || d->kind == LR_ALIAS;
 }
 
 /* One mixin k->mix[i] of cls's search (lr_search_one's step per mixin): its module's part of the search, ELAB_YES or

@@ -21743,13 +21743,13 @@ int infer_block_params(Compiler *c) {
     const NodeTable *nt;
     NtStamp st;
     int count;
-    unsigned edits;
+    unsigned long edits;
     int *ids;
     int n, cap;
   } ibp_bcalls;
   if (ibp_bcalls.nt != nt || !nt_stamp_holds(nt, ibp_bcalls.st, 0) ||
       nt->count < ibp_bcalls.count ||
-      (nt->edits - ibp_bcalls.edits) != (unsigned)(nt->count - ibp_bcalls.count)) {
+      (nt->edits - ibp_bcalls.edits) != 2u * (unsigned)(nt->count - ibp_bcalls.count)) {
     ibp_bcalls.n = 0;
     NT_FOREACH_KIND(nt, NK_CallNode, id) {
       if (nt_ref(nt, id, "block") < 0) continue;
@@ -21987,19 +21987,27 @@ int infer_block_params(Compiler *c) {
      Proc#yield and Proc#=== are calls too: left out, `pr === "four"` handed
      a String to the Integer default and `t.size` answered 8 (the Method arm
      in infer_param_types fixed the same for Method#===). */
-  static const char *const proc_call_names[] = { "call", "()", "[]", "yield", "===", NULL };
-  for (int pci = 0; proc_call_names[pci]; pci++) {
-    for (int id = an_calls_named_first(c, proc_call_names[pci]); id >= 0; id = an_calls_named_next(id)) {
-      if (nt_kind(nt, id) != NK_CallNode) continue;
-      if (nt_int(nt, id, "rt_probe", 0)) continue;  /* analysis-only respond_to? probe */
-      int recv = nt_ref(nt, id, "receiver");
-      if (recv < 0 || infer_type(c, recv) != TY_PROC) continue;
-      int call_args = nt_ref(nt, id, "arguments");
-      int argc = 0; const int *argv = NULL;
-      if (call_args >= 0) argv = nt_arr(nt, call_args, "arguments", &argc);
-      if (argc == 0) continue;
-      if (cs_type_proc_name(c, recv, argv, argc, 0)) changed = 1;
+  /* Merge-walk the five ascending call-name chains so proc call sites are
+     visited in exact ascending node-id order across all invocation spellings. */
+  static const char *const proc_call_names[5] = { "call", "()", "[]", "yield", "===" };
+  int pc_cur[5];
+  for (int pci = 0; pci < 5; pci++) pc_cur[pci] = an_calls_named_first(c, proc_call_names[pci]);
+  for (;;) {
+    int best = -1, id = -1;
+    for (int pci = 0; pci < 5; pci++) {
+      if (pc_cur[pci] >= 0 && (best < 0 || pc_cur[pci] < id)) { best = pci; id = pc_cur[pci]; }
     }
+    if (best < 0) break;
+    pc_cur[best] = an_calls_named_next(id);
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    if (nt_int(nt, id, "rt_probe", 0)) continue;  /* analysis-only respond_to? probe */
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || infer_type(c, recv) != TY_PROC) continue;
+    int call_args = nt_ref(nt, id, "arguments");
+    int argc = 0; const int *argv = NULL;
+    if (call_args >= 0) argv = nt_arr(nt, call_args, "arguments", &argc);
+    if (argc == 0) continue;
+    if (cs_type_proc_name(c, recv, argv, argc, 0)) changed = 1;
   }
   /* `case v when pr` is `pr === v`: a Proc condition's parameter takes the
      case subject's type. Left out, `case "seven" when ->(s) { s.length }`

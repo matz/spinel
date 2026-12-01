@@ -4281,7 +4281,7 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
               if (!c->classes[k].is_native_class) has_user_def = 1;
             }
           }
-          if (!has_def && c->n_native_methods > 0) {
+          if (!has_user_def && c->n_native_methods > 0) {
             int has_nat = 0;
             for (int i = 0; i < c->n_native_methods; i++)
               if (c->native_methods[i].kind == 0 && c->native_methods[i].name && sp_streq(c->native_methods[i].name, name))

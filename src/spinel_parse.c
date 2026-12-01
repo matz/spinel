@@ -1275,14 +1275,14 @@ static const pm_array_node_t *sp_names_array(const pm_node_t *v) {
 }
 /* Does the tree under `node` name the constant `name` (a bare read, a
    path's last name, or a write of it)? */
-typedef struct { const char *name; int hit; } SpNamesConst;
+typedef struct { const char *name; int hit; int writes_only; } SpNamesConst;
 static bool sp_names_const_visit(const pm_node_t *node, void *data) {
   SpNamesConst *w = data;
   if (w->hit) return false;
   pm_constant_id_t id = 0;
   switch (PM_NODE_TYPE(node)) {
-    case PM_CONSTANT_READ_NODE: id = ((const pm_constant_read_node_t *)node)->name; break;
-    case PM_CONSTANT_PATH_NODE: id = ((const pm_constant_path_node_t *)node)->name; break;
+    case PM_CONSTANT_READ_NODE: if (w->writes_only) return true; id = ((const pm_constant_read_node_t *)node)->name; break;
+    case PM_CONSTANT_PATH_NODE: if (w->writes_only) return true; id = ((const pm_constant_path_node_t *)node)->name; break;
     case PM_CONSTANT_WRITE_NODE: id = ((const pm_constant_write_node_t *)node)->name; break;
     case PM_CONSTANT_PATH_WRITE_NODE: {
       const pm_node_t *t = (const pm_node_t *)((const pm_constant_path_write_node_t *)node)->target;
@@ -1315,7 +1315,7 @@ static int sp_body_const_names(const pm_node_list_t *list, const char *name, con
   for (size_t i = 0; list && i < list->size; i++) {
     const pm_node_t *s = list->nodes[i];
     if (s == loop) { at = i; continue; }
-    SpNamesConst v = { name, 0 };
+    SpNamesConst v = { name, 0, 0 };
     pm_visit_node(s, sp_names_const_visit, &v);
     if (!v.hit) continue;
     if (w != (size_t)-1 || PM_NODE_TYPE(s) != PM_CONSTANT_WRITE_NODE) return -1;
@@ -1418,10 +1418,13 @@ static int sp_lower_delegator_loop(pm_node_t *stmt, pm_node_list_t *out) {
     if (inner) n = sp_body_const_names(inner, cn, NULL, &names);
     for (size_t i = 0; n >= 0 && i < g_lower_list->size; i++) {
       const pm_node_t *s = g_lower_list->nodes[i];
-      if (s == stmt || PM_NODE_TYPE(s) == PM_CLASS_NODE || PM_NODE_TYPE(s) == PM_MODULE_NODE) continue;
-      SpNamesConst v = { cn, 0 };
-      pm_visit_node(s, sp_names_const_visit, &v);
-      if (v.hit) { for (int k = 0; k < n; k++) free(names[k]); free(names); n = -1; }
+      if (s == stmt) continue;
+      /* (the owner written again, `Core = Other`: not the class declared) */
+      SpNamesConst vo = { owner, 0, 1 };
+      pm_visit_node(s, sp_names_const_visit, &vo);
+      SpNamesConst v = { cn, 0, 0 };
+      if (!vo.hit && PM_NODE_TYPE(s) != PM_CLASS_NODE && PM_NODE_TYPE(s) != PM_MODULE_NODE) pm_visit_node(s, sp_names_const_visit, &v);
+      if (vo.hit || v.hit) { for (int k = 0; k < n; k++) free(names[k]); free(names); n = -1; }
     }
     free(owner); free(cn);
   }
@@ -3164,7 +3167,11 @@ else {
         R("parameters", n->parameters);
       }
     }
-    R("body", n->body); decl_pop();
+    { const pm_node_t *saved_owner = g_body_owner_path;   /* (a block's self: a class_eval's is another class's; none is the body's to the lowering) */
+      g_body_owner_path = NULL;
+      R("body", n->body);
+      g_body_owner_path = saved_owner; }
+    decl_pop();
     break;
   }
   case PM_PARAMETERS_NODE: {
@@ -3362,7 +3369,10 @@ else if (PM_NODE_TYPE(n->parameters) != PM_NUMBERED_PARAMETERS_NODE && PM_NODE_T
         R("parameters", n->parameters);
       }
     }
-    if (n->body) R("body", n->body);
+    { const pm_node_t *saved_owner = g_body_owner_path;   /* (as for a block) */
+      g_body_owner_path = NULL;
+      if (n->body) R("body", n->body);
+      g_body_owner_path = saved_owner; }
     decl_pop();
     break;
   }

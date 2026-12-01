@@ -93,7 +93,7 @@ static const struct fx_xpin_cmd {
   { "add",     NULL,           "Add a package to the project" },
   { "build",   fx_xpin_ruby,   "Build the native part that the settings name" },
   { "run",     fx_xpin_ruby,   "Run the program the fastest way that is ready" },
-  { "check",   NULL,           "Show the step of the project and what stops the next one" },
+  { "check",   fx_xpin_ruby,   "Show the step of the project and what stops the next one" },
   { "status",  fx_xpin_ruby,   "Show the progress of a build in the background" },
   { "console", NULL,           "Open IRB with the native part loaded" },
   { "doctor",  fx_xpin_doctor, "Check the tools that a build needs" },

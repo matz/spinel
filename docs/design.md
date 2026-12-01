@@ -798,7 +798,7 @@ The binary has four names. The last part of `argv[0]` picks the behavior
 - The table `fx_xpin_cmds` holds the subcommands. A row with no function
   keeps the name of a subcommand that Fluxpinel does not have: it prints
   one line on stderr and exits with status 2. A row with `fx_xpin_ruby`
-  is a Ruby program (sections 3.3.15 to 3.3.17).
+  is a Ruby program (sections 3.3.15 to 3.3.18).
 - A host build with `KERNEL_MAIN` reads no name and no subcommand: all
   its arguments go to the entry.
 - `make` makes `build/ruby`, `build/irb` and `build/xpin` as links to
@@ -1138,6 +1138,43 @@ state.
 | The binary is up to date. | the time of the last build | 0 |
 | The binary is old. | the cause, as the notice of `xpin run` gives it | 0 |
 | The project has no build. | one line | 0 |
+
+### 3.3.18 xpin check
+
+`xpin check [--types] [FILE...]` shows the step of the project and what
+stops the next one (`lib/fluxpinel/xpin/check.rb`). It makes no binary.
+
+- **The run of spinel.** spinel writes the C of the native part only,
+  with the flags of `xpin build`. `--defer-refusals` makes it tell each
+  place that it refuses, and not only the first. `--warn-widen` makes it
+  tell each parameter and each return that takes the slow path. The C
+  compiler does not run, so a check takes less than a second.
+- **The files of the check.** They are in `build/xpin/check`. A check
+  does not touch the files of a build, so it runs while a build runs.
+- **The step.** The settings give it: no setting (step 0), packages only
+  (step 1), `aot` (step 2), `main` (step 4). Step 3 has no setting of
+  its own.
+- **The files of the native part.** The `#line` directives of the C name
+  them. A file of the kit (`kernel/fluxpinel.rb`) is not in the list.
+- **A place that spinel refuses.** The line is `FILE:LINE: cause`. The
+  text of spinel after `: node` is for the developers of spinel, and the
+  check drops it.
+- **A file that spinel does not read.** A syntax error stops spinel
+  before it writes the C. The check prints the output of spinel as it
+  is.
+- **The parameters and returns with no type.** The check prints their
+  count, and `--types` prints each one. A method that spinel makes for
+  the table of `--ext-class` is not in the count.
+- **The Integers.** A binary of `xpin build` is in promote mode
+  (section 3.3.15). In that mode, an Integer of a parameter or a return
+  is a boxed value, with a type or with none, and `--warn-widen` tells
+  each one. One more run of spinel in raise mode tells the places that
+  have no type. The other places of the first run are the Integers, and
+  the check counts them apart.
+- **`FILE`.** spinel compiles each `FILE` alone, in place of the file of
+  `aot`. It is the check of a file before it goes into the native part.
+- **The status.** It is 1 when spinel refuses a place or does not read a
+  file.
 
 ### 3.4 User classes
 

@@ -77,6 +77,10 @@ Add a `require` to the file, and the native part becomes larger. Add RBS
 signatures, and spinel keeps more values without a box. The settings do
 not change at this step.
 
+An Integer of a parameter or a return stays in a box, with a signature
+too. A binary of `xpin build` turns a large Integer into a Bignum, as the
+interpreter does, and the box is the cost of that.
+
 ### Step 4: a native program
 
 ```toml
@@ -105,8 +109,10 @@ from the same `spin.toml`. The result is a binary of spinel alone.
   method with a keyword parameter is one example), the interpreter runs
   that method from its source on the compiled object.
 - **`xpin check` shows the next step.** It prints the step of the project,
-  the files that spinel cannot compile and the line that stops each one,
-  and the compiled methods that run in the interpreter.
+  the files of the native part, each line that spinel cannot compile, and
+  the count of the parameters and returns that have no type.
+  `xpin check FILE` does the same for a file that is not in the native
+  part yet. It builds nothing and takes less than a second.
 
 ## No wait before a run
 

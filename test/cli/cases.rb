@@ -155,13 +155,13 @@ CLI_CASES = [
   { args: ["doctor"], out: /\A(ok|missing) +cc\nok +build kit\n\z/ },
   { as: "xpin", args: ["doctor"], out: /\A(ok|missing) +cc\nok +build kit\n\z/ },
   { as: "xpin", args: ["doctor"], env: { "PATH" => "/nonexistent" }, out: /\Amissing +cc\nok +build kit\n\z/, status: 1 },
-  { as: "xpin", args: ["help"], out: /\AUsage: xpin COMMAND .*^  build +[^(\n]*$.*^  run +[^(\n]*$.*^  check +.*not available yet\)$.*^  status +[^(\n]*$.*^  doctor +/m },
+  { as: "xpin", args: ["help"], out: /\AUsage: xpin COMMAND .*^  build +[^(\n]*$.*^  run +[^(\n]*$.*^  check +[^(\n]*$.*^  status +[^(\n]*$.*^  console +.*not available yet\)$.*^  doctor +/m },
   { args: ["help"], out: /\AUsage: fluxpinel COMMAND / },
   # build is a Ruby program (lib/fluxpinel/xpin.rb); test/xpin.rb has its
   # cases. The directory of the cases has no spin.toml.
   { as: "xpin", args: ["build"], out: /\A\z/, status: 1, stderr: /\Axpin: no spin\.toml in / },
   { args: ["build"], out: /\A\z/, status: 1, stderr: /\Afluxpinel: no spin\.toml in / },
-  { args: ["check", "x"], out: /\A\z/, status: 2, stderr: /\Afluxpinel: the command check is not available yet\n\z/ },
+  { args: ["console", "x"], out: /\A\z/, status: 2, stderr: /\Afluxpinel: the command console is not available yet\n\z/ },
   { as: "xpin", args: ["./build", "a"], out: /\A\[:the_file_build, \["a"\]\]\n\z/ },
   { as: "xpin", args: ["--", "build"], out: /\A\[:the_file_build, \[\]\]\n\z/ },
   { as: "xpin", args: ["-e", "p ARGV", "build"], out: /\A\["build"\]\n\z/ },

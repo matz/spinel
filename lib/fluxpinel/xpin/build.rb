@@ -230,8 +230,12 @@ module Fluxpinel
       # The source files of the kernel, as real paths: the #line directives
       # name them.
       def sources_of(kernel)
+        Build.sources_of(kernel, @root)
+      end
+
+      def self.sources_of(kernel, root)
         files = kernel.scan(/^#line \d+ "([^"<]*)"/).flatten.uniq
-        files.map { |f| File.expand_path(f, @root) }.select { |f| File.file?(f) }.map { |f| File.realpath(f) }.uniq.sort
+        files.map { |f| File.expand_path(f, root) }.select { |f| File.file?(f) }.map { |f| File.realpath(f) }.uniq.sort
       end
 
       # The files of the project and of its packages in the kernel, for the

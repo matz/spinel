@@ -69,6 +69,32 @@ Dir.mktmpdir do |root|
   want, = Open3.capture2("ruby", "bin/app.rb", "x", "y", chdir: dir)
   out, err, st = run(RUBY, "bin/app.rb", "x", "y", dir: dir)
   checks << ["aot: the interpreter gives the output of CRuby", st.success? && out == want, out + err]
+  # xpin check makes no binary
+  out, err, st = run(XPIN, "check", dir: dir)
+  head = "step 2: a native part (aot = \"lib/aot.rb\")\nthe native part has 2 files:\n  lib/aot.rb\n  lib/tally.rb\n" \
+         "spinel compiles each line of the native part\n"
+  checks << ["check: the step, the files and no refusal",
+             st.success? && err.empty? && out.start_with?(head) && out.match?(/^\d+ parameters or returns with no type /) &&
+             !File.exist?(File.join(dir, "build/xpin/fluxpinel")), out + err]
+  out, err, st = run(XPIN, "check", "--types", "lib/tally.rb", dir: dir)
+  checks << ["check: --types lists each place of a file",
+             st.success? && out.start_with?("lib/tally.rb has 1 file:\n") && out.include?("  lib/tally.rb:6:18: parameter `name` of `initialize`\n"),
+             out + err]
+  File.write(File.join(dir, "lib/odd.rb"), "class Odd\n  def run(x)\n    eval(\"1 + \#{x}\")\n  end\nend\n")
+  out, err, st = run(XPIN, "check", "lib/odd.rb", dir: dir)
+  checks << ["check: a place that spinel refuses",
+             st.exitstatus == 1 && out.include?("spinel cannot compile 1 place:\n  lib/odd.rb:3: eval of a runtime string is not supported"),
+             out + err]
+  File.write(File.join(dir, "lib/odd.rb"), "class Odd\n  def broken(\nend\n")
+  out, err, st = run(XPIN, "check", "lib/odd.rb", dir: dir)
+  checks << ["check: a file that spinel does not read",
+             st.exitstatus == 1 && out.start_with?("spinel does not read lib/odd.rb:\n") && out.include?("lib/odd.rb:3:"), out + err]
+  File.delete(File.join(dir, "lib/odd.rb"))
+  out, err, st = run(XPIN, "check", "--nope", dir: dir)
+  checks << ["failure: an option that check does not have",
+             st.exitstatus == 1 && err == "xpin: check has no option --nope (xpin check [--types] [FILE...])\n", out + err]
+  out, err, st = run(XPIN, "check", "lib/nope.rb", dir: dir)
+  checks << ["failure: a check of no file", st.exitstatus == 1 && err == "xpin: lib/nope.rb is not a file\n", out + err]
   out, err, st = run(XPIN, "build", dir: dir)
   checks << ["aot: xpin build", st.success? && out.empty? && err.include?("built build/xpin/fluxpinel in "), out + err]
   built = File.join(dir, "build/xpin/fluxpinel")
@@ -99,6 +125,12 @@ Dir.mktmpdir do |root|
   dir = project(root, "main")
   args = ["1 + 2", "App.twice(21)", "2**64"]
   want = "native main: 3\n1 + 2 => 3\nApp.twice(21) => 42\n2**64 => 18446744073709551616\n"
+  out, err, st = run(XPIN, "check", "--types", dir: dir)
+  checks << ["check: a native program, and an Integer with a type",
+             st.success? && out.start_with?("step 4: a native program, which starts at App.main (aot = \"lib/aot.rb\")\n" \
+                                            "the native part has 1 file:\n  lib/aot.rb\n") &&
+             out.include?("of Integer, which is a boxed value in a binary of xpin build:\n  lib/aot.rb:16:18: parameter `n` of `twice`\n") &&
+             !out.include?("with no type"), out + err]
   starts = "xpin: the project has no build yet: the interpreter runs the program, " \
            "and a build runs in the background (xpin status shows it)\n"
   out, err, st = run(XPIN, "run", "--", *args, dir: dir)
@@ -127,6 +159,10 @@ Dir.mktmpdir do |root|
   out, err, st = run(RUBY, "-I", File.join(root, "pkg/gauge"), "bin/app.rb", dir: dir)
   checks << ["deps: the interpreter alone has no such C code",
              !st.success? && err.include?("FFI function sp_gauge_scale not found"), out + err]
+  out, err, st = run(XPIN, "check", dir: dir)
+  checks << ["check: a project with packages only",
+             st.success? && out.start_with?("step 1: the project has packages, and no native part of its own\n" \
+                                            "a package has C code: xpin build makes the interpreter with that code\n"), out + err]
   record = File.read(File.join(dir, "build/xpin/built"))
   checks << ["deps: the record has the flags of spin", record.match?(%r{^flags=--strict-require -I #{root}/pkg/gauge .*--link }), record]
   log = File.read(File.join(dir, "build/xpin/build.log"))

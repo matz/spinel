@@ -1627,7 +1627,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       if (rk0 != NK_ConstantReadNode && rk0 != NK_ConstantPathNode && rk0 != NK_SelfNode &&
           (rt0 == TY_CLASS || rt0 == TY_POLY) && !const_get_resolve(c, CG_NONE, cg_qm, &dflt)) {
         /* each module's answer, by class index; any value constant gives up */
-        int *cks = calloc(c->nclasses > 0 ? c->nclasses : 1, sizeof *cks);
+        int *cks = sp_xcalloc(c->nclasses > 0 ? c->nclasses : 1, sizeof *cks);
         int any = 0, allcls = 1;
         const_get_leaves_begin(c);
         for (int k = 0; k < c->nclasses; k++) {
@@ -3587,7 +3587,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       emit_class_value_new_kw(c, id, recv, 0, b);
       return 1;
     }
-    int *atmp = calloc((size_t)argc, sizeof(int));
+    int *atmp = sp_xcalloc((size_t)argc, sizeof(int));
     buf_printf(b, "({ sp_Class _t%d = ", kt); emit_expr(c, recv, b); buf_puts(b, "; ");
     int sv_cbt = hoist_ctor_block(c, id, b);
     for (int a = 0; a < argc; a++) {
@@ -3796,7 +3796,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       return 1;
     }
     int kt = ++g_tmp, rt2 = ++g_tmp;
-    int *atmp = argc ? calloc(argc, sizeof(int)) : NULL;
+    int *atmp = argc ? sp_xcalloc(argc, sizeof(int)) : NULL;
     buf_printf(b, "({ sp_RbVal _t%d = ", kt); emit_expr(c, recv, b); buf_puts(b, "; ");
     int sv_cbt = hoist_ctor_block(c, id, b);
     for (int a = 0; a < argc; a++) {
@@ -7208,7 +7208,7 @@ void emit_refl_im_params(Compiler *c, Buf *b) {
       int dup = 0;
       for (int i = 0; i < nseen && !dup; i++) dup = sp_streq(seen[i], qm);
       if (dup) continue;
-      seen = realloc(seen, sizeof(char *) * (size_t)(nseen + 1));
+      seen = sp_xrealloc(seen, sizeof(char *) * (size_t)(nseen + 1));
       seen[nseen++] = qm;
       /* (the dispatcher's row for every class and name of the program: no call's question) */
       mtab_enter(c);

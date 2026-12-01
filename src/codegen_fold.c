@@ -10105,8 +10105,8 @@ static void emit_arg_first(Compiler *c, int v, int rebound, Buf *b) {
    nothing to run. `dsplat[i]` marks a `**` operand. The caller frees both. */
 static int *source_values(const NodeTable *nt, const int *argv, int argc, int *n, char **dsplat) {
   int nv = 0, cap = 8;
-  int *vals = malloc(sizeof(int) * (size_t)cap);
-  char *ds = malloc((size_t)cap);
+  int *vals = sp_xmalloc(sizeof(int) * (size_t)cap);
+  char *ds = sp_xmalloc((size_t)cap);
   for (int k = 0; argv && k < argc; k++) {
     int kn = 1; const int *kv = &argv[k];
     if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) kv = nt_arr(nt, argv[k], "elements", &kn);
@@ -10119,7 +10119,7 @@ static int *source_values(const NodeTable *nt, const int *argv, int argc, int *n
       }
       for (int p = 0; p < 2; p++) {
         if (pair[p] < 0) continue;
-        if (nv == cap) { cap *= 2; vals = realloc(vals, sizeof(int) * (size_t)cap); ds = realloc(ds, (size_t)cap); }
+        if (nv == cap) { cap *= 2; vals = sp_xrealloc(vals, sizeof(int) * (size_t)cap); ds = sp_xrealloc(ds, (size_t)cap); }
         ds[nv] = p == 1 && kv != &argv[k] && nt_kind(nt, kv[e]) == NK_AssocSplatNode;
         vals[nv++] = pair[p];
       }
@@ -10156,7 +10156,7 @@ int args_order_matters(Compiler *c, const int *argv, int argc, const int *after,
    renders them in their parameters' slots: each optional's, and each
    keyword's no literal key of `kwh` names. The caller frees them. */
 static int *call_site_defaults(Compiler *c, Scope *m, int kwh, int *n) {
-  int *d = malloc(sizeof(int) * (size_t)((m ? m->nparams : 0) + 1)), nd = 0;
+  int *d = sp_xmalloc(sizeof(int) * (size_t)((m ? m->nparams : 0) + 1)), nd = 0;
   for (int i = 0; m && m->pdefault && i < m->nparams; i++) {
     if (m->pdefault[i] < 0) continue;
     if (kwh >= 0 && m->pnames[i] && callee_has_kwarg(c, m, m->pnames[i]) &&
@@ -10278,7 +10278,7 @@ int emit_args_before_binding(Compiler *c, Scope *m, const int *argv, int argc, B
   for (int i = 0; i < nd; i++) ed += subtree_has_side_effect(c, dfl[i]);
   if ((ev && ed) || (kwh >= 0 && ev > 1) || kwh_out_of_order(c, m, kwh)) run = 1;
   /* plain positional arguments only (arg_reads_copy): vals[] is argv[] */
-  char *cp = argc > 0 ? calloc((size_t)argc * 2, 1) : NULL, *force = cp ? cp + argc : NULL;
+  char *cp = argc > 0 ? sp_xcalloc((size_t)argc * 2, 1) : NULL, *force = cp ? cp + argc : NULL;
   if (argc > 0 && !cp) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   int ncopy = 0;
   for (int k = 0; k < argc; k++) ncopy += cp[k] = (char)arg_reads_copy(c, m, argv, argc, k);
@@ -11829,8 +11829,8 @@ void arg_layout(Compiler *c, Scope *m, const int *argv, int pos_argc, int kwh, i
   kw_plan_clear(&L->kw, 0);   /* as zeroed: kw_plan sets it for a callee */
   L->kwh = kwh; L->pos_argc = pos_argc; L->splat = -1;
   L->n = m ? m->nparams : 0;
-  L->from = L->n ? calloc((size_t)L->n, sizeof *L->from) : NULL;
-  L->arg = L->n ? calloc((size_t)L->n, sizeof *L->arg) : NULL;
+  L->from = L->n ? sp_xcalloc((size_t)L->n, sizeof *L->from) : NULL;
+  L->arg = L->n ? sp_xcalloc((size_t)L->n, sizeof *L->arg) : NULL;
   if (!m) return;
   L->kwh_slot = kwh_positional_slot(c, m, kwh, pos_argc);
   L->bind_argc = pos_argc + (L->kwh_slot >= 0 ? 1 : 0);
@@ -12099,7 +12099,7 @@ static int arg_bind_param(Compiler *c, Scope *m, ArgBind *B, int i, int *spread)
       flat_n += en;
     }
     if (ok) {
-      int *flat = malloc(sizeof(int) * (size_t)(flat_n + 1)), f = 0;
+      int *flat = sp_xmalloc(sizeof(int) * (size_t)(flat_n + 1)), f = 0;
       for (int k = 0; k < pos_argc; k++) {
         if (nt_kind(nt, argv[k]) != NK_SplatNode) { flat[f++] = argv[k]; continue; }
         int en = 0; const int *el = nt_arr(nt, nt_ref(nt, argv[k], "expression"), "elements", &en);
@@ -12900,7 +12900,7 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
 
   /* the rooted temp each positional argument was hoisted into, or 0
      (emit_arg_rooted passes such a temp as it is) */
-  int *held = splat_idx < 0 && kwh < 0 && argv && pos_argc > 0 ? calloc((size_t)pos_argc, sizeof *held) : NULL;
+  int *held = splat_idx < 0 && kwh < 0 && argv && pos_argc > 0 ? sp_xcalloc((size_t)pos_argc, sizeof *held) : NULL;
   if (splat_idx < 0 && kwh < 0 && argv) {
     /* Ruby evaluates arguments left to right; C leaves a call's operand order
        unspecified (gcc walks it right to left). Once two arguments can observe
@@ -13472,7 +13472,7 @@ int emit_arm_args_text(Compiler *c, int mi, const char *armself, const char *con
   ArmDflt sv_arm = arm_dflt_enter(armself, m);
   /* the arguments a rest takes are boxed in rooted temps, which
      emit_ctor_arm_param packs into the rest's Array */
-  int *atmp = calloc(argc > 0 ? argc : 1, sizeof *atmp);
+  int *atmp = sp_xcalloc(argc > 0 ? argc : 1, sizeof *atmp);
   for (int a = m->rest_idx; m->rest_idx >= 0 && a < L.rest_argc - m->npost_rest; a++) {
     atmp[a] = ++g_tmp;
     buf_printf(pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", atmp[a], argv[a], atmp[a]);
@@ -14158,14 +14158,14 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
   int np = pm ? pm->nparams : pos_argc_d;
   /* evaluate each param value (provided arg or default) into a temp so the
      virtual-dispatch cases reuse them without re-evaluating */
-  int *atmp = np ? malloc(sizeof(int) * np) : NULL;
+  int *atmp = np ? sp_xmalloc(sizeof(int) * np) : NULL;
   /* C type each atmp[k] temp was declared with (the base method's param type).
      A subclass override may declare the same param differently (e.g. base
      `(Symbol)` vs override `(untyped)` -> sp_RbVal), so each dispatch arm coerces
      the shared temp to ITS param type instead of passing it raw (#3214). */
-  TyKind *atmp_ty = np ? malloc(sizeof(TyKind) * np) : NULL;
+  TyKind *atmp_ty = np ? sp_xmalloc(sizeof(TyKind) * np) : NULL;
   /* ... and whether it was declared the param's oint (its nil beside it) */
-  char *atmp_o = np ? calloc((size_t)np, 1) : NULL;
+  char *atmp_o = np ? sp_xcalloc((size_t)np, 1) : NULL;
   /* The splat the parameters read: every positional gathered, or the one
      spread in place. A trailing one's count is measured where the array is
      and refused once the other arguments have run: CRuby evaluates them all

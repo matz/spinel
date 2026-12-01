@@ -80,7 +80,7 @@ void nd_stamp(int id, int kind) {
   if (id >= g_ndecide_cap) {
     int ncap = g_ndecide_cap ? g_ndecide_cap : 1024;
     while (ncap <= id) ncap *= 2;
-    g_ndecide = realloc(g_ndecide, (size_t)ncap);
+    g_ndecide = sp_xrealloc(g_ndecide, (size_t)ncap);
     memset(g_ndecide + g_ndecide_cap, 0, (size_t)(ncap - g_ndecide_cap));
     g_ndecide_cap = ncap;
   }
@@ -134,8 +134,8 @@ void ucall_emitted(int id) {
   if (id >= g_ucemit_cap) {
     int ncap = g_ucemit_cap ? g_ucemit_cap : 1024;
     while (ncap <= id) ncap *= 2;
-    g_ucemit = realloc(g_ucemit, (size_t)ncap);
-    g_ucemit_np = realloc(g_ucemit_np, (size_t)ncap);
+    g_ucemit = sp_xrealloc(g_ucemit, (size_t)ncap);
+    g_ucemit_np = sp_xrealloc(g_ucemit_np, (size_t)ncap);
     memset(g_ucemit + g_ucemit_cap, 0, (size_t)(ncap - g_ucemit_cap));
     memset(g_ucemit_np + g_ucemit_cap, 0, (size_t)(ncap - g_ucemit_cap));
     g_ucemit_cap = ncap;
@@ -176,7 +176,7 @@ void ucall_observe(Compiler *c, int id, int mi, int owner_ci, int add) {
   if (id >= g_ucobs_cap) {
     int ncap = g_ucobs_cap ? g_ucobs_cap : 1024;
     while (ncap <= id) ncap *= 2;
-    g_ucobs = realloc(g_ucobs, (size_t)ncap * sizeof *g_ucobs);
+    g_ucobs = sp_xrealloc(g_ucobs, (size_t)ncap * sizeof *g_ucobs);
     memset(g_ucobs + g_ucobs_cap, 0, (size_t)(ncap - g_ucobs_cap) * sizeof *g_ucobs);
     g_ucobs_cap = ncap;
   }
@@ -344,7 +344,7 @@ static void refuse_report(Compiler *c) {
   g_rf_done = 1;
   int ok = 0, wrong = 0, call = 0, shape = 0, nom = 0, strc = 0, feat = 0, unr = 0;
   int n = c->nt->count;
-  unsigned char *seen = calloc((size_t)n + 1, 1);
+  unsigned char *seen = sp_xcalloc((size_t)n + 1, 1);
   for (int i = 0; i < g_nrfobs; i++) {
     int id = g_rfobs[i].id;
     const char *m = g_rfobs[i].msg;
@@ -396,7 +396,7 @@ static void refuse_observe(const char *msg) {
   if (!g_rfc || g_rf_node < 0) return;
   SP_VEC_ENSURE(g_rfobs, g_rfobs_cap, g_nrfobs + 1, 16);
   g_rfobs[g_nrfobs].id = g_rf_node;
-  g_rfobs[g_nrfobs++].msg = strdup(msg);
+  g_rfobs[g_nrfobs++].msg = sp_xstrdup(msg);
   g_rf_node = -1;
 }
 
@@ -453,7 +453,7 @@ void nd_callee(Compiler *c, int id, int mi, int owner_ci, int add) {
   if (id >= g_ndtarget_cap) {
     int ncap = g_ndtarget_cap ? g_ndtarget_cap : 1024;
     while (ncap <= id) ncap *= 2;
-    g_ndtarget = realloc(g_ndtarget, (size_t)ncap * sizeof *g_ndtarget);
+    g_ndtarget = sp_xrealloc(g_ndtarget, (size_t)ncap * sizeof *g_ndtarget);
     memset(g_ndtarget + g_ndtarget_cap, 0, (size_t)(ncap - g_ndtarget_cap) * sizeof *g_ndtarget);
     g_ndtarget_cap = ncap;
   }
@@ -469,21 +469,21 @@ void nd_callee(Compiler *c, int id, int mi, int owner_ci, int add) {
       p = q ? q + 1 : NULL;
     }
     size_t cl = strlen(cur);
-    cur = realloc(cur, cl + 1 + el + 1);
+    cur = sp_xrealloc(cur, cl + 1 + el + 1);
     cur[cl] = ','; memcpy(cur + cl + 1, ent, el + 1);
     g_ndtarget[id] = cur;
     return;
   }
   free(cur);
-  g_ndtarget[id] = strdup(ent);
+  g_ndtarget[id] = sp_xstrdup(ent);
 }
 /* Every refusal of this run, for --emit-types and the count at the end. */
 CgDiagList g_diag;
 static void diag_record(const char *file, int line, const char *msg) {
   SP_VEC_ENSURE(g_diag.items, g_diag.cap, g_diag.n + 1, 16);
-  g_diag.items[g_diag.n].file = file ? strdup(file) : NULL;
+  g_diag.items[g_diag.n].file = file ? sp_xstrdup(file) : NULL;
   g_diag.items[g_diag.n].line = line;
-  g_diag.items[g_diag.n].msg = strdup(msg);
+  g_diag.items[g_diag.n].msg = sp_xstrdup(msg);
   g_diag.n++;
 }
 /* Report one refusal and leave: back to the driver's recovery point when one
@@ -1084,7 +1084,7 @@ static void unit_tag_add(const char *t) {
   if ((unit_tags_n + 1) * 2 > unit_tag_slots) {
     int ns = unit_tag_slots ? unit_tag_slots * 2 : 256;
     free(unit_tag_slot);
-    unit_tag_slot = malloc(sizeof(int) * (size_t)ns);
+    unit_tag_slot = sp_xmalloc(sizeof(int) * (size_t)ns);
     for (int i = 0; i < ns; i++) unit_tag_slot[i] = -1;
     unit_tag_slots = ns;
     for (int k = 0; k < unit_tags_n; k++) {
@@ -1094,7 +1094,7 @@ static void unit_tag_add(const char *t) {
     }
   }
   SP_VEC_ENSURE(unit_tags, unit_tags_cap, unit_tags_n + 1, 256);
-  unit_tags[unit_tags_n] = strdup(t);
+  unit_tags[unit_tags_n] = sp_xstrdup(t);
   int i = (int)(unit_fnv(t) & (unsigned)(unit_tag_slots - 1));
   while (unit_tag_slot[i] >= 0) i = (i + 1) & (unit_tag_slots - 1);
   unit_tag_slot[i] = unit_tags_n++;
@@ -1132,7 +1132,7 @@ const char *uid_new(void) {
   char nm[UNIT_TAG_MAX + 16];
   snprintf(nm, sizeof nm, "%s_%d", g_unit_tag, ++unit_local);
   SP_VEC_ENSURE(uid_names, uid_cap, uid_n + 1, 256);
-  uid_names[uid_n] = strdup(nm);
+  uid_names[uid_n] = sp_xstrdup(nm);
   return uid_names[uid_n++];
 }
 
@@ -1856,9 +1856,9 @@ static void sn_build(Compiler *c) {
     free(sn_lists); free(sn_len); free(sn_cap);
   }
   int nalloc = ns > 0 ? ns : 1;
-  sn_lists = calloc((size_t)nalloc, sizeof(int *));
-  sn_len = calloc((size_t)nalloc, sizeof(int));
-  sn_cap = calloc((size_t)nalloc, sizeof(int));
+  sn_lists = sp_xcalloc((size_t)nalloc, sizeof(int *));
+  sn_len = sp_xcalloc((size_t)nalloc, sizeof(int));
+  sn_cap = sp_xcalloc((size_t)nalloc, sizeof(int));
   if (!sn_lists || !sn_len || !sn_cap) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   for (int id = 0; id < n; id++) {
     int si = id < c->node_cap ? c->nscope[id] : -1;
@@ -1899,7 +1899,7 @@ int cg_block_owner(Compiler *c, int blk) {
   }
   if (bo_nt != nt || bo_count != nt->count) {
     free(bo_owner);
-    bo_owner = malloc(sizeof(int) * (size_t)(nt->count > 0 ? nt->count : 1));
+    bo_owner = sp_xmalloc(sizeof(int) * (size_t)(nt->count > 0 ? nt->count : 1));
     for (int i = 0; i < nt->count; i++) bo_owner[i] = -1;
     for (int o = nt->count - 1; o >= 0; o--) {   /* descending: the lowest owner wins */
       int b = nt_ref(nt, o, "block");
@@ -1929,7 +1929,7 @@ int cg_memo_get(Compiler *c, CgMemo *m, const char *key, int tag, int *val) {
     free(m->tab); m->tab = NULL;
   }
   if (!m->tab) {
-    m->tab = calloc(CG_MEMO_BUCKETS, sizeof *m->tab);
+    m->tab = sp_xcalloc(CG_MEMO_BUCKETS, sizeof *m->tab);
     m->nt = c->nt; m->count = c->nt->count; m->nscopes = c->nscopes;
   }
   for (CgMemoEnt *e = m->tab[cg_memo_hash(key, tag) % CG_MEMO_BUCKETS]; e; e = e->next)
@@ -1938,8 +1938,8 @@ int cg_memo_get(Compiler *c, CgMemo *m, const char *key, int tag, int *val) {
 }
 void cg_memo_put(CgMemo *m, const char *key, int tag, int val) {
   if (!m->tab) return;
-  CgMemoEnt *e = malloc(sizeof *e);
-  e->key = strdup(key); e->tag = tag; e->val = val;
+  CgMemoEnt *e = sp_xmalloc(sizeof *e);
+  e->key = sp_xstrdup(key); e->tag = tag; e->val = val;
   unsigned b = cg_memo_hash(key, tag) % CG_MEMO_BUCKETS;
   e->next = m->tab[b]; m->tab[b] = e;
 }
@@ -2010,8 +2010,8 @@ int re_lit_index(Compiler *c, int nid) {
   }
   if (g_re_count >= g_re_cap) {
     g_re_cap = g_re_cap ? g_re_cap * 2 : 8;
-    g_re_src = realloc(g_re_src, sizeof(char *) * (size_t)g_re_cap);
-    g_re_flg = realloc(g_re_flg, sizeof(int) * (size_t)g_re_cap);
+    g_re_src = sp_xrealloc(g_re_src, sizeof(char *) * (size_t)g_re_cap);
+    g_re_flg = sp_xrealloc(g_re_flg, sizeof(int) * (size_t)g_re_cap);
   }
   g_re_src[g_re_count] = (char *)src;
   g_re_flg[g_re_count] = flg;
@@ -2094,7 +2094,7 @@ int bigl_intern(const char *v) {
   if (!v) return -1;
   for (int i = 0; i < g_bigl.n; i++) if (sp_streq(g_bigl.val[i], v)) return i;
   SP_VEC_ENSURE(g_bigl.val, g_bigl.cap, g_bigl.n + 1, 16);
-  g_bigl.val[g_bigl.n] = strdup(v);
+  g_bigl.val[g_bigl.n] = sp_xstrdup(v);
   return g_bigl.n++;
 }
 int bigl_lookup(const char *v) {
@@ -2885,7 +2885,7 @@ static int ivs_order_init(Compiler *c, int cid, int leaf, int *ord, int *n, int 
   int ms[VER_MAX_ARMS], whole, nm = cplan_new_initializers(c, cid, ms, VER_MAX_ARMS, &whole), n0 = *n;
   if (!whole || nm == 0) return whole;
   if (!ivs_order_method(c, ms[0], leaf, ord, n, depth)) return 0;
-  int *o2 = nm > 1 ? malloc(sizeof(int) * (size_t)(c->classes[leaf].nivars + 1)) : NULL, ok = 1;
+  int *o2 = nm > 1 ? sp_xmalloc(sizeof(int) * (size_t)(c->classes[leaf].nivars + 1)) : NULL, ok = 1;
   if (nm > 1 && !o2) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   for (int i = 1; i < nm && ok; i++) {
     int k = n0;
@@ -3069,7 +3069,7 @@ static void kn_add(KnIdx *x, const char *name, int node) {
     int cap = x->cap ? x->cap * 2 : 1024;
     while ((x->n + 1) * 2 > cap) cap *= 2;
     free(x->head);
-    x->head = calloc((size_t)cap, sizeof(int));
+    x->head = sp_xcalloc((size_t)cap, sizeof(int));
     x->cap = cap;
     for (int i = 0; i < x->n; i++) x->e[i].next = -1;
     for (int i = 0; i < x->n; i++) {
@@ -3529,7 +3529,7 @@ int civ_defined_probed(Compiler *c, const char *nm) {
       for (int i = 0; i < nnames && !dup; i++) dup = sp_streq(names[i], vn);
       if (dup) continue;
       SP_VEC_ENSURE(names, cap, nnames + 1, 8);
-      names[nnames++] = strdup(vn);
+      names[nnames++] = sp_xstrdup(vn);
     }
     seen_nt = nt; seen_count = nt->count;
   }
@@ -5200,8 +5200,8 @@ static void store_check_kind(Compiler *c, int node, TyKind from, TyKind slot, co
     if (seen[k] == node && seen_what[k] == what) goto mark;
   if (nseen == capseen) {
     capseen = capseen ? capseen * 2 : 64;
-    seen = realloc(seen, sizeof *seen * (size_t)capseen);
-    seen_what = realloc(seen_what, sizeof *seen_what * (size_t)capseen);
+    seen = sp_xrealloc(seen, sizeof *seen * (size_t)capseen);
+    seen_what = sp_xrealloc(seen_what, sizeof *seen_what * (size_t)capseen);
   }
   seen[nseen] = node; seen_what[nseen] = what; nseen++;
   {
@@ -6234,7 +6234,7 @@ static unsigned fzl_hash(const char *s, size_t n) { return sp_strnhash(s, (unsig
 static void fzl_rehash(void) {
   int ns = g_fzl_slots ? g_fzl_slots * 2 : 1024;
   free(g_fzl_slot);
-  g_fzl_slot = malloc(sizeof(int) * (size_t)ns);
+  g_fzl_slot = sp_xmalloc(sizeof(int) * (size_t)ns);
   for (int i = 0; i < ns; i++) g_fzl_slot[i] = -1;
   g_fzl_slots = ns;
   for (int k = 0; k < g_fzl_n; k++) {
@@ -6274,7 +6274,7 @@ void emit_frozen_literal(Buf *b, const char *esc, size_t esc_len, size_t raw_len
       if (g_fzl[g_fzl_slot[j]].hash == h) dup++;
     SP_VEC_ENSURE(g_fzl, g_fzl_cap, g_fzl_n + 1, 256);
     id = g_fzl_n++;
-    g_fzl[id].esc = malloc(esc_len + 1);
+    g_fzl[id].esc = sp_xmalloc(esc_len + 1);
     memcpy(g_fzl[id].esc, esc, esc_len);
     g_fzl[id].esc[esc_len] = 0;
     g_fzl[id].esc_len = esc_len; g_fzl[id].raw_len = raw_len; g_fzl[id].hash = h;
@@ -6341,7 +6341,7 @@ static void fzl_check_handles(const char *t) {
    compiler may read them at compile time (a `putc "|"` is a putchar('|')). */
 void fzl_emit_defs(const char *t, Buf *out) {
   if (g_repr_check) fzl_check_handles(t);
-  char *used = calloc((size_t)g_fzl_n + 1, 1);
+  char *used = sp_xcalloc((size_t)g_fzl_n + 1, 1);
   for (const char *p = t; p && (p = strstr(p, "_fzl_")); ) {
     p += 5;
     /* the name, `<hash>` or `<hash>_<n>`, without the handle's `_o` */
@@ -7079,14 +7079,14 @@ static int mc_name_fixed(const char *nm) {
    an entry's or main's own method's with its number, in a buffer of its
    size the caller frees */
 static char *mc_version_name(const Scope *s) {
-  if (s->entry == ENTRY_TABLE || s->entry == ENTRY_NAMED) return strdup(s->name);   /* the table answer keeps the name fixed callbacks call */
+  if (s->entry == ENTRY_TABLE || s->entry == ENTRY_NAMED) return sp_xstrdup(s->name);   /* the table answer keeps the name fixed callbacks call */
   const char *fmt = s->entry && !s->version_n ? (s->class_id < 0 ? "%s__entry" : "%s#entry")
                   : s->entry ? (s->class_id < 0 ? "%s__entry%d" : "%s#entry%d")
                   : s->main_n ? "%s__main%d"
                   : s->class_id < 0 ? "%s__redef%d" : "%s#redef%d";
   int num = !s->entry && s->main_n ? s->main_n : s->version_n, spelled = s->version_n || s->entry || s->main_n;
   int n = spelled ? snprintf(NULL, 0, fmt, s->name, num) : (int)strlen(s->name);
-  char *v = n >= 0 ? malloc((size_t)n + 1) : NULL;
+  char *v = n >= 0 ? sp_xmalloc((size_t)n + 1) : NULL;
   if (!v) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   if (spelled) snprintf(v, (size_t)n + 1, fmt, s->name, num);
   else memcpy(v, s->name, (size_t)n + 1);
@@ -7241,8 +7241,8 @@ static const char *mc_class_helper(int i) {
 static int mc_find_clash(Compiler *c, int *first, int *later) {
   int cap = 64, nh = MC_NHELPERS * c->nclasses;
   while (cap < (c->nscopes + nh + c->nclasses) * 2) cap *= 2;
-  char **key = calloc((size_t)cap, sizeof *key);
-  int *who = malloc(sizeof(int) * (size_t)cap);
+  char **key = sp_xcalloc((size_t)cap, sizeof *key);
+  int *who = sp_xmalloc(sizeof(int) * (size_t)cap);
   int found = 0;
   /* each class's typedef, then its helpers, then the methods */
   for (int i = -nh - c->nclasses; i < c->nscopes && !found; i++) {
@@ -7263,7 +7263,7 @@ static int mc_find_clash(Compiler *c, int *first, int *later) {
     unsigned h = sp_strhash(nm);
     int j = (int)(h & (unsigned)(cap - 1));
     while (key[j] && strcmp(key[j], nm)) j = (j + 1) & (cap - 1);
-    if (!key[j]) { key[j] = strdup(nm); who[j] = i; }
+    if (!key[j]) { key[j] = sp_xstrdup(nm); who[j] = i; }
     else if (s && (who[j] < 0 || !mc_same_method(&c->scopes[who[j]], s))) { *first = who[j] < 0 ? -1 : who[j]; *later = i; found = 1; }
     else if (!s && who[j] < -nh) { *first = -2; *later = -who[j] - 1 - nh; found = 1; }
   }
@@ -7278,16 +7278,16 @@ static void mc_rename(const char *name, int n) {
   for (int i = 0; i < mc_ren_n; i++)
     if (sp_streq(mc_ren_name[i], name)) {
       free(mc_ren_part[i]);
-      mc_ren_part[i] = strdup(part);
+      mc_ren_part[i] = sp_xstrdup(part);
       return;
     }
   if (mc_ren_n >= mc_ren_cap) {
     mc_ren_cap = mc_ren_cap ? mc_ren_cap * 2 : 8;
-    mc_ren_name = realloc(mc_ren_name, sizeof(char *) * (size_t)mc_ren_cap);
-    mc_ren_part = realloc(mc_ren_part, sizeof(char *) * (size_t)mc_ren_cap);
+    mc_ren_name = sp_xrealloc(mc_ren_name, sizeof(char *) * (size_t)mc_ren_cap);
+    mc_ren_part = sp_xrealloc(mc_ren_part, sizeof(char *) * (size_t)mc_ren_cap);
   }
-  mc_ren_name[mc_ren_n] = strdup(name);
-  mc_ren_part[mc_ren_n] = strdup(part);
+  mc_ren_name[mc_ren_n] = sp_xstrdup(name);
+  mc_ren_part[mc_ren_n] = sp_xstrdup(part);
   mc_ren_n++;
 }
 void mc_resolve_clashes(Compiler *c) {
@@ -7299,7 +7299,7 @@ void mc_resolve_clashes(Compiler *c) {
       char cn[300];
       snprintf(cn, sizeof cn, "%s__%d", c->classes[b].c_name, n);
       free(c->classes[b].c_name);
-      c->classes[b].c_name = strdup(cn);
+      c->classes[b].c_name = sp_xstrdup(cn);
       continue;
     }
     /* the name each is spelled from, a replaced version's with its number
@@ -7322,7 +7322,7 @@ void mc_resolve_clashes(Compiler *c) {
           char cn[300];
           snprintf(cn, sizeof cn, "%s__%d", c->classes[ci].c_name, n);
           free(c->classes[ci].c_name);
-          c->classes[ci].c_name = strdup(cn);
+          c->classes[ci].c_name = sp_xstrdup(cn);
         }
       }
     }
@@ -8064,7 +8064,7 @@ int stmt_may_rebind_local(Compiler *c, int stmt, int read, const char *name) {
   if (!c->stmt_wr.state[stmt]) {
     const char **names = NULL; int n = 0, ncap = 0;
     int opaque = stmt_wr_walk(c, stmt, stmt, &names, &n, &ncap);
-    if (!names) names = calloc(1, sizeof *names);
+    if (!names) names = sp_xcalloc(1, sizeof *names);
     else names[n] = NULL;
     c->stmt_wr.names[stmt] = names;
     c->stmt_wr.state[stmt] = opaque ? 2 : 1;
@@ -8397,7 +8397,7 @@ static size_t pre_line_start(const Buf *pre) {
 static void pre_line_splice(Buf *pre, size_t ls, Buf *hoist, Buf *val) {
   if (hoist->len > 0) {
     size_t tail = pre->len - ls;
-    char *saved = malloc(tail + 1);
+    char *saved = sp_xmalloc(tail + 1);
     memcpy(saved, pre->p + ls, tail); saved[tail] = 0;
     pre->len = ls; pre->p[ls] = 0;
     buf_puts(pre, hoist->p);

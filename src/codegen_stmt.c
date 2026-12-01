@@ -5467,7 +5467,7 @@ static const char *op_assign_slot_src(Compiler *c, const char *lval, const char 
   Buf cap; memset(&cap, 0, sizeof cap);
   emit_indent(&cap, g_indent); buf_printf(&cap, "%s_t%d = %s;\n", ctype, t, lval);
   if (root) { emit_indent(&cap, g_indent); buf_printf(&cap, "%s(_t%d);\n", root == 2 ? "SP_GC_ROOT_RBVAL" : "SP_GC_ROOT", t); }
-  char *prelude = strdup(g_pre->len > pre_mark ? g_pre->p + pre_mark : "");
+  char *prelude = sp_xstrdup(g_pre->len > pre_mark ? g_pre->p + pre_mark : "");
   buf_erase(g_pre, pre_mark, g_pre->len - pre_mark);
   buf_puts(g_pre, cap.p);
   buf_puts(g_pre, prelude);
@@ -5491,7 +5491,7 @@ static const char *op_assign_bit_src(const char *bit, size_t pre_mark, char *tn,
   }
   Buf cap; memset(&cap, 0, sizeof cap);
   emit_indent(&cap, g_indent); buf_printf(&cap, "int _t%d = (%s) != 0;\n", t, bit);
-  char *rest = strdup(g_pre->len > pre_mark ? g_pre->p + pre_mark : "");
+  char *rest = sp_xstrdup(g_pre->len > pre_mark ? g_pre->p + pre_mark : "");
   buf_erase(g_pre, pre_mark, g_pre->len - pre_mark);
   buf_puts(g_pre, cap.p);
   buf_puts(g_pre, rest);
@@ -13229,7 +13229,7 @@ static void *hcv_begin_ex(Compiler *c, int node, int body, int blk, const char *
   HcVer *v = sp_xcalloc(1, sizeof *v);
   v->id = ++g_hcv_seq; v->node = node; v->body = body; v->blk = blk; v->bi = bi;
   v->ubody = ubody; v->ublk = ublk;
-  v->bic = bic ? strdup(bic) : NULL;
+  v->bic = bic ? sp_xstrdup(bic) : NULL;
   snprintf(v->trip, sizeof v->trip, "%s", trip);
   v->up = g_hcv; v->bp = bp; v->out = *bp;
   *bp = &v->buf;
@@ -17751,7 +17751,7 @@ void emit_boxed_writer_arms(Compiler *c, const char *base, const char *nm,
     buf_printf(b, " case %d: %s", k, alloc_store ? "{ " : "");
     if (alloc_store) emit_writer_arm_src_root(at, src, b);
     size_t on = strlen(c->classes[k].c_name) + strlen(objp) + 16;
-    char *opn = (char *)malloc(on), mk[300];
+    char *opn = (char *)sp_xmalloc(on), mk[300];
     snprintf(opn, on, "((sp_%s *)%s)", c->classes[k].c_name, objp);
     emit_frozen_obj_guard(c, k, opn, b);
     buf_printf(b, "((sp_%s *)%s)->iv_%s = ", c->classes[k].c_name, objp, iv_c(base));
@@ -27495,7 +27495,7 @@ static char *iow_rhs(Compiler *c, int v, int mode, Buf *pre) {
   else if (mode == IOW_RHS_INT) emit_int_expr(c, v, &rb);
   else emit_expr(c, v, &rb);
   g_pre = sv;
-  return rb.p ? rb.p : strdup("");
+  return rb.p ? rb.p : sp_xstrdup("");
 }
 
 /* `slot op rv` for an Integer / Float element: the scalar fold or the C
@@ -27557,14 +27557,14 @@ static char *iow_guarded_hash_rhs(Compiler *c, int v, TyKind rt, Buf *b, int *op
   if (*open) g_pre = b;
   emit_hash_store_val(c, v, rt, &rb);
   g_pre = sv;
-  return rb.p ? rb.p : strdup("");
+  return rb.p ? rb.p : sp_xstrdup("");
 }
 /* The right side of a Hash slot's `||=` / `&&=` write, then the frozen
    test the write takes (as `h[k] = v` and `h[k] += v` raise FrozenError,
    #3001): the value first, as in CRuby, so its own error or side effect
    comes before the FrozenError. Takes rhs and gives a new string. */
 static char *iow_frozen_hash_rhs(char *rhs, int ta, TyKind rt) {
-  if (!rhs || !rhs[0]) return rhs ? rhs : strdup("");
+  if (!rhs || !rhs[0]) return rhs ? rhs : sp_xstrdup("");
   Buf w; memset(&w, 0, sizeof w);
   int t = ++g_tmp;
   const char *cls = hash_box_cls(rt);
@@ -27574,7 +27574,7 @@ static char *iow_frozen_hash_rhs(char *rhs, int ta, TyKind rt) {
   buf_printf(&w, "({ __auto_type _t%d = (%s); if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s); _t%d; })",
              t, rhs, ta, ta, cls ? cls : "0", t);
   free(rhs);
-  return w.p ? w.p : strdup("");
+  return w.p ? w.p : sp_xstrdup("");
 }
 static void iow_guard_close(char *rhs, int open, Buf *b) {
   if (open) buf_puts(b, "; }");
@@ -27862,7 +27862,7 @@ void emit_index_op_write(Compiler *c, int id, Buf *b, int indent) {
       else
         snprintf(rb, sizeof rb, "%s%s(_t%d, \"%s\")", et0 == TY_FLOAT && vt == TY_INT ? "(sp_float)" : "",
                  vt == TY_FLOAT ? "sp_ofloat_opnd_in" : "sp_oint_opnd_in", tro, et0 == TY_FLOAT ? "Float" : "Integer");
-      rhs = strdup(rb);
+      rhs = sp_xstrdup(rb);
     }
     else rhs = fnil && fuse && vt == TY_FLOAT && emit_nilfree_operand(c, v, op, 0, slot, &nfb)
               ? nfb.p : iow_rhs(c, v, mode, eff ? b : NULL);
@@ -27874,7 +27874,7 @@ void emit_index_op_write(Compiler *c, int id, Buf *b, int indent) {
       buf_printf(b, "__typeof__(%s) _t%d = %s; ", rhs, trh, rhs);
       free(rhs);
       char rbuf[24]; snprintf(rbuf, sizeof rbuf, "_t%d", trh);
-      rhs = strdup(rbuf);
+      rhs = sp_xstrdup(rbuf);
     }
     /* An Integer or Float slot in range of a mutable array is folded where it
        is: one bounds check instead of the get's and then the set's. Anything

@@ -1355,7 +1355,7 @@ static int class_is_prim_reopen_raw(Compiler *c, int k);
 int class_is_prim_reopen(Compiler *c, int k) {
   static unsigned char *memo; static int memo_n = -1; static unsigned memo_gen; static const Compiler *memo_c;
   if (memo_c != c || memo_n != c->nclasses || memo_gen != comp_class_shape_gen()) {
-    free(memo); memo = calloc((size_t)c->nclasses + 1, 1);
+    free(memo); memo = sp_xcalloc((size_t)c->nclasses + 1, 1);
     memo_c = c; memo_n = c->nclasses; memo_gen = comp_class_shape_gen();
   }
   /* (only while the scope index is frozen: class names and nesting are
@@ -1527,8 +1527,8 @@ static char *emit_io_builtin_call(Compiler *c, int id, int recv, int tv, int wan
   }
   int slot = view_bind(recv, "_r%d", tv);
   int vw = view_push(c, id, bt);
-  Buf *nb = calloc(1, sizeof *nb);
-  Buf *pb = calloc(1, sizeof *pb), *sv_gpre = g_pre;
+  Buf *nb = sp_xcalloc(1, sizeof *nb);
+  Buf *pb = sp_xcalloc(1, sizeof *pb), *sv_gpre = g_pre;
   int sv_probe = g_unsup_probe;
   jmp_buf sv_jb; memcpy(sv_jb, g_unsup_recover, sizeof(jmp_buf));
   volatile int ok = 1;
@@ -2174,7 +2174,7 @@ static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, in
   /* under the silent probe: an emitter that refuses the call on a Class
      drops the arm, not the build (as emit_poly_builtin_default) */
   ClsValueProbe pr = { ret, TY_UNKNOWN };
-  Buf *nb = calloc(1, sizeof *nb);
+  Buf *nb = sp_xcalloc(1, sizeof *nb);
   char *arm_pre = NULL;
   int ok = poly_arm_probe(c, id, cls_value_probe_fn, &pr, nb, &arm_pre) && pr.got != TY_UNKNOWN && !gap;
   TyKind got = pr.got;
@@ -2400,9 +2400,9 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
   PolyArgs pargs = { argv, argc, atmp, atmp_ty, kw, htmp };
   /* one arm per candidate class, however many: a binding with hundreds of
      FFI::Struct subclasses reads `klass.layout` on any of them */
-  int *ccls8 = malloc(sizeof(int) * (size_t)(ncc8 > 0 ? ncc8 : 1));
-  int *cmi8 = malloc(sizeof(int) * (size_t)(ncc8 > 0 ? ncc8 : 1));
-  char (*cexp8)[600] = malloc(sizeof *cexp8 * (size_t)(ncc8 > 0 ? ncc8 : 1));
+  int *ccls8 = sp_xmalloc(sizeof(int) * (size_t)(ncc8 > 0 ? ncc8 : 1));
+  int *cmi8 = sp_xmalloc(sizeof(int) * (size_t)(ncc8 > 0 ? ncc8 : 1));
+  char (*cexp8)[600] = sp_xmalloc(sizeof *cexp8 * (size_t)(ncc8 > 0 ? ncc8 : 1));
   int wants_blk = 0;
   int nc8 = poly_cls_value_cands(c, id, name, argc, &pargs, 1, ccls8, cmi8, cexp8, &wants_blk);
   if (nc8 == 0) { free(ccls8); free(cmi8); free(cexp8); return 0; }
@@ -2415,8 +2415,8 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
   snprintf(rraise8, sizeof rraise8, "sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d))", name, tv);
   int rdef8 = 0;
   int ngr8 = 0;
-  char **gtext8 = malloc(sizeof(char *) * (size_t)nc8);
-  Buf *glab8 = malloc(sizeof(Buf) * (size_t)nc8);
+  char **gtext8 = sp_xmalloc(sizeof(char *) * (size_t)nc8);
+  Buf *glab8 = sp_xmalloc(sizeof(Buf) * (size_t)nc8);
   for (int i = 0; i < nc8; i++) {
     int rarm8 = emit_reopen_arm_test(c, cmi8[i], name, rcls8, rraise8, b);
     rdef8 |= rarm8;
@@ -2501,7 +2501,7 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
       for (int j = 0; j < ngr8 && g < 0; j++) if (sp_streq(gtext8[j], nb.p ? nb.p : "")) g = j;
       if (g < 0) {
         g = ngr8++;
-        gtext8[g] = nb.p ? nb.p : strdup("");
+        gtext8[g] = nb.p ? nb.p : sp_xstrdup("");
         memset(&glab8[g], 0, sizeof glab8[g]);
         nb.p = NULL;
       }
@@ -5257,7 +5257,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     g_conv_hold = sv_conv;
   }
   free(sockr.p);
-  int *seen = calloc((size_t)(narm > 0 ? narm : 1), sizeof(int)), nseen = 0;
+  int *seen = sp_xcalloc((size_t)(narm > 0 ? narm : 1), sizeof(int)), nseen = 0;
   for (int k = 0; k < narm; k++) {
     /* the arm is the frame of what is asked of it (--method-table-check):
        those questions are its call's, not the send's */
@@ -5352,7 +5352,7 @@ static int emit_dynamic_respond_to(Compiler *c, int id, Buf *b) {
   emit_dyn_name_sym(c, sym, b);
   /* a switch over the symbol, as the dynamic send's (emit_dynamic_send) */
   buf_printf(b, "; sp_bool _r%d = 0; switch (_t%d) { ", t, t);
-  int *seen = calloc((size_t)(narm > 0 ? narm : 1), sizeof(int)), nseen = 0;
+  int *seen = sp_xcalloc((size_t)(narm > 0 ? narm : 1), sizeof(int)), nseen = 0;
   for (int k = 0; k < narm; k++) {
     int arm = arms[k];
     TyKind at = repr_of(c, arm).as_ty;
@@ -5421,7 +5421,7 @@ static void cg_armfn_add(int arm0, int narm, int def, const char *miss, const ch
   const char *e = f ? strchr(f, '(') : NULL;
   if (!f || !e) return;
   SP_VEC_ENSURE(g_cg_armfn, g_cg_carmfn, g_cg_narmfn + 1, 8);
-  g_cg_armfn[g_cg_narmfn++] = (CgArmFn){ arm0, narm, def, strdup(miss), strndup(f + 2, (size_t)(e - f - 2)) };
+  g_cg_armfn[g_cg_narmfn++] = (CgArmFn){ arm0, narm, def, sp_xstrdup(miss), strndup(f + 2, (size_t)(e - f - 2)) };
 }
 
 static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
@@ -6973,7 +6973,7 @@ static int block_jump_may_be_nil(Compiler *c, int root, NodeKind jk) {
     for (int i = 0; i < na; i++) { int m = 0; nt_arr_at(nt, id, i, &m); kids += m; }
     if (n + kids > cap) {
       while (n + kids > cap) cap *= 2;
-      int *g = (int *)(st == local ? malloc(sizeof(int) * (size_t)cap) : realloc(st, sizeof(int) * (size_t)cap));
+      int *g = (int *)(st == local ? sp_xmalloc(sizeof(int) * (size_t)cap) : sp_xrealloc(st, sizeof(int) * (size_t)cap));
       if (!g) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
       if (st == local) memcpy(g, local, sizeof(int) * (size_t)n);
       st = g;
@@ -8373,9 +8373,9 @@ const char *emit_method_thunk(Compiler *c, int mi, int recv_bound, int self_cls,
   int key = mi * 2 + (recv_bound ? 1 : 0);
   if (key >= g_bmt_cap) {
     int nc = c->nscopes * 2 + 16;
-    g_bmt_name = realloc(g_bmt_name, sizeof(char *) * (size_t)nc);
-    g_bmt_min = realloc(g_bmt_min, sizeof(int) * (size_t)nc);
-    g_bmt_max = realloc(g_bmt_max, sizeof(int) * (size_t)nc);
+    g_bmt_name = sp_xrealloc(g_bmt_name, sizeof(char *) * (size_t)nc);
+    g_bmt_min = sp_xrealloc(g_bmt_min, sizeof(int) * (size_t)nc);
+    g_bmt_max = sp_xrealloc(g_bmt_max, sizeof(int) * (size_t)nc);
     for (int i = g_bmt_cap; i < nc; i++) { g_bmt_name[i] = NULL; g_bmt_min[i] = 0; g_bmt_max[i] = 0; }
     g_bmt_cap = nc;
   }
@@ -8386,7 +8386,7 @@ const char *emit_method_thunk(Compiler *c, int mi, int recv_bound, int self_cls,
     char nm[48]; snprintf(nm, sizeof nm, "_bmt_%d_%d", mi, recv_bound ? 1 : 0);
     if (!cmethod_takes_self_cls(c, tm) && tm->body >= 0 && tm->name && !tm->cs_synth)
       ok = emit_method_tramp_fn(c, tm, shift, nm, 1, -1, &tmin, &tmax);
-    g_bmt_name[key] = strdup(ok ? nm : "");
+    g_bmt_name[key] = sp_xstrdup(ok ? nm : "");
     g_bmt_min[key] = tmin; g_bmt_max[key] = tmax;
     if (ok) buf_printf(&g_proc_protos, "static sp_int %s(void *cap, sp_int argc, sp_int *args);\n", nm);
   }
@@ -8683,7 +8683,7 @@ int emit_poly_callable_spread_prearm(Compiler *c, const char *name, int sa,
    spilled. */
 static char *poly_arm_take_pre(size_t mark) {
   if (!g_pre || g_pre->len <= mark) return NULL;
-  char *t = strdup(g_pre->p + mark);
+  char *t = sp_xstrdup(g_pre->p + mark);
   g_pre->len = mark; g_pre->p[mark] = 0;
   return t;
 }
@@ -9021,7 +9021,7 @@ int emit_poly_builtin_default(Compiler *c, int id, int recv, const char *name,
    emission finished; when it did not, what it wrote is rolled back. */
 static int poly_arm_probe(Compiler *c, int id, PolyProbeFn fn, void *ctx, Buf *nb, char **arm_pre) {
   /* on the heap: the probe may longjmp back after an emitter wrote to it */
-  Buf *pb = calloc(1, sizeof *pb);
+  Buf *pb = sp_xcalloc(1, sizeof *pb);
   Buf *sv_gpre = g_pre;
   int sv_probe = g_unsup_probe, sv_open_defaults = g_open_defaults;
   ConvHold *sv_hold = g_conv_hold;
@@ -9363,7 +9363,7 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
   /* the result slot's form, as the dispatch seeded it: an Integer / Float
      answer that can be nil is held as the oint */
   int slot_o = oint_kind(ret) && node_is_oint(c, id);
-  Buf *nb = calloc(1, sizeof *nb);
+  Buf *nb = sp_xcalloc(1, sizeof *nb);
   char *arm_pre = NULL;
   int box_o = 0;
   int ok = bi_default_probe(c, id, recv, name, argc, argv, atmp, atmp_ty, ret, bt, slot_o, omit_block, gathered, tv, -1, nb, &arm_pre, &box_o);
@@ -9414,7 +9414,7 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
     int body = own_raise && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
     if (body >= 0) {
       nt_node_set_ref((NodeTable *)nt, blk, "body", -1);
-      Buf *nb2 = calloc(1, sizeof *nb2);
+      Buf *nb2 = sp_xcalloc(1, sizeof *nb2);
       char *pre2 = NULL;
       int box2 = 0;
       int ok2 = bi_default_probe(c, id, recv, name, argc, argv, atmp, atmp_ty, ret, bt, slot_o, omit_block, gathered, tv, -1,
@@ -9465,7 +9465,7 @@ int emit_poly_root_default(Compiler *c, int id, int recv, const char *name, int 
   const char *ahead[CPLAN_ROOT_AHEAD];
   int nahead = 0, mi = tr < 0 ? -1 : cplan_root_default(c, id, ahead, CPLAN_ROOT_AHEAD, &nahead);
   if (mi < 0) return 0;
-  Buf *nb = calloc(1, sizeof *nb);
+  Buf *nb = sp_xcalloc(1, sizeof *nb);
   char *arm_pre = NULL;
   int box_o = 0;
   int ok = bi_default_probe(c, id, recv, name, argc, argv, atmp, atmp_ty, ret, ret, 0, 0, 0, tv, mi, nb, &arm_pre, &box_o);
@@ -9548,8 +9548,8 @@ static void pd_name_set(int fn, const char *nm_key, unsigned body_h) {
   if (fn >= pd_name_cap) {
     int nc = pd_name_cap ? pd_name_cap * 2 : 1024;
     while (nc <= fn) nc *= 2;
-    pd_name = realloc(pd_name, sizeof *pd_name * (size_t)nc);
-    pd_nhash = realloc(pd_nhash, sizeof *pd_nhash * (size_t)nc);
+    pd_name = sp_xrealloc(pd_name, sizeof *pd_name * (size_t)nc);
+    pd_nhash = sp_xrealloc(pd_nhash, sizeof *pd_nhash * (size_t)nc);
     pd_name_cap = nc;
   }
   unsigned h = sp_strhash(nm_key);
@@ -9584,8 +9584,8 @@ static void pd_mark_refs(const char *t, char *used, int *stack, int *sp) {
    texts name, and those their own bodies name in turn. */
 void pd_emit_used(const char *const *texts, int ntexts, Buf *protos, Buf *defs) {
   if (pd_fns == 0) return;
-  char *used = calloc((size_t)pd_fns, 1);
-  int *stack = malloc(sizeof(int) * (size_t)pd_fns);
+  char *used = sp_xcalloc((size_t)pd_fns, 1);
+  int *stack = sp_xmalloc(sizeof(int) * (size_t)pd_fns);
   int sp = 0;
   for (int i = 0; i < ntexts; i++) pd_mark_refs(texts[i], used, stack, &sp);
   while (sp > 0) { int n = stack[--sp]; pd_mark_refs(pd_def[n], used, stack, &sp); }
@@ -9609,7 +9609,7 @@ static int pd_idch(char ch) { return ch == '_' || (ch >= '0' && ch <= '9') || (c
 static int pd_lookup_or_add(const char *key, const char *nm_key, int *is_new) {
   if (pd_count * 2 >= pd_cap) {
     int ncap = pd_cap ? pd_cap * 2 : 1024;
-    PdEntry *nt = calloc((size_t)ncap, sizeof *nt);
+    PdEntry *nt = sp_xcalloc((size_t)ncap, sizeof *nt);
     for (int i = 0; i < pd_cap; i++) {
       if (!pd_tab[i].key) continue;
       unsigned h = sp_strhash(pd_tab[i].key);
@@ -9625,7 +9625,7 @@ static int pd_lookup_or_add(const char *key, const char *nm_key, int *is_new) {
     if (strcmp(pd_tab[j].key, key) == 0) { *is_new = 0; return pd_tab[j].fn; }
     j = (j + 1) & (pd_cap - 1);
   }
-  pd_tab[j].key = strdup(key); pd_tab[j].fn = pd_fns++; pd_count++;
+  pd_tab[j].key = sp_xstrdup(key); pd_tab[j].fn = pd_fns++; pd_count++;
   pd_name_set(pd_tab[j].fn, nm_key, h);
   *is_new = 1;
   return pd_tab[j].fn;
@@ -9641,12 +9641,12 @@ static int pd_lookup_or_add(const char *key, const char *nm_key, int *is_new) {
    line_ok. */
 static int pd_region_temps(const char *r, size_t rn, int line_ok, int **tnum_out, char **tdecl_out, int *nt_out) {
   int cap = 64, nt = 0;
-  int *tnum = malloc(sizeof(int) * (size_t)cap);
-  char *tdecl = malloc((size_t)cap);
+  int *tnum = sp_xmalloc(sizeof(int) * (size_t)cap);
+  char *tdecl = sp_xmalloc((size_t)cap);
   /* (the temps seen so far, by number: a dispatch over many classes names
      a temp or more per arm, and a scan of the list per name made the
      region's walk the square of its arms) */
-  int hcap = 128, *hix = malloc(sizeof(int) * (size_t)hcap);
+  int hcap = 128, *hix = sp_xmalloc(sizeof(int) * (size_t)hcap);
   if (!tnum || !tdecl || !hix) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   for (int k = 0; k < hcap; k++) hix[k] = -1;
   int ok = 1;
@@ -9709,7 +9709,7 @@ static int pd_region_temps(const char *r, size_t rn, int line_ok, int **tnum_out
         while (q < rn && r[q] == ' ') q++;
         if (!kw && q < rn && ((r[q] == '=' && (q + 1 >= rn || r[q + 1] != '=')) || r[q] == ';')) decl = 1;
       }
-      if (nt == cap) { cap *= 2; tnum = realloc(tnum, sizeof(int) * (size_t)cap); tdecl = realloc(tdecl, (size_t)cap); }
+      if (nt == cap) { cap *= 2; tnum = sp_xrealloc(tnum, sizeof(int) * (size_t)cap); tdecl = sp_xrealloc(tdecl, (size_t)cap); }
       tnum[nt] = num; tdecl[nt] = (char)decl;
       hix[h] = nt++;
       if (nt * 2 >= hcap) {
@@ -9753,7 +9753,7 @@ static int pd_hoist(Compiler *c, int id, const char *name, Buf *b, size_t from, 
   }
   if (!ok) { free(tnum); free(tdecl); return 0; }
   /* canonical numbering: the parameters first, then the region's own temps */
-  int *canon = malloc(sizeof(int) * (size_t)(nt > 0 ? nt : 1));
+  int *canon = sp_xmalloc(sizeof(int) * (size_t)(nt > 0 ? nt : 1));
   int next = np;
   for (int k = 0; k < nt; k++) {
     canon[k] = -1;
@@ -9818,8 +9818,8 @@ static int pd_hoist(Compiler *c, int id, const char *name, Buf *b, size_t from, 
     if (fn >= pd_def_cap) {
       int nc = pd_def_cap ? pd_def_cap * 2 : 1024;
       while (nc <= fn) nc *= 2;
-      pd_proto = realloc(pd_proto, sizeof(char *) * (size_t)nc);
-      pd_def = realloc(pd_def, sizeof(char *) * (size_t)nc);
+      pd_proto = sp_xrealloc(pd_proto, sizeof(char *) * (size_t)nc);
+      pd_def = sp_xrealloc(pd_def, sizeof(char *) * (size_t)nc);
       pd_def_cap = nc;
     }
     Buf pb; memset(&pb, 0, sizeof pb);
@@ -9975,8 +9975,8 @@ static int bi_generic_fn(Compiler *c, int id, const char *name) {
     if (fn >= pd_def_cap) {
       int nc = pd_def_cap ? pd_def_cap * 2 : 1024;
       while (nc <= fn) nc *= 2;
-      pd_proto = realloc(pd_proto, sizeof(char *) * (size_t)nc);
-      pd_def = realloc(pd_def, sizeof(char *) * (size_t)nc);
+      pd_proto = sp_xrealloc(pd_proto, sizeof(char *) * (size_t)nc);
+      pd_def = sp_xrealloc(pd_def, sizeof(char *) * (size_t)nc);
       pd_def_cap = nc;
     }
     Buf pb; memset(&pb, 0, sizeof pb);
@@ -10050,7 +10050,7 @@ static int bi_generic_fn(Compiler *c, int id, const char *name) {
   }
   free(arms.p);
   SP_VEC_ENSURE(bi_tab, bi_cap, bi_n + 1, 16);
-  bi_tab[bi_n].name = strdup(name); bi_tab[bi_n].fn = fn; bi_n++;
+  bi_tab[bi_n].name = sp_xstrdup(name); bi_tab[bi_n].fn = fn; bi_n++;
   return fn;
 }
 
@@ -10748,7 +10748,7 @@ void emit_poly_arm_args(Compiler *c, Scope *m, Scope *ms, const ArgLayout *L,
      nothing roots, and counts as one of them. */
   Buf *pav = NULL; int nfresh = 0, nrun = 0;
   if (!pd_arm && ms->nparams > 1) {
-    pav = calloc((size_t)ms->nparams, sizeof *pav);
+    pav = sp_xcalloc((size_t)ms->nparams, sizeof *pav);
     for (int a = 0; pav && a < ms->nparams; a++) {
       emit_poly_arm_param(c, ms, a, L, A, ct, selfd, a < last_read, &pav[a]);
       if (pav[a].p && (strstr(pav[a].p, "SP_GC_ROOT(") || strstr(pav[a].p, "sp_poly_as_"))) nfresh++;
@@ -11404,9 +11404,9 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
                           nt_ref(nt, id, "block") < 0;
       /* zeroed: a keyword Hash argument gets no temp of these, and an arm
          that asks for one finds 0 (emit_poly_default_blk_arm) */
-      int *atmp = calloc((size_t)argc, sizeof(int));
-      TyKind *atmp_ty = calloc((size_t)argc, sizeof(TyKind));
-      int *htmp = calloc((size_t)argc, sizeof(int));
+      int *atmp = sp_xcalloc((size_t)argc, sizeof(int));
+      TyKind *atmp_ty = sp_xcalloc((size_t)argc, sizeof(TyKind));
+      int *htmp = sp_xcalloc((size_t)argc, sizeof(int));
       int takes_handle = -1;   /* poly_name_takes_handle, asked once when it matters */
       int arm_runs = -1;       /* poly_arm_runs_code, likewise */
       /* what runs after an argument temp is made, judged once per call:
@@ -11815,8 +11815,8 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
         /* the parameters: the receiver, the positional temps (and the
            keyword hash fetch holds in the next one), the keyword temps */
         int npd = 3 + argc + kwn;
-        int *pid = malloc(sizeof(int) * (size_t)npd);
-        TyKind *pty = malloc(sizeof(TyKind) * (size_t)npd);
+        int *pid = sp_xmalloc(sizeof(int) * (size_t)npd);
+        TyKind *pty = sp_xmalloc(sizeof(TyKind) * (size_t)npd);
         int n = 0;
         pid[n] = tv; pty[n++] = TY_POLY;
         for (int a = 0; a < pos_argc; a++) { pid[n] = atmp[a]; pty[n++] = atmp_ty[a]; }
@@ -12737,7 +12737,7 @@ int emit_reopen_recv_in_order(Compiler *c, int id, int mi, int recv, int boxed, 
   }
   if (first) emit_args_filled(c, mi, args, ", ", &ab);
   g_pre = sv_pre;
-  char *callee = strdup(b->p + at);
+  char *callee = sp_xstrdup(b->p + at);
   b->len = at; b->p[at] = '\0';
   buf_printf(b, "({ %s%s%s%s", pre.p, callee, rb.p, ab.p ? ab.p : "");
   free(callee); free(pre.p); free(rx.p); free(ab.p); free(rb.p);
@@ -13874,12 +13874,12 @@ void ctor_arity_add(CtorArityArms *g, int ci, const char *msg) {
   for (int i = 0; i < g->narms && !a; i++)
     if (sp_streq(g->arms[i].msg, msg)) a = &g->arms[i];
   if (!a) {
-    g->arms = realloc(g->arms, (size_t)(g->narms + 1) * sizeof *g->arms);
+    g->arms = sp_xrealloc(g->arms, (size_t)(g->narms + 1) * sizeof *g->arms);
     a = &g->arms[g->narms++];
     snprintf(a->msg, sizeof a->msg, "%s", msg);
     a->cis = NULL; a->ncis = 0;
   }
-  a->cis = realloc(a->cis, (size_t)(a->ncis + 1) * sizeof *a->cis);
+  a->cis = sp_xrealloc(a->cis, (size_t)(a->ncis + 1) * sizeof *a->cis);
   a->cis[a->ncis++] = ci;
 }
 
@@ -14746,7 +14746,7 @@ static int emit_super_exc_no_init(Compiler *c, int id, int ci, Buf *b) {
   if (s->kwrest_idx >= 0) unsupported(c, id, "bare super in an exception's `self.new` with a keyword-rest parameter");
   for (int i = 0; i < s->nparams; i++)
     if (!s->pnames[i] || callee_param_is_declared_kwarg(c, s, s->pnames[i])) return 0;
-  int *pv = s->nparams > 0 ? malloc(sizeof(int) * (size_t)s->nparams) : NULL, *rd = s->nparams > 0 ? malloc(sizeof(int) * (size_t)s->nparams) : NULL;
+  int *pv = s->nparams > 0 ? sp_xmalloc(sizeof(int) * (size_t)s->nparams) : NULL, *rd = s->nparams > 0 ? sp_xmalloc(sizeof(int) * (size_t)s->nparams) : NULL;
   for (int i = 0; i < s->nparams; i++) {
     rd[i] = pv[i] = nt_new_node(nt, "LocalVariableReadNode");
     nt_node_set_str(nt, pv[i], "name", s->pnames[i]);
@@ -15155,7 +15155,7 @@ int emit_struct_new_early(Compiler *c, int ci, int argc, const int *argv, int kw
     int nke = 0; const int *elke = nt_arr(nt, kwh, "elements", &nke);
     Buf unk; memset(&unk, 0, sizeof unk);
     int plain = 1;
-    const char **unames = malloc(sizeof(char *) * (size_t)(nke > 0 ? nke : 1));
+    const char **unames = sp_xmalloc(sizeof(char *) * (size_t)(nke > 0 ? nke : 1));
     for (int e = 0; e < nke; e++) {
       if (nt_kind(nt, elke[e]) != NK_AssocNode) continue;
       int key = nt_ref(nt, elke[e], "key");
@@ -15313,7 +15313,7 @@ int emit_struct_new_early(Compiler *c, int ci, int argc, const int *argv, int kw
         free(miss.p);
       }
       if (mixed && !lit_kw && !spread) {
-        int *pt = calloc((size_t)(npos > 0 ? npos : 1), sizeof(int));
+        int *pt = sp_xcalloc((size_t)(npos > 0 ? npos : 1), sizeof(int));
         for (int a = 0; a < npos; a++) {
           if (a < cls->nmembers) { pt[a] = emit_struct_member_temp(c, cls, a, argv[a]); continue; }
           Buf ev; memset(&ev, 0, sizeof ev); emit_boxed(c, argv[a], &ev);
@@ -15635,7 +15635,7 @@ static int emit_struct_new_call_members(Compiler *c, int id, int ci, int argc, c
     int *lit_tmp = NULL;
     int merged = (splat_h >= 0 && (cls->kw_init == -1 || nunk || kwh_sources_overlap(nt, kwh))) || late;
     if (splat_h >= 0 || merged) {
-      lit_tmp = malloc(sizeof(int) * (size_t)(cls->nmembers > 0 ? cls->nmembers : 1));
+      lit_tmp = sp_xmalloc(sizeof(int) * (size_t)(cls->nmembers > 0 ? cls->nmembers : 1));
       for (int a = 0; a < cls->nmembers; a++) lit_tmp[a] = -1;
       if (merged) splat_tmp = emit_struct_kw_hash(c, kwh);
       int nkp; const int *elsp = nt_arr(nt, kwh, "elements", &nkp);
@@ -16122,7 +16122,7 @@ static void emit_dproc_block_locals(Compiler *c, int blk, const char *hp, const 
   if (!s) return;
   int n = 0;
   int *ids = nt_subtree_ids(nt, &blk, 1, &n);
-  char *in = calloc((size_t)nt->count + 1, 1);
+  char *in = sp_xcalloc((size_t)nt->count + 1, 1);
   if (!ids || !in) { free(ids); free(in); return; }
   for (int i = 0; i < n; i++) in[ids[i]] = 1;
   for (int i = 0; i < n; i++) {
@@ -20386,7 +20386,7 @@ int refl_note(ReflNames *r, const char *m, int show) {
     r->v = sp_xrealloc(r->v, sizeof(char *) * (size_t)r->cap);
     r->show = sp_xrealloc(r->show, (size_t)r->cap);
   }
-  r->v[r->n] = strdup(m);
+  r->v[r->n] = sp_xstrdup(m);
   r->show[r->n] = (unsigned char)(show ? REFL_SHOWN : 0);
   r->n++;
   return 1;
@@ -25322,8 +25322,8 @@ int hoist_dispatch_args(Compiler *c, int argsN, int **sv, int **vw) {
     if (nt_kind(nt, hav[a]) == NK_KeywordHashNode) nt_arr(nt, hav[a], "elements", &en);
     ncap += 2 * en;
   }
-  int *hn = malloc(sizeof(int) * (size_t)(ncap + 1)), nhn = 0;
-  char *hds = malloc((size_t)(ncap + 1));
+  int *hn = sp_xmalloc(sizeof(int) * (size_t)(ncap + 1)), nhn = 0;
+  char *hds = sp_xmalloc((size_t)(ncap + 1));
   for (int a = 0; hav && a < hargc; a++) {
     if (nt_kind(nt, hav[a]) == NK_SplatNode) {
       int x = nt_ref(nt, hav[a], "expression");
@@ -25344,8 +25344,8 @@ int hoist_dispatch_args(Compiler *c, int argsN, int **sv, int **vw) {
       if (v >= 0) { hds[nhn] = 0; hn[nhn++] = v; }
     }
   }
-  int *hoisted_sv = malloc(sizeof(int) * (size_t)(nhn + 1));
-  int *hoisted_vw = malloc(sizeof(int) * (size_t)(nhn + 1));
+  int *hoisted_sv = sp_xmalloc(sizeof(int) * (size_t)(nhn + 1));
+  int *hoisted_vw = sp_xmalloc(sizeof(int) * (size_t)(nhn + 1));
   for (int a = 0; a < nhn; a++) {
     const char *aty = nt_type(nt, hn[a]);
     NodeKind ak = nt_kind(nt, hn[a]);
@@ -26263,7 +26263,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
         buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", tm);
         /* each argument's own temp: an argument's emission may take temps
            of its own (a nested call) */
-        int *tas = malloc(sizeof(int) * (size_t)argc);
+        int *tas = sp_xmalloc(sizeof(int) * (size_t)argc);
         for (int a = 0; a < argc; a++) {
           int ta = ++g_tmp;
           tas[a] = ta;
@@ -27694,7 +27694,7 @@ static int plain_name_answer(Compiler *c, const char *nm, int reader) {
     if (!grown) return ans;
     kept = grown; cap = cap ? cap * 2 : 32;
   }
-  if ((kept[used].name = strdup(nm)) != NULL) { kept[used].reader = (char)reader; kept[used++].answer = (char)ans; }
+  if ((kept[used].name = sp_xstrdup(nm)) != NULL) { kept[used].reader = (char)reader; kept[used++].answer = (char)ans; }
   return ans;
 }
 static int plain_name_is_builtin(Compiler *c, const char *nm) {

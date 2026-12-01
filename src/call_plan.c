@@ -2211,11 +2211,14 @@ static int ct_send_shadow(Compiler *c, int id, const char *name) {
          comp_name_is_shadow_copy(c, name, SHADOW_PREP);
 }
 
+static int ct_removed_at(Compiler *c, int id, int cls, const char *name, unsigned flags);
 /* A plan-only reader must not lose a user target. This assertion belongs
    with resolution, and never supplies an emission target on a miss. */
 void cplan_check_missing(Compiler *c, int id, int mi, int ci, const char *name, int cmeth, const char *site) {
   if (!g_plan_check || mi >= 0 || ci < 0 || !name || cplan_builtin_call(c, id)) return;
   if (ct_send_shadow(c, id, name)) return;
+  /* (a remove_method the record proves has run at the call: the record's none, ct_removed_at) */
+  if (!cmeth && ct_removed_at(c, id, ci, name, 0)) return;
   int own = cmeth ? comp_cmethod_in_chain(c, ci, name, NULL) : comp_method_in_chain(c, ci, name, NULL);
   NodeKind k = nt_kind(c->nt, id);
   if (cmeth && (nt_is_super_kind(k))) {

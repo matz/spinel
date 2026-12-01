@@ -6199,7 +6199,6 @@ const char *array_to_poly_fn(TyKind t) {
 /* The kind of the slot the next emit_block_value_into writes, when it is not
    the tail's own (a `then` whose value joined a `next` arm of another array
    kind, #4747); that one call consumes it. */
-TyKind g_bv_dest_ty = TY_UNKNOWN;
 const char *array_kind(TyKind t) {
   switch (t) {
     case TY_INT_ARRAY:   return "Int";
@@ -8878,7 +8877,7 @@ int cmethod_sibling_answers_nil(Compiler *c, int call, int cid, const char *nm) 
 }
 
 
-int g_want_oint = 0;
+CgOintState g_oint = { .bv_dest_ty = TY_UNKNOWN };
 
 /* the method being emitted answers an sp_oint / sp_ofloat (method_ret_is_oint
    of its scope; set beside g_ret_type) */
@@ -9160,9 +9159,9 @@ void emit_oint_expr(Compiler *c, int node, TyKind t, Buf *b) {
   }
   if (r.kind == RK_OPT) {
     /* the bare producer: emit_expr consumes the flag for this node */
-    g_want_oint = 1;
+    g_oint.want = 1;
     emit_expr(c, node, b);
-    g_want_oint = 0;
+    g_oint.want = 0;
     return;
   }
   /* a plain node that took an unwrap's offer (emit_oint_unwrap_ck) is that

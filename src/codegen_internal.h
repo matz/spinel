@@ -890,7 +890,6 @@ int iow_opnd_held(Compiler *c, int id);
    it was, emitted again with g_hc_cob_off set. */
 void *hcv_begin(Compiler *c, int node, int body, int blk, const char *bi, const char *bic,
                 const char *trip, int trip_node, int walk, Buf **bp);
-extern int g_loop_quiet;   /* the next emit_loop_body leaves its safepoint and finalizer polls to an enclosing loop */
 void hcv_end(Compiler *c, void *v, int indent);
 /* an array's block walk, versioned with a counter it steps (`i = 0` ahead,
    `i += 1` last) as its index where it has one */
@@ -918,7 +917,6 @@ void hc_iter_end(void *h, Buf **bp, int indent, int keep);
 const char *hc_iter_poll_mark(int nest, int close);   /* a block loop's own polls' marks */
 int text_has_code(const char *p, size_t beg, size_t end, const char *s);  /* codegen.c: s outside the `#line` lines */
 size_t text_code_bytes(const char *p, size_t beg, size_t end);   /* codegen.c: its bytes outside them, line breaks too */
-extern int g_loop_polls_in_cond;   /* the next emit_loop_body leaves its polls to the loop's condition */
 int hc_string(Compiler *c, int recv, char *d, char *l, size_t cap);
 /* an IO::Buffer's cached view (sp_iob_view): *d its bytes, *l their count;
    hc_iob_read: the call is a literal-typed get_value the cache reads */
@@ -1003,7 +1001,6 @@ void block_ret_home_leave(int block, BlockRetHome old);
 typedef struct EmitUnitState EmitUnitState;
 EmitUnitState *emit_state_snapshot(Compiler *c);
 void emit_state_release(Compiler *c, EmitUnitState *s, int rollback);
-extern TyKind g_bv_dest_ty;
 /* The yielding method, spliced into its caller with a block, whose literal
    block this proc body is (-1 for none): a `yield` of that method in here
    cannot reach the caller's block. */
@@ -1374,14 +1371,20 @@ int poll_pred_quiet(Compiler *c, int pred);
 #define SP_SIG_CHUNK 1024
 int poll_pure_iter(Compiler *c, int id);
 int poll_pure_wrapped(Compiler *c, int si);
-extern int g_pure_region;
+typedef struct {
+  int quiet;          /* next emit_loop_body leaves polls to an enclosing loop */
+  int polls_in_cond;  /* next emit_loop_body leaves polls to loop condition */
+  int uncounted;
+  int poll_nest;
+  int pure_region;
+} CgLoopPollState;
+extern CgLoopPollState g_loop_poll;
 /* inside a marked pure loop, or in a pure method's body: no poll */
 static inline int poll_in_pure(Compiler *c, int n) {
-  if (g_pure_region > 0) return 1;
+  if (g_loop_poll.pure_region > 0) return 1;
   Scope *sc = n >= 0 ? comp_scope_of(c, n) : NULL;
   return sc && poll_pure_method(c, (int)(sc - c->scopes));
 }
-extern int g_loop_uncounted, g_poll_loop_nest;
 /* the loop being emitted polls for a delivered signal at its latch: the end
    of its body, and each jump to its next pass (next, redo) */
 void emit_loop_latch_poll(Buf *b, const char *end);
@@ -3756,7 +3759,6 @@ void emit_int_lit(Buf *b, long long v);
 /* a value emitted only for its effects: a nil read there is no unwrap (codegen_util.c) */
 extern int g_value_discarded;
 /* the caller declared emit_block_value_into's `dest` as its oint (codegen_fold.c) */
-extern int g_bv_dest_oint;
 /* can a `next` of this block body (not a nested block's) hand the slot a
    nil: a bare `next`, `next nil`, a value that can be nil (codegen_call.c) */
 int block_next_may_be_nil(Compiler *c, int id);
@@ -3764,12 +3766,12 @@ int block_break_may_be_nil(Compiler *c, int id);
 /* Struct.new / Data.new of class ci with call id's arguments: the members,
    and the nil bits of members left nil (codegen_call.c) */
 int emit_struct_new_call(Compiler *c, int id, int ci, int argc, const int *argv, Buf *b);
-extern int g_nsub_cast_node;
+typedef struct { int node; const char *type; } CgNsubCast;
+extern CgNsubCast g_nsub_cast;
 extern const char *g_arm_member_fills;
 void emit_native_super_call(Compiler *c, int id, int nm, int argc, const int *argv, Buf *b);
 void emit_native_super_keeps_handle(Compiler *c, int id, Buf *b); /* the handle form of a keeps binding a super reaches (#9258) */
 extern const char *g_native_into;
-extern const char *g_nsub_cast_type;
 /* member i of class ci read as `expr` through `objprefix` ("_t3->"), boxed
    with its nil: an Integer / Float member by its nil bit (codegen.c) */
 void emit_member_boxed_text(Compiler *c, ClassInfo *ci, int i, const char *objprefix, const char *expr, Buf *b);
@@ -3804,7 +3806,13 @@ void emit_float_operand_in(Compiler *c, int node, const char *lcls, Buf *b);
 void emit_float_pair_in_order(Compiler *c, const char *r, int r_oint, const char *name, int arg, const char *lcls, int tx, int tn, Buf *b);
 /* set by emit_oint_expr for the one node it is about to emit: emit_expr
    consumes it (leaves the oint producer bare) before any child is emitted */
-extern int g_want_oint;
+typedef struct {
+  int want;
+  int yield_want;
+  int bv_dest_oint;
+  TyKind bv_dest_ty;
+} CgOintState;
+extern CgOintState g_oint;
 /* an element read whose oint is unwrapped at once emits the checked plain
    read (codegen_util.c emit_scalar_operand_op, emit_expr's sp_oint_arg) */
 /* a boxed field whose writes may store nil starts with the unset mark
@@ -3819,10 +3827,8 @@ extern CgCheckOp g_ck;
 extern const char g_ck_opnd[];
 /* the leaf slot read emit_expr is rendering is wanted as its own oint
    (codegen_expr.c) */
-extern int g_oint_read;
 /* the yield in value position wants its oint (codegen_iter.c); the `next`
    slot of the block being spliced is an oint */
-extern int g_yield_want_oint;
 /* A slot of kind t known to hold nil, read where a value of that kind is
    wanted: the kind's nil for the kinds that have one (NULL, a boxed nil),
    and for an Integer or Float, whose plain scalar has no nil, the TypeError
@@ -3874,7 +3880,6 @@ void emit_elem_store_value(Compiler *c, const char *k, int node, Buf *b);
 /* an op-assign on an Integer / Float field with a nil bit: the field's
    nil test (NoMethodError for nil at the operator) and the bit's clear
    after the store (codegen_stmt.c emit_scalar_op_assign reads them) */
-extern const char *g_opa_niltest, *g_opa_clear;
 /* a method's Integer / Float return that can be nil is an sp_oint /
    sp_ofloat (codegen.c): the C return type, the dead value where control
    never arrives, and a C call of it boxed */

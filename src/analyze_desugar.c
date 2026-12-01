@@ -25087,7 +25087,8 @@ int desugar_send_aliases(Compiler *c) {
    The `**k` is that of any call: a default for a keyword the Hash leaves
    out, and the ArgumentError of a missing or an unknown keyword. The row
    of such a forwarder has `kw` set, and its count is that of the
-   positional arguments.
+   positional arguments. A method that refuses keywords (`**nil`) gets
+   these forwarders too: the `**k` refuses a Hash that is not empty.
 
    A method with a block parameter, or one that yields, gets the same
    forwarders for a call with no block, and a second set whose last
@@ -25427,10 +25428,13 @@ static int ext_forwarder_set(NodeTable *nt, int like, int def, const char *name,
     nt_arr(nt, ps, "keywords", &nk);
     rest = nt_ref(nt, ps, "rest") >= 0;
     int kr = nt_ref(nt, ps, "keyword_rest");
-    /* `**nil` takes no keyword; `...` is no parameter of a count */
+    /* `...` is no parameter of a count */
     if (kr >= 0 && nt_kind(nt, kr) != NK_KeywordRestParameterNode && nt_kind(nt, kr) != NK_NoKeywordsParameterNode)
       return 0;
-    kw = nk > 0 || (kr >= 0 && nt_kind(nt, kr) == NK_KeywordRestParameterNode);
+    /* `**nil` is on the keyword side too: the `**k` of its forwarder
+       refuses a Hash that is not empty, as a call of the program does,
+       where a row of no keyword would take the Hash as a positional */
+    kw = nk > 0 || kr >= 0;
     blk = nt_ref(nt, ps, "block") >= 0;
   }
   if (!blk && def >= 0) blk = ext_body_uses_block(nt, nt_ref(nt, def, "body"));

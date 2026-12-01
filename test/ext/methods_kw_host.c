@@ -13,10 +13,10 @@ static sp_RbVal sym(const char *s) { return sp_box_sym(sp_sym_intern(s)); }
 /* a Hash of the host for the keywords: up to two pairs of a Symbol and a
    value */
 static sp_RbVal kws(const char *k0, sp_RbVal v0, const char *k1, sp_RbVal v1) {
-  sp_PolyPolyHash *h = sp_PolyPolyHash_new();
-  SP_GC_ROOT(h);
   SP_GC_ROOT_RBVAL(v0);
   SP_GC_ROOT_RBVAL(v1);
+  sp_PolyPolyHash *h = sp_PolyPolyHash_new();
+  SP_GC_ROOT(h);
   if (k0) sp_PolyPolyHash_set(h, sym(k0), v0);
   if (k1) sp_PolyPolyHash_set(h, sym(k1), v1);
   return sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
@@ -125,6 +125,12 @@ int main(void) {
   kw = kws("b", sp_box_int(1), "a", sp_box_int(2));
   call(m, "plain", 0, NULL, kw, nil, 0);
   call(m, "plain", 0, NULL, nil, nil, 0);
+
+  /* `**nil`: no keyword and no argument, the Hash as the positional
+     argument, and the Hash as the keywords, which the method refuses */
+  call(m, "strict", 0, NULL, nil, nil, 0);
+  call(m, "strict", 1, &kw, nil, nil, 0);
+  call(m, "strict", 0, NULL, kw, nil, 0);
 
   /* a private method */
   call(m, "secret", 0, NULL, nil, nil, 0);

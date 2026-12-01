@@ -694,7 +694,10 @@ an unknown keyword is the `ArgumentError` of any call
 (`test/ext/methods_kw_host.c`). The `new` of a class whose `initialize`
 takes keywords has such rows too. A method that takes no keyword takes a
 Hash that is not empty as its last positional argument, as a call of the
-program does. `sp_ext_send` and `sp_ext_send_block` call a method with a
+program does. A method that refuses keywords (`**nil`) has rows with `kw`
+set too, so keywords that are not empty raise its `ArgumentError`, and a
+Hash is its positional argument only where the host passes it as one.
+`sp_ext_send` and `sp_ext_send_block` call a method with a
 keyword parameter with no keyword. A
 method with a required parameter
 after an optional one stays out of the table, as does a private or

@@ -7686,6 +7686,7 @@ static int ext_def_takes(Compiler *c, int osi, int n, int rest) {
    and, when `typed` (after inference; the roots are marked before it),
    each of a kind that crosses, and a result that crosses or is none. */
 int callee_declares_kwargs(Compiler *c, Scope *m);
+int scope_refuses_keywords(Compiler *c, const Scope *m);
 /* Whether the method of scope si has a shape the thunk calls, seen from
    class_id (the class it is answered for): public there, not initialize,
    fixed positional parameters (no optional, rest, keyword or block
@@ -7737,9 +7738,10 @@ static int ext_method_shape(Compiler *c, int class_id, int si) {
   /* the keywords: what the parameter list of the def declares
      (callee_declares_kwargs reads it; the scope counts a required keyword
      with its positional parameters). A method with a keyword parameter is
-     called through its forwarders of the keywords. */
+     called through its forwarders of the keywords, and so is one that
+     refuses keywords (`**nil`): its forwarder refuses those of a host. */
   if (sc->rest_idx >= 0 || sc->kwrest_idx >= 0 || sc->nrequired != sc->nparams || callee_declares_kwargs(c, sc) ||
-      (sc->blk_param && sc->blk_param[0]) || sc->yields)
+      scope_refuses_keywords(c, sc) || (sc->blk_param && sc->blk_param[0]) || sc->yields)
     return 0;
   /* a default before a required parameter (`def f(x = 1, y)`) keeps
      nrequired at nparams: the defaults themselves say */

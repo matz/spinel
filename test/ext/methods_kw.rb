@@ -4,8 +4,9 @@
 # rest positional parameters, a `**rest`, a block with a keyword, a
 # singleton method, an initialize with keywords, and a class that inherits
 # that initialize and defines a method again. A method with no keyword
-# parameter takes the Hash of a host as its last positional argument, and
-# a private method with a keyword stays out of the table.
+# parameter takes the Hash of a host as its last positional argument, a
+# method with `**nil` refuses it, and a private method with a keyword
+# stays out of the table.
 module ExtKw
   class Mailer
     def initialize(host:, port: 25)
@@ -38,6 +39,12 @@ module ExtKw
     # no keyword parameter: a Hash of the host is the positional argument
     def plain(h)
       h.keys.map(&:to_s).sort.join(",")
+    end
+
+    # `**nil`: no keyword is accepted. A Hash of the host is its positional
+    # argument, and the same Hash as the keywords of the call is refused.
+    def strict(options = {}, **nil)
+      options.keys.map(&:to_s).sort.join(",")
     end
 
     def secret(k: 1)

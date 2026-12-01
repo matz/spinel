@@ -92,9 +92,9 @@ static void ir_diag(const ir_file *f, int line, int col, int is_error,
     vsnprintf(body, sizeof body, fmt, ap);
     va_end(ap);
     if (!g_hold) { fprintf(stderr, "%s%s\n", head, body); return; }
-    g_held = (ir_held *) realloc(g_held, sizeof(ir_held) * (size_t) (g_nheld + 1));
+    g_held = (ir_held *) sp_xrealloc(g_held, sizeof(ir_held) * (size_t) (g_nheld + 1));
     size_t n = strlen(head) + strlen(body) + 1;
-    g_held[g_nheld].text = (char *) malloc(n);
+    g_held[g_nheld].text = (char *) sp_xmalloc(n);
     snprintf(g_held[g_nheld].text, n, "%s%s", head, body);
     g_held[g_nheld].line = bline;
     g_held[g_nheld].col = col;
@@ -275,7 +275,7 @@ static ir_target *ir_target_new(ir_walk *w, ir_target_kind kind, const pm_node_t
                                 const ir_ctx *cx) {
     if (w->ntargets >= w->ctargets) {
         w->ctargets = w->ctargets ? w->ctargets * 2 : 64;
-        w->targets = (ir_target *) realloc(w->targets, sizeof(ir_target) * (size_t) w->ctargets);
+        w->targets = (ir_target *) sp_xrealloc(w->targets, sizeof(ir_target) * (size_t) w->ctargets);
     }
     ir_target *t = &w->targets[w->ntargets++];
     memset(t, 0, sizeof *t);
@@ -297,7 +297,7 @@ static void ir_container_add(ir_walk *w, const pm_node_t *n, int is_def,
                              const char *owner, const char *lookup) {
     if (w->nconts >= w->cconts) {
         w->cconts = w->cconts ? w->cconts * 2 : 32;
-        w->conts = (ir_container *) realloc(w->conts, sizeof(ir_container) * (size_t) w->cconts);
+        w->conts = (ir_container *) sp_xrealloc(w->conts, sizeof(ir_container) * (size_t) w->cconts);
     }
     ir_container *c = &w->conts[w->nconts++];
     c->start = ir_off(w->f, n->location.start);
@@ -512,7 +512,7 @@ struct ir_ann {
 };
 
 static ir_ann *ir_ann_new(ir_ann_shape shape) {
-    ir_ann *a = (ir_ann *) calloc(1, sizeof *a);
+    ir_ann *a = (ir_ann *) sp_xcalloc(1, sizeof *a);
     a->shape = shape;
     return a;
 }
@@ -526,11 +526,11 @@ static void ir_ann_free(ir_ann *a) {
 }
 
 static void ir_ann_add_line(ir_ann *a, const char *s, size_t n, int line, int col) {
-    a->line = (int *) realloc(a->line, sizeof(int) * (size_t) (a->nlines + 1));
-    a->col = (int *) realloc(a->col, sizeof(int) * (size_t) (a->nlines + 1));
-    a->joff = (size_t *) realloc(a->joff, sizeof(size_t) * (size_t) (a->nlines + 1));
+    a->line = (int *) sp_xrealloc(a->line, sizeof(int) * (size_t) (a->nlines + 1));
+    a->col = (int *) sp_xrealloc(a->col, sizeof(int) * (size_t) (a->nlines + 1));
+    a->joff = (size_t *) sp_xrealloc(a->joff, sizeof(size_t) * (size_t) (a->nlines + 1));
     size_t at = a->len + (a->nlines ? 1 : 0);
-    a->text = (char *) realloc(a->text, at + n + 1);
+    a->text = (char *) sp_xrealloc(a->text, at + n + 1);
     if (a->nlines) a->text[a->len] = '\n';
     memcpy(a->text + at, s, n);
     a->text[at + n] = '\0';
@@ -584,7 +584,7 @@ static int ir_find_container(const ir_walk *w, size_t off) {
 }
 
 static void ir_attach(ir_target *t, ir_ann *a) {
-    t->anns = (ir_ann **) realloc(t->anns, sizeof(ir_ann *) * (size_t) (t->nanns + 1));
+    t->anns = (ir_ann **) sp_xrealloc(t->anns, sizeof(ir_ann *) * (size_t) (t->nanns + 1));
     t->anns[t->nanns++] = a;
 }
 
@@ -784,7 +784,7 @@ static int ir_def_params(const ir_file *f, const pm_def_node_t *d, ir_param **ou
     ir_param *ps = NULL;
     const pm_parameters_node_t *pn = d->parameters;
     if (pn == NULL) { *out = NULL; return 0; }
-#define IR_PUSH(nm, k) do { ps = (ir_param *) realloc(ps, sizeof(ir_param) * (size_t) (n + 1)); \
+#define IR_PUSH(nm, k) do { ps = (ir_param *) sp_xrealloc(ps, sizeof(ir_param) * (size_t) (n + 1)); \
         ps[n].name = (nm); ps[n].kind = (k); n++; } while (0)
     for (size_t i = 0; i < pn->requireds.size; i++) {
         const pm_node_t *r = pn->requireds.nodes[i];
@@ -1023,8 +1023,8 @@ static void ir_apply_def(const ir_file *f, ir_target *t) {
     ir_param *ps = NULL;
     int np = ir_def_params(f, d, &ps);
     int na = t->nanns;
-    rbs_parser_t **parsers = (rbs_parser_t **) calloc((size_t) na + 1, sizeof(rbs_parser_t *));
-    rbs_node_t **parsed = (rbs_node_t **) calloc((size_t) na + 1, sizeof(rbs_node_t *));
+    rbs_parser_t **parsers = (rbs_parser_t **) sp_xcalloc((size_t) na + 1, sizeof(rbs_parser_t *));
+    rbs_node_t **parsed = (rbs_node_t **) sp_xcalloc((size_t) na + 1, sizeof(rbs_node_t *));
     int bad = 0, skip = 0;
 
     /* parse every annotation first: a syntax error anywhere stops the compile */
@@ -1122,7 +1122,7 @@ static void ir_apply_def(const ir_file *f, ir_target *t) {
     }
     else if (!bad && !skip && first_doc >= 0) {
         /* doc-style: each line names one slot */
-        ir_ann **param_by = (ir_ann **) calloc((size_t) (np ? np : 1), sizeof(ir_ann *));
+        ir_ann **param_by = (ir_ann **) sp_xcalloc((size_t) (np ? np : 1), sizeof(ir_ann *));
         ir_ann *ret_by = NULL;
         by = t->anns[first_doc];
         for (int i = 0; i < na && !bad && !skip; i++) {
@@ -1468,7 +1468,7 @@ static int ir_collect_comments(const ir_file *f, ir_comment **out) {
         size_t ls = f->line_starts[line - 1];
         int leading = 1;
         for (size_t i = ls; i < s; i++) if (f->src[i] != ' ' && f->src[i] != '\t') { leading = 0; break; }
-        cms = (ir_comment *) realloc(cms, sizeof(ir_comment) * (size_t) (ncm + 1));
+        cms = (ir_comment *) sp_xrealloc(cms, sizeof(ir_comment) * (size_t) (ncm + 1));
         cms[ncm].start = s; cms[ncm].end = e; cms[ncm].line = line;
         cms[ncm].col = (int) (s - ls); cms[ncm].leading = leading;
         ncm++;
@@ -1492,7 +1492,7 @@ static int ir_block_anns(const ir_file *f, const ir_comment *cms, int i, int j, 
             size_t pre = (kind == CL_RBS && n >= 2 && s[1] == ' ') ? 2 : 1;
             ir_ann_add_line(cur, s + pre, n - pre, cms[k].line, cms[k].col + (int) pre);
             cur->first_col = cms[k].col;
-            anns = (ir_ann **) realloc(anns, sizeof(ir_ann *) * (size_t) (nanns + 1));
+            anns = (ir_ann **) sp_xrealloc(anns, sizeof(ir_ann *) * (size_t) (nanns + 1));
             anns[nanns++] = cur;
             pending_blank = -1;
         }

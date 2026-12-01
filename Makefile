@@ -3141,7 +3141,9 @@ gate-costs: $(SPINEL)
 # directory whose name holds the words the passes over the finished C look
 # for (a setjmp, a loop, a root): the directives carry the file's path, and
 # those passes read the code alone.
-LINE_MAP_SAMPLE = $(shell ls test/*.rb | awk 'NR % 10 == 0') test/setjmp_local_volatile.rb test/hcv_text_size_line_map.rb
+# The sample is listed by the recipe's shell: expanded by make, it and
+# test/share made the recipe a single argument past the kernel's 128 KB.
+LINE_MAP_SAMPLE_SH = $$(ls test/*.rb | awk 'NR % 10 == 0') test/setjmp_local_volatile.rb test/hcv_text_size_line_map.rb
 ifeq ($(wildcard $(RBS_INC)/rbs/parser.h),)
 LINE_MAP_RBS =
 else
@@ -3198,8 +3200,8 @@ incremental-bench: $(SPINEL) $(SP_RT_LIB)
 
 line-map-check: $(SPINEL) $(LINE_MAP_RBS)
 	@ok=1; \
-	tools/line_map_check.sh -j $(NPROC) $(LINE_MAP_SAMPLE) || ok=0; \
-	tools/line_map_check.sh -j $(NPROC) $(LINE_MAP_SAMPLE) $(wildcard test/share/*.rb) || ok=0; \
+	tools/line_map_check.sh -j $(NPROC) $(LINE_MAP_SAMPLE_SH) || ok=0; \
+	tools/line_map_check.sh -j $(NPROC) $(LINE_MAP_SAMPLE_SH) test/share/*.rb || ok=0; \
 	if [ -n "$(LINE_MAP_RBS)" ]; then \
 	  tools/line_map_check.sh -j $(NPROC) --rbs test/rbs-seed/sig test/rbs-seed/shared_rbs_split_tail.rb || ok=0; \
 	else echo "line-map-check: --rbs skipped (vendor/rbs not fetched; run 'make deps')"; fi; \

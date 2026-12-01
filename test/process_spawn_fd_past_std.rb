@@ -28,8 +28,13 @@ w.close
 p r.read
 Process.wait(pid)
 r.close
+# sh reads one digit in `>&n` (FreeBSD's sh), so a descriptor past 9 is
+# copied to 9 in the child, through [:child, n], for sh to use
+def sh_fd(opts, n) = n <= 9 ? n : (opts[9] = [:child, n]; 9)
+
 r, w = IO.pipe
-pid = spawn("sh", "-c", "echo key >&#{w.fileno}", w => w)
+opts = { w => w }
+pid = spawn("sh", "-c", "echo key >&#{sh_fd(opts, w.fileno)}", opts)
 w.close
 p r.read
 Process.wait(pid)
@@ -128,7 +133,8 @@ r, w = IO.pipe
 Dir.mktmpdir do |d|
   path = File.join(d, "in.txt")
   File.write(path, "from file\n")
-  pid = spawn("sh", "-c", "cat <&#{lowest}; echo tail >&2", lowest => path, out: w, err: File::NULL)
+  opts = { lowest => path, out: w, err: File::NULL }
+  pid = spawn("sh", "-c", "cat <&#{sh_fd(opts, lowest)}; echo tail >&2", opts)
   w.close
   p r.read
   Process.wait(pid)

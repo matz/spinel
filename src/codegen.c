@@ -9493,6 +9493,21 @@ int fiber_body_uses_self(Compiler *c, int id) {
   return 0;
 }
 
+/* Returns 1 if uses_self(c, chain, arg) holds for a lazy chain the body id
+   forces through a local read (lazy_alias_chain, as proc_collect_alias walks
+   it): the chain is fused into the body, so its self is the body's. */
+static int alias_chain_uses_self(Compiler *c, int id, int depth, int (*uses_self)(Compiler *, int, int), int arg) {
+  if (id < 0 || depth > 8) return 0;
+  if (nt_kind(c->nt, id) == NK_LocalVariableReadNode) {
+    int chain = lazy_alias_chain(c, id);
+    if (chain >= 0 && (uses_self(c, chain, arg) || alias_chain_uses_self(c, chain, depth + 1, uses_self, arg))) return 1;
+  }
+  { int _ch; for (NtChildIter _ci = nt_children(c->nt, id); nt_child_next(c->nt, &_ci, &_ch); )
+      if (alias_chain_uses_self(c, _ch, depth, uses_self, arg)) return 1; }
+  return 0;
+}
+static int fiber_chain_uses_self(Compiler *c, int id, int arg) { (void)arg; return fiber_body_uses_self(c, id); }
+
 /* The size argument for a generator Enumerator (Enumerator.new(size) { |y| },
    or the threaded __size of a to_enum size-callable): a boxed value/proc, or nil
    when none was given. #size returns it (calling it when it is a Proc). */
@@ -9788,14 +9803,18 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
 
   /* Locals to declare in the flat fiber-body C function: the body's own
      locals PLUS the params/locals of any nested blocks inlined into it
-     (a nested `3.times { |i| ... }` needs `i` declared here). */
+     (a nested `3.times { |i| ... }` needs `i` declared here), and the
+     params of a lazy chain the body forces through a local, which is fused
+     into the body (proc_collect_body_locals). */
   NameSet fib_decls = {0};
-  if (body >= 0) collect_locals_deep(c, body, &fib_decls);
 
   /* Compute captures: names used in the body that belong to the enclosing scope
      but are NOT defined by the fiber body itself and NOT the block param. */
   NameSet fib_used = {0};
-  if (body >= 0) proc_collect_used(c, body, &fib_used);
+  if (body >= 0) {
+    proc_collect_used(c, body, &fib_used);
+    proc_collect_body_locals(c, body, &fib_used, &fib_decls);
+  }
   /* an optional's or keyword's default is evaluated in the body too
      (emit_fiber_full_bind) */
   for (int l = 0; full_bind && l < 2; l++) {
@@ -9874,7 +9893,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
   /* a reopened Array, Hash, Object or Numeric takes self boxed (an
      sp_RbVal, as emit_method_signature writes it), and is captured so */
   int self_boxed = 0;
-  int uses_self = body >= 0 && fiber_body_uses_self(c, body);
+  int uses_self = body >= 0 && (fiber_body_uses_self(c, body) || alias_chain_uses_self(c, body, 0, fiber_chain_uses_self, 0));
   for (int l = 0; full_bind && l < 2 && !uses_self; l++) {
     int fdn = 0; const int *fdv = nt_arr(nt, fbp.pn, l ? "keywords" : "optionals", &fdn);
     for (int k = 0; k < fdn && !uses_self; k++) {
@@ -11507,6 +11526,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   int scls = g_ie_class_id >= 0 ? g_ie_class_id : bs && !bs->is_cmethod ? bs->class_id : -1;
   int cap_self = ie_cls < 0 && scls >= 0 &&
                  (proc_body_uses_self(c, body, scls) ||
+                  alias_chain_uses_self(c, body, 0, proc_body_uses_self, scls) ||
                   proc_body_uses_self(c, proc_params_node(c, create), scls));
   int ie_fb = ie_cls >= 0 && scls >= 0 && is_descendant(c, scls, ie_cls) &&
               !c->classes[scls].is_value_type && !is_boxed_self_class_name(c->classes[scls].name);

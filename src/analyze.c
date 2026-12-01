@@ -50875,6 +50875,8 @@ int desugar_itself_receiver_gate(Compiler *c, LowerCtx *lc) {
     NodeKind k = nt_kind(nt, id);
     const char *nm = NULL;
     if (k == NK_DefNode) nm = nt_str(nt, id, "name");
+    else if ((k == NK_ConstantReadNode || k == NK_ConstantPathNode) &&
+             is_basic_object_name(nt_str(nt, id, "name"))) return 0;
     else if (k == NK_AliasMethodNode) {
       int nn = nt_ref(nt, id, "new_name");
       nm = nn >= 0 ? nt_str(nt, nn, "value") : NULL;

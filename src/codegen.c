@@ -15761,7 +15761,8 @@ static void emit_obj_cls_name_rt(Compiler *c, Buf *b) {
   if (!program_has_blank_slate(c)) return;
   buf_puts(b, "static int sp_blank_slate_rt(int cls_id, const char *m) {\n  switch (cls_id) {\n");
   for (int k = 0; k < c->nclasses; k++) {
-    if (!class_is_blank_slate(c, k) || comp_class_is_module(c, &c->classes[k])) continue;
+    if (!class_is_blank_slate(c, k) || comp_class_is_module(c, &c->classes[k]) ||
+        cplan_class_kernel(c, k) != KERN_LACKS) continue;
     buf_printf(b, "  case %d: return !sp_str_in_list(m, (const char *const[]){ ", k);
     for (int u = 0; respond_universal_all[u]; u++)
       if (call_target(c, -1, k, respond_universal_all[u], 0, NULL) >= 0 ||

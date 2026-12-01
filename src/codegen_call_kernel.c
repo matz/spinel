@@ -212,17 +212,9 @@ static int kernel_fn_reaches(Compiler *c, int id, int recv, const char *name) {
         (krk == NK_LocalVariableReadNode ||
          krk == NK_InstanceVariableReadNode || krk == NK_SelfNode);
     int kname_ok = is_kernel_conversion_name(name);
-    if (krecv_ok && kname_ok) {
-      if (ty_is_object(krt) &&
-          call_target(c, id, ty_object_class(krt), name, 0, NULL) < 0)
-        kconv = 1;
-      /* a nil/poly/untyped receiver (e.g. an unassigned @object in specs)
-         still reaches Kernel in CRuby; require that NO user class defines the
-         name so a real method can never be shadowed. */
-      else if ((krt == TY_NIL || krt == TY_POLY || krt == TY_UNKNOWN) &&
-               call_target(c, id, -1, name, CT_TOP, NULL) < 0)
-        kconv = 1;
-    }
+    /* (a nil/poly/untyped receiver, e.g. an unassigned @object in specs, still reaches Kernel in CRuby where no class
+       defines the name: the plan's answer) */
+    if (krecv_ok && kname_ok) kconv = cplan_kernel_conv_reaches(c, id, krt, name);
   }
   return kconv;
 }

@@ -10433,6 +10433,21 @@ int cplan_kernel_owned(Compiler *c, int id, int iec, int emc) {
   return cplan_bare_owned(c, id, cplan_bare_self_at(c, id, iec, emc));
 }
 /* See call_plan.h. */
+int cplan_kernel_owned_in_tree(Compiler *c, int id) {
+  return cplan_kernel_owned(c, id, ie_class_of(c, id), -1);
+}
+/* See call_plan.h. */
+int cplan_kernel_conv_reaches(Compiler *c, int id, TyKind rt, const char *name) {
+  if (ty_is_object(rt)) return call_target(c, id, ty_object_class(rt), name, 0, NULL) < 0;
+  if (rt != TY_NIL && rt != TY_POLY && rt != TY_UNKNOWN) return 0;
+  /* (a nil, boxed or untyped receiver may hold an instance of any class. A call that enforces visibility,
+     `v.Float(x)`, reaches Kernel's private function on none of them, so it answers where no class of the
+     program defines the name and a method can never be shadowed; a send, which opens them, reaches Kernel's on the
+     receivers whose class lacks the name, and that mixed set keeps the top-level table's answer) */
+  if (!cplan_call_enforces_vis(c, id)) return call_target(c, id, -1, name, CT_TOP, NULL) < 0;
+  return !an_user_defines_method(c, name);
+}
+/* See call_plan.h. */
 int cplan_kernel_shadowed(Compiler *c, int id, const char *name, int iec, int emc) {
   return cplan_kernel_owned(c, id, iec, emc) || (name && call_target(c, id, -1, name, CT_TOP, NULL) >= 0);
 }

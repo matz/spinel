@@ -3353,8 +3353,10 @@ const BuiltinClassOp *bop_class_row(int i) { return i >= 0 && i < bop_class_row_
    BOPF_ARM_COUNT where the emitter also renders counts outside it), the block form, the result where it is
    fixed (BOPF_INFERRED where it depends on the call's arguments), the facts a name list used to hold
    (BOPF_DIVERGES, BOPF_STDOUT; a call with no value a program reads has the result TY_VOID: puts, print, warn,
-   printf, require, raise, and p and pp, which the late void typing takes, their value forms having arms of
-   their own), the emitter and the stage of the emission chain that renders it (emit_kernel_fn). The rows are a
+   printf, raise, and p and pp, which the late void typing takes, their value forms having arms of
+   their own; require and require_relative answer a Boolean: the load pass's call answers true or false, and a
+   call it leaves to the emitter, in a program that defines its own `require`, answers false, the features
+   compiled in being loaded already), the emitter and the stage of the emission chain that renders it (emit_kernel_fn). The rows are a
    table of their own, apart from bop_rows, so that no plan answer that reads a row of BOP_KERNEL moves before
    the dispatch default renders them; they join bop_rows then. String and respond_to_missing? are in bop_rows. */
 static const BuiltinOp bop_kernel_fn_rows[] = {
@@ -3364,8 +3366,8 @@ static const BuiltinOp bop_kernel_fn_rows[] = {
   { BOP_KERNEL, "Hash",              1, 1,           BF_ANY,      TY_UNKNOWN,    BOPE_KERNEL_CONV, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 0 },
   { BOP_KERNEL, "Rational",          1, 2,           BF_ANY,      TY_RATIONAL,   BOPE_KERNEL_NUMERIC, NULL, 0, 0, BOPF_PRIVATE, 3 },
   { BOP_KERNEL, "Complex",           1, 2,           BF_ANY,      TY_COMPLEX,    BOPE_KERNEL_NUMERIC, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARM_COUNT, 3 },
-  { BOP_KERNEL, "format",            1, BOP_ARGC_ANY, BF_ANY,      TY_STRING,     BOPE_KERNEL_FORMAT, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARM_COUNT, 0 },
-  { BOP_KERNEL, "sprintf",           1, BOP_ARGC_ANY, BF_ANY,      TY_STRING,     BOPE_KERNEL_FORMAT, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARM_COUNT, 0 },
+  { BOP_KERNEL, "format",            1, BOP_ARGC_ANY, BF_ANY,      TY_STRING,     BOPE_KERNEL_FORMAT, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARGV | BOPF_ARM_COUNT, 0 },
+  { BOP_KERNEL, "sprintf",           1, BOP_ARGC_ANY, BF_ANY,      TY_STRING,     BOPE_KERNEL_FORMAT, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARGV | BOPF_ARM_COUNT, 0 },
   { BOP_KERNEL, "rand",              0, 1,           BF_ANY,      TY_UNKNOWN,    BOPE_KERNEL_RAND, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED | BOPF_ARM_COUNT, 0 },
   { BOP_KERNEL, "srand",             0, 1,           BF_ANY,      TY_INT,        BOPE_KERNEL_RAND, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARM_COUNT, 0 },
   { BOP_KERNEL, "gets",              0, 2,           BF_ANY,      TY_UNKNOWN,    BOPE_KERNEL_INPUT, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 0 },
@@ -3383,13 +3385,13 @@ static const BuiltinOp bop_kernel_fn_rows[] = {
   { BOP_KERNEL, "block_given?",      0, 0,           BF_ANY,      TY_BOOL,       BOPE_KERNEL_INTROSPECT, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARM_COUNT, 0 },
   { BOP_KERNEL, "freeze",            0, 0,           BF_NONE,     TY_UNKNOWN,    BOPE_KERNEL_INTROSPECT, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 0 },
   { BOP_KERNEL, "frozen?",           0, 0,           BF_NONE,     TY_BOOL,       BOPE_KERNEL_INTROSPECT, NULL, 0, 0, BOPF_PRIVATE, 0 },
-  { BOP_KERNEL, "puts",              0, BOP_ARGC_ANY, BF_ANY,      TY_VOID,       BOPE_KERNEL_OUTPUT, NULL, 0, 0, BOPF_PRIVATE | BOPF_STDOUT, 0 },
-  { BOP_KERNEL, "print",             0, BOP_ARGC_ANY, BF_ANY,      TY_VOID,       BOPE_KERNEL_OUTPUT, NULL, 0, 0, BOPF_PRIVATE | BOPF_STDOUT, 0 },
-  { BOP_KERNEL, "p",                 0, BOP_ARGC_ANY, BF_ANY,      TY_VOID,       BOPE_KERNEL_OUTPUT, NULL, 0, 0, BOPF_PRIVATE | BOPF_STDOUT, 0 },
-  { BOP_KERNEL, "pp",                0, BOP_ARGC_ANY, BF_ANY,      TY_VOID,       BOPE_KERNEL_OUTPUT, NULL, 0, 0, BOPF_PRIVATE | BOPF_STDOUT, 0 },
+  { BOP_KERNEL, "puts",              0, BOP_ARGC_ANY, BF_ANY,      TY_VOID,       BOPE_KERNEL_OUTPUT, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARGV | BOPF_STDOUT, 0 },
+  { BOP_KERNEL, "print",             0, BOP_ARGC_ANY, BF_ANY,      TY_VOID,       BOPE_KERNEL_OUTPUT, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARGV | BOPF_STDOUT, 0 },
+  { BOP_KERNEL, "p",                 0, BOP_ARGC_ANY, BF_ANY,      TY_VOID,       BOPE_KERNEL_OUTPUT, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARGV | BOPF_STDOUT, 0 },
+  { BOP_KERNEL, "pp",                0, BOP_ARGC_ANY, BF_ANY,      TY_VOID,       BOPE_KERNEL_OUTPUT, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARGV | BOPF_STDOUT, 0 },
   { BOP_KERNEL, "putc",              1, 1,           BF_ANY,      BOPR_ARG0,     BOPE_KERNEL_OUTPUT, NULL, 0, 0, BOPF_PRIVATE | BOPF_STDOUT, 0 },
-  { BOP_KERNEL, "warn",              0, BOP_ARGC_ANY, BF_ANY,      TY_VOID,       BOPE_KERNEL_OUTPUT, NULL, 0, 0, BOPF_PRIVATE, 0 },
-  { BOP_KERNEL, "printf",            0, BOP_ARGC_ANY, BF_ANY,      TY_VOID,       BOPE_KERNEL_OUTPUT, NULL, 0, 0, BOPF_PRIVATE | BOPF_STDOUT, 0 },
+  { BOP_KERNEL, "warn",              0, BOP_ARGC_ANY, BF_ANY,      TY_VOID,       BOPE_KERNEL_OUTPUT, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARGV, 0 },
+  { BOP_KERNEL, "printf",            0, BOP_ARGC_ANY, BF_ANY,      TY_VOID,       BOPE_KERNEL_OUTPUT, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARGV | BOPF_STDOUT, 0 },
   { BOP_KERNEL, "caller",            0, 2,           BF_ANY,      TY_STR_ARRAY,  BOPE_KERNEL_FLOW, NULL, 0, 0, BOPF_PRIVATE, 1 },
   { BOP_KERNEL, "caller_locations",  0, 2,           BF_ANY,      TY_POLY_ARRAY, BOPE_KERNEL_FLOW, NULL, 0, 0, BOPF_PRIVATE, 1 },
   { BOP_KERNEL, "eval",              1, 4,           BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 1 },
@@ -3397,12 +3399,12 @@ static const BuiltinOp bop_kernel_fn_rows[] = {
   { BOP_KERNEL, "catch",             0, 1,           BF_ANY,      TY_UNKNOWN,    BOPE_KERNEL_FLOW, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 1 },
   { BOP_KERNEL, "throw",             1, 2,           BF_ANY,      TY_UNKNOWN,    BOPE_KERNEL_FLOW, NULL, 0, 0, BOPF_PRIVATE | BOPF_DIVERGES | BOPF_ARM_COUNT, 1 },
   { BOP_KERNEL, "`",                 1, 1,           BF_NONE,     TY_STRING,     BOPE_KERNEL_FLOW, NULL, 0, 0, BOPF_PRIVATE, 1 },
-  { BOP_KERNEL, "system",            1, BOP_ARGC_ANY, BF_ANY,      TY_POLY,       BOPE_KERNEL_FLOW, NULL, 0, 0, BOPF_PRIVATE, 1 },
+  { BOP_KERNEL, "system",            1, BOP_ARGC_ANY, BF_ANY,      TY_POLY,       BOPE_KERNEL_FLOW, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARGV, 1 },
   { BOP_KERNEL, "trap",              1, 2,           BF_ANY,      TY_POLY,       BOPE_KERNEL_FLOW, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARM_COUNT, 1 },
   { BOP_KERNEL, "raise",             0, 3,           BF_ANY,      TY_VOID,       BOPE_KERNEL_RAISE, NULL, 0, 0, BOPF_PRIVATE | BOPF_DIVERGES | BOPF_ARM_COUNT, 2 },
   { BOP_KERNEL, "fail",              0, 3,           BF_ANY,      TY_VOID,       BOPE_KERNEL_RAISE, NULL, 0, 0, BOPF_PRIVATE | BOPF_DIVERGES | BOPF_ARM_COUNT, 2 },
-  { BOP_KERNEL, "require",           1, 1,           BF_ANY,      TY_VOID,       BOPE_KERNEL_REQUIRE, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARM_COUNT, 4 },
-  { BOP_KERNEL, "require_relative",  1, 1,           BF_ANY,      TY_VOID,       BOPE_KERNEL_REQUIRE, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARM_COUNT, 4 },
+  { BOP_KERNEL, "require",           1, 1,           BF_ANY,      TY_BOOL,       BOPE_KERNEL_REQUIRE, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARM_COUNT, 4 },
+  { BOP_KERNEL, "require_relative",  1, 1,           BF_ANY,      TY_BOOL,       BOPE_KERNEL_REQUIRE, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARM_COUNT, 4 },
 };
 #define BOP_NKFN ((int)(sizeof bop_kernel_fn_rows / sizeof bop_kernel_fn_rows[0]))
 

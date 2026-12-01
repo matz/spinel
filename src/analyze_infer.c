@@ -7006,7 +7006,7 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
      `if require(backend)` (metrics' Config#require_backend) is a condition */
   if (recv < 0 && argc == 1 && sp_streq(name, "require") && nt_kind(c->nt, argv[0]) != NK_StringNode &&
       nt_kind(c->nt, argv[0]) != NK_SplatNode && call_target(c, id, -1, name, CT_TOP, NULL) < 0 &&
-      !cplan_kernel_owned(c, id, -1, -1))
+      !cplan_kernel_owned_in_tree(c, id))
     { *out = TY_BOOL; return 1; }
 
   /* x.class -> a first-class Class value for every known receiver kind
@@ -7223,11 +7223,7 @@ static int infer_kernel_conv_recv(Compiler *c, int id, const NodeTable *nt, cons
   if (recv >= 0 && (kw_argc == 1 || kw_argc == 2) && name[0] >= 'A' && name[0] <= 'Z' &&
       is_kernel_conversion_name(name)) {
     TyKind krt = infer_type(c, recv);
-    int kdisp = (ty_is_object(krt) &&
-                 call_target(c, id, ty_object_class(krt), name, 0, NULL) < 0) ||
-                ((krt == TY_NIL || krt == TY_POLY || krt == TY_UNKNOWN) &&
-                 call_target(c, id, -1, name, CT_TOP, NULL) < 0);
-    if (kdisp) {
+    if (cplan_kernel_conv_reaches(c, id, krt, name)) {
       if (sp_streq(name, "Integer") && (kw_argc == 1 || kw_argc == 2)) {
         /* a Float argument converts to an Integer that promote mode lets be a
            Bignum, as Float#to_i does there (#4688) */
@@ -7352,7 +7348,7 @@ static int infer_kernel_bare(Compiler *c, int id, const NodeTable *nt, const cha
   { const BuiltinOp *kr = bop_kernel_fn(name, argc, nt_ref(nt, id, "block") >= 0, -1);
     /* (a count above the row's is the emitter's, as emission has it; below, the row states no result) */
     if (kr && argc >= kr->argc_min && !(kr->flags & BOPF_INFERRED) && kr->result != TY_UNKNOWN && kr->result != TY_VOID &&
-        (int)kr->result >= 0 && !cplan_kernel_owned(c, id, -1, -1)) { *out = kr->result; return 1; } }
+        (int)kr->result >= 0 && !cplan_kernel_owned_in_tree(c, id)) { *out = kr->result; return 1; } }
   /* ARGF's next line, or nil; readline's raises EOFError at the end */
   if (is_line_read(name) && argc == 0 && comp_bare_gets_is_argf(c))
     { *out = TY_STRING; return 1; }
@@ -8086,7 +8082,7 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
   if (sp_streq(name, "to_sym")) { *out = TY_SYMBOL; return 1; }
 
   { const BuiltinOp *vr = bop_kernel_fn_named(name);
-    if (vr && vr->result == TY_VOID && recv < 0 && !cplan_kernel_owned(c, id, -1, -1)) { *out = TY_VOID; return 1; } }
+    if (vr && vr->result == TY_VOID && recv < 0 && !cplan_kernel_owned_in_tree(c, id)) { *out = TY_VOID; return 1; } }
 
   /* $stdout/$stderr.puts/print/write return nil (so a value-position use --
      an if/else arm or assignment -- unifies and boxes as nil). */
@@ -8858,7 +8854,7 @@ static int infer_block_kernel_call(Compiler *c, int id, const NodeTable *nt, con
   /* catch(:tag) { ... } -> unify the block's last value with every throw
      value that can target the tag, across method boundaries (the throw need
      not be syntactically inside the body). */
-  if (recv < 0 && !cplan_kernel_owned(c, id, -1, -1) && is_catch_name(name)) {
+  if (recv < 0 && !cplan_kernel_owned_in_tree(c, id) && is_catch_name(name)) {
     int blk = nt_ref(nt, id, "block");
     TyKind result = TY_UNKNOWN;
     if (blk >= 0) {
@@ -9974,7 +9970,7 @@ static int an_bare_type(Compiler *c, int id, const char *name, TyKind *out) {
      shape that has none -- `module_function; def trap(m) = raise(...)`
      beside a `def div` that calls `trap(...)` -- and the Kernel arms below
      claimed it (#4592). Same ownership test the codegen twin makes. */
-  if (bmi < 0 && ie_class_of(c, id) < 0 && cplan_kernel_owned(c, id, -1, -1)) {
+  if (bmi < 0 && ie_class_of(c, id) < 0 && cplan_kernel_owned_in_tree(c, id)) {
     Scope *osc = comp_scope_of(c, id);
     int ocls = osc ? osc->class_id : -1;
     int omi = call_target(c, id, ocls, name, osc && osc->is_cmethod ? CT_CMETHOD : 0, NULL);
@@ -10031,12 +10027,12 @@ static int infer_kernel_stack(Compiler *c, int id, const char *name, int recv, i
 
   /* Kernel#caller -> the call stack as strings (empty in release builds) */
   if (recv < 0 && sp_streq(name, "caller") && bop_kernel_fn(name, argc, 0, -1) &&
-      !cplan_kernel_owned(c, id, -1, -1)) { *out = bop_kernel_fn_named(name)->result; return 1; }
+      !cplan_kernel_owned_in_tree(c, id)) { *out = bop_kernel_fn_named(name)->result; return 1; }
   /* caller_locations -> an array of Backtrace::Location objects. AOT builds keep
      no runtime frame stack (like `caller`, which is empty in release), so this is
      an empty array. Returning a poly array (not nil) keeps `&.first&.label`,
      `.each`, `.map`, and `.is_a?(Array)` well-typed and nil-safe. */
-  if (recv < 0 && !cplan_kernel_owned(c, id, -1, -1) && sp_streq(name, "caller_locations") && bop_kernel_fn(name, argc, 0, -1)) { *out = bop_kernel_fn_named(name)->result; return 1; }
+  if (recv < 0 && !cplan_kernel_owned_in_tree(c, id) && sp_streq(name, "caller_locations") && bop_kernel_fn(name, argc, 0, -1)) { *out = bop_kernel_fn_named(name)->result; return 1; }
   return 0;
 }
 
@@ -10045,14 +10041,14 @@ static int infer_kernel_output(Compiler *c, int id, const NodeTable *nt, const c
   /* Kernel#p returns its argument (one arg; several return the array), so it
      composes as an expression: x = p(y), f(p(y)). Statement-position p keeps
      its own emitter; this types the value form. */
-  if (recv < 0 && !cplan_kernel_owned(c, id, -1, -1) && (is_inspect_print(name)) && nt_ref(nt, id, "block") < 0 && argc >= 1) {
+  if (recv < 0 && !cplan_kernel_owned_in_tree(c, id) && (is_inspect_print(name)) && nt_ref(nt, id, "block") < 0 && argc >= 1) {
     /* a splat among them leaves their count to run time: nil, the one, or the array */
     if (nt_argv_has_splat(nt, argv, argc)) { *out = TY_POLY; return 1; }
     *out = argc >= 2 ? TY_POLY_ARRAY : infer_type(c, argv[0]);   /* p(a, b, ...) returns the array of its arguments */
     return 1;
   }
   /* Kernel#puts / #print return nil; typed so the value form composes. */
-  if (recv < 0 && !cplan_kernel_owned(c, id, -1, -1) && (is_text_print(name)) &&
+  if (recv < 0 && !cplan_kernel_owned_in_tree(c, id) && (is_text_print(name)) &&
       nt_ref(nt, id, "block") < 0) {
     const CallPlan p = cplan_user_fresh(c, id);
     *out = p.mi >= 0 ? an_user_call(c, id, p.mi, p.via, p.owner_ci) : TY_NIL;
@@ -10062,14 +10058,14 @@ static int infer_kernel_output(Compiler *c, int id, const NodeTable *nt, const c
      (desugar_std_stream_bare_warn) */
   if (recv < 0 && sp_streq(name, "warn") && nt_int(nt, id, "warn_text", 0)) { *out = TY_STRING; return 1; }
   /* Kernel#warn / #printf / p() (no args) return nil in value position. */
-  if (recv < 0 && !cplan_kernel_owned(c, id, -1, -1) && (sp_streq(name, "warn") || is_printf_name(name) ||
+  if (recv < 0 && !cplan_kernel_owned_in_tree(c, id) && (sp_streq(name, "warn") || is_printf_name(name) ||
                    ((is_inspect_print(name)) && argc == 0)) &&
       nt_ref(nt, id, "block") < 0) {
     *out = TY_NIL;
     return 1;
   }
   /* Kernel#putc returns its argument. */
-  if (recv < 0 && !cplan_kernel_owned(c, id, -1, -1) && sp_streq(name, "putc") && argc == 1 && nt_ref(nt, id, "block") < 0) {
+  if (recv < 0 && !cplan_kernel_owned_in_tree(c, id) && sp_streq(name, "putc") && argc == 1 && nt_ref(nt, id, "block") < 0) {
     *out = infer_type(c, argv[0]);
     return 1;
   }

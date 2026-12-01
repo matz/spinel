@@ -846,6 +846,7 @@ int desugar_lazy_method_call(Compiler *c);
 int desugar_value_callable_forwards(Compiler *c);
 int desugar_root_scoped_constants(Compiler *c);
 const char *errno_canonical_name(const char *n);   /* analyze_util.c */
+int errno_const_listed(const char *n);   /* analyze_util.c: Errno::N is a CRuby Errno constant */
 void desugar_class_reopen(Compiler *c);
 int is_class_const(const NodeTable *nt, int id);   /* a `Class` constant read */
 int desugar_def_unless_method_defined(Compiler *c);

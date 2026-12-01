@@ -1230,31 +1230,42 @@ int is_syserr_family_name(const char *n) {
   return sp_streq(n, "SystemCallError") || strncmp(n, "Errno::", 7) == 0 ||
          (strncmp(n, "IO::E", 5) == 0 && strstr(n, "Wait") && is_builtin_exception_name(n));
 }
+/* CRuby's Errno constants with their numbers, NOERROR first, in CRuby's
+   order (lib/sp_errno_names.h): a name this platform's <errno.h> lacks has
+   number 0, Errno::NOERROR's. The numbers are the C library's, so the
+   compiler reads its own <errno.h>, the one the program's runtime is built
+   against. */
+static const struct { const char *name; int num; } ERRNO_ROWS[] = {
+  { "Errno::NOERROR", 0 },
+#define SP_ERRNO(n) { "Errno::" #n, n },
+#define SP_ERRNO_0(n) { "Errno::" #n, 0 },
+#include "../lib/sp_errno_names.h"
+#undef SP_ERRNO
+#undef SP_ERRNO_0
+};
+enum { N_ERRNO_ROWS = (int)(sizeof ERRNO_ROWS / sizeof ERRNO_ROWS[0]) };
+static int errno_row(const char *n) {
+  for (int i = 0; n && i < N_ERRNO_ROWS; i++)
+    if (strcmp(n, ERRNO_ROWS[i].name) == 0) return i;
+  return -1;
+}
+/* Is Errno::N one of CRuby's Errno constants (ENOENT, NOERROR, ECHRNG)? */
+int errno_const_listed(const char *n) {
+  char q[96];
+  if (!n || strlen(n) + 8 > sizeof q) return 0;
+  snprintf(q, sizeof q, "Errno::%s", n);
+  return errno_row(q) >= 0;
+}
 /* The Errno:: class a name stands for. CRuby defines one class per errno
    number: a later name whose number an earlier class already has is a
    constant for that class, so on Linux Errno::EOPNOTSUPP *is* Errno::ENOTSUP
-   (both 95) while on macOS (102, 45) they are two classes. The numbers are
-   the C library's, so the compiler asks its own <errno.h>, the one the
-   program's runtime is built against. Returns the canonical name, or n. */
+   (both 95) while on macOS (102, 45) they are two classes, and a name the
+   platform lacks is Errno::NOERROR. Returns the canonical name, or n. */
 const char *errno_canonical_name(const char *n) {
-  if (!n || strncmp(n, "Errno::", 7) != 0) return n;
-  static const struct { const char *alias, *canon; int same; } ALIASES[] = {
-#if defined(EWOULDBLOCK) && defined(EAGAIN)
-    { "Errno::EWOULDBLOCK", "Errno::EAGAIN", EWOULDBLOCK == EAGAIN },
-#endif
-#if defined(EOPNOTSUPP) && defined(ENOTSUP)
-    { "Errno::EOPNOTSUPP", "Errno::ENOTSUP", EOPNOTSUPP == ENOTSUP },
-#endif
-#if defined(EDEADLOCK) && defined(EDEADLK)
-    { "Errno::EDEADLOCK", "Errno::EDEADLK", EDEADLOCK == EDEADLK },
-#endif
-#if defined(ELAST) && defined(ENOTCAPABLE)
-    { "Errno::ELAST", "Errno::ENOTCAPABLE", ELAST == ENOTCAPABLE },
-#endif
-    { NULL, NULL, 0 }
-  };
-  for (int i = 0; ALIASES[i].alias; i++)
-    if (ALIASES[i].same && strcmp(n, ALIASES[i].alias) == 0) return ALIASES[i].canon;
+  int r = n && strncmp(n, "Errno::", 7) == 0 ? errno_row(n) : -1;
+  if (r < 0) return n;
+  for (int i = 0; i < r; i++)
+    if (ERRNO_ROWS[i].num == ERRNO_ROWS[r].num) return ERRNO_ROWS[i].name;
   return n;
 }
 

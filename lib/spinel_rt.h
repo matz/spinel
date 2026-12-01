@@ -9731,6 +9731,13 @@ static SP_UNUSED const char *sp_warning_cat_name(sp_RbVal v) {
     v.tag == SP_TAG_NIL ? "nil" : v.tag == SP_TAG_BOOL ? (v.v.i ? "true" : "false") : sp_poly_class_name(v)));
   return NULL;
 }
+/* Errno.constants: the Errno class names, NOERROR first, then in defs/known_errors.def order */
+static SP_UNUSED sp_PolyArray *sp_errno_constants(void) {
+  sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
+  for (int i = 0; sp_errno_const_name(i); i++)
+    sp_PolyArray_push(r, sp_box_sym(sp_sym_intern(sp_errno_const_name(i))));
+  return r;
+}
 
 static SP_UNUSED sp_RbVal sp_srange_box_end(sp_StrRange r, const char *s) {
   if (!s) return sp_box_nil();

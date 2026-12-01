@@ -1,0 +1,12 @@
+159
+true
+true
+1
+true
+[:mine, :EACCES]
+Errno::EACCES
+124
+125
+"class or module required for rescue clause"
+128
+Errno::NOERROR

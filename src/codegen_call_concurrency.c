@@ -202,6 +202,10 @@ int emit_op_queue_push(Compiler *c, const BopCtx *x, Buf *b) {
   if (pos_argc >= 1 && pos_argc <= 2) {
     int timed = timeout_arg >= 0;
     int t = ++g_tmp;
+    /* a timed push returns the queue, or nil when the wait times out: boxed
+       where inference typed the call TY_POLY (an_queue_timeout_arg) */
+    int boxed = timed && comp_ntype(c, x->id) == TY_POLY;
+    if (boxed) buf_puts(b, "sp_box_nullable_obj((void *)");
     buf_printf(b, "({ sp_queue *_t%d = ", t); emit_expr(c, recv, b);
     int v = ++g_tmp;
     buf_printf(b, "; sp_RbVal _v%d = ", v); emit_boxed(c, argv[0], b);
@@ -233,6 +237,7 @@ int emit_op_queue_push(Compiler *c, const BopCtx *x, Buf *b) {
     else buf_printf(b, "(sp_Queue_push(_t%d, _v%d), _t%d) : ", t, v, t);
     buf_printf(b, "(sp_Queue_push_timeout(_t%d, _v%d, sp_queue_timeout_f(_timeout%d)) ? _t%d : NULL); })",
                t, v, to, t);
+    if (boxed) buf_puts(b, ", SP_BUILTIN_QUEUE)");
     return 1;
   }
   return 0;

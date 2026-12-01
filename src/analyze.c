@@ -44491,6 +44491,23 @@ static int splat_ctor_other_cnew(Compiler *c, const Scope *s, int recv) {
   const char *kn = s->class_id >= 0 ? c->classes[s->class_id].name : NULL;
   return s->is_cmethod && cn && kn && !sp_streq(kn, cn) && !is_object_root(kn);
 }
+/* Is scope s a class method `new` that the call `id`, a `new` on a builtin
+   class the program does not define (`Random.new`, or `::Random.new` in a
+   module itself named Random, whose bare read the load record leaves at
+   Object's Random), never reaches? Every class or module of the program
+   is another than that builtin, so only Object's and BasicObject's own
+   `def self.new` could answer it. The receiver is compared by its class
+   index, not by name: a nested module's name is its mangled path. */
+static int splat_builtin_ctor_other_cnew(Compiler *c, const Scope *s, int id) {
+  const NodeTable *nt = c->nt;
+  const char *kn = s->class_id >= 0 ? c->classes[s->class_id].name : NULL;
+  if (!s->is_cmethod || !kn || is_object_root(kn) || !is_new_name(nt_str(nt, id, "name"))) return 0;
+  int r = nt_ref(nt, id, "receiver");
+  if (r < 0 || nt_kind(nt, r) != NK_ConstantReadNode) return 0;
+  const char *cn = nt_str(nt, r, "name");
+  int l, h;
+  return cn && const_node_class_index(c, r) < 0 && builtin_cmethod_span(cn, "new", &l, &h);
+}
 /* A literal receiver is the builtin's own, whatever user classes share the
    method name. */
 static int splat_recv_is_builtin_literal(NodeTable *nt, int id) {
@@ -44584,7 +44601,8 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
      instance that leaves the name to the builtin) */
   int sub = splat_recv_is_builtin_subclass(c, id, name);
   for (int si = 0; !sub && si < c->nscopes; si++)
-    if (c->scopes[si].name && sp_streq(c->scopes[si].name, name)) return 0;
+    if (c->scopes[si].name && sp_streq(c->scopes[si].name, name) &&
+        !splat_builtin_ctor_other_cnew(c, &c->scopes[si], id)) return 0;
   /* ...nor a reader it declares of the name */
   if (comp_name_reader_any(c, name)) return 0;
   /* the tables are instance methods': a class's (`File.unlink(*paths)`)
@@ -45569,6 +45587,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
       /* A constructor's receiver names its class: another class's own
          `def self.new` is not the one `Hash.new` reaches. */
       if (ctor >= 0 && splat_ctor_other_cnew(c, s, recv)) continue;
+      if (splat_builtin_ctor_other_cnew(c, s, id)) continue;
       if (s->kwrest_idx >= 0) {
         const Scope *caller = comp_scope_of(c, id);
         if (s->entry == ENTRY_TABLE && s->class_id == comp_core_class(c, CORE_STRING) &&

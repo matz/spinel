@@ -1,0 +1,9 @@
+42
+true
+true
+Random
+ArgumentError
+"wrong number of arguments (given 2, expected 0..1)"
+2020
+Time
+"2020-01-02"

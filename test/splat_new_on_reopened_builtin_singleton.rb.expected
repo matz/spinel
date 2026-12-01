@@ -1,0 +1,8 @@
+[:singleton, 3]
+[:singleton, 0]
+[:singleton, 2]
+[:foo, [1, 2, 3]]
+[:foo, []]
+[:shadow, [7]]
+[:shadow, [1, 2]]
+[:shadow, []]

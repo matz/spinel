@@ -26910,16 +26910,19 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
          CRuby stores the key String as it is at the set, after the value
          has run, so reading it last is its order too. */
       int tv = -1;
+      int vo = hash_store_oset(c, argv[1], rt);
       if (strbuf_read_copies(c, argv[0]) &&
           (operand_may_allocate(c, argv[1]) || typed_elem_hold_may_make(c, argv[1], rt))) {
+        /* an `_oset` value is the oint emit_hash_store_val writes, a plain
+           word the GC does not trace */
         TyKind vt = typed_elem_held(rt);
         tv = ++g_tmp;
-        buf_printf(b, "{ %s _t%d = ", c_type_name(vt), tv); emit_hash_store_val(c, argv[1], rt, b);
-        buf_puts(b, "; "); emit_gc_root_tmp(c, vt, tv, b); buf_puts(b, " ");
+        buf_printf(b, "{ %s _t%d = ", vo ? "sp_oint" : c_type_name(vt), tv); emit_hash_store_val(c, argv[1], rt, b);
+        buf_puts(b, "; ");
+        if (!vo) { emit_gc_root_tmp(c, vt, tv, b); buf_puts(b, " "); }
       }
       buf_puts(b, "if (sp_gc_is_frozen("); emit_expr(c, recv, b); buf_puts(b, ")) sp_raise_frozen_hash_at("); emit_expr(c, recv, b); buf_printf(b, ", %s);\n", hash_box_cls(rt));
       emit_indent(b, indent);
-      int vo = hash_store_oset(c, argv[1], rt);
       buf_printf(b, "sp_%sHash_%s%s(", hn, vo ? "oset" : "set", vo ? "" : typed_elem_store_sfx(rt)); emit_expr(c, recv, b); buf_puts(b, ", ");
       emit_hash_store_key(c, argv[0], rt, b); buf_puts(b, ", ");
       if (tv >= 0) buf_printf(b, "_t%d); }\n", tv);

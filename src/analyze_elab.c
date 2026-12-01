@@ -401,7 +401,7 @@ static const char *lr_block_call_name(const NodeTable *nt, int call) {
    builtin iterator's (the iterator rows) on a literal of a builtin class
    no reopening of the program answers by that name (lr_reopen_answers),
    or instance_eval's and instance_exec's where no method of the
-   program's may take the call (elab_program_may_take);
+   program's may take the call (elab_ie_runs_block_now);
    ELAB_BLK_LATER not now, at a time the syntax does not tell
    (is_deferred_block_call: a Proc, a method body, a thread, at_exit,
    ...; with lazy, a builtin lazy chain's whose value
@@ -423,7 +423,7 @@ static int elab_block_when(Compiler *c, int call, int lazy) {
   if (is_deferred_block_call(rn, nm) || (lazy && lr_lazy_later(c, call))) return ELAB_BLK_LATER;
   /* (instance_eval and instance_exec run the block once, before they answer, on any receiver: certainly where no
      method of the program's may take the call, as one of its own or method_missing could) */
-  if (is_instance_eval_family(nm) && c->lrec && !elab_program_may_take(c, nm)) return ELAB_BLK_NOW;
+  if (c->lrec && elab_ie_runs_block_now(c, nm)) return ELAB_BLK_NOW;
   if (is_eval_exec_family(nm) || is_class_builder(rn, nm)) return ELAB_BLK_ASSUMED;
   if (!iter_row_named(nm)) return ELAB_BLK_UNKNOWN;
   const char *lc = rv >= 0 ? lr_literal_class(nt_kind(nt, rv)) : NULL;
@@ -7863,6 +7863,10 @@ int elab_blocks_run_at_once(Compiler *c, int node) {
 /* See analyze.h. */
 int elab_program_may_take(Compiler *c, const char *nm) {
   return !nm || elab_names_method(c, nm) || elab_names_method(c, METHOD_MISSING_NAME);
+}
+/* See analyze.h. */
+int elab_ie_runs_block_now(Compiler *c, const char *nm) {
+  return nm && is_instance_eval_family(nm) && !elab_program_may_take(c, nm);
 }
 
 /* The record's readings of a method body's block (lr_def_block): kept for

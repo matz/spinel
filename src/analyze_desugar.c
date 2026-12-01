@@ -603,14 +603,34 @@ static int cbody_class_side_answers(Compiler *c, int id, int body, const char *n
   return comp_cbody_call_mi(c, id, nm) >= 0 ||
          builtin_answers_ahead_of(comp_class_is_module(c, &c->classes[body]) ? "Module" : "Class", nm, "Object");
 }
+/* The instance_eval or instance_exec call whose literal block holds node
+   id, the innermost, or -1: none up to the def, class, module or lambda
+   around it (a `&` proc's body is the proc's literal's, not the call's). */
+static int ie_literal_block_call(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents((NodeTable *)nt);
+  for (int n = id, p; n >= 0 && (p = par[n]) >= 0; n = p) {
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_scope_owner_kind(k) || k == NK_LambdaNode) return -1;
+    if (k == NK_CallNode && nt_kind(nt, n) == NK_BlockNode && nt_ref(nt, p, "block") == n &&
+        is_instance_eval_family(nt_str(nt, p, "name"))) return p;
+  }
+  return -1;
+}
 /* Does bare call id of name nm, a method the program adds to Object, take
    self (desugar_bare_object_reopen_calls)? In an instance_eval block self
-   is the receiver: an instance of a program class, whose own chain is
-   asked first (a blank slate's has no Object method); elsewhere the class
-   or main the code runs on. */
+   is the receiver: in a literal block the record runs at once on it
+   (elab_ie_runs_block_now), an instance of a program class, whose own
+   chain is asked first (a blank slate's has no Object method); in any
+   other, the call is left as it is. Elsewhere self is the class or main
+   the code runs on. */
 static int bare_object_reopen_takes_self(Compiler *c, int id, const char *nm, int obj) {
   int iec = ie_class_of(c, id);
-  if (iec >= 0) return !class_is_blank_slate(c, iec) && call_target(c, id, iec, nm, 0, NULL) < 0;
+  if (iec >= 0) {
+    int q = ie_literal_block_call(c, id);
+    return q >= 0 && elab_ie_runs_block_now(c, nt_str(c->nt, q, "name")) && !class_is_blank_slate(c, iec) &&
+           call_target(c, id, iec, nm, 0, NULL) < 0;
+  }
   Scope *sc = comp_scope_of(c, id);
   int body = (!sc || !sc->name) ? c->node_cbody[id] : -1, cls = sc ? sc->class_id : -1;
   if (body >= 0 && cbody_class_side_answers(c, id, body, nm)) return 0;

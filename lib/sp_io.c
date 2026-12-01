@@ -1502,7 +1502,16 @@ int sp_io_stdout_closed;
 static void sp_io_stdout_raw_note(sp_File *f) {
   struct stat st;
   if (f->fp != stdout) return;
-  sp_io_stdout_raw = (f->wown || f->wnonblock == 1) && !(fstat(fileno(stdout), &st) == 0 && S_ISREG(st.st_mode));
+  int raw = (f->wown || f->wnonblock == 1) && !(fstat(fileno(stdout), &st) == 0 && S_ISREG(st.st_mode));
+#ifdef SP_NO_NONBLOCK_STDOUT
+  /* a build for a console that stays the console (docs/baremetal-exceptions.md)
+     has no cooperative write for bare puts / print / p: STDOUT made
+     non-blocking, or reopened onto a pipe of the program's own, is refused
+     here rather than left to block the worker a reader fiber runs on */
+  if (raw) sp_raise_cls("NotImplementedError", "STDOUT is non-blocking or a pipe of the program's own, "
+                        "which a build with SP_NO_NONBLOCK_STDOUT does not write to");
+#endif
+  sp_io_stdout_raw = raw;
 }
 
 /* STDOUT's descriptor may be O_NONBLOCK: at start (sp_main_stack_run),

@@ -8565,21 +8565,17 @@ static sp_RbVal sp_fmt_named_ref(sp_PolyArray *a, const char *nm, char nclose, c
    by the time it is called, so nothing that could park a green thread runs
    under the lock. While STDOUT's descriptor is O_NONBLOCK, stdio is left
    out (sp_io_stdout_put_raw): its fwrite loses bytes on EAGAIN. */
-/* A toolchain with no OS (a bare-metal newlib one) has no O_NONBLOCK stdout
-   and no poll: its puts stays on stdio, as -DSP_NO_NONBLOCK_STDOUT asks
-   (docs/baremetal-exceptions.md) */
-#if !defined(SP_NO_NONBLOCK_STDOUT) && !defined(__unix__) && !defined(__APPLE__) && \
-    !defined(_WIN32) && !defined(__wasi__)
-#define SP_NO_NONBLOCK_STDOUT 1
-#endif
+/* (SP_NO_NONBLOCK_STDOUT, defined by itself for a toolchain with no OS: sp_io.h) */
 static inline void sp_stdout_put(const char *s, size_t n, int nl) {
   char line[256];
   size_t put;
   int e;
   if (SP_UNLIKELY(sp_io_stdout_closed)) sp_io_raise_closed();   /* `$stdout.close`: as a write through the handle */
 #ifndef SP_NO_NONBLOCK_STDOUT
-  /* (SP_NO_NONBLOCK_STDOUT: a target whose stdout is never an O_NONBLOCK
-     descriptor -- a bare-metal console -- keeps the socket write path out) */
+  /* (SP_NO_NONBLOCK_STDOUT: a target whose stdout stays its console -- never
+     O_NONBLOCK, never reopened onto a pipe of the program's own, never
+     answering EAGAIN -- keeps the socket write path out; sp_io.c refuses
+     the states that would need it) */
   if (SP_UNLIKELY(sp_io_stdout_raw)) { sp_io_stdout_put_raw(s, n, nl); return; }
 #endif
   if (!nl) {
@@ -8606,7 +8602,7 @@ static inline void sp_stdout_put(const char *s, size_t n, int nl) {
 #ifndef SP_NO_NONBLOCK_STDOUT
   sp_io_stdout_rest(s, n, nl, put, e);
 #else
-  (void)put; (void)e;   /* only EAGAIN, on an O_NONBLOCK stdout, has a rest to write */
+  (void)put; (void)e;   /* only EAGAIN has a rest to write, and such a stdout never gives it */
 #endif
 }
 static void sp_puts_line(const char *s) {

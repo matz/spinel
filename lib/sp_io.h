@@ -15,6 +15,15 @@
 #include <stdio_ext.h>  /* musl __freadahead: pending stdio read-buffer bytes */
 #endif
 #include "sp_types.h"   /* sp_int, sp_bool */
+
+/* A toolchain with no OS (a bare-metal newlib one) has no O_NONBLOCK stdout
+   and no poll: bare puts / print / p stay on stdio, as -DSP_NO_NONBLOCK_STDOUT
+   asks (docs/baremetal-exceptions.md). Here, so the program's C
+   (lib/spinel_rt.h) and the runtime's sp_io.c read the same answer. */
+#if !defined(SP_NO_NONBLOCK_STDOUT) && !defined(__unix__) && !defined(__APPLE__) && \
+    !defined(_WIN32) && !defined(__wasi__)
+#define SP_NO_NONBLOCK_STDOUT 1
+#endif
 #include "sp_array.h"   /* sp_IntArray (for #winsize) */
 
 /* File.fnmatch's flags: CRuby's File::FNM_* values, which codegen emits by

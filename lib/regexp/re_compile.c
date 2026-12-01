@@ -4077,8 +4077,9 @@ compile_atom(re_compiler *c)
       /* `\X`, an extended grapheme cluster, as far as this engine reads it
          without the grapheme tables: a pair of regional indicators (a flag);
          an emoji (Extended_Pictographic) with the marks, the variation
-         selector 16 and the joiner sequences (a ZWJ and the emoji after it,
-         GB11) that follow it; or any other character with the marks, a
+         selector 16 and the joiner sequences (a ZWJ and the emoji right after
+         it, GB11: a second ZWJ breaks the sequence) that follow it; or any other
+         character with the marks, a
          joiner or a selector that follow it, a joiner after a letter
          extending the letter and no more. That is what a line editor or a
          width counter meets of the cluster; conjoining Hangul jamo, prepend
@@ -4090,7 +4091,7 @@ compile_atom(re_compiler *c)
          marks are what they are, where a folded mark class would take an iota
          for the mark U+0345 that folds to it; on bytes, one byte. CRuby refuses
          it in a look-behind, whose width it leaves open. */
-      static const char gc_utf8[] = "(?>(?:[\\u{1F1E6}-\\u{1F1FF}]{2}|\\p{Extended_Pictographic}(?:\\p{M}|[\\u{200D}]\\p{Extended_Pictographic}|[\\u{200D}]|[\\u{FE0F}])*|[\\s\\S])(?:\\p{M}|[\\u{200D}]|[\\u{FE0F}])*)";
+      static const char gc_utf8[] = "(?>(?:[\\u{1F1E6}-\\u{1F1FF}]{2}|\\p{Extended_Pictographic}(?:\\p{M}|[\\u{FE0F}]|[\\u{200D}]\\p{Extended_Pictographic})*|[\\s\\S])(?:\\p{M}|[\\u{200D}]|[\\u{FE0F}])*)";
       static const char gc_bytes[] = "(?>[\\s\\S])";
       for (uint32_t i = 0; i < c->level_count; i++)
         if (c->levels[i].kind == RE_LEVEL_LOOKBEHIND) compile_error(c, "invalid pattern in look-behind");

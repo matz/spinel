@@ -989,7 +989,7 @@ static const struct RootAhead *cplan_root_ahead(Compiler *c, int id, const char 
     }
     e = &c->root_ahead[c->nroot_ahead++];
     memset(e, 0, sizeof *e);
-    if (!(e->name = strdup(name))) cplan_oom();
+    e->name = sp_xstrdup(name);
   }
   const char *obj = core_class_name(CORE_OBJECT);
   e->nclasses = c->nclasses; e->shape = shape; e->mixin = c->mixin_gen; e->tgen = comp_table_gen;

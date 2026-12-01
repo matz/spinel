@@ -1,0 +1,7 @@
+#<Method: Integer#+(_)>
+#<Method: String#upcase(*)>
+#<Method: String#center(*)>
+#<Method: Integer#to_s(*)>
+#<Method: String#start_with?(*)>
+#<Method: SB(String)#upcase(*)>
+"#<Method: Symbol#to_proc()>"

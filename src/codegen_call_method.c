@@ -287,6 +287,50 @@ static int alias_orig_replaced(Compiler *c, const Scope *m, int owner, const cha
    whatever it aliases: `C.vv(v)`, or `E(D).vv(v)` taken on a class below. */
 static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, const char *sym, int unbound, Buf *b) {
   Scope *m = &c->scopes[mi];
+  /* a builtin's Method (a wrapper, desugar_builtin_method_obj) is the
+     builtin's: its receiver's class with the owner after it where they
+     differ (`SB(String)#upcase`; a super_method's has its owner alone,
+     `String#concat`), and the builtin's list
+     as CRuby writes a C method's (`_`, `*`), not the wrapper's own */
+  const char *bsym = bam_builtin_sym(c, mi, NULL), *bown = NULL;
+  if (bsym && m->def_node >= 0 && !nt_int(c->nt, m->def_node, "bam_accessor", 0) && cplan_bam_reopen_target(c, mi) == -1 &&
+      (bam_owner(c, mi, &bown), bown)) {
+    const char *rcn = NULL;
+    int site = nt_int(c->nt, m->def_node, "bam_site", 0) - 1;
+    int sr = site >= 0 ? nt_ref(c->nt, site, "receiver") : -1;
+    TyKind srt = sr >= 0 ? infer_type(c, sr) : TY_UNKNOWN;
+    char first[64] = "";
+    if (ty_is_object(srt) && ty_object_class(srt) >= 0) rcn = method_desc_class_name(c, ty_object_class(srt));
+    else {
+      const char *bc = nt_str(c->nt, m->def_node, "bam_classes");
+      if (bc) { size_t k = strcspn(bc, " "); if (k < sizeof first) { memcpy(first, bc, k); first[k] = 0; rcn = first; } }
+    }
+    Buf d; memset(&d, 0, sizeof d);
+    buf_printf(&d, "#<%s: ", unbound ? "UnboundMethod" : "Method");
+    if (rcn && strcmp(rcn, bown) != 0 && !unbound && !nt_int(c->nt, m->def_node, "bam_super", 0)) buf_printf(&d, "%s(%s)", rcn, bown);
+    else buf_puts(&d, bown);
+    buf_printf(&d, "#%s(", sym ? sym : bsym);
+    MethodParam *v;
+    int n = scope_method_params(c, mi, &v);
+    for (int i = 0; i < n; i++) {
+      const char *k = v[i].kind;
+      int nl = (int)v[i].len;
+      const char *nm = v[i].name;
+      if (i) buf_puts(&d, ", ");
+      if (sp_streq(k, "req")) { if (nm) buf_printf(&d, "%.*s", nl, nm); else buf_puts(&d, "_"); }
+      else if (sp_streq(k, "opt")) { if (nm) buf_printf(&d, "%.*s=...", nl, nm); else buf_puts(&d, "_=..."); }
+      else if (sp_streq(k, "rest")) { if (nm) buf_printf(&d, "*%.*s", nl, nm); else buf_puts(&d, "*"); }
+      else if (sp_streq(k, "keyreq")) { if (nm) buf_printf(&d, "%.*s:", nl, nm); else buf_puts(&d, "_:"); }
+      else if (sp_streq(k, "key")) { if (nm) buf_printf(&d, "%.*s: ...", nl, nm); else buf_puts(&d, "_: ..."); }
+      else if (sp_streq(k, "keyrest")) { if (nm) buf_printf(&d, "**%.*s", nl, nm); else buf_puts(&d, "**"); }
+      else if (sp_streq(k, "block")) { if (nm) buf_printf(&d, "&%.*s", nl, nm); else buf_puts(&d, "&"); }
+    }
+    free(v);
+    buf_puts(&d, ")>");
+    emit_str_literal(b, d.p);
+    free(d.p);
+    return;
+  }
   /* a method_missing Method's: its receiver's class, `(*)`, no position */
   if (cplan_missing_guard(c, mi) >= 0) {
     Buf d; memset(&d, 0, sizeof d);

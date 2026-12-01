@@ -2902,6 +2902,8 @@ no-bigint-test: $(SPINEL) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
 	fi; \
 	$(SPINEL) --no-bigint $$d/no_bigint_literal.rb -o "$$tmp/l" >"$$tmp/l.out" 2>&1 && { echo "no-bigint-test: FAIL (Bignum literal compiled)"; ok=0; }; \
 	grep -q 'no_bigint_literal.rb:4: --no-bigint' "$$tmp/l.out" || { echo "no-bigint-test: FAIL (literal refusal not at its line)"; head -3 "$$tmp/l.out"; ok=0; }; \
+	$(SPINEL) --no-bigint $$d/no_bigint_argument.rb -o "$$tmp/a" >"$$tmp/a.out" 2>&1 && { echo "no-bigint-test: FAIL (a Bignum argument compiled)"; ok=0; }; \
+	grep -q 'no_bigint_argument.rb:4: --no-bigint' "$$tmp/a.out" || { echo "no-bigint-test: FAIL (argument refusal not at its line)"; head -3 "$$tmp/a.out"; ok=0; }; \
 	$(SPINEL) --no-bigint --int-overflow=promote $$d/no_bigint_loop.rb -o "$$tmp/p" >/dev/null 2>&1; \
 	[ $$? -eq 2 ] || { echo "no-bigint-test: FAIL (--no-bigint with promote accepted)"; ok=0; }; \
 	rm -rf "$$tmp"; if [ $$ok -eq 1 ]; then echo "no-bigint-test: pass"; else exit 1; fi

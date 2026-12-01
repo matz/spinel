@@ -24943,14 +24943,23 @@ void infer_bigint_loop_locals(Compiler *c) {
    every result and slot it reaches, so only the start is reported: the node
    typed Bignum with no operand typed Bignum (a literal, a constant power, an
    rand(big) bound, ...). The first one stops the build. */
+/* (a node the fixpoint typed, or one it left untyped -- an argument of p or
+   puts, which no slot holds -- inferred here; asked only under --no-bigint) */
+static TyKind bigint_node_type(Compiler *c, int id) {
+  TyKind t = comp_ntype(c, id);
+  if (t != TY_UNKNOWN) return t;
+  NodeKind k = nt_kind(c->nt, id);
+  if (k != NK_IntegerNode && k != NK_CallNode) return t;
+  return infer_type(c, id);
+}
 static int bigint_child_typed(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) { int ch = nt_ref_at(nt, id, i); if (ch >= 0 && comp_ntype(c, ch) == TY_BIGINT) return 1; }
+  for (int i = 0; i < nr; i++) { int ch = nt_ref_at(nt, id, i); if (ch >= 0 && bigint_node_type(c, ch) == TY_BIGINT) return 1; }
   int na = nt_num_arrs(nt, id);
   for (int i = 0; i < na; i++) {
     int m = 0; const int *ids = nt_arr_at(nt, id, i, &m);
-    for (int j = 0; j < m; j++) if (ids[j] >= 0 && comp_ntype(c, ids[j]) == TY_BIGINT) return 1;
+    for (int j = 0; j < m; j++) if (ids[j] >= 0 && bigint_node_type(c, ids[j]) == TY_BIGINT) return 1;
   }
   return 0;
 }
@@ -24959,7 +24968,7 @@ void refuse_bigint_values(Compiler *c) {
   if (!g_no_bigint) return;
   const NodeTable *nt = c->nt;
   for (int id = 0; id < nt->count; id++) {
-    if (comp_ntype(c, id) != TY_BIGINT || bigint_child_typed(c, id)) continue;
+    if (bigint_node_type(c, id) != TY_BIGINT || bigint_child_typed(c, id)) continue;
     if (nt_kind(nt, id) == NK_IntegerNode)
       unsupported_feature(c, id, "--no-bigint: this Integer literal does not fit sp_int on this target and would be a Bignum "
                                  "(on a 32-bit target, anything past 2**31 - 1: write a mask such as 0xdeadbeef as a negative "

@@ -5928,7 +5928,8 @@ void emit_walk_arity_raise(Compiler *c, int id, int recv, const char *name, int 
    builtins/enumerable.rb's definitions (`v.minmax` is `__enum_minmax(v)`),
    the walk of its own receiver is that method's: CRuby says
    "undefined method 'minmax' for an instance of Integer", where the walk
-   named `each`. Anything else keeps its own name. */
+   named `each`. A call written as a block `index` runs find_index's copy
+   and raises with `index`. Anything else keeps its own name. */
 const char *enum_walk_name(Compiler *c, int id, int recv, const char *name) {
   Scope *s = id >= 0 ? comp_scope_of(c, id) : NULL;
   if (!s || !s->name || strncmp(s->name, "__enum_", 7) != 0) return name;
@@ -5937,6 +5938,9 @@ const char *enum_walk_name(Compiler *c, int id, int recv, const char *name) {
     const char *rn = rk == NK_LocalVariableReadNode ? nt_str(c->nt, recv, "name") : NULL;
     if (rk != NK_SelfNode && !(rn && sp_streq(rn, "__self"))) return name;
   }
+  /* a block index runs find_index's copy, and its walk raises with index */
+  const char *wa = s->def_node >= 0 ? nt_str(c->nt, s->def_node, "enum_walk_as") : NULL;
+  if (wa) return wa;
   static char buf[4][96];
   static int k;
   char *o = buf[k++ & 3];

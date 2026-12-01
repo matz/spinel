@@ -1,0 +1,43 @@
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of nil into String
+"|3"
+"ok 1"
+"3!"
+"4!"
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of nil into String
+"a"
+TypeError: can't convert nil into Integer
+7
+ArgumentError: base specified for non string value
+15
+TypeError: can't convert nil into Integer
+ArgumentError: base specified for non string value
+TypeError: can't convert nil into Integer
+ArgumentError: base specified for non string value
+TypeError: can't convert nil into Integer
+TypeError: can't convert nil into Integer
+ArgumentError: base specified for non string value
+TypeError: no implicit conversion from nil to integer
+nil
+nil
+nil
+nil
+nil
+ArgumentError: base specified for non string value
+TypeError: can't convert nil into Integer
+ArgumentError: base specified for non string value
+TypeError: no implicit conversion of nil into String
+TypeError: can't convert nil into Integer
+7
+sleep
+woke
+sleep
+woke
+sleep
+woke
+sleep
+woke
+0

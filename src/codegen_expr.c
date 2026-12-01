@@ -3637,6 +3637,13 @@ static int const_path_program_member(Compiler *c, int id, int par, const char *p
   return rn && snprintf(want, sizeof want, "%s::%s", prn, nm) < (int)sizeof want && sp_streq(rn, want);
 }
 
+/* Returns 1 when par resolves to a program module whose body writes the
+   constant nm, such as `module Errno; X = 1; end` for Errno::X. */
+static int const_path_program_const(Compiler *c, int par, const char *nm) {
+  int pk = const_node_class_index(c, par);
+  return pk >= 0 && program_writes_const_in(c, c->classes[pk].name, nm);
+}
+
 /* A constant read: ConstantReadNode and ConstantPathNode (A::B) (emit_expr_node's arms, in their order).
    `checks` holds the parents' presence checks of a path: the raise of an
    undefined path takes them and empties the buffer, any other form leaves
@@ -3784,7 +3791,9 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
       int qid = builtin_class_id(qbuf);
       /* App::IO::WaitReadable and App::Errno::ENOENT resolve to the program's
          class (const_path_program_member) */
-      int prog = (qid != 0 || is_builtin_exception_name(qbuf)) && const_path_program_member(c, id, par_idc, par_nmc, nm);
+      int prog = (qid != 0 || is_builtin_exception_name(qbuf)) &&
+                 (const_path_program_member(c, id, par_idc, par_nmc, nm) ||
+                  const_path_program_const(c, par_idc, nm));
       if (qid != 0 && !prog) {
         emit_builtin_class_value(c, qbuf, b);
         return 1;

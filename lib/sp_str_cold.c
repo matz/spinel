@@ -38,7 +38,20 @@ void sp_re_set_lit_match(const char *str, sp_int beg, sp_int end);
    rb_enc_isprint refuses: a C1 control (Cc), a line or paragraph separator
    (Zl, Zp), a surrogate (Cs) and an unassigned codepoint (Cn). A format
    character (Cf) and a space (Zs) print as they are. */
+#ifndef SP_STR_INSPECT_UNICODE
+#define SP_STR_INSPECT_UNICODE 1
+#endif
 static int sp_cp_inspect_escapes(uint32_t cp) {
+#if !SP_STR_INSPECT_UNICODE
+  /* -DSP_STR_INSPECT_UNICODE=0 (small-flash targets): no 16 KB category
+     table. The classes that do not change between Unicode versions stay
+     escaped -- C1 controls, the line and paragraph separators, surrogates,
+     noncharacters, past U+10FFFF -- and an unassigned codepoint prints as
+     itself, where CRuby escapes it. */
+  return (cp >= 0x80 && cp <= 0x9f) || cp == 0x2028 || cp == 0x2029 ||
+         (cp >= 0xd800 && cp <= 0xdfff) || (cp >= 0xfdd0 && cp <= 0xfdef) ||
+         (cp & 0xfffe) == 0xfffe || cp > 0x10ffff;
+#endif
   size_t lo = 0, hi = RE_PROP_GC_RUN_COUNT;
   while (hi - lo > 1) {
     size_t mid = (lo + hi) / 2;

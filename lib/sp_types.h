@@ -266,6 +266,18 @@ typedef struct sp_str_hdr { struct sp_str_hdr *next; uint32_t size; uint32_t len
 
 /* ---- Typed arrays ---- */
 #define SP_STRARR_INLINE 4
+/* The table an empty Hash ({}, Hash.new) and the buffer an empty Integer or
+   Float Array starts with, before its first growth. A power of two, at
+   least 4 (the smallest table sp_hash_cap_for sizes). MCU presets set 4: an
+   empty {} was ~490 B on a 32-bit part. */
+#ifndef SP_HASH_INIT_CAP
+#define SP_HASH_INIT_CAP 16
+#endif
+#ifndef SP_ARRAY_INIT_CAP
+#define SP_ARRAY_INIT_CAP 16
+#endif
+_Static_assert(SP_HASH_INIT_CAP >= 4 && (SP_HASH_INIT_CAP & (SP_HASH_INIT_CAP - 1)) == 0, "SP_HASH_INIT_CAP: a power of two, at least 4");
+_Static_assert(SP_ARRAY_INIT_CAP >= 1, "SP_ARRAY_INIT_CAP: at least 1");
 /* nilbits: which elements are nil, one bit per PHYSICAL slot of `data` (bit
    start+i for element i of an IntArray, bit i of a FloatArray), NULL until
    the first nil is stored. When non-NULL it spans `cap` bits (the slot

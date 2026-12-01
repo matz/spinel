@@ -39,7 +39,9 @@ else
 endif
 
 PRISM_INC    = $(PRISM_DIR)/include
-PRISM_SRC    = $(wildcard $(PRISM_DIR)/src/*.c) $(wildcard $(PRISM_DIR)/src/util/*.c)
+PRISM_FLAGS  = -DPRISM_EXCLUDE_SERIALIZATION -DPRISM_EXCLUDE_JSON -DPRISM_EXCLUDE_PRETTYPRINT
+PRISM_EXCL   = $(addprefix $(PRISM_DIR)/src/,serialize.c prettyprint.c)
+PRISM_SRC    = $(filter-out $(PRISM_EXCL),$(wildcard $(PRISM_DIR)/src/*.c)) $(wildcard $(PRISM_DIR)/src/util/*.c)
 PRISM_OBJ    = $(patsubst $(PRISM_DIR)/src/%.c,build/prism/%.o,$(PRISM_SRC))
 PRISM_LIB    = build/libprism.a
 
@@ -301,13 +303,20 @@ AR_DET = ZERO_AR_DATE=1
 
 # ---- Prism static library ----
 
-build/libprism.a: $(PRISM_OBJ)
-	@mkdir -p build
-	$(AR_DET) ar rcs $@ $^
+build/prism/.flags: FORCE
+	@mkdir -p build/prism
+	@t=$@.tmp.$$$$; \
+	printf '%s\n%s\n' '$(PRISM_FLAGS)' '$(PRISM_OBJ)' > $$t; \
+	if cmp -s $$t $@; then rm -f $$t; else mv $$t $@; fi
 
-build/prism/%.o: $(PRISM_DIR)/src/%.c
+build/libprism.a: $(PRISM_OBJ) build/prism/.flags
+	@mkdir -p build
+	@rm -f $@
+	$(AR_DET) ar rcs $@ $(PRISM_OBJ)
+
+build/prism/%.o: $(PRISM_DIR)/src/%.c build/prism/.flags
 	@mkdir -p $(dir $@)
-	$(CC) -c $(COPT) -I$(PRISM_INC) -I$(PRISM_DIR)/src $< -o $@
+	$(CC) -c $(COPT) $(PRISM_FLAGS) -I$(PRISM_INC) -I$(PRISM_DIR)/src $< -o $@
 
 # ---- rbs static library ----
 
@@ -458,7 +467,7 @@ build/csrc/codegen_util.o: build/csrc/sp_rt_names.h
 FORCE:
 
 build/csrc/sp_parse_lib.o: src/spinel_parse.c src/prism_eval.c src/sp_snippet.c src/ct_value.h src/pre_const.h src/inline_rbs.c src/rbs_map.h src/node_table.h src/types.h $(PRISM_LIB) $(PLATFORM_HDRS) | build/csrc
-	$(CC) $(CFLAGS) -Werror=implicit-function-declaration -I$(PRISM_INC) $(INLINE_RBS_CFLAGS) -c src/spinel_parse.c -o $@
+	$(CC) $(CFLAGS) -Werror=implicit-function-declaration $(PRISM_FLAGS) -I$(PRISM_INC) $(INLINE_RBS_CFLAGS) -c src/spinel_parse.c -o $@
 build/csrc/rbs_map.o: src/rbs_map.c src/rbs_map.h lib/sp_builtin_classes.h $(PLATFORM_HDRS) | build/csrc
 	$(CC) -c $(CFLAGS) -Werror=implicit-function-declaration -I$(RBS_INC) src/rbs_map.c -o $@
 
@@ -466,7 +475,7 @@ build/csrc/rbs_map.o: src/rbs_map.c src/rbs_map.h lib/sp_builtin_classes.h $(PLA
 # the parser object used by the ordinary compiler.
 SPINEL_NO_RBS = build/spinel-no-rbs
 build/csrc/sp_parse_no_rbs.o: src/spinel_parse.c src/prism_eval.c src/sp_snippet.c src/ct_value.h src/pre_const.h src/node_table.h src/types.h $(PRISM_LIB) $(PLATFORM_HDRS) | build/csrc
-	$(CC) $(CFLAGS) -Werror=implicit-function-declaration -I$(PRISM_INC) -U SPINEL_INLINE_RBS -c src/spinel_parse.c -o $@
+	$(CC) $(CFLAGS) -Werror=implicit-function-declaration $(PRISM_FLAGS) -I$(PRISM_INC) -U SPINEL_INLINE_RBS -c src/spinel_parse.c -o $@
 
 # The compiler links the regexp engine so it can compile a literal at build
 # time and refuse one the engine cannot read, where it used to reach the
@@ -581,7 +590,7 @@ build/csrc-san/main.o: build/csrc/spinel_rev.h
 build/csrc-san/codegen_util.o: build/csrc/sp_rt_names.h
 build/csrc-san/sp_parse_lib.o: src/spinel_parse.c src/prism_eval.c src/sp_snippet.c src/ct_value.h src/pre_const.h src/inline_rbs.c src/rbs_map.h src/node_table.h src/types.h $(PRISM_LIB) | build/csrc
 	@mkdir -p build/csrc-san
-	$(CC) $(CFLAGS) $(SAN_FLAGS) -I$(PRISM_INC) $(INLINE_RBS_CFLAGS) -c src/spinel_parse.c -o $@
+	$(CC) $(CFLAGS) $(SAN_FLAGS) $(PRISM_FLAGS) -I$(PRISM_INC) $(INLINE_RBS_CFLAGS) -c src/spinel_parse.c -o $@
 $(SPINEL_SAN): $(SPINEL_SAN_OBJ) build/csrc-san/sp_parse_lib.o build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(INLINE_RBS_LIBS)
 	$(CC) $(CFLAGS) $(SAN_FLAGS) $(SPINEL_SAN_OBJ) build/csrc-san/sp_parse_lib.o build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(INLINE_RBS_LIBS) $(PLATFORM_LIBS) -lm $(LDFLAGS) -o $@
 

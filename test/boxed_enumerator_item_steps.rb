@@ -54,3 +54,25 @@ p [:ewi_dw2, boxed_ewi[0].drop_while { |v, i| se2 << [v, i]; i == 0 }, se2]
 p [:int_dw, [1, 2, 3, 4].drop_while { |n| n < 3 }]
 p [:int_part, [1, 2, 3, 4].partition(&:even?)]
 p [:int_minby, [3, 1, 2].min_by { |n| n }]
+
+# minmax_by initializes both bounds to the same projected object
+mm = boxed_ewi[0].minmax_by { 0 }
+p [:minmax_same_obj, mm, mm[0].equal?(mm[1])]
+
+# Implied to_ary conversion still applies to a lone yielded element
+class PairLike
+  def to_ary
+    [10, 20]
+  end
+end
+
+pair_src = Enumerator.new do |y|
+  y.yield
+  y.yield(PairLike.new)
+end
+boxed_pair = [pair_src, :other]
+sp1 = []
+found_pair = boxed_pair[0].find { |a = :empty, b = 9| sp1 << [a, b]; a == 10 }
+p [:pair_find, found_pair.class, sp1]
+sp2 = []
+p [:pair_tw, boxed_pair[0].take_while { |a = :empty, b = 9| sp2 << [a, b]; a == :empty }, sp2]

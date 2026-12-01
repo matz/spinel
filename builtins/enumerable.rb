@@ -202,8 +202,9 @@ module Enumerable
             max_key = key
           end
         else
-          min = __enum_item(self, x)
-          max = __enum_item(self, x)
+          item = __enum_item(self, x)
+          min = item
+          max = item
           min_key = key
           max_key = key
           found = true

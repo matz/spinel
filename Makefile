@@ -456,7 +456,7 @@ build/csrc/sp_rt_names.h: lib/spinel_rt_responds_generated.h $(SP_RT_NAME_SRC) |
 	src="$$(echo lib/*.h lib/*.c packages/*/*.h packages/*/*.c)"; \
 	{ echo "/* generated from the runtime sources; see the Makefile rule */"; \
 	  echo "static const char *const SP_RT_PREFIXES[] = {"; \
-	  { grep -hoE '\bsp_[a-z][a-z0-9_]*' $$src 2>/dev/null \
+	  { grep -hoE '\bsp_[a-zA-Z][a-zA-Z0-9_]*' $$src 2>/dev/null \
     | sed 's/^sp_//' | cut -d_ -f1 | grep -v '^cext$$'; echo rb; } \
 	    | sort -u | sed 's/.*/  "&",/'; \
 	  echo "  NULL"; echo "};"; } > $$t; \

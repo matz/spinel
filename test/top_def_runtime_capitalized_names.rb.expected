@@ -1,0 +1,21 @@
+"custom_str:1"
+"custom_str:2"
+"custom_rat:1/3"
+"custom_rat:2/5"
+"custom_cmp:3+4i"
+"custom_cmp:5+6i"
+"custom_time:t"
+"custom_range:2..8"
+"custom_file:f"
+"custom_exc:e"
+"custom_proc:p"
+"custom_re:r"
+"custom_obj:o"
+"custom_str_extra:x"
+"123"
+(1/2)
+(2+3i)
+["custom_str:42", "custom_str:99", "custom_rat:3/4", "custom_rat:5/1", "custom_cmp:1+2i", "custom_cmp:7+0i", "custom_time:now", "custom_range:1..5", "custom_file:a.rb", "custom_exc:boom", "custom_proc:p", "custom_re:re", "custom_obj:o", "custom_str_extra:ok"]
+"custom_str:7"
+"custom_rat:8/9"
+"custom_cmp:10+11i"

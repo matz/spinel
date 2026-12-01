@@ -1323,8 +1323,7 @@ static int cplan_super_arm_takes(Compiler *c, int id, const Scope *s, const char
   if (cplan_super_gathers(c, id, s) ||
       (nt_kind(c->nt, id) == NK_ForwardingSuperNode && s->nparams >= lo && (s->nparams <= hi || lo < hi || !hi)))
     return 1;
-  int an; const int *av = nt_call_args(c->nt, id, &an);
-  *unread = nt_argv_has_forwarding(c->nt, av, an);
+  *unread = nt_args_has_forwarding(c->nt, nt_ref(c->nt, id, "arguments"));
   return 0;
 }
 /* See call_plan.h. */
@@ -12240,10 +12239,9 @@ static int ct_new_chain_form(Compiler *c, int id, int ci, int start, int argc, i
   /* (the effects filled ahead of the first forward that may raise for a `**h` key (rmi): ct_key_check) */
   int ek = 0;
   /* (a `**h` alone, the call's only argument) */
-  int lone = kw == NEWKW_MAYBE && !open && !argc, nargs = 0, args = nt_ref(c->nt, id, "arguments");
-  const int *av = args >= 0 ? nt_arr(c->nt, args, "arguments", &nargs) : NULL;
+  int lone = kw == NEWKW_MAYBE && !open && !argc, args = nt_ref(c->nt, id, "arguments");
   /* (literal keys beside a `**h`, which may add any) */
-  int ksplat = nt_argv_has_kwsplat(c->nt, av, nargs);
+  int ksplat = nt_args_has_kwsplat(c->nt, args);
   for (int mi = start; mi >= 0 && !ct_behind_builtin_init(c, ci, mi); mi = cplan_super_target(c, -1, &c->scopes[mi], NULL)) {
     const Scope *sc = &c->scopes[mi];
     /* (a def of the class's own counts where the load record proves it made before the call can first run; where the call runs

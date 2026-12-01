@@ -61,7 +61,6 @@ _Static_assert(NT_PMF_ARR_SPLAT        == PM_ARRAY_NODE_FLAGS_CONTAINS_SPLAT, "p
 _Static_assert(NT_PMF_KWH_SYMBOL_KEYS  == PM_KEYWORD_HASH_NODE_FLAGS_SYMBOL_KEYS, "pm_flags mismatch");
 _Static_assert(NT_PMF_ISTR_FROZEN      == PM_INTERPOLATED_STRING_NODE_FLAGS_FROZEN, "pm_flags mismatch");
 _Static_assert(NT_PMF_ISTR_MUTABLE     == PM_INTERPOLATED_STRING_NODE_FLAGS_MUTABLE, "pm_flags mismatch");
-_Static_assert(NT_PMF_PAREN_MULTI      == PM_PARENTHESES_NODE_FLAGS_MULTIPLE_STATEMENTS, "pm_flags mismatch");
 
 static const char *g_source_file = "";
 /* Under g_opt_debug, g_opt_line_map or g_opt_positions, flatten() emits a
@@ -2912,7 +2911,6 @@ else {
   case PM_PARENTHESES_NODE: {
     pm_parentheses_node_t *n = (pm_parentheses_node_t *)node;
     N(ParenthesesNode);
-    nt_put_pm_flags(out_nt, id, n->base.flags);
     R("body", n->body);
     break;
   }

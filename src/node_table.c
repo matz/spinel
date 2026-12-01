@@ -1227,7 +1227,6 @@ void nt_node_set_arr(NodeTable *nt, int id, const char *key, const int *ids, int
   nd->pm_flags = 0;
   if (nd->kind == NK_KeywordHashNode) pm_flags_clear_up(nt, id, 1, NT_PMF_STALE_ARGS);
   else if (nd->kind == NK_InterpolatedStringNode) nt->pm_flags_stale |= NT_PMF_STALE_ISTR;
-  else if (nd->kind == NK_StatementsNode) pm_flags_clear_up(nt, id, 1, NT_PMF_STALE_PAREN);
   nt->edits++;
   int *copy = NULL;
   if (n > 0) {

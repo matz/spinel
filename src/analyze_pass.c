@@ -13198,9 +13198,7 @@ int struct_zsuper_param(Compiler *c, Scope *s, int a, const char *member, int *r
 
 int struct_super_spreads(Compiler *c, int args) {
   const NodeTable *nt = c->nt;
-  int an = 0;
-  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-  return nt_argv_has_splat(nt, av, an) || nt_argv_has_kwsplat(nt, av, an);
+  return nt_args_has_splat(nt, args) || nt_args_has_kwsplat(nt, args);
 }
 
 static int param_defaults_to_nil(Compiler *c, Scope *s, const char *name) {
@@ -14790,11 +14788,13 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
             int nd = 0;
             const int *ds = comp_descendants(c, s->class_id, &nd);
             if (nd > 0) {
-              int an = nt_ref(nt, id, "arguments"), argc = 0;
-              const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &argc) : NULL;
-              int dyn_args = nt_argv_has_splat(nt, av, argc) ||
-                             nt_argv_has_kwsplat(nt, av, argc) ||
-                             nt_argv_only_forwarding(nt, av, argc);
+              int an = nt_ref(nt, id, "arguments");
+              int dyn_args = nt_args_has_splat(nt, an) || nt_args_has_kwsplat(nt, an);
+              if (!dyn_args && nt_args_has_forwarding(nt, an)) {
+                int argc = 0;
+                const int *av = nt_arr(nt, an, "arguments", &argc);
+                dyn_args = nt_argv_only_forwarding(nt, av, argc);
+              }
               int npos = 0, kwh = 0;
               if (!dyn_args) dynamic_new_arg_counts(c, id, &npos, &kwh);
               for (int di = 0; di < nd; di++) {

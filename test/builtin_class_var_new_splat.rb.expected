@@ -1,0 +1,19 @@
+[0, 0]
+[nil, nil, nil]
+[1, 2]
+[]
+[:x, :x]
+["a"]
+5
+{}
+"abc"
+""
+[2000, 1, 2, 3, 4, 5]
+ArgumentError
+"wrong number of arguments (given 3, expected 0..2)"
+ArgumentError
+"wrong number of arguments (given 2, expected 0..1)"
+ArgumentError
+"wrong number of arguments (given 2, expected 0..1)"
+ArgumentError
+"negative array size"

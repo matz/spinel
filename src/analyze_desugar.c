@@ -221,6 +221,10 @@ int desugar_builtin_class_var_recv(Compiler *c) {
       comp_grow_node_arrays(c);
       c->nscope[cr] = c->nscope[id];
       nt_node_set_ref(nt, id, "receiver", cr);
+      /* a splat the expansion left whole while the receiver was a local
+         (`k.new(*args)`) is expanded now, as `Array.new(*args)`'s is */
+      int an; const int *av = nt_call_args(nt, id, &an);
+      if (nt_argv_has_splat(nt, av, an)) expand_static_splat_args(c, id, id + 1);
       changed = 1;
     }
   }

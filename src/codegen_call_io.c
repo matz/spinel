@@ -757,7 +757,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           poly value -- `size`, `<<`, `each` -- stay off this list; they have
           their own arms. */
        sp_streq(name, "puts") || sp_streq(name, "print") || sp_streq(name, "putc") ||
-       (sp_streq(name, "printf") && boxed_printf_list_ok(c, argv, argc)) ||
+       (is_printf_name(name) && boxed_printf_list_ok(c, argv, argc)) ||
        sp_streq(name, "eof?") || sp_streq(name, "closed?") || sp_streq(name, "path") ||
        sp_streq(name, "to_path") ||
        boxed_io_byte_mode(nt, name, argc, argv) ||
@@ -904,7 +904,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
        is no IO raises NoMethodError after them, as in CRuby. The format
        then comes off the front of the list (a splat may supply it) and the
        rest are formatted and written as the typed arm does. */
-    if (!iocand && sp_streq(name, "printf")) {
+    if (!iocand && is_printf_name(name)) {
       int trv = ++g_tmp, tpa = ++g_tmp, tio3 = ++g_tmp, tfv = ++g_tmp, tfs = ++g_tmp;
       buf_puts(b, "({ "); trv = hold_operand(c, recv, TY_POLY, 1, trv, 1, " ", b);
       buf_printf(b, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", tpa, tpa);
@@ -2088,7 +2088,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
       }
       free(rb.p); return 1;
     }
-    if (sp_streq(name, "printf") && argc >= 1) {
+    if (is_printf_name(name) && argc >= 1) {
       /* format into a string, then write it (#2796) */
       int tfp = ++g_tmp, tfa = ++g_tmp;
       /* the format goes in a String slot, and is emitted before its

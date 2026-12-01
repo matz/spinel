@@ -1789,7 +1789,7 @@ void compute_reachable(Compiler *c, int typed) {
       has_kcap |= new_call_passes_capacity(c->nt, id);
       if (sp_streq(nm, "Integer")) has_kint = 1;
       else if (sp_streq(nm, "Float") ||
-               ((is_format_alias(nm) || sp_streq(nm, "printf") ||
+               ((is_format_alias(nm) || is_printf_name(nm) ||
                  (sp_streq(nm, "%") && format_recv_maybe_string(c, id, typed))) &&
                 SN_FIRST("to_f") >= 0)) has_kflt = 1;
       else if (sp_streq(nm, "merge") || sp_streq(nm, "merge!") || sp_streq(nm, "update") || sp_streq(nm, "Hash")) has_hmerge = 1;
@@ -14498,7 +14498,7 @@ static int desugar_std_stream_bare_output(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
     int is_puts = sp_streq(nm, "puts"), is_print = sp_streq(nm, "print");
-    int is_p = sp_streq(nm, "p"), is_printf = sp_streq(nm, "printf");
+    int is_p = sp_streq(nm, "p"), is_printf = is_printf_name(nm);
     if (!is_puts && !is_print && !is_p && !is_printf) continue;
     int argc; const int *argv = nt_call_args(nt, id, &argc);
     if ((is_print || is_printf) && argc == 0) continue;
@@ -18012,7 +18012,7 @@ static int oa_printer_takes_args(Compiler *c, int id, const char *walk_disc, int
   if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0) return 0;
   const char *nm = nt_str(nt, id, "name");
   if (!nm) return 0;
-  int answers_arg = sp_streq(nm, "p") || sp_streq(nm, "pp");
+  int answers_arg = is_inspect_print(nm);
   if (!answers_arg && !sp_streq(nm, "puts") && !sp_streq(nm, "print")) return 0;
   if (answers_arg && !(id < nc && walk_disc[id])) return 0;
   if (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0 || comp_self_call_mi(c, id, nm) >= 0) return 0;
@@ -42647,7 +42647,7 @@ static void wnh_escape_scan(Compiler *c, WnhSlots *slots, int *answered, int cop
           if (cn && (sp_streq(cn, "puts") || sp_streq(cn, "print"))) continue;
           /* `p` and `pp` answer their argument: a statement's, but not a
              method's or block's answer (its last statement) */
-          if (cn && (sp_streq(cn, "p") || sp_streq(cn, "pp")) && !wnh_last_stmt(c, w)) continue;
+          if (cn && is_inspect_print(cn) && !wnh_last_stmt(c, w)) continue;
         }
         int a = nt_ref(nt, w, "arguments");
         av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
@@ -50376,7 +50376,7 @@ static void reject_exc_abort_constructs(Compiler *c) {
     else if (k == NK_RetryNode) what = "retry";
     else if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0) {
       const char *nm = nt_str(nt, id, "name");
-      if (nm && (sp_streq(nm, "catch") || sp_streq(nm, "throw"))) what = nm;
+      if (nm && (is_catch_name(nm) || is_throw_name(nm))) what = nm;
     }
     if (!what) continue;
     int ln = (int)nt_int(nt, id, "node_line", 0);

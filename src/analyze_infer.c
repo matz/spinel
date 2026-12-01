@@ -4987,7 +4987,7 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
       if (sp_streq(name, "puts") || sp_streq(name, "print") || sp_streq(name, "putc"))
         { *out = an_poly_concrete(c, id, name, TY_NIL); return 1; }
       /* printf answers the boxed nil the TY_IO arm answers */
-      if (sp_streq(name, "printf")) { *out = TY_POLY; return 1; }
+      if (is_printf_name(name)) { *out = TY_POLY; return 1; }
       if (sp_streq(name, "synchronize")) {
         int blk_id = nt_ref(nt, id, "block");
         if (blk_id >= 0) {
@@ -7391,10 +7391,7 @@ static int infer_receiverless_call(Compiler *c, int id, const NodeTable *nt, con
     if (lkk == NK_KeywordHashNode) kw_argc--;
   }
   if (recv >= 0 && (kw_argc == 1 || kw_argc == 2) && name[0] >= 'A' && name[0] <= 'Z' &&
-      (sp_streq(name, "Integer") || sp_streq(name, "Float") ||
-       sp_streq(name, "String") || sp_streq(name, "Rational") ||
-       sp_streq(name, "Complex") || sp_streq(name, "Array") ||
-       sp_streq(name, "Hash"))) {
+      is_kernel_conversion_name(name)) {
     TyKind krt = infer_type(c, recv);
     int kdisp = (ty_is_object(krt) &&
                  call_target(c, id, ty_object_class(krt), name, 0, NULL) < 0) ||
@@ -7533,10 +7530,9 @@ static int infer_receiverless_call(Compiler *c, int id, const NodeTable *nt, con
     if (sp_streq(name, "select") && argc >= 1 && argc <= 4 &&
         !an_bare_call_class_owned(c, id)) { *out = TY_POLY; return 1; }
     if (sp_streq(name, "sleep") && argc <= 1) { *out = TY_INT; return 1; }
-    if (sp_streq(name, "gets") && argc == 0 && comp_bare_gets_is_argf(c))
-      { *out = TY_STRING; return 1; }   /* ARGF's next line, or nil */
-    if (sp_streq(name, "readline") && argc == 0 && comp_bare_gets_is_argf(c))
-      { *out = TY_STRING; return 1; }   /* ARGF's next line; EOFError at its end */
+    /* ARGF's next line, or nil; readline's raises EOFError at the end */
+    if (is_line_read(name) && argc == 0 && comp_bare_gets_is_argf(c))
+      { *out = TY_STRING; return 1; }
   }
   return 0;
 }
@@ -8885,7 +8881,7 @@ static int infer_block_kernel_call(Compiler *c, int id, const NodeTable *nt, con
   /* catch(:tag) { ... } -> unify the block's last value with every throw
      value that can target the tag, across method boundaries (the throw need
      not be syntactically inside the body). */
-  if (recv < 0 && !an_bare_call_class_owned(c, id) && sp_streq(name, "catch")) {
+  if (recv < 0 && !an_bare_call_class_owned(c, id) && is_catch_name(name)) {
     int blk = nt_ref(nt, id, "block");
     TyKind result = TY_UNKNOWN;
     if (blk >= 0) {
@@ -10782,7 +10778,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
      (desugar_std_stream_bare_warn) */
   if (recv < 0 && sp_streq(name, "warn") && nt_int(nt, id, "warn_text", 0)) return TY_STRING;
   /* Kernel#warn / #printf / p() (no args) return nil in value position. */
-  if (recv < 0 && !an_bare_call_class_owned(c, id) && (sp_streq(name, "warn") || sp_streq(name, "printf") ||
+  if (recv < 0 && !an_bare_call_class_owned(c, id) && (sp_streq(name, "warn") || is_printf_name(name) ||
                    ((is_inspect_print(name)) && argc == 0)) &&
       nt_ref(nt, id, "block") < 0)
     return TY_NIL;

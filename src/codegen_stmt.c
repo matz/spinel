@@ -937,13 +937,12 @@ void refuse_unredirected_output(Compiler *c, int id) {
   int args = nt_ref(nt, id, "arguments");
   int argc = 0;
   if (args >= 0) nt_arr(nt, args, "arguments", &argc);
-  int prints = sp_streq(name, "puts") || sp_streq(name, "print") ||
-               ((sp_streq(name, "p") || sp_streq(name, "pp") || sp_streq(name, "printf") ||
-                 sp_streq(name, "putc")) && argc > 0);
+  int prints = is_text_print(name) ||
+               ((is_inspect_print(name) || is_printf_name(name) || sp_streq(name, "putc")) && argc > 0);
   if (!prints || !std_stream_assigned(c, "$stdout")) return;
   if (bare_call_class_owned(c, id) || std_stream_bare_call_own(c, id, name)) return;
   char msg[200];
-  if ((sp_streq(name, "puts") || sp_streq(name, "print")) && std_stream_foreign_writer(c, name))
+  if (is_text_print(name) && std_stream_foreign_writer(c, name))
     snprintf(msg, sizeof msg, "%s while $stdout can hold an object whose class has a write but no %s", name, name);
   else
     snprintf(msg, sizeof msg, "%s%s while the program reassigns $stdout (puts, print, printf and p"
@@ -1047,7 +1046,7 @@ else {
     buf_puts(b, ";\n");
     return 1;
   }
-  if (sp_streq(name, "printf") && argc >= 1) {
+  if (is_printf_name(name) && argc >= 1) {
     /* A conversion C's printf does not have (%b/%B binary: glibc 2.35+ only,
        a literal 'b' elsewhere) routes through the Ruby formatter (the same
        engine String#% / format use), which renders it portably. */
@@ -1119,7 +1118,7 @@ else {
     return 1;
   }
 
-  if (sp_streq(name, "exit") || sp_streq(name, "exit!")) {
+  if (is_exit_name(name)) {
     /* exit raises a rescuable SystemExit (#2761); exit! terminates directly.
        A boolean status maps true -> 0, false -> 1, as in CRuby. */
     const char *xfn = sp_streq(name, "exit!") ? "exit" : "sp_exit_raise";

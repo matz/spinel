@@ -229,7 +229,7 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
      the program defines, and registers its block the first time it runs
      only, as CRuby does */
   int end_once = nt_int(nt, id, "end_once", 0);
-  if (recv < 0 && sp_streq(name, "at_exit") && nt_ref(nt, id, "block") >= 0 && (end_once || !bare_call_class_owned(c, id))) {
+  if (recv < 0 && is_at_exit_name(name) && nt_ref(nt, id, "block") >= 0 && (end_once || !bare_call_class_owned(c, id))) {
     g_needs_at_exit = 1;
     int to = end_once ? ++g_tmp : 0;
     /* END's value is nil: the registering expression is run for its effect.
@@ -444,10 +444,7 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     int krecv_ok =
         (krk == NK_LocalVariableReadNode ||
          krk == NK_InstanceVariableReadNode || krk == NK_SelfNode);
-    int kname_ok = sp_streq(name, "Integer") || sp_streq(name, "Float") ||
-        sp_streq(name, "String") || sp_streq(name, "Array") ||
-        sp_streq(name, "Hash") ||
-        sp_streq(name, "Rational") || sp_streq(name, "Complex");
+    int kname_ok = is_kernel_conversion_name(name);
     if (krecv_ok && kname_ok) {
       if (ty_is_object(krt) &&
           call_target(c, id, ty_object_class(krt), name, 0, NULL) < 0)
@@ -1030,7 +1027,7 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
   /* A bare `exit` inside a class that defines its own `exit` reader/method is
      that member, not Kernel#exit (Ruby's implicit-self dispatch prefers the
      defined method) -- fall through to the normal resolution (#3207). */
-  if (recv < 0 && (sp_streq(name, "exit") || sp_streq(name, "exit!")) && !bare_call_class_owned(c, id)) {
+  if (recv < 0 && is_exit_name(name) && !bare_call_class_owned(c, id)) {
     Scope *xsc = comp_scope_of(c, id);
     int xcls = xsc ? xsc->class_id : -1;
     if (xcls >= 0 && call_answers(c, id, xcls, name, 0, NULL)) {
@@ -1150,7 +1147,7 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
   /* Kernel#warn / #printf / #putc / p() as an expression: run the statement
      emitter inside a statement-expression and yield the Ruby value (nil for
      warn/printf/p(), the argument for putc). */
-  if (recv < 0 && !bare_call_class_owned(c, id) && (sp_streq(name, "warn") || sp_streq(name, "printf") ||
+  if (recv < 0 && !bare_call_class_owned(c, id) && (sp_streq(name, "warn") || is_printf_name(name) ||
                    (sp_streq(name, "putc") && argc == 1) ||
                    ((is_inspect_print(name)) && argc == 0)) &&
       nt_ref(nt, id, "block") < 0) {
@@ -1346,7 +1343,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
 
   /* catch(:tag) { ... [throw :tag, val] ... } as expression: a setjmp scope
      whose value is the block's last expression, or the thrown value. */
-  if (recv < 0 && sp_streq(name, "catch") && argc <= 1 && !bare_call_class_owned(c, id)) {
+  if (recv < 0 && is_catch_name(name) && argc <= 1 && !bare_call_class_owned(c, id)) {
     int blk = nt_ref(nt, id, "block");
     if (blk >= 0) {
       TyKind bt = repr_of(c, id).as_ty;
@@ -1509,7 +1506,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
   }
 
   /* throw :tag[, val] -> non-local jump to the matching catch scope. */
-  if (recv < 0 && sp_streq(name, "throw") && !bare_call_class_owned(c, id)) {
+  if (recv < 0 && is_throw_name(name) && !bare_call_class_owned(c, id)) {
     int tag_kind = 0;
     Buf tb; memset(&tb, 0, sizeof tb);
     if (argc >= 1) tag_kind = emit_catch_tag(c, argv[0], &tb);

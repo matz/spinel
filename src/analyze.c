@@ -58106,6 +58106,8 @@ void analyze_caches_free(Compiler *c) {
   free(g_ps_scopes); free(g_ps_lits); free(g_ps_calls);
   g_ps_scopes = g_ps_lits = g_ps_calls = NULL;
   g_ps_nscopes = g_ps_nlits = g_ps_ncalls = 0; g_ps_ncount = -1;
+  free(g_ps_tgt.t); free(g_ps_tgt.at);
+  memset(&g_ps_tgt, 0, sizeof g_ps_tgt);
   du_memo_free();
   free(wnh_bodies); wnh_bodies = NULL; wnh_n = wnh_cap = 0;
   mrr_writes_free();

@@ -359,6 +359,15 @@ static sp_RbVal sp_json_user_view(sp_RbVal v) {
   return v;
 }
 
+/* JSON.__user_json: what a String subclass instance's own #to_json answers
+   (the generated program's hook, as the C walk asks it), or NULL where the
+   subclass has none, for the Ruby layer's State walk */
+sp_RbVal sp_json_user_text(sp_RbVal v) {
+  if (!sp_obj_to_json_fn || v.tag != SP_TAG_OBJ || !v.v.p) return sp_box_nil();
+  const char *t = sp_obj_to_json_fn(sp_json_user_view(v));
+  return t ? sp_box_str_new(t) : sp_box_nil();
+}
+
 /* What an object with no #to_json of its own generates: a String held as
    its handle is a JSON string of its bytes, as a String literal is (CRuby's
    json reads a String subclass instance's bytes, not its #to_s); any other

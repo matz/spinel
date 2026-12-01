@@ -19,6 +19,7 @@ module JSON
   native_func :__dump,   [:any, :int], :string, "sp_json_dump"
   native_func :__parse,  [:string, :int, :int], :any, "sp_json_parse_flags"
   native_func :__pretty_generate, [:any], :string, "sp_json_pretty"
+  native_func :__user_json, [:any], :any, "sp_json_user_text"
 
   # JSON.dump(obj[, io][, limit]), as CRuby's: an Integer second argument is
   # the nesting limit (past it, ArgumentError "exceed depth limit"), an IO
@@ -505,7 +506,10 @@ module JSON
       elsif obj.is_a?(Array)
         __array(obj, out)
       elsif obj.is_a?(String)
-        out << JSON.__escape(obj, __esc)
+        # (a String subclass's own #to_json answers for it, as json's
+        # generator calls it; String's own writes its bytes)
+        u = JSON.__user_json(obj)
+        out << (u || JSON.__escape(obj, __esc))
       elsif obj.is_a?(Integer)
         out << obj.to_s
       elsif obj.is_a?(Float)

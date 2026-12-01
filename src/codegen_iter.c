@@ -6976,17 +6976,32 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
        singleton class): the class-side arms of the poly dispatch take it,
        the block hoisted as a proc, and the walk below is the other kinds'.
        The walk's check raised NoMethodError for the class (#12861). */
-    int clsw = 0, sv_cls_skip = g_cls_tag_skip;
+    int clsw = 0, sv_cls_skip = g_cls_tag_skip, cls_res = 0;
     { int ncc = 0; comp_cmethod_candidates(c, name, &ncc);
       if (ncc > 0 && g_cls_tag_skip != id) {
-        int trc = ++g_tmp;
+        int trc = cls_res = ++g_tmp;
+        /* the call's positional arguments, boxed, for the class-side arms
+           (`@k.each(10) { }`): they were passed none, and the method saw
+           its defaults (nil), or raised ArgumentError */
+        int cargc = 0, catmp[8]; TyKind catty[8];
+        Buf ab; memset(&ab, 0, sizeof ab);
+        { int an = 0; const int *av = nt_call_args(nt, id, &an);
+          if (an > 0 && an <= 8 && nt_call_args_plain(nt, id))
+            for (int a = 0; a < an; a++) {
+              catmp[a] = ++g_tmp; catty[a] = TY_POLY;
+              buf_printf(&ab, "sp_RbVal _t%d = ", catmp[a]); emit_boxed(c, av[a], &ab);
+              buf_printf(&ab, "; SP_GC_ROOT_RBVAL(_t%d);\n", catmp[a]);
+              cargc++;
+            } }
         Buf pb; memset(&pb, 0, sizeof pb);
-        if (emit_poly_cls_value_prearm(c, id, name, 0, NULL, NULL, NULL, NULL, ta, trc, TY_POLY, -1, &pb)) {
+        if (emit_poly_cls_value_prearm(c, id, name, cargc, cargc ? catmp : NULL, cargc ? catty : NULL, NULL, NULL,
+                                       ta, trc, TY_POLY, -1, &pb)) {
+          if (ab.p) { emit_indent(b, indent); buf_puts(b, ab.p); }
           emit_indent(b, indent); buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); (void)_t%d;\n", trc, trc);
           emit_indent(b, indent); buf_puts(b, pb.p ? pb.p : ""); buf_puts(b, "{\n");
           clsw = 1;
         }
-        free(pb.p);
+        free(pb.p); free(ab.p);
       }
     }
     /* inside an Enumerable definition the walk of its own receiver reports
@@ -7223,7 +7238,12 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
       free(ob.p);
     }
     if (coll) { emit_indent(b, indent); buf_puts(b, "}\n"); }
-    if (clsw) { emit_indent(b, indent); buf_puts(b, "}\n"); g_cls_tag_skip = sv_cls_skip; }
+    if (clsw) {
+      emit_indent(b, indent); buf_puts(b, "}\n"); g_cls_tag_skip = sv_cls_skip;
+      /* the value of the call: the class method's answer where a class-side
+         arm ran (`p @k.each(10) { |x| x }`), the walk's otherwise */
+      if (twres) { emit_indent(b, indent); buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) _t%d = _t%d;\n", ta, twres, cls_res); }
+    }
     return 1;
   }
   return -1;

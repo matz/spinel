@@ -417,7 +417,7 @@ enum {
 #define X(k, n, id, flags) CORE_##k,
   SP_BUILTIN_CLASSES(X)
 #undef X
-  CORE_STRINGIO, CORE_SET, CORE_CLASS_REOPEN, CORE_FILETEST, CORE_ERRNO, CORE_WARNING,
+  CORE_STRINGIO, CORE_SET, CORE_CLASS_REOPEN,
   CORE_N
 };
 /* CORE_* for any builtin row or non-row slot above, -1 for any other name. */

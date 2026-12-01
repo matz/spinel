@@ -1622,9 +1622,6 @@ int builtin_core_class_slot(const char *n) {
     builtin_row_put("StringIO", CORE_STRINGIO);
     builtin_row_put("Set", CORE_SET);
     builtin_row_put(CLASS_REOPEN_NAME, CORE_CLASS_REOPEN);
-    builtin_row_put("FileTest", CORE_FILETEST);
-    builtin_row_put("Errno", CORE_ERRNO);
-    builtin_row_put("Warning", CORE_WARNING);
     builtin_row_built = 1;
   }
   unsigned h = sp_strhash(n) & (BUILTIN_ROW_CAP - 1);
@@ -3470,9 +3467,6 @@ const char *core_class_name(int k) {
   case CORE_STRINGIO: return "StringIO";
   case CORE_SET: return "Set";
   case CORE_CLASS_REOPEN: return CLASS_REOPEN_NAME;
-  case CORE_FILETEST: return "FileTest";
-  case CORE_ERRNO: return "Errno";
-  case CORE_WARNING: return "Warning";
   default: return NULL;
   }
 }

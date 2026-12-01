@@ -1,0 +1,18 @@
+Errno
+Module
+"Errno"
+FileTest
+Module
+"FileTest"
+Warning
+Module
+"Warning"
+Math
+Module
+"Math"
+true
+true
+"Errno::ENOENT"
+true
+Errno::Mine
+"Permission denied - x"

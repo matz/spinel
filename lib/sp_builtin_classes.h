@@ -108,6 +108,8 @@
   X(ENCODING_INVALIDBYTESEQUENCEERROR, "Encoding::InvalidByteSequenceError", 0, BC_EXCEPTION) \
   X(ENCODING_UNDEFINEDCONVERSIONERROR, "Encoding::UndefinedConversionError", 0, BC_EXCEPTION) \
   X(ERRNO_ENOENT, "Errno::ENOENT", 0, BC_EXCEPTION) \
+  X(ERRNO, "Errno", 0, BC_CLASS | BC_MODULE | BC_SG_BOOT) \
+  X(FILETEST, "FileTest", 0, BC_CLASS | BC_MODULE | BC_SG_BOOT) \
   X(GC, "GC", 0, BC_CLASS | BC_MODULE | BC_SG_BOOT) \
   X(IO_EAGAINWAITREADABLE, "IO::EAGAINWaitReadable", 0, BC_EXCEPTION) \
   X(IO_TIMEOUTERROR, "IO::TimeoutError", 0, BC_EXCEPTION) \
@@ -133,7 +135,8 @@
   X(STRINGSCANNER_ERROR, "StringScanner::Error", 0, BC_EXCEPTION) \
   X(SYSTEMCALLERROR, "SystemCallError", 0, BC_EXCEPTION) \
   X(SYSTEMSTACKERROR, "SystemStackError", 0, BC_EXCEPTION) \
-  X(UNBOUNDMETHOD, "UnboundMethod", 0, BC_CLASS)
+  X(UNBOUNDMETHOD, "UnboundMethod", 0, BC_CLASS) \
+  X(WARNING, "Warning", 0, BC_CLASS | BC_MODULE | BC_SG_BOOT)
 
 enum {
 #define X(k, n, id, flags) SP_BCLS_##k = (id) ? (id) : -1,   /* (-1: no id, no class has it) */

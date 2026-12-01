@@ -1695,7 +1695,7 @@ static int me_count_writes(const NodeTable *nt, int n, const char *v) {
   if ((nt_is_lvar_write_kind(k)) &&
       nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), v)) cnt++;
   const SpNode *nd = &nt->nodes[n];
-  for (int j = 0; j < nd->nr; j++) cnt += me_count_writes(nt, nd->r[j].ref, v);
+  for (int j = 0, _nr = nt_num_refs(nt, n); j < _nr; j++) cnt += me_count_writes(nt, nt_ref_at(nt, n, j), v);
   for (int j = 0; j < nd->na; j++)
     for (int k2 = 0; k2 < nd->a[j].n; k2++) cnt += me_count_writes(nt, nd->a[j].ids[k2], v);
   return cnt;
@@ -4845,7 +4845,7 @@ static int mrv_no_scope(const NodeTable *nt, int root, int depth) {
   if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode || k == NK_ClassNode ||
       k == NK_ModuleNode || k == NK_SingletonClassNode) return 0;
   const SpNode *nd = &nt->nodes[root];
-  for (int i = 0; i < nd->nr; i++) if (!mrv_no_scope(nt, nd->r[i].ref, depth + 1)) return 0;
+  for (int i = 0, _nr = nt_num_refs(nt, root); i < _nr; i++) if (!mrv_no_scope(nt, nt_ref_at(nt, root, i), depth + 1)) return 0;
   for (int i = 0; i < nd->na; i++)
     for (int j = 0; j < nd->a[i].n; j++) if (!mrv_no_scope(nt, nd->a[i].ids[j], depth + 1)) return 0;
   return 1;
@@ -4872,7 +4872,7 @@ static int mrv_writes(const NodeTable *nt, int root, const char *vn, int depth) 
   if ((nt_is_var_write_kind(k) || nt_is_var_target_kind(k)) &&
       (!vn || sp_streq(nt_str(nt, root, "name"), vn))) return 1;
   const SpNode *nd = &nt->nodes[root];
-  for (int i = 0; i < nd->nr; i++) if (mrv_writes(nt, nd->r[i].ref, vn, depth + 1)) return 1;
+  for (int i = 0, _nr = nt_num_refs(nt, root); i < _nr; i++) if (mrv_writes(nt, nt_ref_at(nt, root, i), vn, depth + 1)) return 1;
   for (int i = 0; i < nd->na; i++)
     for (int j = 0; j < nd->a[i].n; j++) if (mrv_writes(nt, nd->a[i].ids[j], vn, depth + 1)) return 1;
   return 0;
@@ -14652,7 +14652,7 @@ static int fwd_subtree_writes(const NodeTable *nt, int e, const char *name, int 
   }
   if (nt_is_block_kind(k)) inside = 1;
   const SpNode *nd = &nt->nodes[e];
-  for (int j = 0; j < nd->nr; j++) if (fwd_subtree_writes(nt, nd->r[j].ref, name, closures, inside)) return 1;
+  for (int j = 0, _nr = nt_num_refs(nt, e); j < _nr; j++) if (fwd_subtree_writes(nt, nt_ref_at(nt, e, j), name, closures, inside)) return 1;
   for (int j = 0; j < nd->na; j++)
     for (int k = 0; k < nd->a[j].n; k++)
       if (fwd_subtree_writes(nt, nd->a[j].ids[k], name, closures, inside)) return 1;
@@ -14662,7 +14662,7 @@ static int fwd_subtree_calls(const NodeTable *nt, int e) {
   if (e < 0 || e >= nt->count) return 0;
   if (nt_is_multi_src_kind(nt_kind(nt, e))) return 1;
   const SpNode *nd = &nt->nodes[e];
-  for (int j = 0; j < nd->nr; j++) if (fwd_subtree_calls(nt, nd->r[j].ref)) return 1;
+  for (int j = 0, _nr = nt_num_refs(nt, e); j < _nr; j++) if (fwd_subtree_calls(nt, nt_ref_at(nt, e, j))) return 1;
   for (int j = 0; j < nd->na; j++)
     for (int k = 0; k < nd->a[j].n; k++) if (fwd_subtree_calls(nt, nd->a[j].ids[k])) return 1;
   return 0;
@@ -15369,8 +15369,8 @@ static void rsc_mark_nested_defs(const Compiler *c, const NodeTable *nt, int id,
     if (nm && *nn < 4096) names[(*nn)++] = (char *)nm;
   }
   const SpNode *nd = &nt->nodes[id];
-  for (int j = 0; j < nd->nr; j++)
-    rsc_mark_nested_defs(c, nt, nd->r[j].ref, seen, names, nn, depth + 1);
+  for (int j = 0, _nr = nt_num_refs(nt, id); j < _nr; j++)
+    rsc_mark_nested_defs(c, nt, nt_ref_at(nt, id, j), seen, names, nn, depth + 1);
   for (int j = 0; j < nd->na; j++)
     for (int k2 = 0; k2 < nd->a[j].n; k2++)
       rsc_mark_nested_defs(c, nt, nd->a[j].ids[k2], seen, names, nn, depth + 1);
@@ -15822,7 +15822,7 @@ static int fwd_subtree_max(const NodeTable *nt, int id) {
   if (id < 0 || id >= nt->count) return -1;
   const SpNode *nd = &nt->nodes[id];
   int mx = id;
-  for (int j = 0; j < nd->nr; j++) { int m = fwd_subtree_max(nt, nd->r[j].ref); if (m > mx) mx = m; }
+  for (int j = 0, _nr = nt_num_refs(nt, id); j < _nr; j++) { int m = fwd_subtree_max(nt, nt_ref_at(nt, id, j)); if (m > mx) mx = m; }
   for (int j = 0; j < nd->na; j++)
     for (int k = 0; k < nd->a[j].n; k++) { int m = fwd_subtree_max(nt, nd->a[j].ids[k]); if (m > mx) mx = m; }
   return mx;
@@ -15839,7 +15839,7 @@ static int fwd_subtree_yields(const NodeTable *nt, int id) {
     if (nm && sp_streq(nm, "block_given?")) return 1;
   }
   const SpNode *nd = &nt->nodes[id];
-  for (int j = 0; j < nd->nr; j++) if (fwd_subtree_yields(nt, nd->r[j].ref)) return 1;
+  for (int j = 0, _nr = nt_num_refs(nt, id); j < _nr; j++) if (fwd_subtree_yields(nt, nt_ref_at(nt, id, j))) return 1;
   for (int j = 0; j < nd->na; j++)
     for (int k = 0; k < nd->a[j].n; k++) if (fwd_subtree_yields(nt, nd->a[j].ids[k])) return 1;
   return 0;
@@ -17641,7 +17641,7 @@ static int owned_next_walk(NodeTable *nt, int id, int depth, int retype) {
   int found = 0;
   if (k == NK_NextNode) { if (retype) nt_node_set_type(nt, id, "ReturnNode"); found = 1; }
   const SpNode *nd = &nt->nodes[id];
-  for (int i = 0; i < nd->nr; i++) found |= owned_next_walk(nt, nd->r[i].ref, depth + 1, retype);
+  for (int i = 0, _nr = nt_num_refs(nt, id); i < _nr; i++) found |= owned_next_walk(nt, nt_ref_at(nt, id, i), depth + 1, retype);
   for (int i = 0; i < nd->na; i++)
     for (int j = 0; j < nd->a[i].n; j++) found |= owned_next_walk(nt, nd->a[i].ids[j], depth + 1, retype);
   return found;
@@ -18548,7 +18548,8 @@ static int cdef_arity(const NodeTable *nt, int def) {
 static int cdef_same(const NodeTable *nt, int a, int b) {
   if (a < 0 || b < 0) return a == b;
   const SpNode *x = &nt->nodes[a], *y = &nt->nodes[b];
-  if (nt_kind(nt, a) != nt_kind(nt, b) || x->ns != y->ns || x->ni != y->ni || x->posmask != y->posmask || x->nr != y->nr ||
+  int nra = nt_num_refs(nt, a), nrb = nt_num_refs(nt, b);
+  if (nt_kind(nt, a) != nt_kind(nt, b) || x->ns != y->ns || x->ni != y->ni || x->posmask != y->posmask || nra != nrb ||
       x->na != y->na ||
       (x->content ? !y->content || strcmp(x->content, y->content) : y->content != NULL)) return 0;
   for (int j = 0; j < x->ns; j++)
@@ -18556,7 +18557,7 @@ static int cdef_same(const NodeTable *nt, int a, int b) {
         memcmp(x->s[j].val, y->s[j].val, x->s[j].val_len)) return 0;
   for (int j = 0; j < x->ni; j++)
     if (strcmp(x->i[j].key, y->i[j].key) || (strncmp(x->i[j].key, "node_", 5) && x->i[j].val != y->i[j].val)) return 0;
-  for (int j = 0; j < x->nr; j++) if (!cdef_same(nt, x->r[j].ref, y->r[j].ref)) return 0;
+  for (int j = 0; j < nra; j++) if (strcmp(nt_ref_key_at(nt, a, j), nt_ref_key_at(nt, b, j)) || !cdef_same(nt, nt_ref_at(nt, a, j), nt_ref_at(nt, b, j))) return 0;
   for (int j = 0; j < x->na; j++) {
     if (x->a[j].n != y->a[j].n) return 0;
     for (int k = 0; k < x->a[j].n; k++) if (!cdef_same(nt, x->a[j].ids[k], y->a[j].ids[k])) return 0;
@@ -19549,7 +19550,7 @@ static void body_vis_walk(const NodeTable *nt, int n, const char *m, int before,
     return;
   }
   const SpNode *nd = &nt->nodes[n];
-  for (int j = 0; j < nd->nr; j++) body_vis_walk(nt, nd->r[j].ref, m, before, st);
+  for (int j = 0, _nr = nt_num_refs(nt, n); j < _nr; j++) body_vis_walk(nt, nt_ref_at(nt, n, j), m, before, st);
   for (int j = 0; j < nd->na; j++)
     for (int q = 0; q < nd->a[j].n; q++) body_vis_walk(nt, nd->a[j].ids[q], m, before, st);
 }
@@ -19989,7 +19990,7 @@ static void bi_mark_subtree(const NodeTable *nt, int id, unsigned char *mark, in
   if (id < 0 || id >= n || mark[id]) return;
   mark[id] = 1;
   const SpNode *nd = &nt->nodes[id];
-  for (int j = 0; j < nd->nr; j++) bi_mark_subtree(nt, nd->r[j].ref, mark, n);
+  for (int j = 0, _nr = nt_num_refs(nt, id); j < _nr; j++) bi_mark_subtree(nt, nt_ref_at(nt, id, j), mark, n);
   for (int j = 0; j < nd->na; j++)
     for (int k = 0; k < nd->a[j].n; k++) bi_mark_subtree(nt, nd->a[j].ids[k], mark, n);
 }
@@ -20939,7 +20940,7 @@ static void mark_subtree_ids(const NodeTable *nt, int id, unsigned char *mark) {
   if (id < 0 || id >= nt->count || mark[id]) return;
   mark[id] = 1;
   const SpNode *nd = &nt->nodes[id];
-  for (int j = 0; j < nd->nr; j++) mark_subtree_ids(nt, nd->r[j].ref, mark);
+  for (int j = 0, _nr = nt_num_refs(nt, id); j < _nr; j++) mark_subtree_ids(nt, nt_ref_at(nt, id, j), mark);
   for (int j = 0; j < nd->na; j++)
     for (int k = 0; k < nd->a[j].n; k++) mark_subtree_ids(nt, nd->a[j].ids[k], mark);
 }
@@ -23423,7 +23424,7 @@ static void rd_subtree_calls(const NodeTable *nt, int id, int *bad, RdCalls *cal
     }
   }
   const SpNode *nd = &nt->nodes[id];
-  for (int j = 0; j < nd->nr; j++) rd_subtree_calls(nt, nd->r[j].ref, bad, calls);
+  for (int j = 0, _nr = nt_num_refs(nt, id); j < _nr; j++) rd_subtree_calls(nt, nt_ref_at(nt, id, j), bad, calls);
   for (int j = 0; j < nd->na; j++)
     for (int k = 0; k < nd->a[j].n; k++) rd_subtree_calls(nt, nd->a[j].ids[k], bad, calls);
 }
@@ -23435,7 +23436,7 @@ static int rd_subtree_reads(const NodeTable *nt, int id, const char *name) {
     if (nm && sp_streq(nm, name)) return 1;
   }
   const SpNode *nd = &nt->nodes[id];
-  for (int j = 0; j < nd->nr; j++) if (rd_subtree_reads(nt, nd->r[j].ref, name)) return 1;
+  for (int j = 0, _nr = nt_num_refs(nt, id); j < _nr; j++) if (rd_subtree_reads(nt, nt_ref_at(nt, id, j), name)) return 1;
   for (int j = 0; j < nd->na; j++)
     for (int k = 0; k < nd->a[j].n; k++) if (rd_subtree_reads(nt, nd->a[j].ids[k], name)) return 1;
   return 0;
@@ -24603,7 +24604,7 @@ static int block_values_in(const NodeTable *nt, int node, const char *bpn, int n
     n = an;
   }
   const SpNode *nd = &nt->nodes[node];
-  for (int j = 0; j < nd->nr; j++) n = block_values_in(nt, nd->r[j].ref, bpn, n, calls, reads, sups);
+  for (int j = 0, _nr = nt_num_refs(nt, node); j < _nr; j++) n = block_values_in(nt, nt_ref_at(nt, node, j), bpn, n, calls, reads, sups);
   for (int j = 0; j < nd->na; j++)
     for (int q = 0; q < nd->a[j].n; q++) n = block_values_in(nt, nd->a[j].ids[q], bpn, n, calls, reads, sups);
   return n;
@@ -26028,7 +26029,7 @@ static int ext_body_uses_block(const NodeTable *nt, int id) {
     if (nm && sp_streq(nm, "block_given?")) return 1;
   }
   const SpNode *nd = &nt->nodes[id];
-  for (int j = 0; j < nd->nr; j++) if (ext_body_uses_block(nt, nd->r[j].ref)) return 1;
+  for (int j = 0, _nr = nt_num_refs(nt, id); j < _nr; j++) if (ext_body_uses_block(nt, nt_ref_at(nt, id, j))) return 1;
   for (int j = 0; j < nd->na; j++)
     for (int k = 0; k < nd->a[j].n; k++) if (ext_body_uses_block(nt, nd->a[j].ids[k])) return 1;
   return 0;
@@ -35206,8 +35207,8 @@ static int mo_default_class_const(Compiler *c, int v, const char *cn) {
   if (nt_kind(nt, v) == NK_ConstantReadNode && nt_str(nt, v, "name") &&
       mo_class_own_const(c, cn, nt_str(nt, v, "name"), 0)) return v;
   const SpNode *nd = &nt->nodes[v];
-  for (int j = 0; j < nd->nr; j++) {
-    int r = mo_default_class_const(c, nd->r[j].ref, cn);
+  for (int j = 0, _nr = nt_num_refs(nt, v); j < _nr; j++) {
+    int r = mo_default_class_const(c, nt_ref_at(nt, v, j), cn);
     if (r >= 0) return r;
   }
   for (int j = 0; j < nd->na; j++)
@@ -35403,7 +35404,7 @@ static void pdl_collect_writes(const NodeTable *nt, int id, const char **out, in
     if (nm && !dup) out[(*n)++] = nm;
   }
   const SpNode *nd = &nt->nodes[id];
-  for (int j = 0; j < nd->nr; j++) pdl_collect_writes(nt, nd->r[j].ref, out, cap, n);
+  for (int j = 0, _nr = nt_num_refs(nt, id); j < _nr; j++) pdl_collect_writes(nt, nt_ref_at(nt, id, j), out, cap, n);
   for (int j = 0; j < nd->na; j++)
     for (int k2 = 0; k2 < nd->a[j].n; k2++) pdl_collect_writes(nt, nd->a[j].ids[k2], out, cap, n);
 }
@@ -35417,7 +35418,7 @@ static int pdl_body_reads(const NodeTable *nt, int id, const char **names, int n
     for (int i = 0; nm && i < n; i++) if (sp_streq(names[i], nm)) return 1;
   }
   const SpNode *nd = &nt->nodes[id];
-  for (int j = 0; j < nd->nr; j++) if (pdl_body_reads(nt, nd->r[j].ref, names, n)) return 1;
+  for (int j = 0, _nr = nt_num_refs(nt, id); j < _nr; j++) if (pdl_body_reads(nt, nt_ref_at(nt, id, j), names, n)) return 1;
   for (int j = 0; j < nd->na; j++)
     for (int k2 = 0; k2 < nd->a[j].n; k2++) if (pdl_body_reads(nt, nd->a[j].ids[k2], names, n)) return 1;
   return 0;
@@ -39591,9 +39592,8 @@ static int bsc_walk(NodeTable *nt, int n, const char *cn, int keep_bare) {
       changed = 1;
     }
   }
-  const SpNode *nd = &nt->nodes[n];
-  int nr = nd->nr; int refs[64]; if (nr > 64) nr = 64;
-  for (int j = 0; j < nr; j++) refs[j] = nd->r[j].ref;
+  int nr = nt_num_refs(nt, n); int refs[64]; if (nr > 64) nr = 64;
+  for (int j = 0; j < nr; j++) refs[j] = nt_ref_at(nt, n, j);
   for (int j = 0; j < nr; j++) changed |= bsc_walk(nt, refs[j], cn, keep_bare);
   for (int j = 0; j < nt->nodes[n].na; j++) {
     int an = nt->nodes[n].a[j].n;
@@ -39646,9 +39646,8 @@ static int bib_walk(Compiler *c, int n, const char *cn) {
       changed = 1;
     }
   }
-  const SpNode *nd = &nt->nodes[n];
-  int nr = nd->nr; int refs[64]; if (nr > 64) nr = 64;
-  for (int j = 0; j < nr; j++) refs[j] = nd->r[j].ref;
+  int nr = nt_num_refs(nt, n); int refs[64]; if (nr > 64) nr = 64;
+  for (int j = 0; j < nr; j++) refs[j] = nt_ref_at(nt, n, j);
   for (int j = 0; j < nr; j++) changed |= bib_walk(c, refs[j], cn);
   for (int j = 0; j < nt->nodes[n].na; j++) {
     int an = nt->nodes[n].a[j].n;
@@ -39680,7 +39679,7 @@ static void bsc_mark_toplevel(NodeTable *nt, int n, char *top) {
   if (k == NK_ClassNode) { top[n] = 1; return; }
   if (k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_DefNode) return;
   const SpNode *nd = &nt->nodes[n];
-  for (int j = 0; j < nd->nr; j++) bsc_mark_toplevel(nt, nd->r[j].ref, top);
+  for (int j = 0, _nr = nt_num_refs(nt, n); j < _nr; j++) bsc_mark_toplevel(nt, nt_ref_at(nt, n, j), top);
   for (int j = 0; j < nd->na; j++)
     for (int q = 0; q < nd->a[j].n; q++) bsc_mark_toplevel(nt, nd->a[j].ids[q], top);
 }
@@ -39749,9 +39748,8 @@ static int tsc_walk(NodeTable *nt, int n, const TscNames *t) {
       }
     }
   }
-  const SpNode *nd = &nt->nodes[n];
-  int nr = nd->nr; int refs[64]; if (nr > 64) nr = 64;
-  for (int j = 0; j < nr; j++) refs[j] = nd->r[j].ref;
+  int nr = nt_num_refs(nt, n); int refs[64]; if (nr > 64) nr = 64;
+  for (int j = 0; j < nr; j++) refs[j] = nt_ref_at(nt, n, j);
   for (int j = 0; j < nr; j++) changed |= tsc_walk(nt, refs[j], t);
   for (int j = 0; j < nt->nodes[n].na; j++) {
     int an = nt->nodes[n].a[j].n;

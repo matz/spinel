@@ -5353,7 +5353,7 @@ static int cg_subtree_contains(const NodeTable *nt, int root, int id, int depth)
   if (root < 0 || depth > 200) return 0;
   if (root == id) return 1;
   const SpNode *nd = &nt->nodes[root];
-  for (int i = 0; i < nd->nr; i++) if (cg_subtree_contains(nt, nd->r[i].ref, id, depth + 1)) return 1;
+  for (int i = 0, _nr = nt_num_refs(nt, root); i < _nr; i++) if (cg_subtree_contains(nt, nt_ref_at(nt, root, i), id, depth + 1)) return 1;
   for (int i = 0; i < nd->na; i++)
     for (int j = 0; j < nd->a[i].n; j++) if (cg_subtree_contains(nt, nd->a[i].ids[j], id, depth + 1)) return 1;
   return 0;

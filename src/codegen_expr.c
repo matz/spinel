@@ -4455,26 +4455,18 @@ static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       buf_printf(b, "(sp_sock_const(\"%s\") >= 0 ? SPL(\"constant\") : NULL)", nt_str(nt, v, "name"));
       return 1;
     }
-    else if (vk == NK_ConstantPathNode && nt_kind(nt, nt_ref(nt, v, "parent")) == NK_ConstantReadNode &&
-             sp_streq(nt_str(nt, nt_ref(nt, v, "parent"), "name"), "Process") &&
-             process_rlimit_const(nt_str(nt, v, "name")) &&
-             !(comp_const(c, const_key_at(c, v)) && const_path_reaches_leaf_const(c, v))) {
-      /* the platform's sys/resource.h decides which RLIMIT_* exist, where
-         the program defines no constant of that name in Process */
-      buf_printf(b, "(sp_process_rlimit_defined(\"%s\") ? SPL(\"constant\") : NULL)", nt_str(nt, v, "name") + 7);
-      return 1;
-    }
-    else if (vk == NK_ConstantPathNode && process_clock_path(c, v)) {
-      /* the platform's <time.h> decides which of these clocks exist */
-      buf_printf(b, "(sp_process_clock_defined(\"%s\") ? SPL(\"constant\") : NULL)", nt_str(nt, v, "name") + 6);
-      return 1;
-    }
-    else if (vk == NK_ConstantPathNode && nt_kind(nt, nt_ref(nt, v, "parent")) == NK_ConstantReadNode &&
-             sp_streq(nt_str(nt, nt_ref(nt, v, "parent"), "name"), "Process") &&
-             (sp_streq(nt_str(nt, v, "name"), "RLIM_SAVED_MAX") || sp_streq(nt_str(nt, v, "name"), "RLIM_SAVED_CUR")) &&
-             !(comp_const(c, const_key_at(c, v)) && const_path_reaches_leaf_const(c, v))) {
-      buf_printf(b, "(sp_process_rlim_defined(%d) ? SPL(\"constant\") : NULL)",
-                 sp_streq(nt_str(nt, v, "name"), "RLIM_SAVED_MAX") ? 1 : 2);
+    else if (vk == NK_ConstantPathNode && process_platform_path(c, v)) {
+      /* the platform's <time.h> decides which of these clocks exist, and
+         its sys/resource.h which RLIMIT_* and RLIM_SAVED_* */
+      const char *pn = nt_str(nt, v, "name");
+      switch (process_platform_path(c, v)) {
+        case SP_PPATH_CLOCK: buf_printf(b, "(sp_process_clock_defined(\"%s\") ? SPL(\"constant\") : NULL)", pn + 6); break;
+        case SP_PPATH_RLIMIT: buf_printf(b, "(sp_process_rlimit_defined(\"%s\") ? SPL(\"constant\") : NULL)", pn + 7); break;
+        default:
+          buf_printf(b, "(sp_process_rlim_defined(%d) ? SPL(\"constant\") : NULL)",
+                     process_platform_path(c, v) == SP_PPATH_RLIM_SAVED_MAX ? 1 : 2);
+          break;
+      }
       return 1;
     }
     /* `defined?(m::Foo)` with m a class value: "constant" when m's own

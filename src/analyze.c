@@ -7395,7 +7395,7 @@ static void qc_const_qual_add(Compiler *c, const char *qn) {
   for (const char *p = qn + 1; p[0] && p[1] && p[2]; p++)
     if (p[0] == '_' && p[1] == '_' && !anh_has(&q->leaves, p + 2)) anh_add(&q->leaves, p + 2);
 }
-void qc_const_names_free(Compiler *c) {
+static void qc_const_names_free(Compiler *c) {
   if (!c->qc_consts) return;
   for (int i = 0; i < c->qc_consts->quals.n; i++) free((char *)c->qc_consts->quals.key[i]);
   anh_free(&c->qc_consts->quals);
@@ -24555,7 +24555,7 @@ static int an_any_scope_by_name(Compiler *c, const char *nm) {
    scope for the methods of a call's name at each call they walked, every
    round: 17k compares per call on a Rails program, most of its fixpoint. */
 struct ScopesByName { ANameHash names; int *first, *last, *next, nfirst, cap, stamp_n; unsigned stamp_gen; };
-void scopes_by_name_free(Compiler *c) {
+static void scopes_by_name_free(Compiler *c) {
   struct ScopesByName *t = c->scopes_by_name;
   if (!t) return;
   anh_free(&t->names);
@@ -26776,7 +26776,7 @@ typedef struct SbArgIndex {
   int n, cap, changed;
   int **plain;
 } SbArgIndex;
-void strbuf_arg_index_free(Compiler *c) {
+static void strbuf_arg_index_free(Compiler *c) {
   SbArgIndex *x = c->sb_args;
   if (!x) return;
   free(x->off); free(x->head); free(x->edges); free(x);
@@ -29397,35 +29397,34 @@ static int act_has_override(Compiler *c, int cid, const char *un, int cm) {
    once per alias table generation, since the question is asked for every
    call site, and a scan of every class's aliases per site was most of a
    large program's late passes. */
-static int *al_cls, *al_next;
+static ANameHash al_names;
+static int *al_first, *al_last, *al_cls, *al_next, al_stamp_nc = -1;
+static unsigned al_stamp_gen;
 static int an_alias_first(Compiler *c, const char *nm) {
-  static ANameHash names;
-  static int *first, *last, stamp_nc = -1;
-  static unsigned stamp_gen;
-  if (stamp_nc != c->nclasses || stamp_gen != comp_table_gen) {
-    anh_free(&names); memset(&names, 0, sizeof names);
-    free(first); free(last); free(al_cls); free(al_next);
-    first = last = al_cls = al_next = NULL;
+  if (al_stamp_nc != c->nclasses || al_stamp_gen != comp_table_gen) {
+    anh_free(&al_names); memset(&al_names, 0, sizeof al_names);
+    free(al_first); free(al_last); free(al_cls); free(al_next);
+    al_first = al_last = al_cls = al_next = NULL;
     int ne = 0, cap = 0;
     for (int k = 0; k < c->nclasses; k++)
       for (int a = 0; a < c->classes[k].naliases; a++) {
         const char *an = c->classes[k].alias_new[a];
-        int h = anh_find(&names, an);
-        if (h >= 0 && al_cls[last[h]] == k) continue;   /* this class has it */
+        int h = anh_find(&al_names, an);
+        if (h >= 0 && al_cls[al_last[h]] == k) continue;   /* this class has it */
         if (ne == cap) {
           cap = cap ? cap * 2 : 64;
-          first = realloc(first, sizeof(int) * (size_t)cap); last = realloc(last, sizeof(int) * (size_t)cap);
+          al_first = realloc(al_first, sizeof(int) * (size_t)cap); al_last = realloc(al_last, sizeof(int) * (size_t)cap);
           al_cls = realloc(al_cls, sizeof(int) * (size_t)cap); al_next = realloc(al_next, sizeof(int) * (size_t)cap);
         }
         al_cls[ne] = k; al_next[ne] = -1;
-        if (h >= 0) { al_next[last[h]] = ne; last[h] = ne; }
-        else { h = names.n; anh_add(&names, an); first[h] = last[h] = ne; }
+        if (h >= 0) { al_next[al_last[h]] = ne; al_last[h] = ne; }
+        else { h = al_names.n; anh_add(&al_names, an); al_first[h] = al_last[h] = ne; }
         ne++;
       }
-    stamp_nc = c->nclasses; stamp_gen = comp_table_gen;
+    al_stamp_nc = c->nclasses; al_stamp_gen = comp_table_gen;
   }
-  int h = nm && names.n > 0 ? anh_find(&names, nm) : -1;
-  return h >= 0 ? first[h] : -1;
+  int h = nm && al_names.n > 0 ? anh_find(&al_names, nm) : -1;
+  return h >= 0 ? al_first[h] : -1;
 }
 
 /* Is `nm` a name some class aliases a method under? */
@@ -29435,34 +29434,34 @@ static int an_alias_name(Compiler *c, const char *nm) { return an_alias_first(c,
    first entry, or -1, then ao_next[e]; ao_new[e] is the entry's new name.
    The by-old-name twin of the list above, with its stamps, for the walk
    that follows a method's name to the names that call it. */
+static ANameHash ao_names;
+static int *ao_first, *ao_last, ao_stamp_nc = -1;
+static unsigned ao_stamp_gen;
 static int an_alias_by_old_first(Compiler *c, const char *nm) {
-  static ANameHash names;
-  static int *first, *last, stamp_nc = -1;
-  static unsigned stamp_gen;
-  if (stamp_nc != c->nclasses || stamp_gen != comp_table_gen) {
-    anh_free(&names); memset(&names, 0, sizeof names);
-    free(first); free(last); free(ao_next); free(ao_new);
-    first = last = ao_next = NULL; ao_new = NULL;
+  if (ao_stamp_nc != c->nclasses || ao_stamp_gen != comp_table_gen) {
+    anh_free(&ao_names); memset(&ao_names, 0, sizeof ao_names);
+    free(ao_first); free(ao_last); free(ao_next); free(ao_new);
+    ao_first = ao_last = ao_next = NULL; ao_new = NULL;
     int ne = 0, cap = 0;
     for (int k = 0; k < c->nclasses; k++)
       for (int a = 0; a < c->classes[k].naliases; a++) {
         const char *an = c->classes[k].alias_new[a], *ao = c->classes[k].alias_old[a];
         if (!an || !ao) continue;
-        int h = anh_find(&names, ao);
+        int h = anh_find(&ao_names, ao);
         if (ne == cap) {
           cap = cap ? cap * 2 : 64;
-          first = sp_xrealloc(first, sizeof(int) * (size_t)cap); last = sp_xrealloc(last, sizeof(int) * (size_t)cap);
+          ao_first = sp_xrealloc(ao_first, sizeof(int) * (size_t)cap); ao_last = sp_xrealloc(ao_last, sizeof(int) * (size_t)cap);
           ao_next = sp_xrealloc(ao_next, sizeof(int) * (size_t)cap); ao_new = sp_xrealloc(ao_new, sizeof *ao_new * (size_t)cap);
         }
         ao_next[ne] = -1; ao_new[ne] = an;
-        if (h >= 0) { ao_next[last[h]] = ne; last[h] = ne; }
-        else { h = names.n; anh_add(&names, ao); first[h] = last[h] = ne; }
+        if (h >= 0) { ao_next[ao_last[h]] = ne; ao_last[h] = ne; }
+        else { h = ao_names.n; anh_add(&ao_names, ao); ao_first[h] = ao_last[h] = ne; }
         ne++;
       }
-    stamp_nc = c->nclasses; stamp_gen = comp_table_gen;
+    ao_stamp_nc = c->nclasses; ao_stamp_gen = comp_table_gen;
   }
-  int h = nm && names.n > 0 ? anh_find(&names, nm) : -1;
-  return h >= 0 ? first[h] : -1;
+  int h = nm && ao_names.n > 0 ? anh_find(&ao_names, nm) : -1;
+  return h >= 0 ? ao_first[h] : -1;
 }
 
 /* The scopes a call on name `un`, defined by more than one method or reached
@@ -57986,3 +57985,114 @@ int refl_im_params_call(Compiler *c, int id) {
   return !(lit_name && lit_recv);
 }
 
+
+/* Free all file-static heap caches owned by analyze.c (called from comp_free). */
+void analyze_caches_free(Compiler *c) {
+  qc_const_names_free(c);
+  scopes_by_name_free(c);
+  strbuf_arg_index_free(c);
+  for (int i = 0; i < g_cr_live_dyn.n; i++) free((char *)g_cr_live_dyn.key[i]);
+  for (int i = 0; i < g_cr_live_adm.n; i++) free((char *)g_cr_live_adm.key[i]);
+  anh_free(&g_cr_live_dyn); anh_free(&g_cr_live_adm);
+  memset(&g_cr_live_dyn, 0, sizeof g_cr_live_dyn);
+  memset(&g_cr_live_adm, 0, sizeof g_cr_live_adm);
+  g_cr_live_owner = NULL;
+  qc_free_headers();
+  qc_free_reverse_flags();
+  for (int i = 0; i < g_n_inline_pins; i++) {
+    free(g_inline_pins[i].ivar);
+    free(g_inline_pins[i].ret);
+    free(g_inline_pins[i].params);
+  }
+  free(g_inline_pins); g_inline_pins = NULL; g_n_inline_pins = 0; g_inline_rbs_bad = 0;
+  bam_tab_free();
+  bsu_tab_free();
+  free(g_oa_empt_slot); free(g_oa_empt_node);
+  g_oa_empt_slot = g_oa_empt_node = NULL; g_oa_empt_n = g_oa_empt_cap = 0;
+  free(g_oa_empt_mine); g_oa_empt_mine = NULL; g_oa_empt_mine_cap = 0;
+  free(g_oa_src_slot); free(g_oa_src_node);
+  g_oa_src_slot = g_oa_src_node = NULL; g_oa_src_n = g_oa_src_cap = 0;
+  free(g_oa_carg_slot); free(g_oa_carg_node);
+  g_oa_carg_slot = g_oa_carg_node = NULL; g_oa_carg_n = g_oa_carg_cap = 0;
+  free(g_oa_efrom_tgt); free(g_oa_efrom_src); free(g_oa_efrom_cls);
+  g_oa_efrom_tgt = g_oa_efrom_src = g_oa_efrom_cls = NULL; g_oa_efrom_n = g_oa_efrom_cap = 0;
+  free(hlm_key); free(hlm_off); free(hlm_pool);
+  hlm_key = hlm_off = hlm_pool = NULL;
+  hlm_hcap = hlm_used = hlm_pn = hlm_pcap = 0;
+  hlm_nt = NULL; hlm_ver = 0; hlm_cnt = hlm_nsc = -1;
+  hla_reset();
+  free(hla_slot); free(hla_pool);
+  hla_slot = NULL; hla_pool = NULL;
+  hla_hcap = hla_used = hla_pn = hla_pcap = 0;
+  free(ekh_ix); ekh_ix = NULL; ekh_ix_n = -1; ekh_ix_count = 0; ekh_ix_nt = NULL;
+  free(cw_off); free(cw_names); cw_off = NULL; cw_names = NULL;
+  cw_nt = NULL; cw_ver = 0; cw_count = cw_ns = 0;
+  free(sb_memo); sb_memo = NULL; sb_memo_cap = sb_memo_n = 0; sb_memo_gen = 1;
+  anh_free(&g_cst_names); memset(&g_cst_names, 0, sizeof g_cst_names);
+  free(g_cst_first); free(g_cst_next); free(g_cst_sc_head); free(g_cst_sc_next);
+  g_cst_first = g_cst_next = g_cst_sc_head = g_cst_sc_next = NULL;
+  g_cst_cap = g_cst_sc_nb = 0; g_cst_cnt = -1; g_cst_nt = NULL; g_cst_ver = 0;
+  anh_free(&g_ivc_names); memset(&g_ivc_names, 0, sizeof g_ivc_names);
+  free(g_ivc_first); free(g_ivc_last); free(g_ivc_next);
+  g_ivc_first = g_ivc_last = g_ivc_next = NULL;
+  g_ivc_cap = g_ivc_cnt = 0; g_ivc_nt = NULL; g_ivc_ver = 0;
+  sb_store_clear();
+  free(sb_store_tab); sb_store_tab = NULL; sb_store_nb = 0;
+  sb_store_nt = NULL; sb_store_count = -1;
+  free(svc_pool); svc_pool = NULL; svc_pool_n = svc_pool_cap = 0;
+  svc_nt = NULL; svc_ver = 0; svc_edits = 0;
+  free(sb_param_seen); sb_param_seen = NULL; sb_param_seen_n = sb_param_seen_cap = 0;
+  for (int i = 0; i < sb_targets_cap; i++) free(sb_targets[i].ids);
+  free(sb_targets); sb_targets = NULL; sb_targets_cap = 0;
+  free(rcm_tab); free(rcm_ids); rcm_tab = NULL; rcm_ids = NULL;
+  rcm_cap = rcm_n = rcm_ids_n = rcm_ids_cap = 0; rcm_nt = NULL; rcm_nscopes = -1;
+  free(smc_head); free(smc_next); smc_head = smc_next = NULL;
+  smc_nscopes = smc_count = smc_built = 0; smc_nt = NULL;
+  free(sbd_memo); sbd_memo = NULL; sbd_memo_cap = sbd_memo_n = 0; sbd_gen = 1;
+  free(sb_elem_active); sb_elem_active = NULL; sb_elem_nactive = sb_elem_cap = 0;
+  free(asn_next); free(asn_nextp); asn_next = asn_nextp = NULL; asn_stamp_n = -1;
+  free(act_mark); act_mark = NULL; act_nmark = 0; act_stamp = 0;
+  anh_free(&al_names); memset(&al_names, 0, sizeof al_names);
+  free(al_first); free(al_last); free(al_cls); free(al_next);
+  al_first = al_last = al_cls = al_next = NULL; al_stamp_nc = -1;
+  anh_free(&ao_names); memset(&ao_names, 0, sizeof ao_names);
+  free(ao_first); free(ao_last); free(ao_next); free(ao_new);
+  ao_first = ao_last = ao_next = NULL; ao_new = NULL; ao_stamp_nc = -1;
+  free(sbc_off); free(sbc_n); free(sbc_pool); sbc_off = sbc_n = sbc_pool = NULL;
+  sbc_cap = sbc_pn = sbc_pcap = 0; sbc_gen = -1;
+  free(lac_tab); lac_tab = NULL; lac_cap = lac_n = 0; lac_nt = NULL; lac_nscopes = -1;
+  free(g_fwd_memo); g_fwd_memo = NULL; g_fwd_memo_cap = g_fwd_memo_n = g_fwd_memo_gen = 0;
+  free(g_fwd_rest); g_fwd_rest = NULL; g_fwd_n = 0;
+  free(bi_first); free(bi_next); bi_first = bi_next = NULL; bi_ns = bi_cnt = -1;
+  pdn_reset(); pdn_nscopes = pdn_nclasses = -1; pdn_owner = NULL;
+  free(es_seen); es_seen = NULL; es_seen_cap = es_seen_n = 0; es_gen = 1;
+  free(em_seen); em_seen = NULL; em_seen_cap = em_seen_n = 0; em_gen = 1; em_nt = NULL;
+  free(carr_ht); carr_ht = NULL; carr_cap = carr_used = 0; carr_count = -1; carr_nt = NULL;
+  nn_reset();
+  free(nn_vars); free(nn_vhash); nn_vars = NULL; nn_vhash = NULL; nn_cvars = nn_vhcap = 0;
+  free(nn_ivars); free(nn_ihash); nn_ivars = NULL; nn_ihash = NULL; nn_civars = nn_ihcap = 0;
+  free(nn_flags); free(nn_cand); free(nn_par); free(nn_ctx);
+  free(nn_seq); free(nn_send); free(nn_ctxpar); free(nn_ctxdep);
+  free(nn_stlist); free(nn_stidx); free(nn_loopout);
+  free(nn_retry); free(nn_jump); free(nn_defbody); free(nn_frame);
+  nn_flags = nn_retry = nn_jump = nn_defbody = NULL;
+  nn_cand = nn_par = nn_ctx = nn_seq = nn_send = nn_ctxpar = nn_ctxdep = NULL;
+  nn_stlist = nn_stidx = nn_loopout = nn_frame = NULL;
+  nn_cap = nn_alloc_cap = nn_ready = 0; nn_c = NULL;
+  free(nn_attrs); nn_attrs = NULL; nn_nattrs = nn_cattrs = 0;
+  free(nn_log); nn_log = NULL; nn_nlog = nn_clog = 0;
+  free(nn_roots); nn_roots = NULL; nn_nroots = nn_croots = 0;
+  nn_struct_c = NULL; nn_struct_nt = NULL;
+  nn_struct_count = nn_struct_nclasses = nn_struct_nscopes = -1;
+  free(g_pstrict); g_pstrict = NULL; g_pstrict_n = 0; g_pstrict_nt = NULL;
+  free(g_ps_scopes); free(g_ps_lits); free(g_ps_calls);
+  g_ps_scopes = g_ps_lits = g_ps_calls = NULL;
+  g_ps_nscopes = g_ps_nlits = g_ps_ncalls = 0; g_ps_ncount = -1;
+  free(g_ps_tgt.t); free(g_ps_tgt.at);
+  memset(&g_ps_tgt, 0, sizeof g_ps_tgt);
+  du_memo_free();
+  free(wnh_bodies); wnh_bodies = NULL; wnh_n = wnh_cap = 0;
+  mrr_writes_free();
+  mrr_memo_reset();
+  free(g_pip); g_pip = NULL; g_pip_n = g_pip_cap = 0; g_pip_count = -1;
+}

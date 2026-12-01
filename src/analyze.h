@@ -78,7 +78,6 @@ int pivs_ivar_classes(Compiler *c, int cid, const char *ivn, char *set);
 int pivs_callables(Compiler *c, int call, int *out, int cap);
 /* Frees the facts poly_ivar_set_reaches keeps on the compiler (c->pivs). */
 void pivs_facts_free(Compiler *c);
-void strbuf_arg_index_free(Compiler *c);
 
 /* Set by main.c from --int-overflow=promote. In promote mode the analyzer is
    free to widen accumulating int locals to bigint more aggressively (e.g. block

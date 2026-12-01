@@ -685,12 +685,10 @@ void comp_free(Compiler *c) {
   builtin_given_free(c);
   ic_free(c);
   cplan_to_ary_entries_free(c);
-  qc_const_names_free(c);
   yvt_free(c);
   free(c->bsl_gen);
   free(c->bsl_val);
   pivs_facts_free(c);
-  strbuf_arg_index_free(c);
   free(c->vs_head); free(c->vs_tail); free(c->vs_site); free(c->vs_var); free(c->vs_next); free(c->vs_kind);
   free(c->vs_rparent); free(c->vs_whead); free(c->vs_wnext);
   c->vs_head = c->vs_tail = c->vs_site = c->vs_var = c->vs_next = c->vs_rparent = NULL;
@@ -731,7 +729,6 @@ void comp_free(Compiler *c) {
   for (int i = 0; i < c->nver_late; i++) free(c->ver_late[i].name);
   free(c->ver_late); c->ver_late = NULL; c->nver_late = 0;
   ver_hold_free(c);
-  scopes_by_name_free(c);
   name_owners_free(c);
   main_chain_free(c);
   ver_chain_free(c);
@@ -844,6 +841,7 @@ void comp_free(Compiler *c) {
   free(c->bcall_head); free(c->bcall_next);
   free(c->ret_head); free(c->ret_next);
   free(c->cell_writes.w); free(c->cell_writes.seed);
+  analyze_caches_free(c);
   analyze_infer_caches_free(c);
   analyze_scope_caches_free(c);
   analyze_desugar_caches_free(c);

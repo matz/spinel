@@ -751,37 +751,15 @@ int emit_op_kernel_rand(Compiler *c, const BopCtx *x, Buf *b) {
   return 0;
 }
 
-int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
-  /* a receiverless builtin the rows name (BOP_KERNEL): the desugared ENV snapshot */
-  if (cplan_kernel_row(c, id, name)) {
-    /* (a send's explicit receiver runs first, for its effect) */
-    int ext = recv >= 0 && nt_kind(nt, recv) != NK_SelfNode;
-    if (ext) { buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), "); }
-    if (emit_builtin_op(c, id, -1, BOP_KERNEL, name, b)) {
-      if (ext) buf_puts(b, ")");
-      return 1;
-    }
-  }
-  if (emit_kernel_fn(c, id, recv, name, 0, b)) return 1;
-  /* Kernel's private select is IO.select, after user methods (Kernel.select
-     reaches here bare: desugar_kernel_recv drops the receiver). */
-  if (recv < 0 && sp_streq(name, "select") && argc >= 1 && argc <= 4 &&
-      !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id))
-    return emit_io_select(c, argc, argv, b);
-
-  /* __dir__ -> the source file's directory (compile-time literal, mirroring
-     the legacy generator). */
-  if (recv < 0 && sp_streq(name, "__dir__") && argc == 0) {
-    /* a required file's own directory, which the parser stamped (#4839) */
-    char dir[1024];
-    an_node_dir(nt, id, dir, sizeof dir);
-    emit_str_literal(b, dir);
-    return 1;
-  }
-
+/* Kernel#fork, #at_exit, #sleep, #exit, #exit! and #abort (BOPE_KERNEL_PROCESS) */
+int emit_op_kernel_process(Compiler *c, const BopCtx *x, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int id = x->id, recv = x->recv, argc = x->argc;
+  const char *name = x->name;
+  const int *argv = call_args(nt, id, &argc);
   /* fork { ... }: the block runs in the child, as the proc it is
      (sp_kernel_fork_blk); the parent's value is the child's pid */
-  if (recv < 0 && sp_streq(name, "fork") && argc == 0 && nt_ref(nt, id, "block") >= 0 && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
+  if (recv < 0 && sp_streq(name, "fork") && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
     buf_puts(b, "sp_kernel_fork_blk(");
     if (!emit_forwarded_proc_arg(c, nt_ref(nt, id, "block"), b)) emit_proc_literal(c, id, b);
     buf_puts(b, ")");
@@ -808,6 +786,152 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     if (!emit_forwarded_proc_arg(c, nt_ref(nt, id, "block"), b)) emit_proc_literal(c, id, b);
     buf_puts(b, ")");
     if (end_once) buf_puts(b, "; } 0; })");
+    return 1;
+  }
+
+  /* exit / abort as expressions (noreturn, emit as C statement-expression) */
+  /* sleep(seconds) / Kernel.sleep(seconds) / ::Kernel.sleep(seconds) */
+  if (sp_streq(name, "sleep") && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id) &&
+      (recv < 0 ||
+       (nt_type(nt, recv) &&
+        (nt_is_const_ref_kind(nt_kind(nt, recv))) &&
+        nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Kernel")))) {
+    /* a bare sleep, and sleep(nil), sleep until Thread#wakeup */
+    if (argc == 0) { buf_puts(b, "(sp_sleep_forever(), (sp_int)0)"); return 1; }
+    Repr sr = repr_of(c, argv[0]);
+    TyKind st = sr.as_ty;
+    if (st == TY_NIL) {
+      buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), sp_sleep_forever(), (sp_int)0)");
+      return 1;
+    }
+    buf_puts(b, "((void)sp_sleep(");
+    if (sr.kind == RK_OPT && (st == TY_INT || st == TY_FLOAT)) {   /* a nullable number: its nil sleeps until #wakeup, as a literal nil does */
+      int tn = ++g_tmp;
+      buf_printf(b, "({ %s _t%d = ", st == TY_INT ? "sp_oint" : "sp_ofloat", tn); emit_oint_expr(c, argv[0], st, b);
+      buf_printf(b, "; _t%d.nil ? (sp_sleep_forever(), 0.0) : (sp_float)_t%d.v; })", tn, tn);
+    }
+    else if (st == TY_INT) { buf_puts(b, "(double)"); emit_expr(c, argv[0], b); }
+    else if (sr.kind == RK_BOXED) {   /* a boxed nil sleeps until #wakeup, as a literal nil does */
+      int tn = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", tn); emit_expr(c, argv[0], b);
+      buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? (sp_sleep_forever(), 0.0) : sp_poly_time_interval(_t%d); })", tn, tn);
+    }
+    else if (st == TY_BOOL) {
+      buf_puts(b, "({ sp_raise_cls(\"TypeError\", (");
+      emit_expr(c, argv[0], b);
+      buf_puts(b, ") ? \"can't convert TrueClass into time interval\""
+                  " : \"can't convert FalseClass into time interval\"); 0.0; })");
+    }
+    else if (st != TY_FLOAT && st != TY_BIGINT && conv_cls_name_of(c, st)) {
+      /* rb_time_interval's wording, which names the class -- not the Float
+         slot's ("can't convert String into time interval") */
+      if (sr.kind == RK_PTR || sr.kind == RK_STRBUF) {   /* a pointer slot holding nil sleeps until #wakeup */
+        int tn = ++g_tmp;
+        buf_printf(b, "({ const void *_t%d = (const void *)(", tn); emit_expr(c, argv[0], b);
+        buf_printf(b, "); _t%d ? (sp_raise_cls(\"TypeError\", \"can't convert %s into time interval\"), 0.0) : (sp_sleep_forever(), 0.0); })",
+                   tn, conv_cls_name_of(c, st));
+      }
+      else {
+        buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b);
+        buf_printf(b, "); sp_raise_cls(\"TypeError\", \"can't convert %s into time interval\"); 0.0; })",
+                   conv_cls_name_of(c, st));
+      }
+    }
+    else emit_float_expr(c, argv[0], b);
+    buf_puts(b, "), (sp_int)0)");
+    return 1;
+  }
+  /* A bare `exit` inside a class that defines its own `exit` reader/method is
+     that member, not Kernel#exit (Ruby's implicit-self dispatch prefers the
+     defined method) -- fall through to the normal resolution (#3207). */
+  if (recv < 0 && is_exit_name(name) && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
+    Scope *xsc = comp_scope_of(c, id);
+    int xcls = xsc ? xsc->class_id : -1;
+    if (xcls >= 0 && call_answers(c, id, xcls, name, 0, NULL)) {
+      /* not Kernel#exit: leave it to the reader/method dispatch below */
+    }
+    else {
+    /* exit raises a rescuable SystemExit (#2761); exit! terminates directly.
+       A boolean status maps true -> 0, false -> 1, as in CRuby. */
+    const char *xfn = sp_streq(name, "exit!") ? "exit" : "sp_exit_raise";
+    if (argc == 0) { buf_printf(b, "({ %s(0); (sp_int)0; })", xfn); return 1; }
+    /* a poly status (e.g. a widened attr read or poly-hash get) must be
+       unboxed -- (int)(sp_RbVal) is a struct cast, a cc error. */
+    Repr xr = repr_of(c, argv[0]);
+    TyKind xt = xr.as_ty;
+    if (xr.kind == RK_BOXED) { buf_printf(b, "({ %s(sp_poly_exit_status(", xfn); emit_expr(c, argv[0], b); buf_puts(b, ")); (sp_int)0; })"); }
+    else if (xt == TY_BOOL) { buf_printf(b, "({ %s((", xfn); emit_expr(c, argv[0], b); buf_puts(b, ") ? 0 : 1); (sp_int)0; })"); }
+    else { buf_printf(b, "({ %s((int)(", xfn); emit_int_expr(c, argv[0], b); buf_puts(b, ")); (sp_int)0; })"); }
+    return 1;
+    }
+  }
+  if (recv < 0 && sp_streq(name, "abort") && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
+    /* abort raises a rescuable SystemExit(1) after writing the message to
+       stderr (#3077) */
+    if (argc >= 1) {
+      TyKind at2 = comp_ntype(c, argv[0]);
+      buf_puts(b, "({ sp_abort_raise(");
+      if (at2 == TY_STRING) emit_expr(c, argv[0], b);
+      else emit_str_expr(c, argv[0], b);
+      buf_puts(b, "); (sp_int)0; })");
+    }
+    else buf_puts(b, "({ sp_abort_raise((const char *)0); (sp_int)0; })");
+    return 1;
+  }
+
+  return 0;
+}
+
+/* Kernel#select, #gets and #readline (BOPE_KERNEL_INPUT) */
+int emit_op_kernel_input(Compiler *c, const BopCtx *x, Buf *b) {
+  int id = x->id, recv = x->recv, argc = x->argc;
+  const char *name = x->name;
+  const int *argv = call_args(c->nt, id, &argc);
+  /* Kernel's private select is IO.select, after user methods (Kernel.select
+     reaches here bare: desugar_kernel_recv drops the receiver). */
+  if (recv < 0 && sp_streq(name, "select") &&
+      !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id))
+    return emit_io_select(c, argc, argv, b);
+
+  if (!kernel_fn_reaches(c, id, recv, name)) return 0;
+  /* Kernel#gets reads the next line of ARGF, as `ARGF.gets` does; nil at
+     end of input. Only the bare form (a separator, limit or `chomp:`
+     would be dropped here), and only in the programs comp_bare_gets_is_argf
+     admits: inference reads the same answer, so the two never disagree. */
+  if (sp_streq(name, "gets") && argc == 0 && comp_bare_gets_is_argf(c)) {
+    buf_puts(b, "sp_argf_gets()");
+    return 1;
+  }
+  /* Kernel#readline is ARGF.readline: the same line, and EOFError where
+     gets answers nil (#7201) */
+  if (sp_streq(name, "readline") && argc == 0 && comp_bare_gets_is_argf(c)) {
+    int tl = ++g_tmp;
+    buf_printf(b, "({ const char *_t%d = sp_argf_gets(); if (!_t%d) sp_raise_cls(\"EOFError\", \"end of file reached\"); _t%d; })",
+               tl, tl, tl);
+    return 1;
+  }
+  return 0;
+}
+
+int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
+  /* a receiverless builtin the rows name (BOP_KERNEL): the desugared ENV snapshot */
+  if (cplan_kernel_row(c, id, name)) {
+    /* (a send's explicit receiver runs first, for its effect) */
+    int ext = recv >= 0 && nt_kind(nt, recv) != NK_SelfNode;
+    if (ext) { buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), "); }
+    if (emit_builtin_op(c, id, -1, BOP_KERNEL, name, b)) {
+      if (ext) buf_puts(b, ")");
+      return 1;
+    }
+  }
+  if (emit_kernel_fn(c, id, recv, name, 0, b)) return 1;
+  /* __dir__ -> the source file's directory (compile-time literal, mirroring
+     the legacy generator). */
+  if (recv < 0 && sp_streq(name, "__dir__") && argc == 0) {
+    /* a required file's own directory, which the parser stamped (#4839) */
+    char dir[1024];
+    an_node_dir(nt, id, dir, sizeof dir);
+    emit_str_literal(b, dir);
     return 1;
   }
 
@@ -987,118 +1111,6 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     else {
       buf_puts(b, "0");
     }
-    return 1;
-  }
-
-  int kconv = kernel_fn_reaches(c, id, recv, name);
-  if (kconv) {
-    int args = nt_ref(nt, id, "arguments");
-    int ac = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
-    /* Kernel#gets reads the next line of ARGF, as `ARGF.gets` does; nil at
-       end of input. Only the bare form (a separator, limit or `chomp:`
-       would be dropped here), and only in the programs comp_bare_gets_is_argf
-       admits: inference reads the same answer, so the two never disagree. */
-    if (sp_streq(name, "gets") && ac == 0 && comp_bare_gets_is_argf(c)) {
-      buf_puts(b, "sp_argf_gets()");
-      return 1;
-    }
-    /* Kernel#readline is ARGF.readline: the same line, and EOFError where
-       gets answers nil (#7201) */
-    if (sp_streq(name, "readline") && ac == 0 && comp_bare_gets_is_argf(c)) {
-      int tl = ++g_tmp;
-      buf_printf(b, "({ const char *_t%d = sp_argf_gets(); if (!_t%d) sp_raise_cls(\"EOFError\", \"end of file reached\"); _t%d; })",
-                 tl, tl, tl);
-      return 1;
-    }
-  }
-
-  /* exit / abort as expressions (noreturn, emit as C statement-expression) */
-  /* sleep(seconds) / Kernel.sleep(seconds) / ::Kernel.sleep(seconds) */
-  if (sp_streq(name, "sleep") && argc <= 1 && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id) &&
-      (recv < 0 ||
-       (nt_type(nt, recv) &&
-        (nt_is_const_ref_kind(nt_kind(nt, recv))) &&
-        nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Kernel")))) {
-    /* a bare sleep, and sleep(nil), sleep until Thread#wakeup */
-    if (argc == 0) { buf_puts(b, "(sp_sleep_forever(), (sp_int)0)"); return 1; }
-    Repr sr = repr_of(c, argv[0]);
-    TyKind st = sr.as_ty;
-    if (st == TY_NIL) {
-      buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), sp_sleep_forever(), (sp_int)0)");
-      return 1;
-    }
-    buf_puts(b, "((void)sp_sleep(");
-    if (sr.kind == RK_OPT && (st == TY_INT || st == TY_FLOAT)) {   /* a nullable number: its nil sleeps until #wakeup, as a literal nil does */
-      int tn = ++g_tmp;
-      buf_printf(b, "({ %s _t%d = ", st == TY_INT ? "sp_oint" : "sp_ofloat", tn); emit_oint_expr(c, argv[0], st, b);
-      buf_printf(b, "; _t%d.nil ? (sp_sleep_forever(), 0.0) : (sp_float)_t%d.v; })", tn, tn);
-    }
-    else if (st == TY_INT) { buf_puts(b, "(double)"); emit_expr(c, argv[0], b); }
-    else if (sr.kind == RK_BOXED) {   /* a boxed nil sleeps until #wakeup, as a literal nil does */
-      int tn = ++g_tmp;
-      buf_printf(b, "({ sp_RbVal _t%d = ", tn); emit_expr(c, argv[0], b);
-      buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? (sp_sleep_forever(), 0.0) : sp_poly_time_interval(_t%d); })", tn, tn);
-    }
-    else if (st == TY_BOOL) {
-      buf_puts(b, "({ sp_raise_cls(\"TypeError\", (");
-      emit_expr(c, argv[0], b);
-      buf_puts(b, ") ? \"can't convert TrueClass into time interval\""
-                  " : \"can't convert FalseClass into time interval\"); 0.0; })");
-    }
-    else if (st != TY_FLOAT && st != TY_BIGINT && conv_cls_name_of(c, st)) {
-      /* rb_time_interval's wording, which names the class -- not the Float
-         slot's ("can't convert String into time interval") */
-      if (sr.kind == RK_PTR || sr.kind == RK_STRBUF) {   /* a pointer slot holding nil sleeps until #wakeup */
-        int tn = ++g_tmp;
-        buf_printf(b, "({ const void *_t%d = (const void *)(", tn); emit_expr(c, argv[0], b);
-        buf_printf(b, "); _t%d ? (sp_raise_cls(\"TypeError\", \"can't convert %s into time interval\"), 0.0) : (sp_sleep_forever(), 0.0); })",
-                   tn, conv_cls_name_of(c, st));
-      }
-      else {
-        buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b);
-        buf_printf(b, "); sp_raise_cls(\"TypeError\", \"can't convert %s into time interval\"); 0.0; })",
-                   conv_cls_name_of(c, st));
-      }
-    }
-    else emit_float_expr(c, argv[0], b);
-    buf_puts(b, "), (sp_int)0)");
-    return 1;
-  }
-  /* A bare `exit` inside a class that defines its own `exit` reader/method is
-     that member, not Kernel#exit (Ruby's implicit-self dispatch prefers the
-     defined method) -- fall through to the normal resolution (#3207). */
-  if (recv < 0 && is_exit_name(name) && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
-    Scope *xsc = comp_scope_of(c, id);
-    int xcls = xsc ? xsc->class_id : -1;
-    if (xcls >= 0 && call_answers(c, id, xcls, name, 0, NULL)) {
-      /* not Kernel#exit: leave it to the reader/method dispatch below */
-    }
-    else {
-    /* exit raises a rescuable SystemExit (#2761); exit! terminates directly.
-       A boolean status maps true -> 0, false -> 1, as in CRuby. */
-    const char *xfn = sp_streq(name, "exit!") ? "exit" : "sp_exit_raise";
-    if (argc == 0) { buf_printf(b, "({ %s(0); (sp_int)0; })", xfn); return 1; }
-    /* a poly status (e.g. a widened attr read or poly-hash get) must be
-       unboxed -- (int)(sp_RbVal) is a struct cast, a cc error. */
-    Repr xr = repr_of(c, argv[0]);
-    TyKind xt = xr.as_ty;
-    if (xr.kind == RK_BOXED) { buf_printf(b, "({ %s(sp_poly_exit_status(", xfn); emit_expr(c, argv[0], b); buf_puts(b, ")); (sp_int)0; })"); }
-    else if (xt == TY_BOOL) { buf_printf(b, "({ %s((", xfn); emit_expr(c, argv[0], b); buf_puts(b, ") ? 0 : 1); (sp_int)0; })"); }
-    else { buf_printf(b, "({ %s((int)(", xfn); emit_int_expr(c, argv[0], b); buf_puts(b, ")); (sp_int)0; })"); }
-    return 1;
-    }
-  }
-  if (recv < 0 && sp_streq(name, "abort") && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
-    /* abort raises a rescuable SystemExit(1) after writing the message to
-       stderr (#3077) */
-    if (argc >= 1) {
-      TyKind at2 = comp_ntype(c, argv[0]);
-      buf_puts(b, "({ sp_abort_raise(");
-      if (at2 == TY_STRING) emit_expr(c, argv[0], b);
-      else emit_str_expr(c, argv[0], b);
-      buf_puts(b, "); (sp_int)0; })");
-    }
-    else buf_puts(b, "({ sp_abort_raise((const char *)0); (sp_int)0; })");
     return 1;
   }
 

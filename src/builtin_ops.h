@@ -195,6 +195,8 @@ typedef enum {
   BOPE_KERNEL_NUMERIC,    /* Kernel#Complex and #Rational (stage 3) */
   BOPE_KERNEL_FORMAT,     /* Kernel#format and #sprintf */
   BOPE_KERNEL_RAND,       /* Kernel#rand and #srand */
+  BOPE_KERNEL_INPUT,      /* Kernel#select, #gets and #readline */
+  BOPE_KERNEL_PROCESS,    /* Kernel#fork, #at_exit, #sleep, #exit, #exit! and #abort */
   BOPE_CONV_USER_OK,      /* a receiverless implicit conversion, arg(boxed x, user_ok): __kw_hash, __blk_conv (user_ok: a program class may answer by method_missing) */
   /* Method and Proc (codegen_call_method.c) */
   BOPE_METHOD_UNBIND,     /* Method#unbind */

@@ -9,3 +9,4 @@ Bag{"o" => Bag{"json_class" => "Pt", "x" => 1}}
 "{\"a\":1,\"a\":2}"
 [BigDecimal, String, BigDecimal]
 [BigDecimal]
+{"json_class" => "NotCreatable", "v" => 1}

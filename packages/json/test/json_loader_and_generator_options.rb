@@ -39,3 +39,5 @@ r = JSON.parse('[1.25, "x", 2.0]', decimal_class: BigDecimal, on_load: ->(v) {
   v
 })
 p r.map(&:class), inner.map(&:class)
+NotCreatable = Object.new
+p JSON.parse('{"json_class":"NotCreatable","v":1}', create_additions: true)

@@ -318,7 +318,7 @@ module JSON
       end
       # (json's test, with a Struct's class counted as answering json_create:
       # see below)
-      struct = klass < Struct && Struct.respond_to?(:json_create)
+      struct = klass.is_a?(Class) && klass < Struct && Struct.respond_to?(:json_create)
       creatable = klass.respond_to?(:json_creatable?) ? klass.json_creatable? : (klass.respond_to?(:json_create) || struct)
       return v unless creatable
       return klass.json_create(v) if klass.respond_to?(:json_create)

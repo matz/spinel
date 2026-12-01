@@ -24516,8 +24516,10 @@ static uint32_t sym_hash_n(const char *s, size_t n) {
   "for(size_t i=0;i<n;i++){h^=(unsigned char)s[i];h*=16777619u;}" \
   "h^=h>>16;h*=0x7feb352du;h^=h>>15;return h;}\n"
 
-/* The symbol table runtime (under g_emit_sym_rt) and sp_class_to_s, the class names the poly render arms print (under g_emit_class_names) (codegen_program's steps, in their order) */
-static void emit_sym_class_name_rt(Compiler *c, Buf *b) {
+/* The symbol table runtime (under g_emit_sym_rt), emitted after all method and
+   main bodies are generated so symbols interned during emission are included in
+   sp_sym_names[] and sp_sym_htab[]. */
+static void emit_sym_rt(Compiler *c, Buf *b) {
   if (g_emit_sym_rt) {
     int ns = c->nsymbols;
     if (ns > 0) {
@@ -24736,6 +24738,10 @@ static void emit_sym_class_name_rt(Compiler *c, Buf *b) {
     buf_printf(b, "%ssp_sym sp_sym_intern(const char *s){return sp_sym_intern_n(s,s?strlen(s):0);}\n\n",
                g_ext_init_name ? "" : "static ");
   }
+}
+
+/* sp_class_to_s, the class names the poly render arms print (under g_emit_class_names) */
+static void emit_class_name_rt(Compiler *c, Buf *b) {
   /* sp_class_to_s serves the runtime's SP_TAG_CLASS render arms (sp_poly_puts
      / sp_poly_to_s / sp_poly_inspect). Emitted whenever anything in the
      program could reach those (user classes, class values, any poly-capable
@@ -25865,7 +25871,11 @@ char *codegen_program(const NodeTable *nt) {
   /* the frozen literals' file-scope objects go here, once the unit is done */
   size_t fzl_at = b.len;
   emit_ffi_decls(c, &b);
-  emit_sym_class_name_rt(c, &b);
+  /* the static symbol table goes here once all bodies have finished interning
+     symbols (codegen can intern late symbols during emission) */
+  size_t sym_at = b.len;
+  if (g_emit_sym_rt) g_has_dyn_syms = 1;
+  emit_class_name_rt(c, &b);
   /* Threaded-runtime marker: the driver greps for this and links the
      -DSP_THREADS runtime variant (libspinel_rt_mt.a) plus -lpthread instead of
      the byte-identical single-threaded archive. Emitted only when the program
@@ -26597,6 +26607,12 @@ char *codegen_program(const NodeTable *nt) {
   free(hooks.p);
   free(body->p);
   free(body);
+  if (g_emit_sym_rt) {
+    Buf sym; memset(&sym, 0, sizeof sym);
+    emit_sym_rt(c, &sym);
+    if (sym.len) buf_insert_at(&b, sym_at, sym.p);
+    free(sym.p);
+  }
   /* Over the whole program, not per function: methods, procs, block bodies,
      constructors and main are emitted by different paths, and hooking them one
      at a time left a quarter of the stores bare. */

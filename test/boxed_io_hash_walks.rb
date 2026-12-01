@@ -18,7 +18,7 @@ show(:each_key_proc) { io_of(path).each_key(&pr) }
 show(:each_value_proc) { io_of(path).each_value(&pr) }
 r, w = IO.pipe
 w.puts "open"
-show(:pipe) { [[1], r][ARGV.size + 1].each_pair { |l| p l } }
 w.close
+show(:pipe) { [[1], r][ARGV.size + 1].each_pair { |l| p l } }
 p r.gets
 File.delete(path)

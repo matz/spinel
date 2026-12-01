@@ -7929,18 +7929,17 @@ static const Scope *g_inl_dflt_on_recv = NULL;
 static void emit_inlined_default(Compiler *c, Scope *m, int idx, Buf *out) {
   const Scope *sv_on_recv = g_inl_dflt_on_recv;
   g_inl_dflt_on_recv = g_inl_dflt_self ? m : NULL;
-  int sv_nren = g_nren, sv_indent = g_indent, sv_cls = g_emitting_class_id;
-  const char *sv_self = g_self, *sv_deref = g_self_deref;
-  Buf *sv_pre = g_pre;
+  int sv_nren = g_nren;
+  CgSelfBind sv_sb = cg_self_bind(g_inl_dflt_self ? g_inl_dflt_self : g_self,
+                                  g_inl_dflt_self ? g_inl_dflt_deref : g_self_deref,
+                                  g_inl_dflt_class >= 0 ? g_inl_dflt_class : g_emitting_class_id);
   RenHide dh;
   int hid = g_inl_dflt_nren <= g_nren;
   if (hid) ren_hide(&dh, g_inl_dflt_nren);
   else g_nren = g_inl_dflt_nren;
-  if (g_inl_dflt_self) { g_self = g_inl_dflt_self; g_self_deref = g_inl_dflt_deref; }
-  if (g_inl_dflt_class >= 0) g_emitting_class_id = g_inl_dflt_class;
   g_inl_dflt_scope = NULL;
   Buf pre = {0}, val = {0};
-  g_pre = &pre; g_indent = 0;
+  CgPre sv_pre = cg_pre_enter(&pre, 0);
   /* a class method inherited by the receiving class builds that class's
      object where the slot is typed with the defining class's */
   LocalVar *pv = m->pnames[idx] ? scope_local(m, m->pnames[idx]) : NULL;
@@ -7949,10 +7948,10 @@ static void emit_inlined_default(Compiler *c, Scope *m, int idx, Buf *out) {
     buf_printf(&val, "(sp_%s *)", c->classes[ty_object_class(pv->type)].c_name);
   emit_arg_or_default_at(c, m, idx, -1, &val);
   g_inl_dflt_on_recv = sv_on_recv;
-  g_pre = sv_pre; g_indent = sv_indent;
+  cg_pre_leave(sv_pre);
   g_inl_dflt_scope = m;
   if (hid) ren_unhide(&dh);
-  g_nren = sv_nren; g_self = sv_self; g_self_deref = sv_deref; g_emitting_class_id = sv_cls;
+  g_nren = sv_nren; cg_self_unbind(sv_sb);
   if (pre.len) buf_printf(out, "({\n%s%s; })", pre.p, val.p ? val.p : "");
   else buf_puts(out, val.p ? val.p : "");
   free(pre.p); free(val.p);
@@ -7984,15 +7983,12 @@ void emit_arg_or_default(Compiler *c, Scope *m, int idx, int provided, Buf *out)
     emit_arg_or_default_at(c, m, idx, provided, out);
     return;
   }
-  const char *sv_self = g_self, *sv_deref = g_self_deref, *sv_arm = g_arm_self;
-  int sv_emcls = g_emitting_class_id;
-  g_self = g_arm_self;
-  g_self_deref = "->";
-  g_emitting_class_id = m->class_id;
+  const char *sv_arm = g_arm_self;
+  CgSelfBind sv_sb = cg_self_bind(g_arm_self, "->", m->class_id);
   g_arm_self = NULL;
   emit_arg_or_default_at(c, m, idx, provided, out);
-  g_self = sv_self; g_self_deref = sv_deref; g_arm_self = sv_arm;
-  g_emitting_class_id = sv_emcls;
+  g_arm_self = sv_arm;
+  cg_self_unbind(sv_sb);
 }
 
 static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provided, Buf *out);
@@ -8219,8 +8215,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
     int dvP = m->pdefault[idx];
     /* The default runs on the callee. As for a provided argument, bind
        the selected String itself, including a captured receiver's ivar. */
-    const char *svs = g_self, *svd = g_self_deref;
-    int sve = g_emitting_class_id;
+    CgSelfBind sv_sb = { g_self, g_self_deref, g_emitting_class_id };
     char dself[32];
     dflt_self_enter(m, dvP, dself, sizeof dself);
     if (dvP < 0) buf_puts(out, "SP_STR_HDL((&(\"\\xff\")[1]))");
@@ -8231,7 +8226,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
       else buf_puts(out, "NULL");
     }
     else emit_strbuf_handle_of(c, dvP, out);
-    g_self = svs; g_self_deref = svd; g_emitting_class_id = sve;
+    cg_self_unbind(sv_sb);
     return;
   }
   /* An unused/unresolved param is declared poly (sp_RbVal) in the method
@@ -8602,8 +8597,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
   int dv = m->pdefault[idx];
   NodeKind dk = nt_kind(c->nt, dv);
   /* (in the callee's context: dflt_self_enter) */
-  const char *sv_self_dv = g_self, *sv_deref_dv = g_self_deref;
-  int sv_emcls_dv = g_emitting_class_id;
+  CgSelfBind sv_sb_dv = { g_self, g_self_deref, g_emitting_class_id };
   char dv_self9[32];
   dflt_self_enter(m, dv, dv_self9, sizeof dv_self9);
   if (dv < 0) {
@@ -8669,8 +8663,7 @@ else if (dk == NK_NilNode) {
      oint form (a plain default is wrapped as never nil) */
   else if (oint_kind(pt) && slot_is_oint(p)) emit_oint_expr(c, dv, pt, out);
   else emit_coerce(c, dv, pt, CO_HOLD, "a parameter default", out);
-  g_self = sv_self_dv; g_self_deref = sv_deref_dv;
-  g_emitting_class_id = sv_emcls_dv;
+  cg_self_unbind(sv_sb_dv);
 }
 
 /* Emit a comma-separated argument list filling defaults for omitted
@@ -13442,14 +13435,13 @@ static void emit_dispatch_arm_text(Compiler *c, int kd, int kmi, const char *sel
     return;
   }
   const char *cn = c->classes[kd].c_name;
-  Buf *sv_pre = g_pre; int sv_ind = g_indent;
   char arm_self[160];
   snprintf(arm_self, sizeof arm_self, "((sp_%s *)%s)", cn, selfptr);
-  g_pre = apre; g_indent = 0;
+  CgPre sv_pre = cg_pre_enter(apre, 0);
   ArmDflt sv_arm = arm_dflt_enter(arm_self, s);
   buf_printf(call, "%s((sp_%s *)%s", mc_method(c, s), cn, selfptr);
   emit_args_filled(c, kmi, argsNode, ", ", call);
-  g_pre = sv_pre; g_indent = sv_ind;
+  cg_pre_leave(sv_pre);
   arm_dflt_leave(sv_arm);
   if (arm_takes_blk(s)) {
     if (blk_tmp >= 0) buf_printf(call, ", _t%d", blk_tmp);
@@ -13505,8 +13497,7 @@ int emit_arm_args_text(Compiler *c, int mi, const char *armself, const char *con
     unsupported(c, m->def_node, what);
   }
   int pd_uid = default_refs_earlier_param(c, m) || call_defaults_ordered(c, m, &L) ? ++g_tmp : 0, pd_base = g_nren;
-  Buf *sv_pre = g_pre; int sv_ind = g_indent;
-  g_pre = pre; g_indent = 0;
+  CgPre sv_pre = cg_pre_enter(pre, 0);
   ArmDflt sv_arm = arm_dflt_enter(armself, m);
   /* the arguments a rest takes are boxed in rooted temps, which
      emit_ctor_arm_param packs into the rest's Array */
@@ -13534,7 +13525,7 @@ int emit_arm_args_text(Compiler *c, int mi, const char *armself, const char *con
     free(vb.p);
   }
   g_nren = pd_base;
-  g_pre = sv_pre; g_indent = sv_ind;
+  cg_pre_leave(sv_pre);
   arm_dflt_leave(sv_arm);
   free(atmp);
   arg_layout_free(&L);
@@ -14204,7 +14195,6 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
   TyKind *atmp_ty = np ? malloc(sizeof(TyKind) * np) : NULL;
   /* ... and whether it was declared the param's oint (its nil beside it) */
   char *atmp_o = np ? calloc((size_t)np, 1) : NULL;
-  const char *saved_self = g_self;
   /* The splat the parameters read: every positional gathered, or the one
      spread in place. A trailing one's count is measured where the array is
      and refused once the other arguments have run: CRuby evaluates them all
@@ -14353,45 +14343,29 @@ else {
            default a missing key falls back to reads the callee's self, as
            the defaults below do: `def m(k1: @d)` called `C.new.m(**h)` read
            the caller's @d, and at the top level named no self at all. */
-        const char *saved_deref5 = g_self_deref;
-        int saved_emcls5 = g_emitting_class_id;
-        g_self = selfptr;
-        g_self_deref = comp_ty_value_obj(c, ty_object(cid)) ? "." : "->";
-        g_emitting_class_id = pm->class_id;
+        CgSelfBind sv_sb = cg_self_bind(selfptr, comp_ty_value_obj(c, ty_object(cid)) ? "." : "->", pm->class_id);
         emit_ds_param_extract(c, pm, k, ds_tmp_d, ds_type_d, &ab);
-        g_self = saved_self;
-        g_self_deref = saved_deref5;
-        g_emitting_class_id = saved_emcls5;
+        cg_self_unbind(sv_sb);
       }
       else if (by_splat) {
         /* from the gather or the splat spread in place; a default past its
            end reads the callee's self, as the defaults below do: `def m(a =
            @x, c)` read the caller's */
-        const char *saved_deref4 = g_self_deref;
-        int saved_emcls4 = g_emitting_class_id;
-        g_self = selfptr;
-        g_self_deref = comp_ty_value_obj(c, ty_object(cid)) ? "." : "->";
-        g_emitting_class_id = pm->class_id;
+        CgSelfBind sv_sb = cg_self_bind(selfptr, comp_ty_value_obj(c, ty_object(cid)) ? "." : "->", pm->class_id);
         if (from == ARG_GATHERED) emit_gathered_param(c, pm, k, splat_tmp_d, &ab);
         /* the dispatch binds each argument to a rooted temp of its own:
            an element's handle is held there, with no second root */
         else emit_elem_param(c, pm, k, L.arg[k], splat_tmp_d, splat_at_d, L.gather, 0, &ab);
-        g_self = saved_self;
-        g_self_deref = saved_deref4;
-        g_emitting_class_id = saved_emcls4;
+        cg_self_unbind(sv_sb);
       }
       else {
         /* Default expressions (e.g. `@ivar * 10`) reference the callee's self and
            callee's class, not the caller's. Temporarily redirect both. A value-
            type receiver is a by-value struct, so its ivars dereference with `.`,
            not `->` (without this, `def m(r = @r)` emits `selfval->iv_r`). */
-        int saved_emcls2 = g_emitting_class_id;
-        const char *saved_deref3 = g_self_deref;
-        if (provided < 0) {
-          g_self = selfptr;
-          g_self_deref = comp_ty_value_obj(c, ty_object(cid)) ? "." : "->";
-          if (pm) g_emitting_class_id = pm->class_id;
-        }
+        CgSelfBind sv_sb = provided < 0
+          ? cg_self_bind(selfptr, comp_ty_value_obj(c, ty_object(cid)) ? "." : "->", pm ? pm->class_id : g_emitting_class_id)
+          : (CgSelfBind){ g_self, g_self_deref, g_emitting_class_id };
         /* a provided argument is the caller's expression: a caller local that
            happens to share a parameter's name must not resolve to the temp */
         RenHide pd_h;
@@ -14407,9 +14381,7 @@ else {
         }
         else emit_arg_or_default(c, pm, k, provided, &ab);
         if (provided >= 0) ren_unhide(&pd_h);
-        g_self = saved_self;
-        g_self_deref = saved_deref3;
-        g_emitting_class_id = saved_emcls2;
+        cg_self_unbind(sv_sb);
       }
       TyKind att = p ? p->type : repr_of(c, k < argc ? argv[k] : -1).as_ty;
       if (p && att == TY_UNKNOWN) att = TY_POLY;  /* poly in the callee signature */

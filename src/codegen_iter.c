@@ -2808,13 +2808,13 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
        the carrier (`{ next "n" if c; raise "b" }` did not build) */
     if (nt_kind(nt, nt_paren_single(nt, tl3)) == NK_CallNode && stmts_diverge(c, bbody)) void_tail = 1;
     { Buf tb; memset(&tb, 0, sizeof tb);
-      Buf *svp3 = g_pre; int svi3 = g_indent; g_pre = b; g_indent = 0;
+      CgPre svp3 = cg_pre_enter(b, 0);
       if (void_tail) emit_expr(c, tl3, &tb);
       else if (g_ie_res_poly) emit_boxed(c, tl3, &tb);
       else if (g_ie_next_oint && oint_kind(nx_bt)) emit_oint_expr(c, tl3, nx_bt, &tb);   /* the next-var is the oint */
       else if (nx_bt == TY_STRBUF) emit_strbuf_handle_of(c, tl3, &tb);
       else emit_expr_slot(c, tl3, nx_bt, &tb);
-      g_pre = svp3; g_indent = svi3;
+      cg_pre_leave(svp3);
       if (void_tail) buf_puts(b, "(void)(");
       else buf_printf(b, "%s = ", nxbuf);
       buf_drain_to(&tb, b);
@@ -2861,9 +2861,9 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
     /* the tail's own setup stays inside the splice, after the parameter
        bindings (as the arms below keep it) */
     { Buf tb; memset(&tb, 0, sizeof tb);
-      Buf *svp3 = g_pre; int svi3 = g_indent; g_pre = b; g_indent = 0;
+      CgPre svp3 = cg_pre_enter(b, 0);
       emit_strbuf_handle_of(c, bd3[bn3 - 1], &tb);
-      g_pre = svp3; g_indent = svi3;
+      cg_pre_leave(svp3);
       buf_drain_to(&tb, b);
       }
     buf_puts(b, "; ");
@@ -2905,7 +2905,7 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
        middle of a call's argument list (a proc-forwarded yield's rooted
        argument temp, #4662) */
     { Buf tb; memset(&tb, 0, sizeof tb);
-      Buf *svp3 = g_pre; int svi3 = g_indent; g_pre = b; g_indent = 0;
+      CgPre svp3 = cg_pre_enter(b, 0);
       /* into a boxed slot the tail goes boxed unless it already is one: a
          String mutator on a String held as the shared handle (`buf << x`)
          answered its bytes where the box was read (#8399), and an if or case
@@ -2915,7 +2915,7 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
         emit_boxed(c, bd3[bn3 - 1], &tb);
       else if (ywo) emit_oint_expr(c, bd3[bn3 - 1], want_ty, &tb);
       else emit_expr(c, bd3[bn3 - 1], &tb);
-      g_pre = svp3; g_indent = svi3;
+      cg_pre_leave(svp3);
       buf_drain_to(&tb, b);
       }
     buf_puts(b, "; ");
@@ -2950,9 +2950,9 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
        proc's `f.call(__fwd)` read its parameter's slot ahead of the binding
        when the read was hoisted to the enclosing statement */
     { Buf tb; memset(&tb, 0, sizeof tb);
-      Buf *svp3 = g_pre; int svi3 = g_indent; g_pre = b; g_indent = 0;
+      CgPre svp3 = cg_pre_enter(b, 0);
       emit_boxed(c, bd3[bn3 - 1], &tb);
-      g_pre = svp3; g_indent = svi3;
+      cg_pre_leave(svp3);
       buf_drain_to(&tb, b);
       }
     buf_puts(b, "; ");
@@ -2978,14 +2978,14 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
     }
     if (rd_lbl && rd_head >= bn3 - 1) buf_printf(b, "_redo_%d: ; ", rd_lbl);
     { Buf tb; memset(&tb, 0, sizeof tb);
-      Buf *svp3 = g_pre; int svi3 = g_indent; g_pre = b; g_indent = 0;
+      CgPre svp3 = cg_pre_enter(b, 0);
       if (want_ty == TY_POLY) {
         buf_puts(&tb, "((void)(");
         emit_expr_for_effect(c, bd3[bn3 - 1], &tb);
         buf_puts(&tb, "), sp_box_nil())");
       }
       else emit_unresolved_coerced(c, bd3[bn3 - 1], want_ty, &tb);
-      g_pre = svp3; g_indent = svi3;
+      cg_pre_leave(svp3);
       /* a slot holding its nil beside the value takes the raise's dummy as
          its nil: the raise never returns */
       if (ywo) buf_printf(b, "((void)(%s), %s)", tb.p ? tb.p : "0", oint_nil(want_ty));
@@ -3003,9 +3003,9 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
     }
     if (rd_lbl && rd_head >= bn3 - 1) buf_printf(b, "_redo_%d: ; ", rd_lbl);
     { Buf tb; memset(&tb, 0, sizeof tb);
-      Buf *svp3 = g_pre; int svi3 = g_indent; g_pre = b; g_indent = 0;
+      CgPre svp3 = cg_pre_enter(b, 0);
       emit_oint_expr(c, bd3[bn3 - 1], want_ty, &tb);
-      g_pre = svp3; g_indent = svi3;
+      cg_pre_leave(svp3);
       buf_drain_to(&tb, b);
       }
     buf_puts(b, "; ");
@@ -3024,9 +3024,9 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
     if (block_of_body(c, bbody) >= 0) emit_block_locals_reset(c, block_of_body(c, bbody), b, 0);
     for (int k3 = 0; k3 < bn3 - 1; k3++) emit_stmt(c, bd3[k3], b, 0);
     { Buf tb; memset(&tb, 0, sizeof tb);
-      Buf *svp3 = g_pre; int svi3 = g_indent; g_pre = b; g_indent = 0;
+      CgPre svp3 = cg_pre_enter(b, 0);
       emit_expr(c, bd3[bn3 - 1], &tb);
-      g_pre = svp3; g_indent = svi3;
+      cg_pre_leave(svp3);
       buf_drain_to(&tb, b);
       }
     buf_puts(b, "; ");
@@ -3051,9 +3051,9 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
     }
     if (rd_lbl && rd_head >= bn3 - 1) buf_printf(b, "_redo_%d: ; ", rd_lbl);
     { Buf tb; memset(&tb, 0, sizeof tb);
-      Buf *svp3 = g_pre; int svi3 = g_indent; g_pre = b; g_indent = 0;
+      CgPre svp3 = cg_pre_enter(b, 0);
       emit_expr(c, bd3[bn3 - 1], &tb);
-      g_pre = svp3; g_indent = svi3;
+      cg_pre_leave(svp3);
       buf_drain_to(&tb, b);
       }
     buf_puts(b, "; ");
@@ -3367,9 +3367,9 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
          preludes to g_pre, so both ran once, ahead of the switch, with the
          block parameter not yet bound. */
       for (int j2 = 0; j2 + 1 < dbn; j2++) emit_stmt(c, dbb[j2], &sw, indent + 2);
-      { int svi = g_indent; Buf *svp = g_pre; g_indent = indent + 2; g_pre = &sw;
+      { CgPre svp = cg_pre_enter(&sw, indent + 2);
         Buf vb2; memset(&vb2, 0, sizeof vb2); emit_boxed(c, dbb[dbn - 1], &vb2);
-        g_indent = svi; g_pre = svp;
+        cg_pre_leave(svp);
         emit_indent(&sw, indent + 2);
         buf_printf(&sw, "sp_poly_arr_live_set(_t%d, _t%d, %s);\n", tw, ti2, vb2.p ? vb2.p : "sp_box_nil()");
         free(vb2.p); }
@@ -4661,11 +4661,10 @@ static void emit_filter_body(Compiler *c, int body, int tnv, int tk, int is_rej,
     /* the predicate in its own buffer: a multi-statement terminal (a block
        ending in an if/else expression) lowers its statements through g_pre,
        and they belong inside the loop body, before the verdict */
-    Buf *sp_save = g_pre; int gi_save = g_indent;
-    Buf cpre; memset(&cpre, 0, sizeof cpre); g_pre = &cpre; g_indent = indent + 1;
-    Buf cexpr; memset(&cexpr, 0, sizeof cexpr);
+    Buf cpre = {0}, cexpr = {0};
+    CgPre svp = cg_pre_enter(&cpre, indent + 1);
     emit_cond(c, bb[bn - 1], &cexpr);
-    g_pre = sp_save; g_indent = gi_save;
+    cg_pre_leave(svp);
     buf_drain_to(&cpre, b);
     emit_indent(b, indent + 1);
     buf_printf(b, "_t%d = %s(%s);\n", tk, is_rej ? "!" : "", cexpr.p ? cexpr.p : "0");

@@ -9985,7 +9985,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
   size_t fib_frame_ins = pb->len;
 
   /* Save global emission state */
-  Buf *sv_pre = g_pre; int sv_indent = g_indent;
+  CgPre sv_pre = cg_pre_enter(NULL, 1);
   CgEmitState sv_cg = g_cg;
   EnsureCtx sv_fib_estk[MAX_ENSURE_DEPTH];
   if (g_ensure_depth > 0) memcpy(sv_fib_estk, g_ensure_stack, sizeof(EnsureCtx) * (size_t)g_ensure_depth);
@@ -10000,7 +10000,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
      staged as #exit_value, exactly as a proc outliving its home does. */
   g_proc_return_home = "-1"; g_proc_toplevel_return = 0;
   RenPark ren_sv = ren_park(0);   /* as a proc body: park the caller's renames */
-  g_pre = NULL; g_indent = 1; g_block_id = blk; g_block_nren = 0;
+  g_block_id = blk; g_block_nren = 0;
   /* g_block_param_name is the name of the &block a body calls through
      (`blk.call(x)`, `blk[x]`), which is_block_call splices the active block
      for. A Thread.new / Fiber.new block's own first parameter is not that: it
@@ -10293,7 +10293,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
 
   /* Restore emission state */
   ren_unpark(&ren_sv);
-  g_pre = sv_pre; g_indent = sv_indent;
+  cg_pre_leave(sv_pre);
   g_cg = sv_cg;
   if (g_ensure_depth > 0) memcpy(g_ensure_stack, sv_fib_estk, sizeof(EnsureCtx) * (size_t)g_ensure_depth);
 
@@ -11693,7 +11693,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   buf_printf(&g_proc_protos, "static sp_int _proc_%s(void *_cap, sp_int argc, sp_int *args);\n", pid);
 
   /* Save every emission global: the proc body is a fresh function context. */
-  Buf *sv_pre = g_pre; int sv_indent = g_indent;
+  CgPre sv_pre = { g_pre, g_indent };
   CgEmitState sv_cg = g_cg;
   const char *sv_self = sv_cg.self.self;
   int sv_block = sv_cg.yield.block_id;
@@ -12284,7 +12284,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   free(proc_body_buf.p);
 
   ren_unpark(&ren_sv);
-  g_pre = sv_pre; g_indent = sv_indent;
+  cg_pre_leave(sv_pre);
   g_conv_hold = sv_conv_hold;
   g_cg = sv_cg;
   g_ie_rself_on = sv_rself_on;

@@ -21,10 +21,7 @@ Buf *g_pre = NULL;
 /* SP_COLLECT_ERRORS recovery: in collect mode a codegen gap longjmps back to a
    per-unit recovery point armed by the output driver (codegen.c), so one run
    surfaces every unsupported construct instead of aborting on the first. */
-jmp_buf g_unsup_recover;
-int g_unsup_armed = 0;
-int g_unsup_probe = 0;   /* silent emittability probe: longjmp without printing/exiting */
-int g_unsup_quiet = 0;   /* a refusal is recorded but not printed: the driver decides (orphan methods) */
+CgUnsupState g_unsup = { .armed = 0 };
 /* Collection is how every compile runs: a refusal stopped the run at the
    first one, and a program brought over from CRuby learned its gaps one
    compile at a time. Now each unit's refusals are reported and the next
@@ -53,7 +50,6 @@ int defer_refusals_at(const Compiler *c, int node) {
   if (defer_refusals()) return 1;
   return c && c->nt && node >= 0 && nt_file_defers(c->nt, (int)nt_int(c->nt, node, "node_file", -1));
 }
-int g_deferred_diags = 0;
 int collect_emit_anyway(void) {
   static int v = -1;
   if (v < 0) v = getenv("SP_COLLECT_ERRORS") ? 1 : 0;
@@ -76,9 +72,7 @@ int refusals_go_on(void) { return collect_emit_anyway() || emit_types_on(); }
    dispatched, whether a block was inlined. Kept only under --emit-types;
    a stamp anywhere else is a no-op, so the emitters say what they did
    without paying for it. */
-unsigned char *g_ndecide = NULL;
-int g_ndecide_cap = 0;
-int g_nd_call_id = -1;
+CgNdState g_nd = { .call_id = -1 };
 void nd_stamp(int id, int kind) {
   static int on = -1;
   if (on < 0) on = g_opt_emit_types != NULL;
@@ -92,14 +86,6 @@ void nd_stamp(int id, int kind) {
   }
   g_ndecide[id] = (unsigned char)kind;
 }
-/* The def a call was bound to, per node: "Owner#name" / "Owner.name" for a
-   method in a class, the bare name for a top-level def; a switch's arms
-   accumulate in arm order, comma-separated (a class name carries no comma).
-   A consumer resolving go-to-definition took the first DefNode of that name,
-   wrong whenever two classes define it (#4557). Same gate as nd_stamp. */
-char **g_ndtarget = NULL;
-int g_ndtarget_cap = 0;
-
 /* --plan-check for user-method calls (#7100): the method codegen bound a
    call to, compared with the one inference bound it to (c->ucall_inf), per
    node. A node's observations accumulate (a switch stamps one per arm, a
@@ -1621,9 +1607,7 @@ int emit_self_class_body(Compiler *c, int id) {
 int ie_nil_ivar_read(Compiler *c, int node) {
   return g_ie_nil_ivars && ie_class_of(c, node) < 0;
 }
-int g_redo_stack[64];
-int g_redo_pending = 0;
-int g_redo_owner[64];
+CgRedoState g_redo;
 /* What stands open where each label is placed: frames, ensure regions, rescue clauses. */
 static int g_redo_exc_base[64], g_redo_ensure_base[64], g_redo_rescue_base[64];
 /* Opens a redo label for the body `owner` and answers it; 0 when the stack is full. */
@@ -1721,7 +1705,7 @@ int proc_lost_yield_enter(Compiler *c, int outer_block, Scope *bs) {
 /* C expression for the non-lambda proc's captured break-home serial. */
 /* The CallNode id currently being emitted as the inner (unwrapped) call of its
    own break wrapper, so the wrapper is not re-entered recursively. */
-int g_face_live_recv = -1, g_face_live_box = 0, g_face_live_used = 0;
+CgFaceLive g_face_live = { .recv = -1 };
 /* The TyKind of the slot g_result_var names, so a tail value can be checked
    against it (a diverging call may carry an unrelated C type). */
 /* Non-lambda proc `return` support. While emitting a method that owns a
@@ -1856,7 +1840,7 @@ Buf g_procs;
 Buf g_proc_protos;
 Buf g_pd_protos;
 Buf g_pd_defs;
-char **g_re_src; int *g_re_flg; int g_re_count, g_re_cap;
+CgRegexTable g_re;
 int re_engine_flags(int pf) {
   int f = 0;
   if (pf & NT_RE_IGNORE_CASE) f |= 1;
@@ -2214,7 +2198,7 @@ int bigl_shift_text(Compiler *c, int call, char *out, size_t cap) {
   return 1;
 }
 CgProgFlags g_cgp = { .tu_poly_values = 1 };
-int g_sub_bang_id = -1, g_sub_bang_tm = 0;
+CgSubBang g_sub_bang = { .id = -1 };
 /* A value written into a TYPED array's element slot. A value decided at
    run time (poly) goes through the element check, which stores its own kind
    and refuses a foreign one with TypeError rather than coercing it (#4481);
@@ -4923,10 +4907,9 @@ static int const_recv_hold(Compiler *c, int id, Buf *b, int *holds_slot, int stm
   /* the receiver's own prelude (`l.class` holds l in a temp) goes ahead of
      the pointer; a statement has no prelude buffer of its own */
   Buf slot = {0}, own = {0};
-  Buf *sv_pre = g_pre; int sv_ind = g_indent;
-  if (!g_pre || local_pre) { g_pre = &own; g_indent = 0; }
+  CgPre sv_pre = (!g_pre || local_pre) ? cg_pre_enter(&own, 0) : (CgPre){ g_pre, g_indent };
   emit_constant_slot(c, r, &slot);
-  g_pre = sv_pre; g_indent = sv_ind;
+  cg_pre_leave(sv_pre);
   if (own.p) buf_puts(b, own.p);
   if (on_class) buf_puts(b, "sp_String");
   else emit_ctype(c, lv->type, b);
@@ -9230,12 +9213,10 @@ void emit_oint_truthy(Compiler *c, int node, TyKind t, Buf *b) {
    since nothing runs between them. g_ck_node names the node, g_ck_op the
    operator (NULL: the plain consumer's TypeError); the emitter sets
    g_ck_done when it took the offer. */
-int g_ck_node = -1;
-const char *g_ck_op = NULL;
+CgCheckOp g_ck = { .node = -1 };
 /* g_ck_op naming an arithmetic operator's right operand: sp_oint_opnd's
    coercion TypeError (sp_*Array_get_opnd) */
 const char g_ck_opnd[] = "(operand)";
-int g_ck_done = 0;
 
 /* The oint of `node` unwrapped at once: an operator's receiver (`op`,
    sp_oint_val's NoMethodError), a strict argument (op NULL, sp_oint_arg's
@@ -9244,11 +9225,11 @@ int g_ck_done = 0;
    read; anything else is the unwrap around its oint. */
 void emit_oint_unwrap_ck(Compiler *c, int node, TyKind t, const char *op, Buf *b) {
   Buf side; memset(&side, 0, sizeof side);
-  int sv_n = g_ck_node, sv_d = g_ck_done; const char *sv_o = g_ck_op;
-  g_ck_node = node; g_ck_op = op; g_ck_done = 0;
+  CgCheckOp sv_ck = g_ck;
+  g_ck = (CgCheckOp){ node, op, 0 };
   emit_oint_expr(c, node, t, &side);
-  int done = g_ck_done;
-  g_ck_node = sv_n; g_ck_op = sv_o; g_ck_done = sv_d;
+  int done = g_ck.done;
+  g_ck = sv_ck;
   if (done) buf_puts(b, side.p ? side.p : "0");
   else if (op == g_ck_opnd) buf_printf(b, "%s(%s)", t == TY_FLOAT ? "sp_ofloat_opnd" : "sp_oint_opnd", side.p ? side.p : "");
   else if (op) buf_printf(b, "%s(%s, \"%s\")", oint_val(t), side.p ? side.p : "", op);

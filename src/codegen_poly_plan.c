@@ -485,8 +485,7 @@ static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind re
        them where a dispatcher's own def, which nothing calls, has none */
     Scope *cs9 = &c->scopes[pfi9 >= 0 ? pfi9 : mi];
     if (cs9->nparams > 0) {
-      const char *saved_self = g_self;
-      const char *saved_deref = g_self_deref;
+      CgSelfBind sv_sb = { g_self, g_self_deref, g_emitting_class_id };
       char selfpbuf[320];  /* stack-local: nested inlines each need their own receiver buffer */
       /* A default reads the receiver's ivars as `<self><deref><iv>`, so
          the receiver is parenthesized: a bare cast binds looser than
@@ -514,7 +513,6 @@ static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind re
          types when that is the symbol called (#4492) */
       Scope *ds = &c->scopes[pfi9 >= 0 ? pfi9 : mi];
       /* and their bare calls are the callee class's methods */
-      int saved_cls = g_emitting_class_id;
       g_emitting_class_id = ds->class_id;
       /* a default reading an earlier parameter: each argument is bound to
          a rooted local in order (ctor_arm_arg), which a later default reads
@@ -542,7 +540,7 @@ static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind re
         g_nren = pd_base;
         g_pre = sv_pre9;
       }
-      g_self = saved_self; g_self_deref = saved_deref; g_emitting_class_id = saved_cls;
+      cg_self_unbind(sv_sb);
     }
     /* self is always the first argument here, so a zero-param method
        still needs the separator the helper only adds after a real
@@ -928,10 +926,9 @@ static void emit_poly_user_arm_call(Compiler *c, int id, const PolyUserArgs *U, 
      Its defaults also need the value form for their ivar reads. */
   buf_printf(&cb, "%s(%s%s", mc_method(c, &c->scopes[target]),
              c->classes[defcls].is_value_type ? "*" : "", self_arg);
-  const char *saved_self = g_self;
   /* the defaults below read ivars off this receiver, whatever the
      calling scope's own self is; a by-value class is the value form */
-  const char *saved_deref = g_self_deref;
+  CgSelfBind sv_sb = { g_self, g_self_deref, g_emitting_class_id };
   char default_self[340];
   snprintf(default_self, sizeof default_self, "%s", self_arg);
   if (self_is_struct && c->classes[defcls].is_value_type) {
@@ -939,10 +936,10 @@ static void emit_poly_user_arm_call(Compiler *c, int id, const PolyUserArgs *U, 
     g_self_deref = ".";
   }
   else if (self_is_struct) g_self_deref = "->";
-  Buf pdpre; memset(&pdpre, 0, sizeof pdpre);
+  Buf pdpre = {0};
   emit_poly_arm_args(c, method, &c->scopes[target], layout, args, default_self, ", ", &pdpre, &cb);
   arg_layout_free(layout);
-  g_self = saved_self; g_self_deref = saved_deref;
+  cg_self_unbind(sv_sb);
   method = &c->scopes[mi];
   if (method->nparams == 0 && method->blk_param &&
       method->blk_param[0] && !method->yields)

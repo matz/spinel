@@ -2132,18 +2132,18 @@ void emit_expr(Compiler *c, int id, Buf *b) {
   }
   else {
     /* a plain consumer of an element read: the read may unwrap itself */
-    int sv_n = g_ck_node, sv_d = g_ck_done; const char *sv_o = g_ck_op;
-    if (wrap_arg) { g_ck_node = id; g_ck_op = NULL; g_ck_done = 0; }
+    CgCheckOp sv_ck = g_ck;
+    if (wrap_arg) g_ck = (CgCheckOp){ id, NULL, 0 };
     MtabMark mt_was = mtab_push(c, id);
     emit_expr_node(c, id, ob);
     mtab_pop(c, mt_was);
-    if (wrap_arg && g_ck_done && ob == &side) {
+    if (wrap_arg && g_ck.done && ob == &side) {
       buf_puts(b, side.p ? side.p : "0"); free(side.p);
-      g_ck_node = sv_n; g_ck_op = sv_o; g_ck_done = sv_d;
+      g_ck = sv_ck;
       g_oint_read = 0; g_expr_depth--;
       return;
     }
-    if (wrap_arg) { g_ck_node = sv_n; g_ck_op = sv_o; g_ck_done = sv_d; }
+    if (wrap_arg) g_ck = sv_ck;
   }
   if (ob == &side) {
     /* a diverging text (a raise token) carries the plain default: it is

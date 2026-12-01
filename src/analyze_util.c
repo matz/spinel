@@ -3463,6 +3463,32 @@ const char *const_get_resolve_at(Compiler *c, int id, int rk, const char *cgn, i
   *cls = ocls;
   return ok;
 }
+/* The constant `R.const_get(:K)` with a literal name reads (an arm of a
+   run-time name's too), or NULL: a class or module K (its class in *cls),
+   a K R does not see, or an own-only `const_get(:K, false)` past R's own
+   constants (const_get_own_arg: `nil` too, for a program class, IO and File). */
+LocalVar *const_get_literal_const(Compiler *c, int id, int *cls) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver"), argc = 0;
+  const int *argv = nt_call_args(nt, id, &argc);
+  *cls = -1;
+  if (recv < 0 || argc < 1) return NULL;
+  NodeKind k = nt_kind(nt, argv[0]);
+  const char *cgn = k == NK_SymbolNode ? nt_str(nt, argv[0], "value") : k == NK_StringNode ? nt_str(nt, argv[0], "content") : NULL;
+  if (!cgn) return NULL;
+  int rk = const_get_recv_class_for(c, id, recv, cgn);
+  /* const_get(name, false) searches only the receiver's own constants, so an
+     inherited one is a NameError, not that constant (#3762) */
+  if (const_get_own_arg(c, recv, argv, argc, cgn, rk) && rk != CG_NONE && !const_owned_by_class(c, rk, cgn) &&
+      !builtin_io_const_own(c, recv, cgn))
+    return NULL;
+  int kc = -1;
+  const char *key = const_get_resolve_at(c, id, rk, cgn, &kc);
+  if (!key && kc >= 0) { *cls = kc; return NULL; }
+  /* a leaf the receiver does not see is a NameError (cg_flat_seen) */
+  if (!key && !cg_flat_seen(c, rk, cgn)) return NULL;
+  return comp_const(c, key ? key : cgn);
+}
 /* Does the program know constant N, for `R.const_defined?(:N)` (R's class,
    CG_NONE for none): a constant or class keyed N, a wellknown one, or the
    class R's const_get finds under a qualified key. A named receiver the

@@ -8192,29 +8192,16 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
   /* const_get(:K) with a literal name resolves to the constant's type (codegen
      emits cst_<K>); a literal name that does not resolve raises NameError at
      runtime, so its value type is poly. A dynamic name is left unresolved. */
-  if (sp_streq(name, "const_get") && recv >= 0 && argc >= 1) {
-    NodeKind cgt_k = nt_kind(nt, argv[0]);
-    const char *cgn = NULL;
-    if (cgt_k == NK_SymbolNode) cgn = nt_str(nt, argv[0], "value");
-    else if (cgt_k == NK_StringNode) cgn = nt_str(nt, argv[0], "content");
-    /* const_get(name, false) searches only the receiver's own constants, so an
-       inherited one is a NameError, not that constant's type (#3762) */
-    int cg_rk = cgn ? const_get_recv_class_for(c, id, recv, cgn) : CG_NONE;
-    if (cgn && const_get_own_arg(c, recv, argv, argc, cgn, cg_rk)) {
-      if (cg_rk != CG_NONE && !const_owned_by_class(c, cg_rk, cgn) && !builtin_io_const_own(c, recv, cgn)) { *out = TY_POLY; return 1; }
-    }
+  if (sp_streq(name, "const_get") && recv >= 0 && argc >= 1 &&
+      (nt_kind(nt, argv[0]) == NK_SymbolNode ? nt_str(nt, argv[0], "value") != NULL
+                                             : nt_kind(nt, argv[0]) == NK_StringNode && nt_str(nt, argv[0], "content"))) {
     /* a CLASS or module name answers the class object itself (#3969) --
        unless a value constant of that leaf is the receiver's own */
     int cg_cls = -1;
-    const char *cgk = cgn ? const_get_resolve_at(c, id, cg_rk, cgn, &cg_cls) : NULL;
-    if (cgn && cg_cls >= 0 && !cgk) { *out = TY_CLASS; return 1; }
-    /* a leaf the receiver does not see is a NameError (cg_flat_seen) */
-    if (cgn && !cgk && !cg_flat_seen(c, cg_rk, cgn)) { *out = TY_POLY; return 1; }
-    if (cgn) {
-      LocalVar *cv = comp_const(c, cgk ? cgk : cgn);
-      if (cv && cv->type != TY_UNKNOWN) { *out = cv->type; return 1; }
-      { *out = TY_POLY; return 1; }
-    }
+    LocalVar *cv = const_get_literal_const(c, id, &cg_cls);
+    if (cg_cls >= 0) { *out = TY_CLASS; return 1; }
+    *out = cv && cv->type != TY_UNKNOWN ? cv->type : TY_POLY;
+    return 1;
   }
   if (sp_streq(name, "nil?") && recv >= 0 && argc == 0) { *out = TY_BOOL; return 1; }
   /* A generated READER of this name owns it on a concrete object, as it does

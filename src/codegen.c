@@ -21085,8 +21085,19 @@ int class_builtin_superclass(Compiler *c, int i) {
         if (!pn || !sp_streq(pn, "Thread")) sc_nm = NULL;
       }
     }
-    if (sc_nm) { int bid = builtin_class_id(sc_nm); if (bid != 0) builtin_par = bid; }
-    if (builtin_par == -116 && elab_is_recorded(c)) {
+    /* For a qualified constant path (e.g., M::Hash = ::BasicObject), resolve through
+       the load record first so the leaf name does not shadow a core alias. */
+    int resolved_core = 0;
+    if (!sc_top && !exc_nm && elab_is_recorded(c)) {
+      int core = -1;
+      (void)elab_class_ref_at(c, sc_node, &core);
+      if (core >= 0) {
+        int bid = builtin_class_id(core_class_name(core));
+        if (bid != 0) { builtin_par = bid; resolved_core = 1; }
+      }
+    }
+    if (!resolved_core && sc_nm) { int bid = builtin_class_id(sc_nm); if (bid != 0) builtin_par = bid; }
+    if (!resolved_core && builtin_par == -116 && elab_is_recorded(c)) {
       int core = -1;
       (void)elab_class_ref_at(c, sc_node, &core);
       if (core >= 0) {

@@ -6182,15 +6182,15 @@ int class_is_blank_slate(Compiler *c, int ci) {
     }
     bs_c = c; bs_shape = shape; bs_ver = c->nt->version; bs_nclasses = c->nclasses;
     bs_any = 0;
-    /* Pre-check direct BasicObject roots once per shape/version epoch. */
+    /* Pre-check BasicObject roots once per shape/version epoch (O(N) via load record). */
+    if (rec && c->nclasses > 0) elab_fill_basic_roots(c, bs_val);
+    else if (c->nclasses > 0) memset(bs_val, -1, (size_t)c->nclasses);
     for (int k = 0; k < c->nclasses; k++) {
-      int r = rec ? elab_class_is_basic_root(c, k) : ELAB_UNKNOWN;
-      if (r == ELAB_YES) { bs_val[k] = 1; bs_any = 1; continue; }
-      if (r == ELAB_NO) { bs_val[k] = 0; continue; }
+      if (bs_val[k] == 1) { bs_any = 1; continue; }
+      if (bs_val[k] == 0) continue;
       int sc = class_def_super(c->nt, c->classes[k].def_node);
       const char *sn = sc >= 0 ? key_name(c, sc) : NULL;
       if (sn && is_basic_object_name(sn)) { bs_val[k] = 1; bs_any = 1; }
-      else bs_val[k] = -1;
     }
   }
   if (!bs_any) return 0;

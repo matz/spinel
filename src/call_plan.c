@@ -17815,7 +17815,10 @@ static void ver_main_undef_guards(Compiler *c) {
   for (int id = 0, n0 = nt->count; id < n0; id++) {
     const char *name = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
     if (!name || !ct_main_builtin_undef(c, id, name)) continue;
-    if (!par) par = du_parent_map(nt);
+    if (!par) {
+      par = du_parent_map(nt);
+      if (!par) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    }
     /* (No two such calls share a top: one runs on main, receiverless or on
        self (ct_runs_on_main), so it is the innermost call of its receiver
        chain, and a chain holds one. A guard replaces only its own top in

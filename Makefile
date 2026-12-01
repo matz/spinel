@@ -635,10 +635,11 @@ endif
 # word boundaries, without the case, type and property tables (a category or
 # an emoji property is then refused).
 RE_CASE_FLAGS ?=
+RT_WERROR = -Werror=implicit-function-declaration -Werror=return-type
 
 build/regexp/%.o: lib/regexp/%.c $(RE_HDRS)
 	@mkdir -p build/regexp
-	$(CC) -c $(COPT) $(SEC_FLAGS) $(RE_CASE_FLAGS) -Ilib/regexp -Ilib/regexp/shim $< -o $@
+	$(CC) -c $(COPT) $(SEC_FLAGS) $(RE_CASE_FLAGS) $(RT_WERROR) -Ilib/regexp -Ilib/regexp/shim $< -o $@
 
 # lib/spinel_rt_responds_generated.h is a plain filename here, not part of
 # the $(wildcard ...) above: on a from-clean build it does not exist yet
@@ -664,7 +665,7 @@ RT_HDRS = $(wildcard lib/*.h lib/*.inc lib/regexp/*.h lib/regexp/*.inc lib/regex
 # depended on the whole header set; this is the same answer for this half.
 build/%.o: lib/%.c $(RT_HDRS)
 	@mkdir -p build
-	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) -Ilib $< -o $@
+	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(RT_WERROR) -Ilib $< -o $@
 
 
 # Bundled carried-C spin packages (Path B): compiled standalone, NOT into the
@@ -680,15 +681,15 @@ PKG_CPPFLAGS_ffi = $(LIBFFI_CPPFLAGS)
 PKG_NATIVE_PKGS = json openssl ffi stringio strscan base64 tmpdir etc syslog pty zlib
 define PKG_OBJ_RULES
 packages/$(1)/sp_$(1).o: packages/$(1)/sp_$(1).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
-	$$(CC) -c $$(COPT) -Wno-all $$(SEC_FLAGS) $$(PKG_CPPFLAGS_$(1)) -Ilib -Ipackages/$(1) $$< -o $$@
+	$$(CC) -c $$(COPT) -Wno-all $$(SEC_FLAGS) $$(RT_WERROR) $$(PKG_CPPFLAGS_$(1)) -Ilib -Ipackages/$(1) $$< -o $$@
 packages/$(1)/sp_$(1)_mt.o: packages/$(1)/sp_$(1).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
-	$$(CC) -c $$(COPT) -Wno-all $$(SEC_FLAGS) $$(PKG_MT_FLAGS) $$(PKG_CPPFLAGS_$(1)) -Ilib -Ipackages/$(1) $$< -o $$@
+	$$(CC) -c $$(COPT) -Wno-all $$(SEC_FLAGS) $$(RT_WERROR) $$(PKG_MT_FLAGS) $$(PKG_CPPFLAGS_$(1)) -Ilib -Ipackages/$(1) $$< -o $$@
 endef
 $(foreach p,$(PKG_NATIVE_PKGS),$(eval $(call PKG_OBJ_RULES,$(p))))
 
 build/sp_cold.o: lib/sp_cold.c $(RT_HDRS)
 	@mkdir -p build
-	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) -Ilib -Ilib/regexp -Ilib/regexp/shim lib/sp_cold.c -o build/sp_cold.o
+	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(RT_WERROR) -Ilib -Ilib/regexp -Ilib/regexp/shim lib/sp_cold.c -o build/sp_cold.o
 
 SP_RT_LIB = lib/libspinel_rt.a
 
@@ -771,66 +772,38 @@ cext-exceptions-test: lib/libspinel_cext_rt.a build/cext/host.c
 $(SP_RT_LIB): $(RE_OBJ) $(addprefix build/,$(addsuffix .o,$(RT_MEMBERS))) $(PLATFORM_OBJ)
 	$(AR_DET) ar rcs $@ $^
 
+# Generate compile + archive rules for a runtime archive variant:
+# $(1)=archive, $(2)=objdir, $(3)=copt, $(4)=defs, $(5)=extra_members, $(6)=platform_objs
+# Specific regexp pattern rule precedes generic lib rule for GNU Make 3.81 (macOS).
+define RT_VARIANT_RULES
+$(2)/regexp/%.o: lib/regexp/%.c $$(RE_HDRS)
+	@mkdir -p $$(@D)
+	$$(CC) -c $(3) $$(SEC_FLAGS) $$(RE_CASE_FLAGS) $(4) $$(RT_WERROR) -Ilib/regexp -Ilib/regexp/shim $$< -o $$@
+$(2)/%.o: lib/%.c $$(RT_HDRS)
+	@mkdir -p $$(@D)
+	$$(CC) -c $(3) -Wno-all $$(SEC_FLAGS) $(4) $$(RT_WERROR) -Ilib -Ilib/regexp -Ilib/regexp/shim $$< -o $$@
+$(1): $$(patsubst lib/regexp/%.c,$(2)/regexp/%.o,$$(RE_SRC)) $$(addprefix $(2)/,$$(addsuffix .o,$$(RT_MEMBERS) $(5))) $(6)
+	$$(AR_DET) ar rcs $$@ $$^
+endef
+
 # ---- Threaded runtime variant (-DSP_THREADS) ----
 # Same sources, compiled with -DSP_THREADS, linked when the program uses
 # Thread/Mutex/Queue/... (see codegen's SPINEL_USES_THREADS marker and the
-# archive selection in src/main.c). Phase 0 has no SP_THREADS #ifdefs yet, so it
-# is functionally identical today; it is the linchpin for Phase 1 parallelism
-# (per-worker __thread GC state, locks, real OS workers) without touching the
-# byte-identical single-threaded path. -ftls-model=initial-exec keeps the
-# eventual per-worker TLS reads a single segment-relative load.
+# archive selection in src/main.c). -ftls-model=initial-exec keeps per-worker
+# TLS reads a single segment-relative load.
 SP_RT_MT_LIB = lib/libspinel_rt_mt.a
 MT_DEF = -DSP_THREADS -ftls-model=initial-exec
-
-# Specific rule before generic: GNU Make 3.81 (macOS system make) picks the
-# first matching pattern rule, not the shortest-stem one (3.82+).
-build/mt/regexp/%.o: lib/regexp/%.c $(RE_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c $(COPT) $(SEC_FLAGS) $(MT_DEF) -Ilib/regexp -Ilib/regexp/shim $< -o $@
-
-build/mt/%.o: lib/%.c $(RT_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(MT_DEF) -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
-
 RE_MT_OBJ = $(patsubst lib/regexp/%.c,build/mt/regexp/%.o,$(RE_SRC))
-
-$(SP_RT_MT_LIB): $(RE_MT_OBJ) $(addprefix build/mt/,$(addsuffix .o,$(RT_MEMBERS))) $(PLATFORM_MT_OBJ)
-	$(AR_DET) ar rcs $@ $^
+$(eval $(call RT_VARIANT_RULES,$(SP_RT_MT_LIB),build/mt,$$(COPT),$$(MT_DEF),,$$(PLATFORM_MT_OBJ)))
 
 # ---- Runtime variants for --gc=none (-DSP_GC_NONE) ----
-# The same sources, compiled as the program's own TU is under --gc=none
-# (src/codegen.c defines SP_GC_NONE there): the root macros in lib/sp_gc.h
-# are empty, the write barrier is the store alone, and the allocators ask
-# for no collection, since none runs. Linked when the C carries codegen's
-# SPINEL_GC_NONE marker (src/main.c), one per threading variant; the C
-# extension archives have no such variant. lib/sp_gc_none.c, in these
-# archives only, defines the markers as nothing for an object built with
-# the collector that links them (a package's native object) (#10699).
+# lib/sp_gc_none.c, in these archives only, defines the markers as nothing for
+# an object built with the collector that links them (a package's native object) (#10699).
 NOGC_DEF = -DSP_GC_NONE
 SP_RT_NOGC_LIB = lib/libspinel_rt_nogc.a
 SP_RT_MT_NOGC_LIB = lib/libspinel_rt_mt_nogc.a
-
-build/nogc/regexp/%.o: lib/regexp/%.c $(RE_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c $(COPT) $(SEC_FLAGS) $(NOGC_DEF) -Ilib/regexp -Ilib/regexp/shim $< -o $@
-
-build/nogc/%.o: lib/%.c $(RT_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(NOGC_DEF) -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
-
-build/mt-nogc/regexp/%.o: lib/regexp/%.c $(RE_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c $(COPT) $(SEC_FLAGS) $(MT_DEF) $(NOGC_DEF) -Ilib/regexp -Ilib/regexp/shim $< -o $@
-
-build/mt-nogc/%.o: lib/%.c $(RT_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(MT_DEF) $(NOGC_DEF) -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
-
-$(SP_RT_NOGC_LIB): $(patsubst lib/regexp/%.c,build/nogc/regexp/%.o,$(RE_SRC)) $(addprefix build/nogc/,$(addsuffix .o,$(RT_MEMBERS) sp_gc_none)) $(PLATFORM_OBJ)
-	$(AR_DET) ar rcs $@ $^
-
-$(SP_RT_MT_NOGC_LIB): $(patsubst lib/regexp/%.c,build/mt-nogc/regexp/%.o,$(RE_SRC)) $(addprefix build/mt-nogc/,$(addsuffix .o,$(RT_MEMBERS) sp_gc_none)) $(PLATFORM_MT_OBJ)
-	$(AR_DET) ar rcs $@ $^
+$(eval $(call RT_VARIANT_RULES,$(SP_RT_NOGC_LIB),build/nogc,$$(COPT),$$(NOGC_DEF),sp_gc_none,$$(PLATFORM_OBJ)))
+$(eval $(call RT_VARIANT_RULES,$(SP_RT_MT_NOGC_LIB),build/mt-nogc,$$(COPT),$$(MT_DEF) $$(NOGC_DEF),sp_gc_none,$$(PLATFORM_MT_OBJ)))
 
 # ---- --exceptions=abort runtime (-DSP_EXC_ABORT) ----
 # A host program built with --exceptions=abort: no setjmp/longjmp, a raise
@@ -841,10 +814,10 @@ SP_RT_NOEXC_LIB = lib/libspinel_rt_noexc.a
 SP_RT_NOEXC_REPORT_LIB = lib/libspinel_rt_noexc_report.a
 build/noexc/%.o: lib/%.c $(RT_HDRS)
 	@mkdir -p $(@D)
-	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) -DSP_EXC_ABORT -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
+	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(RT_WERROR) -DSP_EXC_ABORT -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
 build/noexc-report/%.o: lib/%.c $(RT_HDRS)
 	@mkdir -p $(@D)
-	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) -DSP_EXC_ABORT -DSP_EXC_ABORT_REPORT -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
+	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(RT_WERROR) -DSP_EXC_ABORT -DSP_EXC_ABORT_REPORT -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
 $(SP_RT_NOEXC_LIB): $(RE_OBJ) $(addprefix build/noexc/,$(addsuffix .o,$(RT_MEMBERS))) $(PLATFORM_OBJ)
 	$(AR_DET) ar rcs $@ $^
 $(SP_RT_NOEXC_REPORT_LIB): $(RE_OBJ) $(addprefix build/noexc-report/,$(addsuffix .o,$(RT_MEMBERS))) $(PLATFORM_OBJ)
@@ -852,53 +825,21 @@ $(SP_RT_NOEXC_REPORT_LIB): $(RE_OBJ) $(addprefix build/noexc-report/,$(addsuffix
 
 # ---- Position-independent runtime (-fPIC) ----
 # The same sources, compiled -fPIC, for a library (--ext-init/--ext-entry)
-# a host loads as a shared object: a Python ctypes, Swift or C# host, or a
-# C one through dlopen. The regular archive is built for an executable, and
-# `cc -shared` refuses its relocations ("relocation R_X86_64_PC32 against
-# symbol ... can not be used when making a shared object; recompile with
-# -fPIC"). Opt-in, as the C extension runtime is: `make runtime-pic` builds
-# it and the threaded one below.
+# a host loads as a shared object (`make runtime-pic`).
 SP_RT_PIC_LIB = lib/libspinel_rt_pic.a
 PIC_DEF = -fPIC
-
-build/pic/regexp/%.o: lib/regexp/%.c $(RE_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c $(COPT) $(SEC_FLAGS) $(RE_CASE_FLAGS) $(PIC_DEF) -Ilib/regexp -Ilib/regexp/shim $< -o $@
-
-build/pic/%.o: lib/%.c $(RT_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(PIC_DEF) -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
-
-$(SP_RT_PIC_LIB): $(patsubst lib/regexp/%.c,build/pic/regexp/%.o,$(RE_SRC)) $(addprefix build/pic/,$(addsuffix .o,$(RT_MEMBERS))) $(PLATFORM_OBJ)
-	$(AR_DET) ar rcs $@ $^
+$(eval $(call RT_VARIANT_RULES,$(SP_RT_PIC_LIB),build/pic,$$(COPT),$$(PIC_DEF),,$$(PLATFORM_OBJ)))
 
 .PHONY: runtime-pic
 runtime-pic: $(SP_RT_PIC_LIB)
 
-# The threaded runtime the same way, and a library that uses threads is
-# compiled with -DSP_THREADS -fPIC to link it. Not -ftls-model=initial-exec,
-# as MT_DEF has it: an object a host dlopens gets only the loader's small
-# static TLS surplus for that model, and this runtime's TLS is about 600 KB
-# a thread (sp_gc_roots alone is 512 KB). The general-dynamic model -fPIC
-# implies costs a call to __tls_get_addr per function that reads TLS: an
-# allocating entry ran about 25% more instructions than the same kernel in
-# an executable. TLSDESC (-mtls-dialect=gnu2) ran more still on a module
-# loaded with dlopen, and hidden TLS symbols saved 3%. MT_PIC_TLS passes a
-# dialect of one's own.
+# The threaded PIC runtime (-DSP_THREADS -fPIC, without -ftls-model=initial-exec,
+# since dlopen'd modules get only a small static TLS surplus). MT_PIC_TLS passes
+# a TLS dialect override if desired.
 SP_RT_MT_PIC_LIB = lib/libspinel_rt_mt_pic.a
 MT_PIC_TLS ?=
 MT_PIC_DEF = -DSP_THREADS -fPIC $(MT_PIC_TLS)
-
-build/mt-pic/regexp/%.o: lib/regexp/%.c $(RE_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c $(COPT) $(SEC_FLAGS) $(RE_CASE_FLAGS) $(MT_PIC_DEF) -Ilib/regexp -Ilib/regexp/shim $< -o $@
-
-build/mt-pic/%.o: lib/%.c $(RT_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(MT_PIC_DEF) -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
-
-$(SP_RT_MT_PIC_LIB): $(patsubst lib/regexp/%.c,build/mt-pic/regexp/%.o,$(RE_SRC)) $(addprefix build/mt-pic/,$(addsuffix .o,$(RT_MEMBERS))) $(PLATFORM_MT_OBJ)
-	$(AR_DET) ar rcs $@ $^
+$(eval $(call RT_VARIANT_RULES,$(SP_RT_MT_PIC_LIB),build/mt-pic,$$(COPT),$$(MT_PIC_DEF),,$$(PLATFORM_MT_OBJ)))
 
 runtime-pic: $(SP_RT_MT_PIC_LIB)
 
@@ -909,9 +850,9 @@ runtime-pic: $(SP_RT_MT_PIC_LIB)
 # it (above), sharing PKG_NATIVE_HDRS and PKG_CPPFLAGS_<p>.
 define PKG_PIC_RULES
 packages/$(1)/sp_$(1)_pic.o: packages/$(1)/sp_$(1).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
-	$$(CC) -c $$(COPT) -Wno-all $$(SEC_FLAGS) $$(PIC_DEF) $$(PKG_CPPFLAGS_$(1)) -Ilib -Ipackages/$(1) $$< -o $$@
+	$$(CC) -c $$(COPT) -Wno-all $$(SEC_FLAGS) $$(RT_WERROR) $$(PIC_DEF) $$(PKG_CPPFLAGS_$(1)) -Ilib -Ipackages/$(1) $$< -o $$@
 packages/$(1)/sp_$(1)_mt_pic.o: packages/$(1)/sp_$(1).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
-	$$(CC) -c $$(COPT) -Wno-all $$(SEC_FLAGS) $$(MT_PIC_DEF) $$(PKG_CPPFLAGS_$(1)) -Ilib -Ipackages/$(1) $$< -o $$@
+	$$(CC) -c $$(COPT) -Wno-all $$(SEC_FLAGS) $$(RT_WERROR) $$(MT_PIC_DEF) $$(PKG_CPPFLAGS_$(1)) -Ilib -Ipackages/$(1) $$< -o $$@
 endef
 $(foreach p,$(patsubst packages/%/,%,$(dir $(BUNDLED_NATIVE_OBJS))),$(eval $(call PKG_PIC_RULES,$(p))))
 BUNDLED_NATIVE_PIC_OBJS = $(BUNDLED_NATIVE_OBJS:.o=_pic.o)
@@ -920,29 +861,11 @@ BUNDLED_NATIVE_MT_PIC_OBJS = $(BUNDLED_NATIVE_OBJS:.o=_mt_pic.o)
 runtime-pic: $(BUNDLED_NATIVE_PIC_OBJS) $(BUNDLED_NATIVE_MT_PIC_OBJS)
 
 # ---- ThreadSanitizer build of the threaded runtime (Phase 1 validation) ----
-# The gate links a threaded test against the mt archive, as the driver does,
-# but uninstrumented, so a race shows only when it corrupts the output. This
-# TSan-instrumented mt archive is the race-checking gate for the
-# real-parallelism work: build a threaded program against it (see scripts/
-# tsan-run.sh) and run -- TSan flags any data race on the shared GC heap, the
-# thread registry, or the run queue. Not built by default (TSan slows the build
-# and the binary); `make tsan-archive` on demand.
+# Not built by default (TSan slows the build and binary); `make tsan-archive` on demand.
 SP_RT_MT_TSAN_LIB = lib/libspinel_rt_mt_tsan.a
 TSAN_DEF = $(MT_DEF) -fsanitize=thread -g
-
-# Specific before generic, as in the mt pair above.
-build/mt-tsan/regexp/%.o: lib/regexp/%.c $(RE_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c -O1 $(SEC_FLAGS) $(TSAN_DEF) -Ilib/regexp -Ilib/regexp/shim $< -o $@
-
-build/mt-tsan/%.o: lib/%.c $(RT_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c -O1 -Wno-all $(SEC_FLAGS) $(TSAN_DEF) -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
-
 RE_MT_TSAN_OBJ = $(patsubst lib/regexp/%.c,build/mt-tsan/regexp/%.o,$(RE_SRC))
-
-$(SP_RT_MT_TSAN_LIB): $(RE_MT_TSAN_OBJ) $(addprefix build/mt-tsan/,$(addsuffix .o,$(RT_MEMBERS)))
-	$(AR_DET) ar rcs $@ $^
+$(eval $(call RT_VARIANT_RULES,$(SP_RT_MT_TSAN_LIB),build/mt-tsan,-O1,$$(TSAN_DEF),, ))
 
 tsan-archive: $(SP_RT_MT_TSAN_LIB)
 

@@ -1685,7 +1685,7 @@ sp_RbVal sp_poly_to_h_m(sp_RbVal v)
                                      : "wrong element type String (expected array)");
     return sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH);
   }
-  sp_raise_nomethod(sp_nomethod_msg("to_h", v));  /* "for true", "for an instance of String", as CRuby words it */
+  return sp_raise_nomethod(sp_nomethod_msg("to_h", v));  /* "for true", "for an instance of String", as CRuby words it */
 }
 
 void sp_kwargs_verify_at(sp_RbVal h, const char *const *allowed, const char *const *required, const char *const *lit, const char *const *unk, int nbefore, int check_unknown)
@@ -7651,7 +7651,7 @@ sp_RbVal sp_poly_to_c_m(sp_RbVal v) {
     return sp_box_complex(z);
   }
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX) return v;
-  sp_raise_nomethod(sp_nomethod_msg("to_c", v));  /* "for true", "for an instance of Array", as CRuby words it */
+  return sp_raise_nomethod(sp_nomethod_msg("to_c", v));  /* "for true", "for an instance of Array", as CRuby words it */
 }
 
 sp_RbVal sp_poly_arr_take(sp_RbVal v, sp_int n) {

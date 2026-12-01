@@ -9120,7 +9120,7 @@ static int poly_arm_probe(Compiler *c, int id, PolyProbeFn fn, void *ctx, Buf *n
   free(pb);
   return ok;
 }
-typedef struct { const char *name; int argc; TyKind ret, bt; int slot_o, box_o; } BuiltinDefaultProbe;
+typedef struct { const char *name; int argc; TyKind ret, bt; int slot_o, box_o, root_mi; } BuiltinDefaultProbe;
 /* The names whose builtin default reads a splatted operand itself: the
    key-list readers, and the line readers (gets, readline: the boxed IO arm
    gathers their separator, limit and `chomp:` from the list at run time). */
@@ -9138,9 +9138,12 @@ static void builtin_default_probe_fn(Compiler *c, int id, void *ctx, Buf *nb) {
      the question records the node's poly type over the view, and the
      emission below answers boxed (boxed again by the arm) */
   pr->box_o = pr->ret == TY_POLY && oint_kind(pr->bt) && node_is_oint(c, id);
+  /* (the program's root method, the default arm's for a value no builtin answers ahead: cplan_root_default) */
+  if (pr->root_mi >= 0)
+    emit_root_reopen_call(c, id, nb, c->nt, nt_ref(c->nt, id, "receiver"), comp_core_class(c, CORE_OBJECT), pr->root_mi);
   /* `to_i(base)` on a kind other than String (whose pre-arm answers it):
      every builtin to_i takes no radix, as the boxed fold answers */
-  if (pr->argc == 1 && sp_streq(pr->name, "to_i") && pr->bt == TY_INT)
+  else if (pr->argc == 1 && is_to_i_name(pr->name) && pr->bt == TY_INT)
     buf_puts(nb, "(sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 1, expected 0)\"), (sp_int)0)");
   else if (pr->slot_o) emit_oint_expr(c, id, pr->ret, nb);
   else if (pr->box_o) emit_oint_expr(c, id, pr->bt, nb);
@@ -9214,7 +9217,7 @@ static int kwh_values_held(const NodeTable *nt, int kwh) {
 }
 static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int argc, const int *argv,
                             const int *atmp, const TyKind *atmp_ty, TyKind ret, TyKind bt, int slot_o,
-                            int omit_block, int gathered, int tv, Buf *nb, char **arm_pre, int *box_o) {
+                            int omit_block, int gathered, int tv, int root_mi, Buf *nb, char **arm_pre, int *box_o) {
   const NodeTable *nt = c->nt;
   int mark = view_mark();
   view_bind_temp(recv, tv);
@@ -9268,7 +9271,7 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
      separator no String can be) drops the arm, not the build -- the call
      never reaches that emitter in a run where the receiver is not the
      builtin. What the emission hoists is captured, for the arm. */
-  BuiltinDefaultProbe pr = { name, argc, ret, bt, slot_o, 0 };
+  BuiltinDefaultProbe pr = { name, argc, ret, bt, slot_o, 0, root_mi };
   /* a forwarded `&b` the builtin leaves unused is left out of its arm, whose
      emitters take the call without one (an_builtin_answer asks the same) */
   int dblk = nt_ref(nt, id, "block");
@@ -9441,7 +9444,7 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
   Buf *nb = calloc(1, sizeof *nb);
   char *arm_pre = NULL;
   int box_o = 0;
-  int ok = bi_default_probe(c, id, recv, name, argc, argv, atmp, atmp_ty, ret, bt, slot_o, omit_block, gathered, tv, nb, &arm_pre, &box_o);
+  int ok = bi_default_probe(c, id, recv, name, argc, argv, atmp, atmp_ty, ret, bt, slot_o, omit_block, gathered, tv, -1, nb, &arm_pre, &box_o);
   Buf ib; memset(&ib, 0, sizeof ib);
   if (ok && nb->p) {
     /* a raise token is no value to box: the test below reads it bare */
@@ -9492,7 +9495,7 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
       Buf *nb2 = calloc(1, sizeof *nb2);
       char *pre2 = NULL;
       int box2 = 0;
-      int ok2 = bi_default_probe(c, id, recv, name, argc, argv, atmp, atmp_ty, ret, bt, slot_o, omit_block, gathered, tv,
+      int ok2 = bi_default_probe(c, id, recv, name, argc, argv, atmp, atmp_ty, ret, bt, slot_o, omit_block, gathered, tv, -1,
                                  nb2, &pre2, &box2);
       nt_node_set_ref((NodeTable *)nt, blk, "body", body);
       if (ok2 && nb2->p && !arm_raises_nomethod_for(nb2->p, name)) own_raise = 0;
@@ -9524,6 +9527,45 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
   else buf_printf(b, " _t%d = %s;", tr, ib.p);
   buf_puts(b, arm_pre ? " } break;" : " break;");
   free(ib.p); free(arm_pre);
+  return 1;
+}
+
+/* The root default of a boxed receiver's dispatch with arguments
+   (cplan_root_default): the program's root method, re-entered with the
+   receiver and the arguments the dispatch holds, for every value but those
+   of the builtin classes that answer the name ahead of Object, which go on
+   to the builtin default after it. Written after the default label:
+   `if (!(<is_a? each>)) { ...; break; }`, unguarded where no builtin class
+   answers ahead. 1 when written; 0 holds the builtin default alone (a
+   splatted argument, a writer's value, an emission that refuses). */
+int emit_poly_root_default(Compiler *c, int id, int recv, const char *name, int argc, const int *argv,
+                           const int *atmp, const TyKind *atmp_ty, TyKind ret, int tv, int tr, Buf *b) {
+  const char *ahead[16];
+  int nahead = 0, mi = cplan_root_default(c, id, ahead, 16, &nahead);
+  if (mi < 0 || recv < 0 || tr < 0 || (argc > 0 && (!atmp || !atmp_ty))) return 0;
+  for (int a = 0; a < argc; a++) if (nt_kind(c->nt, argv[a]) == NK_SplatNode) return 0;
+  Buf *nb = calloc(1, sizeof *nb);
+  char *arm_pre = NULL;
+  int box_o = 0;
+  int ok = bi_default_probe(c, id, recv, name, argc, argv, atmp, atmp_ty, ret, ret, 0, 0, 0, tv, mi, nb, &arm_pre, &box_o);
+  if (!ok || !nb->p) {
+    free(nb->p); free(nb); free(arm_pre);
+    return 0;
+  }
+  char v[32];
+  snprintf(v, sizeof v, "_t%d", tv);
+  buf_puts(b, " ");
+  for (int i = 0; i < nahead; i++) {
+    buf_puts(b, i ? " || " : "if (!(");
+    emit_poly_isa_test(c, ahead[i], v, 0, b);
+  }
+  buf_printf(b, "%s{ %s _t%d = %s; break; }", nahead ? ")) " : "", arm_pre ? arm_pre : "", tr, nb->p);
+  Scope *ms = &c->scopes[mi];
+  TyKind rs = repr_method_ret_storage(ms);
+  int conv = method_is_void(ms) ? PC_VOID : ret == TY_POLY && rs != TY_POLY ? PC_BOX
+           : ret != TY_POLY && rs == TY_POLY ? PC_UNBOX : PC_SAME;
+  if (g_plan_check) pa_observe(PA_USER, PA_KEY_DEFAULT, mi, rs, conv);
+  free(nb->p); free(nb); free(arm_pre);
   return 1;
 }
 

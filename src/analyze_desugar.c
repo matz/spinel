@@ -604,11 +604,13 @@ static int cbody_class_side_answers(Compiler *c, int id, int body, const char *n
          builtin_answers_ahead_of(comp_class_is_module(c, &c->classes[body]) ? "Module" : "Class", nm, "Object");
 }
 /* Does bare call id of name nm, a method the program adds to Object, take
-   self (desugar_bare_object_reopen_calls)? Not in an instance_eval block,
-   whose self is the receiver; elsewhere the class or main the code runs
-   on. */
+   self (desugar_bare_object_reopen_calls)? In an instance_eval block self
+   is the receiver: an instance of a program class, whose own chain is
+   asked first (a blank slate's has no Object method); elsewhere the class
+   or main the code runs on. */
 static int bare_object_reopen_takes_self(Compiler *c, int id, const char *nm, int obj) {
-  if (ie_class_of(c, id) >= 0) return 0;
+  int iec = ie_class_of(c, id);
+  if (iec >= 0) return !class_is_blank_slate(c, iec) && call_target(c, id, iec, nm, 0, NULL) < 0;
   Scope *sc = comp_scope_of(c, id);
   int body = (!sc || !sc->name) ? c->node_cbody[id] : -1, cls = sc ? sc->class_id : -1;
   if (body >= 0 && cbody_class_side_answers(c, id, body, nm)) return 0;
@@ -639,8 +641,9 @@ static int bare_object_reopen_takes_self(Compiler *c, int id, const char *nm, in
    Object's method. Give it self, at the top level too, where self is main,
    and in a class or module body, where self is the class (when neither its
    class methods nor Class's or Module's own answer the name, which CRuby's
-   lookup meets first). A module's method runs on its includer and an
-   instance_eval block on its receiver; both are left as they were. */
+   lookup meets first), and in an instance_eval block on a program class's
+   instance whose chain lacks it. A module's method runs on its includer,
+   and is left as it was. */
 int desugar_bare_object_reopen_calls(Compiler *c) {
   int obj = comp_core_class(c, CORE_OBJECT);
   if (obj < 0) return 0;

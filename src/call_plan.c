@@ -963,6 +963,29 @@ int cplan_arm_object_target(Compiler *c, int call, const char *cls) {
 }
 
 /* See call_plan.h. */
+int cplan_root_default(Compiler *c, int id, const char **ahead, int cap, int *nahead) {
+  const char *name = nt_str(c->nt, id, "name"), *obj = core_class_name(CORE_OBJECT);
+  *nahead = 0;
+  if (!name || nt_ref(c->nt, id, "receiver") < 0 || cplan_builtin_call(c, id)) return -1;
+  /* (the builtin classes whose own method a value of theirs reaches first: the topmost of each such subtree) */
+  const BuiltinClass *r;
+  for (int i = 0; (r = builtin_class_at(i)); i++) {
+    if (!(r->flags & BC_CLASS) || !builtin_answers_first_ahead_of(r->name, name, obj)) continue;
+    if (*nahead >= cap) return -1;
+    ahead[(*nahead)++] = r->name;
+  }
+  /* (a name no builtin has is the dispatch's own default's: Object's method, which the builtin trial lands on) */
+  if (!*nahead && !builtin_answers_ahead_of(obj, name, NULL)) return -1;
+  /* (a blank slate's instance reaches no Object method: its raise is the dispatch's) */
+  for (int k = 0; k < c->nclasses; k++)
+    if (class_is_blank_slate(c, k)) return -1;
+  CallPlan p;
+  cplan_set(&p, -1, -1, UC_NONE, CP_NONE);
+  cplan_root_reopen(c, id, name, obj, CORE_OBJECT, &p);
+  return p.mi < 0 || p.vis_cell || !cplan_root_reopen_call(c, id, &p) ? -1 : p.mi;
+}
+
+/* See call_plan.h. */
 int cplan_reopen_binding(CallPlan p) {
   return p.mi >= 0 && p.via == UC_REOPEN && p.dispatch == CP_DIRECT ? p.mi : -1;
 }
@@ -1899,9 +1922,12 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p) {
     }
     int imi = call_target(c, id, -1, name, CT_INCLUDED, NULL);
     if (imi >= 0) { cplan_set(p, imi, c->scopes[imi].class_id, UC_INCLUDED, CP_DIRECT); return; }
-    /* outside a class method, self reaches a program's own Object method */
+    /* outside a class method, self reaches a program's own Object method (an instance_eval block's self, a blank
+       slate, none: cplan_self_reaches_object) */
     Scope *self = comp_scope_of(c, id);
-    if (!(self && self->is_cmethod)) cplan_root_reopen(c, id, name, self && self->class_id >= 0 ? cplan_builtin_name_of(c, self->class_id) : "Object", CORE_OBJECT, p);
+    if (!(self && self->is_cmethod) && cplan_self_reaches_object(c, ie_class_of(c, id)))
+      cplan_root_reopen(c, id, name, self && self->class_id >= 0 ? cplan_builtin_name_of(c, self->class_id) : "Object",
+                        CORE_OBJECT, p);
     /* ...unless a descendant of self's class overrides it: a switch on
        self's class, Object's method its default */
     if (p->mi >= 0 && p->via == UC_REOPEN && self && cplan_self_root_override(c, id, self->class_id, p->mi)) {
@@ -13144,6 +13170,20 @@ static int cpoly_obj_default_n(Compiler *c, int id, const char *name, int kwh, i
   return 1;
 }
 
+/* The root default emit_poly_root_default writes first in the generic
+   `default:` tail: the program's root method (cplan_root_default) for the
+   values no builtin class answers ahead, the builtin default after it. */
+static void cpoly_root_default_n(Compiler *c, int id, int argc, const int *argv, TyKind ret, int is_setter_val,
+                                 PolyPlan *p, int *cap) {
+  const char *ahead[16];
+  int nahead = 0, mi = is_setter_val ? -1 : cplan_root_default(c, id, ahead, 16, &nahead);
+  if (mi < 0) return;
+  for (int a = 0; a < argc; a++) if (nt_kind(c->nt, argv[a]) == NK_SplatNode) return;
+  Scope *ms = &c->scopes[mi];
+  TyKind rs = repr_method_ret_storage(ms);
+  cpoly_add(p, cap, PA_USER, PA_KEY_DEFAULT, mi, rs, method_is_void(ms) ? PC_VOID : cpoly_conv(ret, rs));
+}
+
 static void cpoly_prearms_n(Compiler *c, int id, const char *name, int argc, const int *argv, TyKind ret,
                             const TyKind *atmp_ty, int kwall_any, int is_setter_val, PolyPlan *p, int *cap) {
   const NodeTable *nt = c->nt;
@@ -13197,6 +13237,7 @@ static void cpoly_prearms_n(Compiler *c, int id, const char *name, int argc, con
       cpoly_str_trial(c, id, name, argc, argv, atmp_ty, ret, p))
     cpoly_trial(p, cap, PT_STR);
   cpoly_cases_n(c, id, name, argc, argv, ret, atmp_ty, &ps, splat_a, p, cap);
+  if (cplan_poly_has_family(p, PB_ND_GENERIC)) cpoly_root_default_n(c, id, argc, argv, ret, is_setter_val, p, cap);
   if (cplan_poly_has_family(p, PB_ND_GENERIC) && !cplan_poly_has_family(p, PB_ND_REPLACE) &&
       !cplan_poly_has_family(p, PB_ND_UPTO) &&
       !cplan_poly_has_family(p, PB_ND_ROUND) && !cplan_poly_has_family(p, PB_ND_NUM) &&

@@ -312,7 +312,9 @@ of a call the record takes to run it at once by its name or its receiver (an
 iterator over a local, `tap`, `then`: `ELAB_BLK_ASSUMED`, a lazy chain's
 name among them) and one given to a method of the program's (`try { }`, which
 may yield at once as well as keep it) keep the answer of their point, as does a
-block the record proves runs at once. Even a kept block keeps its point's
+block the record proves runs at once (an `instance_eval` or `instance_exec`
+block where no method of the program's may take the call, no def of the name
+and no `method_missing`: `ELAB_BLK_NOW`, `elab_program_may_take`). Even a kept block keeps its point's
 answer where its window holds a def of the top-level statement the call stands
 in, or cannot tell (`ELAB_MEET_RECORD` in `elab_call_meet`): a class body
 applies its defs as the statement starts, so a cell would already hold the last

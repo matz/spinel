@@ -188,6 +188,16 @@ int cplan_root_reopen_call(Compiler *c, int id, const CallPlan *p);
    NULL), Object's method of the name, where the arm's re-entered call
    lands (emit_root_reopen_call). */
 int cplan_arm_object_target(Compiler *c, int call, const char *cls);
+/* The program's root method (cplan_root_reopen on Object, live at the call
+   by the record) that boxed receiver call id reaches for a value no arm of
+   its dispatch takes, where a builtin class below Object also answers the
+   name (an IO's puts beside a Kernel reopening's): its poly dispatch's
+   default arm runs it for every value but those of the builtin classes
+   that answer ahead, whose names (the topmost of each subtree, at most cap)
+   go to ahead. -1 where the owner cannot tell: a blank slate the default
+   would reach, a visibility that refuses the call or that only the run
+   tells, or a def the record does not place before the call. */
+int cplan_root_default(Compiler *c, int id, const char **ahead, int cap, int *nahead);
 /* The method of the program's that p binds directly to a call on a builtin
    value (a root class's or a reopened builtin class's), -1 where p binds
    none: its answer is the call's. */

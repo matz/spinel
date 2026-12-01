@@ -1,0 +1,11 @@
+Bag{"a" => Bag{"b" => 1}}
+Bag{"o" => Bag{"json_class" => "Pt", "x" => 1}}
+{"o" => "Pt(1)"}
+{"json_class" => "Thing", "v" => 1}
+"[\"/\u2028\"]"
+"[\"\\/\\u2028\"]"
+"detected duplicate key \"a\" in {a: 1, \"a\" => 2}"
+"{\"a\":1,\"b\":2}"
+"{\"a\":1,\"a\":2}"
+[BigDecimal, String, BigDecimal]
+[BigDecimal]

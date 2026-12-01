@@ -51747,6 +51747,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_user_send_others", desugar_user_send_others(c));          /* o.send(n, a) beside a class's own send -> (WS === o) ? o.send(n, a) : o.__send__(n, a) */
   AN_STEP_V("desugar_dynamic_const_get", desugar_dynamic_const_get(c));          /* M.const_get(expr) -> a table of M's constants */
   AN_STEP_V("desugar_builtin_reopen_const_reads", desugar_builtin_reopen_const_reads(c));  /* class Integer; X = 3; def m = X -> Integer::X */
+  AN_STEP_V("desugar_json_parse_core", desugar_json_parse_core(c));   /* JSON.parse(s[, core opts]) -> JSON.__parse_core(...) */
   AN_STEP_V("desugar_builtin_qualified_const_reads", desugar_builtin_qualified_const_reads(c));  /* include JSON; rescue ParserError -> JSON::ParserError */
   AN_STEP_V("desugar_builtin_reopen_self_calls", desugar_builtin_reopen_self_calls(c));  /* class Hash; def m = each {..} -> self.each */
   lower_run(c, &lc, LW_BUILTIN_REOPEN_SELF_CALLS);  /* ...and as a row, for a def the walk splices into a reopening (a hook's class_eval) */
@@ -53281,7 +53282,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_dynamic_const_get_arms", desugar_dynamic_const_get_arms(c));   /* recv.const_get(var) on any other receiver -> static name dispatch */
     ch |= AN_PASS("desugar_reopen_implicit_self", desugar_reopen_implicit_self(c));     /* `last` in `class Range; def m` -> self.last */
     ch |= AN_PASS("desugar_include_math", desugar_include_math(c));             /* include Math: sqrt(x) -> Math.sqrt(x) */
-    ch |= AN_PASS("desugar_json_state_to_json", desugar_json_state_to_json(c));   /* x.to_json(st) -> JSON.__to_json(x, st) */
+    ch |= AN_PASS("desugar_json_state_to_json", desugar_json_state_to_json(c));   /* x.to_json(st) -> JSON.__to_json_call(x, own, st) */
     ch |= AN_PASS("desugar_copy_hook_supers", desugar_copy_hook_supers(c));     /* super in initialize_dup -> initialize_copy(o) */
     ch |= AN_PASS("desugar_kw_init_zsuper", desugar_kw_init_zsuper(c));         /* Data initialize(**kw): super -> super(**kw) */
     ch |= AN_PASS("desugar_bare_spawn", desugar_bare_spawn(c));               /* spawn(...) -> Process.spawn(...) */

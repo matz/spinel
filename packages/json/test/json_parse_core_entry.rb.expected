@@ -1,0 +1,15 @@
+{"a" => [1, 2.5, nil, true]}
+[1]
+{a: 1}
+[NaN, 1]
+{"a" => 2}
+{k: {j: 1}}
+{"via" => "to_str"}
+"no implicit conversion of Integer into String"
+"nesting of 3 is too deep"
+JSON::ParserError
+[[[1]]]
+Bag
+[10, [20]]
+{x: 1}
+{x: 1}

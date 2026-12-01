@@ -178,7 +178,7 @@ static void sp_src_file_note_defers(const SpSrcFile *f) {
     char **grown = realloc(sp_defer_paths, sizeof(char *) * (size_t)(sp_defer_npaths + 1));
     if (!grown) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
     sp_defer_paths = grown;
-    sp_defer_paths[sp_defer_npaths++] = strdup(f->shown ? f->shown : f->path);   /* (the file table's name for it) */
+    sp_defer_paths[sp_defer_npaths++] = sp_xstrdup(f->shown ? f->shown : f->path);   /* (the file table's name for it) */
     return;
   }
 }
@@ -272,13 +272,13 @@ static const char *sp_node_required_file(const pm_node_t *node) {
    gives for require_relative and for a -I load path. Caller frees. */
 static char *sp_required_file_path(const char *path) {
   char *abs = realpath(path, NULL);
-  return abs ? abs : strdup(path);
+  return abs ? abs : sp_xstrdup(path);
 }
 
 static char *cstr(pm_constant_id_t id) {
   if (id == 0) return strdup("");
   const pm_constant_t *c = pm_constant_pool_id_to_constant(&g_parser->constant_pool, id);
-  char *buf = malloc(c->length + 1);
+  char *buf = sp_xmalloc(c->length + 1);
   memcpy(buf, c->start, c->length);
   buf[c->length] = '\0';
   return buf;
@@ -3803,7 +3803,7 @@ static void sp_req_place(int k) {
 static void sp_feature_mark(const char *name) {
   if (!name || sp_req_find(name) >= 0) return;
   sp_req_feats = sp_grow_strs(sp_req_feats, sp_req_feats_n, &sp_req_feats_cap, 64);
-  sp_req_feats[sp_req_feats_n++] = strdup(name);
+  sp_req_feats[sp_req_feats_n++] = sp_xstrdup(name);
   if (2 * sp_req_feats_n > sp_req_nslots) {
     free(sp_req_slots);
     sp_req_nslots = sp_req_nslots ? sp_req_nslots * 2 : 128;
@@ -3847,7 +3847,7 @@ static void sp_feature_root_at(const char *dir, int first) {
   if (!dir) return;
   sp_feature_roots = sp_grow_strs(sp_feature_roots, sp_feature_roots_n, &sp_feature_roots_cap, 16);
   if (first) memmove(sp_feature_roots + 1, sp_feature_roots, sizeof *sp_feature_roots * (size_t)sp_feature_roots_n);
-  sp_feature_roots[first ? 0 : sp_feature_roots_n] = strdup(dir);
+  sp_feature_roots[first ? 0 : sp_feature_roots_n] = sp_xstrdup(dir);
   sp_feature_roots_n++;
 }
 void sp_add_feature_root(const char *dir) { sp_feature_root_at(dir, 0); }
@@ -4122,7 +4122,7 @@ static void sp_note_required_feature(const char *name) {
   const char **nf = realloc(g_required_features, sizeof(char *) * (size_t)(g_nrequired_features + 1));
   if (!nf) return;
   g_required_features = nf;
-  g_required_features[g_nrequired_features++] = strdup(name);
+  g_required_features[g_nrequired_features++] = sp_xstrdup(name);
 }
 static int sp_req_written = 0, sp_req_resolved = 0;
 /* Does the program require a feature that is not a core library its start
@@ -6458,7 +6458,7 @@ static int sp_graph_computed(SpSiteWalk *w, const pm_call_node_t *n, const char 
     g->edge[e].open = bad || (beside && !nfile);
     if (g->edge[e].open && !auto_load) sp_req_pattern(arg, plain ? NULL : g->file[w->f], &g->edge[e]);
     g->edge[e].ncand = g->edge[e].open ? 0 : nfile;
-    g->edge[e].cand = g->edge[e].ncand ? malloc(sizeof(int) * (size_t)nfile) : NULL;
+    g->edge[e].cand = g->edge[e].ncand ? sp_xmalloc(sizeof(int) * (size_t)nfile) : NULL;
     for (int k = 0; k < g->edge[e].ncand; k++) g->edge[e].cand[k] = to[k];
     g->edge[e].per_word = !g->edge[e].open && !auto_load && kv.per_word && every;
     sp_load_resolved(g, w->f);
@@ -7568,7 +7568,7 @@ NodeTable *sp_parse_snippet_in(const char *src, const SnipFrame *f) {
   const uint8_t *saved_owner = g_owner;
   sp_line_map_n = 0;
   g_owner = NULL; g_emit_end = 0; g_flat_builtin = 0;
-  char *buf = strdup(src), *path = NULL;
+  char *buf = sp_xstrdup(src), *path = NULL;
   int *map = NULL;
   pm_options_t opts;
   sp_pm_options_init(&opts, NULL);
@@ -7576,7 +7576,7 @@ NodeTable *sp_parse_snippet_in(const char *src, const SnipFrame *f) {
     if (f->path) path = strdup(f->path);
     else {
       char *site = f->site_file > 0 && f->site_file < sp_file_count && sp_file_table[f->site_file]
-                   ? sp_required_file_path(sp_file_table[f->site_file]) : strdup(g_source_file);
+                   ? sp_required_file_path(sp_file_table[f->site_file]) : sp_xstrdup(g_source_file);
       size_t cap = strlen(site) + 48;
       path = malloc(cap);
       if (path) snprintf(path, cap, "(eval at %s:%lld)", site, f->site_line);

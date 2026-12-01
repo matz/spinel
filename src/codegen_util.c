@@ -7438,10 +7438,6 @@ const char *iv_c(const char *name) {
    scopes (g_scopes_settled, set by codegen_program), the answers for all of
    them come from one backward pass, kept until the scope count changes. */
 int g_scopes_settled = 0;
-static const Compiler *g_shadow_c;
-static int g_shadow_n = -1, g_shadow_raw;
-static unsigned g_shadow_gen;
-static unsigned char *g_shadow_tab;
 typedef struct { const char *name; int class_id, is_cm, used, any, d1, multi; } ShadowKey;
 static unsigned shadow_hash(const char *nm, int cls, int cm) {
   return sp_strhash(nm) ^ ((unsigned)cls * 2654435761u) ^ (unsigned)cm;
@@ -7451,8 +7447,8 @@ static int scope_is_shadowed_scan(Compiler *c, int s);
    scan compares before the scopes settle; else by the scope's own class */
 static void shadow_tab_build(Compiler *c, int raw) {
   int n = c->nscopes;
-  free(g_shadow_tab);
-  g_shadow_tab = sp_xcalloc((size_t)(n > 0 ? n : 1), 1);
+  free(c->shadow.tab);
+  c->shadow.tab = sp_xcalloc((size_t)(n > 0 ? n : 1), 1);
   size_t cap = 16; while (cap < (size_t)n * 2 + 2) cap *= 2;
   ShadowKey *tab = sp_xcalloc(cap, sizeof(ShadowKey));
   for (int k = n - 1; k >= 0; k--) {
@@ -7470,8 +7466,8 @@ static void shadow_tab_build(Compiler *c, int raw) {
     ShadowKey *e = &tab[i];
     if (!e->used) { e->used = 1; e->name = sc->name; e->class_id = cls; e->is_cm = cm; e->d1 = -1; }
     int def = sc->def_node >= 0 && nt_kind(c->nt, sc->def_node) == NK_DefNode ? sc->def_node : -1;
-    if (cls >= 0) g_shadow_tab[k] = (unsigned char)e->any;
-    else g_shadow_tab[k] = (unsigned char)(def >= 0 && e->d1 >= 0 && (e->d1 != def || e->multi));
+    if (cls >= 0) c->shadow.tab[k] = (unsigned char)e->any;
+    else c->shadow.tab[k] = (unsigned char)(def >= 0 && e->d1 >= 0 && (e->d1 != def || e->multi));
     e->any = 1;
     if (cls < 0 && def >= 0) {
       if (e->d1 < 0) e->d1 = def;
@@ -7479,7 +7475,7 @@ static void shadow_tab_build(Compiler *c, int raw) {
     }
   }
   free(tab);
-  g_shadow_c = c; g_shadow_n = n; g_shadow_raw = raw; g_shadow_gen = comp_scope_index_gen();
+  c->shadow.built = 1; c->shadow.n = n; c->shadow.raw = raw; c->shadow.gen = comp_scope_index_gen();
 }
 /* The table grown to scopes appended since it was built, when none of
    them shadows a method: each has no name, or is a hidden entry (the
@@ -7489,13 +7485,13 @@ static void shadow_tab_build(Compiler *c, int raw) {
    may shadow: the pass is run again. */
 static int shadow_tab_extend(Compiler *c) {
   int n = c->nscopes;
-  if (g_shadow_n < 0 || g_shadow_n > n) return 0;
-  for (int k = g_shadow_n; k < n; k++)
+  if (!c->shadow.built || c->shadow.n > n) return 0;
+  for (int k = c->shadow.n; k < n; k++)
     if (c->scopes[k].name && !scope_by_name_hidden(&c->scopes[k])) return 0;
-  unsigned char *t = sp_xrealloc(g_shadow_tab, (size_t)(n > 0 ? n : 1));
-  memset(t + g_shadow_n, 0, (size_t)(n - g_shadow_n));
-  g_shadow_tab = t;
-  g_shadow_n = n;
+  unsigned char *t = sp_xrealloc(c->shadow.tab, (size_t)(n > 0 ? n : 1));
+  memset(t + c->shadow.n, 0, (size_t)(n - c->shadow.n));
+  c->shadow.tab = t;
+  c->shadow.n = n;
   return 1;
 }
 int scope_is_shadowed(Compiler *c, int s) {
@@ -7516,10 +7512,10 @@ int scope_is_shadowed(Compiler *c, int s) {
      planner asks per arm of every dispatch it weighs, every round. */
   int raw = !g_scopes_settled;
   if (raw && !comp_scope_index_is_frozen() && !c->ver_asking) return scope_is_shadowed_scan(c, s);
-  if (g_shadow_c != c || g_shadow_raw != raw || (raw && g_shadow_gen != comp_scope_index_gen()) ||
-      (g_shadow_n != c->nscopes && !shadow_tab_extend(c)))
+  if (!c->shadow.built || c->shadow.raw != raw || (raw && c->shadow.gen != comp_scope_index_gen()) ||
+      (c->shadow.n != c->nscopes && !shadow_tab_extend(c)))
     shadow_tab_build(c, raw);
-  return g_shadow_tab[s];
+  return c->shadow.tab[s];
 }
 void codegen_util_caches_free(const Compiler *c) {
   if (!c) return;
@@ -7538,10 +7534,6 @@ void codegen_util_caches_free(const Compiler *c) {
   if (pw_nt == c->nt) {
     free(pw_list); pw_list = NULL;
     pw_n = pw_cap = 0; pw_nt = NULL; pw_count = -1;
-  }
-  if (g_shadow_c == c) {
-    free(g_shadow_tab); g_shadow_tab = NULL;
-    g_shadow_c = NULL; g_shadow_n = -1; g_shadow_raw = 0; g_shadow_gen = 0;
   }
   for (int i = 0; i < mc_ren_n; i++) { free(mc_ren_name[i]); free(mc_ren_part[i]); }
   free(mc_ren_name); free(mc_ren_part);

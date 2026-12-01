@@ -2144,6 +2144,17 @@ static int cls_side_program_answers(Compiler *c, int id, const char *name) {
   }
   return 0;
 }
+/* Does an arm of boxed call id's dispatch read argument v from the temp the
+   dispatch took it into, in Ruby's order, rather than emit it again? One
+   that runs code does (it runs once, there), and so does a read a later
+   operand may change before the call (the operand-order record's HOLD,
+   op_slot_of): read again in the arm, `s.center(k, (k = 7; "*"))` saw the
+   later operand's write. */
+static int poly_arm_reads_arg_temp(Compiler *c, int id, int v) {
+  if (subtree_has_side_effect(c, v)) return 1;
+  const OpSlot *s = op_slot_of(c, id, v);
+  return s && s->at == OPA_HOLD;
+}
 static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, int argc,
                                        const int *argv, const int *atmp, const TyKind *atmp_ty,
                                        TyKind ret, int tv, int tr, Buf *b) {
@@ -2161,14 +2172,14 @@ static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, in
   if (!builtin_method_answers("Object", name, 1, 0) && !cls_side_program_answers(c, id, name)) return 0;
   for (int a = 0; a < argc; a++) {
     if (nt_kind(nt, argv[a]) == NK_SplatNode) return 0;
-    if (subtree_has_side_effect(c, argv[a]) && repr_of(c, argv[a]).as_ty != atmp_ty[a]) return 0;
+    if (poly_arm_reads_arg_temp(c, id, argv[a]) && repr_of(c, argv[a]).as_ty != atmp_ty[a]) return 0;
   }
   /* the result slot's form, as the dispatch seeded it: an Integer / Float
      answer that can be nil is held as the oint */
   int slot_o = oint_kind(ret) && node_is_oint(c, id);
   int slot = view_bind_temp_read(recv, "sp_unbox_class", tv);
   for (int a = 0; a < argc; a++)
-    if (subtree_has_side_effect(c, argv[a])) view_bind_temp(argv[a], atmp[a]);
+    if (poly_arm_reads_arg_temp(c, id, argv[a])) view_bind_temp(argv[a], atmp[a]);
   int va = view_push_arm(id, g_prbd_skip, 1);
   /* the call's own gap is a raise too (ArmCtx.gap_watch) */
   int gap = 0;
@@ -8843,7 +8854,7 @@ static int emit_poly_str_prearm(Compiler *c, int id, int recv, const char *name,
      the node's type does not describe. Decline those; one held boxed for
      its nil alone is read as its oint (bind_poly_arg_temp). */
   for (int a = 0; a < argc; a++)
-    if (subtree_has_side_effect(c, argv[a]) && repr_of(c, argv[a]).as_ty != atmp_ty[a] &&
+    if (poly_arm_reads_arg_temp(c, id, argv[a]) && repr_of(c, argv[a]).as_ty != atmp_ty[a] &&
         !poly_arg_held_oint(c, argv[a], atmp_ty[a]))
       return 0;
   /* The emitters read the node's own type to pick their shape, and this node
@@ -8867,13 +8878,14 @@ static int emit_poly_str_prearm(Compiler *c, int id, int recv, const char *name,
     if (b->p && strstr(b->p, seen)) return 0; }
   view_bind_temp(recv, tv);
   int pa_kept = 0;
-  /* Only an argument that can RUN something needs the hoisted temp: a literal
+  /* Only an argument that can RUN something, or a read a later one can
+     change, needs the hoisted temp (poly_arm_reads_arg_temp): a literal
      re-emits identically, and for a pattern argument the emitter needs the
      literal itself, which it compiles into a static regexp -- handed the temp
      instead, `str.match("x")` matched nothing. */
   int nov = 0;
   for (int a = 0; a < argc; a++) {
-    if (!subtree_has_side_effect(c, argv[a])) continue;
+    if (!poly_arm_reads_arg_temp(c, id, argv[a])) continue;
     bind_poly_arg_temp(c, argv[a], atmp_ty[a], atmp[a]); nov++;
   }
   /* the result slot's form, as the dispatch seeded it: an Integer / Float
@@ -9252,7 +9264,7 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
       ran_first_bind(argv[a], atmp[a], atmp[a]);
       continue;
     }
-    if (!subtree_has_side_effect(c, argv[a])) continue;
+    if (!poly_arm_reads_arg_temp(c, id, argv[a])) continue;
     /* (a keyword hash whose values are all held reads them, as the arm
        check above takes it; atmp holds no temp of the hash itself) */
     if (nt_kind(nt, argv[a]) == NK_KeywordHashNode && kwh_values_held(nt, argv[a])) continue;
@@ -9379,7 +9391,7 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
     if (obj_spread && a < poly_last_splat(nt, argc, argv) && nt_kind(nt, argv[a]) != NK_KeywordHashNode &&
         repr_of(c, argv[a]).as_ty != atmp_ty[a] && !poly_arg_held_oint(c, argv[a], atmp_ty[a]))
       return 0;
-    if (subtree_has_side_effect(c, argv[a]) &&
+    if (poly_arm_reads_arg_temp(c, id, argv[a]) &&
         (rereads || (repr_of(c, argv[a]).as_ty != atmp_ty[a] && !held_h &&
                      !poly_arg_held_oint(c, argv[a], atmp_ty[a]))))
       return 0;

@@ -52,7 +52,20 @@ module Reline
       auto_indent_proc
       pre_input_hook
       dig_perfect_match_proc
-    ).each(&method(:attr_reader))
+    )
+    attr_reader :completion_append_character
+    attr_reader :basic_word_break_characters
+    attr_reader :completer_word_break_characters
+    attr_reader :basic_quote_characters
+    attr_reader :completer_quote_characters
+    attr_reader :filename_quote_characters
+    attr_reader :special_prefixes
+    attr_reader :completion_proc
+    attr_reader :output_modifier_proc
+    attr_reader :prompt_proc
+    attr_reader :auto_indent_proc
+    attr_reader :pre_input_hook
+    attr_reader :dig_perfect_match_proc
 
     attr_accessor :config
     attr_accessor :key_stroke

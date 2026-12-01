@@ -43,4 +43,15 @@ module Kernel
   public :krv_p
   p Kernel.public_method_defined?(:krv_p)
 end
+module Kernel
+  module_function
+  public def krv_mp = 1
+  private def krv_mq = 2
+  protected def krv_mr = 3
+  def krv_ms = 4
+end
+p [Kernel.public_method_defined?(:krv_mp), Kernel.private_method_defined?(:krv_mp)]
+p [Kernel.public_method_defined?(:krv_mq), Kernel.private_method_defined?(:krv_mq)]
+p [Kernel.protected_method_defined?(:krv_mr), Kernel.public_method_defined?(:krv_mr)]
+p [Kernel.public_method_defined?(:krv_ms), Kernel.private_method_defined?(:krv_ms)]
 puts "done"

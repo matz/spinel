@@ -427,9 +427,46 @@ static inline int nt_is_const_ref_or_hdr_kind(NodeKind k) {
 
 static void nki_drop(NodeTable *nt);
 
+static void nt_pass_flags_ensure(NodeTable *nt, int need) {
+  if (need <= nt->pass_flags_cap) return;
+  int nc = nt->pass_flags_cap ? nt->pass_flags_cap : (nt->node_cap > 256 ? nt->node_cap : 256);
+  while (nc < need) {
+    if (nc > INT_MAX / 2) nt_oom();
+    nc *= 2;
+  }
+  unsigned *grown = realloc(nt->pass_flags, sizeof(unsigned) * (size_t)nc);
+  if (!grown) nt_oom();
+  memset(grown + nt->pass_flags_cap, 0, sizeof(unsigned) * (size_t)(nc - nt->pass_flags_cap));
+  nt->pass_flags = grown;
+  nt->pass_flags_cap = nc;
+}
+
+void nt_pass_flag_set(NodeTable *nt, int id, unsigned flag) {
+  nt_elab_touch(nt, id);
+  if (id < 0 || id >= nt->count) return;
+  nt_pass_flags_ensure(nt, id + 1);
+  if ((nt->pass_flags[id] & flag) != flag) {
+    nt->pass_flags[id] |= flag;
+    nt->edits++;
+  }
+}
+
+void nt_pass_flag_clear(NodeTable *nt, int id, unsigned flag) {
+  nt_elab_touch(nt, id);
+  if (id < 0 || id >= nt->count) return;
+  if (nt->pass_flags && id < nt->pass_flags_cap && (nt->pass_flags[id] & flag)) {
+    nt->pass_flags[id] &= ~flag;
+    nt->edits++;
+  }
+}
+
 void nt_truncate(NodeTable *nt, int count) {
   if (count < nt->elab_mark) nt->elab_touched = 1;
   if (count < 0 || count >= nt->count) return;
+  if (nt->pass_flags && count < nt->pass_flags_cap) {
+    int hi = nt->count < nt->pass_flags_cap ? nt->count : nt->pass_flags_cap;
+    if (hi > count) memset(nt->pass_flags + count, 0, sizeof(unsigned) * (size_t)(hi - count));
+  }
   /* (the dropped nodes' slots counted toward the nodes they held) */
   par_drop(nt);
   if (count < nt->low_mark) nt->low_touched = 1;   /* (the ids from count on are made again) */
@@ -788,6 +825,12 @@ int nt_clone_subtree(NodeTable *nt, int root) {
     nt->node_cap = nc;
   }
   memset(&nt->nodes[base], 0, sizeof(SpNode) * (size_t)sn);
+  if (nt->pass_flags) {
+    nt_pass_flags_ensure(nt, base + sn);
+    memset(&nt->pass_flags[base], 0, sizeof(unsigned) * (size_t)sn);
+    for (int i = 0; i < sn; i++)
+      if (list[i] < nt->pass_flags_cap) nt->pass_flags[base + i] = nt->pass_flags[list[i]];
+  }
   for (int i = 0; i < sn; i++) {
     SpNode *src = &nt->nodes[list[i]];
     SpNode *dst = &nt->nodes[base + i];
@@ -888,6 +931,7 @@ static int nt_new_kind(NodeTable *nt, NodeKind kind) {
   nt_aux_reset(nt, id, id + 1);
   SpNode *nd = &nt->nodes[id];
   memset(nd, 0, sizeof(SpNode));
+  if (nt->pass_flags && id < nt->pass_flags_cap) nt->pass_flags[id] = 0;
   nd->kind = (unsigned char)kind;
   if (nt_is_lvw_kind(kind)) nt->lvw_ver++;
   if (nt_is_const_write_or_hdr_kind(kind)) nt->const_ver++;
@@ -987,6 +1031,7 @@ void nt_node_reset(NodeTable *nt, int id, const char *type) {
   nd->cflags = 0;
   nd->cmask = 0;
   nd->pm_flags = 0;
+  if (nt->pass_flags && id < nt->pass_flags_cap) nt->pass_flags[id] = 0;
   NodeKind now = sp_kind_from_name(type);
   nd->kind = (unsigned char)now;
   pm_flags_on_retype(nt, id, was, now);
@@ -1296,6 +1341,7 @@ void nt_free(NodeTable *nt) {
     free(nd->s); free(nd->i); free(nd->r); free(nd->a);
   }
   free(nt->nodes);
+  free(nt->pass_flags);
   nki_drop(nt);
   free(nt->kind_gen);
   for (int i = 0; i < nt->nkind_retired; i++) free(nt->kind_retired[i]);
@@ -1580,6 +1626,13 @@ void nt_swap_nodes(NodeTable *nt, int a, int b) {
   SpNode t = nt->nodes[a];
   nt->nodes[a] = nt->nodes[b];
   nt->nodes[b] = t;
+  if (nt->pass_flags) {
+    int hi = a > b ? a : b;
+    nt_pass_flags_ensure(nt, hi + 1);
+    unsigned pf = nt->pass_flags[a];
+    nt->pass_flags[a] = nt->pass_flags[b];
+    nt->pass_flags[b] = pf;
+  }
   if (nt->nodes[a].kind != nt->nodes[b].kind) {
     pm_flags_on_retype(nt, a, (NodeKind)nt->nodes[b].kind, (NodeKind)nt->nodes[a].kind);
     pm_flags_on_retype(nt, b, (NodeKind)nt->nodes[a].kind, (NodeKind)nt->nodes[b].kind);
@@ -1911,8 +1964,10 @@ static int nt_import_rec(NodeTable *dst, const NodeTable *src, int root, int *ma
       if (v < 0) continue;
     }
     nt_node_set_int(dst, id, sn->i[j].key, v);
-    /* (an imported builtin-call mark counts in dst as nt_mark_builtin_call's does) */
-    dst->builtin_marks += sn->i[j].val != 0 && !strcmp(sn->i[j].key, "builtin_only");
+  }
+  if (src->pass_flags && root < src->pass_flags_cap && src->pass_flags[root]) {
+    nt_pass_flag_set(dst, id, src->pass_flags[root]);
+    if (src->pass_flags[root] & NT_PF_BUILTIN_ONLY) dst->builtin_marks++;
   }
   for (int j = 0; j < sn->nr; j++) {
     int ch = sn->r[j].ref >= 0 ? nt_import_rec(dst, src, sn->r[j].ref, map) : -1;

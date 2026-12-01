@@ -208,6 +208,10 @@ typedef struct {
      (nt_mark_builtin_call): none, and no call is marked, which an ask can
      tell without a node read (a clone copies a marked node's mark) */
   int builtin_marks;
+  /* lazy per-node bitset of compiler-pass boolean annotations (NT_PF_*),
+     kept out of SpNode.i string-keyed int bags and carried across clone/swap/import */
+  unsigned *pass_flags;
+  int pass_flags_cap;
   /* Each node's parent, as an_parent_map answers it, kept up by the edits
      that move a child (nt_parents): par[ch] is the highest id that holds ch,
      and nref[ch] how many ref and array slots hold it. par_old holds the
@@ -901,13 +905,39 @@ static inline int nt_attr_write(const NodeTable *nt, int id) {
 static inline void nt_set_attr_write(NodeTable *nt, int id, int on) {
   if (on || nt_attr_write(nt, id)) nt_node_set_int(nt, id, "attr_write", on ? 1 : 0);
 }
+/* Typed compiler-pass boolean annotations stored in NodeTable.pass_flags
+   instead of string-keyed SpNode.i entries. Cloned, swapped, imported, and
+   reset automatically alongside the node. */
+enum {
+  NT_PF_BUILTIN_ONLY        = 1u << 0,
+  NT_PF_ENGINE_CHECK        = 1u << 1,
+  NT_PF_SCLASS_VALUE        = 1u << 2,
+  NT_PF_ENUM_PROG_DEF       = 1u << 3,
+  NT_PF_NODE_IN_PLACE       = 1u << 4,
+  NT_PF_HASH_BRACKETS       = 1u << 5,
+  NT_PF_BIV_SHARED          = 1u << 6,
+  NT_PF_PRIVATE_HELPER      = 1u << 7,
+  NT_PF_EVENT_HOOK          = 1u << 8,
+  NT_PF_DESUGAR_BUILTIN     = 1u << 9,
+  NT_PF_BX_DONE             = 1u << 10,
+  NT_PF_SCLASS_PREPEND      = 1u << 11,
+  NT_PF_SG_UNTRACED_REFUSED = 1u << 12,
+  NT_PF_MASGN_EV            = 1u << 13,
+};
+void nt_pass_flag_set(NodeTable *nt, int id, unsigned flag);
+void nt_pass_flag_clear(NodeTable *nt, int id, unsigned flag);
+static inline int nt_pass_flag(const NodeTable *nt, int id, unsigned flag) {
+  if (id < 0 || id >= nt->pass_flags_cap || !nt->pass_flags) return 0;
+  return (nt->pass_flags[id] & flag) != 0;
+}
+
 /* The call binds the builtin's own method of its name, whatever the program
    defines: a call a desugar wrote for the compiler's own use, or an alias
    that captured the builtin. The desugars write the record through these two,
    and only the call plan reads it (cplan_builtin_call, call_plan.h). The
    record stays on the node, so a clone of the subtree carries it. */
 static inline void nt_mark_builtin_call(NodeTable *nt, int id) {
-  nt_node_set_int(nt, id, "builtin_only", 1);
+  nt_pass_flag_set(nt, id, NT_PF_BUILTIN_ONLY);
   nt->builtin_marks++;
 }
 /* Is some call marked (nt_mark_builtin_call)? 0 says none is. */
@@ -915,7 +945,7 @@ static inline int nt_any_builtin_call(const NodeTable *nt) {
   return nt->builtin_marks != 0;
 }
 static inline void nt_clear_builtin_call(NodeTable *nt, int id) {
-  nt_node_set_int(nt, id, "builtin_only", 0);
+  nt_pass_flag_clear(nt, id, NT_PF_BUILTIN_ONLY);
 }
 static inline int nt_ref_d(const NodeTable *nt, int id, const char *key, unsigned d) {
   NT_WORK();

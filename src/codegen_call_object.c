@@ -1258,7 +1258,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   /* Hash[h] of one Hash: a new Hash of its pairs, where h.to_h (the
      rewrite) answers h itself; the copy takes no default, as CRuby's */
   if (recv >= 0 && sp_streq(name, "to_h") && argc == 0 && nt_ref(nt, id, "block") < 0 &&
-      nt_int(nt, id, "hash_brackets", 0) && ty_is_hash(comp_ntype(c, recv)) &&
+      nt_pass_flag(nt, id, NT_PF_HASH_BRACKETS) && ty_is_hash(comp_ntype(c, recv)) &&
       ty_hash_cname(comp_ntype(c, recv)) && comp_ntype(c, id) == comp_ntype(c, recv)) {
     const char *hn = ty_hash_cname(comp_ntype(c, recv));
     int t = ++g_tmp;

@@ -3308,7 +3308,7 @@ TyKind infer_call(Compiler *c, int id) {
   /* a builtin call a desugar built (desugar_builtin, beside builtin_only)
      answers what the builtin alone answers, as it is emitted: a reopened
      class's own method of the name is no candidate */
-  if (!an_builtin_only && nt_int(c->nt, id, "desugar_builtin", 0) && nt_ref(c->nt, id, "receiver") >= 0)
+  if (!an_builtin_only && nt_pass_flag(c->nt, id, NT_PF_DESUGAR_BUILTIN) && nt_ref(c->nt, id, "receiver") >= 0)
     return an_builtin_answer(c, id);
   /* `klass.instance_method(name).parameters` answered by the reflection table */
   if (refl_im_params_call(c, id)) return TY_POLY_ARRAY;
@@ -3682,7 +3682,7 @@ static int an_bop_records(Compiler *c, int id) {
   if (!g_plan_check || an_pure_reads || id < 0 || id >= c->node_cap) return 0;
   if (!an_builtin_only) return 1;
   int recv = nt_ref(c->nt, id, "receiver");
-  return recv >= 0 && recv == an_bo_recv && nt_int(c->nt, id, "desugar_builtin", 0);
+  return recv >= 0 && recv == an_bo_recv && nt_pass_flag(c->nt, id, NT_PF_DESUGAR_BUILTIN);
 }
 
 const BuiltinOp *an_bop_find(Compiler *c, int id, TyKind rt, const char *name,
@@ -12420,7 +12420,7 @@ static TyKind infer_if_unless(Compiler *c, int id, NodeKind nk) {
   int else_b = nt_ref(nt, id, is_unless ? "else_clause" : "subsequent");
   /* statically-answered constant or defined? predicate types as its live arm */
   int dpred = nt_ref(nt, id, "predicate");
-  int ec = dpred >= 0 && nt_int(nt, dpred, "engine_check", 0) > 0 ? (nt_kind(nt, dpred) == NK_TrueNode) : -1;
+  int ec = dpred >= 0 && nt_pass_flag(nt, dpred, NT_PF_ENGINE_CHECK) > 0 ? (nt_kind(nt, dpred) == NK_TrueNode) : -1;
   int df = ec >= 0 ? !ec : comp_defined_guard_false(c, dpred);
   int dt = ec >= 0 ? ec : (df ? 0 : comp_defined_guard_true(c, dpred));
   if (df || dt) {

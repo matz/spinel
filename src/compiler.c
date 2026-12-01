@@ -7321,7 +7321,7 @@ int comp_has_sclass_values(Compiler *c) {
   const NodeTable *nt = c->nt;
   int any = 0;
   for (int id = 0; id < nt->count && !any; id++)
-    any = (nt_kind(nt, id) == NK_SelfNode && nt_int(nt, id, "sclass_value", 0)) ||
+    any = (nt_kind(nt, id) == NK_SelfNode && nt_pass_flag(nt, id, NT_PF_SCLASS_VALUE)) ||
           (nt_kind(nt, id) == NK_CallNode && nt_str(nt, id, "name") &&
            sp_streq(nt_str(nt, id, "name"), "singleton_class"));
   memo_c = c; memo = any;

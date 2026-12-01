@@ -5206,7 +5206,7 @@ else {
    respond_to? it settles, and, for a `block_given? ? a : b` pair, `paired`,
    that), -1 for a run-time one. */
 static int if_expr_arm_known(Compiler *c, int pred, int paired) {
-  if (pred >= 0 && nt_int(c->nt, pred, "engine_check", 0) > 0)
+  if (pred >= 0 && nt_pass_flag(c->nt, pred, NT_PF_ENGINE_CHECK) > 0)
     return nt_kind(c->nt, pred) == NK_TrueNode ? 1 : 0;
   int df = comp_defined_guard_false(c, pred);
   int dt = df ? 0 : comp_defined_guard_true(c, pred);
@@ -6434,7 +6434,7 @@ static void emit_self_expr(Compiler *c, int id, Buf *b) {
   /* a statement of a class or module body: the class object itself */
   { int cb = self_class_body(c, id);
     /* in a `class << X` body: X's singleton class */
-    if (cb >= 0 && nt_int(c->nt, id, "sclass_value", 0)) { buf_printf(b, "((sp_Class){sp_sclass_id(%d)})", cb); return; }
+    if (cb >= 0 && nt_pass_flag(c->nt, id, NT_PF_SCLASS_VALUE)) { buf_printf(b, "((sp_Class){sp_sclass_id(%d)})", cb); return; }
     if (cb >= 0) { buf_printf(b, "((sp_Class){%d})", cb); return; } }
   /* top-level self is main, which no C scope holds (#4926) */
   if (self_is_main_raw(c, id)) { buf_puts(b, "sp_main_self()"); return; }

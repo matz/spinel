@@ -4434,7 +4434,7 @@ void register_singleton_defs(Compiler *c) {
                        (nt_ref(nt, ur, "receiver") < 0 || nt_kind(nt, nt_ref(nt, ur, "receiver")) == NK_SelfNode);
       if (idk == NK_DefNode && rk != NK_SelfNode && rk != NK_ConstantReadNode &&
           rk != NK_ConstantPathNode && !self_class)
-        nt_node_set_int(nt, id, "sg_untraced_refused", 1);
+        nt_pass_flag_set(nt, id, NT_PF_SG_UNTRACED_REFUSED);
       /* `def self.m` in an instance method of a reopened builtin (String,
          Array) is the one object's: the walk filed it as a class method,
          which no call on the object reaches. In a user class's instance
@@ -4447,7 +4447,7 @@ void register_singleton_defs(Compiler *c) {
         int eci = es >= 0 ? c->scopes[es].class_id : -1;
         if (eci >= 0 && !c->scopes[es].is_cmethod && c->classes[eci].name &&
             is_builtin_class_name(c->classes[eci].name))
-          nt_node_set_int(nt, id, "sg_untraced_refused", 1);
+          nt_pass_flag_set(nt, id, NT_PF_SG_UNTRACED_REFUSED);
         else if (eci >= 0 && !c->scopes[es].is_cmethod)
           nt_node_set_int(nt, id, "sg_self_in_method", 1);
       }
@@ -4532,7 +4532,7 @@ void register_singleton_defs(Compiler *c) {
           refused = 1;
         }
         else if (!class_side || (bk != SG_CONST && sg_enclosing_def(c, id) >= 0)) {
-          nt_node_set_int(nt, id, "sg_untraced_refused", 1);
+          nt_pass_flag_set(nt, id, NT_PF_SG_UNTRACED_REFUSED);
           refused = 1;
         }
       }
@@ -11177,7 +11177,7 @@ void specialize_inherited_cls_new(Compiler *c) {
         int br = bstmts[k] >= 0 && bstmts[k] < node_count && nt_kind(nt, bstmts[k]) == NK_CallNode
                  ? nt_ref(nt, bstmts[k], "receiver") : -2;
         /* (bare, or on self: `self.v = 1` is the class's own call too) */
-        if (br == -1 || (br >= 0 && nt_kind(nt, br) == NK_SelfNode && !nt_int(nt, br, "sclass_value", 0)))
+        if (br == -1 || (br >= 0 && nt_kind(nt, br) == NK_SelfNode && !nt_pass_flag(nt, br, NT_PF_SCLASS_VALUE)))
           body_cls[bstmts[k]] = bci;
       }
     }
@@ -11243,7 +11243,7 @@ void specialize_inherited_cls_new(Compiler *c) {
       if (encl && encl->is_cmethod && encl->class_id >= 0) ci = encl->class_id;
       else if (body_cls && body_cls[id] >= 0) ci = body_cls[id];
       /* (a call deeper in the body, `p v` or a block's, has that self too) */
-      else if (recv < 0 || !nt_int(nt, recv, "sclass_value", 0)) {
+      else if (recv < 0 || !nt_pass_flag(nt, recv, NT_PF_SCLASS_VALUE)) {
         int bk = self_class_body(c, id);
         if (bk < 0 || bk >= c->nclasses || !c->classes[bk].name) continue;
         ci = bk;
@@ -14605,7 +14605,7 @@ int infer_ivar_types(Compiler *c) {
      map as a computed set's do */
   for (int k = 0; k < c->nclasses; k++) {
     int dn = c->classes[k].def_node;
-    if (dn >= 0 && nt_int(nt, dn, "biv_shared", 0) && !c->classes[k].computed_ivar_set) {
+    if (dn >= 0 && nt_pass_flag(nt, dn, NT_PF_BIV_SHARED) && !c->classes[k].computed_ivar_set) {
       c->classes[k].computed_ivar_set = 1;
       changed = 1;
     }

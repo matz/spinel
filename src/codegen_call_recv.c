@@ -1958,7 +1958,7 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
     /* a program object element converts through its to_ary, public or
        not, just before its check, as CRuby's to_h does; Hash[] keeps
        its own laxer path */
-    if (!nt_int(nt, id, "hash_brackets", 0))
+    if (!nt_pass_flag(nt, id, NT_PF_HASH_BRACKETS))
       buf_printf(b, " sp_RbVal _t%d = sp_poly_pair_to_ary(sp_PolyArray_get(_t%d, _t%d)); SP_GC_ROOT_RBVAL(_t%d);", tp, tr, ti, tp);
     else
       buf_printf(b, " sp_RbVal _t%d = sp_PolyArray_get(_t%d, _t%d);", tp, tr, ti);
@@ -1966,7 +1966,7 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
        is an ArgumentError and a non-array a TypeError, where the extra
        elements were simply dropped (#3616). Hash[...] desugars to this
        same emitter but is laxer, so it opts out. */
-    if (!nt_int(nt, id, "hash_brackets", 0))
+    if (!nt_pass_flag(nt, id, NT_PF_HASH_BRACKETS))
     buf_printf(b, " if (_t%d.tag != SP_TAG_OBJ || !sp_poly_is_array_kind(_t%d.cls_id))"
                   " sp_raise_cls(\"TypeError\", sp_sprintf(\"wrong element type %%s at %%lld (expected array)\","
                   " sp_poly_class_name(_t%d), (long long)_t%d));"
@@ -19892,7 +19892,7 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
      argument (a Hash copied, a list of pairs read laxly), where x.to_h, the
      rewrite, answers a Hash itself */
   if (recv >= 0 && rt == TY_POLY && argc == 0 && sp_streq(name, "to_h") &&
-      nt_ref(nt, id, "block") < 0 && nt_int(nt, id, "hash_brackets", 0) &&
+      nt_ref(nt, id, "block") < 0 && nt_pass_flag(nt, id, NT_PF_HASH_BRACKETS) &&
       repr_of(c, id).kind == RK_BOXED) {
     int ta = ++g_tmp;
     buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); sp_PolyArray_push(_t%d, ", ta, ta, ta);

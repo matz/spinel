@@ -1706,8 +1706,7 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
            from that parameter's temp (emit_pd_param_bind), as a direct
            call's does. */
         Scope *om = &c->scopes[obj_mi];
-        Buf ob; memset(&ob, 0, sizeof ob);
-        Buf apre; memset(&apre, 0, sizeof apre);
+        Buf ob = {0}, apre = {0};
         buf_printf(&ob, "%s(_t%d", mc_method(c, om), tv);
         { const char *saved_self = g_self;
           char oselfbuf[32]; snprintf(oselfbuf, sizeof oselfbuf, "_t%d", tv);
@@ -2331,8 +2330,7 @@ int emit_poly_dispatch_block(Compiler *c, int id, const char *name, int zero_arg
   }
   if (callable_shape) blk_tmp = callable_prearm_blk(c, id, name, blk_tmp);
   g_pre = outer;
-  if (block.p) buf_puts(b, block.p);
-  free(block.p);
+  buf_drain_to(&block, b);
   return blk_tmp;
 }
 

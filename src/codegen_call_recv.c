@@ -2508,7 +2508,7 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
       Buf bx; memset(&bx, 0, sizeof bx); emit_boxed_text(c, rt, an, &bx);
       /* the nil arm answers the oint (nil over no elements), the other the
          plain sum; the call's form wraps the one that is not it */
-      Buf nilv, fastv; memset(&nilv, 0, sizeof nilv); memset(&fastv, 0, sizeof fastv);
+      Buf nilv = {0}, fastv = {0};
       buf_printf(&nilv, "%s(sp_poly_sum_seed(%s, sp_box_nil()))", oint_unbox(st), bx.p ? bx.p : "sp_box_nil()");
       if (promote_f) {
         buf_printf(&fastv, "(sp_IntArray_length(%s) == 0 ? _t%d.v : _t%d.v + ", an, ts, ts);
@@ -5481,8 +5481,7 @@ int emit_array_call(Compiler *c, int id, Buf *b) {
         nt_kind(ntS, nt_paren_single(c->nt, recvS)) == NK_CallNode) {
       int acE = 0;
       const int *avE = call_args(ntS, id, &acE);
-      Buf feref; memset(&feref, 0, sizeof feref);
-      Buf lbE; memset(&lbE, 0, sizeof lbE);
+      Buf feref = {0}, lbE = {0};
       int hrE = acE <= encoding_mutator_max_argc(nmS) ? strbuf_recv_handle_any(c, id, recvS, &feref, &lbE) : 0;
       if (hrE) {
         emit_strbuf_force_encoding(c, nmS, lbE.p ? lbE.p : feref.p, hrE, avE, acE, b);
@@ -7465,8 +7464,7 @@ int emit_hash_call(Compiler *c, int id, Buf *b) {
             if (fvn > 0) {
               /* the whole body, its leading statements too, inside this
                  key's arm (they ran nowhere) */
-              Buf inner; memset(&inner, 0, sizeof inner);
-              Buf vb; memset(&vb, 0, sizeof vb);
+              Buf inner = {0}, vb = {0};
               Buf *sv_pre = g_pre; g_pre = &inner;
               int svlm = g_line_map; g_line_map = 0;
               IterStep st; emit_iter_step_open(c, fv_blk, 1, 0, &st);
@@ -7559,10 +7557,10 @@ else {
             Buf fv; memset(&fv, 0, sizeof fv);
             if (emit_blk_value_via_next(c, blk, (vt == TY_POLY || mismatch) ? TY_POLY : vt, &fv)) {
               buf_puts(b, "({ ");
-              if (fbind.p) buf_puts(b, fbind.p);
+              buf_drain_to(&fbind, b);
               buf_puts(b, fv.p ? fv.p : "");
               buf_puts(b, "; })");
-              free(fv.p); free(fbind.p);
+              free(fv.p);
               buf_puts(b, fvo ? "); })" : "; })");
               return 1;
             }
@@ -7998,8 +7996,7 @@ else {
              block params were assigned above -- rather than being hoisted
              before the merge loop, which would read the params' initial nil
              (#3100 follow-up). */
-          Buf lpre; memset(&lpre, 0, sizeof lpre);
-          Buf lval; memset(&lval, 0, sizeof lval);
+          Buf lpre = {0}, lval = {0};
           Buf *saved_pre = g_pre; g_pre = &lpre;
           for (int k = 0; k < bn - 1; k++) emit_stmt(c, bb[k], &lval, 0);
           if (bval >= 0) {
@@ -8008,9 +8005,8 @@ else {
           }
           else buf_puts(&lval, "sp_box_nil()");
           g_pre = saved_pre;
-          if (lpre.p) buf_puts(b, lpre.p);
-          if (lval.p) buf_puts(b, lval.p);
-          free(lpre.p); free(lval.p);
+          buf_drain_to(&lpre, b);
+          buf_drain_to(&lval, b);
           buf_puts(b, "; })");
         }
         buf_printf(b, "); }\nelse { sp_PolyPolyHash_set(_t%d, _t%d, _t%d); } }", tr, tk, tv);
@@ -8436,8 +8432,7 @@ int emit_nullable_scalar_nil_only(Compiler *c, int id, Buf *b) {
   buf_puts(b, "); ");
   if (argc == 1) {
     /* the argument after the receiver, setup and all (emit_split_pre) */
-    Buf ap; memset(&ap, 0, sizeof ap);
-    Buf av; memset(&av, 0, sizeof av);
+    Buf ap = {0}, av = {0};
     emit_split_pre(c, argv[0], emit_boxed, &ap, &av);
     ta = ++g_tmp;
     buf_printf(b, "%ssp_RbVal _t%d = %s; (void)_t%d; ", ap.p ? ap.p : "", ta, av.p ? av.p : "sp_box_nil()", ta);
@@ -8721,7 +8716,7 @@ static int str_arms_convert(Compiler *c, int id, Buf *b, const NodeTable *nt, co
        read face is a copy). The other side is a variable's slot, and the
        route's operand is one: nothing runs but the reads. */
     if (!eq_sblv) {
-      Buf hx, hy; memset(&hx, 0, sizeof hx); memset(&hy, 0, sizeof hy);
+      Buf hx = {0}, hy = {0};
       int up = 0;
       int fwd = strbuf_self_route_slot(c, recv, &up, &hx) && strbuf_slot_text(c, argv[0], &hy);
       if (!fwd) {
@@ -10499,8 +10494,7 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       nt_kind(nt, nt_paren_single(c->nt, recv)) == NK_CallNode) {
     Buf *pre = g_pre;
     size_t pre_mark = pre ? pre->len : 0;
-    Buf feref; memset(&feref, 0, sizeof feref);
-    Buf lb; memset(&lb, 0, sizeof lb);
+    Buf feref = {0}, lb = {0};
     int hr = strbuf_recv_handle(c, id, recv, &feref);
     if (!hr && emit_recv_route_handle(c, id, recv, &lb)) hr = 2;
     if (hr) {
@@ -11225,8 +11219,7 @@ static int emit_scalar_call_arms(Compiler *c, int id, Buf *b) {
          (comp_ntype(c, recvS) == TY_STRING && 1))) {
       int aS = nt_ref(ntS, id, "arguments"); int acS = 0;
       const int *avS = aS >= 0 ? nt_arr(ntS, aS, "arguments", &acS) : NULL;
-      Buf srefB; memset(&srefB, 0, sizeof srefB);
-      Buf lbS; memset(&lbS, 0, sizeof lbS);
+      Buf srefB = {0}, lbS = {0};
       const char *sbnB = strbuf_local_name(c, recvS);
       /* a local's slot too: a captured local's is its cell */
       int haveB = !avS || acS != 2 ? 0
@@ -16419,11 +16412,11 @@ static int emit_face_reentry(Compiler *c, int id, unsigned kind, unsigned flags,
     buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", box, rb.p ? rb.p : "sp_box_nil()", box);
     free(rb.p);
   }
-  if (pre.p) buf_puts(g_pre, pre.p);
+  buf_drain_to(&pre, g_pre);
   TyKind slot = repr_of(c, id).as_ty;
   if (repr_of(c, id).demand && strbuf_hash_default_arg(c, id) >= 0) slot = TY_STRBUF;
   emit_face_value(c, slot, nat, val.p ? val.p : "0", b);
-  free(pre.p); free(val.p);
+  free(val.p);
   return 1;
 }
 

@@ -819,9 +819,8 @@ int emit_output_spilled(Compiler *c, int id, const char *name, int argc, const i
     int a = argv[k];
     /* an argument's hoisted prelude (`st.add(2).size`) must run right before
        its own push, not before the whole array build */
-    Buf apre, abody; memset(&apre, 0, sizeof apre); memset(&abody, 0, sizeof abody);
-    Buf *sv_pre = g_pre; int sv_ind = g_indent;
-    g_pre = &apre; g_indent = indent + 2;
+    Buf apre = {0}, abody = {0};
+    CgPre sv_pre = cg_pre_enter(&apre, indent + 2);
     if (nt_kind(c->nt, a) == NK_SplatNode) {
       emit_poly_concat_splat(c, t, a, &abody);
       buf_puts(&abody, "\n");
@@ -829,11 +828,10 @@ int emit_output_spilled(Compiler *c, int id, const char *name, int argc, const i
     else {
       buf_printf(&abody, "sp_PolyArray_push(_t%d, ", t); emit_boxed_operand(c, argv, argc, k, &abody); buf_puts(&abody, ");\n");
     }
-    g_pre = sv_pre; g_indent = sv_ind;
-    if (apre.p) buf_puts(b, apre.p);
+    cg_pre_leave(sv_pre);
+    buf_drain_to(&apre, b);
     emit_indent(b, indent + 2);
-    if (abody.p) buf_puts(b, abody.p);
-    free(apre.p); free(abody.p);
+    buf_drain_to(&abody, b);
   }
   emit_indent(b, indent + 2);
   /* (a splat of an empty Array that reaches here as the one argument is a bare puts) */
@@ -4952,8 +4950,7 @@ void emit_strbuf_value(Compiler *c, int v, Buf *b) {
        appends in place), then alias the BASE handle -- wrapping the cstr
        would fork a second buffer and break the alias (#3307 family) */
     int cb9 = str_alias_chain_base(c, v);
-    Buf srefC9; memset(&srefC9, 0, sizeof srefC9);
-    Buf srefC9b; memset(&srefC9b, 0, sizeof srefC9b);
+    Buf srefC9 = {0}, srefC9b = {0};
     if (cb9 != v && strbuf_slot_text(c, cb9, &srefC9) && emit_strbuf_chain_in_place(c, v, cb9, srefC9.p, b)) {
       /* the chain ran on the base's own handle */
     }
@@ -6395,8 +6392,7 @@ static int emit_cond_andor(Compiler *c, int id, TyKind t, Buf *b) {
      as the value form keeps it (#1773) */
   Buf lc; memset(&lc, 0, sizeof lc);
   emit_cond(c, l, &lc);
-  Buf rc; memset(&rc, 0, sizeof rc);
-  Buf rpre; memset(&rpre, 0, sizeof rpre);
+  Buf rc = {0}, rpre = {0};
   { Buf *sv = g_pre; g_pre = &rpre; emit_cond(c, r, &rc); g_pre = sv; }
   const char *lt = lc.p ? lc.p : "0", *rt = rc.p ? rc.p : "0";
   if (!(rpre.p && rpre.p[0]))
@@ -6871,8 +6867,7 @@ void emit_arm_cond(Compiler *c, int pred, int is_unless, Buf *b) {
    (the case and ternary arm emitters do the same), so it runs where the arm
    is reached and no block stays open across the arms. */
 void emit_ladder_arm_head(Compiler *c, int pred, int is_unless, Buf *b, int indent) {
-  Buf pre; memset(&pre, 0, sizeof pre);
-  Buf cond; memset(&cond, 0, sizeof cond);
+  Buf pre = {0}, cond = {0};
   Buf *sv_pre = g_pre; int sv_ind = g_indent;
   if (g_pre) { g_pre = &pre; g_indent = indent + 1; }
   emit_arm_cond(c, pred, is_unless, &cond);
@@ -10278,10 +10273,9 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
          g_pre they ran ahead of the whole case, before any arm had bound. */
       Buf gpre;  memset(&gpre, 0, sizeof gpre);
       Buf gcond; memset(&gcond, 0, sizeof gcond);
-      Buf *sv_pre = g_pre; int sv_ind = g_indent;
-      g_pre = &gpre; g_indent = body_indent;
+      CgPre sv_pre = cg_pre_enter(&gpre, body_indent);
       emit_cond(c, guard, &gcond);  /* Ruby truthiness for every guard type (0/"" are truthy) */
-      g_pre = sv_pre; g_indent = sv_ind;
+      cg_pre_leave(sv_pre);
       if (gpre.p) buf_puts(b, gpre.p);
       emit_indent(b, body_indent); buf_puts(b, arm_guard_negate ? "if (!(" : "if (");
       buf_puts(b, gcond.p ? gcond.p : "0");
@@ -11572,14 +11566,13 @@ static int emit_when_lambda_inline(Compiler *c, int cond, int t, TyKind pt, int 
   for (int k9 = 0; k9 < lbn - 1; k9++) emit_stmt(c, lbb[k9], b, 0);
   /* what the condition hoists (a Range receiver's temp) reads the parameter:
      it runs here, after the binding, not ahead of the case */
-  Buf cpre; memset(&cpre, 0, sizeof cpre);
-  Buf cval; memset(&cval, 0, sizeof cval);
+  Buf cpre = {0}, cval = {0};
   Buf *sv_pre = g_pre; g_pre = &cpre;
   emit_cond(c, lbb[lbn - 1], &cval);
   g_pre = sv_pre;
-  if (cpre.p) buf_puts(b, cpre.p);
+  buf_drain_to(&cpre, b);
   buf_puts(b, cval.p ? cval.p : "0");
-  free(cpre.p); free(cval.p);
+  free(cval.p);
   buf_puts(b, "; })");
   return 1;
 }
@@ -11650,8 +11643,7 @@ void emit_case_branch_value(Compiler *c, int stmts, TyKind rt, int cr, Buf *b) {
      before the whole case statement, which would evaluate every arm's setup
      unconditionally -- a raising call in an untaken arm fired (mirrors the
      ternary emitter's captured-prelude form). */
-  Buf pre; memset(&pre, 0, sizeof pre);
-  Buf val; memset(&val, 0, sizeof val);
+  Buf pre = {0}, val = {0};
   Buf *sv_pre = g_pre;
   g_pre = &pre;
   /* a bigint result takes the same int->bigint wrap the ternary arms take:
@@ -11683,14 +11675,14 @@ void emit_case_branch_value(Compiler *c, int stmts, TyKind rt, int cr, Buf *b) {
   }
   else buf_puts(&val, rt == TY_POLY ? "sp_box_nil()" : res_zero(c, rt, res_o));
   g_pre = sv_pre;
-  if (pre.p) buf_puts(b, pre.p);
+  buf_drain_to(&pre, b);
   /* (one-String mode: a handle result takes the arm's String in either
      face) */
   int hdl = rt == TY_STRBUF && n > 0;
   buf_printf(b, hdl ? "_cr%d = SP_STR_HDL(" : "_cr%d = ", cr);
   buf_puts(b, val.p ? val.p : "");
   buf_puts(b, hdl ? "); " : "; ");
-  free(pre.p); free(val.p);
+  free(val.p);
 }
 
 /* `case` in expression position: a GCC statement-expression yielding the
@@ -13686,19 +13678,16 @@ static int emit_while_chunked(Compiler *c, int id, Buf *b, int indent, int is_un
   long long step = is_until ? 0 : chunk_counted_step(c, pred, body);
   if (step > (1 << 20)) step = 0;   /* the run's span stays an Integer of any width */
   if (!step && !poll_pred_quiet(c, pred)) return 0;
-  Buf ccond; memset(&ccond, 0, sizeof ccond);
-  Buf cv; memset(&cv, 0, sizeof cv);
-  Buf cb; memset(&cb, 0, sizeof cb);
-  Buf cpre; memset(&cpre, 0, sizeof cpre);
-  Buf *sv_pre = g_pre; int sv_ind = g_indent;
-  g_pre = &cpre; g_indent = indent + 1;
+  Buf ccond = {0}, cv = {0};
+  Buf cb = {0}, cpre = {0};
+  CgPre sv_pre = cg_pre_enter(&cpre, indent + 1);
   emit_cond(c, pred, &ccond);
   if (step) {
     int a = nt_ref(nt, pred, "arguments"), ac = 0; const int *av = nt_arr(nt, a, "arguments", &ac);
     emit_expr(c, nt_ref(nt, pred, "receiver"), &cv);
     emit_expr(c, av[0], &cb);
   }
-  g_pre = sv_pre; g_indent = sv_ind;
+  cg_pre_leave(sv_pre);
   int ok = !(cpre.p && cpre.p[0]) && ccond.p && (!step || (cv.p && cb.p));
   free(cpre.p);
   if (!ok) { free(ccond.p); free(cv.p); free(cb.p); return 0; }
@@ -13800,10 +13789,9 @@ static void emit_while_loop(Compiler *c, int id, Buf *b, int indent, int is_unti
        g_pre they ran once, ahead of the loop, and the guard never changed. */
     Buf cpre;  memset(&cpre, 0, sizeof cpre);
     Buf ccond; memset(&ccond, 0, sizeof ccond);
-    Buf *sv_pre = g_pre; int sv_ind = g_indent;
-    g_pre = &cpre; g_indent = indent + 1;
+    CgPre sv_pre = cg_pre_enter(&cpre, indent + 1);
     emit_cond(c, pred, &ccond);
-    g_pre = sv_pre; g_indent = sv_ind;
+    cg_pre_leave(sv_pre);
     int has_pre = cpre.p && cpre.p[0];
     emit_indent(b, indent);
     buf_puts(b, "} while (");
@@ -13879,10 +13867,9 @@ static void emit_while_loop(Compiler *c, int id, Buf *b, int indent, int is_unti
      the plain `while (cond)` form. */
   Buf cpre;  memset(&cpre, 0, sizeof cpre);
   Buf ccond; memset(&ccond, 0, sizeof ccond);
-  Buf *sv_pre = g_pre; int sv_ind = g_indent;
-  g_pre = &cpre; g_indent = indent + 1;
+  CgPre sv_pre = cg_pre_enter(&cpre, indent + 1);
   emit_cond(c, pred, &ccond);
-  g_pre = sv_pre; g_indent = sv_ind;
+  cg_pre_leave(sv_pre);
   /* a proved loop polls ahead of its test (hc_bounded_index); a condition with
      a prelude has no single test to put them ahead of, so it keeps its checks */
   int polls_in_cond = proved && !(cpre.p && cpre.p[0]) && (g_uses_threads || g_uses_finalizers || sig_polls());
@@ -13946,19 +13933,17 @@ static void emit_while_loop(Compiler *c, int id, Buf *b, int indent, int is_unti
                     !subtree_has_loop_break(c, body) && !hc_subtree_loops(nt, body) && !proc_body_has_yield(c, body) &&
                     !hc_subtree_slow(c, body);
     long long cstep = 0;
-    Buf cv; memset(&cv, 0, sizeof cv);
-    Buf cb; memset(&cb, 0, sizeof cb);
+    Buf cv = {0}, cb = {0};
     if (chunkable && !proved) {
       cstep = chunk_counted_step(c, pred, body);
       if (cstep > (1 << 20)) cstep = 0;   /* the run's span stays an Integer of any width */
       if (cstep) {
         Buf cpre2; memset(&cpre2, 0, sizeof cpre2);
-        Buf *sv_pre2 = g_pre; int sv_ind2 = g_indent;
-        g_pre = &cpre2; g_indent = indent + 1;
+        CgPre sv_pre2 = cg_pre_enter(&cpre2, indent + 1);
         int a = nt_ref(nt, pred, "arguments"), ac = 0; const int *av = nt_arr(nt, a, "arguments", &ac);
         emit_expr(c, nt_ref(nt, pred, "receiver"), &cv);
         emit_expr(c, av[0], &cb);
-        g_pre = sv_pre2; g_indent = sv_ind2;
+        cg_pre_leave(sv_pre2);
         if ((cpre2.p && cpre2.p[0]) || !cv.p || !cb.p) cstep = 0;
         free(cpre2.p);
       }
@@ -14192,8 +14177,7 @@ static void cp_chunk_loops(const char *t, int plain, Buf *out) {
     }
     const char *body = le;
     if (!close || cline < body) { buf_putn(out, p, (size_t)(le - p)); p = le; continue; }
-    Buf bd; memset(&bd, 0, sizeof bd);
-    Buf polls; memset(&polls, 0, sizeof polls);
+    Buf bd = {0}, polls = {0};
     cp_take_polls(body, (size_t)(cline - body), &bd, &polls);
     /* (a body emitted twice holds no label -- `x: ;`, `x:;`, a break's or an
        ensure's -- no jump to one, and no directive but the line map's;
@@ -14258,8 +14242,7 @@ void hc_iter_end(void *hv, Buf **bp, int indent, int keep) {
   g_hc = NULL; *bp = h->out;
   if (keep) {
     const char *t = h->buf.p ? h->buf.p : "";
-    Buf ch; memset(&ch, 0, sizeof ch);
-    Buf st; memset(&st, 0, sizeof st);
+    Buf ch = {0}, st = {0};
     if (strstr(t, CP_OPEN)) {
       /* the block: no `break` (a C break would leave the run only), `redo`
          or loop of its own; a store may grow the length the walk counts
@@ -17084,9 +17067,8 @@ void emit_with_prelude(Compiler *c, int id, Buf *b, int indent,
   g_pre = savePre;
   g_indent = saveIndent;
   if (pre.p)  buf_puts(b, pre.p);
-  if (line.p) buf_puts(b, line.p);
+  buf_drain_to(&line, b);
   free(pre.p);
-  free(line.p);
 }
 
 int g_line_map = 0;
@@ -17788,8 +17770,7 @@ void emit_boxed_writer_arms(Compiler *c, const char *base, const char *nm,
       char selfp[160];
       snprintf(selfp, sizeof selfp, "((sp_%s *)%s)", c->classes[wmdc].c_name, objp);
       const char *val = vb.p ? vb.p : "";
-      Buf pre; memset(&pre, 0, sizeof pre);
-      Buf args; memset(&args, 0, sizeof args);
+      Buf pre = {0}, args = {0};
       char raise[640];
       if (emit_arm_args_text(c, kmi, selfp, &val, 1, &pre, &args, NULL, raise, sizeof raise)) {
         buf_printf(b, " case %d: { ", k);
@@ -20410,7 +20391,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
         int tf = ++g_tmp;
         /* a block or lambda that captures an end keeps it in a closure
            cell, so name both through emit_local_ref */
-        Buf rb, wb; memset(&rb, 0, sizeof rb); memset(&wb, 0, sizeof wb);
+        Buf rb = {0}, wb = {0};
         emit_local_ref(c, lefts[0], rn0, &rb);
         emit_local_ref(c, lefts[1], wn0, &wb);
         emit_indent(b, indent);
@@ -21362,12 +21343,10 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
      (or a bare C `break`). The wrapper emits everything through g_pre. */
   if (id != g_brk_skip_id && call_breaks(c, id)) {
     Buf pre; memset(&pre, 0, sizeof pre);
-    Buf *sv_pre = g_pre; int sv_ind = g_indent;
-    g_pre = &pre; g_indent = indent;
+    CgPre sv_pre = cg_pre_enter(&pre, indent);
     emit_brk_wrapped_call(c, id, NULL);
-    g_pre = sv_pre; g_indent = sv_ind;
-    if (pre.p) buf_puts(b, pre.p);
-    free(pre.p);
+    cg_pre_leave(sv_pre);
+    buf_drain_to(&pre, b);
     return 1;
   }
   if (is_block_call(c, id)) { emit_block_invoke(c, id, b, indent, 0, TY_VOID); return 1; }
@@ -22582,13 +22561,13 @@ static int subtree_calls_defined_nowhere(Compiler *c, int n) {
 }
 /* Run expression e at indent for its effect, its prelude in front of it. */
 static void emit_effect_stmt(Compiler *c, int e, Buf *b, int indent) {
-  Buf op, oe; memset(&op, 0, sizeof op); memset(&oe, 0, sizeof oe);
+  Buf op = {0}, oe = {0};
   Buf *sv = g_pre; g_pre = &op;
   emit_expr(c, e, &oe);
   g_pre = sv;
-  if (op.p) buf_puts(b, op.p);
+  buf_drain_to(&op, b);
   emit_indent(b, indent); buf_printf(b, "(void)(%s);\n", oe.p ? oe.p : "0");
-  free(op.p); free(oe.p);
+  free(oe.p);
 }
 /* Run, as statements at indent, the operands of run ahead of the call m
    that finds no method (missing_call_in_order), then m. Each operand's
@@ -22633,7 +22612,7 @@ static int emit_poly_attr_write_missing(Compiler *c, Buf *b, int indent, int k, 
   Buf bx; memset(&bx, 0, sizeof bx);
   emit_member_boxed_text(c, &c->classes[pdcls], ivx, "_o->", slot, &bx);
   /* the operand's prelude stays inside the case, after the slot is read and only where the case runs */
-  Buf pre, opd; memset(&pre, 0, sizeof pre); memset(&opd, 0, sizeof opd);
+  Buf pre = {0}, opd = {0};
   Buf *sv_pre = g_pre; g_pre = &pre;
   emit_boxed(c, w->val, &opd);
   g_pre = sv_pre;
@@ -23093,9 +23072,8 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
           }
         }
         b = real; g_pre = sv_pre;
-        if (pre.p) buf_puts(b, pre.p);
-        if (cb.p) buf_puts(b, cb.p);
-        free(pre.p); free(cb.p);
+        buf_drain_to(&pre, b);
+        buf_drain_to(&cb, b);
       }
       /* a receiver whose runtime class has no reader (or a boxed scalar) is
          CRuby's NoMethodError for the reader, which it calls first */
@@ -23733,15 +23711,13 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
            the coercion the plain `x = v` does (nil, not 0) */
         Buf apre, abody;
         memset(&apre, 0, sizeof apre); memset(&abody, 0, sizeof abody);
-        Buf *sv_pre = g_pre; int sv_ind = g_indent;
-        g_pre = &apre; g_indent = indent + 1;
+        CgPre sv_pre = cg_pre_enter(&apre, indent + 1);
         emit_assign(c, id, &abody, indent + 1);
-        g_pre = sv_pre; g_indent = sv_ind;
+        cg_pre_leave(sv_pre);
         emit_indent(b, indent); buf_printf(b, "if (!(%s)) {\n", nb.p);
-        if (apre.p) buf_puts(b, apre.p);
-        if (abody.p) buf_puts(b, abody.p);
+        buf_drain_to(&apre, b);
+        buf_drain_to(&abody, b);
         emit_indent(b, indent); buf_puts(b, "}\n");
-        free(apre.p); free(abody.p);
       }
       else emit_orw_guard(c, v, t, NULL, lhs, 0, indent, b);
       free(nb.p); free(rb.p);
@@ -23758,15 +23734,13 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
       if (rb.p && local_nil_test(c, lv, rb.p, &nb)) {
         Buf apre, abody;
         memset(&apre, 0, sizeof apre); memset(&abody, 0, sizeof abody);
-        Buf *sv_pre = g_pre; int sv_ind = g_indent;
-        g_pre = &apre; g_indent = indent + 1;
+        CgPre sv_pre = cg_pre_enter(&apre, indent + 1);
         emit_assign(c, id, &abody, indent + 1);
-        g_pre = sv_pre; g_indent = sv_ind;
+        cg_pre_leave(sv_pre);
         emit_indent(b, indent); buf_printf(b, "if (%s) {\n", nb.p);
-        if (apre.p) buf_puts(b, apre.p);
-        if (abody.p) buf_puts(b, abody.p);
+        buf_drain_to(&apre, b);
+        buf_drain_to(&abody, b);
         emit_indent(b, indent); buf_puts(b, "}\n");
-        free(apre.p); free(abody.p);
       }
       free(nb.p); free(rb.p);
     }
@@ -23845,8 +23819,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
        guard, so a composite RHS (a hash literal's fills, a block-taking
        call's loop) runs only when the assignment is taken; see the
        expression form in codegen_expr.c (#4513). */
-    Buf vpre; memset(&vpre, 0, sizeof vpre);
-    Buf vval; memset(&vval, 0, sizeof vval);
+    Buf vpre = {0}, vval = {0};
     char cond2[400]; cond2[0] = 0;
     int emitted_lit = 0;
     {
@@ -25437,8 +25410,7 @@ static int hc_joint_emit(Compiler *c, const int *stmts, int m, Buf *b, int inden
   const NodeTable *nt = c->nt;
   /* (the indices go to a buffer of their own first: one that is not summed
      wrapped drops them all) */
-  Buf g; memset(&g, 0, sizeof g);
-  Buf test; memset(&test, 0, sizeof test);
+  Buf g = {0}, test = {0};
   int kt[HC_JOINT_MAX];
   emit_indent(&g, indent);
   buf_puts(&g, "{ ");
@@ -26320,9 +26292,9 @@ void emit_str_concat_handle(Compiler *c, const char *sref, int argc, const int *
       g_pre = &op;
       emit_boxed(c, argv[a], &vb);
       g_pre = sv_pre;
-      if (op.p) buf_puts(b, op.p);
+      buf_drain_to(&op, b);
       buf_printf(b, " _t%d[%d] = %s; SP_GC_ROOT_RBVAL(_t%d[%d]);", base, a, vb.p ? vb.p : "sp_box_nil()", base, a);
-      free(op.p); free(vb.p);
+      free(vb.p);
     }
     free(rt.p);
     buf_printf(b, " sp_strbuf_concat_list(%s, %d, _t%d, 0);\n", sref, argc, base);
@@ -26353,9 +26325,9 @@ void emit_str_concat_handle(Compiler *c, const char *sref, int argc, const int *
       g_pre = &op;
       emit_strbuf_handle_of(c, argv[a], &hb);
       g_pre = sv_pre;
-      if (op.p) buf_puts(b, op.p);
+      buf_drain_to(&op, b);
       buf_printf(b, " sp_String *_t%d = %s;", base + a, hb.p ? hb.p : "NULL");
-      free(op.p); free(hb.p);
+      free(hb.p);
     }
     else {
       /* (and so do a conversion's, as a handle read's do above) */
@@ -26366,9 +26338,9 @@ void emit_str_concat_handle(Compiler *c, const char *sref, int argc, const int *
       g_pre = &op;
       emit_str_append_arg(c, argv[a], rt.p, &vb);
       g_pre = sv_pre;
-      if (op.p) buf_puts(b, op.p);
+      buf_drain_to(&op, b);
       buf_printf(b, " sp_String *_t%d = SP_STR_HDL(%s);", base + a, vb.p ? vb.p : "NULL");
-      free(op.p); free(vb.p);
+      free(vb.p);
     }
     int v = argv[a];
     while (v >= 0 && nt_kind(c->nt, v) == NK_ParenthesesNode) {
@@ -26467,7 +26439,7 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
         /* an interpolation appends its parts straight into the buffer, no
            intermediate string (emit_interp_append) */
         if (nt_kind(nt, arg) == NK_InterpolatedStringNode) {
-          Buf o1, o2; memset(&o1, 0, sizeof o1); memset(&o2, 0, sizeof o2);
+          Buf o1 = {0}, o2 = {0};
           buf_printf(&o1, "sp_String_append_bin(%s, ", srefC.p);
           buf_printf(&o2, "sp_String_append_n(%s, ", srefC.p);
           int done = emit_interp_append(c, arg, o1.p, o2.p, b, indent + held);
@@ -26782,8 +26754,7 @@ static int str_mutate_sn_var_guard(Compiler *c, int id, int recv, Buf *b, int in
   { int tg[CPT_MAX]; if (cplan_targets(c, id, tg, CPT_MAX) != 0) return -1; }
   NodeKind k = nt_kind(c->nt, nt_paren_single(c->nt, recv));
   if (!repr_var_read_kind(k)) return -1;
-  Buf ab; memset(&ab, 0, sizeof ab);
-  Buf apre; memset(&apre, 0, sizeof apre);
+  Buf ab = {0}, apre = {0};
   /* what the arms put ahead of their statement runs inside the guard */
   Buf *sv_pre = g_pre;
   g_pre = &apre;
@@ -26922,8 +26893,7 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
         emit_hash_store_val(c, argv[1], rt, &value);
         g_pre = saved_pre;
         buf_printf(b, "%s _t%d = ", vct ? vct : "sp_RbVal", tv);
-        if (value.p) buf_puts(b, value.p);
-        free(value.p);
+        buf_drain_to(&value, b);
         const char *hbc = hash_box_cls(rt);
         buf_printf(b, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s); ", tr, tr, hbc ? hbc : "0");
         buf_printf(b, "sp_%sHash_%s%s(_t%d, ", hn, vo ? "oset" : "set", vo ? "" : typed_elem_store_sfx(rt), tr);

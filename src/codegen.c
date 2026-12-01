@@ -1304,13 +1304,13 @@ static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, 
     /* A shared argument's declaration belongs ahead of the conversion,
        which a conversion hold can move ahead of the enclosing call. */
     buf_puts(b, "({ ");
-    if (pre.p) buf_puts(b, pre.p);
+    buf_drain_to(&pre, b);
     buf_printf(b, "sp_%s *_t%d = (sp_%s *)(%s", c->classes[def].c_name, tr, c->classes[def].c_name,
                val.p ? val.p : "");
     buf_printf(b, "); SP_GC_ROOT(_t%d); %s(_t%d", tr, mc_method(c, &c->scopes[mi_c]), tr);
     if (mi_c >= 0) emit_conv_dflt_args(c, mi_c, b);
     buf_puts(b, "); })");
-    free(pre.p); free(val.p);
+    free(val.p);
     if (unbox) buf_puts(b, tail);
     return;
   }
@@ -9624,17 +9624,16 @@ static void emit_fiber_param_or_default(Compiler *c, Scope *encl, const char *nm
   emit_fiber_param_slot(c, encl, nm, "sp_box_nil()", caps, pb);
   LocalVar *lv = scope_local(encl, nm);
   const char *dst = lv && lv->is_cell && !nameset_has(caps, nm) ? NULL : rename_local(nm);
-  Buf dv, pre; memset(&dv, 0, sizeof dv); memset(&pre, 0, sizeof pre);
-  Buf *sv_pre = g_pre; int sv_ind = g_indent;
-  g_pre = &pre; g_indent = 2;
+  Buf dv = {0}, pre = {0};
+  CgPre sv_pre = cg_pre_enter(&pre, 2);
   emit_boxed(c, dflt, &dv);
-  g_pre = sv_pre; g_indent = sv_ind;
+  cg_pre_leave(sv_pre);
   char tgt[160];
   if (dst) snprintf(tgt, sizeof tgt, "lv_%s", dst); else snprintf(tgt, sizeof tgt, "*_cell_%s", nm);
   buf_printf(pb, "    if (%s) %s = %s;\n    else {\n", have, tgt, val);
-  if (pre.p) buf_puts(pb, pre.p);
+  buf_drain_to(&pre, pb);
   buf_printf(pb, "      %s = %s;\n    }\n", tgt, dv.p ? dv.p : "sp_box_nil()");
-  free(dv.p); free(pre.p);
+  free(dv.p);
 }
 /* The full binding (fiber_full_params), as a proc call binds: the values a
    first resume hands over, one Array spread over the parameters where there
@@ -10199,13 +10198,12 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
          a handle around its bytes was another object */
       else if ((lty == TY_STRING || lty == TY_STRBUF) && strbuf_srange_arm(c, last)) {
         Buf pre2 = {0}, vb = {0};
-        Buf *sv2 = g_pre; int sv2i = g_indent;
-        g_pre = &pre2; g_indent = 1;
+        CgPre sv2 = cg_pre_enter(&pre2, 1);
         emit_boxed(c, last, &vb);
-        g_pre = sv2; g_indent = sv2i;
-        if (pre2.p) buf_puts(pb, pre2.p);
+        cg_pre_leave(sv2);
+        buf_drain_to(&pre2, pb);
         buf_printf(pb, "    _fb->yielded_value = %s;\n", vb.p ? vb.p : "sp_box_nil()");
-        free(pre2.p); free(vb.p);
+        free(vb.p);
       }
       /* --share-strings: a String the rule shares is the thread's value
          itself (`Thread.new { s }.value << x` changes s): its handle, boxed */
@@ -10219,24 +10217,22 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
       else if ((lty == TY_STRING || lty == TY_STRBUF) && strbuf_value_carries(c, last) &&
                strbuf_value_handleish(c, last)) {
         Buf pre2 = {0}, vb = {0};
-        Buf *sv2 = g_pre; int sv2i = g_indent;
-        g_pre = &pre2; g_indent = 1;
+        CgPre sv2 = cg_pre_enter(&pre2, 1);
         emit_strbuf_handle_of(c, last, &vb);
-        g_pre = sv2; g_indent = sv2i;
-        if (pre2.p) buf_puts(pb, pre2.p);
+        cg_pre_leave(sv2);
+        buf_drain_to(&pre2, pb);
         buf_puts(pb, "    _fb->yielded_value = ");
         str_box_handle(pb, vb.p);
         buf_puts(pb, ";\n");
-        free(pre2.p); free(vb.p);
+        free(vb.p);
       }
       else {
         Buf pre2 = {0}, vb = {0};
-        Buf *sv2 = g_pre; int sv2i = g_indent;
-        g_pre = &pre2; g_indent = 1;
+        CgPre sv2 = cg_pre_enter(&pre2, 1);
         /* an Integer / Float with its nil beside the value boxes as that oint */
         int lo2 = lr.kind != RK_BOXED && oint_kind(lty) && node_has_oint_form(c, last);
         if (lo2) emit_oint_expr(c, last, lty, &vb); else emit_expr(c, last, &vb);
-        g_pre = sv2; g_indent = sv2i;
+        cg_pre_leave(sv2);
         if (pre2.p) buf_puts(pb, pre2.p);
         buf_printf(pb, "    _fb->yielded_value = ");
         if (lr.kind == RK_BOXED) {
@@ -11033,10 +11029,9 @@ static void emit_proc_param_slot(Compiler *c, Scope *bs, LocalVar *lv, Buf *pb, 
                                  const char *arg, int dv, const char *fallback, TyKind lt,
                                  int nilable) {
   Buf dpre = {0}, dval = {0};
-  Buf *sv_pre = g_pre; int sv_ind = g_indent;
-  g_pre = &dpre; g_indent = 3;
+  CgPre sv_pre = cg_pre_enter(&dpre, 3);
   if (dv >= 0) emit_boxed(c, dv, &dval); else buf_puts(&dval, fallback);
-  g_pre = sv_pre; g_indent = sv_ind;
+  cg_pre_leave(sv_pre);
   /* A block lifted into a proc keeps the static type the enclosing scope gave
      its parameter, so the boxed slot is unboxed into that type. */
   int typed = lt == TY_INT || lt == TY_FLOAT || lt == TY_BOOL || lt == TY_SYMBOL ||
@@ -12203,15 +12198,14 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     if (bn > 0) {
       int tnode = tail_ret_arg >= 0 ? tail_ret_arg : bb[bn - 1];
       Buf rpre = {0}, rval = {0};
-      Buf *sv_rpre = g_pre; int sv_rind = g_indent;
-      g_pre = &rpre; g_indent = 1;
+      CgPre sv_rpre = cg_pre_enter(&rpre, 1);
       emit_expr(c, tnode, &rval);
-      g_pre = sv_rpre; g_indent = sv_rind;
+      cg_pre_leave(sv_rpre);
       if (rpre.p) buf_puts(pb, rpre.p);
       buf_puts(pb, "  return (sp_int)(uintptr_t)(");
-      if (rval.p) buf_puts(pb, rval.p);
+      buf_drain_to(&rval, pb);
       buf_puts(pb, ");\n");
-      free(rpre.p); free(rval.p);
+      free(rpre.p);
     }
     else buf_puts(pb, "  return 0;\n");
   }
@@ -12237,15 +12231,13 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
       int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
       for (int k = 0; k < bn - 1; k++) emit_stmt(c, bb[k], pb, 1);
       Buf rpre = {0}, rval = {0};
-      Buf *sv_rpre = g_pre; int sv_rind = g_indent;
-      g_pre = &rpre; g_indent = 1;
+      CgPre sv_rpre = cg_pre_enter(&rpre, 1);
       emit_boxed(c, tail_ret_arg, &rval);
-      g_pre = sv_rpre; g_indent = sv_rind;
-      if (rpre.p) buf_puts(pb, rpre.p);
+      cg_pre_leave(sv_rpre);
+      buf_drain_to(&rpre, pb);
       buf_puts(pb, "  _sp_proc_poly_ret = ");
-      if (rval.p) buf_puts(pb, rval.p);
+      buf_drain_to(&rval, pb);
       buf_puts(pb, ";\n");
-      free(rpre.p); free(rval.p);
     }
     else emit_stmts_tail(c, body, pb, 1);
     g_result_var = NULL; g_result_poly = 0;
@@ -16005,8 +15997,7 @@ static void emit_obj_inspect_dispatch(Compiler *c, Buf *b) {
   if (c->uses_kconv || c->uses_kw_to_hash || c->uses_blk_conv) emit_kconv_bridge(c, b);
   emit_obj_cls_name_rt(c, b);
   /* the switch is built aside: the walk's table, built with it, comes first */
-  Buf sw; memset(&sw, 0, sizeof sw);
-  Buf irows; memset(&irows, 0, sizeof irows);
+  Buf sw = {0}, irows = {0};
   MarRows IR; memset(&IR, 0, sizeof IR);
   unsigned char *iwalk = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1),
                                     1);
@@ -16146,8 +16137,8 @@ static void emit_obj_inspect_dispatch(Compiler *c, Buf *b) {
   int any_computed_walk = 0;
   for (int i = 0; i < c->nclasses; i++) if (iwalk[i] && c->classes[i].computed_ivar_set) any_computed_walk = 1;
   emit_inspect_walk(c, any_anon_walk, any_obj_walk, IR.any_oarr, any_computed_walk, IR.nk > 0, b);
-  if (sw.p) buf_puts(b, sw.p);
-  free(sw.p); free(irows.p); free(IR.pool.p); free(IR.kinds); free(IR.pnames); free(IR.poffs); free(iwalk);
+  buf_drain_to(&sw, b);
+  free(irows.p); free(IR.pool.p); free(IR.kinds); free(IR.pnames); free(IR.poffs); free(iwalk);
 }
 
 /* The C expression that reads the name assigned to the Class.new class `ci`
@@ -16479,8 +16470,8 @@ static void emit_marshal_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "static const char sp_mar_pool[] =\n");
   buf_puts(b, R.pool.p ? R.pool.p : "\"\"\n");
   buf_puts(b, ";\n");
-  if (rows.p) buf_puts(b, rows.p);
-  free(rows.p); free(R.pool.p); free(R.kinds); free(R.pnames); free(R.poffs);
+  buf_drain_to(&rows, b);
+  free(R.pool.p); free(R.kinds); free(R.pnames); free(R.poffs);
   buf_printf(b, "static const sp_mar_cls *const sp_mar_tab[%d] = {", c->nclasses > 0 ? c->nclasses : 1);
   int col = 0;
   for (int i = 0; i < c->nclasses; i++)
@@ -17600,7 +17591,7 @@ static int emit_super_object_builtin(Compiler *c, int id, Scope *s, const char *
       }
       argv = pv;
     }
-    Buf rb, eb; memset(&rb, 0, sizeof rb); memset(&eb, 0, sizeof eb);
+    Buf rb = {0}, eb = {0};
     int ok = emit_builtin_op_operands(c, id, row, argv, argc, &rb);
     view_unbind(ov);
     free(pv);
@@ -18330,7 +18321,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
           if (nt_kind(c->nt, ke[e]) != NK_AssocSplatNode) continue;
           int sv = nt_ref(c->nt, ke[e], "value");
           if (sv < 0 || nt_kind(c->nt, sv) != NK_LocalVariableReadNode) continue;
-          Buf ml, lb; memset(&ml, 0, sizeof ml); memset(&lb, 0, sizeof lb);
+          Buf ml = {0}, lb = {0};
           for (int a = 0; a < cls->nmembers; a++) {
             buf_printf(&ml, "%s\"%s\"", a ? ", " : "", cls->ivars[a] + 1);
             buf_printf(&lb, "%s%d", a ? ", " : "", lit[a]);
@@ -18794,8 +18785,7 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
     char armself[160];
     snprintf(armself, sizeof armself, "((sp_%s *)a.v.p)", bcase ? c->classes[k].name : dcn);
     const char *opnd = argbuf;
-    Buf pre; memset(&pre, 0, sizeof pre);
-    Buf args; memset(&args, 0, sizeof args);
+    Buf pre = {0}, args = {0};
     char raise[640];
     int builds = 0;
     int bound = emit_arm_args_text(c, mi, armself, &opnd, 1, &pre, &args, &builds, raise, sizeof raise);
@@ -19178,8 +19168,7 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
       if (boxed_self) snprintf(armself, sizeof armself, "a");
       else snprintf(armself, sizeof armself, "((sp_%s *)a.v.p)", bcase ? c->classes[k].name : dcn);
       const char *arg = argbuf;
-      Buf pre; memset(&pre, 0, sizeof pre);
-      Buf args; memset(&args, 0, sizeof args);
+      Buf pre = {0}, args = {0};
       char raise[640];
       int builds = 0;
       int calls = emit_arm_args_text(c, mi, armself, &arg, 1, &pre, &args, &builds, raise, sizeof raise);
@@ -19759,8 +19748,7 @@ static void emit_obj_valeq_dispatch(Compiler *c, Buf *b) {
     if (boxed_self) snprintf(armself, sizeof armself, "a");
     else snprintf(armself, sizeof armself, "((sp_%s *)a.v.p)", dcn);
     const char *arg = argb;
-    Buf pre; memset(&pre, 0, sizeof pre);
-    Buf args; memset(&args, 0, sizeof args);
+    Buf pre = {0}, args = {0};
     char raise[640];
     int builds = 0;
     if (emit_arm_args_text(c, mi, armself, &arg, 1, &pre, &args, &builds, raise, sizeof raise)) {
@@ -22668,8 +22656,7 @@ static void ext_emit_header_class_decls(Compiler *c, const char *sigs, Buf *hb) 
     else buf_printf(hb, "typedef struct sp_%s_s sp_%s;\n", ci->c_name, ci->c_name);
     if (ci->is_value_type) emit_class_struct(c, ci, &vt);
   }
-  if (vt.p) buf_puts(hb, vt.p);
-  free(vt.p);
+  buf_drain_to(&vt, hb);
 }
 
 /* --ext-class (compiler.h, ext_method_exported): the row type of the method
@@ -22929,8 +22916,7 @@ static void ext_emit_method_tables(Compiler *c, Buf *b) {
     if (!ext_class_exported(c, ci)) continue;
     const char **names = NULL;
     int nn = 0, cap = 0;
-    Buf rows; memset(&rows, 0, sizeof rows);
-    Buf keys; memset(&keys, 0, sizeof keys);
+    Buf rows = {0}, keys = {0};
     for (int s = 1; s < c->nscopes; s++) {
       if (!ext_method_exported(c, ci, s, 1)) continue;
       Scope *sc = &c->scopes[s];

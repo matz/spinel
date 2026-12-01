@@ -2818,9 +2818,9 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
       g_pre = svp3; g_indent = svi3;
       if (void_tail) buf_puts(b, "(void)(");
       else buf_printf(b, "%s = ", nxbuf);
-      if (tb.p) buf_puts(b, tb.p);
+      buf_drain_to(&tb, b);
       if (void_tail) buf_puts(b, ")");
-      free(tb.p); }
+      }
     buf_puts(b, "; ");
   }
   else if (nx_own && as_expr && g_ie_next_var && bn3 > 0 &&
@@ -2865,8 +2865,8 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
       Buf *svp3 = g_pre; int svi3 = g_indent; g_pre = b; g_indent = 0;
       emit_strbuf_handle_of(c, bd3[bn3 - 1], &tb);
       g_pre = svp3; g_indent = svi3;
-      if (tb.p) buf_puts(b, tb.p);
-      free(tb.p); }
+      buf_drain_to(&tb, b);
+      }
     buf_puts(b, "; ");
   }
   else if (as_expr && !nx_own && bn3 > 0 &&
@@ -2917,8 +2917,8 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
       else if (ywo) emit_oint_expr(c, bd3[bn3 - 1], want_ty, &tb);
       else emit_expr(c, bd3[bn3 - 1], &tb);
       g_pre = svp3; g_indent = svi3;
-      if (tb.p) buf_puts(b, tb.p);
-      free(tb.p); }
+      buf_drain_to(&tb, b);
+      }
     buf_puts(b, "; ");
   }
   else if (as_expr && !nx_own && want_poly && bn3 > 0 &&
@@ -2954,8 +2954,8 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
       Buf *svp3 = g_pre; int svi3 = g_indent; g_pre = b; g_indent = 0;
       emit_boxed(c, bd3[bn3 - 1], &tb);
       g_pre = svp3; g_indent = svi3;
-      if (tb.p) buf_puts(b, tb.p);
-      free(tb.p); }
+      buf_drain_to(&tb, b);
+      }
     buf_puts(b, "; ");
   }
   else if (as_expr && !nx_own && bn3 > 0 &&
@@ -3007,8 +3007,8 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
       Buf *svp3 = g_pre; int svi3 = g_indent; g_pre = b; g_indent = 0;
       emit_oint_expr(c, bd3[bn3 - 1], want_ty, &tb);
       g_pre = svp3; g_indent = svi3;
-      if (tb.p) buf_puts(b, tb.p);
-      free(tb.p); }
+      buf_drain_to(&tb, b);
+      }
     buf_puts(b, "; ");
   }
   else if (as_expr && !rd_lbl && !nx_own && bn3 > 0 && !nx_tail_stmt &&
@@ -3028,8 +3028,8 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
       Buf *svp3 = g_pre; int svi3 = g_indent; g_pre = b; g_indent = 0;
       emit_expr(c, bd3[bn3 - 1], &tb);
       g_pre = svp3; g_indent = svi3;
-      if (tb.p) buf_puts(b, tb.p);
-      free(tb.p); }
+      buf_drain_to(&tb, b);
+      }
     buf_puts(b, "; ");
   }
   else if (as_expr && !nx_own && bn3 > 0 && !nx_tail_stmt &&
@@ -3052,8 +3052,8 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
       Buf *svp3 = g_pre; int svi3 = g_indent; g_pre = b; g_indent = 0;
       emit_expr(c, bd3[bn3 - 1], &tb);
       g_pre = svp3; g_indent = svi3;
-      if (tb.p) buf_puts(b, tb.p);
-      free(tb.p); }
+      buf_drain_to(&tb, b);
+      }
     buf_puts(b, "; ");
   }
   else {
@@ -3401,8 +3401,7 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
   if (!emitted_default && nt_ref(nt, id, "arguments") < 0 && (str_iter || io_iter) &&
       g_n_argov + 1 <= MAX_ARG_OVERRIDE) {
     int ts = ++g_tmp, tf = ++g_tmp;
-    Buf ab; memset(&ab, 0, sizeof ab);
-    Buf fb; memset(&fb, 0, sizeof fb);
+    Buf ab = {0}, fb = {0};
     int slot = view_bind_temp(recv, ts);
     /* the arm's own call declines where it is the gap (the String or IO
        emission has no route for it), not where a call in the block it
@@ -3539,8 +3538,7 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
   }
   /* Committed only now: every arm emitted a body, so the switch is complete
      and the caller's buffer sees it for the first time here. */
-  if (sw.p) buf_puts(b, sw.p);
-  free(sw.p);
+  buf_drain_to(&sw, b);
   return 1;
 }
 
@@ -4671,7 +4669,7 @@ static void emit_filter_body(Compiler *c, int body, int tnv, int tk, int is_rej,
     Buf cexpr; memset(&cexpr, 0, sizeof cexpr);
     emit_cond(c, bb[bn - 1], &cexpr);
     g_pre = sp_save; g_indent = gi_save;
-    if (cpre.p) { buf_puts(b, cpre.p); free(cpre.p); }
+    buf_drain_to(&cpre, b);
     emit_indent(b, indent + 1);
     buf_printf(b, "_t%d = %s(%s);\n", tk, is_rej ? "!" : "", cexpr.p ? cexpr.p : "0");
     free(cexpr.p);
@@ -5265,8 +5263,7 @@ static int emit_iteration_stmt_sn(Compiler *c, int id, Buf *b, int indent) {
   TyKind rt = rr.as_ty;
   int boxed = rr.kind == RK_BOXED;
   int t = ++g_tmp;
-  Buf gb; memset(&gb, 0, sizeof gb);
-  Buf rb; memset(&rb, 0, sizeof rb);
+  Buf gb = {0}, rb = {0};
   /* an Integer / Float receiver is held as its oint, the nil the guard tests;
      what its emission hoists is kept apart, and dropped with the rest when
      the call is no loop (it ran the receiver a second time ahead of the
@@ -5291,8 +5288,7 @@ static int emit_iteration_stmt_sn(Compiler *c, int id, Buf *b, int indent) {
   else buf_printf(&gb, " if (_sn%d != NULL) {\n", t);
   int slot = oint_kind(rt) && !boxed ? view_bind(recv, "_sn%d.v", t) : view_bind(recv, "_sn%d", t);
   int sv = g_sn_skip; g_sn_skip = id;
-  Buf ip; memset(&ip, 0, sizeof ip);
-  Buf ib; memset(&ib, 0, sizeof ib);
+  Buf ip = {0}, ib = {0};
   g_pre = &ip;
   int ok = emit_ivar_nil_guarded(c, id, &ib, indent + 1, emit_iteration_stmt_body);
   g_pre = sv_pre;
@@ -7737,10 +7733,9 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       }
       if (body >= 0) {
         char dst[24]; snprintf(dst, sizeof dst, "_t%d", tbv);
-        Buf *sv_pre = g_pre; int sv_ind = g_indent;
-        g_pre = b; g_indent = indent + 2;
+        CgPre sv_pre = cg_pre_enter(b, indent + 2);
         emit_block_value_into(c, block, dst, 1, indent + 2);
-        g_pre = sv_pre; g_indent = sv_ind;
+        cg_pre_leave(sv_pre);
       }
       emit_indent(b, indent + 1);
       buf_puts(b, "}\n");

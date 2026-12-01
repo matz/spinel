@@ -996,9 +996,17 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     else if (st != TY_FLOAT && st != TY_BIGINT && conv_cls_name_of(c, st)) {
       /* rb_time_interval's wording, which names the class -- not the Float
          slot's ("can't convert String into time interval") */
-      buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b);
-      buf_printf(b, "); sp_raise_cls(\"TypeError\", \"can't convert %s into time interval\"); 0.0; })",
-                 conv_cls_name_of(c, st));
+      if (sr.kind == RK_PTR || sr.kind == RK_STRBUF) {   /* a pointer slot holding nil sleeps until #wakeup */
+        int tn = ++g_tmp;
+        buf_printf(b, "({ const void *_t%d = (const void *)(", tn); emit_expr(c, argv[0], b);
+        buf_printf(b, "); _t%d ? (sp_raise_cls(\"TypeError\", \"can't convert %s into time interval\"), 0.0) : (sp_sleep_forever(), 0.0); })",
+                   tn, conv_cls_name_of(c, st));
+      }
+      else {
+        buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b);
+        buf_printf(b, "); sp_raise_cls(\"TypeError\", \"can't convert %s into time interval\"); 0.0; })",
+                   conv_cls_name_of(c, st));
+      }
     }
     else emit_float_expr(c, argv[0], b);
     buf_puts(b, "), (sp_int)0)");

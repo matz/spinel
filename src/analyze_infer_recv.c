@@ -265,7 +265,7 @@ int infer_numeric_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     if (at == TY_FLOAT || at == TY_STRING || at == TY_NIL || at == TY_SYMBOL || at == TY_BOOL ||
         ty_is_array(at) || ty_is_hash(at)) { *out = TY_BOOL; return 1; }
   }
-  if ((rt == TY_INT || rt == TY_FLOAT) && argc == 1 && comp_ntype(c, argv[0]) == TY_COMPLEX) {
+  if ((ty_is_int_or_float(rt)) && argc == 1 && comp_ntype(c, argv[0]) == TY_COMPLEX) {
     if (is_basic_arith(name)) { *out = TY_COMPLEX; return 1; }
     if (is_eq_or_ne(name)) { *out = TY_BOOL; return 1; }
   }
@@ -304,7 +304,7 @@ int infer_numeric_call(Compiler *c, int id, TyKind rt, TyKind *out) {
 
   /* clamp(lo, hi) with a nil (open) bound returns the receiver or the applied
      bound unchanged, boxed to preserve its class (#2588). */
-  if ((rt == TY_INT || rt == TY_FLOAT) && sp_streq(name, "clamp") && argc == 2 &&
+  if ((ty_is_int_or_float(rt)) && sp_streq(name, "clamp") && argc == 2 &&
       (comp_ntype(c, argv[0]) == TY_NIL || comp_ntype(c, argv[1]) == TY_NIL))
     { *out = TY_POLY; return 1; }
   if (rt == TY_INT && sp_streq(name, "clamp") && argc == 1 &&
@@ -337,7 +337,7 @@ int infer_numeric_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       comp_ntype(c, argv[0]) == TY_RANGE) { *out = TY_POLY; return 1; }
   /* clamp(Float range): the clamped-to bound keeps its Float class; the result
      is boxed (Float, or Int for an in-range Int receiver) -> poly. */
-  if ((rt == TY_FLOAT || rt == TY_INT) && sp_streq(name, "clamp") && argc == 1 &&
+  if ((ty_is_int_or_float(rt)) && sp_streq(name, "clamp") && argc == 1 &&
       comp_ntype(c, argv[0]) == TY_FLOAT_RANGE) { *out = TY_POLY; return 1; }
   if (rt == TY_INT && sp_streq(name, "round") && nt_argv_kwh(nt, argv, argc) >= 0) { *out = TY_INT; return 1; }
   if (rt == TY_INT && sp_streq(name, "quo") && argc == 1 && comp_ntype(c, argv[0]) == TY_FLOAT) { *out = TY_FLOAT; return 1; }
@@ -1104,7 +1104,7 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
          fold of Hashes through #merge cannot store a hash pointer in the
          boxed slot the first element occupies, nor a String the slot of an
          Array of one class's element. */
-      if (bt != TY_UNKNOWN && bt != TY_POLY &&
+      if (!ty_is_untyped(bt) &&
           (ty_array_elem(rt) == TY_POLY || (ty_is_obj_array(rt) && bt != ty_array_elem(rt))))
         { *out = TY_POLY; return 1; }
       if (bt != TY_UNKNOWN) { *out = bt; return 1; }
@@ -1239,7 +1239,7 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     }
     /* index returns nil on a miss -> poly (int-or-nil) */
     if (is_index_query(name) &&
-        (rt == TY_INT_ARRAY || rt == TY_STR_ARRAY || rt == TY_FLOAT_ARRAY)) { *out = TY_POLY; return 1; }
+        (ty_is_prim_array(rt))) { *out = TY_POLY; return 1; }
     if (sp_streq(name, "index") || sp_streq(name, "find_index")) { *out = TY_INT; return 1; }
     if (sp_streq(name, "sum")) {
       int blk = nt_ref(nt, id, "block");
@@ -1261,7 +1261,7 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
          concretely-typed kinds are decided here; a poly array keeps the
          sp_PolyArray_sum_* typings its own emitter arms expect. */
       if (argc == 1 && blk < 0 &&
-          (rt == TY_INT_ARRAY || rt == TY_FLOAT_ARRAY || rt == TY_STR_ARRAY)) {
+          (ty_is_prim_array(rt))) {
         TyKind st = fold_seed_infer_ty(c, argv[0]);
         TyKind et = ty_array_elem(rt);
         /* the String-seed concatenation; the rule above took every other seed */
@@ -1754,7 +1754,7 @@ static void infer_boxed_string_param(Compiler *c, int block) {
   const char *param = block_param_name(c, block, 0);
   Scope *scope = param ? comp_scope_of(c, block) : NULL;
   LocalVar *slot = scope ? scope_local(scope, param) : NULL;
-  if (!slot || slot->type == TY_STRING || slot->type == TY_STRBUF) return;
+  if (!slot || ty_is_string(slot->type)) return;
   TyKind type = slot->type == TY_INT ||
     (slot->type == TY_POLY && block_yields_int_too(c->nt, block)) ? TY_POLY : TY_STRING;
   lv_set_type(slot, type);
@@ -2055,12 +2055,12 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
      program class's method of the same name (`def =~`) answers only its own
      instances, and counting it left `str =~ pattern` untyped, its value
      thrown away for nil. A boxed receiver may be any class's. */
-  int sri = (rt == TY_STRING || rt == TY_STRBUF) ? comp_core_class(c, CORE_STRING) : -1;
+  int sri = (ty_is_string(rt)) ? comp_core_class(c, CORE_STRING) : -1;
   if (recv >= 0 && (argc == 1 || (argc == 2 && (sp_streq(name, "match") || sp_streq(name, "match?")))) &&
       nt_ref(nt, id, "block") < 0 &&
       (rt == TY_POLY ? !an_user_defines_or_reads(c, name)
                      : !(sri >= 0 && call_answers(c, -1, sri, name, 0, NULL))) &&
-      (rt == TY_POLY || ((rt == TY_STRING || rt == TY_STRBUF) &&
+      (rt == TY_POLY || ((ty_is_string(rt)) &&
                          infer_type(c, argv[0]) == TY_POLY))) {
     if (sp_streq(name, "match?")) { *out = TY_BOOL; return 1; }
     if (sp_streq(name, "match")) {

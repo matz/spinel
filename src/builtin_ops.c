@@ -3673,7 +3673,7 @@ TyKind bop_native_result_args(const BuiltinOp *op, TyKind rt, int argc, BopArgKi
   case (int)BOPR_ARRAY_TUPLES:
     return rt == TY_POLY_ARRAY && !(facts & BOPX_KEPT) ? TY_ENUMERATOR : bop_native_result(op, rt);
   case (int)BOPR_ARRAY_INDEX:
-    return (facts & BOPX_BOXED_USE) && (rt == TY_INT_ARRAY || rt == TY_STR_ARRAY || rt == TY_FLOAT_ARRAY ||
+    return (facts & BOPX_BOXED_USE) && (ty_is_prim_array(rt) ||
                                         rt == TY_STR_RANGE)
            ? TY_POLY : bop_native_result(op, rt);
   case (int)BOPR_ARRAY_PLUS:
@@ -4966,7 +4966,7 @@ int iter_shape_count(TyKind rt, const char *nm, int argc, TyKind *elem, int *has
 static const char *iter_row_malformed(const IterRow *r) {
   if (r->fam != TY_STRING && r->fam != BOP_ANY_ARRAY && r->fam != BOP_ANY_HASH &&
       r->fam != TY_RANGE && r->fam != TY_FLOAT_RANGE && r->fam != TY_TIME_RANGE && r->fam != TY_OBJ_RANGE &&
-      r->fam != TY_INT && r->fam != TY_FLOAT &&
+      !ty_is_int_or_float(r->fam) &&
       r->fam != BOP_KERNEL && r->fam != BOP_ANY_RECV) return "not a row family";
   if (r->argc_min < 0 || r->argc_min > r->argc_max) return "argument counts out of order";
   if (r->nyield > 3) return "more than three values a step";

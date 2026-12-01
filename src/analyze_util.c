@@ -4069,7 +4069,7 @@ static int bsv_foreign(TyKind t, TyKind want) {
   TyKind k = t == TY_STRBUF ? TY_STRING : t;
   if (k == TY_UNKNOWN || k == TY_POLY || k == TY_VOID) return 0;
   if (want != TY_UNKNOWN) return k != want;
-  return k != TY_INT && k != TY_FLOAT && !ty_is_object(k);
+  return !ty_is_int_or_float(k) && !ty_is_object(k);
 }
 
 /* What block_store_value_ty gathers from a block's values: the first of a
@@ -4154,7 +4154,7 @@ TyKind block_store_value_ty(Compiler *c, int body, int tail, TyKind joined, TyKi
    `const char *` and the C did not build. */
 static TyKind yvt_forwarded_value(Compiler *c, int emi) {
   TyKind first = yield_value_type(c, emi);
-  if (g_yvt_unify_all || first == TY_UNKNOWN || first == TY_VOID) return first;
+  if (g_yvt_unify_all || ty_is_unknown_or_void(first)) return first;
   g_yvt_unify_all = 1;
   TyKind all = yield_value_type(c, emi);
   g_yvt_unify_all = 0;
@@ -4973,7 +4973,7 @@ TyKind dispatch_ret_over(Compiler *c, int cid, const char *name, int cmeth, int 
    String the return gave and the call read nil. */
 static TyKind method_yield_ret(Compiler *c, int mi, TyKind ret) {
   TyKind own = (TyKind)c->scopes[mi].ret;
-  if (own != TY_UNKNOWN && own != TY_VOID && ret != TY_UNKNOWN &&
+  if (!ty_is_unknown_or_void(own) && ret != TY_UNKNOWN &&
       scope_has_return(c, mi)) return ty_unify(own, ret == TY_VOID ? TY_NIL : ret);
   return ret;
 }
@@ -5008,7 +5008,7 @@ static int pinned_block_form_ret(Compiler *c, int mi, TyKind *out) {
   /* a path that answers nil (a bare `return`, an arm left out) adds no value to the walk, but it is one */
   if (any && n >= 0 && method_value_leaves(c, mi, lv, 16) < 0) { nil = 1; acc = ty_unify(acc, TY_NIL); }
   /* an Integer or a Float beside a nil is boxed: the nil flag of a call's slot is a mark that settles later */
-  if (nil && (acc == TY_INT || acc == TY_FLOAT)) acc = TY_POLY;
+  if (nil && (ty_is_int_or_float(acc))) acc = TY_POLY;
   nactive--;
   *out = acc;
   return any;
@@ -5026,7 +5026,7 @@ TyKind pinned_guard_unpin_ret(Compiler *c, int mi) {
   if (c->scopes[mi].ret_noblock != TY_UNKNOWN) r = ty_unify(r, (TyKind)c->scopes[mi].ret_noblock);
   TyKind t;
   if (c->scopes[mi].ret_pin_guard >= 0 && pinned_block_form_ret(c, mi, &t) &&
-      t != TY_UNKNOWN && t != TY_VOID)
+      !ty_is_unknown_or_void(t))
     r = ty_unify(r, t);
   return r;
 }
@@ -5119,7 +5119,7 @@ TyKind method_call_ret(Compiler *c, int mi, int call_id) {
       if (emi >= 0 && emi != mi) {
         TyKind ft = yvt_forwarded_value(c, emi);
         TyKind nb = tl >= 0 && bp_method(c, emi, NULL) != BP_WITH ? c->scopes[mi].ret_noblock : TY_UNKNOWN;
-        if (ft != TY_UNKNOWN && ft != TY_VOID)
+        if (!ty_is_unknown_or_void(ft))
           return method_yield_ret(c, mi, nb == TY_UNKNOWN ? ft : ty_unify(ft, nb));
       }
     }
@@ -5674,7 +5674,7 @@ int send_blind_recv_owns(Compiler *c, int call, int recv, TyKind srt, const char
     return 0;
   }
   const char *bc = srt == TY_INT ? "Integer" : srt == TY_FLOAT ? "Float"
-                 : (srt == TY_STRING || srt == TY_STRBUF) ? "String" : srt == TY_SYMBOL ? "Symbol"
+                 : (ty_is_string(srt)) ? "String" : srt == TY_SYMBOL ? "Symbol"
                  : ty_is_array(srt) ? "Array" : ty_is_hash(srt) ? "Hash"
                  : srt == TY_RANGE ? "Range" : srt == TY_PROC ? "Proc" : srt == TY_TIME ? "Time" : NULL;
   return bc && builtin_answers_ahead_of(bc, name, "Object");
@@ -7318,7 +7318,7 @@ static int si_walk(Compiler *c, SiFacts *f, int from, int id, int depth) {
     TyKind rt = r >= 0 ? comp_ntype(c, r) : TY_UNKNOWN;
     if (!nm || str_in(nm, si_dyn_names)) return 1;
     if (str_in(nm, si_iter_names) && !(rt == TY_INT || rt == TY_FLOAT || rt == TY_STRING || rt == TY_STRBUF)) return 1;
-    if (str_in(nm, si_queue_names) && (rt == TY_QUEUE || (f->queues && (rt == TY_POLY || rt == TY_UNKNOWN)))) return 1;
+    if (str_in(nm, si_queue_names) && (rt == TY_QUEUE || (f->queues && (ty_is_untyped(rt))))) return 1;
     if (r < 0 && is_raise_alias(nm) && si_raise_may_stop(c, id)) return 1;
     si_call_targets(c, f, from, id, nm, r, rt, &hit);
   }
@@ -7826,7 +7826,7 @@ int ext_method_exported(Compiler *c, int class_id, int si, int typed) {
   int is_new = 0;
   ext_fwd_callee(c, class_id, si, &is_new);
   if (is_new && !(ty_is_object(sc->ret) && ty_object_class(sc->ret) == class_id)) return 0;
-  if (sc->ret != TY_VOID && sc->ret != TY_NIL && !ext_ty_crosses(sc->ret)) return 0;
+  if (!ty_is_nil_or_void(sc->ret) && !ext_ty_crosses(sc->ret)) return 0;
   return 1;
 }
 

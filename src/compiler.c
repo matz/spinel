@@ -3091,7 +3091,7 @@ int comp_arysub_args_viewed(Compiler *c, int id, TyKind rt) {
   if (!n || nt_kind(nt, id) != NK_CallNode) return 0;
   if (nt_ref(nt, id, "receiver") < 0)
     return sp_streq(n, "puts") && call_target(c, id, -1, n, CT_TOP, NULL) < 0;
-  int emb = ty_is_hash(rt) ? 1 : (rt == TY_STRING || rt == TY_STRBUF) ? 2 : 0;
+  int emb = ty_is_hash(rt) ? 1 : (ty_is_string(rt)) ? 2 : 0;
   return (array_new_copies(rt) || emb) && arysub_call_flags(c, id, emb, 1);
 }
 
@@ -4268,7 +4268,7 @@ int comp_native_method_find_typed(Compiler *c, int class_id, const char *name, i
           TyKind want = native_spec_to_ty(m->args[a]);
           if (want == TY_POLY || argtys[a] == want) continue;
           exact = 0;
-          if (argtys[a] != TY_UNKNOWN && argtys[a] != TY_POLY) { all = 0; break; }
+          if (!ty_is_untyped(argtys[a])) { all = 0; break; }
         }
         if (all && exact) return i;
         if (all && typed < 0) typed = i;

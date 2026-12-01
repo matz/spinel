@@ -211,7 +211,7 @@ int emit_op_hash_aref(Compiler *c, const BopCtx *x, Buf *b) {
      can never exist in the hash, so always return the hash's default
      value. A Symbol on a String-keyed hash was excepted here and
      coerced to its name; that was an older Hash.new{} model (#4531). */
-  if (hash_kt != TY_POLY && hash_kt != TY_UNKNOWN &&
+  if (!ty_is_untyped(hash_kt) &&
       arg_ktr.kind != RK_BOXED && arg_kt != TY_UNKNOWN && arg_kt != hash_kt &&
       !(hash_kt == TY_STRING && arg_kt == TY_STRBUF) &&
       !hash_bigint_key(c, argv[0], hash_kt) &&
@@ -318,7 +318,7 @@ int emit_op_hash_default(Compiler *c, const BopCtx *x, Buf *b) {
     TyKind dkt = argc == 1 ? comp_ntype(c, argv[0]) : TY_UNKNOWN;
     int dkey_ok = rt == TY_POLY_POLY_HASH ||
                   (rt == TY_SYM_POLY_HASH && dkt == TY_SYMBOL) ||
-                  (rt == TY_STR_POLY_HASH && (dkt == TY_STRING || dkt == TY_STRBUF));
+                  (rt == TY_STR_POLY_HASH && (ty_is_string(dkt)));
     if (argc == 1) buf_printf(b, "; SP_GC_ROOT(_t%d)", t);
     if (argc == 1 && dkey_ok) {
       int k = ++g_tmp;
@@ -612,11 +612,11 @@ int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b) {
   TyKind at = comp_ntype(c, argv[0]);
   int shared_default = strbuf_hash_default_arg(c, x->id) >= 0;
   if (shared_default) at = TY_STRBUF;
-  int is_nil = at == TY_NIL || at == TY_VOID;
+  int is_nil = ty_is_nil_or_void(at);
   int held = !is_nil && (ty_is_object(at) || c_type_name(at));
   /* an Integer or a Float that may be nil (sp_oint, sp_ofloat) is held with
      its nil, for a hash that keeps a nil default: unwrapped, a nil raised */
-  int ohold = held && (at == TY_INT || at == TY_FLOAT) && node_is_oint(c, argv[0]) &&
+  int ohold = held && (ty_is_int_or_float(at)) && node_is_oint(c, argv[0]) &&
               (rt == TY_SYM_POLY_HASH || rt == TY_STR_POLY_HASH || rt == TY_POLY_POLY_HASH ||
                (at == TY_INT && (rt == TY_STR_INT_HASH || rt == TY_INT_INT_HASH)));
   int t = ++g_tmp, tv = ++g_tmp;
@@ -640,7 +640,7 @@ int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b) {
   /* --share-strings: a String the rule shares is the default itself (`h.default
      << x`, `h[:missing] << x` change it): its handle, boxed */
   Buf dref; memset(&dref, 0, sizeof dref);
-  int dhandle = !shared_default && held && (at == TY_STRING || at == TY_STRBUF) && strbuf_var_handle(c, argv[0], &dref);
+  int dhandle = !shared_default && held && (ty_is_string(at)) && strbuf_var_handle(c, argv[0], &dref);
   /* A default that is an object is a reference the hash's scan marks, stored
      into a hash that can be old: the store takes the barrier, recorded after
      it, since the value's own expression can allocate and would clear a
@@ -958,8 +958,8 @@ int emit_hash_has_value(Compiler *c, int recv, int arg, TyKind rt, const char *h
     int t = nil_recv_open(c, recv, rx.p ? rx.p : "", ct, NULL, root, b);
     free(rx.p);
     Repr needle = repr_of(c, arg);
-    int nil_needle = string_values && (needle.ty == TY_NIL || needle.ty == TY_VOID ||
-                                       needle.as_ty == TY_NIL || needle.as_ty == TY_VOID);
+    int nil_needle = string_values && (ty_is_nil_or_void(needle.ty) ||
+                                       ty_is_nil_or_void(needle.as_ty));
     Buf pre = {0}, value = {0};
     emit_split_pre(c, arg, nil_needle ? emit_expr_for_effect : poly ? emit_boxed : emit_expr,
                    &pre, &value);
@@ -1335,7 +1335,7 @@ int emit_call_hash_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   /* A literal Hash.new(d) receiver that never narrowed: .default and []
      both fold to the default value (no write can have reached the hash);
      the key/receiver still evaluate for their side effects. */
-  if (recv >= 0 && (rt == TY_UNKNOWN || rt == TY_POLY) &&
+  if (recv >= 0 && (ty_is_untyped(rt)) &&
       ((sp_streq(name, "default") && argc <= 1) ||   /* default(key) too (#2409) */
        (sp_streq(name, "values_at") && argc >= 1) || /* all keys miss -> defaults (#2408) */
        (sp_streq(name, "[]") && argc == 1))) {

@@ -7123,11 +7123,11 @@ static TyKind slot_hash_variant_from_writes(Compiler *c, NodeKind rk, const char
     /* an Integer or Float key or value that can be nil widens the slot to
        the boxed kind: a typed key or value slot has no nil (nil out of band) */
     { TyKind wkt = infer_type(c, wav[0]);
-      if ((wkt == TY_INT || wkt == TY_FLOAT) && nullable_int_value(c, wav[0])) wkt = TY_POLY;
+      if ((ty_is_int_or_float(wkt)) && nullable_int_value(c, wav[0])) wkt = TY_POLY;
       kt = ty_unify(kt, wkt); }
     if (!is_owr) {
       TyKind wvt = infer_type(c, wav[1]);
-      if ((wvt == TY_INT || wvt == TY_FLOAT) && nullable_int_value(c, wav[1])) wvt = TY_POLY;
+      if ((ty_is_int_or_float(wvt)) && nullable_int_value(c, wav[1])) wvt = TY_POLY;
       vt = ty_unify(vt, wvt);
     }
     saw = 1;
@@ -7672,7 +7672,7 @@ int infer_multiwrite_const_types(Compiler *c) {
     TyKind st = infer_type(c, value);
     if (!ty_is_array(st)) continue;
     TyKind elem = ty_array_elem(st);
-    if (elem == TY_POLY || elem == TY_UNKNOWN) continue; /* not yet settled */
+    if (ty_is_untyped(elem)) continue; /* not yet settled */
     int ln = 0;
     const int *lefts = nt_arr(nt, id, "lefts", &ln);
     for (int i = 0; i < ln; i++) {
@@ -12180,11 +12180,11 @@ static TyKind cvar_hash_variant_from_writes(Compiler *c, const char *cvname, int
     if (opw ? wan != 1 : wan < 2) continue;
     /* a key or value that can be nil widens to the boxed kind, as a global's */
     { TyKind wkt = infer_type(c, wav[0]);
-      if ((wkt == TY_INT || wkt == TY_FLOAT) && nullable_int_value(c, wav[0])) wkt = TY_POLY;
+      if ((ty_is_int_or_float(wkt)) && nullable_int_value(c, wav[0])) wkt = TY_POLY;
       kt = ty_unify(kt, wkt);
       int wv = opw ? nt_ref(nt, w, "value") : wav[1];
       TyKind wvt = infer_type(c, wv);
-      if ((wvt == TY_INT || wvt == TY_FLOAT) && nullable_int_value(c, wv)) wvt = TY_POLY;
+      if ((ty_is_int_or_float(wvt)) && nullable_int_value(c, wv)) wvt = TY_POLY;
       vt = ty_unify(vt, wvt); }
     saw = 1;
   }
@@ -14501,7 +14501,7 @@ static int infer_struct_aset_call(Compiler *c, int id, NilWrites *writes, Struct
          String one, whose box holds the handle; the reads of a member
          holding a container keep their type. */
       if (unknown && mt != TY_INT && mt != TY_FLOAT && mt != TY_BOOL && mt != TY_SYMBOL && mt != TY_NIL &&
-          !((mt == TY_STRING || mt == TY_STRBUF))) continue;
+          !((ty_is_string(mt)))) continue;
       /* ...and with a value of such a kind: a nil member took an object's
          type from a store that may be no Struct's (`@vars[name] =
          VarInfo.new` on a Hash), and the writes of a String the member
@@ -14814,7 +14814,7 @@ int infer_ivar_types(Compiler *c) {
       else if (ty_k == NK_InstanceVariableOperatorWriteNode && ci->ivar_types[iv] == TY_TIME) {
         const char *op2 = nt_str(nt, id, "binary_operator");
         if (op2 && (is_add_sub(op2)) &&
-            (vt == TY_INT || vt == TY_FLOAT || vt == TY_BIGINT))
+            (ty_is_numeric(vt)))
           vt = TY_TIME;
       }
       /* A narrowed int table is pinned: its own write reads TY_POLY_ARRAY,
@@ -14949,7 +14949,7 @@ int infer_ivar_types(Compiler *c) {
             if (iv < 0 || class_ivar_pinned(candidate, ivname) || candidate->ivar_types[iv] == TY_UNKNOWN) continue;
             TyKind cur = candidate->ivar_types[iv];
             TyKind merged = ty_unify(cur, empty_container_write(c, argv[0], vt, cur));
-            int str_v = vt == TY_STRING || vt == TY_STRBUF, str_c = cur == TY_STRING || cur == TY_STRBUF;
+            int str_v = ty_is_string(vt), str_c = ty_is_string(cur);
             int scal_v = ty_is_numeric(vt) || vt == TY_BOOL || vt == TY_SYMBOL;
             int scal_c = ty_is_numeric(cur) || cur == TY_BOOL || cur == TY_SYMBOL;
             /* (only a String against a scalar, or one scalar kind against

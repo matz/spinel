@@ -2900,7 +2900,7 @@ static void cf_native_answer(CF *f, int v, int recv_el, int k, const char *nm, i
   if (sp_streq(ret, "self")) { cf_flow(f, recv_el, v); return; }
   TyKind t = native_spec_to_ty(ret);
   if (sp_streq(ret, "string?") || sp_streq(ret, "int?") || sp_streq(ret, "float?") ||
-      (t != TY_POLY && t != TY_UNKNOWN)) { cf_add_set(f, v, cf_bv_set(f)); return; }
+      (!ty_is_untyped(t))) { cf_add_set(f, v, cf_bv_set(f)); return; }
   cf_native_runtime_value(f, v);
 }
 

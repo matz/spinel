@@ -83,7 +83,7 @@ int emit_op_mutex_sleep(Compiler *c, const BopCtx *x, Buf *b) {
   buf_printf(b, "({ sp_mutex *_t%d = ", tm); emit_expr(c, recv, b);
   buf_printf(b, "; SP_GC_ROOT(_t%d); ", tm);   /* it may be the only reference while we park */
   if (argc == 0) buf_printf(b, "sp_Mutex_sleep(_t%d, 0, 0.0); })", tm);
-  else if (st == TY_INT || st == TY_FLOAT) {
+  else if (ty_is_int_or_float(st)) {
     buf_printf(b, "sp_Mutex_sleep(_t%d, 1, (double)(", tm); emit_expr(c, argv[0], b); buf_puts(b, ")); })");
   }
   else if (st == TY_NIL) {
@@ -404,7 +404,7 @@ int emit_call_synchronize_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     int bbn = 0; const int *bbb = bdy >= 0 ? nt_arr(nt, bdy, "body", &bbn) : NULL;
     Repr rr = repr_of(c, id);
     TyKind res = rr.as_ty;
-    int scalar = is_scalar_ret(res) && res != TY_VOID && res != TY_NIL && res != TY_UNKNOWN;
+    int scalar = is_scalar_ret(res) && !ty_is_nil_void_or_unknown(res);
     int rv = ++g_tmp;
     /* A real Mutex#synchronize takes the lock around the block and releases it
        with ensure semantics: the unlock runs on normal completion, on an
@@ -492,7 +492,7 @@ int emit_call_synchronize_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       TyKind lty = ltyr.as_ty;
       NodeKind lnk = nt_kind(nt, bbb[bbn - 1]);
       int nil_lit = (lty == TY_NIL && lnk == NK_NilNode);
-      int can_expr = (lty != TY_VOID && lty != TY_UNKNOWN && (lty != TY_NIL || nil_lit));
+      int can_expr = (!ty_is_unknown_or_void(lty) && (lty != TY_NIL || nil_lit));
       if (scalar && can_expr) {
         /* The tail is emitted as an EXPRESSION, and an expression's
            statement-shaped setup goes to g_pre -- which at this point is the

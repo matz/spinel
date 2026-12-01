@@ -607,7 +607,7 @@ static int an_sum_needs_coerce(Compiler *c, int id, int typed) {
     }
   }
   else et = rt == TY_RANGE ? TY_INT : ty_array_elem(rt);
-  return et == TY_UNKNOWN || et == TY_POLY || ty_is_object(et);
+  return ty_is_untyped(et) || ty_is_object(et);
 }
 
 /* Can the receiver of the `%` call `id` be a format String? A String
@@ -622,7 +622,7 @@ static int format_recv_maybe_string(Compiler *c, int id, int typed) {
   if (k == NK_IntegerNode || k == NK_FloatNode) return 0;
   if (!typed) return 1;
   TyKind t = comp_ntype(c, r);
-  return t == TY_STRING || t == TY_STRBUF;
+  return ty_is_string(t);
 }
 
 /* Class liveness (#10592). A class the program opens with `class` keeps its
@@ -2537,7 +2537,7 @@ static int a_reopen_yielder_takes_block(Compiler *c, int id, TyKind rt, const ch
   int cores[2], n = 0;
   if (ty_is_hash(rt)) cores[n++] = CORE_HASH;
   else if (rt == TY_NIL) cores[n++] = CORE_NILCLASS;
-  else if (rt == TY_INT || rt == TY_FLOAT || rt == TY_BIGINT) cores[n++] = CORE_NUMERIC;
+  else if (ty_is_numeric(rt)) cores[n++] = CORE_NUMERIC;
   else if (ty_is_array(rt)) cores[n++] = CORE_ARRAY;
   /* (Object's only for a name the builtin itself has no method of: the
      builtin arms take `[x].each { }` ahead of the fallback) */
@@ -2704,11 +2704,11 @@ else {
          and a builtin's name with a literal block, reopen_override_block_ok):
          the block is a real proc, and its captures need cells. A spurious
          cell, where the method is spliced instead, is a missed optimization. */
-      else if ((rt == TY_STRING || rt == TY_STRBUF) && comp_core_class(c, CORE_STRING) >= 0 &&
+      else if ((ty_is_string(rt)) && comp_core_class(c, CORE_STRING) >= 0 &&
                call_target(c, id, comp_core_class(c, CORE_STRING), name, 0, NULL) >= 0 &&
                c->scopes[call_target(c, id, comp_core_class(c, CORE_STRING), name, 0, NULL)].yields)
         return 1;
-      else if (rt != TY_UNKNOWN && rt != TY_POLY && !ty_is_object(rt) && (builtin_class_of_type(rt) || rt == TY_BOOL) &&
+      else if (!ty_is_untyped(rt) && !ty_is_object(rt) && (builtin_class_of_type(rt) || rt == TY_BOOL) &&
                a_reopen_yielder_takes_block(c, id, rt, name))
         return 1;
       /* A program Array#concat owns its block too. The reopening's proc
@@ -3490,7 +3490,7 @@ void mark_proc_captures(Compiler *c) {
         /* an sp_Proc* is a heap pointer with a stable identity, so a fiber or
            thread body can hold it in a typed cell -- which is what a lowered
            method's forwarded block needs to reach a yield inside such a body */
-        int heap_ptr = (lv->type == TY_STRING || lv->type == TY_STRBUF ||
+        int heap_ptr = (ty_is_string(lv->type) ||
                         lv->type == TY_PROC ||
                         /* `f = Fiber.new { f.resume }` reads its own handle */
                         lv->type == TY_FIBER || lv->type == TY_THREAD ||
@@ -8964,7 +8964,7 @@ static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes
         if (nil_param) lv->nil_only = 1;
         /* a nilable int parameter can hold nil like any other: mark it so
            it is an oint and boxing it answers nil rather than a number */
-        if (g_seed_nilable && (pt == TY_INT || pt == TY_FLOAT)) lv->nullable_int = 1;
+        if (g_seed_nilable && (ty_is_int_or_float(pt))) lv->nullable_int = 1;
       }
     }
     /* `Array[Point]`: a boxed array the narrowing may make one of Point
@@ -8974,7 +8974,7 @@ static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes
       int oc = seed_obj_array_class(c, field);
       LocalVar *lv = oc >= 0 ? scope_local(s, s->pnames[slot]) : NULL;
       if (lv) {
-        if (lv->type == TY_UNKNOWN || lv->type == TY_POLY) lv_set_type(lv, TY_POLY_ARRAY);
+        if (ty_is_untyped(lv->type)) lv_set_type(lv, TY_POLY_ARRAY);
         lv->oa_seed = oc + 1;
       }
     }
@@ -12343,7 +12343,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     }
     /* (ENV's methods have no compiled function a wrapper could name: its
        Method is refused at the call, emit_method_obj_on_constant) */
-    else if (rt == TY_UNKNOWN || rt == TY_VOID || rt == TY_NIL ||
+    else if (ty_is_nil_void_or_unknown(rt) ||
              rt == TY_CLASS || rt == TY_METHOD || rt == TY_PROC || rt == TY_ENV)
       continue;
     /* A boxed receiver is not a C pointer the Method's self slot can carry:
@@ -16396,7 +16396,7 @@ static int desugar_curry_block_arg(Compiler *c) {
     /* The inline rewrite is permanent, so wait for the receiver's type. */
     if (recv >= 0) {
       TyKind rt = infer_type(c, recv);
-      if (rt == TY_UNKNOWN || rt == TY_VOID) continue;
+      if (ty_is_unknown_or_void(rt)) continue;
     }
     if (a_call_lifts_block(c, id)) continue;
     char pnm[48];
@@ -17540,7 +17540,7 @@ static int oa_obj_class_of(Compiler *c, int node) {
   /* a new Array boxed as the general Array (box_lift_arr) */
   int boxed = node >= 0 ? nt_paren_single(c->nt, node) : node;
   if (c->box_lift_arr && boxed >= 0 && boxed < c->node_cap && c->box_lift_arr[boxed]) return -2;
-  if (t == TY_INT_ARRAY || t == TY_FLOAT_ARRAY) {
+  if (ty_is_num_array(t)) {
     /* A literal whose elements are not all settled reads as a scalar array
        while the fixpoint runs -- an UNKNOWN element unifies away -- and
        `[obj, -1]` looked like one until `obj` acquired its class. Narrowing on
@@ -17769,7 +17769,7 @@ static int oa_vetted_literal(Compiler *c, int node, int rows) {
   int en = 0; const int *el = nt_arr(nt, node, "elements", &en);
   for (int e = 0; e < en; e++) {
     TyKind et = nt_kind(nt, el[e]) == NK_SplatNode ? TY_UNKNOWN : infer_type(c, el[e]);
-    if (!ty_is_object(et) && !(rows && (et == TY_INT_ARRAY || et == TY_FLOAT_ARRAY))) return 0;
+    if (!ty_is_object(et) && !(rows && (ty_is_num_array(et)))) return 0;
   }
   return en > 0;
 }
@@ -17884,7 +17884,7 @@ static int oa_printer_takes_args(Compiler *c, int id, const char *walk_disc, int
    be the receiver of a store of a value whose type is known and is not the
    element's. A boxed value is checked where it is stored, and raises. */
 static int walk_row_value_fits(TyKind vt, TyKind et) {
-  return vt == et || vt == TY_POLY || vt == TY_UNKNOWN;
+  return vt == et || ty_is_untyped(vt);
 }
 /* ...and a value whose own shape says its kind, whatever the round has
    typed so far: a literal, or arithmetic on a Float literal (`i * 0.5`) */
@@ -18071,7 +18071,7 @@ static int walk_row_param_kept(Compiler *c, int s, const char *nm, TyKind row, i
       /* another Array's elements: one of the row's own kind */
       for (int k = 0; k < an; k++) {
         TyKind at = nt_kind(nt, av[k]) == NK_SplatNode ? TY_UNKNOWN : infer_type(c, av[k]);
-        if (at != row && at != TY_POLY && at != TY_UNKNOWN) return 0;
+        if (at != row && !ty_is_untyped(at)) return 0;
       }
       continue;
     }
@@ -18612,7 +18612,7 @@ static int narrowed_local_other_writes_fit(Compiler *c, int s, const char *nm, T
     TyKind vt = infer_type(c, nt_ref(nt, id, "value"));
     if (k == NK_LocalVariableOperatorWriteNode) {
       const char *op = nt_str(nt, id, "binary_operator");
-      int fits = elem == TY_FLOAT ? (vt == TY_FLOAT || vt == TY_INT)
+      int fits = elem == TY_FLOAT ? (ty_is_int_or_float(vt))
                : elem == TY_INT ? vt == TY_INT
                : elem == TY_STRING ? vt == TY_STRING && op && sp_streq(op, "+")
                : 0;
@@ -18639,7 +18639,7 @@ static int narrowed_local_other_writes_fit(Compiler *c, int s, const char *nm, T
    and only the re-narrow after the fixpoint retyped it: the rewrites of
    the rounds had already passed it by, and `row.each(&h)` stayed in a form
    no emitter takes for a typed row. */
-static int walk_row_kind(TyKind t) { return t == TY_INT_ARRAY || t == TY_FLOAT_ARRAY; }
+static int walk_row_kind(TyKind t) { return ty_is_num_array(t); }
 static int narrow_walk_block_params(Compiler *c) {
   const NodeTable *nt = c->nt;
   int ns = c->nscopes, total = 0;
@@ -18793,7 +18793,7 @@ static int narrow_locals_from_arrays(Compiler *c) {
         TyKind ec = ty_is_obj_array(rt) ? ty_object(ty_obj_array_class(rt))
                   : (rt == TY_INT_ARRAY_ARRAY) ? TY_INT_ARRAY
                   : (rt == TY_FLOAT_ARRAY_ARRAY) ? TY_FLOAT_ARRAY
-                  : (rt == TY_INT_ARRAY || rt == TY_FLOAT_ARRAY || rt == TY_STR_ARRAY)
+                  : (ty_is_prim_array(rt))
                     ? ty_array_elem(rt) : TY_UNKNOWN;
         if (ec == TY_UNKNOWN) { ok = 0; break; }
         if (elem == TY_UNKNOWN) elem = ec; else if (elem != ec) { ok = 0; break; }
@@ -20879,7 +20879,7 @@ static int narrow_object_arrays(Compiler *c) {
       if (id < g_oa_empt_mine_cap && g_oa_empt_mine[id]) {
         int table_lit = g_oa_empt_mine[id] & OA_TABLE_LIT;
         g_oa_empt_mine[id] = 0;
-        if (!table_lit && c->arr_want[id] != TY_INT_ARRAY && c->arr_want[id] != TY_FLOAT_ARRAY) continue;
+        if (!table_lit && !ty_is_num_array(c->arr_want[id])) continue;
       }
       else {
         if (!ty_is_ptr_array(c->arr_want[id])) continue;
@@ -21163,7 +21163,7 @@ static int narrow_object_arrays(Compiler *c) {
         if (an != 0 || nt_ref(nt, id, "block") >= 0) continue;
         if (recv < 0 && OA_IE_KILL(id, ivn)) continue;
         int rci = -1;
-        if (recv >= 0) { TyKind rt = infer_type(c, recv); rci = ty_is_object(rt) ? ty_object_class(rt) : rt == TY_POLY || rt == TY_UNKNOWN ? oa_fact_reader_class(c, id, recv, nm) : -1; }
+        if (recv >= 0) { TyKind rt = infer_type(c, recv); rci = ty_is_object(rt) ? ty_object_class(rt) : ty_is_untyped(rt) ? oa_fact_reader_class(c, id, recv, nm) : -1; }
         else { Scope *sc = comp_scope_of(c, id); if (sc && !sc->is_cmethod) rci = sc->class_id; }
         if (rci < 0 || !call_attr_target(c, -1, rci, nm, 0, &ml)) continue;
         int i = OA_IVSLOT(rci, ivn);
@@ -23765,7 +23765,7 @@ static int mark_empty_hash_key_ctx(Compiler *c) {
        slot, which the C compiler reported against generated code (#4000).
        TY_UNKNOWN still falls through: the key is not settled yet. */
     default:
-      if (kt != TY_UNKNOWN && kt != TY_VOID) want = TY_POLY_POLY_HASH;
+      if (!ty_is_unknown_or_void(kt)) want = TY_POLY_POLY_HASH;
       /* An empty container LITERAL as the key infers no kind at all, but it is
          still a pointer at emit time (a bare `[]` lowers to an array), so it
          needs the same widening -- the unresolved kind is what let `{}.fetch []`
@@ -23905,8 +23905,8 @@ static int mark_empty_hash_key_ctx(Compiler *c) {
    The mark only ever widens. */
 typedef struct { int kind; int cls; const Scope *sc; const char *nm; unsigned kbits, vbits; } HashKeySlot;
 static unsigned hash_key_class_bit(TyKind kt) {
-  if (kt == TY_UNKNOWN || kt == TY_VOID) return 0;
-  if (kt == TY_STRING || kt == TY_STRBUF) return 1u;
+  if (ty_is_unknown_or_void(kt)) return 0;
+  if (ty_is_string(kt)) return 1u;
   if (kt == TY_SYMBOL) return 2u;
   if (kt == TY_INT) return 4u;
   return 8u;
@@ -23914,7 +23914,7 @@ static unsigned hash_key_class_bit(TyKind kt) {
 /* A boxed value is exempt: the typed setter converts it at run time (#651). */
 static unsigned hash_value_class_bit(TyKind vt) {
   if (vt == TY_UNKNOWN || vt == TY_VOID || vt == TY_POLY) return 0;
-  if (vt == TY_STRING || vt == TY_STRBUF) return 1u;
+  if (ty_is_string(vt)) return 1u;
   if (vt == TY_INT) return 4u;
   return 8u;
 }
@@ -24560,8 +24560,8 @@ static int an_call_recv_builtin(Compiler *c, int u) {
   int r = nt_ref(c->nt, u, "receiver");
   if (r < 0 || nt_kind(c->nt, r) == NK_SelfNode) return 0;
   TyKind rt = infer_type(c, r);
-  return rt != TY_UNKNOWN && rt != TY_POLY && !ty_is_object(rt) && rt != TY_NIL &&
-         (ty_is_hash(rt) || ty_is_array(rt) || rt == TY_STRING || rt == TY_STRBUF ||
+  return !ty_is_untyped(rt) && !ty_is_object(rt) && rt != TY_NIL &&
+         (ty_is_hash(rt) || ty_is_array(rt) || ty_is_string(rt) ||
           ty_is_numeric(rt) || rt == TY_SYMBOL || rt == TY_RANGE);
 }
 /* Can a call ever arrive at an instance method of this class or module? Only
@@ -25159,7 +25159,7 @@ static int strbuf_promote_ivar(Compiler *c, int cid, const char *nm) {
   ClassInfo *ci = &c->classes[cid];
   int iv = comp_ivar_index(ci, nm);
   if (iv < 0) return 0;
-  if (ci->ivar_types[iv] != TY_STRING && ci->ivar_types[iv] != TY_STRBUF) return 0;
+  if (!ty_is_string(ci->ivar_types[iv])) return 0;
   if (ci->ivar_types[iv] == TY_STRBUF && ci->ivar_str_shared[iv]) return 0;
   /* An inherited slot has one representation in the whole family: an
      ancestor's methods reach it through their own struct. So the
@@ -25171,7 +25171,7 @@ static int strbuf_promote_ivar(Compiler *c, int cid, const char *nm) {
     int pi = comp_ivar_index(&c->classes[p], nm);
     if (pi < 0) break;
     TyKind pt = c->classes[p].ivar_types[pi];
-    if (pt != TY_STRING && pt != TY_STRBUF) break;
+    if (!ty_is_string(pt)) break;
     top = p;
   }
   ClassInfo *tc = &c->classes[top];
@@ -25193,7 +25193,7 @@ static int strbuf_promote_ivar(Compiler *c, int cid, const char *nm) {
     for (int k = 0; k < nk; k++) {
       ClassInfo *sc = &c->classes[ks[k]];
       int si = comp_ivar_index(sc, nm);
-      if (si < 0 || (sc->ivar_types[si] != TY_STRING && sc->ivar_types[si] != TY_STRBUF)) continue;
+      if (si < 0 || (!ty_is_string(sc->ivar_types[si]))) continue;
       ivar_set_type(sc, si, TY_STRBUF);
       { sc->ivar_str_shared[si] = 1; comp_touch_class(sc->idx); }
     }
@@ -25363,7 +25363,7 @@ static int an_strbuf_alias_source(Compiler *c, int v) {
       if (via_self) {
         Scope *vs = comp_scope_of(c, v);
         LocalVar *vl = vs ? scope_local(vs, nt_str(nt, v, "name")) : NULL;
-        if (!vl || (vl->type != TY_STRING && vl->type != TY_STRBUF)) return -1;
+        if (!vl || (!ty_is_string(vl->type))) return -1;
       }
       return v;
     }
@@ -25594,7 +25594,7 @@ int an_arg_is_shared_handle(Compiler *c, int node) {
     /* str_shared is the durable flag; the slot type may transiently read
        TY_STRING until the post-fixpoint re-assert runs */
     return lv && lv->str_shared &&
-           (lv->type == TY_STRBUF || lv->type == TY_STRING);
+           (ty_is_string(lv->type));
   }
   if (nt_kind(nt, node) == NK_InstanceVariableReadNode) {
     const char *vn = nt_str(nt, node, "name");
@@ -26278,7 +26278,7 @@ static int poly_leaf_shows_string(const VpLeaf *lf, void *ud) {
   if (lf->kind != VPK_EXPR && lf->kind != VPK_JUMP) return 0;
   int v = lf->node;
   TyKind vt = infer_type(c, v);
-  if (vt == TY_STRING || vt == TY_STRBUF) return 1;
+  if (ty_is_string(vt)) return 1;
   if (nt_kind(nt, v) != NK_CallNode) return 0;
   int r = nt_paren_single(nt, nt_ref(nt, v, "receiver"));
   if (r < 0 || !container_elem_read_p(nt, v)) return 0;
@@ -26369,7 +26369,7 @@ int an_str_conversion_local(Compiler *c, int v) {
     return -1;
   TyKind rt = comp_ntype(c, r);
   int ms[CPT_MAX];
-  return (rt == TY_STRING || rt == TY_STRBUF) && cplan_targets(c, v, ms, CPT_MAX) == 0 ? r : -1;
+  return (ty_is_string(rt)) && cplan_targets(c, v, ms, CPT_MAX) == 0 ? r : -1;
 }
 static int strbuf_demand_store_leaf(Compiler *c, int sn, int depth);
 /* --share-strings: the Strings of nested literal lit (an Array's elements,
@@ -26438,7 +26438,7 @@ static int strbuf_demand_store_leaf(Compiler *c, int sn, int depth) {
       }
       int bound = 0;
       int ch = strbuf_block_param_source_walk(c, snm, sns, depth, SB_DEMAND, 1, &bound);
-      if (!bound && (snv->type == TY_STRING || snv->type == TY_STRBUF)) {
+      if (!bound && (ty_is_string(snv->type))) {
         /* --share-strings: the route is the rule's (share_route_defer, in the refusal).
            A parameter the rule shares holds the handle what binds it hands over
            (share_default_apply), or the seal refuses it by name, and the element is
@@ -26456,7 +26456,7 @@ static int strbuf_demand_store_leaf(Compiler *c, int sn, int depth) {
        a handle, and the handle pass pulls each caller's argument in */
     if (snv->is_param && !snv->is_cell &&
         an_param_idx(sns, snm) >= 0 &&
-        (snv->type == TY_STRING || snv->type == TY_STRBUF)) {
+        (ty_is_string(snv->type))) {
       lv_set_type(snv, TY_STRBUF); { snv->str_shared = 1; comp_touch_scope(snv->owner); }
       comp_set_strbuf_box(c, sn, 1);
       return 1;
@@ -26467,7 +26467,7 @@ static int strbuf_demand_store_leaf(Compiler *c, int sn, int depth) {
        holds into the handle, stored back, and the callers' Strings are
        pulled in as for any parameter appended to */
     if (snv->is_param && !snv->is_cell && !snv->is_block_param &&
-        an_param_idx(sns, snm) >= 0 && (snv->type == TY_POLY || snv->type == TY_UNKNOWN)) {
+        an_param_idx(sns, snm) >= 0 && (ty_is_untyped(snv->type))) {
       if (comp_poly_strbuf_lift_stored(c, sn)) return 0;
       comp_mark_poly_strbuf_lift(c, sn, 1);
       snv->poly_lift |= POLY_LIFT_APPENDED;
@@ -26526,7 +26526,7 @@ static int strbuf_demand_store_leaf(Compiler *c, int sn, int depth) {
     }
     return ch;
   }
-  if (st2 != TY_STRING && st2 != TY_STRBUF) return 0;
+  if (!ty_is_string(st2)) return 0;
   comp_set_strbuf_box(c, sn, 1);
   return 1;
 }
@@ -26534,7 +26534,7 @@ static int strbuf_store_leaf(Compiler *c, int sn, int depth, int mode) {
   if (mode >= SB_NEST1) return strbuf_container_source_walk(c, sn, depth + 1, mode - SB_NEST1);
   if (mode == SB_DEMAND_NAMED || mode == SB_DEMAND) return strbuf_demand_store_leaf(c, sn, depth);
   TyKind st = sn >= 0 ? infer_type(c, sn) : TY_UNKNOWN;
-  if (mode == SB_HAS_STRING) return st == TY_STRING || st == TY_STRBUF;
+  if (mode == SB_HAS_STRING) return ty_is_string(st);
   return st != TY_UNKNOWN && st != TY_POLY && st != TY_STRING && st != TY_STRBUF;
 }
 static int strbuf_demand_container_stores_here(Compiler *c, const char *contn, Scope *conts,
@@ -27632,7 +27632,7 @@ int cext_demand_string(Compiler *c, int value) {
   if (nt_kind(c->nt, value) == NK_ConstantReadNode) {
     const char *name = const_key_at(c, value);
     LocalVar *slot = comp_const_at(c, value);
-    if (slot && (slot->type == TY_STRING || slot->type == TY_STRBUF)) {
+    if (slot && (ty_is_string(slot->type))) {
       int changed = slot->type != TY_STRBUF || !slot->str_shared || !comp_strbuf_box_stored(c, value);
       lv_set_type(slot, TY_STRBUF); { slot->str_shared = 1; comp_touch_scope(slot->owner); } comp_set_strbuf_box(c, value, 1);
       /* All reads of this holder must retain its identity across a C mutation. */
@@ -27665,7 +27665,7 @@ int cext_demand_container_strings(Compiler *c, int value) {
 static int strbuf_slot_eligible_shape(Compiler *c, const char *vn, Scope *vs, LocalVar *lv);
 static int strbuf_slot_eligible(Compiler *c, const char *vn, Scope *vs, LocalVar *lv) {
   if (!lv) return 0;
-  if (lv->type != TY_STRING && lv->type != TY_STRBUF) return 0;
+  if (!ty_is_string(lv->type)) return 0;
   return strbuf_slot_eligible_shape(c, vn, vs, lv);
 }
 /* shape-only eligibility (no type gate): the ALIAS arm may see the local
@@ -28750,7 +28750,7 @@ static int share_default_apply(Compiler *c) {
         int i = sh->name ? comp_cvar_index(ci, sh->name) : -1;
         /* a box holds the handle: its Strings are stored as the handle */
         if (i >= 0 && ci->cvar_types[i] == TY_POLY) { changed |= share_lift_poly_static_stores(c, SHK_CVAR, sh->name); continue; }
-        if (i < 0 || (ci->cvar_types[i] != TY_STRING && ci->cvar_types[i] != TY_STRBUF)) continue;
+        if (i < 0 || (!ty_is_string(ci->cvar_types[i]))) continue;
         if (repr_of_cvar(c, k, i).share) continue;
         cvar_set_type(ci, i, TY_STRBUF);
         ci->cvar_str_shared[i] = 1;
@@ -28795,7 +28795,7 @@ static int share_default_apply(Compiler *c) {
                                            : comp_gvar(c, sh->name[0] == '$' ? sh->name + 1 : sh->name);
       /* a box holds the handle: its Strings are stored as the handle */
       if (gv && gv->type == TY_POLY) { changed |= share_lift_poly_static_stores(c, sh->kind, sh->name); continue; }
-      if (!gv || (gv->type != TY_STRING && gv->type != TY_STRBUF)) continue;
+      if (!gv || (!ty_is_string(gv->type))) continue;
       if (repr_of_slot(c, gv).share) continue;
       lv_set_type(gv, TY_STRBUF);
       { gv->str_shared = 1; comp_touch_scope(gv->owner); }
@@ -28967,7 +28967,7 @@ static int sb_fresh_string_array_call(Compiler *c, int n) {
   if (!sp_streq(mn, "split") && !sp_streq(mn, "scan") && !sp_streq(mn, "lines") && !sp_streq(mn, "chars"))
     return 0;
   TyKind rt = infer_type(c, r);
-  return (rt == TY_STRING || rt == TY_STRBUF) && infer_type(c, n) == TY_STR_ARRAY;
+  return (ty_is_string(rt)) && infer_type(c, n) == TY_STR_ARRAY;
 }
 /* Does the subtree at n hold a node that leaves a block iteration early
    (next, redo, retry) or writes local `pn`? */
@@ -29854,7 +29854,7 @@ static int promote_params_stored_in_shared_ivars(Compiler *c,
           handle_arg_tab_get(hat, (int)(ms - c->scopes),
                              an_param_idx(ms, lname));
       if (!already && !src_is_handle && !arg_is_handle &&
-          mk != 1 && !(mk == -1 && (ivt0 == TY_STRING || ivt0 == TY_STRBUF)))
+          mk != 1 && !(mk == -1 && (ty_is_string(ivt0))))
         continue; }
     if (pp->type != TY_UNKNOWN && pp->type != TY_STRBUF && pp->type != TY_POLY) continue;
     { ClassInfo *ci2 = &c->classes[icid];
@@ -30165,7 +30165,7 @@ static int narrow_params_from_arrays(Compiler *c) {
              element, and narrowing the parameter to it declares an sp_String *
              where the ordinary local read hands a const char *. */
           if (!lv || !(lt == TY_INT || lt == TY_FLOAT || lt == TY_STRING ||
-                       lt == TY_INT_ARRAY || lt == TY_FLOAT_ARRAY || ty_is_object(lt)))
+                       ty_is_num_array(lt) || ty_is_object(lt)))
             { ok[slot] = 0; continue; }
           if (!saw[slot]) { elem[slot] = lt; saw[slot] = 1; }
           else if (elem[slot] != lt) ok[slot] = 0;
@@ -30182,7 +30182,7 @@ static int narrow_params_from_arrays(Compiler *c) {
         TyKind ec = ty_is_obj_array(rt) ? ty_object(ty_obj_array_class(rt))
                   : (rt == TY_INT_ARRAY_ARRAY) ? TY_INT_ARRAY
                   : (rt == TY_FLOAT_ARRAY_ARRAY) ? TY_FLOAT_ARRAY
-                  : (rt == TY_INT_ARRAY || rt == TY_FLOAT_ARRAY || rt == TY_STR_ARRAY)
+                  : (ty_is_prim_array(rt))
                     ? ty_array_elem(rt) : TY_UNKNOWN;
         if (ec == TY_UNKNOWN) { ok[slot] = 0; continue; }
         if (!saw[slot]) { elem[slot] = ec; saw[slot] = 1; }
@@ -30495,7 +30495,7 @@ static int param_borrow_loud_ex(Compiler *c, int n, int *tg, int *ntg) {
     TyKind rt = recv >= 0 ? comp_ntype(c, recv) : TY_VOID;
     if (k == 0 && (param_borrow_attr_read(c, n) || param_borrow_elem_read(c, n))) return 0;
     if (recv >= 0 && !param_borrow_plain_ty(rt) && rt != TY_CLASS) return 1;
-    if ((rt == TY_STRING || rt == TY_STRBUF) && sp_str_mutator(name, 0)) return 1;
+    if ((ty_is_string(rt)) && sp_str_mutator(name, 0)) return 1;
     int blk = nt_ref(nt, n, "block");
     if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) return 1;
     int argc; const int *argv = nt_call_args(nt, n, &argc);
@@ -30533,7 +30533,7 @@ static int param_borrow_plain_operand(Compiler *c, int n) {
         return param_borrow_plain_operand(c, recv) && (ac0 == 0 || param_borrow_plain_operand(c, av0[0]));
       } }
     TyKind rt = recv >= 0 ? comp_ntype(c, recv) : TY_VOID;
-    if ((rt != TY_INT && rt != TY_FLOAT) || nt_ref(nt, n, "block") >= 0) return 0;
+    if ((!ty_is_int_or_float(rt)) || nt_ref(nt, n, "block") >= 0) return 0;
     int tg[64];
     if (param_borrow_targets(c, n, tg, 64) != 0 || !param_borrow_plain_operand(c, recv)) return 0;
     int argc; const int *argv = nt_call_args(nt, n, &argc);
@@ -31765,7 +31765,7 @@ static int dyn_call_hands_on(Compiler *c, int call, const char *un, int ur, int 
                ? const_node_class_index(c, ur) : -1;
     if (ci >= 0) mi = call_target(c, call, ci, un, CT_CMETHOD, NULL);
     else if (ty_is_object(rt)) mi = call_target(c, call, ty_object_class(rt), un, 0, NULL);
-    else if (rt != TY_POLY && rt != TY_UNKNOWN) return 0;
+    else if (!ty_is_untyped(rt)) return 0;
   }
   if (mi >= 0) return dyn_scope_appends_arg(c, mi, call, arg);
   for (int m = dyn_scopes_named(c, un); m >= 0; m = g_dyn.snext[m])
@@ -32976,7 +32976,7 @@ static int dyn_site_may_reach(Compiler *c, int n, int mi) {
   }
   else {
     TyKind rt = comp_ntype(c, recv);
-    if (rt == TY_POLY || rt == TY_UNKNOWN) return 1;
+    if (ty_is_untyped(rt)) return 1;
     if (!ty_is_object(rt)) return 0;
     cls = ty_object_class(rt);
   }
@@ -33036,7 +33036,7 @@ static int dyn_may_callable_walk(Compiler *c, int v, int depth) {
   const NodeTable *nt = c->nt;
   TyKind t = comp_ntype(c, v);
   if (t == TY_PROC || t == TY_METHOD || t == TY_CURRY) return 1;
-  if (t != TY_POLY && t != TY_UNKNOWN) return 0;
+  if (!ty_is_untyped(t)) return 0;
   switch (nt_kind(nt, v)) {
     case NK_NilNode: case NK_HashNode: case NK_ArrayNode: case NK_StringNode:
     case NK_InterpolatedStringNode: case NK_IntegerNode: case NK_SymbolNode:
@@ -33249,7 +33249,7 @@ static int dyn_pull_arg(Compiler *c, int a, int mark_read) {
   Scope *vs = vn ? comp_scope_of(c, a) : NULL;
   LocalVar *lv = vs ? scope_local(vs, vn) : NULL;
   if (!lv || lv->is_cell) return 0;
-  if (lv->type != TY_STRING && lv->type != TY_STRBUF) return 0;
+  if (!ty_is_string(lv->type)) return 0;
   int changed = 0;
   /* --share-strings: a block's parameter the rule made the handle hands it
      over as a handle local does: only the read is left to mark */
@@ -33541,7 +33541,7 @@ static int ctor_arg_in_splat(Compiler *c, int u, int a) {
 static int ctor_param_can_share(Compiler *c, int mi, LocalVar *q) {
   Scope *m = &c->scopes[mi];
   if (!q || !q->is_param || q->is_block_param || q->is_cell) return 0;
-  if (q->type != TY_STRING && q->type != TY_STRBUF) return 0;
+  if (!ty_is_string(q->type)) return 0;
   return !((m->yields || m->is_lowered_yield) && ctor_yields_name(c, mi, q->name));
 }
 
@@ -33610,7 +33610,7 @@ static int ctor_pull_args(Compiler *c) {
           int pi = zsuper_param_source(c, s, m, j);
           LocalVar *src = pi >= 0 && s->pnames[pi] ? scope_local(s, s->pnames[pi]) : NULL;
           if (!src || !src->is_param || src->is_block_param || src->is_cell) continue;
-          if (src->type != TY_STRING && src->type != TY_STRBUF) continue;
+          if (!ty_is_string(src->type)) continue;
           if (src->type != TY_STRBUF || !src->str_shared) {
             lv_set_type(src, TY_STRBUF); { src->str_shared = 1; comp_touch_scope(src->owner); } changed = 1;
           }
@@ -33659,7 +33659,7 @@ static int ctor_pull_args(Compiler *c) {
           for (int j2 = 0; j2 < m2->nparams && ok; j2++) {
             LocalVar *q2 = m2->pnames[j2] ? scope_local(m2, m2->pnames[j2]) : NULL;
             if (!q2 || q2->dyn_handle || ctor_param_arg(c, m2, u, first, j2) != a) continue;
-            if ((q2->type == TY_STRING || q2->type == TY_STRBUF) && !ctor_param_can_share(c, tg[t2], q2)) ok = 0;
+            if ((ty_is_string(q2->type)) && !ctor_param_can_share(c, tg[t2], q2)) ok = 0;
           }
         }
         if (!ok) continue;
@@ -33667,7 +33667,7 @@ static int ctor_pull_args(Compiler *c) {
           Scope *m2 = &c->scopes[tg[t2]];
           for (int j2 = 0; j2 < m2->nparams; j2++) {
             LocalVar *q2 = m2->pnames[j2] ? scope_local(m2, m2->pnames[j2]) : NULL;
-            if (!q2 || q2->dyn_handle || (q2->type != TY_STRING && q2->type != TY_STRBUF)) continue;
+            if (!q2 || q2->dyn_handle || (!ty_is_string(q2->type))) continue;
             if (ctor_param_arg(c, m2, u, first, j2) != a) continue;
             lv_set_type(q2, TY_STRBUF); { q2->str_shared = 1; comp_touch_scope(q2->owner); } q2->dyn_handle = 1; changed = 1;
           }
@@ -33772,7 +33772,7 @@ static int dyn_pull_site_kw_args(Compiler *c, int n) {
       const char *key = dyn_kw_elem_key(c, el[e], &v);
       if (!key || v < 0 || nt_kind(nt, v) != NK_LocalVariableReadNode) continue;
       TyKind vt = comp_ntype(c, v);
-      if (vt != TY_STRING && vt != TY_STRBUF) continue;
+      if (!ty_is_string(vt)) continue;
       if (!local_is_handle(c, v)) {
         DynReach r;
         dyn_site_kw_reach(c, n, key, &r);
@@ -33812,7 +33812,7 @@ static int dyn_pull_site_args(Compiler *c, int n) {
         int en = 0; const int *ev = nt_arr(nt, lits[l], "elements", &en);
         for (int e = 0; e < en; e++) {
           TyKind et = comp_ntype(c, ev[e]);
-          if (nt_kind(nt, ev[e]) == NK_LocalVariableReadNode && (et == TY_STRING || et == TY_STRBUF))
+          if (nt_kind(nt, ev[e]) == NK_LocalVariableReadNode && (ty_is_string(et)))
             changed |= dyn_pull_arg(c, ev[e], nt_kind(nt, x) == NK_ArrayNode);
         }
       }
@@ -33827,7 +33827,7 @@ static int dyn_pull_site_args(Compiler *c, int n) {
     if (ak == NK_InstanceVariableReadNode) {
       TyKind it = comp_ntype(c, av[k]);
       Scope *is = comp_scope_of(c, av[k]);
-      if ((it != TY_STRING && it != TY_STRBUF) || !is || is->class_id < 0 || is->is_cmethod) continue;
+      if ((!ty_is_string(it)) || !is || is->class_id < 0 || is->is_cmethod) continue;
       DynReach r;
       dyn_site_reach(c, n, k, &r);
       if (r.unlifted) continue;
@@ -33844,7 +33844,7 @@ static int dyn_pull_site_args(Compiler *c, int n) {
       if (nt_kind(nt, n) == NK_CallNode) changed |= dyn_lift_poly_arg(c, n, k, av[k]);
       continue;
     }
-    if (at != TY_STRING && at != TY_STRBUF) continue;
+    if (!ty_is_string(at)) continue;
     /* A local that is the handle already goes over as the handle at every
        dynamic call, appending target or not: demoted, a read-only call
        would copy the whole String per call. */
@@ -33884,7 +33884,7 @@ static int yield_splice_kw_handles(Compiler *c, int mi, int h, int kwh, int pass
     const char *key = dyn_kw_elem_key(c, el[e], &v);
     if (!key || v < 0 || nt_kind(nt, v) != NK_LocalVariableReadNode) continue;
     TyKind at = comp_ntype(c, v);
-    if (at != TY_STRING && at != TY_STRBUF) continue;
+    if (!ty_is_string(at)) continue;
     int is_h = local_is_handle(c, v), into_h = 0;
     for (int ei = h >= 0 ? g_dyn.bhead[h] : -1; ei >= 0; ei = g_dyn.bnext[ei]) {
       int u = g_dyn.bnode[ei], blk = nt_ref(nt, u, "block");
@@ -33932,7 +33932,7 @@ static int yield_splice_site(Compiler *c, int y, int pass, ALocalAliases *aliase
        shares, wrapped around the value (a yielded variable is pulled in
        below) */
     TyKind at = comp_ntype(c, av[k]);
-    if (!pass && (at == TY_STRING || at == TY_STRBUF))
+    if (!pass && (ty_is_string(at)))
       for (int e = h >= 0 ? g_dyn.bhead[h] : -1; e >= 0; e = g_dyn.bnext[e]) {
         int u = g_dyn.bnode[e], blk = nt_ref(nt, u, "block");
         if (nt_kind(nt, blk) != NK_BlockNode || dyn_call_target_mi(c, u) != mi) continue;
@@ -33988,7 +33988,7 @@ static int yield_splice_site(Compiler *c, int y, int pass, ALocalAliases *aliase
       }
       continue;
     }
-    if (at != TY_STRING && at != TY_STRBUF) continue;
+    if (!ty_is_string(at)) continue;
     int into_h = 0;
     for (int e = h >= 0 ? g_dyn.bhead[h] : -1; e >= 0; e = g_dyn.bnext[e]) {
       int u = g_dyn.bnode[e], blk = nt_ref(nt, u, "block");
@@ -34049,7 +34049,7 @@ static int yield_splice_handles(Compiler *c) {
       if (ak == NK_SplatNode || ak == NK_KeywordHashNode) break;
       if (ak != NK_LocalVariableReadNode) continue;
       TyKind at = comp_ntype(c, av[k]);
-      if (at != TY_STRING && at != TY_STRBUF) continue;
+      if (!ty_is_string(at)) continue;
       const char *bp = block_param_at(c, blk, k, call_plain_argc(c, u));
       Scope *bs = bp ? comp_scope_of(c, blk) : NULL;
       LocalVar *t = bs ? scope_local(bs, bp) : NULL;
@@ -34093,7 +34093,7 @@ static int block_rest_pull_args(Compiler *c, int blk, const int *av, int n, Scop
     if (!block_rest_position(c, blk, av, n, k)) continue;
     if (nt_kind(nt, av[k]) != NK_LocalVariableReadNode) continue;
     TyKind at = comp_ntype(c, av[k]);
-    if (at == TY_STRING || at == TY_STRBUF) changed |= dyn_pull_arg(c, av[k], 1);
+    if (ty_is_string(at)) changed |= dyn_pull_arg(c, av[k], 1);
     else if (at == TY_POLY && ms) {
       int pj = an_param_idx(ms, nt_str(nt, av[k], "name"));
       int ua = pj >= 0 ? arg_layout_param_node(c, ms, u, pj, NULL) : -1;
@@ -34128,7 +34128,7 @@ static int splat_pull_items(Compiler *c, const int *iv, int n, int inl, int dept
     if (ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) break;
     if (ak != NK_SplatNode) {
       TyKind at = ak == NK_LocalVariableReadNode ? comp_ntype(c, iv[k]) : TY_UNKNOWN;
-      if (at == TY_STRING || at == TY_STRBUF) changed |= dyn_pull_arg(c, iv[k], inl);
+      if (ty_is_string(at)) changed |= dyn_pull_arg(c, iv[k], inl);
       /* a POLY one is lifted, and a parameter pulls its callers in */
       else if (at == TY_POLY) changed |= lift_poly_read(c, NULL, NULL, iv[k]);
       continue;
@@ -34374,7 +34374,7 @@ static int promote_dyncall_string_args(Compiler *c) {
       if (nt_kind(nt, av[k]) == NK_SplatNode) break;
       if (nt_kind(nt, av[k]) != NK_LocalVariableReadNode) continue;
       TyKind at = comp_ntype(c, av[k]);
-      if (at != TY_STRING && at != TY_STRBUF) continue;
+      if (!ty_is_string(at)) continue;
       if (!local_is_handle(c, av[k])) {
         DynReach r; memset(&r, 0, sizeof r);
         if (shift) dyn_reach_value(c, nt_ref(nt, n, "receiver"), k - shift, 0, &r);
@@ -34416,7 +34416,7 @@ static int promote_default_alias_params(Compiler *c) {
       if (i < 0 || i >= j) continue;
       LocalVar *px = scope_local(m, m->pnames[i]), *py = scope_local(m, m->pnames[j]);
       if (!px || !py || px->is_block_param || py->is_block_param) continue;
-      if ((px->type != TY_STRING && px->type != TY_STRBUF) || (py->type != TY_STRING && py->type != TY_STRBUF))
+      if ((!ty_is_string(px->type)) || (!ty_is_string(py->type)))
         continue;
       if (!default_param_mutated(c, mi, i) && !default_param_mutated(c, mi, j)) continue;
       LocalVar *both[2] = { px, py };
@@ -34531,7 +34531,7 @@ static int spread_string_reads(Compiler *c, Scope *m, int call, int pj, int *out
         for (int e = 0; e < en; e++) {
           if (ev[e] != an || nt_kind(nt, an) != NK_LocalVariableReadNode || cap < 1) continue;
           TyKind et = comp_ntype(c, an);
-          if (et != TY_STRING && et != TY_STRBUF) return 0;
+          if (!ty_is_string(et)) return 0;
           out[0] = an; direct[0] = 1;
           return 1;
         }
@@ -34564,7 +34564,7 @@ static int spread_string_reads(Compiler *c, Scope *m, int call, int pj, int *out
     }
     if (nt_kind(nt, x) != NK_LocalVariableReadNode) continue;
     TyKind xt = comp_ntype(c, x);
-    if (xt != TY_STRING && xt != TY_STRBUF) continue;
+    if (!ty_is_string(xt)) continue;
     out[n] = x; direct[n] = 1; n++;
   }
   return n;
@@ -34698,7 +34698,7 @@ static int spread_rest_from(Compiler *c, int *rf, int mi) {
 static int spread_demand_ivar(Compiler *c, int r) {
   if (nt_kind(c->nt, r) != NK_InstanceVariableReadNode || comp_strbuf_box_stored(c, r)) return 0;
   TyKind it = infer_type(c, r);
-  return it == TY_STRING || it == TY_STRBUF ? strbuf_demand_store_leaf(c, r, 0) : 0;
+  return ty_is_string(it) ? strbuf_demand_store_leaf(c, r, 0) : 0;
 }
 static int spread_demand_ivar_elems(Compiler *c, const int *av, int ac) {
   const NodeTable *nt = c->nt;
@@ -34758,7 +34758,7 @@ static int spread_demand_block_param(Compiler *c, int a) {
   const char *vn = nt_str(nt, a, "name");
   Scope *vs = vn ? comp_scope_of(c, a) : NULL;
   LocalVar *lv = vs ? scope_local(vs, vn) : NULL;
-  if (!lv || !lv->is_block_param || (lv->type != TY_STRING && lv->type != TY_STRBUF)) return 0;
+  if (!lv || !lv->is_block_param || (!ty_is_string(lv->type))) return 0;
   return strbuf_demand_store_leaf(c, a, 0);
 }
 
@@ -35301,7 +35301,7 @@ static int fwd_splat_lit_reads(Compiler *c, int splat, int p, int *out, int *at,
       if (nt_kind(nt, ev[e]) == NK_SplatNode) break;
       if (nt_kind(nt, ev[e]) != NK_LocalVariableReadNode) continue;
       TyKind et = comp_ntype(c, ev[e]);
-      if (et != TY_STRING && et != TY_STRBUF) continue;
+      if (!ty_is_string(et)) continue;
       out[n] = ev[e]; at[n] = p + e; direct[n] = inl; n++;
     }
   }
@@ -35438,7 +35438,7 @@ static int promote_forwarded_rest_args(Compiler *c) {
         if (d >= 0) { changed |= d; continue; } }
       if (nt_kind(nt, av[k]) != NK_LocalVariableReadNode) continue;
       TyKind at = comp_ntype(c, av[k]);
-      if (at != TY_STRING && at != TY_STRBUF) continue;
+      if (!ty_is_string(at)) continue;
       changed |= dyn_pull_arg(c, av[k], 1);
     }
   }
@@ -35648,7 +35648,7 @@ static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
       TyKind rt = infer_type(c, recv);
       const char *rcn = ty_is_array(rt) ? "Array" : ty_is_hash(rt) ? "Hash"
                       : rt == TY_NIL ? "NilClass"
-                      : (rt == TY_INT || rt == TY_FLOAT || rt == TY_BIGINT) ? "Numeric" : NULL;
+                      : (ty_is_numeric(rt)) ? "Numeric" : NULL;
       int rci = rcn ? comp_builtin_class_named(c, rcn) : -1;
       if (rci >= 0 && comp_method_in_class(c, rci, name) >= 0) return 1;
       /* a receiver not typed yet (an ivar an empty literal seeds, `@arr =
@@ -36303,7 +36303,7 @@ static int seed_chase_contradicts(Compiler *c, TyKind slot, int a, int depth, Se
   TyKind t = infer_type(c, a);
   if (t != TY_POLY) {
     if (t == TY_UNKNOWN) return 0;
-    if (slot == TY_POLY_ARRAY && (t == TY_INT_ARRAY || t == TY_STR_ARRAY || t == TY_FLOAT_ARRAY)) return 0;
+    if (slot == TY_POLY_ARRAY && (ty_is_prim_array(t))) return 0;
     if (!seed_contradicts(c, slot, t, 0)) return 0;
     if (ch->shown == TY_UNKNOWN) ch->shown = t;
     return 1;
@@ -36356,8 +36356,8 @@ static int seed_chase_contradicts(Compiler *c, TyKind slot, int a, int depth, Se
    the declared RBS type `decl` (rather than having dropped/widened away). */
 static int strict_rbs_slot_equiv(TyKind decl, TyKind settled, int shared_elems) {
   if (settled == decl) return 1;
-  if ((decl == TY_STRING || decl == TY_STRBUF) &&
-      (settled == TY_STRING || settled == TY_STRBUF))
+  if ((ty_is_string(decl)) &&
+      (ty_is_string(settled)))
     return 1;
   if (decl == TY_INT && settled == TY_BIGINT) return 1;
   if (decl == TY_STR_ARRAY && settled == TY_POLY_ARRAY && shared_elems) return 1;
@@ -36400,11 +36400,11 @@ static int strict_rbs_is_empty_container(Compiler *c, int v, TyKind slot) {
 static int strict_rbs_val_fits(Compiler *c, int node, TyKind slot, TyKind val,
                                int is_ret, int pin_dropped) {
   if (slot == TY_UNKNOWN || slot == TY_POLY || slot == TY_VOID || (is_ret && slot == TY_NIL)) return 1;
-  if (val == TY_UNKNOWN || val == TY_VOID || val == TY_NIL) return 1;
+  if (ty_is_nil_void_or_unknown(val)) return 1;
   if (val == TY_POLY) return !pin_dropped;
   if (val == slot) return 1;
-  if ((slot == TY_STRING || slot == TY_STRBUF) &&
-      (val == TY_STRING || val == TY_STRBUF))
+  if ((ty_is_string(slot)) &&
+      (ty_is_string(val)))
     return 1;
   if ((slot == TY_INT && val == TY_BIGINT) || (slot == TY_BIGINT && val == TY_INT))
     return 1;
@@ -36426,14 +36426,14 @@ static int strict_rbs_val_fits(Compiler *c, int node, TyKind slot, TyKind val,
   if (ty_is_object(val)) {
     int cv = ty_object_class(val);
     if (cv >= 0 && cv < c->nclasses) {
-      if ((slot == TY_STRING || slot == TY_STRBUF) && comp_ary_is_str(c, cv)) return 1;
+      if ((ty_is_string(slot)) && comp_ary_is_str(c, cv)) return 1;
       if (slot == TY_POLY_ARRAY && comp_ary_is_array_proper(c, cv)) return 1;
       if (slot == TY_POLY_POLY_HASH && comp_ary_is_hash(c, cv)) return 1;
       if (slot == TY_TIME && comp_ary_is_time(c, cv)) return 1;
     }
   }
   if (slot == TY_POLY_ARRAY &&
-      (val == TY_INT_ARRAY || val == TY_FLOAT_ARRAY || val == TY_STR_ARRAY))
+      (ty_is_prim_array(val)))
     return 1;
   if (slot == TY_STR_POLY_HASH && (val == TY_STR_STR_HASH || val == TY_STR_INT_HASH))
     return 1;
@@ -36558,7 +36558,7 @@ static void strict_rbs_check_ivars(Compiler *c) {
       if (cid < 0) continue;
       int decl_cid = -1;
       TyKind decl = class_rbs_orig_ivar_type(c, cid, nm, &decl_cid);
-      if (decl == TY_UNKNOWN || decl == TY_POLY) continue;
+      if (ty_is_untyped(decl)) continue;
       ClassInfo *ci = &c->classes[cid];
       int iv = comp_ivar_index(ci, nm);
       if (iv < 0) continue;
@@ -36604,7 +36604,7 @@ static void strict_rbs_check_ivars(Compiler *c) {
         if (cid >= 0) {
           int decl_cid = -1;
           TyKind decl = class_rbs_orig_ivar_type(c, cid, ivn, &decl_cid);
-          if (decl != TY_UNKNOWN && decl != TY_POLY && !strict_rbs_is_empty_container(c, argv[0], decl)) {
+          if (!ty_is_untyped(decl) && !strict_rbs_is_empty_container(c, argv[0], decl)) {
             ClassInfo *ci = &c->classes[cid];
             int iv = comp_ivar_index(ci, ivn);
             int shared_e = iv >= 0 && ci->ivar_elems_shared && (ci->ivar_elems_shared[iv] & ELEMS_POLY);
@@ -36626,7 +36626,7 @@ static void strict_rbs_check_ivars(Compiler *c) {
             const char *ivn = cls->ivars[a];
             int decl_cid = -1;
             TyKind decl = class_rbs_orig_ivar_type(c, rc, ivn, &decl_cid);
-            if (decl == TY_UNKNOWN || decl == TY_POLY) continue;
+            if (ty_is_untyped(decl)) continue;
             int vnode = kwh >= 0 ? seed_kwarg_value(nt, kwh, ivn + 1) : (a < an ? argv[a] : -1);
             if (vnode < 0 || nt_kind(nt, vnode) == NK_SplatNode ||
                 strict_rbs_is_empty_container(c, vnode, decl)) continue;
@@ -36648,7 +36648,7 @@ static void strict_rbs_check_ivars(Compiler *c) {
     for (int i = 0; i < ci->n_rbs_orig_ivars; i++) {
       const char *ivn = ci->rbs_orig_ivars[i];
       TyKind decl = ci->rbs_orig_ivar_types[i];
-      if (decl == TY_UNKNOWN || decl == TY_POLY) continue;
+      if (ty_is_untyped(decl)) continue;
       if (strict_ivar_marked(marks, nmarks, cid, ivn)) continue;
       int iv = comp_ivar_index(ci, ivn);
       if (iv < 0) continue;
@@ -36714,7 +36714,7 @@ static void strict_rbs_check_returns(Compiler *c) {
   char _sn1[192], _sn2[192];
   for (int s = 0; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
-    if (sc->ret_rbs_type == TY_UNKNOWN || sc->ret_rbs_type == TY_POLY ||
+    if (ty_is_untyped(sc->ret_rbs_type) ||
         sc->body < 0 || !sc->reachable)
       continue;
     if (sc->class_id >= 0 && sc->name) {
@@ -36838,7 +36838,7 @@ static void strict_rbs_check_calls(Compiler *c) {
         a = seed_kwarg_value(nt, L.kw.kwh, m->pnames[i]);
       if (a < 0 || nt_kind(nt, a) == NK_BlockArgumentNode || nt_kind(nt, a) == NK_SplatNode) continue;
       LocalVar *lv = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
-      if (!lv || lv->rbs_decl_type == TY_UNKNOWN || lv->rbs_decl_type == TY_POLY) continue;
+      if (!lv || ty_is_untyped(lv->rbs_decl_type)) continue;
       TyKind decl = lv->rbs_decl_type;
       if (strict_rbs_is_empty_container(c, a, decl)) continue;
       int dropped = !strict_rbs_slot_equiv(decl, lv->type, 0);
@@ -36902,7 +36902,7 @@ static void strict_rbs_check_calls(Compiler *c) {
     for (int i = 0; i < m->nparams; i++) {
       if (i == m->rest_idx || i == m->kwrest_idx || !m->pnames[i]) continue;
       LocalVar *lv = scope_local(m, m->pnames[i]);
-      if (!lv || lv->rbs_decl_type == TY_UNKNOWN || lv->rbs_decl_type == TY_POLY) continue;
+      if (!lv || ty_is_untyped(lv->rbs_decl_type)) continue;
       TyKind decl = lv->rbs_decl_type;
       int dropped = !strict_rbs_slot_equiv(decl, lv->type, 0);
       int dv = m->pdefault ? m->pdefault[i] : -1;
@@ -37222,7 +37222,7 @@ static void check_seed_contradictions(Compiler *c) {
          stores into an array the caller holds (#4480). Do not apply this
          exception to ivar storage or to kinds without a converter. */
       if (slot == TY_POLY_ARRAY &&
-          (val == TY_INT_ARRAY || val == TY_STR_ARRAY || val == TY_FLOAT_ARRAY)) continue;
+          (ty_is_prim_array(val))) continue;
       if (!seed_contradicts(c, slot, val, 0)) continue;
       /* An arm of a runtime-name send (`send(name, h)`, `method(name).call(h)`)
          runs only when the name selects this method, and the arm set holds
@@ -37535,7 +37535,7 @@ static int nn_call_unboxes_nil(Compiler *c, int v) {
       ClassInfo *ci = &c->classes[cid];
       int iv = comp_inst_ivar_index(ci, sym);
       return iv >= 0 && (!ci->is_struct || iv >= ci->nmembers) &&
-             (ci->ivar_types[iv] == TY_INT || ci->ivar_types[iv] == TY_FLOAT);
+             (ty_is_int_or_float(ci->ivar_types[iv]));
     }
   }
   return 0;
@@ -37669,7 +37669,7 @@ static LocalVar *nullable_elem_local(Compiler *c, int at, const char *nm) {
   Scope *sc = nm ? comp_scope_of(c, at) : NULL;
   LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
   if (!lv || (lv->nullable_int_elem & NIE_MARKED)) return NULL;
-  return (lv->type == TY_INT_ARRAY || lv->type == TY_FLOAT_ARRAY) ? lv : NULL;
+  return (ty_is_num_array(lv->type)) ? lv : NULL;
 }
 
 /* Ivar `nm` of class `cid`'s instances, for the element marking: the slot
@@ -38301,7 +38301,7 @@ static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn f
     const char *nm = nt_str(nt, recv, "name");
     Scope *sc = nm ? comp_scope_of(c, recv) : NULL;
     LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
-    if (lv && (lv->type == TY_INT_ARRAY || lv->type == TY_FLOAT_ARRAY))
+    if (lv && (ty_is_num_array(lv->type)))
       r |= fn(c, &lv->nullable_int_elem, recv, tail, ud);
     return r;
   }
@@ -38329,7 +38329,7 @@ static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn f
     return r;
   }
   /* (an ivar's bits are a byte: fn sees them as an int, written back) */
-  if (iv >= 0 && (ci->ivar_types[iv] == TY_INT_ARRAY || ci->ivar_types[iv] == TY_FLOAT_ARRAY)) {
+  if (iv >= 0 && (ty_is_num_array(ci->ivar_types[iv]))) {
     int bits = ci->ivar_nullable_int_elem[iv];
     r |= fn(c, &bits, recv, tail, ud);
     ci->ivar_nullable_int_elem[iv] = (unsigned char)bits;
@@ -38947,7 +38947,7 @@ int scalar_nil_only_call(Compiler *c, int id, TyKind rt) {
   int recv = nt_ref(nt, id, "receiver");
   if (!nm || recv < 0 || nt_ref(nt, id, "block") >= 0) return 0;
   if (nt_safe_nav(nt, id)) return 0;
-  if (rt != TY_INT && rt != TY_FLOAT) return 0;
+  if (!ty_is_int_or_float(rt)) return 0;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
   if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return 0;
   int hit = argc == 0 ? (sp_streq(nm, "to_a") || sp_streq(nm, "to_h"))
@@ -39604,12 +39604,12 @@ static void nn_write_kill(NNF *f, LocalVar *lv, int incr) {
 
 /* A numeric slot, or during inference one not typed yet. */
 static int nn_numeric(TyKind t) {
-  return t == TY_INT || t == TY_FLOAT || (nn_inferring && t == TY_UNKNOWN);
+  return ty_is_int_or_float(t) || (nn_inferring && t == TY_UNKNOWN);
 }
 /* An Integer slot, or during inference one not typed yet. */
 static int nn_int_ty(TyKind t) { return t == TY_INT || (nn_inferring && t == TY_UNKNOWN); }
 static int nn_int_array(TyKind t) {
-  return t == TY_INT_ARRAY || t == TY_FLOAT_ARRAY || (nn_inferring && t == TY_UNKNOWN);
+  return ty_is_num_array(t) || (nn_inferring && t == TY_UNKNOWN);
 }
 /* An array whose length the facts follow: a numeric one, or one of
    pointers (objects, rows), whose element read in range is an element
@@ -39649,12 +39649,12 @@ static int nn_pure_call(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver");
   if (!nm || recv < 0 || nt_ref(nt, id, "block") >= 0) return 0;
   TyKind rt = comp_ntype(c, recv);
-  if (rt == TY_INT || rt == TY_FLOAT) {
+  if (ty_is_int_or_float(rt)) {
     static const char *const ops[] = { "+", "-", "*", "/", "<", "<=", ">", ">=", "==", "!=", "<=>",
                                        "&", "|", "^", "%", "~", "<<", ">>", "nil?", "!", "-@", "abs", NULL };
     return nn_name_in(nm, ops);
   }
-  if (rt == TY_INT_ARRAY || rt == TY_FLOAT_ARRAY || ty_is_ptr_array(rt))
+  if (ty_is_num_array(rt) || ty_is_ptr_array(rt))
     return !nn_array_reopened && (sp_streq(nm, "[]") || is_len_alias(nm));
   /* an attribute reader the class does not define a method for: it reads
      its ivar and runs nothing */
@@ -39710,7 +39710,7 @@ static void nn_used(Compiler *c, int call, NNF *f, int ctx, int amark) {
   if (!nm || recv < 0 || nt_ref(nt, call, "block") >= 0 || nt_safe_nav(nt, call) || nn_numeric_reopened)
     return;
   TyKind rt = comp_ntype(c, recv);
-  int num = rt == TY_INT || rt == TY_FLOAT;
+  int num = ty_is_int_or_float(rt);
   int lops = nn_name_in(nm, local_ops);
   if (num && nn_name_in(nm, recv_raises)) {
     /* the receiver was read before the arguments ran: a write of it there,
@@ -39733,12 +39733,12 @@ static void nn_used(Compiler *c, int call, NNF *f, int ctx, int amark) {
       if (keep) nn_used_slot(c, recv, f);
     }
   }
-  int idx = (rt == TY_INT_ARRAY || rt == TY_FLOAT_ARRAY) && sp_streq(nm, "[]");
+  int idx = (ty_is_num_array(rt)) && sp_streq(nm, "[]");
   if (!(num && nn_name_in(nm, opnd_raises)) && !idx) return;
   int an; const int *av = nt_call_args(nt, call, &an);
   if (an != 1) return;
   TyKind at = comp_ntype(c, av[0]);
-  if (!(at == TY_INT || at == TY_FLOAT)) return;
+  if (!ty_is_int_or_float(at)) return;
   if (num && lops && nt_kind(nt, av[0]) == NK_LocalVariableReadNode) return;
   nn_used_slot(c, av[0], f);
 }
@@ -39827,7 +39827,7 @@ static void nn_operands_nonnil(Compiler *c, int id, NNF *f, int ctx, int amark) 
       nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id))
     return;
   TyKind rt = comp_ntype(c, recv), at = comp_ntype(c, av[0]);
-  if (rt != TY_INT && rt != TY_FLOAT) return;
+  if (!ty_is_int_or_float(rt)) return;
   LocalVar *rl = nt_kind(nt, recv) == NK_LocalVariableReadNode ? nn_local_of(c, recv) : NULL;
   int k = nn_var(rl);
   for (int i = amark; rl && i < nn_nlog; i++)
@@ -39835,7 +39835,7 @@ static void nn_operands_nonnil(Compiler *c, int id, NNF *f, int ctx, int amark) 
         (nn_log[i].kind == NN_LOG_CALL && k >= 0 && nn_exposed(k, ctx)))
       rl = NULL;
   if (rl) nn_add(f, rl);
-  if ((at == TY_INT || at == TY_FLOAT) && nt_kind(nt, av[0]) == NK_LocalVariableReadNode)
+  if ((ty_is_int_or_float(at)) && nt_kind(nt, av[0]) == NK_LocalVariableReadNode)
     nn_add(f, nn_local_of(c, av[0]));
 }
 
@@ -40174,7 +40174,7 @@ static void nn_visit(Compiler *c, int id, NNF *f, int ctx) {
     int incr = op && sp_streq(op, "+") && nn_nonneg_lit(c, v);
     nn_write_kill(f, lv, incr);
     /* the arithmetic raised on a nil */
-    if (lv->type == TY_INT || lv->type == TY_FLOAT) nn_add(f, lv);
+    if (ty_is_int_or_float(lv->type)) nn_add(f, lv);
     if (wasnn && incr) nn_addnn(f, lv);
     return;
   }
@@ -40738,7 +40738,7 @@ static int sg_civ_reader_call(Compiler *c, int v) {
   if (!comp_is_sg_reader(cls, rn) || !comp_is_sg_civ(cls, rn)) return 0;
   char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", rn);
   int ivi = comp_ivar_index(cls, ivn);
-  return ivi >= 0 && (cls->ivar_types[ivi] == TY_INT || cls->ivar_types[ivi] == TY_FLOAT);
+  return ivi >= 0 && (ty_is_int_or_float(cls->ivar_types[ivi]));
 }
 
 /* a value position of nullable_int_value's conditional: an absent arm is
@@ -40790,13 +40790,13 @@ int nullable_int_value(Compiler *c, int v) {
        (`@ram[i] || 0` never is) */
     if (nt_kind(nt, v) == NK_OrNode && r >= 0) {
       TyKind rt2 = infer_type(c, r);
-      return nt_kind(nt, r) == NK_NilNode || rt2 == TY_NIL || rt2 == TY_VOID || nullable_int_value(c, r);
+      return nt_kind(nt, r) == NK_NilNode || ty_is_nil_or_void(rt2) || nullable_int_value(c, r);
     }
     for (int s = 0; s < 2; s++) {
       int o = s ? r : l;
       if (o < 0) continue;
       TyKind ot = infer_type(c, o);
-      if (nt_kind(nt, o) == NK_NilNode || ot == TY_NIL || ot == TY_VOID) return 1;
+      if (nt_kind(nt, o) == NK_NilNode || ty_is_nil_or_void(ot)) return 1;
     }
     return nullable_int_value(c, l) || nullable_int_value(c, r);
   }
@@ -40937,7 +40937,7 @@ int nullable_int_value(Compiler *c, int v) {
         return 1; }
     if (nn_index_inbounds(c, v)) return 0;
     /* a call that answers nothing (`$stdout.puts(x)`) is nil */
-    { TyKind cvt = infer_type(c, v); if (cvt == TY_NIL || cvt == TY_VOID) return 1; }
+    { TyKind cvt = infer_type(c, v); if (ty_is_nil_or_void(cvt)) return 1; }
     /* a native class's method declared to answer an Integer or a Float
        (IO::Buffer#<=>) answers one */
     if (native_call_ret_plain_num(c, v)) return 0;
@@ -41010,7 +41010,7 @@ int nullable_int_value(Compiler *c, int v) {
     if (rcv0 >= 0 && cn && sp_streq(cn, "sum") && nt_ref(nt, v, "block") < 0) {
       int sn; const int *sav = nt_call_args(nt, v, &sn);
       TyKind srt = infer_type(c, rcv0);
-      if (sav && sn == 1 && (srt == TY_INT_ARRAY || srt == TY_FLOAT_ARRAY) && nullable_int_value(c, sav[0])) return 1;
+      if (sav && sn == 1 && (ty_is_num_array(srt)) && nullable_int_value(c, sav[0])) return 1;
     }
     /* ... as `tap { }` does, whatever its block answers */
     if (rcv0 >= 0 && cn && is_tap_name(cn) && nt_ref(nt, v, "arguments") < 0 && nt_ref(nt, v, "block") >= 0 &&
@@ -41084,7 +41084,7 @@ int nullable_int_value(Compiler *c, int v) {
           snprintf(ivb, sizeof ivb, "@%s", comp_resolve_alias(c, ty_object_class(rt), cn));
           int iv = comp_ivar_index(&c->classes[k], ivb);
           TyKind ivt = iv >= 0 ? c->classes[k].ivar_types[iv] : TY_UNKNOWN;
-          if ((ivt == TY_FLOAT || ivt == TY_INT) && c->classes[k].ivar_nullable_int[iv]) return 1;
+          if ((ty_is_int_or_float(ivt)) && c->classes[k].ivar_nullable_int[iv]) return 1;
           if (ivt == TY_FLOAT && !ivar_assigned_in_initialize(c, k, ivb)) return 1;
         }
         /* ... and so does a Struct member's, which is no attr_reader */
@@ -41159,7 +41159,7 @@ int nullable_int_value(Compiler *c, int v) {
         snprintf(ivb, sizeof ivb, "@%s", comp_resolve_alias(c, scid, cn));
         int iv = comp_ivar_index(&c->classes[k], ivb);
         TyKind ivt = iv >= 0 ? c->classes[k].ivar_types[iv] : TY_UNKNOWN;
-        if ((ivt == TY_FLOAT || ivt == TY_INT) && c->classes[k].ivar_nullable_int[iv]) return 1;
+        if ((ty_is_int_or_float(ivt)) && c->classes[k].ivar_nullable_int[iv]) return 1;
         /* `ivar_assigned_in_initialize` means "a literal `def initialize`
            assigns it": a Struct.new/Data.define member is always populated
            through its auto-generated constructor instead, so this answers
@@ -41216,7 +41216,7 @@ int nullable_int_value(Compiler *c, int v) {
     const char *rn = nt_str(nt, v, "name");
     Scope *rs = rn ? comp_scope_of(c, v) : NULL;
     LocalVar *rv = rs ? scope_local(rs, rn) : NULL;
-    return rv && (rv->type == TY_INT || rv->type == TY_FLOAT) && rv->nullable_int;
+    return rv && (ty_is_int_or_float(rv->type)) && rv->nullable_int;
   }
   if (nt_kind(nt, v) == NK_LocalVariableOrWriteNode)
     return nullable_int_value(c, nt_ref(nt, v, "value"));
@@ -41508,7 +41508,7 @@ static int site_args_may_be_nil(Compiler *c, const int *av, int an) {
       continue;
     }
     TyKind t = comp_ntype(c, v);
-    if ((t == TY_INT || t == TY_FLOAT) && nullable_int_value(c, v)) return 1;
+    if ((ty_is_int_or_float(t)) && nullable_int_value(c, v)) return 1;
     /* under promote a boxed ivar (an Integer member) can hand its nil too */
     if (g_promote_mode && promote_boxed_var_read(c, v)) return 1;
   }
@@ -41595,7 +41595,7 @@ static int ps_walk(Compiler *c, Scope *m, int n, PStrict *ps, char *seen, int *o
   static const char *const ARG_OPS[] = { "+", "-", "*", "/", "%", "**", NULL };
   if (!str_in(op, RECV_OPS) || ps_op_reopened(c, n, op)) return 0;
   TyKind rt = comp_ntype(c, r);
-  if (rt != TY_INT && rt != TY_FLOAT) return 0;
+  if (!ty_is_int_or_float(rt)) return 0;
   /* the receiver evaluates first, then the argument, then the operator
      raises for a nil receiver: the argument must run nothing */
   int rp = ps_param_index(c, m, r);
@@ -41609,7 +41609,7 @@ static int ps_walk(Compiler *c, Scope *m, int n, PStrict *ps, char *seen, int *o
     if (!seen[ap]) {
       seen[ap] = 1;
       TyKind at = comp_ntype(c, av[0]);
-      if (str_in(op, ARG_OPS) && (at == TY_INT || at == TY_FLOAT)) {
+      if (str_in(op, ARG_OPS) && (ty_is_int_or_float(at))) {
         ps->kind[ap] = 2; ps->what[ap] = rt == TY_FLOAT ? "Float" : "Integer"; ps->ord[ap] = (signed char)(*ord)++;
       }
     }
@@ -41721,7 +41721,7 @@ static int ps_call_target_uncached(Compiler *c, int id, const char *cn) {
   }
   else {
     TyKind rt = infer_type(c, r);
-    if (rt == TY_POLY || rt == TY_UNKNOWN) return PS_CALL_ANY;
+    if (ty_is_untyped(rt)) return PS_CALL_ANY;
     if (ty_is_object(rt)) t = call_target(c, id, ty_object_class(rt), cn, 0, NULL);
     else return PS_CALL_BUILTIN;
   }
@@ -41790,7 +41790,7 @@ static void ps_compute(Compiler *c, int mi) {
   /* only a number parameter's nil is decided this way */
   for (int k = 0; k < m->nparams; k++) {
     LocalVar *lv = scope_local(m, m->pnames[k]);
-    if (!lv || (lv->type != TY_INT && lv->type != TY_FLOAT) || lv->is_cell) ps->kind[k] = 0;
+    if (!lv || (!ty_is_int_or_float(lv->type)) || lv->is_cell) ps->kind[k] = 0;
   }
 }
 /* Parameter k of method mi is strict: 1 (receiver of `what`), 2 (operand,
@@ -41800,7 +41800,7 @@ int param_strict(Compiler *c, int mi, int k, const char **what, int *ord) {
   /* A later widening can box a parameter whose strictness was cached. */
   Scope *m = &c->scopes[mi];
   LocalVar *p = k < m->nparams && m->pnames[k] ? scope_local(m, m->pnames[k]) : NULL;
-  if (!p || (p->type != TY_INT && p->type != TY_FLOAT)) return 0;
+  if (!p || (!ty_is_int_or_float(p->type))) return 0;
   if (!g_pstrict || g_pstrict_n < c->nscopes || g_pstrict_nt != c->nt) {
     free(g_pstrict);
     g_pstrict = sp_xcalloc((size_t)c->nscopes + 1, sizeof *g_pstrict);
@@ -41866,22 +41866,22 @@ static int mark_nullable_params_of_call(Compiler *c, int id, int mi) {
        makes the two differ: --int-overflow=promote boxes `[f(1), f(-1)]`
        once f answers poly, after the copy min_by runs in took its
        parameter's type from it, and the nil element read as an Integer. */
-    if ((p->type == TY_INT_ARRAY || p->type == TY_FLOAT_ARRAY) && !(p->nullable_int_elem & NIE_MARKED) &&
+    if ((ty_is_num_array(p->type)) && !(p->nullable_int_elem & NIE_MARKED) &&
         (nullable_int_elem_expr(c, a, 0) || infer_type(c, a) == TY_POLY_ARRAY || infer_type(c, a) == TY_POLY))
       { p->nullable_int_elem |= NIE_MARKED; changed = 1; }
     /* a nil some other name put into the argument's array is in the
        parameter's: the proved loop read asks (NIE_REACH) */
-    if ((p->type == TY_INT_ARRAY || p->type == TY_FLOAT_ARRAY) && !(p->nullable_int_elem & NIE_REACH) &&
+    if ((ty_is_num_array(p->type)) && !(p->nullable_int_elem & NIE_REACH) &&
         elem_nil_reach_expr(c, a))
       { p->nullable_int_elem |= NIE_REACH; changed = 1; }
     /* ... and the other way: the parameter IS the caller's array, so a nil
        the method stores into it (`def add(x, k) = x << h[k]`) is in the
        argument's array too */
-    if ((p->type == TY_INT_ARRAY || p->type == TY_FLOAT_ARRAY) && (p->nullable_int_elem & NIE_STORED))
+    if ((ty_is_num_array(p->type)) && (p->nullable_int_elem & NIE_STORED))
       changed |= mark_elem_slot(c, a, NIE_STORED | NIE_REACH);
     /* a mixed parameter boxes the argument's array (mark_boxed_arrays) */
     if (p->type == TY_POLY && nie_boxed_store) changed |= mark_boxed_value(c, a);
-    if ((p->type != TY_INT && p->type != TY_FLOAT) || p->nullable_int) continue;
+    if ((!ty_is_int_or_float(p->type)) || p->nullable_int) continue;
     /* a strict parameter's nil raises at the call: its slot stays plain */
     if (param_strict(c, mi, k, NULL, NULL)) continue;
     if (nullable_int_value(c, a) || arg_reads_nil_default_param(c, a)) { p->nullable_int = 1; changed = 1; continue; }
@@ -41901,7 +41901,7 @@ static int mark_nullable_params_of_call(Compiler *c, int id, int mi) {
       if (!p->obj_nilable && obj_nil_arg(c, ie_kwhash_value(c, kwh, lv_wname(p)))) { p->obj_nilable = 1; changed = 1; }
       continue;
     }
-    if ((p->type != TY_INT && p->type != TY_FLOAT) || p->nullable_int) continue;
+    if ((!ty_is_int_or_float(p->type)) || p->nullable_int) continue;
     if (nullable_int_value(c, ie_kwhash_value(c, kwh, lv_wname(p)))) { p->nullable_int = 1; changed = 1; }
   }
   arg_layout_free(&L);
@@ -41993,7 +41993,7 @@ static int mark_nullable_params_of_zsuper(Compiler *c, int id, int mi) {
       }
     }
     LocalVar *p = m->pnames[k] ? scope_local(m, m->pnames[k]) : NULL;
-    if (!nil || !p || (p->type != TY_INT && p->type != TY_FLOAT) ||
+    if (!nil || !p || (!ty_is_int_or_float(p->type)) ||
         p->nullable_int || param_strict(c, mi, k, NULL, NULL)) continue;
     p->nullable_int = 1; changed = 1;
   }
@@ -42535,7 +42535,7 @@ static void wnh_widen_block_params_of(Compiler *c, const WnhSlots *slots, int kn
       if (idx < 0 || !(w == 0 ? kn : vn)) continue;
       const char *pn = block_param_name(c, blk, idx);
       LocalVar *plv = pn && bs ? scope_local(bs, pn) : NULL;
-      if (plv && (plv->type == TY_INT || plv->type == TY_FLOAT)) lv_set_type(plv, TY_POLY);
+      if (plv && (ty_is_int_or_float(plv->type))) lv_set_type(plv, TY_POLY);
     }
     if (bs && bs->body >= 0) wnh_note(bs->body);
   }
@@ -42558,7 +42558,7 @@ static int wnh_call_target(Compiler *c, int call) {
     return rc >= 0 ? call_target(c, call, rc, cn, CT_CMETHOD, NULL) : -1;
   }
   TyKind rt = infer_type(c, r);
-  if (rt == TY_POLY || rt == TY_UNKNOWN) return -2;
+  if (ty_is_untyped(rt)) return -2;
   return ty_is_object(rt) ? call_target(c, call, ty_object_class(rt), cn, 0, NULL) : -1;
 }
 /* A value of a local the widening retypes is a call of method `mi` or an empty
@@ -42734,8 +42734,8 @@ static void widen_nullable_keyed_hash_literals(Compiler *c) {
       if (nt_kind(nt, els[j]) != NK_AssocNode) continue;
       int k = nt_ref(nt, els[j], "key"), v = nt_ref(nt, els[j], "value");
       /* (a boxed key or value -- a promote-widened local -- can be nil too) */
-      if ((kt == TY_INT || kt == TY_FLOAT) && (nullable_int_value(c, k) || comp_ntype(c, k) == TY_POLY)) kn = 1;
-      if ((vt == TY_INT || vt == TY_FLOAT) && (nullable_int_value(c, v) || comp_ntype(c, v) == TY_POLY)) vn = 1;
+      if ((ty_is_int_or_float(kt)) && (nullable_int_value(c, k) || comp_ntype(c, k) == TY_POLY)) kn = 1;
+      if ((ty_is_int_or_float(vt)) && (nullable_int_value(c, v) || comp_ntype(c, v) == TY_POLY)) vn = 1;
     }
     if (!kn && !vn) continue;
     TyKind nk = kn ? TY_POLY : kt, nv = vn ? TY_POLY : vt;
@@ -42804,8 +42804,8 @@ static void widen_nullable_keyed_hash_literals(Compiler *c) {
     /* (an op-write stores the operator's answer, a value of the Hash's kind) */
     int kv = av[0], vv = is_call ? av[1] : sk[q] == NK_IndexOperatorWriteNode ? -1 : nt_ref(nt, id, "value");
     TyKind kt = ty_hash_key(ht), vt = ty_hash_val(ht);
-    int kn = (kt == TY_INT || kt == TY_FLOAT) && (nullable_int_value(c, kv) || comp_ntype(c, kv) == TY_POLY);
-    int vn = vv >= 0 && (vt == TY_INT || vt == TY_FLOAT) && (nullable_int_value(c, vv) || comp_ntype(c, vv) == TY_POLY);
+    int kn = (ty_is_int_or_float(kt)) && (nullable_int_value(c, kv) || comp_ntype(c, kv) == TY_POLY);
+    int vn = vv >= 0 && (ty_is_int_or_float(vt)) && (nullable_int_value(c, vv) || comp_ntype(c, vv) == TY_POLY);
     if (!kn && !vn) continue;
     TyKind nk = kn ? TY_POLY : kt, nv = vn ? TY_POLY : vt;
     TyKind want = nk == TY_SYMBOL ? TY_SYM_POLY_HASH : ty_hash_of(nk, nv);
@@ -42887,7 +42887,7 @@ static void widen_nullable_keyed_hash_literals(Compiler *c) {
     const char *cn = const_key_at(c, id);
     int v = nt_ref(nt, id, "value");
     LocalVar *cv = cn ? comp_const(c, cn) : NULL;
-    if (!cv || v < 0 || (cv->type != TY_INT && cv->type != TY_FLOAT)) continue;
+    if (!cv || v < 0 || (!ty_is_int_or_float(cv->type))) continue;
     if (!nullable_int_value(c, v)) continue;
     lv_set_type(cv, TY_POLY); const_widened = 1;
     comp_set_ntype(c, id, TY_POLY);
@@ -42901,7 +42901,7 @@ static void widen_nullable_keyed_hash_literals(Compiler *c) {
       const char *cn = const_key_at(c, id);
       int v = nt_paren_single(nt, nt_ref(nt, id, "value"));
       LocalVar *cv = cn ? comp_const(c, cn) : NULL;
-      if (!cv || v < 0 || (cv->type != TY_INT && cv->type != TY_FLOAT)) continue;
+      if (!cv || v < 0 || (!ty_is_int_or_float(cv->type))) continue;
       NodeKind vk = nt_kind(nt, v);
       if (!nt_is_const_ref_kind(vk)) continue;
       LocalVar *src = comp_const_at(c, v);
@@ -42943,7 +42943,7 @@ static void sync_captured_nullable(Compiler *c) {
           if (!in->name || in->is_param || in->is_block_param) continue;
           LocalVar *out = scope_local(encl, in->name);
           if (!out || out == in || out->type != in->type) continue;
-          if (in->type != TY_INT && in->type != TY_FLOAT) continue;
+          if (!ty_is_int_or_float(in->type)) continue;
           if (in->nullable_int != out->nullable_int) { in->nullable_int = out->nullable_int = 1; changed = 1; }
         }
       }
@@ -43080,7 +43080,7 @@ static int mark_block_param_arrays(Compiler *c) {
       int src = block_param_alias(c, id, pk);
       const char *pnm = src >= 0 ? block_param_name(c, blk, pk) : NULL;
       LocalVar *plv = pnm && bsc ? scope_local(bsc, pnm) : NULL;
-      if (!plv || (plv->type != TY_INT_ARRAY && plv->type != TY_FLOAT_ARRAY)) continue;
+      if (!plv || (!ty_is_num_array(plv->type))) continue;
       if (plv->nullable_int_elem & NIE_STORED) changed |= mark_elem_slot(c, src, NIE_STORED | NIE_REACH);
       if (!(plv->nullable_int_elem & NIE_REACH) && elem_nil_reach_expr(c, src)) { plv->nullable_int_elem |= NIE_REACH; changed = 1; }
     }
@@ -43111,7 +43111,7 @@ static int mark_block_param_arrays(Compiler *c) {
         const char *pnm = block_param_name(c, blk, pk);
         if (!pnm) break;
         LocalVar *plv = bsc ? scope_local(bsc, pnm) : NULL;
-        int typed = plv && (plv->type == TY_INT_ARRAY || plv->type == TY_FLOAT_ARRAY);
+        int typed = plv && (ty_is_num_array(plv->type));
         int lo = sp >= 0 && pk >= sp ? sp : pk, hi = sp >= 0 && pk >= sp ? yan : pk + 1;
         for (int k = lo; plv && k < hi && k < yan; k++) {
           int av = yav[k];
@@ -43172,7 +43172,7 @@ static int nullable_table_row_params(Compiler *c) {
     for (int pk = minlen; pk < pn; pk++) {
       const char *pnm = nt_kind(nt, reqs[pk]) == NK_RequiredParameterNode ? nt_str(nt, reqs[pk], "name") : NULL;
       LocalVar *plv = pnm && bsc ? scope_local(bsc, pnm) : NULL;
-      if (!plv || (plv->type != TY_INT && plv->type != TY_FLOAT) || plv->nullable_int) continue;
+      if (!plv || (!ty_is_int_or_float(plv->type)) || plv->nullable_int) continue;
       plv->nullable_int = 1; changed = 1;
     }
   }
@@ -43199,7 +43199,7 @@ static int mark_with_member_nullable(Compiler *c, int cid, const char *mn) {
     if (cid < 0 && (!sci->is_data || cplan_hook_target(c, -1, k, "initialize", NULL) >= 0)) continue;
     for (int m = 0; m < sci->nmembers; m++) {
       if (mn && !sp_streq(sci->ivars[m] + 1, mn)) continue;
-      if (sci->ivar_nullable_int[m] || (sci->ivar_types[m] != TY_INT && sci->ivar_types[m] != TY_FLOAT)) continue;
+      if (sci->ivar_nullable_int[m] || (!ty_is_int_or_float(sci->ivar_types[m]))) continue;
       sci->ivar_nullable_int[m] = 1; comp_touch_class(sci->idx); changed = 1;
     }
   }
@@ -43224,7 +43224,7 @@ static int mark_nullable_thread_params(Compiler *c) {
     for (int k = 0; k < trn && k < tac && tbs; k++) {
       const char *pn = nt_str(nt, treq[k], "name");
       LocalVar *p = pn ? scope_local(tbs, pn) : NULL;
-      if (!p || !p->is_block_param || (p->type != TY_INT && p->type != TY_FLOAT) || p->nullable_int) continue;
+      if (!p || !p->is_block_param || (!ty_is_int_or_float(p->type)) || p->nullable_int) continue;
       if (nullable_int_value(c, tav[k])) { p->nullable_int = 1; changed = 1; }
     }
   }
@@ -43272,7 +43272,7 @@ static int mark_with_kw_nullable(Compiler *c, int cid, const int *ke, int kn) {
    marked so, once. 1 when the slot changed. */
 static int ivar_slot_mark_nullable(ClassInfo *ci, int iv) {
   if (ci->ivar_nullable_int[iv]) return 0;
-  if (ci->ivar_types[iv] != TY_INT && ci->ivar_types[iv] != TY_FLOAT) return 0;
+  if (!ty_is_int_or_float(ci->ivar_types[iv])) return 0;
   ci->ivar_nullable_int[iv] = 1;
   comp_touch_class(ci->idx);
   return 1;
@@ -43309,7 +43309,7 @@ static void mark_nullable_int_locals(Compiler *c) {
       Scope *rs = nm ? comp_scope_of(c, r) : NULL;
       LocalVar *lv = rs ? scope_local(rs, nm) : NULL;
       if (!lv || lv->is_param || lv->is_block_param || lv->maybe_unset ||
-          (lv->type != TY_INT && lv->type != TY_FLOAT)) continue;
+          (!ty_is_int_or_float(lv->type))) continue;
       if (!par) {
         par = du_parent_map(nt);
         if (!par) break;
@@ -43330,8 +43330,8 @@ static void mark_nullable_int_locals(Compiler *c) {
      program (scale-test). The rule in the rounds would set the same. */
   for (int mi = 1; mi < c->nscopes; mi++) {
     Scope *s = &c->scopes[mi];
-    if (s->ret_nullable_int || (s->ret != TY_INT && s->ret != TY_FLOAT &&
-        !((s->ret == TY_POLY || s->ret == TY_UNKNOWN) && s->yields))) continue;
+    if (s->ret_nullable_int || (!ty_is_int_or_float(s->ret) &&
+        !((ty_is_untyped(s->ret)) && s->yields))) continue;
     int tail = scope_body_last(c, mi);
     if (tail >= 0 && for_each_value_position(nt, tail, VPS_ALL, nn_nil_only_leaf, c))
       s->ret_nullable_int = 1;
@@ -43343,7 +43343,7 @@ static void mark_nullable_int_locals(Compiler *c) {
        recorded by ret_rbs_nilable alone (its nil is NULL, not a nil flag),
        so it must not seed this flag. */
     if (c->scopes[mi].ret_rbs_nilable &&
-        (c->scopes[mi].ret == TY_INT || c->scopes[mi].ret == TY_FLOAT))
+        (ty_is_int_or_float(c->scopes[mi].ret)))
       c->scopes[mi].ret_nullable_int = 1;
   /* A Float ivar initialize need not assign holds the constructor's nil seed
      (its nil byte, emit_ivar_nil_inits) until its first write, so a local
@@ -43399,8 +43399,8 @@ static void mark_nullable_int_locals(Compiler *c) {
       Scope *s = &c->scopes[mi];
       /* (a yielding method's boxed or untyped return too: a call site
          narrows it to a number, its block's, and asks this mark) */
-      if (s->ret_nullable_int || (s->ret != TY_INT && s->ret != TY_FLOAT &&
-          !((s->ret == TY_POLY || s->ret == TY_UNKNOWN) && s->yields))) continue;
+      if (s->ret_nullable_int || (!ty_is_int_or_float(s->ret) &&
+          !((ty_is_untyped(s->ret)) && s->yields))) continue;
       int tail = scope_body_last(c, mi);
       /* a body with rescue / else / ensure clauses: any arm's value */
       if (tail < 0 && s->body >= 0 && nt_kind(nt, s->body) == NK_BeginNode) tail = s->body;
@@ -43414,8 +43414,8 @@ static void mark_nullable_int_locals(Compiler *c) {
       int rmi = rs ? (int)(rs - c->scopes) : -1;
       if (rmi < 1 || rmi >= c->nscopes) continue;
       Scope *s = &c->scopes[rmi];
-      if (s->ret_nullable_int || (s->ret != TY_INT && s->ret != TY_FLOAT &&
-          !((s->ret == TY_POLY || s->ret == TY_UNKNOWN) && s->yields))) continue;
+      if (s->ret_nullable_int || (!ty_is_int_or_float(s->ret) &&
+          !((ty_is_untyped(s->ret)) && s->yields))) continue;
       if (nullable_int_value(c, id)) { s->ret_nullable_int = 1; changed = 1; }
     }
     for (int id = 0; id < nt->count; id++) {
@@ -43427,7 +43427,7 @@ static void mark_nullable_int_locals(Compiler *c) {
       if (v < 0 || !ln) continue;
       Scope *sc = comp_scope_of(c, id);
       LocalVar *lv = sc ? scope_local(sc, ln) : NULL;
-      if (!lv || (lv->type != TY_INT && lv->type != TY_FLOAT) || lv->nullable_int) continue;
+      if (!lv || (!ty_is_int_or_float(lv->type)) || lv->nullable_int) continue;
       /* An outright `i = nil` on a slot the other writes make an int leaves
          nil in it just as a search miss does, and so does a local
          only nil is written to, here or through `&&=` / `||=`; a boxed value
@@ -43447,7 +43447,7 @@ static void mark_nullable_int_locals(Compiler *c) {
         const char *pn = proc_param_name(c, id, k);
         if (!pn) break;
         LocalVar *plv = ps ? scope_local(ps, pn) : NULL;
-        if (!plv || (plv->type != TY_INT && plv->type != TY_FLOAT) || plv->nullable_int) continue;
+        if (!plv || (!ty_is_int_or_float(plv->type)) || plv->nullable_int) continue;
         plv->nullable_int = 1; changed = 1;
       }
     }
@@ -43459,7 +43459,7 @@ static void mark_nullable_int_locals(Compiler *c) {
       const char *gn = nt_str(nt, id, "name");
       const char *rn = gn ? comp_resolve_gvar(c, gn + 1) : NULL;
       LocalVar *g = rn ? comp_gvar(c, rn) : NULL;
-      if (v < 0 || !g || (g->type != TY_INT && g->type != TY_FLOAT) || g->nullable_int) continue;
+      if (v < 0 || !g || (!ty_is_int_or_float(g->type)) || g->nullable_int) continue;
       if (nullable_int_value(c, v) || infer_type(c, v) == TY_POLY) { g->nullable_int = 1; changed = 1; }
     }
     /* A PARAMETER whose DEFAULT is the nil literal carries nil on
@@ -43476,7 +43476,7 @@ static void mark_nullable_int_locals(Compiler *c) {
         int dv2 = sc2->pdefault[pk2];
         if (dv2 < 0) continue;
         LocalVar *p2 = sc2->pnames[pk2] ? scope_local(sc2, sc2->pnames[pk2]) : NULL;
-        if (!p2 || (p2->type != TY_INT && p2->type != TY_FLOAT) || p2->nullable_int) continue;
+        if (!p2 || (!ty_is_int_or_float(p2->type)) || p2->nullable_int) continue;
         /* ... and so does any default that can be nil (`b = xs.first`, an
            ivar initialize never assigns): the slot holds its nil beside the value */
         if (nt_kind(nt, dv2) != NK_NilNode && !nullable_int_value(c, dv2)) continue;
@@ -43494,7 +43494,7 @@ static void mark_nullable_int_locals(Compiler *c) {
         if (dv < 0 || !pn) continue;
         Scope *ps = comp_scope_of(c, id);
         LocalVar *pv = ps ? scope_local(ps, pn) : NULL;
-        if (!pv || (pv->type != TY_INT && pv->type != TY_FLOAT) || pv->nullable_int) continue;
+        if (!pv || (!ty_is_int_or_float(pv->type)) || pv->nullable_int) continue;
         if (nt_kind(nt, dv) != NK_NilNode && !nullable_int_value(c, dv)) continue;
         pv->nullable_int = 1; changed = 1;
       }
@@ -43513,7 +43513,7 @@ static void mark_nullable_int_locals(Compiler *c) {
          (`b = a; b << nil` puts the nil in a) */
       Scope *ws = comp_scope_of(c, id);
       LocalVar *wl = ws && nt_str(nt, id, "name") ? scope_local(ws, nt_str(nt, id, "name")) : NULL;
-      if (wl && (wl->type == TY_INT_ARRAY || wl->type == TY_FLOAT_ARRAY)) {
+      if (wl && (ty_is_num_array(wl->type))) {
         if (wl->nullable_int_elem & NIE_STORED) changed |= mark_elem_slot(c, v, NIE_STORED | NIE_REACH);
         if (!(wl->nullable_int_elem & NIE_REACH) && elem_nil_reach_expr(c, v)) { wl->nullable_int_elem |= NIE_REACH; changed = 1; }
       }
@@ -43525,7 +43525,7 @@ static void mark_nullable_int_locals(Compiler *c) {
       ClassInfo *ci = NULL;
       int iv = nullable_elem_ivar(c, id, &ci);
       if (iv < 0) continue;
-      if (ci->ivar_types[iv] != TY_INT_ARRAY && ci->ivar_types[iv] != TY_FLOAT_ARRAY) continue;
+      if (!ty_is_num_array(ci->ivar_types[iv])) continue;
       /* (a marked ivar marks the array it was assigned from, as a local does) */
       if (ci->ivar_nullable_int_elem[iv] & NIE_STORED) changed |= mark_elem_slot(c, v, NIE_STORED | NIE_REACH);
       if (!(ci->ivar_nullable_int_elem[iv] & NIE_REACH) && elem_nil_reach_expr(c, v)) { ci->ivar_nullable_int_elem[iv] |= NIE_REACH; changed = 1; }
@@ -43571,7 +43571,7 @@ static void mark_nullable_int_locals(Compiler *c) {
       for (int pk = 0; pk <= zn; pk++) {
         const char *pnm = block_param_name(c, blk, pk);
         LocalVar *plv = pnm && bsc ? scope_local(bsc, pnm) : NULL;
-        if (!plv || (plv->type != TY_INT && plv->type != TY_FLOAT) || plv->nullable_int ||
+        if (!plv || (!ty_is_int_or_float(plv->type)) || plv->nullable_int ||
             (!(zip && pk) && !nullable_int_elem_expr(c, pk ? zv[pk - 1] : recv, 0))) continue;
         plv->nullable_int = 1; changed = 1;
       }
@@ -43592,7 +43592,7 @@ static void mark_nullable_int_locals(Compiler *c) {
       Scope *bsc = comp_scope_of(c, blk);
       const char *pnm = block_param_name(c, blk, 0);
       LocalVar *plv = pnm && bsc ? scope_local(bsc, pnm) : NULL;
-      if (!plv || (plv->type != TY_INT && plv->type != TY_FLOAT) || plv->nullable_int) continue;
+      if (!plv || (!ty_is_int_or_float(plv->type)) || plv->nullable_int) continue;
       plv->nullable_int = 1; changed = 1;
     }
     /* a nil value stored into a typed Integer-valued Hash, and the walks that
@@ -43611,7 +43611,7 @@ static void mark_nullable_int_locals(Compiler *c) {
       const char *pnm = block_param_name(c, blk, 0);
       Scope *bsc = pnm ? comp_scope_of(c, blk) : NULL;
       LocalVar *plv = bsc ? scope_local(bsc, pnm) : NULL;
-      if (!plv || (plv->type != TY_INT && plv->type != TY_FLOAT) || plv->nullable_int) continue;
+      if (!plv || (!ty_is_int_or_float(plv->type)) || plv->nullable_int) continue;
       if (nullable_int_value(c, recv) || infer_type(c, recv) == TY_POLY) { plv->nullable_int = 1; changed = 1; }
     }
     /* `a.each_slice(n) { |w, x| }` and `a.each_cons(n) { |w, x| }` bind a
@@ -43654,7 +43654,7 @@ static void mark_nullable_int_locals(Compiler *c) {
       for (int pk = 0; pk < pn; pk++) {
         const char *pnm = nt_str(nt, reqs[pk], "name");
         LocalVar *plv = pnm && bsc ? scope_local(bsc, pnm) : NULL;
-        if (!plv || (plv->type != TY_INT && plv->type != TY_FLOAT) || plv->nullable_int) continue;
+        if (!plv || (!ty_is_int_or_float(plv->type)) || plv->nullable_int) continue;
         int past_n = n > 0 ? pk >= n : pk > 0;   /* a size not written out may be 1 */
         if (any_nil || past_n || (pk > 0 && !full_rows)) { plv->nullable_int = 1; changed = 1; }
       }
@@ -43676,7 +43676,7 @@ static void mark_nullable_int_locals(Compiler *c) {
       ClassInfo *ci = &c->classes[cid];
       int iv = comp_ivar_index(ci, nt_str(nt, id, "name"));
       if (iv < 0 || ci->ivar_nullable_int[iv]) continue;
-      if (ci->ivar_types[iv] != TY_INT && ci->ivar_types[iv] != TY_FLOAT) continue;
+      if (!ty_is_int_or_float(ci->ivar_types[iv])) continue;
       if (nullable_int_value(c, v) || infer_type(c, v) == TY_POLY) { { ci->ivar_nullable_int[iv] = 1; comp_touch_class(ci->idx); } changed = 1; }
     }
     /* ... and through a multiple assignment: a target the right side can
@@ -43740,7 +43740,7 @@ static void mark_nullable_int_locals(Compiler *c) {
           if (iv < 0 || !ci) continue;
           if (is_cv) {
             if (ci->cvar_nullable_int[iv]) continue;
-            if (ci->cvar_types[iv] != TY_INT && ci->cvar_types[iv] != TY_FLOAT) continue;
+            if (!ty_is_int_or_float(ci->cvar_types[iv])) continue;
             ci->cvar_nullable_int[iv] = 1; changed = 1;
           }
           else changed |= ivar_slot_mark_nullable(ci, iv);
@@ -43769,7 +43769,7 @@ static void mark_nullable_int_locals(Compiler *c) {
         iv = comp_ivar_index(ci, ivb);
       }
       if (iv < 0 || !ci || ci->ivar_nullable_int[iv]) continue;
-      if (ci->ivar_types[iv] != TY_INT && ci->ivar_types[iv] != TY_FLOAT) continue;
+      if (!ty_is_int_or_float(ci->ivar_types[iv])) continue;
       if (nullable_int_value(c, av[1])) { { ci->ivar_nullable_int[iv] = 1; comp_touch_class(ci->idx); } changed = 1; }
     }
     /* ... and through a setter that is no ivar write in the program: an
@@ -43799,7 +43799,7 @@ static void mark_nullable_int_locals(Compiler *c) {
         }
         else if (call_target(c, id, cid, wn, 0, NULL) < 0) iv = struct_member_slot(c, cid, base, &ci);
         if (iv < 0 || ci->ivar_nullable_int[iv]) continue;
-        if (ci->ivar_types[iv] != TY_INT && ci->ivar_types[iv] != TY_FLOAT) continue;
+        if (!ty_is_int_or_float(ci->ivar_types[iv])) continue;
         { ci->ivar_nullable_int[iv] = 1; comp_touch_class(ci->idx); } changed = 1;
       }
     }
@@ -43822,7 +43822,7 @@ static void mark_nullable_int_locals(Compiler *c) {
         int m = comp_ivar_index(sci, ivb);
         if (m < 0 || m >= sci->nmembers) m = pi < sci->nmembers ? pi : -1;
         if (m < 0 || sci->ivar_nullable_int[m]) continue;
-        if (sci->ivar_types[m] != TY_INT && sci->ivar_types[m] != TY_FLOAT) continue;
+        if (!ty_is_int_or_float(sci->ivar_types[m])) continue;
         { sci->ivar_nullable_int[m] = 1; comp_touch_class(sci->idx); } changed = 1;
       }
     }
@@ -43853,7 +43853,7 @@ static void mark_nullable_int_locals(Compiler *c) {
             v = nt_ref(nt, kv[e], "value");
           }
           if (m < 0 || m >= sci->nmembers || sci->ivar_nullable_int[m]) continue;
-          if (sci->ivar_types[m] != TY_INT && sci->ivar_types[m] != TY_FLOAT) continue;
+          if (!ty_is_int_or_float(sci->ivar_types[m])) continue;
           if (!nullable_int_value(c, v)) continue;
           { sci->ivar_nullable_int[m] = 1; comp_touch_class(sci->idx); } changed = 1;
         }
@@ -43878,7 +43878,7 @@ static void mark_nullable_int_locals(Compiler *c) {
             char ivb[300]; snprintf(ivb, sizeof ivb, "@%s", pn);
             int m = comp_ivar_index(sci, ivb);
             if (m < 0 || m >= sci->nmembers || sci->ivar_nullable_int[m]) continue;
-            if (sci->ivar_types[m] != TY_INT && sci->ivar_types[m] != TY_FLOAT) continue;
+            if (!ty_is_int_or_float(sci->ivar_types[m])) continue;
             { sci->ivar_nullable_int[m] = 1; comp_touch_class(sci->idx); } changed = 1;
           }
           continue;
@@ -43922,7 +43922,7 @@ static void mark_nullable_int_locals(Compiler *c) {
           if (iv >= 0 && iv < sci->nmembers) m = iv;
         }
         if (m < 0 || sci->ivar_nullable_int[m]) continue;
-        if (sci->ivar_types[m] != TY_INT && sci->ivar_types[m] != TY_FLOAT) continue;
+        if (!ty_is_int_or_float(sci->ivar_types[m])) continue;
         { sci->ivar_nullable_int[m] = 1; comp_touch_class(sci->idx); } changed = 1;
       }
     }
@@ -43954,7 +43954,7 @@ static void mark_nullable_int_locals(Compiler *c) {
         for (int k = 0; k < wm->nparams; k++) {
           const char *pk = wm->pnames[k];
           LocalVar *p = pk ? scope_local(wm, pk) : NULL;
-          if (!p || (p->type != TY_INT && p->type != TY_FLOAT) || p->nullable_int ||
+          if (!p || (!ty_is_int_or_float(p->type)) || p->nullable_int ||
               !callee_param_is_declared_kwarg(c, wm, pk) || kwh_lookup(nt, wav[0], pk) >= 0 ||
               param_strict(c, wimi, k, NULL, NULL)) continue;
           char ivb[300]; snprintf(ivb, sizeof ivb, "@%s", pk);
@@ -43990,7 +43990,7 @@ static void mark_nullable_int_locals(Compiler *c) {
           ClassInfo *pci = &c->classes[k];
           int piv = comp_ivar_index(pci, ivn);
           if (piv < 0 || pci->ivar_nullable_int[piv]) continue;
-          if (pci->ivar_types[piv] != TY_INT && pci->ivar_types[piv] != TY_FLOAT) continue;
+          if (!ty_is_int_or_float(pci->ivar_types[piv])) continue;
           { pci->ivar_nullable_int[piv] = 1; comp_touch_class(pci->idx); } changed = 1;
         }
         continue;
@@ -43999,7 +43999,7 @@ static void mark_nullable_int_locals(Compiler *c) {
       ClassInfo *sci = NULL; int siv = -1;
       for (int k = scid; k >= 0 && siv < 0; k = c->classes[k].parent) { sci = &c->classes[k]; siv = comp_ivar_index(sci, ivn); }
       if (siv < 0 || sci->ivar_nullable_int[siv]) continue;
-      if (sci->ivar_types[siv] != TY_INT && sci->ivar_types[siv] != TY_FLOAT) continue;
+      if (!ty_is_int_or_float(sci->ivar_types[siv])) continue;
       if (nt_kind(nt, sav[1]) == NK_NilNode || nullable_int_value(c, sav[1])) { { sci->ivar_nullable_int[siv] = 1; comp_touch_class(sci->idx); } changed = 1; }
     }
     /* A Struct's generated constructor sets its members: from a nil
@@ -44041,7 +44041,7 @@ static void mark_nullable_int_locals(Compiler *c) {
       for (int e = 0; e < kn && plain; e++) plain = nt_kind(nt, ke[e]) == NK_AssocNode;
       if (!plain) continue;
       for (int m = 0; m < ci->nivars; m++) {
-        if (ci->ivar_nullable_int[m] || (ci->ivar_types[m] != TY_INT && ci->ivar_types[m] != TY_FLOAT)) continue;
+        if (ci->ivar_nullable_int[m] || (!ty_is_int_or_float(ci->ivar_types[m]))) continue;
         int vnode = kwh < 0 && m < an ? av[m] : -1;
         for (int e = 0; e < kn; e++) {
           int key = nt_ref(nt, ke[e], "key");
@@ -44060,7 +44060,7 @@ static void mark_nullable_int_locals(Compiler *c) {
       ClassInfo *ci = NULL;
       int cv = v >= 0 ? cvar_slot(c, id, &ci) : -1;
       if (cv < 0 || ci->cvar_nullable_int[cv]) continue;
-      if (ci->cvar_types[cv] != TY_INT && ci->cvar_types[cv] != TY_FLOAT) continue;
+      if (!ty_is_int_or_float(ci->cvar_types[cv])) continue;
       if (nullable_int_value(c, v)) { ci->cvar_nullable_int[cv] = 1; changed = 1; }
     }
     /* `@@x ||= v` reads the slot before any write set it: that read is nil,
@@ -44069,14 +44069,14 @@ static void mark_nullable_int_locals(Compiler *c) {
       ClassInfo *ci = NULL;
       int cv = cvar_slot(c, id, &ci);
       if (cv < 0 || ci->cvar_nullable_int[cv]) continue;
-      if (ci->cvar_types[cv] != TY_INT && ci->cvar_types[cv] != TY_FLOAT) continue;
+      if (!ty_is_int_or_float(ci->cvar_types[cv])) continue;
       ci->cvar_nullable_int[cv] = 1; changed = 1;
     }
     NT_FOREACH_KIND(nt, NK_ClassVariableAndWriteNode, id) {
       ClassInfo *ci = NULL;
       int cv = cvar_slot(c, id, &ci);
       if (cv < 0 || ci->cvar_nullable_int[cv]) continue;
-      if (ci->cvar_types[cv] != TY_INT && ci->cvar_types[cv] != TY_FLOAT) continue;
+      if (!ty_is_int_or_float(ci->cvar_types[cv])) continue;
       ci->cvar_nullable_int[cv] = 1; changed = 1;
     }
     /* A PARAMETER bound from such a value carries nil into the callee,
@@ -44282,7 +44282,7 @@ static void mark_nullable_int_locals(Compiler *c) {
           if (!(absent[i] & BS_NIL)) continue;
           const char *pnm = block_sig_name(c, &bsig, i);
           LocalVar *pv = pnm ? scope_local(bs, pnm) : NULL;
-          if (!pv || (pv->type != TY_INT && pv->type != TY_FLOAT) || pv->nullable_int) continue;
+          if (!pv || (!ty_is_int_or_float(pv->type)) || pv->nullable_int) continue;
           pv->nullable_int = 1; changed = 1;
         }
         /* a keyword the sites bind (`yield(k: a)`) from arguments that may
@@ -44291,7 +44291,7 @@ static void mark_nullable_int_locals(Compiler *c) {
         for (int ki = 0; ki < bsig.nk; ki++) {
           const char *kn = block_keyword_name(c, blk, ki);
           LocalVar *pv = kn ? scope_local(bs, kn) : NULL;
-          if (!pv || (pv->type != TY_INT && pv->type != TY_FLOAT) || pv->nullable_int) continue;
+          if (!pv || (!ty_is_int_or_float(pv->type)) || pv->nullable_int) continue;
           pv->nullable_int = 1; changed = 1;
         }
         free(pos); free(absent);
@@ -44323,7 +44323,7 @@ static void mark_nullable_int_locals(Compiler *c) {
         const char *tn = nt_str(nt, tv2[k], "name");
         Scope *ts = tn ? comp_scope_of(c, tv2[k]) : NULL;
         LocalVar *tl = ts ? scope_local(ts, tn) : NULL;
-        if (tl && (tl->type == TY_INT || tl->type == TY_FLOAT) && !tl->nullable_int) { tl->nullable_int = 1; changed = 1; }
+        if (tl && (ty_is_int_or_float(tl->type)) && !tl->nullable_int) { tl->nullable_int = 1; changed = 1; }
       }
       /* a target after the splat is supplied only when the right side is long
          enough, which a static count almost never proves */
@@ -44333,7 +44333,7 @@ static void mark_nullable_int_locals(Compiler *c) {
         const char *tn = nt_str(nt, rv2[k], "name");
         Scope *ts = tn ? comp_scope_of(c, rv2[k]) : NULL;
         LocalVar *tl = ts ? scope_local(ts, tn) : NULL;
-        if (tl && (tl->type == TY_INT || tl->type == TY_FLOAT) && !tl->nullable_int) { tl->nullable_int = 1; changed = 1; }
+        if (tl && (ty_is_int_or_float(tl->type)) && !tl->nullable_int) { tl->nullable_int = 1; changed = 1; }
       }
     }
     if (!changed) { converged = 1; break; }
@@ -47149,7 +47149,7 @@ static int desugar_mutator_recv_rebind(Compiler *c) {
     /* These names also belong to Arrays, Hashes and user objects. Only a
        String receiver needs the String emitters' receiver snapshot. */
     TyKind rt = infer_type(c, base);
-    if (rt != TY_STRING && rt != TY_STRBUF) continue;
+    if (!ty_is_string(rt)) continue;
     Scope *sc = comp_scope_of(c, id);
     if (!sc) continue;
     int first = nt->count;
@@ -49563,7 +49563,7 @@ static int sa_bang_receiver(Compiler *c, int call) {
   if (r < 0 || len < 2) return -1;
   if (nm[len - 1] != '!') return -1;
   TyKind rt = comp_ntype(c, r);
-  if ((rt != TY_STRING && rt != TY_STRBUF) ||
+  if ((!ty_is_string(rt)) ||
       !(bop_answers_self(TY_STRING, nm, argc, nt_ref(nt, call, "block") >= 0) &
         (BOPF_SELF | BOPF_SELF_OR_NIL)))
     return -1;
@@ -49613,7 +49613,7 @@ static int sa_returned_args_t(Compiler *c, int call, int *out, int cap, int poly
       if (!m->pnames[j] || !sp_streq(m->pnames[j], pn)) continue;
       int a = arg_layout_param_node(c, m, call, j, NULL);
       TyKind at = a >= 0 ? comp_ntype(c, a) : TY_UNKNOWN;
-      if ((at == TY_STRING || at == TY_STRBUF || (poly_args && at == TY_POLY)) && got < cap) out[got++] = a;
+      if ((ty_is_string(at) || (poly_args && at == TY_POLY)) && got < cap) out[got++] = a;
     }
   }
   return got;
@@ -49690,7 +49690,7 @@ static int scan_fresh_leaf_bad(const VpLeaf *lf, void *ud) {
   int sh = bop_share_named(TY_STRING, name);
   if (!sh) sh = bop_share_named(BOP_ANY_RECV, name);
   if (!sh) sh = bop_share(TY_STRING, name);
-  return !((rt == TY_STRING || rt == TY_STRBUF) && sh == BSH_PURE && rd_builtin_string_method(c, name));
+  return !((ty_is_string(rt)) && sh == BSH_PURE && rd_builtin_string_method(c, name));
 }
 /* (the arms of an `if` or `unless`, each of which must be such a value) */
 static int scan_fresh_string(Compiler *c, int r, ScanNamed *nm) {
@@ -49790,7 +49790,7 @@ static int scan_block_call(Compiler *c, int blk, int node, const char *subj, int
     else return 1;
     return 0;
   }
-  TyKind fam = own || self || rt == TY_STRING || rt == TY_STRBUF ? TY_STRING : rt;
+  TyKind fam = own || self || ty_is_string(rt) ? TY_STRING : rt;
   return (!own && !self && !ty_runs_no_code(rt)) || !bop_share(fam, nm);
 }
 /* Can scan block blk's code (node) run nothing of the program's and change
@@ -49964,7 +49964,7 @@ static void mark_struct_aset_targets(Compiler *c) {
       if (struct_aset_members(c, ev, ty_object_class(rt), &lo, &hi))
         for (int m = lo; m < hi; m++) {
           TyKind mt = c->classes[ty_object_class(rt)].ivar_types[m];
-          str |= mt == TY_STRING || mt == TY_STRBUF;
+          str |= ty_is_string(mt);
         }
       if (str && vt != TY_STRING && vt != TY_STRBUF && vt != TY_NIL) continue;
     }
@@ -53914,7 +53914,7 @@ static void an_phase_post_fixpoint(Compiler *c) {
     ClassInfo *cl = &c->classes[ci];
     for (int iv = 0; iv < cl->nivars; iv++) {
       TyKind ivt = cl->ivar_types[iv];
-      if (ivt != TY_VOID && ivt != TY_NIL) continue;
+      if (!ty_is_nil_or_void(ivt)) continue;
       ivar_set_type(cl, iv, TY_POLY);
       ivar_backstop_changed = 1;
     }
@@ -53928,7 +53928,7 @@ static void an_phase_post_fixpoint(Compiler *c) {
     ClassInfo *cl = &c->classes[ci];
     for (int cv = 0; cv < cl->ncvars; cv++) {
       TyKind t = cl->cvar_types[cv];
-      if (t != TY_UNKNOWN && t != TY_VOID && t != TY_NIL) continue;
+      if (!ty_is_nil_void_or_unknown(t)) continue;
       cvar_set_type(cl, cv, TY_POLY);
       ivar_backstop_changed = 1;
     }
@@ -54271,7 +54271,7 @@ static int an_lower_yielders(Compiler *c) {
        a body ending in a String or an Array emitted `return char *` from a
        function typed sp_int, producing no binary at all (#4145). */
     if (!thread_yld &&
-        (m->ret == TY_UNKNOWN || m->ret == TY_VOID || m->lowered_carries_block_value))
+        (ty_is_unknown_or_void(m->ret) || m->lowered_carries_block_value))
       /* A method whose value comes out of a `yield` hands back whatever the
          block answered, and one C function serves every call site -- the same
          `countdown` is called with a String block and an Integer block. TY_INT
@@ -54471,7 +54471,7 @@ static void an_dyn_evidence_add(Compiler *c, const int *av, int an, TyKind *dyn_
   }
   for (int k = 0; k < an && k < ndyn; k++) {
     TyKind at = comp_ntype_settled(c, av[k]);
-    if (at == TY_UNKNOWN || at == TY_VOID) at = TY_POLY;
+    if (ty_is_unknown_or_void(at)) at = TY_POLY;
     dyn_arg[k] = dyn_seen[k] ? ty_unify(dyn_arg[k], at) : at;
     dyn_seen[k] = 1;
   }
@@ -54553,7 +54553,7 @@ static void an_phase_method_backstops(Compiler *c) {
         int numeric = an > 0 && sp_streq(nm, "[]");
         for (int k = 0; k < an && numeric; k++) {
           TyKind at = comp_ntype(c, av[k]);
-          if (at != TY_INT && at != TY_FLOAT) numeric = 0;
+          if (!ty_is_int_or_float(at)) numeric = 0;
         }
         if (!numeric && !an_poly_may_be_method(c, &mholders, r, 0)) continue;
       }
@@ -54766,7 +54766,7 @@ static void an_phase_method_backstops(Compiler *c) {
         int rv = nt_ref(nt, id, "receiver");
         if (rv < 0) { called = 1; break; }
         TyKind rt = infer_type(c, rv);
-        if (rt == TY_POLY || rt == TY_UNKNOWN) called = 1;
+        if (ty_is_untyped(rt)) called = 1;
         else if (ty_is_object(rt) && sc->class_id >= 0 && !sc->is_cmethod &&
                  is_descendant(c, ty_object_class(rt), sc->class_id)) called = 1;
       }
@@ -54963,7 +54963,7 @@ static void an_phase_late_widen(Compiler *c, NodeTypes *promote_before) {
       }
       if (sc->ret != TY_UNKNOWN) continue;
       TyKind rl = infer_type(c, sc->body);
-      if (rl != TY_UNKNOWN && rl != TY_VOID) { scope_set_ret(sc, rl); lifted = 1; }
+      if (!ty_is_unknown_or_void(rl)) { scope_set_ret(sc, rl); lifted = 1; }
     }
     if (!lifted) break;
   }
@@ -55107,7 +55107,7 @@ static void an_phase_late_widen(Compiler *c, NodeTypes *promote_before) {
       ch = 0;
       for (int s = 0; s < c->nscopes; s++) {
         Scope *sc = &c->scopes[s];
-        if (sc->ret_noblock == TY_UNKNOWN || sc->ret_noblock == TY_POLY) continue;
+        if (ty_is_untyped(sc->ret_noblock)) continue;
         int el = scope_block_given_else_last(c, sc);
         TyKind et = el >= 0 ? infer_type(c, el) : TY_UNKNOWN;
         if (et != TY_UNKNOWN && et != sc->ret_noblock) { scope_set_ret_noblock(sc, et); ch = 1; }
@@ -55354,7 +55354,7 @@ static int pw_mutated_param_args(Compiler *c, PRCallIdx *ix, int s, Scope *sc, i
       /* (the parameter itself, handed back to its own method) */
       if (lv && cs == sc && lv->is_param && sp_streq(vn, sc->pnames[j])) continue;
       ok = lv && !lv->is_param && !lv->is_block_param && !lv->rbs_seeded &&
-           (lv->type == TY_INT_ARRAY || lv->type == TY_STR_ARRAY || lv->type == TY_FLOAT_ARRAY) &&
+           (ty_is_prim_array(lv->type)) &&
            (local_all_writes_empty_array(c, cs, vn) || local_all_writes_fresh_array(c, cs, vn) ||
             array_sources_widenable(c, aj));
     }
@@ -55445,7 +55445,7 @@ static void an_phase_proc_returns(Compiler *c) {
         /* promote: so does an Integer-valued hash, whose literal builds its
            poly-valued form once the values widened */
         int ihash = g_promote_mode && ty_is_hash(r) && ty_hash_val(r) == TY_INT;
-        if (r != TY_INT_ARRAY && r != TY_STR_ARRAY && r != TY_FLOAT_ARRAY && !ihash) continue;
+        if (!ty_is_prim_array(r) && !ihash) continue;
         TyKind br = TY_UNKNOWN;
         /* infer_type, not the cache: a local the steps below widened in this
            same pass reads as its new kind only through a fresh inference. A
@@ -55585,7 +55585,7 @@ static void an_phase_proc_returns(Compiler *c) {
           char ivn[300]; snprintf(ivn, sizeof ivn, "@%.*s", (int)(nl - 1), nm);
           TyKind rt = infer_type(c, recv);
           for (int k = 0; k < c->nclasses; k++) {
-            if (ty_is_object(rt) ? k != ty_object_class(rt) : (rt != TY_POLY && rt != TY_UNKNOWN)) continue;
+            if (ty_is_object(rt) ? k != ty_object_class(rt) : (!ty_is_untyped(rt))) continue;
             int iv = comp_ivar_index(&c->classes[k], ivn);
             if (iv < 0) continue;
             TyKind cur = c->classes[k].ivar_types[iv], nw = PW_JOIN(cur, TY_POLY_ARRAY);
@@ -55900,7 +55900,7 @@ static void an_phase_proc_returns(Compiler *c) {
                the push unboxes (raising on a foreign element, as the typed
                store always has) */
             if (!lv || lv->is_param || lv->is_block_param ||
-                !(lv->type == TY_INT_ARRAY || lv->type == TY_FLOAT_ARRAY || lv->type == TY_STR_ARRAY))
+                !ty_is_prim_array(lv->type))
               continue;
             /* and only an array the local BUILT: bound from an element or an
                ivar read it is another name for storage something else holds,
@@ -55915,7 +55915,7 @@ static void an_phase_proc_returns(Compiler *c) {
             int iv = cid >= 0 ? comp_ivar_index(&c->classes[cid], rn) : -1;
             if (iv >= 0) {
               TyKind cur = c->classes[cid].ivar_types[iv];
-              if (cur == TY_INT_ARRAY || cur == TY_FLOAT_ARRAY || cur == TY_STR_ARRAY)
+              if (ty_is_prim_array(cur))
                 { ivar_set_type(&c->classes[cid], iv, TY_POLY_ARRAY); changed = 1; }
             }
           }
@@ -56893,7 +56893,7 @@ static void an_phase_reconcile_check(Compiler *c) {
        `@near_linedefs ||= {}` -- and can adopt any variant, so let it
        through; the widen-only guard below still applies. */
     int lit_n = 0; nt_arr(c->nt, v, "elements", &lit_n);
-    if (!ty_is_hash(litt) && !(lit_n == 0 && (litt == TY_UNKNOWN || litt == TY_POLY))) continue;
+    if (!ty_is_hash(litt) && !(lit_n == 0 && (ty_is_untyped(litt)))) continue;
     const char *nm = nt_str(c->nt, id, "name");
     if (!nm) continue;
     TyKind dstt = TY_UNKNOWN;
@@ -57203,7 +57203,7 @@ static void an_phase_reconcile_check(Compiler *c) {
       }
       continue;
     }
-    if (lv->type != TY_INT_ARRAY && lv->type != TY_FLOAT_ARRAY && lv->type != TY_STR_ARRAY) continue;
+    if (!ty_is_prim_array(lv->type)) continue;
     if (comp_ntype(c, v) != TY_POLY_ARRAY) continue;
     /* only where the value is a BLOCK-collecting call: those build the array
        fresh, so nothing else holds it at the old kind */

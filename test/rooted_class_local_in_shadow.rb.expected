@@ -1,0 +1,20 @@
+Time
+2024
+Time
+2024-2-29 13:45:7
+365
+shadow
+2001
+Date
+29
+Point(3)
+Point(4)
+[0, 0]
+4
+4
+[1, 2, 3, 4]
+[1, 2, 3, 4]
+2030
+ArgumentError: mon out of range
+ArgumentError: wrong number of arguments (given 8, expected 0..7)
+Date::Error: invalid date

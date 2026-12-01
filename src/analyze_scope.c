@@ -15925,3 +15925,37 @@ void refuse_self_singleton_calls(Compiler *c) {
                                "and a compiled class cannot give one object a method of its own");
   }
 }
+
+void analyze_scope_caches_free(const Compiler *c) {
+  if (!c) return;
+  if (g_cwk.nt == c->nt) {
+    free(g_cwk.key); free(g_cwk.id);
+    memset(&g_cwk, 0, sizeof g_cwk);
+  }
+  if (g_umk_c == c || g_umk_nt == c->nt) {
+    free(g_umk_tab); g_umk_tab = NULL;
+    g_umk_cap = g_umk_used = g_umk_count = 0;
+    g_umk_c = NULL; g_umk_nt = NULL; g_umk_edits = 0;
+    memset(&g_umk_stamp, 0, sizeof g_umk_stamp);
+  }
+  for (int i = 0; i < g_nalias_pending; i++) {
+    free(g_alias_pending[i].name);
+    free(g_alias_pending[i].target);
+  }
+  free(g_alias_pending); g_alias_pending = NULL; g_nalias_pending = g_calias_pending = 0;
+  if (sbs_nt == c->nt) {
+    free(sbs_ids); sbs_ids = NULL;
+    sbs_n = sbs_cap = sbs_scanned = 0; sbs_nt = NULL;
+  }
+  if (rcv_c == c || rcv_nt == c->nt) {
+    anh_free(&rcv_names); memset(&rcv_names, 0, sizeof rcv_names);
+    free(rcv_first); free(rcv_next); free(rcv_cv);
+    rcv_first = rcv_next = NULL; rcv_cv = NULL; rcv_cap = 0;
+    rcv_c = NULL; rcv_nt = NULL; rcv_ntc = rcv_nscopes = -1; rcv_gen = rcv_ver = 0;
+  }
+  if (g_esc_nt == c->nt) {
+    anh_free(&g_esc_names); memset(&g_esc_names, 0, sizeof g_esc_names);
+    g_esc_nt = NULL; g_esc_cnt = -1; g_esc_edits = 0;
+    memset(&g_esc_stamp, 0, sizeof g_esc_stamp);
+  }
+}

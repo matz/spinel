@@ -39039,3 +39039,28 @@ int prune_unnamed_methods(Compiler *c) {
   anh_free(&named); anh_free(&defined);
   return blanked;
 }
+
+void analyze_desugar_caches_free(const Compiler *c) {
+  if (!c) return;
+  sce_pending_clear();
+  free(g_sce_pend); g_sce_pend = NULL; g_sce_cpend = 0;
+  free(erm_d.names); free(erm_d.kind); free(erm_d.ix.slot);
+  memset(&erm_d, 0, sizeof erm_d); erm_d.hooks = -1;
+  free(g_enum_send_copy); g_enum_send_copy = NULL; g_enum_send_copy_n = 0;
+  for (int i = 0; i < g_enum_reopen_names_n; i++) free(g_enum_reopen_names[i]);
+  free(g_enum_reopen_names); g_enum_reopen_names = NULL; g_enum_reopen_names_n = 0;
+  free(site_seq); site_seq = NULL; site_seq_n = 0;
+  if (g_enum_keep) { nt_free(g_enum_keep); g_enum_keep = NULL; }
+  free(g_enum_keep_g); free(g_enum_keep_b);
+  g_enum_keep_g = g_enum_keep_b = NULL;
+  g_enum_keep_n = g_enum_keep_nbdef = g_enum_keep_nbuiltin = 0;
+  if (g_sew_nt == c->nt) {
+    anh_free(&g_sew_params); memset(&g_sew_params, 0, sizeof g_sew_params);
+    g_sew_nt = NULL; g_sew_ver = 0; g_sew_n0 = -1;
+  }
+  free(mm_super_memo); mm_super_memo = NULL;
+  mm_super_n = 0; mm_super_edits = 0; mm_super_version = 0;
+  for (int i = 0; i < mm_supers_n; i++) free(mm_supers_memo[i].sup);
+  free(mm_supers_memo); mm_supers_memo = NULL;
+  mm_supers_n = 0; mm_supers_edits = 0; mm_supers_version = 0;
+}

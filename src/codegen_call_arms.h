@@ -107,7 +107,6 @@ int emit_ie_poly(Compiler *c, int id, Buf *b);
 int emit_ie_proc(Compiler *c, int id, int recv, int self_cls, int blk, int tramp, Buf *b);
 int emit_ie_untraced(Compiler *c, int id, int recv, int blk, Buf *b);
 int emit_ie_non_proc_block(Compiler *c, int id, int recv, int blk, Buf *b);
-extern int g_ie_poly_node;
 int ie_body_has_break_next(Compiler *c, int node);
 int ie_body_ivar_write(const NodeTable *nt, int node);
 TyKind ie_splice_value_ty(Compiler *c, int node);
@@ -148,11 +147,7 @@ void emit_poly_dispatch_key(Compiler *c, int tv, int cls0_cand, int prim_cand, i
 void emit_poly_plan_key(Compiler *c, int id, unsigned form, int tv, const char *name, Buf *b);
 void emit_responds_name(Compiler *c, int k, const char *nm, Buf *pub, Buf *priv);
 extern const char *const enumerable_names[];
-extern int g_rto_nil_obj;
-extern int g_rto_by_cls;
 int emit_respond_to_by_cls(Compiler *c, int id, int recv, const char *qm, int argc, const int *argv, Buf *b);
-extern int g_rto_exc;
-extern int g_rto_force_ia;
 int emit_respond_to_exc_cls(Compiler *c, int recv, const char *qm, int argc, const int *argv, Buf *b);
 int method_hidden_from_reflection(Compiler *c, int cid, const char *m);
 int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m);
@@ -238,7 +233,6 @@ int cls_value_sg_accessor_named(Compiler *c, const char *name, int argc);
 int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *ktext, const char *name, int argc,
                                   const int *argv, Buf *b);
 void ffi_check_buffer_bounds(Compiler *c, int id, int arg, const char *kind, int off, const char *dir);
-extern int g_setter_value_inner;
 int emit_cmethod_setter_assign(Compiler *c, int id, Buf *b);
 int ctor_alloc_decl(Compiler *c, int cid, const char *rtid, Buf *b);
 char *ctor_self_text(Compiler *c, int cid, int initm, int t);
@@ -322,7 +316,6 @@ int emit_reopen_arm_test(Compiler *c, int kmi, const char *name, const char *cls
 /* The ArgumentError text of Module#name / to_s / inspect given these
    arguments; 0 when there are none or only the run time knows the count */
 int class_name_reader_arity_msg(Compiler *c, int id, const char *nm, int argc, const int *argv, char *am, size_t n);
-extern int g_cls_value_recv;
 int hoist_dispatch_args(Compiler *c, int argsN, int **sv, int **vw);
 /* A boxed Integer or Float at a call no target answers: the arms that
    answer it through the scalar kinds' rows ahead of the NoMethodError. */
@@ -432,7 +425,6 @@ void emit_method_call_block(Compiler *c, int id, Scope *tm, int lead_comma, Buf 
 void emit_named_root(Compiler *c, TyKind t, const char *name, int idx, Buf *b);
 void emit_wrong_count(Compiler *c, int id, const char *exp, int eval_recv, int given, const char *after, Buf *b);
 const char *forwarded_real_proc(int blk0, int blk);
-extern int g_sn_proc_node;
 int is_proc_create(Compiler *c, int id);
 void abi_sig_token(TyKind t, char *out);
 const char *bam_builtin_sym(Compiler *c, int mi, const char *dflt);

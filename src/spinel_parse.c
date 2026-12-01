@@ -105,12 +105,17 @@ static void sp_pm_options_init(pm_options_t *opts, const char *path) {
   if (path && g_opt_eval_path && strcmp(path, g_opt_eval_path) == 0)
     pm_options_command_line_set(opts, PM_OPTIONS_COMMAND_LINE_E);
 }
-static void sp_pm_parser_init(pm_parser_t *parser, const char *src, size_t len,
-                              const char *path) {
+static void sp_pm_parser_init_at(pm_parser_t *parser, const char *src, size_t len,
+                                 const char *path, int32_t start_line) {
   pm_options_t opts;
   sp_pm_options_init(&opts, path);
+  if (start_line > 1) pm_options_line_set(&opts, start_line);
   pm_parser_init(parser, (const uint8_t *)src, len, &opts);
   pm_options_free(&opts);
+}
+static void sp_pm_parser_init(pm_parser_t *parser, const char *src, size_t len,
+                              const char *path) {
+  sp_pm_parser_init_at(parser, src, len, path, 1);
 }
 
 /* One file's text parsed by itself, before anything is spliced into it: the
@@ -4225,7 +4230,7 @@ typedef struct {
 
 /* a require of a file's tree: its edge, the call node it
    was found at, and how many LoadNodes flatten made of that call (one). */
-typedef struct { int edge; const pm_node_t *call; int taken; int deferred; } SpGraphSite;   /* deferred: sp_req_always_runs says no */
+typedef struct { int edge; const pm_node_t *call; int taken; int deferred; unsigned char is_autoload; } SpGraphSite;   /* deferred: sp_req_always_runs says no */
 
 /* one file of the graph, read and parsed before any file
    is flattened, and its sites, in the order its tree has them. */
@@ -4233,6 +4238,9 @@ typedef struct {
   char *text;
   SpSrcFile src;
   int read;               /* text and src are set */
+  char *data_text;        /* synthetic BEGIN prelude when entry file reads DATA */
+  SpSrcFile data_src;
+  int has_data_src;
   int root;               /* its ProgramNode, once flattened */
   SpGraphSite *site; int nsite, sitecap;
   char **dirs; int ndirs; /* the directories the program had put on its load path when the file was first named */
@@ -4500,6 +4508,7 @@ static void sp_load_graph_free(SpLoadGraph *g) {
     SpGraphFile *r = g->gf[i];
     if (!r) continue;
     if (r->read) { sp_src_file_free(&r->src); free(r->text); }
+    if (r->has_data_src) { sp_src_file_free(&r->data_src); free(r->data_text); }
     if (r->has_pre) sp_pre_ctx_free(&r->pre);
     free(r->site);
     for (int k = 0; k < r->ndirs; k++) free(r->dirs[k]);
@@ -6246,7 +6255,7 @@ static bool sp_graph_site_visit(const pm_node_t *node, void *data) {
       r->site = realloc(r->site, sizeof *r->site * (size_t)r->sitecap);
       if (!r->site) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
     }
-    r->site[r->nsite++] = (SpGraphSite){ e, node, 0, !auto_load && !sp_req_always_runs(w->stack, w->depth, node, &w->ret) };
+    r->site[r->nsite++] = (SpGraphSite){ e, node, 0, !auto_load && !sp_req_always_runs(w->stack, w->depth, node, &w->ret), (unsigned char)auto_load };
     free(method);
     free(path);
   }
@@ -6351,6 +6360,23 @@ static void sp_report_parse_warnings(const SpSrcFile *f) {
 static void sp_graph_scan_sites(SpLoadGraph *g, int f, const char *path, SpNames *facts, const SpPreFileCtx *pre) {
   SpGraphFile *r = sp_graph_rec(g, f);
   sp_roots_set(g, r->dirs, r->ndirs);
+  if (r->has_data_src) {
+    g_parser = &r->data_src.parser;
+    const pm_node_t *droot = r->data_src.root;
+    const pm_statements_node_t *dst = PM_NODE_TYPE_P(droot, PM_PROGRAM_NODE) ? ((const pm_program_node_t *)droot)->statements : NULL;
+    SpSiteWalk dw = { g, f, 0, NULL, NULL, 0, 0, { NULL, 0 }, pre, 0 };
+    if (dst) {
+      dw.stack = malloc(sizeof *dw.stack * (size_t)(dw.cap = 8));
+      if (!dw.stack) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+      dw.stack[dw.depth++] = droot;
+      for (size_t i = 0; i < dst->body.size; i++) {
+        dw.stmt = (int)i; dw.top = dst->body.nodes[i];
+        pm_visit_node(dst->body.nodes[i], sp_graph_site_visit, &dw);
+      }
+      free(dw.stack);
+    }
+    sp_names_of(facts, &r->data_src.parser, droot, pre);
+  }
   g_parser = &r->src.parser;
   const pm_node_t *root = r->src.root;
   const pm_statements_node_t *st = PM_NODE_TYPE_P(root, PM_PROGRAM_NODE) ? ((const pm_program_node_t *)root)->statements : NULL;
@@ -6413,45 +6439,56 @@ static bool sp_data_ref_visit(const pm_node_t *node, void *data) {
   }
   return !r->named;
 }
-static char *sp_entry_data_prelude(char *text, size_t n, const char *path) {
-  if (!text || (strncmp(text, "__END__", 7) && !strstr(text, "\n__END__"))) return text;
-  SpSrcFile t;
-  sp_src_file_parse(&t, text, path);
-  /* (a file that does not parse is left to the parse that reports it) */
-  if (t.parser.error_list.size) { sp_src_file_free(&t); return text; }
-  const uint8_t *d = t.parser.data_loc.start;
-  size_t code = d ? (size_t)(d - t.parser.start) : 0, ins = code;
-  /* (ahead of the program's first BEGIN, on its line: CRuby's DATA is set
-     before any BEGIN block runs) */
-  pm_statements_node_t *top = t.root ? ((pm_program_node_t *)t.root)->statements : NULL;
-  for (size_t i = 0; d && top && i < top->body.size; i++)
+typedef struct { const char *bytes; size_t len; int done; } SpDataPayload;
+static bool sp_data_payload_visit(const pm_node_t *node, void *data) {
+  SpDataPayload *p = data;
+  if (p->done) return false;
+  if (PM_NODE_TYPE(node) == PM_STRING_NODE) {
+    pm_string_node_t *sn = (pm_string_node_t *)node;
+    if (pm_string_length(&sn->unescaped) == 0) {
+      pm_string_free(&sn->unescaped);
+      pm_string_shared_init(&sn->unescaped, (const uint8_t *)p->bytes, (const uint8_t *)p->bytes + p->len);
+      p->done = 1;
+      return false;
+    }
+  }
+  return true;
+}
+
+/* Attach a tiny synthetic `BEGIN { require "stringio"; DATA = StringIO.new("");
+   DATA.pos = <after __END__> }` prelude to the already-parsed entry file `r`
+   when its code reads DATA. Avoids re-parsing or re-escaping the entry file;
+   the StringNode's unescaped buffer points directly at r->text[0..n). */
+static void sp_entry_data_attach(SpGraphFile *r, size_t n, const char *path) {
+  const uint8_t *d = r->src.parser.data_loc.start;
+  if (!d || !r->src.root) return;
+  SpDataRef dr = { &r->src.parser, 0 };
+  pm_visit_node(r->src.root, sp_data_ref_visit, &dr);
+  if (!dr.named) return;
+  size_t code = (size_t)(d - r->src.parser.start);
+  const char *nl = code < n ? memchr(r->text + code, '\n', n - code) : NULL;
+  size_t pos = nl ? (size_t)(nl + 1 - r->text) : n;
+  /* Anchor line numbers at the first BEGIN (or the __END__ line if none). */
+  const uint8_t *at = d;
+  pm_statements_node_t *top = ((pm_program_node_t *)r->src.root)->statements;
+  for (size_t i = 0; top && i < top->body.size; i++)
     if (PM_NODE_TYPE(top->body.nodes[i]) == PM_PRE_EXECUTION_NODE) {
-      ins = (size_t)(top->body.nodes[i]->location.start - t.parser.start);
+      at = top->body.nodes[i]->location.start;
       break;
     }
-  /* (the code's own reads of DATA, a BEGIN block's among them: a comment
-     or a String that spells it is none) */
-  SpDataRef dr = { &t.parser, 0 };
-  if (d && t.root) pm_visit_node(t.root, sp_data_ref_visit, &dr);
-  sp_src_file_free(&t);
-  if (!dr.named) return text;
-  const char *nl = strchr(text + code, '\n');
-  size_t pos = nl ? (size_t)(nl + 1 - text) : strlen(text);
-  char *out = malloc(code + n * 4 + 128);
-  if (!out) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  size_t o = (size_t)sprintf(out, "%.*sBEGIN { require \"stringio\"; DATA = StringIO.new(\"", (int)ins, text);
-  for (size_t i = 0; i < n; i++) {
-    unsigned char ch = (unsigned char)text[i];
-    if (ch == '"' || ch == '\\' || ch == '#') { out[o++] = '\\'; out[o++] = (char)ch; }
-    else if (ch < 0x20 || ch >= 0x7f) o += (size_t)sprintf(out + o, "\\x%02X", ch);
-    else out[o++] = (char)ch;
-  }
-  o += (size_t)sprintf(out + o, "\"); DATA.pos = %zu }", pos);
-  if (ins < code) o += (size_t)sprintf(out + o, "; %.*s", (int)(code - ins), text + ins);
-  else out[o++] = '\n';
-  out[o] = 0;
-  free(text);
-  return out;
+  int32_t line = pm_newline_list_line(&r->src.parser.newline_list, at, r->src.parser.start_line);
+  char *prelude = malloc(128);
+  if (!prelude) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int plen = snprintf(prelude, 128, "BEGIN { require \"stringio\"; DATA = StringIO.new(\"\"); DATA.pos = %zu }\n", pos);
+  r->data_text = prelude;
+  r->data_src.path = path;
+  r->data_src.shown = NULL;
+  r->data_src.text = prelude;
+  sp_pm_parser_init_at(&r->data_src.parser, prelude, (size_t)plen, path, line);
+  r->data_src.root = pm_parse(&r->data_src.parser);
+  SpDataPayload pl = { r->text, n, 0 };
+  if (r->data_src.root) pm_visit_node(r->data_src.root, sp_data_payload_visit, &pl);
+  r->has_data_src = 1;
 }
 
 /* file `f` of graph `g` read and parsed, before any
@@ -6466,7 +6503,6 @@ static int sp_graph_read(SpLoadGraph *g, int f, const char *source_file, SpNames
      declarations beside the link) */
   size_t tlen = 0;
   char *text = sp_lib_text_appended(read_file_len(path, &tlen), f ? g->found[f] : source_file, sp_load_tier(g, f));
-  if (!f) text = sp_entry_data_prelude(text, tlen, path);
   if (!text) { fprintf(stderr, "spinel_parse: cannot open '%s'\n", path); return 0; }
   SpGraphFile *r = sp_graph_rec(g, f);
   r->text = text;
@@ -6479,6 +6515,7 @@ static int sp_graph_read(SpLoadGraph *g, int f, const char *source_file, SpNames
     sp_report_parse_errors(&r->src.parser, source_file, r->src.shown ? r->src.shown : path);
     return 0;
   }
+  if (!f && r->src.parser.data_loc.start) sp_entry_data_attach(r, tlen, path);
   sp_src_file_fsl(&r->src);   /* (its pragma's warning; every literal is frozen) */
   if (sp_load_tier(g, f) == SP_LIB_NONE && !(*sp_load_flags(g, f) & SP_FILE_BUILTIN))
     sp_report_parse_warnings(&r->src);
@@ -6604,6 +6641,28 @@ static int sp_graph_flatten(SpLoadGraph *g, int f, const char *source_file) {
   g_in_pattern = 0;
   g_in_basic_object = 0;
   int start = node_counter, root = flatten(r->src.root);
+  if (r->has_data_src) {
+    g_parser = &r->data_src.parser;
+    pm_statements_node_t *dst = ((pm_program_node_t *)r->data_src.root)->statements;
+    if (dst && dst->body.size == 1) {
+      int pre_id = flatten(dst->body.nodes[0]);
+      int st = nt_ref(out_nt, root, "statements"), n = 0;
+      if (st >= 0) {
+        const int *v = nt_arr(out_nt, st, "body", &n);
+        int at = n;
+        for (int i = 0; i < n; i++)
+          if (nt_kind(out_nt, v[i]) == NK_PreExecutionNode) { at = i; break; }
+        int *nv = malloc(sizeof(int) * (size_t)(n + 1));
+        if (!nv) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+        if (at) memcpy(nv, v, sizeof(int) * (size_t)at);
+        nv[at] = pre_id;
+        if (n > at) memcpy(nv + at + 1, v + at, sizeof(int) * (size_t)(n - at));
+        nt_node_set_arr(out_nt, st, "body", nv, n + 1);
+        free(nv);
+      }
+    }
+    g_parser = &r->src.parser;
+  }
   g_flat_pre = NULL;
   g_in_pattern = 0;
   g_in_basic_object = 0;
@@ -6647,7 +6706,7 @@ static int sp_graph_flatten(SpLoadGraph *g, int f, const char *source_file) {
   int loads = 0, once = 1;
   for (int id = start; id < node_counter; id++) loads += nt_kind(out_nt, id) == NK_LoadNode;
   for (int i = 0; i < r->nsite; i++)
-    loads += sp_pm_name_is(g_parser, ((const pm_call_node_t *)r->site[i].call)->name, "autoload");
+    loads += r->site[i].is_autoload;
   for (int i = 0; i < r->nsite; i++) once &= r->site[i].taken == 1;
   if (!once || loads != r->nsite) {
     fprintf(stderr, "spinel_parse: internal error: the requires of '%s' and its LoadNodes do not pair one to one\n",

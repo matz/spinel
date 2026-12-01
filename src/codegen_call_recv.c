@@ -15398,8 +15398,8 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
         buf_puts(b, node_is_oint(c, id) ? "sp_ofloat_of(HUGE_VAL)" : "HUGE_VAL"); (void)t;   /* never nil */
       }
       else if (sp_streq(name, "end") && ({ int _rr = nt_paren_single(c->nt, recv);
-               nt_kind(nt, _rr) == NK_RangeNode &&
-               nt_ref(nt, _rr, "right") < 0; })) {
+               int _re = _rr >= 0 && nt_kind(nt, _rr) == NK_RangeNode ? nt_ref(nt, _rr, "right") : -2;
+               _rr >= 0 && nt_kind(nt, _rr) == NK_RangeNode && (_re < 0 || nt_kind(nt, _re) == NK_NilNode); })) {
         /* an ENDLESS literal range: #end is nil (#2413) */
         buf_puts(b, "sp_box_nil()"); (void)t;
       }

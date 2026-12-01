@@ -5820,10 +5820,11 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
           nt_ref(nt, _ri, "right") >= 0)
         { *out = TY_FLOAT; return 1; }
     }
-    /* an ENDLESS literal range: #end is nil (#2413) */
-    if (sp_streq(name, "end") && ({ int _rn = nt_paren_single(nt, recv);
-        _rn >= 0 && nt_kind(nt, _rn) == NK_RangeNode &&
-        nt_ref(nt, _rn, "right") < 0; })) { *out = TY_POLY; return 1; }
+    /* an ENDLESS literal range: #end is nil (#2413), its end left out or
+       written as nil (`(0..nil)`) */
+    if (sp_streq(name, "end") && argc == 0 && ({ int _rn = nt_paren_single(nt, recv);
+        int _e = _rn >= 0 && nt_kind(nt, _rn) == NK_RangeNode ? nt_ref(nt, _rn, "right") : -2;
+        _rn >= 0 && nt_kind(nt, _rn) == NK_RangeNode && (_e < 0 || nt_kind(nt, _e) == NK_NilNode); })) { *out = TY_POLY; return 1; }
     /* step { } in value position returns the receiver range (#2415) */
     if (sp_streq(name, "step") && nt_ref(nt, id, "block") >= 0) { *out = TY_RANGE; return 1; }
     if (sp_streq(name, "include?") || sp_streq(name, "member?") ||

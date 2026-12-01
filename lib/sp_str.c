@@ -728,12 +728,129 @@ sp_int sp_str_count_chars(const char *s, size_t bl) {
   }
   return n;
 }
+/* UTF-8 validation as a shift DFA (after orlp.net/blog/utf8-dfa): a state
+   is a bit offset, a multiple of 6, and row b of the table holds at each
+   state's offset the state byte b leads to, so a step is one load and one
+   shift. The states: 0 accepts (between characters), 6/12/18 owe 1/2/3
+   continuation bytes, 24 (after E0) and 30 (after ED) owe a restricted
+   second byte of three, 36 (after F0) and 42 (after F4) one of four, and
+   48 is the error, which every byte keeps. */
+static const uint64_t sp_utf8_dfa[256] = {
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL, 0x0030c30c30c30c00ULL,
+  0x00303301b0306030ULL, 0x00303301b0306030ULL, 0x00303301b0306030ULL, 0x00303301b0306030ULL,
+  0x00303301b0306030ULL, 0x00303301b0306030ULL, 0x00303301b0306030ULL, 0x00303301b0306030ULL,
+  0x00303301b0306030ULL, 0x00303301b0306030ULL, 0x00303301b0306030ULL, 0x00303301b0306030ULL,
+  0x00303301b0306030ULL, 0x00303301b0306030ULL, 0x00303301b0306030ULL, 0x00303301b0306030ULL,
+  0x0030c0c1b0306030ULL, 0x0030c0c1b0306030ULL, 0x0030c0c1b0306030ULL, 0x0030c0c1b0306030ULL,
+  0x0030c0c1b0306030ULL, 0x0030c0c1b0306030ULL, 0x0030c0c1b0306030ULL, 0x0030c0c1b0306030ULL,
+  0x0030c0c1b0306030ULL, 0x0030c0c1b0306030ULL, 0x0030c0c1b0306030ULL, 0x0030c0c1b0306030ULL,
+  0x0030c0c1b0306030ULL, 0x0030c0c1b0306030ULL, 0x0030c0c1b0306030ULL, 0x0030c0c1b0306030ULL,
+  0x0030c0cc06306030ULL, 0x0030c0cc06306030ULL, 0x0030c0cc06306030ULL, 0x0030c0cc06306030ULL,
+  0x0030c0cc06306030ULL, 0x0030c0cc06306030ULL, 0x0030c0cc06306030ULL, 0x0030c0cc06306030ULL,
+  0x0030c0cc06306030ULL, 0x0030c0cc06306030ULL, 0x0030c0cc06306030ULL, 0x0030c0cc06306030ULL,
+  0x0030c0cc06306030ULL, 0x0030c0cc06306030ULL, 0x0030c0cc06306030ULL, 0x0030c0cc06306030ULL,
+  0x0030c0cc06306030ULL, 0x0030c0cc06306030ULL, 0x0030c0cc06306030ULL, 0x0030c0cc06306030ULL,
+  0x0030c0cc06306030ULL, 0x0030c0cc06306030ULL, 0x0030c0cc06306030ULL, 0x0030c0cc06306030ULL,
+  0x0030c0cc06306030ULL, 0x0030c0cc06306030ULL, 0x0030c0cc06306030ULL, 0x0030c0cc06306030ULL,
+  0x0030c0cc06306030ULL, 0x0030c0cc06306030ULL, 0x0030c0cc06306030ULL, 0x0030c0cc06306030ULL,
+  0x0030c30c30c30c30ULL, 0x0030c30c30c30c30ULL, 0x0030c30c30c30c06ULL, 0x0030c30c30c30c06ULL,
+  0x0030c30c30c30c06ULL, 0x0030c30c30c30c06ULL, 0x0030c30c30c30c06ULL, 0x0030c30c30c30c06ULL,
+  0x0030c30c30c30c06ULL, 0x0030c30c30c30c06ULL, 0x0030c30c30c30c06ULL, 0x0030c30c30c30c06ULL,
+  0x0030c30c30c30c06ULL, 0x0030c30c30c30c06ULL, 0x0030c30c30c30c06ULL, 0x0030c30c30c30c06ULL,
+  0x0030c30c30c30c06ULL, 0x0030c30c30c30c06ULL, 0x0030c30c30c30c06ULL, 0x0030c30c30c30c06ULL,
+  0x0030c30c30c30c06ULL, 0x0030c30c30c30c06ULL, 0x0030c30c30c30c06ULL, 0x0030c30c30c30c06ULL,
+  0x0030c30c30c30c06ULL, 0x0030c30c30c30c06ULL, 0x0030c30c30c30c06ULL, 0x0030c30c30c30c06ULL,
+  0x0030c30c30c30c06ULL, 0x0030c30c30c30c06ULL, 0x0030c30c30c30c06ULL, 0x0030c30c30c30c06ULL,
+  0x0030c30c30c30c18ULL, 0x0030c30c30c30c0cULL, 0x0030c30c30c30c0cULL, 0x0030c30c30c30c0cULL,
+  0x0030c30c30c30c0cULL, 0x0030c30c30c30c0cULL, 0x0030c30c30c30c0cULL, 0x0030c30c30c30c0cULL,
+  0x0030c30c30c30c0cULL, 0x0030c30c30c30c0cULL, 0x0030c30c30c30c0cULL, 0x0030c30c30c30c0cULL,
+  0x0030c30c30c30c0cULL, 0x0030c30c30c30c1eULL, 0x0030c30c30c30c0cULL, 0x0030c30c30c30c0cULL,
+  0x0030c30c30c30c24ULL, 0x0030c30c30c30c12ULL, 0x0030c30c30c30c12ULL, 0x0030c30c30c30c12ULL,
+  0x0030c30c30c30c2aULL, 0x0030c30c30c30c30ULL, 0x0030c30c30c30c30ULL, 0x0030c30c30c30c30ULL,
+  0x0030c30c30c30c30ULL, 0x0030c30c30c30c30ULL, 0x0030c30c30c30c30ULL, 0x0030c30c30c30c30ULL,
+  0x0030c30c30c30c30ULL, 0x0030c30c30c30c30ULL, 0x0030c30c30c30c30ULL, 0x0030c30c30c30c30ULL,
+};
+#define SP_UTF8_DFA_ERR 48
+
+/* Whether [p, p+n) is valid UTF-8, with its characters (the bytes that are
+   not 10xxxxxx) and whether it is all ASCII. Between characters a run of
+   ASCII is skipped eight bytes at a time; the DFA then takes a block of 4
+   bytes, doubling up to 64 while the text stays non-ASCII. A fixed large
+   block made mostly-ASCII text slower: each non-ASCII character dragged
+   the ASCII after it through the DFA a byte at a time. */
+static int sp_utf8_validate_count(const unsigned char *p, size_t n, sp_int *chars, int *ascii) {
+  const unsigned char *end = p + n;
+  uint64_t st = 0;
+  size_t blk = 4, c = 0;
+  unsigned seen = 0;
+  for (;;) {
+    if ((st & 63) == 0) {
+      const unsigned char *q = p;
+      while ((size_t)(end - p) >= sizeof(uint64_t)) {
+        uint64_t w;
+        memcpy(&w, p, sizeof(w));
+        if (w & 0x8080808080808080ULL) break;
+        p += sizeof(w);
+      }
+      if (p != q) { blk = 4; c += (size_t)(p - q); }
+    }
+    if (p == end) break;
+    size_t k = (size_t)(end - p) < blk ? (size_t)(end - p) : blk;
+    for (size_t i = 0; i < k; i++) {
+      unsigned b = p[i];
+      seen |= b;
+      c += (b & 0xC0) != 0x80;
+      st = sp_utf8_dfa[b] >> (st & 63);
+    }
+    p += k;
+    if ((st & 63) == SP_UTF8_DFA_ERR) return 0;
+    if (blk < 64) blk *= 2;
+  }
+  if ((st & 63) != 0) return 0;
+  *chars = (sp_int)c;
+  *ascii = !(seen & 0x80);
+  return 1;
+}
+
 /* Each valid UTF-8 sequence takes one unit. Count each malformed byte
    separately, as the padding walk does. Remember actual ASCII separately
    from the unit count, because a malformed byte can also take one unit. */
 static sp_int sp_str_count_units(const char *s, size_t bl, int check_only, int *ascii, int *valid) {
   const unsigned char *p = (const unsigned char *)s, *end = p + bl;
   sp_int n = 0;
+  if (sp_utf8_validate_count(p, bl, &n, ascii)) { *valid = 1; return n; }
+  n = 0;
   int ascii_only = 1, valid_utf8 = 1;
   for (;;) {
     while ((size_t)(end - p) >= sizeof(uint64_t)) {

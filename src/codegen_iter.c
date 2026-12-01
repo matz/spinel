@@ -3035,12 +3035,15 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
            nt_kind(nt, bd3[bn3 - 1]) == NK_CallNode &&
            ((repr_of(c, bd3[bn3 - 1]).opt_producer && tail_iter_receiver(c, bd3[bn3 - 1]) < 0) ||
             sn_guard_pending(c, bd3[bn3 - 1]) ||
+            (iter_fwd_proc_to_driver(c, bd3[bn3 - 1]) && !an_fwd_block_may_be_nil(c, bd3[bn3 - 1])) ||
             cplan_nil(c, bd3[bn3 - 1]) == CN_ANSWER || cplan_nil(c, bd3[bn3 - 1]) == CN_PROGRAM)) {
     /* a tail call answering its oint, read as the statement expression's
        value in the plain form: emitted as the value, not as a statement
        (which discards an oint); a `&.` call whose nil guard is pending is the
        same, its statement form being the guard around a call whose value is
-       dropped */
+       dropped, and so is a callable handed to the enumerable driver on a
+       boxed receiver (`t { a.map(&pr) }`, iter_fwd_proc_to_driver) when the
+       callable is never nil */
     if (block_of_body(c, bbody) >= 0) emit_block_locals_reset(c, block_of_body(c, bbody), b, 0);
     for (int k3 = 0; k3 < bn3 - 1; k3++) {
       if (rd_lbl && k3 == rd_head) buf_printf(b, "_redo_%d: ; ", rd_lbl);
@@ -7542,7 +7545,8 @@ static int step_bind_recv(Compiler *c, int id, int recv, const char *cty, void (
 /* Does iteration call `id` hand a callable it forwards (`xs.sum(&h)`) to
    the enumerable driver, its receiver known only at run time? The driver's
    answer is the call's, and the statement form below drops it: at a
-   method's tail the value form carries it (emit_stmt_tail_inner). */
+   method's tail the value form carries it (emit_stmt_tail_inner), and at a
+   block's tail an inlined yield reads (emit_block_invoke). */
 int iter_fwd_proc_to_driver(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int rfb = resolve_forwarded_block(c, nt_ref(nt, id, "block"));

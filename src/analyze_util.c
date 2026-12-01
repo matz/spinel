@@ -2123,7 +2123,7 @@ int const_class_value_only(Compiler *c, int node) {
    Module or Class (or a module they include), or a class method of Object or
    BasicObject, which every class inherits? Then the builtin reader, and its
    arity, is not what a call reaches. */
-int prog_owns_class_name_reader(Compiler *c, int id, const char *nm) {
+static int prog_owns_class_name_reader(Compiler *c, int id, const char *nm) {
   for (int k = 0; k < c->nclasses; k++) {
     const char *n = c->classes[k].name;
     int core = n ? builtin_core_class_slot(n) : -1;
@@ -6980,7 +6980,7 @@ int strh_var_read(const NodeTable *nt, int n) {
 
 /* Is `recv` the builtin Kernel module as call `id`'s receiver (a constant
    read of Kernel the program gives no class method of the call's name)? */
-int an_kernel_const_recv(Compiler *c, int id, int recv, int fresh) {
+static int an_kernel_const_recv(Compiler *c, int id, int recv, int fresh) {
   const NodeTable *nt = c->nt;
   if (recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode) return 0;
   const char *rn = nt_str(nt, recv, "name");
@@ -7589,7 +7589,7 @@ int def_takes_forwarding(const NodeTable *nt, int def) {
 
 /* A kind a boxed value converts to and from: a builtin kind with a traits
    row, an object of the program, or an array of such objects. */
-int ext_ty_crosses(TyKind t) {
+static int ext_ty_crosses(TyKind t) {
   return ty_traits_of(t) != NULL || ty_is_object(t) || ty_is_ptr_array(t);
 }
 

@@ -71,7 +71,6 @@ typedef struct {
 } OpList;
 /* The operands of `owner` into l (its buffer reused, oplist_free frees it):
    1, or 0 when the node owns no list. */
-int oplist_of(const Compiler *c, int owner, OpList *l);
 void oplist_free(OpList *l);
 
 /* ---- the record ----

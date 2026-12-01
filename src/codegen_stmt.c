@@ -442,7 +442,7 @@ void emit_print_one(Compiler *c, int arg, Buf *b, int indent) {
       unsupported(c, arg, "print argument");
   }
 }
-void emit_p_one(Compiler *c, int arg, Buf *b, int indent) {
+static void emit_p_one(Compiler *c, int arg, Buf *b, int indent) {
   /* a splat argument expands each element as its own argument */
   if (emit_splat_io(c, arg, "sp_splat_p(", b, indent)) return;
   Repr tr = repr_of(c, arg);
@@ -1997,7 +1997,7 @@ static int strbuf_route_yield(Compiler *c, int v) {
    inlined with a forwarded proc, or emitted as a function), typed as a
    String and not its method's last statement: the proc hands its answer
    back boxed, and the route takes that box's handle. */
-int strbuf_yield_proc_box(Compiler *c, int v) {
+static int strbuf_yield_proc_box(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
   v = nt_paren_single(c->nt, v);
   if (v < 0 || nt_kind(nt, v) != NK_YieldNode || !g_yield_proc_ref) return 0;
@@ -2135,7 +2135,7 @@ static int strbuf_has_return(const NodeTable *nt, int n) {
   { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (strbuf_has_return(nt, _ch)) return 1; }
   return 0;
 }
-int strbuf_inline_mi(Compiler *c, int v) {
+static int strbuf_inline_mi(Compiler *c, int v) {
   const CallPlan p = cplan_user(c, v);
   if (p.via == UC_REOPEN && repr_self_handle(c, p.mi) && c->scopes[p.mi].yields) return p.mi;
   return call_user_yield_mi(c, v);
@@ -2146,7 +2146,7 @@ int strbuf_inline_mi(Compiler *c, int v) {
    yield), or a call that forwards that block (`&blk`, `...`) to another
    spliced method whose tail does? The callee is spliced with the same
    literal block, so its value is the block's. */
-int strbuf_tail_answers_block(Compiler *c, int mi, int last, int depth) {
+static int strbuf_tail_answers_block(Compiler *c, int mi, int last, int depth) {
   const NodeTable *nt = c->nt;
   if (last < 0) return 0;
   if (nt_kind(nt, last) == NK_YieldNode || is_blk_param_call(c, last, mi)) return 1;
@@ -2160,7 +2160,7 @@ int strbuf_tail_answers_block(Compiler *c, int mi, int last, int depth) {
 /* --share-strings: the boxed local whose read conversion v converts, where
    an is_a? guard narrows that read to a String (`v.to_s` under `v.is_a?(String)`),
    or -1. Its box holds the String's handle (strbuf_boxed_local). */
-int strbuf_narrowed_box_conversion(Compiler *c, int v) {
+static int strbuf_narrowed_box_conversion(Compiler *c, int v) {
   int x = repr_string_conversion_operand(c, v);
   if (x < 0) return -1;
   x = nt_paren_single(c->nt, x);
@@ -2297,7 +2297,7 @@ int strbuf_route_ie(Compiler *c, int v) {
 /* --share-strings: a proc's answer read as a String (`pr.call`, the
    BSH_CALL row's names). The proc hands it back boxed, a String the rule
    shares as its handle's box. */
-int strbuf_proc_call_box(Compiler *c, int v) {
+static int strbuf_proc_call_box(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
   v = nt_paren_single(c->nt, v);
   if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
@@ -2508,7 +2508,7 @@ int exc_message_identity_operand(Compiler *c, int v) {
    identity box (emit_exc_message_idbox) tests the box at run time, and an
    exception in it answers the message it keeps, any other value the read
    the call makes. */
-int exc_message_box_operand(Compiler *c, int v) {
+static int exc_message_box_operand(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
   v = nt_paren_single(c->nt, v);
   if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
@@ -2678,7 +2678,7 @@ int strbuf_route_carries(Compiler *c, int v, int depth) {
   return strbuf_slot_has(c, v);
 }
 /* Pass on an evaluated argument temp or the call's native result. */
-void emit_string_call_handle(Compiler *c, int v, int box, Buf *b) {
+static void emit_string_call_handle(Compiler *c, int v, int box, Buf *b) {
   v = nt_paren_single(c->nt, v);
   /* Use the handle already evaluated and held by argument staging. */
   { Repr r = repr_of(c, v);
@@ -2716,7 +2716,7 @@ static int strbuf_route_then(Compiler *c, int v) {
    (strbuf_route_then), each tail boxed as what it is -- as that box: its handle's, a plain String's, or nil. 0, with
    nothing emitted, for any other value. An identity compares the box as
    it is; emit_strbuf_route makes a plain String's box a new handle. */
-int emit_strbuf_route_box(Compiler *c, int v, Buf *b) {
+static int emit_strbuf_route_box(Compiler *c, int v, Buf *b) {
   int pc = strbuf_route_proc_call(c, v);
   if (!pc && !strbuf_route_inline_call(c, v) && !strbuf_route_then(c, v)) return 0;
   v = nt_paren_single(c->nt, v);
@@ -3239,7 +3239,7 @@ static int strbuf_route_nonnil(Compiler *c, int v) {
    neither, with nothing emitted. A route that can answer nil raises
    NoMethodError for id there, as the copy's own check did. */
 /* A handle held for a nullable receiver must be tested before mutation. */
-int strbuf_call_result_may_nil(Compiler *c, int recv) {
+static int strbuf_call_result_may_nil(Compiler *c, int recv) {
   return recv >= 0 && nt_kind(c->nt, recv) == NK_CallNode && (comp_strbuf_box_stored(c, recv) || comp_strbuf_handle_demand_stored(c, recv));
 }
 static int strbuf_route_recv(Compiler *c, int id, int recv, Buf *out);
@@ -4637,7 +4637,7 @@ int emit_bang_self_handle(Compiler *c, int v, Buf *b) {
    a String, or of a sequence ending in one (strbuf_poly_user_base): the
    sequence's statements first, then the dispatch read as a box and that
    box's handle. */
-void emit_poly_arms_handle(Compiler *c, int base, Buf *b) {
+static void emit_poly_arms_handle(Compiler *c, int base, Buf *b) {
   const NodeTable *nt = c->nt;
   /* a call that ran ahead into a temp (emit_arg_temp) is that temp, not a
      second dispatch: its handle where one was taken (ran_first_handle), or
@@ -5661,7 +5661,7 @@ int emit_array_op_assign(Compiler *c, const char *lval, TyKind t,
    outside the word, go through sp_int_shl / sp_int_shr; a runtime count
    through sp_int_shl_ck / sp_int_shr_ck; NULL for a small literal `>>`, which
    keeps the plain C shift. v is the count's node, or -1 (a runtime count). */
-const char *int_shift_fn(Compiler *c, const char *op, int v) {
+static const char *int_shift_fn(Compiler *c, const char *op, int v) {
   int shl = sp_streq(op, "<<");
   if (v >= 0 && nt_kind(c->nt, v) == NK_IntegerNode) {
     long long n = nt_int(c->nt, v, "value", 0);
@@ -6687,7 +6687,7 @@ static int ivar_all_writes_nil_scan(Compiler *c, const char *nm) {
 /* An ivar read whose every program-wide write is nil is statically falsy
    (`@mode = nil` and never reassigned -> `if @mode` never fires). Returns 0
    for always-false, -1 otherwise. */
-int static_nil_ivar_cond(Compiler *c, int pred) {
+static int static_nil_ivar_cond(Compiler *c, int pred) {
   const NodeTable *nt = c->nt;
   if (pred < 0 || nt_kind(nt, pred) != NK_InstanceVariableReadNode) return -1;
   return ivar_all_writes_nil(c, nt_str(nt, pred, "name"));
@@ -6979,7 +6979,7 @@ void emit_if(Compiler *c, int id, Buf *b, int indent, int is_unless, int tail) {
 /* `ClassName === _t<t>` for a Class-typed scrutinee: a class or module value
    is an instance of Module and the roots, and of Class unless it is a
    module. */
-void emit_class_val_when(const char *cn, int t, Buf *b) {
+static void emit_class_val_when(const char *cn, int t, Buf *b) {
   if (sp_streq(cn, "Class")) buf_printf(b, "!sp_class_is_module_val(_t%d)", t);
   else buf_puts(b, (sp_streq(cn, "Module") || sp_streq(cn, "Object") ||
                     sp_streq(cn, "BasicObject") || sp_streq(cn, "Kernel")) ? "1" : "0");
@@ -7006,7 +7006,7 @@ static int emit_class_condition(Compiler *c, int id, const char *tmp, int t, TyK
   }
   return result;
 }
-int emit_poly_class_when(Compiler *c, int cond_id, const char *tmp, Buf *b) {
+static int emit_poly_class_when(Compiler *c, int cond_id, const char *tmp, Buf *b) {
   return emit_class_condition(c, cond_id, tmp, 0, TY_UNKNOWN, -1, b);
 }
 static int emit_poly_class_when_value(Compiler *c, int cond_id, const char *tmp, Buf *b) {
@@ -7140,7 +7140,7 @@ static int emit_poly_class_when_value(Compiler *c, int cond_id, const char *tmp,
    0 if the pattern always matches (no condition needed). */
 /* Emit `_t<scrut> == <value-node>` as a C boolean, dispatching on the
    scrutinee's static type (poly: sp_poly_eq with the value boxed). */
-void emit_pm_eq(Compiler *c, int t, TyKind pt, int valnode, Buf *b) {
+static void emit_pm_eq(Compiler *c, int t, TyKind pt, int valnode, Buf *b) {
   if (pt == TY_POLY) {
     buf_printf(b, "sp_poly_eq(_t%d, ", t);
     if (repr_of(c, valnode).kind != RK_BOXED) emit_boxed(c, valnode, b);
@@ -8695,7 +8695,7 @@ static int emit_pm_bind_container_poly(Compiler *c, int spat, const char *src,
 /* Public entry to the case/in capture binders, for the expression-position
    one-line `expr in pattern`: bind the pattern's locals from a boxed scrutinee
    expression. A non-container pattern (a bare value/pin) binds nothing. */
-void emit_pm_bind_pattern(Compiler *c, int pat, const char *src_poly, int indent, Buf *b, Scope *sc) {
+static void emit_pm_bind_pattern(Compiler *c, int pat, const char *src_poly, int indent, Buf *b, Scope *sc) {
   const NodeTable *nt = c->nt;
   NodeKind pk = nt_kind(nt, pat);
   /* A top-level `<pattern> => name` binds the whole scrutinee to name, then
@@ -11114,7 +11114,7 @@ void emit_poly_unboxed(Compiler *c, int node, TyKind t, const char *conv, Buf *b
    start in the next method, so a flag left set would claim that method's
    `_tN` has an `_oN` beside it. */
 static void emit_case_in(Compiler *c, int id, Buf *b, int indent);
-void emit_case(Compiler *c, int id, Buf *b, int indent) {
+static void emit_case(Compiler *c, int id, Buf *b, int indent) {
   int sso = g_case_scrut_oint;
   emit_case_in(c, id, b, indent);
   g_case_scrut_oint = sso;
@@ -13091,7 +13091,7 @@ static int hc_joint_key_ok(Compiler *c, int key, int pos) {
          (index_sum_lit(c, key, &lit) && !an_expr_may_raise(c, nt_ref(c->nt, key, "receiver")));
 }
 /* See codegen_internal.h. */
-int hc_joint_run(Compiler *c, const int *stmts, int n) {
+static int hc_joint_run(Compiler *c, const int *stmts, int n) {
   const NodeTable *nt = c->nt;
   /* (the shape first: asking the cache of a statement that starts no run
      would add its entries in another order than its emission does) */
@@ -13675,7 +13675,7 @@ static const char *const interrupt_above[] = { "Interrupt", "SignalException", "
    signal raised where it landed, between two statements of a pass, would
    show that code a pass half done, which CRuby never does: it takes an
    interrupt between passes. No pure region starts there. */
-int loop_rescue_sees_interrupt(Compiler *c, int id) {
+static int loop_rescue_sees_interrupt(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const int *par = codegen_node_parents(c, id);
   if (!par) return 1;
@@ -15782,7 +15782,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent);
    `rescue StandardError` must let Interrupt/SystemExit/ScriptError through and
    `rescue RuntimeError` must not swallow its siblings, so both go through the
    hierarchy-aware matcher instead (#3032). */
-int rescue_is_catchall_name(const char *n) {
+static int rescue_is_catchall_name(const char *n) {
   return n && sp_streq(n, "Exception");
 }
 
@@ -15922,7 +15922,7 @@ void emit_retry_unwind(Buf *b) {
 }
 
 /* Return 1 if the subtree at id contains a RetryNode (not crossing DefNode). */
-int subtree_has_retry(const NodeTable *nt, int id) {
+static int subtree_has_retry(const NodeTable *nt, int id) {
   if (id < 0) return 0;
   NodeKind ty_k = nt_kind(nt, id);
   if (ty_k == NK_NONE) return 0;
@@ -25958,7 +25958,7 @@ int emit_array_mutate_stmt(Compiler *c, int id, Buf *b, int indent) {
 /* The FrozenError an in-place String mutator raises before it reads its
    arguments, hit or miss; a nil receiver is left to the mutator's own
    NoMethodError */
-void emit_str_frozen_check(Compiler *c, int recv, Buf *b) {
+static void emit_str_frozen_check(Compiler *c, int recv, Buf *b) {
   buf_puts(b, "if ("); emit_expr(c, recv, b); buf_puts(b, ") sp_str_check_mutable(");
   emit_expr(c, recv, b); buf_puts(b, ");");
 }

@@ -210,7 +210,6 @@ int repr_hash_is(Repr r, TyKind key, TyKind val);
    on the flags repr_of reads no longer change. */
 void repr_seal(Compiler *c);
 /* Whether the leaf slot holds an optional scalar. */
-int repr_leaf_slot_is_opt(Compiler *c, int node);
 /* The scalar kind of an sp_oint / sp_ofloat value, or TY_UNKNOWN when
    its representation has no nil beside a scalar. */
 TyKind repr_opt_kind(const Compiler *c, int node);

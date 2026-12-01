@@ -174,7 +174,7 @@ static void oplist_block_pass(const NodeTable *nt, int owner, OpList *l) {
   if (b >= 0 && nt_kind(nt, b) == NK_BlockArgumentNode && nt_ref(nt, b, "expression") >= 0) oplist_push(l, b);
 }
 /* See order_plan.h. */
-int oplist_of(const Compiler *c, int owner, OpList *l) {
+static int oplist_of(const Compiler *c, int owner, OpList *l) {
   const NodeTable *nt = c->nt;
   l->n = 0;
   l->guard = OPG_AT_CALL;

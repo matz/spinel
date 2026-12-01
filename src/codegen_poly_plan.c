@@ -42,7 +42,7 @@ int pa_begin(int id) {
   return g_pa_n++;
 }
 
-int pa_current(void) { return g_pa_n - 1; }
+static int pa_current(void) { return g_pa_n - 1; }
 
 void pa_resume(int frame) {
   if (frame >= 0 && frame < g_pa_n) g_pa_n = frame + 1;
@@ -1407,7 +1407,7 @@ int emit_poly_user_arm_n(Compiler *c, int id, int k, const char *call, TyKind mr
 
 /* The builtin array arms of a poly `x[i]`: the element at index expression
    idxref, into the result temp. */
-void emit_poly_index_cases(TyKind ret, int tr, int tv, const char *idxref, int so, Buf *b) {
+static void emit_poly_index_cases(TyKind ret, int tr, int tv, const char *idxref, int so, Buf *b) {
   if (ret == TY_POLY) {
     /* An Integer or Float array answers a nil element, and any index
        past its end, as nil: the _oget read, boxed */
@@ -3394,7 +3394,7 @@ void emit_poly_str_aset_recv(Compiler *c, int recv, const PolySpecialsN *ps, con
    bit reference, a String's unpack1, include?, delete, partition, count
    and squeeze, encode, split and index, a Hash's store. */
 /* The methods sp_trange_send answers for a boxed Range of Times */
-int trange_poly_name(const char *name, int argc) {
+static int trange_poly_name(const char *name, int argc) {
   static const char *const z[] = { "begin", "first", "end", "last", "min", "max", "exclude_end?", "to_s",
                                    "inspect", "hash", "frozen?", "to_a", "entries", "size", "count", "sum", NULL };
   static const char *const o[] = { "cover?", "include?", "member?", "===", "==", "eql?", "overlap?", NULL };

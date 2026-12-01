@@ -44,7 +44,6 @@ int mv_ascii(const char *s);
 
 void mv_to_s(Mv v, MvBuf *b);
 /* `s` as a double-quoted Ruby literal that reads back as the same bytes */
-void mv_quote(const char *s, MvBuf *b);
 /* v as Ruby source that reads back as v */
 void mv_inspect(Mv v, MvBuf *b);
 /* does mv_inspect spell v exactly as CRuby's inspect does? */
@@ -59,7 +58,6 @@ typedef struct { int lit; char set[256]; int plus; const char *text; size_t tn; 
    those (`pt` points into the source) */
 int mv_pat_regexp(const char *p, const char *e, MvPat *pt);
 /* the length of a match of pt at s (0: none) */
-size_t mv_pat_at(const MvPat *pt, const char *s);
 
 /* ---- the methods an evaluator runs on a value, each answering as CRuby
    does or 0 (not known here) */

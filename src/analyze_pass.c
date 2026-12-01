@@ -2623,7 +2623,7 @@ static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
 /* `m[i]` over a method returning a fixed tuple (`def pair = [1, "x"]`), at an
    integer-literal position inside it: that element's own type, else
    TY_UNKNOWN. */
-TyKind tuple_elem_read_type(Compiler *c, int node) {
+static TyKind tuple_elem_read_type(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   if (node < 0 || nt_kind(nt, node) != NK_CallNode) return TY_UNKNOWN;
   const char *nm = nt_str(nt, node, "name");
@@ -12624,7 +12624,7 @@ int infer_default_param_types(Compiler *c) {
 /* Methods that only Strings respond to -- definitive evidence that a
    receiver is a String. (length/size/etc are shared with containers and so
    are deliberately excluded to keep the inference conservative.) */
-int is_string_only_method(const char *m) {
+static int is_string_only_method(const char *m) {
   static const char *const set[] = {
     "split", "strip", "lstrip", "rstrip", "chomp", "chop", "upcase",
     "downcase", "capitalize", "swapcase", "gsub", "sub", "tr", "tr_s",
@@ -15568,7 +15568,7 @@ static const char *block_rest_kind_name(Compiler *c, int block, const char *fiel
 const char *block_rest_name(Compiler *c, int block) {
   return block_rest_kind_name(c, block, "rest", "RestParameterNode");  /* must be `*name` */
 }
-int block_rest_node(Compiler *c, int block) {
+static int block_rest_node(Compiler *c, int block) {
   return block_rest_kind_node(c, block, "rest", "RestParameterNode");
 }
 
@@ -18706,7 +18706,7 @@ static int ewo_memo_arg_scan(const NodeTable *nt, int id, const char *memo, int 
   }
   return 0;
 }
-int ewo_memo_passed_to_callable_at(Compiler *c, int callid, int pidx) {
+static int ewo_memo_passed_to_callable_at(Compiler *c, int callid, int pidx) {
   const NodeTable *nt = c->nt;
   int blk = nt_ref(nt, callid, "block");
   if (blk < 0) return 0;
@@ -23066,7 +23066,7 @@ static int arr_src_param(Compiler *c, Scope *sc, const char *nm, TyKind seed, in
    explicit returns (x's tables); 1 when anything it sets changed */
 /* A yielding method whose body ends in `if block_given? ... else ... end`:
    that if node, else -1 */
-int scope_block_given_tail(Compiler *c, Scope *sc) {
+static int scope_block_given_tail(Compiler *c, Scope *sc) {
   const NodeTable *nt = c->nt;
   if (!sc->yields || sc->body < 0 || nt_kind(nt, sc->body) != NK_StatementsNode) return -1;
   int bn = 0; const int *bb = nt_arr(nt, sc->body, "body", &bn);

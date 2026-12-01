@@ -1384,7 +1384,7 @@ void emit_orw_guard(Compiler *c, int v, TyKind slot, const char *cond, const cha
 const char *g_orw_store_guard = NULL;
 /* Evaluate a String or boxed RHS before testing whether the object accepts
    the store. The caller has already selected the assigning branch. */
-void emit_conditional_slot_store(const char *ref, const char *value, const char *frozen, Buf *b) {
+static void emit_conditional_slot_store(const char *ref, const char *value, const char *frozen, Buf *b) {
   if (frozen) {
     int t = ++g_tmp;
     buf_printf(b, "__typeof__(%s) _t%d = %s; %s%s = _t%d;", ref, t, value, frozen, ref, t);

@@ -343,6 +343,11 @@ static FxClass *fx_builtin(const char *name) {
                                           { "ConditionVariable", "Thread::ConditionVariable" } };
   for (size_t i = 0; i < sizeof alias / sizeof alias[0]; i++)
     if (!strcmp(name, alias[i][0])) name = alias[i][1];
+#if defined(ELAST) && defined(ENOTCAPABLE)
+  /* macOS: <errno.h> defines ELAST as ENOTCAPABLE, and CRuby has one class
+     for the two names. The table of the runtime has ENOTCAPABLE only. */
+  if (ELAST == ENOTCAPABLE && !strcmp(name, "Errno::ELAST")) name = "Errno::ENOTCAPABLE";
+#endif
   if (!fx_ostruct_loaded && !strcmp(name, "OpenStruct")) return NULL;
   if (!fx_fcntl_loaded && !strcmp(name, "Fcntl")) return NULL;
   for (int i = 0; i < L.nbuiltins; i++)

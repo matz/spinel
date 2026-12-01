@@ -9,7 +9,9 @@
 # the same too, after "ruby:" at the start of a line reads "fluxpinel:". A
 # case with :out (a Regexp) passes when stdout matches it and the status
 # is :status (0 by default), and stderr matches :stderr (a Regexp) when the
-# case has one. :env adds to the environment of the command.
+# case has one. :env adds to the environment of the command. :as runs the
+# command by another of its names (ruby, irb, xpin), a link beside
+# FLUXPINEL.
 # A case with :skip (a Regexp) is skipped when stdout matches it: the case
 # says that this machine does not have what it needs. The last line counts
 # the skipped cases.
@@ -28,11 +30,14 @@ end
 skipped = 0
 failed = CLI_CASES.reject do |c|
   args = c[:args]
-  out, err, st = run(fluxpinel, args, c[:stdin], c[:env] || {})
+  # :as is another name of the command: a link beside the binary
+  name = c[:as] || "fluxpinel"
+  cmd = c[:as] ? File.join(File.dirname(fluxpinel), c[:as]) : fluxpinel
+  out, err, st = run(cmd, args, c[:stdin], c[:env] || {})
   why = nil
   if c[:skip]&.match?(out)
     skipped += 1
-    puts "skip fluxpinel #{args.join(' ')}"
+    puts "skip #{name} #{args.join(' ')}"
     puts "   #{err.strip}" unless err.empty?
     next true
   end
@@ -48,7 +53,7 @@ failed = CLI_CASES.reject do |c|
     why ||= "status: ruby #{rst.exitstatus}, fluxpinel #{st.exitstatus}" unless rst.exitstatus == st.exitstatus
     why ||= "stderr: ruby #{rerr.inspect}, fluxpinel #{err.inspect}" if c[:err] && rerr != err
   end
-  puts "#{why ? 'NG' : 'ok'} fluxpinel #{args.join(' ')}#{c[:stdin] ? ' < stdin' : ''}"
+  puts "#{why ? 'NG' : 'ok'} #{name} #{args.join(' ')}#{c[:stdin] ? ' < stdin' : ''}"
   puts "   #{why}" if why
   # the status and the stderr of a failed case: a signal that ended the
   # process shows in the status, and a require that failed names what is

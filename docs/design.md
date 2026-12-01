@@ -571,8 +571,8 @@ The walker evaluates the prism AST directly (`src/walk.c`).
     Each `.rb` file under `DIR` goes in (a directory named `test` also;
     the three directories of the libraries leave theirs out). The table
     has no listing: `Dir.glob` and `File.exist?` do not see its paths.
-  - The gems of IRB (`--irb`, `--irb-port`) and each other file that a
-    program names are files of the disk in each mode.
+  - The libraries of IRB (`--irb`, `--irb-port`, section 4.2) and each
+    other file that a program names are files of the disk in each mode.
 - **Warnings of the parser.** A source with no error can have warnings
   of prism (a duplicated Hash key, `= literal` in a conditional). Each
   one goes to `Warning.warn` as `path:line: warning: message`, as in
@@ -774,6 +774,491 @@ Each measure keeps the semantics. The oracle (section 4) checks this: the
 same tests must agree after each step. A step must also show its gain on
 a benchmark: `fib`, and `examples/logq/queries/per_row_block.rb`, which calls into
 the walker once for each row of the log.
+
+### 3.3.9 The names of the command
+
+The binary has four names. The last part of `argv[0]` picks the behavior
+(`fx_invoked_as`, `src/xpin.c`):
+
+| Name | Behavior |
+|---|---|
+| `ruby` | The interpreter, with the command line of `ruby`. It has no subcommand. |
+| `irb` | IRB: the same as `--irb` before the arguments. |
+| `fluxpinel` | The interpreter and the subcommands. |
+| `xpin` | A short name for `fluxpinel`. |
+
+- Another name is `fluxpinel`, so that a binary with a name of a build
+  (`build/host/fluxpinel`, a copy) has the subcommands.
+- Under `fluxpinel` and `xpin`, a first argument that is the name of a
+  subcommand runs the subcommand (`fx_xpin`). The match is of the whole
+  word. Any other first argument is an option or the file of the program:
+  `xpin build` is the subcommand, and `xpin ./build` runs the file.
+- `ruby` reads no subcommand, because tools call `ruby FILE` with any
+  name of a file. `ruby build` runs the file `build`.
+- The table `fx_xpin_cmds` holds the subcommands. A row with no function
+  keeps the name of a subcommand that Fluxpinel does not have: it prints
+  one line on stderr and exits with status 2. A row with `fx_xpin_ruby`
+  is a Ruby program (sections 3.3.15 to 3.3.20).
+- A host build with `KERNEL_MAIN` reads no name and no subcommand: all
+  its arguments go to the entry.
+- `make` makes `build/ruby`, `build/irb` and `build/xpin` as links to
+  `build/fluxpinel`. The cases of `test/cli/cases.rb` with `:as` run the
+  command by these names.
+
+### 3.3.10 The install
+
+`make install PREFIX=dir` gives a directory that runs with no checkout.
+
+| Path | Contents |
+|---|---|
+| `dir/bin` | `fluxpinel`, and the links `xpin`, `ruby` and `irb` |
+| `dir/lib/fluxpinel/lib` | `lib/` of Fluxpinel |
+| `dir/lib/fluxpinel/libs` | the libraries of IRB (section 4.2) |
+| `dir/lib/fluxpinel/spinel/packages`, `builtins` | the libraries of spinel, without the directories named `test` |
+| `dir/lib/fluxpinel/kit`, and the other directories of `dir/lib/fluxpinel/spinel` | the build kit (section 3.3.14) |
+
+- **The paths are in the binary.** A build with `PREFIX` holds the paths
+  under `dir/lib/fluxpinel` in the place of the paths of the checkout
+  (`LIB_DIR_FLAGS`, `GEM_DIRS_AS` of `tools/gem_dirs.rb`). The directory
+  of an install does not move, as with CRuby. rbenv names the directory
+  before the build, so a fixed path is sufficient.
+- **A build of its own.** `make install` builds in `build/install`. One
+  build directory has one `PREFIX` (the file `prefix_mode`), so the
+  build of the checkout stays as it is.
+- **`DESTDIR`.** The files go under `$(DESTDIR)$(PREFIX)`, for a package
+  that installs into a staging directory.
+- **The check.** `make test-install` installs into
+  `build/install/prefix`, and `test/install.rb` runs the four commands
+  there. It loads libraries of Fluxpinel, of spinel and of IRB. No file
+  that a command loads is in the checkout or in the spinel checkout.
+
+### 3.3.11 The build with no CRuby
+
+The build runs small Ruby tools (`tools/*.rb`). A machine that installs
+Fluxpinel has no CRuby, so Fluxpinel runs the tools itself. `BOOTSTRAP=1`
+builds in two stages.
+
+1. **The first stage** is `build/stage1/fluxpinel`, a Fluxpinel with no
+   FFI and no object of a package. It takes each generated file from
+   `pregen/`.
+2. **The second stage** is `build/fluxpinel`. The make variable `RUBY` is
+   the first stage. It makes the files that depend on the machine.
+
+| File | First stage | Second stage |
+|---|---|---|
+| `responds.inc` | `pregen/` | `pregen/` |
+| `prelude.inc` | `pregen/` | `pregen/` |
+| the engine flags (`RUBY_VERSION` and its kin) | `pregen/` | `pregen/` |
+| `off.flags` | `pregen/` | `tools/bop_report.rb` |
+| `native.flags` | not used (`FFI=0`) | `tools/native_link.rb` |
+| `gem_dirs.h` | empty | `tools/gem_dirs.rb` |
+
+- **`make pregen`** writes `pregen/` from a build with CRuby. Only a
+  CRuby makes `responds.inc`: the table holds the methods of its builtin
+  classes. `prelude.inc` and the engine flags are the same on each
+  machine. Git does not track `pregen/`; the source archive carries it.
+- **`off.flags` of the first stage** is the list of the machine that ran
+  `make pregen`. The second stage makes the list again with the compiler
+  of this machine.
+- **The tools need no library.** A tool that a bootstrap build runs uses
+  only builtin classes, because the first stage has no FFI and the
+  package `open3` binds C functions. `tools/bop_report.rb` runs the
+  compiler with `IO.popen`.
+- **The check.** `make test-bootstrap` runs `make pregen`, then a
+  bootstrap build in `build/boot`. The first directory of `PATH` has a
+  `ruby` that fails (`test/noruby`), so a rule that calls CRuby stops the
+  build. The check compares `off.flags`, `native.flags` and `gem_dirs.h`
+  with the ones of the build with CRuby, and runs the cases of the
+  command line on the binary.
+- A build of a checkout uses CRuby and has one stage.
+
+### 3.3.12 The source archive
+
+`make dist` writes `build/dist/fluxpinel-VERSION.tar.gz`. A machine with a
+C compiler, `make` and libffi builds it with `make install PREFIX=dir`.
+The build needs no git, no CRuby and no network.
+
+The archive has the layout of a checkout after `make deps`, so the
+defaults of the Makefile hold (`SPINEL`, `IRB_LIBS_DIR`).
+
+| Path | Contents |
+|---|---|
+| the root | the tracked files of Fluxpinel |
+| `pregen/` | the files of `make pregen` (section 3.3.11) |
+| `deps/spinel/` | the source of spinel at the pin |
+| `deps/libs/` | the libraries of IRB (section 4.2) |
+| `.fluxpinel-dist` | the commit of spinel |
+
+- **The source of spinel** has no `test` and no `benchmark` directory:
+  they are most of its files, and a build does not read them. It has
+  `vendor/prism` and `vendor/rbs`, which `make deps` of spinel fetches.
+  It also has `lib/spinel_rt_responds_generated.h`, which the Makefile of
+  spinel writes with ruby.
+- **`.fluxpinel-dist`** changes the build. The build is a bootstrap
+  build. It first runs the make of `deps/spinel` (the stamp
+  `.fluxpinel-built`). It reads the commit of spinel from the file, not
+  from git, and does not check the pin.
+- **`make dist` stops** when the spinel checkout or the checkout of
+  Fluxpinel has a change. `DIST_DIRTY=1` takes the tracked files of
+  Fluxpinel as the directory has them.
+- **The check.** `make test-dist` makes the archive, extracts it, and
+  runs `make install` there. The first directories of `PATH` have a
+  `ruby`, a `git` and a `curl` that fail (`test/noruby`, `test/nonet`).
+  Then `test/install.rb` checks the install (section 3.3.10).
+
+### 3.3.13 rbenv
+
+rbenv installs Fluxpinel as a version of Ruby, as it does mruby and
+PicoRuby. RubyGems and Bundler are not a part of the install: a library
+comes as a package of spin.
+
+- **The definition.** ruby-build reads a definition, a file of shell,
+  for each version. rbenv adds the directory `share/ruby-build` of each
+  plugin to the definitions. A clone of the Fluxpinel repository in
+  `~/.rbenv/plugins` is such a plugin, so `rbenv install fluxpinel-1`
+  works with no change of ruby-build.
+- **The contents.** The definition names the URL of the source archive
+  and its SHA-256, and a function that runs
+  `make install PREFIX="$PREFIX_PATH"`. `make rbenv-def` writes the file
+  from `tools/rbenv_def.in`, with the checksum of the archive of
+  `make dist`.
+- **The archive is a `.tar.gz`.** ruby-build extracts gzip and bzip2
+  only.
+- **The order of a release.** The definition holds the checksum of the
+  archive, so the archive comes first. The archive of a version does not
+  hold its own definition.
+- **The shims.** rbenv makes a shim for each file of `bin`. A shim runs
+  the file by its path, so the name of the command reaches `argv[0]`
+  (section 3.3.9).
+- **The check.** `make test-rbenv` makes the archive and the definition,
+  and runs ruby-build with them into `build/rbenv-test/prefix`. The
+  archive comes from `RUBY_BUILD_CACHE_PATH`, so ruby-build fetches
+  nothing. Then `test/install.rb` checks the install.
+
+### 3.3.14 The build kit
+
+`xpin build` makes a host build (section 3.6) on the machine of the user.
+The build kit is the set of files that such a build needs.
+
+| Part | Files |
+|---|---|
+| The compiler of spinel | `bin/spinel`, `bin/spin`, and the packages with their objects |
+| The runtime of spinel | the headers of `lib`, one runtime archive, `build/libprism.a`, the headers of prism |
+| The source of Fluxpinel | `src/*.c` and `src/*.h`, `kernel/fluxpinel.rb` |
+| The tools | `tools/entry_gen.rb`, `tools/ivar_gen.rb`, `tools/c_box.rb` |
+| The generated files | `bop_gen_out.c`, `off.flags`, `native.flags`, `prelude.inc`, `responds.inc`, `gem_dirs.h` |
+
+- **`kit.conf` names each part.** The Makefile writes the file: a line
+  `name=value` for each path, and for the flags of the compile and of the
+  link. `xpin build` reads the flags and does not compute them, so the
+  Makefile is the one place that knows them. The binary holds the path of
+  `kit.conf` (`FX_KIT_CONF`).
+- **In a checkout, the kit is the checkout.** `build/kit.conf` names the
+  files of the checkout and of the spinel checkout.
+- **`make install` copies the kit.** The files of Fluxpinel go to
+  `dir/lib/fluxpinel/kit`, and the files of spinel go to
+  `dir/lib/fluxpinel/spinel`. The `kit.conf` of a build with `PREFIX`
+  names the copies. An install is 52 MB with the kit: the compiler of
+  spinel is 18 MB of it.
+- **No CRuby.** The interpreter runs the tools of the kit, as the second
+  stage of a bootstrap build does (section 3.3.11).
+- **A build with `EMBED=1` has no kit.** `xpin build` prints one line
+  there and exits with status 2.
+- `xpin doctor` tells whether the C compiler and `kit.conf` are there.
+
+### 3.3.15 xpin build
+
+`xpin build` makes the binary of the interpreter with the native part of
+a project. The settings are in the section `[fluxpinel]` of `spin.toml`:
+
+| Setting | Value |
+|---|---|
+| `aot` | The Ruby file that spinel compiles, with each file that it requires. |
+| `main` | A method such as `App.main`. The binary starts there, and takes no script. |
+| `on_stale` | `interpret`, `build` or `ask`, for `xpin run` (section 3.3.16). |
+| `notice` | `on` or `off`, for `xpin run`. |
+
+- **A Ruby program.** `src/xpin.c` gives the interpreter the command line
+  `lib/fluxpinel/xpin.rb PROG KIT_CONF build`. A row of `fx_xpin_cmds`
+  with the function `fx_xpin_ruby` is such a subcommand.
+- **The settings.** `lib/fluxpinel/xpin/settings.rb` reads the section
+  `[fluxpinel]` only. Each value is a string. A name that is not a setting
+  is an error, so a wrong spelling does not pass. spin does not read the
+  section.
+- **The steps.** They are the steps of `make host`: spinel compiles the
+  file of `aot` as a kernel, the tools write `entries.c` and `ivars.c`,
+  and the C compiler makes one binary. `main` is the entry of the kernel
+  (`--ext-entry`, `FX_KERNEL_MAIN`). Each class of the kernel is visible
+  by its name (`--ext-class all`).
+- **The packages.** `xpin build` runs `spin flags` of the kit in the
+  project first. spin finds the packages of `[dependencies]`, compiles
+  their C code and prints one line (`lib/fluxpinel/xpin/flags.rb`). The
+  line has three uses:
+  - spinel gets the line as it is, so the native part can require a
+    package. An unknown require is an error (`--strict-require`), as in
+    `spin build`.
+  - Each `--link` is an input of the link. A build with threads links
+    `x_mt.o` for the `x.o` that spin names. A bound function
+    (`ffi_func`) is then in the binary, where `dlsym` finds it.
+  - The `-I` directories go in `$LOAD_PATH` after `-I` and `RUBYLIB`
+    (`FX_XPIN_LOAD_PATH`), so the program can require a package.
+- **A project with no `aot`.** A package with C code is enough for a
+  build. The binary is the interpreter with the C code of the packages,
+  and it has no kernel. A project with no `aot` and no such package is
+  an error.
+- **The consent for a build step.** A package can declare a build step
+  of its own, and spin needs the consent of the user for it.
+  `xpin build --allow-native-build` gives the option to spin. spin asks
+  no question in `xpin build`: its input is `/dev/null`.
+- **The output.** It is in `build/xpin` of the project. spin keeps
+  `build` for output, so `spin clean` removes it.
+
+| File | Contents |
+|---|---|
+| `build/xpin/fluxpinel` | the binary |
+| `build/xpin/build.log` | the commands of the last build and their output |
+| `build/xpin/built` | the stamp of the kit, the settings, the line of `spin flags`, the start and the time of the build, and each source file of the kernel |
+| `build/xpin/work` | the files of the steps |
+| `build/xpin/building` | the build that runs now: its process, the time of its start and its step |
+| `build/xpin/failed` | the time of the start of the last build, when it failed |
+| `build/xpin/background.log` | the messages of a build that `xpin run` started |
+
+- **A file of the native part does not load again.** A program requires
+  a file that is also in the native part, so that it runs with no native
+  part too. In the binary, such a require runs nothing and answers
+  `false`. `xpin build` writes the list of the files of the project and
+  of its packages in the kernel (`sources.c`), and `fx_load_once` reads
+  it (`FX_KERNEL_SOURCES`). A library of spinel in the kernel is not in
+  the list: the interpreter has its own copy of it.
+- **The overflow mode is promote.** The interpreter alone promotes an
+  Integer to a Bignum (section 4.3). A binary of `xpin build` has the
+  same mode (`XPIN_INT_OVERFLOW`), for the interpreter and for the native
+  part, so a program gives the same Integer with and with no native
+  part.
+- **A failure.** A failure that the user can repair prints one message
+  and exits with status 1. A failed command shows the end of
+  `build/xpin/build.log`. The binary of an earlier build stays until a
+  build completes.
+- **The time.** A build takes about 35 seconds for a small native part.
+  The C compiler takes most of it: Fluxpinel and the kernel are one TU.
+  A build of a project with a record prints the time of the last build
+  first.
+- **The check.** `make test-xpin` runs `test/xpin.rb` on the projects of
+  `test/xpin`, with no `ruby` on `PATH`. It compares the output of the
+  binary with the output of CRuby. The projects `deps` and `depaot` use
+  the package `test/xpin/pkg/gauge`, which has C code. `make test-install`, `make test-dist`
+  and `make test-rbenv` run the same checks with the kit of an install.
+
+### 3.3.16 xpin run
+
+`xpin run [NAME] [-- ARG...]` runs the program of the project the
+fastest way that is ready (`lib/fluxpinel/xpin/run.rb`).
+
+- **The program.** It is `bin/NAME.rb`, as in `spin run`. `NAME` can be
+  absent when `bin` has one program. A project with `main` takes no
+  `NAME`: its program starts at that method.
+- **The check of the binary.** `lib/fluxpinel/xpin/record.rb` reads
+  `build/xpin/built`. The binary is up to date when all of these hold:
+  - the stamp of the kit is the one of the record,
+  - `aot` and `main` are those of the record,
+  - each source file of the record is there, and is not newer than the
+    start of the build,
+  - `spin.lock` is not newer than the end of the build.
+- **The cost of the check.** It runs no command and reads one file. A
+  run with a binary that is up to date starts in about 10 milliseconds.
+- **The stamp.** The stamp is the version of Fluxpinel, the revision of
+  spinel and the time of the file of the interpreter
+  (`lib/fluxpinel/xpin/kit.rb`). A new build or a new install of
+  Fluxpinel is a new file, so each binary of a project is old after it.
+
+| State of the project | What `xpin run` does |
+|---|---|
+| The binary is up to date. | It runs the binary. |
+| The binary is old or absent, `on_stale` is `interpret`. | It runs the program in the interpreter, and starts a build in the background. |
+| The binary is old or absent, `on_stale` is `build`. | It builds, then it runs the binary. |
+| The binary is old or absent, `on_stale` is `ask`. | It asks on a terminal. With no terminal, it does as `interpret`. |
+| The binary is old or absent, and a package has C code. | It builds, then it runs the binary. |
+| The project has no `aot` and no package with C code. | It runs the program in the interpreter. |
+
+- **A package with C code.** The interpreter alone does not have the C
+  code of a package, so the program cannot run there. `xpin run` builds
+  first for each value of `on_stale`.
+- **The packages of a run in the interpreter.** The interpreter gets
+  the `-I` directories of `spin flags`. `xpin run` calls spin only for a
+  project with a line in `[dependencies]`, and only when `spin.toml` or
+  `spin.lock` is newer than the line of the last call
+  (`build/xpin/work/spin.flags`).
+- **The notice.** One line on stderr tells why the binary does not run
+  and what runs. `notice = "off"` stops the line.
+- **A native program in the interpreter.** For a project with `main`,
+  the interpreter requires the file of `aot` and calls the method with
+  `ARGV`, as the binary does. `lib/fluxpinel.rb` gives the interpreter
+  `Fluxpinel.load`, `Fluxpinel.eval` and `Fluxpinel.call`, which the
+  binary has as C functions (section 5). `Fluxpinel.session` and
+  `Fluxpinel.feed` need a binary.
+- **The start.** `xpin run` calls `exec`, so the process of `xpin`
+  becomes the program. The exit status and the signals are those of the
+  program.
+
+### 3.3.17 The build in the background and xpin status
+
+`xpin run` starts a build and does not wait for it. `xpin status` shows
+the build. `lib/fluxpinel/xpin/state.rb` holds the two files of the
+state.
+
+- **One build at a time.** `xpin build` makes `build/xpin/building` with
+  an exclusive open, and deletes it at its end. A second `xpin build` of
+  the project fails with one message. A file of a process that is not
+  there does not count, so a build that a signal stopped does not block
+  the next one.
+- **The start of the build.** `xpin run` starts `xpin build --background`
+  through a shell that ends at once. The build is then not a child of
+  the program, and the program never waits for it. The build calls
+  `setsid`, so an interrupt at the terminal does not stop it. Its
+  messages are in `build/xpin/background.log`.
+- **The binary of a program that runs.** A build renames the new binary
+  over the old one. A program that runs the old binary keeps its file.
+- **A build that runs now.** `xpin run` starts no second build. With
+  `on_stale = "interpret"`, it runs the program in the interpreter. With
+  `on_stale = "build"`, it waits for the end of the build.
+- **A build that failed.** A build that fails writes
+  `build/xpin/failed`. `xpin run` starts no build while no Ruby file of
+  the project, `spin.toml` or `spin.lock` is newer than the start of
+  that build. The notice tells so. `xpin build` always builds, and a
+  build that completes deletes the file.
+- **The cost.** A build uses one CPU for its time, about 35 seconds,
+  while the program runs in the interpreter.
+
+`xpin status` prints one of these on stdout:
+
+| State | Output | Status |
+|---|---|---|
+| A build runs now. | its step, its time, and the time of the last build | 0 |
+| The last build failed. | the end of `build/xpin/build.log` | 1 |
+| The binary is up to date. | the time of the last build | 0 |
+| The binary is old. | the cause, as the notice of `xpin run` gives it | 0 |
+| The project has no build. | one line | 0 |
+
+### 3.3.18 xpin check
+
+`xpin check [--types] [FILE...]` shows the step of the project and what
+stops the next one (`lib/fluxpinel/xpin/check.rb`). It makes no binary.
+
+- **The run of spinel.** spinel writes the C of the native part only,
+  with the flags of `xpin build`. `--defer-refusals` makes it tell each
+  place that it refuses, and not only the first. `--warn-widen` makes it
+  tell each parameter and each return that takes the slow path. The C
+  compiler does not run, so a check takes less than a second.
+- **The files of the check.** They are in `build/xpin/check`. A check
+  does not touch the files of a build, so it runs while a build runs.
+- **The step.** The settings give it: no setting (step 0), packages only
+  (step 1), `aot` (step 2), `main` (step 4). Step 3 has no setting of
+  its own.
+- **The files of the native part.** The `#line` directives of the C name
+  them. The list has the files of the project and of its packages. A
+  library of spinel (`builtins/enumerable.rb`) or a file of the kit
+  (`kernel/fluxpinel.rb`) is in the C too, and is not in the list or in
+  the counts.
+- **The methods that the interpreter runs.** The check prints the list
+  of the last build (section 3.3.19), and tells when that build is old.
+- **A place that spinel refuses.** The line is `FILE:LINE: cause`. The
+  text of spinel after `: node` is for the developers of spinel, and the
+  check drops it.
+- **A file that spinel does not read.** A syntax error stops spinel
+  before it writes the C. The check prints the output of spinel as it
+  is.
+- **The parameters and returns with no type.** The check prints their
+  count, and `--types` prints each one. A method that spinel makes for
+  the table of `--ext-class` is not in the count.
+- **The Integers.** A binary of `xpin build` is in promote mode
+  (section 3.3.15). In that mode, an Integer of a parameter or a return
+  is a boxed value, with a type or with none, and `--warn-widen` tells
+  each one. One more run of spinel in raise mode tells the places that
+  have no type. The other places of the first run are the Integers, and
+  the check counts them apart.
+- **`FILE`.** spinel compiles each `FILE` alone, in place of the file of
+  `aot`. It is the check of a file before it goes into the native part.
+- **The status.** It is 1 when spinel refuses a place or does not read a
+  file.
+
+### 3.3.19 The fill of the kernel
+
+The interpreter of a binary calls a method of a native class through the
+table of `--ext-class` (section 3.6). The table does not serve each
+method:
+
+- A method with an optional keyword parameter has no row.
+- A method whose keyword parameters are all required has a row, and the
+  row takes the keywords as one positional Hash.
+- A private method has no row.
+
+A binary of `xpin build` fills these in. Its interpreter defines each
+such method from the source, and runs it on the native object.
+
+- **Fill mode.** Before the main program, the binary reads each file of
+  `fx_kernel_sources` once more (`fx_fill_kernel`, `src/load.c`). In fill
+  mode, the statements of the top level and of a class body do only
+  this (`fx_fill_stmts`, `src/walk.c`):
+  - A `class`, a `module` or a `class << self` enters a class that the
+    kernel has. Fill mode makes no class.
+  - A `def` defines the method when the table does not serve it.
+  - `private`, `public`, `protected` and `module_function` take effect,
+    with no argument, with a `def`, or with the names of filled methods.
+- **What fill mode does not run.** Each other statement has its effect
+  in the kernel already: a constant, an `attr_reader`, a `require`, a
+  call at the top level. A second run in the interpreter would repeat
+  it.
+- **What a filled method does.** It calls the native methods of the
+  object through the table, and other filled methods. It reads an
+  instance variable through the table of the default `inspect`
+  (section 5.1).
+- **A write of an instance variable.** The interpreter has no conversion
+  to the C type of the field. A write on a native object raises
+  `NotImplementedError`. A filled method that writes one is in the list
+  with a note.
+- **`initialize` with a keyword parameter.** `new` of the class has no
+  row that works, so the interpreter cannot make an object of the class.
+  Native code makes one as before. The list has a line for the class.
+- **Two copies of a private method.** Native code calls the native
+  copy. A filled method calls the copy of the interpreter. The source is
+  the same.
+- **The files at run time.** The fill reads the source files, so they
+  must be there when the binary runs. A file that is not there is left
+  out, and a call of its methods raises `NoMethodError`.
+- **The list.** With `FLUXPINEL_FILLS` in the environment, the binary
+  prints the filled methods and exits. `xpin build` runs the new binary
+  that way and keeps the output in `build/xpin/fills`
+  (`lib/fluxpinel/xpin/fills.rb`). It prints the count, and `xpin check`
+  prints the list.
+- **The cost.** The binary parses the files of the native part at each
+  start. A start takes about 4 milliseconds with a native part of two
+  small files.
+- **`make host`.** A host build of the Makefile has no
+  `fx_kernel_sources`, and no fill.
+
+### 3.3.20 xpin init, xpin add and xpin console
+
+- **`xpin init` and `xpin add`.** The spin of the build kit does the
+  work (`lib/fluxpinel/xpin/spin.rb`), so `spin.toml` and `spin.lock`
+  are those of spin, and the messages of spin show as they are.
+  - `xpin init` runs `spin init`, which writes `spin.toml`. It then adds
+    the settings of `[fluxpinel]` as comments. A project with no setting
+    is at step 0, so no setting is active.
+  - `xpin add NAME` runs `spin add NAME` with the same options
+    (`--version`, `--git`, `--ref`, `--path`, `--features`). A package
+    of the index needs the network.
+- **`xpin console [-- ARG...]`.** It starts IRB in place of the program
+  (`lib/fluxpinel/xpin/console.rb`, a subclass of the class of
+  `xpin run`). The decision is the one of `xpin run` (section 3.3.16):
+  the same check of the binary, the same `on_stale`, the same notice and
+  the same build in the background.
+  - With a binary that is up to date, IRB runs in the binary (`--irb`),
+    and the classes of the native part are native code.
+  - In the interpreter, the file of `aot` loads first (`-r`), so the
+    same classes are there as Ruby.
+  - `ARG` is an option of IRB.
+- **The check.** `test/xpin.rb` runs the three commands. A session of
+  IRB reads its lines from stdin there.
 
 ### 3.4 User classes
 
@@ -1066,9 +1551,9 @@ by name. `make host` passes `KERNEL_EXT_CLASS`, which is `all` by default.
 - **`new`.** `new` of a class of the kernel is a singleton method of the
   table, so a script makes an object of the kernel. `Method#arity` of it
   is -1, as `Class#new` has in CRuby. A class with no row of `new`
-  (`docs/spin.md` of spinel names them) and `allocate` are a gap. A class
-  of the script under a class of the kernel inherits the methods and has
-  no row, so a call of one is a gap too.
+  (`docs/spin.md` of spinel names them) and `allocate` raise
+  `NotImplementedError`. A class of the script under a class of the
+  kernel inherits the methods and has no row, so a call of one is a gap.
 - **A block.** A script passes a block to a method that takes one (the
   rows of `block` 1). The kernel gets a Proc of the runtime, and the Proc
   yields to the block under the walker lock (`fx_extm_invoke_block`).
@@ -1121,7 +1606,8 @@ same program runs there for the answer of a test.
 ### 3.6.6 Limits of the exports
 
 - A method with a keyword parameter has no row in the table, so a script
-  does not call it by name.
+  does not call it by name. A binary of `xpin build` fills such a method
+  in from its source (section 3.3.19).
 - `--ext-class all` makes each public method a root of the program.
   spinel can then refuse a program that it compiles with no flag. Name
   the classes in that case (`KERNEL_EXT_CLASS`, see section 5.4.5).
@@ -1182,23 +1668,45 @@ and the C compiler. `make regress` skips this part:
   a test no longer gives the CRuby answer.
 - The run takes about 10 seconds, so it can follow each change of spinel.
 
-### 4.2 The gems of IRB
+### 4.2 The libraries of IRB
 
-The goal of these two checks is IRB on Fluxpinel. The gems come from the
-CRuby that runs make.
+IRB, Reline, rdoc, did_you_mean and the Ruby library of prism are pure
+Ruby. Fluxpinel runs a copy of each at a fixed version, and reads no file
+of a CRuby.
+
+- **The versions.** `IRB_LIBS` names irb, reline, rdoc and did_you_mean:
+  the version of each and the SHA-256 of its `.gem` file. `make libs`
+  (`tools/fetch_libs.rb`) fetches each file from rubygems.org into
+  `deps/libs`. It stops when a checksum is not the one of `IRB_LIBS`.
+- **prism.** spinel fetches the whole gem of prism into `vendor/prism`,
+  and Fluxpinel links the C library of that directory. `make libs` copies
+  `lib` and `include` of that directory to `deps/libs/prism`. The Ruby
+  library and the C library are then one version at each pin.
+- **One copy of the parser.** `patches/prism_ffi.patch` changes
+  `lib/prism/ffi.rb` of the copy. The file then reads the C functions of
+  prism from the process that runs it (`FFI::CURRENT_PROCESS`), not from
+  a shared library. The binary exports these functions.
+- **The load path.** `tools/gem_dirs.rb` writes the lib directories of
+  the five libraries to `build/gem_dirs.h`. Every program has them at the
+  end of `$LOAD_PATH`. `GEM_DIRS_FIRST` names directories that come
+  before them.
+
+Three checks keep IRB right on Fluxpinel.
 
 - **The gem oracle.** `make gem-oracle` runs `tools/gem_oracle.rb`. It
-  loads each entry file of the packages of spinel, and each file of the
-  gems that IRB needs (reline, irb, prism, rdoc), under Fluxpinel. A file
+  loads each entry file of the packages of spinel, and each file of
+  reline, irb, prism and rdoc in `deps/libs`, under Fluxpinel. A file
   that CRuby cannot load alone is skipped. The report
   (`build/gem_oracle/report.md`) gives the first failure of each item, and
   groups the failures by reason.
 - **The sessions.** A file that loads can still give a wrong answer. `make
   test` runs `test/irb.rb`: each session in `test/irb` is the input of an
-  IRB with no terminal. The test runs it under the IRB of CRuby and under
-  `fluxpinel --irb`, and compares the output. It reads an address and a
-  measured time as equal, and drops each line of a backtrace after the
-  first. A session holds only the lines that give the same output.
+  IRB with no terminal. The test runs it under CRuby and under
+  `fluxpinel --irb`, with the files of `deps/libs` on the two sides (prism
+  is the one of CRuby on its side), and compares the output. It reads an
+  address and a measured time as equal, and drops each line of a
+  backtrace after the first. A session holds only the lines that give the
+  same output.
 - **The terminal.** A session with no terminal does not use the line
   editor of Reline. `make test` also runs `test/irb_tty.rb`, which starts
   `fluxpinel --irb` on a pseudo terminal and types as a user does. It
@@ -1226,6 +1734,8 @@ where an Integer goes. A host build is different. The mode is a macro of
 mode (`HOST_INT_OVERFLOW`). The C code of the kernel also has the shape
 of its mode: in raise mode, a local of spinel is a machine integer with no
 room for a Bignum. The default there is raise, the default of spinel.
+A binary of `xpin build` is a host build in promote mode
+(section 3.3.15).
 
 ### 4.4 A defect only Fluxpinel reaches
 
@@ -1303,7 +1813,7 @@ owns the socket, and gives each line to the session.
 - `fluxpinel --console` runs a session on stdin. `kernel/fluxpinel_cruby.rb`
   gives the same session under CRuby, and `test/console.rb` compares the
   two.
-- `--irb` and `--irb-port PORT` run IRB of the gems of CRuby in place of
+- `--irb` and `--irb-port PORT` run IRB (section 4.2) in place of
   this console: on the terminal, or on each telnet connection to the
   running program (`lib/fluxpinel/remote_irb.rb`, and the README).
 
@@ -1629,8 +2139,9 @@ of a host build.
   second (`src/walk.c`). CRuby raises there too; that needs the runtime.
 - **Tests.** minitest runs: `require "minitest/autorun"` runs the tests
   of a file at the exit. Fluxpinel has no RubyGems, so `-I` names the
-  directory of a gem, except for the gems of the build (irb, reline,
-  prism, rdoc), which every program has at the end of `$LOAD_PATH`.
+  directory of a gem, except for the libraries of the build (irb, reline,
+  prism, rdoc, did_you_mean), which every program has at the end of
+  `$LOAD_PATH`.
 
 ### 5.5.2 Deployment: a host build
 

@@ -1,6 +1,12 @@
 # The cases of test/cli.rb. Each one runs in test/cli.
 
+require "rbconfig"
 require "tmpdir"
+
+# the version of irb in IRB_LIBS, and the directories of the CRuby that
+# runs the cases: its prefix and the gems of the user
+IRB_VERSION = File.read(File.expand_path("../../IRB_LIBS", __dir__))[/^irb (\S+)/, 1]
+CRUBY_DIRS = [RbConfig::CONFIG["prefix"], Gem.user_dir].freeze
 
 DESCRIPTION = /\Afluxpinel \d+ \(spinel \h+, ruby \d+\.\d+\.\d+\) \[[^\]]+\]\n/
 
@@ -40,13 +46,13 @@ CLI_CASES = [
   { args: ["-Iother", "-e", "p $LOAD_PATH.first(3).map { |d| File.basename(d) }"],
     env: { "RUBYLIB" => "lib:#{File.expand_path('lib', __dir__)}" } },
   { args: ["-e", "p $LOAD_PATH.first == File.expand_path('lib')"], env: { "RUBYLIB" => "lib" } },
-  # the gems of the build (build/gem_dirs.h) come last in $LOAD_PATH, for
-  # every program and not only --irb: a program requires reline with no
-  # RUBYLIB, and a copy of -I or RUBYLIB comes first
+  # the libraries of the build (build/gem_dirs.h) come last in $LOAD_PATH,
+  # for every program and not only --irb: a program requires reline with
+  # no RUBYLIB, and a copy of -I or RUBYLIB comes first
   { args: ["-e", "require 'reline'; puts Reline.name"], env: { "RUBYLIB" => nil }, out: /\AReline\n\z/ },
   { args: ["-Ifake_reline", "-e", "require 'reline'; p Reline::FAKE"], env: { "RUBYLIB" => nil } },
   { args: ["-e", "require 'reline'; p Reline::FAKE"], env: { "RUBYLIB" => "fake_reline" } },
-  # --irb: the IRB of CRuby on stdin; the arguments after it are its
+  # --irb: IRB on stdin; the arguments after it are its
   # options, and HOME keeps the history out of the home of the user
   { args: ["--irb", "-f", "--nocolorize", "--noprompt"], stdin: "1 + 1\n[$0, ARGV]\nrequire 'greet'\nGreet.hi\n",
     env: { "HOME" => Dir.tmpdir, "RUBYLIB" => "lib" }, out: /^2\n.*^\["irb", \[\]\]\n.*^true\n.*^"hi"\n+\z/m },
@@ -70,9 +76,14 @@ CLI_CASES = [
   { args: ["-e", "begin; exec('true', 3 => [:child, :out]); rescue ArgumentError => e; puts e.message; end"] },
   # spawn and system take a descriptor past 2 too (fx_spawn_fork), as exec does
   { args: ["-e", "system('sh', '-c', 'echo three >&3', 3 => $stdout); p $?.exitstatus"] },
-  # an irb that parses with ripper: --irb names the gems and `make gems`
+  # an irb that parses with ripper: --irb names the libraries and `make libs`
   { args: ["-Iold_irb", "--irb"], out: /\A\z/, status: 1,
-    stderr: /\Afluxpinel: IRB does not load \(cannot load such file -- ripper\)\.\n.*irb \(1\.18 or later\).*`make gems`/m },
+    stderr: /\Afluxpinel: IRB does not load \(cannot load such file -- ripper\)\.\n.*irb \(1\.18 or later\).*`make libs`/m },
+  # the irb of the build is the one of IRB_LIBS, and no directory of
+  # $LOAD_PATH is one of CRuby
+  { args: ["-e", "require 'irb'; puts IRB::VERSION"], env: { "RUBYLIB" => nil }, out: /\A#{Regexp.escape(IRB_VERSION)}\n\z/ },
+  { args: ["-e", "p $LOAD_PATH.count { |d| ENV['CRUBY_DIRS'].split(':').any? { |c| d.start_with?(c) } }"],
+    env: { "RUBYLIB" => nil, "CRUBY_DIRS" => CRUBY_DIRS.join(":") }, out: /\A0\n\z/ },
   # --irb-port: the program itself is the telnet client of its listener.
   # The case needs a Reline that runs on a socket (GEM_DIRS_FIRST of the
   # Makefile names its lib directory).
@@ -134,4 +145,29 @@ CLI_CASES = [
   { args: ["-ve", "p $VERBOSE"], out: /#{DESCRIPTION}true\n\z/ },
   { args: ["-h"], out: /\AUsage: fluxpinel / },
   { args: ["--help"], out: /\AUsage: fluxpinel / },
+  # the names of the command (src/xpin.c). ruby has no subcommand: a first
+  # argument is the file of the program
+  { as: "ruby", args: ["build", "a"] },
+  { as: "ruby", args: ["-e", "p [$0, ARGV]", "doctor"] },
+  { as: "ruby", args: ["help"], err: true },
+  # fluxpinel and xpin: the name of a subcommand is the subcommand, and
+  # any other first argument is the file or an option
+  { args: ["doctor"], out: /\A(ok|missing) +cc\nok +build kit\n\z/ },
+  { as: "xpin", args: ["doctor"], out: /\A(ok|missing) +cc\nok +build kit\n\z/ },
+  { as: "xpin", args: ["doctor"], env: { "PATH" => "/nonexistent" }, out: /\Amissing +cc\nok +build kit\n\z/, status: 1 },
+  { as: "xpin", args: ["help"], out: /\AUsage: xpin COMMAND .*^  build +[^(\n]*$.*^  run +[^(\n]*$.*^  check +[^(\n]*$.*^  status +[^(\n]*$.*^  console +[^(\n]*$.*^  doctor +/m },
+  { as: "xpin", args: ["help"], out: /\A(?!.*not available yet)/m },
+  { args: ["help"], out: /\AUsage: fluxpinel COMMAND / },
+  # build is a Ruby program (lib/fluxpinel/xpin.rb); test/xpin.rb has its
+  # cases. The directory of the cases has no spin.toml.
+  { as: "xpin", args: ["build"], out: /\A\z/, status: 1, stderr: /\Axpin: no spin\.toml in / },
+  { args: ["build"], out: /\A\z/, status: 1, stderr: /\Afluxpinel: no spin\.toml in / },
+  { args: ["console"], out: /\A\z/, status: 1, stderr: /\Afluxpinel: no spin\.toml in / },
+  { as: "xpin", args: ["./build", "a"], out: /\A\[:the_file_build, \["a"\]\]\n\z/ },
+  { as: "xpin", args: ["--", "build"], out: /\A\[:the_file_build, \[\]\]\n\z/ },
+  { as: "xpin", args: ["-e", "p ARGV", "build"], out: /\A\["build"\]\n\z/ },
+  { as: "xpin", args: ["args.rb", "build"] },
+  # irb: the same as --irb
+  { as: "irb", args: ["-f", "--nocolorize", "--noprompt"], stdin: "1 + 1\n[$0, ARGV]\n",
+    env: { "HOME" => Dir.tmpdir }, out: /^2\n.*^\["irb", \[\]\]\n/m },
 ].freeze

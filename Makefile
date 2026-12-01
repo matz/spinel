@@ -1,9 +1,11 @@
 # Fluxpinel: an interpreter on the spinel runtime.
 #
 #   make deps   fetch spinel at the commit in SPINEL_COMMIT into deps/spinel
-#               and build it
-#   make gems   install the gems of the Gemfile (IRB and the gems of the
-#               tests) and build the shared library of the prism gem
+#               and build it, then make libs
+#   make libs   fetch the Ruby libraries of --irb at the versions of
+#               IRB_LIBS into deps/libs
+#   make gems   install the gems of the Gemfile, which the tests need,
+#               into the Ruby that runs make
 #   make        build build/fluxpinel
 #   make test   run test/*.rb under CRuby and Fluxpinel and compare, once as is
 #               and once under the GC stress and verify modes of spinel, and
@@ -17,9 +19,30 @@
 #   make test-embed
 #               build with the libraries in the binary (EMBED=1) and run
 #               the tests on that build
+#   make install PREFIX=dir
+#               build for dir and put the command and its files there
+#   make test-install
+#               install into build/install/prefix and check the result
+#   make pregen write the files that only a CRuby makes to pregen/, for a
+#               build with no CRuby (BOOTSTRAP=1)
+#   make test-bootstrap
+#               build with BOOTSTRAP=1 and no ruby on PATH, and check the
+#               result
+#   make dist   write the source archive build/dist/fluxpinel-VERSION.tar.gz,
+#               which builds with no git, no CRuby and no network
+#   make test-dist
+#               make the archive, install from it with no ruby, git or
+#               curl on PATH, and check the result
+#   make rbenv-def
+#               write the definition of this version for ruby-build to
+#               share/ruby-build, from the archive of make dist
+#   make test-rbenv
+#               install with ruby-build from the archive and the
+#               definition, and check the result
 #   make gem-oracle
-#               load the packages of spinel and the files of the gems of IRB
-#               under Fluxpinel, and report the first failure of each
+#               load the packages of spinel and the files of the libraries
+#               of --irb under Fluxpinel, and report the first failure of
+#               each
 #   make optcarrot
 #               run optcarrot under CRuby and Fluxpinel and compare the
 #               checksums (OPTCARROT_FRAMES=n for a short run)
@@ -48,6 +71,18 @@ DEPS_SPINEL = $(CURDIR)/deps/spinel
 SPINEL ?= $(DEPS_SPINEL)
 SPINEL_URL ?= https://github.com/matz/spinel.git
 SPINEL_COMMIT := $(shell cat SPINEL_COMMIT)
+# A source archive (make dist) has the file .fluxpinel-dist, which holds
+# the commit of its spinel source. A build there has no git and no CRuby:
+# it is a bootstrap build, it builds the spinel of deps/spinel first
+# (SPINEL_BUILT), and it reads the commit from the file.
+DIST_MARK := $(wildcard .fluxpinel-dist)
+ifneq ($(DIST_MARK),)
+SPINEL_PIN = 0
+BOOTSTRAP ?= 1
+SPINEL_BUILT = $(SPINEL)/.fluxpinel-built
+else
+SPINEL_BUILT =
+endif
 SPINEL_PIN ?= 1
 ifeq ($(SPINEL_PIN),1)
 ifeq ($(filter deps gems clean upgrade_spinel,$(MAKECMDGOALS)),)
@@ -61,6 +96,32 @@ endif
 endif
 CC ?= cc
 BUILD = build
+# RUBY runs the tools of the build (tools/*.rb). It is the ruby of PATH,
+# or the first stage of a bootstrap build.
+#
+# BOOTSTRAP=1 builds with no CRuby, in two stages (docs/design.md, the
+# build with no CRuby):
+#
+#   1. $(BUILD)/stage1/fluxpinel, a Fluxpinel with no FFI, from the files
+#      of PREGEN (make pregen): the files that only a CRuby makes, and the
+#      off.flags of the machine that made them.
+#   2. $(BUILD)/fluxpinel. The first stage is its RUBY: it makes off.flags,
+#      native.flags and gem_dirs.h for this machine.
+#
+# The first stage is a make of its own with BOOTSTRAP=stage1.
+BOOTSTRAP ?= 0
+PREGEN = pregen
+STAGE1 = $(BUILD)/stage1
+ifeq ($(BOOTSTRAP),0)
+RUBY ?= ruby
+RUBY_DEP =
+else ifeq ($(BOOTSTRAP),stage1)
+RUBY = false
+RUBY_DEP =
+else
+RUBY = $(STAGE1)/fluxpinel
+RUBY_DEP = $(STAGE1)/fluxpinel
+endif
 # The integer overflow mode of spinel: RAISE, WRAP or PROMOTE. It is a
 # macro of spinel_rt.h, so one binary has one mode.
 # INT_OVERFLOW is the mode of Fluxpinel alone. PROMOTE is the semantics of
@@ -102,8 +163,16 @@ endif
 # spinel gives a program (RUBY_VERSION and its kin) come from the spinel
 # source (tools/engine_flags.rb).
 FX_VERSION := $(shell cat VERSION)
+ifneq ($(DIST_MARK),)
+FX_SPINEL_REV := $(shell cut -c1-9 .fluxpinel-dist)
+else
 FX_SPINEL_REV := $(shell git -C $(SPINEL) rev-parse --short=9 HEAD 2>/dev/null)
-FX_ENGINE_FLAGS := $(if $(wildcard $(SPINEL)/src/analyze.h),$(shell ruby tools/engine_flags.rb $(SPINEL)))
+endif
+ifeq ($(BOOTSTRAP),0)
+FX_ENGINE_FLAGS := $(if $(wildcard $(SPINEL)/src/analyze.h),$(shell $(RUBY) tools/engine_flags.rb $(SPINEL)))
+else
+FX_ENGINE_FLAGS := $(shell cat $(PREGEN)/engine.flags)
+endif
 # The Ruby files of the libraries: the packages and the builtins of spinel,
 # and lib/ of Fluxpinel. EMBED=0 reads them from these directories, whose
 # paths go in the binary, so the binary runs on a machine that has them.
@@ -114,22 +183,52 @@ FX_ENGINE_FLAGS := $(if $(wildcard $(SPINEL)/src/analyze.h),$(shell ruby tools/e
 # EMBED_EXTRA adds directories of a program under EMBED=1, as NAME=DIR
 # pairs: DIR/a/b.rb is /@fluxpinel/NAME/a/b.rb in the binary, for a require
 # or a load of that path. Each .rb file under DIR goes in.
+#
+# PREFIX is the directory of an install (make install). A build with
+# PREFIX reads the files from the directory that make install fills,
+# FX_HOME, and not from the checkout: the binary runs with no checkout.
+# One build directory has one PREFIX (the file prefix_mode).
 EMBED ?= 0
 EMBED_EXTRA ?=
+PREFIX ?=
+FX_HOME = $(PREFIX)/lib/fluxpinel
 EMBED_DIRS = packages=$(SPINEL)/packages builtins=$(SPINEL)/builtins lib=lib
 ifeq ($(EMBED),1)
 LIB_DIR_FLAGS = -DFX_EMBED -DFX_PACKAGES_DIR='"/@fluxpinel/packages"' \
          -DFX_BUILTINS_DIR='"/@fluxpinel/builtins"' -DFX_LIB_DIR='"/@fluxpinel/lib"'
 EMBED_INC = $(BUILD)/embed.inc
+else ifneq ($(PREFIX),)
+LIB_DIR_FLAGS = -DFX_PACKAGES_DIR='"$(FX_HOME)/spinel/packages"' \
+         -DFX_BUILTINS_DIR='"$(FX_HOME)/spinel/builtins"' -DFX_LIB_DIR='"$(FX_HOME)/lib"' \
+         -DFX_KIT_CONF='"$(KIT_CONF)"'
+EMBED_INC =
 else
 LIB_DIR_FLAGS = -DFX_PACKAGES_DIR='"$(SPINEL)/packages"' -DFX_BUILTINS_DIR='"$(SPINEL)/builtins"' \
-         -DFX_LIB_DIR='"$(CURDIR)/lib"'
+         -DFX_LIB_DIR='"$(CURDIR)/lib"' -DFX_KIT_CONF='"$(KIT_CONF)"'
 EMBED_INC =
+endif
+# The build kit: the files that `xpin build` needs to make a binary of the
+# interpreter with a native part (docs/design.md, the build kit). They are
+# the compiler of spinel, its runtime, the source of Fluxpinel and the
+# files that this make generates. KIT_CONF names each one, and the path of
+# KIT_CONF goes in the binary. In a checkout the kit is the checkout and
+# the spinel of SPINEL. make install copies the kit to FX_HOME, and a build
+# with PREFIX names the copies. A build with EMBED=1 has no kit.
+ifneq ($(PREFIX),)
+KIT = $(FX_HOME)/kit
+KIT_SPINEL = $(FX_HOME)/spinel
+KIT_GEN = $(KIT)/gen
+KIT_CONF = $(KIT)/kit.conf
+else
+KIT = $(CURDIR)
+KIT_SPINEL = $(SPINEL)
+KIT_GEN = $(CURDIR)/$(BUILD)
+KIT_CONF = $(CURDIR)/$(BUILD)/kit.conf
 endif
 # The runtime of spinel holds a String as its handle (SP_ONE_STRING).
 BASE_CFLAGS = -O2 -g -std=gnu11 -ffp-contract=off -DSP_ONE_STRING $(RT_CFLAGS) \
          $(LIB_DIR_FLAGS) -DFX_FFI=$(FFI) \
-         -DFX_VERSION='"$(FX_VERSION)"' -DFX_SPINEL_REV='"$(FX_SPINEL_REV)"' $(FX_ENGINE_FLAGS) $(FX_HOOK_LIB) \
+         -DFX_VERSION='"$(FX_VERSION)"' -DFX_SPINEL_REV='"$(FX_SPINEL_REV)"' $(FX_ENGINE_FLAGS) $(FX_HOOK_LIB) $(FX_EXT_KW) \
          -Isrc -I$(BUILD) -I$(SPINEL)/lib -I$(SPINEL)/lib/regexp -I$(SPINEL)/vendor/prism/include
 CFLAGS = $(BASE_CFLAGS) -DSP_INT_OVERFLOW_MODE_$(INT_OVERFLOW)
 # spinel 268fb1885 moved the coerce and <=> hooks into the runtime library
@@ -138,6 +237,13 @@ CFLAGS = $(BASE_CFLAGS) -DSP_INT_OVERFLOW_MODE_$(INT_OVERFLOW)
 # src/array.c); one from before has only the unit's. Read off the header.
 # The flag is in BASE_CFLAGS, so the host build has it too (HOST_CFLAGS).
 FX_HOOK_LIB := $(if $(shell grep -l sp_user_coerce_hook_lib $(SPINEL)/lib/spinel_rt.h 2>/dev/null),-DFX_HOOK_LIB)
+# A spinel whose table of --ext-class has the rows of the methods with
+# keyword parameters, and the entry sp_ext_send_kw for them (the compiler
+# writes the entry into each kernel). With it, the walker gives the
+# keywords of a call to the kernel (src/host.c), and the fill leaves such
+# a method to its row (src/walk.c). The flag is in BASE_CFLAGS, so the
+# host build and the build kit have it. Read off the source of the compiler.
+FX_EXT_KW := $(if $(shell grep -l sp_ext_send_kw $(SPINEL)/src/codegen.c 2>/dev/null),-DFX_EXT_KW)
 HOST_CFLAGS = $(BASE_CFLAGS) -DSP_INT_OVERFLOW_MODE_$(HOST_INT_OVERFLOW)
 # macOS: crypt(3) is in libSystem, with no libcrypt to name, and Homebrew
 # keeps libffi and OpenSSL out of the default paths (keg-only). Their
@@ -155,20 +261,71 @@ BREW_PREFIXES := $(sort $(wildcard $(foreach f,libffi openssl@3 openssl,$(shell 
 ifneq ($(BREW_PREFIXES),)
 export CPATH := $(subst $(space),:,$(addsuffix /include,$(BREW_PREFIXES)))$(if $(CPATH),:$(CPATH))
 export LIBRARY_PATH := $(subst $(space),:,$(addsuffix /lib,$(BREW_PREFIXES)))$(if $(LIBRARY_PATH),:$(LIBRARY_PATH))
+# `xpin build` runs the compiler with the same two (kit.conf)
+KIT_CPATH = $(CPATH)
+KIT_LIBRARY_PATH = $(LIBRARY_PATH)
 endif
 else
 CRYPT_LIBS = -lcrypt
 endif
 LIBS = $(RT_ARCHIVE) $(SPINEL)/build/libprism.a -lm $(CRYPT_LIBS) $(RT_LIBS) $(FFI_LIBS)
 
-all: $(BUILD)/fluxpinel
+# The other names of the command (src/xpin.c): links to the binary.
+NAMES = $(BUILD)/ruby $(BUILD)/irb $(BUILD)/xpin
+
+all: $(BUILD)/fluxpinel $(NAMES) $(BUILD)/kit.conf
+
+# kit.conf: a line `name=value` for each thing that `xpin build` reads
+# (lib/fluxpinel/xpin/kit.rb). cflags and libs are the flags of a host
+# build, with the paths of the kit. They go to the recipe through the
+# environment, because they have quotes. The file changes only when a
+# value changes.
+#
+# XPIN_INT_OVERFLOW is the integer overflow mode of a binary of
+# `xpin build`, for the interpreter and the native part. PROMOTE is the
+# mode of the interpreter alone (INT_OVERFLOW), so a program gives the
+# same Integer with and with no native part.
+XPIN_INT_OVERFLOW ?= PROMOTE
+KIT_OVERFLOW = $(shell echo $(XPIN_INT_OVERFLOW) | tr A-Z a-z)
+export FX_KIT_CFLAGS = $(subst -Isrc ,-I$(KIT)/src ,$(subst -I$(BUILD) ,-I$(KIT_GEN) ,$(subst $(SPINEL)/,$(KIT_SPINEL)/,$(BASE_CFLAGS)))) \
+  -DSP_INT_OVERFLOW_MODE_$(XPIN_INT_OVERFLOW)
+export FX_KIT_LIBS = $(subst $(SPINEL)/,$(KIT_SPINEL)/,$(LIBS))
+$(BUILD)/kit.conf: FORCE
+	@mkdir -p $(BUILD)
+	@{ printf 'stamp=%s\n' '$(FX_VERSION) $(FX_SPINEL_REV)'; \
+	   printf 'cc=%s\n' '$(CC)'; \
+	   printf 'cflags=%s\n' "$$FX_KIT_CFLAGS"; \
+	   printf 'libs=%s\n' "$$FX_KIT_LIBS"; \
+	   printf 'off_flags=%s\n' '$(KIT_GEN)/off.flags'; \
+	   printf 'native_flags=%s\n' '$(if $(NATIVE_FLAGS),$(KIT_GEN)/native.flags)'; \
+	   printf 'spinel=%s\n' '$(KIT_SPINEL)/bin/spinel'; \
+	   printf 'spin=%s\n' '$(KIT_SPINEL)/bin/spin'; \
+	   printf 'src=%s\n' '$(KIT)/src'; \
+	   printf 'tools=%s\n' '$(KIT)/tools'; \
+	   printf 'kernel=%s\n' '$(KIT)/kernel'; \
+	   printf 'overflow=%s\n' '$(KIT_OVERFLOW)'; \
+	   printf 'cpath=%s\n' '$(KIT_CPATH)'; \
+	   printf 'library_path=%s\n' '$(KIT_LIBRARY_PATH)'; } > $@.tmp
+	@cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
+
+$(NAMES): $(BUILD)/fluxpinel
+	ln -sf fluxpinel $@
 
 # The generator includes the table and the traits of the spinel source, so
 # a change there regenerates the wrappers.
 SPINEL_TABLES = $(SPINEL)/src/builtin_ops.c $(SPINEL)/src/builtin_ops.h $(SPINEL)/src/types.c \
                 $(SPINEL)/src/types.h $(wildcard $(SPINEL)/src/*.inc)
 
-$(BUILD)/bop_gen: tools/bop_gen.c tools/bop_gen_decls.h $(SPINEL_TABLES) SPINEL_COMMIT
+# A source archive builds its spinel first, with a make of its own: the
+# variables of this make (BUILD, PREFIX) are not the ones of spinel.
+SPINEL_JOBS ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+ifneq ($(SPINEL_BUILT),)
+$(SPINEL_BUILT):
+	MAKEFLAGS= $(MAKE) -C $(SPINEL) -j$(SPINEL_JOBS)
+	touch $@
+endif
+
+$(BUILD)/bop_gen: tools/bop_gen.c tools/bop_gen_decls.h $(SPINEL_TABLES) SPINEL_COMMIT | $(SPINEL_BUILT)
 	mkdir -p $(BUILD)
 	$(CC) -std=gnu11 -include stdarg.h -include builtin_names.h -include tools/bop_gen_decls.h \
 	  -I$(SPINEL)/src -o $@ $< \
@@ -177,37 +334,90 @@ $(BUILD)/bop_gen: tools/bop_gen.c tools/bop_gen_decls.h $(SPINEL_TABLES) SPINEL_
 $(BUILD)/bop_gen_out.c: $(BUILD)/bop_gen
 	$(BUILD)/bop_gen $@ $(BUILD)/manifest.tsv
 
-# off.flags turns off each wrapper that does not compile or link.
-$(BUILD)/off.flags: $(BUILD)/bop_gen_out.c tools/bop_report.rb
-	SPINEL=$(SPINEL) RT_ARCHIVE=$(RT_ARCHIVE) RT_CFLAGS="$(RT_CFLAGS)" RT_LIBS="$(RT_LIBS)" \
-	  ruby tools/bop_report.rb $(BUILD) > $(BUILD)/bop_report.txt
+# The first stage of a bootstrap build: the RUBY of the second stage.
+$(STAGE1)/fluxpinel: | $(SPINEL_BUILT)
+	$(MAKE) BUILD=$(STAGE1) BOOTSTRAP=stage1 FFI=0 EMBED=0 PREFIX= GEM_DIRS_FIRST= $(STAGE1)/fluxpinel
 
-# gem_dirs.h names the lib directories of the gems of --irb on this
-# machine. The header changes only when the directories change, so a
-# newer gem relinks and nothing else does. GEM_DIRS_FIRST names
-# directories that come before the gems' (a checkout of Reline).
+# off.flags turns off each wrapper that does not compile or link. The
+# first stage takes the list of PREGEN.
+ifeq ($(BOOTSTRAP),stage1)
+$(BUILD)/off.flags: $(PREGEN)/off.flags
+	mkdir -p $(BUILD)
+	cp $< $@
+else
+$(BUILD)/off.flags: $(BUILD)/bop_gen_out.c tools/bop_report.rb | $(RUBY_DEP)
+	SPINEL=$(SPINEL) RT_ARCHIVE=$(RT_ARCHIVE) RT_CFLAGS="$(RT_CFLAGS)" RT_LIBS="$(RT_LIBS)" \
+	  $(RUBY) tools/bop_report.rb $(BUILD) > $(BUILD)/bop_report.txt
+endif
+
+# gem_dirs.h names the lib directories of the libraries of --irb, which
+# make libs puts in IRB_LIBS_DIR. The header changes only when the
+# directories change. GEM_DIRS_FIRST names directories that come before
+# them (a checkout of Reline). A build with PREFIX names the copies that
+# make install puts in FX_HOME/libs.
 IRB_GEMS = irb reline prism rdoc did_you_mean
+IRB_LIBS_DIR ?= $(CURDIR)/deps/libs
 GEM_DIRS_FIRST ?=
-$(BUILD)/gem_dirs.h: tools/gem_dirs.rb FORCE
+ifeq ($(BOOTSTRAP),stage1)
+# the first stage has no library of --irb
+$(BUILD)/gem_dirs.h:
 	@mkdir -p $(BUILD)
-	@GEM_DIRS_FIRST="$(GEM_DIRS_FIRST)" ruby tools/gem_dirs.rb $(IRB_GEMS) > $@.tmp && { cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@; }
+	@echo '/* the first stage: no library of --irb */' > $@
+else
+$(BUILD)/gem_dirs.h: tools/gem_dirs.rb FORCE | $(RUBY_DEP)
+	@mkdir -p $(BUILD)
+	@GEM_DIRS_FIRST="$(GEM_DIRS_FIRST)" GEM_DIRS_AS="$(if $(PREFIX),$(FX_HOME)/libs)" \
+	  $(RUBY) tools/gem_dirs.rb $(IRB_LIBS_DIR) $(IRB_GEMS) > $@.tmp && { cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@; }
+endif
 
 # spinel.rev records the spinel commit that the binary was built from. The
 # oracle compares it with the spinel tree it tests.
-$(BUILD)/native.flags: tools/native_link.rb $(wildcard $(SPINEL)/packages/*/*.rb)
+$(BUILD)/native.flags: tools/native_link.rb $(wildcard $(SPINEL)/packages/*/*.rb) | $(RUBY_DEP)
 	mkdir -p $(BUILD)
-	ruby tools/native_link.rb $(SPINEL) $(THREADS) $(FFI) > $@
+	$(RUBY) tools/native_link.rb $(SPINEL) $(THREADS) $(FFI) > $@
 
-# the builtin methods with a block that src/prelude.rb writes in Ruby
+# prelude.inc: the builtin methods with a block that src/prelude.rb writes
+# in Ruby. responds.inc: the public methods of the builtin classes of
+# CRuby, for respond_to? (src/responds.c); with no gems, so that the
+# methods of RubyGems stay out. A bootstrap build takes the two from
+# PREGEN: only a CRuby makes responds.inc, and prelude.inc is the same on
+# each machine.
+ifeq ($(BOOTSTRAP),0)
 $(BUILD)/prelude.inc: src/prelude.rb tools/prelude_gen.rb
 	mkdir -p $(BUILD)
-	ruby tools/prelude_gen.rb src/prelude.rb > $@
+	$(RUBY) tools/prelude_gen.rb src/prelude.rb > $@
 
-# the public methods of the builtin classes of CRuby, for respond_to?
-# (src/responds.c); with no gems, so that the methods of RubyGems stay out
 $(BUILD)/responds.inc: tools/responds_gen.rb src/fx_tu.c
 	mkdir -p $(BUILD)
-	ruby --disable-gems tools/responds_gen.rb src/fx_tu.c > $@
+	$(RUBY) --disable-gems tools/responds_gen.rb src/fx_tu.c > $@
+else
+$(BUILD)/prelude.inc: $(PREGEN)/prelude.inc
+	mkdir -p $(BUILD)
+	cp $< $@
+
+$(BUILD)/responds.inc: $(PREGEN)/responds.inc
+	mkdir -p $(BUILD)
+	cp $< $@
+endif
+
+# make pregen: the files of PREGEN, from this build and this CRuby, for a
+# bootstrap build (the source archive carries them).
+pregen: $(BUILD)/fluxpinel
+	mkdir -p $(PREGEN)
+	cp $(BUILD)/prelude.inc $(BUILD)/responds.inc $(BUILD)/off.flags $(PREGEN)/
+	ruby tools/engine_flags.rb $(SPINEL) > $(PREGEN)/engine.flags
+
+# A bootstrap build in BOOT_BUILD, with a ruby on PATH that fails when a
+# rule calls it (test/noruby). The files that the first stage makes are
+# the ones of the build with CRuby, and the binary passes the cases of the
+# command line.
+BOOT_BUILD = $(BUILD)/boot
+test-bootstrap: pregen
+	PATH="$(CURDIR)/test/noruby:$$PATH" $(MAKE) BOOTSTRAP=1 BUILD=$(BOOT_BUILD) all
+	cmp $(BOOT_BUILD)/off.flags $(BUILD)/off.flags
+	cmp $(BOOT_BUILD)/native.flags $(BUILD)/native.flags
+	cmp $(BOOT_BUILD)/gem_dirs.h $(BUILD)/gem_dirs.h
+	ruby test/cli.rb $(BOOT_BUILD)/fluxpinel
 
 # int_overflow records the mode of the binary. It changes only when the
 # mode changes, and the binary is then made again. The oracle reads it.
@@ -220,6 +430,12 @@ $(BUILD)/embed_mode: FORCE
 	@mkdir -p $(BUILD)
 	@echo '$(EMBED_MODE)' | cmp -s - $@ || echo '$(EMBED_MODE)' > $@
 
+# prefix_mode records the PREFIX of the binary, as int_overflow does the
+# mode.
+$(BUILD)/prefix_mode: FORCE
+	@mkdir -p $(BUILD)
+	@echo '$(PREFIX)' | cmp -s - $@ || echo '$(PREFIX)' > $@
+
 # the Ruby files of the libraries, and of EMBED_EXTRA, as a table of C,
 # for EMBED=1. embed.args makes the table again for a new EMBED_EXTRA.
 EMBED_EXTRA_DIRS = $(foreach pair,$(EMBED_EXTRA),$(word 2,$(subst =, ,$(pair))))
@@ -231,26 +447,27 @@ $(BUILD)/embed.args: FORCE
 
 $(BUILD)/embed.inc: tools/embed_gen.rb $(EMBED_SOURCES) SPINEL_COMMIT $(BUILD)/embed.args
 	@mkdir -p $(BUILD)
-	ruby tools/embed_gen.rb $(EMBED_DIRS) $(if $(EMBED_EXTRA),--extra $(EMBED_EXTRA)) > $@.tmp && mv $@.tmp $@
+	$(RUBY) tools/embed_gen.rb $(EMBED_DIRS) $(if $(EMBED_EXTRA),--extra $(EMBED_EXTRA)) > $@.tmp && mv $@.tmp $@
 
 $(BUILD)/fluxpinel: src/*.c src/*.h $(BUILD)/bop_gen_out.c $(BUILD)/off.flags $(BUILD)/prelude.inc $(BUILD)/responds.inc \
-                    $(BUILD)/gem_dirs.h $(NATIVE_FLAGS) VERSION $(BUILD)/int_overflow $(BUILD)/embed_mode $(EMBED_INC)
+                    $(BUILD)/gem_dirs.h $(NATIVE_FLAGS) VERSION $(BUILD)/int_overflow $(BUILD)/embed_mode $(EMBED_INC) \
+                    $(BUILD)/prefix_mode
 	$(CC) $(CFLAGS) $$(cat $(BUILD)/off.flags) -o $@ src/main.c $(if $(NATIVE_FLAGS),$$(cat $(NATIVE_FLAGS))) \
 	  $(LIBS)
-	git -C $(SPINEL) rev-parse HEAD > $(BUILD)/spinel.rev
+	$(if $(DIST_MARK),cp .fluxpinel-dist,git -C $(SPINEL) rev-parse HEAD >) $(BUILD)/spinel.rev
 
 # A missing GC root passes the plain run and fails the stress run: the
 # collector runs at each allocation, and the verify mode aborts on a freed
 # object that is still referenced.
 TEST_DIRS = test/m2 test/m3
 
-test: $(BUILD)/fluxpinel park-audit
+test: $(BUILD)/fluxpinel $(NAMES) park-audit
 	ruby test/run.rb $(BUILD)/fluxpinel $(TEST_DIRS)
 	SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/run.rb $(BUILD)/fluxpinel $(TEST_DIRS)
 	ruby test/console.rb $(BUILD)/fluxpinel test/console
 	SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/console.rb $(BUILD)/fluxpinel test/console
 	ruby test/cli.rb $(BUILD)/fluxpinel
-	ruby test/irb.rb $(BUILD)/fluxpinel test/irb
+	ruby test/irb.rb $(BUILD)/fluxpinel test/irb $(IRB_LIBS_DIR)
 	ruby test/irb_tty.rb $(BUILD)/fluxpinel
 	SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/irb_tty.rb $(BUILD)/fluxpinel
 
@@ -333,11 +550,11 @@ $(HOST)/kernel.libs: $(HOST)/kernel.c
 
 # the wrapper of each entry (host.c)
 $(HOST)/entries.c: $(HOST)/kernel.c tools/entry_gen.rb tools/c_box.rb
-	ruby tools/entry_gen.rb '$(KERNEL_ENTRIES)' $(HOST)/kernel.h > $@
+	$(RUBY) tools/entry_gen.rb '$(KERNEL_ENTRIES)' $(HOST)/kernel.h > $@
 
 # the box of each kind of ivar of the kernel (src/object.c)
 $(HOST)/ivars.c: $(HOST)/kernel.c tools/ivar_gen.rb tools/c_box.rb
-	ruby tools/ivar_gen.rb $(HOST)/kernel.c > $@
+	$(RUBY) tools/ivar_gen.rb $(HOST)/kernel.c > $@
 
 $(HOST)/$(HOST_NAME): src/*.c src/*.h $(HOST)/kernel.c $(HOST)/entries.c $(HOST)/ivars.c $(BUILD)/bop_gen_out.c \
               $(BUILD)/off.flags $(BUILD)/prelude.inc $(BUILD)/responds.inc $(BUILD)/gem_dirs.h $(NATIVE_FLAGS) \
@@ -419,11 +636,12 @@ census: $(BUILD)/bop_gen_out.c
 	ruby tools/builtin_census.rb $(BUILD)/manifest.tsv $(BUILD)/regress/shadowed.txt
 
 # The gem oracle: the entry files of the packages of spinel and the files of
-# the gems that IRB needs (reline, irb, prism, rdoc, from the CRuby that runs
-# make), loaded under Fluxpinel. The report lists the first failure of each
-# and groups them by reason: the next things to make work.
+# the libraries of --irb (reline, irb, prism, rdoc, from IRB_LIBS_DIR),
+# loaded under Fluxpinel. The report lists the first failure of each and
+# groups them by reason: the next things to make work.
 gem-oracle: $(BUILD)/fluxpinel
-	ruby tools/gem_oracle.rb --spinel $(SPINEL) --fluxpinel $(BUILD)/fluxpinel --out $(BUILD)/gem_oracle
+	ruby tools/gem_oracle.rb --spinel $(SPINEL) --fluxpinel $(BUILD)/fluxpinel --libs $(IRB_LIBS_DIR) \
+	  --out $(BUILD)/gem_oracle
 
 # optcarrot at the commit in OPTCARROT_COMMIT (the branch that spinel tests),
 # under CRuby and Fluxpinel in promote mode. Both sides must give the same
@@ -443,13 +661,180 @@ optcarrot:
 	ruby tools/optcarrot.rb --dir $(DEPS_OPTCARROT) --fluxpinel $(BUILD)/fluxpinel \
 	  --frames $(OPTCARROT_FRAMES)
 
-# The gems of the Gemfile into the Ruby that runs make, and the shared
-# library of the prism gem: IRB loads prism through its ffi backend
-# (lib/prism/ffi.rb), which opens build/libprism.so (build/libprism.dylib
-# on macOS) in the directory of the gem. Run it after a change of the Ruby.
+# The gems of the Gemfile into the Ruby that runs make: the tests need
+# them, the build does not.
 gems:
 	bundle install
-	$(MAKE) -C "$$(ruby -e 'puts Gem::Specification.find_by_name("prism").full_gem_path')" shared
+
+# The Ruby libraries of --irb into IRB_LIBS_DIR: irb, reline, rdoc and
+# did_you_mean at the versions of IRB_LIBS, from rubygems.org, and the Ruby
+# library of the prism of the spinel checkout (tools/fetch_libs.rb). A
+# library that is there at its version stays. Run it after a change of
+# IRB_LIBS, and after a move of the pin (upgrade_spinel runs it).
+libs:
+	ruby tools/fetch_libs.rb IRB_LIBS $(IRB_LIBS_DIR) $(SPINEL) patches/prism_ffi.patch
+
+# make install PREFIX=dir: a build of its own for PREFIX (INSTALL_BUILD),
+# then the files that the binary reads, under DESTDIR:
+#
+#   PREFIX/bin                           fluxpinel, and the links xpin, ruby, irb
+#   PREFIX/lib/fluxpinel/lib             lib/ of Fluxpinel
+#   PREFIX/lib/fluxpinel/libs            the libraries of --irb (IRB_LIBS_DIR)
+#   PREFIX/lib/fluxpinel/spinel/packages, builtins
+#                                        the libraries of spinel; a directory
+#                                        named test stays out
+#   PREFIX/lib/fluxpinel/kit             the build kit of `xpin build`:
+#                                        kit.conf, src, tools, kernel, gen
+#   PREFIX/lib/fluxpinel/spinel/bin, lib, build, vendor, include
+#                                        the build kit: the compiler and the
+#                                        runtime of spinel
+#
+# The install does not need the checkout after that. make test-install
+# installs into INSTALL_BUILD/prefix and checks the result.
+INSTALL_BUILD = $(BUILD)/install
+INSTALL_TO = $(DESTDIR)$(PREFIX)
+INSTALL_HOME = $(DESTDIR)$(FX_HOME)
+# The tools and the generated files of the build kit.
+KIT_TOOLS = tools/entry_gen.rb tools/ivar_gen.rb tools/c_box.rb
+KIT_GEN_FILES = bop_gen_out.c off.flags prelude.inc responds.inc gem_dirs.h
+install:
+	@test -n "$(PREFIX)" || { echo "make install: set PREFIX, the directory of the install" >&2; exit 1; }
+	$(MAKE) BUILD=$(INSTALL_BUILD) PREFIX=$(PREFIX) all
+	mkdir -p $(INSTALL_TO)/bin $(INSTALL_HOME)/spinel
+	cp $(INSTALL_BUILD)/fluxpinel $(INSTALL_TO)/bin/fluxpinel
+	for n in xpin ruby irb; do ln -sf fluxpinel $(INSTALL_TO)/bin/$$n; done
+	rm -rf $(INSTALL_HOME)/lib $(INSTALL_HOME)/libs $(INSTALL_HOME)/spinel/packages $(INSTALL_HOME)/spinel/builtins
+	cp -R lib $(INSTALL_HOME)/lib
+	cp -R $(IRB_LIBS_DIR) $(INSTALL_HOME)/libs
+	cd $(SPINEL) && find packages builtins -type f -not -path '*/test/*' | tar -cf - -T - | tar -xf - -C $(INSTALL_HOME)/spinel
+	cp LICENSE $(INSTALL_HOME)/LICENSE
+	cp $(SPINEL)/LICENSE $(INSTALL_HOME)/spinel/LICENSE
+	# the build kit (KIT_CONF)
+	rm -rf $(INSTALL_HOME)/kit $(INSTALL_HOME)/spinel/bin $(INSTALL_HOME)/spinel/lib $(INSTALL_HOME)/spinel/build \
+	  $(INSTALL_HOME)/spinel/vendor $(INSTALL_HOME)/spinel/include
+	mkdir -p $(INSTALL_HOME)/kit/src $(INSTALL_HOME)/kit/tools $(INSTALL_HOME)/kit/kernel $(INSTALL_HOME)/kit/gen \
+	  $(INSTALL_HOME)/spinel/bin $(INSTALL_HOME)/spinel/build $(INSTALL_HOME)/spinel/vendor/prism
+	cp src/*.c src/*.h $(INSTALL_HOME)/kit/src
+	cp $(KIT_TOOLS) $(INSTALL_HOME)/kit/tools
+	cp kernel/fluxpinel.rb $(INSTALL_HOME)/kit/kernel
+	cp $(addprefix $(INSTALL_BUILD)/,$(KIT_GEN_FILES)) $(INSTALL_HOME)/kit/gen
+	$(if $(NATIVE_FLAGS),sed 's|$(SPINEL)/|$(KIT_SPINEL)/|g' $(INSTALL_BUILD)/native.flags > $(INSTALL_HOME)/kit/gen/native.flags)
+	cp $(INSTALL_BUILD)/kit.conf $(INSTALL_HOME)/kit/kit.conf
+	cp $(SPINEL)/bin/spinel $(SPINEL)/bin/spin $(INSTALL_HOME)/spinel/bin
+	cp $(SPINEL)/build/libprism.a $(INSTALL_HOME)/spinel/build
+	cp -R $(SPINEL)/vendor/prism/include $(INSTALL_HOME)/spinel/vendor/prism/include
+	cp -R $(SPINEL)/include $(INSTALL_HOME)/spinel/include
+	cd $(SPINEL) && find lib -type f \( -name '*.h' -o -name '*.inc' \) \
+	  -not -path 'lib/wasi/*' -not -path 'lib/win32/*' | tar -cf - -T - | tar -xf - -C $(INSTALL_HOME)/spinel
+	cp $(RT_ARCHIVE) $(INSTALL_HOME)/spinel/lib
+
+TEST_PREFIX = $(CURDIR)/$(INSTALL_BUILD)/prefix
+test-install:
+	$(MAKE) install PREFIX=$(TEST_PREFIX) GEM_DIRS_FIRST=
+	ruby test/install.rb $(TEST_PREFIX) $(CURDIR) $(SPINEL)
+	ruby test/xpin.rb $(TEST_PREFIX)/bin $(TEST_PREFIX) $(CURDIR) $(SPINEL)
+
+# xpin build on the projects of test/xpin, with the build kit of the
+# checkout: the binary of each project, and the failures.
+test-xpin: all
+	ruby test/xpin.rb $(BUILD)
+
+# make dist: the source archive DIST_DIR/fluxpinel-VERSION.tar.gz. A
+# machine with a C compiler, make and libffi builds it with
+# `make install PREFIX=dir`: no git, no CRuby and no network. The archive
+# has the layout of a checkout after make deps:
+#
+#   the tracked files of Fluxpinel
+#   pregen/           make pregen
+#   deps/spinel/      the source of spinel at the pin, with no test and no
+#                     benchmark directory, with vendor/prism and vendor/rbs
+#                     (the files that its make deps fetches) and the
+#                     header that its make writes with ruby
+#   deps/libs/        make libs
+#   .fluxpinel-dist   the commit of spinel
+#
+# The spinel checkout must have no change. Fluxpinel too: the archive
+# takes the tracked files as the directory has them, so DIST_DIRTY=1 makes
+# an archive of work that is not committed (make test-dist).
+DIST_DIR = $(BUILD)/dist
+DIST_NAME = fluxpinel-$(FX_VERSION)
+DIST_TREE = $(DIST_DIR)/$(DIST_NAME)
+DIST_DIRTY ?= 0
+dist: pregen libs
+	@test -z "$$(git -C $(SPINEL) status --porcelain)" || { \
+	  echo "make dist: $(SPINEL) has changes" >&2; exit 1; }
+	@test "$(DIST_DIRTY)" = 1 || test -z "$$(git status --porcelain)" || { \
+	  echo "make dist: the checkout has changes (DIST_DIRTY=1 takes them)" >&2; exit 1; }
+	rm -rf $(DIST_TREE) $(DIST_TREE).tar.gz
+	mkdir -p $(DIST_TREE)/deps/spinel/vendor
+	git ls-files -z | tar --null -T - -cf - | tar -xf - -C $(DIST_TREE)
+	git -C $(SPINEL) archive HEAD ':(exclude)test' ':(exclude)benchmark' ':(exclude).github' | \
+	  tar -xf - -C $(DIST_TREE)/deps/spinel
+	cp -R $(SPINEL)/vendor/prism $(SPINEL)/vendor/rbs $(DIST_TREE)/deps/spinel/vendor/
+	printf '%s\n%s\n' "$$(git -C $(SPINEL) rev-parse --short HEAD)" unreleased > $(DIST_TREE)/deps/spinel/.spinel-dist
+	cp $(SPINEL)/lib/spinel_rt_responds_generated.h $(DIST_TREE)/deps/spinel/lib/
+	cp -R $(PREGEN) $(DIST_TREE)/pregen
+	cp -R $(IRB_LIBS_DIR) $(DIST_TREE)/deps/libs
+	git -C $(SPINEL) rev-parse HEAD > $(DIST_TREE)/.fluxpinel-dist
+	tar -C $(DIST_DIR) -czf $(DIST_TREE).tar.gz $(DIST_NAME)
+	rm -rf $(DIST_TREE)
+	@ls -l $(DIST_TREE).tar.gz
+
+# The archive in a directory of its own (DIST_TEST): make install there
+# with a ruby, a git and a curl that fail first on PATH (test/noruby,
+# test/nonet), then the check of make test-install on the result.
+DIST_TEST = $(BUILD)/dist-test
+test-dist:
+	$(MAKE) dist DIST_DIRTY=1
+	rm -rf $(DIST_TEST)
+	mkdir -p $(DIST_TEST)
+	tar -xzf $(DIST_TREE).tar.gz -C $(DIST_TEST)
+	cd $(DIST_TEST)/$(DIST_NAME) && PATH="$(CURDIR)/test/noruby:$(CURDIR)/test/nonet:$$PATH" MAKEFLAGS= \
+	  $(MAKE) install PREFIX=$(CURDIR)/$(DIST_TEST)/prefix
+	ruby test/install.rb $(CURDIR)/$(DIST_TEST)/prefix $(CURDIR)/$(DIST_TEST)/$(DIST_NAME) $(SPINEL)
+	ruby test/xpin.rb $(CURDIR)/$(DIST_TEST)/prefix/bin $(CURDIR)/$(DIST_TEST)/prefix $(CURDIR)/$(DIST_TEST)/$(DIST_NAME) $(SPINEL)
+
+# make rbenv-def: the definition of this version for ruby-build,
+# RBENV_DEF_DIR/fluxpinel-VERSION, from tools/rbenv_def.in. It names
+# DIST_URL, where the release puts the archive, and the SHA-256 of the
+# archive that make dist wrote. rbenv reads the definitions of
+# share/ruby-build of each plugin, so a clone of this repository in
+# ~/.rbenv/plugins gives `rbenv install fluxpinel-VERSION`.
+RBENV_DEF_DIR = share/ruby-build
+DIST_URL = https://github.com/hasumikin/fluxpinel/releases/download/v$(FX_VERSION)/$(DIST_NAME).tar.gz
+rbenv-def:
+	@test -f $(DIST_TREE).tar.gz || { echo "make rbenv-def: no $(DIST_TREE).tar.gz. Run make dist" >&2; exit 1; }
+	mkdir -p $(RBENV_DEF_DIR)
+	sha=$$( (sha256sum $(DIST_TREE).tar.gz 2>/dev/null || shasum -a 256 $(DIST_TREE).tar.gz) | cut -d' ' -f1) && \
+	  sed -e 's|@NAME@|$(DIST_NAME)|g' -e 's|@URL@|$(DIST_URL)|' -e "s|@SHA@|$$sha|" tools/rbenv_def.in \
+	  > $(RBENV_DEF_DIR)/$(DIST_NAME)
+
+# ruby-build with the definition and the archive of this checkout, into
+# RBENV_TEST/prefix: the archive comes from RUBY_BUILD_CACHE_PATH, so
+# ruby-build fetches nothing. Then the check of make test-install. A
+# machine with no ruby-build skips the check.
+RBENV_TEST = $(BUILD)/rbenv-test
+RUBY_BUILD ?= $(firstword $(shell command -v ruby-build 2>/dev/null) \
+                $(wildcard $(HOME)/.rbenv/plugins/ruby-build/bin/ruby-build))
+ifeq ($(RUBY_BUILD),)
+test-rbenv test-rbenv-archive:
+	@echo "make $@: no ruby-build on this machine: skipped"
+else
+test-rbenv:
+	$(MAKE) dist DIST_DIRTY=1
+	$(MAKE) test-rbenv-archive
+
+# The same check on the archive that is there, with no new make dist: a
+# release checks the archive that it publishes (.github/workflows/release.yml).
+test-rbenv-archive:
+	$(MAKE) rbenv-def RBENV_DEF_DIR=$(RBENV_TEST)/defs
+	rm -rf $(RBENV_TEST)/prefix
+	PATH="$(CURDIR)/test/noruby:$(CURDIR)/test/nonet:$$PATH" MAKEFLAGS= \
+	  RUBY_BUILD_CACHE_PATH=$(CURDIR)/$(DIST_DIR) RUBY_BUILD_DEFINITIONS=$(CURDIR)/$(RBENV_TEST)/defs \
+	  $(RUBY_BUILD) $(DIST_NAME) $(CURDIR)/$(RBENV_TEST)/prefix
+	ruby test/install.rb $(CURDIR)/$(RBENV_TEST)/prefix $(CURDIR) $(SPINEL)
+	ruby test/xpin.rb $(CURDIR)/$(RBENV_TEST)/prefix/bin $(CURDIR)/$(RBENV_TEST)/prefix $(CURDIR) $(SPINEL)
+endif
 
 # Fetches only the pinned commit, and builds spinel in place. A checkout
 # that SPINEL names elsewhere is yours: make deps does not touch it.
@@ -464,6 +849,7 @@ endif
 	  git -C $(DEPS_SPINEL) checkout -q --detach FETCH_HEAD; fi
 	$(MAKE) -C $(DEPS_SPINEL) deps
 	$(MAKE) -C $(DEPS_SPINEL)
+	$(MAKE) libs
 
 # Moves the pin to the master of spinel and checks Fluxpinel on it. It stops
 # when the checkout has changes. In a checkout of your own, it moves the
@@ -487,7 +873,7 @@ endif
 	MAKEFLAGS= $(MAKE) -C $(SPINEL) deps
 	MAKEFLAGS= $(MAKE) -C $(SPINEL)
 	git -C $(SPINEL) rev-parse HEAD > SPINEL_COMMIT
-	@$(MAKE) all && $(MAKE) test && $(MAKE) test-host && $(MAKE) regress || { \
+	@$(MAKE) libs && $(MAKE) all &&$(MAKE) test && $(MAKE) test-host && $(MAKE) regress || { \
 	  echo "upgrade_spinel: the check failed on $$(cat SPINEL_COMMIT)." \
 	    "The pin was $(SPINEL_COMMIT)." >&2; exit 1; }
 	@echo "upgrade_spinel: SPINEL_COMMIT is $$(cat SPINEL_COMMIT), from $(SPINEL_COMMIT)."
@@ -507,5 +893,5 @@ check-spinel-master:
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test park-audit host test-host test-embed test-valgrind oracle regress census gem-oracle optcarrot deps gems upgrade_spinel \
+.PHONY: all test park-audit host test-host test-embed test-valgrind oracle regress census gem-oracle optcarrot deps gems libs install test-install test-xpin pregen test-bootstrap dist test-dist rbenv-def test-rbenv test-rbenv-archive upgrade_spinel \
         check-spinel-master clean FORCE

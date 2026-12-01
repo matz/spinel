@@ -292,6 +292,15 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     *out = sp_box_bool(access(path, mode) == 0);
     return 1;
   }
+  /* File.rename(from, to): 0, or the Errno of rename(2) */
+  if (FX_IS("rename")) {
+    if (argc != 2) fx_arity_error(argc, 2, 0, 0);
+    const char *from = sp_poly_arg_path(argv[0]);
+    SP_GC_ROOT_STR(from);
+    sp_file_rename(from, sp_poly_arg_path(argv[1]));
+    *out = sp_box_int(0);
+    return 1;
+  }
   if (FX_IS("basename") && argc == 2) {
     const char *path = sp_poly_arg_path(argv[0]);
     SP_GC_ROOT_STR(path);

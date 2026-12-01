@@ -1,0 +1,5 @@
+#!/bin/sh
+# A git that fails: make test-dist puts this directory first on PATH, so a
+# rule of a build from the source archive that calls git stops the build.
+echo "test/nonet/git: a rule called git $*" >&2
+exit 1

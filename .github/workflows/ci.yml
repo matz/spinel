@@ -22,9 +22,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # The checks of development.md on the pinned spinel, on Linux and on
-  # macOS. A failure on one system does not stop the run on the other.
-  check:
+  # The build of the pinned spinel, once for each system. The jobs of
+  # check start after it and read the build from the cache, so a move of
+  # the pin builds spinel one time and not one time for each job. With the
+  # build in the cache, the job only looks for it.
+  spinel:
     if: github.event_name != 'schedule'
     strategy:
       fail-fast: false
@@ -34,78 +36,105 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      # test/run.rb compares the output of Fluxpinel with CRuby 4.0.
-      - uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "4.0"
-
-      - name: Install libffi (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libffi-dev
-
-      # The Makefile finds the kegs of Homebrew.
-      - name: Install libffi and OpenSSL (macOS)
-        if: runner.os == 'macOS'
-        run: brew install libffi openssl
-
-      # The gems of the Gemfile: those that --irb runs (irb, reline, rdoc,
-      # prism) and the ffi gem of test/m3/ffi_gem.rb. make gems also builds
-      # the shared library of the prism gem, which IRB loads.
-      - name: Install the gems and build prism's shared library
-        run: make gems
-
-      # The build of spinel takes most of the time. The cache keeps it for
-      # one pin, so only a change of SPINEL_COMMIT builds spinel again.
-      - name: Restore spinel
-        id: spinel-cache
+      - name: Look for the build of spinel
+        id: lookup
         uses: actions/cache/restore@v6
         with:
           path: deps/spinel
           key: spinel-${{ runner.os }}-${{ hashFiles('SPINEL_COMMIT') }}
+          lookup-only: true
 
-      # getconf gives the count of processors on both systems; macOS has
-      # no nproc.
-      - name: Fetch and build spinel
-        run: make -j$(getconf _NPROCESSORS_ONLN) deps
+      - name: Build spinel
+        if: steps.lookup.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup
+        with:
+          build: "false"
 
       - name: Save spinel
-        if: steps.spinel-cache.outputs.cache-hit != 'true'
+        if: steps.lookup.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: deps/spinel
-          key: ${{ steps.spinel-cache.outputs.cache-primary-key }}
+          key: ${{ steps.lookup.outputs.cache-primary-key }}
 
-      - name: Build
-        run: make -j$(getconf _NPROCESSORS_ONLN)
+  # The checks of development.md on the pinned spinel, on Linux and on
+  # macOS. Each group of checks is a job of its own, so the groups run at
+  # the same time, and the run takes the time of the longest group. A
+  # failure of one job does not stop the other jobs.
+  check:
+    needs: spinel
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        group: [test, host, xpin, install, rbenv]
+    name: ${{ matrix.group }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
 
+      - uses: ./.github/actions/setup
+
+      # test: the tests of the interpreter, and the tests of spinel that
+      # Fluxpinel answers right
       - name: make test
+        if: matrix.group == 'test'
         run: make test
 
-      - name: make test-host
-        run: make test-host
-
-      # the libraries in the binary (EMBED=1), in a build of its own
-      - name: make test-embed
-        run: make test-embed
-
       - name: make regress
+        if: matrix.group == 'test'
         run: make regress
 
       # A read outside a block that glibc hides and macOS does not
       # (Makefile, test-valgrind). valgrind runs on Linux alone.
       - name: make test-valgrind (Linux)
-        if: runner.os == 'Linux'
+        if: matrix.group == 'test' && runner.os == 'Linux'
         run: |
           sudo apt-get install -y valgrind
           make test-valgrind
 
       - name: Upload the regress cases
-        if: failure()
+        if: failure() && matrix.group == 'test'
         uses: actions/upload-artifact@v4
         with:
           name: regress-cases-${{ matrix.os }}
           path: build/regress/cases
           if-no-files-found: ignore
+
+      # host: the host build
+      - name: make test-host
+        if: matrix.group == 'host'
+        run: make test-host
+
+      # the libraries in the binary (EMBED=1), in a build of its own
+      - name: make test-embed
+        if: matrix.group == 'host'
+        run: make test-embed
+
+      # xpin: the commands of xpin on the projects of test/xpin, with the
+      # kit of the checkout
+      - name: make test-xpin
+        if: matrix.group == 'xpin'
+        run: make test-xpin
+
+      # install: an install into a directory of its own, which runs with
+      # no checkout
+      - name: make test-install
+        if: matrix.group == 'install'
+        run: make test-install
+
+      # a build in two stages, with no ruby on PATH (BOOTSTRAP=1)
+      - name: make test-bootstrap
+        if: matrix.group == 'install'
+        run: make test-bootstrap
+
+      # rbenv: the source archive and the definition for ruby-build, and
+      # an install through ruby-build with no ruby, git or curl
+      - name: make test-rbenv
+        if: matrix.group == 'rbenv'
+        run: |
+          git clone -q --depth 1 https://github.com/rbenv/ruby-build.git "$RUNNER_TEMP/ruby-build"
+          make test-rbenv RUBY_BUILD="$RUNNER_TEMP/ruby-build/bin/ruby-build"
 
   # The same checks on the master of spinel, with no pin. A failure tells
   # that a change of spinel breaks Fluxpinel before the pin moves. The job
@@ -123,7 +152,7 @@ jobs:
       - name: Install libffi
         run: sudo apt-get update && sudo apt-get install -y libffi-dev
 
-      - name: Install the gems and build prism's shared library
+      - name: Install the gems of the tests
         run: make gems
 
       - name: Fetch and build spinel master
@@ -132,6 +161,10 @@ jobs:
           git -C deps/spinel log -1 --format='spinel master: %H %s'
           make -C deps/spinel deps
           make -C deps/spinel -j$(nproc)
+
+      # The libraries that --irb runs, with the prism of spinel master.
+      - name: Fetch the libraries of IRB
+        run: make libs SPINEL_PIN=0
 
       - name: Build
         run: make -j$(nproc) SPINEL_PIN=0

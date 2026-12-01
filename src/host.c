@@ -178,9 +178,10 @@ static sp_int fx_extm_block_fn(void *cap, sp_int argc, sp_int *args) {
 
 /* A call with a block: the method runs in a break scope, where a jump out
    of the block lands. */
-static sp_RbVal fx_extm_invoke_block(sp_RbVal self, const char *name, int argc, sp_RbVal *argv,
+static sp_RbVal fx_extm_invoke_block(sp_RbVal self, const char *name, int argc, sp_RbVal *argv, sp_RbVal kw,
                                      const FxBlock *blk) {
   SP_GC_SAVE();
+  SP_GC_ROOT_RBVAL(kw);
   sp_RbVal pv = fx_block_proc(blk);
   SP_GC_ROOT_RBVAL(pv);
   FxExtmBlock *xb = (FxExtmBlock *)sp_gc_alloc(sizeof *xb, NULL, fx_extm_block_scan);
@@ -199,7 +200,11 @@ static sp_RbVal fx_extm_invoke_block(sp_RbVal self, const char *name, int argc, 
   const int slot = sp_brk_top;
   if (setjmp(sp_brk_stack[slot - 1]) == 0) {
     int found;
+#ifdef FX_EXT_KW
+    FX_UNLOCKED(found = sp_ext_send_kw(self, name, argc, argv, kw, b, &r));
+#else
     FX_UNLOCKED(found = sp_ext_send_block(self, name, argc, argv, b, &r));
+#endif
     sp_brk_top = slot - 1;
     if (!found) fx_no_method_args(self, name, argc, argv, FX_MISS_METHOD);
     return r;
@@ -234,9 +239,32 @@ static sp_RbVal fx_extm_invoke(const FxMethod *m, sp_RbVal self, int argc, sp_Rb
      its object) */
   if ((self.tag == SP_TAG_OBJ || self.tag == SP_TAG_CLASS) && !fx_kernel_cls(self.cls_id))
     fx_gap(sp_sprintf("%s of a class of the kernel, called on a class of the script", name));
-  if (blk) return fx_extm_invoke_block(self, name, argc, argv, blk);
+  /* The keywords of the call (`m(a, k: 1)`): the walker has them as the
+     last argument, a Hash that L.kwhash marks. A kernel with the rows of
+     the keywords takes them apart from the positional arguments
+     (sp_ext_send_kw): a method with a keyword parameter binds them, with
+     the ArgumentError of a missing or an unknown one, and a method with
+     none takes the Hash as its last positional argument, as in a call of
+     the kernel itself. A kernel with no such row takes the Hash as an
+     argument. */
+  sp_RbVal kw = sp_box_nil();
+#ifdef FX_EXT_KW
+  const void *kwp = L.kwhash;
+  L.kwhash = NULL;
+  if (kwp && argc > 0 && argv[argc - 1].tag == SP_TAG_OBJ && argv[argc - 1].v.p == kwp) kw = argv[--argc];
+#endif
+  if (blk) return fx_extm_invoke_block(self, name, argc, argv, kw, blk);
   sp_RbVal r = sp_box_nil();
   int found;
+#ifdef FX_EXT_KW
+  if (kw.tag != SP_TAG_NIL) {
+    /* the caller keeps the Hash: it is still in argv, after the last
+       positional argument */
+    FX_UNLOCKED_ROOT(found = sp_ext_send_kw(self, name, argc, argv, kw, sp_box_nil(), &r), SP_GC_ROOT_RBVAL(r));
+    if (!found) fx_no_method_args(self, name, argc + 1, argv, FX_MISS_METHOD);
+    return r;
+  }
+#endif
   FX_UNLOCKED_ROOT(found = sp_ext_send(self, name, argc, argv, &r), SP_GC_ROOT_RBVAL(r));
   if (!found) fx_no_method_args(self, name, argc, argv, FX_MISS_METHOD);
   return r;

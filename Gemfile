@@ -1,24 +1,16 @@
-# The gems of CRuby that the build and the tests of Fluxpinel read.
-# `make gems` installs them. Fluxpinel does not run under Bundler: make
-# and the tests call ruby with no `bundle exec`, and tools/gem_dirs.rb
-# takes the newest version of each gem that this Ruby has.
+# The gems of CRuby that the tests of Fluxpinel read. `make gems` installs
+# them. The build needs no gem: the libraries of --irb come from
+# `make libs` (IRB_LIBS). Fluxpinel does not run under Bundler: make and
+# the tests call ruby with no `bundle exec`.
 
 source "https://rubygems.org"
 
-# --irb runs these gems under Fluxpinel (tools/gem_dirs.rb). The irb that
-# CRuby bundles parses with ripper, which Fluxpinel does not have; irb
-# 1.18 and later parse with prism. The default gem of prism has no lib
-# directory of its own, so the gem is needed too.
-gem "irb", ">= 1.18"
-gem "reline"
-gem "prism"
-gem "rdoc"
-
-# --irb loads did_you_mean when the build found it, for the "Did you
-# mean?" line of an error. It is a default gem of CRuby, whose files are in
-# the directory of the standard library; --irb needs the gem in a
-# directory of its own.
-gem "did_you_mean"
-
 # test/m3/ffi_gem.rb compares with the ffi gem under CRuby.
 gem "ffi"
+
+# test/irb.rb runs the IRB of CRuby with the prism of this version: the
+# version of the prism of the pinned spinel (PRISM_VERSION of its
+# Makefile), which Fluxpinel runs. IRB indents a line by what prism
+# answers, and the prism that comes with CRuby can be another version.
+# Change it with the pin; test/irb.rb stops when the two differ.
+gem "prism", "1.9.0"

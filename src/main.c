@@ -3,15 +3,19 @@
    Usage: fluxpinel [options] [--] [FILE.rb | -] [ARG...]
           fluxpinel [options] --irb [ARG...]    IRB, with ARG... as its options
           fluxpinel --console    a console on stdin (console.c)
+          fluxpinel COMMAND [ARG...]    a subcommand (xpin.c)
+
+   The name of the command picks the behavior (xpin.c): ruby is the
+   interpreter with no subcommand, irb is --irb, and xpin is fluxpinel.
 
    The options are a part of those of ruby: -c, -e, -I, -r, -v, -w, -W,
    -h and --version (fx_options). With no file and no -e, the program
    comes from stdin. The directories of RUBYLIB follow those of -I in
    $LOAD_PATH, as in ruby.
 
-   The IRB and Reline of CRuby are pure Ruby: FX_GEM_DIRS (build/gem_dirs.h,
-   from tools/gem_dirs.rb) names the lib directories of their gems on the
-   machine of the build, and every program has them at the end of
+   IRB and Reline are pure Ruby: FX_GEM_DIRS (build/gem_dirs.h, from
+   tools/gem_dirs.rb) names the lib directories of the copies that the
+   build fetched (IRB_LIBS), and every program has them at the end of
    $LOAD_PATH, so that `require "reline"` works as under CRuby. -I and
    RUBYLIB come first, so they can name other copies. --irb runs
    `require "irb"; IRB.start` on that load path.
@@ -62,6 +66,7 @@
 #include "binding.c"
 #include "location.c"
 #include "console.c"
+#include "xpin.c"
 #include "gem_dirs.h"
 
 static int fx_irb;   /* --irb */
@@ -101,8 +106,13 @@ static void fx_load_path_add(const char *list, int at) {
   }
 }
 
-/* The gem directories of the build, after -I and RUBYLIB. */
+/* The directories of the build, after -I and RUBYLIB: those of the
+   packages of the project (FX_XPIN_LOAD_PATH, which `xpin build` writes
+   from the -I of `spin flags`), then the gem directories. */
 static void fx_gem_load_path(void) {
+#ifdef FX_XPIN_LOAD_PATH
+  fx_load_path_add(FX_XPIN_LOAD_PATH, -1);
+#endif
 #ifdef FX_GEM_DIRS
   fx_load_path_add(FX_GEM_DIRS, -1);
 #endif
@@ -150,7 +160,7 @@ static const char fx_usage[] =
   "  -W[level=2]     Set $VERBOSE: 0 nil, 1 false, 2 true\n"
   "  -h, --help      Print this help message\n"
   "  --version       Print the version\n"
-  "  --irb [arg...]  Start IRB (the gems of CRuby); arg... are its options\n"
+  "  --irb [arg...]  Start IRB; arg... are its options\n"
   "  --irb-port PORT Open IRB to each telnet connection on 127.0.0.1:PORT\n"
   "  --console       Read Ruby from stdin, one line at a time, as irb does\n"
   "  --enable=list   Turn features on, --disable=list off: gems (Gem and\n"
@@ -471,6 +481,21 @@ int main(int argc, char **argv) {
   L.args = argv + 1 + skip;
   L.nargs = argc - 1 - skip;
 #else
+  /* the name of the command picks the behavior (xpin.c) */
+  int as = fx_invoked_as(argv[0]);
+  if (as == FX_AS_FLUXPINEL) {
+    int rc = fx_xpin(&argc, &argv);
+    if (rc >= 0) return rc;
+  }
+  if (as == FX_AS_IRB) {
+    /* irb ARG...: the same as --irb ARG... */
+    char **with = malloc(sizeof *with * (size_t)(argc + 2));
+    with[0] = argv[0];
+    with[1] = "--irb";
+    for (int k = 1; k <= argc; k++) with[k + 1] = argv[k];
+    argv = with;
+    argc++;
+  }
   int i = fx_options(argc, argv);
   /* $0: "-e" for the code of -e, "-" for stdin, "irb" for --irb, else the file */
   if (fx_opt.console) L.path = "(console)";

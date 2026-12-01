@@ -1997,9 +1997,177 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
 
 /* ---- control flow ---- */
 
+/* ---- the fill of the kernel (docs/design.md, section 3.3.19) ----
+
+   A binary of `xpin build` reads each source file of its kernel once more,
+   in fill mode (fx_fill_kernel, load.c). The table of the kernel has no
+   row for some methods of a class: a method with a keyword parameter, and
+   a private method. Fill mode defines those methods from the source, so
+   the walker runs them on the object of the kernel. It runs nothing else
+   of the file: a statement that is not a class body, a def or a call of
+   visibility has its effect in the kernel already. */
+
+static int fx_fill;   /* a source of the kernel runs in fill mode */
+
+/* A method of the fill, for the list of FLUXPINEL_FILLS. kind is 'i' for
+   an instance method, 's' for a method of the class, and 'n' for an
+   initialize whose class the walker cannot make (no row of `new`). */
+typedef struct {
+  const char *cls, *name, *file;
+  int line, kind, writes;
+} FxFill;
+static FxFill *fx_fills;
+static int fx_nfills, fx_fills_cap;
+
+static bool fx_fill_writes_visit(const pm_node_t *n, void *data) {
+  switch (PM_NODE_TYPE(n)) {
+  case PM_INSTANCE_VARIABLE_WRITE_NODE:
+  case PM_INSTANCE_VARIABLE_OPERATOR_WRITE_NODE:
+  case PM_INSTANCE_VARIABLE_OR_WRITE_NODE:
+  case PM_INSTANCE_VARIABLE_AND_WRITE_NODE:
+  case PM_INSTANCE_VARIABLE_TARGET_NODE:
+    *(int *)data = 1;
+    return false;
+  default:
+    return true;
+  }
+}
+
+static void fx_fill_note(FxClass *k, const pm_def_node_t *d, int kind) {
+  if (fx_nfills == fx_fills_cap) {
+    fx_fills_cap = fx_fills_cap ? fx_fills_cap * 2 : 16;
+    fx_fills = realloc(fx_fills, sizeof *fx_fills * (size_t)fx_fills_cap);
+  }
+  int writes = 0;
+  if (d->body) pm_visit_node(d->body, fx_fill_writes_visit, &writes);
+  fx_fills[fx_nfills++] = (FxFill){ k->name, strdup(sp_sym_to_s(fx_sym(d->name))), fx_source_of(&d->base)->real,
+                                    fx_line(&d->base), kind, writes };
+}
+
+/* Whether the kernel has the method as native code. */
+static int fx_fill_native(FxClass *k, sp_sym name, int single) {
+  FxMethod *m = fx_table_get(single ? &k->smethods : &k->methods, name);
+  return m && (m->kind == FX_M_EXTM || m->kind == FX_M_ENTRY);
+}
+
+/* Whether the def has a keyword parameter (k:, k: 1 or **rest). */
+static __attribute__((unused)) int fx_fill_keywords(const pm_def_node_t *d) {
+  const pm_parameters_node_t *p = d->parameters;
+  if (!p) return 0;
+  return p->keywords.size > 0 || (p->keyword_rest && PM_NODE_TYPE_P(p->keyword_rest, PM_KEYWORD_REST_PARAMETER_NODE));
+}
+
+/* Whether fill mode defines the def: a method of a class of the kernel
+   that the table does not have. It notes the method for the list. */
+static int fx_fill_wants(FxFrame *f, const pm_def_node_t *d) {
+  FxClass *k;
+  int single;
+  if (d->receiver) {
+    if (!PM_NODE_TYPE_P(d->receiver, PM_SELF_NODE)) return 0;
+    k = fx_class_value(f->self);
+    single = 1;
+  } else {
+    k = f->definee ? f->definee : f->cref;
+    single = f->singleton_defs == 1;
+  }
+  if (!k || !fx_kernel_cls(k->cls_id)) return 0;
+  sp_sym name = fx_sym(d->name);
+  /* A method with a keyword parameter has no row, or a row that takes
+     the keywords as one positional Hash (a method whose keywords are all
+     required). The fill defines it in both cases. A kernel of a spinel
+     with the rows of the keywords (FX_EXT_KW, Makefile) has a row that
+     works, also for `new`, and the fill leaves the method to it. */
+#ifdef FX_EXT_KW
+  int kw = 0;
+#else
+  int kw = fx_fill_keywords(d);
+#endif
+  /* initialize runs in `new` of the kernel. With a keyword parameter,
+     `new` has no row that works, the walker cannot make the object, and
+     a def of initialize does not change that. */
+  if (!single && !strcmp(sp_sym_to_s(name), "initialize")) {
+    if (kw || !fx_fill_native(k, sp_sym_intern("new"), 1)) fx_fill_note(k, d, 'n');
+    return 0;
+  }
+  if (!kw) {
+    if (fx_fill_native(k, name, single)) return 0;
+    /* after module_function, the def is the method of the module too */
+    if (f->singleton_defs == 2 && fx_fill_native(k, name, 1)) return 0;
+  }
+  fx_fill_note(k, d, single || f->singleton_defs == 2 ? 's' : 'i');
+  return 1;
+}
+
+/* Whether the call is `private`, `public`, ... with no receiver. */
+static int fx_fill_vis_call(const pm_call_node_t *c) {
+  static const char *const names[] = { "private", "public", "protected", "module_function", "private_class_method",
+                                       "public_class_method" };
+  if (c->receiver || c->block) return 0;
+  const char *name = sp_sym_to_s(fx_sym(c->name));
+  for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+    if (!strcmp(name, names[i])) return 1;
+  return 0;
+}
+
+/* Whether each argument of the call of visibility is the Symbol of a
+   method that the fill defined in the class of the frame. */
+static int fx_fill_vis_args(FxFrame *f, const pm_call_node_t *c) {
+  FxClass *k = f->definee ? f->definee : f->cref;
+  const pm_node_list_t *args = &c->arguments->arguments;
+  int single = f->singleton_defs == 1 || strstr(sp_sym_to_s(fx_sym(c->name)), "class_method") != NULL;
+  for (size_t i = 0; i < args->size; i++) {
+    if (!PM_NODE_TYPE_P(args->nodes[i], PM_SYMBOL_NODE)) return 0;
+    sp_RbVal s = fx_eval(f, args->nodes[i]);
+    FxMethod *m = fx_table_get(single ? &k->smethods : &k->methods, (sp_sym)s.v.i);
+    if (!m || m->kind != FX_M_DEF) return 0;
+  }
+  return 1;
+}
+
+/* The statements of the top level or of a class body, in fill mode. */
+static sp_RbVal fx_fill_stmts(FxFrame *f, const pm_statements_node_t *s) {
+  for (size_t i = 0; i < s->body.size && L.ctl == FX_CTL_NONE; i++) {
+    const pm_node_t *n = s->body.nodes[i];
+    f->fs->tr[f->depth].at = n;
+    switch (PM_NODE_TYPE(n)) {
+    case PM_CLASS_NODE:
+    case PM_MODULE_NODE:
+      fx_eval(f, n);   /* fx_class_def enters a class of the kernel only */
+      break;
+    case PM_SINGLETON_CLASS_NODE: {
+      FxClass *k = fx_class_value(f->self);
+      if (PM_NODE_TYPE_P(((const pm_singleton_class_node_t *)n)->expression, PM_SELF_NODE) && k && fx_kernel_cls(k->cls_id))
+        fx_eval(f, n);
+      break;
+    }
+    case PM_DEF_NODE:
+      if (fx_fill_wants(f, (const pm_def_node_t *)n)) fx_define(f, (const pm_def_node_t *)n);
+      break;
+    case PM_CALL_NODE: {
+      const pm_call_node_t *c = (const pm_call_node_t *)n;
+      if (!fx_fill_vis_call(c)) break;
+      size_t argc = c->arguments ? c->arguments->arguments.size : 0;
+      if (argc == 0) {
+        fx_eval(f, n);   /* the visibility of the defs that follow */
+      } else if (argc == 1 && PM_NODE_TYPE_P(c->arguments->arguments.nodes[0], PM_DEF_NODE)) {
+        /* private def m: the call defines the method, then hides it */
+        if (fx_fill_wants(f, (const pm_def_node_t *)c->arguments->arguments.nodes[0])) fx_eval(f, n);
+      } else if (fx_fill_vis_args(f, c)) {
+        fx_eval(f, n);
+      }
+      break;
+    }
+    default:
+      break;
+    }
+  }
+  return sp_box_nil();
+}
+
 static sp_RbVal fx_eval_stmts(FxFrame *f, const pm_statements_node_t *s) {
   sp_RbVal v = sp_box_nil();
   if (!s) return v;
+  if (fx_fill) return fx_fill_stmts(f, s);
   for (size_t i = 0; i < s->body.size; i++) {
     f->fs->tr[f->depth].at = s->body.nodes[i];
     v = fx_eval(f, s->body.nodes[i]);
@@ -2729,8 +2897,12 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t 
     if (!k) sp_raise_cls("TypeError", sp_sprintf("%s is not a %s", cname, is_module ? "module" : "class"));
   } else if (scope == L.object) {
     k = fx_builtin(cname);   /* reopen a builtin class */
-    if (!k && fx_unknown_builtin(cname)) fx_gap(sp_sprintf("reopening of the builtin %s", cname));
+    if (!k && !fx_fill && fx_unknown_builtin(cname)) fx_gap(sp_sprintf("reopening of the builtin %s", cname));
   }
+  /* fill mode enters a class of the kernel, and makes no class. The
+     kernel names a nested class by its full name. */
+  if (fx_fill && !k && scope != L.object) k = fx_builtin(sp_sprintf("%s::%s", scope->name, cname));
+  if (fx_fill && (!k || !fx_kernel_cls(k->cls_id))) return sp_box_nil();
   if (!k) {
     FxClass *super = NULL;
     if (!is_module) {

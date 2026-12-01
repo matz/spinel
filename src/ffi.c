@@ -901,6 +901,9 @@ static sp_RbVal fx_ffi_invoke(const struct FxFfi *x, sp_RbVal self, int argc, sp
   fx_gap("an FFI call in a build with no FFI");
 }
 
+/* no closure to mark */
+static void fx_ffi_mark(void) {}
+
 #endif
 
 #undef FX_IS

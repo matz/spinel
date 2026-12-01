@@ -1,14 +1,15 @@
 # gem_oracle.rb -- load the packages of spinel and the files of some gems
 # under Fluxpinel, and report the first failure of each.
 #
-# Usage: ruby tools/gem_oracle.rb --spinel DIR --fluxpinel BIN --out DIR
+# Usage: ruby tools/gem_oracle.rb --spinel DIR --fluxpinel BIN --libs DIR --out DIR
 #                                 [--gems reline,irb,prism,rdoc] [--jobs N] [NAME...]
 #
 # The items are require names, from three places:
 #
 #   package  the entry files of the packages of spinel (packages/x/x.rb)
-#   gem      the entry file of each gem of --gems (the gems of the CRuby that
-#            runs this script)
+#   gem      the entry file of each gem of --gems, from the directory of
+#            --libs (deps/libs, which `make libs` fills): the files that
+#            --irb of Fluxpinel runs
 #   file     any other file of those gems that CRuby loads alone; a file that
 #            only loads after its gem (class Reline::X without Reline) is skipped
 #
@@ -37,10 +38,11 @@ OptionParser.new do |o|
   o.on("--spinel DIR") { |v| opts[:spinel] = File.expand_path(v) }
   o.on("--fluxpinel BIN") { |v| opts[:fluxpinel] = File.expand_path(v) }
   o.on("--out DIR") { |v| opts[:out] = File.expand_path(v) }
+  o.on("--libs DIR") { |v| opts[:libs] = File.expand_path(v) }
   o.on("--gems LIST") { |v| opts[:gems] = v.split(",") }
   o.on("--jobs N", Integer) { |v| opts[:jobs] = v }
 end.parse!
-%i[spinel fluxpinel out].each { |k| abort "gem_oracle: --#{k} is required" unless opts[k] }
+%i[spinel fluxpinel libs out].each { |k| abort "gem_oracle: --#{k} is required" unless opts[k] }
 
 SPINEL_DIR = opts[:spinel]
 FLUXPINEL = opts[:fluxpinel]
@@ -57,13 +59,15 @@ warn "gem_oracle: Fluxpinel was built from #{fx_rev[0, 12]}, the spinel tree is 
 
 Item = Struct.new(:name, :kind, :gem)
 
+# each gem: its lib directory and its version, the second word of the
+# stamp of tools/fetch_libs.rb
+Lib = Struct.new(:lib, :version)
 gems = opts[:gems].to_h do |g|
-  spec = Gem::Specification.find_by_name(g)
-  [g, spec]
-rescue Gem::MissingSpecError
-  abort "gem_oracle: the gem #{g} is not installed in this CRuby"
+  dir = File.join(opts[:libs], g)
+  abort "gem_oracle: no #{dir}/lib: run `make libs`" unless File.directory?(File.join(dir, "lib"))
+  [g, Lib.new(File.join(dir, "lib"), File.read(File.join(dir, ".stamp")).split[1])]
 end
-LIBS = gems.values.map { |s| File.join(s.gem_dir, "lib") }
+LIBS = gems.values.map(&:lib)
 
 items = []
 Dir.glob(File.join(SPINEL_DIR, "packages", "*", "*.rb")).sort.each do |f|
@@ -71,7 +75,7 @@ Dir.glob(File.join(SPINEL_DIR, "packages", "*", "*.rb")).sort.each do |f|
   items << Item.new(File.basename(f, ".rb"), :package, nil)
 end
 gems.each do |g, spec|
-  lib = File.join(spec.gem_dir, "lib")
+  lib = spec.lib
   Dir.glob(File.join(lib, "**", "*.rb")).sort.each do |f|
     name = f.delete_prefix(lib + "/").delete_suffix(".rb")
     items << Item.new(name, name == g ? :gem : :file, g)

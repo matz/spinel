@@ -12,8 +12,9 @@
 # Set SPINEL (spinel checkout) and FX_TU_DIR (the directory of fx_tu.c).
 # RT_ARCHIVE, RT_CFLAGS and RT_LIBS name the runtime archive that Fluxpinel
 # links and its flags (the threaded one needs -DSP_THREADS and -lpthread).
-
-require "open3"
+#
+# The script requires no library: it also runs under a Fluxpinel with no
+# FFI, the first stage of a build with no CRuby.
 
 SPINEL = ENV.fetch("SPINEL", File.expand_path("../deps/spinel", __dir__))
 TU_DIR = ENV.fetch("FX_TU_DIR", File.expand_path("../src", __dir__))
@@ -37,9 +38,10 @@ def wrapper_at_line(src_lines)
   ->(line) { (starts.select { |s, _| s <= line }.last || [0, nil])[1] }
 end
 
+# stdout and stderr of the command as one text, and whether it passed
 def run(*cmd)
-  out, status = Open3.capture2e(*cmd)
-  [out, status.success?]
+  out = IO.popen(cmd, err: %i[child out], &:read)
+  [out, $?.success?]
 end
 
 dir = ARGV.fetch(0)

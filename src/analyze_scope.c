@@ -100,7 +100,7 @@ void collect_def_params(Compiler *c, int def_id, Scope *s) {
       if (rname) {
         scope_reserve_param(s);
         s->pdefault[s->nparams] = -1;
-        s->pnames[s->nparams++] = strdup(rname);
+        s->pnames[s->nparams++] = sp_xstrdup(rname);
         LocalVar *lv = scope_local_intern(s, rname);
         lv->is_param = 1;
         lv_set_wname(lv, nt_wname(c->nt, rp));
@@ -143,7 +143,7 @@ void collect_def_params(Compiler *c, int def_id, Scope *s) {
         lv_set_type(lv, TY_SYM_POLY_HASH);
         scope_reserve_param(s);
         s->pdefault[s->nparams] = -1;
-        s->pnames[s->nparams++] = strdup(kwrname);
+        s->pnames[s->nparams++] = sp_xstrdup(kwrname);
         s->kwrest_idx = s->nparams - 1;
       }
     }
@@ -151,7 +151,7 @@ void collect_def_params(Compiler *c, int def_id, Scope *s) {
   int bp = nt_ref(c->nt, pn, "block");
   if (bp >= 0 && nt_kind(c->nt, bp) == NK_BlockParameterNode) {
     const char *bn = nt_str(c->nt, bp, "name");
-    s->blk_param = strdup(bn ? bn : "");
+    s->blk_param = sp_xstrdup(bn ? bn : "");
     /* Register the &block param as a local so mark_proc_captures can find it
        and mark it is_cell when a nested proc body captures it. */
     if (bn && bn[0]) {
@@ -526,8 +526,8 @@ void expand_struct_forwarding_super(Compiler *c) {
     nt_arr(nt, pn, "requireds", &nreq);
     nt_arr(nt, pn, "optionals", &nopt);
     int first = nt->count;
-    int *na = malloc(sizeof(int) * (size_t)(an + s->nparams + 1));
-    int *kels = malloc(sizeof(int) * (size_t)(s->nparams + 1));
+    int *na = sp_xmalloc(sizeof(int) * (size_t)(an + s->nparams + 1));
+    int *kels = sp_xmalloc(sizeof(int) * (size_t)(s->nparams + 1));
     if (!na || !kels) { free(na); free(kels); continue; }
     int nn = 0, nk = 0;
     for (int a = 0; a < an - 1; a++) na[nn++] = av[a];
@@ -629,14 +629,14 @@ char *dm_lit_str(Compiler *c, int lit) {
   if (!ty) return NULL;
   if (k == NK_IntegerNode) {
     char buf[32]; snprintf(buf, sizeof buf, "%lld", (long long)nt_int(nt, lit, "value", 0));
-    return strdup(buf);
+    return sp_xstrdup(buf);
   }
   if (k == NK_StringNode) {
     const char *s = nt_str(nt, lit, "content");
     if (!s) s = nt_str(nt, lit, "unescaped");
-    return s ? strdup(s) : NULL;
+    return s ? sp_xstrdup(s) : NULL;
   }
-  if (k == NK_SymbolNode) { const char *s = nt_str(nt, lit, "value"); return s ? strdup(s) : NULL; }
+  if (k == NK_SymbolNode) { const char *s = nt_str(nt, lit, "value"); return s ? sp_xstrdup(s) : NULL; }
   return NULL;
 }
 
@@ -652,9 +652,9 @@ char *dm_eval_name(Compiler *c, int node, const char *bv, int lit) {
   if (ty_k == NK_StringNode) {
     const char *s = nt_str(nt, node, "content");
     if (!s) s = nt_str(nt, node, "unescaped");
-    return s ? strdup(s) : NULL;
+    return s ? sp_xstrdup(s) : NULL;
   }
-  if (ty_k == NK_SymbolNode) { const char *s = nt_str(nt, node, "value"); return s ? strdup(s) : NULL; }
+  if (ty_k == NK_SymbolNode) { const char *s = nt_str(nt, node, "value"); return s ? sp_xstrdup(s) : NULL; }
   if (ty_k == NK_LocalVariableReadNode) {
     const char *nm = nt_str(nt, node, "name");
     if (nm && bv && sp_streq(nm, bv)) return dm_lit_str(c, lit);
@@ -668,12 +668,12 @@ char *dm_eval_name(Compiler *c, int node, const char *bv, int lit) {
   }
   if (ty_k == NK_InterpolatedStringNode || ty_k == NK_InterpolatedSymbolNode) {
     int pn = 0; const int *parts = nt_arr(nt, node, "parts", &pn);
-    char *out = strdup("");
+    char *out = sp_xstrdup("");
     for (int k = 0; k < pn; k++) {
       char *p = dm_eval_name(c, parts[k], bv, lit);
       if (!p) { free(out); return NULL; }
       size_t no = strlen(out) + strlen(p) + 1;
-      char *merged = malloc(no); snprintf(merged, no, "%s%s", out, p);
+      char *merged = sp_xmalloc(no); snprintf(merged, no, "%s%s", out, p);
       free(out); free(p); out = merged;
     }
     return out;
@@ -760,7 +760,7 @@ static int collect_dm_each_unroll(Compiler *c, int id, const WalkCtx *w) {
     for (int k = 0; k < en; k++)
       if (nt_kind(nt, elems[k]) != NK_SymbolNode && nt_kind(nt, elems[k]) != NK_StringNode) return 0;
   /* every element must name a method before any scope is made */
-  char **names = calloc((size_t)en, sizeof *names);
+  char **names = sp_xcalloc((size_t)en, sizeof *names);
   for (int k = 0; k < en; k++) {
     char *mname = dm_lit_type(c, elems[k]) != TY_UNKNOWN ? dm_eval_name(c, dav[0], bv, elems[k]) : NULL;
     if (!mname) {
@@ -785,7 +785,7 @@ static int collect_dm_each_unroll(Compiler *c, int id, const WalkCtx *w) {
     free(names[k]);
     { ms->body = kbody; comp_touch_scope(ms->idx); }
     { ms->class_id = class_id; comp_touch_scope_shape(c, ms->idx); }
-    ms->dm_subst_name = strdup(bv);
+    ms->dm_subst_name = sp_xstrdup(bv);
     ms->dm_subst_node = elems[k];
     /* the define_method block's parameters are the method's, as for a
        literal name (`|*args|`, `|w, fill = "-"|`): left out, the body read
@@ -1020,11 +1020,11 @@ void collect_compiler_state(Compiler *c, int id, int class_id) {
     ivar_set_type(ci, iv, cs_field_type(kind));
     if (ci->ncs >= ci->ccs) {
       ci->ccs = ci->ccs ? ci->ccs * 2 : 16;
-      ci->cs_names = realloc(ci->cs_names, sizeof(char *) * (size_t)ci->ccs);
-      ci->cs_kinds = realloc(ci->cs_kinds, sizeof(char *) * (size_t)ci->ccs);
+      ci->cs_names = sp_xrealloc(ci->cs_names, sizeof(char *) * (size_t)ci->ccs);
+      ci->cs_kinds = sp_xrealloc(ci->cs_kinds, sizeof(char *) * (size_t)ci->ccs);
     }
-    ci->cs_names[ci->ncs] = strdup(fname);
-    ci->cs_kinds[ci->ncs] = strdup(kind);
+    ci->cs_names[ci->ncs] = sp_xstrdup(fname);
+    ci->cs_kinds[ci->ncs] = sp_xstrdup(kind);
     ci->ncs++;
   }
 }
@@ -1687,7 +1687,7 @@ void header_parent_encloses(Compiler *c, int par, int child, const char *leaf, i
   if (!has_path || named || !leaf || !(is_builtin_class_name(head) || is_builtin_module_name(head))) return;
   char rn[320];
   snprintf(rn, sizeof rn, "%s::%s", path, leaf);
-  c->classes[child].ruby_name_cache = strdup(rn);
+  c->classes[child].ruby_name_cache = sp_xstrdup(rn);
 }
 
 
@@ -2538,8 +2538,7 @@ void register_method_visibility(Compiler *c) {
     for (int sg = 0; sg < 2; sg++) {
       int n = 0, k = 0;
       const ElabSurface *v = elab_class_surface(c, ci, sg, &n);
-      long long (*at)[2] = n ? malloc(sizeof *at * (size_t)n) : NULL;
-      if (n && !at) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      long long (*at)[2] = n ? sp_xmalloc(sizeof *at * (size_t)n) : NULL;
       for (int i = 0; i < n; i++)
         if (v[i].vis >= 0) { at[k][0] = elab_sort_key(c, v[i].first); at[k][1] = i; k++; }
       qsort(at, (size_t)k, sizeof *at, vis_order_cmp);
@@ -2579,7 +2578,7 @@ void register_locals(Compiler *c) {
         size_t len = comma ? (size_t)(comma - p) : strlen(p);
         if (len > 0) {
           char sbuf[256];
-          char *nm = len < sizeof sbuf ? sbuf : malloc(len + 1);
+          char *nm = len < sizeof sbuf ? sbuf : sp_xmalloc(len + 1);
           if (nm) {
             memcpy(nm, p, len);
             nm[len] = '\0';
@@ -2614,11 +2613,11 @@ void register_locals(Compiler *c) {
      TY_UNKNOWN and colliding after an_phase_late_widen. Locals with any live
      write or parameter binding stay untouched (zero widening). */
   if (any_dead_locals && c->nscopes > 0) {
-    int *off = malloc(sizeof(int) * (size_t)c->nscopes);
+    int *off = sp_xmalloc(sizeof(int) * (size_t)c->nscopes);
     int total = 0;
     if (off) {
       for (int s = 0; s < c->nscopes; s++) { off[s] = total; total += c->scopes[s].nlocals; }
-      unsigned char *live_w = total > 0 ? calloc((size_t)total, 1) : NULL;
+      unsigned char *live_w = total > 0 ? sp_xcalloc((size_t)total, 1) : NULL;
       if (live_w) {
         for (int id = 0; id < nt->count; id++) {
           NodeKind k = nt_kind(nt, id);
@@ -2648,7 +2647,7 @@ void register_locals(Compiler *c) {
             size_t len = comma ? (size_t)(comma - p) : strlen(p);
             if (len > 0) {
               char sbuf[256];
-              char *nm = len < sizeof sbuf ? sbuf : malloc(len + 1);
+              char *nm = len < sizeof sbuf ? sbuf : sp_xmalloc(len + 1);
               if (nm) {
                 memcpy(nm, p, len); nm[len] = '\0';
                 LocalVar *lv = scope_local(ds, nm);
@@ -2758,15 +2757,14 @@ static int builder_call(const NodeTable *nt, int def_node, int *module) {
   if (k != NK_ConstantWriteNode && k != NK_ConstantPathWriteNode) return -1;
   NodeTable *m = (NodeTable *)nt;   /* the index is the table's own */
   struct NtBuilders *b = m->builders;
-  if (!b && !(b = m->builders = calloc(1, sizeof *b))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  if (!b) b = m->builders = sp_xcalloc(1, sizeof *b);
   if (b->ver != nt->version || b->edits != (unsigned long)nt->edits || b->cnt != nt->count) {
     if (nt->count > b->cap) {
       int cap = b->cap > 0 ? b->cap : 1024;
       while (cap < nt->count) cap *= 2;
-      int *call = realloc(b->call, sizeof(int) * (size_t)cap);
-      unsigned char *mod = call ? realloc(b->module, (size_t)cap) : NULL;
-      unsigned *st = mod ? realloc(b->stamp, sizeof(unsigned) * (size_t)cap) : NULL;
-      if (!st) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      int *call = sp_xrealloc(b->call, sizeof(int) * (size_t)cap);
+      unsigned char *mod = call ? sp_xrealloc(b->module, (size_t)cap) : NULL;
+      unsigned *st = mod ? sp_xrealloc(b->stamp, sizeof(unsigned) * (size_t)cap) : NULL;
       b->call = call; b->module = mod; b->stamp = st;
       memset(b->stamp + b->cap, 0, sizeof(unsigned) * (size_t)(cap - b->cap));
       b->cap = cap;
@@ -3860,8 +3858,8 @@ static int sg_chain_link(Compiler *c, SgMap *m, int wnode, int parent_ci) {
   for (int i = 0; i < m->n; i++) if (m->wkey[i] == wnode) { m->wci[i] = newci; return newci; }
   if (m->n >= m->cap) {
     m->cap = m->cap ? m->cap * 2 : 8;
-    m->wkey = realloc(m->wkey, sizeof(int) * (size_t)m->cap);
-    m->wci = realloc(m->wci, sizeof(int) * (size_t)m->cap);
+    m->wkey = sp_xrealloc(m->wkey, sizeof(int) * (size_t)m->cap);
+    m->wci = sp_xrealloc(m->wci, sizeof(int) * (size_t)m->cap);
   }
   m->wkey[m->n] = wnode; m->wci[m->n] = newci; m->n++;
   return newci;
@@ -3880,7 +3878,7 @@ static int sg_get_or_make(Compiler *c, SgMap *m, int wnode, int parent_ci) {
   /* retarget the `= Parent.new(...)` receiver to the synthesized class so the
      binding's type becomes ty_object(newci) and .new builds it. */
   sg_retarget(c, wnode, snm, newci);
-  if (m->n >= m->cap) { m->cap = m->cap ? m->cap * 2 : 8; m->wkey = realloc(m->wkey, sizeof(int) * (size_t)m->cap); m->wci = realloc(m->wci, sizeof(int) * (size_t)m->cap); }
+  if (m->n >= m->cap) { m->cap = m->cap ? m->cap * 2 : 8; m->wkey = sp_xrealloc(m->wkey, sizeof(int) * (size_t)m->cap); m->wci = sp_xrealloc(m->wci, sizeof(int) * (size_t)m->cap); }
   m->wkey[m->n] = wnode; m->wci[m->n] = newci; m->n++;
   return newci;
 }
@@ -3971,14 +3969,14 @@ void scope_copy_method_shape(Scope *dst, Scope *src) {
   }
   dst->accessor_of = src->accessor_of;
   dst->super_of = src->super_of;
-  dst->alias_of = src->alias_of ? strdup(src->alias_of) : NULL;
+  dst->alias_of = src->alias_of ? sp_xstrdup(src->alias_of) : NULL;
   /* A copied &block has the same Proc-or-NULL ABI as the original. It is
      outside pnames, so copying the positional/keyword locals does not
      register it. Seed it before inference; otherwise the body walk leaves an
      ordinary UNKNOWN local which late widening turns into POLY. Reassignments
      already use a separate local from desugar_blk_param_writes. */
   if (src->blk_param) {
-    dst->blk_param = strdup(src->blk_param);
+    dst->blk_param = sp_xstrdup(src->blk_param);
     if (dst->blk_param[0]) {
       LocalVar *lv = scope_local_intern(dst, dst->blk_param);
       const LocalVar *sb = scope_local(src, src->blk_param);
@@ -3992,7 +3990,7 @@ void scope_copy_method_shape(Scope *dst, Scope *src) {
      literal node, which sits in the class body and not in the cloned method
      body, and v stays a typed non-C local as in the original. */
   if (src->dm_subst_name) {
-    dst->dm_subst_name = strdup(src->dm_subst_name);
+    dst->dm_subst_name = sp_xstrdup(src->dm_subst_name);
     dst->dm_subst_node = src->dm_subst_node;
     LocalVar *sv = scope_local(src, src->dm_subst_name);
     LocalVar *lv = scope_local_intern(dst, dst->dm_subst_name);
@@ -4009,7 +4007,7 @@ void scope_copy_method_shape(Scope *dst, Scope *src) {
   dst->pdefault = sp_xmalloc(sizeof(int) * (size_t)src->nparams);
   dst->pcap = src->nparams;
   for (int p = 0; p < src->nparams; p++) {
-    dst->pnames[p] = src->pnames[p] ? strdup(src->pnames[p]) : NULL;
+    dst->pnames[p] = src->pnames[p] ? sp_xstrdup(src->pnames[p]) : NULL;
     dst->pdefault[p] = src->pdefault ? src->pdefault[p] : -1;
   }
   for (int p = 0; p < src->nparams; p++) {
@@ -4084,7 +4082,7 @@ static void sg_transplant_module(Compiler *c, int mod_ci, int newci) {
     Scope *src = &c->scopes[ms];
     if (src->class_id != mod_ci || src->is_cmethod || !src->name) continue;
     if (comp_method_in_class(c, newci, src->name) >= 0) continue;
-    char *nm = strdup(src->name);
+    char *nm = sp_xstrdup(src->name);
     int dst_idx = scope_copy_to_class(c, ms, newci, nm, 0);
     free(nm);
     src = &c->scopes[ms];
@@ -4137,7 +4135,7 @@ static int sg_def_needs_self(Compiler *c, int def_id) {
 static int sg_object_standin(Compiler *c, int wnode) {
   if (c->object_standin) return c->object_standin - 1;
   ClassInfo *b = comp_class_new(c, "Object__sg_base", wnode);
-  b->ruby_name_cache = strdup("Object");
+  b->ruby_name_cache = sp_xstrdup("Object");
   c->object_standin = (int)(b - c->classes) + 1;
   return c->object_standin - 1;
 }
@@ -4271,7 +4269,7 @@ static int sg_parked_class(Compiler *c, int node) {
     char nm[128];
     snprintf(nm, sizeof nm, "Object__sg_parked_%s", comp_node_tag(c, node));
     ClassInfo *k = comp_class_new(c, nm, node);
-    k->ruby_name_cache = strdup("Object");
+    k->ruby_name_cache = sp_xstrdup("Object");
     c->sg_parked = (int)(k - c->classes) + 1;
   }
   return c->sg_parked - 1;
@@ -4473,7 +4471,7 @@ void register_singleton_defs(Compiler *c) {
         char scope_id[16]; snprintf(scope_id, sizeof scope_id, "%d", si);
         nt_node_set_str(nt, id, "sg_basic_to_a", scope_id);
         char symbol[64]; snprintf(symbol, sizeof symbol, "sg_basic_to_a_%d_body", si);
-        c->scopes[si].c_name = strdup(symbol);
+        c->scopes[si].c_name = sp_xstrdup(symbol);
         continue;
       }
       /* An Object.new gets the same synthesized subclass as a user object,
@@ -4848,8 +4846,7 @@ static void bare_new_self(Compiler *c, int n, int *changed) {
   for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
     int m = 0;
     const int *ids = nt_arr_at(nt, n, i, &m);
-    int *cp = m > 0 ? malloc(sizeof(int) * (size_t)m) : NULL;
-    if (m > 0 && !cp) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    int *cp = m > 0 ? sp_xmalloc(sizeof(int) * (size_t)m) : NULL;
     if (m > 0) memcpy(cp, ids, sizeof(int) * (size_t)m);
     for (int j = 0; j < m; j++) bare_new_self(c, cp[j], changed);
     free(cp);
@@ -4938,13 +4935,9 @@ static const char *alias_pending_target(Compiler *c, int cid, const char *name, 
 static void alias_bind(Compiler *c, ClassInfo *cls, int cid, const char *nw, const char *target, int alias_node, int cm) {
   int redef = alias_def_after(c, cid, nw, alias_node, cm);
   if (redef < 0) { comp_add_alias_from(cls, nw, target, alias_node); return; }
-  if (g_nalias_pending >= g_calias_pending) {
-    g_calias_pending = g_calias_pending ? g_calias_pending * 2 : 8;
-    g_alias_pending = realloc(g_alias_pending, sizeof *g_alias_pending * (size_t)g_calias_pending);
-    if (!g_alias_pending) { fprintf(stderr, "out of memory\n"); exit(1); }
-  }
+  SP_VEC_ENSURE(g_alias_pending, g_calias_pending, g_nalias_pending + 1, 8);
   AliasPending *ap = &g_alias_pending[g_nalias_pending++];
-  ap->cid = cid; ap->name = strdup(nw); ap->target = strdup(target); ap->until = redef; ap->cm = cm;
+  ap->cid = cid; ap->name = sp_xstrdup(nw); ap->target = sp_xstrdup(target); ap->until = redef; ap->cm = cm;
 }
 
 /* An alias captures the definition in effect where it appears. When the target
@@ -4962,7 +4955,7 @@ static int alias_capture_earlier_def(Compiler *c, ClassInfo *cls,
   int cid = (int)(cls - c->classes);
   const char *pending = alias_pending_target(c, cid, od, alias_node, cm);
   if (pending) {
-    char *pt = strdup(pending);
+    char *pt = sp_xstrdup(pending);
     alias_bind(c, cls, cid, nw, pt, alias_node, cm);
     free(pt);
     return 1;
@@ -5007,11 +5000,11 @@ static int alias_capture_earlier_def(Compiler *c, ClassInfo *cls,
     char hidden[512];
     snprintf(hidden, sizeof hidden, "%s#%s", od, comp_node_tag(c, alias_node));
     free(c->scopes[before].name);
-    c->scopes[before].name = strdup(nw_redef ? hidden : nw);
+    c->scopes[before].name = sp_xstrdup(nw_redef ? hidden : nw);
     comp_touch_scope_shape(c, c->scopes[before].idx);
     if (!nw_redef) return 1;
   }
-  char *target = strdup(c->scopes[before].name);
+  char *target = sp_xstrdup(c->scopes[before].name);
   alias_bind(c, cls, cid, nw, target, alias_node, cm);
   free(target);
   return 1;
@@ -5408,8 +5401,7 @@ static void mf_copy_entries(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   int n = 0;
   ElabEntry *a = elab_entries(c, 1u << LR_COPY | ELAB_ENTRY_MAY, &n);
-  int *src = n ? malloc(sizeof *src * (size_t)n) : NULL;
-  if (n && !src) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *src = n ? sp_xmalloc(sizeof *src * (size_t)n) : NULL;
   for (int i = 0; i < n; i++) {
     src[i] = -1;
     if (!a[i].sg || a[i].cls < 0 || !comp_class_is_module(c, &c->classes[a[i].cls])) continue;
@@ -5504,7 +5496,7 @@ void settle_mixin_aliases(Compiler *c) {
         }
         if (copy >= 0) {
           free(cls->alias_old[i]);
-          cls->alias_old[i] = strdup(c->scopes[copy].name);
+          cls->alias_old[i] = sp_xstrdup(c->scopes[copy].name);
           { c->scopes[copy].reachable = 1; comp_touch_scope(c->scopes[copy].idx); }
           comp_class_shape_changed();
           fm = comp_method_in_chain(c, k, nw, NULL);
@@ -5543,7 +5535,7 @@ void settle_mixin_aliases(Compiler *c) {
       const char *bc = alias_body_copy(c, k, want, od);
       if (bc) {
         free(cls->alias_old[i]);
-        cls->alias_old[i] = strdup(bc);
+        cls->alias_old[i] = sp_xstrdup(bc);
         comp_class_shape_changed();
         continue;
       }
@@ -5600,7 +5592,7 @@ static int alias_accessor_method(Compiler *c, const ElabEntry *e, int w, int at,
   walk_scope(c, def, c->nscope[e->node], e->cls);
   if (s >= c->nscopes || c->scopes[s].def_node != def) return 0;
   free(c->scopes[s].name);
-  { c->scopes[s].name = strdup(e->name); c->scopes[s].accessor_of = accessor; comp_touch_scope_shape(c, c->scopes[s].idx); }
+  { c->scopes[s].name = sp_xstrdup(e->name); c->scopes[s].accessor_of = accessor; comp_touch_scope_shape(c, c->scopes[s].idx); }
   snprintf(ivname, sizeof ivname, "@%s", base);
   comp_ivar_intern(&c->classes[e->cls], ivname, e->sg ? IVS_CLASS : IVS_INST);
   /* (a class side's: the method's `@x` is the class-level ivar, which the reader then reads too, register_attrs) */
@@ -5855,7 +5847,7 @@ void register_alias_methods(Compiler *c, int modules) {
       if (hold < 0 && a[i].sg) hold = alias_extend_copy(c, a[i].cls, dn);
     }
     int di = scope_copy_to_class(c, src[i], a[i].cls, a[i].name, a[i].sg);
-    c->scopes[di].alias_of = strdup(comp_scope_user_name(&c->scopes[src[i]]));
+    c->scopes[di].alias_of = sp_xstrdup(comp_scope_user_name(&c->scopes[src[i]]));
     if (calls_super) {
       /* the def's method in the class's ancestry: a prepend's copy of it,
          else a mixin's or the owner's own */
@@ -6234,7 +6226,7 @@ static char *ffi_fold_str(Compiler *c, int nid) {
   if (k == NK_StringNode) {
     const char *s = nt_str(nt, nid, "content");
     if (!s) s = nt_str(nt, nid, "unescaped");
-    return s ? strdup(s) : NULL;
+    return s ? sp_xstrdup(s) : NULL;
   }
   if (k == NK_InterpolatedStringNode) {
     /* adjacent literals fold; any embedded expression does not */
@@ -6247,7 +6239,7 @@ static char *ffi_fold_str(Compiler *c, int nid) {
       if (!p) return NULL;
       total += strlen(p);
     }
-    char *r = malloc(total);
+    char *r = sp_xmalloc(total);
     if (!r) { perror("malloc"); exit(1); }
     r[0] = 0;
     for (int i = 0; i < pn; i++) {
@@ -6266,7 +6258,7 @@ static char *ffi_fold_str(Compiler *c, int nid) {
       char *r = l ? ffi_fold_str(c, av[0]) : NULL;
       if (l && r) {
         size_t n = strlen(l) + strlen(r) + 1;
-        char *j = malloc(n);
+        char *j = sp_xmalloc(n);
         if (!j) { perror("malloc"); exit(1); }
         snprintf(j, n, "%s%s", l, r);
         free(l); free(r);
@@ -6280,7 +6272,7 @@ static char *ffi_fold_str(Compiler *c, int nid) {
          in a required file, that file's own (#4839) */
       char dir[1024];
       an_node_dir(nt, nid, dir, sizeof dir);
-      return strdup(dir);
+      return sp_xstrdup(dir);
     }
     if (nm && sp_streq(nm, "expand_path") && rcv >= 0 && (an == 1 || an == 2) &&
         nt_kind(nt, rcv) == NK_ConstantReadNode &&
@@ -6304,7 +6296,7 @@ static char *ffi_fold_str(Compiler *c, int nid) {
       else snprintf(joined, sizeof joined, "%s", rel);
       free(rel); free(base);
       ffi_path_collapse(joined, sizeof joined);
-      return strdup(joined);
+      return sp_xstrdup(joined);
     }
   }
   return NULL;
@@ -6313,9 +6305,9 @@ static char *ffi_fold_str(Compiler *c, int nid) {
 /* Append `add` to a semicolon-joined per-module list, allocating the string or
    growing it in place. The ffi_lib and ffi_cflags merges share this. */
 void ffi_semi_append(char **slot, const char *add) {
-  if (!*slot) { *slot = strdup(add); if (!*slot) { perror("strdup"); exit(1); } return; }
+  if (!*slot) { *slot = sp_xstrdup(add); if (!*slot) { perror("strdup"); exit(1); } return; }
   size_t n = strlen(*slot) + 1 + strlen(add) + 1;
-  char *merged = malloc(n);
+  char *merged = sp_xmalloc(n);
   if (!merged) { perror("malloc"); exit(1); }
   snprintf(merged, n, "%s;%s", *slot, add);
   free(*slot);
@@ -6325,7 +6317,7 @@ void ffi_semi_append(char **slot, const char *add) {
 void *ffi_grow(void *p, int n, int *cap, int init, size_t sz) {
   if (n < *cap) return p;
   *cap = *cap ? *cap * 2 : init;
-  p = realloc(p, sz * (size_t)*cap);
+  p = sp_xrealloc(p, sz * (size_t)*cap);
   if (!p) { perror("realloc"); exit(1); }
   return p;
 }
@@ -6391,16 +6383,16 @@ void register_ffi_decls(Compiler *c) {
         if (ffi_find_func(c, mname, fname) >= 0) continue;
         int en = 0;
         const int *els = nt_arr(nt, arr, "elements", &en);
-        char **specs = malloc(sizeof(char *) * (size_t)(en + 1));
+        char **specs = sp_xmalloc(sizeof(char *) * (size_t)(en + 1));
         if (!specs) { perror("malloc"); exit(1); }
-        for (int ei = 0; ei < en; ei++) specs[ei] = strdup(ffi_spec_canon(nt_str(nt, els[ei], "value")));
+        for (int ei = 0; ei < en; ei++) specs[ei] = sp_xstrdup(ffi_spec_canon(nt_str(nt, els[ei], "value")));
         c->ffi_funcs = ffi_grow(c->ffi_funcs, c->n_ffi_funcs, &c->c_ffi_funcs, 16, sizeof(FfiFunc));
         FfiFunc *f = &c->ffi_funcs[c->n_ffi_funcs++];
         memset(f, 0, sizeof *f);
-        f->mod = strdup(mname);
-        f->name = strdup(fname);
-        f->csym = csym ? strdup(csym) : NULL;
-        f->ret = strdup(ffi_spec_canon(ret));
+        f->mod = sp_xstrdup(mname);
+        f->name = sp_xstrdup(fname);
+        f->csym = csym ? sp_xstrdup(csym) : NULL;
+        f->ret = sp_xstrdup(ffi_spec_canon(ret));
         f->args = specs;
         f->nargs = en;
         f->via_fp = 1;
@@ -6524,9 +6516,9 @@ void register_ffi_decls(Compiler *c) {
       ClassInfo *nc = &c->classes[cid];
       nc->is_native_class = 1;
       if (!nc->native_decl) nc->native_decl = s + 1;
-      if (leaf != clsname && !nc->ruby_name_cache) nc->ruby_name_cache = strdup(clsname);
-      free(nc->c_struct); nc->c_struct = strdup(cstruct);
-      if (freesym) { free(nc->native_free); nc->native_free = strdup(freesym); }
+      if (leaf != clsname && !nc->ruby_name_cache) nc->ruby_name_cache = sp_xstrdup(clsname);
+      free(nc->c_struct); nc->c_struct = sp_xstrdup(cstruct);
+      if (freesym) { free(nc->native_free); nc->native_free = sp_xstrdup(freesym); }
     }
     for (int k = 0; k < sn; k++) {
       int s = stmts[k];
@@ -6548,18 +6540,18 @@ void register_ffi_decls(Compiler *c) {
         if (!fname || !ret_spec || !csym || arr_k != NK_ArrayNode) continue;
         int en = 0;
         const int *elems = nt_arr(nt, args[1], "elements", &en);
-        char **arg_specs = malloc(sizeof(char *) * (size_t)(en + 1));
+        char **arg_specs = sp_xmalloc(sizeof(char *) * (size_t)(en + 1));
         for (int ei = 0; ei < en; ei++) {
           const char *spec = ffi_arg_str(nt, elems[ei]);
-          arg_specs[ei] = strdup(spec ? spec : "");
+          arg_specs[ei] = sp_xstrdup(spec ? spec : "");
         }
         c->native_funcs = ffi_grow(c->native_funcs, c->n_native_funcs, &c->c_native_funcs, 16, sizeof(NativeFunc));
         int ni = c->n_native_funcs++;
-        c->native_funcs[ni].mod  = strdup(mname);
-        c->native_funcs[ni].name = strdup(fname);
-        c->native_funcs[ni].ret  = strdup(ret_spec);
-        c->native_funcs[ni].csym = strdup(csym);
-        c->native_funcs[ni].feat = strdup(mod_feat ? mod_feat : "");
+        c->native_funcs[ni].mod  = sp_xstrdup(mname);
+        c->native_funcs[ni].name = sp_xstrdup(fname);
+        c->native_funcs[ni].ret  = sp_xstrdup(ret_spec);
+        c->native_funcs[ni].csym = sp_xstrdup(csym);
+        c->native_funcs[ni].feat = sp_xstrdup(mod_feat ? mod_feat : "");
         c->native_funcs[ni].args = arg_specs;
         c->native_funcs[ni].nargs = en;
         continue;
@@ -6580,18 +6572,18 @@ void register_ffi_decls(Compiler *c) {
         if (!mname_m || !csym || !ret_spec || arr_k != NK_ArrayNode) continue;
         int en = 0;
         const int *elems = nt_arr(nt, args[arr_i], "elements", &en);
-        char **arg_specs = malloc(sizeof(char *) * (size_t)(en + 1));
+        char **arg_specs = sp_xmalloc(sizeof(char *) * (size_t)(en + 1));
         for (int ei = 0; ei < en; ei++) {
           const char *spec = ffi_arg_str(nt, elems[ei]);
-          arg_specs[ei] = strdup(spec ? spec : "");
+          arg_specs[ei] = sp_xstrdup(spec ? spec : "");
         }
         c->native_methods = ffi_grow(c->native_methods, c->n_native_methods, &c->c_native_methods, 16, sizeof(NativeMethod));
         int mi = c->n_native_methods++;
         c->native_methods[mi].class_id = native_cid;
         c->native_methods[mi].kind = is_ctor ? 1 : 0;
-        c->native_methods[mi].name = strdup(mname_m);
-        c->native_methods[mi].ret  = strdup(ret_spec);
-        c->native_methods[mi].csym = strdup(csym);
+        c->native_methods[mi].name = sp_xstrdup(mname_m);
+        c->native_methods[mi].ret  = sp_xstrdup(ret_spec);
+        c->native_methods[mi].csym = sp_xstrdup(csym);
         c->native_methods[mi].args = arg_specs;
         c->native_methods[mi].rest = en > 0 && sp_streq(arg_specs[en - 1], "rest");
         c->native_methods[mi].nargs = c->native_methods[mi].rest ? en - 1 : en;
@@ -6657,8 +6649,8 @@ void register_ffi_decls(Compiler *c) {
         const char *scan = an >= 2 ? ffi_arg_str(nt, args[1]) : NULL;
         if (!hdr || !scan) continue;
         ClassInfo *nc = &c->classes[native_cid];
-        free(nc->native_sub_header); nc->native_sub_header = strdup(hdr);
-        free(nc->native_sub_scan); nc->native_sub_scan = strdup(scan);
+        free(nc->native_sub_header); nc->native_sub_header = sp_xstrdup(hdr);
+        free(nc->native_sub_scan); nc->native_sub_scan = sp_xstrdup(scan);
         continue;
       }
       /* native_obj_reflect: the package consumes the generic object->hash
@@ -6674,9 +6666,9 @@ void register_ffi_decls(Compiler *c) {
         if (!objp) continue;
         c->native_objs = ffi_grow(c->native_objs, c->n_native_objs, &c->c_native_objs, 8, sizeof(NativeObj));
         int oi = c->n_native_objs++;
-        c->native_objs[oi].mod  = strdup(mname);
-        c->native_objs[oi].path = strdup(objp);
-        c->native_objs[oi].feat = strdup(mod_feat ? mod_feat : "");
+        c->native_objs[oi].mod  = sp_xstrdup(mname);
+        c->native_objs[oi].path = sp_xstrdup(objp);
+        c->native_objs[oi].feat = sp_xstrdup(mod_feat ? mod_feat : "");
         continue;
       }
 
@@ -6732,8 +6724,8 @@ void register_ffi_decls(Compiler *c) {
           if (sp_streq(c->ffi_libs[li].mod, mname)) { mi = li; break; }
         if (mi < 0) {
           c->ffi_libs = ffi_grow(c->ffi_libs, c->n_ffi_libs, &c->c_ffi_libs, 8, sizeof(FfiLib));
-          c->ffi_libs[c->n_ffi_libs].mod   = strdup(mname);
-          c->ffi_libs[c->n_ffi_libs].names = strdup(libname);
+          c->ffi_libs[c->n_ffi_libs].mod   = sp_xstrdup(mname);
+          c->ffi_libs[c->n_ffi_libs].names = sp_xstrdup(libname);
           c->n_ffi_libs++;
         }
         else ffi_semi_append(&c->ffi_libs[mi].names, libname);
@@ -6757,8 +6749,8 @@ void register_ffi_decls(Compiler *c) {
           if (sp_streq(c->ffi_cflags[ci].mod, mname)) { mi = ci; break; }
         if (mi < 0) {
           c->ffi_cflags = ffi_grow(c->ffi_cflags, c->n_ffi_cflags, &c->c_ffi_cflags, 8, sizeof(FfiCflag));
-          c->ffi_cflags[c->n_ffi_cflags].mod = strdup(mname);
-          c->ffi_cflags[c->n_ffi_cflags].val = strdup(cflag);
+          c->ffi_cflags[c->n_ffi_cflags].mod = sp_xstrdup(mname);
+          c->ffi_cflags[c->n_ffi_cflags].val = sp_xstrdup(cflag);
           c->n_ffi_cflags++;
         }
         else ffi_semi_append(&c->ffi_cflags[mi].val, cflag);
@@ -6774,7 +6766,7 @@ void register_ffi_decls(Compiler *c) {
                                "(a literal, heredoc, adjacent literals, String#+, "
                                "__dir__, or File.expand_path of those)");
         c->ffi_sources = ffi_grow(c->ffi_sources, c->n_ffi_sources, &c->c_ffi_sources, 4, sizeof(FfiSource));
-        c->ffi_sources[c->n_ffi_sources].mod = strdup(mname);
+        c->ffi_sources[c->n_ffi_sources].mod = sp_xstrdup(mname);
         c->ffi_sources[c->n_ffi_sources].val = source;
         c->n_ffi_sources++;
         continue;
@@ -6828,11 +6820,11 @@ void register_ffi_decls(Compiler *c) {
         int base_n = 0;
         const int *elems = nt_arr(nt, arr_node, "elements", &base_n);
         int en = base_n * rep;
-        char **arg_specs = malloc(sizeof(char*) * (size_t)(en + 1));
+        char **arg_specs = sp_xmalloc(sizeof(char*) * (size_t)(en + 1));
         if (!arg_specs) { perror("malloc"); exit(1); }
         for (int ei = 0; ei < en; ei++) {
           const char *spec = ffi_arg_str(nt, elems[ei % (base_n ? base_n : 1)]);
-          arg_specs[ei] = strdup(spec ? spec : "");
+          arg_specs[ei] = sp_xstrdup(spec ? spec : "");
         }
         const char *ret_spec = ffi_arg_str(nt, a_ret);
         if (!ret_spec) {
@@ -6844,13 +6836,13 @@ void register_ffi_decls(Compiler *c) {
         /* grow array */
         c->ffi_funcs = ffi_grow(c->ffi_funcs, c->n_ffi_funcs, &c->c_ffi_funcs, 16, sizeof(FfiFunc));
         int fi = c->n_ffi_funcs++;
-        c->ffi_funcs[fi].mod  = strdup(mname);
-        c->ffi_funcs[fi].name = strdup(fname);
-        c->ffi_funcs[fi].csym = csym ? strdup(csym) : NULL;
-        c->ffi_funcs[fi].ret   = strdup(ffi_spec_canon(ret_spec));
+        c->ffi_funcs[fi].mod  = sp_xstrdup(mname);
+        c->ffi_funcs[fi].name = sp_xstrdup(fname);
+        c->ffi_funcs[fi].csym = csym ? sp_xstrdup(csym) : NULL;
+        c->ffi_funcs[fi].ret   = sp_xstrdup(ffi_spec_canon(ret_spec));
         for (int ei = 0; ei < en; ei++) {
           const char *cs = ffi_spec_canon(arg_specs[ei]);
-          if (cs != arg_specs[ei]) { free(arg_specs[ei]); arg_specs[ei] = strdup(cs); }
+          if (cs != arg_specs[ei]) { free(arg_specs[ei]); arg_specs[ei] = sp_xstrdup(cs); }
         }
         c->ffi_funcs[fi].args  = arg_specs;
         c->ffi_funcs[fi].nargs = en;
@@ -6867,8 +6859,8 @@ void register_ffi_decls(Compiler *c) {
         int val = ffi_arg_int(nt, args[1]);
         c->ffi_consts = ffi_grow(c->ffi_consts, c->n_ffi_consts, &c->c_ffi_consts, 16, sizeof(FfiConst));
         int ci2 = c->n_ffi_consts++;
-        c->ffi_consts[ci2].mod  = strdup(mname);
-        c->ffi_consts[ci2].name = strdup(kname);
+        c->ffi_consts[ci2].mod  = sp_xstrdup(mname);
+        c->ffi_consts[ci2].name = sp_xstrdup(kname);
         c->ffi_consts[ci2].val  = val;
         continue;
       }
@@ -6881,8 +6873,8 @@ void register_ffi_decls(Compiler *c) {
         if (bsize <= 0) continue;  /* non-literal or non-positive size: tolerate */
         c->ffi_bufs = ffi_grow(c->ffi_bufs, c->n_ffi_bufs, &c->c_ffi_bufs, 8, sizeof(FfiBuf));
         int bi = c->n_ffi_bufs++;
-        c->ffi_bufs[bi].mod  = strdup(mname);
-        c->ffi_bufs[bi].name = strdup(bname);
+        c->ffi_bufs[bi].mod  = sp_xstrdup(mname);
+        c->ffi_bufs[bi].name = sp_xstrdup(bname);
         c->ffi_bufs[bi].size = bsize;
         continue;
       }
@@ -6900,10 +6892,10 @@ void register_ffi_decls(Compiler *c) {
         if (!sp_streq(kind, "ptr") && !ffi_scalar_ctype(kind)) continue;
         c->ffi_readers = ffi_grow(c->ffi_readers, c->n_ffi_readers, &c->c_ffi_readers, 8, sizeof(FfiReader));
         int ri = c->n_ffi_readers++;
-        c->ffi_readers[ri].mod    = strdup(mname);
-        c->ffi_readers[ri].name   = strdup(rname);
+        c->ffi_readers[ri].mod    = sp_xstrdup(mname);
+        c->ffi_readers[ri].name   = sp_xstrdup(rname);
         c->ffi_readers[ri].offset = roff;
-        c->ffi_readers[ri].kind   = strdup(kind);
+        c->ffi_readers[ri].kind   = sp_xstrdup(kind);
         continue;
       }
 
@@ -6916,20 +6908,20 @@ void register_ffi_decls(Compiler *c) {
         const char *ret_spec = ffi_arg_str(nt, args[2]);
         if (!cbname || !ret_spec || arr_k != NK_ArrayNode) continue;
         int en = 0; const int *elems = nt_arr(nt, args[1], "elements", &en);
-        char **arg_specs = malloc(sizeof(char *) * (size_t)(en + 1));
+        char **arg_specs = sp_xmalloc(sizeof(char *) * (size_t)(en + 1));
         if (!arg_specs) { perror("malloc"); exit(1); }
         for (int ei = 0; ei < en; ei++) {
           const char *spec = ffi_arg_str(nt, elems[ei]);
-          arg_specs[ei] = strdup(spec ? spec : "");
+          arg_specs[ei] = sp_xstrdup(spec ? spec : "");
         }
         arg_specs[en] = NULL;  /* the allocated sentinel slot */
         c->ffi_callbacks = ffi_grow(c->ffi_callbacks, c->n_ffi_callbacks, &c->c_ffi_callbacks, 8, sizeof(FfiCallback));
         int ci = c->n_ffi_callbacks++;
-        c->ffi_callbacks[ci].mod       = strdup(mname);
-        c->ffi_callbacks[ci].name      = strdup(cbname);
+        c->ffi_callbacks[ci].mod       = sp_xstrdup(mname);
+        c->ffi_callbacks[ci].name      = sp_xstrdup(cbname);
         c->ffi_callbacks[ci].arg_specs = arg_specs;
         c->ffi_callbacks[ci].nargs     = en;
-        c->ffi_callbacks[ci].ret_spec  = strdup(ret_spec);
+        c->ffi_callbacks[ci].ret_spec  = sp_xstrdup(ret_spec);
         continue;
       }
 
@@ -6941,7 +6933,7 @@ void register_ffi_decls(Compiler *c) {
         NodeKind arr_k = nt_kind(nt, args[1]);
         if (!sname || arr_k != NK_ArrayNode) continue;
         int en = 0; const int *elems = nt_arr(nt, args[1], "elements", &en);
-        FfiField *fields = malloc(sizeof(FfiField) * (size_t)(en > 0 ? en : 1));
+        FfiField *fields = sp_xmalloc(sizeof(FfiField) * (size_t)(en > 0 ? en : 1));
         if (!fields) { perror("malloc"); exit(1); }
         int nf = 0;
         for (int ei = 0; ei < en; ei++) {
@@ -6962,15 +6954,15 @@ void register_ffi_decls(Compiler *c) {
                      "(use :str for a C string, :ptr for a pointer)", sname, fn, fs);
             ffi_decl_error(c, pair[1], msg);
           }
-          fields[nf].name = strdup(fn);
-          fields[nf].spec = strdup(fs);
+          fields[nf].name = sp_xstrdup(fn);
+          fields[nf].spec = sp_xstrdup(fs);
           nf++;
         }
         if (nf == 0) { free(fields); continue; }
         c->ffi_structs = ffi_grow(c->ffi_structs, c->n_ffi_structs, &c->c_ffi_structs, 8, sizeof(FfiStruct));
         int sidx = c->n_ffi_structs++;
-        c->ffi_structs[sidx].mod     = strdup(mname);
-        c->ffi_structs[sidx].name    = strdup(sname);
+        c->ffi_structs[sidx].mod     = sp_xstrdup(mname);
+        c->ffi_structs[sidx].name    = sp_xstrdup(sname);
         c->ffi_structs[sidx].fields  = fields;
         c->ffi_structs[sidx].nfields = nf;
         continue;
@@ -6990,10 +6982,10 @@ void register_ffi_decls(Compiler *c) {
         if (!sp_streq(kind, "ptr") && !ffi_scalar_ctype(kind)) continue;
         c->ffi_writers = ffi_grow(c->ffi_writers, c->n_ffi_writers, &c->c_ffi_writers, 8, sizeof(FfiReader));
         int wi = c->n_ffi_writers++;
-        c->ffi_writers[wi].mod    = strdup(mname);
-        c->ffi_writers[wi].name   = strdup(wname);
+        c->ffi_writers[wi].mod    = sp_xstrdup(mname);
+        c->ffi_writers[wi].name   = sp_xstrdup(wname);
         c->ffi_writers[wi].offset = woff;
-        c->ffi_writers[wi].kind   = strdup(kind);
+        c->ffi_writers[wi].kind   = sp_xstrdup(kind);
         continue;
       }
     }
@@ -7843,7 +7835,7 @@ static void check_class_redeclarations(Compiler *c) {
       int di = anh_find(&decl_names, nm);
       if (di >= 0) first_prev = decl_first[di];
       else {
-        if (ndecl == capdecl) { capdecl = capdecl ? capdecl * 2 : 64; decl_first = realloc(decl_first, sizeof(int) * (size_t)capdecl); }
+        if (ndecl == capdecl) { capdecl = capdecl ? capdecl * 2 : 64; decl_first = sp_xrealloc(decl_first, sizeof(int) * (size_t)capdecl); }
         decl_first[ndecl++] = id;
         anh_add(&decl_names, nm);
       }
@@ -8766,7 +8758,7 @@ static int mixin_method_behind(Compiler *c, int ci, const char *name, int like, 
   walk_scope(c, def, c->nscope[like], ci);
   if (e >= c->nscopes) return -1;
   free(c->scopes[e].name);
-  c->scopes[e].name = strdup(shadow);
+  c->scopes[e].name = sp_xstrdup(shadow);
   comp_touch_scope_shape(c, c->scopes[e].idx);
   comp_scope_set_shadow(c, e, SHADOW_PREP, name);
   { c->scopes[e].class_id = ci; comp_touch_scope_shape(c, c->scopes[e].idx); }
@@ -8918,7 +8910,7 @@ static void include_chain_copy(Compiler *c, int ci, int mod_id, const int *made,
     snprintf(key, sizeof key, "%s%s", cm ? "self." : "", end);
     if (!sp_streq(end, old)) comp_prep_chain_add(cls, key, old);
     free(cls->prep_to[q]);
-    cls->prep_to[q] = strdup(to);
+    cls->prep_to[q] = sp_xstrdup(to);
   }
 }
 
@@ -8979,7 +8971,7 @@ static void mixin_copies_rename(Compiler *c, int ci, int own, const char *shadow
                      k->is_extend_copy != ext || k->origin_module_ci != om || k->mixin_guarded != og ||
                      k->guard_behind != ob || !k->name || !sp_streq(k->name, oname))) continue;
     free(k->name);
-    k->name = strdup(shadow);
+    k->name = sp_xstrdup(shadow);
     comp_scope_set_shadow(c, v, kind, user);
     k = &c->scopes[v];
     if (!keep && !(met && elab_version_met(c, ci, k->is_cmethod, user, k->def_node))) { k->reachable = 0; comp_touch_scope(k->idx); }
@@ -9098,7 +9090,7 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
       const char *own_name = c->scopes[own].name;
       for (int kk = 0; kk < cif->nprep_chain; kk++)
         if (sp_streq(cif->prep_from[kk], own_name)) {
-          free(cif->prep_from[kk]); cif->prep_from[kk] = strdup(inc_shadow);
+          free(cif->prep_from[kk]); cif->prep_from[kk] = sp_xstrdup(inc_shadow);
           break;
         }
       /* (with the copies of the earlier module's other versions of the
@@ -9166,12 +9158,12 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
            ... -> Mfirst), so retarget the class's super to this module's copy
            and chain this copy to the previously included one:
            name -> new_shadow -> earlier_shadow. */
-        char *prev = strdup(existing);  /* stable copy: the slot is freed below */
+        char *prev = sp_xstrdup(existing);  /* stable copy: the slot is freed below */
         ClassInfo *cif = &c->classes[ci];
         for (int kk = 0; kk < cif->nprep_chain; kk++)
           if (sp_streq(cif->prep_from[kk], src->name)) {
             free(cif->prep_to[kk]);
-            cif->prep_to[kk] = strdup(inc_shadow);
+            cif->prep_to[kk] = sp_xstrdup(inc_shadow);
             break;
           }
         comp_prep_chain_add(cif, inc_shadow, prev);
@@ -9633,7 +9625,7 @@ static void class_note_mod_name(ClassInfo *ci, const char *name) {
     ci->included_mod_names = sp_xrealloc(ci->included_mod_names,
                                          sizeof(char *) * (size_t)ci->cincluded_mod_names);
   }
-  ci->included_mod_names[ci->nincluded_mod_names++] = strdup(name);
+  ci->included_mod_names[ci->nincluded_mod_names++] = sp_xstrdup(name);
 }
 /* class_note_mod_name for the module path `arg` (leaf mname), by its
    qualified name. */
@@ -9759,8 +9751,7 @@ void process_include_body(Compiler *c, int ci, int body_node) {
        not a conditional one's, which may not have run) */
     if (!mx[j].conditional) class_note_included_mod(c, ci, mod_id);
     if (brought) continue;
-    int *cells = guard ? calloc((size_t)c->nclasses, sizeof(int)) : NULL;
-    if (guard && !cells) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    int *cells = guard ? sp_xcalloc((size_t)c->nclasses, sizeof(int)) : NULL;
     int s0 = c->nscopes;
     int plain = (here && !guard) || unplaced;
     include_module_methods(c, ci, mod_id, guard, plain, cells, mx[j].stmt);
@@ -9876,8 +9867,8 @@ void register_includes(Compiler *c) {
      falls back to source order. */
   int nb = 0;
   ElabBody *bo = elab_all_bodies(c, &nb);
-  int *remaining = calloc((size_t)c->nclasses, sizeof(int));
-  char *done = calloc((size_t)(nb > 0 ? nb : 1), 1);
+  int *remaining = sp_xcalloc((size_t)c->nclasses, sizeof(int));
+  char *done = sp_xcalloc((size_t)(nb > 0 ? nb : 1), 1);
   for (int b = 0; b < nb; b++) remaining[bo[b].cls]++;
   int left = nb;
   while (left > 0) {
@@ -9959,9 +9950,9 @@ static void prepend_copy_name(Compiler *c, int mi) {
   snprintf(key, sizeof key, "%s%s", m->is_cmethod ? "self." : "", m->name);
   snprintf(renamed, sizeof renamed, "%s%s", m->is_cmethod ? "self." : "", shadow);
   for (int k = 0; k < cl->nprep_chain; k++)
-    if (sp_streq(cl->prep_from[k], key)) { free(cl->prep_from[k]); cl->prep_from[k] = strdup(renamed); break; }
+    if (sp_streq(cl->prep_from[k], key)) { free(cl->prep_from[k]); cl->prep_from[k] = sp_xstrdup(renamed); break; }
   char *user = m->name;
-  m->name = strdup(shadow);
+  m->name = sp_xstrdup(shadow);
   comp_touch_scope_shape(c, m->idx);
   comp_scope_set_shadow(c, mi, SHADOW_PREP, user);
   free(user);
@@ -10346,13 +10337,13 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
         if (sp_streq(cif->prep_from[kk], key)) {
           free(cif->prep_from[kk]);
           snprintf(key, sizeof key, "self.%s", behind);
-          cif->prep_from[kk] = strdup(key);
+          cif->prep_from[kk] = sp_xstrdup(key);
           break;
         }
       comp_cprep_chain_add(cif, src->name, behind);
       /* aside while the copy takes the name, then back */
       own_name = c->scopes[own].name;
-      c->scopes[own].name = strdup("\x01own");
+      c->scopes[own].name = sp_xstrdup("\x01own");
       comp_touch_scope_shape(c, c->scopes[own].idx);
     }
     else if (own >= 0) {
@@ -10369,7 +10360,7 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
         if (sp_streq(cif->prep_from[kk], key)) {
           free(cif->prep_from[kk]);
           snprintf(key, sizeof key, "self.%s", shadow);
-          cif->prep_from[kk] = strdup(key);
+          cif->prep_from[kk] = sp_xstrdup(key);
           break;
         }
       int reached = scope_body_has_super(c, ms);
@@ -10447,7 +10438,7 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
         comp_cmethod_extend_vis_set(&c->classes[ci], src->name, src->is_module_function && ci != mod_id
                                     ? SP_VIS_PRIVATE : comp_method_vis_in_chain(c, mod_id, src->name));
       if (own_name) {
-        if (cp >= 0) { free(c->scopes[cp].name); c->scopes[cp].name = strdup(behind); comp_touch_scope_shape(c, c->scopes[cp].idx); comp_scope_set_shadow(c, cp, SHADOW_INC, src->name); }
+        if (cp >= 0) { free(c->scopes[cp].name); c->scopes[cp].name = sp_xstrdup(behind); comp_touch_scope_shape(c, c->scopes[cp].idx); comp_scope_set_shadow(c, cp, SHADOW_INC, src->name); }
         free(c->scopes[own].name);
         c->scopes[own].name = own_name;
         comp_touch_scope_shape(c, c->scopes[own].idx);
@@ -10788,7 +10779,7 @@ static int cmethod_reaches_override_walk(Compiler *c, int mi, int ci, int def_cl
 
 static int cmethod_reaches_override(Compiler *c, int mi, int ci, int def_cls, int depth) {
   (void)depth;
-  unsigned char *seen = calloc((size_t)c->nscopes + 1, 1);
+  unsigned char *seen = sp_xcalloc((size_t)c->nscopes + 1, 1);
   int r = seen ? cmethod_reaches_override_walk(c, mi, ci, def_cls, seen) : 0;
   free(seen);
   return r;
@@ -10844,7 +10835,7 @@ static int cmethod_reaches_class_ivar_walk(Compiler *c, int mi, int def_cls, uns
 
 static int cmethod_reaches_class_ivar(Compiler *c, int mi, int def_cls, int depth) {
   (void)depth;
-  unsigned char *seen = calloc((size_t)c->nscopes + 1, 1);
+  unsigned char *seen = sp_xcalloc((size_t)c->nscopes + 1, 1);
   int r = seen ? cmethod_reaches_class_ivar_walk(c, mi, def_cls, seen) : 0;
   free(seen);
   return r;
@@ -11058,7 +11049,7 @@ static int cm_call_names(Compiler *c, const char *nm, int mi, const int *from, i
    NULL when there are no alias names (nothing to remember) or no memory
    (the asks are then made each time, as before). Freed by the caller. */
 static signed char *cm_names_memo(const SgAliasNames *an) {
-  signed char *m = an->n > 0 ? malloc((size_t)an->n) : NULL;
+  signed char *m = an->n > 0 ? sp_xmalloc((size_t)an->n) : NULL;
   if (m) memset(m, -1, (size_t)an->n);
   return m;
 }
@@ -11126,7 +11117,7 @@ static void specialize_super_cmethod(Compiler *c, int own, int snap) {
       if (c->scopes[o].def_node == os->def_node && c->scopes[o].is_cmethod) { from = c->scopes[o].class_id; break; }
   /* aside while each copy takes the name, then back */
   char *own_name = os->name;
-  c->scopes[own].name = strdup("\x01own");
+  c->scopes[own].name = sp_xstrdup("\x01own");
   comp_touch_scope_shape(c, c->scopes[own].idx);
   /* Up the chain: each parent's method is copied behind the one whose super
      reaches it, and a parent's own super reaches the next copy, so every
@@ -11145,7 +11136,7 @@ static void specialize_super_cmethod(Compiler *c, int own, int snap) {
     int cp = comp_cmethod_in_class(c, ci, own_name);
     if (cp < 0 || cp == own || cp == cur) break;
     free(c->scopes[cp].name);
-    c->scopes[cp].name = strdup(behind);
+    c->scopes[cp].name = sp_xstrdup(behind);
     comp_touch_scope_shape(c, c->scopes[cp].idx);
     comp_scope_set_shadow(c, cp, SHADOW_INC, own_name);
     comp_cprep_chain_add(&c->classes[ci], cur == own ? own_name : c->scopes[cur].name, behind);
@@ -11173,7 +11164,7 @@ void specialize_inherited_cls_new(Compiler *c) {
      (`class User < Model; field :id; end`) specializes for User and writes
      User's class-level ivar instead of Model's (#4051). Direct body statements
      only, matching what codegen runs from a class body. */
-  int *body_cls = malloc((size_t)node_count * sizeof(int));
+  int *body_cls = sp_xmalloc((size_t)node_count * sizeof(int));
   if (body_cls) {
     for (int i = 0; i < node_count; i++) body_cls[i] = -1;
     for (int cn = 0; cn < node_count; cn++) {
@@ -11317,7 +11308,7 @@ void specialize_inherited_cls_new(Compiler *c) {
                         c->scopes[kmi].class_id == k)) continue;
       int has_new = 0;
       if (!cmethod_needs_specialization(c, mi, k, def_cls, &has_new)) continue;
-      int *nt2 = realloc(tgt, sizeof(int) * (size_t)(ntgt + 1));
+      int *nt2 = sp_xrealloc(tgt, sizeof(int) * (size_t)(ntgt + 1));
       if (!nt2) break;
       tgt = nt2; tgt[ntgt++] = k;
     }
@@ -11342,8 +11333,7 @@ void specialize_inherited_cls_new(Compiler *c) {
       int nds = 0;
       const int *ds0 = comp_descendants(c, def_cls, &nds);
       /* (a copy: the copies made below may rebuild the lists) */
-      int *ds = nds > 0 ? malloc(sizeof(int) * (size_t)nds) : NULL;
-      if (nds > 0 && !ds) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      int *ds = nds > 0 ? sp_xmalloc(sizeof(int) * (size_t)nds) : NULL;
       if (nds > 0) memcpy(ds, ds0, sizeof(int) * (size_t)nds);
       for (int di = 0; di < nds; di++) {
         int k = ds[di];
@@ -11365,15 +11355,15 @@ void specialize_inherited_cls_new(Compiler *c) {
   /* Index of every CallNode with a constant receiver, built once: the
      called-direct check below otherwise rescans all nodes per shadowed cmethod
      (O(cmethods * nodes)). */
-  int *ccall = malloc((size_t)node_count * sizeof(int));
+  int *ccall = sp_xmalloc((size_t)node_count * sizeof(int));
   /* with each: the receiver's class, the name it calls, and the class method
      that call runs (ccres, -2 until asked). The check asks the same call's
      chain for every shadowed source, each ask a chain lookup through the
      unfrozen scope index (a scan of every scope per class of the chain), and
      the answer is the call's alone: the loop below changes nothing a chain
      reads (it only marks sources). Looked up once per call. */
-  int *ccrc = malloc((size_t)node_count * sizeof(int)), *ccres = malloc((size_t)node_count * sizeof(int));
-  const char **ccnm = malloc((size_t)node_count * sizeof(char *));
+  int *ccrc = sp_xmalloc((size_t)node_count * sizeof(int)), *ccres = sp_xmalloc((size_t)node_count * sizeof(int));
+  const char **ccnm = sp_xmalloc((size_t)node_count * sizeof(char *));
   int nccall = 0;
   if (ccall && ccrc && ccres && ccnm) {
     for (int id = 0; id < node_count; id++) {
@@ -11766,7 +11756,7 @@ static void process_prepend_body(Compiler *c, int ci, int body) {
           for (int kk = 0; kk < cif->nprep_chain; kk++) {
             if (sp_streq(cif->prep_from[kk], active->name)) {
               free(cif->prep_from[kk]);
-              cif->prep_from[kk] = strdup(shadow);
+              cif->prep_from[kk] = sp_xstrdup(shadow);
               break;
             }
           }
@@ -11926,7 +11916,7 @@ void inherit_members(Compiler *c) {
      whose superclass is an anonymous Struct (`class Kid < Struct.new(:a)`)
      can be registered BEFORE that Struct, and the old index test skipped it,
      leaving the subclass without the members it inherits (#3576). */
-  char *done = (char *)calloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
+  char *done = (char *)sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
   if (!done) return;
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   for (int i = 0; i < c->nclasses; i++)
@@ -11982,7 +11972,7 @@ void inherit_members(Compiler *c) {
     /* which of the child's slots the child's own seed pinned, read before
        the parent's pins are copied in below: the two are told apart when
        the parent's pin disagrees with the child's */
-    char *own_pin = (char *)calloc((size_t)(oldn > 0 ? oldn : 1), 1);
+    char *own_pin = (char *)sp_xcalloc((size_t)(oldn > 0 ? oldn : 1), 1);
     for (int k = 0; k < oldn && own_pin; k++) own_pin[k] = class_ivar_pinned(ci, old[k]) ? 1 : 0;
     for (int k = 0; k < pc->nivars; k++) {
       int idx = comp_ivar_intern(ci, pc->ivars[k], pc->ivar_side[k]);
@@ -13873,8 +13863,7 @@ static const char *pivs_call_set(Compiler *c, int call, const int **cls, int *n,
     f->memo[m].sweep = -1;
     f->memo[m].set = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
     f->memo[m].cvals = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
-    if (hashes) f->memo[m].hash = malloc(64 * sizeof *f->memo[m].hash);
-    if (hashes && !f->memo[m].hash) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    if (hashes) f->memo[m].hash = sp_xmalloc(64 * sizeof *f->memo[m].hash);
   }
   /* Not every sweep: the call targets an answer read are kept until
      cplan_targets_drop, so only a drop can change them, and the local keys'
@@ -14089,8 +14078,8 @@ static void nil_write_note(NilWrites *w, int cls, const char *nm) {
   if (cls < 0 || !nm) return;
   if (w->n == w->cap) {
     w->cap = w->cap ? w->cap * 2 : 16;
-    w->cls = realloc(w->cls, sizeof(int) * w->cap);
-    w->nm = realloc(w->nm, sizeof(const char *) * w->cap);
+    w->cls = sp_xrealloc(w->cls, sizeof(int) * w->cap);
+    w->nm = sp_xrealloc(w->nm, sizeof(const char *) * w->cap);
   }
   w->cls[w->n] = cls; w->nm[w->n] = nm; w->n++;
 }
@@ -14123,7 +14112,7 @@ static int nil_writes_apply(Compiler *c, NilWrites *w) {
    write of a bare nil leaves the slot nil, so it does not count. */
 static int ctor_scopes_write(Compiler *c, NilWrites *out) {
   const NodeTable *nt = c->nt;
-  unsigned char *ctor = calloc((size_t)(c->nscopes ? c->nscopes : 1), 1);
+  unsigned char *ctor = sp_xcalloc((size_t)(c->nscopes ? c->nscopes : 1), 1);
   for (int si = 0; si < c->nscopes; si++) {
     Scope *s = &c->scopes[si];
     if (s->class_id >= 0 && !s->is_cmethod && s->name && sp_streq(s->name, "initialize")) ctor[si] = 1;
@@ -15077,13 +15066,13 @@ static void bc_add(BcSet *s, const char *k) {
   if ((unsigned)(s->n + 1) * 2 > s->cap) {
     BcSet o = *s;
     s->cap = o.cap ? o.cap * 2 : 64;
-    s->k = calloc(s->cap, sizeof(char *));
+    s->k = sp_xcalloc(s->cap, sizeof(char *));
     s->n = 0;
     for (unsigned i = 0; i < o.cap; i++) if (o.k[i]) { s->k[bc_slot(s, o.k[i])] = o.k[i]; s->n++; }
     free(o.k);
   }
   unsigned i = bc_slot(s, k);
-  if (!s->k[i]) { s->k[i] = strdup(k); s->n++; }
+  if (!s->k[i]) { s->k[i] = sp_xstrdup(k); s->n++; }
 }
 static void bc_set_free(BcSet *s) {
   for (unsigned i = 0; i < s->cap; i++) free(s->k[i]);
@@ -15125,7 +15114,7 @@ typedef struct {
 
 static char *bc_join(const char *p, const char *leaf) {
   size_t n = strlen(p) + strlen(leaf) + 3;
-  char *s = malloc(n);
+  char *s = sp_xmalloc(n);
   if (*p) snprintf(s, n, "%s::%s", p, leaf);
   else snprintf(s, n, "%s", leaf);
   return s;
@@ -15153,14 +15142,14 @@ static BcMod *bc_mod(Bc *b, const char *name, int create) {
   if ((unsigned)(b->nmods + 1) * 2 > b->modcap) {
     free(b->modix);
     b->modcap = b->modcap ? b->modcap * 2 : 64;
-    b->modix = malloc(sizeof(int) * b->modcap);
+    b->modix = sp_xmalloc(sizeof(int) * b->modcap);
     for (unsigned i = 0; i < b->modcap; i++) b->modix[i] = -1;
     for (int i = 0; i < b->nmods; i++) b->modix[bc_mod_slot(b, b->mods[i].name)] = i;
   }
-  b->mods = realloc(b->mods, sizeof(BcMod) * (size_t)(b->nmods + 1));
+  b->mods = sp_xrealloc(b->mods, sizeof(BcMod) * (size_t)(b->nmods + 1));
   BcMod *m = &b->mods[b->nmods];
   memset(m, 0, sizeof *m);
-  m->name = strdup(name);
+  m->name = sp_xstrdup(name);
   m->is_module = -1;
   b->modix[bc_mod_slot(b, name)] = b->nmods++;
   return m;
@@ -15169,7 +15158,7 @@ static BcMod *bc_mod(Bc *b, const char *name, int create) {
 static char *bc_own(Bc *b, char *s) {
   if (b->nstrs >= b->cstrs) {
     b->cstrs = b->cstrs ? b->cstrs * 2 : 256;
-    b->strs = realloc(b->strs, sizeof(char *) * (size_t)b->cstrs);
+    b->strs = sp_xrealloc(b->strs, sizeof(char *) * (size_t)b->cstrs);
   }
   b->strs[b->nstrs++] = s;
   return s;
@@ -15301,15 +15290,15 @@ static char *bc_resolve(Bc *b, int id) {
   if (!ty || !nm) return NULL;
   char *r = NULL;
   if (k == NK_ConstantReadNode) {
-    if (sp_streq(nm, "Object")) return strdup("");
+    if (sp_streq(nm, "Object")) return sp_xstrdup("");
     char *hit = NULL;
     if (bc_lookup(b, nm, &hit) == BC_FOUND && hit) return hit;
     free(hit);
-    return strdup(nm);
+    return sp_xstrdup(nm);
   }
   if (k == NK_ConstantPathNode) {
     int par = nt_ref(nt, id, "parent");
-    if (par < 0) return sp_streq(nm, "Object") ? strdup("") : strdup(nm);
+    if (par < 0) return sp_streq(nm, "Object") ? sp_xstrdup("") : sp_xstrdup(nm);
     char *p = bc_resolve(b, par);
     if (!p) return NULL;
     r = bc_join(p, nm);
@@ -15377,8 +15366,8 @@ static int bc_anon_super(Bc *b, int v, char **out) {
   *out = NULL;
   if (!bc_anon_class_call(nt, v, &am) || am) return 0;
   const char *rn = nt_str(nt, nt_ref(nt, v, "receiver"), "name");
-  if (rn && sp_streq(rn, "Data")) { *out = strdup("Data"); return 1; }
-  if (rn && sp_streq(rn, "Struct")) { *out = strdup("Struct"); return 1; }
+  if (rn && sp_streq(rn, "Data")) { *out = sp_xstrdup("Data"); return 1; }
+  if (rn && sp_streq(rn, "Struct")) { *out = sp_xstrdup("Struct"); return 1; }
   int ac; const int *av = nt_call_args(nt, v, &ac);
   if (ac == 0) return 1;                              /* Class.new: Object */
   if (ac == 1 && bc_is_const_node(nt, av[0])) { *out = bc_resolve(b, av[0]); return *out != NULL; }
@@ -15573,13 +15562,13 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
     char *full = NULL;
     if (cpk == NK_ConstantReadNode) {
       const char *nm = nt_key_name(nt, cp);
-      full = nm ? (top[0] == '?' ? strdup("?") : (sp_streq(nm, "Object") && !*top ? strdup("") : bc_join(top, nm))) : NULL;
+      full = nm ? (top[0] == '?' ? sp_xstrdup("?") : (sp_streq(nm, "Object") && !*top ? sp_xstrdup("") : bc_join(top, nm))) : NULL;
     }
     else if (cpk == NK_ConstantPathNode) {
       full = bc_resolve(b, cp);
       if (mode == 2) bc_walk(b, nt_ref(nt, cp, "parent"), self, mode);
     }
-    if (!full) full = strdup("?");
+    if (!full) full = sp_xstrdup("?");
     bc_own(b, full);
     if (mode == 1) bc_check_alias(b, full);
     if (full[0] != '?') {
@@ -15618,7 +15607,7 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
     if (ek == NK_SelfNode && self && self[0] != '#' && self[0] != '?')
       snprintf(buf, sizeof buf, "#<Class:%s>", self);
     else snprintf(buf, sizeof buf, "#<Class:?>");
-    char *mk = bc_own(b, strdup(buf));
+    char *mk = bc_own(b, sp_xstrdup(buf));
     if (bc_push(b, mk)) {
       bc_walk(b, nt_ref(nt, id, "body"), mk, mode);
       b->ncref--;
@@ -15698,7 +15687,7 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
       if (mode == 0 && !full && nt_str(nt, tg, "name")) bc_add(&b->unknown_set, nt_str(nt, tg, "name"));
       if (mode == 0 && full && *full && !bc_anon_class_call(nt, vv, &am)) bc_add(&b->written, full);
       if (mode == 1 && full) {
-        char *par = strdup(full), *cut = NULL;
+        char *par = sp_xstrdup(full), *cut = NULL;
         for (char *q = par; (q = strstr(q, "::")); q += 2) cut = q;
         if (cut) { *cut = 0; bc_check_alias(b, par); }
         free(par);
@@ -15742,7 +15731,7 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
     int on_self = rv < 0 || (rk == NK_SelfNode);
     /* the receiver a module-level call (include, const_set) acts on */
     char *target = NULL; int target_known = 0;
-    if (on_self) { target = self ? strdup(self) : NULL; target_known = self != NULL && self[0] != '?'; }
+    if (on_self) { target = self ? sp_xstrdup(self) : NULL; target_known = self != NULL && self[0] != '?'; }
     else if (bc_is_const_node(nt, rv) && (mode == 0 || mode == 1)) {
       target = bc_resolve(b, rv); target_known = target != NULL;
     }
@@ -15757,7 +15746,7 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
         if (mod || sp_streq(nm, "__cext_class")) bc_mod(b, cn, 1)->is_module = mod;
       }
       else if (cn && sp_streq(nm, "__cext_constant") && ac >= 2 && bc_sym_arg(nt, av[1])) {
-        char *full = sp_streq(cn, "Object") ? strdup(bc_sym_arg(nt, av[1])) : bc_join(cn, bc_sym_arg(nt, av[1]));
+        char *full = sp_streq(cn, "Object") ? sp_xstrdup(bc_sym_arg(nt, av[1])) : bc_join(cn, bc_sym_arg(nt, av[1]));
         bc_define(b, full);
         free(full);
       }
@@ -15768,13 +15757,13 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
       const char *cn = bc_sym_arg(nt, av[0]), *other = bc_sym_arg(nt, av[1]);
       if (sp_streq(nm, "__cext_class")) {
         BcMod *m = bc_mod(b, cn, 1);
-        if (!m->super) m->super = strdup(other);
+        if (!m->super) m->super = sp_xstrdup(other);
       }
       else if (sp_streq(nm, "__cext_include") || sp_streq(nm, "__cext_extend")) {
         /* (Object's includes are the top level's, which the lookup keys "", as `class Object; include M; end` does) */
         BcMod *m = bc_mod(b, sp_streq(nm, "__cext_include") && sp_streq(cn, "Object") ? "" : cn, 1);
-        if (sp_streq(nm, "__cext_extend")) { m->ext = realloc(m->ext, sizeof(char *) * (size_t)(m->next + 1)); m->ext[m->next++] = strdup(other); }
-        else { m->inc = realloc(m->inc, sizeof(char *) * (size_t)(m->ninc + 1)); m->inc[m->ninc++] = strdup(other); }
+        if (sp_streq(nm, "__cext_extend")) { m->ext = sp_xrealloc(m->ext, sizeof(char *) * (size_t)(m->next + 1)); m->ext[m->next++] = sp_xstrdup(other); }
+        else { m->inc = sp_xrealloc(m->inc, sizeof(char *) * (size_t)(m->ninc + 1)); m->inc[m->ninc++] = sp_xstrdup(other); }
       }
     }
     int a0 = 0;
@@ -15808,11 +15797,11 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
           BcMod *m = bc_mod(b, inner, 1);
           if (ext || sing) {
             if (!mn) m->ext_unknown = 1;
-            else { m->ext = realloc(m->ext, sizeof(char *) * (size_t)(m->next + 1)); m->ext[m->next++] = mn; mn = NULL; }
+            else { m->ext = sp_xrealloc(m->ext, sizeof(char *) * (size_t)(m->next + 1)); m->ext[m->next++] = mn; mn = NULL; }
           }
           else {
             if (!mn) m->inc_unknown = 1;
-            else { m->inc = realloc(m->inc, sizeof(char *) * (size_t)(m->ninc + 1)); m->inc[m->ninc++] = mn; mn = NULL; }
+            else { m->inc = sp_xrealloc(m->inc, sizeof(char *) * (size_t)(m->ninc + 1)); m->inc[m->ninc++] = mn; mn = NULL; }
           }
         }
         else if (ext) b->ext_global_unknown = 1;
@@ -15849,7 +15838,7 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
 }
 
 void refuse_unreachable_bare_constants(Compiler *c) {
-  Bc *b = calloc(1, sizeof *b);
+  Bc *b = sp_xcalloc(1, sizeof *b);
   b->c = c;
   b->nt = c->nt;
   b->cref[0] = "";

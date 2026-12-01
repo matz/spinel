@@ -44,18 +44,16 @@ struct CplanMemo {
   struct { const Compiler *c; int ncls, nscp, nnat; unsigned sgen, shape, tgen, vgen; } rtr_key;
 };
 
-static void cplan_oom(void) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
 static struct CplanMemo *cplan_memo(Compiler *c) {
-  if (!c->cplan_memo && !(c->cplan_memo = calloc(1, sizeof *c->cplan_memo))) cplan_oom();
+  if (!c->cplan_memo) c->cplan_memo = sp_xcalloc(1, sizeof *c->cplan_memo);
   return c->cplan_memo;
 }
 /* p, kept until the Compiler is freed */
 static void *cplan_keep(Compiler *c, void *p) {
   struct CplanMemo *m = cplan_memo(c);
-  if (!p) cplan_oom();
   if (m->nkept == m->ckept) {
     m->ckept = m->ckept ? m->ckept * 2 : 64;
-    if (!(m->kept = realloc(m->kept, (size_t)m->ckept * sizeof *m->kept))) cplan_oom();
+    m->kept = sp_xrealloc(m->kept, (size_t)m->ckept * sizeof *m->kept);
   }
   return m->kept[m->nkept++] = p;
 }
@@ -64,16 +62,16 @@ static void cplan_table_put(struct CplanTable *t, int id, CallPlan p, const char
   if (id >= t->cap) {
     int ncap = t->cap ? t->cap : 1024;
     while (ncap <= id) ncap *= 2;
-    if (!(t->plan = realloc(t->plan, (size_t)ncap * sizeof *t->plan)) || !(t->have = realloc(t->have, (size_t)ncap)) ||
-        !(t->name = realloc(t->name, (size_t)ncap * sizeof *t->name))) cplan_oom();
+    t->plan = sp_xrealloc(t->plan, (size_t)ncap * sizeof *t->plan);
+    t->have = sp_xrealloc(t->have, (size_t)ncap);
+    t->name = sp_xrealloc(t->name, (size_t)ncap * sizeof *t->name);
     memset(t->have + t->cap, 0, (size_t)(ncap - t->cap));
     memset(t->name + t->cap, 0, (size_t)(ncap - t->cap) * sizeof *t->name);
     t->cap = ncap;
   }
   t->plan[id] = p;
   free(t->name[id]);
-  t->name[id] = nm ? strdup(nm) : NULL;
-  if (nm && !t->name[id]) cplan_oom();
+  t->name[id] = nm ? sp_xstrdup(nm) : NULL;
   t->have[id] = 1;
 }
 /* t's plan for node id read under name nm, or NULL */
@@ -108,7 +106,7 @@ static int cplan_rtr_sync(Compiler *c, struct CplanMemo *m) {
     free(m->rtr);
     cplan_omit_free(m);
     m->rtr_n = c->nclasses + 1;
-    if (!(m->rtr = calloc((size_t)m->rtr_n, sizeof *m->rtr))) cplan_oom();
+    m->rtr = sp_xcalloc((size_t)m->rtr_n, sizeof *m->rtr);
     m->rtr_key.c = c; m->rtr_key.ncls = c->nclasses; m->rtr_key.nscp = c->nscopes; m->rtr_key.nnat = c->n_native_methods;
     m->rtr_key.sgen = comp_scope_index_gen(); m->rtr_key.shape = comp_class_shape_gen();
     m->rtr_key.tgen = comp_table_gen; m->rtr_key.vgen = comp_vis_gen;
@@ -552,7 +550,7 @@ static int cplan_is_top_def_scope(const Compiler *c, int s) {
 static void cplan_top_edge_add(int **edges, int *n, int *cap, int from, int to) {
   if (*n == *cap) {
     *cap = *cap ? 2 * *cap : 16;
-    if (!(*edges = realloc(*edges, sizeof(int) * 2 * (size_t)*cap))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    *edges = sp_xrealloc(*edges, sizeof(int) * 2 * (size_t)*cap);
   }
   (*edges)[2 * *n] = from;
   (*edges)[2 * *n + 1] = to;
@@ -580,7 +578,7 @@ static void cplan_top_self_marks(Compiler *c) {
   unsigned long stamp = (unsigned long)nt->count * 1000003ul ^ (unsigned long)c->nscopes * 31ul ^ (unsigned long)nt->edits ^ (unsigned long)nt->version * 7ul;
   if (c->top_self_marks && c->top_self_stamp == stamp) return;
   free(c->top_self_marks);
-  if (!(c->top_self_marks = calloc((size_t)c->nscopes + 1, 1))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  c->top_self_marks = sp_xcalloc((size_t)c->nscopes + 1, 1);
   c->top_self_stamp = stamp;
   unsigned char *mk = c->top_self_marks;
   int *edges = NULL, ne = 0, cap = 0;
@@ -1741,7 +1739,7 @@ static void cplan_resolve_super(Compiler *c, int id, CallPlan *p) {
              "in a program with no other `%s` of its own)", uname, uname, uname, uname);
     cplan_set(p, -1, s->class_id, UC_SUPER, CP_REFUSE);
     p->rkind = CR_FEATURE; p->rfrom = CRF_LIMIT;
-    p->msg = cplan_keep(c, strdup(msg));
+    p->msg = cplan_keep(c, sp_xstrdup(msg));
   }
   else if (fkw && !ml.bowner && class_super_arm(uname) == CSA_INCLUDE_P) {
     /* a `(...)` whose calls pass keywords: its slots hold each keyword's value, where Module#include? is handed
@@ -1771,7 +1769,7 @@ static void cplan_resolve_super(Compiler *c, int id, CallPlan *p) {
              "see docs/limitations.md", uname);
     cplan_set(p, -1, s->class_id, UC_SUPER, CP_REFUSE);
     p->rkind = CR_FEATURE; p->rfrom = CRF_LIMIT;
-    p->msg = cplan_keep(c, strdup(msg));
+    p->msg = cplan_keep(c, sp_xstrdup(msg));
   }
 }
 
@@ -2623,11 +2621,11 @@ IcCall *call_node_implied_names(Compiler *c, int id, IcCall *buf, int cap, int *
   NtImplied rb[16], *rows = rb;
   int nr = nt_implied_calls(c->nt, id, rb, 16), n = 0;
   if (nr > 16) {
-    if (!(rows = malloc(sizeof *rows * (size_t)nr))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    rows = sp_xmalloc(sizeof *rows * (size_t)nr);
     nt_implied_calls(c->nt, id, rows, nr);
   }
   IcCall *out = buf;
-  if (nr > cap && !(out = malloc(sizeof *out * (size_t)nr))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  if (nr > cap) out = sp_xmalloc(sizeof *out * (size_t)nr);
   for (int i = 0; i < nr; i++)
     if (rows[i].planned && rows[i].operand != NTI_NONE)
       out[n++] = (IcCall){ .name = rows[i].name, .operand = rows[i].operand, .target = rows[i].target };
@@ -2833,15 +2831,13 @@ static LocalVar *ver_kern_cell(Compiler *c, int cls) {
 typedef struct { int *v, n, cap; } VerIds;
 static int ver_ids_add(VerIds *l, int x) {
   for (int i = 0; i < l->n; i++) if (l->v[i] == x) return 0;
-  if (l->n == l->cap && !(l->v = realloc(l->v, sizeof *l->v * (size_t)(l->cap = l->cap ? 2 * l->cap : 8)))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  SP_VEC_ENSURE(l->v, l->cap, l->n + 1, 8);
   l->v[l->n++] = x;
   return 1;
 }
 static void ver_kern_add(Compiler *c, int node, int cls) {
   int n = c->nver_kern_after;
-  if (!(n & (n - 1)) && !(c->ver_kern_after = realloc(c->ver_kern_after, sizeof *c->ver_kern_after * (size_t)(n ? 2 * n : 1)))) {
-    fprintf(stderr, "spinel: out of memory\n"); exit(1);
-  }
+  if (!(n & (n - 1))) c->ver_kern_after = sp_xrealloc(c->ver_kern_after, sizeof *c->ver_kern_after * (size_t)(n ? 2 * n : 1));
   c->ver_kern_after[c->nver_kern_after++] = (struct VerKernAfter){ node, cls };
 }
 /* The include calls that bring Kernel into a class where the record cannot tell whether they ran, each with the
@@ -2877,7 +2873,7 @@ static void ver_kern_sites(Compiler *c) {
     const Scope *s = comp_scope_of(c, id);
     if (!brings || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) || elab_point_of(c, id).region >= 0 || !s || !s->is_cmethod || s->class_id < 0) continue;
     int own = s->class_id, nd = 0;
-    if (!par) par = du_parent_map(nt);
+    if (!par && !(par = du_parent_map(nt))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
     for (int a = id; own >= 0 && a >= 0 && par[a] >= 0 && a != s->def_node; a = par[a])
       if (nt_is_block_kind(nt_kind(nt, a))) own = -1;   /* (a block's self is another) */
     if (own < 0 || !(class_is_blank_slate(c, own) || comp_class_is_module(c, &c->classes[own]))) continue;
@@ -2887,7 +2883,7 @@ static void ver_kern_sites(Compiler *c) {
   }
   free(par);
   free(c->ver_kern_has);
-  if (!(c->ver_kern_has = calloc((size_t)c->nclasses + 1, 1))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  c->ver_kern_has = sp_xcalloc((size_t)c->nclasses + 1, 1);
   for (int i = 0; i < c->nver_kern_after; i++) c->ver_kern_has[c->ver_kern_after[i].cls] = 1;
 }
 /* ...the classes on cls's chain (its superclasses, and the modules they and it include, prepend or include in turn)
@@ -2931,9 +2927,8 @@ static int ver_no_method_raise(Compiler *c, int cls, int sg, const char *name, i
 static int cplan_mm_method(Compiler *c, int id, int ci, int cmethod);
 /* `<cell> == 1 || ...` over the Kernel cells *cells lists */
 static int ver_kern_test(Compiler *c, const VerIds *cells) {
-  DispArm *arm = malloc(sizeof *arm * (size_t)cells->n);
-  char (*sel)[32] = malloc(32 * (size_t)cells->n);
-  if (!arm || !sel) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  DispArm *arm = sp_xmalloc(sizeof *arm * (size_t)cells->n);
+  char (*sel)[32] = sp_xmalloc(32 * (size_t)cells->n);
   for (int k = 0; k < cells->n; k++) {
     cplan_kernel_cell_name(cells->v[k], sel[k]);
     (void)ver_kern_cell(c, cells->v[k]);
@@ -2952,7 +2947,7 @@ typedef struct { int id, cls, ncells, mm, how, ar, blk; const char *name; } VerK
 static int ver_kern_pick(Compiler *c, const VerKernSelf *x, int (*pick)(Compiler *c, const VerKernSelf *x, int d), int **how) {
   int nd = 0, n = 0;
   const int *ds = comp_descendants(c, x->cls, &nd);
-  if (!(*how = malloc(sizeof **how * (size_t)(nd > 0 ? nd : 1)))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  *how = sp_xmalloc(sizeof **how * (size_t)(nd > 0 ? nd : 1));
   for (int i = 0; i < nd; i++) n += ((*how)[i] = c->classes[ds[i]].is_singleton_of ? -1 : pick(c, x, ds[i])) >= 0;
   return n;
 }
@@ -3112,7 +3107,7 @@ static int ver_kern_help(Compiler *c, VerKernHelps *hs, const VerKernSelf *x, in
     }
   }
   free(picks);
-  if (hs->n == hs->cap && !(hs->v = realloc(hs->v, sizeof *hs->v * (size_t)(hs->cap = hs->cap ? 2 * hs->cap : 8)))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  SP_VEC_ENSURE(hs->v, hs->cap, hs->n + 1, 8);
   hs->v[hs->n++] = (VerKernHelp){ kind, x->cls, how, ar, blk, scope, x->name };
   return scope;
 }
@@ -3251,7 +3246,7 @@ static void guard_memo_put(struct GuardMemo *g, int mi, const int *to, int n) {
     memset(at + g->nat, 0, sizeof *at * (size_t)(nat - g->nat));
     g->at = at; g->nat = nat;
   }
-  if (g->nto + n + 1 > g->cto && !(g->to = realloc(g->to, sizeof *g->to * (size_t)(g->cto = 2 * (g->nto + n + 1))))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  SP_VEC_ENSURE(g->to, g->cto, g->nto + n + 1, 16);
   g->at[mi] = g->nto + 1;
   g->to[g->nto++] = n;
   memcpy(g->to + g->nto, to, sizeof *to * (size_t)n);
@@ -3475,7 +3470,7 @@ int cplan_bam_string_guard(Compiler *c, int cap, int scope) {
 static int ver_scope_faced(Compiler *c, int t) {
   if (!c->ver_scope_face || c->ver_scope_face_n != c->nver_entries || c->ver_scope_face_ns != c->nscopes) {
     free(c->ver_scope_face);
-    if (!(c->ver_scope_face = calloc((size_t)c->nscopes + 1, 1))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    c->ver_scope_face = sp_xcalloc((size_t)c->nscopes + 1, 1);
     for (int i = 0; i < c->nver_entries; i++)
       if (c->ver_entries[i].face && c->ver_entries[i].scope >= 0 && c->ver_entries[i].scope < c->nscopes) c->ver_scope_face[c->ver_entries[i].scope] = 1;
     c->ver_scope_face_n = c->nver_entries, c->ver_scope_face_ns = c->nscopes;
@@ -3633,14 +3628,14 @@ static const struct VerChainSlot *ver_chain_slot(Compiler *c, int rcls, int sg, 
   struct VerChain *m = c->ver_chain;
   if (m && !elab_stamp_same(m->stamp, elab_stamp(c))) { ver_chain_free(c); m = NULL; }
   if (!m) {
-    if (!(c->ver_chain = m = calloc(1, sizeof *m))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    c->ver_chain = m = sp_xcalloc(1, sizeof *m);
     m->stamp = elab_stamp(c);
   }
   if (2 * (m->used + 1) > m->cap) {   /* grown: every kept answer moves */
     struct VerChainSlot *old = m->slot;
     int ocap = m->cap;
     m->cap = ocap ? 2 * ocap : 1024;
-    if (!(m->slot = calloc((size_t)m->cap, sizeof *m->slot))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    m->slot = sp_xcalloc((size_t)m->cap, sizeof *m->slot);
     unsigned mask = (unsigned)(m->cap - 1);
     for (int i = 0; i < ocap; i++) {
       if (!old[i].name) continue;
@@ -3757,7 +3752,7 @@ static int ct_meet_after_kept(Compiler *c, int id, int memo) {
   if (id >= m->cap) {
     int cap = m->cap ? m->cap : 1024;
     while (cap <= id) cap *= 2;
-    if (!(m->at = realloc(m->at, (size_t)cap))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    m->at = sp_xrealloc(m->at, (size_t)cap);
     memset(m->at + m->cap, 0, (size_t)(cap - m->cap));
     m->cap = cap;
   }
@@ -4131,14 +4126,14 @@ static void cu_put(int cls, const char *name, int ans) {
   if (2 * (g_cu_n + 1) > g_cu_cap) {
     int oc = g_cu_cap; CuMemo *old = g_cu;
     g_cu_cap = oc ? 2 * oc : 256;
-    g_cu = calloc((size_t)g_cu_cap, sizeof *g_cu);
+    g_cu = sp_xcalloc((size_t)g_cu_cap, sizeof *g_cu);
     if (!g_cu) { g_cu = old; g_cu_cap = oc; return; }
     for (int i = 0; i < oc; i++) if (old[i].name) *cu_slot(old[i].cls, old[i].name) = old[i];
     free(old);
   }
   CuMemo *m = cu_slot(cls, name);
   if (m->name) return;
-  char *n = strdup(name);
+  char *n = sp_xstrdup(name);
   if (!n) return;
   m->cls = cls; m->name = n; m->ans = ans; g_cu_n++;
 }
@@ -4242,7 +4237,7 @@ static struct NewSiteSlot *new_sites_slot(Compiler *c, int id, int ci, const cha
     m = NULL;
   }
   if (!m) {
-    if (!(c->new_sites = m = calloc(1, sizeof *m))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    c->new_sites = m = sp_xcalloc(1, sizeof *m);
     m->stamp = elab_stamp(c);
     m->nscopes = c->nscopes;
     m->ncls = c->nclasses;
@@ -4252,7 +4247,7 @@ static struct NewSiteSlot *new_sites_slot(Compiler *c, int id, int ci, const cha
     struct NewSiteSlot *old = m->slot;
     int ocap = m->cap;
     m->cap = ocap ? 2 * ocap : 256;
-    if (!(m->slot = calloc((size_t)m->cap, sizeof *m->slot))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    m->slot = sp_xcalloc((size_t)m->cap, sizeof *m->slot);
     for (int i = 0; i < m->cap; i++) m->slot[i].id = -1;
     unsigned nmask = (unsigned)(m->cap - 1);
     for (int i = 0; i < ocap; i++) {
@@ -4531,7 +4526,7 @@ static void new_census(Compiler *c, struct NewInits *m) {
       s.ci = xc >= 0 ? xc : NEW_ANY_EXC;
     }
     else continue;
-    if (m->nsites == cap && !(m->sites = realloc(m->sites, sizeof *m->sites * (size_t)(cap = cap ? 2 * cap : 16)))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    SP_VEC_ENSURE(m->sites, cap, m->nsites + 1, 16);
     m->sites[m->nsites++] = s;
   }
 }
@@ -4555,7 +4550,8 @@ int cplan_new_initializers(Compiler *c, int ci, int *out, int cap, int *whole) {
   if (ci < 0 || ci >= c->nclasses) return 0;
   if (m && (!elab_stamp_same(m->stamp, elab_stamp(c)) || m->nscopes != c->nscopes || m->ncls != c->nclasses)) { new_inits_free(c); m = NULL; }
   if (!m) {
-    if (!(c->new_inits = m = calloc(1, sizeof *m)) || !(m->lo = malloc(sizeof(int) * (size_t)c->nclasses))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    c->new_inits = m = sp_xcalloc(1, sizeof *m);
+    m->lo = sp_xmalloc(sizeof(int) * (size_t)c->nclasses);
     for (int k = 0; k < c->nclasses; k++) m->lo[k] = -1;
     m->nsites = -1;
     m->stamp = elab_stamp(c);
@@ -4567,7 +4563,7 @@ int cplan_new_initializers(Compiler *c, int ci, int *out, int cap, int *whole) {
     if (n > 0 && w && new_census_none(c, m, ci)) w = 0;
     if (m->npool + n + 2 > m->cpool) {
       m->cpool = m->npool + n + 2 > 2 * m->cpool ? m->npool + n + 2 : 2 * m->cpool;
-      if (!(m->pool = realloc(m->pool, sizeof(int) * (size_t)m->cpool))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      m->pool = sp_xrealloc(m->pool, sizeof(int) * (size_t)m->cpool);
     }
     m->lo[ci] = m->npool;
     m->pool[m->npool++] = n;
@@ -4885,10 +4881,7 @@ unsigned cplan_target_store_effect(Compiler *c, int tgt) {
    or, span, one a call past the build spans (with the face it binds), kept
    for ver_entries_demand to make its entry (Compiler.ver_late) */
 static void ver_absent_note(Compiler *c, int rcls, int sg, const char *name, int mi, int ar, int mm, int span, int face) {
-  if (!(c->nver_late & (c->nver_late - 1)) &&
-      !(c->ver_late = realloc(c->ver_late, sizeof *c->ver_late * (size_t)(c->nver_late ? 2 * c->nver_late : 1)))) {
-    fprintf(stderr, "spinel: out of memory\n"); exit(1);
-  }
+  if (!(c->nver_late & (c->nver_late - 1))) c->ver_late = sp_xrealloc(c->ver_late, sizeof *c->ver_late * (size_t)(c->nver_late ? 2 * c->nver_late : 1));
   c->ver_late[c->nver_late++] = (struct VerLate){ name_dup(name), rcls, sg, mi, ar, mm, span, face };
 }
 /* The method_missing of class ci's own chain in the tables (its class
@@ -5480,7 +5473,7 @@ static struct VerMemo *ver_memo_slot(Compiler *c, int id, int cls, const char *n
     struct VerMemo *old = c->ver_memo;
     int ocap = c->ver_memo_cap;
     c->ver_memo_cap = ocap ? 2 * ocap : 1024;
-    if (!(c->ver_memo = calloc((size_t)c->ver_memo_cap, sizeof *c->ver_memo))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    c->ver_memo = sp_xcalloc((size_t)c->ver_memo_cap, sizeof *c->ver_memo);
     unsigned mask = (unsigned)(c->ver_memo_cap - 1);
     for (int i = 0; i < ocap; i++)
       if (old[i].name) {
@@ -5877,9 +5870,8 @@ static void reader_name_classes(Compiler *c, int id, const char *qm, CtClassFn f
     int ci = cplan_self_list_class(c, id, r, ln, &cm);
     if (ci >= 0 && !(cplan_self_list_form(c, cm) & (CSL_DYN | CSL_SPLICE))) reader_name_filter(c, id, qm, ci, 0, &f);   /* (the one class: no walk of the program's) */
     else if (ci >= 0) {
-      int *ks = malloc(sizeof *ks * (size_t)(c->nclasses > 0 ? c->nclasses : 1)), n;
+      int *ks = sp_xmalloc(sizeof *ks * (size_t)(c->nclasses > 0 ? c->nclasses : 1)), n;
       unsigned form;
-      if (!ks) cplan_oom();
       n = cplan_self_list_classes(c, id, r, ln, ks, &ci, &form);
       for (int i = 0; i < n; i++) reader_name_filter(c, id, qm, ks[i], 0, &f);
       free(ks);
@@ -5927,9 +5919,8 @@ static int self_list_reader(Compiler *c, int id, CtClassFn fn, void *arg) {
   const NodeTable *nt = c->nt;
   int r = nt_ref(nt, id, "receiver");
   if (!is_instance_method_list(nt_str(nt, id, "name")) || (r >= 0 && nt_kind(nt, r) != NK_SelfNode)) return 0;
-  int *ks = malloc(sizeof *ks * (size_t)(c->nclasses > 0 ? c->nclasses : 1)), ci;
+  int *ks = sp_xmalloc(sizeof *ks * (size_t)(c->nclasses > 0 ? c->nclasses : 1)), ci;
   unsigned form;
-  if (!ks) cplan_oom();
   int n = cplan_self_list_classes(c, id, r, nt_str(nt, id, "name"), ks, &ci, &form);
   for (int i = 0; i < n; i++) {
     SelfListWalk w = { c, id, ks[i], { fn, arg } };
@@ -6371,9 +6362,7 @@ int cplan_cells_testable(Compiler *c, const CplanCells *cs) {
    then answers as the reader does without cells) */
 static int presence_arm(Compiler *c, CplanPresList *l, int k, const CplanCells *cs, int a) {
   if (cs && !cplan_cells_fixed(cs) && !cplan_cells_testable(c, cs)) return 0;
-  if (!(l->n & (l->n - 1)) && !(l->arm = realloc(l->arm, sizeof *l->arm * (size_t)(l->n ? 2 * l->n : 1)))) {
-    fprintf(stderr, "spinel: out of memory\n"); exit(1);
-  }
+  if (!(l->n & (l->n - 1))) l->arm = sp_xrealloc(l->arm, sizeof *l->arm * (size_t)(l->n ? 2 * l->n : 1));
   CplanPresArm *m = &l->arm[l->n++];
   m->cls = k;
   m->ans = !cs ? a : cplan_cells_fixed(cs) ? cs->els : PRA_CELLS;
@@ -6999,14 +6988,14 @@ static struct MainChainSlot *ct_main_chain_slot(Compiler *c, const char *name, i
   st.nt = 0;
   if (m && !elab_stamp_same(m->stamp, st)) { main_chain_free(c); m = NULL; }
   if (!m) {
-    if (!(c->main_chain = m = calloc(1, sizeof *m))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    c->main_chain = m = sp_xcalloc(1, sizeof *m);
     m->stamp = st;
   }
   if (2 * (m->used + 1) > m->cap) {
     struct MainChainSlot *old = m->slot;
     int ocap = m->cap;
     m->cap = ocap ? 2 * ocap : 256;
-    if (!(m->slot = calloc((size_t)m->cap, sizeof *m->slot))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    m->slot = sp_xcalloc((size_t)m->cap, sizeof *m->slot);
     for (int i = 0; i < ocap; i++) {
       if (!old[i].name) continue;
       unsigned h = ver_mix(sp_strhash(old[i].name) + (unsigned)old[i].seq * 0x9E3779B1u + (unsigned)old[i].region * 31u + (unsigned)old[i].node * 0x85EBCA6Bu + (unsigned)old[i].key);
@@ -7334,7 +7323,7 @@ static const AttrFact *attr_fact(Compiler *c, int cls, const char *name) {
   if (m) cur.nt = m->stamp.nt, cur.rec = m->stamp.rec;
   if (m && (!elab_stamp_same(m->stamp, cur) || m->hgen != elab_hgen(c))) { attr_facts_free(c); m = NULL; }
   if (!m) {
-    if (!(c->attr_facts = m = calloc(1, sizeof *m))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    c->attr_facts = m = sp_xcalloc(1, sizeof *m);
     m->stamp = elab_stamp(c);
     m->hgen = elab_hgen(c);
   }
@@ -7342,7 +7331,7 @@ static const AttrFact *attr_fact(Compiler *c, int cls, const char *name) {
     AttrFact *old = m->slot;
     int ocap = m->cap;
     m->cap = ocap ? 2 * ocap : 256;
-    if (!(m->slot = calloc((size_t)m->cap, sizeof *m->slot))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    m->slot = sp_xcalloc((size_t)m->cap, sizeof *m->slot);
     for (int i = 0; i < ocap; i++) {
       if (!old[i].name) continue;
       int j = (int)(ver_mix(sp_strhash(old[i].name) + (unsigned)old[i].cls * 0x9E3779B1u) & (unsigned)(m->cap - 1));
@@ -7703,8 +7692,7 @@ static void list_site_ask(Compiler *c, int id, const char *nm, int k, unsigned f
 }
 int cplan_list_site_classes(Compiler *c, int id, const int *cand, int ncand, int *out) {
   size_t nc = (size_t)(c->nclasses > 0 ? c->nclasses : 1);
-  char *in_cand = calloc(nc, 1), *hit = calloc(nc, 1);
-  if (!in_cand || !hit) cplan_oom();
+  char *in_cand = sp_xcalloc(nc, 1), *hit = sp_xcalloc(nc, 1);
   for (int i = 0; i < ncand; i++) in_cand[cand[i]] = 1;
   SiteAsk a = { in_cand, hit, list_core_vis_mask(nt_str(c->nt, id, "name")) };
   /* (each name once, of the classes the reader asks it of: the receiver's classes are walked once for a name, not once for each class) */
@@ -7731,8 +7719,7 @@ static void respond_guard_ask(Compiler *c, int id, const char *nm, int k, unsign
 /* See call_plan.h. */
 void cplan_respond_runtime_each(Compiler *c, int id, CplanRespondFn fn, void *arg) {
   if (!respond_to_runtime_name(c, id)) return;
-  RespondEach e = { fn, arg, calloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), sizeof(int)), 0 };
-  if (!e.seen) cplan_oom();
+  RespondEach e = { fn, arg, sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), sizeof(int)), 0 };
   int stamp = 0;
   for (int v = 0; elab_version_name(c, v); v++)
     if (ct_version_named(c, elab_version_name(c, v))) {
@@ -7802,8 +7789,7 @@ int cplan_list_omits(Compiler *c, int id, int cls, unsigned side, const char *na
    scope was. The names are noted after the walk, outside the question's bracket: the reader's own reads stay its own. */
 static int scope_id_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 void cplan_chain_names(Compiler *c, int cls, CplanNameFn fn, void *ud) {
-  int ncand = 0, nown = 0, *cand = malloc(sizeof(int) * (size_t)(c->nscopes + 1)), *own = cand;
-  if (!cand) cplan_oom();
+  int ncand = 0, nown = 0, *cand = sp_xmalloc(sizeof(int) * (size_t)(c->nscopes + 1)), *own = cand;
   /* (the scopes of the top level and of the class and its ancestors, in scope order) */
   for (int p = -1, first = 1; first || p >= 0; first = 0, p = p < 0 ? cls : c->classes[p].parent) {
     int nk = 0, *ks = comp_class_scopes(c, p, &nk);
@@ -7896,8 +7882,8 @@ static void omit_note(void *ud, const char *name) {
   /* (the tables must hold the name as the top-level def, or as the root's own: where they do not, no call leaves it out) */
   int mi = o->root < 0 ? call_target(c, -1, -1, name, CT_TOP, NULL) : call_target(c, -1, o->root, name, CT_OWN, NULL);
   if (mi < 0) return;
-  if (o->m->nomit == o->cap && !(o->m->omit = realloc(o->m->omit, sizeof *o->m->omit * (size_t)(o->cap = o->cap ? o->cap * 2 : 16)))) cplan_oom();
-  if (!(o->m->omit[o->m->nomit].name = strdup(name))) cplan_oom();
+  SP_VEC_ENSURE(o->m->omit, o->cap, o->m->nomit + 1, 16);
+  o->m->omit[o->m->nomit].name = sp_xstrdup(name);
   CplanOmitCand *k = &o->m->omit[o->m->nomit++];
   /* (the facts of the name no call changes: the chain a top-level def's record ask runs on, the scope the tables hold
      it as, and whether main answers it as a builtin self method) */
@@ -8203,9 +8189,9 @@ static void module_name_add(ModNames *a, const char *nm) {
   for (int i = 0; i < a->n; i++) if (sp_streq(a->v[i], nm)) return;
   if (a->n >= a->cap) {
     a->cap = a->cap ? a->cap * 2 : 32;
-    if (!(a->v = realloc(a->v, sizeof(char *) * (size_t)a->cap))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    a->v = sp_xrealloc(a->v, sizeof(char *) * (size_t)a->cap);
   }
-  a->v[a->n++] = strdup(nm);
+  a->v[a->n++] = sp_xstrdup(nm);
 }
 /* See call_plan.h. */
 int cplan_module_listable(Compiler *c, int m, const char *name) {
@@ -8432,9 +8418,7 @@ void ver_hold_free(Compiler *c) {
   c->ver_hold = NULL;
 }
 static void ver_hold_add(struct VerHold *m, int k, int sg) {
-  if (m->npool + 2 > m->cpool && !(m->pool = realloc(m->pool, sizeof(int) * (size_t)(m->cpool = m->cpool ? 2 * m->cpool : 64)))) {
-    fprintf(stderr, "spinel: out of memory\n"); exit(1);
-  }
+  SP_VEC_ENSURE(m->pool, m->cpool, m->npool + 2, 64);
   m->pool[m->npool++] = k;
   m->pool[m->npool++] = sg;
 }
@@ -8471,7 +8455,7 @@ static const int *ver_holders(Compiler *c, const char *nm, int *n) {
   struct VerHold *m = c->ver_hold;
   if (m && !elab_stamp_same(m->stamp, elab_stamp(c))) { ver_hold_free(c); m = NULL; }
   if (!m) {
-    if (!(c->ver_hold = m = calloc(1, sizeof *m))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    c->ver_hold = m = sp_xcalloc(1, sizeof *m);
     m->stamp = elab_stamp(c);
   }
   int ix = anh_find(&m->names, nm);
@@ -8486,10 +8470,10 @@ static const int *ver_holders(Compiler *c, const char *nm, int *n) {
       if (!sg && k == comp_core_class(c, CORE_CLASS_REOPEN)) ver_hold_class_reopen(c, m, nm);
     }
     ix = m->names.n;
-    if (!(m->key = realloc(m->key, sizeof *m->key * (size_t)(ix + 1))) || !(m->lo = realloc(m->lo, sizeof(int) * (size_t)(ix + 1))) ||
-        !(m->n = realloc(m->n, sizeof(int) * (size_t)(ix + 1))) || !(m->key[ix] = strdup(nm))) {
-      fprintf(stderr, "spinel: out of memory\n"); exit(1);
-    }
+    m->key = sp_xrealloc(m->key, sizeof *m->key * (size_t)(ix + 1));
+    m->lo = sp_xrealloc(m->lo, sizeof(int) * (size_t)(ix + 1));
+    m->n = sp_xrealloc(m->n, sizeof(int) * (size_t)(ix + 1));
+    m->key[ix] = sp_xstrdup(nm);
     anh_add(&m->names, m->key[ix]);
     m->lo[ix] = lo;
     m->n[ix] = (m->npool - lo) / 2;
@@ -9962,7 +9946,7 @@ BareArm cplan_bare_lookup(Compiler *c, int id, int self) {
   if (!g_scopes_settled) {
     unsigned gen = an_infer_tree_gen();
     if (!gen) return bare_arm_lookup(c, id, self);
-    if (!c->bare_tree_memo && !(c->bare_tree_memo = calloc(BARE_TREE_MEMO, sizeof *c->bare_tree_memo)))
+    if (!c->bare_tree_memo && !(c->bare_tree_memo = sp_xcalloc(BARE_TREE_MEMO, sizeof *c->bare_tree_memo)))
       return bare_arm_lookup(c, id, self);
     struct BareTreeMemo *t = &c->bare_tree_memo[(((unsigned)id * 2654435761u) ^ ((unsigned)self * 40503u)) & (BARE_TREE_MEMO - 1)];
     if (t->gen != gen || t->id != id || t->self != self) *t = (struct BareTreeMemo){ id, self, gen, bare_arm_lookup(c, id, self) };
@@ -10161,7 +10145,7 @@ static int bare_selves_of(Compiler *c, int k, int cls_side, int e, int *out, int
     }
   int n = bare_selves_walk(c, k, cls_side, e, out, cap), r = n > cap ? -1 : n;
   if (comp_scope_moving()) return r;
-  int *v = r > 0 ? malloc(sizeof *v * (size_t)r) : NULL;
+  int *v = r > 0 ? sp_xmalloc(sizeof *v * (size_t)r) : NULL;
   if (r > 0 && !v) return r;
   if (r > 0) memcpy(v, out, sizeof *v * (size_t)r);
   if (at >= 0) {
@@ -10171,7 +10155,7 @@ static int bare_selves_of(Compiler *c, int k, int cls_side, int e, int *out, int
   }
   if (2 * (c->selves_memo_n + 1) > mc) {
     int nc = mc ? 2 * mc : 256;
-    struct SelvesMemo *nm = malloc(sizeof *nm * (size_t)nc);
+    struct SelvesMemo *nm = sp_xmalloc(sizeof *nm * (size_t)nc);
     if (!nm) {
       free(v);
       return r;
@@ -10766,7 +10750,7 @@ unsigned cplan_targets_drops(void) { return g_ct_drops; }
 
 static void ct_index_build(Compiler *c) {
   free(g_ct_idx);
-  g_ct_idx = (int *)malloc((size_t)(c->nscopes ? c->nscopes : 1) * sizeof *g_ct_idx);
+  g_ct_idx = (int *)sp_xmalloc((size_t)(c->nscopes ? c->nscopes : 1) * sizeof *g_ct_idx);
   g_ct_nidx = 0;
   for (int k = 0; k < c->nscopes; k++)
     if (c->scopes[k].name) g_ct_idx[g_ct_nidx++] = k;
@@ -11013,10 +10997,8 @@ int cplan_cls_value_arms(Compiler *c, int id, const char *name, int argc, int **
   if ((nt_is_const_ref_kind(rk)) && const_node_class_index(c, recv) >= 0) return 0;
   int n = 0, veto = nt_ref(c->nt, id, "block") >= 0;
   unsigned low = 0;
-  if (!(*cls = malloc(sizeof(int) * (size_t)(c->nclasses + 1))) || !(*mi = malloc(sizeof(int) * (size_t)(c->nclasses + 1)))) {
-    fprintf(stderr, "spinel: out of memory\n");
-    exit(1);
-  }
+  *cls = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
+  *mi = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
   for (int k = 0; k < c->nclasses; k++) {
     if (cplan_cls_own_sg_answers(c, id, k, name, argc)) continue;
     int kmi = call_target(c, id, k, name, CT_CMETHOD, NULL);
@@ -11089,8 +11071,8 @@ int cplan_targets(Compiler *c, int id, int *out, int cap) {
   if (g_ct_c != c || g_ct_cap < c->node_cap) {
     int ncap = c->node_cap;
     int fresh = g_ct_c != c;
-    g_ct_n = (int *)realloc(g_ct_n, (size_t)ncap * sizeof *g_ct_n);
-    g_ct_off = (int *)realloc(g_ct_off, (size_t)ncap * sizeof *g_ct_off);
+    g_ct_n = (int *)sp_xrealloc(g_ct_n, (size_t)ncap * sizeof *g_ct_n);
+    g_ct_off = (int *)sp_xrealloc(g_ct_off, (size_t)ncap * sizeof *g_ct_off);
     for (int i = fresh ? 0 : g_ct_cap; i < ncap; i++) g_ct_n[i] = CT_NONE;
     g_ct_cap = ncap;
     if (fresh) { g_ct_npool = 0; g_ct_nidx = -1; g_ct_drops++; }
@@ -11102,7 +11084,7 @@ int cplan_targets(Compiler *c, int id, int *out, int cap) {
     if (n > 0) {
       if (g_ct_npool + n > g_ct_poolcap) {
         g_ct_poolcap = (g_ct_npool + n) * 2;
-        g_ct_pool = (int *)realloc(g_ct_pool, (size_t)g_ct_poolcap * sizeof *g_ct_pool);
+        g_ct_pool = (int *)sp_xrealloc(g_ct_pool, (size_t)g_ct_poolcap * sizeof *g_ct_pool);
       }
       memcpy(g_ct_pool + g_ct_npool, tmp, (size_t)n * sizeof *tmp);
       g_ct_off[id] = g_ct_npool;
@@ -12888,7 +12870,7 @@ CallPlan cplan_refuse(Compiler *c, int id) {
   if (renamed) plain = 0;
   char msg[2400];
   cplan_refuse_resolve(c, id, &res, msg, sizeof msg);
-  if (res.msg) res.msg = cplan_keep(c, strdup(res.msg));
+  if (res.msg) res.msg = cplan_keep(c, sp_xstrdup(res.msg));
   if (plain) cplan_table_put(&cplan_memo(c)->refuse, id, res, nm);
   return res;
 }
@@ -12911,7 +12893,7 @@ static PolyConv cpoly_conv(TyKind ret, TyKind vty) {
 static void cpoly_add(PolyPlan *p, int *cap, int kind, int key, int mi, TyKind vty, int conv) {
   if (p->n == *cap) {
     *cap = *cap ? *cap * 2 : 8;
-    p->arm = realloc(p->arm, (size_t)*cap * sizeof *p->arm);
+    p->arm = sp_xrealloc(p->arm, (size_t)*cap * sizeof *p->arm);
   }
   PolyArm *a = &p->arm[p->n++];
   a->kind = (unsigned char)kind; a->key = (short)key; a->mi = mi;
@@ -12963,7 +12945,7 @@ int cplan_struct_aset(Compiler *c, int cid, const char *name, int argc) {
    The plan supplies each class's method, reader, native binding or refusal. */
 static void cpoly_user_arms0(Compiler *c, int id, const char *name, TyKind ret, PolyPlan *p) {
   int cap = 0, slot_oint = -1;
-  int *ks = malloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
+  int *ks = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
   int nks = cpoly_arm_classes(c, id, name, ks);
   for (int ki = 0; ki < nks; ki++) {
     int k = ks[ki];
@@ -13298,7 +13280,7 @@ static void cpoly_prearms_n(Compiler *c, int id, const char *name, int argc, con
   TyKind *kwty = NULL;
   if (kwh >= 0 && !ps.kw_ds) {
     kwels = nt_arr(nt, kwh, "elements", &kwn);
-    kwty = malloc(sizeof(TyKind) * (size_t)(kwn > 0 ? kwn : 1));
+    kwty = sp_xmalloc(sizeof(TyKind) * (size_t)(kwn > 0 ? kwn : 1));
     for (int e = 0; e < kwn; e++) {
       int val = nt_ref(nt, kwels[e], "value");
       TyKind at = val >= 0 ? repr_of(c, val).as_ty : TY_NIL;
@@ -13375,7 +13357,7 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
       if (nt_kind(nt, argv[a]) == NK_SplatNode) splat_a = a;
   int is_setter_val = argc == 1 && !has_splat_arg && call_is_setter_assign(nt, id) &&
                       nt_ref(nt, id, "block") < 0;
-  TyKind *atmp_ty = malloc(sizeof(TyKind) * (size_t)argc);
+  TyKind *atmp_ty = sp_xmalloc(sizeof(TyKind) * (size_t)argc);
   for (int a = 0; a < argc; a++) atmp_ty[a] = TY_UNKNOWN;
   for (int a = 0; a < pos_argc; a++) {
     if (nt_kind(nt, argv[a]) == NK_SplatNode) { atmp_ty[a] = TY_POLY_ARRAY; continue; }
@@ -13392,7 +13374,7 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
   PolyKw kw = { kwh, 0, kw_ds ? 0 : -1, NULL, NULL, NULL, kwall_any };
   PolyArgs pargs = { argv, pos_argc, NULL, atmp_ty, &kw, NULL };
   if (full) cpoly_prearms_n(c, id, name, argc, argv, ret, atmp_ty, kwall_any, is_setter_val, p, &cap);
-  int *ks = malloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
+  int *ks = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
   int nks = cpoly_arm_classes(c, id, name, ks);
   /* a class whose writer is an attr writer takes the field-write arm the
      dispatch writes after the user arms: no user arm for it */
@@ -13577,9 +13559,9 @@ static int cpoly_cls_value_arms(Compiler *c, int id, const char *name, int argc,
                                 TyKind ret, int has_tr, PolyPlan *p, int *cap) {
   int ncc = 0;
   (void)comp_cmethod_candidates(c, name, &ncc);
-  int *ccls = malloc(sizeof(int) * (size_t)(ncc > 0 ? ncc : 1));
-  int *cmi = malloc(sizeof(int) * (size_t)(ncc > 0 ? ncc : 1));
-  char (*cexp)[600] = malloc(sizeof *cexp * (size_t)(ncc > 0 ? ncc : 1));
+  int *ccls = sp_xmalloc(sizeof(int) * (size_t)(ncc > 0 ? ncc : 1));
+  int *cmi = sp_xmalloc(sizeof(int) * (size_t)(ncc > 0 ? ncc : 1));
+  char (*cexp)[600] = sp_xmalloc(sizeof *cexp * (size_t)(ncc > 0 ? ncc : 1));
   int wants_blk = 0;
   int n = poly_cls_value_cands(c, id, name, argc, A, 0, ccls, cmi, cexp, &wants_blk);
   for (int i = 0; i < n; i++) {
@@ -13753,18 +13735,16 @@ static int cplan_send_owners(Compiler *c, const char *name) {
   }
   struct SendOwners *e = &c->send_owners[c->nsend_owners];
   memset(e, 0, sizeof *e);
-  e->name = strdup(name);
+  e->name = sp_xstrdup(name);
   int ri = 0, cap = 0;
   for (const char *bn; (bn = builtin_next_class_answering(&ri, name)); ) {
     if (e->n == cap) {
       cap = cap ? cap * 2 : 16;
-      e->cls = realloc(e->cls, sizeof *e->cls * (size_t)cap);
-      e->slot = realloc(e->slot, sizeof *e->slot * (size_t)cap);
+      e->cls = sp_xrealloc(e->cls, sizeof *e->cls * (size_t)cap);
+      e->slot = sp_xrealloc(e->slot, sizeof *e->slot * (size_t)cap);
     }
-    if (!e->name || !e->cls || !e->slot) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
     e->cls[e->n] = bn; e->slot[e->n++] = builtin_core_class_slot(bn);
   }
-  if (!e->name) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   return c->nsend_owners++;
 }
 void cplan_send_owners_free(Compiler *c) {
@@ -13833,16 +13813,15 @@ static PolyPlan cplan_poly_level(Compiler *c, int id, int full) {
   if (id >= m->poly_cap) {
     int ncap = m->poly_cap ? m->poly_cap : 1024;
     while (ncap <= id) ncap *= 2;
-    if (!(m->poly = realloc(m->poly, (size_t)ncap * sizeof *m->poly)) ||
-        !(m->poly_name = realloc(m->poly_name, (size_t)ncap * sizeof *m->poly_name))) cplan_oom();
+    m->poly = sp_xrealloc(m->poly, (size_t)ncap * sizeof *m->poly);
+    m->poly_name = sp_xrealloc(m->poly_name, (size_t)ncap * sizeof *m->poly_name);
     memset(m->poly + m->poly_cap, 0, (size_t)(ncap - m->poly_cap) * sizeof *m->poly);
     memset(m->poly_name + m->poly_cap, 0, (size_t)(ncap - m->poly_cap) * sizeof *m->poly_name);
     m->poly_cap = ncap;
   }
   m->poly[id] = r;
   free(m->poly_name[id]);
-  m->poly_name[id] = nm ? strdup(nm) : NULL;
-  if (nm && !m->poly_name[id]) cplan_oom();
+  m->poly_name[id] = nm ? sp_xstrdup(nm) : NULL;
   return r;
 }
 
@@ -15120,10 +15099,7 @@ static int ver_first_stmt(const NodeTable *nt, int stmts) {
 /* (in the order of the nodes, for ct_pin_of: an entry's nodes come after
    every earlier entry's, so a pin moves past its own entry's at most) */
 static void ver_pin(Compiler *c, int node, int scope, int vis) {
-  if (!(c->nver_pins & (c->nver_pins - 1)) &&
-      !(c->ver_pins = realloc(c->ver_pins, sizeof *c->ver_pins * (size_t)(c->nver_pins ? 2 * c->nver_pins : 1)))) {
-    fprintf(stderr, "spinel: out of memory\n"); exit(1);
-  }
+  if (!(c->nver_pins & (c->nver_pins - 1))) c->ver_pins = sp_xrealloc(c->ver_pins, sizeof *c->ver_pins * (size_t)(c->nver_pins ? 2 * c->nver_pins : 1));
   int i = c->nver_pins++;
   for (; i > 0 && c->ver_pins[i - 1].node > node; i--) c->ver_pins[i] = c->ver_pins[i - 1];
   c->ver_pins[i] = (struct VerPin){ node, scope, vis };
@@ -15133,8 +15109,7 @@ static void ver_pin(Compiler *c, int node, int scope, int vis) {
       int ncap = ocap ? ocap * 2 : 1024;
       while (ncap <= node) ncap *= 2;
       size_t obytes = (size_t)(ocap >> 3), nbytes = (size_t)(ncap >> 3);
-      unsigned char *nb = realloc(c->ver_pin_bits, nbytes);
-      if (!nb) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      unsigned char *nb = sp_xrealloc(c->ver_pin_bits, nbytes);
       memset(nb + obytes, 0, nbytes - obytes);
       c->ver_pin_bits = nb;
       c->ver_pin_bits_cap = ncap;
@@ -16241,10 +16216,7 @@ static int guard_entry_make(Compiler *c, int mi, int ar, int face, int *behind) 
   return ver_entry_emit(c, cls, sg, name, ar, blk, spliced, arm, to, face ? vis : NULL, n - 1, to[n - 1], els, else_vis);
 }
 static void ver_entry_add(Compiler *c, const char *name, struct VerEntry e) {
-  if (!(c->nver_entries & (c->nver_entries - 1)) &&
-      !(c->ver_entries = realloc(c->ver_entries, sizeof *c->ver_entries * (size_t)(c->nver_entries ? 2 * c->nver_entries : 1)))) {
-    fprintf(stderr, "spinel: out of memory\n"); exit(1);
-  }
+  if (!(c->nver_entries & (c->nver_entries - 1))) c->ver_entries = sp_xrealloc(c->ver_entries, sizeof *c->ver_entries * (size_t)(c->nver_entries ? 2 * c->nver_entries : 1));
   e.name = name_dup(name);
   c->ver_entries[c->nver_entries++] = e;
 }
@@ -16310,9 +16282,9 @@ static void ver_named_make(Compiler *c, const VerNamed *w) {
       continue;
     }
     spliced &= c->scopes[to[i]].yields || !c->scopes[to[i]].blk_param;   /* (one with no &b lets it go no further) */
-    if (c->scopes[to[i]].shadow == SHADOW_PREP && !spell) spell = strdup(c->scopes[to[i]].name);
+    if (c->scopes[to[i]].shadow == SHADOW_PREP && !spell) spell = sp_xstrdup(c->scopes[to[i]].name);
   }
-  if (!spell && c->scopes[last].shadow == SHADOW_PREP) spell = strdup(c->scopes[last].name);
+  if (!spell && c->scopes[last].shadow == SHADOW_PREP) spell = sp_xstrdup(c->scopes[last].name);
   int els, like = c->scopes[last].def_node;
   if (w->bycount) {   /* (no entry of its own: its versions answer reflection as an entry's def does, ver_cond_scope, and only the calls bound to them reach them) */
     for (int i = 0; i < nv; i++) {
@@ -16586,7 +16558,7 @@ int cplan_other_answers(Compiler *c, int cls, int sg, const char *name, int cert
 static int ver_name_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 static void ver_name_add(const char ***v, int *n, const char *name) {
   if (!name) return;
-  if (!(*n & (*n - 1)) && !(*v = realloc(*v, sizeof **v * (size_t)(*n ? 2 * *n : 1)))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  if (!(*n & (*n - 1))) *v = sp_xrealloc(*v, sizeof **v * (size_t)(*n ? 2 * *n : 1));
   (*v)[(*n)++] = name;
 }
 static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *name, const int *to, int nv, int hist, int vis, int ar, int blk, int mm, int shared) {
@@ -16808,9 +16780,7 @@ static void ver_named_add(VerNamedAsks *q, int cls, int sg, const char *name, co
     if (mb) blk = 1;
   }
   blk |= eb != 0;
-  if (!(q->n & (q->n - 1)) && !(q->v = realloc(q->v, sizeof *q->v * (size_t)(q->n ? 2 * q->n : 1)))) {
-    fprintf(stderr, "spinel: out of memory\n"); exit(1);
-  }
+  if (!(q->n & (q->n - 1))) q->v = sp_xrealloc(q->v, sizeof *q->v * (size_t)(q->n ? 2 * q->n : 1));
   VerNamed *w = &q->v[q->n++];
   *w = (VerNamed){ cls, sg, hcls, nv, ar, blk, els, blk && eb != 1, !refuse && held, 0, bycount, last, 0, name, refuse, { { 0 } }, { 0 } };
   memcpy(w->vs, vs, sizeof *vs * (size_t)nv);
@@ -16863,9 +16833,7 @@ static struct VerDefer *ver_defer_find(Compiler *c, int cls, int sg, const char 
 }
 /* (a held history no entry can stand for: refused at its marked versions, ver_named_refuse_defs) */
 static void ver_named_refuse_at(VerNamedAsks *q, int cls, int sg, const char *name) {
-  if (!(q->n & (q->n - 1)) && !(q->v = realloc(q->v, sizeof *q->v * (size_t)(q->n ? 2 * q->n : 1)))) {
-    fprintf(stderr, "spinel: out of memory\n"); exit(1);
-  }
+  if (!(q->n & (q->n - 1))) q->v = sp_xrealloc(q->v, sizeof *q->v * (size_t)(q->n ? 2 * q->n : 1));
   q->v[q->n++] = (VerNamed){ .cls = cls, .sg = sg, .hcls = cls, .atdef = 1, .name = name, .refuse = "cond_def_override" };
 }
 static void ver_named_one(void *arg, int cls, int sg, const char *name) {
@@ -16902,10 +16870,7 @@ static void ver_named_one(void *arg, int cls, int sg, const char *name) {
   if (q->demand && !df) return;
   if (df) df->taken = 2;
   else if (!held && can && !ver_name_read(q, name, sg)) {   /* (made once a call names it, ver_entries_demand) */
-    if (!(c->nver_defer & (c->nver_defer - 1)) &&
-        !(c->ver_defer = realloc(c->ver_defer, sizeof *c->ver_defer * (size_t)(c->nver_defer ? 2 * c->nver_defer : 1)))) {
-      fprintf(stderr, "spinel: out of memory\n"); exit(1);
-    }
+    if (!(c->nver_defer & (c->nver_defer - 1))) c->ver_defer = sp_xrealloc(c->ver_defer, sizeof *c->ver_defer * (size_t)(c->nver_defer ? 2 * c->nver_defer : 1));
     c->ver_defer[c->nver_defer++] = (struct VerDefer){ name, cls, sg, 0 };
     return;
   }
@@ -16918,7 +16883,7 @@ static void ver_named_one(void *arg, int cls, int sg, const char *name) {
   int fail = 0, n0 = q->n, hn = elab_history_versions(c, cls, 0, name, cv, VER_MAX_ARMS), nk = 1, wide = 0, *ks;
   const int core[] = { CORE_OBJECT, CORE_BASIC_OBJECT, CORE_KERNEL, CORE_MODULE, CORE_CLASS };
   if (!q->mh) ver_mixers_build(q);
-  if (!(ks = malloc(sizeof(int) * (size_t)(c->nclasses + 2)))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  ks = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2));
   q->seen[cls + 1] = ++q->stamp;
   ks[0] = cls;
   /* (the classes whose chains may hold it: the module's mixers, through the
@@ -17449,14 +17414,12 @@ static int ver_need_has(const Compiler *c, const VerNeeds *o, VerNeed w) {
 }
 static void ver_need_add(VerNeeds *o, VerNeed w) {
   unsigned at;
-  if (!(o->n & (o->n - 1)) && !(o->v = realloc(o->v, sizeof *o->v * (size_t)(o->n ? 2 * o->n : 1)))) {
-    fprintf(stderr, "spinel: out of memory\n"); exit(1);
-  }
+  if (!(o->n & (o->n - 1))) o->v = sp_xrealloc(o->v, sizeof *o->v * (size_t)(o->n ? 2 * o->n : 1));
   o->v[o->n++] = w;
   if (o->n * 2 > (int)o->nb) {   /* the table grows with the asks: rebuilt over all of them */
     o->nb = o->nb ? o->nb * 2 : 64;
     free(o->ix);
-    if (!(o->ix = malloc(sizeof(int) * o->nb))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    o->ix = sp_xmalloc(sizeof(int) * o->nb);
     for (unsigned b = 0; b < o->nb; b++) o->ix[b] = -1;
     for (int i = 0; i < o->n; i++) {
       unsigned b = ver_key_hash(o->v[i].cls, o->v[i].sg, o->v[i].name, o->v[i].ar) & (o->nb - 1);
@@ -17553,7 +17516,7 @@ static VerPre *ver_pre(Compiler *c, VerNeeds *o, int id, const char *nm, int k, 
   if (o->npre * 2 >= (int)o->nbpre) {
     unsigned onb = o->nbpre; VerPre *op = o->pre;
     o->nbpre = onb ? onb * 2 : 256;
-    if (!(o->pre = calloc(o->nbpre, sizeof *o->pre))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    o->pre = sp_xcalloc(o->nbpre, sizeof *o->pre);
     for (unsigned b = 0; b < onb; b++) {
       if (!op[b].name) continue;
       unsigned at = ver_pre_hash(op[b].cls, op[b].flags, op[b].name, op[b].n) & (o->nbpre - 1);
@@ -17831,7 +17794,7 @@ static void ver_vcall_twins(Compiler *c) {
   /* (the names variable-like calls call, with the class of the method each is in: one walk of the calls) */
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     if (!nt_vcall(nt, id) || !nt_str(nt, id, "name")) continue;
-    if (!(nvn & (nvn - 1)) && !(vn = realloc(vn, sizeof *vn * (size_t)(nvn ? 2 * nvn : 1)))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    if (!(nvn & (nvn - 1))) vn = sp_xrealloc(vn, sizeof *vn * (size_t)(nvn ? 2 * nvn : 1));
     const Scope *in = comp_scope_of(c, id);
     vn[nvn++] = (VerVcallName){ nt_str(nt, id, "name"), in ? in->class_id : -1 };
   }
@@ -17903,9 +17866,7 @@ static void ver_need_history_guard(Compiler *c, int cls, const char *name) {
   int k = 0;
   while (k < c->nver_guards && !(c->ver_guards[k].cls == cls && sp_streq(c->ver_guards[k].name, name))) k++;
   if (k < c->nver_guards) return;
-  if (!(k & (k - 1)) && !(c->ver_guards = realloc(c->ver_guards, sizeof *c->ver_guards * (size_t)(k ? 2 * k : 1)))) {
-    fprintf(stderr, "spinel: out of memory\n"); exit(1);
-  }
+  if (!(k & (k - 1))) c->ver_guards = sp_xrealloc(c->ver_guards, sizeof *c->ver_guards * (size_t)(k ? 2 * k : 1));
   c->ver_guards[c->nver_guards++] = (struct VerGuard){ name, cls, 0, 0 };
 }
 /* ...and one whose versions' visibility cells a module's own presence reader reads too (VerGuard.vis) */
@@ -17980,7 +17941,10 @@ static void ver_main_undef_guards(Compiler *c) {
   for (int id = 0, n0 = nt->count; id < n0; id++) {
     const char *name = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
     if (!name || !ct_main_builtin_undef(c, id, name)) continue;
-    if (!par && !(par = du_parent_map(nt))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    if (!par) {
+      par = du_parent_map(nt);
+      if (!par) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    }
     /* (No two such calls share a top: one runs on main, receiverless or on
        self (ct_runs_on_main), so it is the innermost call of its receiver
        chain, and a chain holds one. A guard replaces only its own top in
@@ -17991,7 +17955,7 @@ static void ver_main_undef_guards(Compiler *c) {
     while (par[top] >= 0 && nt_kind(nt, par[top]) == NK_CallNode && nt_ref(nt, par[top], "receiver") == top) top = par[top];
     if (par[top] < 0 || nt_kind(nt, par[top]) == NK_DefinedNode) continue;
     for (int a = id; a >= 0; a = par[a]) depth++;
-    if (!(nat & (nat - 1)) && !(at = realloc(at, sizeof *at * (size_t)(nat ? 2 * nat : 1)))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    if (!(nat & (nat - 1))) at = sp_xrealloc(at, sizeof *at * (size_t)(nat ? 2 * nat : 1));
     at[nat++] = (VerGuardAt){ id, top, depth };
   }
   if (nat) qsort(at, (size_t)nat, sizeof *at, ver_guard_at_cmp);
@@ -18035,7 +17999,7 @@ void ver_entries_build(Compiler *c) {
     int last = m->is_cmethod ? comp_cmethod_in_class(c, m->class_id, name) : comp_method_in_class(c, m->class_id, name);
     mtab_leave(c);
     if (last != s) continue;
-    if (!(ngc & (ngc - 1)) && !(gc = realloc(gc, sizeof *gc * (size_t)(ngc ? 2 * ngc : 1)))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    if (!(ngc & (ngc - 1))) gc = sp_xrealloc(gc, sizeof *gc * (size_t)(ngc ? 2 * ngc : 1));
     gc[ngc++] = s;
     ver_need_guard(c, &o, -1, s);
   }
@@ -18050,7 +18014,7 @@ void ver_entries_build(Compiler *c) {
     int last = m->is_cmethod ? comp_cmethod_in_class(c, m->class_id, name) : comp_method_in_class(c, m->class_id, name);
     mtab_leave(c);
     if (last != s) continue;
-    if (!(nfl & (nfl - 1)) && !(fl = realloc(fl, sizeof *fl * (size_t)(nfl ? 2 * nfl : 1)))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    if (!(nfl & (nfl - 1))) fl = sp_xrealloc(fl, sizeof *fl * (size_t)(nfl ? 2 * nfl : 1));
     fl[nfl++] = s;
   }
   ver_main_undef_guards(c);
@@ -18205,7 +18169,7 @@ int ver_cell_put_first(Compiler *c, const char *cell, int list, int at, int v) {
    it in the reverse order, as one insertion at a time placed them. */
 typedef struct { int list, stmt, node, n, cell, after, k, g, body, vis, word; } VerWrite;   /* body: a method body's version (LrDef.body); vis: of the cell's visibility cell; word: a visibility word's write (ver_word_writes) */
 static void ver_write_add(VerWrite **w, int *nw, VerWrite x) {
-  if (!(*nw & (*nw - 1)) && !(*w = realloc(*w, sizeof **w * (size_t)(*nw ? 2 * *nw : 1)))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  if (!(*nw & (*nw - 1))) *w = sp_xrealloc(*w, sizeof **w * (size_t)(*nw ? 2 * *nw : 1));
   (*w)[(*nw)++] = x;
 }
 /* The statement of a list a cell write of the version def `node` makes
@@ -18255,7 +18219,7 @@ typedef struct { int *at; struct { int cell, next; } *e; int n; } VerCellsAt;
 static int ver_cell_once(VerCellsAt *m, int node, int cell) {
   for (int k = m->at[node]; k; k = m->e[k - 1].next)
     if (m->e[k - 1].cell == cell) return 0;
-  if (!(m->n & (m->n - 1)) && !(m->e = realloc(m->e, sizeof *m->e * (size_t)(m->n ? 2 * m->n : 1)))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  if (!(m->n & (m->n - 1))) m->e = sp_xrealloc(m->e, sizeof *m->e * (size_t)(m->n ? 2 * m->n : 1));
   m->e[m->n].cell = cell;
   m->e[m->n].next = m->at[node];
   m->at[node] = ++m->n;
@@ -18282,9 +18246,8 @@ static int ver_stmt_runs_no_code(const NodeTable *nt, int st) {
    write carries that write */
 static void ver_copy_writes(Compiler *c, const int *par, VerCellsAt *cells, VerWrite **wp, int *nwp) {
   const NodeTable *nt = c->nt;
-  int nw0 = *nwp, *of = nw0 ? calloc((size_t)nt->count + 1, sizeof(int)) : NULL, *nx = nw0 ? calloc((size_t)nw0, sizeof(int)) : NULL;
+  int nw0 = *nwp, *of = nw0 ? sp_xcalloc((size_t)nt->count + 1, sizeof(int)) : NULL, *nx = nw0 ? sp_xcalloc((size_t)nw0, sizeof(int)) : NULL;
   if (!nw0) return;
-  if (!of || !nx) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   /* (a body def may have two writes, its version cell's and its visibility cell's: of[] holds the first, nx[]
      the next of the same node, and a clone takes each, once per cell) */
   for (int k = nw0 - 1; k >= 0; k--)
@@ -18447,7 +18410,7 @@ void ver_cells_settle(Compiler *c) {
   const NodeTable *nt = c->nt;
   free(c->ver_cell_dropped);
   c->nver_cell_dropped = c->ngvars;
-  if (!(c->ver_cell_dropped = calloc((size_t)c->ngvars + 1, 1))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  c->ver_cell_dropped = sp_xcalloc((size_t)c->ngvars + 1, 1);
   int any = 0;   /* (a program with no cell walks nothing) */
   for (int i = 0; i < c->ngvars; i++) any |= c->ver_cell_dropped[i] = c->gvars[i].ver_cell;
   /* (a Method's maker copies the tests of the entry it captures into its
@@ -18589,9 +18552,7 @@ static void ver_vis_after_add(Compiler *c, int node, int cell, int v, int elem) 
   int n = c->nver_vis_after;
   for (int i = 0; i < n; i++)
     if (c->ver_vis_after[i].node == node && c->ver_vis_after[i].cell == cell) return;
-  if (!(n & (n - 1)) && !(c->ver_vis_after = realloc(c->ver_vis_after, sizeof *c->ver_vis_after * (size_t)(n ? 2 * n : 1)))) {
-    fprintf(stderr, "spinel: out of memory\n"); exit(1);
-  }
+  if (!(n & (n - 1))) c->ver_vis_after = sp_xrealloc(c->ver_vis_after, sizeof *c->ver_vis_after * (size_t)(n ? 2 * n : 1));
   c->ver_vis_after[c->nver_vis_after++] = (struct VerVisAfter){ node, cell, v, elem };
 }
 /* (a String history's entry keeps its own mark, VER_VIS_STRING_HISTORY: its visibility cells are written already) */
@@ -18639,7 +18600,7 @@ static void ver_vis_read_add(Compiler *c, int call, const char *name, int cell) 
   if (call >= 0) {   /* (one cell a call: its node holds it) */
     if (call >= c->ver_vis_call_cap) {
       int ncap = c->node_cap > call ? c->node_cap : call + 1;
-      if (!(c->ver_vis_call_cell = realloc(c->ver_vis_call_cell, sizeof(int) * (size_t)ncap))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      c->ver_vis_call_cell = sp_xrealloc(c->ver_vis_call_cell, sizeof(int) * (size_t)ncap);
       memset(c->ver_vis_call_cell + c->ver_vis_call_cap, 0, sizeof(int) * (size_t)(ncap - c->ver_vis_call_cap));
       c->ver_vis_call_cap = ncap;
     }
@@ -18649,16 +18610,14 @@ static void ver_vis_read_add(Compiler *c, int call, const char *name, int cell) 
   else {   /* (and a history once: its cell holds it) */
     if (cell >= c->ver_vis_hist_cap) {
       int ncap = 2 * cell + 8;
-      if (!(c->ver_vis_hist_seen = realloc(c->ver_vis_hist_seen, (size_t)ncap))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      c->ver_vis_hist_seen = sp_xrealloc(c->ver_vis_hist_seen, (size_t)ncap);
       memset(c->ver_vis_hist_seen + c->ver_vis_hist_cap, 0, (size_t)(ncap - c->ver_vis_hist_cap));
       c->ver_vis_hist_cap = ncap;
     }
     if (c->ver_vis_hist_seen[cell]) return;
     c->ver_vis_hist_seen[cell] = 1;
   }
-  if (!(n & (n - 1)) && !(c->ver_vis_reads = realloc(c->ver_vis_reads, sizeof *c->ver_vis_reads * (size_t)(n ? 2 * n : 1)))) {
-    fprintf(stderr, "spinel: out of memory\n"); exit(1);
-  }
+  if (!(n & (n - 1))) c->ver_vis_reads = sp_xrealloc(c->ver_vis_reads, sizeof *c->ver_vis_reads * (size_t)(n ? 2 * n : 1));
   char *nm = sp_xstrdup(name);
   c->ver_vis_reads[c->nver_vis_reads++] = (struct VerVisRead){ nm, cell, call, 0 };
   if (call < 0) c->ver_vis_read_new = 1;
@@ -18676,7 +18635,7 @@ static void ver_vis_guard_hists(Compiler *c) {
   c->ver_vis_guard_stamp = stamp;
   if (c->ver_vis_scope_cap < c->nscopes) {
     int ncap = c->nscopes;
-    if (!(c->ver_vis_scope_mark = realloc(c->ver_vis_scope_mark, (size_t)ncap))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    c->ver_vis_scope_mark = sp_xrealloc(c->ver_vis_scope_mark, (size_t)ncap);
     memset(c->ver_vis_scope_mark + c->ver_vis_scope_cap, 0, (size_t)(ncap - c->ver_vis_scope_cap));
     c->ver_vis_scope_cap = ncap;
   }
@@ -18769,9 +18728,9 @@ static int ver_cells_put(Compiler *c) {
      into its class body still names its statements, and the statement a
      write goes beside is the class body's) */
   int any = c->nver_entries || c->nver_guards || c->nver_vis_reads, *par = any ? du_parent_map(nt) : NULL;
-  VerCellsAt cells = { any ? calloc((size_t)nt->count + 1, sizeof(int)) : NULL, NULL, 0 };
+  VerCellsAt cells = { any ? sp_xcalloc((size_t)nt->count + 1, sizeof(int)) : NULL, NULL, 0 };
   if (any) ver_presence_mark(c);
-  if (any && (!cells.at || !par)) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  if (any && !par) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   for (int pass = 0; pass < 2; pass++) {   /* (the entries written before first: a cell is written once) */
   for (int i = 0; i < c->nver_entries; i++) {
     struct VerEntry *e = &c->ver_entries[i];

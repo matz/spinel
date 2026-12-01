@@ -54,6 +54,7 @@
 #include <stdint.h>
 #include "csplit.h"
 #include "sha256.h"
+#include "sp_strtab.h"
 
 /* Every allocation here is checked: a failed one stops the build with
    "out of memory", as the analysis does. Read on, a NULL buffer crashed
@@ -976,42 +977,10 @@ static int jump_hash(uint64_t key, int nb) {
 
 /* A name -> index map. The keys are not copied: they are item names,
    pragma words and the declaration table's own copies, which outlive it. */
-typedef struct {
-  const char **key;
-  size_t *klen;
-  int *val;
-  size_t cap, n;
-} NameMap;
-
-static int nm_find(const NameMap *m, const char *s, size_t l) {
-  if (!m->cap) return -1;
-  size_t i = (size_t)fnv1a64_n(s, l) & (m->cap - 1);
-  for (; m->key[i]; i = (i + 1) & (m->cap - 1))
-    if (m->klen[i] == l && memcmp(m->key[i], s, l) == 0) return m->val[i];
-  return -1;
-}
-
-static void nm_put(NameMap *m, const char *s, int v) {
-  if ((m->n + 1) * 2 > m->cap) {
-    NameMap g = { NULL, NULL, NULL, m->cap ? m->cap * 2 : 1024, 0 };
-    g.key = cs_calloc(g.cap, sizeof *g.key);
-    g.klen = cs_calloc(g.cap, sizeof *g.klen);
-    g.val = cs_calloc(g.cap, sizeof *g.val);
-    for (size_t i = 0; i < m->cap; i++) if (m->key[i]) nm_put(&g, m->key[i], m->val[i]);
-    free(m->key); free(m->klen); free(m->val);
-    *m = g;
-  }
-  size_t l = strlen(s);
-  size_t i = (size_t)fnv1a64_n(s, l) & (m->cap - 1);
-  for (; m->key[i]; i = (i + 1) & (m->cap - 1))
-    if (m->klen[i] == l && memcmp(m->key[i], s, l) == 0) { m->val[i] = v; return; }
-  m->key[i] = s; m->klen[i] = l; m->val[i] = v; m->n++;
-}
-
-static void nm_free(NameMap *m) {
-  free(m->key); free(m->klen); free(m->val);
-  memset(m, 0, sizeof *m);
-}
+typedef SpStrIntMap NameMap;
+static int nm_find(const NameMap *m, const char *s, size_t l) { return sp_strint_get_n(m, s, l, -1); }
+static void nm_put(NameMap *m, const char *s, int v) { sp_strint_put_ref(m, s, v, 1024); }
+static void nm_free(NameMap *m) { sp_strint_free_refs(m); }
 
 /* A declaration-table entry: what a unit that names `name` but does not
    hold its first declaration needs to compile. Entries are added in text

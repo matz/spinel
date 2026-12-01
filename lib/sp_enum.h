@@ -159,6 +159,7 @@ static inline sp_Fiber *sp_enum_run_fiber(sp_Enumerator *source) {
 }
 
 sp_EnumRunStep sp_enum_run_resume(sp_Enumerator *source, sp_Fiber **fiber, sp_RbVal feed, sp_RbVal *out);
+void sp_enum_run_close(sp_Enumerator *source, sp_Fiber *fiber);
 
 /* Advance an independent run through a generator or a snapshot. The caller
    roots the source and its fiber slot. A return step carries the generator's

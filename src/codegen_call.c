@@ -4752,7 +4752,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
     if (ops[oi].kind == OP_TAKE)
       buf_printf(&source_limit, " && _t%d < _t%d", ops[oi].cnt, ops[oi].lim);
   const char *limit = source_limit.p ? source_limit.p : "";
-  int tenum = 0;
+  int tenum = 0, tenum_fib = 0;
   if (src_is_range) {
     emit_indent(g_pre, g_indent);
     if (endless)
@@ -4796,7 +4796,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
        via its fiber, a materialized enumerator via a local cursor -- so an
        infinite generator streams through first(n) without materializing. */
     int te = ++g_tmp, tf = ++g_tmp, tidx = ++g_tmp;
-    tenum = te;
+    tenum = te; tenum_fib = tf;
     Buf sb = expr_buf(c, lazy_src);
     emit_indent(g_pre, g_indent);
     if (src_is_srange)
@@ -5009,6 +5009,10 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
   emit_indent(g_pre, g_indent + 1);
   buf_printf(g_pre, "sp_PolyArray_push(_t%d, %s);\n", tres, vbuf);
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+  if (tenum) {
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_enum_run_close(_t%d, _t%d);\n", tenum, tenum_fib);
+  }
   for (int oi = 0; oi < nops; oi++) {
     if (ops[oi].kind != OP_EACHSLICE) continue;
     emit_indent(g_pre, g_indent);

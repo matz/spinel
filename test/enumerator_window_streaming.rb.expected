@@ -11,3 +11,4 @@
 [:times_slice_each, "#<Enumerator: 7:times>"]
 [:range_slice_direct, "#<Enumerator: 1..5:each>"]
 [:range_slice_each, "#<Enumerator: 1..5:each>"]
+[[:slice_brk, [1]], :ensured_slice_brk, :ensured_slice_brkv, [:slice_brkv, [:bv, [1]]], [:cons_brk, [1, 2]], :ensured_cons_brk, [:chain_slice, [1]], :ensured_chain_slice, [:chain_cons, [1, 2]], :ensured_chain_cons, [:each_brk, 1], :ensured_each_brk, :ensured_ret, [:ret, [1]], :ensured_raise, [:rescued, "boom"], :ensured_throw, [:caught, [1]], :ensured_first, [:first, [[1]]], :ensured_exhaust, [:exhaust, [[1, 2], [3]]]]

@@ -4231,6 +4231,7 @@ sp_StrArray *sp_dir_entries_enc(const char *path, int children, sp_RbVal enc) {S
    never use them -- de-externing those measurably bloats every test compile. */
 #include <signal.h>
 #include "sp_enum.h"
+#include "sp_exc_ctx.h"
 typedef struct sp_Proc sp_Proc;
 extern char **environ;
 extern sp_RbVal sp_box_proc(void *p);
@@ -4492,6 +4493,32 @@ static sp_EnumRunStep sp_enum_derived_pull(sp_EnumDerivedRun *run, sp_RbVal feed
     run->fiber = fiber;
   }
   return sp_enum_run_pull(run->walk, &run->fiber, &run->cursor, feed, out);
+}
+
+static void sp_enum_run_close_inner(sp_Enumerator *source, sp_Fiber *fiber) {
+  SP_GC_ROOT(source);
+  SP_GC_ROOT(fiber);
+  if (fiber && fiber != sp_fiber_current && sp_Fiber_alive(fiber)) sp_Fiber_kill(fiber);
+  if (source && source->gen == sp_enum_direct_generate && source->gen_cap) {
+    sp_EnumDirect *direct = (sp_EnumDirect *)source->gen_cap;
+    if (direct->fresh == sp_enum_derived_fresh) {
+      sp_EnumDerivedRun *run = (sp_EnumDerivedRun *)direct;
+      sp_Fiber *inner = run->fiber;
+      run->fiber = NULL;
+      sp_enum_run_close_inner(run->walk, inner);
+    }
+  }
+}
+
+void sp_enum_run_close(sp_Enumerator *source, sp_Fiber *fiber) {
+  SP_GC_ROOT(source);
+  SP_GC_ROOT(fiber);
+  if ((!fiber || !sp_Fiber_alive(fiber)) &&
+      (!source || source->gen != sp_enum_direct_generate)) return;
+  sp_unwind_state uw = sp_unwind_pause();
+  SP_GC_ROOT_RBVAL(uw.value);
+  sp_enum_run_close_inner(source, fiber);
+  sp_unwind_restore(&uw);
 }
 
 static sp_EnumRunStep sp_enum_with_index_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVal *out) {
@@ -5004,6 +5031,7 @@ static void sp_enum_collect_generator(sp_Enumerator *e, sp_PolyArray *r, sp_int 
     if (sp_enum_run_resume(e, &fiber, sp_box_nil(), &v) != SP_ENUM_RUN_YIELD) break;
     sp_PolyArray_push(r, steps ? v : sp_enum_step_item(e->yields_pair, v));
   }
+  sp_enum_run_close(e, fiber);
 }
 sp_PolyArray *sp_Enumerator_take(sp_Enumerator *e, sp_int n) {SP_GC_ROOT(e);
   if (n < 0) sp_raise_cls("ArgumentError", "attempt to take negative size");

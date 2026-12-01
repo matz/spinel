@@ -8212,8 +8212,9 @@ sp_oint sp_enum_find_index_val(sp_RbVal recv, sp_RbVal x) {
     for (sp_int i = 0; ; i++) {
       sp_RbVal v;
       if (sp_enum_run_resume(e, &f, sp_box_nil(), &v) != SP_ENUM_RUN_YIELD) break;
-      if (sp_poly_rb_equal(v, x)) return sp_oint_of(i);
+      if (sp_poly_rb_equal(v, x)) { sp_enum_run_close(e, f); return sp_oint_of(i); }
     }
+    sp_enum_run_close(e, f);
     return sp_oint_nil();
   }
   e = sp_enum_walk(e);

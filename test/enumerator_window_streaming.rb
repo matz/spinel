@@ -73,3 +73,40 @@ p [:times_slice_direct, 7.times.each_slice(3) { }.inspect]
 p [:times_slice_each, 7.times.each_slice(3).each { }.inspect]
 p [:range_slice_direct, (1..5).each.each_slice(2) { |s| s }.inspect]
 p [:range_slice_each, (1..5).each.each_slice(2).each { |s| s }.inspect]
+
+# 7. Early exit (break, return, raise, throw, take/first) runs source generator ensure
+def make_ensured_src(log, tag)
+  Enumerator.new do |y|
+    begin
+      y << 1
+      y << 2
+      y << 3
+    ensure
+      log << :"ensured_#{tag}"
+    end
+  end
+end
+
+log = []
+make_ensured_src(log, :slice_brk).each_slice(1) { |x| log << [:slice_brk, x]; break }
+r_sbv = make_ensured_src(log, :slice_brkv).each_slice(1) { |x| break [:bv, x] }
+log << [:slice_brkv, r_sbv]
+make_ensured_src(log, :cons_brk).each_cons(2) { |x| log << [:cons_brk, x]; break }
+make_ensured_src(log, :chain_slice).each_slice(1).each { |x| log << [:chain_slice, x]; break }
+make_ensured_src(log, :chain_cons).each_cons(2).each { |x| log << [:chain_cons, x]; break }
+make_ensured_src(log, :each_brk).each { |x| log << [:each_brk, x]; break }
+def return_from_slice(log)
+  make_ensured_src(log, :ret).each_slice(1) { |x| return [:ret, x] }
+end
+log << return_from_slice(log)
+begin
+  make_ensured_src(log, :raise).each_slice(1) { |_| raise "boom" }
+rescue => e
+  log << [:rescued, e.message]
+end
+log << [:caught, catch(:stop) { make_ensured_src(log, :throw).each_slice(1) { |x| throw :stop, x } }]
+log << [:first, make_ensured_src(log, :first).each_slice(1).first(1)]
+out_ex = []
+make_ensured_src(log, :exhaust).each_slice(2) { |x| out_ex << x }
+log << [:exhaust, out_ex]
+p log

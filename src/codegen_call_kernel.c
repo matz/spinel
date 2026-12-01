@@ -826,7 +826,14 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       buf_printf(g_pre, "const char *_t%d = %s; SP_GC_ROOT_STR(_t%d);\n", tf, fb.p ? fb.p : "", tf);
       free(fb.p);
       emit_pre_format_args(c, av, ac, ta);
-      buf_printf(b, "sp_str_format_polyarr(SP_STR_B(_t%d), _t%d)", tf, ta);
+      /* a nil format is CRuby's TypeError. The check sits at the call site, as
+         String#%'s does (codegen_call_string.c): sp_str_format_polyarr's body is
+         optcarrot-layout-sensitive. Only a format whose representation may be nil
+         (repr_of's may_nil) is checked. */
+      if (!repr_of(c, av[0]).may_nil)
+        buf_printf(b, "sp_str_format_polyarr(SP_STR_B(_t%d), _t%d)", tf, ta);
+      else
+        buf_printf(b, "sp_str_format_polyarr(sp_str_arg_not_nil(SP_STR_B(_t%d)), _t%d)", tf, ta);
       return 1;
     }
     if (sp_streq(name, "rand")) {

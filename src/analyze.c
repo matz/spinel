@@ -61,7 +61,6 @@ static int g_fixpoint_capped = 0;   /* the round cap stopped the fixpoint short 
 
 /* Defined in codegen.c (linked into the same binary). Used to specialize a
    `rescue <UserExc> => e` binding to the exception subclass's object type. */
-int class_is_exc_subclass(Compiler *c, int ci);
 
 /* True when the class body defines an instance method of its own (an exception
    subclass with behaviour, not just a name). */
@@ -620,7 +619,6 @@ static int an_sum_needs_coerce(Compiler *c, int id, int typed) {
   return et == TY_UNKNOWN || et == TY_POLY || ty_is_object(et);
 }
 
-void cr_class_only_names(Compiler *c, ANameHash *out);
 /* Can the receiver of the `%` call `id` be a format String? A String
    literal can; once types are known (typed), a receiver typed String can.
    A boxed one is not counted: the desugared Integer#fdiv takes a boxed `%`
@@ -2539,7 +2537,6 @@ static int a_scope_forwards_block_to_lowered(Compiler *c, int mi) {
   return 0;
 }
 
-int builtin_instance_method_known(const char *cls, const char *m);
 /* Is a block handed to a builtin receiver's reopened yielding method run as
    a real proc? The reopen arms (emit_call_reopen_arms) reach a String's,
    Integer's, Float's, Symbol's, Random's, Fiber's, Thread's, Range's or
@@ -19340,7 +19337,6 @@ static void oa_restore_pin(Compiler *c, OAS *sl) {
   else c->scopes[sl->sidx].ret_oa_pin = back;
 }
 
-int is_descendant(Compiler *c, int k, int anc);
 /* Whether an instance of class ci, or of a subclass of it, can answer a call
    named `name`: a reader, a method or an alias by the name in its chain or a
    reopened Object's, or a method_missing. An ivar slot is listed under its
@@ -22317,7 +22313,6 @@ static const char *nng_guard_param(Compiler *c, Scope *s, int st) {
    TY_BIGINT, which holds every Integer, so gcd's and lcm's arithmetic stays
    exact; elsewhere the reads stay boxed, where the boxed dispatch answers
    for both. */
-int class_has_subclass(Compiler *c, int ocid);
 static TyKind isa_narrow_type(Compiler *c, int arg, const Scope *s) {
   const NodeTable *nt = c->nt;
   const char *cn = key_name(c, arg);
@@ -29205,7 +29200,6 @@ static int desugar_fresh_array_each_writeback(Compiler *c) {
   return changed;
 }
 /* Defined in analyze_pass.c. */
-int is_fresh_array(Compiler *c, int v);
 /* map!/collect! over an Array nothing else holds (a literal, or the fresh
    result of split, scan, map, ...) whose block answers another kind than the
    Array's elements: the loop stored each value back into the typed receiver
@@ -32064,10 +32058,6 @@ static void dyn_body_scan(Compiler *c, int node, const char **pn, int np, unsign
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) dyn_body_scan(c, _ch, pn, np, app, kept); }
 }
 
-const char *proc_param_name(Compiler *c, int create, int idx);
-int proc_opt_count(Compiler *c, int create);
-int proc_post_count(Compiler *c, int create);
-int proc_has_rest(Compiler *c, int create);
 
 /* The locals of scope `sc` that a write under `node` makes another name for
    local `vn` (`t = vn`, `t = (vn << x)`), and that are never another String
@@ -32269,7 +32259,6 @@ static unsigned dyn_lit_kw_bits(Compiler *c, int lit, const char *key) {
   return 0;
 }
 /* The same for method `mi`'s keyword parameter `key`; *j_out its index. */
-int callee_param_is_declared_kwarg(Compiler *c, Scope *m, const char *name);
 static unsigned dyn_meth_kw_bits(Compiler *c, int mi, const char *key, int *j_out) {
   Scope *m = &c->scopes[mi];
   if (j_out) *j_out = -1;
@@ -32642,7 +32631,6 @@ static void dyn_reach_method_node(Compiler *c, int mn, int k, DynReach *r) {
   dyn_fold(r, dyn_meth_bits(c, mi), k, k < nreq, m->nparams > nreq, q ? q->type : TY_UNKNOWN);
 }
 
-const char *proc_rest_name(Compiler *c, int create);
 static int dyn_lit_rest_takes(Compiler *c, int lit, int k);
 /* Does a block one of method mi's call sites passes as its `&blk` take
    position k into a rest it appends to the elements of? */
@@ -33618,7 +33606,6 @@ static int ctor_convert_params(Compiler *c) {
    subclasses'; a class value, the classes its switch has an arm for (for
    its `[]`, the Struct and Data classes, whose `[]` is `new`: cplan_as_new). A
    class with a `new` of its own is not constructed by the call. */
-int dynamic_new_may_reach(Compiler *c, int call_id, int cid);
 int ctor_call_targets(Compiler *c, int u, int *first, int *boxed, int *out, int cap) {
   const NodeTable *nt = c->nt;
   *first = 0; *boxed = 0;
@@ -34663,7 +34650,6 @@ static int rest_elems_mutated(Compiler *c, int mi) {
    1 for an argument written in the call, which the call boxes itself, and 0
    for an element of a local Array, which the container rule turns into the
    handle (promote_shared_stored_strings). Answers the count. */
-int gather_lead_placed(Compiler *c, Scope *m, const int *argv, int argc, int i);
 static int spread_string_reads(Compiler *c, Scope *m, int call, int pj, int *out, int *direct, int cap) {
   const NodeTable *nt = c->nt;
   int a = nt_ref(nt, call, "arguments"), ac = 0;
@@ -36365,7 +36351,6 @@ static int seed_ret_kind(TyKind t) {
    -DSP_RBS_CHECK, which needs no such caution because it sees the real tag. */
 /* Defined in codegen_util.c: 1 under SP_COLLECT_ERRORS. Reached by name rather
    than through codegen_internal.h, which analyze does not include. */
-int collect_mode(void);
 
 /* One contradiction used to end the run. On a seeded tree that is the check hit
    first, and fixing one signature only buys the next one a whole compile later
@@ -40889,7 +40874,6 @@ int native_call_ret_plain_num(Compiler *c, int v) {
 }
 
 int g_nn_builtin_call = -1;
-int class_has_subclass(Compiler *c, int ocid);
 /* Is call v a class-level accessor's reader (`class << self; attr_reader
    :x; end`) reading a class-level @x that holds an Integer or a Float? Such
    a slot starts nil and may be set to nil by its writer, which no flow the
@@ -42500,7 +42484,6 @@ static int named_method_first(const NamedMethod *v, int n, const char *name) {
    marks settle after the types, so the literal (and a local it is written
    to, with that local's reads) widens here; a typed key or value slot has no
    nil (nil out of band). */
-void infer_subtree(Compiler *c, int id);   /* analyze_infer.c */
 static int *wnh_bodies, wnh_n, wnh_cap;
 static void wnh_note(int body) {
   for (int i = 0; i < wnh_n; i++) if (wnh_bodies[i] == body) return;
@@ -46649,7 +46632,6 @@ static void split_kwsplat_calls(Compiler *c, int from) {
   comp_grow_node_arrays(c);
 }
 
-int is_descendant(Compiler *c, int k, int anc);
 /* Does a call of `name` on an object of class k already reach the method
    def node `def` as the class stood at p, ahead of a later include? Then
    that include changes no call on k's objects (`class A; include M2; end`
@@ -49898,7 +49880,6 @@ static int sa_returned_args_t(Compiler *c, int call, int *out, int cap, int poly
   return got;
 }
 
-int builtin_instance_method_known(const char *cls, const char *m);
 /* Does a String answer `nm` with its built-in method: one String has, that
    the program defines nowhere on String's chain (a reopen, an include, a
    prepend) and with no `method_missing` there to answer it instead? A

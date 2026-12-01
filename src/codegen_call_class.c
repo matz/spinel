@@ -844,7 +844,6 @@ static int obj_defines_own(Compiler *c, int id, int recv, const char *name) {
    Enumerable) into `out` (NULL-ended, at most 8): those for which k is
    the first of the value's class, Numeric and the module that defines
    or undefines qm. 0 when k is no such reopening. */
-const int *comp_parent_map(Compiler *c);
 /* Has the def of qm in class or module k run where call id runs, as the
    load record places it? A call in a method body runs once that method's
    def has run, so the def's own place stands for it. 0 where the record

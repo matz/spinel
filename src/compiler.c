@@ -2882,7 +2882,6 @@ int comp_ty_is_timesub(Compiler *c, TyKind t) {
 }
 /* The builtin cid's chain embeds as the flag the comp_arysub_answer family
    takes: 0 Array, 1 Hash, 2 String */
-int an_str_mutator_name(const char *nm);
 int comp_arysub_str_boxed(const char *n) {
   return an_str_mutator_name(n) || sp_streq(n, "<<") || sp_streq(n, "concat") ||
          sp_streq(n, "replace") || sp_streq(n, "clear") || sp_streq(n, "prepend") ||
@@ -2910,7 +2909,6 @@ int comp_implicit_to_ary_mi(Compiler *c, int site, int op, int cid) {
   return cplan_implied_target(c, site, op, cid, "to_ary", CIT_TABLE, NULL);
 }
 
-int builtin_instance_method_known(const char *cls, const char *m);
 /* A name an Array answers: its own methods and Enumerable's, and the
    Object methods it answers as the Array (#7449). */
 int comp_array_method_name(const char *n) {
@@ -6711,8 +6709,6 @@ const Scope *comp_super_site(Compiler *c, const Scope *s) {
    its own ==. Kernel's names need Kernel in the
    chain, so a class under BasicObject without it still raises. A method of
    the name in a program's Object, Kernel or BasicObject is not this one. */
-int class_is_comparable(Compiler *c, int cid);   /* codegen_call.c */
-int is_descendant(Compiler *c, int k, int anc);
 /* See compiler.h. */
 int comp_zsuper_plain_params(Compiler *c, const Scope *s, int *out, int cap) {
   const NodeTable *nt = c->nt;
@@ -7464,4 +7460,48 @@ static void comp_static_caches_free(const Compiler *c) {
     free(g_shn); g_shn = NULL;
     g_shn_cap = g_shn_n = g_shn_scopes = 0; g_shn_c = NULL;
   }
+}
+
+/* ---- Core Compiler / Scope / Class queries (shared by analyzer and codegen) ---- */
+
+int is_descendant(Compiler *c, int k, int anc) {
+  /* a subclass no reached code names has no instance, and none of its
+     methods is compiled (compute_reachable, #10592) */
+  if (k != anc && k >= 0 && c->classes[k].unreferenced) return 0;
+  for (int x = k; x >= 0; x = c->classes[x].parent) if (x == anc) return 1;
+  return 0;
+}
+
+/* 1 iff some class inherits from `ocid`. A class with subclasses is only the
+   STATIC type at a boxing site: an inherited method boxing `self`, or a base
+   -typed slot holding a subclass instance, would stamp the base's id and the
+   value then dispatched as the base (#3773, #4023). The object carries its own
+   id in its first field, so the _dyn box reads that instead. */
+int class_has_subclass(Compiler *c, int ocid) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (k != ocid && c->classes[k].parent == ocid) return 1;
+  return 0;
+}
+
+int is_exc_name(const char *n) {
+  return is_builtin_exception_name(n);
+}
+
+/* Was this "class" written as `module`? Module-ness lives in the AST node
+   kind, not in ClassInfo, and two emitters need the same answer. */
+int comp_class_is_module(Compiler *c, const ClassInfo *ci) {
+  if (!ci) return 0;
+  if (ci->def_node < 0) return is_builtin_module_const_name(ci->name);
+  NodeKind k = nt_kind(c->nt, ci->def_node);
+  if (k == NK_ClassNode) return 0;
+  if (k == NK_ModuleNode) return 1;
+  return class_def_is_module(c->nt, ci->def_node);
+}
+
+int scope_is_initialize(const Scope *s) {
+  if (s->class_id < 0 || !s->name) return 0;
+  const char *u = comp_scope_user_name(s);
+  size_t n = strlen(u);
+  if (n > 3 && strcmp(u + n - 3, "#pf") == 0) n -= 3;
+  return n == 10 && strncmp(u, "initialize", 10) == 0;
 }

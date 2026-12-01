@@ -1290,7 +1290,6 @@ static int blk_param_call(const Compiler *c, int id) {
   const char *rn = nt_str(c->nt, r, "name");
   return rn && sp_streq(rn, g_block_param_name);
 }
-int ie_forwards_block_tail(Compiler *c, int node);   /* analyze_internal.h */
 /* An empty `[]` literal: splatting it contributes no elements. */
 int is_empty_array_lit(const NodeTable *nt, int id) {
   if (id < 0 || nt_kind(nt, id) != NK_ArrayNode) return 0;
@@ -2040,8 +2039,6 @@ const char *re_lit_src(Compiler *c, int nid) {
   nid = re_lit_node(c, nid);
   return nid < 0 ? NULL : nt_str(c->nt, nid, "unescaped");
 }
-void emit_interp(Compiler *c, int id, Buf *b);  /* forward */
-int emit_interp_append(Compiler *c, int id, const char *open, const char *open_n, Buf *b, int indent);
 
 /* Emit a regex pattern expression to `b`, handling both static literals and
    interpolated patterns. For interpolated patterns, setup is emitted to
@@ -3068,8 +3065,6 @@ static int ivs_related(Compiler *c, int k, int cid) {
    Use the name across classes so inherited layouts agree on the extra field.
    A lowered Object setter can add a slot beside unrelated ordinary writers;
    those classes do not share its layout or assignment emitters. */
-int an_calls_named_first(Compiler *c, const char *name);   /* analyze_internal.h */
-int an_calls_named_next(int id);
 /* The kinds of an ivar write (every InstanceVariable node but the read) */
 static const NodeKind IVS_WK[] = { NK_InstanceVariableWriteNode, NK_InstanceVariableOrWriteNode,
                                    NK_InstanceVariableAndWriteNode, NK_InstanceVariableOperatorWriteNode,
@@ -8772,7 +8767,6 @@ int ivar_read_slot_is_oint(Compiler *c, int node) {
   return 0;
 }
 
-int gvar_seeded_before_read(Compiler *c, const char *gname);   /* analyze_internal.h */
 /* A global starts nil and keeps it until its first write: its static is an
    sp_oint when a read can see that nil (not seeded before every read) or a
    write leaves nil in it. A class-level or top-level ivar static starts

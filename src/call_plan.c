@@ -15199,7 +15199,6 @@ static int ver_else_finds(Compiler *c, int els, int cls, int sg, const char *nam
    or to_s. Nor the class side of a class a record builder made, or of one
    inheriting from it (elab_record_class_of): its builtin's class methods
    are the ones elab_record_cmethod names, and Class's. */
-int builtin_method_arity(const char *cls, const char *m, int *out);
 /* Does the builtin class a reopened class stands for (its chain's builtin
    root, cu_class_root) have an instance method `name` taking ar
    arguments, by CRuby's arity table? */

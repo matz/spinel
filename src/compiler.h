@@ -3415,6 +3415,13 @@ void analyze_scope_caches_free(const Compiler *c);    /* analyze_scope.c */
 void analyze_desugar_caches_free(const Compiler *c);  /* analyze_desugar.c */
 void analyze_pass_caches_free(const Compiler *c);     /* analyze_pass.c */
 
+/* Core Compiler/Scope/Class queries (compiler.c) */
+int is_descendant(Compiler *c, int k, int anc);
+int class_has_subclass(Compiler *c, int ocid);
+int is_exc_name(const char *n);
+int comp_class_is_module(Compiler *c, const ClassInfo *ci);
+int scope_is_initialize(const Scope *s);
+
 #if defined(SP_TY_GUARD) && !defined(SP_NODE_FACT_OWNER)
 #undef ntype
 #undef nilnarrow

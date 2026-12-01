@@ -14795,7 +14795,6 @@ static int program_defines_method_named(Compiler *c, const char *name) {
     if (!c->scopes[si].is_cmethod && c->scopes[si].name && sp_streq(c->scopes[si].name, name)) return 1;
   return 0;
 }
-int builtin_instance_method_known(const char *cls, const char *m);
 /* May call `call`, of `name` on a receiver of type rt, reach a method the
    program defines? A name the builtin class defines itself (Mutex#synchronize,
    Array#fill) is asked of that class's chain alone: a method of Object or the
@@ -19392,7 +19391,6 @@ static int cdef_group_exhaustive(const NodeTable *nt, const CondDef *g, int ng) 
   return 1;
 }
 
-int builtin_method_arity(const char *cls, const char *m, int *out);
 /* Does class body cls reopen a builtin class (a top-level `class Array`)
    whose own instance methods include `name`, by CRuby's arity table? */
 static int cdef_builtin_reopen_answers(Compiler *c, int cls, const char *name) {
@@ -19659,7 +19657,6 @@ static void body_vis_walk(const NodeTable *nt, int n, const char *m, int before,
    Hash, a Range, an Enumerator) answer a method of this name itself? A
    private Kernel function it also answers (`select`) is reached through the
    receiver, which is a method of its class ahead of Kernel's. */
-int builtin_instance_method_known(const char *cls, const char *m);
 static const char *bi_receiver_class(int i) {
   static const char *const recvs[] = { "Array", "Hash", "Range", "Enumerator", NULL };
   return recvs[i];
@@ -26302,7 +26299,6 @@ int desugar_ext_forwarders(Compiler *c) {
   return changed;
 }
 
-int builtin_method_arity(const char *cls, const char *m, int *out);
 /* The builtin alias_builtin_rooted finds at the root of cls's chain, or NULL. */
 static const char *alias_builtin_root(const NodeTable *nt, const char *cls, const char *meth, int n0) {
   for (int hop = 0; cls && hop < 16; hop++) {
@@ -30955,7 +30951,6 @@ int desugar_user_send_others(Compiler *c) {
  * A receiver that is read again in each place (self, a local, an ivar). */
 
 int object_instance_method_name(const char *n);
-int builtin_object_method_known(const char *m);
 /* Does every object answer nm without method_missing: a top-level def
    (Object's, answered ahead of method_missing, unless it is private to the call: an explicit receiver does not
    find it, cplan_top_def_closed) or a module the top level
@@ -39761,7 +39756,6 @@ int desugar_included_self_class(Compiler *c, int body, const char *cn) {
   return bsc_walk((NodeTable *)c->nt, body, cn, is_string_class_name(cn) && bsc_string_subclassed(c));
 }
 
-int builtin_instance_method_known(const char *cls, const char *m);
 /* Whether the program defines instance method `nm` in the reopened builtin
    cn or in a module (which may be mixed into it): the bare call is left to
    the ordinary resolution then. */

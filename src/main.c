@@ -66,7 +66,6 @@
 #define EXE_SUFFIX SPINEL_EXE_SUFFIX
 
 /* Defined in spinel_parse.c (compiled with -DSPINEL_PARSE_AS_LIB). */
-NodeTable *sp_parse_file(const char *source_file, const char *argv0);
 
 /* ---------- tiny growable string ---------- */
 typedef struct { char *p; size_t len, cap; } Str;

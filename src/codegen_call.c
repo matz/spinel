@@ -21064,7 +21064,6 @@ int any_class_responds(Compiler *c, const char *qm) {
   }
   return 0;
 }
-const char *builtin_class_of_type(TyKind t);
 /* The builtin receiver classes this respond_to? path can use. Read
    their ancestor lists from the generated core table. */
 static const char *respond_to_builtin_class(TyKind rt) {
@@ -24701,7 +24700,6 @@ static int object_reopen_builtin_owns(Compiler *c, int id, int own, const char *
    on a reopened Class or Module (private :name, undef_method, its own
    def). With is_class, the value is known to be a class (not a module),
    so a public method of Class's (superclass, new, allocate) answers too. */
-int builtin_cmethod_name_known(const char *m);   /* below */
 static int class_value_builtin_answers(Compiler *c, const char *vnm, int is_class) {
   if (core_method_vis(is_class ? "Class" : "Module", vnm, 1, NULL) != 1) return 0;
   /* (of Class's own, only those the class-value paths answer: a typed

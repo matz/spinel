@@ -1895,7 +1895,6 @@ int strbuf_assign_route(Compiler *c, int v) { return strbuf_assign_route_d(c, v,
 static int strbuf_route_proc_call(Compiler *c, int v);
 int strbuf_route_ie(Compiler *c, int v);
 int strbuf_route_loop(Compiler *c, int v);
-int strbuf_route_operand(Compiler *c, int v);
 int strbuf_route_inline_call(Compiler *c, int v);
 /* Is value v a String, a holder's read, nil, a conditional with a handle
    arm, a route the handle face renders (a proc's answer, a `then`, a
@@ -6660,8 +6659,6 @@ static int ivar_all_writes_nil(Compiler *c, const char *nm) {
   cg_memo_put(&memo, nm, 0, got);
   return got;
 }
-int an_calls_named_first(Compiler *c, const char *name);   /* analyze_internal.h */
-int an_calls_named_next(int id);                           /* analyze_internal.h */
 static int ivar_all_writes_nil_scan(Compiler *c, const char *nm) {
   const NodeTable *nt = c->nt;
   if (!nm) return -1;

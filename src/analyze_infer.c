@@ -26,7 +26,6 @@
    stores an sp_String handle but reads as a plain String (the read copies),
    so every reader -- attr_reader, a `def m = @x` shim, instance_variable_get
    -- reports the value form, exactly as a direct ivar read does. */
-int is_descendant(Compiler *c, int k, int anc);
 /* Does class k, or a class below it, hold a slot for ivar nm? (a subclass
    writing it gives the inherited method's read a value) */
 static int infer_ivar_slot_below(Compiler *c, int k, const char *nm) {
@@ -323,7 +322,6 @@ int an_read_only_inference(void) { return an_builtin_only || an_pure_reads; }
    receiver that is itself a poly call (`newest(subs).attributes`) lost its
    user answers and left the builtin one unknown (#5116). */
 static int an_bo_recv = -1;
-int builtin_method_known(const char *cls, const char *m);
 /* The Array / Hash / String reads that leave a block they are given unused,
    so the call answers as it would without one. */
 int builtin_read_ignores_block(const char *nm) {
@@ -3459,7 +3457,6 @@ static TyKind kconv_hash_kind(Compiler *c, int id, int arg) {
   return TY_POLY_POLY_HASH;                      /* Hash(nil) / Hash([]) -> {} */
 }
 
-int class_has_subclass(Compiler *c, int ocid);
 
 /* The type of call id where the plan answers the slot of ci's `class <<
    self` accessor (cplan_sg_accessor); 0 for a call that runs a method. An

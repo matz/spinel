@@ -1545,4 +1545,22 @@ extern const ANameHash *g_cr_typed, *g_cr_untyped;
 extern int g_enum_late;
 int promote_boxed_var_read(Compiler *c, int v);
 void cr_literal_locals_build(Compiler *c);
+void infer_subtree(Compiler *c, int id);   /* analyze_infer.c */
+
+/* Shared query helpers currently defined in codegen*.c */
+int collect_mode(void);
+int class_has_exc_name(Compiler *c, int ci);
+int class_is_comparable(Compiler *c, int cid);
+int callee_has_kwarg(Compiler *c, Scope *m, const char *name);
+int callee_declares_kwargs(Compiler *c, Scope *m);
+int callee_param_is_declared_kwarg(Compiler *c, Scope *m, const char *name);
+int gather_lead_placed(Compiler *c, Scope *m, const int *argv, int argc, int i);
+int kwh_only_spreads(const NodeTable *nt, int kwh);
+int subtree_reads_local(const NodeTable *nt, int id, const char *name);
+int scope_refuses_keywords(Compiler *c, const Scope *m);
+const char *proc_param_name(Compiler *c, int create, int idx);
+int proc_opt_count(Compiler *c, int create);
+int proc_post_count(Compiler *c, int create);
+int proc_has_rest(Compiler *c, int create);
+const char *proc_rest_name(Compiler *c, int create);
 #endif

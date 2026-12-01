@@ -24194,6 +24194,17 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
     int via_enum = m != 0;
     hash_pair = 0;
     if (m == 0) m = iter_shape_count(rt, nm, argc, &elem, &hash_pair);
+    /* A method's parameter may hold, at this round, the type of one caller's
+       argument the narrowing of an `is_a?` arm has not yet taken out (json's
+       `__hash(h)`, typed an Integer Array from `generate([5])` though only a
+       Hash reaches it): a scalar element read off that type would bind the
+       block's parameters for good as one value that never spreads, where a
+       Hash's pair does. Such an element is left to the run time. */
+    if (!via_enum && !hash_pair && elem != TY_UNKNOWN && elem != TY_POLY && !ty_is_array(elem) &&
+        nt_kind(nt, recv) == NK_LocalVariableReadNode && nt_int(nt, recv, "depth", 0) == 0) {
+      LocalVar *rlv = scope_local(comp_scope_of(c, id), nt_str(nt, recv, "name"));
+      if (rlv && rlv->is_param) elem = TY_POLY;
+    }
     /* Array.new(n) { } yields the index */
     if (m == 0 && sp_streq(nm, "new") && argc == 1 && nt_kind(nt, recv) == NK_ConstantReadNode &&
         nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Array")) {

@@ -1355,7 +1355,7 @@ static int class_is_prim_reopen_raw(Compiler *c, int k);
 int class_is_prim_reopen(Compiler *c, int k) {
   static unsigned char *memo; static int memo_n = -1; static unsigned memo_gen; static const Compiler *memo_c;
   if (memo_c != c || memo_n != c->nclasses || memo_gen != comp_class_shape_gen()) {
-    free(memo); memo = sp_xcalloc((size_t)c->nclasses + 1, 1);
+    free(memo); memo = calloc((size_t)c->nclasses + 1, 1);
     memo_c = c; memo_n = c->nclasses; memo_gen = comp_class_shape_gen();
   }
   /* (only while the scope index is frozen: class names and nesting are
@@ -16122,7 +16122,7 @@ static void emit_dproc_block_locals(Compiler *c, int blk, const char *hp, const 
   if (!s) return;
   int n = 0;
   int *ids = nt_subtree_ids(nt, &blk, 1, &n);
-  char *in = sp_xcalloc((size_t)nt->count + 1, 1);
+  char *in = calloc((size_t)nt->count + 1, 1);
   if (!ids || !in) { free(ids); free(in); return; }
   for (int i = 0; i < n; i++) in[ids[i]] = 1;
   for (int i = 0; i < n; i++) {
@@ -27694,7 +27694,7 @@ static int plain_name_answer(Compiler *c, const char *nm, int reader) {
     if (!grown) return ans;
     kept = grown; cap = cap ? cap * 2 : 32;
   }
-  if ((kept[used].name = sp_xstrdup(nm)) != NULL) { kept[used].reader = (char)reader; kept[used++].answer = (char)ans; }
+  if ((kept[used].name = strdup(nm)) != NULL) { kept[used].reader = (char)reader; kept[used++].answer = (char)ans; }
   return ans;
 }
 static int plain_name_is_builtin(Compiler *c, const char *nm) {

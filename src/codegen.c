@@ -4873,8 +4873,8 @@ static void mih_count_calls(Compiler *c) {
   if (!c->mih.calls) return;
   int cap = 1; while (cap < ns * 2 + 8) cap <<= 1;
   free(c->mih.head); free(c->mih.first);
-  int *head = c->mih.head = (int *)sp_xmalloc(sizeof(int) * (size_t)cap);
-  int *first = c->mih.first = (int *)sp_xmalloc(sizeof(int) * (size_t)(ns > 0 ? ns : 1));
+  int *head = c->mih.head = (int *)malloc(sizeof(int) * (size_t)cap);
+  int *first = c->mih.first = (int *)malloc(sizeof(int) * (size_t)(ns > 0 ? ns : 1));
   c->mih.cap = cap;
   if (!head || !first) { free(c->mih.calls); c->mih.calls = NULL; return; }
   for (int i = 0; i < cap; i++) head[i] = -1;
@@ -4968,9 +4968,9 @@ static int fi_first_scope_named(Compiler *c, const char *nm) {
     free(g_fi_nm_head); free(g_fi_nm_next); free(g_fi_nm_tail);
     int nb = 64;
     while (nb < c->nscopes * 2) nb *= 2;
-    g_fi_nm_head = (int *)sp_xmalloc(sizeof(int) * (size_t)nb);
-    g_fi_nm_tail = (int *)sp_xmalloc(sizeof(int) * (size_t)nb);
-    g_fi_nm_next = (int *)sp_xmalloc(sizeof(int) * (size_t)(c->nscopes ? c->nscopes : 1));
+    g_fi_nm_head = (int *)malloc(sizeof(int) * (size_t)nb);
+    g_fi_nm_tail = (int *)malloc(sizeof(int) * (size_t)nb);
+    g_fi_nm_next = (int *)malloc(sizeof(int) * (size_t)(c->nscopes ? c->nscopes : 1));
     if (!g_fi_nm_head || !g_fi_nm_tail || !g_fi_nm_next) {
       free(g_fi_nm_head); free(g_fi_nm_next); free(g_fi_nm_tail);
       g_fi_nm_head = g_fi_nm_next = g_fi_nm_tail = NULL;
@@ -5212,7 +5212,7 @@ static FiMemo *fi_memo_slot(int a, int b) {
 }
 
 static int fi_memo_store(FiMemo *m, const int *ids, int n, int trunc) {
-  m->ids = (int *)sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+  m->ids = (int *)malloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
   if (!m->ids) return 0;
   memcpy(m->ids, ids, sizeof(int) * (size_t)n);
   m->n = n;
@@ -5668,9 +5668,9 @@ static void fi_build(Compiler *c) {
       long *size = (long *)sp_xcalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), sizeof(long));
       long *own = (long *)sp_xcalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), sizeof(long));
       int ccap = 8192;
-      int *calls = (int *)sp_xmalloc(sizeof(int) * (size_t)ccap);
+      int *calls = (int *)malloc(sizeof(int) * (size_t)ccap);
       enum { FI_SCALLEES_MAX = 65536 };
-      int *cal = (int *)sp_xmalloc(sizeof(int) * FI_SCALLEES_MAX);
+      int *cal = (int *)malloc(sizeof(int) * FI_SCALLEES_MAX);
       if (!calls || !own || !cal) { free(size); size = NULL; }
       if (size) {
         for (int si = 0; si < c->nscopes; si++)
@@ -12258,7 +12258,7 @@ int class_is_builtin_reopen(Compiler *c, int ci) {
   if (ci < 0 || ci >= c->nclasses) return 0;
   if (g_breopen_c != c || g_breopen_n != c->nclasses || g_breopen_gen != comp_class_shape_gen()) {
     free(g_breopen);
-    g_breopen = sp_xcalloc((size_t)c->nclasses + 1, 1);
+    g_breopen = calloc((size_t)c->nclasses + 1, 1);
     g_breopen_n = c->nclasses; g_breopen_gen = comp_class_shape_gen(); g_breopen_c = c;
   }
   if (!g_breopen) return is_builtin_reopen(c->classes[ci].name);

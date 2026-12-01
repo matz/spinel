@@ -4529,7 +4529,7 @@ static void lr_body_forms(Compiler *c, const int *par, int n) {
     }
   }
   free(al);
-  if (r->walk && (r->bnames = sp_xmalloc(sizeof *r->bnames))) *r->bnames = x;
+  if (r->walk && (r->bnames = malloc(sizeof *r->bnames))) *r->bnames = x;
   else lr_body_names_free(&x);
   if (old) { lr_bform_check(old, nold, r); free(old); }
   r->bform_n = r->walk ? -(n + 1) : n + 1;

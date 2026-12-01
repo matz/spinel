@@ -7151,7 +7151,7 @@ static void qc_build_reverse_flags(Compiler *c) {
   const NodeTable *nt = c->nt;
   int n = nt->count;
   qc_cpath_parent = calloc((size_t)n, 1);
-  qc_def_cpath = sp_xcalloc((size_t)n, 1);
+  qc_def_cpath = calloc((size_t)n, 1);
   if (!qc_cpath_parent || !qc_def_cpath) return;
   for (int q = 0; q < n; q++) {
     NodeKind qk = nt_kind(nt, q);
@@ -18607,7 +18607,7 @@ static int narrow_walk_block_params(Compiler *c) {
   for (int s = 0; s < ns; s++) { off[s] = total; total += c->scopes[s].nlocals; }
   off[ns] = total;
   TyKind *elem = (TyKind *)malloc(sizeof(TyKind) * (size_t)(total ? total : 1));
-  char *bad = (char *)sp_xcalloc((size_t)(total ? total : 1), 1);
+  char *bad = (char *)calloc((size_t)(total ? total : 1), 1);
   if (!elem || !bad) { free(off); free(elem); free(bad); return 0; }
   for (int i = 0; i < total; i++) elem[i] = TY_UNKNOWN;
   for (int id = 0; id < nt->count; id++) {
@@ -29658,10 +29658,10 @@ static void handle_arg_tab_init(Compiler *c, HandleArgTab *t) {
   t->ok = 0;
   if (c->nscopes <= 0) return;
   size_t maxe = (size_t)(nt->count > 0 ? nt->count : 1) * 2;
-  t->off = (int *)sp_xmalloc(sizeof(int) * (size_t)c->nscopes);
-  t->head = (int *)sp_xmalloc(sizeof(int) * (size_t)c->nscopes);
-  t->enext = (int *)sp_xmalloc(sizeof(int) * maxe);
-  t->enode = (int *)sp_xmalloc(sizeof(int) * maxe);
+  t->off = (int *)malloc(sizeof(int) * (size_t)c->nscopes);
+  t->head = (int *)malloc(sizeof(int) * (size_t)c->nscopes);
+  t->enext = (int *)malloc(sizeof(int) * maxe);
+  t->enode = (int *)malloc(sizeof(int) * maxe);
   if (!t->off || !t->head || !t->enext || !t->enode) {
     free(t->off); free(t->head); free(t->enext); free(t->enode);
     t->off = NULL; t->head = NULL; t->enext = NULL; t->enode = NULL; return;
@@ -29996,9 +29996,9 @@ static int narrow_params_from_arrays(Compiler *c) {
     off[i] = total; total += np;
   }
   if (total <= 0) { free(off); return 0; }
-  TyKind *elem = (TyKind *)sp_xmalloc(sizeof(TyKind) * (size_t)total);
-  signed char *ok = (signed char *)sp_xmalloc((size_t)total);
-  signed char *saw = (signed char *)sp_xcalloc((size_t)total, 1);
+  TyKind *elem = (TyKind *)malloc(sizeof(TyKind) * (size_t)total);
+  signed char *ok = (signed char *)malloc((size_t)total);
+  signed char *saw = (signed char *)calloc((size_t)total, 1);
   if (!elem || !ok || !saw) { free(off); free(elem); free(ok); free(saw); return 0; }
   for (int i = 0; i < total; i++) { elem[i] = TY_UNKNOWN; ok[i] = 1; }
 
@@ -30033,7 +30033,7 @@ static int narrow_params_from_arrays(Compiler *c) {
      quadratically with the program (scale-test). */
   int nb = 1; while (nb < 2 * c->nscopes + 2) nb <<= 1;
   int *hs = (int *)malloc(sizeof(int) * (size_t)nb);   /* scope index, -1 empty */
-  int *hv = (int *)sp_xmalloc(sizeof(int) * (size_t)nb);   /* unique scope or -1 */
+  int *hv = (int *)malloc(sizeof(int) * (size_t)nb);   /* unique scope or -1 */
   if (!hs || !hv) { free(hs); free(hv); free(off); free(elem); free(ok); free(saw); return 0; }
   for (int i = 0; i < nb; i++) hs[i] = -1;
   for (int i = 1; i < c->nscopes; i++) {

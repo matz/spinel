@@ -1905,10 +1905,10 @@ static void sm_build(Compiler *c) {
   while (nb < ns * 2) nb <<= 1;
   sm_buckets = nb;
   sm_cap = nb;
-  sm_next = sp_xmalloc((size_t)sm_cap * sizeof(int));
-  sm_head = sp_xmalloc((size_t)sm_buckets * sizeof(int));
-  tm_next = sp_xmalloc((size_t)sm_cap * sizeof(int));
-  tm_head = sp_xmalloc((size_t)sm_buckets * sizeof(int));
+  sm_next = malloc((size_t)sm_cap * sizeof(int));
+  sm_head = malloc((size_t)sm_buckets * sizeof(int));
+  tm_next = malloc((size_t)sm_cap * sizeof(int));
+  tm_head = malloc((size_t)sm_buckets * sizeof(int));
   sm_nscopes = ns;
   if (!sm_next || !sm_head || !tm_next || !tm_head) { sm_buckets = 0; return; }
   for (int i = 0; i < sm_buckets; i++) { sm_head[i] = -1; tm_head[i] = -1; }
@@ -6336,7 +6336,7 @@ static void scope_lidx_add(Scope *s, int i) {
 static void scope_lidx_build(Scope *s) {
   int cap = 16;
   while (cap < s->nlocals * 4) cap *= 2;
-  if (s->lidx_cap != cap) { free(s->lidx); s->lidx = sp_xmalloc(sizeof(ScopeLidx) * (size_t)cap); s->lidx_cap = cap; }
+  if (s->lidx_cap != cap) { free(s->lidx); s->lidx = malloc(sizeof(ScopeLidx) * (size_t)cap); s->lidx_cap = cap; }
   if (!s->lidx) { s->lidx_cap = 0; return; }
   memset(s->lidx, 0, sizeof(ScopeLidx) * (size_t)cap);
   for (int i = 0; i < s->nlocals; i++) scope_lidx_add(s, i);

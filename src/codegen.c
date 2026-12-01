@@ -6511,8 +6511,28 @@ static void emit_compiler_state_method(Compiler *c, Scope *s, Buf *b) {
    left untouched. */
 static void inherit_transplant_locals(Compiler *c, Scope *s) {
   if (s->def_node < 0 || s->is_transplanted_source) return;
-  for (int i = 0; i < c->nscopes; i++) {
-    Scope *src = &c->scopes[i];
+  static struct {
+    Compiler *c;
+    int nscopes;
+    unsigned sidx_gen;
+    int *srcs;
+    int n, cap;
+  } cache;
+  unsigned sgen = comp_scope_index_gen();
+  if (cache.c != c || cache.nscopes != c->nscopes || cache.sidx_gen != sgen) {
+    cache.n = 0;
+    for (int i = 0; i < c->nscopes; i++) {
+      if (!c->scopes[i].is_transplanted_source) continue;
+      if (cache.n == cache.cap) {
+        cache.cap = cache.cap ? cache.cap * 2 : 32;
+        cache.srcs = sp_xrealloc(cache.srcs, sizeof(int) * (size_t)cache.cap);
+      }
+      cache.srcs[cache.n++] = i;
+    }
+    cache.c = c; cache.nscopes = c->nscopes; cache.sidx_gen = sgen;
+  }
+  for (int ti = 0; ti < cache.n; ti++) {
+    Scope *src = &c->scopes[cache.srcs[ti]];
     if (src == s || !src->is_transplanted_source ||
         src->def_node != s->def_node || src->body != s->body) continue;
     for (int k = 0; k < src->nlocals; k++) {
@@ -6539,13 +6559,23 @@ static int is_line_marker(const char *p, size_t i, size_t le) {
    code, so the C differed with and without --no-line-map. */
 int text_has_code(const char *p, size_t beg, size_t end, const char *s) {
   size_t sl = strlen(s);
-  for (size_t i = beg; i < end; ) {
-    const char *nl = memchr(p + i, '\n', end - i);
-    size_t le = nl ? (size_t)(nl - p) : end;
-    if (!is_line_marker(p, i, le))
-      for (size_t k = i; k + sl <= le; k++)
-        if (p[k] == s[0] && !strncmp(p + k, s, sl)) return 1;
-    i = nl ? le + 1 : end;
+  if (sl == 0) return beg < end;
+  char c0 = s[0];
+  for (size_t i = beg; i + sl <= end; ) {
+    const char *m = memchr(p + i, c0, end - sl + 1 - i);
+    if (!m) return 0;
+    size_t pos = (size_t)(m - p);
+    if (sl == 1 || memcmp(m + 1, s + 1, sl - 1) == 0) {
+      size_t ls = pos;
+      while (ls > beg && p[ls - 1] != '\n') ls--;
+      const char *nl = memchr(p + ls, '\n', end - ls);
+      size_t le = nl ? (size_t)(nl - p) : end;
+      if (pos + sl <= le && !is_line_marker(p, ls, le)) return 1;
+      if (!nl) return 0;
+      i = le + 1;
+      continue;
+    }
+    i = pos + 1;
   }
   return 0;
 }
@@ -6984,6 +7014,7 @@ static int frame_convertible(FrameTemp *t) {
 static void line_map_reanchor(Buf *b) {
   if (!b->p || b->len == 0) return;
   Buf o; memset(&o, 0, sizeof o);
+  buf_reserve(&o, b->len + b->len / 2 + 256);
   const char *p = b->p, *end = b->p + b->len;
   const char *cur = NULL; size_t curn = 0;   /* the directive in effect */
   int after = 0, prev_cont = 0;
@@ -7019,22 +7050,26 @@ static int gc_frame_build_with_context(Compiler *c, Buf *b, size_t ins, const ch
   Buf nb; memset(&nb, 0, sizeof nb);
   int depth = 1, wm = 0, peak = 0, np = 0;
   int saved[FRAME_DEPTH_MAX];
-  size_t i = ins;
+  size_t i = ins, raw = ins;
+#define GCF_FLUSH(to) do { \
+    if (!nb.cap) buf_reserve(&nb, (end - ins) + 256); \
+    if ((to) > raw) buf_putn(&nb, p + raw, (to) - raw); \
+  } while (0)
   while (i < end) {
     size_t j = frame_skip_noncode(p, i, end);
-    if (j != i) { buf_putn(&nb, p + i, j - i); i = j; continue; }
+    if (j != i) { i = j; continue; }
     char c = p[i];
     if (c == '{') {
       if (depth < FRAME_DEPTH_MAX) saved[depth] = wm;
-      depth++; buf_putn(&nb, p + i, 1); i++; continue;
+      depth++; i++; continue;
     }
     if (c == '}') {
       depth--;
       /* past the bound the slots are simply not shared, which is still right */
       if (depth >= 1 && depth < FRAME_DEPTH_MAX) wm = saved[depth];
-      buf_putn(&nb, p + i, 1); i++; continue;
+      i++; continue;
     }
-    if (!frame_idch(c) || isdigit((unsigned char)c)) { buf_putn(&nb, p + i, 1); i++; continue; }
+    if (!frame_idch(c) || isdigit((unsigned char)c)) { i++; continue; }
     size_t k = i;
     while (k < end && frame_idch(p[k])) k++;
     size_t n = k - i;
@@ -7046,29 +7081,33 @@ static int gc_frame_build_with_context(Compiler *c, Buf *b, size_t ins, const ch
       size_t m = k + 1, tl = n == 16 ? frame_temp_len(p + m, end - m) : 0;
       if (tl && m + tl + 1 < end && p[m + tl] == ')' && p[m + tl + 1] == ';' &&
           frame_convertible(frame_temp(&ts, p + m, tl, 0))) {
+        GCF_FLUSH(i);
         if (nb.len && nb.p[nb.len-1] == ' ') nb.len--;
-        i = m + tl + 2; continue;
+        i = m + tl + 2; raw = i; continue;
       }
       if (depth == 1) {
         size_t q = m; int pd = 1;
         while (q < end && pd) { if (p[q] == '(') pd++; else if (p[q] == ')') pd--; q++; }
         if (pd == 0 && q < end && p[q] == ';') {
+          GCF_FLUSH(i);
           buf_printf(&nb, "_gcf.p[%d] = SP_GC_ENTRY_%s(", np++,
                      n == 16 ? "RBVAL" : n == 14 ? "STR" : "PTR");
           buf_putn(&nb, p + m, q - 1 - m);
           buf_puts(&nb, ");");
-          i = q + 1; continue;
+          i = q + 1; raw = i; continue;
         }
       }
       if (context) {
+        GCF_FLUSH(i);
         buf_printf(&nb, "SP_GC_ROOT_%s_CTX(_sp_roots, ", n == 16 ? "RBVAL" : n == 14 ? "STR" : "PTR");
-        i = m; continue;
+        i = m; raw = i; continue;
       }
-      buf_putn(&nb, p + i, n); i = k; continue;
+      i = k; continue;
     }
     size_t tl = frame_temp_len(p + i, end - i);
     FrameTemp *t = tl ? frame_temp(&ts, p + i, tl, 0) : NULL;
     if (frame_convertible(t)) {
+      GCF_FLUSH(i);
       int decl = frame_preceded_by(p, i, ins, "sp_RbVal") != 0;
       if (decl) {
         /* the type went into the output already; the slot is the home */
@@ -7083,12 +7122,14 @@ static int gc_frame_build_with_context(Compiler *c, Buf *b, size_t ins, const ch
       }
       else if (t->slot < 0) { t->slot = wm++; if (wm > peak) peak = wm; }
       buf_printf(&nb, "_gcf.v[%d]", t->slot);
-      i = k; continue;
+      i = k; raw = i; continue;
     }
-    buf_putn(&nb, p + i, n); i = k;
+    i = k;
   }
   free(ts.v); free(ts.h);
   if (peak == 0 && np == 0) { free(nb.p); return 0; }
+  GCF_FLUSH(end);
+#undef GCF_FLUSH
   if (!decide_fn("root-frame", site, NULL)) { free(nb.p); return 0; }
   if (context && !decide_fn("root-context", site, NULL)) {
     free(nb.p);

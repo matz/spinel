@@ -9730,7 +9730,7 @@ static BareArm bare_arm_lookup(Compiler *c, int id, int self) {
   int undef = !answers && self >= 0 && cplan_undefined(c, self, 0, nm);
   if (undef && !cplan_undef_before(c, id, self, nm)) a.held = 1;
   int row = !answers && !undef && (kern == KERN_LACKS ? basicobject_own_method(nm)
-                         : self >= 0        ? mm_answers(c, id, self, nm)
+                         : self >= 0        ? mm_answers(c, id, self, nm) || cplan_mixin_name(c, self, nm)
                          : cs >= 0          ? bop_class_answers(nm, argc, blk) || mm_object_answers(c, id, nm, 1)
                                             : bop_find(BOP_KERNEL, nm, argc, blk) != NULL || builtin_object_method_known(nm) ||
                                                 is_kernel_module_function(nm) || kernel_private_method(nm));

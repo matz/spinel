@@ -205,6 +205,7 @@ struct LoadRecord {
   LrSite *als; int nals;                /* ...and its aliases of an old name the source spells, by the name they make, at the alias (lr_alias_old) */
   unsigned char callbacks;              /* lr_callbacks_define's memo: 1 + what they may do (LR_OPAQUE_*) */
   unsigned char evhooks;                /* lr_event_hooks' memo: 1 no, 2 yes */
+  unsigned char marshal_builtin;        /* lr_marshal_load's memo: 1 `Marshal` is the builtin module's, 2 it may not be */
   char **reopens; int nreopens, creopens;   /* the builtin classes and modules a header of the program reopens, sorted (lr_reopens_take) */
   char **refl; int nrefl, crefl;        /* the names a reflection reader of the source names, sorted (lr_refl_take) */
   char **refl_table[2]; int nrefl_table[2], crefl_table[2];   /* ...those a reader that answers from the table names, by the side it reports (lr_refl_sides) */
@@ -3876,7 +3877,8 @@ static int lr_body_word_frame(Compiler *c, const int *par, int n, int node) {
    word would reach the method, not method_missing (dropped once those read the cells). A word on a module's
    method is a version as any other: the copies an include, extend or prepend makes are the module's def
    versions, whose arms read the module's visibility cell the word writes. */
-static int lr_call_defines(Compiler *c, const char *nm, int direct, int depth);
+static int lr_call_defines(Compiler *c, const char *nm, int direct, int depth, int plain);
+static int lr_marshal_load(Compiler *c, int n);
 /* ...is call n a class_eval, class_exec, module_eval or module_exec with a literal block and no argument (`C.class_eval { def zz; end }`),
    of the builtin (no method of the program's takes the name)? It runs its block with the class as self and does nothing else of its
    own: what it defines is what its block does, which the walk over its parts reads (a def in it is the record's body version where
@@ -3913,7 +3915,7 @@ static int lr_body_followed(Compiler *c, const int *par, int n, int node) {
     for (int v = id; own && v >= 0 && v < n && v != body; v = par[v])
       own = v == id || (nt_kind(nt, v) != NK_DefNode && !(nt_kind(nt, v) == NK_CallNode && lr_body_word(nt, v)));
     if (!own || (k == NK_CallNode && lr_body_word(nt, id))) continue;
-    ok = k == NK_CallNode && (lr_block_eval(c, id) || lr_call_defines(c, nt_str(nt, id, "name"), LR_DEFINES_TREE, 0) != LR_OPAQUE_DEFINES);
+    ok = k == NK_CallNode && (lr_block_eval(c, id) || lr_call_defines(c, nt_str(nt, id, "name"), LR_DEFINES_TREE, 0, lr_marshal_load(c, id)) != LR_OPAQUE_DEFINES);
   }
   free(ids);
   lr_version(r, LR_KEY_DEFINES, body, "follows", (LrDef){ body, LR_OPAQUE, (unsigned char)ok, 0, 0, NULL });
@@ -4946,11 +4948,76 @@ static int lr_variable_write(NodeKind k) {
   }
 }
 
+/* Is call n `Marshal.load(s)` (`::Marshal`; `Marshal.restore` is one by
+   then), the builtin module's, which loads no file? Its `load` is
+   Marshal's own singleton method, found before Kernel#load. What it runs
+   of the program's is a `load` the program makes for Marshal (in its
+   singleton, a module it extends, ...) and what CRuby's loader calls back:
+   a class's `_load`, an object's `marshal_load`, the argument's `to_str`
+   (Spinel's own loader calls back none but to_str, but the record answers
+   for CRuby's), and a const_missing where `Marshal` is read; lr_call_defines
+   asks those (with `plain`) in place of the load effect. Only where the constant is
+   the builtin's: no source writes or opens a `Marshal` anywhere (a nested
+   one is found first from its scope), and nothing may write one by a name
+   it does not spell: a const_set of such a name, a send of a name it
+   computes with the two arguments a const_set takes, or an eval of a
+   String. Only one plain argument: a proc as the second runs on each
+   object loaded */
+static int lr_marshal_load(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  int used = 0, ac = 0;
+  const char *sent = call_sent_name(nt, n, &used), *nm = nt_str(nt, n, "name");
+  if (!sent || sent != nm || !is_load_name(nm) || nt_ref(nt, n, "block") >= 0) return 0;
+  int rv = nt_ref(nt, n, "receiver");
+  NodeKind rk = rv >= 0 ? nt_kind(nt, rv) : NK_NONE;
+  if (!(rk == NK_ConstantReadNode || (rk == NK_ConstantPathNode && nt_ref(nt, rv, "parent") < 0)) ||
+      !sp_streq(nt_str(nt, rv, "name"), "Marshal"))
+    return 0;
+  const int *av = call_args(nt, n, &ac);
+  if (ac != 1) return 0;
+  NodeKind ak = nt_kind(nt, av[0]);
+  if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode || ak == NK_ForwardingArgumentsNode) return 0;
+  LoadRecord *r = c->lrec;
+  if (!r->marshal_builtin) {
+    int ok = !elab_source_writes_const(c, "Marshal", 0), cn = 0;
+    const int *cv = nt_nodes_of_kind(nt, NK_CallNode, &cn);
+    for (int i = 0; ok && i < cn; i++) {
+      int u = 0, an = 0;
+      const char *m = call_sent_name(nt, cv[i], &u);
+      const int *xv = call_args(nt, cv[i], &an);
+      if (!m) {
+        ok = an - u < 2;
+        /* (a splat or `...` may pass any number) */
+        for (int j = u; ok && j < an; j++)
+          ok = nt_kind(nt, xv[j]) != NK_SplatNode && nt_kind(nt, xv[j]) != NK_ForwardingArgumentsNode;
+      }
+      else if (is_const_set_name(m)) {
+        const char *k = an > u ? vis_arg_name(nt, xv[u]) : NULL;
+        ok = k && !sp_streq(k, "Marshal");
+      } else ok = !(is_code_eval_name(m) && an > 0);
+    }
+    r->marshal_builtin = (unsigned char)(ok ? 1 : 2);
+  }
+  return r->marshal_builtin == 1;
+}
+
 /* What may a call of `nm` do, as lr_node_defines asks for a CallNode's: what
    the program's methods of that name may do, a call of `new` its initialize
-   too; a load effect, or a name the record cannot read, may define */
-static int lr_call_defines(Compiler *c, const char *nm, int direct, int depth) {
-  if (!nm || is_load_effect_call(nm)) return LR_OPAQUE_DEFINES;
+   too; a load effect, or a name the record cannot read, may define.
+   `plain`: the call is known to be no load effect (lr_marshal_load) */
+static int lr_call_defines(Compiler *c, const char *nm, int direct, int depth, int plain) {
+  if (!nm || (!plain && is_load_effect_call(nm))) return LR_OPAQUE_DEFINES;
+  if (plain) {
+    /* (Marshal.load: what CRuby calls back too, whatever Spinel's own
+       loader does: a class's _load, an object's marshal_load, the
+       argument's to_str, a const_missing where `Marshal` is read; and a
+       `load` the program makes for Marshal, asked whether or not the
+       source spells the name: a computed define or an alias may make it) */
+    static const char *const cb[] = { "load", "marshal_load", "_load", "to_str", "const_missing", NULL };
+    int w = 0;
+    for (int i = 0; cb[i] && w != LR_OPAQUE_DEFINES; i++) w = lr_most(w, lr_callee_defines(c, cb[i], direct, depth));
+    return w;
+  }
   int w = lr_named(c, nm) ? lr_callee_defines(c, nm, direct, depth) : 0;
   if (w != LR_OPAQUE_DEFINES && is_new_name(nm)) w = lr_most(w, lr_callee_defines(c, "initialize", direct, depth));
   return w;
@@ -5122,7 +5189,7 @@ static int lr_node_defines_at(Compiler *c, int n, int direct, int depth) {
      caller's, which that caller's ask reads where it is written) */
   const char *sup = nt_is_super_kind(k) ? lr_super_name(c, n) : NULL;
   int blocks = 0;
-  if (sup) o = lr_most(o, lr_call_defines(c, sup, direct, depth));
+  if (sup) o = lr_most(o, lr_call_defines(c, sup, direct, depth, 0));
   /* (a yield runs the block its def was called with: the caller's, which
      the caller's ask reads where it is written) */
   else if (k == NK_YieldNode && lr_block_def(c, n, &blocks) >= 0) ;
@@ -5143,7 +5210,7 @@ static int lr_node_defines_at(Compiler *c, int n, int direct, int depth) {
   if (k == NK_CallNode && !word && !lr_block_eval(c, n)) {
     int used = 0;
     const char *nm = nt_str(nt, n, "name"), *sent = call_sent_name(nt, n, &used);
-    o = lr_most(o, lr_call_defines(c, sent, direct, depth));
+    o = lr_most(o, lr_call_defines(c, sent, direct, depth, lr_marshal_load(c, n)));
     int an = 0, a = nt_ref(nt, n, "arguments");
     const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
     for (int i = 0; sent != nm && nm && is_send_family(nm) && o != LR_OPAQUE_DEFINES; nm = i < an ? vis_arg_name(nt, av[i++]) : NULL)
@@ -5156,9 +5223,9 @@ static int lr_node_defines_at(Compiler *c, int n, int direct, int depth) {
     int blk = nt_ref(nt, n, "block");
     if (o != LR_OPAQUE_DEFINES && sent && (is_reduce_alias(sent)) && (an - used == 1 || an - used == 2) &&
         (blk < 0 || (nt_kind(nt, blk) != NK_BlockNode && nt_kind(nt, blk) != NK_BlockArgumentNode)))
-      o = lr_most(o, lr_call_defines(c, vis_arg_name(nt, av[an - 1]), direct, depth));
+      o = lr_most(o, lr_call_defines(c, vis_arg_name(nt, av[an - 1]), direct, depth, 0));
   }
-  if (lr_variable_op_write(k)) o = lr_most(o, lr_call_defines(c, nt_str(nt, n, "binary_operator"), direct, depth));
+  if (lr_variable_op_write(k)) o = lr_most(o, lr_call_defines(c, nt_str(nt, n, "binary_operator"), direct, depth, 0));
   if (o != LR_OPAQUE_DEFINES && !direct && !word && lr_node_dispatches(nt, n)) o = lr_most(o, lr_callbacks_define(c, depth));
   for (int i = 0, nr = nt_num_refs(nt, n); i < nr && o != LR_OPAQUE_DEFINES; i++)
     o = lr_most(o, lr_node_defines(c, nt_ref_at(nt, n, i), direct, depth));

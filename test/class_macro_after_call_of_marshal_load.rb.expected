@@ -1,0 +1,5 @@
+"title 1"
+"body 1"
+[:title, :body]
+"text 2"
+[:text, "text"]

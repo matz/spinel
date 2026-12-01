@@ -17750,7 +17750,11 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
            for an `each`, which Enumerable and `for` call with one. Any
            other keeps the __fwd_N model, as before: the runtime takes many
            protocol methods (`coerce`, `to_path`) only in their own shape. */
-        else if (arity == -2) {
+        /* (...and one whose calls differ in their positional count, the
+           program's `x.to_json` beside json's `obj.to_json(state)`: the
+           builtin takes each count, spread from the rest; keywords keep the
+           refusal below) */
+        else if (arity == -2 || (arity == -1 && fwd_uncalled_rest(dname) && !any_call_passes_keywords(nt, dname))) {
           if (!fwd_uncalled_rest(dname)) { ok = 0; break; }
           nt_node_set_int(nt, def, "fwd_builtin", 1);
           sh = 1 | (sp_streq(dname, "each") ? 4 : 0);

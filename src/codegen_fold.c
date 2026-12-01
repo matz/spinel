@@ -14539,7 +14539,12 @@ else {
          reopening both define arms a bare call to the reopening's
          version, and the pointer passed as it was did not compile. Boxed
          as every boxed use of the instance is (arysub_box_id). */
-      if (!vptr && cid >= 0 && c->classes[cid].ary_root > 0 && reopen_takes_boxed_self(c, defcls)) {
+      /* So is a program class's instance reaching a method a reopened
+         Numeric or Object defines (`class Money < Numeric` calling abs). */
+      if (!vptr && cid >= 0 && reopen_takes_boxed_self(c, defcls) &&
+          (c->classes[cid].ary_root > 0 ||
+           (cid != defcls && !reopen_takes_boxed_self(c, cid) && !comp_ty_value_obj(c, ty_object(cid)) &&
+            !is_builtin_reopen(c->classes[cid].name)))) {
         buf_printf(b, "%s(", mc_method(c, callee));
         emit_boxed_text(c, ty_object(cid), selfptr, b);
       }

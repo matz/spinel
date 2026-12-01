@@ -1,0 +1,10 @@
+Money(5)
+true
+false
+-5
+false
+Money(-5)
+false
+3
+2.5
+true

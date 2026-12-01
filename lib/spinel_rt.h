@@ -8565,6 +8565,13 @@ static sp_RbVal sp_fmt_named_ref(sp_PolyArray *a, const char *nm, char nclose, c
    by the time it is called, so nothing that could park a green thread runs
    under the lock. While STDOUT's descriptor is O_NONBLOCK, stdio is left
    out (sp_io_stdout_put_raw): its fwrite loses bytes on EAGAIN. */
+/* A toolchain with no OS (a bare-metal newlib one) has no O_NONBLOCK stdout
+   and no poll: its puts stays on stdio, as -DSP_NO_NONBLOCK_STDOUT asks
+   (docs/baremetal-exceptions.md) */
+#if !defined(SP_NO_NONBLOCK_STDOUT) && !defined(__unix__) && !defined(__APPLE__) && \
+    !defined(_WIN32) && !defined(__wasi__)
+#define SP_NO_NONBLOCK_STDOUT 1
+#endif
 static inline void sp_stdout_put(const char *s, size_t n, int nl) {
   char line[256];
   size_t put;

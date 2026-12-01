@@ -37,8 +37,10 @@ runtime's sources with `-DSP_EXC_ABORT` (and `-DSP_EXC_ABORT_REPORT` as
 well for the full report).
 
 A console whose stdout is never an `O_NONBLOCK` descriptor (a UART, a
-semihosting stream) also takes `-DSP_NO_NONBLOCK_STDOUT` for the program's
-C. `puts`, `print` and `p` then stay on stdio: the write path for a
+semihosting stream) builds with `SP_NO_NONBLOCK_STDOUT`, which
+lib/spinel_rt.h defines by itself for a toolchain with no OS (none of
+`__unix__`, `__APPLE__`, `_WIN32` or `__wasi__`); `-DSP_NO_NONBLOCK_STDOUT`
+asks for it on any other. `puts`, `print` and `p` then stay on stdio: the write path for a
 non-blocking STDOUT and its retry of a short write (EAGAIN) are left out.
 They reach `poll`, the thread scheduler and fibers, which a newlib
 toolchain does not have or a small part has no room for. Nothing else

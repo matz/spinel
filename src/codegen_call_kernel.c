@@ -627,6 +627,130 @@ int emit_op_kernel_format(Compiler *c, const BopCtx *x, Buf *b) {
   return 0;
 }
 
+/* Kernel#rand and #srand (BOPE_KERNEL_RAND) */
+int emit_op_kernel_rand(Compiler *c, const BopCtx *x, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int id = x->id;
+  const char *name = x->name;
+  if (!kernel_fn_reaches(c, id, x->recv, name)) return 0;
+  int args = nt_ref(nt, id, "arguments");
+  int ac = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
+  if (sp_streq(name, "rand")) {
+    if (ac == 0) { buf_puts(b, "sp_krand_float()"); return 1; }
+    Repr a0r = repr_of(c, av[0]);
+    if (a0r.range == TY_FLOAT) {   /* rand(1.0..10.0) -> Float, or nil if empty */
+      int tr = ++g_tmp;
+      buf_printf(b, "({ sp_FloatRange _t%d = ", tr); emit_expr(c, av[0], b);
+      buf_printf(b, "; sp_rand_frange_v(sp_random_default_get(), _t%d, 1); })", tr);
+      return 1;
+    }
+    if (a0r.range == TY_INT) {
+      NodeKind atype_k = nt_kind(nt, av[0]);
+      int islit = atype_k == NK_RangeNode;
+      int lo = islit ? nt_ref(nt, av[0], "left") : -1;
+      int hi = islit ? nt_ref(nt, av[0], "right") : -1;
+      /* an endless/beginless range has no finite span -> Errno::EDOM (#2544) */
+      if (islit && (lo < 0 || hi < 0)) {
+        buf_puts(b, "(sp_raise_cls(\"Errno::EDOM\", \"Domain error - rand\"), (sp_int)0)");
+        return 1;
+      }
+      /* either bound a Float draws a Float; an Integer begin keeps the end
+         as written (sp_range_end_num) */
+      int is_float = (lo >= 0 && repr_of(c, lo).as_ty == TY_FLOAT) || (hi >= 0 && repr_of(c, hi).as_ty == TY_FLOAT);
+      int is_const_int = islit && !is_float && lo >= 0 && hi >= 0 &&
+          nt_kind(nt, lo) == NK_IntegerNode &&
+          nt_kind(nt, hi) == NK_IntegerNode;
+      /* a statically empty/reversed int range -> nil (#2519) */
+      if (is_const_int) {
+        long long lov = nt_int(nt, lo, "value", 0);
+        long long hiv = nt_int(nt, hi, "value", 0);
+        int excl = nt_range_excl(nt, av[0]);
+        if (excl ? hiv <= lov : hiv < lov) { buf_puts(b, "sp_box_nil()"); return 1; }
+      }
+      int tr = ++g_tmp;
+      buf_printf(b, "({ sp_Range _t%d = ", tr); emit_expr(c, av[0], b); buf_puts(b, "; ");
+      if (is_const_int)
+        buf_printf(b, "sp_Random_rand_range(sp_random_default_get(), _t%d); })", tr);
+      else
+        /* a range with non-literal or Float ends can be empty at run time ->
+           nil, like CRuby, open -> Errno::EDOM, and an end written as a
+           Float draws a Float: the result is a poly (#3221, sp_rand_range_v) */
+        buf_printf(b, "sp_rand_range_v(sp_random_default_get(), _t%d, 1); })", tr);
+      return 1;
+    }
+    /* rand(int): 0 behaves like rand() (a Float in [0,1)); a nonzero magnitude
+       gives an Integer in [0, |n|) (#2518). A literal folds to the exact form.
+       Not a literal past the TARGET's Integer, though: on a 32-bit build
+       `rand(0x100000000)` is a Bignum bound, which the analyzer types
+       TY_BIGINT, and folding it here emitted sp_krand_below of the saturated
+       sp_int -- so `rand(0x100000000).to_s(36)` (CRuby's own Dir::Tmpname
+       shape) fed an sp_int to sp_bigint_to_s_base and the C build stopped.
+       Fall through to the Bignum arm below, which the 64-bit build already
+       takes for a literal past int64. */
+    if (nt_kind(nt, av[0]) == NK_IntegerNode &&
+        !repr_of(c, av[0]).big) {
+      long long v = nt_int(nt, av[0], "value", 0);
+      if (v == 0) { buf_puts(b, "sp_krand_float()"); return 1; }
+      long long m = v < 0 ? -v : v;
+      buf_printf(b, "sp_krand_below(%lldLL)", m);
+      return 1;
+    }
+    /* A Float bound truncates to an integer (rand(3.5) draws over [0,3)), but
+       a non-finite bound (Infinity/NaN) raises FloatDomainError rather than
+       casting garbage to an integer (#3049); evaluate into a double first so
+       the finiteness check precedes the narrowing cast. */
+    if (repr_of(c, av[0]).as_ty == TY_FLOAT) {
+      int tf = ++g_tmp, tn = ++g_tmp;
+      buf_printf(b, "({ double _t%d = ", tf); emit_float_expr(c, av[0], b);
+      buf_printf(b, "; if (!isfinite(_t%d)) sp_raise_cls(\"FloatDomainError\","
+                    " isnan(_t%d) ? \"NaN\" : \"Infinity\");", tf, tf);
+      buf_printf(b, " sp_int _t%d = (sp_int)_t%d; if (_t%d < 0) _t%d = -_t%d;"
+                    " _t%d > 0 ? sp_box_int(sp_krand_below(_t%d))"
+                    " : sp_box_float(sp_krand_float()); })",
+                 tn, tf, tn, tn, tn, tn, tn);
+      return 1;
+    }
+    /* rand(Bignum bound): a uniform Bigint in [0, bound) off the shared
+       default stream (#3058) */
+    if (repr_of(c, av[0]).big) {
+      buf_puts(b, "sp_bigint_rand(sp_random_default_get(), ");
+      emit_expr(c, av[0], b); buf_puts(b, ")");
+      return 1;
+    }
+    /* a boxed argument draws by its run-time kind: a Range or Float Range
+       held in a mixed slot was converted to an Integer bound and raised;
+       an Integer that can be nil draws a Float for nil, as rand() does.
+       (A public_send that reaches this arm is one whose privacy raise the
+       owner cannot name for the self it runs on: an instance_eval arm's
+       builtin value, or a call ahead of a late def of the name. It keeps
+       master's conversion, a TypeError for nil, until the raise renders
+       there.) */
+    ReprKind a0k = repr_of(c, av[0]).kind;
+    if (a0k == RK_BOXED || (a0k == RK_OPT && !nt_str(nt, id, "vis_enforce"))) {
+      buf_puts(b, "sp_rand_poly(sp_random_default_get(), "); emit_boxed(c, av[0], b); buf_puts(b, ", 1)");
+      return 1;
+    }
+    /* a dynamic Integer argument may be 0 at run time (a Float [0,1)) or
+       nonzero (an Integer [0,|n|)), so the result is boxed and chosen at
+       run time (#2549). */
+    int tn = ++g_tmp;
+    buf_printf(b, "({ sp_int _t%d = ", tn);
+    emit_int_expr(c, av[0], b);
+    buf_printf(b, "; if (_t%d < 0) _t%d = -_t%d; _t%d > 0"
+                  " ? sp_box_int(sp_krand_below(_t%d))"
+                  " : sp_box_float(sp_krand_float()); })",
+               tn, tn, tn, tn, tn);
+    return 1;
+  }
+  if (sp_streq(name, "srand")) {
+    /* srand returns the PREVIOUS seed (#2517). */
+    if (ac == 0) { buf_puts(b, "sp_kernel_srand(sp_Random_new_seed())"); return 1; }
+    buf_puts(b, "sp_kernel_srand("); emit_seed_expr(c, av[0], b); buf_puts(b, ")");
+    return 1;
+  }
+  return 0;
+}
+
 int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   /* a receiverless builtin the rows name (BOP_KERNEL): the desugared ENV snapshot */
   if (cplan_kernel_row(c, id, name)) {
@@ -870,119 +994,6 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
   if (kconv) {
     int args = nt_ref(nt, id, "arguments");
     int ac = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
-    if (sp_streq(name, "rand")) {
-      if (ac == 0) { buf_puts(b, "sp_krand_float()"); return 1; }
-      Repr a0r = repr_of(c, av[0]);
-      if (a0r.range == TY_FLOAT) {   /* rand(1.0..10.0) -> Float, or nil if empty */
-        int tr = ++g_tmp;
-        buf_printf(b, "({ sp_FloatRange _t%d = ", tr); emit_expr(c, av[0], b);
-        buf_printf(b, "; sp_rand_frange_v(sp_random_default_get(), _t%d, 1); })", tr);
-        return 1;
-      }
-      if (a0r.range == TY_INT) {
-        NodeKind atype_k = nt_kind(nt, av[0]);
-        int islit = atype_k == NK_RangeNode;
-        int lo = islit ? nt_ref(nt, av[0], "left") : -1;
-        int hi = islit ? nt_ref(nt, av[0], "right") : -1;
-        /* an endless/beginless range has no finite span -> Errno::EDOM (#2544) */
-        if (islit && (lo < 0 || hi < 0)) {
-          buf_puts(b, "(sp_raise_cls(\"Errno::EDOM\", \"Domain error - rand\"), (sp_int)0)");
-          return 1;
-        }
-        /* either bound a Float draws a Float; an Integer begin keeps the end
-           as written (sp_range_end_num) */
-        int is_float = (lo >= 0 && repr_of(c, lo).as_ty == TY_FLOAT) || (hi >= 0 && repr_of(c, hi).as_ty == TY_FLOAT);
-        int is_const_int = islit && !is_float && lo >= 0 && hi >= 0 &&
-            nt_kind(nt, lo) == NK_IntegerNode &&
-            nt_kind(nt, hi) == NK_IntegerNode;
-        /* a statically empty/reversed int range -> nil (#2519) */
-        if (is_const_int) {
-          long long lov = nt_int(nt, lo, "value", 0);
-          long long hiv = nt_int(nt, hi, "value", 0);
-          int excl = nt_range_excl(nt, av[0]);
-          if (excl ? hiv <= lov : hiv < lov) { buf_puts(b, "sp_box_nil()"); return 1; }
-        }
-        int tr = ++g_tmp;
-        buf_printf(b, "({ sp_Range _t%d = ", tr); emit_expr(c, av[0], b); buf_puts(b, "; ");
-        if (is_const_int)
-          buf_printf(b, "sp_Random_rand_range(sp_random_default_get(), _t%d); })", tr);
-        else
-          /* a range with non-literal or Float ends can be empty at run time ->
-             nil, like CRuby, open -> Errno::EDOM, and an end written as a
-             Float draws a Float: the result is a poly (#3221, sp_rand_range_v) */
-          buf_printf(b, "sp_rand_range_v(sp_random_default_get(), _t%d, 1); })", tr);
-        return 1;
-      }
-      /* rand(int): 0 behaves like rand() (a Float in [0,1)); a nonzero magnitude
-         gives an Integer in [0, |n|) (#2518). A literal folds to the exact form.
-         Not a literal past the TARGET's Integer, though: on a 32-bit build
-         `rand(0x100000000)` is a Bignum bound, which the analyzer types
-         TY_BIGINT, and folding it here emitted sp_krand_below of the saturated
-         sp_int -- so `rand(0x100000000).to_s(36)` (CRuby's own Dir::Tmpname
-         shape) fed an sp_int to sp_bigint_to_s_base and the C build stopped.
-         Fall through to the Bignum arm below, which the 64-bit build already
-         takes for a literal past int64. */
-      if (nt_kind(nt, av[0]) == NK_IntegerNode &&
-          !repr_of(c, av[0]).big) {
-        long long v = nt_int(nt, av[0], "value", 0);
-        if (v == 0) { buf_puts(b, "sp_krand_float()"); return 1; }
-        long long m = v < 0 ? -v : v;
-        buf_printf(b, "sp_krand_below(%lldLL)", m);
-        return 1;
-      }
-      /* A Float bound truncates to an integer (rand(3.5) draws over [0,3)), but
-         a non-finite bound (Infinity/NaN) raises FloatDomainError rather than
-         casting garbage to an integer (#3049); evaluate into a double first so
-         the finiteness check precedes the narrowing cast. */
-      if (repr_of(c, av[0]).as_ty == TY_FLOAT) {
-        int tf = ++g_tmp, tn = ++g_tmp;
-        buf_printf(b, "({ double _t%d = ", tf); emit_float_expr(c, av[0], b);
-        buf_printf(b, "; if (!isfinite(_t%d)) sp_raise_cls(\"FloatDomainError\","
-                      " isnan(_t%d) ? \"NaN\" : \"Infinity\");", tf, tf);
-        buf_printf(b, " sp_int _t%d = (sp_int)_t%d; if (_t%d < 0) _t%d = -_t%d;"
-                      " _t%d > 0 ? sp_box_int(sp_krand_below(_t%d))"
-                      " : sp_box_float(sp_krand_float()); })",
-                   tn, tf, tn, tn, tn, tn, tn);
-        return 1;
-      }
-      /* rand(Bignum bound): a uniform Bigint in [0, bound) off the shared
-         default stream (#3058) */
-      if (repr_of(c, av[0]).big) {
-        buf_puts(b, "sp_bigint_rand(sp_random_default_get(), ");
-        emit_expr(c, av[0], b); buf_puts(b, ")");
-        return 1;
-      }
-      /* a boxed argument draws by its run-time kind: a Range or Float Range
-         held in a mixed slot was converted to an Integer bound and raised;
-         an Integer that can be nil draws a Float for nil, as rand() does.
-         (A public_send that reaches this arm is one whose privacy raise the
-         owner cannot name for the self it runs on: an instance_eval arm's
-         builtin value, or a call ahead of a late def of the name. It keeps
-         master's conversion, a TypeError for nil, until the raise renders
-         there.) */
-      ReprKind a0k = repr_of(c, av[0]).kind;
-      if (a0k == RK_BOXED || (a0k == RK_OPT && !nt_str(nt, id, "vis_enforce"))) {
-        buf_puts(b, "sp_rand_poly(sp_random_default_get(), "); emit_boxed(c, av[0], b); buf_puts(b, ", 1)");
-        return 1;
-      }
-      /* a dynamic Integer argument may be 0 at run time (a Float [0,1)) or
-         nonzero (an Integer [0,|n|)), so the result is boxed and chosen at
-         run time (#2549). */
-      int tn = ++g_tmp;
-      buf_printf(b, "({ sp_int _t%d = ", tn);
-      emit_int_expr(c, av[0], b);
-      buf_printf(b, "; if (_t%d < 0) _t%d = -_t%d; _t%d > 0"
-                    " ? sp_box_int(sp_krand_below(_t%d))"
-                    " : sp_box_float(sp_krand_float()); })",
-                 tn, tn, tn, tn, tn);
-      return 1;
-    }
-    if (sp_streq(name, "srand")) {
-      /* srand returns the PREVIOUS seed (#2517). */
-      if (ac == 0) { buf_puts(b, "sp_kernel_srand(sp_Random_new_seed())"); return 1; }
-      buf_puts(b, "sp_kernel_srand("); emit_seed_expr(c, av[0], b); buf_puts(b, ")");
-      return 1;
-    }
     /* Kernel#gets reads the next line of ARGF, as `ARGF.gets` does; nil at
        end of input. Only the bare form (a separator, limit or `chomp:`
        would be dropped here), and only in the programs comp_bare_gets_is_argf

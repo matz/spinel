@@ -2793,6 +2793,11 @@ cleanup:
   pool_restore(ctx, pool_state);
 }
 
+/* Divisor and quotient sizes in limbs from which udiv uses udiv_bz */
+#define BZ_DIV_THRESHOLD 40
+
+static void udiv_bz(mpz_ctx_t *ctx, mpz_t *qq, mpz_t *rr, mpz_t *xx, mpz_t *yy);
+
 static void
 udiv(mpz_ctx_t *ctx, mpz_t *qq, mpz_t *rr, mpz_t *xx, mpz_t *yy)
 {
@@ -2826,6 +2831,11 @@ udiv(mpz_ctx_t *ctx, mpz_t *qq, mpz_t *rr, mpz_t *xx, mpz_t *yy)
   if (xx->sz + 1 > max_mpz_size || yy->sz + 1 > max_mpz_size) {
     mrb_state *mrb = MPZ_MRB(ctx);
     mrb_raise(mrb, E_RUNTIME_ERROR, "bigint size too large");
+  }
+
+  if (yy->sz >= BZ_DIV_THRESHOLD && xx->sz - yy->sz >= BZ_DIV_THRESHOLD) {
+    udiv_bz(ctx, qq, rr, xx, yy);
+    return;
   }
 
   /* Use new context architecture with automatic pool/heap management */
@@ -2946,6 +2956,165 @@ udiv(mpz_ctx_t *ctx, mpz_t *qq, mpz_t *rr, mpz_t *xx, mpz_t *yy)
   mpz_clear(ctx, &x);
   mpz_clear(ctx, &y);
   pool_restore(ctx, pool_state);
+}
+
+/*
+ * Recursive division (Burnikel-Ziegler, in the form of Brent and
+ * Zimmermann's RecursiveDivRem). The divisor is normalized, and the
+ * operands are nonnegative and trimmed.
+ */
+
+/* Read-only view of limbs lo..hi-1 of x */
+static mpz_t
+limb_view(mpz_t *x, size_t lo, size_t hi)
+{
+  mpz_t v;
+  if (hi > x->sz) hi = x->sz;
+  v.p = x->p;
+  v.sz = 0;
+  if (lo < hi) {
+    v.p += lo;
+    v.sz = hi - lo;
+  }
+  v.sn = 1;
+  trim(&v);
+  return v;
+}
+
+/* z = hi * B^k + lo, for lo < B^k */
+static void
+limb_join(mpz_ctx_t *ctx, mpz_t *z, mpz_t *hi, size_t k, mpz_t *lo)
+{
+  size_t hn = zero_p(hi) ? 0 : hi->sz;
+  size_t ln = zero_p(lo) ? 0 : lo->sz;
+  mpz_t t;
+  mpz_init_heap(ctx, &t, k + hn + 1);
+  mpn_copyi(t.p, lo->p, ln);
+  mpn_copyi(t.p + k, hi->p, hn);
+  t.sz = k + hn;
+  t.sn = 1;
+  trim(&t);
+  mpz_move(ctx, z, &t);
+}
+
+static void
+usign(mpz_t *x)
+{
+  trim(x);
+  x->sn = x->sz != 0;
+}
+
+static void udiv_bz_rec(mpz_ctx_t *ctx, mpz_t *q, mpz_t *r, mpz_t *a, mpz_t *b);
+
+/* q, r = (hi * B^k + lo) divmod b, where b = b1 * B^k + b0. The
+   quotient of hi by b1 is at most 2 over q, as b1 is normalized. */
+static void
+udiv_bz_half(mpz_ctx_t *ctx, mpz_t *q, mpz_t *r, mpz_t *hi, mpz_t *lo,
+             size_t k, mpz_t *b, mpz_t *b1, mpz_t *b0)
+{
+  mpz_t r1, t;
+  mpz_init(ctx, &r1);
+  mpz_init(ctx, &t);
+  udiv_bz_rec(ctx, q, &r1, hi, b1);
+  limb_join(ctx, &r1, &r1, k, lo);
+  mpz_mul(ctx, &t, q, b0);
+  mpz_sub(ctx, r, &r1, &t);
+  while (r->sn < 0) {
+    mpz_sub_int(ctx, q, 1);
+    mpz_add(ctx, r, r, b);
+  }
+  mpz_clear(ctx, &r1);
+  mpz_clear(ctx, &t);
+}
+
+/* q, r = a divmod b, for a of at most 2n limbs, where n is the size of b */
+static void
+udiv_bz_rec(mpz_ctx_t *ctx, mpz_t *q, mpz_t *r, mpz_t *a, mpz_t *b)
+{
+  size_t n = b->sz;
+  size_t m = a->sz > n ? a->sz - n : 0;
+
+  if (n < BZ_DIV_THRESHOLD || m < BZ_DIV_THRESHOLD) {
+    udiv(ctx, q, r, a, b);
+    usign(q);
+    usign(r);
+    return;
+  }
+
+  mpz_t top = limb_view(a, m, a->sz);
+  if (ucmp(&top, b) >= 0) {
+    /* a < 2 * B^m * b, as b is normalized: the top quotient limb is 1 */
+    mpz_t a1, one, lo = limb_view(a, 0, m);
+    mpz_init(ctx, &a1);
+    mpz_init_set_int(ctx, &one, 1);
+    mpz_sub(ctx, &a1, &top, b);
+    limb_join(ctx, &a1, &a1, m, &lo);
+    udiv_bz_rec(ctx, q, r, &a1, b);
+    limb_join(ctx, q, &one, m, q);
+    mpz_clear(ctx, &a1);
+    mpz_clear(ctx, &one);
+    return;
+  }
+  if (m < n) {
+    /* The top 2m limbs of a and the top m limbs of b give q */
+    size_t k = n - m;
+    mpz_t hi = limb_view(a, k, a->sz), lo = limb_view(a, 0, k);
+    mpz_t b1 = limb_view(b, k, n), b0 = limb_view(b, 0, k);
+    udiv_bz_half(ctx, q, r, &hi, &lo, k, b, &b1, &b0);
+    return;
+  }
+
+  size_t k = n / 2;
+  mpz_t a2 = limb_view(a, 2 * k, a->sz), a1 = limb_view(a, k, 2 * k);
+  mpz_t a0 = limb_view(a, 0, k);
+  mpz_t b1 = limb_view(b, k, n), b0 = limb_view(b, 0, k);
+  mpz_t q1, q0, t;
+  mpz_init(ctx, &q1);
+  mpz_init(ctx, &q0);
+  mpz_init(ctx, &t);
+  udiv_bz_half(ctx, &q1, &t, &a2, &a1, k, b, &b1, &b0);
+  udiv_bz_half(ctx, &q0, r, &t, &a0, k, b, &b1, &b0);
+  limb_join(ctx, q, &q1, k, &q0);
+  mpz_clear(ctx, &q1);
+  mpz_clear(ctx, &q0);
+  mpz_clear(ctx, &t);
+}
+
+/* Divides n-limb blocks of x from the top, carrying each remainder
+   into the next block, so that each step divides at most 2n limbs. */
+static void
+udiv_bz(mpz_ctx_t *ctx, mpz_t *qq, mpz_t *rr, mpz_t *xx, mpz_t *yy)
+{
+  size_t ns = lzb(yy->p[yy->sz - 1]);
+  mpz_t x, y, q, r, blk, xb;
+  mpz_init(ctx, &x);
+  mpz_init(ctx, &y);
+  mpz_init(ctx, &r);
+  mpz_init(ctx, &blk);
+  mpz_init(ctx, &xb);
+  ulshift(ctx, &x, xx, ns);
+  ulshift(ctx, &y, yy, ns);
+  usign(&x);
+  usign(&y);
+
+  size_t n = y.sz;
+  size_t nb = (x.sz + n - 1) / n;
+  /* q < B^(x.sz - n + 1), so each nonzero block fits below that */
+  mpz_init_heap(ctx, &q, x.sz - n + 1);
+  for (size_t i = nb; i-- > 0;) {
+    mpz_t lo = limb_view(&x, i * n, (i + 1) * n);
+    limb_join(ctx, &xb, &r, n, &lo);
+    udiv_bz_rec(ctx, &blk, &r, &xb, &y);
+    if (!zero_p(&blk)) mpn_copyi(q.p + i * n, blk.p, blk.sz);
+  }
+  usign(&q);
+  urshift(ctx, rr, &r, ns);
+  mpz_move(ctx, qq, &q);
+  mpz_clear(ctx, &x);
+  mpz_clear(ctx, &y);
+  mpz_clear(ctx, &r);
+  mpz_clear(ctx, &blk);
+  mpz_clear(ctx, &xb);
 }
 
 static void

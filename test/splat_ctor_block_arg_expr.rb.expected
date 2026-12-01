@@ -1,0 +1,44 @@
+pick
+[0, 10, 20]
+pick
+[1, 2]
+pick
+[]
+pick
+ArgumentError: wrong number of arguments (given 3, expected 0..2)
+block
+[nil, nil]
+block
+[:z, :z]
+block
+[]
+block
+ArgumentError: wrong number of arguments (given 3, expected 0..2)
+args
+pick
+[0, 2]
+args
+pick
+ArgumentError: wrong number of arguments (given 3, expected 0..2)
+[nil, nil]
+pick
+"abab"
+pick
+ArgumentError: wrong number of arguments (given 2, expected 0..1)
+pick
+[3, 2, 1]
+[nil, nil]
+[0, 0]
+[nil, nil, nil]
+[0, 1, 4, 9]
+[nil, nil]
+pick
+"aBcaB"
+pick
+"aXcaX"
+pick
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+pick
+"abbc"
+pick
+[5, 6]

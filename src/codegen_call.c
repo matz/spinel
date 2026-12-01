@@ -17187,6 +17187,16 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     int an_nilblk = cn && sp_streq(cn, "Array") && block_arg_typed_nil(c, id);
     int an_eff = an_nilblk && array_new_blk_effect_runs(c, id);
     int anblk = an_nilblk ? -1 : nt_ref(nt, id, "block");
+    /* Array.new's `&b` checked where the call runs (emit_call_non_proc_block)
+       is nil when it gets here: a Proc or a Method value became a block of
+       its own (desugar_value_callable_forwards), and the check raised
+       TypeError for a value with no to_proc. Nil passes no block, so
+       Array.new(2, &b) is Array.new(2), where the block's arm below, with
+       no body to run, filled nothing. */
+    const char *ancn;
+    if (cn && sp_streq(cn, "Array") && anblk >= 0 && nt_kind(nt, anblk) == NK_BlockArgumentNode &&
+        nt_ref(nt, anblk, "expression") >= 0 && cplan_block_arg(c, id, &ancn) == CB_CHECK)
+      anblk = -1;
     if (cn && sp_streq(cn, "Array") && argc == 0 && anblk < 0) {
       if (an_eff) emit_array_new_blk_effect(c, id);
       buf_puts(b, "sp_PolyArray_new()"); { *out = 1; return 1; }

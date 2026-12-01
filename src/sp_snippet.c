@@ -38,14 +38,14 @@ static bool sp_snippet_visit(const pm_node_t *n, void *data) {
   case PM_CALL_NODE: {
     const pm_call_node_t *cn = (const pm_call_node_t *)n;
     if (!s->in_def && PM_NODE_FLAG_P(n, PM_CALL_NODE_FLAGS_VARIABLE_CALL)) { s->bad = 1; return false; }
-    char *nm = cstr(cn->name);
-    int ev = strcmp(nm, "eval") == 0 || strcmp(nm, "class_eval") == 0 || strcmp(nm, "module_eval") == 0 ||
-             strcmp(nm, "instance_eval") == 0 || strcmp(nm, "class_exec") == 0 || strcmp(nm, "module_exec") == 0 ||
-             strcmp(nm, "instance_exec") == 0 || strcmp(nm, "binding") == 0 || strcmp(nm, "__dir__") == 0;
+    int ev = sp_pm_name_is(g_parser, cn->name, "eval") || sp_pm_name_is(g_parser, cn->name, "class_eval") ||
+             sp_pm_name_is(g_parser, cn->name, "module_eval") || sp_pm_name_is(g_parser, cn->name, "instance_eval") ||
+             sp_pm_name_is(g_parser, cn->name, "class_exec") || sp_pm_name_is(g_parser, cn->name, "module_exec") ||
+             sp_pm_name_is(g_parser, cn->name, "instance_exec") || sp_pm_name_is(g_parser, cn->name, "binding") ||
+             sp_pm_name_is(g_parser, cn->name, "__dir__");
     int vis = !cn->receiver && !cn->arguments && !cn->block &&
-              (strcmp(nm, "private") == 0 || strcmp(nm, "protected") == 0 || strcmp(nm, "public") == 0 ||
-               strcmp(nm, "module_function") == 0);
-    free(nm);
+              (sp_pm_name_is(g_parser, cn->name, "private") || sp_pm_name_is(g_parser, cn->name, "protected") ||
+               sp_pm_name_is(g_parser, cn->name, "public") || sp_pm_name_is(g_parser, cn->name, "module_function"));
     if (ev || (vis && !s->in_def)) { s->bad = 1; return false; }
     return true;
   }

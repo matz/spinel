@@ -56,7 +56,7 @@ static int pev_path_call(PevCtx *c, pm_call_node_t *n, const char *name, Mv *out
   pm_node_list_t *args = n->arguments ? &n->arguments->arguments : NULL;
   size_t argc = args ? args->size : 0;
   int file = n->receiver && PM_NODE_TYPE(n->receiver) == PM_CONSTANT_READ_NODE;
-  if (file) { char *rn = cstr(((pm_constant_read_node_t *)n->receiver)->name); file = strcmp(rn, "File") == 0; free(rn); }
+  if (file) file = sp_pm_name_is(g_parser, ((pm_constant_read_node_t *)n->receiver)->name, "File");
   if (!n->receiver && !argc && strcmp(name, "__dir__") == 0) { *out = mv_str(c->dir, strlen(c->dir), MV_STR); return 1; }
   if (n->receiver && !argc && strcmp(name, "freeze") == 0) return pev_eval(c, n->receiver, out);
   if (file && argc == 1 && strcmp(name, "dirname") == 0 && PM_NODE_TYPE(args->nodes[0]) == PM_SOURCE_FILE_NODE) {

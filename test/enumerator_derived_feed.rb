@@ -46,3 +46,25 @@ e5.feed(:cy_r2)
 p [:cy3, e5.next_values]
 p [:cy4, e5.next_values]
 p [:cy5, e5.next_values]
+
+# 6. Materialized enumerator: next returning a peeked item preserves pending feed
+e6 = [1, 2, 3].each_cons(1)
+p [:pk1_n1, e6.next]
+p [:pk1_p, e6.peek]
+e6.feed(:a)
+p [:pk1_n2, e6.next]
+p [:pk1_f2, (begin; e6.feed(:b); :ok; rescue TypeError; :type_error; end)]
+p [:pk1_n3, e6.next]
+p [:pk1_f3, (begin; e6.feed(:c); :ok; rescue TypeError; :type_error; end)]
+
+# 7. Materialized enumerator: peek after next consumes pending feed; peek before first next preserves it
+e7 = [1, 2, 3].each_cons(1)
+p [:pk2_n1, e7.next]
+e7.feed(:a)
+p [:pk2_p, e7.peek]
+p [:pk2_f2, (begin; e7.feed(:b); :ok; rescue TypeError; :type_error; end)]
+
+e8 = [1, 2, 3].each_cons(1)
+e8.feed(:a)
+p [:pk3_p, e8.peek]
+p [:pk3_f2, (begin; e8.feed(:b); :ok; rescue TypeError; :type_error; end)]

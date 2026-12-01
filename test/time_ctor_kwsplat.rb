@@ -28,9 +28,16 @@ show { tn({ in: "bogus" }) }
 
 # an object that converts with to_hash
 class ZoneOpts
-  def to_hash = { in: "+04:00" }
+  attr_reader :calls
+  def initialize = @calls = 0
+  def to_hash
+    @calls += 1
+    { in: "+04:00" }
+  end
 end
-p tn(ZoneOpts.new).utc_offset
+zo = ZoneOpts.new
+p tn(zo).utc_offset
+p zo.calls
 
 # a literal hash local
 opts = {}
@@ -103,3 +110,43 @@ end
 klass_t = Time
 p klass_t.now(**zone).utc_offset
 p Clock.now(**zone)
+
+# a reopened Hash#keys is not what binds the keywords
+class Hash
+  def keys = [:bogus]
+end
+p Time.at(0, **zone).utc_offset
+p 1.step(3, **{ by: 1 }).to_a
+
+# a to_hash that writes a positional's variable runs after the positional is read
+class YearOpts
+  def to_hash
+    @year = 2001
+    {}
+  end
+
+  def run(h)
+    @year = 2000
+    Time.new(@year, **h).year
+  end
+end
+yo = YearOpts.new
+p yo.run(yo)
+
+# the positional count is checked after the conversion and before the keys
+CountedOpts = Object.new
+def CountedOpts.to_hash = (puts "to_hash"; { bogus: 1 })
+show { Time.now(0, **CountedOpts) }
+def tsa(*a, **h) = Time.at(*a, **h)
+show { tsa(1, 2, 3, 4, bogus: 1) }
+show { tsa(bogus: 1) }
+show { tsa(0, bogus: 1) }
+show { ts(1, 2, 3, 4, 5, 6, 7, 8, bogus: 1) }
+def tn8(h) = Time.new(1, 2, 3, 4, 5, 6, 7, 8, **h)
+show { tn8({ in: "+01:00" }) }
+
+# a reopened Hash#key? is not what finds the keys
+class Hash
+  def key?(k) = false
+end
+p Time.at(0, **zone).utc_offset

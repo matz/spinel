@@ -1,3 +1,4 @@
+# spinel: int64
 require "prime"
 
 # Integer#prime? on both sides of the Miller-Rabin cutoff (0xffff)

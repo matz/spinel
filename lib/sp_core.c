@@ -755,8 +755,15 @@ sp_int sp_lcm(sp_int a,sp_int b){if(a==0||b==0)return 0;sp_int g=sp_gcd(a,b);if(
 /* Both operands are normalized residues below a positive sp_int modulus.
    Reduce their full product, rather than overflowing before the remainder. */
 static sp_int sp_powmod_mul(sp_int a, sp_int b, sp_int mod) {
+#if INTPTR_MAX <= 0x7fffffff
+  /* a 32-bit sp_int: both residues are below 2^31, so their product fits
+     64 bits (the 64-bit bound below does not fit this sp_int, and every
+     modulus passed it, multiplying in 32 bits) */
+  return (sp_int)((uint64_t)a * (uint64_t)b % (uint64_t)mod);
+#else
   /* below 3037000500 (the square root of 2^63) the product itself fits */
   if (mod > 0 && mod < 3037000500) return a * b % mod;
+#endif
 #if SP_HAVE_INT128
   return (sp_int)(((sp_uint128)a * (sp_uint128)b) % (sp_uint128)mod);
 #else

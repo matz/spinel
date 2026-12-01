@@ -31054,13 +31054,13 @@ static int mms_class_text(NodeTable *nt, int obj, int kc) {
   nt_mark_builtin_call(nt, t);
   return t;
 }
-/* `"#{<head>}#{<name>}<mid>#{self.class}"`, the message of
-   BasicObject#method_missing's error, a literal head a part of its own
-   (Kernel#class with kc, the class the object is: for a blank slate, which
-   has none, or past a program's own `class`; not for a subclass of a
-   builtin such as Hash, whose builtin `class` would name Hash), the
-   class's name by mms_class_text */
-static int mms_message(NodeTable *nt, int like, int head, int name, const char *mid, int kc) {
+/* `"#{<head>}#{<name>}<mid>#{self.class}"` (or `#{self}` for a class/module
+   method), the message of BasicObject#method_missing's error, a literal head a
+   part of its own (Kernel#class with kc, the class the object is: for a blank
+   slate, which has none, or past a program's own `class`; not for a subclass of
+   a builtin such as Hash, whose builtin `class` would name Hash), the class's
+   name by Module's own to_s (mms_class_text or builtin self.to_s). */
+static int mms_message(NodeTable *nt, int like, int head, int name, const char *mid, int kc, int cmethod) {
   int em = fwd_new_node_like(nt, like, "InterpolatedStringNode");
   int e0 = head;
   if (nt_kind(nt, head) != NK_StringNode) {
@@ -31068,8 +31068,15 @@ static int mms_message(NodeTable *nt, int like, int head, int name, const char *
     nt_node_set_ref(nt, e0, "statements", cdef_stmts(nt, head));
   }
   int e1 = fwd_new_node_like(nt, like, "EmbeddedStatementsNode"), e2 = fwd_new_node_like(nt, like, "EmbeddedStatementsNode");
+  int self_txt;
+  if (cmethod) {
+    self_txt = fwd_new_call(nt, fwd_new_node_like(nt, like, "SelfNode"), "to_s", -1);
+    nt_mark_builtin_call(nt, self_txt);
+  } else {
+    self_txt = mms_class_text(nt, fwd_new_node_like(nt, like, "SelfNode"), kc);
+  }
   nt_node_set_ref(nt, e1, "statements", cdef_stmts(nt, name));
-  nt_node_set_ref(nt, e2, "statements", cdef_stmts(nt, mms_class_text(nt, fwd_new_node_like(nt, like, "SelfNode"), kc)));
+  nt_node_set_ref(nt, e2, "statements", cdef_stmts(nt, self_txt));
   int parts[4] = { e0, e1, nt_new_frozen_str_like(nt, like, mid), e2 };
   nt_node_set_arr(nt, em, "parts", parts, 4);
   return em;
@@ -31210,18 +31217,31 @@ static int mms_super_passes_through(const NodeTable *nt, int sp, int pn) {
    a class each its own clone: the message is a method call's, so a
    variable-like call, whose error is NameError's, is not split to it. With dry, nothing is rewritten: whether it would be, the
    eligibility mm_chain takes ahead of the pass. */
+/* Does the program define an instance method_missing on Class, Module, Object,
+   Kernel, or BasicObject? Then `super` in a class/module method_missing reaches
+   that user method rather than builtin BasicObject#method_missing. */
+static int mms_cmethod_core_override(Compiler *c, int is_mod) {
+  static const int owners[] = { CORE_CLASS, CORE_MODULE, CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT };
+  for (int i = is_mod ? 1 : 0; i < 5; i++) {
+    int k = comp_core_class(c, owners[i]);
+    if (k >= 0 && call_target(c, -1, k, "method_missing", CT_REACH, NULL) >= 0) return 1;
+  }
+  return 0;
+}
 static int mms_rewrite(Compiler *c, Scope *s, int dry) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, *parent = NULL, def = s->def_node;
   /* (the supers are the scope's own body's: a module's copy in a class has one of its own, cloned for the class,
      whose super goes on along the class's chain; a copy that shares the module's body has none, and a version
      entry's body is the if-chain of its arms, ver_entry_targets) */
-  if (def < 0 || s->body < 0 || s->entry != ENTRY_NONE || s->is_cmethod || s->class_id < 0 || s->class_id >= c->nclasses ||
+  if (def < 0 || s->body < 0 || s->entry != ENTRY_NONE || s->class_id < 0 || s->class_id >= c->nclasses ||
       (s->origin_module_ci && s->body == nt_ref(nt, def, "body")))
     return 0;
   ClassInfo *k = &c->classes[s->class_id];
+  int is_mod = comp_class_is_module(c, k);
   /* (an instance of a class: Object's, Kernel's or a module's has another message for main or a class) */
-  if (comp_class_is_module(c, k) || !k->name || sp_streq(k->name, "Object") || sp_streq(k->name, "BasicObject")) return 0;
+  if (!s->is_cmethod && (is_mod || !k->name || sp_streq(k->name, "Object") || sp_streq(k->name, "BasicObject"))) return 0;
+  if (s->is_cmethod && (!k->name || k->is_singleton_of || s->class_id == c->toplevel_class || mms_cmethod_core_override(c, is_mod))) return 0;
   int pn = nt_ref(nt, def, "parameters"), rn = 0, on = 0, qn = 0, kn = 0;
   const int *req = pn >= 0 ? nt_arr(nt, pn, "requireds", &rn) : NULL;
   const int *opt = pn >= 0 ? nt_arr(nt, pn, "optionals", &on) : NULL;
@@ -31245,7 +31265,9 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
   for (int i = 0; i < ns; i++) {
     /* (one no method of the program's answers: BasicObject's, a builtin's no other answers before it) */
     CallPlan pl = cplan_user(c, sup[i]);
-    if (pl.mi >= 0 || !pl.bowner || !sp_streq(pl.bowner, "BasicObject")) return 0;
+    if (s->is_cmethod ? (pl.mi >= 0 || pl.bowner != NULL || pl.dispatch == CP_REFUSE)
+                      : (pl.mi >= 0 || !pl.bowner || !sp_streq(pl.bowner, "BasicObject")))
+      return 0;
     if (nt_kind(nt, sup[i]) == NK_ForwardingSuperNode) {
       /* (the parameters by name: a required first, no keywords) */
       if (rn < 1) return 0;
@@ -31280,16 +31302,16 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
                    sp_streq(nt_str(nt, av[0], "name"), nt_str(nt, req[0], "name"));
   }
   if (dry) return 1;
-  int blank = 0, own_class = program_defines_name(nt, nt->count, "class");
+  int blank = 0, own_class = s->is_cmethod ? 0 : program_defines_name(nt, nt->count, "class");
   /* (a class whose superclass is written BasicObject, or under one) */
-  for (int a = s->class_id, hops = 0; a >= 0 && a < c->nclasses && hops < 64 && !blank; a = c->classes[a].parent, hops++) {
+  for (int a = s->is_cmethod ? -1 : s->class_id, hops = 0; a >= 0 && a < c->nclasses && hops < 64 && !blank; a = c->classes[a].parent, hops++) {
     int cd = c->classes[a].def_node, sc = cd >= 0 && nt_kind(nt, cd) == NK_ClassNode ? nt_ref(nt, cd, "superclass") : -1;
     const char *sn = sc >= 0 && nt_is_const_ref_kind(nt_kind(nt, sc)) ? nt_str(nt, sc, "name") : NULL;
     blank = sn && is_basic_object_name(sn);
   }
   /* (the wording is the called name's, as received: CRuby's reason for the miss. A body that writes the first
      parameter has it read at entry into a local of its own) */
-  const char *recv_nm = rn > 0 && nt_kind(nt, req[0]) == NK_RequiredParameterNode ? nt_str(nt, req[0], "name") : NULL;
+  const char *recv_nm = !s->is_cmethod && rn > 0 && nt_kind(nt, req[0]) == NK_RequiredParameterNode ? nt_str(nt, req[0], "name") : NULL;
   /* (a private or protected def under a run-time condition: reflection answers as if it ran, so the plain message) */
   if (recv_nm && elab_hidden_may_not_run(c, s->class_id)) recv_nm = NULL;
   int body = s->body, entry = -1;
@@ -31359,11 +31381,12 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
     int head = mms_why_is(nt, sp, why, MM_WHY_VCALL, nt_new_frozen_str_like(nt, sp, "undefined local variable or method '"),
                           mms_why_is(nt, sp, why, MM_WHY_SUPER, nt_new_frozen_str_like(nt, sp, "super: no superclass method '"),
                                      nt_new_frozen_str_like(nt, sp, "undefined method '")));
-    int em = mms_message(nt, sp, head, nt_clone_subtree(nt, nmsg), "' for an instance of ", kc);
+    const char *mid = s->is_cmethod ? (is_mod ? "' for module " : "' for class ") : "' for an instance of ";
+    int em = mms_message(nt, sp, head, nt_clone_subtree(nt, nmsg), mid, kc, s->is_cmethod);
     if (recv_nm) {
       /* (for another call only: a variable-like call or a super calls a private or protected method, so its
          miss is never one of those) */
-      int plain = mms_message(nt, sp, nt_new_frozen_str_like(nt, sp, "undefined method '"), nt_clone_subtree(nt, nmsg), "' for an instance of ", kc);
+      int plain = mms_message(nt, sp, nt_new_frozen_str_like(nt, sp, "undefined method '"), nt_clone_subtree(nt, nmsg), mid, kc, 0);
       const char *vis[2][2] = { { "protected_method_defined?", "protected method '" }, { "private_method_defined?", "private method '" } };
       for (int v = 0; v < 2; v++) {
         int k = fwd_new_call(nt, fwd_new_node_like(nt, sp, "SelfNode"), "class", -1);
@@ -31374,7 +31397,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
         nt_mark_builtin_call(nt, q);
         nt_node_set_int(nt, q, "mm_vis_query", 1);
         nt_node_set_ref(nt, ifn, "predicate", q);
-        nt_node_set_ref(nt, ifn, "statements", cdef_stmts(nt, mms_message(nt, sp, nt_new_frozen_str_like(nt, sp, vis[v][1]), nt_clone_subtree(nt, nmsg), "' called for an instance of ", kc)));
+        nt_node_set_ref(nt, ifn, "statements", cdef_stmts(nt, mms_message(nt, sp, nt_new_frozen_str_like(nt, sp, vis[v][1]), nt_clone_subtree(nt, nmsg), "' called for an instance of ", kc, 0)));
         nt_node_set_ref(nt, el, "statements", cdef_stmts(nt, plain));
         nt_node_set_ref(nt, ifn, "subsequent", el);
         plain = ifn;
@@ -31424,7 +31447,7 @@ int desugar_method_missing_super(Compiler *c) {
   for (int si = 0; si < c->nscopes; si++) {
     Scope *s = &c->scopes[si];
     int def = s->def_node;
-    if (def < 0 || def >= n0 || s->body < 0 || nt_int(nt, s->body, "mm_super_raise", 0) || nt_ref(nt, def, "receiver") >= 0) continue;
+    if (def < 0 || def >= n0 || s->body < 0 || nt_int(nt, s->body, "mm_super_raise", 0) || (!s->is_cmethod && nt_ref(nt, def, "receiver") >= 0)) continue;
     if (is_method_missing_method(nt_str(nt, def, "name"))) changed |= mms_rewrite(c, s, 0);
   }
   return changed;

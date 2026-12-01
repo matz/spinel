@@ -3547,8 +3547,12 @@ sp_int sp_rbval_hash_key(sp_RbVal v) {
       if (v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p) return sp_orange_hash((sp_ObjRange *)v.v.p);
       /* A shared-string handle is `==` to the immediate string with the same
          bytes, so it has to hash alike or a Hash keyed by one misses the
-         other -- the same rule as the array kinds just below (#4279). */
-      if (sp_poly_is_strbuf(v)) { const char *hs = sp_poly_to_s(v);
+         other -- the same rule as the array kinds just below (#4279). Its
+         bytes straight from the handle, which is what sp_poly_to_s answers
+         for one, without the renderer's dispatch; and naming the renderer
+         here kept all of it in the link of a program that keys a Hash by an
+         untyped value, where the runtime is built -ffunction-sections. */
+      if (sp_poly_is_strbuf(v)) { const char *hs = sp_String_cstr_nil((sp_String *)v.v.p);
                                   return hs ? (sp_int)sp_str_hash(hs) : 0; }
       /* Arrays hash by value across storage kinds: an IntArray [0, 0] and a
          PolyArray [0, 0] (e.g. one built by Array#product) are `==` and must

@@ -47368,6 +47368,7 @@ static int mrr_calls_assign(Compiler *c, int x, const char *pfx, const char *vn,
 static int desugar_mutator_recv_rebind(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
+  unsigned long long work = nt_work_now();
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
@@ -47454,6 +47455,7 @@ static int desugar_mutator_recv_rebind(Compiler *c) {
   }
   mrr_writes_free();
   mrr_memo_reset();
+  nt_work_step("desugar_mutator_recv_rebind", work);
   return changed;
 }
 

@@ -76,6 +76,12 @@ contain.
 
 `JSON.parse(src, opts)` → `JSON::Parser.new(src, opts).parse`.
 
+A call with no options, or with literal option keys that only set the C
+parser's flags (below), goes to `JSON.__parse_core` instead
+(`desugar_json_parse_core`), whose answer is the C core's tree alone. Its
+values are then typed as JSON's core values, where `JSON.parse`'s own answer
+may be any class the Loader makes (`object_class`, `create_additions`).
+
 1. The options Hash is read in Ruby, using `ParserOptions.prepare`, which
    is the gem's own code. As in the gem, `object_class`, `array_class` and
    `create_additions` all become a single `on_load` callback.
@@ -92,9 +98,10 @@ contain.
 
 `JSON.generate(obj, opts)` → `JSON::State.generate(obj, opts)`.
 
-- **No options: C.** `JSON.generate(obj)`, `JSON.pretty_generate(obj)`,
-  `JSON.dump` and a bare `x.to_json` run the C walk (`sp_json_val`,
-  `sp_json_pretty`). When it meets an object with its own `#to_json`, it
+- **No options: C.** `JSON.generate(obj)`, `JSON.dump` and a bare
+  `x.to_json` run the C walk (`sp_json_val`). (`JSON.pretty_generate` always
+  takes the State walk below, which lays out a program's own `#to_json` as
+  json does.) When it meets an object with its own `#to_json`, it
   calls back into the program through the hook the compiler emits
   (`sp_obj_to_json_fn`).
 - **Options or a State: Ruby.** `JSON::State#generate` walks the value in
@@ -126,13 +133,18 @@ method of the package by itself. One desugar pass does it instead
 (`desugar_json_state_to_json` in `src/analyze_desugar.c`):
 
 ```
-x.to_json(arg)     ->   JSON.__to_json(x, arg)        (json required, one argument)
+x.to_json(arg)     ->   JSON.__to_json_call(x, own, arg)   (json required, one argument or a splat)
 ```
 
-`JSON.__to_json` builds a State from the argument (`State.from_state`) and
-continues the walk. The pass skips `packages/json/json.rb` itself, where
-`obj.to_json(self)` must stay the real call to the program's own method.
-`x.to_json` with no argument is not rewritten and keeps the C path.
+For a core value, `JSON.__to_json_call` builds a State from the argument
+(`State.from_state`) and continues the walk; a program object's own
+`#to_json` gets the arguments as the call gave them. `own` lists the core
+classes the program reopens with a `#to_json` of its own (`class Integer;
+def to_json(*)`), whose values call it, as CRuby dispatches. The pass skips
+`packages/json/json.rb` itself, where `obj.to_json(self)` must stay the real
+call to the program's own method. `x.to_json` with no argument, and
+`x&.to_json(st)` (whose argument is not evaluated on nil), are not rewritten
+and keep the C path.
 
 ## json/add
 

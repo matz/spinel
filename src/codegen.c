@@ -14526,8 +14526,17 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
         if (!class_is_builtin_reopen(c, i) || !sp_streq(c->classes[i].name, "Exception")) continue;
         int mi = obj_to_json_method(c, i, NULL);
         if (mi < 0 || scope_ret_is_void(c, mi)) continue;
-        buf_printf(b, "  if (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id)) "
-                      "return sp_strbuf_read(%s((sp_Exception *)v.v.p%s));\n",
+        /* (an exception class of the program's whose own #to_json, or an
+           ancestor's below Exception, answers for it takes its case in the
+           switch instead, as CRuby dispatches it) */
+        buf_puts(b, "  if ((v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id))");
+        for (int k = 0; k < c->nclasses; k++) {
+          if (k == i || comp_class_is_module(c, &c->classes[k]) || class_is_builtin_reopen(c, k) || !class_is_exc_subclass(c, k)) continue;
+          int kdef = -1;
+          if (obj_to_json_method(c, k, &kdef) < 0 || kdef == i || kdef < 0) continue;
+          buf_printf(b, " && v.cls_id != %d", k);
+        }
+        buf_printf(b, ") return sp_strbuf_read(%s((sp_Exception *)v.v.p%s));\n",
                    mc_method(c, &c->scopes[mi]), c->scopes[mi].nparams == 1 ? obj_to_json_arg(c, mi) : "");
       }
       buf_puts(b, "  switch (v.cls_id) {\n");

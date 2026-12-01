@@ -233,21 +233,34 @@ module JSON
       call(v)
     end
 
-    attr_writer :decimals, :decimal_class
+    attr_writer :decimal_class
 
+    # the floats' texts the C parser listed, as a set by identity (their
+    # object ids, alive for the walk in the parsed tree): a JSON string that
+    # reads like a number is another object and stays a String
+    def decimals=(list)
+      set = {}
+      list.each { |d| set[d.object_id] = true }
+      @decimals = set
+    end
+
+    # json's ParserOptions.prepare order: the additions step sees the
+    # parsed Hash itself (and only when it is an object_class, so a
+    # non-Hash object_class turns additions off), then array_class, then
+    # object_class, then the program's on_load
     def call(v)
       v = __decimal(v) if @decimal_class && v.is_a?(String)
-      oc = @object_class
-      if oc && v.is_a?(Hash)
-        v = __object(oc, v)
-      end
+      v = __addition(v) if @additions
       ac = @array_class
       if ac && v.is_a?(Array)
         a = ac.new
         v.each { |x| a << x }
         v = a
       end
-      v = __addition(v) if @additions
+      oc = @object_class
+      if oc && v.is_a?(Hash)
+        v = __object(oc, v)
+      end
       __call_on_load(v)
     end
 
@@ -258,7 +271,7 @@ module JSON
     # the class's name (BigDecimal(text))
     def __decimal(v)
       ds = @decimals
-      return v unless ds && ds.any? { |d| d.equal?(v) }
+      return v unless ds && ds.key?(v.object_id)
       dc = @decimal_class
       return dc.try_convert(v) if dc.respond_to?(:try_convert)
       # BigDecimal has no new: Kernel#BigDecimal, as json resolves it by name
@@ -303,10 +316,15 @@ module JSON
       rescue NameError => e
         raise ArgumentError, "can't get const #{path}: #{e}"
       end
+      # (json's test, with a Struct's class counted as answering json_create:
+      # see below)
+      struct = klass < Struct && Struct.respond_to?(:json_create)
+      creatable = klass.respond_to?(:json_creatable?) ? klass.json_creatable? : (klass.respond_to?(:json_create) || struct)
+      return v unless creatable
       return klass.json_create(v) if klass.respond_to?(:json_create)
       # json/add/struct's Struct.json_create, which a class Struct.new
       # makes does not inherit in spinel: the same `new(*v)` by its class
-      if klass < Struct && Struct.respond_to?(:json_create)
+      if struct
         return klass.new(*v["v"])
       end
       v
@@ -380,6 +398,22 @@ module JSON
     out = +""
     st.__emit(obj, out)
     out
+  end
+
+  # `x.to_json(arg)` and `x.to_json(*args)` outside this package come here
+  # (desugar_json_state_to_json), with the arguments as the call gave them.
+  # own lists the core classes the program reopens with a #to_json of its
+  # own (nil for none): their values call it, as CRuby dispatches, rather
+  # than json's walk. A program object's own #to_json takes the arguments as
+  # given; a core value's continues the State's walk (__to_json).
+  def self.__to_json_call(obj, own, *args) # :nodoc:
+    return obj.to_json(*args) if own && own.any? { |k| obj.is_a?(k) }
+    unless obj.instance_of?(Hash) || obj.instance_of?(Array) || obj.instance_of?(String) || obj.is_a?(Integer) ||
+           obj.is_a?(Float) || obj.nil? || obj == true || obj == false || obj.is_a?(Symbol) || obj.is_a?(Regexp)
+      return obj.to_json(*args).to_s if obj.respond_to?(:to_json)
+    end
+    raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..1)" if args.size > 1
+    __to_json(obj, args[0])
   end
 
   class State
@@ -464,10 +498,10 @@ module JSON
       @depth = d ? d.to_int : 0 if opts.key?(:depth)
       bl = opts[:buffer_initial_length]
       @buffer_initial_length = bl if bl.is_a?(Integer) && bl > 0
-      if opts.key?(:script_safe)
-        @script_safe = opts[:script_safe] ? true : false
-      elsif opts.key?(:escape_slash)
-        @script_safe = opts[:escape_slash] ? true : false
+      # script_safe and escape_slash are one setting, read in the options'
+      # order as json's generator does: the later of the two wins
+      if opts.key?(:script_safe) || opts.key?(:escape_slash)
+        opts.each { |k, v| @script_safe = v ? true : false if k == :script_safe || k == :escape_slash }
       end
       if opts.key?(:allow_duplicate_key)
         @allow_duplicate_key = opts[:allow_duplicate_key] ? true : false
@@ -543,8 +577,9 @@ module JSON
           u = @strict ? nil : JSON.__user_json(obj)
           out << (u || JSON.__escape(obj.to_s, __esc))
         end
-      elsif obj.is_a?(Regexp) && obj.respond_to?(:as_json)
-        # json/add/regexp's to_json is as_json.to_json(state); a reopened
+      elsif !@strict && obj.is_a?(Regexp) && obj.respond_to?(:as_json)
+        # (strict, as a Coder is, a Regexp is refused below, as json/add
+        # is not consulted there) json/add/regexp's to_json is as_json.to_json(state); a reopened
         # Regexp's #to_json called on a known Regexp is the compiler's
         # builtin, which drops the State, so its as_json is walked here
         __emit(obj.as_json, out)
@@ -589,6 +624,7 @@ module JSON
     # pair after object_nl and the indent; the closing brace on its own line
     # only when object_nl is set.
     def __hash(h, out)
+      __duplicate_keys(h) if @allow_duplicate_key == false
       depth = __enter
       if h.empty?
         @depth = depth - 1
@@ -615,6 +651,30 @@ module JSON
         out << ind * (depth - 1) unless ind.empty?
       end
       out << "}"
+    end
+
+    # allow_duplicate_key: false, as json's generator checks it: only a Hash
+    # whose keys are of more than one type (on_mixed_keys_hash), where two
+    # keys may write the same name
+    def __duplicate_keys(h)
+      first = nil
+      mixed = false
+      h.each_key do |k|
+        t = k.is_a?(String) ? String : k.is_a?(Symbol) ? Symbol : k.class
+        if first.nil?
+          first = t
+        elsif t != first
+          mixed = true
+          break
+        end
+      end
+      return unless mixed
+      seen = {}
+      h.each_key do |k|
+        ks = k.to_s
+        raise ::JSON::GeneratorError, "detected duplicate key #{ks.inspect} in #{h.inspect}" if seen[ks]
+        seen[ks] = true
+      end
     end
 
     # depth + 1, checked against max_nesting as json's increase_depth does

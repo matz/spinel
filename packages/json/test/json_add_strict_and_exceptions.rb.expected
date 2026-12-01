@@ -1,0 +1,5 @@
+"Regexp not allowed in JSON"
+"{\"json_class\":\"Regexp\",\"o\":0,\"s\":\"x\"}"
+"[\"app\"]"
+"\"app\""
+"[{\"json_class\":\"RuntimeError\",\"m\":\"y\",\"b\":null}]"

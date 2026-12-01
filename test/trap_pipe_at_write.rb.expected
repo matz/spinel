@@ -1,0 +1,8 @@
+trap
+Errno::EPIPE
+after syswrite
+trap
+Errno::EPIPE
+after write
+#<RuntimeError: boom>
+true

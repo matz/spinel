@@ -1055,6 +1055,7 @@ int definition_form_hooks(const char *form, int sg, const char **out) {
 const char METHOD_MISSING_NAME[] = "method_missing";
 int is_method_missing_method(const char *n) { return n && sp_streq(n, METHOD_MISSING_NAME); }
 const char RESPOND_TO_MISSING_NAME[] = "respond_to_missing?";
+int is_respond_to_missing_method(const char *n) { return n && sp_streq(n, RESPOND_TO_MISSING_NAME); }
 int is_method_missing_name(const char *n) {
   return n && (sp_streq(n, METHOD_MISSING_NAME) || sp_streq(n, RESPOND_TO_MISSING_NAME));
 }

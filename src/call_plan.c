@@ -15081,6 +15081,9 @@ int cplan_nil(Compiler *c, int id) {
   if (rt == TY_STRING && ty_str_typed_bang_flags(nm) && comp_ntype(c, id) != TY_ENUMERATOR &&
       !str_mut_var_recv(c, r) && !sb_shadowed_reader(c, r))
     return CN_NONE;
+  /* respond_to?'s own ask of respond_to_missing?, which ignores visibility (desugar_respond_to_missing), reaches
+     nil's private one, Object's: false (nil_answer_text) */
+  if (is_respond_to_missing_method(nm) && nt_ignore_visibility(nt, id)) return CN_ANSWER;
   return is_nil_method(nm) ? CN_ANSWER : CN_RAISE;
 }
 

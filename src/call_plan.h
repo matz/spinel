@@ -1685,7 +1685,8 @@ void pa_report(void);
 typedef enum {
   CN_NONE,     /* not nil here, a `&.` call, or a method the program gives nil */
   CN_RAISE,    /* nil has no such method: NoMethodError, after the operands */
-  CN_ANSWER,   /* nil has it (is_nil_method): NilClass answers, where its
+  CN_ANSWER,   /* nil has it (is_nil_method, or respond_to_missing? where the
+                  call ignores visibility): NilClass answers, where its
                   answer has the call's type (nil_answer_text); a call whose
                   answer has not is emitted as before, untested */
   CN_PROGRAM   /* the program gives nil the method (NilClass's or Object's,

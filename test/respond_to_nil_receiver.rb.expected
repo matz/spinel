@@ -1,0 +1,42 @@
+1 lit true
+1 miss false
+1 rand false
+1 rand all true
+1 zz all true
+1 to_a false
+1 str true
+1 computed true
+1 flag true
+1 cond 1
+1 two [true, true]
+1 stmt 3
+1 w true
+1 w miss false
+1 ivar true
+1 param true
+1 if :y
+1 plain rand all true
+1 plain puts all true
+1 plain init all true
+1 plain rand false
+2 lit false
+2 miss false
+2 rand false
+2 rand all true
+2 zz all false
+2 to_a true
+2 str false
+2 computed false
+2 flag false
+2 cond 2
+2 two [false, false]
+2 stmt 3
+2 w false
+2 w miss false
+2 ivar false
+2 param false
+2 if :n
+2 plain rand all true
+2 plain puts all true
+2 plain init all true
+2 plain rand false

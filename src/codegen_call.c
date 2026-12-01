@@ -31473,7 +31473,7 @@ static void emit_call_inner(Compiler *c, int id, Buf *b) {
 
 /* `require path` with one argument that is no String literal: its path is
    known only at run time (sp_require_computed) */
-static int require_is_computed(const NodeTable *nt, int id) {
+int require_is_computed(const NodeTable *nt, int id) {
   const char *cn = nt_str(nt, id, "name");
   if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0 || !cn || !sp_streq(cn, "require")) return 0;
   int ac = 0; const int *av = call_args(nt, id, &ac);

@@ -3309,6 +3309,7 @@ void emit_concurrency_raise(Compiler *c, const char *rtext, int argc, const int 
 /* Decode a CallNode's positional arguments: sets *argc and returns the argv
    array (NULL when the node has no arguments). Shared by the call emitters. */
 const int *call_args(const NodeTable *nt, int id, int *argc);
+int require_is_computed(const NodeTable *nt, int id);   /* codegen_call.c: a require whose feature is computed (codegen_call_kernel.c asks too) */
 void emit_required_features(Compiler *c, Buf *b);
 int poly_shl_root_slot(Compiler *c, int recv);   /* the boxed local/ivar a << chain starts at, or -1 */
 /* Emit `node` into a fresh buffer and return it (caller reads .p, frees it).

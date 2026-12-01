@@ -2236,6 +2236,11 @@ void ic_free(Compiler *c);   /* implicit_calls.c */
 void yvt_free(Compiler *c);  /* analyze_util.c */
 void ysa_free(void);         /* analyze_infer.c */
 void codegen_util_caches_free(const Compiler *c);  /* codegen_util.c */
+void codegen_caches_free(const Compiler *c);       /* codegen.c */
+void codegen_call_caches_free(const Compiler *c);  /* codegen_call.c */
+void codegen_poly_plan_caches_free(const Compiler *c); /* codegen_poly_plan.c */
+void analyze_cls_caches_free(const Compiler *c);   /* analyze_cls.c */
+void analyze_util_caches_free(const Compiler *c);  /* analyze_util.c */
 /* Is `name` one of the n strings in `list`? (0 for a NULL name) */
 int name_list_has(char **list, int n, const char *name);
 void comp_def_asked_add(Compiler *c, const char *name);   /* a fold answered a definition query of name (def_asked) */

@@ -36517,3 +36517,23 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   if (emit_or_take_back(c, id, b, emit_unresolved_call)) return;
   unsupported(c, id, "call");
 }
+
+void codegen_call_caches_free(const Compiler *c) {
+  if (!c) return;
+  for (int i = 0; i < bi_n; i++) free(bi_tab[i].name);
+  free(bi_tab); bi_tab = NULL; bi_n = bi_cap = 0;
+  if (g_sdefs_nt == c->nt) {
+    for (int i = 0; i < g_nsdefs; i++) { free(g_sdefs[i].cn); free(g_sdefs[i].name); }
+    free(g_sdefs); free(g_sdefs_head);
+    g_sdefs = NULL; g_sdefs_head = NULL;
+    g_nsdefs = g_csdefs = g_sdefs_nb = 0;
+    g_sdefs_nt = NULL; g_sdefs_count = 0; g_sdefs_version = 0;
+  }
+  if (pvr_c == c) {
+    free(pvr_name); pvr_name = NULL;
+    pvr_cap = 0; pvr_nclasses = -1; pvr_c = NULL;
+  }
+  if (plain_parsed_nt == c->nt) {
+    plain_parsed_nt = NULL; plain_parsed_unseen = 0;
+  }
+}

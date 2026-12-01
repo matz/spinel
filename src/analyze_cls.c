@@ -6344,3 +6344,9 @@ int cls_fact_unbounded(Compiler *c, int node) {
   }
   return 1;
 }
+
+void analyze_cls_caches_free(const Compiler *c) {
+  if (!c) return;
+  if (cfb_c == c) { free(cfb); cfb = NULL; cfb_c = NULL; cfb_n = 0; }
+  if (cfu_c == c) { free(cfu_req); cfu_req = NULL; cfu_c = NULL; cfu_n = cfu_nw = 0; }
+}

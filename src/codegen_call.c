@@ -5311,7 +5311,6 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     }
     else {
       emit_ctype(c, rt, hd); buf_printf(hd, " _t%d = ", tr);
-      size_t hat = hd->len;
       emit_expr(c, recv, hd);
       /* (the sequence that set the local the arms read: the receiver ran
          once, and this value only names it in a NoMethodError) */
@@ -8668,7 +8667,8 @@ int emit_poly_callable_prearm(Compiler *c, const char *name, int argc,
     int pass = pi == 0 ? 2 : pi == 1 ? 0 : 1;   /* nil (void), int, poly */
     const char *rty = pass == 2 ? "void" : (pass == 0) ? "sp_int" : "sp_RbVal";
     const char *bo = (pass == 0) ? boxopen : "";
-    buf_printf(&eb, pass == 2 ? "(((sp_BoundMethod *)_t%d.v.p)->legacy_ret == SP_BM_RET_NIL ? (" : pass == 0 ? "(((sp_BoundMethod *)_t%d.v.p)->legacy_ret != SP_BM_RET_POLY ? " : "", tv);
+    if (pass != 1)
+      buf_printf(&eb, pass == 2 ? "(((sp_BoundMethod *)_t%d.v.p)->legacy_ret == SP_BM_RET_NIL ? (" : "(((sp_BoundMethod *)_t%d.v.p)->legacy_ret != SP_BM_RET_POLY ? ", tv);
     buf_printf(&eb, "%s((%s (*)(void *", bo, rty);
     for (int k = 0; k < argc; k++) buf_printf(&eb, ", %s", aty);
     buf_printf(&eb, "))(uintptr_t)((sp_BoundMethod *)_t%d.v.p)->fn)((void *)((sp_BoundMethod *)_t%d.v.p)->self", tv, tv);
@@ -8681,7 +8681,8 @@ int emit_poly_callable_prearm(Compiler *c, const char *name, int argc,
     int pass = pi == 0 ? 2 : pi == 1 ? 0 : 1;   /* nil (void), int, poly */
     const char *rty = pass == 2 ? "void" : (pass == 0) ? "sp_int" : "sp_RbVal";
     const char *bo = (pass == 0) ? boxopen : "";
-    buf_printf(&eb, pass == 2 ? "(((sp_BoundMethod *)_t%d.v.p)->legacy_ret == SP_BM_RET_NIL ? (" : pass == 0 ? "(((sp_BoundMethod *)_t%d.v.p)->legacy_ret != SP_BM_RET_POLY ? " : "", tv);
+    if (pass != 1)
+      buf_printf(&eb, pass == 2 ? "(((sp_BoundMethod *)_t%d.v.p)->legacy_ret == SP_BM_RET_NIL ? (" : "(((sp_BoundMethod *)_t%d.v.p)->legacy_ret != SP_BM_RET_POLY ? ", tv);
     buf_printf(&eb, "%s((%s (*)(", bo, rty);
     for (int k = 0; k < argc; k++) buf_printf(&eb, "%s%s", k ? ", " : "", aty);
     if (argc == 0) buf_puts(&eb, "void");
@@ -8884,7 +8885,7 @@ static int emit_poly_str_prearm(Compiler *c, int id, int recv, const char *name,
   { char seen[48];
     snprintf(seen, sizeof seen, "if (sp_rbval_is_string(_t%d))", tv);
     if (b->p && strstr(b->p, seen)) return 0; }
-  int slot = view_bind_temp(recv, tv);
+  view_bind_temp(recv, tv);
   int pa_kept = 0;
   /* Only an argument that can RUN something needs the hoisted temp: a literal
      re-emits identically, and for a pattern argument the emitter needs the
@@ -8893,7 +8894,7 @@ static int emit_poly_str_prearm(Compiler *c, int id, int recv, const char *name,
   int nov = 0;
   for (int a = 0; a < argc; a++) {
     if (!subtree_has_side_effect(c, argv[a])) continue;
-    int as = bind_poly_arg_temp(c, argv[a], atmp_ty[a], atmp[a]); nov++;
+    bind_poly_arg_temp(c, argv[a], atmp_ty[a], atmp[a]); nov++;
   }
   /* the result slot's form, as the dispatch seeded it: an Integer / Float
      answer that can be nil is held as the oint */
@@ -9278,7 +9279,7 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
     /* (a temp that holds the argument's handle: the arm's String reads are
        that handle's String, its handle reads the handle itself) */
     if (atmp_ty[a] == TY_STRBUF) { ran_first_bind_read(argv[a], atmp[a]); continue; }
-    int as = bind_poly_arg_temp(c, argv[a], atmp_ty[a], atmp[a]);
+    bind_poly_arg_temp(c, argv[a], atmp_ty[a], atmp[a]);
   }
   int va = view_push_arm(id, g_prbd_skip, 1);
   int vw = view_push(c, id, bt);
@@ -11265,16 +11266,14 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
     PolySpecials0 ps;
     poly_specials0(c, id, name, &ps);
     int is_lengthlike = ps.lengthlike;
-    int is_empty = ps.empty;
     int is_class_named = ps.class_named;
     int is_class_reflect = ps.class_reflect;
-    int is_cls_members = ps.cls_members;
     int is_pred = ps.pred;
     int is_ostruct = ps.ostruct;
     int is_io_rewind = ps.io_rewind;
     int is_poly_to_a = ps.poly_to_a;
     int is_poly_to_h = ps.poly_to_h;
-    int ncand = ps.ncand, ncall_arm = ps.ncall_arm;
+    int ncand = ps.ncand;
     /* The builtin emitters stand down for a name any reachable user class
        owns, and they do it by NAME: user_defines_or_reads takes no arity.
        This gate asked whether a user class is a candidate AT THIS CALL
@@ -11411,13 +11410,8 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
     int is_arr_index = ps.arr_index;
     int is_push = ps.push;
     int is_unshift = ps.unshift;
-    int is_strdel = ps.strdel;
-    int is_strpart = ps.strpart;
     int is_strsetop_n = ps.strsetop_n;
-    int is_pstore = ps.pstore;
-    int is_strsplit = ps.strsplit;
     int is_pred = ps.pred;
-    int is_strencode = ps.strencode;
     int is_strftime = ps.strftime;
     int is_pmerge = ps.pmerge;
     int is_pjoin = ps.pjoin;
@@ -11455,8 +11449,8 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
       int splat_a = -1, splat_last = 0;
       poly_specials_n_splat(c, argv, &ps, &splat_a, &splat_last);
       is_unshift = ps.unshift; is_index = ps.index; is_fetch = ps.fetch; is_include = ps.include;
-      is_intersect = ps.intersect; is_arr_index = ps.arr_index; is_strdel = ps.strdel;
-      is_strpart = ps.strpart; is_strsplit = ps.strsplit; is_pred = ps.pred; is_strftime = ps.strftime;
+      is_intersect = ps.intersect; is_arr_index = ps.arr_index;
+      is_pred = ps.pred; is_strftime = ps.strftime;
       is_cover = ps.cover; is_gcdlcm = ps.gcdlcm; is_pfirstn = ps.pfirstn;
       Repr rr = repr_of(c, id);
       TyKind ret = rr.as_ty;
@@ -19554,7 +19548,7 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
     int acls = ty_object_class(a0);
     MethodLookup ml = { .def_class = -1 };
     MethodLookup coerce_ml = { .def_class = -1 };
-    int coerce_mi = cplan_implied_target(c, id, argv[0], acls, "coerce", CIT_TABLE, &coerce_ml), coerce_def = coerce_ml.def_class;
+    int coerce_mi = cplan_implied_target(c, id, argv[0], acls, "coerce", CIT_TABLE, &coerce_ml);
     int op_mi = call_target(c, id, acls, name, 0, &ml);
     if (coerce_mi >= 0 && op_mi >= 0) {
       int tp = ++g_tmp;
@@ -25408,7 +25402,7 @@ int call_on_builtin_class_missing(Compiler *c, int id) {
    the rest stayed in the arms and ran after the ones hoisted, a `**` operand
    among them. A hoisted value reads as the boxed temp it is through a view
    of its node as poly. Each override's binding slot and its view (or -1)
-   go to *sv/*vw, which unhoist_dispatch_args undoes and frees; the count
+   go to *sv / *vw, which unhoist_dispatch_args undoes and frees; the count
    is returned. */
 /* Set by a dispatch over many classes: a plain read or a literal is
    hoisted too, so the arms read only temps and one function can hold them
@@ -26732,7 +26726,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
           Buf eb2; memset(&eb2, 0, sizeof eb2);
           if (g_cls_value_recv != recv) {
             argov_reserve();   /* past the hoisted arguments, however many */
-            int slot2 = view_bind_temp(recv, tv);
+            view_bind_temp(recv, tv);
             int sv2 = g_cls_tag_skip;
             g_cls_tag_skip = id;
             /* (Array#at kept by name for a class method `at`) */
@@ -36423,7 +36417,6 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
 
   TyKind rt = recv >= 0 ? comp_ntype(c, recv) : TY_UNKNOWN;
   TyKind a0 = argc >= 1 ? comp_ntype(c, argv[0]) : TY_UNKNOWN;
-  TyKind res = repr_of(c, id).as_ty;
 
   if (emit_call_regexp_arms(c, id, b, nt, name, recv, argc, argv, rt, a0)) return;
 

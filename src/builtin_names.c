@@ -2476,7 +2476,6 @@ int builtin_class_id_answers(int id, const char *m, int cmeth) {
 }
 
 #include "builtin_method_tables.inc"
-static int bmt_cmp(const void *k, const void *e) { return strcmp((const char *)k, ((const BuiltinMethodTable *)e)->name); }
 typedef struct {
   const char *name;
   unsigned hash;

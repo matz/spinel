@@ -3433,7 +3433,6 @@ int comp_sg_reader_candidates(Compiler *c, int call_id, int *out, int max) {
   if (recv < 0) return 0;
   NodeKind rk = nt_kind(nt, recv);
   if (!nt_is_const_ref_kind(rk)) return 0;
-  const char *rn = key_name(c, recv);
   int ci = const_node_class_index(c, recv);
   if (ci < 0 || !comp_is_sg_reader(&c->classes[ci], nm)) return 0;
   return comp_sg_const_candidates(c, ci, nm, out, max);

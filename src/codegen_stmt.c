@@ -483,7 +483,8 @@ void emit_p_one(Compiler *c, int arg, Buf *b, int indent) {
          _r >= 0 && nt_kind(c->nt, _r) == NK_ConstantReadNode &&
          nt_str(c->nt, _r, "name") && sp_streq(nt_str(c->nt, _r, "name"), "Array"); }) &&
       ({ int _a = nt_ref(c->nt, arg, "arguments"); int _n = 0;
-         if (_a >= 0) nt_arr(c->nt, _a, "arguments", &_n); _n == 0; })) {
+         if (_a >= 0) nt_arr(c->nt, _a, "arguments", &_n);
+         _n == 0; })) {
     emit_indent(b, indent);
     /* (the program's own Array#inspect prints it, as for any Array) */
     if (array_user_inspect_mi(c) >= 0)
@@ -2577,7 +2578,6 @@ void emit_exc_message_idbox(Compiler *c, int v, Buf *b) {
       /* (this arm runs for what is no exception: its to_s is a String of
          its own, no copy of one the rule shares, and its #message the read
          the call makes) */
-      size_t arm_at = b->len;
       emit_boxed(c, v, b);
     }
     g_conv_hold = hold;
@@ -3041,7 +3041,6 @@ int emit_strbuf_route(Compiler *c, int v, Buf *b) {
   }
   if (repr_of(c, x).kind == RK_BOXED) {
     int t = ++g_tmp;
-    size_t guard_at = b->len;
     buf_puts(b, "({ ");
     t = hold_operand(c, x, TY_POLY, 0, t, 1, " ", b);
     int native = repr_native_call_handle(c, v);
@@ -3955,7 +3954,6 @@ static void emit_bang_held_open(Compiler *c, int v, int th, const char *href, in
   /* (nil has a tap and an itself of its own: they answer nil) */
   int check = !nonnil && !bang_held_nil_passes(c, v);
   buf_puts(b, "({ ");
-  size_t at = hb->len;
   if (hb != b) emit_indent(hb, g_indent);
   const char *raise = " if (SP_UNLIKELY(!_t%d)) sp_nil_recv_raise(\"%s\");";
   buf_printf(hb, "sp_String *_t%d = SP_STR_HDL(%s);", th, href);   /* (one representation: the text of either face) */
@@ -4457,7 +4455,6 @@ void strbuf_hold_slot(Compiler *c, int v, int r, Buf *sb) {
   if (rk == NK_LocalVariableReadNode && !read_rebound_by(c, r, nt_ref(nt, v, "arguments")) && !read_rebound_by(c, r, blk))
     return;
   int th = ++g_tmp;
-  size_t at = g_pre->len;
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n", th, sb->p ? sb->p : "NULL", th);
   sb->len = 0;
@@ -4646,7 +4643,6 @@ int emit_bang_self_handle(Compiler *c, int v, Buf *b) {
      ran_first_handle): it is that handle, never run again */
   int held = strbuf_bang_self_local(c, v) ? ran_first_handle(v) : -1;
   if (held >= 0) { buf_printf(b, "_t%d", held); return 1; }
-  size_t at = b->len;
   int done = emit_bang_self_handle_1(c, v, b);
   /* the answer is the receiver's handle (the bang's own bytes only say
      whether it answered nil): what the receiver's reads fed is written back
@@ -13375,7 +13371,6 @@ void hcv_alias_drop(int mark) {
    own, which each pass binds anew)? *d names its element pointer. An
    iterator's own walk asks this of its receiver and operands. */
 int hc_cob_entry_of(Compiler *c, int recv, char *d, size_t cap) {
-  const NodeTable *nt = c->nt;
   HcVer *v = g_hcv;
   if (!v || g_hc_cob_off || recv < 0) return 0;
   TyKind rt = repr_of(c, recv).as_ty;
@@ -20363,7 +20358,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
   int ln = 0;
   const int *lefts = nt_arr(nt, id, "lefts", &ln);
   int value = nt_ref(nt, id, "value");
-  char iv_lhs[320]; HolderRef iv_h;   /* an ivar target's home (masgn_ivar_home) */
+  HolderRef iv_h;   /* an ivar target's home (masgn_ivar_home) */
   const char *vty = nt_type(nt, value);
   NodeKind vk = nt_kind(nt, value);
   /* `r, w = IO.pipe` -> make a pipe, bind both ends as IO handles. */
@@ -20864,7 +20859,6 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
         const char *k = (recv_t == TY_POLY_ARRAY) ? "Poly" : array_kind(recv_t);
         if (!k) k = "Int";
         /* (a String Array holds the handle: its `_e` store takes the value's) */
-        int sh = recv_t != TY_POLY_ARRAY && typed_elem_held(recv_t) == TY_STRBUF;
         emit_elem_entry(b, 0, recv_t, k, "set", nil_store_sfx(c, k, els[i])); buf_puts(b, "(");
         emit_node_or_tmp(c, recv_id, ttr[i], b); buf_puts(b, ", ");
         /* the index slot is an sp_int; a POLY index (a widened local, #4204)
@@ -21783,11 +21777,11 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     if (sc < 0 && g_class_body_id >= 0) sc = g_class_body_id;
     if (sc < 0) sc = c->toplevel_class;
     TyKind ivt = TY_INT;
-    int iv_nullable = 0, iv_elems_handle = 0;
+    int iv_elems_handle = 0;
     if (sc >= 0) {
       int iv = comp_ivar_index(&c->classes[sc], nm);
       if (iv >= 0) {
-        ivt = c->classes[sc].ivar_types[iv]; iv_nullable = c->classes[sc].ivar_nullable_int[iv];
+        ivt = c->classes[sc].ivar_types[iv];
         iv_elems_handle = repr_of_ivar(c, sc, iv).elems_handle;
       }
     }
@@ -22070,10 +22064,9 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     if (sc < 0 && g_class_body_id >= 0) sc = g_class_body_id;
     if (sc < 0 && g_ie_class_id < 0) sc = c->toplevel_class;
     TyKind vt = TY_UNKNOWN;
-    int vnil = 0;
     if (sc >= 0) {
       int iv = comp_ivar_index(&c->classes[sc], nm);
-      if (iv >= 0) { vt = c->classes[sc].ivar_types[iv]; vnil = c->classes[sc].ivar_nullable_int[iv]; }
+      if (iv >= 0) vt = c->classes[sc].ivar_types[iv];
     }
     char ref[300];
     Scope *cs = comp_scope_of(c, id);
@@ -25618,7 +25611,6 @@ int emit_top_stmts(Compiler *c, int id, Buf *b, int indent, size_t *cuts) {
   const int *body = nt_arr(c->nt, id, "body", &n);
   for (int k = 0; k < n; k++) {
     g_stmt_cur = body[k]; g_stmt_prev = k ? body[k - 1] : -1;
-    size_t from = b->len;
     emit_stmt_or_defer(c, body[k], b, indent);
     /* main_body_split cuts by these offsets and sizes the parts by them: a
        statement's marks go before its end is noted */
@@ -26632,14 +26624,14 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
   if ((rt == TY_STRING || rt == TY_STRBUF) && argc >= 1) {
     int assignable2 = str_mut_recv_assignable(c, recv);
     if (sb_shadowed_reader(c, recv)) assignable2 = 1;   /* the reader shim's shadow */
-    const char *abase = NULL, *abang = NULL;
+    const char *abase = NULL;
     /* gsub!(pattern) with no block edits nothing: it is an Enumerator, an
        expression like any other */
     if (sp_streq(name, "gsub!") && argc == 1 && nt_ref(nt, id, "block") < 0) return 0;
-    if      (sp_streq(name, "gsub!"))   { abase = "gsub";   abang = "gsub!"; }
-    else if (sp_streq(name, "sub!"))    { abase = "sub";    abang = "sub!"; }
-    else if (sp_streq(name, "tr!"))     { abase = "tr";     abang = "tr!"; }
-    else if (sp_streq(name, "delete!")) { abase = "delete"; abang = "delete!"; }
+    if      (sp_streq(name, "gsub!"))   abase = "gsub";
+    else if (sp_streq(name, "sub!"))    abase = "sub";
+    else if (sp_streq(name, "tr!"))     abase = "tr";
+    else if (sp_streq(name, "delete!")) abase = "delete";
     if (abase) {
       /* shared-mutable local: transform + replace the buffer in place (#3227) */
       Buf srefA; memset(&srefA, 0, sizeof srefA);
@@ -26654,7 +26646,6 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
         buf_printf(b, "{ sp_String *_t%d = SP_STR_HDL(%s); sp_String_set_bin%s(_t%d, ",
                    tbA, srefA.p, sub_enc ? "_enc" : "", tbA);
         free(srefA.p);
-        size_t wb_at = b->len;
         emit_expr(c, id, b);
         /* the transform reads the handle's bytes; set_bin takes its answer back */
         buf_puts(b, "); }\n");

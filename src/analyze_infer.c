@@ -8176,7 +8176,7 @@ static int infer_indexed_each_terminal(Compiler *c, int id, const NodeTable *nt,
       }
       int blk = nt_ref(nt, id, "block");
       int body = blk >= 0 ? nt_ref(nt, blk, "body") : -1;
-      int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+      int bn = 0; if (body >= 0) nt_arr(nt, body, "body", &bn);
       /* The codegen path only handles the |v, i| two-param block form; gate the
          result type on it so single-param forms fall to their normal rules. */
       int two_param = blk >= 0 && !block_param_is_multi(c, blk, 0) &&
@@ -12184,16 +12184,8 @@ static TyKind infer_array_literal(Compiler *c, int id) {
                                             c->arr_want[id] == TY_FLOAT_ARRAY_ARRAY))
       return c->arr_want[id];
     TyKind e = TY_UNKNOWN;
-    /* --share-strings: whether every element is a String and one is a
-       handle (strh_has), for the String handle Array form below */
-    int strh_all = 1, strh_has = 0;
     for (int k = 0; k < n; k++) {
       TyKind et = infer_type(c, els[k]);
-      /* (a splat is the type of its Array's elements, but it spreads them:
-         the handle form pushes it as one element) */
-      if (nt_kind(nt, els[k]) == NK_SplatNode) strh_all = 0;
-      if (et == TY_STRBUF) strh_has = 1;
-      else if (et != TY_STRING) strh_all = 0;
       /* A nested container literal whose own type is still open (an empty
          `[]` / `{}` element) is a non-scalar value all the same: treat it as
          poly, exactly like the HashNode arm below does for `{}`. Otherwise

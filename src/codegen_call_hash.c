@@ -714,7 +714,6 @@ int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b) {
 int emit_op_hash_merge_bang_many(Compiler *c, const BopCtx *x, Buf *b) {
   int recv = x->recv;
   TyKind rt = x->rt;
-  const char *hn = ty_hash_cname(rt);
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
   if (rt == TY_POLY_POLY_HASH) return 0;

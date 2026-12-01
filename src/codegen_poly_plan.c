@@ -2546,7 +2546,7 @@ void emit_poly_cases0(Compiler *c, int id, int recv, const char *name, const Pol
   if (argc == 0 && ret == TY_POLY && nt_ref(nt, id, "block") < 0 &&
       poly_container_read_p(name) && g_pd_skip != id &&
       g_n_argov < MAX_ARG_OVERRIDE) {
-    int slot9 = view_bind_temp(recv, tv);
+    view_bind_temp(recv, tv);
     int va = view_push_arm(id, g_prbd_skip, 1);
     /* The builtin surface reads the node's own type to pick its shape, and
        this node was widened to poly to hold both answers. Restore the

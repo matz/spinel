@@ -2493,8 +2493,6 @@ static void cbi_lower_op_writes(NodeTable *nt, int node);
 static int ma_def(NodeTable *nt, const char *name, int self_recv, int with_val, int body_stmt, long long line);
 static int ha_call(NodeTable *nt, const char *m, const char *key, int with_val, long long line);
 static void hiv_call_into(NodeTable *nt, int id, const char *m, const char *iv, int val) {
-  long long line = nt_int(nt, id, "node_line", 0);
-  int file = nt_int(nt, id, "node_file", 0);
   char key[300];
   snprintf(key, sizeof key, "__attr_%s", iv[0] == '@' ? iv + 1 : iv);
   int sym = nt_new_node(nt, "SymbolNode");
@@ -4681,7 +4679,7 @@ int desugar_mutator_receiver_value(Compiler *c) {
       }
     }
     int base = nt->count;
-    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+    long long line = nt_int(nt, id, "node_line", 0);
     /* the call without its receiver and arguments, copied once per path */
     nt_node_set_ref(nt, id, "receiver", -1);
     nt_node_set_ref(nt, id, "arguments", -1);
@@ -10558,8 +10556,7 @@ int desugar_respond_to_flag(Compiler *c) {
     int body = nt_new_node(nt, "StatementsNode");
     nt_node_set_arr(nt, body, "body", stm, sn);
     /* the node keeps its id, line and file: the parentheses */
-    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0),
-              col = nt_int(nt, id, "node_col", 0);
+    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
     nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", body);
     comp_grow_node_arrays(c);
@@ -18066,8 +18063,6 @@ static void cdef_method_name(NodeTable *nt, int id, const char *base) {
   if (nm && (sp_streq(nm, "define_method") || sp_streq(nm, "define_singleton_method"))) return;
   if (nm && sp_streq(nm, "__method__") && nt_ref(nt, id, "receiver") < 0 &&
       nt_ref(nt, id, "arguments") < 0 && nt_ref(nt, id, "block") < 0) {
-    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0),
-              col = nt_int(nt, id, "node_col", 0);
     nt_node_reset_keep_loc(nt, id, "SymbolNode");
     nt_node_set_str(nt, id, "value", base);
     return;
@@ -18085,8 +18080,6 @@ static void cdef_method_name(NodeTable *nt, int id, const char *base) {
    (feature_limit, "cond_def_reflect"). The lists of methods are asked of
    the receiver's chain by the call plan (ver_list_held). */
 static void cdef_refuse(NodeTable *nt, int id, const char *flag) {
-  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0),
-            col = nt_int(nt, id, "node_col", 0);
   int args = nt_new_node(nt, "ArgumentsNode");
   int ex = nt_new_node(nt, "ConstantReadNode");
   int msg = nt_new_node(nt, "StringNode");
@@ -21540,7 +21533,7 @@ int desugar_builtin_enum_calls(Compiler *c) {
          (__r = recv; __r.is_a?(K) ? __r.m(args) { } : __enum_m(__r, args) { })
        over the classes that define it, the block copied for the second arm.
        Without such a class the call is rewritten in place. */
-    int ndef = 0, nown = 0;   /* nown: the classes that define the name */
+    int ndef = 0;
     /* the name the call was written with, where the pre-pass renamed it
        (detect to find): the one a class's own method or reader answers */
     const char *qn = nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : name;
@@ -21560,7 +21553,6 @@ int desugar_builtin_enum_calls(Compiler *c) {
         if (!defines && (in_copy || !class_lacks_enumerable(c, id, k))) continue;
         exact[ndef] = !defines;
         defcls[ndef++] = k;
-        nown += defines;
       }
     }
     /* `v&.m { }`: the receiver is bound once and a nil answers nil, the
@@ -23032,8 +23024,6 @@ int desugar_recursive_param_defaults_at(Compiler *c, LowerCtx *lc, int id) {
 
     /* the default's own node becomes the call to the helper */
     int v = ds[i].val;
-    long long vl = nt_int(nt, v, "node_line", 0), vf = nt_int(nt, v, "node_file", 0),
-              vc = nt_int(nt, v, "node_col", 0);
     nt_subtree_blank(nt, v);
     nt_node_reset_keep_loc(nt, v, "CallNode");
     nt_node_set_str(nt, v, "name", hname);
@@ -23310,7 +23300,6 @@ static int bs_bind_dynamic(BsB *b, const BsShape *s, const char *ary, int copy_d
   for (int i = 0; i < s->P; i++)
     out[n++] = bs_write_of(b, s->pre[i], bs_index(b, ary, i));
   for (int j = 0; j < s->O; j++) {
-    const char *on = nt_str(nt, s->opt[j], "name");
     int t = bs_write_of(b, s->opt[j], bs_index(b, ary, s->P + j));
     int e = bs_write_of(b, s->opt[j], bs_default(b, s, j, copy_defaults));
     out[n++] = bs_if(b, bs_len_gt(b, ary, s->P + s->Q + j), &t, 1, &e, 1);
@@ -23329,7 +23318,6 @@ static int bs_bind_dynamic(BsB *b, const BsShape *s, const char *ary, int copy_d
   /* the posts take the last values once the pre-requireds are covered, and
      the ones right after them otherwise */
   for (int k = 0; k < s->Q; k++) {
-    const char *qn = nt_str(nt, s->post[k], "name");
     int t = bs_write_of(b, s->post[k], bs_index(b, ary, k - s->Q));
     int e = bs_write_of(b, s->post[k], bs_index(b, ary, s->P + k));
     out[n++] = bs_if(b, bs_len_gt(b, ary, s->P + s->Q), &t, 1, &e, 1);
@@ -25694,8 +25682,6 @@ static int alias_rewrite_stmt(NodeTable *nt, const char *cls, int body, int k, i
   char nwc[256], odc[256], hid[300];
   snprintf(nwc, sizeof nwc, "%s", nw); snprintf(odc, sizeof odc, "%s", od);
   snprintf(hid, sizeof hid, "%s#inherited", nwc);
-  long long line = nt_int(nt, s, "node_line", 0), file = nt_int(nt, s, "node_file", 0),
-            col = nt_int(nt, s, "node_col", 0);
   nt_node_reset_keep_loc(nt, s, "AliasMethodNode");
   int ns = fwd_new_node_like(nt, s, "SymbolNode"), os = fwd_new_node_like(nt, s, "SymbolNode");
   nt_node_set_str(nt, ns, "value", hid);
@@ -38253,7 +38239,7 @@ int sce_walk_frame(Compiler *c, HostStep *h, int frame) {
   const char *pass = nt_set_pass(nt, "desugar_static_class_eval");
   sce_where = SCE_WALK;
   for (int i = 0;; i++) {
-    int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
+    int bn = 0; nt_arr(nt, body, "body", &bn);
     if (i >= bn) break;
     int ch = 0;
     int n = sce_body(c, h, frame, body, i, 1, ls ? ls : "", NULL, &ch);

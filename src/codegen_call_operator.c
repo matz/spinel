@@ -23,8 +23,6 @@ static void oint_unwrap_open(Compiler *c, int id, TyKind t, Buf *b) { if (oint_u
 static void oint_unwrap_close(Compiler *c, int id, Buf *b) { if (oint_unwrap_wanted(c, id)) buf_puts(b, ")"); }
 /* A plain answer where the call's consumer wants its oint form (the
    analysis marks the call nullable): wrapped as never nil. */
-static void oint_lift_open(Compiler *c, int id, TyKind t, Buf *b) { if (node_is_oint(c, id)) buf_printf(b, "%s(", oint_of(t)); }
-static void oint_lift_close(Compiler *c, int id, Buf *b) { if (node_is_oint(c, id)) buf_puts(b, ")"); }
 
 /* The receiver of an Integer bit operator. For a shift, an Integer slot
    that can hold nil (cmp_operand_may_be_nil) is tested first: nil has no
@@ -1444,7 +1442,6 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
      call is the general dispatch's (kind_query_to_dispatch) */
   if (recv >= 0 && rt == TY_POLY && argc == 1 &&
       is_kind_query(name) && !kind_query_to_dispatch(c, id, name, rt)) {
-    const char *cty = nt_type(nt, argv[0]);
     char cnq[192];
     const char *cn = isa_match_class_name(c, argv[0], cnq, sizeof cnq);
     if (cn) {

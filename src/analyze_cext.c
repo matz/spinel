@@ -135,7 +135,7 @@ void desugar_cext_decls(Compiler *c) {
         buf_puts(&b, "\nend\n");
       } else if (sp_streq(name, "__cext_method")) {
         need(c, site, ac, 6);
-        const char *cn = text(c, site, av[0]), *mn = text(c, site, av[1]);
+        const char *cn = text(c, site, av[0]); (void)text(c, site, av[1]);
         const char *scope = text(c, site, av[2]), *vis = text(c, site, av[3]);
         arity = (int)integer(c, site, av[4]); slot = (int)integer(c, site, av[5]);
         if (arity < -2 || arity > 15 || slot != c->cext_extensions[ext].slots++)

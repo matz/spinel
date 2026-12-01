@@ -613,7 +613,6 @@ int emit_hash_collect_expr(Compiler *c, int id, Buf *b) {
     g_hbe_want_oint = 0;
     int vb_o = g_hbe_oint; g_hbe_oint = 0;
     emit_indent(g_pre, g_indent + 1);
-    TyKind vtt = rr.val;
     /* Ruby truthiness on the block's value. A boxed one -- the block calls a
        Proc held as the hash value, so its result is only known at run time --
        is a struct, and `!(struct)` does not compile at all (#3426). Read from

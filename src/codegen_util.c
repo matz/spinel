@@ -7657,8 +7657,11 @@ int scope_is_shadowed(Compiler *c, int s) {
 void codegen_util_caches_free(const Compiler *c) {
   if (!c) return;
   if (sn_nt == c->nt) {
-    free(sn_off); free(sn_ids); free(sn_off_prev); free(sn_ids_prev);
-    sn_off = sn_ids = sn_off_prev = sn_ids_prev = NULL;
+    for (int i = 0; i < sn_nret; i++) free(sn_ret[i]);
+    free(sn_ret); sn_ret = NULL; sn_nret = sn_cret = 0;
+    if (sn_lists) for (int si = 0; si < sn_nscopes; si++) free(sn_lists[si]);
+    free(sn_lists); free(sn_len); free(sn_cap);
+    sn_lists = NULL; sn_len = sn_cap = NULL;
     sn_nt = NULL; sn_count = sn_nscopes = -1;
   }
   if (bo_nt == c->nt) {

@@ -481,8 +481,67 @@ static void fx_run_begin_blocks(FxFrame *top, const pm_statements_node_t *stmts)
 /* Runs the top level of a source, as a program of its own. A return at
    its top level ends the file. The first main program sets
    TOPLEVEL_BINDING to its scope. */
+#ifdef FX_KERNEL_SOURCES
+static void fx_fill_run(const FxSource *s) {
+  SP_GC_SAVE();
+  const pm_program_node_t *prog = (const pm_program_node_t *)s->root;
+  FX_FRAME(top, &prog->locals, L.main, L.object);
+  fx_frame_tag(&top, FX_TR_TOP, NULL, NULL, NULL, 0, 1);
+  fx_eval_stmts(&top, prog->statements);
+}
+
+/* The fill of the kernel (walk.c): each source file of the kernel runs
+   once in fill mode, before the main program. A file that is not there,
+   or that does not parse, is left out: the methods that the table does
+   not have stay undefined. With FLUXPINEL_FILLS in the environment, the
+   binary prints the list of the fill and exits; `xpin build` reads it
+   (lib/fluxpinel/xpin/build.rb). A line is
+   KIND WRITES CLASS NAME FILE LINE, with tabs: KIND is i (an instance
+   method), s (a method of the class) or n (an initialize of a class that
+   the interpreter cannot make), and WRITES is 1 for a method that writes
+   an ivar. */
+static void fx_fill_kernel(void) {
+  static int done;
+  if (done) return;
+  done = 1;
+  for (const char *const *f = fx_kernel_sources; *f; f++) {
+    size_t len;
+    char *buf = fx_read_file(*f, &len);
+    if (!buf) continue;
+    FxSource *s;
+    if (fx_parse(*f, *f, buf, len, &s)) continue;
+    s->file = 1;
+    const int depth = fx_fs()->depth;
+    fx_fill = 1;
+    FX_TRY_PUSH();
+    if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+      fx_fill_run(s);
+      sp_exc_top--;
+      fx_fill = 0;
+    } else {
+      fx_fill = 0;
+      FX_TRY_LANDED(depth);
+      if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+      (void)fx_caught();
+      fprintf(stderr, "fluxpinel: the fill of %s stopped at an exception\n", *f);
+    }
+    L.ctl = FX_CTL_NONE;
+  }
+  if (getenv("FLUXPINEL_FILLS")) {
+    for (int i = 0; i < fx_nfills; i++)
+      printf("%c\t%d\t%s\t%s\t%s\t%d\n", fx_fills[i].kind, fx_fills[i].writes, fx_fills[i].cls, fx_fills[i].name,
+             fx_fills[i].file, fx_fills[i].line);
+    fflush(stdout);
+    _exit(0);
+  }
+}
+#endif
+
 static sp_RbVal fx_run_source_as(const FxSource *s, int main) {
   static int toplevel;
+#ifdef FX_KERNEL_SOURCES
+  if (main) fx_fill_kernel();
+#endif
   SP_GC_SAVE();
   const pm_program_node_t *prog = (const pm_program_node_t *)s->root;
   FX_FRAME(top, &prog->locals, L.main, L.object);

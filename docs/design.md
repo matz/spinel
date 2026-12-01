@@ -798,7 +798,7 @@ The binary has four names. The last part of `argv[0]` picks the behavior
 - The table `fx_xpin_cmds` holds the subcommands. A row with no function
   keeps the name of a subcommand that Fluxpinel does not have: it prints
   one line on stderr and exits with status 2. A row with `fx_xpin_ruby`
-  is a Ruby program (sections 3.3.15 to 3.3.18).
+  is a Ruby program (sections 3.3.15 to 3.3.19).
 - A host build with `KERNEL_MAIN` reads no name and no subcommand: all
   its arguments go to the entry.
 - `make` makes `build/ruby`, `build/irb` and `build/xpin` as links to
@@ -1155,7 +1155,12 @@ stops the next one (`lib/fluxpinel/xpin/check.rb`). It makes no binary.
   (step 1), `aot` (step 2), `main` (step 4). Step 3 has no setting of
   its own.
 - **The files of the native part.** The `#line` directives of the C name
-  them. A file of the kit (`kernel/fluxpinel.rb`) is not in the list.
+  them. The list has the files of the project and of its packages. A
+  library of spinel (`builtins/enumerable.rb`) or a file of the kit
+  (`kernel/fluxpinel.rb`) is in the C too, and is not in the list or in
+  the counts.
+- **The methods that the interpreter runs.** The check prints the list
+  of the last build (section 3.3.19), and tells when that build is old.
 - **A place that spinel refuses.** The line is `FILE:LINE: cause`. The
   text of spinel after `: node` is for the developers of spinel, and the
   check drops it.
@@ -1175,6 +1180,61 @@ stops the next one (`lib/fluxpinel/xpin/check.rb`). It makes no binary.
   `aot`. It is the check of a file before it goes into the native part.
 - **The status.** It is 1 when spinel refuses a place or does not read a
   file.
+
+### 3.3.19 The fill of the kernel
+
+The interpreter of a binary calls a method of a native class through the
+table of `--ext-class` (section 3.6). The table does not serve each
+method:
+
+- A method with an optional keyword parameter has no row.
+- A method whose keyword parameters are all required has a row, and the
+  row takes the keywords as one positional Hash.
+- A private method has no row.
+
+A binary of `xpin build` fills these in. Its interpreter defines each
+such method from the source, and runs it on the native object.
+
+- **Fill mode.** Before the main program, the binary reads each file of
+  `fx_kernel_sources` once more (`fx_fill_kernel`, `src/load.c`). In fill
+  mode, the statements of the top level and of a class body do only
+  this (`fx_fill_stmts`, `src/walk.c`):
+  - A `class`, a `module` or a `class << self` enters a class that the
+    kernel has. Fill mode makes no class.
+  - A `def` defines the method when the table does not serve it.
+  - `private`, `public`, `protected` and `module_function` take effect,
+    with no argument, with a `def`, or with the names of filled methods.
+- **What fill mode does not run.** Each other statement has its effect
+  in the kernel already: a constant, an `attr_reader`, a `require`, a
+  call at the top level. A second run in the interpreter would repeat
+  it.
+- **What a filled method does.** It calls the native methods of the
+  object through the table, and other filled methods. It reads an
+  instance variable through the table of the default `inspect`
+  (section 5.1).
+- **A write of an instance variable.** The interpreter has no conversion
+  to the C type of the field. A write on a native object raises
+  `NotImplementedError`. A filled method that writes one is in the list
+  with a note.
+- **`initialize` with a keyword parameter.** `new` of the class has no
+  row that works, so the interpreter cannot make an object of the class.
+  Native code makes one as before. The list has a line for the class.
+- **Two copies of a private method.** Native code calls the native
+  copy. A filled method calls the copy of the interpreter. The source is
+  the same.
+- **The files at run time.** The fill reads the source files, so they
+  must be there when the binary runs. A file that is not there is left
+  out, and a call of its methods raises `NoMethodError`.
+- **The list.** With `FLUXPINEL_FILLS` in the environment, the binary
+  prints the filled methods and exits. `xpin build` runs the new binary
+  that way and keeps the output in `build/xpin/fills`
+  (`lib/fluxpinel/xpin/fills.rb`). It prints the count, and `xpin check`
+  prints the list.
+- **The cost.** The binary parses the files of the native part at each
+  start. A start takes about 4 milliseconds with a native part of two
+  small files.
+- **`make host`.** A host build of the Makefile has no
+  `fx_kernel_sources`, and no fill.
 
 ### 3.4 User classes
 
@@ -1467,9 +1527,9 @@ by name. `make host` passes `KERNEL_EXT_CLASS`, which is `all` by default.
 - **`new`.** `new` of a class of the kernel is a singleton method of the
   table, so a script makes an object of the kernel. `Method#arity` of it
   is -1, as `Class#new` has in CRuby. A class with no row of `new`
-  (`docs/spin.md` of spinel names them) and `allocate` are a gap. A class
-  of the script under a class of the kernel inherits the methods and has
-  no row, so a call of one is a gap too.
+  (`docs/spin.md` of spinel names them) and `allocate` raise
+  `NotImplementedError`. A class of the script under a class of the
+  kernel inherits the methods and has no row, so a call of one is a gap.
 - **A block.** A script passes a block to a method that takes one (the
   rows of `block` 1). The kernel gets a Proc of the runtime, and the Proc
   yields to the block under the walker lock (`fx_extm_invoke_block`).
@@ -1522,7 +1582,8 @@ same program runs there for the answer of a test.
 ### 3.6.6 Limits of the exports
 
 - A method with a keyword parameter has no row in the table, so a script
-  does not call it by name.
+  does not call it by name. A binary of `xpin build` fills such a method
+  in from its source (section 3.3.19).
 - `--ext-class all` makes each public method a root of the program.
   spinel can then refuse a program that it compiles with no flag. Name
   the classes in that case (`KERNEL_EXT_CLASS`, see section 5.4.5).

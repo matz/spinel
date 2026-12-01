@@ -85,6 +85,7 @@ module Fluxpinel
         end
         report = spinel(aot, main)
         show(report, "the native part")
+        fills
         if !report.ok
           puts "next: repair the first line above"
         elsif !report.refusals.empty?
@@ -97,6 +98,25 @@ module Fluxpinel
           puts "      main = \"App.main\" in [fluxpinel] makes a native program (step 4)" unless main
         end
         report.ok && report.refusals.empty? ? 0 : 1
+      end
+
+      # The methods of the native part that the interpreter runs
+      # (fills.rb). The binary of the last build tells them, so the list
+      # is that of the last build.
+      def fills
+        record = Record.read(@root)
+        if record.nil?
+          puts "#{@prog} build tells the methods of the native part that the interpreter runs"
+          return
+        end
+        list = Fills.read(@root)
+        old = record.stale(@kit, @settings, @root) ? ", in the last build, which is old" : ""
+        if list.empty?
+          puts "the interpreter runs no method of the native part#{old}"
+        else
+          puts "#{list.summary}#{old}:"
+          list.lines.each { |line| puts "  #{line}" }
+        end
       end
 
       def each_file(files)
@@ -153,8 +173,7 @@ module Fluxpinel
       def spinel(source, main)
         ok, output, kernel = compile(source, main, @kit.overflow)
         return Report.new(false, [], [], [], [], output) unless ok
-        kit = File.realpath(@kit.kernel) + "/"
-        files = Build.sources_of(kernel, @root).reject { |f| f.start_with?(kit) }.map { |f| f.delete_prefix(@root + "/") }
+        files = Build.sources_of(kernel, @root).select { |f| mine?(f) }.map { |f| f.delete_prefix(@root + "/") }
         slow = untyped_of(output)
         untyped = slow
         if @kit.overflow != "raise"
@@ -189,13 +208,20 @@ module Fluxpinel
 
       # `FILE:LINE:COLUMN: warning: ... widened to untyped ...`, as
       # `FILE:LINE:COLUMN: ...`. A method with spinel_ext_ in its name is
-      # one that spinel makes for the table of --ext-class, and a file of
-      # the kit is not of the project.
+      # one that spinel makes for the table of --ext-class.
       def untyped_of(output)
-        kit = @kit.kernel + "/"
         output.grep(/\A[^:]+:\d+:\d+: warning: .* widened to untyped/)
-              .reject { |l| l.include?("spinel_ext_") || l.start_with?(kit) }
+              .select { |l| !l.include?("spinel_ext_") && mine?(l[/\A[^:]+/]) }
               .map { |l| l.sub("warning: ", "").sub(/ widened to untyped.*\z/, "") }
+      end
+
+      # Whether the file is of the project or of one of its packages. A
+      # library of spinel or a file of the kit is in the kernel too, and
+      # the user does not change it.
+      def mine?(file)
+        return true unless file.start_with?("/")
+        @mine ||= [@root, *@flags.dirs].select { |d| File.directory?(d) }.map { |d| File.realpath(d) + "/" }
+        @mine.any? { |d| file.start_with?(d) }
       end
     end
   end

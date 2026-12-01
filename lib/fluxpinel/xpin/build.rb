@@ -127,9 +127,16 @@ module Fluxpinel
             tool("ivar_gen.rb", kernel_c, to: "ivars.c")
           end
           link(kernel, settings.main, [flags.links.shelljoin, kernel ? links_of(kernel) : ""].reject(&:empty?).join(" "))
+          # the binary tells the methods of its kernel that its
+          # interpreter runs (fills.rb), and runs no program
+          fills = File.join(@work, Fills::FILE)
+          sh("FLUXPINEL_FILLS=1 #{File.join(@work, 'fluxpinel').shellescape} < /dev/null > #{fills.shellescape}")
         end
         binary = File.join(@out, "fluxpinel")
         File.rename(File.join(@work, "fluxpinel"), binary)
+        File.rename(File.join(@work, Fills::FILE), File.join(@out, Fills::FILE))
+        fills = Fills.read(@root)
+        say "#{fills.summary} (#{@prog} check lists them)" unless fills.empty?
         took = now - start
         File.write(File.join(@out, "built"),
                    Record.text(stamp: @kit.stamp, aot: settings.aot, main: settings.main, flags: flags.text,

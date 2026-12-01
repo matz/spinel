@@ -1658,6 +1658,15 @@ static __attribute__((noreturn)) void fx_raise_frozen(sp_RbVal self) {
 static void fx_ivar_set(sp_RbVal self, sp_sym name, sp_RbVal v) {
   SP_GC_ROOT_RBVAL(self);
   SP_GC_ROOT_RBVAL(v);
+  /* An object of the kernel keeps an ivar in a field of a C type. The
+     walker has no conversion to that type, so a method that the walker
+     runs on such an object does not write an ivar. */
+#ifdef FX_KERNEL
+  if (self.tag == SP_TAG_OBJ && fx_kernel_cls(self.cls_id))
+    sp_raise_cls("NotImplementedError",
+                 sp_sprintf("the interpreter does not write %s of a native %s", sp_sym_to_s(name),
+                            sp_poly_class_name(self)));
+#endif
   sp_RbVal h = fx_ivar_holder(self);
   if (!fx_is_fx_object(h) || fx_is_native_obj(h)) {
     /* a builtin value: the map of the runtime keeps the ivar, and a
@@ -2654,9 +2663,11 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     if (k->cls_id < 0 && k != L.object && strcmp(k->name, "BasicObject")) return 0;
     /* a class of the kernel with a row of `new` in the table of
        --ext-class answered before (a singleton method of the class). A
-       class with no row, and allocate, are a gap: the constructor is no
-       entry */
-    if (fx_kernel_cls(k->cls_id)) fx_gap(sp_sprintf("%s.%s of a class of the kernel", k->name, name));
+       class with no row (an initialize with a keyword parameter), and
+       allocate, have no constructor that the walker can call */
+    if (fx_kernel_cls(k->cls_id))
+      sp_raise_cls("NotImplementedError",
+                   sp_sprintf("the interpreter does not have %s.%s of the native class", k->name, name));
     /* an instance of a subclass of Array, Hash or String is its Array,
        Hash or String */
     if (fx_is_bsub_class(k)) {

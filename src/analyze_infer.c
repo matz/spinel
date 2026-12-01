@@ -4979,6 +4979,15 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
 /* `Array.new(n, v)`: an Array of v's kind. Under --share-strings a fill
    stored as the shared handle settles it in its poly form, whose boxes hold
    the handle, as a literal's element does (#6765). */
+/* The block of a `new` call id as Array.new takes it: none (-1) for a `&`
+   value typed nil, which passes no block, so Array.new(n, &(log; nil))
+   builds as Array.new(n) does (block_arg_typed_nil, emit_new_call_arms) */
+static int infer_new_block(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  int fe = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  return fe >= 0 && infer_type(c, fe) == TY_NIL ? -1 : blk;
+}
 static TyKind infer_array_new_fill(Compiler *c, int fill) {
   TyKind ft = infer_type(c, fill);
   return ty_array_of(ft);
@@ -5024,7 +5033,7 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
       if (cn && (is_builtin_exception_name(cn) || superclass_builtin_exc_name(c, nt, recv)))
         { *out = TY_EXCEPTION; return 1; }
       /* ::Array.new / ::String.new / ::StringIO.new etc. */
-      if (is_array_class_name(cn) && argc == 2 && nt_ref(nt, id, "block") < 0)
+      if (is_array_class_name(cn) && argc == 2 && infer_new_block(c, id) < 0)
         { *out = infer_array_new_fill(c, argv[1]); return 1; }
       if (cn && sp_streq(cn, "Array")) { *out = TY_POLY_ARRAY; return 1; }
       if (cn && (is_object_base_name(cn))) { *out = TY_POLY; return 1; }
@@ -5076,10 +5085,11 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
         if (!(cn && is_builtin_reopen(cn))) { *out = ty_object(ci); return 1; }
       }
       if (cn && is_builtin_exception_name(cn)) { *out = TY_EXCEPTION; return 1; }
-      if (is_array_class_name(cn) && argc == 2 && nt_ref(nt, id, "block") < 0)
+      int anblk = infer_new_block(c, id);
+      if (is_array_class_name(cn) && argc == 2 && anblk < 0)
         { *out = infer_array_new_fill(c, argv[1]); return 1; }
       if (cn && sp_streq(cn, "Array")) {
-        int blk = nt_ref(nt, id, "block");
+        int blk = anblk;
         if (blk >= 0) {
           /* Array.new(n) { body }: element type from last expression of block body */
           int bbody = nt_ref(nt, blk, "body");
@@ -5122,7 +5132,8 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
         /* a bare `Array.new` carries no element type; leave it UNKNOWN (like an
            empty `[]`) so the push-promotion pass can narrow it from `<<`/push,
            and give it the kind its use fixes, as `[]` has. */
-        if (argc == 0 && blk < 0) { *out = infer_empty_array_kind(c, id); return 1; }
+        /* (with a `&` value typed nil it stays the Array the arm builds) */
+        if (argc == 0 && nt_ref(nt, id, "block") < 0) { *out = infer_empty_array_kind(c, id); return 1; }
         /* Array.new(array) is a copy of the array, of its own kind (#7449).
            An argument not typed yet may still turn out to be one. */
         if (argc == 1 && blk < 0) {

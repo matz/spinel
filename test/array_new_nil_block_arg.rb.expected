@@ -1,0 +1,48 @@
+x
+[nil, nil]
+x
+[]
+y
+[7, 7, 7]
+y
+["s", "s"]
+y
+["abab", "abab"]
+z
+[]
+c
+[1, 2]
+c
+[]
+b
+[:q, :r]
+b
+[nil]
+w
+[nil]
+neg
+ArgumentError: negative array size
+negf
+ArgumentError: negative array size
+dropped
+:done
+[nil, nil]
+[0, 1, 4]
+three
+ArgumentError: wrong number of arguments (given 3, expected 0..2)
+conv
+TypeError: no implicit conversion from nil to integer
+conv
+TypeError: no implicit conversion of String into Integer
+conv
+[nil, nil]
+conv_fill
+TypeError: no implicit conversion from nil to integer
+conv_fill
+[:f, :f]
+scoped
+[4, 4]
+scoped_copy
+[5, 6]
+fill
+ArgumentError: wrong number of arguments (given 0, expected 1..3)

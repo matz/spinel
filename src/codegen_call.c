@@ -16064,29 +16064,71 @@ void emit_exc_new_no_init(Compiler *c, int id, int ci, int argc, const int *argv
   free(mh.p);
 }
 
+/* Is call id's `&` argument a value typed nil (`&(log(x); nil)`)? It
+   passes no block: Array.new builds as with none, and a count is checked
+   as the bare call's (arity_call_block); the operand still runs, after the
+   arguments (emit_array_new_blk_effect, emit_builtin_arity_guard). The
+   analyzer's test too (infer_type of Array.new). */
+static int block_arg_typed_nil(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
+  int fe = nt_ref(nt, blk, "expression");
+  return fe >= 0 && comp_ntype(c, fe) == TY_NIL;
+}
+/* Does that nil-typed `&` operand of call id run anything at the arm:
+   code bound as written, or a check that does not go ahead of the call
+   (emit_call_non_proc_block)? */
+static int array_new_blk_effect_runs(Compiler *c, int id) {
+  int fe = nt_ref(c->nt, nt_ref(c->nt, id, "block"), "expression");
+  const char *cn;
+  if (fe < 0) return 0;
+  if (cplan_block_arg_value(c, id, &cn) == CB_BINDS) return !order_operand_inert(c, id, fe, 0);
+  return nt_safe_nav(c->nt, id) || !np_check_ahead_ok(c, id, fe);
+}
+/* Run call id's nil-typed `&` operand for its effect, at g_indent in
+   g_pre: what it puts ahead of itself goes there first. */
+static void emit_array_new_blk_effect(Compiler *c, int id) {
+  Buf eb; memset(&eb, 0, sizeof eb);
+  emit_block_arg_check_staged(c, id, &eb);
+  if (eb.p) {
+    emit_indent(g_pre, g_indent);
+    buf_puts(g_pre, eb.p[0] == ' ' ? eb.p + 1 : eb.p);
+    buf_puts(g_pre, "\n");
+  }
+  free(eb.p);
+}
+
 /* Array.new(x) of an Array x is a copy of it (#7449): of a typed one by its
    kind's copy constructor, and of a boxed x decided at run time -- a copy
    when it is an Array, else x nils, as Array.new(n) builds. 0 for any other
-   x, which the size arm takes. */
-static int emit_array_new_from_value(Compiler *c, int arg, Buf *b) {
+   x, which the size arm takes. nb_id >= 0 is a call whose nil-typed `&`
+   operand runs code: it runs after x and ahead of the copy. */
+static int emit_array_new_from_value(Compiler *c, int arg, int nb_id, Buf *b) {
   /* an empty literal has no element kind to say it is an Array: its copy
      is an empty Array, as Array.new with no argument builds */
   if (is_empty_array_lit(c->nt, arg)) {
+    if (nb_id >= 0) emit_array_new_blk_effect(c, nb_id);
     buf_puts(b, "sp_PolyArray_new()");
     return 1;
   }
   Repr ar = repr_of(c, arg);
   TyKind at = ar.as_ty;
   if (array_new_copies(at)) {
+    /* (x is held ahead of the `&` operand, which may rebind it) */
+    int th = nb_id >= 0 ? hold_operand_pre(c, arg, at, 0, ++g_tmp, 1) : -1;
+    if (nb_id >= 0) emit_array_new_blk_effect(c, nb_id);
     buf_printf(b, "sp_%sArray_dup(", ar.elem == TY_POLY ? "Poly" : array_kind(at));
     if (an_ary_viewed(c, arg)) {
       /* an Array subclass instance viewed as its Array is a pointer that
          holds nil as NULL (`t = c ? T.new : nil`), which is no size */
       int t = ++g_tmp;
       buf_printf(b, "({ %s _t%d = ", c_type_name(at), t);
-      emit_expr(c, arg, b);
+      if (th >= 0) buf_printf(b, "_t%d", th);
+      else emit_expr(c, arg, b);
       buf_printf(b, "; if (!_t%d) sp_raise_cls(\"TypeError\", \"no implicit conversion from nil to integer\"); _t%d; })", t, t);
     }
+    else if (th >= 0) buf_printf(b, "_t%d", th);
     else emit_expr(c, arg, b);
     buf_puts(b, ")");
     return 1;
@@ -16094,6 +16136,7 @@ static int emit_array_new_from_value(Compiler *c, int arg, Buf *b) {
   if (ar.kind != RK_BOXED) return 0;
   int tv = ++g_tmp, tr = ++g_tmp, ti = ++g_tmp;
   tv = hold_operand_pre(c, arg, TY_POLY, 0, tv, 1);
+  if (nb_id >= 0) emit_array_new_blk_effect(c, nb_id);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "sp_PolyArray *_t%d = NULL; SP_GC_ROOT(_t%d);\n", tr, tr);
   emit_indent(g_pre, g_indent);
@@ -16303,9 +16346,11 @@ static int array_fill_reads_same_after(Compiler *c, int size, int fill) {
     return 1;
   return !prog_has_conv_method(c, size, "to_int", TY_INT);
 }
-static int array_new_size_hold(Compiler *c, int size, int fill, int tn, int *ts) {
+static int array_new_size_hold(Compiler *c, int size, int fill, int after, int tn, int *ts) {
   Repr sr = repr_of(c, size);
-  int late = !array_fill_reads_same_after(c, size, fill) && nt_kind(c->nt, size) != NK_SplatNode &&
+  /* (after: code of the program's runs between the size and the call, a
+     `&` operand typed nil, so the size converts after it, as CRuby's) */
+  int late = (after || !array_fill_reads_same_after(c, size, fill)) && nt_kind(c->nt, size) != NK_SplatNode &&
              g_n_argov < MAX_ARG_OVERRIDE &&
              (sr.kind == RK_BOXED || sr.big || repr_opt_kind(c, size) == TY_INT ||
               comp_ntype(c, size) != TY_INT);
@@ -17085,18 +17130,36 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       { *out = 1; return 1; }
     }
     if (cn && sp_streq(cn, "Regexp") && argc >= 1) { emit_regexp_new(c, argc, argv, b); *out = 1; return 1; }
-    if (cn && sp_streq(cn, "Array") && argc == 0 && nt_ref(nt, id, "block") < 0) {
+    /* A `&` value typed nil passes no block: Array.new(2, &(log; nil)) is
+       Array.new(2), where the block's arm below, with no body to run,
+       filled nothing and the operand never ran. The blockless arms run it
+       after the arguments, as CRuby evaluates it ahead of the call. */
+    int an_nilblk = cn && sp_streq(cn, "Array") && block_arg_typed_nil(c, id);
+    int an_eff = an_nilblk && array_new_blk_effect_runs(c, id);
+    int anblk = an_nilblk ? -1 : nt_ref(nt, id, "block");
+    if (cn && sp_streq(cn, "Array") && argc == 0 && anblk < 0) {
+      if (an_eff) emit_array_new_blk_effect(c, id);
       buf_puts(b, "sp_PolyArray_new()"); { *out = 1; return 1; }
     }
-    if (cn && sp_streq(cn, "Array") && argc == 1 && nt_ref(nt, id, "block") < 0 &&
-        emit_array_new_from_value(c, argv[0], b)) { *out = 1; return 1; }
-    if (cn && sp_streq(cn, "Array") && argc == 1 && nt_ref(nt, id, "block") < 0) {
+    if (cn && sp_streq(cn, "Array") && argc == 1 && anblk < 0 &&
+        emit_array_new_from_value(c, argv[0], an_eff ? id : -1, b)) { *out = 1; return 1; }
+    if (cn && sp_streq(cn, "Array") && argc == 1 && anblk < 0) {
       /* Array.new(n) -> PolyArray of n nils */
       int tn = ++g_tmp, tr = ++g_tmp, ti = ++g_tmp;
-      Buf nb; memset(&nb, 0, sizeof nb); emit_int_expr(c, argv[0], &nb);  /* poly size -> int (spinel-dev#24) */
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_int _t%d = ", tn); buf_puts(g_pre, nb.p ? nb.p : "0"); buf_puts(g_pre, ";\n");
-      emit_indent(g_pre, g_indent);
+      if (an_eff) {
+        /* the size held, the `&` operand run, then the size converted */
+        int ts = -1, size_form = array_new_size_hold(c, argv[0], -1, 1, tn, &ts);
+        emit_array_new_blk_effect(c, id);
+        if (size_form) array_new_size_convert(c, argv[0], size_form, ts, tn);
+        else emit_indent(g_pre, g_indent);
+      }
+      else {
+        Buf nb; memset(&nb, 0, sizeof nb); emit_int_expr(c, argv[0], &nb);  /* poly size -> int (spinel-dev#24) */
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "sp_int _t%d = ", tn); buf_puts(g_pre, nb.p ? nb.p : "0"); buf_puts(g_pre, ";\n");
+        free(nb.p);
+        emit_indent(g_pre, g_indent);
+      }
       buf_printf(g_pre, "if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"negative array size\");\n", tn);
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new();\n", tr);
@@ -17104,10 +17167,9 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) sp_PolyArray_push(_t%d, sp_box_nil());\n",
                  ti, ti, tn, ti, tr);
-      free(nb.p);
       buf_printf(b, "_t%d", tr); { *out = 1; return 1; }
     }
-    if (cn && sp_streq(cn, "Array") && nt_ref(nt, id, "block") >= 0) {
+    if (cn && sp_streq(cn, "Array") && anblk >= 0) {
       /* Array.new(n) { |i| body } / Array.new(0) { body } */
       int blk = nt_ref(nt, id, "block");
       Repr ar = repr_of(c, id);
@@ -17270,7 +17332,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         /* (the size is held before the fill emits what it puts ahead of
            itself, an Array or Hash literal's elements: CRuby evaluates the
            size first; array_new_size_hold) */
-        int ts = -1, size_form = array_new_size_hold(c, argv[0], argv[1], tn, &ts);
+        int ts = -1, size_form = array_new_size_hold(c, argv[0], argv[1], an_eff, tn, &ts);
         /* --share-strings: a fill stored as the shared handle is boxed as
            its handle, one object in every slot, as a literal's element is */
         int fh = array_fill_boxes_handle(c, id, argv[1]);
@@ -17319,7 +17381,9 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
            fill's other holder and collect: the fill is rooted across it) */
         int fill_ref = !fo && !is_numeric_literal_tag(k) &&
                        (fh || ar.elem == TY_POLY || str_fill_h || ty_gc_rootable(c, ar.elem));
-        if (array_fill_held_only_here(c, argv[1], fh, k) || (size_form && fill_ref)) { emit_gc_root_tmp(c, fh || ar.elem == TY_POLY ? TY_POLY : str_fill_h ? TY_STRBUF : ar.elem, tv, g_pre); buf_puts(g_pre, "\n"); emit_indent(g_pre, g_indent); }
+        /* (and across a `&` operand typed nil, which runs after it) */
+        if (array_fill_held_only_here(c, argv[1], fh, k) || ((size_form || an_eff) && fill_ref)) { emit_gc_root_tmp(c, fh || ar.elem == TY_POLY ? TY_POLY : str_fill_h ? TY_STRBUF : ar.elem, tv, g_pre); buf_puts(g_pre, "\n"); emit_indent(g_pre, g_indent); }
+        if (an_eff) { emit_array_new_blk_effect(c, id); emit_indent(g_pre, g_indent); }
         /* the size is checked after the fill ran, as CRuby evaluates both
            arguments before Array.new looks at them (CodeRabbit on #10019) */
         if (size_form) array_new_size_convert(c, argv[0], size_form, ts, tn);
@@ -22567,12 +22631,13 @@ static int arity_call_block(Compiler *c, int id, int non_nil, int *argc, int *kw
      probed with a block, so a call with a LITERAL block checks against that
      one (a row the probe could not characterize is the -1 sentinel quartet,
      which never fires). An `&expr` block argument can be nil at runtime,
-     where CRuby applies the bare-call arity: unknowable here, skip. */
+     where CRuby applies the bare-call arity: unknowable here, skip -- unless
+     it is typed nil, which is the bare call. */
   int blk = nt_ref(nt, id, "block");
   int with_block = 0;
   if (blk >= 0) {
-    if (nt_call_has_block_arg(nt, id)) return -1;
-    with_block = 1;
+    if (nt_call_has_block_arg(nt, id)) { if (!block_arg_typed_nil(c, id)) return -1; }
+    else with_block = 1;
   }
   int anode = nt_ref(nt, id, "arguments");
   const int *argv = anode >= 0 ? nt_arr(nt, anode, "arguments", argc) : NULL;
@@ -23321,6 +23386,9 @@ static int emit_case_opts_guard(Compiler *c, int id, Buf *b) {
 int emit_builtin_arity_guard(Compiler *c, int id, Buf *b) {
   char exp[32]; int eval_recv, given;
   if (!arity_violation(c, id, 0, exp, sizeof exp, &eval_recv, &given)) return 0;
+  /* a `&` operand typed nil runs after the arguments, ahead of the raise */
+  Buf eb; memset(&eb, 0, sizeof eb);
+  if (block_arg_typed_nil(c, id)) emit_block_arg_check_staged(c, id, &eb);
   /* One TyKind holds Queue and SizedQueue, and their push takes 1 and 1..2
      (SizedQueue's non_block): the table keeps the wider range, and the
      message is the receiver's own, read off its capacity */
@@ -23334,13 +23402,16 @@ int emit_builtin_arity_guard(Compiler *c, int id, Buf *b) {
     int tq = ++g_tmp;
     buf_printf(b, "({ sp_queue *_t%d = ", tq); emit_expr(c, recv, b); buf_puts(b, "; ");
     for (int i = 0; i < argc; i++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[i], b); buf_puts(b, "); "); }
+    if (eb.p) buf_puts(b, eb.p);
+    free(eb.p);
     buf_printf(b, "sp_raise_cls(\"ArgumentError\", _t%d->max > 0"
                   " ? \"wrong number of arguments (given %d, expected 1..2)\""
                   " : \"wrong number of arguments (given %d, expected 1)\"); %s; })",
                tq, argc, argc, dv ? dv : "0");
     return 1;
   }
-  emit_wrong_count(c, id, exp, eval_recv, given, NULL, b);
+  emit_wrong_count(c, id, exp, eval_recv, given, eb.p, b);
+  free(eb.p);
   return 1;
 }
 

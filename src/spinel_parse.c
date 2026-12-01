@@ -72,13 +72,6 @@ static int g_emit_line = 0;
    and `.inspect` all start at one column. Only then: two more attributes on
    every node are node-table fields the ordinary compile has no use for (#4522). */
 static int g_emit_end = 0;
-/* Per-line frozen_string_literal flags for the final spliced buffer (0-based
-   line index): the require resolvers build it, one byte per line, from each
-   spliced file's own flag (sp_src_file_fsl), and flatten() stamps an `fzl`
-   field on string-literal nodes from it. */
-static unsigned char *g_fsl_lines = NULL;
-static size_t g_fsl_nlines = 0;
-
 /* ---- Prism, told Spinel's policy ----
    Every Prism parser the front end makes is created here (#9898), with the
    options a CRuby 4.0 run of the program has: string literals frozen
@@ -148,21 +141,6 @@ static void sp_src_file_free(SpSrcFile *f) {
   pm_parser_free(&f->parser);
 }
 
-/* Does the magic comment say `frozen_string_literal: false`? Prism lists
-   every `key: value` comment as written; it takes a key case-insensitively,
-   with `-` for `_`, and the value case-insensitively. */
-static bool sp_magic_comment_fsl_false(const pm_magic_comment_t *mc) {
-  static const char key[] = "frozen_string_literal";
-  if (mc->key_length != sizeof key - 1 || mc->value_length != 5) return false;
-  for (uint32_t i = 0; i < mc->key_length; i++) {
-    char ch = (char)tolower(mc->key_start[i]);
-    if ((ch == '-' ? '_' : ch) != key[i]) return false;
-  }
-  for (uint32_t i = 0; i < 5; i++)
-    if (tolower(mc->value_start[i]) != "false"[i]) return false;
-  return true;
-}
-
 /* The file's `# spinel: defer-refusals` magic comment: the file's refusals
    compile to raises of NotImplementedError where they stand, as
    --defer-refusals makes every file's (defer_refusals_at). A vendored
@@ -221,12 +199,12 @@ static void sp_defer_paths_mark(NodeTable *nt) {
    docs/limitations.md): an explicit opt-out is ignored loudly rather than
    honored partially, with a warning at the pragma's line each time the
    file is read. */
-static int sp_src_file_fsl(const SpSrcFile *f) {
-  if (f->parser.frozen_string_literal != PM_OPTIONS_FROZEN_STRING_LITERAL_DISABLED) return 1;
+static void sp_src_file_fsl(const SpSrcFile *f) {
+  if (f->parser.frozen_string_literal != PM_OPTIONS_FROZEN_STRING_LITERAL_DISABLED) return;
   int32_t line = 1;
   for (const pm_list_node_t *n = f->parser.magic_comment_list.head; n; n = n->next) {
     const pm_magic_comment_t *mc = (const pm_magic_comment_t *)n;
-    if (sp_magic_comment_fsl_false(mc)) {
+    if (sp_magic_comment_is(mc, "frozen_string_literal", "false")) {
       line = pm_newline_list_line(&f->parser.newline_list, mc->key_start, f->parser.start_line);
       break;
     }
@@ -235,7 +213,6 @@ static int sp_src_file_fsl(const SpSrcFile *f) {
           "spinel: %s:%d: warning: frozen_string_literal: false is not supported "
           "in Spinel (string literals are always frozen); the pragma is "
           "ignored\n", f->shown ? f->shown : f->path, (int)line);
-  return 1;
 }
 
 /* Spinel's Strings are UTF-8 (#9898). A magic comment naming another
@@ -293,7 +270,7 @@ static char *sp_required_file_path(const char *path) {
 
 static char *cstr(pm_constant_id_t id) {
   if (id == 0) return strdup("");
-  pm_constant_t *c = &g_parser->constant_pool.constants[id - 1];
+  const pm_constant_t *c = pm_constant_pool_id_to_constant(&g_parser->constant_pool, id);
   char *buf = malloc(c->length + 1);
   memcpy(buf, c->start, c->length);
   buf[c->length] = '\0';
@@ -352,6 +329,7 @@ static const SpGvarAlias *sp_gvar_alias_of(pm_constant_id_t name) {
   return hit && hit->kind != SP_GA_NONE ? hit : NULL;
 }
 
+static int sp_pm_name_is(const pm_parser_t *parser, pm_constant_id_t id, const char *word);
 static int sp_in_builtin(const uint8_t *at);
 #include "prism_eval.c"
 #include "sp_snippet.c"
@@ -388,7 +366,6 @@ static size_t prism_kind_to_pascal(const char *raw, char *out, size_t out_size) 
 static int flatten(pm_node_t *node);
 static void sp_lower_rows_note(const pm_node_t *node, int id);   /* SPINEL_LOWER_ROWS_CHECK */
 static int sp_load_call(const pm_call_node_t *n);
-static int sp_pm_name_is(const pm_parser_t *parser, pm_constant_id_t id, const char *word);
 static int sp_name_buf(const pm_parser_t *pp, pm_constant_id_t id, char *buf, size_t cap);
 static int sp_flatten_call_as(int id, pm_call_node_t *n);
 static int sp_graph_site_take(int id, const pm_node_t *call);   /* 1: its path is computed when it runs */
@@ -443,7 +420,7 @@ static void emit_local_s(int id, const char *w, int depth) {
 }
 static void emit_const_name(int id, const char *field, pm_constant_id_t cid) {
   if (cid == 0) { emit_bytes(id, field, "", 0); return; }
-  const pm_constant_t *c = &g_parser->constant_pool.constants[cid - 1];
+  const pm_constant_t *c = pm_constant_pool_id_to_constant(&g_parser->constant_pool, cid);
   emit_bytes(id, field, (const char *)c->start, c->length);
 }
 static void emit_local(int id, pm_constant_id_t name, int depth) {
@@ -583,7 +560,7 @@ static void out_scope_locals(int id, const pm_constant_id_list_t *locals) {
   size_t total = 1;
   for (size_t li = 0; li < locals->size; li++) {
     pm_constant_id_t cid = locals->ids[li];
-    if (cid) total += g_parser->constant_pool.constants[cid - 1].length;
+    if (cid) total += pm_constant_pool_id_to_constant(&g_parser->constant_pool, cid)->length;
     total++;
   }
   char *joined = malloc(total);
@@ -593,7 +570,7 @@ static void out_scope_locals(int id, const pm_constant_id_list_t *locals) {
     if (li) *w++ = ',';
     pm_constant_id_t cid = locals->ids[li];
     if (cid) {
-      const pm_constant_t *c = &g_parser->constant_pool.constants[cid - 1];
+      const pm_constant_t *c = pm_constant_pool_id_to_constant(&g_parser->constant_pool, cid);
       memcpy(w, c->start, c->length);
       w += c->length;
     }
@@ -634,28 +611,33 @@ static void emit_node_array(int id, const char *field, pm_node_list_t *list) {
    decimal text (bigval) rather than truncated into the smaller sp_int. */
 int sp_target_int_bits = (int)(sizeof(void *) * CHAR_BIT);
 static uint64_t pm_int_max_positive(void) { return sp_target_int_bits == 32 ? (uint64_t)INT32_MAX : (uint64_t)LLONG_MAX; }
-static long long pm_int_value(pm_integer_t *integer) {
-  uint64_t val = 0;
-  uint64_t max_positive = pm_int_max_positive();
-  uint64_t max_negative = max_positive + 1ULL;
+/* Extract up to 64 bits of magnitude from Prism's pm_integer_t; returns 1
+   if any limb above 64 bits is non-zero. */
+static int pm_int_decode(const pm_integer_t *integer, uint64_t *mag_out) {
   const size_t limb_bits = 32;
-  const size_t value_bits = sizeof(val) * CHAR_BIT;
+  const size_t max_limbs = (sizeof(uint64_t) * CHAR_BIT) / limb_bits;
+  uint64_t val = 0;
   int overflow = 0;
-
   if (integer->values == NULL) {
     val = (uint64_t)integer->value;
-  }
-else {
+  } else {
     for (size_t i = 0; i < integer->length; i++) {
-      if (i >= value_bits / limb_bits) {
+      if (i >= max_limbs) {
         if (integer->values[i] != 0) overflow = 1;
         continue;
       }
-      size_t shift = i * limb_bits;
-      val |= ((uint64_t)integer->values[i]) << shift;
+      val |= ((uint64_t)integer->values[i]) << (i * limb_bits);
     }
   }
+  *mag_out = val;
+  return overflow;
+}
 
+static long long pm_int_value(const pm_integer_t *integer) {
+  uint64_t val = 0;
+  int overflow = pm_int_decode(integer, &val);
+  uint64_t max_positive = pm_int_max_positive();
+  uint64_t max_negative = max_positive + 1ULL;
   if (integer->negative) {
     if (overflow || val >= max_negative) return -(long long)max_positive - 1;
     return -(long long)val;
@@ -664,23 +646,11 @@ else {
   return (long long)val;
 }
 
-/* Whether an integer literal does not fit in a signed 64-bit `value` (so
-   pm_int_value saturated it). Mirrors the limb scan above. */
-static int pm_int_overflows(pm_integer_t *integer) {
-  const size_t limb_bits = 32;
-  const size_t value_bits = sizeof(uint64_t) * CHAR_BIT;
+/* Whether an integer literal does not fit in the target's signed sp_int
+   (so pm_int_value saturated it). */
+static int pm_int_overflows(const pm_integer_t *integer) {
   uint64_t val = 0;
-  int overflow = 0;
-  /* a single-limb value (0xdeadbeef) sits in `value` with no limb array,
-     and on a 32-bit target it is past the sp_int all the same */
-  if (integer->values == NULL) val = (uint64_t)integer->value;
-  else for (size_t i = 0; i < integer->length; i++) {
-    if (i >= value_bits / limb_bits) {
-      if (integer->values[i] != 0) overflow = 1;
-      continue;
-    }
-    val |= ((uint64_t)integer->values[i]) << (i * limb_bits);
-  }
+  int overflow = pm_int_decode(integer, &val);
   uint64_t max_positive = pm_int_max_positive();
   uint64_t max_negative = max_positive + 1ULL;
   /* -2**63 (-2**31 on a 32-bit target) is an sp_int: no bit pattern of the
@@ -702,18 +672,6 @@ static char *pm_int_text(pm_integer_t *integer) {
   s[bl] = '\0';
   pm_buffer_free(&bb);
   return s;
-}
-
-/* frozen_string_literal flag for the file `node`'s source line came from:
-   the per-line table when available, else 1, the flag every file's
-   literals get (sp_src_file_fsl). */
-static int sp_node_fsl(pm_node_t *node) {
-  if (g_fsl_lines) {
-    int32_t bl = pm_newline_list_line(&g_parser->newline_list,
-                                      node->location.start, g_parser->start_line);
-    if (bl >= 1 && (size_t)bl <= g_fsl_nlines) return g_fsl_lines[bl - 1];
-  }
-  return 1;
 }
 
 /* `__FILE__` (1), `$0` / `$PROGRAM_NAME` (2), either one under a single
@@ -1091,7 +1049,7 @@ static int sp_lower_delegators(pm_node_t *stmt, pm_node_list_t *out) {
   if (PM_NODE_TYPE(stmt) != PM_CALL_NODE) return 0;
   pm_call_node_t *c = (pm_call_node_t *)stmt;
   if (c->receiver || c->block || !c->arguments || c->arguments->arguments.size < 2) return 0;
-  const pm_constant_t *k = &g_parser->constant_pool.constants[c->name - 1];
+  const pm_constant_t *k = pm_constant_pool_id_to_constant(&g_parser->constant_pool, c->name);
   const char *nm = (const char *)k->start;
   size_t bl = k->length > 0 && nm[k->length - 1] == 's' ? k->length - 1 : k->length;
   int plural = bl < k->length, single = bl == 20 && !memcmp(nm, "def_single_delegator", 20);
@@ -1201,7 +1159,7 @@ static int sp_builtin_coll_super(const pm_node_t *sup) {
   else if (PM_NODE_TYPE(sup) == PM_CONSTANT_PATH_NODE && !((const pm_constant_path_node_t *)sup)->parent)
     nm = ((const pm_constant_path_node_t *)sup)->name;
   else return 0;
-  const pm_constant_t *k = &g_parser->constant_pool.constants[nm - 1];
+  const pm_constant_t *k = pm_constant_pool_id_to_constant(&g_parser->constant_pool, nm);
   return (k->length == 4 && !memcmp(k->start, "Hash", 4)) || (k->length == 5 && !memcmp(k->start, "Array", 5));
 }
 static void sp_fwd_super_to_rest(pm_class_node_t *cls, const pm_node_t *sup) {
@@ -1213,7 +1171,7 @@ static void sp_fwd_super_to_rest(pm_class_node_t *cls, const pm_node_t *sup) {
     pm_parameters_node_t *ps = d->parameters;
     if (d->receiver || !ps || !ps->keyword_rest || PM_NODE_TYPE(ps->keyword_rest) != PM_FORWARDING_PARAMETER_NODE) continue;
     if (ps->rest || ps->block || ps->keywords.size || ps->posts.size) continue;
-    const pm_constant_t *k = &g_parser->constant_pool.constants[d->name - 1];
+    const pm_constant_t *k = pm_constant_pool_id_to_constant(&g_parser->constant_pool, d->name);
     if (k->length == 10 && !memcmp(k->start, "initialize", 10)) continue;
     int u[3] = { 0, 0, 0 };
     if (d->body) pm_visit_node(d->body, sp_fwd_uses, u);
@@ -2636,14 +2594,14 @@ static int flatten_node(pm_node_t *node) {
     emit_pm_string(id, "content", &n->unescaped);
     /* `fzl` only when the literal's file has the frozen pragma, so the AST
        text is byte-identical for programs without one. */
-    if (sp_node_fsl(node)) I("fzl", 1);
+    I("fzl", 1);
     break;
   }
   case PM_INTERPOLATED_STRING_NODE: {
     pm_interpolated_string_node_t *n = (pm_interpolated_string_node_t *)node;
     N(InterpolatedStringNode);
     A("parts", &n->parts);
-    if (sp_node_fsl(node)) I("fzl", 1);  /* adjacent-literal fold ("a" "b") */
+    I("fzl", 1);  /* adjacent-literal fold ("a" "b") */
     break;
   }
   case PM_EMBEDDED_STATEMENTS_NODE: {
@@ -2953,7 +2911,7 @@ else {
         free(ap);
       }
       else emit_str(id, "content", g_source_file); }
-    if (sp_node_fsl(node)) I("fzl", 1);  /* __FILE__ is a literal of its file */
+    I("fzl", 1);  /* __FILE__ is a literal of its file */
     break;
   }
   case PM_SOURCE_ENCODING_NODE: {
@@ -3437,15 +3395,13 @@ static int sp_flatten_call_as(int id, pm_call_node_t *n) {
   }
   pm_node_t *arg = n->arguments->arguments.nodes[0];
   nt_put_kind(out_nt, id, NK_LoadNode);
-  char *m = cstr(n->name);
-  emit_str(id, "method", m);
-  free(m);
+  emit_const_name(id, "method", n->name);
   emit_int(id, "line", pm_newline_list_line(&g_parser->newline_list, node->location.start, g_parser->start_line));
   if (PM_NODE_TYPE(arg) == PM_STRING_NODE) emit_pm_string(id, "path", &((pm_string_node_t *)arg)->unescaped);
   /* (for a class's own require, desugar_owned_require_loads: Kernel.require
      stays Kernel's, and a literal path keeps its frozen state) */
   if (n->receiver) emit_int(id, "kernel_recv", 1);
-  if (PM_NODE_TYPE(arg) == PM_STRING_NODE && sp_node_fsl(arg)) emit_int(id, "path_fzl", 1);
+  if (PM_NODE_TYPE(arg) == PM_STRING_NODE) emit_int(id, "path_fzl", 1);
   if (sp_graph_site_take(id, node)) emit_ref(id, "argument", arg);
   return 1;
 }
@@ -4583,25 +4539,47 @@ static void sp_lib_dir(const char *exe_path, char *lib_dir, size_t lib_dir_n);
 char **sp_builtin_enum_names = NULL;
 int sp_builtin_enum_names_n = 0;
 
-/* Read the `def name` (2-space indent, one container body deep) spellings
-   out of a builtins/ .rb file into *names_out and *names_n_out. Shared by
-   enumerable.rb's own global table and the other containers' per-file ones
-   below (sp_builtin_extras). */
-static void sp_builtin_names_from_into(const char *content, char ***names_out, int *names_n_out) {
-  const char *p = content;
-  while ((p = strstr(p, "\n  def ")) != NULL) {
-    p += 7;
-    const char *q = p;
-    while ((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || (*q >= '0' && *q <= '9') || *q == '_') q++;
-    if (*q == '?' || *q == '!') q++;
-    if (q == p) continue;
-    char *nm = (char *)malloc((size_t)(q - p) + 1);
-    if (!nm) return;
-    memcpy(nm, p, (size_t)(q - p)); nm[q - p] = 0;
-    *names_out = (char **)realloc(*names_out, sizeof(char *) * (size_t)(*names_n_out + 1));
-    (*names_out)[(*names_n_out)++] = nm;
-    p = q;
+/* Collect instance method names defined directly inside a top-level
+   class/module container in a builtins/ .rb file using Prism's AST. */
+typedef struct {
+  const pm_parser_t *parser;
+  char ***names_out;
+  int *names_n_out;
+  int container_depth;
+} SpBuiltinDefScan;
+static bool sp_builtin_def_visit(const pm_node_t *n, void *data) {
+  SpBuiltinDefScan *s = (SpBuiltinDefScan *)data;
+  pm_node_type_t t = PM_NODE_TYPE(n);
+  if (t == PM_CLASS_NODE || t == PM_MODULE_NODE) {
+    s->container_depth++;
+    pm_visit_child_nodes(n, sp_builtin_def_visit, s);
+    s->container_depth--;
+    return false;
   }
+  if (t == PM_DEF_NODE) {
+    const pm_def_node_t *d = (const pm_def_node_t *)n;
+    if (s->container_depth == 1 && !d->receiver && d->name) {
+      const pm_constant_t *c = pm_constant_pool_id_to_constant(&s->parser->constant_pool, d->name);
+      char *nm = (char *)sp_xmalloc(c->length + 1);
+      memcpy(nm, c->start, c->length);
+      nm[c->length] = '\0';
+      *s->names_out = (char **)sp_xrealloc(*s->names_out, sizeof(char *) * (size_t)(*s->names_n_out + 1));
+      (*s->names_out)[(*s->names_n_out)++] = nm;
+    }
+    return false;   /* do not descend into nested defs */
+  }
+  return true;
+}
+static void sp_builtin_names_from_into(const char *content, char ***names_out, int *names_n_out) {
+  pm_parser_t parser;
+  sp_pm_parser_init(&parser, content, strlen(content), NULL);
+  pm_node_t *root = pm_parse(&parser);
+  if (root) {
+    SpBuiltinDefScan scan = { &parser, names_out, names_n_out, 0 };
+    pm_visit_node(root, sp_builtin_def_visit, &scan);
+    pm_node_destroy(&parser, root);
+  }
+  pm_parser_free(&parser);
 }
 
 static void sp_builtin_names_from(const char *content) {
@@ -7172,12 +7150,12 @@ NodeTable *sp_parse_snippet_in(const char *src, const SnipFrame *f) {
   const pm_parser_t *saved_parser = g_parser;
   int saved_emit_line = g_emit_line, saved_emit_end = g_emit_end;
   NodeTable *saved_nt = out_nt; int saved_counter = node_counter;
-  int saved_map_n = sp_line_map_n; unsigned char *saved_fsl = g_fsl_lines; size_t saved_fsl_n = g_fsl_nlines;
+  int saved_map_n = sp_line_map_n;
   int *saved_lf = sp_line_file, *saved_lo = sp_line_orig;
   int *saved_df = sp_disp_file, *saved_dl = sp_disp_line;
   const char *saved_src = g_source_file; int saved_flat = g_flat_file, saved_bi = g_flat_builtin;
   const uint8_t *saved_owner = g_owner;
-  sp_line_map_n = 0; g_fsl_lines = NULL; g_fsl_nlines = 0;
+  sp_line_map_n = 0;
   g_owner = NULL; g_emit_end = 0; g_flat_builtin = 0;
   char *buf = strdup(src), *path = NULL;
   int *map = NULL;
@@ -7245,7 +7223,7 @@ NodeTable *sp_parse_snippet_in(const char *src, const SnipFrame *f) {
   free(path); free(map);
   out_nt = saved_nt; node_counter = saved_counter;
   g_parser = saved_parser; g_emit_line = saved_emit_line; g_emit_end = saved_emit_end;
-  sp_line_map_n = saved_map_n; g_fsl_lines = saved_fsl; g_fsl_nlines = saved_fsl_n;
+  sp_line_map_n = saved_map_n;
   sp_line_file = saved_lf; sp_line_orig = saved_lo;
   sp_disp_file = saved_df; sp_disp_line = saved_dl;
   g_source_file = saved_src; g_flat_file = saved_flat; g_flat_builtin = saved_bi;

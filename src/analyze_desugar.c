@@ -16957,6 +16957,71 @@ static int fwd_subtree_calls(const NodeTable *nt, int e) {
     for (int k = 0; k < nd->a[j].n; k++) if (fwd_subtree_calls(nt, nd->a[j].ids[k])) return 1;
   return 0;
 }
+static int fwd_local_may_nil_d(Compiler *c, int cx, int depth);
+typedef struct { Compiler *c; int hit, depth; } FwdNilLeaf;
+/* A leaf that reads another local (the temp desugar_block_arg_order holds
+   the operand in, `__bo_ = b`) may be nil where that local may. */
+static int fwd_nil_leaf(const VpLeaf *leaf, void *ud) {
+  FwdNilLeaf *a = ud;
+  const NodeTable *nt = a->c->nt;
+  if (leaf->kind == VPK_NIL || leaf->kind == VPK_GAVE_UP ||
+      (leaf->kind == VPK_EXPR && (nt_kind(nt, leaf->node) == NK_NilNode ||
+                                  infer_type(a->c, leaf->node) == TY_NIL ||
+                                  (nt_kind(nt, leaf->node) == NK_LocalVariableReadNode &&
+                                   fwd_local_may_nil_d(a->c, leaf->node, a->depth + 1)))))
+    a->hit = 1;
+  return a->hit;
+}
+/* Can a write of local `name` in subtree e store nil: a write whose value
+   may be nil (`b = flag ? pr : nil`, `b = nil`) or a parameter whose default
+   is? A nested def, class or module has locals of its own and is not
+   searched; a block or a lambda writes the local of its scope and is. This
+   runs ahead of the nil fact (analyze_nil.c), which is not known yet. */
+static int fwd_local_writes_nil(Compiler *c, int e, const char *name, int top, int depth) {
+  const NodeTable *nt = c->nt;
+  if (e < 0 || e >= nt->count) return 0;
+  NodeKind k = nt_kind(nt, e);
+  if (!top && nt_is_scope_owner_kind(k)) return 0;
+  /* (`b &&= v` and `b ||= v` store v or keep what b held, which another
+     write stored; a target takes a value not seen here -- `b, c = pair`,
+     a for's index, a pattern's capture -- so it may be nil) */
+  if ((k == NK_LocalVariableWriteNode || k == NK_LocalVariableAndWriteNode || k == NK_LocalVariableOrWriteNode ||
+       k == NK_LocalVariableTargetNode || k == NK_OptionalParameterNode || k == NK_OptionalKeywordParameterNode) &&
+      nt_str(nt, e, "name") && sp_streq(nt_str(nt, e, "name"), name)) {
+    if (k == NK_LocalVariableTargetNode) return 1;
+    FwdNilLeaf a = { c, 0, depth };
+    for_each_value_position(nt, nt_ref(nt, e, "value"), VP_AND_LEFT | VP_WRITES | VPS_ALL, fwd_nil_leaf, &a);
+    if (a.hit) return 1;
+  }
+  const SpNode *nd = &nt->nodes[e];
+  for (int j = 0, nr = nt_num_refs(nt, e); j < nr; j++) if (fwd_local_writes_nil(c, nt_ref_at(nt, e, j), name, 0, depth)) return 1;
+  for (int j = 0; j < nd->na; j++)
+    for (int q = 0; q < nd->a[j].n; q++)
+      if (fwd_local_writes_nil(c, nd->a[j].ids[q], name, 0, depth)) return 1;
+  return 0;
+}
+/* May the local read cx, other than a block's own `&b`, answer nil where the
+   forward reads it: a write may store nil, or the read may run before any
+   write (`b = pr if flag`; du_read_maybe_unset)? */
+static int fwd_local_may_nil_d(Compiler *c, int cx, int depth) {
+  const NodeTable *nt = c->nt;
+  const char *cn = nt_str(nt, cx, "name");
+  Scope *ms = comp_scope_of(c, cx);
+  if (!cn || !ms) return 0;
+  if (depth > 4) return 1;  /* a chain of copies too long to follow: may be nil */
+  if (fwd_local_writes_nil(c, ms->def_node >= 0 ? ms->def_node : nt->root_id, cn, 1, depth)) return 1;
+  LocalVar *lv = scope_local(ms, cn);
+  if (!lv || lv->is_param) return 0;
+  int *par = du_parent_map(nt);
+  if (!par) return 0;
+  DUPos dp = { sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1)), sp_xcalloc((size_t)nt->count + 1, 1) };
+  for (int k = 0; k < nt->count; k++) dp.pos[k] = -1;
+  int unset = du_read_maybe_unset(c, par, &dp, cx, cn);
+  free(par); free(dp.pos); free(dp.done);
+  du_memo_free();
+  return unset;
+}
+static int fwd_local_may_nil(Compiler *c, int cx) { return fwd_local_may_nil_d(c, cx, 0); }
 /* Does a block or a lambda of local read cx's scope write it: of its method,
    or at the top level of the program? A call can run such a closure. */
 static int fwd_local_closure_written(Compiler *c, int cx) {
@@ -17320,7 +17385,7 @@ int desugar_value_callable_forwards(Compiler *c) {
        `{ |__fwd..| yield __fwd.. }` here, exactly as a named `&blk` becomes
        `{ |__fwd..| blk.call(__fwd..) }` below, and the yield does the rest. */
     int anon = ex < 0;
-    int hoist = 0, blk_nilable = 0;
+    int hoist = 0, blk_nilable = 0, local_nilable = 0;
     TyKind ct = TY_UNKNOWN;
     /* A named `&blk` forwarded from the method that declared it is the
        method's own block just as an anonymous `&` is: `blk.call(x)` inside a
@@ -17392,6 +17457,12 @@ int desugar_value_callable_forwards(Compiler *c) {
       const char *hn = nt_str(nt, ex, "name");
       hoist = !(exk == NK_LocalVariableReadNode && hs && hs->blk_param && hn && sp_streq(hn, hs->blk_param));
     }
+    /* so may any other local a write may leave nil (`b = flag ? pr : nil`,
+       a parameter that defaults to nil, `b = pr if flag`): `Array.new(n,
+       &b)` with a nil b builds with no block, where a block calling b
+       raised NoMethodError (fwd_local_may_nil, asked below) */
+    local_nilable = (ct == TY_PROC || ct == TY_METHOD || ct == TY_POLY) && !blk_nilable &&
+                    exk == NK_LocalVariableReadNode;
     /* A poly local can hold a callable produced by an operation whose static
        type stays poly -- e.g. `procs.reduce(:>>)`, a composed Proc. Forward it
        as a value callable too (its `.call` dispatches at runtime) (#3167). */
@@ -17482,6 +17553,18 @@ int desugar_value_callable_forwards(Compiler *c) {
                           (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_POLY)) ||
                          fwd_array_new_call(nt, id);
     if (blk_nilable && !blockless_form) continue;
+    /* The local is read once, ahead of the receiver and the arguments, as
+       fill's callable is: not where either may change it, nor where the
+       call has no blockless form to take for nil. */
+    if (local_nilable && blockless_form && !anon &&
+        !fwd_subtree_may_rebind(c, recv, ex) &&
+        !fwd_subtree_may_rebind(c, nt_ref(nt, id, "arguments"), ex) &&
+        fwd_local_may_nil(c, ex)) {
+      /* (the test's temp is the one read of the local: a filter arm's
+         hoist would set the same temp inside the receiver, after the test) */
+      blk_nilable = 1;
+      hoist = 0;
+    }
     /* Hash `each`/`each_pair` yields the [k,v] pair, forwarded as a single array
        argument `c.call([k, v])` (built below) -- correct for every arity: a
        1-param callable gets the pair, a 2-param proc auto-splats it, a 2-param
@@ -17755,8 +17838,10 @@ int desugar_value_callable_forwards(Compiler *c) {
     /* The hoist and the nil test below rewrite the `&` node in place, and
        the arms of a send share their send's (dyn_send_arms): this arm takes
        a copy of its own, or every other arm read the temp only this arm
-       sets -- `send(m, &blk)` reached `any(&blk)` with no block. */
-    if ((hoist || fill_nilable || blk_nilable) && nt_str(nt, id, "dyn_name") &&
+       sets -- `send(m, &blk)` reached `any(&blk)` with no block. So do the
+       arms a splat's argument count picks (`Array.new(*args, &b)`), whose
+       other arms called the temp where it was never set. */
+    if (((hoist && nt_str(nt, id, "dyn_name")) || fill_nilable || blk_nilable) &&
         nt_ref(nt, id, "block") == blk) {
       int cl = nt_clone_subtree(nt, blk);
       if (cl < 0) continue;

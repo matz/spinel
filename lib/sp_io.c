@@ -1650,9 +1650,13 @@ sp_int sp_File_close(sp_File *f) {
     return sp_io_close_handle(f);
   if (fp && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) {
     fflush(fp);
-    sp_sched_ev_forget(fileno(fp));
-    SP_ATOMIC_STORE(&f->closed, 1, __ATOMIC_RELAXED);
+    /* the bare-output flag first, then the handle reads as closed (a release
+       the reopen's acquire pairs with: a reopen that finds the handle closed
+       clears both, after both were set), then the parked readers are woken,
+       to find it closed, as sp_io_close_handle orders them */
     if (fp == stdout) sp_io_stdout_closed = 1;
+    SP_ATOMIC_STORE(&f->closed, 1, __ATOMIC_RELEASE);
+    sp_sched_ev_forget(fileno(fp));
   }
   return 0;
 }
@@ -4015,12 +4019,12 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
      every later #reopen of it raised */
   int reserved = 0;
   /* a closed standard stream kept its FILE and its descriptor (sp_File_close):
-     it reopens as an open handle does, the descriptor taking the new file */
-  if (f->closed && (f->fp == stdout || f->fp == stderr || f->fp == stdin)) {
-    SP_ATOMIC_STORE(&f->closed, 0, __ATOMIC_RELAXED);
-    if (f->fp == stdout) sp_io_stdout_closed = 0;
-  }
-  if (f->closed) {
+     it reopens as an open handle does, the descriptor taking the new file,
+     and reads as closed until the new stream is in place, so a mode or a
+     path that fails leaves it closed */
+  int std_closed = SP_ATOMIC_LOAD(&f->closed, __ATOMIC_ACQUIRE) &&
+                   (f->fp == stdout || f->fp == stderr || f->fp == stdin);
+  if (f->closed && !std_closed) {
     unsigned int u = SP_IO_CLOSING | SP_IO_RETIRED;
     if (!SP_ATOMIC_CAS(&f->uses, &u, SP_IO_CLOSING | SP_IO_RETIRED | SP_IO_REOPENING, 0,
                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
@@ -4037,7 +4041,7 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
   /* what the stream buffered goes to the old file before the new one is
      opened: a reopen onto the file's own path truncates after it, as
      CRuby's does, which flushes first */
-  int open_stream = !f->closed && f->fp;
+  int open_stream = (!f->closed || std_closed) && f->fp;
   if (open_stream) fflush(f->fp);
   /* the file is opened first, as CRuby's rb_io_reopen opens before it
      moves the descriptor: a path that cannot be opened raises and leaves
@@ -4101,6 +4105,7 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
   }
   SP_ATOMIC_STORE(&f->fp, nf, __ATOMIC_RELAXED);
   SP_ATOMIC_STORE(&f->closed, 0, __ATOMIC_RELAXED);
+  if (nf == stdout) sp_io_stdout_closed = 0;   /* bare output follows the handle again */
   if (reserved) SP_ATOMIC_STORE(&f->uses, 0, __ATOMIC_RELEASE);
   if (f->own_buf) sp_io_own_buf_reopened(f);
   sp_io_write_state_reopened(f);   /* the new descriptor is asked again */

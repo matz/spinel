@@ -15,6 +15,11 @@ begin; $stdout.write "x"; rescue IOError => e; rep.puts "write: #{e.message}"; e
 begin; $stdout.flush; rescue IOError => e; rep.puts "flush: #{e.message}"; end
 begin; $stdout.sync = true; rescue IOError => e; rep.puts "sync=: #{e.message}"; end
 rep.puts "closing again: #{$stdout.close.inspect}"
+# a reopen that fails leaves it closed
+begin; $stdout.reopen(File::NULL, "zz"); rescue ArgumentError => e; rep.puts "bad mode: #{e.message}"; end
+begin; $stdout.reopen("/nonexistent-dir/x", "w"); rescue SystemCallError => e; rep.puts "bad path: #{e.class}"; end
+rep.puts "still closed? #{$stdout.closed?}"
+begin; puts "x"; rescue IOError => e; rep.puts "puts: #{e.message}"; end
 $stdout.reopen(File::NULL, "w")
 rep.puts "reopened: closed? #{$stdout.closed?}"
 print "into the null device\n"

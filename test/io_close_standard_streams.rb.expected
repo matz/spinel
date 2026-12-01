@@ -6,6 +6,10 @@ write: closed stream
 flush: closed stream
 sync=: closed stream
 closing again: nil
+bad mode: invalid access mode zz
+bad path: Errno::ENOENT
+still closed? true
+puts: closed stream
 reopened: closed? false
 printed after the reopen
 stdin closed? true

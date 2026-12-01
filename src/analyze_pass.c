@@ -3400,8 +3400,8 @@ static int local_is_kept_block_param(Compiler *c, Scope *sc, const char *nm) {
   return 0;
 }
 
-/* Whether `nm` is a parameter of a `Thread.new` or `Fiber.new` block written
-   in scope `sc`. The body runs as its own function and declares each such
+/* Whether `nm` is a parameter (a required or an optional one) of a
+   `Thread.new` or `Fiber.new` block written in scope `sc`. The body runs as its own function and declares each such
    parameter an sp_RbVal (emit_fiber_new): the runtime hands it the thread's
    arguments or the resume value boxed, whatever they are. */
 static int local_is_fiber_block_param(Compiler *c, const int *fb, int nfb, Scope *sc, const char *nm) {
@@ -3414,6 +3414,12 @@ static int local_is_fiber_block_param(Compiler *c, const int *fb, int nfb, Scope
     int rn2 = 0; const int *reqs = inner >= 0 ? nt_arr(nt, inner, "requireds", &rn2) : NULL;
     for (int k = 0; k < rn2; k++) {
       const char *p = nt_str(nt, reqs[k], "name");
+      if (p && sp_streq(p, nm)) return 1;
+    }
+    /* (an optional one is handed the argument boxed too, `|x = nil|`) */
+    int on = 0; const int *opts = inner >= 0 ? nt_arr(nt, inner, "optionals", &on) : NULL;
+    for (int k = 0; k < on; k++) {
+      const char *p = nt_str(nt, opts[k], "name");
       if (p && sp_streq(p, nm)) return 1;
     }
   }

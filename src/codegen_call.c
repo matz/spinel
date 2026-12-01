@@ -30672,93 +30672,7 @@ static int emit_recv_snapshot(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
-/* ---- A String a Thread or a Fiber is handed (#7002) ---------------------
-
-   CRuby hands a Thread's block or a Fiber's resume the caller's String itself,
-   so an append the block makes (`s << x`) is the caller's. Spinel binds such
-   an argument to an optional block parameter, which the binder does not name,
-   as a copy, and the append would be lost without a word. The
-   one path of the call-boundary family that is still refused, when the program
-   is built, rather than compiled with the append lost (docs/limitations.md).
-   A literal or any other expression is never refused: nothing else can see
-   its growth. */
-
-/* Is the argument a read of a String variable: a local, self, an instance
-   variable, a global or a class variable? */
-static int thread_arg_string_var(Compiler *c, int a) {
-  const NodeTable *nt = c->nt;
-  if (a < 0) return 0;
-  TyKind at = comp_ntype(c, a);
-  if (at != TY_STRING && at != TY_STRBUF) return 0;
-  NodeKind k = nt_kind(nt, a);
-  if (k == NK_LocalVariableReadNode) {
-    const char *vn = nt_str(nt, a, "name");
-    Scope *vs = vn ? comp_scope_of(c, a) : NULL;
-    return vs && scope_local(vs, vn);
-  }
-  return k == NK_SelfNode || k == NK_InstanceVariableReadNode || k == NK_GlobalVariableReadNode ||
-         k == NK_ClassVariableReadNode;
-}
-static int subtree_holds(const NodeTable *nt, int root, int target) {
-  if (root < 0) return 0;
-  if (root == target) return 1;
-  if (nt_kind(nt, root) == NK_DefNode) return 0;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) if (subtree_holds(nt, _ch, target)) return 1; }
-  return 0;
-}
-/* Can the Thread or Fiber argument read `arg` run more than once -- in a
-   loop, or in a block or lambda other than the thread's own (`blk`)? A
-   later run would then see the copy's appends missing. */
-static int thread_arg_runs_again(Compiler *c, int arg, int blk) {
-  const NodeTable *nt = c->nt;
-  for (int n = 0; n < nt->count; n++) {
-    NodeKind k = nt_kind(nt, n);
-    if (n == blk || (k != NK_WhileNode && k != NK_UntilNode && k != NK_ForNode &&
-                     k != NK_BlockNode && k != NK_LambdaNode)) continue;
-    if (subtree_holds(nt, n, arg)) return 1;
-  }
-  return 0;
-}
-
-static void refuse_thread_copies(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  int blk = an_thread_arg_block(c, id);
-  int a = blk >= 0 ? nt_ref(nt, id, "arguments") : -1, ac = 0;
-  const int *args = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
-  for (int k = 0; k < ac && k < 16; k++) {
-    if (nt_kind(nt, args[k]) == NK_SplatNode || nt_kind(nt, args[k]) == NK_KeywordHashNode) break;
-    if (!thread_arg_string_var(c, args[k]) || !dyn_block_appends(c, blk, k) ||
-        repr_of(c, args[k]).handle || local_is_handle(c, args[k])) continue;
-    /* A plain local read only here cannot observe the copy; a parameter
-       can still belong to the caller. */
-    if (nt_kind(nt, args[k]) == NK_LocalVariableReadNode) {
-      const char *vn = nt_str(nt, args[k], "name");
-      Scope *vs = comp_scope_of(c, args[k]);
-      LocalVar *lv = vs ? scope_local(vs, vn) : NULL;
-      int reads = 0;
-      for (int rd = 0; rd < nt->count && reads < 2; rd++) {
-        NodeKind rk = nt_kind(nt, rd);
-        if (rk != NK_LocalVariableReadNode && rk != NK_LocalVariableOperatorWriteNode &&
-            rk != NK_LocalVariableOrWriteNode && rk != NK_LocalVariableAndWriteNode) continue;
-        if (comp_scope_of(c, rd) == vs && sp_streq(nt_str(nt, rd, "name"), vn)) reads++;
-      }
-      if (reads == 1 && lv && !lv->is_param && !lv->is_block_param &&
-          !thread_arg_runs_again(c, args[k], blk)) continue;
-    }
-    /* a parameter the block names is bound in place from the argument */
-    if (proc_param_name(c, blk, k)) continue;
-    const char *through = is_new_name(nt_str(nt, id, "name")) ? "`Thread.new`" : "`Fiber#resume`";
-    char msg[512];
-    snprintf(msg, sizeof msg,
-             "a String is passed through %s, and a proc or Method it can reach appends to the String "
-             "it is handed: this call hands it a copy, so the append would not reach the caller's String "
-             "(a String is not yet shared by reference through %s). Return the String from the proc or "
-             "Method and assign it, or append to it in the caller.", through, through);
-    unsupported_feature(c, nt_int(nt, args[k], "node_line", 0) > 0 ? args[k] : id, msg);
-  }
-}
-/* The refusals a call still carries: a `scrub!` block and a Thread or Fiber
-   argument. */
+/* The refusal a call still carries: a `scrub!` block. */
 static void refuse_call_limits(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
@@ -30768,7 +30682,6 @@ static void refuse_call_limits(Compiler *c, int id) {
       (comp_recv_type(c, recv) == TY_STRING || comp_recv_type(c, recv) == TY_STRBUF) &&
       nt_ref(nt, id, "block") >= 0)
     unsupported_feature(c, id, "String#scrub! with a block is not yet supported: the block would be ignored");
-  refuse_thread_copies(c, id);
 }
 
 /* `x.enum_for` on the boxed value `val`, for what no generator helper

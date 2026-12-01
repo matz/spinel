@@ -203,13 +203,20 @@ void emit_puts_one(Compiler *c, int arg, Buf *b, int indent) {
   }
   else if (t == TY_POLY_ARRAY) {
     /* rooted for the walk, as the table arm below roots its box: a fresh
-       Array is held nowhere else, and an element's render allocates */
-    int ta = ++g_tmp, ti = ++g_tmp;
+       Array is held nowhere else, and an element's render allocates. The
+       Array is on the recursion stack for the walk, as sp_poly_puts puts a
+       boxed one: an element that is the Array itself prints `[...]`, not
+       its elements once more first. */
+    int ta = ++g_tmp, ti = ++g_tmp, tm = ++g_tmp;
     Buf ab; memset(&ab, 0, sizeof ab); emit_expr(c, arg, &ab);
     buf_printf(b, "{ sp_PolyArray *_t%d = %s; SP_GC_ROOT(_t%d);\n", ta, ab.p ? ab.p : "", ta);
     emit_indent(b, indent);
-    buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++) sp_poly_puts(sp_PolyArray_get(_t%d, _t%d)); }\n",
+    buf_printf(b, "int _t%d = sp_poly_recur_push(SP_POLY_RECUR_PUTS, _t%d, NULL);\n", tm, ta);
+    emit_indent(b, indent);
+    buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++) sp_poly_puts(sp_PolyArray_get(_t%d, _t%d));\n",
                ti, ti, ta, ti, ta, ti);
+    emit_indent(b, indent);
+    buf_printf(b, "sp_poly_recur_pop(_t%d); }\n", tm);
     free(ab.p);
   }
   else if (t == TY_INT_ARRAY_ARRAY || t == TY_FLOAT_ARRAY_ARRAY) {

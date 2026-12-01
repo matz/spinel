@@ -7305,7 +7305,7 @@ static int si_walk(Compiler *c, SiFacts *f, int from, int id, int depth) {
   }
   if (hit) return 1;
   const SpNode *nd = &nt->nodes[id];
-  for (int j = 0; j < nd->nr; j++) if (si_walk(c, f, from, nd->r[j].ref, depth + 1)) return 1;
+  for (int j = 0, _nr = nt_num_refs(nt, id); j < _nr; j++) if (si_walk(c, f, from, nt_ref_at(nt, id, j), depth + 1)) return 1;
   for (int j = 0; j < nd->na; j++)
     for (int i = 0; i < nd->a[j].n; i++) if (si_walk(c, f, from, nd->a[j].ids[i], depth + 1)) return 1;
   return 0;
@@ -7318,7 +7318,7 @@ static int si_has_yield(const NodeTable *nt, int id, int depth) {
   if (k == NK_YieldNode) return 1;
   if (nt_is_scope_owner_kind(k)) return 0;
   const SpNode *nd = &nt->nodes[id];
-  for (int j = 0; j < nd->nr; j++) if (si_has_yield(nt, nd->r[j].ref, depth + 1)) return 1;
+  for (int j = 0, _nr = nt_num_refs(nt, id); j < _nr; j++) if (si_has_yield(nt, nt_ref_at(nt, id, j), depth + 1)) return 1;
   for (int j = 0; j < nd->na; j++)
     for (int i = 0; i < nd->a[j].n; i++) if (si_has_yield(nt, nd->a[j].ids[i], depth + 1)) return 1;
   return 0;

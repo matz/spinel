@@ -12387,8 +12387,8 @@ static int ctor_default_reads_self(Compiler *c, Scope *m, int node, int depth) {
                builtin_instance_method_known(c->classes[m->class_id].name, cn))) return 1;
   }
   const SpNode *nd = &nt->nodes[node];
-  for (int i = 0; i < nd->nr; i++)
-    if (ctor_default_reads_self(c, m, nd->r[i].ref, depth + 1)) return 1;
+  for (int i = 0, _nr = nt_num_refs(nt, node); i < _nr; i++)
+    if (ctor_default_reads_self(c, m, nt_ref_at(nt, node, i), depth + 1)) return 1;
   for (int i = 0; i < nd->na; i++)
     for (int j = 0; j < nd->a[i].n; j++)
       if (ctor_default_reads_self(c, m, nd->a[i].ids[j], depth + 1)) return 1;
@@ -20016,8 +20016,8 @@ static int brk_block_direct_only(Compiler *c, const NodeTable *nt, int node, int
       return 0;
   }
   const SpNode *nd = &nt->nodes[node];
-  for (int i = 0; i < nd->nr; i++)
-    if (!brk_block_direct_only(c, nt, nd->r[i].ref, depth + 1)) return 0;
+  for (int i = 0, _nr = nt_num_refs(nt, node); i < _nr; i++)
+    if (!brk_block_direct_only(c, nt, nt_ref_at(nt, node, i), depth + 1)) return 0;
   for (int i = 0; i < nd->na; i++)
     for (int j = 0; j < nd->a[i].n; j++)
       if (!brk_block_direct_only(c, nt, nd->a[i].ids[j], depth + 1)) return 0;
@@ -25935,9 +25935,9 @@ static int node_self_kept(Compiler *c, int root, int id, int depth) {
     if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && is_block_self_call(rn, nt_str(nt, root, "name"))) own = blk;
   }
   const SpNode *nd = &nt->nodes[root];
-  for (int i = 0; i < nd->nr; i++) {
-    int r = node_self_kept(c, nd->r[i].ref, id, depth + 1);
-    if (r >= 0) return nd->r[i].ref == own ? 0 : r;
+  for (int i = 0, _nr = nt_num_refs(nt, root); i < _nr; i++) {
+    int r = node_self_kept(c, nt_ref_at(nt, root, i), id, depth + 1);
+    if (r >= 0) return nt_ref_at(nt, root, i) == own ? 0 : r;
   }
   for (int i = 0; i < nd->na; i++)
     for (int j = 0; j < nd->a[i].n; j++) {

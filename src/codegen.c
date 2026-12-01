@@ -1097,8 +1097,8 @@ static int conv_dflt_reads_local(Compiler *c, int node) {
   NodeKind k = nt_kind(c->nt, node);
   if (k == NK_LocalVariableReadNode || k == NK_YieldNode) return 1;
   const SpNode *nd = &c->nt->nodes[node];
-  for (int i = 0; i < nd->nr; i++)
-    if (conv_dflt_reads_local(c, nd->r[i].ref)) return 1;
+  for (int i = 0, _nr = nt_num_refs(c->nt, node); i < _nr; i++)
+    if (conv_dflt_reads_local(c, nt_ref_at(c->nt, node, i))) return 1;
   for (int i = 0; i < nd->na; i++)
     for (int j = 0; j < nd->a[i].n; j++)
       if (conv_dflt_reads_local(c, nd->a[i].ids[j])) return 1;
@@ -21241,7 +21241,7 @@ static void scan_mark_subtree(const NodeTable *nt, int root, unsigned char *m, i
   if (root < 0 || root >= nt->count || depth > 200 || m[root]) return;
   m[root] = 1;
   const SpNode *nd = &nt->nodes[root];
-  for (int i = 0; i < nd->nr; i++) scan_mark_subtree(nt, nd->r[i].ref, m, depth + 1);
+  for (int i = 0, _nr = nt_num_refs(nt, root); i < _nr; i++) scan_mark_subtree(nt, nt_ref_at(nt, root, i), m, depth + 1);
   for (int i = 0; i < nd->na; i++)
     for (int j = 0; j < nd->a[i].n; j++) scan_mark_subtree(nt, nd->a[i].ids[j], m, depth + 1);
 }

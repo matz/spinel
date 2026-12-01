@@ -13470,9 +13470,10 @@ static int why_node_origin(Compiler *c, int id, TyKind t) {
      predicate and a `when`'s conditions decide which arm, not what the
      arm is worth, and a poly there is not where this poly came from */
   const SpNode *n = &nt->nodes[id];
-  for (int i = 0; i < n->nr; i++) {
-    int ch = n->r[i].ref;
-    if (n->r[i].key && sp_streq(n->r[i].key, "predicate")) continue;
+  for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++) {
+    int ch = nt_ref_at(nt, id, i);
+    const char *rk = nt_ref_key_at(nt, id, i);
+    if (rk && !strcmp(rk, "predicate")) continue;
     if (ch != id && ty_degraded(comp_ntype_settled(c, ch))) return ch;
   }
   for (int i = 0; i < n->na; i++) {

@@ -3093,8 +3093,8 @@ static int a_subtree_contains(const NodeTable *nt, int root, int id, int depth) 
   if (root < 0 || root >= nt->count || depth > 300) return 0;
   if (root == id) return 1;
   const SpNode *nd = &nt->nodes[root];
-  for (int i = 0; i < nd->nr; i++)
-    if (a_subtree_contains(nt, nd->r[i].ref, id, depth + 1)) return 1;
+  for (int i = 0, _nr = nt_num_refs(nt, root); i < _nr; i++)
+    if (a_subtree_contains(nt, nt_ref_at(nt, root, i), id, depth + 1)) return 1;
   for (int i = 0; i < nd->na; i++)
     for (int j = 0; j < nd->a[i].n; j++)
       if (a_subtree_contains(nt, nd->a[i].ids[j], id, depth + 1)) return 1;
@@ -3116,8 +3116,8 @@ static int a_subtree_has_yield(const NodeTable *nt, int id, int depth) {
   /* a nested block or lambda has its own yield target */
   if (nt_is_block_kind(k)) return 0;
   const SpNode *nd = &nt->nodes[id];
-  for (int i = 0; i < nd->nr; i++)
-    if (a_subtree_has_yield(nt, nd->r[i].ref, depth + 1)) return 1;
+  for (int i = 0, _nr = nt_num_refs(nt, id); i < _nr; i++)
+    if (a_subtree_has_yield(nt, nt_ref_at(nt, id, i), depth + 1)) return 1;
   for (int i = 0; i < nd->na; i++)
     for (int j = 0; j < nd->a[i].n; j++)
       if (a_subtree_has_yield(nt, nd->a[i].ids[j], depth + 1)) return 1;
@@ -19109,7 +19109,7 @@ static void oa_mark_subtree(const NodeTable *nt, int id, unsigned char *dead) {
   if (id < 0 || id >= nt->count || dead[id]) return;
   dead[id] = 1;
   const SpNode *nd = &nt->nodes[id];
-  for (int j = 0; j < nd->nr; j++) oa_mark_subtree(nt, nd->r[j].ref, dead);
+  for (int j = 0, _nr = nt_num_refs(nt, id); j < _nr; j++) oa_mark_subtree(nt, nt_ref_at(nt, id, j), dead);
   for (int j = 0; j < nd->na; j++)
     for (int k = 0; k < nd->a[j].n; k++) oa_mark_subtree(nt, nd->a[j].ids[k], dead);
 }
@@ -24731,8 +24731,8 @@ static int an_writes_unfresh(Compiler *c, int node, const char *vn, int depth) {
       (k != NK_LocalVariableWriteNode || !an_fresh_string_value(c, nt_ref(nt, node, "value"))))
     return 1;
   const SpNode *nd = &nt->nodes[node];
-  for (int i = 0; i < nd->nr; i++)
-    if (an_writes_unfresh(c, nd->r[i].ref, vn, depth + 1)) return 1;
+  for (int i = 0, _nr = nt_num_refs(nt, node); i < _nr; i++)
+    if (an_writes_unfresh(c, nt_ref_at(nt, node, i), vn, depth + 1)) return 1;
   for (int i = 0; i < nd->na; i++)
     for (int j = 0; j < nd->a[i].n; j++)
       if (an_writes_unfresh(c, nd->a[i].ids[j], vn, depth + 1)) return 1;
@@ -26866,8 +26866,8 @@ static int an_subtree_has(const NodeTable *nt, int n, int x) {
   if (n < 0) return 0;
   if (n == x) return 1;
   const SpNode *nd = &nt->nodes[n];
-  for (int i = 0; i < nd->nr; i++)
-    if (an_subtree_has(nt, nd->r[i].ref, x)) return 1;
+  for (int i = 0, _nr = nt_num_refs(nt, n); i < _nr; i++)
+    if (an_subtree_has(nt, nt_ref_at(nt, n, i), x)) return 1;
   for (int i = 0; i < nd->na; i++)
     for (int j = 0; j < nd->a[i].n; j++)
       if (an_subtree_has(nt, nd->a[i].ids[j], x)) return 1;
@@ -28911,8 +28911,8 @@ static int sb_block_body_blocks_rewrite(const NodeTable *nt, int n, const char *
   if (k == NK_NextNode || k == NK_RedoNode || k == NK_RetryNode) return 1;
   if ((nt_is_lvar_write_kind(k)) && sp_streq(nt_str(nt, n, "name"), pn)) return 1;
   const SpNode *nd = &nt->nodes[n];
-  for (int i = 0; i < nd->nr; i++)
-    if (sb_block_body_blocks_rewrite(nt, nd->r[i].ref, pn)) return 1;
+  for (int i = 0, _nr = nt_num_refs(nt, n); i < _nr; i++)
+    if (sb_block_body_blocks_rewrite(nt, nt_ref_at(nt, n, i), pn)) return 1;
   for (int i = 0; i < nd->na; i++)
     for (int j = 0; j < nd->a[i].n; j++)
       if (sb_block_body_blocks_rewrite(nt, nd->a[i].ids[j], pn)) return 1;
@@ -34109,8 +34109,8 @@ static int subtree_hands_to_appender(Compiler *c, int node, const char *vn, int 
     }
   }
   const SpNode *nd = &nt->nodes[node];
-  for (int i = 0; i < nd->nr; i++)
-    if (subtree_hands_to_appender(c, nd->r[i].ref, vn, depth + 1)) return 1;
+  for (int i = 0, _nr = nt_num_refs(nt, node); i < _nr; i++)
+    if (subtree_hands_to_appender(c, nt_ref_at(nt, node, i), vn, depth + 1)) return 1;
   for (int i = 0; i < nd->na; i++)
     for (int j = 0; j < nd->a[i].n; j++)
       if (subtree_hands_to_appender(c, nd->a[i].ids[j], vn, depth + 1)) return 1;
@@ -46616,7 +46616,7 @@ int bo_shallow_copy(NodeTable *nt, int id) {
   for (int j = 0; j < nd->ni; j++) nt_node_set_int(nt, nc, nd->i[j].key, nd->i[j].val);
   nt_pass_flag_set(nt, nc, NT_PF_NODE_IN_PLACE);
   nd = &nt->nodes[id];
-  for (int j = 0; j < nd->nr; j++) nt_node_set_ref(nt, nc, nd->r[j].key, nd->r[j].ref);
+  nt_copy_refs(nt, nc, id);
   nd = &nt->nodes[id];
   for (int j = 0; j < nd->na; j++) nt_node_set_arr(nt, nc, nd->a[j].key, nd->a[j].ids, nd->a[j].n);
   return nc;
@@ -49984,8 +49984,8 @@ static void reject_retry_in_ensure(Compiler *c, int id, int ctx, int depth) {
   NodeKind ty_k = nt_kind(nt, id);
   int in_ensure = ty_k == NK_EnsureNode ? nt_ref(nt, id, "statements") : -1;
   const SpNode *nd = &nt->nodes[id];
-  for (int i = 0; i < nd->nr; i++) {
-    int ch = nd->r[i].ref;
+  for (int i = 0, _nr = nt_num_refs(nt, id); i < _nr; i++) {
+    int ch = nt_ref_at(nt, id, i);
     reject_retry_in_ensure(c, ch, ch >= 0 && ch == in_rescue ? 1 : ch >= 0 && ch == in_ensure ? 2 : ctx, depth + 1);
   }
   for (int i = 0; i < nd->na; i++)

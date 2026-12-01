@@ -1001,8 +1001,8 @@ int an_subtree_has_local_jump(const NodeTable *nt, int id) {
       k == NK_SingletonClassNode || k == NK_LambdaNode)
     return 0;
   const SpNode *nd = &nt->nodes[id];
-  for (int i = 0; i < nd->nr; i++)
-    if (an_subtree_has_local_jump(nt, nd->r[i].ref)) return 1;
+  for (int i = 0, _nr = nt_num_refs(nt, id); i < _nr; i++)
+    if (an_subtree_has_local_jump(nt, nt_ref_at(nt, id, i))) return 1;
   for (int i = 0; i < nd->na; i++)
     for (int j = 0; j < nd->a[i].n; j++)
       if (an_subtree_has_local_jump(nt, nd->a[i].ids[j])) return 1;

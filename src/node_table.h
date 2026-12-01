@@ -74,6 +74,14 @@ typedef struct {
      kind is the node's NodeKind directly (0 = NK_NONE; names live statically
      in sp_kind_names[], so no heap-allocated type string is stored). */
   unsigned char cflags, cmask, kind, pm_flags;
+  /* the six hottest ref keys (receiver, arguments, block, body, statements,
+     value: nt_hot_ref_slot), held inline instead of heap-allocating
+     SpRefField entries; rmask bit k says slot k is set, and hpos[k] records
+     its 0-based insertion index among all refs (hot + cold) so iteration
+     preserves exact field insertion order. */
+  unsigned char rmask;
+  unsigned char hpos[6];
+  int href[6];
   SpRefField *r; int nr, cr;
   SpArrField *a; int na, ca;
 } SpNode;
@@ -995,6 +1003,19 @@ static inline int nt_any_builtin_call(const NodeTable *nt) {
 static inline void nt_clear_builtin_call(NodeTable *nt, int id) {
   nt_pass_flag_clear(nt, id, NT_PF_BUILTIN_ONLY);
 }
+#define NT_HREF_COUNT 6
+extern const char *const NT_HREF_KEYS[NT_HREF_COUNT];
+/* The inline slot a hot ref key is held in (SpNode.href), -1 for any other
+   key. With a literal key, as callers pass, it folds to a constant. */
+NT_INLINE int nt_hot_ref_slot(const char *key) {
+  if (nt_key_eq(key, "receiver"))   return 0;
+  if (nt_key_eq(key, "arguments"))  return 1;
+  if (nt_key_eq(key, "block"))      return 2;
+  if (nt_key_eq(key, "body"))       return 3;
+  if (nt_key_eq(key, "statements")) return 4;
+  if (nt_key_eq(key, "value"))      return 5;
+  return -1;
+}
 static inline int nt_ref_d(const NodeTable *nt, int id, const char *key, unsigned d) {
   NT_WORK();
   if (id < 0 || id >= nt->count) return -1;
@@ -1004,6 +1025,14 @@ static inline int nt_ref_d(const NodeTable *nt, int id, const char *key, unsigne
   return -1;
 }
 NT_INLINE int nt_ref(const NodeTable *nt, int id, const char *key) {
+  int hs = nt_hot_ref_slot(key);
+  if (hs >= 0) {
+    NT_WORK();
+    if (id < 0 || id >= nt->count) return -1;
+    const SpNode *nd = &nt->nodes[id];
+    if ((nd->rmask >> hs) & 1) return nd->href[hs];
+    if (nd->nr < 249) return -1;
+  }
   return nt_ref_d(nt, id, key, sp_field_disc(key));
 }
 static inline const int *nt_arr_d(const NodeTable *nt, int id, const char *key, unsigned d, int *out_n) {
@@ -1302,6 +1331,10 @@ const char *nt_content(const NodeTable *nt, int id);
    names). Ref fields and array-field elements are the node's children. */
 int        nt_num_refs(const NodeTable *nt, int id);
 int        nt_ref_at(const NodeTable *nt, int id, int i);   /* ref value, may be -1 */
+const char *nt_ref_key_at(const NodeTable *nt, int id, int i);
+void       nt_set_ref_at(NodeTable *nt, int id, int i, int child);
+void       nt_copy_refs(NodeTable *nt, int dst_id, int src_id);
+void       nt_replace_ref_in_place(NodeTable *nt, int parent, int old_child, int new_child);
 int        nt_num_arrs(const NodeTable *nt, int id);
 const int *nt_arr_at(const NodeTable *nt, int id, int i, int *out_n);
 

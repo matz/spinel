@@ -1030,7 +1030,8 @@ NT_INLINE int nt_ref(const NodeTable *nt, int id, const char *key) {
     NT_WORK();
     if (id < 0 || id >= nt->count) return -1;
     const SpNode *nd = &nt->nodes[id];
-    return (nd->rmask >> hs) & 1 ? nd->href[hs] : -1;
+    if ((nd->rmask >> hs) & 1) return nd->href[hs];
+    if (nd->nr < 249) return -1;
   }
   return nt_ref_d(nt, id, key, sp_field_disc(key));
 }

@@ -237,12 +237,14 @@ static inline int node_ref_locate(const SpNode *nd, int i) {
 static void node_add_ref(NodeTable *nt, SpNode *nd, const char *key, size_t klen, int ref) {
   int hs = nt_hot_ref_slot(key);
   if (hs >= 0) {
-    if (!((nd->rmask >> hs) & 1)) {
-      nd->hpos[hs] = (unsigned char)node_ref_count(nd);
+    if ((nd->rmask >> hs) & 1) return;
+    int pos = node_ref_count(nd);
+    if (pos < 255) {
+      nd->hpos[hs] = (unsigned char)pos;
       nd->href[hs] = ref;
       nd->rmask |= (unsigned char)(1u << hs);
+      return;
     }
-    return;
   }
   ensure_cap((void **)&nd->r, &nd->cr, nd->nr + 1, sizeof(SpRefField));
   nd->r[nd->nr].key = nt_intern_key(nt, key, klen);
@@ -652,7 +654,7 @@ void nt_put_ref(NodeTable *nt, int id, const char *key, int child) {
   if (!nd) return;
   int hs = nt_hot_ref_slot(key);
   node_add_ref(nt, nd, key, strlen(key), child);
-  int slot = hs >= 0 ? (int)nd->hpos[hs] : node_ref_count(nd) - 1;
+  int slot = (hs >= 0 && ((nd->rmask >> hs) & 1)) ? (int)nd->hpos[hs] : node_ref_count(nd) - 1;
   nt_place(nt, id, child, 'r', slot);
   par_link(nt, id, child);
 }
@@ -1289,13 +1291,16 @@ void nt_node_set_ref(NodeTable *nt, int id, const char *key, int child) {
       nt_place(nt, id, child, 'r', nd->hpos[hs]);
       return;
     }
-    nt->edits++;
-    nd->hpos[hs] = (unsigned char)node_ref_count(nd);
-    nd->href[hs] = child;
-    nd->rmask |= (unsigned char)(1u << hs);
-    nt_place(nt, id, child, 'r', nd->hpos[hs]);
-    par_link(nt, id, child);
-    return;
+    int pos = node_ref_count(nd);
+    if (pos < 255) {
+      nt->edits++;
+      nd->hpos[hs] = (unsigned char)pos;
+      nd->href[hs] = child;
+      nd->rmask |= (unsigned char)(1u << hs);
+      nt_place(nt, id, child, 'r', pos);
+      par_link(nt, id, child);
+      return;
+    }
   }
   for (int j = 0; j < nd->nr; j++)
     if (sp_streq(nd->r[j].key, key)) {

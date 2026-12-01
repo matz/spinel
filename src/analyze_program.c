@@ -603,7 +603,7 @@ int prog_load_sets_flag(Compiler *c, int id) {
 static int prog_evals_text_in(const NodeTable *nt, int id, int depth) {
   if (id < 0 || depth > 64) return 0;
   NodeKind k = nt_kind(nt, id);
-  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return 0;
+  if (nt_is_class_mod_def_kind(k)) return 0;
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, id, "name");
     if (nm && (sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval") || sp_streq(nm, "instance_eval")) &&
@@ -694,7 +694,7 @@ static int prog_registration_dropped(Compiler *c, int id) {
   int n; const int *up = elab_node_parents(c, &n);
   for (int ch = id, p = id >= 0 && id < n ? up[id] : -1; p >= 0; ch = p, p = up[p]) {
     NodeKind k = nt_kind(nt, p), ck = nt_kind(nt, ch);
-    if ((k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) &&
+    if ((nt_is_module_body_kind(k)) &&
         ch == nt_ref(nt, p, "body") && ck != NK_StatementsNode) return 1;
     if (k == NK_SingletonClassNode) {
       int x = nt_ref(nt, p, "expression"); NodeKind xk = nt_kind(nt, x);
@@ -715,7 +715,7 @@ static int prog_registration_dropped(Compiler *c, int id) {
     }
     int owner = up[p]; NodeKind ok = nt_kind(nt, owner);
     if (k != NK_StatementsNode || p != nt_ref(nt, owner, "body") ||
-        (ok != NK_ClassNode && ok != NK_ModuleNode && ok != NK_SingletonClassNode)) continue;
+        (!nt_is_module_body_kind(ok))) continue;
     if (ok == NK_SingletonClassNode && (ck == NK_InstanceVariableWriteNode || ck == NK_InstanceVariableOrWriteNode ||
         ck == NK_InstanceVariableAndWriteNode || ck == NK_InstanceVariableOperatorWriteNode)) return 1;
     if (ck == NK_CallNode && ch != id && nt_ref(nt, ch, "receiver") < 0 &&
@@ -731,7 +731,7 @@ static int prog_mixin_plain_stmt(Compiler *c, int id) {
   int n; const int *up = elab_node_parents(c, &n);
   for (int p = id >= 0 && id < n ? up[id] : -1; p >= 0; p = up[p]) {
     NodeKind k = nt_kind(c->nt, p);
-    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 1;
+    if (nt_is_module_body_kind(k)) return 1;
     if (k != NK_StatementsNode && k != NK_BeginNode) return 0;
   }
   return 0;
@@ -1152,7 +1152,7 @@ static int prog_param_in_scope(Compiler *c, const int *par, int n, const char *n
   const NodeTable *nt = c->nt;
   for (int q = n; q >= 0; q = par[q]) {
     NodeKind k = nt_kind(nt, q);
-    if ((k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode) && blkp_binds_param(c, q, name)) return 1;
+    if ((nt_is_callable_kind(k)) && blkp_binds_param(c, q, name)) return 1;
     if (nt_is_scope_owner_kind(k)) break;
   }
   return 0;

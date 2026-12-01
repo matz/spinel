@@ -634,7 +634,7 @@ ElabPos elab_child(Compiler *c, int p, int ch, const ElabPos *pp) {
                       k == NK_RescueNode ? prog_rescue_runs(nt, p) == 1 : k == NK_ElseNode && pp->sure;
       if (spine && ch == nt_ref(nt, p, "statements")) {
         if (!then_runs) q.may = q.fmay = 1;
-        if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode) q.rep = pp->e;
+        if (nt_is_loop_kind(k)) q.rep = pp->e;
         return elab_body_pos(nt, ch, q);
       }
       if (spine && (((k == NK_IfNode || k == NK_RescueNode) && ch == nt_ref(nt, p, "subsequent")) ||
@@ -3863,7 +3863,7 @@ static void lr_bform_check(const struct LrBodyForm *old, int nold, const LoadRec
 static int lr_frame_main(const NodeTable *nt, const int *par, int n, int node) {
   for (int v = node, p; v >= 0 && v < n && (p = par[v]) >= 0 && p < n; v = p) {
     NodeKind k = nt_kind(nt, p);
-    if ((k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) && nt_ref(nt, p, "body") == v) return 0;
+    if ((nt_is_module_body_kind(k)) && nt_ref(nt, p, "body") == v) return 0;
     if (k == NK_BlockNode && par[p] >= 0 && nt_ref(nt, par[p], "block") == p && elab_opens_frame(nt, par[p])) return 0;
   }
   return 1;
@@ -3916,7 +3916,7 @@ static int lr_body_followed(Compiler *c, const int *par, int n, int node) {
   for (int i = 0; i < m && ok; i++) {
     int id = ids[i], own = 1;
     NodeKind k = nt_kind(nt, id);
-    if (k != NK_CallNode && k != NK_SuperNode && k != NK_ForwardingSuperNode && k != NK_YieldNode) continue;
+    if (!nt_is_multi_src_kind(k)) continue;
     for (int v = id; own && v >= 0 && v < n && v != body; v = par[v])
       own = v == id || (nt_kind(nt, v) != NK_DefNode && !(nt_kind(nt, v) == NK_CallNode && lr_body_word(nt, v)));
     if (!own || (k == NK_CallNode && lr_body_word(nt, id))) continue;
@@ -4331,7 +4331,7 @@ static int lr_body_dsm_unsure(Compiler *c, LrBodyNames *x, int node) {
   const NodeTable *nt = c->nt;
   for (int v = node, p; v >= 0 && v < x->n && (p = x->par[v]) >= 0 && p < x->n; v = p) {
     NodeKind k = nt_kind(nt, p);
-    if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return 0;
+    if (nt_is_class_mod_def_kind(k)) return 0;
     int call = k == NK_BlockNode ? x->par[p] : -1;
     if (call < 0 || call >= x->n || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != p) continue;
     const char *bn = nt_str(nt, call, "name");
@@ -5479,7 +5479,7 @@ typedef struct { ElabRec *x; int fc, fs, hit; } LrProtScan;
 static int lr_prot_scan_part(void *ud, int ch, ElabPos *q) {
   LrProtScan *n = ud;
   NodeKind k = nt_kind(n->x->c->nt, ch);
-  if (q->may || q->defer || (q->bits & LR_LATE) || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode ||
+  if (q->may || q->defer || (q->bits & LR_LATE) || nt_is_module_body_kind(k) ||
       k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode || k == NK_DefinedNode || k == NK_RescueModifierNode ||
       (k == NK_BeginNode && nt_ref(n->x->c->nt, ch, "rescue_clause") >= 0)) return 0;   /* (a rescue may catch what raises inside) */
   if (k == NK_CallNode && lr_main_protected(n->x, ch, n->fc, n->fs)) n->hit = 1;
@@ -5524,7 +5524,7 @@ static int lr_written_in(Compiler *c, int node, int f) {
   for (int a = node; a >= 0 && a < nt->count && par[a] >= 0; a = par[a]) {
     NodeKind k = nt_kind(nt, par[a]);
     if (par[a] == f) return 1;
-    if (k == NK_DefNode || k == NK_LambdaNode || k == NK_BlockNode) return 0;
+    if (nt_is_callable_kind(k)) return 0;
   }
   return 0;
 }
@@ -7697,7 +7697,7 @@ static int lr_body_def(const NodeTable *nt, const int *par, int n, int node) {
     for (int p = par[a]; p >= 0 && p < n; a = p, p = par[p]) {
       NodeKind k = nt_kind(nt, p);
       if (k == NK_DefNode) return p;
-      if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return -1;
+      if (nt_is_module_body_kind(k)) return -1;
     }
     int o = par[a] < 0 ? nt_clone_source(nt, a) : -1;
     node = o < a ? o : -1;
@@ -8436,7 +8436,7 @@ static int lr_repeat_holds(const LoadRecord *r, const NodeTable *nt, LoadPoint p
    (lr_repeat_holds)? */
 static int lr_stmt_repeats(const LoadRecord *r, const NodeTable *nt, LoadPoint p) {
   NodeKind k = nt_kind(nt, r->st[p.seq].node);
-  return k == NK_WhileNode || k == NK_UntilNode || lr_repeat_holds(r, nt, p, -1);
+  return nt_is_while_or_until_kind(k) || lr_repeat_holds(r, nt, p, -1);
 }
 /* May node's statement, which comes after p, also run before p: is it in
    a body around p that runs again (lr_repeat_holds), or in the body of a
@@ -8446,7 +8446,7 @@ static int lr_runs_again(Compiler *c, int node, LoadPoint p) {
   LoadPoint q = elab_point_of(c, node);
   if (p.region < 0 || elab_cmp(p, q) != PROG_BEFORE) return 0;
   NodeKind k = nt_kind(c->nt, r->st[p.seq].node);
-  return ((k == NK_WhileNode || k == NK_UntilNode) && q.seq <= r->st[p.seq].last) || lr_repeat_holds(r, c->nt, p, q.seq);
+  return ((nt_is_while_or_until_kind(k)) && q.seq <= r->st[p.seq].last) || lr_repeat_holds(r, c->nt, p, q.seq);
 }
 /* ...for an entry of history h (past its visibility versions with
    skip_vis) */
@@ -10489,7 +10489,7 @@ static int lr_rta_once(LrRta *t, int id) {
   if (t->s >= t->r->nst) return 0;
   const LrStmt *st = &t->r->st[t->s];
   NodeKind sk = nt_kind(t->c->nt, st->node);
-  return st->rep < 0 && sk != NK_WhileNode && sk != NK_UntilNode && lr_rta_inplace(t, id);
+  return st->rep < 0 && !nt_is_while_or_until_kind(sk) && lr_rta_inplace(t, id);
 }
 /* every name (disp 0: every instance method of E, every singleton
    method), or what the runtime may call back (disp 1: the implicitly
@@ -11182,7 +11182,7 @@ static int lr_value_dropped(const NodeTable *nt, const int *par, int x) {
     if (k != VPU_ENDED) return 0;
     NodeKind pk = nt_kind(nt, up.parent);
     if (pk == NK_ProgramNode || vp_up_loop(nt, &up) >= 0 || vp_up_effect_clause(nt, &up)) return 1;
-    if (pk != NK_ClassNode && pk != NK_ModuleNode && pk != NK_SingletonClassNode) return 0;
+    if (!nt_is_module_body_kind(pk)) return 0;
     x = up.parent;
   }
 }
@@ -11580,7 +11580,7 @@ int elab_call_window(Compiler *c, int id, ElabWindow *w) {
   w->to = (LoadPoint){ p.region, r->rend[p.region] };
   if (a == id) {   /* its own statement, or the outermost body around it that runs again */
     NodeKind k = nt_kind(c->nt, r->st[p.seq].node);
-    int e = k == NK_WhileNode || k == NK_UntilNode ? p.seq : r->st[p.seq].rep;
+    int e = nt_is_while_or_until_kind(k) ? p.seq : r->st[p.seq].rep;
     while (e >= 0 && r->st[e].rep >= 0) e = r->st[e].rep;
     w->from.seq = e >= 0 ? e : p.seq;
     w->to.seq = (e >= 0 ? r->st[e].last : p.seq) + 1;
@@ -13088,7 +13088,7 @@ static void lr_sg_makers(Compiler *c) {
         r->sgchain_any = 1;
       if (id >= r->n) continue;   /* (appended since the map: a desugar's, not the program's) */
       const char *ln = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "unescaped") : NULL;
-      int lit = ak == NK_SymbolNode || ak == NK_StringNode, sure = 1;
+      int lit = nt_is_str_or_sym_kind(ak), sure = 1;
       if (is_code_eval_name(nm) && an > 0) { lr_sgm_add(c, id, LR_SG_ANY, 0); continue; }
       int who = lr_sg_who(c, id, recv);
       if (!is_singleton_class_maker(nm, an)) {
@@ -13630,7 +13630,7 @@ int elab_const_own_at(Compiler *c, int owner, const char *name, LoadPoint p, con
 int elab_lexical_header(const NodeTable *nt, const int *par, int id) {
   for (int a = par[id], from = id; a >= 0; from = a, a = par[a]) {
     NodeKind k = nt_kind(nt, a);
-    if ((k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) && nt_ref(nt, a, "body") == from) return a;
+    if ((nt_is_module_body_kind(k)) && nt_ref(nt, a, "body") == from) return a;
   }
   return -1;
 }
@@ -14059,9 +14059,9 @@ static void lr_const_cache_scan(const NodeTable *nt, int from, int to) {
     NodeKind ik = nt_kind(nt, id);
     const char *in = NULL;
     if (lr_defines_const_missing(nt, id)) { g_lrc_open = 1; continue; }
-    if (ik == NK_ClassNode || ik == NK_ModuleNode) in = class_def_name(nt, id);
+    if (nt_is_class_or_mod_kind(ik)) in = class_def_name(nt, id);
     else if (ik == NK_ConstantWriteNode || ik == NK_ConstantOrWriteNode ||
-             ik == NK_ConstantTargetNode || ik == NK_ConstantPathTargetNode)
+             nt_is_const_target_kind(ik))
       in = nt_str(nt, id, "name");
     else if (ik == NK_CallNode) {
       const char *cn = nt_str(nt, id, "name");
@@ -14114,7 +14114,7 @@ static int lr_const_root_undefined(const NodeTable *nt, int n) {
     NodeKind ik = nt_kind(nt, id);
     const char *in = NULL;
     if (lr_defines_const_missing(nt, id)) return 0;
-    if (ik == NK_ClassNode || ik == NK_ModuleNode) in = class_def_name(nt, id);
+    if (nt_is_class_or_mod_kind(ik)) in = class_def_name(nt, id);
     else if (ik == NK_ConstantWriteNode || ik == NK_ConstantOrWriteNode || ik == NK_ConstantTargetNode) in = nt_str(nt, id, "name");
     else if (ik == NK_ConstantPathTargetNode) in = nt_str(nt, id, "name");
     else if (ik == NK_CallNode) {
@@ -14330,7 +14330,7 @@ static int lr_hook_plain_extend(Compiler *c, int s, const char *param, int cls, 
   if (!av || ac < 1 || elab_method_at(c, cls, "extend", 1, p, NULL) != ELAB_NO) return 0;
   for (int i = 0; i < ac; i++) {
     NodeKind k = nt_kind(nt, av[i]);
-    if (k != NK_ConstantReadNode && k != NK_ConstantPathNode) return 0;
+    if (!nt_is_const_ref_kind(k)) return 0;
     int mod = lr_class_ref_at(c, av[i], NULL);
     if (mod < LR_MAIN || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) return 0;
     if (lr_hook_live(c, mod, "extended", p, NULL) || elab_method_at(c, mod, "extend_object", 1, p, NULL) != ELAB_NO) return 0;
@@ -15187,11 +15187,11 @@ static void lr_final_index(Compiler *c) {
       if (!nm) continue;
       struct LrFinal *f = lr_final(r, nm, 1);
       if (kinds[k] != NK_ConstantWriteNode && kinds[k] != NK_ConstantOrWriteNode &&
-          kinds[k] != NK_ClassNode && kinds[k] != NK_ModuleNode) { f->unseen = 1; continue; }
+          !nt_is_class_or_mod_kind(kinds[k])) { f->unseen = 1; continue; }
       int top = v[i];
       for (int a = par[v[i]]; a >= 0; top = a, a = par[a]) {
         NodeKind ak = nt_kind(nt, a);
-        if (ak == NK_DefNode || ak == NK_LambdaNode || ak == NK_BlockNode) f->unseen = 1;
+        if (nt_is_callable_kind(ak)) f->unseen = 1;
       }
       int e = top < r->n ? r->at[top] : -1;   /* the file's root's statement */
       if (e < 0 || r->st[e].region != 0) f->unseen = 1;
@@ -17758,7 +17758,7 @@ const char *key_name(const Compiler *c, int n) {
     const int *par = comp_parent_map((Compiler *)c);
     int h = n < nt->count ? par[n] : -1;
     NodeKind hk = h >= 0 ? nt_kind(nt, h) : NK_ProgramNode;
-    if ((hk == NK_ClassNode || hk == NK_ModuleNode) && nt_ref(nt, h, "constant_path") == n) {
+    if ((nt_is_class_or_mod_kind(hk)) && nt_ref(nt, h, "constant_path") == n) {
       int ci = elab_header_class(c, h, NULL, NULL);
       if (ci >= 0 && ci < c->nclasses && c->classes[ci].name) return c->classes[ci].name;
     }

@@ -1781,8 +1781,8 @@ static int cf_owner_block(CF *f, int v, int loop_stop) {
   for (int q = f->par ? f->par[v] : -1, d = 0; q >= 0 && d < 100000; q = f->par[q], d++) {
     NodeKind k = nt_kind(f->nt, q);
     if (nt_is_block_kind(k)) return q;
-    if (loop_stop && (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode)) return -1;
-    if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return -1;
+    if (loop_stop && (nt_is_loop_kind(k))) return -1;
+    if (nt_is_class_mod_def_kind(k)) return -1;
   }
   return -1;
 }
@@ -1870,7 +1870,7 @@ static int cf_exec_self_recv(CF *f, int v) {
 static int cf_owner_loop(CF *f, int v) {
   for (int q = f->par ? f->par[v] : -1, d = 0; q >= 0 && d < 100000; q = f->par[q], d++) {
     NodeKind k = nt_kind(f->nt, q);
-    if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode) return q;
+    if (nt_is_loop_kind(k)) return q;
     if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return -1;
   }
   return -1;
@@ -3291,7 +3291,7 @@ static int cf_any_new(CF *f, int v, const int *argv, int argc, int blk) {
   int plain = blk < 0 || nt_kind(nt, blk) == NK_BlockNode;
   for (int a = 0; a < argc && plain; a++) {
     NodeKind ak = nt_kind(nt, argv[a]);
-    plain = ak != NK_SplatNode && ak != NK_KeywordHashNode && ak != NK_BlockArgumentNode &&
+    plain = !nt_is_nonpos_arg_kind(ak) &&
             ak != NK_ForwardingArgumentsNode;
   }
   for (int k = 0; k < c->nclasses; k++) {
@@ -4920,7 +4920,7 @@ static const char *cf_ivar_lit(CF *f, int call) {
   if (!want || n != want || nt_ref(nt, call, "block") >= 0) return NULL;
   for (int i = 0; i < n; i++) {
     NodeKind ak = nt_kind(nt, av[i]);
-    if (ak == NK_SplatNode || ak == NK_BlockArgumentNode || ak == NK_KeywordHashNode) return NULL;
+    if (nt_is_nonpos_arg_kind(ak)) return NULL;
   }
   NodeKind k = nt_kind(nt, av[0]);
   const char *nm = k == NK_SymbolNode ? nt_str(nt, av[0], "value") : k == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
@@ -5147,7 +5147,7 @@ static void cf_collect_blk_local(CF *f) {
         ok = an <= CF_YARGS;
         for (int i = 0; i < an && ok; i++) {
           NodeKind k = nt_kind(nt, av[i]);
-          if (k == NK_SplatNode || k == NK_BlockArgumentNode || k == NK_KeywordHashNode) ok = 0;
+          if (nt_is_nonpos_arg_kind(k)) ok = 0;
         }
       }
     }

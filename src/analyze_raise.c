@@ -966,7 +966,7 @@ static int rf_node_in_block(const NodeTable *nt, const int *par, int id) {
   for (int p = par[id]; p >= 0; p = par[p]) {
     NodeKind k = nt_kind(nt, p);
     if (nt_is_block_kind(k)) return 1;
-    if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode ||
+    if (nt_is_class_mod_def_kind(k) ||
         k == NK_SingletonClassNode || k == NK_ProgramNode)
       return 0;
   }
@@ -979,8 +979,8 @@ static int rf_enclosing_ensures(const NodeTable *nt, const int *par, int id) {
   int d = 0;
   for (int p = par[id]; p >= 0; p = par[p]) {
     NodeKind k = nt_kind(nt, p);
-    if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode ||
-        k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode ||
+    if (nt_is_callable_kind(k) ||
+        nt_is_module_body_kind(k) ||
         k == NK_ProgramNode)
       break;
     if (k == NK_BeginNode) {
@@ -997,7 +997,7 @@ int an_subtree_has_local_jump(const NodeTable *nt, int id) {
   if (id < 0 || id >= nt->count) return 0;
   NodeKind k = nt_kind(nt, id);
   if (k == NK_ReturnNode || k == NK_BreakNode || k == NK_NextNode || k == NK_RedoNode) return 1;
-  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode ||
+  if (nt_is_class_mod_def_kind(k) ||
       k == NK_SingletonClassNode || k == NK_LambdaNode)
     return 0;
   const SpNode *nd = &nt->nodes[id];

@@ -120,7 +120,7 @@ static void poll_block_edges(Compiler *c, int n, int t, int **ef, int **et, int 
         }
     }
   }
-  if (k == NK_YieldNode || ((k == NK_SuperNode || k == NK_ForwardingSuperNode) && !cplan_core_hook(c, n))) dyn[t] = 1;
+  if (k == NK_YieldNode || ((nt_is_super_kind(k)) && !cplan_core_hook(c, n))) dyn[t] = 1;
   { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) poll_block_edges(c, _ch, t, ef, et, ne, cap, dyn, depth + 1); }
 }
 /* Is method scope si on a cycle of the call graph: a call reaches the
@@ -451,7 +451,7 @@ int poll_pure_method(Compiler *c, int si) {
 static int poll_has_loop(const NodeTable *nt, int n) {
   if (n < 0) return 0;
   NodeKind k = nt_kind(nt, n);
-  if (k == NK_WhileNode || k == NK_UntilNode) return 1;
+  if (nt_is_while_or_until_kind(k)) return 1;
   { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (poll_has_loop(nt, _ch)) return 1; }
   return 0;
 }
@@ -461,8 +461,8 @@ static int poll_calls_short(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
   if (n < 0) return 1;
   NodeKind k = nt_kind(nt, n);
-  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode ||
-      k == NK_BlockNode || k == NK_LambdaNode) return 1;
+  if (nt_is_scope_owner_kind(k) ||
+      nt_is_block_kind(k)) return 1;
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, n, "name");
     int cnt, first = nm ? poll_names_of(c, nm, &cnt) : 0;
@@ -554,7 +554,7 @@ int poll_pure_iter(Compiler *c, int id) {
   int an; const int *av = nt_call_args(nt, id, &an);
   for (int i = 0; i < an; i++) {
     NodeKind ak = nt_kind(nt, av[i]);
-    if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) return 0;
+    if (nt_is_nonpos_arg_kind(ak)) return 0;
     if (!poll_scalar_ty(comp_ntype_settled(c, av[i])) || comp_ntype_settled(c, av[i]) == TY_BOOL || !poll_pure_node(c, av[i], 0, 0)) return 0;
   }
   /* the block: plain parameters of a scalar kind, a body that is pure */
@@ -5375,7 +5375,7 @@ static int fi_body_has_loop(Compiler *c, int id, int depth) {
   const NodeTable *nt = c->nt;
   if (id < 0 || depth > 400) return 0;
   NodeKind k = nt_kind(nt, id);
-  if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode) return 1;
+  if (nt_is_loop_kind(k)) return 1;
   /* an iteration block (`xs.each { }`) is a loop once the emitter fuses it */
   if (k == NK_CallNode) {
     int blk = nt_ref(nt, id, "block");
@@ -8341,9 +8341,9 @@ static unsigned char *root_context_loop_callees(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     for (int p = parents[id]; p >= 0; p = parents[p]) {
       NodeKind k = nt_kind(nt, p);
-      if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode ||
-          k == NK_LambdaNode || k == NK_BlockNode) break;
-      if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode) {
+      if (nt_is_scope_owner_kind(k) ||
+          nt_is_block_kind(k)) break;
+      if (nt_is_loop_kind(k)) {
         int target;
         if (cplan_targets(c, id, &target, 1) == 1) targets[target] = 1;
         break;
@@ -21340,7 +21340,7 @@ static int scan_ret_leaf_polyish(const VpLeaf *leaf, void *ud) {
   if (leaf->kind == VPK_NIL) return 0;
   if (leaf->kind != VPK_EXPR) return 1;
   NodeKind k = nt_kind(c->nt, leaf->node);
-  if ((k == NK_WhileNode || k == NK_UntilNode) && !loop_value_live(c, leaf->node)) return 0;
+  if ((nt_is_while_or_until_kind(k)) && !loop_value_live(c, leaf->node)) return 0;
   /* (the settled type, as program_needs_class_machinery reads it and for
      its reason) */
   TyKind t = comp_ntype_settled(c, leaf->node);
@@ -21697,7 +21697,7 @@ static void scan_prologue_features(Compiler *c) {
       /* a statement list's value is its last statement's, judged on its
          own; a loop with no valued break answers nil */
       NodeKind ik = nt_kind(nt, i);
-      if (ik == NK_StatementsNode || ((ik == NK_WhileNode || ik == NK_UntilNode) && !loop_value_live(c, i))) continue;
+      if (ik == NK_StatementsNode || ((nt_is_while_or_until_kind(ik)) && !loop_value_live(c, i))) continue;
       /* (the settled type, as program_needs_class_machinery reads it: the
          hook's poly for an untyped call to a yielding method would alone
          set polyish, and with it bring in the render banks) */
@@ -22095,7 +22095,7 @@ static int range_rat_walk_dyn_def(Compiler *c) {
     if (!cn || nt_int(nt, k, "node_bi", 0) || !(sp_streq(cn, "define_method") || sp_streq(cn, "alias_method"))) continue;
     int an; const int *av = nt_call_args(nt, k, &an);
     NodeKind ak = an > 0 ? nt_kind(nt, av[0]) : NK_NONE;
-    if (ak != NK_SymbolNode && ak != NK_StringNode) return 1;
+    if (!nt_is_str_or_sym_kind(ak)) return 1;
   }
   return 0;
 }

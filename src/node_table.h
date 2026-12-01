@@ -355,6 +355,30 @@ static inline int nt_is_class_or_mod_kind(NodeKind k) {
 static inline int nt_is_scope_owner_kind(NodeKind k) {
   return k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode;
 }
+static inline int nt_is_class_mod_def_kind(NodeKind k) {
+  return k == NK_ClassNode || k == NK_ModuleNode || k == NK_DefNode;
+}
+static inline int nt_is_module_body_kind(NodeKind k) {
+  return k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode;
+}
+static inline int nt_is_callable_kind(NodeKind k) {
+  return k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode;
+}
+static inline int nt_is_while_or_until_kind(NodeKind k) {
+  return k == NK_WhileNode || k == NK_UntilNode;
+}
+static inline int nt_is_loop_kind(NodeKind k) {
+  return k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode;
+}
+static inline int nt_is_str_or_sym_kind(NodeKind k) {
+  return k == NK_StringNode || k == NK_SymbolNode;
+}
+static inline int nt_is_lvar_or_ivar_read_kind(NodeKind k) {
+  return k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode;
+}
+static inline int nt_is_logical_op_kind(NodeKind k) {
+  return k == NK_AndNode || k == NK_OrNode;
+}
 static inline int nt_is_lvar_write_kind(NodeKind k) {
   return k == NK_LocalVariableWriteNode || k == NK_LocalVariableTargetNode ||
          k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableOrWriteNode ||

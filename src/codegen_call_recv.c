@@ -8310,7 +8310,7 @@ static int same_sefree_lvalue(Compiler *c, int a, int b) {
   const char *ta = nt_type(c->nt, a), *tb = nt_type(c->nt, b);
   NodeKind ta_k = nt_kind(c->nt, a);
   if (!ta || !tb || !sp_streq(ta, tb)) return 0;
-  if (ta_k != NK_LocalVariableReadNode && ta_k != NK_InstanceVariableReadNode) return 0;
+  if (!nt_is_lvar_or_ivar_read_kind(ta_k)) return 0;
   const char *na = nt_str(c->nt, a, "name"), *nb = nt_str(c->nt, b, "name");
   return na && nb && sp_streq(na, nb);
 }
@@ -12423,7 +12423,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
     /* literal key resolves a member at compile time */
     int mi = -1;
     NodeKind kk = nt_kind(nt, argv[0]);
-    if (kk == NK_SymbolNode || kk == NK_StringNode) {
+    if (nt_is_str_or_sym_kind(kk)) {
       /* a String names a member too, and inference resolves one: leaving it
          to the runtime walk answered a boxed value into the member-typed
          slot the call site declares (#3892) */
@@ -12623,7 +12623,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
     /* struct[:sym] or struct[int_literal]: return member value boxed to poly */
     int mi = -1;
     NodeKind kk = nt_kind(nt, argv[0]);
-    if (kk == NK_SymbolNode || kk == NK_StringNode) {
+    if (nt_is_str_or_sym_kind(kk)) {
       const char *kv = kk == NK_SymbolNode ? nt_str(nt, argv[0], "value")
                                                    : nt_str(nt, argv[0], "content");
       if (kv) {
@@ -14051,7 +14051,7 @@ static int encode_args_hold(Compiler *c, const int *argv, int argc, int *npos, B
     if (nt_kind(nt, els[e]) == NK_AssocSplatNode) { kw_splat = 1; continue; }
     int key = nt_ref(nt, els[e], "key");
     NodeKind kk = nt_kind(nt, key);
-    if (kk != NK_SymbolNode && kk != NK_StringNode)
+    if (!nt_is_str_or_sym_kind(kk))
       unsupported_feature(c, els[e], "String#encode with an option hash known only at run time");
   }
   const char *unread = encode_opt_unread(nt, els, en);
@@ -14156,7 +14156,7 @@ static int encode_hold(Compiler *c, const char *ctype, const char *rootm, const 
   int after = recv >= 0 && !arg_ran_first(recv, 0);
   if (after) {
     NodeKind k = nt_kind(c->nt, recv);
-    after = k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode;
+    after = nt_is_lvar_or_ivar_read_kind(k);
   }
   if (after) {
     int rebinds = 0, mut = 0;
@@ -15623,7 +15623,7 @@ static int aset_touches_recv(Compiler *c, int id, NodeKind rk, const char *nm) {
   }
   if (rk == NK_InstanceVariableReadNode &&
       ((k == NK_CallNode && !call_is_scalar_op(c, id)) || k == NK_YieldNode ||
-       k == NK_SuperNode || k == NK_ForwardingSuperNode))
+       nt_is_super_kind(k)))
     return 1;
   int nr = nt_num_refs(nt, id);
   for (int i = 0; i < nr; i++)
@@ -15644,7 +15644,7 @@ static int aset_touches_recv(Compiler *c, int id, NodeKind rk, const char *nm) {
    otherwise reads it after them, as before. */
 int aset_recv_rebinds_only(Compiler *c, int recv, int key, int val) {
   NodeKind rk = nt_kind(c->nt, recv);
-  if (rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode) return 0;
+  if (!nt_is_lvar_or_ivar_read_kind(rk)) return 0;
   if (!read_code_rebound_by(c, recv, key) && !read_code_rebound_by(c, recv, val)) return 0;
   return !aset_recv_may_mutate(c, recv, key, val);
 }
@@ -15652,7 +15652,7 @@ int aset_recv_rebinds_only(Compiler *c, int recv, int key, int val) {
 int aset_recv_may_mutate(Compiler *c, int recv, int key, int val) {
   const NodeTable *nt = c->nt;
   NodeKind rk = nt_kind(nt, recv);
-  if (rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode) return 0;
+  if (!nt_is_lvar_or_ivar_read_kind(rk)) return 0;
   const char *nm = nt_str(nt, recv, "name");
   if (!nm || aset_touches_recv(c, key, rk, nm) || aset_touches_recv(c, val, rk, nm)) return 1;
   /* a proc that captures the local may mutate it as well as rebind it */
@@ -15679,7 +15679,7 @@ int emit_aset_recv_read(Compiler *c, int recv, Buf *b) {
 void emit_recv_slot(Compiler *c, int recv, Buf *b) {
   int rv = nt_paren_single(c->nt, recv);
   NodeKind rk = nt_kind(c->nt, rv);
-  const char *rn = rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode ? nt_str(c->nt, rv, "name") : NULL;
+  const char *rn = nt_is_lvar_or_ivar_read_kind(rk) ? nt_str(c->nt, rv, "name") : NULL;
   Scope *sc = rn ? comp_scope_of(c, rv) : NULL;
   LocalVar *lv = sc && rk == NK_LocalVariableReadNode ? scope_local(sc, rn) : NULL;
   /* (a local whose slot is boxed: a typed local viewed as a box is not one) */
@@ -15761,7 +15761,7 @@ static void emit_poly_aset_rebound(Compiler *c, int recv, const int *argv, Buf *
    receiver's temp for a variable alone. */
 static int face_str_var_recv(const NodeTable *nt, int recv) {
   NodeKind rvk = nt_kind(nt, recv);
-  return (rvk == NK_LocalVariableReadNode || rvk == NK_InstanceVariableReadNode);
+  return (nt_is_lvar_or_ivar_read_kind(rvk));
 }
 /* One owner's arm: unbox `box` (a temp holding the boxed receiver, or 0 to
    unbox the receiver expression itself) to `kind`'s representation in the
@@ -15925,7 +15925,7 @@ static TyKind emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, 
             kind == PF_HASH ? "sp_poly_face_hash_ok" : kind == PF_ENUM ? "sp_poly_face_enum_ok" : NULL;
       NodeKind rk = nt_kind(nt, recv);
       zhold = !box && !arg_ran_first(recv, 0) &&
-              !((rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode) && repr_of(c, recv).kind == RK_BOXED);
+              !((nt_is_lvar_or_ivar_read_kind(rk)) && repr_of(c, recv).kind == RK_BOXED);
     } }
   /* (an Enumerable face asks it after its own receiver hold, below) */
   if (zok && kind != PF_ENUM) rs = emit_face_accept(zok, name, rs, bx, sizeof bx, zhold);
@@ -16614,7 +16614,7 @@ int face_str_bang_sn_call(Compiler *c, int id) {
    lifted (poly_strbuf_lift) lifts itself. */
 static void emit_poly_recv_lift_pre(Compiler *c, int recv) {
   NodeKind k = nt_kind(c->nt, recv);
-  if ((k != NK_LocalVariableReadNode && k != NK_InstanceVariableReadNode) ||
+  if ((!nt_is_lvar_or_ivar_read_kind(k)) ||
       comp_poly_strbuf_lift_stored(c, recv)) return;
   Buf lv; memset(&lv, 0, sizeof lv);
   emit_expr(c, recv, &lv);
@@ -17832,7 +17832,7 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
        String, Regexp): the String arm takes it as a Regexp's is taken */
     int pkey = at == TY_POLY && !splice_recv_index_slot(c, recv, &skey_outer, &skey_oidx);
     if ((at == TY_STRING || pkey || (at == TY_REGEX && !splice_recv_index_slot(c, recv, &skey_outer, &skey_oidx))) &&
-        (srk == NK_LocalVariableReadNode || srk == NK_InstanceVariableReadNode)) {
+        (nt_is_lvar_or_ivar_read_kind(srk))) {
       /* a String receiver replaces the key's first match: a plain one into
          a fresh buffer, stored back as the Integer index's widen_and_set
          is, a shared one in place; any other receiver stores as before.
@@ -17910,7 +17910,7 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
            as an index, converted as CRuby converts one, stored back where
            the receiver is a slot (sp_poly_aset_index_key) */
         NodeKind rk2 = nt_kind(nt, recv);
-        if (rk2 == NK_LocalVariableReadNode || rk2 == NK_InstanceVariableReadNode) {
+        if (nt_is_lvar_or_ivar_read_kind(rk2)) {
           emit_recv_slot(c, recv, b); buf_puts(b, " = ");
         }
         buf_printf(b, "sp_poly_aset_index_key("); emit_expr(c, recv, b);
@@ -19399,7 +19399,7 @@ static const char *cbi_identity_refusal(Compiler *c, int id, int recv, TyKind rt
   NodeKind rk = nt_kind(nt, recv);
   int p = par[id];
   NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_NONE;
-  if (rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode) {
+  if (nt_is_lvar_or_ivar_read_kind(rk)) {
     holder_kind = rk; hname = nt_str(nt, recv, "name");
   } else if (pk == NK_LocalVariableWriteNode || pk == NK_InstanceVariableWriteNode ||
              pk == NK_InstanceVariableOrWriteNode || pk == NK_LocalVariableOrWriteNode) {
@@ -19410,7 +19410,7 @@ static const char *cbi_identity_refusal(Compiler *c, int id, int recv, TyKind rt
   const char *why = NULL;
   /* its answer is the hash again: one more name the uses below do not see,
      unless it is the holder's write or nothing reads it */
-  if (rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode) {
+  if (nt_is_lvar_or_ivar_read_kind(rk)) {
     if (pk != NK_StatementsNode) why = "its answer is used as another name for the hash";
   }
   if (!why && !hname) why = "the hash is not held in a local or an instance variable";
@@ -20570,7 +20570,7 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
        and answers itself */
     NodeKind rvtr_k = nt_kind(nt, recv);
     TyKind srt = comp_ntype(c, argv[0]);
-    int wb = (rvtr_k == NK_LocalVariableReadNode || rvtr_k == NK_InstanceVariableReadNode) &&
+    int wb = (nt_is_lvar_or_ivar_read_kind(rvtr_k)) &&
              (srt == TY_STRING || srt == TY_POLY);
     if (wb) { buf_puts(b, "("); emit_expr(c, recv, b); buf_puts(b, " = "); }
     buf_puts(b, "sp_poly_replace_any("); emit_expr(c, recv, b);

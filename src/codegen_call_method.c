@@ -1448,7 +1448,7 @@ int emit_op_method_owner(Compiler *c, const BopCtx *x, Buf *b) {
    none. */
 static int method_keeps_receiver(Compiler *c, int mrecv) {
   NodeKind k = nt_kind(c->nt, mrecv);
-  if (k != NK_LocalVariableReadNode && k != NK_InstanceVariableReadNode) return 0;
+  if (!nt_is_lvar_or_ivar_read_kind(k)) return 0;
   Repr r = repr_of(c, mrecv);
   TyKind t = r.as_ty;
   if (r.kind == RK_STRUCT) return t == TY_CLASS;
@@ -1490,7 +1490,7 @@ int emit_op_method_receiver(Compiler *c, const BopCtx *x, Buf *b) {
   NodeKind mrk = nt_kind(nt, mrecv);
   int pure = (mrk == NK_LocalVariableReadNode ||
                       mrk == NK_IntegerNode || mrk == NK_FloatNode ||
-                      mrk == NK_StringNode || mrk == NK_SymbolNode ||
+                      nt_is_str_or_sym_kind(mrk) ||
                       mrk == NK_ArrayNode || mrk == NK_SelfNode ||
                       mrk == NK_InstanceVariableReadNode);
   if (pure) {
@@ -2391,7 +2391,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
        emit_proc_call_args. */
     {
       NodeKind rk = nt_kind(nt, recv);
-      if (rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode ||
+      if (nt_is_lvar_or_ivar_read_kind(rk) ||
           rk == NK_ConstantReadNode || rk == NK_SelfNode)
         emit_expr(c, recv, b);
       else {

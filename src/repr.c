@@ -408,7 +408,7 @@ static int node_is_oint_asked(Compiler *c, int node) {
             if (ix < 0) ix += sci->nmembers;
             if (ix >= 0 && ix < sci->nmembers) mix = (int)ix;
           }
-          else if (ak == NK_SymbolNode || ak == NK_StringNode) {
+          else if (nt_is_str_or_sym_kind(ak)) {
             const char *mn = ak == NK_SymbolNode ? nt_str(nt, a1a[0], "value") : nt_str(nt, a1a[0], "content");
             char ivb[300]; snprintf(ivb, sizeof ivb, "@%s", mn ? mn : "");
             int iv = mn ? comp_ivar_index(sci, ivb) : -1;

@@ -813,7 +813,7 @@ static NtWalkAction subtree_allocates_cb(const NodeTable *nt, int id, int depth,
   if (!nt_type(nt, id)) return NT_WALK_SKIP;
   NodeKind k = nt_kind(nt, id);
   if (k == NK_CallNode || k == NK_ArrayNode ||
-      k == NK_HashNode || k == NK_KeywordHashNode ||
+      nt_is_hash_kind(k) ||
       k == NK_InterpolatedStringNode || k == NK_InterpolatedSymbolNode ||
       k == NK_InterpolatedRegularExpressionNode || k == NK_BackReferenceReadNode ||
       k == NK_LambdaNode || k == NK_SuperNode ||
@@ -1001,7 +1001,7 @@ static int node_has_side_effect(Compiler *c, int id) {
   ConstReadEffect ce = an_const_read_effect(c, id);
   if (ce.autoload || ce.class_presence) return 1;
   if (k == NK_ConstantPathNode && an_const_read_effect(c, nt_ref(nt, id, "parent")).presence != NULL) return 1;
-  if (k == NK_SuperNode || k == NK_ForwardingSuperNode ||
+  if (nt_is_super_kind(k) ||
       k == NK_YieldNode || nt_is_write_kind(k))
     return 1;
   /* a bare Array.new / Hash.new is as empty and as unobservable as the
@@ -6412,7 +6412,7 @@ static int round_kw_elem(Compiler *c, const RoundKw *o, int e, int *is_splat, in
   if (e >= n) return -1;
   int key = nt_ref(nt, els[e], "key");
   NodeKind kk = nt_kind(nt, key);
-  int kn_ok = (kk == NK_SymbolNode || kk == NK_StringNode);
+  int kn_ok = (nt_is_str_or_sym_kind(kk));
   *is_splat = key < 0;
   *opaque = key >= 0 && !kn_ok;
   return nt_ref(nt, els[e], "value");
@@ -7589,7 +7589,7 @@ static int scope_is_shadowed_scan(Compiler *c, int s) {
    temporary first. */
 int expr_is_held_ref(Compiler *c, int node) {
   NodeKind k = nt_kind(c->nt, node);
-  return k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode ||
+  return nt_is_lvar_or_ivar_read_kind(k) ||
          k == NK_SelfNode || k == NK_ConstantReadNode;
 }
 /* Is `node` a read of an object that a root reaches where the read ends: a
@@ -7654,7 +7654,7 @@ static int read_is_held(Compiler *c, int node) {
   if (k == NK_BeginNode)
     return nt_ref(nt, node, "rescue_clause") < 0 && nt_ref(nt, node, "ensure_clause") < 0 &&
            nt_ref(nt, node, "else_clause") < 0 && arm_is_held(c, nt_ref(nt, node, "statements"), t);
-  if (k == NK_OrNode || k == NK_AndNode) {
+  if (nt_is_logical_op_kind(k)) {
     int l = nt_ref(nt, node, "left"), r = nt_ref(nt, node, "right");
     return l >= 0 && r >= 0 && comp_ntype(c, l) == t && comp_ntype(c, r) == t &&
            read_is_held(c, l) && read_is_held(c, r);
@@ -7673,7 +7673,7 @@ static int read_is_held(Compiler *c, int node) {
     if (subtree_is_pure_read(c, av[0])) return 1;
     recv = nt_paren_single(c->nt, recv);
     NodeKind rk = nt_kind(nt, recv);
-    return (rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode ||
+    return (nt_is_lvar_or_ivar_read_kind(rk) ||
             rk == NK_GlobalVariableReadNode || rk == NK_ClassVariableReadNode) &&
            !read_rebound_by(c, recv, av[0]);
   }

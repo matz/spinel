@@ -2219,7 +2219,7 @@ static int strbuf_inline_returns_ok(Compiler *c, int mi, int n) {
   if (n < 0) return 1;
   NodeKind k = nt_kind(nt, n);
   if (k == NK_DefNode) return 1;
-  if (k == NK_BlockNode || k == NK_LambdaNode) return !strbuf_has_return(nt, n);
+  if (nt_is_block_kind(k)) return !strbuf_has_return(nt, n);
   if (k == NK_ReturnNode) {
     int an; const int *av = nt_call_args(nt, n, &an);
     return an == 0 || (an == 1 && strbuf_inline_tail_ok(c, mi, av[0], 1));
@@ -4205,7 +4205,7 @@ int emit_boxed_self_answer_cond(Compiler *c, int node, Buf *b) {
   NodeKind k = node >= 0 ? nt_kind(nt, node) : NK_NONE;
   /* (a conditional the operand order already ran, as an argument, is not
      run again) */
-  if ((k != NK_OrNode && k != NK_AndNode) || arg_ran_first(node, 0)) return 0;
+  if ((!nt_is_logical_op_kind(k)) || arg_ran_first(node, 0)) return 0;
   int l = nt_ref(nt, node, "left"), r = nt_ref(nt, node, "right");
   if (!self_answer_cond_arm(c, l) && !self_answer_cond_arm(c, r) && !strbuf_face_bang_cond(c, node) &&
       !strbuf_srange_arm(c, node)) return 0;
@@ -5196,7 +5196,7 @@ void emit_assign(Compiler *c, int id, Buf *b, int indent) {
   if (vk == NK_CallNode && sp_streq(nt_str(c->nt, v, "name") ? nt_str(c->nt, v, "name") : "", "new")) {
     int hr = nt_ref(c->nt, v, "receiver");
     NodeKind hrk = nt_kind(c->nt, hr);
-    if ((hrk == NK_ConstantReadNode || hrk == NK_ConstantPathNode) &&
+    if ((nt_is_const_ref_kind(hrk)) &&
         sp_streq(key_name(c, hr) ? key_name(c, hr) : "", "Hash")) {
       is_hash_new = 1;
       int hac; const int *hav = nt_call_args(c->nt, v, &hac);
@@ -5366,7 +5366,7 @@ static int node_in_iter_block(Compiler *c, int node, int scope_idx) {
   for (int id = node - 1; id >= 0; id--) {
     if (c->nscope[id] != scope_idx) continue;
     NodeKind k = nt_kind(nt, id);
-    if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode) {
+    if (nt_is_loop_kind(k)) {
       int body = nt_ref(nt, id, "statements");
       if (body >= 0 && cg_subtree_contains(nt, body, node, 0)) return 0;
     }
@@ -6361,7 +6361,7 @@ static int cond_is_andor(const NodeTable *nt, int n) {
 static int emit_cond_andor(Compiler *c, int id, TyKind t, Buf *b) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
-  if ((k != NK_AndNode && k != NK_OrNode) || t == TY_BOOL) return 0;
+  if ((!nt_is_logical_op_kind(k)) || t == TY_BOOL) return 0;
   int l = nt_ref(nt, id, "left"), r = nt_ref(nt, id, "right");
   if (!cond_operand_testable(c, l) || !cond_operand_testable(c, r)) return 0;
   /* two boxed operands, neither itself a chain: the value form builds no box,
@@ -7982,7 +7982,7 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
   if (pk == NK_NONE) return 0;
   /* literal value patterns: scrutinee == literal */
   if (pk == NK_IntegerNode || pk == NK_FloatNode ||
-      pk == NK_StringNode || pk == NK_SymbolNode) {
+      nt_is_str_or_sym_kind(pk)) {
     emit_pm_eq_nonnil(c, t, pt, pat, b);
     return 1;
   }
@@ -8932,7 +8932,7 @@ static const char *pm_target_name(const NodeTable *nt, int pat) {
    any other String subject is a new one, which a fresh handle wraps. */
 static void emit_pattern_bind_handle(Compiler *c, int subj, int t, Buf *b) {
   NodeKind sk = subj >= 0 ? nt_kind(c->nt, subj) : NK_NONE;
-  int var = sk == NK_LocalVariableReadNode || sk == NK_InstanceVariableReadNode ||
+  int var = nt_is_lvar_or_ivar_read_kind(sk) ||
             sk == NK_GlobalVariableReadNode;
   if (var && emit_handle_var_ref(c, subj, b)) return;
   buf_printf(b, "sp_String_new_shared(_t%d)", t);
@@ -9002,7 +9002,7 @@ static int pm_diag_ok(Compiler *c, int pat) {
   if (ty_k == NK_PinnedExpressionNode) {
     int ex = nt_ref(nt, pat, "expression");
     NodeKind ek = nt_kind(nt, ex);
-    return (ek == NK_LocalVariableReadNode || ek == NK_InstanceVariableReadNode ||
+    return (nt_is_lvar_or_ivar_read_kind(ek) ||
                   ek == NK_IntegerNode || ek == NK_StringNode || ek == NK_SymbolNode);
   }
   if (ty_k == NK_RangeNode)
@@ -10313,7 +10313,7 @@ int subtree_has_loop_break(Compiler *c, int root) {
   if (ty) {
     if (k == NK_BreakNode) return 1;
     /* nested loops / block-bearing iterators capture their own break/next */
-    if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode)
+    if (nt_is_loop_kind(k))
       return 0;
     if (k == NK_CallNode && nt_ref(nt, root, "block") >= 0)
       return 0;
@@ -12162,7 +12162,7 @@ static void hcp_compute(Compiler *c) {
       for (int i = 0; plain && i < an; i++) {
         const char *at = nt_type(nt, av[i]);
         NodeKind ak = nt_kind(nt, av[i]);
-        if (!at || ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode)
+        if (!at || nt_is_nonpos_arg_kind(ak))
           plain = 0;
       }
       for (int p = 0; p < ms->nparams; p++) {
@@ -12449,7 +12449,7 @@ static int hc_node_ok(Compiler *c, int id, int stmt, HcRegion *r) {
       /* a nested while / until: it runs inside this loop's region (it opens
          none of its own while g_hc is set), so its reads take this header
          and its slow paths refresh it; its own nodes must qualify too */
-      if ((k == NK_WhileNode || k == NK_UntilNode) && stmt) break;
+      if ((nt_is_while_or_until_kind(k)) && stmt) break;
       return 0;
     }
   }
@@ -12726,7 +12726,7 @@ int hoisted_value_is_stmt(Compiler *c, int id) {
 static int hc_subtree_loops(const NodeTable *nt, int id) {
   if (id < 0) return 0;
   NodeKind k = nt_kind(nt, id);
-  if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode) return 1;
+  if (nt_is_loop_kind(k)) return 1;
   if (k == NK_CallNode && nt_ref(nt, id, "block") >= 0) return 1;
   { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (hc_subtree_loops(nt, _ch)) return 1; }
   return 0;
@@ -13701,7 +13701,7 @@ int loop_body_polls_alone(Compiler *c, int body) {
   int own = blk >= 0 ? par[blk] : par[body];
   if (own < 0) return 0;
   NodeKind k = nt_kind(c->nt, own);
-  int pure = k == NK_WhileNode || k == NK_UntilNode ? poll_pure_loop(c, own) : k == NK_CallNode && poll_pure_iter(c, own);
+  int pure = nt_is_while_or_until_kind(k) ? poll_pure_loop(c, own) : k == NK_CallNode && poll_pure_iter(c, own);
   return pure && loop_rescue_sees_interrupt(c, own);
 }
 /* A pure loop (poll_pure_loop) outside a pure region is marked around: a
@@ -18347,7 +18347,7 @@ static TyKind masgn_slot_type(Compiler *c, int id, int tgt) {
     int cx = cid >= 0 ? comp_cvar_index(&c->classes[cid], nm) : -1;
     return cx >= 0 ? c->classes[cid].cvar_types[cx] : TY_UNKNOWN;
   }
-  if (k == NK_ConstantTargetNode || k == NK_ConstantPathTargetNode) {
+  if (nt_is_const_target_kind(k)) {
     LocalVar *cv = comp_const(c, const_key_at(c, tgt));
     return cv ? cv->type : TY_UNKNOWN;
   }
@@ -18754,7 +18754,7 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
     buf_puts(b, ";\n");
     return 1;
   }
-  if ((ty_k == NK_ConstantTargetNode || ty_k == NK_ConstantPathTargetNode) && nm) {
+  if ((nt_is_const_target_kind(ty_k)) && nm) {
     nm = const_key_at(c, tgt);
     LocalVar *cv = comp_const(c, nm);
     if (!cv) { unsupported(c, id, "multiple assignment constant target"); return 1; }
@@ -19249,7 +19249,7 @@ static void emit_remove_missing_raise(Compiler *c, int ci, int call, Buf *b, int
   int argc; const int *argv = nt_call_args(nt, call, &argc);
   for (int a = 0; a < argc; a++) {
     NodeKind ak = nt_kind(nt, argv[a]);
-    if (ak != NK_SymbolNode && ak != NK_StringNode) continue;
+    if (!nt_is_str_or_sym_kind(ak)) continue;
     const char *m = nt_str(nt, argv[a], ak == NK_SymbolNode ? "value" : "unescaped");
     if (!m) continue;
     int framed = elab_plan_enter(c, call), o = ELAB_UNKNOWN;
@@ -19746,7 +19746,7 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
         else buf_puts(b, get_expr);
         buf_puts(b, ";\n");
       }
-      else if (lk == NK_ConstantTargetNode || lk == NK_ConstantPathTargetNode) {
+      else if (nt_is_const_target_kind(lk)) {
         const char *cnm_rt = const_key_at(c, lefts[i]);
         LocalVar *cv_rt = cnm_rt ? comp_const(c, cnm_rt) : NULL;
         if (!cv_rt) continue;
@@ -20697,7 +20697,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
       if (proc_cell) buf_puts(b, ")");
       buf_puts(b, ";\n");
     }
-    else if ((lk == NK_ConstantPathTargetNode || lk == NK_ConstantTargetNode) &&
+    else if ((nt_is_const_target_kind(lk)) &&
              const_key_at(c, lefts[i]) && comp_const(c, const_key_at(c, lefts[i]))) {
       const char *cnm_l = const_key_at(c, lefts[i]);
       TyKind valt = tmpts ? tmpts[i] : repr_of(c, els[i]).as_ty;
@@ -21603,7 +21603,7 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
       /* (a global holding the handle, --share-strings) */
       int gvh = repr_static_read_kind(nt_kind(nt, frcv)) &&
                 strbuf_slot_has(c, frcv);
-      if (rty2 && (rty2_k == NK_LocalVariableReadNode || rty2_k == NK_InstanceVariableReadNode || gvh)) {
+      if (rty2 && (nt_is_lvar_or_ivar_read_kind(rty2_k) || gvh)) {
         int fargs = nt_ref(nt, id, "arguments");
         int fac = 0; if (fargs >= 0) nt_arr(nt, fargs, "arguments", &fac);
         if (fac == 0) {
@@ -23999,7 +23999,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
   if (ty_k == NK_IndexOrWriteNode)  { emit_index_and_or_write(c, id, b, indent, 1); return; }
   if (ty_k == NK_IfNode)     { emit_if(c, id, b, indent, 0, 0); return; }
   if (ty_k == NK_UnlessNode) { emit_if(c, id, b, indent, 1, 0); return; }
-  if (ty_k == NK_WhileNode || ty_k == NK_UntilNode || ty_k == NK_ForNode) {
+  if (nt_is_loop_kind(ty_k)) {
     emit_control_loop(c, id, b, indent, NULL);
     return;
   }
@@ -24444,7 +24444,7 @@ int tail_iter_receiver(Compiler *c, int id) {
   const char *rt = r >= 0 ? nt_type(nt, r) : NULL;
   NodeKind rk = nt_kind(nt, r);
   if (!rt) return -1;
-  if (rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode &&
+  if (!nt_is_lvar_or_ivar_read_kind(rk) &&
       rk != NK_SelfNode) return -1;
   /* a scan's answer is the String it walked, which a boxed read is not: the
      value form checks the boxed subject and answers that String */
@@ -24912,7 +24912,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
   }
   if ((k == NK_InstanceVariableWriteNode && !_iv_tail_val) ||
       k == NK_ConstantWriteNode ||
-      ((k == NK_WhileNode || k == NK_UntilNode) &&
+      ((nt_is_while_or_until_kind(k)) &&
        !loop_has_valued_break(c, nt_ref(nt, id, "statements"))) ||
       (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 &&
        /* the statement form drops the call's value: only the outputs whose
@@ -28020,7 +28020,7 @@ void emit_index_op_write(Compiler *c, int id, Buf *b, int indent) {
     else buf_printf(&nvb, "%s(_t%d, %s)", pf, tc, rhs);
     const char *nv = nvb.p;
     NodeKind rk = nt_kind(nt, recv);
-    if (rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode) {
+    if (nt_is_lvar_or_ivar_read_kind(rk)) {
       /* written back only while the variable still holds the receiver read
          first: a key or right-hand side that rebinds it keeps the rebinding */
       buf_puts(b, " ");

@@ -951,7 +951,7 @@ static void order_operand_text(const Compiler *c, int x, Buf *b) {
       if (r >= 0) {
         const char *rn = nt_str(nt, r, "name");
         NodeKind rk = nt_kind(nt, r);
-        if (rn && (rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode ||
+        if (rn && (nt_is_lvar_or_ivar_read_kind(rk) ||
                    rk == NK_GlobalVariableReadNode || rk == NK_ConstantReadNode || rk == NK_CallNode))
           buf_printf(b, "%s.", rn);
         else buf_puts(b, "(..).");

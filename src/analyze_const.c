@@ -617,7 +617,7 @@ static void plain_headers_build(Compiler *c) {
     int def = c->classes[ci].def_node;
     NodeKind dk = def >= 0 ? nt_kind(nt, def) : NK_NONE;
     if (!full || c->classes[ci].is_builtin_const || builtin_class_id(full) || is_builtin_exception_name(full) ||
-        (dk != NK_ClassNode && dk != NK_ModuleNode)) plain_first[ci] = -1;
+        (!nt_is_class_or_mod_kind(dk))) plain_first[ci] = -1;
     if (full) by[nb++] = ci;
   }
   leaf_c = c;

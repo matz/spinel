@@ -6,5 +6,5 @@ class Config
   A = %w[a-b]
   B = A.map { |v| :"#{v.tr("-", "é")}" }
   B.each { |v| attr_accessor v }
-  p B
+  p instance_methods(false).sort
 end

@@ -8,5 +8,5 @@ class Config
   A = %w[x-y]
   B = A.map { |v| :"#{v.tr("-", "_")}" }
   B.each { |v| attr_accessor v }
-  p B
+  p instance_methods(false).sort
 end

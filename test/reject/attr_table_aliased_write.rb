@@ -7,5 +7,5 @@ class Config
   B[0] = "b"
   D = A.map { |v| :"#{v}" }
   D.each { |v| attr_accessor v }
-  p D
+  p instance_methods(false).sort
 end

@@ -38653,28 +38653,40 @@ static const char *sce_lit_name(const NodeTable *nt, int id) {
    literal Strings, so only Array's each and map, and String's tr, can be
    anything but the builtin's; a program's own class with an `each` (an
    Enumerable of its own) does not reach the loop. */
+/* Does node `s` of a reopened class's body, or anything under it short of
+   another class, module or singleton class (which define on another
+   class), define a method `name` on the class: a def, an alias, a
+   define_method or an alias_method of the name, Symbol or String spelled,
+   wherever it stands, under a `begin`, an `if` or in a method's body? */
+static int sce_defines_in(const NodeTable *nt, int s, const char *name) {
+  if (s < 0 || s >= nt->count) return 0;
+  NodeKind sk = nt_kind(nt, s);
+  if (sk == NK_ClassNode || sk == NK_ModuleNode || sk == NK_SingletonClassNode) return 0;
+  if (sk == NK_DefNode && nt_ref(nt, s, "receiver") < 0 && sp_streq(nt_str(nt, s, "name"), name)) return 1;
+  if (sk == NK_AliasMethodNode) {
+    const char *nn = sce_lit_name(nt, nt_ref(nt, s, "new_name"));
+    if (nn && sp_streq(nn, name)) return 1;
+  }
+  if (sk == NK_CallNode && nt_ref(nt, s, "receiver") < 0 &&
+      (is_define_method_name(nt_str(nt, s, "name")) || sp_streq(nt_str(nt, s, "name"), "alias_method"))) {
+    int an = 0; const int *av = nt_call_args(nt, s, &an);
+    const char *mn = an >= 1 ? sce_lit_name(nt, av[0]) : NULL;
+    if (mn && sp_streq(mn, name)) return 1;
+  }
+  for (int j = 0, nr = nt_num_refs(nt, s); j < nr; j++)
+    if (sce_defines_in(nt, nt_ref_at(nt, s, j), name)) return 1;
+  for (int j = 0, na = nt_num_arrs(nt, s); j < na; j++) {
+    int n = 0; const int *ids = nt_arr_at(nt, s, j, &n);
+    for (int k = 0; k < n; k++) if (sce_defines_in(nt, ids[k], name)) return 1;
+  }
+  return 0;
+}
 static int core_method_redefined(const NodeTable *nt, const char *cls, const char *name) {
   NT_FOREACH_KIND(nt, NK_ClassNode, k) {
     int cp = nt_ref(nt, k, "constant_path");
     const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
     if (!cn || !sp_streq(cn, cls) || (nt_kind(nt, cp) == NK_ConstantPathNode && nt_ref(nt, cp, "parent") >= 0)) continue;
-    int body = nt_ref(nt, k, "body"), bn = 0;
-    const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
-    for (int i = 0; i < bn; i++) {
-      int s = bb[i];
-      NodeKind sk = nt_kind(nt, s);
-      if (sk == NK_DefNode && nt_ref(nt, s, "receiver") < 0 && sp_streq(nt_str(nt, s, "name"), name)) return 1;
-      if (sk == NK_AliasMethodNode) {
-        const char *nn = sce_lit_name(nt, nt_ref(nt, s, "new_name"));
-        if (nn && sp_streq(nn, name)) return 1;
-      }
-      if (sk == NK_CallNode && nt_ref(nt, s, "receiver") < 0 &&
-          (is_define_method_name(nt_str(nt, s, "name")) || sp_streq(nt_str(nt, s, "name"), "alias_method"))) {
-        int an = 0; const int *av = nt_call_args(nt, s, &an);
-        const char *mn = an >= 1 ? sce_lit_name(nt, av[0]) : NULL;
-        if (mn && sp_streq(mn, name)) return 1;
-      }
-    }
+    if (sce_defines_in(nt, nt_ref(nt, k, "body"), name)) return 1;
   }
   return 0;
 }

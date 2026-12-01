@@ -218,6 +218,12 @@ spinel: 1 refusal, nothing written
 == test/reject/attr_loop_array_reader_redefined.rb [promote] rc=1
 spinel: test/reject/attr_loop_array_reader_redefined.rb:15: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/attr_loop_array_reader_redefined_nested.rb [default] rc=1
+spinel: test/reject/attr_loop_array_reader_redefined_nested.rb:17: attr_reader with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/attr_loop_array_reader_redefined_nested.rb [promote] rc=1
+spinel: test/reject/attr_loop_array_reader_redefined_nested.rb:17: attr_reader with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/attr_loop_keyword_param.rb [default] rc=1
 spinel: test/reject/attr_loop_keyword_param.rb:4: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written

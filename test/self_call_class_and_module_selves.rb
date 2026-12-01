@@ -34,6 +34,8 @@ class V
 end
 p V.new(3).go, V.new(3).cl
 def mapx = :top_mapx
+def map = :top_map
+def first = :top_first
 class E
   include Enumerable
   def each; yield 1; yield 2; end

@@ -6033,6 +6033,14 @@ static int socket_send_boxed(Compiler *c, const NodeTable *nt, int id, TyKind re
    rewrite in spinel_parse.c (CRuby's send ignores visibility). Mirrors
    desugar_implicit_send's node-retarget model. */
 static int fwd_new_call(NodeTable *nt, int recv, const char *name, int arg);
+/* `recv.nil?`, the compiler's own nil test of a value a lowering holds (a
+   `&.` receiver, a slot that may be nil): bound to the builtin
+   (nt_mark_builtin_call), so a program's nil? does not answer it */
+static int fwd_nil_test(NodeTable *nt, int recv) {
+  int q = fwd_new_call(nt, recv, "nil?", -1);
+  nt_mark_builtin_call(nt, q);
+  return q;
+}
 /* The constant naming class ci, a chain of reads for a namespaced one. */
 static int sus_class_const(Compiler *c, int ci) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -12715,8 +12723,7 @@ static int splat_conv_via_missing(Compiler *c, int id, int val, int cid, TyKind 
     cond = bg;
   }
   /* a nil spreads nothing (nil.to_a): the instance's slot may hold one */
-  int isnil = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", tn), "nil?", -1);
-  nt_mark_builtin_call(nt, isnil);
+  int isnil = fwd_nil_test(nt, cdef_local(nt, "LocalVariableReadNode", tn));
   int none = cdef_stmts(nt, nt_new_node(nt, "ArrayNode")), nels = nt_new_node(nt, "ElseNode"), nif = nt_new_node(nt, "IfNode");
   nt_node_set_ref(nt, nels, "statements", cdef_stmts(nt, cond));
   nt_node_set_ref(nt, nif, "predicate", isnil);
@@ -31514,8 +31521,7 @@ int desugar_missing_method_calls(Compiler *c) {
       if (nt_safe_nav(nt, id)) {
         int nr = local_read_like(nt, id, held);
         clones[ncl++] = nr;
-        int nil = fwd_new_call(nt, nr, "nil?", -1);
-        nt_mark_builtin_call(nt, nil);
+        int nil = fwd_nil_test(nt, nr);
         replacement = mm_if_call(nt, id, nil, fwd_new_node_like(nt, id, "NilNode"), replacement, NULL);
       }
       replacement = disp_ahead(nt, &hold, 1, replacement);

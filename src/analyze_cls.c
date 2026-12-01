@@ -48,6 +48,7 @@
 #include "call_plan.h"
 #include "codegen_call_arms.h"
 #include "method_table_check.h"
+#include "sp_strtab.h"
 
 int class_has_exc_name(Compiler *c, int ci);   /* codegen.c */
 
@@ -93,7 +94,7 @@ typedef struct CF {
   const char **bn_names; int nbn_names;   /* the names cf_modfn_bind binds, sorted */
   int *proto_pend, nproto_pend, cproto_pend;   /* protocol methods the runtime has not yet seen an object of (cf_proto_wake) */
   unsigned char *byname;      /* per scope: bound from every call of its name (cf_modfn_bind) */
-  char **okey_k; int *okey_o; int okey_cap, okey_n;   /* (the closed walk) the objects by allocation kind (cf_obj_by_kind) */
+  SpStrIntMap okey;           /* (the closed walk) the objects by allocation kind (cf_obj_by_kind) */
   int every;                  /* (directed, closed world) a value from anywhere: every class, Class object and builtin kind (-1: TOP is CF_ALL) */
   int dynarg;                 /* (directed) what a Method's or Proc's call, or a send of a computed name, hands on */
   /* the scalar helpers desugar_builtin_scalar_defs makes (`__int_gcd__1`),
@@ -697,25 +698,10 @@ static int cf_obj_by_kind(CF *f, int x) {
   char key[160];
   if (x < f->nnodes) snprintf(key, sizeof key, "%s/%d", nt_type(f->nt, x) ? nt_type(f->nt, x) : "?", cf_string_node(f, x));
   else snprintf(key, sizeof key, "slot");
-  if (f->okey_n * 2 >= f->okey_cap) {
-    int ncap = f->okey_cap ? f->okey_cap * 2 : 1024;
-    char **nk = sp_xcalloc((size_t)ncap, sizeof *nk); int *no = sp_xcalloc((size_t)ncap, sizeof *no);
-    for (int i = 0; i < f->okey_cap; i++) {
-      if (!f->okey_k[i]) continue;
-      unsigned h = sp_strhash(f->okey_k[i]) & (unsigned)(ncap - 1);
-      while (nk[h]) h = (h + 1) & (unsigned)(ncap - 1);
-      nk[h] = f->okey_k[i]; no[h] = f->okey_o[i];
-    }
-    free(f->okey_k); free(f->okey_o); f->okey_k = nk; f->okey_o = no; f->okey_cap = ncap;
-  }
-  unsigned h = sp_strhash(key) & (unsigned)(f->okey_cap - 1);
-  while (f->okey_k[h]) {
-    if (!strcmp(f->okey_k[h], key)) return f->okey_o[h];
-    h = (h + 1) & (unsigned)(f->okey_cap - 1);
-  }
+  int existing = sp_strint_get(&f->okey, key, -1);
+  if (existing >= 0) return existing;
   int o = cf_new_obj(f);
-  f->okey_k[h] = sp_xstrdup(key);
-  f->okey_o[h] = o; f->okey_n++;
+  sp_strint_put_copy(&f->okey, key, o, 1024);
   return o;
 }
 static int cf_el_obj(CF *f, int x) {
@@ -5895,8 +5881,7 @@ static void cf_solve(Compiler *c, int directed, int dump_facts) {
   free(f.pm);
   free(f.lv_el); free(f.nlv); free(f.ret_el); free(f.yval_el); free(f.yarg_el); free(f.has_super); free(f.protocol); free(f.dead); free(f.byname); free(f.proto_pend); free(f.dsend); free(f.dsend_pend); free(f.bn_names);
   for (int q = 0; q < CF_PRN; q++) if (f.pr_built) { free(f.pr_mi[q]); free(f.pr_disp[q]); }
-  for (int i = 0; i < f.okey_cap; i++) free(f.okey_k[i]);
-  free(f.okey_k); free(f.okey_o);
+  sp_strint_free_owned(&f.okey);
   free(f.def_mi); free(f.why); free(f.why_el); free(f.usz); free(f.uev); free(f.open); free(f.exec_esc); free(f.exec_blk); free(f.self_el); free(f.own); free(f.desc); free(f.fam); free(f.mod); free(f.dyn); free(f.yval_used); free(f.has_native);
   for (int k = 0; k < f.ent_cap; k++) free((char *)f.ent[k].name);
   free(f.ent);

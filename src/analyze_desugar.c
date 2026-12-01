@@ -17340,11 +17340,10 @@ static int dmc_local_kind(NodeKind k) {
   return -1;
 }
 
-typedef struct { char **names; int n, cap; } DmcNames;
+typedef SpOwnedStrList DmcNames;
 
 static int dmc_has(const DmcNames *s, const char *nm) {
-  for (int i = 0; i < s->n; i++) if (sp_streq(s->names[i], nm)) return 1;
-  return 0;
+  return sp_owned_strlist_has(s, nm);
 }
 
 /* Walk a body's lexical scope, not into a def or a nested class. `lvl`
@@ -17360,13 +17359,7 @@ static void dmc_walk(NodeTable *nt, int id, int lvl, int in_dm, const char *cls,
   int lk = dmc_local_kind(k);
   const char *nm = lk >= 0 ? nt_str(nt, id, "name") : NULL;
   if (nm && nt_int(nt, id, "depth", 0) == lvl) {
-    if (!rewrite && in_dm && !dmc_has(s, nm)) {
-      if (s->n >= s->cap) {
-        s->cap = s->cap ? s->cap * 2 : 8;
-        s->names = realloc(s->names, sizeof(char *) * (size_t)s->cap);
-      }
-      s->names[s->n++] = strdup(nm);
-    }
+    if (!rewrite && in_dm) sp_owned_strlist_add_copy(s, nm, 8);
     else if (rewrite && dmc_has(s, nm)) {
       char gname[256];
       snprintf(gname, sizeof gname, "$__dmcap%s_%s", cls, nm);
@@ -17936,8 +17929,7 @@ int desugar_define_method_captures_at(Compiler *c, LowerCtx *lc, int id) {
     free(was);
     changed = 1;
   }
-  for (int i = 0; i < s.n; i++) free(s.names[i]);
-  free(s.names);
+  sp_owned_strlist_free(&s);
   /* a class_eval block on the body's own class is a scope of its own: a
      local it makes that a define_method block in it reads is the block's
      global, as a body's is the body's (#10785) */
@@ -17955,8 +17947,7 @@ int desugar_define_method_captures_at(Compiler *c, LowerCtx *lc, int id) {
         dmc_walk(nt, bbody, 0, 0, btag, &bs, 1);
         changed = 1;
       }
-      for (int i2 = 0; i2 < bs.n; i2++) free(bs.names[i2]);
-      free(bs.names);
+      sp_owned_strlist_free(&bs);
     }
   }
   return changed;
@@ -32802,20 +32793,9 @@ static const char *brc_stmt_writes(const NodeTable *nt, int st, const char *cn) 
   }
   return NULL;
 }
-typedef struct { const char **v; int n, cap; } BrcNames;
-static void brc_add(BrcNames *w, const char *nm) {
-  if (!nm) return;
-  for (int i = 0; i < w->n; i++) if (sp_streq(w->v[i], nm)) return;
-  if (w->n == w->cap) {
-    w->cap = w->cap ? w->cap * 2 : 16;
-    w->v = sp_xrealloc(w->v, sizeof *w->v * (size_t)w->cap);
-  }
-  w->v[w->n++] = nm;
-}
-static int brc_has(const BrcNames *w, const char *nm) {
-  for (int i = 0; i < w->n; i++) if (sp_streq(w->v[i], nm)) return 1;
-  return 0;
-}
+typedef SpNameList BrcNames;
+static void brc_add(BrcNames *w, const char *nm) { sp_namelist_add(w, nm, 16); }
+static int brc_has(const BrcNames *w, const char *nm) { return sp_namelist_has(w, nm); }
 /* The constants a write of the builtin's may set, at any time: a write
    anywhere in a body statement of the builtin (under a condition, a
    rescue or a block; `+=` and `&&=` too), not in a nested body. `X ||= v`
@@ -39098,14 +39078,8 @@ static int sce_program_defines_nodefs(const NodeTable *nt, int (*named)(const ch
    that no class or module is an instance of (anything but Module, Class and
    their subclasses) run for none. So ActiveSupport::Subscriber's own
    method_added leaves a Logger's class_eval text grafted. */
-typedef struct { const char **names; int n, cap; } SceScoped;
-static void sce_scoped_add(SceScoped *sc, const char *nm) {
-  if (sc->n == sc->cap) {
-    sc->cap = sc->cap ? sc->cap * 2 : 8;
-    sc->names = realloc(sc->names, (size_t)sc->cap * sizeof *sc->names);
-  }
-  sc->names[sc->n++] = nm;
-}
+typedef SpNameList SceScoped;
+static void sce_scoped_add(SceScoped *sc, const char *nm) { sp_namelist_push(sc, nm, 8); }
 static int sce_body_has(const NodeTable *nt, int holder, int stmt) {
   int body = class_def_body(nt, holder), bn = 0;
   const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
@@ -39197,7 +39171,7 @@ static int sce_program_reflects_scoped(const Compiler *c, const NodeTable *nt, S
 static int sce_scoped_reaches(const NodeTable *nt, const SceScoped *sc, int holder, int depth) {
   const char *hn = class_def_name(nt, holder);
   if (!hn) return sc->n > 0;
-  for (int i = 0; i < sc->n; i++) if (sp_streq(sc->names[i], hn)) return 1;
+  if (sp_namelist_has(sc, hn)) return 1;
   if (!class_def_is_class(nt, holder) || depth > 32) return 0;
   /* a superclass the program writes, through every body of its name */
   int hit = 0, ndk = 0;
@@ -39212,7 +39186,7 @@ static int sce_scoped_reaches(const NodeTable *nt, const SceScoped *sc, int hold
       NodeKind sk = nt_kind(nt, sup);
       if (!nt_is_const_ref_kind(sk)) { hit = sc->n > 0; break; }
       const char *sn = nt_str(nt, sup, "name");
-      for (int i = 0; i < sc->n && !hit; i++) if (sn && sp_streq(sc->names[i], sn)) hit = 1;
+      if (sp_namelist_has(sc, sn)) hit = 1;
       for (int dj = 0; dj < ndk && !hit && sn; dj++) {
         NtKindIter jt = nt_kind_iter_begin(nt, dk[dj]);
         while (!hit && nt_kind_iter_next(&jt)) {
@@ -39460,7 +39434,7 @@ static struct SceFacts *sce_facts(HostStep *h) {
 }
 void sce_facts_free(struct SceFacts *f) {
   if (!f) return;
-  free(f->scoped.names);
+  sp_namelist_free(&f->scoped);
   sce_consts_free(&f->consts);
   free(f);
 }

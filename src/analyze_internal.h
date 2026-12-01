@@ -106,7 +106,8 @@ extern int g_inc_did_clone;
    of it there is the write reading itself (`t = t.alias(n)`). analyze.c */
 extern LocalVar *g_infer_self_write;
 
-typedef struct { const char **v; int n, cap; } ANameSet;
+#include "sp_strlist.h"
+typedef SpNameList ANameSet;
 #define QC_MAXDEPTH 8
 /* salt: leading underscores of the qualified name, for a class whose plain
    qualified name is one the program's own class already has. head: the

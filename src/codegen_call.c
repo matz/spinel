@@ -34437,15 +34437,8 @@ static int super_respond_classes(Compiler *c, int cid, int cls[256]) {
   return ncls;
 }
 /* The name list super_respond_names builds: each name once, in the order first given */
-typedef struct { char **v; int n, cap; } RespondNames;
-static void respond_names_add(RespondNames *rn, const char *qm) {
-  for (int i = 0; i < rn->n; i++) if (sp_streq(rn->v[i], qm)) return;
-  if (rn->n == rn->cap) {
-    rn->cap = rn->cap ? rn->cap * 2 : 256;
-    rn->v = sp_xrealloc(rn->v, sizeof(char *) * (size_t)rn->cap);
-  }
-  rn->v[rn->n++] = strdup(qm);
-}
+typedef SpOwnedStrList RespondNames;
+static void respond_names_add(RespondNames *rn, const char *qm) { sp_owned_strlist_add_copy(rn, qm, 256); }
 static void respond_names_note(void *ud, const char *m, int vis) { (void)vis; respond_names_add((RespondNames *)ud, m); }
 /* The names the switch of the respond_to? super `id` of class cid has a
    case for, in its order: Object's public methods, the names a run-time
@@ -34471,9 +34464,8 @@ static char **super_respond_names(Compiler *c, int id, int cid, int *out_n) {
     int any = 0;
     for (int k = 0; k < ncls && !any; k++) any = cplan_obj_responds(c, cls[k], all.v[q], id) != 0;
     if (any) respond_names_add(&out, all.v[q]);
-    free(all.v[q]);
   }
-  free(all.v);
+  sp_owned_strlist_free(&all);
   for (int q = 0; q < ncand; q++) free(cand[q]);
   free(cand);
   *out_n = out.n;

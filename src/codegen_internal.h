@@ -486,7 +486,8 @@ void one_elem_bind_slot(LocalVar *lv, TyKind bt);
    (emit_boxed_class_aref) keeps the switch to the classes that test admits. */
 extern const unsigned char *g_poly_new_only;
 /* A set of local names (borrowed pointers into the node table). */
-typedef struct { const char **v; int n, cap; } NameSet;
+#include "sp_strlist.h"
+typedef SpNameList NameSet;
 
 /* Structured emission state, grouped by lifetime/scope so function bodies,
    inlined yield splices, loops, and EMIT_COLLECT_UNIT recovery save/restore

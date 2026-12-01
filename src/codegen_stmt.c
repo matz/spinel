@@ -10843,8 +10843,13 @@ static void emit_when_splat_test(Compiler *c, int cond, int t, TyKind pt, Buf *b
 /* A qualified constant of a builtin that holds a value, not a class
    (`Socket::AF_INET`, `File::SEPARATOR`, `Float::INFINITY`), or an
    Encoding (`Encoding::UTF_8`), which is a boxed value. */
+/* A builtin's value constant in `when` or a pattern: a path (`Float::INFINITY`)
+   or a bare name (`RUBY_ENGINE`, `RUBY_VERSION`, `RUBY_PLATFORM`) typed a number
+   or a String, an encoding's path. Read as a class name, `when RUBY_ENGINE`
+   never matched. */
 static int when_builtin_value_const(Compiler *c, int cond) {
-  if (nt_kind(c->nt, cond) != NK_ConstantPathNode) return 0;
+  NodeKind k = nt_kind(c->nt, cond);
+  if (k != NK_ConstantPathNode && k != NK_ConstantReadNode) return 0;
   TyKind ct = comp_ntype(c, cond);
   if (ct == TY_INT || ct == TY_FLOAT || ct == TY_STRING) return 1;
   return ct == TY_POLY && enc_const_path(c->nt, cond);

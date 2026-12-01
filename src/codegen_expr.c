@@ -1381,7 +1381,6 @@ void emit_orw_guard(Compiler *c, int v, TyKind slot, const char *cond, const cha
    freshly wrapped), its setup spliced inside the guard. */
 /* What the store of an object's own slot runs first, where the store is taken (the frozen guard `@x = v` takes),
    set by the ivar's value form around the slot's store (emit_ivar_orw_value, the shared-handle forms); NULL for any other slot. */
-const char *g_orw_store_guard = NULL;
 /* Evaluate a String or boxed RHS before testing whether the object accepts
    the store. The caller has already selected the assigning branch. */
 static void emit_conditional_slot_store(const char *ref, const char *value, const char *frozen, Buf *b) {
@@ -1953,7 +1952,6 @@ static int emit_next_expr(Compiler *c, int id, Buf *b) {
 
 /* How many expressions enclose the one being emitted: a call nested in an
    argument sits deeper than the call that takes the argument. */
-int g_expr_depth = 0;
 
 /* Does self at `defined?` node `id` answer bare call `cn` with a builtin
    method: one of BasicObject's public ones, which every object has, one of

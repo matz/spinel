@@ -12657,7 +12657,6 @@ int hc_recv_cached(Compiler *c, int recv) {
 
 /* The statement emit_stmts is emitting and the one before it in the same list,
    for a loop that needs to see what ran just ahead of it (hc_bounded_index). */
-int g_stmt_cur = -1, g_stmt_prev = -1;
 /* The statement that runs just ahead of statement `id`: the one before it in
    the list emit_stmts is emitting, or, for a statement of a block's body
    that its emitter runs one by one itself (the statements ahead of a `map`
@@ -13157,7 +13156,6 @@ typedef struct HcVer {
 } HcVer;
 static HcVer *g_hcv = NULL;
 static int g_hcv_seq = 0;
-int g_hc_cob_off = 0;    /* emitting the read as it was, inside its marks */
 static int chunk_writes_ivar(Compiler *c, int n, const char *nm);
 
 /* Does a block within `n` bind the local `nm` -- a block of `n` itself, or,
@@ -17630,7 +17628,6 @@ int poly_writer_attr_arms(Compiler *c, int id, const char *name, int argc, int p
   return 0;
 }
 
-int g_writer_arms_attr_only;
 void emit_boxed_writer_arms(Compiler *c, const char *base, const char *nm,
                             const char *objp, const char *src, TyKind at, int vnode,
                             int box_tv, int src_tv, int native_answer, int fresh, int back_tv, Buf *b) {

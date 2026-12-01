@@ -852,7 +852,6 @@ static const char *exc_const_class_name(Compiler *c, int node) {
 /* The temp holding the explicit `cause:` of the raise being emitted, 0
    when it has none. The raise's own call takes it (raise_fn); a raise
    inside one of its operands sets its own (emit_call_raise_arms). */
-int g_raise_cz = 0;
 /* The opening of a call to the runtime raise entry fn ("sp_raise_exc"):
    "fn(", or, under a raise with an explicit cause, "fn_cz(_tN, ", which
    stages the cause once the call's arguments ran. */

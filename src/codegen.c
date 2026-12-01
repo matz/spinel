@@ -19716,7 +19716,6 @@ static void emit_obj_valeq_dispatch(Compiler *c, Buf *b) {
 }
 
 static int exc_has_reopen_initialize(Compiler *c);
-int g_exc_reinit_hook = 0;
 
 /* Emit the static regex-literal globals and, when g_re_init_needed, the
    sp_tu_init() that installs the symbol/regex/class/global-mark hooks and

@@ -1316,7 +1316,6 @@ static int poly_user_arm_n_decide(Compiler *c, int id, const char *name, const P
    dispatch's own decision, into a scratch buffer, for what it does besides
    an arm; a plan for another result type falls back on that decision for
    every class. --plan-check holds the plan against the decision. */
-const unsigned char *g_poly_user_arm_skip;
 void emit_poly_user_arms_n(Compiler *c, int id, const char *name, const PolyUserArgs *U, Buf *b) {
   const PolyPlan *p = U->plan;
   int served = p->ret == U->ret;

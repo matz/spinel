@@ -786,7 +786,6 @@ void buf_printf(Buf *b, const char *fmt, ...) {
   va_end(ap);
 }
 int  g_indent = 0;
-int  g_setter_stmt_id = -1;
 /* Node id whose safe-nav (&.) guard is already emitted; the re-entrant
    emit_call skips the guard block for exactly this node. */
 int  g_sn_skip = -1;
@@ -795,7 +794,6 @@ int  g_sn_skip = -1;
    does not build the same dispatch again (#3459). */
 /* Node whose Class-tag dispatch is emitting its non-Class arm, so the
    re-entered emission takes the ordinary path instead of rebuilding it. */
-int  g_cls_tag_skip = -1;
 /* True if evaluating the subtree at `id` may allocate (and so may trigger
    a GC): any call, container literal, lambda, string, symbol or regexp
    interpolation, or a read of the last match qualifies -- `$~` builds its
@@ -1064,7 +1062,6 @@ int subtree_may_write_ivar(Compiler *c, int id, const char *iv, int cls, int dep
   return subtree_ivar_writes(c, id, cls, depth, ivar_write_is, (void *)iv);
 }
 int  g_tmp = 0;
-int  g_one_held = 0;
 
 /* The unit tag and the names it hands out (codegen_internal.h). */
 char g_unit_tag[UNIT_TAG_MAX] = "prog";
@@ -1490,6 +1487,13 @@ CgEmitState g_cg = {
     .proc_lost_yield_scope = -1,
     .res = { .ty = TY_UNKNOWN },
     .fn_ret_type = TY_UNKNOWN,
+    .setter_stmt_id = -1,
+    .cls_tag_skip = -1,
+    .stmt_cur = -1,
+    .stmt_prev = -1,
+    .ivar_nil_guarded_id = -1,
+    .hash_cap_inner = -1,
+    .ctor_blk_tmp = -1,
   },
   .self = {
     .self = "self",
@@ -1709,7 +1713,6 @@ InlDflt g_inl_dflt = { .cls = -1, .depth = -1 };
    _fb->yielded_value, while g_ret_type is TY_POLY so the body's own
    expressions type. `return <value>` emitted into it is a C constraint
    violation, and GCC 14 rejects it. */
-int g_in_file_top = 0;
 /* The body of the Fiber.new / Thread.new / Enumerator.new block whose C
    function is being emitted, or -1. A `next` this body owns leaves that
    function (emit_next_leaving_body). */
@@ -1734,7 +1737,6 @@ const char *proc_ret_slot(void) {
    NULL outside a lowered-method emission. Read by emit_yblk_ref. */
 /* Set while emitting a lifted Thread/Fiber body that reaches the lowered
    method's block: the block lives in a cell the frame carries. */
-int g_yblk_celled = 0;
 /* The enclosing lowered context parked across an inline: an inlined callee's
    own yields splice the call-site block, so emit_inline_call_x clears the
    lowered pair for the callee body and parks it here; emit_block_invoke
@@ -8976,7 +8978,6 @@ int ivar_orw_niltest(Compiler *c, int id, const char *ref, char *out, size_t cap
 
 /* set while a value is emitted only for its effects (`p` of a nil-typed
    call): a nil read there is no unwrap */
-int g_value_discarded = 0;
 void emit_slot_nil_read(Compiler *c, TyKind t, Buf *b) {
   if (oint_kind(t) && g_value_discarded) { buf_puts(b, t == TY_FLOAT ? "0.0" : "0"); return; }
   if (oint_kind(t)) { buf_printf(b, "%s(%s)", oint_arg(t), oint_nil(t)); return; }

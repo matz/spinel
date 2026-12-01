@@ -589,6 +589,75 @@ static void free_str_vec(char **v, int n) {
   for (int i = 0; i < n; i++) free(v[i]);
   free(v);
 }
+static void free_lv_vec(LocalVar *v, int n) {
+  if (!v) return;
+  for (int i = 0; i < n; i++) {
+    free(v[i].name);
+    free(v[i].wname);
+    free(v[i].ctr_sites);
+  }
+  free(v);
+}
+/* Single source of truth for ClassInfo's per-ivar parallel arrays
+   (TY_UNKNOWN == 0). Shared by comp_ivar_intern(), ivar_entry_swap(), and
+   comp_class_free() so growth, swapping, and teardown cannot drift. */
+#define CLASS_IVAR_ARRAYS(X) \
+  X(ivar_types,               TyKind) \
+  X(ivar_str_shared,          unsigned char) \
+  X(ivar_elems_shared,        unsigned char) \
+  X(ivar_int_table,           unsigned char) \
+  X(ivar_oa_type,             TyKind) \
+  X(ivar_oa_seed,             int) \
+  X(ivar_oa_conflict,         unsigned char) \
+  X(ivar_nullable_int,        unsigned char) \
+  X(ivar_nullable_int_elem,   unsigned char) \
+  X(ivar_arr_elem_arr_or_nil, unsigned char) \
+  X(ivar_alias_wide,          unsigned char) \
+  X(ivar_side,                unsigned char)
+
+static void comp_class_free(ClassInfo *ci) {
+  free(ci->name);
+  free(ci->c_name);
+  free(ci->ruby_name_cache);
+  free(ci->c_struct);
+  free(ci->native_free);
+  free(ci->native_sub_header);
+  free(ci->native_sub_scan);
+  free_str_vec(ci->ivars, ci->nivars);
+#define FREE_IVAR_ARR(f, T) free((T *)ci->f);
+  CLASS_IVAR_ARRAYS(FREE_IVAR_ARR)
+#undef FREE_IVAR_ARR
+  free(ci->ivars_ix.slot);
+  free(ci->ivar_obj_may_nil);
+  free(ci->ivar_elem_may_nil);
+  free_str_vec(ci->rbs_pin_ivars, ci->n_rbs_pin_ivars);
+  free_str_vec(ci->rbs_orig_ivars, ci->n_rbs_orig_ivars);
+  free(ci->rbs_orig_ivar_types);
+  free_str_vec(ci->cvars, ci->ncvars);
+  free((TyKind *)ci->cvar_types);
+  free(ci->cvar_nullable_int);
+  free(ci->cvar_str_shared);
+  free_str_vec(ci->readers, ci->nreaders); free(ci->readers_ix.slot);
+  free_str_vec(ci->own_readers, ci->nown_readers); free(ci->own_readers_ix.slot);
+  free_str_vec(ci->writers, ci->nwriters); free(ci->writers_ix.slot);
+  free_str_vec(ci->undefs, ci->nundefs);
+  free_str_vec(ci->removes, ci->nremoves);
+  free_str_vec(ci->vis_names, ci->nvis); free(ci->vis_kinds);
+  free_str_vec(ci->cm_vis_names, ci->ncm_vis); free(ci->cm_vis_kinds);
+  free_str_vec(ci->xcm_vis_names, ci->nxcm_vis); free(ci->xcm_vis_kinds);
+  free_str_vec(ci->sg_readers, ci->nsg_readers);
+  free_str_vec(ci->sg_writers, ci->nsg_writers);
+  free_str_vec(ci->sg_civ, ci->nsg_civ);
+  free_str_vec(ci->sg_inh, ci->nsg_inh);
+  free_str_vec(ci->sg_decl, ci->nsg_decl); free(ci->sg_decl_node);
+  free_str_vec(ci->alias_new, ci->naliases);
+  free_str_vec(ci->alias_old, ci->naliases);
+  free(ci->alias_cls); free(ci->alias_node); free(ci->alias_sg); free(ci->alias_builtin);
+  free_str_vec(ci->prep_from, ci->nprep_chain);
+  free_str_vec(ci->prep_to, ci->nprep_chain);
+  free(ci->included_mods); free(ci->prepended_mods); free(ci->extended_mods);
+  free_str_vec(ci->included_mod_names, ci->nincluded_mod_names);
+}
 static void comp_static_caches_free(const Compiler *c);
 
 void comp_free(Compiler *c) {
@@ -704,15 +773,19 @@ void comp_free(Compiler *c) {
   for (int s = 0; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
     free(sc->name);
+    free(sc->c_name);
+    free(sc->alias_of);
     free(sc->shadow_user);
+    free(sc->blk_param);
+    free(sc->dm_subst_name);
     free(sc->env_names);
-    for (int i = 0; i < sc->nlocals; i++) { free(sc->locals[i].name); free(sc->locals[i].wname); }
-    free(sc->locals);
+    free_lv_vec(sc->locals, sc->nlocals);
     free(sc->lidx);
     free_str_vec(sc->pnames, sc->nparams);
     free(sc->pdefault);
   }
   free(c->scopes);
+  free(c->scope_super_facts);
   free(c->def_oldest);
   free(c->def_newest);
   free(c->def_older);
@@ -723,35 +796,18 @@ void comp_free(Compiler *c) {
   free(c->load_sets_flag);
   elab_free(c);
   free_str_vec(c->symbols, c->nsymbols);
-  for (int i = 0; i < c->nclasses; i++) {
-    ClassInfo *ci = &c->classes[i];
-    free(ci->name);
-    free_str_vec(ci->ivars, ci->nivars);
-    free((TyKind *)ci->ivar_types);
-    free(ci->ivar_side);
-    free(ci->ivar_obj_may_nil);
-    free(ci->ivar_elem_may_nil);
-    free_str_vec(ci->rbs_pin_ivars, ci->n_rbs_pin_ivars);
-    free_str_vec(ci->rbs_orig_ivars, ci->n_rbs_orig_ivars);
-    free(ci->rbs_orig_ivar_types);
-    free_str_vec(ci->readers, ci->nreaders);
-    free_str_vec(ci->own_readers, ci->nown_readers);
-    free_str_vec(ci->writers, ci->nwriters);
-    free_str_vec(ci->undefs, ci->nundefs);
-    free_str_vec(ci->removes, ci->nremoves);
-    free_str_vec(ci->sg_readers, ci->nsg_readers);
-    free_str_vec(ci->sg_writers, ci->nsg_writers);
-    free_str_vec(ci->prep_from, ci->nprep_chain);
-    free_str_vec(ci->prep_to, ci->nprep_chain);
-  }
+  free(c->symbol_lens);
+  for (int i = 0; i < c->nclasses; i++) comp_class_free(&c->classes[i]);
   free(c->classes);
+  free(c->anon_struct_ids);
   free(c->class_head);
   free(c->class_next);
   free(c->class_def_head);
   free(c->class_def_next);
   free(c->cls_value);
-  for (int i = 0; i < c->ngvars; i++) free(c->gvars[i].name);
-  free(c->gvars);
+  free_lv_vec(c->gvars, c->ngvars);
+  free_str_vec(c->gvar_alias_from, c->ngvar_aliases);
+  free_str_vec(c->gvar_alias_to, c->ngvar_aliases);
   free(c->gvar_ix);
   gvar_writes_free(c);
   const_pairs_free(c);
@@ -759,8 +815,7 @@ void comp_free(Compiler *c) {
   free(c->mih_first);
   free(c->mih_nodes);
   free(c->mih_calls);
-  for (int i = 0; i < c->nconsts; i++) free(c->consts[i].name);
-  free(c->consts);
+  free_lv_vec(c->consts, c->nconsts);
   const_writes_free(c);
   free(c->toplevel_includes);
   free(c->toplevel_extends);
@@ -1572,34 +1627,17 @@ int comp_ivar_intern(ClassInfo *ci, const char *name, int side) {
   }
   if (ci->nivars >= ci->civars) {
     ci->civars = ci->civars ? ci->civars * 2 : 8;
-    ci->ivars = realloc(ci->ivars, sizeof(char *) * (size_t)ci->civars);
-    ci->ivar_types = realloc((TyKind *)ci->ivar_types, sizeof(TyKind) * (size_t)ci->civars);
-    { ci->ivar_str_shared = realloc(ci->ivar_str_shared, (size_t)ci->civars); comp_touch_class(ci->idx); }
-    { ci->ivar_elems_shared = realloc(ci->ivar_elems_shared, (size_t)ci->civars); comp_touch_class(ci->idx); }
-    { ci->ivar_int_table = realloc(ci->ivar_int_table, (size_t)ci->civars); comp_touch_class(ci->idx); }
-    ci->ivar_oa_type = realloc(ci->ivar_oa_type, sizeof(TyKind) * (size_t)ci->civars);
-    ci->ivar_oa_seed = realloc(ci->ivar_oa_seed, sizeof(int) * (size_t)ci->civars);
-    ci->ivar_oa_conflict = realloc(ci->ivar_oa_conflict, (size_t)ci->civars);
-    { ci->ivar_nullable_int = realloc(ci->ivar_nullable_int, (size_t)ci->civars); comp_touch_class(ci->idx); }
-    ci->ivar_nullable_int_elem = realloc(ci->ivar_nullable_int_elem, (size_t)ci->civars);
-    ci->ivar_arr_elem_arr_or_nil = realloc(ci->ivar_arr_elem_arr_or_nil, (size_t)ci->civars);
-    ci->ivar_alias_wide = realloc(ci->ivar_alias_wide, (size_t)ci->civars);
-    ci->ivar_side = sp_xrealloc(ci->ivar_side, (size_t)ci->civars);
+    ci->ivars = sp_xrealloc(ci->ivars, sizeof(char *) * (size_t)ci->civars);
+#define GROW_IVAR_ARR(f, T) ci->f = sp_xrealloc((T *)ci->f, sizeof(T) * (size_t)ci->civars);
+    CLASS_IVAR_ARRAYS(GROW_IVAR_ARR)
+#undef GROW_IVAR_ARR
   }
-  ci->ivars[ci->nivars] = strdup(name);
+  ci->ivars[ci->nivars] = sp_xstrdup(name);
+#define ZERO_IVAR_ARR(f, T) ((T *)ci->f)[ci->nivars] = 0;
+  CLASS_IVAR_ARRAYS(ZERO_IVAR_ARR)
+#undef ZERO_IVAR_ARR
   ci->ivar_side[ci->nivars] = (unsigned char)side;
-  ((TyKind *)ci->ivar_types)[ci->nivars] = TY_UNKNOWN;
   comp_touch_class(ci->idx);    /* a new ivar is a change of the table */
-  { ci->ivar_str_shared[ci->nivars] = 0; comp_touch_class(ci->idx); }
-  { ci->ivar_elems_shared[ci->nivars] = 0; comp_touch_class(ci->idx); }
-  { ci->ivar_int_table[ci->nivars] = 0; comp_touch_class(ci->idx); }
-  ci->ivar_oa_type[ci->nivars] = TY_UNKNOWN;
-  ci->ivar_oa_seed[ci->nivars] = 0;
-  ci->ivar_oa_conflict[ci->nivars] = 0;
-  { ci->ivar_nullable_int[ci->nivars] = 0; comp_touch_class(ci->idx); }
-  ci->ivar_nullable_int_elem[ci->nivars] = 0;
-  ci->ivar_arr_elem_arr_or_nil[ci->nivars] = 0;
-  ci->ivar_alias_wide[ci->nivars] = 0;
   return ci->nivars++;
 }
 
@@ -1627,15 +1665,9 @@ int comp_inst_ivar_count(const ClassInfo *ci) {
 /* Swap ivars a and b of ci with every per-ivar fact. */
 static void ivar_entry_swap(ClassInfo *ci, int a, int b) {
   char *nm = ci->ivars[a]; ci->ivars[a] = ci->ivars[b]; ci->ivars[b] = nm;
-  TyKind *ty = (TyKind *)ci->ivar_types, t = ty[a]; ty[a] = ty[b]; ty[b] = t;
-  TyKind oa = ci->ivar_oa_type[a]; ci->ivar_oa_type[a] = ci->ivar_oa_type[b]; ci->ivar_oa_type[b] = oa;
-  int os = ci->ivar_oa_seed[a]; ci->ivar_oa_seed[a] = ci->ivar_oa_seed[b]; ci->ivar_oa_seed[b] = os;
-  unsigned char *flags[] = { ci->ivar_str_shared, ci->ivar_elems_shared, ci->ivar_int_table, ci->ivar_oa_conflict,
-                             ci->ivar_nullable_int, ci->ivar_nullable_int_elem, ci->ivar_arr_elem_arr_or_nil,
-                             ci->ivar_alias_wide, ci->ivar_side };
-  for (size_t k = 0; k < sizeof flags / sizeof flags[0]; k++) {
-    unsigned char f = flags[k][a]; flags[k][a] = flags[k][b]; flags[k][b] = f;
-  }
+#define SWAP_IVAR_ARR(f, T) do { T *_p = (T *)ci->f, _t = _p[a]; _p[a] = _p[b]; _p[b] = _t; } while (0);
+  CLASS_IVAR_ARRAYS(SWAP_IVAR_ARR)
+#undef SWAP_IVAR_ARR
 }
 
 /* Intern a Struct/Data member's backing ivar as the next member: members sit

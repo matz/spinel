@@ -15852,6 +15852,19 @@ sp_RbVal sp_enum_with_index_result(sp_Enumerator *e, sp_PolyArray *mapped);
    Array for anything else -- as CRuby does. `items` are the elements the
    block was given, in order with `mapped`. */
 sp_RbVal sp_enum_with_index_kept(sp_Enumerator *e, sp_PolyArray *items, sp_PolyArray *mapped);
+/* How with_index copies each block value it collects for the answer
+   (sp_enum_with_index_copy), asked once per call: 1 for a flat_map or
+   collect_concat Enumerator, whose answer splices the values after the
+   walk (an Array, or a program object's to_ary, as it is when the block
+   returns it); 2 for group_by, whose String keys are copied as a Hash
+   copies one; 0 otherwise */
+int sp_enum_with_index_copies(sp_Enumerator *e);
+/* __enum_named's Enumerator: a copy of the each Enumerator e labeled m, so a
+   stored Enumerator a blockless call was made on keeps its own label (its
+   each answers itself); a generator's, whose run a copy would share, is
+   answered unlabeled */
+sp_Enumerator *sp_enum_named(sp_Enumerator *e, const char *m);
+sp_RbVal sp_enum_with_index_copy(int mode, sp_RbVal v);
 static sp_PolyArray *sp_enum_hash_side(sp_RbVal h, int keyside) {
   sp_int n = sp_poly_length(h);
   sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
@@ -16134,6 +16147,18 @@ static sp_Enumerator *sp_enum_pairs_new(sp_RbVal arr) {
   e->yields_pair = TRUE;
   return e;
 }
+/* __enum_pairs(arr, src, memo): the same, labeled with the receiver and
+   each_with_object, and holding the memo as the value its each returns
+   (gen_result), which with_index answers and #inspect prints as
+   `each_with_object(memo)`, as CRuby's does at the time it is asked */
+static sp_Enumerator *sp_enum_pairs_ewo(sp_RbVal arr, sp_RbVal src, sp_RbVal memo) SP_UNUSED;
+static sp_Enumerator *sp_enum_pairs_ewo(sp_RbVal arr, sp_RbVal src, sp_RbVal memo) {
+  SP_GC_ROOT_RBVAL(arr); SP_GC_ROOT_RBVAL(src); SP_GC_ROOT_RBVAL(memo);
+  sp_Enumerator *e = sp_enum_pairs_new(arr); SP_GC_ROOT(e);
+  sp_gc_wb((void *)e);
+  e->source = src; e->has_src = TRUE; e->meth = SPL("each_with_object"); e->gen_result = memo;
+  return e;
+}
 /* What a generator step `y.yield(*xs)` yields: one value for a one-element
    xs, an empty step for an empty one, a pack of xs's values for more, and a value
    that is no Array as itself. */
@@ -16167,6 +16192,8 @@ static sp_RbVal sp_enum_walk_result(sp_Enumerator *e) {
         sp_raise_cls("NotImplementedError",
                      sp_sprintf("the value of a walk over a stored %s enumerator", e->meth));
   }
+  /* a blockless each_with_object's each answers its memo (sp_enum_pairs_ewo) */
+  if (e->meth && !strcmp(e->meth, "each_with_object")) return e->gen_result;
   if (e->has_src || e->source.tag != SP_TAG_NIL) return e->source;
   return sp_box_poly_array(sp_Enumerator_to_a(e));
 }

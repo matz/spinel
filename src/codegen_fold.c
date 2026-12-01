@@ -7348,6 +7348,10 @@ int emit_enum_with_index_expr(Compiler *c, int id, Buf *b) {
   if (wargc == 1 && wargv) emit_int_expr(c, wargv[0], g_pre);
   else buf_puts(g_pre, "0");
   buf_puts(g_pre, ";\n");
+  /* (whether the answer needs each block value copied, asked once) */
+  int tk = ++g_tmp;
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "int _t%d = sp_enum_with_index_copies(_t%d);\n", tk, te);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++) {\n",
              ti, ti, ta, ti);
@@ -7382,7 +7386,7 @@ int emit_enum_with_index_expr(Compiler *c, int id, Buf *b) {
     char dv[24]; snprintf(dv, sizeof dv, "_t%d", tv);
     emit_block_value_into(c, block, dv, 1, g_indent + 1);
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "sp_PolyArray_push(_t%d, _t%d);\n", tres, tv);
+    buf_printf(g_pre, "sp_PolyArray_push(_t%d, _t%d ? sp_enum_with_index_copy(_t%d, _t%d) : _t%d);\n", tres, tk, tk, tv, tv);
   }
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   /* The kept answer is boxed, whatever the enumerator's method. The

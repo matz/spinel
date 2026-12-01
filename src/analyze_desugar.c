@@ -19847,8 +19847,16 @@ static int enum_site_one(Compiler *c, const EnumSiteCtx *x, int id, int **nbp, i
     /* the calls in the copy are its sites, the walk reaches them below */
     nt_node_set_int(nt, copy, "enum_bi", bi);
     nt_node_set_int(nt, copy, "enum_in_copy", in_copy);
-    for (int j = cbase; j < nt->count; j++)
+    /* a blockless arm's Enumerator is labeled with the method the call
+       names: the alias it was written with (detect, collect_concat), or
+       the definition's name (codegen_call.c, __enum_named) */
+    const char *elab = nt_str(nt, id, "orig_name");
+    if (!elab || !lower_row_named(LR_ENUM_NAME, elab)) elab = sp_builtin_enum_names[bi];
+    for (int j = cbase; j < nt->count; j++) {
       if (j != copy && nt_kind(nt, j) == NK_CallNode) nt_node_set_int(nt, j, "enum_in_copy", copy);
+      if (nt_kind(nt, j) == NK_CallNode && nt_str(nt, j, "name") && sp_streq(nt_str(nt, j, "name"), "__enum_named"))
+        nt_node_set_str(nt, j, "enum_label", elab);
+    }
     { int sb = nt_ref(nt, id, "block");
       if (bi < x->nbuiltin && sb >= 0 && nt_kind(nt, sb) == NK_BlockNode) bi_flag_dead_else(nt, copy); }
     if (nbn >= cap) { cap *= 2; int *g = (int *)realloc(nb, sizeof(int) * (size_t)cap); if (!g) RET(0); nb = g; }

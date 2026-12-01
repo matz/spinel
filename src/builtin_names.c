@@ -3605,7 +3605,7 @@ int is_refine_name(const char *n) { return n && sp_streq(n, "refine"); }
 /* The compiler's own enumerable helpers, which a receiverless call names the way
    a Kernel function is named */
 int is_enum_helper_name(const char *n) {
-  return n && (sp_streq(n, "__enum_pairs") || sp_streq(n, "__enum_count_int"));
+  return n && (sp_streq(n, "__enum_pairs") || sp_streq(n, "__enum_count_int") || sp_streq(n, "__enum_named"));
 }
 int is_enum_item_helper(const char *n) { return n && sp_streq(n, "__enum_item"); }
 /* The calls by which a method body changes what the load record holds:

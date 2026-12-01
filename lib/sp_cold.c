@@ -4340,7 +4340,10 @@ static int sp_enum_returns_source(sp_Enumerator *e) {
                strcmp(m, "each_value") == 0 ||
                /* a String's piece walks answer the String */
                strcmp(m, "each_char") == 0 || strcmp(m, "each_line") == 0 ||
-               strcmp(m, "each_byte") == 0 || strcmp(m, "each_codepoint") == 0);
+               strcmp(m, "each_byte") == 0 || strcmp(m, "each_codepoint") == 0 ||
+               /* each in reverse, by slices and by runs answers the receiver */
+               strcmp(m, "reverse_each") == 0 || strncmp(m, "each_slice(", 11) == 0 ||
+               strncmp(m, "each_cons(", 10) == 0);
 }
 sp_RbVal sp_enum_with_index_value(sp_Enumerator *e) {SP_GC_ROOT(e);
   if (sp_enum_returns_source(e))
@@ -4864,6 +4867,12 @@ static sp_RbVal sp_enum_bsearch_next(sp_Enumerator *e) {
   e->bsearch_waiting = TRUE;
   return e->items->data[e->bsearch_mid];
 }
+/* What a materialized Enumerator's each returns, StopIteration#result at
+   its end: its source, or a blockless each_with_object's memo */
+static sp_RbVal sp_enum_each_value(sp_Enumerator *e) {
+  if (e->meth && !strcmp(e->meth, "each_with_object")) return e->gen_result;
+  return e->source;
+}
 sp_RbVal sp_enum_next_item(sp_Enumerator *e) {SP_GC_ROOT(e);
   if (e->is_bsearch) {
     if (e->peeked) { e->peeked = FALSE; e->bsearch_waiting = TRUE; return e->peek_val; }
@@ -4877,7 +4886,7 @@ sp_RbVal sp_enum_next_item(sp_Enumerator *e) {SP_GC_ROOT(e);
   if (!e->items || e->cursor >= e->items->len) {
     /* (a live Enumerator keeps no items of its own: its run is its own) */
     if (SP_UNLIKELY(e->live)) return sp_enum_live_next(e);
-    sp_raise_stop_iteration(e->source);
+    sp_raise_stop_iteration(sp_enum_each_value(e));
   }
   return e->items->data[e->cursor++];
 }
@@ -4898,7 +4907,7 @@ sp_RbVal sp_enum_peek_item(sp_Enumerator *e) {SP_GC_ROOT(e); sp_gc_wb((void*)e);
   if (e->endless && e->items && e->items->len > 0 && e->cursor >= e->items->len) { sp_gc_wb((void*)e); e->cursor = 0; }
   if (!e->items || e->cursor >= e->items->len) {
     if (SP_UNLIKELY(e->live)) return sp_enum_live_step(e, TRUE);
-    sp_raise_stop_iteration(e->source);
+    sp_raise_stop_iteration(sp_enum_each_value(e));
   }
   return e->items->data[e->cursor];
 }

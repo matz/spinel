@@ -6219,6 +6219,27 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
     buf_puts(b, "sp_enum_pairs_new("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
     return 1;
   }
+  /* __enum_named(each): a blockless Enumerable method's Enumerator over its
+     receiver's each, labeled with the method the call names (enum_label,
+     which desugar_builtin_enum_calls sets in the method's copy for the
+     call), as CRuby's #inspect shows it and with_index answers by it */
+  if (recv < 0 && sp_streq(name, "__enum_named") && argc == 1) {
+    const char *lab = nt_str(nt, id, "enum_label");
+    /* (a receiver's own each, a user class's, answers what it answers) */
+    if (comp_ntype(c, argv[0]) != TY_ENUMERATOR || !lab) { emit_expr(c, argv[0], b); return 1; }
+    buf_puts(b, "sp_enum_named("); emit_expr(c, argv[0], b);
+    buf_printf(b, ", SPL(\"%s\"))", lab);
+    return 1;
+  }
+  /* __enum_pairs(pairs, receiver, memo): a blockless each_with_object's */
+  if (recv < 0 && sp_streq(name, "__enum_pairs") && argc == 3) {
+    int tp = ++g_tmp, ts = ++g_tmp, tm = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", tp); emit_boxed(c, argv[0], b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tp, ts); emit_boxed(c, argv[1], b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ts, tm); emit_boxed(c, argv[2], b);
+    buf_printf(b, "; sp_enum_pairs_ewo(_t%d, _t%d, _t%d); })", tp, ts, tm);
+    return 1;
+  }
   if (argc == 2 && an_builtin_enum_item_call(nt, id)) {
     buf_puts(b, "sp_enum_step_item(sp_poly_yields_pair(");
     emit_boxed(c, argv[0], b);

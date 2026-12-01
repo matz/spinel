@@ -1,0 +1,58 @@
+[]
+true
+[5, 6, 7]
+[7, 5, 6]
+[[:a, 1], [:b, 2]]
+[5, 6]
+[5, 6, 7]
+[5, 6, 7]
+#<Enumerator: [5, 6]:each_with_object([])>
+[[5, []], [6, []]]
+2
+[10, 12]
+[[5, 0], [6, 1]]
+5
+[5]
+[5, nil]
+[[5], [6]]
+{5 => [5], nil => [6]}
+7
+5
+5
+5
+1
+{1 => [1], nil => [2, 3]}
+[5, [0], 6, [1]]
+#<Enumerator: [5, 6]:find>
+#<Enumerator: [5, 6]:filter_map>
+#<Enumerator: [5, 6]:flat_map>
+#<Enumerator: [5, 6]:partition>
+#<Enumerator: [5, 6]:group_by>
+#<Enumerator: [5, 6]:min_by>
+#<Enumerator: [5, 6]:max_by>
+#<Enumerator: 1..3:find>
+[5, 6]
+2
+[5, 6]
+6
+[5, 6]
+#<Enumerator: [1]:detect>
+#<Enumerator: [1]:collect_concat>
+#<Enumerator: 1..2:detect>
+2
+[1, 2, 0, 3, 1]
+#<Enumerator: [5, 6]:each_with_object([9])>
+[5, 0, 6, 1]
+"can't convert BadAry to Array (BadAry#to_ary gives Integer)"
+[5, 6]
+false
+#<Enumerator: [5, 6]:each>
+[5, 6]
+[2]
+[]
+[5, 6]
+"can't convert BadAry to Array (BadAry#to_ary gives Integer)"
+[0]
+2
+2
+{"a" => [5], "b" => [6]}

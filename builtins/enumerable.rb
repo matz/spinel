@@ -27,7 +27,7 @@ module Enumerable
       each { |x| yield x, memo }
       memo
     else
-      __enum_pairs(map { |x| [x, memo] })
+      __enum_pairs(map { |x| [x, memo] }, self, memo)
     end
   end
 
@@ -94,7 +94,7 @@ module Enumerable
       each { |x| (yield(x) ? yes : no) << x }
       [yes, no]
     else
-      each
+      __enum_named(each)
     end
   end
 
@@ -104,7 +104,7 @@ module Enumerable
       each { |x| (groups[yield(x)] ||= []) << x }
       groups
     else
-      each
+      __enum_named(each)
     end
   end
 
@@ -140,7 +140,7 @@ module Enumerable
         best
       end
     else
-      each
+      n.nil? ? __enum_named(each) : each
     end
   end
 
@@ -176,7 +176,7 @@ module Enumerable
         best
       end
     else
-      each
+      n.nil? ? __enum_named(each) : each
     end
   end
 
@@ -278,7 +278,7 @@ module Enumerable
       end
       out
     else
-      each
+      __enum_named(each)
     end
   end
 
@@ -310,7 +310,7 @@ module Enumerable
       end
       out
     else
-      each
+      __enum_named(each)
     end
   end
 
@@ -434,7 +434,7 @@ module Enumerable
       end
       found
     else
-      each
+      nil.equal?(ifnone) ? __enum_named(each) : each
     end
   end
 

@@ -10078,11 +10078,111 @@ sp_RbVal sp_poly_compact_val(sp_RbVal v) {
   return sp_box_poly_array(sp_poly_compact(v));
 }
 
+/* The answer of a stored find, filter_map, flat_map, partition, group_by,
+   min_by or max_by Enumerator driven by `.with_index { }`, from the elements
+   the block was given and its answers, as the method with that block
+   answers. The block has run for each element. */
+static sp_RbVal sp_enum_with_index_by_method(const char *m, sp_PolyArray *items, sp_PolyArray *mapped) {
+  SP_GC_ROOT(items); SP_GC_ROOT(mapped);
+  sp_int n = items->len < mapped->len ? items->len : mapped->len;
+  if (!strcmp(m, "find")) {
+    for (sp_int i = 0; i < n; i++) if (sp_poly_truthy(mapped->data[i])) return items->data[i];
+    return sp_box_nil();
+  }
+  if (!strcmp(m, "min_by") || !strcmp(m, "max_by")) {
+    if (n == 0) return sp_box_nil();
+    int want = !strcmp(m, "min_by") ? -1 : 1;
+    sp_int best = 0;
+    for (sp_int i = 1; i < n; i++) {
+      sp_oint c = sp_sort_key_cmp(mapped->data[i], mapped->data[best]);
+      if (c.nil) sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with %s failed",
+                     sp_poly_class_name(mapped->data[i]), sp_poly_cmp_err_repr(mapped->data[best])));
+      if (c.v == want) best = i;
+    }
+    return items->data[best];
+  }
+  if (!strcmp(m, "group_by")) {
+    sp_PolyPolyHash *h = sp_PolyPolyHash_new(); SP_GC_ROOT(h);
+    for (sp_int i = 0; i < n; i++) {
+      sp_RbVal k = mapped->data[i];
+      sp_RbVal g = sp_PolyPolyHash_get(h, k);
+      if (g.tag == SP_TAG_NIL) { g = sp_box_poly_array(sp_PolyArray_new()); sp_PolyPolyHash_set(h, k, g); }
+      sp_PolyArray_push((sp_PolyArray *)g.v.p, items->data[i]);
+    }
+    return sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
+  }
+  sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
+  if (!strcmp(m, "partition")) {
+    sp_PolyArray *t = sp_PolyArray_new(); SP_GC_ROOT(t);
+    sp_PolyArray *f = sp_PolyArray_new(); SP_GC_ROOT(f);
+    for (sp_int i = 0; i < n; i++) sp_PolyArray_push(sp_poly_truthy(mapped->data[i]) ? t : f, items->data[i]);
+    sp_PolyArray_push(r, sp_box_poly_array(t)); sp_PolyArray_push(r, sp_box_poly_array(f));
+    return sp_box_poly_array(r);
+  }
+  for (sp_int i = 0; i < n; i++) {
+    sp_RbVal v = mapped->data[i];
+    if (!strcmp(m, "filter_map")) { if (sp_poly_truthy(v)) sp_PolyArray_push(r, v); }
+    else if (v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_array_kind(v.cls_id)) {
+      /* flat_map: an Array is spliced (a program object's to_ary was taken
+         at its block's return, sp_enum_with_index_copy) */
+      sp_int len = sp_poly_arr_len_ex(v);
+      for (sp_int j = 0; j < len; j++) sp_PolyArray_push(r, sp_poly_arr_get(v, j));
+    }
+    else sp_PolyArray_push(r, v);
+  }
+  return sp_box_poly_array(r);
+}
+
+sp_Enumerator *sp_enum_named(sp_Enumerator *e, const char *m) {
+  if (!e || e->gen || e->fib || e->live || e->str_tail || e->walk_buf || e->is_product || e->is_bsearch) return e;
+  sp_Enumerator *n = sp_Enumerator_dup_unfrozen(e);
+  n->meth = m; n->cursor = 0; n->peeked = FALSE;
+  return n;
+}
+int sp_enum_with_index_copies(sp_Enumerator *e) {
+  const char *m = e ? e->meth : NULL;
+  if (!m) return 0;
+  if (!strcmp(m, "flat_map") || !strcmp(m, "collect_concat")) return 1;
+  return !strcmp(m, "group_by") ? 2 : 0;
+}
+sp_RbVal sp_enum_with_index_copy(int mode, sp_RbVal v) {
+  if (mode == 2) return sp_rbval_is_string(v) ? sp_box_str_new(sp_str_dup(sp_poly_unbox_s(v))) : v;
+  /* a program's object is converted here, at its block's return, as
+     CRuby's flat_map converts each value before the next call: its to_ary
+     Array is copied, a nil keeps the object, another answer raises */
+  if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id >= 0 && !sp_poly_is_array_kind(v.cls_id) && sp_obj_to_ary_fn) {
+    SP_GC_ROOT_RBVAL(v);
+    sp_RbVal a = sp_obj_to_ary_fn(v);
+    if (a.tag == SP_TAG_NIL) return v;
+    if (!(a.tag == SP_TAG_OBJ && a.v.p && sp_poly_is_array_kind(a.cls_id)))
+      sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Array (%s#to_ary gives %s)",
+                   sp_poly_class_name(v), sp_poly_class_name(v), sp_poly_class_name(a)));
+    v = a;
+  }
+  if (v.tag != SP_TAG_OBJ || !v.v.p || !sp_poly_is_array_kind(v.cls_id)) return v;
+  SP_GC_ROOT_RBVAL(v);
+  sp_int len = sp_poly_arr_len_ex(v);
+  sp_PolyArray *r = sp_PolyArray_new_cap(len); SP_GC_ROOT(r);
+  for (sp_int j = 0; j < len; j++) sp_PolyArray_push(r, sp_poly_arr_get(v, j));
+  return sp_box_poly_array(r);
+}
 sp_RbVal sp_enum_with_index_kept(sp_Enumerator *e, sp_PolyArray *items, sp_PolyArray *mapped) {
   SP_GC_ROOT(e); SP_GC_ROOT(items); SP_GC_ROOT(mapped);
   const char *m = e ? e->meth : NULL;
   int keep = m && (!strcmp(m, "select") || !strcmp(m, "filter") || !strcmp(m, "find_all"));
   int drop = m && !strcmp(m, "reject");
+  /* sort_by answers the elements in the order of their keys, the block's
+     answers; each_with_object its memo, held as the value its each
+     returns */
+  if (m && !strcmp(m, "sort_by")) return sp_box_poly_array(sp_PolyArray_by_keys_ck(items, mapped));
+  if (m && !strcmp(m, "each_with_object")) return e->gen_result;
+  /* (detect and collect_concat are find and flat_map by their other names) */
+  if (m && (!strcmp(m, "detect") || !strcmp(m, "collect_concat")))
+    return sp_enum_with_index_by_method(m[0] == 'd' ? "find" : "flat_map", items, mapped);
+  if (m && (!strcmp(m, "find") || !strcmp(m, "filter_map") || !strcmp(m, "flat_map") ||
+            !strcmp(m, "partition") || !strcmp(m, "group_by") ||
+            !strcmp(m, "min_by") || !strcmp(m, "max_by")))
+    return sp_enum_with_index_by_method(m, items, mapped);
   if (!keep && !drop) return sp_enum_with_index_result(e, mapped);
   sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
   for (sp_int i = 0; i < items->len && i < mapped->len; i++)
@@ -10227,7 +10327,11 @@ const char *sp_enum_inspect(sp_Enumerator *e) {
   if (e->is_product) return sp_sprintf("#<Enumerator::Product: %s>", sp_poly_inspect(e->source));
   sp_RbVal src = (e->has_src || e->source.tag != SP_TAG_NIL) ? e->source
                : sp_box_poly_array(e->items ? e->items : sp_PolyArray_new());
-  return sp_sprintf("#<Enumerator: %s:%s>", sp_poly_inspect(src), e->meth ? e->meth : "each");
+  const char *si = sp_poly_inspect(src); SP_GC_ROOT_STR(si);
+  /* a blockless each_with_object's memo, as it is now (sp_enum_pairs_ewo) */
+  if (e->meth && !strcmp(e->meth, "each_with_object"))
+    return sp_sprintf("#<Enumerator: %s:each_with_object(%s)>", si, sp_poly_inspect(e->gen_result));
+  return sp_sprintf("#<Enumerator: %s:%s>", si, e->meth ? e->meth : "each");
 }
 
 sp_RbVal sp_obj_Float_val(sp_RbVal v, int raise) {

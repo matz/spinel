@@ -4869,7 +4869,7 @@ static void mih_count_calls(Compiler *c) {
   const NodeTable *nt = c->nt;
   int ns = c->nscopes;
   free(c->mih.calls);
-  c->mih.calls = (int *)sp_xcalloc((size_t)(ns > 0 ? ns : 1), sizeof(int));
+  c->mih.calls = (int *)calloc((size_t)(ns > 0 ? ns : 1), sizeof(int));
   if (!c->mih.calls) return;
   int cap = 1; while (cap < ns * 2 + 8) cap <<= 1;
   free(c->mih.head); free(c->mih.first);
@@ -5600,7 +5600,7 @@ static void fi_build(Compiler *c) {
        a frame far past this budget and wants to. */
     if (!fi_fiber_stack_risk(c)) fbudget = 0;
     if (fbudget > 0 && ncand > 0 && ncand <= 2048) {
-      long *cost = (long *)sp_xcalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), sizeof(long));
+      long *cost = (long *)calloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), sizeof(long));
       enum { FI_CALLS_MAX = 8192 };
       int *calls = (int *)malloc(sizeof(int) * FI_CALLS_MAX);
       int cal[32];
@@ -5665,8 +5665,8 @@ static void fi_build(Compiler *c) {
   {
     long sbudget = 100000;
     if (sbudget > 0 && sbudget < LONG_MAX / 4 && ncand > 0 && ncand <= 2048) {
-      long *size = (long *)sp_xcalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), sizeof(long));
-      long *own = (long *)sp_xcalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), sizeof(long));
+      long *size = (long *)calloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), sizeof(long));
+      long *own = (long *)calloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), sizeof(long));
       int ccap = 8192;
       int *calls = (int *)malloc(sizeof(int) * (size_t)ccap);
       enum { FI_SCALLEES_MAX = 65536 };

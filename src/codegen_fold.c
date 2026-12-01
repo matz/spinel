@@ -7463,7 +7463,9 @@ int emit_find_index_poly_expr(Compiler *c, int id, Buf *b) {
   buf_printf(g_pre, "sp_oint _t%d = sp_oint_nil();\n", tres);
   emit_indent(g_pre, g_indent);
   if (rev)
-    buf_printf(g_pre, "for (sp_int _t%d = _t%d - 1; _t%d >= 0; _t%d--) {\n", ti, tlen, ti, ti);
+    /* (stepping from the length the block leaves, as CRuby's reverse_each does) */
+    buf_printf(g_pre, "for (sp_int _t%d = _t%d - 1; _t%d >= 0; _t%d = (_t%d < sp_poly_arr_len_ex(_t%d) ? _t%d : sp_poly_arr_len_ex(_t%d)) - 1) {\n",
+               ti, tlen, ti, ti, ti, trecv, ti, trecv);
   else
     buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) {\n", ti, ti, tlen, ti);
   int bi = g_indent + 1;

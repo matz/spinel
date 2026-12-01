@@ -6455,7 +6455,13 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
        test (hcv_begin_walk), as a while over the same array reads them */
     void *ehcv = hd[0] && !rev && is_each_name(name) ? hcv_begin_walk(c, id, body, block, hl, recv, &b) : NULL;
     emit_indent(b, indent);
-    if (rev) buf_printf(b, "for (sp_int _t%d = _t%d - 1; _t%d >= 0; _t%d--) {\n", t, tn, t, t);
+    /* (reverse_each steps from the length the block leaves, as CRuby's does: a block that shrinks the
+       receiver goes on below its new end, where the held position read past it) */
+    if (rev) {
+      buf_printf(b, "for (sp_int _t%d = _t%d - 1; _t%d >= 0; _t%d = (_t%d < sp_%sArray_length(", t, tn, t, t, t, k);
+      buf_puts(b, rb.p); buf_printf(b, ") ? _t%d : sp_%sArray_length(", t, k);
+      buf_puts(b, rb.p); buf_puts(b, ")) - 1) {\n");
+    }
     else if (hd[0]) buf_printf(b, "for (sp_int _t%d = 0; _t%d < %s; _t%d++) {\n", t, t, hl, t);
     else {
       buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(", t, t, k);
@@ -7058,7 +7064,9 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
     }
     emit_indent(b, indent);
     if (sp_streq(name, "reverse_each"))
-      buf_printf(b, "for (sp_int _t%d = _t%d - 1; _t%d >= 0; _t%d--) {\n", ti, tn, ti, ti);
+      /* (stepping from the length the block leaves, as the typed walk does) */
+      buf_printf(b, "for (sp_int _t%d = _t%d - 1; _t%d >= 0; _t%d = (_t%d < sp_poly_arr_len_ex(_t%d) ? _t%d : sp_poly_arr_len_ex(_t%d)) - 1) {\n",
+                 ti, tn, ti, ti, ti, ta, ti, ta);
     else
       /* the length is read again every turn, as the typed loops read theirs:
          a block that shrinks the receiver (`a.clear`, `a.pop`) stops the

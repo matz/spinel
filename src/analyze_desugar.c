@@ -1530,40 +1530,66 @@ static int ied_define_path(const NodeTable *nt, const IedPaths *ip, int path, co
   return 1;
 }
 
-static void ied_walk(const NodeTable *nt, int node, const char **scopes, int ns, int n0, IedPaths *ip) {
-  if (node < 0 || node >= n0) return;
-  NodeKind k = nt_kind(nt, node);
+/* The walk uses its own stack: a node's children are visited in order
+   after it, a class header's superclass before its body. An elsif ladder
+   nests one level per arm, and a C frame per level overflowed the stack. */
+typedef struct { int node; const char **scopes; int ns; } IedItem;
+static void ied_walk(const NodeTable *nt, int root, int n0, IedPaths *ip) {
+  IedItem *st = NULL; int sn = 0, sc = 0;
+  int *kids = NULL; int kc = 0;
+  const char ***inners = NULL; int in_n = 0, in_c = 0;
   char full[1024];
-  if (class_def_opens_cref(nt, node) && ns < IED_DEPTH &&
-      ied_define_path(nt, ip, nt_ref(nt, node, "constant_path"), scopes, ns, full, sizeof full)) {
-    const char *kept = ied_keep(ip, full);
-    if (!anh_has(&ip->classes, full)) anh_add(&ip->classes, kept);
-    ied_walk(nt, class_def_super(nt, node), scopes, ns, n0, ip);
-    const char *inner[IED_DEPTH + 1];
-    inner[0] = kept;
-    for (int i = 0; i < ns; i++) inner[i + 1] = scopes[i];
-    ied_walk(nt, class_def_body(nt, node), inner, ns + 1, n0, ip);
-    return;
-  }
-  if (k == NK_ConstantWriteNode && nt_str(nt, node, "name")) {
-    ied_cat(full, sizeof full, ns ? scopes[0] : "", nt_str(nt, node, "name"));
-    if (!anh_has(&ip->values, full)) anh_add(&ip->values, ied_keep(ip, full));
-  }
-  if (k == NK_ConstantPathWriteNode && ied_define_path(nt, ip, nt_ref(nt, node, "target"), scopes, ns, full, sizeof full) &&
-      !anh_has(&ip->values, full))
-    anh_add(&ip->values, ied_keep(ip, full));
-  if (k == NK_CallNode) {
-    const char *nm = nt_str(nt, node, "name");
-    if (nm && (sp_streq(nm, "instance_eval") || sp_streq(nm, "instance_exec"))) {
-      char lex[4096]; lex[0] = '\0';
-      for (int i = 0; i < ns; i++) {
-        if (i) strncat(lex, "\n", sizeof lex - strlen(lex) - 1);
-        strncat(lex, scopes[i], sizeof lex - strlen(lex) - 1);
-      }
-      ip->lex[node] = (char *)ied_keep(ip, lex);
+#define IED_PUSH(n_, s_, k_) do { \
+    if (sn == sc) { sc = sc ? sc * 2 : 64; st = sp_xrealloc(st, sizeof *st * (size_t)sc); } \
+    st[sn++] = (IedItem){ (n_), (s_), (k_) }; } while (0)
+  IED_PUSH(root, NULL, 0);
+  while (sn > 0) {
+    IedItem it = st[--sn];
+    int node = it.node, ns = it.ns;
+    const char **scopes = it.scopes;
+    if (node < 0 || node >= n0) continue;
+    NodeKind k = nt_kind(nt, node);
+    if (class_def_opens_cref(nt, node) && ns < IED_DEPTH &&
+        ied_define_path(nt, ip, nt_ref(nt, node, "constant_path"), scopes, ns, full, sizeof full)) {
+      const char *kept = ied_keep(ip, full);
+      if (!anh_has(&ip->classes, full)) anh_add(&ip->classes, kept);
+      const char **inner = sp_xmalloc(sizeof(char *) * (size_t)(ns + 1));
+      inner[0] = kept;
+      for (int i = 0; i < ns; i++) inner[i + 1] = scopes[i];
+      if (in_n == in_c) { in_c = in_c ? in_c * 2 : 16; inners = sp_xrealloc(inners, sizeof *inners * (size_t)in_c); }
+      inners[in_n++] = inner;
+      IED_PUSH(class_def_body(nt, node), inner, ns + 1);
+      IED_PUSH(class_def_super(nt, node), scopes, ns);
+      continue;
     }
+    if (k == NK_ConstantWriteNode && nt_str(nt, node, "name")) {
+      ied_cat(full, sizeof full, ns ? scopes[0] : "", nt_str(nt, node, "name"));
+      if (!anh_has(&ip->values, full)) anh_add(&ip->values, ied_keep(ip, full));
+    }
+    if (k == NK_ConstantPathWriteNode && ied_define_path(nt, ip, nt_ref(nt, node, "target"), scopes, ns, full, sizeof full) &&
+        !anh_has(&ip->values, full))
+      anh_add(&ip->values, ied_keep(ip, full));
+    if (k == NK_CallNode) {
+      const char *nm = nt_str(nt, node, "name");
+      if (nm && (sp_streq(nm, "instance_eval") || sp_streq(nm, "instance_exec"))) {
+        char lex[4096]; lex[0] = '\0';
+        for (int i = 0; i < ns; i++) {
+          if (i) strncat(lex, "\n", sizeof lex - strlen(lex) - 1);
+          strncat(lex, scopes[i], sizeof lex - strlen(lex) - 1);
+        }
+        ip->lex[node] = (char *)ied_keep(ip, lex);
+      }
+    }
+    int m = 0, ch;
+    for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) {
+      if (m == kc) { kc = kc ? kc * 2 : 64; kids = sp_xrealloc(kids, sizeof *kids * (size_t)kc); }
+      kids[m++] = ch;
+    }
+    while (m > 0) IED_PUSH(kids[--m], scopes, ns);
   }
-  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) ied_walk(nt, _ch, scopes, ns, n0, ip); }
+#undef IED_PUSH
+  for (int i = 0; i < in_n; i++) free((void *)inners[i]);
+  free(inners); free(kids); free(st);
 }
 
 /* Does the constant RECV, written in the lexical scopes LEX, name a class
@@ -1830,7 +1856,7 @@ int refuse_instance_eval_defs(Compiler *c) {
   }
   IedPaths ip = {0};
   ip.lex = sp_xcalloc((size_t)n0 + 1, sizeof(char *));
-  for (int r = 0; r < nt_nroots(nt); r++) ied_walk(nt, nt_root(nt, r), NULL, 0, n0, &ip);   /* each file's tree */
+  for (int r = 0; r < nt_nroots(nt); r++) ied_walk(nt, nt_root(nt, r), n0, &ip);   /* each file's tree */
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
@@ -2500,7 +2526,7 @@ static int desugar_method_body_singleton_mixin(Compiler *c) {
       parent = an_parent_map(nt);
       ip.lex = (char **)calloc((size_t)n0 + 1, sizeof(char *));
       if (!parent || !ip.lex) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-      for (int r = 0; r < nt_nroots(nt); r++) ied_walk(nt, nt_root(nt, r), NULL, 0, n0, &ip);   /* each file's tree */
+      for (int r = 0; r < nt_nroots(nt); r++) ied_walk(nt, nt_root(nt, r), n0, &ip);   /* each file's tree */
     }
     for (int i = 0; i < bn; i++)
       if (bsm_candidate(nt, bb[i]) && bsm_hoist(c, parent, &ip, bb[i], &top, &ntop)) changed = 1;

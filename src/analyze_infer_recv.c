@@ -2051,8 +2051,15 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   }
   /* the match forms with a boxed operand answer what the typed ones do, a
      match or match? from a position too */
+  /* A String receiver's own method is a reopened String's, if any: a
+     program class's method of the same name (`def =~`) answers only its own
+     instances, and counting it left `str =~ pattern` untyped, its value
+     thrown away for nil. A boxed receiver may be any class's. */
+  int sri = (rt == TY_STRING || rt == TY_STRBUF) ? comp_core_class(c, CORE_STRING) : -1;
   if (recv >= 0 && (argc == 1 || (argc == 2 && (sp_streq(name, "match") || sp_streq(name, "match?")))) &&
-      nt_ref(nt, id, "block") < 0 && !an_user_defines_or_reads(c, name) &&
+      nt_ref(nt, id, "block") < 0 &&
+      (rt == TY_POLY ? !an_user_defines_or_reads(c, name)
+                     : !(sri >= 0 && call_answers(c, -1, sri, name, 0, NULL))) &&
       (rt == TY_POLY || ((rt == TY_STRING || rt == TY_STRBUF) &&
                          infer_type(c, argv[0]) == TY_POLY))) {
     if (sp_streq(name, "match?")) { *out = TY_BOOL; return 1; }

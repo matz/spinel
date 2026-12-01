@@ -1,0 +1,18 @@
+true
+nil
+12
+false
+" \t\n;|&"
+true
+["alpha"]
+2
+["one", "two"]
+false
+1
+"two"
+line_buffer="x" point=1
+"xtyped"
+2
+0
+-1
+"again"

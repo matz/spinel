@@ -1,0 +1,64 @@
+5
+32400
+-3600
+6
+true
+0
+2024
+3600
+5
+[ArgumentError, "unknown keyword: :foo"]
+[ArgumentError, "unknown keyword: :foo"]
+[ArgumentError, "unknown keywords: :foo, :bar"]
+[ArgumentError, "unknown keyword: \"in\""]
+[ArgumentError, "\"+HH:MM\", \"-HH:MM\", \"UTC\" or \"A\"..\"I\",\"K\"..\"Z\" expected for utc_offset: bogus"]
+14400
+1
+2024
+32400
+7200
+Time
+Time
+0
+9
+3600
+0
+[ArgumentError, "unknown keyword: :precision"]
+Time
+18000
+-7200
+[ArgumentError, "unknown keyword: :x"]
+2024
+32400
+3600
+2024
+1
+7200
+Time
+32400
+32400
+[ArgumentError, "timezone argument given as positional and keyword arguments"]
+[ArgumentError, "wrong number of arguments (given 8, expected 0..7)"]
+[ArgumentError, "unknown keywords: :bad, :worse"]
+2024
+32400
+[ArgumentError, "unknown keyword: :foo"]
+9
+2024
+2000
+2000
+3
+[1]
+32400
+[:clock, {in: "+09:00"}]
+32400
+[1, 2, 3]
+2000
+to_hash
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[ArgumentError, "wrong number of arguments (given 4, expected 1..3)"]
+[ArgumentError, "wrong number of arguments (given 0, expected 1..3)"]
+[ArgumentError, "unknown keyword: :bogus"]
+[ArgumentError, "wrong number of arguments (given 8, expected 0..7)"]
+[ArgumentError, "wrong number of arguments (given 8, expected 0..7)"]
+32400

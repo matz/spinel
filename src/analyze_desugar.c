@@ -21246,6 +21246,54 @@ static int spl_arm_on(NodeTable *nt, int id, int recv, const int *args, int argc
 static int spl_arm(NodeTable *nt, int id, int recv, const int *args, int argc, int blk) {
   return spl_arm_on(nt, id, nt_clone_subtree(nt, recv), args, argc, blk);
 }
+/* Is `kh` a keyword hash of Time.new's own keywords, `in:` and `precision:`,
+   each written once as a Symbol key? */
+static int spl_time_keywords(NodeTable *nt, int kh) {
+  int en = 0, seen = 0;
+  if (nt_kind(nt, kh) != NK_KeywordHashNode) return 0;
+  const int *el = nt_arr(nt, kh, "elements", &en);
+  for (int i = 0; i < en; i++) {
+    int key = nt_kind(nt, el[i]) == NK_AssocNode ? nt_ref(nt, el[i], "key") : -1;
+    const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+    int bit = kn && sp_streq(kn, "in") ? 1 : kn && sp_streq(kn, "precision") ? 2 : 0;
+    if (!bit || (seen & bit)) return 0;
+    seen |= bit;
+  }
+  return en > 0;
+}
+/* Time.new's arm for seven fields beside the keywords `kh`: the seventh
+   field is the zone, so a non-nil `in:` is CRuby's ArgumentError, and a nil
+   one (or a `precision:` alone, which the civil form ignores) leaves the
+   seven fields to make the time. The keyword values run in order, once. */
+static int spl_time_zone_both(Compiler *c, int id, int recv, const int *fields, int k, int kh) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  char zn[64];
+  snprintf(zn, sizeof zn, "_spsz%s", comp_node_tag(c, id));
+  int en = 0, st[3], ns = 0, has_in = 0;
+  const int *el = nt_arr(nt, kh, "elements", &en);
+  for (int i = 0; i < en; i++) {
+    int v = nt_clone_subtree(nt, nt_ref(nt, el[i], "value"));
+    if (sp_streq(nt_str(nt, nt_ref(nt, el[i], "key"), "value"), "in")) {
+      scope_local_intern(&c->scopes[c->nscope[id]], zn);
+      st[ns++] = hwi_lwrite(nt, zn, v, -1);
+      has_in = 1;
+    }
+    else st[ns++] = v;
+  }
+  int call = spl_arm(nt, id, recv, fields, k, -1);
+  if (has_in) {
+    int ae = nt_new_node(nt, "ConstantReadNode"); nt_node_set_str(nt, ae, "name", "ArgumentError");
+    int rargs[2] = { ae, nt_new_frozen_str_like(nt, -1, "timezone argument given as positional and keyword arguments") };
+    int rz = spl_call(nt, -1, "raise", rargs, 2, -1);
+    call = disp_choose(nt, spl_call(nt, hwi_lread(nt, zn), "nil?", NULL, 0, -1), call, rz);
+  }
+  st[ns++] = call;
+  int body = nt_new_node(nt, "StatementsNode");
+  nt_node_set_arr(nt, body, "body", st, ns);
+  int pn = nt_new_node(nt, "ParenthesesNode");
+  nt_node_set_ref(nt, pn, "body", body);
+  return pn;
+}
 int desugar_builtin_splat_forward(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
@@ -21255,8 +21303,15 @@ int desugar_builtin_splat_forward(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver");
     int args = nt_ref(nt, id, "arguments");
     if (!nm || recv < 0 || args < 0) continue;
+    /* a `**h` into Time's keyword constructors that a send's fold made
+       after the lowering ran (`Time.public_send(:new, *a, **h)`): split
+       first, the arms taken in the next round */
+    if (an_time_kwsplat_split(c, id)) { changed = 1; continue; }
     int an = 0; const int *av = nt_arr(nt, args, "arguments", &an);
-    if (an != 1 || nt_kind(nt, av[0]) != NK_SplatNode) continue;
+    /* (Time.new's keywords after the splat, `Time.new(*fields, in: z)`: the
+       arm desugar_builtin_kwsplat makes of `Time.new(*fields, **h)`) */
+    int tkw = an == 2 && sp_streq(nm, "new") && spl_time_keywords(nt, av[1]) ? av[1] : -1;
+    if ((an != 1 && tkw < 0) || nt_kind(nt, av[0]) != NK_SplatNode) continue;
     int sv = nt_ref(nt, av[0], "expression");
     if (sv < 0 || nt_kind(nt, sv) != NK_LocalVariableReadNode) continue;
     const char *rest = nt_str(nt, sv, "name");
@@ -21269,7 +21324,8 @@ int desugar_builtin_splat_forward(Compiler *c) {
                /* (a reopen of Time leaves Time.new alone unless it defines its own) */
                (comp_core_class(c, CORE_TIME) < 0 || cplan_user_new(c, id, comp_core_class(c, CORE_TIME)) < 0) &&
                sp_streq(nm, "new") && nt_ref(nt, id, "block") < 0 && rest && ms && ty_is_array(infer_type(c, sv));
-    if (!tnew && !comp_scope_rest_param_is(ms, rest)) continue;
+    if (!tnew && (tkw >= 0 || !comp_scope_rest_param_is(ms, rest))) continue;
+    if (tkw >= 0 && (c->nscope[id] < 0 || c->nscope[id] >= c->nscopes)) continue;
     /* the block: none, the method's own (`&block`, or the yielding literal
        a forward of it became), or the caller's own literal */
     int blk = nt_ref(nt, id, "block"), own = 0;
@@ -21330,9 +21386,18 @@ int desugar_builtin_splat_forward(Compiler *c) {
       }
     }
     for (int k = hi; k >= lo; k--) {
-      int ka[SPL_MAX_ARITY];
+      int ka[SPL_MAX_ARITY + 1];
       for (int i = 0; i < k; i++) { int ix = hwi_new_int(nt, i); ka[i] = spl_call(nt, hwi_lread(nt, rest), "[]", &ix, 1, -1); }
-      int with = spl_arm(nt, id, recv, ka, k, blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
+      if (tkw >= 0 && k == hi) {
+        int arm = spl_time_zone_both(c, id, recv, ka, k, tkw);
+        int kn = hwi_new_int(nt, k);
+        int eq = spl_call(nt, spl_call(nt, hwi_lread(nt, rest), "size", NULL, 0, -1), "==", &kn, 1, -1);
+        tail = disp_choose(nt, eq, arm, tail);
+        continue;
+      }
+      int kc = k;
+      if (tkw >= 0) ka[kc++] = nt_clone_subtree(nt, tkw);
+      int with = spl_arm(nt, id, recv, ka, kc, blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
       int arm = with;
       if (own) {
         int kb[SPL_MAX_ARITY];

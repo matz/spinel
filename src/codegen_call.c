@@ -12170,10 +12170,60 @@ void emit_time_in_zone(Compiler *c, int ts, int zone, Buf *b) {
    the named class methods. Returns 1 when it emitted. */
 static int emit_time_civil_fields(Compiler *c, const int *argv, int argc, int is_utc, int is_new,
                                   int ts, Buf *b);
+static int emit_time_civil_argv(Compiler *c, const int *argv, int argc, int is_utc, int is_new, Buf *b);
+/* Is `kh` a keyword hash of Time.new's own keywords, `in:` and `precision:`
+   alone, each a Symbol key? */
+static int time_new_keywords(Compiler *c, int kh) {
+  const NodeTable *nt = c->nt;
+  int en = 0;
+  if (kh < 0 || nt_kind(nt, kh) != NK_KeywordHashNode) return 0;
+  const int *el = nt_arr(nt, kh, "elements", &en);
+  for (int i = 0; i < en; i++) {
+    int key = nt_kind(nt, el[i]) == NK_AssocNode ? nt_ref(nt, el[i], "key") : -1;
+    const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+    if (!kn || (!sp_streq(kn, "in") && !sp_streq(kn, "precision"))) return 0;
+  }
+  return en > 0;
+}
 int emit_time_civil_ctor(Compiler *c, int id, int is_utc, int is_new, Buf *b) {
   const NodeTable *nt = c->nt;
   int argc;
   const int *argv = call_args(nt, id, &argc);
+  int kh = is_new && argc >= 1 && time_new_keywords(c, argv[argc - 1]) ? argv[argc - 1] : -1;
+  int prec = kh >= 0 ? struct_kwarg_value(c, kh, "precision") : -1;
+  int inv = kh >= 0 ? struct_kwarg_value(c, kh, "in") : -1;
+  /* Time.new(in: zone) with no fields: the current instant in that zone, as
+     Time.now(in: zone) reads it; a `precision:` beside it is evaluated and
+     has no use */
+  if (kh >= 0 && argc == 1) {
+    int ts = ++g_tmp;
+    buf_puts(b, "({ ");
+    if (prec >= 0) { emit_expr_for_effect(c, prec, b); buf_puts(b, "; "); }
+    buf_printf(b, "SP_TIME_TMP(_t%d) = sp_time_now();", ts);
+    if (inv >= 0) emit_time_in_zone(c, ts, inv, b);
+    else buf_printf(b, " _t%d; })", ts);
+    return 1;
+  }
+  /* `precision:` reads only the string form's fraction: the civil form
+     evaluates it and makes the time of the fields, as CRuby does. (A lone
+     field that is, or may be, a String keeps the keyword.) */
+  int npos = argc - 1;
+  if (prec >= 0 && inv < 0 && npos >= 1 && npos <= 7 &&
+      !(npos == 1 && (comp_ntype(c, argv[0]) == TY_STRING || repr_of(c, argv[0]).kind == RK_BOXED ||
+                      comp_ntype(c, argv[0]) == TY_UNKNOWN))) {
+    int tr = ++g_tmp;
+    Buf fb = {0};
+    if (!emit_time_civil_argv(c, argv, npos, is_utc, is_new, &fb)) { free(fb.p); return 0; }
+    buf_printf(b, "({ SP_TIME_TMP(_t%d) = %s; ", tr, fb.p);
+    free(fb.p);
+    emit_expr_for_effect(c, prec, b);
+    buf_printf(b, "; _t%d; })", tr);
+    return 1;
+  }
+  return emit_time_civil_argv(c, argv, argc, is_utc, is_new, b);
+}
+static int emit_time_civil_argv(Compiler *c, const int *argv, int argc, int is_utc, int is_new, Buf *b) {
+  const NodeTable *nt = c->nt;
   /* Time.new("YYYY-MM-DD HH:MM:SS[.frac][ zone]") string-parsing form */
   if (is_new && argc == 1 && comp_ntype(c, argv[0]) == TY_STRING) {
     buf_puts(b, "sp_time_parse(");

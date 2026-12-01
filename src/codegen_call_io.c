@@ -64,15 +64,10 @@ static void emit_io_loop_body(Compiler *c, int blk, const char *pname, const int
   if (pname) emit_param_cell_publish(c, blk, pname, b, 0);
   /* (a long pass polls first, as a builtin iterator's step does) */
   emit_step_polls(c, blk >= 0 ? nt_ref(c->nt, blk, "body") : -1, b, 0);
-  const char *sv_nx = g_ie_next_var;
-  int sv_lexc = g_loop_exc_base, sv_lens = g_loop_ensure_base;
+  CgLoopState sv_loop = cg_loop_enter();
   g_ie_next_var = NULL;
-  g_loop_exc_base = g_exc_frame_depth; g_loop_ensure_base = g_ensure_depth;
-  g_c_loop_depth++;
   for (int k = 0; k < n; k++) emit_stmt(c, stmts[k], b, 0);
-  g_c_loop_depth--;
-  g_loop_exc_base = sv_lexc; g_loop_ensure_base = sv_lens;
-  g_ie_next_var = sv_nx;
+  cg_loop_leave(sv_loop);
 }
 
 /* A line loop's block parameter `pn` of call `id`, declared in the loop and

@@ -628,6 +628,16 @@ extern CgEmitState g_cg;
 #define g_brk_rescue_base                  (g_cg.loop.brk_rescue_base)
 #define g_brk_skip_id                      (g_cg.loop.brk_skip_id)
 
+static inline CgLoopState cg_loop_enter(void) {
+  CgLoopState sv = g_cg.loop;
+  g_cg.loop.c_depth++;
+  g_cg.loop.exc_base = g_cg.fn.exc_frame_depth;
+  g_cg.loop.rescue_base = g_cg.fn.rescue_save_depth;
+  g_cg.loop.ensure_base = g_cg.fn.ensure_depth;
+  return sv;
+}
+static inline void cg_loop_leave(CgLoopState sv) { g_cg.loop = sv; }
+
 #define g_block_id                         (g_cg.yield.block_id)
 #define g_block_nren                       (g_cg.yield.block_nren)
 #define g_block_param_name                 (g_cg.yield.block_param_name)
@@ -1073,19 +1083,32 @@ int ctor_needs_self_defaults_argv(Compiler *c, int initm, const int *argv, int a
 void emit_ctor_alloc_init_argv(Compiler *c, int cid, int initm, const int *argv, int argc, int argsNode,
                                const char *rtid, Buf *b);
 void emit_super_class_new(Compiler *c, int id, Buf *b); /* super in `self.new` */
-extern const char *g_arm_self;
-extern const Scope *g_arm_scope;
-extern int g_arm_depth;
-extern const Scope *g_inl_dflt_scope;
-extern int g_inl_dflt_nren;
-extern const char *g_inl_dflt_self;
-extern const char *g_inl_dflt_deref;
-extern int g_inl_dflt_class;
-extern int g_inl_dflt_depth;
-typedef struct { const Scope *scope; int nren, cls, depth; const char *self, *deref; } InlDflt;
-InlDflt inl_dflt_enter(const Scope *m, int nren, const char *self, const char *deref, int cls);
-void inl_dflt_leave(InlDflt saved);
 extern int g_expr_depth;
+typedef struct { const char *self; const Scope *scope; int depth; } ArmDflt;
+extern ArmDflt g_arm_dflt;
+#define g_arm_self  (g_arm_dflt.self)
+#define g_arm_scope (g_arm_dflt.scope)
+#define g_arm_depth (g_arm_dflt.depth)
+static inline ArmDflt arm_dflt_enter(const char *self, const Scope *scope) {
+  ArmDflt sv = g_arm_dflt;
+  g_arm_dflt = (ArmDflt){ self, scope, g_expr_depth };
+  return sv;
+}
+static inline void arm_dflt_leave(ArmDflt sv) { g_arm_dflt = sv; }
+typedef struct { const Scope *scope; int nren, cls, depth; const char *self, *deref; } InlDflt;
+extern InlDflt g_inl_dflt;
+#define g_inl_dflt_scope (g_inl_dflt.scope)
+#define g_inl_dflt_nren  (g_inl_dflt.nren)
+#define g_inl_dflt_self  (g_inl_dflt.self)
+#define g_inl_dflt_deref (g_inl_dflt.deref)
+#define g_inl_dflt_class (g_inl_dflt.cls)
+#define g_inl_dflt_depth (g_inl_dflt.depth)
+static inline InlDflt inl_dflt_enter(const Scope *m, int nren, const char *self, const char *deref, int cls) {
+  InlDflt sv = g_inl_dflt;
+  g_inl_dflt = (InlDflt){ m, nren, cls, g_expr_depth, self, deref };
+  return sv;
+}
+static inline void inl_dflt_leave(InlDflt sv) { g_inl_dflt = sv; }
 /* emitting a required file's top level (emit_file_tops): a return there ends the file's load, and main's exit,
    with the `_sp_main_rc` main's body declares, is not in reach */
 extern int g_in_file_top;

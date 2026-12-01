@@ -4222,12 +4222,8 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
      for above is a real C loop, so the depth must say so or a `next` at the
      top level of a proc body would take the proc-return path instead. */
   char nx_acc[24]; snprintf(nx_acc, sizeof nx_acc, "_t%d", tacc);
-  const char *sv_nxv = g_ie_next_var; int sv_nxp = g_ie_res_poly;
-  int sv_cld = g_c_loop_depth;
-  int sv_lexcf = g_loop_exc_base, sv_lexcf_rb = g_loop_rescue_base, sv_lensf = g_loop_ensure_base;
-  g_loop_exc_base = g_exc_frame_depth; g_loop_rescue_base = g_rescue_save_depth; g_loop_ensure_base = g_ensure_depth;
+  CgLoopState sv_loop = cg_loop_enter();
   g_ie_next_var = nx_acc; g_ie_res_poly = (acc_ty == TY_POLY);
-  g_c_loop_depth++;
   /* block locals are fresh for every step, and a redo re-runs the step
      after the parameters' setup; a long pass polls first (emit_step_polls) */
   emit_step_polls(c, nt_ref(nt, block, "body"), b, 0);
@@ -4277,9 +4273,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
     free(tail.p);
   }
   if (rd_lbl) g_redo_depth--;
-  g_c_loop_depth = sv_cld;
-  g_loop_exc_base = sv_lexcf; g_loop_rescue_base = sv_lexcf_rb; g_loop_ensure_base = sv_lensf;
-  g_ie_next_var = sv_nxv; g_ie_res_poly = sv_nxp;
+  cg_loop_leave(sv_loop);
   /* the expression must carry the INFERRED type: a poly-typed reduce
      (e.g. a dyn-send body) boxes its scalar accumulator */
   int seedless_num = start == 1 && oint_kind(acc_ty);   /* an empty receiver answers nil */
@@ -13445,16 +13439,14 @@ static void emit_dispatch_arm_text(Compiler *c, int kd, int kmi, const char *sel
   }
   const char *cn = c->classes[kd].c_name;
   Buf *sv_pre = g_pre; int sv_ind = g_indent;
-  const char *sv_arm_self = g_arm_self; const Scope *sv_arm_scope = g_arm_scope;
-  int sv_arm_depth = g_arm_depth;
   char arm_self[160];
   snprintf(arm_self, sizeof arm_self, "((sp_%s *)%s)", cn, selfptr);
   g_pre = apre; g_indent = 0;
-  g_arm_self = arm_self; g_arm_scope = s; g_arm_depth = g_expr_depth;
+  ArmDflt sv_arm = arm_dflt_enter(arm_self, s);
   buf_printf(call, "%s((sp_%s *)%s", mc_method(c, s), cn, selfptr);
   emit_args_filled(c, kmi, argsNode, ", ", call);
   g_pre = sv_pre; g_indent = sv_ind;
-  g_arm_self = sv_arm_self; g_arm_scope = sv_arm_scope; g_arm_depth = sv_arm_depth;
+  arm_dflt_leave(sv_arm);
   if (arm_takes_blk(s)) {
     if (blk_tmp >= 0) buf_printf(call, ", _t%d", blk_tmp);
     else buf_puts(call, ", NULL");
@@ -13510,10 +13502,8 @@ int emit_arm_args_text(Compiler *c, int mi, const char *armself, const char *con
   }
   int pd_uid = default_refs_earlier_param(c, m) || call_defaults_ordered(c, m, &L) ? ++g_tmp : 0, pd_base = g_nren;
   Buf *sv_pre = g_pre; int sv_ind = g_indent;
-  const char *sv_arm_self = g_arm_self; const Scope *sv_arm_scope = g_arm_scope;
-  int sv_arm_depth = g_arm_depth;
   g_pre = pre; g_indent = 0;
-  g_arm_self = armself; g_arm_scope = m; g_arm_depth = g_expr_depth;
+  ArmDflt sv_arm = arm_dflt_enter(armself, m);
   /* the arguments a rest takes are boxed in rooted temps, which
      emit_ctor_arm_param packs into the rest's Array */
   int *atmp = calloc(argc > 0 ? argc : 1, sizeof *atmp);
@@ -13541,7 +13531,7 @@ int emit_arm_args_text(Compiler *c, int mi, const char *armself, const char *con
   }
   g_nren = pd_base;
   g_pre = sv_pre; g_indent = sv_ind;
-  g_arm_self = sv_arm_self; g_arm_scope = sv_arm_scope; g_arm_depth = sv_arm_depth;
+  arm_dflt_leave(sv_arm);
   free(atmp);
   arg_layout_free(&L);
   if (builds) *builds = built || (pre->p && pre->p[0]);

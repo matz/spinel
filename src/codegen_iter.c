@@ -4210,19 +4210,14 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
   else {
     /* tap discards the block's value, but a `next` still leaves the block --
        same wrapper, no destination. */
-    const char *sv_nxv = g_ie_next_var;
+    CgLoopState sv_loop = cg_loop_enter();
     g_ie_next_var = NULL;
-    int sv_lexcw = g_loop_exc_base, sv_lexcw_rb = g_loop_rescue_base, sv_lensw = g_loop_ensure_base;
-    g_loop_exc_base = g_exc_frame_depth; g_loop_rescue_base = g_rescue_save_depth; g_loop_ensure_base = g_ensure_depth;
-    g_c_loop_depth++;
     emit_indent(g_pre, din); buf_puts(g_pre, "do {\n");
     int bi = din + 1; g_indent = bi;
     emit_iter_step_body(c, block, g_pre, bi);
     g_indent = din;
     emit_indent(g_pre, din); buf_puts(g_pre, "} while (0);\n");
-    g_c_loop_depth--;
-    g_loop_exc_base = sv_lexcw; g_loop_rescue_base = sv_lexcw_rb; g_loop_ensure_base = sv_lensw;
-    g_ie_next_var = sv_nxv;
+    cg_loop_leave(sv_loop);
   }
   step_arm_end(c, arm);
   g_indent = sv;

@@ -9700,9 +9700,7 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     }
     /* a `next` continues this C loop: it leaves only the frames and rescue
        handlers its body opens, not a begin around the scan */
-    int sv_lexc = g_loop_exc_base, sv_lexc_rb = g_loop_rescue_base, sv_lens = g_loop_ensure_base;
-    g_loop_exc_base = g_exc_frame_depth; g_loop_rescue_base = g_rescue_save_depth; g_loop_ensure_base = g_ensure_depth;
-    g_c_loop_depth++;
+    CgLoopState sv_loop = cg_loop_enter();
     int svind = g_indent; g_indent++;
     /* a dispatch's builtin arm reads its RECEIVER as no object of the
        program's (g_poly_builtin_arm); the block's own calls are not that
@@ -9714,8 +9712,7 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     emit_iter_step_lead(c, body, bn, g_pre, g_indent);
     step_arm_end(c, sv_arm);
     g_indent = svind;
-    g_c_loop_depth--;
-    g_loop_exc_base = sv_lexc; g_loop_rescue_base = sv_lexc_rb; g_loop_ensure_base = sv_lens;
+    cg_loop_leave(sv_loop);
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
     buf_printf(b, "_t%d", tr);
   }
@@ -14979,12 +14976,9 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
         if (lv7 && lv7->type == TY_POLY) buf_printf(g_pre, "lv_%s = sp_box_int(_t%d);\n", bpr7, ti7);
         else buf_printf(g_pre, "lv_%s = _t%d;\n", bpr7, ti7);
         /* a real C loop, so a `break` in the body lowers to a C break */
-        int sv_lexc7 = g_loop_exc_base, sv_lexc7_rb = g_loop_rescue_base, sv_lens7 = g_loop_ensure_base;
-        g_loop_exc_base = g_exc_frame_depth; g_loop_rescue_base = g_rescue_save_depth; g_loop_ensure_base = g_ensure_depth;
-        g_c_loop_depth++;
+        CgLoopState sv_loop = cg_loop_enter();
         emit_iter_step_lead(c, body7, bn7, g_pre, g_indent + 1);
-        g_c_loop_depth--;
-        g_loop_exc_base = sv_lexc7; g_loop_rescue_base = sv_lexc7_rb; g_loop_ensure_base = sv_lens7;
+        cg_loop_leave(sv_loop);
         emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
         /* #reverse_each answers its receiver */
         buf_printf(b, "_t%d", tr7);

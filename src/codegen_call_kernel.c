@@ -1302,32 +1302,20 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           emit_indent(g_pre, g_indent); buf_puts(g_pre, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
         }
         emit_indent(g_pre, ind); buf_puts(g_pre, "for (;;) {\n");
-        const char *sv_lb = g_loop_break_var;
         /* The frame this loop opened is live for its body: a `return` from
            inside must pop it (see the statement-form loop). The break base is
            taken AFTER the bump -- a `break` leaves through the code below the
            loop, which pops that frame itself. */
-        int sv_lexc = g_loop_exc_base, sv_lexc_rb = g_loop_rescue_base;
         if (frame) g_exc_frame_depth++;
-        g_loop_exc_base = g_exc_frame_depth; g_loop_rescue_base = g_rescue_save_depth;
-        /* a C loop like the statement form's (emit_loop_body): a break or
-           next crossing an ensure opened in the body runs it, then leaves */
-        int sv_lens = g_loop_ensure_base; g_loop_ensure_base = g_ensure_depth;
-        g_c_loop_depth++;
-        int sv_iep = g_ie_res_poly;
-        const char *sv_bj = g_brk_ser_var; g_brk_ser_var = NULL;  /* break here targets this loop */
+        CgLoopState sv_loop = cg_loop_enter();
+        g_brk_ser_var = NULL;  /* break here targets this loop */
         g_ie_res_poly = (bt == TY_POLY);   /* box a scalar `break <v>` into the poly slot */
         char lb_buf[32]; snprintf(lb_buf, sizeof lb_buf, "_t%d", t);
         g_loop_break_var = lb_buf;
         int lbody = nt_ref(nt, blk, "body");
         emit_stmts(c, lbody, g_pre, ind + 1);
         if (frame) g_exc_frame_depth--;
-        g_c_loop_depth--;
-        g_loop_ensure_base = sv_lens;
-        g_loop_break_var = sv_lb;
-        g_loop_exc_base = sv_lexc; g_loop_rescue_base = sv_lexc_rb;
-        g_ie_res_poly = sv_iep;
-        g_brk_ser_var = sv_bj;
+        cg_loop_leave(sv_loop);
         emit_indent(g_pre, ind); buf_puts(g_pre, "}\n");
         if (frame) {
           emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_exc_top--;\n");

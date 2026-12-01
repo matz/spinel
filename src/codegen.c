@@ -12835,11 +12835,29 @@ void arysub_box_id(Compiler *c, TyKind t, Buf *b) {
 }
 
 int program_has_arysub(Compiler *c) { return c->has_arysub; }
-/* a class of the program's is a blank slate (class X < BasicObject) */
+/* Does the program reference BasicObject (so a bare BasicObject.new instance
+   with SP_BUILTIN_BASIC_OBJECT can exist)? */
+int program_has_basic_object(Compiler *c) {
+  unsigned ver = c->nt->version + 1u;
+  if (c->bo_ref_ver == ver) return c->bo_ref;
+  c->bo_ref_ver = ver;
+  c->bo_ref = 0;
+  const NodeTable *nt = c->nt;
+  for (int i = 0; i < nt->count; i++) {
+    NodeKind k = nt_kind(nt, i);
+    if (k == NK_ConstantReadNode || k == NK_ConstantPathNode) {
+      const char *nm = nt_str(nt, i, "name");
+      if (nm && is_basic_object_name(nm)) { c->bo_ref = 1; break; }
+    }
+  }
+  return c->bo_ref;
+}
+/* a class of the program's is a blank slate (class X < BasicObject), or
+   the program may construct a bare BasicObject.new instance */
 int program_has_blank_slate(Compiler *c) {
   for (int k = 0; k < c->nclasses; k++)
     if (class_is_blank_slate(c, k) && !comp_class_is_module(c, &c->classes[k])) return 1;
-  return 0;
+  return program_has_basic_object(c);
 }
 /* The key a switch over the classes of the boxed object _t<tv> takes: its
    cls_id, a sentinel no class matches for anything but an object, and for
@@ -15777,9 +15795,11 @@ static void emit_inspect_walk(Compiler *c, int any_anon, int any_obj, int any_oa
 static void emit_obj_cls_name_rt(Compiler *c, Buf *b) {
   buf_puts(b, "static const char *sp_obj_cls_name_rt(int cls_id) {\n"
               "  sp_Class _c = {cls_id}; return sp_class_to_s(_c);\n}\n");
-  /* the blank slates (class X < BasicObject) and the universal names each
-     answers through its own chain: a boxed respond_to? (a defined?)
-     answers Object's universal names for any other object (#12789) */
+}
+static void emit_blank_slate_rt(Compiler *c, Buf *b) {
+  /* the blank slates (class X < BasicObject, and bare BasicObject.new) and the
+     universal names each answers through its own chain: a boxed respond_to?
+     (a defined?) and boxed Object/Kernel call guards consult this table (#12789) */
   if (!program_has_blank_slate(c)) return;
   buf_puts(b, "static int sp_blank_slate_rt(int cls_id, const char *m) {\n  switch (cls_id) {\n");
   for (int k = 0; k < c->nclasses; k++) {
@@ -15792,6 +15812,20 @@ static void emit_obj_cls_name_rt(Compiler *c, Buf *b) {
         buf_puts(b, "\""); emit_c_escaped(b, respond_universal_all[u]); buf_puts(b, "\", ");
       }
     buf_puts(b, "NULL });\n");
+  }
+  if (program_has_basic_object(c)) {
+    int bk = comp_core_class(c, CORE_BASIC_OBJECT);
+    if (bk < 0) {
+      buf_puts(b, "  case SP_BUILTIN_BASIC_OBJECT: return 1;\n");
+    } else if (cplan_class_kernel(c, bk) == KERN_LACKS) {
+      buf_puts(b, "  case SP_BUILTIN_BASIC_OBJECT: return !sp_str_in_list(m, (const char *const[]){ ");
+      for (int u = 0; respond_universal_all[u]; u++)
+        if (call_target(c, -1, bk, respond_universal_all[u], 0, NULL) >= 0 ||
+            call_attr_target(c, -1, bk, respond_universal_all[u], CT_ATTR, NULL)) {
+          buf_puts(b, "\""); emit_c_escaped(b, respond_universal_all[u]); buf_puts(b, "\", ");
+        }
+      buf_puts(b, "NULL });\n");
+    }
   }
   buf_puts(b, "  }\n  return 0;\n}\n");
 }
@@ -19973,7 +20007,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     if (c->uses_kconv || c->uses_kw_to_hash || c->uses_blk_conv) buf_puts(b, "  sp_obj_conv_fn = sp_obj_conv_sw;\n");
   }
   if (c->nclasses > 0) buf_puts(b, "  sp_obj_cls_name_fn = sp_obj_cls_name_rt;\n");
-  if (c->nclasses > 0 && program_has_blank_slate(c)) buf_puts(b, "  sp_blank_slate_fn = sp_blank_slate_rt;\n");   /* #12789 */
+  if (program_has_blank_slate(c)) buf_puts(b, "  sp_blank_slate_fn = sp_blank_slate_rt;\n");   /* #12789 */
   if (program_has_arysub(c)) buf_puts(b, "  sp_bsub_cls_fn = sp_bsub_cls_of;\n");   /* #7449 */
   if (g_needs_class_machinery && comp_reopens_cv_builtin(c)) buf_puts(b, "  sp_cls_reopen_fn = sp_cls_reopen;\n");
   if (g_needs_class_machinery && program_has_masquerade(c))
@@ -25521,6 +25555,7 @@ static void emit_obj_dispatchers(Compiler *c, Buf *body) {
      switch still has a name */
   if (g_emit_obj_dispatch) emit_obj_inspect_dispatch(c, body);
   else if (c->nclasses > 0) emit_obj_cls_name_rt(c, body);
+  emit_blank_slate_rt(c, body);
   emit_obj_to_hash_dispatch(c, body);
   emit_obj_to_json_dispatch(c, body);
   emit_obj_to_h_dispatch(c, body);
@@ -26029,7 +26064,7 @@ char *codegen_program(const NodeTable *nt) {
       buf_puts(&b, "static int sp_obj_conv_sw(int cls_id, void *p, int which, sp_RbVal *out) SP_COLD SP_NOINLINE;\n");
   }
   if (c->nclasses > 0) buf_puts(&b, "static const char *sp_obj_cls_name_rt(int cls_id) SP_COLD SP_NOINLINE;\n");
-  if (c->nclasses > 0 && program_has_blank_slate(c)) buf_puts(&b, "static int sp_blank_slate_rt(int cls_id, const char *m) SP_COLD SP_NOINLINE;\n");
+  if (program_has_blank_slate(c)) buf_puts(&b, "static int sp_blank_slate_rt(int cls_id, const char *m) SP_COLD SP_NOINLINE;\n");
 
   /* method prototypes (scope 0 is top-level) */
   /* A proc form is named only by a poly dispatch, which is emitted later, so

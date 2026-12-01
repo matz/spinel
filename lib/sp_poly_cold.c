@@ -2860,9 +2860,11 @@ sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console) 
   const char *cn;
   if (!m) return 0;
   if (sp_str_in_list(m, uni)) {
-    /* a blank slate's object (class X < BasicObject) answers BasicObject's
-       own names and its class's, not Object's (#12789) */
-    if (sp_blank_slate_fn && v.tag == SP_TAG_OBJ && v.cls_id >= 0 && sp_blank_slate_fn(v.cls_id, m))
+    /* a blank slate's object (class X < BasicObject) or bare BasicObject.new
+       answers BasicObject's own names and its class's, not Object's (#12789) */
+    if (v.tag == SP_TAG_OBJ &&
+        ((v.cls_id == SP_BUILTIN_BASIC_OBJECT && (!sp_blank_slate_fn || sp_blank_slate_fn(v.cls_id, m))) ||
+         (sp_blank_slate_fn && v.cls_id >= 0 && sp_blank_slate_fn(v.cls_id, m))))
       return sp_str_in_list(m, (const char *const[]){ "==", "!=", "!", "equal?", "instance_eval",
                                                        "instance_exec", "__send__", "__id__", NULL });
     return 1;

@@ -1,0 +1,40 @@
+[-1, ClosedQueueError, "queue closed"]
+[-1, ClosedQueueError, "queue closed"]
+[-1, ClosedQueueError, "queue closed"]
+[-1, ClosedQueueError, "queue closed"]
+[-0.5, ClosedQueueError, "queue closed"]
+[-0.5, ClosedQueueError, "queue closed"]
+[-0.5, ClosedQueueError, "queue closed"]
+[-0.5, ClosedQueueError, "queue closed"]
+[0, nil]
+[0, nil]
+[0, ClosedQueueError, "queue closed"]
+[0, ClosedQueueError, "queue closed"]
+[0.0, nil]
+[0.0, nil]
+[0.0, ClosedQueueError, "queue closed"]
+[0.0, ClosedQueueError, "queue closed"]
+[(0/1), nil]
+[(0/1), nil]
+[(0/1), ClosedQueueError, "queue closed"]
+[(0/1), ClosedQueueError, "queue closed"]
+[nil, ClosedQueueError, "queue closed"]
+[nil, ClosedQueueError, "queue closed"]
+[nil, ClosedQueueError, "queue closed"]
+[nil, ClosedQueueError, "queue closed"]
+[0.01, ClosedQueueError, "queue closed"]
+[0.01, ClosedQueueError, "queue closed"]
+[0.01, ClosedQueueError, "queue closed"]
+[0.01, ClosedQueueError, "queue closed"]
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+"queue closed"
+1
+1
+nil

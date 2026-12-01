@@ -2923,7 +2923,7 @@ int emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const P
     else if (sp_streq(name, "pop") || sp_streq(name, "shift") || sp_streq(name, "deq")) qf = "sp_Queue_pop((sp_queue *)_t%d.v.p)";
     else if (sp_streq(name, "num_waiting")) qf = "sp_box_int(sp_Queue_num_waiting((sp_queue *)_t%d.v.p))";
     else if (sp_streq(name, "closed?")) qf = "sp_box_bool(sp_Queue_closed((sp_queue *)_t%d.v.p))";
-    else if (sp_streq(name, "max")) qf = "sp_box_int(sp_Queue_max((sp_queue *)_t%d.v.p))";
+    else if (sp_streq(name, "max")) qf = "sp_box_int(sp_queue_max_reader((sp_queue *)_t%d.v.p))";
     /* close answers the queue itself */
     else if (sp_streq(name, "close")) qf = "((void)sp_Queue_close((sp_queue *)_t%d.v.p), _t%d)";
     if (qf) {

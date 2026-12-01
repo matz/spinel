@@ -5539,9 +5539,14 @@ static int sp_queue_push_impl(sp_queue *q, sp_RbVal v, int non_block,
   double deadline = timed ? sp_monotonic_now() + seconds : 0.0;
   wl_lock(&q->wl);
   for (;;) {
+    /* a full SizedQueue: non_block raises and a zero timeout returns nil
+       before the closed check, as in CRuby's rb_szqueue_push; a negative
+       timeout returns nil after it */
+    int full = q->max > 0 && q->len >= q->max;
+    if (full && non_block) { wl_unlock(&q->wl); sp_raise_cls("ThreadError", "queue full"); }
+    if (full && timed && seconds == 0.0) { wl_unlock(&q->wl); return 0; }
     if (q->closed) { wl_unlock(&q->wl); sp_raise_cls("ClosedQueueError", "queue closed"); }
-    if (q->max <= 0 || q->len < q->max) break;
-    if (non_block) { wl_unlock(&q->wl); sp_raise_cls("ThreadError", "queue full"); }
+    if (!full) break;
     if (timed && !(seconds > 0.0)) { wl_unlock(&q->wl); return 0; }
     if (timed) {
       wl_unlock(&q->wl);
@@ -5660,13 +5665,11 @@ sp_RbVal sp_Queue_pop_timeout(sp_queue *q, double seconds) {
 }
 
 sp_RbVal sp_Queue_pop_nb(sp_queue *q) {
-  /* Queue#pop(truthy): no_wait. Raise ThreadError on an empty queue, return
-     the value otherwise. A closed queue returns nil. */
+  /* Queue#pop(truthy): no_wait. Raise ThreadError on an empty queue, open
+     or closed, and return the value otherwise. */
   wl_lock(&q->wl);
   if (q->len == 0) {
-    int closed = q->closed;
     wl_unlock(&q->wl);
-    if (closed) return sp_box_nil();
     sp_raise_cls("ThreadError", "queue empty");
   }
   return sp_queue_take(q);

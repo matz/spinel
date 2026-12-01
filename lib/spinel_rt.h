@@ -12736,6 +12736,12 @@ static sp_queue *sp_poly_as_queue(sp_RbVal v, const char *name) {
 static sp_RbVal sp_poly_queue_num_waiting(sp_RbVal v) { return sp_box_int(sp_Queue_num_waiting(sp_poly_as_queue(v, "num_waiting"))); }
 static sp_RbVal sp_poly_queue_deq(sp_RbVal v) { return sp_Queue_pop(sp_poly_as_queue(v, "deq")); }
 static sp_RbVal sp_poly_queue_enq(sp_RbVal v, sp_RbVal x) { sp_Queue_push(sp_poly_as_queue(v, "enq"), x); return v; }
+/* SizedQueue#max: a plain Queue raises NoMethodError with the receiver */
+static SP_UNUSED sp_int sp_queue_max_reader(sp_queue *q) {
+  sp_int m = q ? sp_Queue_max(q) : 0;
+  if (m <= 0) sp_raise_nomethod(sp_nomethod_msg_args("max", q ? sp_box_obj(q, SP_BUILTIN_QUEUE) : sp_box_nil(), 0, NULL));
+  return m;
+}
 /* SizedQueue#max= on a boxed value of n arguments: a plain Queue or another
    value raises NoMethodError with the receiver and the arguments, before the
    count and the size are checked */

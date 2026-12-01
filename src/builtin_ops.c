@@ -1707,7 +1707,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_QUEUE, "size",    0, BOP_ARGC_ANY, BF_ANY, TY_INT,   BOPE_NONE },
   { TY_QUEUE, "length",  0, 0,            BF_ANY, TY_INT,   BOPE_TEMPLATE, "sp_Queue_size($r)" },
   { TY_QUEUE, "length",  0, BOP_ARGC_ANY, BF_ANY, TY_INT,   BOPE_NONE },
-  { TY_QUEUE, "max",     0, 0,            BF_ANY, TY_INT,   BOPE_TEMPLATE, "sp_Queue_max($r)" },
+  { TY_QUEUE, "max",     0, 0,            BF_ANY, TY_INT,   BOPE_TEMPLATE, "sp_queue_max_reader($r)" },
   { TY_QUEUE, "max",     0, BOP_ARGC_ANY, BF_ANY, TY_INT,   BOPE_NONE },
   { TY_QUEUE, "max=",    1, 1,            BF_ANY, TY_INT,   BOPE_TEMPLATE, "sp_Queue_set_max($r, $i0)", BOP_K(TY_INT) },
   /* another argument converts at run time, raising CRuby's TypeError */

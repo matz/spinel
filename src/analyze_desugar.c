@@ -15459,18 +15459,116 @@ static int rsc_shadowed(char **names, int nn, const char *nm) {
    module body is not counted: which Errno it writes depends on the
    constants around it. A listed name the program writes is its
    value, as in CRuby (`module Errno; ECHRNG = 123; end` reads 123), and
-   keeps its spelling. The array holds each listed name once. */
+   keeps its spelling. The array holds each listed name once. The same scan
+   keeps the full lexical paths of the scopes that define an Errno other
+   than the top-level one, in g_ew_owners: B::App for `module App; module
+   Errno` or `Errno = v` inside `module B; module App`, and the resolved
+   parent for `class App::Errno` and `App::Errno = v`. g_ew_bodies has the
+   path of each class and module body, built when an owner exists. */
+typedef struct { char **s; int n, cap; } EwList;
 static const NodeTable *g_ew_nt;
 static int g_ew_count = -1, g_ew_n;
 static const char *g_ew_names[192];
-static int errno_leaf_written(Compiler *c, const char *leaf) {
+static EwList g_ew_owners, g_ew_bodies;
+static void ew_list_clear(EwList *l) {
+  for (int i = 0; i < l->n; i++) free(l->s[i]);
+  free(l->s);
+  l->s = NULL; l->n = l->cap = 0;
+}
+static int ew_list_has(const EwList *l, const char *v) {
+  for (int i = 0; i < l->n; i++) if (strcmp(l->s[i], v) == 0) return 1;
+  return 0;
+}
+static void ew_list_add(EwList *l, const char *v) {
+  if (l->n == l->cap) {
+    l->cap = l->cap ? l->cap * 2 : 16;
+    l->s = (char **)realloc(l->s, (size_t)l->cap * sizeof *l->s);
+  }
+  l->s[l->n++] = strdup(v);
+}
+/* The nearest class or module body around id, or -1 */
+static int errno_body(const NodeTable *nt, const int *par, int id) {
+  int p = par[id], g = 0;
+  while (p >= 0 && g++ < 4096 && !nt_is_class_or_mod_kind(nt_kind(nt, p))) p = par[p];
+  return p;
+}
+/* Writes the constant path at node into buf (`A::B`). Returns 1 for a
+   rooted path (`::A::B`), 0 for a relative one, -1 for another parent
+   (`self::X`) or a path longer than buf. */
+static int errno_spell(const NodeTable *nt, int node, char *buf, size_t n) {
+  NodeKind k = nt_kind(nt, node);
+  const char *nm = nt_str(nt, node, "name");
+  if (!nm) return -1;
+  if (k == NK_ConstantReadNode)
+    return snprintf(buf, n, "%s", nm) < (int)n ? (nt_int(nt, node, "root_anchored", 0) ? 1 : 0) : -1;
+  if (k != NK_ConstantPathNode && k != NK_ConstantPathTargetNode) return -1;
+  int pp = nt_ref(nt, node, "parent");
+  if (pp < 0) return snprintf(buf, n, "%s", nm) < (int)n ? 1 : -1;
+  int r = errno_spell(nt, pp, buf, n);
+  size_t l = r < 0 ? 0 : strlen(buf);
+  return r >= 0 && snprintf(buf + l, n - l, "::%s", nm) < (int)(n - l) ? r : -1;
+}
+/* Writes the full lexical path of class or module body b into buf (B::A
+   for `module A` inside `module B`); 0 when it cannot be written */
+static int errno_body_path(const NodeTable *nt, const int *par, int b, char *buf, size_t n) {
+  int cp = class_def_path(nt, b);
+  char own[256];
+  int r = cp >= 0 ? errno_spell(nt, cp, own, sizeof own) : -1;
+  if (r < 0) return 0;
+  int e = r == 1 ? -1 : errno_body(nt, par, b);
+  if (e < 0) return snprintf(buf, n, "%s", own) < (int)n;
+  if (!errno_body_path(nt, par, e, buf, n)) return 0;
+  size_t l = strlen(buf);
+  return snprintf(buf + l, n - l, "::%s", own) < (int)(n - l);
+}
+/* Resolves the path sp (rooted when r is 1) read inside body ctx (-1 at the
+   top level) to the path of a class or module body in g_ew_bodies, as
+   CRuby looks it up through the enclosing bodies first; 0 when none
+   matches. */
+static int errno_resolve(const NodeTable *nt, const int *par, int ctx, const char *sp, int r, char *out, size_t n) {
+  for (int b = r == 1 ? -1 : ctx, g = 0; b >= 0 && g++ < 256; b = errno_body(nt, par, b)) {
+    char bp[512];
+    if (errno_body_path(nt, par, b, bp, sizeof bp) &&
+        snprintf(out, n, "%s::%s", bp, sp) < (int)n && ew_list_has(&g_ew_bodies, out)) return 1;
+  }
+  return snprintf(out, n, "%s", sp) < (int)n && ew_list_has(&g_ew_bodies, out);
+}
+static void errno_scan(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (g_ew_nt != nt || g_ew_count != nt->count) {
     const int *par = nt_parents(nt);
     g_ew_nt = nt; g_ew_count = nt->count; g_ew_n = 0;
+    ew_list_clear(&g_ew_owners); ew_list_clear(&g_ew_bodies);
+    /* (the definitions of an Errno under a path, or by name inside a body:
+       pairs of the defining node and the body or path parent, resolved
+       after the loop) */
+    int *od = NULL, on = 0, ocap = 0;
     for (int id = 0; par && id < nt->count; id++) {
       NodeKind k = nt_kind(nt, id);
       const char *nm = NULL;
+      {
+        /* (an Errno defined under a path, or by name inside a body) */
+        int dp = -1, ob = -1, opp = -1;
+        if (nt_is_class_or_mod_kind(k)) dp = class_def_path(nt, id);
+        else if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode ||
+                 k == NK_ConstantPathOperatorWriteNode) dp = nt_ref(nt, id, "target");
+        else if (k == NK_ConstantPathTargetNode) dp = id;
+        else if ((k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
+                  k == NK_ConstantOperatorWriteNode || k == NK_ConstantTargetNode) &&
+                 sp_streq(nt_str(nt, id, "name"), "Errno"))
+          ob = errno_body(nt, par, id);
+        if (dp >= 0 && sp_streq(nt_str(nt, dp, "name"), "Errno")) {
+          NodeKind dk = nt_kind(nt, dp);
+          int pp = dk == NK_ConstantPathNode || dk == NK_ConstantPathTargetNode ? nt_ref(nt, dp, "parent") : -1;
+          if (pp >= 0) opp = pp;
+          else if (dk == NK_ConstantReadNode && !nt_int(nt, dp, "root_anchored", 0)) ob = errno_body(nt, par, id);
+        }
+        if (ob >= 0 || opp >= 0) {
+          if (on + 2 > ocap) { ocap = ocap ? ocap * 2 : 16; od = (int *)realloc(od, (size_t)ocap * sizeof *od); }
+          od[on++] = opp >= 0 ? id : -1;
+          od[on++] = opp >= 0 ? opp : ob;
+        }
+      }
       if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode ||
           k == NK_ConstantPathAndWriteNode || k == NK_ConstantPathOperatorWriteNode || k == NK_ConstantPathTargetNode) {
         int w = k == NK_ConstantPathTargetNode ? id : nt_ref(nt, id, "target"), wp = w >= 0 ? nt_ref(nt, w, "parent") : -1;
@@ -15505,7 +15603,26 @@ static int errno_leaf_written(Compiler *c, const char *leaf) {
       for (int i = 0; i < g_ew_n && !seen; i++) seen = sp_streq(g_ew_names[i], nm);
       if (!seen && g_ew_n < (int)(sizeof g_ew_names / sizeof g_ew_names[0])) g_ew_names[g_ew_n++] = nm;
     }
+    if (on > 0) {
+      char bp[512], sp[256], rp[512];
+      for (int id = 0; id < nt->count; id++)
+        if (nt_is_class_or_mod_kind(nt_kind(nt, id)) && errno_body_path(nt, par, id, bp, sizeof bp)) ew_list_add(&g_ew_bodies, bp);
+      for (int i = 0; i < on; i += 2) {
+        const char *ow = NULL;
+        if (od[i] < 0) ow = errno_body_path(nt, par, od[i + 1], bp, sizeof bp) ? bp : NULL;
+        else {
+          /* (`class App::Errno`: App as the enclosing bodies resolve it, else as written) */
+          int r = errno_spell(nt, od[i + 1], sp, sizeof sp);
+          if (r >= 0) ow = errno_resolve(nt, par, errno_body(nt, par, od[i]), sp, r, rp, sizeof rp) ? rp : sp;
+        }
+        if (ow && !ew_list_has(&g_ew_owners, ow)) ew_list_add(&g_ew_owners, ow);
+      }
+    }
+    free(od);
   }
+}
+static int errno_leaf_written(Compiler *c, const char *leaf) {
+  errno_scan(c);
   for (int i = 0; i < g_ew_n; i++) if (sp_streq(g_ew_names[i], leaf)) return 1;
   return 0;
 }
@@ -15513,7 +15630,10 @@ int desugar_errno_aliases_left(Compiler *c, LowerCtx *lc, int id) {
   const NodeTable *nt = c->nt;
   int par = nt_ref(nt, id, "parent");
   const char *leaf = key_name(c, id);
-  if (par < 0 || !leaf || nt_kind(nt, par) != NK_ConstantReadNode) return 0;
+  if (par < 0 || !leaf) return 0;
+  /* (`::Errno`, which stays a path where the program defines another Errno) */
+  int rooted = nt_kind(nt, par) == NK_ConstantPathNode && nt_ref(nt, par, "parent") < 0;
+  if (nt_kind(nt, par) != NK_ConstantReadNode && !rooted) return 0;
   const char *pn = nt_str(nt, par, "name");
   /* IO::EWOULDBLOCKWaitReadable / Writable are IO::EAGAINWait* where
      Errno::EWOULDBLOCK is Errno::EAGAIN: CRuby defines them from the
@@ -15522,6 +15642,23 @@ int desugar_errno_aliases_left(Compiler *c, LowerCtx *lc, int id) {
       (sp_streq(leaf, "EWOULDBLOCKWaitReadable") || sp_streq(leaf, "EWOULDBLOCKWaitWritable")))
     return strcmp(errno_canonical_name("Errno::EWOULDBLOCK"), "Errno::EAGAIN") == 0;
   if (!pn || !sp_streq(pn, "Errno")) return 0;
+  /* (only the top-level Errno folds: a relative `Errno` inside a body of a
+     scope that defines its own Errno, or of a class whose superclass does,
+     may name that one, whose `EWOULDBLOCK = 7` is 7 and whose missing name
+     is no NOERROR) */
+  errno_scan(c);
+  if (g_ew_owners.n > 0 && !rooted && !nt_int(nt, par, "root_anchored", 0)) {
+    const int *pa = nt_parents((NodeTable *)nt);
+    char bp[512], sp[256], rp[512];
+    for (int b = errno_body(nt, pa, id), g = 0; b >= 0 && g++ < 256; b = errno_body(nt, pa, b)) {
+      if (errno_body_path(nt, pa, b, bp, sizeof bp) && ew_list_has(&g_ew_owners, bp)) return 0;
+      /* (a superclass that resolves to an owner; one that resolves to no body folds) */
+      int sc = nt_kind(nt, b) == NK_ClassNode ? nt_ref(nt, b, "superclass") : -1;
+      int r = sc >= 0 ? errno_spell(nt, sc, sp, sizeof sp) : -1;
+      if (r >= 0 && errno_resolve(nt, pa, errno_body(nt, pa, b), sp, r, rp, sizeof rp) && ew_list_has(&g_ew_owners, rp))
+        return 0;
+    }
+  }
   char q[96];
   snprintf(q, sizeof q, "Errno::%s", leaf);
   /* (a write of the name it folds to, `NOERROR = 5`, leaves it as written too) */
@@ -40380,6 +40517,7 @@ int prune_unnamed_methods(Compiler *c) {
 void analyze_desugar_caches_free(const Compiler *c) {
   if (!c) return;
   g_ew_nt = NULL; g_ew_count = -1; g_ew_n = 0;
+  ew_list_clear(&g_ew_owners); ew_list_clear(&g_ew_bodies);
   sce_pending_clear();
   free(g_sce_pend); g_sce_pend = NULL; g_sce_cpend = 0;
   free(erm_d.names); free(erm_d.kind); free(erm_d.ix.slot);

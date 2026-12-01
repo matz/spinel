@@ -7233,6 +7233,31 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
 /* emit_iteration_stmt_body's Hash iterators: each / each_pair, each_value /
    each_key, and the in-place select! family (answers 1 emitted, 0 declined,
    -1 to go on) */
+/* A Hash walk may delete the key it was given: CRuby slides the next entry
+   into its place, so the index advances only where the key it noted is
+   still there (#3569). The key is noted at the top of each turn
+   (hash_walk_key_note): order[] holds the key itself for a String-, Symbol-
+   or Integer-keyed Hash, and a slot of keys[] for a Hash of boxed keys,
+   whose key is compared by eql?. hash_walk_step is the loop's third clause
+   after its new-key check; it also takes the length again, so a deleted
+   key does not read as one added. */
+static void hash_walk_key_decl(TyKind rt, int tk, Buf *b, int indent) {
+  emit_indent(b, indent);
+  if (rt == TY_POLY_POLY_HASH) buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", tk, tk);
+  else buf_printf(b, "uintptr_t _t%d = 0;\n", tk);
+}
+static void hash_walk_key_note(TyKind rt, const char *h, int t, int tk, Buf *b, int indent) {
+  emit_indent(b, indent);
+  if (rt == TY_POLY_POLY_HASH) buf_printf(b, "_t%d = %s->keys[%s->order[_t%d]];\n", tk, h, h, t);
+  else buf_printf(b, "_t%d = (uintptr_t)%s->order[_t%d];\n", tk, h, t);
+}
+static void hash_walk_step(TyKind rt, const char *h, int t, int tk, int tn, Buf *b) {
+  buf_printf(b, "if (_t%d < %s->len && ", t, h);
+  if (rt == TY_POLY_POLY_HASH) buf_printf(b, "sp_rbval_eql_key(%s->keys[%s->order[_t%d]], _t%d)", h, h, t, tk);
+  else buf_printf(b, "(uintptr_t)%s->order[_t%d] == _t%d", h, t, tk);
+  buf_printf(b, ") _t%d++; else _t%d = %s->len; })) {\n", t, tn, h);
+}
+
 static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char *name, int recv, int body, const char *p0, TyKind rt) {
   /* hash.each / each_pair { |k, v| ... } */
   if ((is_each_or_pair(name)) && ty_is_hash(rt)) {
@@ -7260,13 +7285,9 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
        supports deleting the current one -- which slides the next entry into
        this slot, so the index must not advance past it (#3569). */
     int tn0 = ++g_tmp, tk0 = ++g_tmp;
-    int key_is_int = (ty_hash_key(rt) == TY_SYMBOL || ty_hash_key(rt) == TY_INT);
     emit_indent(b, indent);
     buf_printf(b, "sp_int _t%d = %s->len;\n", tn0, rb.p);
-    if (key_is_int) {
-      emit_indent(b, indent);
-      buf_printf(b, "sp_int _t%d = 0;\n", tk0);
-    }
+    hash_walk_key_decl(rt, tk0, b, indent);
     emit_indent(b, indent);
     /* The advance is the loop's own third clause, not a statement at the end of
        the body: `next` in the block is a C `continue`, which runs the third
@@ -7275,15 +7296,8 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
     buf_printf(b, "for (sp_int _t%d = 0; _t%d < %s->len; ", t, t, rb.p);
     buf_printf(b, "({ if (%s->len > _t%d) sp_raise_cls(\"RuntimeError\","
                   " \"can't add a new key into hash during iteration\"); ", rb.p, tn0);
-    if (key_is_int)
-      buf_printf(b, "if (_t%d < %s->len && (sp_int)%s->order[_t%d] == _t%d) _t%d++;"
-                    " else _t%d = %s->len; })) {\n",
-                 t, rb.p, rb.p, t, tk0, t, tn0, rb.p);
-    else buf_printf(b, "_t%d++; })) {\n", t);
-    if (key_is_int) {
-      emit_indent(b, indent + 1);
-      buf_printf(b, "_t%d = (sp_int)%s->order[_t%d];\n", tk0, rb.p, t);
-    }
+    hash_walk_step(rt, rb.p, t, tk0, tn0, b);
+    hash_walk_key_note(rt, rb.p, t, tk0, b, indent + 1);
     if (p0 && !p1) {
       /* a SOLO block param receives the boxed [k, v] PAIR (CRuby yields the
          pair as one argument; two params auto-splat it below) */
@@ -7392,14 +7406,17 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
     buf_printf(&rb, "_t%d", th2);
     /* a new key stored by the block raises in the loop's step, as each's
        does (the step clause runs on `next` too) */
-    int tn = ++g_tmp;
+    int tn = ++g_tmp, tkk = ++g_tmp;
     emit_indent(b, indent);
     buf_printf(b, "sp_int _t%d = %s->len;\n", tn, rb.p);
+    hash_walk_key_decl(rt, tkk, b, indent);
     emit_indent(b, indent);
     buf_printf(b, "for (sp_int _t%d = 0; _t%d < ", t, t);
     buf_puts(b, rb.p);
     buf_printf(b, "->len; ({ if (%s->len > _t%d) sp_raise_cls(\"RuntimeError\","
-                  " \"can't add a new key into hash during iteration\"); _t%d++; })) {\n", rb.p, tn, t);
+                  " \"can't add a new key into hash during iteration\"); ", rb.p, tn);
+    hash_walk_step(rt, rb.p, t, tkk, tn, b);
+    hash_walk_key_note(rt, rb.p, t, tkk, b, indent + 1);
     if (p0) {
       /* The param may be poly (shared name across hashes of differing
          element types); box a concrete element into the poly slot. */

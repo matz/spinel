@@ -61,6 +61,11 @@ typedef struct { const char *key; unsigned disc; int *ids; int n; }  SpArrField;
 
 typedef struct {
   char *content;       /* F content, NULL if none */
+  /* the hottest string key ("name", >5,400 call sites and ~85% of string
+     fields), held inline instead of heap-allocating SpStrField[4]; NULL
+     when absent. */
+  char *name;
+  size_t name_len;
   SpStrField *s; int ns, cs;
   SpIntField *i; int ni, ci;
   /* the four position ints nearly every node has (node_line, node_file,
@@ -81,6 +86,7 @@ typedef struct {
      preserves exact field insertion order. */
   unsigned char rmask;
   unsigned char hpos[6];
+  unsigned char name_pooled;
   int href[6];
   SpRefField *r; int nr, cr;
   SpArrField *a; int na, ca;
@@ -771,6 +777,9 @@ static inline const char *nt_type(const NodeTable *nt, int id) {
   unsigned char k = nt->nodes[id].kind;
   return k ? sp_kind_names[k - 1] : NULL;
 }          /* NULL if unset */
+NT_INLINE int nt_is_name_key(const char *key) {
+  return nt_key_eq(key, "name");
+}
 static inline const char *nt_str_d(const NodeTable *nt, int id, const char *key, unsigned d) {
   NT_WORK();
   if (id < 0 || id >= nt->count) return NULL;
@@ -780,6 +789,11 @@ static inline const char *nt_str_d(const NodeTable *nt, int id, const char *key,
   return NULL;
 }
 NT_INLINE const char *nt_str(const NodeTable *nt, int id, const char *key) {
+  if (nt_is_name_key(key)) {
+    NT_WORK();
+    if (id < 0 || id >= nt->count) return NULL;
+    return nt->nodes[id].name;
+  }
   return nt_str_d(nt, id, key, sp_field_disc(key));
 }
 /* Overwrite an existing string field's value (no-op if the key is absent).
@@ -793,6 +807,10 @@ static inline size_t nt_str_len_d(const NodeTable *nt, int id, const char *key, 
   return 0;
 }
 NT_INLINE size_t nt_str_len(const NodeTable *nt, int id, const char *key) {
+  if (nt_is_name_key(key)) {
+    if (id < 0 || id >= nt->count) return 0;
+    return nt->nodes[id].name_len;
+  }
   return nt_str_len_d(nt, id, key, sp_field_disc(key));
 }
 static const char *const NT_POS_KEYS[4] = { "node_line", "node_file", "node_col", "node_bi" };

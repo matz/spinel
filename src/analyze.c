@@ -6207,6 +6207,50 @@ static int ie_new_takes_block(Compiler *c, int id, int recv) {
   return mi >= 0 && c->scopes[mi].blk_param;
 }
 
+/* `<expr>.binding.receiver`, where <expr> is not self (`binding` alone, or
+   on self, is Kernel#binding): the self the proc's block was made in. A
+   Binding has no other use the compiler gives it (a local's slot is no
+   name at run time), so only this chain is taken; a `binding` kept apart
+   from its `.receiver` stays refused. Marks the chain's two calls and, in
+   a program that has one, gives every block and lambda literal its maker's
+   self (a SelfNode in the maker's scope, the literal's `binding_self`),
+   which the literal stamps on the proc it builds (emit_proc_literal_here).
+   A literal nested in another block makes that block take its self too,
+   as a self the body reads would. */
+static unsigned char *ie_live_nodes(const NodeTable *nt);
+static void proc_binding_selves(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int any = 0, n0 = nt->count;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || !nt_str(nt, id, "name") || !sp_streq(nt_str(nt, id, "name"), "receiver") ||
+        nt_ref(nt, id, "arguments") >= 0 || nt_ref(nt, id, "block") >= 0) continue;
+    int b = nt_ref(nt, id, "receiver");
+    if (b < 0 || nt_kind(nt, b) != NK_CallNode || !nt_str(nt, b, "name") || !sp_streq(nt_str(nt, b, "name"), "binding") ||
+        nt_ref(nt, b, "arguments") >= 0 || nt_ref(nt, b, "block") >= 0) continue;
+    int pr = nt_ref(nt, b, "receiver");
+    if (pr < 0 || nt_kind(nt, pr) == NK_SelfNode) continue;
+    nt_node_set_int(nt, id, "proc_binding_recv", 1);
+    nt_node_set_int(nt, b, "proc_binding", 1);
+    any = 1;
+  }
+  if (!any) return;
+  unsigned char *live = ie_live_nodes(nt);
+  for (int id = 0; id < n0; id++) {
+    if (!live[id]) continue;
+    NodeKind k = nt_kind(nt, id);
+    int lit = k == NK_LambdaNode ? id : k == NK_CallNode ? nt_ref(nt, id, "block") : -1;
+    if (lit < 0 || (nt_kind(nt, lit) != NK_LambdaNode && nt_kind(nt, lit) != NK_BlockNode) ||
+        nt_ref(nt, lit, "binding_self") >= 0) continue;
+    /* (the parser's block for `&:name` is Symbol#to_proc's, no block of
+       the program's: its proc keeps no self, and the read raises) */
+    if (nt_int(nt, lit, "sym_proc_block", 0)) continue;
+    int sn = ie_rself_new_self(c, lit);
+    if (sn < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    nt_node_set_ref(nt, lit, "binding_self", sn);
+  }
+  free(live);
+}
+
 static void ie_rself_mark_literals(Compiler *c);
 /* Is body, a literal's, one of the n a class value's instance_eval or
    instance_exec of `&x` may run (bodies)? */
@@ -47032,6 +47076,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
   g_fixpoint_rounds = 0;
   g_fixpoint_capped = 0;
   AN_STEP_V("mark_ie_rebindable_literals", mark_ie_rebindable_literals(c));
+  AN_STEP_V("proc_binding_selves", proc_binding_selves(c));
   /* Two rounds. The proc-form clones are made between them: knowing which
      methods a poly dispatch will name needs settled receiver types, and the
      clones' own bodies then need inferring like any other. The second round is

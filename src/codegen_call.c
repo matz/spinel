@@ -33652,6 +33652,23 @@ static int emit_call_builtin_split_arm(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+/* `<proc>.binding.receiver` (proc_binding_selves): the self the proc's
+   literal stamped. A curry is no block of the program's, which CRuby
+   answers with ArgumentError; a boxed value answers by its class. */
+static int emit_proc_binding_receiver(Compiler *c, int id, Buf *b) {
+  int bnd = nt_ref(c->nt, id, "receiver");
+  int pr = bnd >= 0 ? nt_ref(c->nt, bnd, "receiver") : -1;
+  TyKind pt = pr >= 0 ? comp_ntype(c, pr) : TY_UNKNOWN;
+  if (pt == TY_PROC) { buf_puts(b, "sp_proc_binding_receiver("); emit_expr(c, pr, b); buf_puts(b, ")"); return 1; }
+  if (pt == TY_POLY) { buf_puts(b, "sp_poly_binding_receiver("); emit_boxed(c, pr, b); buf_puts(b, ")"); return 1; }
+  if (pt == TY_CURRY) {
+    buf_puts(b, "({ (void)("); emit_expr_for_effect(c, pr, b);
+    buf_puts(b, "); sp_raise_cls(\"ArgumentError\", \"Can't create Binding from C level Proc\"); sp_box_nil(); })");
+    return 1;
+  }
+  return 0;
+}
+
 void emit_call(Compiler *c, int id, Buf *b) {
   { int bsm = nt_int(c->nt, id, "bsm_mixin", 0);
     if (bsm > 0) {
@@ -33689,6 +33706,7 @@ void emit_call(Compiler *c, int id, Buf *b) {
     return;
   }
   if (emit_core_class_aref_test(c, id, b)) return;
+  if (nt_int(c->nt, id, "proc_binding_recv", 0) && emit_proc_binding_receiver(c, id, b)) return;
   if (emit_call_fetch_default_first(c, id, b)) return;
   if (emit_call_env_box_read(c, id, b)) return;
   if (sp_streq(nt_str(c->nt, id, "name"), "===") &&

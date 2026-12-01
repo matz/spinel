@@ -3601,6 +3601,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
     CtorArityArms aerr = {0};
     for (int ci = 0; ci < c->nclasses; ci++) {
       if (is_builtin_reopen(c->classes[ci].name) || c->classes[ci].is_native_class) continue;
+      if (emit_new_vis_arm(c, id, ci, 0, b)) continue;
       if (emit_user_new_arm(c, id, ci, argc, atmp, 1, rt2, kv, b)) continue;
       if (emit_cv_new_arm(c, id, ci, argc, atmp, rt2, b)) continue;
       if (emit_exc_sub_new_arm(c, id, ci, argc, atmp, rt2, b)) continue;
@@ -3646,6 +3647,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
          an arm called an sp_<Module>_new that nothing defines, and the program
          failed to link (#3965). */
       if (comp_class_is_module(c, &c->classes[ci])) continue;
+      if (emit_new_vis_arm(c, id, ci, 0, b)) continue;
       if (emit_user_new_arm(c, id, ci, 0, NULL, 1, rt2, kv, b)) continue;
       /* a zero-arg .new can only construct a class whose initialize takes no
          required args; an arg-requiring ctor is CRuby's ArgumentError, and its
@@ -3817,6 +3819,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
          says it never is: `k < Base ? k : nil`) */
       if (!cplan_new_arm_class(c, recv, ci)) continue;
       if (g_poly_new_only && !g_poly_new_only[ci]) continue;
+      if (emit_new_vis_arm(c, id, ci, 0, b)) continue;
       /* a class built by its own `self.new` may never be instantiated at all */
       if (emit_user_new_arm(c, id, ci, argc, atmp, 1, rt2, kv, b)) continue;
       if (emit_cv_new_arm(c, id, ci, argc, atmp, rt2, b)) continue;
@@ -6166,6 +6169,13 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
                 buf_puts(b, "(");
                 for (int k = 0; k < c->nclasses; k++) {
                   if (k == new_cls || !is_descendant(c, k, new_cls) || !cplan_cmethod_may_run_on(c, encl, k)) continue;
+                  if (!cplan_cmethod_visible(c, id, k, "new")) {
+                    int vis = cplan_method_vis(c, id, k, "new", CPV_CMETHOD, NULL);
+                    const char *kn = class_ruby_name(c, k) ? class_ruby_name(c, k) : c->classes[k].name;
+                    buf_printf(b, "%s == %d ? (sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method 'new' called for class %s\")[1])), (sp_%s *)NULL) : ",
+                               skey, k, vis == SP_VIS_PRIVATE ? "private" : "protected", kn ? kn : "?", ncls->c_name);
+                    continue;
+                  }
                   int ik = cplan_hook_target(c, -1, k, "initialize", NULL);
                   char amsg[512];
                   if (ik >= 0 && call_static_arity_error(c, &c->scopes[ik], dargc, dargv, amsg, sizeof amsg)) {
@@ -6182,7 +6192,13 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
                 }
               }
               char bmsg[512];
-              if (arms && call_static_arity_error(c, &c->scopes[initm], dargc, dargv, bmsg, sizeof bmsg)) {
+              if (!cplan_cmethod_visible(c, id, new_cls, "new")) {
+                int vis = cplan_method_vis(c, id, new_cls, "new", CPV_CMETHOD, NULL);
+                const char *bn = class_ruby_name(c, new_cls) ? class_ruby_name(c, new_cls) : ncls->name;
+                buf_printf(b, "(sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method 'new' called for class %s\")[1])), (sp_%s *)NULL)",
+                           vis == SP_VIS_PRIVATE ? "private" : "protected", bn ? bn : "?", ncls->c_name);
+              }
+              else if (arms && call_static_arity_error(c, &c->scopes[initm], dargc, dargv, bmsg, sizeof bmsg)) {
                 buf_puts(b, "(sp_raise_cls(\"ArgumentError\", \"");
                 emit_c_escaped_n(b, bmsg, strlen(bmsg));
                 buf_printf(b, "\"), (sp_%s *)NULL)", ncls->c_name);
@@ -6221,6 +6237,13 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             for (int k = 0; k < c->nclasses; k++) {
               if (k == new_cls || !is_descendant(c, k, new_cls) || !class_has_ctor(&c->classes[k]) ||
                   !cplan_cmethod_may_run_on(c, encl, k)) continue;
+              if (!cplan_cmethod_visible(c, id, k, "new")) {
+                int vis = cplan_method_vis(c, id, k, "new", CPV_CMETHOD, NULL);
+                const char *kn = class_ruby_name(c, k) ? class_ruby_name(c, k) : c->classes[k].name;
+                buf_printf(b, "%s == %d ? (sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method 'new' called for class %s\")[1])), (sp_%s *)NULL) : ",
+                           skey, k, vis == SP_VIS_PRIVATE ? "private" : "protected", kn ? kn : "?", ncls->c_name);
+                continue;
+              }
               int ik = cplan_hook_target(c, -1, k, "initialize", NULL);
               /* (a subclass whose initialize cannot take the call's
                  arguments raises CRuby's ArgumentError in its own arm, and any
@@ -6259,7 +6282,13 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
               buf_puts(b, " : ");
             }
             char bmsg[512];
-            if (initm >= 0 && call_static_arity_error(c, &c->scopes[initm], nargs0, av0, bmsg, sizeof bmsg)) {
+            if (!cplan_cmethod_visible(c, id, new_cls, "new")) {
+              int vis = cplan_method_vis(c, id, new_cls, "new", CPV_CMETHOD, NULL);
+              const char *bn = class_ruby_name(c, new_cls) ? class_ruby_name(c, new_cls) : ncls->name;
+              buf_printf(b, "(sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method 'new' called for class %s\")[1])), (sp_%s *)NULL))",
+                         vis == SP_VIS_PRIVATE ? "private" : "protected", bn ? bn : "?", ncls->c_name);
+            }
+            else if (initm >= 0 && call_static_arity_error(c, &c->scopes[initm], nargs0, av0, bmsg, sizeof bmsg)) {
               buf_puts(b, "(sp_raise_cls(\"ArgumentError\", \"");
               emit_c_escaped_n(b, bmsg, strlen(bmsg));
               buf_printf(b, "\"), (sp_%s *)NULL))", ncls->c_name);

@@ -14372,6 +14372,21 @@ static void emit_ctor_arg_push(Compiler *c, int arg, int tsa, Buf *b) {
   free(vpre.p); free(v.p);
 }
 
+int emit_new_vis_arm(Compiler *c, int id, int ci, int eval_args, Buf *b) {
+  if (comp_class_is_module(c, &c->classes[ci]) || cplan_cmethod_visible(c, id, ci, "new")) return 0;
+  int vis = cplan_method_vis(c, id, ci, "new", CPV_CMETHOD, NULL);
+  const char *cn = class_ruby_name(c, ci) ? class_ruby_name(c, ci) : c->classes[ci].name;
+  buf_printf(b, "case %d: { ", ci);
+  if (eval_args) {
+    int vac = 0;
+    const int *vav = call_args(c->nt, id, &vac);
+    for (int k = 0; k < vac; k++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, vav[k], b); buf_puts(b, "); "); }
+  }
+  buf_printf(b, "sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method 'new' called for class %s\")[1])); } break; ",
+             vis == SP_VIS_PRIVATE ? "private" : "protected", cn ? cn : "?");
+  return 1;
+}
+
 void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
   const NodeTable *nt = c->nt;
   int argc; const int *argv = call_args(nt, id, &argc);
@@ -14401,6 +14416,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
   int spl = sole_splat >= 0 ? sole_splat : kw_splat;
   for (int ci = 0; ci < c->nclasses; ci++) {
     if (is_builtin_reopen(c->classes[ci].name) || c->classes[ci].is_native_class) continue;
+    if (emit_new_vis_arm(c, id, ci, 1, b)) continue;
     if (emit_user_new_arm(c, id, ci, argc, NULL, 0, rt2, kv, b)) continue;
     if (!class_has_ctor(&c->classes[ci])) continue;
     /* the initialize the plan answers at the site: none before the class
@@ -35947,7 +35963,11 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
      publicly: the visibility's raise, ahead of the top-level def and the
      Kernel arms below, which answer by the name (the call form's visibility
      is the bare-call owner's) */
-  if (nt_str(c->nt, id, "vis_enforce") && nt_ref(c->nt, id, "receiver") < 0 && emit_bare_vis_raise(c, id, b)) return;
+  if (nt_str(c->nt, id, "vis_enforce")) {
+    int vr0 = nt_ref(c->nt, id, "receiver");
+    if ((vr0 < 0 || (nt_kind(c->nt, vr0) == NK_SelfNode && !nt_pass_flag(c->nt, vr0, NT_PF_SCLASS_VALUE))) &&
+        emit_bare_vis_raise(c, id, b)) return;
+  }
   if (emit_top_self_gap(c, id, b)) return;
 
   /* A bare call resolves the way CRuby's ancestry does: the enclosing class's

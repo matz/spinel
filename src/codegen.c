@@ -21825,6 +21825,10 @@ typedef struct EmitUnitState {
   /* yielding-method inlining in flight: a refusal inside an inlined body
      skips the inliner's decrement */
   int inline_depth;
+  /* instance_eval splices in flight (ie_self_outside): a refusal inside
+     the block left its frame, and a lazy chain in a later unit read the
+     dead frame's self */
+  int ie_depth;
 } EmitUnitState;
 
 void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
@@ -21833,6 +21837,7 @@ void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
   s->move_depth = comp_scope_move_depth();
   s->view_depth = view_mark();
   s->inline_depth = inline_splice_depth();
+  s->ie_depth = ie_frame_depth();
   s->cg = g_cg;
   s->pre = g_pre;
   s->indent = g_indent;
@@ -21848,6 +21853,7 @@ void emit_unit_state_restore(Compiler *c, const EmitUnitState *s) {
   comp_scope_move_unwind(s->move_depth);
   view_unwind(s->view_depth);
   inline_splice_depth_reset(s->inline_depth);
+  ie_frame_depth_reset(s->ie_depth);
   g_cg = s->cg;
   g_pre = s->pre;
   g_indent = s->indent;

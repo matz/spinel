@@ -10426,6 +10426,10 @@ int cplan_kernel_owned(Compiler *c, int id, int iec, int emc) {
   return cplan_bare_owned(c, id, cplan_bare_self_at(c, id, iec, emc));
 }
 /* See call_plan.h. */
+int cplan_kernel_owned_in_tree(Compiler *c, int id) {
+  return cplan_kernel_owned(c, id, ie_class_of(c, id), -1);
+}
+/* See call_plan.h. */
 int cplan_kernel_shadowed(Compiler *c, int id, const char *name, int iec, int emc) {
   return cplan_kernel_owned(c, id, iec, emc) || (name && call_target(c, id, -1, name, CT_TOP, NULL) >= 0);
 }

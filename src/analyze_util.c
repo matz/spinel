@@ -5616,6 +5616,11 @@ int comp_self_call_mi(Compiler *c, int id, const char *name) {
       if (mi < 0) mi = comp_class_self_inst_mi(c, id, bk, name);
     }
   }
+  /* a block an instance_eval runs on another class has that class's self: the lexical class's own method is not self's
+     (CRuby raises NoMethodError, or runs Kernel's function of the name), so the receiver class's answers, then the
+     top-level defs; ie_class_of is -1 for any other block, and the class's chain asked above holds */
+  int iec = mi >= 0 && c->scopes[mi].class_id >= 0 ? ie_class_of(c, id) : -1;
+  if (iec >= 0) mi = call_target(c, id, iec, name, 0, NULL);
   if (mi < 0) mi = call_target(c, id, -1, name, CT_TOP, NULL);
   return mi;
 }

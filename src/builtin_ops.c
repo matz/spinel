@@ -3353,8 +3353,10 @@ const BuiltinClassOp *bop_class_row(int i) { return i >= 0 && i < bop_class_row_
    BOPF_ARM_COUNT where the emitter also renders counts outside it), the block form, the result where it is
    fixed (BOPF_INFERRED where it depends on the call's arguments), the facts a name list used to hold
    (BOPF_DIVERGES, BOPF_STDOUT; a call with no value a program reads has the result TY_VOID: puts, print, warn,
-   printf, require, raise, and p and pp, which the late void typing takes, their value forms having arms of
-   their own), the emitter and the stage of the emission chain that renders it (emit_kernel_fn). The rows are a
+   printf, raise, and p and pp, which the late void typing takes, their value forms having arms of
+   their own; require and require_relative answer a Boolean: the load pass's call answers true or false, and a
+   call it leaves to the emitter, in a program that defines its own `require`, answers false, the features
+   compiled in being loaded already), the emitter and the stage of the emission chain that renders it (emit_kernel_fn). The rows are a
    table of their own, apart from bop_rows, so that no plan answer that reads a row of BOP_KERNEL moves before
    the dispatch default renders them; they join bop_rows then. String and respond_to_missing? are in bop_rows. */
 static const BuiltinOp bop_kernel_fn_rows[] = {
@@ -3401,8 +3403,8 @@ static const BuiltinOp bop_kernel_fn_rows[] = {
   { BOP_KERNEL, "trap",              1, 2,           BF_ANY,      TY_POLY,       BOPE_KERNEL_FLOW, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARM_COUNT, 1 },
   { BOP_KERNEL, "raise",             0, 3,           BF_ANY,      TY_VOID,       BOPE_KERNEL_RAISE, NULL, 0, 0, BOPF_PRIVATE | BOPF_DIVERGES | BOPF_ARM_COUNT, 2 },
   { BOP_KERNEL, "fail",              0, 3,           BF_ANY,      TY_VOID,       BOPE_KERNEL_RAISE, NULL, 0, 0, BOPF_PRIVATE | BOPF_DIVERGES | BOPF_ARM_COUNT, 2 },
-  { BOP_KERNEL, "require",           1, 1,           BF_ANY,      TY_VOID,       BOPE_KERNEL_REQUIRE, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARM_COUNT, 4 },
-  { BOP_KERNEL, "require_relative",  1, 1,           BF_ANY,      TY_VOID,       BOPE_KERNEL_REQUIRE, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARM_COUNT, 4 },
+  { BOP_KERNEL, "require",           1, 1,           BF_ANY,      TY_BOOL,       BOPE_KERNEL_REQUIRE, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARM_COUNT, 4 },
+  { BOP_KERNEL, "require_relative",  1, 1,           BF_ANY,      TY_BOOL,       BOPE_KERNEL_REQUIRE, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARM_COUNT, 4 },
 };
 #define BOP_NKFN ((int)(sizeof bop_kernel_fn_rows / sizeof bop_kernel_fn_rows[0]))
 

@@ -28543,6 +28543,32 @@ int push_args_read_before_pushes(Compiler *c, int id) {
     if (!push_arg_is_plain(c, av[i])) return 1;
   return 0;
 }
+/* The calls whose operand ordering declined after it had emitted the call:
+   such an attempt renders the whole call into a buffer it then drops, and
+   the caller renders the call again. A call whose operands are themselves
+   such calls was attempted once per attempt of its parent, so the work
+   grew with each level of nesting (`((a * b + c) - d) * e ...` on poly
+   values, which ruby/matrix is full of: #13249). A decline is the call's own
+   (an arm that hoists an operand's hold into g_pre, a binding no arm reads),
+   so it is not attempted again. Kept per node table. */
+static const NodeTable *g_ooo_nt;
+static unsigned char *g_ooo_declined;
+static int g_ooo_n;
+static int ooo_declined_before(Compiler *c, int id) {
+  return g_ooo_nt == c->nt && id >= 0 && id < g_ooo_n && g_ooo_declined[id];
+}
+static void ooo_mark_declined(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0) return;
+  if (g_ooo_nt != nt) { free(g_ooo_declined); g_ooo_declined = NULL; g_ooo_n = 0; g_ooo_nt = nt; }
+  if (id >= g_ooo_n) {
+    int n = nt->count > id ? nt->count : id + 1;
+    g_ooo_declined = sp_xrealloc(g_ooo_declined, (size_t)n);
+    memset(g_ooo_declined + g_ooo_n, 0, (size_t)(n - g_ooo_n));
+    g_ooo_n = n;
+  }
+  g_ooo_declined[id] = 1;
+}
 static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
   /* The buffer arm holds its operands, including the handle a keyword
      may replace, before it checks or converts any of them. */
@@ -28553,6 +28579,7 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
   if (emit_or_take_back(c, id, b, emit_str_append_chain_handle)) return 1;
   const NodeTable *nt = c->nt;
   if (id == g_operand_order_node) return 0;
+  if (ooo_declined_before(c, id)) return 0;
   /* a `&.` call orders its operands inside its guard (emit_call_safe_nav_arms),
      after the nil test that skips them */
   if (sn_guard_pending(c, id)) return 0;
@@ -29037,6 +29064,7 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     g_pre->len = pre_mark;
     if (g_pre->p) g_pre->p[pre_mark] = '\0';
     g_tmp = saved_tmp;
+    ooo_mark_declined(c, id);
     return 0;
   }
   /* an operand's hoisted statements stay ahead of the call unless they run

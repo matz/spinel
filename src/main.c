@@ -206,7 +206,11 @@ static int proc_id(void) {
 
 static const char *temp_dir(void) {
   const char *t = getenv("TMPDIR");
-  if (!t) t = "/tmp";
+#if defined(_WIN32)
+  if (!t || !*t) t = getenv("TEMP");
+  if (!t || !*t) t = getenv("TMP");
+#endif
+  if (!t || !*t) t = "/tmp";
   return t;
 }
 
@@ -384,32 +388,54 @@ static int cc_part_cmp(const void *a, const void *b) {
   return x - y;
 }
 
+/* Delete a flat scratch directory (pre.i, header, part files and objects)
+   without invoking a shell, so cleanup works identically on POSIX and Windows. */
+static void remove_split_dir(const char *dir) {
+  DIR *d = opendir(dir);
+  if (d) {
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+      if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+      char p[4400];
+      snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+      remove(p);
+    }
+    closedir(d);
+  }
+  rmdir(dir);
+}
+
 static int cc_split_build(const char *cmd, size_t src_at, size_t src_end,
                           const char *c_path, int jobs) {
+  extern char **environ;
   if (jobs > 64) jobs = 64;
   int nparts = g_split_parts > jobs ? g_split_parts : jobs;
   if (nparts > 256) nparts = 256;
-  /* the scratch goes where TMPDIR says, /tmp by default: a large program's
-     preprocessed unit and parts take several GB (#9267) */
-  const char *tmpd = getenv("TMPDIR");
+  /* the scratch goes where TMPDIR (or TEMP/TMP on Windows) says, /tmp by
+     default: a large program's preprocessed unit and parts take several GB (#9267) */
+  const char *tmpd = temp_dir();
   char dir[4096];
-  snprintf(dir, sizeof dir, "%s/spinel_split_XXXXXX", tmpd && *tmpd ? tmpd : "/tmp");
+  snprintf(dir, sizeof dir, "%s/spinel_split_XXXXXX", tmpd);
+#if defined(_WIN32)
+  for (char *s = dir; *s; s++) if (*s == '\\') *s = '/';
+#endif
   if (!mkdtemp(dir)) return -1;
   char flags[16384];
-  if (src_at >= sizeof flags) return -1;
+  if (src_at >= sizeof flags) { remove_split_dir(dir); return -1; }
   memcpy(flags, cmd, src_at); flags[src_at] = 0;
   char pre[4200]; snprintf(pre, sizeof pre, "%s/pre.i", dir);
   size_t cl = strlen(flags) + strlen(c_path) + strlen(pre) + 64;
-  char *c1 = malloc(cl);
+  char *c1 = sp_xmalloc(cl);
   /* -E keeps the line markers: csplit.c replays them, so the parts know which
-     lines are system headers and which are the .rb (#8579) */
-  snprintf(c1, cl, "%s -E '%s' -o '%s'", flags, c_path, pre);
+     lines are system headers and which are the .rb (#8579). Double quotes work
+     in both POSIX /bin/sh and Windows cmd.exe (single quotes are literal in cmd). */
+  snprintf(c1, cl, "%s -E \"%s\" -o \"%s\"", flags, c_path, pre);
   double tm_pre = sp_timing_now();
   int rc = system(c1);
   free(c1);
   sp_timing_end(tm_pre, "cc_preprocess", "");
   double tm_split = sp_timing_now();
-  char (*parts)[4096] = malloc(sizeof(*parts) * (size_t)nparts);
+  char (*parts)[4096] = sp_xmalloc(sizeof(*parts) * (size_t)nparts);
   char hdr[4200];
   if (rc == 0 && c_split(pre, dir, nparts, parts, hdr, sizeof hdr) != nparts) rc = -1;
   sp_timing_end(tm_split, "cc_split", "");
@@ -430,41 +456,44 @@ static int cc_split_build(const char *cmd, size_t src_at, size_t src_end,
     while (rc == 0 && next < nparts && running < jobs) {
       int k = order[next++];
       size_t ql = strlen(flags) + 2 * strlen(parts[k]) + 64;
-      char *q = malloc(ql);
-      snprintf(q, ql, "%s -c '%s' -o '%s.o'", flags, parts[k], parts[k]);
-      pid_t p = fork();
-      if (p == 0) { execl("/bin/sh", "sh", "-c", q, (char *)NULL); _exit(127); }
+      char *q = sp_xmalloc(ql);
+      snprintf(q, ql, "%s -c \"%s\" -o \"%s.o\"", flags, parts[k], parts[k]);
+      fflush(NULL);
+      char *sh_argv[] = { (char *)"sh", (char *)"-c", q, NULL };
+      pid_t p = 0;
+      /* posix_spawn works on both POSIX and Windows (lib/win32 implements
+         posix_spawn over CreateProcess, whereas fork returns ENOSYS) */
+      int sp_rc = posix_spawn(&p, "/bin/sh", NULL, NULL, sh_argv, environ);
       free(q);
-      if (p < 0) { rc = -1; break; }
+      if (sp_rc != 0 || p <= 0) { rc = -1; break; }
       pids[k] = p; running++;
     }
     if (running == 0) break;
     int st = 0;
     pid_t done = wait(&st);
-    if (done < 0) { rc = -1; break; }
+    if (done < 0) { if (errno == EINTR) continue; rc = -1; break; }
     for (int k = 0; k < nparts; k++)
       if (pids[k] == done) { pids[k] = 0; running--; if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) rc = -1; break; }
   }
   /* (a failure stops starting parts; the ones still running are waited for) */
-  for (int k = 0; k < nparts; k++) if (pids[k] > 0) { int st = 0; waitpid(pids[k], &st, 0); }
+  for (int k = 0; k < nparts; k++) if (pids[k] > 0) { int st = 0; while (waitpid(pids[k], &st, 0) < 0 && errno == EINTR) { } }
   free(pids); free(order); free(bytes);
   { char ex[48]; snprintf(ex, sizeof ex, " jobs=%d parts=%d", jobs, nparts); sp_timing_end(tm_cc, "cc_compile", ex); }
   double tm_lk = sp_timing_now();
   if (rc == 0) {
     size_t ll = strlen(cmd) + (size_t)nparts * 4200 + 16;
-    char *lk = malloc(ll);
+    char *lk = sp_xmalloc(ll);
     char *lf = c_link_flags(flags);
     size_t w = (size_t)snprintf(lk, ll, "%s", lf);
     free(lf);
-    for (int k = 0; k < nparts; k++) w += (size_t)snprintf(lk + w, ll - w, "'%s.o' ", parts[k]);
+    for (int k = 0; k < nparts; k++) w += (size_t)snprintf(lk + w, ll - w, "\"%s.o\" ", parts[k]);
     snprintf(lk + w, ll - w, "%s", cmd + src_end);
     rc = system(lk);
     free(lk);
   }
   sp_timing_end(tm_lk, "cc_link", "");
   /* the pieces are scratch either way */
-  char rmq[4200]; snprintf(rmq, sizeof rmq, "rm -rf '%s'", dir);
-  if (!getenv("SPINEL_KEEP_SPLIT")) { int rr = system(rmq); (void)rr; }
+  if (!getenv("SPINEL_KEEP_SPLIT")) remove_split_dir(dir);
   else fprintf(stderr, "spinel: split kept at %s\n", dir);
   free(parts);
   return rc;

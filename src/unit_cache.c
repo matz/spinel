@@ -35,6 +35,7 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <dirent.h>
+#include <spawn.h>
 #ifndef _WIN32
 #include <sys/utsname.h>
 #endif
@@ -117,8 +118,9 @@ static int inc_presplit(const char *flags, const char *c_path, const char *dir, 
   size_t cl = strlen(flags) + strlen(c_path) + strlen(pre) + 64;
   char *c1 = malloc(cl);
   /* -E keeps the line markers: the split finds the runtime region by them
-     and replays them, so a unit still says which lines are the .rb's */
-  snprintf(c1, cl, "%s -E '%s' -o '%s'", flags, c_path, pre);
+     and replays them, so a unit still says which lines are the .rb's.
+     Double quotes work in both POSIX /bin/sh and Windows cmd.exe. */
+  snprintf(c1, cl, "%s -E \"%s\" -o \"%s\"", flags, c_path, pre);
   double tm_pre = sp_timing_now();
   int rc = system(c1);
   free(c1);
@@ -305,20 +307,24 @@ static int inc_lookup(const IncBuild *b, const char *key, const char *obj) {
 }
 
 /* Run cmds[0..n), up to `jobs` at a time, each through sh -c as the --jobs
-   split does. Without fork (the Windows shim answers ENOSYS) a command
-   runs through system() where it stood: serial, but the build completes.
+   split does. Uses posix_spawn so Windows (lib/win32) compiles units in
+   parallel as well; if spawn fails, falls back to system() serially.
    A failure starts nothing more; what is running drains. The index of the
    first command that failed, or -1. */
 static int inc_pool_run(char **cmds, int n, int jobs) {
+  extern char **environ;
   pid_t *pid = calloc((size_t)(n > 0 ? n : 1), sizeof *pid);
   int next = 0, running = 0, failed = -1;
   while (running > 0 || (next < n && failed < 0)) {
     while (running < jobs && next < n && failed < 0) {
       int k = next++;
       fflush(NULL);
-      pid_t p = fork();
-      if (p == 0) { execl("/bin/sh", "sh", "-c", cmds[k], (char *)NULL); _exit(127); }
-      if (p < 0) { if (system(cmds[k]) != 0) failed = k; continue; }
+      char *sh_argv[] = { (char *)"sh", (char *)"-c", cmds[k], NULL };
+      pid_t p = 0;
+      if (posix_spawn(&p, "/bin/sh", NULL, NULL, sh_argv, environ) != 0 || p <= 0) {
+        if (system(cmds[k]) != 0) failed = k;
+        continue;
+      }
       pid[k] = p;
       running++;
     }
@@ -403,7 +409,7 @@ static int inc_link(const IncBuild *b, const char *cmd, size_t src_end) {
   for (int k = 0; k < b->res.n; k++) {
     char obj[4096];
     inc_unit_obj(&b->res.units[k], obj, sizeof obj);
-    w += (size_t)snprintf(lk + w, ll - w, "'%s' ", obj);
+    w += (size_t)snprintf(lk + w, ll - w, "\"%s\" ", obj);
   }
   snprintf(lk + w, ll - w, "%s", cmd + src_end);
   int rc = system(lk);
@@ -560,10 +566,10 @@ static const char *inc_compile(IncBuild *b, int jobs) {
     const CSplitUnit *u = &b->res.units[k];
     char obj[4096], map[4200] = "";
     inc_unit_obj(u, obj, sizeof obj);
-    if (b->o->want_g) snprintf(map, sizeof map, " '-fdebug-prefix-map=%s=spinel-units'", b->work);
+    if (b->o->want_g) snprintf(map, sizeof map, " \"-fdebug-prefix-map=%s=spinel-units\"", b->work);
     size_t l = strlen(b->flags) + strlen(map) + 2 * strlen(u->path) + 256;
     cmds[i] = malloc(l);
-    snprintf(cmds[i], l, "%s -Werror=implicit-function-declaration -Werror=implicit-int -frandom-seed=%s%s -c '%s' -o '%s'",
+    snprintf(cmds[i], l, "%s -Werror=implicit-function-declaration -Werror=implicit-int -frandom-seed=%s%s -c \"%s\" -o \"%s\"",
              b->flags, u->hash, map, u->path, obj);
     which[i] = k;
   }
@@ -614,8 +620,15 @@ static int inc_compile_link(IncBuild *b, const char *cmd, size_t src_end, int jo
 static int inc_build(IncBuild *b, const char *cmd, size_t src_end, const char *c_path, int jobs) {
   const IncrementalOpts *o = b->o;
   const char *tmpd = getenv("TMPDIR");
+#if defined(_WIN32)
+  if (!tmpd || !*tmpd) tmpd = getenv("TEMP");
+  if (!tmpd || !*tmpd) tmpd = getenv("TMP");
+#endif
   char why[CS_LABEL_MAX + 64] = "";
   snprintf(b->work, sizeof b->work, "%s/spinel_inc_XXXXXX", tmpd && *tmpd ? tmpd : "/tmp");
+#if defined(_WIN32)
+  for (char *s = b->work; *s; s++) if (*s == '\\') *s = '/';
+#endif
   if (!mkdtemp(b->work)) {
     snprintf(why, sizeof why, "cannot create a work directory (%s)", strerror(errno));
   } else {

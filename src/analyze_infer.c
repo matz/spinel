@@ -14031,3 +14031,44 @@ int exc_message_super_to_s(Compiler *c, int id, int *out, int cap) {
   }
   return wide ? -1 : n;
 }
+
+void analyze_infer_caches_free(const Compiler *c) {
+  if (!c) return;
+  free(g_imemo_stamp); free(g_imemo_val); free(g_imemo_deps);
+  g_imemo_stamp = NULL; g_imemo_val = NULL; g_imemo_deps = NULL;
+  g_imemo_cap = 0; g_imemo_gen = 0; g_imemo_clean = 1; g_imemo_edits = 0;
+  free(g_bomemo_stamp); free(g_bomemo_recv); free(g_bomemo_val); free(g_bomemo_deps);
+  g_bomemo_stamp = NULL; g_bomemo_recv = NULL; g_bomemo_val = NULL; g_bomemo_deps = NULL;
+  g_bomemo_cap = 0; g_bomemo_gen = 1; g_bomemo_edits = 0;
+  for (int i = 0; i < udr_n; i++) free(udr_names[i]);
+  free(udr_names); free(udr_ans); free(udr_next); free(udr_head);
+  udr_names = NULL; udr_ans = NULL; udr_next = udr_head = NULL;
+  udr_n = udr_cap = 0; udr_gen = (unsigned)-1; udr_nscopes = udr_nclasses = -1;
+  free(udc_head); free(udc_next); udc_head = udc_next = NULL; udc_buckets = 0;
+  free(udn_key); udn_key = NULL; udn_cap = 0;
+  if (g_recv_nt == c->nt) {
+    free(g_recv_used); g_recv_used = NULL; g_recv_nt = NULL; g_recv_cnt = -1; g_recv_gen = 0;
+  }
+  if (g_elem_nt == c->nt) {
+    free(g_elem_used); g_elem_used = NULL; g_elem_nt = NULL; g_elem_cnt = -1; g_elem_gen = -1;
+  }
+  if (g_hv_nt == c->nt) {
+    for (int i = 0; i < g_hv_n; i++) free(g_hv[i].name);
+    free(g_hv); g_hv = NULL; g_hv_n = g_hv_cap = 0;
+    free(g_hv_tab); g_hv_tab = NULL; g_hv_tab_cap = g_hv_tab_n = 0;
+    g_hv_gen = 0; g_hv_nt = NULL;
+  }
+  if (g_sga_c == c || g_sga_nt == c->nt) {
+    anh_free(&g_sga_names); memset(&g_sga_names, 0, sizeof g_sga_names);
+    anh_free(&g_sga_aliases); memset(&g_sga_aliases, 0, sizeof g_sga_aliases);
+    anh_free(&g_sga_asked); memset(&g_sga_asked, 0, sizeof g_sga_asked);
+    free(g_sga_ans); g_sga_ans = NULL; g_sga_ans_cap = 0;
+    g_sga_c = NULL; g_sga_nt = NULL; g_sga_gen = g_sga_shape = 0; g_sga_n = -1; g_sga_socket = -1;
+  }
+  if (g_yu_nt == c->nt) {
+    free(g_yu_head); free(g_yu_next); free(g_yu_node); free(g_yu_kind);
+    g_yu_head = g_yu_next = g_yu_node = NULL; g_yu_kind = NULL;
+    g_yu_n = g_yu_cap = 0; g_yu_cnt = -1; g_yu_gen = 0; g_yu_nt = NULL;
+  }
+  free(g_rat_boxed); g_rat_boxed = NULL; g_rat_boxed_cap = 0;
+}

@@ -811,6 +811,9 @@ void comp_free(Compiler *c) {
   free(c->bcall_head); free(c->bcall_next);
   free(c->ret_head); free(c->ret_next);
   free(c->cell_writes.w); free(c->cell_writes.seed);
+  analyze_infer_caches_free(c);
+  analyze_scope_caches_free(c);
+  analyze_desugar_caches_free(c);
   free(c);
 }
 

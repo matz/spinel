@@ -7212,11 +7212,7 @@ static int infer_kernel_conv_recv(Compiler *c, int id, const NodeTable *nt, cons
   if (recv >= 0 && (kw_argc == 1 || kw_argc == 2) && name[0] >= 'A' && name[0] <= 'Z' &&
       is_kernel_conversion_name(name)) {
     TyKind krt = infer_type(c, recv);
-    int kdisp = (ty_is_object(krt) &&
-                 call_target(c, id, ty_object_class(krt), name, 0, NULL) < 0) ||
-                ((krt == TY_NIL || krt == TY_POLY || krt == TY_UNKNOWN) &&
-                 call_target(c, id, -1, name, CT_TOP, NULL) < 0);
-    if (kdisp) {
+    if (cplan_kernel_conv_reaches(c, id, krt, name)) {
       if (sp_streq(name, "Integer") && (kw_argc == 1 || kw_argc == 2)) {
         /* a Float argument converts to an Integer that promote mode lets be a
            Bignum, as Float#to_i does there (#4688) */

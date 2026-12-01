@@ -2114,6 +2114,11 @@ int cplan_kernel_owned(Compiler *c, int id, int iec, int emc);
    (ie_class_of), as emission's g_ie_class_id is, so a block an instance_eval runs on another class asks that class's
    chain, not the lexical one; the class being emitted is not known to it (emc -1). */
 int cplan_kernel_owned_in_tree(Compiler *c, int id);
+/* Does Kernel's conversion `name` (Integer, Float, ...) answer a call whose receiver has type rt: an object of the
+   program whose chain defines no method of the name, or a nil, boxed or untyped receiver where no class of the
+   program and no top-level def defines it (for a send, which reaches private methods: no top-level def does)?
+   Emission (kernel_fn_reaches) and inference (infer_kernel_conv_recv) answer the call by it. */
+int cplan_kernel_conv_reaches(Compiler *c, int id, TyKind rt, const char *name);
 /* ...or does a top-level def of the name (cplan_kernel_fn's KF_NONE or KF_TOP)? */
 int cplan_kernel_shadowed(Compiler *c, int id, const char *name, int iec, int emc);
 /* May an object of the program lack Kernel's function nm, where a self.nm

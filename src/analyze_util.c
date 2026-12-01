@@ -1,4 +1,5 @@
 #include "analyze_internal.h"
+#include "sp_strtab.h"
 #include "builtin_names.h"
 #include "share.h"
 #include "call_plan.h"
@@ -4611,44 +4612,11 @@ static int *udm_next = NULL, *udm_head = NULL;
 /* Per-epoch string sets making the memo fill O(1) for the common case:
    every instance-method name any class defines, and every alias source name.
    Open-addressed; rebuilt alongside the memo on an epoch change. */
-typedef struct { char **v; int n, cap; } UdmSet;
-static UdmSet udm_defined_set, udm_aliased_set;
+static SpStrSet udm_defined_set, udm_aliased_set;
 static int udm_sets_stale = 1;
-static void udm_set_clear(UdmSet *s) {
-  for (int i = 0; i < s->cap; i++) { free(s->v[i]); s->v[i] = NULL; }
-  s->n = 0;
-}
-static void udm_set_add(UdmSet *s, const char *k) {
-  if (!k) return;
-  if (s->n * 2 >= s->cap) {
-    int ncap = s->cap ? s->cap * 2 : 1024;
-    char **nv = calloc((size_t)ncap, sizeof(char *));
-    if (!nv) return;
-    for (int i = 0; i < s->cap; i++)
-      if (s->v[i]) {
-        unsigned j = sp_strhash(s->v[i]) & (unsigned)(ncap - 1);
-        while (nv[j]) j = (j + 1) & (unsigned)(ncap - 1);
-        nv[j] = s->v[i];
-      }
-    free(s->v); s->v = nv; s->cap = ncap;
-  }
-  unsigned j = sp_strhash(k) & (unsigned)(s->cap - 1);
-  while (s->v[j]) {
-    if (sp_streq(s->v[j], k)) return;
-    j = (j + 1) & (unsigned)(s->cap - 1);
-  }
-  s->v[j] = strdup(k);
-  if (s->v[j]) s->n++;
-}
-static int udm_set_has(const UdmSet *s, const char *k) {
-  if (!s->cap) return 0;
-  unsigned j = sp_strhash(k) & (unsigned)(s->cap - 1);
-  while (s->v[j]) {
-    if (sp_streq(s->v[j], k)) return 1;
-    j = (j + 1) & (unsigned)(s->cap - 1);
-  }
-  return 0;
-}
+static void udm_set_clear(SpStrSet *s) { sp_strset_clear_owned(s); }
+static void udm_set_add(SpStrSet *s, const char *k) { sp_strset_add_copy(s, k, 1024); }
+static int udm_set_has(const SpStrSet *s, const char *k) { return sp_strset_has(s, k); }
 static void udm_sets_fill(Compiler *c) {
   udm_set_clear(&udm_defined_set);
   udm_set_clear(&udm_aliased_set);
@@ -8112,4 +8080,7 @@ void analyze_util_caches_free(const Compiler *c) {
     free(iofc_ids); iofc_ids = NULL;
     iofc_n = 0; iofc_nclasses = -1; iofc_shape = 0; iofc_c = NULL;
   }
+  sp_strset_free_owned(&udm_defined_set);
+  sp_strset_free_owned(&udm_aliased_set);
+  udm_sets_stale = 1;
 }

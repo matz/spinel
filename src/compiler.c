@@ -1,6 +1,7 @@
 #define SP_NODE_FACT_OWNER 1
 #include <assert.h>
 #include "compiler.h"
+#include "sp_strtab.h"
 #include "share.h"
 #include "repr.h"
 #include "order_plan.h"
@@ -2663,59 +2664,38 @@ const int *comp_name_responders(Compiler *c, const char *name, int is_cm, int *n
    shape, so the answers are kept while those and the class count stand
    still; the names hash into an open table as the chain memo's do. */
 typedef struct {
-  char **name;
-  signed char *ans;
-  int cap, n;
+  SpStrIntMap map;
   const Compiler *c;
   unsigned tgen, shape;
   int ncls;
 } NameBoolCache;
-static int nbc_probe(NameBoolCache *t, const Compiler *c, const char *key, unsigned *slot) {
+static int nbc_get(NameBoolCache *t, const Compiler *c, const char *key) {
   if (t->c != c || t->tgen != comp_table_gen || t->shape != cmc_shape || t->ncls != c->nclasses) {
-    for (int i = 0; i < t->cap; i++) { free(t->name[i]); t->name[i] = NULL; }
-    t->n = 0; t->c = c; t->tgen = comp_table_gen; t->shape = cmc_shape; t->ncls = c->nclasses;
+    sp_strint_clear_owned(&t->map);
+    t->c = c; t->tgen = comp_table_gen; t->shape = cmc_shape; t->ncls = c->nclasses;
   }
-  if (t->n * 2 >= t->cap) {
-    int ocap = t->cap; char **on = t->name; signed char *oa = t->ans;
-    t->cap = ocap ? ocap * 2 : 256;
-    t->name = sp_xcalloc((size_t)t->cap, sizeof(char *));
-    t->ans = sp_xcalloc((size_t)t->cap, 1);
-    for (int i = 0; i < ocap; i++) {
-      if (!on[i]) continue;
-      unsigned j = sp_strhash(on[i]) & (unsigned)(t->cap - 1);
-      while (t->name[j]) j = (j + 1) & (unsigned)(t->cap - 1);
-      t->name[j] = on[i]; t->ans[j] = oa[i];
-    }
-    free(on); free(oa);
-  }
-  unsigned j = sp_strhash(key) & (unsigned)(t->cap - 1);
-  while (t->name[j]) {
-    if (sp_streq(t->name[j], key)) return t->ans[j];
-    j = (j + 1) & (unsigned)(t->cap - 1);
-  }
-  *slot = j;
-  return -1;
+  return sp_strint_get(&t->map, key, -1);
+}
+static void nbc_put(NameBoolCache *t, const char *key, int ans) {
+  sp_strint_put_copy(&t->map, key, ans, 256);
 }
 static void nbc_free(NameBoolCache *t, const Compiler *c) {
   if (t->c != c) return;
-  free_str_vec(t->name, t->cap);
-  free(t->ans);
+  sp_strint_free_owned(&t->map);
   memset(t, 0, sizeof *t);
   t->ncls = -1;
 }
 static NameBoolCache rda_cache = { .ncls = -1 };
 int comp_name_reader_any(Compiler *c, const char *name) {
   if (!name) return 0;
-  unsigned j = 0;
-  int hit = nbc_probe(&rda_cache, c, name, &j);
+  int hit = nbc_get(&rda_cache, c, name);
   if (hit >= 0) return hit;
   int ans = 0;
   mtab_enter(c);
   for (int k = 0; k < c->nclasses && !ans; k++)
     if (comp_reader_in_chain(c, k, name, NULL)) ans = 1;
   mtab_leave(c);
-  rda_cache.name[j] = sp_xstrdup(name);
-  rda_cache.ans[j] = (signed char)ans; rda_cache.n++;
+  nbc_put(&rda_cache, name, ans);
   return ans;
 }
 
@@ -2855,15 +2835,13 @@ int comp_name_responder(Compiler *c, int cls, const char *name, unsigned side) {
 static NameBoolCache wra_cache = { .ncls = -1 };
 int comp_name_writer_any(Compiler *c, const char *base) {
   if (!base) return 0;
-  unsigned j = 0;
-  int hit = nbc_probe(&wra_cache, c, base, &j);
+  int hit = nbc_get(&wra_cache, c, base);
   if (hit >= 0) return hit;
   int ans = 0;
   mtab_enter(c);
   for (int k = 0; k < c->nclasses && !ans; k++) ans = comp_writer_in_chain(c, k, base, NULL);
   mtab_leave(c);
-  wra_cache.name[j] = sp_xstrdup(base);
-  wra_cache.ans[j] = (signed char)ans; wra_cache.n++;
+  nbc_put(&wra_cache, base, ans);
   return ans;
 }
 

@@ -43,46 +43,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include "decide.h"
+#include "sp_strtab.h"
 
 int g_decide_on = 0;
 
 /* a set of strings, remembering insertion order */
-typedef struct { char **key; int n, cap; int *slot; int nslot; } KeySet;
-
-static int set_find(const KeySet *ks, const char *k) {
-  if (!ks->nslot) return -1;
-  for (unsigned i = sp_strhash(k) % (unsigned)ks->nslot; ; i = (i + 1) % (unsigned)ks->nslot) {
-    int at = ks->slot[i];
-    if (at < 0) return -1;
-    if (!strcmp(ks->key[at], k)) return at;
-  }
-}
-
-static void set_place(KeySet *ks, int at) {
-  unsigned i = sp_strhash(ks->key[at]) % (unsigned)ks->nslot;
-  while (ks->slot[i] >= 0) i = (i + 1) % (unsigned)ks->nslot;
-  ks->slot[i] = at;
-}
-
-/* Returns 1 when `k` was not in the set before. */
-static int set_add(KeySet *ks, const char *k) {
-  if (set_find(ks, k) >= 0) return 0;
-  if (ks->n == ks->cap) {
-    ks->cap = ks->cap ? ks->cap * 2 : 64;
-    ks->key = realloc(ks->key, sizeof(char *) * (size_t)ks->cap);
-  }
-  ks->key[ks->n++] = strdup(k);
-  if (ks->n * 2 > ks->nslot) {
-    ks->nslot = ks->nslot ? ks->nslot * 2 : 128;
-    ks->slot = realloc(ks->slot, sizeof(int) * (size_t)ks->nslot);
-    for (int i = 0; i < ks->nslot; i++) ks->slot[i] = -1;
-    for (int i = 0; i < ks->n; i++) set_place(ks, i);
-  }
-  else set_place(ks, ks->n - 1);
-  return 1;
-}
-
-static KeySet g_allowed, g_taken;
+static SpStrIdxSet g_allowed, g_taken;
 static int g_have_allow = 0;
 static const char *g_log_path = NULL;
 
@@ -98,7 +64,7 @@ int decide_setup(void) {
     while ((len = getline(&line, &cap, f)) >= 0) {
       while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
       if (len == 0 || line[0] == '#') continue;
-      set_add(&g_allowed, line);
+      sp_stridx_add(&g_allowed, line);
     }
     /* nor is one that stops being readable part way (a directory opens) */
     int failed = ferror(f);
@@ -130,8 +96,8 @@ void decide_write_log(void) {
 }
 
 static int decide_key(const char *key) {
-  if (g_have_allow && set_find(&g_allowed, key) < 0) return 0;
-  if (g_log_path) set_add(&g_taken, key);
+  if (g_have_allow && sp_stridx_find(&g_allowed, key) < 0) return 0;
+  if (g_log_path) sp_stridx_add(&g_taken, key);
   return 1;
 }
 

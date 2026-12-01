@@ -54,4 +54,9 @@ p [Kernel.public_method_defined?(:krv_mp), Kernel.private_method_defined?(:krv_m
 p [Kernel.public_method_defined?(:krv_mq), Kernel.private_method_defined?(:krv_mq)]
 p [Kernel.protected_method_defined?(:krv_mr), Kernel.public_method_defined?(:krv_mr)]
 p [Kernel.public_method_defined?(:krv_ms), Kernel.private_method_defined?(:krv_ms)]
+module Kernel
+  def krv_b = 1
+end
+[1].each { module Kernel; private :krv_b; end }
+p Kernel.public_method_defined?(:krv_b)
 puts "done"

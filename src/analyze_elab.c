@@ -9398,10 +9398,18 @@ int elab_kernel_def_vis_at(Compiler *c, int node, const char *name) {
   /* (Kernel's words of the name stay where the reopening has them: the last one placed before node, as a call there
      reads it (elab_method_vis_at), where it follows the def; with none, the word the def was made under. -1 where
      the record cannot place a word against node, or one placed after node may run before it again, in a loop) */
+  const LrHist *kh = kc >= 0 ? lr_hist(r, kc, 0, name, 0) : NULL;
+  /* (a word the record has no point for, or runs at a time the syntax does not tell, a body's, a kept block's: it may
+     have run before node or not) */
+  for (int i = 0; kh && i < kh->n; i++) {
+    const LrDef *k = &kh->v[i];
+    if (k->unplaced || k->body || elab_point_of(c, k->node).region < 0 || elab_runs_later(c, k->node) ||
+        elab_in_unplaced_block(c, k->node) || elab_in_record_kept_block(c, k->node))
+      return -1;
+  }
   const LrDef *w = NULL;
   int o = kc >= 0 ? lr_search(c, kc, 0, name, -1, p, 0, 1, &w, 0) : ELAB_NO;
-  if (o == ELAB_UNKNOWN || (o == ELAB_YES && !w) || (kc >= 0 && lr_hist_runs_again(c, lr_hist(r, kc, 0, name, 0), p, 0)))
-    return -1;
+  if (o == ELAB_UNKNOWN || (o == ELAB_YES && !w) || lr_hist_runs_again(c, kh, p, 0)) return -1;
   if (o == ELAB_YES && elab_cmp(elab_point_of(c, w->node), elab_point_of(c, vs[last].v->node)) == PROG_AFTER)
     return elab_method_vis_at(c, kc, name, 0, p);
   return lr_vis(bvis);

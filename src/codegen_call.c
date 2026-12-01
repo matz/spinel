@@ -30571,7 +30571,7 @@ static int onum_nil_program_method(Compiler *c, int id, int *rn, const char **nm
   const char *name = NULL;
   int bx = (int)nt_int(nt, id, "bx_container", -1);
   if (r >= 0 && an == 0) name = cplan_call_name(nt, id);
-  else if (r < 0 && nt_int(nt, id, "bx_done", 0) && (bx == 0 || bx == 1) && an == 1 &&
+  else if (r < 0 && nt_pass_flag(nt, id, NT_PF_BX_DONE) && (bx == 0 || bx == 1) && an == 1 &&
            (int)nt_int(nt, id, "bx_args", -1) < 0) {
     r = av[0];
     name = nt_str(nt, id, "bx_name");

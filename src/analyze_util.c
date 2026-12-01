@@ -2059,7 +2059,7 @@ static int class_ivar_static_ci_raw(Compiler *c, int node) {
 int class_body_self_ci(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   if (node < 0 || nt_kind(nt, node) != NK_SelfNode) return -1;
-  if (nt_int(nt, node, "sclass_value", 0) || nt_int(nt, node, "ie_rself", 0) || nt_int(nt, node, "ie_self", 0)) return -1;
+  if (nt_pass_flag(nt, node, NT_PF_SCLASS_VALUE) || nt_int(nt, node, "ie_rself", 0) || nt_int(nt, node, "ie_self", 0)) return -1;
   int k = self_class_body(c, node);
   return k >= 0 && k < c->nclasses && c->classes[k].name ? k : -1;
 }
@@ -5515,7 +5515,7 @@ int comp_class_self_inst_mi(Compiler *c, int call, int class_id, const char *nam
 int comp_scope_is_private_helper(Compiler *c, int si) {
   const Scope *s = si >= 0 && si < c->nscopes ? &c->scopes[si] : NULL;
   if (!s || !s->name || s->def_node < 0) return 0;
-  if (nt_int(c->nt, s->def_node, "private_helper", 0)) return 1;
+  if (nt_pass_flag(c->nt, s->def_node, NT_PF_PRIVATE_HELPER)) return 1;
   return nt_int(c->nt, s->def_node, "node_bi", 0) != 0 && is_builtin_helper_name(s->name);
 }
 int comp_name_is_private_helper(Compiler *c, const char *m) {

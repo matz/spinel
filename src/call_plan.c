@@ -252,7 +252,7 @@ int cplan_root_switch(Compiler *c, int id, int scls) {
 
 /* See call_plan.h. */
 int cplan_builtin_call(const Compiler *c, int id) {
-  return nt_int(c->nt, id, "builtin_only", 0) != 0;
+  return nt_pass_flag(c->nt, id, NT_PF_BUILTIN_ONLY) != 0;
 }
 
 /* The answer per name and arity, kept as user_defines_or_reads keeps its

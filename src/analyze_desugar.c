@@ -1082,7 +1082,7 @@ int desugar_masgn_store_evidence(Compiler *c) {
   int n0 = nt->count;
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_MultiWriteNode || id >= c->node_cap) continue;
-    if (nt_int(nt, id, "masgn_ev", 0)) continue;
+    if (nt_pass_flag(nt, id, NT_PF_MASGN_EV)) continue;
     int ln = 0; const int *ls = nt_arr(nt, id, "lefts", &ln);
     int rn = 0; const int *rs = nt_arr(nt, id, "rights", &rn);
     int want = 0;
@@ -1101,10 +1101,10 @@ int desugar_masgn_store_evidence(Compiler *c) {
     if (!tuple) {
       TyKind st = infer_type(c, value);
       if (st == TY_UNKNOWN) continue;
-      if (ty_is_object(st)) { nt_node_set_int(nt, id, "masgn_ev", 1); continue; }
+      if (ty_is_object(st)) { nt_pass_flag_set(nt, id, NT_PF_MASGN_EV); continue; }
       scalar = st != TY_POLY && !ty_is_array(st) && !ty_is_obj_array(st);
     }
-    nt_node_set_int(nt, id, "masgn_ev", 1);
+    nt_pass_flag_set(nt, id, NT_PF_MASGN_EV);
     int n_before = nt->count;
     /* the arrays are reread: every new node may move the table */
     for (int j = 0; j < ln; j++) {
@@ -2378,7 +2378,7 @@ static int kernel_reopen_top(const Compiler *c, NodeTable *nt, int top, const ch
     /* the reopening of Object runs where the Kernel reopening stood, once,
        as its defs do: node_in_place says so of every node made for it to
        the load record (lr_unplaced), which places them there */
-    for (int j = made; j < nt->count; j++) nt_node_set_int(nt, j, "node_in_place", 1);
+    for (int j = made; j < nt->count; j++) nt_pass_flag_set(nt, j, NT_PF_NODE_IN_PLACE);
     free(objd);
     free(rest);
   }
@@ -3394,7 +3394,7 @@ static int scm_hoist_sclass_mixins(NodeTable *nt, int body) {
       int keep = 0;
       for (int j = 0; j < sn; j++) {
         if (!mask[j]) { ss[keep++] = ss[j]; continue; }
-        if (sp_streq(nt_str(nt, ss[j], "name"), "prepend")) nt_node_set_int(nt, ss[j], "sclass_prepend", 1);
+        if (sp_streq(nt_str(nt, ss[j], "name"), "prepend")) nt_pass_flag_set(nt, ss[j], NT_PF_SCLASS_PREPEND);
         nt_node_set_int(nt, ss[j], "sclass_mixin", 1);   /* (the singleton's builtin mixin, not the class's own `extend`) */
         nt_node_set_str(nt, ss[j], "name", "extend");
         out[no++] = ss[j];
@@ -3433,7 +3433,7 @@ int desugar_singleton_class_mixin(Compiler *c) {
       for (int a = 0; a < an; a++)
         if (nt_kind(nt, av[a]) != NK_ConstantReadNode && nt_kind(nt, av[a]) != NK_ConstantPathNode) ok = 0;
       if (!ok) continue;
-      if (sp_streq(nm, "prepend")) nt_node_set_int(nt, st, "sclass_prepend", 1);
+      if (sp_streq(nm, "prepend")) nt_pass_flag_set(nt, st, NT_PF_SCLASS_PREPEND);
       nt_node_set_int(nt, st, "sclass_mixin", 1);
       nt_node_set_str(nt, st, "name", "extend");
       nt_node_set_ref(nt, st, "receiver", -1);
@@ -4601,7 +4601,7 @@ int desugar_masgn_to_ary(Compiler *c) {
       else if ((tp = hold ? masgn_to_ary_held(c, nt, id, hname, value) : masgn_to_ary_call(nt, value)) >= 0) { nt_node_set_ref(nt, id, "value", tp); did = 1; }
     }
     if (!did) continue;
-    if (nt_kind(nt, id) == NK_MultiWriteNode) nt_node_set_int(nt, id, "masgn_ev", 0);
+    if (nt_kind(nt, id) == NK_MultiWriteNode) nt_pass_flag_clear(nt, id, NT_PF_MASGN_EV);
     comp_stamp_scope_from(c, base, id);
     changed = 1;
   }
@@ -6713,7 +6713,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     if (!nt_int(nt, j, "node_file", 0)) nt_node_set_int(nt, j, "node_file", file);
     /* each arm, and the call left to the dispatch, runs where the call stood, in its frame, once:
        node_in_place says so to the load record (lr_unplaced), which places them there */
-    nt_node_set_int(nt, j, "node_in_place", 1);
+    nt_pass_flag_set(nt, j, NT_PF_NODE_IN_PLACE);
   }
   return 1;
 }
@@ -8001,7 +8001,7 @@ static int engine_absent_fold(Compiler *c, int e, int in) {
   if (a < 0) return 0;
   engine_blank(nt, q);
   nt_node_reset(nt, e, neg == a ? "TrueNode" : "FalseNode");
-  nt_node_set_int(nt, e, "engine_check", 1);
+  nt_pass_flag_set(nt, e, NT_PF_ENGINE_CHECK);
   return 1;
 }
 
@@ -8078,7 +8078,7 @@ static int engine_splice_list(NodeTable *nt, int body, int keep_last_value) {
       NodeKind sk = nt_kind(nt, st[k]);
       int pred = nt_is_cond_kind(sk) ? nt_ref(nt, st[k], "predicate") : -1;
       int splice = 0, live = -1;
-      if (pred >= 0 && nt_int(nt, pred, "engine_check", 0) > 0) {
+      if (pred >= 0 && nt_pass_flag(nt, pred, NT_PF_ENGINE_CHECK) > 0) {
         live = (nt_kind(nt, pred) == NK_TrueNode) == (sk == NK_IfNode)
                ? nt_ref(nt, st[k], "statements")
                : nt_ref(nt, st[k], sk == NK_IfNode ? "subsequent" : "else_clause");
@@ -8422,7 +8422,7 @@ static const char *pre_nt_const_name(NodeTable *nt, int id, int allow_bare) {
 static int pre_nt_eval(NodeTable *nt, int id, const PreNtCtx *ctx, int allow_bare, SpPreVal *out, int *used_const, int depth) {
   if (id < 0 || depth > 64) return 0;
   NodeKind k = nt_kind(nt, id);
-  if (nt_int(nt, id, "engine_check", 0) > 0 && (k == NK_TrueNode || k == NK_FalseNode)) {
+  if (nt_pass_flag(nt, id, NT_PF_ENGINE_CHECK) > 0 && (k == NK_TrueNode || k == NK_FalseNode)) {
     *used_const = 1;
     *out = (SpPreVal){ .kind = SP_PRE_BOOL, .b = k == NK_TrueNode };
     return 1;
@@ -8566,7 +8566,7 @@ static int pre_nt_fold_cli_defined_guards(NodeTable *nt, int n0, const unsigned 
     NodeKind k = nt_kind(nt, id);
     if ((!nt_is_cond_kind(k)) || in_pat[id]) continue;
     int pred = nt_ref(nt, id, "predicate");
-    if (pred < 0 || nt_int(nt, pred, "engine_check", 0) > 0) continue;
+    if (pred < 0 || nt_pass_flag(nt, pred, NT_PF_ENGINE_CHECK) > 0) continue;
     int used = 0; SpPreVal v;
     if (!pre_nt_eval(nt, pred, &dctx, !in_bo[id], &v, &used, 0) || !used) continue;
     int truth = sp_pre_val_truthy(&v);
@@ -8574,7 +8574,7 @@ static int pre_nt_fold_cli_defined_guards(NodeTable *nt, int n0, const unsigned 
     int nr = nt_num_refs(nt, pred);
     for (int i = 0; i < nr; i++) engine_blank(nt, nt_ref_at(nt, pred, i));
     nt_node_reset(nt, pred, truth ? "TrueNode" : "FalseNode");
-    nt_node_set_int(nt, pred, "engine_check", 1);
+    nt_pass_flag_set(nt, pred, NT_PF_ENGINE_CHECK);
     int runs_statements = (truth != 0) == (k == NK_IfNode);
     const char *dead = runs_statements ? (k == NK_IfNode ? "subsequent" : "else_clause") : "statements";
     int d = nt_ref(nt, id, dead);
@@ -8687,14 +8687,14 @@ int desugar_engine_branches(Compiler *c) {
   for (int id = 0; id < n0; id++) {
     if ((!nt_is_cond_kind(nt_kind(nt, id))) || in_pat[id]) continue;
     int pred = nt_ref(nt, id, "predicate");
-    if (pred < 0 || nt_int(nt, pred, "engine_check", 0) > 0 || !literal_cond_has_def(nt, id)) continue;
+    if (pred < 0 || nt_pass_flag(nt, pred, NT_PF_ENGINE_CHECK) > 0 || !literal_cond_has_def(nt, id)) continue;
     int truth = literal_truth(nt, pred);
     if (truth < 0) continue;
     pre_nt_record_dead_locals(nt, id, pred);
     int nr = nt_num_refs(nt, pred);
     for (int i = 0; i < nr; i++) engine_blank(nt, nt_ref_at(nt, pred, i));
     nt_node_reset(nt, pred, truth ? "TrueNode" : "FalseNode");
-    nt_node_set_int(nt, pred, "engine_check", 1);
+    nt_pass_flag_set(nt, pred, NT_PF_ENGINE_CHECK);
     changed = 1;
   }
   /* Fold RUBY_ENGINE / RUBY_VERSION / Gem::Version comparisons (including
@@ -8718,7 +8718,7 @@ int desugar_engine_branches(Compiler *c) {
     engine_blank(nt, recv);
     engine_blank(nt, args);
     nt_node_reset(nt, id, truth ? "TrueNode" : "FalseNode");
-    nt_node_set_int(nt, id, "engine_check", 1);
+    nt_pass_flag_set(nt, id, NT_PF_ENGINE_CHECK);
     changed = 1;
   }
   /* Evaluate composite constant predicates in if/unless/ternary/modifier guards
@@ -8728,7 +8728,7 @@ int desugar_engine_branches(Compiler *c) {
     NodeKind k = nt_kind(nt, id);
     if ((!nt_is_cond_kind(k)) || in_pat[id]) continue;
     int pred = nt_ref(nt, id, "predicate");
-    if (pred < 0 || nt_int(nt, pred, "engine_check", 0) > 0) continue;
+    if (pred < 0 || nt_pass_flag(nt, pred, NT_PF_ENGINE_CHECK) > 0) continue;
     int used = 0; SpPreVal v;
     if (!pre_nt_eval(nt, pred, &pctx, !in_bo[id], &v, &used, 0) || !used) continue;
     int truth = sp_pre_val_truthy(&v);
@@ -8736,14 +8736,14 @@ int desugar_engine_branches(Compiler *c) {
     int nr = nt_num_refs(nt, pred);
     for (int i = 0; i < nr; i++) engine_blank(nt, nt_ref_at(nt, pred, i));
     nt_node_reset(nt, pred, truth ? "TrueNode" : "FalseNode");
-    nt_node_set_int(nt, pred, "engine_check", 1);
+    nt_pass_flag_set(nt, pred, NT_PF_ENGINE_CHECK);
     changed = 1;
   }
   for (int id = 0; id < n0; id++) {
     NodeKind k = nt_kind(nt, id);
     if ((!nt_is_cond_kind(k)) || in_pat[id]) continue;
     int pred = nt_ref(nt, id, "predicate");
-    if (pred < 0 || nt_int(nt, pred, "engine_check", 0) <= 0) continue;
+    if (pred < 0 || nt_pass_flag(nt, pred, NT_PF_ENGINE_CHECK) <= 0) continue;
     int runs_statements = (nt_kind(nt, pred) == NK_TrueNode) == (k == NK_IfNode);
     const char *dead = runs_statements ? (k == NK_IfNode ? "subsequent" : "else_clause") : "statements";
     int d = nt_ref(nt, id, dead);
@@ -8762,7 +8762,7 @@ int desugar_engine_branches(Compiler *c) {
     for (int k = 0; k < n - 1; k++) {
       NodeKind sk = nt_kind(nt, st[k]);
       int pred = nt_is_cond_kind(sk) ? nt_ref(nt, st[k], "predicate") : -1;
-      if (pred < 0 || nt_int(nt, pred, "engine_check", 0) <= 0 || (nt_kind(nt, pred) == NK_TrueNode) != (sk == NK_IfNode)) continue;
+      if (pred < 0 || nt_pass_flag(nt, pred, NT_PF_ENGINE_CHECK) <= 0 || (nt_kind(nt, pred) == NK_TrueNode) != (sk == NK_IfNode)) continue;
       int body = nt_ref(nt, st[k], "statements");
       int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
       if (bn == 0 || nt_kind(nt, bb[bn - 1]) != NK_ReturnNode) continue;
@@ -16599,7 +16599,7 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
     for (int j = 0; j < bn; j++) {
       ee_mark_stmt(nt, parent, v, i, id, bb[j], 0,
                    !v[i].extends || v[i].en_seen || ee_extend_form(nt, bb[j], 0) == 2 ||
-                   nt_int(nt, bb[j], "sclass_prepend", 0));
+                   nt_pass_flag(nt, bb[j], NT_PF_SCLASS_PREPEND));
       if (ee_extends_enumerable(nt, bb[j], 0) || ee_hook_extends_enumerable(nt, parent, bb[j], 0)) v[i].en_seen = 1;
       if (ee_sclass_owner(nt, parent, bb[j]) < 0) continue;
       int sn = 0; const int *ss = nt_arr(nt, nt_ref(nt, bb[j], "body"), "body", &sn);
@@ -19256,7 +19256,7 @@ int desugar_concat_builtin_version(Compiler *c) {
   int call = disp_forward_call(nt, "concat", -1, 0);
   nt_node_set_ref(nt, call, "receiver", nt_new_node(nt, "SelfNode"));
   nt_mark_builtin_call(nt, call);
-  nt_node_set_int(nt, call, "desugar_builtin", 1);
+  nt_pass_flag_set(nt, call, NT_PF_DESUGAR_BUILTIN);
   nt_node_set_int(nt, call, "concat_builtin_version", 1);
   int args = nt_ref(nt, call, "arguments"), argc = 0;
   const int *argv = nt_arr(nt, args, "arguments", &argc);
@@ -20048,7 +20048,7 @@ static int enum_own_copy(NodeTable *nt, int bdef, int bi, int id, int in_copy, i
   if (oc < 0) return 0;
   char on[256]; snprintf(on, sizeof on, "__enum_%s__%do", sp_builtin_enum_names[bi], k);
   nt_node_set_str(nt, oc, "name", on);
-  nt_node_set_int(nt, oc, "private_helper", 1);
+  nt_pass_flag_set(nt, oc, NT_PF_PRIVATE_HELPER);
   nt_node_set_int(nt, oc, "enum_site", id);
   nt_node_set_int(nt, oc, "enum_bi", bi);
   nt_node_set_int(nt, oc, "enum_in_copy", in_copy);
@@ -20101,6 +20101,9 @@ static int enum_site_has_bdef(const EnumSiteCtx *x, int bi) {
 }
 static long long enum_site_gdef_int(const EnumSiteCtx *x, int bi, const char *key) {
   return x->from_keep ? nt_int(g_enum_keep, g_enum_keep_g[bi], key, 0) : nt_int(x->nt, x->gdef[bi], key, 0);
+}
+static int enum_site_gdef_flag(const EnumSiteCtx *x, int bi, unsigned flag) {
+  return x->from_keep ? nt_pass_flag(g_enum_keep, g_enum_keep_g[bi], flag) : nt_pass_flag(x->nt, x->gdef[bi], flag);
 }
 /* a fresh copy, in the program's table, of the kept generic (own: the builtins/ one a reopening replaced) */
 static int enum_keep_fresh(Compiler *c, int bi, int own) {
@@ -20189,7 +20192,7 @@ static int enum_site_one(Compiler *c, const EnumSiteCtx *x, int id, int **nbp, i
       nt_node_set_int(nt, id, "enum_copy", rec);
       /* a reopening's method calling its name on an Array (`[1].take_while`
          in its own take_while) takes the builtins/ copy all the same */
-      if (bi < x->nbdef && enum_site_has_bdef(x, bi) && nt_int(nt, rec, "enum_prog_def", 0) &&
+      if (bi < x->nbdef && enum_site_has_bdef(x, bi) && nt_pass_flag(nt, rec, NT_PF_ENUM_PROG_DEF) &&
           !enum_own_copy(nt, enum_site_bdef(c, x, bi), bi, id, in_copy, site_seq[bi]++, &nb, &nbn, &cap)) RET(0);
       RET(1);
     }
@@ -20198,10 +20201,10 @@ static int enum_site_one(Compiler *c, const EnumSiteCtx *x, int id, int **nbp, i
     if (copy < 0) RET(0);
     char cn[256]; snprintf(cn, sizeof cn, "__enum_%s__%d", sp_builtin_enum_names[bi], site_seq[bi]++);
     nt_node_set_str(nt, copy, "name", cn);
-    nt_node_set_int(nt, copy, "private_helper", 1);   /* no Ruby method (comp_scope_is_private_helper) */
+    nt_pass_flag_set(nt, copy, NT_PF_PRIVATE_HELPER);   /* no Ruby method (comp_scope_is_private_helper) */
     nt_node_set_int(nt, copy, "enum_site", id);   /* the call it serves (enum_copy_site) */
     if (bi >= x->nbuiltin) nt_node_set_int(nt, copy, "enum_own_def", 1);   /* a reopening's method (desugar_builtin_enum_calls) */
-    if (enum_site_gdef_int(x, bi, "enum_prog_def")) nt_node_set_int(nt, copy, "enum_prog_def", 1);
+    if (enum_site_gdef_flag(x, bi, NT_PF_ENUM_PROG_DEF)) nt_pass_flag_set(nt, copy, NT_PF_ENUM_PROG_DEF);
     nt_node_set_int(nt, id, "enum_copy", copy);
     /* the calls in the copy are its sites, the walk reaches them below */
     nt_node_set_int(nt, copy, "enum_bi", bi);
@@ -20327,8 +20330,8 @@ int desugar_builtins(Compiler *c) {
             !bi_def_calls_super(nt, d) && bi_def_visibility(nt, bb[k]) == BVIS_PUBLIC) {
           int g = own_enum_generic(nt, &br, d, mn);
           if (g < 0) break;
-          nt_node_set_int(nt, g, "enum_prog_def", 1);
-          if (gdef[dbi] >= 0 && !nt_int(nt, gdef[dbi], "enum_prog_def", 0)) bdef[dbi] = gdef[dbi];
+          nt_pass_flag_set(nt, g, NT_PF_ENUM_PROG_DEF);
+          if (gdef[dbi] >= 0 && !nt_pass_flag(nt, gdef[dbi], NT_PF_ENUM_PROG_DEF)) bdef[dbi] = gdef[dbi];
           gdef[dbi] = g;
           changed = 1;
           continue;
@@ -20378,8 +20381,8 @@ int desugar_builtins(Compiler *c) {
          whose class has its own method of the name keeps that method
          (desugar_builtin_enum_calls, enum_recv_class_owns) */
       if (!nt_int(nt, def, "node_bi", 0)) {
-        nt_node_set_int(nt, def, "enum_prog_def", 1);
-        if (bi >= 0 && bi < nbdef && gdef[bi] >= 0 && !nt_int(nt, gdef[bi], "enum_prog_def", 0)) bdef[bi] = gdef[bi];
+        nt_pass_flag_set(nt, def, NT_PF_ENUM_PROG_DEF);
+        if (bi >= 0 && bi < nbdef && gdef[bi] >= 0 && !nt_pass_flag(nt, gdef[bi], NT_PF_ENUM_PROG_DEF)) bdef[bi] = gdef[bi];
       }
       if (bi >= 0) gdef[bi] = def;
     }
@@ -20431,7 +20434,7 @@ int desugar_builtins(Compiler *c) {
        module_function): only a call on self takes the copy; another call
        raises as the method is not public */
     if (bi_def_visibility(nt, own[k]) != BVIS_PUBLIC) nt_node_set_int(nt, g, "enum_self_only", 1);
-    if (bi_enum_receivers_answer(name)) nt_node_set_int(nt, g, "enum_prog_def", 1);
+    if (bi_enum_receivers_answer(name)) nt_pass_flag_set(nt, g, NT_PF_ENUM_PROG_DEF);
     if (gdef[bi] >= 0) nt_subtree_blank(nt, gdef[bi]);
     gdef[bi] = g;
     changed = 1;
@@ -20514,7 +20517,7 @@ int desugar_builtins(Compiler *c) {
       if (copy < 0) break;
       char cn[256]; snprintf(cn, sizeof cn, "__enum_%s__send", sp_builtin_enum_names[bi]);
       nt_node_set_str(nt, copy, "name", cn);
-      nt_node_set_int(nt, copy, "private_helper", 1);
+      nt_pass_flag_set(nt, copy, NT_PF_PRIVATE_HELPER);
       nt_node_set_int(nt, copy, "enum_bi", bi);
       nt_node_set_int(nt, copy, "enum_in_copy", -1);
       if (bi >= nbuiltin) nt_node_set_int(nt, copy, "enum_own_def", 1);   /* a reopening's method (desugar_builtin_enum_calls) */
@@ -21378,7 +21381,7 @@ int desugar_builtin_splat_forward(Compiler *c) {
       nt_node_set_int(nt, j, "node_file", file);
       /* each arm runs where the call stood, in its frame, once: node_in_place says so to the load record
          (lr_unplaced), which places them there */
-      nt_node_set_int(nt, j, "node_in_place", 1);
+      nt_pass_flag_set(nt, j, NT_PF_NODE_IN_PLACE);
     }
     changed = 1;
   }
@@ -22068,7 +22071,7 @@ int desugar_builtin_enum_calls(Compiler *c) {
        module. The call takes the builtins/ definition's copy (enum_copy_own),
        or keeps the typed emitter when the reopening defines a name
        builtins/ has none of. */
-    if (nt_int(nt, copy, "enum_prog_def", 0) &&
+    if (nt_pass_flag(nt, copy, NT_PF_ENUM_PROG_DEF) &&
         enum_recv_class_owns(c, id, rt, nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : name)) {
       copy = (int)nt_int(nt, id, "enum_copy_own", -1);
       if (copy < 0 || copy >= nt->count) continue;
@@ -22077,7 +22080,7 @@ int desugar_builtin_enum_calls(Compiler *c) {
        their own method of the name take the builtins/ definition's copy, by
        an is_a? test ahead of the reopening's (own_arm) */
     int own_copy = -1, own_arm = 0;
-    if (rt == TY_POLY && nt_int(nt, copy, "enum_prog_def", 0)) {
+    if (rt == TY_POLY && nt_pass_flag(nt, copy, NT_PF_ENUM_PROG_DEF)) {
       own_copy = (int)nt_int(nt, id, "enum_copy_own", -1);
       const char *oq = nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : name;
       for (int k = 0; own_copy >= 0 && own_copy < nt->count && enum_owner_classes[k]; k++)
@@ -22727,7 +22730,7 @@ int desugar_builtin_scalar_defs(Compiler *c) {
     if (seq >= 0) snprintf(cn, sizeof cn, "%s__%d", base, seq);
     else snprintf(cn, sizeof cn, "%s__n%s", base, comp_node_tag(c, id));   /* past the table: the node id, still unique */
     nt_node_set_str(nt, copy, "name", cn);
-    nt_node_set_int(nt, copy, "private_helper", 1);   /* no Ruby method (comp_scope_is_private_helper) */
+    nt_pass_flag_set(nt, copy, NT_PF_PRIVATE_HELPER);   /* no Ruby method (comp_scope_is_private_helper) */
     nt_node_set_int(nt, id, "bx_copy", copy);
     nt_node_set_int(nt, id, "bx_container", bx);
     if (nbn >= cap) { cap *= 2; int *g = (int *)realloc(nb, sizeof(int) * (size_t)cap); if (!g) break; nb = g; }
@@ -23090,7 +23093,7 @@ static const char *bx_cmp_own_class(Compiler *c, int id, int bx, int copy, TyKin
    for good. */
 static int bx_revert_widened(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (!nt_int(nt, id, "bx_done", 0)) return 0;
+  if (!nt_pass_flag(nt, id, NT_PF_BX_DONE)) return 0;
   int bx = (int)nt_int(nt, id, "bx_container", -1);
   int rn; const int *rv = nt_call_args(nt, id, &rn);
   if (!rv || rn < 1 || bx_recv_concrete(bx, infer_type(c, rv[0])) ||
@@ -23099,7 +23102,7 @@ static int bx_revert_widened(Compiler *c, int id) {
   nt_node_set_ref(nt, id, "receiver", rv[0]);
   nt_node_set_ref(nt, id, "arguments", (int)nt_int(nt, id, "bx_args", -1));
   nt_node_set_str(nt, id, "name", nt_str(nt, id, "bx_name"));
-  nt_node_set_int(nt, id, "bx_done", 0);
+  nt_pass_flag_clear(nt, id, NT_PF_BX_DONE);
   nt_node_set_int(nt, id, "bx_copy", -1);
   return 1;
 }
@@ -23261,7 +23264,7 @@ int desugar_builtin_scalar_calls(Compiler *c) {
     /* what the round above puts back if the receiver widens */
     nt_node_set_int(nt, id, "bx_args", args);
     nt_node_set_str(nt, id, "bx_name", name);
-    nt_node_set_int(nt, id, "bx_done", 1);
+    nt_pass_flag_set(nt, id, NT_PF_BX_DONE);
     nt_node_set_ref(nt, id, "arguments", nargs);
     nt_node_set_ref(nt, id, "receiver", -1);
     nt_node_set_str(nt, id, "name", gn);
@@ -23782,7 +23785,7 @@ static int bs_call(BsB *b, int recv, const char *name, const int *args, int n) {
    of the name */
 static int bs_bcall(BsB *b, int recv, const char *name, const int *args, int n) {
   int id = bs_call(b, recv, name, args, n);
-  if (id >= 0) { nt_mark_builtin_call(b->nt, id); nt_node_set_int(b->nt, id, "desugar_builtin", 1); }
+  if (id >= 0) { nt_mark_builtin_call(b->nt, id); nt_pass_flag_set(b->nt, id, NT_PF_DESUGAR_BUILTIN); }
   return id;
 }
 static int bs_stmts(BsB *b, const int *ids, int n) {
@@ -27417,14 +27420,14 @@ static int sc_walk(NodeTable *nt, int node, const char *cls) {
   NodeKind k = nt_kind(nt, node);
   if (k == NK_DefNode || class_def_opens_frame(nt, node) || k == NK_SingletonClassNode)
     return 0;
-  if (k == NK_SelfNode) { nt_node_set_int(nt, node, "sclass_value", 1); return 1; }
+  if (k == NK_SelfNode) { nt_pass_flag_set(nt, node, NT_PF_SCLASS_VALUE); return 1; }
   int changed = 0;
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, node, "name");
     int r = nt_ref(nt, node, "receiver");
     if (r < 0 && sc_self_answer(nm) && nt_ref(nt, node, "block") < 0) {
       int self = fwd_new_node_like(nt, node, "SelfNode");
-      nt_node_set_int(nt, self, "sclass_value", 1);
+      nt_pass_flag_set(nt, self, NT_PF_SCLASS_VALUE);
       nt_set_self_receiver(nt, node, self);
       changed = 1;
       r = self;
@@ -31832,7 +31835,7 @@ static void bare_main_split(Compiler *c, NodeTable *nt, int id) {
   nt_node_set_int(nt, id, "node_file", file);
   comp_stamp_nodes_from(c, base, id);
   /* (each arm runs where the call stood, in its frame, once: node_in_place says so to the load record) */
-  for (int j = base; j < nt->count; j++) nt_node_set_int(nt, j, "node_in_place", 1);
+  for (int j = base; j < nt->count; j++) nt_pass_flag_set(nt, j, NT_PF_NODE_IN_PLACE);
 }
 int desugar_bare_main_split(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -35013,9 +35016,9 @@ static int biv_subclasses(Compiler *c, NodeTable *nt, int n0) {
        methods name them: an inherited writer sets them. Marked only for a
        rewritten def, `class Plain < Array; end` answered [] for
        instance_variables after the reopening's writer ran */
-    if (!nt_int(nt, m, "biv_shared", 0) || !nt_int(nt, head, "biv_shared", 0)) {
-      nt_node_set_int(nt, m, "biv_shared", 1);
-      nt_node_set_int(nt, head, "biv_shared", 1);
+    if (!nt_pass_flag(nt, m, NT_PF_BIV_SHARED) || !nt_pass_flag(nt, head, NT_PF_BIV_SHARED)) {
+      nt_pass_flag_set(nt, m, NT_PF_BIV_SHARED);
+      nt_pass_flag_set(nt, head, NT_PF_BIV_SHARED);
       changed = 1;
     }
     if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
@@ -35038,7 +35041,7 @@ static int biv_subclasses(Compiler *c, NodeTable *nt, int n0) {
       if (d < 0 || nt_kind(nt, d) != NK_DefNode || nt_ref(nt, d, "receiver") >= 0) continue;
       int before = nt->count;
       biv_def(c, nt, d, BIV_TABLE);
-      if (nt->count != before) { changed = 1; nt_node_set_int(nt, m, "biv_shared", 1); nt_node_set_int(nt, head, "biv_shared", 1); }
+      if (nt->count != before) { changed = 1; nt_pass_flag_set(nt, m, NT_PF_BIV_SHARED); nt_pass_flag_set(nt, head, NT_PF_BIV_SHARED); }
     }
     free(nb); free(bs);
     g_biv_only = NULL;

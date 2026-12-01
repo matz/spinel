@@ -24356,7 +24356,7 @@ void cr_collect_calls(Compiler *c, const NodeTable *nt, int id,
     /* a call desugar_builtin_scalar_calls rewrote onto an Integer or Float
        copy still runs nil's method of its name for a receiver that can be
        nil (emit_onum_nil_program_call): NilClass's, or Object's */
-    const char *bxn = nt_int(nt, id, "bx_done", 0) ? nt_str(nt, id, "bx_name") : NULL;
+    const char *bxn = nt_pass_flag(nt, id, NT_PF_BX_DONE) ? nt_str(nt, id, "bx_name") : NULL;
     if (bxn) {
       int nk = comp_core_class(c, CORE_NILCLASS), ok = comp_core_class(c, CORE_OBJECT);
       if ((nk >= 0 && call_target(c, id, nk, bxn, 0, NULL) >= 0) ||

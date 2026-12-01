@@ -2316,7 +2316,7 @@ static void flat_cond(int id, pm_node_t *node, int is_unless) {
     if (truth >= 0) {
       int pid = node_counter++;
       nt_put_kind(out_nt, pid, truth ? NK_TrueNode : NK_FalseNode);
-      emit_int(pid, "engine_check", 1);
+      nt_pass_flag_set(out_nt, pid, NT_PF_ENGINE_CHECK);
       if (g_emit_line)
         emit_int(pid, "node_line", (int)pm_newline_list_line(&g_parser->newline_list, pred->location.start, g_parser->start_line));
       nt_put_ref(out_nt, id, "predicate", pid);

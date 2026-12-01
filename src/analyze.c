@@ -842,7 +842,7 @@ static int cr_live_call_event(CrLive *lv, int s, int id, const char *call, int c
       cr_live_collect(lv, s, p, cls, persist);
     skip = r;
   }
-  else if (rk == NK_SelfNode && cls >= 0 && !nt_int(nt, r, "sclass_value", 0)) {
+  else if (rk == NK_SelfNode && cls >= 0 && !nt_pass_flag(nt, r, NT_PF_SCLASS_VALUE)) {
     /* (a `new` the plan answers with the builtin constructor, as on the constant) */
     if (call && is_new_name(call) && !c->classes[cls].is_struct && comp_cmethod_in_chain(c, cls, "new", NULL) >= 0 &&
         cplan_user_new(c, id, cls) < 0) call = "";
@@ -11146,7 +11146,7 @@ static int hash_brackets_desugar(Compiler *c, int id, int late) {
     nt_node_set_ref(nt, id, "arguments", -1);
     /* Hash[] is laxer about pair shape than Array#to_h: a one-element
        sub-array gives a nil value rather than raising */
-    nt_node_set_int(nt, id, "hash_brackets", 1);
+    nt_pass_flag_set(nt, id, NT_PF_HASH_BRACKETS);
     return 1;
   }
   /* Hash[*args]: the splatted list is the argument list, so whether it
@@ -11168,7 +11168,7 @@ static int hash_brackets_desugar(Compiler *c, int id, int late) {
     nt_node_set_str(nt, id, "name", "to_h");
     nt_node_set_ref(nt, id, "receiver", av0[0]);
     nt_node_set_ref(nt, id, "arguments", -1);
-    nt_node_set_int(nt, id, "hash_brackets", 1);
+    nt_pass_flag_set(nt, id, NT_PF_HASH_BRACKETS);
     return 1;
   }
   /* a splat among them (`Hash[*a, *b]`, `Hash[k, *rest]`) makes the count
@@ -44815,7 +44815,7 @@ static int sd_call(NodeTable *nt, const char *name, int recv, const int *args, i
    name */
 static void sd_builtin(NodeTable *nt, int cl) {
   nt_mark_builtin_call(nt, cl);
-  nt_node_set_int(nt, cl, "desugar_builtin", 1);   /* typed as the builtin alone (infer_call) */
+  nt_pass_flag_set(nt, cl, NT_PF_DESUGAR_BUILTIN);   /* typed as the builtin alone (infer_call) */
 }
 static int sd_bcall(NodeTable *nt, const char *name, int recv, const int *args, int n) {
   int cl = sd_call(nt, name, recv, args, n);
@@ -46370,8 +46370,8 @@ static void split_kwsplat_calls(Compiler *c, int from) {
     /* each branch runs where the call stood, in its frame, once, and so does
        every node of its copy: node_in_place says so to the load record
        (lr_unplaced), which places them there */
-    if (!stmt) nt_node_set_int(nt, call, "node_in_place", 1);
-    for (int j = bare; j < nt->count; j++) nt_node_set_int(nt, j, "node_in_place", 1);
+    if (!stmt) nt_pass_flag_set(nt, call, NT_PF_NODE_IN_PLACE);
+    for (int j = bare; j < nt->count; j++) nt_pass_flag_set(nt, j, NT_PF_NODE_IN_PLACE);
     nt_node_set_int(nt, kh, "kwsplit_full", 1);   /* (the branch runs for a hash that is not empty, or holds another key) */
     nt_node_set_ref(nt, call, "arguments", an);
     nt_node_set_arr(nt, an, "arguments", hargs, n);
@@ -46743,7 +46743,7 @@ int bo_shallow_copy(NodeTable *nt, int id) {
   nd = &nt->nodes[id];
   for (int k = 0; k < 4; k++) if ((nd->posmask >> k) & 1) nt_node_set_int(nt, nc, NT_POS_KEYS[k], nd->pos[k]);
   for (int j = 0; j < nd->ni; j++) nt_node_set_int(nt, nc, nd->i[j].key, nd->i[j].val);
-  nt_node_set_int(nt, nc, "node_in_place", 1);
+  nt_pass_flag_set(nt, nc, NT_PF_NODE_IN_PLACE);
   nd = &nt->nodes[id];
   for (int j = 0; j < nd->nr; j++) nt_node_set_ref(nt, nc, nd->r[j].key, nd->r[j].ref);
   nd = &nt->nodes[id];

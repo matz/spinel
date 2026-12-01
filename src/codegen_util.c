@@ -4545,7 +4545,7 @@ const char *sg_refused_msg(Compiler *c, int def) {
   if (def < 0 || def >= c->nt->count) return NULL;
   if (nt_int(c->nt, def, "sg_needs_self_refused", 0))
     return "singleton method that needs a self, on a receiver that is not one user-class instance";
-  if (nt_int(c->nt, def, "sg_untraced_refused", 0))
+  if (nt_pass_flag(c->nt, def, NT_PF_SG_UNTRACED_REFUSED))
     return "singleton method on a receiver spinel cannot trace to one `new` of a user class or Object "
            "(a String, an Array, a parameter, a value read out of a collection, a class held in a variable): "
            "no call on it would reach the method";

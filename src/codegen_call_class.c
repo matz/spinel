@@ -6896,7 +6896,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   if (argc == 0 && (recv < 0 ? is_class_name_name(name) :
       (is_name_reader(name) &&
        nt_kind(nt, recv) == NK_SelfNode &&
-       !nt_int(nt, recv, "sclass_value", 0)))) {   /* a singleton class's is its own */
+       !nt_pass_flag(nt, recv, NT_PF_SCLASS_VALUE)))) {   /* a singleton class's is its own */
     Scope *encl = comp_scope_of(c, id);
     if (encl && encl->is_cmethod && encl->class_id >= 0 &&
         call_target(c, id, encl->class_id, name, CT_CMETHOD, NULL) < 0) {

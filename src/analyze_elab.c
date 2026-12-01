@@ -2434,7 +2434,7 @@ static void lr_def(ElabRec *x, int def, int fc, int fs, int bvis, int may) {
      subclass's `[]=`): no program def of the name gives it a visibility, and
      the builtin's, which the alias kept (lr_method asks it, lr_original_vis), is public where
      the record cannot say */
-  if (fwd && nt_int(nt, st[0], "builtin_only", 0)) bvis = BVIS_PUBLIC;
+  if (fwd && nt_pass_flag(nt, st[0], NT_PF_BUILTIN_ONLY)) bvis = BVIS_PUBLIC;
   lr_method(x, cls, sg, nt_str(nt, def, "name"), def, LR_DEF, bvis, may, fwd);
 }
 
@@ -2759,7 +2759,7 @@ int elab_mix_on_singleton(int kind) { return kind == LR_EXTEND || kind == LR_SG_
    desugar_singleton_class_mixin makes of one (singleton_class.prepend M,
    class << K; prepend M), whichever frame it now stands in. */
 static LrMixKind lr_mix_kind(const NodeTable *nt, int node, const char *nm, int sg) {
-  int marked = (int)nt_int(nt, node, "sclass_prepend", 0), pre = is_prepend_name(nm) || marked;
+  int marked = (int)nt_pass_flag(nt, node, NT_PF_SCLASS_PREPEND), pre = is_prepend_name(nm) || marked;
   if (sg || marked) return pre ? LR_SG_PREPEND : LR_EXTEND;
   return is_include_name(nm) ? LR_INCLUDE : pre ? LR_PREPEND : LR_EXTEND;
 }
@@ -5308,7 +5308,7 @@ static int lr_runs_defining(Compiler *c, int cls, int sg, const char *name, Load
    may do (LR_OPAQUE_*) */
 static int lr_opaque_call(Compiler *c, int node, int cls, int sg) {
   const NodeTable *nt = c->nt;
-  if (nt_int(nt, node, "event_hook", 0)) return 0;   /* (the call of a hook the record fires: it asked for it) */
+  if (nt_pass_flag(nt, node, NT_PF_EVENT_HOOK)) return 0;   /* (the call of a hook the record fires: it asked for it) */
   const char *nm = nt_str(nt, node, "name");
   int recv = nt_ref(nt, node, "receiver");
   LoadPoint p = elab_point_of(c, node);
@@ -6285,7 +6285,7 @@ static void lr_body_hook(Compiler *c, const int *par, int def, int cls, int sg) 
   int *out = malloc(sizeof(int) * (size_t)(bn + 1 + tail));
   if (!out || recv < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   int call = lr_hook_call(c, def, recv, hook, 0, nt_str(nt, def, "name"));
-  nt_node_set_int(nt, call, "event_hook", 1);
+  nt_pass_flag_set(nt, call, NT_PF_EVENT_HOOK);
   nt_node_set_int(nt, call, "body_hook", 1);
   nt_node_set_int(nt, def, "body_hook", 1);
   memcpy(out, bb, sizeof(int) * (size_t)(j + 1));
@@ -10565,7 +10565,7 @@ static int lr_rta_const(LrRta *t, int node) {
 static int lr_rta_self(const LrRta *t, int id) {
   const NodeTable *nt = t->c->nt;
   int recv = nt_ref(nt, id, "receiver");
-  if (recv >= 0 && (nt_kind(nt, recv) != NK_SelfNode || nt_int(nt, recv, "sclass_value", 0))) return LR_UNKNOWN_CLASS;
+  if (recv >= 0 && (nt_kind(nt, recv) != NK_SelfNode || nt_pass_flag(nt, recv, NT_PF_SCLASS_VALUE))) return LR_UNKNOWN_CLASS;
   const LrStmt *s = lr_stmt_of(t->r, id);
   if (!s || s->region < 0 || s->frame < 0 || s->up != s->frame) return LR_UNKNOWN_CLASS;
   int f = t->r->st[s->frame].node;
@@ -12525,7 +12525,7 @@ static int lr_unplaced(Compiler *c, int node) {
   char how = 0; int a = 0, k = 0; unsigned pass = 0;
   int made = nt_origin(c->nt, node, &how, &a, &pass, &k) >= 0;
   return nt_int(c->nt, node, "node_bi", 0) ||
-         (made && !nt_int(c->nt, node, "node_in_place", 0) && !nt_int(c->nt, node, "node_eval", 0));
+         (made && !nt_pass_flag(c->nt, node, NT_PF_NODE_IN_PLACE) && !nt_int(c->nt, node, "node_eval", 0));
 }
 
 /* May what the record cannot order supply `name` on cls's chain (its
@@ -13912,7 +13912,7 @@ static void lr_fire_inherited(Compiler *c, int node) {
   if (!out || recv < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   int call = lr_hook_call(c, node, recv, "inherited", lr_made(nt, node, "SelfNode"), NULL);
   nt_node_set_int(nt, call, "class_recv", 1);   /* (a superclass is a class: the receiver is proven one) */
-  nt_node_set_int(nt, call, "event_hook", 1);
+  nt_pass_flag_set(nt, call, NT_PF_EVENT_HOOK);
   out[0] = call;
   if (bn) memcpy(out + 1, bv, sizeof(int) * (size_t)bn);
   nt_node_set_arr(nt, body, "body", out, bn + 1);
@@ -14474,7 +14474,7 @@ static void lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Lo
   if (!splice) {
     int call = lr_hook_call(c, node, nt_clone_subtree(nt, v->arg), v->name, base, NULL);
     nt_node_set_int(nt, call, "class_recv", 1);   /* (a module is a class value: the receiver is proven one) */
-    nt_node_set_int(nt, call, "event_hook", 1);
+    nt_pass_flag_set(nt, call, NT_PF_EVENT_HOOK);
     int *ids = sp_xmalloc(sizeof(int));
     ids[0] = call;
     lr_span_add(out, ids, 1, NULL, NULL);
@@ -14604,7 +14604,7 @@ int elab_fire_after(Compiler *c, int list, int j) {
         nt_node_set_int(nt, calls[n], "self_call", 1);
         nt_set_ignore_visibility(nt, calls[n], 1);
       }
-      nt_node_set_int(nt, calls[n++], "event_hook", 1);
+      nt_pass_flag_set(nt, calls[n++], NT_PF_EVENT_HOOK);
     }
   }
   for (int i = first; i < r->nev; i++) free(r->ev[i].name);

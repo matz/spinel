@@ -130,6 +130,7 @@ void an_nil_facts(Compiler *c);
 void an_raise_facts(Compiler *c);
 int an_expr_may_raise(Compiler *c, int id);
 int an_begin_elides_setjmp(const Compiler *c, int id);
+int an_begin_else_dead(Compiler *c, int id);   /* analyze_infer.c: the body ends in a raise, so the else never runs */
 int an_rescue_mod_elides_setjmp(const Compiler *c, int id);
 int an_rescue_elided(const Compiler *c, int id);
 int an_subtree_has_local_jump(const NodeTable *nt, int id);

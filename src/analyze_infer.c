@@ -11153,6 +11153,16 @@ int an_call_raises(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   return an_call_diverges(c, id) && is_raise_alias(nt_str(nt, nt_paren_single(nt, id), "name"));
 }
+/* Does begin id's body end in a call that raises (an_call_raises)? Its
+   else clause never runs then: the begin's value is its rescue clauses'
+   alone, and the else gives none. */
+int an_begin_else_dead(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int body = nt_ref(nt, id, "statements");
+  if (body < 0 || nt_ref(nt, id, "rescue_clause") < 0) return 0;
+  int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
+  return bn > 0 && bs && an_call_raises(c, bs[bn - 1]);
+}
 /* Whether call `w`, named `wn`, can run a method the program defines: a
    receiverless call (or one on self) when some user method has the name; a
    user object whose class chain defines it; a class or module whose chain
@@ -13436,11 +13446,9 @@ TyKind infer_uncached(Compiler *c, int id) {
     }
     TyKind body_t = r;
     /* a body whose last statement is a bare raise diverges: the begin's value
-       comes from the rescue arms alone, so their type must not widen (#2739) */
-    if (body >= 0 && nt_ref(nt, id, "rescue_clause") >= 0) {
-      int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
-      if (bn > 0 && bs && an_call_raises(c, bs[bn - 1])) r = TY_VOID;
-    }
+       comes from the rescue arms alone, so their type must not widen (#2739),
+       and an else never runs (an_begin_else_dead) */
+    if (an_begin_else_dead(c, id)) r = TY_VOID;
     /* An empty container body reads UNKNOWN for want of an element type, not
        because it diverges. Left as "no value" the begin took the handler's
        type alone, and the array pointer went into an sp_int slot (#3496).

@@ -2263,6 +2263,7 @@ typedef struct {
     int *prm;
     unsigned rb_ver;
     int rb_scan;
+    int poly_else;   /* active emit_ie_poly fallback call_id + 1, or 0 */
     int cap;
   } ie_map;
   /* cplan_block_value_ignored's answers (call_plan.c): their number, which

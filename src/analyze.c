@@ -4492,7 +4492,7 @@ static int ie_self_call_names(Compiler *c, int node, const char **names, int *no
     int r = nt_ref(nt, node, "receiver");
     const char *nm = nt_str(nt, node, "name");
     int self_call = r < 0 || nt_kind(nt, r) == NK_SelfNode;
-    if (nm && self_call && !ie_kernel_global(nm)) {
+    if (nm && self_call) {
       int seen = 0;
       for (int i = 0; i < n; i++) if (sp_streq(names[i], nm)) seen = 1;
       if (!seen && n < max) { if (nodes) nodes[n] = node; names[n++] = nm; }
@@ -4561,6 +4561,7 @@ int ie_poly_self_classes(Compiler *c, int call, const char *name, int body, int 
   nn = ie_self_call_names(c, ie_body_params(c, body), names, nodes, nn, 64);
   if (nn == 64) return 0;
   int ask[64], nask = 0;
+  int kask[64], nkask = 0;
   for (int i = 0; i < nn; i++) {
     /* (a top-level def or a module the top level includes answers the call, or main's own method does where the call
        runs on main: either way the name tells nothing of the receiver's class) */
@@ -4568,36 +4569,52 @@ int ie_poly_self_classes(Compiler *c, int call, const char *name, int body, int 
     if (call_target(c, nodes[i], -1, names[i], CT_TOP, &tl) >= 0 || tl.kind == ML_SINGLETON || tl.kind == ML_OBJECT ||
         cplan_object_include_method(c, names[i]) >= 0)
       continue;
+    int kg = ie_kernel_global(names[i]);
     for (int k = 0; k < c->nclasses; k++) {
-      if (ie_poly_class_ok(c, k) && call_answers(c, nodes[i], k, names[i], 0, NULL)) { ask[nask++] = i; break; }
+      if (ie_poly_class_ok(c, k) && call_answers(c, nodes[i], k, names[i], 0, NULL)) {
+        if (kg) kask[nkask++] = i; else ask[nask++] = i;
+        break;
+      }
     }
   }
-  /* A body that makes no such call but reads or writes ivars on its self
-   (`object.instance_exec { @content = block }`, Phlex's SGML.new) runs on
-   the classes the receiver can be, where the analysis bounds them
-   (poly_recv_classes): a write gives a class the ivar it did not own. Else
-   on the classes that own every one of them. */
+  /* A body that makes no non-Kernel self call may still call a Kernel method
+     overridden by a reachable class (nkask > 0), or read/write ivars on its
+     self (`object.instance_exec { @content = block }`). In either case set
+     *need = name so emit_ie_poly retains the non-object / Kernel fallback arm
+     for receivers whose class does not override the Kernel method. */
   const char *ivs[64]; int niv = 0;
   if (nask == 0) {
     niv = ie_ivar_names(c, body, ivs, 0, 64);
     niv = ie_ivar_names(c, ie_body_params(c, body), ivs, niv, 64);
-    if (niv == 0 || niv == 64) return 0;
+    if (niv == 64) return 0;
+    if (nkask == 0 && niv == 0) return 0;
     if (need) *need = name;
   }
   else if (need) *need = names[ask[0]];
   int n = 0, nrc = 0;
   const int *rc = nask == 0 ? poly_recv_classes(c, call, &nrc) : NULL;
   if (rc) {
-    for (int i = 0; i < nrc && n < max; i++)
-      if (ie_poly_class_ok(c, rc[i]) && call_target(c, call, rc[i], name, CT_METHODS, NULL) < 0) out[n++] = rc[i];
+    for (int i = 0; i < nrc && n < max; i++) {
+      if (!ie_poly_class_ok(c, rc[i]) || call_target(c, call, rc[i], name, CT_METHODS, NULL) >= 0) continue;
+      if (niv > 0) { out[n++] = rc[i]; continue; }
+      for (int j = 0; j < nkask; j++)
+        if (call_answers(c, nodes[kask[j]], rc[i], names[kask[j]], 0, NULL)) { out[n++] = rc[i]; break; }
+    }
     return n;
   }
   for (int k = 0; k < c->nclasses && n < max; k++) {
     if (!ie_poly_class_ok(c, k) || call_target(c, call, k, name, CT_METHODS, NULL) >= 0) continue;
-    int all = 1;
-    for (int i = 0; i < nask && all; i++) all = call_answers(c, nodes[ask[i]], k, names[ask[i]], 0, NULL);
-    for (int i = 0; i < niv && all; i++) all = comp_ivar_index(&c->classes[k], ivs[i]) >= 0;
-    if (all) out[n++] = k;
+    int ok = 1;
+    if (nask > 0) {
+      for (int i = 0; i < nask && ok; i++) ok = call_answers(c, nodes[ask[i]], k, names[ask[i]], 0, NULL);
+    } else {
+      int kmatch = 0;
+      for (int i = 0; i < nkask && !kmatch; i++) kmatch = call_answers(c, nodes[kask[i]], k, names[kask[i]], 0, NULL);
+      int imatch = niv > 0;
+      for (int i = 0; i < niv && imatch; i++) imatch = comp_ivar_index(&c->classes[k], ivs[i]) >= 0;
+      ok = kmatch || imatch;
+    }
+    if (ok) out[n++] = k;
   }
   return n;
 }
@@ -4608,12 +4625,13 @@ static int ie_poly_mark(Compiler *c, int id, TyKind rt) {
   int blk = nt_ref(nt, id, "block");
   if (rt != TY_POLY || !nm || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !is_instance_eval_family(nm)) return -1;
   int k[2];
-  int n = ie_poly_self_classes(c, id, nm, nt_ref(nt, blk, "body"), k, 2, NULL);
+  const char *need = NULL;
+  int n = ie_poly_self_classes(c, id, nm, nt_ref(nt, blk, "body"), k, 2, &need);
   /* One class only when the receiver can be nothing else: a builtin value,
-     or any value where the analysis does not bound it (poly_recv_builtin),
-     takes the non-object arm, and the classes are then a guess. Else self is
-     still rebound, to each class or none. */
-  return n == 1 && !poly_recv_builtin(c, id) ? k[0] : -2 - id;
+     any value where the analysis does not bound it (poly_recv_builtin), or a
+     body with only Kernel/ivar triggers (need == nm, where other classes run
+     the fallback arm) keeps self rebound to the boxed receiver. */
+  return n == 1 && need != nm && !poly_recv_builtin(c, id) ? k[0] : -2 - id;
 }
 /* The class an instance_eval/exec call's block runs on, for a receiver typed rt: its object's class, else the poly
    receiver's (ie_poly_mark). A module's object names none: no value is an instance of a module, and the self of a
@@ -6210,7 +6228,7 @@ int *ie_body_retype(Compiler *c, int body, int cls) {
      rather than decline, or the body keeps the analysis's self class */
   if (body < 0 || !c->ie_map.cls) return NULL;
   ie_map_fit(c);
-  if (c->ie_map.cls[body] == cls) return NULL;
+  if (c->ie_map.cls[body] == cls && !c->ie_map.poly_else) return NULL;
   int *snap = sp_xmalloc(sizeof(int) * (2 * (size_t)n + 1));
   snap[0] = n;
   for (int i = 0; i < n; i++) { snap[1 + i] = (int)comp_ntype_settled(c, i); snap[1 + n + i] = c->ie_map.cls[i]; }
@@ -6235,6 +6253,7 @@ int ie_poly_classes_at(Compiler *c, int node, int *out, int max) {
   int v = ie_class_of(c, node);
   if (v >= -1) return 0;
   int call = -2 - v;
+  if (c->ie_map.poly_else == call + 1) return 0;
   int blk = nt_ref(c->nt, call, "block");
   return ie_poly_self_classes(c, call, nt_str(c->nt, call, "name"), nt_ref(c->nt, blk, "body"), out, max, NULL);
 }

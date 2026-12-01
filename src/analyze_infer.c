@@ -7365,8 +7365,8 @@ static int infer_receiverless_call(Compiler *c, int id, const NodeTable *nt, con
   /* implicit-self call inside an instance method */
   if (recv < 0 && !kernel) {
     Scope *self = comp_scope_of(c, id);
-    /* (not a block an instance_exec runs on a boxed self, whose candidates answer below) */
-    if (self->class_id >= 0 && ie_class_of(c, id) == -1) {
+    /* (not a block an instance_exec runs on a boxed or rebound non-object self, whose candidates answer below) */
+    if (self->class_id >= 0 && ie_class_of(c, id) == -1 && !ie_rebound_node(c, id)) {
       /* inside a class method self is the class, so its class methods come
          first, as comp_self_call_mi and the inline splice resolve the call:
          an instance method or reader of the same name stood in for
@@ -7492,7 +7492,15 @@ static int infer_receiverless_call(Compiler *c, int id, const NodeTable *nt, con
       else continue;
       pr = pr == TY_UNKNOWN ? t : ty_unify(pr, t);
     }
-    if (pr != TY_UNKNOWN) { *out = pr; return 1; }
+    if (pr != TY_UNKNOWN) {
+      /* For a Kernel method overridden by one or more candidate classes (e.g.
+         format on Inner beside Kernel#format on nil/Other), unify with Kernel's
+         return type so the poly instance_eval slot holds both arms. */
+      TyKind kr = TY_UNKNOWN;
+      if (ie_kernel_global(name) && infer_kernel_bare(c, id, nt, name, argc, argv, &kr) && kr != TY_UNKNOWN)
+        pr = ty_unify(pr, kr);
+      *out = pr; return 1;
+    }
   }
   if (infer_kernel_conv_recv(c, id, nt, name, recv, argc, argv, out)) return 1;
 
@@ -12405,8 +12413,10 @@ static TyKind infer_super(Compiler *c, int id) {
 static int ie_poly_ivar_ty(Compiler *c, int id, const char *nm, int read, TyKind *out) {
   int v = ie_class_of(c, id);
   if (v >= -1) return 0;
+  int call = -2 - v;
+  if (read && c->ie_map.poly_else == call + 1) { *out = TY_NIL; return 1; }
   int pk[64], npk = ie_poly_classes_at(c, id, pk, 64);
-  TyKind pr = read && npk > 0 && poly_recv_builtin(c, -2 - v) ? TY_NIL : TY_UNKNOWN;
+  TyKind pr = read && npk > 0 && poly_recv_builtin(c, call) ? TY_NIL : TY_UNKNOWN;
   for (int i = 0; i < npk; i++) {
     ClassInfo *pci = &c->classes[pk[i]];
     int piv = comp_ivar_index(pci, nm);

@@ -810,7 +810,7 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       }
       int wrap = ie_body_has_break_next(c, bbody);
       CgLoopState sv_loop = g_cg.loop;
-      Buf *sv_pre = g_pre; int sv_indent = g_indent;
+      CgPre sv_pre = { g_pre, g_indent };
       char result[32];
       if (wrap) {
         snprintf(result, sizeof result, "_t%d", rv);
@@ -824,7 +824,7 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         g_ie_next_var = g_loop_break_var = scalar ? result : NULL;
         g_ie_res_poly = rr.kind == RK_BOXED; g_ie_next_ty = res; g_ie_next_oint = 0;
         g_brk_ser_var = NULL;
-        g_pre = b; g_indent = 0;
+        sv_pre = cg_pre_enter(b, 0);
         buf_puts(b, "do { ");
       }
       for (int k = 0; k < bn - 1; k++) emit_stmt(c, bb[k], b, 0);
@@ -868,7 +868,7 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       if (wrap) {
         buf_puts(b, "} while (0); ");
         cg_loop_leave(sv_loop);
-        g_pre = sv_pre; g_indent = sv_indent;
+        cg_pre_leave(sv_pre);
       }
       buf_printf(b, "sp_File_close(_t%d); ", tf);
       /* The value of the whole statement-expression has to fit the slot the

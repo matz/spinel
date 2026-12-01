@@ -17097,8 +17097,8 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       }
       if (kp) buf_printf(pb, "  sp_RbVal lv_%s = _key; (void)lv_%s;\n", rename_local(kp), rename_local(kp));
       if (hblk != nt_ref(nt, id, "block")) emit_dproc_block_locals(c, hblk, hp, kp, pb);
-      Buf *sv_pre = g_pre; int sv_ind = g_indent; const char *sv_self = g_self;
-      g_pre = pb; g_indent = 1;
+      const char *sv_self = g_self;
+      CgPre sv_pre = cg_pre_enter(pb, 1);
       ahead_body_enter(c);
       int bn = 0; const int *bb = hbody >= 0 ? nt_arr(nt, hbody, "body", &bn) : NULL;
       /* a `next <v>` answers the missing key: the body writes a slot the
@@ -17126,7 +17126,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         free(vexpr.p);
       }
       ahead_body_leave(c);
-      g_pre = sv_pre; g_indent = sv_ind; g_self = sv_self;
+      cg_pre_leave(sv_pre); g_self = sv_self;
       buf_puts(pb, "}\n");
       buf_drain_to(&dproc_buf, &g_procs);
       if (dp_self) buf_printf(b, "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, (void *)self)", dn);
@@ -31058,12 +31058,10 @@ static int emit_call_env_box_read(Compiler *c, int id, Buf *b) {
      (emitted_nomethod_token, the slot coercion that follows a raise) stays
      at the front, as it was before the read through ENV existed. */
   if (plain) {
-    Buf ob; memset(&ob, 0, sizeof ob);
-    Buf *sv_pre = g_pre; Buf opre; memset(&opre, 0, sizeof opre);
-    int sv_ind = g_indent;
-    g_pre = &opre; g_indent = 0;
+    Buf ob = {0}, opre = {0};
+    CgPre sv_pre = cg_pre_enter(&opre, 0);
     emit_call(c, id, &ob);
-    g_pre = sv_pre; g_indent = sv_ind;
+    cg_pre_leave(sv_pre);
     int raise_only = (!opre.p || !*opre.p) && ob.p && strncmp(past_open_parens(ob.p), "sp_raise", 8) == 0;
     if (raise_only) {
       buf_puts(b, ob.p);

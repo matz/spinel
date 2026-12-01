@@ -92,11 +92,8 @@ ArmCtx g_arm = { -1, -1, 0, -1, -1, -1, -1, NULL, NULL, NULL, 0, NULL, NULL, -1 
 static int  argov_node0[2 * MAX_ARG_OVERRIDE];
 static char argov_text0[2 * MAX_ARG_OVERRIDE][ARGOV_TEXT_LEN];
 static unsigned char argov_flag0[2 * MAX_ARG_OVERRIDE];
-int  *g_argov_node = argov_node0;
-char (*g_argov_text)[ARGOV_TEXT_LEN] = argov_text0;
-unsigned char *g_argov_flag = argov_flag0;   /* per slot flags (ARGOV_OINT: the bound text is an sp_oint / sp_ofloat, view_bind_o) */
+CgArgovState g_argov = { argov_node0, argov_text0, argov_flag0, 0 };
 static int g_argov_cap = 2 * MAX_ARG_OVERRIDE;
-int  g_n_argov = 0;
 /* See codegen_internal.h. */
 void argov_reserve(void) {
   if (g_n_argov + 1 + MAX_ARG_OVERRIDE <= g_argov_cap) return;

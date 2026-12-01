@@ -671,6 +671,15 @@ static inline void cg_loop_leave(CgLoopState sv) { g_cg.loop = sv; }
 #define g_self                             (g_cg.self.self)
 #define g_self_deref                       (g_cg.self.self_deref)
 #define g_emitting_class_id                (g_cg.self.emitting_class_id)
+typedef struct { const char *self, *deref; int cls; } CgSelfBind;
+static inline CgSelfBind cg_self_bind(const char *self, const char *deref, int cls) {
+  CgSelfBind s = { g_self, g_self_deref, g_emitting_class_id };
+  g_self = self; g_self_deref = deref; g_emitting_class_id = cls;
+  return s;
+}
+static inline void cg_self_unbind(CgSelfBind s) {
+  g_self = s.self; g_self_deref = s.deref; g_emitting_class_id = s.cls;
+}
 #define g_class_body_id                    (g_cg.self.class_body_id)
 #define g_ie_class_id                      (g_cg.self.ie_class_id)
 #define g_ie_rself_on                      (g_cg.self.ie_rself_on)
@@ -757,13 +766,7 @@ int call_targets_yielding_method(Compiler *c, int id);   /* codegen_iter.c */
    MAX_ARG_OVERRIDE and falls back when there is none; the table always
    holds that many past its fill (argov_reserve). */
 #define MAX_ARG_OVERRIDE 64
-extern int  *g_argov_node;
-/* The text a bound node is written as (view_bind), per slot. A class name in it (the
-   receiver cast of a poly arm, "((sp_<Class> *)_t0.v.p)") made 32 bytes too few for a
-   name of 15 characters or more, and the vsnprintf cut the text short without a word:
-   the C did not build (#7604). view_bind checks the length now. */
 #define ARGOV_TEXT_LEN 160
-extern char (*g_argov_text)[ARGOV_TEXT_LEN];
 /* Per slot: ARGOV_OINT, the bound text is an oint (view_bind_o); ARGOV_RAN,
    it is a temp the binder assigned before the binding is read
    (view_bind_temp; view_ran_first asks it); ARGOV_HELD, that temp is rooted
@@ -773,9 +776,18 @@ extern char (*g_argov_text)[ARGOV_TEXT_LEN];
 #define ARGOV_RAN  2u
 #define ARGOV_HELD 4u
 #define ARGOV_HANDLE 8u
-extern unsigned char *g_argov_flag;
+typedef struct {
+  int *node;
+  char (*text)[ARGOV_TEXT_LEN];
+  unsigned char *flag;
+  int n;
+} CgArgovState;
+extern CgArgovState g_argov;
+#define g_argov_node (g_argov.node)
+#define g_argov_text (g_argov.text)
+#define g_argov_flag (g_argov.flag)
+#define g_n_argov    (g_argov.n)
 int view_bind_o(int node, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
-extern int  g_n_argov;
 /* Room for one more override whatever the fill, for a site that must run
    every argument of a call ahead of it, however many there are
    (emit_args_run and its kin): the table grows, keeping
@@ -1035,14 +1047,18 @@ int ie_nil_ivar_read(Compiler *c, int node);
    retry target (just before `sp_exc_top++`). NULL otherwise. */
 /* Redo label stack: each enclosing loop that contains a `redo` pushes a fresh
    C label id; a RedoNode emits `goto _redo_<top>` to re-run the current
-   iteration without re-testing the guard or advancing the iterator. */
-extern int g_redo_stack[64];
-/* A redo label the next emit_stmts of a block body places after the body's
-   setup (its locals' reset and block_param_rebind_len's statements); 0 when
-   none is pending. */
-extern int g_redo_pending;
-/* The body whose own `redo`s each label serves (subtree_owns_redo). */
-extern int g_redo_owner[64];
+   iteration without re-testing the guard or advancing the iterator.
+   `pending` is a redo label the next emit_stmts of a block body places after
+   its setup (0 when none is pending); `owner` is the body each label serves. */
+typedef struct {
+  int stack[64];
+  int owner[64];
+  int pending;
+} CgRedoState;
+extern CgRedoState g_redo;
+#define g_redo_stack   (g_redo.stack)
+#define g_redo_owner   (g_redo.owner)
+#define g_redo_pending (g_redo.pending)
 int redo_label_push(int owner);
 void emit_redo_transfer(Buf *b);
 int subtree_owns_redo(const NodeTable *nt, int body, int redo);
@@ -1055,7 +1071,11 @@ int block_param_rebind_len(const NodeTable *nt, int body);
    receiver node, the temp holding the box, and whether the emitter ran the
    loop on the box itself (emit_array_filter_loop), so nothing is written
    back from the poly copy. */
-extern int g_face_live_recv, g_face_live_box, g_face_live_used;
+typedef struct { int recv, box, used; } CgFaceLive;
+extern CgFaceLive g_face_live;
+#define g_face_live_recv (g_face_live.recv)
+#define g_face_live_box  (g_face_live.box)
+#define g_face_live_used (g_face_live.used)
 /* When set, tail positions assign to this var instead of `return`ing
    (used to give a begin/rescue a value). */
 /* When g_result_var is set, whether that result slot is poly (so a scalar
@@ -1234,9 +1254,12 @@ void unit_file_key(const NodeTable *nt, int node, char *out, size_t sz);
 
 /* Static regex-literal table: each distinct (source, flags) pair compiles once
    to an sp_re_pat_<i> global initialized in sp_tu_init(). */
-extern char **g_re_src;
-extern int *g_re_flg;
-extern int g_re_count, g_re_cap;
+typedef struct { char **src; int *flg; int count, cap; } CgRegexTable;
+extern CgRegexTable g_re;
+#define g_re_src   (g_re.src)
+#define g_re_flg   (g_re.flg)
+#define g_re_count (g_re.count)
+#define g_re_cap   (g_re.cap)
 
 
 /* A set of local names (borrowed pointers into the node table). */
@@ -1330,7 +1353,10 @@ static inline void cg_prog_flags_reset(void) {
    call here. Its plain form enters the runtime through the `_own` wrapper,
    and a block form (emit_gsub_block_expr) answers with the C local that
    says whether its loop found a match. */
-extern int g_sub_bang_id, g_sub_bang_tm;
+typedef struct { int id, tm; } CgSubBang;
+extern CgSubBang g_sub_bang;
+#define g_sub_bang_id (g_sub_bang.id)
+#define g_sub_bang_tm (g_sub_bang.tm)
 extern int g_stmt_cur;         /* codegen_stmt.c: the statement being emitted */
 /* #9222: the program polls for a delivered signal at its safe points (a
    method on a call cycle, a loop that may not end or that no loop of its
@@ -2011,15 +2037,20 @@ int refusals_go_on(void);          /* 1: a check that can go on past a refusal (
    is ND_BLOCK_PROC when it became a function of its own (a proc, a fiber
    or thread body), else it was spliced in place. */
 enum { ND_NONE = 0, ND_DIRECT, ND_SWITCH, ND_BOXED, ND_BLOCK_PROC };
-extern unsigned char *g_ndecide;
-extern int g_ndecide_cap;
-extern int g_nd_call_id;    /* the CallNode being emitted, for emitters without the id */
+typedef struct {
+  unsigned char *decide;
+  int decide_cap;
+  char **target;
+  int target_cap;
+  int call_id;
+} CgNdState;
+extern CgNdState g_nd;
+#define g_ndecide      (g_nd.decide)
+#define g_ndecide_cap  (g_nd.decide_cap)
+#define g_ndtarget     (g_nd.target)
+#define g_ndtarget_cap (g_nd.target_cap)
+#define g_nd_call_id   (g_nd.call_id)
 void nd_stamp(int id, int kind);
-/* The def a call bound to (--emit-types, #4557): `mi` the callee scope,
-   `owner_ci` its class or -1 for a top-level def; `add` appends a switch arm
-   (deduplicated) where 0 records the one direct target. */
-extern char **g_ndtarget;
-extern int g_ndtarget_cap;
 void nd_callee(Compiler *c, int id, int mi, int owner_ci, int add);
 int cmethod_sibling_answers_nil(Compiler *c, int call, int cid, const char *nm);
 /* --plan-check: a user-method binding codegen made at node id (nd_callee
@@ -2044,20 +2075,29 @@ void inline_splice_depth_reset(int d);
 typedef struct { const char *file; int line; const char *msg; } SpDiag;
 extern SpDiag *g_diags;
 extern int g_ndiags;
-extern jmp_buf g_unsup_recover;    /* per-unit recovery point, armed by the driver */
-extern int g_unsup_armed;          /* nonzero while a recovery point is live */
-extern int g_unsup_quiet;          /* record a refusal without printing it (codegen.c decides) */
+typedef struct {
+  jmp_buf recover;     /* per-unit recovery point, armed by the driver */
+  int armed;           /* nonzero while a recovery point is live */
+  int quiet;           /* record a refusal without printing it (codegen.c decides) */
+  int probe;           /* silent emittability probe (drop a dynamic-send arm) */
+  int deferred_diags;  /* the refusals a deferral took (codegen_util.c) */
+  int stmt_deferrals;  /* refusals emit_stmt_or_defer turned into a raise in place */
+} CgUnsupState;
+extern CgUnsupState g_unsup;
+#define g_unsup_recover  (g_unsup.recover)
+#define g_unsup_armed    (g_unsup.armed)
+#define g_unsup_quiet    (g_unsup.quiet)
+#define g_unsup_probe    (g_unsup.probe)
+#define g_deferred_diags (g_unsup.deferred_diags)
+#define g_stmt_deferrals (g_unsup.stmt_deferrals)
 int defer_refusals(void);
 /* ...for one node: the switch, or its file's `# spinel: defer-refusals` */
 int defer_refusals_at(const Compiler *c, int node);
-extern int g_deferred_diags;   /* the refusals a deferral took (codegen_util.c) */
 int time_parse_refusal(Compiler *c, int id, char *msg, size_t cap);
 /* the refusal of a define_method in a method's body handed a parameter of
    that method as its body (codegen.c), or NULL */
 const char *define_method_param_body_refusal(Compiler *c, int id);
 int emit_stmt_or_defer(Compiler *c, int st, Buf *b, int indent);
-extern int g_stmt_deferrals;       /* refusals emit_stmt_or_defer turned into a raise in place */
-extern int g_unsup_probe;          /* silent emittability probe (drop a dynamic-send arm) */
 extern int g_open_defaults;        /* parameter defaults being emitted, innermost last */
 /* The compiled conversion method a statically-typed user object reaches at a
    typed slot (CRuby's implicit conversion protocol), or -1: `conv` is "to_str"
@@ -3778,10 +3818,12 @@ extern int g_want_oint;
    (codegen_util.c); the mark is a nil's cls_id no box carries */
 #define SP_IVAR_UNSET_MARK 0x5e70
 int poly_ivar_unset_marked(Compiler *c, int cid, int iv);
-extern int g_ck_node;
-extern const char *g_ck_op;
+typedef struct { int node; const char *op; int done; } CgCheckOp;
+extern CgCheckOp g_ck;
+#define g_ck_node (g_ck.node)
+#define g_ck_op   (g_ck.op)
+#define g_ck_done (g_ck.done)
 extern const char g_ck_opnd[];
-extern int g_ck_done;
 /* the leaf slot read emit_expr is rendering is wanted as its own oint
    (codegen_expr.c) */
 extern int g_oint_read;

@@ -6867,10 +6867,9 @@ void emit_arm_cond(Compiler *c, int pred, int is_unless, Buf *b) {
    is reached and no block stays open across the arms. */
 void emit_ladder_arm_head(Compiler *c, int pred, int is_unless, Buf *b, int indent) {
   Buf pre = {0}, cond = {0};
-  Buf *sv_pre = g_pre; int sv_ind = g_indent;
-  if (g_pre) { g_pre = &pre; g_indent = indent + 1; }
+  CgPre sv_pre = g_pre ? cg_pre_enter(&pre, indent + 1) : (CgPre){ g_pre, g_indent };
   emit_arm_cond(c, pred, is_unless, &cond);
-  g_pre = sv_pre; g_indent = sv_ind;
+  cg_pre_leave(sv_pre);
   emit_indent(b, indent);
   buf_puts(b, "else if (");
   if (pre.p && pre.p[0]) {
@@ -18628,11 +18627,11 @@ static int masgn_call_store_as(Compiler *c, int tgt, int alt, const char *val, T
   int handled = !vis_only || emit_vis_refusal(c, call, &out);
   /* (method_missing's symbol and argument Array are set up after the
      statement's element temps, beside the call) */
-  Buf mpre; memset(&mpre, 0, sizeof mpre);
-  Buf *sv_pre = g_pre; int sv_ind = g_indent, mm = !vis_only && (masgn_ev_is_mm(nt, tgt) || alt >= 0);
-  if (mm) { g_pre = &mpre; g_indent = indent; }
+  Buf mpre = {0};
+  int mm = !vis_only && (masgn_ev_is_mm(nt, tgt) || alt >= 0);
+  CgPre sv_pre = mm ? cg_pre_enter(&mpre, indent) : (CgPre){ g_pre, g_indent };
   if (!vis_only) emit_expr(c, alt >= 0 ? alt : call, &out);
-  if (mm) { g_pre = sv_pre; g_indent = sv_ind; }
+  if (mm) cg_pre_leave(sv_pre);
   if (handled) {
     if (hold.p) buf_puts(b, hold.p);
     if (mpre.p) buf_puts(b, mpre.p);
@@ -25537,7 +25536,6 @@ void emit_stmts(Compiler *c, int id, Buf *b, int indent) {
    run that reaches the line stops there instead of going on without it.
    Without the switch, or outside a collect unit, it is emit_stmt. Answers
    whether the statement was emitted as written. */
-int g_stmt_deferrals = 0;
 void defer_mark(Compiler *c, DeferMark *m, Buf *b) {
   memcpy(m->outer, g_unsup_recover, sizeof m->outer);
   m->b = b; m->len = b->len;

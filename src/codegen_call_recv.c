@@ -6456,11 +6456,10 @@ static int emit_blk_value_via_next(Compiler *c, int blk, TyKind vt, Buf *b) {
   /* rooted where an `ensure` the value leaves through runs before the
      caller takes it (emit_bv_root) */
   if (emit_bv_root(c, nt_ref(c->nt, blk, "body"), vt, t, b)) buf_puts(b, "\n");
-  Buf *saved_pre = g_pre; int saved_ind = g_indent;
-  g_pre = b;
+  CgPre sv_pre = cg_pre_enter(b, g_indent);
   if (vt != TY_POLY) g_bv_dest_ty = vt;
   emit_block_value_into(c, blk, dest, vt == TY_POLY, 0);
-  g_pre = saved_pre; g_indent = saved_ind;
+  cg_pre_leave(sv_pre);
   buf_printf(b, " %s; })", dest);
   return 1;
 }
@@ -16071,12 +16070,12 @@ static TyKind emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, 
   int wrap_o = keep_o && !arm_o && outer.kind == RK_OPT && outer.opt_producer && outer.as_ty == nat;
   /* a block mutator over a boxed Array may run on the box itself
      (emit_array_filter_loop), and then has nothing to write back */
-  int slr = g_face_live_recv, slb = g_face_live_box, slu = g_face_live_used;
+  CgFaceLive sv_fl = g_face_live;
   int live_ok = kind == PF_ARRAY && (flags & PF_MUT) && box && has_blk;
-  g_face_live_recv = live_ok ? recv : -1; g_face_live_box = live_ok ? box : 0; g_face_live_used = 0;
+  g_face_live = (CgFaceLive){ live_ok ? recv : -1, live_ok ? box : 0, 0 };
   emit_call(c, id, &cb);
-  int went_live = live_ok && g_face_live_used;
-  g_face_live_recv = slr; g_face_live_box = slb; g_face_live_used = slu;
+  int went_live = live_ok && g_face_live.used;
+  g_face_live = sv_fl;
   /* the typed emitter worked on the bytes of a String box, which the
      write-back below hands to the box's handle: the receiver's reads are
      no copy */

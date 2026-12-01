@@ -1117,6 +1117,15 @@ static const char *builtin_const_defined_text(Compiler *c, int recv, int cls, co
     snprintf(buf, size, "1");
     return buf;
   }
+  /* Errno's constants are CRuby's Errno class names (lib/sp_errno_names.h):
+     the top-level Errno's, not a program's App::Errno */
+  if (sp_streq(rn, "Errno")) {
+    const char *qn = cls >= 0 && cls < c->nclasses ? class_ruby_name(c, cls) : NULL;
+    if (cls >= 0 && !(qn && sp_streq(qn, "Errno"))) return NULL;
+    if (!errno_const_listed(nm)) return NULL;
+    snprintf(buf, size, "1");
+    return buf;
+  }
   if (sp_streq(rn, "Process") && process_rlimit_const(nm)) {
     snprintf(buf, size, "sp_process_rlimit_defined(\"%s\")", nm + 7);
     return buf;
@@ -4615,20 +4624,25 @@ static int anon_struct_recv_ci(Compiler *c, int recv) {
 }
 
 /* Push class CI's constant names (its ancestors' too when INHERIT) onto the
-   PolyArray _t<TA>, as Module#constants lists them. */
-static void emit_class_constants_push(Compiler *c, int ci, int inherit, int ta, Buf *b) {
+   PolyArray _t<TA>, as Module#constants lists them. SKIP_ERRNO leaves out
+   CRuby's errno names (ENOENT), which sp_errno_constants() pushed already. */
+static void emit_class_constants_push_from(Compiler *c, int ci, int inherit, int ta, int skip_errno, Buf *b) {
   const char *names[128], *shown[128];
   int n = collect_class_constants(c, ci, inherit, names, shown, 128, 0, 0);
   /* intern at runtime: a constant name is not otherwise a symbol in the
      program, so comp_sym_intern here would come too late for the
      generated name table and the symbol would render empty */
   for (int k = 0; k < n; k++) {
+    if (skip_errno && errno_const_listed(shown[k])) continue;
     /* a constant not assigned yet is not listed */
     if (const_has_flag(comp_const(c, names[k]))) buf_printf(b, " if (cst_%s__set)", names[k]);
     buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
     emit_str_literal(b, shown[k]);
     buf_puts(b, ")));");
   }
+}
+static void emit_class_constants_push(Compiler *c, int ci, int inherit, int ta, Buf *b) {
+  emit_class_constants_push_from(c, ci, inherit, ta, 0, b);
 }
 
 /* Module#constants of the class value CV (a C expression of sp_Class): a
@@ -5619,6 +5633,20 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         NodeKind ak = nt_kind(nt, argv[0]);
         if (ak == NK_FalseNode) inherit = 0;
         else if (ak != NK_TrueNode) rci = self_ci = any_ci = -1;  /* non-literal: leave it */
+      }
+      /* Errno.constants: the runtime list of CRuby's Errno class names,
+         then the constants a program's top-level `module Errno` writes (a
+         program's App::Errno lists its own) */
+      const char *rqn = rci >= 0 ? class_ruby_name(c, rci) : NULL;
+      if (rcn && sp_streq(rcn, "Errno") && self_ci < 0 &&
+          (rci < 0 || (rqn && sp_streq(rqn, "Errno"))) &&
+          (argc == 0 || nt_kind(nt, argv[0]) == NK_TrueNode || nt_kind(nt, argv[0]) == NK_FalseNode)) {
+        if (rci < 0) { buf_puts(b, "sp_errno_constants()"); return 1; }
+        int ta = ++g_tmp;
+        buf_printf(b, "({ sp_PolyArray *_t%d = sp_errno_constants(); SP_GC_ROOT(_t%d);", ta, ta);
+        emit_class_constants_push_from(c, rci, inherit, ta, 1, b);
+        buf_printf(b, " _t%d; })", ta);
+        return 1;
       }
       if (any_ci > 0) {
         int tc = ++g_tmp;

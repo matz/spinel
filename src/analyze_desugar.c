@@ -15258,10 +15258,68 @@ static int rsc_shadowed(char **names, int nn, const char *nm) {
 }
 
 /* Errno::EWOULDBLOCK -> Errno::EAGAIN where the two share a number (and
-   EOPNOTSUPP -> ENOTSUP, EDEADLOCK -> EDEADLK): CRuby makes the later name a
-   constant for the earlier class, so they are one class -- equal, rescued by
+   EOPNOTSUPP -> ENOTSUP, EDEADLOCK -> EDEADLK, and a name the platform lacks
+   -> NOERROR): CRuby makes the later name a constant for the earlier class, so they are one class -- equal, rescued by
    either name, named the first way (errno_canonical_name). Renaming the path
    once, before anything reads it, gives every later stage one spelling. */
+/* The listed Errno names (errno_const_listed) the program writes in a
+   top-level `module Errno` or a `module ::Errno` body, as a rooted
+   `::Errno::X = v`, or as a top-level statement `Errno::X = v`, a multiple
+   assignment's target included, found by one scan of the table and kept
+   while it has the same nodes. A relative `Errno::X = v` inside a class or
+   module body is not counted: which Errno it writes depends on the
+   constants around it. A listed name the program writes is its
+   value, as in CRuby (`module Errno; ECHRNG = 123; end` reads 123), and
+   keeps its spelling. The array holds each listed name once. */
+static const NodeTable *g_ew_nt;
+static int g_ew_count = -1, g_ew_n;
+static const char *g_ew_names[192];
+static int errno_leaf_written(Compiler *c, const char *leaf) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (g_ew_nt != nt || g_ew_count != nt->count) {
+    const int *par = nt_parents(nt);
+    g_ew_nt = nt; g_ew_count = nt->count; g_ew_n = 0;
+    for (int id = 0; par && id < nt->count; id++) {
+      NodeKind k = nt_kind(nt, id);
+      const char *nm = NULL;
+      if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode ||
+          k == NK_ConstantPathAndWriteNode || k == NK_ConstantPathOperatorWriteNode || k == NK_ConstantPathTargetNode) {
+        int w = k == NK_ConstantPathTargetNode ? id : nt_ref(nt, id, "target"), wp = w >= 0 ? nt_ref(nt, w, "parent") : -1;
+        /* (`::Errno::X = v` anywhere, and `Errno::X = v` that no class or module
+           body encloses; a rooted `::Errno` reads as a ConstantReadNode marked
+           root_anchored by now) */
+        if (wp >= 0 && const_read_is(nt, wp, "Errno")) {
+          int p = par[id], g = 0;
+          while (p >= 0 && g++ < 4096 && !nt_is_class_or_mod_kind(nt_kind(nt, p))) p = par[p];
+          if (p < 0 || nt_kind(nt, wp) == NK_ConstantPathNode || nt_int(nt, wp, "root_anchored", 0))
+            nm = nt_str(nt, w, "name");
+        }
+      }
+      else if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
+               k == NK_ConstantOperatorWriteNode || k == NK_ConstantTargetNode) {
+        /* (the nearest class or module around the write is `module Errno`, and none is around that) */
+        int p = par[id], g = 0;
+        while (p >= 0 && g++ < 4096 && !nt_is_class_or_mod_kind(nt_kind(nt, p))) p = par[p];
+        const char *mn = p >= 0 && nt_kind(nt, p) == NK_ModuleNode ? class_def_bare_name(nt, p) : NULL;
+        int cp = p >= 0 && nt_kind(nt, p) == NK_ModuleNode ? class_def_path(nt, p) : -1;
+        /* (`module ::Errno` is the top-level one wherever it is written) */
+        if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode && const_read_is(nt, cp, "Errno")) nm = nt_str(nt, id, "name");
+        else if (mn && sp_streq(mn, "Errno")) {
+          int q = par[p];
+          g = 0;
+          while (q >= 0 && g++ < 4096 && !nt_is_class_or_mod_kind(nt_kind(nt, q))) q = par[q];
+          if (q < 0) nm = nt_str(nt, id, "name");
+        }
+      }
+      if (!nm || !errno_const_listed(nm)) continue;
+      int seen = 0;
+      for (int i = 0; i < g_ew_n && !seen; i++) seen = sp_streq(g_ew_names[i], nm);
+      if (!seen && g_ew_n < (int)(sizeof g_ew_names / sizeof g_ew_names[0])) g_ew_names[g_ew_n++] = nm;
+    }
+  }
+  for (int i = 0; i < g_ew_n; i++) if (sp_streq(g_ew_names[i], leaf)) return 1;
+  return 0;
+}
 int desugar_errno_aliases_left(Compiler *c, LowerCtx *lc, int id) {
   const NodeTable *nt = c->nt;
   int par = nt_ref(nt, id, "parent");
@@ -15277,7 +15335,9 @@ int desugar_errno_aliases_left(Compiler *c, LowerCtx *lc, int id) {
   if (!pn || !sp_streq(pn, "Errno")) return 0;
   char q[96];
   snprintf(q, sizeof q, "Errno::%s", leaf);
-  return errno_canonical_name(q) != q;
+  /* (a write of the name it folds to, `NOERROR = 5`, leaves it as written too) */
+  const char *cq = errno_canonical_name(q);
+  return cq != q && !errno_leaf_written(c, leaf) && !errno_leaf_written(c, cq + 7);
 }
 int desugar_errno_aliases_at(Compiler *c, LowerCtx *lc, int id) {
   if (!desugar_errno_aliases_left(c, lc, id)) return 0;
@@ -15340,14 +15400,34 @@ int desugar_root_scoped_constants(Compiler *c) {
     nt_node_set_int(nt, id, "root_anchored", 1);   /* still Object's X: the load record reads it there */
     changed = 1;
   }
+  /* a program's own `def const_get` may answer the call: -1 until asked */
+  int user_cg = -1;
   for (int id = 0; id < n0; id++) {
     const char *cm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
     int args = cm && sp_streq(cm, "const_get") ? nt_ref(nt, id, "arguments") : -1;
+    if (args >= 0 && user_cg < 0) {
+      user_cg = 0;
+      for (int m = 0; m < n0 && !user_cg; m++)
+        user_cg = nt_kind(nt, m) == NK_DefNode && sp_streq(nt_str(nt, m, "name"), "const_get");
+    }
     int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
     const char *cn = an == 1 ? sym_or_str_literal(nt, av[0]) : NULL;
     int rv = nt_ref(nt, id, "receiver");
     const char *rn = nt_kind(nt, rv) == NK_ConstantReadNode ? nt_str(nt, rv, "name") : NULL;
-    if (!cn || !comp_is_wellknown_const(cn) || !builtin_class_id(rn) || sp_streq(rn, "BasicObject")) continue;
+    /* Errno.const_get(:ENOENT) is the path Errno::ENOENT, for a name CRuby
+       defines (Errno::ECHRNG then folds to Errno::NOERROR, LW_ERRNO_ALIASES) */
+    if (cn && rn && !user_cg && sp_streq(rn, "Errno") && !rsc_shadowed(names, nn, rn) && errno_const_listed(cn)) {
+      nt_node_set_type(nt, id, "ConstantPathNode");
+      nt_node_set_str(nt, id, "name", cn);
+      nt_node_set_ref(nt, id, "parent", rv);
+      nt_node_set_ref(nt, id, "receiver", -1); nt_node_set_ref(nt, id, "arguments", -1);
+      nt_node_set_int(nt, id, "const_get_read", 1);   /* (const_get reads a private constant: const_path_private) */
+      changed = 1;
+      continue;
+    }
+    /* (a builtin module CRuby defines at boot, Errno or Signal, reads the same way) */
+    if (!cn || !(comp_is_wellknown_const(cn) || (!user_cg && is_builtin_toplevel_const(cn) && is_builtin_module_name(cn))) ||
+        !builtin_class_id(rn) || sp_streq(rn, "BasicObject")) continue;
     nt_node_set_type(nt, id, rsc_shadowed(names, nn, cn) ? "ConstantPathNode" : "ConstantReadNode");
     nt_node_set_str(nt, id, "name", cn);
     nt_node_set_ref(nt, id, "receiver", -1); nt_node_set_ref(nt, id, "arguments", -1);
@@ -39855,6 +39935,7 @@ int prune_unnamed_methods(Compiler *c) {
 
 void analyze_desugar_caches_free(const Compiler *c) {
   if (!c) return;
+  g_ew_nt = NULL; g_ew_count = -1; g_ew_n = 0;
   sce_pending_clear();
   free(g_sce_pend); g_sce_pend = NULL; g_sce_cpend = 0;
   free(erm_d.names); free(erm_d.kind); free(erm_d.ix.slot);

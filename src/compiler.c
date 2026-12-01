@@ -2247,8 +2247,8 @@ static int cmc_cap = 0, cmc_nnames = 0, cmc_n = 0, cmc_resp_cap = 0;
 static unsigned cmc_epoch;   /* bumped when a slot's index can move: a clear, a growth */
 static const Compiler *cmc_c; static unsigned cmc_gen, cmc_shape_at, cmc_table_at;
 static int cmc_nscopes = -1, cmc_nclasses = -1;
-enum { CMC_PCACHE_N = 64 };
-static struct { const char *name; int j; unsigned epoch; } cmc_pcache[CMC_PCACHE_N];
+enum { CMC_PCACHE_N = 1024 };
+static struct { const char *name; int j; unsigned epoch; char miss[24]; } cmc_pcache[CMC_PCACHE_N];
 static int cmc_empty_resp;
 /* The answers by (slot id, class): the method (or reader found) and the
    class that defines it. A hash of the pairs asked, where each slot held
@@ -2377,10 +2377,16 @@ static int cmc_slot_idx(Compiler *c, const char *name) {
     cmc_nscopes = c->nscopes; cmc_nclasses = c->nclasses;
     cmc_def_populate(c);
   }
-  unsigned pi = (unsigned)(((uintptr_t)name >> 4) ^ ((uintptr_t)name >> 10)) & (CMC_PCACHE_N - 1);
-  if (cmc_pcache[pi].name == name && cmc_pcache[pi].epoch == cmc_epoch &&
-      cmc_slots[cmc_pcache[pi].j].name && sp_streq(cmc_slots[cmc_pcache[pi].j].name, name))
-    return cmc_pcache[pi].j;
+  unsigned pi = (unsigned)(((uintptr_t)name >> 4) ^ ((uintptr_t)name >> 11)) & (CMC_PCACHE_N - 1);
+  if (cmc_pcache[pi].name == name && cmc_pcache[pi].epoch == cmc_epoch) {
+    int pj = cmc_pcache[pi].j;
+    if (pj >= 0) {
+      if (cmc_slots[pj].name && sp_streq(cmc_slots[pj].name, name)) return pj;
+    }
+    else if (pj == -2 && sp_streq(cmc_pcache[pi].miss, name)) {
+      return -2;
+    }
+  }
   unsigned h0 = sp_strhash(name);
   unsigned mask = (unsigned)(cmc_cap - 1);
   unsigned j = h0 & mask;
@@ -2390,6 +2396,11 @@ static int cmc_slot_idx(Compiler *c, const char *name) {
       return (int)j;
     }
     j = (j + 1) & mask;
+  }
+  size_t nl = strlen(name);
+  if (nl < sizeof cmc_pcache[pi].miss) {
+    cmc_pcache[pi].name = name; cmc_pcache[pi].j = -2; cmc_pcache[pi].epoch = cmc_epoch;
+    memcpy(cmc_pcache[pi].miss, name, nl + 1);
   }
   return -2;
 }

@@ -415,23 +415,36 @@ static unsigned char ct_enf_byte(Compiler *c, int id) {
   static int cap, n_count, n_scopes, n_classes;
   static const Compiler *k_c;
   static const NodeTable *k_nt;
-  static unsigned k_ver, k_sgen, k_sc_edit, k_shape;
+  static NtStamp k_st;
+  static unsigned k_sgen, k_sc_edit, k_shape;
   static unsigned long k_edits;
   const NodeTable *nt = c->nt;
   if (id < 0 || id >= nt->count) return 1;
   unsigned sgen = comp_scope_index_gen(), shape = comp_class_shape_gen();
-  if (k_c != c || k_nt != nt || n_count != nt->count || k_ver != nt->version || k_edits != nt->edits ||
-      n_scopes != c->nscopes || n_classes != c->nclasses || k_sgen != sgen ||
-      k_sc_edit != c->scope_edit_gen || k_shape != shape) {
+  if (k_c != c || k_nt != nt || n_scopes != c->nscopes || n_classes != c->nclasses ||
+      k_sgen != sgen || k_sc_edit != c->scope_edit_gen || k_shape != shape ||
+      !nt_stamp_holds(nt, k_st, 0) || nt->count < n_count ||
+      (nt->edits - k_edits) != 2u * (unsigned)(nt->count - n_count)) {
     if (nt->count > cap) {
       free(tab);
-      cap = nt->count + 256;
+      cap = cap ? cap * 2 : 1024;
+      while (cap < nt->count) cap *= 2;
       tab = sp_xmalloc((size_t)cap);
     }
     if (tab && nt->count > 0) memset(tab, 0, (size_t)nt->count);
-    k_c = c; k_nt = nt; n_count = nt->count; k_ver = nt->version; k_edits = nt->edits;
+    k_c = c; k_nt = nt; n_count = nt->count; k_st = nt_stamp(nt); k_edits = nt->edits;
     n_scopes = c->nscopes; n_classes = c->nclasses; k_sgen = sgen;
     k_sc_edit = c->scope_edit_gen; k_shape = shape;
+  }
+  else if (nt->count > n_count) {
+    if (nt->count > cap) {
+      int ncap = cap ? cap * 2 : 1024;
+      while (ncap < nt->count) ncap *= 2;
+      tab = sp_xrealloc(tab, (size_t)ncap);
+      cap = ncap;
+    }
+    memset(tab + n_count, 0, (size_t)(nt->count - n_count));
+    n_count = nt->count; k_st = nt_stamp(nt); k_edits = nt->edits;
   }
   unsigned char v = tab[id];
   if (v) return v;

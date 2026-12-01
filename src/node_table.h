@@ -48,7 +48,7 @@ NT_INLINE int nt_key_eq(const char *a, const char *b) {
    replaced and the one it set, or cut when either did not fit. */
 typedef struct { char from[32], to[32]; unsigned char cut; } NtRename;
 #define NT_RENAME_LOG 64
-typedef struct { const char *key; unsigned disc; char *val; size_t val_len; } SpStrField;
+typedef struct { const char *key; unsigned disc; unsigned char pooled; char *val; size_t val_len; } SpStrField;
 typedef struct { const char *key; unsigned disc; long long val; }    SpIntField;
 typedef struct { const char *key; unsigned disc; int ref; }          SpRefField;
 typedef struct { const char *key; unsigned disc; int *ids; int n; }  SpArrField;
@@ -182,8 +182,9 @@ typedef struct {
   int nsplits;
   /* the name written for each slot a pass named (nt_slot_name, nt_set_local_name) */
   struct NtSlots *slots;
-  /* interned AST field-name keys (node_table.c), owned by and freed with the table */
+  /* interned AST field-name keys and short string values (node_table.c), owned by and freed with the table */
   struct NtKeyPool *key_pool;
+  struct NtKeyPool *val_pool;
   /* the scopes the parse is flattening, outermost first (nt_build_scope_push): freed with the table */
   int *build_scope, nbuild_scope, cbuild_scope;
   /* how many times a call was marked to bind the builtin's own method

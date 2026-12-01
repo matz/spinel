@@ -860,7 +860,7 @@ int const_path_in_closed_builtin(Compiler *c, int id) {
     return 0;
   const char *pn = key_name(c, par), *nm = key_name(c, id);
   if (!pn || !nm || sp_streq(pn, "Object")) return 0;
-  if (!is_builtin_class_name(pn) && !is_builtin_module_name(pn) && !is_builtin_exception_name(pn)) return 0;
+  if (!builtin_const_name(pn)) return 0;
   if (comp_const(c, pn)) return 0;
   /* the walks below look at the whole program: once per path while the
      tree and the class table stay as they are */
@@ -878,14 +878,15 @@ int const_path_in_closed_builtin(Compiler *c, int id) {
   /* (`::Process::X` names the builtin whatever a namespace around it nests: no lexical lookup) */
   int root = (pk == NK_ConstantPathNode && nt_ref(nt, par, "parent") < 0) || nt_int(nt, par, "root_anchored", 0);
   if (memo[id] < 0) {
-    /* (a write into it: by the leaf of a namespace for a bare path, which a nested module of the name may be;
-       for `::X`, the record's constant on the class X resolves to, which a nested module is not) */
-    int core = -1, ci = root ? elab_class_ref_at(c, par, &core) : -1;
-    int writes = !root ? program_writes_const_in(c, pn, nm)
+    /* (a write into it: by the leaf of a namespace for a path that sees a nested module of the name;
+       for `::X`, or a bare path that sees none, the record's constant on the class X resolves to,
+       which a nested module is not) */
+    int top = root || !lexically_sees_nested(c, id, pn);
+    int core = -1, ci = top ? elab_class_ref_at(c, par, &core) : -1;
+    int writes = !top ? program_writes_const_in(c, pn, nm)
                  : ci >= 0 ? elab_const_owned_key(c, ci, nm) != NULL
                  : core >= 0 ? program_writes_core_const(c, core, nm) : program_writes_const_in(c, pn, nm);
-    memo[id] = (signed char)((root || !lexically_sees_nested(c, id, pn)) && !writes &&
-                             !builtin_class_sees_object_const(c, pn, nm));
+    memo[id] = (signed char)(top && !writes && !builtin_class_sees_object_const(c, pn, nm));
   }
   return memo[id];
 }

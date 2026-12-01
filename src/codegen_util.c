@@ -2779,16 +2779,16 @@ static int ivs_body_may_observe(Compiler *c, int mi, int lvl) {
   if (mi < 0) return 0;
   Scope *m = &c->scopes[mi];
   if (m->def_node < 0 || nt_kind(c->nt, m->def_node) != NK_DefNode) return 1;
-  if (c->pres_obs_n != c->nscopes) {
-    free(c->pres_obs);
-    c->pres_obs = sp_xcalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), 1);
-    c->pres_obs_n = c->nscopes;
+  if (c->pres.obs_n != c->nscopes) {
+    free(c->pres.obs);
+    c->pres.obs = sp_xcalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), 1);
+    c->pres.obs_n = c->nscopes;
   }
-  if (c->pres_obs[mi]) return c->pres_obs[mi] != IVO_NO;
+  if (c->pres.obs[mi]) return c->pres.obs[mi] != IVO_NO;
   if (lvl >= 32) return 1;
-  c->pres_obs[mi] = IVO_BUSY;
+  c->pres.obs[mi] = IVO_BUSY;
   int r = ivs_may_observe(c, nt_ref(c->nt, m->def_node, "body"), mi, 0, lvl + 1);
-  c->pres_obs[mi] = r ? IVO_MAY : IVO_NO;
+  c->pres.obs[mi] = r ? IVO_MAY : IVO_NO;
   return r;
 }
 /* ... call `call`, named nm, on self in a method of class cid: the method
@@ -3257,8 +3257,8 @@ static int ivs_base_kind(Compiler *c, int cid, const char *ivn) {
    Config writing its own options by name left `compute unless defined? @x`
    in every other class skipped, its slot nil. */
 static int ivs_dyn_set_reaches(Compiler *c, int k) {
-  for (int i = 0; i < c->npres_dyn; i++) {
-    int u = c->pres_dyn[i];
+  for (int i = 0; i < c->pres.ndyn; i++) {
+    int u = c->pres.dyn[i];
     /* (a method of the program's of the name may write anything: every class) */
     int user = 0;
     for (int q = 0; q < c->nclasses && !user; q++)
@@ -3319,12 +3319,12 @@ static int ivs_kind(Compiler *c, int cid, const char *ivn) {
   int iv = comp_inst_ivar_index(ci, ivn);
   if (iv < 0) return 2;
   int n = c->nclasses * 64;
-  if (c->pres_memo_n != n * 2) {
-    free(c->pres_memo); c->pres_memo_n = n * 2;
-    c->pres_memo = sp_xmalloc(sizeof(int) * (size_t)(c->pres_memo_n > 0 ? c->pres_memo_n : 1));
-    for (int i = 0; i < c->pres_memo_n; i++) c->pres_memo[i] = -1;
+  if (c->pres.memo_n != n * 2) {
+    free(c->pres.memo); c->pres.memo_n = n * 2;
+    c->pres.memo = sp_xmalloc(sizeof(int) * (size_t)(c->pres.memo_n > 0 ? c->pres.memo_n : 1));
+    for (int i = 0; i < c->pres.memo_n; i++) c->pres.memo[i] = -1;
   }
-  int *memo = c->pres_memo;
+  int *memo = c->pres.memo;
   int slot = iv < 64 ? cid * 64 + iv : -1;
   if (slot >= 0 && memo[slot] >= 0) return memo[slot];
   /* A value the answer asks after can ask after this ivar again (a
@@ -3339,7 +3339,7 @@ static int ivs_kind(Compiler *c, int cid, const char *ivn) {
   if (slot >= 0 && memo[slot] == -3) base = 2;
   if (slot >= 0) memo[n + slot] = base;
   int kind = base;
-  if (c->pres_seen && ivs_tracked(c, cid, ivn, memo, memo + n)) kind = 3;
+  if (c->pres.seen && ivs_tracked(c, cid, ivn, memo, memo + n)) kind = 3;
   g_ivs_depth--;
   if (slot >= 0 && memo[slot] == -3) kind = base = 2;
   /* the answers memoized while an ask was in flight were derived from the
@@ -3349,7 +3349,7 @@ static int ivs_kind(Compiler *c, int cid, const char *ivn) {
      which every ask after it reads. */
   if (g_ivs_cycled && g_ivs_depth == 0) {
     g_ivs_cycled = 0;
-    for (int i = 0; i < c->pres_memo_n; i++) memo[i] = -1;
+    for (int i = 0; i < c->pres.memo_n; i++) memo[i] = -1;
     g_ivs_flush_gen++;
     if (slot >= 0) memo[n + slot] = base;
   }
@@ -3370,15 +3370,15 @@ static int ivs_kind(Compiler *c, int cid, const char *ivn) {
    order as before. Answers one family at a time (Compiler.pres_rank). */
 int ivar_ranked(Compiler *c, int cid) {
   /* a class with no ivars has no rank to keep, nor a counter */
-  if (!c->pres_seen || cid < 0 || cid >= c->nclasses || c->classes[cid].presence_family <= 0 ||
+  if (!c->pres.seen || cid < 0 || cid >= c->nclasses || c->classes[cid].presence_family <= 0 ||
       comp_inst_ivar_count(&c->classes[cid]) == 0) return 0;
   int fam = c->classes[cid].presence_family;
-  if (c->pres_rank_n != c->nclasses) {
-    free(c->pres_rank);
-    c->pres_rank = sp_xcalloc((size_t)(c->nclasses + 1), 1);
-    c->pres_rank_n = c->nclasses;
+  if (c->pres.rank_n != c->nclasses) {
+    free(c->pres.rank);
+    c->pres.rank = sp_xcalloc((size_t)(c->nclasses + 1), 1);
+    c->pres.rank_n = c->nclasses;
   }
-  unsigned char *m = &c->pres_rank[fam - 1];
+  unsigned char *m = &c->pres.rank[fam - 1];
   if (*m) return *m == 2;
   *m = 1;
   int seen = 0, varies = 0, ok = 1;
@@ -3431,30 +3431,30 @@ void emit_ivar_order_close(Buf *b) {
 static int ivs_static_order(Compiler *c, int cid, int *ord) {
   ClassInfo *ci = &c->classes[cid];
   int ni = comp_inst_ivar_count(ci);
-  int n = 0, ok = ni > 1 && !ci->is_struct && !ci->is_data && !c->pres_noinit && !ivar_ranked(c, cid);
+  int n = 0, ok = ni > 1 && !ci->is_struct && !ci->is_data && !c->pres.noinit && !ivar_ranked(c, cid);
   for (int j = 0; j < ci->nivars && ok; j++) ok = !comp_ivar_on(ci, j, IVS_INST) || ivar_set_kind(c, cid, ci->ivars[j]) == 0;
   return ok && ivs_order_init(c, cid, cid, ord, &n, 0) && n == ni;
 }
 int *ivar_listing_order_new(Compiler *c, int cid, int *n) {
   ClassInfo *ci = &c->classes[cid];
   size_t sz = sizeof(int) * (size_t)(ci->nivars > 0 ? ci->nivars : 1);
-  if (c->pres_ord_n != c->nclasses) {
-    for (int i = 0; i < c->pres_ord_n; i++) free(c->pres_ord[i]);
-    free(c->pres_ord);
-    c->pres_ord = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1),
+  if (c->pres.ord_n != c->nclasses) {
+    for (int i = 0; i < c->pres.ord_n; i++) free(c->pres.ord[i]);
+    free(c->pres.ord);
+    c->pres.ord = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1),
                              sizeof(int *));
-    c->pres_ord_n = c->nclasses;
+    c->pres.ord_n = c->nclasses;
   }
-  if (!c->pres_ord[cid]) {
+  if (!c->pres.ord[cid]) {
     int *ord = sp_xmalloc(sz);
     if (!ivs_static_order(c, cid, ord))
       for (int j = 0, k = 0; j < ci->nivars; j++)
         if (comp_ivar_on(ci, j, IVS_INST)) ord[k++] = j;
-    c->pres_ord[cid] = ord;
+    c->pres.ord[cid] = ord;
   }
   *n = comp_inst_ivar_count(ci);
   int *copy = sp_xmalloc(sz);
-  memcpy(copy, c->pres_ord[cid], sz);
+  memcpy(copy, c->pres.ord[cid], sz);
   return copy;
 }
 /* The C test that ivar `ivn` (of class `cid`, read as `expr`) is set, for
@@ -3950,38 +3950,38 @@ static int strbuf_bang_self_local_at(const Compiler *c, int v);
    query before they leave (strbuf_bang_query_close): an answer kept in it
    would otherwise be reused by the next query, under another view. */
 static void strbuf_bang_query_close(Compiler *c) {
-  if (!c || c->bsl_depth == 0) return;
-  c->bsl_depth = 0;
+  if (!c || c->bsl.depth == 0) return;
+  c->bsl.depth = 0;
   /* (its answers are stale: the next query gets a stamp of its own) */
-  if (++c->bsl_cur == 0) {
-    memset(c->bsl_gen, 0, sizeof *c->bsl_gen * (size_t)c->bsl_n);
-    c->bsl_cur = 1;
+  if (++c->bsl.cur == 0) {
+    memset(c->bsl.gen, 0, sizeof *c->bsl.gen * (size_t)c->bsl.n);
+    c->bsl.cur = 1;
   }
 }
 int strbuf_bang_self_local(const Compiler *c, int v) {
   if (v < 0) return 0;
   Compiler *m = (Compiler *)c;
   int n = c->nt->count;
-  if (v >= m->bsl_n) {
+  if (v >= m->bsl.n) {
     int nn = n > v ? n : v + 1;
-    unsigned *g = sp_xrealloc(m->bsl_gen, sizeof *g * (size_t)nn);
-    unsigned char *a = sp_xrealloc(m->bsl_val, (size_t)nn);
-    memset(g + m->bsl_n, 0, sizeof *g * (size_t)(nn - m->bsl_n));
-    m->bsl_gen = g;
-    m->bsl_val = a;
-    m->bsl_n = nn;
+    unsigned *g = sp_xrealloc(m->bsl.gen, sizeof *g * (size_t)nn);
+    unsigned char *a = sp_xrealloc(m->bsl.val, (size_t)nn);
+    memset(g + m->bsl.n, 0, sizeof *g * (size_t)(nn - m->bsl.n));
+    m->bsl.gen = g;
+    m->bsl.val = a;
+    m->bsl.n = nn;
   }
-  if (m->bsl_depth == 0 && ++m->bsl_cur == 0) {
+  if (m->bsl.depth == 0 && ++m->bsl.cur == 0) {
     /* (the stamp wrapped: every kept answer is stale) */
-    memset(m->bsl_gen, 0, sizeof *m->bsl_gen * (size_t)m->bsl_n);
-    m->bsl_cur = 1;
+    memset(m->bsl.gen, 0, sizeof *m->bsl.gen * (size_t)m->bsl.n);
+    m->bsl.cur = 1;
   }
-  if (m->bsl_gen[v] == m->bsl_cur) return m->bsl_val[v];
-  m->bsl_depth++;
+  if (m->bsl.gen[v] == m->bsl.cur) return m->bsl.val[v];
+  m->bsl.depth++;
   int ans = strbuf_bang_self_local_at(c, v);
-  m->bsl_depth--;
-  m->bsl_gen[v] = m->bsl_cur;
-  m->bsl_val[v] = (unsigned char)ans;
+  m->bsl.depth--;
+  m->bsl.gen[v] = m->bsl.cur;
+  m->bsl.val[v] = (unsigned char)ans;
   return ans;
 }
 static int strbuf_bang_self_local_at(const Compiler *c, int v) {
@@ -8043,7 +8043,7 @@ void emit_gc_root_var(Compiler *c, TyKind t, const char *name, Buf *b) {
 static int stmt_wr_walk(Compiler *c, int stmt, int id, const char ***names, int *n, int *cap) {
   const NodeTable *nt = c->nt;
   if (id < 0) return 0;
-  if (id < c->stmt_wr_cap) c->stmt_wr_mark[id] = stmt;
+  if (id < c->stmt_wr.cap) c->stmt_wr.mark[id] = stmt;
   NodeKind k = nt_kind(nt, id);
   if (k == NK_NumberedParametersNode || k == NK_ItParametersNode) return 1;
   int lv_bind = nt_is_lvar_write_kind(k);
@@ -8085,29 +8085,29 @@ int stmt_may_rebind_local(Compiler *c, int stmt, int read, const char *name) {
   if (stmt < 0 || read < 0 || !name) return 1;
   int need = c->nt->count;
   if (stmt >= need || read >= need) return 1;
-  if (need > c->stmt_wr_cap) {
+  if (need > c->stmt_wr.cap) {
     int cap = need + need / 2 + 64;
-    c->stmt_wr_state = sp_xrealloc(c->stmt_wr_state, (size_t)cap);
-    c->stmt_wr_names = sp_xrealloc(c->stmt_wr_names,
-                                   sizeof *c->stmt_wr_names * (size_t)cap);
-    c->stmt_wr_mark = sp_xrealloc(c->stmt_wr_mark,
-                                  sizeof *c->stmt_wr_mark * (size_t)cap);
-    for (int i = c->stmt_wr_cap; i < cap; i++) { c->stmt_wr_state[i] = 0; c->stmt_wr_names[i] = NULL; c->stmt_wr_mark[i] = -1; }
-    c->stmt_wr_cap = cap;
+    c->stmt_wr.state = sp_xrealloc(c->stmt_wr.state, (size_t)cap);
+    c->stmt_wr.names = sp_xrealloc(c->stmt_wr.names,
+                                   sizeof *c->stmt_wr.names * (size_t)cap);
+    c->stmt_wr.mark = sp_xrealloc(c->stmt_wr.mark,
+                                  sizeof *c->stmt_wr.mark * (size_t)cap);
+    for (int i = c->stmt_wr.cap; i < cap; i++) { c->stmt_wr.state[i] = 0; c->stmt_wr.names[i] = NULL; c->stmt_wr.mark[i] = -1; }
+    c->stmt_wr.cap = cap;
   }
-  if (!c->stmt_wr_state[stmt]) {
+  if (!c->stmt_wr.state[stmt]) {
     const char **names = NULL; int n = 0, ncap = 0;
     int opaque = stmt_wr_walk(c, stmt, stmt, &names, &n, &ncap);
     if (!names) names = calloc(1, sizeof *names);
     else names[n] = NULL;
-    c->stmt_wr_names[stmt] = names;
-    c->stmt_wr_state[stmt] = opaque ? 2 : 1;
+    c->stmt_wr.names[stmt] = names;
+    c->stmt_wr.state[stmt] = opaque ? 2 : 1;
   }
-  if (c->stmt_wr_state[stmt] == 2) return 1;
+  if (c->stmt_wr.state[stmt] == 2) return 1;
   /* a read outside the statement (an inlined body spliced into it) is
      bound by code the walk did not see */
-  if (c->stmt_wr_mark[read] != stmt) return 1;
-  for (const char **q = c->stmt_wr_names[stmt]; q && *q; q++)
+  if (c->stmt_wr.mark[read] != stmt) return 1;
+  for (const char **q = c->stmt_wr.names[stmt]; q && *q; q++)
     if (sp_streq(*q, name)) return 1;
   return 0;
 }
@@ -8622,7 +8622,7 @@ static int ivar_has_nilbit_own(Compiler *c, int cid, int iv) {
      whose presence is read off its value (ivs_kind 1: one a module's
      initialize between super calls leaves unset, as well as one initialize
      never assigns) reads nil until written */
-  if (c->pres_seen && ci->presence_family > 0 && ivs_kind(c, cid, ci->ivars[iv]) == 1) return 1;
+  if (c->pres.seen && ci->presence_family > 0 && ivs_kind(c, cid, ci->ivars[iv]) == 1) return 1;
   return !ivar_assigned_in_initialize(c, cid, ci->ivars[iv]);
 }
 static int class_root(Compiler *c, int cid) {

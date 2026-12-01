@@ -813,27 +813,27 @@ static int cplan_bvi_body(Compiler *c, int s, const char *bp, int n) {
 static int cplan_bvi_method(Compiler *c, int s) {
   const NodeTable *nt = c->nt;
   Scope *sc = &c->scopes[s];
-  if (sc->bvi_epoch == c->bvi_epoch) {
+  if (sc->bvi_epoch == c->bvi.epoch) {
     if (sc->bvi_state != BVI_BUSY) return sc->bvi_state == BVI_DROPS;
-    if (sc->bvi_depth < c->bvi_low) c->bvi_low = sc->bvi_depth;
+    if (sc->bvi_depth < c->bvi.low) c->bvi.low = sc->bvi_depth;
     return 1;
   }
   int prm = sc->def_node >= 0 && nt_kind(nt, sc->def_node) == NK_DefNode ? nt_ref(nt, sc->def_node, "parameters") : -1;
   int kwr = prm >= 0 ? nt_ref(nt, prm, "keyword_rest") : -1;
   if (kwr >= 0 && nt_kind(nt, kwr) == NK_ForwardingParameterNode) return 0;
-  int low = c->bvi_low;
-  sc->bvi_epoch = c->bvi_epoch;
+  int low = c->bvi.low;
+  sc->bvi_epoch = c->bvi.epoch;
   sc->bvi_state = BVI_BUSY;
-  sc->bvi_depth = ++c->bvi_mdepth;
-  c->bvi_low = INT_MAX;
+  sc->bvi_depth = ++c->bvi.mdepth;
+  c->bvi.low = INT_MAX;
   int drops = sc->body < 0 || cplan_bvi_body(c, s, sc->blk_param, sc->body);
-  c->bvi_mdepth--;
+  c->bvi.mdepth--;
   /* (an answer that took a method further out as throwing them away waits
      for that method's own) */
-  if (drops && c->bvi_low < sc->bvi_depth) sc->bvi_epoch = 0;
+  if (drops && c->bvi.low < sc->bvi_depth) sc->bvi_epoch = 0;
   else sc->bvi_state = drops ? BVI_DROPS : BVI_READS;
-  if (c->bvi_low >= sc->bvi_depth) c->bvi_low = low;
-  else if (low < c->bvi_low) c->bvi_low = low;
+  if (c->bvi.low >= sc->bvi_depth) c->bvi.low = low;
+  else if (low < c->bvi.low) c->bvi.low = low;
   return drops;
 }
 /* Does every method of the program's the call may enter throw its block's
@@ -869,23 +869,23 @@ int cplan_block_value_ignored(Compiler *c, int call) {
      since they were found, as infer_type's do, and only while the scope
      index is frozen: before, a pass may rename a scope, which moves
      nothing a stamp can read; one ask still asks each method once) */
-  if (c->bvi_calls++ == 0) {
+  if (c->bvi.calls++ == 0) {
     const NodeTable *nt = c->nt;
     unsigned gen = comp_scope_index_gen();
-    if (!comp_scope_index_is_frozen() || c->bvi_stamp.ty != comp_ty_edits || c->bvi_stamp.edits != nt->edits ||
-        c->bvi_stamp.version != nt->version || c->bvi_stamp.nscopes != c->nscopes ||
-        c->bvi_stamp.scope_gen != gen) {
-      c->bvi_epoch++;
-      c->bvi_stamp.ty = comp_ty_edits;
-      c->bvi_stamp.edits = nt->edits;
-      c->bvi_stamp.version = nt->version;
-      c->bvi_stamp.nscopes = c->nscopes;
-      c->bvi_stamp.scope_gen = gen;
+    if (!comp_scope_index_is_frozen() || c->bvi.stamp.ty != comp_ty_edits || c->bvi.stamp.edits != nt->edits ||
+        c->bvi.stamp.version != nt->version || c->bvi.stamp.nscopes != c->nscopes ||
+        c->bvi.stamp.scope_gen != gen) {
+      c->bvi.epoch++;
+      c->bvi.stamp.ty = comp_ty_edits;
+      c->bvi.stamp.edits = nt->edits;
+      c->bvi.stamp.version = nt->version;
+      c->bvi.stamp.nscopes = c->nscopes;
+      c->bvi.stamp.scope_gen = gen;
     }
-    c->bvi_low = INT_MAX;
+    c->bvi.low = INT_MAX;
   }
   int r = cplan_bvi_call(c, call);
-  c->bvi_calls--;
+  c->bvi.calls--;
   return r;
 }
 /* Is core slot s one of the roots a program's method on a builtin
@@ -7043,7 +7043,7 @@ static int ct_main_chain(Compiler *c, int id, const char *name, int defs, int *s
   if (!s || s->is_cmethod || ct_block_self_call(c, id) >= 0) return ELAB_UNKNOWN;
   if (s->class_id >= 0 && class_is_blank_slate(c, s->class_id)) return ELAB_UNKNOWN;
   /* (a `class << self` body's self is main's singleton class, whose chain is Class's: not asked here) */
-  int pb = id < c->node_pbase_n ? c->node_pbase[id] : -1;
+  int pb = id < c->ntag.pbase_n ? c->ntag.pbase[id] : -1;
   if (pb >= 0 && nt_kind(c->nt, pb) == NK_SingletonClassNode) return ELAB_UNKNOWN;
   int framed = elab_plan_enter(c, id), r;
   LoadPoint p = elab_point_of(c, id);

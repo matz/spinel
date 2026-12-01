@@ -220,13 +220,13 @@ Compiler *comp_new(const NodeTable *nt) {
    every def and class is numbered among the program's such nodes. A node a
    rewrite appends is named after its origin instead (appended_tag). */
 static void bi_base_reserve(Compiler *c, int b) {
-  if (b < c->bi_base_cap) return;
-  int cap = c->bi_base_cap ? c->bi_base_cap : 64;
+  if (b < c->ntag.bi_base_cap) return;
+  int cap = c->ntag.bi_base_cap ? c->ntag.bi_base_cap : 64;
   while (cap <= b) cap *= 2;
-  int *gc = sp_xrealloc(c->bi_base_cnt, sizeof(int) * (size_t)cap);
-  char **gk = sp_xrealloc(c->bi_base_key, sizeof(char *) * (size_t)cap);
-  for (int j = c->bi_base_cap; j < cap; j++) { gc[j] = 0; gk[j] = NULL; }
-  c->bi_base_cnt = gc; c->bi_base_key = gk; c->bi_base_cap = cap;
+  int *gc = sp_xrealloc(c->ntag.bi_base_cnt, sizeof(int) * (size_t)cap);
+  char **gk = sp_xrealloc(c->ntag.bi_base_key, sizeof(char *) * (size_t)cap);
+  for (int j = c->ntag.bi_base_cap; j < cap; j++) { gc[j] = 0; gk[j] = NULL; }
+  c->ntag.bi_base_cnt = gc; c->ntag.bi_base_key = gk; c->ntag.bi_base_cap = cap;
 }
 
 /* A C-safe spelling of `nm` of at most `max` characters, into key; returns
@@ -249,28 +249,28 @@ static size_t key_spell(char *key, size_t max, size_t o, const char *nm) {
 /* How many times `key` has been given to a program base before this one:
    a reopened class, a method defined twice. */
 static int pbase_key_count(Compiler *c, const char *key) {
-  if (c->pbase_key_slots == 0 || (c->pbase_key_n + 1) * 2 > c->pbase_key_slots) {
-    int ns = c->pbase_key_slots ? c->pbase_key_slots * 2 : 1024;
+  if (c->ntag.pbase_key_slots == 0 || (c->ntag.pbase_key_n + 1) * 2 > c->ntag.pbase_key_slots) {
+    int ns = c->ntag.pbase_key_slots ? c->ntag.pbase_key_slots * 2 : 1024;
     char **nk = sp_xcalloc((size_t)ns, sizeof(char *));
     int *nc = sp_xcalloc((size_t)ns, sizeof(int));
-    for (int i = 0; i < c->pbase_key_slots; i++) {
-      if (!c->pbase_keys[i]) continue;
-      unsigned h = sp_strhash(c->pbase_keys[i]);
+    for (int i = 0; i < c->ntag.pbase_key_slots; i++) {
+      if (!c->ntag.pbase_keys[i]) continue;
+      unsigned h = sp_strhash(c->ntag.pbase_keys[i]);
       int j = (int)(h & (unsigned)(ns - 1));
       while (nk[j]) j = (j + 1) & (ns - 1);
-      nk[j] = c->pbase_keys[i]; nc[j] = c->pbase_key_cnt[i];
+      nk[j] = c->ntag.pbase_keys[i]; nc[j] = c->ntag.pbase_key_cnt[i];
     }
-    free(c->pbase_keys); free(c->pbase_key_cnt);
-    c->pbase_keys = nk; c->pbase_key_cnt = nc; c->pbase_key_slots = ns;
+    free(c->ntag.pbase_keys); free(c->ntag.pbase_key_cnt);
+    c->ntag.pbase_keys = nk; c->ntag.pbase_key_cnt = nc; c->ntag.pbase_key_slots = ns;
   }
   unsigned h = sp_strhash(key);
-  int j = (int)(h & (unsigned)(c->pbase_key_slots - 1));
-  while (c->pbase_keys[j]) {
-    if (!strcmp(c->pbase_keys[j], key)) return c->pbase_key_cnt[j]++;
-    j = (j + 1) & (c->pbase_key_slots - 1);
+  int j = (int)(h & (unsigned)(c->ntag.pbase_key_slots - 1));
+  while (c->ntag.pbase_keys[j]) {
+    if (!strcmp(c->ntag.pbase_keys[j], key)) return c->ntag.pbase_key_cnt[j]++;
+    j = (j + 1) & (c->ntag.pbase_key_slots - 1);
   }
-  c->pbase_keys[j] = strdup(key); c->pbase_key_cnt[j] = 1;
-  c->pbase_key_n++;
+  c->ntag.pbase_keys[j] = strdup(key); c->ntag.pbase_key_cnt[j] = 1;
+  c->ntag.pbase_key_n++;
   return 0;
 }
 
@@ -283,10 +283,10 @@ static int pbase_key_count(Compiler *c, const char *key) {
 void comp_node_pbases(Compiler *c) {
   const NodeTable *nt = c->nt;
   int n = nt->count;
-  c->node_pbase = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+  c->ntag.pbase = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
   /* -2 until walked: a top-level node's -1 then also says it was */
-  for (int i = 0; i < n; i++) c->node_pbase[i] = -2;
-  c->node_pbase_n = n;
+  for (int i = 0; i < n; i++) c->ntag.pbase[i] = -2;
+  c->ntag.pbase_n = n;
   if (n <= 0) return;
   int cap = n * 2;
   int *stack = sp_xmalloc(sizeof(int) * (size_t)cap);
@@ -294,7 +294,7 @@ void comp_node_pbases(Compiler *c) {
   stack[sp++] = 0; stack[sp++] = -1;   /* node, base */
   while (sp > 0) {
     int base = stack[--sp], k = stack[--sp];
-    if (k < 0 || k >= n || c->node_pbase[k] != -2) continue;
+    if (k < 0 || k >= n || c->ntag.pbase[k] != -2) continue;
     NodeKind kk = nt_kind(nt, k);
     int is_def = kk == NK_DefNode;
     int is_cls = kk == NK_ClassNode || kk == NK_ModuleNode || kk == NK_SingletonClassNode;
@@ -304,7 +304,7 @@ void comp_node_pbases(Compiler *c) {
          starts with a digit, and the length tells an `x3f` spelled for one
          byte from three, so no two definitions spell one key */
       char key[128]; size_t o = 0;
-      if (base >= 0 && c->bi_base_key[base]) o = (size_t)snprintf(key, 64, "%s_", c->bi_base_key[base]);
+      if (base >= 0 && c->ntag.bi_base_key[base]) o = (size_t)snprintf(key, 64, "%s_", c->ntag.bi_base_key[base]);
       if (o > 63) o = 63;
       const char *nm = NULL;
       if (is_def) {
@@ -340,10 +340,10 @@ void comp_node_pbases(Compiler *c) {
         while (pbase_key_count(c, key));
       }
       bi_base_reserve(c, k);
-      c->bi_base_key[k] = strdup(key);
+      c->ntag.bi_base_key[k] = strdup(key);
       base = k;
     }
-    c->node_pbase[k] = base;
+    c->ntag.pbase[k] = base;
     /* a child two nodes share is pushed by each */
     int nr = nt_num_refs(nt, k), na = nt_num_arrs(nt, k), need = nr;
     for (int i = 0; i < na; i++) { int cnt = 0; nt_arr_at(nt, k, i, &cnt); need += cnt; }
@@ -358,7 +358,7 @@ void comp_node_pbases(Compiler *c) {
     }
   }
   free(stack);
-  for (int i = 0; i < n; i++) if (c->node_pbase[i] == -2) c->node_pbase[i] = -1;   /* not reached: no base */
+  for (int i = 0; i < n; i++) if (c->ntag.pbase[i] == -2) c->ntag.pbase[i] = -1;   /* not reached: no base */
 }
 
 static void comp_node_base_key(Compiler *c, int b) {
@@ -378,10 +378,10 @@ static void comp_node_base_key(Compiler *c, int b) {
      twice) is told apart by how many came before it */
   int dup = 0;
   for (int k = 0; k < b; k++)
-    if (c->bi_base_key[k] && !strncmp(c->bi_base_key[k], key, o) &&
-        (c->bi_base_key[k][o] == '\0' || !strncmp(c->bi_base_key[k] + o, "_d", 2))) dup++;
+    if (c->ntag.bi_base_key[k] && !strncmp(c->ntag.bi_base_key[k], key, o) &&
+        (c->ntag.bi_base_key[k][o] == '\0' || !strncmp(c->ntag.bi_base_key[k] + o, "_d", 2))) dup++;
   if (dup) snprintf(key + o, sizeof key - o, "_d%d", dup);
-  c->bi_base_key[b] = strdup(key);
+  c->ntag.bi_base_key[b] = strdup(key);
 }
 
 /* The base a parsed node counts in, or -1 for a program node outside every
@@ -389,24 +389,24 @@ static void comp_node_base_key(Compiler *c, int b) {
 static int comp_node_base(Compiler *c, int k) {
   const NodeTable *nt = c->nt;
   int b = (int)nt_int(nt, k, "node_bi", 0) - 1;
-  if (b < 0 && k < c->node_pbase_n) b = c->node_pbase[k];
+  if (b < 0 && k < c->ntag.pbase_n) b = c->ntag.pbase[k];
   return b >= 0 && b < nt->count ? b : -1;
 }
 
 /* The parsed nodes, numbered in table order when the compiler is made */
 static void comp_node_ords(Compiler *c) {
   int n = c->nt->count;
-  c->node_ord = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
-  c->node_base = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+  c->ntag.ord = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+  c->ntag.base = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
   for (int k = 0; k < n; k++) {
     int b = comp_node_base(c, k);
-    c->node_base[k] = b;
-    if (b < 0) { c->node_ord[k] = c->node_ord_prog++ << 1; continue; }
+    c->ntag.base[k] = b;
+    if (b < 0) { c->ntag.ord[k] = c->ntag.ord_prog++ << 1; continue; }
     bi_base_reserve(c, b);
-    if (!c->bi_base_key[b]) comp_node_base_key(c, b);
-    c->node_ord[k] = (c->bi_base_cnt[b]++ << 1) | 1;
+    if (!c->ntag.bi_base_key[b]) comp_node_base_key(c, b);
+    c->ntag.ord[k] = (c->ntag.bi_base_cnt[b]++ << 1) | 1;
   }
-  c->node_ord_parsed = n;
+  c->ntag.ord_parsed = n;
 }
 
 /* A subtree of a parsed snippet imported into the program (nt_import_subtree), its locals named by their scope. */
@@ -505,10 +505,10 @@ void comp_name_locals(Compiler *c, int from) {
    there), and for a builtin's "q", its method's name and its number there
    ("qmin_by_12"), so no two name the same thing. */
 static void parsed_tag(Compiler *c, int id, char *t, size_t n) {
-  int v = id >= 0 && id < c->node_ord_parsed ? c->node_ord[id] : 0;
-  int base = (v & 1) ? c->node_base[id] : -1;
-  if (base >= 0 && base < c->bi_base_cap && c->bi_base_key[base])
-    snprintf(t, n, "%c%s_%d", nt_int(c->nt, base, "node_bi", 0) > 0 ? 'q' : 'p', c->bi_base_key[base], v >> 1);
+  int v = id >= 0 && id < c->ntag.ord_parsed ? c->ntag.ord[id] : 0;
+  int base = (v & 1) ? c->ntag.base[id] : -1;
+  if (base >= 0 && base < c->ntag.bi_base_cap && c->ntag.bi_base_key[base])
+    snprintf(t, n, "%c%s_%d", nt_int(c->nt, base, "node_bi", 0) > 0 ? 'q' : 'p', c->ntag.bi_base_key[base], v >> 1);
   else snprintf(t, n, "%d", v >> 1);
 }
 
@@ -525,27 +525,27 @@ static void parsed_tag(Compiler *c, int id, char *t, size_t n) {
    has takes `dN`. A node linked nowhere when it is named has no origin and
    is numbered by when it is asked ("u4"). */
 static const char *appended_tag(Compiler *c, int id, int depth) {
-  int i = id - c->node_ord_parsed;
-  if (i >= c->node_tag_cap) {
-    int cap = c->node_tag_cap ? c->node_tag_cap : 256;
+  int i = id - c->ntag.ord_parsed;
+  if (i >= c->ntag.tag_cap) {
+    int cap = c->ntag.tag_cap ? c->ntag.tag_cap : 256;
     while (cap <= i) cap *= 2;
-    char **g = sp_xrealloc(c->node_tag, sizeof(char *) * (size_t)cap);
-    for (int k = c->node_tag_cap; k < cap; k++) g[k] = NULL;
-    c->node_tag = g; c->node_tag_cap = cap;
+    char **g = sp_xrealloc(c->ntag.tag, sizeof(char *) * (size_t)cap);
+    for (int k = c->ntag.tag_cap; k < cap; k++) g[k] = NULL;
+    c->ntag.tag = g; c->ntag.tag_cap = cap;
   }
-  if (c->node_tag[i]) return c->node_tag[i];
-  c->node_tag[i] = "";   /* in progress: an origin that leads back here has none */
+  if (c->ntag.tag[i]) return c->ntag.tag[i];
+  c->ntag.tag[i] = "";   /* in progress: an origin that leads back here has none */
   char t[256], ft[64], pid[5], how = 0;
   int a = 0, k = 0;
   unsigned pass = 0;
   int from = depth < 64 ? nt_origin(c->nt, id, &how, &a, &pass, &k) : -1;
   const char *f = NULL;
-  if (from >= 0 && from < c->node_ord_parsed) { parsed_tag(c, from, ft, sizeof ft); f = ft; }
+  if (from >= 0 && from < c->ntag.ord_parsed) { parsed_tag(c, from, ft, sizeof ft); f = ft; }
   else if (from >= 0) f = appended_tag(c, from, depth + 1);
   unsigned pv = pass ? 1 + pass % (36u * 36 * 36 * 36 - 1) : 0;
   for (int q = 3; q >= 0; q--, pv /= 36) pid[q] = "0123456789abcdefghijklmnopqrstuvwxyz"[pv % 36];
   pid[4] = 0;
-  if (!f || !*f) snprintf(t, sizeof t, "u%d", c->node_tag_lost++);
+  if (!f || !*f) snprintf(t, sizeof t, "u%d", c->ntag.tag_lost++);
   else if (how == 'c') snprintf(t, sizeof t, "%sc%s%d", f, pid, k);
   else snprintf(t, sizeof t, "%s%c%dp%s%d", f, how, a, pid, k);
   if (strlen(t) > 32) {
@@ -554,17 +554,17 @@ static const char *appended_tag(Compiler *c, int id, int depth) {
   }
   int dup = pbase_key_count(c, t);
   if (dup) { size_t o = strlen(t); snprintf(t + o, sizeof t - o, "d%d", dup); }
-  c->node_tag[i] = sp_xstrdup(t);
-  return c->node_tag[i];
+  c->ntag.tag[i] = sp_xstrdup(t);
+  return c->ntag.tag[i];
 }
 
 /* The text a name the compiler invents from node `id` carries. A parsed
    node's lives until eight more have been asked for, an appended node's
    as long as the compiler. */
 const char *comp_node_tag(Compiler *c, int id) {
-  if (id >= c->node_ord_parsed && id < c->nt->count) return appended_tag(c, id, 0);
-  char *t = c->node_tag_ring[c->node_tag_next++ & 7];
-  parsed_tag(c, id, t, sizeof c->node_tag_ring[0]);
+  if (id >= c->ntag.ord_parsed && id < c->nt->count) return appended_tag(c, id, 0);
+  char *t = c->ntag.tag_ring[c->ntag.tag_next++ & 7];
+  parsed_tag(c, id, t, sizeof c->ntag.tag_ring[0]);
   return t;
 }
 
@@ -679,8 +679,8 @@ void comp_free(Compiler *c) {
   ic_free(c);
   cplan_to_ary_entries_free(c);
   yvt_free(c);
-  free(c->bsl_gen);
-  free(c->bsl_val);
+  free(c->bsl.gen);
+  free(c->bsl.val);
   pivs_facts_free(c);
   free(c->vs_head); free(c->vs_tail); free(c->vs_site); free(c->vs_var); free(c->vs_next); free(c->vs_kind);
   free(c->vs_rparent); free(c->vs_whead); free(c->vs_wnext);
@@ -708,12 +708,12 @@ void comp_free(Compiler *c) {
   free(c->hash_default_arg_memo);
   c->hash_default_arg_memo = NULL;
   free(c->blk_body_map);
-  free_str_vec(c->pres_names, c->npres);
-  free(c->pres_flags); free(c->pres_dyn); free(c->pres_obs); free(c->pres_memo); free(c->pres_rank);
-  c->pres_obs = NULL; c->pres_obs_n = 0; c->pres_memo = NULL; c->pres_memo_n = 0;
-  c->pres_rank = NULL; c->pres_rank_n = 0;
-  for (int i = 0; i < c->pres_ord_n; i++) free(c->pres_ord[i]);
-  free(c->pres_ord); c->pres_ord = NULL; c->pres_ord_n = 0;
+  free_str_vec(c->pres.names, c->pres.n);
+  free(c->pres.flags); free(c->pres.dyn); free(c->pres.obs); free(c->pres.memo); free(c->pres.rank);
+  c->pres.obs = NULL; c->pres.obs_n = 0; c->pres.memo = NULL; c->pres.memo_n = 0;
+  c->pres.rank = NULL; c->pres.rank_n = 0;
+  for (int i = 0; i < c->pres.ord_n; i++) free(c->pres.ord[i]);
+  free(c->pres.ord); c->pres.ord = NULL; c->pres.ord_n = 0;
   free(c->splat_views); c->splat_views = NULL; c->nsplat_views = 0;
   for (int i = 0; i < c->nver_entries; i++) free(c->ver_entries[i].name);
   free(c->ver_entries); c->ver_entries = NULL; c->nver_entries = 0;
@@ -745,19 +745,19 @@ void comp_free(Compiler *c) {
   free(c->ver_vis_hist_seen); c->ver_vis_hist_seen = NULL; c->ver_vis_hist_cap = 0; c->ver_vis_guard_stamp = 0;
   free_str_vec(c->def_asked, c->ndef_asked);
   c->def_asked = NULL; c->ndef_asked = c->cdef_asked = 0;
-  c->pres_names = NULL; c->pres_flags = NULL; c->npres = c->cpres = 0;
-  c->pres_dyn = NULL; c->npres_dyn = c->cpres_dyn = 0;
+  c->pres.names = NULL; c->pres.flags = NULL; c->pres.n = c->pres.cap = 0;
+  c->pres.dyn = NULL; c->pres.ndyn = c->pres.cdyn = 0;
   free(c->nil_fact);
   free(c->nil_elem_fact);
   free(c->scope_may_raise);
   free(c->node_elide_setjmp);
   free(c->cls_fact); cls_pool_free(c->cls_pool, c->ncls_pool); free(c->cls_bk_sub); free(c->cls_bk_sub_ok); cplan_send_owners_free(c); cplan_root_ahead_free(c); cplan_memo_free(c); attr_call_index_free(c); ivar_walk_memo_free(c); slot_write_index_free(c);
   free(c->send_param_memo);
-  free(c->node_ord); free(c->node_base); free(c->node_pbase);
-  for (int k = 0; k < c->node_tag_cap; k++) if (c->node_tag[k] && *c->node_tag[k]) free(c->node_tag[k]);
-  free(c->node_tag);
-  free_str_vec(c->pbase_keys, c->pbase_key_slots); free(c->pbase_key_cnt);
-  free_str_vec(c->bi_base_key, c->bi_base_cap); free(c->bi_base_cnt);
+  free(c->ntag.ord); free(c->ntag.base); free(c->ntag.pbase);
+  for (int k = 0; k < c->ntag.tag_cap; k++) if (c->ntag.tag[k] && *c->ntag.tag[k]) free(c->ntag.tag[k]);
+  free(c->ntag.tag);
+  free_str_vec(c->ntag.pbase_keys, c->ntag.pbase_key_slots); free(c->ntag.pbase_key_cnt);
+  free_str_vec(c->ntag.bi_base_key, c->ntag.bi_base_cap); free(c->ntag.bi_base_cnt);
   c->blk_body_map = NULL; c->blk_body_map_n = 0;
   for (int s = 0; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
@@ -800,10 +800,10 @@ void comp_free(Compiler *c) {
   free(c->gvar_ix);
   gvar_writes_free(c);
   const_pairs_free(c);
-  free(c->mih_head);
-  free(c->mih_first);
-  free(c->mih_nodes);
-  free(c->mih_calls);
+  free(c->mih.head);
+  free(c->mih.first);
+  free(c->mih.nodes);
+  free(c->mih.calls);
   free_lv_vec(c->consts, c->nconsts);
   const_writes_free(c);
   free(c->toplevel_includes);
@@ -814,13 +814,13 @@ void comp_free(Compiler *c) {
     free(c->ffi_sources[i].val);
   }
   free(c->ffi_sources);
-  free(c->scope_ret_has);
-  c->scope_ret_has = NULL;
-  c->scope_ret_nscopes = 0;
-  c->scope_ret_built = 0;
-  if (c->stmt_wr_names)
-    for (int i = 0; i < c->stmt_wr_cap; i++) free(c->stmt_wr_names[i]);
-  free(c->stmt_wr_names); free(c->stmt_wr_state); free(c->stmt_wr_mark);
+  free(c->scope_ret.has);
+  c->scope_ret.has = NULL;
+  c->scope_ret.nscopes = 0;
+  c->scope_ret.built = 0;
+  if (c->stmt_wr.names)
+    for (int i = 0; i < c->stmt_wr.cap; i++) free(c->stmt_wr.names[i]);
+  free(c->stmt_wr.names); free(c->stmt_wr.state); free(c->stmt_wr.mark);
   comp_free_node_arrays(c);
   free(c->autoloads); free(c->auto_at);
   free(c->ctr_site_node); free(c->ctr_site_kind); free(c->ctr_site_kind_of);
@@ -5647,25 +5647,25 @@ int comp_ret_next(const Compiler *c, int u) {
   return (u >= 0 && u < c->ret_count) ? c->ret_next[u] : -1;
 }
 
-/* The PRES_* facts of ivar name `ivn` (c->pres_names); comp_pres_note adds
+/* The PRES_* facts of ivar name `ivn` (c->pres.names); comp_pres_note adds
    to them. */
 int comp_pres_flags(const Compiler *c, const char *ivn) {
-  for (int i = 0; ivn && i < c->npres; i++)
-    if (sp_streq(c->pres_names[i], ivn)) return c->pres_flags[i];
+  for (int i = 0; ivn && i < c->pres.n; i++)
+    if (sp_streq(c->pres.names[i], ivn)) return c->pres.flags[i];
   return 0;
 }
 void comp_pres_note(Compiler *c, const char *ivn, int flag) {
   if (!ivn) return;
-  for (int i = 0; i < c->npres; i++)
-    if (sp_streq(c->pres_names[i], ivn)) { c->pres_flags[i] |= (unsigned char)flag; return; }
-  if (c->npres == c->cpres) {
-    c->cpres = c->cpres ? c->cpres * 2 : 8;
-    c->pres_names = sp_xrealloc(c->pres_names,
-                                sizeof(char *) * (size_t)c->cpres);
-    c->pres_flags = sp_xrealloc(c->pres_flags, (size_t)c->cpres);
+  for (int i = 0; i < c->pres.n; i++)
+    if (sp_streq(c->pres.names[i], ivn)) { c->pres.flags[i] |= (unsigned char)flag; return; }
+  if (c->pres.n == c->pres.cap) {
+    c->pres.cap = c->pres.cap ? c->pres.cap * 2 : 8;
+    c->pres.names = sp_xrealloc(c->pres.names,
+                                sizeof(char *) * (size_t)c->pres.cap);
+    c->pres.flags = sp_xrealloc(c->pres.flags, (size_t)c->pres.cap);
   }
-  c->pres_names[c->npres] = strdup(ivn);
-  c->pres_flags[c->npres++] = (unsigned char)flag;
+  c->pres.names[c->pres.n] = strdup(ivn);
+  c->pres.flags[c->pres.n++] = (unsigned char)flag;
 }
 
 /* The owning class of an ivar READ/WRITE node under the same storage rules
@@ -6243,7 +6243,7 @@ static int main_call_site(Compiler *c, int call_id) {
   if (call_id < 0) return 0;
   Scope *s = comp_scope_of(c, call_id);
   if (s && s->def_node >= 0) return 1;
-  int b = call_id < c->node_pbase_n ? c->node_pbase[call_id] : -1;
+  int b = call_id < c->ntag.pbase_n ? c->ntag.pbase[call_id] : -1;
   return b >= 0 && nt_kind(c->nt, b) == NK_SingletonClassNode ? 2 : 0;
 }
 /* The method of top-level module entry k that a bare call named `name`

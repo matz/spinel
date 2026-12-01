@@ -1478,10 +1478,12 @@ typedef struct {
      block parameters; stmt_wr_mark[node] the last statement whose walk
      reached the node. [stmt_wr_cap] each, grown with the node table, NULL
      until a program asks. */
-  unsigned char *stmt_wr_state;
-  const char ***stmt_wr_names;
-  int *stmt_wr_mark;
-  int stmt_wr_cap;
+  struct {
+    unsigned char *state;
+    const char ***names;
+    int *mark;
+    int cap;
+  } stmt_wr;
   unsigned char *nil_fact; /* [nil_fact_n] the nil fact per node (analyze_nil.c,
                         #7444): NF_MAY_NIL when the node's value may be nil,
                         NF_NOT_NIL when it cannot; read through nil_fact_node */
@@ -1869,20 +1871,22 @@ typedef struct {
      node counts within its base, the def, class or module it is in or the
      builtin def it was spliced in: per base id, the count so far and the
      text it is named by. */
-  int *node_ord, *node_base;
-  int node_ord_prog, node_ord_parsed;
-  /* appended node id - node_ord_parsed -> its tag (appended_tag), and how
-     many were named with no origin */
-  char **node_tag; int node_tag_cap, node_tag_lost;
-  /* the texts of the last eight parsed nodes named, and the next to reuse */
-  char node_tag_ring[8][64]; int node_tag_next;
-  int *bi_base_cnt;
-  char **bi_base_key;
-  int bi_base_cap;
-  /* a parsed program node's base: the nearest def, class or module it is in
-     (itself, for one of those), or -1 at the top level (comp_node_pbases) */
-  int *node_pbase; int node_pbase_n;
-  char **pbase_keys; int *pbase_key_cnt; int pbase_key_slots, pbase_key_n;   /* key -> times seen */
+  struct {
+    int *ord, *base;
+    int ord_prog, ord_parsed;
+    /* appended node id - ord_parsed -> its tag (appended_tag), and how
+       many were named with no origin */
+    char **tag; int tag_cap, tag_lost;
+    /* the texts of the last eight parsed nodes named, and the next to reuse */
+    char tag_ring[8][64]; int tag_next;
+    int *bi_base_cnt;
+    char **bi_base_key;
+    int bi_base_cap;
+    /* a parsed program node's base: the nearest def, class or module it is in
+       (itself, for one of those), or -1 at the top level (comp_node_pbases) */
+    int *pbase; int pbase_n;
+    char **pbase_keys; int *pbase_key_cnt; int pbase_key_slots, pbase_key_n;   /* key -> times seen */
+  } ntag;
   /* every String slot is the shared handle (#6765, --share-strings is
      still accepted); the share classes (share.h) are rebuilt as the
      analysis goes for the questions still asked of them. */
@@ -1899,11 +1903,13 @@ typedef struct {
   /* per-scope cache for scope_has_return (analyze_util.c): 1 if scope `si`
      holds an NK_ReturnNode, rebuilt from NK_ReturnNode ids when their
      generation or the scope table changes. */
-  unsigned char *scope_ret_has;
-  int scope_ret_nscopes;
-  unsigned scope_ret_kgen;
-  unsigned scope_ret_sgen;
-  int scope_ret_built;
+  struct {
+    unsigned char *has;
+    int nscopes;
+    unsigned kgen;
+    unsigned sgen;
+    int built;
+  } scope_ret;
   /* Per-class cache for class_builtin_superclass (codegen.c): 0 unasked,
      non-zero cached negative builtin class id. Keyed on nt->const_ver (so
      non-constant desugar splits do not flush it), elab_const_keys_gen,
@@ -1966,10 +1972,12 @@ typedef struct {
      answer. Its recursion over a receiver chain reaches each link by
      several paths; within a query nothing it reads changes. A refusal
      closes an open query before it unwinds (strbuf_bang_query_close). */
-  unsigned *bsl_gen;
-  unsigned char *bsl_val;
-  int bsl_n, bsl_depth;
-  unsigned bsl_cur;
+  struct {
+    unsigned *gen;
+    unsigned char *val;
+    int n, depth;
+    unsigned cur;
+  } bsl;
   struct SbArgIndex *sb_args; /* settled parameter sources, built once for storage */
   /* the names the program's global writes assign, as of the node table it
      was made for (analyze_infer.c, gvar_has_write; NULL before the first ask) */
@@ -1981,12 +1989,14 @@ typedef struct {
   /* the inline hint's call counts (codegen.c, mih_count_calls): the first
      scope of each name, hashed (mih_head, mih_cap slots), and each scope's
      first scope of its name (mih_first) */
-  int *mih_head, *mih_first, mih_cap;
-  /* ...and its counts: the AST nodes of each scope (mih_nodes) and the call
-     sites naming each first scope's method (mih_calls), for the node table
-     mih_nt held mih_ntcount nodes of and mih_nscopes scopes */
-  int *mih_nodes, *mih_calls, mih_nscopes, mih_ntcount;
-  const NodeTable *mih_nt;
+  struct {
+    int *head, *first, cap;
+    /* ...and its counts: the AST nodes of each scope (nodes) and the call
+       sites naming each first scope's method (calls), for the node table
+       nt held ntcount nodes of and nscopes scopes */
+    int *nodes, *calls, nscopes, ntcount;
+    const NodeTable *nt;
+  } mih;
   /* the classes a boxed receiver can be an instance of, per call, and the
      name indexes the walk that answers it reads (analyze_scope.c's
      poly_ivar_set_reaches), built on first use and freed with the compiler */
@@ -2010,29 +2020,31 @@ typedef struct {
      (an_presence_class). pres_obs: per method scope, whether the code of
      its body may see the object's ivars (ivs_body_may_observe; the answer
      does not depend on the ivar asked about), sized pres_obs_n. */
-  char **pres_names;
-  unsigned char *pres_flags;
-  int npres, cpres;
-  int pres_any;
-  int *pres_dyn;
-  int npres_dyn, cpres_dyn;
-  int pres_seen;
-  unsigned char *pres_obs;
-  int pres_obs_n;
-  /* ivar_set_kind's answers, 64 ivars per class: the final kinds, then the
-     base kinds (ivs_base_kind); pres_memo_n counts both, -1 before the first */
-  int *pres_memo;
-  int pres_memo_n;
-  /* per presence family (1 + its index): whether its ivars keep the rank of
-     their first assignment (ivar_ranked); 0 not yet asked, 1 no, 2 yes */
-  unsigned char *pres_rank;
-  int pres_rank_n;
-  /* the program makes objects without initialize (allocate, Marshal.load),
-     so the order initialize assigns the ivars in says nothing of theirs; and
-     the listing order of each class (ivar_listing_order_new) */
-  int pres_noinit;
-  int **pres_ord;
-  int pres_ord_n;
+  struct {
+    char **names;
+    unsigned char *flags;
+    int n, cap;
+    int any;
+    int *dyn;
+    int ndyn, cdyn;
+    int seen;
+    unsigned char *obs;
+    int obs_n;
+    /* ivar_set_kind's answers, 64 ivars per class: the final kinds, then the
+       base kinds (ivs_base_kind); memo_n counts both, -1 before the first */
+    int *memo;
+    int memo_n;
+    /* per presence family (1 + its index): whether its ivars keep the rank of
+       their first assignment (ivar_ranked); 0 not yet asked, 1 no, 2 yes */
+    unsigned char *rank;
+    int rank_n;
+    /* the program makes objects without initialize (allocate, Marshal.load),
+       so the order initialize assigns the ivars in says nothing of theirs; and
+       the listing order of each class (ivar_listing_order_new) */
+    int noinit;
+    int **ord;
+    int ord_n;
+  } pres;
   /* the cells of the later prepends whose copies a guard entry chooses
      (Scope.mixin_guarded, ver_prepend_cell_name): 1 .. n_prepend_cells */
   int n_prepend_cells;
@@ -2240,8 +2252,10 @@ typedef struct {
      moves with the node table, the types, the methods or their index
      (bvi_stamp); how many asks are open, how many methods deep one is, and
      the shallowest method still being asked that an answer rested on */
-  int bvi_epoch, bvi_calls, bvi_mdepth, bvi_low;
-  struct { unsigned long ty, edits; unsigned version, scope_gen; int nscopes; } bvi_stamp;
+  struct {
+    int epoch, calls, mdepth, low;
+    struct { unsigned long ty, edits; unsigned version, scope_gen; int nscopes; } stamp;
+  } bvi;
   /* std_stream_io_frozen at emit: 0 before the first ask, 1 for no, 2 for yes */
   unsigned char io_frozen_emit;
 } Compiler;

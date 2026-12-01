@@ -20432,6 +20432,38 @@ static int sew_param_named(const NodeTable *nt, int n0, const char *vn) {
   }
   return anh_has(&g_sew_params, vn);
 }
+/* `recv.to_enum(:m)` / `recv.enum_for(:m)` naming a blockless map or
+   selecting call: m, which desugar_to_enum makes the blockless `recv.m`;
+   else NULL */
+static const char *stored_to_enum_name(const NodeTable *nt, int v) {
+  const char *nm = nt_str(nt, v, "name");
+  if (nt_kind(nt, v) != NK_CallNode || !nm || (!sp_streq(nm, "to_enum") && !sp_streq(nm, "enum_for"))) return NULL;
+  int an = 0; const int *av = nt_call_args(nt, v, &an);
+  if (an != 1 || nt_kind(nt, av[0]) != NK_SymbolNode) return NULL;
+  const char *m = nt_str(nt, av[0], "value");
+  return m && poly_blockless_enum_name(m) ? m : NULL;
+}
+/* whether the program makes a method `name`: a def, an alias, or an
+   alias_method, define_method or define_singleton_method of that name
+   (desugar_to_enum reads it for a boxed receiver's enum_for and to_enum) */
+int program_makes_method(const NodeTable *nt, int n0, const char *name) {
+  if (program_defines_name(nt, n0, name)) return 1;
+  for (int id = 0; id < n0; id++) {
+    int nn = -1;
+    if (nt_kind(nt, id) == NK_AliasMethodNode) nn = nt_ref(nt, id, "new_name");
+    else if (nt_kind(nt, id) == NK_CallNode && nt_str(nt, id, "name") &&
+             (sp_streq(nt_str(nt, id, "name"), "alias_method") || sp_streq(nt_str(nt, id, "name"), "define_method") ||
+              sp_streq(nt_str(nt, id, "name"), "define_singleton_method"))) {
+      int an = 0; const int *av = nt_call_args(nt, id, &an);
+      if (an > 0) nn = av[0];
+    }
+    if (nn < 0) continue;
+    NodeKind k = nt_kind(nt, nn);
+    const char *v = k == NK_SymbolNode ? nt_str(nt, nn, "value") : k == NK_StringNode ? nt_str(nt, nn, "content") : NULL;
+    if (v && sp_streq(v, name)) return 1;
+  }
+  return 0;
+}
 static int stored_enum_write(Compiler *c, int id, int n0) {
   static const char *const meths[] = {
     "map", "collect", "select", "filter", "find_all", "reject", "sort_by", "group_by",
@@ -20451,6 +20483,15 @@ static int stored_enum_write(Compiler *c, int id, int n0) {
   int v = (int)nt_int(nt, w, "enum_src", nt_ref(nt, w, "value"));
   const char *m = nt_str(nt, v, "name");
   int an = 0, k = 0; const int *av = nt_call_args(nt, v, &an);
+  const char *tm = stored_to_enum_name(nt, v);
+  /* a program's own to_enum or enum_for (a def or an alias) is a call
+     like another, on a receiver other than an Array, Hash or Range
+     literal */
+  if (tm && program_makes_method(nt, n0, m)) {
+    NodeKind rk = nt_kind(nt, nt_ref(nt, v, "receiver"));
+    if (rk != NK_ArrayNode && rk != NK_HashNode && rk != NK_RangeNode) return -1;
+  }
+  if (tm) { m = tm; an = 0; }
   if (nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "block") >= 0 || !m || an > (sp_streq(m, "find") || sp_streq(m, "gsub") || sp_streq(m, "gsub!")) ||
       (an && (nt_kind(nt, av[0]) == NK_SplatNode || nt_kind(nt, av[0]) == NK_KeywordHashNode)) ||
       nt_ref(nt, v, "receiver") < 0 ||
@@ -20467,6 +20508,9 @@ int desugar_stored_enum_each_at(Compiler *c, LowerCtx *lc, int id) {
   if (w < 0) return 0;
   char hs[48], hp[48]; snprintf(hs, sizeof hs, "__enum_src_%s", comp_node_tag(c, w)); snprintf(hp, sizeof hp, "__enum_ifn_%s", comp_node_tag(c, w));
   int v = (int)nt_int(nt, w, "enum_src", nt_ref(nt, w, "value"));
+  /* a stored `recv.to_enum(:map)` is the stored blockless `recv.map` */
+  const char *tm = stored_to_enum_name(nt, v);
+  if (tm) { nt_node_set_str(nt, v, "name", tm); nt_node_set_ref(nt, v, "arguments", -1); }
   int an = 0; const int *av = nt_call_args(nt, v, &an);
   if (nt_int(nt, w, "enum_src", -1) < 0) {
     int p0 = an ? av[0] : -1;

@@ -5159,7 +5159,8 @@ else {
         buf_printf(&kb, "SP_STR_B(sp_strbuf_read(_t%d))", th);
         krb = 0;
       }
-      if (ty_is_hash(ht) && (subtree_may_allocate(c, key) || krb)) {
+      if (ty_is_hash(ht) && (subtree_may_allocate(c, key) || krb ||
+                             (poly_poly && hash_key_box_beside_alloc(c, ty_hash_key(ht), key, val)))) {
         TyKind kt = ty_hash_key(ht);
         tk = ++g_tmp;
         emit_indent(g_pre, g_indent);
@@ -6938,14 +6939,14 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
       snprintf(tbn, sizeof tbn, "_t%d", tb2);
       if (ok) {
         buf_printf(b, "sp_RbVal _t%d = ", tb2); emit_boxed(c, iav[0], b); buf_puts(b, "; ");
-        if (operand_may_allocate(c, iav[0])) { emit_gc_root_tmp(c, TY_POLY, tb2, b); buf_puts(b, " "); }
+        if (operand_may_allocate(c, iav[0]) || hash_key_box_beside_alloc(c, TY_POLY, iav[0], iv)) { emit_gc_root_tmp(c, TY_POLY, tb2, b); buf_puts(b, " "); }
         Buf okb; memset(&okb, 0, sizeof okb); emit_opw_okey_read(tbn, &okb);
         snprintf(rk, sizeof rk, "%s", okb.p ? okb.p : "sp_oint_nil()"); free(okb.p);
         snprintf(sk, sizeof sk, "sp_poly_hkey_i(_t%d)", tb2);
       }
       else {
         buf_printf(b, "%s _t%d = ", c_type_name(kt), tb2); emit_hash_key(c, iav[0], kt, b); buf_puts(b, "; ");
-        if (operand_may_allocate(c, iav[0]) && needs_root(kt)) { emit_gc_root_tmp(c, kt, tb2, b); buf_puts(b, " "); }
+        if ((operand_may_allocate(c, iav[0]) || hash_key_box_beside_alloc(c, kt, iav[0], iv)) && needs_root(kt)) { emit_gc_root_tmp(c, kt, tb2, b); buf_puts(b, " "); }
         snprintf(rk, sizeof rk, "_t%d", tb2); snprintf(sk, sizeof sk, "_t%d", tb2);
       }
       const char *rs = ok ? "_okey" : "";

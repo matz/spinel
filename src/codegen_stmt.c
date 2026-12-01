@@ -25681,9 +25681,23 @@ void emit_hash_store_key(Compiler *c, int key, TyKind rt, Buf *b) {
   emit_hash_key(c, key, kt, b);
 }
 /* A boxed key read still needs staging when the value can run Ruby code. */
+/* Does boxing node copy a by-value struct (a Rational, Complex or Range)
+   into a new cell, which the GC can collect before the call that takes it? */
+int box_copies_struct(Compiler *c, int node) {
+  Repr r = repr_of(c, node);
+  return repr_box_form(c, r) == RF_STRUCT && repr_box_allocates(c, r);
+}
+/* A boxed key whose box is a new cell (box_copies_struct) beside a value
+   whose boxing or build allocates: the two boxes were sibling arguments of
+   the set, and the value's collected the key's */
+int hash_key_box_beside_alloc(Compiler *c, TyKind kt, int key, int value) {
+  return kt == TY_POLY && box_copies_struct(c, key) &&
+         (repr_box_allocates(c, repr_of(c, value)) || subtree_may_allocate(c, value));
+}
 int hash_store_hold_boxed_key(Compiler *c, TyKind rt, int key, int value) {
-  return ty_hash_key(rt) == TY_STRING && repr_of(c, key).kind == RK_BOXED &&
-         order_runs_code(c, value);
+  return (ty_hash_key(rt) == TY_STRING && repr_of(c, key).kind == RK_BOXED &&
+          order_runs_code(c, value)) ||
+         hash_key_box_beside_alloc(c, ty_hash_key(rt), key, value);
 }
 
 /* A String key is an object until insertion. Keep it rooted through the
@@ -25713,7 +25727,7 @@ TyKind hold_hash_store_key(Compiler *c, int key, TyKind rt, int temp, Buf *b) {
   buf_printf(b, "%s _t%d = ", c_type_name(kt), temp);
   emit_hash_store_key(c, key, rt, b);
   buf_puts(b, "; ");
-  if (operand_may_allocate(c, key) && needs_root(kt)) {
+  if ((operand_may_allocate(c, key) || (kt == TY_POLY && box_copies_struct(c, key))) && needs_root(kt)) {
     emit_gc_root_tmp(c, kt, temp, b);
     buf_puts(b, " ");
   }
@@ -27693,7 +27707,10 @@ void emit_index_op_write(Compiler *c, int id, Buf *b, int indent) {
     int ok = hash_opw_okey(c, argv[0], rt);
     iow_key_decl(c, ahead, argv[0], b, ok ? "sp_RbVal" : c_type_name(kt), tb, ok ? IOW_KEY_BOXED : IOW_KEY_HASH, kt, g_iow_key_ref);
     buf_puts(b, "; ");
-    if (!g_iow_key_ref && operand_may_allocate(c, argv[0]) && (ok || needs_root(kt))) {
+    /* (a key whose box is a new cell is held across the read, the operator
+       and the store, which allocate: box_copies_struct) */
+    if (!g_iow_key_ref && (operand_may_allocate(c, argv[0]) || ((ok || kt == TY_POLY) && box_copies_struct(c, argv[0]))) &&
+        (ok || needs_root(kt))) {
       emit_gc_root_tmp(c, ok ? TY_POLY : kt, tb, b); buf_puts(b, " ");
     }
     char rk[96], sk[64], tbn[24];
@@ -28083,7 +28100,7 @@ void emit_index_and_or_write(Compiler *c, int id, Buf *b, int indent, int is_or)
     snprintf(tbn, sizeof tbn, "_t%d", tb);
     if (ok) {
       buf_printf(b, "sp_RbVal _t%d = ", tb); emit_boxed(c, argv[0], b); buf_puts(b, "; ");
-      if (operand_may_allocate(c, argv[0])) { emit_gc_root_tmp(c, TY_POLY, tb, b); buf_puts(b, " "); }
+      if (operand_may_allocate(c, argv[0]) || hash_key_box_beside_alloc(c, TY_POLY, argv[0], v)) { emit_gc_root_tmp(c, TY_POLY, tb, b); buf_puts(b, " "); }
       Buf kb; memset(&kb, 0, sizeof kb); emit_opw_okey_read(tbn, &kb);
       snprintf(rk, sizeof rk, "%s", kb.p ? kb.p : "sp_oint_nil()"); free(kb.p);
       snprintf(sk, sizeof sk, "sp_poly_hkey_i(_t%d)", tb);
@@ -28091,7 +28108,7 @@ void emit_index_and_or_write(Compiler *c, int id, Buf *b, int indent, int is_or)
     else {
       buf_printf(b, "%s _t%d = ", c_type_name(kt), tb); emit_hash_key(c, argv[0], kt, b);
       buf_puts(b, "; ");
-      if (operand_may_allocate(c, argv[0]) && needs_root(kt)) { emit_gc_root_tmp(c, kt, tb, b); buf_puts(b, " "); }
+      if ((operand_may_allocate(c, argv[0]) || hash_key_box_beside_alloc(c, kt, argv[0], v)) && needs_root(kt)) { emit_gc_root_tmp(c, kt, tb, b); buf_puts(b, " "); }
       snprintf(rk, sizeof rk, "_t%d", tb); snprintf(sk, sizeof sk, "_t%d", tb);
     }
     const char *rs = ok ? "_okey" : "";

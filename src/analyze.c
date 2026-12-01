@@ -45669,6 +45669,18 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   int recv = nt_ref(nt, id, "receiver");
   /* a receiverless call is self's method, never one of these builtins */
   if (recv < 0) return 0;
+  /* `Array[*a]` is Array.[], which takes any count (not the element read
+     Array#[] whose 1..2 the table lists): the new Array of its arguments,
+     the literal `[*a]` */
+  if (sp_streq(cnm, "[]") && blk < 0 && nt_kind(nt, recv) == NK_ConstantReadNode && nt_str(nt, recv, "name") &&
+      sp_streq(nt_str(nt, recv, "name"), "Array") && const_node_class_index(c, recv) < 0) {
+    int *el = sp_xmalloc(sizeof(int) * (size_t)(argc ? argc : 1));
+    memcpy(el, argv, sizeof(int) * (size_t)argc);
+    nt_node_reset(nt, id, "ArrayNode");
+    nt_node_set_arr(nt, id, "elements", el, argc);
+    free(el);
+    return 1;
+  }
   /* A String's builtins take each argument in a slot of their own and none
      spreads a splat: a dynamic send's capped name kept its splat call past
      the arms, which handed concat or squeeze the Array as one argument (a

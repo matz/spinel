@@ -29,6 +29,34 @@ class P2 < P
 end
 class P3 < P
 end
+# a nil default only a positional gives a value, beside an Integer write
+N = Data.define(:x) do
+  def initialize(x: nil)
+    @seen = 0
+    @seen = x
+  end
+  def seen = @seen
+end
+# objects of two classes and a nil, and a nil for a keyword holding an Integer
+class A; def hi = "A"; end
+class B; def hi = "B"; end
+O = Data.define(:o, :n) do
+  def initialize(o:, n: 0) = super(o: o, n: n)
+  def greet = o ? o.hi : "none"
+end
+# an Array the initialize appends to, and an empty Hash for the `**` rest
+L = Data.define(:items) do
+  def initialize(items:)
+    items << "s"
+    super(items: items)
+  end
+end
+H = Data.define(:payload) do
+  def initialize(**kw)
+    kw[:payload][1] = 2
+    super(payload: kw[:payload])
+  end
+end
 # a Struct's initialize takes them as positionals, as before
 S = Struct.new(:a) do
   def initialize(a) = super(a + 1)
@@ -81,3 +109,15 @@ try { p pick(0).new(1, 2) }
 z = [Data.define(:a, :b) { def initialize(a:, b:) = super }, 0][ARGV.size]
 p z.new(1, 2)
 try { p z.new(1) }
+
+# the analysis pairs each argument with the keyword of its member's name
+n = [N, 0][ARGV.size]
+p n.new("value").seen, n.new(7).seen, n["aref"].seen
+o = [O, 0][ARGV.size]
+p o.new(A.new).greet, o.new(B.new, 1).greet, o.new(nil).greet, o.new(A.new, nil).n
+a = [1]
+l = [L, 0][ARGV.size]
+p l.new(a), a
+h = {}
+hk = [H, 0][ARGV.size]
+p hk.new(h), h

@@ -2071,6 +2071,17 @@ static void cf_bind_args(CF *f, int mi, const int *argv, int argc) {
   else {
     for (int a = 0; a < npos && a < np; a++) cf_flow(f, pos[a], cf_param_el(f, mi, ppos[a]));
   }
+  /* a Data's `new` hands its positionals to initialize as keywords named by
+     the members (data_new_kw_class): each reaches the keyword of its name,
+     or the `**` rest */
+  int dk = kwh < 0 && !splat && m->name && is_initialize_name(m->name) ? data_new_kw_class(c, m->class_id, mi, npos) : -1;
+  for (int a = 0; dk >= 0 && a < npos && a < c->classes[dk].nmembers; a++) {
+    const char *mn = c->classes[dk].ivars[a] + 1;
+    int bound = 0;
+    for (int i = 0; i < m->nparams; i++)
+      if (m->pnames[i] && sp_streq(m->pnames[i], mn) && cf_param_is_kw(f, m, i)) { cf_flow(f, pos[a], cf_param_el(f, mi, i)); bound = 1; }
+    if (!bound && m->kwrest_idx >= 0) { cf_flow(f, pos[a], cf_param_el(f, mi, m->kwrest_idx)); cf_store(f, cf_param_el(f, mi, m->kwrest_idx), pos[a]); }
+  }
   if (kwh >= 0) {
     int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
     for (int e = 0; e < en; e++) {

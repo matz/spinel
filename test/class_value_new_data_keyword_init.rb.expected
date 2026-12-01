@@ -27,3 +27,14 @@
 [ArgumentError, "wrong number of arguments (given 2, expected 0..1)"]
 #<data a=1, b=2>
 [ArgumentError, "missing keyword: :b"]
+"value"
+7
+"aref"
+"A"
+"B"
+"none"
+nil
+#<data L items=[1, "s"]>
+[1, "s"]
+#<data H payload={1 => 2}>
+{1 => 2}

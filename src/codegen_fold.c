@@ -12033,6 +12033,18 @@ static int splat_spreads_in_place(Compiler *c, int splat) {
          at == TY_POLY_ARRAY;
 }
 
+/* The Data class whose members name a call's positionals, and nothing
+   else, as keywords of initialize m (data_new_kw_class), where inference
+   asks: a Data's `new` and `[]` hand them on so, and no positional
+   parameter of m could take them. NULL for any other call. */
+static const ClassInfo *layout_data_members(Compiler *c, Scope *m, const int *argv, int pos_argc, int kwh) {
+  if (!layout_untyped || !argv || kwh >= 0 || !m->name || m->is_cmethod || m->class_id < 0 ||
+      !is_initialize_name(m->name)) return NULL;
+  if (nt_argv_has(c->nt, argv, pos_argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return NULL;
+  int dk = data_new_kw_class(c, m->class_id, (int)(m - c->scopes), pos_argc);
+  return dk >= 0 ? &c->classes[dk] : NULL;
+}
+
 /* `argv` may be NULL for `pos_argc` plain arguments that are no nodes (a
    bare `super`'s forwarded parameters): ARG_NODE then names their index. */
 void arg_layout(Compiler *c, Scope *m, const int *argv, int pos_argc, int kwh, int inlined,
@@ -12097,12 +12109,16 @@ void arg_layout(Compiler *c, Scope *m, const int *argv, int pos_argc, int kwh, i
     }
   int ntrail = L->splat >= 0 ? pos_argc - L->splat - 1 : 0;
   int trail_from = m->nparams - ntrail;
+  const ClassInfo *dm = layout_data_members(c, m, argv, pos_argc, kwh);
   for (int i = 0; i < m->nparams; i++) {
     const char *pn = m->pnames[i];
     int declkw = pn && callee_param_is_declared_kwarg(c, m, pn);
     int kwp = pn && callee_has_kwarg(c, m, pn);
     int is_post = m->rest_idx >= 0 && i > m->rest_idx && i <= m->rest_idx + m->npost_rest;
     L->arg[i] = -1;
+    /* (a keyword of a Data's initialize: the positional its member names) */
+    int da = dm && declkw ? data_member_arg(dm, pn, pos_argc) : -1;
+    if (da >= 0) { L->from[i] = ARG_NODE; L->arg[i] = da; continue; }
     if (i == m->kwrest_idx || declkw) { L->from[i] = ARG_BY_NAME; continue; }
     if (L->gather) {
       L->from[i] = counted ? ARG_GATHERED : ARG_ELEM;

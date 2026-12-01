@@ -21290,13 +21290,16 @@ static int program_needs_class_machinery(Compiler *c) {
      keeps the bank */
   /* (an FFI or binding directive's arguments, `ffi_func :f, [:int], :int`,
      are read by the analysis and never evaluated: their Array is no value) */
-  /* (only a class whose values can exist or hold state has a slot to unbox
-     into: a namespace module of FFI bindings, never instantiated, has none,
-     as the class-name gate in scan_prologue_features reads it too) */
+  /* (a flat Array -- Integer, String or Float elements -- holds no object,
+     so where no class's values can exist or hold state (a namespace module
+     of FFI bindings, never instantiated, as the class-name gate in
+     scan_prologue_features reads it) it gives nothing to unbox into one; a
+     poly value still keeps the bank: a class comparison's boxed answer,
+     sp_class_lt3 and kin, is defined there) */
   int slotted = 0;
   for (int k = 0; k < c->nclasses && !slotted; k++)
     if (c->classes[k].instantiated || c->classes[k].nivars > 0 || c->classes[k].civars > 0) slotted = 1;
-  if (slotted) {
+  if (c->nclasses > 0) {
     unsigned char *dsl = scan_dsl_arg_nodes(c);
     for (int i = 0; i < c->nt->count && i < c->node_cap; i++) {
       if ((dsl && dsl[i]) || node_scope_unemitted(c, i)) continue;
@@ -21305,6 +21308,7 @@ static int program_needs_class_machinery(Compiler *c) {
          This scan decides what the whole program needs, and that reading
          alone would keep the bank */
       TyKind t = comp_ntype_settled(c, i);
+      if (!slotted && (t == TY_INT_ARRAY || t == TY_STR_ARRAY || t == TY_FLOAT_ARRAY)) continue;
       if (t == TY_POLY || ty_is_array(t) || ty_is_hash(t)) { free(dsl); return 1; }
     }
     free(dsl);

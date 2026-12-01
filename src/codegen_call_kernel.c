@@ -571,6 +571,62 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
   return 0;
 }
 
+/* Kernel#format and #sprintf (BOPE_KERNEL_FORMAT) */
+int emit_op_kernel_format(Compiler *c, const BopCtx *x, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int id = x->id;
+  if (!kernel_fn_reaches(c, id, x->recv, x->name)) return 0;
+  int args = nt_ref(nt, id, "arguments");
+  int ac = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
+  if (ac == 1 &&
+      nt_kind(nt, av[0]) == NK_SplatNode) {
+    /* format(*args): the array's head is the format string */
+    int sfx = nt_ref(nt, av[0], "expression");
+    if (sfx >= 0) {
+      buf_puts(b, "sp_str_format_splat(");
+      emit_boxed(c, sfx, b);
+      buf_puts(b, ")");
+      return 1;
+    }
+  }
+  /* format() with no format string: CRuby's ArgumentError. `Kernel.format`
+     reaches here bare (desugar_kernel_recv), as does the arm a boxed
+     receiver's `x.format` takes for a Kernel value read in the program
+     (desugar_class_value_builtin_cmethod); it was refused, and the refusal
+     took the whole statement with it */
+  if (ac == 0) {
+    TyKind ft = comp_ntype(c, id);
+    if (ft == TY_UNKNOWN || ft == TY_VOID) ft = TY_STRING;
+    buf_printf(b, "(sp_raise_cls(\"ArgumentError\", \"too few arguments\"), %s)", default_value_from_compiler(c, ft));
+    return 1;
+  }
+  /* format(fmt, *args) -> sp_str_format_polyarr(fmt, poly_arr) */
+  int tf = ++g_tmp, ta = ++g_tmp;
+  /* Emit the format into a local buffer BEFORE opening the `const char
+     *_t =` line: a format that is itself a call rooting its operands
+     pushes those statements to g_pre, which must land ahead of this
+     declaration, not inside its initializer (the args below do the same,
+     #1498 / #1508). */
+  Buf fb; memset(&fb, 0, sizeof fb);
+  emit_str_expr(c, av[0], &fb);
+  emit_indent(g_pre, g_indent);
+  /* rooted too: a #to_str's answer lives on the heap, and every arg
+     below boxes */
+  buf_printf(g_pre, "const char *_t%d = %s; SP_GC_ROOT_STR(_t%d);\n", tf, fb.p ? fb.p : "", tf);
+  free(fb.p);
+  emit_pre_format_args(c, av, ac, ta);
+  /* a nil format is CRuby's TypeError. The check sits at the call site, as
+     String#%'s does (codegen_call_string.c): sp_str_format_polyarr's body is
+     optcarrot-layout-sensitive. Only a format whose representation may be nil
+     (repr_of's may_nil) is checked. */
+  if (!repr_of(c, av[0]).may_nil)
+    buf_printf(b, "sp_str_format_polyarr(SP_STR_B(_t%d), _t%d)", tf, ta);
+  else
+    buf_printf(b, "sp_str_format_polyarr(sp_str_arg_not_nil(SP_STR_B(_t%d)), _t%d)", tf, ta);
+  return 1;
+  return 0;
+}
+
 int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   /* a receiverless builtin the rows name (BOP_KERNEL): the desugared ENV snapshot */
   if (cplan_kernel_row(c, id, name)) {
@@ -814,54 +870,6 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
   if (kconv) {
     int args = nt_ref(nt, id, "arguments");
     int ac = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
-    if ((is_format_alias(name)) && ac == 1 &&
-        nt_kind(nt, av[0]) == NK_SplatNode) {
-      /* format(*args): the array's head is the format string */
-      int sfx = nt_ref(nt, av[0], "expression");
-      if (sfx >= 0) {
-        buf_puts(b, "sp_str_format_splat(");
-        emit_boxed(c, sfx, b);
-        buf_puts(b, ")");
-        return 1;
-      }
-    }
-    /* format() with no format string: CRuby's ArgumentError. `Kernel.format`
-       reaches here bare (desugar_kernel_recv), as does the arm a boxed
-       receiver's `x.format` takes for a Kernel value read in the program
-       (desugar_class_value_builtin_cmethod); it was refused, and the refusal
-       took the whole statement with it */
-    if (is_format_alias(name) && ac == 0) {
-      TyKind ft = comp_ntype(c, id);
-      if (ft == TY_UNKNOWN || ft == TY_VOID) ft = TY_STRING;
-      buf_printf(b, "(sp_raise_cls(\"ArgumentError\", \"too few arguments\"), %s)", default_value_from_compiler(c, ft));
-      return 1;
-    }
-    if ((is_format_alias(name)) && ac >= 1) {
-      /* format(fmt, *args) -> sp_str_format_polyarr(fmt, poly_arr) */
-      int tf = ++g_tmp, ta = ++g_tmp;
-      /* Emit the format into a local buffer BEFORE opening the `const char
-         *_t =` line: a format that is itself a call rooting its operands
-         pushes those statements to g_pre, which must land ahead of this
-         declaration, not inside its initializer (the args below do the same,
-         #1498 / #1508). */
-      Buf fb; memset(&fb, 0, sizeof fb);
-      emit_str_expr(c, av[0], &fb);
-      emit_indent(g_pre, g_indent);
-      /* rooted too: a #to_str's answer lives on the heap, and every arg
-         below boxes */
-      buf_printf(g_pre, "const char *_t%d = %s; SP_GC_ROOT_STR(_t%d);\n", tf, fb.p ? fb.p : "", tf);
-      free(fb.p);
-      emit_pre_format_args(c, av, ac, ta);
-      /* a nil format is CRuby's TypeError. The check sits at the call site, as
-         String#%'s does (codegen_call_string.c): sp_str_format_polyarr's body is
-         optcarrot-layout-sensitive. Only a format whose representation may be nil
-         (repr_of's may_nil) is checked. */
-      if (!repr_of(c, av[0]).may_nil)
-        buf_printf(b, "sp_str_format_polyarr(SP_STR_B(_t%d), _t%d)", tf, ta);
-      else
-        buf_printf(b, "sp_str_format_polyarr(sp_str_arg_not_nil(SP_STR_B(_t%d)), _t%d)", tf, ta);
-      return 1;
-    }
     if (sp_streq(name, "rand")) {
       if (ac == 0) { buf_puts(b, "sp_krand_float()"); return 1; }
       Repr a0r = repr_of(c, av[0]);

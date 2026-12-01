@@ -3309,6 +3309,7 @@ int emit_op_array_pred_class(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_kernel_string(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_kernel_format(Compiler *c, const BopCtx *x, Buf *b);
 /* The emitter of Kernel's function `name` (a row of bop_kernel_fn) that renders at `stage` of the emission chain,
    over call id with receiver recv (-1: none): the row bop_kernel_fn answers for the call's count and block. 0 and nothing written when no row has the call or its
    emitter declines it: the chain goes on. */

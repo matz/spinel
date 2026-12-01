@@ -193,6 +193,7 @@ typedef enum {
   BOPE_KERNEL_STRING,     /* Kernel.String with its to_str / to_s protocol */
   BOPE_KERNEL_CONV,       /* Kernel's conversions Integer, Float, Array and Hash */
   BOPE_KERNEL_NUMERIC,    /* Kernel#Complex and #Rational (stage 3) */
+  BOPE_KERNEL_FORMAT,     /* Kernel#format and #sprintf */
   BOPE_CONV_USER_OK,      /* a receiverless implicit conversion, arg(boxed x, user_ok): __kw_hash, __blk_conv (user_ok: a program class may answer by method_missing) */
   /* Method and Proc (codegen_call_method.c) */
   BOPE_METHOD_UNBIND,     /* Method#unbind */

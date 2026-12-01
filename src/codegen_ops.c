@@ -623,6 +623,7 @@ static int (*const bop_emitters[BOPE__COUNT])(Compiler *, const BopCtx *, Buf *)
   [BOPE_KERNEL_STRING] = emit_op_kernel_string,
   [BOPE_KERNEL_CONV] = emit_op_kernel_conv,
   [BOPE_KERNEL_NUMERIC] = emit_op_kernel_numeric,
+  [BOPE_KERNEL_FORMAT] = emit_op_kernel_format,
   [BOPE_CONV_USER_OK] = emit_op_conv_user_ok,
   [BOPE_IO_FOR_FD] = emit_op_io_for_fd,
   [BOPE_IO_SELECT] = emit_op_io_select,

@@ -621,6 +621,17 @@ static int (*const bop_emitters[BOPE__COUNT])(Compiler *, const BopCtx *, Buf *)
   [BOPE_PROC_SOURCE_LOCATION] = emit_op_proc_source_location,
   [BOPE_ARRAY_PRED_CLASS] = emit_op_array_pred_class,
   [BOPE_KERNEL_STRING] = emit_op_kernel_string,
+  [BOPE_KERNEL_CONV] = emit_op_kernel_conv,
+  [BOPE_KERNEL_NUMERIC] = emit_op_kernel_numeric,
+  [BOPE_KERNEL_FORMAT] = emit_op_kernel_format,
+  [BOPE_KERNEL_RAND] = emit_op_kernel_rand,
+  [BOPE_KERNEL_INPUT] = emit_op_kernel_input,
+  [BOPE_KERNEL_PROCESS] = emit_op_kernel_process,
+  [BOPE_KERNEL_INTROSPECT] = emit_op_kernel_introspect,
+  [BOPE_KERNEL_OUTPUT] = emit_op_kernel_output,
+  [BOPE_KERNEL_FLOW] = emit_op_kernel_flow,
+  [BOPE_KERNEL_RAISE] = emit_op_kernel_raise,
+  [BOPE_KERNEL_REQUIRE] = emit_op_kernel_require,
   [BOPE_CONV_USER_OK] = emit_op_conv_user_ok,
   [BOPE_IO_FOR_FD] = emit_op_io_for_fd,
   [BOPE_IO_SELECT] = emit_op_io_select,
@@ -673,6 +684,15 @@ static int emit_builtin_op_ex(Compiler *c, int id, int recv, TyKind rt, const ch
   const BuiltinOp *op = cplan_builtin_op_row(c, id, rt, name, stage, &argc);
   BopCtx x = { id, recv, argc, rt, name, op, rtext, t0 };
   return emit_selected_op(c, &x, observe && g_arm.send_split != id, b);
+}
+
+/* See codegen_internal.h. */
+int emit_kernel_fn(Compiler *c, int id, int recv, const char *name, int stage, Buf *b) {
+  int argc;
+  call_args(c->nt, id, &argc);
+  const BuiltinOp *op = bop_kernel_fn(name, argc, nt_ref(c->nt, id, "block") >= 0, stage);
+  BopCtx x = { id, recv, argc, BOP_KERNEL, name, op, NULL, 0 };
+  return emit_selected_op(c, &x, 0, b);
 }
 
 int emit_builtin_handle_call(Compiler *c, int id, Buf *b) {
@@ -749,7 +769,7 @@ int emit_builtin_op_arm_boxed(Compiler *c, int id, int recv, TyKind rt, const ch
   BopArgs a = { c, argv };
   TyKind res = bop_native_result_args(op, rt, argc, bop_arg_ntype, &a, an_bop_facts(c, op, id));
   const TyTraits *tr = ty_traits_of(res);
-  if (res == TY_UNKNOWN || res == TY_VOID) return 0;   /* a kind inference types in a rule of its own */
+  if (ty_is_unknown_or_void(res)) return 0;   /* a kind inference types in a rule of its own */
   if (res != TY_POLY && res != TY_STRING && !(tr && tr->box_text)) return 0;
   Buf ab; memset(&ab, 0, sizeof ab);
   BopCtx x = { id, recv, argc, rt, name, op, NULL, 0 };

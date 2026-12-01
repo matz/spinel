@@ -1,0 +1,14 @@
+true
+true
+true
+true
+true
+["a", {"b" => ["c", 1.5, nil]}]
+[true, true, true, true, true]
+false
+false
+{k: "v"}
+true
+true
+[["a", true], ["b", true], [["b"], true], [{"a" => ["b"]}, true]]
+true

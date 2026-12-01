@@ -34,7 +34,7 @@ static void emit_bm_legacy_casts_boxed(Compiler *c, int tr, int eargc, const int
         TyKind pk = repr_of(c, argv[k]).as_ty;
         char tn[24]; snprintf(tn, sizeof tn, "_t%d", atmp[k]);
         if (pk == TY_NIL) { buf_puts(b, "0"); continue; }
-        int hdl = (pk == TY_STRING || pk == TY_STRBUF);   /* (as abi_sig_token says) */
+        int hdl = (ty_is_string(pk));   /* (as abi_sig_token says) */
         buf_puts(b, hdl ? "(sp_int)(uintptr_t)SP_STR_HDL(" : proc_slot_is_ptr(pk) ? "(sp_int)(uintptr_t)(" : "(sp_int)(");
         emit_unbox_text(c, pk, tn, b);
         buf_puts(b, ")");
@@ -881,7 +881,7 @@ int emit_op_method_super_method(Compiler *c, const BopCtx *x, Buf *b) {
     /* a copy or a re-binding holds what its receiver holds (`m.dup`), as
        method_recv_node sees through it */
     for (const char *wn; nt_kind(nt, src) == NK_CallNode && (wn = nt_str(nt, src, "name")) &&
-         (sp_streq(wn, "dup") || sp_streq(wn, "clone") || sp_streq(wn, "unbind") || sp_streq(wn, "bind")) &&
+         (is_object_copy(wn) || sp_streq(wn, "unbind") || sp_streq(wn, "bind")) &&
          nt_ref(nt, src, "receiver") >= 0; )
       src = nt_ref(nt, src, "receiver");
     int held = mnp < 0 ? method_recv_nodes(c, src, &mns) : 0;
@@ -1448,7 +1448,7 @@ int emit_op_method_owner(Compiler *c, const BopCtx *x, Buf *b) {
    none. */
 static int method_keeps_receiver(Compiler *c, int mrecv) {
   NodeKind k = nt_kind(c->nt, mrecv);
-  if (k != NK_LocalVariableReadNode && k != NK_InstanceVariableReadNode) return 0;
+  if (!nt_is_lvar_or_ivar_read_kind(k)) return 0;
   Repr r = repr_of(c, mrecv);
   TyKind t = r.as_ty;
   if (r.kind == RK_STRUCT) return t == TY_CLASS;
@@ -1490,7 +1490,7 @@ int emit_op_method_receiver(Compiler *c, const BopCtx *x, Buf *b) {
   NodeKind mrk = nt_kind(nt, mrecv);
   int pure = (mrk == NK_LocalVariableReadNode ||
                       mrk == NK_IntegerNode || mrk == NK_FloatNode ||
-                      mrk == NK_StringNode || mrk == NK_SymbolNode ||
+                      nt_is_str_or_sym_kind(mrk) ||
                       mrk == NK_ArrayNode || mrk == NK_SelfNode ||
                       mrk == NK_InstanceVariableReadNode);
   if (pure) {
@@ -1706,7 +1706,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       /* an argument with an effect runs once, and both arms read it */
       Repr ar = repr_of(c, argv[0]);
       TyKind at = ar.kind == RK_BOXED ? TY_POLY : ar.as_ty;
-      if (subtree_has_side_effect(c, argv[0]) && at != TY_NIL && at != TY_VOID && at != TY_UNKNOWN &&
+      if (subtree_has_side_effect(c, argv[0]) && !ty_is_nil_void_or_unknown(at) &&
           g_n_argov < MAX_ARG_OVERRIDE) {
         /* (a nullable Integer or Float keeps its nil in its oint) */
         int so = oint_kind(at) && node_is_oint(c, argv[0]);
@@ -1722,7 +1722,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         if (so) view_bind_temp_o(argv[0], ta); else view_bind_temp(argv[0], ta);
       }
       /* a nil-valued one runs once for its effect; both arms read nil */
-      else if (subtree_has_side_effect(c, argv[0]) && (at == TY_NIL || at == TY_VOID) &&
+      else if (subtree_has_side_effect(c, argv[0]) && (ty_is_nil_or_void(at)) &&
                g_n_argov < MAX_ARG_OVERRIDE) {
         Buf av; memset(&av, 0, sizeof av); emit_expr_for_effect(c, argv[0], &av);
         emit_indent(g_pre, g_indent);
@@ -1811,7 +1811,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       bop_ops = bop_min = bop_max = tm->nparams - shift;
       /* (a String's handle too: a shared String the Method binds) */
       if (sp_streq(bam_builtin_sym(c, target, ""), "[]") && rlv &&
-          (ty_is_array(rlv->type) || rlv->type == TY_STRING || rlv->type == TY_STRBUF)) {
+          (ty_is_array(rlv->type) || ty_is_string(rlv->type))) {
         bop_min = 1; bop_max = 2;
       }
     }
@@ -2082,7 +2082,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         emit_named_root(c, pk, "_t", bxtmp[k], b); buf_puts(b, " ");
         /* (one-String mode: a String goes to the cast as its handle, which
            every String parameter is) */
-        int hdl = (pk == TY_STRING || pk == TY_STRBUF);
+        int hdl = (ty_is_string(pk));
         buf_printf(b, "sp_int _t%d = (sp_int)(uintptr_t)(%s_t%d%s)", atmp[k], hdl ? "SP_STR_HDL(" : "", bxtmp[k], hdl ? ")" : "");
       }
       else {
@@ -2094,7 +2094,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
           emit_oint_expr(c, argv[k], pk, b); buf_puts(b, "); ");
           buf_printf(b, "sp_int _t%d = _t%d.v.i", atmp[k], bxtmp[k]);
         }
-        else if (bm_want_boxed && pk != TY_UNKNOWN && pk != TY_VOID && pk != TY_NIL) {
+        else if (bm_want_boxed && !ty_is_nil_void_or_unknown(pk)) {
           bxtmp[k] = ++g_tmp;
           emit_ctype(c, pk, b); buf_printf(b, " _t%d = ", bxtmp[k]); emit_expr(c, argv[k], b); buf_puts(b, "; ");
           emit_named_root(c, pk, "_t", bxtmp[k], b); buf_puts(b, " ");
@@ -2391,7 +2391,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
        emit_proc_call_args. */
     {
       NodeKind rk = nt_kind(nt, recv);
-      if (rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode ||
+      if (nt_is_lvar_or_ivar_read_kind(rk) ||
           rk == NK_ConstantReadNode || rk == NK_SelfNode)
         emit_expr(c, recv, b);
       else {
@@ -2829,7 +2829,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       TyKind rt2 = rr2.as_ty;
       /* A Method binds to whatever the receiver is, and a number is not a
          reference the collector can follow. */
-      if (rt2 == TY_STRING || rt2 == TY_STRBUF) { self_kind = "SP_BM_SELF_STR"; self_is_str = 1; self_rooted = 1; }
+      if (ty_is_string(rt2)) { self_kind = "SP_BM_SELF_STR"; self_is_str = 1; self_rooted = 1; }
       else if (needs_root(rt2) && rr2.kind != RK_BOXED && rr2.kind != RK_VOBJ) {
         self_kind = "SP_BM_SELF_OBJ"; self_rooted = 1;
         if (ty_is_array(rt2) || ty_is_hash(rt2)) self_box_ty = rt2;
@@ -2861,7 +2861,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
     if (self_rooted && !captured_name && !boxed_wrapper && nt_int(nt, id, "public_capture", 0)) {
       TyKind receiver_type = repr_of(c, recv).as_ty;
       const char *bsym = bam_builtin_sym(c, mi, NULL);
-      if (bsym && (receiver_type == TY_STRING || receiver_type == TY_STRBUF))
+      if (bsym && (ty_is_string(receiver_type)))
         emit_guarded_public_capture(c, id, bsym, comp_core_class(c, CORE_STRING), -1, b);
     }
     /* `<typed_array>.method(:op)` with no method scope: a per-(type, op)

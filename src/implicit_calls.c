@@ -332,7 +332,7 @@ static int ic_builtin_only(Compiler *c, TyKind t, const char *name) {
   if (!c->ic || !anh_has(&c->ic->class_only, name)) return 0;
   if (t == TY_POLY) return 0;
   int nown = 0;
-  if ((t == TY_STRING || t == TY_STRBUF) && c->has_arysub && (comp_strsub_own_classes(c, name, STROWN_ANY, &nown), nown > 0)) return 0;
+  if ((ty_is_string(t)) && c->has_arysub && (comp_strsub_own_classes(c, name, STROWN_ANY, &nown), nown > 0)) return 0;
   return cr_ty_builtin_value(c, t);
 }
 
@@ -518,11 +518,7 @@ int ic_defined(const Compiler *c, const char *name) {
 void ic_record(Compiler *c, const char *name, const char *cause) {
   struct IcState *st = c->ic;
   if (!st || !g_dump_implicit) return;
-  if (st->nmarks >= st->capmarks) {
-    st->capmarks = st->capmarks ? st->capmarks * 2 : 64;
-    st->marks = sp_xrealloc(st->marks,
-                            sizeof *st->marks * (size_t)st->capmarks);
-  }
+  SP_VEC_ENSURE(st->marks, st->capmarks, st->nmarks + 1, 64);
   IcMark *m = &st->marks[st->nmarks++];
   m->name = sp_xstrdup(name);
   m->cause = sp_xstrdup(cause);
@@ -536,10 +532,7 @@ void ic_end(Compiler *c) {
     const IcMark *m = &st->marks[i];
     if (m->scope < 0 || m->scope >= c->nscopes || !c->scopes[m->scope].reachable) continue;
     if (m->name[0] != '*' && anh_has(&st->live_set, m->name)) continue;
-    if (st->nlive >= st->caplive) {
-      st->caplive = st->caplive ? st->caplive * 2 : 64;
-      st->live = sp_xrealloc(st->live, sizeof *st->live * (size_t)st->caplive);
-    }
+    SP_VEC_ENSURE(st->live, st->caplive, st->nlive + 1, 64);
     IcLive *l = &st->live[st->nlive++];
     l->name = sp_xstrdup(m->name);
     l->cause = sp_xstrdup(m->cause);

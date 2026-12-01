@@ -43,7 +43,7 @@ static int str_handle_slot(Compiler *c, int v, Buf *b) {
    the existing payload owner or materialize the new String it answers. */
 static void str_handle_value(Compiler *c, int v, unsigned dest, Buf *b) {
   NodeKind k = nt_kind(c->nt, v);
-  int own = (dest & SFD_OWN) && k != NK_LocalVariableReadNode && k != NK_InstanceVariableReadNode;
+  int own = (dest & SFD_OWN) && !nt_is_lvar_or_ivar_read_kind(k);
   if (!arg_ran_first(v, 0) && (dest & SFD_OWN) && str_uplus_literal(c, v)) {
     buf_puts(b, "sp_String_new_unfrozen(");
     emit_expr(c, nt_ref(c->nt, v, "receiver"), b);
@@ -157,7 +157,7 @@ void emit_str_form_handle(Compiler *c, int v, Buf *b) {
    exception's message asked its identity? */
 static int str_identity_operand(Compiler *c, int v) {
   TyKind t = comp_recv_type(c, v);
-  return t == TY_STRING || t == TY_STRBUF || exc_message_identity_operand(c, v);
+  return ty_is_string(t) || exc_message_identity_operand(c, v);
 }
 
 /* The call plan has selected the builtin identity comparison. */
@@ -171,7 +171,7 @@ int emit_str_equal(Compiler *c, int id, Buf *b) {
   const int *argv = call_args(nt, id, &argc);
   if (argc != 1 || nt_argv_has_splat(nt, argv, argc)) return 0;
   TyKind rt = comp_recv_type(c, recv);
-  int builtin = (rt == TY_STRING || rt == TY_STRBUF) && cplan_targets(c, id, tg, CPT_MAX) == 0;
+  int builtin = (ty_is_string(rt)) && cplan_targets(c, id, tg, CPT_MAX) == 0;
   if (!builtin) {
     if (nt_int(nt, id, "dyn_arm", 0) || call_plain_argc(c, id) != 1 ||
         (!str_identity_operand(c, recv) && !str_identity_operand(c, argv[0]))) return 0;

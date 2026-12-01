@@ -79,44 +79,35 @@ int pivs_callables(Compiler *c, int call, int *out, int cap);
 /* Frees the facts poly_ivar_set_reaches keeps on the compiler (c->pivs). */
 void pivs_facts_free(Compiler *c);
 
-/* Set by main.c from --int-overflow=promote. In promote mode the analyzer is
-   free to widen accumulating int locals to bigint more aggressively (e.g. block
-   iteration loops, not just `while`), since the overflow-raising int macros are
-   exactly what promote mode is asking us to avoid. Off (0) for raise/wrap, so
-   the default gates and optcarrot (which pins wrap) see no behavior change. */
-extern int g_promote_mode;
-/* --int-overflow=wrap: an Integer stays a machine integer, wrapping; no
-   local is widened to Bignum by the loop-growth detectors */
-extern int g_wrap_mode;
-/* --no-bigint: no value may be a Bignum. The loop-growth detectors leave
-   accumulating locals at Integer (their overflow raises, as anywhere else in
-   raise mode), and a value that could only be a Bignum -- a literal past
-   sp_int, a constant power that overflows -- is refused at compile time
-   (refuse_bigint_values). For targets where the bigint runtime does not fit. */
-extern int g_no_bigint;
-void an_rat_boxed_mark(int id);
+/* Build-mode and verification flags set by src/main.c (defined in analyze.c):
+   --int-overflow=promote/wrap, --no-bigint, --exceptions=abort,
+   --target=wasm32-wasi, --gc=none, --plan-check (#7100), --arm-check (#7483). */
+typedef struct {
+  int promote_mode;
+  int wrap_mode;
+  int no_bigint;
+  int exc_abort;
+  int target_wasi;
+  int gc_none;
+  int plan_check;
+  int arm_check;
+} SpBuildModes;
+extern SpBuildModes g_mode;
+#define g_promote_mode (g_mode.promote_mode)
+#define g_wrap_mode    (g_mode.wrap_mode)
+#define g_no_bigint    (g_mode.no_bigint)
+#define g_exc_abort    (g_mode.exc_abort)
+#define g_target_wasi  (g_mode.target_wasi)
+#define g_gc_none      (g_mode.gc_none)
+#define g_plan_check   (g_mode.plan_check)
+#define g_arm_check    (g_mode.arm_check)
 int an_rat_boxed(int id);
 int an_rat_value(Compiler *c, int n);
-int an_rat_operand(Compiler *c, int n, int infer);
 int an_step_rat_bound(Compiler *c, int id, int infer);
 int an_range_step_rat(Compiler *c, int id, int infer);
-extern int g_exc_abort;   /* --exceptions=abort (src/main.c) */
-extern int g_target_wasi; /* --target=wasm32-wasi (src/main.c) */
-extern int g_gc_none;     /* --gc=none (src/main.c) */
 /* is a def's value (the Symbol it names) used? par: an_parent_map */
 int an_def_value_used(const NodeTable *nt, const int *par, int v);
 int *an_parent_map(const NodeTable *nt);
-
-/* Set by main.c from --plan-check (#7100): inference records, per call node,
-   the builtin-op row it answered the call with (c->bop_inf), and codegen
-   reports on stderr every call it emitted through a row inference did not
-   choose. Off in every normal build. */
-extern int g_plan_check;
-/* --arm-check (#7483): each per-arm re-typing codegen runs (arm_body_infer)
-   is held against the fact the analysis recorded for it (an_arm_facts);
-   a missing fact or a type that differs is reported on stderr. Off in
-   every normal build; the C is the same either way. */
-extern int g_arm_check;
 /* the per-arm facts (analyze_arm.c, #7483) */
 typedef struct ArmFact { int block; TyKind kind; int n; int *nodes; TyKind *types; } ArmFact;
 void an_arm_facts(Compiler *c);
@@ -798,7 +789,6 @@ void elab_check_visibility(Compiler *c);   /* SPINEL_ELAB_CHECK: after all scope
    point; ELAB_NO when none follows, so it stays to the end; ELAB_UNKNOWN
    when node is no version there or has no point, or the next version may
    not run or runs in another region */
-int elab_version_end(Compiler *c, int cls, const char *name, int sg, int node, LoadPoint *end);
 /* ...and is that version on cls's singleton (cls's history of `name` on its
    class side), not its instance side? */
 int elab_version_on_singleton(Compiler *c, int cls, const char *name, int node);
@@ -1347,7 +1337,6 @@ int nil_fact_tracked(TyKind t);
 
 /* One post-convergence bind pass fills UNKNOWN params from empty
    array-literal args (fst([]) with def fst(a) = a.first). */
-extern int g_final_bind_pass;
 /* The pass that decides container seeds a box reached mid-fixpoint (param_seed_holds, ret_seed_holds, class_ivar_pin_holds). */
 extern int g_seed_box_settled;
 
@@ -1366,7 +1355,6 @@ int lower_rows_check(const NodeTable *nt);   /* SPINEL_LOWER_ROWS_CHECK: the par
 int an_prog_never_gives(const char *nm, int defs);
 int an_prog_names_method(const char *nm);
 /* Kernel itself as call id's constant receiver (analyze_util.c) */
-int an_kernel_const_recv(Compiler *c, int id, int recv, int fresh);
 int an_kernel_backtick_recv(Compiler *c, int id, int recv, int fresh, int in_default);
 int *an_blank_slates_lacking(Compiler *c, const char *name, int *n);
 /* The argument shape of a `super` in a ` override (analyze_util.c) */
@@ -1420,16 +1408,13 @@ typedef struct {
   int argc1;             /* the call's count of plain positional arguments, plus one; 0 if not known */
 } DynReach;
 /* A keyword-hash element's Symbol key, and its value node in *val. */
-const char *dyn_kw_elem_key(Compiler *c, int el, int *val);
 int dyn_call_site(Compiler *c, int n);
 void dyn_call_reach(Compiler *c, int n, int k, DynReach *r);
 void dyn_value_reach(Compiler *c, int v, int k, DynReach *r);
 int dyn_yield_site(Compiler *c, int y);
-void dyn_yield_reach(Compiler *c, int y, int k, DynReach *r);
 int dyn_yield_live(Compiler *c, int mi, int k);
 typedef struct { int unknown, app, keeps, n; TyKind ty[4]; } DynParams;
 void dyn_blk_params(Compiler *c, int mi, int k, DynParams *out);
-int dyn_open_site(Compiler *c, int n, int *shift);
 /* The code under node may append to local vn in place, or hand it to a
    parameter that appends to it: 1 also for a subtree too deep to be walked
    to the bottom */
@@ -1439,9 +1424,7 @@ int refl_im_params_call(Compiler *c, int id);
    parameter (#6179): the initialize methods a call reaches, the argument
    one binds to a parameter, and whether the initialize appends to it. */
 int ctor_call_targets(Compiler *c, int u, int *first, int *boxed, int *out, int cap);
-int ctor_param_arg(Compiler *c, Scope *m, int u, int first, int j);
 int ctor_param_reads_only(Compiler *c, int mi, int j);
-int ctor_arg_in_splat(Compiler *c, int u, int a);
 int an_indexed_each_source(const NodeTable *nt, int recv);
 void an_node_dir(const NodeTable *nt, int id, char *dir, size_t cap);
 const char *an_memo_reader_ivar(Compiler *c, int mi);
@@ -1457,7 +1440,6 @@ TyKind infer_type(Compiler *c, int id);
    Used by rt_probe_answer (analyze_desugar.c) for a respond_to? probe on
    one of these names, which the one-shot rewrites that actually type
    them never reach (K-026 cause A). */
-int enum_builtin_responds(Compiler *c, int id, const char *name, TyKind rt);
 int rt_probe_answer(Compiler *c, int id, int *yes);   /* the respond_to? probes' answer: 1 when a probe types or a builtin receiver has the name (*yes); 0 where none was synthesized */
 int enum_unrename(NodeTable *nt, int id);
 /* empty infer_type's memo of earlier queries' answers: the start or end of
@@ -1499,7 +1481,6 @@ int nullable_int_value(Compiler *c, int id);
 /* The call node nullable_int_value is asked of for its builtin answer
    alone (a poly dispatch's builtin arm re-entering it): the program's
    methods and readers of the name are no targets there. -1 when none. */
-extern int g_nn_builtin_call;
 /* 1: the typed Integer-valued Hash `node` evaluates to (TY_STR_INT_HASH /
    TY_INT_INT_HASH) may hold a nil VALUE; 0 for every other kind and for
    node < 0 (DESIGN.md D3b-ii) */
@@ -1522,7 +1503,6 @@ int nullable_int_elem_array(Compiler *c, int node);
 /* an Array literal with an element and no splat: it is never empty */
 int array_literal_filled(const NodeTable *nt, int v);
 int elem_nil_reach_expr(Compiler *c, int v);
-TyKind tuple_elem_read_type(Compiler *c, int node);
 TyKind tuple_elem_read_unboxed(Compiler *c, int node);
 
 /* Re-infer every node of the subtree at `id` (children first), refreshing the
@@ -1586,8 +1566,6 @@ int call_user_yield_mi(Compiler *c, int id);
 int scope_has_return(Compiler *c, int scope_idx);
 /* When set, the call_breaks override in infer_call is suppressed so the
    wrapper can compute the call's normal (no-break) result type. */
-extern int g_infer_ignore_brk;
-extern int g_ret_no_new_poly;
 /* Recompute a node's type without consulting the cache (used by the break
    wrapper with g_infer_ignore_brk set to recover the normal result type). */
 TyKind infer_uncached(Compiler *c, int id);
@@ -1647,7 +1625,6 @@ const char *block_kwrest_name(Compiler *c, int block);
 int block_opt_default(Compiler *c, int block, int idx);
 const char *block_keyword_name(Compiler *c, int block, int idx);
 int block_keyword_node(Compiler *c, int block, int idx);
-int block_rest_node(Compiler *c, int block);
 int block_keyword_default(Compiler *c, int block, int idx);
 
 /* True if `id` is a `proc {}` / `lambda {}` / `Proc.new {}` literal (a CallNode
@@ -1700,7 +1677,6 @@ const char *an_value_methods_class(Compiler *c, int recv, TyKind rt, const char 
 const char *an_value_methods_class_at(Compiler *c, int id, int recv, TyKind rt, const char *name, int argc,
                                       const int *argv);
 int an_class_method_list_foldable(Compiler *c, const char *name, int recv, int argc, const int *argv);
-int ewo_memo_passed_to_callable_at(Compiler *c, int callid, int pidx);
 
 /* Class index when a receiverless instance_eval/exec resolves to self, else -1. */
 int ie_implicit_self_class(Compiler *c, int id);
@@ -1866,7 +1842,6 @@ int gather_reaches(Compiler *c, Scope *m, const int *argv, int pos_argc, int gat
    parameter, no `**kwrest`, no `**nil`) and `s` declares one: CRuby
    passes them as keywords, which such a method takes positionally. */
 int zsuper_kw_positional(Compiler *c, Scope *s, Scope *pm);
-int an_thread_arg_block(Compiler *c, int n);
 int std_stream_boxed(Compiler *c, const char *nm);   /* $stdout/$stderr may hold a non-IO */
 int gvar_has_write(Compiler *c, const char *name);   /* is global name (no `$`) assigned anywhere */
 int std_stream_assigned(Compiler *c, const char *nm);   /* ... or is assigned at all */
@@ -1886,5 +1861,15 @@ int oa_args_plain(const NodeTable *nt, int id);
 int ie_trace_bodies(Compiler *c, int x, int *out, int cap, int depth);
 int file_stat_nil_call(Compiler *c, int v);
 int init_accepts_kw_call(Compiler *c, int initm, const int *argv, int argc);
+
+/* Analyzer queries shared with codegen (analyze*.c) */
+const int *comp_parent_map(Compiler *c);
+int *du_parent_map(const NodeTable *nt);
+int gvar_seeded_before_read(Compiler *c, const char *gname);
+int an_calls_named_first(Compiler *c, const char *name);
+int an_calls_named_next(int id);
+int ie_forwards_block_tail(Compiler *c, int node);
+int an_user_method_kinds(Compiler *c, const char *name);
+const char *builtin_class_of_type(TyKind t);
 
 #endif

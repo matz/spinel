@@ -1,0 +1,8 @@
+"nesting of 100 is too deep. Did you try to serialize objects with circular references?"
+1
+"nesting of 100 is too deep. Did you try to serialize objects with circular references?"
+1
+"nesting of 100 is too deep. Did you try to serialize objects with circular references?"
+1
+[      1,      [        2]]
+2

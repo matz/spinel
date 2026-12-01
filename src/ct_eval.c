@@ -34,7 +34,7 @@ int ct_same_string(const CtVal *a, const CtVal *b) {
   return a->k == CT_VALUE && b->k == CT_VALUE && a->mv.k == MV_STR && b->mv.k == MV_STR && a->mv.s == b->mv.s;
 }
 
-void ct_env_relied(CtEnv *e, const char *meth) {
+static void ct_env_relied(CtEnv *e, const char *meth) {
   for (int i = 0; i < e->nrelied; i++)
     if (e->relied[i].after == e->nfx && strcmp(e->relied[i].name, meth) == 0) return;
   e->relied = ct_grow(e->relied, &e->crelied, e->nrelied + 1, sizeof *e->relied);
@@ -615,7 +615,7 @@ int ct_macro_call(const NodeTable *nt, CtEnv *e, int call) {
 static void ct_fold_sends(const NodeTable *nt, CtEnv *e, CtFx *f, int id) {
   if (id < 0) return;
   NodeKind k = nt_kind(nt, id);
-  if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode) return;
+  if (nt_is_callable_kind(k)) return;
   if (k == NK_CallNode && is_send_family(nt_str(nt, id, "name")) && nt_ref(nt, id, "block") < 0) {
     int rv = nt_ref(nt, id, "receiver"), argc = 0;
     const int *av = ct_args(nt, id, &argc);

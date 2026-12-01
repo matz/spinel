@@ -1,0 +1,14 @@
+{"number": 42}
+{"number": 42}
+[[1, 2],3]
+{
+  "a": [
+    {}
+  ]
+}
+{"a":true}
+[null]
+" 42"
+" 42"
+true
+" no implicit conversion of Integer into String"

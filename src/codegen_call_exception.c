@@ -852,7 +852,6 @@ static const char *exc_const_class_name(Compiler *c, int node) {
 /* The temp holding the explicit `cause:` of the raise being emitted, 0
    when it has none. The raise's own call takes it (raise_fn); a raise
    inside one of its operands sets its own (emit_call_raise_arms). */
-int g_raise_cz = 0;
 /* The opening of a call to the runtime raise entry fn ("sp_raise_exc"):
    "fn(", or, under a raise with an explicit cause, "fn_cz(_tN, ", which
    stages the cause once the call's arguments ran. */
@@ -867,18 +866,19 @@ const char *raise_fn(const char *fn) {
   else snprintf(o, sizeof bufs[0], "%s(", fn);
   return o;
 }
-static int emit_call_raise_arms_in(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv);
 int emit_call_raise_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv) {
   int sv = g_raise_cz;
   g_raise_cz = 0;
-  int r = emit_call_raise_arms_in(c, id, b, nt, name, recv);
+  int r = emit_kernel_fn(c, id, recv, name, 2, b);
   g_raise_cz = sv;
   return r;
 }
-static int emit_call_raise_arms_in(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv) {
-  /* raise */
+/* Kernel#raise and #fail (BOPE_KERNEL_RAISE, stage 2) */
+int emit_op_kernel_raise(Compiler *c, const BopCtx *x, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int id = x->id, recv = x->recv;
   /* `fail` is an exact alias of `Kernel#raise`. */
-  if (recv < 0 && !bare_call_class_owned(c, id) && (is_raise_alias(name))) {
+  if (recv < 0 && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
     int args = nt_ref(nt, id, "arguments");
     int ac = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
     /* Resolve a raise target's runtime class name: a ConstantPathNode naming a

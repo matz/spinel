@@ -1,0 +1,90 @@
+7 7 [14, 0, 49, false, true, false, true, true]
+7 -3 [4, 10, -21, false, false, true, true, false]
+7 0 [7, 7, 0, false, false, true, true, false]
+7 18446744073709551616 [18446744073709551623, -18446744073709551609, 129127208515966861312, true, true, false, false, false]
+7 -18446744073709551616 [-18446744073709551609, 18446744073709551623, -129127208515966861312, false, false, true, true, false]
+7 2.5 [9.5, 4.5, 17.5, false, false, true, true, false]
+7 -0.5 [6.5, 7.5, -3.5, false, false, true, true, false]
+7 nil [TypeError, TypeError, TypeError, ArgumentError, ArgumentError, ArgumentError, ArgumentError, false]
+-3 7 [4, -10, -21, true, true, false, false, false]
+-3 -3 [-6, 0, 9, false, true, false, true, true]
+-3 0 [-3, -3, 0, true, true, false, false, false]
+-3 18446744073709551616 [18446744073709551613, -18446744073709551619, -55340232221128654848, true, true, false, false, false]
+-3 -18446744073709551616 [-18446744073709551619, 18446744073709551613, 55340232221128654848, false, false, true, true, false]
+-3 2.5 [-0.5, -5.5, -7.5, true, true, false, false, false]
+-3 -0.5 [-3.5, -2.5, 1.5, true, true, false, false, false]
+-3 nil [TypeError, TypeError, TypeError, ArgumentError, ArgumentError, ArgumentError, ArgumentError, false]
+0 7 [7, -7, 0, true, true, false, false, false]
+0 -3 [-3, 3, 0, false, false, true, true, false]
+0 0 [0, 0, 0, false, true, false, true, true]
+0 18446744073709551616 [18446744073709551616, -18446744073709551616, 0, true, true, false, false, false]
+0 -18446744073709551616 [-18446744073709551616, 18446744073709551616, 0, false, false, true, true, false]
+0 2.5 [2.5, -2.5, 0.0, true, true, false, false, false]
+0 -0.5 [-0.5, 0.5, -0.0, false, false, true, true, false]
+0 nil [TypeError, TypeError, TypeError, ArgumentError, ArgumentError, ArgumentError, ArgumentError, false]
+18446744073709551616 7 [18446744073709551623, 18446744073709551609, 129127208515966861312, false, false, true, true, false]
+18446744073709551616 -3 [18446744073709551613, 18446744073709551619, -55340232221128654848, false, false, true, true, false]
+18446744073709551616 0 [18446744073709551616, 18446744073709551616, 0, false, false, true, true, false]
+18446744073709551616 18446744073709551616 [36893488147419103232, 0, 340282366920938463463374607431768211456, false, true, false, true, true]
+18446744073709551616 -18446744073709551616 [0, 36893488147419103232, -340282366920938463463374607431768211456, false, false, true, true, false]
+18446744073709551616 2.5 [1.8446744073709552e+19, 1.8446744073709552e+19, 4.611686018427388e+19, false, false, true, true, false]
+18446744073709551616 -0.5 [1.8446744073709552e+19, 1.8446744073709552e+19, -9.223372036854776e+18, false, false, true, true, false]
+18446744073709551616 nil [TypeError, TypeError, TypeError, ArgumentError, ArgumentError, ArgumentError, ArgumentError, false]
+-18446744073709551616 7 [-18446744073709551609, -18446744073709551623, -129127208515966861312, true, true, false, false, false]
+-18446744073709551616 -3 [-18446744073709551619, -18446744073709551613, 55340232221128654848, true, true, false, false, false]
+-18446744073709551616 0 [-18446744073709551616, -18446744073709551616, 0, true, true, false, false, false]
+-18446744073709551616 18446744073709551616 [0, -36893488147419103232, -340282366920938463463374607431768211456, true, true, false, false, false]
+-18446744073709551616 -18446744073709551616 [-36893488147419103232, 0, 340282366920938463463374607431768211456, false, true, false, true, true]
+-18446744073709551616 2.5 [-1.8446744073709552e+19, -1.8446744073709552e+19, -4.611686018427388e+19, true, true, false, false, false]
+-18446744073709551616 -0.5 [-1.8446744073709552e+19, -1.8446744073709552e+19, 9.223372036854776e+18, true, true, false, false, false]
+-18446744073709551616 nil [TypeError, TypeError, TypeError, ArgumentError, ArgumentError, ArgumentError, ArgumentError, false]
+2.5 7 [9.5, -4.5, 17.5, true, true, false, false, false]
+2.5 -3 [-0.5, 5.5, -7.5, false, false, true, true, false]
+2.5 0 [2.5, 2.5, 0.0, false, false, true, true, false]
+2.5 18446744073709551616 [1.8446744073709552e+19, -1.8446744073709552e+19, 4.611686018427388e+19, true, true, false, false, false]
+2.5 -18446744073709551616 [-1.8446744073709552e+19, 1.8446744073709552e+19, -4.611686018427388e+19, false, false, true, true, false]
+2.5 2.5 [5.0, 0.0, 6.25, false, true, false, true, true]
+2.5 -0.5 [2.0, 3.0, -1.25, false, false, true, true, false]
+2.5 nil [TypeError, TypeError, TypeError, ArgumentError, ArgumentError, ArgumentError, ArgumentError, false]
+-0.5 7 [6.5, -7.5, -3.5, true, true, false, false, false]
+-0.5 -3 [-3.5, 2.5, 1.5, false, false, true, true, false]
+-0.5 0 [-0.5, -0.5, -0.0, true, true, false, false, false]
+-0.5 18446744073709551616 [1.8446744073709552e+19, -1.8446744073709552e+19, -9.223372036854776e+18, true, true, false, false, false]
+-0.5 -18446744073709551616 [-1.8446744073709552e+19, 1.8446744073709552e+19, 9.223372036854776e+18, false, false, true, true, false]
+-0.5 2.5 [2.0, -3.0, -1.25, true, true, false, false, false]
+-0.5 -0.5 [-1.0, 0.0, 0.25, false, true, false, true, true]
+-0.5 nil [TypeError, TypeError, TypeError, ArgumentError, ArgumentError, ArgumentError, ArgumentError, false]
+nil 7 [NoMethodError, NoMethodError, NoMethodError, NoMethodError, NoMethodError, NoMethodError, NoMethodError, false]
+nil -3 [NoMethodError, NoMethodError, NoMethodError, NoMethodError, NoMethodError, NoMethodError, NoMethodError, false]
+nil 0 [NoMethodError, NoMethodError, NoMethodError, NoMethodError, NoMethodError, NoMethodError, NoMethodError, false]
+nil 18446744073709551616 [NoMethodError, NoMethodError, NoMethodError, NoMethodError, NoMethodError, NoMethodError, NoMethodError, false]
+nil -18446744073709551616 [NoMethodError, NoMethodError, NoMethodError, NoMethodError, NoMethodError, NoMethodError, NoMethodError, false]
+nil 2.5 [NoMethodError, NoMethodError, NoMethodError, NoMethodError, NoMethodError, NoMethodError, NoMethodError, false]
+nil -0.5 [NoMethodError, NoMethodError, NoMethodError, NoMethodError, NoMethodError, NoMethodError, NoMethodError, false]
+nil nil [NoMethodError, NoMethodError, NoMethodError, NoMethodError, NoMethodError, NoMethodError, NoMethodError, true]
+4
+10
+-21
+false
+false
+true
+true
+false
+true
+true
+false
+false
+true
+18446744073709551623
+18446744073709551609
+129127208515966861312
+true
+false
+false
+true
+56
+true
+true
+false
+NoMethodError
+NoMethodError

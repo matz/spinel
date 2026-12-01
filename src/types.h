@@ -218,8 +218,15 @@ static inline TyKind ty_poly_face_kind(unsigned owner) {
 const char *ty_name(TyKind t);         /* legacy string tag, for diagnostics */
 int ty_builtin_ivar_less(TyKind t);    /* a builtin value that lays out no ivars */
 int ty_bivar_keyed(TyKind t);          /* ...whose ivars the runtime's map can hold */
-int ty_is_numeric(TyKind t);           /* INT or FLOAT */
+int ty_is_numeric(TyKind t);           /* INT, BIGINT, or FLOAT */
 int ty_is_string(TyKind t);            /* a String of either face: STRING or STRBUF */
+static inline int ty_is_int_or_float(TyKind t)       { return t == TY_INT || t == TY_FLOAT; }
+static inline int ty_is_untyped(TyKind t)            { return t == TY_POLY || t == TY_UNKNOWN; }
+static inline int ty_is_nil_or_void(TyKind t)        { return t == TY_NIL || t == TY_VOID; }
+static inline int ty_is_unknown_or_void(TyKind t)    { return t == TY_UNKNOWN || t == TY_VOID; }
+static inline int ty_is_nil_void_or_unknown(TyKind t){ return t == TY_NIL || t == TY_UNKNOWN || t == TY_VOID; }
+static inline int ty_is_num_array(TyKind t)          { return t == TY_INT_ARRAY || t == TY_FLOAT_ARRAY; }
+static inline int ty_is_prim_array(TyKind t)         { return t == TY_INT_ARRAY || t == TY_FLOAT_ARRAY || t == TY_STR_ARRAY; }
 int ty_never_callable(TyKind t);       /* kind can never answer #call */
 /* The runtime check (sp_slot_*_ck) through which a slot of kind t takes a
    boxed value: one of its kind or nil is stored, any other raises; NULL

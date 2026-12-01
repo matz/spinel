@@ -1140,7 +1140,9 @@ sp_oint sp_re_rindex_from_opt(mrb_regexp_pattern *pat, const char *str, sp_int s
   }
   return last < 0 ? sp_oint_nil() : sp_oint_of(sp_re_char_index(str, (size_t)last));
 }
-sp_RbVal sp_re_match_poly(mrb_regexp_pattern *pat, const char *str) {SP_GC_ROOT_STR(str); sp_int n = sp_re_match(pat, str); return n < 0 ? sp_box_nil() : sp_box_int(sp_str_byte_to_char(str, n)); }  /* char offset (#3056) */
+/* A nil pattern (a Regexp parameter whose default is nil) answers nil, as
+   CRuby's String#=~ hands nil its =~ */
+sp_RbVal sp_re_match_poly(mrb_regexp_pattern *pat, const char *str) {if(!pat)return sp_box_nil();SP_GC_ROOT_STR(str); sp_int n = sp_re_match(pat, str); return n < 0 ? sp_box_nil() : sp_box_int(sp_str_byte_to_char(str, n)); }  /* char offset (#3056) */
 /* Value of the named group `name` from the most recent match registers (set by
    sp_re_match / sp_re_match_poly). NULL (nil) when the last match failed, the
    name is unknown, or the group did not participate. Used by `/(?<n>..)/ =~ s`

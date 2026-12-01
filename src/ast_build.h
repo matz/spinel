@@ -1,0 +1,123 @@
+/* ast_build.h -- typed constructors for synthetic AST nodes built during desugaring.
+ *
+ * Wraps the raw `nt_new_node` + `nt_node_set_*` property-bag calls behind a
+ * small typed builder API so lowering/desugaring passes don't repeat node-type
+ * and field-name strings at every site.
+ */
+#ifndef SPINEL_AST_BUILD_H
+#define SPINEL_AST_BUILD_H
+
+#include "node_table.h"
+
+static inline int ast_lvar_read(NodeTable *nt, const char *name) {
+  int id = nt_new_node(nt, "LocalVariableReadNode");
+  if (id >= 0 && name) nt_node_set_str(nt, id, "name", name);
+  return id;
+}
+
+static inline int ast_lvar_write(NodeTable *nt, const char *name, int value) {
+  int id = nt_new_node(nt, "LocalVariableWriteNode");
+  if (id < 0) return -1;
+  if (name) nt_node_set_str(nt, id, "name", name);
+  if (value >= 0) nt_node_set_ref(nt, id, "value", value);
+  return id;
+}
+
+static inline int ast_const_read(NodeTable *nt, const char *name) {
+  int id = nt_new_node(nt, "ConstantReadNode");
+  if (id >= 0 && name) nt_node_set_str(nt, id, "name", name);
+  return id;
+}
+
+static inline int ast_ivar_read(NodeTable *nt, const char *name) {
+  int id = nt_new_node(nt, "InstanceVariableReadNode");
+  if (id >= 0 && name) nt_node_set_str(nt, id, "name", name);
+  return id;
+}
+
+static inline int ast_ivar_write(NodeTable *nt, const char *name, int value) {
+  int id = nt_new_node(nt, "InstanceVariableWriteNode");
+  if (id < 0) return -1;
+  if (name) nt_node_set_str(nt, id, "name", name);
+  if (value >= 0) nt_node_set_ref(nt, id, "value", value);
+  return id;
+}
+
+static inline int ast_gvar_read(NodeTable *nt, const char *name) {
+  int id = nt_new_node(nt, "GlobalVariableReadNode");
+  if (id >= 0 && name) nt_node_set_str(nt, id, "name", name);
+  return id;
+}
+
+static inline int ast_gvar_write(NodeTable *nt, const char *name, int value) {
+  int id = nt_new_node(nt, "GlobalVariableWriteNode");
+  if (id < 0) return -1;
+  if (name) nt_node_set_str(nt, id, "name", name);
+  if (value >= 0) nt_node_set_ref(nt, id, "value", value);
+  return id;
+}
+
+static inline int ast_sym(NodeTable *nt, const char *value) {
+  int id = nt_new_node(nt, "SymbolNode");
+  if (id >= 0 && value) nt_node_set_str(nt, id, "value", value);
+  return id;
+}
+
+static inline int ast_str(NodeTable *nt, const char *content) {
+  int id = nt_new_node(nt, "StringNode");
+  if (id >= 0 && content) nt_node_set_str(nt, id, "content", content);
+  return id;
+}
+
+static inline int ast_int(NodeTable *nt, const char *value) {
+  int id = nt_new_node(nt, "IntegerNode");
+  if (id >= 0 && value) nt_node_set_str(nt, id, "value", value);
+  return id;
+}
+
+static inline int ast_args(NodeTable *nt, const int *args, int argc) {
+  int id = nt_new_node(nt, "ArgumentsNode");
+  if (id >= 0 && args && argc >= 0) nt_node_set_arr(nt, id, "arguments", args, argc);
+  return id;
+}
+
+static inline int ast_stmts(NodeTable *nt, const int *body, int n) {
+  int id = nt_new_node(nt, "StatementsNode");
+  if (id >= 0 && body && n >= 0) nt_node_set_arr(nt, id, "body", body, n);
+  return id;
+}
+
+static inline int ast_paren(NodeTable *nt, int body) {
+  int id = nt_new_node(nt, "ParenthesesNode");
+  if (id >= 0 && body >= 0) nt_node_set_ref(nt, id, "body", body);
+  return id;
+}
+
+static inline int ast_array(NodeTable *nt, const int *elems, int n) {
+  int id = nt_new_node(nt, "ArrayNode");
+  if (id >= 0 && elems && n >= 0) nt_node_set_arr(nt, id, "elements", elems, n);
+  return id;
+}
+
+static inline int ast_call(NodeTable *nt, int recv, const char *name, int args_id) {
+  int id = nt_new_node(nt, "CallNode");
+  if (id < 0) return -1;
+  if (name) nt_node_set_str(nt, id, "name", name);
+  if (recv >= 0) nt_node_set_ref(nt, id, "receiver", recv);
+  if (args_id >= 0) nt_node_set_ref(nt, id, "arguments", args_id);
+  return id;
+}
+
+static inline int ast_call_args(NodeTable *nt, int recv, const char *name,
+                                const int *argv, int argc) {
+  int id = ast_call(nt, recv, name, -1);
+  if (id < 0) return -1;
+  if (argv && argc > 0) {
+    int an = ast_args(nt, argv, argc);
+    if (an < 0) return -1;
+    nt_node_set_ref(nt, id, "arguments", an);
+  }
+  return id;
+}
+
+#endif

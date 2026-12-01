@@ -107,7 +107,6 @@ int emit_ie_poly(Compiler *c, int id, Buf *b);
 int emit_ie_proc(Compiler *c, int id, int recv, int self_cls, int blk, int tramp, Buf *b);
 int emit_ie_untraced(Compiler *c, int id, int recv, int blk, Buf *b);
 int emit_ie_non_proc_block(Compiler *c, int id, int recv, int blk, Buf *b);
-extern int g_ie_poly_node;
 int ie_body_has_break_next(Compiler *c, int node);
 int ie_body_ivar_write(const NodeTable *nt, int node);
 TyKind ie_splice_value_ty(Compiler *c, int node);
@@ -148,11 +147,7 @@ void emit_poly_dispatch_key(Compiler *c, int tv, int cls0_cand, int prim_cand, i
 void emit_poly_plan_key(Compiler *c, int id, unsigned form, int tv, const char *name, Buf *b);
 void emit_responds_name(Compiler *c, int k, const char *nm, Buf *pub, Buf *priv);
 extern const char *const enumerable_names[];
-extern int g_rto_nil_obj;
-extern int g_rto_by_cls;
 int emit_respond_to_by_cls(Compiler *c, int id, int recv, const char *qm, int argc, const int *argv, Buf *b);
-extern int g_rto_exc;
-extern int g_rto_force_ia;
 int emit_respond_to_exc_cls(Compiler *c, int recv, const char *qm, int argc, const int *argv, Buf *b);
 int method_hidden_from_reflection(Compiler *c, int cid, const char *m);
 int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m);
@@ -238,7 +233,6 @@ int cls_value_sg_accessor_named(Compiler *c, const char *name, int argc);
 int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *ktext, const char *name, int argc,
                                   const int *argv, Buf *b);
 void ffi_check_buffer_bounds(Compiler *c, int id, int arg, const char *kind, int off, const char *dir);
-extern int g_setter_value_inner;
 int emit_cmethod_setter_assign(Compiler *c, int id, Buf *b);
 int ctor_alloc_decl(Compiler *c, int cid, const char *rtid, Buf *b);
 char *ctor_self_text(Compiler *c, int cid, int initm, int t);
@@ -298,8 +292,6 @@ int emit_ctor_splice_arm(Compiler *c, int id, int ci, int rt2, const char *rtid,
 void emit_exc_msg_arg(Compiler *c, int arg, Buf *b);
 void emit_exc_new_msg(Compiler *c, const char *cn, int arg, Buf *b);
 int emit_exc_sub_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp, int rt2, Buf *b);
-int emit_exc_sub_new_arm_splat(Compiler *c, int id, int ci, int tsa, const char *pre, int rt2, Buf *b);
-int emit_syserr_family_new(Compiler *c, int id, const char *cn, int argc, const int *argv, Buf *b);
 /* A program's reopening of a builtin exception above SystemCallError (StandardError#initialize
    and up): CRuby's syserr_initialize builds the errno message and then calls super with it, so
    the reopening runs on the BUILT message whatever arguments the call gave. syserr_reinit_initialize
@@ -315,7 +307,6 @@ void syserr_reinit_close(Compiler *c, int initm, int t, Buf *b);
 const char *ctor_recv_rtid(Compiler *c, int ci, int recv, char *out, size_t n);
 int emit_user_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp, int hoisted, int rt2, const char *cls,
                       Buf *b);
-extern int g_ctor_blk_tmp;
 int hoist_ctor_block(Compiler *c, int id, Buf *b);
 int struct_nil_fills(const ClassInfo *k);
 int collect_class_constants(Compiler *c, int ci, int inherit, const char **out, const char **shown,
@@ -325,7 +316,6 @@ int emit_reopen_arm_test(Compiler *c, int kmi, const char *name, const char *cls
 /* The ArgumentError text of Module#name / to_s / inspect given these
    arguments; 0 when there are none or only the run time knows the count */
 int class_name_reader_arity_msg(Compiler *c, int id, const char *nm, int argc, const int *argv, char *am, size_t n);
-extern int g_cls_value_recv;
 int hoist_dispatch_args(Compiler *c, int argsN, int **sv, int **vw);
 /* A boxed Integer or Float at a call no target answers: the arms that
    answer it through the scalar kinds' rows ahead of the NoMethodError. */
@@ -349,7 +339,6 @@ int refl_note(ReflNames *r, const char *m, int show);   /* r holds m once (1 whe
 void refl_own_instance_methods(Compiler *c, int ci, int pub, int prot, int priv, int with_modules, ReflNames *r);
 void unhoist_dispatch_args(Compiler *c, int n, int *sv, int *vw);
 int emit_ctor_new_with_proc(Compiler *c, int id, int ci, const char *rtid, Buf *b);
-void emit_struct_kw_check(Compiler *c, ClassInfo *cls, int ht, int kwh);
 int emit_struct_kw_hash(Compiler *c, int kwh);
 void emit_struct_kw_member(Compiler *c, ClassInfo *cls, int a, int ht, Buf *b);
 int emit_struct_new_early(Compiler *c, int ci, int argc, const int *argv, int kwh, int *nunk_out, int *late_out, Buf *b);
@@ -436,7 +425,6 @@ void emit_method_call_block(Compiler *c, int id, Scope *tm, int lead_comma, Buf 
 void emit_named_root(Compiler *c, TyKind t, const char *name, int idx, Buf *b);
 void emit_wrong_count(Compiler *c, int id, const char *exp, int eval_recv, int given, const char *after, Buf *b);
 const char *forwarded_real_proc(int blk0, int blk);
-extern int g_sn_proc_node;
 int is_proc_create(Compiler *c, int id);
 void abi_sig_token(TyKind t, char *out);
 const char *bam_builtin_sym(Compiler *c, int mi, const char *dflt);

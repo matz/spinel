@@ -225,7 +225,7 @@ static int emit_io_read_outbuf(Compiler *c, int id, const char *name, const char
                                int nint, int ob, int rest, Buf *b) {
   TyKind bt = comp_ntype(c, ob);
   int boxed = repr_of(c, ob).kind == RK_BOXED;
-  if (!boxed && (bt == TY_STRING || bt == TY_STRBUF)) return 0;
+  if (!boxed && (ty_is_string(bt))) return 0;
   emit_io_read_buffer(c, name, r, argv, nint, ob, rest, 0, b);
   return 1;
 }
@@ -475,7 +475,7 @@ static void emit_write_nb_head(Compiler *c, const char *io, const char *op, int 
     emit_boxed(c, node, b);
   }
   else {
-    int str = r.as_ty == TY_STRING || r.as_ty == TY_STRBUF;
+    int str = ty_is_string(r.as_ty);
     buf_printf(b, "%s(%s, ", str ? "sp_sock_write_nb_bin" : "sp_sock_write_nb", io);
     emit_to_s_expr(c, node, b);
   }
@@ -757,7 +757,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           poly value -- `size`, `<<`, `each` -- stay off this list; they have
           their own arms. */
        sp_streq(name, "puts") || sp_streq(name, "print") || sp_streq(name, "putc") ||
-       (sp_streq(name, "printf") && boxed_printf_list_ok(c, argv, argc)) ||
+       (is_printf_name(name) && boxed_printf_list_ok(c, argv, argc)) ||
        sp_streq(name, "eof?") || sp_streq(name, "closed?") || sp_streq(name, "path") ||
        sp_streq(name, "to_path") ||
        boxed_io_byte_mode(nt, name, argc, argv) ||
@@ -904,7 +904,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
        is no IO raises NoMethodError after them, as in CRuby. The format
        then comes off the front of the list (a splat may supply it) and the
        rest are formatted and written as the typed arm does. */
-    if (!iocand && sp_streq(name, "printf")) {
+    if (!iocand && is_printf_name(name)) {
       int trv = ++g_tmp, tpa = ++g_tmp, tio3 = ++g_tmp, tfv = ++g_tmp, tfs = ++g_tmp;
       buf_puts(b, "({ "); trv = hold_operand(c, recv, TY_POLY, 1, trv, 1, " ", b);
       buf_printf(b, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", tpa, tpa);
@@ -1072,7 +1072,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         for (int ai = first_int; ai < argc; ai++) {
           TyKind ak = repr_of(c, argv[ai]).as_ty;
           targ[ai] = ++g_tmp;
-          if (ak == TY_INT || ak == TY_FLOAT) {
+          if (ty_is_int_or_float(ak)) {
             buf_printf(b, "sp_int _t%d = ", targ[ai]);
             if (ai == 0 && offt) emit_int_expr_offt(c, argv[ai], b);
             else emit_int_expr(c, argv[ai], b);
@@ -2088,7 +2088,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
       }
       free(rb.p); return 1;
     }
-    if (sp_streq(name, "printf") && argc >= 1) {
+    if (is_printf_name(name) && argc >= 1) {
       /* format into a string, then write it (#2796) */
       int tfp = ++g_tmp, tfa = ++g_tmp;
       /* the format goes in a String slot, and is emitted before its
@@ -2192,7 +2192,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
       for (int k = 0; k < argc; k++)
         if (nt_kind(nt, argv[k]) != NK_KeywordHashNode && np < 2) pos[np++] = argv[k];
       TyKind st = np == 1 ? comp_ntype(c, pos[0]) : TY_UNKNOWN;
-      if (np == 2 || (np == 1 && ((st != TY_STRING && st != TY_STRBUF) || repr_of(c, pos[0]).kind == RK_BOXED)))
+      if (np == 2 || (np == 1 && ((!ty_is_string(st)) || repr_of(c, pos[0]).kind == RK_BOXED)))
         emit_io_readlines_args(c, r, pos, np, rchomp.p ? rchomp.p : "0", b);
       else if (rsep < 0 && (!rchomp.p || sp_streq(rchomp.p, "0"))) buf_printf(b, "sp_File_readlines(%s)", r);
       else {

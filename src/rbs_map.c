@@ -16,7 +16,7 @@
 void sbuf_init(sbuf_t *s) { s->buf = NULL; s->len = 0; s->cap = 0; }
 void sbuf_free(sbuf_t *s) { free(s->buf); s->buf = NULL; s->len = 0; s->cap = 0; }
 
-void sbuf_grow(sbuf_t *s, size_t need) {
+static void sbuf_grow(sbuf_t *s, size_t need) {
     if (s->cap >= need) return;
     size_t ncap = s->cap == 0 ? 64 : s->cap;
     while (ncap < need) ncap *= 2;
@@ -113,7 +113,7 @@ void known_names_add(const char *name, size_t n) {
     known_names_len++;
 }
 
-bool known_names_has(const char *name) {
+static bool known_names_has(const char *name) {
     return known_names_cap != 0
         && known_names[known_name_slot(known_names, known_names_cap, name, strlen(name))] != NULL;
 }
@@ -494,7 +494,7 @@ static alias_entry_t *alias_entry(const char *name) {
     return NULL;
 }
 
-void alias_declare(const char *name) {
+static void alias_declare(const char *name) {
     if (alias_entry(name) != NULL) return;
     if (aliases_len >= aliases_cap) {
         size_t ncap = aliases_cap == 0 ? 16 : aliases_cap * 2;
@@ -515,7 +515,7 @@ void alias_declare(const char *name) {
     aliases_len++;
 }
 
-void alias_add(const char *name, const char *tag) {
+static void alias_add(const char *name, const char *tag) {
     alias_declare(name);
     alias_entry_t *e = alias_entry(name);
     if (e->tag != NULL) return;

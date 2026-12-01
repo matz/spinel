@@ -38,7 +38,7 @@ int sp_pre_target_platform_known(void) {
   return g_target_platform[0] != '\0' && strstr(g_target_platform, "unknown") == NULL;
 }
 
-int sp_pre_is_builtin_ruby_const(const char *name, size_t len) {
+static int sp_pre_is_builtin_ruby_const(const char *name, size_t len) {
   static const char *const k_consts[] = {
     "RUBY_ENGINE", "RUBY_PLATFORM", "RUBY_VERSION", "RUBY_ENGINE_VERSION",
     "RUBY_RELEASE_DATE", "RUBY_REVISION", "RUBY_PATCHLEVEL",
@@ -139,10 +139,7 @@ int sp_pre_define_cli(const char *spec, char *err, size_t err_cap) {
     g_defines[idx].owned_str = owned;
     return 1;
   }
-  if (g_ndefines == g_cdefines) {
-    g_cdefines = g_cdefines ? g_cdefines * 2 : 8;
-    g_defines = sp_xrealloc(g_defines, sizeof *g_defines * (size_t)g_cdefines);
-  }
+  SP_VEC_ENSURE(g_defines, g_cdefines, g_ndefines + 1, 8);
   char *nm = sp_xmalloc(nlen + 1);
   memcpy(nm, spec, nlen);
   nm[nlen] = '\0';

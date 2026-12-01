@@ -331,10 +331,7 @@ static int cw_cref_at(ConstWalk *w, int id) {
       snprintf(buf, sizeof buf, "%s", q);
     }
     for (int i = 0; i < w->ncrefs; i++) if (sp_streq(w->crefs[i], buf)) return i + 1;
-    if (w->ncrefs == w->ccrefs) {
-      w->ccrefs = w->ccrefs ? w->ccrefs * 2 : 16;
-      w->crefs = sp_xrealloc(w->crefs, sizeof(char *) * (size_t)w->ccrefs);
-    }
+    SP_VEC_ENSURE(w->crefs, w->ccrefs, w->ncrefs + 1, 16);
     w->crefs[w->ncrefs] = sp_xstrdup(buf);
     return ++w->ncrefs;
   }
@@ -617,7 +614,7 @@ static void plain_headers_build(Compiler *c) {
     int def = c->classes[ci].def_node;
     NodeKind dk = def >= 0 ? nt_kind(nt, def) : NK_NONE;
     if (!full || c->classes[ci].is_builtin_const || builtin_class_id(full) || is_builtin_exception_name(full) ||
-        (dk != NK_ClassNode && dk != NK_ModuleNode)) plain_first[ci] = -1;
+        (!nt_is_class_or_mod_kind(dk))) plain_first[ci] = -1;
     if (full) by[nb++] = ci;
   }
   leaf_c = c;

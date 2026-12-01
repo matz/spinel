@@ -316,7 +316,7 @@ static int emit_cmp_reopen_arm(Compiler *c, int id, int recv, const int *argv, B
    with its nil (oget). Answers 0, emitting nothing, for other operands. */
 static int emit_cmp_two_elem_reads(Compiler *c, int id, int recv, int arg, TyKind lrt, TyKind lat, int ta, int tb, Buf *b) {
   int la, li, ra, ri;
-  if (!(lrt == lat && (lrt == TY_INT || lrt == TY_FLOAT) &&
+  if (!(lrt == lat && (ty_is_int_or_float(lrt)) &&
         cmp_elem_read(c, recv, lrt, &la, &li) && cmp_elem_read(c, arg, lat, &ra, &ri)))
     return 0;
   const char *k = lrt == TY_FLOAT ? "Float" : "Int";
@@ -686,7 +686,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       /* (a shift count saturates instead: sp_bigint_shift_count) */
       buf_puts(b, is_shift ? "sp_bigint_shift_count(" : "sp_bigint_to_int("); emit_expr(c, argv[0], b); buf_puts(b, ")");
     }
-    else if (at0 == TY_UNKNOWN || at0 == TY_VOID) emit_int_expr(c, argv[0], b);
+    else if (ty_is_unknown_or_void(at0)) emit_int_expr(c, argv[0], b);
     /* an operand that may be nil: the coercion TypeError, or a shift
        count's conversion one */
     else if (emit_int_opnd_maybe_nil(c, argv[0], is_shift, b)) { }
@@ -725,7 +725,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
   if (recv >= 0 && ty_is_array(rt) && emit_builtin_op_stage(c, id, recv, rt, name, 5, b)) return 1;
   if (recv >= 0 && argc == 1 && sp_streq(name, "<=>")) {
     /* the receiver's own settled type where the dispatch type is poly */
-    TyKind lrt = (rt == TY_POLY || rt == TY_UNKNOWN) ? comp_ntype(c, recv) : rt;
+    TyKind lrt = (ty_is_untyped(rt)) ? comp_ntype(c, recv) : rt;
     Repr latr = repr_of(c, argv[0]);
     TyKind lat = latr.as_ty;
     /* NULL in a String slot is nil, including nil <=> nil == 0. */
@@ -906,7 +906,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       }
     if (lrt == TY_STRING && !recv_is_sym &&
         !str_cmp_conv_shape(c, argv[0]) &&
-        (ty_is_object(lat) || lat == TY_POLY || lat == TY_UNKNOWN)) {
+        (ty_is_object(lat) || ty_is_untyped(lat))) {
       int boxed_out = repr_of(c, id).kind == RK_BOXED;
       if (boxed_out) buf_puts(b, "sp_box_oint("); else oint_unwrap_open(c, id, TY_INT, b);
       buf_puts(b, "sp_str_cmp_obj("); emit_expr(c, recv, b);
@@ -1007,7 +1007,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
        nil. User objects fall through to their own #<=> dispatch. A nullable
        Integer or Float receiver against nil is the exception: with its nil
        flag set it is nil, and nil <=> nil is 0. */
-    if ((lrt == TY_INT || lrt == TY_FLOAT) && lat == TY_NIL && call_returns_nullable_int(c, recv)) {
+    if ((ty_is_int_or_float(lrt)) && lat == TY_NIL && call_returns_nullable_int(c, recv)) {
       char ref[24];
       oint_unwrap_open(c, id, TY_INT, b);
       buf_puts(b, "({ "); emit_sentinel_bind(c, lrt, recv, ref, sizeof ref, b);
@@ -1132,7 +1132,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       int rawl9 = nullable_int_value_raw(c, recv), rawr9 = cat == rt && nullable_int_value_raw(c, argv[0]);
       int narl9 = rawl9 && !cmp_operand_may_be_nil(c, recv);
       int narr9 = rawr9 && !cmp_operand_may_be_nil(c, argv[0]);
-      int guard9 = rt == rht9 && (rt == TY_INT || rt == TY_FLOAT) &&
+      int guard9 = rt == rht9 && (ty_is_int_or_float(rt)) &&
                    (cat == rt || catr.kind == RK_BOXED) && (rawl9 || rawr9) &&
                    !((narl9 || nt_kind(c->nt, recv) == NK_IntegerNode || nt_kind(c->nt, recv) == NK_FloatNode) &&
                      (narr9 || nt_kind(c->nt, argv[0]) == NK_IntegerNode || nt_kind(c->nt, argv[0]) == NK_FloatNode));
@@ -1178,7 +1178,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         buf_printf(b, "%s(", rht9 == TY_FLOAT ? "sp_poly_to_f" : "sp_poly_to_i");
         emit_expr(c, argv[0], b); buf_puts(b, ")");
       }
-      else if (cat == TY_UNKNOWN || cat == TY_VOID)
+      else if (ty_is_unknown_or_void(cat))
         emit_unresolved_coerced(c, argv[0], rht9, b);
       else emit_expr(c, argv[0], b);
       buf_puts(b, ")");
@@ -1621,7 +1621,7 @@ static int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int r
     LocalVar *pv = ks->pnames && ks->pnames[0] ? scope_local(ks, ks->pnames[0]) : NULL;
     TyKind pt = pv ? pv->type : TY_POLY;
     char tbn[24]; snprintf(tbn, sizeof tbn, "_t%d", tb);
-    if (pt == TY_POLY || pt == TY_UNKNOWN) buf_puts(&cb, tbn);
+    if (ty_is_untyped(pt)) buf_puts(&cb, tbn);
     else if (oint_kind(pt) && slot_is_oint(pv)) buf_printf(&cb, "%s(%s)", oint_unbox(pt), tbn);
     else emit_unbox_text(c, pt, tbn, &cb);
     buf_puts(&cb, ")");
@@ -1682,7 +1682,7 @@ static int mutator0_block_droppable(Compiler *c, int id) {
   if (ex < 0) return 0;
   NodeKind ek = nt_kind(nt, ex);
   if (ek == NK_NilNode || ek == NK_LambdaNode) return 1;
-  if (ek != NK_LocalVariableReadNode && ek != NK_InstanceVariableReadNode) return 0;
+  if (!nt_is_lvar_or_ivar_read_kind(ek)) return 0;
   TyKind et = comp_ntype(c, ex);
   return et == TY_PROC || et == TY_NIL;
 }
@@ -1724,7 +1724,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
      receiver, and the strbuf_slot_text arm just below is the one written for
      it. Gated on TY_STRING alone, the value form of `obj.buf.clear` matched
      nothing, cleared nothing and answered nil. */
-  if (recv >= 0 && (rt == TY_STRING || rt == TY_STRBUF) && sp_streq(name, "clear") && argc == 0) {
+  if (recv >= 0 && (ty_is_string(rt)) && sp_streq(name, "clear") && argc == 0) {
     /* A shared-mutable receiver owns a buffer: empty it in place and answer
        the same string, as CRuby does. Its read is a copy out of the handle,
        not an lvalue, so the reassignment below did not even compile. */
@@ -1788,7 +1788,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
          expression: true/false and a Symbol keep the C `-x` their slot took
          before (a narrowed arm that never runs reads it as an Integer),
          anything else the call's own type */
-      int unset = ret == TY_VOID || ret == TY_NIL || ret == TY_UNKNOWN;
+      int unset = ty_is_nil_void_or_unknown(ret);
       if (rt == TY_BOOL || rt == TY_SYMBOL) {
         buf_printf(b, "), (%c", name[0]);
         emit_expr(c, recv, b);
@@ -1811,7 +1811,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       /* +@ is the receiver itself: a value that can be nil passes through
          as its oint where the call's consumer takes one (unwrapped, nil's
          TypeError, otherwise) */
-      if (name[0] == '+' && (rt == TY_FLOAT || rt == TY_INT) && node_has_oint_form(c, recv)) {
+      if (name[0] == '+' && (ty_is_int_or_float(rt)) && node_has_oint_form(c, recv)) {
         oint_unwrap_open(c, id, rt, b); emit_oint_expr(c, recv, rt, b); oint_unwrap_close(c, id, b);
       }
       /* a nullable Integer or Float slot's nil has no -@ */
@@ -1873,7 +1873,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
   /* String#[]= (and insert, clear, slice!) change the receiver's String in
      place through its handle; []= answers the right-hand object (the String
      rows of stage 7) */
-  if (recv >= 0 && (rt == TY_STRING || rt == TY_STRBUF) &&
+  if (recv >= 0 && (ty_is_string(rt)) &&
       emit_builtin_op_stage(c, id, recv, TY_STRING, name, 7, b)) return 1;
   /* poly `<<` in expression position: sp_poly_shl dispatches on the runtime tag
      (Integer#<< shift -> boxed int, Array#push append -> the array) and returns
@@ -2039,7 +2039,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
        unboxed argument), and routing it through the boxed dispatch instead
        would box the receiver, call the generic helper and unbox the result
        -- correct, and three operations worse, on a path that was fine. */
-    else if (rt != TY_INT && rt != TY_FLOAT && rt != TY_BIGINT && !user_defines_or_reads(c, name)) {
+    else if (!ty_is_numeric(rt) && !user_defines_or_reads(c, name)) {
       if (sp_streq(name, "quo")) pfn = "sp_poly_quo";
       else if (sp_streq(name, "fdiv")) pfn = "sp_poly_fdiv_v";
       else if (sp_streq(name, "div")) pfn = "sp_poly_div_m";

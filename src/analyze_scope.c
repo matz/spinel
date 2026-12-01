@@ -6,6 +6,7 @@
 #include "value_pos.h"
 #include "holder.h"
 #include "method_table_check.h"
+#include "sp_strtab.h"
 #include <stdint.h>
 #include <ctype.h>
 #include <stdio.h>
@@ -120,9 +121,8 @@ void collect_def_params(Compiler *c, int def_id, Scope *s) {
   int kn = 0;
   const int *kws = nt_arr(c->nt, pn, "keywords", &kn);
   for (int i = 0; i < kn; i++) {
-    const char *pty = nt_type(c->nt, kws[i]);
     NodeKind pk = nt_kind(c->nt, kws[i]);
-    if (!pty) continue;
+    if (pk == NK_NONE) continue;
     const char *pname = nt_str(c->nt, kws[i], "name");
     int dv = pk == NK_OptionalKeywordParameterNode ? nt_ref(c->nt, kws[i], "value") : -1;
     if (pname) scope_add_param(s, pname, nt_wname(c->nt, kws[i]), dv);
@@ -534,12 +534,10 @@ void expand_struct_forwarding_super(Compiler *c) {
     for (int p = nreq + nopt; p < s->nparams; p++) {
       const char *nm = s->pnames[p];
       if (!nm || p == s->rest_idx || p == s->kwrest_idx) continue;
-      int lr = nt_new_node(nt, "LocalVariableReadNode");
-      nt_node_set_str(nt, lr, "name", nm);
+      int lr = ast_lvar_read(nt, nm);
       nt_node_set_int(nt, lr, "depth", 0);
       if (strncmp(nm, "__fwd_", 6) == 0) { na[nn++] = lr; continue; }
-      int sy = nt_new_node(nt, "SymbolNode");
-      nt_node_set_str(nt, sy, "value", nm);
+      int sy = ast_sym(nt, nm);
       int as = nt_new_node(nt, "AssocNode");
       nt_node_set_ref(nt, as, "key", sy);
       nt_node_set_ref(nt, as, "value", lr);
@@ -622,7 +620,7 @@ static void walk_scope_from(Compiler *c, int id, const WalkCtx *w, ElabPos pos, 
 
 /* String form of an int/string/symbol literal node, for compile-time
    `define_method` name interpolation. Returns malloc'd, or NULL. */
-char *dm_lit_str(Compiler *c, int lit) {
+static char *dm_lit_str(Compiler *c, int lit) {
   const NodeTable *nt = c->nt;
   const char *ty = nt_type(nt, lit);
   NodeKind k = nt_kind(nt, lit);
@@ -683,7 +681,7 @@ char *dm_eval_name(Compiler *c, int node, const char *bv, int lit) {
 
 /* TyKind of an int/string/symbol literal node (for the unrolled method's
    subst-var type and return type). */
-TyKind dm_lit_type(Compiler *c, int lit) {
+static TyKind dm_lit_type(Compiler *c, int lit) {
   const char *ty = nt_type(c->nt, lit);
   NodeKind k = nt_kind(c->nt, lit);
   if (!ty) return TY_UNKNOWN;
@@ -2394,7 +2392,7 @@ static int mf_body_blocks(const NodeTable *nt, int node, const char *base, int l
     const char *dn = nt_ref(nt, node, "receiver") < 0 ? nt_str(nt, node, "name") : NULL;
     return dn && (int)strlen(dn) == len && !strncmp(dn, base, (size_t)len);
   }
-  if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 0;
+  if (nt_is_module_body_kind(k)) return 0;
   if (k == NK_AliasMethodNode || k == NK_UndefNode) return 1;
   const char *nm = k == NK_CallNode ? nt_str(nt, node, "name") : NULL;
   for (int i = 0; nm && names[i]; i++) if (sp_streq(nm, names[i])) return 1;
@@ -2514,9 +2512,8 @@ void register_module_functions(Compiler *c) {
 
 /* Method name carried by a `private`/`public`/`protected` symbol/string arg. */
 const char *vis_arg_name(const NodeTable *nt, int arg) {
-  const char *aty = nt_type(nt, arg);
   NodeKind ak = nt_kind(nt, arg);
-  if (!aty) return NULL;
+  if (ak == NK_NONE) return NULL;
   if (ak == NK_SymbolNode) return nt_str(nt, arg, "value");
   if (ak == NK_StringNode) {
     const char *s = nt_str(nt, arg, "content");
@@ -2559,9 +2556,8 @@ void register_locals(Compiler *c) {
   const unsigned char *rb = ie_rebound_marks(c);
   int any_dead_locals = 0;
   for (int id = 0; id < nt->count; id++) {
-    const char *ty = nt_type(nt, id);
     NodeKind k = nt_kind(nt, id);
-    if (!ty) continue;
+    if (k == NK_NONE) continue;
     if (nt_is_lvar_kind(k)) {
       const char *nm = nt_str(nt, id, "name");
       if (nm) {
@@ -2968,7 +2964,7 @@ int class_def_opens_cref(const NodeTable *nt, int def_node) {
    with any non-symbol / conflicting write is unresolvable -> NULL. */
 static const char *resolve_member_symbol(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
-  if (node < 0 || !nt_type(nt, node)) return NULL;
+  if (node < 0 || nt_kind(nt, node) == NK_NONE) return NULL;
   if (nt_kind(nt, node) == NK_SymbolNode) return nt_str(nt, node, "value");
   if (nt_kind(nt, node) != NK_LocalVariableReadNode) return NULL;
   const char *vn = nt_str(nt, node, "name");
@@ -3032,7 +3028,7 @@ static int rsl_sym_is(const NodeTable *nt, int n, const char *name) {
   if (n < 0) return 0;
   NodeKind k = nt_kind(nt, n);
   /* a name the compiler cannot read may be this one */
-  if (k != NK_SymbolNode && k != NK_StringNode) return 1;
+  if (!nt_is_str_or_sym_kind(k)) return 1;
   const char *v = nt_str(nt, n, k == NK_SymbolNode ? "value" : "unescaped");
   return !v || sp_streq(v, name);
 }
@@ -3144,7 +3140,7 @@ static int rsl_read_keeps_list(Compiler *c, const int *par, int r) {
     if (an != 1 || !m || nt_ref(nt, k, "receiver") >= 0 || nt_ref(nt, k, "block") >= 0) return 0;
     if (rsl_name_written(nt, m) || !rsl_no_own_method(nt, "inspect") || !rsl_no_own_method(nt, "to_s")) return 0;
     if (sp_streq(m, "puts") || sp_streq(m, "print")) return 1;
-    return (sp_streq(m, "p") || sp_streq(m, "pp")) && (comp_value_dropped(c, k) || rsl_read_keeps_list(c, par, k));
+    return is_inspect_print(m) && (comp_value_dropped(c, k) || rsl_read_keeps_list(c, par, k));
   }
   return 0;
 }
@@ -3294,9 +3290,8 @@ static int rsl_hash_literal(Compiler *c, int node, int depth, int values) {
 int resolve_symbol_list(Compiler *c, int node, const char **out, int cap, int depth) {
   const NodeTable *nt = c->nt;
   if (node < 0 || depth > 8) return -1;
-  const char *ty = nt_type(nt, node);
   NodeKind ty_k = nt_kind(nt, node);
-  if (!ty) return -1;
+  if (ty_k == NK_NONE) return -1;
   if (ty_k == NK_ArrayNode) {
     int en = 0; const int *els = nt_arr(nt, node, "elements", &en);
     if (en > cap) return -1;
@@ -3369,13 +3364,13 @@ int resolve_symbol_list(Compiler *c, int node, const char **out, int cap, int de
     int an = 0; if (args >= 0) nt_arr(nt, args, "arguments", &an);
     /* `%w[a b].map(&:to_sym)` (or `&:intern`): a fixed list of String
        literals turned into the same names (#11342) */
-    if ((sp_streq(mn, "map") || sp_streq(mn, "collect")) && an == 0) {
+    if ((is_map_alias(mn)) && an == 0) {
       int bk = nt_ref(nt, node, "block");
       int bx = bk >= 0 && nt_kind(nt, bk) == NK_BlockArgumentNode ? nt_ref(nt, bk, "expression") : -1;
       const char *bs = bx >= 0 && nt_kind(nt, bx) == NK_SymbolNode ? nt_str(nt, bx, "value") : NULL;
       /* (the `&:to_sym` is a block `{ |x| x.to_sym }` by now) */
       if (!bs && bk >= 0 && nt_kind(nt, bk) == NK_BlockNode) bs = rsl_block_sends_to_self(nt, bk);
-      if (!bs || !(sp_streq(bs, "to_sym") || sp_streq(bs, "intern"))) return -1;
+      if (!bs || !(is_symbol_conversion(bs))) return -1;
       /* the program's own Array#map, String#to_sym or Symbol#to_sym (the
          list may hold Symbols), or Symbol#to_proc for `&:to_sym` (a block
          by now, so asked for either form), makes other names */
@@ -3718,8 +3713,8 @@ static int sg_contains_in(const NodeTable *nt, int root, int id, int depth, int 
   if (root == id) return 1;
   if (skip_defs && depth > 0 && nt_kind(nt, root) == NK_DefNode) return 0;
   const SpNode *nd = &nt->nodes[root];
-  for (int i = 0; i < nd->nr; i++)
-    if (sg_contains_in(nt, nd->r[i].ref, id, depth + 1, skip_defs)) return 1;
+  for (int i = 0, _nr = nt_num_refs(nt, root); i < _nr; i++)
+    if (sg_contains_in(nt, nt_ref_at(nt, root, i), id, depth + 1, skip_defs)) return 1;
   for (int i = 0; i < nd->na; i++)
     for (int j = 0; j < nd->a[i].n; j++)
       if (sg_contains_in(nt, nd->a[i].ids[j], id, depth + 1, skip_defs)) return 1;
@@ -3910,11 +3905,7 @@ static void class_note_included_mod(Compiler *c, int ci, int mod_ci) {
   ClassInfo *cif = &c->classes[ci];
   for (int m = 0; m < cif->nincluded_mods; m++)
     if (cif->included_mods[m] == mod_ci) return;
-  if (cif->nincluded_mods >= cif->cincluded_mods) {
-    cif->cincluded_mods = cif->cincluded_mods ? cif->cincluded_mods * 2 : 4;
-    cif->included_mods = sp_xrealloc(cif->included_mods,
-                                     sizeof(int) * (size_t)cif->cincluded_mods);
-  }
+  SP_VEC_ENSURE(cif->included_mods, cif->cincluded_mods, cif->nincluded_mods + 1, 4);
   cif->included_mods[cif->nincluded_mods++] = mod_ci;
   c->mixin_gen++;
 }
@@ -3922,11 +3913,7 @@ static void class_note_prepended_mod(Compiler *c, int ci, int mod_ci) {
   ClassInfo *cif = &c->classes[ci];
   for (int m = 0; m < cif->nprepended_mods; m++)
     if (cif->prepended_mods[m] == mod_ci) return;
-  if (cif->nprepended_mods >= cif->cprepended_mods) {
-    cif->cprepended_mods = cif->cprepended_mods ? cif->cprepended_mods * 2 : 4;
-    cif->prepended_mods = sp_xrealloc(cif->prepended_mods,
-                                      sizeof(int) * (size_t)cif->cprepended_mods);
-  }
+  SP_VEC_ENSURE(cif->prepended_mods, cif->cprepended_mods, cif->nprepended_mods + 1, 4);
   cif->prepended_mods[cif->nprepended_mods++] = mod_ci;
   c->mixin_gen++;
 }
@@ -4029,45 +4016,94 @@ void scope_copy_method_shape(Scope *dst, Scope *src) {
   }
 }
 
+typedef enum {
+  SCM_NONE             = 0,
+  SCM_FAIL_ON_CLONE    = 1 << 0, /* return -1 without creating scope if body clone fails */
+  SCM_COPY_SHADOW      = 1 << 1, /* comp_scope_copy_shadow(c, dst_idx, src_idx, NULL) */
+  SCM_DESUGAR_BUILTIN  = 1 << 2, /* desugar_included_self_class/bare_builtin before walk_scope */
+  SCM_MARK_INC_CLONE   = 1 << 3, /* set g_inc_did_clone = 1 when body or defaults are cloned */
+  SCM_COPY_REACHABLE   = 1 << 4, /* dst->reachable = src->reachable */
+  SCM_SET_REACHABLE    = 1 << 5, /* dst->reachable = 1 */
+  SCM_COPY_PARAM_TYPES = 1 << 6, /* seed dst param locals with src param types */
+} ScopeCloneFlags;
+
+/* Clone method scope `src_idx` into class `dst_ci` under `dst_name` (instance
+   or class method per `is_cmethod`): allocate the new scope, clone and re-walk
+   its body under `dst_ci`, copy its parameter/method shape, and clone its
+   default expressions into the new scope. Returns the new scope index, or -1
+   when SCM_FAIL_ON_CLONE is set and body cloning fails. */
+static int scope_clone_method(Compiler *c, int src_idx, int dst_ci,
+                              const char *dst_name, int is_cmethod,
+                              unsigned flags) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int src_body = c->scopes[src_idx].body;
+  int nb = -1;
+  if (flags & SCM_FAIL_ON_CLONE) {
+    if (src_body >= 0) {
+      nb = nt_clone_subtree(nt, src_body);
+      if (nb < 0) return -1;
+    }
+    comp_grow_node_arrays(c);
+  }
+  Scope *dst = comp_scope_new(c, dst_name, c->scopes[src_idx].def_node);
+  int dst_idx = (int)(dst - c->scopes);
+  Scope *src = &c->scopes[src_idx];   /* comp_scope_new may realloc */
+  if (flags & SCM_COPY_SHADOW) comp_scope_copy_shadow(c, dst_idx, src_idx, NULL);
+  if (!(flags & SCM_FAIL_ON_CLONE) && src->body >= 0) {
+    nb = nt_clone_subtree(nt, src->body);
+    if (nb >= 0) {
+      comp_grow_node_arrays(c);
+      src = &c->scopes[src_idx];
+      dst = &c->scopes[dst_idx];
+    }
+  }
+  if (nb >= 0) {
+    dst->body = nb;
+    dst->class_id = dst_ci;
+    dst->is_cmethod = is_cmethod;
+    comp_touch_scope_shape(c, dst->idx);
+    if ((flags & SCM_DESUGAR_BUILTIN) && is_builtin_reopen(c->classes[dst_ci].name)) {
+      desugar_included_self_class(c, nb, c->classes[dst_ci].name);
+      desugar_included_bare_builtin(c, nb, c->classes[dst_ci].name);
+    }
+    walk_scope(c, nb, dst_idx, dst_ci);
+    src = &c->scopes[src_idx];
+    dst = &c->scopes[dst_idx];
+    if (flags & SCM_MARK_INC_CLONE) c->an.inc_did_clone = 1;
+  } else {
+    dst->body = src->body;
+    dst->class_id = dst_ci;
+    dst->is_cmethod = is_cmethod;
+    comp_touch_scope_shape(c, dst->idx);
+  }
+  if (flags & SCM_COPY_REACHABLE) { dst->reachable = src->reachable; comp_touch_scope(dst->idx); }
+  else if (flags & SCM_SET_REACHABLE) { dst->reachable = 1; comp_touch_scope(dst->idx); }
+  scope_copy_method_shape(dst, src);
+  if (flags & SCM_COPY_PARAM_TYPES) {
+    /* The copy's parameter locals carry the original's types. A method
+       that just hands its parameter to `super` reads none of them
+       (`def render(text) = "[#{super}]"`), so nothing in the cloned body
+       types them; the caller then passed the argument's own type, which the
+       emitted signature, typed poly, did not accept (#3951). */
+    for (int p = 0; p < dst->nparams; p++) {
+      if (!dst->pnames[p]) continue;
+      LocalVar *sp_lv = scope_local(src, dst->pnames[p]);
+      LocalVar *dp = scope_local(dst, dst->pnames[p]);
+      if (sp_lv && dp && dp->type == TY_UNKNOWN) lv_set_type(dp, sp_lv->type);
+    }
+  }
+  if (scope_own_defaults(c, dst_idx) && (flags & SCM_MARK_INC_CLONE)) c->an.inc_did_clone = 1;
+  return dst_idx;
+}
+
 /* A copy of instance method scope ms in class newci under the name nm: its
    body cloned and walked under newci, so implicit-self calls (and ivar
    reads) re-attribute to it, not to the class the method is in (a shared
    body would resolve `name` against that one), with the original's shape
    and defaults. The new scope's index. */
 static int scope_copy_to_class(Compiler *c, int ms, int newci, const char *nm, int sg) {
-  const NodeTable *nt = c->nt;
-  Scope *src = &c->scopes[ms];
-  Scope *dst = comp_scope_new(c, nm, src->def_node);
-  int dst_idx = (int)(dst - c->scopes);
-  src = &c->scopes[ms];   /* comp_scope_new may realloc */
-  comp_scope_copy_shadow(c, dst_idx, ms, NULL);
-  if (src->body >= 0) {
-    int nb = nt_clone_subtree((NodeTable *)nt, src->body);
-    if (nb >= 0) {
-      comp_grow_node_arrays(c);
-      src = &c->scopes[ms]; dst = &c->scopes[dst_idx];
-      { dst->body = nb; dst->is_cmethod = sg; comp_touch_scope_shape(c, dst->idx); }
-      walk_scope(c, nb, dst_idx, newci);
-    }
-    else { dst->body = src->body; comp_touch_scope(dst->idx); }
-  }
-  { dst->class_id = newci; comp_touch_scope_shape(c, dst->idx); }
-  { dst->is_cmethod = sg; comp_touch_scope_shape(c, dst->idx); }
-  { dst->reachable = src->reachable; comp_touch_scope(dst->idx); }
-  scope_copy_method_shape(dst, src);
-  /* The copy's parameter locals carry the original's types. A method
-     that just hands its parameter to `super` reads none of them
-     (`def render(text) = "[#{super}]"`), so nothing in the cloned body
-     types them; the caller then passed the argument's own type, which the
-     emitted signature, typed poly, did not accept (#3951). */
-  for (int p = 0; p < dst->nparams; p++) {
-    if (!dst->pnames[p]) continue;
-    LocalVar *sp_lv = scope_local(src, dst->pnames[p]);
-    LocalVar *dp = scope_local(dst, dst->pnames[p]);
-    if (sp_lv && dp && dp->type == TY_UNKNOWN) lv_set_type(dp, sp_lv->type);
-  }
-  scope_own_defaults(c, dst_idx);
-  return dst_idx;
+  return scope_clone_method(c, ms, newci, nm, sg,
+                            SCM_COPY_SHADOW | SCM_COPY_REACHABLE | SCM_COPY_PARAM_TYPES);
 }
 
 /* Copy module `mod_ci`'s instance methods onto subclass `newci` (obj.extend). */
@@ -4147,7 +4183,7 @@ static int sg_object_standin(Compiler *c, int wnode) {
 static int an_block_env_walk(const NodeTable *nt, int node, int level, ANameSet *names, int *yields) {
   if (node < 0) return 0;
   NodeKind k = nt_kind(nt, node);
-  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return 0;
+  if (nt_is_class_mod_def_kind(k)) return 0;
   if (k == NK_YieldNode) {
     if (!yields) return 1;
     *yields |= 1;
@@ -4165,7 +4201,7 @@ static int an_block_env_walk(const NodeTable *nt, int node, int level, ANameSet 
     if (!names) return 1;
     aname_add(names, nt_str(nt, node, "name"));
   }
-  int inner = (k == NK_BlockNode || k == NK_LambdaNode) ? level + 1 : level;
+  int inner = (nt_is_block_kind(k)) ? level + 1 : level;
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (an_block_env_walk(nt, _ch, inner, names, yields)) return 1; }
   return 0;
 }
@@ -4336,7 +4372,7 @@ static void sg_reattach_body_defs(Compiler *c, int node, int ci, int top, int se
   const NodeTable *nt = c->nt;
   if (node < 0) return;
   NodeKind k = nt_kind(nt, node);
-  if (!top && (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode)) return;
+  if (!top && (nt_is_module_body_kind(k))) return;
   if (k == NK_CallNode && ci != c->sg_parked - 1) {
     sg_reattach_vis_def(c, node, ci, self_obj);
     return;
@@ -4391,7 +4427,7 @@ void register_singleton_defs(Compiler *c) {
          has one direct-expression body; inner parentheses hold statements. */
       int ur = nt_def_receiver(nt, recv);
       NodeKind uk = ur >= 0 && ur != recv ? nt_kind(nt, ur) : NK_NilNode;
-      if (uk == NK_LocalVariableReadNode || uk == NK_InstanceVariableReadNode ||
+      if (nt_is_lvar_or_ivar_read_kind(uk) ||
           uk == NK_ClassVariableReadNode || uk == NK_GlobalVariableReadNode ||
           (uk == NK_ConstantReadNode && nt_str(nt, ur, "name") &&
            const_node_class_index(c, ur) < 0 &&
@@ -4434,7 +4470,7 @@ void register_singleton_defs(Compiler *c) {
                        (nt_ref(nt, ur, "receiver") < 0 || nt_kind(nt, nt_ref(nt, ur, "receiver")) == NK_SelfNode);
       if (idk == NK_DefNode && rk != NK_SelfNode && rk != NK_ConstantReadNode &&
           rk != NK_ConstantPathNode && !self_class)
-        nt_node_set_int(nt, id, "sg_untraced_refused", 1);
+        nt_pass_flag_set(nt, id, NT_PF_SG_UNTRACED_REFUSED);
       /* `def self.m` in an instance method of a reopened builtin (String,
          Array) is the one object's: the walk filed it as a class method,
          which no call on the object reaches. In a user class's instance
@@ -4447,7 +4483,7 @@ void register_singleton_defs(Compiler *c) {
         int eci = es >= 0 ? c->scopes[es].class_id : -1;
         if (eci >= 0 && !c->scopes[es].is_cmethod && c->classes[eci].name &&
             is_builtin_class_name(c->classes[eci].name))
-          nt_node_set_int(nt, id, "sg_untraced_refused", 1);
+          nt_pass_flag_set(nt, id, NT_PF_SG_UNTRACED_REFUSED);
         else if (eci >= 0 && !c->scopes[es].is_cmethod)
           nt_node_set_int(nt, id, "sg_self_in_method", 1);
       }
@@ -4532,7 +4568,7 @@ void register_singleton_defs(Compiler *c) {
           refused = 1;
         }
         else if (!class_side || (bk != SG_CONST && sg_enclosing_def(c, id) >= 0)) {
-          nt_node_set_int(nt, id, "sg_untraced_refused", 1);
+          nt_pass_flag_set(nt, id, NT_PF_SG_UNTRACED_REFUSED);
           refused = 1;
         }
       }
@@ -4563,7 +4599,7 @@ void register_singleton_defs(Compiler *c) {
       int all_mods = 1;
       for (int j = 0; j < an; j++) {
         NodeKind ak = nt_kind(nt, args[j]);
-        if ((ak != NK_ConstantReadNode && ak != NK_ConstantPathNode) ||
+        if ((!nt_is_const_ref_kind(ak)) ||
             const_node_class_index(c, args[j]) < 0) { all_mods = 0; break; }
         /* the module's `self.extended` hook runs at the call, which a
            compile-time transplant has no place for */
@@ -4620,9 +4656,8 @@ void register_structs(Compiler *c) {
   const NodeTable *nt = c->nt;
   const int *par = NULL;
   for (int id = 0; id < nt->count; id++) {
-    const char *ty = nt_type(nt, id);
     NodeKind ty_k = nt_kind(nt, id);
-    if (!ty) continue;
+    if (ty_k == NK_NONE) continue;
     if (ty_k == NK_ConstantWriteNode || ty_k == NK_LocalVariableWriteNode) {
       int val = class_def_record(nt, id), ci = val >= 0 ? elab_header_class(c, id, NULL, NULL) : -1;
       if (ci < 0) continue;
@@ -5095,7 +5130,6 @@ static void alias_refuse_early_call(Compiler *c, ClassInfo *cls, const char *nw,
 }
 
 static const char *builtin_value_superclass(Compiler *c, int sc);
-int builtin_instance_method_known(const char *cls, const char *m);
 int class_super_index(Compiler *c, int i, int *wr);
 /* The builtin an Array or Hash subclass derives from (`class X < Hash`, or
    `class X < Base` over `class Base < Hash`), or NULL: the alias pass runs
@@ -5133,7 +5167,7 @@ static int alias_object_builtin(const char *od) {
 /* ... of which a call still runs the builtin when the class defines its own
    method of the name after the alias; for the rest that is refused */
 static int alias_object_builtin_past_own(const char *od) {
-  return sp_streq(od, "dup") || sp_streq(od, "clone");
+  return is_object_copy(od);
 }
 /* the entries alias statement s registered are singleton ones */
 static void alias_mark_sg(ClassInfo *cls, int s, int singleton) {
@@ -5310,29 +5344,12 @@ static const char *alias_body_copy(Compiler *c, int k, int want, const char *od)
   if (si < 0) return NULL;
   char nm[256];
   snprintf(nm, sizeof nm, "__inc %d %s", c->classes[k].prep_shadow_count++, od);
-  comp_scope_new(c, nm, want);
-  int di = c->nscopes - 1;
+  int di = scope_clone_method(c, si, k, nm, 0, SCM_SET_REACHABLE);
   comp_scope_set_shadow(c, di, SHADOW_INC, od);
   Scope *src = &c->scopes[si], *dst = &c->scopes[di];
-  { dst->body = src->body; comp_touch_scope(dst->idx); }
-  if (src->body >= 0) {
-    int nb = nt_clone_subtree((NodeTable *)c->nt, src->body);
-    if (nb >= 0) {
-      comp_grow_node_arrays(c);
-      src = &c->scopes[si]; dst = &c->scopes[di];
-      { dst->body = nb; comp_touch_scope(dst->idx); }
-      walk_scope(c, nb, di, k);
-      src = &c->scopes[si]; dst = &c->scopes[di];
-    }
-  }
-  { dst->class_id = k; comp_touch_scope_shape(c, dst->idx); }
-  { dst->is_cmethod = 0; comp_touch_scope_shape(c, dst->idx); }
   dst->is_include_copy = src->is_include_copy;
   { dst->origin_module_ci = src->origin_module_ci; comp_touch_scope(dst->idx); }
-  { dst->reachable = 1; comp_touch_scope(dst->idx); }
-  scope_copy_method_shape(dst, src);
-  scope_own_defaults(c, di);
-  g_inc_did_clone = 1;
+  c->an.inc_did_clone = 1;
   return c->scopes[di].name;
 }
 
@@ -5343,15 +5360,7 @@ static const char *alias_body_copy(Compiler *c, int k, int want, const char *od)
    does. The body is cloned and walked under the module as a class-level
    scope. */
 static void mf_copy_scope(Compiler *c, int cls, int si, const char *name) {
-  comp_scope_new(c, name, c->scopes[si].def_node);
-  int di = c->nscopes - 1;
-  { c->scopes[di].class_id = cls; c->scopes[di].is_cmethod = 1; comp_touch_scope_shape(c, c->scopes[di].idx); }
-  int body = c->scopes[si].body, nb = body >= 0 ? nt_clone_subtree((NodeTable *)c->nt, body) : -1;
-  if (nb >= 0) comp_grow_node_arrays(c);
-  { c->scopes[di].body = nb >= 0 ? nb : body; comp_touch_scope(c->scopes[di].idx); }
-  if (nb >= 0) walk_scope(c, nb, di, cls);
-  scope_copy_method_shape(&c->scopes[di], &c->scopes[si]);
-  scope_own_defaults(c, di);
+  (void)scope_clone_method(c, si, cls, name, 1, SCM_NONE);
 }
 
 /* The arms of the conditional def whose dispatcher, scope disp, module
@@ -5939,9 +5948,8 @@ void register_globals_consts(Compiler *c) {
   comp_add_gvar_alias(c, "-d", "DEBUG");
   /* Pass 2: intern all other globals (skipping alias names). */
   for (int id = 0; id < nt->count; id++) {
-    const char *ty = nt_type(nt, id);
     NodeKind k = nt_kind(nt, id);
-    if (!ty) continue;
+    if (k == NK_NONE) continue;
     if (k == NK_GlobalVariableWriteNode || k == NK_GlobalVariableReadNode ||
         k == NK_GlobalVariableOperatorWriteNode || k == NK_GlobalVariableTargetNode ||
         k == NK_GlobalVariableOrWriteNode || k == NK_GlobalVariableAndWriteNode) {
@@ -5958,7 +5966,7 @@ void register_globals_consts(Compiler *c) {
     else if (k == NK_AliasGlobalVariableNode) {
       /* already handled in pass 1 */
     }
-    else if (k == NK_ConstantTargetNode || k == NK_ConstantPathTargetNode) {
+    else if (nt_is_const_target_kind(k)) {
       /* target in a multi-write: A, B = expr (a definite write); a path
          target (`Mod::A, ::B = ...`) interns its leaf name flat, as the
          path write does */
@@ -6084,11 +6092,10 @@ static int ffi_lib_flag(const char *name, char *out, size_t cap, int found) {
   return 1;
 }
 
-const char *ffi_arg_str(const NodeTable *nt, int nid) {
+static const char *ffi_arg_str(const NodeTable *nt, int nid) {
   if (nid < 0) return NULL;
-  const char *ty = nt_type(nt, nid);
   NodeKind k = nt_kind(nt, nid);
-  if (!ty) return NULL;
+  if (k == NK_NONE) return NULL;
   if (k == NK_SymbolNode) return nt_str(nt, nid, "value");
   if (k == NK_StringNode) return nt_str(nt, nid, "content");
   return NULL;
@@ -6103,9 +6110,8 @@ static int ffi_type_array_node(Compiler *c, int nid, int *out_repeat, int depth)
   const NodeTable *nt = c->nt;
   *out_repeat = 1;
   if (nid < 0 || depth > 8) return -1;
-  const char *ty = nt_type(nt, nid);
   NodeKind k = nt_kind(nt, nid);
-  if (!ty) return -1;
+  if (k == NK_NONE) return -1;
   if (k == NK_ArrayNode) return nid;
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, nid, "name");
@@ -6141,9 +6147,8 @@ static int ffi_type_array_node(Compiler *c, int nid, int *out_repeat, int depth)
 /* Extract an integer literal value, or -1. */
 int ffi_arg_int(const NodeTable *nt, int nid) {
   if (nid < 0) return -1;
-  const char *ty = nt_type(nt, nid);
   NodeKind k = nt_kind(nt, nid);
-  if (!ty) return -1;
+  if (k == NK_NONE) return -1;
   if (k == NK_IntegerNode) return (int)nt_int(nt, nid, "value", 0);
   return -1;
 }
@@ -7134,11 +7139,11 @@ static TyKind slot_hash_variant_from_writes(Compiler *c, NodeKind rk, const char
     /* an Integer or Float key or value that can be nil widens the slot to
        the boxed kind: a typed key or value slot has no nil (nil out of band) */
     { TyKind wkt = infer_type(c, wav[0]);
-      if ((wkt == TY_INT || wkt == TY_FLOAT) && nullable_int_value(c, wav[0])) wkt = TY_POLY;
+      if ((ty_is_int_or_float(wkt)) && nullable_int_value(c, wav[0])) wkt = TY_POLY;
       kt = ty_unify(kt, wkt); }
     if (!is_owr) {
       TyKind wvt = infer_type(c, wav[1]);
-      if ((wvt == TY_INT || wvt == TY_FLOAT) && nullable_int_value(c, wav[1])) wvt = TY_POLY;
+      if ((ty_is_int_or_float(wvt)) && nullable_int_value(c, wav[1])) wvt = TY_POLY;
       vt = ty_unify(vt, wvt);
     }
     saw = 1;
@@ -7446,10 +7451,7 @@ int infer_global_const_types(Compiler *c) {
         }
       }
       if (!keep) continue;
-      if (igct_cache.n == igct_cache.cap) {
-        igct_cache.cap = igct_cache.cap ? igct_cache.cap * 2 : 128;
-        igct_cache.ids = sp_xrealloc(igct_cache.ids, (size_t)igct_cache.cap * sizeof(int));
-      }
+      SP_VEC_ENSURE(igct_cache.ids, igct_cache.cap, igct_cache.n + 1, 128);
       igct_cache.ids[igct_cache.n++] = id;
     }
     igct_cache.nt = nt;
@@ -7683,7 +7685,7 @@ int infer_multiwrite_const_types(Compiler *c) {
     TyKind st = infer_type(c, value);
     if (!ty_is_array(st)) continue;
     TyKind elem = ty_array_elem(st);
-    if (elem == TY_POLY || elem == TY_UNKNOWN) continue; /* not yet settled */
+    if (ty_is_untyped(elem)) continue; /* not yet settled */
     int ln = 0;
     const int *lefts = nt_arr(nt, id, "lefts", &ln);
     for (int i = 0; i < ln; i++) {
@@ -7785,16 +7787,9 @@ static void check_blk_param_writes_in(Compiler *c, int node, const char *bp,
       unsupported_feature(c, node, msg);
     }
   }
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++)
-    check_blk_param_writes_in(c, nt_ref_at(nt, node, i), bp, meth);
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int n = 0;
-    const int *ids = nt_arr_at(nt, node, i, &n);
-    for (int j = 0; j < n; j++)
-      check_blk_param_writes_in(c, ids[j], bp, meth);
-  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    check_blk_param_writes_in(c, ch, bp, meth);
 }
 
 static void check_blk_param_writes(Compiler *c) {
@@ -7834,7 +7829,7 @@ static void check_class_redeclarations(Compiler *c) {
       int di = anh_find(&decl_names, nm);
       if (di >= 0) first_prev = decl_first[di];
       else {
-        if (ndecl == capdecl) { capdecl = capdecl ? capdecl * 2 : 64; decl_first = sp_xrealloc(decl_first, sizeof(int) * (size_t)capdecl); }
+        SP_VEC_ENSURE(decl_first, capdecl, ndecl + 1, 64);
         decl_first[ndecl++] = id;
         anh_add(&decl_names, nm);
       }
@@ -8298,13 +8293,9 @@ void resolve_parents(Compiler *c) {
       NodeKind k = nt_kind(c->nt, n);
       if (nt_is_super_kind(k)) { has_super = 1; break; }
       if (k == NK_DefNode) continue;
-      int nr = nt_num_refs(c->nt, n);
-      for (int r = 0; r < nr && sp < 256; r++) stack[sp++] = nt_ref_at(c->nt, n, r);
-      int na = nt_num_arrs(c->nt, n);
-      for (int a = 0; a < na; a++) {
-        int an = 0; const int *av = nt_arr_at(c->nt, n, a, &an);
-        for (int j = 0; j < an && sp < 256; j++) stack[sp++] = av[j];
-      }
+      int ch;
+      for (NtChildIter ci = nt_children(c->nt, n); sp < 256 && nt_child_next(c->nt, &ci, &ch); )
+        stack[sp++] = ch;
     }
     if (has_super) continue;
     char msg[400];
@@ -8560,10 +8551,7 @@ static int scope_body_has_super(Compiler *c, int scope_idx) {
   for (; sbs_scanned < nt->count; sbs_scanned++) {
     NodeKind k = nt_kind(nt, sbs_scanned);
     if (!nt_is_super_kind(k)) continue;
-    if (sbs_n == sbs_cap) {
-      sbs_cap = sbs_cap ? sbs_cap * 2 : 64;
-      sbs_ids = sp_xrealloc(sbs_ids, sizeof(int) * (size_t)sbs_cap);
-    }
+    SP_VEC_ENSURE(sbs_ids, sbs_cap, sbs_n + 1, 64);
     sbs_ids[sbs_n++] = sbs_scanned;
   }
   int ans = 0;
@@ -8634,9 +8622,8 @@ static void intern_scope_ivars(Compiler *c, int ms, int ci) {
   const unsigned char *rb = ie_rebound_marks(c);   /* (as register_locals) */
   for (int id2 = 0; id2 < nt->count; id2++) {
     if (c->nscope[id2] != ms) continue;
-    const char *bty = nt_type(nt, id2);
     NodeKind bk = nt_kind(nt, id2);
-    if (!bty) continue;
+    if (bk == NK_NONE) continue;
     if (bk == NK_InstanceVariableWriteNode ||
         bk == NK_InstanceVariableReadNode ||
         bk == NK_InstanceVariableOperatorWriteNode ||
@@ -8651,7 +8638,6 @@ static void intern_scope_ivars(Compiler *c, int ms, int ci) {
 /* Process include calls in a single class body, creating scope copies for each
    included module method. We copy (not mutate) so multiple classes can include
    the same module independently. */
-int g_inc_did_clone = 0;
 /* Does module `mod` alias its method `m` (`alias_method :a, :m`)? */
 static int module_aliases_name(const ClassInfo *mod, const char *m) {
   for (int a = 0; a < mod->naliases; a++)
@@ -8763,7 +8749,7 @@ static int mixin_method_behind(Compiler *c, int ci, const char *name, int like, 
   { c->scopes[e].class_id = ci; comp_touch_scope_shape(c, c->scopes[e].idx); }
   { c->scopes[e].reachable = 1; comp_touch_scope(c->scopes[e].idx); }
   c->scopes[e].super_behind = builtin_arity < 0;
-  g_inc_did_clone = 1;
+  c->an.inc_did_clone = 1;
   return e;
 }
 
@@ -9173,67 +9159,18 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
       }
       dst_name = inc_shadow;
     }
-    /* Create a new scope sharing the same AST nodes but owned by ci. */
-    Scope *dst = comp_scope_new(c, dst_name, src->def_node);
-    int dst_idx = c->nscopes - 1;
-    /* comp_scope_new may realloc c->scopes; re-derive src pointer. */
+    /* Clone UNCONDITIONALLY into class ci: a shared body carries ONE node-type
+       cache and ONE scope attribution across every includer, so divergent
+       includer call sites produce C signature/body mismatches (#2008). */
+    int dst_idx = scope_clone_method(c, ms, ci, dst_name, 0,
+                                     SCM_DESUGAR_BUILTIN | SCM_MARK_INC_CLONE | SCM_COPY_REACHABLE);
     src = &c->scopes[ms];
+    Scope *dst = &c->scopes[dst_idx];
     if (vguard >= 0) comp_scope_copy_shadow(c, dst_idx, vguard, NULL);
     else if (dst_name == inc_shadow) comp_scope_set_shadow(c, dst_idx, src->shadow ? src->shadow : SHADOW_INC, comp_scope_user_name(src));
     else comp_scope_copy_shadow(c, dst_idx, ms, NULL);
-    /* Clone the body and re-attribute it to the target when either:
-       (a) the target is a built-in class, where `self` has a different
-       (scalar) type than the module's object self -- otherwise the shared
-       SelfNode resolves to the module and e.g. `self.to_s` mis-dispatches; or
-       (b) the copied method itself calls `super` (a multi-module chain), so
-       its super node resolves to this shadow scope (and thus the class's prep
-       chain) rather than to the source module, where the chain isn't set; or
-       (c) the body has a receiverless instance_exec/eval, whose block rebinds
-       self to the includer -- a shared body would resolve that self to the
-       module and mis-splice; or
-       (d) the body touches an ivar, which must type against the includer's
-       slot rather than a divergent module-owned slot; or
-       (e) the method takes a &block param. A block-taking module method must be
-       inlinable per includer so a forwarded block literal threads through the
-       call chain and can be spliced (a collector builder `col(&b) = build(tag,
-       &b)` forwarding into a self-rebinding instance_exec); shared, it emits as
-       a real function that lifts the block to a proc and breaks the chain. */
-    /* Clone UNCONDITIONALLY: a shared body carries ONE node-type cache
-       and ONE scope attribution across every includer, so when two
-       includers' call sites settle the params differently (an --rbs
-       StrStr pin in one test class, symbol-keyed fixtures in another)
-       the signature is emitted from the emitting includer's scope while
-       the body reads the LAST-walked includer's types -- a hard C
-       mismatch (#2008). Per-includer cloning is how CRuby's iclass
-       semantics resolve self/ivars/blocks anyway (the previous
-       conditions); divergent inference makes it necessary for every
-       method. */
-    if (src->body >= 0) {
-      int nb = nt_clone_subtree((NodeTable *)nt, src->body);
-      if (nb >= 0) {
-        comp_grow_node_arrays(c);
-        src = &c->scopes[ms]; dst = &c->scopes[dst_idx];
-        { dst->body = nb; comp_touch_scope(dst->idx); }
-        /* in a reopened Time or Integer, `self.class` is that builtin,
-           as in a method the reopening writes itself, and a bare `strip` is
-           the builtin method on self */
-        if (is_builtin_reopen(c->classes[ci].name)) {
-          desugar_included_self_class(c, nb, c->classes[ci].name);
-          desugar_included_bare_builtin(c, nb, c->classes[ci].name);
-        }
-        walk_scope(c, nb, dst_idx, ci);
-        g_inc_did_clone = 1;
-      }
-      else { dst->body = src->body; comp_touch_scope(dst->idx); }
-    }
-else {
-      { dst->body = src->body; comp_touch_scope(dst->idx); }
-    }
     { dst->origin_module_ci = src->class_id + 1; comp_touch_scope(dst->idx); }  /* #owner names it (#3662) */
-    { dst->class_id = ci; comp_touch_scope_shape(c, dst->idx); }
-    { dst->is_cmethod = 0; comp_touch_scope_shape(c, dst->idx); }
     dst->is_include_copy = 1;
-    { dst->reachable = src->reachable; comp_touch_scope(dst->idx); }
     /* ...but a module_function original keeps its module-side spelling:
        `Rt.peek` is a real call whoever also includes Rt, so the source is
        not copied AWAY, only copied FROM. */
@@ -9242,8 +9179,6 @@ else {
        includer declares the name's visibility itself */
     else if (!class_declares_vis(&c->classes[ci], dst_name))
       comp_method_vis_set(&c->classes[ci], dst_name, SP_VIS_PRIVATE);
-    scope_copy_method_shape(dst, src);
-    if (scope_own_defaults(c, dst_idx)) g_inc_did_clone = 1;
     src = &c->scopes[ms]; dst = &c->scopes[dst_idx];
     /* a copy a later include makes: a call reaches the method behind it
        until the include's statement has run (Scope.mixin_guarded), and the
@@ -9619,11 +9554,7 @@ static int mixin_layers_call_super(Compiler *c, int ci, int mod, int late, int s
 static void class_note_mod_name(ClassInfo *ci, const char *name) {
   for (int m = 0; m < ci->nincluded_mod_names; m++)
     if (sp_streq(ci->included_mod_names[m], name)) return;
-  if (ci->nincluded_mod_names >= ci->cincluded_mod_names) {
-    ci->cincluded_mod_names = ci->cincluded_mod_names ? ci->cincluded_mod_names * 2 : 4;
-    ci->included_mod_names = sp_xrealloc(ci->included_mod_names,
-                                         sizeof(char *) * (size_t)ci->cincluded_mod_names);
-  }
+  SP_VEC_ENSURE(ci->included_mod_names, ci->cincluded_mod_names, ci->nincluded_mod_names + 1, 4);
   ci->included_mod_names[ci->nincluded_mod_names++] = sp_xstrdup(name);
 }
 /* class_note_mod_name for the module path `arg` (leaf mname), by its
@@ -9826,7 +9757,7 @@ static void unbound_module_methods_away(Compiler *c) {
     int argc; const int *argv = nt_call_args(nt, id, &argc);
     for (int a = 0; a < argc; a++) {
       NodeKind ak = nt_kind(nt, argv[a]);
-      int k = ak == NK_ConstantReadNode || ak == NK_ConstantPathNode ? const_node_class_index(c, argv[a]) : -1;
+      int k = nt_is_const_ref_kind(ak) ? const_node_class_index(c, argv[a]) : -1;
       if (k >= 0 && k < c->nclasses) bound[k] = 1;
     }
   }
@@ -9855,7 +9786,7 @@ void register_includes(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   g_list_has_c = c;
   cell_writes_defer(c);
-  g_inc_did_clone = 0;
+  c->an.inc_did_clone = 0;
   /* Every class body that can carry an `include`: the definition first, then
      each reopening in source order. A body is processed only once every
      module it includes has had ALL of its own bodies processed, because the
@@ -9934,7 +9865,7 @@ void register_includes(Compiler *c) {
       }
   }
   unbound_module_methods_away(c);
-  if (g_inc_did_clone) register_locals(c);
+  if (c->an.inc_did_clone) register_locals(c);
   mtab_leave(c);
 }
 
@@ -10559,7 +10490,7 @@ void desugar_module_prepends(Compiler *c) {
     for (int j = 0; j < an; j++) {
       int a = args[j];
       NodeKind ak = nt_kind(nt, a);
-      const char *mn = ak == NK_ConstantReadNode || ak == NK_ConstantPathNode ? nt_str(nt, a, "name") : NULL;
+      const char *mn = nt_is_const_ref_kind(ak) ? nt_str(nt, a, "name") : NULL;
       int pre[64];
       int np = module_prepend_list(c, mn ? const_node_class_index(c, a) : -1, pre, 64);
       if (nn + np + 1 > cap) {
@@ -10570,8 +10501,7 @@ void desugar_module_prepends(Compiler *c) {
         /* the prepended module, named as a constant the include's own
            scope reads */
         int base = nt->count;
-        int cr = nt_new_node(nt, "ConstantReadNode");
-        nt_node_set_str(nt, cr, "name", c->classes[pre[q]].name);
+        int cr = ast_const_read(nt, c->classes[pre[q]].name);
         nt_node_set_int(nt, cr, "node_line", nt_int(nt, a, "node_line", 0));
         nt_node_set_int(nt, cr, "node_file", nt_int(nt, a, "node_file", 0));
         nt_node_set_int(nt, cr, "node_col", nt_int(nt, a, "node_col", 0));
@@ -10644,11 +10574,7 @@ void register_extends(Compiler *c) {
         }
         seen[nseen++] = mod_id;
         { ClassInfo *xc = &c->classes[ci];
-          if (xc->nextended_mods == xc->cextended_mods) {
-            xc->cextended_mods = xc->cextended_mods ? xc->cextended_mods * 2 : 4;
-            xc->extended_mods = sp_xrealloc(xc->extended_mods,
-                                            sizeof(int) * (size_t)xc->cextended_mods);
-          }
+          SP_VEC_ENSURE(xc->extended_mods, xc->cextended_mods, xc->nextended_mods + 1, 4);
           xc->extended_mods[xc->nextended_mods++] = mod_id; }
         int inherited = 0;
         for (int p = c->classes[ci].parent; p >= 0 && !inherited; p = c->classes[p].parent)
@@ -10939,19 +10865,10 @@ static void cmethod_copy_into(Compiler *c, int mi, const char *as, int def_cls, 
   NodeTable *nt = (NodeTable *)c->nt;
   int has_new = 0;
   (void)cmethod_needs_specialization(c, mi, ci, def_cls, &has_new);
-  int src_body = c->scopes[mi].body;
-  int new_body = src_body >= 0 ? nt_clone_subtree(nt, src_body) : -1;
-  if (src_body >= 0 && new_body < 0) return;  /* clone failed: skip */
-  comp_grow_node_arrays(c);
-  Scope *src = &c->scopes[mi];
-  Scope *dst = comp_scope_new(c, as, src->def_node);
-  src = &c->scopes[mi];  /* realloc-safe */
-  int dst_idx = c->nscopes - 1;
-  comp_scope_copy_shadow(c, dst_idx, mi, NULL);
-  { dst->body = new_body; comp_touch_scope(dst->idx); }
-  if (new_body >= 0) walk_scope(c, new_body, dst_idx, ci);
-  { dst->class_id = ci; comp_touch_scope_shape(c, dst->idx); }
-  { dst->is_cmethod = 1; comp_touch_scope_shape(c, dst->idx); }
+  int dst_idx = scope_clone_method(c, mi, ci, as, 1, SCM_FAIL_ON_CLONE | SCM_COPY_SHADOW);
+  if (dst_idx < 0) return;  /* clone failed: skip */
+  Scope *src = &c->scopes[mi], *dst = &c->scopes[dst_idx];
+  int new_body = dst->body;
   { dst->is_cmethod_copy = 1; comp_touch_scope(dst->idx); }
   /* an extended module's method, as an include's copy: #owner names the
      module (#3662) */
@@ -10965,13 +10882,14 @@ static void cmethod_copy_into(Compiler *c, int mi, const char *as, int def_cls, 
      way to some other value (`w = new(p); w.finish`), and every other
      specialization, lets normal return inference compute the type from the
      cloned, ci-attributed body. */
-  if (has_new && body_tail_is_bare_new(nt, new_body)) {
+  /* (a body with an explicit return answers that too -- `return Base.empty
+     if n == 0` ahead of the `new` -- so ordinary inference joins the two;
+     pinned, the copy answered its subclass's pointer type for the base
+     instance, which the C compiler rejected: ruby/matrix's Matrix.diagonal) */
+  if (has_new && body_tail_is_bare_new(nt, new_body) && !nt_subtree_has_kind(nt, new_body, NK_ReturnNode)) {
     scope_set_ret(dst, ty_object(ci));
     dst->ret_specialized = 1;
   }
-  scope_copy_method_shape(dst, src);
-  scope_own_defaults(c, dst_idx);
-  src = &c->scopes[mi]; dst = &c->scopes[dst_idx];
   /* Recurse into the inherited intermediates this body reaches. Scan the
      ORIGINAL mi body (cloned nodes are attributed to dst, not mi); a sub-clone
      reallocs c->scopes/c->nscope, so use indices and refetch. */
@@ -11177,7 +11095,7 @@ void specialize_inherited_cls_new(Compiler *c) {
         int br = bstmts[k] >= 0 && bstmts[k] < node_count && nt_kind(nt, bstmts[k]) == NK_CallNode
                  ? nt_ref(nt, bstmts[k], "receiver") : -2;
         /* (bare, or on self: `self.v = 1` is the class's own call too) */
-        if (br == -1 || (br >= 0 && nt_kind(nt, br) == NK_SelfNode && !nt_int(nt, br, "sclass_value", 0)))
+        if (br == -1 || (br >= 0 && nt_kind(nt, br) == NK_SelfNode && !nt_pass_flag(nt, br, NT_PF_SCLASS_VALUE)))
           body_cls[bstmts[k]] = bci;
       }
     }
@@ -11243,7 +11161,7 @@ void specialize_inherited_cls_new(Compiler *c) {
       if (encl && encl->is_cmethod && encl->class_id >= 0) ci = encl->class_id;
       else if (body_cls && body_cls[id] >= 0) ci = body_cls[id];
       /* (a call deeper in the body, `p v` or a block's, has that self too) */
-      else if (recv < 0 || !nt_int(nt, recv, "sclass_value", 0)) {
+      else if (recv < 0 || !nt_pass_flag(nt, recv, NT_PF_SCLASS_VALUE)) {
         int bk = self_class_body(c, id);
         if (bk < 0 || bk >= c->nclasses || !c->classes[bk].name) continue;
         ci = bk;
@@ -11486,8 +11404,8 @@ void specialize_inherited_cls_new(Compiler *c) {
 static int body_stmt_calls(const NodeTable *nt, int node) {
   if (node < 0) return 0;
   NodeKind k = nt_kind(nt, node);
-  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode ||
-      k == NK_BlockNode || k == NK_LambdaNode) return 0;
+  if (nt_is_scope_owner_kind(k) ||
+      nt_is_block_kind(k)) return 0;
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, node, "name");
     int recv = nt_ref(nt, node, "receiver");
@@ -11564,10 +11482,7 @@ static int prepend_cell(Compiler *c, int *cell) {
 static void cell_write_note(Compiler *c, int stmt) {
   struct CellWrites *cw = &c->cell_writes;
   if (!cw->defer) { elab_record_write(c, stmt); return; }
-  if (cw->n == cw->cap) {
-    cw->cap = cw->cap ? cw->cap * 2 : 16;
-    cw->w = sp_xrealloc(cw->w, sizeof(int) * (size_t)cw->cap);
-  }
+  SP_VEC_ENSURE(cw->w, cw->cap, cw->n + 1, 16);
   cw->w[cw->n++] = stmt;
 }
 /* (and the passes ask the record of the program's own statements only --
@@ -11790,27 +11705,11 @@ static void process_prepend_body(Compiler *c, int ci, int body) {
            the same need. */
         {
           int ms_i = ms;
-          Scope *dst = comp_scope_new(c, method_name, sc->def_node);
-          int dst_i = c->nscopes - 1;
-          sc = &c->scopes[ms_i];               /* comp_scope_new may realloc */
+          int dst_i = scope_clone_method(c, ms_i, ci, method_name, 0,
+                                         SCM_DESUGAR_BUILTIN | SCM_MARK_INC_CLONE | SCM_COPY_REACHABLE);
           comp_scope_copy_shadow(c, dst_i, vguard >= 0 ? vguard : ms_i, NULL);
-          if (sc->body >= 0) {
-            int nb = nt_clone_subtree((NodeTable *)nt, sc->body);
-            comp_grow_node_arrays(c);
-            if (nb >= 0) g_inc_did_clone = 1;   /* (its locals, interned in register_prepends) */
-            sc = &c->scopes[ms_i]; dst = &c->scopes[dst_i];
-            if (nb >= 0 && is_builtin_reopen(c->classes[ci].name)) {
-              /* as the include path does for a reopened builtin */
-              desugar_included_self_class(c, nb, c->classes[ci].name);
-              desugar_included_bare_builtin(c, nb, c->classes[ci].name);
-            }
-            if (nb >= 0) { { dst->body = nb; comp_touch_scope(dst->idx); } walk_scope(c, nb, dst_i, ci); }
-            else { dst->body = sc->body; comp_touch_scope(dst->idx); }
-          }
-          else { dst->body = sc->body; comp_touch_scope(dst->idx); }
-          sc = &c->scopes[ms_i]; dst = &c->scopes[dst_i];
-          { dst->class_id = ci; comp_touch_scope_shape(c, dst->idx); }
-          { dst->is_cmethod = 0; comp_touch_scope_shape(c, dst->idx); }
+          sc = &c->scopes[ms_i];
+          Scope *dst = &c->scopes[dst_i];
           dst->is_include_copy = 1;
           dst->is_prepend_copy = 1;
           /* a call reaches the method behind it until the reopening's
@@ -11822,15 +11721,7 @@ static void process_prepend_body(Compiler *c, int ci, int body) {
           dst->mixin_plain_late = stmt_here && !layered && !dst->mixin_guarded;
           dst->mixin_unversioned = stmt_here && !here;
           { dst->origin_module_ci = mod_id + 1; comp_touch_scope(dst->idx); }   /* #owner names the module */
-          { dst->reachable = sc->reachable; comp_touch_scope(dst->idx); }
           scope_set_ret(dst, sc->ret);
-          /* register_locals has already run, so the method shape has to be
-             copied across and its locals re-interned, as the include clone
-             does (without the parameters the clone came out with no
-             signature at all). */
-          scope_copy_method_shape(dst, sc);
-          scope_own_defaults(c, dst_i);
-          sc = &c->scopes[ms_i]; dst = &c->scopes[dst_i];
           /* the module body's ivars belong to the prepending class's layout */
           intern_scope_ivars(c, ms_i, ci);
           sc = &c->scopes[ms_i];
@@ -11862,12 +11753,12 @@ void register_prepends(Compiler *c) {
   g_list_has_c = c;
   cell_writes_defer(c);
   ElabBody *bo = elab_all_bodies(c, &nb);
-  g_inc_did_clone = 0;
+  c->an.inc_did_clone = 0;
   for (int b = 0; b < nb; b++) process_prepend_body(c, bo[b].cls, bo[b].body);
   free(bo);
   cell_writes_flush(c);
   /* the cloned bodies introduced new local nodes, as the include clone's do */
-  if (g_inc_did_clone) register_locals(c);
+  if (c->an.inc_did_clone) register_locals(c);
   mtab_leave(c);
 }
 
@@ -11935,6 +11826,7 @@ void inherit_members(Compiler *c) {
     if (pc->is_struct && !ci->is_struct && !ci->is_data) {
       ci->is_struct = 1;
       ci->is_data = pc->is_data;
+      ci->kw_init = pc->kw_init;
     }
 
     char **old = ci->ivars; TyKind *oldt = (TyKind *)ci->ivar_types; int oldn = ci->nivars;
@@ -12204,11 +12096,11 @@ static TyKind cvar_hash_variant_from_writes(Compiler *c, const char *cvname, int
     if (opw ? wan != 1 : wan < 2) continue;
     /* a key or value that can be nil widens to the boxed kind, as a global's */
     { TyKind wkt = infer_type(c, wav[0]);
-      if ((wkt == TY_INT || wkt == TY_FLOAT) && nullable_int_value(c, wav[0])) wkt = TY_POLY;
+      if ((ty_is_int_or_float(wkt)) && nullable_int_value(c, wav[0])) wkt = TY_POLY;
       kt = ty_unify(kt, wkt);
       int wv = opw ? nt_ref(nt, w, "value") : wav[1];
       TyKind wvt = infer_type(c, wv);
-      if ((wvt == TY_INT || wvt == TY_FLOAT) && nullable_int_value(c, wv)) wvt = TY_POLY;
+      if ((ty_is_int_or_float(wvt)) && nullable_int_value(c, wv)) wvt = TY_POLY;
       vt = ty_unify(vt, wvt); }
     saw = 1;
   }
@@ -13717,7 +13609,7 @@ static int pivs_value_walk(Compiler *c, int v, char *set, int depth) {
         const int *fa = nt_arr(nt, a, "arguments", &ac);
         return pivs_elems(c, r, set, depth + 1) && pivs_value(c, fa[1], set, depth + 1);
       }
-      if ((sp_streq(un, "itself") || sp_streq(un, "dup") || sp_streq(un, "clone")) && ac == 0)
+      if ((sp_streq(un, "itself") || is_object_copy(un)) && ac == 0)
         return pivs_value(c, r, set, depth + 1);
       /* a Hash's merge! answers its receiver (a merge! of two Hashes is
          a chain of two): the Hash origins follow it. A block's break
@@ -13777,10 +13669,7 @@ static void pivs_memo_ensure_cap(PivsFacts *f, int need) {
 }
 static void pivs_memo_at_set(PivsFacts *f, size_t slot, int val) {
   if (!f->memo_at[slot]) {
-    if (f->ndirty_slots == f->cdirty_slots) {
-      f->cdirty_slots = f->cdirty_slots ? f->cdirty_slots * 2 : 64;
-      f->dirty_slots = sp_xrealloc(f->dirty_slots, sizeof *f->dirty_slots * (size_t)f->cdirty_slots);
-    }
+    SP_VEC_ENSURE(f->dirty_slots, f->cdirty_slots, f->ndirty_slots + 1, 64);
     f->dirty_slots[f->ndirty_slots++] = slot;
   }
   f->memo_at[slot] = val;
@@ -13844,18 +13733,11 @@ static const char *pivs_call_set(Compiler *c, int call, const int **cls, int *n,
     }
   }
   if (m < 0) {
-    if (f->nmemo == f->cmemo) {
-      f->cmemo = f->cmemo ? f->cmemo * 2 : 16;
-      f->memo = sp_xrealloc(f->memo, sizeof *f->memo * (size_t)f->cmemo);
-    }
+    SP_VEC_ENSURE(f->memo, f->cmemo, f->nmemo + 1, 16);
     m = f->nmemo++;
     pivs_memo_at_set(f, (size_t)call * 4 + hashes, m + 1);
     if (share_owner >= 0) {
-      if (f->nshared == f->cshared) {
-        f->cshared = f->cshared ? f->cshared * 2 : 16;
-        f->shared = sp_xrealloc(f->shared,
-                                sizeof *f->shared * (size_t)f->cshared);
-      }
+      SP_VEC_ENSURE(f->shared, f->cshared, f->nshared + 1, 16);
       f->shared[f->nshared].owner = share_owner; f->shared[f->nshared].name = share_name; f->shared[f->nshared].m = m; f->nshared++;
     }
     memset(&f->memo[m], 0, sizeof f->memo[m]);
@@ -14193,7 +14075,6 @@ static void implicit_nil_writes_note(Compiler *c, NilWrites *w) {
   }
 }
 
-int class_has_subclass(Compiler *c, int ocid);
 
 static int sg_writer_class(Compiler *c, int id, int recv) {
   const NodeTable *nt = c->nt;
@@ -14342,7 +14223,7 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
          stays typed and one that may take another widens to a box. The
          classes are marked, for the by-name store and the reflection over
          the object-keyed table, where a name no class declares lives. */
-      else if (san == 2 && sav && a0k != NK_SymbolNode && a0k != NK_StringNode) {
+      else if (san == 2 && sav && !nt_is_str_or_sym_kind(a0k)) {
         int ivrecv = nt_ref(nt, id, "receiver");
         TyKind rt = ivrecv >= 0 ? comp_ntype(c, ivrecv) : TY_UNKNOWN;
         int explicit_self = ivrecv >= 0 && nt_kind(nt, ivrecv) == NK_SelfNode;
@@ -14449,10 +14330,7 @@ static void struct_aset_ix_build(Compiler *c, StructAsetIx *x) {
       int seen = 0;
       for (int i = 0; i < x->nmty && !seen; i++) seen = x->mty[i] == ci->ivar_types[m];
       if (seen) continue;
-      if (x->nmty == x->cmty) {
-        x->cmty = x->cmty ? x->cmty * 2 : 16;
-        x->mty = sp_xrealloc(x->mty, sizeof *x->mty * (size_t)x->cmty);
-      }
+      SP_VEC_ENSURE(x->mty, x->cmty, x->nmty + 1, 16);
       x->mty[x->nmty++] = ci->ivar_types[m];
     }
   }
@@ -14526,7 +14404,7 @@ static int infer_struct_aset_call(Compiler *c, int id, NilWrites *writes, Struct
          String one, whose box holds the handle; the reads of a member
          holding a container keep their type. */
       if (unknown && mt != TY_INT && mt != TY_FLOAT && mt != TY_BOOL && mt != TY_SYMBOL && mt != TY_NIL &&
-          !((mt == TY_STRING || mt == TY_STRBUF))) continue;
+          !((ty_is_string(mt)))) continue;
       /* ...and with a value of such a kind: a nil member took an object's
          type from a store that may be no Struct's (`@vars[name] =
          VarInfo.new` on a Hash), and the writes of a String the member
@@ -14605,7 +14483,7 @@ int infer_ivar_types(Compiler *c) {
      map as a computed set's do */
   for (int k = 0; k < c->nclasses; k++) {
     int dn = c->classes[k].def_node;
-    if (dn >= 0 && nt_int(nt, dn, "biv_shared", 0) && !c->classes[k].computed_ivar_set) {
+    if (dn >= 0 && nt_pass_flag(nt, dn, NT_PF_BIV_SHARED) && !c->classes[k].computed_ivar_set) {
       c->classes[k].computed_ivar_set = 1;
       changed = 1;
     }
@@ -14637,10 +14515,7 @@ int infer_ivar_types(Compiler *c) {
         }
       }
       if (!keep) continue;
-      if (iiv_cache.n == iiv_cache.cap) {
-        iiv_cache.cap = iiv_cache.cap ? iiv_cache.cap * 2 : 256;
-        iiv_cache.ids = sp_xrealloc(iiv_cache.ids, (size_t)iiv_cache.cap * sizeof(int));
-      }
+      SP_VEC_ENSURE(iiv_cache.ids, iiv_cache.cap, iiv_cache.n + 1, 256);
       iiv_cache.ids[iiv_cache.n++] = id;
     }
     iiv_cache.nt = nt;
@@ -14839,7 +14714,7 @@ int infer_ivar_types(Compiler *c) {
       else if (ty_k == NK_InstanceVariableOperatorWriteNode && ci->ivar_types[iv] == TY_TIME) {
         const char *op2 = nt_str(nt, id, "binary_operator");
         if (op2 && (is_add_sub(op2)) &&
-            (vt == TY_INT || vt == TY_FLOAT || vt == TY_BIGINT))
+            (ty_is_numeric(vt)))
           vt = TY_TIME;
       }
       /* A narrowed int table is pinned: its own write reads TY_POLY_ARRAY,
@@ -14974,7 +14849,7 @@ int infer_ivar_types(Compiler *c) {
             if (iv < 0 || class_ivar_pinned(candidate, ivname) || candidate->ivar_types[iv] == TY_UNKNOWN) continue;
             TyKind cur = candidate->ivar_types[iv];
             TyKind merged = ty_unify(cur, empty_container_write(c, argv[0], vt, cur));
-            int str_v = vt == TY_STRING || vt == TY_STRBUF, str_c = cur == TY_STRING || cur == TY_STRBUF;
+            int str_v = ty_is_string(vt), str_c = ty_is_string(cur);
             int scal_v = ty_is_numeric(vt) || vt == TY_BOOL || vt == TY_SYMBOL;
             int scal_c = ty_is_numeric(cur) || cur == TY_BOOL || cur == TY_SYMBOL;
             /* (only a String against a scalar, or one scalar kind against
@@ -15050,33 +14925,11 @@ int infer_changed_store_types(Compiler *c, const NodeTypes *before) {
    was rather than guess. Names defined at the top level, and the builtins',
    are never touched: Object is always in the lookup. */
 
-typedef struct { char **k; unsigned cap; int n; } BcSet;
+typedef SpStrSet BcSet;
 
-static unsigned bc_slot(const BcSet *s, const char *k) {
-  unsigned m = s->cap - 1, i = sp_strhash(k) & m;
-  while (s->k[i] && !sp_streq(s->k[i], k)) i = (i + 1) & m;
-  return i;
-}
-static int bc_has(const BcSet *s, const char *k) {
-  return s->cap && k && s->k[bc_slot(s, k)] != NULL;
-}
-static void bc_add(BcSet *s, const char *k) {
-  if (!k) return;
-  if ((unsigned)(s->n + 1) * 2 > s->cap) {
-    BcSet o = *s;
-    s->cap = o.cap ? o.cap * 2 : 64;
-    s->k = sp_xcalloc(s->cap, sizeof(char *));
-    s->n = 0;
-    for (unsigned i = 0; i < o.cap; i++) if (o.k[i]) { s->k[bc_slot(s, o.k[i])] = o.k[i]; s->n++; }
-    free(o.k);
-  }
-  unsigned i = bc_slot(s, k);
-  if (!s->k[i]) { s->k[i] = sp_xstrdup(k); s->n++; }
-}
-static void bc_set_free(BcSet *s) {
-  for (unsigned i = 0; i < s->cap; i++) free(s->k[i]);
-  free(s->k);
-}
+static int bc_has(const BcSet *s, const char *k) { return sp_strset_has(s, k); }
+static void bc_add(BcSet *s, const char *k) { sp_strset_add_copy(s, k, 64); }
+static void bc_set_free(BcSet *s) { sp_strset_free_owned(s); }
 
 typedef struct {
   char *name;
@@ -15155,10 +15008,7 @@ static BcMod *bc_mod(Bc *b, const char *name, int create) {
 }
 
 static char *bc_own(Bc *b, char *s) {
-  if (b->nstrs >= b->cstrs) {
-    b->cstrs = b->cstrs ? b->cstrs * 2 : 256;
-    b->strs = sp_xrealloc(b->strs, sizeof(char *) * (size_t)b->cstrs);
-  }
+  SP_VEC_ENSURE(b->strs, b->cstrs, b->nstrs + 1, 256);
   b->strs[b->nstrs++] = s;
   return s;
 }
@@ -15269,10 +15119,10 @@ static int bc_lookup(Bc *b, const char *n, char **hit) {
   if (r == BC_FOUND) return r;
   if (b->global_unknown || bc_has(&b->unknown_set, n)) return BC_UNSURE;
   /* a module the program includes somewhere it cannot name may bring it */
-  for (unsigned i = 0; i < b->unknown_inc.cap; i++) {
-    if (!b->unknown_inc.k[i]) continue;
+  for (int i = 0; i < b->unknown_inc.cap; i++) {
+    if (!b->unknown_inc.slots[i]) continue;
     BcSet s2 = {0}; char *h2 = NULL;
-    int r2 = bc_anc(b, b->unknown_inc.k[i], n, &s2, &h2, 1);
+    int r2 = bc_anc(b, b->unknown_inc.slots[i], n, &s2, &h2, 1);
     bc_set_free(&s2); free(h2);
     if (r2 != 0) return BC_UNSURE;
   }
@@ -15478,8 +15328,8 @@ static void bc_check(Bc *b, int id, int in_defined) {
   }
   /* the program's own definitions of the name, for the message */
   char where[512]; where[0] = 0;
-  for (unsigned i = 0; i < b->defs.cap; i++) {
-    const char *d = b->defs.k[i];
+  for (int i = 0; i < b->defs.cap; i++) {
+    const char *d = b->defs.slots[i];
     if (!d) continue;
     const char *leaf = strrchr(d, ':');
     if (!leaf || !sp_streq(leaf + 1, n)) continue;
@@ -15513,10 +15363,10 @@ static int bc_scoped_lookup(Bc *b, const char *p, const char *n) {
   if (m && m->is_module != 1) r = bc_merge(r, bc_anc_object(b, n, &seen, &hit, 0));
   bc_set_free(&seen); free(hit);
   if (r != 0) return r;
-  for (unsigned i = 0; i < b->unknown_inc.cap; i++) {
-    if (!b->unknown_inc.k[i]) continue;
+  for (int i = 0; i < b->unknown_inc.cap; i++) {
+    if (!b->unknown_inc.slots[i]) continue;
     BcSet s2 = {0}; char *h2 = NULL;
-    int r2 = bc_anc(b, b->unknown_inc.k[i], n, &s2, &h2, 1);
+    int r2 = bc_anc(b, b->unknown_inc.slots[i], n, &s2, &h2, 1);
     bc_set_free(&s2); free(h2);
     if (r2 != 0) return BC_UNSURE;
   }
@@ -15675,7 +15525,7 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
     bc_walk_kids(b, id, self, mode);
     return;
   }
-  if (strncmp(ty, "ConstantPath", 12) == 0 && k != NK_ConstantPathNode) {
+  if (nt_is_const_path_kind(k) && k != NK_ConstantPathNode) {
     /* A::X = v / A::X ||= v / a ConstantPathTargetNode */
     int tg = k == NK_ConstantPathTargetNode ? id : nt_ref(nt, id, "target");
     if (mode != 2 && tg >= 0) {

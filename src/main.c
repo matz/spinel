@@ -66,14 +66,13 @@
 #define EXE_SUFFIX SPINEL_EXE_SUFFIX
 
 /* Defined in spinel_parse.c (compiled with -DSPINEL_PARSE_AS_LIB). */
-NodeTable *sp_parse_file(const char *source_file, const char *argv0);
 
 /* ---------- tiny growable string ---------- */
 typedef struct { char *p; size_t len, cap; } Str;
 static void s_reserve(Str *s, size_t extra) {
   if (s->len + extra + 1 > s->cap) {
     s->cap = (s->len + extra + 1) * 2;
-    s->p = realloc(s->p, s->cap);
+    s->p = sp_xrealloc(s->p, s->cap);
   }
 }
 static void s_add(Str *s, const char *t) {
@@ -1143,7 +1142,7 @@ static int parse_cli_opts(int argc, char **argv, CliOpts *o, int *exit_code) {
      array dropped the entries past its end without a word: a program whose
      packages carry more than 64 objects linked without the last of them
      (and without the allocator flag spin appends after them). */
-  o->link_extra = malloc(sizeof(const char *) * (size_t)(argc > 0 ? argc : 1));
+  o->link_extra = sp_xmalloc(sizeof(const char *) * (size_t)(argc > 0 ? argc : 1));
   o->cc_cmd = SPINEL_DEFAULT_CC;
   o->opt_level = "2";
   o->int_overflow = "raise";
@@ -1366,7 +1365,7 @@ static int extract_rbs_seeds(const char *argv0, const char *rbs_dir) {
     return 1;
   }
   if (file_exists(seed_path)) {
-    g_opt_rbs_seed = strdup(seed_path);
+    g_opt_rbs_seed = sp_xstrdup(seed_path);
     atexit(rbs_seed_remove);
   }
   else {
@@ -1401,7 +1400,7 @@ static int configure_emit_opts(const CliOpts *o, const char *basename, char *emi
   if (o->emit_rbs) {
     snprintf(emit_out, emit_out_sz, "%s", o->output ? o->output : basename);
     if (!o->output) strncat(emit_out, ".rbs", emit_out_sz - strlen(emit_out) - 1);
-    g_opt_emit_rbs = strdup(emit_out);
+    g_opt_emit_rbs = sp_xstrdup(emit_out);
   }
   else if (o->emit_types) {
     snprintf(emit_out, emit_out_sz, "%s", o->output ? o->output : basename);
@@ -1413,7 +1412,7 @@ static int configure_emit_opts(const CliOpts *o, const char *basename, char *emi
        not what -S alone emits. Forced past --no-line-map, since the JSON
        is nothing without positions. */
     g_opt_line_map = 1;
-    g_opt_emit_types = strdup(emit_out);
+    g_opt_emit_types = sp_xstrdup(emit_out);
     /* `--emit-types -o x.json -S`: the JSON and the C of the same compile,
        in one run rather than two (a consumer showing both, rubys/spinel-ide) */
     if (o->stdout_mode) g_opt_emit_types_keep_c = 1;
@@ -1422,7 +1421,7 @@ static int configure_emit_opts(const CliOpts *o, const char *basename, char *emi
     snprintf(emit_out, emit_out_sz, "%s", o->output ? o->output : basename);
     if (!o->output) strncat(emit_out, ".symbols.json", emit_out_sz - strlen(emit_out) - 1);
     g_opt_debug = 1;
-    g_opt_emit_symbol_map = strdup(emit_out);
+    g_opt_emit_symbol_map = sp_xstrdup(emit_out);
   }
   if (o->profile) {
     /* --profile also writes the symbol map next to the binary (offline
@@ -1430,7 +1429,7 @@ static int configure_emit_opts(const CliOpts *o, const char *basename, char *emi
        real build after writing it (#1336). */
     char psym[4096];
     snprintf(psym, sizeof psym, "%s.symbols.json", o->output ? o->output : basename);
-    g_opt_profile_symbol_map = strdup(psym);
+    g_opt_profile_symbol_map = sp_xstrdup(psym);
   }
   return 0;
 }
@@ -1654,7 +1653,7 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
   if (native_objs->p && native_objs->p[0]) {
     int blen = (int)strlen(lib_dir);
     if (blen >= 4 && strcmp(lib_dir + blen - 4, "/lib") == 0) blen -= 4;
-    char *toks = strdup(native_objs->p);
+    char *toks = sp_xstrdup(native_objs->p);
     for (char *t = strtok(toks, " "); t; t = strtok(NULL, " ")) {
       /* Dedup against --link inputs: spin links a package's carried C from its
          own cache while the package also declares it via native_obj -- both on
@@ -1764,7 +1763,7 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
 #endif
   }
   if (ffi_links->p) {
-    char *ltoks = strdup(ffi_links->p);
+    char *ltoks = sp_xstrdup(ffi_links->p);
     for (char *t = strtok(ltoks, " "); t; t = strtok(NULL, " ")) {
       int covered = 0;
       if (strncmp(t, "-l", 2) == 0) {

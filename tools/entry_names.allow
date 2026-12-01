@@ -28,7 +28,7 @@ READ	src/codegen_call_hash.c	emit_op_hash_assoc	sp_%sHash_	1	the operation is a 
 POLY	src/codegen_call_hash.c	emit_op_hash_compact	sp_%sHash_set	1	the container holds boxed (Poly) values
 POLY	src/codegen_call_hash.c	emit_op_hash_compact_bang	sp_%sHash_set	2	the container holds boxed (Poly) values
 READ	src/codegen_call_hash.c	emit_op_hash_fetch	sp_%sHash_	1	the operation is a read or an aggregate chosen at the site (get, oget, vget, entries, to_a, min, max, a set operation, a length), not a store or a search
-NUM	src/codegen_call_kernel.c	emit_call_kernel_arms	sp_%sArray_push	1	an Int or Float container: the entry named (_o, _nilable, _nil, oset, _on, _key, a cached-header store) has no String form
+NUM	src/codegen_call_kernel.c	emit_op_kernel_conv	sp_%sArray_push	1	an Int or Float container: the entry named (_o, _nilable, _nil, oset, _on, _key, a cached-header store) has no String form
 ARM	src/codegen_call_method.c	emit_method_obj_target	sp_%sArray_push	2	a String kind takes the _e arm before this one; this arm is the other kinds
 ARM	src/codegen_call_method.c	emit_method_obj_target	sp_%sArray_set	2	a String kind takes the _e arm before this one; this arm is the other kinds
 ROW	src/codegen_call_recv.c	emit_array_splat_mutator	sp_%sArray_insert	1	the suffix is the container row's (typed_elem_store_sfx, nil_store_sfx, or a variable assigned from them) in the same statement, formatted here and not routed through emit_elem_entry

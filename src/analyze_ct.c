@@ -351,7 +351,7 @@ static int ct_owner(const NodeTable *nt, const int *parent, int node) {
   int a = node;
   for (; parent[a] >= 0; a = parent[a]) {
     NodeKind k = nt_kind(nt, parent[a]);
-    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return parent[a];
+    if (nt_is_module_body_kind(k)) return parent[a];
   }
   return nt_kind(nt, a) == NK_ProgramNode ? -1 : -2;
 }
@@ -1360,7 +1360,7 @@ void ct_macro_facts_free(struct CtMacroFacts *f) {
 static struct CtMacroFacts *ct_macro_facts(Compiler *c, HostStep *h) {
   struct CtMacroFacts *f = h->ct;
   if (!f) {
-    f = h->ct = calloc(1, sizeof *f);
+    f = h->ct = sp_xcalloc(1, sizeof *f);
     if (!f || !(f->parent = an_parent_map(c->nt))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
     f->count = c->nt->count;
   }
@@ -1379,8 +1379,8 @@ static int ct_macro_core_changed(Compiler *c, HostStep *h, const CtRan *ran, int
         f->ran = sp_xrealloc(f->ran, sizeof *f->ran * (size_t)f->cap);
         f->changed = sp_xrealloc(f->changed, (size_t)f->cap);
       }
-      f->ran[k].cls = strdup(ran[i].cls);
-      f->ran[k].meth = strdup(ran[i].meth);
+      f->ran[k].cls = sp_xstrdup(ran[i].cls);
+      f->ran[k].meth = sp_xstrdup(ran[i].meth);
       f->changed[k] = (unsigned char)ct_core_method_changed(c->nt, f->parent, f->count, &ran[i], 1);
       f->n++;
     }
@@ -1455,7 +1455,7 @@ static int ct_promote(CtBind *b, const CtLocal *l, const char *nm) {
   for (int k = 1; !as || ct_local_taken(b, as); k++) {
     free(as);
     size_t n = strlen(nm) + 24;
-    if (!(as = malloc(n))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    as = sp_xmalloc(n);
     if (other) snprintf(as, n, "%s_%d", nm, k);
     else snprintf(as, n, "%s", nm);
     if (!other) break;
@@ -1735,7 +1735,7 @@ static int ct_name_made(void *arg, const char *name) {
     mf->cmade = mf->cmade * 2 + 8;
     mf->made = sp_xrealloc(mf->made, sizeof(char *) * (size_t)mf->cmade);
   }
-  if (!(mf->made[mf->nmade++] = strdup(name))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  mf->made[mf->nmade++] = sp_xstrdup(name);
   return 1;
 }
 
@@ -1987,12 +1987,9 @@ static CtIv *ct_ivs_at(CtIvs *s, const char *nm) {
 static void ct_ivs_put(CtIvs *s, const char *nm, Mv v, int known) {
   CtIv *x = ct_ivs_at(s, nm);
   if (!x) {
-    if (s->n == s->cap) {
-      s->cap = s->cap ? s->cap * 2 : 8;
-      s->iv = sp_xrealloc(s->iv, sizeof *s->iv * (size_t)s->cap);
-    }
+    SP_VEC_ENSURE(s->iv, s->cap, s->n + 1, 8);
     x = &s->iv[s->n++];
-    x->name = strdup(nm);
+    x->name = sp_xstrdup(nm);
   }
   x->v = v; x->known = (unsigned char)known;
 }

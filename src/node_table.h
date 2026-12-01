@@ -74,6 +74,14 @@ typedef struct {
      kind is the node's NodeKind directly (0 = NK_NONE; names live statically
      in sp_kind_names[], so no heap-allocated type string is stored). */
   unsigned char cflags, cmask, kind, pm_flags;
+  /* the six hottest ref keys (receiver, arguments, block, body, statements,
+     value: nt_hot_ref_slot), held inline instead of heap-allocating
+     SpRefField entries; rmask bit k says slot k is set, and hpos[k] records
+     its 0-based insertion index among all refs (hot + cold) so iteration
+     preserves exact field insertion order. */
+  unsigned char rmask;
+  unsigned char hpos[6];
+  int href[6];
   SpRefField *r; int nr, cr;
   SpArrField *a; int na, ca;
 } SpNode;
@@ -208,6 +216,10 @@ typedef struct {
      (nt_mark_builtin_call): none, and no call is marked, which an ask can
      tell without a node read (a clone copies a marked node's mark) */
   int builtin_marks;
+  /* lazy per-node bitset of compiler-pass boolean annotations (NT_PF_*),
+     kept out of SpNode.i string-keyed int bags and carried across clone/swap/import */
+  unsigned *pass_flags;
+  int pass_flags_cap;
   /* Each node's parent, as an_parent_map answers it, kept up by the edits
      that move a child (nt_parents): par[ch] is the highest id that holds ch,
      and nref[ch] how many ref and array slots hold it. par_old holds the
@@ -351,6 +363,30 @@ static inline int nt_is_class_or_mod_kind(NodeKind k) {
 static inline int nt_is_scope_owner_kind(NodeKind k) {
   return k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode;
 }
+static inline int nt_is_class_mod_def_kind(NodeKind k) {
+  return k == NK_ClassNode || k == NK_ModuleNode || k == NK_DefNode;
+}
+static inline int nt_is_module_body_kind(NodeKind k) {
+  return k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode;
+}
+static inline int nt_is_callable_kind(NodeKind k) {
+  return k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode;
+}
+static inline int nt_is_while_or_until_kind(NodeKind k) {
+  return k == NK_WhileNode || k == NK_UntilNode;
+}
+static inline int nt_is_loop_kind(NodeKind k) {
+  return k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode;
+}
+static inline int nt_is_str_or_sym_kind(NodeKind k) {
+  return k == NK_StringNode || k == NK_SymbolNode;
+}
+static inline int nt_is_lvar_or_ivar_read_kind(NodeKind k) {
+  return k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode;
+}
+static inline int nt_is_logical_op_kind(NodeKind k) {
+  return k == NK_AndNode || k == NK_OrNode;
+}
 static inline int nt_is_lvar_write_kind(NodeKind k) {
   return k == NK_LocalVariableWriteNode || k == NK_LocalVariableTargetNode ||
          k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableOrWriteNode ||
@@ -383,6 +419,30 @@ static inline int nt_is_ivar_write_kind(NodeKind k) {
   switch (k) {
   case NK_InstanceVariableWriteNode: case NK_InstanceVariableOrWriteNode:
   case NK_InstanceVariableAndWriteNode: case NK_InstanceVariableOperatorWriteNode:
+    return 1;
+  default: return 0;
+  }
+}
+static inline int nt_is_ivar_assign_kind(NodeKind k) {
+  return nt_is_ivar_write_kind(k) || k == NK_InstanceVariableTargetNode;
+}
+static inline int nt_is_ivar_kind(NodeKind k) {
+  return k == NK_InstanceVariableReadNode || nt_is_ivar_assign_kind(k);
+}
+static inline int nt_is_cvar_kind(NodeKind k) {
+  switch (k) {
+  case NK_ClassVariableReadNode: case NK_ClassVariableWriteNode:
+  case NK_ClassVariableOrWriteNode: case NK_ClassVariableAndWriteNode:
+  case NK_ClassVariableOperatorWriteNode: case NK_ClassVariableTargetNode:
+    return 1;
+  default: return 0;
+  }
+}
+static inline int nt_is_const_path_kind(NodeKind k) {
+  switch (k) {
+  case NK_ConstantPathNode: case NK_ConstantPathWriteNode:
+  case NK_ConstantPathOrWriteNode: case NK_ConstantPathAndWriteNode:
+  case NK_ConstantPathOperatorWriteNode: case NK_ConstantPathTargetNode:
     return 1;
   default: return 0;
   }
@@ -901,13 +961,39 @@ static inline int nt_attr_write(const NodeTable *nt, int id) {
 static inline void nt_set_attr_write(NodeTable *nt, int id, int on) {
   if (on || nt_attr_write(nt, id)) nt_node_set_int(nt, id, "attr_write", on ? 1 : 0);
 }
+/* Typed compiler-pass boolean annotations stored in NodeTable.pass_flags
+   instead of string-keyed SpNode.i entries. Cloned, swapped, imported, and
+   reset automatically alongside the node. */
+enum {
+  NT_PF_BUILTIN_ONLY        = 1u << 0,
+  NT_PF_ENGINE_CHECK        = 1u << 1,
+  NT_PF_SCLASS_VALUE        = 1u << 2,
+  NT_PF_ENUM_PROG_DEF       = 1u << 3,
+  NT_PF_NODE_IN_PLACE       = 1u << 4,
+  NT_PF_HASH_BRACKETS       = 1u << 5,
+  NT_PF_BIV_SHARED          = 1u << 6,
+  NT_PF_PRIVATE_HELPER      = 1u << 7,
+  NT_PF_EVENT_HOOK          = 1u << 8,
+  NT_PF_DESUGAR_BUILTIN     = 1u << 9,
+  NT_PF_BX_DONE             = 1u << 10,
+  NT_PF_SCLASS_PREPEND      = 1u << 11,
+  NT_PF_SG_UNTRACED_REFUSED = 1u << 12,
+  NT_PF_MASGN_EV            = 1u << 13,
+};
+void nt_pass_flag_set(NodeTable *nt, int id, unsigned flag);
+void nt_pass_flag_clear(NodeTable *nt, int id, unsigned flag);
+static inline int nt_pass_flag(const NodeTable *nt, int id, unsigned flag) {
+  if (id < 0 || id >= nt->pass_flags_cap || !nt->pass_flags) return 0;
+  return (nt->pass_flags[id] & flag) != 0;
+}
+
 /* The call binds the builtin's own method of its name, whatever the program
    defines: a call a desugar wrote for the compiler's own use, or an alias
    that captured the builtin. The desugars write the record through these two,
    and only the call plan reads it (cplan_builtin_call, call_plan.h). The
    record stays on the node, so a clone of the subtree carries it. */
 static inline void nt_mark_builtin_call(NodeTable *nt, int id) {
-  nt_node_set_int(nt, id, "builtin_only", 1);
+  nt_pass_flag_set(nt, id, NT_PF_BUILTIN_ONLY);
   nt->builtin_marks++;
 }
 /* Is some call marked (nt_mark_builtin_call)? 0 says none is. */
@@ -915,7 +1001,20 @@ static inline int nt_any_builtin_call(const NodeTable *nt) {
   return nt->builtin_marks != 0;
 }
 static inline void nt_clear_builtin_call(NodeTable *nt, int id) {
-  nt_node_set_int(nt, id, "builtin_only", 0);
+  nt_pass_flag_clear(nt, id, NT_PF_BUILTIN_ONLY);
+}
+#define NT_HREF_COUNT 6
+extern const char *const NT_HREF_KEYS[NT_HREF_COUNT];
+/* The inline slot a hot ref key is held in (SpNode.href), -1 for any other
+   key. With a literal key, as callers pass, it folds to a constant. */
+NT_INLINE int nt_hot_ref_slot(const char *key) {
+  if (nt_key_eq(key, "receiver"))   return 0;
+  if (nt_key_eq(key, "arguments"))  return 1;
+  if (nt_key_eq(key, "block"))      return 2;
+  if (nt_key_eq(key, "body"))       return 3;
+  if (nt_key_eq(key, "statements")) return 4;
+  if (nt_key_eq(key, "value"))      return 5;
+  return -1;
 }
 static inline int nt_ref_d(const NodeTable *nt, int id, const char *key, unsigned d) {
   NT_WORK();
@@ -926,6 +1025,14 @@ static inline int nt_ref_d(const NodeTable *nt, int id, const char *key, unsigne
   return -1;
 }
 NT_INLINE int nt_ref(const NodeTable *nt, int id, const char *key) {
+  int hs = nt_hot_ref_slot(key);
+  if (hs >= 0) {
+    NT_WORK();
+    if (id < 0 || id >= nt->count) return -1;
+    const SpNode *nd = &nt->nodes[id];
+    if ((nd->rmask >> hs) & 1) return nd->href[hs];
+    if (nd->nr < 249) return -1;
+  }
   return nt_ref_d(nt, id, key, sp_field_disc(key));
 }
 static inline const int *nt_arr_d(const NodeTable *nt, int id, const char *key, unsigned d, int *out_n) {
@@ -1224,6 +1331,10 @@ const char *nt_content(const NodeTable *nt, int id);
    names). Ref fields and array-field elements are the node's children. */
 int        nt_num_refs(const NodeTable *nt, int id);
 int        nt_ref_at(const NodeTable *nt, int id, int i);   /* ref value, may be -1 */
+const char *nt_ref_key_at(const NodeTable *nt, int id, int i);
+void       nt_set_ref_at(NodeTable *nt, int id, int i, int child);
+void       nt_copy_refs(NodeTable *nt, int dst_id, int src_id);
+void       nt_replace_ref_in_place(NodeTable *nt, int parent, int old_child, int new_child);
 int        nt_num_arrs(const NodeTable *nt, int id);
 const int *nt_arr_at(const NodeTable *nt, int id, int i, int *out_n);
 
@@ -1294,10 +1405,28 @@ NodeTable *sp_parse_snippet_in(const char *src, const SnipFrame *f);
 /* What the driver's flags ask of the parse, the analysis and codegen:
    src/main.c sets them, spinel_parse.c defines them. A string is a path to
    write, or NULL. */
-extern int g_opt_debug, g_opt_line_map, g_opt_positions, g_opt_warn_widen, g_opt_check_stores,
-           g_opt_defer_refusals, g_opt_emit_types_keep_c, g_opt_strict_rbs, g_opt_warn_verbose;
-extern const char *g_opt_emit_types, *g_opt_emit_rbs, *g_opt_emit_symbol_map, *g_opt_profile_symbol_map,
-                  *g_opt_rbs_seed, *g_opt_eval_path;
+typedef struct {
+  int debug, line_map, positions, warn_widen, check_stores,
+      defer_refusals, emit_types_keep_c, strict_rbs, warn_verbose;
+  const char *emit_types, *emit_rbs, *emit_symbol_map, *profile_symbol_map,
+             *rbs_seed, *eval_path;
+} SpCliOpts;
+extern SpCliOpts g_opt;
+#define g_opt_debug              (g_opt.debug)
+#define g_opt_line_map           (g_opt.line_map)
+#define g_opt_positions          (g_opt.positions)
+#define g_opt_warn_widen         (g_opt.warn_widen)
+#define g_opt_check_stores       (g_opt.check_stores)
+#define g_opt_defer_refusals     (g_opt.defer_refusals)
+#define g_opt_emit_types_keep_c  (g_opt.emit_types_keep_c)
+#define g_opt_strict_rbs         (g_opt.strict_rbs)
+#define g_opt_warn_verbose       (g_opt.warn_verbose)
+#define g_opt_emit_types         (g_opt.emit_types)
+#define g_opt_emit_rbs           (g_opt.emit_rbs)
+#define g_opt_emit_symbol_map    (g_opt.emit_symbol_map)
+#define g_opt_profile_symbol_map (g_opt.profile_symbol_map)
+#define g_opt_rbs_seed           (g_opt.rbs_seed)
+#define g_opt_eval_path          (g_opt.eval_path)
 
 
 /* ---- a scope's local names ----
@@ -1389,4 +1518,5 @@ extern char **sp_builtin_enum_names;
 extern int sp_builtin_enum_names_n;
 int sp_builtin_extra_names_n(int idx);
 int sp_builtin_extra_name_index(int idx, const char *name);
+NodeTable *sp_parse_file(const char *source_file, const char *argv0);
 #endif

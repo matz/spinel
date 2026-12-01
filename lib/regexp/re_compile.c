@@ -4074,10 +4074,41 @@ compile_atom(re_compiler *c)
       c->src_end = sv_end;
     }
     else if (ch == 'X') {
-      /* `\X` is a whole grapheme cluster in CRuby, which this engine does
-         not do. Left to the fall-through it was simply its own letter, so
-         only the escape outside a character class is refused here. */
-      compile_error_str(c, mrb_format(c->mrb, "\\\\%c is not supported", (char)ch));
+      /* `\X`, an extended grapheme cluster, as far as this engine reads it
+         without the grapheme tables: a pair of regional indicators (a flag);
+         an emoji (Extended_Pictographic) with the marks, the variation
+         selector 16 and the joiner sequences (a ZWJ and the emoji right after
+         it, GB11: a second ZWJ breaks the sequence) that follow it; or any other
+         character with the marks, a
+         joiner or a selector that follow it, a joiner after a letter
+         extending the letter and no more. That is what a line editor or a
+         width counter meets of the cluster; conjoining Hangul jamo, prepend
+         characters and the other rules of UAX #29 count per code point. The
+         joiner and the selector are classes, so that on a binary subject,
+         whose bytes match no class member, every byte is its own cluster.
+         Read from that spelling in its place, as `\R` is, atomic so a quantifier after it
+         binds the whole cluster, and read without the /i of the pattern: the
+         marks are what they are, where a folded mark class would take an iota
+         for the mark U+0345 that folds to it; on bytes, one byte. CRuby refuses
+         it in a look-behind, whose width it leaves open. */
+      static const char gc_utf8[] = "(?>(?:[\\u{1F1E6}-\\u{1F1FF}]{2}|\\p{Extended_Pictographic}(?:\\p{M}|[\\u{FE0F}]|[\\u{200D}]\\p{Extended_Pictographic})*|[\\s\\S])(?:\\p{M}|[\\u{200D}]|[\\u{FE0F}])*)";
+      static const char gc_bytes[] = "(?>[\\s\\S])";
+      for (uint32_t i = 0; i < c->level_count; i++)
+        if (c->levels[i].kind == RE_LEVEL_LOOKBEHIND) compile_error(c, "invalid pattern in look-behind");
+      next_char(c);
+      const char *sub = c->binary ? gc_bytes : gc_utf8;
+      const char *sv_p = c->p, *sv_end = c->src_end;
+      mrb_bool sv_syn = c->synthetic;
+      uint32_t sv_flags = c->flags;
+      c->p = sub;
+      c->src_end = sub + strlen(sub);
+      c->synthetic = TRUE;
+      c->flags &= ~(uint32_t)RE_FLAG_IGNORECASE;   /* (the marks are what they are: no folding in the spelling) */
+      compile_levels(c);
+      c->flags = sv_flags;
+      c->synthetic = sv_syn;
+      c->p = sv_p;
+      c->src_end = sv_end;
     }
     else if ((ch == 'p' || ch == 'P') && c->p + 1 < c->src_end && c->p[1] == '{') {
       /* Only the braced spelling is a property: CRuby reads a bare `\p`, and

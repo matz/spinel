@@ -34,7 +34,7 @@ static int order_typed_len(Compiler *c, int id) {
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
   if (!nm || recv < 0 || nt_ref(nt, id, "arguments") >= 0 || nt_ref(nt, id, "block") >= 0) return 0;
-  if (!sp_streq(nm, "size") && !sp_streq(nm, "length") && !sp_streq(nm, "empty?")) return 0;
+  if (!is_len_alias(nm) && !sp_streq(nm, "empty?")) return 0;
   TyKind rt = comp_ntype(c, recv);
   const char *cls = ty_is_array(rt) || ty_is_ptr_array(rt) ? "Array" : ty_is_hash(rt) ? "Hash" : NULL;
   return cls && !cplan_builtin_overridden(c, cls, nm);
@@ -138,10 +138,7 @@ static int pure_walk_node(Compiler *c, int id, const OrderWalk *w) {
 
 static void oplist_push(OpList *l, int node) {
   if (node < 0) return;
-  if (l->n == l->cap) {
-    l->cap = l->cap ? l->cap * 2 : 8;
-    l->node = sp_xrealloc(l->node, sizeof *l->node * (size_t)l->cap);
-  }
+  SP_VEC_ENSURE(l->node, l->cap, l->n + 1, 8);
   l->node[l->n++] = node;
 }
 /* the keys and values of a Hash literal's or a keyword hash's elements, in
@@ -174,7 +171,7 @@ static void oplist_block_pass(const NodeTable *nt, int owner, OpList *l) {
   if (b >= 0 && nt_kind(nt, b) == NK_BlockArgumentNode && nt_ref(nt, b, "expression") >= 0) oplist_push(l, b);
 }
 /* See order_plan.h. */
-int oplist_of(const Compiler *c, int owner, OpList *l) {
+static int oplist_of(const Compiler *c, int owner, OpList *l) {
   const NodeTable *nt = c->nt;
   l->n = 0;
   l->guard = OPG_AT_CALL;
@@ -480,18 +477,9 @@ static void order_tree_mark(const Compiler *c, OrderFacts *f) {
       int p = stack[--sp];
       NodeKind pk = nt_kind(nt, p);
       unsigned char blk = nt_is_block_kind(pk) ? 1 : pk == NK_DefNode ? 0 : f->inblk[p];
-      int nr = nt_num_refs(nt, p);
-      for (int i = 0; i < nr; i++) {
-        int ch = nt_ref_at(nt, p, i);
-        if (ch >= 0 && ch < n && f->par[ch] == -2) { f->par[ch] = p; f->inblk[ch] = blk; stack[sp++] = ch; }
-      }
-      int na = nt_num_arrs(nt, p);
-      for (int i = 0; i < na; i++) {
-        int k = 0;
-        const int *ids = nt_arr_at(nt, p, i, &k);
-        for (int j = 0; j < k; j++)
-          if (ids[j] >= 0 && ids[j] < n && f->par[ids[j]] == -2) { f->par[ids[j]] = p; f->inblk[ids[j]] = blk; stack[sp++] = ids[j]; }
-      }
+      int ch;
+      for (NtChildIter ci = nt_children(nt, p); nt_child_next(nt, &ci, &ch); )
+        if (ch < n && f->par[ch] == -2) { f->par[ch] = p; f->inblk[ch] = blk; stack[sp++] = ch; }
     }
   }
   free(stack);
@@ -593,13 +581,10 @@ static unsigned order_sum(Compiler *c, OrderFacts *f, int id) {
     if (own[b] > 0) r |= OS_REASSIGN << b;
     else if (own[b] < 0) ask |= OS_REASSIGN << b;
   }
-  int nr = ask ? nt_num_refs(nt, id) : 0;
-  for (int i = 0; i < nr; i++) r |= order_sum(c, f, nt_ref_at(nt, id, i)) & ask;
-  int na = ask ? nt_num_arrs(nt, id) : 0;
-  for (int i = 0; i < na; i++) {
-    int n = 0;
-    const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) r |= order_sum(c, f, ids[j]) & ask;
+  if (ask) {
+    int ch;
+    for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
+      r |= order_sum(c, f, ch) & ask;
   }
   if (m) f->sum[id] = (unsigned char)r;
   return r;
@@ -963,7 +948,7 @@ static void order_operand_text(const Compiler *c, int x, Buf *b) {
       if (r >= 0) {
         const char *rn = nt_str(nt, r, "name");
         NodeKind rk = nt_kind(nt, r);
-        if (rn && (rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode ||
+        if (rn && (nt_is_lvar_or_ivar_read_kind(rk) ||
                    rk == NK_GlobalVariableReadNode || rk == NK_ConstantReadNode || rk == NK_CallNode))
           buf_printf(b, "%s.", rn);
         else buf_puts(b, "(..).");

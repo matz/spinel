@@ -33,7 +33,7 @@ void emit_penum_kind_test(Buf *b, int tv) {
 int pa_begin(int id) {
   if (g_pa_n == g_pa_cap) {
     int ncap = g_pa_cap ? g_pa_cap * 2 : 8;
-    g_pa = realloc(g_pa, (size_t)ncap * sizeof *g_pa);
+    g_pa = sp_xrealloc(g_pa, (size_t)ncap * sizeof *g_pa);
     memset(g_pa + g_pa_cap, 0, (size_t)(ncap - g_pa_cap) * sizeof *g_pa);
     g_pa_cap = ncap;
   }
@@ -42,7 +42,7 @@ int pa_begin(int id) {
   return g_pa_n++;
 }
 
-int pa_current(void) { return g_pa_n - 1; }
+static int pa_current(void) { return g_pa_n - 1; }
 
 void pa_resume(int frame) {
   if (frame >= 0 && frame < g_pa_n) g_pa_n = frame + 1;
@@ -65,10 +65,7 @@ void pa_box_text(TyKind ty) {
 void pa_observe(int kind, int key, int mi, TyKind vty, int conv) {
   if (g_pa_n <= 0) return;
   PaFrame *f = &g_pa[g_pa_n - 1];
-  if (f->n == f->cap) {
-    f->cap = f->cap ? f->cap * 2 : 8;
-    f->arm = realloc(f->arm, (size_t)f->cap * sizeof *f->arm);
-  }
+  SP_VEC_ENSURE(f->arm, f->cap, f->n + 1, 8);
   if (conv == PC_BOX && vty == TY_STRING && f->box_ty == TY_STRBUF) conv = PC_BOX_HANDLE;
   f->box_ty = TY_UNKNOWN;
   PolyArm *a = &f->arm[f->n++];
@@ -154,7 +151,7 @@ void pa_end(Compiler *c, int frame, PolyPlan p) {
   }
   /* both lists by key: the switch writes its tag pre-arms and builtin cases
      around the class arms */
-  PolyArm *pl = p.n ? malloc((size_t)p.n * sizeof *pl) : NULL;
+  PolyArm *pl = p.n ? sp_xmalloc((size_t)p.n * sizeof *pl) : NULL;
   if (p.n) memcpy(pl, p.arm, (size_t)p.n * sizeof *pl);
   qsort(pl, (size_t)p.n, sizeof *pl, pa_key_cmp);
   qsort(f->arm, (size_t)f->n, sizeof *f->arm, pa_key_cmp);
@@ -773,12 +770,12 @@ void arm_texts_flush(ArmText *a, int n, Buf *b) {
 void emit_poly_user_arms0(Compiler *c, int id, const char *name, int argc, TyKind ret, int tv, int tr,
                           int blk_tmp0, const PolyPlan *p, Buf *b) {
   /* the class arms, copied: an arm's emission may resolve another plan */
-  PolyArm *arms = malloc(sizeof *arms * (size_t)(p->n > 0 ? p->n : 1));
+  PolyArm *arms = sp_xmalloc(sizeof *arms * (size_t)(p->n > 0 ? p->n : 1));
   int n = 0;
   for (int i = 0; i < p->n; i++)
     if (p->arm[i].key >= 0 && p->arm[i].key < c->nclasses) arms[n++] = p->arm[i];
   if (g_plan_check) cplan_served("poly-user0");
-  ArmText *at = calloc((size_t)(n > 0 ? n : 1), sizeof *at);
+  ArmText *at = sp_xcalloc((size_t)(n > 0 ? n : 1), sizeof *at);
   int so = n > 0 && plan_slot_oint(c, id, ret);
   for (int i = 0; i < n; i++) {
     if (at) at[i].k = arms[i].key;
@@ -844,7 +841,7 @@ static void poly_strarg_text(Compiler *c, int argc, const int *argv, const int *
   TyKind nt0 = argc > 0 && atmp_ty[0] == TY_POLY ? comp_ntype(c, argv[0]) : TY_UNKNOWN;
   snprintf(out, n, argc > 0 && atmp_ty[0] == TY_STRBUF ? "sp_strbuf_read(_t%d)"
            : argc > 0 && atmp_ty[0] == TY_STRING ? "SP_STR_B(_t%d)"
-           : nt0 == TY_STRING || nt0 == TY_STRBUF ? "sp_rbval_string_bytes(_t%d)" : "_t%d",
+           : ty_is_string(nt0) ? "sp_rbval_string_bytes(_t%d)" : "_t%d",
            argc > 0 ? atmp[0] : 0);
 }
 
@@ -1121,7 +1118,7 @@ static int poly_user_arm_n_replay(Compiler *c, int id, const char *name, const P
     TyKind at0 = atmp_ty[sa0];
     /* a shared-handle parameter takes a String of either form: its
        arm passes the handle (emit_poly_shared_arg) */
-    if (repr_of_slot(c, pv0).handle && (at0 == TY_STRING || at0 == TY_STRBUF))
+    if (repr_of_slot(c, pv0).handle && (ty_is_string(at0)))
       continue;
     int pc = pt0 != TY_POLY && pt0 != TY_UNKNOWN && pt0 != TY_NIL && pt0 != TY_VOID;
     int ac = at0 != TY_POLY && at0 != TY_UNKNOWN && at0 != TY_NIL && at0 != TY_VOID;
@@ -1306,7 +1303,7 @@ static int poly_user_arm_n_decide(Compiler *c, int id, const char *name, const P
   if (!fits) return 0;
   TyKind mret = repr_method_ret_storage(ks);
   a->kind = pfi >= 0 ? PA_PROC_FORM : PA_USER; a->mi = mi; a->def = (short)defcls; a->vty = (unsigned char)mret;
-  a->conv = U->is_setter_val || mret == TY_VOID || mret == TY_NIL || method_is_void(ks) ? PC_VOID
+  a->conv = U->is_setter_val || ty_is_nil_or_void(mret) || method_is_void(ks) ? PC_VOID
           : ret == TY_POLY && mret != TY_POLY ? PC_BOX
           : ret != TY_POLY && mret == TY_POLY ? PC_UNBOX
           : mret == TY_STRBUF && ret == TY_STRING ? PC_COPY : PC_SAME;
@@ -1319,7 +1316,6 @@ static int poly_user_arm_n_decide(Compiler *c, int id, const char *name, const P
    dispatch's own decision, into a scratch buffer, for what it does besides
    an arm; a plan for another result type falls back on that decision for
    every class. --plan-check holds the plan against the decision. */
-const unsigned char *g_poly_user_arm_skip;
 void emit_poly_user_arms_n(Compiler *c, int id, const char *name, const PolyUserArgs *U, Buf *b) {
   const PolyPlan *p = U->plan;
   int served = p->ret == U->ret;
@@ -1372,7 +1368,7 @@ int emit_poly_user_arm_n(Compiler *c, int id, int k, const char *call, TyKind mr
                          int tr, int so, int is_setter_val, Buf *b) {
   int conv = PC_SAME;
   buf_printf(b, " case %d: ", k);
-  if (is_setter_val || mret == TY_VOID || mret == TY_NIL || method_is_void(ms)) {
+  if (is_setter_val || ty_is_nil_or_void(mret) || method_is_void(ms)) {
     buf_puts(b, call);  /* no usable value */
     /* ...but nil is its value: the result temp may start as a builtin
        arm's answer (Hash#fetch's default), which a user `fetch` returning
@@ -1407,7 +1403,7 @@ int emit_poly_user_arm_n(Compiler *c, int id, int k, const char *call, TyKind mr
 
 /* The builtin array arms of a poly `x[i]`: the element at index expression
    idxref, into the result temp. */
-void emit_poly_index_cases(TyKind ret, int tr, int tv, const char *idxref, int so, Buf *b) {
+static void emit_poly_index_cases(TyKind ret, int tr, int tv, const char *idxref, int so, Buf *b) {
   if (ret == TY_POLY) {
     /* An Integer or Float array answers a nil element, and any index
        past its end, as nil: the _oget read, boxed */
@@ -1509,7 +1505,7 @@ static int sp0_lookup(const Compiler *c, const char *name, int blk, int *ncand, 
 static void sp0_store(const Compiler *c, const char *name, int blk, int ncand, int ncall_arm) {
   sp0_stamp(c);
   struct sp0_entry *e = malloc(sizeof *e);
-  if (!e || !(e->name = strdup(name))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  if (!e || !(e->name = sp_xstrdup(name))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   unsigned b = (sp_strhash(name) * 2u + (unsigned)blk) % SP0_BUCKETS;
   e->blk = blk; e->ncand = ncand; e->ncall_arm = ncall_arm; e->next = sp0_tab[b]; sp0_tab[b] = e;
 }
@@ -2556,7 +2552,7 @@ void emit_poly_cases0(Compiler *c, int id, int recv, const char *name, const Pol
        declares: it runs inside the case, not ahead of the dispatch */
     Buf pre9; memset(&pre9, 0, sizeof pre9);
     Buf *sv_pre9 = g_pre; g_pre = &pre9;
-    if (bt9 != TY_UNKNOWN && bt9 != TY_POLY) {
+    if (!ty_is_untyped(bt9)) {
       Buf nb9; memset(&nb9, 0, sizeof nb9);
       emit_expr(c, id, &nb9);
       emit_boxed_text(c, bt9, nb9.p ? nb9.p : "0", &ib9);
@@ -3394,7 +3390,7 @@ void emit_poly_str_aset_recv(Compiler *c, int recv, const PolySpecialsN *ps, con
    bit reference, a String's unpack1, include?, delete, partition, count
    and squeeze, encode, split and index, a Hash's store. */
 /* The methods sp_trange_send answers for a boxed Range of Times */
-int trange_poly_name(const char *name, int argc) {
+static int trange_poly_name(const char *name, int argc) {
   static const char *const z[] = { "begin", "first", "end", "last", "min", "max", "exclude_end?", "to_s",
                                    "inspect", "hash", "frozen?", "to_a", "entries", "size", "count", "sum", NULL };
   static const char *const o[] = { "cover?", "include?", "member?", "===", "==", "eql?", "overlap?", NULL };
@@ -3469,7 +3465,7 @@ void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps,
     /* an argument of another class (a String, an Array, nil) compares
        boxed, as a boxed one does: it went into sp_range_include's sp_int
        slot raw, and did not build */
-    else if (atmp_ty[0] != TY_INT && atmp_ty[0] != TY_FLOAT) {
+    else if (!ty_is_int_or_float(atmp_ty[0])) {
       char tn7[24]; snprintf(tn7, sizeof tn7, "_t%d", atmp[0]);
       Buf ab7; memset(&ab7, 0, sizeof ab7); emit_boxed_text(c, atmp_ty[0], tn7, &ab7);
       buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE)"
@@ -3657,7 +3653,7 @@ void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps,
         for (int a = 0; a < argc && sl < (int)sizeof sets - 16; a++) {
           int t = atmp[a];
           /* A later set read can allocate before the helper consumes this one. */
-          if (atmp_ty[a] == TY_STRBUF || atmp_ty[a] == TY_STRING) {
+          if (ty_is_string(atmp_ty[a])) {
             const char *read = atmp_ty[a] == TY_STRBUF ? "sp_strbuf_read" : "SP_STR_B";
             t = ++g_tmp;
             buf_printf(b, "const char *_t%d = %s(_t%d); SP_GC_ROOT_STR(_t%d); ", t, read, atmp[a], t);
@@ -4491,7 +4487,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
        with name a boxed parameter): the temp is the slot's box
        (cplan_poly_arg_storage, RS_SLOT_POLY), and the String arms below
        bound it to a `const char *` parameter, C that did not compile */
-    if ((at == TY_STRING || at == TY_STRBUF) && atmp_ty[0] == TY_POLY) at = TY_POLY;
+    if ((ty_is_string(at)) && atmp_ty[0] == TY_POLY) at = TY_POLY;
     switch (at) {
     case TY_INT:
       buf_printf(b, " case SP_BUILTIN_INT_ARRAY: _t%d = %ssp_IntArray_include((sp_IntArray *)_t%d.v.p, _t%d)%s; break;", tr, ibo, tv, atmp[0], ibc);

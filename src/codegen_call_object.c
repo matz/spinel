@@ -254,7 +254,7 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
        hands on (`s.to_sym.to_proc.call(1)`, whose dispatch has an arm for
        between?) are boxed values, and the plain compare below was written
        against the box. */
-    if ((rt == TY_INT || rt == TY_FLOAT) &&
+    if ((ty_is_int_or_float(rt)) &&
         (comp_ntype(c, argv[0]) == TY_RATIONAL || comp_ntype(c, argv[1]) == TY_RATIONAL ||
          comp_ntype(c, argv[0]) == TY_POLY || comp_ntype(c, argv[1]) == TY_POLY)) {
       int ts = hoist_boxed_rooted(c, recv);
@@ -368,7 +368,7 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       !cplan_boxed_own_call(c, id)) {
     /* a nullable Integer or Float whose nil flag is set is nil, whose id
        is nil's */
-    if ((rt == TY_INT || rt == TY_FLOAT) && call_returns_nullable_int(c, recv)) {
+    if ((ty_is_int_or_float(rt)) && call_returns_nullable_int(c, recv)) {
       char ref[24];
       buf_puts(b, "({ "); emit_sentinel_bind(c, rt, recv, ref, sizeof ref, b);
       emit_slot_truthy(rt, ref, b);
@@ -399,7 +399,7 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       emit_expr(c, recv, b);
       buf_puts(b, boxed_ans ? "))" : ")");
     }
-    else if (rt == TY_STRING || rt == TY_STRBUF ||
+    else if (ty_is_string(rt) ||
              (comp_recv_type(c, recv) == TY_STRING && repr_of(c, recv).may_nil)) {
       buf_puts(b, "sp_poly_object_id(");
       emit_boxed(c, recv, b);
@@ -721,7 +721,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       /* --share-strings: the call read as the handle (strbuf_route_ie)
          answers the tail's handle */
       TyKind ntt = nbn > 0 ? repr_of(c, nbb[nbn - 1]).as_ty : TY_NIL;
-      int nhandle = comp_ntype(c, id) == TY_STRBUF && (ntt == TY_STRING || ntt == TY_STRBUF);
+      int nhandle = comp_ntype(c, id) == TY_STRBUF && (ty_is_string(ntt));
       if (nexec) {
         /* into a side buffer: a value's own prelude drains into g_pre first */
         Buf bb; memset(&bb, 0, sizeof bb);
@@ -752,7 +752,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         g_ie_nil_ivars = sv_nil_ie;
         buf_puts(b, "sp_box_nil()"); return 1;
       }
-      int nscalar = is_scalar_ret(nbt) && nbt != TY_VOID && nbt != TY_NIL && nbt != TY_UNKNOWN;
+      int nscalar = is_scalar_ret(nbt) && !ty_is_nil_void_or_unknown(nbt);
       int nbox = repr_of(c, id).kind == RK_BOXED && nbtr.kind != RK_BOXED;
       if (nhandle) {
         int tr = ++g_tmp;
@@ -874,9 +874,9 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       /* --share-strings: the call read as the handle (strbuf_route_ie)
          answers the tail's handle */
       int ohandle = comp_ntype(c, id) == TY_STRBUF &&
-                    (body_ty == TY_STRING || body_ty == TY_STRBUF);
+                    (ty_is_string(body_ty));
       if (ohandle) body_ty = TY_STRBUF;
-      int scalar_res = is_scalar_ret(body_ty) && body_ty != TY_VOID && body_ty != TY_NIL && body_ty != TY_UNKNOWN;
+      int scalar_res = is_scalar_ret(body_ty) && !ty_is_nil_void_or_unknown(body_ty);
       /* a number result that can be nil (the tail's own form: a nil-bit
          ivar write, a nullable read) is held as its oint, which the call
          answers (node_is_oint follows the tail) */
@@ -1006,7 +1006,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
           int ppoly = plv && plv->type == TY_POLY;  /* widened slot needs a boxed rvalue */
           /* a scalar slot (e.g. an int block param, which is NOT widened) fed a
              poly arg needs the reverse: unbox the poly down to the slot type. */
-          int pscalar = plv && plv->type != TY_POLY && plv->type != TY_UNKNOWN;
+          int pscalar = plv && !ty_is_untyped(plv->type);
           /* an unused param stays TY_UNKNOWN and gets no C declaration:
              evaluate its rvalue for effect only (#2734) */
           int pdecl = plv && plv->type != TY_UNKNOWN;
@@ -1139,7 +1139,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         else emit_boxed_text(c, body_ty, tv, b);
       }
       else if (scalar_res) buf_printf(b, "_t%d", tres);
-      else if (ie_call_repr.kind == RK_BOXED && (body_ty == TY_NIL || body_ty == TY_VOID)) buf_puts(b, "sp_box_nil()");
+      else if (ie_call_repr.kind == RK_BOXED && (ty_is_nil_or_void(body_ty))) buf_puts(b, "sp_box_nil()");
       else buf_printf(b, "_t%d", tr);  /* statement use: value is the receiver */
       return 1;
     }
@@ -1258,7 +1258,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   /* Hash[h] of one Hash: a new Hash of its pairs, where h.to_h (the
      rewrite) answers h itself; the copy takes no default, as CRuby's */
   if (recv >= 0 && sp_streq(name, "to_h") && argc == 0 && nt_ref(nt, id, "block") < 0 &&
-      nt_int(nt, id, "hash_brackets", 0) && ty_is_hash(comp_ntype(c, recv)) &&
+      nt_pass_flag(nt, id, NT_PF_HASH_BRACKETS) && ty_is_hash(comp_ntype(c, recv)) &&
       ty_hash_cname(comp_ntype(c, recv)) && comp_ntype(c, id) == comp_ntype(c, recv)) {
     const char *hn = ty_hash_cname(comp_ntype(c, recv));
     int t = ++g_tmp;
@@ -1281,7 +1281,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), 1)");
       return 1;
     }
-    if (frt == TY_STRING || frt == TY_STRBUF) {
+    if (ty_is_string(frt)) {
       buf_puts(b, "sp_String_is_frozen(");
       emit_str_form_handle(c, recv, b);
       buf_puts(b, ")");
@@ -1297,7 +1297,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
 
   if (recv >= 0 && argc == 0 && is_freeze_name(name)) {
     TyKind ty = repr_of(c, recv).as_ty;
-    if (ty == TY_STRING || ty == TY_STRBUF) {
+    if (ty_is_string(ty)) {
       int t = ++g_tmp;
       buf_printf(b, "({ sp_String *_t%d = ", t);
       emit_str_form_handle(c, recv, b);
@@ -1935,7 +1935,7 @@ static int sn_runs_no_code(Compiler *c, int n, NodeKind rk, const char *nm, int 
       if (!sn_runs_no_code(c, recv, rk, nm, wrote)) return 0;
       for (int i = 0; i < ac; i++) {
         NodeKind ak = nt_kind(nt, av[i]);
-        if (!plain && (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode ||
+        if (!plain && (nt_is_nonpos_arg_kind(ak) ||
                        !ty_runs_no_code(comp_ntype(c, av[i]))))
           return 0;
         if (!sn_runs_no_code(c, av[i], rk, nm, wrote)) return 0;
@@ -1945,12 +1945,7 @@ static int sn_runs_no_code(Compiler *c, int n, NodeKind rk, const char *nm, int 
     default:
       return 0;
   }
-  for (int i = 0; i < nt_num_refs(nt, n); i++)
-    if (!sn_runs_no_code(c, nt_ref_at(nt, n, i), rk, nm, wrote)) return 0;
-  for (int i = 0; i < nt_num_arrs(nt, n); i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) if (!sn_runs_no_code(c, ids[j], rk, nm, wrote)) return 0;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (!sn_runs_no_code(c, _ch, rk, nm, wrote)) return 0; }
   return 1;
 }
 
@@ -2011,7 +2006,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
          that handle or NULL; its value is the handle, or that handle's
          String (none for a statement before the last of its sequence) */
       TyKind art = repr_of(c, id).as_ty;
-      if (art == TY_STRING || art == TY_STRBUF) {
+      if (ty_is_string(art)) {
         Buf hb; memset(&hb, 0, sizeof hb);
         if (emit_strbuf_assign_safe_nav(c, id, &hb)) {
           const int *par = art == TY_STRING ? codegen_node_parents(c, id) : NULL;
@@ -2180,7 +2175,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
             if (ty_is_array(fac) || fac == TY_ENUMERATOR) natg = fac;
           }
           int gbox = (!sn_ptr && ret2 == TY_POLY && natg != TY_POLY &&
-                      natg != TY_UNKNOWN && natg != TY_VOID);
+                      !ty_is_unknown_or_void(natg));
           /* an Integer / Float answer: the call's own oint, or its plain
              value wrapped (the re-entry sees the inner call's form) */
           /* the receiver is read through `_sn`, its box: seen boxed, as the
@@ -2380,7 +2375,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
              under its natural type and box the text. */
           TyKind nat2 = ret2 == TY_POLY ? cg_natural_type(c, id) : ret2;
           int sn_box = (ret2 == TY_POLY && nat2 != TY_POLY &&
-                        nat2 != TY_UNKNOWN && nat2 != TY_VOID);
+                        !ty_is_unknown_or_void(nat2));
           int vw = sn_box ? view_push(c, id, nat2) : -1;
           Buf vb; memset(&vb, 0, sizeof vb);
           /* an Integer / Float answer is the `&.`'s oint: the inner call's own

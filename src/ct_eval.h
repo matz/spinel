@@ -154,7 +154,6 @@ int ct_same_string(const CtVal *a, const CtVal *b);
 void ct_env_ran(CtEnv *e, const char *cls, const char *meth);
 /* note that a call of meth on self was taken to reach what the record says,
    with the effects that ran so far before it */
-void ct_env_relied(CtEnv *e, const char *meth);
 void ct_env_free(CtEnv *e);
 
 #endif

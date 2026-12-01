@@ -36,6 +36,22 @@ for the C with `-S --exceptions=abort` and compiles that C and the
 runtime's sources with `-DSP_EXC_ABORT` (and `-DSP_EXC_ABORT_REPORT` as
 well for the full report).
 
+A console whose stdout stays the console -- a UART, a semihosting stream:
+never `O_NONBLOCK`, never reopened onto a pipe of the program's own, and
+never answering a write with EAGAIN -- builds with `SP_NO_NONBLOCK_STDOUT`,
+which lib/sp_io.h defines by itself for a toolchain with no OS (none of
+`__unix__`, `__APPLE__`, `_WIN32` or `__wasi__`); `-DSP_NO_NONBLOCK_STDOUT`,
+for the program's C and the runtime's sources alike, asks for it on any
+other. `puts`, `print` and `p` then stay on stdio: the cooperative write
+for such a STDOUT and its retry of a short write (EAGAIN) are left out of
+what they reach. That path waits in `poll` and the thread scheduler, which
+a newlib toolchain does not have or a small part has no room for. The
+saving needs the link to drop unused sections (`-ffunction-sections
+-fdata-sections` and `-Wl,--gc-sections`, as a bare-metal link does):
+`lib/sp_io.c` still holds the path for its other users. A program that
+makes STDOUT non-blocking or reopens it onto its own pipe raises
+`NotImplementedError` there instead of blocking.
+
 ## Not yet
 
 On the host, `--exceptions=abort` takes neither `Thread` nor the GC-less

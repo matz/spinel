@@ -48,6 +48,7 @@
 #include "call_plan.h"
 #include "codegen_call_arms.h"
 #include "method_table_check.h"
+#include "sp_strtab.h"
 
 int class_has_exc_name(Compiler *c, int ci);   /* codegen.c */
 
@@ -93,7 +94,7 @@ typedef struct CF {
   const char **bn_names; int nbn_names;   /* the names cf_modfn_bind binds, sorted */
   int *proto_pend, nproto_pend, cproto_pend;   /* protocol methods the runtime has not yet seen an object of (cf_proto_wake) */
   unsigned char *byname;      /* per scope: bound from every call of its name (cf_modfn_bind) */
-  char **okey_k; int *okey_o; int okey_cap, okey_n;   /* (the closed walk) the objects by allocation kind (cf_obj_by_kind) */
+  SpStrIntMap okey;           /* (the closed walk) the objects by allocation kind (cf_obj_by_kind) */
   int every;                  /* (directed, closed world) a value from anywhere: every class, Class object and builtin kind (-1: TOP is CF_ALL) */
   int dynarg;                 /* (directed) what a Method's or Proc's call, or a send of a computed name, hands on */
   /* the scalar helpers desugar_builtin_scalar_defs makes (`__int_gcd__1`),
@@ -697,25 +698,10 @@ static int cf_obj_by_kind(CF *f, int x) {
   char key[160];
   if (x < f->nnodes) snprintf(key, sizeof key, "%s/%d", nt_type(f->nt, x) ? nt_type(f->nt, x) : "?", cf_string_node(f, x));
   else snprintf(key, sizeof key, "slot");
-  if (f->okey_n * 2 >= f->okey_cap) {
-    int ncap = f->okey_cap ? f->okey_cap * 2 : 1024;
-    char **nk = sp_xcalloc((size_t)ncap, sizeof *nk); int *no = sp_xcalloc((size_t)ncap, sizeof *no);
-    for (int i = 0; i < f->okey_cap; i++) {
-      if (!f->okey_k[i]) continue;
-      unsigned h = sp_strhash(f->okey_k[i]) & (unsigned)(ncap - 1);
-      while (nk[h]) h = (h + 1) & (unsigned)(ncap - 1);
-      nk[h] = f->okey_k[i]; no[h] = f->okey_o[i];
-    }
-    free(f->okey_k); free(f->okey_o); f->okey_k = nk; f->okey_o = no; f->okey_cap = ncap;
-  }
-  unsigned h = sp_strhash(key) & (unsigned)(f->okey_cap - 1);
-  while (f->okey_k[h]) {
-    if (!strcmp(f->okey_k[h], key)) return f->okey_o[h];
-    h = (h + 1) & (unsigned)(f->okey_cap - 1);
-  }
+  int existing = sp_strint_get(&f->okey, key, -1);
+  if (existing >= 0) return existing;
   int o = cf_new_obj(f);
-  f->okey_k[h] = sp_xstrdup(key);
-  f->okey_o[h] = o; f->okey_n++;
+  sp_strint_put_copy(&f->okey, key, o, 1024);
   return o;
 }
 static int cf_el_obj(CF *f, int x) {
@@ -886,10 +872,7 @@ static void cf_unite_at(CF *f, int a, int b, int line) {
   if (f->usz) {
     int lo = f->usz[a] < f->usz[b] ? f->usz[a] : f->usz[b];
     f->usz[a] += f->usz[b];
-    if (f->nuev == f->cuev) {
-      f->cuev = f->cuev ? f->cuev * 2 : 4096;
-      f->uev = sp_xrealloc(f->uev, sizeof *f->uev * (size_t)f->cuev);
-    }
+    SP_VEC_ENSURE(f->uev, f->cuev, f->nuev + 1, 4096);
     f->uev[f->nuev][0] = line; f->uev[f->nuev][1] = a; f->uev[f->nuev][2] = lo; f->nuev++;
   }
   int sa = f->set[a], sb = f->set[b];
@@ -1302,10 +1285,7 @@ static int cf_dyn_by_send(CF *f, const char *name) {
 }
 static void cf_dyn_add(CF *f, const char *name) {
   if (!name) return;
-  if (f->ndyn == f->cdyn) {
-    f->cdyn = f->cdyn ? f->cdyn * 2 : 16;
-    f->dyn = sp_xrealloc(f->dyn, sizeof *f->dyn * (size_t)f->cdyn);
-  }
+  SP_VEC_ENSURE(f->dyn, f->cdyn, f->ndyn + 1, 16);
   f->dyn[f->ndyn++] = name;
 }
 
@@ -1403,7 +1383,7 @@ static int cf_class_test_arg(CF *f, int v) {
   if (pk != NK_CallNode) return 0;
   const char *cn = nt_str(nt, p, "name");
   if (!cn) return 0;
-  if (sp_streq(cn, "is_a?") || sp_streq(cn, "kind_of?") || sp_streq(cn, "instance_of?")) return nt_ref(nt, p, "receiver") != v;
+  if (is_kind_query(cn)) return nt_ref(nt, p, "receiver") != v;
   return sp_streq(cn, "===") || sp_streq(cn, "==") || sp_streq(cn, "!=") || sp_streq(cn, "equal?");
 }
 /* a constant whose methods hand out values from anywhere */
@@ -1795,8 +1775,8 @@ static int cf_owner_block(CF *f, int v, int loop_stop) {
   for (int q = f->par ? f->par[v] : -1, d = 0; q >= 0 && d < 100000; q = f->par[q], d++) {
     NodeKind k = nt_kind(f->nt, q);
     if (nt_is_block_kind(k)) return q;
-    if (loop_stop && (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode)) return -1;
-    if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return -1;
+    if (loop_stop && (nt_is_loop_kind(k))) return -1;
+    if (nt_is_class_mod_def_kind(k)) return -1;
   }
   return -1;
 }
@@ -1884,7 +1864,7 @@ static int cf_exec_self_recv(CF *f, int v) {
 static int cf_owner_loop(CF *f, int v) {
   for (int q = f->par ? f->par[v] : -1, d = 0; q >= 0 && d < 100000; q = f->par[q], d++) {
     NodeKind k = nt_kind(f->nt, q);
-    if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode) return q;
+    if (nt_is_loop_kind(k)) return q;
     if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return -1;
   }
   return -1;
@@ -2574,7 +2554,7 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
     if (k == NK_SymbolNode) {
       /* `reduce(:m)`, `inject(seed, :m)`: an element, the seed, or what m
          answers on the memo (m's parameter takes the elements, cf_collect_dyn) */
-      if (sp_streq(nm, "reduce") || sp_streq(nm, "inject")) {
+      if (is_reduce_alias(nm)) {
         cf_load(f, recv_el, v);
         for (int j = 0; j < i; j++) cf_flow(f, argv[j], v);
         const char *sym = nt_str(nt, argv[i], "value");
@@ -2914,7 +2894,7 @@ static void cf_native_answer(CF *f, int v, int recv_el, int k, const char *nm, i
   if (sp_streq(ret, "self")) { cf_flow(f, recv_el, v); return; }
   TyKind t = native_spec_to_ty(ret);
   if (sp_streq(ret, "string?") || sp_streq(ret, "int?") || sp_streq(ret, "float?") ||
-      (t != TY_POLY && t != TY_UNKNOWN)) { cf_add_set(f, v, cf_bv_set(f)); return; }
+      (!ty_is_untyped(t))) { cf_add_set(f, v, cf_bv_set(f)); return; }
   cf_native_runtime_value(f, v);
 }
 
@@ -3046,10 +3026,7 @@ static int cf_site(CF *f, int v, int recv_el, const char *nm, const int *argv, i
     if (e->v == v && e->recv_el == recv_el && e->argc == argc && e->blk == blk && sp_streq(e->nm, nm) &&
         (argc == 0 || !memcmp(e->argv, argv, sizeof(int) * (size_t)argc))) return f->site_h[j];
   }
-  if (f->site_n == f->site_cap) {
-    f->site_cap = f->site_cap ? f->site_cap * 2 : 1024;
-    f->site = sp_xrealloc(f->site, sizeof *f->site * (size_t)f->site_cap);
-  }
+  SP_VEC_ENSURE(f->site, f->site_cap, f->site_n + 1, 1024);
   CFSite *e = &f->site[f->site_n];
   e->v = v; e->recv_el = recv_el; e->argc = argc; e->blk = blk;
   e->nm = sp_xstrdup(nm); e->argv = argc > 0 ? sp_xmalloc(sizeof(int) * (size_t)argc) : NULL;
@@ -3305,7 +3282,7 @@ static int cf_any_new(CF *f, int v, const int *argv, int argc, int blk) {
   int plain = blk < 0 || nt_kind(nt, blk) == NK_BlockNode;
   for (int a = 0; a < argc && plain; a++) {
     NodeKind ak = nt_kind(nt, argv[a]);
-    plain = ak != NK_SplatNode && ak != NK_KeywordHashNode && ak != NK_BlockArgumentNode &&
+    plain = !nt_is_nonpos_arg_kind(ak) &&
             ak != NK_ForwardingArgumentsNode;
   }
   for (int k = 0; k < c->nclasses; k++) {
@@ -3835,12 +3812,12 @@ static void cf_call(CF *f, int v) {
      call (cf_is_dyn), whose parameters take it (cf_solve) */
   /* `inject(:m)`, `reduce(init, :m)` and `each_with_object(x, &:m)` hand m
      the receiver's elements and the memo (cf_collect_dyn names m) */
-  if (f->directed && f->dynarg >= 0 && (sp_streq(nm, "inject") || sp_streq(nm, "reduce") || sp_streq(nm, "each_with_object"))) {
+  if (f->directed && f->dynarg >= 0 && (is_reduce_alias(nm) || sp_streq(nm, "each_with_object"))) {
     if (r >= 0) cf_load(f, r, f->dynarg);
     for (int i = 0; i < argc; i++) if (nt_kind(nt, argv[i]) != NK_BlockArgumentNode && nt_kind(nt, argv[i]) != NK_SymbolNode) cf_flow(f, argv[i], f->dynarg);
   }
-  if (f->directed && f->dynarg >= 0 && (cf_blk_call_name(nm) || sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send"))) {
-    int first = sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send");
+  if (f->directed && f->dynarg >= 0 && (cf_blk_call_name(nm) || is_send_family(nm))) {
+    int first = is_send_family(nm);
     for (int i = first; i < argc; i++) {
       NodeKind ak = nt_kind(nt, argv[i]);
       if (ak == NK_BlockArgumentNode) continue;
@@ -3850,7 +3827,7 @@ static void cf_call(CF *f, int v) {
   }
   if (cf_opaque_name(nm) && CF_CLOSED(f) && f->rtc >= 0 && f->dynarg >= 0) {
     cf_opaque_answer(f, v, r, nm, argv, argc, blk);
-    if (argc >= 1 && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send")) &&
+    if (argc >= 1 && (is_send_family(nm)) &&
         nt_kind(nt, argv[0]) != NK_SymbolNode && nt_kind(nt, argv[0]) != NK_StringNode) {
       cf_send_stores(f, v, r, argv, argc, blk);
       if (argc >= 2) cf_send_writers(f, v, r, argv, argc);
@@ -3862,7 +3839,7 @@ static void cf_call(CF *f, int v) {
     for (int i = 0; i < argc; i++) cf_all(f, argv[i]);
     if (sp_streq(nm, "instance_variable_set") && argc == 2 && cf_ivar_lit(f, v)) cf_ivar_write_any(f, cf_ivar_lit(f, v), argv[1]);
     if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) { cf_all_block_params(f, blk); cf_all(f, blk); }
-    if (argc >= 1 && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send")) &&
+    if (argc >= 1 && (is_send_family(nm)) &&
         nt_kind(nt, argv[0]) != NK_SymbolNode && nt_kind(nt, argv[0]) != NK_StringNode) {
       cf_send_stores(f, v, r, argv, argc, blk);
       if (argc >= 2) cf_send_writers(f, v, r, argv, argc);
@@ -4934,7 +4911,7 @@ static const char *cf_ivar_lit(CF *f, int call) {
   if (!want || n != want || nt_ref(nt, call, "block") >= 0) return NULL;
   for (int i = 0; i < n; i++) {
     NodeKind ak = nt_kind(nt, av[i]);
-    if (ak == NK_SplatNode || ak == NK_BlockArgumentNode || ak == NK_KeywordHashNode) return NULL;
+    if (nt_is_nonpos_arg_kind(ak)) return NULL;
   }
   NodeKind k = nt_kind(nt, av[0]);
   const char *nm = k == NK_SymbolNode ? nt_str(nt, av[0], "value") : k == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
@@ -4966,7 +4943,7 @@ static void cf_collect_dyn(CF *f) {
       if (sp_streq(cn, "remove_instance_variable") || !cf_ivar_lit(f, id)) f->all_ivars = 1;
     }
     /* (a send of one of them is no literal call of it) */
-    if (sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send")) {
+    if (is_send_family(cn)) {
       int n1; const int *v1 = nt_call_args(nt, id, &n1);
       NodeKind k1 = n1 > 0 ? nt_kind(nt, v1[0]) : NK_NilNode;
       const char *sn = k1 == NK_SymbolNode ? nt_str(nt, v1[0], "value") : k1 == NK_StringNode ? nt_str(nt, v1[0], "content") : NULL;
@@ -4992,7 +4969,7 @@ static void cf_collect_dyn(CF *f) {
        with arguments the pass does not see: m takes any class */
     {
       int n0; const int *v0 = nt_call_args(nt, id, &n0);
-      int by_sym = sp_streq(cn, "inject") || sp_streq(cn, "reduce");
+      int by_sym = is_reduce_alias(cn);
       for (int i = 0; by_sym && i < n0; i++)
         if (nt_kind(nt, v0[i]) == NK_SymbolNode) cf_dyn_add(f, nt_str(nt, v0[i], "value"));
       int blk0 = nt_ref(nt, id, "block");
@@ -5010,7 +4987,7 @@ static void cf_collect_dyn(CF *f) {
     /* a send of a literal name is that call (cf_call), and an alias_method
        of two literal names an alias the class table has: neither leaves a
        method to be called with arguments the pass does not see */
-    int is_send = sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send");
+    int is_send = is_send_family(cn);
     if ((is_send || sp_streq(cn, "alias_method")) && an >= (is_send ? 1 : 2)) {
       int lits = 1;
       for (int i = 0; i < (is_send ? 1 : 2) && lits; i++) {
@@ -5161,7 +5138,7 @@ static void cf_collect_blk_local(CF *f) {
         ok = an <= CF_YARGS;
         for (int i = 0; i < an && ok; i++) {
           NodeKind k = nt_kind(nt, av[i]);
-          if (k == NK_SplatNode || k == NK_BlockArgumentNode || k == NK_KeywordHashNode) ok = 0;
+          if (nt_is_nonpos_arg_kind(k)) ok = 0;
         }
       }
     }
@@ -5895,8 +5872,7 @@ static void cf_solve(Compiler *c, int directed, int dump_facts) {
   free(f.pm);
   free(f.lv_el); free(f.nlv); free(f.ret_el); free(f.yval_el); free(f.yarg_el); free(f.has_super); free(f.protocol); free(f.dead); free(f.byname); free(f.proto_pend); free(f.dsend); free(f.dsend_pend); free(f.bn_names);
   for (int q = 0; q < CF_PRN; q++) if (f.pr_built) { free(f.pr_mi[q]); free(f.pr_disp[q]); }
-  for (int i = 0; i < f.okey_cap; i++) free(f.okey_k[i]);
-  free(f.okey_k); free(f.okey_o);
+  sp_strint_free_owned(&f.okey);
   free(f.def_mi); free(f.why); free(f.why_el); free(f.usz); free(f.uev); free(f.open); free(f.exec_esc); free(f.exec_blk); free(f.self_el); free(f.own); free(f.desc); free(f.fam); free(f.mod); free(f.dyn); free(f.yval_used); free(f.has_native);
   for (int k = 0; k < f.ent_cap; k++) free((char *)f.ent[k].name);
   free(f.ent);

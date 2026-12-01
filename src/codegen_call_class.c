@@ -157,7 +157,7 @@ static void emit_attr_writer_converted(Compiler *c, int arg, TyKind ivt, int tmp
   /* A nil-valued argument has no C type for a temporary. Keep its
      effects, store the slot's nil, and answer nil as the writer
      does rather than reading the slot as an ordinary number. */
-  if (avk == TY_NIL || avk == TY_VOID) {
+  if (ty_is_nil_or_void(avk)) {
     buf_printf(b, "_t%d->iv_%s = ", tmp, iv_c(name));
     emit_coerce(c, arg, ivt, CO_HOLD, "an attribute writer", b);
     buf_printf(b, "; %s%s0; })", mark ? mark : "", mark ? " " : "");
@@ -302,7 +302,7 @@ static const CplanRtrLists *rtr_undef(Compiler *c, int k) {
   const char *const *op = object_private_method_names();
   int n = 0;
   while (op[n]) n++;
-  if (n && !(e->undef_priv = calloc((size_t)n, sizeof *e->undef_priv))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  if (n) e->undef_priv = sp_xcalloc((size_t)n, sizeof *e->undef_priv);
   for (int u = 0; u < n; u++)
     if (cplan_undefined(c, k, 0, op[u])) e->undef_priv[e->nundef_priv++] = op[u];
   e->undef_built = 1;
@@ -316,7 +316,7 @@ static const CplanRtrLists *rtr_held(Compiler *c) {
   const char *const *op = object_private_method_names();
   int n = 0;
   while (op[n]) n++;
-  if (n && !(e->held_priv = calloc((size_t)n, sizeof *e->held_priv))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  if (n) e->held_priv = sp_xcalloc((size_t)n, sizeof *e->held_priv);
   for (int u = 0; u < n; u++)
     if (root_reopen_holds(c, op[u])) e->held_priv[e->nheld_priv++] = op[u];
   e->held_built = 1;
@@ -337,16 +337,16 @@ static char **rtr_omitted(Compiler *c, int id, int *n) {
   if (!cplan_runs_once(c, id)) return NULL;
   for (int i = 0; i < nc; i++) {
     if (!cplan_omit_absent(c, id, &cand[i])) continue;
-    if (*n == cap && !(v = realloc(v, sizeof *v * (size_t)(cap = cap ? cap * 2 : 8)))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    if (!(v[(*n)++] = strdup(cand[i].name))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    if (*n == cap) v = sp_xrealloc(v, sizeof *v * (size_t)(cap = cap ? cap * 2 : 8));
+    v[(*n)++] = sp_xstrdup(cand[i].name);
   }
   return v;
 }
 static int respond_to_guard_class(Compiler *c, TyKind rt, int cls) {
   int str = comp_core_class(c, CORE_STRING);
   if (str < 0 || !is_descendant(c, cls, str)) return 0;
-  if (rt == TY_STRING || rt == TY_STRBUF) return cls == str;
-  return rt == TY_POLY || rt == TY_UNKNOWN ||
+  if (ty_is_string(rt)) return cls == str;
+  return ty_is_untyped(rt) ||
          (ty_is_object(rt) && is_descendant(c, cls, ty_object_class(rt)));
 }
 int respond_to_guard_reaches(Compiler *c, TyKind rt, const char *name) {
@@ -563,195 +563,6 @@ static int refl_md_literal_call(const NodeTable *nt, int recv, int arg) {
 }
 
 
-/* CRuby's own instance methods of each core class and module with their
-   visibility, the ones it undefines (CORE_VIS_UNDEF: Complex#floor, which
-   CRuby's lookup stops at with no method), and its ancestors
-   (core_class_methods.inc, written by tools/gen_method_names.rb) */
-enum { CORE_VIS_UNDEF = 8 };
-#define CCM(k, m, v) { k, m, v },
-#define CCU(k, m) { k, m, CORE_VIS_UNDEF },
-#define CCA(k, a)
-static const struct { const char *cls, *m; int vis; } core_cls_methods[] = {
-#include "core_class_methods.inc"
-  { NULL, NULL, 0 }
-};
-#undef CCM
-#undef CCU
-#undef CCA
-#define CCM(k, m, v)
-#define CCU(k, m)
-#define CCA(k, a) { k, a },
-static const struct { const char *cls, *anc; } core_cls_ancestors[] = {
-#include "core_class_methods.inc"
-  { NULL, NULL }
-};
-#undef CCM
-#undef CCU
-#undef CCA
-
-/* Open-addressing hash tables built once over the static core_cls_methods and
-   core_cls_ancestors tables so core_own_vis, core_class_ancestors, and
-   core_method_name_any run in O(1) instead of scanning thousands of rows. */
-static int *core_vis_ht = NULL;
-static unsigned core_vis_mask = 0;
-static int *core_anc_ht = NULL;
-static unsigned core_anc_mask = 0;
-static const char **core_mname_ht = NULL;
-static unsigned core_mname_mask = 0;
-static int core_tables_ready = 0;
-
-static inline unsigned core_hash_n(const char *s, size_t n) {
-  return sp_strnhash(s, (unsigned)n);
-}
-
-static void core_tables_init(void) {
-  if (core_tables_ready) return;
-  size_t nm = 0, na = 0;
-  while (core_cls_methods[nm].cls) nm++;
-  while (core_cls_ancestors[na].cls) na++;
-  size_t vcap = 16; while (vcap < nm * 4) vcap <<= 1;
-  size_t acap = 16; while (acap < na * 4) acap <<= 1;
-  size_t mcap = 16; while (mcap < nm * 4) mcap <<= 1;
-  core_vis_ht = sp_xmalloc(vcap * sizeof(int));
-  core_anc_ht = sp_xmalloc(acap * sizeof(int));
-  core_mname_ht = sp_xcalloc(mcap, sizeof(const char *));
-  memset(core_vis_ht, -1, vcap * sizeof(int));
-  memset(core_anc_ht, -1, acap * sizeof(int));
-  core_vis_mask = (unsigned)(vcap - 1);
-  core_anc_mask = (unsigned)(acap - 1);
-  core_mname_mask = (unsigned)(mcap - 1);
-  for (size_t i = 0; i < nm; i++) {
-    const char *c = core_cls_methods[i].cls, *m = core_cls_methods[i].m;
-    unsigned h = (core_hash_n(c, strlen(c)) ^ (sp_strhash(m) * 2654435761u)) & core_vis_mask;
-    while (core_vis_ht[h] >= 0) {
-      int k = core_vis_ht[h];
-      if (sp_streq(core_cls_methods[k].m, m) && sp_streq(core_cls_methods[k].cls, c)) break;
-      h = (h + 1) & core_vis_mask;
-    }
-    if (core_vis_ht[h] < 0) core_vis_ht[h] = (int)i;
-    if (core_cls_methods[i].vis != CORE_VIS_UNDEF) {
-      unsigned mh = sp_strhash(m) & core_mname_mask;
-      while (core_mname_ht[mh] && !sp_streq(core_mname_ht[mh], m)) mh = (mh + 1) & core_mname_mask;
-      if (!core_mname_ht[mh]) core_mname_ht[mh] = m;
-    }
-  }
-  for (size_t i = 0; i < na; i++) {
-    const char *c = core_cls_ancestors[i].cls;
-    unsigned h = sp_strhash(c) & core_anc_mask;
-    while (core_anc_ht[h] >= 0) {
-      if (sp_streq(core_cls_ancestors[core_anc_ht[h]].cls, c)) break;
-      h = (h + 1) & core_anc_mask;
-    }
-    if (core_anc_ht[h] < 0) core_anc_ht[h] = (int)i;
-  }
-  core_tables_ready = 1;
-}
-
-static int core_own_vis(const char *cls, size_t cl, const char *m, const char **owner) {
-  if (!cls || !m) return 0;
-  if (!core_tables_ready) core_tables_init();
-  unsigned h = (core_hash_n(cls, cl) ^ (sp_strhash(m) * 2654435761u)) & core_vis_mask;
-  for (int i; (i = core_vis_ht[h]) >= 0; h = (h + 1) & core_vis_mask) {
-    if (core_cls_methods[i].m[0] == m[0] && sp_streq(core_cls_methods[i].m, m) &&
-        !strncmp(core_cls_methods[i].cls, cls, cl) && !core_cls_methods[i].cls[cl]) {
-      if (owner && core_cls_methods[i].vis != CORE_VIS_UNDEF) *owner = core_cls_methods[i].cls;
-      return core_cls_methods[i].vis;
-    }
-  }
-  return 0;
-}
-
-/* CRuby's ancestors of core class or module `cls`, nearest first and
-   separated by spaces, or NULL where the table does not hold it */
-const char *core_class_ancestors(const char *cls) {
-  if (!cls) return NULL;
-  if (!core_tables_ready) core_tables_init();
-  unsigned h = sp_strhash(cls) & core_anc_mask;
-  for (int i; (i = core_anc_ht[h]) >= 0; h = (h + 1) & core_anc_mask)
-    if (sp_streq(core_cls_ancestors[i].cls, cls)) return core_cls_ancestors[i].anc;
-  return NULL;
-}
-
-/* The ancestor at p in a core_class_ancestors list: its length in *len, and
-   the next one, NULL after the last (core_method_vis, cu_name_absent) */
-const char *core_ancestor_step(const char *p, size_t *len) {
-  const char *e = strchr(p, ' ');
-  *len = e ? (size_t)(e - p) : strlen(p);
-  return e ? e + 1 : NULL;
-}
-
-/* Is name a member of this space-separated list of core ancestors? */
-int core_ancestry_contains(const char *ancestors, const char *name) {
-  if (!name) return 0;
-  size_t len = strlen(name);
-  for (const char *p = ancestors; p && *p;) {
-    size_t n;
-    const char *next = core_ancestor_step(p, &n);
-    if (n == len && strncmp(p, name, n) == 0) return 1;
-    p = next;
-  }
-  return 0;
-}
-
-
-/* Calls f(ud, m, vis) for each instance method core class or module `cls`
-   (its first `cl` bytes) defines itself, in the table's order */
-void core_own_methods_each(const char *cls, size_t cl, void (*f)(void *, const char *, int), void *ud) {
-  for (int i = 0; core_cls_methods[i].cls; i++)
-    if (strlen(core_cls_methods[i].cls) == cl && !strncmp(core_cls_methods[i].cls, cls, cl) &&
-        core_cls_methods[i].vis != CORE_VIS_UNDEF)
-      f(ud, core_cls_methods[i].m, core_cls_methods[i].vis);
-}
-
-/* Is `m` an instance method, of any visibility, of some core class or
-   module in CRuby? */
-int core_method_name_any(const char *m) {
-  if (!m) return 0;
-  if (!core_tables_ready) core_tables_init();
-  unsigned mh = sp_strhash(m) & core_mname_mask;
-  while (core_mname_ht[mh]) {
-    if (sp_streq(core_mname_ht[mh], m)) return 1;
-    mh = (mh + 1) & core_mname_mask;
-  }
-  return 0;
-}
-
-/* The visibility (1 public, 2 protected, 4 private) of instance method `m`
-   of core class or module `cls` in CRuby, through its ancestors with
-   `inherit` (only those above `cls` with 2, where its `super` looks); 0
-   where it has none (an ancestor that undefines it ends the lookup there),
-   -1 where the table does not hold `cls`. `owner`, when given, is set to
-   the class or module that defines it. */
-int core_method_vis(const char *cls, const char *m, int inherit, const char **owner) {
-  const char *anc = core_class_ancestors(cls);
-  if (!anc) return -1;
-  if (!inherit) {
-    int v = core_own_vis(cls, strlen(cls), m, owner);
-    return v == CORE_VIS_UNDEF ? 0 : v;
-  }
-  size_t l;
-  for (const char *p = *anc ? anc : NULL, *nx; p; p = nx) {
-    nx = core_ancestor_step(p, &l);
-    int v = inherit == 2 && p == anc ? 0 : core_own_vis(p, l, m, owner);
-    if (v) return v == CORE_VIS_UNDEF ? 0 : v;
-  }
-  return 0;
-}
-
-/* The SP_VIS_* of a core_method_vis bit (1 public, 2 protected, 4
-   private); -1 for none (0 or -1) */
-int core_vis_of_bit(int bit) {
-  return bit == 4 ? SP_VIS_PRIVATE : bit == 2 ? SP_VIS_PROTECTED : bit == 1 ? SP_VIS_PUBLIC : -1;
-}
-/* ...and core_method_vis's bit of SP_VIS_* vis; -1 for none */
-int core_bit_of_vis(int vis) {
-  return vis == SP_VIS_PRIVATE ? 4 : vis == SP_VIS_PROTECTED ? 2 : vis == SP_VIS_PUBLIC ? 1 : -1;
-}
-
-int core_method_undefined(const char *cls, const char *m) {
-  return cls && m && core_own_vis(cls, strlen(cls), m, NULL) == CORE_VIS_UNDEF;
-}
-
 /* `private :m` and its kin on class k: the visibility bit it gives m, or 0 */
 static int refl_explicit_vis(const ClassInfo *k, const char *m) {
   for (int i = 0; i < k->nvis; i++)
@@ -835,7 +646,7 @@ static int obj_defines_own(Compiler *c, int id, int recv, const char *name) {
   TyKind t = repr_of(c, recv).as_ty;
   /* a boxed receiver that may be an instance of a class defining the name
      takes the dispatch, whose builtin arm (a class value's) re-enters here */
-  if ((t == TY_POLY || t == TY_UNKNOWN) && !g_poly_builtin_arm && an_user_defines_method(c, name)) return 1;
+  if ((ty_is_untyped(t)) && !g_poly_builtin_arm && an_user_defines_method(c, name)) return 1;
   return ty_is_object(t) && call_target(c, id, ty_object_class(t), name, 0, NULL) >= 0;
 }
 
@@ -844,7 +655,6 @@ static int obj_defines_own(Compiler *c, int id, int recv, const char *name) {
    Enumerable) into `out` (NULL-ended, at most 8): those for which k is
    the first of the value's class, Numeric and the module that defines
    or undefines qm. 0 when k is no such reopening. */
-const int *comp_parent_map(Compiler *c);
 /* Has the def of qm in class or module k run where call id runs, as the
    load record places it? A call in a method body runs once that method's
    def has run, so the def's own place stands for it. 0 where the record
@@ -1053,7 +863,7 @@ static int emit_respond_to_flag_split(Compiler *c, int id, int recv, TyKind rt, 
   g_rto_force_ia = -1;
   g_rto_nil_obj = s_nil; g_rto_by_cls = s_cls; g_rto_exc = s_exc;
   if (!ok) return 0;
-  int num = (rt == TY_INT || rt == TY_FLOAT) && call_returns_nullable_int(c, recv), str = 0;
+  int num = (ty_is_int_or_float(rt)) && call_returns_nullable_int(c, recv), str = 0;
   if (!num) {
     Repr rr = repr_of(c, recv);
     /* (a pointer whose NULL is its nil; any other nil form is left alone) */
@@ -1226,7 +1036,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       int nil_prog, nil_too = nil_responds_static(c, id, qm, argc, argv, &nil_prog);
       /* (a String slot that may hold nil holds it as NULL, as an object's) */
       int nil_str = ans >= 0 && !g_rto_nil_obj && recv >= 0 && nil_prog &&
-                    (rt == TY_STRING || rt == TY_STRBUF) && repr_of(c, recv).may_nil;
+                    (ty_is_string(rt)) && repr_of(c, recv).may_nil;
       if (ans >= 0 && (g_rto_nil_obj || nil_str)) {
         /* (nil's answer is the include_all, read after the receiver) */
         if (nil_too == 2) {
@@ -1248,7 +1058,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       }
       /* the answer is the slot kind's; a nullable Integer or Float whose
          nil flag is set is nil, which answers its own, smaller surface */
-      if (ans >= 0 && recv >= 0 && (rt == TY_INT || rt == TY_FLOAT) &&
+      if (ans >= 0 && recv >= 0 && (ty_is_int_or_float(rt)) &&
           call_returns_nullable_int(c, recv)) {
         char ref[24];
         buf_puts(b, "({ "); emit_sentinel_bind(c, rt, recv, ref, sizeof ref, b);
@@ -1345,7 +1155,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         int cv = -1;
         /* a public top-level def is Object's public method: every value a boxed receiver may hold
            answers it (no class of the program has one of the name) */
-        if ((rt == TY_POLY || rt == TY_UNKNOWN) && !any_class_responds(c, qm) &&
+        if ((ty_is_untyped(rt)) && !any_class_responds(c, qm) &&
                  cplan_top_def_vis(c, id, qm) == SP_VIS_PUBLIC) {
           int boxed = repr_of(c, id).kind == RK_BOXED;
           buf_puts(b, boxed ? "sp_box_bool(((void)(" : "(((void)(");
@@ -1356,7 +1166,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           return 1;
         }
         else if ((rt == TY_CLASS && class_value_arms(c, id, qm, &cvl, &cv)) ||
-                 ((rt == TY_POLY || rt == TY_UNKNOWN) && !any_class_responds(c, qm))) {
+                 ((ty_is_untyped(rt)) && !any_class_responds(c, qm))) {
           /* a nil the poly value holds answers by the program's NilClass
              (Object, Kernel) where it defines, undefines or hides the name */
           int nil_prog = 0, nil_ans = rt == TY_CLASS ? 0 : nil_responds_static(c, id, qm, argc, argv, &nil_prog);
@@ -1370,7 +1180,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           /* (a boxed value's classes that all answer no leave it the builtin's answer, as with none) */
           if (cls_arm && rt != TY_CLASS && !class_value_arms_yes(&cvl)) cplan_presence_list_free(&cvl), cls_arm = 0;
           int tv = cls_arm || nil_arm ? ++g_tmp : 0;
-          if (!tv && argc == 1 && (rt == TY_POLY || rt == TY_UNKNOWN) &&
+          if (!tv && argc == 1 && (ty_is_untyped(rt)) &&
               emit_boxed_responds_builtin_absent(c, recv, qm, b)) return 1;
           if (tv) {
             buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b); buf_puts(b, "; ");
@@ -1390,7 +1200,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           if (cls_arm) cplan_presence_list_free(&cvl);
           return 1;
         }
-        else if ((rt == TY_POLY || rt == TY_UNKNOWN) && any_class_responds(c, qm)) {
+        else if ((ty_is_untyped(rt)) && any_class_responds(c, qm)) {
           /* poly receiver + a user protocol method (some user class defines qm):
              the analyze probe answers "SOME union member responds", which
              mis-decides per value -- a String member of String|UserClass would
@@ -1817,7 +1627,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       if (rk0 != NK_ConstantReadNode && rk0 != NK_ConstantPathNode && rk0 != NK_SelfNode &&
           (rt0 == TY_CLASS || rt0 == TY_POLY) && !const_get_resolve(c, CG_NONE, cg_qm, &dflt)) {
         /* each module's answer, by class index; any value constant gives up */
-        int *cks = calloc(c->nclasses > 0 ? c->nclasses : 1, sizeof *cks);
+        int *cks = sp_xcalloc(c->nclasses > 0 ? c->nclasses : 1, sizeof *cks);
         int any = 0, allcls = 1;
         const_get_leaves_begin(c);
         for (int k = 0; k < c->nclasses; k++) {
@@ -2342,7 +2152,7 @@ int attr_assign_slot(Compiler *c, int id, int *cid, int *iv) {
   /* --share-strings: a boxed receiver is dispatched on its class
      (emit_boxed_writer_arms); where one class has the writer, an attr
      writer or a Struct member, the slot is that class's */
-  if ((rt == TY_POLY || rt == TY_UNKNOWN)) {
+  if ((ty_is_untyped(rt))) {
     int wmi, wcls;
     if (boxed_writer_defs(c, id, name, base, &wmi, &wcls) != 1 || wmi >= 0) return 0;
     snprintf(ivn, sizeof ivn, "@%s", base);
@@ -2408,7 +2218,7 @@ int user_assign_handle(Compiler *c, int id) {
      handle the call was given (a safe-navigation link answers nil for a nil
      receiver) */
   TyKind rty = repr_of(c, recv).as_ty;
-  if (rty == TY_POLY || rty == TY_UNKNOWN) {
+  if (ty_is_untyped(rty)) {
     /* ...when user classes have the writer, through a safe-navigation
        link or a plain one: each arm stores the handle the call holds (an
        explicit writer's parameter takes it, or its bytes; an attr writer's
@@ -2479,12 +2289,7 @@ static int subtree_changes_local(const NodeTable *nt, int n, const char *name, i
         (is_string_rebind_mutator(nm) || bop_name_mutates(nm, 0)) && subtree_reads_local(nt, r, name))
       return 1;
   }
-  for (int i = 0; i < nt_num_refs(nt, n); i++)
-    if (subtree_changes_local(nt, nt_ref_at(nt, n, i), name, share)) return 1;
-  for (int i = 0; i < nt_num_arrs(nt, n); i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) if (subtree_changes_local(nt, ids[j], name, share)) return 1;
-  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (subtree_changes_local(nt, _ch, name, share)) return 1; }
   return 0;
 }
 
@@ -2565,7 +2370,7 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
   }
   if (shr) at = TY_STRBUF;
   /* (not a nil, whose C type is void: no temporary holds it) */
-  if (at != TY_UNKNOWN && at != TY_VOID && at != TY_NIL) {
+  if (!ty_is_nil_void_or_unknown(at)) {
     Scope *esc = comp_scope_of(c, id);
     int saved0_arg = argv[0];
     if (esc) {
@@ -2576,7 +2381,7 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
       /* the temporary holds the argument's value, nil included: an
          Integer one that can be nil (`r.x = h[k]&.to_i`) keeps the
          slot's nil, or the setter's -2^63 check reads it as -2^63 */
-      lv->nullable_int = (at == TY_INT || at == TY_FLOAT) && nullable_int_value(c, saved0_arg);
+      lv->nullable_int = (ty_is_int_or_float(at)) && nullable_int_value(c, saved0_arg);
       int rd = nt_new_local_read((NodeTable *)nt, svn);
       comp_grow_node_arrays(c);
       c->nscope[rd] = c->nscope[id];
@@ -3274,7 +3079,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
              slot takes it unboxed, and the assignment's value is still the
              right-hand side, boxed as it came. Stored raw, an sp_RbVal went
              into an sp_int and the C did not compile (#4856). */
-          if (argc >= 1 && _aivt != TY_POLY && _aivt != TY_UNKNOWN &&
+          if (argc >= 1 && !ty_is_untyped(_aivt) &&
               repr_of(c, argv[0]).kind == RK_BOXED) {
             int _tvv = ++g_tmp;
             char _tvn[32]; snprintf(_tvn, sizeof _tvn, "_t%d", _tvv);
@@ -3315,7 +3120,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           /* a value of another C type than the slot (an Integer into a slot
              widened to Bignum) converts into it, through a temp: the
              assignment's value is still the right-hand side as it came */
-          if (argc >= 1 && _aivt != TY_POLY && _aivt != TY_UNKNOWN &&
+          if (argc >= 1 && !ty_is_untyped(_aivt) &&
               !repr_of(c, argv[0]).untyped &&
               !store_fits(c, store_value_kind(c, argv[0]), _aivt)) {
             emit_attr_writer_converted(c, argv[0], _aivt, _atmp, _abase, _am, b);
@@ -3376,7 +3181,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       if (valid > 0) {
         Repr rr = repr_of(c, id);
         TyKind res = repr_call_result_storage(rr.as_ty);
-        int void_res = (res == TY_VOID || res == TY_UNKNOWN);
+        int void_res = (ty_is_unknown_or_void(res));
         /* A literal block at the call site is lowered to one sp_Proc * temp
            shared by every candidate branch (lowering it per-branch would
            emit the proc function once per candidate). */
@@ -3537,7 +3342,7 @@ int boxed_arg_wants_root(Compiler *c, int node) {
   if (t == TY_INT || t == TY_FLOAT || t == TY_BOOL || t == TY_NIL || t == TY_SYMBOL || t == TY_CLASS)
     return 0;
   if (comp_ty_value_obj(c, t) || ty_is_struct_valued(t)) return 1;
-  if ((t == TY_STRING || t == TY_STRBUF)) return 1;
+  if ((ty_is_string(t))) return 1;
   return !((tr.kind == RK_BOXED || needs_root(t)) && !arg_wants_root(c, t, node));
 }
 
@@ -3745,7 +3550,6 @@ static void emit_cv_positional_new_arm(Compiler *c, int id, int ci, int argc, co
   emit_ctor_dyn_arm_body(c, id, ci, initm, np, argc, argv, atmp, rt2, rtid, kw_ctor, 0, b);
 }
 
-const unsigned char *g_poly_new_only = NULL;
 
 /* new and allocate on a Class value, a poly receiver, self's class or a constant */
 int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
@@ -3782,7 +3586,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       emit_class_value_new_kw(c, id, recv, 0, b);
       return 1;
     }
-    int *atmp = calloc((size_t)argc, sizeof(int));
+    int *atmp = sp_xcalloc((size_t)argc, sizeof(int));
     buf_printf(b, "({ sp_Class _t%d = ", kt); emit_expr(c, recv, b); buf_puts(b, "; ");
     int sv_cbt = hoist_ctor_block(c, id, b);
     for (int a = 0; a < argc; a++) {
@@ -3873,7 +3677,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
         for (int mq = 0; mq < nmem; mq++) {
           if (mq) buf_puts(b, ", ");
           TyKind mt = c->classes[ci].ivar_types[mq];
-          buf_puts(b, (mt == TY_POLY || mt == TY_UNKNOWN) ? "sp_box_nil()" : default_value_from_compiler(c, mt));
+          buf_puts(b, (ty_is_untyped(mt)) ? "sp_box_nil()" : default_value_from_compiler(c, mt));
         }
         buf_printf(b, "); %s_t%d=sp_box_obj(_s,%d); } break;", fills.p ? fills.p : "", rt2, ci);
         free(fills.p);
@@ -3991,7 +3795,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       return 1;
     }
     int kt = ++g_tmp, rt2 = ++g_tmp;
-    int *atmp = argc ? calloc(argc, sizeof(int)) : NULL;
+    int *atmp = argc ? sp_xcalloc(argc, sizeof(int)) : NULL;
     buf_printf(b, "({ sp_RbVal _t%d = ", kt); emit_expr(c, recv, b); buf_puts(b, "; ");
     int sv_cbt = hoist_ctor_block(c, id, b);
     for (int a = 0; a < argc; a++) {
@@ -4465,7 +4269,7 @@ static void sg_slot_boxed(Compiler *c, int k, const char *base, Buf *b) {
   int ivi = comp_ivar_index(cls, ivn);
   TyKind t = ivi >= 0 ? cls->ivar_types[ivi] : TY_POLY;
   if (ivi >= 0 && civ_is_oint(c, k, ivi)) buf_printf(b, "sp_box_oint(%s)", ref);
-  else if (t == TY_POLY || t == TY_UNKNOWN) buf_puts(b, ref);
+  else if (ty_is_untyped(t)) buf_puts(b, ref);
   else emit_boxed_text(c, t, ref, b);
 }
 
@@ -4906,14 +4710,14 @@ static int cls_value_row_default(Compiler *c, int id, int recv, const char *name
   const BuiltinOp *op = bop_find(TY_CLASS, name, argc, nt_ref(c->nt, id, "block") >= 0);
   if (!op) return 0;
   TyKind res = bop_native_result(op, TY_CLASS);
-  if (res == TY_UNKNOWN || res == TY_VOID || (slot != TY_POLY && slot != res)) return 0;
+  if (ty_is_unknown_or_void(res) || (slot != TY_POLY && slot != res)) return 0;
   char rt[32];
   snprintf(rt, sizeof rt, "_t%d", tk);
   /* the dispatch holds each argument boxed: the row reads it as the kind it
      had, as its own call would have */
   int slots[4], vws[4], n = 0;
   for (int i = 0; i < argc && i < 4; i++) {
-    if (argt[i] == TY_POLY || argt[i] == TY_UNKNOWN || comp_ntype(c, argv[i]) != TY_POLY) continue;
+    if (ty_is_untyped(argt[i]) || comp_ntype(c, argv[i]) != TY_POLY) continue;
     Buf held; memset(&held, 0, sizeof held);
     emit_expr(c, argv[i], &held);
     Buf ub; memset(&ub, 0, sizeof ub);
@@ -5098,7 +4902,7 @@ static int emit_recv_class_value(Compiler *c, int id, Buf *b, const NodeTable *n
       buf_puts(b, " : "); emit_builtin_class_value(c, "NilClass", b); buf_puts(b, "; })");
       return 1;
     }
-    if ((rt == TY_STRING || rt == TY_STRBUF) && program_has_strsub(c)) {
+    if ((ty_is_string(rt)) && program_has_strsub(c)) {
       buf_puts(b, "sp_poly_class_val(");
       emit_boxed(c, recv, b);
       buf_puts(b, ")");
@@ -5249,7 +5053,7 @@ static int emit_recv_class_value(Compiler *c, int id, Buf *b, const NodeTable *n
       buf_printf(b, " : %d})", _nilcls);
       return 1;
     }
-    if (cn && (rt == TY_INT || rt == TY_FLOAT)) {
+    if (cn && (ty_is_int_or_float(rt))) {
       /* a nullable Integer / Float slot (a nil-returning <=>, a missing key)
          reports NilClass when it holds nil, matching how p prints it; a plain
          one is never nil */
@@ -6012,7 +5816,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           }
         }
         if (simple9) {
-          TyKind slot9 = is_scalar_ret(uret9) && uret9 != TY_VOID && uret9 != TY_UNKNOWN
+          TyKind slot9 = is_scalar_ret(uret9) && !ty_is_unknown_or_void(uret9)
                          ? uret9 : (ty_is_object(uret9) ? uret9 : TY_POLY);
           slot9 = repr_call_result_storage(slot9);
           /* a class answering by its `class << self` accessor answers boxed,
@@ -6741,18 +6545,18 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           Repr wr = repr_of(c, id);
           TyKind want = wr.as_ty;
           const char *dc = dcb.p ? dcb.p : "";
-          if (method_is_void(&c->scopes[defmi]) && want != TY_VOID && want != TY_UNKNOWN && !comp_value_dropped(c, id)) {
+          if (method_is_void(&c->scopes[defmi]) && !ty_is_unknown_or_void(want) && !comp_value_dropped(c, id)) {
             /* the one implementation answers nothing (a raise-only body): the
                call runs for its effect and reads as nil in the slot the
                inference gave it (#8645) */
             buf_printf(b, "((void)(%s), %s)", dc,
                        wr.kind == RK_BOXED ? "sp_box_nil()" : nil_value(want) ? nil_value(want) : default_value_from_compiler(c, want));
           }
-          else if (wr.kind == RK_BOXED && cret != TY_POLY && cret != TY_UNKNOWN &&
-              cret != TY_VOID && cret != TY_NIL)
+          else if (wr.kind == RK_BOXED && !ty_is_untyped(cret) &&
+              !ty_is_nil_or_void(cret))
             emit_boxed_ret_call(c, &c->scopes[defmi], dc, b);
           else if (cret == TY_POLY && wr.kind != RK_BOXED && want != TY_UNKNOWN &&
-                   is_scalar_ret(want) && want != TY_VOID && want != TY_NIL)
+                   is_scalar_ret(want) && !ty_is_nil_or_void(want))
             emit_unbox_text(c, want, dc, b);
           else buf_puts(b, dc);
           free(dcb.p);
@@ -6768,7 +6572,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             if (kr != unified) { unified = TY_POLY; break; }
           }
           /* arms that all answer nothing: nil, boxed */
-          if (unified == TY_VOID || unified == TY_UNKNOWN || unified == TY_NIL) unified = TY_POLY;
+          if (ty_is_nil_void_or_unknown(unified)) unified = TY_POLY;
           unified = repr_call_result_storage(unified);
           int rtmp = ++g_tmp;
           /* an arm that can answer nil makes the switch an sp_oint, the
@@ -6897,7 +6701,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   if (argc == 0 && (recv < 0 ? is_class_name_name(name) :
       (is_name_reader(name) &&
        nt_kind(nt, recv) == NK_SelfNode &&
-       !nt_int(nt, recv, "sclass_value", 0)))) {   /* a singleton class's is its own */
+       !nt_pass_flag(nt, recv, NT_PF_SCLASS_VALUE)))) {   /* a singleton class's is its own */
     Scope *encl = comp_scope_of(c, id);
     if (encl && encl->is_cmethod && encl->class_id >= 0 &&
         call_target(c, id, encl->class_id, name, CT_CMETHOD, NULL) < 0) {
@@ -6981,7 +6785,7 @@ static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTa
      site's slot wants one: nil in that slot's type */
   Repr want_repr = repr_of(c, id);
   TyKind want3 = repr_native_call_handle(c, id) ? repr_call_result_storage(want_repr.as_ty) : want_repr.as_ty;
-  int void3 = method_is_void(&c->scopes[mi]) && want3 != TY_VOID && want3 != TY_UNKNOWN && want3 != TY_NIL;
+  int void3 = method_is_void(&c->scopes[mi]) && !ty_is_nil_void_or_unknown(want3);
   if (void3) buf_puts(b, "(");
   Buf call = {0};
   if (top) {
@@ -7403,7 +7207,7 @@ void emit_refl_im_params(Compiler *c, Buf *b) {
       int dup = 0;
       for (int i = 0; i < nseen && !dup; i++) dup = sp_streq(seen[i], qm);
       if (dup) continue;
-      seen = realloc(seen, sizeof(char *) * (size_t)(nseen + 1));
+      seen = sp_xrealloc(seen, sizeof(char *) * (size_t)(nseen + 1));
       seen[nseen++] = qm;
       /* (the dispatcher's row for every class and name of the program: no call's question) */
       mtab_enter(c);

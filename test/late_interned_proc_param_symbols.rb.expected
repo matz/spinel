@@ -1,0 +1,4 @@
+[[:opt, :secret_param], [:opt, :opt_param]]
+true
+true
+true

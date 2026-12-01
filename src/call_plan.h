@@ -730,7 +730,6 @@ int cplan_vis_cell_after(Compiler *c, int id, int k, const LocalVar **g, int *v,
    brings Kernel into it at run time (cplan_class_kernel: KERN_CELL), and whether the class method of scope index
    scope holds an include that writes the cells of several classes by the receiving class, which the method then
    takes (cmethod_takes_self_cls). */
-void cplan_kernel_cell_name(int cls, char out[32]);
 int cplan_kern_site_by_class(Compiler *c, int scope);
 /* elab_class_kernel with the cells: KERN_CELL for a class whose chain lacks Kernel and holds a class or module an
    include of the program may bring Kernel into at run time */
@@ -1542,7 +1541,6 @@ int cplan_string_may_undef(Compiler *c, const char *name);
 void cplan_chain_undef_hold(int on);
 /* Does this call's String arm reach the original builtin before a reopen,
    or after a guard has excluded the undef? */
-int cplan_string_builtin_fallback(Compiler *c, int id, const char *name);
 /* The pre-arm a boxed base String can take at this call. */
 typedef enum { CP_STR_NONE, CP_STR_BUILTIN, CP_STR_UNDEF } PolyStringArm;
 PolyStringArm cplan_poly_string_arm(Compiler *c, int id, const char *name);
@@ -1661,7 +1659,6 @@ PolyPlan cplan_poly_face(Compiler *c, int id);
    pa_resume(frame) drops frames a probe abandoned above it, before the
    switch observes again. */
 int  pa_begin(int id);
-int  pa_current(void);
 void pa_resume(int frame);
 void pa_drop(int frame);     /* a dispatch that declined after opening its frame */
 void pa_flags(unsigned flags);
@@ -1965,7 +1962,6 @@ typedef struct { BareKind kind; int mi; unsigned char vcall, priv, held, own; } 
 enum { BARE_SELF_ANY = -1, BARE_SELF_MAIN = -2, BARE_SELF_CLASS0 = -16 };
 /* the self that is program class k itself, and its class */
 int bare_self_of_class(int k);
-int bare_self_class_side(int self);
 BareArm cplan_bare_arm(Compiler *c, int id, int self);
 /* Does the bare form of call id render self right: by a method of the program's the call's name finds
    (BA_TOP, or BA_CLASS with a method scope), no accessor (the dispatch arms none), no builtin above self's chain
@@ -2086,10 +2082,45 @@ int cplan_scope_runs_on(Compiler *c, int e, int k);
    where it cannot list them (or holds the name), no top-level def of the
    name and no method of the enclosing class's chain answers it. */
 int cplan_bare_kernel(Compiler *c, int id);
-/* Does the owner list the selves of bare call id and answer Kernel's row on
-   none of them (each has a method of the program's, or the raise)? 0 where
-   it cannot list them or holds the name. */
-int cplan_bare_kernel_none(Compiler *c, int id);
+/* What Kernel's function of bare call id's name answers for the code being
+   made (name: the one the emission calls it by, which a view may retarget).
+   The kconv guard of emit_call_kernel_arms asks it; cplan_bare_kernel,
+   cplan_kernel_row and the eval refusal read the walk over the selves alone
+   (kernel_reach, KF_MISS to KF_HELD), which does not depend on the emission:
+     KF_NONE  the enclosing chain of the self the code names (cplan_bare_self_at
+              of iec and emc) owns the name: a method of the program's answers,
+              and Kernel's arms stand down (cplan_kernel_owned)
+     KF_TOP   a top-level def of the name answers
+     KF_MISS  the owner lists the selves and answers Kernel's row on none of
+              them (each has a method of the program's, a builtin or the raise)
+     KF_ALL   the owner answers Kernel's row on every self it lists
+     KF_SOME  on some of them and not on the others (a descendant overrides the
+              name); master lowers the call by the class being emitted
+     KF_HELD  the owner cannot list them, or holds the name (a def that runs
+              late, a class self, a raise no emitter renders): each emitter's own
+              lowering decides
+   A caller switches on the answer. */
+typedef enum { KF_NONE, KF_TOP, KF_MISS, KF_ALL, KF_SOME, KF_HELD } KernelFn;
+KernelFn cplan_kernel_fn(Compiler *c, int id, const char *name, int iec, int emc);
+/* Does the self the code names own receiverless call id (cplan_bare_owned of
+   cplan_bare_self_at), a method of the program's on its chain? That chain sits
+   ABOVE Kernel in the ancestry, so its member wins and Kernel's arm must stand
+   down (`class K; def puts(v); def run = puts(1)` ran Kernel#puts); the
+   top-level table is asked ahead of the arms (emit_call_body's head). The half
+   of cplan_kernel_fn that each Kernel arm asks alone, without the walk over the
+   selves. iec and emc as cplan_bare_self_at; inference asks cplan_kernel_owned_in_tree. */
+int cplan_kernel_owned(Compiler *c, int id, int iec, int emc);
+/* The same question for a reader that has no emission (inference): iec is the block's receiver class the tree gives
+   (ie_class_of), as emission's g_ie_class_id is, so a block an instance_eval runs on another class asks that class's
+   chain, not the lexical one; the class being emitted is not known to it (emc -1). */
+int cplan_kernel_owned_in_tree(Compiler *c, int id);
+/* Does Kernel's conversion `name` (Integer, Float, ...) answer a call whose receiver has type rt: an object of the
+   program whose chain defines no method of the name, or a nil, boxed or untyped receiver where no class of the
+   program and no top-level def defines it (for a send, which reaches private methods: no top-level def does)?
+   Emission (kernel_fn_reaches) and inference (infer_kernel_conv_recv) answer the call by it. */
+int cplan_kernel_conv_reaches(Compiler *c, int id, TyKind rt, const char *name);
+/* ...or does a top-level def of the name (cplan_kernel_fn's KF_NONE or KF_TOP)? */
+int cplan_kernel_shadowed(Compiler *c, int id, const char *name, int iec, int emc);
 /* May an object of the program lack Kernel's function nm, where a self.nm
    whose selves the owner cannot list runs it: an instance of a blank slate
    or of BasicObject itself (the program names it), or of a class whose
@@ -2125,7 +2156,6 @@ int cplan_bare_site(Compiler *c, int id);
 int cplan_bare_settled(Compiler *c, int id, int self);
 /* Does the subtree at id hold a call cplan_missing answers, in a block or
    an operand alike? */
-int cplan_subtree_missing(Compiler *c, int id);
 /* Does any call of the program find no method where it runs
    (cplan_missing)? Asked once, then remembered. */
 int cplan_program_missing(Compiler *c);
@@ -2366,7 +2396,6 @@ int cplan_slot_may_hold(Compiler *c, int k, int cid);
    (a `C.singleton_methods` on a constant, list_cells_shape; *own for the `(false)` form); -1 for any other. The
    survey asks each name it may list the entry a call there would take (cplan_presence_asks), so that
    cplan_list_cells gives its cells. */
-int cplan_list_class(Compiler *c, int id, int *own);
 /* The class self is at node id, as a site of the program's body of code: the class of the class method it is in (that
    method's scope in *cm), or the class whose body holds it where no block rebinds self (an instance_eval or class_eval
    block's self is its receiver, self_class_body); -1 for an instance method, a block the plan cannot prove keeps the
@@ -2388,7 +2417,6 @@ int cplan_self_list_class(Compiler *c, int id, int recv, const char *name, const
    class method). The survey asks each name of these classes (presence_asks), and the emitter lists each. */
 enum { CSL_CMETHOD = 1, CSL_DYN = 2, CSL_SPLICE = 4 };
 /* The CSL_* form of the class method *cm a list is in (0 for a class body or no method). */
-unsigned cplan_self_list_form(Compiler *c, const Scope *cm);
 int cplan_self_list_classes(Compiler *c, int id, int recv, const char *name, int *ks, int *ci, unsigned *form);
 /* The cells that answer whether list id lists method `name` of cls on side (CT_CMETHOD for a class-side list,
    CT_OWN for its own versions), or a method_defined? kin there finds it: the cells cplan_cmethod_presence
@@ -2591,5 +2619,40 @@ int cplan_reopen_runs_builtin(Compiler *c, int id, int mi);
    at the program's top level (not in a method body, a block or a lambda
    run later)? */
 int cplan_runs_before_def_node(Compiler *c, int id, int dn);
+
+/* Visibility decision helpers owned by call_plan (formerly in codegen_call.c). */
+int method_vis_for_caller(Compiler *c, int id, int vcid, const char *vnm);
+int cplan_builtin_reopen_vis_class(Compiler *c, int id, TyKind rt, const char *name);
+
+typedef enum {
+  CVR_NONE = 0,
+  CVR_INSTANCE, /* refuse instance or top-level main call: vis, vcid, at_main */
+  CVR_CMETHOD,  /* refuse class-method call: vis, vcid */
+} CplanVisRefusalKind;
+
+typedef struct {
+  CplanVisRefusalKind kind;
+  int         vis;
+  int         vcid;
+  int         at_main;
+  int         stamped;
+  int         plain;
+  int         vrecv;
+  int         try_object_reopen;
+  TyKind      vrt;
+  const char *vnm;
+} CplanVisRefusal;
+
+/* Phase 1 of call visibility refusal decision: checks call eligibility,
+   resolves receiver visibility class, handles self class-body calls, and
+   sets out->try_object_reopen when Object-reopening refusal applies.
+   Returns 1 if the caller should proceed (checking Object-reopening if
+   requested, then calling cplan_vis_refusal_finish), or 0 if out->kind
+   is already final (CVR_NONE or CVR_CMETHOD). */
+int  cplan_vis_refusal_begin(Compiler *c, int id, CplanVisRefusal *out);
+/* Phase 2 of call visibility refusal decision (after Object-reopening did
+   not refuse): fills out->kind (CVR_NONE, CVR_CMETHOD, or CVR_INSTANCE),
+   out->vis, out->vcid, and out->at_main. */
+void cplan_vis_refusal_finish(Compiler *c, int id, CplanVisRefusal *out);
 
 #endif

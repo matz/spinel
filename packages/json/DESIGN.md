@@ -87,8 +87,10 @@ may be any class the Loader makes (`object_class`, `create_additions`).
    `create_additions` all become a single `on_load` callback.
 2. The C parser takes only flags it can act on by itself:
    `max_nesting`, `allow_nan`, `allow_trailing_comma`,
-   `allow_control_characters`, `allow_duplicate_key`, `symbolize_names` and
-   `freeze`. It returns plain Ruby values.
+   `allow_control_characters`, `allow_duplicate_key` and `symbolize_names`.
+   It returns plain Ruby values. (`freeze` is a step of the Loader below:
+   each Hash and Array frozen and each String interned as it is completed,
+   ahead of `on_load`, as the gem's parser builds them.)
 3. If there is an `on_load`, Ruby walks the result innermost-first and replaces
    each value with `on_load.call(value)`. The gem's C parser calls `on_load`
    in the same order, as each value is completed, so the results match:
@@ -181,7 +183,8 @@ Spinel has a few gaps that json.rb and the compiler work around:
 | `json/add/*` (core additions) | **done**, except two: the gem's files ship in `json/add/` (see below). |
 | `json/add/bigdecimal` | **open**: compiling bigdecimal together with json takes over 5 minutes (the same slowdown makes two ruby/json tests time out). |
 | `json/add/ostruct` | **left out**: it reopens OpenStruct, which spinel's built-in OpenStruct doesn't allow. |
-| `freeze: true` | **kept as is**: accepted and ignored. |
+| `freeze: true` | **done**: a Loader step (see parsing above). |
+| `JSON::Fragment`, `JSON::Parser::Config`, `JSON.state` / `.parser` / `.generator` | **done** (json 2.10's API; the accessors answer the package's own classes, not `JSON::Ext`'s). |
 | non-UTF-8 input (UTF-16/32) | **deferred**: spinel's `String#encode` knows UTF-8, ASCII-8BIT and US-ASCII only. |
 | `JSON::GenericObject`, OpenStruct subclasses | **left out**: spinel's OpenStruct is built in and can't be subclassed. |
 | speed of the options walk (Ruby compiled to C) | **to measure** once the feature set is close to parity. |
@@ -197,12 +200,11 @@ the other 154 count.
 
 | | PASS | FAIL | ERROR | REJECT | HARNESS-SKEW |
 |---|---|---|---|---|---|
-| master (9a7ce9675) | 12 | 11 | 35 | 96 | 19 |
-| this package | **73** | 16 | 24 | 41 | 19 |
+| master before the package (9a7ce9675) | 12 | 11 | 35 | 96 | 19 |
+| the package (#13108..#13237, 514a84924) | 74 | 15 | 24 | 41 | 19 |
+| with Fragment, Parser::Config, `JSON.state`, `freeze:` | **85** | 14 | 20 | 35 | 19 |
 
-No program that passes on master fails here. (The package's row was taken
-before the last merge of master, which brought the bigdecimal reland and
-no JSON change.)
+No program that passed before fails at a later row.
 
 What is left, by cause:
 
@@ -215,12 +217,12 @@ What is left, by cause:
     subclass's `new` (2), `Integer#chr` with an encoding (1), a C type error
     in generated code (`sp_ofloat` from `sp_float`, 1), "cannot trace" (2),
     a 100-digit Integer without `--int-overflow=promote` (1), a test helper
-    the compiler cannot call (`invalid_object`, 1), and a test
-    method defined through `include` of a module (1).
-- In this package (12): `JSON.state` (8), `JSON::GenericObject`,
-  `JSON::Fragment` and `JSON::Coder::Config` (one each, not provided), and
-  an OpenStruct subclass as object_class (1; see the decisions above).
-- Wrong answers (16 FAIL, plus 3 ERRORs that are assertion failures or
-  messages): mostly error-message text and edge cases of the generator
-  (`test_frozen`, depth errors, subclass `to_s` keys) and the parser
-  (control characters in strings, invalid surrogates, error snippets).
+    the compiler cannot call (`invalid_object`, 1), and `remove_method`
+    outside a class body (1).
+- In this package (2): `JSON::GenericObject` and an OpenStruct subclass as
+  object_class (see the decisions above).
+- Wrong answers (14 FAIL, plus 2 ERRORs that are assertion failures or
+  messages): mostly a core subclass's own `#to_json` / `#to_s` (an Array,
+  Hash or String subclass), which the generator does not call, and edge
+  cases: `State#frozen` setters found by reflection, State depth errors,
+  error snippets, invalid surrogates.

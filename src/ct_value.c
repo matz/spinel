@@ -64,7 +64,7 @@ int mv_sym_plain(const char *s) {
   return 1;
 }
 
-void mv_quote(const char *s, MvBuf *b) {
+static void mv_quote(const char *s, MvBuf *b) {
   mvb_puts(b, "\"");
   for (const char *p = s; *p; p++) {
     char e[8];
@@ -196,7 +196,7 @@ int mv_pat_regexp(const char *p, const char *e, MvPat *pt) {
   return 1;
 }
 
-size_t mv_pat_at(const MvPat *pt, const char *s) {
+static size_t mv_pat_at(const MvPat *pt, const char *s) {
   if (pt->lit) return strncmp(s, pt->text, pt->tn) == 0 ? pt->tn : 0;
   size_t n = 0;
   while (s[n] && pt->set[(unsigned char)s[n]]) { n++; if (!pt->plus) break; }

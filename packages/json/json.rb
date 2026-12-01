@@ -114,6 +114,7 @@ module JSON
       @flags = PARSE_DUPLICATES
       @loader = nil
       @decimal = false
+      @freeze = false
       __configure(opts) if opts
     end
 
@@ -126,13 +127,18 @@ module JSON
     end
 
     def parse
-      tree = JSON.__parse(@source, @max_nesting, @flags)
+      __run(@source)
+    end
+
+    # one parse of source with this Parser's options: #parse, and Config#parse
+    # with a source of its own
+    def __run(source) # :nodoc:
+      tree = JSON.__parse(__string(source), @max_nesting, @flags)
       loader = @loader
       return tree if loader.nil?
       if @decimal
         # [tree, floats]: each float is its text, also listed in floats
-        loader.decimals = tree[1]
-        tree = tree[0]
+        return loader.__with_decimals(tree[1]) { loader.walk(tree[0]) }
       end
       loader.walk(tree)
     end
@@ -161,9 +167,11 @@ module JSON
         raise ArgumentError, "options :symbolize_names and :create_additions cannot be  used in conjunction"
       end
       on_load = opts[:on_load]
-      if object_class || array_class || additions || on_load || dc
+      @freeze = opts[:freeze] ? true : false
+      if object_class || array_class || additions || on_load || dc || @freeze
         @loader = Loader.new(object_class, array_class, additions, opts[:match_string], on_load)
         @loader.decimal_class = dc if dc
+        @loader.freeze_values = true if @freeze
       end
     end
 
@@ -195,6 +203,19 @@ module JSON
     def __flag(bit, on)
       @flags = on ? (@flags | bit) : (@flags & ~bit)
     end
+
+    # json 2.10's parser configuration: the options read once, then any
+    # number of sources parsed with them (JSON::Coder's, and ruby/json's
+    # Parser.new(source, opts).parse is Config.new(opts).parse(source)).
+    class Config
+      def initialize(opts = nil)
+        @parser = Parser.new("", opts)
+      end
+
+      def parse(source)
+        @parser.__run(source)
+      end
+    end
   end
 
   # What json's ParserOptions.prepare folds into one on_load proc, as an
@@ -211,12 +232,14 @@ module JSON
 
     def walk(v)
       if v.is_a?(Hash)
-        if @on_load
+        if @on_load || @freeze_values
           # json's parser passes each key through on_load too, ahead of
-          # its value, and builds the object from what comes back
+          # its value, and builds the object from what comes back; with
+          # freeze: true a String key is the interned copy (-key)
           h = {}
           v.each do |k, x|
-            nk = __call_on_load(k)
+            nk = @freeze_values && k.is_a?(String) ? -k : k
+            nk = __call_on_load(nk)
             h[nk] = walk(x)
           end
           v = h
@@ -233,15 +256,23 @@ module JSON
       call(v)
     end
 
-    attr_writer :decimal_class
+    attr_writer :decimal_class, :freeze_values
 
     # the floats' texts the C parser listed, as a set by identity (their
     # object ids, alive for the walk in the parsed tree): a JSON string that
-    # reads like a number is another object and stays a String
-    def decimals=(list)
+    # reads like a number is another object and stays a String. The set is
+    # this parse's for the block, and the one before it comes back after: an
+    # on_load that parses again with the same Config does not take it.
+    def __with_decimals(list) # :nodoc:
       set = {}
       list.each { |d| set[d.object_id] = true }
+      saved = @decimals
       @decimals = set
+      begin
+        yield
+      ensure
+        @decimals = saved
+      end
     end
 
     # json's ParserOptions.prepare order: the additions step sees the
@@ -250,6 +281,16 @@ module JSON
     # object_class, then the program's on_load
     def call(v)
       v = __decimal(v) if @decimal_class && v.is_a?(String)
+      # freeze: true, as json's parser builds each value: Hashes and Arrays
+      # frozen, Strings interned, ahead of the steps below (on_load sees
+      # the frozen value; array_class and object_class build their own)
+      if @freeze_values
+        if v.is_a?(String)
+          v = -v
+        elsif v.is_a?(Hash) || v.is_a?(Array)
+          v.freeze
+        end
+      end
       v = __addition(v) if @additions
       ac = @array_class
       if ac && v.is_a?(Array)
@@ -358,6 +399,35 @@ module JSON
     end
   end
 
+  # The classes json's API names: JSON::Ext's in CRuby, the package's own
+  # here.
+  def self.parser = Parser
+  def self.state = State
+  def self.generator = Ext::Generator
+
+  module Ext # :nodoc:
+    module Generator
+    end
+  end
+
+  # A piece of JSON text written into the document as it is (json 2.10):
+  #   JSON.generate({ count: 3, items: JSON::Fragment.new("[1, 2, 3]") })
+  # The text is not checked.
+  Fragment = Struct.new(:json) do
+    def initialize(json)
+      string = String.try_convert(json)
+      raise TypeError, " no implicit conversion of #{json.class} into String" unless string
+      super(string)
+    end
+
+    # (json's is `to_json(state = nil, *)`; one rest parameter answering a
+    # String is the shape the option-free C walk calls, and to_s keeps the
+    # answer a String where a field read is untyped)
+    def to_json(*)
+      json.to_s
+    end
+  end
+
   def self.create_id
     "json_class"
   end
@@ -398,7 +468,14 @@ module JSON
     end
     st = State.from_state(state)
     out = +""
-    st.__emit(obj, out)
+    # (the State's depth back where it was when the walk raises, as json's
+    # generate_json leaves it)
+    depth = st.depth
+    begin
+      st.__emit(obj, out)
+    ensure
+      st.depth = depth
+    end
     out
   end
 
@@ -562,6 +639,19 @@ module JSON
       elsif obj.is_a?(Integer)
         out << obj.to_s
       elsif obj.is_a?(Float)
+        aj = @as_json
+        if aj && @strict && !@allow_nan && !obj.finite?
+          # json's generate_json_float: a Coder's block answers for NaN and
+          # Infinity; an answer that is the value again is refused below,
+          # and another non-finite Float goes to the block in turn
+          v = aj.call(obj, false)
+          unless v.is_a?(Float) && (v.nan? ? obj.nan? : v == obj)
+            depth = __enter
+            __emit(v, out)
+            @depth = depth - 1
+            return out
+          end
+        end
         out << JSON.__float(obj, @allow_nan ? 1 : 0)
       elsif obj.nil?
         out << "null"
@@ -585,6 +675,9 @@ module JSON
         # Regexp's #to_json called on a known Regexp is the compiler's
         # builtin, which drops the State, so its as_json is walked here
         __emit(obj.as_json, out)
+      elsif obj.is_a?(Fragment)
+        # written as it is, strict or not (json's generate_json_fragment)
+        out << obj.json
       else
         __object(obj, out)
       end
@@ -609,7 +702,8 @@ module JSON
         raise ::JSON::GeneratorError, "#{obj.class} not allowed in JSON" unless aj
         v = aj.call(obj, false)
         unless v.is_a?(Hash) || v.is_a?(Array) || v.is_a?(String) || v.is_a?(Integer) ||
-               v.is_a?(Float) || v.nil? || v == true || v == false || v.is_a?(Symbol)
+               v.is_a?(Float) || v.nil? || v == true || v == false || v.is_a?(Symbol) ||
+               v.is_a?(Fragment)
           raise ::JSON::GeneratorError, "#{v.class} returned by #{aj} not allowed in JSON"
         end
         __emit(v, out)

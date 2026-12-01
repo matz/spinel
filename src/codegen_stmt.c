@@ -1409,7 +1409,7 @@ static const char *nil_for_local(Compiler *c, int node, const LocalVar *lv, TyKi
 int emit_proc_cell_lvalue(Compiler *c, int scope_node, const char *nm, Buf *b) {
   LocalVar *lv = nm ? scope_local(comp_scope_of(c, scope_node), nm) : NULL;
   if (!lv || lv->type != TY_PROC) return 0;
-  int captured = g_cap_struct && g_cap_names && nameset_has(g_cap_names, nm);
+  int captured = cg_is_captured(nm);
   if (!lv->is_cell && !captured) return 0;
   /* Parenthesised deref, which is what gc_wb_cells matches: a bare `*_cell_x`
      is the one cell store shape its `(*X) =` scan does not see, so a Proc went
@@ -5135,13 +5135,13 @@ void emit_assign(Compiler *c, int id, Buf *b, int indent) {
      ordinary `emit_local_ref = value` path below. */
   int laundered_cell = lv && lv->type == TY_PROC;
   if (laundered_cell &&
-      (lv->is_cell || (g_cap_struct && g_cap_names && nameset_has(g_cap_names, nm)))) {
+      (lv->is_cell || (cg_is_captured(nm)))) {
     /* Parenthesised, so gc_wb_cells sees this store: it matches `(*X) =`, and
        the bare `*_cell_x` this used to emit was invisible to it -- the cell is
        hoisted to scope entry, so it is old by the time a Proc is stored into
        it, and the young Proc was on no remembered set. A minor mark does not
        walk the old list, so it was swept while live. */
-    if (g_cap_struct && g_cap_names && nameset_has(g_cap_names, nm))
+    if (cg_is_captured(nm))
       buf_printf(b, "(*((%s *)_cap)->c_%s)", g_cap_struct, nm);
     else
       buf_printf(b, "(*_cell_%s)", nm);
@@ -6107,7 +6107,7 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
      on a captured String, Array, Rational or Complex emitted sp_int_add over
      pointers. */
   int celled = (lv && lv->is_cell) ||
-               (g_cap_struct && g_cap_names && nameset_has(g_cap_names, nm));
+               (cg_is_captured(nm));
   /* the rhs can reassign the local: directly, or through a closure over it */
   int cap = t != TY_UNKNOWN && t != TY_PROC &&
             (subtree_writes_var(c, v, nm, VW_LOCAL) || (celled && subtree_has_side_effect(c, v)));
@@ -24927,7 +24927,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
   if (k == NK_LocalVariableOperatorWriteNode) {
     const char *nm = nt_str(nt, id, "name");
     LocalVar *lv = nm ? scope_local(comp_scope_of(c, id), nm) : NULL;
-    int celled = (lv && lv->is_cell) || (g_cap_struct && g_cap_names && nm && nameset_has(g_cap_names, nm));
+    int celled = (lv && lv->is_cell) || (cg_is_captured(nm));
     if (celled) {
       /* Inside a proc/lambda body the cell op-write must still return the
          POST-assignment value (`->{ n += 1 }.call` is `n+1`, not the stale
@@ -27378,7 +27378,7 @@ static int iow_recv_needs_root(Compiler *c, int id, int recv, Repr rr, int fold)
   HolderRef h;
   return !holder_of_node(c, recv, &h) || h.r.as_ty != rr.as_ty || h.r.cell != RC_NONE ||
          substituted_local_node(c->nt, recv) >= 0 ||
-         (g_cap_struct && g_cap_names && nameset_has(g_cap_names, h.name));
+         (cg_is_captured(h.name));
 }
 
 static void iow_emit_recv(Compiler *c, int recv, Buf *b) {

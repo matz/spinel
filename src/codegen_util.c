@@ -2348,7 +2348,7 @@ void emit_scope_local_ref(Compiler *c, Scope *s, const char *name, Buf *b) {
      here is one the body pushed, such as a default argument's binding of
      the callee's parameter (`text v.to_s` in a block that captured an
      outer `obj`, where text's default is `obj.length`, #9263) */
-  if (g_cap_struct && g_cap_names && rn == name && nameset_has(g_cap_names, name)) {
+  if (rn == name && cg_is_captured(name)) {
     /* A TY_PROC capture is stored as (sp_int)(uintptr_t)sp_Proc* in the cell.
        Cast it back to sp_Proc* so call sites work. A heap-object cell is a real
        typed pointer, so its deref is already the right lvalue (no cast). */
@@ -2377,7 +2377,7 @@ void emit_yblk_ref(Buf *b) {
      has one, else the synthetic __yblk__. */
   const char *nm =
       (g_lowered_blk_name && g_lowered_blk_name[0]) ? g_lowered_blk_name : "__yblk__";
-  if (g_cap_struct && g_cap_names && nameset_has(g_cap_names, nm)) {
+  if (cg_is_captured(nm)) {
     buf_printf(b, "(sp_Proc *)(uintptr_t)(*(((%s *)_cap)->c_%s))", g_cap_struct, nm);
   }
   /* A yield inside a lifted Thread/Fiber body reaches the forwarded block
@@ -2562,7 +2562,7 @@ static void emit_fresh_cell(Compiler *c, LocalVar *lv, const char *cellv, Buf *b
 }
 /* Which C expression names a scope's cell variable from here. */
 static const char *cell_var_name(const char *rn, char *buf, size_t cap) {
-  if (g_cap_struct && g_cap_names && nameset_has(g_cap_names, rn))
+  if (cg_is_captured(rn))
     snprintf(buf, cap, "((%s *)_cap)->c_%s", g_cap_struct, rn);
   else
     snprintf(buf, cap, "_cell_%s", rn);
@@ -2580,7 +2580,7 @@ void emit_param_cell_publish(Compiler *c, int blk, const char *pname, Buf *b, in
   LocalVar *plv = psc ? scope_local(psc, pname) : NULL;
   if (!plv || !plv->is_cell) return;
   const char *prn = rename_local(pname);
-  if (g_cap_struct && g_cap_names && nameset_has(g_cap_names, prn)) return;
+  if (cg_is_captured(prn)) return;
   char pcell_buf[160];
   emit_fresh_cell(c, plv, cell_var_name(prn, pcell_buf, sizeof pcell_buf), b, indent);
   emit_indent(b, indent);
@@ -2597,7 +2597,7 @@ void emit_param_cell_fresh(Compiler *c, int blk, const char *pname, Buf *b, int 
   LocalVar *plv = psc ? scope_local(psc, pname) : NULL;
   if (!plv || !plv->is_cell) return;
   const char *prn = rename_local(pname);
-  if (g_cap_struct && g_cap_names && nameset_has(g_cap_names, prn)) return;
+  if (cg_is_captured(prn)) return;
   char pcell_buf[160];
   emit_fresh_cell(c, plv, cell_var_name(prn, pcell_buf, sizeof pcell_buf), b, indent);
 }
@@ -2632,7 +2632,7 @@ void emit_block_locals_reset(Compiler *c, int blk, Buf *b, int indent) {
         /* Inlined inside a real proc function the cell is reachable only
            through the capture struct, and the slot is not this frame's at
            all -- there the capture fill is still the only publish. */
-        if (!(g_cap_struct && g_cap_names && nameset_has(g_cap_names, prn))) {
+        if (!(cg_is_captured(prn))) {
           /* A fresh cell first, as a captured block-local gets below: the
              parameter is bound anew by every iteration too, and one shared
              cell had every proc a `&blk` callee stored answer the last

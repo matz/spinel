@@ -363,7 +363,7 @@ build/csrc:
 # them all. The rules below for spinel_parse.c, rbs_map.c and
 # re_lit_check.c carry it too.
 build/csrc/%.o: src/%.c $(SPINEL_HDRS) | build/csrc
-	$(CC) $(CFLAGS) -Werror=return-type -Werror=implicit-function-declaration -Isrc -Ibuild/csrc -c $< -o $@
+	$(CC) $(CFLAGS) -Werror=return-type -Werror=implicit-function-declaration -Isrc -Ibuild/csrc -I$(PRISM_INC) -c $< -o $@
 
 # Build revision, embedded in `spinel --version` (and spin's probe records).
 # cmp-guarded so only a HEAD move recompiles main.o, not every build.
@@ -504,7 +504,7 @@ SPINEL_WORK = build/spinel-work
 SPINEL_WORK_OBJ = $(patsubst build/csrc/%.o,build/csrc-work/%.o,$(SPINEL_OBJ))
 build/csrc-work/%.o: src/%.c $(SPINEL_HDRS) | build/csrc
 	@mkdir -p build/csrc-work
-	$(CC) $(CFLAGS) -O1 -DSP_WORK_COUNT -Isrc -Ibuild/csrc -c $< -o $@
+	$(CC) $(CFLAGS) -O1 -DSP_WORK_COUNT -Isrc -Ibuild/csrc -I$(PRISM_INC) -c $< -o $@
 # the generated headers, as for the plain objects above: without the second,
 # `make build/spinel-work` (or `make scale-test`) in a fresh tree compiled
 # codegen_util.c before sp_rt_names.h existed and stopped
@@ -525,7 +525,7 @@ SPINEL_TRACE = build/spinel-trace
 SPINEL_TRACE_OBJ = $(patsubst build/csrc/%.o,build/csrc-trace/%.o,$(SPINEL_OBJ)) build/csrc-trace/emit_trace.o
 build/csrc-trace/%.o: src/%.c $(SPINEL_HDRS) | build/csrc
 	@mkdir -p build/csrc-trace
-	$(CC) $(CFLAGS) -O1 -finstrument-functions -DSP_EMIT_TRACE -Isrc -Ibuild/csrc -c $< -o $@
+	$(CC) $(CFLAGS) -O1 -finstrument-functions -DSP_EMIT_TRACE -Isrc -Ibuild/csrc -I$(PRISM_INC) -c $< -o $@
 build/csrc-trace/main.o: build/csrc/spinel_rev.h
 build/csrc-trace/codegen_util.o: build/csrc/sp_rt_names.h
 build/csrc-trace/analyze_desugar.o build/csrc-trace/codegen_call.o: $(wildcard src/*_method_names.inc)
@@ -576,7 +576,7 @@ SAN_FLAGS = -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined
 SPINEL_SAN_OBJ = $(patsubst build/csrc/%.o,build/csrc-san/%.o,$(SPINEL_OBJ))
 build/csrc-san/%.o: src/%.c $(SPINEL_HDRS) | build/csrc
 	@mkdir -p build/csrc-san
-	$(CC) $(CFLAGS) $(SAN_FLAGS) -Isrc -Ibuild/csrc -c $< -o $@
+	$(CC) $(CFLAGS) $(SAN_FLAGS) -Isrc -Ibuild/csrc -I$(PRISM_INC) -c $< -o $@
 build/csrc-san/main.o: build/csrc/spinel_rev.h
 build/csrc-san/codegen_util.o: build/csrc/sp_rt_names.h
 build/csrc-san/sp_parse_lib.o: src/spinel_parse.c src/prism_eval.c src/sp_snippet.c src/ct_value.h src/pre_const.h src/inline_rbs.c src/rbs_map.h src/node_table.h src/types.h $(PRISM_LIB) | build/csrc

@@ -1590,6 +1590,7 @@ typedef struct {
   int cli_defined_only;
   unsigned char *def_shadowed;
   int ndefs;
+  int allow_rbconfig;   /* RbConfig is builtins/rbconfig.rb's, not the program's own */
 } SpPreFileCtx;
 
 static const SpPreFileCtx *g_flat_pre = NULL;
@@ -1612,6 +1613,7 @@ static int sp_pre_ctx_merge(SpPreFileCtx *dst, const SpPreFileCtx *src) {
     dst->allow_platform = src->allow_platform;
     dst->allow_version = src->allow_version;
     dst->allow_object = src->allow_object;
+    dst->allow_rbconfig = src->allow_rbconfig;
     dst->has_remove_const = src->has_remove_const;
     dst->core_ops_reopened = src->core_ops_reopened;
     dst->cli_defined_only = 0;
@@ -1628,6 +1630,7 @@ static int sp_pre_ctx_merge(SpPreFileCtx *dst, const SpPreFileCtx *src) {
   if (!src->allow_platform && dst->allow_platform) { dst->allow_platform = 0; tightened = 1; }
   if (!src->allow_version && dst->allow_version) { dst->allow_version = 0; tightened = 1; }
   if (!src->allow_object && dst->allow_object) { dst->allow_object = 0; tightened = 1; }
+  if (!src->allow_rbconfig && dst->allow_rbconfig) { dst->allow_rbconfig = 0; tightened = 1; }
   if (src->has_remove_const && !dst->has_remove_const) { dst->has_remove_const = 1; tightened = 1; }
   if (src->core_ops_reopened && !dst->core_ops_reopened) { dst->core_ops_reopened = 1; tightened = 1; }
   for (int i = 0; i < dst->ndefs && i < src->ndefs; i++)
@@ -1797,6 +1800,26 @@ static int sp_pre_pev_node(PevCtx *ev, pm_node_t *node, Mv *out) {
   return 0;
 }
 
+/* Is `node` `RbConfig::CONFIG` (`::RbConfig::CONFIG` too; the bare RbConfig
+   only where a bare constant is Object's, allow_bare), the build
+   configuration builtins/rbconfig.rb gives a program that defines none? */
+static int sp_pre_pm_is_rbconfig_config(const pm_parser_t *p, const pm_node_t *node, int allow_bare) {
+  if (!node || PM_NODE_TYPE(node) != PM_CONSTANT_PATH_NODE) return 0;
+  const pm_constant_path_node_t *cp = (const pm_constant_path_node_t *)node;
+  const pm_constant_t *cn = pm_constant_pool_id_to_constant(&p->constant_pool, cp->name);
+  if (!cp->parent || cn->length != 6 || memcmp(cn->start, "CONFIG", 6) != 0) return 0;
+  pm_constant_id_t pid;
+  if (PM_NODE_TYPE(cp->parent) == PM_CONSTANT_READ_NODE) {
+    if (!allow_bare) return 0;
+    pid = ((const pm_constant_read_node_t *)cp->parent)->name;
+  }
+  else if (PM_NODE_TYPE(cp->parent) == PM_CONSTANT_PATH_NODE && !((const pm_constant_path_node_t *)cp->parent)->parent)
+    pid = ((const pm_constant_path_node_t *)cp->parent)->name;
+  else return 0;
+  const pm_constant_t *pn = pm_constant_pool_id_to_constant(&p->constant_pool, pid);
+  return pn->length == 8 && memcmp(pn->start, "RbConfig", 8) == 0;
+}
+
 static int sp_pre_pev_call(PevCtx *ev, pm_call_node_t *c, Mv *out) {
   SpPrePev *st = ev->user;
   if (c->block || !c->receiver || st->ctx->core_ops_reopened) return 0;
@@ -1808,6 +1831,30 @@ static int sp_pre_pev_call(PevCtx *ev, pm_call_node_t *c, Mv *out) {
   op[nm->length] = '\0';
   size_t ac = c->arguments ? c->arguments->arguments.size : 0;
   pm_node_t **av = c->arguments ? c->arguments->arguments.nodes : NULL;
+  /* RbConfig::CONFIG["host_os"]: the target's, when RbConfig is the builtin's */
+  if (!snav && ac == 1 && st->ctx->allow_rbconfig && strcmp(op, "[]") == 0 && PM_NODE_TYPE(av[0]) == PM_STRING_NODE &&
+      sp_pre_pm_is_rbconfig_config(st->p, c->receiver, st->allow_bare)) {
+    const pm_string_t *u = &((const pm_string_node_t *)av[0])->unescaped;
+    const char *v = sp_pre_rbconfig_value((const char *)pm_string_source(u), pm_string_length(u));
+    if (!v) return 0;
+    st->used_const = 1;
+    SpPreVal pv = { .kind = SP_PRE_STR, .s = v, .slen = strlen(v) };
+    *out = sp_pre_to_mv(&pv);
+    return 1;
+  }
+  /* `RUBY_PLATFORM =~ /mswin|mingw/`, `!~`, `match?`, the regexp on either side */
+  if (!snav && ac == 1 && (strcmp(op, "=~") == 0 || strcmp(op, "!~") == 0 || strcmp(op, "match?") == 0)) {
+    const pm_node_t *re = PM_NODE_TYPE(av[0]) == PM_REGULAR_EXPRESSION_NODE ? av[0]
+                        : PM_NODE_TYPE(c->receiver) == PM_REGULAR_EXPRESSION_NODE ? c->receiver : NULL;
+    if (!re) return 0;
+    Mv sm; SpPreVal sv, res;
+    if (!pev_eval(ev, re == av[0] ? c->receiver : av[0], &sm) || !sp_pre_from_mv(&sm, &sv)) return 0;
+    const pm_string_t *u = &((const pm_regular_expression_node_t *)re)->unescaped;
+    if (!sp_pre_eval_regexp_match(&sv, (const char *)pm_string_source(u), pm_string_length(u),
+                                  PM_NODE_FLAG_P(re, PM_REGULAR_EXPRESSION_FLAGS_IGNORE_CASE) != 0, op, &res)) return 0;
+    *out = sp_pre_to_mv(&res);
+    return 1;
+  }
   if (!snav && st->ctx->allow_object && strcmp(op, "const_defined?") == 0 && ac == 1) {
     const char *rn = NULL; size_t rl = 0;
     const pm_string_t *arg_s = PM_NODE_TYPE(av[0]) == PM_SYMBOL_NODE ? &((const pm_symbol_node_t *)av[0])->unescaped :
@@ -1872,12 +1919,75 @@ static int sp_pre_pm_truth(const pm_parser_t *p, const pm_node_t *node, const Sp
   return mv_truthy(v) ? 1 : 0;
 }
 
+/* The value the facts fix for `node`, read as sp_pre_pm_truth reads one;
+   0 when none. `*used` says whether a fixed constant decided it. */
+static int sp_pre_pm_value(const pm_parser_t *p, const pm_node_t *node, const SpPreFileCtx *ctx, int allow_bare,
+                           SpPreVal *out, int *used) {
+  if (!node || !ctx) return 0;
+  SpPrePev st = { p, ctx, allow_bare, 0 };
+  PevCtx ev;
+  memset(&ev, 0, sizeof ev);
+  ev.hooks = &sp_pre_pev_hooks;
+  ev.user = &st;
+  ev.borrow_str = 1;
+  ev.pre_mode = 1;
+  Mv v;
+  if (!pev_eval(&ev, (pm_node_t *)node, &v) || !sp_pre_from_mv(&v, out)) return 0;
+  *used = st.used_const;
+  return 1;
+}
+/* A `case` whose predicate the facts fix, with `when` conditions that are
+   regexps of plain alternatives or values the facts fix (`case
+   RbConfig::CONFIG["host_os"] when /mswin|mingw/`): 1 when the branch that
+   runs is decided, `*live` its statements (NULL for an empty one) and
+   `*is_else` whether it is the else, or no when matched. 0 when a condition
+   ahead of the first match is not decided here, or the predicate is not
+   fixed, which leaves the case to run time. */
+static int sp_pre_pm_case_live(const pm_parser_t *p, const pm_case_node_t *n, const SpPreFileCtx *ctx, int allow_bare,
+                               const pm_node_t **live, int *is_else) {
+  if (!n->predicate || !ctx) return 0;
+  int used = 0; SpPreVal pv;
+  if (!sp_pre_pm_value(p, n->predicate, ctx, allow_bare, &pv, &used) || !used) return 0;
+  for (size_t i = 0; i < n->conditions.size; i++) {
+    const pm_when_node_t *w = (const pm_when_node_t *)n->conditions.nodes[i];
+    for (size_t k = 0; k < w->conditions.size; k++) {
+      const pm_node_t *cn = w->conditions.nodes[k];
+      SpPreVal r;
+      if (PM_NODE_TYPE(cn) == PM_REGULAR_EXPRESSION_NODE) {
+        const pm_string_t *u = &((const pm_regular_expression_node_t *)cn)->unescaped;
+        if (!sp_pre_eval_regexp_match(&pv, (const char *)pm_string_source(u), pm_string_length(u),
+                                      PM_NODE_FLAG_P(cn, PM_REGULAR_EXPRESSION_FLAGS_IGNORE_CASE) != 0, "===", &r)) return 0;
+      }
+      else {
+        int cu = 0; SpPreVal cv;
+        if (PM_NODE_TYPE(cn) == PM_SPLAT_NODE || !sp_pre_pm_value(p, cn, ctx, allow_bare, &cv, &cu) ||
+            !sp_pre_eval_binary(&cv, "==", &pv, &r)) return 0;
+      }
+      if (sp_pre_val_truthy(&r)) {
+        *live = (const pm_node_t *)w->statements;
+        *is_else = 0;
+        return 1;
+      }
+    }
+  }
+  *live = n->else_clause ? (const pm_node_t *)n->else_clause->statements : NULL;
+  *is_else = 1;
+  return 1;
+}
+
 /* `pre` is the file's constant-guard facts (sp_pre_pm_truth): an alias in a
    branch a fixed guard rules out (`if RUBY_ENGINE == "jruby"`) never runs,
    so it is not collected, as a dead branch's require is skipped */
 typedef struct { const pm_parser_t *p; const SpPreFileCtx *pre; } SpGaCollect;
 static bool sp_gvar_alias_visit(const pm_node_t *node, void *data) {
   const SpGaCollect *cx = data;
+  if (cx->pre && PM_NODE_TYPE(node) == PM_CASE_NODE) {
+    const pm_node_t *live = NULL; int is_else = 0;
+    if (sp_pre_pm_case_live(cx->p, (const pm_case_node_t *)node, cx->pre, 1, &live, &is_else)) {
+      if (live) pm_visit_node(live, sp_gvar_alias_visit, data);
+      return false;
+    }
+  }
   if (cx->pre && (PM_NODE_TYPE(node) == PM_IF_NODE || PM_NODE_TYPE(node) == PM_UNLESS_NODE)) {
     const pm_node_t *predicate, *body, *other;
     int unless = PM_NODE_TYPE(node) == PM_UNLESS_NODE;
@@ -1948,6 +2058,7 @@ static void sp_pre_scan_note_const(SpPreScan *s, const char *nm, size_t len, int
   else if (len == 13 && memcmp(nm, "RUBY_PLATFORM", 13) == 0) s->ctx->allow_platform = 0;
   else if (len == 12 && memcmp(nm, "RUBY_VERSION", 12) == 0) s->ctx->allow_version = 0;
   else if (!is_class_or_mod && len == 6 && memcmp(nm, "Object", 6) == 0) s->ctx->allow_object = 0;
+  if (len == 8 && memcmp(nm, "RbConfig", 8) == 0) s->ctx->allow_rbconfig = 0;
   int di = sp_pre_define_index(nm, len);
   if (di >= 0 && di < s->ctx->ndefs) {
     if (s->in_cli_def_dead) s->def_guarded[di] = 1;
@@ -2100,6 +2211,8 @@ static bool sp_pre_scan_visit(const pm_node_t *node, void *data) {
       const pm_call_node_t *c = (const pm_call_node_t *)node;
       const char *mn = NULL; size_t ml = 0; int via = 0;
       if (!sp_pre_pm_sent_name(s->p, c, &mn, &ml, &via)) break;
+      if (c->receiver && sp_pre_pm_is_rbconfig_config(s->p, c->receiver, 1) && sp_pre_is_hash_mutator(mn, ml))
+        s->ctx->allow_rbconfig = 0;
       if (ml == 12 && memcmp(mn, "remove_const", 12) == 0) {
         s->ctx->has_remove_const = 1;
       }
@@ -2139,6 +2252,7 @@ static void sp_pre_scan_file(const pm_parser_t *p, const pm_node_t *root,
   out->allow_platform = inherit && inherit->initialized ? inherit->allow_platform : 1;
   out->allow_version = inherit && inherit->initialized ? inherit->allow_version : 1;
   out->allow_object = inherit && inherit->initialized ? inherit->allow_object : 1;
+  out->allow_rbconfig = inherit && inherit->initialized ? inherit->allow_rbconfig : 1;
   out->has_remove_const = inherit && inherit->initialized ? inherit->has_remove_const : 0;
   out->core_ops_reopened = inherit && inherit->initialized ? inherit->core_ops_reopened : 0;
   out->ndefs = nd;
@@ -2301,6 +2415,41 @@ static void sp_pre_emit_cli_defines(int root_id, int after_boot) {
   nt_node_set_arr(out_nt, st, "body", nv, n + nd);
   free(nv);
   free(cids);
+}
+
+/* `case RbConfig::CONFIG["host_os"] when /mswin|mingw/ ... else ... end`
+   whose branch the facts decide (sp_pre_pm_case_live): flattened as the
+   if/unless a fixed guard is (flat_cond), an IfNode whose predicate is the
+   fixed truth, stamped engine_check, with the branch that runs as its
+   statements (the else as its subsequent, under a false predicate) and the
+   others dropped, their local variables noted as a dead branch's. 1 when it
+   was; 0 leaves the case as written. */
+static int flat_case_fixed(int id, pm_case_node_t *n) {
+  const pm_node_t *live = NULL; int is_else = 0;
+  if (g_in_pattern || !g_flat_pre ||
+      !sp_pre_pm_case_live(g_parser, n, g_flat_pre, !g_in_basic_object, &live, &is_else)) return 0;
+  nt_put_kind(out_nt, id, NK_IfNode);
+  int pid = node_counter++;
+  nt_put_kind(out_nt, pid, is_else ? NK_FalseNode : NK_TrueNode);
+  emit_int(pid, "engine_check", 1);
+  if (g_emit_line)
+    emit_int(pid, "node_line", (int)pm_newline_list_line(&g_parser->newline_list, n->predicate->location.start, g_parser->start_line));
+  nt_put_ref(out_nt, id, "predicate", pid);
+  sp_pre_pm_dead_locals(g_parser, n->predicate, id);
+  for (size_t i = 0; i < n->conditions.size; i++) {
+    const pm_when_node_t *w = (const pm_when_node_t *)n->conditions.nodes[i];
+    if (is_else || (const pm_node_t *)w->statements != live) sp_pre_pm_dead_locals(g_parser, (const pm_node_t *)w, id);
+  }
+  if (is_else) {
+    nt_put_ref(out_nt, id, "statements", -1);
+    emit_ref(id, "subsequent", (pm_node_t *)n->else_clause);
+  }
+  else {
+    emit_ref(id, "statements", (pm_node_t *)live);
+    nt_put_ref(out_nt, id, "subsequent", -1);
+    if (n->else_clause) sp_pre_pm_dead_locals(g_parser, (const pm_node_t *)n->else_clause, id);
+  }
+  return 1;
 }
 
 static void flat_cond(int id, pm_node_t *node, int is_unless) {
@@ -3022,6 +3171,7 @@ static int flatten_node(pm_node_t *node) {
   }
   case PM_CASE_NODE: {
     pm_case_node_t *n = (pm_case_node_t *)node;
+    if (flat_case_fixed(id, n)) break;
     N(CaseNode);
     R("predicate", n->predicate);
     A("conditions", &n->conditions);
@@ -4167,6 +4317,16 @@ static bool sp_load_sites_visit(const pm_node_t *node, void *data) {
       w->pre = saved;
       if (n->statements) pm_visit_node((const pm_node_t *)n->statements, sp_load_sites_visit, w);
       return false;
+    }
+    case PM_CASE_NODE: {
+      if (w->pre) {
+        const pm_node_t *live = NULL; int is_else = 0;
+        if (sp_pre_pm_case_live(w->parser, (const pm_case_node_t *)node, w->pre, !w->in_bo, &live, &is_else)) {
+          if (live) pm_visit_node(live, sp_load_sites_visit, w);
+          return false;
+        }
+      }
+      return true;
     }
     case PM_IF_NODE: case PM_UNLESS_NODE: {
       if (w->pre) {
@@ -5685,6 +5845,16 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
       if (in->statements) pm_visit_node((const pm_node_t *)in->statements, sp_names_visit, w);
       return false;
     }
+    case PM_CASE_NODE: {
+      if (w->pre) {
+        const pm_node_t *live = NULL; int is_else = 0;
+        if (sp_pre_pm_case_live(w->p, (const pm_case_node_t *)n, w->pre, !w->in_bo, &live, &is_else)) {
+          if (live) pm_visit_node(live, sp_names_visit, w);
+          return false;
+        }
+      }
+      break;
+    }
     case PM_IF_NODE: case PM_UNLESS_NODE: {
       if (w->pre) {
         int is_unless = PM_NODE_TYPE(n) == PM_UNLESS_NODE;
@@ -6534,6 +6704,20 @@ static bool sp_graph_site_visit(const pm_node_t *node, void *data) {
     if (n->statements) pm_visit_node((const pm_node_t *)n->statements, sp_graph_site_visit, w);
     w->depth--;
     return false;
+  }
+  if (w->pre && PM_NODE_TYPE(node) == PM_CASE_NODE) {
+    const pm_node_t *live = NULL; int is_else = 0;
+    if (sp_pre_pm_case_live(g_parser, (const pm_case_node_t *)node, w->pre, !w->in_bo, &live, &is_else)) {
+      if (w->depth == w->cap) {
+        w->cap = w->cap ? w->cap * 2 : 32;
+        w->stack = realloc(w->stack, sizeof *w->stack * (size_t)w->cap);
+        if (!w->stack) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+      }
+      w->stack[w->depth++] = node;
+      if (live) pm_visit_node(live, sp_graph_site_visit, w);
+      w->depth--;
+      return false;
+    }
   }
   if (w->pre && (PM_NODE_TYPE(node) == PM_IF_NODE || PM_NODE_TYPE(node) == PM_UNLESS_NODE)) {
     int is_unless = PM_NODE_TYPE(node) == PM_UNLESS_NODE;

@@ -3,6 +3,7 @@
 #include "pre_const.h"
 #include "analyze.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
@@ -36,6 +37,88 @@ void sp_pre_set_target_platform(const char *platform) {
 
 int sp_pre_target_platform_known(void) {
   return g_target_platform[0] != '\0' && strstr(g_target_platform, "unknown") == NULL;
+}
+
+/* RbConfig::CONFIG["host_os"] on the target, as builtins/rbconfig.rb derives
+   it from RUBY_PLATFORM, and as lib/win32's overlay names a native Windows
+   build's; NULL when the target is not known. */
+const char *sp_pre_target_host_os(void) {
+  if (!sp_pre_target_platform_known()) return NULL;
+  if (strstr(g_target_platform, "darwin")) return "darwin";
+  if (strstr(g_target_platform, "linux")) return "linux";
+  if (strstr(g_target_platform, "mingw")) return "mingw32";
+  const char *dash = strrchr(g_target_platform, '-');
+  return dash ? dash + 1 : g_target_platform;
+}
+
+/* The value RbConfig::CONFIG fixes for `key` on the target: the OS names.
+   NULL for a key not fixed here. */
+const char *sp_pre_rbconfig_value(const char *key, size_t len) {
+  if (pre_name_eq(key, len, "host_os") || pre_name_eq(key, len, "target_os") || pre_name_eq(key, len, "build_os"))
+    return sp_pre_target_host_os();
+  return NULL;
+}
+
+/* A method of a Hash that changes it, as `RbConfig::CONFIG["host_os"] =
+   "mingw32"` does: a writer or a bang method, or one of the named ones. */
+int sp_pre_is_hash_mutator(const char *name, size_t len) {
+  if (!name || !len) return 0;
+  if (name[len - 1] == '!' || (name[len - 1] == '=' && !pre_name_eq(name, len, "==") &&
+                               !pre_name_eq(name, len, "!=") && !pre_name_eq(name, len, "===")))
+    return 1;
+  static const char *const k_muts[] = { "store", "delete", "delete_if", "clear", "replace", "update",
+                                        "shift", "compare_by_identity", "rehash", "default", NULL };
+  for (int i = 0; k_muts[i]; i++)
+    if (pre_name_eq(name, len, k_muts[i])) return 1;
+  return 0;
+}
+
+/* Is `src` a regexp of plain alternatives, `/mswin|mingw|cygwin/`: words of
+   ASCII letters, digits and underscores joined by `|`, and nothing else of
+   the regexp language? */
+static int pre_regexp_plain_alts(const char *src, size_t len) {
+  if (!src || !len || src[0] == '|' || src[len - 1] == '|') return 0;
+  for (size_t i = 0; i < len; i++) {
+    unsigned char ch = (unsigned char)src[i];
+    if (ch == '|') { if (src[i - 1] == '|') return 0; continue; }
+    if (ch >= 0x80 || !(isalnum(ch) || ch == '_')) return 0;
+  }
+  return 1;
+}
+
+static int pre_ch_eq(unsigned char a, unsigned char b, int icase) {
+  return icase ? tolower(a) == tolower(b) : a == b;
+}
+
+/* `str =~ /re/`, `str !~ /re/`, `str.match?(/re/)` or a `when /re/` (op
+   "===") for a String the facts fix and a regexp of plain alternatives: `=~`
+   answers the index of the leftmost match or nil, the others true or false,
+   as CRuby does. 0 when the regexp is more than plain alternatives, or the
+   string is not fixed or not ASCII, which leaves the test to run time. */
+int sp_pre_eval_regexp_match(const SpPreVal *str, const char *src, size_t len,
+                             int ignore_case, const char *op, SpPreVal *out) {
+  if (!str || !op || !out || str->kind != SP_PRE_STR || !pre_regexp_plain_alts(src, len)) return 0;
+  for (size_t i = 0; i < str->slen; i++) if ((unsigned char)str->s[i] >= 0x80) return 0;
+  long long at = -1;
+  for (size_t i = 0; i < str->slen && at < 0; i++) {
+    for (size_t a = 0; a < len; ) {
+      size_t e = a;
+      while (e < len && src[e] != '|') e++;
+      size_t wl = e - a, k = 0;
+      if (i + wl <= str->slen)
+        while (k < wl && pre_ch_eq((unsigned char)str->s[i + k], (unsigned char)src[a + k], ignore_case)) k++;
+      if (wl && k == wl) { at = (long long)i; break; }
+      a = e + 1;
+    }
+  }
+  if (strcmp(op, "=~") == 0) {
+    if (at >= 0) *out = (SpPreVal){ .kind = SP_PRE_INT, .i = at };
+    else *out = (SpPreVal){ .kind = SP_PRE_NIL };
+  }
+  else if (strcmp(op, "!~") == 0) *out = (SpPreVal){ .kind = SP_PRE_BOOL, .b = at < 0 };
+  else if (strcmp(op, "match?") == 0 || strcmp(op, "===") == 0) *out = (SpPreVal){ .kind = SP_PRE_BOOL, .b = at >= 0 };
+  else return 0;
+  return 1;
 }
 
 static int sp_pre_is_builtin_ruby_const(const char *name, size_t len) {
@@ -205,7 +288,7 @@ int sp_pre_defined_const_fixed(const char *name, size_t len, int has_remove_cons
 int sp_pre_is_folded_op(const char *op) {
   if (!op) return 0;
   static const char *const k_ops[] = {
-    "==", "!=", "<", "<=", ">", ">=", "!", "nil?",
+    "==", "!=", "<", "<=", ">", ">=", "!", "nil?", "=~", "!~", "match?", "===",
     "include?", "start_with?", "end_with?", "empty?", "const_defined?", NULL
   };
   for (int i = 0; k_ops[i]; i++)
@@ -216,7 +299,7 @@ int sp_pre_is_folded_op(const char *op) {
 int sp_pre_is_core_op_owner(const char *name, size_t len) {
   if (!name || !len) return 0;
   static const char *const k_owners[] = {
-    "String", "Integer", "TrueClass", "FalseClass", "NilClass",
+    "String", "Integer", "TrueClass", "FalseClass", "NilClass", "Regexp",
     "Object", "BasicObject", "Kernel", "Comparable", "Module", "Class", NULL
   };
   for (int i = 0; k_owners[i]; i++)

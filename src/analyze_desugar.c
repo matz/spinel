@@ -8344,6 +8344,7 @@ typedef struct {
   int core_ops_reopened;
   int cli_defined_only;
   unsigned char *def_shadowed;
+  int allow_rbconfig;
 } PreNtCtx;
 
 static int pre_nt_is_core_op_owner(const char *nm) {
@@ -8391,6 +8392,18 @@ static int pre_nt_path_rooted(const NodeTable *nt, int id) {
     id = p;
   }
   return 0;
+}
+
+/* Is `id` `RbConfig::CONFIG` (`::RbConfig::CONFIG` too; the bare RbConfig
+   only where a bare constant is Object's), the build configuration
+   builtins/rbconfig.rb gives a program that defines none? */
+static int pre_nt_is_rbconfig_config(NodeTable *nt, int id, int allow_bare) {
+  if (id < 0 || nt_kind(nt, id) != NK_ConstantPathNode || !sp_streq(nt_str(nt, id, "name"), "CONFIG")) return 0;
+  int par = nt_ref(nt, id, "parent");
+  if (par < 0) return 0;
+  NodeKind pk = nt_kind(nt, par);
+  if (pk == NK_ConstantReadNode) return allow_bare && sp_streq(nt_str(nt, par, "name"), "RbConfig");
+  return pk == NK_ConstantPathNode && nt_ref(nt, par, "parent") < 0 && sp_streq(nt_str(nt, par, "name"), "RbConfig");
 }
 
 static const char *pre_nt_const_name(NodeTable *nt, int id, int allow_bare) {
@@ -8480,6 +8493,29 @@ static int pre_nt_eval(NodeTable *nt, int id, const PreNtCtx *ctx, int allow_bar
       int ac = 0; const int *av = call_args(nt, id, &ac);
       int snav = nt_safe_nav(nt, id);
       if (!op || recv < 0) return 0;
+      /* RbConfig::CONFIG["host_os"]: the target's, when RbConfig is the builtin's */
+      if (!snav && ac == 1 && ctx->allow_rbconfig && sp_streq(op, "[]") && nt_kind(nt, av[0]) == NK_StringNode &&
+          pre_nt_is_rbconfig_config(nt, recv, allow_bare)) {
+        const char *key = nt_str(nt, av[0], "content");
+        const char *v = key ? sp_pre_rbconfig_value(key, strlen(key)) : NULL;
+        if (!v) return 0;
+        *used_const = 1;
+        *out = (SpPreVal){ .kind = SP_PRE_STR, .s = v, .slen = strlen(v) };
+        return 1;
+      }
+      /* `RUBY_PLATFORM =~ /mswin|mingw/`, `!~`, `match?`, the regexp on either side */
+      if (!snav && ac == 1 && (sp_streq(op, "=~") || sp_streq(op, "!~") || sp_streq(op, "match?"))) {
+        int re = nt_kind(nt, av[0]) == NK_RegularExpressionNode ? av[0]
+               : nt_kind(nt, recv) == NK_RegularExpressionNode ? recv : -1;
+        if (re < 0) return 0;
+        int rc = 0; SpPreVal sv;
+        if (!pre_nt_eval(nt, re == av[0] ? recv : av[0], ctx, allow_bare, &sv, &rc, depth + 1)) return 0;
+        const char *src = nt_str(nt, re, "unescaped");
+        if (!src || !sp_pre_eval_regexp_match(&sv, src, strlen(src), (nt_int(nt, re, "flags", 0) & NT_RE_IGNORE_CASE) != 0, op, out))
+          return 0;
+        *used_const |= rc;
+        return 1;
+      }
       /* Object.const_defined?(:NAME) for provably fixed constants */
       if (!snav && ctx->allow_object && sp_streq(op, "const_defined?") && ac == 1) {
         const char *rn = pre_nt_const_name(nt, recv, allow_bare);
@@ -8580,6 +8616,7 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
   ctx->allow_platform = sp_pre_target_platform_known();
   ctx->allow_version = 1;
   ctx->allow_object = 1;
+  ctx->allow_rbconfig = 1;
   ctx->has_remove_const = 0;
   ctx->core_ops_reopened = 0;
   ctx->cli_defined_only = 0;
@@ -8593,6 +8630,8 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
       const int *av = call_args(nt, id, &ac);
       const char *nm = call_sent_name(nt, id, &via);
       if (nm && is_remove_const_name(nm)) ctx->has_remove_const = 1;
+      if (nm && sp_pre_is_hash_mutator(nm, strlen(nm)) && pre_nt_is_rbconfig_config(nt, nt_ref(nt, id, "receiver"), 1))
+        ctx->allow_rbconfig = 0;
       if (nm && is_const_set_name(nm)) {
         const char *cn = ac > via ? vis_arg_name(nt, av[via]) : NULL;
         if (cn) {
@@ -8600,6 +8639,7 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
           if (sp_streq(cn, "RUBY_PLATFORM")) ctx->allow_platform = 0;
           if (sp_streq(cn, "RUBY_VERSION")) ctx->allow_version = 0;
           if (sp_streq(cn, "Object")) ctx->allow_object = 0;
+          if (sp_streq(cn, "RbConfig")) ctx->allow_rbconfig = 0;
         }
         for (int i = 0; i < ndefs; i++)
           if (!cn || sp_streq(cn, sp_pre_define_name(i))) ctx->def_shadowed[i] = 1;
@@ -8625,6 +8665,7 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
     else if (sp_streq(wn, "RUBY_PLATFORM")) ctx->allow_platform = 0;
     else if (sp_streq(wn, "RUBY_VERSION")) ctx->allow_version = 0;
     else if (sp_streq(wn, "Object") && !nt_is_class_or_mod_kind(k)) ctx->allow_object = 0;
+    else if (sp_streq(wn, "RbConfig")) ctx->allow_rbconfig = 0;
     else if (ndefs > 0) {
       int di = sp_pre_define_index(wn, strlen(wn));
       if (di >= 0) ctx->def_shadowed[di] = 1;

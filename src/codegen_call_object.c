@@ -12,6 +12,49 @@
 #include "share.h"
 #include <ctype.h>
 
+/* The instance_eval / instance_exec blocks being spliced, innermost last:
+   the block node and the self state around it. A lazy chain built outside
+   a block and fused into it reads the self it was built under
+   (ie_self_outside). own is the scope of the instance_eval call. A block
+   spliced in a class method (ie_flip) moved the method's scope to an
+   instance method of the receiver's class; flip_cm and flip_cls are the
+   scope's own fields, and cls the receiver's class. */
+static struct { CgSelfState outer; int blk, own, sc, flip_cm, flip_cls, cls; } ie_frames[32];
+static int ie_nframes;
+int ie_frame_depth(void) { return ie_nframes; }
+void ie_frame_depth_reset(int d) { ie_nframes = d; }
+static int node_within(const NodeTable *nt, int root, int n) {
+  if (root < 0) return 0;
+  if (root == n) return 1;
+  int ch; for (NtChildIter ci = nt_children(nt, root); nt_child_next(nt, &ci, &ch); ) if (node_within(nt, ch, n)) return 1;
+  return 0;
+}
+/* the frame of the outermost block node is outside of, plus one, or 0; a
+   frame of another scope than node's (a method inlined into the block, or
+   the method around one) is skipped */
+int ie_self_outside(Compiler *c, int node, CgSelfState *out) {
+  int last = -1, own = comp_scope_of(c, node)->idx;
+  for (int i = ie_nframes - 1; i >= 0; i--) {
+    if (ie_frames[i].own != own) continue;
+    if (node_within(c->nt, ie_frames[i].blk, node)) break;
+    last = i;
+  }
+  if (last < 0) return 0;
+  *out = ie_frames[last].outer;
+  return last + 1;
+}
+/* Put the scope a class-method frame moved back to the class method
+   (outside) or to the receiver's class; the first call for a frame records
+   the move (comp_scope_move_begin), and comp_scope_move_unwind ends it. */
+void ie_frame_scope(Compiler *c, int frame, int outside, int *moved) {
+  if (frame <= 0 || ie_frames[frame - 1].sc < 0) return;
+  int f = frame - 1, s = ie_frames[f].sc;
+  if (!*moved) { comp_scope_move_begin(c, s); *moved = 1; }
+  c->scopes[s].is_cmethod = outside ? ie_frames[f].flip_cm : 0;
+  c->scopes[s].class_id = outside ? ie_frames[f].flip_cls : ie_frames[f].cls;
+  comp_touch_scope_shape(c, s);
+}
+
 /* ---- nil out of band: an emitter whose C result is an sp_oint / sp_ofloat
    leaves it bare when the node is one (node_is_oint: the dispatcher's
    consumer takes the oint) and otherwise reads it as the plain scalar through
@@ -884,6 +927,8 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         int iac0 = 0; const int *iav0 = iargs0 >= 0 ? nt_arr(nt, iargs0, "arguments", &iac0) : NULL;
         emit_args_off_self(c, iav0, iac0, g_pre); }
       char selfbuf[320];   /* a class name plus a cast: 64 truncated the longest of them */ snprintf(selfbuf, sizeof selfbuf, "_t%d", tr);
+      int ie_frame = ie_nframes < 32 ? ie_nframes++ : -1;
+      if (ie_frame >= 0) { ie_frames[ie_frame].outer = g_cg.self; ie_frames[ie_frame].blk = blk; ie_frames[ie_frame].own = comp_scope_of(c, id)->idx; ie_frames[ie_frame].sc = -1; }
       const char *saved_self2 = g_self; g_self = selfbuf;
       const char *saved_deref2 = g_self_deref; g_self_deref = self_is_val ? "." : "->";
       int saved_ie = g_ie_class_id; g_ie_class_id = cls_id;
@@ -895,6 +940,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       Scope *ie_sc = comp_scope_of(c, id);
       int ie_flip = ie_sc && ie_sc->is_cmethod;
       int ie_sv_cm = ie_flip ? ie_sc->is_cmethod : 0, ie_sv_cls = ie_flip ? ie_sc->class_id : -1;
+      if (ie_flip && ie_frame >= 0) { ie_frames[ie_frame].sc = (int)(ie_sc - c->scopes); ie_frames[ie_frame].flip_cm = ie_sv_cm; ie_frames[ie_frame].flip_cls = ie_sv_cls; ie_frames[ie_frame].cls = cls_id; }
       if (ie_flip) { comp_scope_move_begin(c, (int)(ie_sc - c->scopes)); { ie_sc->is_cmethod = 0; comp_touch_scope_shape(c, ie_sc->idx); } { ie_sc->class_id = cls_id; comp_touch_scope_shape(c, ie_sc->idx); } }
       /* Bind the block params (interned in the enclosing scope, declared
          there): instance_exec assigns the call-site args; instance_eval
@@ -1094,6 +1140,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       if (ie_flip) { { ie_sc->is_cmethod = ie_sv_cm; comp_touch_scope_shape(c, ie_sc->idx); } { ie_sc->class_id = ie_sv_cls; comp_touch_scope_shape(c, ie_sc->idx); } comp_scope_move_end(); }
       g_self = saved_self2;
       g_self_deref = saved_deref2;
+      if (ie_frame >= 0) ie_nframes = ie_frame;
       /* The call boxed for a forwarded block whose sites answer different
          kinds (ie_fwd_boxed) takes this site's value boxed, a nil block's as
          nil */

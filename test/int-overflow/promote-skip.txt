@@ -19,3 +19,8 @@ test/range_boxed_endpoints.rb
 # one-String mode carries it; a test leaves with that mode as the default.
 test/date_plus_inherited_by_datetime.rb
 test/alias_date_compare_without_coercion.rb
+
+# A fused lazy chain's `first(n)` declares its count as an sp_int and reads
+# a count of a method call as it is; promote boxes the call's Integer, so
+# the C does not build (sp_RbVal into sp_int).
+test/lazy_chain_in_instance_eval_block.rb

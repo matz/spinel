@@ -4604,7 +4604,11 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b);
    emission, and unbound after it) */
 int emit_lazy_pipeline_expr(Compiler *c, int id, Buf *b) {
   int mark = g_n_argov;
+  CgSelfState sv_self = g_cg.self;
+  int sv_moves = comp_scope_move_depth();
   int r = emit_lazy_pipeline_expr_1(c, id, b);
+  g_cg.self = sv_self;
+  comp_scope_move_unwind(sv_moves);
   view_unbind(mark);
   return r;
 }
@@ -4619,7 +4623,15 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
   int recv = nt_ref(nt, id, "receiver");
   /* the chain may be held in a variable (`p = src.lazy.select{}; p.first(n)`);
      resolve the alias to its lazy chain and fuse it inline (#2932) */
+  int recv0 = recv;
   recv = lazy_resolve_chain(c, recv);
+  /* a chain held in a local built outside the instance_eval block this
+     terminal is in reads the self it was built under; the count is the
+     block's own, unless the terminal is outside the block too (ie_self_outside) */
+  CgSelfState ie_in = g_cg.self, ie_out, ie_tout;
+  int ie_sw = recv != recv0 ? ie_self_outside(c, recv, &ie_out) : 0, ie_mv = 0;
+  int ie_cnt = ie_sw && !ie_self_outside(c, id, &ie_tout);
+  if (ie_sw) { g_cg.self = ie_out; ie_frame_scope(c, ie_sw, 1, &ie_mv); }
 
   /* bare `first` is first(1) unwrapped to the single element (#2994) */
   int has_count = is_first, count_node = -1;
@@ -4822,7 +4834,9 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
   if (has_count) {
     tn = ++g_tmp; emit_indent(g_pre, g_indent);
     if (count_node >= 0) {
+      if (ie_cnt) { g_cg.self = ie_in; ie_frame_scope(c, ie_sw, 0, &ie_mv); }
       Buf nb = expr_buf(c, count_node);
+      if (ie_cnt) { g_cg.self = ie_out; ie_frame_scope(c, ie_sw, 1, &ie_mv); }
       buf_printf(g_pre, "sp_int _t%d = %s;\n", tn, nb.p ? nb.p : "0"); free(nb.p);
     }
     else buf_printf(g_pre, "sp_int _t%d = 1;\n", tn);   /* bare first */

@@ -463,7 +463,7 @@ module Reline
   def_single_delegators :core, :readline
   def_single_delegators :core, :completion_case_fold, :completion_case_fold=
   def_single_delegators :core, :completion_quote_character
-  def_instance_delegators self, :readline
+  def readline(*args, &block) = Reline.readline(*args, &block)
   private :readline
 
 
@@ -474,7 +474,7 @@ module Reline
   # Testable in original
   def_single_delegators :core, :get_screen_size
   def_single_delegators :line_editor, :eof?
-  def_instance_delegators self, :eof?
+  def eof?(*args, &block) = Reline.eof?(*args, &block)
   def_single_delegators :line_editor, :delete_text
   def_single_delegator :line_editor, :line, :line_buffer
   def_single_delegator :line_editor, :byte_pointer, :point
@@ -495,7 +495,7 @@ module Reline
   def_single_delegators :core, :dialog_proc
   def_single_delegators :core, :autocompletion, :autocompletion=
 
-  def_instance_delegators self, :readmultiline
+  def readmultiline(*args, &block) = Reline.readmultiline(*args, &block)
   private :readmultiline
 
   def self.encoding_system_needs # :nodoc:

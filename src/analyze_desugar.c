@@ -330,9 +330,19 @@ int desugar_bare_spawn(Compiler *c) {
    call gave. A call with no argument keeps the C path
    (json_to_json_is_builtin), and so does `x&.to_json(st)`, whose arguments
    are not evaluated when x is nil (its State is not continued). */
+/* the json package's own json.rb, as the require path resolves it
+   (<lib>/packages/json/json.rb): a program's file that is also named
+   json.rb is not it */
+static int json_package_main(const char *path) {
+  static const char tail[] = "packages/json/json.rb";
+  size_t pl = path ? strlen(path) : 0, tl = sizeof tail - 1;
+  return pl >= tl && sp_streq(path + pl - tl, tail) && (pl == tl || path[pl - tl - 1] == '/');
+}
+/* json.rb or one of the package's json/add files */
 static int json_package_file(const char *path) {
-  size_t pl = path ? strlen(path) : 0;
-  return (pl >= 12 && sp_streq(path + pl - 12, "json/json.rb")) || (path && strstr(path, "/json/add/"));
+  if (json_package_main(path)) return 1;
+  const char *a = path ? strstr(path, "packages/json/json/add/") : NULL;
+  return a && (a == path || a[-1] == '/');
 }
 /* the core classes a file of the program's (not json's) reopens with a
    #to_json of its own, at most 10 */
@@ -341,8 +351,11 @@ static int json_reopened_core_to_json(const NodeTable *nt, const char **out) {
                                       "TrueClass", "FalseClass", "Symbol", "Regexp", NULL };
   int n = 0;
   NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    /* `class Integer`, or `class ::Integer` (a path with no parent) */
     int cp = nt_ref(nt, k, "constant_path");
-    const char *cn = cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL;
+    NodeKind ck = cp >= 0 ? nt_kind(nt, cp) : NK_ConstantReadNode;
+    int top = cp >= 0 && (ck == NK_ConstantReadNode || (ck == NK_ConstantPathNode && nt_ref(nt, cp, "parent") < 0));
+    const char *cn = top ? nt_str(nt, cp, "name") : NULL;
     if (!cn) continue;
     int ci = -1;
     for (int i = 0; core[i]; i++) if (sp_streq(cn, core[i])) ci = i;
@@ -380,9 +393,7 @@ int desugar_json_state_to_json(Compiler *c) {
     int an = 0, args = nt_ref(nt, id, "arguments");
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
     if (an != 1) continue;
-    const char *path = nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0));
-    size_t pl = path ? strlen(path) : 0;
-    if (pl >= 12 && sp_streq(path + pl - 12, "json/json.rb")) continue;
+    if (json_package_main(nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0)))) continue;
     if (nown < 0) nown = json_reopened_core_to_json(nt, own);
     int arg = av[0];
     int cr = nt_new_node(nt, "ConstantReadNode");
@@ -394,10 +405,12 @@ int desugar_json_state_to_json(Compiler *c) {
       int e = nt_new_node(nt, "ConstantReadNode");
       if (e < 0) break;
       nt_node_set_str(nt, e, "name", own[i]);
+      nt_node_set_int(nt, e, "root_anchored", 1);   /* ::Integer, past a nested Integer */
       els[nel++] = e;
     }
     if (nown > 0) nt_node_set_arr(nt, ow, "elements", els, nel);
     nt_node_set_str(nt, cr, "name", "JSON");
+    nt_node_set_int(nt, cr, "root_anchored", 1);   /* ::JSON, past a nested JSON */
     int na[3] = { recv, ow, arg };
     nt_node_set_arr(nt, nargs, "arguments", na, 3);
     comp_grow_node_arrays(c);
@@ -535,16 +548,28 @@ static int json_parse_core_opts(const NodeTable *nt, int h) {
   return 1;
 }
 /* whether a file of the program's (not json.rb) defines JSON.parse itself:
-   `def self.parse` in `module JSON`, or `def JSON.parse`. Its calls are
+   `def self.parse` in `module JSON`, `def JSON.parse`, or `def parse` in
+   `class << self` there or in `class << JSON`. Its calls are
    that method's, not the package's. */
 static int json_program_defines_parse(Compiler *c, const NodeTable *nt) {
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");
-    int r = nt_ref(nt, d, "receiver");
-    if (!dn || !sp_streq(dn, "parse") || r < 0) continue;
-    const char *path = nt_file_path(nt, (int)nt_int(nt, d, "node_file", 0));
-    size_t pl = path ? strlen(path) : 0;
-    if (pl >= 12 && sp_streq(path + pl - 12, "json/json.rb")) continue;
+    int r = nt_ref(nt, d, "receiver"), at = d;
+    if (!dn || !sp_streq(dn, "parse")) continue;
+    if (json_package_main(nt_file_path(nt, (int)nt_int(nt, d, "node_file", 0)))) continue;
+    if (r < 0) {
+      /* `def parse` in `class << self` inside `module JSON`, or in
+         `class << JSON` */
+      const int *par = comp_parent_map(c);
+      int q = par[d];
+      while (q >= 0 && nt_kind(nt, q) != NK_SingletonClassNode && nt_kind(nt, q) != NK_ModuleNode &&
+             nt_kind(nt, q) != NK_ClassNode && nt_kind(nt, q) != NK_DefNode) q = par[q];
+      if (q < 0 || nt_kind(nt, q) != NK_SingletonClassNode) continue;
+      int ex = nt_ref(nt, q, "expression");
+      if (ex < 0) continue;
+      at = q;   /* `class << X` stands for `def X.parse` below */
+      r = ex;
+    }
     NodeKind rk = nt_kind(nt, r);
     if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) {
       const char *rn = nt_str(nt, r, "name");
@@ -554,7 +579,7 @@ static int json_program_defines_parse(Compiler *c, const NodeTable *nt) {
     if (rk != NK_SelfNode) continue;
     /* the nearest class or module around the def */
     const int *par = comp_parent_map(c);
-    int q = par[d];
+    int q = par[at];
     while (q >= 0 && nt_kind(nt, q) != NK_ModuleNode && nt_kind(nt, q) != NK_ClassNode) q = par[q];
     int cp = q >= 0 && nt_kind(nt, q) == NK_ModuleNode ? nt_ref(nt, q, "constant_path") : -1;
     const char *mn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;

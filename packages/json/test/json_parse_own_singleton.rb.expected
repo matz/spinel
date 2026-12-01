@@ -1,0 +1,3 @@
+{"mine" => "x", "opts" => nil}
+{"mine" => "y", "opts" => {symbolize_names: true}}
+"[1]"

@@ -748,8 +748,7 @@ void arm_texts_flush(ArmText *a, int n, Buf *b) {
     body[i] = arm_text_body(&a[i]);
     if (!body[i]) continue;
     len[i] = strlen(body[i]);
-    unsigned h = 2166136261u;
-    for (size_t q = 0; q < len[i]; q++) h = (h ^ (unsigned char)body[i][q]) * 16777619u;
+    unsigned h = sp_strnhash(body[i], (unsigned)len[i]);
     for (unsigned q = h & (unsigned)(cap - 1);; q = (q + 1) & (unsigned)(cap - 1)) {
       int g = tab[q];
       if (g < 0) { tab[q] = i; break; }

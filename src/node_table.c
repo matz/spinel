@@ -128,8 +128,7 @@ static char *nt_pool_intern(struct NtKeyPool **pp, const char *s, size_t len, in
     free(p->slot); free(p->slen); free(p->hash);
     p->slot = ns; p->slen = nl; p->hash = nh; p->cap = nc;
   }
-  unsigned h = 2166136261u;
-  for (size_t j = 0; j < len; j++) h = (h ^ (unsigned char)s[j]) * 16777619u;
+  unsigned h = sp_strnhash(s, (unsigned)len);
   unsigned mask = (unsigned)(p->cap - 1);
   int idx = (int)(h & mask);
   while (p->slot[idx]) {
@@ -147,8 +146,7 @@ static char *nt_pool_intern(struct NtKeyPool **pp, const char *s, size_t len, in
 
 static int nt_pool_has_ptr(const struct NtKeyPool *p, const char *s, size_t len) {
   if (!p || !s || !p->cap) return 0;
-  unsigned h = 2166136261u;
-  for (size_t j = 0; j < len; j++) h = (h ^ (unsigned char)s[j]) * 16777619u;
+  unsigned h = sp_strnhash(s, (unsigned)len);
   unsigned mask = (unsigned)(p->cap - 1);
   int idx = (int)(h & mask);
   while (p->slot[idx]) {
@@ -254,8 +252,7 @@ static void nt_aux_reset(NodeTable *nt, int lo, int hi) {
    0 for none */
 static unsigned nt_pass_hash(const NodeTable *nt) {
   if (!nt->pass) return 0;
-  unsigned h = 2166136261u;
-  for (const char *q = nt->pass; *q; q++) h = (h ^ (unsigned char)*q) * 16777619u;
+  unsigned h = sp_strhash(nt->pass);
   return h ? h : 1;
 }
 /* One origin's count, in nt->counts: how many nodes the pass has given
@@ -1646,11 +1643,7 @@ int nt_build_scope_at(const NodeTable *nt, int depth) {
   int at = nt->nbuild_scope - 1 - depth;
   return at >= 0 ? nt->build_scope[at] : -1;
 }
-static unsigned slot_hash(const char *s) {
-  unsigned h = 2166136261u;
-  for (; *s; s++) h = (h ^ (unsigned char)*s) * 16777619u;
-  return h;
-}
+static unsigned slot_hash(const char *s) { return sp_strhash(s); }
 static int slot_find(const struct NtSlots *t, const char *name) {
   if (!t || !t->hcap) return -1;
   for (unsigned i = slot_hash(name) & (unsigned)(t->hcap - 1); t->hash[i]; i = (i + 1) & (unsigned)(t->hcap - 1))

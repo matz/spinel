@@ -3188,9 +3188,7 @@ static int a_scope_returns_a_yield(Compiler *c, int mi) {
 typedef struct MpEnt { const char *key; int sc; int *ids; int n, cap; struct MpEnt *next; } MpEnt;
 typedef struct { MpEnt **tab; int nb; } MpIx;
 static unsigned mp_hash(const char *k, int sc) {
-  unsigned h = 2166136261u ^ (unsigned)sc * 2654435761u;
-  for (; *k; k++) { h ^= (unsigned char)*k; h *= 16777619u; }
-  return h;
+  return sp_strhash(k) ^ ((unsigned)sc * 2654435761u);
 }
 static void mp_add(MpIx *ix, const char *k, int sc, int id) {
   if (!ix->tab) { ix->nb = 4096; ix->tab = calloc((size_t)ix->nb, sizeof(MpEnt *)); }
@@ -18617,8 +18615,7 @@ static int narrow_int_table_ivars(Compiler *c, int in_round) {
         for (int li = nivl - 1; li >= 0; li--) {
           const char *nm = nt_str(nt, ivl[li], "name");
           ivl_name[li] = nm;
-          unsigned h = 2166136261u;
-          for (const char *q = nm ? nm : ""; *q; q++) { h ^= (unsigned char)*q; h *= 16777619u; }
+          unsigned h = sp_strhash(nm ? nm : "");
           int b = (int)(h % (unsigned)ivl_buckets);
           ivl_next[li] = ivl_head[b]; ivl_head[b] = li;
         }
@@ -18642,8 +18639,7 @@ static int narrow_int_table_ivars(Compiler *c, int in_round) {
       if (comp_is_reader(cl, bare) || comp_is_writer(cl, bare)) continue;
       if (comp_is_sg_reader(cl, bare) || comp_is_sg_writer(cl, bare)) continue;
       int ok = 1, saw_table = 0;
-      unsigned hb = 2166136261u;
-      for (const char *q = ivn; *q; q++) { hb ^= (unsigned char)*q; hb *= 16777619u; }
+      unsigned hb = sp_strhash(ivn);
       for (int li = ivl_head[hb % (unsigned)ivl_buckets]; li >= 0 && ok; li = ivl_next[li]) {
         if (!ivl_name[li] || !sp_streq(ivl_name[li], ivn)) continue;
         int id = ivl[li];
@@ -23080,8 +23076,7 @@ static void mark_empty_literal_args(Compiler *c) {
   for (int si = 1; si < c->nscopes; si++) {
     Scope *s = &c->scopes[si];
     if (s->class_id < 0 || !s->name) continue;
-    unsigned long h = 5381;
-    for (const char *p = s->name; *p; p++) h = h * 33 + (unsigned char)*p;
+    unsigned h = sp_strhash(s->name);
     for (int probe = (int)(h & (mm_cap - 1));; probe = (probe + 1) & (mm_cap - 1)) {
       if (!mm[probe].nm) { mm[probe].nm = s->name; mm[probe].mi = si; break; }
       if (sp_streq(mm[probe].nm, s->name)) {
@@ -23108,8 +23103,7 @@ static void mark_empty_literal_args(Compiler *c) {
        A string-keyed direct-index wrapper stays with the precise mechanism. */
     int mi = call_target(c, id, -1, nm, CT_TOP, NULL);
     if (mi < 0) {
-      unsigned long h = 5381;
-      for (const char *p = nm; *p; p++) h = h * 33 + (unsigned char)*p;
+      unsigned h = sp_strhash(nm);
       for (int probe = (int)(h & (mm_cap - 1));; probe = (probe + 1) & (mm_cap - 1)) {
         if (!mm[probe].nm) break;
         if (sp_streq(mm[probe].nm, nm)) { mi = mm[probe].mi; break; }
@@ -25125,9 +25119,7 @@ typedef struct {
 } SbMutTab;
 
 static unsigned sb_mut_hash(const char *name, int key) {
-  unsigned h = 2166136261u ^ (unsigned)key;
-  for (const char *p = name; p && *p; p++) { h ^= (unsigned char)*p; h *= 16777619u; }
-  return h;
+  return (name ? sp_strhash(name) : 2166136261u) ^ ((unsigned)key * 2654435761u);
 }
 
 /* `n` bounds the record count: the sweep adds at most one record per call
@@ -26342,9 +26334,7 @@ static SbStoreEnt **sb_store_tab;
 static unsigned sb_store_nb;
 static const NodeTable *sb_store_nt; static int sb_store_count = -1; static int sb_store_valid;
 static unsigned sb_store_hash(const char *nm, Scope *sc) {
-  unsigned h = 2166136261u ^ (unsigned)(uintptr_t)sc;
-  for (; *nm; nm++) { h ^= (unsigned char)*nm; h *= 16777619u; }
-  return h;
+  return sp_strhash(nm) ^ (unsigned)((uintptr_t)sc >> 4);
 }
 static void svc_clear(void);
 static void sb_store_clear(void) {
@@ -30297,7 +30287,7 @@ static int narrow_params_from_arrays(Compiler *c) {
   for (int i = 1; i < c->nscopes; i++) {
     const char *sn = c->scopes[i].name;
     if (!sn) continue;
-    unsigned h = 2166136261u; for (const char *q = sn; *q; q++) { h ^= (unsigned char)*q; h *= 16777619u; }
+    unsigned h = sp_strhash(sn);
     for (unsigned k = h & (unsigned)(nb - 1);; k = (k + 1) & (unsigned)(nb - 1)) {
       if (hs[k] < 0) { hs[k] = i; hv[k] = i; break; }
       if (sp_streq(c->scopes[hs[k]].name, sn)) { hv[k] = -1; break; }
@@ -30309,7 +30299,7 @@ static int narrow_params_from_arrays(Compiler *c) {
     { const char *un = nt_str(nt, u, "name");
       int byname = -1;
       if (un) {
-        unsigned h = 2166136261u; for (const char *q = un; *q; q++) { h ^= (unsigned char)*q; h *= 16777619u; }
+        unsigned h = sp_strhash(un);
         for (unsigned k = h & (unsigned)(nb - 1); hs[k] >= 0; k = (k + 1) & (unsigned)(nb - 1))
           if (sp_streq(c->scopes[hs[k]].name, un)) { byname = hv[k]; break; }
       }
@@ -37761,7 +37751,7 @@ typedef struct { char *name; int *sc; int nsc; int *cls; int ncl; } PdnEnt;
 static PdnEnt *pdn_tab = NULL;
 static int pdn_cap = 0, pdn_used = 0, pdn_nscopes = -1, pdn_nclasses = -1;
 static const Compiler *pdn_owner = NULL;
-static unsigned pdn_hash(const char *s) { unsigned h = 2166136261u; while (*s) { h ^= (unsigned char)*s++; h *= 16777619u; } return h; }
+static unsigned pdn_hash(const char *s) { return sp_strhash(s); }
 static void pdn_reset(void) {
   for (int i = 0; i < pdn_cap; i++) if (pdn_tab[i].name) { free(pdn_tab[i].name); free(pdn_tab[i].sc); free(pdn_tab[i].cls); }
   free(pdn_tab); pdn_tab = NULL; pdn_cap = pdn_used = 0;
@@ -39529,11 +39519,7 @@ static int nn_var(LocalVar *lv) {
   return nn_nvars++;
 }
 
-static unsigned nn_strhash(const char *p) {
-  unsigned h = 2166136261u;
-  for (; *p; p++) { h ^= (unsigned char)*p; h *= 16777619u; }
-  return h;
-}
+static unsigned nn_strhash(const char *p) { return sp_strhash(p); }
 static int nn_ivar(const char *name) {
   if (!name) return -1;
   if (nn_nivars * 2 >= nn_ihcap) {
@@ -42350,16 +42336,14 @@ typedef struct { int stmts; const char *nm; int first; } DUMemo;
 static DUMemo *du_memo; static int du_memo_cap, du_memo_n;
 static int du_first_write(Compiler *c, int stmts, const char *nm) {
   const NodeTable *nt = c->nt;
-  unsigned h = 2166136261u ^ (unsigned)stmts;
-  for (const char *q = nm; *q; q++) { h ^= (unsigned char)*q; h *= 16777619u; }
+  unsigned h = sp_strhash(nm) ^ ((unsigned)stmts * 2654435761u);
   if (du_memo_n * 2 >= du_memo_cap) {
     int ncap = du_memo_cap ? du_memo_cap * 2 : 1024;
     DUMemo *nm2 = calloc((size_t)ncap, sizeof *nm2);
     for (int k = 0; k < ncap; k++) nm2[k].stmts = -1;
     for (int k = 0; k < du_memo_cap; k++) {
       if (du_memo[k].stmts < 0) continue;
-      unsigned h2 = 2166136261u ^ (unsigned)du_memo[k].stmts;
-      for (const char *q = du_memo[k].nm; *q; q++) { h2 ^= (unsigned char)*q; h2 *= 16777619u; }
+      unsigned h2 = sp_strhash(du_memo[k].nm) ^ ((unsigned)du_memo[k].stmts * 2654435761u);
       unsigned j = h2 & (unsigned)(ncap - 1);
       while (nm2[j].stmts >= 0) j = (j + 1) & (unsigned)(ncap - 1);
       nm2[j] = du_memo[k];

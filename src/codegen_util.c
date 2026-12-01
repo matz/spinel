@@ -1105,11 +1105,7 @@ static char **unit_tags; static int unit_tags_n, unit_tags_cap;   /* every tag b
 static int *unit_tag_slot; static int unit_tag_slots;             /* open addressing over it */
 static char **uid_names; static int uid_n, uid_cap;
 
-static unsigned unit_fnv(const char *s) {
-  unsigned h = 2166136261u;
-  for (; *s; s++) h = (h ^ (unsigned char)*s) * 16777619u;
-  return h;
-}
+static unsigned unit_fnv(const char *s) { return sp_strhash(s); }
 static int unit_tag_find(const char *t) {
   if (!unit_tag_slots) return -1;
   for (int i = (int)(unit_fnv(t) & (unsigned)(unit_tag_slots - 1)); unit_tag_slot[i] >= 0; i = (i + 1) & (unit_tag_slots - 1))
@@ -1966,9 +1962,7 @@ int cg_block_owner(Compiler *c, int blk) {
 struct CgMemoEnt { char *key; int tag; int val; CgMemoEnt *next; };
 #define CG_MEMO_BUCKETS 1024
 static unsigned cg_memo_hash(const char *s, int tag) {
-  unsigned h = 2166136261u ^ (unsigned)tag;
-  while (*s) { h ^= (unsigned char)*s++; h *= 16777619u; }
-  return h;
+  return sp_strhash(s) ^ ((unsigned)tag * 2654435761u);
 }
 int cg_memo_get(Compiler *c, CgMemo *m, const char *key, int tag, int *val) {
   /* appended nodes the answers do not depend on (codegen's own to_s calls)
@@ -3131,11 +3125,7 @@ typedef struct {
   KnEnt *e; int n, ecap;
 } KnIdx;
 
-static unsigned kn_hash(const char *s) {
-  unsigned h = 2166136261u;
-  for (; *s; s++) h = (h ^ (unsigned char)*s) * 16777619u;
-  return h;
-}
+static unsigned kn_hash(const char *s) { return sp_strhash(s); }
 
 static int *kn_slot(KnIdx *x, const char *name) {
   unsigned m = (unsigned)x->cap - 1;
@@ -6315,11 +6305,7 @@ static int fzl_find_name(const char *nm, size_t n) {
   return -1;
 }
 
-static unsigned fzl_hash(const char *s, size_t n) {
-  unsigned h = 2166136261u;
-  for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 16777619u; }
-  return h;
-}
+static unsigned fzl_hash(const char *s, size_t n) { return sp_strnhash(s, (unsigned)n); }
 static void fzl_rehash(void) {
   int ns = g_fzl_slots ? g_fzl_slots * 2 : 1024;
   free(g_fzl_slot);
@@ -7373,8 +7359,7 @@ static int mc_find_clash(Compiler *c, int *first, int *later) {
       if (ci->is_builtin_const || !ci->c_name) continue;
       nm = mc_ring_setf(c, "sp_%s_%s", ci->c_name, mc_class_helper((-i - 1) % MC_NHELPERS));
     }
-    unsigned h = 2166136261u;
-    for (const char *q = nm; *q; q++) h = (h ^ (unsigned char)*q) * 16777619u;
+    unsigned h = sp_strhash(nm);
     int j = (int)(h & (unsigned)(cap - 1));
     while (key[j] && strcmp(key[j], nm)) j = (j + 1) & (cap - 1);
     if (!key[j]) { key[j] = strdup(nm); who[j] = i; }
@@ -7532,9 +7517,7 @@ static unsigned g_shadow_gen;
 static unsigned char *g_shadow_tab;
 typedef struct { const char *name; int class_id, is_cm, used, any, d1, multi; } ShadowKey;
 static unsigned shadow_hash(const char *nm, int cls, int cm) {
-  unsigned h = 2166136261u;
-  for (const char *p = nm; *p; p++) h = (h ^ (unsigned char)*p) * 16777619u;
-  return h ^ ((unsigned)cls * 2654435761u) ^ (unsigned)cm;
+  return sp_strhash(nm) ^ ((unsigned)cls * 2654435761u) ^ (unsigned)cm;
 }
 static int scope_is_shadowed_scan(Compiler *c, int s);
 /* raw: by the class and the kind the scope has now, which is what the

@@ -10031,12 +10031,9 @@ static int rebound_walk(Compiler *c, int x, int after, int bound) {
       /* a value built of reads reads each where it is written: `m(*[x, 2],
          k: (x = 3))` spread the Array built after the keyword ran */
       if (x < 0) return 0;
-      for (int i = 0; i < nt_num_refs(nt, x); i++)
-        if (rebound_walk(c, nt_ref_at(nt, x, i), after, bound)) return 1;
-      for (int i = 0; i < nt_num_arrs(nt, x); i++) {
-        int n = 0; const int *ids = nt_arr_at(nt, x, i, &n);
-        for (int j = 0; j < n; j++) if (rebound_walk(c, ids[j], after, bound)) return 1;
-      }
+      int ch;
+      for (NtChildIter ci = nt_children(nt, x); nt_child_next(nt, &ci, &ch); )
+        if (rebound_walk(c, ch, after, bound)) return 1;
       return 0;
     }
   }
@@ -10188,14 +10185,12 @@ static int default_rebound_by(Compiler *c, int d, int after) {
     case NK_InstanceVariableReadNode: case NK_GlobalVariableReadNode:
     case NK_ClassVariableReadNode:
       return read_rebound_by(c, d, after);
-    default:
-      for (int i = 0; i < nt_num_refs(nt, d); i++)
-        if (default_rebound_by(c, nt_ref_at(nt, d, i), after)) return 1;
-      for (int i = 0; i < nt_num_arrs(nt, d); i++) {
-        int n = 0; const int *ids = nt_arr_at(nt, d, i, &n);
-        for (int j = 0; j < n; j++) if (default_rebound_by(c, ids[j], after)) return 1;
-      }
+    default: {
+      int ch;
+      for (NtChildIter ci = nt_children(nt, d); nt_child_next(nt, &ci, &ch); )
+        if (default_rebound_by(c, ch, after)) return 1;
       return 0;
+    }
   }
 }
 
@@ -11043,15 +11038,9 @@ int subtree_reads_local(const NodeTable *nt, int id, const char *name) {
     const char *n = nt_str(nt, id, "name");
     if (n && sp_streq(n, name)) return 1;
   }
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++)
-    if (subtree_reads_local(nt, nt_ref_at(nt, id, i), name)) return 1;
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++)
-      if (subtree_reads_local(nt, ids[j], name)) return 1;
-  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
+    if (subtree_reads_local(nt, ch, name)) return 1;
   return 0;
 }
 
@@ -11066,12 +11055,9 @@ static int pd_subtree_rescues(const NodeTable *nt, int n, int depth) {
   NodeKind k = nt_kind(nt, n);
   if (k == NK_RescueModifierNode) return 1;
   if (k == NK_BeginNode && (nt_ref(nt, n, "rescue_clause") >= 0 || nt_ref(nt, n, "ensure_clause") >= 0)) return 1;
-  for (int i = 0; i < nt_num_refs(nt, n); i++)
-    if (pd_subtree_rescues(nt, nt_ref_at(nt, n, i), depth + 1)) return 1;
-  for (int i = 0; i < nt_num_arrs(nt, n); i++) {
-    int cnt = 0; const int *ids = nt_arr_at(nt, n, i, &cnt);
-    for (int j = 0; j < cnt; j++) if (pd_subtree_rescues(nt, ids[j], depth + 1)) return 1;
-  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (pd_subtree_rescues(nt, ch, depth + 1)) return 1;
   return 0;
 }
 void emit_pd_param_bind(Compiler *c, Scope *m, int i, int uid, const char *val, char *name, size_t cap) {

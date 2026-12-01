@@ -1012,18 +1012,10 @@ TyKind ie_block_break_next_ty(Compiler *c, int node) {
       ty_k == NK_BlockNode || ty_k == NK_LambdaNode || ty_k == NK_DefNode ||
       ty_k == NK_ClassNode || ty_k == NK_ModuleNode) return TY_UNKNOWN;
   TyKind r = TY_UNKNOWN;
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) {
-    TyKind s = ie_block_break_next_ty(c, nt_ref_at(nt, node, i));
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) {
+    TyKind s = ie_block_break_next_ty(c, ch);
     if (s != TY_UNKNOWN) r = (r == TY_UNKNOWN) ? s : ty_unify(r, s);
-  }
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, node, i, &n);
-    for (int k = 0; k < n; k++) {
-      TyKind s = ie_block_break_next_ty(c, ids[k]);
-      if (s != TY_UNKNOWN) r = (r == TY_UNKNOWN) ? s : ty_unify(r, s);
-    }
   }
   return r;
 }
@@ -1060,18 +1052,10 @@ static TyKind then_next_array_ty(Compiler *c, int node) {
       ty_k == NK_BlockNode || ty_k == NK_LambdaNode || ty_k == NK_DefNode ||
       ty_k == NK_ClassNode || ty_k == NK_ModuleNode) return TY_UNKNOWN;
   TyKind r = TY_UNKNOWN;
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) {
-    TyKind s = then_next_array_ty(c, nt_ref_at(nt, node, i));
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) {
+    TyKind s = then_next_array_ty(c, ch);
     if (s != TY_UNKNOWN) r = (r == TY_UNKNOWN || r == s) ? s : TY_POLY_ARRAY;
-  }
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, node, i, &n);
-    for (int k = 0; k < n; k++) {
-      TyKind s = then_next_array_ty(c, ids[k]);
-      if (s != TY_UNKNOWN) r = (r == TY_UNKNOWN || r == s) ? s : TY_POLY_ARRAY;
-    }
   }
   return r;
 }
@@ -1550,18 +1534,9 @@ int *an_parent_map(const NodeTable *nt) {
   for (int id = 0; id < nt->count; id++) parent[id] = -1;
   for (int id = 0; id < nt->count; id++) {
     NT_WORK();   /* (a rebuilt map is a walk of the table, which the scale test counts) */
-    int nr = nt_num_refs(nt, id);
-    for (int i = 0; i < nr; i++) {
-      int ch = nt_ref_at(nt, id, i);
-      if (ch >= 0 && ch < nt->count) parent[ch] = id;
-    }
-    int na = nt_num_arrs(nt, id);
-    for (int i = 0; i < na; i++) {
-      int an = 0;
-      const int *av = nt_arr_at(nt, id, i, &an);
-      for (int e = 0; e < an; e++)
-        if (av[e] >= 0 && av[e] < nt->count) parent[av[e]] = id;
-    }
+    int ch;
+    for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
+      if (ch < nt->count) parent[ch] = id;
   }
   return parent;
 }
@@ -2738,15 +2713,9 @@ static int an_subtree_calls_enum_next(Compiler *c, int root) {
     const char *n = nt_str(nt, root, "name");
     if (n && sp_streq(n, "next") && nt_ref(nt, root, "receiver") >= 0) return 1;
   }
-  int nr = nt_num_refs(nt, root);
-  for (int i = 0; i < nr; i++)
-    if (an_subtree_calls_enum_next(c, nt_ref_at(nt, root, i))) return 1;
-  int na = nt_num_arrs(nt, root);
-  for (int i = 0; i < na; i++) {
-    int n2 = 0; const int *el = nt_arr_at(nt, root, i, &n2);
-    for (int j = 0; j < n2; j++)
-      if (an_subtree_calls_enum_next(c, el[j])) return 1;
-  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, root); nt_child_next(nt, &ci, &ch); )
+    if (an_subtree_calls_enum_next(c, ch)) return 1;
   return 0;
 }
 

@@ -30,15 +30,9 @@ static int subtree_has_unresolved_const(Compiler *c, int id) {
     if (comp_is_wellknown_const(cn)) return 0;
     return 1;
   }
-  int nr = nt_num_refs(c->nt, id);
-  for (int i = 0; i < nr; i++)
-    if (subtree_has_unresolved_const(c, nt_ref_at(c->nt, id, i))) return 1;
-  int na = nt_num_arrs(c->nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(c->nt, id, i, &n);
-    for (int k = 0; k < n; k++)
-      if (subtree_has_unresolved_const(c, ids[k])) return 1;
-  }
+  int ch;
+  for (NtChildIter ci = nt_children(c->nt, id); nt_child_next(c->nt, &ci, &ch); )
+    if (subtree_has_unresolved_const(c, ch)) return 1;
   return 0;
 }
 
@@ -1226,16 +1220,9 @@ static int rescue_fallback_jumps(Compiler *c, int r) {
 static int node_in_subtree(const NodeTable *nt, int root, int id) {
   if (root < 0) return 0;
   if (root == id) return 1;
-  int nr = nt_num_refs(nt, root);
-  for (int i = 0; i < nr; i++)
-    if (node_in_subtree(nt, nt_ref_at(nt, root, i), id)) return 1;
-  int na = nt_num_arrs(nt, root);
-  for (int i = 0; i < na; i++) {
-    int n = 0;
-    const int *ids = nt_arr_at(nt, root, i, &n);
-    for (int j = 0; j < n; j++)
-      if (node_in_subtree(nt, ids[j], id)) return 1;
-  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, root); nt_child_next(nt, &ci, &ch); )
+    if (node_in_subtree(nt, ch, id)) return 1;
   return 0;
 }
 

@@ -7785,16 +7785,9 @@ static void check_blk_param_writes_in(Compiler *c, int node, const char *bp,
       unsupported_feature(c, node, msg);
     }
   }
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++)
-    check_blk_param_writes_in(c, nt_ref_at(nt, node, i), bp, meth);
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int n = 0;
-    const int *ids = nt_arr_at(nt, node, i, &n);
-    for (int j = 0; j < n; j++)
-      check_blk_param_writes_in(c, ids[j], bp, meth);
-  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    check_blk_param_writes_in(c, ch, bp, meth);
 }
 
 static void check_blk_param_writes(Compiler *c) {
@@ -8298,13 +8291,9 @@ void resolve_parents(Compiler *c) {
       NodeKind k = nt_kind(c->nt, n);
       if (nt_is_super_kind(k)) { has_super = 1; break; }
       if (k == NK_DefNode) continue;
-      int nr = nt_num_refs(c->nt, n);
-      for (int r = 0; r < nr && sp < 256; r++) stack[sp++] = nt_ref_at(c->nt, n, r);
-      int na = nt_num_arrs(c->nt, n);
-      for (int a = 0; a < na; a++) {
-        int an = 0; const int *av = nt_arr_at(c->nt, n, a, &an);
-        for (int j = 0; j < an && sp < 256; j++) stack[sp++] = av[j];
-      }
+      int ch;
+      for (NtChildIter ci = nt_children(c->nt, n); sp < 256 && nt_child_next(c->nt, &ci, &ch); )
+        stack[sp++] = ch;
     }
     if (has_super) continue;
     char msg[400];

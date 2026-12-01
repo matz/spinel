@@ -3449,15 +3449,9 @@ static void const_top_level_walk(const NodeTable *nt, int node, ANameHash *out, 
     if (nm && !anh_has(out, nm)) anh_add(out, nm);
   }
   int ndepth = depth + (is_mod ? 1 : 0);
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++)
-    const_top_level_walk(nt, nt_ref_at(nt, node, i), out, ndepth);
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, node, i, &n);
-    for (int k = 0; k < n; k++)
-      const_top_level_walk(nt, ids[k], out, ndepth);
-  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    const_top_level_walk(nt, ch, out, ndepth);
 }
 /* The names the walk finds, for the tree as it is: the C generation asks
    again for the same names, and a walk of every file per question was near
@@ -4915,12 +4909,9 @@ static int cv_self_value(const NodeTable *nt, const unsigned char *nonval, int n
   if (k == NK_DefNode && nt_ref(nt, n, "receiver") < 0 && !module) return 0;
   /* (a `class << self` body's methods are class methods) */
   if (k == NK_SingletonClassNode) module = 1;
-  for (int i = 0; i < nt_num_refs(nt, n); i++)
-    if (cv_self_value(nt, nonval, nt_ref_at(nt, n, i), module)) return 1;
-  for (int i = 0; i < nt_num_arrs(nt, n); i++) {
-    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) if (cv_self_value(nt, nonval, ids[j], module)) return 1;
-  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (cv_self_value(nt, nonval, ch, module)) return 1;
   return 0;
 }
 static void cv_nonval_args(const NodeTable *nt, unsigned char *nonval, int call) {

@@ -207,12 +207,9 @@ static int nf_has_return(const NodeTable *nt, int n, int depth) {
   NodeKind k = nt_kind(nt, n);
   if (k == NK_ReturnNode) return 1;
   if (k == NK_DefNode || k == NK_LambdaNode || k == NK_ClassNode || k == NK_ModuleNode) return 0;
-  for (int i = 0; i < nt_num_refs(nt, n); i++)
-    if (nf_has_return(nt, nt_ref_at(nt, n, i), depth + 1)) return 1;
-  for (int i = 0; i < nt_num_arrs(nt, n); i++) {
-    int an = 0; const int *av = nt_arr_at(nt, n, i, &an);
-    for (int j = 0; j < an; j++) if (nf_has_return(nt, av[j], depth + 1)) return 1;
-  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (nf_has_return(nt, ch, depth + 1)) return 1;
   return 0;
 }
 
@@ -474,12 +471,9 @@ static int nf_writes_local(const NodeTable *nt, int n, const char *nm, int depth
   case NK_DefNode: return 0;
   default: break;
   }
-  for (int i = 0; i < nt_num_refs(nt, n); i++)
-    if (nf_writes_local(nt, nt_ref_at(nt, n, i), nm, depth + 1)) return 1;
-  for (int i = 0; i < nt_num_arrs(nt, n); i++) {
-    int an = 0; const int *av = nt_arr_at(nt, n, i, &an);
-    for (int k = 0; k < an; k++) if (nf_writes_local(nt, av[k], nm, depth + 1)) return 1;
-  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (nf_writes_local(nt, ch, nm, depth + 1)) return 1;
   return 0;
 }
 static int nf_region_writes(NF *f, int region, const char *nm) {
@@ -545,12 +539,9 @@ static int nf_write_runs_first(NF *f, int n, const char *nm, int rd, long long r
   case NK_DefNode: return 0;
   default: break;
   }
-  for (int i = 0; i < nt_num_refs(nt, n); i++)
-    if (nf_write_runs_first(f, nt_ref_at(nt, n, i), nm, rd, rl, region, depth + 1)) return 1;
-  for (int i = 0; i < nt_num_arrs(nt, n); i++) {
-    int an = 0; const int *av = nt_arr_at(nt, n, i, &an);
-    for (int k = 0; k < an; k++) if (nf_write_runs_first(f, av[k], nm, rd, rl, region, depth + 1)) return 1;
-  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (nf_write_runs_first(f, ch, nm, rd, rl, region, depth + 1)) return 1;
   return 0;
 }
 /* the region's writes of nm, as they bear on its read rd: none, or none
@@ -1035,13 +1026,9 @@ static void nf_next_mark_back(NF *f, int n, int depth) {
       nf_elem_mark_back(f, av[0], 0);
     return;
   }
-  for (int i = 0; i < nt_num_refs(nt, n); i++)
-    nf_next_mark_back(f, nt_ref_at(nt, n, i), depth + 1);
-  for (int i = 0; i < nt_num_arrs(nt, n); i++) {
-    int an = 0; const int *av = nt_arr_at(nt, n, i, &an);
-    for (int k2 = 0; k2 < an; k2++)
-      nf_next_mark_back(f, av[k2], depth + 1);
-  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    nf_next_mark_back(f, ch, depth + 1);
 }
 
 /* Can an element of the Array node v's value be nil (NFW_ELEM_NIL, else
@@ -1794,13 +1781,10 @@ static int nf_next_nil(NF *f, int n, int depth) {
     int an; const int *av = nt_call_args(nt, n, &an);
     return an == 0 ? NFW_NIL : an == 1 ? nf_expr(f, av[0]) : NFW_NONE;
   }
-  for (int i = 0; i < nt_num_refs(nt, n); i++) {
-    int w = nf_next_nil(f, nt_ref_at(nt, n, i), depth + 1);
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) {
+    int w = nf_next_nil(f, ch, depth + 1);
     if (w) return w;
-  }
-  for (int i = 0; i < nt_num_arrs(nt, n); i++) {
-    int an = 0; const int *av = nt_arr_at(nt, n, i, &an);
-    for (int k2 = 0; k2 < an; k2++) { int w = nf_next_nil(f, av[k2], depth + 1); if (w) return w; }
   }
   return NFW_NONE;
 }
@@ -1829,16 +1813,10 @@ static int nf_next_elem(NF *f, int n, int depth, int edepth) {
     }
     return 0;
   }
-  for (int i = 0; i < nt_num_refs(nt, n); i++) {
-    int w = nf_next_elem(f, nt_ref_at(nt, n, i), depth + 1, edepth);
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) {
+    int w = nf_next_elem(f, ch, depth + 1, edepth);
     if (w) return w;
-  }
-  for (int i = 0; i < nt_num_arrs(nt, n); i++) {
-    int an = 0; const int *av = nt_arr_at(nt, n, i, &an);
-    for (int k2 = 0; k2 < an; k2++) {
-      int w = nf_next_elem(f, av[k2], depth + 1, edepth);
-      if (w) return w;
-    }
   }
   return 0;
 }

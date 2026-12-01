@@ -3483,18 +3483,22 @@ static int an_reopen_head_call(Compiler *c, int id, int recv, TyKind *out) {
    builtin's names there, so does this reader). */
 static int object_reopen_answers(Compiler *c, int call_id, TyKind *out) {
   const char *name = nt_str(c->nt, call_id, "name");
-  if (!name || builtin_object_method_known(name) || builtin_instance_name_known(name)) return 0;
+  if (!name || builtin_object_method_known(name)) return 0;
+  /* a name a builtin class answers too (Random#rand, Hash#store): the
+     receiver may be one, whose method answers its own kind, so the call
+     answers boxed; the dispatch still reaches Object's for the rest */
+  int shared = builtin_instance_name_known(name);
   int oci = comp_core_class(c, CORE_OBJECT);
   int omi = oci >= 0 ? call_target(c, call_id, oci, name, 0, NULL) : -1;
   if (omi < 0) {
     /* (no method of Object's table: the top level's def the plan binds, which every value answers) */
     const CallPlan tp = cplan_user_fresh(c, call_id);
     if (tp.mi < 0 || !cplan_root_reopen_call(c, call_id, &tp) || c->scopes[tp.mi].class_id >= 0) return 0;
-    *out = an_root_reopen_call(c, call_id, &tp);
+    *out = shared ? TY_POLY : an_root_reopen_call(c, call_id, &tp);
     return 1;
   }
   const CallPlan p = { .mi = omi, .owner_ci = (short)oci, .via = UC_REOPEN };
-  *out = an_root_reopen_call(c, call_id, &p);
+  *out = shared ? TY_POLY : an_root_reopen_call(c, call_id, &p);
   return 1;
 }
 

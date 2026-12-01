@@ -30459,6 +30459,18 @@ static int mms_hold(Compiler *c, NodeTable *nt, int sp, const char *tag, int val
   *read = mms_local(nt, sp, nt_str(nt, w, "name"), 0);
   return w;
 }
+/* Whether a block or lambda under `id` writes the local `nm`. */
+static int mms_proc_writes(Compiler *c, const NodeTable *nt, int id, const char *nm) {
+  if (id < 0) return 0;
+  if (nt_is_block_kind(nt_kind(nt, id))) return subtree_writes_var(c, id, nm, VW_LOCAL);
+  for (int i = 0; i < nt_num_refs(nt, id); i++)
+    if (mms_proc_writes(c, nt, nt_ref_at(nt, id, i), nm)) return 1;
+  for (int i = 0; i < nt_num_arrs(nt, id); i++) {
+    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
+    for (int j = 0; j < n; j++) if (mms_proc_writes(c, nt, ids[j], nm)) return 1;
+  }
+  return 0;
+}
 /* `__mm_why`, the reason the last call of a method_missing for a call that
    found no method set (sp_exc_mm_why) */
 static int mms_why_read(NodeTable *nt) {
@@ -30642,8 +30654,13 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
        variable, `super(name, (name = :x))`, as the call reads it first) */
     int guarded = nt_kind(nt, name) != NK_SymbolNode, hold[2], nh = 0;
     if (ne > 0 && nt_kind(nt, sp) == NK_SuperNode) {
-      int rewrites = 0;
-      for (int j = 0; j < ne && guarded && !rewrites; j++) rewrites = subtree_writes_var(c, elems[j], nt_str(nt, name, "name"), VW_LOCAL);
+      int rewrites = 0, runs = 0;
+      for (int j = 0; j < ne && guarded && !rewrites; j++) {
+        rewrites = subtree_writes_var(c, elems[j], nt_str(nt, name, "name"), VW_LOCAL);
+        runs |= subtree_may_run_proc(c, elems[j]);
+      }
+      /* (...or runs a proc of the body's that writes it: `super(name, mutate.call)`) */
+      if (!rewrites && runs) rewrites = mms_proc_writes(c, nt, body, nt_str(nt, name, "name"));
       if (rewrites) hold[nh++] = mms_hold(c, nt, sp, "f", name, &name);
       hold[nh++] = mms_hold(c, nt, sp, "a", list, &list);
     }

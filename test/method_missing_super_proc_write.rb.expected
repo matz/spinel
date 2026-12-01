@@ -1,0 +1,8 @@
+[:foo, "undefined method 'foo' for an instance of A", [:changed]]
+[:foo, "undefined method 'foo' for an instance of B", [:changed]]
+[:foo, "undefined method 'foo' for an instance of C", [1, 5]]
+[:foo, "undefined method 'foo' for an instance of D", [[2, 3]]]
+[:foo, "undefined method 'foo' for an instance of E", [:changed, :changed]]
+[:foo, "undefined method 'foo' for an instance of F", [1]]
+[:foo, "undefined method 'foo' for an instance of G", [:changed]]
+[:before, "undefined method 'before' for an instance of H", [:before]]

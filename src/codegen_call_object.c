@@ -1027,33 +1027,26 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
            into the result temp via g_loop_break_var; `next <v>` via
            g_ie_next_var. A `return` still returns from the enclosing function. */
         int ie_bn_wrap = ie_body_has_break_next(c, blk_body);
-        const char *sv_lb = g_loop_break_var, *sv_nx = g_ie_next_var;
+        CgLoopState sv_loop = ie_bn_wrap ? cg_loop_enter() : g_cg.loop;
         /* the splice body's break binds to the do/while(0) below, never to an
            enclosing valued-break scope */
-        const char *sv_bser = g_brk_ser_var; g_brk_ser_var = NULL;
-        int sv_iep = g_ie_res_poly, sv_ieo = g_ie_next_oint;
-        TyKind sv_iet = g_ie_next_ty;
+        g_brk_ser_var = NULL;
         g_ie_res_poly = (scalar_res && body_ty == TY_POLY);
         g_ie_next_oint = res_oint;   /* a `next v` stores the slot's form */
         /* (`next nil` too, which it reads to spell its nil; a splice nested
            in one whose slot is an oint does not take that slot's type) */
         g_ie_next_ty = res_oint ? body_ty : TY_UNKNOWN;
         char bvbuf[32];
-        int sv_lexc2 = g_loop_exc_base, sv_lexc2_rb = g_loop_rescue_base, sv_lens2 = g_loop_ensure_base;
         if (ie_bn_wrap) {
-          g_loop_exc_base = g_exc_frame_depth; g_loop_rescue_base = g_rescue_save_depth;   /* break/next exit the do{}while(0) */
-          g_loop_ensure_base = g_ensure_depth;   /* ... and run only ensures opened inside it */
           emit_indent(g_pre, g_indent); buf_puts(g_pre, "do {\n"); g_indent++;
           if (scalar_res) { snprintf(bvbuf, sizeof bvbuf, "_t%d", tres); g_loop_break_var = bvbuf; g_ie_next_var = bvbuf; }
           else { g_loop_break_var = NULL; g_ie_next_var = NULL; }
-          g_c_loop_depth++;   /* the do{} wrapper makes `continue` valid */
         }
         /* A forwarded block's body runs in its definition site's block
            context, as a yield splices it: its own `&block` names the block
            one level out, not the one being spliced, which re-spliced the
            same body until the compiler ran out of stack (#11649) */
-        int sv_ieb = g_block_id, sv_iefb = g_yield_block_fallback;
-        const char *sv_iebpn = g_block_param_name, *sv_iebown = g_block_owner_param_name;
+        CgYieldState sv_yield = g_cg.yield;
         if (ie_blk_fwd) {
           g_block_id = g_yield_block_fallback; g_yield_block_fallback = -1;
           g_block_param_name = g_block_owner_param_name;
@@ -1077,16 +1070,11 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
           }
           free(vb.p);
         }
-        g_block_id = sv_ieb; g_yield_block_fallback = sv_iefb;
-        g_block_param_name = sv_iebpn; g_block_owner_param_name = sv_iebown;
+        g_cg.yield = sv_yield;
         if (ie_bn_wrap) {
-          g_c_loop_depth--;
-          g_loop_break_var = sv_lb; g_ie_next_var = sv_nx;
           g_indent--; emit_indent(g_pre, g_indent); buf_puts(g_pre, "} while (0);\n");
         }
-        g_loop_exc_base = sv_lexc2; g_loop_rescue_base = sv_lexc2_rb; g_loop_ensure_base = sv_lens2;
-        g_ie_res_poly = sv_iep; g_ie_next_oint = sv_ieo; g_ie_next_ty = sv_iet;
-        g_brk_ser_var = sv_bser;
+        cg_loop_leave(sv_loop);
         g_ie_discard_value = saved_discard;
         g_one_held = sv_oh;
       }

@@ -12847,11 +12847,9 @@ int emit_reopen_recv_args(Compiler *c, int id, int mi, int recv, int boxed, cons
   else if (comp_ty_value_obj(c, rt)) { emit_indent(g_pre, g_indent); emit_gc_root_tmp_refs(c, rt, t, g_pre); buf_puts(g_pre, "\n"); }
   else if (needs_root(rt)) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", t); }
   buf_puts(b, self);
-  const char *sv_arm_self = g_arm_self; const Scope *sv_arm_scope = g_arm_scope;
-  int sv_arm_depth = g_arm_depth;
-  g_arm_self = self; g_arm_scope = m; g_arm_depth = g_expr_depth;
+  ArmDflt sv_arm = arm_dflt_enter(self, m);
   emit_args_filled(c, mi, args, ", ", b);
-  g_arm_self = sv_arm_self; g_arm_scope = sv_arm_scope; g_arm_depth = sv_arm_depth;
+  arm_dflt_leave(sv_arm);
   return 0;
 }
 
@@ -17259,9 +17257,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       /* (a narrowed pointer array holds unboxed element pointers: its slot
          is a `void *`, which every element pointer and a nil converts to) */
       int an_next = bn > 0 && bb && subtree_has_own_next(nt, bbody);
-      const char *sv_anx = g_ie_next_var; int sv_anp = g_ie_res_poly; TyKind sv_ant = g_ie_next_ty; int sv_ano = g_ie_next_oint;
-      int sv_acloop = g_c_loop_depth, sv_alexc = g_loop_exc_base;
-      int sv_alres = g_loop_rescue_base, sv_alens = g_loop_ensure_base;
+      CgLoopState sv_loop = g_cg.loop;
       char anbuf[32]; int anv = 0;
       /* an Integer or Float tail that can be nil is pushed with its nil: the
          slot (and the `next` slot) is its oint */
@@ -17273,11 +17269,10 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         TyKind et = array_new_next_slot(c, k, at, ar.elem, tail_o, anv);
         emit_indent(g_pre, g_indent); buf_puts(g_pre, "do {\n");
         g_indent++;
+        sv_loop = cg_loop_enter();
         g_ie_next_var = anbuf; g_ie_res_poly = et == TY_POLY;
         g_ie_next_ty = et;
         g_ie_next_oint = tail_o && oint_kind(et);   /* the slot is the oint: `next` stores that form */
-        g_c_loop_depth++; g_loop_exc_base = g_exc_frame_depth; g_loop_rescue_base = g_rescue_save_depth;
-        g_loop_ensure_base = g_ensure_depth;
       }
       if (bn > 0 && bb) {
         TyKind elem_t = ty_array_elem(at);
@@ -17307,8 +17302,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           buf_printf(&vb, "_t%d", anv);
           g_indent--;
           emit_indent(g_pre, g_indent); buf_puts(g_pre, "} while (0);\n");
-          g_ie_next_var = sv_anx; g_ie_res_poly = sv_anp; g_ie_next_ty = sv_ant; g_ie_next_oint = sv_ano;
-          g_c_loop_depth = sv_acloop; g_loop_exc_base = sv_alexc; g_loop_rescue_base = sv_alres; g_loop_ensure_base = sv_alens;
+          cg_loop_leave(sv_loop);
         }
         emit_indent(g_pre, g_indent);
         if (sp_streq(k, "Poly")) {
@@ -30946,11 +30940,9 @@ static void emit_bool_side(Compiler *c, int id, int recv, int tb, int mi, int bo
     buf_printf(&nb, "(_t%d", tb);
     /* (a default that reads self reads the value held in _t<tb>) */
     char self[32]; snprintf(self, sizeof self, "_t%d", tb);
-    const char *sv_arm_self = g_arm_self; const Scope *sv_arm_scope = g_arm_scope;
-    int sv_arm_depth = g_arm_depth;
-    g_arm_self = self; g_arm_scope = &c->scopes[mi]; g_arm_depth = g_expr_depth;
+    ArmDflt sv_arm = arm_dflt_enter(self, &c->scopes[mi]);
     emit_args_filled(c, mi, nt_ref(c->nt, id, "arguments"), ", ", &nb);
-    g_arm_self = sv_arm_self; g_arm_scope = sv_arm_scope; g_arm_depth = sv_arm_depth;
+    arm_dflt_leave(sv_arm);
     buf_puts(&nb, ")");
     /* (boxed, the method's answer is boxed as its own return is: an
        Integer or Float that can be nil keeps its nil) */
@@ -33991,15 +33983,13 @@ void emit_bound_method_call(Compiler *c, int id, int recv, int target, Buf *b) {
   if (boxed_self) snprintf(selfp, sizeof selfp, "sp_bm_self_boxed(_t%d)", tr);
   else if (self_ful) snprintf(selfp, sizeof selfp, "((sp_%s *)_t%d->self)", c->classes[tm->class_id].c_name, tr);
   Buf args; memset(&args, 0, sizeof args);
-  const char *sv_arm_self = g_arm_self; const Scope *sv_arm_scope = g_arm_scope;
-  int sv_arm_depth = g_arm_depth;
-  if (self_ful) { g_arm_self = selfp; g_arm_scope = tm; g_arm_depth = g_expr_depth; }
+  ArmDflt sv_arm = self_ful ? arm_dflt_enter(selfp, tm) : g_arm_dflt;
   const char *lead = "";
   if (boxed_self) { buf_printf(&args, "%s", selfp); lead = ", "; }
   else if (self_ful) { buf_printf(&args, "_t%d->self", tr); lead = ", "; }
   else lead = emit_cmethod_self_cls_arg(c, target, method_node_recv_class(c, recv, tm->class_id), NULL, &args);
   emit_args_filled(c, target, nt_ref(c->nt, id, "arguments"), lead, &args);
-  g_arm_self = sv_arm_self; g_arm_scope = sv_arm_scope; g_arm_depth = sv_arm_depth;
+  arm_dflt_leave(sv_arm);
   emit_method_call_block(c, id, tm, tm->nparams > 0 || args.len > 0, &args);
   /* the fn cast: the target's own C signature */
   Buf cast; memset(&cast, 0, sizeof cast);
@@ -34098,13 +34088,11 @@ void emit_bind_call(Compiler *c, int id, int target, const int *argv, int argc, 
   if (value || boxed_self) snprintf(selfp, sizeof selfp, "_t%d", to);
   else snprintf(selfp, sizeof selfp, "((sp_%s *)_t%d)", c->classes[cid].c_name, to);
   /* a default reading self or an ivar reads obj */
-  const char *sv_arm_self = g_arm_self; const Scope *sv_arm_scope = g_arm_scope;
-  int sv_arm_depth = g_arm_depth;
-  if (!value) { g_arm_self = selfp; g_arm_scope = tm; g_arm_depth = g_expr_depth; }
+  ArmDflt sv_arm = !value ? arm_dflt_enter(selfp, tm) : g_arm_dflt;
   Buf args; memset(&args, 0, sizeof args);
   buf_puts(&args, selfp);
   emit_args_filled_argv(c, target, argv + 1, argc - 1, nt_ref(c->nt, id, "arguments"), ", ", &args);
-  g_arm_self = sv_arm_self; g_arm_scope = sv_arm_scope; g_arm_depth = sv_arm_depth;
+  arm_dflt_leave(sv_arm);
   emit_method_call_block(c, id, tm, 1, &args);
   int is_void = method_is_void(tm);
   if (is_void) buf_puts(b, "(");
@@ -34152,9 +34140,7 @@ static void emit_bind_call_arm(Compiler *c, int id, int target, const int *argv,
   char selfp[96];
   if (boxed_self) snprintf(selfp, sizeof selfp, "_t%d", to);
   else snprintf(selfp, sizeof selfp, "((sp_%s *)_t%d.v.p)", c->classes[cid].c_name, to);
-  const char *sv_arm_self = g_arm_self; const Scope *sv_arm_scope = g_arm_scope;
-  int sv_arm_depth = g_arm_depth;
-  g_arm_self = selfp; g_arm_scope = tm; g_arm_depth = g_expr_depth;
+  ArmDflt sv_arm = arm_dflt_enter(selfp, tm);
   Buf call; memset(&call, 0, sizeof call);
   buf_puts(&call, mc_method(c, tm));
   buf_printf(&call, "(%s", selfp);
@@ -34164,7 +34150,7 @@ static void emit_bind_call_arm(Compiler *c, int id, int target, const int *argv,
   Buf *sv_pre = g_pre; g_pre = &apre;
   emit_args_filled_argv(c, target, argv + 1, argc - 1, nt_ref(c->nt, id, "arguments"), ", ", &call);
   g_pre = sv_pre;
-  g_arm_self = sv_arm_self; g_arm_scope = sv_arm_scope; g_arm_depth = sv_arm_depth;
+  arm_dflt_leave(sv_arm);
   buf_puts(&call, ")");
   if (apre.p && apre.p[0]) buf_puts(b, apre.p);
   TyKind kr = repr_method_ret_storage(tm);

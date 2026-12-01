@@ -1347,11 +1347,13 @@ static int sp_body_const_names(const pm_node_list_t *list, const char *name, con
 /* the statements of the body list `list` has for the class or module named
    `name` by a bare constant (`class Core`, not `class Other::Core`, which
    is another class's), the one statement of the list that declares it (two
-   would each hold a table); NULL for none or two */
-static const pm_node_list_t *sp_body_class_list(const pm_node_list_t *list, const char *name) {
+   would each hold a table), ahead of statement `loop` (one declared after
+   the loop is not the Core the loop's position names); NULL for none or two */
+static const pm_node_list_t *sp_body_class_list(const pm_node_list_t *list, const char *name, const pm_node_t *loop) {
   const pm_node_list_t *found = NULL;
   for (size_t i = 0; list && i < list->size; i++) {
     const pm_node_t *s = list->nodes[i];
+    if (s == loop) break;
     pm_constant_id_t id; const pm_node_t *body, *path;
     if (PM_NODE_TYPE(s) == PM_CLASS_NODE) {
       id = ((const pm_class_node_t *)s)->name; body = ((const pm_class_node_t *)s)->body; path = ((const pm_class_node_t *)s)->constant_path;
@@ -1410,7 +1412,7 @@ static int sp_lower_delegator_loop(pm_node_t *stmt, pm_node_list_t *out) {
     const pm_constant_path_node_t *pth = (const pm_constant_path_node_t *)tbl;
     if (!pth->parent || PM_NODE_TYPE(pth->parent) != PM_CONSTANT_READ_NODE) return 0;
     char *owner = cstr(((const pm_constant_read_node_t *)pth->parent)->name), *cn = cstr(pth->name);
-    const pm_node_list_t *inner = sp_body_class_list(g_lower_list, owner);
+    const pm_node_list_t *inner = sp_body_class_list(g_lower_list, owner, stmt);
     /* (the class's body runs whole ahead of the loop; the loop's own body
        must not name the table elsewhere either, `Core::NAMES << :b`) */
     if (inner) n = sp_body_const_names(inner, cn, NULL, &names);

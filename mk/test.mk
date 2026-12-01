@@ -466,6 +466,14 @@ nn-ladder-stack-test: $(SPINEL)
 
 test-run: nn-ladder-stack-test
 
+# Five analysis walks use their own stack: a 2500-arm ladder in a method
+# and at the top level compiles under a 6 MiB stack. One of test-run's legs.
+.PHONY: tree-walk-stack-test
+tree-walk-stack-test: $(SPINEL)
+	@SPINEL="$(SPINEL)" sh tools/tree_walk_stack_test.sh
+
+test-run: tree-walk-stack-test
+
 test: lib/spinel_rt_responds_generated.h $(SPINEL_TIMEOUT) cext-header-test cext-gc-test cext-exceptions-test cext-recorder-test cext-compiler-test cext-threads-test concat-repr-test
 	@if [ -z "$(TIMEOUT_BIN)" ]; then \
 	  echo "WARNING: no 'timeout'/'gtimeout' on PATH -- tests run with NO time limit."; \

@@ -18592,8 +18592,20 @@ static void cdef_opens_free(void) {
   free(cdef_opens);
   cdef_opens = NULL; cdef_nopens = 0;
 }
-static void cdef_walk(const Compiler *c, NodeTable *nt, int id, CondDef x, CondDef **v, int *n) {
+/* The steps of cdef_walk, queued in the order the walk takes them: walk a
+   node with its CondDef, add one (cdef_add), or free the path buffer a
+   node's walk extended, after the node's subtree (cdef_add and
+   cdef_note_open copy the path). */
+enum { CDEF_WALK, CDEF_ADD, CDEF_FREE };
+typedef struct { int op, id; CondDef x; } CdefStep;
+typedef struct { CdefStep *s; int n, cap; } CdefQ;
+static void cdef_q(CdefQ *q, int op, int id, CondDef x) {
+  if (q->n == q->cap) { q->cap = q->cap ? q->cap * 2 : 16; q->s = sp_xrealloc(q->s, sizeof *q->s * (size_t)q->cap); }
+  q->s[q->n++] = (CdefStep){ op, id, x };
+}
+static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefQ *q) {
   NodeKind k = nt_kind(nt, id);
+  char *own = NULL;
   switch (k) {
   case NK_StatementsNode: {
     int bn = 0; const int *b = nt_arr(nt, id, "body", &bn);
@@ -18602,14 +18614,14 @@ static void cdef_walk(const Compiler *c, NodeTable *nt, int id, CondDef x, CondD
     if (x.top < 0) y.tst = id;
     for (int i = 0; i < bn; i++) {
       if (x.top < 0) y.top = b[i];
-      cdef_walk(c, nt, b[i], y, v, n);
+      cdef_q(q, CDEF_WALK, b[i], y);
       NodeKind bk = nt_kind(nt, b[i]);
       int nw;
       if (bk != NK_IfNode && bk != NK_UnlessNode && bk != NK_ClassNode && bk != NK_ModuleNode &&
           bk != NK_DefNode && bk != NK_SingletonClassNode && cdef_vis_def(nt, b[i]) < 0 && cdef_alias(nt, b[i], &nw) < 0) {
         CondDef z = y;
         z.lf = b[i];
-        cdef_add(z, v, n);
+        cdef_q(q, CDEF_ADD, -1, z);
       }
     }
     break;
@@ -18622,15 +18634,15 @@ static void cdef_walk(const Compiler *c, NodeTable *nt, int id, CondDef x, CondD
     if (pk != NK_ElseNode && pk != NK_TrueNode && pk != NK_FalseNode && pk != NK_NilNode) x.here = 1;
     CondDef y = x;
     y.br = nt_ref(nt, id, "statements");
-    cdef_walk(c, nt, y.br, y, v, n);
-    cdef_walk(c, nt, nt_ref(nt, id, "subsequent"), x, v, n);
-    cdef_walk(c, nt, nt_ref(nt, id, "else_clause"), x, v, n);
+    cdef_q(q, CDEF_WALK, y.br, y);
+    cdef_q(q, CDEF_WALK, nt_ref(nt, id, "subsequent"), x);
+    cdef_q(q, CDEF_WALK, nt_ref(nt, id, "else_clause"), x);
     break;
   }
   case NK_ClassNode: case NK_ModuleNode: {
-    char p[1024];
-    snprintf(p, sizeof p, "%s", x.path);
-    cdef_path(c, nt, nt_ref(nt, id, "constant_path"), p, sizeof p);
+    char *p = own = sp_xmalloc(1024);
+    snprintf(p, 1024, "%s", x.path);
+    cdef_path(c, nt, nt_ref(nt, id, "constant_path"), p, 1024);
     /* (a top-level reopening of a builtin class, `if c; class Array`, or
        of a program class a top-level body opened before under no
        condition, is there whether or not its body runs: a condition
@@ -18643,11 +18655,11 @@ static void cdef_walk(const Compiler *c, NodeTable *nt, int id, CondDef x, CondD
     if (keep) nt_node_set_int(nt, id, "cond_reopen", 1);
     if (x.cls == -1 && !x.cond) cdef_note_open(p);
     x.path = p; x.cls = id; x.cm = 0; x.top = -1; x.here = keep;
-    cdef_walk(c, nt, nt_ref(nt, id, "body"), x, v, n);
+    cdef_q(q, CDEF_WALK, nt_ref(nt, id, "body"), x);
     break;
   }
   case NK_ConstantWriteNode: case NK_ConstantPathWriteNode: case NK_LocalVariableWriteNode:
-    if (nt_kind(nt, nt_ref(nt, id, "value")) == NK_CallNode) cdef_walk(c, nt, nt_ref(nt, id, "value"), x, v, n);
+    if (nt_kind(nt, nt_ref(nt, id, "value")) == NK_CallNode) cdef_q(q, CDEF_WALK, nt_ref(nt, id, "value"), x);
     break;
   case NK_CallNode: {
     /* a block that becomes a class body only later (desugar_class_new_blocks):
@@ -18655,32 +18667,55 @@ static void cdef_walk(const Compiler *c, NodeTable *nt, int id, CondDef x, CondD
     int blk = nt_ref(nt, id, "block"), r = nt_ref(nt, id, "receiver");
     const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !is_class_builder(rn, nt_str(nt, id, "name"))) break;
-    char p[1024];
-    snprintf(p, sizeof p, "%s/#%d", x.path, id);
+    char *p = own = sp_xmalloc(1024);
+    snprintf(p, 1024, "%s/#%d", x.path, id);
     x.path = p; x.cls = -2; x.cm = 0; x.top = -1; x.here = 0;
-    cdef_walk(c, nt, nt_ref(nt, blk, "body"), x, v, n);
+    cdef_q(q, CDEF_WALK, nt_ref(nt, blk, "body"), x);
     break;
   }
   default: break;
   }
   if (k == NK_SingletonClassNode && nt_kind(nt, nt_ref(nt, id, "expression")) == NK_SelfNode) {
     x.cm = 1; x.top = -1;
-    cdef_walk(c, nt, nt_ref(nt, id, "body"), x, v, n);
+    cdef_q(q, CDEF_WALK, nt_ref(nt, id, "body"), x);
   }
   else if (cdef_vis_def(nt, id) >= 0) {
     x.vis = nt_str(nt, id, "name");
-    cdef_walk(c, nt, cdef_vis_def(nt, id), x, v, n);
+    cdef_q(q, CDEF_WALK, cdef_vis_def(nt, id), x);
   }
   else if (k == NK_DefNode && x.st >= 0 && nt_str(nt, id, "name") &&
            (nt_ref(nt, id, "receiver") < 0 || nt_kind(nt, nt_ref(nt, id, "receiver")) == NK_SelfNode)) {
     x.def = id;
     x.cm |= nt_ref(nt, id, "receiver") >= 0;
-    cdef_add(x, v, n);
+    cdef_q(q, CDEF_ADD, -1, x);
   }
   else if (x.st >= 0 && cdef_alias(nt, id, &(int){ 0 }) >= 0) {
     x.al = id;
-    cdef_add(x, v, n);
+    cdef_q(q, CDEF_ADD, -1, x);
   }
+  if (own) cdef_q(q, CDEF_FREE, -1, (CondDef){ .path = own });
+}
+/* The walk uses its own stack: an elsif ladder nests one level per arm,
+   and a C frame per level overflowed the stack. */
+static void cdef_walk(const Compiler *c, NodeTable *nt, int root, CondDef x0, CondDef **v, int *n) {
+  CdefQ q = { 0 };
+  CdefStep *st = NULL; int sn = 0, sc = 0;
+  for (CdefStep it = { CDEF_WALK, root, x0 };;) {
+    if (it.op == CDEF_ADD) cdef_add(it.x, v, n);
+    else if (it.op == CDEF_FREE) free((char *)it.x.path);
+    else {
+      int base = q.n;
+      cdef_step(c, nt, it.id, it.x, &q);
+      for (int i = q.n - 1; i >= base; i--) {
+        if (sn == sc) { sc = sc ? sc * 2 : 64; st = sp_xrealloc(st, sizeof *st * (size_t)sc); }
+        st[sn++] = q.s[i];
+      }
+      q.n = base;
+    }
+    if (sn == 0) break;
+    it = st[--sn];
+  }
+  free(q.s); free(st);
 }
 static int cdef_arity(const NodeTable *nt, int def) {
   int pn = nt_ref(nt, def, "parameters"), rn = 0, on = 0, sn = 0, kn = 0;

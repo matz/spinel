@@ -24249,15 +24249,16 @@ static const char *cr_count_name(Compiler *c, const NodeTable *nt, int id, const
   return buf;
 }
 
-/* Collect CallNode names in the subtree rooted at `id`, stopping at nested
-   DefNodes (which are separate method scopes). `out` / `n` / `cap` are
-   the dynamic string array to append to. */
-void cr_collect_calls(Compiler *c, const NodeTable *nt, int id,
-                              char ***out, int *n, int *cap, int instance_self) {
-  if (id < 0) return;
+/* One node of cr_collect_calls: the names the node `id` calls. Returns
+   CR_KIDS to walk its children, CR_SKIP to walk none, or the one child to
+   walk alone (a defined? guard's live side). */
+enum { CR_KIDS = -1, CR_SKIP = -2 };
+static int cr_collect_node(Compiler *c, const NodeTable *nt, int id,
+                           char ***out, int *n, int *cap, int instance_self) {
+  if (id < 0) return CR_SKIP;
   NodeKind ty_k = nt_kind(nt, id);
-  if (ty_k == NK_NONE) return;
-  if (ty_k == NK_DefNode) return;          /* don't enter nested methods */
+  if (ty_k == NK_NONE) return CR_SKIP;
+  if (ty_k == NK_DefNode) return CR_SKIP;  /* don't enter nested methods */
   /* An entry reaches exactly the pinned arms that calls and captures emit,
      including a replaced copy whose hidden name has no version history. */
   const Scope *sc = comp_scope_of(c, id);
@@ -24274,12 +24275,12 @@ void cr_collect_calls(Compiler *c, const NodeTable *nt, int id,
      (and never emitted -- see emit_if), so collecting its calls would mark
      genuinely unemittable methods live. Only walk the live side. */
   if (ty_k == NK_IfNode && comp_defined_guard_false(c, nt_ref(nt, id, "predicate"))) {
-    cr_collect_calls(c, nt, nt_ref(nt, id, "subsequent"), out, n, cap, instance_self);
-    return;
+    int sub = nt_ref(nt, id, "subsequent");
+    return sub >= 0 ? sub : CR_SKIP;
   }
   if (ty_k == NK_UnlessNode && comp_defined_guard_false(c, nt_ref(nt, id, "predicate"))) {
-    cr_collect_calls(c, nt, nt_ref(nt, id, "statements"), out, n, cap, instance_self);
-    return;
+    int st = nt_ref(nt, id, "statements");
+    return st >= 0 ? st : CR_SKIP;
   }
   /* A respond_to? probe (desugar_respond_to_probe) is analysis-only: it asks
      whether `recv.m` would type, and is never emitted or run. Reached through
@@ -24287,7 +24288,7 @@ void cr_collect_calls(Compiler *c, const NodeTable *nt, int id,
      method nothing calls but a respond_to? names was emitted, its parameters
      widened to poly by the never-bound backstop, and a refusal in its body
      stopped the build. Its receiver is the respond_to?'s own, walked there. */
-  if (nt_kind(nt, id) == NK_CallNode && nt_int(nt, id, "rt_probe", 0)) return;
+  if (nt_kind(nt, id) == NK_CallNode && nt_int(nt, id, "rt_probe", 0)) return CR_SKIP;
   /* Collect method name from CallNode, or operator name from op-assign nodes
      (e.g. `a += 1` → InstanceVariableOperatorWriteNode with binary_operator "+"). */
   const char *nm = NULL;
@@ -24297,7 +24298,7 @@ void cr_collect_calls(Compiler *c, const NodeTable *nt, int id,
        cplan_method_held: they are written out, though none runs) */
     if (is_source_location_name(nt_str(nt, id, "name"))) cr_add_capture_arms(c, nt_ref(nt, id, "receiver"), out, n, cap);
     cr_collect_method_operands(c, nt, nt_ref(nt, id, "receiver"), out, n, cap, instance_self);
-    return;
+    return CR_SKIP;
   }
   if (ty_k == NK_CallNode) {
     nm = nt_str(nt, id, "name");
@@ -24504,8 +24505,39 @@ void cr_collect_calls(Compiler *c, const NodeTable *nt, int id,
   /* the method a super reaches is what the plan says (cplan_resolve_super), for the instance and the class side, a module and a prepend alike */
   if (g_cr_typed && (nt_is_super_kind(ty_k))) cr_add_targets(c, id, 1, out, n, cap);
   if (k0 == NK_CallNode || nt_implied_possible(nt, id)) cr_collect_implied(c, nt, id, out, n, cap);
-  int inner_self = instance_self && !nt_is_block_kind(k0);
-  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) cr_collect_calls(c, nt, _ch, out, n, cap, inner_self); }
+  return CR_KIDS;
+}
+
+/* Collect CallNode names in the subtree rooted at `id`, stopping at nested
+   DefNodes (which are separate method scopes). `out` / `n` / `cap` are
+   the dynamic string array to append to. The walk uses its own stack and
+   visits a node, then its children in order: an elsif ladder nests one
+   level per arm, and a C frame per level overflowed the stack. */
+typedef struct { int id; int self; } CrItem;
+void cr_collect_calls(Compiler *c, const NodeTable *nt, int id,
+                              char ***out, int *n, int *cap, int instance_self) {
+  CrItem *st = NULL; int sn = 0, sc = 0;
+  int *kids = NULL; int kc = 0;
+#define CR_PUSH(i_, s_) do { \
+    if (sn == sc) { sc = sc ? sc * 2 : 64; st = sp_xrealloc(st, sizeof *st * (size_t)sc); } \
+    st[sn++] = (CrItem){ (i_), (s_) }; } while (0)
+#define CR_KID(k_) do { \
+    if (m == kc) { kc = kc ? kc * 2 : 64; kids = sp_xrealloc(kids, sizeof *kids * (size_t)kc); } \
+    kids[m++] = (k_); } while (0)
+  if (id >= 0) CR_PUSH(id, instance_self);
+  while (sn > 0) {
+    CrItem it = st[--sn];
+    int r = cr_collect_node(c, nt, it.id, out, n, cap, it.self);
+    if (r >= 0) { CR_PUSH(r, it.self); continue; }
+    if (r == CR_SKIP) continue;
+    int inner_self = it.self && !nt_is_block_kind(nt_kind(nt, it.id));
+    int m = 0;
+    { int _ch; for (NtChildIter _ci = nt_children(nt, it.id); nt_child_next(nt, &_ci, &_ch); ) CR_KID(_ch); }
+    while (m > 0) CR_PUSH(kids[--m], inner_self);
+  }
+#undef CR_KID
+#undef CR_PUSH
+  free(kids); free(st);
 }
 
 /* Mark each method scope reachable via transitive call-graph BFS.

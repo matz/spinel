@@ -111,7 +111,7 @@ void const_pairs_free(Compiler *c) {
    malloc'd */
 static char *const_pair_key(char *kb, size_t kn, const char *pn, const char *nm) {
   size_t pl = strlen(pn), nl = strlen(nm);
-  char *key = pl + nl + 2 <= kn ? kb : malloc(pl + nl + 2);
+  char *key = pl + nl + 2 <= kn ? kb : sp_xmalloc(pl + nl + 2);
   if (!key) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   memcpy(key, pn, pl); key[pl] = '\001'; memcpy(key + pl + 1, nm, nl + 1);
   return key;
@@ -1069,7 +1069,7 @@ static void builtin_given_build(Compiler *c, struct BuiltinGiven *g) {
 static int program_gives_builtin_const(Compiler *c, const char *nm) {
   struct BuiltinGiven *g = c->builtin_given;
   if (!g) {
-    g = c->builtin_given = calloc(1, sizeof *g);
+    g = c->builtin_given = sp_xcalloc(1, sizeof *g);
     if (!g) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   }
   if (g->nt != c->nt || g->ver != c->nt->version || g->ncls != c->nclasses || g->ncon != c->nconsts || g->mixins != c->mixin_gen ||
@@ -1323,7 +1323,7 @@ const char *superclass_builtin_exc_name(const Compiler *c, const NodeTable *nt, 
         static char **interned; static int ninterned, cap;
         for (int i = 0; i < ninterned; i++) if (sp_streq(interned[i], q)) return interned[i];
         SP_VEC_ENSURE(interned, cap, ninterned + 1, 16);
-        return interned[ninterned++] = strdup(q);
+        return interned[ninterned++] = sp_xstrdup(q);
       }
     }
   }
@@ -3607,8 +3607,8 @@ static void yvt_build(Compiler *c) {
   free(y->ids); free(y->sup_ids); free(y->alias_name); free(y->fwd); free(y->sup_key);
   y->sup_key = NULL;
   y->alias_name = NULL; y->fwd = NULL;
-  y->ids = malloc((size_t)(n > 0 ? n : 1) * sizeof(int));
-  y->sup_ids = malloc((size_t)(n > 0 ? n : 1) * sizeof(int));
+  y->ids = sp_xmalloc((size_t)(n > 0 ? n : 1) * sizeof(int));
+  y->sup_ids = sp_xmalloc((size_t)(n > 0 ? n : 1) * sizeof(int));
   y->n = 0; y->sup_n = 0;
   y->nt = nt; y->ntc = n;
   if (!y->ids || !y->sup_ids) return;
@@ -3635,10 +3635,10 @@ static void yvt_build(Compiler *c) {
   }
   /* the forward test is structural, and was re-run for every entry of this
      list once per yielding method: 7% of a 16K-line analysis (#4847) */
-  y->fwd = malloc((size_t)(y->n > 0 ? y->n : 1));
+  y->fwd = sp_xmalloc((size_t)(y->n > 0 ? y->n : 1));
   if (y->fwd)
     for (int ii = 0; ii < y->n; ii++) y->fwd[ii] = (unsigned char)yvt_call_forwards_block(nt, y->ids[ii]);
-  y->alias_name = malloc((size_t)(y->n > 0 ? y->n : 1));
+  y->alias_name = sp_xmalloc((size_t)(y->n > 0 ? y->n : 1));
   if (y->alias_name)
     for (int ii = 0; ii < y->n; ii++) {
       const char *cn = nt_str(nt, y->ids[ii], "name");
@@ -3728,7 +3728,7 @@ static void yvt_tg_build(Compiler *c) {
       ANameHash seen; memset(&seen, 0, sizeof seen);
       const char **q = NULL; int qn = 0, qcap = 0, qh = 0;
       anh_add(&seen, cn);
-      q = realloc(q, sizeof(const char *) * 16); qcap = 16; q[qn++] = cn;
+      q = sp_xrealloc(q, sizeof(const char *) * 16); qcap = 16; q[qn++] = cn;
       while (qh < qn) {
         const char *nm = q[qh++];
         int e = anh_find(&en, nm);
@@ -3849,7 +3849,7 @@ static int yvt_callee_index(Compiler *c, int cid) {
       int cap = c->nt->count > cid + 1 ? c->nt->count : cid + 1;
       free(yci_ans); free(yci_stamp);
       yci_ans = malloc(sizeof(int) * (size_t)cap);
-      yci_stamp = calloc((size_t)cap, sizeof(unsigned));
+      yci_stamp = sp_xcalloc((size_t)cap, sizeof(unsigned));
       if (!yci_ans || !yci_stamp) { free(yci_ans); free(yci_stamp); yci_ans = NULL; yci_stamp = NULL; yci_cap = 0; return yvt_callee_index_scan(c, cid); }
       yci_cap = cap;
     }
@@ -4658,10 +4658,10 @@ int an_user_defines_method(Compiler *c, const char *name) {
     udm_n = 0;
     if (!udm_cap) {
       udm_cap = 4096;
-      udm_names = malloc(sizeof(char *) * (size_t)udm_cap);
-      udm_ans = malloc((size_t)udm_cap);
-      udm_next = malloc(sizeof(int) * (size_t)udm_cap);
-      udm_head = malloc(sizeof(int) * (size_t)udm_cap);
+      udm_names = sp_xmalloc(sizeof(char *) * (size_t)udm_cap);
+      udm_ans = sp_xmalloc((size_t)udm_cap);
+      udm_next = sp_xmalloc(sizeof(int) * (size_t)udm_cap);
+      udm_head = sp_xmalloc(sizeof(int) * (size_t)udm_cap);
       if (!udm_names || !udm_ans || !udm_next || !udm_head) { udm_cap = 0; }
     }
     for (int i = 0; i < udm_cap; i++) udm_head[i] = -1;
@@ -4696,10 +4696,10 @@ int an_user_defines_method(Compiler *c, const char *name) {
      walked every class again at each ask */
   if (udm_cap && udm_n == udm_cap) {
     int ncap = udm_cap * 2;
-    char **nn = realloc(udm_names, sizeof(char *) * (size_t)ncap);
-    signed char *na = realloc(udm_ans, (size_t)ncap);
-    int *nx = realloc(udm_next, sizeof(int) * (size_t)ncap);
-    int *nh = realloc(udm_head, sizeof(int) * (size_t)ncap);
+    char **nn = sp_xrealloc(udm_names, sizeof(char *) * (size_t)ncap);
+    signed char *na = sp_xrealloc(udm_ans, (size_t)ncap);
+    int *nx = sp_xrealloc(udm_next, sizeof(int) * (size_t)ncap);
+    int *nh = sp_xrealloc(udm_head, sizeof(int) * (size_t)ncap);
     if (nn) udm_names = nn;
     if (na) udm_ans = na;
     if (nx) udm_next = nx;
@@ -4715,7 +4715,7 @@ int an_user_defines_method(Compiler *c, const char *name) {
     }
   }
   if (udm_cap && udm_n < udm_cap) {
-    udm_names[udm_n] = strdup(name);
+    udm_names[udm_n] = sp_xstrdup(name);
     if (udm_names[udm_n]) {
       udm_ans[udm_n] = (signed char)ans;
       udm_next[udm_n] = udm_head[b]; udm_head[b] = udm_n; udm_n++;
@@ -5281,7 +5281,7 @@ static int hash_new_in_def(Compiler *c, int id) {
   static const Compiler *memo_c; static char *in_def; static int memo_n;
   const NodeTable *nt = c->nt;
   if (memo_c != c || memo_n != nt->count) {
-    free(in_def); in_def = calloc(nt->count ? nt->count : 1, 1);
+    free(in_def); in_def = sp_xcalloc(nt->count ? nt->count : 1, 1);
     memo_c = c; memo_n = nt->count;
     for (int d = 0; d < nt->count; d++)
       if (nt_kind(nt, d) == NK_DefNode) mark_hash_new_in_def(nt, nt_ref(nt, d, "body"), in_def);
@@ -6629,7 +6629,7 @@ static int param_handed_computed_name(Compiler *c, int arg, const char *vn, int 
   }
   if (!c->send_param_memo) {
     c->send_param_memo_n = c->nscopes * 64;
-    c->send_param_memo = calloc((size_t)c->send_param_memo_n, 1);
+    c->send_param_memo = sp_xcalloc((size_t)c->send_param_memo_n, 1);
     c->send_param_memo_nodes = nt->count;
   }
   if (key >= 0 && c->send_param_memo && c->send_param_memo[key]) return c->send_param_memo[key] == 2;
@@ -7361,15 +7361,15 @@ static void si_facts(Compiler *c) {
   memset(f, 0, sizeof *f);
   int ns = c->nscopes;
   f->c = c; f->nscopes = ns; f->count = nt->count;
-  f->raises = (char *)malloc((size_t)ns + 1);
-  f->next = (int *)malloc(sizeof(int) * ((size_t)ns + 1));
-  f->head = (int *)malloc(sizeof(int) * ((size_t)ns + 1));
-  f->reopen = (int *)malloc(sizeof(int) * ((size_t)c->nclasses + 1));
-  f->tg = (int **)calloc((size_t)ns + 1, sizeof(int *));
-  f->ntg = (int *)calloc((size_t)ns + 1, sizeof(int));
-  f->ctg = (int *)calloc((size_t)ns + 1, sizeof(int));
-  f->loop_memo = (signed char *)malloc((size_t)nt->count + 1);
-  f->capt = (char *)calloc((size_t)ns + 1, 1);
+  f->raises = (char *)sp_xmalloc((size_t)ns + 1);
+  f->next = (int *)sp_xmalloc(sizeof(int) * ((size_t)ns + 1));
+  f->head = (int *)sp_xmalloc(sizeof(int) * ((size_t)ns + 1));
+  f->reopen = (int *)sp_xmalloc(sizeof(int) * ((size_t)c->nclasses + 1));
+  f->tg = (int **)sp_xcalloc((size_t)ns + 1, sizeof(int *));
+  f->ntg = (int *)sp_xcalloc((size_t)ns + 1, sizeof(int));
+  f->ctg = (int *)sp_xcalloc((size_t)ns + 1, sizeof(int));
+  f->loop_memo = (signed char *)sp_xmalloc((size_t)nt->count + 1);
+  f->capt = (char *)sp_xcalloc((size_t)ns + 1, 1);
   if (f->loop_memo) memset(f->loop_memo, -1, (size_t)nt->count + 1);
   if (!f->loop_memo || !f->capt || !f->raises || !f->next || !f->head || !f->reopen || !f->tg || !f->ntg || !f->ctg) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   for (int s = 0; s < ns; s++) {
@@ -7397,9 +7397,9 @@ static void si_facts(Compiler *c) {
     if (!sc->name || sc->def_node < 0) continue;
     if (si_walk(c, f, s, nt_ref(nt, sc->def_node, "body"), 0)) { f->raises[s] = 1; work[nw++] = s; }
   }
-  int *rhead = (int *)malloc(sizeof(int) * ((size_t)ns + 1)), nedge = 0;
+  int *rhead = (int *)sp_xmalloc(sizeof(int) * ((size_t)ns + 1)), nedge = 0;
   for (int s = 0; s < ns; s++) { rhead[s] = -1; nedge += f->ntg[s]; }
-  int *rfrom = (int *)malloc(sizeof(int) * ((size_t)nedge + 1)), *rnext = (int *)malloc(sizeof(int) * ((size_t)nedge + 1));
+  int *rfrom = (int *)sp_xmalloc(sizeof(int) * ((size_t)nedge + 1)), *rnext = (int *)sp_xmalloc(sizeof(int) * ((size_t)nedge + 1));
   if (!rhead || !rfrom || !rnext) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   for (int s = 0, x = 0; s < ns; s++)
     for (int i = 0; i < f->ntg[s]; i++, x++) {

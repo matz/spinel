@@ -104,17 +104,17 @@ static char *nt_pool_intern(struct NtKeyPool **pp, const char *s, size_t len, in
     p = calloc(1, sizeof *p);
     if (!p) nt_oom();
     p->cap = init_cap;
-    p->slot = calloc((size_t)p->cap, sizeof *p->slot);
-    p->slen = calloc((size_t)p->cap, sizeof *p->slen);
-    p->hash = calloc((size_t)p->cap, sizeof *p->hash);
+    p->slot = sp_xcalloc((size_t)p->cap, sizeof *p->slot);
+    p->slen = sp_xcalloc((size_t)p->cap, sizeof *p->slen);
+    p->hash = sp_xcalloc((size_t)p->cap, sizeof *p->hash);
     if (!p->slot || !p->slen || !p->hash) nt_oom();
     *pp = p;
   }
   if ((p->n + 1) * 2 > p->cap) {
     int nc = p->cap * 2;
-    char **ns = calloc((size_t)nc, sizeof *ns);
-    size_t *nl = calloc((size_t)nc, sizeof *nl);
-    unsigned *nh = calloc((size_t)nc, sizeof *nh);
+    char **ns = sp_xcalloc((size_t)nc, sizeof *ns);
+    size_t *nl = sp_xcalloc((size_t)nc, sizeof *nl);
+    unsigned *nh = sp_xcalloc((size_t)nc, sizeof *nh);
     if (!ns || !nl || !nh) nt_oom();
     unsigned nmask = (unsigned)(nc - 1);
     for (int i = 0; i < p->cap; i++) {
@@ -309,7 +309,7 @@ static void nt_place(NodeTable *nt, int parent, int child, char how, int a) {
 static void par_retire(NodeTable *nt, int *p) {
   if (nt->npar_old == nt->cpar_old) {
     nt->cpar_old = nt->cpar_old ? 2 * nt->cpar_old : 4;
-    nt->par_old = realloc(nt->par_old, sizeof(int *) * (size_t)nt->cpar_old);
+    nt->par_old = sp_xrealloc(nt->par_old, sizeof(int *) * (size_t)nt->cpar_old);
     if (!nt->par_old) nt_oom();
   }
   nt->par_old[nt->npar_old++] = p;
@@ -326,7 +326,7 @@ static void par_cover(NodeTable *nt) {
   if (nt->par_ahead && nt->count > nt->par_ahead) { par_drop(nt); return; }
   if (nt->count <= nt->par_cap) return;
   int cap = nt->par_cap * 2 > nt->count ? nt->par_cap * 2 : nt->count;
-  int *p = malloc(sizeof(int) * ((size_t)cap + 1)), *r = malloc(sizeof(int) * ((size_t)cap + 1));
+  int *p = malloc(sizeof(int) * ((size_t)cap + 1)), *r = sp_xmalloc(sizeof(int) * ((size_t)cap + 1));
   if (!p || !r) nt_oom();
   memcpy(p, nt->par, sizeof(int) * (size_t)nt->par_cap);
   memcpy(r, nt->par_nref, sizeof(int) * (size_t)nt->par_cap);
@@ -367,8 +367,8 @@ const int *nt_parents(NodeTable *nt) {
   nt->npar_old = 0;
   if (nt->par) return nt->par;
   int cap = nt->count;
-  nt->par = malloc(sizeof(int) * ((size_t)cap + 1));
-  nt->par_nref = malloc(sizeof(int) * ((size_t)cap + 1));
+  nt->par = sp_xmalloc(sizeof(int) * ((size_t)cap + 1));
+  nt->par_nref = sp_xmalloc(sizeof(int) * ((size_t)cap + 1));
   if (!nt->par || !nt->par_nref) nt_oom();
   nt->par_cap = cap;
   for (int i = 0; i <= cap; i++) { nt->par[i] = -1; nt->par_nref[i] = 0; }
@@ -1237,7 +1237,7 @@ int *nt_node_swap_arr(NodeTable *nt, int id, const char *key, const int *ids, in
     if (kept) continue;
     if (nt->nelab_out == nt->celab_out) {
       nt->celab_out = nt->celab_out ? 2 * nt->celab_out : 8;
-      nt->elab_out = realloc(nt->elab_out, sizeof(int) * (size_t)nt->celab_out);
+      nt->elab_out = sp_xrealloc(nt->elab_out, sizeof(int) * (size_t)nt->celab_out);
       if (!nt->elab_out) nt_oom();
     }
     nt->elab_out[nt->nelab_out++] = held[k];
@@ -1582,13 +1582,13 @@ static void nki_apply_moves(NodeTable *nt) {
 static void nki_refresh(NodeTable *nt) {
   if (nt->kind_ids && nt->kind_count > nt->count) nki_drop(nt);
   if (!nt->kind_gen) {
-    nt->kind_gen = (unsigned *)calloc((size_t)NK__COUNT, sizeof(unsigned));
+    nt->kind_gen = (unsigned *)sp_xcalloc((size_t)NK__COUNT, sizeof(unsigned));
     if (!nt->kind_gen) nt_oom();
   }
   if (!nt->kind_ids) {
-    nt->kind_ids = (int **)calloc((size_t)NK__COUNT, sizeof(int *));
-    nt->kind_n = (int *)calloc((size_t)NK__COUNT, sizeof(int));
-    nt->kind_cap = (int *)calloc((size_t)NK__COUNT, sizeof(int));
+    nt->kind_ids = (int **)sp_xcalloc((size_t)NK__COUNT, sizeof(int *));
+    nt->kind_n = (int *)sp_xcalloc((size_t)NK__COUNT, sizeof(int));
+    nt->kind_cap = (int *)sp_xcalloc((size_t)NK__COUNT, sizeof(int));
     if (!nt->kind_ids || !nt->kind_n || !nt->kind_cap) nt_oom();
     nt->kind_count = 0;
   }
@@ -1692,7 +1692,7 @@ int nt_set_str(NodeTable *nt, int id, const char *key, const char *val) {
 void nt_build_scope_push(NodeTable *nt, int id) {
   if (nt->nbuild_scope == nt->cbuild_scope) {
     nt->cbuild_scope = nt->cbuild_scope ? 2 * nt->cbuild_scope : 64;
-    nt->build_scope = realloc(nt->build_scope, sizeof(int) * (size_t)nt->cbuild_scope);
+    nt->build_scope = sp_xrealloc(nt->build_scope, sizeof(int) * (size_t)nt->cbuild_scope);
     if (!nt->build_scope) nt_oom();
   }
   nt->build_scope[nt->nbuild_scope++] = id;
@@ -1710,20 +1710,20 @@ static int slot_find(const struct NtSlots *t, const char *name) {
   return -1;
 }
 static void slot_record(NodeTable *nt, const char *slot, const char *written, int minted) {
-  if (!nt->slots && !(nt->slots = calloc(1, sizeof *nt->slots))) nt_oom();
+  if (!nt->slots && !(nt->slots = sp_xcalloc(1, sizeof *nt->slots))) nt_oom();
   struct NtSlots *t = nt->slots;
   if (slot_find(t, slot) >= 0) return;
   if (t->n == t->cap) {
     t->cap = t->cap ? 2 * t->cap : 64;
-    t->slot = realloc(t->slot, (size_t)t->cap * sizeof *t->slot);
-    t->written = realloc(t->written, (size_t)t->cap * sizeof *t->written);
-    t->minted = realloc(t->minted, (size_t)t->cap);
+    t->slot = sp_xrealloc(t->slot, (size_t)t->cap * sizeof *t->slot);
+    t->written = sp_xrealloc(t->written, (size_t)t->cap * sizeof *t->written);
+    t->minted = sp_xrealloc(t->minted, (size_t)t->cap);
     if (!t->slot || !t->written || !t->minted) nt_oom();
   }
   if (2 * (t->n + 1) > t->hcap) {
     free(t->hash);
     t->hcap = t->hcap ? 2 * t->hcap : 128;
-    t->hash = calloc((size_t)t->hcap, sizeof *t->hash);
+    t->hash = sp_xcalloc((size_t)t->hcap, sizeof *t->hash);
     if (!t->hash) nt_oom();
     for (int j = 0; j < t->n; j++) {
       unsigned i = slot_hash(t->slot[j]) & (unsigned)(t->hcap - 1);
@@ -2013,7 +2013,7 @@ const char *const *nt_scope_locals(const NodeTable *nt, int id, int *out_n) {
     for (const char *p = s; *p; p++) if (*p == ',') n++;
     free(e->buf); free(e->names);
     e->buf = dup_n(s, strlen(s));
-    e->names = malloc((size_t)n * sizeof *e->names);
+    e->names = sp_xmalloc((size_t)n * sizeof *e->names);
     if (!e->names) nt_oom();
     int k = 0;
     for (char *p = e->buf; ; ) {

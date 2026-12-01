@@ -262,7 +262,7 @@ static void imemo_mode_init(void) {
   g_imemo_mode = !m ? IMEMO_ROUND : sp_streq(m, "tree") ? IMEMO_TREE :
                  sp_streq(m, "shadow") ? IMEMO_SHADOW : IMEMO_ROUND;
   if (g_imemo_mode == IMEMO_SHADOW) atexit(imemo_shadow_report);
-  if (getenv("SPINEL_IMEMO_WHY")) comp_touch_log = calloc(COMP_TOUCH_LOG_CAP, sizeof(int));
+  if (getenv("SPINEL_IMEMO_WHY")) comp_touch_log = sp_xcalloc(COMP_TOUCH_LOG_CAP, sizeof(int));
 }
 static int g_infer_depth = 0;
 static int g_infer_blv_pin = 0;
@@ -540,7 +540,7 @@ static void udc_build(Compiler *c) {
   udc_buckets = 1;
   while (udc_buckets < 2 * c->nscopes) udc_buckets <<= 1;
   udc_head = malloc(sizeof(int) * (size_t)udc_buckets);
-  udc_next = malloc(sizeof(int) * (size_t)(c->nscopes > 0 ? c->nscopes : 1));
+  udc_next = sp_xmalloc(sizeof(int) * (size_t)(c->nscopes > 0 ? c->nscopes : 1));
   if (!udc_head || !udc_next) { free(udc_head); free(udc_next); udc_head = udc_next = NULL; udc_buckets = 0; return; }
   for (int i = 0; i < udc_buckets; i++) udc_head[i] = -1;
   for (int sc = c->nscopes - 1; sc >= 0; sc--) {
@@ -611,10 +611,10 @@ int an_user_defines_or_reads(Compiler *c, const char *name) {
       udr_n = 0;
       if (!udr_cap) {
         udr_cap = 4096;
-        udr_names = malloc(sizeof(char *) * (size_t)udr_cap);
-        udr_ans = malloc((size_t)udr_cap);
-        udr_next = malloc(sizeof(int) * (size_t)udr_cap);
-        udr_head = malloc(sizeof(int) * (size_t)udr_cap);
+        udr_names = sp_xmalloc(sizeof(char *) * (size_t)udr_cap);
+        udr_ans = sp_xmalloc((size_t)udr_cap);
+        udr_next = sp_xmalloc(sizeof(int) * (size_t)udr_cap);
+        udr_head = sp_xmalloc(sizeof(int) * (size_t)udr_cap);
         if (!udr_names || !udr_ans || !udr_next || !udr_head) udr_cap = 0;
       }
       for (int i = 0; i < udr_cap; i++) udr_head[i] = -1;
@@ -673,10 +673,10 @@ int an_user_defines_or_reads(Compiler *c, const char *name) {
        at each ask, every round. */
     if (udr_n == udr_cap) {
       int ncap = udr_cap * 2;
-      char **nn = realloc(udr_names, sizeof(char *) * (size_t)ncap);
-      signed char *na = realloc(udr_ans, (size_t)ncap);
-      int *nx = realloc(udr_next, sizeof(int) * (size_t)ncap);
-      int *nh = realloc(udr_head, sizeof(int) * (size_t)ncap);
+      char **nn = sp_xrealloc(udr_names, sizeof(char *) * (size_t)ncap);
+      signed char *na = sp_xrealloc(udr_ans, (size_t)ncap);
+      int *nx = sp_xrealloc(udr_next, sizeof(int) * (size_t)ncap);
+      int *nh = sp_xrealloc(udr_head, sizeof(int) * (size_t)ncap);
       if (nn) udr_names = nn;
       if (na) udr_ans = na;
       if (nx) udr_next = nx;
@@ -692,7 +692,7 @@ int an_user_defines_or_reads(Compiler *c, const char *name) {
       }
     }
     if (udr_n < udr_cap) {
-      udr_names[udr_n] = strdup(name);
+      udr_names[udr_n] = sp_xstrdup(name);
       if (udr_names[udr_n]) {
         udr_ans[udr_n] = (signed char)ans;
         udr_next[udr_n] = udr_head[b]; udr_head[b] = udr_n; udr_n++;
@@ -11906,7 +11906,7 @@ int gvar_has_write(Compiler *c, const char *name) {
         const char *rn = comp_resolve_gvar(c, wn + 1);
         if (!rn) continue;
         SP_VEC_ENSURE(g->names, cap, g->nnames + 1, 16);
-        g->names[g->nnames++] = strdup(rn);
+        g->names[g->nnames++] = sp_xstrdup(rn);
         anh_add(&g->set, g->names[g->nnames - 1]);
       }
     g->nt = nt; g->count = nt->count;
@@ -12057,7 +12057,7 @@ int std_stream_value_classes(Compiler *c, char *set) {
    streams' stores can hold count (std_stream_value_classes); when those
    cannot be bounded, every class of the program does. */
 int std_stream_foreign_writer(Compiler *c, const char *nm) {
-  char *set = calloc((size_t)c->nclasses + 1, 1);
+  char *set = sp_xcalloc((size_t)c->nclasses + 1, 1);
   int bounded = set && std_stream_value_classes(c, set);
   int sio = comp_core_class(c, CORE_STRINGIO), hit = 0;
   mtab_enter(c);   /* (the candidate owner of the classes that write without answering nm: every class is asked by design, no call's question) */
@@ -12099,7 +12099,7 @@ static int begin_is_def_body(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (built_for != nt || built_n != nt->count || built_scopes != c->nscopes) {
     free(mark);
-    mark = calloc((size_t)nt->count + 1, 1);
+    mark = sp_xcalloc((size_t)nt->count + 1, 1);
     built_for = nt; built_n = nt->count; built_scopes = c->nscopes;
     /* every method's body (an include's copy has its own), and the last
        statement of one, where the begin sits in a statement list */
@@ -13942,9 +13942,9 @@ TyKind infer_type(Compiler *c, int id) {
   if (memo_ok) {
     if (id >= g_imemo_cap) {
       int ncap = c->nt->count > id + 1 ? c->nt->count : id + 1;
-      unsigned *nstamp = realloc(g_imemo_stamp, sizeof(unsigned) * (size_t)ncap);
-      TyKind *nval = realloc(g_imemo_val, sizeof(TyKind) * (size_t)ncap);
-      ImemoDeps *ndeps = realloc(g_imemo_deps, sizeof(ImemoDeps) * (size_t)ncap);
+      unsigned *nstamp = sp_xrealloc(g_imemo_stamp, sizeof(unsigned) * (size_t)ncap);
+      TyKind *nval = sp_xrealloc(g_imemo_val, sizeof(TyKind) * (size_t)ncap);
+      ImemoDeps *ndeps = sp_xrealloc(g_imemo_deps, sizeof(ImemoDeps) * (size_t)ncap);
       /* a grown side is kept either way (the old pointer is gone); the cap
          only moves when all grew, and on failure the memo -- an optimization
          -- just does not record this node */
@@ -14035,7 +14035,7 @@ void scope_reserve_param(Scope *s) {
 void scope_add_param(Scope *s, const char *name, const char *wname, int defnode) {
   scope_reserve_param(s);
   s->pdefault[s->nparams] = defnode;
-  s->pnames[s->nparams++] = strdup(name);
+  s->pnames[s->nparams++] = sp_xstrdup(name);
   if (defnode < 0) s->nrequired = s->nparams;
   LocalVar *lv = scope_local_intern(s, name);
   lv->is_param = 1;

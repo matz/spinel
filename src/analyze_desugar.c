@@ -30618,7 +30618,30 @@ static int mms_symbol_guard(Compiler *c, NodeTable *nt, int like, int raise, int
 }
 /* Does super node sp, the whole body of a method_missing (parameters pn), hand on what it was given
    unchanged: a bare `super`, or `super(n, *a)` for `(n, *a)` (with the block parameter's `&b` or none)? */
+/* Can binding a hook's parameters have no effect and not fail, whatever it is called with: at most the name
+   required, the rest of the arguments taken (`*a`, `*`, `...`), any optional's default a literal, no keyword to
+   require or reject (`**kw` takes any)? A hook whose parameters run code or may raise is called for them. */
+static int mms_binding_inert(const NodeTable *nt, int pn) {
+  if (pn < 0) return 0;
+  int rn = 0, on = 0, qn = 0, kn = 0;
+  nt_arr(nt, pn, "requireds", &rn);
+  const int *opt = nt_arr(nt, pn, "optionals", &on);
+  nt_arr(nt, pn, "posts", &qn);
+  nt_arr(nt, pn, "keywords", &kn);
+  int rest = nt_ref(nt, pn, "rest"), kr = nt_ref(nt, pn, "keyword_rest");
+  int fwd = kr >= 0 && nt_kind(nt, kr) == NK_ForwardingParameterNode;
+  if (qn || kn || rn > 1 || (rest < 0 && !fwd)) return 0;
+  if (kr >= 0 && !fwd && nt_kind(nt, kr) != NK_KeywordRestParameterNode) return 0;
+  for (int i = 0; i < on; i++) {
+    int d = nt_ref(nt, opt[i], "value");
+    NodeKind dk = d >= 0 ? nt_kind(nt, d) : NK_NONE;
+    if (dk != NK_IntegerNode && dk != NK_FloatNode && dk != NK_SymbolNode && dk != NK_StringNode && dk != NK_NilNode &&
+        dk != NK_TrueNode && dk != NK_FalseNode) return 0;
+  }
+  return 1;
+}
 static int mms_super_passes_through(const NodeTable *nt, int sp, int pn) {
+  if (!mms_binding_inert(nt, pn)) return 0;
   if (nt_kind(nt, sp) == NK_ForwardingSuperNode) return 1;
   int rn = 0, on = 0, qn = 0, kn = 0;
   const int *req = pn >= 0 ? nt_arr(nt, pn, "requireds", &rn) : NULL;

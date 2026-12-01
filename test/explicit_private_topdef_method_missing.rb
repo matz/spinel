@@ -114,3 +114,20 @@ class Pk2
 end
 try { Pk.new.pq }
 try { Pk2.new.pq }
+
+# a hook is only its super when binding its parameters has no effect and cannot fail; one that requires more
+# than the name raises ArgumentError before its super is reached
+def pz = :top
+class Hb1; def method_missing(n, *a, &b) = super; end
+class Hb2; def method_missing(n, required) = super; end
+class Hb3; def method_missing(n, a, *r) = super; end
+class Hb4; def method_missing(n, *r, a) = super; end
+def bind_try
+  p yield
+rescue NoMethodError, ArgumentError => e
+  puts "#{e.class}: #{e.message}"
+end
+bind_try { Hb1.new.pz }
+bind_try { Hb2.new.pz }
+bind_try { Hb3.new.pz }
+bind_try { Hb4.new.pz }

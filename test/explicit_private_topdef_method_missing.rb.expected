@@ -54,3 +54,7 @@ undefined method 'pw' for nil
 [:anon, :pv]
 [:mm, :pq]
 [:mm, :pq]
+NoMethodError: private method 'pz' called for an instance of Hb1
+ArgumentError: wrong number of arguments (given 1, expected 2)
+ArgumentError: wrong number of arguments (given 1, expected 2+)
+ArgumentError: wrong number of arguments (given 1, expected 2+)

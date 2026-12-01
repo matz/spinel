@@ -1227,8 +1227,7 @@ int prog_has_conv_method(Compiler *c, int op, const char *conv, TyKind want) {
    converting emitters render `_tN` in the slot and the conversion itself
    into the hold. A conversion emitted outside a call renders inline as
    before. */
-ConvHold *g_conv_hold = NULL;
-unsigned g_conv_emitted = 0;
+CgConvState g_conv;
 Buf *conv_hold_begin(Buf *b, int *tmp) {
   g_conv_emitted++;  /* counted before the hold test: a hold-less render converts too */
   if (!g_conv_hold) return NULL;

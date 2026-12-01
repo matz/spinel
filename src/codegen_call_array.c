@@ -3205,7 +3205,7 @@ int emit_scalar_array_transpose(Compiler *c, int id, int recv, TyKind rt,
 typedef struct { int bound, vr, vf, vi, nv, views[16]; TyKind nat; int copy, copy_class, trecv, tcls, string_receiver; } ArysubView;
 /* The receiver a view reads as its Time, and its Time subclass (-1: none):
    the Time emitters see the face, so they ask here what it stands for */
-int g_timesub_view_recv = -1, g_timesub_view_cls = -1;
+CgTimesubView g_timesub_view = { -1, -1 };
 
 /* Bind node n, an Array subclass instance, to its Array -- the same pointer
    cast -- evaluating anything but a variable once, ahead of the call. */

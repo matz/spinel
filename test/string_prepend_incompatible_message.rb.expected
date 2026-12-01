@@ -1,0 +1,10 @@
+local: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+local binary receiver: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+value: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+ivar: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+global: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+boxed: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+two args: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+splat: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+["abé", #<Encoding:UTF-8>]
+["ab\xFF", #<Encoding:BINARY (ASCII-8BIT)>]

@@ -5273,7 +5273,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
       buf_printf(b, "const char *_t%d = ", tn2);
       if (sp_streq(name, "prepend")) {
         /* args first (in order), then the receiver */
-        for (int j = 0; j < argc; j++) buf_puts(b, "sp_str_concat(");
+        for (int j = 0; j < argc; j++) buf_puts(b, j ? "sp_str_concat(" : "sp_str_prepend_concat(");
         emit_str_expr(c, argv[0], b);
         for (int j = 1; j < argc; j++) { buf_puts(b, ", "); emit_str_expr(c, argv[j], b); buf_puts(b, ")"); }
         buf_printf(b, ", _t%d)", trc);

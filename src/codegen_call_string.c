@@ -1539,7 +1539,7 @@ static void emit_string_prepend_ordered(Compiler *c, int recv_tmp, int argc,
   }
   int result = ++g_tmp;
   buf_printf(b, " const char *_t%d = ", result);
-  for (int j = 0; j < argc; j++) buf_puts(b, "sp_str_concat(");
+  for (int j = 0; j < argc; j++) buf_puts(b, j ? "sp_str_concat(" : "sp_str_prepend_concat(");
   buf_printf(b, "_t%d", temps[0]);
   for (int j = 1; j < argc; j++) buf_printf(b, ", _t%d)", temps[j]);
   buf_printf(b, ", sp_String_cstr(_t%d)); sp_String_set_bin(_t%d, _t%d);",
@@ -1599,7 +1599,7 @@ int emit_string_handle_append(Compiler *c, int id, Buf *b, const char *name, int
           else {
             int tp3 = ++g_tmp;
             buf_printf(b, " const char *_t%d = ", tp3);
-            for (int j = 0; j < argc; j++) buf_puts(b, "sp_str_concat(");
+            for (int j = 0; j < argc; j++) buf_puts(b, j ? "sp_str_concat(" : "sp_str_prepend_concat(");
             emit_str_expr(c, argv[0], b);
             for (int j = 1; j < argc; j++) { buf_puts(b, ", "); emit_str_expr(c, argv[j], b); buf_puts(b, ")"); }
             buf_printf(b, ", sp_String_cstr(_t%d)); sp_String_set_bin(_t%d, _t%d);", tb2, tb2, tp3);

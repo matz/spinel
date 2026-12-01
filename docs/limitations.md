@@ -1368,18 +1368,15 @@ ENV through a String Hash of the environment taken at the call, whose
 stores and deletes (`[]=`, `store`, `update`, `delete`, `reject!`,
 `replace`, `clear`, `shift` and the rest) go on to the environment.
 
-#### A String's in-place change through a `Method`, a lazy stage, or a Thread or Fiber
+#### A String's in-place change through a lazy stage, or a Thread or Fiber
 
 Every String is one object however many names hold it, as in CRuby: a
 String handed to a method, a block, a proc, a lambda, `yield`, `super`, a
 splat, a keyword, `instance_exec`, `define_method` or `tap` is the caller's
-own, and an in-place change the callee makes reaches it. Three routes still
-refuse a String change they cannot pass along, naming the line:
+own, and an in-place change the callee makes reaches it, through a
+`Method` bound to one of its mutators (`s.method(:<<)`) too. Two routes
+still refuse a String change they cannot pass along, naming the line:
 
-- a `Method` bound to one of the String's own in-place mutators
-  (`s.method(:<<)`, `s.method(:concat)`, `s.method(:upcase!)`, their
-  `to_proc` and `&s.method(:<<)`): call the mutator on the String, or wrap
-  it in a block (`->(x) { s << x }`);
 - the block of a lazy stage (`[s].lazy.map { |x| x << "!" }`, and `select`,
   `take_while` and the other stages up to the first `map`, past a
   `with_index` too), which is handed a boxed copy of the element: drop the

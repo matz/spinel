@@ -141,7 +141,7 @@ typedef enum {
    holds its immutable capture. Every walk gets a fresh capture with a cursor. */
 typedef struct sp_EnumDirect {
   struct sp_EnumDirect *(*fresh)(struct sp_EnumDirect *);
-  sp_EnumRunStep (*pull)(struct sp_EnumDirect *, sp_RbVal *);
+  sp_EnumRunStep (*pull)(struct sp_EnumDirect *, sp_RbVal, sp_RbVal *);
   sp_RbVal last;
   sp_bool running;
 } sp_EnumDirect;

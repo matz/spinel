@@ -30,6 +30,7 @@ typedef struct { char *p; size_t len, cap; } Buf;
 /* Buffer ops (defined in codegen_util.c). Declared here, before the
    inline emit_indent below uses buf_puts -- otherwise the inline body
    references an undeclared function (clang errors, gcc warns). */
+void buf_reserve(Buf *b, size_t extra);
 void buf_putn(Buf *b, const char *s, size_t n);
 void buf_puts(Buf *b, const char *s);
 void buf_erase(Buf *b, size_t off, size_t n);
@@ -44,7 +45,15 @@ void buf_printf(Buf *b, const char *fmt, ...) __attribute__((format(printf, 2, 3
 void buf_setf(Buf *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 void buf_vsetf(Buf *b, const char *fmt, va_list ap);
 
-static inline void emit_indent(Buf *b, int n) { for (int i = 0; i < n; i++) buf_puts(b, "  "); }
+static inline void emit_indent(Buf *b, int n) {
+  static const char sp[64] =
+    "                                                                ";
+  while (n > 0) {
+    int k = n > 32 ? 32 : n;
+    buf_putn(b, sp, (size_t)k * 2);
+    n -= k;
+  }
+}
 
 /* The class argument of is_a?/kind_of?/instance_of?/=== may be a bare constant
    (`Integer`) or a top-level scoped constant (`::Integer`); both name the same

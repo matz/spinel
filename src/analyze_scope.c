@@ -6506,6 +6506,19 @@ TyKind ffi_spec_to_ty(const char *spec) {
   return info ? info->ty : TY_UNKNOWN;
 }
 
+/* The type of an ffi_func's answer. A fixed 64-bit integer whose range the
+   target's Integer does not hold -- an :int64 where sp_int is 32 bits, a
+   :uint64 on any target -- is boxed, so the call answers an Integer or a
+   Bignum (sp_box_i64 / sp_box_u64) and keeps every value C returns, as
+   the ffi gem does. Any other spec is ffi_spec_to_ty's. */
+int ffi_int64_boxes(const char *spec) {
+  FfiInt64Kind k = ffi_spec_int64(spec);
+  return k == FFI_U64 || (k == FFI_I64 && sp_target_int_bits < 64);
+}
+TyKind ffi_ret_to_ty(const char *spec) {
+  return ffi_int64_boxes(spec) ? TY_POLY : ffi_spec_to_ty(spec);
+}
+
 /* Loud reject of an FFI declaration called with too few arguments. Arity is
    purely syntactic, so unlike a non-literal argument (which the DSL may fold
    from a compile-time string/int form -- see test/i1011.rb) a missing argument

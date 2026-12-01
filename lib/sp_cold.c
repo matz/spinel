@@ -6977,6 +6977,54 @@ sp_RbVal sp_box_i64(int64_t v) {
   if (v >= (int64_t)INTPTR_MIN && v <= (int64_t)INTPTR_MAX) return sp_box_int((sp_int)v);
   return sp_box_bigint(sp_bigint_new_int(v));
 }
+sp_RbVal sp_box_u64(uint64_t v) {
+  if (v > (uint64_t)INT64_MAX) return sp_box_bigint(sp_bigint_new_u64(v));
+  return sp_box_i64((int64_t)v);
+}
+
+/* A Bignum into an ffi :int64 / :uint64 argument, as the ffi gem's NUM2LL
+   and NUM2ULL take it: the whole value when the C type holds it, else
+   RangeError, never its low 64 bits. An unsigned one also takes a negative
+   value down to -2**63, as its two's complement. */
+int64_t sp_ffi_i64_of_big(sp_Bigint *b) {
+  uint64_t u;
+  int neg = b && sp_bigint_sign(b) < 0;
+  if (!sp_bigint_mag_u64(b, &u) || u > (uint64_t)INT64_MAX + (neg ? 1 : 0))
+    sp_raise_cls("RangeError", "bignum too big to convert into 'long long'");
+  return neg ? (int64_t)(0 - u) : (int64_t)u;
+}
+uint64_t sp_ffi_u64_of_big(sp_Bigint *b) {
+  uint64_t u;
+  if (!sp_bigint_mag_u64(b, &u))
+    sp_raise_cls("RangeError", "bignum too big to convert into 'unsigned long long'");
+  if (!b || sp_bigint_sign(b) >= 0) return u;
+  if (u > (uint64_t)INT64_MAX + 1)
+    sp_raise_cls("RangeError", "bignum out of range of unsigned long long");
+  return 0 - u;
+}
+/* A boxed value into one: an Integer, a Bignum as above, a Float truncated
+   when the C type holds it; anything else (and a Float past the range)
+   as an ffi integer argument converts and raises */
+sp_int sp_poly_arg_int_chk_slow(sp_RbVal v);
+int64_t sp_ffi_int64_of_slow(sp_RbVal v, int is_unsigned) {
+  if (v.tag == SP_TAG_BIGINT)
+    return is_unsigned ? (int64_t)sp_ffi_u64_of_big((sp_Bigint *)v.v.p) : sp_ffi_i64_of_big((sp_Bigint *)v.v.p);
+  if (v.tag == SP_TAG_FLT) {
+    double d = v.v.f;
+    if (d >= -9223372036854775808.0 && d < (is_unsigned ? 18446744073709551616.0 : 9223372036854775808.0))
+      return d >= 9223372036854775808.0 ? (int64_t)(uint64_t)d : (int64_t)d;
+  }
+  return (int64_t)sp_poly_arg_int_chk_slow(v);
+}
+/* A boxed value as an extra argument of a variadic ffi_func: the 64 bits
+   of an Integer from -2**63 to 2**64-1, for `%lld` or `%llu`. A varargs
+   call has one C type per argument, so a value that is no Integer raises. */
+int64_t sp_ffi_vararg_i64(sp_RbVal v) {
+  if (v.tag == SP_TAG_INT) return (int64_t)v.v.i;
+  if (v.tag != SP_TAG_BIGINT) sp_raise_cls("TypeError", "ffi variadic argument: a boxed value must be an Integer");
+  sp_Bigint *b = (sp_Bigint *)v.v.p;
+  return b && sp_bigint_sign(b) < 0 ? sp_ffi_i64_of_big(b) : (int64_t)sp_ffi_u64_of_big(b);
+}
 sp_RbVal sp_box_encoding(sp_Encoding e) { sp_RbVal r; r.tag = SP_TAG_ENCODING; r.cls_id = 0; r.v.s = sp_encoding_name(e); return r; }
 /* Encoding.find(name) with a name known at run time: an Encoding answers
    itself, a name or alias the encoding it names (case-insensitively, as

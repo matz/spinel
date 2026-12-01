@@ -41,6 +41,8 @@ int ie_kernel_global(const char *n);
 /* Forward declarations for FFI helpers defined later in this file. */
 int ffi_arg_int(const NodeTable *nt, int nid);
 TyKind ffi_spec_to_ty(const char *spec);
+TyKind ffi_ret_to_ty(const char *spec);
+int ffi_int64_boxes(const char *spec);
 int ffi_find_func(Compiler *c, const char *mod, const char *name);
 /* `Fiber.new { }`'s block, or -1 */
 int ffi_find_buf(Compiler *c, const char *mod, const char *name);

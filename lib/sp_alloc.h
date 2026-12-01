@@ -1091,6 +1091,9 @@ static inline sp_RbVal sp_box_bigint_or_nil(sp_Bigint *b) { return b ? sp_box_bi
    it does not (a checksum, an unpacked quad, a parsed literal on a 32-bit
    sp_int). What a package answers as :any for a value that may be wide. */
 sp_RbVal sp_box_i64(int64_t v);
+/* The same for an unsigned one: past 2**63-1 it is a Bignum on every
+   target, where its bits read as int64 were a negative number. */
+sp_RbVal sp_box_u64(uint64_t v);
 /* A proven Integer: its own box. A nil is out of band (sp_oint), so no word
    of an sp_int is reserved for it and the minimum word boxes as any other. */
 static inline sp_RbVal sp_box_int_nn(sp_int v) { return sp_box_int(v); }

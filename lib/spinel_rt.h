@@ -4527,6 +4527,21 @@ static SP_UNUSED int64_t sp_time_list_field(sp_RbVal v, int i, int32_t *nsec) {
 }
 sp_Time *sp_time_civil_list(sp_PolyArray *a, int is_utc);
 static SP_UNUSED sp_int sp_ffi_int_of(sp_RbVal v) { return sp_poly_arg_int_chk(v); }
+/* A boxed value into an ffi :int64 / :uint64 argument takes all 64 bits
+   (lib/sp_cold.c): sp_ffi_int_of stops at sp_int's range, 32 bits on a
+   32-bit target, and below a :uint64's top half on every target. */
+int64_t sp_ffi_int64_of_slow(sp_RbVal v, int is_unsigned);
+int64_t sp_ffi_i64_of_big(sp_Bigint *b);
+uint64_t sp_ffi_u64_of_big(sp_Bigint *b);
+int64_t sp_ffi_vararg_i64(sp_RbVal v);
+static SP_UNUSED int64_t sp_ffi_i64_of(sp_RbVal v) {
+  if (SP_LIKELY(v.tag == SP_TAG_INT)) return (int64_t)v.v.i;
+  return sp_ffi_int64_of_slow(v, 0);
+}
+static SP_UNUSED uint64_t sp_ffi_u64_of(sp_RbVal v) {
+  if (SP_LIKELY(v.tag == SP_TAG_INT)) return (uint64_t)(int64_t)v.v.i;
+  return (uint64_t)sp_ffi_int64_of_slow(v, 1);
+}
 static SP_UNUSED sp_int sp_ffi_int_of_i(sp_oint v) { if (SP_UNLIKELY(v.nil)) sp_ffi_nil_int_raise(); return v.v; }
 static SP_UNUSED sp_float sp_ffi_dbl_of(sp_RbVal v) {
   if (SP_UNLIKELY(v.tag == SP_TAG_NIL)) sp_ffi_nil_dbl_raise();

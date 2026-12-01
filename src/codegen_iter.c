@@ -4157,7 +4157,7 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, din); emit_ctype(c, et, g_pre);
     if (ro) buf_printf(g_pre, " lv_%s = %s(_t%d);\n", p0, oint_arg(et), tr);
     else buf_printf(g_pre, " lv_%s = _t%d;\n", p0, tr);
-    if (!(g_cap_struct && g_cap_names && nameset_has(g_cap_names, p0)))
+    if (!(cg_is_captured(p0)))
       emit_cell_shadow_store(c, tsc, p0, g_pre, din);
   }
   else if (p0) {
@@ -4181,7 +4181,7 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
     /* Inlined inside a real proc function the cell is reachable only through
        the capture struct and is not this frame's to name, which is the guard
        the loop emitters carry for the same publish. */
-    if (!(g_cap_struct && g_cap_names && nameset_has(g_cap_names, p0)))
+    if (!(cg_is_captured(p0)))
       emit_cell_shadow_store(c, tsc, p0, g_pre, g_indent);
   }
 

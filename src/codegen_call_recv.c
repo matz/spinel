@@ -1296,7 +1296,7 @@ static int fetch_recv_in_slot(Compiler *c, int recv, int index, const char *rend
   const char *nm = nt_str(nt, recv, "name");
   if (!nm) return 0;
   LocalVar *lv = scope_local(comp_scope_of(c, recv), nm);
-  if (!lv || lv->is_cell || (g_cap_struct && g_cap_names && nameset_has(g_cap_names, nm))) return 0;
+  if (!lv || lv->is_cell || (cg_is_captured(nm))) return 0;
   char want[300];
   snprintf(want, sizeof want, "lv_%s", nm);
   if (!rendered || !sp_streq(rendered, want)) return 0;

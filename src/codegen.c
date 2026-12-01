@@ -10246,7 +10246,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
          its nested `each` proc filled from the enclosing capture's cell, a
          Proc's where a boxed value's was declared (incompatible pointer
          types in the C), and a read of the wrong variable. */
-      if (g_cap_struct && g_cap_names && nameset_has(g_cap_names, caps.v[i]) && sp_streq(cap_rn[i], caps.v[i]))
+      if (cg_is_captured(caps.v[i]) && sp_streq(cap_rn[i], caps.v[i]))
         buf_printf(g_pre, "_t%d->c_%s = ((%s *)_cap)->c_%s;\n", tc, caps.v[i], g_cap_struct, caps.v[i]);
       else if (lv && lv->is_cell)
         /* the rename resolved above, before the fiber body's own emission
@@ -10679,7 +10679,7 @@ static void emit_cap_marks(const NameSet *caps, Buf *b) {
 static void emit_cap_fill(Buf *out, int indent, const char *pid, const NameSet *caps) {
   for (int i = 0; i < caps->n; i++) {
     emit_indent(out, indent);
-    if (g_cap_struct && g_cap_names && nameset_has(g_cap_names, caps->v[i]) &&
+    if (cg_is_captured(caps->v[i]) &&
         sp_streq(rename_local(caps->v[i]), caps->v[i]))
       buf_printf(out, "_capv_%s->c_%s = ((%s *)_cap)->c_%s;\n", pid, caps->v[i], g_cap_struct, caps->v[i]);
     else

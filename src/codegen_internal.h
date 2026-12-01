@@ -1980,6 +1980,9 @@ int interp_is_literal_fold(const NodeTable *nt, int id);
 int str_literal_ascii(const NodeTable *nt, int id);
 int emit_regex_pat_to_buf(Compiler *c, int nid, Buf *b);
 int nameset_has(NameSet *s, const char *nm);
+static inline int cg_is_captured(const char *nm) {
+  return g_cap_struct && g_cap_names && nm && nameset_has(g_cap_names, nm);
+}
 /* the program's own Array#inspect (a reopened Array), or -1 (codegen.c) */
 int array_user_inspect_mi(Compiler *c);
 /* does pp print a record of class cid by its layout, not by the class's

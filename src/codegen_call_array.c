@@ -326,7 +326,9 @@ int emit_op_array_slice_bang_range(Compiler *c, const BopCtx *x, Buf *b) {
   buf_printf(b, " sp_int _t%d = _t%d.noend ? ((_t%d ? _t%d->len : 0) - _t%d)"
                 " : ((_t%d.last < 0 ? _t%d.last + (_t%d ? _t%d->len : 0) : _t%d.last) - _t%d + (_t%d.excl ? 0 : 1));",
              tn, tr, ta, ta, tf, tr, tr, ta, ta, tr, tf, tr);
-  buf_printf(b, " sp_%sArray_slice_bang(_t%d, _t%d, _t%d < 0 ? 0 : _t%d); })", k, ta, tf, tn, tn);
+  /* (a start still negative lies before the first element, as above) */
+  buf_printf(b, " sp_%sArray_slice_bang(_t%d, _t%d < 0 ? _t%d - (_t%d ? _t%d->len : 0) : _t%d, _t%d < 0 ? 0 : _t%d); })",
+             k, ta, tf, tf, ta, ta, tf, tn, tn);
   return 1;
 }
 

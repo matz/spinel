@@ -7683,6 +7683,29 @@ int scope_is_shadowed(Compiler *c, int s) {
     shadow_tab_build(c, raw);
   return g_shadow_tab[s];
 }
+void codegen_util_caches_free(const Compiler *c) {
+  if (!c) return;
+  if (sn_nt == c->nt) {
+    free(sn_off); free(sn_ids); free(sn_off_prev); free(sn_ids_prev);
+    sn_off = sn_ids = sn_off_prev = sn_ids_prev = NULL;
+    sn_nt = NULL; sn_count = sn_nscopes = -1;
+  }
+  if (bo_nt == c->nt) {
+    free(bo_owner); bo_owner = NULL;
+    bo_nt = NULL; bo_count = -1;
+  }
+  if (pw_nt == c->nt) {
+    free(pw_list); pw_list = NULL;
+    pw_n = pw_cap = 0; pw_nt = NULL; pw_count = -1;
+  }
+  if (g_shadow_c == c) {
+    free(g_shadow_tab); g_shadow_tab = NULL;
+    g_shadow_c = NULL; g_shadow_n = -1; g_shadow_raw = 0; g_shadow_gen = 0;
+  }
+  for (int i = 0; i < mc_ren_n; i++) { free(mc_ren_name[i]); free(mc_ren_part[i]); }
+  free(mc_ren_name); free(mc_ren_part);
+  mc_ren_name = mc_ren_part = NULL; mc_ren_n = mc_ren_cap = 0;
+}
 static int scope_is_shadowed_scan(Compiler *c, int s) {
   Scope *sc = &c->scopes[s];
   if (sc->c_name) return 0;

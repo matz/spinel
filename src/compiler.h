@@ -61,31 +61,36 @@ enum { SP_VIS_PUBLIC = 0, SP_VIS_PRIVATE = 1, SP_VIS_PROTECTED = 2 };
 #else
 #define SP_TY_FIELD
 #endif
-extern unsigned long comp_ty_edits;
-/* Each slot has an owner: the scope of a local, of a node or of a method's
-   value, the class of an ivar or a class variable, or the program itself
-   for a global, a constant, a slot picked through a pointer and a new
-   class. An owner's version is the edit count of the last write to one of
-   its slots (comp_touch_*). infer_type's memo keeps, per answer, the owners
-   the inference read (imemo_dep_*, noted by the lookups that reach a slot:
-   a scope by its node, a local by name, a method by its chain, an ivar by
-   its index, and the program for the rest), and an answer stands while
-   none of them has moved since it was derived (analyze_infer.c). */
-extern unsigned long *comp_scope_ver, *comp_class_ver, comp_global_ver;
-extern int comp_scope_ver_cap, comp_class_ver_cap;
-/* (infer_write_types, while it re-derives the locals it reset) per scope, the
-   writes that moved it, and those that were a local's type or proc return:
-   NULL outside it */
-extern int *comp_touch_count, *comp_lv_touch_count;
-/* (diagnostics, SPINEL_IMEMO_WHY) the owner each edit moved, by edit count */
+/* Slot-owner version and table-generation state for infer_type's memo and
+   poly-candidate caches (defined in compiler.c). */
 #define COMP_TOUCH_LOG_CAP (1 << 22)
-extern int *comp_touch_log;
+typedef struct {
+  unsigned long ty_edits;
+  unsigned long *scope_ver, *class_ver, global_ver;
+  int scope_ver_cap, class_ver_cap;
+  int *touch_count, *lv_touch_count;
+  int *touch_log;
+  unsigned long global_moves, slot_global_moves;
+  unsigned table_gen;
+  unsigned vis_gen;          /* bumped when a visibility or an undef table changes */
+  unsigned instantiated_gen; /* bumped whenever a class's instantiated flag may have moved */
+} CompVerState;
+extern CompVerState g_cver;
+#define comp_ty_edits          (g_cver.ty_edits)
+#define comp_scope_ver         (g_cver.scope_ver)
+#define comp_class_ver         (g_cver.class_ver)
+#define comp_global_ver        (g_cver.global_ver)
+#define comp_scope_ver_cap     (g_cver.scope_ver_cap)
+#define comp_class_ver_cap     (g_cver.class_ver_cap)
+#define comp_touch_count       (g_cver.touch_count)
+#define comp_lv_touch_count    (g_cver.lv_touch_count)
+#define comp_touch_log         (g_cver.touch_log)
+#define comp_global_moves      (g_cver.global_moves)
+#define comp_slot_global_moves (g_cver.slot_global_moves)
+#define comp_table_gen         (g_cver.table_gen)
+#define comp_vis_gen           (g_cver.vis_gen)
+#define comp_instantiated_gen  (g_cver.instantiated_gen)
 static inline void comp_touch_note(int key) { if (comp_touch_log) comp_touch_log[comp_ty_edits & (COMP_TOUCH_LOG_CAP - 1)] = key; }
-/* how many times the program's version moved, and how many of those were a
-   constant's or a global's type or proc return (lv_set_storage_type,
-   lv_set_proc_ret): a pass that only resets such slots and derives them
-   back can tell its moves were no change (an_program_slots_*) */
-extern unsigned long comp_global_moves, comp_slot_global_moves;
 static inline void comp_touch_global_r(int why) { (void)why; comp_global_moves++; comp_global_ver = ++comp_ty_edits; comp_touch_note(-1); }
 static inline void comp_touch_global(void) { comp_touch_global_r(0); }
 static inline void comp_touch_scope(int idx) {
@@ -2987,9 +2992,6 @@ const PolyCand *comp_poly_candidates(Compiler *c, const char *name, int *n);
 /* the same for the call `id`, less the classes its receiver never holds
    (cls_fact_excludes, #8530): what its arms are counted, typed and emitted from */
 const PolyCand *comp_poly_candidates_at(Compiler *c, int id, const char *name, int *n);
-extern unsigned comp_table_gen;
-extern unsigned comp_vis_gen;   /* bumped when a visibility or an undef table changes */
-extern unsigned comp_instantiated_gen;   /* bumped whenever a class's instantiated flag may have moved (compute_instantiated, a C extension's class) */
 void comp_poly_candidates_reset(void);
 /* The classes answering class method `name` through their chain, ascending,
    each with the scope comp_cmethod_in_chain gives (`cls`, `mi`; the other

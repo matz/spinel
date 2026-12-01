@@ -36,6 +36,15 @@ for the C with `-S --exceptions=abort` and compiles that C and the
 runtime's sources with `-DSP_EXC_ABORT` (and `-DSP_EXC_ABORT_REPORT` as
 well for the full report).
 
+A console whose stdout is never an `O_NONBLOCK` descriptor (a UART, a
+semihosting stream) also takes `-DSP_NO_NONBLOCK_STDOUT` for the program's
+C. `puts`, `print` and `p` then stay on stdio: the write path for a
+non-blocking STDOUT and its retry of a short write (EAGAIN) are left out.
+They reach `poll`, the thread scheduler and fibers, which a newlib
+toolchain does not have or a small part has no room for. Nothing else
+changes: without `O_NONBLOCK` a write never fails with EAGAIN, the only
+case the retry acts on.
+
 ## Not yet
 
 On the host, `--exceptions=abort` takes neither `Thread` nor the GC-less

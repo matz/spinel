@@ -8570,7 +8570,11 @@ static inline void sp_stdout_put(const char *s, size_t n, int nl) {
   size_t put;
   int e;
   if (SP_UNLIKELY(sp_io_stdout_closed)) sp_io_raise_closed();   /* `$stdout.close`: as a write through the handle */
+#ifndef SP_NO_NONBLOCK_STDOUT
+  /* (SP_NO_NONBLOCK_STDOUT: a target whose stdout is never an O_NONBLOCK
+     descriptor -- a bare-metal console -- keeps the socket write path out) */
   if (SP_UNLIKELY(sp_io_stdout_raw)) { sp_io_stdout_put_raw(s, n, nl); return; }
+#endif
   if (!nl) {
     if (!n || (put = fwrite(s, 1, n, stdout)) == n) return;
     e = errno;
@@ -8592,7 +8596,11 @@ static inline void sp_stdout_put(const char *s, size_t n, int nl) {
     funlockfile(stdout);
     if (put == n + 1) return;
   }
+#ifndef SP_NO_NONBLOCK_STDOUT
   sp_io_stdout_rest(s, n, nl, put, e);
+#else
+  (void)put; (void)e;   /* only EAGAIN, on an O_NONBLOCK stdout, has a rest to write */
+#endif
 }
 static void sp_puts_line(const char *s) {
   sp_stdout_put(s, s ? strlen(s) : 0, 1);

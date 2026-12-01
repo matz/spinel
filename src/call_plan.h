@@ -1865,6 +1865,9 @@ int cplan_undef_at(Compiler *c, int id, int cls, const char *name);
    def (an own list's ask); for an instance side, every method of the chain (none is left behind it), as the record
    proves at the call. 0 where it has not, or the record cannot tell. */
 int cplan_removed_at(Compiler *c, int id, int cls, unsigned side, const char *name);
+/* The method a module Object includes (or the top level includes) answers name with, as the plan reads its copies
+   (comp_object_include_method, asked inside the plan's bracket); -1 for none. */
+int cplan_object_include_method(Compiler *c, const char *name);
 /* The visibility (SP_VIS_*) a reflection call node that finds program
    method m of class ci (its own, or along its chain with inherit) reads:
    for Object's reopening, where main's history of m and Object's are one

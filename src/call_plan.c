@@ -7256,6 +7256,13 @@ static int ct_removed_at(Compiler *c, int id, int cls, const char *name, unsigne
   return own || (o == ELAB_NO && d && d->kind == LR_REMOVE);
 }
 /* See call_plan.h. */
+int cplan_object_include_method(Compiler *c, const char *name) {
+  mtab_enter(c);   /* (the plan's own read: the copies Object's includes hold) */
+  int mi = comp_object_include_method(c, name);
+  mtab_leave(c);
+  return mi;
+}
+/* See call_plan.h. */
 int cplan_removed_at(Compiler *c, int id, int cls, unsigned side, const char *name) {
   return ct_removed_at(c, id, cls, name, side);
 }
@@ -9700,7 +9707,7 @@ static BareArm bare_arm_lookup(Compiler *c, int id, int self) {
     if (mi >= 0 || oml.kind == ML_ATTR) answers = 1, top = 1;
   }
   /* (then a module Object includes, which every object's chain has: main's own chain asks it above) */
-  if (!answers && !blank && self != BARE_SELF_MAIN && (mi = comp_object_include_method(c, nm)) >= 0) answers = 1, top = 1;
+  if (!answers && !blank && self != BARE_SELF_MAIN && (mi = cplan_object_include_method(c, nm)) >= 0) answers = 1, top = 1;
   if (answers && (!pub || (a.priv = (unsigned char)bare_pub_vis(c, id, ci, cs >= 0, nm, mi, top)) == SP_VIS_PUBLIC)) {
     a.priv = 0;
     a.kind = top ? BA_TOP : BA_CLASS;

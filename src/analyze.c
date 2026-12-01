@@ -4631,7 +4631,7 @@ int ie_poly_self_classes(Compiler *c, int call, const char *name, int body, int 
        runs on main: either way the name tells nothing of the receiver's class) */
     MethodLookup tl = { .def_class = -1 };
     if (call_target(c, nodes[i], -1, names[i], CT_TOP, &tl) >= 0 || tl.kind == ML_SINGLETON || tl.kind == ML_OBJECT ||
-        comp_object_include_method(c, names[i]) >= 0)
+        cplan_object_include_method(c, names[i]) >= 0)
       continue;
     for (int k = 0; k < c->nclasses; k++) {
       if (ie_poly_class_ok(c, k) && call_answers(c, nodes[i], k, names[i], 0, NULL)) { ask[nask++] = i; break; }

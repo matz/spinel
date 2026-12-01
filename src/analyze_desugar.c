@@ -30330,7 +30330,7 @@ int builtin_object_method_known(const char *m);
    chain (cplan_self_reaches_object), else Object's or Kernel's method? The
    part of mm_answers that asks nothing else of the class. */
 int mm_object_answers(Compiler *c, int id, const char *nm, int reaches) {
-  if (reaches && (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0 || comp_object_include_method(c, nm) >= 0)) return 1;
+  if (reaches && (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0 || cplan_object_include_method(c, nm) >= 0)) return 1;
   for (int i = 0; object_methods[i]; i++) if (sp_streq(nm, object_methods[i])) return 1;
   return object_instance_method_name(nm) || builtin_object_method_known(nm) || is_kernel_module_function(nm);
 }

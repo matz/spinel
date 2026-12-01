@@ -1259,6 +1259,20 @@ static inline int nt_child_next(const NodeTable *nt, NtChildIter *it, int *out) 
   }
 }
 
+/* Preorder iterative walk of the subtree rooted at `root` (refs first, then
+   each array field's elements in field order). Uses a small stack-allocated
+   worklist and grows onto the heap for deep/wide trees so it never overflows
+   the C stack. Returns 1 if `fn` returned NT_WALK_STOP, 0 otherwise. */
+typedef enum {
+  NT_WALK_CONTINUE = 0,
+  NT_WALK_SKIP     = 1,
+  NT_WALK_STOP     = 2
+} NtWalkAction;
+
+typedef NtWalkAction (*NtWalkFn)(const NodeTable *nt, int id, int depth, void *ud);
+
+int nt_walk_preorder(const NodeTable *nt, int root, NtWalkFn fn, void *ud);
+
 /* The frame an eval's text is parsed in (sp_parse_snippet_in, in
    src/spinel_parse.c): the locals of the scopes around it, outermost
    first; the line the text starts on; the path `__FILE__` answers in it

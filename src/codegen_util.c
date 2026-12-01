@@ -809,26 +809,26 @@ int  g_cls_tag_skip = -1;
    interpolation, or a read of the last match qualifies -- `$~` builds its
    MatchData, $` and $' their String; $& and $+ are reads, counted with
    them. */
-int subtree_allocates(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  if (id < 0) return 0;
-  const char *ty = nt_type(nt, id);
+static NtWalkAction subtree_allocates_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  Compiler *c = (Compiler *)ud;
+  if (!nt_type(nt, id)) return NT_WALK_SKIP;
   NodeKind k = nt_kind(nt, id);
-  if (!ty) return 0;
   if (k == NK_CallNode || k == NK_ArrayNode ||
       k == NK_HashNode || k == NK_KeywordHashNode ||
       k == NK_InterpolatedStringNode || k == NK_InterpolatedSymbolNode ||
       k == NK_InterpolatedRegularExpressionNode || k == NK_BackReferenceReadNode ||
       k == NK_LambdaNode || k == NK_SuperNode ||
       k == NK_ForwardingSuperNode || k == NK_YieldNode)
-    return 1;
+    return NT_WALK_STOP;
   /* A constant read that autoloads runs its file, which allocates; a path's
      parent is asked below, with the node's other children. */
-  if (nt_kind_is_constant(k) && an_const_read_effect(c, id).autoload) return 1;
+  if (nt_kind_is_constant(k) && an_const_read_effect(c, id).autoload) return NT_WALK_STOP;
   /* Prism reads the match globals as plain globals as often as not. */
   if (k == NK_GlobalVariableReadNode) {
     const char *nm = nt_str(nt, id, "name");
-    return nm && (sp_streq(nm, "$~") || sp_streq(nm, "$`") || sp_streq(nm, "$'"));
+    return (nm && (sp_streq(nm, "$~") || sp_streq(nm, "$`") || sp_streq(nm, "$'")))
+           ? NT_WALK_STOP : NT_WALK_SKIP;
   }
   /* A NUL-containing (binary) string literal does not lower to an immortal
      rodata pointer: it allocates a heap string via sp_str_from_bytes (every
@@ -842,26 +842,19 @@ int subtree_allocates(Compiler *c, int id) {
      compiler's own literals that are operands are frozen for that reason. */
   if (k == NK_StringNode) {
     const char *sc = nt_str(nt, id, "content");
-    if (sc && nt_str_len(nt, id, "content") > strlen(sc)) return 1;
-    return 0;
+    return (sc && nt_str_len(nt, id, "content") > strlen(sc)) ? NT_WALK_STOP : NT_WALK_SKIP;
   }
   /* A Rational literal past sp_int is built as the big Rational each time it
      is read (sp_box_brat); any other is an sp_Rational value, boxed each
      time it is read where --int-overflow=promote holds it boxed
      (sp_promote_rat_box): `x - 0.5r` left x's fresh Rational unrooted. */
-  if (nt_kind(nt, id) == NK_RationalNode)
-    return nt_int(nt, id, "rat_big", 0) != 0 || (g_promote_mode && an_rat_boxed(id));
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++)
-    if (subtree_allocates(c, nt_ref_at(nt, id, i))) return 1;
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0;
-    const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++)
-      if (subtree_allocates(c, ids[j])) return 1;
-  }
-  return 0;
+  if (k == NK_RationalNode)
+    return (nt_int(nt, id, "rat_big", 0) != 0 || (g_promote_mode && an_rat_boxed(id)))
+           ? NT_WALK_STOP : NT_WALK_SKIP;
+  return NT_WALK_CONTINUE;
+}
+int subtree_allocates(Compiler *c, int id) {
+  return nt_walk_preorder(c->nt, id, subtree_allocates_cb, c);
 }
 /* The same question as the callers ask it. "Cannot allocate" is what lets a
    caller leave a sibling temp unrooted, so that answer is a decision
@@ -980,18 +973,15 @@ int scalar_op_may_raise(Compiler *c, int id) {
 
 /* Does a subtree hold an operator over scalars that can raise
    (scalar_op_may_raise: `1 / n`, `x % 0.0`, `2 ** e`)? */
+static NtWalkAction operand_op_may_raise_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  Compiler *c = (Compiler *)ud;
+  if (nt_kind(nt, id) == NK_CallNode && call_is_scalar_op(c, id) && scalar_op_may_raise(c, id))
+    return NT_WALK_STOP;
+  return NT_WALK_CONTINUE;
+}
 int operand_op_may_raise(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  if (id < 0) return 0;
-  if (nt_kind(nt, id) == NK_CallNode && call_is_scalar_op(c, id) && scalar_op_may_raise(c, id)) return 1;
-  int nr = nt_num_refs(nt, id), na = nt_num_arrs(nt, id);
-  for (int i = 0; i < nr; i++) if (operand_op_may_raise(c, nt_ref_at(nt, id, i))) return 1;
-  for (int i = 0; i < na; i++) {
-    int n = 0;
-    const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) if (operand_op_may_raise(c, ids[j])) return 1;
-  }
-  return 0;
+  return nt_walk_preorder(c->nt, id, operand_op_may_raise_cb, c);
 }
 /* The block of a call to a builtin that leaves it unused (Array#slice), so
    the call is typed and emitted as the one without it: a literal block, or
@@ -1023,22 +1013,14 @@ int node_has_side_effect(Compiler *c, int id) {
   if (k == NK_CallNode && !scalar_op_runs_no_code(c, id) && !node_is_empty_container(c, id)) return 1;
   return -1;
 }
+static NtWalkAction subtree_has_side_effect_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)nt; (void)depth;
+  int own = node_has_side_effect((Compiler *)ud, id);
+  if (own > 0) return NT_WALK_STOP;
+  return own == 0 ? NT_WALK_SKIP : NT_WALK_CONTINUE;
+}
 int subtree_has_side_effect(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  if (id < 0) return 0;
-  int own = node_has_side_effect(c, id);
-  if (own >= 0) return own;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++)
-    if (subtree_has_side_effect(c, nt_ref_at(nt, id, i))) return 1;
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0;
-    const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++)
-      if (subtree_has_side_effect(c, ids[j])) return 1;
-  }
-  return 0;
+  return nt_walk_preorder(c->nt, id, subtree_has_side_effect_cb, c);
 }
 /* See compiler.h. A write names the variable; a call on self follows the
    one method the classes from `cls` down define for it, up to a few calls
@@ -1071,22 +1053,17 @@ int node_ivar_writes(Compiler *c, int id, int cls, int depth, IvarWriteFn add, v
   }
   return -1;
 }
+typedef struct { Compiler *c; int cls, depth; IvarWriteFn add; void *ctx; } IvarWriteWalkCtx;
+static NtWalkAction subtree_ivar_writes_cb(const NodeTable *nt, int id, int d, void *ud) {
+  (void)nt; (void)d;
+  IvarWriteWalkCtx *u = (IvarWriteWalkCtx *)ud;
+  int own = node_ivar_writes(u->c, id, u->cls, u->depth, u->add, u->ctx);
+  if (own > 0) return NT_WALK_STOP;
+  return own == 0 ? NT_WALK_SKIP : NT_WALK_CONTINUE;
+}
 int subtree_ivar_writes(Compiler *c, int id, int cls, int depth, IvarWriteFn add, void *ctx) {
-  const NodeTable *nt = c->nt;
-  if (id < 0) return 0;
-  int own = node_ivar_writes(c, id, cls, depth, add, ctx);
-  if (own >= 0) return own;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++)
-    if (subtree_ivar_writes(c, nt_ref_at(nt, id, i), cls, depth, add, ctx)) return 1;
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0;
-    const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++)
-      if (subtree_ivar_writes(c, ids[j], cls, depth, add, ctx)) return 1;
-  }
-  return 0;
+  IvarWriteWalkCtx u = { c, cls, depth, add, ctx };
+  return nt_walk_preorder(c->nt, id, subtree_ivar_writes_cb, &u);
 }
 /* the one name asked: stop at its write */
 static int ivar_write_is(void *iv, const char *wn) {
@@ -2545,34 +2522,28 @@ static int subtree_has_param_named(const Compiler *c, int id, const char *nm);
 int subtree_has_param_named_pub(const Compiler *c, int id, const char *nm) {
   return subtree_has_param_named(c, id, nm);
 }
-static int subtree_has_param_named(const Compiler *c, int id, const char *nm) {
-  const NodeTable *nt = c->nt;
-  if (id < 0) return 0;
+typedef struct { const Compiler *c; const char *nm; } ParamNamedCtx;
+static NtWalkAction subtree_has_param_named_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  ParamNamedCtx *u = (ParamNamedCtx *)ud;
   NodeKind k = nt_kind(nt, id);
-
   /* numbered params (_1.._9): the NumberedParametersNode carries no child
      parameter nodes, yet the block's locals list contains the names. */
   if (k == NK_NumberedParametersNode) {
     int max = (int)nt_int(nt, id, "maximum", 0);
     for (int q = 0; q < max; q++)
-      if (sp_streq(nm, numbered_param_name((Compiler *)c, id, q))) return 1;
+      if (sp_streq(u->nm, numbered_param_name((Compiler *)u->c, id, q))) return NT_WALK_STOP;
   }
-  if (k == NK_ItParametersNode && sp_streq(nm, "it")) return 1;
+  if (k == NK_ItParametersNode && sp_streq(u->nm, "it")) return NT_WALK_STOP;
   if (nt_is_param_kind(k) || k == NK_LocalVariableTargetNode) {
     const char *pn = nt_str(nt, id, "name");
-    if (pn && sp_streq(pn, nm)) return 1;
+    if (pn && sp_streq(pn, u->nm)) return NT_WALK_STOP;
   }
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++)
-    if (subtree_has_param_named(c, nt_ref_at(nt, id, i), nm)) return 1;
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0;
-    const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++)
-      if (subtree_has_param_named(c, ids[j], nm)) return 1;
-  }
-  return 0;
+  return NT_WALK_CONTINUE;
+}
+static int subtree_has_param_named(const Compiler *c, int id, const char *nm) {
+  ParamNamedCtx u = { c, nm };
+  return nt_walk_preorder(c->nt, id, subtree_has_param_named_cb, &u);
 }
 
 /* A FRESH cell for a captured block variable, at the top of an invocation:

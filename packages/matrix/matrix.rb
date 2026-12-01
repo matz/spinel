@@ -845,7 +845,8 @@ class Matrix
   #
   def diagonal?
     raise ErrDimensionMismatch unless square?
-    each(:off_diagonal).all?(&:zero?)
+    # spinel: a block where 0.4.3 has `&:zero?`, which raised NoMethodError here (`[]` for Integer)
+    each(:off_diagonal).all? { |e| e.zero? }
   end
 
   #
@@ -871,7 +872,8 @@ class Matrix
   # Returns +true+ if this is a lower triangular matrix.
   #
   def lower_triangular?
-    each(:strict_upper).all?(&:zero?)
+    # spinel: a block where 0.4.3 has `&:zero?`, which raised NoMethodError here (`[]` for Integer)
+    each(:strict_upper).all? { |e| e.zero? }
   end
 
   #
@@ -1008,7 +1010,8 @@ class Matrix
   # Returns +true+ if this is an upper triangular matrix.
   #
   def upper_triangular?
-    each(:strict_lower).all?(&:zero?)
+    # spinel: a block where 0.4.3 has `&:zero?`, which raised NoMethodError here (`[]` for Integer)
+    each(:strict_lower).all? { |e| e.zero? }
   end
 
   #
@@ -1042,7 +1045,9 @@ class Matrix
   #
   private def initialize_copy(m)
     super
-    @rows = @rows.map(&:dup) unless frozen?
+    # spinel: rows copied element by element where 0.4.3 dups them (see #to_a):
+    # #collect / #map store the block's values, a Float for `map(&:to_f)`
+    @rows = to_a unless frozen?
   end
 
   #

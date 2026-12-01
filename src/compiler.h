@@ -97,6 +97,7 @@ static inline void comp_touch_class(int idx) {
   else comp_touch_global();
 }
 extern int imemo_dep_on;   /* an inference that records what it reads is open */
+#define IMEMO_DEPS_MAX 8   /* the owners one kept answer lists; more leave it program-wide */
 void imemo_dep_scope(int idx);
 void imemo_dep_class(int idx);
 void imemo_dep_global(void);

@@ -9,7 +9,7 @@
 # one name, a class opened again from inside another module, an
 # initialize under a visibility call, and the classes whose
 # table has no row of an initialize: a class under a class that is not of
-# the program, a keyword parameter, the initialize of a module, a constant
+# the program, the initialize of a module, a constant
 # of the class's own name, a private `new`, and a `new` of the class
 # (`def self.new`, `class << self`), also for a class under it.
 module ExtNew
@@ -122,7 +122,7 @@ module ExtNew
     end
   end
 
-  # a keyword parameter: no row
+  # a keyword parameter: a row that takes keywords
   class Kw
     def initialize(a:, b: 1)
       @v = a + b

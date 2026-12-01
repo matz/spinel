@@ -7685,12 +7685,13 @@ static int ext_def_takes(Compiler *c, int osi, int n, int rest) {
    parameters (no optional, rest, keyword or block parameter, no yield),
    and, when `typed` (after inference; the roots are marked before it),
    each of a kind that crosses, and a result that crosses or is none. */
+int callee_declares_kwargs(Compiler *c, Scope *m);
 /* Whether the method of scope si has a shape the thunk calls, seen from
    class_id (the class it is answered for): public there, not initialize,
    fixed positional parameters (no optional, rest, keyword or block
-   parameter, no yield). A method with optional or rest parameters, or
-   one that takes a block, is called through its forwarders, which have
-   that shape (desugar_ext_forwarders). */
+   parameter, no yield). A method with optional, rest or keyword
+   parameters, or one that takes a block, is called through its
+   forwarders, which have that shape (desugar_ext_forwarders). */
 static int ext_method_shape(Compiler *c, int class_id, int si) {
   if (si <= 0 || si >= c->nscopes || class_id < 0 || class_id >= c->nclasses) return 0;
   Scope *sc = &c->scopes[si];
@@ -7733,7 +7734,11 @@ static int ext_method_shape(Compiler *c, int class_id, int si) {
     if (comp_class_is_module(c, &c->classes[class_id])) return 0;   /* no instance */
     if (comp_method_vis_in_chain(c, class_id, vis_name) != SP_VIS_PUBLIC) return 0;
   }
-  if (sc->rest_idx >= 0 || sc->kwrest_idx >= 0 || sc->nrequired != sc->nparams || sc->ps_nkw > 0 ||
+  /* the keywords: what the parameter list of the def declares
+     (callee_declares_kwargs reads it; the scope counts a required keyword
+     with its positional parameters). A method with a keyword parameter is
+     called through its forwarders of the keywords. */
+  if (sc->rest_idx >= 0 || sc->kwrest_idx >= 0 || sc->nrequired != sc->nparams || callee_declares_kwargs(c, sc) ||
       (sc->blk_param && sc->blk_param[0]) || sc->yields)
     return 0;
   /* a default before a required parameter (`def f(x = 1, y)`) keeps
@@ -7909,14 +7914,17 @@ int ext_mixin_def_wanted(Compiler *c, int def) {
 /* A forwarder of desugar_ext_forwarders is named
    `spinel_ext_fwd__<n>__<name>` (n fixed arguments) or
    `spinel_ext_fwdr__<n>__<name>` (n fixed arguments, then the rest in an
-   Array). A `b` before the `__` (`fwdb`, `fwdrb`) is a last parameter that
-   holds the block. Answers <name> with n in *nfixed, the rest flag in
-   *rest and the block flag in *block, or NULL for another name. */
+   Array). A `k` after them (`fwdk`, `fwdrk`) is a parameter that holds
+   the keywords of the call in a Hash (ext_fwd_kw). A `b` before the `__`
+   (`fwdb`, `fwdrb`, `fwdkb`) is a last parameter that holds the block.
+   Answers <name> with n in *nfixed, the rest flag in *rest and the block
+   flag in *block, or NULL for another name. */
 const char *ext_fwd_orig(const char *name, int *nfixed, int *rest, int *block) {
   if (!name || strncmp(name, "spinel_ext_fwd", 14)) return NULL;
   const char *p = name + 14;
   int r = *p == 'r';
   if (r) p++;
+  if (*p == 'k') p++;
   int b = *p == 'b';
   if (b) p++;
   if (p[0] != '_' || p[1] != '_') return NULL;
@@ -7929,6 +7937,14 @@ const char *ext_fwd_orig(const char *name, int *nfixed, int *rest, int *block) {
   if (rest) *rest = r;
   if (block) *block = b;
   return p + 2;
+}
+
+/* Whether the forwarder of the name has the parameter of the keywords. */
+int ext_fwd_kw(const char *name) {
+  if (!ext_fwd_orig(name, NULL, NULL, NULL)) return 0;
+  const char *p = name + 14;
+  if (*p == 'r') p++;
+  return *p == 'k';
 }
 
 /* Whether a host can call the method of scope si by name, so that it runs

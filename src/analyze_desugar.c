@@ -25074,8 +25074,20 @@ int desugar_send_aliases(Compiler *c) {
    (ext_fwd_orig), and the thunk of an `fwdr` forwarder makes the Array of
    the arguments after the fixed ones. The call inside a forwarder is a
    call of the program, so the defaults and the rest Array are those of any
-   call. A method with a keyword parameter, or a required parameter after
-   the optional ones, gets none.
+   call. A method with a required parameter after the optional ones gets
+   none.
+
+   A method with a keyword parameter gets forwarders whose parameter after
+   the positional ones holds the keywords of the host in a Hash, for any
+   shape of its positional parameters:
+
+     def deliver(message, retries: 3)
+     def spinel_ext_fwdk__1__deliver(a0, k) = deliver(a0, **k)
+
+   The `**k` is that of any call: a default for a keyword the Hash leaves
+   out, and the ArgumentError of a missing or an unknown keyword. The row
+   of such a forwarder has `kw` set, and its count is that of the
+   positional arguments.
 
    A method with a block parameter, or one that yields, gets the same
    forwarders for a call with no block, and a second set whose last
@@ -25335,14 +25347,17 @@ static int ext_body_uses_block(const NodeTable *nt, int id) {
   return 0;
 }
 /* One forwarder: a def of nfixed parameters (then one for the rest, then
-   one for the block) that calls `name` with them, on a copy of the
-   constant reference recv, or on self for recv < 0. */
-static int ext_forwarder_like(NodeTable *nt, int like, const char *name, int nfixed, int rest, int blk, int singleton,
-                              int recv) {
+   one for the keywords, then one for the block) that calls `name` with
+   them, on a copy of the constant reference recv, or on self for
+   recv < 0. */
+static int ext_forwarder_like(NodeTable *nt, int like, const char *name, int nfixed, int rest, int kw, int blk,
+                              int singleton, int recv) {
   char nw[320];
-  snprintf(nw, sizeof nw, "spinel_ext_fwd%s%s__%d__%s", rest ? "r" : "", blk ? "b" : "", nfixed, name);
+  snprintf(nw, sizeof nw, "spinel_ext_fwd%s%s%s__%d__%s", rest ? "r" : "", kw ? "k" : "", blk ? "b" : "", nfixed,
+           name);
   int na = nfixed + (rest ? 1 : 0);   /* the positional arguments of the call */
-  int n = na + (blk ? 1 : 0);
+  int nc = na + (kw ? 1 : 0);         /* the arguments of the call: the keywords are the last one */
+  int n = nc + (blk ? 1 : 0);
   int d = fwd_new_node_like(nt, like, "DefNode");
   int call = fwd_new_node_like(nt, like, "CallNode");
   if (d < 0 || call < 0) return -1;
@@ -25363,12 +25378,20 @@ static int ext_forwarder_like(NodeTable *nt, int like, const char *name, int nfi
         nt_node_set_ref(nt, sp, "expression", av[i]);
         av[i] = sp;
       }
+      if (kw && i == nc - 1) {
+        /* `**k`: the Hash of the host as the keywords of the call */
+        int kh = fwd_new_node_like(nt, like, "KeywordHashNode");
+        int as = fwd_new_node_like(nt, like, "AssocSplatNode");
+        nt_node_set_ref(nt, as, "value", av[i]);
+        nt_node_set_arr(nt, kh, "elements", &as, 1);
+        av[i] = kh;
+      }
     }
     nt_node_set_arr(nt, ps, "requireds", req, n);
     nt_node_set_ref(nt, d, "parameters", ps);
-    if (na > 0) {
+    if (nc > 0) {
       int args = fwd_new_node_like(nt, like, "ArgumentsNode");
-      nt_node_set_arr(nt, args, "arguments", av, na);
+      nt_node_set_arr(nt, args, "arguments", av, nc);
       nt_node_set_ref(nt, call, "arguments", args);
     }
     if (blk) {
@@ -25396,18 +25419,25 @@ static int ext_forwarder_like(NodeTable *nt, int like, const char *name, int nfi
 static int ext_forwarder_set(NodeTable *nt, int like, int def, const char *name, int singleton, int recv, int all,
                              int **out) {
   int ps = def >= 0 ? nt_ref(nt, def, "parameters") : -1;
-  int nr = 0, no = 0, np = 0, nk = 0, rest = 0, blk = 0;
+  int nr = 0, no = 0, np = 0, nk = 0, rest = 0, blk = 0, kw = 0;
   if (ps >= 0) {
     nt_arr(nt, ps, "requireds", &nr);
     nt_arr(nt, ps, "optionals", &no);
     nt_arr(nt, ps, "posts", &np);
     nt_arr(nt, ps, "keywords", &nk);
     rest = nt_ref(nt, ps, "rest") >= 0;
-    if (nt_ref(nt, ps, "keyword_rest") >= 0) return 0;
+    int kr = nt_ref(nt, ps, "keyword_rest");
+    /* `**nil` takes no keyword; `...` is no parameter of a count */
+    if (kr >= 0 && nt_kind(nt, kr) != NK_KeywordRestParameterNode && nt_kind(nt, kr) != NK_NoKeywordsParameterNode)
+      return 0;
+    kw = nk > 0 || (kr >= 0 && nt_kind(nt, kr) == NK_KeywordRestParameterNode);
     blk = nt_ref(nt, ps, "block") >= 0;
   }
   if (!blk && def >= 0) blk = ext_body_uses_block(nt, nt_ref(nt, def, "body"));
-  if ((no == 0 && !rest && !blk && !all) || np > 0 || nk > 0) return 0;
+  /* a method with a keyword parameter is called through a forwarder for
+     any shape of its positional parameters: the forwarder holds the
+     keywords of the host in a Hash */
+  if ((no == 0 && !rest && !blk && !all && !kw) || np > 0) return 0;
   /* the fixed counts: nr .. nr+no, the last one only with no rest;
      then the rest forwarder; and each of them again with the block */
   int nf = no + (rest ? 0 : 1), nset = nf + (rest ? 1 : 0), nfw = nset * (blk ? 2 : 1);
@@ -25417,8 +25447,8 @@ static int ext_forwarder_set(NodeTable *nt, int like, int def, const char *name,
   if (!fw) { fprintf(stderr, "out of memory\n"); exit(1); }
   for (int b = 0; b <= blk; b++) {
     int *set = fw + b * nset;
-    for (int j = 0; j < nf; j++) set[j] = ext_forwarder_like(nt, like, nmc, nr + j, 0, b, singleton, recv);
-    if (rest) set[nf] = ext_forwarder_like(nt, like, nmc, nr + no, 1, b, singleton, recv);
+    for (int j = 0; j < nf; j++) set[j] = ext_forwarder_like(nt, like, nmc, nr + j, 0, kw, b, singleton, recv);
+    if (rest) set[nf] = ext_forwarder_like(nt, like, nmc, nr + no, 1, kw, b, singleton, recv);
   }
   *out = fw;
   return nfw;

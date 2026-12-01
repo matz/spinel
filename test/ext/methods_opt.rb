@@ -3,7 +3,8 @@
 # (methods_opt_host.c): a method the named class inherits, a singleton
 # method, a method the named class defines again with fixed parameters, a
 # method made private after its def, and a method with a keyword
-# parameter, which the table leaves out. A module that the named class
+# parameter, which a call with no keyword runs with its default
+# (methods_kw.rb has the calls with keywords). A module that the named class
 # includes, and a module that module includes, are not in the list: their
 # methods with an optional parameter have their rows too. So have the
 # methods of a module that the top level mixes in with the class as the

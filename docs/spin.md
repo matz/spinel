@@ -683,9 +683,21 @@ that `initialize`, and its `new` answers an object of the class itself
 have no row of `new`: a class under a class that is not of the program
 (`StandardError`, `Array`, a `Struct.new(...)`), a class that a
 `Class.new` or `Struct.new` call makes, and a class with the `initialize`
-of a module. A
-method with a keyword parameter, or with a required parameter
-after an optional one, stays out of the table, as does a private or
+of a module. A method with a keyword parameter (`k:`, `k: 1`, `**rest`)
+has its rows with `kw` set: the arity of such a row counts the positional
+arguments only, and
+`sp_ext_send_kw(recv, name, argc, argv, kw, block, &out)` calls it with
+the keywords of the call in `kw`, a boxed Hash of Symbol keys (nil for
+none), and with a block (nil for none). The call is one of the program,
+so a default applies to a keyword the Hash leaves out, and a missing or
+an unknown keyword is the `ArgumentError` of any call
+(`test/ext/methods_kw_host.c`). The `new` of a class whose `initialize`
+takes keywords has such rows too. A method that takes no keyword takes a
+Hash that is not empty as its last positional argument, as a call of the
+program does. `sp_ext_send` and `sp_ext_send_block` call a method with a
+keyword parameter with no keyword. A
+method with a required parameter
+after an optional one stays out of the table, as does a private or
 protected one, and one
 with a parameter whose kind the thunk cannot check a host's argument
 against (a Range, a Time, a Symbol, an IO, ...). When two classes of the

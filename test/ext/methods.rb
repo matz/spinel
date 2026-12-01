@@ -118,11 +118,12 @@ module ExtMethods
       c.dyn
     end
 
-    # a method the table leaves out (a keyword parameter) that nothing
-    # names: its define_method defines nothing, as before the flag, so the
-    # to_s it would define does not refuse the compile
-    def self.unused(x: 1)
-      define_method(:to_s) { "x#{x}" }
+    # a method the table leaves out (a required parameter after an
+    # optional one) that nothing names: its define_method defines nothing,
+    # as before the flag, so the to_s it would define does not refuse the
+    # compile
+    def self.unused(x = 1, y)
+      define_method(:to_s) { "x#{x}#{y}" }
     end
   end
 

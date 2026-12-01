@@ -6499,6 +6499,14 @@ static int infer_operator_call(Compiler *c, int id, const NodeTable *nt, const c
             infer_const_int_node(nt, argv[0], &sha)))
         { *out = TY_POLY; return 1; }
     }
+    /* `&`, `|` and `^` with an operand that may be a Bignum answer what the
+       pair makes, a Bignum too (`-1 ^ a`, a read out of a boxed Array):
+       typed an Integer, the answer kept the low 64 bits */
+    if (sp_streq(name, "&") || sp_streq(name, "|") || sp_streq(name, "^")) {
+      TyKind at = infer_type(c, argv[0]);
+      if (at == TY_BIGINT) { *out = TY_BIGINT; return 1; }
+      if (at == TY_POLY) { *out = TY_POLY; return 1; }
+    }
     { *out = TY_INT; return 1; }
   }
   /* bigint bitwise ops keep arbitrary precision (a `<<` widening that overflows

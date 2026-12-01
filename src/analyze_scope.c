@@ -7175,11 +7175,24 @@ static TyKind fallback_hash_variant(Compiler *c, int vnode, NodeKind rk, const c
 }
 
 /* 1 iff `node` is an empty-hash producer: a bare `{}` or `Hash.new` (with no
-   size/default args), which yields no key/value type of its own. */
-static int node_is_empty_hash_producer(Compiler *c, int node) {
+   size/default args, or a single default/capacity arg), or a local whose every
+   same-scope write is one, which yields no key/value type of its own. */
+static int node_is_empty_hash_producer_rec(Compiler *c, int node, int depth) {
   const NodeTable *nt = c->nt;
-  if (node < 0) return 0;
+  if (node < 0 || depth > 16) return 0;
   NodeKind nk = nt_kind(nt, node);
+  if (nk == NK_LocalVariableReadNode) {
+    const char *vn = nt_str(nt, node, "name");
+    Scope *sc = vn ? comp_scope_of(c, node) : NULL;
+    if (!sc) return 0;
+    int sid = (int)(sc - c->scopes), saw = 0;
+    for (int w = comp_lvw_first_valued(c, sid, vn); w >= 0; w = comp_lvw_next_valued(c, w, sid, vn)) {
+      if (nt_kind(nt, w) != NK_LocalVariableWriteNode) return 0;
+      if (!node_is_empty_hash_producer_rec(c, nt_ref(nt, w, "value"), depth + 1)) return 0;
+      saw = 1;
+    }
+    return saw;
+  }
   if (nt_is_hash_kind(nk)) {
     int en = 0; nt_arr(nt, node, "elements", &en);
     return en == 0;
@@ -7206,6 +7219,9 @@ static int node_is_empty_hash_producer(Compiler *c, int node) {
     return an == 1;
   }
   return 0;
+}
+static int node_is_empty_hash_producer(Compiler *c, int node) {
+  return node_is_empty_hash_producer_rec(c, node, 0);
 }
 
 /* The type a write of `vt` from `vnode` brings to a slot now typed `slot`. An
@@ -7361,8 +7377,14 @@ static TyKind gvar_write_value_type(Compiler *c, const char *rn, LocalVar *lv, i
   const NodeTable *nt = c->nt;
   TyKind vt = infer_type(c, vnode);
   if (!ty_is_hash(vt) && rn && node_is_empty_hash_producer(c, vnode)) {
-    TyKind hv = slot_hash_variant_from_writes(c, NK_GlobalVariableReadNode, rn, hash_new_default_arg(c, vnode));
-    if (ty_is_hash(hv)) vt = hv;
+    /* A local holding an untyped Hash.new(...) allocates a PolyPolyHash; keep
+       the global as TY_POLY_POLY_HASH so assignment aliases without copying or
+       dropping its default. */
+    if (nt_kind(nt, vnode) == NK_LocalVariableReadNode) vt = TY_POLY_POLY_HASH;
+    else {
+      TyKind hv = slot_hash_variant_from_writes(c, NK_GlobalVariableReadNode, rn, hash_new_default_arg(c, vnode));
+      if (ty_is_hash(hv)) vt = hv;
+    }
   }
   if (rn) {
     TyKind hv = fallback_hash_variant(c, vnode, NK_GlobalVariableReadNode, rn, changed);
@@ -7532,8 +7554,11 @@ int infer_global_const_types(Compiler *c) {
          applies. Without it the RHS typed as nothing, the `[]=` writes made
          the constant an int ARRAY, and the C did not build. */
       if (!ty_is_hash(vt) && nm && node_is_empty_hash_producer(c, vnode)) {
-        TyKind hv = slot_hash_variant_from_writes(c, NK_ConstantReadNode, nm, hash_new_default_arg(c, vnode));
-        if (ty_is_hash(hv)) vt = hv;
+        if (nt_kind(nt, vnode) == NK_LocalVariableReadNode) vt = TY_POLY_POLY_HASH;
+        else {
+          TyKind hv = slot_hash_variant_from_writes(c, NK_ConstantReadNode, nm, hash_new_default_arg(c, vnode));
+          if (ty_is_hash(hv)) vt = hv;
+        }
       }
       vt = lit_takes_general_hash(c, lv, vnode, vt, &changed);
     }
@@ -12118,8 +12143,10 @@ static TyKind cvar_hash_variant_from_writes(Compiler *c, const char *cvname, int
 /* The type an empty-container RHS gives a class variable, or `vt` unchanged. */
 static TyKind cvar_empty_container_type(Compiler *c, int vnode, const char *nm, TyKind vt) {
   if (vnode < 0 || !nm) return vt;
-  if (!ty_is_hash(vt) && node_is_empty_hash_producer(c, vnode))
+  if (!ty_is_hash(vt) && node_is_empty_hash_producer(c, vnode)) {
+    if (nt_kind(c->nt, vnode) == NK_LocalVariableReadNode) return TY_POLY_POLY_HASH;
     return cvar_hash_variant_from_writes(c, nm, hash_new_default_arg(c, vnode));
+  }
   if (vt == TY_UNKNOWN && nt_kind(c->nt, vnode) == NK_ArrayNode) {
     int en = 0; nt_arr(c->nt, vnode, "elements", &en);
     /* an empty `[]` holds whatever is pushed later, so a poly array (#3263) */

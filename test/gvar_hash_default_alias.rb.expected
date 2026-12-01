@@ -1,0 +1,7 @@
+[:g1_miss, 0, 0]
+[:g2_alias, 1, "hello", 0, 1, "hello", 0]
+[:g3_chain, :dflt, :dflt]
+[:const_h, 42, 42]
+[:empty_lit, 99, 99, nil]
+[:g6_widen, 1, "str", 0, 1, "str", 0]
+[:cvar_h, ["ok", 7, 7]]

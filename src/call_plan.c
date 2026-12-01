@@ -10133,6 +10133,19 @@ int cplan_bare_vis_raise(Compiler *c, int id, int iec) {
 /* See call_plan.h. */
 int cplan_bare_misses(Compiler *c, int id) { return cplan_bare_site(c, id) && bare_all_raise(c, id, 0); }
 /* See call_plan.h. */
+int cplan_bare_may_raise(Compiler *c, int id) {
+  if (!cplan_bare_site(c, id)) return -1;
+  int sel[64], n = cplan_bare_selves(c, id, sel, 64), open = n < 0;
+  if (n < 0 && (sel[0] = cplan_bare_one_self(c, id, -1)) != BARE_SELF_ANY) n = 1;
+  for (int i = 0; i < n; i++) {
+    BareKind k = cplan_bare_arm(c, id, sel[i]).kind;
+    if (k == BA_RAISE) return 1;
+    /* (a held answer is the emitters' own; method_missing's, the split's) */
+    open |= k == BA_HELD || k == BA_MM;
+  }
+  return open ? -1 : 0;
+}
+/* See call_plan.h. */
 int cplan_bare_self_runs(Compiler *c, int id, int mi) {
   const char *nm = nt_str(c->nt, id, "name");
   int sel[64], n = cplan_bare_selves(c, id, sel, 64);

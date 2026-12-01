@@ -427,6 +427,9 @@ static int rf_call(RF *f, int from_scope, int id, int in_block, int depth) {
   if (ic_node_may_call_program(c, id)) return 1;
   if (cplan_nil(c, id) != CN_NONE) return 1;
   if (cplan_missing(c, id, NULL, 0, NULL) != CM_NONE) return 1;
+  /* (a bare call raises where its owner gives one of its selves the raise, whatever method the plan targets:
+     cplan_bare_may_raise) */
+  if (cplan_bare_may_raise(c, id) > 0) return 1;
 
   CallPlan pl = cplan_user(c, id);
   if (pl.dispatch == CP_REFUSE || pl.vis_cell || pl.closed || pl.absent ||

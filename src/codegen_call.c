@@ -20680,6 +20680,9 @@ void refl_emit_sym_array(Compiler *c, int cid, ReflNames *r, Buf *b) {
     } else if (!cells) {
       if (!(r->show[i] & REFL_SHOWN)) continue;
       if (cplan_undefined(c, cid, 0, r->v[i])) continue;
+      /* (a remove_method that has run where the list is made: the class's own def gone, for an own list; every
+         method of the chain, for a chain's) */
+      if (r->at && !(r->at_side & CT_CMETHOD) && cplan_removed_at(c, r->at - 1, r->at_cls, r->at_side & CT_OWN, r->v[i])) continue;
     }
     if (cells) {
       /* (where no version answers for the visibilities the list shows, the plan fixes that answer, its else that

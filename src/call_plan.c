@@ -7170,6 +7170,31 @@ static int ct_builtin_own(Compiler *c, int id, const char *name, unsigned flags)
   const char *own = nt_str(c->nt, id, "name"), *orig = nt_str(c->nt, id, "orig_name");
   return ((own && sp_streq(own, name)) || (orig && sp_streq(orig, name))) && !ct_native_twin_call(c, id);
 }
+/* Has a remove_method of `name` on cls's chain (ClassInfo.removes) run where instance call id runs, leaving no
+   method of the name behind it, as the record proves at the call (elab_method_at: none, the last change a remove)?
+   A builtin a class descends from may still answer the name: its caller asks that (comp_arysub_call). */
+static int ct_removed_at(Compiler *c, int id, int cls, const char *name, unsigned flags) {
+  if (id < 0 || cls < 0 || cls >= c->nclasses || (flags & (CT_CMETHOD | CT_TOP))) return 0;
+  int any = 0;
+  for (int k = cls; k >= 0 && !any; k = c->classes[k].parent)
+    any = c->classes[k].nremoves && name_list_has(c->classes[k].removes, c->classes[k].nremoves, name);
+  if (!any) return 0;
+  int framed = elab_plan_enter(c, id), o = ELAB_UNKNOWN, own = 0;
+  LoadPoint p = elab_point_of(c, id);
+  const LrDef *d = NULL;
+  /* (an ask of the class's own method, CT_OWN: its own def is gone once the class's own remove has run) */
+  if (flags & CT_OWN) {
+    own = c->classes[cls].nremoves && name_list_has(c->classes[cls].removes, c->classes[cls].nremoves, name) &&
+          p.region >= 0 && !elab_in_unplaced_block(c, id) && elab_own_method_at(c, cls, name, p) == ELAB_NO;
+  }
+  else if (p.region >= 0 && !elab_in_unplaced_block(c, id)) o = elab_method_at(c, cls, name, 0, p, &d);
+  if (framed) elab_plan_leave(c);
+  return own || (o == ELAB_NO && d && d->kind == LR_REMOVE);
+}
+/* See call_plan.h. */
+int cplan_removed_at(Compiler *c, int id, int cls, unsigned side, const char *name) {
+  return ct_removed_at(c, id, cls, name, side);
+}
 int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *out) {
   MethodLookup own = { .def_class = -1 }, *ml = out ? out : &own;
   int dc0 = ml->def_class, mi = -1, pin, r;
@@ -7266,6 +7291,12 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
       }
       r = mi;
     }
+  }
+  /* (a remove_method on the chain that has run where the call runs and left no method of the name: none, as the
+     record proves it; the tables keep the method for the calls before it, ct_removed_at) */
+  if (r >= 0 && ct_removed_at(c, id, cls, name, flags)) {
+    *ml = (MethodLookup){ .kind = ML_NONE, .why = MLW_RECORD, .def_class = dc0 };
+    r = -1;
   }
   /* (a variable-like call of a conditional def's dispatcher or an open history's entry: its twin, ver_vcall_twins) */
   const Scope *rs = r >= 0 ? &c->scopes[r] : NULL;
@@ -10752,9 +10783,8 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
       "limit as define_singleton_method. Define methods in the class body instead "
       "(see docs/limitations.md)" },
     { "remove_method",
-      "Module#remove_method is not supported by AOT compilation: methods are resolved "
-      "statically and compiled to direct C calls, so there is no runtime method table to "
-      "remove an entry from (see docs/limitations.md)" },
+      "Module#remove_method is supported as a statement of a class or module body; one in a "
+      "block, a method or on a class held in a value is not yet (see docs/limitations.md)" },
     { "undef_method",
       "Module#undef_method is not supported by AOT compilation: methods are resolved "
       "statically and compiled to direct C calls, so there is no runtime method table to "

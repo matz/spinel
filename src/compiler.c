@@ -740,6 +740,8 @@ void comp_free(Compiler *c) {
     free(c->classes[i].writers);
     for (int j = 0; j < c->classes[i].nundefs; j++) free(c->classes[i].undefs[j]);
     free(c->classes[i].undefs);
+    for (int j = 0; j < c->classes[i].nremoves; j++) free(c->classes[i].removes[j]);
+    free(c->classes[i].removes);
     for (int j = 0; j < c->classes[i].nsg_readers; j++) free(c->classes[i].sg_readers[j]);
     free(c->classes[i].sg_readers);
     for (int j = 0; j < c->classes[i].nsg_writers; j++) free(c->classes[i].sg_writers[j]);
@@ -3871,6 +3873,11 @@ int setter_base_name(const char *name, char *out, size_t cap) {
 void comp_add_undef(ClassInfo *ci, const char *name) {
   comp_vis_gen++;
   name_add(&ci->undefs, &ci->nundefs, &ci->cundefs, name);
+}
+void comp_add_remove(ClassInfo *ci, const char *name) {
+  comp_vis_gen++;
+  name_add(&ci->removes, &ci->nremoves, &ci->cremoves, name);
+  comp_class_shape_changed();   /* (every chain answer of the name may move past the class) */
 }
 int comp_is_undeffed_in_chain(Compiler *c, int class_id, const char *name) {
   if (g_method_table_check) mtab_read(c, MT_IS_UNDEFFED_IN_CHAIN, class_id, MTS_INST, name);

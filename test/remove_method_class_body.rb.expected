@@ -1,0 +1,12 @@
+2
+1
+3
+"undefined method 'g' for an instance of C"
+false
+false
+"mine"
+[:h]
+[:y]
+NameError
+"method 'nope' not defined in E"
+"method 'a' not defined in G"

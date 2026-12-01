@@ -5905,6 +5905,24 @@ void register_undefs(Compiler *c) {
   free(a);
 }
 
+/* Each class's removes, from the load record, as register_undefs takes the
+   undefs: a remove_method of an instance method that no later definition of
+   the name on the class follows leaves the table without the class's own,
+   and a lookup goes on past the class (an undef stops it). */
+void register_removes(Compiler *c) {
+  int n = 0;
+  ElabEntry *a = elab_entries(c, 1u << LR_REMOVE | 1u << LR_DEF | 1u << LR_DEFINE_METHOD |
+                                 1u << LR_READER | 1u << LR_WRITER | 1u << LR_ALIAS, &n);
+  for (int i = 0; i < n; i++) {
+    if (a[i].kind != LR_REMOVE || a[i].cls < 0 || a[i].sg) continue;
+    int later = 0;
+    for (int j = i + 1; j < n && !later; j++)
+      later = a[j].kind != LR_REMOVE && a[j].cls == a[i].cls && a[j].sg == a[i].sg && sp_streq(a[j].name, a[i].name);
+    if (!later) comp_add_remove(&c->classes[a[i].cls], a[i].name);
+  }
+  free(a);
+}
+
 int is_c_ident(const char *s) {
   if (!s || !*s) return 0;
   for (const char *p = s; *p; p++)

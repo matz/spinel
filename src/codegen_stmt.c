@@ -19299,6 +19299,33 @@ static int class_body_name_undefined(Compiler *c, const char *nm) {
   return !defined;
 }
 
+/* `remove_method :m` in class ci's body where the record proves ci has no
+   method m of its own at that point: CRuby's NameError, "method 'm' not
+   defined in K", raised where the statement runs (each Symbol or String
+   argument; one the record cannot place raises nothing) */
+static void emit_remove_missing_raise(Compiler *c, int ci, int call, Buf *b, int indent) {
+  const NodeTable *nt = c->nt;
+  int argc; const int *argv = nt_call_args(nt, call, &argc);
+  for (int a = 0; a < argc; a++) {
+    NodeKind ak = nt_kind(nt, argv[a]);
+    if (ak != NK_SymbolNode && ak != NK_StringNode) continue;
+    const char *m = nt_str(nt, argv[a], ak == NK_SymbolNode ? "value" : "unescaped");
+    if (!m) continue;
+    int framed = elab_plan_enter(c, call), o = ELAB_UNKNOWN;
+    LoadPoint p = elab_point_of(c, call);
+    if (p.region >= 0 && !elab_in_unplaced_block(c, call)) o = elab_own_method_at(c, ci, m, p);
+    if (framed) elab_plan_leave(c);
+    if (o != ELAB_NO) continue;
+    const char *cn = class_ruby_name(c, ci);
+    char msg[512];
+    snprintf(msg, sizeof msg, "method '%s' not defined in %s", m, cn ? cn : c->classes[ci].name);
+    emit_indent(b, indent);
+    buf_puts(b, "sp_raise_cls(\"NameError\", ");
+    emit_str_literal(b, msg);
+    buf_puts(b, ");\n");
+    return;
+  }
+}
 static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   int saved_cbi = g_class_body_id;
@@ -19348,9 +19375,12 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
       /* reflection-mutation macros can't take effect (methods/class vars are
          static): report the documented limit rather than skip silently
          (#2954, #2955). diagnose no-ops when the class defines its own. */
-      if (cn && (sp_streq(cn, "remove_method") || sp_streq(cn, "undef_method") ||
-                 sp_streq(cn, "remove_class_variable")) &&
+      /* (a remove_method statement of the body is the class's own: register_removes) */
+      if (cn && (sp_streq(cn, "undef_method") || sp_streq(cn, "remove_class_variable")) &&
           diagnose_unsupported_call(c, stmts[k])) break;
+      /* a remove_method of a name the class has no method of its own of
+         where it runs raises CRuby's NameError there */
+      if (cn && sp_streq(cn, "remove_method") && ci >= 0) emit_remove_missing_raise(c, ci, stmts[k], b, indent);
       /* a String class_eval or module_eval left in the body (one
          desugar_string_class_eval could not expand) defines its methods only
          by running: it is emitted as a statement, refused there (deferred at

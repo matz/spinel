@@ -834,7 +834,14 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       buf_printf(g_pre, "const char *_t%d = %s; SP_GC_ROOT_STR(_t%d);\n", tf, fb.p ? fb.p : "", tf);
       free(fb.p);
       emit_pre_format_args(c, av, ac, ta);
-      buf_printf(b, "sp_str_format_polyarr(SP_STR_B(_t%d), _t%d)", tf, ta);
+      /* a nil format is CRuby's TypeError. The check sits at the call site, as
+         String#%'s does (codegen_call_string.c): sp_str_format_polyarr's body is
+         optcarrot-layout-sensitive. Only a format whose representation may be nil
+         (repr_of's may_nil) is checked. */
+      if (!repr_of(c, av[0]).may_nil)
+        buf_printf(b, "sp_str_format_polyarr(SP_STR_B(_t%d), _t%d)", tf, ta);
+      else
+        buf_printf(b, "sp_str_format_polyarr(sp_str_arg_not_nil(SP_STR_B(_t%d)), _t%d)", tf, ta);
       return 1;
     }
     if (sp_streq(name, "rand")) {
@@ -984,7 +991,12 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       return 1;
     }
     buf_puts(b, "((void)sp_sleep(");
-    if (st == TY_INT) { buf_puts(b, "(double)"); emit_expr(c, argv[0], b); }
+    if (sr.kind == RK_OPT && (st == TY_INT || st == TY_FLOAT)) {   /* a nullable number: its nil sleeps until #wakeup, as a literal nil does */
+      int tn = ++g_tmp;
+      buf_printf(b, "({ %s _t%d = ", st == TY_INT ? "sp_oint" : "sp_ofloat", tn); emit_oint_expr(c, argv[0], st, b);
+      buf_printf(b, "; _t%d.nil ? (sp_sleep_forever(), 0.0) : (sp_float)_t%d.v; })", tn, tn);
+    }
+    else if (st == TY_INT) { buf_puts(b, "(double)"); emit_expr(c, argv[0], b); }
     else if (sr.kind == RK_BOXED) {   /* a boxed nil sleeps until #wakeup, as a literal nil does */
       int tn = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = ", tn); emit_expr(c, argv[0], b);
@@ -999,9 +1011,17 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     else if (st != TY_FLOAT && st != TY_BIGINT && conv_cls_name_of(c, st)) {
       /* rb_time_interval's wording, which names the class -- not the Float
          slot's ("can't convert String into time interval") */
-      buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b);
-      buf_printf(b, "); sp_raise_cls(\"TypeError\", \"can't convert %s into time interval\"); 0.0; })",
-                 conv_cls_name_of(c, st));
+      if (sr.kind == RK_PTR || sr.kind == RK_STRBUF) {   /* a pointer slot holding nil sleeps until #wakeup */
+        int tn = ++g_tmp;
+        buf_printf(b, "({ const void *_t%d = (const void *)(", tn); emit_expr(c, argv[0], b);
+        buf_printf(b, "); _t%d ? (sp_raise_cls(\"TypeError\", \"can't convert %s into time interval\"), 0.0) : (sp_sleep_forever(), 0.0); })",
+                   tn, conv_cls_name_of(c, st));
+      }
+      else {
+        buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b);
+        buf_printf(b, "); sp_raise_cls(\"TypeError\", \"can't convert %s into time interval\"); 0.0; })",
+                   conv_cls_name_of(c, st));
+      }
     }
     else emit_float_expr(c, argv[0], b);
     buf_puts(b, "), (sp_int)0)");

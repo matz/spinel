@@ -7413,7 +7413,53 @@ int infer_global_const_types(Compiler *c) {
   int changed = 0;
   LocalVar **untyped = NULL;   /* gvar_has_untyped_write's slots */
   int nuntyped = -1;
-  for (int id = 0; id < nt->count; id++) {
+  static struct {
+    const NodeTable *nt;
+    NtStamp st;
+    int count;
+    unsigned long edits;
+    int *ids;
+    int n, cap;
+  } igct_cache;
+  if (igct_cache.nt != nt || !nt_stamp_holds(nt, igct_cache.st, 0) ||
+      nt->count < igct_cache.count ||
+      (nt->edits - igct_cache.edits) != 2u * (unsigned)(nt->count - igct_cache.count)) {
+    igct_cache.n = 0;
+    for (int id = 0; id < nt->count; id++) {
+      NodeKind k = nt_kind(nt, id);
+      int keep = (k == NK_GlobalVariableWriteNode || k == NK_GlobalVariableOperatorWriteNode ||
+                  k == NK_GlobalVariableOrWriteNode || k == NK_GlobalVariableAndWriteNode ||
+                  k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode ||
+                  k == NK_ConstantAndWriteNode || k == NK_ConstantOperatorWriteNode ||
+                  k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode ||
+                  k == NK_ConstantPathAndWriteNode || k == NK_ConstantPathOperatorWriteNode ||
+                  k == NK_MultiWriteNode);
+      if (!keep && k == NK_CallNode) {
+        const char *cnm = nt_str(nt, id, "name");
+        if (cnm && (is_push_alias(cnm) || sp_streq(cnm, "[]="))) {
+          int crecv = nt_ref(nt, id, "receiver");
+          if (crecv >= 0 && nt_kind(nt, crecv) == NK_ConstantReadNode) keep = 1;
+        }
+      }
+      if (!keep) continue;
+      if (igct_cache.n == igct_cache.cap) {
+        igct_cache.cap = igct_cache.cap ? igct_cache.cap * 2 : 128;
+        igct_cache.ids = sp_xrealloc(igct_cache.ids, (size_t)igct_cache.cap * sizeof(int));
+      }
+      igct_cache.ids[igct_cache.n++] = id;
+    }
+    igct_cache.nt = nt;
+    igct_cache.st = nt_stamp(nt);
+    igct_cache.count = nt->count;
+    igct_cache.edits = nt->edits;
+  }
+  else if (nt->count > igct_cache.count) {
+    igct_cache.st = nt_stamp(nt);
+    igct_cache.count = nt->count;
+    igct_cache.edits = nt->edits;
+  }
+  for (int gi = 0; gi < igct_cache.n; gi++) {
+    int id = igct_cache.ids[gi];
     const char *ty = nt_type(nt, id);
     NodeKind ty_k = nt_kind(nt, id);
     if (!ty || store_unchanged(c, id)) continue;
@@ -14568,13 +14614,13 @@ int infer_ivar_types(Compiler *c) {
     const NodeTable *nt;
     NtStamp st;
     int count;
-    unsigned edits;
+    unsigned long edits;
     int *ids;
     int n, cap;
   } iiv_cache;
   if (iiv_cache.nt != nt || !nt_stamp_holds(nt, iiv_cache.st, 0) ||
       nt->count < iiv_cache.count ||
-      (nt->edits - iiv_cache.edits) != (unsigned)(nt->count - iiv_cache.count)) {
+      (nt->edits - iiv_cache.edits) != 2u * (unsigned)(nt->count - iiv_cache.count)) {
     iiv_cache.n = 0;
     for (int id = 0; id < nt->count; id++) {
       NodeKind k = nt_kind(nt, id);

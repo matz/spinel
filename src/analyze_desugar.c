@@ -34796,7 +34796,10 @@ static int ixa_hold(NodeTable *nt, const char *name, int value) {
 int desugar_index_assign_value(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
-  int *parent = NULL;
+  int n_inst_aset = -1, n_cm_aset = -1;
+  const int *inst_aset = comp_name_responders_nodep(c, "[]=", 0, &n_inst_aset);
+  comp_name_responders_nodep(c, "[]=", 1, &n_cm_aset);
+  if (n_inst_aset == 0 && n_cm_aset == 0) return 0;
   /* Snapshot ascending `[]=` call ids before rewrites grow/edit nt. */
   int ccap = 0, cn = 0, *cids = NULL;
   for (int id = an_calls_named_first(c, "[]="); id >= 0; id = an_calls_named_next(id)) {
@@ -34806,11 +34809,23 @@ int desugar_index_assign_value(Compiler *c) {
     cids[cn++] = id;
   }
   if (cn == 0) return 0;
+  const int *parent = comp_parent_map(c);
+  int *owned_parent = NULL;
+  if (!parent) {
+    owned_parent = an_parent_map(nt);
+    if (!owned_parent) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    parent = owned_parent;
+  }
   MtabMark mt_pass = mtab_mark(c);
   for (int ci2 = 0; ci2 < cn; ci2++) {
     int id = cids[ci2];
     mtab_pop(c, mt_pass);
     if (nt_kind(nt, id) != NK_CallNode || !nt_attr_write(nt, id) || nt_safe_nav(nt, id)) continue;
+    /* Most `h[k] = v` calls are statements whose return value is dropped;
+       check parent/value-dropped before calling infer_type or call_target. */
+    if (id >= nt->count || parent[id] < 0) continue;
+    if (an_value_dropped(c, parent, id)) continue;
+    if (nt_kind(nt, parent[id]) == NK_DefinedNode) continue;
     mtab_push_in(c, id);   /* (what the call's name asks of the tables is the call's) */
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !is_index_assign(nm) || nt_ref(nt, id, "block") >= 0) continue;
@@ -34835,25 +34850,34 @@ int desugar_index_assign_value(Compiler *c) {
     }
     /* a box that can hold an object of such a class (one with a
        construction site, as desugar_index_op_write_user asks) */
-    else if (rt == TY_POLY) {
+    else if (rt == TY_POLY && n_inst_aset != 0) {
       int n = 0;
       const int *ks = poly_recv_classes(c, id, &n);
-      for (int i = 0; i < (ks ? n : c->nclasses) && !user; i++) {
-        int pk = ks ? ks[i] : i;
-        user = c->classes[pk].ctor_reachable && !is_builtin_reopen(c->classes[pk].name) &&
-               call_target(c, id, pk, "[]=", CT_METHODS, NULL) >= 0;
+      if (ks) {
+        for (int i = 0; i < n && !user; i++) {
+          int pk = ks[i];
+          user = c->classes[pk].ctor_reachable && !is_builtin_reopen(c->classes[pk].name) &&
+                 call_target(c, id, pk, "[]=", CT_METHODS, NULL) >= 0;
+        }
+      }
+      else if (n_inst_aset > 0) {
+        for (int i = 0; i < n_inst_aset && !user; i++) {
+          int pk = inst_aset[2 * i];
+          user = c->classes[pk].ctor_reachable && !is_builtin_reopen(c->classes[pk].name) &&
+                 call_target(c, id, pk, "[]=", CT_METHODS, NULL) >= 0;
+        }
+      }
+      else {
+        for (int pk = 0; pk < c->nclasses && !user; pk++) {
+          user = c->classes[pk].ctor_reachable && !is_builtin_reopen(c->classes[pk].name) &&
+                 call_target(c, id, pk, "[]=", CT_METHODS, NULL) >= 0;
+        }
       }
     }
     /* a class-level `self.[]=` of a class a constant (or a local that
        holds one class) names, as the class method call resolves it */
-    if (!user) user = class_recv_user_cmethod(c, id, recv, "[]=") >= 0;
+    if (!user && n_cm_aset != 0) user = class_recv_user_cmethod(c, id, recv, "[]=") >= 0;
     if (!user) continue;
-    if (!parent && !(parent = an_parent_map(nt))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    /* a detached store (desugar_masgn_store_evidence's type evidence) has no parent */
-    if (parent[id] < 0) continue;
-    if (an_value_dropped(c, parent, id)) continue;
-    /* defined?(r[k] = v) keeps the call it names */
-    if (nt_kind(nt, parent[id]) == NK_DefinedNode) continue;
     /* nt_new_node can move the table: copy what is read from it first */
     int nkeys = an - 1;
     int *keys = sp_xmalloc(sizeof(int) * (size_t)an), *body = sp_xmalloc(sizeof(int) * (size_t)(an + 2));
@@ -34912,12 +34936,20 @@ int desugar_index_assign_value(Compiler *c) {
       nt_node_set_ref(nt, id, "body", st);
       if (!imm) scope_local_intern(sc, vname);
       changed = 1;
+      /* Refresh incremental parent map after rewrite (or drop owned fallback). */
+      if (owned_parent) { free(owned_parent); owned_parent = NULL; parent = NULL; }
+      parent = comp_parent_map(c);
+      if (!parent) {
+        owned_parent = an_parent_map(nt);
+        if (!owned_parent) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+        parent = owned_parent;
+      }
     }
     free(keys); free(body);
     comp_stamp_nodes_from(c, base, id);
   }
   mtab_pop(c, mt_pass);
-  free(parent);
+  free(owned_parent);
   free(cids);
   return changed;
 }

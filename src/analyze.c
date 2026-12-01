@@ -15901,40 +15901,151 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
   return 0;
 }
 
+static int *demr_candidates(Compiler *c, NodeTable *nt, ANameHash **eun_out, int *n_out) {
+  static ANameHash named_set;
+  static int named_init;
+  if (!named_init) {
+    static const char *const k_names[] = {
+      "each", "with_index", "with_object", "to_h", "each_entry",
+      "each_cons", "each_slice", "new", "product", "to_set",
+      "sum", "reverse_each", "inject", "reduce",
+      "each_with_index", "each_index", "map", "collect", "cycle",
+      "[]", "store", "[]=", "default=", "default",
+      "any?", "none?", "all?", "one?", "empty?",
+      "each_with_object", "yield", "each_codepoint", "codepoints",
+      "grapheme_clusters", "each_grapheme_cluster", "member?", "find_all",
+      "begin", "end", "find", "detect", "rfind", "step", "%", "each_pair",
+      NULL
+    };
+    for (int i = 0; k_names[i]; i++)
+      if (!anh_has(&named_set, k_names[i])) anh_add(&named_set, k_names[i]);
+    named_init = 1;
+  }
+  static struct {
+    Compiler *c;
+    const NodeTable *nt;
+    unsigned table_gen, sidx_gen, shape_gen, gen;
+    int nscopes, nclasses, total_aliases;
+    ANameHash names;
+  } eun;
+  int total_aliases = 0;
+  for (int k = 0; k < c->nclasses; k++) total_aliases += c->classes[k].naliases;
+  unsigned sidx_gen = comp_scope_index_gen(), shape_gen = comp_class_shape_gen();
+  if (eun.c != c || eun.nt != nt ||
+      eun.nscopes != c->nscopes || eun.nclasses != c->nclasses ||
+      eun.total_aliases != total_aliases || eun.table_gen != comp_table_gen ||
+      eun.sidx_gen != sidx_gen || eun.shape_gen != shape_gen) {
+    anh_free(&eun.names);
+    memset(&eun.names, 0, sizeof eun.names);
+    /* Methods that can answer on an Enumerator receiver (defined on top-level
+       Object, reopened builtins, or modules): skip infer_type(c, r0) for all
+       other call names when checking whether the program overrides the method
+       on Enumerator. */
+    for (int s = 0; s < c->nscopes; s++) {
+      Scope *sc = &c->scopes[s];
+      if (!sc->name || sc->is_cmethod) continue;
+      if (sc->class_id < 0 ||
+          (sc->class_id < c->nclasses &&
+           (is_builtin_reopen_name(c->classes[sc->class_id].name) ||
+            comp_class_is_module(c, &c->classes[sc->class_id]))))
+        if (!anh_has(&eun.names, sc->name)) anh_add(&eun.names, sc->name);
+    }
+    for (int k = 0; k < c->nclasses; k++) {
+      ClassInfo *cl = &c->classes[k];
+      if (!is_builtin_reopen_name(cl->name) && !comp_class_is_module(c, cl)) continue;
+      for (int a = 0; a < cl->naliases; a++)
+        if (cl->alias_new[a] && !anh_has(&eun.names, cl->alias_new[a]))
+          anh_add(&eun.names, cl->alias_new[a]);
+    }
+    eun.c = c; eun.nt = nt;
+    eun.nscopes = c->nscopes; eun.nclasses = c->nclasses;
+    eun.total_aliases = total_aliases; eun.table_gen = comp_table_gen;
+    eun.sidx_gen = sidx_gen; eun.shape_gen = shape_gen;
+    eun.gen++;
+  }
+  *eun_out = &eun.names;
+
+  static struct {
+    Compiler *c;
+    const NodeTable *nt;
+    NtStamp stamp;
+    int count;
+    unsigned long edits;
+    unsigned eun_gen;
+    int *ids;
+    int n, cap;
+  } cache;
+  int append_only = cache.c == c && cache.nt == nt && cache.eun_gen == eun.gen &&
+                    nt_stamp_holds(nt, cache.stamp, 0) &&
+                    nt->count >= cache.count &&
+                    (nt->edits - cache.edits) == 2u * (unsigned long)(nt->count - cache.count);
+  if (append_only) {
+    if (nt->count > cache.count) {
+      for (int id = cache.count; id < nt->count; id++) {
+        if (nt_kind(nt, id) != NK_CallNode) continue;
+        const char *nm = nt_str(nt, id, "name");
+        if (!nm) continue;
+        int match = anh_has(&named_set, nm) || is_array_enum_method(nm) || anh_has(&eun.names, nm);
+        if (!match && nm[0]) {
+          int srecv = nt_ref(nt, id, "receiver");
+          if (srecv >= 0 && nt_kind(nt, srecv) == NK_SelfNode) match = 1;
+        }
+        if (!match) continue;
+        if (cache.n == cache.cap) {
+          cache.cap = cache.cap ? cache.cap * 2 : 256;
+          cache.ids = sp_xrealloc(cache.ids, sizeof(int) * (size_t)cache.cap);
+        }
+        cache.ids[cache.n++] = id;
+      }
+      cache.count = nt->count;
+      cache.edits = nt->edits;
+    }
+    *n_out = cache.n;
+    return cache.ids;
+  }
+  cache.n = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm) continue;
+    int match = anh_has(&named_set, nm) || is_array_enum_method(nm) || anh_has(&eun.names, nm);
+    if (!match && nm[0]) {
+      int srecv = nt_ref(nt, id, "receiver");
+      if (srecv >= 0 && nt_kind(nt, srecv) == NK_SelfNode) match = 1;
+    }
+    if (!match) continue;
+    if (cache.n == cache.cap) {
+      cache.cap = cache.cap ? cache.cap * 2 : 256;
+      cache.ids = sp_xrealloc(cache.ids, sizeof(int) * (size_t)cache.cap);
+    }
+    cache.ids[cache.n++] = id;
+  }
+  cache.c = c; cache.nt = nt;
+  cache.stamp = nt_stamp(nt);
+  cache.count = nt->count;
+  cache.edits = nt->edits;
+  cache.eun_gen = eun.gen;
+  *n_out = cache.n;
+  return cache.ids;
+}
+
 int desugar_enum_method_recv(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
-  /* Methods that can answer on an Enumerator receiver (defined on top-level
-     Object, reopened builtins, or modules): skip infer_type(c, r0) for all
-     other call names when checking whether the program overrides the method
-     on Enumerator. */
-  ANameHash enum_user_names = {0};
-  for (int s = 0; s < c->nscopes; s++) {
-    Scope *sc = &c->scopes[s];
-    if (!sc->name || sc->is_cmethod) continue;
-    if (sc->class_id < 0 ||
-        (sc->class_id < c->nclasses &&
-         (is_builtin_reopen_name(c->classes[sc->class_id].name) ||
-          comp_class_is_module(c, &c->classes[sc->class_id]))))
-      if (!anh_has(&enum_user_names, sc->name)) anh_add(&enum_user_names, sc->name);
-  }
-  for (int k = 0; k < c->nclasses; k++) {
-    ClassInfo *cl = &c->classes[k];
-    if (!is_builtin_reopen_name(cl->name) && !comp_class_is_module(c, cl)) continue;
-    for (int a = 0; a < cl->naliases; a++)
-      if (cl->alias_new[a] && !anh_has(&enum_user_names, cl->alias_new[a]))
-        anh_add(&enum_user_names, cl->alias_new[a]);
-  }
+  ANameHash *enum_user_names = NULL;
+  int ncands = 0;
+  const int *cands = demr_candidates(c, nt, &enum_user_names, &ncands);
   MtabMark mt_pass = mtab_mark(c);
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+  for (int ci = 0; ci < ncands; ci++) {
+    int id = cands[ci];
     if (id >= n0) break;
+    if (nt_kind(nt, id) != NK_CallNode) continue;
     mtab_pop(c, mt_pass);
     mtab_push_in(c, id);   /* (what the call's name asks of the tables is the call's) */
     const char *nm = nt_str(nt, id, "name");
     /* a method the program defines on Enumerator answers the call itself:
        the hops below would hand it to the element array's builtin */
-    if (nm && anh_has(&enum_user_names, nm)) {
+    if (nm && anh_has(enum_user_names, nm)) {
       int r0 = nt_ref(nt, id, "receiver");
       if (r0 >= 0 && infer_type(c, r0) == TY_ENUMERATOR &&
           cplan_user_fresh(c, id).mi >= 0) continue;
@@ -16248,7 +16359,6 @@ int desugar_enum_method_recv(Compiler *c) {
     if (an_interpose_recv_call(c, id, matn, -1) >= 0) changed = 1;
   }
   mtab_pop(c, mt_pass);
-  anh_free(&enum_user_names);
   return changed;
 }
 

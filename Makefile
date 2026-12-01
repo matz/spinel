@@ -772,6 +772,13 @@ cext-exceptions-test: lib/libspinel_cext_rt.a build/cext/host.c
 $(SP_RT_LIB): $(RE_OBJ) $(addprefix build/,$(addsuffix .o,$(RT_MEMBERS))) $(PLATFORM_OBJ)
 	$(AR_DET) ar rcs $@ $^
 
+# --no-bigint links lib/sp_bigint_none.o ahead of the archive (src/main.c):
+# the bigint entry points the runtime's Bignum branches name, each raising,
+# so sp_bigint.o and its arbitrary-precision code stay out of the binary.
+SP_BIGINT_NONE_OBJ = lib/sp_bigint_none.o
+$(SP_BIGINT_NONE_OBJ): lib/sp_bigint_none.c
+	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(RT_WERROR) $< -o $@
+
 # Generate compile + archive rules for a runtime archive variant:
 # $(1)=archive, $(2)=objdir, $(3)=copt, $(4)=defs, $(5)=extra_members, $(6)=platform_objs
 # Specific regexp pattern rule precedes generic lib rule for GNU Make 3.81 (macOS).
@@ -1176,7 +1183,7 @@ wasm-test: $(SPINEL) wasm-rt
 	done; \
 	rm -rf $$tmp; [ $$ok -eq 1 ]
 
-regexp: $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB) $(SP_RT_NOEXC_LIB) $(SP_RT_NOEXC_REPORT_LIB)
+regexp: $(SP_RT_LIB) $(SP_BIGINT_NONE_OBJ) $(SP_RT_MT_LIB) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB) $(SP_RT_NOEXC_LIB) $(SP_RT_NOEXC_REPORT_LIB)
 
 # ---- In-tree developer tools ----
 
@@ -2814,13 +2821,22 @@ gc-none-test: $(SPINEL) $(SP_RT_NOGC_LIB) $(SPINEL_TIMEOUT)
 # promote. SP_NO_ALLOC_REPORT: the generated TU's report tags compile to nothing, so a
 # TU compiled with it references no reporter symbol, and sp_alloc.c compiled
 # with it defines none (no counters, no type-name table, no constructor).
-no-bigint-test: $(SPINEL) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
+no-bigint-test: $(SPINEL) $(SP_RT_LIB) $(SP_BIGINT_NONE_OBJ) $(SPINEL_TIMEOUT)
 	@tmp=$$(mktemp -d /tmp/spinel-nobig.XXXXXX); ok=1; d=test/small-target; \
 	$(SPINEL) --no-bigint $$d/no_bigint_loop.rb -o "$$tmp/t" >"$$tmp/cc.out" 2>&1 || { echo "no-bigint-test: FAIL (compile)"; tail -5 "$$tmp/cc.out"; ok=0; }; \
 	if [ $$ok -eq 1 ]; then \
 	  $(TIMEOUT60) "$$tmp/t" > "$$tmp/out" 2>&1; cmp -s "$$tmp/out" $$d/no_bigint_loop.rb.expected || { echo "no-bigint-test: FAIL (output)"; diff $$d/no_bigint_loop.rb.expected "$$tmp/out" | head -5; ok=0; }; \
 	  if command -v nm >/dev/null 2>&1; then \
 	    nm "$$tmp/t" | grep -q ' sp_bigint_' && { echo "no-bigint-test: FAIL (bigint runtime still linked)"; nm "$$tmp/t" | grep ' sp_bigint_' | head -3; ok=0; }; \
+	  fi; \
+	fi; \
+	$(SPINEL) --no-bigint $$d/no_bigint_boxed.rb -o "$$tmp/b" >"$$tmp/b.out" 2>&1 || { echo "no-bigint-test: FAIL (boxed: compile)"; tail -5 "$$tmp/b.out"; ok=0; }; \
+	if [ -x "$$tmp/b" ]; then \
+	  $(TIMEOUT60) "$$tmp/b" > "$$tmp/bout" 2>&1; cmp -s "$$tmp/bout" $$d/no_bigint_boxed.rb.expected || { echo "no-bigint-test: FAIL (boxed: output)"; diff $$d/no_bigint_boxed.rb.expected "$$tmp/bout" | head -5; ok=0; }; \
+	  if command -v nm >/dev/null 2>&1; then \
+	    nm -S "$$tmp/b" 2>/dev/null | awk '$$4 ~ /^sp_bigint_/ { print $$2, $$4 }' | \
+	      while read sz fn; do [ $$((0x$$sz)) -gt 64 ] && echo "$$fn"; done > "$$tmp/bnm"; \
+	    [ -s "$$tmp/bnm" ] && { echo "no-bigint-test: FAIL (boxed: the bigint runtime is linked, not lib/sp_bigint_none.o)"; head -3 "$$tmp/bnm"; ok=0; }; \
 	  fi; \
 	fi; \
 	$(SPINEL) --no-bigint $$d/no_bigint_literal.rb -o "$$tmp/l" >"$$tmp/l.out" 2>&1 && { echo "no-bigint-test: FAIL (Bignum literal compiled)"; ok=0; }; \

@@ -145,8 +145,15 @@ spinel app.rb --no-bigint
 - `--no-bigint --int-overflow=promote` is refused (exit 2): promote is
   overflow into Bignum.
 
+- the runtime's boxed paths (inspect, `to_i`, the numeric tower) name the
+  bigint functions on their Bignum branches; the link takes
+  `lib/sp_bigint_none.o` for them, each entry raising `RangeError`, so the
+  bigint runtime itself (about 68 KB of code) stays out of the binary.
+
 It combines with `raise` (default) and `wrap`. `make no-bigint-test` checks
-the loop, the refusal and that no `sp_bigint_*` symbol is in the binary.
+the loop, the refusals, that a program of Integers only has no
+`sp_bigint_*` symbol in the binary, and that one with boxed values has only
+the raising entries.
 
 ## Using it when you compile the C yourself
 

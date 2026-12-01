@@ -1930,6 +1930,14 @@ int main(int argc, char **argv) {
     }
     free(toks);
   }
+  /* --no-bigint: the bigint entry points, each raising, ahead of the archive,
+     so its sp_bigint.o (the arbitrary-precision code the runtime's Bignum
+     branches name) stays out of the link (lib/sp_bigint_none.c) */
+  if (g_no_bigint && !target_wasi) {
+    char nb[4096];
+    snprintf(nb, sizeof nb, "%s%csp_bigint_none.o", lib_dir, PATH_SEP);
+    if (access(nb, F_OK) == 0) { snprintf(tmp, sizeof tmp, "\"%s\" ", nb); s_add(&cmd, tmp); }
+  }
   snprintf(tmp, sizeof tmp, "\"%s%c%s\" ", lib_dir, PATH_SEP, rt_lib); s_add(&cmd, tmp);
   { char rtp[4096]; snprintf(rtp, sizeof rtp, "%s%c%s", lib_dir, PATH_SEP, rt_lib); bi_put(&bi, "runtime", rtp); }
   /* -lm AFTER the archive: ld processes inputs left to right and (with the

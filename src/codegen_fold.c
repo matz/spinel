@@ -2819,7 +2819,7 @@ static int emit_hash_chunk_first_class(Compiler *c, int pr, Repr hr, int block, 
              tkey, tkey, alone_id, tnew, thas);
   emit_indent(g_pre, g_indent + 1);
   buf_printf(g_pre, "else if (!_t%d || !sp_poly_rb_equal(_t%d, _t%d)) { _t%d = 1; _t%d = 1; _t%d = _t%d; }\n",
-             thas, tkey, tpk, tnew, thas, tpk, tkey);
+             thas, tpk, tkey, tnew, thas, tpk, tkey);
   emit_indent(g_pre, g_indent + 1);
   buf_printf(g_pre, "else _t%d = 0;\n", tnew);
   emit_indent(g_pre, g_indent + 1);
@@ -3199,7 +3199,7 @@ static int emit_chunk_family_runs(Compiler *c, int ck, int *array_result) {
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tk, kb.p ? kb.p : "sp_box_nil()", tk); free(kb.p);
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "if (!_t%d || !sp_poly_rb_equal(_t%d, _t%d)) {\n", thas, tk, tpk);
+    buf_printf(g_pre, "if (!_t%d || !sp_poly_rb_equal(_t%d, _t%d)) {\n", thas, tpk, tk);
     emit_indent(g_pre, g_indent + 2);
     buf_printf(g_pre, "if (_t%d) {\n", thas);
     emit_indent(g_pre, g_indent + 3);

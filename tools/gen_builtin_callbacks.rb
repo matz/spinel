@@ -505,7 +505,7 @@ def probe_calls(label, mname, counts, build_recv, own: nil, elems: false, own_ro
         a = args.(mk)
         b = blk&.(mk)
         b = (answer = b; proc { |*| answer }) if b && !b.is_a?(Proc)
-        -> { recv.__send__(mname, *a, &b) }
+        -> { r = recv.__send__(mname, *a, &b); r.first(4) if r.is_a?(Enumerator) && %i[chunk chunk_while slice_before slice_after slice_when].include?(mname) }
       end
     end
   end

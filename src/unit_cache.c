@@ -44,6 +44,12 @@
 #include "sha256.h"
 #include "timing.h"
 
+#ifdef _WIN32
+#define SP_SHQ "\""
+#else
+#define SP_SHQ "'"
+#endif
+
 /* Copy a file; the number of bytes written, or -1. A caller that needs
    the whole file compares the count with the source's size: a short copy
    (a full disk) must not pass for an object. */
@@ -118,9 +124,8 @@ static int inc_presplit(const char *flags, const char *c_path, const char *dir, 
   size_t cl = strlen(flags) + strlen(c_path) + strlen(pre) + 64;
   char *c1 = malloc(cl);
   /* -E keeps the line markers: the split finds the runtime region by them
-     and replays them, so a unit still says which lines are the .rb's.
-     Double quotes work in both POSIX /bin/sh and Windows cmd.exe. */
-  snprintf(c1, cl, "%s -E \"%s\" -o \"%s\"", flags, c_path, pre);
+     and replays them, so a unit still says which lines are the .rb's. */
+  snprintf(c1, cl, "%s -E " SP_SHQ "%s" SP_SHQ " -o " SP_SHQ "%s" SP_SHQ, flags, c_path, pre);
   double tm_pre = sp_timing_now();
   int rc = system(c1);
   free(c1);
@@ -409,7 +414,7 @@ static int inc_link(const IncBuild *b, const char *cmd, size_t src_end) {
   for (int k = 0; k < b->res.n; k++) {
     char obj[4096];
     inc_unit_obj(&b->res.units[k], obj, sizeof obj);
-    w += (size_t)snprintf(lk + w, ll - w, "\"%s\" ", obj);
+    w += (size_t)snprintf(lk + w, ll - w, SP_SHQ "%s" SP_SHQ " ", obj);
   }
   snprintf(lk + w, ll - w, "%s", cmd + src_end);
   int rc = system(lk);
@@ -566,10 +571,10 @@ static const char *inc_compile(IncBuild *b, int jobs) {
     const CSplitUnit *u = &b->res.units[k];
     char obj[4096], map[4200] = "";
     inc_unit_obj(u, obj, sizeof obj);
-    if (b->o->want_g) snprintf(map, sizeof map, " \"-fdebug-prefix-map=%s=spinel-units\"", b->work);
+    if (b->o->want_g) snprintf(map, sizeof map, " " SP_SHQ "-fdebug-prefix-map=%s=spinel-units" SP_SHQ, b->work);
     size_t l = strlen(b->flags) + strlen(map) + 2 * strlen(u->path) + 256;
     cmds[i] = malloc(l);
-    snprintf(cmds[i], l, "%s -Werror=implicit-function-declaration -Werror=implicit-int -frandom-seed=%s%s -c \"%s\" -o \"%s\"",
+    snprintf(cmds[i], l, "%s -Werror=implicit-function-declaration -Werror=implicit-int -frandom-seed=%s%s -c " SP_SHQ "%s" SP_SHQ " -o " SP_SHQ "%s" SP_SHQ,
              b->flags, u->hash, map, u->path, obj);
     which[i] = k;
   }

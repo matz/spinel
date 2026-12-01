@@ -405,6 +405,15 @@ static void remove_split_dir(const char *dir) {
   rmdir(dir);
 }
 
+/* Shell quote character for literal paths: single quotes on POSIX (preserving
+   `$` / backticks / backslashes), double quotes on Windows cmd.exe (where
+   single quotes are passed literally). */
+#ifdef _WIN32
+#define SP_SHQ "\""
+#else
+#define SP_SHQ "'"
+#endif
+
 static int cc_split_build(const char *cmd, size_t src_at, size_t src_end,
                           const char *c_path, int jobs) {
   extern char **environ;
@@ -427,9 +436,8 @@ static int cc_split_build(const char *cmd, size_t src_at, size_t src_end,
   size_t cl = strlen(flags) + strlen(c_path) + strlen(pre) + 64;
   char *c1 = sp_xmalloc(cl);
   /* -E keeps the line markers: csplit.c replays them, so the parts know which
-     lines are system headers and which are the .rb (#8579). Double quotes work
-     in both POSIX /bin/sh and Windows cmd.exe (single quotes are literal in cmd). */
-  snprintf(c1, cl, "%s -E \"%s\" -o \"%s\"", flags, c_path, pre);
+     lines are system headers and which are the .rb (#8579). */
+  snprintf(c1, cl, "%s -E " SP_SHQ "%s" SP_SHQ " -o " SP_SHQ "%s" SP_SHQ, flags, c_path, pre);
   double tm_pre = sp_timing_now();
   int rc = system(c1);
   free(c1);
@@ -457,7 +465,7 @@ static int cc_split_build(const char *cmd, size_t src_at, size_t src_end,
       int k = order[next++];
       size_t ql = strlen(flags) + 2 * strlen(parts[k]) + 64;
       char *q = sp_xmalloc(ql);
-      snprintf(q, ql, "%s -c \"%s\" -o \"%s.o\"", flags, parts[k], parts[k]);
+      snprintf(q, ql, "%s -c " SP_SHQ "%s" SP_SHQ " -o " SP_SHQ "%s.o" SP_SHQ, flags, parts[k], parts[k]);
       fflush(NULL);
       char *sh_argv[] = { (char *)"sh", (char *)"-c", q, NULL };
       pid_t p = 0;
@@ -486,7 +494,7 @@ static int cc_split_build(const char *cmd, size_t src_at, size_t src_end,
     char *lf = c_link_flags(flags);
     size_t w = (size_t)snprintf(lk, ll, "%s", lf);
     free(lf);
-    for (int k = 0; k < nparts; k++) w += (size_t)snprintf(lk + w, ll - w, "\"%s.o\" ", parts[k]);
+    for (int k = 0; k < nparts; k++) w += (size_t)snprintf(lk + w, ll - w, SP_SHQ "%s.o" SP_SHQ " ", parts[k]);
     snprintf(lk + w, ll - w, "%s", cmd + src_end);
     rc = system(lk);
     free(lk);

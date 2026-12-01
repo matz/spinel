@@ -3228,6 +3228,38 @@ static void mp_free(MpIx *ix) {
   free(ix->tab);
 }
 
+/* 1 when the local write w may run after the Thread, Fiber or Enumerator
+   block of the call `create` is made. 0 for a write that is done by then: w
+   is in a statement before the one with `create`, in the same statement list,
+   and that list runs once (under if/unless arms only, up to the method or
+   program body). A write inside `create`, inside a block or lambda (it may be
+   called later), or under a loop or a rescue that holds both is 1. */
+static int a_write_may_follow(Compiler *c, int create, int w) {
+  const int *par = comp_parent_map(c);
+  const NodeTable *nt = c->nt;
+  int wbranch = w;
+  for (int a = w; a >= 0; wbranch = a, a = par[a]) {
+    if (a == create) return 1;
+    NodeKind k = nt_kind(nt, a);
+    if (a != w && (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode)) return 1;
+    int cbranch = create;
+    for (int b = par[create]; b >= 0 && b != a; cbranch = b, b = par[b]) ;
+    if (cbranch < 0 || par[cbranch] != a) continue;   /* a does not hold create */
+    if (k != NK_StatementsNode) return 1;
+    int n = 0; const int *st = nt_arr(nt, a, "body", &n);
+    int wi = -1, ci = -1;
+    for (int i = 0; i < n; i++) { if (st[i] == wbranch) wi = i; if (st[i] == cbranch) ci = i; }
+    if (wi < 0 || ci < 0 || wi >= ci) return 1;
+    for (int u = par[a]; u >= 0; u = par[u]) {
+      NodeKind uk = nt_kind(nt, u);
+      if (uk == NK_DefNode || uk == NK_ProgramNode) return 0;
+      if (uk != NK_StatementsNode && uk != NK_IfNode && uk != NK_UnlessNode && uk != NK_ElseNode) return 1;
+    }
+    return 0;
+  }
+  return 1;
+}
+
 /* A proc literal's named &block param binds an sp_Proc* from the block
    side-channel: typed so `b.call(...)` rides the TY_PROC dispatch (#2648),
    and so a builtin handed `&b` takes the forward
@@ -3510,9 +3542,18 @@ void mark_proc_captures(Compiler *c) {
                         ty_is_array(lv->type) ||
                         ty_is_hash(lv->type) || ty_is_object(lv->type)) &&
                        !comp_ty_value_obj(c, lv->type);
+        /* Another kind (a File, a Symbol, a Range, a Queue) is copied into
+           the body while its writes are done before the body is made, and
+           shares the cell once a write may run after that. A kind with no
+           cell of its own (repr_cell_capturable) is copied in both cases. */
         if (fib_create && lv->type != TY_INT && lv->type != TY_BOOL &&
-            lv->type != TY_FLOAT && lv->type != TY_POLY && !heap_ptr)
-          continue;   /* capture type without a usable cell: leave by value */
+            lv->type != TY_FLOAT && lv->type != TY_POLY && !heap_ptr) {
+          int late = 0;
+          if (!repr_cell_capturable(c, lv)) continue;
+          for (int wi = 0; wi < nwn && !late; wi++)
+            if (c->nscope[wns[wi]] == encl) late = a_write_may_follow(c, id, wns[wi]);
+          if (!late) continue;
+        }
         { lv->is_cell = 1; comp_touch_scope(lv->owner); }
         if (outlives) lv->cell_outlives = 1;
         if (shadow) lv->cell_shadow = 1;

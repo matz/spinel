@@ -1,0 +1,40 @@
+File
+"line one\n"
+true
+"second"
+:b
+[4, 5, 6]
+4.0
+["x", "y", "z"]
+"b+"
+5
+"Integer"
+2361183241434822606848
+(2/3)
+(3+4i)
+1
+"c"
+7
+2
+1
+:b
+2
+:c
+1
+"b"
+2
+"c"
+1
+[3, 4]
+2
+[5, 6]
+"from a method\n"
+["Symbol", :b]
+:after
+"y"
+[:c, :c, :c]
+[[2, 3], [2, 3], [2, 3]]
+"b"
+[:second, :second]
+:new
+RuntimeError

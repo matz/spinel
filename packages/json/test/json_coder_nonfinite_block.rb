@@ -24,3 +24,15 @@ begin
 rescue JSON::GeneratorError => e
   p e.message
 end
+# a different non-finite answer goes to the block in turn
+p JSON::Coder.new { |o| o.is_a?(Float) && o.nan? ? Float::INFINITY : nil }.dump([Float::NAN])
+p JSON::Coder.new { |o| o.is_a?(Float) && o.nan? ? 1.0 / 0 : "inf" }.dump(Float::NAN)
+begin
+  JSON::Coder.new { |o| o.itself }.dump(-Float::INFINITY)
+rescue JSON::GeneratorError => e
+  p e.message
+end
+# a Fragment is an answer the block may give
+class Obj; end
+p JSON::Coder.new { |o| JSON::Fragment.new("[1]") }.dump([Obj.new])
+p JSON::Coder.new { |o| JSON::Fragment.new("7") }.dump(Float::NAN)

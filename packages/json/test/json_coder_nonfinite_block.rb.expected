@@ -6,3 +6,8 @@
 "NaN not allowed in JSON"
 "[NaN]"
 "Infinity not allowed in JSON"
+"[null]"
+"\"inf\""
+"-Infinity not allowed in JSON"
+"[[1]]"
+"7"

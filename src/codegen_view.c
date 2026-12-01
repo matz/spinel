@@ -98,8 +98,8 @@ static int g_argov_cap = 2 * MAX_ARG_OVERRIDE;
 void argov_reserve(void) {
   if (g_n_argov + 1 + MAX_ARG_OVERRIDE <= g_argov_cap) return;
   int cap = 2 * (g_n_argov + 1 + MAX_ARG_OVERRIDE);
-  int *nodes = malloc(sizeof *nodes * (size_t)cap);
-  char (*texts)[ARGOV_TEXT_LEN] = malloc(sizeof *texts * (size_t)cap);
+  int *nodes = sp_xmalloc(sizeof *nodes * (size_t)cap);
+  char (*texts)[ARGOV_TEXT_LEN] = sp_xmalloc(sizeof *texts * (size_t)cap);
   if (!nodes || !texts) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   memcpy(nodes, g_argov_node, sizeof *nodes * (size_t)g_n_argov);
   memcpy(texts, g_argov_text, sizeof *texts * (size_t)g_n_argov);

@@ -26,7 +26,7 @@ static char *trait_render(Buf *src) {
     char ch[2] = { *p, 0 }; buf_puts(&o, ch);
   }
   free(src->p);
-  return o.p ? o.p : strdup("");
+  return o.p ? o.p : sp_xstrdup("");
 }
 
 /* Does emit_boxed_text have an arm for kind t (else it stops the compile)? */
@@ -79,7 +79,7 @@ static TyTraits trait_from_functions(Compiler *c, TyKind t) {
   r.unbox_token = token_unbox_fmt(t);
   { LocalVar lv = { .owner = -1 }; lv_set_storage_type(&lv, t);
     Buf b; memset(&b, 0, sizeof b);
-    if (local_nil_test(c, &lv, "$e", &b)) r.nil_test_local = b.p ? b.p : strdup("");
+    if (local_nil_test(c, &lv, "$e", &b)) r.nil_test_local = b.p ? b.p : sp_xstrdup("");
     else free(b.p); }
   r.null_is_nil = (unsigned char)ty_null_is_nil(t);
   r.needs_root = (unsigned char)needs_root(t);

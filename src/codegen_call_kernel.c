@@ -306,7 +306,7 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
         buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym((sp_sym)%d));", ta, comp_sym_intern(c, an));
       if (wr || acc) {
         size_t wl = strlen(an) + 2;
-        char *wn = malloc(wl);
+        char *wn = sp_xmalloc(wl);
         snprintf(wn, wl, "%s=", an);
         buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
         emit_str_literal(b, wn);

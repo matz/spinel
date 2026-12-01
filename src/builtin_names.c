@@ -2644,7 +2644,7 @@ const char *builtin_method_alias_group(const char *cls, const char *canonical) {
   for (size_t i = 0; i < sizeof BMT_ALIASES / sizeof *BMT_ALIASES; i++)
     if (!strcmp(BMT_ALIASES[i].owner, cls) && !strcmp(BMT_ALIASES[i].canonical, canonical)) { n++; cap += strlen(BMT_ALIASES[i].name) + 1; }
   if (!n) return NULL;
-  char *out = malloc(cap);
+  char *out = sp_xmalloc(cap);
   if (!out) return NULL;
   size_t o = (size_t)snprintf(out, cap, " %s ", canonical);
   for (size_t i = 0; i < sizeof BMT_ALIASES / sizeof *BMT_ALIASES; i++)
@@ -2682,7 +2682,7 @@ char *builtin_method_class_canon_map(const char *name, int (*skip)(void *, const
     size_t need = strlen(cls) + strlen(own) + strlen(canon) + 4;
     if (o + need + 2 > cap) {
       cap = (o + need + 2) * 2;
-      char *nb = realloc(out, cap);
+      char *nb = sp_xrealloc(out, cap);
       if (!nb) { free(out); return NULL; }
       out = nb;
     }

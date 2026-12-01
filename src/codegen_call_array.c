@@ -1919,7 +1919,7 @@ int emit_builtin_array_concat(Compiler *c, int id, int recv, TyKind rt, const in
   if (fresh && !boxed_recv) rt = TY_POLY_ARRAY;
   const char *k = arr_kind(rt);
   if ((!k && !boxed_recv) || nt_argv_has_splat(c->nt, argv, argc)) return 0;
-  ConcatOperand *op = (ConcatOperand *)calloc(argc ? argc : 1, sizeof *op);
+  ConcatOperand *op = (ConcatOperand *)sp_xcalloc(argc ? argc : 1, sizeof *op);
   if (!op) { perror("calloc"); exit(1); }
   if (!prepare_concat_operands(c, argv, argc, op)) { free(op); return 0; }
   int int_bulk = bulk && argc == 1 && rt == TY_INT_ARRAY && !op[0].boxed && op[0].conv_mi < 0 &&

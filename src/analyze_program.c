@@ -352,8 +352,8 @@ static void prog_sort_keyed(int *v, long long *key, int n) {
    order is a total one even where prog_order answers by ids or UNKNOWN. */
 void prog_sort(Compiler *c, int *v, int n, const int *node_of) {
   if (n < 2) return;
-  long long *key = malloc(sizeof(long long) * (size_t)n);
-  int *was = elab_check_on(c) ? malloc(sizeof(int) * (size_t)n) : NULL;
+  long long *key = sp_xmalloc(sizeof(long long) * (size_t)n);
+  int *was = elab_check_on(c) ? sp_xmalloc(sizeof(int) * (size_t)n) : NULL;
   if (!key || (elab_check_on(c) && !was)) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   if (was) memcpy(was, v, sizeof(int) * (size_t)n);
   for (int i = 0; i < n; i++) {
@@ -1449,9 +1449,9 @@ static void prog_note_rescues(Compiler *c) {
   int byval = elab_consts_by_value(c, 0);
   const int *parent = comp_parent_map(c);
   int hooks = prog_may_give_hook(c);
-  unsigned char *retry = calloc((size_t)nt->count + 1, 1);
-  LoadSrc src = { c, calloc((size_t)nt_nroots(nt) + 1, 1), 0, prog_names_load_error(c, parent) };
-  int *scc = calloc(3 * ((size_t)nt_nroots(nt) + 1), sizeof(int));   /* (idx, low and stk) */
+  unsigned char *retry = sp_xcalloc((size_t)nt->count + 1, 1);
+  LoadSrc src = { c, sp_xcalloc((size_t)nt_nroots(nt) + 1, 1), 0, prog_names_load_error(c, parent) };
+  int *scc = sp_xcalloc(3 * ((size_t)nt_nroots(nt) + 1), sizeof(int));   /* (idx, low and stk) */
   if (!retry || !src.file || !scc) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   NT_FOREACH_KIND(nt, NK_RetryNode, id) {   /* the clause each `retry` is in */
     int a = parent[id];
@@ -1462,7 +1462,7 @@ static void prog_note_rescues(Compiler *c) {
   src.low = scc + nt_nroots(nt) + 1;
   src.stk = scc + 2 * (nt_nroots(nt) + 1);
   /* (one walk: a body nested in another is asked once) */
-  if (!(src.seen = calloc((size_t)nt->count + 1, 1))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  src.seen = sp_xcalloc((size_t)nt->count + 1, 1);
   int calls = prog_bodies_load_src(&src, NK_DefNode) || prog_bodies_load_src(&src, NK_BlockNode) ||
               prog_bodies_load_src(&src, NK_LambdaNode);
   free(src.seen);
@@ -1779,7 +1779,7 @@ static void prog_unplace_candidates(Compiler *c, const unsigned char *seen, cons
   NodeTable *nt = (NodeTable *)c->nt;
   int n = nt_nroots(nt);
   const int *parent = comp_parent_map(c);
-  int *pos = malloc(sizeof(int) * ((size_t)nt->count + 1));
+  int *pos = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
   if (!pos) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   for (int again = 1; again; ) {
     int sn = 0, *seq = prog_top_seq(c, &sn, NULL);

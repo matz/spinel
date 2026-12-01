@@ -2303,11 +2303,11 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
          g_pre, which must land as whole statements before this block, not
          inside the half-built sp_File_write(...) call. Same class of bug as
          the format/sprintf codegen below (#1498 / #1508). */
-      Buf *abs = (Buf *)calloc(argc > 0 ? (size_t)argc : 1, sizeof(Buf));
-      int *aarr = (int *)calloc(argc > 0 ? (size_t)argc : 1, sizeof(int));
+      Buf *abs = (Buf *)sp_xcalloc(argc > 0 ? (size_t)argc : 1, sizeof(Buf));
+      int *aarr = (int *)sp_xcalloc(argc > 0 ? (size_t)argc : 1, sizeof(int));
       /* a String operand carries its own byte count, so the write can be the
          binary-safe entry and an embedded NUL survives (#4629) */
-      int *abin = (int *)calloc(argc > 0 ? (size_t)argc : 1, sizeof(int));
+      int *abin = (int *)sp_xcalloc(argc > 0 ? (size_t)argc : 1, sizeof(int));
       for (int k = 0; k < argc; k++) {
         Repr aktr = repr_of(c, argv[k]);
         TyKind akt = aktr.as_ty;

@@ -3103,7 +3103,7 @@ const char *ivar_raise_tail(Compiler *c, int id) {
 }
 void emit_ivar_name_error(Compiler *c, Buf *b, const char *sym, int arg) {
   size_t n = strlen(sym ? sym : "") + 64;
-  char *msg = malloc(n);
+  char *msg = sp_xmalloc(n);
   snprintf(msg, n, "'%s' is not allowed as an instance variable name", sym ? sym : "");
   /* a Symbol name is NameError#name as it is; a String one would be the
      String itself, which the staged text (interned) cannot carry */

@@ -95,10 +95,10 @@ void desugar_cext_decls(Compiler *c) {
     if (nt_kind(nt, site) != NK_CallNode || nt_ref(nt, site, "receiver") >= 0) continue;
     const char *name0 = nt_str(nt, site, "name");
     if (!name0 || strncmp(name0, "__cext_", 7)) continue;
-    char *name = strdup(name0);
+    char *name = sp_xstrdup(name0);
     int an = nt_ref(nt, site, "arguments"), ac = 0;
     const int *av0 = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
-    int *av = malloc(sizeof(int) * (size_t)(ac + 1));
+    int *av = sp_xmalloc(sizeof(int) * (size_t)(ac + 1));
     if (ac) memcpy(av, av0, sizeof(int) * (size_t)ac);
     Buf b = {0}; int slot = -1, arity = 0;
     if (sp_streq(name, "__cext_extension")) {
@@ -111,8 +111,8 @@ void desugar_cext_decls(Compiler *c) {
       for (int q = 0; q < c->n_cext_extensions; q++)
         if (sp_streq(c->cext_extensions[q].name, en)) unsupported_feature(c, site, "duplicate C extension manifest");
       ext = c->n_cext_extensions++;
-      c->cext_extensions = realloc(c->cext_extensions, sizeof(CextExtension) * (size_t)c->n_cext_extensions);
-      c->cext_extensions[ext] = (CextExtension){strdup(en), strdup(init), 0, 0};
+      c->cext_extensions = sp_xrealloc(c->cext_extensions, sizeof(CextExtension) * (size_t)c->n_cext_extensions);
+      c->cext_extensions[ext] = (CextExtension){sp_xstrdup(en), sp_xstrdup(init), 0, 0};
       buf_printf(&b, "__cext_init(%d)", ext);
     } else {
       if (ext < 0) unsupported_feature(c, site, "C extension declaration precedes its manifest header");
@@ -120,16 +120,16 @@ void desugar_cext_decls(Compiler *c) {
         need(c, site, ac, 1);
         const char *cn=text(c,site,av[0]);path(c,site,cn);
         int q=c->n_cext_classes++;
-        c->cext_classes=realloc(c->cext_classes,sizeof(CextClass)*(size_t)c->n_cext_classes);
-        c->cext_classes[q]=(CextClass){strdup(cn),0,-1,-1,site};
+        c->cext_classes=sp_xrealloc(c->cext_classes,sizeof(CextClass)*(size_t)c->n_cext_classes);
+        c->cext_classes[q]=(CextClass){sp_xstrdup(cn),0,-1,-1,site};
         buf_printf(&b,"%s\n",cn);
       } else if (sp_streq(name, "__cext_class") || sp_streq(name, "__cext_module")) {
         int mod = sp_streq(name, "__cext_module"); need(c, site, ac, mod ? 1 : 2);
         const char *cn = text(c, site, av[0]); path(c, site, cn);
         const char *parent = mod ? NULL : text(c, site, av[1]); if (parent) path(c, site, parent);
         int q = c->n_cext_classes++;
-        c->cext_classes = realloc(c->cext_classes, sizeof(CextClass) * (size_t)c->n_cext_classes);
-        c->cext_classes[q] = (CextClass){strdup(cn), mod, ext, -1, site};
+        c->cext_classes = sp_xrealloc(c->cext_classes, sizeof(CextClass) * (size_t)c->n_cext_classes);
+        c->cext_classes[q] = (CextClass){sp_xstrdup(cn), mod, ext, -1, site};
         buf_printf(&b, "%s %s", mod ? "module" : "class", cn);
         if (parent) buf_printf(&b, " < %s", parent);
         buf_puts(&b, "\nend\n");
@@ -243,17 +243,17 @@ void desugar_cext_decls(Compiler *c) {
         if (!seen) {
           c->native_objs = ffi_grow(c->native_objs, c->n_native_objs, &c->c_native_objs, 8, sizeof(NativeObj));
           int oi = c->n_native_objs++;
-          c->native_objs[oi].mod = strdup("cext");
-          c->native_objs[oi].path = strdup(path);
-          c->native_objs[oi].feat = strdup("");
+          c->native_objs[oi].mod = sp_xstrdup("cext");
+          c->native_objs[oi].path = sp_xstrdup(path);
+          c->native_objs[oi].feat = sp_xstrdup("");
         }
         if (libs[0]) {
           int li = -1;
           for (int k = 0; k < c->n_ffi_libs; k++) if (sp_streq(c->ffi_libs[k].mod, "cext")) li = k;
           if (li < 0) {
             c->ffi_libs = ffi_grow(c->ffi_libs, c->n_ffi_libs, &c->c_ffi_libs, 8, sizeof(FfiLib));
-            c->ffi_libs[c->n_ffi_libs].mod = strdup("cext");
-            c->ffi_libs[c->n_ffi_libs].names = strdup(libs);
+            c->ffi_libs[c->n_ffi_libs].mod = sp_xstrdup("cext");
+            c->ffi_libs[c->n_ffi_libs].names = sp_xstrdup(libs);
             c->n_ffi_libs++;
           }
           else ffi_semi_append(&c->ffi_libs[li].names, libs);
@@ -266,8 +266,8 @@ void desugar_cext_decls(Compiler *c) {
         if (kind < 0 || kind > 7 || argc < 0 || (kind >= 6 && argc != 1))
           unsupported_feature(c, site, "invalid C extension dispatch stub");
         int idx = c->n_cext_stubs++;
-        c->cext_stubs = realloc(c->cext_stubs, sizeof(CextStub) * (size_t)c->n_cext_stubs);
-        c->cext_stubs[idx] = (CextStub){strdup(key), kind, argc, site};
+        c->cext_stubs = sp_xrealloc(c->cext_stubs, sizeof(CextStub) * (size_t)c->n_cext_stubs);
+        c->cext_stubs[idx] = (CextStub){sp_xstrdup(key), kind, argc, site};
         buf_printf(&b, "def __cext_dispatch_%d(r", idx);
         if (kind == 5 || kind == 7) buf_puts(&b, ", name");
         for (int j = 0; j < argc; j++) buf_printf(&b, ", a%d", j);
@@ -518,8 +518,8 @@ void inherit_cext_layouts(Compiler *c) {
 static void known_name(char ***names, int *count, const char *name) {
   if (!name) return;
   for (int i = 0; i < *count; i++) if (sp_streq((*names)[i], name)) return;
-  *names = realloc(*names, sizeof(char *) * (size_t)(*count + 1));
-  (*names)[(*count)++] = strdup(name);
+  *names = sp_xrealloc(*names, sizeof(char *) * (size_t)(*count + 1));
+  (*names)[(*count)++] = sp_xstrdup(name);
 }
 static void emit_missing_cext_send(Compiler *c, Buf *b) {
   char **names = NULL; int count = 0;

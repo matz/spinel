@@ -3260,7 +3260,7 @@ static void bop_build_index(void) {
 #endif
   size_t cap = 16;
   while (cap < (size_t)BOP_NROWS * 4) cap <<= 1;
-  bop_ht = malloc(cap * sizeof(int));
+  bop_ht = sp_xmalloc(cap * sizeof(int));
   if (bop_ht) {
     memset(bop_ht, -1, cap * sizeof(int));
     bop_ht_mask = (unsigned)(cap - 1);

@@ -82,7 +82,7 @@ static void arm_record_x(Compiler *c, int block, LocalVar *lv, TyKind kind, int 
   /* the calls the body makes keep what the analysis bound them to: typed
      under one arm, a call on the parameter binds that arm's method alone
      (--plan-check) */
-  UCallInf *usaved = c->ucall_inf ? malloc(sizeof *usaved * (size_t)(len + blen + 1)) : NULL;
+  UCallInf *usaved = c->ucall_inf ? sp_xmalloc(sizeof *usaved * (size_t)(len + blen + 1)) : NULL;
   if (c->ucall_inf && !usaved) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   for (int i = 0; usaved && i < len + blen; i++) {
     int n = i < len ? nodes[i] : bnodes[i - len];

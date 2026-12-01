@@ -838,16 +838,16 @@ static void rf_mark_cycles_and_propagate(RF *f) {
   free(t.idx); free(t.low); free(t.stk); free(t.onstk);
 
   /* Reverse-edge worklist BFS: any caller of a may_raise scope also may_raise */
-  int *rhead = (int *)malloc(sizeof(int) * ((size_t)ns + 1));
-  int *work = (int *)malloc(sizeof(int) * ((size_t)ns + 1));
+  int *rhead = (int *)sp_xmalloc(sizeof(int) * ((size_t)ns + 1));
+  int *work = (int *)sp_xmalloc(sizeof(int) * ((size_t)ns + 1));
   int nedge = 0, nw = 0;
   for (int s = 0; s < ns; s++) {
     rhead[s] = -1;
     nedge += f->ntg[s];
     if (f->scope_mr[s]) work[nw++] = s;
   }
-  int *rfrom = (int *)malloc(sizeof(int) * ((size_t)nedge + 1));
-  int *rnext = (int *)malloc(sizeof(int) * ((size_t)nedge + 1));
+  int *rfrom = (int *)sp_xmalloc(sizeof(int) * ((size_t)nedge + 1));
+  int *rnext = (int *)sp_xmalloc(sizeof(int) * ((size_t)nedge + 1));
   if (!rhead || !work || !rfrom || !rnext) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   for (int s = 0, x = 0; s < ns; s++)
     for (int i = 0; i < f->ntg[s]; i++, x++) {
@@ -1025,9 +1025,9 @@ void an_raise_facts(Compiler *c) {
   int ns = c->nscopes, nn = nt->count;
   free(c->scope_may_raise);
   free(c->node_elide_setjmp);
-  c->scope_may_raise = (unsigned char *)calloc((size_t)ns + 1, 1);
+  c->scope_may_raise = (unsigned char *)sp_xcalloc((size_t)ns + 1, 1);
   c->scope_may_raise_n = ns;
-  c->node_elide_setjmp = (unsigned char *)calloc((size_t)nn + 1, 1);
+  c->node_elide_setjmp = (unsigned char *)sp_xcalloc((size_t)nn + 1, 1);
   c->node_elide_setjmp_n = nn;
   if (!c->scope_may_raise || !c->node_elide_setjmp) {
     fprintf(stderr, "spinel: out of memory\n");
@@ -1047,15 +1047,15 @@ void an_raise_facts(Compiler *c) {
   f.par = comp_parent_map(c);
   f.scope_mr = c->scope_may_raise;
   f.ns = ns;
-  f.tg = (int **)calloc((size_t)ns + 1, sizeof(int *));
-  f.ntg = (int *)calloc((size_t)ns + 1, sizeof(int));
-  f.ctg = (int *)calloc((size_t)ns + 1, sizeof(int));
-  f.yield_unk = (unsigned char *)calloc((size_t)ns + 1, 1);
-  f.yblk = (int **)calloc((size_t)ns + 1, sizeof(int *));
-  f.nyblk = (int *)calloc((size_t)ns + 1, sizeof(int));
-  f.cyblk = (int *)calloc((size_t)ns + 1, sizeof(int));
-  f.cls_head = (int *)malloc(sizeof(int) * ((size_t)c->nclasses + 1));
-  f.cls_next = (int *)malloc(sizeof(int) * ((size_t)c->nclasses + 1));
+  f.tg = (int **)sp_xcalloc((size_t)ns + 1, sizeof(int *));
+  f.ntg = (int *)sp_xcalloc((size_t)ns + 1, sizeof(int));
+  f.ctg = (int *)sp_xcalloc((size_t)ns + 1, sizeof(int));
+  f.yield_unk = (unsigned char *)sp_xcalloc((size_t)ns + 1, 1);
+  f.yblk = (int **)sp_xcalloc((size_t)ns + 1, sizeof(int *));
+  f.nyblk = (int *)sp_xcalloc((size_t)ns + 1, sizeof(int));
+  f.cyblk = (int *)sp_xcalloc((size_t)ns + 1, sizeof(int));
+  f.cls_head = (int *)sp_xmalloc(sizeof(int) * ((size_t)c->nclasses + 1));
+  f.cls_next = (int *)sp_xmalloc(sizeof(int) * ((size_t)c->nclasses + 1));
   if (!f.tg || !f.ntg || !f.ctg || !f.yield_unk || !f.yblk || !f.nyblk || !f.cyblk ||
       !f.cls_head || !f.cls_next) {
     fprintf(stderr, "spinel: out of memory\n");

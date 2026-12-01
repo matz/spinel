@@ -913,6 +913,127 @@ int emit_op_kernel_input(Compiler *c, const BopCtx *x, Buf *b) {
   return 0;
 }
 
+/* Kernel#__dir__, #__method__, #__callee__, #block_given?, #freeze and #frozen? (BOPE_KERNEL_INTROSPECT) */
+int emit_op_kernel_introspect(Compiler *c, const BopCtx *x, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int id = x->id, recv = x->recv;
+  const char *name = x->name;
+  /* __dir__ -> the source file's directory (compile-time literal, mirroring
+     the legacy generator). */
+  if (recv < 0 && sp_streq(name, "__dir__")) {
+    /* a required file's own directory, which the parser stamped (#4839) */
+    char dir[1024];
+    an_node_dir(nt, id, dir, sizeof dir);
+    emit_str_literal(b, dir);
+    return 1;
+  }
+
+  /* __method__ / __callee__ -> the enclosing method's name as a symbol
+     (nil at the top level) */
+  if (recv < 0 && is_current_method(name)) {
+    Scope *s = comp_scope_of(c, id);
+    /* __callee__ names the ALIAS the call spelled, which only the call site
+       knows: an alias shares the definition's one function. The prologue took
+       the channel; fall back to the definition's name when nothing wrote it
+       (a direct call, or a path with no write). __method__ always answers the
+       definition's name (#3729). */
+    /* (a method a prepend or an extend moved behind another of its name
+       runs under a shadow name, `__prep 0 go`: the name as written) */
+    /* (and one an alias captured ahead of a redefinition runs under the
+       alias, alias_capture_earlier_def: the name its def has) */
+    const char *mn = s ? comp_scope_def_name(c, s) : NULL;
+    /* (a method an alias of an inherited def made runs under the alias's
+       own name, which no call site writes: the scope's) */
+    if (mn && mn[0] && sp_streq(name, "__callee__"))
+      buf_printf(b, "(_sp_cal ? sp_sym_intern(_sp_cal) : (sp_sym)%d)", comp_sym_intern(c, comp_scope_user_name(s)));
+    else if (mn && mn[0]) buf_printf(b, "(sp_sym)%d", comp_sym_intern(c, mn));
+    else buf_puts(b, "sp_box_nil()");
+    return 1;
+  }
+
+  /* Bareword Object#freeze / frozen? (implicit self) inside an instance
+     method: heap-represented instances carry real frozen state in the GC
+     header (the analyze observation pass forces any freeze-touched class to
+     heap representation), so the defensive-freeze idiom
+     (`def initialize; ...; freeze; end`) sets the bit and `frozen?` reads it
+     back. A class that defines its own freeze/frozen? keeps its method; a
+     value-type self (unreachable for observed classes) keeps the identity
+     no-op for freeze and the loud reject for frozen?. */
+  if (recv < 0 && is_freeze_family(name)) {
+    Scope *s = comp_scope_of(c, id);
+    int scid = s ? s->class_id : -1;
+    if (scid >= 0 && call_target(c, id, scid, name, 0, NULL) < 0) {
+      if (!s->is_cmethod && !c->classes[scid].is_value_type) {
+        if (sp_streq(name, "freeze"))
+          buf_printf(b, "((sp_%s *)sp_gc_freeze((void *)%s))",
+                     c->classes[scid].c_name, g_self ? g_self : "self");
+        else
+          buf_printf(b, "sp_gc_is_frozen((void *)%s)", g_self ? g_self : "self");
+        return 1;
+      }
+      if (sp_streq(name, "freeze")) {
+        buf_puts(b, g_self ? g_self : "self");
+        return 1;
+      }
+    }
+  }
+
+  /* block_given? / self.block_given? -> true inside an inlined yielding
+     method (we only inline when a block is present). In a lowered yielding
+     method the block is the `__yblk__` proc parameter, which is non-NULL
+     exactly when the caller passed a block, so test it directly. */
+  if (is_block_given_name(name) &&
+      (recv < 0 || (nt_kind(nt, recv) == NK_SelfNode))) {
+    /* block_given? asks about the innermost method. An inlined yielding method
+       (g_block_id >= 0) statically has a block, so fold to 1 even when the
+       enclosing method is lowered; only a genuinely lowered scope inspects its
+       runtime __yblk__ parameter. */
+    if (g_block_id >= 0 && nt_int(nt, g_block_id, "fwd_yield", 0)) {
+      /* the literal a forwarded `&b` became: ask about the enclosing
+         method's block (see static_block_given_cond) */
+      /* a proc form's own block, NULL where its caller gave none
+         (fwd_yield_proc_form_block) */
+      if (fwd_yield_proc_form_block(c)) buf_printf(b, "(%s != NULL)", g_yield_proc_ref_fallback);
+      else if (g_yield_block_fallback >= 0 || g_yield_proc_ref_fallback) buf_puts(b, "1");
+      else if (g_yield_lowered_fallback) {
+        const char *sv = g_lowered_blk_name; g_lowered_blk_name = g_yield_lowered_blk_fallback;
+        buf_puts(b, "("); emit_yblk_ref(b); buf_puts(b, " != NULL)");
+        g_lowered_blk_name = sv;
+      }
+      else buf_puts(b, "0");
+    }
+    else if (g_block_id >= 0) {
+      buf_puts(b, "1");
+    }
+    else if (g_current_scope_is_lowered) {
+      buf_puts(b, "("); emit_yblk_ref(b); buf_puts(b, " != NULL)");
+    }
+    /* A proc form receives its block as a parameter, so the question is a
+       runtime one about that parameter -- folding to 0 answered `false` inside
+       a method the caller had plainly given a block to (#3399). */
+    else if (g_yield_proc_ref) {
+      buf_printf(b, "(%s != NULL)", g_yield_proc_ref);
+    }
+    /* a real function that keeps its named &blk (see blk_param_escapes):
+       the block is its parameter, present exactly when it is not NULL */
+    else if (comp_scope_of(c, id) && comp_scope_of(c, id)->blk_param &&
+             comp_scope_of(c, id)->blk_param[0] && !comp_scope_of(c, id)->yields) {
+      /* through emit_local_ref: in a block the parameter may be a captured
+         cell, not the method's own lv_ */
+      Buf lb; memset(&lb, 0, sizeof lb);
+      emit_local_ref(c, id, comp_scope_of(c, id)->blk_param, &lb);
+      buf_printf(b, "(%s != NULL)", lb.p ? lb.p : "NULL");
+      free(lb.p);
+    }
+    else {
+      buf_puts(b, "0");
+    }
+    return 1;
+  }
+
+  return 0;
+}
+
 int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   /* a receiverless builtin the rows name (BOP_KERNEL): the desugared ENV snapshot */
   if (cplan_kernel_row(c, id, name)) {
@@ -925,16 +1046,6 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     }
   }
   if (emit_kernel_fn(c, id, recv, name, 0, b)) return 1;
-  /* __dir__ -> the source file's directory (compile-time literal, mirroring
-     the legacy generator). */
-  if (recv < 0 && sp_streq(name, "__dir__") && argc == 0) {
-    /* a required file's own directory, which the parser stamped (#4839) */
-    char dir[1024];
-    an_node_dir(nt, id, dir, sizeof dir);
-    emit_str_literal(b, dir);
-    return 1;
-  }
-
   /* `x = private def m ... end` in a class body: the visibility was recorded
      at analysis time and the def is emitted with the class; the value is the
      name, the Array of names, or nil for the bare form (the class itself for
@@ -1006,111 +1117,6 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       }
     }
     buf_printf(b, " _t%d; })", ta);
-    return 1;
-  }
-
-  /* __method__ / __callee__ -> the enclosing method's name as a symbol
-     (nil at the top level) */
-  if (recv < 0 && argc == 0 &&
-      (is_current_method(name))) {
-    Scope *s = comp_scope_of(c, id);
-    /* __callee__ names the ALIAS the call spelled, which only the call site
-       knows: an alias shares the definition's one function. The prologue took
-       the channel; fall back to the definition's name when nothing wrote it
-       (a direct call, or a path with no write). __method__ always answers the
-       definition's name (#3729). */
-    /* (a method a prepend or an extend moved behind another of its name
-       runs under a shadow name, `__prep 0 go`: the name as written) */
-    /* (and one an alias captured ahead of a redefinition runs under the
-       alias, alias_capture_earlier_def: the name its def has) */
-    const char *mn = s ? comp_scope_def_name(c, s) : NULL;
-    /* (a method an alias of an inherited def made runs under the alias's
-       own name, which no call site writes: the scope's) */
-    if (mn && mn[0] && sp_streq(name, "__callee__"))
-      buf_printf(b, "(_sp_cal ? sp_sym_intern(_sp_cal) : (sp_sym)%d)", comp_sym_intern(c, comp_scope_user_name(s)));
-    else if (mn && mn[0]) buf_printf(b, "(sp_sym)%d", comp_sym_intern(c, mn));
-    else buf_puts(b, "sp_box_nil()");
-    return 1;
-  }
-
-  /* Bareword Object#freeze / frozen? (implicit self) inside an instance
-     method: heap-represented instances carry real frozen state in the GC
-     header (the analyze observation pass forces any freeze-touched class to
-     heap representation), so the defensive-freeze idiom
-     (`def initialize; ...; freeze; end`) sets the bit and `frozen?` reads it
-     back. A class that defines its own freeze/frozen? keeps its method; a
-     value-type self (unreachable for observed classes) keeps the identity
-     no-op for freeze and the loud reject for frozen?. */
-  if (recv < 0 && argc == 0 && nt_ref(nt, id, "block") < 0 &&
-      (is_freeze_family(name))) {
-    Scope *s = comp_scope_of(c, id);
-    int scid = s ? s->class_id : -1;
-    if (scid >= 0 && call_target(c, id, scid, name, 0, NULL) < 0) {
-      if (!s->is_cmethod && !c->classes[scid].is_value_type) {
-        if (sp_streq(name, "freeze"))
-          buf_printf(b, "((sp_%s *)sp_gc_freeze((void *)%s))",
-                     c->classes[scid].c_name, g_self ? g_self : "self");
-        else
-          buf_printf(b, "sp_gc_is_frozen((void *)%s)", g_self ? g_self : "self");
-        return 1;
-      }
-      if (sp_streq(name, "freeze")) {
-        buf_puts(b, g_self ? g_self : "self");
-        return 1;
-      }
-    }
-  }
-
-  /* block_given? / self.block_given? -> true inside an inlined yielding
-     method (we only inline when a block is present). In a lowered yielding
-     method the block is the `__yblk__` proc parameter, which is non-NULL
-     exactly when the caller passed a block, so test it directly. */
-  if (sp_streq(name, "block_given?") &&
-      (recv < 0 || (nt_kind(nt, recv) == NK_SelfNode))) {
-    /* block_given? asks about the innermost method. An inlined yielding method
-       (g_block_id >= 0) statically has a block, so fold to 1 even when the
-       enclosing method is lowered; only a genuinely lowered scope inspects its
-       runtime __yblk__ parameter. */
-    if (g_block_id >= 0 && nt_int(nt, g_block_id, "fwd_yield", 0)) {
-      /* the literal a forwarded `&b` became: ask about the enclosing
-         method's block (see static_block_given_cond) */
-      /* a proc form's own block, NULL where its caller gave none
-         (fwd_yield_proc_form_block) */
-      if (fwd_yield_proc_form_block(c)) buf_printf(b, "(%s != NULL)", g_yield_proc_ref_fallback);
-      else if (g_yield_block_fallback >= 0 || g_yield_proc_ref_fallback) buf_puts(b, "1");
-      else if (g_yield_lowered_fallback) {
-        const char *sv = g_lowered_blk_name; g_lowered_blk_name = g_yield_lowered_blk_fallback;
-        buf_puts(b, "("); emit_yblk_ref(b); buf_puts(b, " != NULL)");
-        g_lowered_blk_name = sv;
-      }
-      else buf_puts(b, "0");
-    }
-    else if (g_block_id >= 0) {
-      buf_puts(b, "1");
-    }
-    else if (g_current_scope_is_lowered) {
-      buf_puts(b, "("); emit_yblk_ref(b); buf_puts(b, " != NULL)");
-    }
-    /* A proc form receives its block as a parameter, so the question is a
-       runtime one about that parameter -- folding to 0 answered `false` inside
-       a method the caller had plainly given a block to (#3399). */
-    else if (g_yield_proc_ref) {
-      buf_printf(b, "(%s != NULL)", g_yield_proc_ref);
-    }
-    /* a real function that keeps its named &blk (see blk_param_escapes):
-       the block is its parameter, present exactly when it is not NULL */
-    else if (comp_scope_of(c, id) && comp_scope_of(c, id)->blk_param &&
-             comp_scope_of(c, id)->blk_param[0] && !comp_scope_of(c, id)->yields) {
-      /* through emit_local_ref: in a block the parameter may be a captured
-         cell, not the method's own lv_ */
-      Buf lb; memset(&lb, 0, sizeof lb);
-      emit_local_ref(c, id, comp_scope_of(c, id)->blk_param, &lb);
-      buf_printf(b, "(%s != NULL)", lb.p ? lb.p : "NULL");
-      free(lb.p);
-    }
-    else {
-      buf_puts(b, "0");
-    }
     return 1;
   }
 

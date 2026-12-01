@@ -359,11 +359,12 @@ static sp_RbVal sp_json_user_view(sp_RbVal v) {
   return v;
 }
 
-/* JSON.__user_json: what a String subclass instance's own #to_json answers
-   (the generated program's hook, as the C walk asks it), or NULL where the
-   subclass has none, for the Ruby layer's State walk */
+/* JSON.__user_json: what an object's or a Symbol's own #to_json answers --
+   a String subclass's, a reopened builtin's (Symbol, Time) -- through the
+   generated program's hook, as the C walk asks it, or nil where the program
+   gives it none, for the Ruby layer's State walk */
 sp_RbVal sp_json_user_text(sp_RbVal v) {
-  if (!sp_obj_to_json_fn || v.tag != SP_TAG_OBJ || !v.v.p) return sp_box_nil();
+  if (!sp_obj_to_json_fn || !((v.tag == SP_TAG_OBJ && v.v.p) || v.tag == SP_TAG_SYM)) return sp_box_nil();
   const char *t = sp_obj_to_json_fn(sp_json_user_view(v));
   return t ? sp_box_str_new(t) : sp_box_nil();
 }

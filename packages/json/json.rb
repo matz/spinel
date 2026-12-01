@@ -525,7 +525,10 @@ module JSON
         if !@strict && obj.respond_to?(:as_json)
           __emit(obj.as_json, out)
         else
-          out << JSON.__escape(obj.to_s, __esc)
+          # (a reopened Symbol's own #to_json answers for it, as json's
+          # generator calls it: the generated program's hook)
+          u = @strict ? nil : JSON.__user_json(obj)
+          out << (u || JSON.__escape(obj.to_s, __esc))
         end
       elsif obj.is_a?(Regexp) && obj.respond_to?(:as_json)
         # json/add/regexp's to_json is as_json.to_json(state); a reopened

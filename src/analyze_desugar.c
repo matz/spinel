@@ -88,29 +88,14 @@ static unsigned bcv_key_hash(const char *name, const Scope *sc) {
   return h;
 }
 
-/* The class local write `w` assigns by itself: a builtin or program class
-   constant, or a path to a program class (`m = Shop::Inflector`, by the
-   name the class table keys it); NULL for a read of another local, whose
-   fact is that local's; `dyn` for any other value, or a write that binds no
-   value a constant names (a multiple-assignment, for, rescue or pattern
-   target, an op-write). */
-static const char *bcv_write_class(Compiler *c, int w, const char *dyn) {
-  const NodeTable *nt = c->nt;
-  if (!local_write_binds_value(nt_kind(nt, w))) return dyn;
-  int val = nt_ref(nt, w, "value");
-  NodeKind vk = val >= 0 ? nt_kind(nt, val) : NK_NONE;
-  if (vk == NK_ConstantPathNode) {
-    int pci = const_node_class_index(c, val);
-    return pci >= 0 ? c->classes[pci].name : dyn;
-  }
-  if (vk == NK_LocalVariableReadNode) return nt_str(nt, val, "name") ? NULL : dyn;
-  const char *cn = vk == NK_ConstantReadNode ? key_name(c, val) : NULL;
-  return cn && (is_builtin_class_name(cn) || const_node_class_index(c, val) >= 0) ? cn : dyn;
-}
-
 /* The pass's locals, one per (name, scope), each with the class its writes
    hold so far: NULL while none is known, a class name, or the pass's `dyn`
-   mark (dynamic). */
+   mark (dynamic). A class the program spelled from the top level (`::Time`,
+   `Object::Time`) whose name some class or module body defines is named
+   `::Time`: a bare `Time` at the call may name that nested class
+   (`module Shadows; module Time`), so the two spellings are two classes to
+   the meet, and the receiver the pass writes keeps the anchor. Where no
+   body defines the name, the spellings are one class and stay bare. */
 typedef struct {
   int *head, *next;       /* (name, scope) hash chains over the locals */
   const char **name;
@@ -119,7 +104,55 @@ typedef struct {
   int *copies;            /* the first copy write that reads the local */
   int n;
   unsigned mask;
+  char **rooted;          /* the `::`-spelled names the pass made, freed at its end */
+  int nrooted;
 } BcvLocals;
+
+/* The class local write `w` assigns by itself: a builtin or program class
+   constant, or a path to a program class (`m = Shop::Inflector`, by the
+   name the class table keys it), `::`-spelled where the program wrote the
+   top-level one (`::Foo` or `Object::Foo`, or a read a pass made bare and
+   root_anchored) and a body defines the name (rsc_shadowed);
+   NULL for a read of another local, whose fact is that local's; `dyn` for
+   any other value, or a write that binds no value a constant names (a
+   multiple-assignment, for, rescue or pattern target, an op-write). */
+static int rsc_shadowed(char **names, int nn, const char *nm);
+static const char *bcv_write_class(Compiler *c, BcvLocals *t, int w, const char *dyn) {
+  const NodeTable *nt = c->nt;
+  if (!local_write_binds_value(nt_kind(nt, w))) return dyn;
+  int val = nt_ref(nt, w, "value");
+  NodeKind vk = val >= 0 ? nt_kind(nt, val) : NK_NONE;
+  const char *cn = NULL;
+  int root = 0;
+  if (vk == NK_ConstantPathNode) {
+    int pci = const_node_class_index(c, val);
+    int par = nt_ref(nt, val, "parent");
+    const char *pn = par >= 0 && nt_kind(nt, par) == NK_ConstantReadNode ? nt_str(nt, par, "name") : NULL;
+    /* (`Object::X` is top-level unless a body defines a nested Object) */
+    root = par < 0 || (pn && sp_streq(pn, "Object") && !rsc_shadowed(c->rsc_names, c->n_rsc_names, "Object"));
+    const char *leaf = nt_str(nt, val, "name");
+    if (pci >= 0) cn = c->classes[pci].name;
+    /* (a builtin a top-level path names has no class-table entry: its leaf) */
+    else if (root && leaf && is_builtin_class_name(leaf)) cn = leaf;
+    else return dyn;
+  } else if (vk == NK_LocalVariableReadNode) {
+    return nt_str(nt, val, "name") ? NULL : dyn;
+  } else if (vk == NK_ConstantReadNode) {
+    cn = key_name(c, val);
+    if (!cn || !(is_builtin_class_name(cn) || const_node_class_index(c, val) >= 0)) return dyn;
+    root = nt_int(nt, val, "root_anchored", 0) != 0;
+  }
+  if (!cn) return dyn;
+  /* (where no body defines the name, the bare and the `::` spellings are one class) */
+  const char *wn = nt_str(nt, val, "name");
+  if (root && wn && !rsc_shadowed(c->rsc_names, c->n_rsc_names, wn)) root = 0;
+  if (!root) return cn;
+  size_t len = strlen(cn) + 3;
+  char *rs = sp_xmalloc(len);
+  snprintf(rs, len, "::%s", cn);
+  t->rooted[t->nrooted++] = rs;
+  return rs;
+}
 
 /* The local of (name, sc), made when `add` is set; -1 where there is none. */
 static int bcv_local(BcvLocals *t, const char *name, Scope *sc, int add) {
@@ -169,11 +202,11 @@ int desugar_builtin_class_var_recv(Compiler *c) {
   BcvLocals t = { malloc((size_t)nbuckets * sizeof(int)), malloc(nn * sizeof(int)),
                   malloc(nn * sizeof(char *)), malloc(nn * sizeof(Scope *)),
                   malloc(nn * sizeof(char *)), malloc(nn * sizeof(int)), 0,
-                  (unsigned)nbuckets - 1 };
+                  (unsigned)nbuckets - 1, malloc(nn * sizeof(char *)), 0 };
   int *wloc = malloc(nn * sizeof(int)), *cnext = malloc(nn * sizeof(int));
   int *queue = malloc(nn * sizeof(int));
   unsigned char *inq = calloc(nn, 1);
-  int ok = t.head && t.next && t.name && t.scope && t.fact && t.copies && wloc && cnext && queue && inq;
+  int ok = t.head && t.next && t.name && t.scope && t.fact && t.copies && t.rooted && wloc && cnext && queue && inq;
   if (ok) {
     for (int i = 0; i < nbuckets; i++) t.head[i] = -1;
     for (int w = 0; w < n0; w++) {
@@ -184,7 +217,7 @@ int desugar_builtin_class_var_recv(Compiler *c) {
        and one of a local no write binds is dynamic */
     for (int w = 0; w < n0; w++) {
       if (!comp_is_local_write(nt_kind(nt, w)) || !nt_str(nt, w, "name")) continue;
-      const char *wc = bcv_write_class(c, w, dyn);
+      const char *wc = bcv_write_class(c, &t, w, dyn);
       if (!wc) {
         int val = nt_ref(nt, w, "value");
         int src = bcv_local(&t, nt_str(nt, val, "name"), comp_scope_of(c, val), 0);
@@ -217,14 +250,18 @@ int desugar_builtin_class_var_recv(Compiler *c) {
       if (!cn || cn == dyn) continue;
       int cr = nt_new_node(nt, "ConstantReadNode");
       if (cr < 0) continue;
-      nt_node_set_str(nt, cr, "name", cn);
+      /* (a `::`-spelled class reads Object's constant, as the write's did) */
+      int root = !strncmp(cn, "::", 2);
+      nt_node_set_str(nt, cr, "name", root ? cn + 2 : cn);
+      if (root) nt_node_set_int(nt, cr, "root_anchored", 1);
       comp_grow_node_arrays(c);
       c->nscope[cr] = c->nscope[id];
       nt_node_set_ref(nt, id, "receiver", cr);
       changed = 1;
     }
   }
-  free(t.head); free(t.next); free(t.name); free(t.scope); free(t.fact); free(t.copies);
+  for (int i = 0; i < t.nrooted; i++) free(t.rooted[i]);
+  free(t.head); free(t.next); free(t.name); free(t.scope); free(t.fact); free(t.copies); free(t.rooted);
   free(wloc); free(cnext); free(queue); free(inq);
   return changed;
 }

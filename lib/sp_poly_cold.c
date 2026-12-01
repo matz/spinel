@@ -4926,7 +4926,8 @@ static sp_EnumDirect *sp_adjacent_run_fresh(sp_EnumDirect *direct) {
   return &run->direct;
 }
 
-static sp_EnumRunStep sp_adjacent_run_pull(sp_EnumDirect *direct, sp_RbVal *out) {
+static sp_EnumRunStep sp_adjacent_run_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVal *out) {
+  (void)feed;
   sp_AdjacentRun *run = (sp_AdjacentRun *)direct;
   SP_GC_ROOT(run);
   if (run->done || (!run->group && !sp_poly_arr_len_ex(run->source))) {

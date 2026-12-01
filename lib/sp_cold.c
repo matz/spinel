@@ -4393,8 +4393,9 @@ sp_Fiber *sp_Enumerator_new_fiber(sp_Enumerator *e) {
 }
 /* A direct run, like a suspended fiber, holds its last yield while the
    consumer handles it. */
-static sp_EnumRunStep sp_enum_direct_pull(sp_EnumDirect *run, sp_RbVal *out) {
-  sp_EnumRunStep step = run->pull(run, out);
+static sp_EnumRunStep sp_enum_direct_pull(sp_EnumDirect *run, sp_RbVal feed, sp_RbVal *out) {
+  SP_GC_ROOT(run); SP_GC_ROOT_RBVAL(feed);
+  sp_EnumRunStep step = run->pull(run, feed, out);
   sp_gc_wb(run);
   run->last = step == SP_ENUM_RUN_DONE ? sp_box_nil() : *out;
   return step;
@@ -4404,9 +4405,11 @@ void sp_enum_direct_generate(sp_Fiber *fiber) {
   sp_EnumDirect *capture = (sp_EnumDirect *)fiber->user_data;
   sp_EnumDirect *run = capture->fresh(capture);
   SP_GC_ROOT(run);
-  sp_RbVal value = sp_box_nil(); SP_GC_ROOT_RBVAL(value);
+  sp_RbVal value = sp_box_nil(), feed = sp_box_nil();
+  SP_GC_ROOT_RBVAL(value); SP_GC_ROOT_RBVAL(feed);
   sp_EnumRunStep step;
-  while ((step = sp_enum_direct_pull(run, &value)) == SP_ENUM_RUN_YIELD) sp_Fiber_yield(value);
+  while ((step = sp_enum_direct_pull(run, feed, &value)) == SP_ENUM_RUN_YIELD)
+    feed = sp_Fiber_yield(value);
   sp_gc_wb(fiber);
   fiber->yielded_value = step == SP_ENUM_RUN_RETURN ? value : sp_box_nil();
 }
@@ -4435,7 +4438,7 @@ sp_Enumerator *sp_enum_fresh_direct_run(sp_Enumerator *source) {
 sp_EnumRunStep sp_enum_run_resume(sp_Enumerator *source, sp_Fiber **fiber, sp_RbVal feed, sp_RbVal *out) {
   if (source->gen == sp_enum_direct_generate) {
     sp_EnumDirect *run = (sp_EnumDirect *)source->gen_cap;
-    return sp_enum_direct_pull(run, out);
+    return sp_enum_direct_pull(run, feed, out);
   }
   if (!*fiber) *fiber = sp_Enumerator_new_fiber(source);
   if (!sp_Fiber_alive(*fiber)) return SP_ENUM_RUN_DONE;
@@ -4477,23 +4480,26 @@ static sp_EnumDirect *sp_enum_derived_fresh(sp_EnumDirect *direct) {
   return &run->direct;
 }
 
-static sp_EnumRunStep sp_enum_derived_pull(sp_EnumDerivedRun *run, sp_RbVal *out) {
+static sp_EnumRunStep sp_enum_derived_pull(sp_EnumDerivedRun *run, sp_RbVal feed, sp_RbVal *out) {
+  SP_GC_ROOT(run); SP_GC_ROOT_RBVAL(feed);
   if (!run->fiber && run->walk->gen && run->walk->gen != sp_enum_direct_generate) {
     sp_Fiber *fiber = sp_Enumerator_new_fiber(run->walk);
     sp_gc_wb(run);
     run->fiber = fiber;
   }
-  return sp_enum_run_pull(run->walk, &run->fiber, &run->cursor, sp_box_nil(), out);
+  return sp_enum_run_pull(run->walk, &run->fiber, &run->cursor, feed, out);
 }
 
-static sp_EnumRunStep sp_enum_with_index_pull(sp_EnumDirect *direct, sp_RbVal *out) {
+static sp_EnumRunStep sp_enum_with_index_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVal *out) {
   sp_EnumDerivedRun *run = (sp_EnumDerivedRun *)direct;
+  SP_GC_ROOT(run); SP_GC_ROOT_RBVAL(feed);
   sp_RbVal value;
-  sp_EnumRunStep step = sp_enum_derived_pull(run, &value);
+  sp_EnumRunStep step = sp_enum_derived_pull(run, feed, &value);
   if (step != SP_ENUM_RUN_YIELD) {
     if (step == SP_ENUM_RUN_RETURN) *out = value;
     return step;
   }
+  SP_GC_ROOT_RBVAL(value);
   sp_PolyArray *pair = sp_PolyArray_new();
   SP_GC_ROOT(pair);
   sp_PolyArray_push(pair, sp_enum_step_item(run->walk->yields_pair, value));
@@ -4511,11 +4517,13 @@ static sp_PolyArray *sp_enum_derived_items(sp_EnumDerivedRun *run) {
   return run->items;
 }
 
-static sp_EnumRunStep sp_enum_cycle_pull(sp_EnumDirect *direct, sp_RbVal *out) {
+static sp_EnumRunStep sp_enum_cycle_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVal *out) {
+  (void)feed;
   sp_EnumDerivedRun *run = (sp_EnumDerivedRun *)direct;
+  SP_GC_ROOT(run);
   sp_PolyArray *seen = sp_enum_derived_items(run);
   if (!run->exhausted) {
-    if (sp_enum_derived_pull(run, out) == SP_ENUM_RUN_YIELD) {
+    if (sp_enum_derived_pull(run, sp_box_nil(), out) == SP_ENUM_RUN_YIELD) {
       sp_PolyArray_push(seen, *out);
       return SP_ENUM_RUN_YIELD;
     }
@@ -4530,14 +4538,18 @@ static sp_EnumRunStep sp_enum_cycle_pull(sp_EnumDirect *direct, sp_RbVal *out) {
   return SP_ENUM_RUN_YIELD;
 }
 
-static sp_EnumRunStep sp_enum_regroup_pull(sp_EnumDirect *direct, sp_RbVal *out) {
+static sp_EnumRunStep sp_enum_regroup_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVal *out) {
   sp_EnumDerivedRun *run = (sp_EnumDerivedRun *)direct;
+  SP_GC_ROOT(run); SP_GC_ROOT_RBVAL(feed);
   sp_PolyArray *items = run->items;
   if (!run->exhausted) {
     items = sp_enum_derived_items(run);
-    sp_RbVal value;
-    while (items->len < run->arg && sp_enum_derived_pull(run, &value) == SP_ENUM_RUN_YIELD)
+    sp_RbVal value, step_feed = feed;
+    SP_GC_ROOT_RBVAL(step_feed);
+    while (items->len < run->arg && sp_enum_derived_pull(run, step_feed, &value) == SP_ENUM_RUN_YIELD) {
+      step_feed = sp_box_nil();
       sp_PolyArray_push(items, sp_enum_step_item(run->walk->yields_pair, value));
+    }
     run->exhausted = items->len < run->arg;
   }
   if (!items || !items->len || (run->cons && run->exhausted)) {
@@ -4556,7 +4568,7 @@ static sp_EnumRunStep sp_enum_regroup_pull(sp_EnumDirect *direct, sp_RbVal *out)
   return SP_ENUM_RUN_YIELD;
 }
 
-static sp_Enumerator *sp_enum_derived(sp_Enumerator *e, sp_EnumRunStep (*pull)(sp_EnumDirect *, sp_RbVal *),
+static sp_Enumerator *sp_enum_derived(sp_Enumerator *e, sp_EnumRunStep (*pull)(sp_EnumDirect *, sp_RbVal, sp_RbVal *),
                                      sp_int arg, sp_bool cons, sp_RbVal size) {
   SP_GC_ROOT(e); SP_GC_ROOT_RBVAL(size);
   sp_EnumDerivedRun *capture = (sp_EnumDerivedRun *)sp_gc_alloc(sizeof *capture, NULL, sp_enum_derived_scan);
@@ -4834,8 +4846,12 @@ sp_PtrArray*sp_IntArray_repeated_permutation(sp_IntArray*a,sp_int k){SP_GC_ROOT(
 sp_PtrArray*sp_IntArray_permutation(sp_IntArray*a,sp_int k){SP_GC_ROOT(a);sp_PtrArray*out=sp_PtrArray_new();SP_GC_ROOT(out);if(!a||k<0||k>a->len)return out;sp_IntArray*used=sp_IntArray_new();SP_GC_ROOT(used);for(sp_int i=0;i<a->len;i++)sp_IntArray_push(used,0);sp_IntArray*acc=sp_IntArray_new();SP_GC_ROOT(acc);sp_int_permutation_recur(a,k,used,acc,out);return out;}
 sp_RbVal sp_enum_gen_pull(sp_Enumerator *e) {SP_GC_ROOT(e); sp_gc_wb((void*)e);
   if (e->gen == sp_enum_direct_generate && ((sp_EnumDirect *)e->gen_cap)->running) {
+    sp_RbVal feed = e->has_feed ? e->feed : sp_box_nil();
+    SP_GC_ROOT_RBVAL(feed);
+    e->has_feed = FALSE;
+    e->feed = sp_box_nil();
     sp_RbVal value;
-    sp_EnumRunStep step = sp_enum_run_resume(e, &e->fib, sp_box_nil(), &value);
+    sp_EnumRunStep step = sp_enum_run_resume(e, &e->fib, feed, &value);
     if (step == SP_ENUM_RUN_YIELD) return value;
     sp_raise_stop_iteration(step == SP_ENUM_RUN_RETURN ? value : sp_box_nil());
   }
@@ -4909,6 +4925,7 @@ sp_RbVal sp_enum_next_item(sp_Enumerator *e) {SP_GC_ROOT(e);
     if (e->peeked) { e->peeked = FALSE; return e->peek_val; }
     return sp_enum_gen_pull(e);
   }
+  if (e->cursor > 0 && e->has_feed) { e->has_feed = FALSE; e->feed = sp_box_nil(); }
   if (e->endless && e->items && e->items->len > 0 && e->cursor >= e->items->len) e->cursor = 0;
   if (!e->items || e->cursor >= e->items->len) {
     /* (a live Enumerator keeps no items of its own: its run is its own) */

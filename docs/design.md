@@ -798,7 +798,7 @@ The binary has four names. The last part of `argv[0]` picks the behavior
 - The table `fx_xpin_cmds` holds the subcommands. A row with no function
   keeps the name of a subcommand that Fluxpinel does not have: it prints
   one line on stderr and exits with status 2. A row with `fx_xpin_ruby`
-  is a Ruby program (sections 3.3.15 and 3.3.16).
+  is a Ruby program (sections 3.3.15 to 3.3.17).
 - A host build with `KERNEL_MAIN` reads no name and no subcommand: all
   its arguments go to the entry.
 - `make` makes `build/ruby`, `build/irb` and `build/xpin` as links to
@@ -1019,6 +1019,9 @@ a project. The settings are in the section `[fluxpinel]` of `spin.toml`:
 | `build/xpin/build.log` | the commands of the last build and their output |
 | `build/xpin/built` | the stamp of the kit, the settings, the line of `spin flags`, the start and the time of the build, and each source file of the kernel |
 | `build/xpin/work` | the files of the steps |
+| `build/xpin/building` | the build that runs now: its process, the time of its start and its step |
+| `build/xpin/failed` | the time of the start of the last build, when it failed |
+| `build/xpin/background.log` | the messages of a build that `xpin run` started |
 
 - **A file of the native part does not load again.** A program requires
   a file that is also in the native part, so that it runs with no native
@@ -1063,14 +1066,15 @@ fastest way that is ready (`lib/fluxpinel/xpin/run.rb`).
   - `spin.lock` is not newer than the end of the build.
 - **The cost of the check.** It runs no command and reads one file. A
   run with a binary that is up to date starts in about 10 milliseconds.
-- **The stamp.** The stamp is the version of Fluxpinel and the revision
-  of spinel. A new build of the same version of Fluxpinel has the same
-  stamp, so the check does not see it.
+- **The stamp.** The stamp is the version of Fluxpinel, the revision of
+  spinel and the time of the file of the interpreter
+  (`lib/fluxpinel/xpin/kit.rb`). A new build or a new install of
+  Fluxpinel is a new file, so each binary of a project is old after it.
 
 | State of the project | What `xpin run` does |
 |---|---|
 | The binary is up to date. | It runs the binary. |
-| The binary is old or absent, `on_stale` is `interpret`. | It runs the program in the interpreter. |
+| The binary is old or absent, `on_stale` is `interpret`. | It runs the program in the interpreter, and starts a build in the background. |
 | The binary is old or absent, `on_stale` is `build`. | It builds, then it runs the binary. |
 | The binary is old or absent, `on_stale` is `ask`. | It asks on a terminal. With no terminal, it does as `interpret`. |
 | The binary is old or absent, and a package has C code. | It builds, then it runs the binary. |
@@ -1095,6 +1099,45 @@ fastest way that is ready (`lib/fluxpinel/xpin/run.rb`).
 - **The start.** `xpin run` calls `exec`, so the process of `xpin`
   becomes the program. The exit status and the signals are those of the
   program.
+
+### 3.3.17 The build in the background and xpin status
+
+`xpin run` starts a build and does not wait for it. `xpin status` shows
+the build. `lib/fluxpinel/xpin/state.rb` holds the two files of the
+state.
+
+- **One build at a time.** `xpin build` makes `build/xpin/building` with
+  an exclusive open, and deletes it at its end. A second `xpin build` of
+  the project fails with one message. A file of a process that is not
+  there does not count, so a build that a signal stopped does not block
+  the next one.
+- **The start of the build.** `xpin run` starts `xpin build --background`
+  through a shell that ends at once. The build is then not a child of
+  the program, and the program never waits for it. The build calls
+  `setsid`, so an interrupt at the terminal does not stop it. Its
+  messages are in `build/xpin/background.log`.
+- **The binary of a program that runs.** A build renames the new binary
+  over the old one. A program that runs the old binary keeps its file.
+- **A build that runs now.** `xpin run` starts no second build. With
+  `on_stale = "interpret"`, it runs the program in the interpreter. With
+  `on_stale = "build"`, it waits for the end of the build.
+- **A build that failed.** A build that fails writes
+  `build/xpin/failed`. `xpin run` starts no build while no Ruby file of
+  the project, `spin.toml` or `spin.lock` is newer than the start of
+  that build. The notice tells so. `xpin build` always builds, and a
+  build that completes deletes the file.
+- **The cost.** A build uses one CPU for its time, about 35 seconds,
+  while the program runs in the interpreter.
+
+`xpin status` prints one of these on stdout:
+
+| State | Output | Status |
+|---|---|---|
+| A build runs now. | its step, its time, and the time of the last build | 0 |
+| The last build failed. | the end of `build/xpin/build.log` | 1 |
+| The binary is up to date. | the time of the last build | 0 |
+| The binary is old. | the cause, as the notice of `xpin run` gives it | 0 |
+| The project has no build. | one line | 0 |
 
 ### 3.4 User classes
 

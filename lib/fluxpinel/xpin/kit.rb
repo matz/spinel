@@ -5,6 +5,8 @@
 # that the build of Fluxpinel generates. The Makefile writes kit.conf, a
 # line `name=value` for each one (the rule of kit.conf).
 
+require "rbconfig"
+
 module Fluxpinel
   module Xpin
     class Kit
@@ -22,15 +24,28 @@ module Fluxpinel
         end
         missing = NAMES - values.keys
         raise Failure, "#{path} has no #{missing.join(', ')}" unless missing.empty?
-        new(values)
+        new(values, path)
       end
 
-      def initialize(values)
+      # the file kit.conf
+      attr_reader :path
+
+      def initialize(values, path)
         @values = values
+        @path = path
       end
 
-      NAMES.each do |name|
+      (NAMES - ["stamp"]).each do |name|
         define_method(name) { @values[name] }
+      end
+
+      # What a binary of a project records, so that `xpin run` sees a
+      # Fluxpinel that is not the one of the build: the version of
+      # Fluxpinel and the revision of spinel (kit.conf), and the time of
+      # the file of this interpreter. A new build of the same version is a
+      # new file.
+      def stamp
+        "#{@values['stamp']} #{File.mtime(RbConfig.ruby).to_i}"
       end
 
       # the text of a file of flags, or "" for a name with no file

@@ -31,6 +31,17 @@ def run(*cmd, dir:)
   Open3.capture3(ENV_OF_RUN, *cmd, chdir: dir)
 end
 
+# Runs `xpin status` in dir until the block accepts its output and status,
+# for limit seconds at most. It answers the last output, stderr and status.
+def status_until(dir, limit)
+  stop = Time.now + limit
+  loop do
+    out, err, st = run(XPIN, "status", dir: dir)
+    return [out, err, st] if yield(out, st) || Time.now > stop
+    sleep 0.5
+  end
+end
+
 # a copy of a project of test/xpin, with the files of edits over it
 def project(root, name, edits = {})
   dir = File.join(root, "#{name}-#{edits.hash.abs}")
@@ -58,19 +69,11 @@ Dir.mktmpdir do |root|
   want, = Open3.capture2("ruby", "bin/app.rb", "x", "y", chdir: dir)
   out, err, st = run(RUBY, "bin/app.rb", "x", "y", dir: dir)
   checks << ["aot: the interpreter gives the output of CRuby", st.success? && out == want, out + err]
-  no_build = "xpin: the project has no build yet: the interpreter runs the program (xpin build makes the native part)\n"
-  out, err, st = run(XPIN, "run", "--", "x", "y", dir: dir)
-  checks << ["aot: xpin run with no build runs the interpreter", st.success? && out == want && err == no_build, out + err]
   out, err, st = run(XPIN, "build", dir: dir)
   checks << ["aot: xpin build", st.success? && out.empty? && err.include?("built build/xpin/fluxpinel in "), out + err]
   built = File.join(dir, "build/xpin/fluxpinel")
   out, err, st = run(XPIN, "run", "app", "--", "x", "y", dir: dir)
   checks << ["aot: xpin run runs the binary", st.success? && out == want && err.empty?, out + err]
-  later = Time.now + 5
-  File.utime(later, later, File.join(dir, "lib/tally.rb"))
-  out, err, st = run(XPIN, "run", "--", "x", "y", dir: dir)
-  checks << ["aot: xpin run sees a newer file",
-             st.success? && out == want && err.start_with?("xpin: lib/tally.rb is newer than the last build: the interpreter runs"), out + err]
   File.write(File.join(dir, "bin/other.rb"), "puts :other\n")
   out, err, st = run(XPIN, "run", dir: dir)
   checks << ["failure: two programs and no name",
@@ -96,19 +99,16 @@ Dir.mktmpdir do |root|
   dir = project(root, "main")
   args = ["1 + 2", "App.twice(21)", "2**64"]
   want = "native main: 3\n1 + 2 => 3\nApp.twice(21) => 42\n2**64 => 18446744073709551616\n"
+  starts = "xpin: the project has no build yet: the interpreter runs the program, " \
+           "and a build runs in the background (xpin status shows it)\n"
   out, err, st = run(XPIN, "run", "--", *args, dir: dir)
   checks << ["main: xpin run with no build starts at App.main in the interpreter",
-             st.success? && out == want && err == no_build, out + err]
+             st.success? && out == want && err == starts, out + err]
   out, err, st = run(XPIN, "run", "app", dir: dir)
   checks << ["failure: a name for a native program",
              st.exitstatus == 1 && err == "xpin: the program starts at App.main and takes no name: xpin run -- ARG...\n", out + err]
-  # on_stale = "build": the run builds first, and notice = "off" stops
-  # the line that tells so
-  File.write(File.join(dir, "spin.toml"), "on_stale = \"build\"\nnotice = \"off\"\n", mode: "a")
-  out, err, st = run(XPIN, "run", "--", *args, dir: dir)
-  checks << ["main: xpin run builds first with on_stale = build",
-             st.success? && out == want && err.include?("built build/xpin/fluxpinel in ") && !err.include?("the build runs first"),
-             out + err]
+  out, = status_until(dir, 180) { |o, _| o.start_with?("the native part is ") }
+  checks << ["main: the build in the background completes", out.start_with?("the native part is up to date "), out]
   out, err, st = run(XPIN, "run", "--", *args, dir: dir)
   checks << ["main: xpin run starts the binary", st.success? && out == want && err.empty?, out + err]
   out, err, st = run(File.join(dir, "build/xpin/fluxpinel"), 'require "fluxpinel"; Fluxpinel.eval("6 * 7")', dir: dir)
@@ -142,6 +142,61 @@ Dir.mktmpdir do |root|
           "(a package has C code, which the interpreter alone does not have)\n"
   checks << ["depaot: xpin run builds first, and the native part and the program use the package",
              st.success? && out == "meter=15\napp=11\ntrue\ntrue\n" && err.start_with?(first), out + err]
+
+  # a build in the background: xpin run does not wait for it
+  dir = project(root, "aot", "note.txt" => "a project of its own for the build in the background\n")
+  want, = Open3.capture2("ruby", "bin/app.rb", "x", "y", chdir: dir)
+  out, err, st = run(XPIN, "status", dir: dir)
+  checks << ["background: xpin status with no build", st.success? && out == "the project has no build\n", out + err]
+  out, err, st = run(XPIN, "run", "--", "x", "y", dir: dir)
+  checks << ["background: xpin run starts a build and runs the interpreter", st.success? && out == want && err == starts, out + err]
+  out, = status_until(dir, 10) { |o, _| o.start_with?("a build runs now: ") }
+  checks << ["background: xpin status shows the build", out.match?(/\Aa build runs now: .+, \d+\.\d s\n\z/), out]
+  out, err, st = run(XPIN, "build", dir: dir)
+  checks << ["background: one build at a time",
+             st.exitstatus == 1 && err == "xpin: a build of the project runs now (xpin status shows it)\n", out + err]
+  out, err, st = run(XPIN, "run", "--", "x", "y", dir: dir)
+  checks << ["background: xpin run starts no second build",
+             st.success? && out == want && err.end_with?("and a build runs now (xpin status shows it)\n"), out + err]
+  out, = status_until(dir, 180) { |o, _| !o.start_with?("a build runs now: ") }
+  checks << ["background: the build completes", out.start_with?("the native part is up to date (the last build: "), out]
+  out, err, st = run(XPIN, "run", "--", "x", "y", dir: dir)
+  checks << ["background: xpin run runs the binary of the build", st.success? && out == want && err.empty?, out + err]
+  later = Time.now + 5
+  File.utime(later, later, File.join(dir, "lib/tally.rb"))
+  out, err, st = run(XPIN, "run", "--", "x", "y", dir: dir)
+  newer = "xpin: lib/tally.rb is newer than the last build: the interpreter runs the program, " \
+          "and a build runs in the background (xpin status shows it)\n"
+  checks << ["background: xpin run sees a newer file", st.success? && out == want && err == newer, out + err]
+  status_until(dir, 10) { |o, _| o.start_with?("a build runs now: ") }
+  out, = status_until(dir, 180) { |o, _| !o.start_with?("a build runs now: ") }
+  # the file is 5 seconds newer than the start of the build
+  checks << ["background: the second build completes", out.start_with?("the native part is old: lib/tally.rb is newer "), out]
+
+  # a build in the background that fails: no build again for the same files
+  good = File.read(File.join(HERE, "xpin/aot/lib/tally.rb"))
+  dir = project(root, "aot", "lib/tally.rb" => "class Tally\n  def broken(\nend\n", "bin/app.rb" => "puts :ok\n")
+  out, err, st = run(XPIN, "run", dir: dir)
+  checks << ["failed: xpin run starts the build", st.success? && out == "ok\n" && err == starts, out + err]
+  out, _, st = status_until(dir, 60) { |o, _| !o.start_with?("a build runs now: ") && o != "the project has no build\n" }
+  checks << ["failed: xpin status shows the end of the log",
+             st.exitstatus == 1 && out.start_with?("the last build failed. The end of build/xpin/build.log:\n") && out.include?("tally.rb"),
+             out]
+  out, err, st = run(XPIN, "run", dir: dir)
+  checks << ["failed: xpin run starts no build for the same files",
+             st.success? && out == "ok\n" && err.end_with?("The last build failed (xpin status shows why)\n"), out + err]
+  File.write(File.join(dir, "lib/tally.rb"), good)
+  later = Time.now + 5
+  File.utime(later, later, File.join(dir, "lib/tally.rb"))
+  # on_stale = "build": the run builds first, and notice = "off" stops
+  # the line that tells so
+  File.write(File.join(dir, "spin.toml"), "on_stale = \"build\"\nnotice = \"off\"\n", mode: "a")
+  out, err, st = run(XPIN, "run", dir: dir)
+  checks << ["failed: xpin run builds first with on_stale = build, after a change",
+             st.success? && out == "ok\n" && err.include?("built build/xpin/fluxpinel in ") && !err.include?("the build runs first"),
+             out + err]
+  out, _, st = run(XPIN, "status", dir: dir)
+  checks << ["failed: a build that completes clears the failure", st.success? && out.start_with?("the native part is "), out]
 
   # the failures: status 1, one message, no binary
   toml = "[package]\nname = \"t\"\n\n[fluxpinel]\n"

@@ -10,8 +10,11 @@
 # - The binary of `xpin build` is up to date (record.rb): it runs the
 #   program.
 # - The binary is old or absent: `on_stale` of [fluxpinel] decides.
-#   "interpret" runs the program in the interpreter at once. "build"
-#   builds first. "ask" asks on a terminal, and is "interpret" elsewhere.
+#   "interpret" runs the program in the interpreter at once, and starts a
+#   build in the background (state.rb). "build" builds first. "ask" asks
+#   on a terminal, and is "interpret" elsewhere.
+# - A build in the background failed, and no file is newer than it: the
+#   run starts no build.
 # - A package has C code: the interpreter alone does not have that code,
 #   so the build runs first, for each value of `on_stale`.
 # - The project has no `aot` and no such package: the interpreter runs the
@@ -20,11 +23,15 @@
 # One line on stderr tells what an old binary caused. `notice = "off"`
 # of [fluxpinel] stops the line.
 
+require "fileutils"
 require "rbconfig"
+require "shellwords"
 
 module Fluxpinel
   module Xpin
     class Run
+      # the messages of a build that `xpin run` started
+      BACKGROUND_LOG = "build/xpin/background.log"
       def initialize(prog, kit, root)
         @prog = prog
         @kit = kit
@@ -42,8 +49,12 @@ module Fluxpinel
         binary(script, rest) if reason.nil?
 
         build = Build.new(@prog, @kit, @root)
-        flags = Flags.new("", false)
-        flags = build.packages_of_last || build.packages(false, quiet: true) if @settings.dependencies?
+        state = State.new(@root)
+        running = state.running
+        flags = nil
+        # a build that runs now owns the files of `spin flags`
+        flags = build.packages_of_last || (running ? nil : build.packages(false, quiet: true)) if @settings.dependencies?
+        flags ||= Flags.new("", false)
         with_c = !flags.links.empty?
         interpret(script, rest, flags) unless @settings.aot || with_c
 
@@ -51,15 +62,51 @@ module Fluxpinel
         mode = ask(reason) if mode == "ask"
         if mode == "build"
           why = with_c ? " (a package has C code, which the interpreter alone does not have)" : ""
-          notice "#{reason}: the build runs first#{why}"
+          if running
+            notice "#{reason}: the run waits for the build that runs now#{why}"
+            sleep 0.2 while state.running
+            record = Record.read(@root)
+            binary(script, rest) if record && record.stale(@kit, @settings, @root).nil?
+          else
+            notice "#{reason}: the build runs first#{why}"
+          end
           build.run([])
           binary(script, rest)
         end
-        notice "#{reason}: the interpreter runs the program (xpin build makes the native part)"
+        does = "the interpreter runs the program"
+        if running
+          notice "#{reason}: #{does}, and a build runs now (#{@prog} status shows it)"
+        elsif failed_and_same?(state)
+          notice "#{reason}: #{does}. The last build failed (#{@prog} status shows why)"
+        else
+          background
+          notice "#{reason}: #{does}, and a build runs in the background (#{@prog} status shows it)"
+        end
         interpret(script, rest, flags)
       end
 
       private
+
+      # Starts `xpin build` for the project and does not wait. The shell
+      # starts it and ends, so the build is not a child of the program.
+      def background
+        log = File.join(@root, BACKGROUND_LOG)
+        FileUtils.mkdir_p(File.dirname(log))
+        cmd = [RbConfig.ruby, File.expand_path("../xpin.rb", __dir__), @prog, @kit.path, "build", Build::BACKGROUND]
+        pid = spawn("sh", "-c", "#{cmd.shelljoin} > #{log.shellescape} 2>&1 < /dev/null &", chdir: @root)
+        Process.wait(pid)
+      end
+
+      # The last build failed, and no Ruby file of the project and no
+      # file of spin is newer than its start: one more build fails too.
+      def failed_and_same?(state)
+        at = state.failed
+        return false if at.nil?
+        out = File.join(@root, "build") + "/"
+        files = Dir.glob(File.join(@root, "**", "*.rb")).reject { |f| f.start_with?(out) }
+        files += %w[spin.toml spin.lock].map { |f| File.join(@root, f) }.select { |f| File.file?(f) }
+        files.none? { |f| File.mtime(f).to_f > at }
+      end
 
       def notice(text)
         $stderr.puts "#{@prog}: #{text}" if @settings.notice?

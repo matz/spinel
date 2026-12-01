@@ -34,6 +34,8 @@ module Fluxpinel
       OUT = "build/xpin"
       ALLOW = "--allow-native-build"
       FLAGS = "spin.flags"
+      # `xpin run` starts a build with it; it is not for the user
+      BACKGROUND = "--background"
 
       def initialize(prog, kit, root)
         @prog = prog
@@ -45,18 +47,66 @@ module Fluxpinel
       end
 
       def run(args)
-        others = args - [ALLOW]
+        others = args - [ALLOW, BACKGROUND]
         raise Failure, "build takes #{ALLOW} and no other argument" unless others.empty?
         settings = Settings.read(File.join(@root, "spin.toml"))
         aot = settings.aot
         source = aot && File.expand_path(aot, @root)
         raise Failure, "#{settings.path}: aot names #{aot}, which is not a file" if aot && !File.file?(source)
 
+        # a build in the background leaves the terminal of `xpin run`, so
+        # an interrupt of the program does not stop it
+        if args.include?(BACKGROUND)
+          begin
+            Process.setsid
+          rescue SystemCallError
+            nil
+          end
+        end
         last = Record.read(@root)
         say "the last build took #{seconds(last.seconds)}" if last && last.seconds > 0
         started = Time.now.to_f
+        @state = State.new(@root)
+        unless @state.claim(started)
+          raise Failure, "a build of the project runs now (#{@prog} status shows it)"
+        end
+        ok = false
+        begin
+          make(settings, source, args.include?(ALLOW), started)
+          ok = true
+        ensure
+          @state.release(ok)
+          @state = nil
+        end
+      end
+
+      # The flags of the project (flags.rb), from `spin flags`. It starts
+      # the log of a build. `xpin run` calls it with no message, for a run
+      # that can go on with no build.
+      def packages(allow, quiet: false)
+        FileUtils.mkdir_p(@work)
+        File.write(@log, "")
+        step("spin reads the packages", quiet: quiet) { spin_flags(allow) }
+        Flags.new(File.read(File.join(@work, FLAGS)), threads?)
+      end
+
+      # The flags of the last call of `spin flags`, or nil when spin.toml
+      # or spin.lock is newer than them.
+      def packages_of_last
+        file = File.join(@work, FLAGS)
+        return nil unless File.file?(file)
+        at = File.mtime(file)
+        inputs = %w[spin.toml spin.lock].map { |f| File.join(@root, f) }.select { |f| File.file?(f) }
+        return nil if inputs.any? { |f| File.mtime(f) > at }
+        Flags.new(File.read(file), threads?)
+      end
+
+      private
+
+      def make(settings, source, allow, started)
+        aot = settings.aot
         start = now
-        flags = packages(args.include?(ALLOW))
+        flags = packages(allow)
         if aot.nil? && flags.links.empty?
           raise Failure, "#{settings.path}: [fluxpinel] has no aot and no package has C code, " \
                          "so the project has no native part"
@@ -88,29 +138,6 @@ module Fluxpinel
         say "built #{OUT}/fluxpinel in #{seconds(took)}"
       end
 
-      # The flags of the project (flags.rb), from `spin flags`. It starts
-      # the log of a build. `xpin run` calls it with no message, for a run
-      # that can go on with no build.
-      def packages(allow, quiet: false)
-        FileUtils.mkdir_p(@work)
-        File.write(@log, "")
-        step("spin reads the packages", quiet: quiet) { spin_flags(allow) }
-        Flags.new(File.read(File.join(@work, FLAGS)), threads?)
-      end
-
-      # The flags of the last call of `spin flags`, or nil when spin.toml
-      # or spin.lock is newer than them.
-      def packages_of_last
-        file = File.join(@work, FLAGS)
-        return nil unless File.file?(file)
-        at = File.mtime(file)
-        inputs = %w[spin.toml spin.lock].map { |f| File.join(@root, f) }.select { |f| File.file?(f) }
-        return nil if inputs.any? { |f| File.mtime(f) > at }
-        Flags.new(File.read(file), threads?)
-      end
-
-      private
-
       def now
         Process.clock_gettime(Process::CLOCK_MONOTONIC)
       end
@@ -125,6 +152,7 @@ module Fluxpinel
 
       def step(what, quiet: false)
         say what unless quiet
+        @state&.step(what)
         start = now
         yield
         File.write(@log, "# #{what}: #{seconds(now - start)}\n", mode: "a")

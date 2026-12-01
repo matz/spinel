@@ -10488,6 +10488,10 @@ static void sp_poly_iter_check(sp_RbVal v, const char *m) {
   /* a boxed index search's or gsub's Enumerator: this walk does not compute its result */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p && strcmp(m, "each") == 0)
     sp_enum_index_search_each_raise(v.v.p);
+  /* a boxed IO walks its lines for Enumerable's names; each_pair, each_key
+     and each_value are Hash methods, which IO lacks */
+  if (sp_poly_io_lines_p(v) && (strcmp(m, "each_pair") == 0 || strcmp(m, "each_key") == 0 || strcmp(m, "each_value") == 0))
+    sp_raise_poly_nomethod(m, v);
   if (v.tag == SP_TAG_OBJ &&
       (v.cls_id >= 0 || sp_poly_is_array_kind(v.cls_id) ||
        sp_poly_is_hash_kind(v.cls_id) || v.cls_id == SP_BUILTIN_RANGE ||
@@ -17889,7 +17893,7 @@ static sp_RbVal sp_poly_enum_proc(sp_RbVal recv, int op, sp_Proc *blk) {
   if ((op == SP_PENUM_EACH_PAIR || op == SP_PENUM_EACH_KEY || op == SP_PENUM_EACH_VALUE) &&
       !(recv.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(recv.cls_id))) {
     sp_raise_nomethod(sp_nomethod_msg(op == SP_PENUM_EACH_PAIR ? "each_pair" :
-                                      op == SP_PENUM_EACH_KEY ? "each_key" : "each_value", recv));
+                                      op == SP_PENUM_EACH_KEY ? "each_key" : "each_value", self));
     return sp_box_nil();
   }
   /* a Float Range cannot be walked (from Float, or from NilClass when it is

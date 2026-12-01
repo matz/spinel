@@ -14,7 +14,9 @@ def ends_with(&body)
   w.close
   Process.wait(pid)
   out = r.read
-  [out.empty? ? :quiet : (out.include?("Interrupt (Interrupt)") ? :interrupt_line : out.lines.first.chomp), $?.termsig, $?.exitstatus]
+  # the signal by its name: the numbers differ between systems (USR1 is 10 on
+  # Linux, 30 on macOS and the BSDs)
+  [out.empty? ? :quiet : (out.include?("Interrupt (Interrupt)") ? :interrupt_line : out.lines.first.chomp), $?.termsig && Signal.signame($?.termsig), $?.exitstatus]
 end
 
 p ends_with { raise SignalException, "TERM" }

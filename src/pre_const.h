@@ -25,6 +25,11 @@ typedef struct {
 /* Target platform string (matching lib/spinel_rt.h's SP_RUBY_ARCH "-" SP_RUBY_OS). */
 void sp_pre_set_target_platform(const char *platform);
 int sp_pre_target_platform_known(void);
+const char *sp_pre_target_host_os(void);
+const char *sp_pre_rbconfig_value(const char *key, size_t len);
+int sp_pre_is_hash_mutator(const char *name, size_t len);
+int sp_pre_eval_regexp_match(const SpPreVal *str, const char *src, size_t len,
+                             int ignore_case, const char *op, SpPreVal *out);
 
 /* CLI -D NAME[=VALUE] compile-time constants. */
 int sp_pre_define_cli(const char *spec, char *err, size_t err_cap);

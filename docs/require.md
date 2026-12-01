@@ -114,9 +114,14 @@ confusing failure later. With the gate off this is a warning instead.
 
 `require`, `require_relative`, and `autoload` calls inside branches ruled out by
 provably fixed compile-time guards (`RUBY_ENGINE`, `RUBY_PLATFORM`,
-`RUBY_VERSION`, target-fixed `defined?`, or `-D NAME[=VALUE]`) are pruned before
-require resolution, so cross-runtime libraries can guard CRuby/server-only
-requires cleanly even under `--strict-require`.
+`RUBY_VERSION`, `RbConfig::CONFIG["host_os"]` when RbConfig is the builtin's,
+target-fixed `defined?`, or `-D NAME[=VALUE]`) are pruned before require
+resolution, so cross-runtime libraries can guard CRuby/server-only requires
+cleanly even under `--strict-require`. A regexp of plain alternatives against
+one of those (`RUBY_PLATFORM =~ /mswin|mingw/`, `!~`, `match?`) is read the
+same way, and so is a `case` on one whose `when`s are such regexps or fixed
+values, as a library picks its terminal layer by the host OS: the branches that
+do not run on the target are dropped with their requires.
 
 A few `require`s name a capability Spinel already provides as core, and are
 **tolerated** as a no-op (modern CRuby treats them as already-loaded too):

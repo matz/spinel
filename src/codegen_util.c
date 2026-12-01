@@ -6114,6 +6114,10 @@ int call_never_returns(Compiler *c, int id) {
       }
       return any;
     }
+    else {
+      CallPlan pl = cplan_user(c, id);
+      if (pl.mi >= 0) mi = pl.mi;
+    }
   }
   return mi >= 0 && c->scopes[mi].ret == TY_VOID;
 }

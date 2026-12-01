@@ -2298,6 +2298,10 @@ int call_answers_no_value(Compiler *c, int node) {
     cid = ty_object_class(comp_ntype(c, recv));
     mi = call_target(c, node, cid, nm, 0, NULL);
   }
+  else {
+    CallPlan pl = cplan_user(c, node);
+    if (pl.mi >= 0) mi = pl.mi;
+  }
   if (mi < 0 || c->scopes[mi].yields || !method_is_void(&c->scopes[mi])) return 0;
   for (int k = 0; cid >= 0 && k < c->nclasses; k++) {
     if (!is_descendant(c, k, cid)) continue;

@@ -9540,8 +9540,8 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
    plan has none, or the re-entered emission refuses. */
 int emit_poly_root_default(Compiler *c, int id, int recv, const char *name, int argc, const int *argv,
                            const int *atmp, const TyKind *atmp_ty, TyKind ret, int tv, int tr, Buf *b) {
-  const char *ahead[16];
-  int nahead = 0, mi = tr < 0 ? -1 : cplan_root_default(c, id, ahead, 16, &nahead);
+  const char *ahead[CPLAN_ROOT_AHEAD];
+  int nahead = 0, mi = tr < 0 ? -1 : cplan_root_default(c, id, ahead, CPLAN_ROOT_AHEAD, &nahead);
   if (mi < 0) return 0;
   Buf *nb = calloc(1, sizeof *nb);
   char *arm_pre = NULL;

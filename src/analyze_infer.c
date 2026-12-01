@@ -3521,8 +3521,8 @@ int object_reopen_answers(Compiler *c, int call_id, TyKind *out) {
    method's answer, joined with the builtin's where a builtin class answers
    ahead. */
 static int an_root_default_answers(Compiler *c, int call_id, TyKind *out) {
-  const char *ahead[16];
-  int nahead = 0, mi = an_builtin_only ? -1 : cplan_root_default(c, call_id, ahead, 16, &nahead);
+  const char *ahead[CPLAN_ROOT_AHEAD];
+  int nahead = 0, mi = an_builtin_only ? -1 : cplan_root_default(c, call_id, ahead, CPLAN_ROOT_AHEAD, &nahead);
   if (mi < 0) return 0;
   const CallPlan p = { .mi = mi, .owner_ci = (short)comp_core_class(c, CORE_OBJECT), .via = UC_REOPEN };
   TyKind t = an_root_reopen_call(c, call_id, &p);

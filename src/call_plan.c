@@ -13202,8 +13202,8 @@ static int cpoly_obj_default_n(Compiler *c, int id, const char *name, int kwh, i
    values no class answers ahead, the builtin default after it; 1 where no
    class answers ahead, and it is the whole default. */
 static int cpoly_root_default_n(Compiler *c, int id, TyKind ret, int is_setter_val, PolyPlan *p, int *cap) {
-  const char *ahead[16];
-  int nahead = 0, mi = is_setter_val ? -1 : cplan_root_default(c, id, ahead, 16, &nahead);
+  const char *ahead[CPLAN_ROOT_AHEAD];
+  int nahead = 0, mi = is_setter_val ? -1 : cplan_root_default(c, id, ahead, CPLAN_ROOT_AHEAD, &nahead);
   if (mi < 0) return 0;
   Scope *ms = &c->scopes[mi];
   TyKind rs = repr_method_ret_storage(ms);

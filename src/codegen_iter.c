@@ -111,68 +111,20 @@ int yield_block_out(int k) {
   for (int i = 1; i < k && e >= 0; i++) e = g_ytgt[e].up;
   return e >= 0 ? g_ytgt[e].blk : -1;
 }
-/* The fallback-level globals a splice refills from an entry. */
-typedef struct {
-  int cur, nren, brk_ebase, emcls, lowered;
-  const char *owner, *brk, *self, *self_deref, *ypr, *lowered_blk;
-  TyKind yslot;
-} YieldTargetSave;
-static void yield_target_save(YieldTargetSave *s) {
-  s->cur = g_ytgt_cur;
-  s->nren = g_yield_block_fallback_nren; s->owner = g_yield_block_fallback_param_name;
-  s->brk = g_yield_blk_brk_fallback; s->brk_ebase = g_yield_blk_brk_efallback;
-  s->self = g_yield_self_fallback2; s->self_deref = g_yield_self_deref_fallback2;
-  s->emcls = g_yield_emitting_class_fallback2;
-  s->ypr = g_yield_proc_ref_fallback2; s->yslot = g_yield_slot_ty_fallback2;
-  s->lowered = g_yield_lowered_fallback; s->lowered_blk = g_yield_lowered_blk_fallback;
-}
-static void yield_target_restore(const YieldTargetSave *s) {
-  g_ytgt_cur = s->cur;
-  g_yield_block_fallback_nren = s->nren; g_yield_block_fallback_param_name = s->owner;
-  g_yield_blk_brk_fallback = s->brk; g_yield_blk_brk_efallback = s->brk_ebase;
-  g_yield_self_fallback2 = s->self; g_yield_self_deref_fallback2 = s->self_deref;
-  g_yield_emitting_class_fallback2 = s->emcls;
-  g_yield_proc_ref_fallback2 = s->ypr; g_yield_slot_ty_fallback2 = s->yslot;
-  g_yield_lowered_fallback = s->lowered; g_yield_lowered_blk_fallback = s->lowered_blk;
-}
 /* Snapshot and restore of the block context (InlineBlockCtx, codegen_internal.h). */
 void inline_block_ctx_save(InlineBlockCtx *s) {
-  s->block_id = g_block_id; s->block_nren = g_block_nren; s->ytgt_cur = g_ytgt_cur;
-  s->block_param_name = g_block_param_name; s->block_owner_param_name = g_block_owner_param_name;
-  s->yfb = g_yield_block_fallback; s->yfb_nren = g_yield_block_fallback_nren;
-  s->yfb_owner = g_yield_block_fallback_param_name;
-  s->blk_brk_fb = g_yield_blk_brk_fallback; s->blk_brk_efb = g_yield_blk_brk_efallback;
-  s->self_fb = g_yield_self_fallback; s->self_deref_fb = g_yield_self_deref_fallback;
-  s->emcls_fb = g_yield_emitting_class_fallback;
-  s->self_fb2 = g_yield_self_fallback2; s->self_deref_fb2 = g_yield_self_deref_fallback2;
-  s->emcls_fb2 = g_yield_emitting_class_fallback2;
-  s->lowered = g_current_scope_is_lowered; s->lowered_blk = g_lowered_blk_name;
-  s->lowered_fb = g_yield_lowered_fallback; s->lowered_blk_fb = g_yield_lowered_blk_fallback;
-  s->ypr = g_yield_proc_ref; s->ypr_expr_ref = g_yield_proc_expr_ref; s->ypr_expr = g_yield_proc_expr;
-  s->yslot = g_yield_slot_ty;
-  s->ypr_fb = g_yield_proc_ref_fallback; s->ypr_fb2 = g_yield_proc_ref_fallback2;
-  s->yslot_fb = g_yield_slot_ty_fallback; s->yslot_fb2 = g_yield_slot_ty_fallback2;
-  s->brk_var = g_block_brk_var; s->ser_var = g_brk_ser_var; s->brk_ebase = g_block_brk_ebase;
-  s->brk_exc_base = g_block_brk_exc_base; s->brk_rescue_base = g_block_brk_rescue_base;
+  s->yield = g_cg.yield;
+  s->ytgt_cur = g_ytgt_cur;
+  s->lowered = g_current_scope_is_lowered;
+  s->lowered_blk = g_lowered_blk_name;
+  s->ser_var = g_brk_ser_var;
 }
 void inline_block_ctx_restore(const InlineBlockCtx *s) {
-  g_block_id = s->block_id; g_block_nren = s->block_nren; g_ytgt_cur = s->ytgt_cur;
-  g_block_param_name = s->block_param_name; g_block_owner_param_name = s->block_owner_param_name;
-  g_yield_block_fallback = s->yfb; g_yield_block_fallback_nren = s->yfb_nren;
-  g_yield_block_fallback_param_name = s->yfb_owner;
-  g_yield_blk_brk_fallback = s->blk_brk_fb; g_yield_blk_brk_efallback = s->blk_brk_efb;
-  g_yield_self_fallback = s->self_fb; g_yield_self_deref_fallback = s->self_deref_fb;
-  g_yield_emitting_class_fallback = s->emcls_fb;
-  g_yield_self_fallback2 = s->self_fb2; g_yield_self_deref_fallback2 = s->self_deref_fb2;
-  g_yield_emitting_class_fallback2 = s->emcls_fb2;
-  g_current_scope_is_lowered = s->lowered; g_lowered_blk_name = s->lowered_blk;
-  g_yield_lowered_fallback = s->lowered_fb; g_yield_lowered_blk_fallback = s->lowered_blk_fb;
-  g_yield_proc_ref = s->ypr; g_yield_proc_expr_ref = s->ypr_expr_ref; g_yield_proc_expr = s->ypr_expr;
-  g_yield_slot_ty = s->yslot;
-  g_yield_proc_ref_fallback = s->ypr_fb; g_yield_proc_ref_fallback2 = s->ypr_fb2;
-  g_yield_slot_ty_fallback = s->yslot_fb; g_yield_slot_ty_fallback2 = s->yslot_fb2;
-  g_block_brk_var = s->brk_var; g_brk_ser_var = s->ser_var; g_block_brk_ebase = s->brk_ebase;
-  g_block_brk_exc_base = s->brk_exc_base; g_block_brk_rescue_base = s->brk_rescue_base;
+  g_cg.yield = s->yield;
+  g_ytgt_cur = s->ytgt_cur;
+  g_current_scope_is_lowered = s->lowered;
+  g_lowered_blk_name = s->lowered_blk;
+  g_brk_ser_var = s->ser_var;
 }
 /* The break context a splice gives the block it makes current, the one
    rule of every inliner (emit_inline_call_x, the super splice,
@@ -899,19 +851,13 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   g_inline_depth++;
   /* this copy's own nodes start unbound (view_bind_park) */
   int parked = view_bind_park(c, m, id);
-  int saved_nren = g_nren, saved_block = g_block_id;
-  int saved_bnren = g_block_nren, saved_yfbn = g_yield_block_fallback_nren;
-  const char *saved_bown = g_block_owner_param_name, *saved_yfbpn = g_yield_block_fallback_param_name;
-  int saved_emcls = g_emitting_class_id;
-  const char *saved_self = g_self;
-  const char *saved_bpn = g_block_param_name;
-  int saved_yfb = g_yield_block_fallback;
-  const char *saved_bbv = g_block_brk_var, *saved_yfbv = g_yield_blk_brk_fallback;
-  const char *saved_ser = g_brk_ser_var;
-  int saved_bbe = g_block_brk_ebase, saved_yfbe = g_yield_blk_brk_efallback;
-  int saved_bbexc = g_block_brk_exc_base, saved_bexc = g_brk_exc_base;
-  int saved_bbres = g_block_brk_rescue_base, saved_bres = g_brk_rescue_base;
-  int saved_ebase = g_brk_ensure_base;
+  int saved_nren = g_nren;
+  CgYieldState sv_yield = g_cg.yield;
+  CgSelfState sv_self = g_cg.self;
+  CgLoopState sv_loop = g_cg.loop;
+  int saved_block = sv_yield.block_id;
+  int saved_low = g_current_scope_is_lowered;
+  const char *saved_lbn = g_lowered_blk_name;
   /* Stack-local, not static: emit_inline_call_x recurses (a yielded block can
      call the same yielding method), and g_self points into this buffer. A
      shared static would be clobbered by the nested inline, so the outer frame's
@@ -932,49 +878,19 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   inline_block_ctx_save(&caller_bc);
   if (!fwd_kept) {
     g_yield_block_fallback = saved_block;
-    g_yield_block_fallback_nren = saved_bnren;
-    g_yield_block_fallback_param_name = saved_bown;
+    g_yield_block_fallback_nren = sv_yield.block_nren;
+    g_yield_block_fallback_param_name = sv_yield.block_owner_param_name;
   }
   /* a literal block yields to the block current here (a forwarded one keeps
      the target it was given where it was written) */
   int saved_ytgt_cur = g_ytgt_cur;
-  int pushed_ytgt = yield_target_push(block, saved_block, saved_bpn, saved_nren, saved_ser, saved_ebase);
+  int pushed_ytgt = yield_target_push(block, saved_block, sv_yield.block_param_name, saved_nren,
+                                      sv_loop.brk_ser_var, sv_loop.brk_ensure_base);
   if (!fwd_kept) {
-    g_yield_blk_brk_fallback = saved_bbv;
-    g_yield_blk_brk_efallback = saved_bbe;
-  }
-  /* the block being captured is caller code: record the caller's self so
-     emit_block_invoke can restore it around the spliced block body. Aliasing
-     g_self by pointer is safe now that selfbuf is stack-local: it names an
-     ancestor frame's selfbuf, which stays live and unmodified for the whole
-     nested emission (a frame only ever writes its own selfbuf). */
-  const char *saved_self_fb = g_yield_self_fallback;
-  const char *saved_deref_fb = g_yield_self_deref_fallback;
-  int saved_emcls_fb = g_yield_emitting_class_fallback;
-  const char *saved_self_fb2 = g_yield_self_fallback2;
-  const char *saved_deref_fb2 = g_yield_self_deref_fallback2;
-  int saved_emcls_fb2 = g_yield_emitting_class_fallback2;
-  /* The inlined callee's own yields splice this call site's block; only a
-     yield in spliced CALLER code belongs to an enclosing lowered method.
-     Park the lowered context for emit_block_invoke and clear it for the
-     callee body -- the same discipline as the self/emitting-class pair. */
-  int saved_low_fb = g_yield_lowered_fallback;
-  const char *saved_lbnf = g_yield_lowered_blk_fallback;
-  int saved_low = g_current_scope_is_lowered;
-  const char *saved_lbn = g_lowered_blk_name;
-  if (!fwd_kept) {
+    g_yield_blk_brk_fallback = sv_yield.block_brk_var;
+    g_yield_blk_brk_efallback = sv_yield.block_brk_ebase;
     g_yield_lowered_fallback = g_current_scope_is_lowered;
     g_yield_lowered_blk_fallback = g_lowered_blk_name;
-  }
-  /* and the enclosing inline's forwarded-proc block: a `yield` in the
-     spliced caller code binds that proc, not this inline's block. Without
-     it a block `{ |x| yield x }` handed to an inlined callee from a method
-     itself called with `&proc` found no block at all. */
-  const char *saved_ypr_fb = g_yield_proc_ref_fallback;
-  TyKind saved_yslot_fb = g_yield_slot_ty_fallback;
-  const char *saved_ypr_fb2 = g_yield_proc_ref_fallback2;
-  TyKind saved_yslot_fb2 = g_yield_slot_ty_fallback2;
-  if (!fwd_kept) {
     g_yield_proc_ref_fallback = g_yield_proc_ref;
     g_yield_slot_ty_fallback = g_yield_slot_ty;
   }
@@ -983,42 +899,24 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   /* the block that was current keeps its own self one level out; a literal
      block written here runs under the self of this call site */
   if (block != saved_block) {
-    g_yield_self_fallback2 = saved_self_fb;
-    g_yield_self_deref_fallback2 = saved_deref_fb;
-    g_yield_emitting_class_fallback2 = saved_emcls_fb;
+    g_yield_self_fallback2 = sv_yield.self_fallback;
+    g_yield_self_deref_fallback2 = sv_yield.self_deref_fallback;
+    g_yield_emitting_class_fallback2 = sv_yield.emitting_class_fallback;
     g_yield_self_fallback = g_self;
     g_yield_self_deref_fallback = g_self_deref;
     /* captured here, BEFORE the receiver-context switch below, so it holds the
        caller's class for the spliced (caller-code) block body */
     g_yield_emitting_class_fallback = g_emitting_class_id;
-    /* the forwarded proc one level out moves out with it, the same way: the
-       block now becoming g_yield_block_fallback (`block`, one level out from
-       the callee we are entering) keeps ITS OWN proc-ref (saved_ypr_fb, what
-       g_yield_proc_ref_fallback was BEFORE this call overwrote it above) so a
-       yield two splices deep still finds it once this block's own body is
-       finally spliced (emit_block_invoke's one-level-out step reads it back
-       out of the fallback2 pair). Without this, a literal block forwarding a
-       method's own `&block` by name (`b.call(x)`) through a second inlined
-       yielding callee lost the proc and emitted the caller's `b` unrenamed
-       (`'lv_b' undeclared`) -- found migrating Enumerable#inject to Ruby,
-       general and unrelated to the migration itself. */
-    g_yield_proc_ref_fallback2 = saved_ypr_fb;
-    g_yield_slot_ty_fallback2 = saved_yslot_fb;
+    g_yield_proc_ref_fallback2 = sv_yield.proc_ref_fallback;
+    g_yield_slot_ty_fallback2 = sv_yield.slot_ty_fallback;
   }
   g_block_id = block;
   /* a forwarded outer block keeps ITS definition depth; a literal block is
      call-site code at the depth BEFORE this inline's renames */
-  g_block_nren = (block == saved_block) ? saved_bnren : saved_nren;
-  /* ... and, the same way, the &block name of the scope that owns it: a
-     forwarded outer block keeps the name ITS OWN definition scope answers
-     to (saved_yfbpn); a literal block is call-site code, so it answers to
-     THIS call site's own enclosing &block (saved_bpn, this frame's
-     g_block_param_name before line below overwrites it for the callee). */
-  g_block_owner_param_name = (block == saved_block) ? saved_yfbpn : saved_bpn;
-  const char *saved_ypr = g_yield_proc_ref;
-  TyKind saved_yslot = g_yield_slot_ty;
+  g_block_nren = (block == saved_block) ? sv_yield.block_nren : saved_nren;
+  /* ... and, the same way, the &block name of the scope that owns it */
+  g_block_owner_param_name = (block == saved_block) ? sv_yield.fallback_param_name : sv_yield.block_param_name;
   g_yield_proc_ref = fwd_yield_proc;   /* NULL clears it for a normal inline */
-  int saved_ype = g_yield_proc_expr; const char *saved_yper = g_yield_proc_expr_ref;
   g_yield_proc_expr = fwd_yield_proc ? fwd_value : -1;
   g_yield_proc_expr_ref = fwd_yield_proc;
   g_yield_slot_ty = TY_UNKNOWN;        /* set to the inline's return type below */
@@ -1029,13 +927,7 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   BlockRetHome saved_brh = block_ret_home_enter(block, saved_block);
   /* The receiver, the `&callable` and the arguments below are call-site
      code, and run under the CALLER's block context, as they do under its
-     self and class (deferred the same way further down): a `&block` among
-     them forwards the caller's block, and a `yield` in one runs it. The
-     callee's context, set up above, is put back for the body once they are
-     bound. Emitted under the callee's, `note(each_item(&block))` in a
-     method spliced with a literal block saw no block current (the blockless
-     `note` had none), took `block` for a real proc local and read an
-     undeclared `lv_block` for the inner inline's block_given?. */
+     self and class (deferred the same way further down) */
   InlineBlockCtx callee_bc;
   inline_block_ctx_save(&callee_bc);
   inline_block_ctx_restore(&caller_bc);
@@ -1051,25 +943,11 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
     else { buf_puts(b, "sp_poly_to_block("); emit_boxed(c, fwd_proc_expr, b); buf_puts(b, ")"); }
     buf_printf(b, "; SP_GC_ROOT(_t%d);\n", fwd_proc_tmp);
   }
-  /* instance method: bind self to the receiver. A heap object is a pointer; a
-     value-type receiver is a by-value struct, so copy it and dereference its
-     ivars with `.` (value types are immutable, so the copy is transparent). */
-  const char *saved_deref = g_self_deref;
   /* The receiver-context switch (g_self / g_self_deref / g_emitting_class_id)
      is DEFERRED until after the argument binding below: those arg
      expressions are call-site code and must resolve against the caller's
-     self and class (e.g. a caller's attr_reader interpolated into a
-     `fetch(key) { ... }` cache key). Only the receiver *temp* is declared
-     here -- and the receiver expression itself is still emitted in the
-     caller's context (g_self unchanged at this point). */
+     self and class. */
   const char *recv_self_deref = NULL;
-  /* A poly arm's pre-hoisted receiver cast (#2448) is this call's receiver
-     only: a call the body inlines in turn (`@m.mix(&)` in `frame`, reached
-     through the arm) bound its own self to the arm's cast and the C did not
-     build (`sp_Mixer *` from `sp_Player *`). Cleared for the body, put back
-     on the way out. */
-  const char *saved_recv_expr = g_inline_recv_expr;
-  int saved_recv_cls = g_inline_recv_class;
   if ((recv >= 0 || it.self_below) && recv_class >= 0) {
     int self_is_val = c->classes[recv_class].is_value_type;
     int st = ++g_tmp;
@@ -1237,38 +1115,11 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   else { emit_indent(b, indent); buf_puts(b, "}\n"); }
 
   g_nren = saved_nren;
-  g_block_id = saved_block;
-  g_yield_proc_ref = saved_ypr;
-  g_yield_proc_expr = saved_ype; g_yield_proc_expr_ref = saved_yper;
-  g_yield_slot_ty = saved_yslot;
-  g_block_brk_var = saved_bbv; g_yield_blk_brk_fallback = saved_yfbv;
-  g_block_brk_ebase = saved_bbe; g_yield_blk_brk_efallback = saved_yfbe;
   block_ret_home_leave(block, saved_brh);
-  g_block_brk_exc_base = saved_bbexc; g_brk_exc_base = saved_bexc;
-  g_block_brk_rescue_base = saved_bbres; g_brk_rescue_base = saved_bres;
-  g_brk_ser_var = saved_ser; g_brk_ensure_base = saved_ebase;
-  g_self = saved_self;
-  g_self_deref = saved_deref;
-  g_inline_recv_expr = saved_recv_expr; g_inline_recv_class = saved_recv_cls;
-  g_emitting_class_id = saved_emcls;
-  g_block_param_name = saved_bpn;
-  g_yield_block_fallback = saved_yfb;
   yield_target_pop(pushed_ytgt, saved_ytgt_cur);
-  g_block_nren = saved_bnren;
-  g_yield_block_fallback_nren = saved_yfbn;
-  g_block_owner_param_name = saved_bown;
-  g_yield_block_fallback_param_name = saved_yfbpn;
-  g_yield_proc_ref_fallback = saved_ypr_fb;
-  g_yield_slot_ty_fallback = saved_yslot_fb;
-  g_yield_proc_ref_fallback2 = saved_ypr_fb2;
-  g_yield_slot_ty_fallback2 = saved_yslot_fb2;
-  g_yield_self_fallback = saved_self_fb;
-  g_yield_self_fallback2 = saved_self_fb2; g_yield_self_deref_fallback2 = saved_deref_fb2;
-  g_yield_emitting_class_fallback2 = saved_emcls_fb2;
-  g_yield_self_deref_fallback = saved_deref_fb;
-  g_yield_emitting_class_fallback = saved_emcls_fb;
-  g_yield_lowered_fallback = saved_low_fb;
-  g_yield_lowered_blk_fallback = saved_lbnf;
+  g_cg.yield = sv_yield;
+  g_cg.self = sv_self;
+  g_cg.loop = sv_loop;
   g_current_scope_is_lowered = saved_low;
   g_lowered_blk_name = saved_lbn;
   view_bind_unpark(c, parked);
@@ -1521,7 +1372,6 @@ static void emit_block_arg_coerced_lv(Compiler *c, int node, LocalVar *lv, TyKin
 /* the yield being emitted in value position is wanted as an oint (set by
    the yield emitter, consumed by emit_block_invoke) */
 int g_yield_want_oint = 0;
-int g_ie_next_oint = 0;
 static void emit_block_arg_coerced(Compiler *c, int node, TyKind ot, Buf *b) {
   Repr ar = repr_of(c, node);
   TyKind at = ar.as_ty;
@@ -2767,57 +2617,29 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
      Set g_block_id to the fallback (the block active before the enclosing
      inline started) so that a nested `yield` inside the block chains to
      the outermost caller's block rather than going dead. */
-  int svb = g_block_id; g_block_id = g_yield_block_fallback;
-  /* The fallback has to move out one level with it. Leaving it pointing at
-     the block now being spliced makes that block its OWN fallback, so a yield
-     inside its body re-splices the same body -- forever, until the compiler
-     runs out of C stack. The globals record one fallback level, so once it
-     is consumed they have no outer block left to name: -1, not itself (the
-     yield-target entries refill it below when they record one).
-     Reached by a method that both yields and recurses through a block that
-     forwards the yield (`def walk; yield self; @kids.each { |k| k.walk { |x|
-     yield x } }; end`) -- valid Ruby that segfaulted the compiler. */
-  int svfb = g_yield_block_fallback; g_yield_block_fallback = -1;
+  CgEmitState sv_cg = g_cg;
+  int sv_ytgt_cur = g_ytgt_cur;
+  int svb = sv_cg.yield.block_id;
+  g_block_id = g_yield_block_fallback;
+  g_yield_block_fallback = -1;
   /* the body is block-definition-site code: emit it below the callee's
      rename entries, and pair the fallback block with ITS depth so a nested
      yield inside the body splices at the right level */
   BI_BLOCK_SIDE();
-  int sv_bnren = g_block_nren; g_block_nren = g_yield_block_fallback_nren;
+  g_block_nren = g_yield_block_fallback_nren;
   for (int q = 0; q < hcv_nidx; q++) hcv_alias_param(c, blk, hcv_idx[q]);
-  /* The block body about to be emitted is g_block_owner_param_name's own
-     code: a `<name>.call(...)` inside it, where <name> is THAT scope's own
-     &block parameter, must still expand as a yield there, so this splice
-     runs under that scope's own name -- not the current callee's
-     (g_block_param_name, which g_block_owner_param_name already holds the
-     right value FOR, having been tracked in lockstep with g_block_id/
-     g_block_nren the whole way down). Was unconditionally NULL, which read
-     as "no forwarded &block here" for a block that forwarded one two
-     splices out -- the caller's own name then had no rename entry either
-     (it is deliberately not a plain local, see codegen_util.c's
-     "virtual &block slot"), and the generated C read it unrenamed
-     (`'lv_b' undeclared`). General and pre-existing; found migrating
-     Enumerable#inject to Ruby (a literal block forwarding a method's own
-     `&block` by name through a second inlined yielding callee). */
-  const char *svbpn = g_block_param_name; g_block_param_name = g_block_owner_param_name;
-  const char *svbown = g_block_owner_param_name; g_block_owner_param_name = g_yield_block_fallback_param_name;
-  /* the block body executes in its DEFINITION site's break scope: a
-     top-level break targets the call that received the block, not whatever
-     loop/iterator surrounds this yield inside the method body */
-  const char *svser = g_brk_ser_var; g_brk_ser_var = g_block_brk_var;
-  int svebase = g_brk_ensure_base; g_brk_ensure_base = g_block_brk_ebase;
-  int svbexc = g_brk_exc_base; g_brk_exc_base = g_block_brk_exc_base;
-  int svbres = g_brk_rescue_base; g_brk_rescue_base = g_block_brk_rescue_base;
-  const char *svbbv = g_block_brk_var; g_block_brk_var = g_yield_blk_brk_fallback;
-  int svbbe = g_block_brk_ebase; g_block_brk_ebase = g_yield_blk_brk_efallback;
+  /* The block body about to be emitted is g_block_owner_param_name's own code */
+  g_block_param_name = g_block_owner_param_name;
+  g_block_owner_param_name = g_yield_block_fallback_param_name;
+  /* the block body executes in its DEFINITION site's break scope */
+  g_brk_ser_var = g_block_brk_var;
+  g_brk_ensure_base = g_block_brk_ebase;
+  g_brk_exc_base = g_block_brk_exc_base;
+  g_brk_rescue_base = g_block_brk_rescue_base;
+  g_block_brk_var = g_yield_blk_brk_fallback;
+  g_block_brk_ebase = g_yield_blk_brk_efallback;
   /* The block body lexically belongs to the REAL enclosing function: a
-     `return` inside it exits that method, not the inlined region -- so the
-     inline funnel (if one is active) is suspended in favor of the real
-     function's own return funnel. */
-  const char *sv_bl = g_method_pr_label, *sv_bv = g_method_pr_var;
-  TyKind sv_bt = g_ret_type;
-  int sv_bro = g_ret_oint;
-  int sv_bexc = g_method_pr_exc_depth, sv_brsc = g_method_pr_rescue_depth;
-  int sv_bens = g_method_pr_ensure_depth;
+     `return` inside it exits that method, not the inlined region. */
   g_method_pr_label = g_fn_pr_label; g_method_pr_var = g_fn_pr_var;
   /* (and the slot's form: an inline answering its oint set g_ret_oint) */
   g_ret_type = g_fn_ret_type; g_ret_oint = g_fn_ret_oint;
@@ -2831,14 +2653,7 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
       g_method_pr_label = h->label; g_method_pr_var = h->var; g_ret_type = h->rt; g_ret_oint = h->ro;
       g_method_pr_exc_depth = h->exc; g_method_pr_ensure_depth = h->ens; g_method_pr_rescue_depth = h->rsc;
     } }
-  /* likewise, the block body's `self` is the CALLER's (an ivar read inside
-     the block must not resolve against the inlined method's receiver) -- and
-     so is the block body's emitting-class, so an implicit-self *call* in the
-     block resolves against the caller's class, not the receiver's. */
-  const char *sv_bself = g_self, *sv_bderef = g_self_deref;
-  int sv_bemcls = g_emitting_class_id;
-  const char *sv_ysf = g_yield_self_fallback, *sv_ysdf = g_yield_self_deref_fallback;
-  int sv_yecf = g_yield_emitting_class_fallback;
+  /* likewise, the block body's `self` and emitting-class are the CALLER's */
   if (g_yield_self_fallback) {
     g_self = g_yield_self_fallback;
     g_self_deref = g_yield_self_deref_fallback;
@@ -2848,48 +2663,23 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
   g_yield_self_fallback = g_yield_self_fallback2;
   g_yield_self_deref_fallback = g_yield_self_deref_fallback2;
   g_yield_emitting_class_fallback = g_yield_emitting_class_fallback2;
-  /* ... and the caller's lowered context: a `yield` in this spliced caller
-     code binds the enclosing lowered method's proc, not this inline. */
-  int sv_blow = g_current_scope_is_lowered;
-  const char *sv_blbn = g_lowered_blk_name;
+  /* ... and the caller's lowered context & forwarded proc */
   g_current_scope_is_lowered = g_yield_lowered_fallback;
   g_lowered_blk_name = g_yield_lowered_blk_fallback;
-  const char *sv_bypr = g_yield_proc_ref; TyKind sv_byslot = g_yield_slot_ty;
-  const char *sv_yprf = g_yield_proc_ref_fallback; TyKind sv_yslotf = g_yield_slot_ty_fallback;
   g_yield_proc_ref = g_yield_proc_ref_fallback;
   g_yield_slot_ty = g_yield_slot_ty_fallback;
-  /* the forwarded proc one level out moves out with it, the same way self's
-     fallback2 does just above: without this, a THIRD nested splice (a block
-     forwarding a method's own `&block` by name, itself handed through a
-     second inlined yielding callee) found this slot already overwritten by
-     the second callee's own (irrelevant) proc-ref and fell back to an
-     unrenamed caller local (`'lv_b' undeclared`) -- general and pre-existing,
-     found migrating Enumerable#inject to Ruby. */
   g_yield_proc_ref_fallback = g_yield_proc_ref_fallback2;
   g_yield_slot_ty_fallback = g_yield_slot_ty_fallback2;
   /* The fallback level just consumed, refilled from the yield-target entries
-     when the block now current has one: its own lowered context, and its
-     target with the whole context that target runs under. Without an entry
-     it stays -1, as above. */
-  YieldTargetSave yts;
-  yield_target_save(&yts);
+     when the block now current has one */
   {
     int fe = (g_ytgt_cur >= 0 && g_ytgt[g_ytgt_cur].blk == svb) ? g_ytgt[g_ytgt_cur].up : -1;
     if (fe >= 0 && g_ytgt[fe].blk != g_block_id) fe = -1;
     g_ytgt_cur = fe;
     if (fe >= 0) yield_target_enter(fe);
   }
-  /* A `next` in a yielded block leaves the BLOCK with its value -- but this
-     body is spliced inline (no _proc_ function, no loop), so a bare
-     `continue` is invalid C. Only when the body owns a `next`, wrap the
-     splice in do{}while(0) and route the value through a temp via the
-     inline-each next-var machinery; blocks without `next` keep their exact
-     previous emission. */
+  /* A `next` in a yielded block leaves the BLOCK with its value */
   int nx_own = subtree_has_own_next(nt, bbody);
-  const char *sv_nx2 = g_ie_next_var; int sv_poly2 = g_ie_res_poly; TyKind sv_nty2 = g_ie_next_ty;
-  int sv_nxo2 = g_ie_next_oint;
-  int sv_lexc2 = g_loop_exc_base, sv_lexc2_rb = g_loop_rescue_base;
-  int sv_lens2 = g_loop_ensure_base;
   char nxbuf[32]; int nx_tmp = 0;
   int nx_carried = 0;   /* the splice ends in the `next` carrier, its value */
   int bn3 = 0; const int *bd3 = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn3) : NULL;
@@ -3295,31 +3085,13 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
   }
   if (rd_lbl) g_redo_depth--;
   if (nx_own) {
-    g_c_loop_depth--;
-    g_loop_exc_base = sv_lexc2; g_loop_rescue_base = sv_lexc2_rb;
-    g_loop_ensure_base = sv_lens2;
     if (as_expr) { nx_carried = g_ie_next_var != NULL; buf_printf(b, "} while(0); %s; ", nx_carried ? nxbuf : "(void)0"); }
     else { emit_indent(b, indent); buf_puts(b, "} while(0);\n"); }
-    g_ie_next_var = sv_nx2; g_ie_res_poly = sv_poly2; g_ie_next_ty = sv_nty2; g_ie_next_oint = sv_nxo2;
   }
-  g_self = sv_bself; g_self_deref = sv_bderef;
-  g_yield_self_fallback = sv_ysf; g_yield_self_deref_fallback = sv_ysdf; g_yield_emitting_class_fallback = sv_yecf;
-  g_emitting_class_id = sv_bemcls;
-  g_current_scope_is_lowered = sv_blow;
-  g_lowered_blk_name = sv_blbn;
-  g_yield_proc_ref = sv_bypr; g_yield_slot_ty = sv_byslot;
-  g_yield_proc_ref_fallback = sv_yprf; g_yield_slot_ty_fallback = sv_yslotf;
-  g_method_pr_label = sv_bl; g_method_pr_var = sv_bv; g_ret_type = sv_bt; g_ret_oint = sv_bro;
-  g_method_pr_exc_depth = sv_bexc; g_method_pr_rescue_depth = sv_brsc;
-  g_method_pr_ensure_depth = sv_bens;
-  g_brk_ser_var = svser; g_brk_ensure_base = svebase; g_brk_exc_base = svbexc; g_brk_rescue_base = svbres;
-  g_block_brk_var = svbbv; g_block_brk_ebase = svbbe;
-  g_block_nren = sv_bnren;
+  g_cg = sv_cg;
+  g_ytgt_cur = sv_ytgt_cur;
   BI_METHOD_SIDE();
-  yield_target_restore(&yts);
   hcv_alias_drop(hcv_amark);
-  g_block_id = svb; g_yield_block_fallback = svfb; g_block_param_name = svbpn;
-  g_block_owner_param_name = svbown;
   if (as_expr) {
     /* `{ return e }`: the block exits the enclosing function, so the
        statement-expr's tail is unreachable -- but C still needs a value
@@ -4136,7 +3908,6 @@ int g_loop_uncounted = 0, g_poll_loop_nest = 0;
    frame holds) after the join, though the call was taken almost never:
    a counter carried from one pass to the next went to the stack and came
    straight back. Either place is a point between two statements. */
-int g_loop_sig_latch = 0;
 void emit_loop_latch_poll(Buf *b, const char *end) {
   if (g_loop_sig_latch)
     buf_printf(b, "%s%s%s;%s%s", hc_iter_poll_mark(g_poll_loop_nest, 0), sig_poll_stmt(), hc_mark(),
@@ -4187,38 +3958,23 @@ void emit_loop_body(Compiler *c, int body, Buf *b, int indent) {
   /* break/next inside this body exit THIS C loop: record the live
      begin/rescue frame depth at loop entry so their emission can pop the
      frames opened inside the body (mirrors emit_return's accounting). */
-  int sv_lexc = g_loop_exc_base, sv_lexc_rb = g_loop_rescue_base;
+  CgLoopState sv_loop = g_cg.loop;
   g_loop_exc_base = g_exc_frame_depth; g_loop_rescue_base = g_rescue_save_depth;
-  int sv_lens = g_loop_ensure_base;
   g_loop_ensure_base = g_ensure_depth;
   g_c_loop_depth++;
   /* A `next <v>` in this body leaves THIS loop's iteration, so the value slot
-     an enclosing collecting block opened (g_ie_next_var, a `then` / `map` /
-     inject body's destination) is not its target: left set, the inner next
-     assigned the outer block's slot before its continue, which built only
-     when the two kinds agreed and was then right by accident, the tail
-     overwriting it (#4748). The slot's kind goes with it. g_ie_res_poly
-     stays: the while-as-value emitter sets it for its own `break` value, which
-     the break emitter reads inside this body. */
-  const char *sv_nxv = g_ie_next_var; TyKind sv_nxt = g_ie_next_ty;
+     an enclosing collecting block opened (g_ie_next_var) is not its target.
+     g_ie_res_poly stays: the while-as-value emitter sets it for its `break`. */
   g_ie_next_var = NULL; g_ie_next_ty = TY_UNKNOWN;
   int lbl = subtree_has_own_redo(c->nt, body) ? redo_label_push(body) : 0;
   int has_redo = lbl != 0;
   /* a block body's label goes after its setup, where emit_stmts puts it */
   if (has_redo && block_of_body(c, body) >= 0) g_redo_pending = lbl;
   else if (has_redo) { emit_indent(b, indent); buf_printf(b, "_redo_%d: ;\n", lbl); }
-  /* Safepoint poll at the loop back-edge: a threaded program's worker checks
-     here whether a GC stop-the-world wants it to park, so a long-running loop
-     cannot starve the collector. SP_SAFEPOINT_POLL() (sp_sched.h) is a relaxed
-     atomic load of sp_safepoint_flag under SP_THREADS -- the collector writes
-     the flag from another thread -- and a plain load otherwise. Emitted only
-     when the program uses threads; a non-threaded program is byte-identical.
-     At N=1 the flag is never set -- a predicted-not-taken load. */
   /* A loop whose condition already polls (hc_loop_polls_in_cond) takes them
      there instead: see emit_while. */
   int polls_here = !g_loop_polls_in_cond;
   g_loop_polls_in_cond = 0;
-  int sv_latch = g_loop_sig_latch;
   g_loop_sig_latch = polls_here && emit_loop_polls(c, body, b, indent, poll_uncounted, poll_nest, 1);
   /* a dispatch's builtin arm reads its RECEIVER as no object of the
      program's (g_poly_builtin_arm); the block's own calls are not that
@@ -4227,13 +3983,9 @@ void emit_loop_body(Compiler *c, int body, Buf *b, int indent) {
   emit_stmts(c, body, b, indent);
   if (sv_arm >= 0) view_pop(c, sv_arm);
   if (g_loop_sig_latch) { emit_indent(b, indent); emit_loop_latch_poll(b, "\n"); }
-  g_loop_sig_latch = sv_latch;
   if (has_redo) g_redo_depth--;
   g_poll_loop_nest--;
-  g_c_loop_depth--;
-  g_ie_next_var = sv_nxv; g_ie_next_ty = sv_nxt;
-  g_loop_exc_base = sv_lexc; g_loop_rescue_base = sv_lexc_rb;
-  g_loop_ensure_base = sv_lens;
+  g_cg.loop = sv_loop;
 }
 
 /* `recv.tap { |x| body }` / `recv.then { |x| body }` (alias yield_self) in
@@ -4898,19 +4650,14 @@ static void iter_bind_hash_oval(Compiler *c, LocalVar *pv, const char *src, Buf 
 static void emit_filter_body(Compiler *c, int body, int tnv, int tk, int is_rej, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
-  const char *sv_nx = g_ie_next_var; int sv_poly = g_ie_res_poly; TyKind sv_nty = g_ie_next_ty;
-  int sv_lexc = g_loop_exc_base, sv_lexc_rb = g_loop_rescue_base, sv_lens = g_loop_ensure_base;
+  CgLoopState sv_loop = g_cg.loop;
   char nxbuf[32]; snprintf(nxbuf, sizeof nxbuf, "_t%d", tnv);
   g_ie_next_var = nxbuf; g_ie_res_poly = 1; g_ie_next_ty = TY_UNKNOWN;
   g_loop_exc_base = g_exc_frame_depth; g_loop_rescue_base = g_rescue_save_depth; g_loop_ensure_base = g_ensure_depth;
   g_c_loop_depth++;
   /* The loop may be the builtin arm of a poly dispatch, beside a class's
      own reject!, which reads its receiver as no object of the program's
-     (g_poly_builtin_arm). The block's own calls are not that receiver's:
-     under the reading, `v.zero?` on a poly value took the builtin for a
-     program class's instance in the block, and where the call's slot was
-     a box the C did not build. Drop it for the step, as the step helpers
-     do (step_arm_begin). */
+     (g_poly_builtin_arm). Drop it for the step, as the step helpers do. */
   int arm = step_arm_begin();
   /* the step's setup: locals fresh, and a redo's label after them */
   if (block_of_body(c, body) >= 0) emit_block_locals_reset(c, block_of_body(c, body), b, indent + 1);
@@ -4932,9 +4679,7 @@ static void emit_filter_body(Compiler *c, int body, int tnv, int tk, int is_rej,
   }
   step_arm_end(c, arm);
   if (rd_lbl) g_redo_depth--;
-  g_c_loop_depth--;
-  g_loop_exc_base = sv_lexc; g_loop_rescue_base = sv_lexc_rb; g_loop_ensure_base = sv_lens;
-  g_ie_next_var = sv_nx; g_ie_res_poly = sv_poly; g_ie_next_ty = sv_nty;
+  g_cg.loop = sv_loop;
 }
 
 /* The in-place filter loop of select! / filter! / reject! / keep_if /

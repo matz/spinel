@@ -473,23 +473,242 @@ void one_elem_bind_slot(LocalVar *lv, TyKind bt);
    classes it marks: a caller that has already tested the receiver's cls_id
    (emit_boxed_class_aref) keeps the switch to the classes that test admits. */
 extern const unsigned char *g_poly_new_only;
-extern int g_block_nren;
-extern int g_yield_block_fallback_nren;
-/* Paired 1:1 with g_block_nren / g_yield_block_fallback_nren: the &block
-   parameter name of the SCOPE THAT OWNS the block g_block_id (resp.
-   g_yield_block_fallback) currently names, so that when that block's body is
-   finally spliced (emit_block_invoke), `<that scope's own &block>.call(...)`
-   inside it still resolves -- g_block_param_name itself names the CURRENT
-   callee's own &block instead (see codegen_util.c), which is a different
-   scope once a block is spliced through more than one inlined callee. */
-extern const char *g_block_owner_param_name;
-extern const char *g_yield_block_fallback_param_name;
+/* A set of local names (borrowed pointers into the node table). */
+typedef struct { const char **v; int n, cap; } NameSet;
+
+/* Structured emission state, grouped by lifetime/scope so function bodies,
+   inlined yield splices, loops, and EMIT_COLLECT_UNIT recovery save/restore
+   a whole sub-struct instead of dozens of loose globals. */
+typedef struct {
+  const char *var;
+  int         poly;
+  TyKind      ty;
+  int         oint;
+} CgResultState;
+
+typedef struct {
+  int         exc_base;
+  int         rescue_base;
+  int         ensure_base;
+  int         c_depth;
+  int         sig_latch;
+  const char *next_var;
+  TyKind      next_ty;
+  int         next_oint;
+  int         res_poly;
+  const char *break_var;
+  const char *brk_ser_var;
+  int         brk_ensure_base;
+  int         brk_exc_base;
+  int         brk_rescue_base;
+  int         brk_skip_id;
+} CgLoopState;
+
+typedef struct {
+  int         block_id;
+  int         block_nren;
+  const char *block_param_name;
+  const char *block_owner_param_name;
+  int         fallback;
+  int         fallback_nren;
+  const char *fallback_param_name;
+  const char *block_brk_var;
+  const char *blk_brk_fallback;
+  int         block_brk_ebase;
+  int         blk_brk_efallback;
+  int         block_brk_exc_base;
+  int         block_brk_rescue_base;
+  const char *self_fallback;
+  const char *self_deref_fallback;
+  int         emitting_class_fallback;
+  const char *self_fallback2;
+  const char *self_deref_fallback2;
+  int         emitting_class_fallback2;
+  int         lowered_fallback;
+  const char *lowered_blk_fallback;
+  const char *proc_ref;
+  int         proc_expr;
+  const char *proc_expr_ref;
+  TyKind      slot_ty;
+  const char *proc_ref_fallback;
+  TyKind      slot_ty_fallback;
+  const char *proc_ref_fallback2;
+  TyKind      slot_ty_fallback2;
+} CgYieldState;
+
+typedef struct {
+  const char *self;
+  const char *self_deref;
+  int         emitting_class_id;
+  int         class_body_id;
+  int         ie_class_id;
+  int         ie_rself_on;
+  int         ie_discard_value;
+  int         ie_nil_ivars;
+  const char *dm_subst_name;
+  int         dm_subst_node;
+  const char *inline_recv_expr;
+  int         inline_recv_class;
+  const char *ctor_self;
+  const char *ctor_self_deref;
+} CgSelfState;
+
+typedef struct {
+  TyKind        ret_type;
+  int           ret_oint;
+  int           ret_seeded;
+  int           c_ret_void;
+  int           in_proc_body;
+  int           fiber_body;
+  int           proc_body_kind;
+  const char   *proc_brk_home;
+  const char   *proc_return_home;
+  int           proc_toplevel_return;
+  int           proc_lost_yield_scope;
+  int           current_scope_is_lowered;
+  const char   *lowered_blk_name;
+  const char   *yielder_name;
+  CgResultState res;
+  const char   *method_pr_label;
+  const char   *method_pr_var;
+  int           method_pr_exc_depth;
+  int           method_pr_rescue_depth;
+  int           method_pr_ensure_depth;
+  const char   *fn_pr_label;
+  const char   *fn_pr_var;
+  TyKind        fn_ret_type;
+  int           fn_ret_oint;
+  const char   *cap_struct;
+  NameSet      *cap_names;
+  int           exc_frame_depth;
+  int           rescue_save_depth;
+  int           ensure_depth;
+  int           redo_depth;
+  const char   *rescue_cls;
+  const char   *rescue_msg;
+  const char   *retry_label;
+  const char   *hoist_len_var;
+  const char   *hoist_len_recv;
+  const char   *iow_recv_ref;
+  const char   *iow_key_ref;
+} CgFnState;
+
+typedef struct {
+  CgFnState    fn;
+  CgSelfState  self;
+  CgLoopState  loop;
+  CgYieldState yield;
+} CgEmitState;
+
+extern CgEmitState g_cg;
+
+#define g_loop_exc_base                    (g_cg.loop.exc_base)
+#define g_loop_rescue_base                 (g_cg.loop.rescue_base)
+#define g_loop_ensure_base                 (g_cg.loop.ensure_base)
+#define g_c_loop_depth                     (g_cg.loop.c_depth)
+#define g_loop_sig_latch                   (g_cg.loop.sig_latch)
+#define g_ie_next_var                      (g_cg.loop.next_var)
+#define g_ie_next_ty                       (g_cg.loop.next_ty)
+#define g_ie_next_oint                     (g_cg.loop.next_oint)
+#define g_ie_res_poly                      (g_cg.loop.res_poly)
+#define g_loop_break_var                   (g_cg.loop.break_var)
+#define g_brk_ser_var                      (g_cg.loop.brk_ser_var)
+#define g_brk_ensure_base                  (g_cg.loop.brk_ensure_base)
+#define g_brk_exc_base                     (g_cg.loop.brk_exc_base)
+#define g_brk_rescue_base                  (g_cg.loop.brk_rescue_base)
+#define g_brk_skip_id                      (g_cg.loop.brk_skip_id)
+
+#define g_block_id                         (g_cg.yield.block_id)
+#define g_block_nren                       (g_cg.yield.block_nren)
+#define g_block_param_name                 (g_cg.yield.block_param_name)
+#define g_block_owner_param_name           (g_cg.yield.block_owner_param_name)
+#define g_yield_block_fallback             (g_cg.yield.fallback)
+#define g_yield_block_fallback_nren        (g_cg.yield.fallback_nren)
+#define g_yield_block_fallback_param_name  (g_cg.yield.fallback_param_name)
+#define g_block_brk_var                    (g_cg.yield.block_brk_var)
+#define g_yield_blk_brk_fallback           (g_cg.yield.blk_brk_fallback)
+#define g_block_brk_ebase                  (g_cg.yield.block_brk_ebase)
+#define g_yield_blk_brk_efallback          (g_cg.yield.blk_brk_efallback)
+#define g_block_brk_exc_base               (g_cg.yield.block_brk_exc_base)
+#define g_block_brk_rescue_base            (g_cg.yield.block_brk_rescue_base)
+#define g_yield_self_fallback              (g_cg.yield.self_fallback)
+#define g_yield_self_deref_fallback        (g_cg.yield.self_deref_fallback)
+#define g_yield_emitting_class_fallback    (g_cg.yield.emitting_class_fallback)
+#define g_yield_self_fallback2             (g_cg.yield.self_fallback2)
+#define g_yield_self_deref_fallback2       (g_cg.yield.self_deref_fallback2)
+#define g_yield_emitting_class_fallback2   (g_cg.yield.emitting_class_fallback2)
+#define g_yield_lowered_fallback           (g_cg.yield.lowered_fallback)
+#define g_yield_lowered_blk_fallback       (g_cg.yield.lowered_blk_fallback)
+#define g_yield_proc_ref                   (g_cg.yield.proc_ref)
+#define g_yield_proc_expr                  (g_cg.yield.proc_expr)
+#define g_yield_proc_expr_ref              (g_cg.yield.proc_expr_ref)
+#define g_yield_slot_ty                    (g_cg.yield.slot_ty)
+#define g_yield_proc_ref_fallback          (g_cg.yield.proc_ref_fallback)
+#define g_yield_slot_ty_fallback           (g_cg.yield.slot_ty_fallback)
+#define g_yield_proc_ref_fallback2         (g_cg.yield.proc_ref_fallback2)
+#define g_yield_slot_ty_fallback2          (g_cg.yield.slot_ty_fallback2)
+
+#define g_self                             (g_cg.self.self)
+#define g_self_deref                       (g_cg.self.self_deref)
+#define g_emitting_class_id                (g_cg.self.emitting_class_id)
+#define g_class_body_id                    (g_cg.self.class_body_id)
+#define g_ie_class_id                      (g_cg.self.ie_class_id)
+#define g_ie_rself_on                      (g_cg.self.ie_rself_on)
+#define g_ie_discard_value                 (g_cg.self.ie_discard_value)
+#define g_ie_nil_ivars                     (g_cg.self.ie_nil_ivars)
+#define g_dm_subst_name                    (g_cg.self.dm_subst_name)
+#define g_dm_subst_node                    (g_cg.self.dm_subst_node)
+#define g_inline_recv_expr                 (g_cg.self.inline_recv_expr)
+#define g_inline_recv_class                (g_cg.self.inline_recv_class)
+#define g_ctor_self                        (g_cg.self.ctor_self)
+#define g_ctor_self_deref                  (g_cg.self.ctor_self_deref)
+
+#define g_ret_type                         (g_cg.fn.ret_type)
+#define g_ret_oint                         (g_cg.fn.ret_oint)
+#define g_ret_seeded                       (g_cg.fn.ret_seeded)
+#define g_c_ret_void                       (g_cg.fn.c_ret_void)
+#define g_in_proc_body                     (g_cg.fn.in_proc_body)
+#define g_fiber_body                       (g_cg.fn.fiber_body)
+#define g_proc_body_kind                   (g_cg.fn.proc_body_kind)
+#define g_proc_brk_home                    (g_cg.fn.proc_brk_home)
+#define g_proc_return_home                 (g_cg.fn.proc_return_home)
+#define g_proc_toplevel_return             (g_cg.fn.proc_toplevel_return)
+#define g_proc_lost_yield_scope            (g_cg.fn.proc_lost_yield_scope)
+#define g_current_scope_is_lowered         (g_cg.fn.current_scope_is_lowered)
+#define g_lowered_blk_name                 (g_cg.fn.lowered_blk_name)
+#define g_yielder_name                     (g_cg.fn.yielder_name)
+#define g_result_var                       (g_cg.fn.res.var)
+#define g_result_poly                      (g_cg.fn.res.poly)
+#define g_result_ty                        (g_cg.fn.res.ty)
+#define g_result_oint                      (g_cg.fn.res.oint)
+#define g_method_pr_label                  (g_cg.fn.method_pr_label)
+#define g_method_pr_var                    (g_cg.fn.method_pr_var)
+#define g_method_pr_exc_depth              (g_cg.fn.method_pr_exc_depth)
+#define g_method_pr_rescue_depth           (g_cg.fn.method_pr_rescue_depth)
+#define g_method_pr_ensure_depth           (g_cg.fn.method_pr_ensure_depth)
+#define g_fn_pr_label                      (g_cg.fn.fn_pr_label)
+#define g_fn_pr_var                        (g_cg.fn.fn_pr_var)
+#define g_fn_ret_type                      (g_cg.fn.fn_ret_type)
+#define g_fn_ret_oint                      (g_cg.fn.fn_ret_oint)
+#define g_cap_struct                       (g_cg.fn.cap_struct)
+#define g_cap_names                        (g_cg.fn.cap_names)
+#define g_exc_frame_depth                  (g_cg.fn.exc_frame_depth)
+#define g_rescue_save_depth                (g_cg.fn.rescue_save_depth)
+#define g_ensure_depth                     (g_cg.fn.ensure_depth)
+#define g_redo_depth                       (g_cg.fn.redo_depth)
+#define g_rescue_cls                       (g_cg.fn.rescue_cls)
+#define g_rescue_msg                       (g_cg.fn.rescue_msg)
+#define g_retry_label                      (g_cg.fn.retry_label)
+#define g_hoist_len_var                    (g_cg.fn.hoist_len_var)
+#define g_hoist_len_recv                   (g_cg.fn.hoist_len_recv)
+#define g_iow_recv_ref                     (g_cg.fn.iow_recv_ref)
+#define g_iow_key_ref                      (g_cg.fn.iow_key_ref)
+
 extern int  g_nren;
 /* hide the renames from base up and put them back (codegen_util.c) */
 typedef struct { int base, top; RenCopy k; } RenHide;
 void ren_hide(RenHide *h, int base);
 void ren_unhide(RenHide *h);
-extern int  g_block_id;
 int builtin_method_known(const char *cls, const char *m);
 int builtin_cmethod_known(const char *cls, const char *name);
 int builtin_super_cmethod_known(const char *cls, const char *name);
@@ -718,7 +937,6 @@ int iter_recv_bind_once(Compiler *c, int node);
 /* When a yielding method is inlined, g_yield_block_fallback holds the block
    that was active in the CALLER's context so nested `yield`s inside the
    passed block can chain back to the outermost caller's block. */
-extern int  g_yield_block_fallback;
 int yield_block_out(int k);   /* codegen_iter.c */
 int yield_target_push(int block, int saved_block, const char *owner, int nren,
                       const char *brk, int brk_ebase);   /* codegen_iter.c */
@@ -736,51 +954,32 @@ BlockRetHome block_ret_home_enter(int block, int saved_block);
    callee's, and puts the caller's back for the call-site code it emits in
    between: an argument's `yield` is the caller's. */
 typedef struct {
-  int block_id, block_nren, ytgt_cur;
-  const char *block_param_name, *block_owner_param_name;
-  int yfb, yfb_nren; const char *yfb_owner;
-  const char *blk_brk_fb; int blk_brk_efb;
-  const char *self_fb, *self_deref_fb; int emcls_fb;
-  const char *self_fb2, *self_deref_fb2; int emcls_fb2;
-  int lowered; const char *lowered_blk;
-  int lowered_fb; const char *lowered_blk_fb;
-  const char *ypr, *ypr_expr_ref; int ypr_expr; TyKind yslot;
-  const char *ypr_fb, *ypr_fb2; TyKind yslot_fb, yslot_fb2;
-  const char *brk_var, *ser_var; int brk_ebase, brk_exc_base, brk_rescue_base;
+  CgYieldState yield;
+  int ytgt_cur;
+  int lowered;
+  const char *lowered_blk;
+  const char *ser_var;
 } InlineBlockCtx;
 void inline_block_ctx_save(InlineBlockCtx *s);
 void inline_block_ctx_restore(const InlineBlockCtx *s);
 void inline_block_brk_bind(int forwarded);
 
 void block_ret_home_leave(int block, BlockRetHome old);
-extern const char *g_yield_self_fallback;        /* see codegen_util.c */
-extern const char *g_yield_self_fallback2;
-extern const char *g_yield_self_deref_fallback2;
-extern int g_yield_emitting_class_fallback2;
-extern const char *g_yield_self_deref_fallback;
-extern int g_yield_emitting_class_fallback;
 /* Name of the `&block` parameter of the method currently being inlined, so
    `<blk>.call(args)` inside it expands the active block like `yield args`. */
-extern const char *g_block_param_name;
-extern const char *g_yielder_name;
 /* Result temp for a do{}while(0)-wrapped instance_exec splice; a top-level
    `next <v>` captures into it before continuing out. NULL otherwise. */
-extern const char *g_ie_next_var;
 /* The C type of the slot g_ie_next_var names, when it is a container kind: an
    empty `[]` / `{}` handed to `next` has no kind of its own and would be built
    at its own default, which the destination then reads as the wrong struct
    (#3978). TY_UNKNOWN when unknown or not a container. */
-extern TyKind g_ie_next_ty;
 typedef struct EmitUnitState EmitUnitState;
 EmitUnitState *emit_state_snapshot(Compiler *c);
 void emit_state_release(Compiler *c, EmitUnitState *s, int rollback);
 extern TyKind g_bv_dest_ty;
-extern int g_c_loop_depth;   /* C-loop nesting inside the current fn body */
-extern int g_in_proc_body;   /* emitting a _proc_N function body */
 /* The yielding method, spliced into its caller with a block, whose literal
    block this proc body is (-1 for none): a `yield` of that method in here
    cannot reach the caller's block. */
-extern int g_proc_lost_yield_scope;
 void refuse_yield_lost_block(Compiler *c, int id);
 /* Entering the body of a proc made from a literal block of scope `bs`, with
    `outer_block` the block the enclosing emission splices for its yields:
@@ -788,53 +987,37 @@ void refuse_yield_lost_block(Compiler *c, int id);
 int proc_lost_yield_enter(Compiler *c, int outer_block, Scope *bs);
 /* Set while the wrapped splice's result temp is poly, so a value-carrying
    break/next boxes a scalar value to match. */
-extern int g_ie_res_poly;
 /* The C expression for `self` (a pointer). Overridden while inlining an
    instance method at a call site (where there is no real `self` param). */
-extern const char *g_self;
-extern const char *g_self_deref;
-extern const char *g_inline_recv_expr;
 void emit_into_pre_line(Compiler *c, void (*fn)(Compiler *, int, Buf *), int node);
-extern int g_inline_recv_class;
 /* When emitting class/module body statements, the class index (-1 outside). */
-extern int g_class_body_id;
 int emit_self_class_body(Compiler *c, int id);
 /* Class id of the scope currently being emitted (-1 if none). Used to resolve
    implicit self calls in included-module methods to the including class. */
-extern int g_emitting_class_id;
 int self_scope_runs_only_inherited(Compiler *c, int e);
 extern int g_scopes_settled;   /* analysis done: scope_is_shadowed caches (codegen_util.c) */
 /* While emitting a compile-time-unrolled define_method body: the loop-var
    name to substitute and the literal node to emit in its place (-1 = none). */
-extern const char *g_dm_subst_name;
-extern int g_dm_subst_node;
 int substituted_local_node(const NodeTable *nt, int node);
 /* When inside an instance_eval block, the class id of the receiver (-1 outside).
    Used so InstanceVariableReadNode/WriteNode use g_self->iv_X instead of civ_Toplevel_X. */
-extern int g_ie_class_id;
-extern int g_ie_rself_on;
 /* Set while emitting an instance_eval/exec splice in statement position: the
    block's value is discarded, so the last statement emits as a statement
    (not coerced to an expression, which would fail for e.g. a trailing puts). */
-extern int g_ie_discard_value;
 /* an instance_eval/exec body run on a receiver without ivars: they read nil
    (the call id + 1, 0 when off) */
-extern int g_ie_nil_ivars;
 /* Does an ivar read run on that non-object arm, so it is nil? Not the
    read of a nested block run on a receiver of its own class (ie_class_of),
    which reads that object's slot. */
 int ie_nil_ivar_read(Compiler *c, int node);
 /* While emitting a rescue handler: the C var names holding the caught
    exception's class/message, so a bare `raise` can re-raise. */
-extern const char *g_rescue_cls, *g_rescue_msg;
 /* When inside a rescue handler that can `retry`, holds the goto label for the
    retry target (just before `sp_exc_top++`). NULL otherwise. */
-extern const char *g_retry_label;
 /* Redo label stack: each enclosing loop that contains a `redo` pushes a fresh
    C label id; a RedoNode emits `goto _redo_<top>` to re-run the current
    iteration without re-testing the guard or advancing the iterator. */
 extern int g_redo_stack[64];
-extern int g_redo_depth;
 /* A redo label the next emit_stmts of a block body places after the body's
    setup (its locals' reset and block_param_rebind_len's statements); 0 when
    none is pending. */
@@ -848,38 +1031,20 @@ int block_of_body(Compiler *c, int body);
 int block_param_rebind_len(const NodeTable *nt, int body);
 
 /* When set inside a loop-as-expression, BreakNode assigns its value here. */
-extern const char *g_loop_break_var;
 /* Valued-break-from-block state (see codegen_util.c). */
-extern const char *g_brk_ser_var;
-extern int g_brk_ensure_base;
-extern const char *g_block_brk_var;
-extern const char *g_yield_blk_brk_fallback;
-extern int g_block_brk_ebase;
-extern int g_yield_blk_brk_efallback;
-extern int g_proc_body_kind;
-extern const char *g_proc_brk_home;
-extern int g_brk_skip_id;
 /* A block mutator reached through a boxed Array (emit_face_arm): the
    receiver node, the temp holding the box, and whether the emitter ran the
    loop on the box itself (emit_array_filter_loop), so nothing is written
    back from the poly copy. */
 extern int g_face_live_recv, g_face_live_box, g_face_live_used;
-extern const char *g_hoist_len_var;
-extern const char *g_hoist_len_recv;
 /* When set, tail positions assign to this var instead of `return`ing
    (used to give a begin/rescue a value). */
-extern const char *g_result_var;
 /* When g_result_var is set, whether that result slot is poly (so a scalar
    tail value must be boxed into it). */
-extern int g_result_poly;
-extern TyKind g_result_ty;
 /* Non-lambda proc `return`: a method owning a proc-return frame routes every
    `return` to a single exit (g_method_pr_label) that pops the frame, storing
    the value in g_method_pr_var; a returning proc's body longjmps to the home
    frame named by g_proc_return_home (a C expr reading the proc's capture). */
-extern const char *g_method_pr_label;
-extern const char *g_method_pr_var;
-extern const char *g_proc_return_home;
 int cmethod_takes_self_cls(Compiler *c, const Scope *s);
 /* self, boxed, in method scope s of class s->class_id: a builtin's reopening holds it as the builtin's own value */
 void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b);
@@ -899,8 +1064,6 @@ int ctor_needs_self_defaults_argv(Compiler *c, int initm, const int *argv, int a
 void emit_ctor_alloc_init_argv(Compiler *c, int cid, int initm, const int *argv, int argc, int argsNode,
                                const char *rtid, Buf *b);
 void emit_super_class_new(Compiler *c, int id, Buf *b); /* super in `self.new` */
-extern const char *g_ctor_self;
-extern const char *g_ctor_self_deref;
 extern const char *g_arm_self;
 extern const Scope *g_arm_scope;
 extern int g_arm_depth;
@@ -914,50 +1077,16 @@ typedef struct { const Scope *scope; int nren, cls, depth; const char *self, *de
 InlDflt inl_dflt_enter(const Scope *m, int nren, const char *self, const char *deref, int cls);
 void inl_dflt_leave(InlDflt saved);
 extern int g_expr_depth;
-extern int g_proc_toplevel_return;
-extern int g_exc_frame_depth;      /* live begin/rescue setjmp frames (see codegen_util.c) */
-extern int g_method_pr_exc_depth;
-extern int g_method_pr_rescue_depth;  /* g_rescue_save_depth there */
-extern int g_method_pr_ensure_depth;  /* g_ensure_depth at the return-funnel target (see codegen_util.c) */
-extern int g_loop_exc_base;
-extern int g_loop_rescue_base;
-extern int g_loop_ensure_base;  /* g_ensure_depth at the innermost C-loop entry:
-   a `next` crossing ensure regions opened INSIDE the loop defers through them
-   (runs their bodies) before the C continue */
-extern int g_brk_exc_base;
-extern int g_block_brk_exc_base;
-extern int g_brk_rescue_base;
-extern int g_block_brk_rescue_base;
-/* Return type of the method currently being emitted, so a tail/return value
-   can be boxed when the method returns poly but the value is concrete. */
-extern TyKind g_ret_type;
-extern int g_c_ret_void;   /* the C function returns void (a fiber body) */
 /* emitting a required file's top level (emit_file_tops): a return there ends the file's load, and main's exit,
    with the `_sp_main_rc` main's body declares, is not in reach */
 extern int g_in_file_top;
-extern int g_fiber_body;   /* that fiber body's statements, or -1 */
-extern const char *g_fn_pr_label;   /* real function's return funnel (see codegen_util.c) */
-extern const char *g_fn_pr_var;
-extern TyKind g_fn_ret_type;
-extern int g_fn_ret_oint;
 const char *proc_ret_slot(void);
 /* Set while emitting a self-recursive yield method (is_lowered_yield=1).
    Persists into inner proc literal bodies so { yield } forwards the block
    param (g_lowered_blk_name, or the synthetic __yblk__). */
-extern int g_current_scope_is_lowered;
-extern int g_ret_seeded;
-extern const char *g_lowered_blk_name;
 extern int g_yblk_celled;
-extern int g_yield_lowered_fallback;
 /* the enclosing inline's forwarded proc block (g_yield_proc_ref) and its
    slot type, parked for the spliced caller block the same way */
-extern const char *g_yield_proc_ref_fallback;
-extern TyKind g_yield_slot_ty_fallback;
-extern const char *g_yield_lowered_blk_fallback;
-extern const char *g_yield_proc_ref;
-extern int g_yield_proc_expr;
-extern const char *g_yield_proc_expr_ref;
-extern TyKind g_yield_slot_ty;
 /* the forwarded proc one level further out still, the same pairing
    g_yield_self_fallback2 keeps for self: a literal block (B) handed to an
    inlined callee (M1) that itself hands B on into a second inlined callee
@@ -965,8 +1094,6 @@ extern TyKind g_yield_slot_ty;
    given, if M1 forwards ITS block by name via `.call`) to survive M2's own
    entry, which otherwise overwrites g_yield_proc_ref_fallback with M1's
    (irrelevant) value before B's body is ever spliced. */
-extern const char *g_yield_proc_ref_fallback2;
-extern TyKind g_yield_slot_ty_fallback2;
 
 /* When set (--line-map / --debug), emit `#line N "file"` directives
    at statement boundaries so a C compile error is reported against the
@@ -1004,7 +1131,6 @@ typedef struct { int lid; int has_retval; int exc_base; TyKind retv_ty; int resc
                  int pr_track; const char *pr_label;
                  int oret; const char *oret_label, *oret_var; TyKind oret_ty; int oret_exc, oret_ens, oret_rsc; } EnsureCtx;
 extern EnsureCtx g_ensure_stack[MAX_ENSURE_DEPTH];
-extern int       g_ensure_depth;
 void emit_redo_region_open(Buf *b, int label, int indent);
 void emit_redo_region_close(Buf *b, const EnsureCtx *region, int indent);
 
@@ -1014,7 +1140,6 @@ void emit_redo_region_close(Buf *b, const EnsureCtx *region, int indent);
    pop their sp_exc_handling entries (sp_rescue_sp). */
 typedef struct { int exc_base; } RescueSave;
 extern RescueSave g_rescue_save_stack[MAX_ENSURE_DEPTH];
-extern int        g_rescue_save_depth;
 /* Emit the pop that leaves the exception frames above pop_base AND pops the
    sp_rescue_sp handler for each rescue body crossed. Replaces the bare
    `sp_exc_top -= N;` emission at every non-local-exit site. When guard != NULL
@@ -1084,12 +1209,9 @@ extern int g_re_count, g_re_cap;
 
 
 /* A set of local names (borrowed pointers into the node table). */
-typedef struct { const char **v; int n, cap; } NameSet;
 /* While emitting a capturing proc's body: the cap struct's C type name and the
    set of captured names, so a read/write of a captured var routes to the cell
    held in `_cap` instead of a (non-existent) local. NULL outside such a body. */
-extern const char *g_cap_struct;
-extern NameSet *g_cap_names;
 /* set when the program registers an at_exit hook; main()'s tail then calls
    sp_at_exit_run(), which runs them in reverse registration order (the
    runtime calls the same helper on the exit / abort / uncaught-raise paths). */
@@ -1194,7 +1316,6 @@ static inline int poll_in_pure(Compiler *c, int n) {
 extern int g_loop_uncounted, g_poll_loop_nest;
 /* the loop being emitted polls for a delivered signal at its latch: the end
    of its body, and each jump to its next pass (next, redo) */
-extern int g_loop_sig_latch;
 void emit_loop_latch_poll(Buf *b, const char *end);
 extern int g_uses_ensure;   /* the program holds an ensure clause: only then is an exception ever in flight (sp_inflight_cause) */
 extern int g_has_user_cmp;
@@ -3514,8 +3635,6 @@ int emit_index_opw_hoist(Compiler *c, int id, Buf *pre, int indent);
 void emit_index_opw_unhoist(void);
 void emit_index_opw_value_into(const char *tmp);
 int emit_index_opw_value_taken(void);
-extern const char *g_iow_recv_ref;
-extern const char *g_iow_key_ref;
 
 /* ---- nil out of band: sp_oint / sp_ofloat (codegen_util.c) ----
    No bit pattern of an sp_int or an sp_float means nil. A nullable Integer
@@ -3626,7 +3745,6 @@ extern int g_oint_read;
 /* the yield in value position wants its oint (codegen_iter.c); the `next`
    slot of the block being spliced is an oint */
 extern int g_yield_want_oint;
-extern int g_ie_next_oint;
 /* A slot of kind t known to hold nil, read where a value of that kind is
    wanted: the kind's nil for the kinds that have one (NULL, a boxed nil),
    and for an Integer or Float, whose plain scalar has no nil, the TypeError
@@ -3634,8 +3752,6 @@ extern int g_ie_next_oint;
 void emit_slot_nil_read(Compiler *c, TyKind t, Buf *b);
 /* the method being emitted answers an oint (set beside g_ret_type); the
    result slot a tail fills does (beside g_result_ty) */
-extern int g_ret_oint;
-extern int g_result_oint;
 /* a conditional's result slot holds its nil (node_is_oint of it): its C
    type and dead value */
 int cond_res_oint(Compiler *c, int id, TyKind res);

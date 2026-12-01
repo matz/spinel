@@ -1245,7 +1245,6 @@ void unit_file_key(const NodeTable *nt, int node, char *out, size_t sz) {
 Buf g_ren_from[MAX_RENAME];
 Buf g_ren_to[MAX_RENAME];
 int  g_nren = 0;
-int  g_block_id = -1;
 
 /* Push the entry renaming `from` to the formatted name; returns that name. */
 const char *ren_push(const char *from, const char *to_fmt, ...) {
@@ -1538,16 +1537,45 @@ int sp_yield_site_type(const Compiler *c, int id, TyKind *out) {
   *out = bt;
   return 1;
 }
-int  g_yield_block_fallback = -1;
+
+CgEmitState g_cg = {
+  .fn = {
+    .ret_type = TY_UNKNOWN,
+    .fiber_body = -1,
+    .proc_lost_yield_scope = -1,
+    .res = { .ty = TY_UNKNOWN },
+    .fn_ret_type = TY_UNKNOWN,
+  },
+  .self = {
+    .self = "self",
+    .self_deref = "->",
+    .emitting_class_id = -1,
+    .class_body_id = -1,
+    .ie_class_id = -1,
+    .dm_subst_node = -1,
+    .inline_recv_class = -1,
+  },
+  .loop = {
+    .next_ty = TY_UNKNOWN,
+    .brk_skip_id = -1,
+  },
+  .yield = {
+    .block_id = -1,
+    .fallback = -1,
+    .emitting_class_fallback = -1,
+    .emitting_class_fallback2 = -1,
+    .proc_expr = -1,
+    .slot_ty = TY_UNKNOWN,
+    .slot_ty_fallback = TY_UNKNOWN,
+    .slot_ty_fallback2 = TY_UNKNOWN,
+  },
+};
+
 /* rename-table depth at g_block_id's DEFINITION site: the spliced block body
    and its param names resolve against the entries below this mark only; the
    enclosing inline's renames above it must not capture same-named block
    locals (#3281). Paired with g_block_id / g_yield_block_fallback. */
-int  g_block_nren = 0;
-int  g_yield_block_fallback_nren = 0;
 /* see codegen_internal.h */
-const char *g_block_owner_param_name = NULL;
-const char *g_yield_block_fallback_param_name = NULL;
 /* The (g_self, g_self_deref) that were active when the current g_block_id
    was captured -- i.e. the caller context of the innermost yield-method
    inline. A block spliced at a `yield` is caller code: emit_block_invoke
@@ -1555,7 +1583,6 @@ const char *g_yield_block_fallback_param_name = NULL;
    (`@map.vertices[...]` inside a block passed to an inlined method must
    read the CALLER's @map). Maintained by the inliners exactly like
    g_yield_block_fallback. */
-const char *g_yield_self_fallback = NULL;
 /* The same three for the block one level further out (g_yield_block_fallback):
    when a spliced block's own `yield` chains to that block, its body runs
    under THIS self, not the spliced block's. Recorded at every inline from
@@ -1564,31 +1591,16 @@ const char *g_yield_self_fallback = NULL;
    through a forwarding method into an inlined callee resolved its bare
    calls against the intermediate receiver's class: `r.cnt { |i| big?(i) }`
    with `def cnt(&) = @items.count(&)` folded `big?` to NoMethodError. */
-const char *g_yield_self_fallback2 = NULL;
-const char *g_yield_self_deref_fallback2 = NULL;
-int g_yield_emitting_class_fallback2 = -1;
-const char *g_yield_self_deref_fallback = NULL;
 /* Companion to g_yield_self_fallback: the CALLER's emitting-class, so a
    block body spliced into an inlined callee resolves its implicit-self
    calls against the caller's class (the block is caller code). */
-int g_yield_emitting_class_fallback = -1;
-const char *g_block_param_name = NULL;
 /* Inside an Enumerator.new { |y| ... } generator body, the name of the yielder
    block param. A `y << v` / `y.yield(v)` on it lowers to a Fiber.yield. */
-const char *g_yielder_name = NULL;
-const char *g_self = "self";
 /* Member-access operator for `self`: "->" when self is a pointer (the usual
    heap object), "." when emitting a value-type method body (self is a value). */
-const char *g_self_deref = "->";
 /* When set, emit_inline_call_x binds self from this pre-hoisted expression
    instead of re-emitting the receiver node -- used by the poly-receiver block
    dispatch to bind self to a per-arm cast of the boxed receiver (#2448). */
-const char *g_inline_recv_expr = NULL;
-int g_inline_recv_class = -1;
-int g_class_body_id = -1;
-int g_emitting_class_id = -1;
-const char *g_dm_subst_name = NULL;
-int g_dm_subst_node = -1;
 
 int substituted_local_node(const NodeTable *nt, int node) {
   if (!g_dm_subst_name || g_dm_subst_node < 0 || nt_kind(nt, node) != NK_LocalVariableReadNode)
@@ -1596,9 +1608,6 @@ int substituted_local_node(const NodeTable *nt, int node) {
   const char *name = nt_str(nt, node, "name");
   return name && sp_streq(name, g_dm_subst_name) ? g_dm_subst_node : -1;
 }
-int g_ie_class_id = -1;
-int g_ie_discard_value = 0;
-int g_ie_nil_ivars = 0;
 
 int emit_self_class_body(Compiler *c, int id) {
   if (g_class_body_id < 0 || g_ie_class_id >= 0 || g_ie_nil_ivars || g_ie_rself_on) return -1;
@@ -1607,10 +1616,7 @@ int emit_self_class_body(Compiler *c, int id) {
 int ie_nil_ivar_read(Compiler *c, int node) {
   return g_ie_nil_ivars && ie_class_of(c, node) < 0;
 }
-const char *g_rescue_cls = NULL, *g_rescue_msg = NULL;
-const char *g_retry_label = NULL;
 int g_redo_stack[64];
-int g_redo_depth = 0;
 int g_redo_pending = 0;
 int g_redo_owner[64];
 /* What stands open where each label is placed: frames, ensure regions, rescue clauses. */
@@ -1659,17 +1665,12 @@ void emit_redo_region_close(Buf *b, const EnsureCtx *region, int indent) {
   emit_redo_transfer(b);
   buf_puts(b, " }\n");
 }
-const char *g_loop_break_var = NULL;
 /* When a direct instance_exec/eval splice is wrapped in a do{}while(0), this
    holds the C result temp so a top-level `next <v>` captures its value before
    continuing out of the splice (mirrors g_loop_break_var for `break`). */
-const char *g_ie_next_var = NULL;
 /* C-loop nesting depth within the current function body: `next` emits a plain
    `continue` only when inside a C loop; at depth 0 inside a proc function it
    is the proc's own return (Ruby block semantics), not a loop control. */
-int g_c_loop_depth = 0;
-int g_in_proc_body = 0;
-int g_proc_lost_yield_scope = -1;
 /* A `yield` of a method spliced into a caller that gave it a block, met in a
    block of that method that became a proc of its own: the caller's block is
    not in that function, so the emitted raise would answer LocalJumpError
@@ -1692,7 +1693,6 @@ int proc_lost_yield_enter(Compiler *c, int outer_block, Scope *bs) {
 }
 /* Set while emitting an instance_exec/eval splice whose result temp is poly:
    a `break <v>` / `next <v>` carrying a scalar value must box it to match. */
-int g_ie_res_poly = 0;
 /* Set while emitting a block body wrapped in a valued-break setjmp scope:
    the C lvalue holding the enclosing scope's SERIAL, so a top-level
    `break <v>` lowers to sp_brk_throw(<serial>, v) rather than a C `break`.
@@ -1700,51 +1700,34 @@ int g_ie_res_poly = 0;
    emission context (method/proc/fiber body, instance_exec splice) whose own
    `break` must not target this scope. Non-lambda procs capture its value at
    creation as their break home. */
-const char *g_brk_ser_var = NULL;
 /* g_ensure_depth at the enclosing wrapper: a break at the SAME depth has no
    intervening ensure bodies and delivers by same-function `goto` (register-
    safe: a longjmp would roll back register-allocated locals mutated since
    the setjmp -- the known hazard of the catch/throw machinery); a deeper
    break longjmps via sp_brk_throw so the ensures run. */
-int g_brk_ensure_base = 0;
 /* The break-scope serial var bound to the CURRENT block (g_block_id): saved
    at the call site when a yielding method is inlined, re-installed while the
    block body is spliced at a yield site -- so a `break` in the block targets
    the call that received it even when the yield sits inside the method's own
    loops or nested iterators. Paired with g_yield_block_fallback the same way
    g_block_id is. */
-const char *g_block_brk_var = NULL;
-const char *g_yield_blk_brk_fallback = NULL;
-int g_block_brk_ebase = 0;
-int g_yield_blk_brk_efallback = 0;
 /* Proc-literal body context: 1 = lambda (break returns from the lambda),
    2 = non-lambda proc with a break (targets its captured home scope). */
-int g_proc_body_kind = 0;
 /* C expression for the non-lambda proc's captured break-home serial. */
-const char *g_proc_brk_home = NULL;
 /* The CallNode id currently being emitted as the inner (unwrapped) call of its
    own break wrapper, so the wrapper is not re-entered recursively. */
-int g_brk_skip_id = -1;
 int g_face_live_recv = -1, g_face_live_box = 0, g_face_live_used = 0;
-const char *g_result_var = NULL;
-int g_result_poly = 0;
 /* The TyKind of the slot g_result_var names, so a tail value can be checked
    against it (a diverging call may carry an unrelated C type). */
-TyKind g_result_ty = TY_UNKNOWN;
 /* Non-lambda proc `return` support. While emitting a method that owns a
    proc-return frame, g_method_pr_label / g_method_pr_var name the single-exit
    goto label and the value var, so an explicit `return` funnels there (popping
    the frame once) instead of returning directly. While emitting a returning
    proc's body, g_proc_return_home is the C expression for the home frame index
    (read from the proc capture), so `return` longjmps to the home method. */
-const char *g_method_pr_label = NULL;
-const char *g_method_pr_var = NULL;
-const char *g_proc_return_home = NULL;
 /* While a constructor's omitted defaults are emitted: the C text of the object
    being built, so a default that reads self (`def initialize(n = config_val)`)
    resolves against the new instance rather than the caller's self. */
-const char *g_ctor_self = NULL;
-const char *g_ctor_self_deref = NULL;
 /* While a dispatch arm binds its method's arguments: the receiver, cast to the
    arm's class, that method's scope, and the expression depth of the arm's call.
    A default the arm itself omits reads self (`def m(x, y = @extra)`) against
@@ -1778,7 +1761,6 @@ void inl_dflt_leave(InlDflt sv) {
 }
 /* Emitting the body of a non-lambda proc created at top level: a `return`
    there is a TOP-LEVEL return, which ends the script (#3663). */
-int g_proc_toplevel_return = 0;
 /* Number of live setjmp exception frames (begin/rescue) enclosing the
    current emission point. A `return` from inside a try body must pop them
    (sp_exc_top -= N) before leaving -- a stale frame's jmp_buf points into
@@ -1786,51 +1768,31 @@ int g_proc_toplevel_return = 0;
    SoundManager#[] early returns corrupted the stack this way).
    g_method_pr_exc_depth snapshots the depth at the return-funnel target so
    funnel gotos pop only the frames they actually exit. */
-int g_exc_frame_depth = 0;
-int g_loop_exc_base = 0;        /* frame depth at the innermost C-loop entry */
-int g_loop_rescue_base = 0;     /* rescue bodies open at that entry (g_rescue_save_depth) */
-int g_loop_ensure_base = 0;     /* ensure depth at the innermost C-loop entry */
-int g_brk_exc_base = 0;         /* frame depth at the valued-break wrapper */
-int g_block_brk_exc_base = 0;   /* ... for yield-block re-entry (mirrors g_block_brk_ebase) */
-int g_brk_rescue_base = 0;      /* rescue bodies open at the valued-break wrapper */
-int g_block_brk_rescue_base = 0;
-int g_method_pr_exc_depth = 0;
-int g_method_pr_rescue_depth = 0;
 /* ... and the ENSURE depth at that target. A `return` inside a yielding
    method's body inlined under a caller's begin..ensure was routed through
    the caller's frame (the frame route fired on any open ensure), which made
    the CALLER return: a Logger#add early-out spliced under Dir.mktmpdir's
    ensure ended the whole program silently. The funnel wins unless an ensure
    opened INSIDE the spliced body since the label was installed. */
-int g_method_pr_ensure_depth = 0;
 /* Loop-invariant string-length hoisting: while a loop whose receiver string is
    not mutated in its body is being emitted, g_hoist_len_recv holds that
    receiver's AST local name and g_hoist_len_var the C temp caching its length;
    a matching `s.length`/`s.size` then emits the temp instead of strlen. */
-const char *g_hoist_len_var = NULL;
-const char *g_hoist_len_recv = NULL;
-TyKind g_ret_type = TY_UNKNOWN;
 /* The C function being emitted returns void, whatever g_ret_type says the
    Ruby body's value type is. A fiber/thread body is that case: it is
    `static void _fiber_body_N(sp_Fiber *)` and publishes its value through
    _fb->yielded_value, while g_ret_type is TY_POLY so the body's own
    expressions type. `return <value>` emitted into it is a C constraint
    violation, and GCC 14 rejects it. */
-int g_c_ret_void = 0;
 int g_in_file_top = 0;
 /* The body of the Fiber.new / Thread.new / Enumerator.new block whose C
    function is being emitted, or -1. A `next` this body owns leaves that
    function (emit_next_leaving_body). */
-int g_fiber_body = -1;
 /* Mirror of the REAL enclosing function's return funnel: yield-method inlining
    overrides g_method_pr_label/-_var/g_ret_type with a per-inline funnel, and a
    spliced block body (which lexically belongs to the real function, so its
    `return` exits that method) restores from these. Set wherever a fresh
    function context installs (or clears) its funnel. */
-const char *g_fn_pr_label = NULL;
-const char *g_fn_pr_var = NULL;
-TyKind g_fn_ret_type = TY_UNKNOWN;
-int g_fn_ret_oint = 0;   /* g_ret_oint of the real function, beside g_fn_ret_type */
 /* The slot the proc body being emitted answers through, or NULL when the C
    function being emitted is not a value-carrying proc's (a method, a fiber
    body, a proc whose value is nil). An exit that leaves the proc writes
@@ -1841,13 +1803,10 @@ int g_fn_ret_oint = 0;   /* g_ret_oint of the real function, beside g_fn_ret_typ
 const char *proc_ret_slot(void) {
   return g_in_proc_body && !g_c_ret_void && g_fn_ret_type == TY_POLY ? "_sp_proc_poly_ret" : NULL;
 }
-int g_current_scope_is_lowered = 0;
 /* the scope being emitted has an --rbs-seeded return type (#3412) */
-int g_ret_seeded = 0;
 /* The block-param name of the lowered method currently being emitted (its
    declared &block name, or "__yblk__" when the lowering synthesized one);
    NULL outside a lowered-method emission. Read by emit_yblk_ref. */
-const char *g_lowered_blk_name = NULL;
 /* Set while emitting a lifted Thread/Fiber body that reaches the lowered
    method's block: the block lives in a cell the frame carries. */
 int g_yblk_celled = 0;
@@ -1856,34 +1815,22 @@ int g_yblk_celled = 0;
    lowered pair for the callee body and parks it here; emit_block_invoke
    restores it around spliced CALLER code (whose yields do belong to the
    lowered method) -- the same discipline as g_yield_self_fallback. */
-int g_yield_lowered_fallback = 0;
-const char *g_yield_proc_ref_fallback = NULL;
-TyKind g_yield_slot_ty_fallback = TY_UNKNOWN;
-const char *g_yield_lowered_blk_fallback = NULL;
 /* When a yielding method is inlined and its block is a forwarded REAL proc
    (the caller nil-checks its &block, so the block can't be an inlined literal),
    this holds the C expression for that proc; the inlined `yield` calls it via
    sp_proc_call instead of splicing a block body. NULL otherwise. */
-const char *g_yield_proc_ref = NULL;
 /* The block argument's value behind g_yield_proc_ref, when the inline that
    set it could name one (`run(s, &method(:m))`, `run(s, &pr)`), and the ref
    it was named for: a yield checks the pair still matches before it trusts
    the node, since the ref is swapped in more places than this is. -1 when
    unknown. */
-int g_yield_proc_expr = -1;
-const char *g_yield_proc_expr_ref = NULL;
 /* The inlined call's return-slot type while g_yield_proc_ref is set: sp_proc_call
    yields poly, but the slot may be concrete (the analyzer typed this forwarding
    context), so a value-position yield unboxes its result to this. */
-TyKind g_yield_slot_ty = TY_UNKNOWN;
 /* One level further out still, paired with g_yield_self_fallback2: see
    codegen_internal.h. */
-const char *g_yield_proc_ref_fallback2 = NULL;
-TyKind g_yield_slot_ty_fallback2 = TY_UNKNOWN;
 EnsureCtx g_ensure_stack[MAX_ENSURE_DEPTH];
-int       g_ensure_depth = 0;
 RescueSave g_rescue_save_stack[MAX_ENSURE_DEPTH];
-int        g_rescue_save_depth = 0;
 
 /* rescue bodies crossed by an exit to frame-depth pop_base: those entered at or
    deeper than pop_base (their exc_base >= pop_base). */
@@ -2167,8 +2114,6 @@ void nameset_add(NameSet *s, const char *nm) {
   if (s->n >= s->cap) { s->cap = s->cap ? s->cap * 2 : 8; s->v = realloc(s->v, sizeof(char *) * (size_t)s->cap); }
   s->v[s->n++] = nm;
 }
-const char *g_cap_struct = NULL;
-NameSet *g_cap_names = NULL;
 int g_needs_at_exit = 0;
 int g_needs_class_machinery = 0;
 int g_has_user_global_marks = 0;
@@ -2250,7 +2195,6 @@ int g_uses_ensure = 0;       /* an ensure clause: the landings that give sp_infl
 int g_has_user_cmp = 0;
 int g_has_user_binop = 0;
 int g_has_user_aset = 0;
-TyKind g_ie_next_ty = TY_UNKNOWN;
 int g_has_user_coerce = 0;
 int g_has_user_to_io = 0;
 int g_gen_obj_hashkey = 0;
@@ -8963,7 +8907,6 @@ int g_want_oint = 0;
 
 /* the method being emitted answers an sp_oint / sp_ofloat (method_ret_is_oint
    of its scope; set beside g_ret_type) */
-int g_ret_oint = 0;
 
 /* Value v stored into a field of type t takes its nil along (an oint form,
    a boxed value, a nil); otherwise it is a plain value that clears the bit */
@@ -9100,7 +9043,6 @@ const char *res_zero(Compiler *c, TyKind res, int res_o) {
 }
 /* the result slot a tail statement fills answers an oint (beside
    g_result_ty / g_result_var) */
-int g_result_oint = 0;
 
 /* `@x ||= v` / `&&=` at write node `id` (ivar type t, slot text ref): the
    field's nil bit or the oint static decides the test and keeps the bit */

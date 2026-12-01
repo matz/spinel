@@ -949,10 +949,18 @@ int desugar_owned_require_loads(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_LoadNode, id) {
     mtab_push_in(c, id);
     const char *m = nt_str(nt, id, "method");
-    Scope *sc = id < c->node_cap ? comp_scope_of(c, id) : NULL;
-    if (!m || !sc || sc->def_node < 0 || sc->class_id < 0 || nt_int(nt, id, "kernel_recv", 0)) continue;
-    if (sc->is_cmethod ? call_target(c, id, sc->class_id, m, CT_CMETHOD, NULL) < 0
-                       : !call_answers(c, id, sc->class_id, m, 0, NULL)) continue;
+    if (!m || nt_int(nt, id, "kernel_recv", 0)) continue;
+    int iec = ie_block_self_class_of(c, id);
+    if (iec >= 0) {
+      if (!call_answers(c, id, iec, m, 0, NULL)) continue;
+    } else if (ie_rebound_node(c, id)) {
+      continue;
+    } else {
+      Scope *sc = id < c->node_cap ? comp_scope_of(c, id) : NULL;
+      if (!sc || sc->def_node < 0 || sc->class_id < 0) continue;
+      if (sc->is_cmethod ? call_target(c, id, sc->class_id, m, CT_CMETHOD, NULL) < 0
+                         : !call_answers(c, id, sc->class_id, m, 0, NULL)) continue;
+    }
     ids = sp_xrealloc(ids, sizeof(int) * (size_t)(n + 1)); ids[n++] = id;
   }
   mtab_pop(c, mt_pass);

@@ -13756,7 +13756,8 @@ void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b) {
          cast to the ancestor's struct type. (For a direct definition
          sinit_def == cid and this is unchanged.) */
       if (!si->yields) {
-        buf_printf(b, "  sp_%s_initialize(", c->classes[sinit_def].c_name);
+        if (si->version_n) buf_printf(b, "  %s(", mc_method(c, si));
+        else buf_printf(b, "  sp_%s_initialize(", c->classes[sinit_def].c_name);
         if (sinit_def != cid) buf_printf(b, "(sp_%s *)", c->classes[sinit_def].c_name);
         buf_puts(b, "self");
         for (int i = 0; i < si->nparams; i++) buf_printf(b, ", lv_%s", si->pnames[i]);
@@ -13839,7 +13840,8 @@ void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b) {
                  class_ruby_name(c, cid));
     }
     else if (init >= 0 && c->scopes[init].reachable && !c->scopes[init].yields) {
-      buf_printf(b, "  sp_%s_initialize(&self", c->classes[initcls].c_name);
+      if (c->scopes[init].version_n) buf_printf(b, "  %s(&self", mc_method(c, &c->scopes[init]));
+      else buf_printf(b, "  sp_%s_initialize(&self", c->classes[initcls].c_name);
       Scope *s = &c->scopes[init];
       for (int i = 0; i < s->nparams; i++) buf_printf(b, ", lv_%s", s->pnames[i]);
       if (init_has_blk) buf_printf(b, ", lv_%s", s->blk_param);
@@ -13964,7 +13966,10 @@ void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b) {
                           "give the definitions the same parameters with no defaults, or load the files in one order");
     /* (a version entry, where the record leaves the initialize the class
        ends with to the run: cplan_hook_target) */
-    if (c->scopes[init].entry) buf_printf(b, "  %s(", mc_method(c, &c->scopes[init]));
+    /* (a version spelling, where the class's own initialize stands beside
+       the copies its mixins gave it in a program whose load record marks
+       the name replaced: the def keeps its number, mc_version_name) */
+    if (c->scopes[init].entry || c->scopes[init].version_n) buf_printf(b, "  %s(", mc_method(c, &c->scopes[init]));
     else buf_printf(b, "  sp_%s_initialize(", c->classes[initcls].c_name);
     if (initcls != cid) buf_printf(b, "(sp_%s *)", c->classes[initcls].c_name);
     buf_puts(b, "self");

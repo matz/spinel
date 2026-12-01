@@ -2677,52 +2677,7 @@ static const struct { const char *cls; const char *m; int a; } sp_builtin_arity_
 #undef BAM
 #undef BAS
 #undef BAC
-/* Every (class, name) the facts carry, the instance-count rows (BAS: the
-   Enumerable names an Array answers, among them) included: an Array
-   subclass instance answers each Array name as its Array (#7449). */
-#define BAI(c,m,...) {c,m},
-#define BAM(c,m,a) {c,m},
-#define BAS(c,m,...) {c,m},
-#define BAC(...)
-static const struct { const char *cls; const char *m; } sp_builtin_names_tbl[] = {
-#include "builtin_arity.inc"
-  {NULL, NULL}
-};
-#undef BAI
-#undef BAM
-#undef BAS
-#undef BAC
-/* O(1) hash tables over sp_builtin_names_tbl and sp_builtin_arity_tbl,
-   built once on first lookup. */
-static int *bi_names_ht = NULL;
-static unsigned bi_names_mask = 0;
-static SpStrSet bi_mname_set, bi_below_set;
-static int bi_names_ready = 0;
-
-static void bi_names_init(void) {
-  if (bi_names_ready) return;
-  size_t n = 0;
-  while (sp_builtin_names_tbl[n].cls) n++;
-  size_t cap = 16; while (cap < n * 4) cap <<= 1;
-  bi_names_ht = sp_xmalloc(cap * sizeof(int));
-  memset(bi_names_ht, -1, cap * sizeof(int));
-  bi_names_mask = (unsigned)(cap - 1);
-  for (size_t i = 0; i < n; i++) {
-    const char *k = sp_builtin_names_tbl[i].cls, *m = sp_builtin_names_tbl[i].m;
-    unsigned h = (sp_strhash(k) ^ (sp_strhash(m) * 2654435761u)) & bi_names_mask;
-    while (bi_names_ht[h] >= 0) {
-      int j = bi_names_ht[h];
-      if (sp_streq(sp_builtin_names_tbl[j].cls, k) && sp_streq(sp_builtin_names_tbl[j].m, m)) break;
-      h = (h + 1) & bi_names_mask;
-    }
-    if (bi_names_ht[h] < 0) bi_names_ht[h] = (int)i;
-    sp_strset_add_ref(&bi_mname_set, m, (int)cap);
-    if (!sp_streq(k, "Object") && !sp_streq(k, "Kernel") && !sp_streq(k, "BasicObject"))
-      sp_strset_add_ref(&bi_below_set, m, (int)cap);
-  }
-  bi_names_ready = 1;
-}
-
+/* O(1) hash tables over sp_builtin_arity_tbl, built once on first lookup. */
 static int *bi_arity_ht = NULL;
 static unsigned bi_arity_mask = 0;
 static const char **bi_amname_ht = NULL;
@@ -2763,27 +2718,6 @@ static void bi_arity_init(void) {
   bi_arity_ready = 1;
 }
 
-int builtin_instance_method_known(const char *cls, const char *m) {
-  if (!cls || !m) return 0;
-  if (!bi_names_ready) bi_names_init();
-  unsigned h = (sp_strhash(cls) ^ (sp_strhash(m) * 2654435761u)) & bi_names_mask;
-  for (int i; (i = bi_names_ht[h]) >= 0; h = (h + 1) & bi_names_mask)
-    if (sp_streq(sp_builtin_names_tbl[i].cls, cls) && sp_streq(sp_builtin_names_tbl[i].m, m)) return 1;
-  return 0;
-}
-/* Does any builtin class have an instance method of this name? */
-int builtin_instance_name_known(const char *m) {
-  if (!m) return 0;
-  if (!bi_names_ready) bi_names_init();
-  return sp_strset_has(&bi_mname_set, m);
-}
-/* does a builtin class below Object (Integer, String, Array, ...) answer m?
-   A lookup reaches its method before a top-level def, which is Object's */
-int builtin_name_below_object(const char *m) {
-  if (!m) return 0;
-  if (!bi_names_ready) bi_names_init();
-  return sp_strset_has(&bi_below_set, m);
-}
 /* Exported probes for the analyze-side method() desugar (#2752): whether the
    builtin table knows (cls, m), and whether m is universal Object surface. */
 int builtin_method_known(const char *cls, const char *m);
@@ -22185,65 +22119,6 @@ sp_builtin_cmeth_arity_spec_tbl[] = {
 #undef BALC
 #undef BALK
 #undef BAP
-/* Method#parameters of the builtins, by the class or module that defines
-   each (BAP: CRuby's instance_method(m).parameters) */
-#define BAI(...)
-#define BAM(...)
-#define BAS(...)
-#define BAC(...)
-#define BAK(...)
-#define BAL(...)
-#define BALC(...)
-#define BALK(...)
-#define BAP(c,m,p,cside) {c,m,p,cside},
-static const struct { const char *owner, *m, *params; int cside; } sp_builtin_params_tbl[] = {
-#include "builtin_arity.inc"
-  {NULL, NULL, NULL, 0}
-};
-#undef BAI
-#undef BAM
-#undef BAS
-#undef BAC
-#undef BAK
-#undef BAL
-#undef BALC
-#undef BALK
-#undef BAP
-/* The parameters CRuby lists for owner's instance method m, as
-   sp_BoundMethod.params carries them ("kind[:name]" entries separated by
-   spaces); NULL where the facts have none. *in_c (when given) is set to
-   whether CRuby writes the method in C. */
-const char *builtin_method_params(const char *owner, const char *m, int *in_c) {
-  for (int i = 0; owner && m && sp_builtin_params_tbl[i].owner; i++)
-    if (sp_streq(sp_builtin_params_tbl[i].owner, owner) && sp_streq(sp_builtin_params_tbl[i].m, m)) {
-      if (in_c) *in_c = sp_builtin_params_tbl[i].cside;
-      return sp_builtin_params_tbl[i].params;
-    }
-  return NULL;
-}
-/* See builtin_names.h: a "key" or "keyrest" entry among the parameters; a method the facts do not list takes none known. */
-int builtin_method_takes_keywords(const char *owner, const char *m) {
-  const char *ps = builtin_method_params(owner, m, NULL);
-  for (const char *e = ps; e && *e; e = strchr(e, ' ') ? strchr(e, ' ') + 1 : NULL)
-    if (!strncmp(e, "key", 3)) return 1;   /* (key:name, keyrest:name) */
-  return 0;
-}
-/* See builtin_names.h. */
-int builtin_method_hands_keywords(const char *owner, const char *m) {
-  return builtin_method_takes_keywords(owner, m) || is_send_family(m);
-}
-/* See builtin_names.h. */
-int builtin_method_plain_params(const char *owner, const char *m, int *req, int *rest) {
-  const char *ps = builtin_method_params(owner, m, NULL);
-  if (!ps) return 0;
-  *req = *rest = 0;
-  for (const char *e = ps; *e; e = strchr(e, ' ') ? strchr(e, ' ') + 1 : "") {
-    if (!strncmp(e, "req", 3) && (e[3] == ' ' || e[3] == ':' || !e[3])) ++*req;
-    else if (!strncmp(e, "rest", 4) && (e[4] == ' ' || e[4] == ':' || !e[4]) && !*rest) *rest = 1;
-    else return 0;
-  }
-  return 1;
-}
 /* Does any builtin class or module have a class method `m` (Integer.sqrt)? */
 static int builtin_cmethod_name_known(const char *m) {
   for (int i = 0; m && sp_builtin_cmeth_arity_spec_tbl[i].cls; i++)

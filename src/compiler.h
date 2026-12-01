@@ -3058,16 +3058,16 @@ int        comp_const_path_on_math(Compiler *c, int par_id);   /* a path's paren
 TyKind     builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, const char *nm);   /* analyze_infer.c: Float::INFINITY, Process::WNOHANG; TY_UNKNOWN for none */
 int        comp_chain_core_answers(Compiler *c, int cid, const char *name);   /* a builtin module the class or a superclass includes has the name ahead of Object */
 int        comp_enum_behind(Compiler *c, int cid);    /* Enumerable's methods behind the class: Enumerable, or an Array, Struct or native ancestor */
-int        core_method_vis(const char *cls, const char *m, int inherit, const char **owner);   /* codegen_call_class.c */
-void       core_own_methods_each(const char *cls, size_t cl, void (*f)(void *, const char *, int), void *ud);   /* codegen_call_class.c */
-const char *core_class_ancestors(const char *cls);   /* codegen_call_class.c */
-const char *core_ancestor_step(const char *p, size_t *len);   /* codegen_call_class.c */
-int        core_ancestry_contains(const char *ancestors, const char *name);   /* codegen_call_class.c */
-int        core_vis_of_bit(int bit);   /* codegen_call_class.c: SP_VIS_* of a core_method_vis bit */
+int        core_method_vis(const char *cls, const char *m, int inherit, const char **owner);   /* builtin_names.c */
+void       core_own_methods_each(const char *cls, size_t cl, void (*f)(void *, const char *, int), void *ud);   /* builtin_names.c */
+const char *core_class_ancestors(const char *cls);   /* builtin_names.c */
+const char *core_ancestor_step(const char *p, size_t *len);   /* builtin_names.c */
+int        core_ancestry_contains(const char *ancestors, const char *name);   /* builtin_names.c */
+int        core_vis_of_bit(int bit);   /* builtin_names.c: SP_VIS_* of a core_method_vis bit */
 int        core_bit_of_vis(int vis);   /* ...and the bit of an SP_VIS_* */
-int        core_method_undefined(const char *cls, const char *m);
+int        core_method_undefined(const char *cls, const char *m);   /* builtin_names.c: does core class cls undefine an ancestor's m itself (Complex#round)? */
 int        builtin_ancestor_def_ran(Compiler *c, int id, int k, const char *qm);   /* codegen_call_class.c */
-int        builtin_ancestor_accessor(Compiler *c, int k, const char *qm);   /* codegen_call_class.c */   /* does core class cls undefine an ancestor's m itself (Complex#round)? codegen_call_class.c */
+int        builtin_ancestor_accessor(Compiler *c, int k, const char *qm);   /* codegen_call_class.c */
 int        comp_is_writer(ClassInfo *ci, const char *name);
 int        comp_any_class_accessor(Compiler *c, const char *name);   /* any class declares a reader or writer of the name */
 int        name_is_plain_setter(const char *name);

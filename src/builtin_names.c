@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "types.h"
+#include "sp_strtab.h"
 #include "builtin_names.h"
 #include "analyze_internal.h"
 #include "../lib/sp_kernel_private.h"
@@ -3066,6 +3067,122 @@ static const struct { const char *cls, *m; } self_fact_rows[] = {
 #undef BALC
 #undef BALK
 #undef BAP
+
+/* O(1) hash tables over self_fact_rows (every (class, name) pair in
+   builtin_arity.inc: BAI, BAM, BAS), built once on first lookup. */
+static int *bi_names_ht = NULL;
+static unsigned bi_names_mask = 0;
+static SpStrSet bi_mname_set, bi_below_set;
+static int bi_names_ready = 0;
+
+static void bi_names_init(void) {
+  if (bi_names_ready) return;
+  size_t n = sizeof self_fact_rows / sizeof self_fact_rows[0];
+  size_t cap = 16; while (cap < n * 4) cap <<= 1;
+  bi_names_ht = sp_xmalloc(cap * sizeof(int));
+  memset(bi_names_ht, -1, cap * sizeof(int));
+  bi_names_mask = (unsigned)(cap - 1);
+  for (size_t i = 0; i < n; i++) {
+    const char *k = self_fact_rows[i].cls, *m = self_fact_rows[i].m;
+    unsigned h = (sp_strhash(k) ^ (sp_strhash(m) * 2654435761u)) & bi_names_mask;
+    while (bi_names_ht[h] >= 0) {
+      int j = bi_names_ht[h];
+      if (sp_streq(self_fact_rows[j].cls, k) && sp_streq(self_fact_rows[j].m, m)) break;
+      h = (h + 1) & bi_names_mask;
+    }
+    if (bi_names_ht[h] < 0) bi_names_ht[h] = (int)i;
+    sp_strset_add_ref(&bi_mname_set, m, (int)cap);
+    if (!sp_streq(k, "Object") && !sp_streq(k, "Kernel") && !sp_streq(k, "BasicObject"))
+      sp_strset_add_ref(&bi_below_set, m, (int)cap);
+  }
+  bi_names_ready = 1;
+}
+
+int builtin_instance_method_known(const char *cls, const char *m) {
+  if (!cls || !m) return 0;
+  if (!bi_names_ready) bi_names_init();
+  unsigned h = (sp_strhash(cls) ^ (sp_strhash(m) * 2654435761u)) & bi_names_mask;
+  for (int i; (i = bi_names_ht[h]) >= 0; h = (h + 1) & bi_names_mask)
+    if (sp_streq(self_fact_rows[i].cls, cls) && sp_streq(self_fact_rows[i].m, m)) return 1;
+  return 0;
+}
+/* Does any builtin class have an instance method of this name? */
+int builtin_instance_name_known(const char *m) {
+  if (!m) return 0;
+  if (!bi_names_ready) bi_names_init();
+  return sp_strset_has(&bi_mname_set, m);
+}
+/* does a builtin class below Object (Integer, String, Array, ...) answer m?
+   A lookup reaches its method before a top-level def, which is Object's */
+int builtin_name_below_object(const char *m) {
+  if (!m) return 0;
+  if (!bi_names_ready) bi_names_init();
+  return sp_strset_has(&bi_below_set, m);
+}
+
+/* Method#parameters of the builtins, by the class or module that defines
+   each (BAP: CRuby's instance_method(m).parameters) */
+#define BAI(...)
+#define BAM(...)
+#define BAS(...)
+#define BAC(...)
+#define BAK(...)
+#define BACK(...)
+#define BAKT(...)
+#define BAL(...)
+#define BALC(...)
+#define BALK(...)
+#define BAP(c,m,p,cside) {c,m,p,cside},
+static const struct { const char *owner, *m, *params; int cside; } sp_builtin_params_tbl[] = {
+#include "builtin_arity.inc"
+  {NULL, NULL, NULL, 0}
+};
+#undef BAI
+#undef BAM
+#undef BAS
+#undef BAC
+#undef BAK
+#undef BACK
+#undef BAKT
+#undef BAL
+#undef BALC
+#undef BALK
+#undef BAP
+/* The parameters CRuby lists for owner's instance method m, as
+   sp_BoundMethod.params carries them ("kind[:name]" entries separated by
+   spaces); NULL where the facts have none. *in_c (when given) is set to
+   whether CRuby writes the method in C. */
+const char *builtin_method_params(const char *owner, const char *m, int *in_c) {
+  for (int i = 0; owner && m && sp_builtin_params_tbl[i].owner; i++)
+    if (sp_streq(sp_builtin_params_tbl[i].owner, owner) && sp_streq(sp_builtin_params_tbl[i].m, m)) {
+      if (in_c) *in_c = sp_builtin_params_tbl[i].cside;
+      return sp_builtin_params_tbl[i].params;
+    }
+  return NULL;
+}
+/* See builtin_names.h: a "key" or "keyrest" entry among the parameters; a method the facts do not list takes none known. */
+int builtin_method_takes_keywords(const char *owner, const char *m) {
+  const char *ps = builtin_method_params(owner, m, NULL);
+  for (const char *e = ps; e && *e; e = strchr(e, ' ') ? strchr(e, ' ') + 1 : NULL)
+    if (!strncmp(e, "key", 3)) return 1;   /* (key:name, keyrest:name) */
+  return 0;
+}
+/* See builtin_names.h. */
+int builtin_method_hands_keywords(const char *owner, const char *m) {
+  return builtin_method_takes_keywords(owner, m) || is_send_family(m);
+}
+/* See builtin_names.h. */
+int builtin_method_plain_params(const char *owner, const char *m, int *req, int *rest) {
+  const char *ps = builtin_method_params(owner, m, NULL);
+  if (!ps) return 0;
+  *req = *rest = 0;
+  for (const char *e = ps; *e; e = strchr(e, ' ') ? strchr(e, ' ') + 1 : "") {
+    if (!strncmp(e, "req", 3) && (e[3] == ' ' || e[3] == ':' || !e[3])) ++*req;
+    else if (!strncmp(e, "rest", 4) && (e[4] == ' ' || e[4] == ':' || !e[4]) && !*rest) *rest = 1;
+    else return 0;
+  }
+  return 1;
+}
 /* Does Spinel have values of table class k: a builtin class row, a synthetic slot, or a class the arity facts
    list (StringScanner, Set, StringIO)? */
 static int bmt_held(const char *k) {
@@ -3855,4 +3972,192 @@ int class_object_builtin_responds(const char *qm, int is_module, int exc, int re
      the way its instances answer theirs (#3482), before a program's def of
      one as after it, an anonymous `Struct.new(...)` too */
   return record && is_record_class_cmethod(qm, record == 2);
+}
+
+/* CRuby's own instance methods of each core class and module with their
+   visibility, the ones it undefines (CORE_VIS_UNDEF: Complex#floor, which
+   CRuby's lookup stops at with no method), and its ancestors
+   (core_class_methods.inc, written by tools/gen_method_names.rb) */
+enum { CORE_VIS_UNDEF = 8 };
+#define CCM(k, m, v) { k, m, v },
+#define CCU(k, m) { k, m, CORE_VIS_UNDEF },
+#define CCA(k, a)
+static const struct { const char *cls, *m; int vis; } core_cls_methods[] = {
+#include "core_class_methods.inc"
+  { NULL, NULL, 0 }
+};
+#undef CCM
+#undef CCU
+#undef CCA
+#define CCM(k, m, v)
+#define CCU(k, m)
+#define CCA(k, a) { k, a },
+static const struct { const char *cls, *anc; } core_cls_ancestors[] = {
+#include "core_class_methods.inc"
+  { NULL, NULL }
+};
+#undef CCM
+#undef CCU
+#undef CCA
+
+/* Open-addressing hash tables built once over the static core_cls_methods and
+   core_cls_ancestors tables so core_own_vis, core_class_ancestors, and
+   core_method_name_any run in O(1) instead of scanning thousands of rows. */
+static int *core_vis_ht = NULL;
+static unsigned core_vis_mask = 0;
+static int *core_anc_ht = NULL;
+static unsigned core_anc_mask = 0;
+static const char **core_mname_ht = NULL;
+static unsigned core_mname_mask = 0;
+static int core_tables_ready = 0;
+
+static inline unsigned core_hash_n(const char *s, size_t n) {
+  return sp_strnhash(s, (unsigned)n);
+}
+
+static void core_tables_init(void) {
+  if (core_tables_ready) return;
+  size_t nm = 0, na = 0;
+  while (core_cls_methods[nm].cls) nm++;
+  while (core_cls_ancestors[na].cls) na++;
+  size_t vcap = 16; while (vcap < nm * 4) vcap <<= 1;
+  size_t acap = 16; while (acap < na * 4) acap <<= 1;
+  size_t mcap = 16; while (mcap < nm * 4) mcap <<= 1;
+  core_vis_ht = sp_xmalloc(vcap * sizeof(int));
+  core_anc_ht = sp_xmalloc(acap * sizeof(int));
+  core_mname_ht = sp_xcalloc(mcap, sizeof(const char *));
+  memset(core_vis_ht, -1, vcap * sizeof(int));
+  memset(core_anc_ht, -1, acap * sizeof(int));
+  core_vis_mask = (unsigned)(vcap - 1);
+  core_anc_mask = (unsigned)(acap - 1);
+  core_mname_mask = (unsigned)(mcap - 1);
+  for (size_t i = 0; i < nm; i++) {
+    const char *c = core_cls_methods[i].cls, *m = core_cls_methods[i].m;
+    unsigned h = (core_hash_n(c, strlen(c)) ^ (sp_strhash(m) * 2654435761u)) & core_vis_mask;
+    while (core_vis_ht[h] >= 0) {
+      int k = core_vis_ht[h];
+      if (sp_streq(core_cls_methods[k].m, m) && sp_streq(core_cls_methods[k].cls, c)) break;
+      h = (h + 1) & core_vis_mask;
+    }
+    if (core_vis_ht[h] < 0) core_vis_ht[h] = (int)i;
+    if (core_cls_methods[i].vis != CORE_VIS_UNDEF) {
+      unsigned mh = sp_strhash(m) & core_mname_mask;
+      while (core_mname_ht[mh] && !sp_streq(core_mname_ht[mh], m)) mh = (mh + 1) & core_mname_mask;
+      if (!core_mname_ht[mh]) core_mname_ht[mh] = m;
+    }
+  }
+  for (size_t i = 0; i < na; i++) {
+    const char *c = core_cls_ancestors[i].cls;
+    unsigned h = sp_strhash(c) & core_anc_mask;
+    while (core_anc_ht[h] >= 0) {
+      if (sp_streq(core_cls_ancestors[core_anc_ht[h]].cls, c)) break;
+      h = (h + 1) & core_anc_mask;
+    }
+    if (core_anc_ht[h] < 0) core_anc_ht[h] = (int)i;
+  }
+  core_tables_ready = 1;
+}
+
+static int core_own_vis(const char *cls, size_t cl, const char *m, const char **owner) {
+  if (!cls || !m) return 0;
+  if (!core_tables_ready) core_tables_init();
+  unsigned h = (core_hash_n(cls, cl) ^ (sp_strhash(m) * 2654435761u)) & core_vis_mask;
+  for (int i; (i = core_vis_ht[h]) >= 0; h = (h + 1) & core_vis_mask) {
+    if (core_cls_methods[i].m[0] == m[0] && sp_streq(core_cls_methods[i].m, m) &&
+        !strncmp(core_cls_methods[i].cls, cls, cl) && !core_cls_methods[i].cls[cl]) {
+      if (owner && core_cls_methods[i].vis != CORE_VIS_UNDEF) *owner = core_cls_methods[i].cls;
+      return core_cls_methods[i].vis;
+    }
+  }
+  return 0;
+}
+
+/* CRuby's ancestors of core class or module `cls`, nearest first and
+   separated by spaces, or NULL where the table does not hold it */
+const char *core_class_ancestors(const char *cls) {
+  if (!cls) return NULL;
+  if (!core_tables_ready) core_tables_init();
+  unsigned h = sp_strhash(cls) & core_anc_mask;
+  for (int i; (i = core_anc_ht[h]) >= 0; h = (h + 1) & core_anc_mask)
+    if (sp_streq(core_cls_ancestors[i].cls, cls)) return core_cls_ancestors[i].anc;
+  return NULL;
+}
+
+/* The ancestor at p in a core_class_ancestors list: its length in *len, and
+   the next one, NULL after the last (core_method_vis, cu_name_absent) */
+const char *core_ancestor_step(const char *p, size_t *len) {
+  const char *e = strchr(p, ' ');
+  *len = e ? (size_t)(e - p) : strlen(p);
+  return e ? e + 1 : NULL;
+}
+
+/* Is name a member of this space-separated list of core ancestors? */
+int core_ancestry_contains(const char *ancestors, const char *name) {
+  if (!name) return 0;
+  size_t len = strlen(name);
+  for (const char *p = ancestors; p && *p;) {
+    size_t n;
+    const char *next = core_ancestor_step(p, &n);
+    if (n == len && strncmp(p, name, n) == 0) return 1;
+    p = next;
+  }
+  return 0;
+}
+
+/* Calls f(ud, m, vis) for each instance method core class or module `cls`
+   (its first `cl` bytes) defines itself, in the table's order */
+void core_own_methods_each(const char *cls, size_t cl, void (*f)(void *, const char *, int), void *ud) {
+  for (int i = 0; core_cls_methods[i].cls; i++)
+    if (strlen(core_cls_methods[i].cls) == cl && !strncmp(core_cls_methods[i].cls, cls, cl) &&
+        core_cls_methods[i].vis != CORE_VIS_UNDEF)
+      f(ud, core_cls_methods[i].m, core_cls_methods[i].vis);
+}
+
+/* Is `m` an instance method, of any visibility, of some core class or
+   module in CRuby? */
+int core_method_name_any(const char *m) {
+  if (!m) return 0;
+  if (!core_tables_ready) core_tables_init();
+  unsigned mh = sp_strhash(m) & core_mname_mask;
+  while (core_mname_ht[mh]) {
+    if (sp_streq(core_mname_ht[mh], m)) return 1;
+    mh = (mh + 1) & core_mname_mask;
+  }
+  return 0;
+}
+
+/* The visibility (1 public, 2 protected, 4 private) of instance method `m`
+   of core class or module `cls` in CRuby, through its ancestors with
+   `inherit` (only those above `cls` with 2, where its `super` looks); 0
+   where it has none (an ancestor that undefines it ends the lookup there),
+   -1 where the table does not hold `cls`. `owner`, when given, is set to
+   the class or module that defines it. */
+int core_method_vis(const char *cls, const char *m, int inherit, const char **owner) {
+  const char *anc = core_class_ancestors(cls);
+  if (!anc) return -1;
+  if (!inherit) {
+    int v = core_own_vis(cls, strlen(cls), m, owner);
+    return v == CORE_VIS_UNDEF ? 0 : v;
+  }
+  size_t l;
+  for (const char *p = *anc ? anc : NULL, *nx; p; p = nx) {
+    nx = core_ancestor_step(p, &l);
+    int v = inherit == 2 && p == anc ? 0 : core_own_vis(p, l, m, owner);
+    if (v) return v == CORE_VIS_UNDEF ? 0 : v;
+  }
+  return 0;
+}
+
+/* The SP_VIS_* of a core_method_vis bit (1 public, 2 protected, 4
+   private); -1 for none (0 or -1) */
+int core_vis_of_bit(int bit) {
+  return bit == 4 ? SP_VIS_PRIVATE : bit == 2 ? SP_VIS_PROTECTED : bit == 1 ? SP_VIS_PUBLIC : -1;
+}
+/* ...and core_method_vis's bit of SP_VIS_* vis; -1 for none */
+int core_bit_of_vis(int vis) {
+  return vis == SP_VIS_PRIVATE ? 4 : vis == SP_VIS_PROTECTED ? 2 : vis == SP_VIS_PUBLIC ? 1 : -1;
+}
+
+int core_method_undefined(const char *cls, const char *m) {
+  return cls && m && core_own_vis(cls, strlen(cls), m, NULL) == CORE_VIS_UNDEF;
 }

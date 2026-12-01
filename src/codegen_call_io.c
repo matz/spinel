@@ -251,7 +251,7 @@ static int io_read_nonblock_outbuf(Compiler *c, int id) {
   if (rr.as_ty != TY_IO && rr.kind != RK_BOXED) return 0;
   /* Native classes can also define this method in Ruby (StringIO).
      Those arms are not included in cplan_targets. */
-  if (rr.kind == RK_BOXED && poly_name_user_claimed(c, name, argc)) return 0;
+  if (rr.kind == RK_BOXED && cplan_boxed_own_arm(c, name, argc)) return 0;
   int targets[CPT_MAX];
   return g_poly_builtin_arm || cplan_targets(c, id, targets, CPT_MAX) == 0;
 }
@@ -321,7 +321,7 @@ int strbuf_io_outbuf(Compiler *c, int id) {
   Repr rr = repr_of(c, recv);
   if (rr.as_ty != TY_IO && rr.kind != RK_BOXED) return -1;
   int targets[CPT_MAX];
-  if (rr.kind == RK_BOXED && !g_poly_builtin_arm && poly_name_user_claimed(c, name, argc)) return -1;
+  if (rr.kind == RK_BOXED && !g_poly_builtin_arm && cplan_boxed_own_arm(c, name, argc)) return -1;
   return g_poly_builtin_arm || cplan_targets(c, id, targets, CPT_MAX) == 0 ? ob : -1;
 }
 

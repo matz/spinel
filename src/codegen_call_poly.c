@@ -78,7 +78,7 @@ static void emit_boxed_array_read(Compiler *c, int id, int receiver, const char 
 }
 
 int emit_op_boxed_array_count(Compiler *c, const BopCtx *x, Buf *b) {
-  if (poly_name_user_claimed(c, x->name, x->argc)) return 0;
+  if (cplan_boxed_own_arm(c, x->name, x->argc)) return 0;
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
   emit_boxed_array_read(c, x->id, x->recv, x->name, argc ? argv[0] : -1,
@@ -111,7 +111,7 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
      Symbol, or CRuby's TypeError), the receiver read first */
   if (recv >= 0 && rt == TY_POLY && argc == 1 && nt_ref(nt, id, "block") < 0 &&
       (is_reduce_alias(name)) && comp_ntype(c, argv[0]) != TY_UNKNOWN) {
-    if (!poly_name_user_claimed(c, name, argc)) {
+    if (!cplan_boxed_own_arm(c, name, argc)) {
       if (comp_ntype(c, argv[0]) == TY_SYMBOL) {
         buf_puts(b, "sp_poly_inject_sym("); emit_expr(c, recv, b); buf_puts(b, ", ");
         emit_expr(c, argv[0], b); buf_puts(b, ")");
@@ -133,7 +133,7 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   if (recv >= 0 && rt == TY_POLY && argc == 2 && nt_ref(nt, id, "block") < 0 &&
       (is_reduce_alias(name)) && nt_kind(nt, argv[1]) != NK_SymbolNode &&
       comp_ntype(c, argv[1]) != TY_UNKNOWN && comp_ntype(c, id) == TY_POLY) {
-    if (!poly_name_user_claimed(c, name, argc)) {
+    if (!cplan_boxed_own_arm(c, name, argc)) {
       int tr = ++g_tmp, ti = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_expr(c, recv, b);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tr, ti); emit_boxed(c, argv[0], b);
@@ -166,7 +166,7 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   /* The keyword arm can decline sample(random: ...). Preserve its legacy
      fallback until keyword dispatch can handle all the accepted shapes. */
   if (recv >= 0 && rt == TY_POLY && argc == 1 && nt_ref(nt, id, "block") < 0 &&
-      sp_streq(name, "sample") && !poly_name_user_claimed(c, name, argc)) {
+      sp_streq(name, "sample") && !cplan_boxed_own_arm(c, name, argc)) {
     emit_boxed_array_read(c, id, recv, name, argv[0], "sp_poly_arr_sample_n", BOPE_BOXED_ARRAY_ONLY, 0, b);
     return 1;
   }
@@ -176,7 +176,7 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
      poly array. */
   if (recv >= 0 && rt == TY_POLY && argc >= 0 && nt_ref(nt, id, "block") < 0 &&
       sp_streq(name, "values_at")) {
-    if (!poly_name_user_claimed(c, name, argc)) {
+    if (!cplan_boxed_own_arm(c, name, argc)) {
       int ti9 = ++g_tmp;
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n", ti9, ti9);
@@ -223,7 +223,7 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   if (recv >= 0 && rt == TY_POLY && nt_ref(nt, id, "block") < 0 &&
       ((argc == 1 && (sp_streq(name, "thread_variable_get") || sp_streq(name, "thread_variable?"))) ||
        (argc == 2 && sp_streq(name, "thread_variable_set"))) &&
-      !poly_name_user_claimed(c, name, argc)) {
+      !cplan_boxed_own_arm(c, name, argc)) {
     Buf fv; memset(&fv, 0, sizeof fv);
     int tv = ++g_tmp, tk = ++g_tmp, tz = ++g_tmp;
     buf_printf(&fv, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, &fv);
@@ -243,7 +243,7 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   if (recv >= 0 && rt == TY_POLY && nt_ref(nt, id, "block") < 0 &&
       (sp_streq(name, "resume") || sp_streq(name, "transfer") ||
        (sp_streq(name, "raise") && argc <= 3))) {
-    if (!poly_name_user_claimed(c, name, argc) && sp_streq(name, "raise")) {
+    if (!cplan_boxed_own_arm(c, name, argc) && sp_streq(name, "raise")) {
       Buf fv; memset(&fv, 0, sizeof fv);
       int tv = ++g_tmp, tf = ++g_tmp, tr = ++g_tmp;
       buf_printf(&fv, "({ sp_RbVal _t%d = ", tv);
@@ -262,7 +262,7 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       free(fv.p);
       return 1;
     }
-    if (!poly_name_user_claimed(c, name, argc)) {
+    if (!cplan_boxed_own_arm(c, name, argc)) {
       Buf fv; memset(&fv, 0, sizeof fv);
       int tf = ++g_tmp;
       buf_printf(&fv, "({ sp_Fiber *_t%d = sp_poly_as_fiber(", tf);
@@ -307,7 +307,7 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
          must shadow the builtin helper exactly like `def value` does, or the
          reader call is hijacked (e.g. sp_poly_fiber_value on a Node). The
          general poly dispatch below emits reader arms, so it handles them. */
-      if (!poly_name_user_claimed(c, name, argc)) {
+      if (!cplan_boxed_own_arm(c, name, argc)) {
         Repr wr = repr_of(c, id);
         int is_bool = sp_streq(name, "alive?") || sp_streq(name, "blocking?") || sp_streq(name, "report_on_exception");
         if (is_bool && wr.kind == RK_BOXED) buf_puts(b, "sp_box_bool(");
@@ -326,7 +326,7 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
        (argc == 1 && sp_streq(name, "enq")) ||
        (sp_streq(name, "max=") && (argc == 1 || !nt_argv_has_splat(nt, argv, argc))) ||
        (argc == 1 && sp_streq(name, "deq")) || (argc == 2 && sp_streq(name, "enq")))) {
-    if (!poly_name_user_claimed(c, name, argc)) {
+    if (!cplan_boxed_own_arm(c, name, argc)) {
       Buf qv; memset(&qv, 0, sizeof qv);
       if (sp_streq(name, "deq") && argc == 1) {   /* deq(non_block) */
         buf_puts(&qv, "sp_poly_queue_pop_flag("); emit_boxed(c, recv, &qv);
@@ -381,7 +381,7 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   if (recv >= 0 && rt == TY_POLY && argc == 0 && nt_ref(nt, id, "block") < 0 &&
       (sp_streq(name, "lock") || sp_streq(name, "unlock") ||
        sp_streq(name, "try_lock") || sp_streq(name, "locked?") || sp_streq(name, "mon_owned?")) &&
-      !poly_name_user_claimed(c, name, argc)) {
+      !cplan_boxed_own_arm(c, name, argc)) {
     int is_bool = sp_streq(name, "try_lock") || sp_streq(name, "locked?") || sp_streq(name, "mon_owned?");
     Buf mv; memset(&mv, 0, sizeof mv);
     buf_printf(&mv, "sp_poly_mutex_%s(", sp_streq(name, "locked?") ? "locked" : sp_streq(name, "mon_owned?") ? "mon_owned" : name);
@@ -399,7 +399,7 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   if (recv >= 0 && rt == TY_POLY && nt_ref(nt, id, "block") < 0 && !nt_argv_has_splat(nt, argv, argc) &&
       nt_argv_kwh(nt, argv, argc) < 0 &&
       ((sp_streq(name, "sleep") && argc <= 1) || (sp_streq(name, "wait") && (argc == 1 || argc == 2))) &&
-      !poly_name_user_claimed(c, name, argc)) {
+      !cplan_boxed_own_arm(c, name, argc)) {
     int is_wait = sp_streq(name, "wait");
     int tv = ++g_tmp, ta = ++g_tmp, tt = ++g_tmp;
     Buf mv; memset(&mv, 0, sizeof mv);
@@ -421,7 +421,7 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   }
   /* and a boxed ConditionVariable's #signal and #broadcast (one a reader answers from either of two classes) */
   if (recv >= 0 && rt == TY_POLY && argc == 0 && nt_ref(nt, id, "block") < 0 &&
-      (sp_streq(name, "signal") || sp_streq(name, "broadcast")) && !poly_name_user_claimed(c, name, argc)) {
+      (sp_streq(name, "signal") || sp_streq(name, "broadcast")) && !cplan_boxed_own_arm(c, name, argc)) {
     Buf mv; memset(&mv, 0, sizeof mv);
     buf_printf(&mv, "sp_poly_condvar_%s(", name);
     emit_boxed(c, recv, &mv);

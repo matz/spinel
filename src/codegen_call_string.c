@@ -416,7 +416,7 @@ no_gsub_enum:
        true. */
     /* ...unless a program class answers match? itself: the boxed dispatch
        has its arm, and the String one beside it */
-    if (are >= 0 && sp_streq(name, "match?") && rpoly && poly_name_user_claimed(c, name, argc)) return 0;
+    if (are >= 0 && sp_streq(name, "match?") && rpoly && cplan_boxed_own_arm(c, name, argc)) return 0;
     /* match?(pattern) or match?(pattern, pos): another count is the
        boxed dispatch's, which raises the arity error */
     if (are >= 0 && sp_streq(name, "match?") && rpoly && argc > 2) return 0;
@@ -455,7 +455,7 @@ no_gsub_enum:
     }
     /* a program class answers match itself: the boxed dispatch has its arm,
        and the String one beside it, as for match? above */
-    if (are >= 0 && sp_streq(name, "match") && rpoly && poly_name_user_claimed(c, name, argc)) return 0;
+    if (are >= 0 && sp_streq(name, "match") && rpoly && cplan_boxed_own_arm(c, name, argc)) return 0;
     if (are >= 0 && sp_streq(name, "match") && nt_ref(nt, id, "block") >= 0) {
       /* match(re) { |m| body }: yield the MatchData on a hit, evaluate to the
          block's value; nil (block not run) on a miss */
@@ -584,7 +584,7 @@ no_gsub_enum:
          converted a receiver of that class to a String (TypeError) */
       int poly_claimed = rt == TY_POLY &&
                          (sp_streq(name, "match?") || sp_streq(name, "match")) &&
-                         poly_name_user_claimed(c, name, argc);
+                         cplan_boxed_own_arm(c, name, argc);
       /* Only the match family is answered below. The pattern's setup goes
          ahead of the statement as it is emitted, so building it for any other
          name (sub, gsub, scan, ...) and then declining left it there: an
@@ -2228,7 +2228,7 @@ static int emit_str_operand_list(Compiler *c, const BopCtx *x, const char *fn, c
   int argc, chk = 0, t, a = ++g_tmp;
   const int *argv = call_args(c->nt, x->id, &argc);
   int boxed = x->op->recv == BOP_BOXED_FALLBACK;
-  if (boxed && poly_name_user_claimed(c, x->name, argc)) return 0;
+  if (boxed && cplan_boxed_own_arm(c, x->name, argc)) return 0;
   if (boxed) {
     t = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", t);

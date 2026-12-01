@@ -16903,7 +16903,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
      hook); for an array/hash it is the elements/pairs. */
   if ((sp_streq(name, "to_a") || sp_streq(name, "deconstruct")) && argc == 0 &&
       nt_ref(nt, id, "block") < 0) {
-    if (!poly_name_user_claimed(c, name, argc)) {
+    if (!cplan_boxed_own_arm(c, name, argc)) {
       /* the hop a block of map and its kin reads over a boxed Enumerator
          (desugar's enum_hop_yield_view) */
       /* the hop the compiler put in front of an Enumerable call (made_to_a):
@@ -16942,7 +16942,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
      class with a method or a reader of the name wins the dispatch. */
   if (sp_streq(name, "entries") && nt_ref(nt, id, "block") < 0 &&
       repr_of(c, id).elem == TY_POLY) {
-    if (!poly_name_user_claimed(c, name, argc)) {
+    if (!cplan_boxed_own_arm(c, name, argc)) {
       buf_puts(b, "sp_poly_entries("); emit_expr(c, recv, b); buf_puts(b, ")");
       { *out = 1; return 1; }
     }
@@ -16952,7 +16952,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
      the dispatch instead, whose default still answers a Struct's names;
      answered here, `room.members` read out of a Hash was the names. */
   if (sp_streq(name, "members") && argc == 0 && nt_ref(nt, id, "block") < 0) {
-    if (!poly_name_user_claimed(c, "members", argc)) {
+    if (!cplan_boxed_own_arm(c, "members", argc)) {
       /* a Class read out of the slot answers the class-side members list
          through the generated sp_cls_members, when the program has it;
          anything else answers through the instance helper */
@@ -16971,14 +16971,14 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   /* Hash#keys / #values on a poly value (e.g. an evidence-free empty `{}` that
      stayed poly). Skip when a user class defines keys/values so its method wins. */
   if (sp_streq(name, "keys") || sp_streq(name, "values")) {
-    if (!poly_name_user_claimed(c, name, argc)) {
+    if (!cplan_boxed_own_arm(c, name, argc)) {
       buf_printf(b, "sp_poly_%s(", name); emit_expr(c, recv, b); buf_puts(b, ")"); { *out = 1; return 1; }
     }
   }
   if (sp_streq(name, "count")) {
     /* count / count(v) / count { |x| } on a boxed array (skip when any
        user class defines count -- same rule as length below) */
-    int has_user_cnt = poly_name_user_claimed(c, "count", argc);
+    int has_user_cnt = cplan_boxed_own_arm(c, "count", argc);
     int cblk = nt_ref(nt, id, "block");
     if (!has_user_cnt && argc == 0 && cblk >= 0) {
       int cbody = nt_ref(nt, cblk, "body");
@@ -17042,7 +17042,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
        anywhere down the dispatch path, where nothing answers `empty?` --
        so the call became an unconditional raise whatever the receiver was
        (#3805). Defining `length` does not define `empty?` in Ruby either. */
-    int has_user_len = poly_name_user_claimed(c, name, argc);
+    int has_user_len = cplan_boxed_own_arm(c, name, argc);
     /* A Class value's own method takes the general dispatch too. */
     if (!has_user_len && !g_poly_builtin_arm) has_user_len = cplan_boxed_cmethod(c, id, name);
     if (!has_user_len) {
@@ -17098,7 +17098,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   /* `to_int` is the same method by its other name (#2317): a boxed
      Rational answered NoMethodError for it while answering to_i fine. */
   if (sp_streq(name, "to_i") || sp_streq(name, "to_int") || sp_streq(name, "to_f")) {
-    if (!poly_name_user_claimed(c, name, argc)) {
+    if (!cplan_boxed_own_arm(c, name, argc)) {
       /* sp_poly_to_i_meth / sp_poly_to_f_meth: this is the METHOD, named by
          the program, so an object without it is NoMethodError rather than
          the conversion protocol's TypeError, and nil.to_f is 0.0 */
@@ -17112,7 +17112,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
      container). A user class defining the same name wins via poly dispatch. */
   if ((sp_streq(name, "real") || sp_streq(name, "imaginary") || sp_streq(name, "imag") ||
        sp_streq(name, "conjugate") || sp_streq(name, "conj")) && argc == 0) {
-    if (!poly_name_user_claimed(c, name, argc)) {
+    if (!cplan_boxed_own_arm(c, name, argc)) {
       const char *pfn = sp_streq(name, "real") ? "sp_poly_real"
                       : (sp_streq(name, "imaginary") || sp_streq(name, "imag")) ? "sp_poly_imaginary"
                       : "sp_poly_conjugate";
@@ -17143,7 +17143,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
      (sp_poly_i), NoMethodError for the rest, as the typed arms answer. A
      user method, reader or class method of the name wins via poly dispatch,
      as for #rect and #arg. */
-  if (sp_streq(name, "i") && argc == 0 && !poly_name_user_claimed(c, name, argc) &&
+  if (sp_streq(name, "i") && argc == 0 && !cplan_boxed_own_arm(c, name, argc) &&
       !poly_name_cmethod_claimed(c, name)) {
     buf_puts(b, "sp_poly_i("); emit_expr(c, recv, b); buf_puts(b, ")"); { *out = 1; return 1; }
   }
@@ -17156,7 +17156,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
      (poly_ostruct_member_call, #3197). */
   int intern_read = sp_streq(name, "intern") && user_defines_or_reads(c, name);
   if (sp_streq(name, "to_sym") || (sp_streq(name, "intern") && !intern_read)) {
-    if (!poly_name_user_claimed(c, name, argc)) {
+    if (!cplan_boxed_own_arm(c, name, argc)) {
       int t = ++g_tmp;
       /* The arm yields a raw sp_sym. When the call's own slot is poly (a
          case-result carrier, a boxed argument) it must be boxed HERE -- the
@@ -18993,7 +18993,7 @@ static int emit_poly_numeric_call(Compiler *c, int id, Buf *b, const NodeTable *
       is_round_family(name) &&
       nt_ref(nt, id, "block") < 0 &&
       nt_argv_kwh(nt, argv, argc) >= 0) {
-    int has_user_kw = poly_name_user_claimed(c, name, argc);
+    int has_user_kw = cplan_boxed_own_arm(c, name, argc);
     /* Which keywords were written is a compile-time fact for a literal key;
        a `**splat` is read at run time, and a key spelled some other way is
        not read at all -- nothing may be called an unknown keyword on the
@@ -19062,7 +19062,7 @@ static int emit_poly_numeric_call(Compiler *c, int id, Buf *b, const NodeTable *
   if (recv >= 0 && rt == TY_POLY && argc == 1 &&
       is_round_family(name) &&
       nt_ref(nt, id, "block") < 0) {
-    if (!poly_name_user_claimed(c, name, argc)) {
+    if (!cplan_boxed_own_arm(c, name, argc)) {
       /* ceil / floor / truncate with a precision had no arm at all and
          raised NoMethodError on a Float (#4532) */
       const char *mode = sp_streq(name, "round") ? NULL
@@ -19299,7 +19299,7 @@ static void emit_poly_str_transform_answer(Compiler *c, int id, int recv, int ar
 static int match_arm_user_claimed(Compiler *c, int id, const char *name, TyKind rt, int argc) {
   if (rt == TY_STRING || rt == TY_STRBUF) return string_reopen_defines(c, id, name);
   if (user_defines_or_reads(c, name)) return 1;
-  return rt == TY_POLY && sp_streq(name, "match?") && poly_name_user_claimed(c, name, argc);
+  return rt == TY_POLY && sp_streq(name, "match?") && cplan_boxed_own_arm(c, name, argc);
 }
 
 /* encode! and force_encoding on a boxed receiver (emit_poly_call) */
@@ -19779,7 +19779,7 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
   if (recv >= 0 && rt == TY_POLY && argc == 0 && nt_ref(nt, id, "block") < 0 &&
       (sp_streq(name, "to_a") || sp_streq(name, "to_ary") || sp_streq(name, "deconstruct")) &&
       repr_of(c, id).kind == RK_BOXED) {
-    if (!poly_name_user_claimed(c, name, argc)) {
+    if (!cplan_boxed_own_arm(c, name, argc)) {
       buf_printf(b, "sp_poly_to_a_self(\"%s\", ", name);
       emit_expr(c, recv, b); buf_puts(b, ")");
       return 1;
@@ -20186,7 +20186,7 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
      the receiver's own kind at each step (#3509). */
   if (recv >= 0 && rt == TY_POLY && sp_streq(name, "dig") && argc >= 1 &&
       nt_ref(nt, id, "block") < 0) {
-    int has_user_dig = poly_name_user_claimed(c, name, argc);
+    int has_user_dig = cplan_boxed_own_arm(c, name, argc);
     /* the receiver is held across the arguments, which may allocate */
     if (!has_user_dig) {
       if (argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode)
@@ -20240,7 +20240,7 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
       sp_streq(name, "coerce")  ? "sp_poly_coerce" :
       sp_streq(name, "quo")     ? "sp_poly_quo" : NULL;
     if (pfn1) {
-      if (!poly_name_user_claimed(c, name, argc)) {
+      if (!cplan_boxed_own_arm(c, name, argc)) {
         buf_printf(b, "%s(", pfn1); emit_expr(c, recv, b);
         buf_puts(b, ", "); emit_boxed(c, argv[0], b); buf_puts(b, ")");
         return 1;
@@ -20336,7 +20336,7 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
   if (recv >= 0 && rt == TY_POLY &&
       (sp_streq(name, "ljust") || sp_streq(name, "rjust") || sp_streq(name, "center")) &&
       (argc == 1 || argc == 2)) {
-    if (!poly_name_user_claimed(c, name, argc)) {
+    if (!cplan_boxed_own_arm(c, name, argc)) {
       const char *fn = sp_streq(name, "ljust") ? "sp_str_ljust"
                      : sp_streq(name, "rjust") ? "sp_str_rjust" : "sp_str_center";
       /* unboxed as a String: an Integer or nil in the slot is NoMethodError,
@@ -20444,7 +20444,7 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
      before it, as a later key does. */
   if (recv >= 0 && rt == TY_POLY && sp_streq(name, "with") && argc == 1 &&
       nt_kind(nt, argv[0]) == NK_KeywordHashNode) {
-    if (!poly_name_user_claimed(c, "with", argc)) {
+    if (!cplan_boxed_own_arm(c, "with", argc)) {
       int en = 0; const int *els = nt_arr(nt, argv[0], "elements", &en);
       int tr = ++g_tmp, th = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_expr(c, recv, b);
@@ -20474,7 +20474,7 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
   /* poly receiver: String#getbyte (a non-string tag raises NoMethodError).
      A user method or attr reader with the same name wins. */
   if (recv >= 0 && rt == TY_POLY && argc == 1 && sp_streq(name, "getbyte")) {
-    if (!poly_name_user_claimed(c, name, argc)) {
+    if (!cplan_boxed_own_arm(c, name, argc)) {
       buf_puts(b, "sp_poly_getbyte("); emit_expr(c, recv, b); buf_puts(b, ", ");
       emit_int_expr(c, argv[0], b); buf_puts(b, ")");
       return 1;

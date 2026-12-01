@@ -6,6 +6,7 @@
 
 #include "codegen_internal.h"
 #include "builtin_ops.h"
+#include "call_plan.h"
 #include "codegen_call_arms.h"
 
 int emit_op_thread_set_report(Compiler *c, const BopCtx *x, Buf *b) {
@@ -303,7 +304,7 @@ int emit_op_queue_pop(Compiler *c, const BopCtx *x, Buf *b) {
 int emit_poly_queue_timeout(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {
   if (recv < 0 || rt != TY_POLY) return 0;
   int to_arg = an_queue_timeout_arg(nt, id);
-  if (to_arg < 0 || poly_name_user_claimed(c, name, argc)) return 0;
+  if (to_arg < 0 || cplan_boxed_own_arm(c, name, argc)) return 0;
   int push = !is_pop_shift(name) && !sp_streq(name, "deq");
   int pos = argc - 1, has_nb = pos == (push ? 2 : 1);
   int tr = ++g_tmp, tx = push ? ++g_tmp : -1, tn = has_nb ? ++g_tmp : -1, tt = ++g_tmp;

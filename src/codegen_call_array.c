@@ -13,6 +13,7 @@
 #include "holder.h"
 #include "codegen_poly.h"
 #include "builtin_ops.h"
+#include "call_plan.h"
 #include "codegen_call_arms.h"
 
 /* ---- nil out of band: an emitter whose C result is an sp_oint / sp_ofloat
@@ -74,7 +75,7 @@ int emit_op_array_pack_buffer(Compiler *c, const BopCtx *x, Buf *b) {
   if (nt_kind(c->nt, argv[1]) != NK_KeywordHashNode) return 0;
   int ob = struct_kwarg_value(c, argv[1], "buffer");
   const int *el = nt_arr(c->nt, argv[1], "elements", &en);
-  if (x->rt == TY_POLY && poly_name_user_claimed(c, x->name, argc)) return 0;
+  if (x->rt == TY_POLY && cplan_boxed_own_arm(c, x->name, argc)) return 0;
   buf_puts(b, "({ ");
   int ta = hold_operand(c, x->recv, TY_POLY, 1, ++g_tmp, 1, " ", b);
   TyKind ft = arg_ran_first(argv[0], 0) && repr_of(c, argv[0]).as_ty == TY_STRBUF ? TY_STRBUF : TY_POLY;
@@ -2735,7 +2736,7 @@ int emit_array_random_kw(Compiler *c, int id, Buf *b, const NodeTable *nt, const
   if (!(sample || sp_streq(name, "shuffle") || sp_streq(name, "shuffle!"))) return 0;
   int kw = argv[argc - 1];
   if (nt_kind(nt, kw) != NK_KeywordHashNode) return 0;
-  if (rt == TY_POLY && poly_name_user_claimed(c, name, argc)) return 0;
+  if (rt == TY_POLY && cplan_boxed_own_arm(c, name, argc)) return 0;
   int g = struct_kwarg_value(c, kw, "random");
   int nel = 0; nt_arr(nt, kw, "elements", &nel);
   Repr gtr = repr_of(c, g >= 0 ? g : -1);

@@ -319,7 +319,10 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
          object, as in CRuby (which warns and defines it): fall through to
          its call or the member read, which the inference already typed
          (#4190); not for the builtin's own call (builtin_only: a super's) */
-      !(ty_is_object(rt) && call_answers(c, id, ty_object_class(rt), name, 0, NULL))) {
+      !(ty_is_object(rt) && call_answers(c, id, ty_object_class(rt), name, 0, NULL)) &&
+      /* nor on a boxed receiver a class of the program answers it for: the
+         dispatch runs that class's method, and the builtin's id the rest */
+      !cplan_boxed_own_call(c, id)) {
     /* a nullable Integer or Float whose nil flag is set is nil, whose id
        is nil's */
     if ((rt == TY_INT || rt == TY_FLOAT) && call_returns_nullable_int(c, recv)) {

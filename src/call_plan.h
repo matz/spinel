@@ -801,6 +801,15 @@ CallPlan cplan_user_fresh(Compiler *c, int id);
    no types and no resolution, so every phase may ask it. The plan of such a
    call is empty. */
 int cplan_builtin_call(const Compiler *c, int id);
+/* Does a class of the program give `name` (at `argc`) an arm of a boxed
+   receiver's dispatch, a def or a reader? Then a boxed call of it runs the
+   dispatch, whose default arm keeps the builtin's answer for every other
+   value, and is typed by its arms; no builtin emission answers it first.
+   False inside a builtin-only reading (a super's, a dispatch's default
+   arm). Inference and emission both ask this one answer. */
+int cplan_boxed_own_arm(Compiler *c, const char *name, int argc);
+/* The same for call `id`: its receiver is boxed and cplan_boxed_own_arm. */
+int cplan_boxed_own_call(Compiler *c, int id);
 /* Does main's own singleton answer call id by the core's `to_s` or
    `inspect` (ML_SINGLETON), so that the call is main's text, not a method of
    Object's table? For `method(:to_s)`, does it answer the capture? */

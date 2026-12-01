@@ -1403,7 +1403,7 @@ static int cf_class_test_arg(CF *f, int v) {
   if (pk != NK_CallNode) return 0;
   const char *cn = nt_str(nt, p, "name");
   if (!cn) return 0;
-  if (sp_streq(cn, "is_a?") || sp_streq(cn, "kind_of?") || sp_streq(cn, "instance_of?")) return nt_ref(nt, p, "receiver") != v;
+  if (is_kind_query(cn)) return nt_ref(nt, p, "receiver") != v;
   return sp_streq(cn, "===") || sp_streq(cn, "==") || sp_streq(cn, "!=") || sp_streq(cn, "equal?");
 }
 /* a constant whose methods hand out values from anywhere */
@@ -2574,7 +2574,7 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
     if (k == NK_SymbolNode) {
       /* `reduce(:m)`, `inject(seed, :m)`: an element, the seed, or what m
          answers on the memo (m's parameter takes the elements, cf_collect_dyn) */
-      if (sp_streq(nm, "reduce") || sp_streq(nm, "inject")) {
+      if (is_reduce_alias(nm)) {
         cf_load(f, recv_el, v);
         for (int j = 0; j < i; j++) cf_flow(f, argv[j], v);
         const char *sym = nt_str(nt, argv[i], "value");
@@ -3835,12 +3835,12 @@ static void cf_call(CF *f, int v) {
      call (cf_is_dyn), whose parameters take it (cf_solve) */
   /* `inject(:m)`, `reduce(init, :m)` and `each_with_object(x, &:m)` hand m
      the receiver's elements and the memo (cf_collect_dyn names m) */
-  if (f->directed && f->dynarg >= 0 && (sp_streq(nm, "inject") || sp_streq(nm, "reduce") || sp_streq(nm, "each_with_object"))) {
+  if (f->directed && f->dynarg >= 0 && (is_reduce_alias(nm) || sp_streq(nm, "each_with_object"))) {
     if (r >= 0) cf_load(f, r, f->dynarg);
     for (int i = 0; i < argc; i++) if (nt_kind(nt, argv[i]) != NK_BlockArgumentNode && nt_kind(nt, argv[i]) != NK_SymbolNode) cf_flow(f, argv[i], f->dynarg);
   }
-  if (f->directed && f->dynarg >= 0 && (cf_blk_call_name(nm) || sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send"))) {
-    int first = sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send");
+  if (f->directed && f->dynarg >= 0 && (cf_blk_call_name(nm) || is_send_family(nm))) {
+    int first = is_send_family(nm);
     for (int i = first; i < argc; i++) {
       NodeKind ak = nt_kind(nt, argv[i]);
       if (ak == NK_BlockArgumentNode) continue;
@@ -3850,7 +3850,7 @@ static void cf_call(CF *f, int v) {
   }
   if (cf_opaque_name(nm) && CF_CLOSED(f) && f->rtc >= 0 && f->dynarg >= 0) {
     cf_opaque_answer(f, v, r, nm, argv, argc, blk);
-    if (argc >= 1 && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send")) &&
+    if (argc >= 1 && (is_send_family(nm)) &&
         nt_kind(nt, argv[0]) != NK_SymbolNode && nt_kind(nt, argv[0]) != NK_StringNode) {
       cf_send_stores(f, v, r, argv, argc, blk);
       if (argc >= 2) cf_send_writers(f, v, r, argv, argc);
@@ -3862,7 +3862,7 @@ static void cf_call(CF *f, int v) {
     for (int i = 0; i < argc; i++) cf_all(f, argv[i]);
     if (sp_streq(nm, "instance_variable_set") && argc == 2 && cf_ivar_lit(f, v)) cf_ivar_write_any(f, cf_ivar_lit(f, v), argv[1]);
     if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) { cf_all_block_params(f, blk); cf_all(f, blk); }
-    if (argc >= 1 && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send")) &&
+    if (argc >= 1 && (is_send_family(nm)) &&
         nt_kind(nt, argv[0]) != NK_SymbolNode && nt_kind(nt, argv[0]) != NK_StringNode) {
       cf_send_stores(f, v, r, argv, argc, blk);
       if (argc >= 2) cf_send_writers(f, v, r, argv, argc);
@@ -4966,7 +4966,7 @@ static void cf_collect_dyn(CF *f) {
       if (sp_streq(cn, "remove_instance_variable") || !cf_ivar_lit(f, id)) f->all_ivars = 1;
     }
     /* (a send of one of them is no literal call of it) */
-    if (sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send")) {
+    if (is_send_family(cn)) {
       int n1; const int *v1 = nt_call_args(nt, id, &n1);
       NodeKind k1 = n1 > 0 ? nt_kind(nt, v1[0]) : NK_NilNode;
       const char *sn = k1 == NK_SymbolNode ? nt_str(nt, v1[0], "value") : k1 == NK_StringNode ? nt_str(nt, v1[0], "content") : NULL;
@@ -4992,7 +4992,7 @@ static void cf_collect_dyn(CF *f) {
        with arguments the pass does not see: m takes any class */
     {
       int n0; const int *v0 = nt_call_args(nt, id, &n0);
-      int by_sym = sp_streq(cn, "inject") || sp_streq(cn, "reduce");
+      int by_sym = is_reduce_alias(cn);
       for (int i = 0; by_sym && i < n0; i++)
         if (nt_kind(nt, v0[i]) == NK_SymbolNode) cf_dyn_add(f, nt_str(nt, v0[i], "value"));
       int blk0 = nt_ref(nt, id, "block");
@@ -5010,7 +5010,7 @@ static void cf_collect_dyn(CF *f) {
     /* a send of a literal name is that call (cf_call), and an alias_method
        of two literal names an alias the class table has: neither leaves a
        method to be called with arguments the pass does not see */
-    int is_send = sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send");
+    int is_send = is_send_family(cn);
     if ((is_send || sp_streq(cn, "alias_method")) && an >= (is_send ? 1 : 2)) {
       int lits = 1;
       for (int i = 0; i < (is_send ? 1 : 2) && lits; i++) {

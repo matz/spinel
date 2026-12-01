@@ -781,7 +781,7 @@ static void cr_live_add(CrLive *lv, int s, int kind, const char *nm, const char 
    takes */
 static const char *cr_live_call_name(const NodeTable *nt, int id) {
   const char *call = nt_str(nt, id, "name");
-  if (call && (sp_streq(call, "send") || sp_streq(call, "__send__") || sp_streq(call, "public_send") ||
+  if (call && (is_send_family(call) ||
                sp_streq(call, "method") || sp_streq(call, "public_method") || sp_streq(call, "singleton_method"))) {
     int an = 0; const int *av = nt_call_args(nt, id, &an);
     return an >= 1 && nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") : NULL;
@@ -11600,7 +11600,7 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
   else if (nt_ref(nt, id, "block") >= 0 && nt_ref(nt, recv, "arguments") < 0 &&
            (sp_streq(rn, "each_char") || sp_streq(rn, "each_line")) &&
            !walk_rewrite_shadowed(c, rn) &&
-           (sp_streq(nm, "map") || sp_streq(nm, "collect") || sp_streq(nm, "select") ||
+           (is_map_alias(nm) || sp_streq(nm, "select") ||
             sp_streq(nm, "filter") || sp_streq(nm, "reject") || sp_streq(nm, "flat_map") ||
             sp_streq(nm, "collect_concat") || sp_streq(nm, "filter_map") ||
             sp_streq(nm, "min_by") || sp_streq(nm, "max_by") || sp_streq(nm, "sort_by") ||
@@ -13272,7 +13272,7 @@ static int desugar_reduce_method_symbol(Compiler *c) {
     NodeKind k = nt_kind(nt, id);
     if (k != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
-    if (!nm || (!sp_streq(nm, "reduce") && !sp_streq(nm, "inject"))) continue;
+    if (!nm || (!is_reduce_alias(nm))) continue;
     if (nt_ref(nt, id, "block") >= 0) continue;
     int argn = nt_ref(nt, id, "arguments");
     int an = 0;
@@ -16211,7 +16211,7 @@ static int desugar_enum_method_recv(Compiler *c) {
       recv_is_slice_enum = rn2 && (is_each_window(rn2));
     }
     if (rt == TY_ENUMERATOR && recv_is_slice_enum && nt_ref(nt, id, "block") >= 0 &&
-        !enum_lazy_driven && !sp_streq(nm, "map") && !sp_streq(nm, "collect") &&
+        !enum_lazy_driven && !is_map_alias(nm) &&
         !sp_streq(nm, "with_index") && !sp_streq(nm, "each_with_index") &&
         !sp_streq(nm, "to_a") && !sp_streq(nm, "entries")) {
       int wrap3 = an_interpose_recv_call(c, id, "to_a", -1);
@@ -17143,7 +17143,7 @@ static int desugar_multi_yield_map_param(Compiler *c) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
-    if (!nm || (!sp_streq(nm, "map") && !sp_streq(nm, "collect") &&
+    if (!nm || (!is_map_alias(nm) &&
                 !sp_streq(nm, "flat_map") && !sp_streq(nm, "collect_concat"))) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
@@ -17356,7 +17356,7 @@ static int desugar_scan_enum_consumer(Compiler *c, int te) {
   for (int p = 0; p < nt->count && par < 0; p++)
     if (nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == te) par = p;
   const char *pn = par >= 0 ? nt_str(nt, par, "name") : NULL;
-  int is_map = pn && (sp_streq(pn, "map") || sp_streq(pn, "collect"));
+  int is_map = pn && (is_map_alias(pn));
   if (!pn || (!is_map && !sp_streq(pn, "each"))) return 0;
   int pa = 0; if (nt_ref(nt, par, "arguments") >= 0) nt_call_args(nt, par, &pa);
   int blk = nt_ref(nt, par, "block");
@@ -18272,7 +18272,7 @@ static int oa_walk_arm(Compiler *c, int id, int recv, OAS *sl, int S, char *clai
        may type its rows: a store of another kind keeps it boxed */
     const NodeTable *nt = c->nt;
     int blk = nt_ref(nt, id, "block");
-    int pi = name && (sp_streq(name, "reduce") || sp_streq(name, "inject")) ? 1 : 0;
+    int pi = name && (is_reduce_alias(name)) ? 1 : 0;
     const char *pn = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? block_param_name(c, blk, pi) : NULL;
     int bs = pn ? c->nscope[blk] : -1;
     if (!pn || bs < 0 || block_param_is_multi(c, blk, pi)) sl[S].row_mut = 3;
@@ -19056,7 +19056,7 @@ static int oa_map_obj_evidence(Compiler *c, OAS *sl, int S, int block, int tail,
 /* Is s `dup` or `clone`, whose answer is a copy of the receiver's own
    class: no class of the program defines either itself? */
 static int oa_copy_name(Compiler *c, const char *s) {
-  if (!s || !(sp_streq(s, "dup") || sp_streq(s, "clone"))) return 0;
+  if (!s || !(is_object_copy(s))) return 0;
   for (int k = 0; k < c->nclasses; k++)
     if (call_target(c, -1, k, s, CT_METHODS | CT_SHARED, NULL) >= 0) return 0;
   return 1;
@@ -19674,7 +19674,7 @@ static char *oa_walk_disc(Compiler *c, int nc) {
       mn = nt_str(nt, id, "read_name") ? nt_str(nt, id, "read_name") : nt_str(nt, id, "name");
     else if (k == NK_CallNode) {
       const char *cn = nt_str(nt, id, "name");
-      if (cn && (sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send") ||
+      if (cn && (is_send_family(cn) ||
                  sp_streq(cn, "method") || sp_streq(cn, "public_method") || sp_streq(cn, "instance_method"))) {
         int an; const int *av = nt_call_args(nt, id, &an);
         NodeKind ak = an > 0 ? nt_kind(nt, av[0]) : NK_NilNode;
@@ -22805,7 +22805,7 @@ static void mark_empty_array_operands(Compiler *c) {
     /* an inject / each_with_object seed is written through the block param
        and back-fills like a local: leave it */
     int seed = nt_ref(nt, id, "block") >= 0 && nm &&
-               (sp_streq(nm, "each_with_object") || sp_streq(nm, "inject") || sp_streq(nm, "reduce"));
+               (sp_streq(nm, "each_with_object") || is_reduce_alias(nm));
     /* `f.call([])` on a Proc: the parameter takes its type from the argument,
        and an empty literal has none of its own, so the parameter defaulted to
        int and the literal was still built as a container -- an sp_IntArray *
@@ -23390,7 +23390,7 @@ static int hls_compute(Compiler *c, int val, int depth, int *out) {
       if (nt_kind(nt, el[i]) != NK_LocalVariableReadNode) return 0;
       return hls_join(out, 0, hls_get(c, el[i], depth + 1));
     }
-    if (!cn || (!sp_streq(cn, "dup") && !sp_streq(cn, "clone"))) return 0;
+    if (!cn || (!is_object_copy(cn))) return 0;
     if (nt_ref(nt, val, "arguments") >= 0 || nt_ref(nt, val, "block") >= 0) return 0;
     return hls_join(out, 0, hls_get(c, recv, depth + 1));
   }
@@ -23749,7 +23749,7 @@ static TyKind ekh_locked_iter_param_elem(Compiler *c, int key) {
     /* every block binding this slot has to be such a walk, over one type */
     const char *cn = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
-    if (!cn || !iter_elem_block_method(cn) || sp_streq(cn, "reduce") || sp_streq(cn, "inject") ||
+    if (!cn || !iter_elem_block_method(cn) || is_reduce_alias(cn) ||
         recv < 0)
       return TY_UNKNOWN;
     if (blkp_name_written(c, nt_ref(nt, block, "body"), nm)) return TY_UNKNOWN;
@@ -28148,7 +28148,7 @@ static int strbuf_demand_value_leaves(Compiler *c, int node, int depth) {
    retains it, so no collection can run while an interior pointer is held. */
 static int an_str_read_only_accessor(const char *n) {
   return sp_streq(n, "getbyte") || sp_streq(n, "bytesize") ||
-         sp_streq(n, "length") || sp_streq(n, "size") || sp_streq(n, "empty?");
+         is_len_alias(n) || sp_streq(n, "empty?");
 }
 
 const char *proc_param_name(Compiler *c, int create, int idx);
@@ -38699,7 +38699,7 @@ static int nullable_int_elem_expr(Compiler *c, int v, int depth) {
     int tail = call_block_tail(c, v);
     /* the mapped element IS the block's value: its tail's, or a `next`'s
        (a bare `next` or `next nil` lands a nil in the Array) */
-    if (nm && tail >= 0 && (sp_streq(nm, "map") || sp_streq(nm, "collect") ||
+    if (nm && tail >= 0 && (is_map_alias(nm) ||
                             sp_streq(nm, "flat_map") || sp_streq(nm, "collect_concat") ||
                             map_with_index_call(c, v)))
       return nullable_int_value(c, tail) || map_next_may_be_nil(c, v);
@@ -38912,7 +38912,7 @@ static int carr_lit(const NodeTable *nt, int v, int *blk) {
     const char *nm = nt_str(nt, v, "name");
     int b = nt_ref(nt, v, "block"), frozen = freeze_receiver(nt, v);
     if (frozen >= 0) v = frozen;
-    else if ((sp_streq(nm, "map") || sp_streq(nm, "collect")) && b >= 0 && nt_kind(nt, b) == NK_BlockNode) {
+    else if ((is_map_alias(nm)) && b >= 0 && nt_kind(nt, b) == NK_BlockNode) {
       *blk = b; v = nt_ref(nt, v, "receiver");
     }
   }
@@ -39833,7 +39833,7 @@ static int nn_pure_call(Compiler *c, int id) {
     return nn_name_in(nm, ops);
   }
   if (rt == TY_INT_ARRAY || rt == TY_FLOAT_ARRAY || ty_is_ptr_array(rt))
-    return !nn_array_reopened && (sp_streq(nm, "[]") || sp_streq(nm, "size") || sp_streq(nm, "length"));
+    return !nn_array_reopened && (sp_streq(nm, "[]") || is_len_alias(nm));
   /* an attribute reader the class does not define a method for: it reads
      its ivar and runs nothing */
   if (ty_is_object(rt) && nt_ref(nt, id, "arguments") < 0) {
@@ -40633,7 +40633,7 @@ static int nn_iter_index(Compiler *c, int param) {
       nn_int_ty(rt)) return 1;
   if (pos == 0 && sp_streq(nm, "each_index")) return 1;
   if (pos == 1 && sp_streq(nm, "each_with_index")) return 1;
-  if (pos == 0 && rk == NK_RangeNode && (sp_streq(nm, "each") || sp_streq(nm, "map") || sp_streq(nm, "collect")))
+  if (pos == 0 && rk == NK_RangeNode && (sp_streq(nm, "each") || is_map_alias(nm)))
     return 1;
   if (pos == 0 && sp_streq(nm, "new") && rk == NK_ConstantReadNode) {
     const char *cn = nt_str(nt, recv, "name");
@@ -41480,7 +41480,7 @@ static int aon_container(Compiler *c, int v, int depth) {
     /* `[nil] * n` and `Array.new(n)` fill with nil; `xs.map { [..] }` fills
        with whatever the block's tail builds. */
     if (nm && rc >= 0 && (sp_streq(nm, "*") || sp_streq(nm, "freeze") ||
-                          sp_streq(nm, "dup") || sp_streq(nm, "clone") ||
+                          is_object_copy(nm) ||
                           sp_streq(nm, "to_a")))
       return aon_container(c, rc, depth + 1);
     if (nm && (is_map_alias(nm))) {
@@ -42718,7 +42718,7 @@ static void wnh_widen_block_params_of(Compiler *c, const WnhSlots *slots, int kn
     if (sp_streq(nm, "each_key")) pk = 0;
     else if (sp_streq(nm, "each_value")) pv = 0;
     else if (sp_streq(nm, "each") || sp_streq(nm, "each_pair") || sp_streq(nm, "select") || sp_streq(nm, "filter") ||
-             sp_streq(nm, "reject") || sp_streq(nm, "map") || sp_streq(nm, "collect") || sp_streq(nm, "any?") ||
+             sp_streq(nm, "reject") || is_map_alias(nm) || sp_streq(nm, "any?") ||
              sp_streq(nm, "all?") || sp_streq(nm, "none?") || sp_streq(nm, "count") || sp_streq(nm, "delete_if") ||
              sp_streq(nm, "keep_if") || sp_streq(nm, "select!") || sp_streq(nm, "reject!") || sp_streq(nm, "filter!")) {
       if (!block_param_name(c, blk, 1)) continue;   /* a solo parameter is the boxed pair */
@@ -43946,7 +43946,7 @@ static void mark_nullable_int_locals(Compiler *c) {
     /* ... and `o.send(:x=, v)`: the attr writer's ivar takes v */
     NT_FOREACH_KIND(nt, NK_CallNode, id) {
       const char *sn = nt_str(nt, id, "name");
-      if (!sn || (!sp_streq(sn, "send") && !sp_streq(sn, "public_send") && !sp_streq(sn, "__send__"))) continue;
+      if (!sn || (!is_send_family(sn))) continue;
       int recv = nt_ref(nt, id, "receiver");
       int ca = nt_ref(nt, id, "arguments");
       int an = 0; const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
@@ -47538,7 +47538,7 @@ static void psb_iter_params(Compiler *c) {
       cn = nb; recv = av[0];
     }
     if (!cn || blk < 0 || recv < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
-    if (!sp_streq(cn, "each") && !sp_streq(cn, "map") && !sp_streq(cn, "collect") &&
+    if (!sp_streq(cn, "each") && !is_map_alias(cn) &&
         !sp_streq(cn, "flat_map") && !sp_streq(cn, "each_with_index") && !sp_streq(cn, "select") &&
         !sp_streq(cn, "filter") && !sp_streq(cn, "reject") && !sp_streq(cn, "find") &&
         !sp_streq(cn, "each_with_object"))
@@ -47583,7 +47583,7 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
   case NK_CallNode: {
     const char *nm = nt_str(nt, node, "name");
     /* `str.to_sym` / `str.intern`: a Symbol no literal names (#12796) */
-    if (!elems && nm && (sp_streq(nm, "to_sym") || sp_streq(nm, "intern"))) { s->dyn = 1; return; }
+    if (!elems && nm && (is_symbol_conversion(nm))) { s->dyn = 1; return; }
     if (!elems && nm && (sp_streq(nm, "[]") || sp_streq(nm, "first") || sp_streq(nm, "last") ||
                          sp_streq(nm, "sample") || sp_streq(nm, "fetch") || sp_streq(nm, "at")))
       psb_collect(c, nt_ref(nt, node, "receiver"), 1, s, depth + 1);
@@ -48860,7 +48860,7 @@ static int arysub_new_gets_block(Compiler *c, int k) {
                      (nt_str(nt, av[0], "value") && sp_streq(nt_str(nt, av[0], "value"), "new")))) return 1;
     }
     if (nt_ref(nt, id, "block") < 0) continue;
-    if (sp_streq(nm, "send") || sp_streq(nm, "public_send") || sp_streq(nm, "__send__")) {
+    if (is_send_family(nm)) {
       int an; const int *av = nt_call_args(nt, id, &an);
       if (an > 0 && nt_kind(nt, av[0]) != NK_SymbolNode) return 1;
       if (an > 0 && nt_str(nt, av[0], "value") && sp_streq(nt_str(nt, av[0], "value"), "new")) return 1;
@@ -51226,7 +51226,7 @@ int desugar_paren_operands_at(Compiler *c, LowerCtx *lc, int id) {
 int desugar_send_class_makers_left(Compiler *c, LowerCtx *lc, int id) {
   const NodeTable *ntm = c->nt;
   const char *nm = nt_str(ntm, id, "name");
-  if (!nm || !(sp_streq(nm, "send") || sp_streq(nm, "public_send") || sp_streq(nm, "__send__"))) return 0;
+  if (!nm || !(is_send_family(nm))) return 0;
   int rv = nt_ref(ntm, id, "receiver");
   if (rv < 0 || nt_kind(ntm, rv) != NK_ConstantReadNode) return 0;
   const char *rn = key_name(c, rv);
@@ -51317,7 +51317,7 @@ int desugar_body_send_decl_left(Compiler *c, LowerCtx *lc, int id) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) return 0;
   const char *nm = nt_str(nt, id, "name");
-  if (!nm || !(sp_streq(nm, "public_send") || sp_streq(nm, "send") || sp_streq(nm, "__send__"))) return 0;
+  if (!nm || !(is_send_family(nm))) return 0;
   int owner = lc->owner;
   NodeKind ok = owner >= 0 ? nt_kind(nt, owner) : NK_NilNode;
   if ((!nt_is_class_or_mod_kind(ok)) || class_def_body(nt, owner) != lc->body) return 0;
@@ -56132,7 +56132,7 @@ static void an_phase_proc_returns(Compiler *c) {
           /* only an iterator whose block receives ELEMENTS: `fetch(i) { |i| }`
              hands its block the index, `each_with_index` its second param */
           if (!slice_first && !strbuf_elem_first_iterator(inm) &&
-              !sp_streq(inm, "inject") && !sp_streq(inm, "reduce") &&
+              !is_reduce_alias(inm) &&
               !sp_streq(inm, "min") && !sp_streq(inm, "max") && !sp_streq(inm, "minmax") &&
               !sp_streq(inm, "sort") && !sp_streq(inm, "sum") &&
               !(strncmp(inm, "__enum_", 7) == 0)) continue;

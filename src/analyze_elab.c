@@ -5007,7 +5007,7 @@ static const char *lr_super_name(Compiler *c, int n) {
     NodeKind k = nt_kind(nt, p);
     if (k == NK_DefNode) {
       const char *nm = nt_str(nt, p, "name");
-      if (!nm || is_send_family(nm) || sp_streq(nm, "inject") || sp_streq(nm, "reduce") ||
+      if (!nm || is_send_family(nm) || is_reduce_alias(nm) ||
           (lr_name_runs_stored_block(nm) && !sp_streq(nm, "initialize")))
         return NULL;
       return nm;
@@ -5173,7 +5173,7 @@ static int lr_node_defines_at(Compiler *c, int n, int direct, int depth) {
        So does one a send runs, `send(:inject, :plus)`: its arguments are
        the ones after the names the sends take) */
     int blk = nt_ref(nt, n, "block");
-    if (o != LR_OPAQUE_DEFINES && sent && (sp_streq(sent, "inject") || sp_streq(sent, "reduce")) && (an - used == 1 || an - used == 2) &&
+    if (o != LR_OPAQUE_DEFINES && sent && (is_reduce_alias(sent)) && (an - used == 1 || an - used == 2) &&
         (blk < 0 || (nt_kind(nt, blk) != NK_BlockNode && nt_kind(nt, blk) != NK_BlockArgumentNode)))
       o = lr_most(o, lr_call_defines(c, vis_arg_name(nt, av[an - 1]), direct, depth));
   }

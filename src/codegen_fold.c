@@ -3573,7 +3573,7 @@ int emit_step_array_expr(Compiler *c, int id, Buf *b) {
 int emit_inject_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
-  if (!name || (!sp_streq(name, "inject") && !sp_streq(name, "reduce"))) return 0;
+  if (!name || (!is_reduce_alias(name))) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
   Repr rr = repr_of(c, recv);
@@ -3849,7 +3849,7 @@ static void emit_seedless_fold_answer(Compiler *c, int id, TyKind et, int tn, in
 int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
-  if (!name || (!sp_streq(name, "inject") && !sp_streq(name, "reduce"))) return 0;
+  if (!name || (!is_reduce_alias(name))) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
   /* a literally-empty receiver never runs the block: the whole call IS the

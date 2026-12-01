@@ -1542,7 +1542,7 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
        `instance_of?` answering :tag, one an --rbs seed declares untyped) */
     int own_rt = call_target(c, id, cid, name, 0, NULL) >= 0;
     if (!own_rt &&
-        (sp_streq(name, "is_a?") || sp_streq(name, "kind_of?") || sp_streq(name, "instance_of?") ||
+        (is_kind_query(name) ||
          sp_streq(name, "respond_to?") || sp_streq(name, "==") || sp_streq(name, "!=") ||
          sp_streq(name, "nil?") || sp_streq(name, "equal?") || sp_streq(name, "frozen?"))) { *out = TY_BOOL; return 1; }
     /* Object#hash default (no user hash in the chain, or the builtin's own call a super is): value/pointer int.
@@ -1735,7 +1735,7 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
    (desugared back to the block form, #4331); typed, they stayed unresolved,
    and `h[:k].map.each { }` reported "undefined method 'each' for unknown". */
 int poly_blockless_enum_name(const char *name) {
-  return sp_streq(name, "map") || sp_streq(name, "collect") || sp_streq(name, "select") ||
+  return is_map_alias(name) || sp_streq(name, "select") ||
          sp_streq(name, "filter") || sp_streq(name, "find_all") || sp_streq(name, "reject");
 }
 
@@ -2474,7 +2474,7 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
      (typing it poly made the raw sp_sym land in an sp_RbVal slot, #3331). */
   if (recv >= 0 && rt == TY_POLY && argc == 0 && nt_ref(nt, id, "block") < 0 &&
       !an_user_recv_defines_method(c, name) &&
-      (sp_streq(name, "to_sym") || sp_streq(name, "intern")))
+      (is_symbol_conversion(name)))
     { *out = TY_SYMBOL; return 1; }
   /* reduce/inject on a poly value (an array read out of a container): the
      fold runs over boxed elements, so the result is boxed. */

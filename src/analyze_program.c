@@ -1603,7 +1603,7 @@ static int prog_body_defines_raise(const NodeTable *nt, int k) {
   const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
   for (int i = 0; i < n; i++) {
     const char *nm = nt_kind(nt, b[i]) == NK_DefNode && nt_ref(nt, b[i], "receiver") < 0 ? nt_str(nt, b[i], "name") : NULL;
-    if (nm && (sp_streq(nm, "raise") || sp_streq(nm, "fail"))) return 1;
+    if (nm && (is_raise_alias(nm))) return 1;
   }
   return 0;
 }
@@ -1671,7 +1671,7 @@ static int prog_never_completes(const NodeTable *nt, int n) {
   NodeKind k = nt_kind(nt, n);
   if (k == NK_CallNode && nt_ref(nt, n, "receiver") < 0) {
     const char *nm = nt_str(nt, n, "name");
-    return nm && (sp_streq(nm, "raise") || sp_streq(nm, "fail"));
+    return nm && (is_raise_alias(nm));
   }
   if (k == NK_BeginNode) {
     if (!prog_stmts_never_complete(nt, nt_ref(nt, n, "statements"))) return 0;
@@ -1701,7 +1701,7 @@ static int prog_calls_on_self(const NodeTable *nt, int n) {
   if (k == NK_CallNode) {
     int r = nt_ref(nt, n, "receiver");
     const char *nm = nt_str(nt, n, "name");
-    if ((r < 0 && !(nm && (sp_streq(nm, "raise") || sp_streq(nm, "fail")))) || (r >= 0 && nt_kind(nt, r) == NK_SelfNode)) return 1;
+    if ((r < 0 && !(nm && (is_raise_alias(nm)))) || (r >= 0 && nt_kind(nt, r) == NK_SelfNode)) return 1;
   }
   for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) if (prog_calls_on_self(nt, nt_ref_at(nt, n, i))) return 1;
   for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {

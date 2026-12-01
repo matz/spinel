@@ -3369,13 +3369,13 @@ int resolve_symbol_list(Compiler *c, int node, const char **out, int cap, int de
     int an = 0; if (args >= 0) nt_arr(nt, args, "arguments", &an);
     /* `%w[a b].map(&:to_sym)` (or `&:intern`): a fixed list of String
        literals turned into the same names (#11342) */
-    if ((sp_streq(mn, "map") || sp_streq(mn, "collect")) && an == 0) {
+    if ((is_map_alias(mn)) && an == 0) {
       int bk = nt_ref(nt, node, "block");
       int bx = bk >= 0 && nt_kind(nt, bk) == NK_BlockArgumentNode ? nt_ref(nt, bk, "expression") : -1;
       const char *bs = bx >= 0 && nt_kind(nt, bx) == NK_SymbolNode ? nt_str(nt, bx, "value") : NULL;
       /* (the `&:to_sym` is a block `{ |x| x.to_sym }` by now) */
       if (!bs && bk >= 0 && nt_kind(nt, bk) == NK_BlockNode) bs = rsl_block_sends_to_self(nt, bk);
-      if (!bs || !(sp_streq(bs, "to_sym") || sp_streq(bs, "intern"))) return -1;
+      if (!bs || !(is_symbol_conversion(bs))) return -1;
       /* the program's own Array#map, String#to_sym or Symbol#to_sym (the
          list may hold Symbols), or Symbol#to_proc for `&:to_sym` (a block
          by now, so asked for either form), makes other names */
@@ -5133,7 +5133,7 @@ static int alias_object_builtin(const char *od) {
 /* ... of which a call still runs the builtin when the class defines its own
    method of the name after the alias; for the rest that is refused */
 static int alias_object_builtin_past_own(const char *od) {
-  return sp_streq(od, "dup") || sp_streq(od, "clone");
+  return is_object_copy(od);
 }
 /* the entries alias statement s registered are singleton ones */
 static void alias_mark_sg(ClassInfo *cls, int s, int singleton) {
@@ -13717,7 +13717,7 @@ static int pivs_value_walk(Compiler *c, int v, char *set, int depth) {
         const int *fa = nt_arr(nt, a, "arguments", &ac);
         return pivs_elems(c, r, set, depth + 1) && pivs_value(c, fa[1], set, depth + 1);
       }
-      if ((sp_streq(un, "itself") || sp_streq(un, "dup") || sp_streq(un, "clone")) && ac == 0)
+      if ((sp_streq(un, "itself") || is_object_copy(un)) && ac == 0)
         return pivs_value(c, r, set, depth + 1);
       /* a Hash's merge! answers its receiver (a merge! of two Hashes is
          a chain of two): the Hash origins follow it. A block's break

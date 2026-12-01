@@ -3244,7 +3244,7 @@ int poly_block_dispatch_cands(Compiler *c, int id, int *cand, int max) {
       sp_streq(name, "each_with_index") || sp_streq(name, "map") ||
       sp_streq(name, "select") || sp_streq(name, "reject") ||
       sp_streq(name, "each_value") || sp_streq(name, "each_key") ||
-      sp_streq(name, "reduce") || sp_streq(name, "inject") ||
+      is_reduce_alias(name) ||
       sp_streq(name, "find") || sp_streq(name, "detect"))
     return 0;
   return nc;

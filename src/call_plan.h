@@ -1689,6 +1689,19 @@ int cplan_nil_program_responds(Compiler *c, int call, const char *name, int incl
    such def, or the record cannot tell. The question of the reflection readers
    (respond_to?). */
 int cplan_top_def_vis(Compiler *c, int call, const char *name);
+/* Is main's def `name`, Object's private method, closed to call `call`: a call with an
+   explicit receiver that is not self, which reaches no private method, where the record
+   has the def private at it? Such a call does not find the def: the receiver's
+   method_missing answers it, or the private-method raise does. */
+int cplan_top_def_closed(Compiler *c, int call, const char *name);
+/* Is method_missing scope mi only a super that reaches BasicObject's (desugar_method_missing_super marks it)?
+   Then it adds nothing to the lookup's own raise: a call closed to its receiver raises its private-method
+   error whether or not the class has it. */
+int cplan_mm_is_default(Compiler *c, int mi);
+/* The visibility class k's own entry gives `name` (`public :pv`, `private :pv` in k or an ancestor below Object), -1
+   for none. A public one makes k answer a call of it, which its method_missing does not; another leaves the call
+   to the visibility rules that split it as they did. */
+int cplan_class_name_entry(Compiler *c, int call, int k, const char *name);
 /* Does the record prove the top-level def of `name`, which the tables hold, has not run where call `call` runs (as a call
    of the name there raises)? 0 where it has, where the record cannot tell, and where there is no such def. */
 int cplan_top_def_absent(Compiler *c, int call, const char *name);

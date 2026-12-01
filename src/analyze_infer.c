@@ -12355,7 +12355,11 @@ static TyKind infer_if_unless(Compiler *c, int id, NodeKind nk) {
   TyKind tt = an_branch_ty(c, then_b);
   TyKind et = an_branch_ty(c, else_b);
   { TyKind ej = an_empty_arm_join(c, then_b, else_b, tt, et); if (ej != TY_UNKNOWN) return ej; }
-  return ty_unify(tt, et);
+  TyKind joined = ty_unify(tt, et);
+  /* (the class test a missing-method split makes, whose arms are a method_missing that only raises and a call
+     closed to its receiver: no type of their own, and the emitter's value is boxed) */
+  if (nt_int(nt, id, "mm_if", 0) && (joined == TY_UNKNOWN || joined == TY_VOID)) return TY_POLY;
+  return joined;
 }
 TyKind infer_uncached(Compiler *c, int id) {
   const NodeTable *nt = c->nt;

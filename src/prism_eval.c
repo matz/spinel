@@ -29,7 +29,7 @@ typedef struct {
   int (*call)(PevCtx *c, pm_call_node_t *n, Mv *out);
 } PevHooks;
 struct PevCtx {
-  PevVar loc[64]; int nloc;
+  PevVar *loc; int nloc, loc_cap;
   int full;               /* a table was full: the evaluation cannot be trusted */
   const PevHooks *hooks;
   /* the directory of the file the expression is in, where it is asked what
@@ -121,7 +121,7 @@ static int pev_set(PevVar *vars, int *n, int cap, const char *name, Mv v) {
 }
 /* Bind local `name` in an evaluation: its table full makes the evaluation untrusted (`full`) */
 static void pev_bind(PevCtx *c, const char *name, Mv v) {
-  if (!pev_set(c->loc, &c->nloc, 64, name, v)) c->full = 1;
+  if (!c->loc || !pev_set(c->loc, &c->nloc, c->loc_cap, name, v)) c->full = 1;
 }
 
 

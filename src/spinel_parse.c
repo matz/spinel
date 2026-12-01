@@ -5846,8 +5846,11 @@ static int sp_req_bind(const SpReqCtx *x, PevCtx *ev, const pm_local_variable_re
    Open when a local it reads is no known value or the evaluator does not
    know the rest. */
 static void sp_req_paths(const SpReqCtx *x, const pm_node_t *arg, SpPaths *out) {
+  PevVar loc_buf[64];
   PevCtx ev;
   memset(&ev, 0, sizeof ev);
+  ev.loc = loc_buf;
+  ev.loc_cap = 64;
   ev.dir = x->dir;
   SpReads rs = { { NULL }, 0, 0 };
   pm_visit_node(arg, sp_reads_visit, &rs);

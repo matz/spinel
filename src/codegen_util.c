@@ -2104,6 +2104,32 @@ int emit_regex_pat_to_buf(Compiler *c, int nid, Buf *b) {
   int ri = re_lit_index(c, nid);
   if (ri >= 0) { buf_printf(b, "sp_re_pat_%d", ri); return 1; }
   NodeKind k = nt_kind(c->nt, nid);
+  if (k == NK_InterpolatedRegularExpressionNode && (nt_regexp_opts(c->nt, nid) & NT_RE_ONCE)) {
+    /* `/#{x}/o`: interpolated and compiled the first time it runs, the same
+       Regexp every time after, as CRuby's once flag does (the pattern is
+       the engine's own allocation, never freed, so a static holds it) */
+    int flg = re_engine_flags(nt_regexp_opts(c->nt, nid));
+    int ts = ++g_tmp, tp = ++g_tmp;
+    Buf pre; memset(&pre, 0, sizeof pre);
+    Buf pv; memset(&pv, 0, sizeof pv);
+    CgPre sv_pre = cg_pre_enter(&pre, g_indent + 1);
+    emit_interp(c, nid, &pv);
+    cg_pre_leave(sv_pre);
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "static mrb_regexp_pattern *_t%d = NULL;\n", tp);
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "if (!_t%d) {\n", tp);
+    buf_drain_to(&pre, g_pre);
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "const char *_t%d = %s;\n", ts, pv.p ? pv.p : "\"\"");
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "_t%d = re_compile(_t%d, (int64_t)sp_str_byte_len(_t%d), %d);\n", tp, ts, ts, flg);
+    emit_indent(g_pre, g_indent);
+    buf_puts(g_pre, "}\n");
+    free(pv.p);
+    buf_printf(b, "_t%d", tp);
+    return 1;
+  }
   if (k == NK_InterpolatedRegularExpressionNode) {
     int flg = re_engine_flags(nt_regexp_opts(c->nt, nid));
     int ts = ++g_tmp, tp = ++g_tmp;

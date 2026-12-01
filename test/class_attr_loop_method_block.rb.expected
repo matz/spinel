@@ -1,0 +1,6 @@
+[:completion_append_character, :basic_word_break_characters, :completion_proc]
+" \t\n"
+["x"]
+"> "
+true
+false

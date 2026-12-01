@@ -1,0 +1,11 @@
+500
+true
+nil
+false
+:meta
+true
+false
+:variable
+:other
+[:autocompletion, :autocompletion=, :completion_ignore_case, :completion_ignore_case=]
+[2, 4]

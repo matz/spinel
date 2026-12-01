@@ -173,6 +173,9 @@ int sp_io_fd_use(sp_File *f);         /* the descriptor, with a use of the handl
 void sp_io_fd_unuse(sp_File *f);      /* drop it; errno is kept */
 void sp_io_flush_for_size(sp_File *f); /* File#size's flush, raising as a write does */
 void sp_io_stdout_check_frozen(void);
+extern int sp_io_stdout_raw;   /* bare output leaves stdio out (sp_io_stdout_put_raw) */
+void sp_io_stdout_put_raw(const char *s, size_t n, int nl);
+void sp_io_stdout_rest(const char *s, size_t n, int nl, size_t put, int err);
 /* Parks until a read on f would not block. 0 when the wait was a terminal's
    VTIME (VMIN 0) and no byte came in it: the read's answer is then nothing, as
    the terminal's own read would have answered after the same wait, and the

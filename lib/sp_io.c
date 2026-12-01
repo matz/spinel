@@ -1487,9 +1487,98 @@ sp_File *sp_io_stdout(void) {
   return &s.f;
 }
 
+/* Set while STDOUT's descriptor is O_NONBLOCK, or its open file is the
+   program's own IO.pipe end, which a write sets so: a bare print, puts or p
+   then leaves stdio out (sp_io_stdout_put_raw). A regular file stays in
+   stdio: its write(2) is whole with O_NONBLOCK set, and IO#seek and IO#pos
+   read the stream's offset. Set where the handle's write state changes. */
+int sp_io_stdout_raw;
+static void sp_io_stdout_raw_note(sp_File *f) {
+  struct stat st;
+  if (f->fp != stdout) return;
+  sp_io_stdout_raw = (f->wown || f->wnonblock == 1) && !(fstat(fileno(stdout), &st) == 0 && S_ISREG(st.st_mode));
+}
+
+/* STDOUT's descriptor may be O_NONBLOCK: at start (sp_main_stack_run),
+   after IO#fcntl with F_SETFL on a handle that shares its open file, and
+   after an fwrite that stopped with EAGAIN (sp_io_stdout_rest). The one
+   place that reads the flag for STDOUT: the stream is unbuffered from here
+   on, because glibc drops what stdio holds when a flush of a full pipe
+   fails with EAGAIN, and STDOUT's writes wait for room. The callers have
+   flushed what stdio held. */
+void sp_io_stdout_nb_note(void) {
+  int fl = fcntl(fileno(stdout), F_GETFL);
+  if (fl < 0 || !(fl & O_NONBLOCK)) return;
+  sp_File *f = sp_io_stdout();
+  f->wnonblock = 1; f->wgen = SP_ATOMIC_LOAD(&sp_io_child_fds_gen, __ATOMIC_ACQUIRE);
+  setvbuf(stdout, NULL, _IONBF, 0);
+  sp_io_stdout_raw_note(f);
+}
+
 /* a bare puts or print that writes to the C stdout, in a program that
    freezes an IO */
 void sp_io_stdout_check_frozen(void) { sp_io_check_frozen(sp_io_stdout()); }
+
+/* A bare print, puts or p of the n bytes of s, then a newline when nl is
+   set, while sp_io_stdout_raw is set: one sp_sock_write on STDOUT's handle,
+   which waits for room in a full pipe as IO#write does on STDOUT. stdio
+   would lose bytes on EAGAIN, and its stream is unbuffered here, so the
+   bytes follow what printf wrote. The bytes are copied first: a String
+   buffer can move while the thread is parked. */
+void sp_io_stdout_put_raw(const char *s, size_t n, int nl) {
+  sp_File *f = sp_io_stdout();
+  size_t k = n + (nl ? 1 : 0);
+  char line[512];
+  if (!k) return;
+  if (k <= sizeof line) {
+    if (n) memcpy(line, s, n);
+    if (nl) line[n] = '\n';
+    sp_sock_write(f, line, k);
+  }
+  else {
+    SP_GC_ROOT_STR(s);
+    char *copy = sp_str_alloc(k); SP_GC_ROOT_STR(copy);
+    memcpy(copy, s, n);
+    if (nl) copy[n] = '\n';
+    sp_sock_write(f, copy, k);
+  }
+  /* a spawn gave the descriptor to a child, blocking (sp_io_pipe_write_nb):
+     stdio's writes are whole again */
+  if (f->wnonblock != 1 && !f->wown) sp_io_stdout_raw = 0;
+}
+
+/* fflush(stdout) on an O_NONBLOCK descriptor, waiting for room after each
+   EAGAIN. Apple's stdio has the unwritten bytes after EAGAIN; glibc has
+   dropped them, and its second fflush returns 0. 0 once stdio is empty. */
+static int sp_io_stdout_drain(sp_File *f) {
+  for (;;) {
+    clearerr(stdout);
+    if (fflush(stdout) == 0) return 0;
+    if (errno != EAGAIN && errno != EWOULDBLOCK) return -1;
+    sp_io_write_wait(f, -1.0);
+  }
+}
+
+/* A bare print, puts or p whose fwrite stopped with EAGAIN after put bytes
+   of s and its newline: STDOUT's descriptor became O_NONBLOCK outside the
+   runtime (another process on the open file, a C extension), and the pipe
+   was full. The bytes in stdio's buffer go first, then the rest of this
+   call, and later calls leave stdio out. This one call is inexact: glibc
+   has dropped the bytes its buffer had at the failed flush, and BSD stdio
+   leaves out of put the bytes it copied before that flush, which are
+   written twice. Another error stays on the stream. */
+void sp_io_stdout_rest(const char *s, size_t n, int nl, size_t put, int err) {SP_GC_ROOT_STR(s);
+  if (err != EAGAIN && err != EWOULDBLOCK) return;
+  sp_File *f = sp_io_stdout();
+  size_t off = put < n ? put : n;
+  size_t k = n - off + (nl && put <= n ? 1 : 0);
+  char *rest = sp_str_alloc(k); SP_GC_ROOT_STR(rest);
+  if (n - off) memcpy(rest, s + off, n - off);
+  if (k > n - off) rest[n - off] = '\n';
+  if (sp_io_stdout_drain(f) != 0) return;
+  sp_io_stdout_nb_note();
+  sp_io_stdout_put_raw(rest, k, 0);
+}
 
 sp_File *sp_io_stderr(void) {
   static sp_StaticFile s = { SP_STATIC_FILE_LEAD, { NULL, SPL("<STDERR>"), SPL("w") } };
@@ -3524,10 +3613,13 @@ sp_bool sp_File_set_sync(sp_File *f, sp_bool on) {
      answers (sp_main_stack_run does the same for STDOUT at start). A handle
      on the open file of an IO.pipe write end (wown) stays unbuffered too: its
      writes park (sp_io_write_parks), and bytes a bare print or puts left in
-     the stream would reach the pipe after them. */
+     the stream would reach the pipe after them. So does a handle whose
+     descriptor is O_NONBLOCK (wnonblock), where a flush of a full pipe
+     fails with EAGAIN. */
   fflush(f->fp);
   if (f->fp != sp_io_closed_sentinel())
-    setvbuf(f->fp, NULL, (on || f->wown || isatty(fileno(f->fp))) ? _IONBF : _IOFBF, 0);
+    setvbuf(f->fp, NULL, (on || f->wown || f->wnonblock == 1 || isatty(fileno(f->fp))) ? _IONBF : _IOFBF, 0);
+  sp_io_stdout_raw_note(f);
   return on;
 }
 sp_bool sp_File_autoclose_p(sp_File *f) { SP_IO_OPEN(f); return !f->no_autoclose; }
@@ -3544,6 +3636,7 @@ static void sp_io_write_state_reopened(sp_File *f) {
   f->wown = 0;   /* a descriptor the reopen took over: its flags are left alone */
   f->park_first = 0;
   f->park_first_run = 0;
+  sp_io_stdout_raw_note(f);
 }
 static void sp_io_own_buf_reopened(sp_File *f) {
   sp_io_rlock(f);
@@ -3580,14 +3673,15 @@ sp_File *sp_File_reopen_io(sp_File *f, sp_File *other) {SP_GC_ROOT(f);SP_GC_ROOT
      before any child had it: a write may set it non-blocking, so two
      writers between a poll and a write cannot sleep in the kernel either */
   if (other->wown) { f->wown = 1; f->wgen = other->wgen; }
-  { int osync = other->is_sock || other->sync_on;
-    if (osync && !f->sync_on) sp_File_set_sync(f, 1);
-    else if (!osync) sp_File_set_sync(f, 0); }   /* buffered again, unless wown */
   /* the descriptor shares the other's open file, and O_NONBLOCK with it: a
      buffered write past the room would lose bytes on EAGAIN in stdio, so a
-     write parks (sp_io_write_parks) */
+     write parks (sp_io_write_parks), and the stream is unbuffered */
   { int fl = fcntl(fileno(f->fp), F_GETFL);
     if (fl >= 0 && (fl & O_NONBLOCK)) { f->wnonblock = 1; f->wgen = SP_ATOMIC_LOAD(&sp_io_child_fds_gen, __ATOMIC_ACQUIRE); } }
+  sp_io_stdout_raw_note(f);
+  { int osync = other->is_sock || other->sync_on;
+    if (osync && !f->sync_on) sp_File_set_sync(f, 1);
+    else if (!osync) sp_File_set_sync(f, 0); }   /* buffered again, unless wown or wnonblock */
   /* a thread parked on the number waits on the old file, which the event
      set holds, not the number: readied now (sp_sched_ev_forget), it writes
      to the new one, as #reopen(path) does */
@@ -3660,6 +3754,12 @@ sp_File *sp_File_dup(sp_File *f, int keep_frozen) {SP_GC_ROOT(f);
   }
   g->wown = f->wown;   /* the same open file, given to the same children */
   if (f->wown && !f->own_buf) { g->wnonblock = f->wnonblock; g->wgen = f->wgen; }
+  /* the descriptor shares the open file, and O_NONBLOCK with it: a write
+     parks (sp_io_write_parks), as on a stream reopened onto it */
+  if (!g->wnonblock) {
+    int fl = fcntl(d, F_GETFL);
+    if (fl >= 0 && (fl & O_NONBLOCK)) { g->wnonblock = 1; g->wgen = SP_ATOMIC_LOAD(&sp_io_child_fds_gen, __ATOMIC_ACQUIRE); }
+  }
   g->rev_lookup = f->rev_lookup;
   g->is_file = f->is_file;
   g->frozen = keep_frozen ? f->frozen : 0;
@@ -3683,8 +3783,39 @@ void sp_File_set_close_on_exec(sp_File *f, sp_bool on) {
 /* IO#fcntl(cmd, arg=0): the raw descriptor command. */
 sp_int sp_File_fcntl(sp_File *f, sp_int cmd, sp_int arg) {SP_GC_ROOT(f);
   SP_IO_OPEN(f);
+  /* O_NONBLOCK set on the file stdout is on: the bytes in stdio's buffer
+     are written first, and a full pipe is waited for in the scheduler, so
+     a reader thread on this worker can drain it. glibc drops its buffer
+     when a flush fails with EAGAIN, so there the flush runs while the
+     descriptor blocks, once the pipe has room (PIPE_BUF bytes, the size
+     of glibc's buffer for a pipe). Apple's stdio has the bytes after
+     EAGAIN, and the flush follows the flag. */
+  int so = 0, set = cmd == F_SETFL && (arg & O_NONBLOCK), clear = cmd == F_SETFL && !(arg & O_NONBLOCK);
+  if (set || clear) {
+    struct stat a, b;
+    so = fstat(fileno(f->fp), &a) == 0 && fstat(fileno(stdout), &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+  }
+#if defined(__linux__)
+  if (so && set && __fpending(stdout)) sp_io_wait_writable(sp_io_stdout());
+#endif
+#if !defined(__APPLE__)
+  if (so && set) fflush(stdout);
+#endif
   int r = fcntl(fileno(f->fp), (int)cmd, (long)arg);
   if (r < 0) sp_file_raise_errno("fcntl", f->path ? f->path : "");
+#if defined(__APPLE__)
+  if (so && set) sp_io_stdout_drain(sp_io_stdout());
+#endif
+  if (so && set) sp_io_stdout_nb_note();
+  /* O_NONBLOCK cleared: the handle's descriptor blocks, and STDOUT's when
+     the file is stdout's. 2, so a write on an IO.pipe end leaves the flag
+     clear; a spawn reads it again (wgen). */
+  if (clear) {
+    if (f->wnonblock == 1) { f->wnonblock = 2; sp_io_stdout_raw_note(f); }
+    /* (a file opened twice has two sets of flags: STDOUT's own is read) */
+    int ofl = so ? fcntl(fileno(stdout), F_GETFL) : -1;
+    if (so && ofl >= 0 && !(ofl & O_NONBLOCK)) { sp_File *o = sp_io_stdout(); if (o->wnonblock == 1) { o->wnonblock = 2; sp_io_stdout_raw_note(o); } }
+  }
   return (sp_int)r;
 }
 /* IO#pwrite(str, offset): write without moving the file position. */
@@ -3803,8 +3934,17 @@ const char *sp_io_fdopen_mode(int fl) {
 static void sp_io_stdout_rebuffer(sp_File *f, int was_tty) {
   if (f->fp != stdout || f->sync_on) return;
   static char buf[BUFSIZ];
+  size_t n = sizeof buf;
+#if defined(__linux__)
+  /* (a pipe's buffer is PIPE_BUF bytes at most, glibc's own size for one:
+     the room a writable pipe has, so the flush ahead of IO#fcntl's
+     O_NONBLOCK is one whole write; Apple's sp_File_fcntl sets the flag
+     first and waits in sp_io_stdout_drain) */
+  struct stat st;
+  if (fstat(fileno(stdout), &st) == 0 && S_ISFIFO(st.st_mode) && n > PIPE_BUF) n = PIPE_BUF;
+#endif
   if (isatty(fileno(stdout))) setvbuf(stdout, NULL, _IONBF, 0);
-  else if (was_tty) setvbuf(stdout, buf, _IOFBF, sizeof buf);
+  else if (was_tty) setvbuf(stdout, buf, _IOFBF, n);
 }
 
 /* An open stream takes another descriptor under its own number, as it

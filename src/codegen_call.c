@@ -36267,32 +36267,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
       }
     }
   }
-  /* `require` / `require_relative` is a compile-time directive: top-level ones
-     are textually spliced away before codegen, and native libs are provided by
-     the runtime. One that still reaches codegen -- indented inside an `if`,
-     module, or method body -- is a runtime no-op (it would otherwise be an
-     unsupported CallNode). Returns nil in value position via emit_boxed. */
-  {
-    int rcv = nt_ref(nt, id, "receiver");
-    const char *cn = nt_str(nt, id, "name");
-    if (rcv < 0 && cn && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id) &&
-        (sp_streq(cn, "require") || sp_streq(cn, "require_relative"))) {
-      /* a path known only at run time: a file the program was compiled
-         with is already loaded, any other is CRuby's LoadError (the
-         features each require named, g_required_features) */
-      if (require_is_computed(nt, id)) {
-        int ac = 0; const int *av = call_args(nt, id, &ac);
-        TyKind pt = comp_ntype(c, av[0]);
-        buf_puts(b, "(sp_require_computed(");
-        if (pt == TY_STRING) emit_expr(c, av[0], b);
-        else { buf_puts(b, "sp_poly_to_s("); emit_boxed(c, av[0], b); buf_puts(b, ")"); }
-        buf_puts(b, ", sp_required_features, sp_nrequired_features), 0)");
-        return;
-      }
-      buf_puts(b, "0");
-      return;
-    }
-  }
+  if (emit_kernel_fn(c, id, nt_ref(nt, id, "receiver"), nt_str(nt, id, "name"), 4, b)) return;
   /* Valued `break` from a block: wrap the call in a serial-addressed setjmp
      scope so a top-level `break <v>` in the block sp_brk_throws back here and
      the call yields <v> (see emit_brk_wrapped_call). */

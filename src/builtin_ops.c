@@ -3399,10 +3399,10 @@ static const BuiltinOp bop_kernel_fn_rows[] = {
   { BOP_KERNEL, "`",                 1, 1,           BF_NONE,     TY_STRING,     BOPE_KERNEL_FLOW, NULL, 0, 0, BOPF_PRIVATE, 1 },
   { BOP_KERNEL, "system",            1, BOP_ARGC_ANY, BF_ANY,      TY_POLY,       BOPE_KERNEL_FLOW, NULL, 0, 0, BOPF_PRIVATE, 1 },
   { BOP_KERNEL, "trap",              1, 2,           BF_ANY,      TY_POLY,       BOPE_KERNEL_FLOW, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARM_COUNT, 1 },
-  { BOP_KERNEL, "raise",             0, 3,           BF_ANY,      TY_VOID,       BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_DIVERGES, 2 },
-  { BOP_KERNEL, "fail",              0, 3,           BF_ANY,      TY_VOID,       BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_DIVERGES, 2 },
-  { BOP_KERNEL, "require",           1, 1,           BF_ANY,      TY_VOID,       BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE, 4 },
-  { BOP_KERNEL, "require_relative",  1, 1,           BF_ANY,      TY_VOID,       BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE, 4 },
+  { BOP_KERNEL, "raise",             0, 3,           BF_ANY,      TY_VOID,       BOPE_KERNEL_RAISE, NULL, 0, 0, BOPF_PRIVATE | BOPF_DIVERGES | BOPF_ARM_COUNT, 2 },
+  { BOP_KERNEL, "fail",              0, 3,           BF_ANY,      TY_VOID,       BOPE_KERNEL_RAISE, NULL, 0, 0, BOPF_PRIVATE | BOPF_DIVERGES | BOPF_ARM_COUNT, 2 },
+  { BOP_KERNEL, "require",           1, 1,           BF_ANY,      TY_VOID,       BOPE_KERNEL_REQUIRE, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARM_COUNT, 4 },
+  { BOP_KERNEL, "require_relative",  1, 1,           BF_ANY,      TY_VOID,       BOPE_KERNEL_REQUIRE, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARM_COUNT, 4 },
 };
 #define BOP_NKFN ((int)(sizeof bop_kernel_fn_rows / sizeof bop_kernel_fn_rows[0]))
 

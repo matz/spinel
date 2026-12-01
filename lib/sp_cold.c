@@ -4594,10 +4594,12 @@ sp_Enumerator *sp_Enumerator_cycle_gen(sp_Enumerator *e) {
 }
 
 sp_Enumerator *sp_Enumerator_regroup_gen(sp_Enumerator *e, sp_int n, sp_bool cons) {
+  SP_GC_ROOT(e);
   sp_Enumerator *r = sp_enum_derived(e, sp_enum_regroup_pull, n, cons, sp_box_nil());
   SP_GC_ROOT(r);
   const char *m = sp_sprintf(cons ? "each_cons(%lld)" : "each_slice(%lld)", (long long)n);
   sp_gc_wb(r);
+  if (e) r->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
   r->meth = m;
   return r;
 }

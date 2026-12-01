@@ -15330,6 +15330,16 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
            block form returns what Enumerator#each returns */
         else if (strncmp(ern, "__to_enum_", 10) == 0) ern += 10;
         int source = nt_ref(nt, er, "receiver");
+        /* Keep an Enumerator's each_slice/each_cons chained onto `.each` so
+           sp_Enumerator_regroup streams groups lazily instead of draining
+           the source via to_a before the first block iteration. */
+        if (is_each_window(ern)) {
+          int win_src = source;
+          if (nt_kind(nt, source) == NK_CallNode && nt_str(nt, source, "enum_hop") &&
+              nt_ref(nt, source, "receiver") >= 0)
+            win_src = nt_ref(nt, source, "receiver");
+          if (infer_type(c, win_src) == TY_ENUMERATOR) return 0;
+        }
         /* A window over an Enumerator can already have its element Array
            interposed. The fused block still answers the original source. */
         if (is_each_window(ern) && nt_str(nt, source, "enum_hop"))
@@ -16099,7 +16109,7 @@ static int desugar_enum_method_recv(Compiler *c) {
       recv_is_slice_enum = rn2 && (is_each_window(rn2));
     }
     if (rt == TY_ENUMERATOR && recv_is_slice_enum && nt_ref(nt, id, "block") >= 0 &&
-        !enum_lazy_driven && !is_map_alias(nm) &&
+        !enum_lazy_driven && !is_map_alias(nm) && !is_each_name(nm) &&
         !sp_streq(nm, "with_index") && !sp_streq(nm, "each_with_index") &&
         !sp_streq(nm, "to_a") && !sp_streq(nm, "entries")) {
       int wrap3 = an_interpose_recv_call(c, id, "to_a", -1);
@@ -16127,10 +16137,28 @@ static int desugar_enum_method_recv(Compiler *c) {
          sp_streq(nm, "reverse_each"));
     /* (a blockless window of a window, `a.each_slice(2).each_cons(2)`,
        regroups the windows the receiver yields: no chain arm reads it) */
-    if (rt == TY_ENUMERATOR && (!recv_is_index_enum || (enum_regroup && recv_is_slice_enum)) &&
+    if (rt == TY_ENUMERATOR && (!recv_is_index_enum || ((enum_regroup || (is_each_name(nm) && nt_ref(nt, id, "block") >= 0)) && recv_is_slice_enum)) &&
         !enum_lazy_driven && !sp_streq(nm, "to_a") && !sp_streq(nm, "entries") &&
         !an_enum_prog_method(c, nm) &&   /* a program's Enumerable method answers an Enumerator */
         (nt_ref(nt, id, "block") >= 0 || enum_terminal || enum_regroup)) {
+      /* Route block-form each_slice / each_cons on an Enumerator through the
+         regrouping Enumerator's streaming `.each` so generator yields
+         interleave with the block and endless sources stop on `break`. */
+      if (nt_ref(nt, id, "block") >= 0 && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode &&
+          is_each_window(nm)) {
+        int wargs = nt_ref(nt, id, "arguments"), wac = 0;
+        if (wargs >= 0) nt_arr(nt, wargs, "arguments", &wac);
+        if (wac == 1) {
+          int win = an_interpose_recv_call(c, id, nm, wargs);
+          if (win >= 0) {
+            nt_node_set_str(nt, win, "enum_recv", "1");
+            nt_node_set_ref(nt, id, "arguments", -1);
+            nt_node_set_str(nt, id, "name", "each");
+            changed = 1;
+            continue;
+          }
+        }
+      }
       /* the block forms of these answer the RECEIVING Enumerator, but the
          redirect makes the call read the materialized array, whose own
          each_cons/each_slice/each_entry answers that array (#3591) */
@@ -16140,11 +16168,12 @@ static int desugar_enum_method_recv(Compiler *c) {
         nt_node_set_int(nt, id, "enum_self_result", recv);
       int wrap = an_interpose_recv_call(c, id, "to_a", -1);
       if (wrap < 0) continue;
-      /* When the call answers its receiving Enumerator, that receiver has to
-         STAY one: a blockless `.each` over a Range otherwise reads the to_a
-         hop as its consumer and settles as the materialized element array,
-         which the call then answered (#3857). */
-      if (nt_int(nt, id, "enum_self_result", -1) >= 0)
+      /* When the call answers its receiving Enumerator (or regroups one via
+         sp_Enumerator_regroup), that receiver has to STAY one: a blockless
+         `.each` over a Range or `n.times` otherwise reads the to_a hop as its
+         consumer and settles as a materialized array or Range (#3857). */
+      if (nt_int(nt, id, "enum_self_result", -1) >= 0 ||
+          nt_str(nt, id, "enum_recv") || (enum_regroup && is_each_window(nm)))
         nt_node_set_str(nt, wrap, "enum_recv", "1");
       /* a statement `e.each { }` pulls the elements one at a time instead
          (codegen): an endless Enumerator has no array to read */

@@ -2363,9 +2363,9 @@ static int range_each_is_external(Compiler *c, int id) {
               ((is_each_window(m)) &&
                nt_ref(nt, n, "block") >= 0))) return 1;
     if (nt_int(nt, n, "enum_self_result", -1) == id) return 1;
-    /* the drain a self-result rewrite interposed: the each stays an Enumerator
-       (the call answers it) and the drain reads its elements (#3857) */
-    if (m && sp_streq(m, "to_a") && nt_str(nt, n, "enum_recv")) return 1;
+    /* the drain or window a self-result rewrite interposed: the each stays an
+       Enumerator (the call answers it) and the hop reads its elements (#3857) */
+    if (m && (sp_streq(m, "to_a") || is_each_window(m)) && nt_str(nt, n, "enum_recv")) return 1;
     return 0;   /* receiver of a collection method -> materialize to an array */
   }
   return 1;     /* standalone -> enumerator */

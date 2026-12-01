@@ -10363,9 +10363,19 @@ sp_Enumerator *sp_Enumerator_new_cons(sp_RbVal arr, sp_int n) {
   { sp_Enumerator *e = sp_Enumerator_new_from_items(out); SP_GC_ROOT(e); /* sp_sprintf allocates, and can age e: the barrier follows it */ const char *m = sp_sprintf("each_cons(%lld)", (long long)n); sp_gc_wb((void*)e); e->source = arr; e->meth = m; return e; }
 }
 
+sp_Enumerator *sp_Enumerator_regroup_enum(sp_Enumerator *e, sp_int n, sp_bool cons) {
+  SP_GC_ROOT(e);
+  sp_Enumerator *r = sp_Enumerator_regroup(e, n, cons);
+  if (e && r) {
+    sp_gc_wb(r);
+    r->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
+  }
+  return r;
+}
+
 sp_Enumerator *sp_poly_regroup(sp_RbVal v, sp_int n, sp_bool cons) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)
-    return sp_Enumerator_regroup((sp_Enumerator *)v.v.p, n, cons);
+    return sp_Enumerator_regroup_enum((sp_Enumerator *)v.v.p, n, cons);
   /* an endless Range streams through the generator sp_Enumerator_new_from makes */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p &&
       ((sp_Range *)v.v.p)->noend)

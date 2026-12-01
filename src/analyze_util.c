@@ -3483,11 +3483,8 @@ int ie_forwards_block_tail(Compiler *c, int node) {
   Scope *sc = comp_scope_of(c, node);
   return sc && node_is_scope_tail(c, (int)(sc - c->scopes), node);
 }
-int g_yvt_mi[MAX_YVT_DEPTH];
-int g_yvt_depth = 0;
 /* set by yield_value_diverges to make yield_value_type unify all call sites
    (rather than take the first concrete one) for divergence detection */
-int g_yvt_unify_all = 0;
 int an_ie_class_id = -1;
 typedef struct { Compiler *c; int base_depth; TyKind result; } ScanBreakCtx;
 static NtWalkAction scan_break_type_cb(const NodeTable *nt, int id, int d, void *ud) {
@@ -3950,7 +3947,6 @@ static int yvt_poly_recv_may_reach(Compiler *c, int cid, int mi) {
    is an initialize that yields. yvt_reaches reads the answer for that method
    alone, and asks itself for any other (a collector nested in the query,
    yield_block_tails through a receiver's inference, asks of its own). */
-static int g_yvt_mi_init = -1, g_yvt_mi_init_mi = -1;
 static int yvt_reaches(Compiler *c, int cid, int mi) {
   /* A `new` on a cycle of constructors hands its block to the initialize's
      proc-form clone as a proc (ctor_site_on_cycle), so it is no site of the
@@ -3965,7 +3961,7 @@ static int yvt_reaches(Compiler *c, int cid, int mi) {
   /* the rest is a `new` reaching an initialize: the method's side first,
      before the site's fields are read (every site asks this of every
      yielding method) */
-  int known = mi == g_yvt_mi_init_mi ? g_yvt_mi_init : -1;
+  int known = mi == c->an.yvt_mi_init_mi ? c->an.yvt_mi_init : -1;
   if (known == 0) return 0;
   const char *mn = c->scopes[mi].name;
   if (known < 0 && (!mn || !is_initialize_name(mn) || !c->scopes[mi].yields)) return 0;
@@ -4141,10 +4137,10 @@ TyKind block_store_value_ty(Compiler *c, int body, int tail, TyKind joined, TyKi
    `const char *` and the C did not build. */
 static TyKind yvt_forwarded_value(Compiler *c, int emi) {
   TyKind first = yield_value_type(c, emi);
-  if (g_yvt_unify_all || ty_is_unknown_or_void(first)) return first;
-  g_yvt_unify_all = 1;
+  if (c->an.yvt_unify_all || ty_is_unknown_or_void(first)) return first;
+  c->an.yvt_unify_all = 1;
   TyKind all = yield_value_type(c, emi);
-  g_yvt_unify_all = 0;
+  c->an.yvt_unify_all = 0;
   return all != first && all != TY_UNKNOWN ? TY_POLY : first;
 }
 
@@ -4245,10 +4241,10 @@ static TyKind yvt_literal_block_value(Compiler *c, int blk) {
   return bt;
 }
 TyKind yield_value_type(Compiler *c, int mi) {
-  for (int i = 0; i < g_yvt_depth; i++)
-    if (g_yvt_mi[i] == mi) return TY_UNKNOWN;
-  if (g_yvt_depth >= MAX_YVT_DEPTH) return TY_UNKNOWN;
-  g_yvt_mi[g_yvt_depth++] = mi;
+  for (int i = 0; i < c->an.yvt_depth; i++)
+    if (c->an.yvt_mi[i] == mi) return TY_UNKNOWN;
+  if (c->an.yvt_depth >= MAX_YVT_DEPTH) return TY_UNKNOWN;
+  c->an.yvt_mi[c->an.yvt_depth++] = mi;
 
   const NodeTable *nt = c->nt;
   TyKind result = TY_UNKNOWN;
@@ -4265,8 +4261,8 @@ TyKind yield_value_type(Compiler *c, int mi) {
      program's fixpoint. */
   int nsite = 0, csite = 0, si = 0, *site = NULL;
   int mi_init = is_initialize_name(c->scopes[mi].name ? c->scopes[mi].name : "") && c->scopes[mi].yields;
-  int saved_init = g_yvt_mi_init, saved_init_mi = g_yvt_mi_init_mi;
-  g_yvt_mi_init = mi_init; g_yvt_mi_init_mi = mi;
+  int saved_init = c->an.yvt_mi_init, saved_init_mi = c->an.yvt_mi_init_mi;
+  c->an.yvt_mi_init = mi_init; c->an.yvt_mi_init_mi = mi;
   for (int ii; (ii = yvt_it_next(&yit)) >= 0; ) {
     int cid = y->ids[ii];
     if (!yvt_may_reach(c, ii, mi)) continue;
@@ -4280,7 +4276,7 @@ TyKind yield_value_type(Compiler *c, int mi) {
     SP_VEC_ENSURE(site, csite, nsite + 1, 16);
     site[nsite++] = ii;
   }
-  g_yvt_mi_init = saved_init; g_yvt_mi_init_mi = saved_init_mi;
+  c->an.yvt_mi_init = saved_init; c->an.yvt_mi_init_mi = saved_init_mi;
   prog_sort(c, site, nsite, y->ids);
   for (int ii; (ii = si < nsite ? site[si++] : -1) >= 0; ) {
     int cid = y->ids[ii];
@@ -4327,7 +4323,7 @@ TyKind yield_value_type(Compiler *c, int mi) {
        non-inlined method (an escaping &block called via the proc ABI) has one
        body, so its block value type must unify ALL call sites (string + int
        block -> poly). */
-    if ((c->scopes[mi].yields || c->scopes[mi].is_lowered_yield) && !g_yvt_unify_all) { result = bt; break; }
+    if ((c->scopes[mi].yields || c->scopes[mi].is_lowered_yield) && !c->an.yvt_unify_all) { result = bt; break; }
     result = ty_unify(result, bt);
   }
   /* A proc form forwarding its block (`def self.f(a, &) = g(a, &)` called
@@ -4341,7 +4337,7 @@ TyKind yield_value_type(Compiler *c, int mi) {
      assigned from the yield (`found = yield(row)`) typed from its other writes
      alone: a nil, so the method returned nil and threw the value away. */
   if (result == TY_UNKNOWN && poly_site) result = TY_POLY;
-  g_yvt_depth--;
+  c->an.yvt_depth--;
   return result;
 }
 
@@ -4393,10 +4389,10 @@ int an_block_nexts(const NodeTable *nt, int body, int *out, int max) {
 
 int yield_block_tails(Compiler *c, int mi, int *out, int max) {
   if (max <= 0) return 0;
-  for (int i = 0; i < g_yvt_depth; i++)
-    if (g_yvt_mi[i] == mi) return 0;
-  if (g_yvt_depth >= MAX_YVT_DEPTH) return 0;
-  g_yvt_mi[g_yvt_depth++] = mi;
+  for (int i = 0; i < c->an.yvt_depth; i++)
+    if (c->an.yvt_mi[i] == mi) return 0;
+  if (c->an.yvt_depth >= MAX_YVT_DEPTH) return 0;
+  c->an.yvt_mi[c->an.yvt_depth++] = mi;
 
   const NodeTable *nt = c->nt;
   int n = 0;
@@ -4429,7 +4425,7 @@ int yield_block_tails(Compiler *c, int mi, int *out, int max) {
     if (bd && bn > 0) out[n++] = bd[bn - 1];
     if (yield_block_tails_next && bb >= 0 && n < max) n += ybt_collect_next(nt, bb, out + n, max - n, NULL);
   }
-  g_yvt_depth--;
+  c->an.yvt_depth--;
   return n;
 }
 /* The calls whose literal block reaches `mi`'s yield, as yield_block_tails
@@ -4441,10 +4437,10 @@ int yield_block_tails(Compiler *c, int mi, int *out, int max) {
    yield binds, and is left out. */
 int yield_block_calls(Compiler *c, int mi, int *out, int max) {
   if (max <= 0) return 0;
-  for (int i = 0; i < g_yvt_depth; i++)
-    if (g_yvt_mi[i] == mi) return 0;
-  if (g_yvt_depth >= MAX_YVT_DEPTH) return -1;
-  g_yvt_mi[g_yvt_depth++] = mi;
+  for (int i = 0; i < c->an.yvt_depth; i++)
+    if (c->an.yvt_mi[i] == mi) return 0;
+  if (c->an.yvt_depth >= MAX_YVT_DEPTH) return -1;
+  c->an.yvt_mi[c->an.yvt_depth++] = mi;
   const NodeTable *nt = c->nt;
   int n = 0;
   YvtIndex *y = yvt_get(c);
@@ -4460,14 +4456,14 @@ int yield_block_calls(Compiler *c, int mi, int *out, int max) {
       Scope *encl = comp_scope_of(c, cid);
       int emi = encl ? (int)(encl - c->scopes) : -1;
       int k = emi >= 0 && emi != mi ? yield_block_calls(c, emi, out + n, max - n) : 0;
-      if (k < 0) { g_yvt_depth--; return -1; }
+      if (k < 0) { c->an.yvt_depth--; return -1; }
       n += k;
       continue;
     }
     /* a recursive call with a literal block reaches the yield too */
     out[n++] = cid;
   }
-  g_yvt_depth--;
+  c->an.yvt_depth--;
   return n;
 }
 /* The block value that reaches `mi` from BELOW: a child method whose `super`
@@ -4477,10 +4473,10 @@ int yield_block_calls(Compiler *c, int mi, int *out, int max) {
    yield_value_type so that a method with real call sites keeps its per-site
    specialization instead of being pinned to a sibling's block type. */
 TyKind yield_value_type_via_super(Compiler *c, int mi) {
-  for (int i = 0; i < g_yvt_depth; i++)
-    if (g_yvt_mi[i] == mi) return TY_UNKNOWN;
-  if (g_yvt_depth >= MAX_YVT_DEPTH) return TY_UNKNOWN;
-  g_yvt_mi[g_yvt_depth++] = mi;
+  for (int i = 0; i < c->an.yvt_depth; i++)
+    if (c->an.yvt_mi[i] == mi) return TY_UNKNOWN;
+  if (c->an.yvt_depth >= MAX_YVT_DEPTH) return TY_UNKNOWN;
+  c->an.yvt_mi[c->an.yvt_depth++] = mi;
   const NodeTable *nt = c->nt;
   YvtIndex *y = yvt_get(c);
   TyKind result = TY_UNKNOWN;
@@ -4517,7 +4513,7 @@ TyKind yield_value_type_via_super(Compiler *c, int mi) {
     if (ft == TY_UNKNOWN) continue;
     result = (result == TY_UNKNOWN) ? ft : ty_unify(result, ft);
   }
-  g_yvt_depth--;
+  c->an.yvt_depth--;
   return result;
 }
 /* Whether a yield-inlined method's block value type DIVERGES across its call
@@ -4527,9 +4523,9 @@ TyKind yield_value_type_via_super(Compiler *c, int mi) {
    yield_value_type's site scan with the first-concrete break disabled. */
 int yield_value_diverges(Compiler *c, int mi) {
   if (mi < 0 || !c->scopes[mi].yields) return 0;
-  int sv = g_yvt_unify_all; g_yvt_unify_all = 1;
+  int sv = c->an.yvt_unify_all; c->an.yvt_unify_all = 1;
   TyKind t = yield_value_type(c, mi);
-  g_yvt_unify_all = sv;
+  c->an.yvt_unify_all = sv;
   if (t == TY_POLY) return 1;
   /* Asking whether the UNION is poly misses the disagreements ty_unify can
      absorb, and a nil one it always can: `nil` joined to a String is a
@@ -4915,12 +4911,12 @@ static int bp_method(Compiler *c, int mi, int *cut) {
      block for absent, and its body's block arm was emitted into the
      blockless arm's slot (an Array into an Enumerator). */
   if (!m->name || m->is_proc_form) return BP_ANY;
-  for (int i = 0; i < g_yvt_depth; i++)
-    if (g_yvt_mi[i] == mi) { if (cut) *cut = 1; return BP_ANY; }
-  if (g_yvt_depth >= MAX_YVT_DEPTH) { if (cut) *cut = 1; return BP_ANY; }
-  g_yvt_mi[g_yvt_depth++] = mi;
+  for (int i = 0; i < c->an.yvt_depth; i++)
+    if (c->an.yvt_mi[i] == mi) { if (cut) *cut = 1; return BP_ANY; }
+  if (c->an.yvt_depth >= MAX_YVT_DEPTH) { if (cut) *cut = 1; return BP_ANY; }
+  c->an.yvt_mi[c->an.yvt_depth++] = mi;
   int bits = bp_calls(c, mi, &own);
-  g_yvt_depth--;
+  c->an.yvt_depth--;
   if (own && cut) *cut = 1;
   if (!own && memo && infer_memo_edits(c) == ed) { m->bp_edits = ed + 1; m->bp_bits = bits; }
   return bits;

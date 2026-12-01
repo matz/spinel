@@ -26,7 +26,6 @@ SpBuildModes g_mode;
 /* Post-convergence bind pass: lets an empty array-literal argument fill a
    parameter that stayed UNKNOWN through the fixpoint (see bind_call_params);
    applied only after convergence so any concrete kind wins first. */
-int g_final_bind_pass = 0;
 /* Set for the one pass that decides, on the settled types, the container
    seeds a box reached while the fixpoint ran: a parameter's, a return's and
    an ivar's (LocalVar.rbs_box_held, Scope.ret_rbs_box_held,
@@ -45,9 +44,7 @@ int g_seed_box_settled = 0;
 int g_infer_optimistic = 0;
 /* A skipped getter write and the returns/locals it feeds must settle in
    the conservative phase before a type-test arm can be discarded. */
-int g_infer_getter_write_pending = 0;
 int g_infer_write_round = 0;
-LocalVar *g_infer_self_write = NULL;
 int g_fixpoint_rounds = 0;
 static int g_fixpoint_capped = 0;   /* the round cap stopped the fixpoint short of settling */
 
@@ -40615,7 +40612,6 @@ int native_call_ret_plain_num(Compiler *c, int v) {
   return sp_streq(c->native_methods[nmi].ret, "int") || sp_streq(c->native_methods[nmi].ret, "float");
 }
 
-int g_nn_builtin_call = -1;
 /* Is call v a class-level accessor's reader (`class << self; attr_reader
    :x; end`) reading a class-level @x that holds an Integer or a Float? Such
    a slot starts nil and may be set to nil by its writer, which no flow the
@@ -40973,14 +40969,14 @@ int nullable_int_value(Compiler *c, int v) {
        `nil.f { |v| v }` over `yield nil`) */
     int mi = !cn ? -1 : rcv < 0 ? comp_self_call_mi(c, v, cn) : cplan_reopen_binding(cplan_user_fresh(c, v));
     /* the builtin's own answer: no method of the program is a target -- the
-       dispatch's builtin arm re-entering its call (g_nn_builtin_call), and
+       dispatch's builtin arm re-entering its call (c->an.nn_builtin_call), and
        a call the desugaring made the builtin's alone (builtin_only: the
        length probe a splat's arms branch on, `a.length == 1`, as
        splat_dispatch_on_length writes it). Asked of the program's methods
        of the name, the probe took the nil a `def length = nil` answers and
        was emitted as an oint, while its emitter -- the builtin's, by the
        same mark -- answers the plain sp_int, and the C did not compile. */
-    if (v == g_nn_builtin_call || cplan_builtin_call(c, v)) return 0;
+    if (v == c->an.nn_builtin_call || cplan_builtin_call(c, v)) return 0;
     if (mi < 0 && cn) {
       if (rcv >= 0) {
         TyKind rt = infer_type(c, rcv);
@@ -52793,7 +52789,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
   for (int pf_round = 0; pf_round < 2; pf_round++) {
   if (pf_round == 1 && !AN_STEP("make_yield_proc_forms", make_yield_proc_forms(c))) break;
   g_infer_optimistic = 1; comp_touch_global();   /* (a mode inference reads) */
-  g_infer_getter_write_pending = 0;
+  c->an.infer_getter_write_pending = 0;
   AnRoundCap rc = { 128, 0, 0, NULL, 0 };
   for (int iter = 0; iter < rc.cap; iter++) {
     if (iter + 1 > g_fixpoint_rounds) g_fixpoint_rounds = iter + 1;
@@ -52988,7 +52984,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     }
     ch |= AN_PASS("desugar_builtin_scalar_calls", desugar_builtin_scalar_calls(c));     /* recv.m(a) -> __int_m(recv, a) etc */
     ch |= AN_PASS("narrow_empty_array_args_by_yield", narrow_empty_array_args_by_yield(c)); /* f([]) { |m| m << 1 }: the [] is an int array */
-    if (!g_infer_getter_write_pending)
+    if (!c->an.infer_getter_write_pending)
       ch |= AN_PASS("fold_static_is_a", fold_static_is_a(c));               /* if v.is_a?(Array) on a typed local: one arm */
     ch |= AN_PASS("infer_block_params", infer_block_params(c));
     ch |= AN_PASS("mark_int_pow_signed", mark_int_pow_signed(c));            /* an Integer power's exponent that may be negative: boxed */
@@ -53029,16 +53025,16 @@ static void an_phase_infer_fixpoint(Compiler *c) {
       static int backstop_ran;
       if (!backstop_ran) {
         backstop_ran = 1;
-        g_final_bind_pass = 1;
+        c->an.final_bind_pass = 1;
         ch = infer_param_types(c);
-        g_final_bind_pass = 0;
+        c->an.final_bind_pass = 0;
       }
       /* Visiting the deferred write is not enough: its getter return, a
          caller's local and an empty-array argument the backstop types may
          need further rounds. Only programs that deferred a getter write
          wait for this settled round. */
-      if (!ch && g_infer_getter_write_pending) {
-        g_infer_getter_write_pending = 0;
+      if (!ch && c->an.infer_getter_write_pending) {
+        c->an.infer_getter_write_pending = 0;
         ch |= AN_PASS("fold_static_is_a", fold_static_is_a(c));
       }
       if (!ch && !AN_STEP("desugar_mutator_recv_rebind", desugar_mutator_recv_rebind(c))) break;
@@ -54748,13 +54744,13 @@ static void an_phase_method_backstops(Compiler *c) {
      establishes. (#3459) */
   for (int iter = 0; iter < 8; iter++) if (!infer_container_flow(c)) break;
 
-  g_ret_no_new_poly = 1;
+  c->an.ret_no_new_poly = 1;
   for (int iter = 0; iter < 8; iter++) {
     int ch = infer_write_types(c);
     ch |= infer_return_types(c);
     if (!ch) break;
   }
-  g_ret_no_new_poly = 0;
+  c->an.ret_no_new_poly = 0;
 
   /* Widen an ivar shared with a push-widened helper param -- after the write
      re-run above (which would re-narrow it from its empty-`[]` write) so the
@@ -54762,9 +54758,9 @@ static void an_phase_method_backstops(Compiler *c) {
      (`def flags; @flags; end`) reports the now-poly array (#3154). */
   AN_STEP_V("widen_ivars_from_pushed_params", widen_ivars_from_pushed_params(c));
   AN_STEP_V("widen_ivars_read_into_poly", widen_ivars_read_into_poly(c));
-  g_ret_no_new_poly = 1;
+  c->an.ret_no_new_poly = 1;
   for (int iter = 0; iter < 8; iter++) if (!infer_return_types(c)) break;
-  g_ret_no_new_poly = 0;
+  c->an.ret_no_new_poly = 0;
   reassert_rbs_param_seeds(c);   /* the post-fixpoint passes narrow too */
   /* The returns settled above may have widened past the locals that were
      derived from them (the write re-run ran first, and its `no new poly` gate
@@ -54828,7 +54824,7 @@ static void an_phase_late_widen(Compiler *c, NodeTypes *promote_before) {
      called with a block whose own tail is a local read; `r` only settles in
      the backstop above, after the last return pass). Lift ONLY returns that
      are still UNKNOWN: widening an established return here is what
-     g_ret_no_new_poly deliberately prevents. Iterated so a caller whose tail
+     c->an.ret_no_new_poly deliberately prevents. Iterated so a caller whose tail
      is such a call picks the type up too. The top level (scope 0) has no
      value, as infer_return_types has it. */
   for (int iter = 0; iter < 8; iter++) {
@@ -54900,9 +54896,9 @@ static void an_phase_late_widen(Compiler *c, NodeTypes *promote_before) {
        read a poly through a String (the C did not build, #4451). Re-derive
        the returns on the widened ivars; the gate against a new poly is off,
        since the widening is exactly what the body now says. */
-    g_ret_no_new_poly = 2;
+    c->an.ret_no_new_poly = 2;
     ch |= infer_return_types(c);
-    g_ret_no_new_poly = 0;
+    c->an.ret_no_new_poly = 0;
     /* A slot a class first gained in this round sits after every slot it
        had, in that class alone: an ancestor's new slot then shares its
        index with a subclass's own, and the subclass never took the name.
@@ -55947,9 +55943,9 @@ static void an_phase_storage(Compiler *c) {
         if (c->sb_args->changed && infer_block_params(c)) ch = 1;
       }
       if (ch) {
-        g_ret_no_new_poly = 3;
+        c->an.ret_no_new_poly = 3;
         if (infer_return_types(c)) ch = late_widened = 1;
-        g_ret_no_new_poly = 0;
+        c->an.ret_no_new_poly = 0;
         if (rejoin_local_writes(c)) ch = late_widened = 1;
         /* ... and so do the instance, class and global variables and the
            constants written from it. A constant a runtime-name const_get
@@ -57223,7 +57219,7 @@ static void an_phase_nullable_returns(Compiler *c, const NodeTypes *promoted) {
   sync_captured_nullable(c);
   infer_memo_boundary();
   if (!an_hash_reshaped(c, &settled, calls)) { free(settled.ty); return; }
-  g_ret_no_new_poly = 4;
+  c->an.ret_no_new_poly = 4;
   AnRoundCap rc = { 128, 0, 0, NULL, 0 };
   for (int iter = 0; iter < rc.cap; iter++) {
     int ch = infer_return_types(c);
@@ -57243,7 +57239,7 @@ static void an_phase_nullable_returns(Compiler *c, const NodeTypes *promoted) {
   }
   free(settled.ty);
   free(rc.seen);
-  g_ret_no_new_poly = 0;
+  c->an.ret_no_new_poly = 0;
 }
 /* the node table's size when the analysis began: the calls the program
    wrote are below it, the ones a rewrite made above (an_written_call) */

@@ -451,10 +451,10 @@ static int node_is_oint_asked(Compiler *c, int node) {
          g_poly_builtin_arm) the program's methods of the name are no
          targets: the builtin's own answer, which the arm lifts to the
          dispatch's oint (emit_oint_expr) when it is plain */
-      int sv_bc = g_nn_builtin_call;
-      if (g_poly_builtin_arm && g_pd_skip == node) g_nn_builtin_call = node;
+      int sv_bc = c->an.nn_builtin_call;
+      if (g_poly_builtin_arm && g_pd_skip == node) c->an.nn_builtin_call = node;
       int nn = nullable_int_value(c, node);
-      g_nn_builtin_call = sv_bc;
+      c->an.nn_builtin_call = sv_bc;
       if (nn) return 1;
       /* ... unless the arm's call reaches the program's Object method,
          which answers in its own form (in a String's arm, a name String

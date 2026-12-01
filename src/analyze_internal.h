@@ -37,7 +37,6 @@ int oa_seed_row_literal(int lit);
 int an_program_news_object(Compiler *c);
 int ie_kernel_global(const char *n);
 /* set while desugar_missing_method_calls runs: ivn_build keeps the writer entries it read (analyze_pass.c) */
-extern int g_ivn_entries_hold;
 
 /* Forward declarations for FFI helpers defined later in this file. */
 int ffi_arg_int(const NodeTable *nt, int nid);
@@ -52,8 +51,6 @@ int ffi_find_writer(Compiler *c, const char *mod, const char *name);
 /* Re-entrancy guard for yield_value_type: prevents infinite recursion when a
    recursive method forwards its block to itself (e.g. countdown { blk.call }). */
 #define MAX_YVT_DEPTH 32
-extern int g_yvt_mi[MAX_YVT_DEPTH];
-extern int g_yvt_depth;
 
 /* Temporary class override for instance_eval block body inference.
    -1 = no override; set to the receiver's class_id while inferring
@@ -100,10 +97,8 @@ int local_all_writes_empty_hash_or_new(Compiler *c, Scope *sc, const char *name)
 int method_call_param_shift(Compiler *c, int mn, int mi);
 void mark_path_builders(Compiler *c);   /* analyze_desugar.c */
 
-extern int g_inc_did_clone;
 /* The local whose write's value infer_write_types is typing, or NULL: a read
    of it there is the write reading itself (`t = t.alias(n)`). analyze.c */
-extern LocalVar *g_infer_self_write;
 
 #include "sp_strlist.h"
 typedef SpNameList ANameSet;
@@ -372,7 +367,6 @@ void an_block_env(const NodeTable *nt, int block, ANameSet *names, int *yields);
 const char *an_literal_name(const NodeTable *nt, int node);   /* a Symbol or String node's text, or NULL */
 int an_aliases_name(Compiler *c, const char *a, const char *b);   /* does the program alias method a or b (b may be NULL), or an alias it cannot read */
 const char *an_block_env_gap(const NodeTable *nt, int block);   /* why a define_method block cannot close over the method around it (it yields to its block, or writes a local through a named capture), or NULL */
-extern int g_yvt_unify_all;
 /* The return type of a call to method `mi`. A method whose body is just a
    bare `yield` returns the block's value -- and since it inlines per call
    site, use THIS site's block value type rather than the unified return. */
@@ -852,7 +846,6 @@ int revert_widened_builtin_scalar_calls(Compiler *c);
 enum { ROW_WALK_NONE, ROW_WALK_BINDS, ROW_WALK_SPLITS };
 int nested_row_iter_call(Compiler *c, int id);
 int fold_static_is_a(Compiler *c);
-extern int g_infer_getter_write_pending;
 int merge_block_recorded(Compiler *c);
 int narrow_empty_array_args_by_yield(Compiler *c);
 int builtin_enum_name_index(const char *name);

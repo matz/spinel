@@ -2275,13 +2275,30 @@ typedef struct {
   } bvi;
   /* std_stream_io_frozen at emit: 0 before the first ask, 1 for no, 2 for yes */
   unsigned char io_frozen_emit;
-  /* scope_is_shadowed memo (codegen_util.c, G30): one backward pass over
+  /* scope_is_shadowed memo (codegen_util.c): one backward pass over
      scopes[0..n-1], kept until scope count or index generation moves */
   struct {
     unsigned char *tab;
     int built, n, raw;
     unsigned gen;
   } shadow;
+  /* Per-Compiler analysis pass state (yield-value recursion stack and
+     pass-level mode flags). */
+  struct {
+    int final_bind_pass;
+    int nn_builtin_call;
+    int infer_ignore_brk;
+    int ret_no_new_poly;
+    int ivn_entries_hold;
+    int inc_did_clone;
+    LocalVar *infer_self_write;
+    int infer_getter_write_pending;
+    int yvt_unify_all;
+    int yvt_mi[32];
+    int yvt_depth;
+    int yvt_mi_init;
+    int yvt_mi_init_mi;
+  } an;
 } Compiler;
 /* A scope's shape moved: its name, its class, is_cmethod, its entry kind or the flags that say what copy it is and what it
    guards (mixin_guarded, guard_behind, mixin_unversioned, mixin_conditional, shadow, is_include_copy, is_extend_copy,

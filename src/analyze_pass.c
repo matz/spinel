@@ -812,7 +812,6 @@ static void ivn_note(IvnSet *v, const char *nm, int cls) {
   v->cls[v->n] = cls; v->next[v->n] = v->head[k]; v->head[k] = v->n++;
 }
 
-int g_ivn_entries_hold;
 static struct { ElabEntry *we; int nwe; unsigned long gen; Compiler *c; } ivn_we_cache;
 
 static void ivn_build(Compiler *c) {
@@ -839,7 +838,7 @@ static void ivn_build(Compiler *c) {
      statement, and reading the entries rebuilt the record's map at each of
      the pass's asks, #12542) */
   unsigned long gen = elab_hist_gen(c);
-  if (!g_ivn_entries_hold || !gen || ivn_we_cache.c != c || ivn_we_cache.gen != gen) {
+  if (!c->an.ivn_entries_hold || !gen || ivn_we_cache.c != c || ivn_we_cache.gen != gen) {
     free(ivn_we_cache.we);
     ivn_we_cache.we = elab_entries(c, 1u << LR_WRITER | ELAB_ENTRY_MAY, &ivn_we_cache.nwe);
     ivn_we_cache.c = c; ivn_we_cache.gen = gen;
@@ -5063,7 +5062,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
            If it stays unknown, the conservative phase still visits every
            possible owner; a runtime-broad receiver does so in both phases. */
         if (!is_push && grt == TY_UNKNOWN && g_infer_optimistic) {
-          g_infer_getter_write_pending = 1;
+          c->an.infer_getter_write_pending = 1;
           continue;
         }
         gcid = ty_is_object(grt) ? ty_object_class(grt) : -1;
@@ -5996,10 +5995,10 @@ static TyKind local_write_ty(Compiler *c, int id, int stashed) {
   if (k == NK_LocalVariableWriteNode) {
     nm = nt_str(nt, id, "name");
     int val_id = nt_ref(nt, id, "value");
-    LocalVar *self_prev = g_infer_self_write;
-    g_infer_self_write = nm ? scope_local(comp_scope_of(c, id), nm) : NULL;
+    LocalVar *self_prev = c->an.infer_self_write;
+    c->an.infer_self_write = nm ? scope_local(comp_scope_of(c, id), nm) : NULL;
     newt = infer_type(c, val_id);
-    g_infer_self_write = self_prev;
+    c->an.infer_self_write = self_prev;
     /* a `x = nil` write doesn't pin the type: flow it as TY_NIL so ty_unify
        can narrow it against an object write (NULL encodes nil); a purely-nil
        local is mapped to poly by a post-fixpoint backstop. */
@@ -11668,7 +11667,7 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
        concrete kind from another call site must win the unification. */
     int empty_kind = at == TY_UNKNOWN && node_is_empty_container(c, anode) ? an_empty_container_kind(c, anode) : 0;
     if (at == TY_UNKNOWN && !empty_kind && local_only_fresh_hash(c, anode)) empty_kind = 2;
-    if (g_final_bind_pass && p->type == TY_UNKNOWN && empty_kind == 1) {
+    if (c->an.final_bind_pass && p->type == TY_UNKNOWN && empty_kind == 1) {
       slot_rule(c, p, TY_POLY_ARRAY, anode, "an empty `[]` argument and no other call site typing it: the parameter is the untyped array"); changed = 1; continue;
     }
     /* An empty `{}` / `[]` literal carries no type of its own, so it is skipped
@@ -15039,7 +15038,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
        convergence only -- during the fixpoint both the receiver and the
        argument may still settle, and this is not reversible -- and the flag
        carries it through the re-narrow reset, which clears poly parameters. */
-    if (g_final_bind_pass && (ty_is_untyped(rt)) && name &&
+    if (c->an.final_bind_pass && (ty_is_untyped(rt)) && name &&
         !call_in_inactive_scope(c, id)) {
       if (!fb_idx.built || fb_idx.ty_edits != comp_ty_edits || fb_idx.nscopes != c->nscopes)
         fb_scalar_idx_build(c, &fb_idx);
@@ -23264,7 +23263,7 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
      method whose value no caller reads -- boxing it puts an sp_RbVal
      return in optcarrot's hottest poke path for ~4% fps. Keep those at
      their pre-pass type; the main fixpoint still widens to poly freely. */
-  if (g_ret_no_new_poly == 1 && r == TY_POLY && sc->ret != TY_POLY) return ch;
+  if (c->an.ret_no_new_poly == 1 && r == TY_POLY && sc->ret != TY_POLY) return ch;
   /* At 2 (the late ivar-widening re-run) a return follows its body only
      where the ivar the body answers widened after the return was derived:
      a concrete type to poly (a String reading over a poly value does not
@@ -23277,16 +23276,16 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
   /* At 3 (--share-strings' late conversion, an_phase_storage) a return
      follows its body only from a typed String Array to the poly Array the
      rule made of the local it answers. */
-  if (g_ret_no_new_poly == 3 && !(r == TY_POLY_ARRAY && sc->ret == TY_STR_ARRAY)) return ch;
+  if (c->an.ret_no_new_poly == 3 && !(r == TY_POLY_ARRAY && sc->ret == TY_STR_ARRAY)) return ch;
   /* At 4, containers and boxed element reads follow late nullable widening;
      scalar returns already boxed by promote never narrow back to a number.
      Under promote a number's return does not box here either: what boxed
      its body is promote's own widening, which leaves a Bignum or a Float
      return as it is (an_phase_late_widen). */
-  if (g_ret_no_new_poly == 4 && !ty_is_hash(sc->ret) && !ty_is_array(sc->ret) &&
+  if (c->an.ret_no_new_poly == 4 && !ty_is_hash(sc->ret) && !ty_is_array(sc->ret) &&
       (!(r == TY_POLY && sc->ret != TY_POLY && sc->ret != TY_UNKNOWN && sc->ret != TY_VOID && sc->ret != TY_NIL) ||
        (g_promote_mode && ty_is_numeric(sc->ret)))) return ch;
-  if (g_ret_no_new_poly == 2 &&
+  if (c->an.ret_no_new_poly == 2 &&
       !(r == TY_POLY && sc->ret != TY_POLY && sc->ret != TY_UNKNOWN && sc->ret != TY_VOID && sc->ret != TY_NIL) &&
       !(r == TY_BIGINT && sc->ret == TY_INT) &&
       !(ty_is_hash(r) && ty_hash_val(r) == TY_POLY && ty_is_hash(sc->ret) && ty_hash_val(sc->ret) != TY_POLY)) return ch;

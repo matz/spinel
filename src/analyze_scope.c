@@ -5091,7 +5091,6 @@ static void alias_refuse_early_call(Compiler *c, ClassInfo *cls, const char *nw,
 }
 
 static const char *builtin_value_superclass(Compiler *c, int sc);
-int builtin_instance_method_known(const char *cls, const char *m);
 int class_super_index(Compiler *c, int i, int *wr);
 /* The builtin an Array or Hash subclass derives from (`class X < Hash`, or
    `class X < Base` over `class Base < Hash`), or NULL: the alias pass runs
@@ -14173,7 +14172,6 @@ static void implicit_nil_writes_note(Compiler *c, NilWrites *w) {
   }
 }
 
-int class_has_subclass(Compiler *c, int ocid);
 
 static int sg_writer_class(Compiler *c, int id, int recv) {
   const NodeTable *nt = c->nt;

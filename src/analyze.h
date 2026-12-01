@@ -1880,4 +1880,14 @@ int ie_trace_bodies(Compiler *c, int x, int *out, int cap, int depth);
 int file_stat_nil_call(Compiler *c, int v);
 int init_accepts_kw_call(Compiler *c, int initm, const int *argv, int argc);
 
+/* Analyzer queries shared with codegen (analyze*.c) */
+const int *comp_parent_map(Compiler *c);
+int *du_parent_map(const NodeTable *nt);
+int gvar_seeded_before_read(Compiler *c, const char *gname);
+int an_calls_named_first(Compiler *c, const char *name);
+int an_calls_named_next(int id);
+int ie_forwards_block_tail(Compiler *c, int node);
+int an_user_method_kinds(Compiler *c, const char *name);
+const char *builtin_class_of_type(TyKind t);
+
 #endif

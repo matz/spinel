@@ -1431,4 +1431,5 @@ extern char **sp_builtin_enum_names;
 extern int sp_builtin_enum_names_n;
 int sp_builtin_extra_names_n(int idx);
 int sp_builtin_extra_name_index(int idx, const char *name);
+NodeTable *sp_parse_file(const char *source_file, const char *argv0);
 #endif

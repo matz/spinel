@@ -6070,7 +6070,6 @@ static int method_nodes_same_target(Compiler *c, int a, int b) {
    What it holds then no write names. The scope's own writes of the name
    are read from their index (comp_lvw_first_sc): a walk of the program's
    targets for each Method local grew with the two multiplied. */
-int subtree_reads_local(const NodeTable *nt, int id, const char *name);
 
 /* Is parameter `vn` of scope `sc` written before anything reads it: by a
    plain write that is a statement of the body itself, with no read of the
@@ -7752,8 +7751,6 @@ static int ext_def_takes(Compiler *c, int osi, int n, int rest) {
    parameters (no optional, rest, keyword or block parameter, no yield),
    and, when `typed` (after inference; the roots are marked before it),
    each of a kind that crosses, and a result that crosses or is none. */
-int callee_declares_kwargs(Compiler *c, Scope *m);
-int scope_refuses_keywords(Compiler *c, const Scope *m);
 /* Whether the method of scope si has a shape the thunk calls, seen from
    class_id (the class it is answered for): public there, not initialize,
    fixed positional parameters (no optional, rest, keyword or block

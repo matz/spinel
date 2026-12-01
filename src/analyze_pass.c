@@ -9,12 +9,8 @@
 #include "holder.h"
 #include "share.h"
 #include "method_table_check.h"
-int callee_has_kwarg(Compiler *c, Scope *m, const char *name);
-int callee_declares_kwargs(Compiler *c, Scope *m);
-int callee_param_is_declared_kwarg(Compiler *c, Scope *m, const char *name);
 int is_fresh_array(Compiler *c, int v);
 static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_splice, TyKind kt, TyKind vt);
-int kwh_only_spreads(const NodeTable *nt, int kwh);
 #include <stdint.h>
 #include <limits.h>
 #include <stdio.h>
@@ -3182,7 +3178,6 @@ static int retype_ivar_empty_hash_literals(Compiler *c, const IvarWriteIndex *iv
   return changed;
 }
 
-int a_proc_params_node(Compiler *c, int create);
 
 static int proc_literal_escapes_as_arg(Compiler *c, int lit);
 
@@ -16470,7 +16465,6 @@ int block_site_values(Compiler *c, const BlockSig *s, const int *av, int ac, int
   return ch;
 }
 
-int a_proc_params_node(Compiler *c, int create); /* forward decl */
 
 /* Builtins that keep the block they are handed (`proc(&b)`,
    `define_method(:m, &b)`, `Thread.new(&b)`) or run it with a self and
@@ -22656,7 +22650,6 @@ static int scope_value_may_be_range(Compiler *c, int s) {
 }
 
 /* Defined in codegen_fold.c (linked in). */
-int is_descendant(Compiler *c, int k, int anc);
 
 /* True when the method body's tail statement unconditionally raises, so the C
    function never reaches a return (used to widen its void type to the override

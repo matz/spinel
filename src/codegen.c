@@ -719,17 +719,6 @@ void emit_null_guarded_call(Compiler *c, int recv, TyKind rt, const char *fn, co
   free(rb.p);
 }
 
-/* 1 iff some class inherits from `ocid`. A class with subclasses is only the
-   STATIC type at a boxing site: an inherited method boxing `self`, or a base
-   -typed slot holding a subclass instance, would stamp the base's id and the
-   value then dispatched as the base (#3773, #4023). The object carries its own
-   id in its first field, so the _dyn box reads that instead. */
-int class_has_subclass(Compiler *c, int ocid) {
-  for (int k = 0; k < c->nclasses; k++)
-    if (k != ocid && c->classes[k].parent == ocid) return 1;
-  return 0;
-}
-
 const char *g_ext_init_name = NULL;
 const char *g_ext_entries = NULL;
 const char *g_ext_classes = NULL;      /* --ext-class: classes whose instance methods the library exports by name */
@@ -4493,23 +4482,6 @@ void emit_scope_decls_ends(Compiler *c, Scope *s, Buf *b, size_t *ends) {
 }
 
 /* ---- methods ---- */
-
-/* Is scope `s` a class's initialize, under any of the names the analysis
-   files one under? Its own; an included module's copy kept behind a later
-   one for its super ("__inc N initialize") or a prepended module's
-   ("__prep_N_initialize"), both of which comp_scope_user_name answers as initialize; and
-   the proc-form clone of any of these ("...#pf", make_yield_proc_forms).
-   Each is the same kind of body, run for its writes to self, and what it
-   answers is discarded: typed by its last expression instead, a copy whose
-   `return super unless $flag` guard (mixin_guard_body) or trailing
-   `super(...)` reached a void initialize came out as `return <void call>`. */
-int scope_is_initialize(const Scope *s) {
-  if (s->class_id < 0 || !s->name) return 0;
-  const char *u = comp_scope_user_name(s);
-  size_t n = strlen(u);
-  if (n > 3 && strcmp(u + n - 3, "#pf") == 0) n -= 3;
-  return n == 10 && strncmp(u, "initialize", 10) == 0;
-}
 
 int method_is_void(Scope *s) {
   return !is_scalar_ret(repr_method_ret_storage(s));
@@ -12344,15 +12316,6 @@ int class_is_builtin_reopen(Compiler *c, int ci) {
 }
 
 /* Returns 1 if n is a known built-in exception class name. */
-/* The builtin exception class names, as one authority: is_builtin_exception_name
-   in analyze_util.c. There used to be a copy here and a third in
-   lib/sp_exc.c's matcher, and they drifted -- SystemCallError and the Errno::
-   family reached only some of them, so `rescue SystemCallError` compiled to a
-   plain name compare and never caught Errno::ENOENT. */
-int is_exc_name(const char *n) {
-  return is_builtin_exception_name(n);
-}
-
 /* Returns 1 if user class ci (or any ancestor) directly inherits a builtin exception. */
 /* The answers, per class: 0 not asked yet, 1 no, 2 yes. The walk below reads
    the class table (its parent links, or the superclass names where a link
@@ -13351,17 +13314,6 @@ static void emit_ivar_nil_inits_from(Compiler *c, Buf *b, ClassInfo *ci, int fro
 static void emit_ivar_nil_inits(Compiler *c, Buf *b, ClassInfo *ci, const char *lv,
                                 const char *lead, const char *term) {
   emit_ivar_nil_inits_from(c, b, ci, 0, lv, lead, term);
-}
-
-/* Was this "class" written as `module`? Module-ness lives in the AST node
-   kind, not in ClassInfo, and two emitters need the same answer. */
-int comp_class_is_module(Compiler *c, const ClassInfo *ci) {
-  if (!ci) return 0;
-  if (ci->def_node < 0) return is_builtin_module_const_name(ci->name);
-  NodeKind k = nt_kind(c->nt, ci->def_node);
-  if (k == NK_ClassNode) return 0;
-  if (k == NK_ModuleNode) return 1;
-  return class_def_is_module(c->nt, ci->def_node);
 }
 
 /* The proc-form clone of class `cid`'s yielding initialize, when it has one
@@ -21351,7 +21303,6 @@ static void scan_mark_subtree(const NodeTable *nt, int root, unsigned char *m, i
 /* ...nor do the arguments of the FFI and native-binding directives, which
    the analysis reads and no code evaluates (`ffi_func :f, [:int], :int`),
    nor the array and keyword hash of a raise built out of line. */
-int an_user_method_kinds(Compiler *c, const char *name);
 static unsigned char *scan_dsl_arg_nodes(Compiler *c) {
   const NodeTable *nt = c->nt;
   unsigned char *m = NULL;
@@ -21379,7 +21330,6 @@ static unsigned char *scan_dsl_arg_nodes(Compiler *c) {
   return m;
 }
 
-int *du_parent_map(const NodeTable *nt);
 /* Is constant read i (`Thread`) only the receiver of `.current`, whose
    value is only read or written as the thread's storage (`[]`, `[]=`,
    `key?`, an op-assign of an element, its name)? Such a program runs on
@@ -25077,7 +25027,6 @@ int record_pp_skips_inspect(Compiler *c, int site, int cid) {
    Array#inspect, or where it calls pp and has a Struct or Data class with
    its own #inspect (record_pp_skips_inspect). Then the program's own
    #inspect, #to_s and #message clear sp_pp_printing while they run. */
-int an_calls_named_first(Compiler *c, const char *name);   /* analyze_internal.h */
 int pp_prints_by_rt(Compiler *c) {
   static Compiler *at; static int ncls = -1, val;
   if (at == c && ncls == c->nclasses) return val;

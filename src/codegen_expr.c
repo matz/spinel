@@ -1993,8 +1993,8 @@ void emit_slot_expr(Compiler *c, int id, Buf *b) {
 /* The receiver of a native class's binding called on an instance of a
    subclass of the class (#9269), and that class's C struct: the pointer is
    the native object's, cast where the receiver is emitted */
-int g_nsub_cast_node = -1;
-const char *g_nsub_cast_type = NULL;
+CgNsubCast g_nsub_cast = { -1, NULL };
+static int g_oint_read = 0;
 static int g_rat_box_node = -1;
 /* --int-overflow=promote: the conversions whose Rational is exact only as a
    big one when its terms leave sp_int, rendered boxed (lib/spinel_rt.h):
@@ -2048,12 +2048,12 @@ void emit_expr(Compiler *c, int id, Buf *b) {
     g_io_skip_reopen = 1;
     return;
   }
-  if (id == g_nsub_cast_node) {
-    g_nsub_cast_node = -1;
-    buf_printf(b, "((%s *)(", g_nsub_cast_type);
+  if (id == g_nsub_cast.node) {
+    g_nsub_cast.node = -1;
+    buf_printf(b, "((%s *)(", g_nsub_cast.type);
     emit_expr(c, id, b);
     buf_puts(b, "))");
-    g_nsub_cast_node = id;
+    g_nsub_cast.node = id;
     return;
   }
   /* --int-overflow=promote holds a Rational boxed (infer_type); a builtin
@@ -2096,10 +2096,10 @@ void emit_expr(Compiler *c, int id, Buf *b) {
   if (g_repr_check) repr_check_ask(c, id);
   g_expr_depth++;
   /* nil out of band: emit_oint_expr asked for the bare sp_oint of this one
-     node (g_want_oint, consumed here before any child is emitted). Without
+     node (g_oint.want, consumed here before any child is emitted). Without
      that, an oint producer is read as a plain scalar through sp_oint_arg
      (TypeError for nil), and a leaf read of an oint slot as its `.v`. */
-  int want_o = g_want_oint; g_want_oint = 0;
+  int want_o = g_oint.want; g_oint.want = 0;
   Repr opr = repr_of(c, id);
   TyKind ot = opr.as_ty;
   /* a node bound to a hoisted temp (view_bind) is that plain temp */
@@ -2198,7 +2198,6 @@ void effect_view_close(Compiler *c, int v) {
 /* The slot read emit_expr is about to render (a local, an ivar, a cvar, a
    global) is wanted as its own sp_oint: set by emit_expr for that one leaf,
    consumed by the leaf's emitter. A plain read of an oint slot is its `.v`. */
-int g_oint_read = 0;
 /* The read face of local `name`'s slot at node `id`: the slot itself, or its
    `.v` when the slot is an oint read as a plain scalar. */
 static void emit_local_read_face(Compiler *c, int id, const char *name, LocalVar *lv, Buf *b) {
@@ -7111,12 +7110,12 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
         else { buf_puts(b, default_value_from_compiler(c, yt)); buf_puts(b, ")"); } }
       return;
     }
-    g_yield_want_oint = oint_kind(repr_of(c, id).as_ty) && node_is_oint(c, id);
+    g_oint.yield_want = oint_kind(repr_of(c, id).as_ty) && node_is_oint(c, id);
     emit_block_invoke(c, id, b, 0, 1, repr_of(c, id).as_ty);
     return;
   }
   if (is_block_call(c, id)) {           /* block.call used for its value */
-    g_yield_want_oint = oint_kind(repr_of(c, id).as_ty) && node_is_oint(c, id);
+    g_oint.yield_want = oint_kind(repr_of(c, id).as_ty) && node_is_oint(c, id);
     emit_block_invoke(c, id, b, 0, 1, repr_of(c, id).as_ty);
     return;
   }

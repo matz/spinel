@@ -5801,7 +5801,7 @@ int emit_nilfree_cmp_operand(Compiler *c, int v, const char *op, int left, const
    for nil, as the binary `nil + 1`), and the result goes back wrapped. A
    rhs the marks call nilable is unwrapped as the binary form's operand is.
    The caller has emitted the indent. Answers 1 when it emitted the write. */
-const char *g_opa_niltest = NULL, *g_opa_clear = NULL;
+static const char *g_opa_niltest = NULL, *g_opa_clear = NULL;
 int emit_scalar_op_assign(Compiler *c, const char *lval, TyKind t, const char *op,
                           int v, int capture, int lhs_nil, int lhs_plain, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -12958,7 +12958,6 @@ static void emit_ivar_lhs_otext(Compiler *c, int cid, int iv, const char *ivn, c
   char ipfx[320]; snprintf(ipfx, sizeof ipfx, "%.*s", (int)(ll - ivl), lhs);
   emit_ivar_text_nilbit(c, cid, iv, ipfx, otext, b);
 }
-int g_loop_polls_in_cond = 0;
 static int poll_while_counted(Compiler *c, int pred, int body);
 /* Does `while v < bound` (or <=, >, >=) end on its own:
    its body steps the Integer local v toward the bound by a literal, once, at
@@ -13232,7 +13231,6 @@ int hcv_node_stable(Compiler *c, int body, int blk, int n) {
    other arrays at bi in place? `blk` is its block, or -1; `walk`, the loop
    walks an array (its own polls go to an enclosing loop). Its text goes
    into a buffer of its own until hcv_end. NULL leaves the loop as it is. */
-int g_loop_quiet = 0;
 /* bi_steps: bi is a counter the body steps, which the caller proved stays
    within [0, trip) (hc_walk_counter), not a block parameter the loop binds */
 static void *hcv_begin_ex(Compiler *c, int node, int body, int blk, const char *bi, const char *bic,
@@ -13260,7 +13258,7 @@ static void *hcv_begin_ex(Compiler *c, int node, int body, int blk, const char *
   /* (the next emit_loop_body is this loop's, which leaves the polls; hcv_end
      clears it for a loop that took none. Not a pass that may be long,
      hc_pass_slow, as emit_while_loop's quiet loop) */
-  if (walk && (g_uses_threads || g_uses_finalizers) && g_poll_loop_nest > 0 && !hc_pass_slow(c, body)) g_loop_quiet = 1;
+  if (walk && (g_uses_threads || g_uses_finalizers) && g_loop_poll.poll_nest > 0 && !hc_pass_slow(c, body)) g_loop_poll.quiet = 1;
   HcVer *v = sp_xcalloc(1, sizeof *v);
   v->id = ++g_hcv_seq; v->node = node; v->body = body; v->blk = blk; v->bi = bi;
   v->ubody = ubody; v->ublk = ublk;
@@ -13405,7 +13403,7 @@ int hc_cob_entry(Compiler *c, int recv, int idx, char *d, size_t cap) {
    or a block loop's (hc_iter_begin), so the pointer is put back; a versioned
    loop the jump left open is freed, as its hcv_end would have. */
 void hc_state_save(HcState *s) {
-  s->hc = g_hc; s->hcv = g_hcv; s->cob_off = g_hc_cob_off; s->loop_quiet = g_loop_quiet;
+  s->hc = g_hc; s->hcv = g_hcv; s->cob_off = g_hc_cob_off; s->loop_quiet = g_loop_poll.quiet;
   s->nalias = g_hcv ? g_hcv->nalias : 0;
 }
 void hc_state_restore(const HcState *s) {
@@ -13416,7 +13414,7 @@ void hc_state_restore(const HcState *s) {
     for (int i = 0; i < v->nalias; i++) free(v->alias[i]);
     free(v->bic); free(v->buf.p); free(v);
   }
-  g_hc = s->hc; g_hcv = s->hcv; g_hc_cob_off = s->cob_off; g_loop_quiet = s->loop_quiet;
+  g_hc = s->hc; g_hcv = s->hcv; g_hc_cob_off = s->cob_off; g_loop_poll.quiet = s->loop_quiet;
   hcv_alias_drop(s->nalias);
 }
 
@@ -13449,7 +13447,7 @@ static void hcv_pick(const char *text, int id, int first, Buf *out) {
 #define HCV_MAX_TEXT 16384
 void hcv_end(Compiler *c, void *hv, int indent) {
   if (!hv) return;
-  g_loop_quiet = 0;
+  g_loop_poll.quiet = 0;
   HcVer *v = hv;
   g_hcv = v->up;
   *v->bp = v->out;
@@ -13696,9 +13694,9 @@ static int emit_while_chunked(Compiler *c, int id, Buf *b, int indent, int is_un
   if (step) emit_chunk_run(b, indent + 1, k, op, cv.p, cb.p, step);
   else { emit_indent(b, indent + 1); buf_printf(b, "int _pk%d = %d;\n", k, SP_SIG_CHUNK); }
   emit_indent(b, indent + 1); buf_puts(b, "do {\n");
-  g_pure_region++;
+  g_loop_poll.pure_region++;
   emit_loop_body(c, body, b, indent + 2);
-  g_pure_region--;
+  g_loop_poll.pure_region--;
   emit_indent(b, indent + 1);
   if (step) emit_chunk_run_test(b, k, op, cv.p);
   else buf_printf(b, "} while (--_pk%d && %s(%s));\n", k, is_until ? "!" : "", ccond.p);
@@ -13755,17 +13753,17 @@ int loop_body_polls_alone(Compiler *c, int body) {
 static void emit_while(Compiler *c, int id, Buf *b, int indent, int is_until) {
   Scope *sc = comp_scope_of(c, id);
   int si = sc ? (int)(sc - c->scopes) : -1;
-  int in_pure = g_pure_region > 0 || (si >= 0 && poll_pure_method(c, si));
+  int in_pure = g_loop_poll.pure_region > 0 || (si >= 0 && poll_pure_method(c, si));
   int pure = !in_pure && poll_pure_loop(c, id), sees = pure && loop_rescue_sees_interrupt(c, id);
   int wrap = pure && !sees;
   if (!wrap && !in_pure && poll_chunk_loop(c, id) &&
-      (sees || g_poll_loop_nest == 0 || is_until ||
+      (sees || g_loop_poll.poll_nest == 0 || is_until ||
        !poll_while_counted(c, nt_ref(c->nt, id, "predicate"), nt_ref(c->nt, id, "statements"))) &&
       emit_while_chunked(c, id, b, indent, is_until))
     return;
-  if (wrap) { emit_indent(b, indent); buf_puts(b, "sp_sig_async_ok++;\n"); g_pure_region++; }
+  if (wrap) { emit_indent(b, indent); buf_puts(b, "sp_sig_async_ok++;\n"); g_loop_poll.pure_region++; }
   emit_while_loop(c, id, b, indent, is_until);
-  if (wrap) { g_pure_region--; emit_indent(b, indent); buf_puts(b, "sp_sig_async_ok--;\n"); }
+  if (wrap) { g_loop_poll.pure_region--; emit_indent(b, indent); buf_puts(b, "sp_sig_async_ok--;\n"); }
 }
 static void emit_while_loop(Compiler *c, int id, Buf *b, int indent, int is_until) {
   const NodeTable *nt = c->nt;
@@ -13778,7 +13776,7 @@ static void emit_while_loop(Compiler *c, int id, Buf *b, int indent, int is_unti
   if (post_test) {
     emit_indent(b, indent);
     buf_puts(b, "do {\n");
-    g_loop_uncounted = 1;
+    g_loop_poll.uncounted = 1;
     emit_loop_body(c, body, b, indent + 1);
     /* The guard's preludes (see below) run with it after every pass, inside
        the condition, where a `next` (a C continue) lands too. Routed through
@@ -13882,7 +13880,7 @@ static void emit_while_loop(Compiler *c, int id, Buf *b, int indent, int is_unti
      polls: one pass over the array could take seconds. The store test asks
      the same of the block a yield in the body splices in (hc_yield_body). */
   int ysb = hc_yield_body(c, body, g_block_id);
-  int quiet = polls_in_cond && (g_uses_threads || g_uses_finalizers) && g_poll_loop_nest > 0 &&
+  int quiet = polls_in_cond && (g_uses_threads || g_uses_finalizers) && g_loop_poll.poll_nest > 0 &&
               !hc_subtree_stores(nt, body) && !hc_pass_slow(c, body) &&
               (ysb < 0 || !hc_subtree_stores(nt, ysb));
   char trip[64] = "";
@@ -13900,7 +13898,7 @@ static void emit_while_loop(Compiler *c, int id, Buf *b, int indent, int is_unti
     buf_puts(b, ccond.p ? ccond.p : "0");
     if (!is_until) buf_puts(b, ")");
     buf_puts(b, ") break;\n");
-    g_loop_uncounted = 1;
+    g_loop_poll.uncounted = 1;
     emit_loop_body(c, body, b, indent + 1);
     emit_indent(b, indent); buf_puts(b, "}\n");
   }
@@ -13955,7 +13953,7 @@ static void emit_while_loop(Compiler *c, int id, Buf *b, int indent, int is_unti
          unless loop_keeps_sig_poll, as in emit_loop_polls; an unproved one
          keeps it where emit_loop_polls would in its body) */
       if (sig_polls() && !poll_in_pure(c, cstep ? body : id) &&
-          (g_poll_loop_nest == 0 || loop_keeps_sig_poll(c, body) ||
+          (g_loop_poll.poll_nest == 0 || loop_keeps_sig_poll(c, body) ||
            (cstep && !poll_while_counted(c, pred, body))))
         buf_printf(&polls, "%s%s; ", sig_poll_stmt(), hc_mark());
     }
@@ -13978,8 +13976,8 @@ static void emit_while_loop(Compiler *c, int id, Buf *b, int indent, int is_unti
       buf_printf(b, "if (SP_LIKELY((%s) && SP_CHUNK_FITS(%s, %s, %d, %lldLL, %d, %d))) {\n", ccond.p, ci, cbound,
                  SP_SIG_CHUNK, cstp, cop[0] == '<', cop[1] == '=');
       emit_indent(b, indent + 1); buf_puts(b, "do {\n");
-      g_loop_polls_in_cond = 1;
-      g_loop_uncounted = 0;
+      g_loop_poll.polls_in_cond = 1;
+      g_loop_poll.uncounted = 0;
       emit_loop_body(c, body, b, indent + 2);
       emit_indent(b, indent + 1); buf_printf(b, "} while (%s);\n", ccond.p);
       emit_indent(b, indent); buf_puts(b, "} else\n");
@@ -13999,8 +13997,8 @@ static void emit_while_loop(Compiler *c, int id, Buf *b, int indent, int is_unti
       emit_chunk_run(b, indent + 1, k, cop, ci, cbound, cstp);
       emit_indent(b, indent + 1); buf_puts(b, "do {\n");
     }
-    g_loop_polls_in_cond = polls_in_cond || chunk;
-    g_loop_uncounted = !proved && !(sig_polls() && !is_until && poll_while_counted(c, pred, body));
+    g_loop_poll.polls_in_cond = polls_in_cond || chunk;
+    g_loop_poll.uncounted = !proved && !(sig_polls() && !is_until && poll_while_counted(c, pred, body));
     emit_loop_body(c, body, b, indent + 1 + (chunk != 0));
     /* (a loop the run finished leaves without polling again) */
     if (chunk) {
@@ -14040,7 +14038,7 @@ void *hc_iter_begin(Compiler *c, int id, Buf **bp) {
   if (!hc_block_loop_ok(c, id, &h->r)) { hc_region_free(&h->r); free(h); return NULL; }
   h->r.id = ++g_hc_seq;
   h->r.inl = hc_in_splice_or_expr();
-  h->r.iter_nest = g_poll_loop_nest + 1;
+  h->r.iter_nest = g_loop_poll.poll_nest + 1;
   snprintf(h->r.mark, sizeof h->r.mark, "/*@HCR%d@*/", h->r.id);
   h->out = *bp;
   h->c = c; h->id = id; h->splice_blk = g_block_id;
@@ -14519,7 +14517,7 @@ int hv_emit(Compiler *c, int id, const char *count, Buf *b, int indent, char *st
   emit_indent(b, indent); buf_printf(b, "sp_int _hv%d_v = 0, _hv%d_n = %s;\n", hv, hv, count);
   emit_indent(b, indent); buf_puts(b, "{\n");
   emit_indent(b, indent + 1); buf_puts(b, "while (1) {\n");
-  if (!g_loop_polls_in_cond) emit_loop_polls(c, body, b, indent + 2, g_loop_uncounted, g_poll_loop_nest + 1, 0);
+  if (!g_loop_poll.polls_in_cond) emit_loop_polls(c, body, b, indent + 2, g_loop_poll.uncounted, g_loop_poll.poll_nest + 1, 0);
   emit_indent(b, indent + 2);
   buf_printf(b, "if (!(_hv%d_n > 0 && _hv%d_n <= INT64_MAX / 8 && _hv%d_v <= _hv%d_n - %d && _hv%d_n * %d <= %s",
              hv, hv, hv, hv, ch, hv, ow, ow_);
@@ -17392,11 +17390,11 @@ void emit_stmt(Compiler *c, int id, Buf *b, int indent) {
   /* a counting iterator with a pure block is a pure loop (poll_pure_iter),
      marked around as emit_while marks one (not where its method reads its
      locals after an Interrupt: it polls at each pass there) */
-  if (g_pure_region == 0 && nt_kind(c->nt, id) == NK_CallNode && !poll_in_pure(c, id) && poll_pure_iter(c, id) &&
+  if (g_loop_poll.pure_region == 0 && nt_kind(c->nt, id) == NK_CallNode && !poll_in_pure(c, id) && poll_pure_iter(c, id) &&
       !loop_rescue_sees_interrupt(c, id)) {
-    emit_indent(b, indent); buf_puts(b, "sp_sig_async_ok++;\n"); g_pure_region++;
+    emit_indent(b, indent); buf_puts(b, "sp_sig_async_ok++;\n"); g_loop_poll.pure_region++;
     emit_with_prelude(c, id, b, indent, emit_stmt_inner);
-    g_pure_region--; emit_indent(b, indent); buf_puts(b, "sp_sig_async_ok--;\n");
+    g_loop_poll.pure_region--; emit_indent(b, indent); buf_puts(b, "sp_sig_async_ok--;\n");
     return;
   }
   int saved_setter = g_setter_stmt_id;

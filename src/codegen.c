@@ -302,7 +302,6 @@ static unsigned char *g_pure_cand;
 static unsigned char *g_chunk_cand;
 static signed char *g_pure_short;   /* poll_scope_short's answers, -1 for none yet */
 static int g_pure_n = -1;
-int g_pure_region = 0;   /* inside a marked pure loop being emitted */
 /* stores: judging a chunked loop, whose stores (see above) are allowed */
 static int poll_pure_node(Compiler *c, int n, int ret_ok, int stores);
 static int poll_has_loop(const NodeTable *nt, int n);

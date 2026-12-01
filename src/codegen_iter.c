@@ -1371,7 +1371,6 @@ static void emit_block_arg_coerced_lv(Compiler *c, int node, LocalVar *lv, TyKin
 }
 /* the yield being emitted in value position is wanted as an oint (set by
    the yield emitter, consumed by emit_block_invoke) */
-int g_yield_want_oint = 0;
 static void emit_block_arg_coerced(Compiler *c, int node, TyKind ot, Buf *b) {
   Repr ar = repr_of(c, node);
   TyKind at = ar.as_ty;
@@ -2553,7 +2552,7 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
      instance reached the boxed slot without a box, #3278). */
   int want_poly = as_expr && want_ty == TY_POLY;
   /* the yield's value is wanted as an oint (an Integer / Float that can be nil) */
-  int ywo = g_yield_want_oint && as_expr && oint_kind(want_ty); g_yield_want_oint = 0;
+  int ywo = g_oint.yield_want && as_expr && oint_kind(want_ty); g_oint.yield_want = 0;
   const NodeTable *nt = c->nt;
   int blk = g_block_id;
   int bbody = nt_ref(nt, blk, "body");
@@ -3898,7 +3897,7 @@ int next_is_block_value(Compiler *c, int next) {
    signal at its back-edge; a counted one only when no loop of its function
    encloses it, so an inner counted loop keeps no poll in its body (#9222),
    unless loop_keeps_sig_poll */
-int g_loop_uncounted = 0, g_poll_loop_nest = 0;
+CgLoopPollState g_loop_poll;
 /* The signal poll of the loop whose body is being emitted sits at its latch
    (emit_loop_body): after the body, and ahead of each next and redo that
    starts its next pass, once the frames the jump leaves are popped. At the
@@ -3909,8 +3908,8 @@ int g_loop_uncounted = 0, g_poll_loop_nest = 0;
    straight back. Either place is a point between two statements. */
 void emit_loop_latch_poll(Buf *b, const char *end) {
   if (g_loop_sig_latch)
-    buf_printf(b, "%s%s%s;%s%s", hc_iter_poll_mark(g_poll_loop_nest, 0), sig_poll_stmt(), hc_mark(),
-               hc_iter_poll_mark(g_poll_loop_nest, 1), end);
+    buf_printf(b, "%s%s%s;%s%s", hc_iter_poll_mark(g_loop_poll.poll_nest, 0), sig_poll_stmt(), hc_mark(),
+               hc_iter_poll_mark(g_loop_poll.poll_nest, 1), end);
 }
 /* The polls at the top of a loop body (emit_loop_body): `uncounted`, the
    loop may not end; `nest`, how many loops of its function hold the body,
@@ -3920,7 +3919,7 @@ void emit_loop_latch_poll(Buf *b, const char *end) {
 static int emit_polls(Compiler *c, int body, Buf *b, int indent, int uncounted, int nest, int latch, int quiet);
 int emit_loop_polls(Compiler *c, int body, Buf *b, int indent, int uncounted, int nest, int latch) {
   /* an array's walk an enclosing loop polls for (hcv_begin) */
-  int quiet = g_loop_quiet; g_loop_quiet = 0;
+  int quiet = g_loop_poll.quiet; g_loop_poll.quiet = 0;
   return emit_polls(c, body, b, indent, uncounted, nest, latch, quiet);
 }
 /* A builtin iterator's step (map, select, inject, sort_by, each_char, ...
@@ -3933,7 +3932,7 @@ int emit_loop_polls(Compiler *c, int body, Buf *b, int indent, int uncounted, in
    the runtime calls back (`merge`'s, for a key both hashes hold): a poll
    there would run a collection inside the runtime's own walk. */
 void emit_step_polls(Compiler *c, int body, Buf *b, int indent) {
-  if (body >= 0 && loop_pass_grows(c, body)) emit_polls(c, body, b, indent, 0, g_poll_loop_nest + 1, 0, 0);
+  if (body >= 0 && loop_pass_grows(c, body)) emit_polls(c, body, b, indent, 0, g_loop_poll.poll_nest + 1, 0, 0);
 }
 static int emit_polls(Compiler *c, int body, Buf *b, int indent, int uncounted, int nest, int latch, int quiet) {
   /* (a block loop's region marks its own polls: hc_iter_poll_mark) */
@@ -3952,8 +3951,8 @@ static int emit_polls(Compiler *c, int body, Buf *b, int indent, int uncounted, 
 }
 
 void emit_loop_body(Compiler *c, int body, Buf *b, int indent) {
-  int poll_uncounted = g_loop_uncounted; g_loop_uncounted = 0;
-  int poll_nest = ++g_poll_loop_nest;
+  int poll_uncounted = g_loop_poll.uncounted; g_loop_poll.uncounted = 0;
+  int poll_nest = ++g_loop_poll.poll_nest;
   /* break/next inside this body exit THIS C loop: record the live
      begin/rescue frame depth at loop entry so their emission can pop the
      frames opened inside the body (mirrors emit_return's accounting). */
@@ -3972,8 +3971,8 @@ void emit_loop_body(Compiler *c, int body, Buf *b, int indent) {
   else if (has_redo) { emit_indent(b, indent); buf_printf(b, "_redo_%d: ;\n", lbl); }
   /* A loop whose condition already polls (hc_loop_polls_in_cond) takes them
      there instead: see emit_while. */
-  int polls_here = !g_loop_polls_in_cond;
-  g_loop_polls_in_cond = 0;
+  int polls_here = !g_loop_poll.polls_in_cond;
+  g_loop_poll.polls_in_cond = 0;
   g_loop_sig_latch = polls_here && emit_loop_polls(c, body, b, indent, poll_uncounted, poll_nest, 1);
   /* a dispatch's builtin arm reads its RECEIVER as no object of the
      program's (g_poly_builtin_arm); the block's own calls are not that
@@ -3983,7 +3982,7 @@ void emit_loop_body(Compiler *c, int body, Buf *b, int indent) {
   if (sv_arm >= 0) view_pop(c, sv_arm);
   if (g_loop_sig_latch) { emit_indent(b, indent); emit_loop_latch_poll(b, "\n"); }
   if (has_redo) g_redo_depth--;
-  g_poll_loop_nest--;
+  g_loop_poll.poll_nest--;
   g_cg.loop = sv_loop;
 }
 
@@ -4113,7 +4112,7 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
     if (rett == TY_VOID || rett == TY_UNKNOWN || rett == TY_NIL) rett = TY_POLY;
     tres = ++g_tmp;
     /* a number the block can answer nil for (a `next`, a nil tail): the
-       slot is its oint, the substrate stores that form (g_bv_dest_oint) */
+       slot is its oint, the substrate stores that form (g_oint.bv_dest_oint) */
     tres_o = oint_kind(rett) && node_is_oint(c, id);
     emit_indent(g_pre, g_indent);
     if (tres_o) buf_puts(g_pre, oint_ctype(rett)); else emit_ctype(c, rett, g_pre);
@@ -4205,9 +4204,9 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
        the arms and the tail on the tail's kind (#4747). */
     Repr tailr = repr_of(c, bb[bn - 1]);
     TyKind tailt = tailr.as_ty;
-    g_bv_dest_ty = hres ? TY_STRBUF
+    g_oint.bv_dest_ty = hres ? TY_STRBUF
                  : (rett == TY_POLY_ARRAY && tailr.elem != TY_POLY && array_to_poly_fn(tailt)) ? rett : TY_UNKNOWN;
-    if (tres_o) g_bv_dest_oint = 1;
+    if (tres_o) g_oint.bv_dest_oint = 1;
     emit_block_value_into(c, block, destbuf, rett == TY_POLY, din);
   }
   else {
@@ -7585,7 +7584,7 @@ static void emit_kernel_loop_body(Compiler *c, int body, Buf *b, int indent) {
   const char *saved_serial = g_brk_ser_var, *saved_result = g_loop_break_var;
   g_brk_ser_var = NULL;
   g_loop_break_var = NULL;
-  g_loop_uncounted = 1;
+  g_loop_poll.uncounted = 1;
   emit_loop_body(c, body, b, indent);
   g_brk_ser_var = saved_serial;
   g_loop_break_var = saved_result;

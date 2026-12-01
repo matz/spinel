@@ -6457,7 +6457,7 @@ static int emit_blk_value_via_next(Compiler *c, int blk, TyKind vt, Buf *b) {
      caller takes it (emit_bv_root) */
   if (emit_bv_root(c, nt_ref(c->nt, blk, "body"), vt, t, b)) buf_puts(b, "\n");
   CgPre sv_pre = cg_pre_enter(b, g_indent);
-  if (vt != TY_POLY) g_bv_dest_ty = vt;
+  if (vt != TY_POLY) g_oint.bv_dest_ty = vt;
   emit_block_value_into(c, blk, dest, vt == TY_POLY, 0);
   cg_pre_leave(sv_pre);
   buf_printf(b, " %s; })", dest);
@@ -13535,9 +13535,8 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
        object's, cast where the receiver is emitted */
     int ncid = comp_native_answer_class(c, cid, name);
     if (ncid >= 0) {
-      int sv_node = g_nsub_cast_node;
-      const char *sv_type = g_nsub_cast_type;
-      if (ncid != cid) { g_nsub_cast_node = recv; g_nsub_cast_type = c->classes[ncid].c_struct; }
+      CgNsubCast sv_nc = g_nsub_cast;
+      if (ncid != cid) { g_nsub_cast.node = recv; g_nsub_cast.type = c->classes[ncid].c_struct; }
       /* a binding that answers self (`io << x`, `io.flush`) answers the
          native object, which the receiver's type, the subclass, takes back
          by a cast */
@@ -13550,7 +13549,7 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
         free(cb.p);
       }
       else done = emit_native_binding_call(c, id, ncid, name, recv, argc, argv, b);
-      g_nsub_cast_node = sv_node; g_nsub_cast_type = sv_type;
+      g_nsub_cast = sv_nc;
       if (done) return 1;
     }
     /* undef'd method: raise NoMethodError (or the entry's undef arm does).

@@ -54,7 +54,6 @@ static void emit_seedless_fold_answer(Compiler *c, int id, TyKind et, int tn, in
 /* A caller of emit_block_value_into that declared `dest` as the oint of an
    Integer / Float value (a `next nil`, a nullable tail) sets this for the
    one call: the tail and every `next v` store their oint form. */
-int g_bv_dest_oint = 0;
 /* The block's value, of kind t, can be nil: a `next` that answers nil or
    a tail with an oint form. */
 static int bv_value_may_be_nil(Compiler *c, int block, TyKind t) {
@@ -540,13 +539,13 @@ static char *emit_hash_block_eval(Compiler *c, int block, Repr hr, const char *h
   if (want_poly) { buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil();", tvv); bv_root_tmp(c, block, TY_POLY, tvv, g_pre); }
   else if (vo) buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(bret), tvv, oint_nil(bret));
   else { emit_ctype(c, bret, g_pre); buf_printf(g_pre, " _t%d = %s;", tvv, default_value_from_compiler(c, bret)); bv_root_tmp(c, block, bret, tvv, g_pre); }
-  int sv_bvo = g_bv_dest_oint;
-  if (vo) g_bv_dest_oint = 1;
+  int sv_bvo = g_oint.bv_dest_oint;
+  if (vo) g_oint.bv_dest_oint = 1;
   /* (one representation: the slot is the bytes face, bret above; a `next` or
      a tail that reads as the handle is stored as its bytes) */
-  if (!want_poly && !vo && bret == TY_STRING) g_bv_dest_ty = TY_STRING;
+  if (!want_poly && !vo && bret == TY_STRING) g_oint.bv_dest_ty = TY_STRING;
   emit_block_value_into(c, block, tvvb, want_poly, g_indent + 1);
-  g_bv_dest_oint = sv_bvo;
+  g_oint.bv_dest_oint = sv_bvo;
   if (ns0 && p0_lv) lv_set_storage_type(p0_lv, p0_decl);
   if (ns1 && p1_lv) lv_set_storage_type(p1_lv, p1_decl);
   if (sri1 >= 0) { if (srn1) g_nren = sri1; else buf_setf(&g_ren_to[sri1], "%s", sro1); }
@@ -1157,8 +1156,8 @@ int emit_transform_hash_expr(Compiler *c, int id, Buf *b) {
     if (value_oint) {
       bret = TY_INT;
       buf_printf(g_pre, "sp_oint %s = sp_oint_nil();", dst);
-      g_bv_dest_ty = TY_INT;
-      g_bv_dest_oint = 1;
+      g_oint.bv_dest_ty = TY_INT;
+      g_oint.bv_dest_oint = 1;
     }
     else {
       emit_ctype(c, bret, g_pre);
@@ -4483,7 +4482,7 @@ static void emit_iter_step_open_body(Compiler *c, int block, int want_poly, int 
       emit_indent(g_pre, indent);
       buf_printf(g_pre, "%s %s = %s;\n", oint_ctype(vt), dst, oint_nil(vt));
       oint_slot_mark(st->slot);
-      g_bv_dest_oint = 1;
+      g_oint.bv_dest_oint = 1;
       emit_block_value_into(c, block, dst, 0, indent);
       return;
     }
@@ -5046,7 +5045,7 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
     if (vpoly) { buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil();", tv); bv_root_tmp(c, block, TY_POLY, tv, g_pre); }
     /* (one representation: a handle slot takes the tail's String of either
        face as the handle) */
-    else if (bt == TY_STRBUF) { buf_printf(g_pre, "sp_String *_t%d = NULL;", tv); bv_root_tmp(c, block, TY_STRBUF, tv, g_pre); g_bv_dest_ty = TY_STRBUF; }
+    else if (bt == TY_STRBUF) { buf_printf(g_pre, "sp_String *_t%d = NULL;", tv); bv_root_tmp(c, block, TY_STRBUF, tv, g_pre); g_oint.bv_dest_ty = TY_STRBUF; }
     else { emit_ctype(c, bt, g_pre); buf_printf(g_pre, " _t%d = %s;", tv, default_value_from_compiler(c, bt)); bv_root_tmp(c, block, bt, tv, g_pre); }
     emit_block_value_into(c, block, tvb, vpoly, din);
     /* Ruby truthiness of the block value: only nil/false are falsy. C
@@ -5771,8 +5770,8 @@ static void emit_block_value_into_inner(Compiler *c, int block, const char *dest
   g_loop_exc_base = g_exc_frame_depth; g_loop_rescue_base = g_rescue_save_depth;
   g_loop_ensure_base = g_ensure_depth;
   g_ie_next_var = dest; g_ie_res_poly = want_poly;
-  TyKind dest_ty = g_bv_dest_ty; g_bv_dest_ty = TY_UNKNOWN;
-  int dest_oint = g_bv_dest_oint; g_bv_dest_oint = 0;
+  TyKind dest_ty = g_oint.bv_dest_ty; g_oint.bv_dest_ty = TY_UNKNOWN;
+  int dest_oint = g_oint.bv_dest_oint; g_oint.bv_dest_oint = 0;
   g_ie_next_oint = 0;
   g_ie_next_ty = TY_UNKNOWN;
   if (!want_poly && bn > 0) {
@@ -5995,7 +5994,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
             if (res_poly_es) { buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil();", tv_es); bv_root_tmp(c, block, TY_POLY, tv_es, g_pre); }
             else if (vo_es) buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(melem_es), tv_es, oint_nil(melem_es));
             else { emit_ctype(c, melem_es, g_pre); buf_printf(g_pre, " _t%d = %s;", tv_es, default_value_from_compiler(c, melem_es)); bv_root_tmp(c, block, melem_es, tv_es, g_pre); }
-            if (vo_es) g_bv_dest_oint = 1;
+            if (vo_es) g_oint.bv_dest_oint = 1;
             emit_block_value_into(c, block, tvb_es, res_poly_es, g_indent + 1);
             emit_indent(g_pre, g_indent + 1);
             if (vo_es) buf_printf(g_pre, "sp_%sArray_push_nilable(_t%d, _t%d);\n", rk_es, tres_es, tv_es);
@@ -6469,7 +6468,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
       else { emit_ctype(c, res_r2.elem, g_pre); buf_printf(g_pre, " _t%d = %s;\n", tv4, default_value_from_compiler(c, res_r2.elem)); }
       /* (one representation: the slot is the bytes face, as emit_ctype declares a
          String; a `next` or a tail that reads as the handle is stored as its bytes) */
-      if (!res_poly2 && res_r2.elem == TY_STRING) g_bv_dest_ty = TY_STRING;
+      if (!res_poly2 && res_r2.elem == TY_STRING) g_oint.bv_dest_ty = TY_STRING;
       emit_block_value_into(c, block, tvbuf4, res_poly2, g_indent);
       buf_puts(&vb2, tvbuf4);
     }
@@ -6713,9 +6712,9 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     else if (vo) buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(elem), tv, oint_nil(elem));
     /* (one representation: a String value of either face is collected as
        the handle, which the String Array holds) */
-    else if (elem == TY_STRING) { buf_printf(g_pre, "sp_String *_t%d = NULL;", tv); bv_root_tmp(c, block, TY_STRBUF, tv, g_pre); g_bv_dest_ty = TY_STRBUF; }
+    else if (elem == TY_STRING) { buf_printf(g_pre, "sp_String *_t%d = NULL;", tv); bv_root_tmp(c, block, TY_STRBUF, tv, g_pre); g_oint.bv_dest_ty = TY_STRBUF; }
     else { emit_ctype(c, elem, g_pre); buf_printf(g_pre, " _t%d = %s;", tv, default_value_from_compiler(c, elem)); bv_root_tmp(c, block, elem, tv, g_pre); }
-    if (vo) g_bv_dest_oint = 1;
+    if (vo) g_oint.bv_dest_oint = 1;
     emit_block_value_into(c, block, tvbuf, res_poly, innerIndent);
     emit_indent(g_pre, innerIndent);
     if (vo) buf_printf(g_pre, "sp_%sArray_push_nilable(_t%d, _t%d);\n", rk, tres, tv);

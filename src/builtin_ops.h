@@ -198,6 +198,7 @@ typedef enum {
   BOPE_KERNEL_INPUT,      /* Kernel#select, #gets and #readline */
   BOPE_KERNEL_PROCESS,    /* Kernel#fork, #at_exit, #sleep, #exit, #exit! and #abort */
   BOPE_KERNEL_INTROSPECT, /* Kernel#__dir__, #__method__, #__callee__, #block_given?, #freeze and #frozen? */
+  BOPE_KERNEL_OUTPUT,     /* Kernel#puts, #print, #p, #pp, #putc, #warn and #printf as a value */
   BOPE_CONV_USER_OK,      /* a receiverless implicit conversion, arg(boxed x, user_ok): __kw_hash, __blk_conv (user_ok: a program class may answer by method_missing) */
   /* Method and Proc (codegen_call_method.c) */
   BOPE_METHOD_UNBIND,     /* Method#unbind */

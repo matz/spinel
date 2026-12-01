@@ -5812,6 +5812,9 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
     emit_indent(b, indent);
     buf_printf(b, "sp_int _t%d = sp_range_step(_t%d); sp_int _t%d = _t%d.last - (_t%d.excl ? (_t%d > 0 ? 1 : -1) : 0);\n",
                ts0, t0, te0, t0, t0, ts0);
+    /* (a beginless Range cannot be enumerated from nil, as with a parameter below) */
+    emit_indent(b, indent);
+    buf_printf(b, "if (_t%d.nobeg && _t%d > 0) sp_range_nil_begin_raise();\n", t0, ts0);
     emit_indent(b, indent);
     { char v[32], f[40], s[32], l[32];
       snprintf(v, sizeof v, "_t%d", ti0); snprintf(f, sizeof f, "_t%d.first", t0);

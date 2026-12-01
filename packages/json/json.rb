@@ -138,8 +138,7 @@ module JSON
       return tree if loader.nil?
       if @decimal
         # [tree, floats]: each float is its text, also listed in floats
-        loader.decimals = tree[1]
-        tree = tree[0]
+        return loader.__with_decimals(tree[1]) { loader.walk(tree[0]) }
       end
       loader.walk(tree)
     end
@@ -261,11 +260,19 @@ module JSON
 
     # the floats' texts the C parser listed, as a set by identity (their
     # object ids, alive for the walk in the parsed tree): a JSON string that
-    # reads like a number is another object and stays a String
-    def decimals=(list)
+    # reads like a number is another object and stays a String. The set is
+    # this parse's for the block, and the one before it comes back after: an
+    # on_load that parses again with the same Config does not take it.
+    def __with_decimals(list) # :nodoc:
       set = {}
       list.each { |d| set[d.object_id] = true }
+      saved = @decimals
       @decimals = set
+      begin
+        yield
+      ensure
+        @decimals = saved
+      end
     end
 
     # json's ParserOptions.prepare order: the additions step sees the
@@ -635,9 +642,10 @@ module JSON
         aj = @as_json
         if aj && @strict && !@allow_nan && !obj.finite?
           # json's generate_json_float: a Coder's block answers for NaN and
-          # Infinity; an answer that is the value again is refused below
+          # Infinity; an answer that is the value again is refused below,
+          # and another non-finite Float goes to the block in turn
           v = aj.call(obj, false)
-          unless v.is_a?(Float) && !v.finite?
+          unless v.is_a?(Float) && (v.nan? ? obj.nan? : v == obj)
             depth = __enter
             __emit(v, out)
             @depth = depth - 1
@@ -694,7 +702,8 @@ module JSON
         raise ::JSON::GeneratorError, "#{obj.class} not allowed in JSON" unless aj
         v = aj.call(obj, false)
         unless v.is_a?(Hash) || v.is_a?(Array) || v.is_a?(String) || v.is_a?(Integer) ||
-               v.is_a?(Float) || v.nil? || v == true || v == false || v.is_a?(Symbol)
+               v.is_a?(Float) || v.nil? || v == true || v == false || v.is_a?(Symbol) ||
+               v.is_a?(Fragment)
           raise ::JSON::GeneratorError, "#{v.class} returned by #{aj} not allowed in JSON"
         end
         __emit(v, out)

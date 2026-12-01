@@ -7,3 +7,4 @@
 "0.33e1"
 BigDecimal
 "59.97"
+[BigDecimal, String, BigDecimal]

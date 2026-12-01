@@ -1,0 +1,28 @@
+["ArrayWithToJSON#to_json"]
+{"[]":1}
+[[]]
+{"ArrayWithToS#to_s":1}
+[{"h":1}]
+{"{}":1}
+[{}]
+{"HashWithToS#to_s":1}
+[[1,2]]
+[
+  "ArrayWithToJSON#to_json",
+  {"h":1},
+  [
+    1
+  ]
+]
+{
+  "ArrayWithToS#to_s": 1
+}
+[ "ArrayWithToJSON#to_json", {  "a":{"h":1}}, [  3]]
+{"ArrayWithToS#to_s": 1,"HashWithToS#to_s": 2}
+[{"h":1},"ArrayWithToJSON#to_json"]
+"[\"ArrayWithToJSON#to_json\"]"
+{"json_class":"SubHash2","foo":{"json_class":"SubHash2","bar":true}}
+SubHash2
+SubHash2
+true
+["foo"]

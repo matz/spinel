@@ -1,0 +1,5 @@
+{"named!":1}
+{ "named!":1}
+"can't convert FakeString to String (FakeString#to_s gives Object)"
+"can't convert FakeString to String (FakeString#to_s gives Object)"
+{"1":2,"":3,"1.5":4,"true":5}

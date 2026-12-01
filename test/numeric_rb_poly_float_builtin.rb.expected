@@ -1,0 +1,7 @@
+[1, false]
+[-1, false]
+[nil, true]
+[nil, true]
+[1, true]
+3.0
+4

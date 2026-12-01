@@ -2563,10 +2563,16 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
       buf_puts(b, ")");
     }
     else if (lv && !ty_is_untyped(lv->type) &&
-             repr_of(c, v).untyped)
+             repr_of(c, v).untyped) {
       /* `if (x = obj.unresolved(...)) ...`: the gate's raise-all token into a
-         typed slot, coerced (mirrors the statement-form emit_assign). */
+         typed slot, coerced (mirrors the statement-form emit_assign); into a
+         slot that holds its nil, wrapped as one: `Array === e and e =
+         e.first` with e a Float put an sp_float in the sp_ofloat */
+      int so = slot_is_oint(lv);
+      if (so) buf_puts(b, lv->type == TY_FLOAT ? "sp_ofloat_of(" : "sp_oint_of(");
       emit_unresolved_coerced(c, v, lv->type, b);
+      if (so) buf_puts(b, ")");
+    }
     /* an int or boxed value into a TY_BIGINT slot wraps, exactly as the
        statement form and the return path do. This is the INNER write of a
        chain (`b = a = 0` with `a` promoted to bigint by its loop), which is

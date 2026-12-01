@@ -20,6 +20,7 @@ module JSON
   native_func :__parse,  [:string, :int, :int], :any, "sp_json_parse_flags"
   native_func :__pretty_generate, [:any], :string, "sp_json_pretty"
   native_func :__user_json, [:any], :any, "sp_json_user_text"
+  native_func :__user_to_s, [:any], :any, "sp_json_user_to_s"
 
   # JSON.dump(obj[, io][, limit]), as CRuby's: an Integer second argument is
   # the nesting limit (past it, ArgumentError "exceed depth limit"), an IO
@@ -628,9 +629,15 @@ module JSON
     # for JSON.__to_json; not part of the API.
     def __emit(obj, out) # :nodoc:
       if obj.is_a?(Hash)
-        __hash(obj, out)
+        # (an Array or Hash subclass's own #to_json answers for it, as
+        # json's generator calls it)
+        # (asked of every Hash: instance_of?(Hash) answers true for a Hash
+        # subclass's instance)
+        u = JSON.__user_json(obj)
+        u ? (out << u) : __hash(obj, out)
       elsif obj.is_a?(Array)
-        __array(obj, out)
+        u = obj.instance_of?(Array) ? nil : JSON.__user_json(obj)
+        u ? (out << u) : __array(obj, out)
       elsif obj.is_a?(String)
         # (a String subclass's own #to_json answers for it, as json's
         # generator calls it; String's own writes its bytes)
@@ -785,8 +792,11 @@ module JSON
     end
 
     def __key(k, out)
-      if k.is_a?(String)
+      if k.instance_of?(String)
         out << JSON.__escape(k, __esc)
+      elsif k.is_a?(String)
+        # json's convert_string_subclass: a String subclass key is its #to_s
+        __key_text(k, __to_s(k), out)
       elsif k.is_a?(Symbol)
         out << JSON.__escape(k.to_s, __esc)
       else
@@ -795,12 +805,26 @@ module JSON
           k = @as_json.call(k, true)
           raise ::JSON::GeneratorError, "#{k.class} not allowed as object key in JSON" unless k.is_a?(String) || k.is_a?(Symbol)
         end
-        ks = k.to_s
-        unless ks.is_a?(String)
-          raise TypeError, "#{k.class}#to_s returns an instance of #{ks.class}, expected a String"
-        end
-        out << JSON.__escape(ks, __esc)
+        __key_text(k, __to_s(k), out)
       end
+    end
+
+    # k.to_s, as the class of a String, Array or Hash subclass instance
+    # answers it (which a call here does not reach)
+    def __to_s(k)
+      r = JSON.__user_to_s(k)
+      r ? r[0] : k.to_s
+    end
+
+    # a key's #to_s answer as json_object_i writes it: a String as is, a
+    # String subclass instance as a value (its own #to_json), anything else
+    # rb_convert_type's TypeError
+    def __key_text(k, ks, out)
+      unless ks.is_a?(String)
+        raise TypeError, "can't convert #{k.class} to String (#{k.class}#to_s gives #{ks.class})"
+      end
+      u = ks.instance_of?(String) ? nil : JSON.__user_json(ks)
+      out << (u || JSON.__escape(ks, __esc))
     end
 
     # generate_json_array: every element indented when indent is set, the

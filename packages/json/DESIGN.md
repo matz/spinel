@@ -202,7 +202,8 @@ the other 154 count.
 |---|---|---|---|---|---|
 | master before the package (9a7ce9675) | 12 | 11 | 35 | 96 | 19 |
 | the package (#13108..#13237, 514a84924) | 74 | 15 | 24 | 41 | 19 |
-| with Fragment, Parser::Config, `JSON.state`, `freeze:` | **85** | 14 | 20 | 35 | 19 |
+| with Fragment, Parser::Config, `JSON.state`, `freeze:` | 85 | 14 | 20 | 35 | 19 |
+| with core subclasses' `#to_json` / `#to_s`, key `#to_s` checks | **92** | 8 | 20 | 34 | 19 |
 
 No program that passed before fails at a later row.
 
@@ -214,15 +215,14 @@ What is left, by cause:
   - `String#encode` to UTF-16 (14): spinel has UTF-8, ASCII-8BIT and
     US-ASCII only; non-UTF-8 input is a decision above.
   - `eval` of a runtime string (3), `GC.stress` (3), an anonymous String
-    subclass's `new` (2), `Integer#chr` with an encoding (1), a C type error
-    in generated code (`sp_ofloat` from `sp_float`, 1), "cannot trace" (2),
+    subclass's `new` (2), `Integer#chr` with an encoding (1), "cannot trace" (2),
     a 100-digit Integer without `--int-overflow=promote` (1), a test helper
     the compiler cannot call (`invalid_object`, 1), and `remove_method`
     outside a class body (1).
 - In this package (2): `JSON::GenericObject` and an OpenStruct subclass as
   object_class (see the decisions above).
-- Wrong answers (14 FAIL, plus 2 ERRORs that are assertion failures or
-  messages): mostly a core subclass's own `#to_json` / `#to_s` (an Array,
-  Hash or String subclass), which the generator does not call, and edge
-  cases: `State#frozen` setters found by reflection, State depth errors,
-  error snippets, invalid surrogates.
+- Wrong answers (8 FAIL, plus 2 ERRORs that are assertion failures or
+  messages): a String subclass as a Hash key (spinel's Hash keeps such a
+  key as a plain String, so its class's `#to_s` and `#to_json` are not
+  reached), `State#frozen` setters found by reflection, State depth
+  errors, error snippets, invalid surrogates.

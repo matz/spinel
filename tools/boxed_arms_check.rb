@@ -173,9 +173,12 @@ module BoxedArmsCheck
     [exe.include?("/") ? File.expand_path(exe) : exe, *args]
   end
 
+  # a group already gone answers ESRCH; on macOS a group whose members have
+  # all exited but are not reaped yet (the parent was just killed, so launchd
+  # reaps them later) answers EPERM, and is as dead
   def kill_group(pid)
     Process.kill(:KILL, -pid)
-  rescue Errno::ESRCH
+  rescue Errno::ESRCH, Errno::EPERM
   end
 
   def run

@@ -89,6 +89,11 @@ Dir.mktmpdir("boxed-arms-test") do |dir|
   th.raise(Interrupt)
   check.("an interrupt reaches run_lines", th.join(5)&.value == :interrupted)
   check.("an interrupt kills the group", gone.(pf))
+  zombie = Process.spawn("sh", "-c", "exit 0", pgroup: true)
+  50.times { break if `ps -o stat= -p #{zombie}`.start_with?("Z"); sleep 0.1 }
+  killed = begin BoxedArmsCheck.kill_group(zombie); true; rescue SystemCallError; false; end
+  Process.wait(zombie)
+  check.("a group of exited, unreaped members is already dead", killed)
   check.("the timeouts take seconds", Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0 < 15)
 end
 

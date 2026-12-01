@@ -4820,6 +4820,23 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
         buf_puts(b, ")");
         return 1;
       }
+      /* remove_class_variable: the value, the variable unset from here on (a
+         read after it raises, cvar_removed_somewhere); not set, CRuby's
+         NameError */
+      if (is_cvar_remove_name(name) && argc == 1) {
+        const char *cn = class_ruby_name(c, rcid) ? class_ruby_name(c, rcid) : c->classes[rcid].name;
+        char msg[400]; snprintf(msg, sizeof msg, "class variable %s not defined for %s", cvn, cn);
+        int tv = ++g_tmp;
+        buf_printf(b, "({ if (!%s__set) sp_raise_cls(\"NameError\", (sp_exc_stage_recv(sp_box_class((sp_Class){%d})), "
+                      "sp_exc_stage_name(", ref, rcid);
+        emit_str_literal(b, cvn);
+        buf_puts(b, "), ");
+        emit_str_literal(b, msg);
+        buf_printf(b, ")); sp_RbVal _t%d = ", tv);
+        emit_boxed_text(c, ct, ref, b);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); %s__set = 0; _t%d; })", tv, ref, tv);
+        return 1;
+      }
       if (is_cvar_set_name(name) && argc == 2) {
         buf_printf(b, "(%s = ", ref);
         if (ct == TY_POLY) emit_boxed(c, argv[1], b);
@@ -4836,6 +4853,15 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
       buf_puts(b, "(");
       emit_cvar_name_error(c, rcid, cvn, b);
       buf_puts(b, ", sp_box_nil())");
+      return 1;
+    }
+    /* (a variable the class never has: not defined, CRuby's NameError) */
+    else if (is_cvar_remove_name(name)) {
+      const char *cn = class_ruby_name(c, rcid) ? class_ruby_name(c, rcid) : c->classes[rcid].name;
+      char msg[400]; snprintf(msg, sizeof msg, "class variable %s not defined for %s", cvn, cn);
+      buf_puts(b, "(sp_raise_cls(\"NameError\", ");
+      emit_str_literal(b, msg);
+      buf_puts(b, "), sp_box_nil())");
       return 1;
     }
   }

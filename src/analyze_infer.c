@@ -6831,7 +6831,8 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
       return 1;
     }
     if (argc == 1 && sp_streq(name, "class_variable_defined?")) { *out = TY_BOOL; return 1; }
-    if (sp_streq(name, "class_variable_get") || sp_streq(name, "class_variable_set")) { *out = TY_POLY; return 1; }
+    if (sp_streq(name, "class_variable_get") || sp_streq(name, "class_variable_set") ||
+        is_cvar_remove_name(name)) { *out = TY_POLY; return 1; }
     if (argc <= 1 && is_instance_method_list(name)) { *out = TY_POLY; return 1; }
     if (an_class_method_list_foldable(c, name, recv, argc, argv)) { *out = TY_POLY; return 1; }
     /* a user class method on a Class-typed value carried in a plain variable

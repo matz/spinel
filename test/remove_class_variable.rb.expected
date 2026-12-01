@@ -1,0 +1,9 @@
+1
+1
+false
+"uninitialized class variable @@x in K"
+"class variable @@x not defined for K"
+7
+true
+:a
+"class variable @@z not defined for J"

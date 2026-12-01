@@ -823,11 +823,12 @@ the member:
   is rejected at compile time rather than raising at run time as CRuby does.
   A `<=>` whose result is only `poly`/unknown statically keeps the CRuby
   runtime behavior (an incomparable pair raises `ArgumentError`).
-- **`remove_class_variable`** -- rejected at compile time, and so are an
-  `undef_method` on a class held in a variable (`k.send(:undef_method, :m)`)
+- **`undef_method` on a class held in a variable** (`k.send(:undef_method, :m)`)
   and a `remove_method` in a block, a method or on a class held in a value
-  (`K.class_eval { remove_method :m }`). The call is reported rather than
-  silently ignored. (A class that defines its own method by one of these
+  (`K.class_eval { remove_method :m }`) -- rejected at compile time. The call
+  is reported rather than silently ignored. `remove_class_variable` with a
+  literal name answers the value and leaves the variable unset (a read after
+  it raises NameError, as does removing an unset one). (A class that defines its own method by one of these
   names keeps it.) `undef_method`, `undef` and `remove_method` in a class
   body are supported from where they run: a call before them still answers;
   after an undef the call raises NoMethodError, a builtin's method a builtin

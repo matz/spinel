@@ -3113,7 +3113,17 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
         return 1;
       }
       holder_slot_buf(c, &h, &sref);
+      /* a variable the program removes may be unset where it is read:
+         CRuby's NameError then (remove_class_variable) */
+      const char *rnm = nt_str(nt, id, "name");
+      int chk = h.cid >= 0 && cvar_removed_somewhere(c, rnm);
+      if (chk) {
+        buf_printf(b, "((cvar_%s_%s__set ? (void)0 : ", c->classes[h.cid].name, rnm + 2);
+        emit_cvar_name_error(c, h.cid, rnm, b);
+        buf_puts(b, "), ");
+      }
       buf_puts(b, sref.p);
+      if (chk) buf_puts(b, ")");
       free(sref.p);
       /* an oint static read as a plain scalar is its value */
       { int want = g_oint_read; g_oint_read = 0;

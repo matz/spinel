@@ -2560,6 +2560,23 @@ int cvar_defined_probed(Compiler *c, const char *nm) {
   return 0;
 }
 
+/* Does the program remove class variable `nm` ("@@x") anywhere
+   (`remove_class_variable(:@@x)`)? A read of it then asks its __set flag
+   and raises CRuby's NameError where it is unset. */
+int cvar_removed_somewhere(Compiler *c, const char *nm) {
+  const NodeTable *nt = c->nt;
+  if (!nm) return 0;
+  for (int k = an_calls_named_first(c, "remove_class_variable"); k >= 0; k = an_calls_named_next(k)) {
+    int an = 0; int aa = nt_ref(nt, k, "arguments");
+    const int *av = aa >= 0 ? nt_arr(nt, aa, "arguments", &an) : NULL;
+    if (an != 1) continue;
+    NodeKind ak = nt_kind(nt, av[0]);
+    const char *s = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+    if (s && sp_streq(s, nm)) return 1;
+  }
+  return 0;
+}
+
 /* Mark class `cid`'s cvar `nm` as assigned ahead of a store to it: a
    statement (`cvar_C_x__set = 1; `) or, with as_expr, the head of a comma
    expression (`cvar_C_x__set = 1, `). Nothing when nothing probes it. */

@@ -19376,8 +19376,13 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
          static): report the documented limit rather than skip silently
          (#2954, #2955). diagnose no-ops when the class defines its own. */
       /* (a remove_method statement of the body is the class's own: register_removes) */
-      if (cn && (sp_streq(cn, "undef_method") || sp_streq(cn, "remove_class_variable")) &&
-          diagnose_unsupported_call(c, stmts[k])) break;
+      if (cn && sp_streq(cn, "undef_method") && diagnose_unsupported_call(c, stmts[k])) break;
+      /* remove_class_variable runs where it stands: the class's variable
+         unset from there on, or CRuby's NameError (emit_cvar_reflection) */
+      if (cn && sp_streq(cn, "remove_class_variable")) {
+        emit_stmt_or_defer(c, stmts[k], b, indent);
+        continue;
+      }
       /* a remove_method of a name the class has no method of its own of
          where it runs raises CRuby's NameError there */
       if (cn && sp_streq(cn, "remove_method") && ci >= 0) emit_remove_missing_raise(c, ci, stmts[k], b, indent);

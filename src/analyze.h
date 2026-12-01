@@ -994,9 +994,12 @@ int elab_object_own_version_at(Compiler *c, const char *name, LoadPoint p);
 int elab_method_made_at(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_main_history_marked(Compiler *c, const char *name, const char *mark);
 /* The visibility (SP_VIS_*) of a reopened Kernel's def of name (main's
-   version marked kernel_def, as Kernel holds it: elab_version_vis reads
-   its copy's), the last one placed before node runs; -1 for none, or more
-   versions than the record's buffer holds. */
+   version marked kernel_def), the last one placed before node runs, as
+   Kernel holds it at node: the last of Kernel's words of the name placed
+   before node that follows the def, else the word the def was made under
+   (kernel_vis); -1 for none, for more versions than the record's buffer
+   holds, or where the record cannot place a word against node or one
+   after node may run before it again. */
 int elab_kernel_def_vis_at(Compiler *c, int node, const char *name);
 /* The state of the record and the node table an answer of elab_chain_versions
    was read from: a kept answer holds while the stamp does (the table's

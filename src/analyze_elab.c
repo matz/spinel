@@ -9384,14 +9384,35 @@ int elab_version_word(Compiler *c, const ElabVersion *ev, int i, int *node, int 
   return w->gate ? 2 : 1;
 }
 int elab_kernel_def_vis_at(Compiler *c, int node, const char *name) {
+  LoadRecord *r = c->lrec;
   ElabVersion vs[32];
-  int n = elab_history_versions(c, LR_MAIN, 0, name, vs, 32), vis = -1;
+  int n = elab_history_versions(c, LR_MAIN, 0, name, vs, 32), last = -1;
   LoadPoint p = elab_point_of(c, node);
+  if (!r || p.region < 0 || !lr_ready(c, p)) return -1;
   for (int i = 0; i < n; i++)
     if (nt_int(c->nt, vs[i].v->node, "kernel_def", 0) && !vs[i].v->unplaced &&
         elab_cmp(elab_point_of(c, vs[i].v->node), p) == PROG_BEFORE)
-      vis = elab_version_vis(c, &vs[i]);
-  return vis;
+      last = i;
+  int kc = lr_core(r, CORE_KERNEL), bvis = last >= 0 ? (int)nt_int(c->nt, vs[last].v->node, "kernel_vis", 0) : 0;
+  if (!bvis) return -1;
+  /* (Kernel's words of the name stay where the reopening has them: the last one placed before node, as a call there
+     reads it (elab_method_vis_at), where it follows the def; with none, the word the def was made under. -1 where
+     the record cannot place a word against node, or one placed after node may run before it again, in a loop) */
+  const LrHist *kh = kc >= 0 ? lr_hist(r, kc, 0, name, 0) : NULL;
+  /* (a word the record has no point for, or runs at a time the syntax does not tell, a body's, a kept block's: it may
+     have run before node or not) */
+  for (int i = 0; kh && i < kh->n; i++) {
+    const LrDef *k = &kh->v[i];
+    if (k->unplaced || k->body || elab_point_of(c, k->node).region < 0 || elab_runs_later(c, k->node) ||
+        elab_in_unplaced_block(c, k->node) || elab_in_record_kept_block(c, k->node))
+      return -1;
+  }
+  const LrDef *w = NULL;
+  int o = kc >= 0 ? lr_search(c, kc, 0, name, -1, p, 0, 1, &w, 0) : ELAB_NO;
+  if (o == ELAB_UNKNOWN || (o == ELAB_YES && !w) || lr_hist_runs_again(c, kh, p, 0)) return -1;
+  if (o == ELAB_YES && elab_cmp(elab_point_of(c, w->node), elab_point_of(c, vs[last].v->node)) == PROG_AFTER)
+    return elab_method_vis_at(c, kc, name, 0, p);
+  return lr_vis(bvis);
 }
 int elab_main_history_marked(Compiler *c, const char *name, const char *mark) {
   ElabVersion vs[32];

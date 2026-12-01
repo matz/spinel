@@ -2002,6 +2002,16 @@ int cplan_bare_reaches_object(Compiler *c, int id);
    row or method_missing answers any of them (BA_RAISE, a public_send's
    private-method raise among them where the raise renders it)? */
 int cplan_bare_misses(Compiler *c, int id);
+/* Does bare call id raise on some self it runs with: the owner gives one
+   of the selves the tree lists (or the one self the code names) CRuby's
+   NameError or NoMethodError (BA_RAISE), a public_send's of a private or
+   protected method among them? 0 where it answers each of them by a
+   method or a builtin; -1 where it is no bare call, the owner can name no
+   self, or one's answer is held (BA_HELD) or method_missing's. The raise facts
+   read it (an_raise_facts): a rescue around a call that raises keeps its
+   frame. So does a public_send's visibility refusal (emit_vis_refusal):
+   the owner's answer stands where it gives no self the raise. */
+int cplan_bare_may_raise(Compiler *c, int id);
 /* Does method mi answer bare call id's name on a self the tree lists for it, by that self's lookup: a call
    the emitter makes of mi there runs where the owner says the call misses (an arm of a switch over the
    runtime self that names another class runs on none of them)? */

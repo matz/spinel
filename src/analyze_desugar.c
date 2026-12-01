@@ -2032,6 +2032,8 @@ static int kernel_reopen_top(const Compiler *c, NodeTable *nt, int top, const ch
            asks) */
         int mf = word == BVIS_MODULE_FUNCTION || sect == BVIS_MODULE_FUNCTION;
         if (mf) nt_node_set_int(nt, def, "kernel_mf", 1);
+        /* (the word it is made under, which Kernel's reflection reads before any later word: elab_kernel_def_vis_at) */
+        nt_node_set_int(nt, def, "kernel_vis", word);
         if (*nn < KR_MAX && nt_str(nt, def, "name")) {
           priv[*nn] = word == BVIS_PRIVATE && !mf;
           names[(*nn)++] = nt_str(nt, def, "name");
@@ -6145,6 +6147,14 @@ static int socket_send_boxed(Compiler *c, const NodeTable *nt, int id, TyKind re
    rewrite in spinel_parse.c (CRuby's send ignores visibility). Mirrors
    desugar_implicit_send's node-retarget model. */
 static int fwd_new_call(NodeTable *nt, int recv, const char *name, int arg);
+/* `recv.nil?`, the compiler's own nil test of a value a lowering holds (a
+   `&.` receiver, a slot that may be nil): bound to the builtin
+   (nt_mark_builtin_call), so a program's nil? does not answer it */
+static int fwd_nil_test(NodeTable *nt, int recv) {
+  int q = fwd_new_call(nt, recv, "nil?", -1);
+  nt_mark_builtin_call(nt, q);
+  return q;
+}
 /* The constant naming class ci, a chain of reads for a namespaced one. */
 static int sus_class_const(Compiler *c, int ci) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -12874,8 +12884,7 @@ static int splat_conv_via_missing(Compiler *c, int id, int val, int cid, TyKind 
     cond = bg;
   }
   /* a nil spreads nothing (nil.to_a): the instance's slot may hold one */
-  int isnil = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", tn), "nil?", -1);
-  nt_mark_builtin_call(nt, isnil);
+  int isnil = fwd_nil_test(nt, cdef_local(nt, "LocalVariableReadNode", tn));
   int none = cdef_stmts(nt, nt_new_node(nt, "ArrayNode")), nels = nt_new_node(nt, "ElseNode"), nif = nt_new_node(nt, "IfNode");
   nt_node_set_ref(nt, nels, "statements", cdef_stmts(nt, cond));
   nt_node_set_ref(nt, nif, "predicate", isnil);
@@ -31296,11 +31305,12 @@ static int self_may_be_nil(Compiler *c, int id, int r) {
   return cplan_block_self_call(c, id) >= 0 || ie_block_self_class_of(c, id) != -1 ||
          cplan_bare_self_at(c, id, -1, -1) != BARE_SELF_MAIN;
 }
-/* (the bare call id in `(self.nil? ? nil : id)`, where `self&.` held it) */
+/* (the bare call id in `(self.nil? ? nil : id)`, where `self&.` held it: the compiler's nil test, fwd_nil_test, as
+   `&.` tests self without a call, which a program's nil? does not answer) */
 static void self_kfn_nil_guard(Compiler *c, NodeTable *nt, int id) {
   int up = nt_parents(nt)[id], base = nt->count;
   if (up < 0) return;
-  int q = fwd_new_call(nt, fwd_new_node_like(nt, id, "SelfNode"), "nil?", -1), niln = fwd_new_node_like(nt, id, "NilNode");
+  int q = fwd_nil_test(nt, fwd_new_node_like(nt, id, "SelfNode")), niln = fwd_new_node_like(nt, id, "NilNode");
   int th = fwd_new_node_like(nt, id, "StatementsNode"), es = fwd_new_node_like(nt, id, "StatementsNode");
   int el = fwd_new_node_like(nt, id, "ElseNode"), ifn = fwd_new_node_like(nt, id, "IfNode");
   int st = fwd_new_node_like(nt, id, "StatementsNode"), par = fwd_new_node_like(nt, id, "ParenthesesNode");
@@ -31329,7 +31339,8 @@ static void self_kfn_nil_guard(Compiler *c, NodeTable *nt, int id) {
    Kernel's function (cplan_self_may_lack_kernel). A `self&.` call where self
    may be nil (an instance_eval block on nil, a NilClass method, a self of
    several types: self_may_be_nil) keeps the guard its `&.` was:
-   `(self.nil? ? nil : kfn(a))`, as the safe-navigation desugars test nil. */
+   `(self.nil? ? nil : kfn(a))`, whose nil? is the compiler's own test
+   (fwd_nil_test), as `&.` makes no call to test nil. */
 int desugar_self_kernel_call(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n = 0, changed = 0, ng = 0;
@@ -31720,8 +31731,7 @@ int desugar_missing_method_calls(Compiler *c) {
       if (nt_safe_nav(nt, id)) {
         int nr = local_read_like(nt, id, held);
         clones[ncl++] = nr;
-        int nil = fwd_new_call(nt, nr, "nil?", -1);
-        nt_mark_builtin_call(nt, nil);
+        int nil = fwd_nil_test(nt, nr);
         replacement = mm_if_call(nt, id, nil, fwd_new_node_like(nt, id, "NilNode"), replacement, NULL);
       }
       replacement = disp_ahead(nt, &hold, 1, replacement);

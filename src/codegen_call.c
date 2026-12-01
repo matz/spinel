@@ -25131,8 +25131,20 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard) {
   const char *vrn = at_main ? "main" : class_ruby_name(c, vcid) ? class_ruby_name(c, vcid) : c->classes[vcid].name;
   buf_puts(b, "(");
   /* the receiver rides the error as NoMethodError#receiver */
-  if (vrecv >= 0) { buf_puts(b, "sp_exc_stage_recv("); emit_boxed(c, vrecv, b); buf_puts(b, "), "); }
-  /* the arguments evaluate before the lookup refuses, as CRuby's do */
+  if (vrecv >= 0) {
+    buf_puts(b, "sp_exc_stage_recv(");
+    /* (a boxed receiver's class arm narrows the receiver's type but not its
+       C variable, an sp_RbVal: the arm's cast is g_inline_recv_expr) */
+    if (g_inline_recv_expr && g_inline_recv_expr[0] != '*' && g_inline_recv_class >= 0 &&
+        g_inline_recv_class == vcid && vrecv == nt_ref(nt, id, "receiver"))
+      buf_printf(b, "sp_box_nullable_obj((void *)(%s), %d)", g_inline_recv_expr, g_inline_recv_class);
+    else emit_boxed(c, vrecv, b);
+    buf_puts(b, "), ");
+  }
+  /* the arguments evaluate before the lookup refuses, as CRuby's do (a
+     call in them is its own receiver's: the arm's cast is out of reach) */
+  const char *sv_arm_recv = g_inline_recv_expr; int sv_arm_cls = g_inline_recv_class;
+  g_inline_recv_expr = NULL; g_inline_recv_class = -1;
   { int vac; const int *vav = call_args(nt, id, &vac);
     for (int k = 0; k < vac; k++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, vav[k], b); buf_puts(b, "), "); } }
   { int vblk = nt_ref(nt, id, "block");
@@ -25141,6 +25153,7 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard) {
        nothing: an inlined copy of its method binds no C variable for it when
        its call passes no block, and the read did not build */
     if (vbx >= 0 && nt_kind(nt, vbx) != NK_SymbolNode && nt_kind(nt, vbx) != NK_LocalVariableReadNode) { buf_puts(b, "(void)("); emit_expr_for_effect(c, vbx, b); buf_puts(b, "), "); } }
+  g_inline_recv_expr = sv_arm_recv; g_inline_recv_class = sv_arm_cls;
   {
     TyKind vrt = repr_of(c, id).as_ty;
     char head[200]; snprintf(head, sizeof head, "%s method '%s' called for an instance of ",

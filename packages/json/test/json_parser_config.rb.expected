@@ -1,0 +1,13 @@
+{a: [1]}
+[2]
+[1]
+3
+{"b" => true}
+:frozen_error
+"no implicit conversion of nil into String"
+:parser_error
+true
+"  "
+{"a": 1}
+[4]
+true

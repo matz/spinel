@@ -520,7 +520,8 @@ int desugar_copy_hook_supers(Compiler *c) {
 
 /* `JSON.parse(src)`, or `JSON.parse(src, k: v, ...)` whose keys are literal
    Symbols naming no option that needs the package's Loader (object_class,
-   array_class, create_additions, on_load, decimal_class, match_string):
+   array_class, create_additions, on_load, decimal_class, match_string,
+   freeze):
    JSON.__parse_core(src[, opts]), packages/json/json.rb. JSON.parse may
    answer any class the Loader makes, which a call that passes none of those
    options never gets, and with the call on its own entry its answer is the
@@ -530,7 +531,8 @@ int desugar_copy_hook_supers(Compiler *c) {
    itself. */
 static int json_parse_core_opts(const NodeTable *nt, int h) {
   static const char *const loader_keys[] = {
-    "object_class", "array_class", "create_additions", "on_load", "decimal_class", "match_string", NULL };
+    "object_class", "array_class", "create_additions", "on_load", "decimal_class", "match_string",
+    "freeze", NULL };
   if (!nt_is_hash_kind(nt_kind(nt, h))) return 0;
   int en = 0;
   const int *elems = nt_arr(nt, h, "elements", &en);

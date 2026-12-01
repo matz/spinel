@@ -1,12 +1,13 @@
 # Which classes can be on another's chain (--dump-load-record,
 # record_class_ancestry_main.rb.load-record, "seen="). A class is on a
 # chain only through a superclass, whatever the chain mixes in: A includes
-# M, which includes a module the record cannot read, so a module may be on
-# A's chain, but class K may not be. Code the record cannot follow, run on
-# K between two versions of A#v, does not move A's chain (seen=def#8); run
-# on module N it may (the intervals it falls in are seen=unknown), and so
-# is code run on a reopened Object, which every class's chain ends in
-# (A3#v), though no superclass walk meets it.
+# M, which includes Comparable, a builtin module the program does not
+# reopen and so includes no module of the program's; class K may not be on
+# A's chain either. Code the record cannot follow, run on K between two
+# versions of A#v, does not move A's chain (seen=def#8), nor run on module
+# N between two of A#w (seen=def#9); code run on a reopened Object, which
+# every class's chain ends in, may (A3#v: seen=unknown), though no
+# superclass walk meets it.
 module M
   include Comparable
   def <=>(o) = 0

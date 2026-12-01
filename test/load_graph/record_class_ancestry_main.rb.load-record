@@ -1,35 +1,35 @@
 load record: 31 points, 1 regions
-r0 #0 f0 ProgramNode line 10
-r0 #1 f0 ModuleNode M line 10
-  r0 #2 f0 CallNode include line 11
-  r0 #3 f0 DefNode <=> line 12
-r0 #4 f0 ClassNode K line 14
-r0 #5 f0 ModuleNode N line 15
-r0 #6 f0 ClassNode A line 16
-  r0 #7 f0 CallNode include line 17
-  r0 #8 f0 DefNode v line 18
-  r0 #9 f0 DefNode w line 19
-r0 #10 f0 CallNode puts line 21
-r0 #11 f0 ClassNode K line 22
-  r0 #12 f0 CallNode send line 22
-r0 #13 f0 ClassNode A line 23
-  r0 #14 f0 DefNode v line 24
-r0 #15 f0 CallNode puts line 26
-r0 #16 f0 CallNode puts line 27
-r0 #17 f0 ModuleNode N line 28
-  r0 #18 f0 CallNode send line 28
-r0 #19 f0 ClassNode A line 29
-  r0 #20 f0 DefNode w line 30
-r0 #21 f0 CallNode puts line 32
-r0 #22 f0 ClassNode A3 line 34
-  r0 #23 f0 CallNode include line 35
-  r0 #24 f0 DefNode v line 36
-r0 #25 f0 CallNode puts line 38
-r0 #26 f0 ClassNode Object line 39
-  r0 #27 f0 CallNode send line 39
-r0 #28 f0 ClassNode A3 line 40
-  r0 #29 f0 DefNode v line 41
-r0 #30 f0 CallNode puts line 43
+r0 #0 f0 ProgramNode line 11
+r0 #1 f0 ModuleNode M line 11
+  r0 #2 f0 CallNode include line 12
+  r0 #3 f0 DefNode <=> line 13
+r0 #4 f0 ClassNode K line 15
+r0 #5 f0 ModuleNode N line 16
+r0 #6 f0 ClassNode A line 17
+  r0 #7 f0 CallNode include line 18
+  r0 #8 f0 DefNode v line 19
+  r0 #9 f0 DefNode w line 20
+r0 #10 f0 CallNode puts line 22
+r0 #11 f0 ClassNode K line 23
+  r0 #12 f0 CallNode send line 23
+r0 #13 f0 ClassNode A line 24
+  r0 #14 f0 DefNode v line 25
+r0 #15 f0 CallNode puts line 27
+r0 #16 f0 CallNode puts line 28
+r0 #17 f0 ModuleNode N line 29
+  r0 #18 f0 CallNode send line 29
+r0 #19 f0 ClassNode A line 30
+  r0 #20 f0 DefNode w line 31
+r0 #21 f0 CallNode puts line 33
+r0 #22 f0 ClassNode A3 line 35
+  r0 #23 f0 CallNode include line 36
+  r0 #24 f0 DefNode v line 37
+r0 #25 f0 CallNode puts line 39
+r0 #26 f0 ClassNode Object line 40
+  r0 #27 f0 CallNode send line 40
+r0 #28 f0 ClassNode A3 line 41
+  r0 #29 f0 DefNode v line 42
+r0 #30 f0 CallNode puts line 44
 class M: body#1 include ?#2
 class K: body#4 body#11
 class N: body#5 body#17
@@ -55,13 +55,13 @@ const A3: write#22
 A3#v: def#24 runs=#25 def#29 runs=#25 end=yes
 opaque Object: opaque#27
 versions A#v: def#8..#14 seen=def#8, def#14..end seen=unknown; 4 of the name, named
-versions A#w: def#9..#20 seen=unknown, def#20..end seen=unknown; 2 of the name, named
+versions A#w: def#9..#20 seen=def#9, def#20..end seen=unknown; 2 of the name, named
 versions A3#v: def#24..#29 seen=unknown, def#29..end seen=def#29; 4 of the name, named
 post: after #30
-extent def <=> line 12: from=#10 sure=never count=many kept=no
-extent def v line 18: from=#10 sure=never count=many kept=no
-extent def w line 19: from=#16 sure=never count=many kept=no
-extent def v line 24: from=#10 sure=never count=many kept=no
-extent def w line 30: from=#16 sure=never count=many kept=no
-extent def v line 36: from=#25 sure=never count=many kept=no
-extent def v line 41: from=#25 sure=never count=many kept=no
+extent def <=> line 13: from=#10 sure=never count=many kept=no
+extent def v line 19: from=#10 sure=never count=many kept=no
+extent def w line 20: from=#16 sure=never count=many kept=no
+extent def v line 25: from=#10 sure=never count=many kept=no
+extent def w line 31: from=#16 sure=never count=many kept=no
+extent def v line 37: from=#25 sure=never count=many kept=no
+extent def v line 42: from=#25 sure=never count=many kept=no

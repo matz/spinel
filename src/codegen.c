@@ -21290,7 +21290,13 @@ static int program_needs_class_machinery(Compiler *c) {
      keeps the bank */
   /* (an FFI or binding directive's arguments, `ffi_func :f, [:int], :int`,
      are read by the analysis and never evaluated: their Array is no value) */
-  if (c->nclasses > 0) {
+  /* (only a class whose values can exist or hold state has a slot to unbox
+     into: a namespace module of FFI bindings, never instantiated, has none,
+     as the class-name gate in scan_prologue_features reads it too) */
+  int slotted = 0;
+  for (int k = 0; k < c->nclasses && !slotted; k++)
+    if (c->classes[k].instantiated || c->classes[k].nivars > 0 || c->classes[k].civars > 0) slotted = 1;
+  if (slotted) {
     unsigned char *dsl = scan_dsl_arg_nodes(c);
     for (int i = 0; i < c->nt->count && i < c->node_cap; i++) {
       if ((dsl && dsl[i]) || node_scope_unemitted(c, i)) continue;

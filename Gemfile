@@ -7,3 +7,10 @@ source "https://rubygems.org"
 
 # test/m3/ffi_gem.rb compares with the ffi gem under CRuby.
 gem "ffi"
+
+# test/irb.rb runs the IRB of CRuby with the prism of this version: the
+# version of the prism of the pinned spinel (PRISM_VERSION of its
+# Makefile), which Fluxpinel runs. IRB indents a line by what prism
+# answers, and the prism that comes with CRuby can be another version.
+# Change it with the pin; test/irb.rb stops when the two differ.
+gem "prism", "1.9.0"

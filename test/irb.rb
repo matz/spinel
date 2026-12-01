@@ -6,7 +6,8 @@
 # LIBS is the directory of the libraries of --irb (deps/libs). CRuby runs
 # LIBS/irb/exe/irb with the lib directories of irb, reline, rdoc and
 # did_you_mean of LIBS before its own, so the two sides run the same
-# files. prism is the one of CRuby on its side.
+# files. prism on its side is the gem of the version that Fluxpinel runs
+# (test/irb_prism.rb).
 #
 # A session is a file DIR/NAME.txt: the lines that IRB reads from stdin,
 # with no terminal. A session passes when the two outputs (stdout, then
@@ -29,7 +30,18 @@ fluxpinel = File.expand_path(fluxpinel)
 libs = File.expand_path(libs)
 abort "irb.rb: no #{libs}/irb: run `make libs`" unless File.directory?(File.join(libs, "irb"))
 CRUBY_IRB = ["ruby", *%w[irb reline rdoc did_you_mean].flat_map { |n| ["-I", File.join(libs, n, "lib")] },
-             File.join(libs, "irb/exe/irb")].freeze
+             "-r", File.join(__dir__, "irb_prism.rb"), File.join(libs, "irb/exe/irb")].freeze
+
+# The version of the prism of LIBS, which make libs wrote in its stamp.
+# CRuby runs the gem of that version (test/irb_prism.rb), which make gems
+# installs (Gemfile).
+PRISM_VERSION = File.read(File.join(libs, "prism/.stamp"))[/\Aprism (\S+)/, 1] or
+  abort "irb.rb: no version of prism in #{libs}/prism/.stamp: run `make libs`"
+unless system({ "FX_PRISM_VERSION" => PRISM_VERSION }, "ruby", "-r", File.join(__dir__, "irb_prism.rb"), "-e", "",
+              err: File::NULL)
+  abort "irb.rb: CRuby has no gem of prism #{PRISM_VERSION}, the version that Fluxpinel runs. " \
+        "Give the Gemfile that version and run `make gems`"
+end
 
 OPTIONS = %w[-f --nocolorize --nomultiline --nosingleline --simple-prompt].freeze
 LIMIT = 120
@@ -41,7 +53,8 @@ def normal(text)
 end
 
 def session(cmd, input, home)
-  env = { "HOME" => home, "NO_COLOR" => "1", "IRBRC" => nil, "XDG_CONFIG_HOME" => home }
+  env = { "HOME" => home, "NO_COLOR" => "1", "IRBRC" => nil, "XDG_CONFIG_HOME" => home,
+          "FX_PRISM_VERSION" => PRISM_VERSION }
   out, err, status = RunLimited.capture3(env, cmd + OPTIONS, limit: LIMIT, stdin_data: input)
   [normal(out + err), status]
 end

@@ -41,6 +41,11 @@ design document has the details (section 4.2).
 - `IRB_LIBS` names the version and the SHA-256 of irb, reline, rdoc and
   did_you_mean.
 - The Ruby library of prism comes from the spinel checkout.
+- The `Gemfile` names the gem of prism at the same version
+  (`PRISM_VERSION` of the Makefile of spinel). `test/irb.rb` runs the
+  IRB of CRuby with that gem, as IRB indents a line by what prism
+  answers. After a move of the pin that changes the version, the test
+  stops and names the version: change the `Gemfile` and run `make gems`.
 - `make libs` fills `deps/libs`. `make deps` and `make upgrade_spinel` run
   it.
 

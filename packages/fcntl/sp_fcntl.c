@@ -5,6 +5,11 @@
    has, with its value there. The Ruby of the package reads each one once
    as it loads; a name the platform lacks answers SP_FCNTL_NONE, and the
    package leaves that constant undefined, as CRuby does. */
+/* (glibc names F_GETPIPE_SZ / F_SETPIPE_SZ, which CRuby defines on Linux,
+   under _GNU_SOURCE only) */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE 1
+#endif
 #include "spinel/runtime.h"
 #include <string.h>
 #ifndef _WIN32

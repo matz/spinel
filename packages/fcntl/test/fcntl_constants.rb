@@ -21,5 +21,7 @@ f.fcntl(Fcntl::F_SETFD, Fcntl::FD_CLOEXEC)
 p f.fcntl(Fcntl::F_GETFD) & Fcntl::FD_CLOEXEC != 0
 f.close
 
-# a constant the platform lacks is undefined
+# a constant the platform lacks is undefined; the Linux pipe-size commands
+# are there on Linux
 p Fcntl.const_defined?(:NO_SUCH_FLAG)
+p RUBY_PLATFORM.include?("linux") ? Fcntl.const_defined?(:F_GETPIPE_SZ) && Fcntl.const_defined?(:F_SETPIPE_SZ) : true

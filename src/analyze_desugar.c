@@ -5226,7 +5226,9 @@ int desugar_reduce_proc_arg(Compiler *c) {
     nt_node_set_ref(nt, id, "block", blocknode);
 
     comp_stamp_scope_from(c, base, id);
-    Scope *bs = comp_scope_of(c, blocknode);
+    /* (the call's scope, which holds a literal block's parameters and which the
+       iterator emitters read them from: the fresh block node is in no parent map yet) */
+    Scope *bs = comp_scope_of(c, id);
     for (int k = 0; k < arity; k++) {
       LocalVar *lv = scope_local_intern(bs, pn[k]);
       if (lv) lv->is_block_param = 1;

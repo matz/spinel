@@ -6686,7 +6686,7 @@ static int iter_cob_open(Compiler *c, int arr, int oint_slot, TyKind ek, int t, 
 /* emit_iteration_stmt_body's Array#each_with_index, zip with a block, and
    each / each_pair on a poly value dispatched at run time (answers 1
    emitted, 0 declined, -1 to go on) */
-static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, int block, const char *name, int recv, int body, const char *p0, TyKind rt) {
+static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, int block, const char *name, int recv, int body, const char *p0_orig, const char *p0, TyKind rt) {
   /* array.each_with_index { |x, i| ... } */
   if (sp_streq(name, "each_with_index") && (ty_is_array(rt) || ty_is_obj_array(rt))) {
     const char *k = array_iter_kind(rt);
@@ -6801,7 +6801,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
       if (!k2) k2 = k;
       TyKind et = recv_poly ? TY_POLY : ty_array_elem(rt);
       TyKind et2 = a0_typed ? ty_array_elem(a0t) : (arg_poly ? TY_POLY : et);
-      const char *p1n = block_param_name(c, block, 1); if (p1n) p1n = rename_local(p1n);
+      const char *p1n_orig = block_param_name(c, block, 1), *p1n = p1n_orig ? rename_local(p1n_orig) : NULL;
       int t = ++g_tmp;
       Buf rb; memset(&rb, 0, sizeof rb);
       if (recv_poly) emit_boxed(c, recv, &rb); else emit_expr(c, recv, &rb);
@@ -6850,8 +6850,10 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
         buf_printf(&ob, "_t%d", tz);
       }
       Scope *zs = comp_scope_of(c, id);
-      LocalVar *zlv0 = (p0 && zs) ? scope_local(zs, p0) : NULL;
-      LocalVar *zlv1 = (p1n && zs) ? scope_local(zs, p1n) : NULL;
+      /* (the locals by their own names: an inlined frame renames a method's locals, the
+         forwarded-callable desugar's lowered parameters among them, and the scope holds the originals) */
+      LocalVar *zlv0 = (p0_orig && zs) ? scope_local(zs, p0_orig) : NULL;
+      LocalVar *zlv1 = (p1n_orig && zs) ? scope_local(zs, p1n_orig) : NULL;
       int zs0 = 0, zs1 = 0;
       if (p0 && zlv0) zs0 = emit_shadow_save(c, zlv0, p0, b, indent);
       if (p1n && zlv1) zs1 = emit_shadow_save(c, zlv1, p1n, b, indent);
@@ -8336,7 +8338,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
 
   { int rv = iter_hash_arms(c, b, indent, block, name, recv, body, p0, rt); if (rv >= 0) return rv; }
 
-  { int rv = iter_ewi_zip_poly_arms(c, id, b, indent, nt, block, name, recv, body, p0, rt); if (rv >= 0) return rv; }
+  { int rv = iter_ewi_zip_poly_arms(c, id, b, indent, nt, block, name, recv, body, p0_orig, p0, rt); if (rv >= 0) return rv; }
 
   { int rv = iter_enum_poly_walk_arms(c, id, b, indent, nt, block, name, recv, body, p0_orig, p0, rt); if (rv >= 0) return rv; }
 

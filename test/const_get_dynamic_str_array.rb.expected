@@ -1,0 +1,15 @@
+0 alpha
+1 beta
+2 gamma
+ALPHA
+BETA
+GAMMA
+[5, 4, 5]
+"alpha"
+["x0", "y1"]
+["alpha", "beta", "gamma"]
+3
+["x", "y"]
+["t", 5]
+[1, 2, "three"]
+["a", 3]

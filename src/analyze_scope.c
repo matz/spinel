@@ -7655,11 +7655,29 @@ int infer_global_const_types(Compiler *c) {
       if (et == TY_UNKNOWN || et == TY_NIL) continue;
       vt = ty_array_of(et);
       if (vt == TY_UNKNOWN) vt = TY_POLY_ARRAY;
+      lv->store_typed = 1;
+      lv->store_rest = TY_UNKNOWN;
     }
     else {
       continue;
     }
     if (!lv) continue;
+    /* a constant an element store typed first (`ROWS = rows`, a method
+       typed later, then `ROWS[1] = 3`) is the container its write assigns:
+       joined with the store's guess it was a boxed value, and the store
+       went into a copy. The store widens the container as evidence
+       (fold_named_slot_evidence). What its other writes joined meanwhile
+       (store_rest: a `ROWS = nil`, which a pass over the changed stores
+       does not join again) stays in the type. */
+    if (lv->store_typed && ty_k != NK_CallNode && (ty_is_array(vt) || ty_is_hash(vt))) {
+      TyKind rt = (TyKind)lv->store_rest;
+      rt = rt == TY_UNKNOWN ? vt : ty_unify(vt, rt);
+      lv->store_typed = 0;
+      if (rt != lv->type) { lv_set_type(lv, rt); changed = 1; }
+      continue;
+    }
+    if (lv->store_typed && ty_k != NK_CallNode)
+      lv->store_rest = lv->store_rest == TY_UNKNOWN ? (int)vt : (int)ty_unify((TyKind)lv->store_rest, vt);
     /* A constant narrow_object_arrays made an object table keeps that kind,
        as a narrowed local does: the pass vetted every write of it, and a
        write of `Array.new(n) { Obj.new }` is built at the slot's kind

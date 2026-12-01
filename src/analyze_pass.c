@@ -2138,8 +2138,9 @@ static TyRef named_array_slot(Compiler *c, int recv) {
 /* One side of a direct alias, for the alias propagation below: the type
    slot of the variable a read or write names, as the holder rule resolves
    it (holder_of_node); whether it is a local, which infer_write_types
-   resets and re-derives each round; and for an ivar its class and index. */
-typedef struct { TyRef slot; unsigned char local, reader; int cid, iv; } AliasSide;
+   resets and re-derives each round; for an ivar its class and index; and
+   the read or write that names it. */
+typedef struct { TyRef slot; unsigned char local, reader; int cid, iv, node; } AliasSide;
 
 /* May the receiver of `call` be an object of class cls, or of one sharing
    its slot? A boxed or unknown one may, and so may self where its class is
@@ -2367,7 +2368,7 @@ static int struct_member_set_by_new(Compiler *c, int cls, int iv) {
    holds, and any node that names no variable or reader. */
 static int alias_side(Compiler *c, int n, AliasSide *out) {
   HolderRef h;
-  out->slot = NULL; out->local = out->reader = 0; out->cid = out->iv = -1;
+  out->slot = NULL; out->local = out->reader = 0; out->cid = out->iv = -1; out->node = n;
   /* a reader's call names the ivar it answers (`o.items`, a Struct
      member), resolved as the array source walk resolves it
      (ivar_src_slots), and taken on the source walk's terms: no writer
@@ -2426,6 +2427,277 @@ static int alias_read_kind(NodeKind k) {
 
 enum { VL_NIL = 1, VL_NARROW = 2 };
 static int value_leaves_ex(Compiler *c, int n, int *out, int nout, int cap, int opts);
+static int method_has_other_body(Compiler *c, int mi);
+int method_value_leaves_or_nil(Compiler *c, int mi, int *out, int cap);
+static int is_fresh_hash(Compiler *c, int v);
+static int widen_arg_hash(Compiler *c, int arg);
+static void widen_named_hash_literals(Compiler *c, int recv, TyKind want);
+static void widen_value_hash_literals(Compiler *c, int v, TyKind want);
+/* The slots a call can return, for the alias propagation: a reader's ivar
+   (alias_side), or the global, class variable or constant a method of the
+   program returns (`def source = $source`), through another such method
+   (`def items = source`). Each value of each body the call can run is its
+   own slot (`return $a if f; $b`, a method defined again or overridden, a
+   boxed receiver's method of the name in each class), and the call is an
+   alias of each one. A new Array or Hash among the values (`$a || []`) is
+   listed in `fresh`: the method is its one owner, and it is built as the
+   general one once the slots are. For a write of a constant, a global, an
+   ivar or a class variable (`durable`), a value is followed further: an
+   ivar is its slot, a local what its scope assigns to it, a parameter the
+   call's argument and a `yield` the call's block (AliasFrame). Another
+   kind of value or a call with no target sets `open`: the call is then an
+   alias of nothing, since a method widened in part would box its value.
+   A call back into a method the value is read under (the frames) ends
+   there, and `work` counts the bodies walked, to a limit. */
+typedef struct {
+  AliasSide *v, *sv;   /* sv: the locals of the methods walked */
+  int n, cap, ns, scap, *fresh, nfresh, fcap, open, work;
+  int durable;   /* the write is a constant's, a global's, an ivar's or a class variable's */
+  /* the locals whose writes the walk is in, each under its frame */
+  struct AliasActive { Scope *sc; const char *nm; const struct AliasFrame *fr; } *act;
+  int nact, actcap;
+} AliasSlots;
+/* The call a value is read under: the method it runs and the frame of the
+   call's own scope (NULL for the write's). */
+typedef struct AliasFrame { int call; Scope *m; const struct AliasFrame *up; int depth; } AliasFrame;
+enum { ALIAS_WORK_MAX = 1024 };
+static void alias_slots_add(AliasSlots *as, const AliasSide *s) {
+  for (int i = 0; i < as->n; i++) if (as->v[i].slot == s->slot) return;
+  if (as->n == as->cap) {
+    as->cap = as->cap ? as->cap * 2 : 8;
+    as->v = sp_xrealloc(as->v, sizeof(AliasSide) * (size_t)as->cap);
+  }
+  as->v[as->n++] = *s;
+}
+static void alias_call_slots(Compiler *c, int n, const AliasFrame *fr, AliasSlots *as);
+static void alias_value_slots(Compiler *c, int v, const AliasFrame *fr, AliasSlots *as);
+/* each value of the expression e, or of method t (e < 0) */
+static void alias_expr_slots(Compiler *c, int e, int t, const AliasFrame *fr, AliasSlots *as) {
+  const NodeTable *nt = c->nt;
+  int lv_s[16], *lv = lv_s;
+  int nl = e >= 0 ? value_leaves_ex(c, e, lv, 0, 16, VL_NIL) : method_value_leaves_or_nil(c, t, lv, 16);
+  if (nl < 0) {
+    lv = sp_xmalloc(sizeof(int) * (size_t)(nt->count + 1));
+    nl = e >= 0 ? value_leaves_ex(c, e, lv, 0, nt->count + 1, VL_NIL)
+                : method_value_leaves_or_nil(c, t, lv, nt->count + 1);
+  }
+  if (nl < 0) as->open = 1;
+  for (int i = 0; i < nl && !as->open; i++) alias_value_slots(c, lv[i], fr, as);
+  if (lv != lv_s) free(lv);
+}
+/* The value of keyword `pn` in the keyword hash kwh: its node, -1 when no
+   key is `pn`, -2 when a `**` or a computed key may be. */
+static int alias_kwarg_value(const NodeTable *nt, int kwh, const char *pn) {
+  int en = 0, got = -1;
+  const int *ev = kwh >= 0 ? nt_arr(nt, kwh, "elements", &en) : NULL;
+  for (int i = 0; i < en; i++) {
+    int key = nt_kind(nt, ev[i]) == NK_AssocNode ? nt_ref(nt, ev[i], "key") : -1;
+    if (key < 0 || nt_kind(nt, key) != NK_SymbolNode || !nt_str(nt, key, "value")) return -2;
+    if (sp_streq(nt_str(nt, key, "value"), pn)) got = nt_ref(nt, ev[i], "value");
+  }
+  return got;
+}
+/* What scope sc assigns to its local nm: the value of each `nm = v` and
+   `nm ||= v`. Another write of it (an operator write, a multiple
+   assignment, a `for` index, a rescue's `=> nm`) sets `open`. */
+static void alias_local_writes(Compiler *c, Scope *sc, const char *nm, const AliasFrame *fr, AliasSlots *as) {
+  const NodeTable *nt = c->nt;
+  int si = (int)(sc - c->scopes);
+  /* a write that reads the local itself (`x = f ? x : $b`) adds no more
+     under the same call */
+  for (int i = 0; i < as->nact; i++)
+    if (as->act[i].sc == sc && as->act[i].fr == fr && sp_streq(as->act[i].nm, nm)) return;
+  if (++as->work > ALIAS_WORK_MAX) { as->open = 1; return; }
+  if (as->nact == as->actcap) {
+    as->actcap = as->actcap ? as->actcap * 2 : 8;
+    as->act = sp_xrealloc(as->act, sizeof *as->act * (size_t)as->actcap);
+  }
+  as->act[as->nact].sc = sc; as->act[as->nact].nm = nm; as->act[as->nact].fr = fr;
+  as->nact++;
+  for (int w = comp_lvw_first_sc(c, si, nm); w >= 0 && !as->open; w = comp_lvw_next_sc(c, w)) {
+    const char *wn = nt_str(nt, w, "name");
+    if (c->nscope[w] != si || !wn || !sp_streq(wn, nm)) continue;
+    NodeKind wk = nt_kind(nt, w);
+    if (wk != NK_LocalVariableWriteNode && wk != NK_LocalVariableOrWriteNode) { as->open = 1; break; }
+    alias_expr_slots(c, nt_ref(nt, w, "value"), -1, fr, as);
+  }
+  as->nact--;
+}
+/* The values of the jumps of kind k that bind to the block `node` is the
+   body of, added to out[n..]: a `break v` is a value of the block's call,
+   a `next v` one of the method's `yield`. One in a nested loop, block,
+   lambda or def binds there. Answers the count, or -1 for a jump with
+   several values or more jumps than cap. */
+static int block_jump_values(const NodeTable *nt, int node, NodeKind k, int *out, int n, int cap, int depth) {
+  if (node < 0 || node >= nt->count) return n;
+  if (depth > 200) return -1;
+  NodeKind nk = nt_kind(nt, node);
+  if (nk == k) {
+    int an = 0;
+    const int *av = nt_call_args(nt, node, &an);
+    if (an == 0) return n;
+    if (an != 1 || nt_kind(nt, av[0]) == NK_SplatNode || n >= cap) return -1;
+    out[n++] = av[0];
+    return n;
+  }
+  if (nk == NK_WhileNode || nk == NK_UntilNode || nk == NK_ForNode || nk == NK_BlockNode ||
+      nk == NK_LambdaNode || nk == NK_DefNode || nk == NK_ClassNode || nk == NK_ModuleNode) return n;
+  for (int i = 0, nr = nt_num_refs(nt, node); i < nr && n >= 0; i++)
+    n = block_jump_values(nt, nt_ref_at(nt, node, i), k, out, n, cap, depth + 1);
+  for (int i = 0, na = nt_num_arrs(nt, node); i < na && n >= 0; i++) {
+    int m = 0;
+    const int *ids = nt_arr_at(nt, node, i, &m);
+    for (int j = 0; j < m && n >= 0; j++) n = block_jump_values(nt, ids[j], k, out, n, cap, depth + 1);
+  }
+  return n;
+}
+static void alias_block_jumps(Compiler *c, int body, NodeKind k, const AliasFrame *fr, AliasSlots *as) {
+  int jv[16];
+  int n = block_jump_values(c->nt, body, k, jv, 0, 16, 0);
+  if (n < 0) as->open = 1;
+  for (int i = 0; i < n && !as->open; i++) alias_expr_slots(c, jv[i], -1, fr, as);
+}
+/* A parameter the method returns is, at the call the walk came in by, that
+   call's argument (its default where the call passes none), read in the
+   call's own scope, and what the method assigns to it. A `yield` the
+   method returns (pn NULL) is the value of the call's block. A parameter
+   of the write's own method, a rest, or an argument the layout spreads or
+   gathers sets `open`. */
+static void alias_param_slots(Compiler *c, Scope *sc, const char *pn, const AliasFrame *fr, AliasSlots *as) {
+  const NodeTable *nt = c->nt;
+  if (!fr || fr->m != sc) { as->open = 1; return; }
+  if (!pn) {
+    int blk = nt_ref(nt, fr->call, "block");
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) as->open = 1;
+    else if (nt_ref(nt, blk, "body") >= 0) {
+      alias_expr_slots(c, nt_ref(nt, blk, "body"), -1, fr->up, as);
+      alias_block_jumps(c, nt_ref(nt, blk, "body"), NK_NextNode, fr->up, as);
+    }
+    return;
+  }
+  int pk = 0, argc = 0, a = -1;
+  while (pk < sc->nparams && !(sc->pnames[pk] && sp_streq(sc->pnames[pk], pn))) pk++;
+  if (pk >= sc->nparams || pk == sc->rest_idx || pk == sc->kwrest_idx) { as->open = 1; return; }
+  alias_local_writes(c, sc, pn, fr, as);
+  const int *argv = nt_call_args(nt, fr->call, &argc);
+  ArgLayout L;
+  call_layout(c, sc, argv, argc, &L);
+  int dflt = 0;
+  if (callee_param_is_declared_kwarg(c, sc, pn)) {
+    a = alias_kwarg_value(nt, L.kwh, pn);
+    if (a == -1) { a = sc->pdefault[pk]; dflt = 1; }
+  }
+  else if (pk < L.n && L.from[pk] == ARG_DEFAULT) { a = sc->pdefault[pk]; dflt = 1; }
+  else a = layout_plain_arg(c, sc, argv, &L, pk);
+  arg_layout_free(&L);
+  if (a < 0) as->open = 1;
+  /* (a default is read in the method, an argument in the call's scope) */
+  else alias_expr_slots(c, a, -1, dflt ? fr : fr->up, as);
+}
+static void alias_value_slots(Compiler *c, int v, const AliasFrame *fr, AliasSlots *as) {
+  const NodeTable *nt = c->nt;
+  v = nt_paren_single(nt, v);
+  NodeKind k = nt_kind(nt, v);
+  AliasSide s;
+  if (is_fresh_array(c, v) || (as->durable && is_fresh_hash(c, v))) {
+    if (as->nfresh == as->fcap) {
+      as->fcap = as->fcap ? as->fcap * 2 : 8;
+      as->fresh = sp_xrealloc(as->fresh, sizeof(int) * (size_t)as->fcap);
+    }
+    as->fresh[as->nfresh++] = v;
+    return;
+  }
+  if (k == NK_CallNode) { alias_call_slots(c, v, fr, as); return; }
+  /* a local written from the call converts a parameter's, a local's or a
+     block's Array as before: the argument is often a local of the same
+     scope the method fills (a helper's buffer), which would be boxed */
+  if (!as->durable && (k == NK_YieldNode || k == NK_LocalVariableReadNode)) { as->open = 1; return; }
+  if (k == NK_YieldNode) {
+    Scope *sc = comp_scope_of(c, v);
+    if (sc) alias_param_slots(c, sc, NULL, fr, as);
+    else as->open = 1;
+    return;
+  }
+  if (k == NK_LocalVariableReadNode) {
+    const char *nm = nt_str(nt, v, "name");
+    Scope *sc = nm ? comp_scope_of(c, v) : NULL;
+    LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
+    if (lv && lv->is_param && !lv->is_block_param) { alias_param_slots(c, sc, nm, fr, as); return; }
+    /* a local is its own slot, and what its scope assigns to it: a new
+       Array there is built as the general one, and the local, typed again
+       from its writes each round, is the general Array before the alias
+       step. A local of a method the walk is in (fr) is listed apart: it
+       is an alias only where another write names it too (`$keep = l`),
+       since a new Array only it held is converted at the write as before. */
+    if (!lv || !alias_side(c, v, &s)) { as->open = 1; return; }
+    /* (listed once; its writes are walked under each call, whose
+       arguments differ) */
+    int had = 0;
+    for (int i = 0; i < as->ns && !had; i++) had = as->sv[i].slot == s.slot;
+    if (!fr) alias_slots_add(as, &s);
+    else if (!had) {
+      if (as->ns == as->scap) {
+        as->scap = as->scap ? as->scap * 2 : 8;
+        as->sv = sp_xrealloc(as->sv, sizeof(AliasSide) * (size_t)as->scap);
+      }
+      as->sv[as->ns++] = s;
+    }
+    alias_local_writes(c, sc, nm, fr, as);
+    return;
+  }
+  if ((k == NK_GlobalVariableReadNode || k == NK_ClassVariableReadNode || k == NK_ConstantReadNode ||
+       (as->durable && k == NK_InstanceVariableReadNode)) && alias_side(c, v, &s))
+    alias_slots_add(as, &s);
+  /* (a block's `next v` or `break v` in value position: block_jump_values) */
+  else if (k == NK_NextNode || k == NK_BreakNode) return;
+  else as->open = 1;
+}
+/* method t, run by the call n; a method the walk is in already adds
+   nothing more */
+static void alias_body_slots(Compiler *c, int t, int n, const AliasFrame *fr, AliasSlots *as) {
+  Scope *o = &c->scopes[t];
+  /* (the calls the value is read under: an argument is read under the
+     caller's, so `same(same($a))` walks the method for each call, and a
+     method's call of itself is walked once, for its own arguments) */
+  for (const AliasFrame *f = fr; f; f = f->up) if (f->m == o && f->call == n) return;
+  AliasFrame in = { n, o, fr, fr ? fr->depth + 1 : 1 };
+  if (o->ret_rbs_seeded || o->cs_synth || o->is_lowered_yield || in.depth > 16 || ++as->work > ALIAS_WORK_MAX) {
+    as->open = 1;
+    return;
+  }
+  alias_expr_slots(c, -1, t, &in, as);
+}
+static void alias_call_slots(Compiler *c, int n, const AliasFrame *fr, AliasSlots *as) {
+  const NodeTable *nt = c->nt;
+  AliasSide s;
+  /* (a `break v` in the call's block is a value of the call) */
+  int blk = nt_ref(nt, n, "block");
+  if (as->durable && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode)
+    alias_block_jumps(c, nt_ref(nt, blk, "body"), NK_BreakNode, fr, as);
+  if (alias_side(c, n, &s)) { alias_slots_add(as, &s); return; }
+  int recv = nt_ref(nt, n, "receiver");
+  const char *cn = nt_str(nt, n, "name");
+  if (!cn || (!as->durable && nt_ref(nt, n, "block") >= 0)) { as->open = 1; return; }
+  int mi = backprop_call_target(c, n);
+  if (mi < 0) {
+    /* a boxed receiver: the method of the name in each class can run */
+    int any = 0;
+    if (recv >= 0 && infer_type(c, recv) == TY_POLY)
+      for (int t = an_scopes_named_first(c, cn); t >= 1; t = an_scopes_named_next(c, cn, t))
+        if (c->scopes[t].class_id >= 0 && !c->scopes[t].is_cmethod) { alias_body_slots(c, t, n, fr, as); any = 1; }
+    if (!any) as->open = 1;
+    return;
+  }
+  Scope *m = &c->scopes[mi];
+  if (!method_has_other_body(c, mi)) { alias_body_slots(c, mi, n, fr, as); return; }
+  for (int t = an_scopes_named_first(c, m->name); t >= 1; t = an_scopes_named_next(c, m->name, t)) {
+    Scope *o = &c->scopes[t];
+    if (t == mi || (o->is_cmethod == m->is_cmethod &&
+                    (o->class_id == m->class_id ||
+                     (o->class_id >= 0 && m->class_id >= 0 && is_descendant(c, o->class_id, m->class_id)))))
+      alias_body_slots(c, t, n, fr, as);
+  }
+}
 
 static int widen_ivar_array_params(Compiler *c, const IvarWriteIndex *ivw, int cls, const char *inm);
 /* An ivar side the alias widening made the general container: marked for
@@ -2611,6 +2883,20 @@ static int join_container_alias_groups(Compiler *c) {
    direction, so a chain written in either order settles in two. Answers 1
    when a slot that keeps its type across rounds changed; a local is reset
    and re-derived each round, and infer_write_types' sweep reports it. */
+/* The Hash kind two names of one Hash take: the poly-keyed Hash where one
+   is, or the side with boxed values where the keys are of one kind (a
+   String-keyed Hash of Integers beside one of boxed values). A global or
+   a constant takes the second, and its literals are built as it
+   (widen_named_hash_literals). */
+static TyKind alias_hash_top(TyKind a, TyKind b) {
+  if (a == TY_POLY_POLY_HASH || b == TY_POLY_POLY_HASH) return TY_POLY_POLY_HASH;
+  TyKind t = ty_hash_key(a) == ty_hash_key(b) ? ty_hash_of(ty_hash_key(a), TY_POLY) : TY_UNKNOWN;
+  return t == a || t == b ? t : TY_UNKNOWN;
+}
+static int alias_slot_cmp(const void *a, const void *b) {
+  uintptr_t x = (uintptr_t)*(const TyRef *)a, y = (uintptr_t)*(const TyRef *)b;
+  return x < y ? -1 : x > y;
+}
 static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
   static const NodeKind alias_writes[] = {
     NK_LocalVariableWriteNode, NK_InstanceVariableWriteNode, NK_GlobalVariableWriteNode,
@@ -2618,6 +2904,12 @@ static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
   const NodeTable *nt = c->nt;
   AliasSide *ev = NULL;   /* pairs: ev[2i] the written name, ev[2i+1] the read one */
   int n = 0, cap = 0, *big = NULL;
+  AliasSlots rs = { 0 };
+  TyRef *fd = NULL;   /* fd[q]: the slot written from the call rs.fresh[q] is a value of */
+  int nfd = 0, fdcap = 0, *fa = NULL;   /* fa[q]: that call, numbered */
+  AliasSide *sp = NULL;   /* pairs as ev's, the read side a local of a method walked */
+  int nsp = 0, spcap = 0, *sa = NULL, narm = 0, lcap = 0;
+  unsigned char *live = NULL;   /* per call: a slot is among its values */
   for (int wk = 0; wk < (int)(sizeof alias_writes / sizeof alias_writes[0]); wk++)
     NT_FOREACH_KIND(nt, alias_writes[wk], id) {
       /* the value is a read of the other name, or a conditional or logical
@@ -2638,15 +2930,70 @@ static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
       for (int a = 0; a < na; a++) {
         int v = nt_paren_single(nt, arms[a]);
         AliasSide r;
-        if (!(alias_read_kind(nt_kind(nt, v)) || nt_kind(nt, v) == NK_CallNode) ||
-            !alias_side(c, v, &r) || d.slot == r.slot) continue;
-        if (n == cap) {
-          cap = cap ? cap * 2 : 16;
-          ev = sp_xrealloc(ev, sizeof(AliasSide) * 2 * (size_t)cap);
+        rs.n = rs.ns = rs.open = rs.work = 0;
+        rs.durable = !d.local;
+        if (nt_kind(nt, v) == NK_CallNode) {
+          int f0 = rs.nfresh;
+          alias_call_slots(c, v, NULL, &rs);
+          if (rs.open) rs.n = rs.ns = 0, rs.nfresh = f0;
+          /* the new Arrays and Hashes among the values, by the written
+             slot and the call */
+          if (narm == lcap) {
+            lcap = lcap ? lcap * 2 : 16;
+            live = sp_xrealloc(live, (size_t)lcap);
+          }
+          live[narm] = rs.n > 0;
+          for (int q = f0; q < rs.nfresh; q++) {
+            if (nfd == fdcap) {
+              fdcap = fdcap ? fdcap * 2 : 8;
+              fd = sp_xrealloc(fd, sizeof(TyRef) * (size_t)fdcap);
+              fa = sp_xrealloc(fa, sizeof(int) * (size_t)fdcap);
+            }
+            fa[nfd] = narm; fd[nfd++] = d.slot;
+          }
+          for (int q = 0; q < rs.ns; q++) {
+            if (d.slot == rs.sv[q].slot) continue;
+            if (nsp == spcap) {
+              spcap = spcap ? spcap * 2 : 8;
+              sp = sp_xrealloc(sp, sizeof(AliasSide) * 2 * (size_t)spcap);
+              sa = sp_xrealloc(sa, sizeof(int) * (size_t)spcap);
+            }
+            sa[nsp] = narm; sp[2 * nsp] = d; sp[2 * nsp + 1] = rs.sv[q]; nsp++;
+          }
+          narm++;
         }
-        ev[2 * n] = d; ev[2 * n + 1] = r; n++;
+        else if (alias_read_kind(nt_kind(nt, v)) && alias_side(c, v, &r)) alias_slots_add(&rs, &r);
+        for (int q = 0; q < rs.n; q++) {
+          if (d.slot == rs.v[q].slot) continue;
+          if (n == cap) {
+            cap = cap ? cap * 2 : 16;
+            ev = sp_xrealloc(ev, sizeof(AliasSide) * 2 * (size_t)cap);
+          }
+          ev[2 * n] = d; ev[2 * n + 1] = rs.v[q]; n++;
+        }
       }
     }
+  /* a walked method's local that another alias names is an alias too */
+  for (int again = nsp > 0; again;) {
+    TyRef *hs = sp_xmalloc(sizeof(TyRef) * (size_t)(2 * n + 1));
+    for (int i = 0; i < 2 * n; i++) hs[i] = ev[i].slot;
+    qsort(hs, (size_t)(2 * n), sizeof(TyRef), alias_slot_cmp);
+    again = 0;
+    /* (hs lists the pairs as they were: a pair added below is found the
+       next time around) */
+    const size_t nhs = (size_t)(2 * n);
+    for (int i = 0; i < nsp; i++) {
+      TyRef key = sp[2 * i + 1].slot;
+      if (sa[i] < 0 || !bsearch(&key, hs, nhs, sizeof(TyRef), alias_slot_cmp)) continue;
+      if (n == cap) {
+        cap = cap ? cap * 2 : 16;
+        ev = sp_xrealloc(ev, sizeof(AliasSide) * 2 * (size_t)cap);
+      }
+      ev[2 * n] = sp[2 * i]; ev[2 * n + 1] = sp[2 * i + 1]; n++;
+      live[sa[i]] = 1; sa[i] = -1; again = 1;
+    }
+    free(hs);
+  }
   int changed = 0, prop = 1;
   for (int sweep = 0; prop; sweep++) {
     prop = 0;
@@ -2655,9 +3002,15 @@ static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
       AliasSide *d = &ev[2 * i], *r = &ev[2 * i + 1];
       if (*d->slot == *r->slot) continue;
       TyKind top = ty_is_array(*d->slot) && ty_is_array(*r->slot) ? TY_POLY_ARRAY
-                 : ty_is_hash(*d->slot) && ty_is_hash(*r->slot) ? TY_POLY_POLY_HASH : TY_UNKNOWN;
+                 : ty_is_hash(*d->slot) && ty_is_hash(*r->slot) ? alias_hash_top(*d->slot, *r->slot) : TY_UNKNOWN;
       AliasSide *w = top == TY_UNKNOWN ? NULL : *d->slot == top ? r : *r->slot == top ? d : NULL;
       if (!w) continue;
+      if (ty_is_hash(top) && top != TY_POLY_POLY_HASH) {
+        NodeKind wk = nt_kind(nt, w->node);
+        if (wk != NK_GlobalVariableReadNode && wk != NK_GlobalVariableWriteNode && wk != NK_ConstantReadNode &&
+            wk != NK_ConstantWriteNode) continue;
+        widen_named_hash_literals(c, w->node, top);
+      }
       ty_ref_set(c, w->slot, top);
       prop = 1;
       if (w->local) continue;
@@ -2666,7 +3019,23 @@ static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
       alias_ivar_widened(c, ivw, w, top);
     }
   }
-  free(ev); free(big);
+  /* a new Array or Hash beside a slot that is the general one is built as
+     one, so the method returns one kind; one no slot is beside has the
+     write for its one holder, as before */
+  for (int q = 0; q < nfd; q++) {
+    int f = rs.fresh[q];
+    if (!live[fa[q]]) continue;
+    if (is_fresh_hash(c, f)) {
+      if (*fd[q] == TY_POLY_POLY_HASH) changed |= widen_arg_hash(c, f);
+      else if (ty_is_hash(*fd[q]) && ty_hash_val(*fd[q]) == TY_POLY && nt_kind(nt, f) == NK_HashNode &&
+               infer_type(c, f) != *fd[q] && ty_hash_key(infer_type(c, f)) == ty_hash_key(*fd[q])) {
+        widen_value_hash_literals(c, f, *fd[q]);
+        changed = 1;
+      }
+    }
+    else if (*fd[q] == TY_POLY_ARRAY && widen_arg_array(c, f)) changed = 1;
+  }
+  free(ev); free(big); free(rs.v); free(rs.fresh); free(rs.sv); free(rs.act); free(fd); free(fa); free(sp); free(sa); free(live);
   return changed;
 }
 
@@ -5305,13 +5674,16 @@ static void widen_named_hash_literals(Compiler *c, int recv, TyKind want) {
   NodeKind rk = nt_kind(nt, recv);
   const char *nm = nt_str(nt, recv, "name");
   if (!c->hash_want || !nm) return;
-  int gv = rk == NK_GlobalVariableReadNode;
-  if (!gv && !nt_is_const_ref_kind(rk)) return;
+  int gv = rk == NK_GlobalVariableReadNode || rk == NK_GlobalVariableWriteNode;
+  if (!gv && !nt_is_const_ref_kind(rk) && rk != NK_ConstantWriteNode) return;
   const char *gn = gv ? comp_resolve_gvar(c, nm + 1) : NULL;
   if (gv && !gn) return;
+  /* (a constant by its slot: two modules' constants of one name are two) */
+  LocalVar *cs = gv ? NULL : comp_const_at(c, recv);
   NT_FOREACH_KIND(nt, gv ? NK_GlobalVariableWriteNode : NK_ConstantWriteNode, w) {
     const char *wn = nt_str(nt, w, "name");
     if (!wn || !sp_streq(gv ? comp_resolve_gvar(c, wn + 1) : wn, gv ? gn : nm)) continue;
+    if (!gv && cs && comp_const_at(c, w) != cs) continue;
     int v = nt_ref(nt, w, "value"), one;
     if (vp_one(nt, v, VPS_BEGIN_PLAIN, &one) == VP1_NODE) v = one;
     widen_value_hash_literals(c, v, want);
@@ -5334,6 +5706,27 @@ static int push_escape_widen_each(Compiler *c, int id, int recv, int is_push, Ty
   return changed;
 }
 
+/* The element kind a store through a boxed receiver puts into its arrays:
+   a splice's source of several kinds (`a[0..0] = [:x, 1]`, a literal built
+   as the general Array for the boxed call) stores elements whose kind the
+   run time decides. */
+static TyKind splice_store_elem(int is_splice, TyKind vt) {
+  return is_splice && vt == TY_POLY_ARRAY ? TY_POLY : vt;
+}
+/* A store into a run-time name's const_get with an Integer key
+   (`Object.const_get(name)[1] = v`, or `[key] = v` with a poly key that can
+   be an Integer at run time), a range or a start and length
+   (`Object.const_get(name)[0..0] = [v]`), or a fill: the constants its arms
+   read take the value, as a boxed local's arrays do
+   (widen_boxed_array_sources) */
+static int dyn_cget_store_widen(Compiler *c, int id, int recv, int is_idx_write, int is_splice, TyKind kt, TyKind vt) {
+  int ndyn = 0;
+  nt_arr(c->nt, recv, "dyn_cget_arms", &ndyn);
+  vt = splice_store_elem(is_splice, vt);
+  if (ndyn <= 0 || !is_idx_write || (!is_splice && kt != TY_INT && kt != TY_POLY) || !push_widens_arrays(c->nt, id, vt)) return 0;
+  return widen_boxed_array_sources(c, recv, vt, 0);
+}
+
 /* Each element of a multi-value store can widen the Arrays held by its
    receiver. Joining the values first would lose their individual kinds. */
 static int widen_local_array_stores(Compiler *c, int call, int recv, const int *args,
@@ -5348,11 +5741,8 @@ static int widen_local_array_stores(Compiler *c, int call, int recv, const int *
   return changed;
 }
 
-static int fold_named_slot_evidence(Compiler *c, int recv, int is_push, int is_splice,
-                                    int is_idx_write, TyKind kt, TyKind vt, BoxedSt *bx) {
-  /* a qualified constant (`Codes::T["k"] = v`, `H::L << 64`) is the
-     constant of its leaf, as constants are kept */
-  TyRef nslot = named_array_slot(c, recv);
+static int fold_slot_evidence(Compiler *c, TyRef nslot, int is_push, int is_splice,
+                              int is_idx_write, TyKind kt, TyKind vt, BoxedSt *bx) {
   int nhash = nslot && ty_is_hash(*nslot) && is_idx_write && !is_push && !is_splice;
   if (!nslot || (!nhash && ((!ty_is_array(*nslot)) || *nslot == TY_POLY_ARRAY))) return 0;
   /* a table narrow_object_arrays pinned (of Integer or Float rows, as of
@@ -5366,7 +5756,15 @@ static int fold_named_slot_evidence(Compiler *c, int recv, int is_push, int is_s
   fold_evidence(&nt2, is_push, is_splice, kt, vt);
   if (nt2 == *nslot || (nhash && !ty_is_hash(nt2))) return 0;
   ty_ref_set(c, nslot, nt2);
-  if (nhash) widen_named_hash_literals(c, recv, nt2);
+  return 1;
+}
+static int fold_named_slot_evidence(Compiler *c, int recv, int is_push, int is_splice,
+                                    int is_idx_write, TyKind kt, TyKind vt, BoxedSt *bx) {
+  /* a qualified constant (`Codes::T["k"] = v`, `H::L << 64`) is the
+     constant of its leaf, as constants are kept */
+  TyRef nslot = named_array_slot(c, recv);
+  if (!fold_slot_evidence(c, nslot, is_push, is_splice, is_idx_write, kt, vt, bx)) return 0;
+  if (ty_is_hash(*nslot)) widen_named_hash_literals(c, recv, *nslot);
   return 1;
 }
 
@@ -6290,9 +6688,10 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
          typed row gets its storage from the same iterator elements. */
       if (lv && (!lv->is_param || lv->is_block_param) &&
           (lv->type == TY_POLY || (lv->is_block_param && ty_is_array(lv->type))) &&
-          (is_push || (is_idx_write && (is_splice || kt == TY_INT))) &&
-          !concat_scalar && (!is_splice || is_fill || splice_arr)) {
-        changed |= widen_local_array_stores(c, id, recv, elem_argv, elem_from, elem_an, (TyKind)vt);
+          (is_push || (is_idx_write && (is_splice || kt == TY_INT || kt == TY_POLY))) &&
+          !concat_scalar) {
+        changed |= widen_local_array_stores(c, id, recv, elem_argv, elem_from, elem_an,
+                                            splice_store_elem(is_splice, (TyKind)vt));
       }
       /* A proc or lambda literal's boxed parameter written as a Hash
          (`proc { |t| t[:k] = 2 }`): the Hashes its calls hand it take the
@@ -6540,6 +6939,11 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         continue;
       }
       changed |= fold_named_slot_evidence(c, recv, is_push, is_splice, is_idx_write, (TyKind)kt, (TyKind)vt, &bx);
+      /* a boxed slot's arrays take the value where they are built */
+      TyRef bs = named_array_slot(c, recv);
+      if (bs && *bs == TY_POLY && (is_push || is_splice || kt == TY_INT || kt == TY_POLY) && !concat_scalar &&
+          push_widens_arrays(nt, id, splice_store_elem(is_splice, (TyKind)vt)))
+        changed |= widen_boxed_array_sources(c, recv, splice_store_elem(is_splice, (TyKind)vt), 0);
       continue;
     }
     else if (is_push && rk == NK_ArrayNode) {
@@ -6556,7 +6960,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       int recv_args = nt_ref(nt, recv, "arguments");
       int recv_argc = 0;
       if (recv_args >= 0) nt_arr(nt, recv_args, "arguments", &recv_argc);
-      if (recv_argc != 0) { changed |= push_escape_widen_each(c, id, recv, is_push, (TyKind)vt); continue; }
+      if (recv_argc != 0) { changed |= push_escape_widen_each(c, id, recv, is_push, (TyKind)vt) | dyn_cget_store_widen(c, id, recv, is_idx_write && !is_push, is_splice, (TyKind)kt, (TyKind)vt); continue; }
       const char *mname = nt_str(nt, recv, "name");
       if (!mname) continue;
       /* The class the getter belongs to: the RECEIVER's when the push names one
@@ -11919,6 +12323,33 @@ static int wbls_take(Compiler *c, Scope *sc, const char *nm, int val, TyKind ele
           sp_streq(nt_str(nt, wl[i], "name"), nm))) wl[(*nl)++] = wl[i];
   return ch;
 }
+/* The arrays a multiple assignment's target takes as element `at` of the
+   right side rhs, which the assignment mw takes apart (masgn_target_value's
+   MTV_ELEM): that element of each Array literal a method there returns
+   (`$g, n = pair`, `def pair = [$src, 0]`), or the value for the first
+   target where it is taken whole; for a named slot's target (`named`),
+   of another right side, its element (widen_boxed_elem_sources_at). */
+static int widen_masgn_elem_sources(Compiler *c, int rhs, int at, int mw, TyKind elem, int depth, int named) {
+  const NodeTable *nt = c->nt;
+  int mi = nt_kind(nt, rhs) == NK_CallNode && nt_ref(nt, rhs, "block") < 0 ? backprop_call_target(c, rhs) : -1;
+  if (mi < 0) return named ? widen_boxed_elem_sources_at(c, rhs, at, elem, depth + 1) : 0;
+  Scope *m = &c->scopes[mi];
+  if (m->ret_rbs_seeded || m->cs_synth || m->is_lowered_yield || method_has_other_body(c, mi)) return 0;
+  int lv[16], ch = 0;
+  int n = method_value_leaves(c, mi, lv, 16);
+  for (int i = 0; i < n; i++) {
+    int lit = nt_paren_single(nt, lv[i]), en = 0, splat = 0;
+    if (lit < 0) continue;
+    if (nt_kind(nt, lit) == NK_ArrayNode) {
+      const int *ev = nt_arr(nt, lit, "elements", &en);
+      for (int e = 0; e < en; e++) splat |= nt_kind(nt, ev[e]) == NK_SplatNode;
+      if (!splat && at < en) ch |= widen_boxed_array_sources(c, ev[at], elem, depth + 1);
+    }
+    else if (at == 0 && !cplan_masgn_takes_apart(c, mw, lit, infer_type(c, lit)))
+      ch |= widen_boxed_array_sources(c, lit, elem, depth + 1);
+  }
+  return ch;
+}
 static int widen_boxed_local_sources(Compiler *c, Scope *sc, const char *nm, LocalVar *lv,
                                      TyKind elem, int depth) {
   const NodeTable *nt = c->nt;
@@ -11958,7 +12389,9 @@ static int widen_boxed_local_sources(Compiler *c, Scope *sc, const char *nm, Loc
      that is not a literal) keeps the local off the pin */
   NT_FOREACH_KIND(nt, NK_LocalVariableTargetNode, t) {
     if (comp_scope_of(c, t) != sc || !sp_streq(nt_str(nt, t, "name"), nm)) continue;
-    int tv = masgn_target_value(c, t, NULL, NULL, NULL);
+    int rhs = -1, at = -1, mw = -1;
+    int tv = masgn_target_value(c, t, &rhs, &at, &mw);
+    if (tv == MTV_ELEM && rhs >= 0) ch |= widen_masgn_elem_sources(c, rhs, at, mw, elem, depth, 0);
     if (tv < 0) { all = 0; continue; }
     ch |= wbls_take(c, sc, nm, tv, elem, depth, wl, &nl, &all);
   }
@@ -11971,6 +12404,35 @@ static int widen_boxed_local_sources(Compiler *c, Scope *sc, const char *nm, Loc
     wbas_touch();
   }
   return ch;
+}
+
+/* A boxed global, class variable or constant (its writes join an Array
+   with a nil or another kind, or it is written from such a slot) holds
+   its arrays as a boxed local does: the arrays each write of it assigns
+   widen where they are built. */
+typedef struct { TyKind elem; int depth, ch; } BoxedNamedWalk;
+static int boxed_named_write(Compiler *c, int w, void *ctx) {
+  BoxedNamedWalk *x = ctx;
+  /* (a target of a multiple assignment takes its element of the literal
+     right side, as a local's does) */
+  int form = slot_write_form(nt_kind(c->nt, w)), rhs = -1, at = -1, mw = -1;
+  int v = form == SW_VALUE ? nt_ref(c->nt, w, "value")
+        : form == SW_TARGET ? masgn_target_value(c, w, &rhs, &at, &mw) : -1;
+  if (v >= 0) x->ch |= widen_boxed_array_sources(c, v, x->elem, x->depth + 1);
+  /* (...or its element of a right side taken apart: `$g, n = pair`) */
+  else if (v == MTV_ELEM && rhs >= 0) x->ch |= widen_masgn_elem_sources(c, rhs, at, mw, x->elem, x->depth, 1);
+  return 0;
+}
+static int widen_boxed_named_sources(Compiler *c, int v, TyKind elem, int depth) {
+  const NodeTable *nt = c->nt;
+  TyRef ns = named_array_slot(c, v);
+  int fam = named_slot_family(nt_kind(nt, v)), sn = named_slot_node(nt, v);
+  const char *nm = ns && *ns == TY_POLY ? named_slot_name(c, v) : NULL;
+  if (!nm) return 0;
+  BoxedNamedWalk x = { elem, depth, 0 };
+  slot_writes_each(c, fam, nm, fam == NS_CVAR ? holder_cvar_owner(c, sn, nm, holder_cbody(c, sn)) : -1,
+                   boxed_named_write, &x);
+  return x.ch;
 }
 
 static int widen_method_value_sources(Compiler *c, int v, int mi, TyKind elem, int depth, int each_body);
@@ -12041,13 +12503,59 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
       if (named_src_walk(c, w, 0, &st, 0) == 1) ch |= named_src_walk(c, w, 1, &st, 0);
     }
     if (ch) wbas_touch();
-    return ch;
+    /* (another path names one constant, walked below as a boxed slot) */
+    if (n >= 0) return ch;
   }
+  if (k == NK_GlobalVariableReadNode || k == NK_ClassVariableReadNode || nt_is_const_ref_kind(k))
+    return widen_boxed_named_sources(c, v, elem, depth);
   if (k != NK_CallNode) return 0;
+  /* a run-time name's const_get: the Arrays its arms answer
+     (desugar_dynamic_const_get_arms) */
+  {
+    int dn = 0, ch = 0;
+    const int *da = nt_arr(nt, v, "dyn_cget_arms", &dn);
+    for (int i = 0; i < dn; i++) {
+      int cls;
+      LocalVar *cv = const_get_literal_const(c, da[i], &cls);
+      if (!cv) continue;
+      /* (a boxed constant's arrays are the ones its writes assign) */
+      if (cv->type == TY_POLY && cv->name) {
+        BoxedNamedWalk x = { elem, depth, 0 };
+        slot_writes_each(c, NS_CONST, cv->name, -1, boxed_named_write, &x);
+        ch |= x.ch;
+      }
+      else ch |= fold_slot_evidence(c, &cv->type, 1, 0, 0, TY_UNKNOWN, elem, NULL);
+    }
+    if (dn > 0) return ch;
+  }
   const char *nm = nt_str(nt, v, "name");
   int r = nt_ref(nt, v, "receiver"), a = nt_ref(nt, v, "arguments"), an = 0;
   if (a >= 0) nt_arr(nt, a, "arguments", &an);
-  if (!nm || nt_ref(nt, v, "block") >= 0) return 0;
+  if (!nm) return 0;
+  if (nt_ref(nt, v, "block") >= 0) {
+    /* a call with a block is what its block breaks with, or what the
+       method returns: a `yield` there is the block's own value */
+    int blk = nt_ref(nt, v, "block"), jv[16], lv[16], ch = 0;
+    int body = nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
+    int nj = body >= 0 ? block_jump_values(nt, body, NK_BreakNode, jv, 0, 16, 0) : 0;
+    if (nj < 0) return 0;
+    for (int i = 0; i < nj; i++) ch |= widen_boxed_array_sources(c, jv[i], elem, depth + 1);
+    int mi = backprop_call_target(c, v);
+    Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
+    if (!m || m->ret_rbs_seeded || m->cs_synth || method_has_other_body(c, mi)) return ch;
+    int n = method_value_leaves(c, mi, lv, 16);
+    for (int i = 0; i < n; i++) {
+      if (nt_kind(nt, nt_paren_single(nt, lv[i])) != NK_YieldNode) {
+        ch |= widen_boxed_array_sources(c, lv[i], elem, depth + 1);
+        continue;
+      }
+      int bl[16];
+      int nb = value_leaves_ex(c, body, bl, 0, 16, VL_NIL);
+      nb = nb < 0 ? -1 : block_jump_values(nt, body, NK_NextNode, bl, nb, 16, 0);
+      for (int q = 0; q < nb; q++) ch |= widen_boxed_array_sources(c, bl[q], elem, depth + 1);
+    }
+    return ch;
+  }
   if (elem_read_call(nt, v))
     return widen_boxed_elem_sources_at(c, r, elem_read_index(c, v), elem, depth + 1);
   /* a const_get of a name the run time gives (desugar_dynamic_const_get_arms):
@@ -24681,7 +25189,7 @@ int backprop_call_target(Compiler *c, int call_id) {
   NodeKind rk = nt_kind(nt, recv);
   if (nt_is_const_ref_kind(rk)) {
     int ci = const_node_class_index(c, recv);
-    return ci >= 0 ? call_target(c, call_id, ci, name, CT_CMETHOD, NULL) : -1;
+    if (ci >= 0) return call_target(c, call_id, ci, name, CT_CMETHOD, NULL);
   }
   TyKind rt = infer_type(c, recv);
   if (ty_is_object(rt))

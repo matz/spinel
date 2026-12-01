@@ -27369,9 +27369,20 @@ static void strh_reflect_vars(const NodeTable *nt, int n, StrhReflect *r, int de
 }
 static void strh_reflect_scan(Compiler *c, StrhReflect *r) {
   const NodeTable *nt = c->nt;
+  /* the arms of a run-time name's const_get (desugar_dynamic_const_get_arms)
+     write each candidate's name, but the name is the one the program
+     computes */
+  unsigned char *cget_arm = calloc((size_t)nt->count + 1, 1);
+  if (!cget_arm) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  for (int n = comp_kind_first(c, NK_CallNode); n >= 0; n = comp_kind_next(c, n)) {
+    int dn = 0;
+    const int *da = nt_arr(nt, n, "dyn_cget_arms", &dn);
+    for (int i = 0; i < dn; i++) if (da[i] >= 0 && da[i] < nt->count) cget_arm[da[i]] = 1;
+  }
   for (int n = comp_kind_first(c, NK_CallNode); n >= 0; n = comp_kind_next(c, n)) {
     const char *nm = nt_str(nt, n, "name");
     if (!nm) continue;
+    if (cget_arm[n]) { strh_reflect_add(r, NULL); continue; }
     int ca = nt_ref(nt, n, "arguments"), argc = 0, blk = nt_ref(nt, n, "block");
     const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &argc) : NULL;
     int first = 0;
@@ -27398,6 +27409,7 @@ static void strh_reflect_scan(Compiler *c, StrhReflect *r) {
       else strh_reflect_add(r, NULL);
     }
   }
+  free(cget_arm);
 }
 /* One-String mode: a container a reflective call reaches by its name
    (const_get, instance_variable_get, a send of either, a listing, eval)

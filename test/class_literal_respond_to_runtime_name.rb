@@ -19,3 +19,7 @@ end
 k = [Base, Helpers, Kernel].sample
 ks = [Base, Helpers, Kernel]
 %i[hook puts new mixed].each { |n| puts "#{n}: #{ks.map { |c| c.respond_to?(n) }.inspect} #{[true, false].include?(k.respond_to?(n))}" }
+# (a builtin module with no run-time id of its own -- GC, ObjectSpace,
+# Marshal -- is a class value by name: none of Class's own methods)
+ms = [GC, ObjectSpace, Marshal, Comparable]
+%i[new allocate superclass name].each { |n| puts "#{n}: #{ms.map { |m| m.respond_to?(n) }.inspect}" }

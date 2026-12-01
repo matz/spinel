@@ -16,3 +16,7 @@ hook: [true, false, false] true
 puts: [false, false, true] true
 new: [true, false, false] true
 mixed: [false, false, false] true
+new: [false, false, false, false]
+allocate: [false, false, false, false]
+superclass: [false, false, false, false]
+name: [true, true, true, true]

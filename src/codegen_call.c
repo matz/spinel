@@ -21720,8 +21720,21 @@ void emit_class_value_responds_helper(Compiler *c, const char *const *texts, int
     }
   }
   /* a core class value (or one named at run time): Class's whole surface
-     and the reopening's methods */
+     and the reopening's methods -- but not a builtin module with no id of
+     its own (GC, Process, ObjectSpace ...), a class value by name alone:
+     none of Class's own */
   buf_puts(b, " default: r = ");
+  {
+    const char *mn; int mid, any = 0;
+    for (int i = 0; builtin_module_at(i, &mn, &mid); i++) {
+      if (mid) continue;
+      buf_printf(b, "%s!strcmp(v.v.s, \"", any ? " || " : "(v.cls_id == SP_CLASS_BY_NAME && v.v.s && (");
+      emit_c_escaped(b, mn);
+      buf_puts(b, "\")");
+      any = 1;
+    }
+    if (any) buf_puts(b, ")) ? 0 : ");
+  }
   if (cls_only.len) buf_printf(b, "sp_str_in_list(n, (const char *const[]){%sNULL}) || ", cls_only.p);
   if (reopen.len) buf_printf(b, "sp_str_in_list(n, (const char *const[]){%sNULL}) || ", reopen.p);
   buf_puts(b, "0; break; }\n  return r;\n}\n");

@@ -1493,6 +1493,10 @@ sp_File *sp_io_stdout(void) {
    stdio: its write(2) is whole with O_NONBLOCK set, and IO#seek and IO#pos
    read the stream's offset. Set where the handle's write state changes. */
 int sp_io_stdout_raw;
+/* Set while the STDOUT handle is closed (sp_File_close): a bare print, puts
+   or p then raises IOError, as a write through the handle does, instead of
+   writing to the stream the handle no longer stands for. */
+int sp_io_stdout_closed;
 static void sp_io_stdout_raw_note(sp_File *f) {
   struct stat st;
   if (f->fp != stdout) return;
@@ -1620,9 +1624,15 @@ static int sp_io_close_handle(sp_File *f) {
 }
 
 sp_int sp_File_close(sp_File *f) {
-  /* never fclose the shared stdout/stderr handles (sp_io_stdout/sp_io_stderr):
-     closing the process's standard streams would corrupt the singleton and any
-     later write through it. Closing them is a no-op. */
+  /* The shared stdin/stdout/stderr handles (sp_io_stdout and the others)
+     close as CRuby's do: the handle reads as closed and every operation on
+     it raises IOError (a shell's `echo x >&-` relies on the write failing),
+     while the libc stream is never fclosed and the descriptor stays open,
+     as CRuby keeps 0, 1 and 2: the runtime's own messages keep their
+     stream, and a reopen gives the handle a stream again (sp_File_reopen
+     takes the open handle's way for it, the FILE and the uses word being
+     kept). Kernel#puts and its kin write to stdout directly, so they read
+     sp_io_stdout_closed. */
   /* Take the descriptor out of the scheduler's readiness set BEFORE it stops
      being ours. The registration is persistent, so this is the one place a
      handle's fd dies where we can be exact; everything else that could strand
@@ -1638,7 +1648,16 @@ sp_int sp_File_close(sp_File *f) {
   FILE *fp = f ? SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED) : NULL;
   if (fp && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED) && fp != stdout && fp != stderr && fp != stdin)
     return sp_io_close_handle(f);
-  if (fp && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) sp_sched_ev_forget(fileno(fp));
+  if (fp && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) {
+    fflush(fp);
+    /* the bare-output flag first, then the handle reads as closed (a release
+       the reopen's acquire pairs with: a reopen that finds the handle closed
+       clears both, after both were set), then the parked readers are woken,
+       to find it closed, as sp_io_close_handle orders them */
+    if (fp == stdout) sp_io_stdout_closed = 1;
+    SP_ATOMIC_STORE(&f->closed, 1, __ATOMIC_RELEASE);
+    sp_sched_ev_forget(fileno(fp));
+  }
   return 0;
 }
 
@@ -4003,7 +4022,13 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
      goes back to closed if the open fails: it was left with neither, and
      every later #reopen of it raised */
   int reserved = 0;
-  if (f->closed) {
+  /* a closed standard stream kept its FILE and its descriptor (sp_File_close):
+     it reopens as an open handle does, the descriptor taking the new file,
+     and reads as closed until the new stream is in place, so a mode or a
+     path that fails leaves it closed */
+  int std_closed = SP_ATOMIC_LOAD(&f->closed, __ATOMIC_ACQUIRE) &&
+                   (f->fp == stdout || f->fp == stderr || f->fp == stdin);
+  if (f->closed && !std_closed) {
     unsigned int u = SP_IO_CLOSING | SP_IO_RETIRED;
     if (!SP_ATOMIC_CAS(&f->uses, &u, SP_IO_CLOSING | SP_IO_RETIRED | SP_IO_REOPENING, 0,
                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
@@ -4020,7 +4045,7 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
   /* what the stream buffered goes to the old file before the new one is
      opened: a reopen onto the file's own path truncates after it, as
      CRuby's does, which flushes first */
-  int open_stream = !f->closed && f->fp;
+  int open_stream = (!f->closed || std_closed) && f->fp;
   if (open_stream) fflush(f->fp);
   /* the file is opened first, as CRuby's rb_io_reopen opens before it
      moves the descriptor: a path that cannot be opened raises and leaves
@@ -4084,6 +4109,7 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
   }
   SP_ATOMIC_STORE(&f->fp, nf, __ATOMIC_RELAXED);
   SP_ATOMIC_STORE(&f->closed, 0, __ATOMIC_RELAXED);
+  if (nf == stdout) sp_io_stdout_closed = 0;   /* bare output follows the handle again */
   if (reserved) SP_ATOMIC_STORE(&f->uses, 0, __ATOMIC_RELEASE);
   if (f->own_buf) sp_io_own_buf_reopened(f);
   sp_io_write_state_reopened(f);   /* the new descriptor is asked again */

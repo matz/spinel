@@ -1,0 +1,18 @@
+closed? true true
+puts: closed stream
+fileno: closed stream
+print: closed stream
+write: closed stream
+flush: closed stream
+sync=: closed stream
+closing again: nil
+bad mode: invalid access mode zz
+bad path: Errno::ENOENT
+still closed? true
+puts: closed stream
+reopened: closed? false
+printed after the reopen
+stdin closed? true
+gets: closed stream
+stderr closed? true
+puts: closed stream

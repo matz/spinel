@@ -8541,6 +8541,7 @@ static inline void sp_stdout_put(const char *s, size_t n, int nl) {
   char line[256];
   size_t put;
   int e;
+  if (SP_UNLIKELY(sp_io_stdout_closed)) sp_io_raise_closed();   /* `$stdout.close`: as a write through the handle */
   if (SP_UNLIKELY(sp_io_stdout_raw)) { sp_io_stdout_put_raw(s, n, nl); return; }
   if (!nl) {
     if (!n || (put = fwrite(s, 1, n, stdout)) == n) return;

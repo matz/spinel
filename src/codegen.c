@@ -14419,13 +14419,9 @@ static int obj_to_json_shape(Compiler *c, int cid, int mi) {
      generator asks respond_to?), so it serializes the object instead:
      the reflection arm. */
   if (cplan_method_vis(c, -1, cid, "to_json", 0, NULL) != SP_VIS_PUBLIC) return -1;
-  if (m->ret != TY_STRING) {
-    /* The no-value arm takes only a shape the dispatch below can call and
-       CRuby's json would call: an `&block` parameter is one the emitted call
-       does not pass. It fell through to the reflection arm before this arm
-       existed, and still does. */
-    if (!scope_ret_is_void(c, mi) || m->blk_param) return -1;
-  }
+  /* (an `&block` parameter is one the emitted call does not pass: the
+     reflection arm, as before the no-value arm existed) */
+  if (m->blk_param) return -1;
   if (!scope_has_callable_symbol(c, mi)) return -1;
   if (m->nparams > 1) return -1;
   if (m->nparams == 1) {
@@ -14538,12 +14534,27 @@ static int obj_to_json_any(Compiler *c) {
   return obj_to_json_root(c) >= 0;
 }
 
-/* The call of Object's #to_json (obj_to_json_root) on the boxed value v,
-   as a statement: its answer returned, or NULL after a no-value method */
+/* The hook's call of #to_json method mi on `self`, as a statement: a
+   String answer returned as its bytes; NULL after a no-value method; any
+   other answer -- a Struct's member, an attribute that may be nil, a poly
+   slot, which the analysis types boxed -- boxed and checked at run time
+   (sp_json_user_answer: CRuby's TypeError for anything but a String). */
+static void emit_obj_to_json_call(Compiler *c, int mi, const char *self, Buf *b) {
+  Scope *m = &c->scopes[mi];
+  Buf call = {0};
+  buf_printf(&call, "%s(%s%s)", mc_method(c, m), self, m->nparams == 1 ? obj_to_json_arg(c, mi) : "");
+  if (scope_ret_is_void(c, mi)) buf_printf(b, "%s; return NULL;", call.p);
+  else if (m->ret == TY_STRING) buf_printf(b, "return sp_strbuf_read(%s);", call.p);
+  else {
+    buf_puts(b, "{ sp_RbVal r = ");
+    emit_boxed_ret_call(c, m, call.p, b);
+    buf_puts(b, "; return sp_json_user_answer(r); }");
+  }
+  free(call.p);
+}
+/* The call of Object's #to_json (obj_to_json_root) on the boxed value v */
 static void emit_obj_to_json_root_call(Compiler *c, int root, Buf *b) {
-  int novalue = scope_ret_is_void(c, root);
-  buf_printf(b, "%s%s(v%s)%s", novalue ? "" : "return sp_strbuf_read(", mc_method(c, &c->scopes[root]),
-             c->scopes[root].nparams == 1 ? obj_to_json_arg(c, root) : "", novalue ? "; return NULL;" : ");");
+  emit_obj_to_json_call(c, root, "v", b);
 }
 static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
   if (!g_gen_obj_to_json) return;
@@ -14576,7 +14587,7 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
       for (int i = 0; i < c->nclasses; i++) {
         if (!class_is_builtin_reopen(c, i) || !sp_streq(c->classes[i].name, "Exception")) continue;
         int mi = obj_to_json_method(c, i, NULL);
-        if (mi < 0 || scope_ret_is_void(c, mi)) continue;
+        if (mi < 0 || c->scopes[mi].ret != TY_STRING) continue;   /* (its arm reads the answer as a String) */
         /* (an exception class of the program's whose own #to_json, or an
            ancestor's below Exception, answers for it takes its case in the
            switch instead, as CRuby dispatches it) */
@@ -14609,7 +14620,6 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
         continue;
       }
       if (pass == 0) sym_arm = 1;
-      int novalue = scope_ret_is_void(c, mi);
       char self[64];
       if (bi && sp_streq(bn, "Symbol")) snprintf(self, sizeof self, "(sp_sym)v.v.i");
       else if (bi && sp_streq(bn, "Time")) snprintf(self, sizeof self, "(sp_Time *)v.v.p");
@@ -14624,11 +14634,9 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
       if (pass == 0) buf_puts(b, "  if (v.tag == SP_TAG_SYM) ");
       else if (bi) buf_printf(b, "    case %s: ", sp_streq(bn, "Time") ? "SP_BUILTIN_TIME" : "SP_BUILTIN_RANGE");
       else buf_printf(b, "    case %d: ", i);
-      if (pass == 0 && novalue) buf_puts(b, "{ ");
-      buf_printf(b, "%s%s(%s%s)", novalue ? "" : "return sp_strbuf_read(",
-                 mc_method(c, &c->scopes[mi]), self,
-                 c->scopes[mi].nparams == 1 ? obj_to_json_arg(c, mi) : "");
-      buf_puts(b, novalue ? (pass == 0 ? "; return NULL; }\n" : "; return NULL;\n") : ");\n");
+      if (pass == 0) buf_puts(b, "{ ");
+      emit_obj_to_json_call(c, mi, self, b);
+      buf_puts(b, pass == 0 ? " }\n" : "\n");
     }
   }
   /* (every other object -- a Range, a Time, a Proc, a Struct, an instance
@@ -19953,7 +19961,7 @@ void emit_regex_section(Compiler *c, Buf *b) {
   if (g_gen_obj_hash)
     buf_puts(b, "static sp_RbVal sp_obj_to_hash(sp_RbVal v);\n");
   if (g_gen_obj_to_json)
-    buf_puts(b, "static const char *sp_obj_to_json(sp_RbVal v);\n");
+    buf_puts(b, "static const char *sp_obj_to_json(sp_RbVal v);\nextern const char *sp_json_user_answer(sp_RbVal);\n");
   if (g_gen_obj_to_h)
     buf_puts(b, "static sp_RbVal sp_obj_to_h(sp_RbVal v);\n");
   if (g_gen_obj_struct_values)

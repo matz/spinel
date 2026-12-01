@@ -393,6 +393,11 @@ static int ysa_find(int id, TyKind kind) {
     if (ysa_tab[i].node == id && ysa_tab[i].kind == kind) return i;
   return -1;
 }
+void ysa_free(void) {
+  free(ysa_tab);
+  ysa_tab = NULL;
+  ysa_n = ysa_cap = 0;
+}
 /* The builtins whose answer at a yield site is typed per site for every
    receiver kind, not only numeric ones. <=> answers an Integer or nil, which
    a String or Array site gives where an Integer site gives a number: with

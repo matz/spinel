@@ -590,13 +590,22 @@ void comp_grow_node_arrays(Compiler *c) {
   c->node_cap = n;
 }
 
+static void free_str_vec(char **v, int n) {
+  if (!v) return;
+  for (int i = 0; i < n; i++) free(v[i]);
+  free(v);
+}
+static void comp_static_caches_free(const Compiler *c);
+
 void comp_free(Compiler *c) {
   if (!c) return;
   mtab_report(c);   /* (--method-table-check: the end of the program) */
   mtab_free(c->mtab);
+  comp_static_caches_free(c);
+  codegen_util_caches_free(c);
+  ysa_free();
   for (int i = 0; i < 8; i++) free(c->mc_ring[i]);
-  for (int i = 0; i < c->n_rsc_names; i++) free(c->rsc_names[i]);
-  free(c->rsc_names);
+  free_str_vec(c->rsc_names, c->n_rsc_names);
   for (int i = 0; i < c->n_cext_extensions; i++) { free(c->cext_extensions[i].name); free(c->cext_extensions[i].init); }
   free(c->cext_extensions);
   for (int i = 0; i < c->n_cext_stubs; i++) free(c->cext_stubs[i].key);
@@ -634,15 +643,14 @@ void comp_free(Compiler *c) {
   free(c->unrouted_warned);
   c->unrouted_warned = NULL;
   c->unrouted_warned_n = 0;
-  for (int i = 0; i < c->unrouted_nsites; i++) free(c->unrouted_sites[i]);
-  free(c->unrouted_sites);
+  free_str_vec(c->unrouted_sites, c->unrouted_nsites);
   c->unrouted_sites = NULL;
   c->unrouted_nsites = 0;
   free(c->hash_default_arg_memo);
   c->hash_default_arg_memo = NULL;
   free(c->blk_body_map);
-  for (int i = 0; i < c->npres; i++) free(c->pres_names[i]);
-  free(c->pres_names); free(c->pres_flags); free(c->pres_dyn); free(c->pres_obs); free(c->pres_memo); free(c->pres_rank);
+  free_str_vec(c->pres_names, c->npres);
+  free(c->pres_flags); free(c->pres_dyn); free(c->pres_obs); free(c->pres_memo); free(c->pres_rank);
   c->pres_obs = NULL; c->pres_obs_n = 0; c->pres_memo = NULL; c->pres_memo_n = 0;
   c->pres_rank = NULL; c->pres_rank_n = 0;
   for (int i = 0; i < c->pres_ord_n; i++) free(c->pres_ord[i]);
@@ -677,8 +685,8 @@ void comp_free(Compiler *c) {
   free(c->ver_vis_call_cell); c->ver_vis_call_cell = NULL; c->ver_vis_call_cap = 0;
   free(c->ver_vis_scope_mark); c->ver_vis_scope_mark = NULL; c->ver_vis_scope_cap = 0;
   free(c->ver_vis_hist_seen); c->ver_vis_hist_seen = NULL; c->ver_vis_hist_cap = 0; c->ver_vis_guard_stamp = 0;
-  for (int i = 0; i < c->ndef_asked; i++) free(c->def_asked[i]);
-  free(c->def_asked); c->def_asked = NULL; c->ndef_asked = c->cdef_asked = 0;
+  free_str_vec(c->def_asked, c->ndef_asked);
+  c->def_asked = NULL; c->ndef_asked = c->cdef_asked = 0;
   c->pres_names = NULL; c->pres_flags = NULL; c->npres = c->cpres = 0;
   c->pres_dyn = NULL; c->npres_dyn = c->cpres_dyn = 0;
   free(c->nil_fact);
@@ -690,10 +698,8 @@ void comp_free(Compiler *c) {
   free(c->node_ord); free(c->node_base); free(c->node_pbase);
   for (int k = 0; k < c->node_tag_cap; k++) if (c->node_tag[k] && *c->node_tag[k]) free(c->node_tag[k]);
   free(c->node_tag);
-  for (int k = 0; k < c->pbase_key_slots; k++) free(c->pbase_keys[k]);
-  free(c->pbase_keys); free(c->pbase_key_cnt);
-  for (int k = 0; k < c->bi_base_cap; k++) free(c->bi_base_key[k]);
-  free(c->bi_base_key); free(c->bi_base_cnt);
+  free_str_vec(c->pbase_keys, c->pbase_key_slots); free(c->pbase_key_cnt);
+  free_str_vec(c->bi_base_key, c->bi_base_cap); free(c->bi_base_cnt);
   c->blk_body_map = NULL; c->blk_body_map_n = 0;
   for (int s = 0; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
@@ -703,8 +709,7 @@ void comp_free(Compiler *c) {
     for (int i = 0; i < sc->nlocals; i++) { free(sc->locals[i].name); free(sc->locals[i].wname); }
     free(sc->locals);
     free(sc->lidx);
-    for (int i = 0; i < sc->nparams; i++) free(sc->pnames[i]);
-    free(sc->pnames);
+    free_str_vec(sc->pnames, sc->nparams);
     free(sc->pdefault);
   }
   free(c->scopes);
@@ -717,41 +722,27 @@ void comp_free(Compiler *c) {
   free(c->file_scope);
   free(c->load_sets_flag);
   elab_free(c);
-  for (int i = 0; i < c->nsymbols; i++) free(c->symbols[i]);
-  free(c->symbols);
+  free_str_vec(c->symbols, c->nsymbols);
   for (int i = 0; i < c->nclasses; i++) {
-    free(c->classes[i].name);
-    for (int j = 0; j < c->classes[i].nivars; j++) free(c->classes[i].ivars[j]);
-    free(c->classes[i].ivars);
-    free((TyKind *)c->classes[i].ivar_types);
-    free(c->classes[i].ivar_side);
-    free(c->classes[i].ivar_obj_may_nil);
-    free(c->classes[i].ivar_elem_may_nil);
-    for (int j = 0; j < c->classes[i].n_rbs_pin_ivars; j++) free(c->classes[i].rbs_pin_ivars[j]);
-    free(c->classes[i].rbs_pin_ivars);
-    for (int j = 0; j < c->classes[i].n_rbs_orig_ivars; j++) free(c->classes[i].rbs_orig_ivars[j]);
-    free(c->classes[i].rbs_orig_ivars);
-    free(c->classes[i].rbs_orig_ivar_types);
-    for (int j = 0; j < c->classes[i].nreaders; j++) free(c->classes[i].readers[j]);
-    free(c->classes[i].readers);
-    for (int j = 0; j < c->classes[i].nown_readers; j++) free(c->classes[i].own_readers[j]);
-    free(c->classes[i].own_readers);
-    for (int j = 0; j < c->classes[i].nwriters; j++) free(c->classes[i].writers[j]);
-    free(c->classes[i].writers);
-    for (int j = 0; j < c->classes[i].nundefs; j++) free(c->classes[i].undefs[j]);
-    free(c->classes[i].undefs);
-    for (int j = 0; j < c->classes[i].nremoves; j++) free(c->classes[i].removes[j]);
-    free(c->classes[i].removes);
-    for (int j = 0; j < c->classes[i].nsg_readers; j++) free(c->classes[i].sg_readers[j]);
-    free(c->classes[i].sg_readers);
-    for (int j = 0; j < c->classes[i].nsg_writers; j++) free(c->classes[i].sg_writers[j]);
-    free(c->classes[i].sg_writers);
-    for (int j = 0; j < c->classes[i].nprep_chain; j++) {
-      free(c->classes[i].prep_from[j]);
-      free(c->classes[i].prep_to[j]);
-    }
-    free(c->classes[i].prep_from);
-    free(c->classes[i].prep_to);
+    ClassInfo *ci = &c->classes[i];
+    free(ci->name);
+    free_str_vec(ci->ivars, ci->nivars);
+    free((TyKind *)ci->ivar_types);
+    free(ci->ivar_side);
+    free(ci->ivar_obj_may_nil);
+    free(ci->ivar_elem_may_nil);
+    free_str_vec(ci->rbs_pin_ivars, ci->n_rbs_pin_ivars);
+    free_str_vec(ci->rbs_orig_ivars, ci->n_rbs_orig_ivars);
+    free(ci->rbs_orig_ivar_types);
+    free_str_vec(ci->readers, ci->nreaders);
+    free_str_vec(ci->own_readers, ci->nown_readers);
+    free_str_vec(ci->writers, ci->nwriters);
+    free_str_vec(ci->undefs, ci->nundefs);
+    free_str_vec(ci->removes, ci->nremoves);
+    free_str_vec(ci->sg_readers, ci->nsg_readers);
+    free_str_vec(ci->sg_writers, ci->nsg_writers);
+    free_str_vec(ci->prep_from, ci->nprep_chain);
+    free_str_vec(ci->prep_to, ci->nprep_chain);
   }
   free(c->classes);
   free(c->class_head);
@@ -2651,39 +2642,60 @@ const int *comp_name_responders(Compiler *c, const char *name, int is_cm, int *n
    (comp_table_gen), the aliases' resolution and the parents with the class
    shape, so the answers are kept while those and the class count stand
    still; the names hash into an open table as the chain memo's do. */
-static char **rda_name; static signed char *rda_ans; static int rda_cap, rda_n;
-static const Compiler *rda_c; static unsigned rda_tgen, rda_shape; static int rda_ncls = -1;
-int comp_name_reader_any(Compiler *c, const char *name) {
-  if (!name) return 0;
-  if (rda_c != c || rda_tgen != comp_table_gen || rda_shape != cmc_shape || rda_ncls != c->nclasses) {
-    for (int i = 0; i < rda_cap; i++) { free(rda_name[i]); rda_name[i] = NULL; }
-    rda_n = 0; rda_c = c; rda_tgen = comp_table_gen; rda_shape = cmc_shape; rda_ncls = c->nclasses;
+typedef struct {
+  char **name;
+  signed char *ans;
+  int cap, n;
+  const Compiler *c;
+  unsigned tgen, shape;
+  int ncls;
+} NameBoolCache;
+static int nbc_probe(NameBoolCache *t, const Compiler *c, const char *key, unsigned *slot) {
+  if (t->c != c || t->tgen != comp_table_gen || t->shape != cmc_shape || t->ncls != c->nclasses) {
+    for (int i = 0; i < t->cap; i++) { free(t->name[i]); t->name[i] = NULL; }
+    t->n = 0; t->c = c; t->tgen = comp_table_gen; t->shape = cmc_shape; t->ncls = c->nclasses;
   }
-  if (rda_n * 2 >= rda_cap) {
-    int ocap = rda_cap; char **on = rda_name; signed char *oa = rda_ans;
-    rda_cap = ocap ? ocap * 2 : 256;
-    rda_name = sp_xcalloc((size_t)rda_cap, sizeof(char *));
-    rda_ans = sp_xcalloc((size_t)rda_cap, 1);
+  if (t->n * 2 >= t->cap) {
+    int ocap = t->cap; char **on = t->name; signed char *oa = t->ans;
+    t->cap = ocap ? ocap * 2 : 256;
+    t->name = sp_xcalloc((size_t)t->cap, sizeof(char *));
+    t->ans = sp_xcalloc((size_t)t->cap, 1);
     for (int i = 0; i < ocap; i++) {
       if (!on[i]) continue;
-      unsigned j = sp_strhash(on[i]) & (unsigned)(rda_cap - 1);
-      while (rda_name[j]) j = (j + 1) & (unsigned)(rda_cap - 1);
-      rda_name[j] = on[i]; rda_ans[j] = oa[i];
+      unsigned j = sp_strhash(on[i]) & (unsigned)(t->cap - 1);
+      while (t->name[j]) j = (j + 1) & (unsigned)(t->cap - 1);
+      t->name[j] = on[i]; t->ans[j] = oa[i];
     }
     free(on); free(oa);
   }
-  unsigned j = sp_strhash(name) & (unsigned)(rda_cap - 1);
-  while (rda_name[j]) {
-    if (sp_streq(rda_name[j], name)) return rda_ans[j];
-    j = (j + 1) & (unsigned)(rda_cap - 1);
+  unsigned j = sp_strhash(key) & (unsigned)(t->cap - 1);
+  while (t->name[j]) {
+    if (sp_streq(t->name[j], key)) return t->ans[j];
+    j = (j + 1) & (unsigned)(t->cap - 1);
   }
+  *slot = j;
+  return -1;
+}
+static void nbc_free(NameBoolCache *t, const Compiler *c) {
+  if (t->c != c) return;
+  free_str_vec(t->name, t->cap);
+  free(t->ans);
+  memset(t, 0, sizeof *t);
+  t->ncls = -1;
+}
+static NameBoolCache rda_cache = { .ncls = -1 };
+int comp_name_reader_any(Compiler *c, const char *name) {
+  if (!name) return 0;
+  unsigned j = 0;
+  int hit = nbc_probe(&rda_cache, c, name, &j);
+  if (hit >= 0) return hit;
   int ans = 0;
   mtab_enter(c);
   for (int k = 0; k < c->nclasses && !ans; k++)
     if (comp_reader_in_chain(c, k, name, NULL)) ans = 1;
   mtab_leave(c);
-  rda_name[j] = sp_xstrdup(name);
-  rda_ans[j] = (signed char)ans; rda_n++;
+  rda_cache.name[j] = sp_xstrdup(name);
+  rda_cache.ans[j] = (signed char)ans; rda_cache.n++;
   return ans;
 }
 
@@ -2820,38 +2832,18 @@ int comp_name_responder(Compiler *c, int cls, const char *name, unsigned side) {
 }
 
 /* See compiler.h. Cached per name like comp_name_reader_any. */
-static char **wra_name; static signed char *wra_ans; static int wra_cap, wra_n;
-static const Compiler *wra_c; static unsigned wra_tgen, wra_shape; static int wra_ncls = -1;
+static NameBoolCache wra_cache = { .ncls = -1 };
 int comp_name_writer_any(Compiler *c, const char *base) {
   if (!base) return 0;
-  if (wra_c != c || wra_tgen != comp_table_gen || wra_shape != cmc_shape || wra_ncls != c->nclasses) {
-    for (int i = 0; i < wra_cap; i++) { free(wra_name[i]); wra_name[i] = NULL; }
-    wra_n = 0; wra_c = c; wra_tgen = comp_table_gen; wra_shape = cmc_shape; wra_ncls = c->nclasses;
-  }
-  if (wra_n * 2 >= wra_cap) {
-    int ocap = wra_cap; char **on = wra_name; signed char *oa = wra_ans;
-    wra_cap = ocap ? ocap * 2 : 256;
-    wra_name = sp_xcalloc((size_t)wra_cap, sizeof(char *));
-    wra_ans = sp_xcalloc((size_t)wra_cap, 1);
-    for (int i = 0; i < ocap; i++) {
-      if (!on[i]) continue;
-      unsigned j = sp_strhash(on[i]) & (unsigned)(wra_cap - 1);
-      while (wra_name[j]) j = (j + 1) & (unsigned)(wra_cap - 1);
-      wra_name[j] = on[i]; wra_ans[j] = oa[i];
-    }
-    free(on); free(oa);
-  }
-  unsigned j = sp_strhash(base) & (unsigned)(wra_cap - 1);
-  while (wra_name[j]) {
-    if (sp_streq(wra_name[j], base)) return wra_ans[j];
-    j = (j + 1) & (unsigned)(wra_cap - 1);
-  }
+  unsigned j = 0;
+  int hit = nbc_probe(&wra_cache, c, base, &j);
+  if (hit >= 0) return hit;
   int ans = 0;
   mtab_enter(c);
   for (int k = 0; k < c->nclasses && !ans; k++) ans = comp_writer_in_chain(c, k, base, NULL);
   mtab_leave(c);
-  wra_name[j] = sp_xstrdup(base);
-  wra_ans[j] = (signed char)ans; wra_n++;
+  wra_cache.name[j] = sp_xstrdup(base);
+  wra_cache.ans[j] = (signed char)ans; wra_cache.n++;
   return ans;
 }
 
@@ -4864,10 +4856,15 @@ static const char *cv_leaf_of(const char *kn) {
   const char *seg = kn ? strrchr(kn, ':') : NULL;
   return seg ? seg + 1 : kn;
 }
+static void cv_leaf_free(void) {
+  anh_free(&g_cvl.leaf);
+  free(g_cvl.first);
+  free(g_cvl.next);
+  memset(&g_cvl, 0, sizeof g_cvl);
+}
 static void cv_leaf_build(Compiler *c) {
-  anh_free(&g_cvl.leaf); memset(&g_cvl.leaf, 0, sizeof g_cvl.leaf);
+  cv_leaf_free();
   int nk = c->nclasses;
-  free(g_cvl.first); free(g_cvl.next);
   g_cvl.first = sp_xmalloc(sizeof(int) * (size_t)(nk + 1)); g_cvl.next = sp_xmalloc(sizeof(int) * (size_t)(nk + 1));
   int *last = sp_xmalloc(sizeof(int) * (size_t)(nk + 1));
   for (int k = 0; k < nk; k++) {
@@ -5188,7 +5185,7 @@ static void cv_build(Compiler *c) {
     for (int e = 0; rel && e < c->classes[k].nincluded_mods; e++) v[c->classes[k].included_mods[e]] = 1;
     for (int e = 0; rel && e < c->classes[k].nextended_mods; e++) v[c->classes[k].extended_mods[e]] = 1;
   }
-  g_cvl.on = 0;
+  cv_leaf_free();
   free(nonval);
   free(c->cls_value);
   c->cls_value = v;
@@ -7335,4 +7332,51 @@ void comp_stamp_nodes_from(Compiler *c, int base, int ref_id) {
   comp_grow_node_arrays(c);
   comp_stamp_new_nodes(c, base, c->nscope[ref_id],
                        c->node_cbody ? c->node_cbody[ref_id] : -1);
+}
+
+/* Free file-static lookup caches owned by `c` (or `c->nt`) so multiple
+   compiles in one process neither leak heap memory nor suffer pointer-reuse
+   ABA collisions with a freed Compiler / NodeTable / ClassInfo array. */
+static void comp_static_caches_free(const Compiler *c) {
+  if (cpk_tab.base == c->classes) {
+    free(cpk_tab.slot);
+    cpk_tab.slot = NULL; cpk_tab.base = NULL; cpk_tab.n = -1; cpk_tab.cap = 0;
+  }
+  if (smb.c == c || (!smb.c && smb.e)) {
+    for (int i = 0; i < smb.n; i++) { free(smb.e[i].name); free(smb.e[i].ans); }
+    free(smb.e); free(smb.slot); free(smb.tmp); free(smb.nx_key);
+    memset(&smb, 0, sizeof smb);
+  }
+  if (smx.c == c) smx_reset();
+  if (cmc_c == c) {
+    cmc_clear();
+    cmc_c = NULL; cmc_nscopes = cmc_nclasses = -1;
+  }
+  nbc_free(&rda_cache, c);
+  nbc_free(&wra_cache, c);
+  if (rdo_c == c) {
+    free_str_vec(rdo_name, rdo_cap);
+    if (rdo_list) for (int i = 0; i < rdo_cap; i++) free(rdo_list[i]);
+    free(rdo_list); free(rdo_n);
+    rdo_name = NULL; rdo_list = NULL; rdo_n = NULL;
+    rdo_cap = rdo_cnt = 0; rdo_c = NULL; rdo_ncls = -1;
+  }
+  if (sgc_nt == c->nt) {
+    free(sgc_ids); sgc_ids = NULL;
+    sgc_n = 0; sgc_nt = NULL; sgc_ntc = -1;
+  }
+  if (g_top_names.nt == c->nt) {
+    anh_free(&g_top_names.names);
+    memset(&g_top_names, 0, sizeof g_top_names);
+  }
+  cv_leaf_free();
+  comp_poly_candidates_reset();
+  if (bs_c == c) {
+    free(bs_val); bs_val = NULL;
+    bs_cap = 0; bs_nclasses = -1; bs_c = NULL;
+  }
+  if (g_shn_c == c) {
+    free(g_shn); g_shn = NULL;
+    g_shn_cap = g_shn_n = g_shn_scopes = 0; g_shn_c = NULL;
+  }
 }

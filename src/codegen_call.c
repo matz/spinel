@@ -21637,6 +21637,19 @@ static void class_value_name(void *ud, const char *name, int vis) {
 void class_value_responds_runtime(int tv, Buf *b) {
   buf_printf(b, " || sp_class_value_responds(_t%d, _n%d)", tv, tv);
 }
+/* Is nm, one of Object's private instance methods, a Kernel module function
+   (a public singleton method of the Kernel module: puts, format, raise,
+   require ...)? Not the hooks and initializers BasicObject and Object keep
+   to themselves, nor rubygems' and pp's additions, which CRuby's
+   Kernel.singleton_methods leaves out. */
+static int kernel_module_function_name(const char *nm) {
+  static const char *const not_fn[] = { "method_missing", "respond_to_missing?", "singleton_method_added",
+    "singleton_method_removed", "singleton_method_undefined", "gem", "gem_original_require",
+    "instance_variables_to_inspect", "pp", NULL };
+  if (is_initialize_family(nm)) return 0;
+  for (int i = 0; not_fn[i]; i++) if (sp_streq(nm, not_fn[i])) return 0;
+  return 1;
+}
 void emit_class_value_responds_helper(Compiler *c, const char *const *texts, int ntexts, Buf *protos, Buf *defs) {
   int any = 0;
   for (int t = 0; t < ntexts && !any; t++) any = texts[t] && strstr(texts[t], "sp_class_value_responds(") != NULL;
@@ -21685,6 +21698,26 @@ void emit_class_value_responds_helper(Compiler *c, const char *const *texts, int
     }
     buf_puts(b, "0; break;");
     free(nb.p);
+  }
+  /* a core module value: none of Class's own, and Kernel its module
+     functions (`Kernel.respond_to?(:puts)`: the private instance methods
+     module_function copied onto it, as CRuby's Kernel.singleton_methods) */
+  {
+    const char *mn; int mid;
+    for (int i = 0; builtin_module_at(i, &mn, &mid); i++) {
+      if (!mid) continue;
+      buf_printf(b, " case %d: r = ", mid);
+      if (is_kernel_module_name(mn)) {
+        const char *const *priv = object_private_method_names();
+        buf_puts(b, "sp_str_in_list(n, (const char *const[]){");
+        for (int u = 0; priv[u]; u++) {
+          if (!kernel_module_function_name(priv[u])) continue;
+          buf_puts(b, "\""); emit_c_escaped(b, priv[u]); buf_puts(b, "\", ");
+        }
+        buf_puts(b, "NULL}) || ");
+      }
+      buf_puts(b, "0; break;");
+    }
   }
   /* a core class value (or one named at run time): Class's whole surface
      and the reopening's methods */

@@ -18688,6 +18688,7 @@ static int cdef_same(const NodeTable *nt, int a, int b) {
   int nra = nt_num_refs(nt, a), nrb = nt_num_refs(nt, b);
   if (nt_kind(nt, a) != nt_kind(nt, b) || x->ns != y->ns || x->ni != y->ni || x->posmask != y->posmask || nra != nrb ||
       x->na != y->na ||
+      (x->name ? !y->name || x->name_len != y->name_len || memcmp(x->name, y->name, x->name_len) : y->name != NULL) ||
       (x->content ? !y->content || strcmp(x->content, y->content) : y->content != NULL)) return 0;
   for (int j = 0; j < x->ns; j++)
     if (strcmp(x->s[j].key, y->s[j].key) || x->s[j].val_len != y->s[j].val_len ||
@@ -40381,6 +40382,13 @@ int prune_unnamed_methods(Compiler *c) {
       if (dn) {
         if (!anh_has(&defined, dn)) anh_add(&defined, dn);
         if (pum_arg_callback(dn)) arg_cb = 1;
+      }
+    }
+    if (nd->name && k != NK_DefNode) {
+      if (!anh_has(&named, nd->name)) anh_add(&named, nd->name);
+      if (nt_is_str_or_sym_kind(k) && !anh_has(&defined, nd->name)) {
+        anh_add(&defined, nd->name);
+        if (pum_arg_callback(nd->name)) arg_cb = 1;
       }
     }
     for (int j = 0; j < nd->ns; j++) {

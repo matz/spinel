@@ -176,6 +176,16 @@ static char *nt_val_alloc(NodeTable *nt, const char *val, size_t vlen, unsigned 
 }
 
 static void node_add_str(NodeTable *nt, SpNode *nd, const char *key, size_t klen, char *val /*owned*/, size_t vlen, unsigned char pooled) {
+  if (klen == 4 && memcmp(key, "name", 4) == 0) {
+    if (!nd->name) {
+      nd->name = val;
+      nd->name_len = vlen;
+      nd->name_pooled = pooled;
+    } else if (!pooled) {
+      free(val);
+    }
+    return;
+  }
   ensure_cap((void **)&nd->s, &nd->cs, nd->ns + 1, sizeof(SpStrField));
   nd->s[nd->ns].key = nt_intern_key(nt, key, klen);
   nd->s[nd->ns].disc = SP_FIELD_DISC(key, klen);
@@ -717,6 +727,10 @@ unsigned long long nt_content_hash(const NodeTable *nt) {
     const SpNode *nd = &nt->nodes[id];
     h = nt_hash_str(h, sp_kind_str(nd->kind));
     h = nt_hash_str(h, nd->content);
+    if (nd->name) {
+      h = nt_hash_str(h, "name");
+      h = nt_hash_bytes(h, nd->name, nd->name_len);
+    }
     for (int j = 0; j < nd->ns; j++) {
       h = nt_hash_str(h, nd->s[j].key);
       h = nt_hash_bytes(h, nd->s[j].val, nd->s[j].val_len);
@@ -769,6 +783,11 @@ void nt_dump(const NodeTable *nt, FILE *out) {
   for (int id = 0; id < nt->count; id++) {
     const SpNode *nd = &nt->nodes[id];
     if (nd->kind) fprintf(out, "N %d %s\n", id, sp_kind_names[nd->kind - 1]);
+    if (nd->name) {
+      fprintf(out, "S %d name ", id);
+      dump_escaped(out, nd->name, nd->name_len);
+      fputc('\n', out);
+    }
     for (int j = 0; j < nd->ns; j++) {
       fprintf(out, "S %d %s ", id, nd->s[j].key);
       dump_escaped(out, nd->s[j].val, nd->s[j].val_len);
@@ -893,6 +912,16 @@ int nt_clone_subtree(NodeTable *nt, int root) {
     SpNode *dst = &nt->nodes[base + i];
     dst->kind = src->kind;
     if (src->content) dst->content = dup_n(src->content, strlen(src->content));
+    if (src->name) {
+      dst->name_len = src->name_len;
+      if (src->name_pooled) {
+        dst->name_pooled = 1;
+        dst->name = src->name;
+      } else {
+        dst->name_pooled = 0;
+        dst->name = dup_n(src->name, src->name_len);
+      }
+    }
     dst->ns = dst->cs = src->ns;
     if (src->ns) { dst->s = nt_alloc(sizeof(SpStrField) * (size_t)src->ns);
       for (int j = 0; j < src->ns; j++) {
@@ -1077,6 +1106,8 @@ void nt_node_reset(NodeTable *nt, int id, const char *type) {
   nt->version++; nt->edits++;
   nt_low_touch(nt, id);
   nt_retire(nt, nd->content); nd->content = NULL;
+  if (nd->name && !nd->name_pooled) nt_retire(nt, nd->name);
+  nd->name = NULL; nd->name_len = 0; nd->name_pooled = 0;
   for (int j = 0; j < nd->ns; j++) if (!nd->s[j].pooled) nt_retire(nt, nd->s[j].val);
   int nk = 0, *kids = NULL;
   if (nt->par) {
@@ -1135,10 +1166,18 @@ void nt_node_set_str(NodeTable *nt, int id, const char *key, const char *val) {
   if (nt_is_const_ref_or_hdr_kind(nt_kind(nt, id))) nt->const_ver++;
   nt_low_touch(nt, id);
   size_t klen = strlen(key), vlen = strlen(val);
-  if (vlen == 16 && !strcmp(val, "__cext_extension") && !strcmp(key, "name")) nt->has_cext_decls = 1;
-  if (!strcmp(key, "name")) nt_stale_ckey(nt, nd);
+  int is_name = klen == 4 && memcmp(key, "name", 4) == 0;
+  if (is_name) {
+    if (vlen == 16 && !strcmp(val, "__cext_extension")) nt->has_cext_decls = 1;
+    nt_stale_ckey(nt, nd);
+  }
   unsigned char pooled = 0;
   char *nv = nt_val_alloc(nt, val, vlen, &pooled);
+  if (is_name) {
+    if (nd->name && !nd->name_pooled) nt_retire(nt, nd->name);
+    nd->name = nv; nd->name_len = vlen; nd->name_pooled = pooled;
+    return;
+  }
   for (int j = 0; j < nd->ns; j++)
     if (sp_streq(nd->s[j].key, key)) {
       if (!nd->s[j].pooled) nt_retire(nt, nd->s[j].val);
@@ -1173,18 +1212,24 @@ char *nt_node_swap_str(NodeTable *nt, int id, const char *key, const char *val) 
   char *nv = nt_val_alloc(nt, val, vlen, &pooled);
   char *held = NULL;
   const char *skey = NULL, *snew = NULL;
-  int found = 0;
-  for (int j = 0; j < nd->ns; j++)
-    if (sp_streq(nd->s[j].key, key)) {
-      held = nd->s[j].val;
-      nd->s[j].val = nv; nd->s[j].val_len = vlen; nd->s[j].pooled = pooled;
-      skey = nd->s[j].key; snew = nd->s[j].val;
-      found = 1;
-      break;
+  if (nt_is_name_key(key)) {
+    held = nd->name;
+    nd->name = nv; nd->name_len = vlen; nd->name_pooled = pooled;
+    skey = "name"; snew = nd->name;
+  } else {
+    int found = 0;
+    for (int j = 0; j < nd->ns; j++)
+      if (sp_streq(nd->s[j].key, key)) {
+        held = nd->s[j].val;
+        nd->s[j].val = nv; nd->s[j].val_len = vlen; nd->s[j].pooled = pooled;
+        skey = nd->s[j].key; snew = nd->s[j].val;
+        found = 1;
+        break;
+      }
+    if (!found) {
+      node_add_str(nt, nd, key, strlen(key), nv, vlen, pooled);
+      skey = nd->s[nd->ns - 1].key; snew = nd->s[nd->ns - 1].val;
     }
-  if (!found) {
-    node_add_str(nt, nd, key, strlen(key), nv, vlen, pooled);
-    skey = nd->s[nd->ns - 1].key; snew = nd->s[nd->ns - 1].val;
   }
   if (nt->nstr_swaps < NT_STR_SWAPS_MAX) {
     nt->str_swaps[nt->nstr_swaps++] = (NtStrSwap){ id, skey, held, snew };
@@ -1220,6 +1265,17 @@ void nt_node_restore_str(NodeTable *nt, int id, const char *key, char *held) {
     }
   }
   if (!matched) nt_low_touch(nt, id);
+  if (nt_is_name_key(key)) {
+    if (nd->name && !nd->name_pooled) nt_retire(nt, nd->name);
+    if (held) {
+      size_t hlen = strlen(held);
+      nd->name = held; nd->name_len = hlen;
+      nd->name_pooled = (unsigned char)nt_pool_has_ptr(nt->val_pool, held, hlen);
+    } else {
+      nd->name = NULL; nd->name_len = 0; nd->name_pooled = 0;
+    }
+    return;
+  }
   for (int j = 0; j < nd->ns; j++)
     if (sp_streq(nd->s[j].key, key)) {
       if (!nd->s[j].pooled) nt_retire(nt, nd->s[j].val);
@@ -1432,6 +1488,7 @@ void nt_free(NodeTable *nt) {
   for (int k = 0; k < nt->count; k++) {
     SpNode *nd = &nt->nodes[k];
     free(nd->content);
+    if (nd->name && !nd->name_pooled) free(nd->name);
     for (int j = 0; j < nd->ns; j++) if (!nd->s[j].pooled) free(nd->s[j].val);
     for (int j = 0; j < nd->na; j++) free(nd->a[j].ids);
     free(nd->s); free(nd->i); free(nd->r); free(nd->a);
@@ -1771,8 +1828,15 @@ int nt_set_str(NodeTable *nt, int id, const char *key, const char *val) {
   if (nt_is_lvw_kind(nt_kind(nt, id))) nt->lvw_ver++;
   if (nt_is_const_ref_or_hdr_kind(nt_kind(nt, id))) nt->const_ver++;
   nt_low_touch(nt, id);
-  if (!strcmp(key, "name")) nt_stale_ckey(nt, nd);
   size_t vlen = strlen(val);
+  if (nt_is_name_key(key)) {
+    nt_stale_ckey(nt, nd);
+    if (!nd->name) return 0;
+    if (!nd->name_pooled) nt_retire(nt, nd->name);
+    nd->name = nt_val_alloc(nt, val, vlen, &nd->name_pooled);
+    nd->name_len = vlen;
+    return 1;
+  }
   for (int j = 0; j < nd->ns; j++) {
     if (sp_streq(nd->s[j].key, key)) {
       if (!nd->s[j].pooled) nt_retire(nt, nd->s[j].val);
@@ -2096,6 +2160,11 @@ static int nt_import_rec(NodeTable *dst, const NodeTable *src, int root, int *ma
   if (id < 0) return -1;
   map[root] = id;
   if (sn->content) { SpNode *dn = &dst->nodes[id]; dn->content = dup_n(sn->content, strlen(sn->content)); }
+  if (sn->name) {
+    unsigned char pooled = 0;
+    char *v = nt_val_alloc(dst, sn->name, sn->name_len, &pooled);
+    node_add_str(dst, &dst->nodes[id], "name", 4, v, sn->name_len, pooled);
+  }
   for (int j = 0; j < sn->ns; j++) {
     unsigned char pooled = 0;
     char *v = nt_val_alloc(dst, sn->s[j].val, sn->s[j].val_len, &pooled);

@@ -1651,76 +1651,94 @@ typedef struct {
   int nuser_methods;
 
   /* local-write-by-name index; see comp_lvw_first */
-  int *lvw_head;        /* [lvw_nbuckets] first write id in each name bucket */
-  int *lvw_next;        /* [lvw_count] next write id sharing the bucket */
-  int lvw_nbuckets, lvw_count;
-  unsigned lvw_version; /* nt->lvw_ver the index was built for */
-  NtStamp lvw_stamp;
-  int lvw_built;
+  struct {
+    int *head;          /* [nbuckets] first write id in each name bucket */
+    int *next;          /* [count] next write id sharing the bucket */
+    int nbuckets, count;
+    unsigned version;   /* nt->lvw_ver the index was built for */
+    NtStamp stamp;
+    int built;
+  } lvw;
 
   /* local-write-by-(scope,name) index; see comp_lvw_first_sc */
-  int *lvws_head;       /* [lvws_nbuckets] first write id in each bucket */
-  int *lvws_next;       /* [lvws_count] next write id sharing the bucket */
-  int lvws_nbuckets, lvws_count;
-  unsigned lvws_version; /* nt->lvw_ver the index was built for */
-  NtStamp lvws_stamp;
-  unsigned lvws_rewrites;   /* (nscope_rewrites when it was built) */
-  int lvws_built;
+  struct {
+    int *head;          /* [nbuckets] first write id in each bucket */
+    int *next;          /* [count] next write id sharing the bucket */
+    int nbuckets, count;
+    unsigned version;   /* nt->lvw_ver the index was built for */
+    NtStamp stamp;
+    unsigned rewrites;  /* (nscope_rewrites when it was built) */
+    int built;
+  } lvws;
 
   /* the class untraced singleton definitions land on (sg_parked_class), plus
      one; 0 for none made */
   int sg_parked;
 
   /* node-by-kind chains; see comp_kind_first */
-  int *kind_head;       /* [NK__COUNT] first node id of each kind */
-  int *kind_tail;       /* [NK__COUNT] last node id of each kind */
-  int *kind_next;       /* [kind_cap] next node id of the same kind */
-  int kind_nkinds, kind_count, kind_cap;
-  unsigned kind_version; /* nt->kind_retype_ver the index was built for */
-  int kind_built;
+  struct {
+    int *head;          /* [NK__COUNT] first node id of each kind */
+    int *tail;          /* [NK__COUNT] last node id of each kind */
+    int *next;          /* [cap] next node id of the same kind */
+    int nkinds, count, cap;
+    unsigned version;   /* nt->kind_retype_ver the index was built for */
+    int built;
+  } kind_ix;
 
   /* ReturnNode-by-scope chain; see comp_sret_first */
-  int *sret_head;       /* [sret_nscopes] first ReturnNode id in each scope */
-  int *sret_next;       /* [sret_count] next ReturnNode id in the same scope */
-  int sret_nscopes, sret_count;
-  unsigned sret_version; /* nt_kind_gen(NK_ReturnNode) */
-  unsigned sret_rewrites;
-  int sret_built;
+  struct {
+    int *head;          /* [nscopes] first ReturnNode id in each scope */
+    int *next;          /* [count] next ReturnNode id in the same scope */
+    int nscopes, count;
+    unsigned version;   /* nt_kind_gen(NK_ReturnNode) */
+    unsigned rewrites;
+    int built;
+  } sret;
 
   /* CallNode-by-scope chain; see comp_scall_first */
-  int *scall_head;      /* [scall_nscopes] first CallNode id in each scope */
-  int *scall_next;      /* [scall_count] next CallNode id in the same scope */
-  int scall_nscopes, scall_count;
-  unsigned scall_version; /* nt_kind_gen(NK_CallNode) */
-  unsigned scall_rewrites;
-  int scall_built;
+  struct {
+    int *head;          /* [nscopes] first CallNode id in each scope */
+    int *next;          /* [count] next CallNode id in the same scope */
+    int nscopes, count;
+    unsigned version;   /* nt_kind_gen(NK_CallNode) */
+    unsigned rewrites;
+    int built;
+  } scall;
+
   /* CallNode-with-a-literal-block chain, by the block's scope; see
      comp_bcall_first */
-  int *bcall_head;      /* [bcall_nscopes] first such CallNode id per scope */
-  int *bcall_next;      /* [bcall_count] next one whose block is in the same scope */
-  int bcall_nscopes, bcall_count;
-  unsigned bcall_version;
-  int bcall_built;
+  struct {
+    int *head;          /* [nscopes] first such CallNode id per scope */
+    int *next;          /* [count] next one whose block is in the same scope */
+    int nscopes, count;
+    unsigned version;
+    int built;
+  } bcall;
+
   /* ReturnNode chain, by the scope the return is in; see comp_ret_first */
-  int *ret_head;        /* [ret_nscopes] first ReturnNode id per scope */
-  int *ret_next;        /* [ret_count] next one in the same scope */
-  int ret_nscopes, ret_count;
-  unsigned ret_version; /* nt_kind_gen(NK_ReturnNode) */
-  unsigned ret_rewrites;
-  int ret_built;
+  struct {
+    int *head;          /* [nscopes] first ReturnNode id per scope */
+    int *next;          /* [count] next one in the same scope */
+    int nscopes, count;
+    unsigned version;   /* nt_kind_gen(NK_ReturnNode) */
+    unsigned rewrites;
+    int built;
+  } ret_ix;
 
   /* variable-site chains by (kind, variable); see comp_vsite_first */
-  int *vs_head;         /* [vs_nbuckets] first entry of each (kind, variable) bucket */
-  int *vs_tail;         /* [vs_nbuckets] last entry of each bucket for O(1) tail append */
-  int *vs_site;         /* [vs_count] an entry's site node */
-  int *vs_var;          /* [vs_count] the read or write naming its variable */
-  int *vs_next;         /* [vs_count] the next entry sharing the bucket */
-  unsigned char *vs_kind; /* [vs_count] an entry's site kind (VsKind) */
-  int *vs_rparent;      /* [vs_nodes] the call whose receiver a node is, or -1 */
-  int *vs_whead, *vs_wnext; /* [vs_nodes] the local writes whose value a node is, in node order */
-  int vs_nbuckets, vs_count, vs_cap, vs_nodes, vs_node_cap, vs_toplevel;
-  unsigned vs_version, vs_base_ver, vs_gen;
-  int vs_built, vs_built_clean;
+  struct {
+    int *head;          /* [nbuckets] first entry of each (kind, variable) bucket */
+    int *tail;          /* [nbuckets] last entry of each bucket for O(1) tail append */
+    int *site;          /* [count] an entry's site node */
+    int *var;           /* [count] the read or write naming its variable */
+    int *next;          /* [count] the next entry sharing the bucket */
+    unsigned char *kind;/* [count] an entry's site kind (VsKind) */
+    int *rparent;       /* [nodes] the call whose receiver a node is, or -1 */
+    int *whead, *wnext; /* [nodes] the local writes whose value a node is, in node order */
+    int nbuckets, count, cap, nodes, node_cap, toplevel;
+    unsigned version, base_ver, gen;
+    int built, built_clean;
+  } vs;
 
   char **symbols;   /* interned symbol names; index = sp_sym id */
   size_t *symbol_lens;  /* each name's BYTE length: a name may hold a NUL, and

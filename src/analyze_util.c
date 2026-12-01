@@ -6092,7 +6092,7 @@ int local_takes_unwritten_value(Compiler *c, Scope *sc, const char *vn) {
     const char *wn = nt_str(nt, w, "name");
     if (nt_kind(nt, w) != NK_LocalVariableWriteNode && wn && sp_streq(wn, vn) && comp_scope_of(c, w) == sc) return 1;
   }
-  return !c->lvws_built;   /* (no index: nothing says the local has no such write) */
+  return !c->lvws.built;   /* (no index: nothing says the local has no such write) */
 }
 
 /* The `method(:sym)` node a Method-typed expression resolves to: either the

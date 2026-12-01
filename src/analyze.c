@@ -15461,7 +15461,10 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
         /* a boxed receiver's to_enum (desugar_to_enum) builds the
            Enumerator and takes no block: with one it is the receiver's
            own each, which answers what each answers */
-        if (sp_streq(ern, "__poly_enum_for") || sp_streq(ern, "__to_enum_each")) ern = "each";
+        if (sp_streq(ern, "__poly_enum_for")) ern = "each";
+        /* ...and a program receiver's `to_enum(:m)` helper is m itself, whose
+           block form returns what Enumerator#each returns */
+        else if (strncmp(ern, "__to_enum_", 10) == 0) ern += 10;
         int source = nt_ref(nt, er, "receiver");
         /* A window over an Enumerator can already have its element Array
            interposed. The fused block still answers the original source. */
@@ -17585,14 +17588,21 @@ static int desugar_to_enum(Compiler *c) {
     }
     /* Builtin receiver: retarget to the blockless iterator (drops the leading
        method symbol, keeps any trailing args). */
-    int is_builtin = ty_is_array(rt) || ty_is_hash(rt) || rt == TY_STRING ||
+    /* an empty Array literal is untyped until a push */
+    int ary = ty_is_array(rt) || (recv >= 0 && nt_kind(nt, recv) == NK_ArrayNode);
+    int is_builtin = ary || ty_is_hash(rt) || rt == TY_STRING ||
                      rt == TY_RANGE || rt == TY_INT;
     /* A boxed receiver (an Array read out of a container) takes the same
        blockless form, which its own arms answer an Enumerator for, unless
        the program defines the method itself. Left alone, `h[:k].to_enum`
        typed nothing and its `.each { }` raised NoMethodError. */
-    if (rt == TY_POLY && !an_user_defines_or_reads(c, m)) is_builtin = 1;
-    if (is_builtin && recv >= 0 && to_enum_builtin_method(m)) {
+    if (rt == TY_POLY && !an_user_defines_or_reads(c, m) &&
+        !program_makes_method(nt, n0, nt_str(nt, id, "name"))) is_builtin = 1;
+    /* map and the selecting calls, on the receivers whose blockless form
+       returns an Enumerator for them (poly_blockless_enum_name) */
+    int blockless_enum = extra == 0 && poly_blockless_enum_name(m) &&
+                         (ary || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_POLY);
+    if (is_builtin && recv >= 0 && (to_enum_builtin_method(m) || blockless_enum)) {
       int ac; const int *av = nt_call_args(nt, id, &ac);
       int *rest = NULL;
       if (ac > 1) {

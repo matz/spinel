@@ -1630,11 +1630,11 @@ look-behind the same `RegexpError` as CRuby's), `\G`, `\g<name>` and `\K`
 except that a `\K` inside a lookaround or an absent operator `(?~...)`, or in
 a pattern that also calls a group with `\g`, raises `RegexpError` too. `\X`
 (an extended grapheme cluster) is carried as far as the engine reads one
-without the grapheme tables: a character with the combining marks (`\p{M}`),
-the joiner sequences (a ZWJ and the character after it) and the variation
-selector 16 that follow it, or a pair of regional indicators (a flag), atomic,
-so a quantifier after it binds the whole cluster; on a binary string, one
-byte. That is the cluster a line editor or a width counter meets. Conjoining
+without the grapheme tables: a pair of regional indicators (a flag); an emoji
+with the combining marks (`\p{M}`), the variation selector 16 and the joiner
+sequences (a ZWJ and the emoji after it) that follow it; or any other
+character with the marks, a joiner or a selector that follow it, atomic, so a
+quantifier after it binds the whole cluster; on a binary string, one byte. That is the cluster a line editor or a width counter meets. Conjoining
 Hangul jamo, prepend characters and the other rules of UAX #29 count per code
 point here, where CRuby joins them; and as CRuby, a `\X` in a look-behind
 raises `RegexpError`.

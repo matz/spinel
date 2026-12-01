@@ -15,3 +15,9 @@ p "é".b.scan(/\X/).size   # a binary string: one byte each
 # mark, folds to) stands alone as its own cluster, as CRuby reads it
 p "a\u03B9b".scan(/\X/i), "a\u0345b".scan(/\X/i).map { |c| c.codepoints.size }
 p "AbC".scan(/\X/i), "ab" =~ /\XB/i
+# a joiner joins an emoji to an emoji only (an emoji ZWJ sequence); after a
+# letter it extends the letter, and the character after it is its own
+p "a\u{200D}b".scan(/\X/).map(&:size), "a\u{200D}\u{1F469}".scan(/\X/).map(&:size)
+p "\u{1F469}\u{200D}\u{1F4BB}\u{200D}\u{1F469}".scan(/\X/).map(&:size), "\u{2764}\u{FE0F}\u{200D}\u{1F525}".scan(/\X/).map(&:size)
+# on a binary string every byte is its own cluster, the joiner's and the selector's too
+p "a\u{200D}b".b.scan(/\X/).map(&:bytesize), "a\u{FE0F}b".b.scan(/\X/).map(&:bytesize), "\u{1F469}\u{200D}\u{1F4BB}".b.scan(/\X/).size

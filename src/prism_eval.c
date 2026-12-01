@@ -274,7 +274,8 @@ static int pev_eval_node(PevCtx *c, pm_node_t *n, Mv *out) {
     return c->hooks && c->hooks->node && c->hooks->node(c, n, out);
   case PM_PARENTHESES_NODE: {
     pm_node_t *b = ((pm_parentheses_node_t *)n)->body;
-    if (b && PM_NODE_TYPE(b) == PM_STATEMENTS_NODE) {
+    if (!b) { *out = mv_nil(); return 1; }
+    if (PM_NODE_TYPE(b) == PM_STATEMENTS_NODE) {
       pm_statements_node_t *s = (pm_statements_node_t *)b;
       if (s->body.size != 1) return 0;
       b = s->body.nodes[0];

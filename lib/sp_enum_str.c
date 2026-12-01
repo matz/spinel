@@ -173,7 +173,7 @@ sp_Enumerator *sp_enum_walk_copy(sp_Enumerator *e) {
   sp_enum_str_refill(e);
   sp_Enumerator *w = sp_enum_str_dup(e);
   sp_EnumStr *t = sp_enum_str(w);
-  w->items = e->walk_buf; w->walk_buf = NULL; w->walk_done = FALSE; w->walk_next = 0;
+  w->items = e->walk_buf; w->walk_buf = NULL; w->walk_done = FALSE; w->walk_next = 0; w->walk_base = 0;
   w->live = FALSE; t->der_src = NULL; t->der_from = NULL;
   t->ext = NULL; t->ext_done = FALSE; w->cursor = 0; w->peeked = FALSE; w->peek_val = sp_box_nil(); t->run_h = NULL;
   return w;

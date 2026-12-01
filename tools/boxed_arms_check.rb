@@ -44,8 +44,7 @@ module BoxedArmsCheck
   # the argument value for a name whose arm takes only another kind
   ARG_VALUE = { "advise" => ":normal" }.freeze
 
-  # each and each_entry run on a typed IO; reverse_each through Enumerable
-  KNOWN_GAPS = %w[each each_entry reverse_each].freeze
+  KNOWN_GAPS = %w[].freeze
 
   module_function
 

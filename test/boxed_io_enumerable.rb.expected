@@ -1,0 +1,47 @@
+count: 3
+count(x): 1
+count {}: 1
+include?: true
+member?: false
+sum: "ab\ncd\nef\n"
+first(2): ["ab\n", "cd\n"]
+find: "cd\n"
+each_with_index: [["ab\n", 0], ["cd\n", 1], ["ef\n", 2]]
+drop_while: ["cd\n", "ef\n"]
+take_while: ["ab\n"]
+inject: "a\nbb\nccc\ndddd\n"
+reduce: "a\n34"
+partition: [["ab\n"], ["cd\n", "ef\n"]]
+group_by: {3 => ["ab\n", "cd\n", "ef\n"]}
+min_by: "ab\n"
+minmax_by: ["ab\n", "ef\n"]
+flat_map: ["ab", "cd", "ef"]
+filter_map: ["cd"]
+each: ["ab\n", "cd\n", "ef\n"]
+each_entry: ["ab\n", "cd\n", "ef\n"]
+reverse_each: ["ef\n", "cd\n", "ab\n"]
+each_entry.to_a: ["ab\n", "cd\n", "ef\n"]
+reverse_each.to_a: ["ef\n", "cd\n", "ab\n"]
+each_with_index returns: IO
+reverse_each returns: IO
+each_entry returns: IO
+reverse_each(&proc) returns: IO
+map(&proc): ["ab", "cd", "ef"]
+reverse_each(&pr) returns: IO
+map(&pr): ["ab", "cd", "ef"]
+first, then gets: ["ab\n", "cd\n"]
+first(1), then gets: [["ab\n"], "cd\n"]
+include?, then gets: [true, "cd\n"]
+find, then gets: ["ab\n", "cd\n"]
+count, then gets: [3, nil]
+sum(0) raises at the first line, then gets: ["String can't be coerced into Integer", "cd\n"]
+sum raises at the first line, then gets: ["String can't be coerced into Integer", "cd\n"]
+sum of an empty IO: 0
+each_entry Enumerator, then next: "a\n"
+reverse_each Enumerator: Enumerator
+each_with_index Enumerator: Enumerator
+map(&stop) raises at the first line: stop c
+count(&stop) raises at the first line: stop d
+map raises at the first line: "stop b"
+count on a write end: IOError not opened for reading
+count on a closed IO: IOError closed stream

@@ -102,6 +102,9 @@ typedef struct {
                                              so far by an index walk over a generator or
                                              endless source, one at a time; NULL otherwise */
   sp_int walk_next;                      /* the walk's next index: how far it has read */
+  sp_int walk_base;                      /* the index of walk_buf's first item: a walk stores
+                                            the item it reads and the ones after it, so a
+                                            long or endless source is not stored whole */
   sp_bool walk_done;                     /* the source has no more items */
   /* (the three below sit in the padding after walk_done: an Enumerator no
      String backs is no larger than before them) */

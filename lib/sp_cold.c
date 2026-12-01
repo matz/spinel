@@ -4692,7 +4692,7 @@ sp_Enumerator *sp_loop_enum(void) {
 
 /* IO codepoints, bytes, chars and lines are read when the Enumerator is
    walked, retaining its source. */
-enum { SP_IO_EACH_CODEPOINT, SP_IO_EACH_BYTE, SP_IO_EACH_CHAR, SP_IO_EACH_LINE };
+enum { SP_IO_EACH_CODEPOINT, SP_IO_EACH_BYTE, SP_IO_EACH_CHAR, SP_IO_EACH_LINE, SP_IO_REVERSE_LINE, SP_IO_SEEDED_LINE };
 typedef struct { sp_File *io; int kind; const char *sep; sp_bool chomp; } sp_IOCodepointCap;
 static void sp_io_codepoint_scan(void *p) {
   sp_gc_mark(((sp_IOCodepointCap *)p)->io);
@@ -4709,6 +4709,19 @@ static void sp_io_codepoint_gen(sp_Fiber *f) {
     while ((text = sp_File_gets_sep(cap->io, cap->sep, 0, cap->chomp)) != NULL)
       sp_Fiber_yield(sp_box_obj(sp_String_new_shared(text), SP_BUILTIN_STRBUF));
   }
+  else if (cap->kind == SP_IO_SEEDED_LINE) {
+    /* a placeholder for the line `first` took, then the lines after it */
+    sp_Fiber_yield(sp_box_nil());
+    while ((text = sp_File_gets_sep(cap->io, cap->sep, 0, cap->chomp)) != NULL)
+      sp_Fiber_yield(sp_box_obj(sp_String_new_shared(text), SP_BUILTIN_STRBUF));
+  }
+  else if (cap->kind == SP_IO_REVERSE_LINE) {
+    /* reverse_each reads the remaining lines when the walk starts */
+    sp_PolyArray *lines = sp_PolyArray_new(); SP_GC_ROOT(lines);
+    while ((text = sp_File_gets_sep(cap->io, cap->sep, 0, cap->chomp)) != NULL)
+      sp_PolyArray_push(lines, sp_box_str_new(text));
+    for (sp_int i = lines->len - 1; i >= 0; i--) sp_Fiber_yield(lines->data[i]);
+  }
   else {
     while ((text = sp_File_getc(cap->io)) != NULL)
       sp_Fiber_yield(cap->kind == SP_IO_EACH_CHAR ? sp_box_str_new(text) : sp_box_int(sp_str_ord(text)));
@@ -4720,7 +4733,9 @@ sp_Enumerator *sp_io_each_enumerator(sp_File *io, const char *meth) {SP_GC_ROOT(
   sp_IOCodepointCap *cap = (sp_IOCodepointCap *)sp_gc_alloc(sizeof *cap, NULL, sp_io_codepoint_scan);
   SP_GC_ROOT(cap); cap->io = io;
   cap->kind = strcmp(meth, "each_byte") == 0 ? SP_IO_EACH_BYTE : strcmp(meth, "each_char") == 0 ? SP_IO_EACH_CHAR
-            : strcmp(meth, "each_line") == 0 ? SP_IO_EACH_LINE : SP_IO_EACH_CODEPOINT;
+            : strcmp(meth, "each_line") == 0 ? SP_IO_EACH_LINE
+            : strcmp(meth, "reverse_each") == 0 ? SP_IO_REVERSE_LINE
+            : strcmp(meth, "__seeded_lines") == 0 ? SP_IO_SEEDED_LINE : SP_IO_EACH_CODEPOINT;
   cap->sep = SPL("\n");
   sp_Enumerator *e = sp_Enumerator_new_gen(sp_io_codepoint_gen, cap, sp_box_nil());
   return sp_enum_with_src(e, sp_box_obj(io, SP_BUILTIN_IO), meth);
@@ -4735,6 +4750,18 @@ sp_Enumerator *sp_io_line_enumerator(sp_File *io, const char *sep, sp_bool chomp
   cap->sep = sep;
   cap->chomp = chomp;
   return e;
+}
+/* a boxed IO walked as an Enumerable: its each_line Enumerator, boxed.
+   The walk of a seedless inject or reduce (builtins/enumerable.rb) follows
+   its `acc = first`, which took the first line, and skips its own first
+   item; sp_poly_iter_check records that IO (sp_io_seeded_walk), and its walk
+   yields a placeholder for that item before the lines after it. The
+   handoff is per thread: another thread's walk leaves it alone. */
+SP_TLS sp_File *sp_io_seeded_walk;
+sp_RbVal sp_io_lines_enumerator(sp_File *io) {
+  int seeded = io == sp_io_seeded_walk;
+  sp_io_seeded_walk = NULL;
+  return sp_box_obj(sp_io_each_enumerator(io, seeded ? SPL("__seeded_lines") : SPL("each_line")), SP_BUILTIN_ENUMERATOR);
 }
 sp_Enumerator *sp_io_codepoint_enumerator(sp_File *io) {
   return sp_io_each_enumerator(io, SPL("each_codepoint"));
